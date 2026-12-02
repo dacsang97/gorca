@@ -66,7 +66,19 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	tester := ui.NewTester(app.View, 1440, 900)
 	tester.Frame()
 
-	// Exercise Command Palette, Settings modal (with safeStorage banner), and Pairing modal
+	// Exercise Right Panel (Files / Git / Search), New Menu, Command Palette, Settings, and Pairing
+	app.Layout.RightPanelVisible = true
+	app.RightTab = RightTabFiles
+	tester.Frame()
+	app.RightTab = RightTabGit
+	tester.Frame()
+	app.RightTab = RightTabSearch
+	tester.Frame()
+
+	app.NewMenuOpen = true
+	tester.Frame()
+	app.NewMenuOpen = false
+
 	app.Palette.Open = true
 	tester.Frame()
 	app.Palette.Open = false
@@ -79,4 +91,48 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	tester.Frame()
 	app.Pairing.Open = false
 	tester.Frame()
+}
+
+func TestBuildSplitTreeFromSessionTabsSyncsGroupsAndHandles(t *testing.T) {
+	snap := &orcarpc.SessionTabsSnapshot{
+		Worktree:      "id:wt1",
+		ActiveGroupID: "g2",
+		ActiveTabID:   "t2",
+		TabGroupLayout: &orcarpc.TabGroupLayoutNode{
+			Type:      "split",
+			Direction: "horizontal",
+			Ratio:     0.6,
+			First:     &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: "g1"},
+			Second:    &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: "g2"},
+		},
+		TabGroups: []orcarpc.SessionTabGroup{
+			{ID: "g1", ActiveTabID: "t1", TabOrder: []string{"t1", "t3"}},
+			{ID: "g2", ActiveTabID: "t2", TabOrder: []string{"t2"}},
+		},
+		Tabs: []orcarpc.SessionTabItem{
+			{Type: "terminal", ID: "t1", Title: "OMP > \U000f0b79 ZCODE", LeafID: "leaf-1"},
+			{Type: "file", ID: "t2", Title: "main.go", RelativePath: "main.go", Mode: "edit", IsActive: true},
+			{Type: "agent-session", ID: "t3", Title: "Claude", SessionID: "sess-1", Agent: "claude"},
+		},
+	}
+	terms := []orcarpc.TerminalInfo{
+		{Handle: "term_abc", LeafID: "leaf-1", WorktreeID: "wt1"},
+	}
+
+	root, focused := buildSplitTreeFromSessionTabs("wt1", snap, terms)
+	if root == nil || !root.IsSplit || root.Percent != 60 {
+		t.Fatalf("expected horizontal split 60%%, got %+v", root)
+	}
+	if focused != "pane-g2" {
+		t.Fatalf("expected focused pane-g2, got %q", focused)
+	}
+	if len(root.First.Tabs) != 2 || root.First.Tabs[0].TerminalHandle != "term_abc" {
+		t.Fatalf("expected t1 resolved to term_abc + t3 in g1, got %+v", root.First.Tabs)
+	}
+	if root.First.Tabs[0].Title != "OMP > ZCODE" {
+		t.Fatalf("expected PUA glyph stripped from title, got %q", root.First.Tabs[0].Title)
+	}
+	if len(root.Second.Tabs) != 1 || root.Second.Tabs[0].Kind != splittree.TabEditor || root.Second.Tabs[0].FilePath != "main.go" {
+		t.Fatalf("expected editor tab in g2, got %+v", root.Second.Tabs)
+	}
 }

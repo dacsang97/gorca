@@ -4,7 +4,7 @@ Gorca (`./gorca`, module `github.com/dacsang97/gorca`) is a 100% pure-Go (`CGO_E
 
 ## Quick Start (Dev)
 
-Gorca automatically attaches to a running Orca runtime if present, or launches its standalone zero-Electron `orcad` (auto-downloading and SHA-256 verifying `orcad-v1.4.214-gorca.1` from [`dacsang97/orca` releases](https://github.com/dacsang97/orca/releases) on first run if no local runtime is staged).
+Gorca automatically attaches to a running Orca runtime if present, or launches its standalone zero-Electron `orcad` (auto-downloading and SHA-256 verifying `orcad-v1.4.214-gorca.2` from [`dacsang97/orca` releases](https://github.com/dacsang97/orca/releases) on first run if no local runtime is staged).
 
 ```bash
 # Run Gorca natively (zero local Orca build required)
@@ -14,7 +14,7 @@ CGO_ENABLED=0 go run -tags mygo_nowebview ./cmd/gorca
 ```
 
 Optional overrides:
-- `GORCA_ORCAD_RELEASE_TAG=orcad-v1.4.214-gorca.1` (or `latest`) — pin or upgrade the downloaded `orcad` release tag.
+- `GORCA_ORCAD_RELEASE_TAG=orcad-v1.4.214-gorca.2` (or `latest`) — pin or upgrade the downloaded `orcad` release tag.
 - `GORCA_ORCAD_JS=../orca-dacsang97/out/orcad/orcad.js` — run directly against a local fork build.
 
 ## Testing
@@ -28,6 +28,8 @@ GORCA_LIVE_ORCAD=1 go test -v -race ./internal/orcarpc/... ./tests/e2e/...
 ```
 
 ## Cross-Platform Packaging
+
+The `orcad` release includes the Rust file watcher on both platforms and the Rust terminal host on macOS ARM. Windows x64 keeps the Node terminal host. MyGo itself does not build the Rust helpers.
 
 ```bash
 # macOS ARM (.app / .dmg — fetches verified orcad release from github.com/dacsang97/orca)

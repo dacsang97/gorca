@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/dacsang97/gorca/internal/state"
 )
@@ -33,6 +34,8 @@ const (
 
 type Tab struct {
 	ID             string        `json:"id"`
+	RemoteTabID    string        `json:"remoteTabId,omitempty"`
+	LeafID         string        `json:"leafId,omitempty"`
 	Kind           TabKind       `json:"kind"`
 	Title          string        `json:"title"`
 	WorktreeID     string        `json:"worktreeId,omitempty"`
@@ -58,31 +61,50 @@ type Node struct {
 	ActiveTab int     `json:"activeTab,omitempty"`
 }
 
-// Layout holds the persisted Gorca workbench geometry (saved to <mygo.PathUserData>/gorca-layout.json).
-type Layout struct {
+// WorkspaceLayout stores the independent workbench tree & drawer state for one Space (worktree).
+type WorkspaceLayout struct {
 	Root              *Node   `json:"root"`
 	FocusedPaneID     string  `json:"focusedPaneId"`
 	ZoomedPaneID      string  `json:"zoomedPaneId,omitempty"`
-	SidebarWidth      float32 `json:"sidebarWidth"`
-	SidebarCollapsed  bool    `json:"sidebarCollapsed"`
-	SidebarSplitY     float32 `json:"sidebarSplitY"`
-	RightPanelWidth   float32 `json:"rightPanelWidth"`
-	RightPanelVisible bool    `json:"rightPanelVisible"`
-	NextSeq           int     `json:"nextSeq"`
+	RightPanelVisible bool    `json:"rightPanelVisible,omitempty"`
+	RightPanelSplit   float32 `json:"rightPanelSplit,omitempty"`
 }
+
+// Layout holds the persisted Gorca workbench geometry (saved to <mygo.PathUserData>/gorca-layout.json).
+type Layout struct {
+	mu                sync.Mutex
+	saveMu            sync.Mutex
+	Root              *Node                       `json:"root"`
+	FocusedPaneID     string                      `json:"focusedPaneId"`
+	ZoomedPaneID      string                      `json:"zoomedPaneId,omitempty"`
+	ActiveWorkspaceID string                      `json:"activeWorkspaceId,omitempty"`
+	Workspaces        map[string]*WorkspaceLayout `json:"workspaces,omitempty"`
+	SidebarWidth      float32                     `json:"sidebarWidth"`
+	SidebarCollapsed  bool                        `json:"sidebarCollapsed"`
+	SidebarSplitY     float32                     `json:"sidebarSplitY"`
+	RightPanelWidth   float32                     `json:"rightPanelWidth"`
+	RightPanelSplit   float32                     `json:"rightPanelSplit"`
+	RightPanelVisible bool                        `json:"rightPanelVisible"`
+	NextSeq           int                         `json:"nextSeq"`
+}
+
+func (l *Layout) Lock()   { l.mu.Lock() }
+func (l *Layout) Unlock() { l.mu.Unlock() }
 
 func NewDefaultLayout() *Layout {
 	l := &Layout{
-		SidebarWidth:      260,
+		Workspaces:        make(map[string]*WorkspaceLayout),
+		SidebarWidth:      264,
 		SidebarSplitY:     320,
-		RightPanelWidth:   300,
-		RightPanelVisible: true,
+		RightPanelWidth:   320,
+		RightPanelSplit:   74,
+		RightPanelVisible: false,
 		NextSeq:           2,
 	}
 	l.Root = &Node{
-		ID:     "leaf-1",
+		ID:      "leaf-1",
 		IsSplit: false,
-		PaneID: "pane-1",
+		PaneID:  "pane-1",
 		Tabs: []Tab{
 			{ID: "tab-1", Kind: TabTerminal, Title: "Terminal"},
 		},
@@ -90,6 +112,86 @@ func NewDefaultLayout() *Layout {
 	}
 	l.FocusedPaneID = "pane-1"
 	return l
+}
+
+func (l *Layout) newEmptyRoot() *Node {
+	paneID := l.nextID("pane")
+	return &Node{
+		ID:        "leaf-" + paneID,
+		IsSplit:   false,
+		PaneID:    paneID,
+		Tabs:      nil,
+		ActiveTab: 0,
+	}
+}
+
+// SwitchWorkspace saves the current Space's full workbench (tabs, splits, focus, zoom, right drawer)
+// and swaps in the target Space's independent workbench, creating a fresh one if never visited.
+func (l *Layout) SwitchWorkspace(worktreeID string) {
+	if worktreeID == "" || l.ActiveWorkspaceID == worktreeID {
+		return
+	}
+	if l.Workspaces == nil {
+		l.Workspaces = make(map[string]*WorkspaceLayout)
+	}
+	if l.ActiveWorkspaceID != "" && l.Root != nil {
+		l.Workspaces[l.ActiveWorkspaceID] = &WorkspaceLayout{
+			Root:              l.Root,
+			FocusedPaneID:     l.FocusedPaneID,
+			ZoomedPaneID:      l.ZoomedPaneID,
+			RightPanelVisible: l.RightPanelVisible,
+			RightPanelSplit:   l.RightPanelSplit,
+		}
+	}
+	l.ActiveWorkspaceID = worktreeID
+	if ws, ok := l.Workspaces[worktreeID]; ok && ws != nil && ws.Root != nil {
+		l.Root = ws.Root
+		l.FocusedPaneID = ws.FocusedPaneID
+		l.ZoomedPaneID = ws.ZoomedPaneID
+		l.RightPanelVisible = ws.RightPanelVisible
+		if ws.RightPanelSplit >= 40 && ws.RightPanelSplit <= 85 {
+			l.RightPanelSplit = ws.RightPanelSplit
+		}
+	} else {
+		root := l.newEmptyRoot()
+		l.Root = root
+		l.FocusedPaneID = root.PaneID
+		l.ZoomedPaneID = ""
+		l.Workspaces[worktreeID] = &WorkspaceLayout{
+			Root:              root,
+			FocusedPaneID:     root.PaneID,
+			RightPanelVisible: l.RightPanelVisible,
+			RightPanelSplit:   l.RightPanelSplit,
+		}
+	}
+	l.Validate()
+}
+
+// AllWorkspacePanes returns every leaf pane across all persisted Space workbenches plus the active root.
+func (l *Layout) AllWorkspacePanes() []*Node {
+	seen := make(map[*Node]bool)
+	var out []*Node
+	addRoot := func(r *Node) {
+		for _, p := range collectRootPanes(r) {
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	addRoot(l.Root)
+	for _, ws := range l.Workspaces {
+		if ws != nil {
+			addRoot(ws.Root)
+		}
+	}
+	return out
+}
+
+func collectRootPanes(r *Node) []*Node {
+	var out []*Node
+	collectPanes(r, &out)
+	return out
 }
 
 func ClampPercent(p float32) float32 {
@@ -392,9 +494,12 @@ func (l *Layout) MoveTab(srcPaneID string, srcIdx int, dstPaneID string, dstIdx 
 
 // Validate clamps all split percentages to [10, 90] and ensures valid focus invariants.
 func (l *Layout) Validate() {
+	if l.Workspaces == nil {
+		l.Workspaces = make(map[string]*WorkspaceLayout)
+	}
 	if l.Root == nil {
-		*l = *NewDefaultLayout()
-		return
+		l.Root = l.newEmptyRoot()
+		l.FocusedPaneID = l.Root.PaneID
 	}
 	validateNode(l.Root)
 	if l.FindPane(l.FocusedPaneID) == nil {
@@ -405,6 +510,11 @@ func (l *Layout) Validate() {
 	if l.ZoomedPaneID != "" && l.FindPane(l.ZoomedPaneID) == nil {
 		l.ZoomedPaneID = ""
 	}
+	for _, ws := range l.Workspaces {
+		if ws != nil && ws.Root != nil {
+			validateNode(ws.Root)
+		}
+	}
 	if l.SidebarWidth < 160 {
 		l.SidebarWidth = 260
 	}
@@ -413,6 +523,9 @@ func (l *Layout) Validate() {
 	}
 	if l.RightPanelWidth < 180 {
 		l.RightPanelWidth = 300
+	}
+	if l.RightPanelSplit < 40 || l.RightPanelSplit > 85 {
+		l.RightPanelSplit = 74
 	}
 }
 
@@ -436,12 +549,26 @@ func validateNode(n *Node) {
 
 // SaveAtomic writes gorca-layout.json atomically via temp file + rename.
 func (l *Layout) SaveAtomic(path string) error {
+	l.mu.Lock()
 	l.Validate()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+	if l.ActiveWorkspaceID != "" && l.Root != nil {
+		l.Workspaces[l.ActiveWorkspaceID] = &WorkspaceLayout{
+			Root:              l.Root,
+			FocusedPaneID:     l.FocusedPaneID,
+			ZoomedPaneID:      l.ZoomedPaneID,
+			RightPanelVisible: l.RightPanelVisible,
+			RightPanelSplit:   l.RightPanelSplit,
+		}
 	}
 	data, err := json.MarshalIndent(l, "", "  ")
+	l.mu.Unlock()
 	if err != nil {
+		return err
+	}
+
+	l.saveMu.Lock()
+	defer l.saveMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"

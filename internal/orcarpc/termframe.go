@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const (
@@ -200,6 +201,8 @@ type TerminalMultiplexer struct {
 
 	mu        sync.RWMutex
 	started   bool
+	readyCh   chan struct{}
+	readyErr  error
 	streams   map[uint32]*muxSubscription
 	cancelMux context.CancelFunc
 
@@ -220,13 +223,18 @@ func NewTerminalMultiplexer(ws *WSClient, clientID string) *TerminalMultiplexer 
 }
 
 // EnsureStarted opens the `terminal.multiplex` streaming RPC if not already active.
+// Concurrent callers wait on the same readyCh so none send OpSubscribe before "ready".
 func (m *TerminalMultiplexer) EnsureStarted(ctx context.Context) error {
 	m.mu.Lock()
-	if m.started {
+	if m.started && m.readyCh != nil {
+		ch := m.readyCh
 		m.mu.Unlock()
-		return nil
+		return m.waitReady(ctx, ch)
 	}
+	readyCh := make(chan struct{})
 	m.started = true
+	m.readyCh = readyCh
+	m.readyErr = nil
 	m.mu.Unlock()
 
 	subCtx, cancel := context.WithCancel(context.Background())
@@ -235,19 +243,25 @@ func (m *TerminalMultiplexer) EnsureStarted(ctx context.Context) error {
 		cancel()
 		m.mu.Lock()
 		m.started = false
+		m.readyErr = err
+		m.readyCh = nil
 		m.mu.Unlock()
+		close(readyCh)
 		return err
 	}
 
-	// Wait for the initial {"type":"ready"} control event.
-	readyCh := make(chan struct{}, 1)
 	go func() {
+		readySignaled := false
 		defer func() {
 			m.mu.Lock()
 			m.started = false
+			if !readySignaled {
+				m.readyErr = errors.New("terminal.multiplex stream closed before ready")
+				m.readyCh = nil
+				close(readyCh)
+			}
 			m.mu.Unlock()
 		}()
-		readySignaled := false
 		for raw := range events {
 			var ev struct {
 				Type string `json:"type"`
@@ -255,10 +269,7 @@ func (m *TerminalMultiplexer) EnsureStarted(ctx context.Context) error {
 			if json.Unmarshal(raw, &ev) == nil && ev.Type == "ready" {
 				if !readySignaled {
 					readySignaled = true
-					select {
-					case readyCh <- struct{}{}:
-					default:
-					}
+					close(readyCh)
 				} else {
 					// Reconnected! Replay all active stream subscriptions.
 					m.replayAll()
@@ -271,9 +282,21 @@ func (m *TerminalMultiplexer) EnsureStarted(ctx context.Context) error {
 	m.cancelMux = cancel
 	m.mu.Unlock()
 
+	return m.waitReady(ctx, readyCh)
+}
+
+func (m *TerminalMultiplexer) waitReady(ctx context.Context, readyCh <-chan struct{}) error {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
 	select {
 	case <-readyCh:
-		return nil
+		m.mu.RLock()
+		err := m.readyErr
+		m.mu.RUnlock()
+		return err
 	case <-ctx.Done():
 		return ctx.Err()
 	}

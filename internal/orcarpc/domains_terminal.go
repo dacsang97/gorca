@@ -7,33 +7,38 @@ import (
 )
 
 type TerminalInfo struct {
-	Handle        string `json:"handle"`
-	ID            string `json:"id,omitempty"`
-	WorktreeID    string `json:"worktreeId,omitempty"`
-	Title         string `json:"title,omitempty"`
-	Cwd           string `json:"cwd,omitempty"`
-	Cols          int    `json:"cols,omitempty"`
-	Rows          int    `json:"rows,omitempty"`
-	Command       string `json:"command,omitempty"`
-	ExecutionHost string `json:"executionHost,omitempty"`
-	AgentID       string `json:"agentId,omitempty"`
+	Handle          string `json:"handle"`
+	PtyID           string `json:"ptyId,omitempty"`
+	TabID           string `json:"tabId,omitempty"`
+	LeafID          string `json:"leafId,omitempty"`
+	WorktreeID      string `json:"worktreeId,omitempty"`
+	Title           string `json:"title,omitempty"`
+	Cwd             string `json:"cwd,omitempty"`
+	WorktreePath    string `json:"worktreePath,omitempty"`
+	Command         string `json:"command,omitempty"`
+	ExecutionHostID string `json:"executionHostId,omitempty"`
+	AgentIdentity   string `json:"agentIdentity,omitempty"`
+}
+
+func (t TerminalInfo) DisplayCwd() string {
+	if t.Cwd != "" {
+		return t.Cwd
+	}
+	return t.WorktreePath
 }
 
 type TerminalCreateParams struct {
-	Worktree      string            `json:"worktree,omitempty"`
-	Cwd           string            `json:"cwd,omitempty"`
-	Title         string            `json:"title,omitempty"`
-	Command       string            `json:"command,omitempty"`
-	Cols          int               `json:"cols,omitempty"`
-	Rows          int               `json:"rows,omitempty"`
-	Env           map[string]string `json:"env,omitempty"`
-	ExecutionHost string            `json:"executionHost,omitempty"`
+	Worktree string            `json:"worktree,omitempty"`
+	Cwd      string            `json:"cwd,omitempty"`
+	Title    string            `json:"title,omitempty"`
+	Command  string            `json:"command,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
 }
 
 func (c *Client) TerminalList(ctx context.Context, worktreeID string) ([]TerminalInfo, error) {
 	params := map[string]any{}
 	if worktreeID != "" {
-		params["worktree"] = worktreeID
+		params["worktree"] = WorktreeSelector(worktreeID)
 	}
 	var raw json.RawMessage
 	if err := c.Call(ctx, "terminal.list", params, &raw); err != nil {
@@ -53,14 +58,27 @@ func (c *Client) TerminalList(ctx context.Context, worktreeID string) ([]Termina
 }
 
 func (c *Client) TerminalShow(ctx context.Context, handle string) (*TerminalInfo, error) {
+	var raw json.RawMessage
+	if err := c.Call(ctx, "terminal.show", map[string]any{"terminal": handle}, &raw); err != nil {
+		return nil, err
+	}
+	var wrapped struct {
+		Terminal *TerminalInfo `json:"terminal"`
+	}
+	if json.Unmarshal(raw, &wrapped) == nil && wrapped.Terminal != nil && wrapped.Terminal.Handle != "" {
+		return wrapped.Terminal, nil
+	}
 	var res TerminalInfo
-	if err := c.Call(ctx, "terminal.show", map[string]any{"terminal": handle}, &res); err != nil {
+	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
 }
 
 func (c *Client) TerminalCreate(ctx context.Context, params TerminalCreateParams) (*TerminalInfo, error) {
+	if params.Worktree != "" {
+		params.Worktree = WorktreeSelector(params.Worktree)
+	}
 	var raw json.RawMessage
 	if err := c.Call(ctx, "terminal.create", params, &raw); err != nil {
 		return nil, err
@@ -79,11 +97,21 @@ func (c *Client) TerminalCreate(ctx context.Context, params TerminalCreateParams
 }
 
 func (c *Client) TerminalSplit(ctx context.Context, handle, direction string) (*TerminalInfo, error) {
-	var res TerminalInfo
+	var raw json.RawMessage
 	if err := c.Call(ctx, "terminal.split", map[string]any{
 		"terminal":  handle,
 		"direction": direction,
-	}, &res); err != nil {
+	}, &raw); err != nil {
+		return nil, err
+	}
+	var wrapped struct {
+		Split *TerminalInfo `json:"split"`
+	}
+	if json.Unmarshal(raw, &wrapped) == nil && wrapped.Split != nil && wrapped.Split.Handle != "" {
+		return wrapped.Split, nil
+	}
+	var res TerminalInfo
+	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -101,55 +129,47 @@ func (c *Client) TerminalClearBuffer(ctx context.Context, handle string) error {
 	return c.Call(ctx, "terminal.clearBuffer", map[string]any{"terminal": handle}, nil)
 }
 
-// ClipboardSaveImageResult is returned by clipboard.saveImageAsTempFile (keeps git worktrees clean).
-type ClipboardSaveImageResult struct {
-	Path string `json:"path"`
-}
-
-const clipboardSingleShotLimitBytes = 512 * 1024
+const clipboardMaxBase64ChunkChars = 512 * 1024 // Orca clipboard-params.ts limit (multiple of 4)
 
 // ClipboardSaveImageAsTempFile saves pasted clipboard PNG/JPEG bytes to a temp path outside
-// the git worktree, automatically falling back to chunked upload for images > 512 KiB.
-func (c *Client) ClipboardSaveImageAsTempFile(ctx context.Context, data []byte, mimeType string) (string, error) {
-	if mimeType == "" {
-		mimeType = "image/png"
-	}
-	if len(data) <= clipboardSingleShotLimitBytes {
-		var res ClipboardSaveImageResult
+// the git worktree, automatically falling back to chunked upload when base64 exceeds 512 KiB chars.
+func (c *Client) ClipboardSaveImageAsTempFile(ctx context.Context, data []byte, _ string) (string, error) {
+	b64 := base64.StdEncoding.EncodeToString(data)
+	if len(b64) <= clipboardMaxBase64ChunkChars {
+		var savedPath string
 		err := c.Call(ctx, "clipboard.saveImageAsTempFile", map[string]any{
-			"base64":   base64.StdEncoding.EncodeToString(data),
-			"mimeType": mimeType,
-		}, &res)
-		return res.Path, err
+			"contentBase64": b64,
+		}, &savedPath)
+		return savedPath, err
 	}
 	var started struct {
 		UploadID string `json:"uploadId"`
 	}
 	if err := c.Call(ctx, "clipboard.startImageUpload", map[string]any{
-		"mimeType":  mimeType,
-		"totalSize": len(data),
+		"expectedBase64Length": len(b64),
 	}, &started); err != nil {
 		return "", err
 	}
-	const chunkSize = 256 * 1024
-	for off := 0; off < len(data); off += chunkSize {
-		end := off + chunkSize
-		if end > len(data) {
-			end = len(data)
+	const chunkChars = 256 * 1024 // multiple of 4
+	for off := 0; off < len(b64); off += chunkChars {
+		end := off + chunkChars
+		if end > len(b64) {
+			end = len(b64)
 		}
 		if err := c.Call(ctx, "clipboard.appendImageUploadChunk", map[string]any{
-			"uploadId": started.UploadID,
-			"chunk":    base64.StdEncoding.EncodeToString(data[off:end]),
+			"uploadId":      started.UploadID,
+			"offset":        off,
+			"contentBase64": b64[off:end],
 		}, nil); err != nil {
 			_ = c.Call(ctx, "clipboard.abortImageUpload", map[string]any{"uploadId": started.UploadID}, nil)
 			return "", err
 		}
 	}
-	var committed ClipboardSaveImageResult
+	var savedPath string
 	if err := c.Call(ctx, "clipboard.commitImageUpload", map[string]any{
 		"uploadId": started.UploadID,
-	}, &committed); err != nil {
+	}, &savedPath); err != nil {
 		return "", err
 	}
-	return committed.Path, nil
+	return savedPath, nil
 }

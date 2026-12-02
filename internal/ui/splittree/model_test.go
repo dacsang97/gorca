@@ -112,3 +112,36 @@ func TestSplitTreeTabMoveAndPersistence(t *testing.T) {
 		t.Fatalf("loaded layout mismatch: %+v", loaded)
 	}
 }
+
+func TestSplitTreeSwitchWorkspaceIsolatesTabsAndSplits(t *testing.T) {
+	l := NewDefaultLayout()
+
+	// Space A: split into 2 panes with its own tabs
+	l.SwitchWorkspace("wt-a")
+	l.OpenOrFocusTab(Tab{Kind: TabTerminal, Title: "term-a", WorktreeID: "wt-a", TerminalHandle: "h-a"}, nil)
+	l.SplitPane(l.FocusedPaneID, AxisHorizontal, Tab{Kind: TabEditor, Title: "a.go", WorktreeID: "wt-a", FilePath: "a.go"})
+	l.RightPanelVisible = true
+	if got := len(l.AllPanes()); got != 2 {
+		t.Fatalf("expected 2 panes in wt-a, got %d", got)
+	}
+
+	// Switch to Space B: must start with a clean single-pane empty workbench (never inherit wt-a's tabs)
+	l.SwitchWorkspace("wt-b")
+	if got := len(l.AllPanes()); got != 1 {
+		t.Fatalf("expected 1 pane in fresh wt-b, got %d", got)
+	}
+	if got := len(l.AllPanes()[0].Tabs); got != 0 {
+		t.Fatalf("expected 0 tabs in fresh wt-b, got %d", got)
+	}
+	l.OpenOrFocusTab(Tab{Kind: TabTerminal, Title: "term-b", WorktreeID: "wt-b", TerminalHandle: "h-b"}, nil)
+	l.RightPanelVisible = false
+
+	// Switch back to Space A: restores both panes, tabs, and RightPanelVisible=true
+	l.SwitchWorkspace("wt-a")
+	if got := len(l.AllPanes()); got != 2 || !l.RightPanelVisible {
+		t.Fatalf("expected wt-a 2 panes + RightPanelVisible=true restored, got %d panes visible=%v", len(l.AllPanes()), l.RightPanelVisible)
+	}
+	if l.AllPanes()[0].Tabs[0].TerminalHandle != "h-a" {
+		t.Fatalf("expected wt-a terminal h-a restored, got %+v", l.AllPanes()[0].Tabs)
+	}
+}

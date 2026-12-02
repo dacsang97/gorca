@@ -1,6 +1,9 @@
 package state
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Urgency orders agent/worktree attention identically to Herdr: blocked > done > working > idle.
 type Urgency int
@@ -26,12 +29,12 @@ func (u Urgency) String() string {
 }
 
 func ParseUrgency(status string) Urgency {
-	switch status {
-	case "blocked", "needs_approval", "approval", "waiting_input", "error":
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "blocked", "waiting", "needs_approval", "approval", "waiting_input", "waiting-for-input", "error", "permission", "question":
 		return UrgencyBlocked
 	case "done", "completed", "finished":
 		return UrgencyDone
-	case "working", "running", "streaming", "busy":
+	case "working", "running", "streaming", "busy", "monitoring":
 		return UrgencyWorking
 	default:
 		return UrgencyIdle
@@ -62,9 +65,11 @@ type Worktree struct {
 	Name          string
 	Branch        string
 	Path          string
-	HostKind      string // "local" | "ssh" | "wsl"
-	HostLabel     string
-	Archived      bool
+	HostKind         string // "local" | "ssh" | "wsl"
+	HostLabel        string
+	ParentWorktreeID string
+	IsMain           bool
+	Archived         bool
 	Active        bool
 	RolledUrgency Urgency
 }

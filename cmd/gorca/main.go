@@ -111,29 +111,42 @@ func main() {
 	}
 
 	termMgr := terminalpane.NewManager(nil, terminalpane.ManagerCallbacks{
-		OnOpenSafeURL: func(safeURL string) {
-			_ = mygo.Shell.OpenExternal(safeURL)
-		},
-		OnToast: app.PostToast,
+		OnAppShortcut:  app.HandleAppShortcut,
+		OnOpenSafeURL:  func(safeURL string) { _ = mygo.Shell.OpenExternal(safeURL) },
+		OnOpenFilePath: app.OpenTerminalFileLink,
+		OnTitleChanged: app.UpdateTerminalTitle,
+		OnToast:        app.PostToast,
 	})
-	app.SetTerminalAdapter(
-		func(c *ui.Context, handle string, pal theme.Palette) {
-			terminalpane.Render(c, termMgr.Get(handle), pal)
+	app.SetTerminalAdapter(shell.TerminalAdapter{
+		Render: func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func()) {
+			sess, _, errMsg := termMgr.Status(handle)
+			terminalpane.RenderWithStatus(c, sess, errMsg, pal, onRetry, onNewTerm)
 		},
-		func(ctx context.Context, handle, worktreeID string) {
-			if _, err := termMgr.EnsureAttached(ctx, handle, worktreeID); err != nil {
-				app.PostToast("Attach terminal failed: " + err.Error())
-			}
-			invalidate()
+		Status: func(handle string) (bool, bool, string) {
+			sess, attaching, errMsg := termMgr.Status(handle)
+			return sess != nil && sess.Term != nil, attaching, errMsg
 		},
-		func(handle string) {
+		Attach: func(ctx context.Context, handle, worktreeID string) {
+			termMgr.EnsureAttachedAsync(ctx, handle, worktreeID, func(err error) {
+				if err != nil {
+					log.Printf("gorca: attach terminal %s failed: %v", handle, err)
+					app.PostToast("Attach terminal failed: " + err.Error())
+				}
+				invalidate()
+			})
+		},
+		Detach: func(handle string) {
 			termMgr.Detach(handle)
 		},
-	)
+		ClearErr: func(handle string) {
+			termMgr.ClearError(handle)
+		},
+	})
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 
 	mygo.App.WhenReady(func() {
+		mygo.Theme.SetSource(mygo.ThemeDark)
 		titleStyle := mygo.TitleBarDefault
 		if runtime.GOOS == "darwin" {
 			titleStyle = mygo.TitleBarHiddenInset
@@ -229,10 +242,18 @@ func main() {
 				}()
 			}
 			// Stream orchestration worker dock updates
-			if dockCh, err := client.OrchestrationWorkerDockSubscribe(rootCtx); err == nil {
+			if dockCh, err := client.OrchestrationWorkerDockSubscribe(rootCtx, "default"); err == nil {
 				go func() {
 					for range dockCh {
 						go app.RefreshInitialData(rootCtx)
+					}
+				}()
+			}
+			// Stream session.tabs updates so tabs & split panels stay synced with Orca
+			if tabCh, err := client.SessionTabsSubscribeAll(rootCtx); err == nil && tabCh != nil {
+				go func() {
+					for raw := range tabCh {
+						app.HandleSessionTabsEvent(raw)
 					}
 				}()
 			}

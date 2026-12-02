@@ -3,8 +3,10 @@ package terminalpane
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -36,15 +38,19 @@ type Manager struct {
 	client *orcarpc.Client
 	cb     ManagerCallbacks
 
-	mu       sync.Mutex
-	sessions map[string]*PaneSession
+	mu        sync.Mutex
+	sessions  map[string]*PaneSession
+	attaching map[string]bool
+	errors    map[string]string
 }
 
 func NewManager(client *orcarpc.Client, cb ManagerCallbacks) *Manager {
 	return &Manager{
-		client:   client,
-		cb:       cb,
-		sessions: make(map[string]*PaneSession),
+		client:    client,
+		cb:        cb,
+		sessions:  make(map[string]*PaneSession),
+		attaching: make(map[string]bool),
+		errors:    make(map[string]string),
 	}
 }
 
@@ -60,6 +66,43 @@ func (m *Manager) Get(handle string) *PaneSession {
 	return m.sessions[handle]
 }
 
+// Status reports the live session, whether an attach is currently in flight, and any last error.
+func (m *Manager) Status(handle string) (*PaneSession, bool, string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessions[handle], m.attaching[handle], m.errors[handle]
+}
+
+// ClearError resets a failed attach state so the user can retry.
+func (m *Manager) ClearError(handle string) {
+	m.mu.Lock()
+	delete(m.errors, handle)
+	m.mu.Unlock()
+}
+
+// EnsureAttachedAsync claims the attaching slot synchronously so callers on the UI frame loop
+// can safely trigger lazy attaches without spawning duplicate goroutines.
+func (m *Manager) EnsureAttachedAsync(ctx context.Context, handle, worktreeID string, onDone func(error)) {
+	if handle == "" {
+		return
+	}
+	m.mu.Lock()
+	if _, ok := m.sessions[handle]; ok || m.attaching[handle] {
+		m.mu.Unlock()
+		return
+	}
+	m.attaching[handle] = true
+	delete(m.errors, handle)
+	m.mu.Unlock()
+
+	go func() {
+		_, err := m.attachLockedClaimed(ctx, handle, worktreeID)
+		if onDone != nil {
+			onDone(err)
+		}
+	}()
+}
+
 // EnsureAttached creates or retrieves the *terminal.Terminal attached to handle via terminal.multiplex.
 func (m *Manager) EnsureAttached(ctx context.Context, handle, worktreeID string) (*PaneSession, error) {
 	m.mu.Lock()
@@ -67,11 +110,39 @@ func (m *Manager) EnsureAttached(ctx context.Context, handle, worktreeID string)
 		m.mu.Unlock()
 		return existing, nil
 	}
+	if m.attaching[handle] {
+		m.mu.Unlock()
+		return nil, nil
+	}
+	m.attaching[handle] = true
+	delete(m.errors, handle)
+	m.mu.Unlock()
+
+	return m.attachLockedClaimed(ctx, handle, worktreeID)
+}
+
+func (m *Manager) attachLockedClaimed(ctx context.Context, handle, worktreeID string) (*PaneSession, error) {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
+	m.mu.Lock()
 	client := m.client
 	m.mu.Unlock()
 
+	fail := func(err error) (*PaneSession, error) {
+		m.mu.Lock()
+		delete(m.attaching, handle)
+		if err != nil {
+			m.errors[handle] = err.Error()
+		}
+		m.mu.Unlock()
+		return nil, err
+	}
+
 	if client == nil || client.Mux == nil {
-		return nil, fmt.Errorf("terminalpane: orcad client not connected")
+		return fail(fmt.Errorf("orcad client not connected"))
 	}
 
 	var termRef *terminal.Terminal
@@ -176,7 +247,7 @@ func (m *Manager) EnsureAttached(ctx context.Context, handle, worktreeID string)
 	t, err := terminal.New(opts)
 	if err != nil {
 		_ = conn.Close()
-		return nil, fmt.Errorf("terminalpane: init libghostty-vt terminal: %w", err)
+		return fail(fmt.Errorf("init libghostty-vt terminal: %w", err))
 	}
 	termMu.Lock()
 	termRef = t
@@ -187,13 +258,16 @@ func (m *Manager) EnsureAttached(ctx context.Context, handle, worktreeID string)
 	if err != nil {
 		_ = conn.Close()
 		_ = t.Close()
-		return nil, fmt.Errorf("terminalpane: subscribe %s: %w", handle, err)
+		return fail(fmt.Errorf("subscribe %s: %w", handle, err))
 	}
 	conn.SetStreamID(streamID)
 
 	m.mu.Lock()
+	delete(m.attaching, handle)
+	delete(m.errors, handle)
 	m.sessions[handle] = sess
 	m.mu.Unlock()
+	log.Printf("gorca/term: attached handle=%s worktree=%s streamID=%d", handle, worktreeID, streamID)
 	return sess, nil
 }
 
@@ -202,6 +276,8 @@ func (m *Manager) Detach(handle string) {
 	m.mu.Lock()
 	sess, ok := m.sessions[handle]
 	delete(m.sessions, handle)
+	delete(m.attaching, handle)
+	delete(m.errors, handle)
 	m.mu.Unlock()
 	if !ok || sess == nil {
 		return
@@ -231,7 +307,7 @@ func isAppShortcutAllowedOverTerminal(mods ui.Modifiers, key ui.Key) bool {
 		return false
 	}
 	switch key {
-	case ui.KeyK, ui.KeyP, ui.KeyW, ui.KeyT, ui.KeyD, ui.KeyF, ui.KeyComma, ui.KeyBackslash:
+	case ui.KeyK, ui.KeyP, ui.KeyW, ui.KeyT, ui.KeyD, ui.KeyF, ui.KeyB, ui.KeyO, ui.KeyComma, ui.KeyBackslash:
 		return true
 	default:
 		return false

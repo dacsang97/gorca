@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -37,6 +38,7 @@ type TreeState struct {
 
 func NewTreeState() *TreeState {
 	t := &TreeState{
+		Selected:    -1,
 		children:    make(map[string][]string),
 		isDir:       make(map[string]bool),
 		loadedDirs:  make(map[string]bool),
@@ -48,12 +50,19 @@ func NewTreeState() *TreeState {
 	return t
 }
 
+func (t *TreeState) CurrentWorktreeID() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.WorktreeID
+}
+
 // ResetForWorktree clears cached directory entries when switching to another project/worktree.
 func (t *TreeState) ResetForWorktree(wtID, label, wtPath string) {
 	t.mu.Lock()
 	t.WorktreeID = wtID
 	t.WorktreeLabel = label
 	t.WorktreePath = wtPath
+	t.Selected = -1
 	t.roots = nil
 	t.children = make(map[string][]string)
 	t.isDir = make(map[string]bool)
@@ -117,7 +126,7 @@ func (t *TreeState) SetGitStatus(entries []orcarpc.GitStatusEntry) {
 	t.mu.Lock()
 	t.gitMarks = make(map[string]string, len(entries))
 	for _, e := range entries {
-		t.gitMarks[e.Path] = e.Status
+		t.gitMarks[e.Path] = e.ShortMark()
 	}
 	t.Outline.Generation++
 	t.mu.Unlock()
@@ -151,9 +160,9 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 	wtPath := t.WorktreePath
 	t.mu.RUnlock()
 
-	ui.Column(c).Fill().Background(p.BgSidebar).Children(func() {
+	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
 		// Workspace header & quick toolbar
-		ui.Row(c).FillWidth().Height(34).PaddingX(10).Gap(4).Background(p.BgSidebar).Children(func() {
+		ui.Row(c).FillWidth().Height(34).PaddingX(10).Gap(4).Background(p.BgPanel).Children(func() {
 			title := wtLabel
 			if title == "" && wtPath != "" {
 				title = filepath.Base(wtPath)
@@ -175,7 +184,7 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 					t.NewItemPath = ""
 					t.NewItemModalOpen = true
 				}
-				if iconBtn(c, "↻", p) && cb.OnRefresh != nil {
+				if iconSVGBtn(c, icons.Refresh, p) && cb.OnRefresh != nil {
 					cb.OnRefresh(wtID)
 				}
 			}
@@ -217,6 +226,8 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 		}
 
 		t.Outline.Indent = 14
+		t.Outline.List.SelectionColor = p.BgActive
+		t.Outline.List.SelectionTextColor = p.TextPrimary
 		ui.Outline[string](c, &t.Outline, roots,
 			func(item string) []string {
 				t.mu.Lock()
@@ -249,15 +260,19 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 					row.Background(p.BgHover)
 				}
 				row.Children(func() {
-					badge, badgeCol := fileTypeGlyph(item, isDir, t.Outline.Open.Has(item), p)
-					ui.Text(c, badge).FontSize(11).TextColor(badgeCol)
+					base := path.Base(item)
+					if isDir {
+						ui.Image(c, icons.FolderSVG(base, t.Outline.Open.Has(item), p.IsDark)).Size(15, 15).Shrink(0)
+					} else {
+						ui.Image(c, icons.FileSVG(base, p.IsDark)).Size(15, 15).Shrink(0)
+					}
 					nameCol := p.TextPrimary
 					if mark != "" {
 						nameCol = gitMarkColor(mark, p)
 					} else if isDir {
 						nameCol = p.TextPrimary
 					}
-					ui.Text(c, path.Base(item)).FontSize(12).TextColor(nameCol).SingleLine().FillWidth()
+					ui.Text(c, base).FontSize(12).TextColor(nameCol).SingleLine().FillWidth()
 					if mark != "" {
 						ui.Text(c, mark).FontSize(10).FontWeight(700).TextColor(gitMarkColor(mark, p))
 					}
@@ -321,29 +336,13 @@ func iconBtn(c *ui.Context, label string, p theme.Palette) bool {
 	return b.Clicked()
 }
 
-func fileTypeGlyph(relPath string, isDir, isOpen bool, p theme.Palette) (string, ui.Color) {
-	if isDir {
-		if isOpen {
-			return "📂", p.Accent
-		}
-		return "📁", p.TextSecondary
+func iconSVGBtn(c *ui.Context, svg *ui.SVG, p theme.Palette) bool {
+	b := ui.ButtonBase(c).PaddingX(5).PaddingY(4).Radius(5)
+	if b.Hovered() {
+		b.Background(p.BgHover)
 	}
-	switch strings.ToLower(path.Ext(relPath)) {
-	case ".go":
-		return "go", ui.Hex("#4fd1c5")
-	case ".ts", ".tsx":
-		return "ts", ui.Hex("#60a5fa")
-	case ".js", ".mjs", ".cjs", ".jsx":
-		return "js", ui.Hex("#facc15")
-	case ".json", ".yaml", ".yml", ".toml":
-		return "{}", ui.Hex("#c084fc")
-	case ".md", ".txt":
-		return "md", p.TextSecondary
-	case ".sh", ".ps1":
-		return "$_", ui.Hex("#34d399")
-	default:
-		return "·", p.TextMuted
-	}
+	b.Children(func() { ui.Icon(c, svg).Size(12, 12).TextColor(p.TextSecondary).Shrink(0) })
+	return b.Clicked()
 }
 
 func gitMarkColor(mark string, p theme.Palette) ui.Color {

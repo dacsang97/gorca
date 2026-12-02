@@ -82,6 +82,9 @@ func (c *OrcadTermConn) StreamID() uint32 {
 
 // HandleFrame processes one decoded TerminalStreamFrame from orcad.
 func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
+	if c.streamID.Load() == 0 && frame.StreamID != 0 {
+		c.streamID.Store(frame.StreamID)
+	}
 	switch frame.Opcode {
 	case orcarpc.OpSnapshotStart:
 		var sp orcarpc.SnapshotStartPayload

@@ -114,16 +114,32 @@ func Render(c *ui.Context, doc *DocState, cb Callbacks) {
 	}
 
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		// Breadcrumb & save bar
-		ui.Row(c).FillWidth().Height(28).PaddingX(10).Gap(8).Background(p.BgSurface).Border(1, p.Border).Children(func() {
-			ui.Text(c, doc.FilePath).FontSize(11).TextColor(p.TextSecondary).SingleLine().FillWidth()
+		// Breadcrumb & save bar (clean hairline instead of 4-sided box border)
+		ui.Row(c).FillWidth().Height(30).PaddingX(12).Gap(8).Background(p.BgPanel).Children(func() {
+			ui.Text(c, doc.FilePath).FontSize(11.5).TextColor(p.TextMuted).SingleLine().FillWidth()
 			if doc.Dirty() {
-				ui.Text(c, "Modified").FontSize(10).FontWeight(600).TextColor(p.Warning)
+				ui.Box(c).PaddingX(6).PaddingY(2).Radius(4).Background(p.WarningSoft).Children(func() {
+					ui.Text(c, "Modified").FontSize(10).FontWeight(600).TextColor(p.Warning)
+				})
 			}
-			if ui.Button(c, "Save").Clicked() && cb.OnSave != nil {
+			saveBtn := ui.ButtonBase(c).PaddingX(8).PaddingY(3).Radius(5)
+			if doc.Dirty() {
+				saveBtn.Background(p.AccentSoft)
+			} else if saveBtn.Hovered() {
+				saveBtn.Background(p.BgHover)
+			}
+			saveBtn.Children(func() {
+				col := p.TextSecondary
+				if doc.Dirty() {
+					col = p.Accent
+				}
+				ui.Text(c, "Save ⌘S").FontSize(11).FontWeight(500).TextColor(col)
+			})
+			if saveBtn.Clicked() && cb.OnSave != nil {
 				cb.OnSave(doc, false)
 			}
 		})
+		theme.HDivider(c, p.BorderSubtle)
 
 		// Conflict banner if files.writeIfUnchanged detected concurrent disk edit (e.g. by an agent)
 		if doc.ConflictOpen {
