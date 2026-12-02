@@ -66,6 +66,7 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		return
 	}
 
+	a.Layout.Lock()
 	if a.Layout.Workspaces == nil {
 		a.Layout.Workspaces = make(map[string]*splittree.WorkspaceLayout)
 	}
@@ -82,19 +83,23 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		}
 	}
 	a.Layout.Workspaces[wtID] = ws
+	var activeTabsToActivate []splittree.Tab
 	if a.Layout.ActiveWorkspaceID == wtID {
 		a.Layout.Root = ws.Root
 		a.Layout.FocusedPaneID = ws.FocusedPaneID
 		a.Layout.ZoomedPaneID = ""
 		a.Layout.Validate()
 
-		// Attach active terminal tabs & preload active chat/editor tabs in the visible Space.
 		for _, pane := range a.Layout.AllPanes() {
 			if len(pane.Tabs) > 0 && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
-				tab := pane.Tabs[pane.ActiveTab]
-				a.activateTabContentAsync(tab)
+				activeTabsToActivate = append(activeTabsToActivate, pane.Tabs[pane.ActiveTab])
 			}
 		}
+	}
+	a.Layout.Unlock()
+
+	for _, tab := range activeTabsToActivate {
+		a.activateTabContentAsync(tab)
 	}
 	a.persistLayoutAsync()
 	if a.Invalidate != nil {

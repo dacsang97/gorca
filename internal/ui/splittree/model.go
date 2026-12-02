@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"github.com/dacsang97/gorca/internal/state"
 )
@@ -71,6 +72,8 @@ type WorkspaceLayout struct {
 
 // Layout holds the persisted Gorca workbench geometry (saved to <mygo.PathUserData>/gorca-layout.json).
 type Layout struct {
+	mu                sync.Mutex
+	saveMu            sync.Mutex
 	Root              *Node                       `json:"root"`
 	FocusedPaneID     string                      `json:"focusedPaneId"`
 	ZoomedPaneID      string                      `json:"zoomedPaneId,omitempty"`
@@ -84,6 +87,9 @@ type Layout struct {
 	RightPanelVisible bool                        `json:"rightPanelVisible"`
 	NextSeq           int                         `json:"nextSeq"`
 }
+
+func (l *Layout) Lock()   { l.mu.Lock() }
+func (l *Layout) Unlock() { l.mu.Unlock() }
 
 func NewDefaultLayout() *Layout {
 	l := &Layout{
@@ -543,6 +549,7 @@ func validateNode(n *Node) {
 
 // SaveAtomic writes gorca-layout.json atomically via temp file + rename.
 func (l *Layout) SaveAtomic(path string) error {
+	l.mu.Lock()
 	l.Validate()
 	if l.ActiveWorkspaceID != "" && l.Root != nil {
 		l.Workspaces[l.ActiveWorkspaceID] = &WorkspaceLayout{
@@ -553,11 +560,15 @@ func (l *Layout) SaveAtomic(path string) error {
 			RightPanelSplit:   l.RightPanelSplit,
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	data, err := json.MarshalIndent(l, "", "  ")
+	l.mu.Unlock()
+	if err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(l, "", "  ")
-	if err != nil {
+
+	l.saveMu.Lock()
+	defer l.saveMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	tmp := path + ".tmp"
