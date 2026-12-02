@@ -70,13 +70,13 @@ var Dark = Palette{
 	BgPanel:      ui.Hex("#17191d"),
 	BgSurface:    ui.Hex("#212328"),
 	BgSurfaceAlt: ui.Hex("#2b2e35"),
-	BgHover:      ui.RGBA(255, 255, 255, 14),
-	BgActive:     ui.RGBA(255, 255, 255, 23),
-	BgBadge:      ui.RGBA(255, 255, 255, 18),
+	BgHover:      ui.RGBA(255, 255, 255, 0.055),
+	BgActive:     ui.RGBA(255, 255, 255, 0.095),
+	BgBadge:      ui.RGBA(255, 255, 255, 0.075),
 
-	BorderSubtle: ui.RGBA(255, 255, 255, 22),
-	Border:       ui.RGBA(255, 255, 255, 30),
-	BorderStrong: ui.RGBA(255, 255, 255, 48),
+	BorderSubtle: ui.RGBA(255, 255, 255, 0.085),
+	Border:       ui.RGBA(255, 255, 255, 0.12),
+	BorderStrong: ui.RGBA(255, 255, 255, 0.20),
 	BorderFocus:  ui.Hex("#96b2d7"),
 
 	TextPrimary:   ui.Hex("#eeeeef"),
@@ -85,15 +85,15 @@ var Dark = Palette{
 
 	Accent:      ui.Hex("#96b2d7"),
 	AccentMuted: ui.Hex("#243347"),
-	AccentSoft:  ui.RGBA(150, 178, 215, 34),
+	AccentSoft:  ui.RGBA(150, 178, 215, 0.15),
 	Solid:       ui.Hex("#96b2d7"),
 	SolidText:   ui.Hex("#101114"),
 	Success:     ui.Hex("#52c480"),
-	SuccessSoft: ui.RGBA(82, 196, 128, 32),
+	SuccessSoft: ui.RGBA(82, 196, 128, 0.14),
 	Warning:     ui.Hex("#e5c07b"),
-	WarningSoft: ui.RGBA(229, 192, 123, 34),
+	WarningSoft: ui.RGBA(229, 192, 123, 0.15),
 	Danger:      ui.Hex("#f0705f"),
-	DangerSoft:  ui.RGBA(240, 112, 95, 38),
+	DangerSoft:  ui.RGBA(240, 112, 95, 0.16),
 
 	UrgencyBlocked: ui.Hex("#f0705f"),
 	UrgencyDone:    ui.Hex("#76a8ff"),
@@ -111,13 +111,13 @@ var Light = Palette{
 	BgPanel:      ui.Hex("#ffffff"),
 	BgSurface:    ui.Hex("#f6f6f3"),
 	BgSurfaceAlt: ui.Hex("#eaeae5"),
-	BgHover:      ui.RGBA(0, 0, 0, 12),
-	BgActive:     ui.RGBA(0, 0, 0, 20),
-	BgBadge:      ui.RGBA(0, 0, 0, 14),
+	BgHover:      ui.RGBA(0, 0, 0, 0.047),
+	BgActive:     ui.RGBA(0, 0, 0, 0.08),
+	BgBadge:      ui.RGBA(0, 0, 0, 0.06),
 
-	BorderSubtle: ui.RGBA(0, 0, 0, 22),
-	Border:       ui.RGBA(0, 0, 0, 32),
-	BorderStrong: ui.RGBA(0, 0, 0, 56),
+	BorderSubtle: ui.RGBA(0, 0, 0, 0.09),
+	Border:       ui.RGBA(0, 0, 0, 0.13),
+	BorderStrong: ui.RGBA(0, 0, 0, 0.22),
 	BorderFocus:  ui.Hex("#1f62d0"),
 
 	TextPrimary:   ui.Hex("#1b1b1e"),
@@ -126,15 +126,15 @@ var Light = Palette{
 
 	Accent:      ui.Hex("#1f62d0"),
 	AccentMuted: ui.Hex("#dbeafe"),
-	AccentSoft:  ui.RGBA(31, 98, 208, 24),
+	AccentSoft:  ui.RGBA(31, 98, 208, 0.10),
 	Solid:       ui.Hex("#1b1b1e"),
 	SolidText:   ui.Hex("#ffffff"),
 	Success:     ui.Hex("#1b8a5a"),
-	SuccessSoft: ui.RGBA(27, 138, 90, 24),
+	SuccessSoft: ui.RGBA(27, 138, 90, 0.10),
 	Warning:     ui.Hex("#9a6700"),
-	WarningSoft: ui.RGBA(154, 103, 0, 24),
+	WarningSoft: ui.RGBA(154, 103, 0, 0.10),
 	Danger:      ui.Hex("#c93c2c"),
-	DangerSoft:  ui.RGBA(201, 60, 44, 28),
+	DangerSoft:  ui.RGBA(201, 60, 44, 0.12),
 
 	UrgencyBlocked: ui.Hex("#c93c2c"),
 	UrgencyDone:    ui.Hex("#2f6fe4"),
@@ -213,6 +213,7 @@ func buildUITheme(p Palette) *ui.Theme {
 	t.Text = p.TextPrimary
 	t.TextMuted = p.TextMuted
 	t.Accent = p.Accent
+	t.InactiveAccent = p.BgSurfaceAlt
 	t.Danger = p.Danger
 	t.Warning = p.Warning
 	t.Success = p.Success

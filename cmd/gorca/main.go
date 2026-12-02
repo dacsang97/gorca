@@ -117,20 +117,31 @@ func main() {
 		OnTitleChanged: app.UpdateTerminalTitle,
 		OnToast:        app.PostToast,
 	})
-	app.SetTerminalAdapter(
-		func(c *ui.Context, handle string, pal theme.Palette) {
-			terminalpane.Render(c, termMgr.Get(handle), pal)
+	app.SetTerminalAdapter(shell.TerminalAdapter{
+		Render: func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func()) {
+			sess, _, errMsg := termMgr.Status(handle)
+			terminalpane.RenderWithStatus(c, sess, errMsg, pal, onRetry, onNewTerm)
 		},
-		func(ctx context.Context, handle, worktreeID string) {
-			if _, err := termMgr.EnsureAttached(ctx, handle, worktreeID); err != nil {
-				app.PostToast("Attach terminal failed: " + err.Error())
-			}
-			invalidate()
+		Status: func(handle string) (bool, bool, string) {
+			sess, attaching, errMsg := termMgr.Status(handle)
+			return sess != nil && sess.Term != nil, attaching, errMsg
 		},
-		func(handle string) {
+		Attach: func(ctx context.Context, handle, worktreeID string) {
+			termMgr.EnsureAttachedAsync(ctx, handle, worktreeID, func(err error) {
+				if err != nil {
+					log.Printf("gorca: attach terminal %s failed: %v", handle, err)
+					app.PostToast("Attach terminal failed: " + err.Error())
+				}
+				invalidate()
+			})
+		},
+		Detach: func(handle string) {
 			termMgr.Detach(handle)
 		},
-	)
+		ClearErr: func(handle string) {
+			termMgr.ClearError(handle)
+		},
+	})
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 

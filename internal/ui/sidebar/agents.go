@@ -129,20 +129,20 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 					ui.Text(c, agentShortTag(a.Provider)).FontSize(10).FontWeight(700).TextColor(p.TextMuted)
 
 					ui.Column(c).FillWidth().Gap(1).Children(func() {
-						title := a.Name
+						title := cleanAgentTitle(a.Name)
 						if title == "" {
-							title = a.Provider
+							title = cleanAgentTitle(a.Provider)
 						}
 						if title == "" {
 							title = a.ID
 						}
 						ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(p.TextPrimary).SingleLine()
 						sub := a.WorktreeName
-						if a.Summary != "" {
+						if cleanedSummary := cleanAgentTitle(a.Summary); cleanedSummary != "" {
 							if sub != "" {
-								sub += " · " + a.Summary
+								sub += " · " + cleanedSummary
 							} else {
-								sub = a.Summary
+								sub = cleanedSummary
 							}
 						}
 						if sub != "" {
@@ -181,6 +181,10 @@ func agentShortTag(provider string) string {
 		return "cc"
 	case "codex":
 		return "cx"
+	case "antigravity", "agy":
+		return "agy"
+	case "omp", "oh-my-pi":
+		return "omp"
 	case "gemini":
 		return "gm"
 	case "cursor":
@@ -192,11 +196,29 @@ func agentShortTag(provider string) string {
 	case "":
 		return "ag"
 	default:
-		if len(provider) >= 2 {
-			return strings.ToLower(provider[:2])
+		if len(provider) >= 3 {
+			return strings.ToLower(provider[:3])
 		}
 		return strings.ToLower(provider)
 	}
+}
+
+// cleanAgentTitle removes non-printable / variation-selector / emoji glyphs that render as missing tofu boxes.
+func cleanAgentTitle(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '\n' || r == '\r' || r == '\t' {
+			b.WriteByte(' ')
+			continue
+		}
+		// Strip pictographs / dingbats / variation selectors / braille spinners
+		if (r >= 0x2600 && r <= 0x28FF) || (r >= 0xFE00 && r <= 0xFE0F) || r >= 0x1F000 {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(strings.Join(strings.Fields(b.String()), " "))
 }
 
 func formatElapsed(t time.Time) string {

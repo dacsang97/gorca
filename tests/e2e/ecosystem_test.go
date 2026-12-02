@@ -12,6 +12,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
+	"github.com/dacsang97/gorca/internal/ui/terminalpane"
 )
 
 // TestEcosystemCompatibilitySuite verifies live end-to-end compatibility between Gorca's
@@ -344,5 +345,19 @@ func TestAttachRunningDesktopOrca(t *testing.T) {
 			t.Fatalf("files.readDir(%s) failed: %v", wts[0].ID, err)
 		}
 		t.Logf("explorer readDir(%q) OK: %d entries", wts[0].Label(), len(entries))
+		terms, err := cl.TerminalList(ctx, wts[0].ID)
+		if err != nil {
+			t.Fatalf("terminal.list(%s) failed: %v", wts[0].ID, err)
+		}
+		t.Logf("terminal.list(%q) OK: %d terminals", wts[0].Label(), len(terms))
+		if len(terms) > 0 {
+			mgr := terminalpane.NewManager(cl, terminalpane.ManagerCallbacks{})
+			defer mgr.CloseAll()
+			sess, err := mgr.EnsureAttached(ctx, terms[0].Handle, wts[0].ID)
+			if err != nil {
+				t.Fatalf("EnsureAttached(%s) failed: %v", terms[0].Handle, err)
+			}
+			t.Logf("EnsureAttached(%s) OK: term=%v streamID=%d", terms[0].Handle, sess.Term != nil, sess.Conn.StreamID())
+		}
 	}
 }

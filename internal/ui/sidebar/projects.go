@@ -238,7 +238,9 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 
 func unusualBranchTail(branch, title string) string {
 	b := strings.TrimSpace(branch)
-	if b == "" || b == "main" || b == "master" || b == title {
+	b = strings.TrimPrefix(b, "refs/heads/")
+	b = strings.TrimPrefix(b, "refs/remotes/origin/")
+	if b == "" || b == "main" || b == "master" || b == title || strings.EqualFold(b, title) {
 		return ""
 	}
 	if len(b) > 14 {

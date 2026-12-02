@@ -37,6 +37,7 @@ type TreeState struct {
 
 func NewTreeState() *TreeState {
 	t := &TreeState{
+		Selected:    -1,
 		children:    make(map[string][]string),
 		isDir:       make(map[string]bool),
 		loadedDirs:  make(map[string]bool),
@@ -48,12 +49,19 @@ func NewTreeState() *TreeState {
 	return t
 }
 
+func (t *TreeState) CurrentWorktreeID() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.WorktreeID
+}
+
 // ResetForWorktree clears cached directory entries when switching to another project/worktree.
 func (t *TreeState) ResetForWorktree(wtID, label, wtPath string) {
 	t.mu.Lock()
 	t.WorktreeID = wtID
 	t.WorktreeLabel = label
 	t.WorktreePath = wtPath
+	t.Selected = -1
 	t.roots = nil
 	t.children = make(map[string][]string)
 	t.isDir = make(map[string]bool)
@@ -217,6 +225,8 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 		}
 
 		t.Outline.Indent = 14
+		t.Outline.List.SelectionColor = p.BgActive
+		t.Outline.List.SelectionTextColor = p.TextPrimary
 		ui.Outline[string](c, &t.Outline, roots,
 			func(item string) []string {
 				t.mu.Lock()

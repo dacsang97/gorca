@@ -10,9 +10,27 @@ import (
 
 // Render draws the live libghostty-vt terminal view with a Herdr-style inline scrollback find bar.
 func Render(c *ui.Context, sess *PaneSession, pal theme.Palette) {
+	RenderWithStatus(c, sess, "", pal, nil, nil)
+}
+
+// RenderWithStatus renders the terminal or an actionable error/connecting placeholder.
+func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme.Palette, onRetry, onNewTerm func()) {
 	if sess == nil || sess.Term == nil {
-		ui.Column(c).Fill().Padding(20).Gap(6).Background(pal.BgPanel).Children(func() {
-			ui.Text(c, "Connecting to terminal stream…").FontSize(12).TextColor(pal.TextMuted)
+		ui.Column(c).Fill().Padding(24).Gap(10).Background(pal.BgPanel).Children(func() {
+			if errMsg != "" {
+				ui.Text(c, "Could not attach terminal").FontSize(13).FontWeight(600).TextColor(pal.Danger)
+				ui.Text(c, errMsg).FontSize(11.5).TextColor(pal.TextSecondary)
+				ui.Row(c).Gap(8).Children(func() {
+					if onRetry != nil && ui.Button(c, "Retry Attach").Clicked() {
+						onRetry()
+					}
+					if onNewTerm != nil && ui.PrimaryButton(c, "New Terminal").Clicked() {
+						onNewTerm()
+					}
+				})
+			} else {
+				ui.Text(c, "Connecting to terminal stream…").FontSize(12).TextColor(pal.TextMuted)
+			}
 		})
 		return
 	}

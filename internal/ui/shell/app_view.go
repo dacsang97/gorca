@@ -67,19 +67,21 @@ type App struct {
 	RightTab  RightPanelTab
 	ThemeMode theme.Mode
 
-	TermManager *terminalpaneManagerAdapter
+	TermManager *TerminalAdapter
 	Chats       map[string]*chatpane.SessionState
 	Docs        map[string]*editorpane.DocState
 	Diffs       map[string]*gitpane.DiffReviewState
 	Comments    map[string][]gitpane.ReviewComment
 }
 
-// terminalpaneManagerAdapter decouples headless shell tests (which don't load libghostty-vt)
+// TerminalAdapter decouples headless shell tests (which don't load libghostty-vt)
 // from live desktop terminal sessions.
-type terminalpaneManagerAdapter struct {
-	renderFn func(c *ui.Context, handle string, pal theme.Palette)
-	attachFn func(ctx context.Context, handle, worktreeID string)
-	detachFn func(handle string)
+type TerminalAdapter struct {
+	Render   func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func())
+	Status   func(handle string) (connected bool, attaching bool, errMsg string)
+	Attach   func(ctx context.Context, handle, worktreeID string)
+	Detach   func(handle string)
+	ClearErr func(handle string)
 }
 
 func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
@@ -107,12 +109,8 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 	}
 }
 
-func (a *App) SetTerminalAdapter(renderFn func(*ui.Context, string, theme.Palette), attachFn func(context.Context, string, string), detachFn func(string)) {
-	a.TermManager = &terminalpaneManagerAdapter{
-		renderFn: renderFn,
-		attachFn: attachFn,
-		detachFn: detachFn,
-	}
+func (a *App) SetTerminalAdapter(adapter TerminalAdapter) {
+	a.TermManager = &adapter
 }
 
 func (a *App) SetClient(c *orcarpc.Client) {
@@ -435,8 +433,8 @@ func (a *App) closeActiveTab() {
 		return
 	}
 	if removed, ok := a.Layout.CloseTab(pane.PaneID, pane.ActiveTab); ok {
-		if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.detachFn != nil {
-			a.TermManager.detachFn(removed.TerminalHandle)
+		if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
+			a.TermManager.Detach(removed.TerminalHandle)
 		}
 		a.persistLayoutAsync()
 	}
@@ -496,8 +494,9 @@ func (a *App) renderSheetTopBar(c *ui.Context, snap state.Snapshot, p theme.Pale
 			if spaceLabel == "" && wt.Path != "" {
 				spaceLabel = filepath.Base(wt.Path)
 			}
-			if wt.Branch != "" && wt.Branch != spaceLabel {
-				branchLabel = wt.Branch
+			br := cleanBranchRef(wt.Branch)
+			if br != "" && br != spaceLabel && br != wt.Name {
+				branchLabel = br
 			}
 		}
 
@@ -654,8 +653,8 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				}, func(t splittree.Tab) bool {
 					return t.Kind == splittree.TabTerminal && t.TerminalHandle == ag.TerminalHandle
 				})
-				if a.TermManager != nil && a.TermManager.attachFn != nil {
-					go a.TermManager.attachFn(context.Background(), ag.TerminalHandle, ag.WorktreeID)
+				if a.TermManager != nil && a.TermManager.Attach != nil {
+					a.TermManager.Attach(context.Background(), ag.TerminalHandle, ag.WorktreeID)
 				}
 			} else if ag.SessionID != "" {
 				a.openChatTab(ag.WorktreeID, ag.SessionID, 1, ag.Provider, ag.Name)
@@ -708,8 +707,9 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			if len(leaf.Tabs) > 0 && leaf.ActiveTab >= 0 && leaf.ActiveTab < len(leaf.Tabs) {
 				if wt, ok := snap.WorktreeByID[leaf.Tabs[leaf.ActiveTab].WorktreeID]; ok {
 					ctxTail = wt.Name
-					if wt.Branch != "" && wt.Branch != "main" && wt.Branch != "master" && wt.Branch != wt.Name {
-						ctxTail += " · " + wt.Branch
+					br := cleanBranchRef(wt.Branch)
+					if br != "" && br != "main" && br != "master" && br != wt.Name {
+						ctxTail += " · " + br
 					}
 				}
 			}
@@ -726,8 +726,8 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 				},
 				OnClose: func(paneID string, idx int) {
 					if removed, ok := a.Layout.CloseTab(paneID, idx); ok {
-						if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.detachFn != nil {
-							a.TermManager.detachFn(removed.TerminalHandle)
+						if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
+							a.TermManager.Detach(removed.TerminalHandle)
 						}
 						a.persistLayoutAsync()
 					}
@@ -771,8 +771,29 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			tab := leaf.Tabs[leaf.ActiveTab]
 			switch tab.Kind {
 			case splittree.TabTerminal:
-				if a.TermManager != nil && a.TermManager.renderFn != nil && tab.TerminalHandle != "" {
-					a.TermManager.renderFn(c, tab.TerminalHandle, p)
+				if a.TermManager != nil && a.TermManager.Render != nil && tab.TerminalHandle != "" {
+					if a.TermManager.Status != nil && a.TermManager.Attach != nil && a.Client() != nil {
+						connected, attaching, errMsg := a.TermManager.Status(tab.TerminalHandle)
+						if !connected && !attaching && errMsg == "" {
+							a.TermManager.Attach(context.Background(), tab.TerminalHandle, tab.WorktreeID)
+						}
+					}
+					handle := tab.TerminalHandle
+					wtID := tab.WorktreeID
+					paneID := leaf.PaneID
+					a.TermManager.Render(c, handle, p,
+						func() {
+							if a.TermManager.ClearErr != nil {
+								a.TermManager.ClearErr(handle)
+							}
+							if a.TermManager.Attach != nil {
+								a.TermManager.Attach(context.Background(), handle, wtID)
+							}
+						},
+						func() {
+							a.createTerminalTabAsync(paneID, wtID)
+						},
+					)
 				} else {
 					a.renderWelcomeWorkbench(c, snap, leaf.PaneID, p)
 				}
@@ -1283,6 +1304,8 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 		}
 		a.Store.Enqueue(state.Event{Kind: state.EventProjectsReplaced, Projects: projs})
 	}
+	a.reconcileRestoredTerminals(ctx, cl)
+
 	var loadedWts []state.Worktree
 	if wts, err := cl.WorktreeList(ctx); err == nil {
 		items := make([]state.Worktree, 0, len(wts))
@@ -1296,7 +1319,7 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 				RepoID:   w.RepoID,
 				RepoName: repoName,
 				Name:     w.Label(),
-				Branch:   w.Branch,
+				Branch:   cleanBranchRef(w.Branch),
 				Path:     w.Path,
 				HostKind: w.DerivedHostKind(),
 				Archived: w.ArchivedFlag(),
@@ -1313,10 +1336,22 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 				}
 			}
 		} else if cur != "" {
+			found := false
 			for _, it := range items {
 				if it.ID == cur {
-					a.activateWorktreeInfo(it)
+					found = true
+					if a.Explorer.CurrentWorktreeID() != cur {
+						a.activateWorktreeInfo(it)
+					}
 					break
+				}
+			}
+			if !found && len(items) > 0 {
+				for _, it := range items {
+					if !it.Archived {
+						a.activateWorktreeInfo(it)
+						break
+					}
 				}
 			}
 		}
@@ -1389,8 +1424,84 @@ func (a *App) activateWorktreeInfo(wt state.Worktree) {
 	}()
 }
 
+// reconcileRestoredTerminals verifies terminal tabs loaded from gorca-layout.json against
+// live PTYs on orcad, clears dead handles so panes never hang on "Connecting to terminal stream…",
+// and immediately attaches live active terminal tabs.
+func (a *App) reconcileRestoredTerminals(ctx context.Context, cl *orcarpc.Client) {
+	terms, err := cl.TerminalList(ctx, "")
+	if err != nil {
+		return
+	}
+	liveByHandle := make(map[string]orcarpc.TerminalInfo, len(terms))
+	for _, t := range terms {
+		if t.Handle != "" {
+			liveByHandle[t.Handle] = t
+		}
+	}
+
+	changed := false
+	for _, pane := range a.Layout.AllPanes() {
+		if len(pane.Tabs) == 0 {
+			continue
+		}
+		kept := make([]splittree.Tab, 0, len(pane.Tabs))
+		for _, tab := range pane.Tabs {
+			if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+				if live, ok := liveByHandle[tab.TerminalHandle]; ok {
+					if (tab.Title == "" || tab.Title == "Terminal") && live.Title != "" {
+						tab.Title = live.Title
+						changed = true
+					}
+					if tab.WorktreeID == "" && live.WorktreeID != "" {
+						tab.WorktreeID = live.WorktreeID
+						changed = true
+					}
+					kept = append(kept, tab)
+				} else {
+					changed = true
+				}
+				continue
+			}
+			kept = append(kept, tab)
+		}
+		if len(kept) == 0 {
+			kept = []splittree.Tab{{
+				ID:    pane.Tabs[0].ID,
+				Kind:  splittree.TabTerminal,
+				Title: "Terminal",
+			}}
+		}
+		pane.Tabs = kept
+		if pane.ActiveTab < 0 {
+			pane.ActiveTab = 0
+		}
+		if pane.ActiveTab >= len(pane.Tabs) {
+			pane.ActiveTab = len(pane.Tabs) - 1
+		}
+		active := pane.Tabs[pane.ActiveTab]
+		if active.Kind == splittree.TabTerminal && active.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Attach != nil {
+			a.TermManager.Attach(ctx, active.TerminalHandle, active.WorktreeID)
+		}
+	}
+
+	if changed {
+		a.persistLayoutAsync()
+		if a.Invalidate != nil {
+			a.Invalidate()
+		}
+	}
+}
+
+func cleanBranchRef(b string) string {
+	b = strings.TrimSpace(b)
+	b = strings.TrimPrefix(b, "refs/heads/")
+	b = strings.TrimPrefix(b, "refs/remotes/origin/")
+	b = strings.TrimPrefix(b, "refs/remotes/")
+	return b
+}
+
 // hydrateWorktreeTerminals checks for already-running live PTYs in the selected worktree
-// and attaches the first one if the focused pane only has an empty welcome placeholder.
+// and focuses or attaches one cleanly when switching spaces or opening the workbench.
 func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, wtID string) {
 	terms, err := cl.TerminalList(ctx, wtID)
 	if err != nil || len(terms) == 0 {
@@ -1400,11 +1511,29 @@ func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, 
 	if pane == nil {
 		return
 	}
-	// Only auto-attach into the placeholder welcome tab so we never clobber user tabs.
-	isPlaceholder := len(pane.Tabs) == 0 || (len(pane.Tabs) == 1 && pane.Tabs[0].Kind == splittree.TabTerminal && pane.Tabs[0].TerminalHandle == "")
-	if !isPlaceholder {
-		return
+
+	// If this pane already has a tab for one of this worktree's live terminals, focus & attach it.
+	liveSet := make(map[string]orcarpc.TerminalInfo, len(terms))
+	for _, t := range terms {
+		if t.Handle != "" {
+			liveSet[t.Handle] = t
+		}
 	}
+	for i, tab := range pane.Tabs {
+		if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+			if _, ok := liveSet[tab.TerminalHandle]; ok {
+				pane.ActiveTab = i
+				if a.TermManager != nil && a.TermManager.Attach != nil {
+					a.TermManager.Attach(ctx, tab.TerminalHandle, wtID)
+				}
+				if a.Invalidate != nil {
+					a.Invalidate()
+				}
+				return
+			}
+		}
+	}
+
 	first := terms[0]
 	if first.Handle == "" {
 		return
@@ -1413,10 +1542,10 @@ func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, 
 	if title == "" {
 		title = "Terminal"
 	}
-	if a.TermManager != nil && a.TermManager.attachFn != nil {
-		a.TermManager.attachFn(ctx, first.Handle, wtID)
+	if a.TermManager != nil && a.TermManager.Attach != nil {
+		a.TermManager.Attach(ctx, first.Handle, wtID)
 	}
-	if len(pane.Tabs) == 1 && pane.Tabs[0].TerminalHandle == "" {
+	if len(pane.Tabs) == 1 && pane.Tabs[0].Kind == splittree.TabTerminal && pane.Tabs[0].TerminalHandle == "" {
 		pane.Tabs[0] = splittree.Tab{
 			ID:             pane.Tabs[0].ID,
 			Kind:           splittree.TabTerminal,
@@ -1424,14 +1553,18 @@ func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, 
 			WorktreeID:     wtID,
 			TerminalHandle: first.Handle,
 		}
+		pane.ActiveTab = 0
 	} else {
 		a.Layout.OpenOrFocusTab(splittree.Tab{
 			Kind:           splittree.TabTerminal,
 			Title:          title,
 			WorktreeID:     wtID,
 			TerminalHandle: first.Handle,
-		}, nil)
+		}, func(t splittree.Tab) bool {
+			return t.Kind == splittree.TabTerminal && t.TerminalHandle == first.Handle
+		})
 	}
+	a.persistLayoutAsync()
 	if a.Invalidate != nil {
 		a.Invalidate()
 	}
@@ -1492,8 +1625,8 @@ func (a *App) createTerminalTabAsync(paneID, wtID string) {
 		if title == "" {
 			title = "Terminal"
 		}
-		if a.TermManager != nil && a.TermManager.attachFn != nil {
-			a.TermManager.attachFn(context.Background(), info.Handle, wtID)
+		if a.TermManager != nil && a.TermManager.Attach != nil {
+			a.TermManager.Attach(context.Background(), info.Handle, wtID)
 		}
 		a.Layout.FocusedPaneID = paneID
 		// Replace empty placeholder welcome tab cleanly if present

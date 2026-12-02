@@ -199,14 +199,14 @@ func renderSidebarFooter(c *ui.Context, snap state.Snapshot, p theme.Palette, cb
 			hostLabel = "orcad offline"
 		}
 
-		hostBtn := ui.ButtonBase(c).PaddingX(7).PaddingY(4).Radius(6).FillWidth()
+		hostBtn := ui.ButtonBase(c).PaddingX(7).PaddingY(4).Radius(6)
 		if hostBtn.Hovered() {
 			hostBtn.Background(p.BgHover)
 		}
 		hostBtn.Children(func() {
-			ui.Row(c).FillWidth().Gap(6).Children(func() {
+			ui.Row(c).Gap(6).Children(func() {
 				ui.Box(c).Width(7).Height(7).Radius(4).Background(dotCol)
-				ui.Text(c, hostLabel).FontSize(11).FontWeight(500).TextColor(p.TextSecondary).SingleLine().FillWidth()
+				ui.Text(c, hostLabel).FontSize(11).FontWeight(500).TextColor(p.TextSecondary).SingleLine()
 				if snap.Runtime.Connected {
 					ui.Text(c, "▾").FontSize(10).TextColor(p.TextMuted)
 				}
@@ -219,6 +219,8 @@ func renderSidebarFooter(c *ui.Context, snap state.Snapshot, p theme.Palette, cb
 				cb.OnCycleHostFilter()
 			}
 		}
+
+		ui.Box(c).FillWidth()
 
 		// Mobile Pair QR icon button
 		pairBtn := ui.ButtonBase(c).PaddingX(6).PaddingY(4).Radius(6)
