@@ -86,7 +86,7 @@ var Dark = Palette{
 	Accent:      ui.Hex("#96b2d7"),
 	AccentMuted: ui.Hex("#243347"),
 	AccentSoft:  ui.RGBA(150, 178, 215, 34),
-	Solid:       ui.Hex("#eeeeef"),
+	Solid:       ui.Hex("#96b2d7"),
 	SolidText:   ui.Hex("#101114"),
 	Success:     ui.Hex("#52c480"),
 	SuccessSoft: ui.RGBA(82, 196, 128, 32),
@@ -184,6 +184,54 @@ func (p Palette) UrgencyColor(u state.Urgency) ui.Color {
 	default:
 		return p.UrgencyIdle
 	}
+}
+
+var (
+	darkUITheme  = buildUITheme(Dark)
+	lightUITheme = buildUITheme(Light)
+)
+
+func buildUITheme(p Palette) *ui.Theme {
+	var t *ui.Theme
+	if p.IsDark {
+		t = ui.DarkTheme()
+		t.AccentHover = ui.Hex("#a9c2e3")
+		t.AccentPressed = ui.Hex("#7d9cc7")
+		t.AccentText = ui.Hex("#101114")
+	} else {
+		t = ui.LightTheme()
+		t.AccentHover = ui.Hex("#1a55b8")
+		t.AccentPressed = ui.Hex("#154699")
+		t.AccentText = ui.Hex("#ffffff")
+	}
+	t.Dark = p.IsDark
+	t.Background = p.BgPanel
+	t.Surface = p.BgSurface
+	t.SurfaceHover = p.BgSurfaceAlt
+	t.SurfacePressed = p.BgActive
+	t.Border = p.Border
+	t.Text = p.TextPrimary
+	t.TextMuted = p.TextMuted
+	t.Accent = p.Accent
+	t.Danger = p.Danger
+	t.Warning = p.Warning
+	t.Success = p.Success
+	t.Selection = p.AccentMuted
+	t.Focus = p.Accent
+	t.Inverse = p.BgSurfaceAlt
+	t.InverseText = p.TextPrimary
+	t.Radius = 7
+	return t
+}
+
+// UITheme returns the matching MyGo *ui.Theme so every built-in widget
+// (Button, PrimaryButton, TextInput, TextAreaBuffer, Modal, Command Palette, Editor, DiffView, Scrollbar)
+// strictly follows Gorca's Dark / Light appearance instead of defaulting to LightTheme.
+func (p Palette) UITheme() *ui.Theme {
+	if p.IsDark {
+		return darkUITheme
+	}
+	return lightUITheme
 }
 
 // HDivider draws a crisp 1px horizontal hairline divider.

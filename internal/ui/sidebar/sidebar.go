@@ -87,7 +87,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 		if runtime.GOOS == "darwin" {
 			leftPad = 76
 		}
-		ui.Row(c).FillWidth().Height(44).PaddingLeft(leftPad).PaddingRight(10).Gap(6).Children(func() {
+		ui.Row(c).FillWidth().Height(44).PaddingLeft(leftPad).PaddingRight(10).Gap(6).DragWindow().Children(func() {
 			ui.Box(c).FillWidth()
 			colBtn := ui.ButtonBase(c).Width(26).Height(26).Radius(6)
 			if colBtn.Hovered() {

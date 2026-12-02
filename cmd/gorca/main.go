@@ -135,6 +135,7 @@ func main() {
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 
 	mygo.App.WhenReady(func() {
+		mygo.Theme.SetSource(mygo.ThemeDark)
 		titleStyle := mygo.TitleBarDefault
 		if runtime.GOOS == "darwin" {
 			titleStyle = mygo.TitleBarHiddenInset

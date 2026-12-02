@@ -297,6 +297,7 @@ func (a *App) View(c *ui.Context) {
 		systemDark = mygo.Theme.IsDark()
 	}
 	pal := theme.ForMode(a.ThemeMode, systemDark)
+	c.SetTheme(pal.UITheme())
 
 	a.handleGlobalShortcuts(c, snap)
 
@@ -341,6 +342,16 @@ func (a *App) View(c *ui.Context) {
 		Palette: pal,
 		OnChangeTheme: func(mode theme.Mode) {
 			a.ThemeMode = mode
+			if mygo.App.IsReady() {
+				switch mode {
+				case theme.ModeDark:
+					mygo.Theme.SetSource(mygo.ThemeDark)
+				case theme.ModeLight:
+					mygo.Theme.SetSource(mygo.ThemeLight)
+				default:
+					mygo.Theme.SetSource(mygo.ThemeSystem)
+				}
+			}
 		},
 		OnAddSSH: func(target orcarpc.SSHTarget) {
 			go a.addSSHTarget(target)
@@ -472,7 +483,7 @@ func (a *App) renderRightChromeAndSheet(c *ui.Context, snap state.Snapshot, p th
 }
 
 func (a *App) renderSheetTopBar(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	ui.Row(c).FillWidth().Height(44).PaddingLeft(6).PaddingRight(4).Gap(6).Background(p.BgChrome).Children(func() {
+	ui.Row(c).FillWidth().Height(44).PaddingLeft(6).PaddingRight(4).Gap(6).Background(p.BgChrome).DragWindow().Children(func() {
 		// Active space breadcrumb pill (click to open folder / switch space)
 		wt, hasWT := snap.WorktreeByID[snap.ActiveWorktreeID]
 		spaceLabel := "Open Project Folder…"
