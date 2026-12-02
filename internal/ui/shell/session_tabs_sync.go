@@ -107,6 +107,8 @@ func (a *App) activateTabContentAsync(tab splittree.Tab) {
 	case splittree.TabTerminal:
 		if tab.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Attach != nil {
 			a.TermManager.Attach(context.Background(), tab.TerminalHandle, tab.WorktreeID)
+		} else if tab.RemoteTabID != "" && tab.WorktreeID != "" {
+			a.wakeSessionTabAsync(tab)
 		}
 	case splittree.TabEditor:
 		if tab.FilePath != "" {
@@ -120,6 +122,36 @@ func (a *App) activateTabContentAsync(tab splittree.Tab) {
 			a.openChatTab(tab.WorktreeID, tab.SessionID, 1, "", tab.Title)
 		}
 	}
+}
+
+// wakeSessionTabAsync activates a slept Orca terminal tab so orcad spawns/restores its PTY,
+// then re-syncs session.tabs.list + terminal.list to obtain the live TerminalHandle.
+func (a *App) wakeSessionTabAsync(tab splittree.Tab) {
+	if tab.RemoteTabID == "" || tab.WorktreeID == "" {
+		return
+	}
+	cl := a.Client()
+	if cl == nil {
+		return
+	}
+	key := tab.WorktreeID + "::" + tab.RemoteTabID
+	a.mu.Lock()
+	if a.wakingTabs[key] {
+		a.mu.Unlock()
+		return
+	}
+	a.wakingTabs[key] = true
+	a.mu.Unlock()
+
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			delete(a.wakingTabs, key)
+			a.mu.Unlock()
+		}()
+		_, _ = cl.SessionTabsActivate(context.Background(), tab.WorktreeID, tab.RemoteTabID, tab.LeafID)
+		_ = a.syncWorktreeSessionTabs(context.Background(), cl, tab.WorktreeID)
+	}()
 }
 
 // HandleSessionTabsEvent processes live `session.tabs.subscribeAll` updates from orcad.

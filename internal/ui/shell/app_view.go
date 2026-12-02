@@ -51,6 +51,7 @@ type App struct {
 	mu            sync.RWMutex
 	client        *orcarpc.Client
 	pendingToasts []string
+	wakingTabs    map[string]bool
 
 	AddPathModalOpen bool
 	AddPathInput     string
@@ -106,6 +107,7 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		Docs:       make(map[string]*editorpane.DocState),
 		Diffs:      make(map[string]*gitpane.DiffReviewState),
 		Comments:   make(map[string][]gitpane.ReviewComment),
+		wakingTabs: make(map[string]bool),
 	}
 }
 
@@ -808,6 +810,14 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 						func() {
 							a.createTerminalTabAsync(paneID, wtID)
 						},
+					)
+				} else if tab.RemoteTabID != "" && tab.WorktreeID != "" && a.TermManager != nil && a.TermManager.Render != nil {
+					a.wakeSessionTabAsync(tab)
+					wtID := tab.WorktreeID
+					paneID := leaf.PaneID
+					a.TermManager.Render(c, "", p,
+						func() { a.wakeSessionTabAsync(tab) },
+						func() { a.createTerminalTabAsync(paneID, wtID) },
 					)
 				} else {
 					a.renderWelcomeWorkbench(c, snap, leaf.PaneID, p)
