@@ -151,7 +151,37 @@ func TestEcosystemCompatibilitySuite(t *testing.T) {
 	if err != nil || !strings.Contains(fileRes.Content, "line1") {
 		t.Fatalf("files.read hello.txt failed: res=%+v err=%v", fileRes, err)
 	}
-	t.Logf("files.readDir + files.read OK (root=%d, sub=%d)", len(rootEntries), len(subEntries))
+	// Verify fixed files.searchPaths (limit<=32 + files[].relativePath) and files.search (files[].matches[])
+	foundPaths, err := cl.FilesSearchPaths(ctx, wtID, "hello", 32)
+	if err != nil || len(foundPaths) == 0 {
+		t.Fatalf("files.searchPaths failed: paths=%v err=%v", foundPaths, err)
+	}
+	foundMatches, err := cl.FilesSearch(ctx, wtID, "line1", 50)
+	if err != nil || len(foundMatches) == 0 {
+		t.Fatalf("files.search failed: matches=%+v err=%v", foundMatches, err)
+	}
+	// Verify fixed files.writeIfUnchanged using exact Orca FNV DiskBaselineSignature
+	wres, err := cl.FilesWriteIfUnchanged(ctx, wtID, "hello.txt", "line1\nline2 updated via sig\n", fileRes.BaselineSignature(), 0)
+	if err != nil || !wres.Written || wres.Conflict {
+		t.Fatalf("files.writeIfUnchanged failed: res=%+v err=%v", wres, err)
+	}
+	// Verify stale signature triggers real conflict
+	conflictRes, err := cl.FilesWriteIfUnchanged(ctx, wtID, "hello.txt", "overwrite attempt\n", fileRes.BaselineSignature(), 0)
+	if err != nil || !conflictRes.Conflict {
+		t.Fatalf("expected diskConflict on stale signature, got res=%+v err=%v", conflictRes, err)
+	}
+	// Verify fixed git.status ShortMark + worktree.ps + agentSession.agents
+	gst, err := cl.GitStatus(ctx, wtID)
+	if err != nil || len(gst.Entries) == 0 || gst.Entries[0].ShortMark() != "M" {
+		t.Fatalf("git.status unexpected: st=%+v err=%v", gst, err)
+	}
+	if _, err := cl.WorktreePS(ctx, ""); err != nil {
+		t.Fatalf("worktree.ps failed: %v", err)
+	}
+	if agents, err := cl.AgentSessionAgents(ctx); err != nil || len(agents) == 0 || agents[0].Key() == "" {
+		t.Fatalf("agentSession.agents unexpected: agents=%+v err=%v", agents, err)
+	}
+	t.Logf("files.readDir + read + searchPaths(%d) + search(%d) + writeIfUnchanged(conflict ok) + git.status + worktree.ps + agents OK", len(foundPaths), len(foundMatches))
 
 	// 1c. Verify plain non-git folder registration & browsing
 	plainRepo, err := cl.RepoAdd(ctx, plainDir)

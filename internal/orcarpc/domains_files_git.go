@@ -4,7 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
+	"unicode/utf16"
 )
+
+// DiskBaselineSignature matches ref/orca/src/shared/file-write/disk-baseline-signature.ts
+// (dual FNV-1a lanes over UTF-16 code units + UTF-16 length).
+func DiskBaselineSignature(content string) string {
+	var hashA uint32 = 2166136261
+	var hashB uint32 = 84696351
+	units := utf16.Encode([]rune(content))
+	for _, code := range units {
+		c := uint32(code)
+		hashA ^= c
+		hashA *= 16777619
+		hashB = (hashB ^ c) * 1099511627
+	}
+	return fmt.Sprintf("%x-%x-%x", hashA, hashB, len(units))
+}
 
 // DirEntry matches ref/orca/src/shared/file-listing/directory-entry.ts (`name`, `isDirectory`, `isSymlink`).
 type DirEntry struct {
@@ -47,12 +65,27 @@ func (c *Client) FilesWatch(ctx context.Context, worktreeID string) (<-chan json
 }
 
 type FileReadResult struct {
-	Content  string `json:"content"`
-	Encoding string `json:"encoding,omitempty"`
-	MtimeMs  int64  `json:"mtimeMs,omitempty"`
-	Hash     string `json:"hash,omitempty"`
-	Size     int64  `json:"size,omitempty"`
-	IsBinary bool   `json:"isBinary,omitempty"`
+	Worktree     string `json:"worktree,omitempty"`
+	RelativePath string `json:"relativePath,omitempty"`
+	Content      string `json:"content"`
+	Truncated    bool   `json:"truncated,omitempty"`
+	ByteLength   int64  `json:"byteLength,omitempty"`
+	Size         int64  `json:"size,omitempty"`
+	IsBinary     bool   `json:"isBinary,omitempty"`
+}
+
+func (r FileReadResult) EffectiveSize() int64 {
+	if r.ByteLength > 0 {
+		return r.ByteLength
+	}
+	if r.Size > 0 {
+		return r.Size
+	}
+	return int64(len(r.Content))
+}
+
+func (r FileReadResult) BaselineSignature() string {
+	return DiskBaselineSignature(r.Content)
 }
 
 func (c *Client) FilesRead(ctx context.Context, worktreeID, relPath string) (*FileReadResult, error) {
@@ -67,81 +100,98 @@ func (c *Client) FilesRead(ctx context.Context, worktreeID, relPath string) (*Fi
 }
 
 type FileWriteResult struct {
-	Written  bool   `json:"written"`
-	Conflict bool   `json:"conflict,omitempty"`
-	MtimeMs  int64  `json:"mtimeMs,omitempty"`
-	Hash     string `json:"hash,omitempty"`
+	OK           bool   `json:"ok,omitempty"`
+	Unchanged    bool   `json:"unchanged,omitempty"`
+	DiskConflict string `json:"diskConflict,omitempty"` // "changed" | "missing" | "not-utf8"
+	Written      bool   `json:"written,omitempty"`
+	Conflict     bool   `json:"conflict,omitempty"`
+	Signature    string `json:"-"`
 }
 
-// FilesWriteIfUnchanged saves file content only if disk state matches expectedHash/expectedMtimeMs.
-func (c *Client) FilesWriteIfUnchanged(ctx context.Context, worktreeID, relPath, content, expectedHash string, expectedMtimeMs int64) (*FileWriteResult, error) {
-	if expectedHash == "" && expectedMtimeMs == 0 {
-		var res FileWriteResult
+// FilesWriteIfUnchanged saves file content only if disk state matches expectedSignature.
+// Passing expectedSignature == "" performs a direct files.write overwrite.
+func (c *Client) FilesWriteIfUnchanged(ctx context.Context, worktreeID, relPath, content, expectedSignature string, _ int64) (*FileWriteResult, error) {
+	newSig := DiskBaselineSignature(content)
+	if expectedSignature == "" {
 		err := c.Call(ctx, "files.write", map[string]any{
-			"worktree":     WorktreeSelector(worktreeID),
-			"relativePath": relPath,
-			"content":      content,
-		}, &res)
-		if err == nil {
-			res.Written = true
+			"worktree":                WorktreeSelector(worktreeID),
+			"relativePath":            relPath,
+			"content":                 content,
+			"expectedExecutionHostId": "local",
+		}, nil)
+		if err != nil {
+			return nil, err
 		}
-		return &res, err
-	}
-	params := map[string]any{
-		"worktree":     WorktreeSelector(worktreeID),
-		"relativePath": relPath,
-		"content":      content,
-	}
-	if expectedHash != "" || expectedMtimeMs > 0 {
-		pre := map[string]any{}
-		if expectedHash != "" {
-			pre["hash"] = expectedHash
-		}
-		if expectedMtimeMs > 0 {
-			pre["mtimeMs"] = expectedMtimeMs
-		}
-		params["diskPrecondition"] = pre
+		return &FileWriteResult{OK: true, Written: true, Signature: newSig}, nil
 	}
 	var res FileWriteResult
-	if err := c.Call(ctx, "files.writeIfUnchanged", params, &res); err != nil {
+	if err := c.Call(ctx, "files.writeIfUnchanged", map[string]any{
+		"worktree":                WorktreeSelector(worktreeID),
+		"relativePath":            relPath,
+		"content":                 content,
+		"expectedExecutionHostId": "local",
+		"diskPrecondition": map[string]any{
+			"expectedSignature": expectedSignature,
+		},
+	}, &res); err != nil {
 		return nil, err
+	}
+	res.Written = res.OK
+	res.Conflict = res.DiskConflict != ""
+	if res.OK {
+		res.Signature = newSig
 	}
 	return &res, nil
 }
 
 func (c *Client) FilesCreateFile(ctx context.Context, worktreeID, relPath, content string) error {
-	return c.Call(ctx, "files.createFile", map[string]any{
-		"worktree":     WorktreeSelector(worktreeID),
-		"relativePath": relPath,
-		"content":      content,
-	}, nil)
+	if err := c.Call(ctx, "files.createFile", map[string]any{
+		"worktree":                WorktreeSelector(worktreeID),
+		"relativePath":            relPath,
+		"expectedExecutionHostId": "local",
+	}, nil); err != nil {
+		return err
+	}
+	if content != "" {
+		return c.Call(ctx, "files.write", map[string]any{
+			"worktree":                WorktreeSelector(worktreeID),
+			"relativePath":            relPath,
+			"content":                 content,
+			"expectedExecutionHostId": "local",
+		}, nil)
+	}
+	return nil
 }
 
 func (c *Client) FilesCreateDir(ctx context.Context, worktreeID, relPath string) error {
 	return c.Call(ctx, "files.createDir", map[string]any{
-		"worktree":     WorktreeSelector(worktreeID),
-		"relativePath": relPath,
+		"worktree":                WorktreeSelector(worktreeID),
+		"relativePath":            relPath,
+		"expectedExecutionHostId": "local",
 	}, nil)
 }
 
-func (c *Client) FilesRename(ctx context.Context, worktreeID, oldPath, newPath string) error {
+func (c *Client) FilesRename(ctx context.Context, worktreeID, oldRelPath, newRelPath string) error {
 	return c.Call(ctx, "files.rename", map[string]any{
-		"worktree": WorktreeSelector(worktreeID),
-		"oldPath":  oldPath,
-		"newPath":  newPath,
+		"worktree":                WorktreeSelector(worktreeID),
+		"oldRelativePath":         oldRelPath,
+		"newRelativePath":         newRelPath,
+		"expectedExecutionHostId": "local",
 	}, nil)
 }
 
 func (c *Client) FilesDelete(ctx context.Context, worktreeID, relPath string) error {
 	return c.Call(ctx, "files.delete", map[string]any{
-		"worktree":     WorktreeSelector(worktreeID),
-		"relativePath": relPath,
+		"worktree":                WorktreeSelector(worktreeID),
+		"relativePath":            relPath,
+		"expectedExecutionHostId": "local",
 	}, nil)
 }
 
+// FilesSearchPaths searches file paths in worktree (Orca enforces limit 1..32).
 func (c *Client) FilesSearchPaths(ctx context.Context, worktreeID, query string, limit int) ([]string, error) {
-	if limit <= 0 {
-		limit = 50
+	if limit <= 0 || limit > 32 {
+		limit = 32
 	}
 	var raw json.RawMessage
 	if err := c.Call(ctx, "files.searchPaths", map[string]any{
@@ -152,21 +202,33 @@ func (c *Client) FilesSearchPaths(ctx context.Context, worktreeID, query string,
 	}, &raw); err != nil {
 		return nil, err
 	}
-	var res struct {
+	var structured struct {
+		Files []struct {
+			RelativePath string `json:"relativePath"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &structured); err == nil && len(structured.Files) > 0 {
+		out := make([]string, 0, len(structured.Files))
+		for _, f := range structured.Files {
+			if f.RelativePath != "" {
+				out = append(out, f.RelativePath)
+			}
+		}
+		return out, nil
+	}
+	var fallback struct {
 		Paths []string `json:"paths"`
 		Files []string `json:"files"`
 	}
-	if err := json.Unmarshal(raw, &res); err == nil {
-		if len(res.Paths) > 0 {
-			return res.Paths, nil
+	if err := json.Unmarshal(raw, &fallback); err == nil {
+		if len(fallback.Paths) > 0 {
+			return fallback.Paths, nil
 		}
-		if len(res.Files) > 0 {
-			return res.Files, nil
+		if len(fallback.Files) > 0 {
+			return fallback.Files, nil
 		}
 	}
-	var direct []string
-	_ = json.Unmarshal(raw, &direct)
-	return direct, nil
+	return nil, nil
 }
 
 type SearchMatch struct {
@@ -176,12 +238,21 @@ type SearchMatch struct {
 	Text   string `json:"text"`
 }
 
+// FilesSearch executes ripgrep search in worktree and flattens Orca's SearchResult.
 func (c *Client) FilesSearch(ctx context.Context, worktreeID, query string, limit int) ([]SearchMatch, error) {
 	if limit <= 0 {
 		limit = 100
 	}
 	var res struct {
-		Matches []SearchMatch `json:"matches"`
+		Files []struct {
+			RelativePath string `json:"relativePath"`
+			FilePath     string `json:"filePath"`
+			Matches      []struct {
+				Line        int    `json:"line"`
+				Column      int    `json:"column"`
+				LineContent string `json:"lineContent"`
+			} `json:"matches"`
+		} `json:"files"`
 	}
 	if err := c.Call(ctx, "files.search", map[string]any{
 		"worktree":   WorktreeSelector(worktreeID),
@@ -190,20 +261,39 @@ func (c *Client) FilesSearch(ctx context.Context, worktreeID, query string, limi
 	}, &res); err != nil {
 		return nil, err
 	}
-	return res.Matches, nil
+	out := make([]SearchMatch, 0, len(res.Files)*2)
+	for _, f := range res.Files {
+		fp := f.RelativePath
+		if fp == "" {
+			fp = f.FilePath
+		}
+		for _, m := range f.Matches {
+			out = append(out, SearchMatch{
+				Path:   fp,
+				Line:   m.Line,
+				Column: m.Column,
+				Text:   m.LineContent,
+			})
+		}
+	}
+	return out, nil
 }
 
 type ResolvedTerminalPath struct {
-	Path string `json:"path"`
-	Line int    `json:"line,omitempty"`
-	Col  int    `json:"col,omitempty"`
+	Worktree     string `json:"worktree,omitempty"`
+	RelativePath string `json:"relativePath,omitempty"`
+	AbsolutePath string `json:"absolutePath,omitempty"`
+	Exists       bool   `json:"exists,omitempty"`
+	IsDirectory  bool   `json:"isDirectory,omitempty"`
+	Line         int    `json:"line,omitempty"`
+	Col          int    `json:"col,omitempty"`
 }
 
 func (c *Client) FilesResolveTerminalPath(ctx context.Context, worktreeID, rawLink string) (*ResolvedTerminalPath, error) {
 	var res ResolvedTerminalPath
 	if err := c.Call(ctx, "files.resolveTerminalPath", map[string]any{
 		"worktree": WorktreeSelector(worktreeID),
-		"path":     rawLink,
+		"pathText": rawLink,
 	}, &res); err != nil {
 		return nil, err
 	}
@@ -213,17 +303,77 @@ func (c *Client) FilesResolveTerminalPath(ctx context.Context, worktreeID, rawLi
 // Git domain
 
 type GitStatusEntry struct {
-	Path    string `json:"path"`
-	Status  string `json:"status"` // "M" | "A" | "D" | "?" | "U" | "R"
-	Area    string `json:"area"`   // "staged" | "unstaged" | "untracked" | "conflicted"
-	OldPath string `json:"oldPath,omitempty"`
+	Path           string `json:"path"`
+	Status         string `json:"status"` // "modified" | "added" | "deleted" | "renamed" | "untracked" | "copied"
+	Area           string `json:"area"`   // "staged" | "unstaged" | "untracked"
+	OldPath        string `json:"oldPath,omitempty"`
+	ConflictKind   string `json:"conflictKind,omitempty"`
+	ConflictStatus string `json:"conflictStatus,omitempty"`
+}
+
+// ShortMark normalizes Orca's full status words into compact 1-letter git marks.
+func (e GitStatusEntry) ShortMark() string {
+	if e.ConflictKind != "" || e.ConflictStatus != "" {
+		return "U"
+	}
+	switch strings.ToLower(strings.TrimSpace(e.Status)) {
+	case "modified", "m":
+		return "M"
+	case "added", "a":
+		return "A"
+	case "deleted", "d":
+		return "D"
+	case "renamed", "r":
+		return "R"
+	case "copied", "c":
+		return "C"
+	case "untracked", "?":
+		return "?"
+	case "u", "conflicted":
+		return "U"
+	default:
+		if len(e.Status) > 0 {
+			return strings.ToUpper(e.Status[:1])
+		}
+		return "M"
+	}
+}
+
+type GitUpstreamStatus struct {
+	HasUpstream  bool   `json:"hasUpstream"`
+	UpstreamName string `json:"upstreamName,omitempty"`
+	Ahead        int    `json:"ahead"`
+	Behind       int    `json:"behind"`
 }
 
 type GitStatusResult struct {
-	Branch  string           `json:"branch"`
-	Ahead   int              `json:"ahead,omitempty"`
-	Behind  int              `json:"behind,omitempty"`
-	Entries []GitStatusEntry `json:"entries"`
+	Branch         string             `json:"branch"`
+	Head           string             `json:"head,omitempty"`
+	Ahead          int                `json:"ahead,omitempty"`
+	Behind         int                `json:"behind,omitempty"`
+	UpstreamStatus *GitUpstreamStatus `json:"upstreamStatus,omitempty"`
+	Entries        []GitStatusEntry   `json:"entries"`
+	ReadError      string             `json:"readError,omitempty"`
+}
+
+func (r *GitStatusResult) AheadCount() int {
+	if r == nil {
+		return 0
+	}
+	if r.UpstreamStatus != nil {
+		return r.UpstreamStatus.Ahead
+	}
+	return r.Ahead
+}
+
+func (r *GitStatusResult) BehindCount() int {
+	if r == nil {
+		return 0
+	}
+	if r.UpstreamStatus != nil {
+		return r.UpstreamStatus.Behind
+	}
+	return r.Behind
 }
 
 func (c *Client) GitStatus(ctx context.Context, worktreeID string) (*GitStatusResult, error) {
@@ -245,11 +395,24 @@ func (c *Client) GitLocalBranches(ctx context.Context, worktreeID string) ([]str
 }
 
 func (c *Client) GitSwitchBranch(ctx context.Context, worktreeID, branch string) error {
-	return c.Call(ctx, "git.switchBranch", map[string]any{"worktree": WorktreeSelector(worktreeID), "branch": branch}, nil)
+	return c.Call(ctx, "git.switchBranch", map[string]any{
+		"worktree": WorktreeSelector(worktreeID),
+		"target": map[string]any{
+			"kind": "local",
+			"name": branch,
+		},
+	}, nil)
 }
 
+// GitCreateBranch creates and switches to a new branch from HEAD via git.switchBranch (kind="new").
 func (c *Client) GitCreateBranch(ctx context.Context, worktreeID, branch string) error {
-	return c.Call(ctx, "git.createBranch", map[string]any{"worktree": WorktreeSelector(worktreeID), "branch": branch}, nil)
+	return c.Call(ctx, "git.switchBranch", map[string]any{
+		"worktree": WorktreeSelector(worktreeID),
+		"target": map[string]any{
+			"kind": "new",
+			"name": branch,
+		},
+	}, nil)
 }
 
 func (c *Client) GitStage(ctx context.Context, worktreeID, relPath string) error {
@@ -278,10 +441,18 @@ func (c *Client) GitPull(ctx context.Context, worktreeID string) error {
 
 func (c *Client) GitGenerateCommitMessage(ctx context.Context, worktreeID string) (string, error) {
 	var res struct {
+		Success bool   `json:"success"`
 		Message string `json:"message"`
+		Error   string `json:"error,omitempty"`
 	}
 	if err := c.Call(ctx, "git.generateCommitMessage", map[string]any{"worktree": WorktreeSelector(worktreeID)}, &res); err != nil {
 		return "", err
+	}
+	if !res.Success && res.Message == "" {
+		if res.Error != "" {
+			return "", errors.New(res.Error)
+		}
+		return "", errors.New("commit message generation failed")
 	}
 	return res.Message, nil
 }
@@ -321,10 +492,26 @@ func (c *Client) GitBranchDiff(ctx context.Context, worktreeID, hostKind, baseBr
 	if hostKind == "ssh" {
 		return nil, errors.New("git.branchDiff is unavailable on SSH remote worktrees; use git.diff or git.commitDiff")
 	}
+	var cmp struct {
+		Summary struct {
+			HeadOid   string `json:"headOid"`
+			MergeBase string `json:"mergeBase"`
+		} `json:"summary"`
+	}
+	if err := c.Call(ctx, "git.branchCompare", map[string]any{
+		"worktree": WorktreeSelector(worktreeID),
+		"baseRef":  baseBranch,
+	}, &cmp); err != nil {
+		return nil, err
+	}
 	params := map[string]any{
-		"worktree":   WorktreeSelector(worktreeID),
-		"baseBranch": baseBranch,
-		"filePath":   relPath,
+		"worktree": WorktreeSelector(worktreeID),
+		"filePath": relPath,
+		"compare": map[string]any{
+			"baseRef":   baseBranch,
+			"headOid":   cmp.Summary.HeadOid,
+			"mergeBase": cmp.Summary.MergeBase,
+		},
 	}
 	var res GitDiffResult
 	if err := c.Call(ctx, "git.branchDiff", params, &res); err != nil {
@@ -339,11 +526,11 @@ func (c *Client) GitBranchDiff(ctx context.Context, worktreeID, hostKind, baseBr
 	return &res, nil
 }
 
-func (c *Client) GitCommitDiff(ctx context.Context, worktreeID, commitHash, relPath string) (*GitDiffResult, error) {
+func (c *Client) GitCommitDiff(ctx context.Context, worktreeID, commitOid, relPath string) (*GitDiffResult, error) {
 	params := map[string]any{
-		"worktree": WorktreeSelector(worktreeID),
-		"commit":   commitHash,
-		"filePath": relPath,
+		"worktree":  WorktreeSelector(worktreeID),
+		"commitOid": commitOid,
+		"filePath":  relPath,
 	}
 	var res GitDiffResult
 	if err := c.Call(ctx, "git.commitDiff", params, &res); err != nil {

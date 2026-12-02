@@ -1,17 +1,153 @@
 package orcarpc
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
 )
 
 type RegisteredAgent struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Provider    string `json:"provider,omitempty"`
-	Available   bool   `json:"available"`
-	Description string `json:"description,omitempty"`
+	Agent          string          `json:"agent"`
+	ID             string          `json:"id,omitempty"`
+	Name           string          `json:"name,omitempty"`
+	Provider       string          `json:"provider,omitempty"`
+	Available      bool            `json:"available,omitempty"`
+	ManagedRuntime bool            `json:"managedRuntime,omitempty"`
+	Capabilities   json.RawMessage `json:"capabilities,omitempty"`
+}
+
+func (a RegisteredAgent) Key() string {
+	if a.Agent != "" {
+		return a.Agent
+	}
+	return a.ID
+}
+
+func (a RegisteredAgent) Label() string {
+	if a.Name != "" {
+		return a.Name
+	}
+	if a.Agent != "" {
+		return strings.ToUpper(a.Agent[:1]) + a.Agent[1:]
+	}
+	return a.ID
+}
+
+type AgentSessionMutationEnvelope struct {
+	SessionID            string `json:"sessionId"`
+	ClientOperationID    string `json:"clientOperationId"`
+	ExpectedRuntimeFence *int   `json:"expectedRuntimeFence"`
+	PayloadFingerprint   string `json:"payloadFingerprint"`
+}
+
+func newRandomHexID(prefix string) string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return prefix + hex.EncodeToString(b[:])
+}
+
+// ComputeAgentSessionPayloadFingerprint computes the exact canonical SHA-256 hex digest
+// matching ref/orca/src/shared/agent-session/lifecycle/operations/agent-session-mutation-envelope.ts.
+func ComputeAgentSessionPayloadFingerprint(method, sessionID string, fields map[string]any) string {
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	canon := canonicalizeJSON(map[string]any{
+		"method":    method,
+		"sessionId": sessionID,
+		"fields":    fields,
+	})
+	sum := sha256.Sum256([]byte(canon))
+	return hex.EncodeToString(sum[:])
+}
+
+func canonicalizeJSON(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return "null"
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var buf bytes.Buffer
+		buf.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.WriteString(jsonStringNoEscape(k))
+			buf.WriteByte(':')
+			buf.WriteString(canonicalizeJSON(x[k]))
+		}
+		buf.WriteByte('}')
+		return buf.String()
+	case []any:
+		var buf bytes.Buffer
+		buf.WriteByte('[')
+		for i, elem := range x {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.WriteString(canonicalizeJSON(elem))
+		}
+		buf.WriteByte(']')
+		return buf.String()
+	case []map[string]any:
+		var buf bytes.Buffer
+		buf.WriteByte('[')
+		for i, elem := range x {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.WriteString(canonicalizeJSON(elem))
+		}
+		buf.WriteByte(']')
+		return buf.String()
+	case []string:
+		var buf bytes.Buffer
+		buf.WriteByte('[')
+		for i, elem := range x {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			buf.WriteString(jsonStringNoEscape(elem))
+		}
+		buf.WriteByte(']')
+		return buf.String()
+	default:
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(x)
+		return strings.TrimSuffix(buf.String(), "\n")
+	}
+}
+
+func jsonStringNoEscape(s string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	return strings.TrimSuffix(buf.String(), "\n")
+}
+
+func buildMutationEnvelope(method, sessionID string, fence *int, fields map[string]any) AgentSessionMutationEnvelope {
+	return AgentSessionMutationEnvelope{
+		SessionID:            sessionID,
+		ClientOperationID:    newRandomHexID("op_"),
+		ExpectedRuntimeFence: fence,
+		PayloadFingerprint:   ComputeAgentSessionPayloadFingerprint(method, sessionID, fields),
+	}
 }
 
 func (c *Client) AgentSessionAgents(ctx context.Context) ([]RegisteredAgent, error) {
@@ -21,6 +157,11 @@ func (c *Client) AgentSessionAgents(ctx context.Context) ([]RegisteredAgent, err
 	}
 	var direct []RegisteredAgent
 	if json.Unmarshal(raw, &direct) == nil && direct != nil {
+		for i := range direct {
+			if direct[i].Agent != "" && !direct[i].Available {
+				direct[i].Available = true
+			}
+		}
 		return direct, nil
 	}
 	var wrapped struct {
@@ -28,6 +169,11 @@ func (c *Client) AgentSessionAgents(ctx context.Context) ([]RegisteredAgent, err
 	}
 	if err := json.Unmarshal(raw, &wrapped); err != nil {
 		return nil, err
+	}
+	for i := range wrapped.Agents {
+		if wrapped.Agents[i].Agent != "" && !wrapped.Agents[i].Available {
+			wrapped.Agents[i].Available = true
+		}
 	}
 	return wrapped.Agents, nil
 }
@@ -45,50 +191,125 @@ func (c *Client) AgentSessionSubscribe(ctx context.Context, sessionID string) (<
 }
 
 type AgentSessionCreateParams struct {
-	WorktreeID string `json:"worktreeId"`
-	Agent      string `json:"agent"`
-	Model      string `json:"model,omitempty"`
-	Mode       string `json:"mode,omitempty"`
-	Title      string `json:"title,omitempty"`
+	WorktreeID string
+	Agent      string
+	Options    map[string]string
 }
 
 type AgentSessionCreateResult struct {
-	SessionID string `json:"sessionId"`
-	Title     string `json:"title,omitempty"`
+	SessionID string
+	Fence     int
+	Title     string
 }
 
 func (c *Client) AgentSessionCreate(ctx context.Context, params AgentSessionCreateParams) (*AgentSessionCreateResult, error) {
-	var res AgentSessionCreateResult
-	if err := c.Call(ctx, "agentSession.create", params, &res); err != nil {
+	sessionID := newRandomHexID("sess_")
+	wtSel := WorktreeSelector(params.WorktreeID)
+	fields := map[string]any{
+		"worktree": wtSel,
+		"agent":    params.Agent,
+	}
+	if len(params.Options) > 0 {
+		optMap := make(map[string]any, len(params.Options))
+		for k, v := range params.Options {
+			optMap[k] = v
+		}
+		fields["options"] = optMap
+	}
+	req := map[string]any{
+		"envelope": buildMutationEnvelope("agentSession.create", sessionID, nil, fields),
+		"worktree": wtSel,
+		"agent":    params.Agent,
+	}
+	if len(params.Options) > 0 {
+		req["options"] = params.Options
+	}
+	var raw json.RawMessage
+	if err := c.Call(ctx, "agentSession.create", req, &raw); err != nil {
 		return nil, err
 	}
-	return &res, nil
-}
-
-func (c *Client) AgentSessionEnsure(ctx context.Context, sessionID string) error {
-	return c.Call(ctx, "agentSession.ensure", map[string]any{"sessionId": sessionID}, nil)
-}
-
-func (c *Client) AgentSessionSend(ctx context.Context, sessionID, text string, attachmentIDs []string) error {
-	params := map[string]any{
-		"sessionId": sessionID,
-		"text":      text,
+	var res struct {
+		OK    bool `json:"ok"`
+		Fence int  `json:"fence"`
+		Value struct {
+			SessionID string `json:"sessionId"`
+			Fence     int    `json:"fence"`
+		} `json:"value"`
+		Refusal *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"refusal"`
 	}
-	if len(attachmentIDs) > 0 {
-		params["attachmentIds"] = attachmentIDs
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil, err
 	}
-	return c.Call(ctx, "agentSession.send", params, nil)
+	if !res.OK && res.Refusal != nil {
+		return nil, fmt.Errorf("agentSession.create refused (%s): %s", res.Refusal.Code, res.Refusal.Message)
+	}
+	sid := res.Value.SessionID
+	if sid == "" {
+		sid = sessionID
+	}
+	fence := res.Value.Fence
+	if fence == 0 {
+		fence = res.Fence
+	}
+	if fence == 0 {
+		fence = 1
+	}
+	return &AgentSessionCreateResult{
+		SessionID: sid,
+		Fence:     fence,
+		Title:     strings.ToUpper(params.Agent[:1]) + params.Agent[1:],
+	}, nil
 }
 
-func (c *Client) AgentSessionCancel(ctx context.Context, sessionID string) error {
-	return c.Call(ctx, "agentSession.cancel", map[string]any{"sessionId": sessionID}, nil)
+func (c *Client) AgentSessionSend(ctx context.Context, sessionID string, fence int, text string, attachmentPaths []string) error {
+	if fence <= 0 {
+		fence = 1
+	}
+	blocks := make([]map[string]any, 0, 1+len(attachmentPaths))
+	if text != "" {
+		blocks = append(blocks, map[string]any{"type": "text", "text": text})
+	}
+	for _, p := range attachmentPaths {
+		if p != "" {
+			blocks = append(blocks, map[string]any{"type": "image-ref", "path": p})
+		}
+	}
+	body := map[string]any{
+		"kind":   "message",
+		"role":   "user",
+		"blocks": blocks,
+	}
+	fields := map[string]any{"body": body}
+	f := fence
+	return c.Call(ctx, "agentSession.send", map[string]any{
+		"envelope": buildMutationEnvelope("agentSession.send", sessionID, &f, fields),
+		"body":     body,
+	}, nil)
 }
 
-func (c *Client) AgentSessionSetOption(ctx context.Context, sessionID, key string, value any) error {
+func (c *Client) AgentSessionCancel(ctx context.Context, sessionID string, fence int) error {
+	if fence <= 0 {
+		fence = 1
+	}
+	f := fence
+	return c.Call(ctx, "agentSession.cancel", map[string]any{
+		"envelope": buildMutationEnvelope("agentSession.cancel", sessionID, &f, map[string]any{}),
+	}, nil)
+}
+
+func (c *Client) AgentSessionSetOption(ctx context.Context, sessionID string, fence int, key, value string) error {
+	if fence <= 0 {
+		fence = 1
+	}
+	f := fence
+	fields := map[string]any{"key": key, "value": value}
 	return c.Call(ctx, "agentSession.setOption", map[string]any{
-		"sessionId": sessionID,
-		"key":       key,
-		"value":     value,
+		"envelope": buildMutationEnvelope("agentSession.setOption", sessionID, &f, fields),
+		"key":      key,
+		"value":    value,
 	}, nil)
 }
 
@@ -107,38 +328,92 @@ func (c *Client) AgentSessionItem(ctx context.Context, sessionID, itemID string)
 	return raw, err
 }
 
-func (c *Client) AgentSessionRespondToApproval(ctx context.Context, sessionID, requestID, decision string) error {
+func (c *Client) AgentSessionRespondToApproval(ctx context.Context, sessionID string, fence int, itemID string, expectedRevision int, optionID string) error {
+	if fence <= 0 {
+		fence = 1
+	}
+	if expectedRevision <= 0 {
+		expectedRevision = 1
+	}
+	f := fence
+	fields := map[string]any{
+		"itemId":           itemID,
+		"expectedRevision": expectedRevision,
+		"optionId":         optionID,
+	}
 	return c.Call(ctx, "agentSession.respondToApproval", map[string]any{
-		"sessionId": sessionID,
-		"requestId": requestID,
-		"decision":  decision,
+		"envelope":         buildMutationEnvelope("agentSession.respondToApproval", sessionID, &f, fields),
+		"itemId":           itemID,
+		"expectedRevision": expectedRevision,
+		"optionId":         optionID,
 	}, nil)
 }
 
-func (c *Client) AgentSessionRespondToQuestion(ctx context.Context, sessionID, requestID string, answers map[string]any) error {
+type QuestionAnswer struct {
+	QuestionID string   `json:"questionId"`
+	OptionIDs  []string `json:"optionIds"`
+	Other      string   `json:"other,omitempty"`
+}
+
+func (c *Client) AgentSessionRespondToQuestion(ctx context.Context, sessionID string, fence int, itemID string, expectedRevision int, answers []QuestionAnswer) error {
+	if fence <= 0 {
+		fence = 1
+	}
+	if expectedRevision <= 0 {
+		expectedRevision = 1
+	}
+	if len(answers) == 0 {
+		return errors.New("agentSession.respondToQuestion requires at least one answer")
+	}
+	ansMaps := make([]map[string]any, 0, len(answers))
+	for _, a := range answers {
+		m := map[string]any{
+			"questionId": a.QuestionID,
+			"optionIds":  a.OptionIDs,
+		}
+		if a.Other != "" {
+			m["other"] = a.Other
+		}
+		ansMaps = append(ansMaps, m)
+	}
+	f := fence
+	fields := map[string]any{
+		"itemId":           itemID,
+		"expectedRevision": expectedRevision,
+		"answers":          ansMaps,
+	}
 	return c.Call(ctx, "agentSession.respondToQuestion", map[string]any{
-		"sessionId": sessionID,
-		"requestId": requestID,
-		"answers":   answers,
+		"envelope":         buildMutationEnvelope("agentSession.respondToQuestion", sessionID, &f, fields),
+		"itemId":           itemID,
+		"expectedRevision": expectedRevision,
+		"answers":          ansMaps,
 	}, nil)
 }
 
-func (c *Client) AgentSessionRewind(ctx context.Context, sessionID, turnID string) error {
+func (c *Client) AgentSessionRewind(ctx context.Context, sessionID string, fence int, itemID, expectedEpoch string) error {
+	if fence <= 0 {
+		fence = 1
+	}
+	f := fence
+	fields := map[string]any{
+		"itemId":        itemID,
+		"expectedEpoch": expectedEpoch,
+	}
 	return c.Call(ctx, "agentSession.rewind", map[string]any{
-		"sessionId": sessionID,
-		"turnId":    turnID,
+		"envelope":      buildMutationEnvelope("agentSession.rewind", sessionID, &f, fields),
+		"itemId":        itemID,
+		"expectedEpoch": expectedEpoch,
 	}, nil)
 }
 
-func (c *Client) AgentSessionUploadAttachment(ctx context.Context, sessionID, fileName, mimeType string, data []byte) (string, error) {
+func (c *Client) AgentSessionUploadAttachment(ctx context.Context, sessionID, fileName, _ string, data []byte) (string, error) {
 	var startRes struct {
 		UploadID string `json:"uploadId"`
 	}
 	if err := c.Call(ctx, "agentSessionAttachment.uploadStart", map[string]any{
-		"sessionId": sessionID,
-		"name":      fileName,
-		"mimeType":  mimeType,
-		"totalSize": len(data),
+		"sessionId":  sessionID,
+		"name":       fileName,
+		"byteLength": len(data),
 	}, &startRes); err != nil {
 		return "", err
 	}
@@ -149,19 +424,21 @@ func (c *Client) AgentSessionUploadAttachment(ctx context.Context, sessionID, fi
 			end = len(data)
 		}
 		if err := c.Call(ctx, "agentSessionAttachment.uploadAppend", map[string]any{
-			"uploadId": startRes.UploadID,
-			"chunk":    base64.StdEncoding.EncodeToString(data[off:end]),
+			"uploadId":      startRes.UploadID,
+			"offset":        off,
+			"contentBase64": base64.StdEncoding.EncodeToString(data[off:end]),
 		}, nil); err != nil {
+			_ = c.Call(ctx, "agentSessionAttachment.uploadAbort", map[string]any{"uploadId": startRes.UploadID}, nil)
 			return "", err
 		}
 	}
 	var commitRes struct {
-		AttachmentID string `json:"attachmentId"`
+		Path string `json:"path"`
 	}
 	if err := c.Call(ctx, "agentSessionAttachment.uploadCommit", map[string]any{
 		"uploadId": startRes.UploadID,
 	}, &commitRes); err != nil {
 		return "", err
 	}
-	return commitRes.AttachmentID, nil
+	return commitRes.Path, nil
 }

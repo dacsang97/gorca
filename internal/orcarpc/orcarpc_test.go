@@ -164,6 +164,21 @@ func TestLocalUnixSocketKeepaliveFilterAndRedactSecrets(t *testing.T) {
 	}
 }
 
+func TestDiskBaselineSignatureAndAgentFingerprint(t *testing.T) {
+	sig1 := DiskBaselineSignature("hello\nworld")
+	sig2 := DiskBaselineSignature("hello\nworld")
+	sig3 := DiskBaselineSignature("hello\nworld!")
+	if sig1 == "" || sig1 != sig2 || sig1 == sig3 {
+		t.Fatalf("unexpected DiskBaselineSignature results: %q %q %q", sig1, sig2, sig3)
+	}
+	// Canonical fingerprint must be order-independent for map keys.
+	fp1 := ComputeAgentSessionPayloadFingerprint("agentSession.create", "s1", map[string]any{"worktree": "id:w1", "agent": "claude"})
+	fp2 := ComputeAgentSessionPayloadFingerprint("agentSession.create", "s1", map[string]any{"agent": "claude", "worktree": "id:w1"})
+	if len(fp1) != 64 || fp1 != fp2 {
+		t.Fatalf("unexpected canonical fingerprint: %q vs %q", fp1, fp2)
+	}
+}
+
 func TestNormalizeLocalWSEndpoint(t *testing.T) {
 	cases := map[string]string{
 		"ws://0.0.0.0:6768":       "ws://127.0.0.1:6768",

@@ -3,13 +3,17 @@ package orcarpc
 import (
 	"context"
 	"encoding/json"
+	"strings"
 )
 
 type StatusResult struct {
-	RuntimeID   string `json:"runtimeId"`
-	PID         int    `json:"pid"`
-	Version     string `json:"version,omitempty"`
-	UserDataDir string `json:"userDataPath,omitempty"`
+	RuntimeID    string `json:"runtimeId"`
+	PID          int    `json:"pid,omitempty"`
+	AppVersion   string `json:"appVersion,omitempty"`
+	Version      string `json:"version,omitempty"`
+	HostPlatform string `json:"hostPlatform,omitempty"`
+	MachineName  string `json:"machineName,omitempty"`
+	UserDataDir  string `json:"userDataPath,omitempty"`
 }
 
 func (c *Client) StatusGet(ctx context.Context) (*StatusResult, error) {
@@ -21,13 +25,14 @@ func (c *Client) StatusGet(ctx context.Context) (*StatusResult, error) {
 }
 
 type RepoInfo struct {
-	ID            string `json:"id"`
-	Name          string `json:"name,omitempty"`
-	DisplayName   string `json:"displayName,omitempty"`
-	Path          string `json:"path"`
-	Kind          string `json:"kind,omitempty"`
-	ExecutionHost string `json:"executionHost,omitempty"`
-	HostLabel     string `json:"hostLabel,omitempty"`
+	ID              string `json:"id"`
+	Name            string `json:"name,omitempty"`
+	DisplayName     string `json:"displayName,omitempty"`
+	Path            string `json:"path"`
+	Kind            string `json:"kind,omitempty"`
+	ExecutionHostID string `json:"executionHostId,omitempty"`
+	ConnectionID    string `json:"connectionId,omitempty"`
+	HostLabel       string `json:"hostLabel,omitempty"`
 }
 
 func (r RepoInfo) Label() string {
@@ -40,20 +45,24 @@ func (r RepoInfo) Label() string {
 	return r.Path
 }
 
+func (r RepoInfo) DerivedHostKind() string {
+	return deriveHostKind(r.ExecutionHostID, r.ConnectionID, r.Path)
+}
+
 type WorktreeInfo struct {
-	ID            string          `json:"id"`
-	RepoID        string          `json:"repoId"`
-	RepoName      string          `json:"repoName,omitempty"`
-	Name          string          `json:"name,omitempty"`
-	DisplayName   string          `json:"displayName,omitempty"`
-	Branch        string          `json:"branch,omitempty"`
-	Path          string          `json:"path"`
-	ExecutionHost string          `json:"executionHost,omitempty"`
-	HostKind      string          `json:"hostKind,omitempty"` // "local" | "ssh" | "wsl"
-	Archived      bool            `json:"archived,omitempty"`
-	IsArchived    bool            `json:"isArchived,omitempty"`
-	Active        bool            `json:"active,omitempty"`
-	DiffComments  json.RawMessage `json:"diffComments,omitempty"`
+	ID           string          `json:"id"`
+	RepoID       string          `json:"repoId"`
+	RepoName     string          `json:"repoName,omitempty"`
+	Name         string          `json:"name,omitempty"`
+	DisplayName  string          `json:"displayName,omitempty"`
+	Branch       string          `json:"branch,omitempty"`
+	Path         string          `json:"path"`
+	HostID       string          `json:"hostId,omitempty"`
+	HostKind     string          `json:"hostKind,omitempty"` // fallback if populated
+	Archived     bool            `json:"archived,omitempty"`
+	IsArchived   bool            `json:"isArchived,omitempty"`
+	Active       bool            `json:"active,omitempty"`
+	DiffComments json.RawMessage `json:"diffComments,omitempty"`
 }
 
 func (w WorktreeInfo) Label() string {
@@ -73,6 +82,23 @@ func (w WorktreeInfo) ArchivedFlag() bool {
 	return w.Archived || w.IsArchived
 }
 
+func (w WorktreeInfo) DerivedHostKind() string {
+	if w.HostKind != "" {
+		return w.HostKind
+	}
+	return deriveHostKind(w.HostID, "", w.Path)
+}
+
+func deriveHostKind(hostID, connID, path string) string {
+	if strings.HasPrefix(hostID, "ssh:") || connID != "" {
+		return "ssh"
+	}
+	if strings.HasPrefix(hostID, "wsl:") || strings.HasPrefix(strings.ToLower(path), `\\wsl`) {
+		return "wsl"
+	}
+	return "local"
+}
+
 // RepoAdd registers a local git repository or plain project folder with orcad.
 // If auto-detection rejects a non-git directory, it retries with kind="folder".
 func (c *Client) RepoAdd(ctx context.Context, path string) (*RepoInfo, error) {
@@ -86,6 +112,10 @@ func (c *Client) RepoAdd(ctx context.Context, path string) (*RepoInfo, error) {
 		}
 	}
 	return &wrapped.Repo, nil
+}
+
+func (c *Client) RepoRemove(ctx context.Context, repoID string) error {
+	return c.Call(ctx, "repo.rm", map[string]any{"repo": repoID}, nil)
 }
 
 func (c *Client) RepoList(ctx context.Context) ([]RepoInfo, error) {
@@ -138,24 +168,44 @@ func WorktreeSelector(worktreeID string) string {
 }
 
 func (c *Client) WorktreeShow(ctx context.Context, worktreeID string) (*WorktreeInfo, error) {
+	var raw json.RawMessage
+	if err := c.Call(ctx, "worktree.show", map[string]any{"worktree": WorktreeSelector(worktreeID)}, &raw); err != nil {
+		return nil, err
+	}
+	var wrapped struct {
+		Worktree *WorktreeInfo `json:"worktree"`
+	}
+	if json.Unmarshal(raw, &wrapped) == nil && wrapped.Worktree != nil && wrapped.Worktree.ID != "" {
+		return wrapped.Worktree, nil
+	}
 	var res WorktreeInfo
-	if err := c.Call(ctx, "worktree.show", map[string]any{"worktree": WorktreeSelector(worktreeID)}, &res); err != nil {
+	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
 }
 
 type WorktreeCreateParams struct {
-	Repo          string `json:"repo"`
-	Name          string `json:"name,omitempty"`
-	Branch        string `json:"branch,omitempty"`
-	BaseBranch    string `json:"baseBranch,omitempty"`
-	ExecutionHost string `json:"executionHost,omitempty"`
+	Repo               string `json:"repo"`
+	Name               string `json:"name,omitempty"`
+	BranchNameOverride string `json:"branchNameOverride,omitempty"`
+	BaseBranch         string `json:"baseBranch,omitempty"`
+	RepoHostID         string `json:"repoHostId,omitempty"`
 }
 
 func (c *Client) WorktreeCreate(ctx context.Context, params WorktreeCreateParams) (*WorktreeInfo, error) {
+	var raw json.RawMessage
+	if err := c.Call(ctx, "worktree.create", params, &raw); err != nil {
+		return nil, err
+	}
+	var wrapped struct {
+		Worktree *WorktreeInfo `json:"worktree"`
+	}
+	if json.Unmarshal(raw, &wrapped) == nil && wrapped.Worktree != nil && wrapped.Worktree.ID != "" {
+		return wrapped.Worktree, nil
+	}
 	var res WorktreeInfo
-	if err := c.Call(ctx, "worktree.create", params, &res); err != nil {
+	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil
@@ -166,7 +216,11 @@ func (c *Client) WorktreeRemove(ctx context.Context, worktreeID string, force bo
 }
 
 func (c *Client) WorktreeArchive(ctx context.Context, worktreeID string, archived bool) error {
-	return c.Call(ctx, "worktree.archive", map[string]any{"worktree": WorktreeSelector(worktreeID), "archived": archived}, nil)
+	method := "worktree.archive"
+	if !archived {
+		method = "worktree.restore"
+	}
+	return c.Call(ctx, method, map[string]any{"worktree": WorktreeSelector(worktreeID)}, nil)
 }
 
 func (c *Client) WorktreeActivate(ctx context.Context, worktreeID string) error {
@@ -195,16 +249,28 @@ func (c *Client) SubscribeAllSessionTabs(ctx context.Context) (<-chan json.RawMe
 
 type WSLDistro struct {
 	Name    string `json:"name"`
-	State   string `json:"state"`
+	State   string `json:"state,omitempty"`
 	Default bool   `json:"default,omitempty"`
 	Version int    `json:"version,omitempty"`
 }
 
 func (c *Client) HostWSLListDistros(ctx context.Context) ([]WSLDistro, error) {
+	var raw json.RawMessage
+	if err := c.Call(ctx, "host.wsl.listDistros", map[string]any{}, &raw); err != nil {
+		return nil, err
+	}
+	var names []string
+	if json.Unmarshal(raw, &names) == nil && names != nil {
+		out := make([]WSLDistro, 0, len(names))
+		for _, n := range names {
+			out = append(out, WSLDistro{Name: n, State: "available"})
+		}
+		return out, nil
+	}
 	var res struct {
 		Distros []WSLDistro `json:"distros"`
 	}
-	if err := c.Call(ctx, "host.wsl.listDistros", map[string]any{}, &res); err != nil {
+	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, err
 	}
 	return res.Distros, nil
