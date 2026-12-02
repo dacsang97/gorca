@@ -3,6 +3,7 @@ package sidebar
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/state"
@@ -33,8 +34,8 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 		eligible[wt.ID] = wt
 	}
 
-	// Group explicit parentWorktreeId children (including cross-repo nested workspaces like
-	// sale-agent-app and its dep-ci-* worktrees inside m1-seller-ai) and path-nested main repos.
+	// Group ONLY explicit parentWorktreeId children (matching Orca's worktree lineage, e.g.
+	// 4 dep-ci-* child worktrees under m1-seller-ai, while keeping sale-agent-app standalone).
 	childrenByParent := make(map[string][]state.Worktree)
 	hasParent := make(map[string]bool)
 	for _, wt := range snap.Worktrees {
@@ -42,17 +43,21 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 			continue
 		}
 		pid := wt.ParentWorktreeID
-		if pid == "" || pid == wt.ID {
-			if wt.IsMain && wt.Path != "" {
-				pid = findEnclosingWorktreeID(wt, snap.Worktrees, eligible)
-			}
-		}
 		if pid != "" && pid != wt.ID {
 			if _, ok := eligible[pid]; ok {
 				childrenByParent[pid] = append(childrenByParent[pid], wt)
 				hasParent[wt.ID] = true
 			}
 		}
+	}
+	for pid, kids := range childrenByParent {
+		sort.SliceStable(kids, func(i, j int) bool {
+			if kids[i].RolledUrgency != kids[j].RolledUrgency {
+				return kids[i].RolledUrgency > kids[j].RolledUrgency
+			}
+			return strings.ToLower(kids[i].Name) < strings.ToLower(kids[j].Name)
+		})
+		childrenByParent[pid] = kids
 	}
 
 	projByID := make(map[string]state.Project, len(snap.Projects))
@@ -181,30 +186,6 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 		extraIdx++
 	}
 	return rows
-}
-
-func findEnclosingWorktreeID(child state.Worktree, all []state.Worktree, eligible map[string]state.Worktree) string {
-	childClean := filepath.Clean(child.Path)
-	bestID := ""
-	bestLen := 0
-	for _, cand := range all {
-		if cand.ID == child.ID || cand.Path == "" {
-			continue
-		}
-		if _, ok := eligible[cand.ID]; !ok {
-			continue
-		}
-		candClean := filepath.Clean(cand.Path)
-		if len(candClean) >= len(childClean) {
-			continue
-		}
-		prefix := candClean + string(filepath.Separator)
-		if strings.HasPrefix(childClean, prefix) && len(candClean) > bestLen {
-			bestLen = len(candClean)
-			bestID = cand.ID
-		}
-	}
-	return bestID
 }
 
 func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {

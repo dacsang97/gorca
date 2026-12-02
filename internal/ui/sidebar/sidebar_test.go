@@ -75,7 +75,7 @@ func TestBuildProjectRowsNestsParentWorktreeChildren(t *testing.T) {
 		Kind: state.EventWorktreesReplaced,
 		Worktrees: []state.Worktree{
 			{ID: "wt-seller", RepoID: "repo-seller", RepoName: "m1-seller-ai", Name: "seller-ai", Path: "/code/seller-ai", IsMain: true},
-			{ID: "wt-app", RepoID: "repo-app", RepoName: "sale-agent-app", Name: "feature/niki", Path: "/code/seller-ai/sale-agent-app", ParentWorktreeID: "wt-seller", IsMain: true},
+			{ID: "wt-app", RepoID: "repo-app", RepoName: "sale-agent-app", Name: "feature/niki", Path: "/code/seller-ai/sale-agent-app", IsMain: true},
 			{ID: "wt-ci1", RepoID: "repo-app", RepoName: "sale-agent-app", Name: "dep-ci-artifact-299", Path: "/orca/ws/dep-ci-artifact-299", ParentWorktreeID: "wt-seller", IsMain: false},
 			{ID: "wt-ci2", RepoID: "repo-app", RepoName: "sale-agent-app", Name: "dep-ci-private-go", Path: "/orca/ws/dep-ci-private-go", ParentWorktreeID: "wt-seller", IsMain: false},
 		},
@@ -83,14 +83,15 @@ func TestBuildProjectRowsNestsParentWorktreeChildren(t *testing.T) {
 	snap := store.Drain()
 	rows := buildProjectRows(snap)
 	if len(rows) != 4 {
-		t.Fatalf("expected 4 rows (1 parent + 3 equal children), got %d: %+v", len(rows), rows)
+		t.Fatalf("expected 4 rows (m1-seller-ai + 2 children + standalone sale-agent-app), got %d: %+v", len(rows), rows)
 	}
 	if rows[0].isNestedWT || rows[0].worktree.ID != "wt-seller" {
 		t.Fatalf("expected wt-seller as top-level parent, got %+v", rows[0])
 	}
-	for i := 1; i < 4; i++ {
-		if !rows[i].isNestedWT {
-			t.Fatalf("expected row %d (%s) nested under m1-seller-ai", i, rows[i].worktree.ID)
-		}
+	if !rows[1].isNestedWT || !rows[2].isNestedWT {
+		t.Fatalf("expected 2 explicit parentWorktreeId children nested under m1-seller-ai, got %+v", rows[1:3])
+	}
+	if rows[3].isNestedWT || rows[3].worktree.ID != "wt-app" {
+		t.Fatalf("expected sale-agent-app standalone (not nested by path), got %+v", rows[3])
 	}
 }
