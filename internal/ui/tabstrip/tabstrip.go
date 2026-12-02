@@ -2,6 +2,7 @@ package tabstrip
 
 import (
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
@@ -77,8 +78,8 @@ func Render(c *ui.Context, leaf *splittree.Node, focused, zoomed bool, cb Callba
 					}
 
 					tEl.Children(func() {
-						glyph, glyphCol := kindGlyph(tab.Kind, p)
-						ui.Text(c, glyph).FontSize(11).TextColor(glyphCol)
+						glyphSVG, glyphCol := kindIcon(tab.Kind, p)
+						ui.Icon(c, glyphSVG).Size(11, 11).TextColor(glyphCol).Shrink(0)
 						if tab.Urgency != state.UrgencyIdle {
 							ui.Box(c).Width(6).Height(6).Radius(3).Background(p.UrgencyColor(tab.Urgency))
 						}
@@ -92,12 +93,12 @@ func Render(c *ui.Context, leaf *splittree.Node, focused, zoomed bool, cb Callba
 						ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(txtCol).SingleLine()
 
 						if isActive || tEl.Hovered() {
-							closeBtn := ui.ButtonBase(c).PaddingX(4).PaddingY(1).Radius(4)
+							closeBtn := ui.ButtonBase(c).PaddingX(3).PaddingY(3).Radius(4)
 							if closeBtn.Hovered() {
 								closeBtn.Background(p.BgSurfaceAlt)
 							}
 							closeBtn.Children(func() {
-								ui.Text(c, "×").FontSize(12).TextColor(p.TextMuted)
+								ui.Icon(c, icons.Close).Size(10, 10).TextColor(p.TextMuted).Shrink(0)
 							})
 							if closeBtn.Clicked() && cb.OnClose != nil {
 								cb.OnClose(leaf.PaneID, i)
@@ -110,12 +111,12 @@ func Render(c *ui.Context, leaf *splittree.Node, focused, zoomed bool, cb Callba
 				}
 
 				// Trailing "+" button right beside the last tab (Herdr style)
-				plusBtn := ui.ButtonBase(c).PaddingX(7).PaddingY(4).Radius(6)
+				plusBtn := ui.ButtonBase(c).PaddingX(6).PaddingY(5).Radius(6)
 				if plusBtn.Hovered() {
 					plusBtn.Background(p.BgHover)
 				}
 				plusBtn.Children(func() {
-					ui.Text(c, "+").FontSize(13).TextColor(p.TextSecondary)
+					ui.Icon(c, icons.Plus).Size(12, 12).TextColor(p.TextSecondary).Shrink(0)
 				})
 				if plusBtn.Clicked() {
 					if cb.OnNewMenu != nil {
@@ -144,17 +145,17 @@ func Render(c *ui.Context, leaf *splittree.Node, focused, zoomed bool, cb Callba
 					if ghostBtn(c, "+Chat", p) && cb.OnNewChat != nil {
 						cb.OnNewChat(leaf.PaneID)
 					}
-					if ghostBtn(c, "◫", p) && cb.OnSplitH != nil {
+					if ghostIconBtn(c, icons.SplitRight, p) && cb.OnSplitH != nil {
 						cb.OnSplitH(leaf.PaneID)
 					}
-					if ghostBtn(c, "⬓", p) && cb.OnSplitV != nil {
+					if ghostIconBtn(c, icons.SplitDown, p) && cb.OnSplitV != nil {
 						cb.OnSplitV(leaf.PaneID)
 					}
-					zoomLabel := "⤢"
+					zoomSVG := icons.Zoom
 					if zoomed {
-						zoomLabel = "⤡"
+						zoomSVG = icons.Unzoom
 					}
-					if ghostBtn(c, zoomLabel, p) && cb.OnToggleZoom != nil {
+					if ghostIconBtn(c, zoomSVG, p) && cb.OnToggleZoom != nil {
 						cb.OnToggleZoom(leaf.PaneID)
 					}
 				})
@@ -175,17 +176,28 @@ func ghostBtn(c *ui.Context, label string, p theme.Palette) bool {
 	return b.Clicked()
 }
 
-func kindGlyph(k splittree.TabKind, p theme.Palette) (string, ui.Color) {
+func ghostIconBtn(c *ui.Context, svg *ui.SVG, p theme.Palette) bool {
+	b := ui.ButtonBase(c).PaddingX(5).PaddingY(4).Radius(5)
+	if b.Hovered() {
+		b.Background(p.BgHover)
+	}
+	b.Children(func() {
+		ui.Icon(c, svg).Size(12, 12).TextColor(p.TextSecondary).Shrink(0)
+	})
+	return b.Clicked()
+}
+
+func kindIcon(k splittree.TabKind, p theme.Palette) (*ui.SVG, ui.Color) {
 	switch k {
 	case splittree.TabTerminal:
-		return ">_", p.Success
+		return icons.Terminal, p.Success
 	case splittree.TabChat:
-		return "✦", p.Accent
+		return icons.Sparkles, p.Accent
 	case splittree.TabEditor:
-		return "≡", p.TextSecondary
+		return icons.File, p.TextSecondary
 	case splittree.TabDiff:
-		return "±", p.Warning
+		return icons.Diff, p.Warning
 	default:
-		return "·", p.TextMuted
+		return icons.File, p.TextMuted
 	}
 }

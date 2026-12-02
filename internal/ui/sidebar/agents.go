@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -125,8 +126,11 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						ui.Text(c, "└").FontSize(10).TextColor(p.TextMuted)
 					}
 
-					// Compact agent badge (cc, cx, acp...)
-					ui.Text(c, agentShortTag(a.Provider)).FontSize(10).FontWeight(700).TextColor(p.TextMuted)
+					// Crisp brand vector logo (Claude, Codex, Gemini, Antigravity, OMP, OpenCode…)
+					ui.Icon(c, icons.AgentSVG(a.Provider)).
+						Size(13, 13).
+						TextColor(icons.AgentBrandColor(a.Provider, p)).
+						Shrink(0)
 
 					ui.Column(c).FillWidth().Gap(1).Children(func() {
 						title := cleanAgentTitle(a.Name)
@@ -150,19 +154,20 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						}
 					})
 
-					// Elapsed time + Herdr status mark
+					// Elapsed time + crisp status vector glyph matching Orca
 					if age := formatElapsed(a.UpdatedAt); age != "" {
 						ui.Text(c, age).FontSize(10).TextColor(p.TextMuted)
 					}
 					switch a.RolledUrgency {
 					case state.UrgencyBlocked:
-						ui.Box(c).PaddingX(5).PaddingY(2).Radius(4).Background(p.DangerSoft).Children(func() {
-							ui.Text(c, "Needs you").FontSize(9.5).FontWeight(600).TextColor(p.UrgencyBlocked)
+						ui.Row(c).PaddingX(5).PaddingY(2).Radius(4).Gap(3).Background(p.DangerSoft).Children(func() {
+							ui.Icon(c, icons.StatusWaiting).Size(10, 10).TextColor(p.UrgencyBlocked).Shrink(0)
+							ui.Text(c, "Waiting").FontSize(9.5).FontWeight(600).TextColor(p.UrgencyBlocked)
 						})
 					case state.UrgencyWorking:
-						ui.Box(c).Width(7).Height(7).Radius(4).Background(p.UrgencyWorking)
+						ui.Icon(c, icons.StatusWorking).Size(12, 12).TextColor(p.UrgencyWorking).Shrink(0)
 					case state.UrgencyDone:
-						ui.Box(c).Width(7).Height(7).Radius(4).Background(p.UrgencyDone)
+						ui.Icon(c, icons.StatusDone).Size(12, 12).TextColor(p.Success).Shrink(0)
 					default:
 						ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, p.UrgencyIdle)
 					}
@@ -203,22 +208,9 @@ func agentShortTag(provider string) string {
 	}
 }
 
-// cleanAgentTitle removes non-printable / variation-selector / emoji glyphs that render as missing tofu boxes.
+// cleanAgentTitle removes non-printable, Nerd Font PUA, variation-selector, and emoji glyphs.
 func cleanAgentTitle(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		if r == '\n' || r == '\r' || r == '\t' {
-			b.WriteByte(' ')
-			continue
-		}
-		// Strip pictographs / dingbats / variation selectors / braille spinners
-		if (r >= 0x2600 && r <= 0x28FF) || (r >= 0xFE00 && r <= 0xFE0F) || r >= 0x1F000 {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return strings.TrimSpace(strings.Join(strings.Fields(b.String()), " "))
+	return theme.CleanDisplayText(s)
 }
 
 func formatElapsed(t time.Time) string {

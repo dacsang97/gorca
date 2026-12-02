@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -94,8 +95,8 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 				colBtn.Background(p.BgHover)
 			}
 			colBtn.Children(func() {
-				ui.Row(c).Fill().PaddingX(6).PaddingY(4).Children(func() {
-					ui.Text(c, "«").FontSize(13).TextColor(p.TextMuted)
+				ui.Row(c).Fill().PaddingX(6).PaddingY(6).Children(func() {
+					ui.Icon(c, icons.SidebarLeft).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
 				})
 			})
 			if colBtn.Clicked() && cb.OnToggleCollapse != nil {
@@ -117,6 +118,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 			}
 			searchPill.Children(func() {
 				ui.Row(c).Fill().Gap(6).Children(func() {
+					ui.Icon(c, icons.Search).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
 					ui.Text(c, "Search or run…").FontSize(12).TextColor(p.TextMuted).SingleLine().FillWidth()
 					ui.Text(c, "⌘K").FontSize(10).FontWeight(600).TextColor(p.TextMuted)
 				})
@@ -223,28 +225,29 @@ func renderSidebarFooter(c *ui.Context, snap state.Snapshot, p theme.Palette, cb
 		ui.Box(c).FillWidth()
 
 		// Mobile Pair QR icon button
-		pairBtn := ui.ButtonBase(c).PaddingX(6).PaddingY(4).Radius(6)
+		pairBtn := ui.ButtonBase(c).PaddingX(6).PaddingY(5).Radius(6)
 		if pairBtn.Hovered() {
 			pairBtn.Background(p.BgHover)
 		}
 		pairBtn.Children(func() {
-			label := "⊞"
-			if snap.Runtime.PairedMobiles > 0 {
-				label = fmt.Sprintf("⊞ %d", snap.Runtime.PairedMobiles)
-			}
-			ui.Text(c, label).FontSize(11).TextColor(p.TextMuted)
+			ui.Row(c).Gap(4).Children(func() {
+				ui.Icon(c, icons.Desktop).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
+				if snap.Runtime.PairedMobiles > 0 {
+					ui.Text(c, fmt.Sprintf("%d", snap.Runtime.PairedMobiles)).FontSize(10.5).TextColor(p.TextMuted)
+				}
+			})
 		})
 		if pairBtn.Clicked() && cb.OnOpenPairing != nil {
 			cb.OnOpenPairing()
 		}
 
 		// Settings gear icon button
-		gearBtn := ui.ButtonBase(c).PaddingX(6).PaddingY(4).Radius(6)
+		gearBtn := ui.ButtonBase(c).PaddingX(6).PaddingY(5).Radius(6)
 		if gearBtn.Hovered() {
 			gearBtn.Background(p.BgHover)
 		}
 		gearBtn.Children(func() {
-			ui.Text(c, "⚙").FontSize(12).TextColor(p.TextMuted)
+			ui.Icon(c, icons.Gear).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
 		})
 		if gearBtn.Clicked() && cb.OnOpenSettings != nil {
 			cb.OnOpenSettings()
