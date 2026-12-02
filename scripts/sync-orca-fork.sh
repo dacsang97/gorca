@@ -21,7 +21,7 @@ node "$ORCA_DIR/config/scripts/static-analysis/process-boundaries/check-runtime-
 
 echo "==> Building mobile-web, orcad and orca-cli"
 pnpm --dir "$ORCA_DIR" run build:mobile-web
-pnpm --dir "$ORCA_DIR" run build:orcad
+ORCAD_BUNDLE_RUST_HELPERS=1 pnpm --dir "$ORCA_DIR" run build:orcad
 pnpm --dir "$ORCA_DIR" run build:cli
 
 echo "==> Done. Review changes before pushing to $FORK_REMOTE/$BRANCH."

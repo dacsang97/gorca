@@ -23,7 +23,7 @@ const defaultPlatform =
 
 const platform = flag('--platform', defaultPlatform)
 const repo = flag('--repo', process.env.GORCA_ORCAD_RELEASE_REPO || 'dacsang97/orca')
-const tag = flag('--tag', process.env.GORCA_ORCAD_RELEASE_TAG || 'orcad-v1.4.214-gorca.1')
+const tag = flag('--tag', process.env.GORCA_ORCAD_RELEASE_TAG || 'orcad-v1.4.214-gorca.2')
 const outDir = resolve(flag('--out', join(import.meta.dirname, '..', 'resources', platform)))
 
 const ext = platform.startsWith('windows-') ? 'zip' : 'tar.gz'

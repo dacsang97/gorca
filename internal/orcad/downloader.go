@@ -21,7 +21,7 @@ import (
 
 const (
 	DefaultReleaseRepo = "dacsang97/orca"
-	DefaultReleaseTag  = "orcad-v1.4.214-gorca.1"
+	DefaultReleaseTag  = "orcad-v1.4.214-gorca.2"
 )
 
 type DownloadOptions struct {
