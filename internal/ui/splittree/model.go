@@ -33,6 +33,8 @@ const (
 
 type Tab struct {
 	ID             string        `json:"id"`
+	RemoteTabID    string        `json:"remoteTabId,omitempty"`
+	LeafID         string        `json:"leafId,omitempty"`
 	Kind           TabKind       `json:"kind"`
 	Title          string        `json:"title"`
 	WorktreeID     string        `json:"worktreeId,omitempty"`

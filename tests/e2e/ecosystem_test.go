@@ -359,5 +359,17 @@ func TestAttachRunningDesktopOrca(t *testing.T) {
 			}
 			t.Logf("EnsureAttached(%s) OK: term=%v streamID=%d", terms[0].Handle, sess.Term != nil, sess.Conn.StreamID())
 		}
+		stabs, err := cl.SessionTabsList(ctx, wts[0].ID)
+		if err != nil {
+			t.Fatalf("session.tabs.list(%s) failed: %v", wts[0].ID, err)
+		}
+		t.Logf("session.tabs.list(%q) OK: tabs=%d groups=%d activeTab=%s hasLayout=%v",
+			wts[0].Label(), len(stabs.Tabs), len(stabs.TabGroups), stabs.ActiveTabID, stabs.TabGroupLayout != nil)
+		for i, st := range stabs.Tabs {
+			if i < 10 {
+				t.Logf("  tab[%d]: type=%s id=%s title=%q leafId=%s ptyId=%s sessionId=%s file=%s active=%v",
+					i, st.Type, st.ID, st.DisplayTitle(), st.LeafID, st.PtyID, st.SessionID, st.RelativePath, st.IsActive)
+			}
+		}
 	}
 }

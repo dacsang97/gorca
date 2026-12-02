@@ -249,6 +249,14 @@ func main() {
 					}
 				}()
 			}
+			// Stream session.tabs updates so tabs & split panels stay synced with Orca
+			if tabCh, err := client.SessionTabsSubscribeAll(rootCtx); err == nil && tabCh != nil {
+				go func() {
+					for raw := range tabCh {
+						app.HandleSessionTabsEvent(raw)
+					}
+				}()
+			}
 		}()
 	})
 

@@ -1,0 +1,336 @@
+package shell
+
+import (
+	"context"
+	"encoding/json"
+	"path"
+	"strings"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+)
+
+// syncAllWorktreeSessionTabs pulls authoritative session.tabs.listAll from orcad
+// (or Orca Desktop) and populates every Space's tabs & split pane tree.
+func (a *App) syncAllWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client) {
+	snaps, err := cl.SessionTabsListAll(ctx)
+	if err != nil {
+		return
+	}
+	allTerms, _ := cl.TerminalList(ctx, "")
+	termsByWT := make(map[string][]orcarpc.TerminalInfo)
+	for _, t := range allTerms {
+		if t.WorktreeID != "" {
+			termsByWT[t.WorktreeID] = append(termsByWT[t.WorktreeID], t)
+		}
+	}
+	for i := range snaps {
+		snap := &snaps[i]
+		wtID := strings.TrimPrefix(snap.Worktree, "id:")
+		if wtID == "" {
+			continue
+		}
+		terms := termsByWT[wtID]
+		if len(terms) == 0 {
+			terms = allTerms
+		}
+		a.applySessionTabsSnapshot(wtID, snap, terms)
+	}
+}
+
+// syncWorktreeSessionTabs syncs a single Space's tabs & split panes from orcad's session.tabs.list.
+func (a *App) syncWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client, wtID string) bool {
+	if cl == nil || wtID == "" {
+		return false
+	}
+	snap, err := cl.SessionTabsList(ctx, wtID)
+	if err != nil || snap == nil {
+		return false
+	}
+	terms, _ := cl.TerminalList(ctx, wtID)
+	a.applySessionTabsSnapshot(wtID, snap, terms)
+	return len(snap.Tabs) > 0
+}
+
+func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo) {
+	if snap == nil || snap.Removed {
+		return
+	}
+	if len(snap.Tabs) == 0 {
+		return
+	}
+
+	root, focusedPaneID := buildSplitTreeFromSessionTabs(wtID, snap, terms)
+	if root == nil {
+		return
+	}
+
+	if a.Layout.Workspaces == nil {
+		a.Layout.Workspaces = make(map[string]*splittree.WorkspaceLayout)
+	}
+	ws := &splittree.WorkspaceLayout{
+		Root:              root,
+		FocusedPaneID:     focusedPaneID,
+		RightPanelVisible: a.Layout.RightPanelVisible,
+		RightPanelSplit:   a.Layout.RightPanelSplit,
+	}
+	if prev, ok := a.Layout.Workspaces[wtID]; ok && prev != nil {
+		ws.RightPanelVisible = prev.RightPanelVisible
+		if prev.RightPanelSplit >= 40 && prev.RightPanelSplit <= 85 {
+			ws.RightPanelSplit = prev.RightPanelSplit
+		}
+	}
+	a.Layout.Workspaces[wtID] = ws
+	if a.Layout.ActiveWorkspaceID == wtID {
+		a.Layout.Root = ws.Root
+		a.Layout.FocusedPaneID = ws.FocusedPaneID
+		a.Layout.ZoomedPaneID = ""
+		a.Layout.Validate()
+
+		// Attach active terminal tabs & preload active chat/editor tabs in the visible Space.
+		for _, pane := range a.Layout.AllPanes() {
+			if len(pane.Tabs) > 0 && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
+				tab := pane.Tabs[pane.ActiveTab]
+				a.activateTabContentAsync(tab)
+			}
+		}
+	}
+	a.persistLayoutAsync()
+	if a.Invalidate != nil {
+		a.Invalidate()
+	}
+}
+
+func (a *App) activateTabContentAsync(tab splittree.Tab) {
+	switch tab.Kind {
+	case splittree.TabTerminal:
+		if tab.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Attach != nil {
+			a.TermManager.Attach(context.Background(), tab.TerminalHandle, tab.WorktreeID)
+		}
+	case splittree.TabEditor:
+		if tab.FilePath != "" {
+			key := tab.WorktreeID + ":" + tab.FilePath
+			if a.Docs[key] == nil {
+				a.openFileAsync(tab.WorktreeID, tab.FilePath, 0, 0)
+			}
+		}
+	case splittree.TabChat:
+		if tab.SessionID != "" && a.Chats[tab.SessionID] == nil {
+			a.openChatTab(tab.WorktreeID, tab.SessionID, 1, "", tab.Title)
+		}
+	}
+}
+
+// HandleSessionTabsEvent processes live `session.tabs.subscribeAll` updates from orcad.
+func (a *App) HandleSessionTabsEvent(raw json.RawMessage) {
+	var ev struct {
+		Type     string `json:"type"`
+		Worktree string `json:"worktree"`
+	}
+	if json.Unmarshal(raw, &ev) != nil || ev.Worktree == "" {
+		return
+	}
+	wtID := strings.TrimPrefix(ev.Worktree, "id:")
+	if cl := a.Client(); cl != nil && wtID != "" {
+		go a.syncWorktreeSessionTabs(context.Background(), cl, wtID)
+	}
+}
+
+// buildSplitTreeFromSessionTabs converts Orca's TabGroupLayoutNode + TabGroups + Tabs
+// into Gorca's recursive splittree.Node tree while resolving terminal handles.
+func buildSplitTreeFromSessionTabs(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo) (*splittree.Node, string) {
+	byLeafID := make(map[string]orcarpc.TerminalInfo, len(terms))
+	byPtyID := make(map[string]orcarpc.TerminalInfo, len(terms))
+	byTabID := make(map[string]orcarpc.TerminalInfo, len(terms))
+	for _, t := range terms {
+		if t.LeafID != "" {
+			byLeafID[t.LeafID] = t
+		}
+		if t.PtyID != "" {
+			byPtyID[t.PtyID] = t
+		}
+		if t.TabID != "" {
+			byTabID[t.TabID] = t
+		}
+	}
+
+	tabByID := make(map[string]orcarpc.SessionTabItem, len(snap.Tabs))
+	convertedByID := make(map[string]splittree.Tab, len(snap.Tabs))
+	for _, st := range snap.Tabs {
+		tabByID[st.ID] = st
+		convertedByID[st.ID] = convertSessionTab(wtID, st, byLeafID, byPtyID, byTabID)
+	}
+
+	groupByID := make(map[string]orcarpc.SessionTabGroup, len(snap.TabGroups))
+	for _, g := range snap.TabGroups {
+		groupByID[g.ID] = g
+	}
+
+	buildLeaf := func(groupID string, items []orcarpc.SessionTabItem, activeTabID string) *splittree.Node {
+		tabs := make([]splittree.Tab, 0, len(items))
+		activeIdx := 0
+		for _, it := range items {
+			ct, ok := convertedByID[it.ID]
+			if !ok {
+				continue
+			}
+			if it.ID == activeTabID || (activeTabID == "" && it.IsActive) {
+				activeIdx = len(tabs)
+			}
+			tabs = append(tabs, ct)
+		}
+		paneID := "pane-" + groupID
+		if groupID == "" {
+			paneID = "pane-main"
+		}
+		return &splittree.Node{
+			ID:        "leaf-" + paneID,
+			IsSplit:   false,
+			PaneID:    paneID,
+			Tabs:      tabs,
+			ActiveTab: activeIdx,
+		}
+	}
+
+	if snap.TabGroupLayout != nil && len(snap.TabGroups) > 0 {
+		var buildNode func(n *orcarpc.TabGroupLayoutNode, idPrefix string) *splittree.Node
+		buildNode = func(n *orcarpc.TabGroupLayoutNode, idPrefix string) *splittree.Node {
+			if n == nil {
+				return nil
+			}
+			if n.Type == "split" && n.First != nil && n.Second != nil {
+				axis := splittree.AxisHorizontal
+				if n.Direction == "vertical" {
+					axis = splittree.AxisVertical
+				}
+				pct := float32(50)
+				if n.Ratio > 0 && n.Ratio < 1 {
+					pct = splittree.ClampPercent(float32(n.Ratio * 100))
+				}
+				return &splittree.Node{
+					ID:      "split-" + idPrefix,
+					IsSplit: true,
+					Axis:    axis,
+					Percent: pct,
+					First:   buildNode(n.First, idPrefix+"L"),
+					Second:  buildNode(n.Second, idPrefix+"R"),
+				}
+			}
+			g, ok := groupByID[n.GroupID]
+			if !ok {
+				return buildLeaf(n.GroupID, nil, "")
+			}
+			var items []orcarpc.SessionTabItem
+			seen := make(map[string]bool, len(g.TabOrder))
+			for _, tid := range g.TabOrder {
+				if st, exists := tabByID[tid]; exists {
+					items = append(items, st)
+					seen[tid] = true
+				}
+			}
+			// If group has only 1 group and some tabs weren't in tabOrder, include them.
+			if len(snap.TabGroups) == 1 {
+				for _, st := range snap.Tabs {
+					if !seen[st.ID] {
+						items = append(items, st)
+					}
+				}
+			}
+			act := g.ActiveTabID
+			if act == "" {
+				act = snap.ActiveTabID
+			}
+			return buildLeaf(g.ID, items, act)
+		}
+		root := buildNode(snap.TabGroupLayout, "root")
+		focused := "pane-" + snap.ActiveGroupID
+		if snap.ActiveGroupID == "" {
+			focused = ""
+		}
+		return root, focused
+	}
+
+	// Single group / flat tabs fallback
+	var ordered []orcarpc.SessionTabItem
+	if len(snap.TabGroups) == 1 && len(snap.TabGroups[0].TabOrder) > 0 {
+		seen := make(map[string]bool, len(snap.TabGroups[0].TabOrder))
+		for _, tid := range snap.TabGroups[0].TabOrder {
+			if st, ok := tabByID[tid]; ok {
+				ordered = append(ordered, st)
+				seen[tid] = true
+			}
+		}
+		for _, st := range snap.Tabs {
+			if !seen[st.ID] {
+				ordered = append(ordered, st)
+			}
+		}
+	} else {
+		ordered = snap.Tabs
+	}
+	leaf := buildLeaf("main", ordered, snap.ActiveTabID)
+	return leaf, leaf.PaneID
+}
+
+func convertSessionTab(
+	wtID string,
+	st orcarpc.SessionTabItem,
+	byLeafID, byPtyID, byTabID map[string]orcarpc.TerminalInfo,
+) splittree.Tab {
+	title := theme.CleanDisplayText(st.DisplayTitle())
+	tab := splittree.Tab{
+		ID:          "orca-" + st.ID,
+		RemoteTabID: st.ID,
+		LeafID:      st.LeafID,
+		WorktreeID:  wtID,
+		Title:       title,
+		Dirty:       st.IsDirty,
+	}
+	switch st.Type {
+	case "terminal":
+		tab.Kind = splittree.TabTerminal
+		if tab.Title == "" {
+			tab.Title = "Terminal"
+		}
+		if ti, ok := byLeafID[st.LeafID]; ok && ti.Handle != "" {
+			tab.TerminalHandle = ti.Handle
+		} else if ti, ok := byPtyID[st.PtyID]; ok && ti.Handle != "" {
+			tab.TerminalHandle = ti.Handle
+		} else if ti, ok := byTabID[st.ParentTabID]; ok && ti.Handle != "" {
+			tab.TerminalHandle = ti.Handle
+		} else if ti, ok := byTabID[st.ID]; ok && ti.Handle != "" {
+			tab.TerminalHandle = ti.Handle
+		}
+	case "agent-session":
+		tab.Kind = splittree.TabChat
+		tab.SessionID = st.SessionID
+		if tab.Title == "" {
+			tab.Title = "Chat"
+		}
+	case "file", "markdown":
+		fp := st.RelativePath
+		if fp == "" {
+			fp = st.FilePath
+		}
+		tab.FilePath = fp
+		if st.Mode == "diff" {
+			tab.Kind = splittree.TabDiff
+			tab.DiffStaged = st.DiffSource == "staged"
+			if tab.Title == "" && fp != "" {
+				tab.Title = "± " + path.Base(fp)
+			}
+		} else {
+			tab.Kind = splittree.TabEditor
+			if tab.Title == "" && fp != "" {
+				tab.Title = path.Base(fp)
+			}
+		}
+	default:
+		tab.Kind = splittree.TabEditor
+		if tab.Title == "" {
+			tab.Title = st.Type
+		}
+	}
+	return tab
+}

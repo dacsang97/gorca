@@ -1,0 +1,144 @@
+package orcarpc
+
+import (
+	"context"
+	"encoding/json"
+)
+
+type SessionTabGroup struct {
+	ID          string   `json:"id"`
+	ActiveTabID string   `json:"activeTabId,omitempty"`
+	TabOrder    []string `json:"tabOrder,omitempty"`
+}
+
+type TabGroupLayoutNode struct {
+	Type      string              `json:"type"` // "leaf" | "split"
+	GroupID   string              `json:"groupId,omitempty"`
+	Direction string              `json:"direction,omitempty"` // "horizontal" | "vertical"
+	First     *TabGroupLayoutNode `json:"first,omitempty"`
+	Second    *TabGroupLayoutNode `json:"second,omitempty"`
+	Ratio     float64             `json:"ratio,omitempty"`
+}
+
+type SessionTabItem struct {
+	Type         string `json:"type"` // "terminal" | "file" | "markdown" | "agent-session" | "browser"
+	ID           string `json:"id"`
+	Title        string `json:"title,omitempty"`
+	CustomTitle  string `json:"customTitle,omitempty"`
+	ParentTabID  string `json:"parentTabId,omitempty"`
+	LeafID       string `json:"leafId,omitempty"`
+	PtyID        string `json:"ptyId,omitempty"`
+	FilePath     string `json:"filePath,omitempty"`
+	RelativePath string `json:"relativePath,omitempty"`
+	Mode         string `json:"mode,omitempty"`       // "edit" | "diff" | "markdown-preview"
+	DiffSource   string `json:"diffSource,omitempty"` // "staged" | "unstaged"
+	SessionID    string `json:"sessionId,omitempty"`
+	Agent        string `json:"agent,omitempty"`
+	URL          string `json:"url,omitempty"`
+	IsDirty      bool   `json:"isDirty,omitempty"`
+	IsActive     bool   `json:"isActive,omitempty"`
+}
+
+// EffectiveTerminalHandle returns the terminal handle usable with terminal.multiplex.
+// On Orca hosts, terminal tab leafId/parentTabId/id or ptyId map to terminal.list rows;
+// if Handle is resolved via terminal.list, caller can match by LeafID/TabID/PtyID.
+func (t SessionTabItem) DisplayTitle() string {
+	if t.CustomTitle != "" {
+		return t.CustomTitle
+	}
+	return t.Title
+}
+
+type SessionTabsSnapshot struct {
+	Worktree          string              `json:"worktree"`
+	PublicationEpoch  string              `json:"publicationEpoch,omitempty"`
+	SnapshotVersion   int                 `json:"snapshotVersion,omitempty"`
+	ActiveGroupID     string              `json:"activeGroupId,omitempty"`
+	ActiveTabID       string              `json:"activeTabId,omitempty"`
+	ActiveTabType     string              `json:"activeTabType,omitempty"`
+	TabGroups         []SessionTabGroup   `json:"tabGroups,omitempty"`
+	TabGroupLayout    *TabGroupLayoutNode `json:"tabGroupLayout,omitempty"`
+	Tabs              []SessionTabItem    `json:"tabs,omitempty"`
+	Removed           bool                `json:"removed,omitempty"`
+}
+
+func (c *Client) SessionTabsList(ctx context.Context, worktreeID string) (*SessionTabsSnapshot, error) {
+	var snap SessionTabsSnapshot
+	err := c.Call(ctx, "session.tabs.list", map[string]any{
+		"worktree": WorktreeSelector(worktreeID),
+	}, &snap)
+	if err != nil {
+		return nil, err
+	}
+	return &snap, nil
+}
+
+func (c *Client) SessionTabsListAll(ctx context.Context) ([]SessionTabsSnapshot, error) {
+	var raw json.RawMessage
+	if err := c.Call(ctx, "session.tabs.listAll", map[string]any{}, &raw); err != nil {
+		return nil, err
+	}
+	var direct []SessionTabsSnapshot
+	if json.Unmarshal(raw, &direct) == nil && direct != nil {
+		return direct, nil
+	}
+	var wrapped struct {
+		Worktrees []SessionTabsSnapshot `json:"worktrees"`
+		Snapshots []SessionTabsSnapshot `json:"snapshots"`
+	}
+	if err := json.Unmarshal(raw, &wrapped); err != nil {
+		return nil, err
+	}
+	if len(wrapped.Worktrees) > 0 {
+		return wrapped.Worktrees, nil
+	}
+	return wrapped.Snapshots, nil
+}
+
+func (c *Client) SessionTabsActivate(ctx context.Context, worktreeID, tabID, leafID string) (*SessionTabsSnapshot, error) {
+	params := map[string]any{
+		"worktree": WorktreeSelector(worktreeID),
+		"tabId":    tabID,
+	}
+	if leafID != "" {
+		params["leafId"] = leafID
+	}
+	var snap SessionTabsSnapshot
+	if err := c.Call(ctx, "session.tabs.activate", params, &snap); err != nil {
+		return nil, err
+	}
+	return &snap, nil
+}
+
+func (c *Client) SessionTabsClose(ctx context.Context, worktreeID, tabID string) error {
+	return c.Call(ctx, "session.tabs.close", map[string]any{
+		"worktree": WorktreeSelector(worktreeID),
+		"tabId":    tabID,
+		"reason":   "user",
+	}, nil)
+}
+
+func (c *Client) SessionTabsCreateTerminal(ctx context.Context, worktreeID string, targetGroupID string) (*SessionTabItem, error) {
+	params := map[string]any{
+		"worktree": WorktreeSelector(worktreeID),
+		"activate": true,
+		"select":   true,
+	}
+	if targetGroupID != "" {
+		params["targetGroupId"] = targetGroupID
+	}
+	var res struct {
+		Tab *SessionTabItem `json:"tab"`
+	}
+	if err := c.Call(ctx, "session.tabs.createTerminal", params, &res); err != nil {
+		return nil, err
+	}
+	return res.Tab, nil
+}
+
+func (c *Client) SessionTabsSubscribeAll(ctx context.Context) (<-chan json.RawMessage, error) {
+	if c.WS != nil && c.WS.IsConnected() {
+		return c.WS.Subscribe(ctx, "session.tabs.subscribeAll", map[string]any{})
+	}
+	return nil, nil
+}

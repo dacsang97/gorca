@@ -426,6 +426,13 @@ func (a *App) closeActiveTab() {
 		if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
 			a.TermManager.Detach(removed.TerminalHandle)
 		}
+		if removed.RemoteTabID != "" && removed.WorktreeID != "" {
+			if cl := a.Client(); cl != nil {
+				go func(wtID, tabID string) {
+					_ = cl.SessionTabsClose(context.Background(), wtID, tabID)
+				}(removed.WorktreeID, removed.RemoteTabID)
+			}
+		}
 		a.persistLayoutAsync()
 	}
 }
@@ -712,12 +719,30 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 					if lp := a.Layout.FindPane(paneID); lp != nil {
 						lp.ActiveTab = idx
 						a.Layout.FocusedPaneID = paneID
+						if idx >= 0 && idx < len(lp.Tabs) {
+							tab := lp.Tabs[idx]
+							a.activateTabContentAsync(tab)
+							if tab.RemoteTabID != "" && tab.WorktreeID != "" {
+								if cl := a.Client(); cl != nil {
+									go func(wtID, tabID, leafID string) {
+										_, _ = cl.SessionTabsActivate(context.Background(), wtID, tabID, leafID)
+									}(tab.WorktreeID, tab.RemoteTabID, tab.LeafID)
+								}
+							}
+						}
 					}
 				},
 				OnClose: func(paneID string, idx int) {
 					if removed, ok := a.Layout.CloseTab(paneID, idx); ok {
 						if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
 							a.TermManager.Detach(removed.TerminalHandle)
+						}
+						if removed.RemoteTabID != "" && removed.WorktreeID != "" {
+							if cl := a.Client(); cl != nil {
+								go func(wtID, tabID string) {
+									_ = cl.SessionTabsClose(context.Background(), wtID, tabID)
+								}(removed.WorktreeID, removed.RemoteTabID)
+							}
 						}
 						a.persistLayoutAsync()
 					}
@@ -1294,6 +1319,7 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 		}
 		a.Store.Enqueue(state.Event{Kind: state.EventProjectsReplaced, Projects: projs})
 	}
+	a.syncAllWorktreeSessionTabs(ctx, cl)
 	a.reconcileRestoredTerminals(ctx, cl)
 
 	var loadedWts []state.Worktree
@@ -1513,6 +1539,9 @@ func cleanBranchRef(b string) string {
 // hydrateWorktreeTerminals checks for already-running live PTYs in the selected worktree
 // and focuses or attaches one cleanly when switching spaces or opening the workbench.
 func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, wtID string) {
+	if a.syncWorktreeSessionTabs(ctx, cl, wtID) {
+		return
+	}
 	terms, err := cl.TerminalList(ctx, wtID)
 	if err != nil || len(terms) == 0 {
 		return
@@ -1614,6 +1643,13 @@ func (a *App) createTerminalTabAsync(paneID, wtID string) {
 		}
 		if wtID == "" {
 			wtID = a.Store.Snapshot().ActiveWorktreeID
+		}
+		if wtID != "" {
+			if _, err := cl.SessionTabsCreateTerminal(context.Background(), wtID, ""); err == nil {
+				if a.syncWorktreeSessionTabs(context.Background(), cl, wtID) {
+					return
+				}
+			}
 		}
 		params := orcarpc.TerminalCreateParams{}
 		if wtID != "" {

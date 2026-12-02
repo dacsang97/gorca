@@ -82,7 +82,7 @@ func Render(c *ui.Context, leaf *splittree.Node, focused, zoomed bool, cb Callba
 						if tab.Urgency != state.UrgencyIdle {
 							ui.Box(c).Width(6).Height(6).Radius(3).Background(p.UrgencyColor(tab.Urgency))
 						}
-						label := tab.Title
+						label := theme.CleanDisplayText(tab.Title)
 						if label == "" {
 							label = string(tab.Kind)
 						}

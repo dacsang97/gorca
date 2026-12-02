@@ -1,6 +1,9 @@
 package theme
 
 import (
+	"strings"
+	"unicode"
+
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/egoist/mygo/ui"
 )
@@ -243,4 +246,37 @@ func HDivider(c *ui.Context, col ui.Color) {
 // VDivider draws a crisp 1px vertical hairline divider.
 func VDivider(c *ui.Context, col ui.Color) {
 	ui.Box(c).Width(1).FillHeight().Background(col)
+}
+
+// CleanDisplayText strips Nerd Font Private Use Area glyphs, pictographs, variation selectors,
+// and braille spinners that render as tofu "[?]" boxes in system UI fonts.
+func CleanDisplayText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	prevSpace := true
+	for _, r := range s {
+		switch {
+		case r == '\uFE0E' || r == '\uFE0F' || r == '\u200D':
+			continue
+		case r >= 0xE000 && r <= 0xF8FF: // BMP Private Use Area (Nerd Fonts)
+			continue
+		case r >= 0xF0000 && r <= 0x10FFFF: // Supplementary Private Use Area (Nerd Fonts)
+			continue
+		case r >= 0x2800 && r <= 0x28FF: // Braille spinner
+			continue
+		case r >= 0x1F000 && r <= 0x1FAFF: // Emoji & pictographs
+			continue
+		case r >= 0x2600 && r <= 0x27BF: // Misc symbols & dingbats
+			continue
+		case unicode.IsSpace(r):
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+		default:
+			b.WriteRune(r)
+			prevSpace = false
+		}
+	}
+	return strings.TrimSpace(b.String())
 }
