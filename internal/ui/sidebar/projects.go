@@ -22,40 +22,97 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 	rows := make([]projectRow, 0, len(snap.Projects)+len(snap.Worktrees))
 	seenWT := make(map[string]bool)
 
+	eligible := make(map[string]state.Worktree, len(snap.Worktrees))
+	for _, wt := range snap.Worktrees {
+		if wt.Archived {
+			continue
+		}
+		if snap.HostFilter != "" && wt.HostKind != "" && wt.HostKind != snap.HostFilter {
+			continue
+		}
+		eligible[wt.ID] = wt
+	}
+
+	// Group explicit parentWorktreeId children (including cross-repo nested workspaces like
+	// sale-agent-app and its dep-ci-* worktrees inside m1-seller-ai) and path-nested main repos.
+	childrenByParent := make(map[string][]state.Worktree)
+	hasParent := make(map[string]bool)
+	for _, wt := range snap.Worktrees {
+		if _, ok := eligible[wt.ID]; !ok {
+			continue
+		}
+		pid := wt.ParentWorktreeID
+		if pid == "" || pid == wt.ID {
+			if wt.IsMain && wt.Path != "" {
+				pid = findEnclosingWorktreeID(wt, snap.Worktrees, eligible)
+			}
+		}
+		if pid != "" && pid != wt.ID {
+			if _, ok := eligible[pid]; ok {
+				childrenByParent[pid] = append(childrenByParent[pid], wt)
+				hasParent[wt.ID] = true
+			}
+		}
+	}
+
+	projByID := make(map[string]state.Project, len(snap.Projects))
+	for _, p := range snap.Projects {
+		projByID[p.ID] = p
+	}
+
+	appendChildren := func(parentID string, colorIdx int, fallbackProj state.Project) {
+		for _, child := range childrenByParent[parentID] {
+			if seenWT[child.ID] {
+				continue
+			}
+			seenWT[child.ID] = true
+			childProj := fallbackProj
+			if p, ok := projByID[child.RepoID]; ok {
+				childProj = p
+			}
+			rows = append(rows, projectRow{
+				isNestedWT: true,
+				colorIdx:   colorIdx,
+				project:    childProj,
+				worktree:   child,
+			})
+		}
+	}
+
 	for pIdx, proj := range snap.Projects {
 		if snap.HostFilter != "" && proj.HostKind != "" && proj.HostKind != snap.HostFilter {
 			continue
 		}
 		var activeWTs []state.Worktree
 		for _, wtID := range proj.WorktreeIDs {
-			wt, ok := snap.WorktreeByID[wtID]
-			if !ok || wt.Archived {
-				continue
-			}
-			if snap.HostFilter != "" && wt.HostKind != "" && wt.HostKind != snap.HostFilter {
+			wt, ok := eligible[wtID]
+			if !ok || hasParent[wt.ID] || seenWT[wt.ID] {
 				continue
 			}
 			activeWTs = append(activeWTs, wt)
-			seenWT[wt.ID] = true
+		}
+		if len(activeWTs) == 0 {
+			continue
 		}
 
+		// Herdr-style simplicity: when a project has 1 top-level worktree, render it as a single
+		// Space row and place any linked/nested child worktrees directly underneath.
 		if len(activeWTs) == 1 {
+			wt := activeWTs[0]
+			seenWT[wt.ID] = true
 			rows = append(rows, projectRow{
 				isHeader:   false,
 				isNestedWT: false,
 				colorIdx:   pIdx,
 				project:    proj,
-				worktree:   activeWTs[0],
+				worktree:   wt,
 			})
+			appendChildren(wt.ID, pIdx, proj)
 			continue
 		}
 
-		if len(activeWTs) == 0 {
-			continue
-		}
-
-		// When a workspace has child worktrees, promote its main worktree to the clickable parent row
-		// and render all linked child worktrees indented underneath.
+		// When a workspace has multiple worktrees of its own, promote its main worktree to the
+		// clickable parent row and render all linked child worktrees indented underneath.
 		mainIdx := -1
 		for idx, wt := range activeWTs {
 			if wt.IsMain || (proj.Path != "" && wt.Path == proj.Path) {
@@ -65,6 +122,7 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 		}
 		if mainIdx >= 0 {
 			mainWT := activeWTs[mainIdx]
+			seenWT[mainWT.ID] = true
 			rows = append(rows, projectRow{
 				isHeader:   false,
 				isNestedWT: false,
@@ -72,16 +130,19 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 				project:    proj,
 				worktree:   mainWT,
 			})
+			appendChildren(mainWT.ID, pIdx, proj)
 			for idx, wt := range activeWTs {
-				if idx == mainIdx {
+				if idx == mainIdx || seenWT[wt.ID] {
 					continue
 				}
+				seenWT[wt.ID] = true
 				rows = append(rows, projectRow{
 					isNestedWT: true,
 					colorIdx:   pIdx,
 					project:    proj,
 					worktree:   wt,
 				})
+				appendChildren(wt.ID, pIdx, proj)
 			}
 		} else {
 			rows = append(rows, projectRow{
@@ -91,31 +152,59 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 				worktree: activeWTs[0],
 			})
 			for _, wt := range activeWTs {
+				if seenWT[wt.ID] {
+					continue
+				}
+				seenWT[wt.ID] = true
 				rows = append(rows, projectRow{
 					isNestedWT: true,
 					colorIdx:   pIdx,
 					project:    proj,
 					worktree:   wt,
 				})
+				appendChildren(wt.ID, pIdx, proj)
 			}
 		}
 	}
 
 	extraIdx := len(snap.Projects)
 	for _, wt := range snap.Worktrees {
-		if wt.Archived || seenWT[wt.ID] {
+		if _, ok := eligible[wt.ID]; !ok || seenWT[wt.ID] || hasParent[wt.ID] {
 			continue
 		}
-		if snap.HostFilter != "" && wt.HostKind != "" && wt.HostKind != snap.HostFilter {
-			continue
-		}
+		seenWT[wt.ID] = true
 		rows = append(rows, projectRow{
 			colorIdx: extraIdx,
 			worktree: wt,
 		})
+		appendChildren(wt.ID, extraIdx, state.Project{})
 		extraIdx++
 	}
 	return rows
+}
+
+func findEnclosingWorktreeID(child state.Worktree, all []state.Worktree, eligible map[string]state.Worktree) string {
+	childClean := filepath.Clean(child.Path)
+	bestID := ""
+	bestLen := 0
+	for _, cand := range all {
+		if cand.ID == child.ID || cand.Path == "" {
+			continue
+		}
+		if _, ok := eligible[cand.ID]; !ok {
+			continue
+		}
+		candClean := filepath.Clean(cand.Path)
+		if len(candClean) >= len(childClean) {
+			continue
+		}
+		prefix := candClean + string(filepath.Separator)
+		if strings.HasPrefix(childClean, prefix) && len(candClean) > bestLen {
+			bestLen = len(candClean)
+			bestID = cand.ID
+		}
+	}
+	return bestID
 }
 
 func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {
@@ -232,10 +321,13 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 							ui.Box(c).Width(8).Height(8).Radius(2).Background(theme.SpaceColor(r.colorIdx))
 						}
 
-						// Smart title: for parent/single-worktree project use repo name; for nested worktree use wt label
+						// Smart title: for parent/single-worktree project or nested main repo use repo name;
+						// for linked branch worktrees use wt label
 						title := wt.Name
-						if !r.isNestedWT && r.project.Name != "" {
+						if (!r.isNestedWT || wt.IsMain) && r.project.Name != "" {
 							title = r.project.Name
+						} else if wt.IsMain && wt.RepoName != "" {
+							title = wt.RepoName
 						}
 						if title == "" && wt.Path != "" {
 							title = filepath.Base(wt.Path)

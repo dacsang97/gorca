@@ -1347,9 +1347,10 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 				Name:     w.Label(),
 				Branch:   cleanBranchRef(w.Branch),
 				Path:     w.Path,
-				HostKind: w.DerivedHostKind(),
-				IsMain:   w.IsMainWorktree,
-				Archived: w.ArchivedFlag(),
+				HostKind:         w.DerivedHostKind(),
+				ParentWorktreeID: w.ParentWorktreeID,
+				IsMain:           w.IsMainWorktree,
+				Archived:         w.ArchivedFlag(),
 			})
 		}
 		loadedWts = items

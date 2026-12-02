@@ -62,10 +62,11 @@ type Worktree struct {
 	Name          string
 	Branch        string
 	Path          string
-	HostKind      string // "local" | "ssh" | "wsl"
-	HostLabel     string
-	IsMain        bool
-	Archived      bool
+	HostKind         string // "local" | "ssh" | "wsl"
+	HostLabel        string
+	ParentWorktreeID string
+	IsMain           bool
+	Archived         bool
 	Active        bool
 	RolledUrgency Urgency
 }
