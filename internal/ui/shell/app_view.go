@@ -1417,6 +1417,10 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 	return loadedWts
 }
 
+func (a *App) ActivateWorktree(wtID string) {
+	a.activateWorktree(wtID)
+}
+
 func (a *App) activateWorktree(wtID string) {
 	if wtID == "" {
 		return

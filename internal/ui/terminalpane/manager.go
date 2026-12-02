@@ -3,6 +3,7 @@ package terminalpane
 import (
 	"context"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -266,6 +267,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, handle, worktreeID st
 	delete(m.errors, handle)
 	m.sessions[handle] = sess
 	m.mu.Unlock()
+	log.Printf("gorca/term: attached handle=%s worktree=%s streamID=%d", handle, worktreeID, streamID)
 	return sess, nil
 }
 

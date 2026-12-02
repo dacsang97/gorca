@@ -339,22 +339,6 @@ func TestAttachRunningDesktopOrca(t *testing.T) {
 		t.Fatalf("worktree.list failed: %v", err)
 	}
 	t.Logf("connected ws=%s runtimeId=%s repos=%d worktrees=%d", cl.WSEndpoint, st.RuntimeID, len(repos), len(wts))
-	for _, w := range wts {
-		wTerms, _ := cl.TerminalList(ctx, w.ID)
-		wTabs, wErr := cl.SessionTabsList(ctx, w.ID)
-		tabCount := -1
-		if wTabs != nil {
-			tabCount = len(wTabs.Tabs)
-		}
-		t.Logf("  wt id=%s repo=%q label=%q isMain=%v path=%s terms=%d tabs=%d err=%v",
-			w.ID, w.RepoName, w.Label(), w.IsMainWorktree, w.Path, len(wTerms), tabCount, wErr)
-		if w.Label() == "gchat" || w.Label() == "c67ml-carta2" {
-			for j, st := range wTabs.Tabs {
-				t.Logf("    [%s] tab[%d]: type=%s id=%s title=%q leafId=%s ptyId=%s",
-					w.Label(), j, st.Type, st.ID, st.DisplayTitle(), st.LeafID, st.PtyID)
-			}
-		}
-	}
 	if len(wts) > 0 {
 		entries, err := cl.FilesReadDir(ctx, wts[0].ID, "")
 		if err != nil {
@@ -381,11 +365,5 @@ func TestAttachRunningDesktopOrca(t *testing.T) {
 		}
 		t.Logf("session.tabs.list(%q) OK: tabs=%d groups=%d activeTab=%s hasLayout=%v",
 			wts[0].Label(), len(stabs.Tabs), len(stabs.TabGroups), stabs.ActiveTabID, stabs.TabGroupLayout != nil)
-		for i, st := range stabs.Tabs {
-			if i < 10 {
-				t.Logf("  tab[%d]: type=%s id=%s title=%q leafId=%s ptyId=%s sessionId=%s file=%s active=%v",
-					i, st.Type, st.ID, st.DisplayTitle(), st.LeafID, st.PtyID, st.SessionID, st.RelativePath, st.IsActive)
-			}
-		}
 	}
 }
