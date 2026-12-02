@@ -2,6 +2,7 @@ package sidebar
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -12,27 +13,52 @@ import (
 )
 
 type flatAgentRow struct {
-	agent    *state.AgentItem
-	depth    int
-	hasKids  bool
-	expanded bool
+	isHeader  bool
+	header    string
+	headerUrg state.Urgency
+	colorIdx  int
+	agent     *state.AgentItem
+	depth     int
+	hasKids   bool
+	expanded  bool
 }
 
-func flattenAgents(roots []*state.AgentItem, collapsed map[string]bool, hostFilter string, showIdle bool) (rows []flatAgentRow, blockedCount, idleCount int) {
-	var walk func(items []*state.AgentItem, depth int)
-	walk = func(items []*state.AgentItem, depth int) {
-		for _, a := range items {
-			if hostFilter != "" && a.HostKind != "" && a.HostKind != hostFilter {
+func urgencySectionTitle(u state.Urgency) string {
+	switch u {
+	case state.UrgencyBlocked:
+		return "Needs you"
+	case state.UrgencyDone:
+		return "Done"
+	case state.UrgencyWorking:
+		return "Working"
+	default:
+		return "Idle"
+	}
+}
+
+func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFilter string, showIdle bool, sortMode string) (rows []flatAgentRow, blockedCount, idleCount int) {
+	var filtered []*state.AgentItem
+	for _, a := range roots {
+		if hostFilter != "" && a.HostKind != "" && a.HostKind != hostFilter {
+			continue
+		}
+		if a.RolledUrgency == state.UrgencyBlocked {
+			blockedCount++
+		}
+		if a.RolledUrgency == state.UrgencyIdle {
+			idleCount++
+			if !showIdle {
 				continue
 			}
-			if a.RolledUrgency == state.UrgencyBlocked {
-				blockedCount++
-			}
-			if depth == 0 && a.RolledUrgency == state.UrgencyIdle {
-				idleCount++
-				if !showIdle {
-					continue
-				}
+		}
+		filtered = append(filtered, a)
+	}
+
+	var appendTree func(items []*state.AgentItem, depth int)
+	appendTree = func(items []*state.AgentItem, depth int) {
+		for _, a := range items {
+			if depth > 0 && hostFilter != "" && a.HostKind != "" && a.HostKind != hostFilter {
+				continue
 			}
 			hasKids := len(a.Children) > 0
 			expanded := !collapsed[a.ID]
@@ -43,31 +69,136 @@ func flattenAgents(roots []*state.AgentItem, collapsed map[string]bool, hostFilt
 				expanded: expanded,
 			})
 			if hasKids && expanded {
-				walk(a.Children, depth+1)
+				appendTree(a.Children, depth+1)
 			}
 		}
 	}
-	walk(roots, 0)
+
+	if sortMode == "grouped" {
+		type spaceGroup struct {
+			key      string
+			label    string
+			maxUrg   state.Urgency
+			latestAt time.Time
+			items    []*state.AgentItem
+		}
+		bySpace := make(map[string]*spaceGroup)
+		var order []*spaceGroup
+		for _, a := range filtered {
+			k := a.WorktreeID
+			if k == "" {
+				k = a.WorktreeName
+			}
+			if k == "" {
+				k = "_other"
+			}
+			g, ok := bySpace[k]
+			if !ok {
+				lbl := a.WorktreeName
+				if lbl == "" {
+					lbl = "Other"
+				}
+				g = &spaceGroup{key: k, label: lbl, maxUrg: a.RolledUrgency, latestAt: a.UpdatedAt}
+				bySpace[k] = g
+				order = append(order, g)
+			}
+			if a.RolledUrgency > g.maxUrg {
+				g.maxUrg = a.RolledUrgency
+			}
+			if a.UpdatedAt.After(g.latestAt) {
+				g.latestAt = a.UpdatedAt
+			}
+			g.items = append(g.items, a)
+		}
+		sort.SliceStable(order, func(i, j int) bool {
+			if order[i].maxUrg != order[j].maxUrg {
+				return order[i].maxUrg > order[j].maxUrg
+			}
+			if !order[i].latestAt.Equal(order[j].latestAt) {
+				return order[i].latestAt.After(order[j].latestAt)
+			}
+			return strings.ToLower(order[i].label) < strings.ToLower(order[j].label)
+		})
+		for idx, g := range order {
+			rows = append(rows, flatAgentRow{
+				isHeader:  true,
+				header:    fmt.Sprintf("%s · %d", g.label, len(g.items)),
+				headerUrg: g.maxUrg,
+				colorIdx:  idx,
+			})
+			appendTree(g.items, 0)
+		}
+		return rows, blockedCount, idleCount
+	}
+
+	// Priority mode: group into urgency sections (Needs you > Done > Working > Idle)
+	var lastUrg state.Urgency = -1
+	for _, a := range filtered {
+		if a.RolledUrgency != lastUrg {
+			lastUrg = a.RolledUrgency
+			rows = append(rows, flatAgentRow{
+				isHeader:  true,
+				header:    urgencySectionTitle(a.RolledUrgency),
+				headerUrg: a.RolledUrgency,
+			})
+		}
+		appendTree([]*state.AgentItem{a}, 0)
+	}
 	return rows, blockedCount, idleCount
+}
+
+// flattenAgents is kept for backwards compatibility with unit tests.
+func flattenAgents(roots []*state.AgentItem, collapsed map[string]bool, hostFilter string, showIdle bool) (rows []flatAgentRow, blockedCount, idleCount int) {
+	all, blocked, idle := buildAgentRows(roots, collapsed, hostFilter, showIdle, "priority")
+	for _, r := range all {
+		if !r.isHeader {
+			rows = append(rows, r)
+		}
+	}
+	return rows, blocked, idle
 }
 
 func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {
 	p := cb.Palette
-	rows, blockedCount, idleCount := flattenAgents(snap.Agents, s.CollapsedParents, snap.HostFilter, s.ShowIdleAgents)
-	totalVisible := len(rows)
+	rows, blockedCount, idleCount := buildAgentRows(snap.Agents, s.CollapsedParents, snap.HostFilter, s.ShowIdleAgents, s.AgentSortMode)
+	totalAgents := 0
+	for _, r := range rows {
+		if !r.isHeader {
+			totalAgents++
+		}
+	}
 
 	ui.Column(c).Fill().MinHeight(0).Background(p.BgSidebar).Children(func() {
 		theme.HDivider(c, p.BorderSubtle)
-		ui.Row(c).FillWidth().Height(30).PaddingLeft(12).PaddingRight(8).Gap(6).Background(p.BgSidebar).Children(func() {
+		ui.Row(c).FillWidth().Height(30).PaddingLeft(12).PaddingRight(8).Gap(5).Background(p.BgSidebar).Children(func() {
 			title := "Agents"
-			if totalVisible > 0 {
-				title = fmt.Sprintf("Agents · %d", totalVisible)
+			if totalAgents > 0 {
+				title = fmt.Sprintf("Agents · %d", totalAgents)
 			}
 			ui.Text(c, title).FontSize(11).FontWeight(600).TextColor(p.TextMuted).FillWidth()
 
+			sortLabel := "Priority"
+			if s.AgentSortMode == "grouped" {
+				sortLabel = "By space"
+			}
+			sortBtn := ui.ButtonBase(c).PaddingX(5).PaddingY(2).Radius(4)
+			if sortBtn.Hovered() {
+				sortBtn.Background(p.BgHover)
+			}
+			sortBtn.Children(func() {
+				ui.Text(c, sortLabel).FontSize(10).TextColor(p.TextSecondary)
+			})
+			if sortBtn.Clicked() {
+				if s.AgentSortMode == "grouped" {
+					s.AgentSortMode = "priority"
+				} else {
+					s.AgentSortMode = "grouped"
+				}
+			}
+
 			if blockedCount > 0 {
 				ui.Box(c).PaddingX(6).PaddingY(2).Radius(4).Background(p.DangerSoft).Children(func() {
-					ui.Text(c, fmt.Sprintf("%d needs you", blockedCount)).
+					ui.Text(c, fmt.Sprintf("%d waiting", blockedCount)).
 						FontSize(10).FontWeight(600).TextColor(p.UrgencyBlocked)
 				})
 			} else if idleCount > 0 {
@@ -88,7 +219,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			}
 		})
 
-		if len(rows) == 0 {
+		if totalAgents == 0 {
 			ui.Column(c).Fill().PaddingX(12).PaddingY(8).Gap(3).Children(func() {
 				ui.Text(c, "No active agents").FontSize(12).TextColor(p.TextMuted)
 				ui.Text(c, "Claude, Codex & ACP sessions appear here by urgency.").FontSize(11).TextColor(p.TextMuted)
@@ -96,11 +227,27 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			return
 		}
 
-		s.AgentsList.Key = func(i int) any { return rows[i].agent.ID }
+		s.AgentsList.Key = func(i int) any {
+			if rows[i].isHeader {
+				return "hdr:" + rows[i].header
+			}
+			return rows[i].agent.ID
+		}
 		s.AgentsList.KeepOffset = true
 
 		ui.List(c, &s.AgentsList, len(rows), func(i int) {
 			row := rows[i]
+			if row.isHeader {
+				ui.Row(c).FillWidth().PaddingLeft(12).PaddingRight(8).PaddingTop(6).PaddingBottom(2).Gap(6).Children(func() {
+					if s.AgentSortMode == "grouped" {
+						ui.Box(c).Width(7).Height(7).Radius(2).Background(theme.SpaceColor(row.colorIdx))
+					} else {
+						ui.Box(c).Width(6).Height(6).Radius(3).Background(p.UrgencyColor(row.headerUrg))
+					}
+					ui.Text(c, row.header).FontSize(10.5).FontWeight(600).TextColor(p.TextMuted).SingleLine()
+				})
+				return
+			}
 			a := row.agent
 			indent := float32(8 + row.depth*14)
 			rowEl := ui.Row(c).FillWidth().PaddingLeft(indent).PaddingRight(8).PaddingY(1)

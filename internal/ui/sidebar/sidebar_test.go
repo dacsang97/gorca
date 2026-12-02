@@ -95,3 +95,37 @@ func TestBuildProjectRowsNestsParentWorktreeChildren(t *testing.T) {
 		t.Fatalf("expected sale-agent-app standalone (not nested by path), got %+v", rows[3])
 	}
 }
+
+func TestBuildAgentRowsPriorityAndGroupedBySpace(t *testing.T) {
+	store := state.NewStore(nil)
+	store.Enqueue(state.Event{
+		Kind: state.EventAgentsReplaced,
+		Agents: []state.AgentItem{
+			{ID: "a-done", Name: "Done task", WorktreeID: "w1", WorktreeName: "seller-ai", Status: "done"},
+			{ID: "a-wait", Name: "Wait task", WorktreeID: "w2", WorktreeName: "dep-ci-router", Status: "waiting"},
+			{ID: "a-idle", Name: "Idle task", WorktreeID: "w1", WorktreeName: "seller-ai", Status: "idle"},
+		},
+	})
+	snap := store.Drain()
+
+	// Priority mode: Needs you header -> a-wait -> Done header -> a-done -> Idle header -> a-idle
+	prioRows, blocked, idle := buildAgentRows(snap.Agents, map[string]bool{}, "", true, "priority")
+	if blocked != 1 || idle != 1 || len(prioRows) != 6 {
+		t.Fatalf("expected 6 priority rows (3 headers + 3 agents), got %d (blocked=%d idle=%d)", len(prioRows), blocked, idle)
+	}
+	if !prioRows[0].isHeader || prioRows[0].header != "Needs you" || prioRows[1].agent.ID != "a-wait" {
+		t.Fatalf("unexpected priority top rows: %+v", prioRows[:2])
+	}
+
+	// Grouped by space mode: dep-ci-router (blocked) comes before seller-ai (done + idle)
+	grpRows, _, _ := buildAgentRows(snap.Agents, map[string]bool{}, "", true, "grouped")
+	if len(grpRows) != 5 {
+		t.Fatalf("expected 5 grouped rows (2 space headers + 3 agents), got %d", len(grpRows))
+	}
+	if !grpRows[0].isHeader || grpRows[0].header != "dep-ci-router · 1" {
+		t.Fatalf("expected dep-ci-router group first, got %+v", grpRows[0])
+	}
+	if !grpRows[2].isHeader || grpRows[2].header != "seller-ai · 2" {
+		t.Fatalf("expected seller-ai group second, got %+v", grpRows[2])
+	}
+}

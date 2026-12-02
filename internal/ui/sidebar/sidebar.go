@@ -15,6 +15,7 @@ type State struct {
 	ProjectsList ui.ListState
 	AgentsList   ui.ListState
 
+	AgentSortMode    string // "priority" (default) | "grouped"
 	CollapsedParents map[string]bool
 	ShowIdleAgents   bool
 	NewWorktreeOpen  bool
@@ -25,6 +26,7 @@ type State struct {
 
 func NewState() *State {
 	return &State{
+		AgentSortMode:    "priority",
 		CollapsedParents: make(map[string]bool),
 		ShowIdleAgents:   true,
 	}
