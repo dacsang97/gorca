@@ -192,7 +192,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 	p := cb.Palette
 	rows := buildProjectRows(snap)
 
-	ui.Column(c).Fill().Background(p.BgSidebar).Children(func() {
+	ui.Column(c).Fill().MinHeight(0).Background(p.BgSidebar).Children(func() {
 		// Section header (Herdr 30px calm heading + trailing + button)
 		ui.Row(c).FillWidth().Height(30).PaddingLeft(12).PaddingRight(8).Gap(4).Background(p.BgSidebar).Children(func() {
 			title := "Spaces"
@@ -352,7 +352,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 					cb.OnSelectWorktree(wt.ID)
 				}
 			})
-		}).Fill()
+		}).FillWidth().Grow(1).MinHeight(0)
 	})
 }
 

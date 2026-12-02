@@ -128,12 +128,12 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 			}
 		})
 
-		// 3. Vertically split Spaces & Agents lists
+		// 3. Vertically split Spaces & Agents lists (MinHeight(0) + Grow(1) ensures it never pushes the footer off-screen)
 		c.Key("gorca-sidebar-split")
 		sp := ui.SplitVertical(c, splitY,
 			func() { renderProjectsSection(c, s, snap, cb) },
 			func() { renderAgentsSection(c, s, snap, cb) },
-		).SplitLimits(ui.SplitLimits{FirstMin: 120, SecondMin: 110}).Fill()
+		).SplitLimits(ui.SplitLimits{FirstMin: 120, SecondMin: 110}).FillWidth().Grow(1).MinHeight(0).Clip()
 		if sp.Changed() && cb.OnSplitChanged != nil {
 			cb.OnSplitChanged()
 		}

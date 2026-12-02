@@ -56,7 +56,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 	rows, blockedCount, idleCount := flattenAgents(snap.Agents, s.CollapsedParents, snap.HostFilter, s.ShowIdleAgents)
 	totalVisible := len(rows)
 
-	ui.Column(c).Fill().Background(p.BgSidebar).Children(func() {
+	ui.Column(c).Fill().MinHeight(0).Background(p.BgSidebar).Children(func() {
 		theme.HDivider(c, p.BorderSubtle)
 		ui.Row(c).FillWidth().Height(30).PaddingLeft(12).PaddingRight(8).Gap(6).Background(p.BgSidebar).Children(func() {
 			title := "Agents"
@@ -176,7 +176,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			if rowEl.Clicked() && cb.OnJumpToAgent != nil {
 				cb.OnJumpToAgent(a)
 			}
-		}).Fill()
+		}).FillWidth().Grow(1).MinHeight(0)
 	})
 }
 
