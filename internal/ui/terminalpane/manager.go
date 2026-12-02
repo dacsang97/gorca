@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/egoist/mygo/plugins/terminal"
@@ -120,6 +121,11 @@ func (m *Manager) EnsureAttached(ctx context.Context, handle, worktreeID string)
 }
 
 func (m *Manager) attachLockedClaimed(ctx context.Context, handle, worktreeID string) (*PaneSession, error) {
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+	}
 	m.mu.Lock()
 	client := m.client
 	m.mu.Unlock()

@@ -152,23 +152,13 @@ func (a *App) UpdateTerminalTitle(handle, title string) {
 	if handle == "" || title == "" {
 		return
 	}
-	var walk func(n *splittree.Node)
-	walk = func(n *splittree.Node) {
-		if n == nil {
-			return
-		}
-		if n.IsSplit {
-			walk(n.First)
-			walk(n.Second)
-			return
-		}
-		for i := range n.Tabs {
-			if n.Tabs[i].Kind == splittree.TabTerminal && n.Tabs[i].TerminalHandle == handle {
-				n.Tabs[i].Title = title
+	for _, pane := range a.Layout.AllWorkspacePanes() {
+		for i := range pane.Tabs {
+			if pane.Tabs[i].Kind == splittree.TabTerminal && pane.Tabs[i].TerminalHandle == handle {
+				pane.Tabs[i].Title = title
 			}
 		}
 	}
-	walk(a.Layout.Root)
 	if a.Invalidate != nil {
 		a.Invalidate()
 	}
@@ -1405,10 +1395,32 @@ func (a *App) activateWorktreeInfo(wt state.Worktree) {
 	if wt.ID == "" {
 		return
 	}
+	switched := a.Layout.ActiveWorkspaceID != wt.ID
+	a.Layout.SwitchWorkspace(wt.ID)
 	a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet, WorktreeID: wt.ID})
-	a.Explorer.ResetForWorktree(wt.ID, wt.Name, wt.Path)
+	if switched || a.Explorer.CurrentWorktreeID() != wt.ID {
+		a.Explorer.ResetForWorktree(wt.ID, wt.Name, wt.Path)
+		a.GitPanel.Status = nil
+		a.GitPanel.Branches = nil
+		a.Search.QuickOpenPaths = nil
+		a.Search.ContentMatches = nil
+	}
 	a.GitPanel.WorktreeID = wt.ID
 	a.GitPanel.HostKind = wt.HostKind
+
+	// Immediately ensure active terminal tab(s) in the switched space are attached.
+	if a.TermManager != nil && a.TermManager.Attach != nil && a.Client() != nil {
+		for _, pane := range a.Layout.AllPanes() {
+			if len(pane.Tabs) > 0 && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
+				tab := pane.Tabs[pane.ActiveTab]
+				if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+					a.TermManager.Attach(context.Background(), tab.TerminalHandle, wt.ID)
+				}
+			}
+		}
+	}
+
+	a.persistLayoutAsync()
 	if a.Invalidate != nil {
 		a.Invalidate()
 	}
@@ -1440,7 +1452,7 @@ func (a *App) reconcileRestoredTerminals(ctx context.Context, cl *orcarpc.Client
 	}
 
 	changed := false
-	for _, pane := range a.Layout.AllPanes() {
+	for _, pane := range a.Layout.AllWorkspacePanes() {
 		if len(pane.Tabs) == 0 {
 			continue
 		}
@@ -1464,23 +1476,21 @@ func (a *App) reconcileRestoredTerminals(ctx context.Context, cl *orcarpc.Client
 			}
 			kept = append(kept, tab)
 		}
-		if len(kept) == 0 {
-			kept = []splittree.Tab{{
-				ID:    pane.Tabs[0].ID,
-				Kind:  splittree.TabTerminal,
-				Title: "Terminal",
-			}}
-		}
 		pane.Tabs = kept
-		if pane.ActiveTab < 0 {
+		if len(pane.Tabs) == 0 {
 			pane.ActiveTab = 0
-		}
-		if pane.ActiveTab >= len(pane.Tabs) {
+		} else if pane.ActiveTab < 0 {
+			pane.ActiveTab = 0
+		} else if pane.ActiveTab >= len(pane.Tabs) {
 			pane.ActiveTab = len(pane.Tabs) - 1
 		}
-		active := pane.Tabs[pane.ActiveTab]
-		if active.Kind == splittree.TabTerminal && active.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Attach != nil {
-			a.TermManager.Attach(ctx, active.TerminalHandle, active.WorktreeID)
+	}
+	for _, pane := range a.Layout.AllPanes() {
+		if len(pane.Tabs) > 0 && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
+			active := pane.Tabs[pane.ActiveTab]
+			if active.Kind == splittree.TabTerminal && active.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Attach != nil {
+				a.TermManager.Attach(ctx, active.TerminalHandle, active.WorktreeID)
+			}
 		}
 	}
 
@@ -1507,31 +1517,24 @@ func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, 
 	if err != nil || len(terms) == 0 {
 		return
 	}
+	// If user already switched to another Space while TerminalList was in flight, do not mutate it.
+	if a.Layout.ActiveWorkspaceID != "" && a.Layout.ActiveWorkspaceID != wtID {
+		return
+	}
 	pane := a.Layout.FindPane(a.Layout.FocusedPaneID)
 	if pane == nil {
 		return
 	}
 
-	// If this pane already has a tab for one of this worktree's live terminals, focus & attach it.
-	liveSet := make(map[string]orcarpc.TerminalInfo, len(terms))
-	for _, t := range terms {
-		if t.Handle != "" {
-			liveSet[t.Handle] = t
-		}
-	}
-	for i, tab := range pane.Tabs {
-		if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
-			if _, ok := liveSet[tab.TerminalHandle]; ok {
-				pane.ActiveTab = i
-				if a.TermManager != nil && a.TermManager.Attach != nil {
-					a.TermManager.Attach(ctx, tab.TerminalHandle, wtID)
-				}
-				if a.Invalidate != nil {
-					a.Invalidate()
-				}
-				return
+	// If this Space's pane already has tabs, just ensure its active terminal tab is attached.
+	if len(pane.Tabs) > 0 && !(len(pane.Tabs) == 1 && pane.Tabs[0].Kind == splittree.TabTerminal && pane.Tabs[0].TerminalHandle == "") {
+		if pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
+			tab := pane.Tabs[pane.ActiveTab]
+			if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Attach != nil {
+				a.TermManager.Attach(ctx, tab.TerminalHandle, wtID)
 			}
 		}
+		return
 	}
 
 	first := terms[0]
