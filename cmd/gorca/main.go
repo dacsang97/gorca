@@ -111,10 +111,11 @@ func main() {
 	}
 
 	termMgr := terminalpane.NewManager(nil, terminalpane.ManagerCallbacks{
-		OnOpenSafeURL: func(safeURL string) {
-			_ = mygo.Shell.OpenExternal(safeURL)
-		},
-		OnToast: app.PostToast,
+		OnAppShortcut:  app.HandleAppShortcut,
+		OnOpenSafeURL:  func(safeURL string) { _ = mygo.Shell.OpenExternal(safeURL) },
+		OnOpenFilePath: app.OpenTerminalFileLink,
+		OnTitleChanged: app.UpdateTerminalTitle,
+		OnToast:        app.PostToast,
 	})
 	app.SetTerminalAdapter(
 		func(c *ui.Context, handle string, pal theme.Palette) {
@@ -229,7 +230,7 @@ func main() {
 				}()
 			}
 			// Stream orchestration worker dock updates
-			if dockCh, err := client.OrchestrationWorkerDockSubscribe(rootCtx); err == nil {
+			if dockCh, err := client.OrchestrationWorkerDockSubscribe(rootCtx, "default"); err == nil {
 				go func() {
 					for range dockCh {
 						go app.RefreshInitialData(rootCtx)

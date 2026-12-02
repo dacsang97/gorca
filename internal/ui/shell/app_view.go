@@ -5,7 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
-	"runtime"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,10 +39,10 @@ const (
 
 // App owns Gorca's pure-MyGo desktop state and wires every surface to internal/state and internal/orcarpc.
 type App struct {
-	Store       *state.Store
-	Supervisor  *orcad.Supervisor
-	Layout      *splittree.Layout
-	LayoutPath  string
+	Store        *state.Store
+	Supervisor   *orcad.Supervisor
+	Layout       *splittree.Layout
+	LayoutPath   string
 	Invalidate   func()
 	OpenSafeURL  func(url string)
 	CopyText     func(text string)
@@ -53,16 +54,18 @@ type App struct {
 
 	AddPathModalOpen bool
 	AddPathInput     string
+	NewMenuOpen      bool
+	NewMenuPaneID    string
 
-	Sidebar    *sidebar.State
-	Palette    command.State
-	Explorer   *explorer.TreeState
-	Search     *explorer.SearchState
-	GitPanel   *gitpane.PanelState
-	Settings   *settings.State
-	Pairing    *pairing.State
-	RightTab   RightPanelTab
-	ThemeMode  theme.Mode
+	Sidebar   *sidebar.State
+	Palette   command.State
+	Explorer  *explorer.TreeState
+	Search    *explorer.SearchState
+	GitPanel  *gitpane.PanelState
+	Settings  *settings.State
+	Pairing   *pairing.State
+	RightTab  RightPanelTab
+	ThemeMode theme.Mode
 
 	TermManager *terminalpaneManagerAdapter
 	Chats       map[string]*chatpane.SessionState
@@ -145,13 +148,142 @@ func (a *App) persistLayoutAsync() {
 	}()
 }
 
+// UpdateTerminalTitle syncs OSC title changes from a live PTY into its open tab.
+func (a *App) UpdateTerminalTitle(handle, title string) {
+	title = strings.TrimSpace(title)
+	if handle == "" || title == "" {
+		return
+	}
+	var walk func(n *splittree.Node)
+	walk = func(n *splittree.Node) {
+		if n == nil {
+			return
+		}
+		if n.IsSplit {
+			walk(n.First)
+			walk(n.Second)
+			return
+		}
+		for i := range n.Tabs {
+			if n.Tabs[i].Kind == splittree.TabTerminal && n.Tabs[i].TerminalHandle == handle {
+				n.Tabs[i].Title = title
+			}
+		}
+	}
+	walk(a.Layout.Root)
+	if a.Invalidate != nil {
+		a.Invalidate()
+	}
+}
+
+// OpenTerminalFileLink resolves a clicked file link (e.g. `cmd/main.go:42:5`) via files.resolveTerminalPath
+// and opens it in an Editor tab at the exact line & column.
+func (a *App) OpenTerminalFileLink(wtID, rawLink string) {
+	go func() {
+		cl := a.Client()
+		if cl == nil || rawLink == "" {
+			return
+		}
+		if wtID == "" {
+			wtID = a.Store.Snapshot().ActiveWorktreeID
+		}
+		if wtID == "" {
+			return
+		}
+		pathPart, line, col := splitLinkLineCol(rawLink)
+		res, err := cl.FilesResolveTerminalPath(context.Background(), wtID, pathPart)
+		if err != nil || res == nil || !res.Exists || res.IsDirectory {
+			return
+		}
+		rel := res.RelativePath
+		if rel == "" {
+			rel = pathPart
+		}
+		targetWT := wtID
+		if res.Worktree != "" {
+			targetWT = strings.TrimPrefix(res.Worktree, "id:")
+		}
+		a.openFileAsync(targetWT, rel, max(line-1, 0), max(col-1, 0))
+	}()
+}
+
+func splitLinkLineCol(raw string) (string, int, int) {
+	parts := strings.Split(raw, ":")
+	if len(parts) >= 3 {
+		if l, err1 := strconv.Atoi(parts[len(parts)-2]); err1 == nil {
+			if col, err2 := strconv.Atoi(parts[len(parts)-1]); err2 == nil {
+				return strings.Join(parts[:len(parts)-2], ":"), l, col
+			}
+		}
+	}
+	if len(parts) >= 2 {
+		if l, err := strconv.Atoi(parts[len(parts)-1]); err == nil {
+			return strings.Join(parts[:len(parts)-1], ":"), l, 0
+		}
+	}
+	return raw, 0, 0
+}
+
+// HandleAppShortcut routes allowed Cmd/Ctrl shortcuts intercepted while focus is inside a terminal.
+func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
+	if mods&ui.Cmd == 0 {
+		return false
+	}
+	snap := a.Store.Snapshot()
+	shift := mods&ui.Shift != 0
+	switch key {
+	case ui.KeyK:
+		a.Palette.Open = !a.Palette.Open
+	case ui.KeyP:
+		if shift {
+			a.Palette.Open = !a.Palette.Open
+		} else {
+			a.Search.QuickOpenVisible = true
+			a.searchPathsAsync(a.Search.QuickOpenQuery)
+		}
+	case ui.KeyO:
+		a.triggerBrowseProjectFolder()
+	case ui.KeyT:
+		a.createTerminalTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
+	case ui.KeyW:
+		a.closeActiveTab()
+	case ui.KeyD:
+		if shift {
+			a.splitFocusedPane(splittree.AxisVertical, snap.ActiveWorktreeID)
+		} else {
+			a.splitFocusedPane(splittree.AxisHorizontal, snap.ActiveWorktreeID)
+		}
+	case ui.KeyF:
+		if shift {
+			a.Layout.RightPanelVisible = true
+			a.RightTab = RightTabSearch
+		} else {
+			return false // let terminalpane handle Cmd+F scrollback find
+		}
+	case ui.KeyB, ui.KeyBackslash:
+		a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
+		a.persistLayoutAsync()
+	case ui.KeyComma:
+		a.openSettingsModal()
+	default:
+		return false
+	}
+	if a.Invalidate != nil {
+		a.Invalidate()
+	}
+	return true
+}
+
 // View is the root ui.View builder executed on the MyGo main UI goroutine at native VSync (60/120 Hz).
-// Zero blocking RPC calls are ever made inside View.
+// Layout follows Herdr-App's calm "Sheet on Chrome" architecture:
+//   - Outer darker chrome frame (BgChrome) containing the Left Sidebar (Spaces + Agents + Footer)
+//     and a single sleek 44px top bar on the right.
+//   - Floating rounded content sheet (BgPanel, 10px radius, 8px right/bottom margin) containing
+//     the recursive split-tree workbench and collapsible right Files/Changes/Search drawer.
+//   - Zero permanent bottom status bar.
 func (a *App) View(c *ui.Context) {
-	// Drain all queued background RPC events once at frame start.
 	snap := a.Store.Drain()
 
-	// Drain any background toasts onto MyGo's native toast viewport.
 	a.mu.Lock()
 	toasts := a.pendingToasts
 	a.pendingToasts = nil
@@ -166,16 +298,26 @@ func (a *App) View(c *ui.Context) {
 	}
 	pal := theme.ForMode(a.ThemeMode, systemDark)
 
-	// Global keyboard shortcuts
 	a.handleGlobalShortcuts(c, snap)
 
-	ui.Column(c).Fill().Background(pal.BgBase).Children(func() {
-		a.renderTopBar(c, snap, pal)
-
-		// Main 3-region body: [Left Split Sidebar] | [Center Recursive Split-Tree] | [Right Files/Git/Search]
-		a.renderMainBody(c, snap, pal)
-
-		a.renderStatusBar(c, snap, pal)
+	ui.Row(c).Fill().Background(pal.BgChrome).Children(func() {
+		if a.Layout.SidebarCollapsed {
+			sidebar.Render(c, a.Sidebar, snap, &a.Layout.SidebarSplitY, true, a.sidebarCallbacks(snap, pal))
+			a.renderRightChromeAndSheet(c, snap, pal)
+		} else {
+			c.Key("gorca-main-hsplit")
+			sp := ui.Split(c, &a.Layout.SidebarWidth,
+				func() {
+					sidebar.Render(c, a.Sidebar, snap, &a.Layout.SidebarSplitY, false, a.sidebarCallbacks(snap, pal))
+				},
+				func() {
+					a.renderRightChromeAndSheet(c, snap, pal)
+				},
+			).SplitLimits(ui.SplitLimits{FirstMin: 200, SecondMin: 420}).Fill()
+			if sp.Changed() {
+				a.persistLayoutAsync()
+			}
+		}
 	})
 
 	// Modals & Command Palette
@@ -183,30 +325,8 @@ func (a *App) View(c *ui.Context) {
 		a.dispatchCommand(chosenID, snap)
 	}
 
-	// Fallback manual folder path modal (when native OS dialog is unavailable)
-	if a.AddPathModalOpen {
-		ui.Modal(c, &a.AddPathModalOpen, func() {
-			ui.Column(c).Width(460).Padding(18).Gap(12).Background(pal.BgPanel).Border(1, pal.BorderStrong).Radius(10).Children(func() {
-				ui.Text(c, "Open Project Folder").FontSize(15).FontWeight(600).TextColor(pal.TextPrimary)
-				ui.Text(c, "Enter an absolute path to a local git repository or directory.").FontSize(11).TextColor(pal.TextMuted)
-				ui.TextInput(c, &a.AddPathInput).Placeholder("/Users/you/code/my-project").FillWidth()
-				ui.Row(c).Gap(8).Children(func() {
-					ui.Box(c).FillWidth()
-					if ui.Button(c, "Cancel").Clicked() {
-						a.AddPathModalOpen = false
-					}
-					if ui.PrimaryButton(c, "Open Folder").Clicked() {
-						p := strings.TrimSpace(a.AddPathInput)
-						if p != "" {
-							a.AddPathModalOpen = false
-							a.AddPathInput = ""
-							go a.addProjectFolder(p)
-						}
-					}
-				})
-			})
-		})
-	}
+	a.renderNewMenuModal(c, snap, pal)
+	a.renderAddPathModal(c, pal)
 
 	explorer.RenderQuickOpenModal(c, a.Search, explorer.SearchCallbacks{
 		Palette:         pal,
@@ -263,7 +383,7 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.Snapshot) {
 	if c.Shortcut(ui.Cmd, ui.KeyO) {
 		a.triggerBrowseProjectFolder()
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyK) {
+	if c.Shortcut(ui.Cmd, ui.KeyK) || c.Shortcut(ui.Cmd|ui.Shift, ui.KeyP) {
 		a.Palette.Open = !a.Palette.Open
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyP) {
@@ -277,13 +397,19 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.Snapshot) {
 	if c.Shortcut(ui.Cmd, ui.KeyT) {
 		a.createTerminalTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
 	}
+	if c.Shortcut(ui.Cmd, ui.KeyW) {
+		a.closeActiveTab()
+	}
 	if c.Shortcut(ui.Cmd, ui.KeyD) {
 		a.splitFocusedPane(splittree.AxisHorizontal, snap.ActiveWorktreeID)
 	}
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyD) {
 		a.splitFocusedPane(splittree.AxisVertical, snap.ActiveWorktreeID)
 	}
-	if c.Shortcut(ui.Cmd, ui.KeyBackslash) {
+	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyEnter) {
+		a.Layout.ToggleZoom(a.Layout.FocusedPaneID)
+	}
+	if c.Shortcut(ui.Cmd, ui.KeyB) || c.Shortcut(ui.Cmd, ui.KeyBackslash) {
 		a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
 		a.persistLayoutAsync()
 	}
@@ -292,148 +418,194 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.Snapshot) {
 	}
 }
 
-func (a *App) renderTopBar(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	leftPad := float32(12)
-	if runtime.GOOS == "darwin" {
-		leftPad = 78
-	}
-	ui.Column(c).FillWidth().Background(p.BgChrome).Children(func() {
-		ui.Row(c).FillWidth().Height(40).PaddingLeft(leftPad).PaddingRight(12).Gap(8).Children(func() {
-			// Brand & Open Project Folder CTA
-			ui.Row(c).Gap(6).Children(func() {
-				ui.Box(c).Width(8).Height(8).Radius(4).Background(p.Accent)
-				ui.Text(c, "Gorca").FontSize(13).FontWeight(700).TextColor(p.TextPrimary)
-			})
-
-			openBtn := ui.ButtonBase(c).PaddingX(9).PaddingY(4).Radius(6).Background(p.AccentSoft)
-			openBtn.Children(func() {
-				ui.Text(c, "+ Open Folder").FontSize(11).FontWeight(600).TextColor(p.Accent)
-			})
-			if openBtn.Clicked() {
-				a.triggerBrowseProjectFolder()
-			}
-
-			// Segmented host filter: All / Local / SSH / WSL
-			ui.Row(c).Padding(2).Radius(6).Background(p.BgSurface).Gap(2).Children(func() {
-				for _, f := range [][2]string{{"", "All"}, {"local", "Local"}, {"ssh", "SSH"}, {"wsl", "WSL"}} {
-					filterVal, label := f[0], f[1]
-					b := ui.ButtonBase(c).PaddingX(8).PaddingY(3).Radius(5)
-					col := p.TextMuted
-					if snap.HostFilter == filterVal {
-						b.Background(p.BgActive)
-						col = p.TextPrimary
-					} else if b.Hovered() {
-						b.Background(p.BgHover)
-						col = p.TextSecondary
-					}
-					b.Children(func() { ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(col) })
-					if b.Clicked() {
-						a.Store.Enqueue(state.Event{Kind: state.EventHostFilterSet, HostFilter: filterVal})
-					}
-				}
-			})
-
-			// Centered interactive Command Palette search pill
-			ui.Box(c).FillWidth()
-			cmdPill := ui.ButtonBase(c).Width(280).PaddingX(12).PaddingY(5).Radius(7).Background(p.BgSurface).Border(1, p.Border)
-			if cmdPill.Hovered() {
-				cmdPill.Background(p.BgSurfaceAlt)
-			}
-			cmdPill.Children(func() {
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					ui.Text(c, "Search commands, projects, files…").FontSize(11).TextColor(p.TextMuted).SingleLine().FillWidth()
-					ui.Text(c, "⌘K").FontSize(10).FontWeight(600).TextColor(p.TextSecondary)
-				})
-			})
-			if cmdPill.Clicked() {
-				a.Palette.Open = true
-			}
-			ui.Box(c).FillWidth()
-
-			// Right action buttons
-			if chromeGhostBtn(c, "Files / Git", a.Layout.RightPanelVisible, p) {
-				a.Layout.RightPanelVisible = !a.Layout.RightPanelVisible
-				a.persistLayoutAsync()
-			}
-			if chromeGhostBtn(c, "Pair QR", a.Pairing.Open, p) {
-				a.Pairing.Open = true
-				a.Pairing.Loading = true
-				go a.requestMobilePairingOffer(true, false)
-				go a.refreshPairedDevices()
-			}
-			if chromeGhostBtn(c, "Settings", a.Settings.Open, p) {
-				a.openSettingsModal()
-			}
-
-			// Live orcad status badge
-			statusCol := p.Danger
-			statusBg := p.DangerSoft
-			statusTxt := "orcad offline"
-			if snap.Runtime.Connected {
-				statusCol = p.Success
-				statusBg = p.SuccessSoft
-				statusTxt = "orcad live"
-			}
-			ui.Row(c).PaddingX(8).PaddingY(4).Radius(12).Background(statusBg).Gap(5).Children(func() {
-				ui.Box(c).Width(6).Height(6).Radius(3).Background(statusCol)
-				ui.Text(c, statusTxt).FontSize(10).FontWeight(600).TextColor(statusCol)
-			})
-		})
-		theme.HDivider(c, p.BorderSubtle)
-	})
-}
-
-func chromeGhostBtn(c *ui.Context, label string, active bool, p theme.Palette) bool {
-	b := ui.ButtonBase(c).PaddingX(8).PaddingY(4).Radius(6)
-	col := p.TextSecondary
-	if active {
-		b.Background(p.BgActive)
-		col = p.TextPrimary
-	} else if b.Hovered() {
-		b.Background(p.BgHover)
-		col = p.TextPrimary
-	}
-	b.Children(func() { ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(col) })
-	return b.Clicked()
-}
-
-func (a *App) renderMainBody(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	renderCenterAndRight := func() {
-		if !a.Layout.RightPanelVisible {
-			a.renderWorkbench(c, snap, p)
-			return
-		}
-		c.Key("gorca-center-right-split")
-		sp := ui.Split(c, &a.Layout.RightPanelWidth,
-			func() { a.renderWorkbench(c, snap, p) },
-			func() { a.renderRightPanel(c, snap, p) },
-		).SplitSecond().SplitLimits(ui.SplitLimits{FirstMin: 360, SecondMin: 220}).Fill()
-		if sp.Changed() {
-			a.persistLayoutAsync()
-		}
-	}
-
-	if a.Layout.SidebarCollapsed {
-		ui.Row(c).Fill().Children(func() {
-			sidebar.Render(c, a.Sidebar, snap, &a.Layout.SidebarSplitY, true, a.sidebarCallbacks(p))
-			renderCenterAndRight()
-		})
+func (a *App) closeActiveTab() {
+	pane := a.Layout.FindPane(a.Layout.FocusedPaneID)
+	if pane == nil || len(pane.Tabs) == 0 || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
 		return
 	}
-
-	c.Key("gorca-main-sidebar-split")
-	sp := ui.Split(c, &a.Layout.SidebarWidth,
-		func() { sidebar.Render(c, a.Sidebar, snap, &a.Layout.SidebarSplitY, false, a.sidebarCallbacks(p)) },
-		renderCenterAndRight,
-	).SplitLimits(ui.SplitLimits{FirstMin: 180, SecondMin: 400}).Fill()
-	if sp.Changed() {
+	if removed, ok := a.Layout.CloseTab(pane.PaneID, pane.ActiveTab); ok {
+		if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.detachFn != nil {
+			a.TermManager.detachFn(removed.TerminalHandle)
+		}
 		a.persistLayoutAsync()
 	}
 }
 
-func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
+func (a *App) renderRightChromeAndSheet(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	ui.Column(c).Fill().Background(p.BgChrome).PaddingRight(8).PaddingBottom(8).Children(func() {
+		// 1. Single sleek 44px chrome top bar (Herdr style: active space context + quick new + right panel toggles)
+		a.renderSheetTopBar(c, snap, p)
+
+		// 2. Floating rounded content sheet (10px radius, subtle 1px border over darker BgChrome)
+		ui.Column(c).
+			Fill().
+			Background(p.BgPanel).
+			Radius(10).
+			Border(1, p.BorderSubtle).
+			Children(func() {
+				// Surface connection error cleanly inside sheet only when disconnected with an error
+				if !snap.Runtime.Connected && snap.Runtime.LastError != "" {
+					ui.Row(c).FillWidth().PaddingX(14).PaddingY(7).Gap(8).Background(p.DangerSoft).Children(func() {
+						ui.Text(c, "⚠ "+snap.Runtime.LastError).FontSize(11).TextColor(p.Danger).SingleLine().FillWidth()
+						if ui.Button(c, "Runtime Info").Clicked() {
+							a.Settings.ActiveTab = settings.TabRuntime
+							a.openSettingsModal()
+						}
+					})
+					theme.HDivider(c, p.BorderSubtle)
+				}
+
+				if a.Layout.RightPanelVisible {
+					c.Key("gorca-right-hsplit")
+					sp := ui.SplitPercent(c, &a.Layout.RightPanelSplit,
+						func() { a.renderWorkbench(c, snap, p) },
+						func() { a.renderRightPanel(c, snap, p) },
+					).SplitLimits(ui.SplitLimits{FirstMin: 360, SecondMin: 240}).Fill()
+					if sp.Changed() {
+						a.persistLayoutAsync()
+					}
+				} else {
+					a.renderWorkbench(c, snap, p)
+				}
+			})
+	})
+}
+
+func (a *App) renderSheetTopBar(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	ui.Row(c).FillWidth().Height(44).PaddingLeft(6).PaddingRight(4).Gap(6).Background(p.BgChrome).Children(func() {
+		// Active space breadcrumb pill (click to open folder / switch space)
+		wt, hasWT := snap.WorktreeByID[snap.ActiveWorktreeID]
+		spaceLabel := "Open Project Folder…"
+		branchLabel := ""
+		if hasWT {
+			spaceLabel = wt.Name
+			if wt.RepoName != "" && wt.RepoName != wt.Name {
+				spaceLabel = wt.RepoName + " / " + wt.Name
+			}
+			if spaceLabel == "" && wt.Path != "" {
+				spaceLabel = filepath.Base(wt.Path)
+			}
+			if wt.Branch != "" && wt.Branch != spaceLabel {
+				branchLabel = wt.Branch
+			}
+		}
+
+		spaceBtn := ui.ButtonBase(c).PaddingX(9).PaddingY(5).Radius(7)
+		if spaceBtn.Hovered() {
+			spaceBtn.Background(p.BgHover)
+		}
+		spaceBtn.Children(func() {
+			ui.Row(c).Gap(6).Children(func() {
+				if hasWT {
+					ui.Box(c).Width(8).Height(8).Radius(2).Background(p.Accent)
+					ui.Text(c, spaceLabel).FontSize(12.5).FontWeight(600).TextColor(p.TextPrimary).SingleLine()
+					if branchLabel != "" {
+						ui.Text(c, "⎇ "+branchLabel).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
+					}
+				} else {
+					ui.Text(c, "+ Open Project Folder…").FontSize(12).FontWeight(500).TextColor(p.Accent)
+				}
+			})
+		})
+		if spaceBtn.Clicked() {
+			if hasWT {
+				a.Palette.Open = true
+			} else {
+				a.triggerBrowseProjectFolder()
+			}
+		}
+
+		// Quick "+ Terminal" & "+ Chat" buttons right beside the space label
+		if chromeGhostBtn(c, "+ Terminal", p) {
+			a.createTerminalTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
+		}
+		if chromeGhostBtn(c, "✦ Chat", p) {
+			a.createChatTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
+		}
+
+		ui.Box(c).FillWidth()
+
+		// Herdr-style right panel toggles: Files | Changes (N) | Search
+		changesCount := 0
+		if a.GitPanel.Status != nil {
+			changesCount = len(a.GitPanel.Status.Entries)
+		}
+		filesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabFiles
+		if drawerTogglePill(c, "Files", 0, filesActive, p) {
+			if filesActive {
+				a.Layout.RightPanelVisible = false
+			} else {
+				a.Layout.RightPanelVisible = true
+				a.RightTab = RightTabFiles
+			}
+			a.persistLayoutAsync()
+		}
+
+		changesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabGit
+		if drawerTogglePill(c, "Changes", changesCount, changesActive, p) {
+			if changesActive {
+				a.Layout.RightPanelVisible = false
+			} else {
+				a.Layout.RightPanelVisible = true
+				a.RightTab = RightTabGit
+				go a.refreshGitStatus(snap.ActiveWorktreeID)
+			}
+			a.persistLayoutAsync()
+		}
+
+		searchActive := a.Layout.RightPanelVisible && a.RightTab == RightTabSearch
+		if drawerTogglePill(c, "Search", 0, searchActive, p) {
+			if searchActive {
+				a.Layout.RightPanelVisible = false
+			} else {
+				a.Layout.RightPanelVisible = true
+				a.RightTab = RightTabSearch
+			}
+			a.persistLayoutAsync()
+		}
+	})
+}
+
+func chromeGhostBtn(c *ui.Context, label string, p theme.Palette) bool {
+	b := ui.ButtonBase(c).PaddingX(8).PaddingY(5).Radius(7)
+	if b.Hovered() {
+		b.Background(p.BgHover)
+	}
+	b.Children(func() {
+		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(p.TextSecondary)
+	})
+	return b.Clicked()
+}
+
+func drawerTogglePill(c *ui.Context, label string, badge int, active bool, p theme.Palette) bool {
+	b := ui.ButtonBase(c).Height(28).PaddingX(10).Radius(7)
+	txtCol := p.TextSecondary
+	if active {
+		b.Background(p.BgActive)
+		txtCol = p.TextPrimary
+	} else if b.Hovered() {
+		b.Background(p.BgHover)
+		txtCol = p.TextPrimary
+	}
+	b.Children(func() {
+		ui.Row(c).Gap(5).Children(func() {
+			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(txtCol)
+			if badge > 0 {
+				ui.Box(c).PaddingX(5).PaddingY(1).Radius(4).Background(p.AccentSoft).Children(func() {
+					ui.Text(c, strconv.Itoa(badge)).FontSize(10).FontWeight(600).TextColor(p.Accent)
+				})
+			}
+		})
+	})
+	return b.Clicked()
+}
+
+func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Callbacks {
 	return sidebar.Callbacks{
-		Palette:         p,
+		Palette: p,
+		OnOpenPalette: func() {
+			a.Palette.Open = true
+		},
 		OnBrowseProject: a.triggerBrowseProjectFolder,
 		OnSelectWorktree: func(wtID string) {
 			a.activateWorktree(wtID)
@@ -475,7 +647,7 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 					go a.TermManager.attachFn(context.Background(), ag.TerminalHandle, ag.WorktreeID)
 				}
 			} else if ag.SessionID != "" {
-				a.openChatTab(ag.WorktreeID, ag.SessionID, ag.Provider, ag.Name)
+				a.openChatTab(ag.WorktreeID, ag.SessionID, 1, ag.Provider, ag.Name)
 			}
 		},
 		OnToggleCollapse: func() {
@@ -483,10 +655,29 @@ func (a *App) sidebarCallbacks(p theme.Palette) sidebar.Callbacks {
 			a.persistLayoutAsync()
 		},
 		OnSplitChanged: a.persistLayoutAsync,
+		OnCycleHostFilter: func() {
+			order := []string{"", "local", "ssh", "wsl"}
+			next := ""
+			for i, k := range order {
+				if k == snap.HostFilter {
+					next = order[(i+1)%len(order)]
+					break
+				}
+			}
+			a.Store.Enqueue(state.Event{Kind: state.EventHostFilterSet, HostFilter: next})
+		},
+		OnOpenPairing: func() {
+			a.Pairing.Open = true
+			a.Pairing.Loading = true
+			go a.requestMobilePairingOffer(true, false)
+			go a.refreshPairedDevices()
+		},
+		OnOpenSettings: a.openSettingsModal,
 	}
 }
 
 func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	multiPane := a.Layout.Root != nil && a.Layout.Root.IsSplit && a.Layout.ZoomedPaneID == ""
 	splittree.Render(c, a.Layout, splittree.RenderCallbacks{
 		Palette: p,
 		OnFocus: func(paneID string) {
@@ -502,8 +693,20 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 		},
 		OnChanged: a.persistLayoutAsync,
 		RenderLeaf: func(c *ui.Context, leaf *splittree.Node, focused bool) {
+			var ctxTail string
+			if len(leaf.Tabs) > 0 && leaf.ActiveTab >= 0 && leaf.ActiveTab < len(leaf.Tabs) {
+				if wt, ok := snap.WorktreeByID[leaf.Tabs[leaf.ActiveTab].WorktreeID]; ok {
+					ctxTail = wt.Name
+					if wt.Branch != "" && wt.Branch != "main" && wt.Branch != "master" && wt.Branch != wt.Name {
+						ctxTail += " · " + wt.Branch
+					}
+				}
+			}
+
 			tabstrip.Render(c, leaf, focused, a.Layout.ZoomedPaneID == leaf.PaneID, tabstrip.Callbacks{
-				Palette: p,
+				Palette:     p,
+				ContextTail: ctxTail,
+				MultiPane:   multiPane,
 				OnSelect: func(paneID string, idx int) {
 					if lp := a.Layout.FindPane(paneID); lp != nil {
 						lp.ActiveTab = idx
@@ -526,6 +729,10 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 					a.Layout.MoveTab(drag.SourcePaneID, drag.TabIndex, dstPaneID, dstIdx)
 					a.persistLayoutAsync()
 				},
+				OnNewMenu: func(paneID string) {
+					a.NewMenuPaneID = paneID
+					a.NewMenuOpen = true
+				},
 				OnNewTerm: func(paneID string) {
 					a.createTerminalTabAsync(paneID, snap.ActiveWorktreeID)
 				},
@@ -546,10 +753,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			})
 
 			if len(leaf.Tabs) == 0 || leaf.ActiveTab < 0 || leaf.ActiveTab >= len(leaf.Tabs) {
-				ui.Column(c).Fill().Padding(20).Gap(8).Children(func() {
-					ui.Text(c, "Empty pane — press Cmd/Ctrl+T for Terminal or Cmd/Ctrl+K for Commands").
-						FontSize(12).TextColor(p.TextMuted)
-				})
+				a.renderWelcomeWorkbench(c, snap, leaf.PaneID, p)
 				return
 			}
 
@@ -568,16 +772,19 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 					Palette: p,
 					OnSend:  a.sendChatMessageAsync,
 					OnCancel: func(sessionID string) {
+						fence := a.chatFence(sessionID)
 						go func() {
 							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionCancel(context.Background(), sessionID)
+								_ = cl.AgentSessionCancel(context.Background(), sessionID, fence)
 							}
 						}()
 					},
 					OnSetOption: func(sessionID, key string, val any) {
+						fence := a.chatFence(sessionID)
+						valStr := fmt.Sprint(val)
 						go func() {
 							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionSetOption(context.Background(), sessionID, key, val)
+								_ = cl.AgentSessionSetOption(context.Background(), sessionID, fence, key, valStr)
 							}
 						}()
 					},
@@ -585,23 +792,28 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 						go a.fetchChatItemDetail(sessionID, itemID)
 					},
 					OnRespondApprove: func(sessionID, reqID, decision string) {
+						fence := a.chatFence(sessionID)
 						go func() {
 							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionRespondToApproval(context.Background(), sessionID, reqID, decision)
+								_ = cl.AgentSessionRespondToApproval(context.Background(), sessionID, fence, reqID, 1, decision)
 							}
 						}()
 					},
 					OnRespondAnswer: func(sessionID, reqID, ans string) {
+						fence := a.chatFence(sessionID)
 						go func() {
 							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionRespondToQuestion(context.Background(), sessionID, reqID, map[string]any{"answer": ans})
+								_ = cl.AgentSessionRespondToQuestion(context.Background(), sessionID, fence, reqID, 1, []orcarpc.QuestionAnswer{
+									{QuestionID: reqID, OptionIDs: []string{}, Other: ans},
+								})
 							}
 						}()
 					},
 					OnRewind: func(sessionID, turnID string) {
+						fence := a.chatFence(sessionID)
 						go func() {
 							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionRewind(context.Background(), sessionID, turnID)
+								_ = cl.AgentSessionRewind(context.Background(), sessionID, fence, turnID, "")
 							}
 						}()
 					},
@@ -648,34 +860,42 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 }
 
 func (a *App) renderWelcomeWorkbench(c *ui.Context, snap state.Snapshot, paneID string, p theme.Palette) {
-	ui.Column(c).Fill().Padding(32).Gap(16).Background(p.BgPanel).Children(func() {
+	ui.Column(c).Fill().Padding(32).Background(p.BgPanel).Children(func() {
 		ui.Box(c).FillHeight()
 		ui.Row(c).FillWidth().Children(func() {
 			ui.Box(c).FillWidth()
 			ui.Column(c).
-				Width(460).
-				Padding(24).
-				Radius(12).
+				Width(420).
+				Padding(22).
+				Radius(11).
 				Background(p.BgSurface).
-				Border(1, p.Border).
-				Gap(14).
+				Border(1, p.BorderSubtle).
+				Gap(12).
 				Children(func() {
-					ui.Column(c).Gap(4).Children(func() {
-						ui.Text(c, "Gorca Workstation").FontSize(18).FontWeight(700).TextColor(p.TextPrimary)
-						ui.Text(c, "Pure-Go native GPU client backed by zero-Electron orcad.").FontSize(12).TextColor(p.TextSecondary)
+					ui.Column(c).Gap(3).Children(func() {
+						title := "Gorca"
+						if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Name != "" {
+							title = wt.Name
+						}
+						ui.Text(c, title).FontSize(17).FontWeight(600).TextColor(p.TextPrimary)
+						sub := "Native GPU terminal & agent workbench"
+						if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Path != "" {
+							sub = wt.Path
+						}
+						ui.Text(c, sub).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
 					})
 					theme.HDivider(c, p.BorderSubtle)
-					ui.Column(c).FillWidth().Gap(8).Children(func() {
-						if welcomeActionRow(c, "Open Project Folder…", "Browse local git repo or directory", "⌘O", true, p) {
-							a.triggerBrowseProjectFolder()
-						}
-						if welcomeActionRow(c, "New Terminal", "Attach live orcad PTY (libghostty-vt)", "⌘T", false, p) {
+					ui.Column(c).FillWidth().Gap(6).Children(func() {
+						if welcomeActionRow(c, "New Terminal", "Launch live shell in active space", "⌘T", true, p) {
 							a.createTerminalTabAsync(paneID, snap.ActiveWorktreeID)
 						}
-						if welcomeActionRow(c, "New Structured Agent Chat", "Claude, Codex & registered ACP agents", "✦", false, p) {
+						if welcomeActionRow(c, "Open Project Folder…", "Add a local git repo or directory", "⌘O", false, p) {
+							a.triggerBrowseProjectFolder()
+						}
+						if welcomeActionRow(c, "New Agent Chat", "Structured Claude, Codex & ACP session", "✦", false, p) {
 							a.createChatTabAsync(paneID, snap.ActiveWorktreeID)
 						}
-						if welcomeActionRow(c, "Quick Open File", "Fuzzy jump to any file in active project", "⌘P", false, p) {
+						if welcomeActionRow(c, "Quick Open File", "Fuzzy jump to any file in space", "⌘P", false, p) {
 							a.Search.QuickOpenVisible = true
 							a.searchPathsAsync(a.Search.QuickOpenQuery)
 						}
@@ -688,7 +908,7 @@ func (a *App) renderWelcomeWorkbench(c *ui.Context, snap state.Snapshot, paneID 
 }
 
 func welcomeActionRow(c *ui.Context, title, desc, hint string, primary bool, p theme.Palette) bool {
-	b := ui.ButtonBase(c).FillWidth().PaddingX(12).PaddingY(10).Radius(8)
+	b := ui.ButtonBase(c).FillWidth().PaddingX(12).PaddingY(9).Radius(8)
 	if primary {
 		b.Background(p.AccentSoft).Border(1, p.Accent)
 	} else {
@@ -699,12 +919,12 @@ func welcomeActionRow(c *ui.Context, title, desc, hint string, primary bool, p t
 	}
 	b.Children(func() {
 		ui.Row(c).FillWidth().Gap(10).Children(func() {
-			ui.Column(c).FillWidth().Gap(2).Children(func() {
+			ui.Column(c).FillWidth().Gap(1).Children(func() {
 				col := p.TextPrimary
 				if primary {
 					col = p.Accent
 				}
-				ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(col)
+				ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(col)
 				ui.Text(c, desc).FontSize(11).TextColor(p.TextMuted)
 			})
 			ui.Box(c).PaddingX(6).PaddingY(3).Radius(4).Background(p.BgBadge).Children(func() {
@@ -715,20 +935,92 @@ func welcomeActionRow(c *ui.Context, title, desc, hint string, primary bool, p t
 	return b.Clicked()
 }
 
+func (a *App) renderNewMenuModal(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	if !a.NewMenuOpen {
+		return
+	}
+	paneID := a.NewMenuPaneID
+	if paneID == "" {
+		paneID = a.Layout.FocusedPaneID
+	}
+	ui.Modal(c, &a.NewMenuOpen, func() {
+		ui.Column(c).Width(320).Padding(10).Gap(4).Background(p.BgSurface).Border(1, p.BorderStrong).Radius(10).Children(func() {
+			ui.Text(c, "New").FontSize(11).FontWeight(600).TextColor(p.TextMuted).PaddingX(8).PaddingY(4)
+			if menuActionRow(c, ">_  Terminal", "⌘T", p) {
+				a.NewMenuOpen = false
+				a.createTerminalTabAsync(paneID, snap.ActiveWorktreeID)
+			}
+			if menuActionRow(c, "✦  Agent Chat (Claude / Codex)", "", p) {
+				a.NewMenuOpen = false
+				a.createChatTabAsync(paneID, snap.ActiveWorktreeID)
+			}
+			theme.HDivider(c, p.BorderSubtle)
+			if menuActionRow(c, "◫  Split Pane Right", "⌘D", p) {
+				a.NewMenuOpen = false
+				a.Layout.FocusedPaneID = paneID
+				a.splitFocusedPane(splittree.AxisHorizontal, snap.ActiveWorktreeID)
+			}
+			if menuActionRow(c, "⬓  Split Pane Down", "⌘⇧D", p) {
+				a.NewMenuOpen = false
+				a.Layout.FocusedPaneID = paneID
+				a.splitFocusedPane(splittree.AxisVertical, snap.ActiveWorktreeID)
+			}
+			theme.HDivider(c, p.BorderSubtle)
+			if menuActionRow(c, "▸  Open Project Folder…", "⌘O", p) {
+				a.NewMenuOpen = false
+				a.triggerBrowseProjectFolder()
+			}
+		})
+	})
+}
+
+func menuActionRow(c *ui.Context, label, shortcut string, p theme.Palette) bool {
+	b := ui.ButtonBase(c).FillWidth().Height(32).PaddingX(10).Radius(7)
+	if b.Hovered() {
+		b.Background(p.BgHover)
+	}
+	b.Children(func() {
+		ui.Row(c).Fill().Gap(8).Children(func() {
+			ui.Text(c, label).FontSize(12.5).TextColor(p.TextPrimary).SingleLine().FillWidth()
+			if shortcut != "" {
+				ui.Text(c, shortcut).FontSize(10.5).TextColor(p.TextMuted)
+			}
+		})
+	})
+	return b.Clicked()
+}
+
+func (a *App) renderAddPathModal(c *ui.Context, p theme.Palette) {
+	if !a.AddPathModalOpen {
+		return
+	}
+	ui.Modal(c, &a.AddPathModalOpen, func() {
+		ui.Column(c).Width(460).Padding(18).Gap(12).Background(p.BgSurface).Border(1, p.BorderStrong).Radius(10).Children(func() {
+			ui.Text(c, "Open Project Folder").FontSize(15).FontWeight(600).TextColor(p.TextPrimary)
+			ui.Text(c, "Enter an absolute path to a local git repository or directory.").FontSize(11).TextColor(p.TextMuted)
+			ui.TextInput(c, &a.AddPathInput).Placeholder("/Users/you/code/my-project").FillWidth()
+			ui.Row(c).Gap(8).Children(func() {
+				ui.Box(c).FillWidth()
+				if ui.Button(c, "Cancel").Clicked() {
+					a.AddPathModalOpen = false
+				}
+				if ui.PrimaryButton(c, "Open Folder").Clicked() {
+					p := strings.TrimSpace(a.AddPathInput)
+					if p != "" {
+						a.AddPathModalOpen = false
+						a.AddPathInput = ""
+						go a.addProjectFolder(p)
+					}
+				}
+			})
+		})
+	})
+}
+
 func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	ui.Row(c).Fill().Background(p.BgSidebar).Children(func() {
+	ui.Row(c).Fill().Background(p.BgPanel).Children(func() {
 		theme.VDivider(c, p.BorderSubtle)
 		ui.Column(c).Fill().Children(func() {
-			ui.Row(c).FillWidth().Height(36).PaddingX(8).Gap(4).Background(p.BgChrome).Children(func() {
-				rightTabBtn(c, "Files", a.RightTab == RightTabFiles, p, func() { a.RightTab = RightTabFiles })
-				rightTabBtn(c, "Git", a.RightTab == RightTabGit, p, func() {
-					a.RightTab = RightTabGit
-					go a.refreshGitStatus(snap.ActiveWorktreeID)
-				})
-				rightTabBtn(c, "Search", a.RightTab == RightTabSearch, p, func() { a.RightTab = RightTabSearch })
-			})
-			theme.HDivider(c, p.BorderSubtle)
-
 			switch a.RightTab {
 			case RightTabFiles:
 				explorer.RenderTree(c, a.Explorer, explorer.TreeCallbacks{
@@ -746,16 +1038,31 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 					OnCreateFile: func(wtID, relPath string) {
 						go func() {
 							if cl := a.Client(); cl != nil {
-								_ = cl.FilesCreateFile(context.Background(), wtID, relPath, "")
-								a.loadExplorerDir(wtID, path.Dir(relPath))
+								if err := cl.FilesCreateFile(context.Background(), wtID, relPath, ""); err != nil {
+									a.PostToast("Create file failed: " + err.Error())
+									return
+								}
+								dir := path.Dir(relPath)
+								if dir == "." {
+									dir = ""
+								}
+								a.loadExplorerDir(wtID, dir)
+								a.openFileAsync(wtID, relPath, 0, 0)
 							}
 						}()
 					},
 					OnCreateDir: func(wtID, relPath string) {
 						go func() {
 							if cl := a.Client(); cl != nil {
-								_ = cl.FilesCreateDir(context.Background(), wtID, relPath)
-								a.loadExplorerDir(wtID, path.Dir(relPath))
+								if err := cl.FilesCreateDir(context.Background(), wtID, relPath); err != nil {
+									a.PostToast("Create folder failed: " + err.Error())
+									return
+								}
+								dir := path.Dir(relPath)
+								if dir == "." {
+									dir = ""
+								}
+								a.loadExplorerDir(wtID, dir)
 							}
 						}()
 					},
@@ -774,7 +1081,12 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 					OnGenerateCommit: func(wtID string) {
 						go func() {
 							if cl := a.Client(); cl != nil {
-								if msg, err := cl.GitGenerateCommitMessage(context.Background(), wtID); err == nil && msg != "" {
+								msg, err := cl.GitGenerateCommitMessage(context.Background(), wtID)
+								if err != nil {
+									a.PostToast("Generate commit message failed: " + err.Error())
+									return
+								}
+								if msg != "" {
 									a.GitPanel.CommitMsg.Set(msg)
 									if a.Invalidate != nil {
 										a.Invalidate()
@@ -789,7 +1101,8 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 								if err := cl.GitPush(context.Background(), wtID); err != nil {
 									a.PostToast("Push failed: " + err.Error())
 								} else {
-									a.PostToast("Pushed to remote")
+									a.PostToast("Pushed successfully")
+									a.refreshGitStatus(wtID)
 								}
 							}
 						}()
@@ -800,6 +1113,7 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 								if err := cl.GitPull(context.Background(), wtID); err != nil {
 									a.PostToast("Pull failed: " + err.Error())
 								} else {
+									a.PostToast("Pulled successfully")
 									a.refreshGitStatus(wtID)
 								}
 							}
@@ -808,16 +1122,26 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 					OnSwitchBranch: func(wtID, br string) {
 						go func() {
 							if cl := a.Client(); cl != nil {
-								_ = cl.GitSwitchBranch(context.Background(), wtID, br)
+								if err := cl.GitSwitchBranch(context.Background(), wtID, br); err != nil {
+									a.PostToast("Switch branch failed: " + err.Error())
+									return
+								}
+								a.PostToast("Switched to " + br)
 								a.refreshGitStatus(wtID)
+								a.RefreshInitialData(context.Background())
 							}
 						}()
 					},
 					OnCreateBranch: func(wtID, br string) {
 						go func() {
 							if cl := a.Client(); cl != nil {
-								_ = cl.GitCreateBranch(context.Background(), wtID, br)
+								if err := cl.GitCreateBranch(context.Background(), wtID, br); err != nil {
+									a.PostToast("Create branch failed: " + err.Error())
+									return
+								}
+								a.PostToast("Created & switched to " + br)
 								a.refreshGitStatus(wtID)
+								a.RefreshInitialData(context.Background())
 							}
 						}()
 					},
@@ -834,52 +1158,6 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 			}
 		})
 	})
-}
-
-func (a *App) renderStatusBar(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	var ms runtime.MemStats
-	runtime.ReadMemStats(&ms)
-	heapMB := float64(ms.Alloc) / (1024 * 1024)
-
-	ui.Column(c).FillWidth().Background(p.BgChrome).Children(func() {
-		theme.HDivider(c, p.BorderSubtle)
-		ui.Row(c).FillWidth().Height(25).PaddingX(12).Gap(14).Children(func() {
-			if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok {
-				if wt.Branch != "" {
-					ui.Text(c, "⎇ "+wt.Branch).FontSize(10).FontWeight(600).TextColor(p.Accent)
-				}
-				if wt.Name != "" {
-					ui.Text(c, wt.Name).FontSize(10).TextColor(p.TextSecondary)
-				}
-			}
-			if !snap.Runtime.Connected && snap.Runtime.LastError != "" {
-				ui.Text(c, "⚠ "+snap.Runtime.LastError).FontSize(10).TextColor(p.Danger).SingleLine()
-			} else {
-				ui.Text(c, fmt.Sprintf("orcad PID %d", snap.Runtime.PID)).FontSize(10).TextColor(p.TextMuted)
-			}
-			ui.Text(c, fmt.Sprintf("UI %.1f MB", heapMB)).FontSize(10).TextColor(p.TextMuted)
-			if snap.Runtime.BindHost != "" {
-				ui.Text(c, snap.Runtime.BindHost).FontSize(10).TextColor(p.TextMuted)
-			}
-			ui.Box(c).FillWidth()
-			ui.Text(c, fmt.Sprintf("Mobiles: %d", snap.Runtime.PairedMobiles)).FontSize(10).TextColor(p.TextSecondary)
-			ui.Text(c, "● 0 Electron · Pure MyGo").FontSize(10).FontWeight(600).TextColor(p.Success)
-		})
-	})
-}
-
-func rightTabBtn(c *ui.Context, label string, active bool, p theme.Palette, onClick func()) {
-	bg := p.BgSidebar
-	col := p.TextMuted
-	if active {
-		bg = p.BgActive
-		col = p.TextPrimary
-	}
-	b := ui.ButtonBase(c).PaddingX(8).PaddingY(3).Radius(4).Background(bg)
-	b.Children(func() { ui.Text(c, label).FontSize(11).TextColor(col) })
-	if b.Clicked() {
-		onClick()
-	}
 }
 
 func (a *App) dispatchCommand(id string, snap state.Snapshot) {
@@ -944,7 +1222,11 @@ func (a *App) triggerBrowseProjectFolder() {
 func (a *App) addProjectFolder(dirPath string) {
 	cl := a.Client()
 	if cl == nil {
-		a.PostToast("orcad is not connected yet")
+		msg := "orcad is not connected yet"
+		if errText := a.Store.Snapshot().Runtime.LastError; errText != "" {
+			msg = "orcad offline: " + errText
+		}
+		a.PostToast(msg)
 		return
 	}
 	repo, err := cl.RepoAdd(context.Background(), dirPath)
@@ -957,7 +1239,6 @@ func (a *App) addProjectFolder(dirPath string) {
 	a.PostToast("Opened project: " + repo.Label())
 
 	wts := a.refreshInitialDataWithWorktrees(context.Background())
-	// Select the newly added project's worktree if available.
 	for _, wt := range wts {
 		if wt.RepoID == repo.ID || wt.Path == dirPath {
 			a.activateWorktreeInfo(wt)
@@ -975,13 +1256,17 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 	if cl == nil {
 		return nil
 	}
+	repoNameByID := make(map[string]string)
 	if repos, err := cl.RepoList(ctx); err == nil {
 		projs := make([]state.Project, 0, len(repos))
 		for _, r := range repos {
+			lbl := r.Label()
+			repoNameByID[r.ID] = lbl
 			projs = append(projs, state.Project{
 				ID:        r.ID,
-				Name:      r.Label(),
+				Name:      lbl,
 				Path:      r.Path,
+				HostKind:  r.DerivedHostKind(),
 				HostLabel: r.HostLabel,
 			})
 		}
@@ -991,14 +1276,18 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 	if wts, err := cl.WorktreeList(ctx); err == nil {
 		items := make([]state.Worktree, 0, len(wts))
 		for _, w := range wts {
+			repoName := w.RepoName
+			if repoName == "" {
+				repoName = repoNameByID[w.RepoID]
+			}
 			items = append(items, state.Worktree{
 				ID:       w.ID,
 				RepoID:   w.RepoID,
-				RepoName: w.RepoName,
+				RepoName: repoName,
 				Name:     w.Label(),
 				Branch:   w.Branch,
 				Path:     w.Path,
-				HostKind: w.HostKind,
+				HostKind: w.DerivedHostKind(),
 				Archived: w.ArchivedFlag(),
 			})
 		}
@@ -1006,7 +1295,12 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 		a.Store.Enqueue(state.Event{Kind: state.EventWorktreesReplaced, Worktrees: items})
 		cur := a.Store.Snapshot().ActiveWorktreeID
 		if cur == "" && len(items) > 0 {
-			a.activateWorktreeInfo(items[0])
+			for _, it := range items {
+				if !it.Archived {
+					a.activateWorktreeInfo(it)
+					break
+				}
+			}
 		} else if cur != "" {
 			for _, it := range items {
 				if it.ID == cur {
@@ -1019,23 +1313,29 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 	if procs, err := cl.WorktreePS(ctx, ""); err == nil {
 		agents := make([]state.AgentItem, 0, len(procs))
 		for _, pr := range procs {
-			id := pr.TerminalHandle
-			if id == "" {
-				id = pr.SessionID
+			ts := pr.UpdatedAt
+			if ts == 0 {
+				ts = pr.StateStartedAt
+			}
+			var updatedAt time.Time
+			if ts > 0 {
+				updatedAt = time.UnixMilli(ts)
 			}
 			agents = append(agents, state.AgentItem{
-				ID:             id,
-				Name:           pr.Agent,
+				ID:             pr.ID,
+				Name:           pr.Name,
 				Provider:       pr.Agent,
 				Role:           pr.Role,
 				WorktreeID:     pr.WorktreeID,
+				WorktreeName:   pr.WorktreeName,
+				HostKind:       pr.HostKind,
 				TerminalHandle: pr.TerminalHandle,
 				SessionID:      pr.SessionID,
 				ParentID:       pr.ParentID,
 				Status:         pr.Status,
 				Summary:        pr.Summary,
 				Urgency:        state.ParseUrgency(pr.Status),
-				UpdatedAt:      time.UnixMilli(pr.UpdatedAt),
+				UpdatedAt:      updatedAt,
 			})
 		}
 		a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: agents})
@@ -1068,12 +1368,62 @@ func (a *App) activateWorktreeInfo(wt state.Worktree) {
 	}
 	wtID := wt.ID
 	go func() {
-		if cl := a.Client(); cl != nil {
+		cl := a.Client()
+		if cl != nil {
 			_ = cl.WorktreeActivate(context.Background(), wtID)
+			a.hydrateWorktreeTerminals(context.Background(), cl, wtID)
 		}
 		a.loadExplorerDir(wtID, "")
 		a.refreshGitStatus(wtID)
 	}()
+}
+
+// hydrateWorktreeTerminals checks for already-running live PTYs in the selected worktree
+// and attaches the first one if the focused pane only has an empty welcome placeholder.
+func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, wtID string) {
+	terms, err := cl.TerminalList(ctx, wtID)
+	if err != nil || len(terms) == 0 {
+		return
+	}
+	pane := a.Layout.FindPane(a.Layout.FocusedPaneID)
+	if pane == nil {
+		return
+	}
+	// Only auto-attach into the placeholder welcome tab so we never clobber user tabs.
+	isPlaceholder := len(pane.Tabs) == 0 || (len(pane.Tabs) == 1 && pane.Tabs[0].Kind == splittree.TabTerminal && pane.Tabs[0].TerminalHandle == "")
+	if !isPlaceholder {
+		return
+	}
+	first := terms[0]
+	if first.Handle == "" {
+		return
+	}
+	title := first.Title
+	if title == "" {
+		title = "Terminal"
+	}
+	if a.TermManager != nil && a.TermManager.attachFn != nil {
+		a.TermManager.attachFn(ctx, first.Handle, wtID)
+	}
+	if len(pane.Tabs) == 1 && pane.Tabs[0].TerminalHandle == "" {
+		pane.Tabs[0] = splittree.Tab{
+			ID:             pane.Tabs[0].ID,
+			Kind:           splittree.TabTerminal,
+			Title:          title,
+			WorktreeID:     wtID,
+			TerminalHandle: first.Handle,
+		}
+	} else {
+		a.Layout.OpenOrFocusTab(splittree.Tab{
+			Kind:           splittree.TabTerminal,
+			Title:          title,
+			WorktreeID:     wtID,
+			TerminalHandle: first.Handle,
+		}, nil)
+	}
+	if a.Invalidate != nil {
+		a.Invalidate()
+	}
 }
 
 func (a *App) createWorktree(repoID, name, baseBranch string) {
@@ -1112,11 +1462,15 @@ func (a *App) createTerminalTabAsync(paneID, wtID string) {
 	go func() {
 		cl := a.Client()
 		if cl == nil {
+			a.PostToast("orcad is not connected yet")
 			return
+		}
+		if wtID == "" {
+			wtID = a.Store.Snapshot().ActiveWorktreeID
 		}
 		params := orcarpc.TerminalCreateParams{}
 		if wtID != "" {
-			params.Worktree = "id:" + wtID
+			params.Worktree = wtID
 		}
 		info, err := cl.TerminalCreate(context.Background(), params)
 		if err != nil {
@@ -1131,12 +1485,24 @@ func (a *App) createTerminalTabAsync(paneID, wtID string) {
 			a.TermManager.attachFn(context.Background(), info.Handle, wtID)
 		}
 		a.Layout.FocusedPaneID = paneID
-		a.Layout.OpenOrFocusTab(splittree.Tab{
-			Kind:           splittree.TabTerminal,
-			Title:          title,
-			WorktreeID:     wtID,
-			TerminalHandle: info.Handle,
-		}, nil)
+		// Replace empty placeholder welcome tab cleanly if present
+		if pane := a.Layout.FindPane(paneID); pane != nil && len(pane.Tabs) == 1 && pane.Tabs[0].Kind == splittree.TabTerminal && pane.Tabs[0].TerminalHandle == "" {
+			pane.Tabs[0] = splittree.Tab{
+				ID:             pane.Tabs[0].ID,
+				Kind:           splittree.TabTerminal,
+				Title:          title,
+				WorktreeID:     wtID,
+				TerminalHandle: info.Handle,
+			}
+			pane.ActiveTab = 0
+		} else {
+			a.Layout.OpenOrFocusTab(splittree.Tab{
+				Kind:           splittree.TabTerminal,
+				Title:          title,
+				WorktreeID:     wtID,
+				TerminalHandle: info.Handle,
+			}, nil)
+		}
 		a.persistLayoutAsync()
 		if a.Invalidate != nil {
 			a.Invalidate()
@@ -1148,28 +1514,50 @@ func (a *App) createChatTabAsync(paneID, wtID string) {
 	go func() {
 		cl := a.Client()
 		if cl == nil {
+			a.PostToast("orcad is not connected yet")
 			return
+		}
+		if wtID == "" {
+			wtID = a.Store.Snapshot().ActiveWorktreeID
+		}
+		if wtID == "" {
+			a.PostToast("Open or select a project space first")
+			return
+		}
+		agent := "claude"
+		if agents, err := cl.AgentSessionAgents(context.Background()); err == nil && len(agents) > 0 {
+			agent = agents[0].Key()
 		}
 		res, err := cl.AgentSessionCreate(context.Background(), orcarpc.AgentSessionCreateParams{
 			WorktreeID: wtID,
-			Agent:      "claude",
+			Agent:      agent,
 		})
 		if err != nil {
 			a.PostToast("New chat failed: " + err.Error())
 			return
 		}
 		a.Layout.FocusedPaneID = paneID
-		a.openChatTab(wtID, res.SessionID, "claude", res.Title)
+		a.openChatTab(wtID, res.SessionID, res.Fence, agent, res.Title)
 	}()
 }
 
-func (a *App) openChatTab(wtID, sessionID, agentID, title string) {
+func (a *App) chatFence(sessionID string) int {
+	if sess, ok := a.Chats[sessionID]; ok && sess.Fence > 0 {
+		return sess.Fence
+	}
+	return 1
+}
+
+func (a *App) openChatTab(wtID, sessionID string, fence int, agentID, title string) {
 	if title == "" {
 		title = "Chat (" + agentID + ")"
 	}
 	sess, exists := a.Chats[sessionID]
 	if !exists {
 		sess = chatpane.NewSessionState(sessionID, wtID, agentID)
+		if fence > 0 {
+			sess.Fence = fence
+		}
 		a.Chats[sessionID] = sess
 		go a.streamChatSession(sess)
 	}
@@ -1190,6 +1578,9 @@ func (a *App) streamChatSession(sess *chatpane.SessionState) {
 	cl := a.Client()
 	if cl == nil {
 		return
+	}
+	if agents, err := cl.AgentSessionAgents(context.Background()); err == nil {
+		sess.Available = agents
 	}
 	if avail, err := cl.AgentSessionSubscribeAvailability(context.Background()); err == nil {
 		go func() {
@@ -1219,13 +1610,13 @@ func (a *App) sendChatMessageAsync(sessionID, text string, atts []chatpane.Pendi
 		if cl == nil {
 			return
 		}
-		var attIDs []string
+		var attPaths []string
 		for _, att := range atts {
-			if id, err := cl.AgentSessionUploadAttachment(context.Background(), sessionID, att.Name, att.MimeType, att.Data); err == nil && id != "" {
-				attIDs = append(attIDs, id)
+			if p, err := cl.AgentSessionUploadAttachment(context.Background(), sessionID, att.Name, att.MimeType, att.Data); err == nil && p != "" {
+				attPaths = append(attPaths, p)
 			}
 		}
-		if err := cl.AgentSessionSend(context.Background(), sessionID, text, attIDs); err != nil {
+		if err := cl.AgentSessionSend(context.Background(), sessionID, a.chatFence(sessionID), text, attPaths); err != nil {
 			a.PostToast("Chat send failed: " + err.Error())
 		}
 	}()
@@ -1281,7 +1672,7 @@ func (a *App) openFileAsync(wtID, relPath string, line, col int) {
 			doc := &editorpane.DocState{WorktreeID: wtID, FilePath: relPath, LoadError: err.Error()}
 			a.Docs[key] = doc
 		} else {
-			doc := editorpane.NewDocState(wtID, relPath, res.Content, res.Hash, res.MtimeMs, res.IsBinary, res.Size)
+			doc := editorpane.NewDocState(wtID, relPath, res.Content, res.BaselineSignature(), 0, res.IsBinary, res.EffectiveSize())
 			if line > 0 || col > 0 {
 				doc.GoTo(line, col)
 			}
@@ -1306,11 +1697,11 @@ func (a *App) saveEditorDoc(doc *editorpane.DocState, force bool) {
 	if cl == nil || doc == nil || doc.State.Buffer == nil {
 		return
 	}
-	expHash, expMtm := doc.ExpectedHash, doc.ExpectedMtm
+	expSig := doc.ExpectedHash
 	if force {
-		expHash, expMtm = "", 0
+		expSig = ""
 	}
-	res, err := cl.FilesWriteIfUnchanged(context.Background(), doc.WorktreeID, doc.FilePath, doc.State.Buffer.String(), expHash, expMtm)
+	res, err := cl.FilesWriteIfUnchanged(context.Background(), doc.WorktreeID, doc.FilePath, doc.State.Buffer.String(), expSig, 0)
 	if err != nil {
 		a.PostToast("Save failed: " + err.Error())
 		return
@@ -1322,7 +1713,7 @@ func (a *App) saveEditorDoc(doc *editorpane.DocState, force bool) {
 		}
 		return
 	}
-	doc.MarkSaved(res.Hash, res.MtimeMs)
+	doc.MarkSaved(res.Signature, 0)
 	a.PostToast("Saved " + path.Base(doc.FilePath))
 	a.refreshGitStatus(doc.WorktreeID)
 }
@@ -1347,7 +1738,7 @@ func (a *App) searchPathsAsync(query string) {
 		if cl == nil || snap.ActiveWorktreeID == "" {
 			return
 		}
-		paths, err := cl.FilesSearchPaths(context.Background(), snap.ActiveWorktreeID, query, 50)
+		paths, err := cl.FilesSearchPaths(context.Background(), snap.ActiveWorktreeID, query, 32)
 		if err == nil {
 			a.Search.QuickOpenPaths = paths
 			if a.Invalidate != nil {
@@ -1362,6 +1753,10 @@ func (a *App) searchContentAsync(query string) {
 		cl := a.Client()
 		snap := a.Store.Snapshot()
 		if cl == nil || snap.ActiveWorktreeID == "" || query == "" {
+			a.Search.ContentMatches = nil
+			if a.Invalidate != nil {
+				a.Invalidate()
+			}
 			return
 		}
 		matches, err := cl.FilesSearch(context.Background(), snap.ActiveWorktreeID, query, 100)
@@ -1509,15 +1904,14 @@ func (a *App) requestMobilePairingOffer(relay, rotate bool) {
 		}
 		return
 	}
-	offer, err := cl.CreateMobilePairingOffer(context.Background(), relay, rotate, "")
+	res, err := cl.CreateMobilePairingOffer(context.Background(), relay, rotate, "")
+	a.Pairing.Loading = false
 	if err != nil {
-		a.Pairing.Loading = false
 		a.Pairing.ErrorMsg = err.Error()
-		if strings.Contains(err.Error(), "orcad_secret_not_sealed_by_this_host") {
-			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: true})
-		}
+	} else if !res.Available {
+		a.Pairing.ErrorMsg = res.Reason + ": " + res.Guidance
 	} else {
-		_ = a.Pairing.SetOffer(offer)
+		a.Pairing.SetOffer(res)
 	}
 	if a.Invalidate != nil {
 		a.Invalidate()

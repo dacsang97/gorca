@@ -117,7 +117,7 @@ func (t *TreeState) SetGitStatus(entries []orcarpc.GitStatusEntry) {
 	t.mu.Lock()
 	t.gitMarks = make(map[string]string, len(entries))
 	for _, e := range entries {
-		t.gitMarks[e.Path] = e.Status
+		t.gitMarks[e.Path] = e.ShortMark()
 	}
 	t.Outline.Generation++
 	t.mu.Unlock()
@@ -151,9 +151,9 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 	wtPath := t.WorktreePath
 	t.mu.RUnlock()
 
-	ui.Column(c).Fill().Background(p.BgSidebar).Children(func() {
+	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
 		// Workspace header & quick toolbar
-		ui.Row(c).FillWidth().Height(34).PaddingX(10).Gap(4).Background(p.BgSidebar).Children(func() {
+		ui.Row(c).FillWidth().Height(34).PaddingX(10).Gap(4).Background(p.BgPanel).Children(func() {
 			title := wtLabel
 			if title == "" && wtPath != "" {
 				title = filepath.Base(wtPath)

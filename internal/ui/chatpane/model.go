@@ -41,6 +41,7 @@ type ChatItem struct {
 	SubAgentID     string
 	SubAgentStatus string
 	RequestID      string
+	Revision       int
 	Options        []string
 	Answered       bool
 }
@@ -55,6 +56,7 @@ type SessionState struct {
 	SessionID   string
 	WorktreeID  string
 	AgentID     string
+	Fence       int
 	Model       string
 	Mode        string
 	Running     bool
@@ -85,6 +87,7 @@ func NewSessionState(sessionID, worktreeID, agentID string) *SessionState {
 func (s *SessionState) ApplyStreamEvent(raw json.RawMessage) {
 	var env struct {
 		Type   string            `json:"type"`
+		Fence  int               `json:"fence,omitempty"`
 		Events []json.RawMessage `json:"events,omitempty"`
 		Items  []wireChatItem    `json:"items,omitempty"`
 		Item   *wireChatItem     `json:"item,omitempty"`
@@ -99,6 +102,9 @@ func (s *SessionState) ApplyStreamEvent(raw json.RawMessage) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if env.Fence > 0 {
+		s.Fence = env.Fence
+	}
 
 	switch env.Type {
 	case "snapshot":

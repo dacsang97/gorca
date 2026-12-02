@@ -34,15 +34,24 @@ func RenderQuickOpenModal(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 	}
 	p := cb.Palette
 	ui.Modal(c, &s.QuickOpenVisible, func() {
-		ui.Column(c).Width(560).Height(380).Padding(12).Gap(8).Background(p.BgPanel).Border(1, p.BorderStrong).Radius(8).Children(func() {
+		ui.Column(c).Width(560).Height(380).Padding(16).Gap(10).Background(p.BgSurface).Border(1, p.BorderStrong).Radius(11).Children(func() {
 			ui.Text(c, "Quick Open File").FontSize(13).FontWeight(600).TextColor(p.TextPrimary)
-			inp := ui.TextInput(c, &s.QuickOpenQuery).Placeholder("Type a file path...").FillWidth()
+			inp := ui.TextInput(c, &s.QuickOpenQuery).Placeholder("Type a file path…").FillWidth()
 			if inp.Changed() && cb.OnSearchPaths != nil {
 				cb.OnSearchPaths(strings.TrimSpace(s.QuickOpenQuery))
 			}
+			if len(s.QuickOpenPaths) == 0 {
+				ui.Column(c).Fill().Padding(12).Children(func() {
+					ui.Text(c, "No matching files").FontSize(12).TextColor(p.TextMuted)
+				})
+				return
+			}
 			ui.List(c, &s.QuickOpenList, len(s.QuickOpenPaths), func(i int) {
 				fp := s.QuickOpenPaths[i]
-				row := ui.Row(c).FillWidth().PaddingX(8).PaddingY(5).Radius(4)
+				row := ui.Row(c).FillWidth().PaddingX(10).PaddingY(6).Radius(6)
+				if row.Hovered() {
+					row.Background(p.BgHover)
+				}
 				row.Children(func() {
 					ui.Text(c, fp).FontSize(12).TextColor(p.TextPrimary).SingleLine()
 				})
@@ -59,15 +68,27 @@ func RenderQuickOpenModal(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 
 func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 	p := cb.Palette
-	ui.Column(c).Fill().Background(p.BgSidebar).Padding(8).Gap(6).Children(func() {
-		ui.Text(c, "SEARCH IN WORKSPACE").FontSize(11).FontWeight(600).TextColor(p.TextMuted)
-		inp := ui.TextInput(c, &s.ContentQuery).Placeholder("Ripgrep search...").FillWidth()
+	ui.Column(c).Fill().Background(p.BgPanel).Padding(10).Gap(8).Children(func() {
+		inp := ui.TextInput(c, &s.ContentQuery).Placeholder("Ripgrep search…").FillWidth()
 		if inp.Changed() && cb.OnSearchContent != nil {
 			cb.OnSearchContent(strings.TrimSpace(s.ContentQuery))
 		}
+		if len(s.ContentMatches) == 0 {
+			ui.Column(c).Fill().Padding(6).Children(func() {
+				msg := "Type to search workspace files"
+				if strings.TrimSpace(s.ContentQuery) != "" {
+					msg = "No matches found"
+				}
+				ui.Text(c, msg).FontSize(12).TextColor(p.TextMuted)
+			})
+			return
+		}
 		ui.List(c, &s.ContentList, len(s.ContentMatches), func(i int) {
 			m := s.ContentMatches[i]
-			row := ui.Column(c).FillWidth().PaddingX(6).PaddingY(5).Radius(4).Gap(2)
+			row := ui.Column(c).FillWidth().PaddingX(8).PaddingY(5).Radius(6).Gap(2)
+			if row.Hovered() {
+				row.Background(p.BgHover)
+			}
 			row.Children(func() {
 				ui.Text(c, fmt.Sprintf("%s:%d", m.Path, m.Line)).FontSize(11).FontWeight(600).TextColor(p.Accent).SingleLine()
 				ui.Text(c, strings.TrimSpace(m.Text)).FontSize(11).TextColor(p.TextSecondary).SingleLine()

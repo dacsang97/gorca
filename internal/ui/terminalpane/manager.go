@@ -231,7 +231,7 @@ func isAppShortcutAllowedOverTerminal(mods ui.Modifiers, key ui.Key) bool {
 		return false
 	}
 	switch key {
-	case ui.KeyK, ui.KeyP, ui.KeyW, ui.KeyT, ui.KeyD, ui.KeyF, ui.KeyComma, ui.KeyBackslash:
+	case ui.KeyK, ui.KeyP, ui.KeyW, ui.KeyT, ui.KeyD, ui.KeyF, ui.KeyB, ui.KeyO, ui.KeyComma, ui.KeyBackslash:
 		return true
 	default:
 		return false

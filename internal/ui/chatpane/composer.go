@@ -53,19 +53,24 @@ func renderComposer(c *ui.Context, s *SessionState, cb Callbacks) {
 						continue
 					}
 					agent := ag
-					btn := ui.ButtonBase(c).PaddingX(6).PaddingY(3).Radius(4)
-					if s.AgentID == agent.ID {
-						btn.Background(p.AccentMuted)
-					} else {
-						btn.Background(p.BgSurfaceAlt)
+					key := agent.Key()
+					btn := ui.ButtonBase(c).PaddingX(7).PaddingY(3).Radius(5)
+					if s.AgentID == key {
+						btn.Background(p.AccentSoft)
+					} else if btn.Hovered() {
+						btn.Background(p.BgHover)
 					}
 					btn.Children(func() {
-						ui.Text(c, agent.Name).FontSize(11).TextColor(p.TextPrimary)
+						col := p.TextSecondary
+						if s.AgentID == key {
+							col = p.Accent
+						}
+						ui.Text(c, agent.Label()).FontSize(11).FontWeight(500).TextColor(col)
 					})
 					if btn.Clicked() {
-						s.AgentID = agent.ID
+						s.AgentID = key
 						if cb.OnSetOption != nil {
-							cb.OnSetOption(s.SessionID, "agent", agent.ID)
+							cb.OnSetOption(s.SessionID, "agent", key)
 						}
 					}
 				}

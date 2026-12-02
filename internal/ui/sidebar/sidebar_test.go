@@ -33,9 +33,9 @@ func TestSidebarUrgencyOrderingAndRender(t *testing.T) {
 	snap := store.Drain()
 
 	s := NewState()
-	rows := flattenAgents(snap.Agents, s.CollapsedParents, "")
-	if len(rows) != 3 {
-		t.Fatalf("expected 3 flattened agent rows, got %d", len(rows))
+	rows, blocked, idle := flattenAgents(snap.Agents, s.CollapsedParents, "", true)
+	if len(rows) != 3 || blocked == 0 || idle != 1 {
+		t.Fatalf("expected 3 flattened agent rows (blocked>0, idle=1), got len=%d blocked=%d idle=%d", len(rows), blocked, idle)
 	}
 	if rows[0].agent.ID != "a-coord" || rows[1].agent.ID != "a-child" || rows[1].depth != 1 {
 		t.Fatalf("expected blocked coordinator + nested child first, got %+v", rows)
@@ -43,9 +43,15 @@ func TestSidebarUrgencyOrderingAndRender(t *testing.T) {
 
 	// Collapse parent -> hides child
 	s.CollapsedParents["a-coord"] = true
-	rows = flattenAgents(snap.Agents, s.CollapsedParents, "")
+	rows, _, _ = flattenAgents(snap.Agents, s.CollapsedParents, "", true)
 	if len(rows) != 2 {
 		t.Fatalf("expected 2 rows when parent collapsed, got %d", len(rows))
+	}
+
+	// Hide idle agents -> leaves only active coordinator
+	rows, _, _ = flattenAgents(snap.Agents, s.CollapsedParents, "", false)
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row when idle hidden, got %d", len(rows))
 	}
 
 	// Render headlessly with ui.NewTester

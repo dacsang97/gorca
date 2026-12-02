@@ -8,28 +8,33 @@ import (
 )
 
 type Callbacks struct {
-	Palette      theme.Palette
-	OnSelect     func(paneID string, idx int)
-	OnClose      func(paneID string, idx int)
-	OnReorder    func(paneID string, fromIdx, toIdx int)
-	OnMoveAcross func(drag splittree.TabDrag, dstPaneID string, dstIdx int)
-	OnNewTerm    func(paneID string)
-	OnNewChat    func(paneID string)
-	OnSplitH     func(paneID string)
-	OnSplitV     func(paneID string)
-	OnToggleZoom func(paneID string)
+	Palette       theme.Palette
+	ContextTail   string // optional compact "project · branch" indicator
+	MultiPane     bool
+	OnSelect      func(paneID string, idx int)
+	OnClose       func(paneID string, idx int)
+	OnReorder     func(paneID string, fromIdx, toIdx int)
+	OnMoveAcross  func(drag splittree.TabDrag, dstPaneID string, dstIdx int)
+	OnNewMenu     func(paneID string)
+	OnNewTerm     func(paneID string)
+	OnNewChat     func(paneID string)
+	OnSplitH      func(paneID string)
+	OnSplitV      func(paneID string)
+	OnToggleZoom  func(paneID string)
 }
 
-// Render draws a refined IDE tab strip on ui.TabsBase with clean hairlines,
-// subtle hover states, active indicator, dirty dot, urgency badge, and drag-to-reorder.
+// Render draws a Herdr-style calm pane header / tab bar:
+//   - Active tab stands out cleanly on BgPanel; inactive tabs stay calm with hover highlight
+//   - Hover-only Split / Zoom buttons keep resting panes free of chrome clutter
+//   - Trailing `+` opens the New Menu (or creates a terminal if OnNewMenu is nil)
 func Render(c *ui.Context, leaf *splittree.Node, focused, zoomed bool, cb Callbacks) {
 	p := cb.Palette
-	ui.Column(c).FillWidth().Background(p.BgChrome).Children(func() {
+	ui.Column(c).FillWidth().Background(p.BgPanel).Children(func() {
 		bar := ui.Row(c).
 			FillWidth().
-			Height(36).
+			Height(34).
 			PaddingX(8).
-			PaddingY(4).
+			PaddingY(3).
 			Gap(4)
 
 		// Pane header handle is draggable for pane-to-pane swap.
@@ -42,17 +47,14 @@ func Render(c *ui.Context, leaf *splittree.Node, focused, zoomed bool, cb Callba
 					isActive := i == leaf.ActiveTab
 					c.Key(tab.ID)
 					tEl := tabs.Tab(i).
-						PaddingX(10).
-						PaddingY(5).
+						PaddingX(9).
+						PaddingY(4).
 						Radius(6).
 						Gap(6)
 
 					txtCol := p.TextSecondary
 					if isActive {
-						tEl.Background(p.BgPanel)
-						if focused {
-							tEl.Border(1, p.Border)
-						}
+						tEl.Background(p.BgActive)
 						txtCol = p.TextPrimary
 					} else if tEl.Hovered() {
 						tEl.Background(p.BgHover)
@@ -89,52 +91,81 @@ func Render(c *ui.Context, leaf *splittree.Node, focused, zoomed bool, cb Callba
 						}
 						ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(txtCol).SingleLine()
 
-						closeBtn := ui.ButtonBase(c).PaddingX(4).PaddingY(1).Radius(4)
-						if closeBtn.Hovered() {
-							closeBtn.Background(p.BgSurfaceAlt)
-						}
-						closeBtn.Children(func() {
-							ui.Text(c, "×").FontSize(12).TextColor(p.TextMuted)
-						})
-						if closeBtn.Clicked() && cb.OnClose != nil {
-							cb.OnClose(leaf.PaneID, i)
+						if isActive || tEl.Hovered() {
+							closeBtn := ui.ButtonBase(c).PaddingX(4).PaddingY(1).Radius(4)
+							if closeBtn.Hovered() {
+								closeBtn.Background(p.BgSurfaceAlt)
+							}
+							closeBtn.Children(func() {
+								ui.Text(c, "×").FontSize(12).TextColor(p.TextMuted)
+							})
+							if closeBtn.Clicked() && cb.OnClose != nil {
+								cb.OnClose(leaf.PaneID, i)
+							}
 						}
 					})
 					if tEl.Clicked() && cb.OnSelect != nil {
 						cb.OnSelect(leaf.PaneID, i)
 					}
 				}
+
+				// Trailing "+" button right beside the last tab (Herdr style)
+				plusBtn := ui.ButtonBase(c).PaddingX(7).PaddingY(4).Radius(6)
+				if plusBtn.Hovered() {
+					plusBtn.Background(p.BgHover)
+				}
+				plusBtn.Children(func() {
+					ui.Text(c, "+").FontSize(13).TextColor(p.TextSecondary)
+				})
+				if plusBtn.Clicked() {
+					if cb.OnNewMenu != nil {
+						cb.OnNewMenu(leaf.PaneID)
+					} else if cb.OnNewTerm != nil {
+						cb.OnNewTerm(leaf.PaneID)
+					}
+				}
 			})
 
-			// Ghost pane action buttons
-			ui.Row(c).Gap(2).Children(func() {
-				if ghostBtn(c, "+Term", p) && cb.OnNewTerm != nil {
-					cb.OnNewTerm(leaf.PaneID)
-				}
-				if ghostBtn(c, "+Chat", p) && cb.OnNewChat != nil {
-					cb.OnNewChat(leaf.PaneID)
-				}
-				if ghostBtn(c, "◫", p) && cb.OnSplitH != nil {
-					cb.OnSplitH(leaf.PaneID)
-				}
-				if ghostBtn(c, "⬓", p) && cb.OnSplitV != nil {
-					cb.OnSplitV(leaf.PaneID)
-				}
-				zoomLabel := "⤢"
-				if zoomed {
-					zoomLabel = "⤡"
-				}
-				if ghostBtn(c, zoomLabel, p) && cb.OnToggleZoom != nil {
-					cb.OnToggleZoom(leaf.PaneID)
-				}
-			})
+			// Compact context tail ("project · branch") or Zoomed pill
+			if zoomed {
+				ui.Box(c).PaddingX(6).PaddingY(2).Radius(4).Background(p.AccentSoft).Children(func() {
+					ui.Text(c, "Zoomed").FontSize(10).FontWeight(600).TextColor(p.Accent)
+				})
+			} else if cb.ContextTail != "" && !bar.Hovered() {
+				ui.Text(c, cb.ContextTail).FontSize(11).TextColor(p.TextMuted).SingleLine()
+			}
+
+			// Progressive disclosure: show pane split/zoom buttons on hover (or when zoomed)
+			if bar.Hovered() || zoomed {
+				ui.Row(c).Gap(2).Children(func() {
+					if ghostBtn(c, "+Term", p) && cb.OnNewTerm != nil {
+						cb.OnNewTerm(leaf.PaneID)
+					}
+					if ghostBtn(c, "+Chat", p) && cb.OnNewChat != nil {
+						cb.OnNewChat(leaf.PaneID)
+					}
+					if ghostBtn(c, "◫", p) && cb.OnSplitH != nil {
+						cb.OnSplitH(leaf.PaneID)
+					}
+					if ghostBtn(c, "⬓", p) && cb.OnSplitV != nil {
+						cb.OnSplitV(leaf.PaneID)
+					}
+					zoomLabel := "⤢"
+					if zoomed {
+						zoomLabel = "⤡"
+					}
+					if ghostBtn(c, zoomLabel, p) && cb.OnToggleZoom != nil {
+						cb.OnToggleZoom(leaf.PaneID)
+					}
+				})
+			}
 		})
 		theme.HDivider(c, p.BorderSubtle)
 	})
 }
 
 func ghostBtn(c *ui.Context, label string, p theme.Palette) bool {
-	b := ui.ButtonBase(c).PaddingX(6).PaddingY(4).Radius(5)
+	b := ui.ButtonBase(c).PaddingX(6).PaddingY(3).Radius(5)
 	if b.Hovered() {
 		b.Background(p.BgHover)
 	}

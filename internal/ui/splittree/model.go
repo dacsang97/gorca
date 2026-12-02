@@ -67,16 +67,18 @@ type Layout struct {
 	SidebarCollapsed  bool    `json:"sidebarCollapsed"`
 	SidebarSplitY     float32 `json:"sidebarSplitY"`
 	RightPanelWidth   float32 `json:"rightPanelWidth"`
+	RightPanelSplit   float32 `json:"rightPanelSplit"`
 	RightPanelVisible bool    `json:"rightPanelVisible"`
 	NextSeq           int     `json:"nextSeq"`
 }
 
 func NewDefaultLayout() *Layout {
 	l := &Layout{
-		SidebarWidth:      260,
+		SidebarWidth:      264,
 		SidebarSplitY:     320,
-		RightPanelWidth:   300,
-		RightPanelVisible: true,
+		RightPanelWidth:   320,
+		RightPanelSplit:   74,
+		RightPanelVisible: false,
 		NextSeq:           2,
 	}
 	l.Root = &Node{
@@ -413,6 +415,9 @@ func (l *Layout) Validate() {
 	}
 	if l.RightPanelWidth < 180 {
 		l.RightPanelWidth = 300
+	}
+	if l.RightPanelSplit < 40 || l.RightPanelSplit > 85 {
+		l.RightPanelSplit = 74
 	}
 }
 

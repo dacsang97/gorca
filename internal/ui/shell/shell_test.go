@@ -66,7 +66,19 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	tester := ui.NewTester(app.View, 1440, 900)
 	tester.Frame()
 
-	// Exercise Command Palette, Settings modal (with safeStorage banner), and Pairing modal
+	// Exercise Right Panel (Files / Git / Search), New Menu, Command Palette, Settings, and Pairing
+	app.Layout.RightPanelVisible = true
+	app.RightTab = RightTabFiles
+	tester.Frame()
+	app.RightTab = RightTabGit
+	tester.Frame()
+	app.RightTab = RightTabSearch
+	tester.Frame()
+
+	app.NewMenuOpen = true
+	tester.Frame()
+	app.NewMenuOpen = false
+
 	app.Palette.Open = true
 	tester.Frame()
 	app.Palette.Open = false

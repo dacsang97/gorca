@@ -3,6 +3,7 @@ package sidebar
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -16,17 +17,25 @@ type flatAgentRow struct {
 	expanded bool
 }
 
-func flattenAgents(roots []*state.AgentItem, collapsed map[string]bool, hostFilter string) []flatAgentRow {
-	var out []flatAgentRow
+func flattenAgents(roots []*state.AgentItem, collapsed map[string]bool, hostFilter string, showIdle bool) (rows []flatAgentRow, blockedCount, idleCount int) {
 	var walk func(items []*state.AgentItem, depth int)
 	walk = func(items []*state.AgentItem, depth int) {
 		for _, a := range items {
 			if hostFilter != "" && a.HostKind != "" && a.HostKind != hostFilter {
 				continue
 			}
+			if a.RolledUrgency == state.UrgencyBlocked {
+				blockedCount++
+			}
+			if depth == 0 && a.RolledUrgency == state.UrgencyIdle {
+				idleCount++
+				if !showIdle {
+					continue
+				}
+			}
 			hasKids := len(a.Children) > 0
 			expanded := !collapsed[a.ID]
-			out = append(out, flatAgentRow{
+			rows = append(rows, flatAgentRow{
 				agent:    a,
 				depth:    depth,
 				hasKids:  hasKids,
@@ -38,25 +47,50 @@ func flattenAgents(roots []*state.AgentItem, collapsed map[string]bool, hostFilt
 		}
 	}
 	walk(roots, 0)
-	return out
+	return rows, blockedCount, idleCount
 }
 
 func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {
 	p := cb.Palette
-	rows := flattenAgents(snap.Agents, s.CollapsedParents, snap.HostFilter)
+	rows, blockedCount, idleCount := flattenAgents(snap.Agents, s.CollapsedParents, snap.HostFilter, s.ShowIdleAgents)
+	totalVisible := len(rows)
 
 	ui.Column(c).Fill().Background(p.BgSidebar).Children(func() {
-		ui.Row(c).FillWidth().Height(32).PaddingX(10).Background(p.BgSidebar).Children(func() {
-			ui.Text(c, fmt.Sprintf("AGENTS · %d", len(rows))).
-				FontSize(11).FontWeight(700).TextColor(p.TextMuted).FillWidth()
-		})
 		theme.HDivider(c, p.BorderSubtle)
+		ui.Row(c).FillWidth().Height(30).PaddingLeft(12).PaddingRight(8).Gap(6).Background(p.BgSidebar).Children(func() {
+			title := "Agents"
+			if totalVisible > 0 {
+				title = fmt.Sprintf("Agents · %d", totalVisible)
+			}
+			ui.Text(c, title).FontSize(11).FontWeight(600).TextColor(p.TextMuted).FillWidth()
+
+			if blockedCount > 0 {
+				ui.Box(c).PaddingX(6).PaddingY(2).Radius(4).Background(p.DangerSoft).Children(func() {
+					ui.Text(c, fmt.Sprintf("%d needs you", blockedCount)).
+						FontSize(10).FontWeight(600).TextColor(p.UrgencyBlocked)
+				})
+			} else if idleCount > 0 {
+				tog := ui.ButtonBase(c).PaddingX(5).PaddingY(2).Radius(4)
+				if tog.Hovered() {
+					tog.Background(p.BgHover)
+				}
+				lbl := fmt.Sprintf("Idle %d ▾", idleCount)
+				if !s.ShowIdleAgents {
+					lbl = fmt.Sprintf("Idle %d ▸", idleCount)
+				}
+				tog.Children(func() {
+					ui.Text(c, lbl).FontSize(10).TextColor(p.TextMuted)
+				})
+				if tog.Clicked() {
+					s.ShowIdleAgents = !s.ShowIdleAgents
+				}
+			}
+		})
 
 		if len(rows) == 0 {
-			ui.Column(c).Fill().Padding(14).Gap(4).Children(func() {
-				ui.Text(c, "No active agents").FontSize(12).FontWeight(500).TextColor(p.TextSecondary)
-				ui.Text(c, "Claude, Codex, ACP chats, and orchestrator workers will appear here ordered by urgency.").
-					FontSize(11).TextColor(p.TextMuted)
+			ui.Column(c).Fill().PaddingX(12).PaddingY(8).Gap(3).Children(func() {
+				ui.Text(c, "No active agents").FontSize(12).TextColor(p.TextMuted)
+				ui.Text(c, "Claude, Codex & ACP sessions appear here by urgency.").FontSize(11).TextColor(p.TextMuted)
 			})
 			return
 		}
@@ -68,9 +102,9 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			row := rows[i]
 			a := row.agent
 			indent := float32(8 + row.depth*14)
-			rowEl := ui.Row(c).FillWidth().PaddingLeft(indent).PaddingRight(8).PaddingY(2)
+			rowEl := ui.Row(c).FillWidth().PaddingLeft(indent).PaddingRight(8).PaddingY(1)
 			rowEl.Children(func() {
-				inner := ui.Row(c).FillWidth().PaddingX(8).PaddingY(6).Radius(6).Gap(7)
+				inner := ui.Row(c).FillWidth().PaddingX(8).PaddingY(5).Radius(7).Gap(7)
 				if inner.Hovered() {
 					inner.Background(p.BgHover)
 				}
@@ -82,14 +116,19 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						}
 						tog := ui.ButtonBase(c).PaddingX(2)
 						tog.Children(func() {
-							ui.Text(c, glyph).FontSize(11).TextColor(p.TextMuted)
+							ui.Text(c, glyph).FontSize(10).TextColor(p.TextMuted)
 						})
 						if tog.Clicked() {
 							s.CollapsedParents[a.ID] = !s.CollapsedParents[a.ID]
 						}
+					} else if row.depth > 0 {
+						ui.Text(c, "└").FontSize(10).TextColor(p.TextMuted)
 					}
-					ui.Box(c).Width(7).Height(7).Radius(4).Background(p.UrgencyColor(a.RolledUrgency))
-					ui.Column(c).FillWidth().Gap(2).Children(func() {
+
+					// Compact agent badge (cc, cx, acp...)
+					ui.Text(c, agentShortTag(a.Provider)).FontSize(10).FontWeight(700).TextColor(p.TextMuted)
+
+					ui.Column(c).FillWidth().Gap(1).Children(func() {
 						title := a.Name
 						if title == "" {
 							title = a.Provider
@@ -98,25 +137,35 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 							title = a.ID
 						}
 						ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(p.TextPrimary).SingleLine()
-						sub := a.Summary
-						if sub == "" {
-							sub = strings.TrimSpace(a.WorktreeName + " · " + a.RolledUrgency.String())
+						sub := a.WorktreeName
+						if a.Summary != "" {
+							if sub != "" {
+								sub += " · " + a.Summary
+							} else {
+								sub = a.Summary
+							}
 						}
-						ui.Text(c, sub).FontSize(10).TextColor(p.TextMuted).SingleLine()
+						if sub != "" {
+							ui.Text(c, sub).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
+						}
 					})
-					badgeBg := p.BgBadge
+
+					// Elapsed time + Herdr status mark
+					if age := formatElapsed(a.UpdatedAt); age != "" {
+						ui.Text(c, age).FontSize(10).TextColor(p.TextMuted)
+					}
 					switch a.RolledUrgency {
 					case state.UrgencyBlocked:
-						badgeBg = p.DangerSoft
-					case state.UrgencyDone:
-						badgeBg = p.SuccessSoft
+						ui.Box(c).PaddingX(5).PaddingY(2).Radius(4).Background(p.DangerSoft).Children(func() {
+							ui.Text(c, "Needs you").FontSize(9.5).FontWeight(600).TextColor(p.UrgencyBlocked)
+						})
 					case state.UrgencyWorking:
-						badgeBg = p.WarningSoft
+						ui.Box(c).Width(7).Height(7).Radius(4).Background(p.UrgencyWorking)
+					case state.UrgencyDone:
+						ui.Box(c).Width(7).Height(7).Radius(4).Background(p.UrgencyDone)
+					default:
+						ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, p.UrgencyIdle)
 					}
-					ui.Box(c).PaddingX(5).PaddingY(2).Radius(4).Background(badgeBg).Children(func() {
-						ui.Text(c, strings.ToUpper(a.RolledUrgency.String())).
-							FontSize(9).FontWeight(700).TextColor(p.UrgencyColor(a.RolledUrgency))
-					})
 				})
 			})
 			if rowEl.Clicked() && cb.OnJumpToAgent != nil {
@@ -124,4 +173,48 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			}
 		}).Fill()
 	})
+}
+
+func agentShortTag(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "claude", "claude-code":
+		return "cc"
+	case "codex":
+		return "cx"
+	case "gemini":
+		return "gm"
+	case "cursor":
+		return "cu"
+	case "opencode":
+		return "oc"
+	case "pi":
+		return "pi"
+	case "":
+		return "ag"
+	default:
+		if len(provider) >= 2 {
+			return strings.ToLower(provider[:2])
+		}
+		return strings.ToLower(provider)
+	}
+}
+
+func formatElapsed(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	d := time.Since(t)
+	if d < 0 {
+		return ""
+	}
+	if d < time.Minute {
+		return "<1m"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }

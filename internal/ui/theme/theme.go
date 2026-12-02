@@ -13,135 +13,163 @@ const (
 	ModeSystem Mode = "system"
 )
 
-// Palette defines Gorca's layered, high-craft workstation color tokens inspired by Zed, Linear, and Herdr.
+// Palette defines Gorca's Herdr-inspired "Sheet on Chrome" design tokens:
+// an outer darker chrome frame surrounding a crisp, rounded content sheet.
 type Palette struct {
-	Mode Mode
+	IsDark bool
 
-	BgBase       ui.Color
-	BgChrome     ui.Color
-	BgSidebar    ui.Color
-	BgPanel      ui.Color
-	BgSurface    ui.Color
-	BgSurfaceAlt ui.Color
-	BgHover      ui.Color
-	BgActive     ui.Color
-	BgBadge      ui.Color
+	// Layered neutral surfaces (Chrome -> Sheet/Panel -> Popover/Surface -> Raised)
+	BgBase       ui.Color // main backdrop
+	BgChrome     ui.Color // outer window chrome, sidebar, tab bar backdrop
+	BgSidebar    ui.Color // sidebar surface (matches chrome for seamless framing)
+	BgPanel      ui.Color // floating content sheet (terminals, editor, chat, diff)
+	BgSurface    ui.Color // cards, inputs, search pills, modals
+	BgSurfaceAlt ui.Color // raised secondary controls, swatches
+	BgHover      ui.Color // subtle hover fill (~5% tint)
+	BgActive     ui.Color // selected row / active toggle (~9% tint)
+	BgBadge      ui.Color // neutral badge pill fill
 
-	Border       ui.Color
+	// Hairline borders & dividers (~9% subtle, ~15% strong)
 	BorderSubtle ui.Color
+	Border       ui.Color
 	BorderStrong ui.Color
 	BorderFocus  ui.Color
 
+	// Typography hierarchy
 	TextPrimary   ui.Color
 	TextSecondary ui.Color
 	TextMuted     ui.Color
 
+	// Semantic accents & soft tints
 	Accent      ui.Color
-	AccentSoft  ui.Color
 	AccentMuted ui.Color
-
-	UrgencyBlocked ui.Color
-	UrgencyDone    ui.Color
-	UrgencyWorking ui.Color
-	UrgencyIdle    ui.Color
-
-	Danger      ui.Color
-	DangerSoft  ui.Color
+	AccentSoft  ui.Color
+	Solid       ui.Color // high-contrast primary CTA fill
+	SolidText   ui.Color // primary CTA foreground
 	Success     ui.Color
 	SuccessSoft ui.Color
 	Warning     ui.Color
 	WarningSoft ui.Color
+	Danger      ui.Color
+	DangerSoft  ui.Color
+
+	// Agent urgency tokens (Herdr graphite/paper semantics)
+	UrgencyBlocked ui.Color
+	UrgencyDone    ui.Color
+	UrgencyWorking ui.Color
+	UrgencyIdle    ui.Color
 }
 
+// Dark mirrors Herdr's default "graphite" palette (#101114 chrome + #17191d floating sheet).
 var Dark = Palette{
-	Mode: ModeDark,
+	IsDark: true,
 
-	BgBase:       ui.Hex("#0b0d12"),
-	BgChrome:     ui.Hex("#10131a"),
-	BgSidebar:    ui.Hex("#11141c"),
-	BgPanel:      ui.Hex("#141821"),
-	BgSurface:    ui.Hex("#191e2a"),
-	BgSurfaceAlt: ui.Hex("#1f2534"),
-	BgHover:      ui.Hex("#222838"),
-	BgActive:     ui.Hex("#263047"),
-	BgBadge:      ui.Hex("#232a3b"),
+	BgBase:       ui.Hex("#101114"),
+	BgChrome:     ui.Hex("#101114"),
+	BgSidebar:    ui.Hex("#101114"),
+	BgPanel:      ui.Hex("#17191d"),
+	BgSurface:    ui.Hex("#212328"),
+	BgSurfaceAlt: ui.Hex("#2b2e35"),
+	BgHover:      ui.RGBA(255, 255, 255, 14),
+	BgActive:     ui.RGBA(255, 255, 255, 23),
+	BgBadge:      ui.RGBA(255, 255, 255, 18),
 
-	Border:       ui.Hex("#232938"),
-	BorderSubtle: ui.Hex("#1b202d"),
-	BorderStrong: ui.Hex("#323b4f"),
-	BorderFocus:  ui.Hex("#6699ff"),
+	BorderSubtle: ui.RGBA(255, 255, 255, 22),
+	Border:       ui.RGBA(255, 255, 255, 30),
+	BorderStrong: ui.RGBA(255, 255, 255, 48),
+	BorderFocus:  ui.Hex("#96b2d7"),
 
-	TextPrimary:   ui.Hex("#edf1f7"),
-	TextSecondary: ui.Hex("#9aa5b8"),
-	TextMuted:     ui.Hex("#636e82"),
+	TextPrimary:   ui.Hex("#eeeeef"),
+	TextSecondary: ui.Hex("#9a9ba0"),
+	TextMuted:     ui.Hex("#696a6f"),
 
-	Accent:      ui.Hex("#6699ff"),
-	AccentSoft:  ui.RGBA(102, 153, 255, 0.14),
-	AccentMuted: ui.Hex("#22345c"),
+	Accent:      ui.Hex("#96b2d7"),
+	AccentMuted: ui.Hex("#243347"),
+	AccentSoft:  ui.RGBA(150, 178, 215, 34),
+	Solid:       ui.Hex("#eeeeef"),
+	SolidText:   ui.Hex("#101114"),
+	Success:     ui.Hex("#52c480"),
+	SuccessSoft: ui.RGBA(82, 196, 128, 32),
+	Warning:     ui.Hex("#e5c07b"),
+	WarningSoft: ui.RGBA(229, 192, 123, 34),
+	Danger:      ui.Hex("#f0705f"),
+	DangerSoft:  ui.RGBA(240, 112, 95, 38),
 
-	UrgencyBlocked: ui.Hex("#ff5c72"),
-	UrgencyDone:    ui.Hex("#38d996"),
-	UrgencyWorking: ui.Hex("#f5b841"),
-	UrgencyIdle:    ui.Hex("#586378"),
-
-	Danger:      ui.Hex("#ff5c72"),
-	DangerSoft:  ui.RGBA(255, 92, 114, 0.14),
-	Success:     ui.Hex("#38d996"),
-	SuccessSoft: ui.RGBA(56, 217, 150, 0.14),
-	Warning:     ui.Hex("#f5b841"),
-	WarningSoft: ui.RGBA(245, 184, 65, 0.14),
+	UrgencyBlocked: ui.Hex("#f0705f"),
+	UrgencyDone:    ui.Hex("#76a8ff"),
+	UrgencyWorking: ui.Hex("#e5c07b"),
+	UrgencyIdle:    ui.Hex("#696a6f"),
 }
 
+// Light mirrors Herdr's "paper" palette (#f1f1ed chrome + #ffffff floating sheet).
 var Light = Palette{
-	Mode: ModeLight,
+	IsDark: false,
 
-	BgBase:       ui.Hex("#f4f5f8"),
-	BgChrome:     ui.Hex("#eceef3"),
-	BgSidebar:    ui.Hex("#f0f2f6"),
+	BgBase:       ui.Hex("#f1f1ed"),
+	BgChrome:     ui.Hex("#f1f1ed"),
+	BgSidebar:    ui.Hex("#f1f1ed"),
 	BgPanel:      ui.Hex("#ffffff"),
-	BgSurface:    ui.Hex("#f5f7fa"),
-	BgSurfaceAlt: ui.Hex("#eaedf4"),
-	BgHover:      ui.Hex("#e4e8f1"),
-	BgActive:     ui.Hex("#dce6fb"),
-	BgBadge:      ui.Hex("#e5e9f2"),
+	BgSurface:    ui.Hex("#f6f6f3"),
+	BgSurfaceAlt: ui.Hex("#eaeae5"),
+	BgHover:      ui.RGBA(0, 0, 0, 12),
+	BgActive:     ui.RGBA(0, 0, 0, 20),
+	BgBadge:      ui.RGBA(0, 0, 0, 14),
 
-	Border:       ui.Hex("#d8dee8"),
-	BorderSubtle: ui.Hex("#e5e9f0"),
-	BorderStrong: ui.Hex("#bcc5d6"),
-	BorderFocus:  ui.Hex("#2d63eb"),
+	BorderSubtle: ui.RGBA(0, 0, 0, 22),
+	Border:       ui.RGBA(0, 0, 0, 32),
+	BorderStrong: ui.RGBA(0, 0, 0, 56),
+	BorderFocus:  ui.Hex("#1f62d0"),
 
-	TextPrimary:   ui.Hex("#111622"),
-	TextSecondary: ui.Hex("#475368"),
-	TextMuted:     ui.Hex("#7a869c"),
+	TextPrimary:   ui.Hex("#1b1b1e"),
+	TextSecondary: ui.Hex("#5f6066"),
+	TextMuted:     ui.Hex("#7f7f85"),
 
-	Accent:      ui.Hex("#2d63eb"),
-	AccentSoft:  ui.RGBA(45, 99, 235, 0.12),
-	AccentMuted: ui.Hex("#dbe6ff"),
+	Accent:      ui.Hex("#1f62d0"),
+	AccentMuted: ui.Hex("#dbeafe"),
+	AccentSoft:  ui.RGBA(31, 98, 208, 24),
+	Solid:       ui.Hex("#1b1b1e"),
+	SolidText:   ui.Hex("#ffffff"),
+	Success:     ui.Hex("#1b8a5a"),
+	SuccessSoft: ui.RGBA(27, 138, 90, 24),
+	Warning:     ui.Hex("#9a6700"),
+	WarningSoft: ui.RGBA(154, 103, 0, 24),
+	Danger:      ui.Hex("#c93c2c"),
+	DangerSoft:  ui.RGBA(201, 60, 44, 28),
 
-	UrgencyBlocked: ui.Hex("#dc2626"),
-	UrgencyDone:    ui.Hex("#16a34a"),
-	UrgencyWorking: ui.Hex("#d97706"),
-	UrgencyIdle:    ui.Hex("#94a3b8"),
-
-	Danger:      ui.Hex("#dc2626"),
-	DangerSoft:  ui.RGBA(220, 38, 38, 0.10),
-	Success:     ui.Hex("#16a34a"),
-	SuccessSoft: ui.RGBA(22, 163, 74, 0.10),
-	Warning:     ui.Hex("#d97706"),
-	WarningSoft: ui.RGBA(217, 119, 6, 0.12),
+	UrgencyBlocked: ui.Hex("#c93c2c"),
+	UrgencyDone:    ui.Hex("#2f6fe4"),
+	UrgencyWorking: ui.Hex("#9a6700"),
+	UrgencyIdle:    ui.Hex("#8e8f96"),
 }
 
-func ForMode(m Mode, systemDark bool) Palette {
-	switch m {
+var spaceDotPalette = []ui.Color{
+	ui.Hex("#1b8a7e"), // teal
+	ui.Hex("#3f74d9"), // blue
+	ui.Hex("#c8653a"), // terracotta
+	ui.Hex("#7461e0"), // violet
+	ui.Hex("#2f8f55"), // emerald
+	ui.Hex("#c24f84"), // rose
+}
+
+// SpaceColor returns a deterministic Herdr-style space swatch color for index i.
+func SpaceColor(i int) ui.Color {
+	if i < 0 {
+		i = -i
+	}
+	return spaceDotPalette[i%len(spaceDotPalette)]
+}
+
+func ForMode(mode Mode, systemDark bool) Palette {
+	switch mode {
 	case ModeLight:
 		return Light
-	case ModeDark:
+	case ModeSystem:
+		if !systemDark {
+			return Light
+		}
 		return Dark
 	default:
-		if systemDark {
-			return Dark
-		}
-		return Light
+		return Dark
 	}
 }
 
@@ -158,7 +186,7 @@ func (p Palette) UrgencyColor(u state.Urgency) ui.Color {
 	}
 }
 
-// HDivider draws a crisp 1px horizontal hairline divider (no clunky 4-sided box borders).
+// HDivider draws a crisp 1px horizontal hairline divider.
 func HDivider(c *ui.Context, col ui.Color) {
 	ui.Box(c).FillWidth().Height(1).Background(col)
 }
