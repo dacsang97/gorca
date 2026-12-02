@@ -8,7 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-//go:embed *.svg
+//go:embed *.svg herdr/*.svg
 var svgFS embed.FS
 
 func glyph(name string) *ui.SVG {
@@ -24,51 +24,54 @@ func inline(shapes string) *ui.SVG {
 }
 
 var (
-	SidebarLeft  = glyph("f7-sidebar-left")
-	SidebarRight = glyph("f7-sidebar-right")
-	Gear         = glyph("f7-gear-alt")
-	Plus         = glyph("f7-plus")
-	Search       = glyph("f7-search")
-	Close        = glyph("f7-xmark")
-	ChevronRight = glyph("f7-chevron-right")
-	ChevronDown  = glyph("f7-chevron-down")
+	// Herdr-App Lucide workspace chrome icons
+	SidebarLeft  = glyph("herdr/sidebar")
+	SidebarRight = glyph("herdr/panel-right")
+	Gear         = glyph("herdr/settings")
+	Plus         = glyph("herdr/plus")
+	Search       = glyph("herdr/search")
+	Close        = glyph("herdr/x")
+	ChevronRight = glyph("herdr/chevron-right")
+	ChevronDown  = glyph("herdr/chevron-down")
 	ChevronUp    = glyph("f7-chevron-up")
-	Folder       = glyph("f7-folder")
-	File         = glyph("f7-doc")
-	Diff         = glyph("octicon-file-diff-16")
-	Terminal     = glyph("meteor-terminal")
+	Folder       = glyph("herdr/folder")
+	File         = glyph("herdr/file-text")
+	Diff         = glyph("herdr/git-compare")
+	Terminal     = glyph("herdr/terminal")
 	Sparkles     = glyph("f7-sparkles")
-	Branch       = glyph("f7-arrow-branch")
-	Desktop      = glyph("f7-desktopcomputer")
+	Branch       = glyph("herdr/git-branch")
+	Desktop      = glyph("herdr/monitor")
 	Globe        = glyph("f7-globe")
 	SplitRight   = glyph("f7-square-split-2x1")
 	SplitDown    = glyph("f7-square-split-1x2")
 	Zoom         = glyph("f7-arrow-up-left-arrow-down-right")
 	Unzoom       = glyph("f7-arrow-down-right-arrow-up-left")
 	Refresh      = glyph("f7-arrow-clockwise")
-	Check        = glyph("lucide-check")
+	Check        = glyph("herdr/check")
 
-	// Agent brand logos
-	Claude   = glyph("si-claude")
-	OpenAI   = glyph("si-openai")
-	Gemini   = glyph("si-googlegemini")
-	OpenCode = glyph("si-opencode")
-	Copilot  = glyph("si-githubcopilot")
-	Cursor   = glyph("si-cursor")
+	// Herdr-App agent logos
+	Claude   = glyph("herdr/claude")
+	OpenAI   = glyph("herdr/codex")
+	Gemini   = glyph("herdr/gemini")
+	OpenCode = glyph("herdr/opencode")
+	Copilot  = glyph("herdr/copilot")
+	Cursor   = glyph("herdr/cursor")
+	OMP      = glyph("herdr/omp")
+	Pi       = glyph("herdr/pi")
+	Shell    = glyph("herdr/shell")
 	Amp      = glyph("si-amp")
 	Cline    = glyph("si-cline")
 	Kimi     = glyph("si-kimi")
 
-	// Crisp vector glyphs for Antigravity, OMP/Pi, and status rings
-	Antigravity = inline(`<path d="M8 2.2 3.2 13.5h2.1l1.1-2.7h3.2l1.1 2.7h2.1L8 2.2Zm-.9 6.7L8 6.4l.9 2.5H7.1Z"/>`)
-	OMP         = inline(`<path d="M3.2 4.5h9.6M5.8 4.5v7.5c0 .9-.4 1.5-1 1.7M10.2 4.5v5.8c0 1.1.5 1.7 1.4 1.7.4 0 .8-.1 1.1-.3"/>`)
+	// Herdr Antigravity silhouette (clean vector path without SVG blur filters)
+	Antigravity = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/></svg>`))
 
 	StatusWaiting = inline(`<circle cx="8" cy="8" r="6"/><path d="M6.7 6.3a1.4 1.4 0 1 1 2 1.2c-.5.3-.7.6-.7 1.2v.3"/><circle cx="8" cy="11.4" r=".5" fill="currentColor" stroke="none"/>`)
 	StatusDone    = inline(`<circle cx="8" cy="8" r="6"/><path d="M5.4 8.1 7.2 9.9 10.7 6.2"/>`)
 	StatusWorking = inline(`<circle cx="8" cy="8" r="6"/><path d="M8 4.8v3.2l2.1 1.3"/>`)
 )
 
-// AgentSVG returns the vector logo for a coding agent provider.
+// AgentSVG returns the Herdr-App vector icon for a coding agent provider.
 func AgentSVG(provider string) *ui.SVG {
 	p := strings.ToLower(strings.TrimSpace(provider))
 	switch {
@@ -92,26 +95,16 @@ func AgentSVG(provider string) *ui.SVG {
 		return Kimi
 	case strings.Contains(p, "antigravity"), p == "agy":
 		return Antigravity
-	case p == "omp", p == "pi", strings.Contains(p, "oh-my-pi"):
+	case p == "omp", strings.Contains(p, "oh-my-pi"):
 		return OMP
+	case p == "pi":
+		return Pi
 	default:
-		return Terminal
+		return Shell
 	}
 }
 
 // AgentBrandColor returns the brand accent color for an agent icon.
 func AgentBrandColor(provider string, pal theme.Palette) ui.Color {
-	p := strings.ToLower(strings.TrimSpace(provider))
-	switch {
-	case strings.Contains(p, "claude"):
-		return ui.Hex("#d97757")
-	case strings.Contains(p, "gemini"):
-		return ui.Hex("#3186ff")
-	case strings.Contains(p, "antigravity"), p == "agy":
-		return pal.Accent
-	case p == "omp", p == "pi", strings.Contains(p, "oh-my-pi"):
-		return ui.Hex("#c084fc")
-	default:
-		return pal.TextSecondary
-	}
+	return pal.TextSecondary
 }
