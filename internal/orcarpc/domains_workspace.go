@@ -58,8 +58,9 @@ type WorktreeInfo struct {
 	Branch       string          `json:"branch,omitempty"`
 	Path         string          `json:"path"`
 	HostID       string          `json:"hostId,omitempty"`
-	HostKind     string          `json:"hostKind,omitempty"` // fallback if populated
-	Archived     bool            `json:"archived,omitempty"`
+	HostKind       string          `json:"hostKind,omitempty"` // fallback if populated
+	IsMainWorktree bool            `json:"isMainWorktree,omitempty"`
+	Archived       bool            `json:"archived,omitempty"`
 	IsArchived   bool            `json:"isArchived,omitempty"`
 	Active       bool            `json:"active,omitempty"`
 	DiffComments json.RawMessage `json:"diffComments,omitempty"`

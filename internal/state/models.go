@@ -64,6 +64,7 @@ type Worktree struct {
 	Path          string
 	HostKind      string // "local" | "ssh" | "wsl"
 	HostLabel     string
+	IsMain        bool
 	Archived      bool
 	Active        bool
 	RolledUrgency Urgency

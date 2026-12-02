@@ -1338,6 +1338,7 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 				Branch:   cleanBranchRef(w.Branch),
 				Path:     w.Path,
 				HostKind: w.DerivedHostKind(),
+				IsMain:   w.IsMainWorktree,
 				Archived: w.ArchivedFlag(),
 			})
 		}

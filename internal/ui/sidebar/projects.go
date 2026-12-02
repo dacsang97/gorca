@@ -39,9 +39,6 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 			seenWT[wt.ID] = true
 		}
 
-		// Herdr-style simplicity: when a project has exactly 1 main worktree, render it as a single
-		// clean Space row (with colored square swatch + hover `+` to add linked worktrees) instead of
-		// duplicating the repo name as a separate header + child row.
 		if len(activeWTs) == 1 {
 			rows = append(rows, projectRow{
 				isHeader:   false,
@@ -53,18 +50,54 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 			continue
 		}
 
-		rows = append(rows, projectRow{
-			isHeader: true,
-			colorIdx: pIdx,
-			project:  proj,
-		})
-		for _, wt := range activeWTs {
+		if len(activeWTs) == 0 {
+			continue
+		}
+
+		// When a workspace has child worktrees, promote its main worktree to the clickable parent row
+		// and render all linked child worktrees indented underneath.
+		mainIdx := -1
+		for idx, wt := range activeWTs {
+			if wt.IsMain || (proj.Path != "" && wt.Path == proj.Path) {
+				mainIdx = idx
+				break
+			}
+		}
+		if mainIdx >= 0 {
+			mainWT := activeWTs[mainIdx]
 			rows = append(rows, projectRow{
-				isNestedWT: true,
+				isHeader:   false,
+				isNestedWT: false,
 				colorIdx:   pIdx,
 				project:    proj,
-				worktree:   wt,
+				worktree:   mainWT,
 			})
+			for idx, wt := range activeWTs {
+				if idx == mainIdx {
+					continue
+				}
+				rows = append(rows, projectRow{
+					isNestedWT: true,
+					colorIdx:   pIdx,
+					project:    proj,
+					worktree:   wt,
+				})
+			}
+		} else {
+			rows = append(rows, projectRow{
+				isHeader: true,
+				colorIdx: pIdx,
+				project:  proj,
+				worktree: activeWTs[0],
+			})
+			for _, wt := range activeWTs {
+				rows = append(rows, projectRow{
+					isNestedWT: true,
+					colorIdx:   pIdx,
+					project:    proj,
+					worktree:   wt,
+				})
+			}
 		}
 	}
 
@@ -135,6 +168,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 			}
 			return "wt:" + rows[i].worktree.ID
 		}
+		s.ProjectsList.KeepOffset = true
 
 		ui.List(c, &s.ProjectsList, len(rows), func(i int) {
 			r := rows[i]
@@ -143,27 +177,37 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 				if projName == "" && r.project.Path != "" {
 					projName = filepath.Base(r.project.Path)
 				}
-				hdr := ui.Row(c).FillWidth().PaddingLeft(12).PaddingRight(8).PaddingTop(8).PaddingBottom(3).Gap(7)
+				clickedPlus := false
+				hdr := ui.ButtonBase(c).FillWidth().PaddingLeft(12).PaddingRight(8).PaddingTop(8).PaddingBottom(3).Radius(6)
+				if hdr.Hovered() {
+					hdr.Background(p.BgHover)
+				}
 				hdr.Children(func() {
-					ui.Box(c).Width(8).Height(8).Radius(2).Background(theme.SpaceColor(r.colorIdx))
-					ui.Text(c, projName).FontSize(12).FontWeight(600).TextColor(p.TextSecondary).SingleLine().FillWidth()
-					if r.project.HostKind != "" && r.project.HostKind != "local" {
-						ui.Text(c, strings.ToUpper(r.project.HostKind)).FontSize(9).FontWeight(600).TextColor(p.Accent)
-					}
-					if hdr.Hovered() {
-						plusBtn := ui.ButtonBase(c).PaddingX(5).PaddingY(1).Radius(4)
-						if plusBtn.Hovered() {
-							plusBtn.Background(p.BgHover)
+					ui.Row(c).FillWidth().Gap(7).Children(func() {
+						ui.Box(c).Width(8).Height(8).Radius(2).Background(theme.SpaceColor(r.colorIdx))
+						ui.Text(c, projName).FontSize(12).FontWeight(600).TextColor(p.TextSecondary).SingleLine().FillWidth()
+						if r.project.HostKind != "" && r.project.HostKind != "local" {
+							ui.Text(c, strings.ToUpper(r.project.HostKind)).FontSize(9).FontWeight(600).TextColor(p.Accent)
 						}
-						plusBtn.Children(func() {
-							ui.Text(c, "+").FontSize(12).TextColor(p.TextSecondary)
-						})
-						if plusBtn.Clicked() {
-							s.NewWorktreeRepo = r.project.ID
-							s.NewWorktreeOpen = true
+						if hdr.Hovered() {
+							plusBtn := ui.ButtonBase(c).PaddingX(5).PaddingY(1).Radius(4)
+							if plusBtn.Hovered() {
+								plusBtn.Background(p.BgSurfaceAlt)
+							}
+							plusBtn.Children(func() {
+								ui.Text(c, "+").FontSize(12).TextColor(p.TextSecondary)
+							})
+							if plusBtn.Clicked() {
+								clickedPlus = true
+								s.NewWorktreeRepo = r.project.ID
+								s.NewWorktreeOpen = true
+							}
 						}
-					}
+					})
 				})
+				if hdr.Clicked() && !clickedPlus && r.worktree.ID != "" && cb.OnSelectWorktree != nil {
+					cb.OnSelectWorktree(r.worktree.ID)
+				}
 				return
 			}
 
@@ -172,66 +216,69 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 			if r.isNestedWT {
 				leftPad = 20
 			}
-			rowEl := ui.Row(c).FillWidth().PaddingLeft(leftPad).PaddingRight(8).PaddingY(1)
-			rowEl.Children(func() {
-				inner := ui.Row(c).FillWidth().Height(30).PaddingX(8).Radius(7).Gap(8)
+			clickedPlus := false
+			ui.Row(c).FillWidth().PaddingLeft(leftPad).PaddingRight(8).PaddingY(1).Children(func() {
+				btn := ui.ButtonBase(c).FillWidth().Height(30).PaddingX(8).Radius(7)
 				if wt.Active {
-					inner.Background(p.BgActive)
-				} else if inner.Hovered() {
-					inner.Background(p.BgHover)
+					btn.Background(p.BgActive)
+				} else if btn.Hovered() {
+					btn.Background(p.BgHover)
 				}
-				inner.Children(func() {
-					if r.isNestedWT {
-						ui.Text(c, "↳").FontSize(11).TextColor(p.TextMuted)
-					} else {
-						ui.Box(c).Width(8).Height(8).Radius(2).Background(theme.SpaceColor(r.colorIdx))
-					}
-
-					// Smart title: for single-worktree project use repo name; for nested worktree use wt label
-					title := wt.Name
-					if !r.isNestedWT && r.project.Name != "" {
-						title = r.project.Name
-					}
-					if title == "" && wt.Path != "" {
-						title = filepath.Base(wt.Path)
-					}
-					txtCol := p.TextSecondary
-					weight := 400
-					if wt.Active {
-						txtCol = p.TextPrimary
-						weight = 500
-					}
-					ui.Text(c, title).FontSize(12.5).FontWeight(weight).TextColor(txtCol).SingleLine().FillWidth()
-
-					// Herdr signal-only git tail: suppress redundant main/master or duplicate branch names
-					branchTail := unusualBranchTail(wt.Branch, title)
-					if branchTail != "" {
-						ui.Text(c, branchTail).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
-					}
-
-					if wt.RolledUrgency != state.UrgencyIdle {
-						ui.Box(c).Width(6).Height(6).Radius(3).Background(p.UrgencyColor(wt.RolledUrgency))
-					}
-
-					// Hover-only `+` to spawn a linked git worktree from a single-worktree project
-					if !r.isNestedWT && r.project.ID != "" && inner.Hovered() {
-						plusBtn := ui.ButtonBase(c).PaddingX(4).PaddingY(1).Radius(4)
-						if plusBtn.Hovered() {
-							plusBtn.Background(p.BgSurfaceAlt)
+				btn.Children(func() {
+					ui.Row(c).FillWidth().Gap(8).Children(func() {
+						if r.isNestedWT {
+							ui.Text(c, "↳").FontSize(11).TextColor(p.TextMuted)
+						} else {
+							ui.Box(c).Width(8).Height(8).Radius(2).Background(theme.SpaceColor(r.colorIdx))
 						}
-						plusBtn.Children(func() {
-							ui.Text(c, "+").FontSize(12).TextColor(p.TextSecondary)
-						})
-						if plusBtn.Clicked() {
-							s.NewWorktreeRepo = r.project.ID
-							s.NewWorktreeOpen = true
+
+						// Smart title: for parent/single-worktree project use repo name; for nested worktree use wt label
+						title := wt.Name
+						if !r.isNestedWT && r.project.Name != "" {
+							title = r.project.Name
 						}
-					}
+						if title == "" && wt.Path != "" {
+							title = filepath.Base(wt.Path)
+						}
+						txtCol := p.TextSecondary
+						weight := 400
+						if wt.Active {
+							txtCol = p.TextPrimary
+							weight = 500
+						}
+						ui.Text(c, title).FontSize(12.5).FontWeight(weight).TextColor(txtCol).SingleLine().FillWidth()
+
+						// Herdr signal-only git tail: suppress redundant main/master or duplicate branch names
+						branchTail := unusualBranchTail(wt.Branch, title)
+						if branchTail != "" {
+							ui.Text(c, branchTail).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
+						}
+
+						if wt.RolledUrgency != state.UrgencyIdle {
+							ui.Box(c).Width(6).Height(6).Radius(3).Background(p.UrgencyColor(wt.RolledUrgency))
+						}
+
+						// Hover-only `+` to spawn a linked git worktree from a parent Space row
+						if !r.isNestedWT && r.project.ID != "" && btn.Hovered() {
+							plusBtn := ui.ButtonBase(c).PaddingX(4).PaddingY(1).Radius(4)
+							if plusBtn.Hovered() {
+								plusBtn.Background(p.BgSurfaceAlt)
+							}
+							plusBtn.Children(func() {
+								ui.Text(c, "+").FontSize(12).TextColor(p.TextSecondary)
+							})
+							if plusBtn.Clicked() {
+								clickedPlus = true
+								s.NewWorktreeRepo = r.project.ID
+								s.NewWorktreeOpen = true
+							}
+						}
+					})
 				})
+				if btn.Clicked() && !clickedPlus && cb.OnSelectWorktree != nil {
+					cb.OnSelectWorktree(wt.ID)
+				}
 			})
-			if rowEl.Clicked() && cb.OnSelectWorktree != nil {
-				cb.OnSelectWorktree(wt.ID)
-			}
 		}).Fill()
 	})
 }
