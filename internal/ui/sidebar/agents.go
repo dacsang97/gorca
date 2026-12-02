@@ -131,19 +131,8 @@ func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFil
 		return rows, blockedCount, idleCount
 	}
 
-	// Priority mode: group into urgency sections (Needs you > Done > Working > Idle)
-	var lastUrg state.Urgency = -1
-	for _, a := range filtered {
-		if a.RolledUrgency != lastUrg {
-			lastUrg = a.RolledUrgency
-			rows = append(rows, flatAgentRow{
-				isHeader:  true,
-				header:    urgencySectionTitle(a.RolledUrgency),
-				headerUrg: a.RolledUrgency,
-			})
-		}
-		appendTree([]*state.AgentItem{a}, 0)
-	}
+	// Priority mode: flat urgency-sorted list without extra section headers (clean Herdr-App style)
+	appendTree(filtered, 0)
 	return rows, blockedCount, idleCount
 }
 
@@ -238,12 +227,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 		ui.List(c, &s.AgentsList, len(rows), func(i int) {
 			row := rows[i]
 			if row.isHeader {
-				ui.Row(c).FillWidth().PaddingLeft(12).PaddingRight(8).PaddingTop(6).PaddingBottom(2).Gap(6).Children(func() {
-					if s.AgentSortMode == "grouped" {
-						ui.Box(c).Width(7).Height(7).Radius(2).Background(theme.SpaceColor(row.colorIdx))
-					} else {
-						ui.Box(c).Width(6).Height(6).Radius(3).Background(p.UrgencyColor(row.headerUrg))
-					}
+				ui.Row(c).FillWidth().PaddingLeft(12).PaddingRight(8).PaddingTop(6).PaddingBottom(2).Children(func() {
 					ui.Text(c, row.header).FontSize(10.5).FontWeight(600).TextColor(p.TextMuted).SingleLine()
 				})
 				return
@@ -273,10 +257,14 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						ui.Text(c, "└").FontSize(10).TextColor(p.TextMuted)
 					}
 
-					// Crisp brand vector logo (Claude, Codex, Gemini, Antigravity, OMP, OpenCode…)
+					// Calm monochrome agent icon (Herdr-App style)
+					iconCol := p.TextSecondary
+					if a.RolledUrgency == state.UrgencyIdle {
+						iconCol = p.TextMuted
+					}
 					ui.Icon(c, icons.AgentSVG(a.Provider)).
 						Size(13, 13).
-						TextColor(icons.AgentBrandColor(a.Provider, p)).
+						TextColor(iconCol).
 						Shrink(0)
 
 					ui.Column(c).FillWidth().Gap(1).Children(func() {
@@ -287,7 +275,11 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						if title == "" {
 							title = a.ID
 						}
-						ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(p.TextPrimary).SingleLine()
+						nameCol := p.TextPrimary
+						if a.RolledUrgency == state.UrgencyIdle {
+							nameCol = p.TextSecondary
+						}
+						ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(nameCol).SingleLine()
 						sub := a.WorktreeName
 						if cleanedSummary := cleanAgentTitle(a.Summary); cleanedSummary != "" {
 							if sub != "" {
@@ -301,20 +293,19 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						}
 					})
 
-					// Elapsed time + crisp status vector glyph matching Orca
+					// Elapsed time + minimal Herdr status dot
 					if age := formatElapsed(a.UpdatedAt); age != "" {
 						ui.Text(c, age).FontSize(10).TextColor(p.TextMuted)
 					}
 					switch a.RolledUrgency {
 					case state.UrgencyBlocked:
-						ui.Row(c).PaddingX(5).PaddingY(2).Radius(4).Gap(3).Background(p.DangerSoft).Children(func() {
-							ui.Icon(c, icons.StatusWaiting).Size(10, 10).TextColor(p.UrgencyBlocked).Shrink(0)
-							ui.Text(c, "Waiting").FontSize(9.5).FontWeight(600).TextColor(p.UrgencyBlocked)
+						ui.Box(c).PaddingX(5).PaddingY(2).Radius(4).Background(p.DangerSoft).Children(func() {
+							ui.Text(c, "Needs you").FontSize(9.5).FontWeight(600).TextColor(p.UrgencyBlocked)
 						})
 					case state.UrgencyWorking:
-						ui.Icon(c, icons.StatusWorking).Size(12, 12).TextColor(p.UrgencyWorking).Shrink(0)
+						ui.Box(c).Width(7).Height(7).Radius(4).Background(p.UrgencyWorking)
 					case state.UrgencyDone:
-						ui.Icon(c, icons.StatusDone).Size(12, 12).TextColor(p.Success).Shrink(0)
+						ui.Box(c).Width(7).Height(7).Radius(4).Background(p.UrgencyDone)
 					default:
 						ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, p.UrgencyIdle)
 					}
