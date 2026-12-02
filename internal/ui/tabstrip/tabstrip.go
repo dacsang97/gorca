@@ -78,8 +78,12 @@ func Render(c *ui.Context, leaf *splittree.Node, focused, zoomed bool, cb Callba
 					}
 
 					tEl.Children(func() {
-						glyphSVG, glyphCol := kindIcon(tab.Kind, p)
-						ui.Icon(c, glyphSVG).Size(11, 11).TextColor(glyphCol).Shrink(0)
+						if tab.Kind == splittree.TabEditor && tab.FilePath != "" {
+							ui.Image(c, icons.FileSVG(tab.FilePath, p.IsDark)).Size(13, 13).Shrink(0)
+						} else {
+							glyphSVG, glyphCol := kindIcon(tab.Kind, p)
+							ui.Icon(c, glyphSVG).Size(11, 11).TextColor(glyphCol).Shrink(0)
+						}
 						if tab.Urgency != state.UrgencyIdle {
 							ui.Box(c).Width(6).Height(6).Radius(3).Background(p.UrgencyColor(tab.Urgency))
 						}
