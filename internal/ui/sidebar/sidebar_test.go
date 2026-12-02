@@ -108,13 +108,13 @@ func TestBuildAgentRowsPriorityAndGroupedBySpace(t *testing.T) {
 	})
 	snap := store.Drain()
 
-	// Priority mode: flat urgency-sorted list without extra section headers (a-wait -> a-done -> a-idle)
+	// Priority mode: Needs you header -> a-wait -> Done header -> a-done -> Idle header -> a-idle
 	prioRows, blocked, idle := buildAgentRows(snap.Agents, map[string]bool{}, "", true, "priority")
-	if blocked != 1 || idle != 1 || len(prioRows) != 3 {
-		t.Fatalf("expected 3 priority rows, got %d (blocked=%d idle=%d)", len(prioRows), blocked, idle)
+	if blocked != 1 || idle != 1 || len(prioRows) != 6 {
+		t.Fatalf("expected 6 priority rows (3 headers + 3 agents), got %d (blocked=%d idle=%d)", len(prioRows), blocked, idle)
 	}
-	if prioRows[0].isHeader || prioRows[0].agent.ID != "a-wait" {
-		t.Fatalf("unexpected priority top row: %+v", prioRows[0])
+	if !prioRows[0].isHeader || prioRows[0].header != "Needs you" || prioRows[1].agent.ID != "a-wait" {
+		t.Fatalf("unexpected priority top rows: %+v", prioRows[:2])
 	}
 
 	// Grouped by space mode: dep-ci-router (blocked) comes before seller-ai (done + idle)

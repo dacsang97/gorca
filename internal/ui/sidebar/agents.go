@@ -131,8 +131,19 @@ func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFil
 		return rows, blockedCount, idleCount
 	}
 
-	// Priority mode: flat urgency-sorted list without extra section headers (clean Herdr-App style)
-	appendTree(filtered, 0)
+	// Priority mode: group into calm muted section headers (Needs you, Done, Working, Idle)
+	var lastUrg state.Urgency = -1
+	for _, a := range filtered {
+		if a.RolledUrgency != lastUrg {
+			lastUrg = a.RolledUrgency
+			rows = append(rows, flatAgentRow{
+				isHeader:  true,
+				header:    urgencySectionTitle(a.RolledUrgency),
+				headerUrg: a.RolledUrgency,
+			})
+		}
+		appendTree([]*state.AgentItem{a}, 0)
+	}
 	return rows, blockedCount, idleCount
 }
 
