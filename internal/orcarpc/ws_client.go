@@ -1,0 +1,642 @@
+package orcarpc
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+const (
+	wsReadLimitBytes   = 32 * 1024 * 1024 // 32 MiB (supports large snapshots & diff payloads)
+	wsWriteQueueSize   = 512
+	wsHeartbeatPeriod  = 15 * time.Second
+	wsReconnectMinWait = 250 * time.Millisecond
+	wsReconnectMaxWait = 5 * time.Second
+)
+
+type WSClientConfig struct {
+	Endpoint           string
+	DeviceToken        string
+	PinnedDesktopPub   []byte
+	ClientCapabilities []string
+	OnConnected        func()
+	OnDisconnected     func(err error)
+	Logger             func(format string, args ...any)
+}
+
+type wsWriteItem struct {
+	isBinary bool
+	text     string
+	binary   []byte
+	errCh    chan error
+}
+
+type wsPendingCall struct {
+	ch chan Response
+}
+
+type wsStreamSub struct {
+	id      string
+	method  string
+	params  any
+	events  chan json.RawMessage
+	closed  atomic.Bool
+	cancel  context.CancelFunc
+	onClose func()
+}
+
+// WSClient implements Orca's single-mode E2EE v2 (aes-256-gcm) WebSocket transport.
+// A single dedicated writer goroutine owns sealing + ws.Write so text RPCs and
+// binary terminal frames strictly preserve the shared monotonic counter.
+type WSClient struct {
+	cfg WSClientConfig
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu            sync.RWMutex
+	connected     bool
+	writeCh       chan wsWriteItem
+	conn          *websocket.Conn
+	pending       map[string]*wsPendingCall
+	subs          map[string]*wsStreamSub
+	binaryHandler func([]byte)
+	connEpoch     uint64
+
+	reqSeq       atomic.Uint64
+	legacyCipher atomic.Bool
+}
+
+func NewWSClient(cfg WSClientConfig) *WSClient {
+	if len(cfg.ClientCapabilities) == 0 {
+		cfg.ClientCapabilities = WebRuntimeClientCapabilities
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = func(string, ...any) {}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &WSClient{
+		cfg:     cfg,
+		ctx:     ctx,
+		cancel:  cancel,
+		pending: make(map[string]*wsPendingCall),
+		subs:    make(map[string]*wsStreamSub),
+	}
+}
+
+func (c *WSClient) SetBinaryHandler(fn func([]byte)) {
+	c.mu.Lock()
+	c.binaryHandler = fn
+	c.mu.Unlock()
+}
+
+// Connect dials the WebSocket, completes the E2EE v2 handshake + e2ee_auth, and starts
+// background reader, single-writer, heartbeat, and reconnect loops.
+func (c *WSClient) Connect(ctx context.Context) error {
+	if err := c.dialAndStart(ctx); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c *WSClient) IsConnected() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.connected
+}
+
+func (c *WSClient) Close() error {
+	c.cancel()
+	c.mu.Lock()
+	conn := c.conn
+	c.conn = nil
+	c.connected = false
+	for id, p := range c.pending {
+		close(p.ch)
+		delete(c.pending, id)
+	}
+	for id, s := range c.subs {
+		if s.closed.CompareAndSwap(false, true) {
+			close(s.events)
+		}
+		delete(c.subs, id)
+	}
+	c.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close(websocket.StatusNormalClosure, "client closing")
+	}
+	c.wg.Wait()
+	return nil
+}
+
+func (c *WSClient) dialAndHandshake(ctx context.Context, legacyCipher bool) (*websocket.Conn, *ClientE2EEV2Session, error) {
+	conn, _, err := websocket.Dial(ctx, c.cfg.Endpoint, nil)
+	if err != nil {
+		return nil, nil, fmt.Errorf("orcarpc/ws: dial %s: %w", c.cfg.Endpoint, err)
+	}
+	conn.SetReadLimit(wsReadLimitBytes)
+
+	var (
+		sess  *ClientE2EEV2Session
+		hello E2EEV2Hello
+	)
+	if legacyCipher {
+		sess, hello, err = NewLegacyClientE2EEV2Session("direct", "")
+	} else {
+		sess, hello, err = NewClientE2EEV2Session("direct", "")
+	}
+	if err != nil {
+		_ = conn.CloseNow()
+		return nil, nil, err
+	}
+	helloBytes, err := json.Marshal(hello)
+	if err != nil {
+		_ = conn.CloseNow()
+		return nil, nil, err
+	}
+	if err := conn.Write(ctx, websocket.MessageText, helloBytes); err != nil {
+		_ = conn.CloseNow()
+		return nil, nil, fmt.Errorf("orcarpc/ws: write e2ee_hello: %w", err)
+	}
+
+	msgType, readyBytes, err := conn.Read(ctx)
+	if err != nil {
+		_ = conn.CloseNow()
+		return nil, nil, fmt.Errorf("orcarpc/ws: read e2ee_ready: %w", err)
+	}
+	if msgType != websocket.MessageText {
+		_ = conn.CloseNow()
+		return nil, nil, errors.New("orcarpc/ws: expected text frame for e2ee_ready")
+	}
+	var ready E2EEV2Ready
+	if err := json.Unmarshal(readyBytes, &ready); err != nil {
+		_ = conn.CloseNow()
+		return nil, nil, fmt.Errorf("orcarpc/ws: decode e2ee_ready: %w", err)
+	}
+	if err := sess.CompleteHandshake(ready, c.cfg.PinnedDesktopPub); err != nil {
+		_ = conn.CloseNow()
+		return nil, nil, err
+	}
+	return conn, sess, nil
+}
+
+func (c *WSClient) dialAndStart(ctx context.Context) error {
+	useLegacy := c.legacyCipher.Load()
+	conn, sess, err := c.dialAndHandshake(ctx, useLegacy)
+	if err != nil && !useLegacy && strings.Contains(err.Error(), "Invalid e2ee_hello") {
+		// Attached to an older Orca runtime before AES-256-GCM cipher negotiation (#54101):
+		// fall back to legacy E2EE v2 (xsalsa20-poly1305, no `capabilities.ciphers`).
+		conn, sess, err = c.dialAndHandshake(ctx, true)
+		if err == nil {
+			c.legacyCipher.Store(true)
+		}
+	}
+	if err != nil {
+		return err
+	}
+
+	// Counter 0 client -> server: encrypted e2ee_auth
+	authMsg := E2EEV2Auth{
+		Type:               "e2ee_auth",
+		V:                  2,
+		TranscriptHashB64:  sess.TranscriptHashB64(),
+		DeviceToken:        c.cfg.DeviceToken,
+		ClientCapabilities: c.cfg.ClientCapabilities,
+	}
+	authJSON, err := json.Marshal(authMsg)
+	if err != nil {
+		_ = conn.CloseNow()
+		return err
+	}
+	sealedAuth, err := sess.SealText(string(authJSON))
+	if err != nil {
+		_ = conn.CloseNow()
+		return err
+	}
+	if err := conn.Write(ctx, websocket.MessageText, []byte(sealedAuth)); err != nil {
+		_ = conn.CloseNow()
+		return fmt.Errorf("orcarpc/ws: write e2ee_auth: %w", err)
+	}
+
+	// Counter 0 server -> client: encrypted e2ee_authenticated (or e2ee_error)
+	msgType, authRespBytes, err := conn.Read(ctx)
+	if err != nil {
+		_ = conn.CloseNow()
+		return fmt.Errorf("orcarpc/ws: read e2ee_authenticated: %w", err)
+	}
+	if msgType != websocket.MessageText {
+		_ = conn.CloseNow()
+		return errors.New("orcarpc/ws: expected text frame for e2ee_authenticated")
+	}
+	authRespPlain, err := sess.OpenText(string(authRespBytes))
+	if err != nil {
+		_ = conn.CloseNow()
+		return fmt.Errorf("orcarpc/ws: decrypt e2ee_authenticated: %w", err)
+	}
+	var authResp struct {
+		Type              string    `json:"type"`
+		V                 int       `json:"v"`
+		TranscriptHashB64 string    `json:"transcriptHashB64"`
+		Error             *RPCError `json:"error,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(authRespPlain), &authResp); err != nil {
+		_ = conn.CloseNow()
+		return fmt.Errorf("orcarpc/ws: decode e2ee_authenticated: %w", err)
+	}
+	if authResp.Type != "e2ee_authenticated" {
+		_ = conn.CloseNow()
+		if authResp.Error != nil {
+			return fmt.Errorf("orcarpc/ws: e2ee auth rejected (%s)", authResp.Error.Code)
+		}
+		return fmt.Errorf("orcarpc/ws: unexpected auth response type %q", authResp.Type)
+	}
+	if authResp.TranscriptHashB64 != "" && authResp.TranscriptHashB64 != sess.TranscriptHashB64() {
+		_ = conn.CloseNow()
+		return errors.New("orcarpc/ws: transcriptHashB64 mismatch in e2ee_authenticated")
+	}
+
+	writeCh := make(chan wsWriteItem, wsWriteQueueSize)
+	connCtx, connCancel := context.WithCancel(c.ctx)
+
+	c.mu.Lock()
+	c.conn = conn
+	c.writeCh = writeCh
+	c.connected = true
+	c.connEpoch++
+	epoch := c.connEpoch
+	c.mu.Unlock()
+
+	// Single serialized writer goroutine: guarantees monotonic E2EE v2 counter across text & binary!
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.writerLoop(connCtx, conn, sess, writeCh)
+	}()
+
+	// Reader + heartbeat + auto-reconnect supervisor goroutine.
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		defer connCancel()
+		c.readerLoop(connCtx, conn, sess, epoch)
+	}()
+
+	if c.cfg.OnConnected != nil {
+		c.cfg.OnConnected()
+	}
+	return nil
+}
+
+func (c *WSClient) writerLoop(ctx context.Context, conn *websocket.Conn, sess *ClientE2EEV2Session, writeCh <-chan wsWriteItem) {
+	pingTicker := time.NewTicker(wsHeartbeatPeriod)
+	defer pingTicker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-pingTicker.C:
+			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			err := conn.Ping(pctx)
+			cancel()
+			if err != nil {
+				_ = conn.CloseNow()
+				return
+			}
+		case item := <-writeCh:
+			var err error
+			if item.isBinary {
+				var sealed []byte
+				sealed, err = sess.SealBinary(item.binary)
+				if err == nil {
+					err = conn.Write(ctx, websocket.MessageBinary, sealed)
+				}
+			} else {
+				var sealed string
+				sealed, err = sess.SealText(item.text)
+				if err == nil {
+					err = conn.Write(ctx, websocket.MessageText, []byte(sealed))
+				}
+			}
+			if item.errCh != nil {
+				item.errCh <- err
+			}
+			if err != nil {
+				_ = conn.CloseNow()
+				return
+			}
+		}
+	}
+}
+
+func (c *WSClient) readerLoop(ctx context.Context, conn *websocket.Conn, sess *ClientE2EEV2Session, epoch uint64) {
+	var readErr error
+	for {
+		msgType, data, err := conn.Read(ctx)
+		if err != nil {
+			readErr = err
+			break
+		}
+		if msgType == websocket.MessageBinary {
+			pt, err := sess.OpenBinary(data)
+			if err != nil {
+				readErr = err
+				break
+			}
+			c.mu.RLock()
+			bh := c.binaryHandler
+			c.mu.RUnlock()
+			if bh != nil {
+				bh(pt)
+			}
+			continue
+		}
+		if msgType == websocket.MessageText {
+			pt, err := sess.OpenText(string(data))
+			if err != nil {
+				readErr = err
+				break
+			}
+			c.dispatchText(pt)
+		}
+	}
+
+	_ = conn.CloseNow()
+	c.mu.Lock()
+	if c.connEpoch == epoch {
+		c.connected = false
+		c.conn = nil
+		// Fail any in-flight unary calls so callers don't hang across disconnects.
+		for id, p := range c.pending {
+			p.ch <- Response{
+				ID:    id,
+				OK:    false,
+				Error: &RPCError{Code: "disconnected", Message: "websocket disconnected"},
+			}
+			delete(c.pending, id)
+		}
+	}
+	c.mu.Unlock()
+
+	if c.cfg.OnDisconnected != nil && c.ctx.Err() == nil {
+		c.cfg.OnDisconnected(readErr)
+	}
+
+	// Auto-reconnect with exponential backoff unless client was closed.
+	if c.ctx.Err() == nil {
+		go c.reconnectLoop()
+	}
+}
+
+func (c *WSClient) reconnectLoop() {
+	wait := wsReconnectMinWait
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		if c.IsConnected() {
+			return
+		}
+		dctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+		err := c.dialAndStart(dctx)
+		cancel()
+		if err == nil {
+			c.replaySubscriptions()
+			return
+		}
+		wait *= 2
+		if wait > wsReconnectMaxWait {
+			wait = wsReconnectMaxWait
+		}
+	}
+}
+
+func (c *WSClient) replaySubscriptions() {
+	c.mu.RLock()
+	subs := make([]*wsStreamSub, 0, len(c.subs))
+	for _, s := range c.subs {
+		if !s.closed.Load() {
+			subs = append(subs, s)
+		}
+	}
+	c.mu.RUnlock()
+	for _, s := range subs {
+		req := Request{
+			ID:     s.id,
+			Method: s.method,
+			Params: s.params,
+		}
+		b, err := json.Marshal(req)
+		if err == nil {
+			_ = c.enqueueWrite(wsWriteItem{text: string(b)})
+		}
+	}
+}
+
+func (c *WSClient) dispatchText(plaintext string) {
+	var resp Response
+	if err := json.Unmarshal([]byte(plaintext), &resp); err != nil {
+		return
+	}
+	if resp.Keepalive || resp.ID == "" {
+		return
+	}
+
+	c.mu.Lock()
+	if p, ok := c.pending[resp.ID]; ok {
+		delete(c.pending, resp.ID)
+		c.mu.Unlock()
+		p.ch <- resp
+		return
+	}
+	sub := c.subs[resp.ID]
+	c.mu.Unlock()
+
+	if sub != nil && !sub.closed.Load() {
+		if resp.OK && len(resp.Result) > 0 {
+			cp := make(json.RawMessage, len(resp.Result))
+			copy(cp, resp.Result)
+			select {
+			case sub.events <- cp:
+			default:
+				// Never block WS reader loop on a slow subscriber.
+			}
+		}
+		if !resp.Streaming && (!resp.OK || len(resp.Result) == 0) {
+			// Stream terminated by server.
+			c.mu.Lock()
+			delete(c.subs, resp.ID)
+			c.mu.Unlock()
+			if sub.closed.CompareAndSwap(false, true) {
+				close(sub.events)
+			}
+		}
+	}
+}
+
+func (c *WSClient) enqueueWrite(item wsWriteItem) error {
+	c.mu.RLock()
+	connected := c.connected
+	ch := c.writeCh
+	c.mu.RUnlock()
+	if !connected || ch == nil {
+		return errors.New("orcarpc/ws: not connected")
+	}
+	select {
+	case ch <- item:
+		return nil
+	case <-c.ctx.Done():
+		return c.ctx.Err()
+	}
+}
+
+// SendBinary enqueues a binary frame onto the single serialized WS writer goroutine.
+func (c *WSClient) SendBinary(payload []byte) error {
+	cp := make([]byte, len(payload))
+	copy(cp, payload)
+	return c.enqueueWrite(wsWriteItem{isBinary: true, binary: cp})
+}
+
+// Call executes an encrypted unary RPC call over the E2EE v2 WebSocket.
+func (c *WSClient) Call(ctx context.Context, method string, params any, out any) error {
+	id := fmt.Sprintf("ws-%d", c.reqSeq.Add(1))
+	req := Request{
+		ID:     id,
+		Method: method,
+		Params: params,
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		return fmt.Errorf("orcarpc/ws: marshal %s: %w", method, err)
+	}
+
+	p := &wsPendingCall{ch: make(chan Response, 1)}
+	c.mu.Lock()
+	if !c.connected {
+		c.mu.Unlock()
+		return errors.New("orcarpc/ws: not connected")
+	}
+	c.pending[id] = p
+	c.mu.Unlock()
+
+	errCh := make(chan error, 1)
+	if err := c.enqueueWrite(wsWriteItem{text: string(b), errCh: errCh}); err != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return err
+	}
+	if werr := <-errCh; werr != nil {
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return fmt.Errorf("orcarpc/ws: send %s: %w", method, werr)
+	}
+
+	select {
+	case resp, ok := <-p.ch:
+		if !ok {
+			return errors.New("orcarpc/ws: client closed")
+		}
+		if !resp.OK {
+			if resp.Error != nil {
+				return resp.Error
+			}
+			return fmt.Errorf("orcarpc/ws: %s failed", method)
+		}
+		if out != nil && len(resp.Result) > 0 {
+			if err := json.Unmarshal(resp.Result, out); err != nil {
+				return fmt.Errorf("orcarpc/ws: decode %s result: %w", method, err)
+			}
+		}
+		return nil
+	case <-ctx.Done():
+		c.mu.Lock()
+		delete(c.pending, id)
+		c.mu.Unlock()
+		return ctx.Err()
+	}
+}
+
+// Subscribe opens a streaming RPC over E2EE v2 WS and returns a channel of raw JSON events.
+// Subscriptions automatically replay after WS reconnects until ctx is canceled.
+func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-chan json.RawMessage, error) {
+	id := fmt.Sprintf("sub-%d", c.reqSeq.Add(1))
+	req := Request{
+		ID:     id,
+		Method: method,
+		Params: params,
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		return nil, fmt.Errorf("orcarpc/ws: marshal subscribe %s: %w", method, err)
+	}
+
+	subCtx, cancel := context.WithCancel(ctx)
+	sub := &wsStreamSub{
+		id:     id,
+		method: method,
+		params: params,
+		events: make(chan json.RawMessage, 256),
+		cancel: cancel,
+	}
+
+	c.mu.Lock()
+	if !c.connected {
+		c.mu.Unlock()
+		cancel()
+		return nil, errors.New("orcarpc/ws: not connected")
+	}
+	c.subs[id] = sub
+	c.mu.Unlock()
+
+	errCh := make(chan error, 1)
+	if err := c.enqueueWrite(wsWriteItem{text: string(b), errCh: errCh}); err != nil {
+		c.mu.Lock()
+		delete(c.subs, id)
+		c.mu.Unlock()
+		cancel()
+		return nil, err
+	}
+	if werr := <-errCh; werr != nil {
+		c.mu.Lock()
+		delete(c.subs, id)
+		c.mu.Unlock()
+		cancel()
+		return nil, fmt.Errorf("orcarpc/ws: send subscribe %s: %w", method, werr)
+	}
+
+	go func() {
+		<-subCtx.Done()
+		c.mu.Lock()
+		delete(c.subs, id)
+		c.mu.Unlock()
+		if sub.closed.CompareAndSwap(false, true) {
+			close(sub.events)
+		}
+	}()
+
+	return sub.events, nil
+}
+
+// DecodeBase64Key32 validates and decodes a canonical 32-byte base64 key.
+func DecodeBase64Key32(b64 string) ([]byte, error) {
+	b, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return nil, err
+	}
+	if len(b) != 32 {
+		return nil, fmt.Errorf("expected 32-byte key, got %d", len(b))
+	}
+	return b, nil
+}

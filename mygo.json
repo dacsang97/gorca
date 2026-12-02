@@ -1,0 +1,20 @@
+{
+  "name": "Gorca",
+  "slug": "gorca",
+  "identifier": "dev.gorca.desktop",
+  "version": "0.1.0",
+  "copyright": "Copyright © 2026 Gorca",
+  "publisher": "Gorca",
+  "main": "./cmd/gorca",
+  "out": "dist",
+  "macos": {
+    "minimumSystemVersion": "13.5",
+    "dmgTitle": "Gorca",
+    "helperEntitlements": {
+      "runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node": "entitlements/node.plist"
+    }
+  },
+  "windows": {
+    "installer": "nsis"
+  }
+}

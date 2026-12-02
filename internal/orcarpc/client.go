@@ -1,0 +1,273 @@
+package orcarpc
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+)
+
+type persistedLocalCredential struct {
+	DeviceID     string `json:"deviceId"`
+	DeviceToken  string `json:"deviceToken"`
+	PublicKeyB64 string `json:"publicKeyB64"`
+	UserDataDir  string `json:"userDataDir"`
+}
+
+// Client is Gorca's narrow Strangler Fig wire client speaking Orca's official dual transport:
+// Local owner Unix/Named Pipe NDJSON + single-mode E2EE v2 (aes-256-gcm) WebSocket + terminal.multiplex.
+type Client struct {
+	Local *LocalClient
+	WS    *WSClient
+	Mux   *TerminalMultiplexer
+
+	RuntimeID   string
+	UserDataDir string
+	DeviceID    string
+	WSEndpoint  string
+}
+
+type ConnectOptions struct {
+	RuntimeInfo    *orcad.RuntimeInfo
+	CredentialDir  string // Gorca-local dir (mygo.PathUserData) for persisted local desktop runtime cred
+	ClientID       string
+	OnConnected    func()
+	OnDisconnected func(err error)
+	Logger         func(format string, args ...any)
+}
+
+// Connect establishes both local NDJSON and E2EE v2 WebSocket connections to orcad.
+// It reuses a persisted loopback `reach: "this-computer"` credential across restarts
+// so orca-devices.json never bloats and loopback-pinned orcad never widens to 0.0.0.0.
+func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
+	if opts.RuntimeInfo == nil || opts.RuntimeInfo.Metadata == nil {
+		return nil, errors.New("orcarpc: missing RuntimeInfo metadata")
+	}
+	meta := opts.RuntimeInfo.Metadata
+	localTr, ok := meta.FindTransport("unix", "named-pipe")
+	if !ok {
+		return nil, errors.New("orcarpc: orca-runtime.json has no unix or named-pipe transport")
+	}
+	local := NewLocalClient(localTr.Endpoint, meta.AuthToken)
+
+	wsEndpoint := ""
+	if wsTr, ok := meta.FindTransport("websocket"); ok {
+		wsEndpoint = wsTr.Endpoint
+	} else if opts.RuntimeInfo.Readiness != nil && opts.RuntimeInfo.Readiness.BoundEndpoint != "" {
+		wsEndpoint = opts.RuntimeInfo.Readiness.BoundEndpoint
+	}
+	wsEndpoint = normalizeLocalWSEndpoint(wsEndpoint)
+	if wsEndpoint == "" {
+		return nil, errors.New("orcarpc: could not determine websocket endpoint from runtime metadata")
+	}
+
+	allowUnpatchedFallback := !opts.RuntimeInfo.Owned
+	credDir := opts.CredentialDir
+	if credDir == "" {
+		credDir = filepath.Join(opts.RuntimeInfo.UserDataDir, ".gorca")
+	}
+	cred, err := loadOrProvisionLocalCredential(ctx, local, credDir, opts.RuntimeInfo.UserDataDir, wsEndpoint, allowUnpatchedFallback)
+	if err != nil {
+		return nil, err
+	}
+
+	pinnedPub, err := DecodeBase64Key32(cred.PublicKeyB64)
+	if err != nil {
+		return nil, fmt.Errorf("orcarpc: invalid desktop public key: %w", err)
+	}
+
+	ws := NewWSClient(WSClientConfig{
+		Endpoint:           wsEndpoint,
+		DeviceToken:        cred.DeviceToken,
+		PinnedDesktopPub:   pinnedPub,
+		ClientCapabilities: WebRuntimeClientCapabilities,
+		OnConnected:        opts.OnConnected,
+		OnDisconnected:     opts.OnDisconnected,
+		Logger:             opts.Logger,
+	})
+	if err := ws.Connect(ctx); err != nil {
+		// If stored credential was revoked or key rotated, re-provision once cleanly.
+		if removeErr := os.Remove(credentialPath(credDir)); removeErr == nil {
+			cred, perr := provisionLocalCredential(ctx, local, credDir, opts.RuntimeInfo.UserDataDir, wsEndpoint, allowUnpatchedFallback)
+			if perr != nil {
+				return nil, fmt.Errorf("orcarpc: ws connect failed (%w); reprovision failed: %v", err, perr)
+			}
+			pinnedPub, _ = DecodeBase64Key32(cred.PublicKeyB64)
+			ws = NewWSClient(WSClientConfig{
+				Endpoint:           wsEndpoint,
+				DeviceToken:        cred.DeviceToken,
+				PinnedDesktopPub:   pinnedPub,
+				ClientCapabilities: WebRuntimeClientCapabilities,
+				OnConnected:        opts.OnConnected,
+				OnDisconnected:     opts.OnDisconnected,
+				Logger:             opts.Logger,
+			})
+			if err2 := ws.Connect(ctx); err2 != nil {
+				return nil, err2
+			}
+		} else {
+			return nil, err
+		}
+	}
+
+	clientID := opts.ClientID
+	if clientID == "" {
+		clientID = "gorca-" + cred.DeviceID
+	}
+	mux := NewTerminalMultiplexer(ws, clientID)
+
+	return &Client{
+		Local:       local,
+		WS:          ws,
+		Mux:         mux,
+		RuntimeID:   meta.RuntimeID,
+		UserDataDir: opts.RuntimeInfo.UserDataDir,
+		DeviceID:    cred.DeviceID,
+		WSEndpoint:  wsEndpoint,
+	}, nil
+}
+
+func (c *Client) Close() error {
+	if c == nil {
+		return nil
+	}
+	if c.Mux != nil {
+		c.Mux.Close()
+	}
+	if c.WS != nil {
+		return c.WS.Close()
+	}
+	return nil
+}
+
+func (c *Client) Call(ctx context.Context, method string, params any, out any) error {
+	if c.WS != nil && c.WS.IsConnected() {
+		return c.WS.Call(ctx, method, params, out)
+	}
+	if c.Local != nil {
+		return c.Local.Call(ctx, method, params, out)
+	}
+	return errors.New("orcarpc: no connected transport")
+}
+
+func credentialPath(credDir string) string {
+	return filepath.Join(credDir, "gorca-local-cred.json")
+}
+
+// normalizeLocalWSEndpoint rewrites wildcard bind addresses (0.0.0.0, ::) into 127.0.0.1
+// so local WebSocket dials succeed reliably on both macOS and Windows.
+func normalizeLocalWSEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	host := u.Hostname()
+	if host == "0.0.0.0" || host == "::" || host == "" {
+		port := u.Port()
+		if port != "" {
+			u.Host = "127.0.0.1:" + port
+		} else {
+			u.Host = "127.0.0.1"
+		}
+		return u.String()
+	}
+	return raw
+}
+
+func loadOrProvisionLocalCredential(
+	ctx context.Context,
+	local *LocalClient,
+	credDir, userDataDir, wsEndpoint string,
+	allowUnpatchedFallback bool,
+) (*persistedLocalCredential, error) {
+	if b, err := os.ReadFile(credentialPath(credDir)); err == nil {
+		var cred persistedLocalCredential
+		if json.Unmarshal(b, &cred) == nil &&
+			cred.DeviceToken != "" &&
+			cred.PublicKeyB64 != "" &&
+			cred.UserDataDir == userDataDir {
+			return &cred, nil
+		}
+	}
+	return provisionLocalCredential(ctx, local, credDir, userDataDir, wsEndpoint, allowUnpatchedFallback)
+}
+
+func provisionLocalCredential(
+	ctx context.Context,
+	local *LocalClient,
+	credDir, userDataDir, wsEndpoint string,
+	allowUnpatchedFallback bool,
+) (*persistedLocalCredential, error) {
+	// Always request loopback reach='this-computer' first so Gorca-owned patched orcad
+	// never widens a loopback listener to 0.0.0.0.
+	grantDesktop := true
+	res, err := local.CreatePairingOffer(ctx, CreatePairingOfferParams{
+		Scope:               "runtime",
+		Address:             "127.0.0.1",
+		Reach:               "this-computer",
+		GrantDesktopControl: &grantDesktop,
+	})
+	if err != nil && allowUnpatchedFallback {
+		// Attached to an externally running unpatched stock Orca Desktop whose strict Zod schema
+		// does not yet declare the `reach` field: retry without `reach`.
+		res, err = local.CreatePairingOffer(ctx, CreatePairingOfferParams{
+			Scope:               "runtime",
+			Address:             "127.0.0.1",
+			GrantDesktopControl: &grantDesktop,
+		})
+		if err != nil || (res != nil && !res.Available) {
+			if res2, err2 := local.CreatePairingOffer(ctx, CreatePairingOfferParams{
+				Scope:               "runtime",
+				GrantDesktopControl: &grantDesktop,
+			}); err2 == nil && res2 != nil && res2.Available {
+				res, err = res2, nil
+			}
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("orcarpc: provision local desktop credential: %w", err)
+	}
+	if !res.Available || res.PairingURL == "" {
+		return nil, fmt.Errorf("orcarpc: local runtime pairing unavailable (%s): %s", res.Reason, res.Guidance)
+	}
+	offer, err := DecodePairingOffer(res.PairingURL)
+	if err != nil {
+		return nil, err
+	}
+	cred := &persistedLocalCredential{
+		DeviceID:     firstNonEmpty(res.DeviceID, offer.PairedDeviceID, "gorca-local"),
+		DeviceToken:  offer.DeviceToken,
+		PublicKeyB64: offer.PublicKeyB64,
+		UserDataDir:  userDataDir,
+	}
+	if err := orcad.EnsurePrivateDir(credDir); err == nil {
+		if b, merr := json.MarshalIndent(cred, "", "  "); merr == nil {
+			p := credentialPath(credDir)
+			_ = os.WriteFile(p, b, 0o600)
+			if runtime.GOOS != "windows" {
+				_ = os.Chmod(p, 0o600)
+			}
+		}
+	}
+	return cred, nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}

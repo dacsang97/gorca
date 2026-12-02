@@ -1,0 +1,246 @@
+package terminalpane
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
+)
+
+// PaneSession holds one live MyGo *terminal.Terminal attached to an orcad PTY via OrcadTermConn.
+type PaneSession struct {
+	Handle     string
+	WorktreeID string
+	Term       *terminal.Terminal
+	Conn       *OrcadTermConn
+	SearchOpen bool
+	SearchText string
+	SearchInfo terminal.SearchStatus
+}
+
+type ManagerCallbacks struct {
+	OnAppShortcut  func(mods ui.Modifiers, key ui.Key) bool
+	OnOpenSafeURL  func(safeURL string)
+	OnOpenFilePath func(worktreeID, rawLink string)
+	OnToast        func(msg string)
+	OnTitleChanged func(handle, title string)
+}
+
+// Manager owns the pool of active *terminal.Terminal panes backed by orcad's terminal.multiplex.
+type Manager struct {
+	client *orcarpc.Client
+	cb     ManagerCallbacks
+
+	mu       sync.Mutex
+	sessions map[string]*PaneSession
+}
+
+func NewManager(client *orcarpc.Client, cb ManagerCallbacks) *Manager {
+	return &Manager{
+		client:   client,
+		cb:       cb,
+		sessions: make(map[string]*PaneSession),
+	}
+}
+
+func (m *Manager) SetClient(client *orcarpc.Client) {
+	m.mu.Lock()
+	m.client = client
+	m.mu.Unlock()
+}
+
+func (m *Manager) Get(handle string) *PaneSession {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessions[handle]
+}
+
+// EnsureAttached creates or retrieves the *terminal.Terminal attached to handle via terminal.multiplex.
+func (m *Manager) EnsureAttached(ctx context.Context, handle, worktreeID string) (*PaneSession, error) {
+	m.mu.Lock()
+	if existing, ok := m.sessions[handle]; ok {
+		m.mu.Unlock()
+		return existing, nil
+	}
+	client := m.client
+	m.mu.Unlock()
+
+	if client == nil || client.Mux == nil {
+		return nil, fmt.Errorf("terminalpane: orcad client not connected")
+	}
+
+	var termRef *terminal.Terminal
+	var termMu sync.Mutex
+
+	conn := NewOrcadTermConn(
+		client.Mux,
+		0,
+		func(cols, rows int) {
+			termMu.Lock()
+			t := termRef
+			termMu.Unlock()
+			if t != nil {
+				t.Resize(cols, rows)
+			}
+		},
+		func(title string) {
+			if m.cb.OnTitleChanged != nil {
+				m.cb.OnTitleChanged(handle, title)
+			}
+		},
+	)
+
+	sess := &PaneSession{
+		Handle:     handle,
+		WorktreeID: worktreeID,
+		Conn:       conn,
+	}
+
+	opts := terminal.Options{
+		Conn:          conn,
+		ResizeByConn:  true,
+		NoExitMessage: true,
+		OnSearch: func(s terminal.SearchStatus) {
+			sess.SearchInfo = s
+		},
+		OpenLink: func(link string) bool {
+			return HandleOpenLink(link, LinkCallbacks{
+				OpenSafeURL: m.cb.OnOpenSafeURL,
+				OpenFilePath: func(rawPath string) {
+					if m.cb.OnOpenFilePath != nil {
+						m.cb.OnOpenFilePath(worktreeID, rawPath)
+					}
+				},
+				OnRejectedLink: func(bad, reason string) {
+					if m.cb.OnToast != nil {
+						m.cb.OnToast("Blocked terminal link: " + reason)
+					}
+				},
+			})
+		},
+		OnPaste: func(d transfer.Data) bool {
+			// Intercept clipboard images and save via clipboard.saveImageAsTempFile (never polluting git worktree).
+			pngBytes, err := d.Read(transfer.PNG)
+			if err != nil || len(pngBytes) == 0 {
+				return false
+			}
+			go func() {
+				path, serr := client.ClipboardSaveImageAsTempFile(context.Background(), pngBytes, "image/png")
+				if serr != nil {
+					if m.cb.OnToast != nil {
+						m.cb.OnToast("Image paste failed: " + serr.Error())
+					}
+					return
+				}
+				termMu.Lock()
+				t := termRef
+				termMu.Unlock()
+				if t != nil && path != "" {
+					t.Paste(path)
+				}
+			}()
+			return true
+		},
+		OnDrop: func(paths []string) bool {
+			if len(paths) == 0 {
+				return false
+			}
+			quoted := make([]string, 0, len(paths))
+			for _, p := range paths {
+				quoted = append(quoted, shellQuote(p))
+			}
+			termMu.Lock()
+			t := termRef
+			termMu.Unlock()
+			if t != nil {
+				t.Paste(strings.Join(quoted, " "))
+				return true
+			}
+			return false
+		},
+		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
+			if isAppShortcutAllowedOverTerminal(mods, key) {
+				if m.cb.OnAppShortcut != nil {
+					return m.cb.OnAppShortcut(mods, key)
+				}
+			}
+			return false
+		},
+	}
+
+	t, err := terminal.New(opts)
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("terminalpane: init libghostty-vt terminal: %w", err)
+	}
+	termMu.Lock()
+	termRef = t
+	termMu.Unlock()
+	sess.Term = t
+
+	streamID, err := client.Mux.Subscribe(ctx, handle, 100, 32, "gorca-"+handle, conn.HandleFrame)
+	if err != nil {
+		_ = conn.Close()
+		_ = t.Close()
+		return nil, fmt.Errorf("terminalpane: subscribe %s: %w", handle, err)
+	}
+	conn.SetStreamID(streamID)
+
+	m.mu.Lock()
+	m.sessions[handle] = sess
+	m.mu.Unlock()
+	return sess, nil
+}
+
+// Detach closes the local *terminal.Terminal and unsubscribes from terminal.multiplex without leaks.
+func (m *Manager) Detach(handle string) {
+	m.mu.Lock()
+	sess, ok := m.sessions[handle]
+	delete(m.sessions, handle)
+	m.mu.Unlock()
+	if !ok || sess == nil {
+		return
+	}
+	if sess.Conn != nil {
+		_ = sess.Conn.Close()
+	}
+	if sess.Term != nil {
+		_ = sess.Term.Close()
+	}
+}
+
+func (m *Manager) CloseAll() {
+	m.mu.Lock()
+	handles := make([]string, 0, len(m.sessions))
+	for h := range m.sessions {
+		handles = append(handles, h)
+	}
+	m.mu.Unlock()
+	for _, h := range handles {
+		m.Detach(h)
+	}
+}
+
+func isAppShortcutAllowedOverTerminal(mods ui.Modifiers, key ui.Key) bool {
+	if mods&ui.Cmd == 0 {
+		return false
+	}
+	switch key {
+	case ui.KeyK, ui.KeyP, ui.KeyW, ui.KeyT, ui.KeyD, ui.KeyF, ui.KeyComma, ui.KeyBackslash:
+		return true
+	default:
+		return false
+	}
+}
+
+func shellQuote(p string) string {
+	if !strings.ContainsAny(p, " \t\n'\"\\$`()&;|<>") {
+		return p
+	}
+	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
+}

@@ -1,0 +1,57 @@
+package sidebar
+
+import (
+	"testing"
+
+	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestSidebarUrgencyOrderingAndRender(t *testing.T) {
+	store := state.NewStore(nil)
+	store.Enqueue(state.Event{
+		Kind: state.EventProjectsReplaced,
+		Projects: []state.Project{
+			{ID: "p1", Name: "gorca", HostKind: "local"},
+		},
+	})
+	store.Enqueue(state.Event{
+		Kind: state.EventWorktreesReplaced,
+		Worktrees: []state.Worktree{
+			{ID: "w1", RepoID: "p1", Name: "main", Branch: "main", HostKind: "local"},
+		},
+	})
+	store.Enqueue(state.Event{
+		Kind: state.EventAgentsReplaced,
+		Agents: []state.AgentItem{
+			{ID: "a-idle", Name: "Idle", WorktreeID: "w1", Status: "idle"},
+			{ID: "a-coord", Name: "Coord", WorktreeID: "w1", Status: "working"},
+			{ID: "a-child", Name: "Helper", WorktreeID: "w1", ParentID: "a-coord", Status: "blocked"},
+		},
+	})
+	snap := store.Drain()
+
+	s := NewState()
+	rows := flattenAgents(snap.Agents, s.CollapsedParents, "")
+	if len(rows) != 3 {
+		t.Fatalf("expected 3 flattened agent rows, got %d", len(rows))
+	}
+	if rows[0].agent.ID != "a-coord" || rows[1].agent.ID != "a-child" || rows[1].depth != 1 {
+		t.Fatalf("expected blocked coordinator + nested child first, got %+v", rows)
+	}
+
+	// Collapse parent -> hides child
+	s.CollapsedParents["a-coord"] = true
+	rows = flattenAgents(snap.Agents, s.CollapsedParents, "")
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 rows when parent collapsed, got %d", len(rows))
+	}
+
+	// Render headlessly with ui.NewTester
+	splitY := float32(280)
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, snap, &splitY, false, Callbacks{Palette: theme.Dark})
+	}, 280, 720)
+	tester.Frame()
+}

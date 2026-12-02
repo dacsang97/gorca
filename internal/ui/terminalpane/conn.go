@@ -1,0 +1,352 @@
+package terminalpane
+
+import (
+	"encoding/json"
+	"io"
+	"sync"
+	"sync/atomic"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+const (
+	maxConnBufferBytes    = 4 * 1024 * 1024 // 4 MiB bounded ring buffer
+	pauseHighWatermark    = 3 * 1024 * 1024 // pause stream above 3 MiB
+	pauseLowWatermark     = 1 * 1024 * 1024 // resume stream below 1 MiB
+	maxPendingInputChunks = 128
+)
+
+// MultiplexSender abstracts the subset of orcarpc.TerminalMultiplexer needed by OrcadTermConn.
+type MultiplexSender interface {
+	SendInput(streamID uint32, seq uint64, data []byte) error
+	SendResize(streamID uint32, cols, rows int) error
+	SendClaimViewport(streamID uint32, cols, rows int) error
+	SendAck(streamID uint32, bytes int) error
+	SendSetOutputPaused(streamID uint32, paused bool) error
+	Unsubscribe(streamID uint32) error
+}
+
+type pendingInput struct {
+	seq  uint64
+	data []byte
+}
+
+// OrcadTermConn bridges Orca's `terminal.multiplex` binary stream to MyGo's
+// `plugins/terminal` `Options.Conn` (`io.ReadWriteCloser` + `Resize(cols, rows int) error`).
+//
+// Critical reliability invariants:
+//   - Reconnect-transparent: transient WS errors NEVER propagate out of Read or Write
+//     (because plugins/terminal permanently ends the *Terminal on any I/O error).
+//     io.EOF is returned ONLY on Close() (pane closed or PTY exited).
+//   - Handles BOTH OpOutput (1) and JSON-wrapped OpOutputSpan (15) with Ack tracking.
+//   - On OpSnapshotStart (2): synchronously resets (on resync) and calls onResize(cols, rows)
+//     BEFORE delivering any OpSnapshotChunk bytes so initial/resync frames never render at 80x24.
+//   - Bounded 4 MiB output buffer with negotiated SetOutputPaused (opcode 16) backpressure.
+type OrcadTermConn struct {
+	sender   MultiplexSender
+	streamID atomic.Uint32
+
+	mu               sync.Mutex
+	cond             *sync.Cond
+	buf              []byte
+	closed           bool
+	paused           bool
+	seenFirstSnap    bool
+	onResize         func(cols, rows int)
+	onTitle          func(title string)
+	inputSeq         uint64
+	pendingInputs    []pendingInput
+	lastCols         int
+	lastRows         int
+	writeUnavailable bool
+}
+
+func NewOrcadTermConn(sender MultiplexSender, streamID uint32, onResize func(cols, rows int), onTitle func(string)) *OrcadTermConn {
+	c := &OrcadTermConn{
+		sender:   sender,
+		onResize: onResize,
+		onTitle:  onTitle,
+	}
+	c.streamID.Store(streamID)
+	c.cond = sync.NewCond(&c.mu)
+	return c
+}
+
+func (c *OrcadTermConn) SetStreamID(id uint32) {
+	c.streamID.Store(id)
+}
+
+func (c *OrcadTermConn) StreamID() uint32 {
+	return c.streamID.Load()
+}
+
+// HandleFrame processes one decoded TerminalStreamFrame from orcad.
+func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
+	switch frame.Opcode {
+	case orcarpc.OpSnapshotStart:
+		var sp orcarpc.SnapshotStartPayload
+		if json.Unmarshal(frame.Payload, &sp) == nil {
+			c.mu.Lock()
+			isResync := c.seenFirstSnap
+			c.seenFirstSnap = true
+			c.buf = c.buf[:0]
+			if sp.Cols > 0 && sp.Rows > 0 {
+				c.lastCols = sp.Cols
+				c.lastRows = sp.Rows
+			}
+			onResize := c.onResize
+			onTitle := c.onTitle
+			c.mu.Unlock()
+
+			// Resize synchronously BEFORE any SnapshotChunk bytes enter Read().
+			if onResize != nil && sp.Cols > 0 && sp.Rows > 0 {
+				onResize(sp.Cols, sp.Rows)
+			}
+			if onTitle != nil && sp.LastTitle != "" {
+				onTitle(sp.LastTitle)
+			}
+			if isResync {
+				// RIS full terminal reset before replaying fresh resync snapshot.
+				c.appendOutput([]byte("\x1bc"))
+			}
+		}
+
+	case orcarpc.OpSnapshotChunk:
+		if len(frame.Payload) > 0 {
+			c.appendOutput(frame.Payload)
+		}
+
+	case orcarpc.OpSnapshotEnd:
+		// Replay any unacknowledged inputs buffered during transient disconnect.
+		c.replayPendingInputs()
+
+	case orcarpc.OpOutput:
+		if len(frame.Payload) > 0 {
+			c.appendOutput(frame.Payload)
+			if c.sender != nil {
+				_ = c.sender.SendAck(c.streamID.Load(), len(frame.Payload))
+			}
+		}
+
+	case orcarpc.OpOutputSpan:
+		if span, err := orcarpc.DecodeOutputSpan(frame.Payload); err == nil {
+			if len(span.Data) > 0 {
+				c.appendOutput([]byte(span.Data))
+			}
+			ackBytes := span.RawLength
+			if ackBytes <= 0 {
+				ackBytes = len(span.Data)
+			}
+			if ackBytes > 0 && c.sender != nil {
+				_ = c.sender.SendAck(c.streamID.Load(), ackBytes)
+			}
+		}
+
+	case orcarpc.OpResized:
+		var r orcarpc.ResizedPayload
+		if json.Unmarshal(frame.Payload, &r) == nil && r.Cols > 0 && r.Rows > 0 {
+			c.mu.Lock()
+			c.lastCols, c.lastRows = r.Cols, r.Rows
+			onResize := c.onResize
+			c.mu.Unlock()
+			if onResize != nil {
+				onResize(r.Cols, r.Rows)
+			}
+		}
+
+	case orcarpc.OpMetadata:
+		var meta struct {
+			Title string `json:"title"`
+		}
+		if json.Unmarshal(frame.Payload, &meta) == nil && meta.Title != "" {
+			c.mu.Lock()
+			onTitle := c.onTitle
+			c.mu.Unlock()
+			if onTitle != nil {
+				onTitle(meta.Title)
+			}
+		}
+
+	case orcarpc.OpInputAck:
+		kind := orcarpc.DecodeInputAck(frame.Payload)
+		c.handleInputAck(frame.Seq, kind)
+
+	case orcarpc.OpWriteUnavailable:
+		c.mu.Lock()
+		c.writeUnavailable = true
+		c.mu.Unlock()
+
+	case orcarpc.OpError:
+		// Surface stream error as non-fatal notice inside terminal without killing *Terminal.
+		if len(frame.Payload) > 0 {
+			msg := "\r\n\x1b[33m[orcad stream notice] " + string(frame.Payload) + "\x1b[0m\r\n"
+			c.appendOutput([]byte(msg))
+		}
+	}
+}
+
+func (c *OrcadTermConn) appendOutput(data []byte) {
+	var shouldPause bool
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	if len(c.buf)+len(data) > maxConnBufferBytes {
+		// Drop oldest bytes to stay strictly bounded at 4 MiB.
+		overflow := (len(c.buf) + len(data)) - maxConnBufferBytes
+		if overflow >= len(c.buf) {
+			c.buf = c.buf[:0]
+		} else {
+			c.buf = append(c.buf[:0], c.buf[overflow:]...)
+		}
+		if len(data) > maxConnBufferBytes {
+			data = data[len(data)-maxConnBufferBytes:]
+		}
+	}
+	c.buf = append(c.buf, data...)
+	if !c.paused && len(c.buf) >= pauseHighWatermark {
+		c.paused = true
+		shouldPause = true
+	}
+	c.cond.Signal()
+	c.mu.Unlock()
+
+	if shouldPause && c.sender != nil {
+		_ = c.sender.SendSetOutputPaused(c.streamID.Load(), true)
+	}
+}
+
+func (c *OrcadTermConn) handleInputAck(appliedSeq uint64, kind orcarpc.InputAckKind) {
+	c.mu.Lock()
+	c.writeUnavailable = false
+	keep := c.pendingInputs[:0]
+	for _, p := range c.pendingInputs {
+		if p.seq > appliedSeq {
+			keep = append(keep, p)
+		}
+	}
+	c.pendingInputs = keep
+	var toResend []pendingInput
+	if kind == orcarpc.InputAckResend && len(c.pendingInputs) > 0 {
+		toResend = append([]pendingInput(nil), c.pendingInputs...)
+	}
+	c.mu.Unlock()
+
+	if c.sender != nil {
+		sid := c.streamID.Load()
+		for _, p := range toResend {
+			_ = c.sender.SendInput(sid, p.seq, p.data)
+		}
+	}
+}
+
+func (c *OrcadTermConn) replayPendingInputs() {
+	c.mu.Lock()
+	toResend := append([]pendingInput(nil), c.pendingInputs...)
+	c.mu.Unlock()
+	if c.sender != nil {
+		sid := c.streamID.Load()
+		for _, p := range toResend {
+			_ = c.sender.SendInput(sid, p.seq, p.data)
+		}
+	}
+}
+
+// Read blocks until output bytes arrive or Close() is called. Never returns transient WS errors.
+func (c *OrcadTermConn) Read(p []byte) (int, error) {
+	c.mu.Lock()
+	for len(c.buf) == 0 && !c.closed {
+		c.cond.Wait()
+	}
+	if len(c.buf) == 0 && c.closed {
+		c.mu.Unlock()
+		return 0, io.EOF
+	}
+	n := copy(p, c.buf)
+	if n == len(c.buf) {
+		c.buf = c.buf[:0]
+	} else {
+		c.buf = append(c.buf[:0], c.buf[n:]...)
+	}
+	var shouldResume bool
+	if c.paused && len(c.buf) <= pauseLowWatermark {
+		c.paused = false
+		shouldResume = true
+	}
+	c.mu.Unlock()
+
+	if shouldResume && c.sender != nil {
+		_ = c.sender.SendSetOutputPaused(c.streamID.Load(), false)
+	}
+	return n, nil
+}
+
+// Write queues user keystrokes for InputAck-tracked delivery over terminal.multiplex.
+// Transient send errors are absorbed (buffered for replay on reconnect) so *Terminal stays alive.
+func (c *OrcadTermConn) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	cp := make([]byte, len(p))
+	copy(cp, p)
+
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return 0, io.EOF
+	}
+	c.inputSeq++
+	seq := c.inputSeq
+	if len(c.pendingInputs) >= maxPendingInputChunks {
+		c.pendingInputs = c.pendingInputs[1:]
+	}
+	c.pendingInputs = append(c.pendingInputs, pendingInput{seq: seq, data: cp})
+	c.mu.Unlock()
+
+	if c.sender != nil {
+		// Swallow transient WS errors; pendingInputs replays after SnapshotEnd on reconnect.
+		_ = c.sender.SendInput(c.streamID.Load(), seq, cp)
+	}
+	return len(p), nil
+}
+
+// Resize satisfies plugins/terminal's optional Resize(cols, rows int) error interface.
+func (c *OrcadTermConn) Resize(cols, rows int) error {
+	if cols <= 0 || rows <= 0 {
+		return nil
+	}
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.lastCols, c.lastRows = cols, rows
+	c.mu.Unlock()
+
+	if c.sender != nil {
+		sid := c.streamID.Load()
+		_ = c.sender.SendClaimViewport(sid, cols, rows)
+		_ = c.sender.SendResize(sid, cols, rows)
+	}
+	return nil
+}
+
+// Close detaches the multiplexed stream and unblocks Read with io.EOF.
+func (c *OrcadTermConn) Close() error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	c.cond.Broadcast()
+	c.mu.Unlock()
+
+	if c.sender != nil {
+		if sid := c.streamID.Load(); sid != 0 {
+			_ = c.sender.Unsubscribe(sid)
+		}
+	}
+	return nil
+}

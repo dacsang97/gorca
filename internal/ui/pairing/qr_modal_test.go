@@ -1,0 +1,55 @@
+package pairing
+
+import (
+	"testing"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestQREncodingQuietZoneAndModalClear(t *testing.T) {
+	url := "orca://pair?code=eyJ2IjoyLCJlbmRwb2ludCI6IndzOi8vMTAwLjY0LjAuMTo4NDQ0In0"
+	img, err := EncodeQRImage(url, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := img.Bounds()
+	if b.Dx() <= 0 || b.Dx() != b.Dy() {
+		t.Fatalf("expected square QR image, got %v", b)
+	}
+	// Top-left quiet zone pixel (0,0) must be white (255,255,255)
+	c0 := img.RGBAAt(0, 0)
+	if c0.R != 255 || c0.G != 255 || c0.B != 255 {
+		t.Fatalf("expected white 4-module quiet zone at (0,0), got %+v", c0)
+	}
+
+	st := NewState()
+	st.Open = true
+	ep := "ws://100.64.0.1:8444"
+	mode := "automatic"
+	if err := st.SetOffer(&orcarpc.CreatePairingOfferResult{
+		Available:      true,
+		Scope:          "mobile",
+		PairingURL:     url,
+		Endpoint:       &ep,
+		ConnectionMode: &mode,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if st.QRBitmap == nil {
+		t.Fatalf("expected pixelated QRBitmap")
+	}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		RenderModal(c, st, Callbacks{Palette: theme.Dark})
+	}, 720, 640)
+	tester.Frame()
+
+	// Closing modal must clear PairingURL & QRBitmap from memory
+	st.Open = false
+	tester.Frame()
+	if st.PairingURL != "" || st.QRBitmap != nil {
+		t.Fatalf("expected sensitive PairingURL and QRBitmap cleared on modal close")
+	}
+}

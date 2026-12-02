@@ -1,0 +1,465 @@
+package splittree
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/dacsang97/gorca/internal/state"
+)
+
+type Axis string
+
+const (
+	AxisHorizontal Axis = "horizontal" // left | right (ui.SplitPercent)
+	AxisVertical   Axis = "vertical"   // top / bottom (ui.SplitVerticalPercent)
+)
+
+const (
+	MinSplitPercent float32 = 10
+	MaxSplitPercent float32 = 90
+	DefaultPercent  float32 = 50
+)
+
+type TabKind string
+
+const (
+	TabTerminal TabKind = "terminal"
+	TabChat     TabKind = "chat"
+	TabEditor   TabKind = "editor"
+	TabDiff     TabKind = "diff"
+)
+
+type Tab struct {
+	ID             string        `json:"id"`
+	Kind           TabKind       `json:"kind"`
+	Title          string        `json:"title"`
+	WorktreeID     string        `json:"worktreeId,omitempty"`
+	TerminalHandle string        `json:"terminalHandle,omitempty"`
+	SessionID      string        `json:"sessionId,omitempty"`
+	FilePath       string        `json:"filePath,omitempty"`
+	DiffStaged     bool          `json:"diffStaged,omitempty"`
+	Dirty          bool          `json:"dirty,omitempty"`
+	Urgency        state.Urgency `json:"-"`
+}
+
+// Node is a binary recursive split-tree node: either a Split (First/Second != nil) or a Leaf.
+// Percent is stored on MyGo's native 0..100 scale, clamped to [10, 90].
+type Node struct {
+	ID        string  `json:"id"`
+	IsSplit   bool    `json:"isSplit"`
+	Axis      Axis    `json:"axis,omitempty"`
+	Percent   float32 `json:"percent,omitempty"`
+	First     *Node   `json:"first,omitempty"`
+	Second    *Node   `json:"second,omitempty"`
+	PaneID    string  `json:"paneId,omitempty"`
+	Tabs      []Tab   `json:"tabs,omitempty"`
+	ActiveTab int     `json:"activeTab,omitempty"`
+}
+
+// Layout holds the persisted Gorca workbench geometry (saved to <mygo.PathUserData>/gorca-layout.json).
+type Layout struct {
+	Root              *Node   `json:"root"`
+	FocusedPaneID     string  `json:"focusedPaneId"`
+	ZoomedPaneID      string  `json:"zoomedPaneId,omitempty"`
+	SidebarWidth      float32 `json:"sidebarWidth"`
+	SidebarCollapsed  bool    `json:"sidebarCollapsed"`
+	SidebarSplitY     float32 `json:"sidebarSplitY"`
+	RightPanelWidth   float32 `json:"rightPanelWidth"`
+	RightPanelVisible bool    `json:"rightPanelVisible"`
+	NextSeq           int     `json:"nextSeq"`
+}
+
+func NewDefaultLayout() *Layout {
+	l := &Layout{
+		SidebarWidth:      260,
+		SidebarSplitY:     320,
+		RightPanelWidth:   300,
+		RightPanelVisible: true,
+		NextSeq:           2,
+	}
+	l.Root = &Node{
+		ID:     "leaf-1",
+		IsSplit: false,
+		PaneID: "pane-1",
+		Tabs: []Tab{
+			{ID: "tab-1", Kind: TabTerminal, Title: "Terminal"},
+		},
+		ActiveTab: 0,
+	}
+	l.FocusedPaneID = "pane-1"
+	return l
+}
+
+func ClampPercent(p float32) float32 {
+	if p < MinSplitPercent {
+		return MinSplitPercent
+	}
+	if p > MaxSplitPercent {
+		return MaxSplitPercent
+	}
+	return p
+}
+
+func (l *Layout) nextID(prefix string) string {
+	l.NextSeq++
+	return fmt.Sprintf("%s-%d", prefix, l.NextSeq)
+}
+
+func (l *Layout) FindPane(paneID string) *Node {
+	return findPane(l.Root, paneID)
+}
+
+func findPane(n *Node, paneID string) *Node {
+	if n == nil {
+		return nil
+	}
+	if !n.IsSplit {
+		if n.PaneID == paneID {
+			return n
+		}
+		return nil
+	}
+	if left := findPane(n.First, paneID); left != nil {
+		return left
+	}
+	return findPane(n.Second, paneID)
+}
+
+func (l *Layout) AllPanes() []*Node {
+	var out []*Node
+	collectPanes(l.Root, &out)
+	return out
+}
+
+func collectPanes(n *Node, out *[]*Node) {
+	if n == nil {
+		return
+	}
+	if !n.IsSplit {
+		*out = append(*out, n)
+		return
+	}
+	collectPanes(n.First, out)
+	collectPanes(n.Second, out)
+}
+
+// SplitPane splits targetPaneID along axis, creating a new sibling leaf with initialTab,
+// and focuses the newly created pane.
+func (l *Layout) SplitPane(targetPaneID string, axis Axis, initialTab Tab) (string, bool) {
+	if targetPaneID == "" {
+		targetPaneID = l.FocusedPaneID
+	}
+	if initialTab.ID == "" {
+		initialTab.ID = l.nextID("tab")
+	}
+	newPaneID := l.nextID("pane")
+	splitID := l.nextID("split")
+	newLeaf := &Node{
+		ID:        "leaf-" + newPaneID,
+		IsSplit:   false,
+		PaneID:    newPaneID,
+		Tabs:      []Tab{initialTab},
+		ActiveTab: 0,
+	}
+	var ok bool
+	l.Root, ok = splitNode(l.Root, targetPaneID, splitID, axis, newLeaf)
+	if !ok {
+		return "", false
+	}
+	l.FocusedPaneID = newPaneID
+	l.ZoomedPaneID = ""
+	return newPaneID, true
+}
+
+func splitNode(n *Node, targetPaneID, splitID string, axis Axis, newLeaf *Node) (*Node, bool) {
+	if n == nil {
+		return nil, false
+	}
+	if !n.IsSplit {
+		if n.PaneID != targetPaneID {
+			return n, false
+		}
+		return &Node{
+			ID:      splitID,
+			IsSplit: true,
+			Axis:    axis,
+			Percent: DefaultPercent,
+			First:   n,
+			Second:  newLeaf,
+		}, true
+	}
+	if first, ok := splitNode(n.First, targetPaneID, splitID, axis, newLeaf); ok {
+		n.First = first
+		return n, true
+	}
+	if second, ok := splitNode(n.Second, targetPaneID, splitID, axis, newLeaf); ok {
+		n.Second = second
+		return n, true
+	}
+	return n, false
+}
+
+// ClosePane removes targetPaneID, promoting its sibling in place and deterministically
+// selecting a fallback focused pane. Refuses to close the last remaining pane.
+func (l *Layout) ClosePane(targetPaneID string) bool {
+	if l.Root == nil || !l.Root.IsSplit {
+		return false
+	}
+	nextRoot, removed := closeNode(l.Root, targetPaneID)
+	if !removed || nextRoot == nil {
+		return false
+	}
+	l.Root = nextRoot
+	if l.ZoomedPaneID == targetPaneID {
+		l.ZoomedPaneID = ""
+	}
+	if l.FocusedPaneID == targetPaneID || l.FindPane(l.FocusedPaneID) == nil {
+		if panes := l.AllPanes(); len(panes) > 0 {
+			l.FocusedPaneID = panes[0].PaneID
+		}
+	}
+	return true
+}
+
+func closeNode(n *Node, targetPaneID string) (*Node, bool) {
+	if n == nil || !n.IsSplit {
+		return n, false
+	}
+	if n.First != nil && !n.First.IsSplit && n.First.PaneID == targetPaneID {
+		return n.Second, true
+	}
+	if n.Second != nil && !n.Second.IsSplit && n.Second.PaneID == targetPaneID {
+		return n.First, true
+	}
+	if first, removed := closeNode(n.First, targetPaneID); removed {
+		n.First = first
+		return n, true
+	}
+	if second, removed := closeNode(n.Second, targetPaneID); removed {
+		n.Second = second
+		return n, true
+	}
+	return n, false
+}
+
+// ToggleZoom zooms or unzooms paneID.
+func (l *Layout) ToggleZoom(paneID string) {
+	if paneID == "" {
+		paneID = l.FocusedPaneID
+	}
+	if l.ZoomedPaneID == paneID {
+		l.ZoomedPaneID = ""
+		return
+	}
+	if l.FindPane(paneID) != nil {
+		l.ZoomedPaneID = paneID
+		l.FocusedPaneID = paneID
+	}
+}
+
+// SwapPanes exchanges the Tabs, ActiveTab, and PaneID metadata of two leaves cleanly.
+func (l *Layout) SwapPanes(aID, bID string) bool {
+	if aID == "" || bID == "" || aID == bID {
+		return false
+	}
+	a := l.FindPane(aID)
+	b := l.FindPane(bID)
+	if a == nil || b == nil {
+		return false
+	}
+	a.PaneID, b.PaneID = b.PaneID, a.PaneID
+	a.ID, b.ID = b.ID, a.ID
+	a.Tabs, b.Tabs = b.Tabs, a.Tabs
+	a.ActiveTab, b.ActiveTab = b.ActiveTab, a.ActiveTab
+	return true
+}
+
+// FocusNext cycles focus across leaf panes in visual tree order.
+func (l *Layout) FocusNext(delta int) string {
+	panes := l.AllPanes()
+	if len(panes) == 0 {
+		return ""
+	}
+	idx := 0
+	for i, p := range panes {
+		if p.PaneID == l.FocusedPaneID {
+			idx = i
+			break
+		}
+	}
+	next := (idx + delta) % len(panes)
+	if next < 0 {
+		next += len(panes)
+	}
+	l.FocusedPaneID = panes[next].PaneID
+	return l.FocusedPaneID
+}
+
+// OpenOrFocusTab activates an existing tab matching matchFn, or appends tab to FocusedPaneID.
+func (l *Layout) OpenOrFocusTab(tab Tab, matchFn func(Tab) bool) (paneID string, tabID string) {
+	if matchFn != nil {
+		for _, p := range l.AllPanes() {
+			for i, existing := range p.Tabs {
+				if matchFn(existing) {
+					p.ActiveTab = i
+					l.FocusedPaneID = p.PaneID
+					return p.PaneID, existing.ID
+				}
+			}
+		}
+	}
+	target := l.FindPane(l.FocusedPaneID)
+	if target == nil {
+		if panes := l.AllPanes(); len(panes) > 0 {
+			target = panes[0]
+		}
+	}
+	if target == nil {
+		return "", ""
+	}
+	if tab.ID == "" {
+		tab.ID = l.nextID("tab")
+	}
+	target.Tabs = append(target.Tabs, tab)
+	target.ActiveTab = len(target.Tabs) - 1
+	l.FocusedPaneID = target.PaneID
+	return target.PaneID, tab.ID
+}
+
+// CloseTab removes tabIndex from paneID; if it was the last tab in a multi-pane tree, closes the pane.
+func (l *Layout) CloseTab(paneID string, tabIndex int) (Tab, bool) {
+	p := l.FindPane(paneID)
+	if p == nil || tabIndex < 0 || tabIndex >= len(p.Tabs) {
+		return Tab{}, false
+	}
+	removed := p.Tabs[tabIndex]
+	p.Tabs = append(p.Tabs[:tabIndex], p.Tabs[tabIndex+1:]...)
+	if len(p.Tabs) == 0 {
+		if len(l.AllPanes()) > 1 {
+			l.ClosePane(paneID)
+		} else {
+			p.ActiveTab = 0
+		}
+		return removed, true
+	}
+	if p.ActiveTab >= len(p.Tabs) {
+		p.ActiveTab = len(p.Tabs) - 1
+	}
+	return removed, true
+}
+
+// MoveTab moves a tab from srcPane[srcIdx] into dstPane at dstIdx (supports same-pane reorder and cross-pane drag).
+func (l *Layout) MoveTab(srcPaneID string, srcIdx int, dstPaneID string, dstIdx int) bool {
+	src := l.FindPane(srcPaneID)
+	dst := l.FindPane(dstPaneID)
+	if src == nil || dst == nil || srcIdx < 0 || srcIdx >= len(src.Tabs) {
+		return false
+	}
+	tab := src.Tabs[srcIdx]
+	if src == dst {
+		if dstIdx < 0 {
+			dstIdx = 0
+		}
+		if dstIdx >= len(src.Tabs) {
+			dstIdx = len(src.Tabs) - 1
+		}
+		if srcIdx == dstIdx {
+			return false
+		}
+		src.Tabs = append(src.Tabs[:srcIdx], src.Tabs[srcIdx+1:]...)
+		src.Tabs = append(src.Tabs[:dstIdx], append([]Tab{tab}, src.Tabs[dstIdx:]...)...)
+		src.ActiveTab = dstIdx
+		return true
+	}
+
+	src.Tabs = append(src.Tabs[:srcIdx], src.Tabs[srcIdx+1:]...)
+	if src.ActiveTab >= len(src.Tabs) && len(src.Tabs) > 0 {
+		src.ActiveTab = len(src.Tabs) - 1
+	}
+	if dstIdx < 0 || dstIdx > len(dst.Tabs) {
+		dstIdx = len(dst.Tabs)
+	}
+	dst.Tabs = append(dst.Tabs[:dstIdx], append([]Tab{tab}, dst.Tabs[dstIdx:]...)...)
+	dst.ActiveTab = dstIdx
+	l.FocusedPaneID = dst.PaneID
+	if len(src.Tabs) == 0 && len(l.AllPanes()) > 1 {
+		l.ClosePane(srcPaneID)
+	}
+	return true
+}
+
+// Validate clamps all split percentages to [10, 90] and ensures valid focus invariants.
+func (l *Layout) Validate() {
+	if l.Root == nil {
+		*l = *NewDefaultLayout()
+		return
+	}
+	validateNode(l.Root)
+	if l.FindPane(l.FocusedPaneID) == nil {
+		if panes := l.AllPanes(); len(panes) > 0 {
+			l.FocusedPaneID = panes[0].PaneID
+		}
+	}
+	if l.ZoomedPaneID != "" && l.FindPane(l.ZoomedPaneID) == nil {
+		l.ZoomedPaneID = ""
+	}
+	if l.SidebarWidth < 160 {
+		l.SidebarWidth = 260
+	}
+	if l.SidebarSplitY < 100 {
+		l.SidebarSplitY = 320
+	}
+	if l.RightPanelWidth < 180 {
+		l.RightPanelWidth = 300
+	}
+}
+
+func validateNode(n *Node) {
+	if n == nil {
+		return
+	}
+	if n.IsSplit {
+		if n.Axis != AxisHorizontal && n.Axis != AxisVertical {
+			n.Axis = AxisHorizontal
+		}
+		n.Percent = ClampPercent(n.Percent)
+		validateNode(n.First)
+		validateNode(n.Second)
+	} else {
+		if n.ActiveTab < 0 || n.ActiveTab >= len(n.Tabs) {
+			n.ActiveTab = 0
+		}
+	}
+}
+
+// SaveAtomic writes gorca-layout.json atomically via temp file + rename.
+func (l *Layout) SaveAtomic(path string) error {
+	l.Validate()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(l, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func LoadLayout(path string) (*Layout, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var l Layout
+	if err := json.Unmarshal(data, &l); err != nil {
+		return nil, err
+	}
+	l.Validate()
+	return &l, nil
+}

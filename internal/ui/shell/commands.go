@@ -1,0 +1,107 @@
+package shell
+
+import (
+	"fmt"
+
+	"github.com/dacsang97/gorca/internal/state"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/command"
+)
+
+func buildCommandPaletteItems(snap state.Snapshot) []command.Item {
+	items := []command.Item{
+		{
+			ID:       "project.open",
+			Title:    "Open Project Folder…",
+			Detail:   "Browse a local git repository or project folder and add it to Orca",
+			Keywords: "open folder browse project repo add directory",
+			Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyO},
+		},
+		{
+			ID:       "term.new",
+			Title:    "New Terminal",
+			Detail:   "Create a live orcad PTY terminal in the active worktree",
+			Keywords: "shell bash zsh pty terminal",
+			Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyT},
+		},
+		{
+			ID:       "chat.new",
+			Title:    "New Structured Agent Chat",
+			Detail:   "Open Claude / Codex / ACP native chat pane",
+			Keywords: "ai agent claude codex chat",
+		},
+		{
+			ID:       "pane.split.right",
+			Title:    "Split Pane Right",
+			Detail:   "Horizontal split in recursive split-tree",
+			Keywords: "split horizontal pane",
+			Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyD},
+		},
+		{
+			ID:       "pane.split.down",
+			Title:    "Split Pane Down",
+			Detail:   "Vertical split in recursive split-tree",
+			Keywords: "split vertical pane",
+			Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyD},
+		},
+		{
+			ID:       "pane.zoom",
+			Title:    "Toggle Pane Zoom",
+			Detail:   "Maximize or restore the focused pane",
+			Keywords: "zoom maximize focus",
+		},
+		{
+			ID:       "file.quickopen",
+			Title:    "Quick Open File",
+			Detail:   "Fuzzy jump to workspace file via files.searchPaths",
+			Keywords: "open file search",
+			Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyP},
+		},
+		{
+			ID:       "file.search",
+			Title:    "Search in Workspace",
+			Detail:   "Ripgrep search across active worktree",
+			Keywords: "grep find search content",
+			Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyF},
+		},
+		{
+			ID:       "sidebar.toggle",
+			Title:    "Toggle Left Sidebar",
+			Detail:   "Show or collapse Projects / Agents split sidebar",
+			Keywords: "sidebar projects agents",
+			Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyBackslash},
+		},
+		{
+			ID:       "rightpanel.toggle",
+			Title:    "Toggle Right Panel (Files / Git / Search)",
+			Detail:   "Show or hide right-side explorer & git source control",
+			Keywords: "explorer git diff panel",
+		},
+		{
+			ID:       "pairing.open",
+			Title:    "Pair Orca Mobile App (QR)",
+			Detail:   "Open E2EE v2 Mobile Pairing QR modal (Tailscale-first + Cloud Relay)",
+			Keywords: "mobile qr pair phone tailscale relay",
+		},
+		{
+			ID:       "settings.open",
+			Title:    "Open Settings",
+			Detail:   "Appearance, SSH/WSL hosts, Keybindings, and orcad runtime info",
+			Keywords: "preferences theme ssh wsl runtime",
+			Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyComma},
+		},
+	}
+
+	for _, wt := range snap.Worktrees {
+		if wt.Archived {
+			continue
+		}
+		items = append(items, command.Item{
+			ID:       "wt:" + wt.ID,
+			Title:    fmt.Sprintf("Switch Worktree: %s (%s)", wt.Name, wt.Branch),
+			Detail:   wt.Path,
+			Keywords: wt.RepoName + " " + wt.Branch + " " + wt.HostKind,
+		})
+	}
+	return items
+}
