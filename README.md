@@ -42,4 +42,4 @@ pwsh ./scripts/package-windows.ps1
 ./scripts/package-macos.sh --from-local ../orca-dacsang97/out
 ```
 
-See [GORCA_PATCHES.md](./GORCA_PATCHES.md), [docs/mygo-patches.md](./docs/mygo-patches.md), and [docs/phase-01-spike-report.md](./docs/phase-01-spike-report.md) for patch ledgers and verification evidence.
+See [GORCA_PATCHES.md](./GORCA_PATCHES.md) for the upstream patch ledger.
