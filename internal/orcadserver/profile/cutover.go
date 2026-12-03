@@ -103,9 +103,22 @@ type CutoverRollbackManifest struct {
 //   - If live and idle, authenticates paired `control`+`stream` with the same client ID, sends `shutdownIfIdle`,
 //     verifies `retiring: true` from the expected daemon identity, and waits until the process exits (`retired_idle`).
 //   - If live and busy (owns active shells/relays), aborts cutover cleanly with `ErrSourcePtyBusy`!
-func RetireSourceTerminalDaemons(ctx context.Context, sourceRoot string) (SourcePtyRetirementRecord, error) {
+//
+// Optional aliasRoots (such as an unexpanded Windows 8.3 short path or symlink path passed before EvalSymlinks)
+// are also probed when deriving hashed socket/pipe endpoints, because stock Node Orca hashes its raw stateDir string.
+func RetireSourceTerminalDaemons(ctx context.Context, sourceRoot string, aliasRoots ...string) (SourcePtyRetirementRecord, error) {
 	runtimeDir := filepath.Join(sourceRoot, "daemon")
-	protocols, err := discoverSourceDaemonProtocols(runtimeDir)
+	aliasRuntimeDirs := make([]string, 0, len(aliasRoots))
+	for _, a := range aliasRoots {
+		if strings.TrimSpace(a) == "" {
+			continue
+		}
+		ad := filepath.Join(a, "daemon")
+		if ad != runtimeDir && !slices.Contains(aliasRuntimeDirs, ad) {
+			aliasRuntimeDirs = append(aliasRuntimeDirs, ad)
+		}
+	}
+	protocols, err := discoverSourceDaemonProtocols(runtimeDir, aliasRuntimeDirs...)
 	if err != nil {
 		return SourcePtyRetirementRecord{}, err
 	}
@@ -114,7 +127,7 @@ func RetireSourceTerminalDaemons(ctx context.Context, sourceRoot string) (Source
 	for _, ver := range protocols {
 		pidPath := filepath.Join(runtimeDir, fmt.Sprintf("daemon-v%d.pid", ver))
 		tokenPath := filepath.Join(runtimeDir, fmt.Sprintf("daemon-v%d.token", ver))
-		endpoint := stockDaemonSocketEndpoint(runtimeDir, ver)
+		endpoint := selectStockDaemonEndpoint(runtimeDir, aliasRuntimeDirs, ver)
 
 		if ver < 63 {
 			// Legacy pre-v63 daemon files discovered: verify dead, otherwise fail closed!
@@ -143,7 +156,7 @@ func RetireSourceTerminalDaemons(ctx context.Context, sourceRoot string) (Source
 	}, nil
 }
 
-func discoverSourceDaemonProtocols(runtimeDir string) ([]int, error) {
+func discoverSourceDaemonProtocols(runtimeDir string, aliasRuntimeDirs ...string) ([]int, error) {
 	seen := map[int]bool{67: true, 66: true, 65: true, 64: true, 63: true}
 	scanDir := func(dir string) error {
 		entries, err := os.ReadDir(dir)
@@ -174,11 +187,13 @@ func discoverSourceDaemonProtocols(runtimeDir string) ([]int, error) {
 		return nil, err
 	}
 	if runtime.GOOS != "windows" {
-		sum := sha256.Sum256([]byte(runtimeDir))
-		suffix := hex.EncodeToString(sum[:])[:12]
-		shortDir := fmt.Sprintf("/tmp/.orca-daemon-%d/%s", os.Getuid(), suffix)
-		if err := scanDir(shortDir); err != nil {
-			return nil, err
+		for _, dirToHash := range append([]string{runtimeDir}, aliasRuntimeDirs...) {
+			sum := sha256.Sum256([]byte(dirToHash))
+			suffix := hex.EncodeToString(sum[:])[:12]
+			shortDir := fmt.Sprintf("/tmp/.orca-daemon-%d/%s", os.Getuid(), suffix)
+			if err := scanDir(shortDir); err != nil {
+				return nil, err
+			}
 		}
 	}
 	out := make([]int, 0, len(seen))
@@ -187,6 +202,29 @@ func discoverSourceDaemonProtocols(runtimeDir string) ([]int, error) {
 	}
 	slices.SortFunc(out, func(a, b int) int { return b - a })
 	return out, nil
+}
+
+func selectStockDaemonEndpoint(runtimeDir string, aliasRuntimeDirs []string, protocolVersion int) string {
+	primary := stockDaemonSocketEndpoint(runtimeDir, protocolVersion)
+	if stockEndpointExists(primary) {
+		return primary
+	}
+	for _, ad := range aliasRuntimeDirs {
+		cand := stockDaemonSocketEndpoint(ad, protocolVersion)
+		if cand != primary && stockEndpointExists(cand) {
+			return cand
+		}
+	}
+	return primary
+}
+
+func stockEndpointExists(endpoint string) bool {
+	if runtime.GOOS == "windows" {
+		_, err := os.Stat(endpoint)
+		return err == nil || !errors.Is(err, os.ErrNotExist)
+	}
+	_, err := os.Lstat(endpoint)
+	return err == nil || !errors.Is(err, os.ErrNotExist)
 }
 
 func stockDaemonSocketEndpoint(runtimeDir string, protocolVersion int) string {

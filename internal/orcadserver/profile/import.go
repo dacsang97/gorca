@@ -266,7 +266,7 @@ func ImportFromOrcaSource(ctx context.Context, opts ImportOptions) (*MigrationCo
 	if opts.ConfirmCutover {
 		// Retire any idle source Orca PTY daemon via paired control+stream `shutdownIfIdle` (or prove clean exit);
 		// abort BEFORE touching source identity if a source PTY daemon still owns active shells!
-		ptyRetirement, err = RetireSourceTerminalDaemons(ctx, sourceReal)
+		ptyRetirement, err = RetireSourceTerminalDaemons(ctx, sourceReal, opts.SourceRoot, sourceAbs)
 		if err != nil {
 			return nil, err
 		}
