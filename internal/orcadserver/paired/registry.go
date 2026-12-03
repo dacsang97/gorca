@@ -966,6 +966,20 @@ func (r *DeviceRegistry) CreateOffer(
 	r.reloadIfChangedLocked()
 
 	nowMS := time.Now().UnixMilli()
+	const offerReuseMarginMS = int64(5 * time.Minute / time.Millisecond)
+
+	// Sweep expired never-seen pairing offers so stale expired tickets never linger on disk.
+	sweptExpired := false
+	validDevices := r.devices[:0]
+	for _, d := range r.devices {
+		if d.LastSeenAt == 0 && d.OfferExpiresAt != nil && *d.OfferExpiresAt > 0 && *d.OfferExpiresAt <= nowMS {
+			sweptExpired = true
+			continue
+		}
+		validDevices = append(validDevices, d)
+	}
+	r.devices = validDevices
+
 	var chosen *DeviceEntry
 	if !req.Rotate {
 		for i := range r.devices {
@@ -973,7 +987,7 @@ func (r *DeviceRegistry) CreateOffer(
 			if d.CredentialKind == "" && d.Token != "" && d.LastSeenAt == 0 &&
 				d.Scope == scope && d.PairingReach == reach &&
 				slices.Equal(d.Grants, grants) &&
-				(d.OfferExpiresAt == nil || *d.OfferExpiresAt > nowMS) {
+				(d.OfferExpiresAt == nil || *d.OfferExpiresAt-nowMS > offerReuseMarginMS) {
 				chosen = d
 				break
 			}
@@ -988,6 +1002,9 @@ func (r *DeviceRegistry) CreateOffer(
 			kept = append(kept, d)
 		}
 		r.devices = kept
+	}
+	if chosen != nil && sweptExpired {
+		_ = r.saveLocked()
 	}
 
 	if chosen == nil {

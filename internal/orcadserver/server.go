@@ -425,11 +425,26 @@ func (s *runtimeServer) reloadAfterCutoverRollback() {
 	s.rebindDynamicListener(s.opts, true)
 }
 
-func (s *runtimeServer) rebindDynamicListener(opts RunOptions, ephemeralLoopback bool) {
-	if s.dynListener == nil || opts.PinnedPort > 0 {
-		return
+func (s *runtimeServer) currentWSPort() int {
+	if s.dynListener != nil {
+		if p := s.dynListener.Port(); p > 0 {
+			return p
+		}
 	}
-	hasNet := !ephemeralLoopback && s.registry != nil && s.registry.HasActiveNetworkDevices()
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	return s.wsPort
+}
+
+func (s *runtimeServer) rebindDynamicListener(opts RunOptions, ephemeralLoopback bool) {
+	_, _ = s.rebindDynamicListenerExcluding(opts, ephemeralLoopback, false, nil)
+}
+
+func (s *runtimeServer) rebindDynamicListenerExcluding(opts RunOptions, ephemeralLoopback bool, forceNetwork bool, excludePorts []int) (int, error) {
+	if s.dynListener == nil || opts.PinnedPort > 0 {
+		return s.currentWSPort(), nil
+	}
+	hasNet := !ephemeralLoopback && (forceNetwork || (s.registry != nil && s.registry.HasActiveNetworkDevices()))
 	bindHost, wsPort, err := s.dynListener.Rebind(s.root, paired.ListenerOptions{
 		PinnedBind:            opts.PinnedBind,
 		PinnedPort:            opts.PinnedPort,
@@ -438,9 +453,10 @@ func (s *runtimeServer) rebindDynamicListener(opts RunOptions, ephemeralLoopback
 		RefusePublic:          opts.RefusePublic,
 		HasNetDevices:         hasNet,
 		EphemeralLoopbackOnly: ephemeralLoopback,
+		ExcludePorts:          excludePorts,
 	})
 	if err != nil || wsPort <= 0 {
-		return
+		return s.currentWSPort(), err
 	}
 	localDialHost := bindHost
 	if localDialHost == "" || localDialHost == "0.0.0.0" || localDialHost == "::" {
@@ -469,6 +485,7 @@ func (s *runtimeServer) rebindDynamicListener(opts RunOptions, ephemeralLoopback
 	if metaCopy.RuntimeID != "" {
 		_ = publishRuntimeMetadata(s.root, metaCopy)
 	}
+	return wsPort, nil
 }
 
 func (s *runtimeServer) checkRuntimeSourceFence(exp *localrpc.ExpectedRuntimeSource) *orcarpc.RPCError {

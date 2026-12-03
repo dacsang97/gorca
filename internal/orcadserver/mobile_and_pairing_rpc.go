@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,8 +15,10 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
@@ -707,26 +711,6 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 				reach = "network"
 			}
 		}
-		if reach == "network" && s.dynListener != nil {
-			if err := s.dynListener.WidenToNetwork(); err != nil {
-				return nil, rpcError("runtime_error", err.Error())
-			}
-		}
-		advHost := "127.0.0.1"
-		if reach == "network" {
-			bindHost := ""
-			if s.dynListener != nil {
-				bindHost = s.dynListener.BindHost()
-			}
-			advHost = paired.CandidateAdvertisedHost(firstNonempty(p.Address, s.pairingAddress), bindHost)
-		} else if s.dynListener != nil {
-			if bh := s.dynListener.BindHost(); bh != "" && bh != "0.0.0.0" && bh != "::" {
-				advHost = bh
-			}
-		}
-		offerEndpoint := "ws://" + net.JoinHostPort(advHost, strconv.Itoa(s.wsPort))
-		rotate := p.Rotate != nil && *p.Rotate
-		grantDC := p.GrantDesktopControl != nil && *p.GrantDesktopControl
 		var desc *orcarpc.HostDescriptor
 		pubB64 := ""
 		if ident := s.currentIdentity(); ident != nil {
@@ -734,6 +718,62 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 			desc = &cp
 			pubB64 = ident.PublicKeyB64
 		}
+
+		var excludedPorts []int
+		if reach == "network" && s.dynListener != nil {
+			if err := s.dynListener.WidenToNetwork(); err != nil {
+				if s.opts.PinnedPort > 0 || s.opts.PinnedBind != "" {
+					return nil, rpcError("runtime_error", err.Error())
+				}
+				excludedPorts = append(excludedPorts, s.currentWSPort())
+				if _, rErr := s.rebindDynamicListenerExcluding(s.opts, false, true, excludedPorts); rErr != nil {
+					return nil, rpcError("runtime_error", rErr.Error())
+				}
+			}
+		}
+
+		resolveOfferEndpoint := func() (string, string, int) {
+			port := s.currentWSPort()
+			advHost := "127.0.0.1"
+			if reach == "network" {
+				bindHost := ""
+				if s.dynListener != nil {
+					bindHost = s.dynListener.BindHost()
+				}
+				advHost = paired.CandidateAdvertisedHost(firstNonempty(p.Address, s.pairingAddress), bindHost)
+			} else if s.dynListener != nil {
+				if bh := s.dynListener.BindHost(); bh != "" && bh != "0.0.0.0" && bh != "::" {
+					advHost = bh
+				}
+			}
+			return "ws://" + net.JoinHostPort(advHost, strconv.Itoa(port)), advHost, port
+		}
+
+		offerEndpoint, advHost, curPort := resolveOfferEndpoint()
+		if reach == "network" && pubB64 != "" && paired.IsLocalInterfaceIP(advHost) {
+			for attempt := 0; attempt < 3; attempt++ {
+				shadowed, shadowDetail := verifyLocalEndpointMatchesIdentity(ctx, offerEndpoint, pubB64)
+				if !shadowed {
+					break
+				}
+				if s.dynListener == nil || s.opts.PinnedPort > 0 || s.opts.PinnedBind != "" {
+					return orcarpc.CreatePairingOfferResult{
+						Available: false,
+						Scope:     scope,
+						Reason:    "port_shadowed",
+						Guidance:  fmt.Sprintf("Endpoint %s is currently answered by another process (%s). Stop the conflicting process or restart without a pinned port.", offerEndpoint, shadowDetail),
+					}, nil
+				}
+				excludedPorts = append(excludedPorts, curPort)
+				if _, rErr := s.rebindDynamicListenerExcluding(s.opts, false, true, excludedPorts); rErr != nil {
+					return nil, rpcError("runtime_error", rErr.Error())
+				}
+				offerEndpoint, advHost, curPort = resolveOfferEndpoint()
+			}
+		}
+
+		rotate := p.Rotate != nil && *p.Rotate
+		grantDC := p.GrantDesktopControl != nil && *p.GrantDesktopControl
 		out, err := s.registry.CreateOffer(paired.CreateOfferRequest{
 			Scope:               scope,
 			Reach:               reach,
@@ -953,10 +993,60 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 	return nil, nil, false
 }
 
+func verifyLocalEndpointMatchesIdentity(parent context.Context, endpoint, expectedPubB64 string) (shadowed bool, detail string) {
+	pctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(pctx, endpoint, nil)
+	if err != nil {
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+			// Sandbox / local firewall blocked outgoing self-probe; do not misclassify as port shadowing.
+			return false, ""
+		}
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return true, "connection refused on advertised interface"
+		}
+		low := strings.ToLower(err.Error())
+		if strings.Contains(low, "operation not permitted") {
+			return false, ""
+		}
+		if strings.Contains(low, "status") || strings.Contains(low, "upgrade") || strings.Contains(low, "refused") {
+			return true, err.Error()
+		}
+		return false, ""
+	}
+	defer conn.CloseNow()
+
+	_, hello, err := orcarpc.NewLegacyClientE2EEV2Session("direct", "")
+	if err != nil {
+		return false, ""
+	}
+	helloBytes, err := json.Marshal(hello)
+	if err != nil {
+		return false, ""
+	}
+	if err := conn.Write(pctx, websocket.MessageText, helloBytes); err != nil {
+		return true, "handshake write failed"
+	}
+	msgType, rawReady, err := conn.Read(pctx)
+	if err != nil || msgType != websocket.MessageText {
+		return true, "non-E2EE responder on port"
+	}
+	var ready orcarpc.E2EEV2Ready
+	if json.Unmarshal(rawReady, &ready) != nil || ready.Type != "e2ee_ready" {
+		return true, "unexpected handshake response"
+	}
+	if ready.DesktopPublicKeyB64 != expectedPubB64 {
+		return true, "mismatched E2EE host public key"
+	}
+	return false, ""
+}
+
 func (s *runtimeServer) directEndpoints() []string {
+	port := s.currentWSPort()
 	if s.dynListener != nil {
 		if bh := s.dynListener.BindHost(); bh != "" && bh != "0.0.0.0" && bh != "::" {
-			return []string{"ws://" + net.JoinHostPort(bh, strconv.Itoa(s.wsPort))}
+			return []string{"ws://" + net.JoinHostPort(bh, strconv.Itoa(port))}
 		}
 	}
 	var out []string
@@ -965,7 +1055,7 @@ func (s *runtimeServer) directEndpoints() []string {
 		if host == "" {
 			return
 		}
-		ep := "ws://" + net.JoinHostPort(host, strconv.Itoa(s.wsPort))
+		ep := "ws://" + net.JoinHostPort(host, strconv.Itoa(port))
 		if !seen[ep] {
 			seen[ep] = true
 			out = append(out, ep)

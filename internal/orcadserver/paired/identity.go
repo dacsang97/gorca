@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -421,6 +422,7 @@ type ListenerOptions struct {
 	RefusePublic          bool   // `--refuse-public`
 	HasNetDevices         bool   // true when `orca-devices.json` has any non-ephemeral network device with `lastSeenAt > 0`
 	EphemeralLoopbackOnly bool   // true while deferred migration is pending or after rollback so port 6768 is not held
+	ExcludePorts          []int  // ports known to be shadowed or excluded during a live rebind
 }
 
 // DynamicListener wraps a `net.Listener` so an unpinned `127.0.0.1:<port>` listener can widen
@@ -453,7 +455,7 @@ func OpenHostListener(root string, opts ListenerOptions) (*DynamicListener, erro
 
 func bindHostTCPListener(root string, opts ListenerOptions) (net.Listener, string, int, bool, error) {
 	if opts.EphemeralLoopbackOnly && opts.PinnedPort <= 0 {
-		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		ln, err := listenTCP4Exclusive("127.0.0.1:0")
 		if err != nil {
 			return nil, "", 0, false, fmt.Errorf("paired: bind ephemeral loopback listener: %w", err)
 		}
@@ -471,7 +473,12 @@ func bindHostTCPListener(root string, opts ListenerOptions) (net.Listener, strin
 	}
 
 	if opts.PinnedPort > 0 {
-		ln, err := net.Listen("tcp4", net.JoinHostPort(bindHost, strconv.Itoa(opts.PinnedPort)))
+		if bindHost == "0.0.0.0" {
+			if err := probeSpecificIPv4sUnshadowed(opts.PinnedPort, true); err != nil {
+				return nil, "", 0, false, fmt.Errorf("%w (%s:%d shadowed): %v", ErrPinnedPortUnavailable, bindHost, opts.PinnedPort, err)
+			}
+		}
+		ln, err := listenTCP4Exclusive(net.JoinHostPort(bindHost, strconv.Itoa(opts.PinnedPort)))
 		if err != nil {
 			return nil, "", 0, false, fmt.Errorf("%w (%s:%d): %v", ErrPinnedPortUnavailable, bindHost, opts.PinnedPort, err)
 		}
@@ -488,12 +495,14 @@ func bindHostTCPListener(root string, opts ListenerOptions) (net.Listener, strin
 	}
 
 	candidates := make([]int, 0, 34)
-	if persistedFallback > 0 && persistedFallback != DefaultOrcaWSPort {
+	if persistedFallback > 0 && persistedFallback != DefaultOrcaWSPort && !slices.Contains(opts.ExcludePorts, persistedFallback) {
 		candidates = append(candidates, persistedFallback)
 	}
-	candidates = append(candidates, DefaultOrcaWSPort)
+	if !slices.Contains(opts.ExcludePorts, DefaultOrcaWSPort) {
+		candidates = append(candidates, DefaultOrcaWSPort)
+	}
 	for p := 6770; p <= 6799; p++ {
-		if p != persistedFallback {
+		if p != persistedFallback && !slices.Contains(opts.ExcludePorts, p) {
 			candidates = append(candidates, p)
 		}
 	}
@@ -505,7 +514,16 @@ func bindHostTCPListener(root string, opts ListenerOptions) (net.Listener, strin
 		lastErr   error
 	)
 	for _, port := range candidates {
-		ln, err := net.Listen("tcp4", net.JoinHostPort(bindHost, strconv.Itoa(port)))
+		if port > 0 {
+			// Prevent BSD/macOS/Windows wildcard vs specific-IP port shadowing:
+			// verify no other process owns ANY local interface IPv4 `<ip>:<port>` OR wildcard `0.0.0.0:<port>`
+			// before claiming `port`!
+			if err := probeCandidatePortUnshadowed(port, bindHost, pinnedBind); err != nil {
+				lastErr = err
+				continue
+			}
+		}
+		ln, err := listenTCP4Exclusive(net.JoinHostPort(bindHost, strconv.Itoa(port)))
 		if err == nil {
 			chosenLn = ln
 			boundPort = ln.Addr().(*net.TCPAddr).Port
@@ -527,6 +545,114 @@ func bindHostTCPListener(root string, opts ListenerOptions) (net.Listener, strin
 	}
 
 	return chosenLn, bindHost, boundPort, pinnedBind, nil
+}
+
+// probeCandidatePortUnshadowed ensures `port` is not shadowed on any local IPv4 interface or wildcard `0.0.0.0`.
+// Each probe listener is closed BEFORE opening the next so probes never collide with ourselves under SO_EXCLUSIVEADDRUSE.
+func probeCandidatePortUnshadowed(port int, bindHost string, pinnedBind bool) error {
+	if !pinnedBind || bindHost == "0.0.0.0" {
+		if err := probeSpecificIPv4sUnshadowed(port, true); err != nil {
+			return err
+		}
+		if bindHost != "0.0.0.0" {
+			probeLn, err := listenTCP4Exclusive(net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
+			if err != nil {
+				if isPortInUseError(err) {
+					return err
+				}
+			} else {
+				_ = probeLn.Close()
+			}
+		}
+		return nil
+	}
+	// Pinned specific IP with unpinned port: also check wildcard 0.0.0.0 so we don't shadow an existing wildcard listener.
+	probeWild, err := listenTCP4Exclusive(net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
+	if err != nil {
+		if isPortInUseError(err) {
+			return err
+		}
+	} else {
+		_ = probeWild.Close()
+	}
+	return nil
+}
+
+func probeSpecificIPv4sUnshadowed(port int, includeLoopback bool) error {
+	for _, ip := range localActiveIPv4Strings(includeLoopback) {
+		ln, err := listenTCP4Exclusive(net.JoinHostPort(ip, strconv.Itoa(port)))
+		if err != nil {
+			if isPortInUseError(err) {
+				return fmt.Errorf("%s:%d already in use: %w", ip, port, err)
+			}
+			continue
+		}
+		_ = ln.Close()
+	}
+	return nil
+}
+
+func localActiveIPv4Strings(includeLoopback bool) []string {
+	var out []string
+	if includeLoopback {
+		out = append(out, "127.0.0.1")
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return out
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, aErr := iface.Addrs()
+		if aErr != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet == nil || ipNet.IP == nil {
+				continue
+			}
+			v4 := ipNet.IP.To4()
+			if v4 == nil || v4.IsLoopback() || v4.IsUnspecified() {
+				continue
+			}
+			s := v4.String()
+			if !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+// IsLocalInterfaceIP reports whether `host` resolves to loopback or an active IPv4/IPv6 address owned by this machine.
+func IsLocalInterfaceIP(host string) bool {
+	h := strings.Trim(strings.TrimSpace(host), "[]")
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return false
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, _ := iface.Addrs()
+		for _, a := range addrs {
+			if ipNet, ok := a.(*net.IPNet); ok && ipNet != nil && ipNet.IP != nil && ipNet.IP.Equal(ip) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (d *DynamicListener) Accept() (net.Conn, error) {
@@ -585,21 +711,28 @@ func (d *DynamicListener) BindHost() string {
 	return d.bindHost
 }
 
-// WidenToNetwork widens an unpinned `127.0.0.1:<port>` listener to `0.0.0.0:<port>` on the exact same port.
+// WidenToNetwork widens an unpinned `127.0.0.1:<port>` listener to `0.0.0.0:<port>` on the exact same port,
+// verifying first that no non-loopback local IPv4 `<ip>:<port>` is shadowed by another process.
 func (d *DynamicListener) WidenToNetwork() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.closed || d.pinnedBind || d.bindHost == "0.0.0.0" {
+	if d.closed || d.pinnedBind {
 		return nil
+	}
+	if d.bindHost == "0.0.0.0" {
+		return nil
+	}
+	if err := probeSpecificIPv4sUnshadowed(d.port, false); err != nil {
+		return fmt.Errorf("paired: widen listener to 0.0.0.0:%d blocked by shadowed interface: %w", d.port, err)
 	}
 	oldLn := d.ln
 	_ = oldLn.Close()
-	newLn, err := net.Listen("tcp4", net.JoinHostPort("0.0.0.0", strconv.Itoa(d.port)))
+	newLn, err := listenTCP4Exclusive(net.JoinHostPort("0.0.0.0", strconv.Itoa(d.port)))
 	if err != nil {
 		// Restore loopback listener if widening fails so local UI stays alive!
-		if restoreLn, rErr := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(d.port))); rErr == nil {
+		if restoreLn, rErr := listenTCP4Exclusive(net.JoinHostPort("127.0.0.1", strconv.Itoa(d.port))); rErr == nil {
 			d.ln = restoreLn
-		} else if emergLn, eErr := net.Listen("tcp4", "127.0.0.1:0"); eErr == nil {
+		} else if emergLn, eErr := listenTCP4Exclusive("127.0.0.1:0"); eErr == nil {
 			d.ln = emergLn
 			d.port = emergLn.Addr().(*net.TCPAddr).Port
 		}
