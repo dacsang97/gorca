@@ -121,7 +121,7 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "plugins":
 		return s.dispatchPluginsHeadless(req)
 	case "updater":
-		return s.dispatchUpdaterHeadless(ctx, req)
+		return s.dispatchUpdaterHeadless(ctx, principal, req)
 	case "managedServer":
 		var p struct {
 			Selector string `json:"selector"`
@@ -1953,11 +1953,15 @@ func (s *runtimeServer) dispatchPluginsHeadless(req localrpc.Request) (any, *orc
 	}
 }
 
-func (s *runtimeServer) dispatchUpdaterHeadless(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+func (s *runtimeServer) dispatchUpdaterHeadless(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
 	case "updater.getStatus":
+		appVer := BuildVersion
+		if principal != nil {
+			appVer = PairedCompatAppVersion
+		}
 		return map[string]any{
-			"appVersion": BuildVersion,
+			"appVersion": appVer,
 			"runtimeId":  s.id,
 			"support": map[string]any{
 				"installMode": "unsupported-headless-serve",
@@ -2193,6 +2197,45 @@ func (s *runtimeServer) resolveMobileWebBundleDir() string {
 		}
 	}
 	return ""
+}
+
+func (s *runtimeServer) hasValidMobileWebBundle() bool {
+	bundleDir := s.resolveMobileWebBundleDir()
+	if bundleDir == "" {
+		return false
+	}
+	manifestPath := filepath.Join(bundleDir, "manifest.json")
+	st, err := os.Stat(manifestPath)
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	modNano := st.ModTime().UnixNano()
+	size := st.Size()
+
+	s.bundleCacheMu.Lock()
+	if s.bundleCacheDir == bundleDir && s.bundleCacheModNano == modNano && s.bundleCacheSize == size {
+		valid := s.bundleCacheValid
+		s.bundleCacheMu.Unlock()
+		return valid
+	}
+	s.bundleCacheMu.Unlock()
+
+	raw, err := os.ReadFile(manifestPath)
+	valid := false
+	if err == nil {
+		var parsed mobileWebBundleManifest
+		if json.Unmarshal(raw, &parsed) == nil && parsed.BuildID != "" && len(parsed.Assets) > 0 {
+			valid = true
+		}
+	}
+
+	s.bundleCacheMu.Lock()
+	s.bundleCacheDir = bundleDir
+	s.bundleCacheModNano = modNano
+	s.bundleCacheSize = size
+	s.bundleCacheValid = valid
+	s.bundleCacheMu.Unlock()
+	return valid
 }
 
 func (s *runtimeServer) dispatchMobileWebBundle(req localrpc.Request) (any, *orcarpc.RPCError, bool) {

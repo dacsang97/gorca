@@ -11,27 +11,36 @@ type HostDescriptor struct {
 	MachineBinding string `json:"machineBinding,omitempty"`
 }
 
+type RemoteUpdateSupport struct {
+	InstallMode string `json:"installMode"`
+	Automatic   bool   `json:"automatic"`
+	Reason      string `json:"reason"`
+}
+
 type StatusResult struct {
-	RuntimeID                         string          `json:"runtimeId"`
-	PID                               int             `json:"pid,omitempty"`
-	AppVersion                        string          `json:"appVersion,omitempty"`
-	Version                           string          `json:"version,omitempty"`
-	HostPlatform                      string          `json:"hostPlatform,omitempty"`
-	MachineName                       string          `json:"machineName,omitempty"`
-	UserDataDir                       string          `json:"userDataPath,omitempty"`
-	DeviceScope                       string          `json:"deviceScope,omitempty"`
-	PairedDeviceID                    string          `json:"pairedDeviceId,omitempty"`
-	HostDescriptor                    *HostDescriptor `json:"hostDescriptor,omitempty"`
-	RendererGraphEpoch                int             `json:"rendererGraphEpoch"`
-	GraphStatus                       string          `json:"graphStatus,omitempty"`
-	AuthoritativeWindowID             int             `json:"authoritativeWindowId"`
-	LiveTabCount                      int             `json:"liveTabCount"`
-	LiveLeafCount                     int             `json:"liveLeafCount"`
-	RuntimeProtocolVersion            int             `json:"runtimeProtocolVersion,omitempty"`
-	ProtocolVersion                   int             `json:"protocolVersion,omitempty"`
-	MinCompatibleRuntimeClientVersion int             `json:"minCompatibleRuntimeClientVersion,omitempty"`
-	MinCompatibleMobileVersion        int             `json:"minCompatibleMobileVersion,omitempty"`
-	Capabilities                      []string        `json:"capabilities,omitempty"`
+	RuntimeID                         string               `json:"runtimeId"`
+	PID                               int                  `json:"pid,omitempty"`
+	AppVersion                        string               `json:"appVersion,omitempty"`
+	Version                           string               `json:"version,omitempty"`
+	HostPlatform                      string               `json:"hostPlatform,omitempty"`
+	MachineName                       string               `json:"machineName,omitempty"`
+	UserDataDir                       string               `json:"userDataPath,omitempty"`
+	DeviceScope                       string               `json:"deviceScope,omitempty"`
+	PairedDeviceID                    string               `json:"pairedDeviceId,omitempty"`
+	HostDescriptor                    *HostDescriptor      `json:"hostDescriptor,omitempty"`
+	RemoteUpdateSupport               *RemoteUpdateSupport `json:"remoteUpdateSupport,omitempty"`
+	DesktopWindowStatus               string               `json:"desktopWindowStatus,omitempty"`
+	FloatingWorkspaceEnabled          bool                 `json:"floatingWorkspaceEnabled"`
+	RendererGraphEpoch                int                  `json:"rendererGraphEpoch"`
+	GraphStatus                       string               `json:"graphStatus,omitempty"`
+	AuthoritativeWindowID             int                  `json:"authoritativeWindowId"`
+	LiveTabCount                      int                  `json:"liveTabCount"`
+	LiveLeafCount                     int                  `json:"liveLeafCount"`
+	RuntimeProtocolVersion            int                  `json:"runtimeProtocolVersion,omitempty"`
+	ProtocolVersion                   int                  `json:"protocolVersion,omitempty"`
+	MinCompatibleRuntimeClientVersion int                  `json:"minCompatibleRuntimeClientVersion,omitempty"`
+	MinCompatibleMobileVersion        int                  `json:"minCompatibleMobileVersion,omitempty"`
+	Capabilities                      []string             `json:"capabilities,omitempty"`
 }
 
 func (c *Client) StatusGet(ctx context.Context) (*StatusResult, error) {

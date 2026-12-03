@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,29 +25,6 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
-
-// ServerAdvertisedCapabilities lists every wire capability genuinely implemented by Go `orcad`.
-var ServerAdvertisedCapabilities = []string{
-	"e2ee.v2.aes-256-gcm.v1",
-	"e2ee.v2.token-capabilities.v1",
-	"transport.compressed-frames.v1",
-	"rpc.staged-reply.v1",
-	"pairing.device-key.v1",
-	"pairing.ticket-exchange.v1",
-	"network.portForward.v1",
-	"network.browserTunnel.window.v2",
-	"session-tabs.close-intent.v1",
-	"session-tabs.split-group-placement.v1",
-	"worktree.visibility-defaults.v1",
-	"terminal.create.shell-selection.v1",
-	"terminal.split-retry.v1",
-	"agent-session.structured.v1",
-	"agent-session.structured.claude.v1",
-	"agent-session.item-detail.v1",
-	"agent-session.rewind.v1",
-	"agent-session.attachments.v1",
-	"agent-session.question-answers.v1",
-}
 
 // ---------- Persistent Device-Bound Terminal Input Session Ledger ----------
 
@@ -663,14 +639,32 @@ func (s *runtimeServer) buildRuntimeStatus(principal *paired.Principal, rawParam
 		desc = &cp
 	}
 
+	caps := make([]string, 0, len(ServerAdvertisedCapabilities)+1)
+	caps = append(caps, ServerAdvertisedCapabilities...)
+	if s.hasValidMobileWebBundle() {
+		caps = append(caps, MobileWebBundleCapability)
+	}
+
+	appVer := BuildVersion
+	if principal != nil {
+		appVer = PairedCompatAppVersion
+	}
+
 	res := orcarpc.StatusResult{
-		RuntimeID:                         s.id,
-		PID:                               os.Getpid(),
-		AppVersion:                        BuildVersion,
-		Version:                           BuildVersion,
-		HostPlatform:                      platform,
-		MachineName:                       machine,
-		HostDescriptor:                    desc,
+		RuntimeID:      s.id,
+		PID:            os.Getpid(),
+		AppVersion:     appVer,
+		Version:        appVer,
+		HostPlatform:   platform,
+		MachineName:    machine,
+		HostDescriptor: desc,
+		RemoteUpdateSupport: &orcarpc.RemoteUpdateSupport{
+			InstallMode: "unsupported-headless-serve",
+			Automatic:   false,
+			Reason:      "updater-unavailable",
+		},
+		DesktopWindowStatus:               "unavailable",
+		FloatingWorkspaceEnabled:          false,
 		RendererGraphEpoch:                1,
 		GraphStatus:                       "ready",
 		AuthoritativeWindowID:             0,
@@ -680,7 +674,7 @@ func (s *runtimeServer) buildRuntimeStatus(principal *paired.Principal, rawParam
 		ProtocolVersion:                   3,
 		MinCompatibleRuntimeClientVersion: 2,
 		MinCompatibleMobileVersion:        2,
-		Capabilities:                      slices.Clone(ServerAdvertisedCapabilities),
+		Capabilities:                      caps,
 	}
 	if principal == nil {
 		// Local owner socket: include UserDataDir, omit DeviceScope!

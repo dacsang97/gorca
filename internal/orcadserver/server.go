@@ -67,6 +67,12 @@ type runtimeServer struct {
 
 	fileSavesMu sync.Mutex
 	fileSaves   map[string]*stagedFileSave
+
+	bundleCacheMu      sync.Mutex
+	bundleCacheDir     string
+	bundleCacheModNano int64
+	bundleCacheSize    int64
+	bundleCacheValid   bool
 }
 
 // RunOptions configures candidate runtime startup, migration, and WebSocket listener behavior.
