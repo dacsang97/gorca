@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-build:
+    name: Format, Vet & Cross-Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Check gofmt formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::Files not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Go vet (host & cross-target)
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          set -eu
+          go vet -tags=mygo_nowebview ./...
+          GOOS=darwin GOARCH=arm64 go vet -tags=mygo_nowebview ./...
+          GOOS=windows GOARCH=amd64 go vet -tags=mygo_nowebview ./...
+          GOOS=linux GOARCH=amd64 go vet -tags=mygo_nowebview ./cmd/orcad ./cmd/orca ./internal/orcad/... ./internal/orcadserver/... ./internal/orcarpc/...
+
+      - name: Verify zero-CGO cross-platform builds (Windows x64, macOS ARM64, Linux x64)
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          set -eu
+          GOOS=darwin GOARCH=arm64 go build -tags=mygo_noinspector -o /dev/null ./cmd/gorca
+          GOOS=darwin GOARCH=arm64 go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca
+          GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/orcad
+          GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/orca
+
+          GOOS=windows GOARCH=amd64 go build -tags=mygo_noinspector -o /dev/null ./cmd/gorca
+          GOOS=windows GOARCH=amd64 go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca
+          GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui" -o /dev/null ./cmd/orcad
+          GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/orca
+
+          GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/orcad
+          GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/orca
+
+          go build -o /dev/null ./scripts/stage-native-orcad.go
+          go build -o /dev/null ./scripts/verify-packaged-bundle.go
+          go build -o /dev/null ./scripts/dev-orcad.go
+
+      - name: Validate packaging scripts syntax
+        run: |
+          bash -n scripts/package-macos.sh
+          pwsh -NoProfile -Command '$e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/package-windows.ps1), [ref]$null, [ref]$e) | Out-Null; if ($e) { $e; exit 1 }'
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Run unit, migration, E2EE, cutover journal & contract suites
+        env:
+          CGO_ENABLED: '0'
+        run: go test -count=1 -tags=mygo_nowebview ./cmd/... ./internal/... ./tests/e2e/...
+
+      - name: Enforce Windows x64 target readiness & oracle gate
+        if: matrix.os == 'windows-latest'
+        env:
+          CGO_ENABLED: '0'
+          GORCA_PHASE1_REQUIRE_TARGET_GATE: '1'
+          GORCA_PHASE1_TARGET: 'windows-amd64'
+        run: go test -v -count=1 -tags=mygo_nowebview ./tests/e2e -run '^TestPhase1'
