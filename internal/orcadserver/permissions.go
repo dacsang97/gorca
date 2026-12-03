@@ -1,0 +1,98 @@
+package orcadserver
+
+import (
+	"fmt"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+// methodPermission mirrors upstream `rpc-method-permission.ts` (`RpcMethodPermission`).
+type methodPermission string
+
+const (
+	permPublic         methodPermission = ""
+	permWorkspace      methodPermission = "workspace"
+	permDesktopControl methodPermission = "desktop-control"
+	permAccountsAdmin  methodPermission = "accounts-admin"
+	permSettingsWrite  methodPermission = "settings-write"
+	permSkillsAdmin    methodPermission = "skills-admin"
+	permPairingAdmin   methodPermission = "pairing-admin"
+	permHostAdmin      methodPermission = "host-admin"
+	permDeviceSelf     methodPermission = "device-self"
+)
+
+var runtimePairedStandardPerms = map[methodPermission]bool{
+	permWorkspace:     true,
+	permSettingsWrite: true,
+	permAccountsAdmin: true,
+	permSkillsAdmin:   true,
+	permHostAdmin:     true,
+	permDeviceSelf:    true,
+}
+
+// extensionPermissionTable covers WebSocket transport RPC (`rpc.readStagedReply`) and
+// Gorca's local owner-only profile migration / cutover management methods.
+var extensionPermissionTable = map[string]methodPermission{
+	"rpc.readStagedReply": permPublic,
+
+	// Profile migration & cutover rollback are strictly owner-only
+	"profile.discoverRoots":   permPairingAdmin,
+	"profile.previewImport":   permPairingAdmin,
+	"profile.runImport":       permPairingAdmin,
+	"profile.rollbackCutover": permPairingAdmin,
+	"profile.list":            permWorkspace,
+	"profile.setActive":       permPairingAdmin,
+	"remotes.list":            permHostAdmin,
+
+	// Compatibility desktop-control aliases tested in Phase 4
+	"desktop.controlStatus": permDesktopControl,
+	"desktop.getBounds":     permDesktopControl,
+	"desktop.click":         permDesktopControl,
+	"desktop.keypress":      permDesktopControl,
+}
+
+func permissionForMethod(method string) methodPermission {
+	if p, ok := extensionPermissionTable[method]; ok {
+		return p
+	}
+	if meta, ok := baselineRPCCatalog[method]; ok {
+		return meta.Permission
+	}
+	return permWorkspace
+}
+
+func isMobileAllowedMethod(method string) bool {
+	if method == "rpc.readStagedReply" {
+		return true
+	}
+	if meta, ok := baselineRPCCatalog[method]; ok {
+		return meta.MobileAllow
+	}
+	return false
+}
+
+// authorizeCallerForMethod enforces upstream `denyRpcMethodForCaller` (`rpc-caller-scope.ts`).
+// A nil `principal` indicates the verified local owner Unix/Named Pipe socket (`kind: 'owner'`).
+func authorizeCallerForMethod(principal *paired.Principal, method string) *orcarpc.RPCError {
+	if principal == nil {
+		return nil
+	}
+	perm := permissionForMethod(method)
+	if principal.Scope == "mobile" {
+		if !isMobileAllowedMethod(method) {
+			return rpcError("forbidden", fmt.Sprintf("Method '%s' is not available to mobile clients", method))
+		}
+		if principal.Delegated && perm == permPairingAdmin {
+			return rpcError("forbidden", fmt.Sprintf("Method '%s' is not available to a phone connected through a paired desktop", method))
+		}
+		return nil
+	}
+	if perm == permPublic {
+		return nil
+	}
+	if !runtimePairedStandardPerms[perm] && !principal.HasGrant(string(perm)) {
+		return rpcError("forbidden", fmt.Sprintf("Method '%s' needs the '%s' permission, which this paired client was not granted when it paired.", method, perm))
+	}
+	return nil
+}

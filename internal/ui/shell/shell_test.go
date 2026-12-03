@@ -136,3 +136,16 @@ func TestBuildSplitTreeFromSessionTabsSyncsGroupsAndHandles(t *testing.T) {
 		t.Fatalf("expected editor tab in g2, got %+v", root.Second.Tabs)
 	}
 }
+
+func TestSavedOnlyTerminalCannotAttachUsingSourceIdentity(t *testing.T) {
+	snap := &orcarpc.SessionTabsSnapshot{Tabs: []orcarpc.SessionTabItem{
+		{ID: "saved", Type: "terminal", Title: "Saved terminal", LeafID: "reused-id", SavedOnly: true},
+	}}
+	root, _ := buildSplitTreeFromSessionTabs("wt", snap, []orcarpc.TerminalInfo{
+		{Handle: "other-terminal", LeafID: "reused-id"},
+	})
+	tab := root.Tabs[0]
+	if tab.ID != "orca-saved" || !tab.SavedOnly || tab.TerminalHandle != "" || tab.RemoteTabID != "" {
+		t.Fatalf("saved tab acquired a runtime target: %+v", tab)
+	}
+}

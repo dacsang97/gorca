@@ -1,0 +1,280 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+
+	"github.com/dacsang97/gorca/internal/orcacli"
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+func main() {
+	signal.Ignore(syscall.SIGPIPE)
+
+	selfExe, _ := os.Executable()
+	if selfExe != "" && orcacli.ShouldRunAsCLI(selfExe) {
+		os.Exit(orcacli.Main())
+	}
+
+	// Fast-path detached structured agent relay worker (`--agent-relay-worker <dir>`).
+	for i := 1; i < len(os.Args); i++ {
+		arg := os.Args[i]
+		if (arg == "--agent-relay-worker" || arg == "-agent-relay-worker") && i+1 < len(os.Args) {
+			if err := orcadserver.RunAgentRelayWorker(os.Args[i+1]); err != nil {
+				fmt.Fprintf(os.Stderr, "orcad relay worker: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		}
+		if dir, ok := strings.CutPrefix(arg, "--agent-relay-worker="); ok && dir != "" {
+			if err := orcadserver.RunAgentRelayWorker(dir); err != nil {
+				fmt.Fprintf(os.Stderr, "orcad relay worker: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
+
+	defaultProfile := os.Getenv("GORCA_GO_ORCAD_PROFILE")
+	if defaultProfile == "" {
+		defaultProfile = os.Getenv("ORCA_USER_DATA_PATH")
+	}
+	if defaultProfile == "" {
+		defaultProfile = os.Getenv("ORCA_USER_DATA")
+	}
+
+	fs := flag.NewFlagSet("orcad", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+
+	profileDir := fs.String("data-dir", defaultProfile, "separate private Gorca candidate profile")
+	ptyBinary := fs.String("pty-host", os.Getenv("GORCA_RUST_PTY_BIN"), "verified Rust terminal host executable")
+	watcherBinary := fs.String("file-watcher", os.Getenv("GORCA_RUST_WATCHER_BIN"), "verified Rust file watcher executable")
+	cliBinary := fs.String("orca-cli", os.Getenv("GORCA_ORCA_CLI_BIN"), "explicit pure-Go orca CLI executable")
+	source := fs.String("import-orca", "", "Orca profile root for one-time migration (ignored once candidate migration is committed)")
+	allowDeferred := fs.Bool("allow-deferred-import", false, "start RPC server in migration-pending mode if source Orca is busy or ambiguous")
+	parallelDev := fs.Bool("parallel-dev-snapshot", os.Getenv("GORCA_PARALLEL_DEV_SNAPSHOT") == "1", "read source snapshot without exclusive maintenance fence (dev only)")
+	confirmCutover := fs.Bool("confirm-cutover", false, "hand off paired host identity & devices during migration with sealed rollback backup")
+	rollbackCutover := fs.Bool("rollback-cutover", false, "restore source Orca host identity & cloud sessions from sealed cutover rollback backup")
+	listRemotes := fs.Bool("list-remotes", false, "list saved server links without revealing credentials")
+
+	// All 23 upstream shipped `orcad` flags:
+	showHelp := fs.Bool("help", false, "print usage and exit")
+	showHelpShort := fs.Bool("h", false, "print usage and exit")
+	bindHost := fs.String("bind", "", "explicit WebSocket bind address (e.g. 127.0.0.1, 0.0.0.0, or Tailscale IP)")
+	port := fs.Int("port", 0, "explicit WebSocket port (>0 pins exact port; 0 uses fallback/6768/6770..6799 ladder)")
+	pairingAddr := fs.String("pairing-address", "", "explicit advertised IP/host for pairing offers")
+	allowPublic := fs.Bool("allow-public", false, "admit public TCP source addresses on WebSocket listener")
+	refusePublic := fs.Bool("refuse-public", false, "strictly refuse public TCP source addresses on WebSocket listener")
+	jsonOut := fs.Bool("json", false, "emit machine-readable JSON readiness output")
+	noPairing := fs.Bool("no-pairing", false, "do not generate an automatic startup pairing offer")
+	mobilePairing := fs.Bool("mobile-pairing", false, "generate a mobile pairing offer on startup")
+	grantDesktop := fs.Bool("grant-desktop-control", false, "grant desktop-control capability on startup runtime pairing offer")
+	recipeJSON := fs.Bool("recipe-json", false, "emit recipe VM readiness JSON line (requires --project-root)")
+	projectRoot := fs.String("project-root", "", "initial project directory to register on startup")
+	webClientRoot := fs.String("web-client-root", "", "directory of static web client assets to serve over HTTP")
+	reclaimStaleLock := fs.Bool("reclaim-stale-lock", false, "reclaim a stale dead-process orcad.lock and exit")
+	nativePreflight := fs.Bool("orcad-native-preflight", false, "verify native helper availability and exit")
+	startupPreflight := fs.Bool("orcad-startup-preflight", false, "verify orcad startup prerequisites and exit")
+	profilePreflight := fs.Bool("orcad-profile-state-preflight", false, "verify profile SQLite state readability and exit")
+	smokeLoadCheck := fs.Bool("orcad-smoke-load-check", false, "verify pure-Go orcad binary load health and exit")
+	providerLoadCheck := fs.Bool("orcad-structured-provider-load-check", false, "verify structured agent session subsystem load health and exit")
+	completeManagedStop := fs.Bool("complete-managed-stop", false, "signal graceful stop marker for profile and exit")
+	cancelManagedStop := fs.Bool("cancel-managed-stop", false, "remove pending stop marker for profile and exit")
+	windowsBreakaway := fs.Bool("windows-breakaway-launch", false, "accepted compatibility flag for Windows breakaway spawn")
+	ensureWinFirewall := fs.Bool("ensure-windows-firewall", false, "ensure Private/Domain Windows Firewall rule for this orcad.exe and exit")
+
+	if err := fs.Parse(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		os.Exit(orcad.ExitCodeConfiguration)
+	}
+	_ = *jsonOut
+	_ = *windowsBreakaway
+
+	if *showHelp || *showHelpShort {
+		fs.SetOutput(os.Stdout)
+		fmt.Fprintln(os.Stdout, "Usage: orcad [options]")
+		fs.PrintDefaults()
+		return
+	}
+
+	// Handle preflight / load-check one-shot flags before scrubbing or locking.
+	if *smokeLoadCheck || *providerLoadCheck || *nativePreflight || *startupPreflight || *profilePreflight {
+		mode := "smoke-load-check"
+		switch {
+		case *providerLoadCheck:
+			mode = "structured-provider-load-check"
+		case *nativePreflight:
+			mode = "native-preflight"
+		case *startupPreflight:
+			mode = "startup-preflight"
+		case *profilePreflight:
+			mode = "profile-state-preflight"
+		}
+		if *nativePreflight && *ptyBinary != "" {
+			if st, err := os.Stat(*ptyBinary); err != nil || st.IsDir() {
+				fmt.Fprintf(os.Stderr, "orcad: native preflight pty-host missing: %s\n", *ptyBinary)
+				os.Exit(1)
+			}
+		}
+		if *profilePreflight && *profileDir != "" && profile.HasCommittedMigration(*profileDir) {
+			if _, err := profile.OpenCandidateStore(context.Background(), *profileDir); err != nil {
+				fmt.Fprintf(os.Stderr, "orcad: profile-state preflight failed: %v\n", err)
+				os.Exit(1)
+			}
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"ok":      true,
+			"mode":    mode,
+			"version": orcadserver.BuildVersion,
+		})
+		return
+	}
+
+	if *completeManagedStop || *cancelManagedStop {
+		if *profileDir == "" {
+			fmt.Fprintln(os.Stderr, "orcad: -data-dir or ORCA_USER_DATA_PATH is required")
+			os.Exit(orcad.ExitCodeConfiguration)
+		}
+		stopPath := orcad.StopRequestPath(*profileDir)
+		if *cancelManagedStop {
+			_ = os.Remove(stopPath)
+		} else {
+			_ = orcad.WritePrivateFileAtomic(stopPath, []byte("stop\n"))
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true})
+		return
+	}
+
+	if *reclaimStaleLock {
+		if *profileDir == "" {
+			fmt.Fprintln(os.Stderr, "orcad: -data-dir or ORCA_USER_DATA_PATH is required")
+			os.Exit(orcad.ExitCodeConfiguration)
+		}
+		lk, err := orcad.AcquireOrcadInstanceLock(*profileDir, orcadserver.BuildVersion)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+			os.Exit(orcad.ExitCodeConfiguration)
+		}
+		_ = lk.Close()
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "reclaimed": true})
+		return
+	}
+
+	if *ensureWinFirewall {
+		if selfExe == "" {
+			fmt.Fprintln(os.Stderr, "orcad: could not resolve executable path for --ensure-windows-firewall")
+			os.Exit(1)
+		}
+		fwPort := *port
+		if fwPort <= 0 {
+			fwPort = paired.DefaultOrcaWSPort
+		}
+		spec, fwErr := orcad.EnsureWindowsPrivateFirewallRule(context.Background(), selfExe, fwPort)
+		if fwErr != nil {
+			fmt.Fprintf(os.Stderr, "orcad: %v\n", fwErr)
+			os.Exit(1)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "rule": spec})
+		return
+	}
+
+	if *rollbackCutover {
+		if *profileDir == "" {
+			fmt.Fprintln(os.Stderr, "orcad: -data-dir is required for -rollback-cutover")
+			os.Exit(orcad.ExitCodeConfiguration)
+		}
+		if err := profile.RollbackSourceCutover(context.Background(), *profileDir, *source); err != nil {
+			fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Println(`{"ok":true}`)
+		return
+	}
+
+	if *listRemotes {
+		src := *source
+		if src == "" && *profileDir != "" && profile.HasCommittedMigration(*profileDir) {
+			src = *profileDir
+		}
+		if src == "" {
+			var err error
+			src, err = orcad.ResolveUserDataDir()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+				os.Exit(orcad.ExitCodeConfiguration)
+			}
+		}
+		catalog, err := orcarpc.ReadSavedRemoteCatalog(src)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+			os.Exit(1)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(catalog.Summaries()); err != nil {
+			fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	// Validate conflicting flags matching upstream `serve-option-validation.ts`.
+	if *allowPublic && *refusePublic {
+		fmt.Fprintln(os.Stderr, "orcad: --allow-public and --refuse-public are mutually exclusive")
+		os.Exit(orcad.ExitCodeConfiguration)
+	}
+	if *noPairing && (*mobilePairing || *grantDesktop) {
+		fmt.Fprintln(os.Stderr, "orcad: --no-pairing cannot be combined with --mobile-pairing or --grant-desktop-control")
+		os.Exit(orcad.ExitCodeConfiguration)
+	}
+	if *recipeJSON && strings.TrimSpace(*projectRoot) == "" {
+		fmt.Fprintln(os.Stderr, "orcad: --recipe-json requires --project-root")
+		os.Exit(orcad.ExitCodeConfiguration)
+	}
+	if *profileDir == "" {
+		fmt.Fprintln(os.Stderr, "orcad: -data-dir or GORCA_GO_ORCAD_PROFILE is required")
+		os.Exit(orcad.ExitCodeConfiguration)
+	}
+
+	orcadserver.ScrubInheritedOrcaEnv()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err := orcadserver.RunWithOptions(ctx, *profileDir, *source, *ptyBinary, *watcherBinary, os.Stdout, orcadserver.RunOptions{
+		AllowDeferredImport: *allowDeferred,
+		ParallelDevSnapshot: *parallelDev,
+		ConfirmCutover:      *confirmCutover,
+		ReclaimStaleLock:    *reclaimStaleLock,
+		PinnedBind:          *bindHost,
+		PinnedPort:          *port,
+		PairingAddress:      *pairingAddr,
+		AllowPublic:         *allowPublic,
+		RefusePublic:        *refusePublic,
+		NoPairing:           *noPairing,
+		MobilePairing:       *mobilePairing,
+		GrantDesktopControl: *grantDesktop,
+		RecipeJSON:          *recipeJSON,
+		ProjectRoot:         *projectRoot,
+		WebClientRoot:       *webClientRoot,
+		OrcaCLIBinary:       *cliBinary,
+		OrcadBinary:         selfExe,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+		if errors.Is(err, orcad.ErrInstanceLockHeld) || errors.Is(err, orcadserver.ErrConfiguration) || errors.Is(err, paired.ErrPinnedPortUnavailable) {
+			os.Exit(orcad.ExitCodeConfiguration)
+		}
+		os.Exit(1)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -19,21 +20,17 @@ func (a *App) syncAllWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client
 		return
 	}
 	allTerms, _ := cl.TerminalList(ctx, "")
-	termsByWT := make(map[string][]orcarpc.TerminalInfo)
-	for _, t := range allTerms {
-		if t.WorktreeID != "" {
-			termsByWT[t.WorktreeID] = append(termsByWT[t.WorktreeID], t)
-		}
-	}
 	for i := range snaps {
 		snap := &snaps[i]
 		wtID := strings.TrimPrefix(snap.Worktree, "id:")
 		if wtID == "" {
 			continue
 		}
-		terms := termsByWT[wtID]
-		if len(terms) == 0 {
-			terms = allTerms
+		var terms []orcarpc.TerminalInfo
+		for _, t := range allTerms {
+			if t.WorktreeID != "" && workspace.WorktreeIDsEqual(t.WorktreeID, wtID) {
+				terms = append(terms, t)
+			}
 		}
 		a.applySessionTabsSnapshot(wtID, snap, terms)
 	}
@@ -70,21 +67,32 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	if a.Layout.Workspaces == nil {
 		a.Layout.Workspaces = make(map[string]*splittree.WorkspaceLayout)
 	}
+	storeKey := wtID
+	for existingKey := range a.Layout.Workspaces {
+		if workspace.WorktreeIDsEqual(existingKey, wtID) {
+			storeKey = existingKey
+			break
+		}
+	}
+	if workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) && a.Layout.ActiveWorkspaceID != "" {
+		storeKey = a.Layout.ActiveWorkspaceID
+	}
 	ws := &splittree.WorkspaceLayout{
 		Root:              root,
 		FocusedPaneID:     focusedPaneID,
 		RightPanelVisible: a.Layout.RightPanelVisible,
 		RightPanelSplit:   a.Layout.RightPanelSplit,
 	}
-	if prev, ok := a.Layout.Workspaces[wtID]; ok && prev != nil {
+	if prev, ok := a.Layout.Workspaces[storeKey]; ok && prev != nil {
 		ws.RightPanelVisible = prev.RightPanelVisible
 		if prev.RightPanelSplit >= 40 && prev.RightPanelSplit <= 85 {
 			ws.RightPanelSplit = prev.RightPanelSplit
 		}
 	}
-	a.Layout.Workspaces[wtID] = ws
+	a.Layout.Workspaces[storeKey] = ws
 	var activeTabsToActivate []splittree.Tab
-	if a.Layout.ActiveWorkspaceID == wtID {
+	if workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) {
+		a.Layout.ActiveWorkspaceID = storeKey
 		a.Layout.Root = ws.Root
 		a.Layout.FocusedPaneID = ws.FocusedPaneID
 		a.Layout.ZoomedPaneID = ""
@@ -126,6 +134,8 @@ func (a *App) activateTabContentAsync(tab splittree.Tab) {
 		if tab.SessionID != "" && a.Chats[tab.SessionID] == nil {
 			a.openChatTab(tab.WorktreeID, tab.SessionID, 1, "", tab.Title)
 		}
+	case splittree.TabBrowser:
+		a.ensureBrowserTabState(tab)
 	}
 }
 
@@ -326,6 +336,12 @@ func convertSessionTab(
 	}
 	switch st.Type {
 	case "terminal":
+		if st.SavedOnly {
+			tab.Kind = splittree.TabTerminal
+			tab.SavedOnly = true
+			tab.RemoteTabID, tab.LeafID = "", ""
+			return tab
+		}
 		tab.Kind = splittree.TabTerminal
 		if tab.Title == "" {
 			tab.Title = "Terminal"
@@ -361,6 +377,38 @@ func convertSessionTab(
 			tab.Kind = splittree.TabEditor
 			if tab.Title == "" && fp != "" {
 				tab.Title = path.Base(fp)
+			}
+		}
+	case "browser":
+		tab.Kind = splittree.TabBrowser
+		tab.URL = st.URL
+		tab.BrowserWorkspaceID = st.BrowserWorkspaceID
+		tab.ActivePageID = st.ActivePageID
+		if st.DocLocation != nil {
+			tab.DocFilePath = st.DocLocation.FilePath
+		}
+		if len(st.Pages) > 0 {
+			tab.BrowserPages = make([]splittree.BrowserPage, 0, len(st.Pages))
+			for _, pg := range st.Pages {
+				docFP := ""
+				if pg.DocLocation != nil {
+					docFP = pg.DocLocation.FilePath
+				}
+				tab.BrowserPages = append(tab.BrowserPages, splittree.BrowserPage{
+					ID:          pg.ID,
+					URL:         pg.URL,
+					Title:       pg.Title,
+					DocFilePath: docFP,
+				})
+			}
+		}
+		if tab.Title == "" {
+			if tab.DocFilePath != "" {
+				tab.Title = path.Base(tab.DocFilePath)
+			} else if tab.URL != "" {
+				tab.Title = tab.URL
+			} else {
+				tab.Title = "Browser"
 			}
 		}
 	default:

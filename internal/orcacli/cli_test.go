@@ -1,0 +1,151 @@
+package orcacli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPhase5CLISpecsParityAndPreDispatch(t *testing.T) {
+	refPath := filepath.Join("..", "..", "tests", "e2e", "testdata", "orcad-reference.json")
+	rawRef, err := os.ReadFile(refPath)
+	if err != nil {
+		t.Fatalf("read orcad-reference.json: %v", err)
+	}
+	var ref struct {
+		CLISpecs       []json.RawMessage `json:"cliSpecs"`
+		CLIPreDispatch []json.RawMessage `json:"cliPreDispatch"`
+		RPC            []struct {
+			Name string `json:"name"`
+		} `json:"rpc"`
+	}
+	if err := json.Unmarshal(rawRef, &ref); err != nil {
+		t.Fatalf("parse orcad-reference.json: %v", err)
+	}
+	if len(CommandSpecs) != len(ref.CLISpecs) {
+		t.Fatalf("CommandSpecs count mismatch: got %d, want %d", len(CommandSpecs), len(ref.CLISpecs))
+	}
+
+	// Verify every single one of the 447 CommandSpecs parses, validates, prints help, and maps cleanly!
+	for _, spec := range CommandSpecs {
+		var helpBuf bytes.Buffer
+		argv := append(append([]string(nil), spec.Path...), "--help")
+		if code := Run(context.Background(), argv, ".", strings.NewReader(""), &helpBuf, &helpBuf); code != 0 {
+			t.Fatalf("help failed for %v: exit=%d out=%s", spec.Path, code, helpBuf.String())
+		}
+		if helpBuf.Len() == 0 {
+			t.Fatalf("empty help output for %v", spec.Path)
+		}
+
+		parsed := NormalizeCommandPositionals(CommandSpecs, ParseArgs(spec.Path, CommandSpecs))
+		if vErr := ValidateCommandAndFlags(CommandSpecs, parsed); vErr != nil {
+			t.Fatalf("ValidateCommandAndFlags failed for %v: %v", spec.Path, vErr)
+		}
+		key := strings.Join(spec.Path, " ")
+		if key == "status" {
+			continue
+		}
+		method, _, localRes, mErr := mapCLICommandToRPC(key, parsed, ".", strings.NewReader(""))
+		if mErr != nil {
+			t.Fatalf("mapCLICommandToRPC failed for %q: %v", key, mErr)
+		}
+		if method == "" && localRes == nil {
+			t.Fatalf("mapCLICommandToRPC returned empty method and nil localRes for %q", key)
+		}
+	}
+
+	// Pre-dispatch: --version / -v
+	for _, flag := range []string{"--version", "-v"} {
+		var out, errBuf bytes.Buffer
+		if code := Run(context.Background(), []string{flag}, ".", nil, &out, &errBuf); code != 0 {
+			t.Fatalf("%s exit=%d stderr=%s", flag, code, errBuf.String())
+		}
+		if strings.TrimSpace(out.String()) != PinnedCLIVersion {
+			t.Fatalf("%s got %q, want %q", flag, strings.TrimSpace(out.String()), PinnedCLIVersion)
+		}
+	}
+
+	// Pre-dispatch: --orca-administrator-status
+	{
+		var out, errBuf bytes.Buffer
+		if code := Run(context.Background(), []string{"--orca-administrator-status"}, ".", nil, &out, &errBuf); code != 0 {
+			t.Fatalf("--orca-administrator-status exit=%d", code)
+		}
+		got := strings.TrimSpace(out.String())
+		if got != "elevated" && got != "unelevated" {
+			t.Fatalf("unexpected admin status %q", got)
+		}
+	}
+
+	// Pre-dispatch: agent-teams-tmux -V
+	{
+		var out, errBuf bytes.Buffer
+		if code := Run(context.Background(), []string{"agent-teams-tmux", "-V"}, ".", nil, &out, &errBuf); code != 0 {
+			t.Fatalf("agent-teams-tmux -V exit=%d", code)
+		}
+		if strings.TrimSpace(out.String()) != "tmux 3.4" {
+			t.Fatalf("unexpected tmux version %q", out.String())
+		}
+	}
+
+	// Pre-dispatch: claude-teams --help
+	{
+		var out, errBuf bytes.Buffer
+		if code := Run(context.Background(), []string{"claude-teams", "--help"}, ".", nil, &out, &errBuf); code != 0 {
+			t.Fatalf("claude-teams --help exit=%d", code)
+		}
+		if !strings.Contains(out.String(), "claude-teams") {
+			t.Fatalf("expected claude-teams help, got %q", out.String())
+		}
+	}
+
+	// Offline `status --json` vs human `status`
+	tmpProfile := t.TempDir()
+	t.Setenv("ORCA_USER_DATA_PATH", tmpProfile)
+	{
+		var out, errBuf bytes.Buffer
+		if code := Run(context.Background(), []string{"status", "--json"}, ".", nil, &out, &errBuf); code != 0 {
+			t.Fatalf("offline status --json should exit 0, got %d (%s)", code, errBuf.String())
+		}
+		var env struct {
+			OK     bool `json:"ok"`
+			Result struct {
+				Runtime struct {
+					Reachable bool   `json:"reachable"`
+					State     string `json:"state"`
+				} `json:"runtime"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &env); err != nil || !env.OK || env.Result.Runtime.Reachable || env.Result.Runtime.State != "not_running" {
+			t.Fatalf("unexpected offline status JSON: %s (err=%v)", out.String(), err)
+		}
+
+		out.Reset()
+		errBuf.Reset()
+		if code := Run(context.Background(), []string{"status"}, ".", nil, &out, &errBuf); code != 1 {
+			t.Fatalf("offline human status should exit 1, got %d", code)
+		}
+	}
+
+	// Exit codes (0, 1, 2 for plugin_invalid, 3 for approval_required / approval_stale) & concise orchestration error formatting
+	if got := CLIExitCode(newCLIError("plugin_invalid", "bad manifest", nil), []string{"plugin", "install"}); got != 2 {
+		t.Fatalf("plugin_invalid exit code = %d, want 2", got)
+	}
+	if got := CLIExitCode(newCLIError("approval_required", "needs consent", nil), []string{"plugin", "install"}); got != 3 {
+		t.Fatalf("approval_required exit code = %d, want 3", got)
+	}
+	if got := CLIExitCode(newCLIError("approval_stale", "stale fingerprint", nil), []string{"plugin", "consent"}); got != 3 {
+		t.Fatalf("approval_stale exit code = %d, want 3", got)
+	}
+	{
+		var out, errBuf bytes.Buffer
+		ReportCLIError(&out, &errBuf, newCLIError("invalid_argument", "worker missing\ndetail line", nil), true, []string{"orchestration", "worker", "show"}, false)
+		if !strings.Contains(out.String(), `"ok":false`) || !strings.Contains(errBuf.String(), "error: invalid_argument: worker missing") {
+			t.Fatalf("unexpected concise orchestration error output: stdout=%q stderr=%q", out.String(), errBuf.String())
+		}
+	}
+}

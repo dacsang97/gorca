@@ -1,9 +1,13 @@
 package orcad
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -15,7 +19,7 @@ const PrimaryRuntimeMetadataFile = "orca-runtime.json"
 
 // RuntimeTransport describes a transport entry inside orca-runtime.json.
 type RuntimeTransport struct {
-	Kind     string `json:"kind"`     // "unix" | "named-pipe" | "websocket"
+	Kind     string `json:"kind"` // "unix" | "named-pipe" | "websocket"
 	Endpoint string `json:"endpoint"`
 }
 
@@ -102,23 +106,32 @@ func ReadRuntimeMetadata(userDataDir string) (*RuntimeMetadata, error) {
 	if err := json.Unmarshal(data, &meta); err != nil {
 		return nil, fmt.Errorf("orcad: parse %s: %w", PrimaryRuntimeMetadataFile, err)
 	}
-	if meta.RuntimeID == "" {
-		return nil, errors.New("orcad: runtime metadata missing runtimeId")
+	if meta.RuntimeID == "" || meta.PID <= 0 || meta.StartedAt <= 0 {
+		return nil, errors.New("orcad: runtime metadata missing runtimeId, pid, or startedAt")
 	}
 	return &meta, nil
 }
 
-// EnsurePrivateDir creates dir with mode 0700 (owner rwx only, never 0600 which breaks POSIX traversal).
+// EnsurePrivateDir creates dir with owner-only permissions (0700 on Unix; protected owner DACL on Windows).
 func EnsurePrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return err
-		}
+	return restrictPathOwnerOnly(dir, true)
+}
+
+// RestrictPathOwnerOnly restricts an existing file or directory to the current OS owner
+// (0600/0700 on Unix; protected SY+BA+owner DACL on Windows).
+func RestrictPathOwnerOnly(path string, isDir bool) error {
+	return restrictPathOwnerOnly(path, isDir)
+}
+
+// ReadMachineIdentity returns the stable OS machine identity string (if available) for hostDescriptor HMAC binding.
+func ReadMachineIdentity() string {
+	if v := readMachineIdentity(); v != nil {
+		return *v
 	}
-	return nil
+	return ""
 }
 
 // IsTailnetIPv4 reports whether ip falls inside CGNAT / Tailscale 100.64.0.0/10.
@@ -161,95 +174,373 @@ func DetectTailscaleIPv4() string {
 	return ""
 }
 
-// BundledOrcadPaths holds resolved paths for launching orcad.js with its pinned Node runtime.
-type BundledOrcadPaths struct {
-	NodeBinary string
-	OrcadJS    string
-	Bundled    bool
+const NativeManifestFileName = "gorca-native-manifest.json"
+
+// NativeOrcadManifest seals the target OS/arch and SHA-256 digests of every staged native helper in `orcad/`.
+type NativeOrcadManifest struct {
+	SchemaVersion int               `json:"schemaVersion"`
+	Target        string            `json:"target"`
+	Version       string            `json:"version"`
+	Files         map[string]string `json:"files"`
 }
 
-// ResolveBundledOrcad locates orcad/orcad.js and its sibling runtimes/node-<sha256> executable
-// from searchDirs (e.g. mygo.PathResources, executable dir, dev ../orca-dacsang97/out).
-func ResolveBundledOrcad(searchDirs ...string) (BundledOrcadPaths, error) {
-	if envJS := strings.TrimSpace(os.Getenv("GORCA_ORCAD_JS")); envJS != "" {
-		nodeBin := strings.TrimSpace(os.Getenv("GORCA_NODE_BIN"))
-		if nodeBin == "" {
-			if pinned, ok := findSiblingNodeRuntime(filepath.Dir(envJS)); ok {
-				nodeBin = pinned
-			} else {
-				nodeBin = "node"
-			}
-		}
-		return BundledOrcadPaths{NodeBinary: nodeBin, OrcadJS: envJS}, nil
+// NativeOrcadBundle holds verified absolute paths to the pure-Go `orcad`, pure-Go `orca` CLI,
+// and Rust `orca-terminal-host` + `orca-sidecar` executables (zero Node/Bun).
+type NativeOrcadBundle struct {
+	Dir           string
+	OrcadBinary   string
+	OrcaCLIBinary string
+	PtyHostBinary string
+	WatcherBinary string
+	WebClientRoot string
+	Bundled       bool
+}
+
+// VerifyNativeOrcadBundle validates a staged `orcad/` (or `orcad-go/`) directory fail-closed:
+//   - refuses any legacy `orcad.js` or sibling `runtimes/node-*`
+//   - verifies regular-file executable presence and native binary header (PE x64 / Mach-O arm64)
+//   - verifies every SHA-256 digest in `gorca-native-manifest.json` (mandatory when `requireManifest == true`).
+func VerifyNativeOrcadBundle(dir string, requireManifest bool) (NativeOrcadBundle, error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return NativeOrcadBundle{}, err
+	}
+	st, err := os.Lstat(absDir)
+	if err != nil || !st.IsDir() {
+		return NativeOrcadBundle{}, fmt.Errorf("orcad: native bundle directory unavailable: %s", absDir)
+	}
+	// Anti-Node/JS guard: refuse if any JS bundle or Node/Bun runtime exists in absDir, parent Resources, or sibling runtimes!
+	if err := enforceZeroNodeJSBundleGuard(absDir); err != nil {
+		return NativeOrcadBundle{}, err
 	}
 
-	candidates := make([]string, 0, len(searchDirs)+4)
-	candidates = append(candidates, searchDirs...)
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	reqBins := []string{
+		"orcad" + ext,
+		"orca" + ext,
+		"orca-terminal-host" + ext,
+		"orca-sidecar" + ext,
+	}
+	reqLibs := []string(nil)
+	if runtime.GOOS == "windows" {
+		reqLibs = []string{
+			"conpty/conpty.dll",
+			"conpty/OpenConsole.exe",
+		}
+	}
+
+	for _, rel := range reqBins {
+		p, fi, sErr := LstatRegularNoSymlink(absDir, rel)
+		if sErr != nil {
+			return NativeOrcadBundle{}, fmt.Errorf("orcad: missing or invalid native helper %s: %w", rel, sErr)
+		}
+		if runtime.GOOS != "windows" && fi.Mode()&0o111 == 0 {
+			return NativeOrcadBundle{}, fmt.Errorf("orcad: native helper %s is not executable", rel)
+		}
+		if hErr := verifyNativeBinaryHeader(p, runtime.GOOS, runtime.GOARCH, true); hErr != nil {
+			return NativeOrcadBundle{}, hErr
+		}
+		if requireManifest && runtime.GOOS == "darwin" {
+			if cErr := VerifyDarwinCodesign(p); cErr != nil {
+				return NativeOrcadBundle{}, cErr
+			}
+		}
+	}
+	for _, rel := range reqLibs {
+		p, _, sErr := LstatRegularNoSymlink(absDir, rel)
+		if sErr != nil {
+			return NativeOrcadBundle{}, fmt.Errorf("orcad: missing required Windows ConPTY file %s: %w", rel, sErr)
+		}
+		mustExec := strings.HasSuffix(strings.ToLower(rel), ".exe")
+		if hErr := verifyNativeBinaryHeader(p, runtime.GOOS, runtime.GOARCH, mustExec); hErr != nil {
+			return NativeOrcadBundle{}, hErr
+		}
+	}
+
+	_, _, manStatErr := LstatRegularNoSymlink(absDir, NativeManifestFileName)
+	var manRaw []byte
+	var manErr error
+	if manStatErr != nil {
+		manErr = manStatErr
+	} else {
+		manRaw, manErr = os.ReadFile(filepath.Join(absDir, NativeManifestFileName))
+	}
+	var parsedManifest *NativeOrcadManifest
+	if manErr != nil {
+		if requireManifest || !errors.Is(manErr, os.ErrNotExist) {
+			return NativeOrcadBundle{}, fmt.Errorf("orcad: read %s: %w", NativeManifestFileName, manErr)
+		}
+	} else {
+		var man NativeOrcadManifest
+		if err := json.Unmarshal(manRaw, &man); err != nil || man.SchemaVersion != 1 || len(man.Files) == 0 {
+			return NativeOrcadBundle{}, fmt.Errorf("orcad: invalid %s", NativeManifestFileName)
+		}
+		wantTarget := runtime.GOOS + "-" + runtime.GOARCH
+		if man.Target != wantTarget {
+			return NativeOrcadBundle{}, fmt.Errorf("orcad: manifest target mismatch: got %q, want %q", man.Target, wantTarget)
+		}
+		allRequired := append([]string{}, reqBins...)
+		allRequired = append(allRequired, reqLibs...)
+		for _, rel := range allRequired {
+			relSlash := filepath.ToSlash(rel)
+			if strings.TrimSpace(man.Files[relSlash]) == "" {
+				return NativeOrcadBundle{}, fmt.Errorf("orcad: %s missing SHA-256 entry for %s", NativeManifestFileName, relSlash)
+			}
+		}
+		for relSlash, wantSHA := range man.Files {
+			fullPath, _, lErr := LstatRegularNoSymlink(absDir, relSlash)
+			if lErr != nil {
+				return NativeOrcadBundle{}, fmt.Errorf("orcad: unsafe or missing path %q in %s: %w", relSlash, NativeManifestFileName, lErr)
+			}
+			gotSigSHA, hErr := SignatureInvariantDigestHex(fullPath)
+			if hErr != nil {
+				return NativeOrcadBundle{}, fmt.Errorf("orcad: verify %s: %w", relSlash, hErr)
+			}
+			wantTrim := strings.TrimSpace(wantSHA)
+			if !strings.EqualFold(gotSigSHA, wantTrim) {
+				// Fallback check against raw whole-file SHA-256 in case an older manifest recorded raw bytes.
+				rawSHA, rErr := fileSHA256Hex(fullPath)
+				if rErr != nil || !strings.EqualFold(rawSHA, wantTrim) {
+					return NativeOrcadBundle{}, fmt.Errorf("orcad: SHA-256 mismatch for %s (got %s, want %s)", relSlash, gotSigSHA, wantTrim)
+				}
+			}
+		}
+		parsedManifest = &man
+	}
+
+	webRoot := ""
+	for _, relBase := range []string{"mobile-web", "out/mobile-web"} {
+		if _, _, wErr := LstatRegularNoSymlink(absDir, relBase+"/manifest.json"); wErr == nil {
+			cand := filepath.Join(absDir, filepath.FromSlash(relBase))
+			if parsedManifest != nil {
+				if err := verifyDirectoryCoveredByManifest(absDir, cand, parsedManifest.Files); err != nil {
+					return NativeOrcadBundle{}, err
+				}
+			}
+			webRoot = cand
+			break
+		}
+	}
+
+	return NativeOrcadBundle{
+		Dir:           absDir,
+		OrcadBinary:   filepath.Join(absDir, "orcad"+ext),
+		OrcaCLIBinary: filepath.Join(absDir, "orca"+ext),
+		PtyHostBinary: filepath.Join(absDir, "orca-terminal-host"+ext),
+		WatcherBinary: filepath.Join(absDir, "orca-sidecar"+ext),
+		WebClientRoot: webRoot,
+		Bundled:       manErr == nil,
+	}, nil
+}
+
+// ResolveBundledNativeOrcad locates a verified pure-Go `orcad/` (or `orcad-go/`) bundle
+// across `GORCA_ORCAD_BIN`, `searchDirs`, executable Resources, or workspace `resources/<os>-<arch>/`.
+func ResolveBundledNativeOrcad(requireManifest bool, searchDirs ...string) (NativeOrcadBundle, error) {
+	if !requireManifest {
+		if envBin := strings.TrimSpace(os.Getenv("GORCA_ORCAD_BIN")); envBin != "" {
+			return VerifyNativeOrcadBundle(filepath.Dir(envBin), false)
+		}
+	}
+	var bases []string
+	bases = append(bases, searchDirs...)
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
-		candidates = append(candidates,
+		bases = append(bases,
 			exeDir,
+			filepath.Join(exeDir, "resources"),
 			filepath.Join(exeDir, "..", "Resources"),
 		)
 	}
-	if cwd, err := os.Getwd(); err == nil {
-		candidates = append(candidates,
-			filepath.Join(cwd, "resources", runtime.GOOS+"-"+runtime.GOARCH),
-			filepath.Join(cwd, "..", "orca-dacsang97", "out"),
-			filepath.Join(cwd, "orca-dacsang97", "out"),
-			filepath.Join(cwd, "..", "ref", "orca", "out"),
-		)
-	}
-
-	for _, base := range candidates {
-		orcadDir := filepath.Join(base, "orcad")
-		orcadJS := filepath.Join(orcadDir, "orcad.js")
-		if info, err := os.Stat(orcadJS); err == nil && !info.IsDir() {
-			if pinned, ok := findSiblingNodeRuntime(orcadDir); ok {
-				return BundledOrcadPaths{
-					NodeBinary: pinned,
-					OrcadJS:    orcadJS,
-					Bundled:    true,
-				}, nil
-			}
-			return BundledOrcadPaths{
-				NodeBinary: "node",
-				OrcadJS:    orcadJS,
-				Bundled:    false,
-			}, nil
+	if !requireManifest {
+		if cwd, err := os.Getwd(); err == nil {
+			bases = append(bases, filepath.Join(cwd, "resources", runtime.GOOS+"-"+runtime.GOARCH))
 		}
 	}
-	return BundledOrcadPaths{}, errors.New("orcad: could not locate orcad/orcad.js in resources or workspace")
-}
-
-// findSiblingNodeRuntime checks <orcadDir>/.runtime-node or scans ../runtimes/node-*/(bin/node|node.exe).
-func findSiblingNodeRuntime(orcadDir string) (string, bool) {
-	runtimesDir := filepath.Join(orcadDir, "..", "runtimes")
-	nodeRel := filepath.Join("bin", "node")
-	if runtime.GOOS == "windows" {
-		nodeRel = "node.exe"
-	}
-	if marker, err := os.ReadFile(filepath.Join(orcadDir, ".runtime-node")); err == nil {
-		sha := strings.TrimSpace(string(marker))
-		if sha != "" {
-			candidate := filepath.Join(runtimesDir, "node-"+sha, nodeRel)
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-				return candidate, true
-			}
-		}
-	}
-	entries, err := os.ReadDir(runtimesDir)
-	if err != nil {
-		return "", false
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "node-") {
+	var lastErr error
+	for _, base := range bases {
+		if strings.TrimSpace(base) == "" {
 			continue
 		}
-		candidate := filepath.Join(runtimesDir, entry.Name(), nodeRel)
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, true
+		for _, sub := range []string{"orcad", "orcad-go", "."} {
+			candDir := filepath.Join(base, sub)
+			if st, err := os.Stat(candDir); err != nil || !st.IsDir() {
+				continue
+			}
+			b, vErr := VerifyNativeOrcadBundle(candDir, requireManifest)
+			if vErr == nil {
+				return b, nil
+			}
+			lastErr = vErr
 		}
 	}
-	return "", false
+	if lastErr != nil {
+		return NativeOrcadBundle{}, lastErr
+	}
+	return NativeOrcadBundle{}, errors.New("orcad: could not locate verified native Go orcad bundle in resources")
+}
+
+func fileSHA256Hex(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func enforceZeroNodeJSBundleGuard(absDir string) error {
+	checkEntryName := func(name string, inMobileWeb bool) error {
+		low := strings.ToLower(name)
+		if low == "orcad.js" || low == "node" || low == "node.exe" || low == "bun" || low == "bun.exe" {
+			return fmt.Errorf("orcad: refused legacy JS bundle/runtime %s in %s", name, absDir)
+		}
+		if !inMobileWeb && (strings.HasSuffix(low, ".cjs") || strings.HasSuffix(low, ".mjs")) {
+			return fmt.Errorf("orcad: refused legacy JS module %s in %s", name, absDir)
+		}
+		return nil
+	}
+	if entries, err := os.ReadDir(absDir); err == nil {
+		for _, ent := range entries {
+			if err := checkEntryName(ent.Name(), false); err != nil {
+				return err
+			}
+		}
+	}
+	if parentEntries, pErr := os.ReadDir(filepath.Join(absDir, "..")); pErr == nil {
+		for _, ent := range parentEntries {
+			low := strings.ToLower(ent.Name())
+			if low == "node" || low == "node.exe" || low == "bun" || low == "bun.exe" || low == "orcad.js" {
+				return fmt.Errorf("orcad: refused legacy JS runtime %s alongside %s", ent.Name(), absDir)
+			}
+		}
+	}
+	if rtEntries, rtErr := os.ReadDir(filepath.Join(absDir, "..", "runtimes")); rtErr == nil {
+		for _, ent := range rtEntries {
+			low := strings.ToLower(ent.Name())
+			if strings.HasPrefix(low, "node") || strings.HasPrefix(low, "bun") {
+				return fmt.Errorf("orcad: refused legacy JS runtime %s alongside %s", ent.Name(), absDir)
+			}
+		}
+	}
+	return nil
+}
+
+func verifyDirectoryCoveredByManifest(absRoot, subDir string, manifestFiles map[string]string) error {
+	return filepath.WalkDir(subDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("orcad: symlink refused inside %s", p)
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, rErr := filepath.Rel(absRoot, p)
+		if rErr != nil {
+			return rErr
+		}
+		relSlash := filepath.ToSlash(rel)
+		if strings.TrimSpace(manifestFiles[relSlash]) == "" {
+			return fmt.Errorf("orcad: unsealed file %s missing from %s", relSlash, NativeManifestFileName)
+		}
+		return nil
+	})
+}
+
+func verifyNativeBinaryHeader(path, goos, goarch string, mustBeExecutable bool) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var hdr [512]byte
+	n, err := io.ReadFull(f, hdr[:])
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return err
+	}
+	switch goos {
+	case "windows":
+		if n < 64 || hdr[0] != 'M' || hdr[1] != 'Z' {
+			return fmt.Errorf("orcad: %s is not a valid Windows PE image", filepath.Base(path))
+		}
+		peOff := int(binary.LittleEndian.Uint32(hdr[0x3C:0x40]))
+		var peHdr [24]byte
+		if peOff < 0 || func() error { _, rErr := f.ReadAt(peHdr[:], int64(peOff)); return rErr }() != nil {
+			return fmt.Errorf("orcad: %s unreadable PE header", filepath.Base(path))
+		}
+		if peHdr[0] != 'P' || peHdr[1] != 'E' || peHdr[2] != 0 || peHdr[3] != 0 {
+			return fmt.Errorf("orcad: %s missing PE\\0\\0 signature", filepath.Base(path))
+		}
+		machine := binary.LittleEndian.Uint16(peHdr[4:6])
+		if goarch == "amd64" && machine != 0x8664 {
+			return fmt.Errorf("orcad: %s PE machine is 0x%04x, want x64 (0x8664)", filepath.Base(path), machine)
+		}
+		chars := binary.LittleEndian.Uint16(peHdr[22:24])
+		if chars&peImageFileExec == 0 {
+			return fmt.Errorf("orcad: %s is not an executable PE image", filepath.Base(path))
+		}
+		if mustBeExecutable && chars&peImageFileDLL != 0 {
+			return fmt.Errorf("orcad: %s is a DLL, expected executable PE image", filepath.Base(path))
+		}
+	case "darwin":
+		if n < 32 {
+			return fmt.Errorf("orcad: %s is too short to be a Mach-O binary", filepath.Base(path))
+		}
+		magicLE := binary.LittleEndian.Uint32(hdr[0:4])
+		magicBE := binary.BigEndian.Uint32(hdr[0:4])
+		wantCPU := uint32(0x0100000c) // CPU_TYPE_ARM64
+		if goarch == "amd64" {
+			wantCPU = 0x01000007 // CPU_TYPE_X86_64
+		}
+		if magicBE == machOFatMagicBE {
+			nArch := int(binary.BigEndian.Uint32(hdr[4:8]))
+			if nArch <= 0 || nArch > 16 || n < 8+nArch*20 {
+				return fmt.Errorf("orcad: %s invalid Universal Mach-O header", filepath.Base(path))
+			}
+			matchedSlice := false
+			for i := 0; i < nArch; i++ {
+				ent := hdr[8+i*20 : 8+(i+1)*20]
+				cpu := binary.BigEndian.Uint32(ent[0:4])
+				sOff := int64(binary.BigEndian.Uint32(ent[8:12]))
+				if cpu == wantCPU {
+					var subHdr [32]byte
+					if _, rErr := f.ReadAt(subHdr[:], sOff); rErr != nil {
+						return fmt.Errorf("orcad: %s unreadable Mach-O slice", filepath.Base(path))
+					}
+					if binary.LittleEndian.Uint32(subHdr[0:4]) != machOMagic64 {
+						return fmt.Errorf("orcad: %s fat slice is not 64-bit Mach-O", filepath.Base(path))
+					}
+					if mustBeExecutable && binary.LittleEndian.Uint32(subHdr[12:16]) != machOFileTypeExec {
+						return fmt.Errorf("orcad: %s Mach-O slice is not MH_EXECUTE", filepath.Base(path))
+					}
+					matchedSlice = true
+					break
+				}
+			}
+			if !matchedSlice {
+				return fmt.Errorf("orcad: %s Universal Mach-O missing %s slice", filepath.Base(path), goarch)
+			}
+			return nil
+		}
+		if magicLE != machOMagic64 {
+			return fmt.Errorf("orcad: %s is not a 64-bit Mach-O binary (magic 0x%x)", filepath.Base(path), magicLE)
+		}
+		cpuType := binary.LittleEndian.Uint32(hdr[4:8])
+		if cpuType != wantCPU {
+			return fmt.Errorf("orcad: %s Mach-O cputype is 0x%x, want 0x%x", filepath.Base(path), cpuType, wantCPU)
+		}
+		fileType := binary.LittleEndian.Uint32(hdr[12:16])
+		if mustBeExecutable && fileType != machOFileTypeExec {
+			return fmt.Errorf("orcad: %s Mach-O filetype is 0x%x, want MH_EXECUTE (0x2)", filepath.Base(path), fileType)
+		}
+	}
+	return nil
 }

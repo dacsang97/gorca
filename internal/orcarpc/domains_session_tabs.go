@@ -20,23 +20,43 @@ type TabGroupLayoutNode struct {
 	Ratio     float64             `json:"ratio,omitempty"`
 }
 
+type BrowserDocLocation struct {
+	Kind       string `json:"kind"`
+	WorktreeID string `json:"worktreeId"`
+	FilePath   string `json:"filePath"`
+}
+
+type BrowserPageItem struct {
+	ID          string              `json:"id"`
+	WorkspaceID string              `json:"workspaceId,omitempty"`
+	WorktreeID  string              `json:"worktreeId,omitempty"`
+	URL         string              `json:"url"`
+	Title       string              `json:"title,omitempty"`
+	DocLocation *BrowserDocLocation `json:"docLocation,omitempty"`
+}
+
 type SessionTabItem struct {
-	Type         string `json:"type"` // "terminal" | "file" | "markdown" | "agent-session" | "browser"
-	ID           string `json:"id"`
-	Title        string `json:"title,omitempty"`
-	CustomTitle  string `json:"customTitle,omitempty"`
-	ParentTabID  string `json:"parentTabId,omitempty"`
-	LeafID       string `json:"leafId,omitempty"`
-	PtyID        string `json:"ptyId,omitempty"`
-	FilePath     string `json:"filePath,omitempty"`
-	RelativePath string `json:"relativePath,omitempty"`
-	Mode         string `json:"mode,omitempty"`       // "edit" | "diff" | "markdown-preview"
-	DiffSource   string `json:"diffSource,omitempty"` // "staged" | "unstaged"
-	SessionID    string `json:"sessionId,omitempty"`
-	Agent        string `json:"agent,omitempty"`
-	URL          string `json:"url,omitempty"`
-	IsDirty      bool   `json:"isDirty,omitempty"`
-	IsActive     bool   `json:"isActive,omitempty"`
+	Type               string              `json:"type"` // "terminal" | "file" | "markdown" | "agent-session" | "browser"
+	ID                 string              `json:"id"`
+	Title              string              `json:"title,omitempty"`
+	CustomTitle        string              `json:"customTitle,omitempty"`
+	ParentTabID        string              `json:"parentTabId,omitempty"`
+	LeafID             string              `json:"leafId,omitempty"`
+	PtyID              string              `json:"ptyId,omitempty"`
+	FilePath           string              `json:"filePath,omitempty"`
+	RelativePath       string              `json:"relativePath,omitempty"`
+	Mode               string              `json:"mode,omitempty"`       // "edit" | "diff" | "markdown-preview"
+	DiffSource         string              `json:"diffSource,omitempty"` // "staged" | "unstaged"
+	SessionID          string              `json:"sessionId,omitempty"`
+	Agent              string              `json:"agent,omitempty"`
+	URL                string              `json:"url,omitempty"`
+	BrowserWorkspaceID string              `json:"browserWorkspaceId,omitempty"`
+	ActivePageID       string              `json:"activePageId,omitempty"`
+	Pages              []BrowserPageItem   `json:"pages,omitempty"`
+	DocLocation        *BrowserDocLocation `json:"docLocation,omitempty"`
+	IsDirty            bool                `json:"isDirty,omitempty"`
+	IsActive           bool                `json:"isActive,omitempty"`
+	SavedOnly          bool                `json:"savedOnly,omitempty"` // metadata imported without an activatable runtime session
 }
 
 // EffectiveTerminalHandle returns the terminal handle usable with terminal.multiplex.
@@ -50,16 +70,16 @@ func (t SessionTabItem) DisplayTitle() string {
 }
 
 type SessionTabsSnapshot struct {
-	Worktree          string              `json:"worktree"`
-	PublicationEpoch  string              `json:"publicationEpoch,omitempty"`
-	SnapshotVersion   int                 `json:"snapshotVersion,omitempty"`
-	ActiveGroupID     string              `json:"activeGroupId,omitempty"`
-	ActiveTabID       string              `json:"activeTabId,omitempty"`
-	ActiveTabType     string              `json:"activeTabType,omitempty"`
-	TabGroups         []SessionTabGroup   `json:"tabGroups,omitempty"`
-	TabGroupLayout    *TabGroupLayoutNode `json:"tabGroupLayout,omitempty"`
-	Tabs              []SessionTabItem    `json:"tabs,omitempty"`
-	Removed           bool                `json:"removed,omitempty"`
+	Worktree         string              `json:"worktree"`
+	PublicationEpoch string              `json:"publicationEpoch,omitempty"`
+	SnapshotVersion  int                 `json:"snapshotVersion,omitempty"`
+	ActiveGroupID    string              `json:"activeGroupId,omitempty"`
+	ActiveTabID      string              `json:"activeTabId,omitempty"`
+	ActiveTabType    string              `json:"activeTabType,omitempty"`
+	TabGroups        []SessionTabGroup   `json:"tabGroups,omitempty"`
+	TabGroupLayout   *TabGroupLayoutNode `json:"tabGroupLayout,omitempty"`
+	Tabs             []SessionTabItem    `json:"tabs,omitempty"`
+	Removed          bool                `json:"removed,omitempty"`
 }
 
 func (c *Client) SessionTabsList(ctx context.Context, worktreeID string) (*SessionTabsSnapshot, error) {
@@ -134,6 +154,42 @@ func (c *Client) SessionTabsCreateTerminal(ctx context.Context, worktreeID strin
 		return nil, err
 	}
 	return res.Tab, nil
+}
+
+func (c *Client) SessionTabsCreateBrowser(ctx context.Context, worktreeID, url, title, targetGroupID string) (*SessionTabItem, error) {
+	params := map[string]any{
+		"worktree": WorktreeSelector(worktreeID),
+		"url":      url,
+		"title":    title,
+		"activate": true,
+	}
+	if targetGroupID != "" {
+		params["targetGroupId"] = targetGroupID
+	}
+	var res struct {
+		Tab *SessionTabItem `json:"tab"`
+	}
+	if err := c.Call(ctx, "session.tabs.createBrowser", params, &res); err != nil {
+		return nil, err
+	}
+	return res.Tab, nil
+}
+
+func (c *Client) SessionTabsUpdateBrowser(ctx context.Context, worktreeID, tabID, url, title, activePageID string) error {
+	params := map[string]any{
+		"worktree": WorktreeSelector(worktreeID),
+		"tabId":    tabID,
+	}
+	if url != "" {
+		params["url"] = url
+	}
+	if title != "" {
+		params["title"] = title
+	}
+	if activePageID != "" {
+		params["activePageId"] = activePageID
+	}
+	return c.Call(ctx, "session.tabs.updateBrowser", params, nil)
 }
 
 func (c *Client) SessionTabsSubscribeAll(ctx context.Context) (<-chan json.RawMessage, error) {

@@ -1,0 +1,938 @@
+package orcadserver
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+func (c catalog) dispatchTabs(req localrpc.Request) (any, *orcarpc.RPCError) {
+	return c.dispatchTabsCtx(context.Background(), req)
+}
+
+func (c catalog) dispatchTabsCtx(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+	switch req.Method {
+	case "session.tabs.list":
+		var params struct {
+			Worktree string `json:"worktree"`
+		}
+		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || params.Worktree == "" {
+			return nil, rpcError("invalid_argument", "An explicit worktree ID is required")
+		}
+		wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(params.Worktree, "id:"))
+		return c.savedTabsSnapshot(wt), nil
+
+	case "session.tabs.listAll":
+		if len(req.Params) != 0 {
+			var params map[string]json.RawMessage
+			if json.Unmarshal(req.Params, &params) != nil || len(params) != 0 {
+				return nil, rpcError("invalid_argument", "session.tabs.listAll takes no parameters")
+			}
+		}
+		keys := c.savedTabWorktrees()
+		snapshots := make([]orcarpc.SessionTabsSnapshot, 0, len(keys))
+		for _, key := range keys {
+			snapshots = append(snapshots, c.savedTabsSnapshot(key))
+		}
+		return snapshots, nil
+
+	case "session.tabs.activate":
+		return c.mutateActivateTab(ctx, req.Params)
+
+	case "session.tabs.close":
+		return c.mutateCloseTab(ctx, req.Params)
+
+	case "session.tabs.createTerminal":
+		return c.mutateCreateTerminalTab(ctx, req.Params)
+
+	case "session.tabs.createBrowser":
+		return c.mutateCreateBrowserTab(ctx, req.Params)
+
+	case "session.tabs.updateBrowser":
+		return c.mutateUpdateBrowserTab(ctx, req.Params)
+
+	default:
+		return nil, rpcError("method_not_found", "Unknown method: "+req.Method)
+	}
+}
+
+func (c catalog) canonicalSavedWorktreeKey(selector string) string {
+	for _, existing := range c.savedTabWorktrees() {
+		if workspace.WorktreeIDsEqual(existing, selector) {
+			return existing
+		}
+	}
+	return selector
+}
+
+func (c catalog) savedTabWorktrees() []string {
+	ws := c.currentWorkspace()
+	keys := make(map[string]struct{})
+	collectSessionKeys := func(session profile.WorkspaceSession) {
+		addMapKeys(keys, session.SavedTerminalTabs)
+		addMapKeys(keys, session.SavedUnifiedTabs)
+		addMapKeys(keys, session.SavedTabGroups)
+		addMapKeys(keys, session.SavedTabGroupLayouts)
+		addMapKeys(keys, session.OpenFilesByWorktree)
+		addMapKeys(keys, session.BrowserTabsByWorktree)
+		addMapKeys(keys, session.ActiveGroupIDByWorktree)
+		addMapKeys(keys, session.ActiveTabIDByWorktree)
+	}
+	collectSessionKeys(ws.WorkspaceSession)
+	if localHostSess, ok := ws.WorkspaceSessionsByHostID["local"]; ok {
+		collectSessionKeys(localHostSess)
+	}
+	out := make([]string, 0, len(keys))
+	var deduped []string
+	for key := range keys {
+		if key != "" {
+			out = append(out, key)
+		}
+	}
+	sort.Strings(out)
+	for _, key := range out {
+		dup := false
+		for _, existing := range deduped {
+			if workspace.WorktreeIDsEqual(existing, key) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			deduped = append(deduped, key)
+		}
+	}
+	return deduped
+}
+
+func addMapKeys[V any](target map[string]struct{}, source map[string]V) {
+	for key := range source {
+		target[key] = struct{}{}
+	}
+}
+
+func lookupSliceByWorktree[T any](m map[string][]T, wt string) []T {
+	if v, ok := m[wt]; ok && len(v) > 0 {
+		return v
+	}
+	var merged []T
+	for k, v := range m {
+		if workspace.WorktreeIDsEqual(k, wt) {
+			merged = append(merged, v...)
+		}
+	}
+	return merged
+}
+
+func lookupValueByWorktree[V any](m map[string]V, wt string) (V, bool) {
+	if v, ok := m[wt]; ok {
+		return v, true
+	}
+	for k, v := range m {
+		if workspace.WorktreeIDsEqual(k, wt) {
+			return v, true
+		}
+	}
+	var zero V
+	return zero, false
+}
+
+func mergeLocalWorkspaceSession(ws profile.Workspace) profile.WorkspaceSession {
+	primary := ws.WorkspaceSession
+	localSess, hasLocal := ws.WorkspaceSessionsByHostID["local"]
+	if !hasLocal {
+		return primary
+	}
+	if len(primary.SavedUnifiedTabs) == 0 && len(localSess.SavedUnifiedTabs) > 0 {
+		primary.SavedUnifiedTabs = localSess.SavedUnifiedTabs
+	}
+	if len(primary.SavedTerminalTabs) == 0 && len(localSess.SavedTerminalTabs) > 0 {
+		primary.SavedTerminalTabs = localSess.SavedTerminalTabs
+	}
+	if len(primary.SavedTabGroups) == 0 && len(localSess.SavedTabGroups) > 0 {
+		primary.SavedTabGroups = localSess.SavedTabGroups
+	}
+	if len(primary.SavedTabGroupLayouts) == 0 && len(localSess.SavedTabGroupLayouts) > 0 {
+		primary.SavedTabGroupLayouts = localSess.SavedTabGroupLayouts
+	}
+	if len(primary.OpenFilesByWorktree) == 0 && len(localSess.OpenFilesByWorktree) > 0 {
+		primary.OpenFilesByWorktree = localSess.OpenFilesByWorktree
+	}
+	if len(primary.BrowserTabsByWorktree) == 0 && len(localSess.BrowserTabsByWorktree) > 0 {
+		primary.BrowserTabsByWorktree = localSess.BrowserTabsByWorktree
+	}
+	if len(primary.BrowserPagesByWorkspace) == 0 && len(localSess.BrowserPagesByWorkspace) > 0 {
+		primary.BrowserPagesByWorkspace = localSess.BrowserPagesByWorkspace
+	}
+	if len(primary.ActiveGroupIDByWorktree) == 0 && len(localSess.ActiveGroupIDByWorktree) > 0 {
+		primary.ActiveGroupIDByWorktree = localSess.ActiveGroupIDByWorktree
+	}
+	if len(primary.ActiveTabIDByWorktree) == 0 && len(localSess.ActiveTabIDByWorktree) > 0 {
+		primary.ActiveTabIDByWorktree = localSess.ActiveTabIDByWorktree
+	}
+	if primary.ActiveWorktreeID == nil && localSess.ActiveWorktreeID != nil {
+		primary.ActiveWorktreeID = localSess.ActiveWorktreeID
+	}
+	if primary.ActiveTabID == nil && localSess.ActiveTabID != nil {
+		primary.ActiveTabID = localSess.ActiveTabID
+	}
+	return primary
+}
+
+func (c catalog) savedTabsSnapshot(worktree string) orcarpc.SessionTabsSnapshot {
+	session := mergeLocalWorkspaceSession(c.currentWorkspace())
+	unified := lookupSliceByWorktree(session.SavedUnifiedTabs, worktree)
+	openFiles := lookupSliceByWorktree(session.OpenFilesByWorktree, worktree)
+	files := make(map[string]profile.SessionOpenFile, len(openFiles))
+	for _, file := range openFiles {
+		files[file.FilePath] = file
+	}
+	browserList := lookupSliceByWorktree(session.BrowserTabsByWorktree, worktree)
+	browsers := make(map[string]profile.SessionBrowserTab, len(browserList))
+	for _, browser := range browserList {
+		browsers[browser.ID] = browser
+	}
+
+	itemsByID := make(map[string]orcarpc.SessionTabItem, len(unified))
+	for _, tab := range unified {
+		if !workspace.WorktreeIDsEqual(tab.WorktreeID, worktree) {
+			continue
+		}
+		item, ok := savedTabItem(tab, files, browsers, session.BrowserPagesByWorkspace)
+		if ok {
+			itemsByID[item.ID] = item
+		}
+	}
+	if len(unified) == 0 {
+		for _, tab := range lookupSliceByWorktree(session.SavedTerminalTabs, worktree) {
+			if workspace.WorktreeIDsEqual(tab.WorktreeID, worktree) {
+				itemsByID[tab.ID] = orcarpc.SessionTabItem{Type: "terminal", ID: tab.ID, Title: terminalTitle(tab), SavedOnly: true}
+			}
+		}
+	}
+
+	groups, orderedIDs := savedGroups(lookupSliceByWorktree(session.SavedTabGroups, worktree), itemsByID)
+	seen := make(map[string]bool, len(itemsByID))
+	items := make([]orcarpc.SessionTabItem, 0, len(itemsByID))
+	for _, id := range orderedIDs {
+		if item, ok := itemsByID[id]; ok && !seen[id] {
+			seen[id] = true
+			items = append(items, item)
+		}
+	}
+	for _, tab := range unified {
+		if item, ok := itemsByID[tab.ID]; ok && !seen[tab.ID] {
+			seen[tab.ID] = true
+			items = append(items, item)
+		}
+	}
+	if len(items) < len(itemsByID) {
+		rest := make([]string, 0, len(itemsByID)-len(items))
+		for id := range itemsByID {
+			if !seen[id] {
+				rest = append(rest, id)
+			}
+		}
+		sort.Strings(rest)
+		for _, id := range rest {
+			items = append(items, itemsByID[id])
+		}
+	}
+
+	rawActiveGroup, _ := lookupValueByWorktree(session.ActiveGroupIDByWorktree, worktree)
+	activeGroup := savedString(rawActiveGroup)
+	if !containsGroup(groups, activeGroup) {
+		activeGroup = ""
+		if len(groups) > 0 {
+			activeGroup = groups[0].ID
+		}
+	}
+	rawActiveTab, _ := lookupValueByWorktree(session.ActiveTabIDByWorktree, worktree)
+	activeTab := savedString(rawActiveTab)
+	if activeTab == "" && session.ActiveWorktreeID != nil && workspace.WorktreeIDsEqual(*session.ActiveWorktreeID, worktree) && session.ActiveTabID != nil {
+		activeTab = *session.ActiveTabID
+	}
+	if _, ok := itemsByID[activeTab]; !ok {
+		activeTab = ""
+		for _, group := range groups {
+			if group.ID == activeGroup {
+				activeTab = group.ActiveTabID
+				break
+			}
+		}
+	}
+	activeType := ""
+	for i := range items {
+		items[i].IsActive = items[i].ID == activeTab
+		if items[i].IsActive {
+			activeType = items[i].Type
+		}
+	}
+
+	var layout *orcarpc.TabGroupLayoutNode
+	if saved, ok := lookupValueByWorktree(session.SavedTabGroupLayouts, worktree); ok {
+		allowed := make(map[string]bool, len(groups))
+		for _, group := range groups {
+			allowed[group.ID] = true
+		}
+		layout = savedLayout(&saved, allowed)
+	}
+	return orcarpc.SessionTabsSnapshot{
+		Worktree: worktree, PublicationEpoch: "saved", SnapshotVersion: 1,
+		ActiveGroupID: activeGroup, ActiveTabID: activeTab, ActiveTabType: activeType,
+		TabGroups: groups, TabGroupLayout: layout, Tabs: items,
+	}
+}
+
+func savedTabItem(
+	tab profile.SessionUnifiedTab,
+	files map[string]profile.SessionOpenFile,
+	browsers map[string]profile.SessionBrowserTab,
+	pagesByWorkspace map[string][]profile.SessionBrowserPage,
+) (orcarpc.SessionTabItem, bool) {
+	title := savedLabel(tab)
+	item := orcarpc.SessionTabItem{ID: tab.ID, Title: title}
+	switch tab.ContentType {
+	case "terminal":
+		item.Type = "terminal"
+		item.SavedOnly = true
+		if item.Title == "" {
+			item.Title = "Terminal"
+		}
+		// A restored terminal is deliberately dormant: no pty, pane, parent-tab,
+		// process, relay, or remote-session identity crosses profile boundaries.
+		return item, true
+	case "editor":
+		file, ok := files[tab.EntityID]
+		if !ok {
+			return orcarpc.SessionTabItem{}, false
+		}
+		item.Type, item.FilePath, item.RelativePath, item.Mode = "file", file.FilePath, file.RelativePath, "edit"
+		if file.Language == "markdown" {
+			item.Type = "markdown"
+		}
+		if item.Title == "" {
+			item.Title = filepath.Base(firstNonempty(file.RelativePath, file.FilePath))
+		}
+		return item, true
+	case "browser":
+		browser, ok := browsers[tab.EntityID]
+		if !ok {
+			return orcarpc.SessionTabItem{}, false
+		}
+		item.Type = "browser"
+		item.BrowserWorkspaceID = browser.ID
+		item.URL = browser.URL
+		if browser.DocLocation != nil {
+			item.DocLocation = &orcarpc.BrowserDocLocation{
+				Kind:       browser.DocLocation.Kind,
+				WorktreeID: browser.DocLocation.WorktreeID,
+				FilePath:   browser.DocLocation.FilePath,
+			}
+		}
+		if pages := pagesByWorkspace[browser.ID]; len(pages) > 0 {
+			item.Pages = make([]orcarpc.BrowserPageItem, 0, len(pages))
+			activePageID := ""
+			if browser.ActivePageID != nil {
+				activePageID = *browser.ActivePageID
+			}
+			for _, pg := range pages {
+				var dl *orcarpc.BrowserDocLocation
+				if pg.DocLocation != nil {
+					dl = &orcarpc.BrowserDocLocation{
+						Kind:       pg.DocLocation.Kind,
+						WorktreeID: pg.DocLocation.WorktreeID,
+						FilePath:   pg.DocLocation.FilePath,
+					}
+				}
+				item.Pages = append(item.Pages, orcarpc.BrowserPageItem{
+					ID:          pg.ID,
+					WorkspaceID: pg.WorkspaceID,
+					WorktreeID:  pg.WorktreeID,
+					URL:         pg.URL,
+					Title:       pg.Title,
+					DocLocation: dl,
+				})
+				if (activePageID != "" && pg.ID == activePageID) || (activePageID == "" && len(item.Pages) == 1) {
+					item.ActivePageID = pg.ID
+					if pg.URL != "" || dl != nil {
+						item.URL = pg.URL
+						item.DocLocation = dl
+					}
+					if title == "" && pg.Title != "" {
+						item.Title = pg.Title
+					}
+				}
+			}
+			// Fallback cleanly to the first page if ActivePageID was stale or unset across multiple pages.
+			if item.ActivePageID == "" && len(item.Pages) > 0 {
+				firstPg := item.Pages[0]
+				item.ActivePageID = firstPg.ID
+				if firstPg.URL != "" || firstPg.DocLocation != nil {
+					item.URL = firstPg.URL
+					item.DocLocation = firstPg.DocLocation
+				}
+				if title == "" && firstPg.Title != "" {
+					item.Title = firstPg.Title
+				}
+			}
+		}
+		if item.Title == "" {
+			docName := ""
+			if item.DocLocation != nil {
+				docName = filepath.Base(item.DocLocation.FilePath)
+			}
+			item.Title = firstNonempty(browser.Title, browser.Label, docName, item.URL, "Browser")
+		}
+		return item, true
+	case "agent-session":
+		if tab.Agent == "" {
+			return orcarpc.SessionTabItem{}, false
+		}
+		item.Type, item.SessionID, item.Agent = "agent-session", tab.EntityID, tab.Agent
+		if item.Title == "" {
+			item.Title = "Chat"
+		}
+		return item, true
+	default:
+		return orcarpc.SessionTabItem{}, false
+	}
+}
+
+func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+	store := c.currentStore()
+	if store == nil {
+		return nil, rpcError("migration_required", "Complete profile migration before mutating tabs")
+	}
+	var p struct {
+		Worktree string `json:"worktree"`
+		TabID    string `json:"tabId"`
+	}
+	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" || p.TabID == "" {
+		return nil, rpcError("invalid_argument", "worktree and tabId are required")
+	}
+	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
+
+	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		sess := parseRawSessionMap(cur["workspaceSession"])
+		setNestedStringMapEntry(sess, "activeTabIdByWorktree", wt, p.TabID)
+
+		var groups map[string][]profile.SessionTabGroup
+		_ = json.Unmarshal(sess["tabGroups"], &groups)
+		if groups != nil {
+			for gi := range groups[wt] {
+				if slicesContainsStr(groups[wt][gi].TabOrder, p.TabID) {
+					tid := p.TabID
+					groups[wt][gi].ActiveTabID = &tid
+					setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groups[wt][gi].ID)
+					break
+				}
+			}
+			sess["tabGroups"], _ = json.Marshal(groups)
+		}
+		encoded, mErr := json.Marshal(sess)
+		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
+	})
+	if err != nil {
+		return nil, rpcError("runtime_error", err.Error())
+	}
+	return c.savedTabsSnapshot(wt), nil
+}
+
+func (c catalog) mutateCloseTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+	store := c.currentStore()
+	if store == nil {
+		return nil, rpcError("migration_required", "Complete profile migration before closing tabs")
+	}
+	var p struct {
+		Worktree string `json:"worktree"`
+		TabID    string `json:"tabId"`
+	}
+	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" || p.TabID == "" {
+		return nil, rpcError("invalid_argument", "worktree and tabId are required")
+	}
+	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
+
+	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		sess := parseRawSessionMap(cur["workspaceSession"])
+
+		var unified map[string][]profile.SessionUnifiedTab
+		_ = json.Unmarshal(sess["unifiedTabs"], &unified)
+		if unified != nil {
+			kept := unified[wt][:0]
+			for _, u := range unified[wt] {
+				if u.ID != p.TabID {
+					kept = append(kept, u)
+				}
+			}
+			unified[wt] = kept
+			sess["unifiedTabs"], _ = json.Marshal(unified)
+		}
+
+		var groups map[string][]profile.SessionTabGroup
+		_ = json.Unmarshal(sess["tabGroups"], &groups)
+		if groups != nil {
+			for gi := range groups[wt] {
+				order := make([]string, 0, len(groups[wt][gi].TabOrder))
+				for _, id := range groups[wt][gi].TabOrder {
+					if id != p.TabID {
+						order = append(order, id)
+					}
+				}
+				groups[wt][gi].TabOrder = order
+				if groups[wt][gi].ActiveTabID != nil && *groups[wt][gi].ActiveTabID == p.TabID {
+					if len(order) > 0 {
+						next := order[len(order)-1]
+						groups[wt][gi].ActiveTabID = &next
+					} else {
+						groups[wt][gi].ActiveTabID = nil
+					}
+				}
+			}
+			sess["tabGroups"], _ = json.Marshal(groups)
+		}
+		encoded, mErr := json.Marshal(sess)
+		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
+	})
+	if err != nil {
+		return nil, rpcError("runtime_error", err.Error())
+	}
+	return map[string]any{"closed": true}, nil
+}
+
+func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+	store := c.currentStore()
+	if store == nil {
+		return nil, rpcError("migration_required", "Complete profile migration before creating tabs")
+	}
+	var p struct {
+		Worktree      string `json:"worktree"`
+		TargetGroupID string `json:"targetGroupId"`
+		Activate      bool   `json:"activate"`
+	}
+	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" {
+		return nil, rpcError("invalid_argument", "worktree is required")
+	}
+	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
+	tabID, _ := orcad.NewUUIDv4()
+	entityID, _ := orcad.NewUUIDv4()
+	nowMS := float64(time.Now().UnixMilli())
+
+	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		sess := parseRawSessionMap(cur["workspaceSession"])
+		groupID := ensureWorktreeGroup(sess, wt, p.TargetGroupID, tabID, p.Activate)
+
+		var terms map[string][]profile.SessionTerminalTab
+		_ = json.Unmarshal(sess["tabsByWorktree"], &terms)
+		if terms == nil {
+			terms = make(map[string][]profile.SessionTerminalTab)
+		}
+		terms[wt] = append(terms[wt], profile.SessionTerminalTab{
+			ID:         entityID,
+			WorktreeID: wt,
+			Title:      "Terminal",
+		})
+		sess["tabsByWorktree"], _ = json.Marshal(terms)
+
+		var unified map[string][]profile.SessionUnifiedTab
+		_ = json.Unmarshal(sess["unifiedTabs"], &unified)
+		if unified == nil {
+			unified = make(map[string][]profile.SessionUnifiedTab)
+		}
+		unified[wt] = append(unified[wt], profile.SessionUnifiedTab{
+			ID:          tabID,
+			EntityID:    entityID,
+			GroupID:     groupID,
+			WorktreeID:  wt,
+			ContentType: "terminal",
+			Label:       "Terminal",
+			SortOrder:   float64(len(unified[wt])),
+			CreatedAt:   nowMS,
+		})
+		sess["unifiedTabs"], _ = json.Marshal(unified)
+		if p.Activate {
+			setNestedStringMapEntry(sess, "activeTabIdByWorktree", wt, tabID)
+			setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groupID)
+			setNestedStringMapEntry(sess, "activeTabTypeByWorktree", wt, "terminal")
+		}
+		encoded, mErr := json.Marshal(sess)
+		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
+	})
+	if err != nil {
+		return nil, rpcError("runtime_error", err.Error())
+	}
+	return map[string]any{
+		"tab": orcarpc.SessionTabItem{
+			Type:     "terminal",
+			ID:       tabID,
+			Title:    "Terminal",
+			IsActive: p.Activate,
+		},
+	}, nil
+}
+
+func (c catalog) mutateCreateBrowserTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+	store := c.currentStore()
+	if store == nil {
+		return nil, rpcError("migration_required", "Complete profile migration before creating browser tabs")
+	}
+	var p struct {
+		Worktree      string `json:"worktree"`
+		URL           string `json:"url"`
+		Title         string `json:"title"`
+		TargetGroupID string `json:"targetGroupId"`
+		Activate      bool   `json:"activate"`
+	}
+	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" || !isAllowedBrowserTabURL(p.URL) {
+		return nil, rpcError("invalid_argument", "worktree and a valid http/https/about:blank url are required")
+	}
+	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
+	tabID, _ := orcad.NewUUIDv4()
+	wsID, _ := orcad.NewUUIDv4()
+	pageID, _ := orcad.NewUUIDv4()
+	title := firstNonempty(strings.TrimSpace(p.Title), p.URL)
+	nowMS := float64(time.Now().UnixMilli())
+
+	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		sess := parseRawSessionMap(cur["workspaceSession"])
+		groupID := ensureWorktreeGroup(sess, wt, p.TargetGroupID, tabID, p.Activate)
+
+		var browsers map[string][]profile.SessionBrowserTab
+		_ = json.Unmarshal(sess["browserTabsByWorktree"], &browsers)
+		if browsers == nil {
+			browsers = make(map[string][]profile.SessionBrowserTab)
+		}
+		browsers[wt] = append(browsers[wt], profile.SessionBrowserTab{
+			ID:           wsID,
+			WorktreeID:   wt,
+			ActivePageID: &pageID,
+			PageIDs:      []string{pageID},
+			URL:          p.URL,
+			Title:        title,
+		})
+		sess["browserTabsByWorktree"], _ = json.Marshal(browsers)
+
+		var pages map[string][]profile.SessionBrowserPage
+		_ = json.Unmarshal(sess["browserPagesByWorkspace"], &pages)
+		if pages == nil {
+			pages = make(map[string][]profile.SessionBrowserPage)
+		}
+		pages[wsID] = []profile.SessionBrowserPage{{
+			ID:          pageID,
+			WorkspaceID: wsID,
+			WorktreeID:  wt,
+			URL:         p.URL,
+			Title:       title,
+		}}
+		sess["browserPagesByWorkspace"], _ = json.Marshal(pages)
+
+		var unified map[string][]profile.SessionUnifiedTab
+		_ = json.Unmarshal(sess["unifiedTabs"], &unified)
+		if unified == nil {
+			unified = make(map[string][]profile.SessionUnifiedTab)
+		}
+		unified[wt] = append(unified[wt], profile.SessionUnifiedTab{
+			ID:          tabID,
+			EntityID:    wsID,
+			GroupID:     groupID,
+			WorktreeID:  wt,
+			ContentType: "browser",
+			Label:       title,
+			SortOrder:   float64(len(unified[wt])),
+			CreatedAt:   nowMS,
+		})
+		sess["unifiedTabs"], _ = json.Marshal(unified)
+		if p.Activate {
+			setNestedStringMapEntry(sess, "activeTabIdByWorktree", wt, tabID)
+			setNestedStringMapEntry(sess, "activeBrowserTabIdByWorktree", wt, wsID)
+			setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groupID)
+			setNestedStringMapEntry(sess, "activeTabTypeByWorktree", wt, "browser")
+		}
+		encoded, mErr := json.Marshal(sess)
+		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
+	})
+	if err != nil {
+		return nil, rpcError("runtime_error", err.Error())
+	}
+	return map[string]any{
+		"tab": orcarpc.SessionTabItem{
+			Type:               "browser",
+			ID:                 tabID,
+			Title:              title,
+			URL:                p.URL,
+			BrowserWorkspaceID: wsID,
+			ActivePageID:       pageID,
+			Pages: []orcarpc.BrowserPageItem{{
+				ID:          pageID,
+				WorkspaceID: wsID,
+				WorktreeID:  wt,
+				URL:         p.URL,
+				Title:       title,
+			}},
+			IsActive: p.Activate,
+		},
+	}, nil
+}
+
+func (c catalog) mutateUpdateBrowserTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+	store := c.currentStore()
+	if store == nil {
+		return nil, rpcError("migration_required", "Complete profile migration before updating browser tabs")
+	}
+	var p struct {
+		Worktree     string `json:"worktree"`
+		TabID        string `json:"tabId"`
+		URL          string `json:"url"`
+		Title        string `json:"title"`
+		ActivePageID string `json:"activePageId"`
+	}
+	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" || p.TabID == "" || (p.URL != "" && !isAllowedBrowserTabURL(p.URL)) {
+		return nil, rpcError("invalid_argument", "worktree, tabId, and safe http/https/about:blank url are required")
+	}
+	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
+
+	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		sess := parseRawSessionMap(cur["workspaceSession"])
+
+		var unified map[string][]profile.SessionUnifiedTab
+		_ = json.Unmarshal(sess["unifiedTabs"], &unified)
+		var entityID string
+		for i := range unified[wt] {
+			if unified[wt][i].ID == p.TabID && unified[wt][i].ContentType == "browser" {
+				entityID = unified[wt][i].EntityID
+				if p.Title != "" {
+					unified[wt][i].Label = p.Title
+				}
+				break
+			}
+		}
+		if entityID == "" {
+			entityID = p.TabID
+		}
+		if unified != nil {
+			sess["unifiedTabs"], _ = json.Marshal(unified)
+		}
+
+		var browsers map[string][]profile.SessionBrowserTab
+		_ = json.Unmarshal(sess["browserTabsByWorktree"], &browsers)
+		var activePage string
+		if browsers != nil {
+			for i := range browsers[wt] {
+				if browsers[wt][i].ID == entityID {
+					if p.ActivePageID != "" {
+						ap := p.ActivePageID
+						browsers[wt][i].ActivePageID = &ap
+					}
+					if browsers[wt][i].ActivePageID != nil {
+						activePage = *browsers[wt][i].ActivePageID
+					}
+					if p.URL != "" {
+						browsers[wt][i].URL = p.URL
+					}
+					if p.Title != "" {
+						browsers[wt][i].Title = p.Title
+					}
+					break
+				}
+			}
+			sess["browserTabsByWorktree"], _ = json.Marshal(browsers)
+		}
+
+		var pages map[string][]profile.SessionBrowserPage
+		_ = json.Unmarshal(sess["browserPagesByWorkspace"], &pages)
+		if pages != nil && len(pages[entityID]) > 0 {
+			for i := range pages[entityID] {
+				if (activePage != "" && pages[entityID][i].ID == activePage) || (activePage == "" && i == 0) {
+					if p.URL != "" {
+						pages[entityID][i].URL = p.URL
+					}
+					if p.Title != "" {
+						pages[entityID][i].Title = p.Title
+					}
+					break
+				}
+			}
+			sess["browserPagesByWorkspace"], _ = json.Marshal(pages)
+		}
+		encoded, mErr := json.Marshal(sess)
+		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
+	})
+	if err != nil {
+		return nil, rpcError("runtime_error", err.Error())
+	}
+	return map[string]any{"ok": true}, nil
+}
+
+func parseRawSessionMap(raw json.RawMessage) map[string]json.RawMessage {
+	m := make(map[string]json.RawMessage)
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &m)
+	}
+	return m
+}
+
+func isAllowedBrowserTabURL(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") || s == "about:blank"
+}
+
+func setNestedStringMapEntry(sess map[string]json.RawMessage, field, key, val string) {
+	m := make(map[string]string)
+	if len(sess[field]) > 0 {
+		_ = json.Unmarshal(sess[field], &m)
+	}
+	m[key] = val
+	sess[field], _ = json.Marshal(m)
+}
+
+func ensureWorktreeGroup(sess map[string]json.RawMessage, wt, targetGroupID, newTabID string, activate bool) string {
+	var groups map[string][]profile.SessionTabGroup
+	_ = json.Unmarshal(sess["tabGroups"], &groups)
+	if groups == nil {
+		groups = make(map[string][]profile.SessionTabGroup)
+	}
+	wtGroups := groups[wt]
+	chosenIdx := -1
+	if targetGroupID != "" {
+		for i := range wtGroups {
+			if wtGroups[i].ID == targetGroupID {
+				chosenIdx = i
+				break
+			}
+		}
+	}
+	if chosenIdx < 0 && len(wtGroups) > 0 {
+		chosenIdx = 0
+	}
+	if chosenIdx < 0 {
+		gid := targetGroupID
+		if gid == "" {
+			gid, _ = orcad.NewUUIDv4()
+		}
+		tid := newTabID
+		wtGroups = []profile.SessionTabGroup{{
+			ID:          gid,
+			WorktreeID:  wt,
+			ActiveTabID: &tid,
+			TabOrder:    []string{newTabID},
+		}}
+		groups[wt] = wtGroups
+		sess["tabGroups"], _ = json.Marshal(groups)
+		return gid
+	}
+	wtGroups[chosenIdx].TabOrder = append(wtGroups[chosenIdx].TabOrder, newTabID)
+	if activate || wtGroups[chosenIdx].ActiveTabID == nil {
+		tid := newTabID
+		wtGroups[chosenIdx].ActiveTabID = &tid
+	}
+	groups[wt] = wtGroups
+	sess["tabGroups"], _ = json.Marshal(groups)
+	return wtGroups[chosenIdx].ID
+}
+
+func slicesContainsStr(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func savedGroups(saved []profile.SessionTabGroup, items map[string]orcarpc.SessionTabItem) ([]orcarpc.SessionTabGroup, []string) {
+	groups := make([]orcarpc.SessionTabGroup, 0, len(saved))
+	ordered := []string{}
+	for _, group := range saved {
+		order := make([]string, 0, len(group.TabOrder))
+		seen := make(map[string]bool, len(group.TabOrder))
+		for _, id := range group.TabOrder {
+			if _, ok := items[id]; ok && !seen[id] {
+				seen[id] = true
+				order = append(order, id)
+				ordered = append(ordered, id)
+			}
+		}
+		if len(order) == 0 {
+			continue
+		}
+		active := ""
+		if group.ActiveTabID != nil && seen[*group.ActiveTabID] {
+			active = *group.ActiveTabID
+		}
+		groups = append(groups, orcarpc.SessionTabGroup{ID: group.ID, ActiveTabID: active, TabOrder: order})
+	}
+	return groups, ordered
+}
+
+func savedLayout(layout *profile.SessionTabGroupLayout, allowed map[string]bool) *orcarpc.TabGroupLayoutNode {
+	if layout == nil {
+		return nil
+	}
+	if layout.Type == "leaf" {
+		if !allowed[layout.GroupID] {
+			return nil
+		}
+		return &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: layout.GroupID}
+	}
+	first, second := savedLayout(layout.First, allowed), savedLayout(layout.Second, allowed)
+	if first == nil {
+		return second
+	}
+	if second == nil {
+		return first
+	}
+	return &orcarpc.TabGroupLayoutNode{Type: "split", Direction: layout.Direction, First: first, Second: second, Ratio: layout.Ratio}
+}
+
+func savedLabel(tab profile.SessionUnifiedTab) string {
+	if tab.CustomLabel != nil && strings.TrimSpace(*tab.CustomLabel) != "" {
+		return strings.TrimSpace(*tab.CustomLabel)
+	}
+	if tab.Generated != nil && strings.TrimSpace(*tab.Generated) != "" {
+		return strings.TrimSpace(*tab.Generated)
+	}
+	return tab.Label
+}
+
+func terminalTitle(tab profile.SessionTerminalTab) string {
+	if tab.CustomTitle != nil && strings.TrimSpace(*tab.CustomTitle) != "" {
+		return strings.TrimSpace(*tab.CustomTitle)
+	}
+	if tab.GeneratedTitle != nil && strings.TrimSpace(*tab.GeneratedTitle) != "" {
+		return strings.TrimSpace(*tab.GeneratedTitle)
+	}
+	return firstNonempty(tab.Title, tab.DefaultTitle, "Terminal")
+}
+
+func savedString(raw json.RawMessage) string {
+	var value string
+	_ = json.Unmarshal(raw, &value)
+	return value
+}
+
+func containsGroup(groups []orcarpc.SessionTabGroup, id string) bool {
+	for _, group := range groups {
+		if group.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func firstNonempty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}

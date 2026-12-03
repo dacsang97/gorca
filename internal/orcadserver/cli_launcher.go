@@ -1,0 +1,443 @@
+package orcadserver
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+)
+
+const (
+	// WindowsCLILauncherConfigFilename is read by native Windows `orca.exe` to resolve `ORCA_USER_DATA_PATH`.
+	WindowsCLILauncherConfigFilename = "orca-launcher.cfg"
+	retiredLauncherSuffix            = ".retired"
+)
+
+var inheritedIdentityExactVars = []string{
+	"ORCA_TERMINAL_HANDLE",
+	"ORCA_PANE_KEY",
+	"ORCA_TAB_ID",
+	"ORCA_WORKTREE_ID",
+	"ORCA_AGENT_LAUNCH_TOKEN",
+	"CLAUDE_HOOK_PLUGIN_DIR_ENV",
+	"ORCA_AGENT_SESSION_ID",
+	"ORCA_STRUCTURED_SESSION",
+	"ORCA_AGENT_SESSION_SPAWN_TOKEN",
+	"ORCA_AGENT_SESSION_TOOL_TOKEN",
+	"ORCA_WORKSPACE_ID",
+	"ORCA_PROJECT_GROUP_ID",
+	"ORCA_WORKSPACE_ROOT",
+	"ORCA_BOT_TOOLS_TOKEN",
+	"ORCA_MCP_TOKEN",
+	"ORCA_ENVIRONMENT",
+	"ORCA_PAIRING_CODE",
+	"ORCA_REMOTE_PAIRING",
+	"ORCA_INSTANCE_ID",
+	"ORCA_RUNTIME_SOURCE_ID",
+	"ORCA_RUNTIME_SOURCE_INCARNATION",
+	"ORCA_RUNTIME_SOURCE_PROFILE_PATH",
+	"ORCA_ENABLE_GIT_ATTRIBUTION",
+	"ORCA_GIT_COMMIT_TRAILER",
+	"ORCA_GH_PR_FOOTER",
+	"ORCA_GH_ISSUE_FOOTER",
+	"ORCA_ATTRIBUTION_SHIM_DIR",
+	"ORCA_REAL_GIT",
+	"ORCA_REAL_GH",
+	"ORCA_ATTRIBUTION_BYPASS",
+}
+
+var inheritedIdentityPrefixes = []string{
+	"ORCA_SCRUB_SAFE_",
+	"ORCA_AGENT_HOOK_",
+	"ORCA_AGENT_TEAMS_",
+	"ORCA_ORCHESTRATION_COMPATIBILITY_",
+}
+
+// ScrubInheritedOrcaEnv removes inherited terminal/session/runtime-source environment variables
+// from the daemon's own process environment so child shells and agents never inherit a parent desktop's pane.
+func ScrubInheritedOrcaEnv() {
+	for _, k := range inheritedIdentityExactVars {
+		_ = os.Unsetenv(k)
+	}
+	for _, entry := range os.Environ() {
+		name, _, ok := strings.Cut(entry, "=")
+		if !ok || name == "" {
+			continue
+		}
+		upper := strings.ToUpper(name)
+		for _, pref := range inheritedIdentityPrefixes {
+			if strings.HasPrefix(upper, pref) {
+				_ = os.Unsetenv(name)
+				break
+			}
+		}
+	}
+}
+
+// PrepareProfileCLILauncher materializes the profile-scoped `orca` CLI launcher inside `<userDataRoot>/cli/bin`
+// (`orca` mode 0700 on Unix, plus `orca-ide` on Linux; native `orca.exe` + `orca-launcher.cfg` with `.retired`
+// locked-image rotation on Windows) and prepares the POSIX Zsh startup wrapper so login/interactive shells keep
+// `<userDataRoot>/cli/bin` first on PATH even after `/etc/zprofile` (`path_helper`) or user rc files run.
+func PrepareProfileCLILauncher(userDataRoot, explicitCliBinary string) (string, error) {
+	if strings.TrimSpace(userDataRoot) == "" {
+		return "", errors.New("orcad: userDataRoot is required for CLI launcher")
+	}
+	absRoot, err := filepath.Abs(userDataRoot)
+	if err != nil {
+		return "", err
+	}
+	targetBin, err := resolveNativeCLIBinary(explicitCliBinary)
+	if err != nil {
+		return "", err
+	}
+	binDir := filepath.Join(absRoot, "cli", "bin")
+	if err := orcad.EnsurePrivateDir(filepath.Join(absRoot, "cli")); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" {
+		return prepareWindowsCLILauncher(absRoot, binDir, targetBin)
+	}
+	if err := preparePosixZshStartupWrapper(absRoot); err != nil {
+		return "", err
+	}
+	return prepareUnixCLILauncher(absRoot, binDir, targetBin)
+}
+
+func resolveNativeCLIBinary(explicit string) (string, error) {
+	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
+		if abs, err := filepath.Abs(trimmed); err == nil {
+			if st, sErr := os.Stat(abs); sErr == nil && st.Mode().IsRegular() {
+				return abs, nil
+			}
+		}
+	}
+	if envBin := strings.TrimSpace(os.Getenv("GORCA_ORCA_CLI_BIN")); envBin != "" {
+		if abs, err := filepath.Abs(envBin); err == nil {
+			if st, sErr := os.Stat(abs); sErr == nil && st.Mode().IsRegular() {
+				return abs, nil
+			}
+		}
+	}
+	selfExe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if resolved, rErr := filepath.EvalSymlinks(selfExe); rErr == nil {
+		selfExe = resolved
+	}
+	exeName := "orca"
+	if runtime.GOOS == "windows" {
+		exeName = "orca.exe"
+	}
+	exeDir := filepath.Dir(selfExe)
+	candidates := []string{
+		filepath.Join(exeDir, exeName),
+		filepath.Join(exeDir, "bin", exeName),
+		filepath.Join(exeDir, "..", "Resources", "bin", exeName),
+	}
+	for _, cand := range candidates {
+		if st, sErr := os.Stat(cand); sErr == nil && st.Mode().IsRegular() {
+			if abs, aErr := filepath.Abs(cand); aErr == nil {
+				return abs, nil
+			}
+			return cand, nil
+		}
+	}
+	return selfExe, nil
+}
+
+func prepareUnixCLILauncher(userDataRoot, binDir, targetBin string) (string, error) {
+	script := BuildUnixCLILauncherScript(targetBin, userDataRoot)
+	names := []string{"orca"}
+	if runtime.GOOS == "linux" {
+		names = []string{"orca", "orca-ide"}
+	}
+	for _, name := range names {
+		dst := filepath.Join(binDir, name)
+		cur, err := os.ReadFile(dst)
+		if err != nil || string(cur) != script {
+			if err := writeExecutableAtomic(dst, []byte(script), 0o700); err != nil {
+				return "", err
+			}
+		}
+		if err := os.Chmod(dst, 0o700); err != nil {
+			return "", err
+		}
+	}
+	return filepath.Join(binDir, "orca"), nil
+}
+
+// BuildUnixCLILauncherScript generates the POSIX profile-scoped `orca` launcher script.
+func BuildUnixCLILauncherScript(targetBin, userDataRoot string) string {
+	return fmt.Sprintf(`#!/usr/bin/env sh
+set -eu
+export ORCA_USER_DATA_PATH=%s
+export ORCA_CLI_MULTICALL=1
+unset NODE_OPTIONS NODE_REPL_EXTERNAL_MODULE ELECTRON_RUN_AS_NODE
+exec %s "$@"
+`, quotePosixShellWord(userDataRoot), quotePosixShellWord(targetBin))
+}
+
+func quotePosixShellWord(val string) string {
+	if val == "" {
+		return "''"
+	}
+	return "'" + strings.ReplaceAll(val, "'", `'"'"'`) + "'"
+}
+
+func prepareWindowsCLILauncher(userDataRoot, binDir, sourceBin string) (string, error) {
+	removeRetiredWindowsLaunchers(binDir)
+	binBytes, err := os.ReadFile(sourceBin)
+	if err != nil {
+		return "", err
+	}
+	dst := filepath.Join(binDir, "orca.exe")
+	curBytes, curErr := os.ReadFile(dst)
+	if curErr != nil || !bytes.Equal(curBytes, binBytes) {
+		if wErr := writeExecutableAtomic(dst, binBytes, 0o700); wErr != nil {
+			// Windows locks running .exe images against overwrite/delete, but allows renaming them aside.
+			var rnd [8]byte
+			_, _ = rand.Read(rnd[:])
+			retiredPath := fmt.Sprintf("%s.%s%s", dst, hex.EncodeToString(rnd[:]), retiredLauncherSuffix)
+			if rErr := os.Rename(dst, retiredPath); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
+				return "", fmt.Errorf("retire locked orca.exe launcher: %w (after %v)", rErr, wErr)
+			}
+			if wErr2 := writeExecutableAtomic(dst, binBytes, 0o700); wErr2 != nil {
+				return "", wErr2
+			}
+		}
+	}
+	cfgPath := filepath.Join(binDir, WindowsCLILauncherConfigFilename)
+	cfgBody := fmt.Sprintf("node=%s\ncli=%s\nuser-data=%s\n", dst, dst, userDataRoot)
+	if curCfg, cErr := os.ReadFile(cfgPath); cErr != nil || string(curCfg) != cfgBody {
+		if err := orcad.WritePrivateFileAtomic(cfgPath, []byte(cfgBody)); err != nil {
+			return "", err
+		}
+	}
+	return dst, nil
+}
+
+func removeRetiredWindowsLaunchers(binDir string) {
+	entries, err := os.ReadDir(binDir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if strings.HasPrefix(strings.ToLower(name), "orca.exe.") && strings.HasSuffix(strings.ToLower(name), retiredLauncherSuffix) {
+			_ = os.Remove(filepath.Join(binDir, name))
+		}
+	}
+}
+
+func writeExecutableAtomic(path string, content []byte, perm os.FileMode) error {
+	var rnd [6]byte
+	_, _ = rand.Read(rnd[:])
+	tmp := fmt.Sprintf("%s.tmp.%s", path, hex.EncodeToString(rnd[:]))
+	if err := os.WriteFile(tmp, content, perm); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(tmp, perm)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+const posixPathRestoreSnippet = `if [ -n "${ORCA_CLI_BIN_DIR:-}" ]; then
+  case "${PATH:-}" in
+    "$ORCA_CLI_BIN_DIR"|"$ORCA_CLI_BIN_DIR":*) ;;
+    *) export PATH="$ORCA_CLI_BIN_DIR${PATH:+:$PATH}" ;;
+  esac
+fi`
+
+func preparePosixZshStartupWrapper(userDataRoot string) error {
+	wrapDir := filepath.Join(userDataRoot, "cli", "zsh-wrapper")
+	if err := orcad.EnsurePrivateDir(wrapDir); err != nil {
+		return err
+	}
+	zshenv := `# Gorca profile-scoped zsh startup wrapper
+__gorca_deferred_path_restore() {
+  builtin emulate -L zsh
+  precmd_functions=(${precmd_functions:#__gorca_deferred_path_restore})
+  ` + strings.ReplaceAll(posixPathRestoreSnippet, "\n", "\n  ") + `
+  builtin unfunction __gorca_deferred_path_restore
+}
+builtin typeset -ga precmd_functions
+precmd_functions+=(__gorca_deferred_path_restore)
+if [[ -n "${ORCA_ORIGINAL_ZDOTDIR:-}" ]]; then
+  export ZDOTDIR="$ORCA_ORIGINAL_ZDOTDIR"
+  unset ORCA_ORIGINAL_ZDOTDIR
+else
+  unset ZDOTDIR
+fi
+if [[ -f "${ZDOTDIR:-$HOME}/.zshenv" ]]; then
+  source "${ZDOTDIR:-$HOME}/.zshenv"
+fi
+` + posixPathRestoreSnippet + "\n"
+
+	p := filepath.Join(wrapDir, ".zshenv")
+	if cur, err := os.ReadFile(p); err != nil || string(cur) != zshenv {
+		if err := orcad.WritePrivateFileAtomic(p, []byte(zshenv)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ChildEnvParams configures environment stamping for PTY shells and structured agent children.
+type ChildEnvParams struct {
+	UserDataRoot      string
+	LauncherPath      string
+	InstallationID    string
+	RuntimeID         string
+	TerminalHandle    string
+	WorktreeID        string
+	StructuredSession bool
+	AgentSessionID    string
+	SpawnToken        string
+	ShellOverride     string
+	Command           string
+	ExtraEnv          map[string]string
+}
+
+// BuildChildProcessEnv constructs the child environment map and deletion list for PTY or agent spawns,
+// guaranteeing `<UserDataRoot>/cli/bin` is prepended FIRST on `PATH` and `ORCA_CLI_COMMAND` + runtime source
+// fence variables are stamped cleanly.
+func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
+	env := make(map[string]string, len(p.ExtraEnv)+12)
+	toDelete := make([]string, 0, len(inheritedIdentityExactVars))
+	for _, k := range inheritedIdentityExactVars {
+		toDelete = append(toDelete, k)
+	}
+	for k, v := range p.ExtraEnv {
+		env[k] = v
+	}
+
+	pathKey, basePath := resolveInheritedPath(env)
+	if p.LauncherPath != "" {
+		binDir := filepath.Dir(p.LauncherPath)
+		env[pathKey] = PrependDirToPath(binDir, basePath)
+		env["ORCA_CLI_COMMAND"] = p.LauncherPath
+		if runtime.GOOS != "windows" {
+			env["ORCA_CLI_BIN_DIR"] = binDir
+		}
+		if _, hasBrowser := env["BROWSER"]; !hasBrowser && os.Getenv("BROWSER") == "" {
+			env["BROWSER"] = p.LauncherPath
+		}
+	}
+	if p.UserDataRoot != "" {
+		env["ORCA_USER_DATA_PATH"] = p.UserDataRoot
+		env["ORCA_RUNTIME_SOURCE_PROFILE_PATH"] = p.UserDataRoot
+	}
+	if p.InstallationID != "" {
+		env["ORCA_RUNTIME_SOURCE_ID"] = p.InstallationID
+	}
+	if p.RuntimeID != "" {
+		env["ORCA_RUNTIME_SOURCE_INCARNATION"] = p.RuntimeID
+	}
+	if p.StructuredSession {
+		env["ORCA_STRUCTURED_SESSION"] = "1"
+		if p.AgentSessionID != "" {
+			env["ORCA_AGENT_SESSION_ID"] = p.AgentSessionID
+		}
+		if p.SpawnToken != "" {
+			env["ORCA_AGENT_SESSION_SPAWN_TOKEN"] = p.SpawnToken
+		}
+		env["ORCA_ENVIRONMENT"] = ""
+		env["ORCA_PAIRING_CODE"] = ""
+		env["ORCA_REMOTE_PAIRING"] = ""
+	} else {
+		if p.TerminalHandle != "" {
+			env["ORCA_TERMINAL_HANDLE"] = p.TerminalHandle
+		}
+		if p.WorktreeID != "" {
+			env["ORCA_WORKSPACE_ID"] = p.WorktreeID
+			env["ORCA_WORKTREE_ID"] = p.WorktreeID
+		}
+		// Keep zsh login/interactive shells restoring ORCA_CLI_BIN_DIR even when /etc/zprofile runs path_helper.
+		if runtime.GOOS != "windows" && p.Command == "" && p.UserDataRoot != "" {
+			sh := p.ShellOverride
+			if sh == "" {
+				sh = os.Getenv("SHELL")
+			}
+			if filepath.Base(sh) == "zsh" {
+				wrapDir := filepath.Join(p.UserDataRoot, "cli", "zsh-wrapper")
+				if st, err := os.Stat(wrapDir); err == nil && st.IsDir() {
+					origZdot := env["ZDOTDIR"]
+					if origZdot == "" {
+						origZdot = os.Getenv("ZDOTDIR")
+					}
+					if origZdot != "" && origZdot != wrapDir {
+						env["ORCA_ORIGINAL_ZDOTDIR"] = origZdot
+					}
+					env["ZDOTDIR"] = wrapDir
+				}
+			}
+		}
+	}
+	return env, toDelete
+}
+
+func resolveInheritedPath(overrides map[string]string) (string, string) {
+	if runtime.GOOS == "windows" {
+		for k, v := range overrides {
+			if strings.EqualFold(k, "PATH") {
+				return k, v
+			}
+		}
+		for _, entry := range os.Environ() {
+			k, v, ok := strings.Cut(entry, "=")
+			if ok && strings.EqualFold(k, "PATH") {
+				return k, v
+			}
+		}
+		return "Path", ""
+	}
+	if v, ok := overrides["PATH"]; ok {
+		return "PATH", v
+	}
+	return "PATH", os.Getenv("PATH")
+}
+
+// PrependDirToPath places `firstDir` strictly at index 0 of `rawPath`, stripping empty and duplicate entries.
+func PrependDirToPath(firstDir, rawPath string) string {
+	sep := string(os.PathListSeparator)
+	parts := strings.Split(rawPath, sep)
+	out := make([]string, 0, 1+len(parts))
+	if strings.TrimSpace(firstDir) != "" {
+		out = append(out, firstDir)
+	}
+	for _, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		if pathsEqualForEnv(seg, firstDir) {
+			continue
+		}
+		out = append(out, seg)
+	}
+	return strings.Join(out, sep)
+}
+
+func pathsEqualForEnv(a, b string) bool {
+	ca := filepath.Clean(a)
+	cb := filepath.Clean(b)
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}

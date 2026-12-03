@@ -1,0 +1,3248 @@
+package orcadserver
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+// ---------- Detached Persistent Provider Relay Worker (`--agent-relay-worker <dir>`) ----------
+
+type relayLaunchSpec struct {
+	SessionID   string            `json:"sessionId"`
+	Provider    string            `json:"provider"` // "claude" | "codex"
+	Command     string            `json:"command"`
+	Args        []string          `json:"args"`
+	Cwd         string            `json:"cwd"`
+	Env         map[string]string `json:"env,omitempty"`
+	EnvToDelete []string          `json:"envToDelete,omitempty"`
+}
+
+type relayWorkerMeta struct {
+	SessionID      string `json:"sessionId"`
+	RelayPID       int    `json:"relayPid"`
+	RelayStartedAt int64  `json:"relayStartedAt"`
+	ChildPID       int    `json:"childPid"`
+	ChildStartedAt int64  `json:"childStartedAt"`
+}
+
+type relayExitRecord struct {
+	ExitCode   int   `json:"exitCode"`
+	FinishedAt int64 `json:"finishedAt"`
+}
+
+// RunAgentRelayWorker executes a detached provider process (`claude` stream-json or `codex app-server`),
+// durably spooling stdout NDJSON lines to `<relayDir>/stdout.ndjson` and accepting stdin control frames
+// over an owner-only local socket/pipe so active agent turns and pending tool approvals survive `orcad` restarts.
+func RunAgentRelayWorker(relayDir string) error {
+	rawSpec, err := os.ReadFile(filepath.Join(relayDir, "launch.json"))
+	if err != nil {
+		return err
+	}
+	var spec relayLaunchSpec
+	if err := json.Unmarshal(rawSpec, &spec); err != nil || spec.Command == "" {
+		return errors.New("invalid relay launch.json")
+	}
+
+	spoolPath := filepath.Join(relayDir, "stdout.ndjson")
+	spoolFile, err := os.OpenFile(spoolPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer spoolFile.Close()
+	_ = orcad.RestrictPathOwnerOnly(spoolPath, false)
+
+	childCmd := exec.Command(spec.Command, spec.Args...)
+	if spec.Cwd != "" {
+		childCmd.Dir = spec.Cwd
+	}
+	childCmd.Env = buildMergedExecEnv(spec.Env, spec.EnvToDelete)
+	orcad.HideConsoleWindow(childCmd)
+
+	stdinPipe, err := childCmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdoutPipe, err := childCmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	stderrFile, _ := os.OpenFile(filepath.Join(relayDir, "stderr.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if stderrFile != nil {
+		childCmd.Stderr = stderrFile
+		defer stderrFile.Close()
+	}
+
+	ln, kind, err := localrpc.Listen(relayDir)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
+
+	if err := childCmd.Start(); err != nil {
+		return err
+	}
+
+	relayPID := os.Getpid()
+	relayStarted, ok := orcad.ProcessStartTimeMS(relayPID)
+	if !ok {
+		relayStarted = time.Now().UnixMilli()
+	}
+	childPID := 0
+	var childStarted int64
+	if childCmd.Process != nil {
+		childPID = childCmd.Process.Pid
+		if cs, ok2 := orcad.ProcessStartTimeMS(childPID); ok2 {
+			childStarted = cs
+		}
+	}
+
+	runtimeID := "relay_" + spec.SessionID
+	auth := "relay_" + hexHexRandom(16)
+	rtMeta := orcad.RuntimeMetadata{
+		RuntimeID: runtimeID,
+		PID:       relayPID,
+		AuthToken: auth,
+		StartedAt: relayStarted,
+		Transports: []orcad.RuntimeTransport{
+			{Kind: kind, Endpoint: ln.Addr().String()},
+		},
+	}
+	rtMeta.Transport = &rtMeta.Transports[0]
+	if err := publishRuntimeMetadata(relayDir, rtMeta); err != nil {
+		_ = childCmd.Process.Kill()
+		return err
+	}
+	defer removeRuntimeMetadataIfOwned(relayDir, runtimeID)
+
+	wMeta, _ := json.Marshal(relayWorkerMeta{
+		SessionID:      spec.SessionID,
+		RelayPID:       relayPID,
+		RelayStartedAt: relayStarted,
+		ChildPID:       childPID,
+		ChildStartedAt: childStarted,
+	})
+	_ = orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "relay-meta.json"), wMeta)
+
+	var stdinMu sync.Mutex
+	var stateMu sync.Mutex
+	alive := true
+	exitCode := 0
+	lineCount := 0
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		_ = localrpc.Serve(ctx, ln, runtimeID, auth, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+			switch req.Method {
+			case "relay.writeStdin":
+				var p struct {
+					Line string `json:"line"`
+				}
+				if json.Unmarshal(req.Params, &p) != nil {
+					return nil, rpcError("invalid_argument", "line is required")
+				}
+				stdinMu.Lock()
+				_, wErr := io.WriteString(stdinPipe, strings.TrimRight(p.Line, "\r\n")+"\n")
+				stdinMu.Unlock()
+				if wErr != nil {
+					return nil, rpcError("runtime_error", wErr.Error())
+				}
+				return map[string]any{"ok": true}, nil
+			case "relay.status":
+				stateMu.Lock()
+				a, ec, lc := alive, exitCode, lineCount
+				stateMu.Unlock()
+				return map[string]any{"alive": a, "exitCode": ec, "lineCount": lc}, nil
+			case "relay.kill":
+				stdinMu.Lock()
+				_ = stdinPipe.Close()
+				stdinMu.Unlock()
+				if childCmd.Process != nil {
+					_ = childCmd.Process.Kill()
+				}
+				return map[string]any{"ok": true}, nil
+			default:
+				return nil, rpcError("method_not_found", req.Method)
+			}
+		})
+	}()
+
+	reader := bufio.NewReaderSize(stdoutPipe, 256<<10)
+	for {
+		line, rErr := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			trimmed := bytes.TrimRight(line, "\r\n")
+			if len(trimmed) > 0 {
+				_, _ = spoolFile.Write(append(trimmed, '\n'))
+				_ = spoolFile.Sync()
+				stateMu.Lock()
+				lineCount++
+				stateMu.Unlock()
+			}
+		}
+		if rErr != nil {
+			break
+		}
+	}
+
+	waitErr := childCmd.Wait()
+	ec := 0
+	if waitErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) {
+			ec = exitErr.ExitCode()
+		} else {
+			ec = 1
+		}
+	}
+	stateMu.Lock()
+	alive = false
+	exitCode = ec
+	stateMu.Unlock()
+
+	exitBytes, _ := json.Marshal(relayExitRecord{
+		ExitCode:   ec,
+		FinishedAt: time.Now().UnixMilli(),
+	})
+	_ = orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "exit.json"), exitBytes)
+	time.Sleep(150 * time.Millisecond)
+	cancel()
+	return nil
+}
+
+func buildMergedExecEnv(overrides map[string]string, toDelete []string) []string {
+	del := make(map[string]bool, len(toDelete))
+	for _, k := range toDelete {
+		del[strings.ToUpper(k)] = true
+	}
+	overUpper := make(map[string]bool, len(overrides))
+	for k := range overrides {
+		overUpper[strings.ToUpper(k)] = true
+	}
+	var out []string
+	for _, entry := range os.Environ() {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		up := strings.ToUpper(k)
+		if del[up] || overUpper[up] {
+			continue
+		}
+		out = append(out, entry)
+	}
+	keys := make([]string, 0, len(overrides))
+	for k := range overrides {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, k+"="+overrides[k])
+	}
+	return out
+}
+
+func hexHexRandom(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = io.ReadFull(cryptoRandReader{}, b)
+	return hex.EncodeToString(b)
+}
+
+type cryptoRandReader struct{}
+
+func (cryptoRandReader) Read(p []byte) (int, error) {
+	id, err := orcad.NewUUIDv4()
+	if err != nil {
+		return 0, err
+	}
+	clean := strings.ReplaceAll(id, "-", "")
+	raw, _ := hex.DecodeString(clean)
+	n := copy(p, raw)
+	for n < len(p) {
+		id2, _ := orcad.NewUUIDv4()
+		r2, _ := hex.DecodeString(strings.ReplaceAll(id2, "-", ""))
+		n += copy(p[n:], r2)
+	}
+	return len(p), nil
+}
+
+// ---------- Durable Structured Agent Session Store & Wire Protocol ----------
+
+type journalCursor struct {
+	Epoch    string `json:"epoch"`
+	Sequence int    `json:"sequence"`
+}
+
+type agentRenderItem struct {
+	ID             string          `json:"id"`
+	TurnID         string          `json:"turnId,omitempty"`
+	Kind           string          `json:"kind"` // "user" | "assistant" | "reasoning" | "tool" | "subagent" | "approval" | "question"
+	Role           string          `json:"role,omitempty"`
+	Title          string          `json:"title,omitempty"`
+	Text           string          `json:"text,omitempty"`
+	Streaming      bool            `json:"streaming,omitempty"`
+	ToolName       string          `json:"toolName,omitempty"`
+	ToolStatus     string          `json:"toolStatus,omitempty"`
+	ToolOutput     string          `json:"toolOutput,omitempty"`
+	DiffFilePath   string          `json:"diffFilePath,omitempty"`
+	DiffOld        string          `json:"diffOld,omitempty"`
+	DiffNew        string          `json:"diffNew,omitempty"`
+	SubAgentID     string          `json:"subAgentId,omitempty"`
+	SubAgentStatus string          `json:"subAgentStatus,omitempty"`
+	RequestID      string          `json:"requestId,omitempty"`
+	Revision       int             `json:"revision,omitempty"`
+	Options        []string        `json:"options,omitempty"`
+	Questions      json.RawMessage `json:"questions,omitempty"`
+	Resolution     string          `json:"resolution,omitempty"`
+}
+
+type pendingPromptState struct {
+	ItemID        string          `json:"itemId"`
+	Kind          string          `json:"kind"`     // "approval" | "question"
+	Provider      string          `json:"provider"` // "claude" | "codex"
+	RequestID     string          `json:"requestId"`
+	CodexRPCID    json.RawMessage `json:"codexRpcId,omitempty"`
+	ToolName      string          `json:"toolName,omitempty"`
+	ToolUseID     string          `json:"toolUseId,omitempty"`
+	OriginalInput map[string]any  `json:"originalInput,omitempty"`
+	Revision      int             `json:"revision"`
+	Resolved      bool            `json:"resolved"`
+}
+
+type operationReceipt struct {
+	OperationID string          `json:"operationId"`
+	CallerKey   string          `json:"callerKey"`
+	Fingerprint string          `json:"fingerprint"`
+	Fence       int             `json:"fence"`
+	Cursor      journalCursor   `json:"cursor"`
+	Value       json.RawMessage `json:"value"`
+	CreatedAt   int64           `json:"createdAt"`
+}
+
+type queuedUserMessage struct {
+	MessageID string   `json:"messageId"`
+	Text      string   `json:"text"`
+	Paths     []string `json:"paths,omitempty"`
+	State     string   `json:"state"`
+}
+
+type persistedAgentSession struct {
+	SessionID         string                         `json:"sessionId"`
+	WorktreeID        string                         `json:"worktreeId"`
+	WorktreePath      string                         `json:"worktreePath"`
+	Agent             string                         `json:"agent"`
+	Title             string                         `json:"title"`
+	Status            string                         `json:"status"` // "idle" | "running" | "error"
+	Fence             int                            `json:"fence"`
+	Epoch             string                         `json:"epoch"`
+	Sequence          int                            `json:"sequence"`
+	Options           map[string]string              `json:"options,omitempty"`
+	ProviderSessionID string                         `json:"providerSessionId,omitempty"`
+	CodexThreadID     string                         `json:"codexThreadId,omitempty"`
+	ToolToken         string                         `json:"toolToken,omitempty"`
+	ActiveTurnID      string                         `json:"activeTurnId,omitempty"`
+	ActiveAssistantID string                         `json:"activeAssistantId,omitempty"`
+	AppliedRelayLines int                            `json:"appliedRelayLines"`
+	AppliedRelayBytes int64                          `json:"appliedRelayBytes,omitempty"`
+	Items             []*agentRenderItem             `json:"items,omitempty"`
+	DetailByItemID    map[string]string              `json:"detailByItemId,omitempty"`
+	PendingPrompts    map[string]*pendingPromptState `json:"pendingPrompts,omitempty"`
+	QueuedMessages    []queuedUserMessage            `json:"queuedMessages,omitempty"`
+	Receipts          map[string]operationReceipt    `json:"receipts,omitempty"`
+	CreatedAt         int64                          `json:"createdAt"`
+	UpdatedAt         int64                          `json:"updatedAt"`
+}
+
+type sessionStreamSub struct {
+	conn      *paired.Connection
+	reqID     string
+	sessionID string
+}
+
+type attachmentUploadState struct {
+	uploadID   string
+	sessionID  string
+	name       string
+	byteLength int
+	buf        []byte
+	expiresAt  time.Time
+}
+
+type agentSessionManager struct {
+	server        *runtimeServer
+	dir           string
+	relayRoot     string
+	attachmentDir string
+
+	mu          sync.Mutex
+	sessions    map[string]*persistedAgentSession
+	turnLocks   map[string]*sync.Mutex
+	watchers    map[string]context.CancelFunc
+	sessionSubs map[*paired.Connection][]*sessionStreamSub
+	statusSubs  map[*paired.Connection][]string
+	availSubs   map[*paired.Connection][]string
+	uploads     map[string]*attachmentUploadState
+	toolTokens  map[string]map[string]string
+}
+
+func isValidSafeIdentifier(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *agentSessionManager) sessionTurnMutex(sid string) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.turnLocks == nil {
+		m.turnLocks = make(map[string]*sync.Mutex)
+	}
+	lk := m.turnLocks[sid]
+	if lk == nil {
+		lk = &sync.Mutex{}
+		m.turnLocks[sid] = lk
+	}
+	return lk
+}
+
+func newAgentSessionManager(s *runtimeServer) *agentSessionManager {
+	dir := filepath.Join(s.root, "agent-sessions")
+	relayRoot := filepath.Join(s.root, "chat-relay")
+	attDir := filepath.Join(s.root, "agent-session-attachments")
+	_ = orcad.EnsurePrivateDir(dir)
+	_ = orcad.EnsurePrivateDir(relayRoot)
+	_ = orcad.EnsurePrivateDir(attDir)
+
+	m := &agentSessionManager{
+		server:        s,
+		dir:           dir,
+		relayRoot:     relayRoot,
+		attachmentDir: attDir,
+		sessions:      make(map[string]*persistedAgentSession),
+		turnLocks:     make(map[string]*sync.Mutex),
+		watchers:      make(map[string]context.CancelFunc),
+		sessionSubs:   make(map[*paired.Connection][]*sessionStreamSub),
+		statusSubs:    make(map[*paired.Connection][]string),
+		availSubs:     make(map[*paired.Connection][]string),
+		uploads:       make(map[string]*attachmentUploadState),
+		toolTokens:    make(map[string]map[string]string),
+	}
+	m.loadPersistedSessions()
+	m.importLegacySQLiteSessions()
+	return m
+}
+
+func (m *agentSessionManager) startRecovery(ctx context.Context) {
+	m.mu.Lock()
+	var ids []string
+	for id := range m.sessions {
+		ids = append(ids, id)
+	}
+	m.mu.Unlock()
+
+	for _, sid := range ids {
+		relayDir := filepath.Join(m.relayRoot, sid)
+		if _, err := os.Stat(filepath.Join(relayDir, "stdout.ndjson")); err == nil {
+			m.ensureRelayTailer(ctx, sid, relayDir)
+		}
+	}
+}
+
+func (m *agentSessionManager) loadPersistedSessions() {
+	entries, err := os.ReadDir(m.dir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if !strings.HasSuffix(ent.Name(), ".json") {
+			continue
+		}
+		raw, rErr := os.ReadFile(filepath.Join(m.dir, ent.Name()))
+		if rErr != nil {
+			continue
+		}
+		var rec persistedAgentSession
+		if json.Unmarshal(raw, &rec) == nil && isValidSafeIdentifier(rec.SessionID) {
+			if rec.Options == nil {
+				rec.Options = make(map[string]string)
+			}
+			if rec.DetailByItemID == nil {
+				rec.DetailByItemID = make(map[string]string)
+			}
+			if rec.PendingPrompts == nil {
+				rec.PendingPrompts = make(map[string]*pendingPromptState)
+			}
+			if rec.Receipts == nil {
+				rec.Receipts = make(map[string]operationReceipt)
+			}
+			m.sessions[rec.SessionID] = &rec
+			if rec.ToolToken != "" {
+				m.toolTokens[rec.ToolToken] = map[string]string{
+					"ORCA_AGENT_SESSION_ID": rec.SessionID,
+					"ORCA_WORKSPACE_ID":     rec.WorktreeID,
+				}
+			}
+		}
+	}
+}
+
+// importLegacySQLiteSessions reads imported Orca structured sessions from `agent-session-domain.db`
+// or `agent-session-journal.db` without mutating the SQLite files, hydrating them into `m.sessions` if not yet migrated.
+func (m *agentSessionManager) importLegacySQLiteSessions() {
+	for _, dbName := range []string{"agent-session-domain.db", "agent-session-journal.db"} {
+		dbPath := filepath.Join(m.server.root, dbName)
+		st, err := os.Stat(dbPath)
+		if err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?mode=ro&_pragma=busy_timeout(2000)")
+		if err != nil {
+			continue
+		}
+		rows, qErr := db.Query("SELECT session_id, record_json FROM agent_session_records LIMIT 500")
+		if qErr == nil {
+			for rows.Next() {
+				var sid, rawJSON string
+				if rows.Scan(&sid, &rawJSON) != nil || !isValidSafeIdentifier(sid) || m.sessions[sid] != nil {
+					continue
+				}
+				var parsed struct {
+					Agent    string            `json:"agent"`
+					Provider string            `json:"provider"`
+					Title    string            `json:"title"`
+					Options  map[string]string `json:"options"`
+					Location struct {
+						WorkspaceID string `json:"workspaceId"`
+					} `json:"location"`
+				}
+				_ = json.Unmarshal([]byte(rawJSON), &parsed)
+				ag := firstNonempty(parsed.Agent, parsed.Provider, "claude")
+				rec := &persistedAgentSession{
+					SessionID:      sid,
+					WorktreeID:     parsed.Location.WorkspaceID,
+					Agent:          ag,
+					Title:          firstNonempty(parsed.Title, strings.ToUpper(ag[:1])+ag[1:]),
+					Status:         "idle",
+					Fence:          1,
+					Epoch:          "ep_imported",
+					Sequence:       1,
+					Options:        parsed.Options,
+					DetailByItemID: make(map[string]string),
+					PendingPrompts: make(map[string]*pendingPromptState),
+					Receipts:       make(map[string]operationReceipt),
+					CreatedAt:      time.Now().UnixMilli(),
+					UpdatedAt:      time.Now().UnixMilli(),
+				}
+				if rec.Options == nil {
+					rec.Options = make(map[string]string)
+				}
+				m.sessions[sid] = rec
+			}
+			_ = rows.Close()
+		}
+		// Hydrate persisted render items when journal_items table exists.
+		for sid, rec := range m.sessions {
+			if len(rec.Items) > 0 {
+				continue
+			}
+			iRows, iErr := db.Query("SELECT item_id, wire_json FROM journal_items WHERE session_id = ? ORDER BY rowid ASC LIMIT 500", sid)
+			if iErr == nil {
+				for iRows.Next() {
+					var itemID, wireStr string
+					if iRows.Scan(&itemID, &wireStr) == nil && wireStr != "" {
+						var it agentRenderItem
+						if json.Unmarshal([]byte(wireStr), &it) == nil {
+							if it.ID == "" {
+								it.ID = itemID
+							}
+							rec.Items = append(rec.Items, &it)
+						}
+					}
+				}
+				_ = iRows.Close()
+			}
+		}
+		_ = db.Close()
+	}
+}
+
+func (m *agentSessionManager) saveSessionLocked(rec *persistedAgentSession) {
+	if rec == nil || !isValidSafeIdentifier(rec.SessionID) {
+		return
+	}
+	path := filepath.Join(m.dir, rec.SessionID+".json")
+	if filepath.Dir(path) != m.dir {
+		return
+	}
+	if b, err := json.Marshal(rec); err == nil {
+		_ = orcad.WritePrivateFileAtomic(path, b)
+		if m.server != nil && m.server.root != "" {
+			profile.RecordPostCutoverMutation(m.server.root, "workspace_mutated")
+		}
+	}
+}
+
+func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionID string, removeFromDisk bool) {
+	if !isValidSafeIdentifier(sessionID) {
+		return
+	}
+	turnMu := m.sessionTurnMutex(sessionID)
+	turnMu.Lock()
+	defer turnMu.Unlock()
+
+	var cancelWatch context.CancelFunc
+	m.mu.Lock()
+	cancelWatch = m.watchers[sessionID]
+	delete(m.watchers, sessionID)
+	if rec := m.sessions[sessionID]; rec != nil {
+		if rec.ToolToken != "" {
+			delete(m.toolTokens, rec.ToolToken)
+			rec.ToolToken = ""
+		}
+		rec.QueuedMessages = nil
+		if removeFromDisk {
+			delete(m.sessions, sessionID)
+		} else {
+			rec.Status = "idle"
+			m.saveSessionLocked(rec)
+		}
+	}
+	m.mu.Unlock()
+
+	if cancelWatch != nil {
+		cancelWatch()
+	}
+	relayDir := filepath.Join(m.relayRoot, sessionID)
+	if filepath.Dir(relayDir) == m.relayRoot {
+		killRelayAndChild(ctx, relayDir)
+		if removeFromDisk {
+			_ = os.RemoveAll(relayDir)
+		}
+	}
+	if removeFromDisk {
+		sessFile := filepath.Join(m.dir, sessionID+".json")
+		if filepath.Dir(sessFile) == m.dir {
+			_ = os.Remove(sessFile)
+		}
+		if m.server != nil && m.server.root != "" {
+			profile.RecordPostCutoverMutation(m.server.root, "workspace_mutated")
+		}
+	}
+}
+
+func killRelayAndChild(ctx context.Context, relayDir string) {
+	_ = sendRelayStdinOrKill(ctx, relayDir, "", true)
+	if rawMeta, err := os.ReadFile(filepath.Join(relayDir, "relay-meta.json")); err == nil {
+		var wm relayWorkerMeta
+		if json.Unmarshal(rawMeta, &wm) == nil {
+			if wm.ChildPID > 0 && wm.ChildStartedAt > 0 && orcad.IsSameLiveProcess(wm.ChildPID, wm.ChildStartedAt) {
+				if p, pErr := os.FindProcess(wm.ChildPID); pErr == nil {
+					_ = p.Kill()
+				}
+			}
+			if wm.RelayPID > 0 && wm.RelayStartedAt > 0 && orcad.IsSameLiveProcess(wm.RelayPID, wm.RelayStartedAt) {
+				if p, pErr := os.FindProcess(wm.RelayPID); pErr == nil {
+					_ = p.Kill()
+				}
+			}
+		}
+	}
+}
+
+func (m *agentSessionManager) resolveAgentBinary(agent string) (string, bool) {
+	upper := strings.ToUpper(agent)
+	if envOverride := strings.TrimSpace(os.Getenv("GORCA_" + upper + "_BIN")); envOverride != "" {
+		if st, err := os.Stat(envOverride); err == nil && !st.IsDir() {
+			return envOverride, true
+		}
+	}
+	// Check profile agent launch settings custom command override!
+	if store := m.server.catalog.currentStore(); store != nil {
+		if raw, err := store.ReadRawDomain(context.Background(), "settings"); err == nil && len(raw) > 0 {
+			var settings map[string]json.RawMessage
+			if json.Unmarshal(raw, &settings) == nil {
+				var cmdMap map[string]string
+				if json.Unmarshal(settings["agentCommandByAgent"], &cmdMap) == nil {
+					if custom := strings.TrimSpace(cmdMap[agent]); custom != "" {
+						if lp, lErr := exec.LookPath(custom); lErr == nil {
+							return lp, true
+						}
+						if st, sErr := os.Stat(custom); sErr == nil && !st.IsDir() {
+							return custom, true
+						}
+					}
+				}
+			}
+		}
+	}
+	if lp, err := exec.LookPath(agent); err == nil {
+		return lp, true
+	}
+	return "", false
+}
+
+func (m *agentSessionManager) registeredAgentsList() []map[string]any {
+	out := make([]map[string]any, 0, 2)
+	for _, spec := range []struct {
+		id   string
+		name string
+	}{
+		{"claude", "Claude"},
+		{"codex", "Codex"},
+	} {
+		_, avail := m.resolveAgentBinary(spec.id)
+		entry := map[string]any{
+			"agent":     spec.id,
+			"id":        spec.id,
+			"name":      spec.name,
+			"provider":  spec.id,
+			"available": avail,
+			"capabilities": map[string]any{
+				"planMode":    true,
+				"fastMode":    spec.id == "claude",
+				"rewind":      true,
+				"attachments": true,
+				"mcpServers":  true,
+			},
+		}
+		if !avail {
+			entry["unavailable"] = map[string]any{
+				"reason":  "binary_not_found",
+				"message": fmt.Sprintf("%s CLI is not installed on PATH", spec.name),
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func (m *agentSessionManager) statusSummariesLocked() []map[string]any {
+	ids := make([]string, 0, len(m.sessions))
+	for id := range m.sessions {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		s := m.sessions[id]
+		out = append(out, map[string]any{
+			"sessionId":  s.SessionID,
+			"worktreeId": s.WorktreeID,
+			"agent":      s.Agent,
+			"title":      s.Title,
+			"status":     s.Status,
+			"fence":      s.Fence,
+			"updatedAt":  s.UpdatedAt,
+		})
+	}
+	return out
+}
+
+func (m *agentSessionManager) snapshotEventLocked(rec *persistedAgentSession) map[string]any {
+	items := make([]*agentRenderItem, 0, len(rec.Items))
+	for _, it := range rec.Items {
+		cp := *it
+		items = append(items, &cp)
+	}
+	cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
+	return map[string]any{
+		"type":      "snapshot",
+		"sessionId": rec.SessionID,
+		"fence":     rec.Fence,
+		"status":    rec.Status,
+		"items":     items,
+		"page": map[string]any{
+			"cursor":   cur,
+			"items":    items,
+			"hasOlder": false,
+		},
+	}
+}
+
+func (m *agentSessionManager) broadcastSessionEvent(sessionID string, event map[string]any) {
+	type target struct {
+		conn  *paired.Connection
+		reqID string
+	}
+	var targets []target
+	m.mu.Lock()
+	for conn, subs := range m.sessionSubs {
+		for _, sub := range subs {
+			if sub.sessionID == sessionID {
+				targets = append(targets, target{conn: conn, reqID: sub.reqID})
+			}
+		}
+	}
+	m.mu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+	raw, _ := json.Marshal(event)
+	for _, t := range targets {
+		env, _ := json.Marshal(orcarpc.Response{
+			ID:        t.reqID,
+			OK:        true,
+			Streaming: true,
+			Result:    raw,
+			Meta:      &orcarpc.EnvelopeMeta{RuntimeID: m.server.id},
+		})
+		_ = t.conn.SendText(t.conn.Context(), env)
+	}
+}
+
+func (m *agentSessionManager) broadcastStatusUpdate(sessionID string) {
+	type target struct {
+		conn  *paired.Connection
+		reqID string
+	}
+	var targets []target
+	var summary map[string]any
+	m.mu.Lock()
+	if rec := m.sessions[sessionID]; rec != nil {
+		summary = map[string]any{
+			"type": "status",
+			"session": map[string]any{
+				"sessionId":  rec.SessionID,
+				"worktreeId": rec.WorktreeID,
+				"agent":      rec.Agent,
+				"title":      rec.Title,
+				"status":     rec.Status,
+				"fence":      rec.Fence,
+				"updatedAt":  rec.UpdatedAt,
+			},
+		}
+	}
+	for conn, reqIDs := range m.statusSubs {
+		for _, rid := range reqIDs {
+			targets = append(targets, target{conn: conn, reqID: rid})
+		}
+	}
+	m.mu.Unlock()
+	if summary == nil || len(targets) == 0 {
+		return
+	}
+	raw, _ := json.Marshal(summary)
+	for _, t := range targets {
+		env, _ := json.Marshal(orcarpc.Response{
+			ID:        t.reqID,
+			OK:        true,
+			Streaming: true,
+			Result:    raw,
+			Meta:      &orcarpc.EnvelopeMeta{RuntimeID: m.server.id},
+		})
+		_ = t.conn.SendText(t.conn.Context(), env)
+	}
+}
+
+func (m *agentSessionManager) handleStreamingRPC(ctx context.Context, c *paired.Connection, req localrpc.Request) (bool, error) {
+	principal := c.Principal()
+	switch req.Method {
+	case "agentSession.subscribeAvailability":
+		if rpcErr := authorizeCallerForMethod(&principal, req.Method); rpcErr != nil {
+			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcErr, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+			return true, c.SendText(ctx, b)
+		}
+		m.mu.Lock()
+		first := m.availSubs[c] == nil
+		m.availSubs[c] = append(m.availSubs[c], req.ID)
+		m.mu.Unlock()
+		if first {
+			context.AfterFunc(c.Context(), func() {
+				m.mu.Lock()
+				delete(m.availSubs, c)
+				m.mu.Unlock()
+			})
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"type":   "availability",
+			"agents": m.registeredAgentsList(),
+		})
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: payload, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, c.SendText(ctx, b)
+
+	case "agentSession.subscribeStatus":
+		if rpcErr := authorizeCallerForMethod(&principal, req.Method); rpcErr != nil {
+			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcErr, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+			return true, c.SendText(ctx, b)
+		}
+		m.mu.Lock()
+		first := m.statusSubs[c] == nil
+		m.statusSubs[c] = append(m.statusSubs[c], req.ID)
+		summaries := m.statusSummariesLocked()
+		m.mu.Unlock()
+		if first {
+			context.AfterFunc(c.Context(), func() {
+				m.mu.Lock()
+				delete(m.statusSubs, c)
+				m.mu.Unlock()
+			})
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"type":     "snapshot",
+			"sessions": summaries,
+		})
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: payload, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, c.SendText(ctx, b)
+
+	case "agentSession.subscribe":
+		if rpcErr := authorizeCallerForMethod(&principal, req.Method); rpcErr != nil {
+			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcErr, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+			return true, c.SendText(ctx, b)
+		}
+		var p struct {
+			SessionID string `json:"sessionId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.SessionID == "" {
+			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("invalid_argument", "sessionId is required"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+			return true, c.SendText(ctx, b)
+		}
+		m.mu.Lock()
+		rec := m.sessions[p.SessionID]
+		if rec == nil {
+			m.mu.Unlock()
+			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("not_found", "Agent session not found"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+			return true, c.SendText(ctx, b)
+		}
+		first := m.sessionSubs[c] == nil
+		m.sessionSubs[c] = append(m.sessionSubs[c], &sessionStreamSub{conn: c, reqID: req.ID, sessionID: p.SessionID})
+		snap := m.snapshotEventLocked(rec)
+		m.mu.Unlock()
+		if first {
+			context.AfterFunc(c.Context(), func() {
+				m.mu.Lock()
+				delete(m.sessionSubs, c)
+				m.mu.Unlock()
+			})
+		}
+		rawSnap, _ := json.Marshal(snap)
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: rawSnap, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, c.SendText(ctx, b)
+	case "agentSession.subscribeTurnCompletions":
+		if rpcErr := authorizeCallerForMethod(&principal, req.Method); rpcErr != nil {
+			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcErr, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+			return true, c.SendText(ctx, b)
+		}
+		payload, _ := json.Marshal(map[string]any{"type": "ready"})
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: payload, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, c.SendText(ctx, b)
+	}
+	return false, nil
+}
+
+func mutationRefusal(code, msg string, extra map[string]any) map[string]any {
+	ref := map[string]any{
+		"code":    code,
+		"message": msg,
+	}
+	for k, v := range extra {
+		ref[k] = v
+	}
+	return map[string]any{
+		"ok":      false,
+		"refusal": ref,
+	}
+}
+
+func mutationSuccess(replayed bool, fence int, cur journalCursor, value any) map[string]any {
+	return map[string]any{
+		"ok":       true,
+		"replayed": replayed,
+		"fence":    fence,
+		"cursor":   cur,
+		"value":    value,
+	}
+}
+
+func callerKeyForPrincipal(principal *paired.Principal) string {
+	if principal == nil {
+		return "owner"
+	}
+	return principal.Scope + ":" + principal.DeviceID
+}
+
+// checkEnvelopeAndReplay validates `envelope` idempotency and `expectedRuntimeFence` under `m.mu`.
+// Returns `(replayPayload, refusalPayload, okToProceed)`.
+func (m *agentSessionManager) checkEnvelopeAndReplayLocked(
+	rec *persistedAgentSession,
+	env orcarpc.AgentSessionMutationEnvelope,
+	callerKey string,
+	isCreate bool,
+) (any, any, bool) {
+	if env.ClientOperationID == "" || env.SessionID == "" {
+		return nil, mutationRefusal("agent_session_operation_invalid", "envelope.sessionId and clientOperationId are required", nil), false
+	}
+	if rec != nil {
+		rKey := callerKey + "|" + env.ClientOperationID
+		if prev, exists := rec.Receipts[rKey]; exists {
+			if env.PayloadFingerprint != "" && prev.Fingerprint != "" && env.PayloadFingerprint != prev.Fingerprint {
+				return nil, mutationRefusal("agent_session_operation_conflict", "clientOperationId reused with a different payloadFingerprint", nil), false
+			}
+			var val any
+			_ = json.Unmarshal(prev.Value, &val)
+			return mutationSuccess(true, prev.Fence, prev.Cursor, val), nil, false
+		}
+		if !isCreate && env.ExpectedRuntimeFence != nil && *env.ExpectedRuntimeFence != rec.Fence {
+			return nil, mutationRefusal("agent_session_checkpoint_stale", "Session runtime fence mismatch", map[string]any{
+				"currentFence": rec.Fence,
+			}), false
+		}
+	}
+	return nil, nil, true
+}
+
+func recordReceiptLocked(rec *persistedAgentSession, env orcarpc.AgentSessionMutationEnvelope, callerKey string, val any) {
+	rawVal, _ := json.Marshal(val)
+	rKey := callerKey + "|" + env.ClientOperationID
+	rec.Receipts[rKey] = operationReceipt{
+		OperationID: env.ClientOperationID,
+		CallerKey:   callerKey,
+		Fingerprint: env.PayloadFingerprint,
+		Fence:       rec.Fence,
+		Cursor:      journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence},
+		Value:       rawVal,
+		CreatedAt:   time.Now().UnixMilli(),
+	}
+}
+
+func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	if strings.HasPrefix(req.Method, "agentSessionAttachment.") {
+		return m.dispatchAttachments(req)
+	}
+	if strings.HasPrefix(req.Method, "agent.") || strings.HasPrefix(req.Method, "aiVault.") || req.Method == "chat.rename" {
+		return m.dispatchAgentCLIAndVault(ctx, principal, req)
+	}
+	if !strings.HasPrefix(req.Method, "agentSession.") {
+		return nil, nil, false
+	}
+
+	callerKey := callerKeyForPrincipal(principal)
+	now := time.Now().UnixMilli()
+
+	switch req.Method {
+	case "agentSession.agents":
+		return map[string]any{"agents": m.registeredAgentsList()}, nil, true
+
+	case "agentSession.list":
+		m.mu.Lock()
+		summaries := m.statusSummariesLocked()
+		m.mu.Unlock()
+		return map[string]any{"sessions": summaries}, nil, true
+
+	case "agentSession.unsubscribe":
+		return map[string]any{"unsubscribed": true}, nil, true
+
+	case "agentSession.toolCaller":
+		if principal != nil {
+			return nil, rpcError("forbidden", "agentSession.toolCaller is only available over local CLI transport"), true
+		}
+		var p struct {
+			Token string `json:"token"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		m.mu.Lock()
+		env := m.toolTokens[p.Token]
+		m.mu.Unlock()
+		return map[string]any{"env": env}, nil, true
+
+	case "agentSession.modelCatalog":
+		var p struct {
+			Agent string `json:"agent"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		agent := firstNonempty(p.Agent, "claude")
+		models := defaultModelsForAgent(agent)
+		return map[string]any{
+			"origin":    "probe",
+			"models":    models,
+			"fetchedAt": now,
+			"fastModeSupport": map[string]any{
+				"supported": agent == "claude",
+			},
+		}, nil, true
+
+	case "agentSession.options":
+		var p struct {
+			SessionID string `json:"sessionId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.SessionID == "" {
+			return nil, rpcError("invalid_argument", "sessionId is required"), true
+		}
+		m.mu.Lock()
+		rec := m.sessions[p.SessionID]
+		if rec == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found"), true
+		}
+		opts := make(map[string]string, len(rec.Options))
+		for k, v := range rec.Options {
+			opts[k] = v
+		}
+		ag := rec.Agent
+		m.mu.Unlock()
+		return map[string]any{
+			"current": opts,
+			"models":  defaultModelsForAgent(ag),
+		}, nil, true
+
+	case "agentSession.history":
+		var p struct {
+			SessionID string `json:"sessionId"`
+			Worktree  string `json:"worktree"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if p.SessionID == "" {
+			m.mu.Lock()
+			summaries := m.statusSummariesLocked()
+			m.mu.Unlock()
+			wantWT := strings.TrimPrefix(p.Worktree, "id:")
+			if wantWT != "" {
+				var filtered []map[string]any
+				for _, sm := range summaries {
+					if sm["worktreeId"] == wantWT {
+						filtered = append(filtered, sm)
+					}
+				}
+				summaries = filtered
+			}
+			if summaries == nil {
+				summaries = []map[string]any{}
+			}
+			return map[string]any{"ok": true, "sessions": summaries}, nil, true
+		}
+		m.mu.Lock()
+		rec := m.sessions[p.SessionID]
+		if rec == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found"), true
+		}
+		snap := m.snapshotEventLocked(rec)
+		m.mu.Unlock()
+		return map[string]any{"ok": true, "page": snap["page"], "items": snap["items"]}, nil, true
+
+	case "agentSession.item":
+		var p struct {
+			SessionID string `json:"sessionId"`
+			ItemID    string `json:"itemId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.SessionID == "" || p.ItemID == "" {
+			return nil, rpcError("invalid_argument", "sessionId and itemId are required"), true
+		}
+		m.mu.Lock()
+		rec := m.sessions[p.SessionID]
+		var found *agentRenderItem
+		if rec != nil {
+			for _, it := range rec.Items {
+				if it.ID == p.ItemID {
+					cp := *it
+					if full, hasFull := rec.DetailByItemID[p.ItemID]; hasFull {
+						cp.ToolOutput = full
+					}
+					found = &cp
+					break
+				}
+			}
+		}
+		m.mu.Unlock()
+		return map[string]any{"item": found}, nil, true
+
+	case "agentSession.create":
+		var p struct {
+			Envelope     orcarpc.AgentSessionMutationEnvelope `json:"envelope"`
+			SessionID    string                               `json:"sessionId"`
+			Worktree     string                               `json:"worktree"`
+			Agent        string                               `json:"agent"`
+			Provider     string                               `json:"provider"`
+			Title        string                               `json:"title"`
+			Options      map[string]string                    `json:"options"`
+			FirstMessage *struct {
+				ClientMessageID string          `json:"clientMessageId"`
+				Body            json.RawMessage `json:"body"`
+			} `json:"firstMessage"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid agentSession.create parameters"), true
+		}
+		sid := firstNonempty(p.Envelope.SessionID, p.SessionID)
+		p.Envelope.SessionID = sid
+		if sid == "" {
+			u, _ := orcad.NewUUIDv4()
+			sid = "sess_" + strings.ReplaceAll(u, "-", "")
+			p.Envelope.SessionID = sid
+			if p.Envelope.ClientOperationID == "" {
+				p.Envelope.ClientOperationID = "op_" + sid
+			}
+		} else if !isValidSafeIdentifier(sid) {
+			return nil, rpcError("invalid_argument", "Invalid sessionId format"), true
+		}
+		agent := strings.ToLower(firstNonempty(p.Agent, p.Provider, "claude"))
+		if agent != "claude" && agent != "codex" {
+			return mutationRefusal("structured_agent_session_unsupported", "Unsupported structured agent: "+agent, map[string]any{
+				"createAttemptRefusedBeforeCommit": true,
+			}), nil, true
+		}
+		wtID := strings.TrimPrefix(strings.TrimSpace(p.Worktree), "id:")
+		wtPath := ""
+		if wtID != "" {
+			if wInfo, wErr := m.server.catalog.resolveWorktree(ctx, wtID); wErr == nil {
+				wtID = wInfo.ID
+				wtPath = wInfo.Path
+			} else if st, sErr := os.Stat(wtID); sErr == nil && st.IsDir() {
+				wtPath = wtID
+			} else {
+				return nil, wErr, true
+			}
+		} else if cwd, cErr := os.Getwd(); cErr == nil {
+			wtPath = cwd
+		}
+
+		m.mu.Lock()
+		existing := m.sessions[sid]
+		if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(existing, p.Envelope, callerKey, true); !ok {
+			m.mu.Unlock()
+			if replay != nil {
+				return replay, nil, true
+			}
+			return refusal, nil, true
+		}
+		if existing == nil {
+			epID, _ := orcad.NewUUIDv4()
+			opts := make(map[string]string, len(p.Options))
+			for k, v := range p.Options {
+				opts[k] = v
+			}
+			existing = &persistedAgentSession{
+				SessionID:      sid,
+				WorktreeID:     wtID,
+				WorktreePath:   wtPath,
+				Agent:          agent,
+				Title:          firstNonempty(p.Title, strings.ToUpper(agent[:1])+agent[1:]),
+				Status:         "idle",
+				Fence:          1,
+				Epoch:          "ep_" + epID[:12],
+				Sequence:       1,
+				Options:        opts,
+				Items:          []*agentRenderItem{},
+				DetailByItemID: make(map[string]string),
+				PendingPrompts: make(map[string]*pendingPromptState),
+				Receipts:       make(map[string]operationReceipt),
+				CreatedAt:      now,
+				UpdatedAt:      now,
+			}
+			m.sessions[sid] = existing
+		}
+		cur := journalCursor{Epoch: existing.Epoch, Sequence: existing.Sequence}
+		val := map[string]any{
+			"sessionId": sid,
+			"fence":     existing.Fence,
+			"page": map[string]any{
+				"cursor":   cur,
+				"items":    existing.Items,
+				"hasOlder": false,
+			},
+			"unconfirmedClientMessageIds": []string{},
+		}
+		recordReceiptLocked(existing, p.Envelope, callerKey, val)
+		m.saveSessionLocked(existing)
+		out := mutationSuccess(false, existing.Fence, cur, val)
+		out["sessionId"] = sid
+		m.mu.Unlock()
+
+		m.broadcastStatusUpdate(sid)
+		if p.FirstMessage != nil && len(p.FirstMessage.Body) > 0 {
+			_, _ = m.submitTurn(ctx, sid, p.FirstMessage.Body, "")
+		}
+		return out, nil, true
+
+	case "agentSession.send":
+		var p struct {
+			Envelope        orcarpc.AgentSessionMutationEnvelope `json:"envelope"`
+			SessionID       string                               `json:"sessionId"`
+			Body            json.RawMessage                      `json:"body"`
+			Text            string                               `json:"text"`
+			Prompt          string                               `json:"prompt"`
+			ClientMessageID string                               `json:"clientMessageId"`
+			Delivery        string                               `json:"delivery"`
+			Message         *struct {
+				ClientMessageID string          `json:"clientMessageId"`
+				Body            json.RawMessage `json:"body"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid agentSession.send parameters"), true
+		}
+		if p.Envelope.SessionID == "" && p.SessionID != "" {
+			p.Envelope.SessionID = p.SessionID
+		}
+		bodyRaw := p.Body
+		if len(bodyRaw) == 0 && p.Message != nil {
+			bodyRaw = p.Message.Body
+			if p.ClientMessageID == "" {
+				p.ClientMessageID = p.Message.ClientMessageID
+			}
+		}
+		if len(bodyRaw) == 0 && firstNonempty(p.Text, p.Prompt) != "" {
+			bodyRaw, _ = json.Marshal(firstNonempty(p.Text, p.Prompt))
+		}
+		m.mu.Lock()
+		rec := m.sessions[p.Envelope.SessionID]
+		if rec == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found"), true
+		}
+		if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, p.Envelope, callerKey, false); !ok {
+			m.mu.Unlock()
+			if replay != nil {
+				return replay, nil, true
+			}
+			return refusal, nil, true
+		}
+		text, paths := extractSendBodyTextAndPaths(bodyRaw)
+		if strings.TrimSpace(text) == "" && len(paths) == 0 {
+			m.mu.Unlock()
+			return nil, rpcError("invalid_argument", "Message text or attachment is required"), true
+		}
+		msgID := p.ClientMessageID
+		if msgID == "" {
+			u, _ := orcad.NewUUIDv4()
+			msgID = "msg_" + u[:12]
+		}
+		if rec.Status == "running" && p.Delivery == "queue-if-active" {
+			rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
+				MessageID: msgID,
+				Text:      text,
+				Paths:     paths,
+				State:     "waiting",
+			})
+			rec.Sequence++
+			rec.UpdatedAt = now
+			cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
+			val := map[string]any{
+				"clientMessageId": msgID,
+				"queued": map[string]any{
+					"messageId": msgID,
+					"position":  len(rec.QueuedMessages),
+					"state":     "waiting",
+				},
+			}
+			recordReceiptLocked(rec, p.Envelope, callerKey, val)
+			m.saveSessionLocked(rec)
+			m.mu.Unlock()
+			return mutationSuccess(false, rec.Fence, cur, val), nil, true
+		}
+		m.mu.Unlock()
+
+		val, rpcErr := m.submitTurn(ctx, p.Envelope.SessionID, bodyRaw, msgID)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		m.mu.Lock()
+		rec = m.sessions[p.Envelope.SessionID]
+		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
+		recordReceiptLocked(rec, p.Envelope, callerKey, val)
+		m.saveSessionLocked(rec)
+		fence := rec.Fence
+		m.mu.Unlock()
+		return mutationSuccess(false, fence, cur, val), nil, true
+
+	case "agentSession.cancel":
+		var p struct {
+			Envelope orcarpc.AgentSessionMutationEnvelope `json:"envelope"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid cancel parameters"), true
+		}
+		m.mu.Lock()
+		rec := m.sessions[p.Envelope.SessionID]
+		if rec == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found"), true
+		}
+		if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, p.Envelope, callerKey, false); !ok {
+			m.mu.Unlock()
+			if replay != nil {
+				return replay, nil, true
+			}
+			return refusal, nil, true
+		}
+		agent := rec.Agent
+		turnID := rec.ActiveTurnID
+		threadID := rec.CodexThreadID
+		rec.Status = "idle"
+		rec.QueuedMessages = nil
+		for _, it := range rec.Items {
+			it.Streaming = false
+		}
+		rec.Sequence++
+		rec.UpdatedAt = now
+		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
+		val := map[string]any{"turnId": turnID, "cancelled": true}
+		recordReceiptLocked(rec, p.Envelope, callerKey, val)
+		m.saveSessionLocked(rec)
+		fence := rec.Fence
+		m.mu.Unlock()
+
+		relayDir := filepath.Join(m.relayRoot, p.Envelope.SessionID)
+		if filepath.Dir(relayDir) == m.relayRoot {
+			if agent == "claude" {
+				ctrl, _ := json.Marshal(map[string]any{
+					"type":       "control_request",
+					"request_id": "int_" + hexHexRandom(6),
+					"request":    map[string]any{"subtype": "interrupt"},
+				})
+				_ = sendRelayStdinOrKill(ctx, relayDir, string(ctrl), false)
+			} else {
+				ctrl, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"id":      999,
+					"method":  "turn/interrupt",
+					"params":  map[string]any{"threadId": threadID, "turnId": turnID},
+				})
+				_ = sendRelayStdinOrKill(ctx, relayDir, string(ctrl), false)
+			}
+		}
+		m.broadcastSessionEvent(p.Envelope.SessionID, map[string]any{"type": "end", "sessionId": p.Envelope.SessionID, "fence": fence})
+		m.broadcastStatusUpdate(p.Envelope.SessionID)
+		return mutationSuccess(false, fence, cur, val), nil, true
+
+	case "agentSession.setOption":
+		var p struct {
+			Envelope orcarpc.AgentSessionMutationEnvelope `json:"envelope"`
+			Key      string                               `json:"key"`
+			Value    string                               `json:"value"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Key == "" {
+			return nil, rpcError("invalid_argument", "key is required"), true
+		}
+		m.mu.Lock()
+		rec := m.sessions[p.Envelope.SessionID]
+		if rec == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found"), true
+		}
+		if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, p.Envelope, callerKey, false); !ok {
+			m.mu.Unlock()
+			if replay != nil {
+				return replay, nil, true
+			}
+			return refusal, nil, true
+		}
+		rec.Options[p.Key] = p.Value
+		rec.Sequence++
+		rec.UpdatedAt = now
+		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
+		val := map[string]any{"key": p.Key, "value": p.Value, "options": rec.Options}
+		recordReceiptLocked(rec, p.Envelope, callerKey, val)
+		m.saveSessionLocked(rec)
+		fence := rec.Fence
+		m.mu.Unlock()
+		return mutationSuccess(false, fence, cur, val), nil, true
+
+	case "agentSession.respondToApproval":
+		var p struct {
+			Envelope         orcarpc.AgentSessionMutationEnvelope `json:"envelope"`
+			ItemID           string                               `json:"itemId"`
+			RequestID        string                               `json:"requestId"`
+			ExpectedRevision int                                  `json:"expectedRevision"`
+			OptionID         string                               `json:"optionId"`
+			Decision         string                               `json:"decision"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid respondToApproval parameters"), true
+		}
+		itemID := firstNonempty(p.ItemID, p.RequestID)
+		optID := firstNonempty(p.OptionID, p.Decision)
+		if itemID == "" || optID == "" {
+			return nil, rpcError("invalid_argument", "itemId and optionId are required"), true
+		}
+		return m.resolvePromptResponse(ctx, p.Envelope, callerKey, itemID, p.ExpectedRevision, optID, nil)
+
+	case "agentSession.respondToQuestion":
+		var p struct {
+			Envelope         orcarpc.AgentSessionMutationEnvelope `json:"envelope"`
+			ItemID           string                               `json:"itemId"`
+			RequestID        string                               `json:"requestId"`
+			ExpectedRevision int                                  `json:"expectedRevision"`
+			OptionID         string                               `json:"optionId"`
+			RawAnswers       json.RawMessage                      `json:"answers"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid respondToQuestion parameters"), true
+		}
+		itemID := firstNonempty(p.ItemID, p.RequestID)
+		if itemID == "" {
+			return nil, rpcError("invalid_argument", "itemId is required"), true
+		}
+		var answers []orcarpc.QuestionAnswer
+		if len(p.RawAnswers) > 0 {
+			if json.Unmarshal(p.RawAnswers, &answers) != nil {
+				var asMap map[string]string
+				if json.Unmarshal(p.RawAnswers, &asMap) == nil {
+					for q, a := range asMap {
+						answers = append(answers, orcarpc.QuestionAnswer{QuestionID: q, OptionIDs: []string{a}})
+					}
+				}
+			}
+		}
+		return m.resolvePromptResponse(ctx, p.Envelope, callerKey, itemID, p.ExpectedRevision, p.OptionID, answers)
+
+	case "agentSession.rewind":
+		var p struct {
+			Envelope      orcarpc.AgentSessionMutationEnvelope `json:"envelope"`
+			ItemID        string                               `json:"itemId"`
+			TargetItemID  string                               `json:"targetItemId"`
+			ExpectedEpoch string                               `json:"expectedEpoch"`
+			Fork          bool                                 `json:"fork"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid rewind parameters"), true
+		}
+		targetID := firstNonempty(p.ItemID, p.TargetItemID)
+		if targetID == "" {
+			return nil, rpcError("invalid_argument", "itemId is required"), true
+		}
+		m.mu.Lock()
+		rec := m.sessions[p.Envelope.SessionID]
+		if rec == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found"), true
+		}
+		if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, p.Envelope, callerKey, false); !ok {
+			m.mu.Unlock()
+			if replay != nil {
+				return replay, nil, true
+			}
+			return refusal, nil, true
+		}
+		if p.ExpectedEpoch != "" && p.ExpectedEpoch != rec.Epoch {
+			m.mu.Unlock()
+			return mutationRefusal("agent_session_conflict", "expectedEpoch mismatch", nil), nil, true
+		}
+		cutIdx := len(rec.Items)
+		for i, it := range rec.Items {
+			if it.ID == targetID || (it.TurnID != "" && it.TurnID == targetID) {
+				cutIdx = i
+				break
+			}
+		}
+		if p.Fork {
+			forkUUID, _ := orcad.NewUUIDv4()
+			forkSID := "sess_" + strings.ReplaceAll(forkUUID, "-", "")
+			epID, _ := orcad.NewUUIDv4()
+			copiedItems := make([]*agentRenderItem, 0, cutIdx+1)
+			end := min(cutIdx+1, len(rec.Items))
+			for _, it := range rec.Items[:end] {
+				cp := *it
+				copiedItems = append(copiedItems, &cp)
+			}
+			forkRec := &persistedAgentSession{
+				SessionID:      forkSID,
+				WorktreeID:     rec.WorktreeID,
+				WorktreePath:   rec.WorktreePath,
+				Agent:          rec.Agent,
+				Title:          rec.Title + " (fork)",
+				Status:         "idle",
+				Fence:          1,
+				Epoch:          "ep_" + epID[:12],
+				Sequence:       1,
+				Options:        rec.Options,
+				Items:          copiedItems,
+				DetailByItemID: make(map[string]string),
+				PendingPrompts: make(map[string]*pendingPromptState),
+				Receipts:       make(map[string]operationReceipt),
+				CreatedAt:      now,
+				UpdatedAt:      now,
+			}
+			m.sessions[forkSID] = forkRec
+			m.saveSessionLocked(forkRec)
+			cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
+			val := map[string]any{"forkedSessionId": forkSID, "epoch": forkRec.Epoch, "fence": forkRec.Fence}
+			recordReceiptLocked(rec, p.Envelope, callerKey, val)
+			m.saveSessionLocked(rec)
+			fence := rec.Fence
+			m.mu.Unlock()
+			out := mutationSuccess(false, fence, cur, val)
+			out["forkedSessionId"] = forkSID
+			return out, nil, true
+		}
+		rec.Items = rec.Items[:cutIdx]
+		epID, _ := orcad.NewUUIDv4()
+		rec.Epoch = "ep_" + epID[:12]
+		rec.Sequence = 1
+		rec.Fence++
+		rec.Status = "idle"
+		rec.UpdatedAt = now
+		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
+		snap := m.snapshotEventLocked(rec)
+		val := map[string]any{"epoch": rec.Epoch, "fence": rec.Fence, "page": snap["page"]}
+		recordReceiptLocked(rec, p.Envelope, callerKey, val)
+		m.saveSessionLocked(rec)
+		fence := rec.Fence
+		m.mu.Unlock()
+
+		m.broadcastSessionEvent(p.Envelope.SessionID, map[string]any{
+			"type":      "reset",
+			"sessionId": p.Envelope.SessionID,
+			"reset":     "rewind",
+			"fence":     fence,
+			"items":     snap["items"],
+			"page":      snap["page"],
+		})
+		return mutationSuccess(false, fence, cur, val), nil, true
+
+	case "agentSession.rename":
+		var p struct {
+			SessionID string `json:"sessionId"`
+			Title     string `json:"title"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.SessionID == "" {
+			return nil, rpcError("invalid_argument", "sessionId is required"), true
+		}
+		m.mu.Lock()
+		rec := m.sessions[p.SessionID]
+		if rec == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found"), true
+		}
+		rec.Title = strings.TrimSpace(p.Title)
+		rec.UpdatedAt = now
+		m.saveSessionLocked(rec)
+		m.mu.Unlock()
+		m.broadcastStatusUpdate(p.SessionID)
+		return map[string]any{"ok": true, "title": rec.Title}, nil, true
+	}
+
+	return nil, nil, false
+}
+
+func (m *agentSessionManager) resolvePromptResponse(
+	ctx context.Context,
+	env orcarpc.AgentSessionMutationEnvelope,
+	callerKey string,
+	itemID string,
+	expectedRev int,
+	optionID string,
+	answers []orcarpc.QuestionAnswer,
+) (any, *orcarpc.RPCError, bool) {
+	m.mu.Lock()
+	rec := m.sessions[env.SessionID]
+	if rec == nil {
+		m.mu.Unlock()
+		return nil, rpcError("not_found", "Session not found"), true
+	}
+	if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, env, callerKey, false); !ok {
+		m.mu.Unlock()
+		if replay != nil {
+			return replay, nil, true
+		}
+		return refusal, nil, true
+	}
+	prompt := rec.PendingPrompts[itemID]
+	if prompt == nil {
+		// Look up by requestId fallback if UI sent item.RequestID!
+		for _, cand := range rec.PendingPrompts {
+			if cand.RequestID == itemID {
+				prompt = cand
+				itemID = cand.ItemID
+				break
+			}
+		}
+	}
+	if prompt == nil {
+		m.mu.Unlock()
+		return mutationRefusal("agent_session_operation_invalid", "Prompt item not found: "+itemID, nil), nil, true
+	}
+	if prompt.Resolved {
+		m.mu.Unlock()
+		return mutationRefusal("agent_session_already_resolved", "Prompt was already resolved", nil), nil, true
+	}
+	if expectedRev > 0 && expectedRev != prompt.Revision {
+		m.mu.Unlock()
+		return mutationRefusal("agent_session_item_revision_stale", "Prompt revision mismatch", nil), nil, true
+	}
+
+	prompt.Resolved = true
+	prompt.Revision++
+	resolution := optionID
+	if resolution == "" && len(answers) > 0 {
+		if len(answers[0].OptionIDs) > 0 {
+			resolution = strings.Join(answers[0].OptionIDs, ",")
+		} else {
+			resolution = answers[0].Other
+		}
+	}
+	var updatedItem *agentRenderItem
+	for _, it := range rec.Items {
+		if it.ID == itemID {
+			it.Revision = prompt.Revision
+			it.Resolution = resolution
+			cp := *it
+			updatedItem = &cp
+			break
+		}
+	}
+	rec.Sequence++
+	rec.UpdatedAt = time.Now().UnixMilli()
+	cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
+	val := map[string]any{"itemId": itemID, "revision": prompt.Revision, "resolution": resolution}
+	recordReceiptLocked(rec, env, callerKey, val)
+	promptCopy := *prompt
+	m.saveSessionLocked(rec)
+	fence := rec.Fence
+	m.mu.Unlock()
+
+	// Relay response to the live provider child!
+	relayDir := filepath.Join(m.relayRoot, env.SessionID)
+	if promptCopy.Provider == "claude" {
+		var innerResp map[string]any
+		lowerOpt := strings.ToLower(optionID)
+		if promptCopy.Kind == "question" {
+			ansMap := make(map[string]string)
+			for _, a := range answers {
+				valStr := a.Other
+				if len(a.OptionIDs) > 0 {
+					valStr = strings.Join(a.OptionIDs, ", ")
+				}
+				ansMap[a.QuestionID] = valStr
+			}
+			if len(ansMap) == 0 && optionID != "" {
+				ansMap["answer"] = optionID
+			}
+			upd := make(map[string]any, len(promptCopy.OriginalInput)+1)
+			for k, v := range promptCopy.OriginalInput {
+				upd[k] = v
+			}
+			upd["answers"] = ansMap
+			innerResp = map[string]any{
+				"behavior":     "allow",
+				"updatedInput": upd,
+				"toolUseID":    promptCopy.ToolUseID,
+			}
+		} else if lowerOpt == "deny" || lowerOpt == "decline" || lowerOpt == "cancel" {
+			innerResp = map[string]any{
+				"behavior":  "deny",
+				"message":   "User denied this action.",
+				"toolUseID": promptCopy.ToolUseID,
+			}
+		} else {
+			upd := promptCopy.OriginalInput
+			if upd == nil {
+				upd = map[string]any{}
+			}
+			innerResp = map[string]any{
+				"behavior":     "allow",
+				"updatedInput": upd,
+				"toolUseID":    promptCopy.ToolUseID,
+			}
+		}
+		frame, _ := json.Marshal(map[string]any{
+			"type": "control_response",
+			"response": map[string]any{
+				"subtype":    "success",
+				"request_id": promptCopy.RequestID,
+				"response":   innerResp,
+			},
+		})
+		_ = sendRelayStdinOrKill(ctx, relayDir, string(frame), false)
+	} else {
+		var resultObj map[string]any
+		if promptCopy.Kind == "question" {
+			ansObj := make(map[string]any)
+			for _, a := range answers {
+				vals := a.OptionIDs
+				if a.Other != "" {
+					vals = append(vals, a.Other)
+				}
+				ansObj[a.QuestionID] = map[string]any{"answers": vals}
+			}
+			resultObj = map[string]any{"answers": ansObj}
+		} else {
+			dec := "accept"
+			switch strings.ToLower(optionID) {
+			case "allowforsession", "acceptforsession":
+				dec = "acceptForSession"
+			case "deny", "decline":
+				dec = "decline"
+			case "cancel":
+				dec = "cancel"
+			}
+			resultObj = map[string]any{"decision": dec}
+		}
+		rpcID := any(promptCopy.RequestID)
+		if len(promptCopy.CodexRPCID) > 0 {
+			_ = json.Unmarshal(promptCopy.CodexRPCID, &rpcID)
+		}
+		frame, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpcID,
+			"result":  resultObj,
+		})
+		_ = sendRelayStdinOrKill(ctx, relayDir, string(frame), false)
+	}
+
+	if updatedItem != nil {
+		m.broadcastSessionEvent(env.SessionID, map[string]any{
+			"type":      "item",
+			"sessionId": env.SessionID,
+			"fence":     fence,
+			"item":      updatedItem,
+		})
+	}
+	return mutationSuccess(false, fence, cur, val), nil, true
+}
+
+func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string) (map[string]any, *orcarpc.RPCError) {
+	if !isValidSafeIdentifier(sessionID) {
+		return nil, rpcError("invalid_argument", "Invalid sessionId")
+	}
+	turnMu := m.sessionTurnMutex(sessionID)
+	turnMu.Lock()
+	defer turnMu.Unlock()
+
+	text, paths := extractSendBodyTextAndPaths(rawBody)
+	if msgID == "" {
+		u, _ := orcad.NewUUIDv4()
+		msgID = "msg_" + u[:12]
+	}
+
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	if rec == nil {
+		m.mu.Unlock()
+		return nil, rpcError("not_found", "Session not found")
+	}
+	binPath, ok := m.resolveAgentBinary(rec.Agent)
+	if !ok {
+		m.mu.Unlock()
+		return nil, rpcError("provider_unavailable", fmt.Sprintf("%s CLI executable was not found on PATH", rec.Agent))
+	}
+
+	turnU, _ := orcad.NewUUIDv4()
+	turnID := "turn_" + turnU[:12]
+	userItem := &agentRenderItem{
+		ID:     msgID,
+		TurnID: turnID,
+		Kind:   "user",
+		Role:   "user",
+		Text:   text,
+	}
+	asstID := "asst_" + turnU[:12]
+	asstItem := &agentRenderItem{
+		ID:        asstID,
+		TurnID:    turnID,
+		Kind:      "assistant",
+		Role:      "assistant",
+		Text:      "",
+		Streaming: true,
+	}
+	rec.Items = append(rec.Items, userItem, asstItem)
+	rec.ActiveTurnID = turnID
+	rec.ActiveAssistantID = asstID
+	rec.Status = "running"
+	rec.Sequence++
+	rec.UpdatedAt = time.Now().UnixMilli()
+	agent := rec.Agent
+	cwd := rec.WorktreePath
+	wtID := rec.WorktreeID
+	modelOpt := rec.Options["model"]
+	permOpt := rec.Options["permissionMode"]
+	provSessID := rec.ProviderSessionID
+	fence := rec.Fence
+	m.saveSessionLocked(rec)
+	m.mu.Unlock()
+
+	m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": userItem})
+	m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": asstItem})
+	m.broadcastStatusUpdate(sessionID)
+
+	if err := m.spawnAndSendTurnViaRelay(ctx, sessionID, agent, binPath, cwd, wtID, modelOpt, permOpt, provSessID, msgID, text, paths); err != nil {
+		m.mu.Lock()
+		if r := m.sessions[sessionID]; r != nil {
+			r.Status = "error"
+			for _, it := range r.Items {
+				if it.ID == asstID {
+					it.Streaming = false
+					it.Text = "Provider launch error: " + err.Error()
+				}
+			}
+			m.saveSessionLocked(r)
+		}
+		m.mu.Unlock()
+		m.broadcastStatusUpdate(sessionID)
+		return nil, rpcError("runtime_error", err.Error())
+	}
+
+	return map[string]any{
+		"clientMessageId": msgID,
+		"submission": map[string]any{
+			"messageId": msgID,
+			"turnId":    turnID,
+		},
+	}, nil
+}
+
+func (m *agentSessionManager) spawnAndSendTurnViaRelay(
+	ctx context.Context,
+	sessionID, agent, binPath, cwd, wtID, modelOpt, permOpt, provSessID, msgID, text string,
+	paths []string,
+) error {
+	if !isValidSafeIdentifier(sessionID) {
+		return errors.New("invalid sessionId")
+	}
+	relayDir := filepath.Join(m.relayRoot, sessionID)
+	if filepath.Dir(relayDir) != m.relayRoot {
+		return errors.New("invalid relay path")
+	}
+	// Reuse an already-live relay worker for this session if still running!
+	if localCli, err := orcarpc.ConnectLocal(ctx, relayDir); err == nil {
+		var st struct {
+			Alive bool `json:"alive"`
+		}
+		if cErr := localCli.Call(ctx, "relay.status", map[string]any{}, &st); cErr == nil && st.Alive {
+			_ = localCli.Close()
+			return m.writeTurnInputToRelay(ctx, sessionID, relayDir, agent, msgID, text, paths)
+		}
+		_ = localCli.Close()
+	}
+
+	// Clean previous finished relay dir & reset applied counts for the new relay run!
+	_ = os.RemoveAll(relayDir)
+	if err := orcad.EnsurePrivateDir(relayDir); err != nil {
+		return err
+	}
+	spawnTok := "sp_" + hexHexRandom(12)
+	toolTok := "tt_" + hexHexRandom(12)
+	m.mu.Lock()
+	if rec := m.sessions[sessionID]; rec != nil {
+		if rec.ToolToken != "" {
+			delete(m.toolTokens, rec.ToolToken)
+		}
+		rec.ToolToken = toolTok
+		rec.AppliedRelayLines = 0
+		rec.AppliedRelayBytes = 0
+		m.saveSessionLocked(rec)
+	}
+	m.toolTokens[toolTok] = map[string]string{
+		"ORCA_AGENT_SESSION_ID": sessionID,
+		"ORCA_WORKSPACE_ID":     wtID,
+	}
+	m.mu.Unlock()
+
+	var args []string
+	if agent == "claude" {
+		args = []string{
+			"--output-format", "stream-json",
+			"--verbose",
+			"--input-format", "stream-json",
+			"--replay-user-messages",
+			"--permission-prompt-tool", "stdio",
+		}
+		if modelOpt != "" {
+			args = append(args, "--model", modelOpt)
+		}
+		if permOpt == "yolo" || permOpt == "bypassPermissions" {
+			args = append(args, "--dangerously-skip-permissions")
+		} else if permOpt != "" && permOpt != "default" {
+			args = append(args, "--permission-mode", permOpt)
+		}
+		if provSessID != "" {
+			args = append(args, "--resume", provSessID)
+		}
+	} else {
+		args = []string{"app-server"}
+	}
+
+	instID := ""
+	if ident := m.server.currentIdentity(); ident != nil {
+		instID = ident.InstallationID
+	}
+
+	childEnv, envToDelete := BuildChildProcessEnv(ChildEnvParams{
+		UserDataRoot:      m.server.root,
+		LauncherPath:      m.server.cliLauncher,
+		InstallationID:    instID,
+		RuntimeID:         m.server.id,
+		WorktreeID:        wtID,
+		StructuredSession: true,
+		AgentSessionID:    sessionID,
+		SpawnToken:        spawnTok,
+		ExtraEnv: map[string]string{
+			"ORCA_AGENT_SESSION_TOOL_TOKEN": toolTok,
+		},
+	})
+
+	specBytes, _ := json.Marshal(relayLaunchSpec{
+		SessionID:   sessionID,
+		Provider:    agent,
+		Command:     binPath,
+		Args:        args,
+		Cwd:         cwd,
+		Env:         childEnv,
+		EnvToDelete: envToDelete,
+	})
+	if err := orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "launch.json"), specBytes); err != nil {
+		return err
+	}
+
+	selfExe, err := m.server.resolveRelayExecutable()
+	if err != nil {
+		return err
+	}
+	relayCmd := exec.Command(selfExe, "--agent-relay-worker", relayDir)
+	configureDetachedRelayProcess(relayCmd)
+	if err := relayCmd.Start(); err != nil {
+		return err
+	}
+	_ = relayCmd.Process.Release()
+
+	// Wait up to 5s for the relay worker's local socket/pipe to come online.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, sErr := os.Stat(orcad.RuntimeMetadataPath(relayDir)); sErr == nil {
+			break
+		}
+		if _, exitErr := os.Stat(filepath.Join(relayDir, "exit.json")); exitErr == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	m.ensureRelayTailer(context.Background(), sessionID, relayDir)
+	return m.writeTurnInputToRelay(ctx, sessionID, relayDir, agent, msgID, text, paths)
+}
+
+func (m *agentSessionManager) writeTurnInputToRelay(ctx context.Context, sessionID, relayDir, agent, msgID, text string, paths []string) error {
+	fullPrompt := text
+	for _, p := range paths {
+		if p != "" {
+			fullPrompt += "\n[Attachment: " + p + "]"
+		}
+	}
+	if agent == "claude" {
+		userFrame, _ := json.Marshal(map[string]any{
+			"type": "user",
+			"message": map[string]any{
+				"role": "user",
+				"content": []map[string]any{
+					{"type": "text", "text": fullPrompt},
+				},
+			},
+			"parent_tool_use_id": nil,
+			"uuid":               msgID,
+		})
+		return sendRelayStdinOrKill(ctx, relayDir, string(userFrame), false)
+	}
+
+	// Codex app-server JSON-RPC 2.0 sequence: initialize ONCE per relay process -> thread/start (await real threadId) -> turn/start
+	initMarker := filepath.Join(relayDir, "codex-initialized.marker")
+	if _, err := os.Stat(initMarker); err != nil {
+		initFrame, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "initialize",
+			"params": map[string]any{
+				"clientInfo":   map[string]any{"name": "gorca", "version": BuildVersion},
+				"capabilities": map[string]any{"experimentalApi": true},
+			},
+		})
+		if err := sendRelayStdinOrKill(ctx, relayDir, string(initFrame), false); err != nil {
+			return err
+		}
+		initNotif, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "initialized",
+			"params":  map[string]any{},
+		})
+		_ = sendRelayStdinOrKill(ctx, relayDir, string(initNotif), false)
+		_ = orcad.WritePrivateFileAtomic(initMarker, []byte("ok\n"))
+	}
+
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	cwd := ""
+	threadID := ""
+	if rec != nil {
+		cwd = rec.WorktreePath
+		threadID = rec.CodexThreadID
+	}
+	m.mu.Unlock()
+
+	if threadID == "" {
+		tsFrame, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2,
+			"method":  "thread/start",
+			"params":  map[string]any{"cwd": cwd},
+		})
+		if err := sendRelayStdinOrKill(ctx, relayDir, string(tsFrame), false); err != nil {
+			return err
+		}
+		// Wait up to 5s for `applyCodexRelayLine` to record the server's `thread.id` before sending `turn/start`!
+		waitDeadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(waitDeadline) {
+			m.mu.Lock()
+			if r := m.sessions[sessionID]; r != nil && r.CodexThreadID != "" {
+				threadID = r.CodexThreadID
+			}
+			m.mu.Unlock()
+			if threadID != "" {
+				break
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		if threadID == "" {
+			return errors.New("codex app-server did not return thread.id on thread/start")
+		}
+	}
+	turnFrame, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      3,
+		"method":  "turn/start",
+		"params": map[string]any{
+			"threadId":            threadID,
+			"clientUserMessageId": msgID,
+			"input": []map[string]any{
+				{"type": "text", "text": fullPrompt},
+			},
+		},
+	})
+	return sendRelayStdinOrKill(ctx, relayDir, string(turnFrame), false)
+}
+
+func sendRelayStdinOrKill(ctx context.Context, relayDir, line string, alsoKill bool) error {
+	cli, err := orcarpc.ConnectLocal(ctx, relayDir)
+	if err != nil {
+		return err
+	}
+	defer cli.Close()
+	if line != "" {
+		_ = cli.Call(ctx, "relay.writeStdin", map[string]any{"line": line}, nil)
+	}
+	if alsoKill {
+		_ = cli.Call(ctx, "relay.kill", map[string]any{}, nil)
+	}
+	return nil
+}
+
+func (m *agentSessionManager) ensureRelayTailer(parentCtx context.Context, sessionID, relayDir string) {
+	m.mu.Lock()
+	if m.watchers[sessionID] != nil {
+		m.mu.Unlock()
+		return
+	}
+	tCtx, cancel := context.WithCancel(parentCtx)
+	m.watchers[sessionID] = cancel
+	m.mu.Unlock()
+
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			delete(m.watchers, sessionID)
+			m.mu.Unlock()
+		}()
+		spoolPath := filepath.Join(relayDir, "stdout.ndjson")
+		exitPath := filepath.Join(relayDir, "exit.json")
+		metaPath := filepath.Join(relayDir, "relay-meta.json")
+
+		for {
+			select {
+			case <-tCtx.Done():
+				return
+			default:
+			}
+			m.drainRelaySpoolOnce(sessionID, spoolPath)
+
+			if _, err := os.Stat(exitPath); err == nil {
+				m.drainRelaySpoolOnce(sessionID, spoolPath)
+				m.finalizeExitedRelay(sessionID)
+				return
+			}
+			// Also detect if relay worker died unexpectedly without writing exit.json!
+			if rawMeta, err := os.ReadFile(metaPath); err == nil {
+				var wm relayWorkerMeta
+				if json.Unmarshal(rawMeta, &wm) == nil && wm.RelayPID > 0 && wm.RelayStartedAt > 0 {
+					if !orcad.IsSameLiveProcess(wm.RelayPID, wm.RelayStartedAt) {
+						m.drainRelaySpoolOnce(sessionID, spoolPath)
+						m.finalizeExitedRelay(sessionID)
+						return
+					}
+				}
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+	}()
+}
+
+func (m *agentSessionManager) drainRelaySpoolOnce(sessionID, spoolPath string) {
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	if rec == nil {
+		m.mu.Unlock()
+		return
+	}
+	offset := rec.AppliedRelayBytes
+	agent := rec.Agent
+	m.mu.Unlock()
+
+	f, err := os.Open(spoolPath)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.Size() <= offset {
+		return
+	}
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return
+	}
+	rd := bufio.NewReaderSize(f, 64*1024)
+	for {
+		rawLine, rErr := rd.ReadBytes('\n')
+		if len(rawLine) == 0 || rawLine[len(rawLine)-1] != '\n' {
+			break
+		}
+		lineLen := int64(len(rawLine))
+		trimmed := bytes.TrimSpace(rawLine)
+		if len(trimmed) > 0 {
+			if agent == "claude" {
+				m.applyClaudeRelayLine(sessionID, trimmed)
+			} else {
+				m.applyCodexRelayLine(sessionID, trimmed)
+			}
+		}
+		offset += lineLen
+		m.mu.Lock()
+		if r := m.sessions[sessionID]; r != nil && offset > r.AppliedRelayBytes {
+			r.AppliedRelayLines++
+			r.AppliedRelayBytes = offset
+			m.saveSessionLocked(r)
+		}
+		m.mu.Unlock()
+		if rErr != nil {
+			break
+		}
+	}
+}
+
+func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q queuedUserMessage) {
+	go func() {
+		atts := make([]map[string]string, 0, len(q.Paths))
+		for _, p := range q.Paths {
+			if p != "" {
+				atts = append(atts, map[string]string{"path": p})
+			}
+		}
+		body, _ := json.Marshal(map[string]any{
+			"text":        q.Text,
+			"attachments": atts,
+		})
+		_, _ = m.submitTurn(context.Background(), sessionID, body, q.MessageID)
+	}()
+}
+
+func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
+	var nextQueued *queuedUserMessage
+	var fence int
+	changed := false
+
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	if rec != nil {
+		if rec.Status == "running" {
+			rec.Status = "idle"
+			changed = true
+		}
+		for _, it := range rec.Items {
+			if it.Streaming {
+				it.Streaming = false
+				changed = true
+			}
+		}
+		if len(rec.QueuedMessages) > 0 {
+			q := rec.QueuedMessages[0]
+			rec.QueuedMessages = rec.QueuedMessages[1:]
+			nextQueued = &q
+			changed = true
+		}
+		if changed {
+			rec.Sequence++
+			rec.UpdatedAt = time.Now().UnixMilli()
+			m.saveSessionLocked(rec)
+		}
+		fence = rec.Fence
+	}
+	m.mu.Unlock()
+
+	if changed {
+		m.broadcastSessionEvent(sessionID, map[string]any{"type": "end", "sessionId": sessionID, "fence": fence})
+		m.broadcastStatusUpdate(sessionID)
+	}
+	if nextQueued != nil {
+		m.dispatchNextQueuedTurnAsync(sessionID, *nextQueued)
+	}
+}
+
+func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte) {
+	var base struct {
+		Type      string          `json:"type"`
+		Subtype   string          `json:"subtype"`
+		SessionID string          `json:"session_id"`
+		RequestID string          `json:"request_id"`
+		Result    string          `json:"result"`
+		Event     json.RawMessage `json:"event"`
+		Message   json.RawMessage `json:"message"`
+		Request   json.RawMessage `json:"request"`
+	}
+	if json.Unmarshal(line, &base) != nil || base.Type == "" {
+		return
+	}
+
+	switch base.Type {
+	case "system":
+		if base.SessionID != "" {
+			m.mu.Lock()
+			if rec := m.sessions[sessionID]; rec != nil {
+				rec.ProviderSessionID = base.SessionID
+				m.saveSessionLocked(rec)
+			}
+			m.mu.Unlock()
+		}
+
+	case "stream_event":
+		var ev struct {
+			Type  string `json:"type"`
+			Delta struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"delta"`
+		}
+		if json.Unmarshal(base.Event, &ev) == nil && ev.Type == "content_block_delta" && ev.Delta.Text != "" {
+			var asstID string
+			var fence int
+			m.mu.Lock()
+			if rec := m.sessions[sessionID]; rec != nil {
+				asstID = rec.ActiveAssistantID
+				for _, it := range rec.Items {
+					if it.ID == asstID {
+						it.Text += ev.Delta.Text
+						it.Streaming = true
+						break
+					}
+				}
+				rec.Sequence++
+				fence = rec.Fence
+				m.saveSessionLocked(rec)
+			}
+			m.mu.Unlock()
+			m.broadcastSessionEvent(sessionID, map[string]any{
+				"type":      "delta",
+				"sessionId": sessionID,
+				"fence":     fence,
+				"itemId":    asstID,
+				"delta":     ev.Delta.Text,
+			})
+		}
+
+	case "assistant":
+		var msg struct {
+			Content []struct {
+				Type     string          `json:"type"`
+				Text     string          `json:"text"`
+				Thinking string          `json:"thinking"`
+				ID       string          `json:"id"`
+				Name     string          `json:"name"`
+				Input    json.RawMessage `json:"input"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(base.Message, &msg) != nil {
+			return
+		}
+		var emitted []*agentRenderItem
+		var fence int
+		m.mu.Lock()
+		rec := m.sessions[sessionID]
+		if rec != nil {
+			fence = rec.Fence
+			for _, block := range msg.Content {
+				switch block.Type {
+				case "text":
+					if block.Text != "" {
+						for _, it := range rec.Items {
+							if it.ID == rec.ActiveAssistantID {
+								it.Text = block.Text
+								cp := *it
+								emitted = append(emitted, &cp)
+								break
+							}
+						}
+					}
+				case "thinking":
+					if block.Thinking != "" {
+						rItem := &agentRenderItem{
+							ID:     "think_" + firstNonempty(block.ID, hexHexRandom(6)),
+							TurnID: rec.ActiveTurnID,
+							Kind:   "reasoning",
+							Title:  "Reasoning",
+							Text:   block.Thinking,
+						}
+						upsertSessionItem(rec, rItem)
+						cp := *rItem
+						emitted = append(emitted, &cp)
+					}
+				case "tool_use":
+					tid := firstNonempty(block.ID, "tool_"+hexHexRandom(6))
+					var inMap map[string]any
+					_ = json.Unmarshal(block.Input, &inMap)
+					diffPath, _ := inMap["file_path"].(string)
+					diffOld, _ := inMap["old_string"].(string)
+					diffNew, _ := inMap["new_string"].(string)
+					if diffNew == "" {
+						diffNew, _ = inMap["content"].(string)
+					}
+					tItem := &agentRenderItem{
+						ID:           tid,
+						TurnID:       rec.ActiveTurnID,
+						Kind:         "tool",
+						ToolName:     firstNonempty(block.Name, "tool"),
+						ToolStatus:   "running",
+						ToolOutput:   string(block.Input),
+						DiffFilePath: diffPath,
+						DiffOld:      diffOld,
+						DiffNew:      diffNew,
+					}
+					rec.DetailByItemID[tid] = string(block.Input)
+					upsertSessionItem(rec, tItem)
+					cp := *tItem
+					emitted = append(emitted, &cp)
+				}
+			}
+			rec.Sequence++
+			rec.UpdatedAt = time.Now().UnixMilli()
+			m.saveSessionLocked(rec)
+		}
+		m.mu.Unlock()
+		for _, it := range emitted {
+			m.broadcastSessionEvent(sessionID, map[string]any{
+				"type":      "item",
+				"sessionId": sessionID,
+				"fence":     fence,
+				"item":      it,
+			})
+		}
+
+	case "user":
+		// Tool results echoed back in Claude stream-json
+		var msg struct {
+			Content []struct {
+				Type      string          `json:"type"`
+				ToolUseID string          `json:"tool_use_id"`
+				Content   json.RawMessage `json:"content"`
+			} `json:"content"`
+		}
+		if json.Unmarshal(base.Message, &msg) != nil {
+			return
+		}
+		var updated []*agentRenderItem
+		var fence int
+		m.mu.Lock()
+		if rec := m.sessions[sessionID]; rec != nil {
+			fence = rec.Fence
+			for _, b := range msg.Content {
+				if b.Type == "tool_result" && b.ToolUseID != "" {
+					outStr := extractToolResultText(b.Content)
+					rec.DetailByItemID[b.ToolUseID] = outStr
+					preview := outStr
+					if len(preview) > 2048 {
+						preview = preview[:2048] + "…"
+					}
+					for _, it := range rec.Items {
+						if it.ID == b.ToolUseID {
+							it.ToolStatus = "completed"
+							it.ToolOutput = preview
+							cp := *it
+							updated = append(updated, &cp)
+							break
+						}
+					}
+				}
+			}
+			if len(updated) > 0 {
+				rec.Sequence++
+				m.saveSessionLocked(rec)
+			}
+		}
+		m.mu.Unlock()
+		for _, it := range updated {
+			m.broadcastSessionEvent(sessionID, map[string]any{
+				"type":      "item",
+				"sessionId": sessionID,
+				"fence":     fence,
+				"item":      it,
+			})
+		}
+
+	case "control_request":
+		var creq struct {
+			Subtype   string          `json:"subtype"`
+			ToolName  string          `json:"tool_name"`
+			ToolUseID string          `json:"tool_use_id"`
+			Input     map[string]any  `json:"input"`
+			Questions json.RawMessage `json:"questions"`
+		}
+		if json.Unmarshal(base.Request, &creq) != nil || creq.Subtype != "can_use_tool" {
+			return
+		}
+		reqID := firstNonempty(base.RequestID, "req_"+hexHexRandom(6))
+		itemID := "prompt_" + reqID
+		kind := "approval"
+		opts := []string{"allow", "allowForSession", "deny"}
+		title := "Approve tool: " + creq.ToolName
+		textBytes, _ := json.Marshal(creq.Input)
+		var qJSON json.RawMessage
+		if creq.ToolName == "AskUserQuestion" {
+			kind = "question"
+			title = "Question from Claude"
+			opts = []string{}
+			if rawQ, err := json.Marshal(creq.Input["questions"]); err == nil {
+				qJSON = rawQ
+			}
+		}
+		var emitted *agentRenderItem
+		var fence int
+		m.mu.Lock()
+		if rec := m.sessions[sessionID]; rec != nil {
+			fence = rec.Fence
+			pItem := &agentRenderItem{
+				ID:        itemID,
+				TurnID:    rec.ActiveTurnID,
+				Kind:      kind,
+				Title:     title,
+				Text:      string(textBytes),
+				ToolName:  creq.ToolName,
+				RequestID: reqID,
+				Revision:  1,
+				Options:   opts,
+				Questions: qJSON,
+			}
+			rec.PendingPrompts[itemID] = &pendingPromptState{
+				ItemID:        itemID,
+				Kind:          kind,
+				Provider:      "claude",
+				RequestID:     reqID,
+				ToolName:      creq.ToolName,
+				ToolUseID:     creq.ToolUseID,
+				OriginalInput: creq.Input,
+				Revision:      1,
+			}
+			upsertSessionItem(rec, pItem)
+			rec.Sequence++
+			m.saveSessionLocked(rec)
+			cp := *pItem
+			emitted = &cp
+		}
+		m.mu.Unlock()
+		if emitted != nil {
+			m.broadcastSessionEvent(sessionID, map[string]any{
+				"type":      "item",
+				"sessionId": sessionID,
+				"fence":     fence,
+				"item":      emitted,
+			})
+		}
+
+	case "result":
+		var finalItem *agentRenderItem
+		var nextQueued *queuedUserMessage
+		var fence int
+		m.mu.Lock()
+		if rec := m.sessions[sessionID]; rec != nil {
+			if base.SessionID != "" {
+				rec.ProviderSessionID = base.SessionID
+			}
+			for _, it := range rec.Items {
+				if it.ID == rec.ActiveAssistantID {
+					if it.Text == "" && base.Result != "" {
+						it.Text = base.Result
+					}
+					it.Streaming = false
+					cp := *it
+					finalItem = &cp
+				} else {
+					it.Streaming = false
+				}
+			}
+			rec.Status = "idle"
+			if len(rec.QueuedMessages) > 0 {
+				q := rec.QueuedMessages[0]
+				rec.QueuedMessages = rec.QueuedMessages[1:]
+				nextQueued = &q
+			}
+			rec.Sequence++
+			rec.UpdatedAt = time.Now().UnixMilli()
+			fence = rec.Fence
+			m.saveSessionLocked(rec)
+		}
+		m.mu.Unlock()
+		if finalItem != nil {
+			m.broadcastSessionEvent(sessionID, map[string]any{
+				"type":      "item",
+				"sessionId": sessionID,
+				"fence":     fence,
+				"item":      finalItem,
+			})
+		}
+		m.broadcastSessionEvent(sessionID, map[string]any{
+			"type":      "end",
+			"sessionId": sessionID,
+			"fence":     fence,
+		})
+		m.broadcastStatusUpdate(sessionID)
+		if nextQueued != nil {
+			m.dispatchNextQueuedTurnAsync(sessionID, *nextQueued)
+		}
+	}
+}
+
+func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte) {
+	var msg struct {
+		ID     json.RawMessage `json:"id"`
+		Method string          `json:"method"`
+		Params json.RawMessage `json:"params"`
+		Result json.RawMessage `json:"result"`
+	}
+	if json.Unmarshal(line, &msg) != nil {
+		return
+	}
+	// Handle thread/start response containing thread.id
+	if len(msg.Result) > 0 && msg.Method == "" {
+		var tr struct {
+			Thread struct {
+				ID string `json:"id"`
+			} `json:"thread"`
+		}
+		if json.Unmarshal(msg.Result, &tr) == nil && tr.Thread.ID != "" {
+			m.mu.Lock()
+			if rec := m.sessions[sessionID]; rec != nil {
+				rec.CodexThreadID = tr.Thread.ID
+				rec.ProviderSessionID = tr.Thread.ID
+				m.saveSessionLocked(rec)
+			}
+			m.mu.Unlock()
+		}
+		return
+	}
+
+	switch msg.Method {
+	case "item/agentMessage/delta":
+		var p struct {
+			Delta string `json:"delta"`
+		}
+		if json.Unmarshal(msg.Params, &p) == nil && p.Delta != "" {
+			var asstID string
+			var fence int
+			m.mu.Lock()
+			if rec := m.sessions[sessionID]; rec != nil {
+				asstID = rec.ActiveAssistantID
+				for _, it := range rec.Items {
+					if it.ID == asstID {
+						it.Text += p.Delta
+						it.Streaming = true
+						break
+					}
+				}
+				rec.Sequence++
+				fence = rec.Fence
+				m.saveSessionLocked(rec)
+			}
+			m.mu.Unlock()
+			m.broadcastSessionEvent(sessionID, map[string]any{
+				"type":      "delta",
+				"sessionId": sessionID,
+				"fence":     fence,
+				"itemId":    asstID,
+				"delta":     p.Delta,
+			})
+		}
+
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/tool/requestUserInput":
+		reqStr := strings.Trim(string(msg.ID), `"`)
+		if reqStr == "" {
+			reqStr = hexHexRandom(6)
+		}
+		itemID := "codex_prompt_" + reqStr
+		kind := "approval"
+		opts := []string{"accept", "acceptForSession", "decline"}
+		if msg.Method == "item/tool/requestUserInput" {
+			kind = "question"
+			opts = []string{}
+		}
+		var emitted *agentRenderItem
+		var fence int
+		m.mu.Lock()
+		if rec := m.sessions[sessionID]; rec != nil {
+			fence = rec.Fence
+			pItem := &agentRenderItem{
+				ID:        itemID,
+				TurnID:    rec.ActiveTurnID,
+				Kind:      kind,
+				Title:     "Codex " + kind,
+				Text:      string(msg.Params),
+				RequestID: reqStr,
+				Revision:  1,
+				Options:   opts,
+			}
+			rec.PendingPrompts[itemID] = &pendingPromptState{
+				ItemID:     itemID,
+				Kind:       kind,
+				Provider:   "codex",
+				RequestID:  reqStr,
+				CodexRPCID: msg.ID,
+				Revision:   1,
+			}
+			upsertSessionItem(rec, pItem)
+			rec.Sequence++
+			m.saveSessionLocked(rec)
+			cp := *pItem
+			emitted = &cp
+		}
+		m.mu.Unlock()
+		if emitted != nil {
+			m.broadcastSessionEvent(sessionID, map[string]any{
+				"type":      "item",
+				"sessionId": sessionID,
+				"fence":     fence,
+				"item":      emitted,
+			})
+		}
+
+	case "turn/completed":
+		var fence int
+		var nextQueued *queuedUserMessage
+		m.mu.Lock()
+		if rec := m.sessions[sessionID]; rec != nil {
+			rec.Status = "idle"
+			for _, it := range rec.Items {
+				it.Streaming = false
+			}
+			if len(rec.QueuedMessages) > 0 {
+				q := rec.QueuedMessages[0]
+				rec.QueuedMessages = rec.QueuedMessages[1:]
+				nextQueued = &q
+			}
+			rec.Sequence++
+			rec.UpdatedAt = time.Now().UnixMilli()
+			fence = rec.Fence
+			m.saveSessionLocked(rec)
+		}
+		m.mu.Unlock()
+		m.broadcastSessionEvent(sessionID, map[string]any{"type": "end", "sessionId": sessionID, "fence": fence})
+		m.broadcastStatusUpdate(sessionID)
+		if nextQueued != nil {
+			m.dispatchNextQueuedTurnAsync(sessionID, *nextQueued)
+		}
+	}
+}
+
+func upsertSessionItem(rec *persistedAgentSession, item *agentRenderItem) {
+	for i, existing := range rec.Items {
+		if existing.ID == item.ID {
+			rec.Items[i] = item
+			return
+		}
+	}
+	rec.Items = append(rec.Items, item)
+}
+
+func extractToolResultText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) == nil && len(blocks) > 0 {
+		var parts []string
+		for _, b := range blocks {
+			if b.Text != "" {
+				parts = append(parts, b.Text)
+			}
+		}
+		return strings.Join(parts, "\n")
+	}
+	return string(raw)
+}
+
+func extractSendBodyTextAndPaths(raw json.RawMessage) (string, []string) {
+	var plain string
+	if len(raw) > 0 && json.Unmarshal(raw, &plain) == nil {
+		return plain, nil
+	}
+	var parsed struct {
+		Text   string `json:"text"`
+		Blocks []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			Path string `json:"path"`
+		} `json:"blocks"`
+		Attachments []struct {
+			Path string `json:"path"`
+		} `json:"attachments"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil {
+		return "", nil
+	}
+	var textParts []string
+	var paths []string
+	if parsed.Text != "" {
+		textParts = append(textParts, parsed.Text)
+	}
+	for _, b := range parsed.Blocks {
+		if b.Type == "text" && b.Text != "" {
+			textParts = append(textParts, b.Text)
+		} else if b.Path != "" {
+			paths = append(paths, b.Path)
+		}
+	}
+	for _, a := range parsed.Attachments {
+		if a.Path != "" {
+			paths = append(paths, a.Path)
+		}
+	}
+	return strings.Join(textParts, "\n"), paths
+}
+
+func defaultModelsForAgent(agent string) []map[string]any {
+	if agent == "codex" {
+		return []map[string]any{
+			{"id": "gpt-5.3-codex", "label": "GPT-5.3 Codex", "default": true},
+			{"id": "o4-mini", "label": "o4-mini"},
+		}
+	}
+	return []map[string]any{
+		{"id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6", "default": true},
+		{"id": "claude-opus-4-6", "label": "Claude Opus 4.6"},
+	}
+}
+
+// ---------- Structured Session Attachments (`agentSessionAttachment.*`) ----------
+
+func (m *agentSessionManager) dispatchAttachments(req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	if !strings.HasPrefix(req.Method, "agentSessionAttachment.") {
+		return nil, nil, false
+	}
+	now := time.Now()
+	switch req.Method {
+	case "agentSessionAttachment.uploadStart":
+		var p struct {
+			SessionID  string `json:"sessionId"`
+			Item       string `json:"item"`
+			Name       string `json:"name"`
+			ByteLength int    `json:"byteLength"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.ByteLength < 0 || p.ByteLength > (25<<20) {
+			return nil, rpcError("invalid_argument", "Invalid attachment uploadStart parameters"), true
+		}
+		id, err := orcad.NewUUIDv4()
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		m.mu.Lock()
+		for k, u := range m.uploads {
+			if !now.Before(u.expiresAt) {
+				delete(m.uploads, k)
+			}
+		}
+		if len(m.uploads) >= 16 {
+			m.mu.Unlock()
+			return nil, rpcError("runtime_error", "Too many attachment uploads are in progress"), true
+		}
+		m.uploads[id] = &attachmentUploadState{
+			uploadID:   id,
+			sessionID:  firstNonempty(p.SessionID, p.Item),
+			name:       filepath.Base(firstNonempty(p.Name, "attachment.bin")),
+			byteLength: p.ByteLength,
+			buf:        make([]byte, 0, min(p.ByteLength, 1<<20)),
+			expiresAt:  now.Add(10 * time.Minute),
+		}
+		m.mu.Unlock()
+		return map[string]any{"uploadId": id, "maxChunkBytes": 256 * 1024}, nil, true
+
+	case "agentSessionAttachment.uploadAppend":
+		var p struct {
+			UploadID      string `json:"uploadId"`
+			Offset        *int   `json:"offset"`
+			ContentBase64 string `json:"contentBase64"`
+			DataBase64    string `json:"dataBase64"`
+			ChunkBase64   string `json:"chunkBase64"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.UploadID == "" {
+			return nil, rpcError("invalid_argument", "uploadId is required"), true
+		}
+		chunk, err := base64.StdEncoding.DecodeString(firstNonempty(p.ContentBase64, p.DataBase64, p.ChunkBase64))
+		if err != nil {
+			return nil, rpcError("invalid_argument", "Invalid base64 chunk"), true
+		}
+		m.mu.Lock()
+		u := m.uploads[p.UploadID]
+		if u == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Upload not found"), true
+		}
+		if (p.Offset != nil && *p.Offset != len(u.buf)) || len(u.buf)+len(chunk) > u.byteLength {
+			m.mu.Unlock()
+			return nil, rpcError("invalid_argument", "Attachment chunk offset or length mismatch"), true
+		}
+		u.buf = append(u.buf, chunk...)
+		u.expiresAt = now.Add(10 * time.Minute)
+		newOff := len(u.buf)
+		m.mu.Unlock()
+		return map[string]any{"offset": newOff}, nil, true
+
+	case "agentSessionAttachment.uploadCommit":
+		var p struct {
+			UploadID string `json:"uploadId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.UploadID == "" {
+			return nil, rpcError("invalid_argument", "uploadId is required"), true
+		}
+		m.mu.Lock()
+		u := m.uploads[p.UploadID]
+		delete(m.uploads, p.UploadID)
+		m.mu.Unlock()
+		if u == nil {
+			return nil, rpcError("not_found", "Upload not found"), true
+		}
+		if len(u.buf) != u.byteLength {
+			return nil, rpcError("invalid_argument", "Incomplete attachment upload"), true
+		}
+		safeName := branchSlugUnsafe.ReplaceAllString(u.name, "_")
+		dst := filepath.Join(m.attachmentDir, u.uploadID+"-"+safeName)
+		if err := orcad.WritePrivateFileAtomic(dst, u.buf); err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		if m.server != nil && m.server.root != "" {
+			profile.RecordPostCutoverMutation(m.server.root, "workspace_mutated")
+		}
+		att := map[string]any{
+			"uploadId":   u.uploadID,
+			"path":       dst,
+			"name":       u.name,
+			"byteLength": len(u.buf),
+		}
+		return map[string]any{
+			"path":       dst,
+			"attachment": att,
+		}, nil, true
+
+	case "agentSessionAttachment.uploadAbort":
+		var p struct {
+			UploadID string `json:"uploadId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		m.mu.Lock()
+		delete(m.uploads, p.UploadID)
+		m.mu.Unlock()
+		return map[string]any{"aborted": true}, nil, true
+
+	case "agentSessionAttachment.read", "agentSessionAttachment.readTextChunk":
+		var p struct {
+			Path   string `json:"path"`
+			Offset int64  `json:"offset"`
+			Length int    `json:"length"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Path == "" {
+			return nil, rpcError("invalid_argument", "path is required"), true
+		}
+		canonDir := m.attachmentDir
+		if resolvedDir, eErr := filepath.EvalSymlinks(m.attachmentDir); eErr == nil {
+			canonDir = resolvedDir
+		}
+		canonTarget := filepath.Clean(p.Path)
+		if resolvedTarget, eErr := filepath.EvalSymlinks(p.Path); eErr == nil {
+			canonTarget = resolvedTarget
+		}
+		rel, rErr := filepath.Rel(canonDir, canonTarget)
+		if rErr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return nil, rpcError("forbidden", "Attachment path must reside inside agent-session-attachments"), true
+		}
+		root, err := os.OpenRoot(canonDir)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		f, err := root.Open(rel)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer f.Close()
+		b, err := io.ReadAll(io.LimitReader(f, (10<<20)+1))
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		if req.Method == "agentSessionAttachment.readTextChunk" {
+			start := min(int(max(p.Offset, 0)), len(b))
+			take := p.Length
+			if take <= 0 {
+				take = 64 << 10
+			}
+			end := min(start+take, len(b))
+			chunk := b[start:end]
+			sum := sha256.Sum256(chunk)
+			return map[string]any{
+				"content":    string(chunk),
+				"offset":     start,
+				"bytesRead":  len(chunk),
+				"totalBytes": len(b),
+				"eof":        end >= len(b),
+				"snapshot":   hex.EncodeToString(sum[:]),
+			}, nil, true
+		}
+		return map[string]any{
+			"contentBase64": base64.StdEncoding.EncodeToString(b),
+			"mimeType":      "application/octet-stream",
+			"byteLength":    len(b),
+		}, nil, true
+	}
+	return nil, nil, false
+}
+
+// ---------- `agent.*` CLI Conversation Surface & `aiVault.*` ----------
+
+func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	if !strings.HasPrefix(req.Method, "agent.") && !strings.HasPrefix(req.Method, "aiVault.") && req.Method != "chat.rename" {
+		return nil, nil, false
+	}
+	switch req.Method {
+	case "agent.list":
+		var p struct {
+			Worktree string `json:"worktree"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		wantWT := strings.TrimPrefix(p.Worktree, "id:")
+		m.mu.Lock()
+		all := m.statusSummariesLocked()
+		m.mu.Unlock()
+		var filtered []map[string]any
+		for _, s := range all {
+			wt, _ := s["worktreeId"].(string)
+			if wantWT == "" || wt == wantWT {
+				filtered = append(filtered, s)
+			}
+		}
+		if filtered == nil {
+			filtered = []map[string]any{}
+		}
+		return map[string]any{"agents": filtered}, nil, true
+
+	case "agent.show", "agent.read":
+		var p struct {
+			Agent     string `json:"agent"`
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		sid := firstNonempty(p.SessionID, p.Agent)
+		m.mu.Lock()
+		rec := m.sessions[sid]
+		if rec == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Agent session not found: "+sid), true
+		}
+		snap := m.snapshotEventLocked(rec)
+		status := rec.Status
+		title := rec.Title
+		ag := rec.Agent
+		m.mu.Unlock()
+		return map[string]any{
+			"agent": map[string]any{
+				"sessionId": sid,
+				"agent":     ag,
+				"title":     title,
+				"status":    status,
+				"items":     snap["items"],
+			},
+		}, nil, true
+
+	case "agent.send":
+		var p struct {
+			Agent     string `json:"agent"`
+			SessionID string `json:"sessionId"`
+			Text      string `json:"text"`
+			Prompt    string `json:"prompt"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid agent.send parameters"), true
+		}
+		sid := firstNonempty(p.SessionID, p.Agent)
+		msg := firstNonempty(p.Text, p.Prompt)
+		body, _ := json.Marshal(map[string]any{"text": msg})
+		out, rpcErr := m.submitTurn(ctx, sid, body, "")
+		return out, rpcErr, true
+
+	case "agent.wait":
+		var p struct {
+			Agent     string `json:"agent"`
+			SessionID string `json:"sessionId"`
+			TimeoutMS int    `json:"timeoutMs"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		sid := firstNonempty(p.SessionID, p.Agent)
+		tm := p.TimeoutMS
+		if tm <= 0 || tm > 300_000 {
+			tm = 30_000
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, time.Duration(tm)*time.Millisecond)
+		defer cancel()
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			m.mu.Lock()
+			rec := m.sessions[sid]
+			status := ""
+			if rec != nil {
+				status = rec.Status
+			}
+			m.mu.Unlock()
+			if rec == nil {
+				return nil, rpcError("not_found", "Agent session not found: "+sid), true
+			}
+			if status != "running" {
+				return map[string]any{"outcome": "done", "status": status, "sessionId": sid}, nil, true
+			}
+			select {
+			case <-waitCtx.Done():
+				return map[string]any{"outcome": "timed_out", "status": "running", "sessionId": sid}, nil, true
+			case <-ticker.C:
+			}
+		}
+
+	case "agent.launch", "agent.launchReplay":
+		var p struct {
+			Worktree string            `json:"worktree"`
+			Agent    string            `json:"agent"`
+			Prompt   string            `json:"prompt"`
+			Options  map[string]string `json:"options"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid agent.launch parameters"), true
+		}
+		ag := firstNonempty(p.Agent, "claude")
+		u, _ := orcad.NewUUIDv4()
+		sid := "sess_" + strings.ReplaceAll(u, "-", "")
+		createParams := map[string]any{
+			"envelope": map[string]any{
+				"sessionId":         sid,
+				"clientOperationId": "op_" + sid,
+			},
+			"worktree": p.Worktree,
+			"agent":    ag,
+			"options":  p.Options,
+		}
+		if strings.TrimSpace(p.Prompt) != "" {
+			createParams["firstMessage"] = map[string]any{
+				"clientMessageId": "msg_" + u[:12],
+				"body":            map[string]any{"text": p.Prompt},
+			}
+		}
+		out, rpcErr, _ := m.dispatch(ctx, principal, localrpc.Request{
+			ID:     req.ID,
+			Method: "agentSession.create",
+			Params: mustJSON(createParams),
+		})
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{
+			"outcome":   map[string]any{"kind": "structured", "sessionId": sid},
+			"sessionId": sid,
+			"result":    out,
+		}, nil, true
+
+	case "aiVault.listSessions", "aiVault.searchSessions":
+		var p struct {
+			Query string `json:"query"`
+			Agent string `json:"agent"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		needle := strings.ToLower(strings.TrimSpace(p.Query))
+		m.mu.Lock()
+		all := m.statusSummariesLocked()
+		m.mu.Unlock()
+		var out []map[string]any
+		for _, s := range all {
+			ag, _ := s["agent"].(string)
+			title, _ := s["title"].(string)
+			if p.Agent != "" && ag != p.Agent {
+				continue
+			}
+			if needle != "" && !strings.Contains(strings.ToLower(title), needle) && !strings.Contains(strings.ToLower(ag), needle) {
+				continue
+			}
+			out = append(out, s)
+		}
+		if out == nil {
+			out = []map[string]any{}
+		}
+		return map[string]any{"sessions": out}, nil, true
+
+	case "aiVault.searchStatus":
+		return map[string]any{"ready": true, "indexedSessions": len(m.sessions)}, nil, true
+
+	case "aiVault.getSession":
+		var p struct {
+			SessionID string `json:"sessionId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		m.mu.Lock()
+		rec := m.sessions[p.SessionID]
+		var snap map[string]any
+		if rec != nil {
+			snap = m.snapshotEventLocked(rec)
+		}
+		m.mu.Unlock()
+		if snap == nil {
+			return nil, rpcError("not_found", "Vault session not found"), true
+		}
+		return map[string]any{"session": snap}, nil, true
+	}
+
+	return nil, nil, false
+}
+
+var _ = slices.Clone[[]string]

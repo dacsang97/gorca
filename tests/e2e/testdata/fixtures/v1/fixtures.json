@@ -1,0 +1,268 @@
+{
+  "fixtureSuiteVersion": 1,
+  "provenance": "synthetic-contract-fixtures",
+  "note": "Synthetic versioned fixtures validating reader authority, conflict rejection, move-intent recovery, and bidirectional pairing invariants. Does not substitute for real Windows/macOS install oracle gates.",
+  "cases": [
+    {
+      "id": "legacy-json-only",
+      "description": "Legacy single-JSON profile with zero SQLite files or authority markers",
+      "storageClassification": "json-only",
+      "hasAuthorityMarker": false,
+      "hasDatabaseBackup": false,
+      "hasJsonExport": false,
+      "expectedDecision": "import-legacy-json",
+      "profileIndex": {
+        "schemaVersion": 1,
+        "activeProfileId": "local-default",
+        "profiles": [
+          {
+            "id": "local-default",
+            "name": "Default",
+            "kind": "local",
+            "createdAt": 1730000000000,
+            "updatedAt": 1730000000000,
+            "lastOpenedAt": 1730000000000,
+            "avatar": { "kind": "initials", "initials": "D", "color": "neutral" }
+          }
+        ]
+      },
+      "expectedRepoIds": ["repo-main-01"],
+      "expectedFolderWorkspaceIds": ["folder-docs-01"],
+      "expectedBrowserTabUrls": ["https://docs.internal.example/spec"]
+    },
+    {
+      "id": "sqlite-wal-stale-json-conflict",
+      "description": "SQLite v3 profile with active WAL and a stale legacy orca-data.json containing superseded entries",
+      "storageClassification": "both",
+      "hasAuthorityMarker": true,
+      "hasDatabaseBackup": true,
+      "hasJsonExport": false,
+      "sqliteRevision": 14,
+      "staleJsonRepoIds": ["repo-stale-must-ignore"],
+      "sqliteRepoIds": ["repo-main-01", "repo-unicode-việt-nam-02"],
+      "expectedDecision": "import-sqlite-only",
+      "profileIndex": {
+        "schemaVersion": 1,
+        "activeProfileId": "local-work-renamed",
+        "profiles": [
+          {
+            "id": "local-default",
+            "name": "Personal",
+            "kind": "local",
+            "createdAt": 1730000000000,
+            "updatedAt": 1730000100000,
+            "lastOpenedAt": 1730000100000,
+            "avatar": { "kind": "initials", "initials": "P", "color": "neutral" }
+          },
+          {
+            "id": "local-work-renamed",
+            "name": "Dự Án Mùa Lễ — Renamed",
+            "kind": "cloud-linked",
+            "createdAt": 1730000200000,
+            "updatedAt": 1730000500000,
+            "lastOpenedAt": 1730000500000,
+            "avatar": { "kind": "initials", "initials": "D", "color": "neutral" },
+            "cloud": {
+              "userId": "usr_synthetic_01",
+              "cloudProfileId": "cprof_synthetic_01",
+              "activeOrgId": "org_synthetic_01"
+            }
+          }
+        ]
+      },
+      "expectedRepoIds": ["repo-main-01", "repo-unicode-việt-nam-02"],
+      "expectedFolderWorkspaceIds": ["folder-long-path-01"],
+      "expectedBrowserTabUrls": ["http://127.0.0.1:3000/dashboard"]
+    },
+    {
+      "id": "sqlite-missing-db-with-authority",
+      "description": "profile-state.db is missing while profile-state.db.authority and legacy orca-data.json remain present",
+      "storageClassification": "json-only",
+      "hasAuthorityMarker": true,
+      "hasDatabaseBackup": false,
+      "hasJsonExport": false,
+      "staleJsonRepoIds": ["repo-stale-must-never-resurrect"],
+      "expectedDecision": "abort-missing-sqlite-authority",
+      "expectedErrorCode": "sqlite_authority_missing_database"
+    },
+    {
+      "id": "profile-move-half-committed",
+      "description": "Cross-profile project move committed on target profile but not yet committed on source profile",
+      "storageClassification": "sqlite-only",
+      "hasAuthorityMarker": true,
+      "hasDatabaseBackup": false,
+      "hasJsonExport": false,
+      "moveIntent": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "version": 2,
+        "sourceProfileId": "local-default",
+        "targetProfileId": "local-work-renamed",
+        "participantState": "source_before_target_after",
+        "movedProjectId": "proj-transferred-01"
+      },
+      "expectedDecision": "replay-move-intent-on-staging"
+    },
+    {
+      "id": "profile-move-conflicting-source-write",
+      "description": "Cross-profile project move where target committed AND source advanced independently",
+      "storageClassification": "sqlite-only",
+      "hasAuthorityMarker": true,
+      "hasDatabaseBackup": false,
+      "hasJsonExport": false,
+      "moveIntent": {
+        "id": "660e8400-e29b-41d4-a716-446655440001",
+        "version": 2,
+        "sourceProfileId": "local-default",
+        "targetProfileId": "local-work-renamed",
+        "participantState": "source_conflict_target_after",
+        "movedProjectId": "proj-conflict-01"
+      },
+      "expectedDecision": "abort-move-intent-conflict",
+      "expectedErrorCode": "profile_move_source_conflict"
+    },
+    {
+      "id": "paired-bidirectional-and-revoked",
+      "description": "Outgoing Windows/macOS remotes with bound+pending+unreadable sidecar, saved port forwards, plus inbound desktop/mobile/revoked devices and fallback port",
+      "storageClassification": "sqlite-only",
+      "hasAuthorityMarker": true,
+      "hasDatabaseBackup": false,
+      "hasJsonExport": false,
+      "expectedDecision": "stage-remotes-require-handoff-fence",
+      "outgoingEnvironments": {
+        "version": 1,
+        "environments": [
+          {
+            "id": "env-win-peer",
+            "name": "Windows Build Box",
+            "createdAt": 1730001000000,
+            "updatedAt": 1730001000000,
+            "pairingRevision": 1730001000000,
+            "pairedDeviceId": "dev-out-win-01",
+            "preferredEndpointId": "ws-env-win-peer",
+            "endpoints": [
+              {
+                "id": "ws-env-win-peer",
+                "kind": "websocket",
+                "label": "WebSocket",
+                "endpoint": "ws://100.64.10.21:6768",
+                "deviceToken": "synthetic-outgoing-token-win-0001",
+                "publicKeyB64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+              }
+            ]
+          },
+          {
+            "id": "env-mac-peer",
+            "name": "Mac Studio Remote",
+            "createdAt": 1730002000000,
+            "updatedAt": 1730002500000,
+            "pairingRevision": 1730002500000,
+            "pairedDeviceId": "dev-out-mac-01",
+            "preferredEndpointId": "ws-env-mac-peer",
+            "endpoints": [
+              {
+                "id": "ws-env-mac-peer",
+                "kind": "websocket",
+                "label": "WebSocket",
+                "endpoint": "ws://100.64.10.22:6770",
+                "deviceToken": "synthetic-outgoing-token-mac-0002",
+                "publicKeyB64": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="
+              }
+            ]
+          },
+          {
+            "id": "env-future-kind",
+            "kind": "future-cloud-kind-v9",
+            "opaquePayload": { "keepVerbatim": true }
+          }
+        ],
+        "sidecar": {
+          "version": 1,
+          "entries": {
+            "env-win-peer": {
+              "binding": {
+                "createdAt": 1730001000000,
+                "pairingRevision": 1730001000000,
+                "preferredEndpointId": "ws-env-win-peer"
+              },
+              "runtimeId": "rt_ephemeral_prior_run"
+            },
+            "env-mac-peer": {
+              "binding": {
+                "createdAt": 1730002000000,
+                "pairingRevision": 1730002000000,
+                "preferredEndpointId": "ws-env-mac-peer"
+              },
+              "pendingBinding": {
+                "createdAt": 1730002000000,
+                "pairingRevision": 1730002500000,
+                "preferredEndpointId": "ws-env-mac-peer"
+              },
+              "pairingRevisionFloor": 1730002500000
+            },
+            "env-future-kind": {
+              "futureSidecarSchema": 99
+            }
+          }
+        },
+        "savedPortForwards": {
+          "env-win-peer": [
+            { "remotePort": 5173, "localPort": 15173, "protocol": "tcp" }
+          ]
+        }
+      },
+      "incomingPairing": {
+        "installationId": "770e8400-e29b-41d4-a716-446655440099",
+        "hostInstanceMarker": { "v": 1, "instanceId": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9" },
+        "fallbackPort": 6771,
+        "networkSourcePolicy": { "guardSince": 1730000000000 },
+        "devices": [
+          {
+            "deviceId": "dev-in-desktop-01",
+            "name": "Peer Laptop",
+            "scope": "runtime",
+            "token": "synthetic-inbound-desktop-token-01",
+            "pairedAt": 1730001100000,
+            "lastSeenAt": 1730001900000,
+            "pairingReach": "network",
+            "lastSourceClass": "private",
+            "credentialRevision": 1
+          },
+          {
+            "deviceId": "dev-in-mobile-01",
+            "name": "Orca iPhone",
+            "scope": "mobile",
+            "credentialKind": "device-key",
+            "devicePublicKeyB64": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+            "pairedAt": 1730001200000,
+            "lastSeenAt": 1730002100000,
+            "mobilePairingConnectionMode": "automatic",
+            "credentialRevision": 2,
+            "relayBinding": {
+              "relayHostId": "rhost_synthetic_01",
+              "relayDeviceId": "dev-in-mobile-01",
+              "ownerIdentityKey": "usr_synthetic_01\u0000cprof_synthetic_01\u0000org_synthetic_01"
+            }
+          },
+          {
+            "deviceId": "dev-in-pending-offer-01",
+            "name": "Unscanned Pending Offer",
+            "scope": "mobile",
+            "token": "synthetic-unscanned-offer-token-01",
+            "pairedAt": 1730001300000,
+            "lastSeenAt": 0,
+            "offerExpiresAt": 1730009900000
+          }
+        ],
+        "revokedDeviceIds": ["dev-in-revoked-01"],
+        "relayRevokeOutbox": [
+          {
+            "reqId": "rev_req_01",
+            "relayHostId": "rhost_synthetic_01",
+            "relayDeviceId": "dev-in-revoked-01",
+            "ownerIdentityKey": "usr_synthetic_01\u0000cprof_synthetic_01\u0000org_synthetic_01"
+          }
+        ]
+      }
+    }
+  ]
+}

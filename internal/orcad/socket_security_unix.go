@@ -18,6 +18,22 @@ func ValidateUnixSocketPath(socketPath string) error {
 	}
 	uid := uint32(os.Getuid())
 	parentDir := filepath.Dir(socketPath)
+	grandParentDir := filepath.Dir(parentDir)
+	if filepath.Base(grandParentDir) == fmt.Sprintf(".orca-daemon-%d", uid) {
+		gpInfo, gpErr := os.Lstat(grandParentDir)
+		if gpErr != nil {
+			return fmt.Errorf("orcad: lstat socket grandparent dir: %w", gpErr)
+		}
+		if gpInfo.Mode()&os.ModeSymlink != 0 || !gpInfo.IsDir() {
+			return fmt.Errorf("orcad: socket grandparent dir %q must be a non-symlink directory", grandParentDir)
+		}
+		if st, ok := gpInfo.Sys().(*syscall.Stat_t); ok && st.Uid != uid {
+			return fmt.Errorf("orcad: socket grandparent dir %q owned by uid %d, want %d", grandParentDir, st.Uid, uid)
+		}
+		if gpInfo.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("orcad: socket grandparent dir %q has insecure permissions %04o (want 0700)", grandParentDir, gpInfo.Mode().Perm())
+		}
+	}
 	dirInfo, err := os.Lstat(parentDir)
 	if err != nil {
 		return fmt.Errorf("orcad: lstat socket parent dir: %w", err)

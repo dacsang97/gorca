@@ -6,14 +6,32 @@ import (
 	"strings"
 )
 
+type HostDescriptor struct {
+	InstallationID string `json:"installationId"`
+	MachineBinding string `json:"machineBinding,omitempty"`
+}
+
 type StatusResult struct {
-	RuntimeID    string `json:"runtimeId"`
-	PID          int    `json:"pid,omitempty"`
-	AppVersion   string `json:"appVersion,omitempty"`
-	Version      string `json:"version,omitempty"`
-	HostPlatform string `json:"hostPlatform,omitempty"`
-	MachineName  string `json:"machineName,omitempty"`
-	UserDataDir  string `json:"userDataPath,omitempty"`
+	RuntimeID                         string          `json:"runtimeId"`
+	PID                               int             `json:"pid,omitempty"`
+	AppVersion                        string          `json:"appVersion,omitempty"`
+	Version                           string          `json:"version,omitempty"`
+	HostPlatform                      string          `json:"hostPlatform,omitempty"`
+	MachineName                       string          `json:"machineName,omitempty"`
+	UserDataDir                       string          `json:"userDataPath,omitempty"`
+	DeviceScope                       string          `json:"deviceScope,omitempty"`
+	PairedDeviceID                    string          `json:"pairedDeviceId,omitempty"`
+	HostDescriptor                    *HostDescriptor `json:"hostDescriptor,omitempty"`
+	RendererGraphEpoch                int             `json:"rendererGraphEpoch"`
+	GraphStatus                       string          `json:"graphStatus,omitempty"`
+	AuthoritativeWindowID             int             `json:"authoritativeWindowId"`
+	LiveTabCount                      int             `json:"liveTabCount"`
+	LiveLeafCount                     int             `json:"liveLeafCount"`
+	RuntimeProtocolVersion            int             `json:"runtimeProtocolVersion,omitempty"`
+	ProtocolVersion                   int             `json:"protocolVersion,omitempty"`
+	MinCompatibleRuntimeClientVersion int             `json:"minCompatibleRuntimeClientVersion,omitempty"`
+	MinCompatibleMobileVersion        int             `json:"minCompatibleMobileVersion,omitempty"`
+	Capabilities                      []string        `json:"capabilities,omitempty"`
 }
 
 func (c *Client) StatusGet(ctx context.Context) (*StatusResult, error) {
@@ -50,21 +68,21 @@ func (r RepoInfo) DerivedHostKind() string {
 }
 
 type WorktreeInfo struct {
-	ID           string          `json:"id"`
-	RepoID       string          `json:"repoId"`
-	RepoName     string          `json:"repoName,omitempty"`
-	Name         string          `json:"name,omitempty"`
-	DisplayName  string          `json:"displayName,omitempty"`
-	Branch       string          `json:"branch,omitempty"`
-	Path         string          `json:"path"`
-	HostID       string          `json:"hostId,omitempty"`
+	ID               string          `json:"id"`
+	RepoID           string          `json:"repoId"`
+	RepoName         string          `json:"repoName,omitempty"`
+	Name             string          `json:"name,omitempty"`
+	DisplayName      string          `json:"displayName,omitempty"`
+	Branch           string          `json:"branch,omitempty"`
+	Path             string          `json:"path"`
+	HostID           string          `json:"hostId,omitempty"`
 	HostKind         string          `json:"hostKind,omitempty"` // fallback if populated
 	ParentWorktreeID string          `json:"parentWorktreeId,omitempty"`
 	IsMainWorktree   bool            `json:"isMainWorktree,omitempty"`
 	Archived         bool            `json:"archived,omitempty"`
-	IsArchived   bool            `json:"isArchived,omitempty"`
-	Active       bool            `json:"active,omitempty"`
-	DiffComments json.RawMessage `json:"diffComments,omitempty"`
+	IsArchived       bool            `json:"isArchived,omitempty"`
+	Active           bool            `json:"active,omitempty"`
+	DiffComments     json.RawMessage `json:"diffComments,omitempty"`
 }
 
 func (w WorktreeInfo) Label() string {

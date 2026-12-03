@@ -11,7 +11,10 @@
     "minimumSystemVersion": "13.5",
     "dmgTitle": "Gorca",
     "helperEntitlements": {
-      "runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node": "entitlements/node.plist"
+      "orcad/orcad": "entitlements/helper.plist",
+      "orcad/orca": "entitlements/helper.plist",
+      "orcad/orca-terminal-host": "entitlements/helper.plist",
+      "orcad/orca-sidecar": "entitlements/helper.plist"
     }
   },
   "windows": {

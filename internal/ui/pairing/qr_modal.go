@@ -16,17 +16,17 @@ const qrQuietZoneModules = 4 // matches ref/orca/src/main/runtime/rpc/server/pai
 
 // State holds transient Mobile Pairing QR state. Cleared automatically when the modal closes.
 type State struct {
-	Open            bool
-	Loading         bool
-	PairingURL      string
-	Endpoint        string
-	ConnectionMode  string
-	TailscaleIP     string
-	ErrorMsg        string
-	Guidance        string
-	QRBitmap        *ui.Bitmap
-	Devices         []orcarpc.SanitizedPairedDevice
-	ConfirmLANOpen  bool
+	Open           bool
+	Loading        bool
+	PairingURL     string
+	Endpoint       string
+	ConnectionMode string
+	TailscaleIP    string
+	ErrorMsg       string
+	Guidance       string
+	QRBitmap       *ui.Bitmap
+	Devices        []orcarpc.SanitizedPairedDevice
+	ConfirmLANOpen bool
 }
 
 func NewState() *State {

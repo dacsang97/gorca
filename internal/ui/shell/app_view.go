@@ -14,6 +14,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/browserpane"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/explorer"
@@ -39,14 +40,16 @@ const (
 
 // App owns Gorca's pure-MyGo desktop state and wires every surface to internal/state and internal/orcarpc.
 type App struct {
-	Store        *state.Store
-	Supervisor   *orcad.Supervisor
-	Layout       *splittree.Layout
-	LayoutPath   string
-	Invalidate   func()
-	OpenSafeURL  func(url string)
-	CopyText     func(text string)
-	BrowseFolder func() (string, error)
+	Store          *state.Store
+	Supervisor     *orcad.Supervisor
+	Layout         *splittree.Layout
+	LayoutPath     string
+	BaseLayoutPath string
+	Invalidate     func()
+	OpenSafeURL    func(url string)
+	CopyText       func(text string)
+	BrowseFolder   func() (string, error)
+	OnSwitchRemote func(id string)
 
 	mu            sync.RWMutex
 	client        *orcarpc.Client
@@ -68,11 +71,14 @@ type App struct {
 	RightTab  RightPanelTab
 	ThemeMode theme.Mode
 
-	TermManager *TerminalAdapter
-	Chats       map[string]*chatpane.SessionState
-	Docs        map[string]*editorpane.DocState
-	Diffs       map[string]*gitpane.DiffReviewState
-	Comments    map[string][]gitpane.ReviewComment
+	TermManager    *TerminalAdapter
+	BrowserManager *BrowserAdapter
+	Migration      *MigrationModalState
+	Browsers       map[string]*browserpane.State
+	Chats          map[string]*chatpane.SessionState
+	Docs           map[string]*editorpane.DocState
+	Diffs          map[string]*gitpane.DiffReviewState
+	Comments       map[string][]gitpane.ReviewComment
 }
 
 // TerminalAdapter decouples headless shell tests (which don't load libghostty-vt)
@@ -91,23 +97,26 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		layout = splittree.NewDefaultLayout()
 	}
 	return &App{
-		Store:      store,
-		Supervisor: sup,
-		Layout:     layout,
-		LayoutPath: layoutPath,
-		Sidebar:    sidebar.NewState(),
-		Explorer:   explorer.NewTreeState(),
-		Search:     &explorer.SearchState{},
-		GitPanel:   gitpane.NewPanelState(),
-		Settings:   settings.NewState(),
-		Pairing:    pairing.NewState(),
-		RightTab:   RightTabFiles,
-		ThemeMode:  theme.ModeDark,
-		Chats:      make(map[string]*chatpane.SessionState),
-		Docs:       make(map[string]*editorpane.DocState),
-		Diffs:      make(map[string]*gitpane.DiffReviewState),
-		Comments:   make(map[string][]gitpane.ReviewComment),
-		wakingTabs: make(map[string]bool),
+		Store:          store,
+		Supervisor:     sup,
+		Layout:         layout,
+		LayoutPath:     layoutPath,
+		BaseLayoutPath: layoutPath,
+		Sidebar:        sidebar.NewState(),
+		Explorer:       explorer.NewTreeState(),
+		Search:         &explorer.SearchState{},
+		GitPanel:       gitpane.NewPanelState(),
+		Settings:       settings.NewState(),
+		Pairing:        pairing.NewState(),
+		RightTab:       RightTabFiles,
+		ThemeMode:      theme.ModeDark,
+		Migration:      &MigrationModalState{},
+		Browsers:       make(map[string]*browserpane.State),
+		Chats:          make(map[string]*chatpane.SessionState),
+		Docs:           make(map[string]*editorpane.DocState),
+		Diffs:          make(map[string]*gitpane.DiffReviewState),
+		Comments:       make(map[string][]gitpane.ReviewComment),
+		wakingTabs:     make(map[string]bool),
 	}
 }
 
@@ -318,6 +327,7 @@ func (a *App) View(c *ui.Context) {
 
 	a.renderNewMenuModal(c, snap, pal)
 	a.renderAddPathModal(c, pal)
+	a.renderMigrationAndProfileModals(c, pal)
 
 	explorer.RenderQuickOpenModal(c, a.Search, explorer.SearchCallbacks{
 		Palette:         pal,
@@ -342,6 +352,7 @@ func (a *App) View(c *ui.Context) {
 					mygo.Theme.SetSource(mygo.ThemeSystem)
 				}
 			}
+			a.persistThemeSettingAsync(mode)
 		},
 		OnAddSSH: func(target orcarpc.SSHTarget) {
 			go a.addSSHTarget(target)
@@ -351,6 +362,11 @@ func (a *App) View(c *ui.Context) {
 		},
 		OnConnectSSH: func(id string) {
 			go a.connectSSHTarget(id)
+		},
+		OnSwitchRemote: func(id string) {
+			if a.OnSwitchRemote != nil {
+				a.OnSwitchRemote(id)
+			}
 		},
 		OnChangeBindMode: func(mode orcad.BindMode) {
 			go a.restartOrcadBindMode(mode)
@@ -427,6 +443,9 @@ func (a *App) closeActiveTab() {
 	if removed, ok := a.Layout.CloseTab(pane.PaneID, pane.ActiveTab); ok {
 		if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
 			a.TermManager.Detach(removed.TerminalHandle)
+		}
+		if removed.Kind == splittree.TabBrowser && a.BrowserManager != nil && a.BrowserManager.Close != nil {
+			a.BrowserManager.Close(browserStateKey(removed))
 		}
 		if removed.RemoteTabID != "" && removed.WorktreeID != "" {
 			if cl := a.Client(); cl != nil {
@@ -524,12 +543,26 @@ func (a *App) renderSheetTopBar(c *ui.Context, snap state.Snapshot, p theme.Pale
 			}
 		}
 
-		// Quick "+ Terminal" & "+ Chat" buttons right beside the space label
+		// Quick "+ Terminal", "+ Browser" & "+ Chat" buttons right beside the space label
 		if chromeGhostBtn(c, "+ Terminal", p) {
 			a.createTerminalTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
 		}
+		if chromeGhostBtn(c, "🌐 Browser", p) {
+			a.createBrowserTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
+		}
 		if chromeGhostBtn(c, "✦ Chat", p) {
 			a.createChatTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
+		}
+		a.mu.RLock()
+		profCount := len(a.Migration.Profiles)
+		activeProf := a.Migration.ActiveProfileID
+		a.mu.RUnlock()
+		if profCount > 0 {
+			if chromeGhostBtn(c, "👤 "+activeProf, p) {
+				a.mu.Lock()
+				a.Migration.SwitcherOpen = true
+				a.mu.Unlock()
+			}
 		}
 
 		ui.Box(c).FillWidth()
@@ -739,6 +772,9 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 						if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
 							a.TermManager.Detach(removed.TerminalHandle)
 						}
+						if removed.Kind == splittree.TabBrowser && a.BrowserManager != nil && a.BrowserManager.Close != nil {
+							a.BrowserManager.Close(browserStateKey(removed))
+						}
 						if removed.RemoteTabID != "" && removed.WorktreeID != "" {
 							if cl := a.Client(); cl != nil {
 								go func(wtID, tabID string) {
@@ -788,6 +824,15 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			tab := leaf.Tabs[leaf.ActiveTab]
 			switch tab.Kind {
 			case splittree.TabTerminal:
+				if tab.SavedOnly {
+					ui.Column(c).Fill().Padding(24).Gap(10).Children(func() {
+						ui.Text(c, "This terminal is still separate from Gorca.").FontSize(13).TextColor(p.TextMuted)
+						if welcomeActionRow(c, "New Terminal", "Start a separate shell in this workspace", "⌘T", true, p) {
+							a.createTerminalTabAsync(leaf.PaneID, tab.WorktreeID)
+						}
+					})
+					return
+				}
 				if a.TermManager != nil && a.TermManager.Render != nil && tab.TerminalHandle != "" {
 					if a.TermManager.Status != nil && a.TermManager.Attach != nil && a.Client() != nil {
 						connected, attaching, errMsg := a.TermManager.Status(tab.TerminalHandle)
@@ -909,6 +954,52 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 					},
 					OnStageFile: func(wtID, fp string) {
 						go a.gitStage(wtID, fp)
+					},
+				})
+
+			case splittree.TabBrowser:
+				bState := a.ensureBrowserTabState(tab)
+				bKey := browserStateKey(tab)
+				browserpane.Render(c, bState, browserpane.Callbacks{
+					Palette: p,
+					OnNavigate: func(nextURL string) {
+						leaf.Tabs[leaf.ActiveTab].URL = nextURL
+						if a.BrowserManager != nil && a.BrowserManager.Navigate != nil {
+							a.BrowserManager.Navigate(bKey, nextURL)
+						}
+						if tab.RemoteTabID != "" && tab.WorktreeID != "" {
+							go func(wtID, tabID, u, activePg string) {
+								if cl := a.Client(); cl != nil {
+									_ = cl.SessionTabsUpdateBrowser(context.Background(), wtID, tabID, u, "", activePg)
+								}
+							}(tab.WorktreeID, tab.RemoteTabID, nextURL, bState.ActivePageID)
+						}
+						a.persistLayoutAsync()
+					},
+					OnSelectPage: func(pg splittree.BrowserPage) {
+						leaf.Tabs[leaf.ActiveTab].ActivePageID = pg.ID
+						leaf.Tabs[leaf.ActiveTab].URL = pg.URL
+						leaf.Tabs[leaf.ActiveTab].DocFilePath = pg.DocFilePath
+						if pg.DocFilePath != "" {
+							a.ensureBrowserTabState(leaf.Tabs[leaf.ActiveTab])
+						} else if pg.URL != "" && a.BrowserManager != nil && a.BrowserManager.Navigate != nil {
+							a.BrowserManager.Navigate(bKey, pg.URL)
+						}
+						if tab.RemoteTabID != "" && tab.WorktreeID != "" {
+							go func(wtID, tabID, u, pageID string) {
+								if cl := a.Client(); cl != nil {
+									_ = cl.SessionTabsUpdateBrowser(context.Background(), wtID, tabID, u, "", pageID)
+								}
+							}(tab.WorktreeID, tab.RemoteTabID, pg.URL, pg.ID)
+						}
+						a.persistLayoutAsync()
+					},
+					OnOpenExternal: a.OpenSafeURL,
+					RenderWebView: func(c *ui.Context, key, url string) bool {
+						if a.BrowserManager != nil && a.BrowserManager.Render != nil {
+							return a.BrowserManager.Render(c, key, url)
+						}
+						return false
 					},
 				})
 			}
@@ -1313,6 +1404,7 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 	if cl == nil {
 		return nil
 	}
+	a.refreshProfilesAndSettings(ctx, cl)
 	repoNameByID := make(map[string]string)
 	if repos, err := cl.RepoList(ctx); err == nil {
 		projs := make([]state.Project, 0, len(repos))
@@ -1341,12 +1433,12 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 				repoName = repoNameByID[w.RepoID]
 			}
 			items = append(items, state.Worktree{
-				ID:       w.ID,
-				RepoID:   w.RepoID,
-				RepoName: repoName,
-				Name:     w.Label(),
-				Branch:   cleanBranchRef(w.Branch),
-				Path:     w.Path,
+				ID:               w.ID,
+				RepoID:           w.RepoID,
+				RepoName:         repoName,
+				Name:             w.Label(),
+				Branch:           cleanBranchRef(w.Branch),
+				Path:             w.Path,
 				HostKind:         w.DerivedHostKind(),
 				ParentWorktreeID: w.ParentWorktreeID,
 				IsMain:           w.IsMainWorktree,
@@ -1886,7 +1978,7 @@ func (a *App) openFileAsync(wtID, relPath string, line, col int) {
 			doc := &editorpane.DocState{WorktreeID: wtID, FilePath: relPath, LoadError: err.Error()}
 			a.Docs[key] = doc
 		} else {
-			doc := editorpane.NewDocState(wtID, relPath, res.Content, res.BaselineSignature(), 0, res.IsBinary, res.EffectiveSize())
+			doc := editorpane.NewDocState(wtID, relPath, res.Content, res.BaselineSignature(), 0, res.IsBinary || res.Truncated, res.EffectiveSize())
 			if line > 0 || col > 0 {
 				doc.GoTo(line, col)
 			}

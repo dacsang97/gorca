@@ -29,6 +29,7 @@ type MultiplexSender interface {
 type pendingInput struct {
 	seq  uint64
 	data []byte
+	sent bool
 }
 
 // OrcadTermConn bridges Orca's `terminal.multiplex` binary stream to MyGo's
@@ -120,8 +121,11 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		}
 
 	case orcarpc.OpSnapshotEnd:
-		// Replay any unacknowledged inputs buffered during transient disconnect.
-		c.replayPendingInputs()
+		// Flush ONLY inputs that failed locally before leaving the client (`sent == false`).
+		// Inputs already written to the wire (`sent == true`) are never blindly replayed on
+		// OpSnapshotEnd (preventing duplicate command execution across Go orcad restarts);
+		// those resend only if the same runtime explicitly sends InputAckResend.
+		c.replayUnsentInputs()
 
 	case orcarpc.OpOutput:
 		if len(frame.Payload) > 0 {
@@ -244,16 +248,38 @@ func (c *OrcadTermConn) handleInputAck(appliedSeq uint64, kind orcarpc.InputAckK
 	}
 }
 
-func (c *OrcadTermConn) replayPendingInputs() {
+func (c *OrcadTermConn) replayUnsentInputs() {
 	c.mu.Lock()
-	toResend := append([]pendingInput(nil), c.pendingInputs...)
+	var unsent []pendingInput
+	keep := c.pendingInputs[:0]
+	for _, p := range c.pendingInputs {
+		if !p.sent {
+			unsent = append(unsent, p)
+			keep = append(keep, p)
+		}
+		// Drop unacked already-sent inputs across a fresh SnapshotEnd (new stream/runtime).
+	}
+	c.pendingInputs = keep
 	c.mu.Unlock()
 	if c.sender != nil {
 		sid := c.streamID.Load()
-		for _, p := range toResend {
-			_ = c.sender.SendInput(sid, p.seq, p.data)
+		for _, p := range unsent {
+			if c.sender.SendInput(sid, p.seq, p.data) == nil {
+				c.markInputSent(p.seq)
+			}
 		}
 	}
+}
+
+func (c *OrcadTermConn) markInputSent(seq uint64) {
+	c.mu.Lock()
+	for i := range c.pendingInputs {
+		if c.pendingInputs[i].seq == seq {
+			c.pendingInputs[i].sent = true
+			break
+		}
+	}
+	c.mu.Unlock()
 }
 
 // Read blocks until output bytes arrive or Close() is called. Never returns transient WS errors.
@@ -308,8 +334,10 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 	c.mu.Unlock()
 
 	if c.sender != nil {
-		// Swallow transient WS errors; pendingInputs replays after SnapshotEnd on reconnect.
-		_ = c.sender.SendInput(c.streamID.Load(), seq, cp)
+		// Swallow transient WS errors; unsent inputs flush after SnapshotEnd on reconnect.
+		if c.sender.SendInput(c.streamID.Load(), seq, cp) == nil {
+			c.markInputSent(seq)
+		}
 	}
 	return len(p), nil
 }

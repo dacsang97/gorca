@@ -9,19 +9,19 @@ import (
 )
 
 type Callbacks struct {
-	Palette       theme.Palette
-	ContextTail   string // optional compact "project · branch" indicator
-	MultiPane     bool
-	OnSelect      func(paneID string, idx int)
-	OnClose       func(paneID string, idx int)
-	OnReorder     func(paneID string, fromIdx, toIdx int)
-	OnMoveAcross  func(drag splittree.TabDrag, dstPaneID string, dstIdx int)
-	OnNewMenu     func(paneID string)
-	OnNewTerm     func(paneID string)
-	OnNewChat     func(paneID string)
-	OnSplitH      func(paneID string)
-	OnSplitV      func(paneID string)
-	OnToggleZoom  func(paneID string)
+	Palette      theme.Palette
+	ContextTail  string // optional compact "project · branch" indicator
+	MultiPane    bool
+	OnSelect     func(paneID string, idx int)
+	OnClose      func(paneID string, idx int)
+	OnReorder    func(paneID string, fromIdx, toIdx int)
+	OnMoveAcross func(drag splittree.TabDrag, dstPaneID string, dstIdx int)
+	OnNewMenu    func(paneID string)
+	OnNewTerm    func(paneID string)
+	OnNewChat    func(paneID string)
+	OnSplitH     func(paneID string)
+	OnSplitV     func(paneID string)
+	OnToggleZoom func(paneID string)
 }
 
 // Render draws a Herdr-style calm pane header / tab bar:
@@ -201,6 +201,8 @@ func kindIcon(k splittree.TabKind, p theme.Palette) (*ui.SVG, ui.Color) {
 		return icons.File, p.TextSecondary
 	case splittree.TabDiff:
 		return icons.Diff, p.Warning
+	case splittree.TabBrowser:
+		return icons.Globe, p.Accent
 	default:
 		return icons.File, p.TextMuted
 	}

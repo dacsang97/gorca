@@ -1,45 +1,38 @@
-# Gorca — Pure-MyGo Native Desktop for Orca
+# Gorca — Native MyGo Desktop & Pure-Go `orcad` Runtime
 
-Gorca (`./gorca`, module `github.com/dacsang97/gorca`) is a 100% pure-Go (`CGO_ENABLED=0`, `-tags mygo_nowebview`) native GPU desktop client for Orca built on `github.com/egoist/mygo`, targeting **macOS ARM (≥ 13.5)** and **Windows (x64)** with **zero Electron / Chromium / WebView processes** and **100% Orca ecosystem compatibility** via plain-Node `orcad` (`./orca-dacsang97`).
+Gorca (`github.com/dacsang97/gorca`) is a zero-CGO (`CGO_ENABLED=0`) native GPU desktop client and pure-Go `orcad` daemon + `orca` CLI built on `github.com/egoist/mygo`, targeting **Windows x64** and **macOS ARM (≥ 13.5)** with **zero Node.js, Bun, or Electron dependencies**.
 
-## Quick Start (Dev)
+## Architecture
 
-Gorca automatically attaches to a running Orca runtime if present, or launches its standalone zero-Electron `orcad` (auto-downloading and SHA-256 verifying `orcad-v1.4.214-gorca.2` from [`dacsang97/orca` releases](https://github.com/dacsang97/orca/releases) on first run if no local runtime is staged).
+- **`cmd/gorca`**: Native GPU desktop UI (`mygo`) with Ghostty VT terminal rendering, embedded native `mygo.WebView` browser tabs, multi-profile switcher, and interactive Orca profile cutover/rollback.
+- **`cmd/orcad`**: Detached pure-Go (`CGO_ENABLED=0`) background daemon speaking Orca's local Named Pipe / Unix Socket RPC and E2EE v1/v2 WebSocket protocol (`X25519`, `XSalsa20-Poly1305`, `AES-256-GCM`, `Ed25519` device keys) for paired Remote Orca Servers and Orca Mobile, backed by verified Rust `orca-terminal-host` (PTY) and `orca-sidecar` (file watcher) helpers.
+- **`cmd/orca`**: Pure-Go profile-scoped CLI (`ORCA_USER_DATA_PATH`) prepended to interactive shell and structured agent (`claude` / `codex`) `PATH`.
+
+## Development
 
 ```bash
-# Run Gorca natively (zero local Orca build required)
-go tool mygo dev
-# or
-CGO_ENABLED=0 go run -tags mygo_nowebview ./cmd/gorca
-```
+# Run MyGo desktop + Go orcad dev loop via naspeed (uses ~/.gorca/dev-orcad-profile by default)
+ns dev
 
-Optional overrides:
-- `GORCA_ORCAD_RELEASE_TAG=orcad-v1.4.214-gorca.2` (or `latest`) — pin or upgrade the downloaded `orcad` release tag.
-- `GORCA_ORCAD_JS=../orca-dacsang97/out/orcad/orcad.js` — run directly against a local fork build.
+# Or run MyGo dev directly
+CGO_ENABLED=0 go tool mygo dev
+```
 
 ## Testing
 
 ```bash
-# Unit + headless MyGo UI + downloader + race tests
-go test -v -race ./cmd/... ./internal/orcad/... ./internal/state/... ./internal/ui/...
-
-# Live orcad E2EE v2 + terminal.multiplex + git.diff + worktree.set + orca-cli E2E suite
-GORCA_LIVE_ORCAD=1 go test -v -race ./internal/orcarpc/... ./tests/e2e/...
+# Run unit, protocol, SQLite v3 migration, cutover journal, and contract suites
+CGO_ENABLED=0 go test -tags=mygo_nowebview ./cmd/... ./internal/... ./tests/e2e/...
 ```
 
-## Cross-Platform Packaging
+## Packaging
 
-The `orcad` release includes the Rust file watcher on both platforms and the Rust terminal host on macOS ARM. Windows x64 keeps the Node terminal host. MyGo itself does not build the Rust helpers.
+Stage verified Rust helpers (`orca-terminal-host` and `orca-sidecar`, plus `conpty/` on Windows) and build signed Node-free installers:
 
 ```bash
-# macOS ARM (.app / .dmg — fetches verified orcad release from github.com/dacsang97/orca)
+# macOS ARM (.app + .dmg)
 ./scripts/package-macos.sh
 
-# Windows x64 (NSIS installer — fetches verified orcad release from github.com/dacsang97/orca)
-pwsh ./scripts/package-windows.ps1
-
-# Or package from a local fork build instead of GitHub Releases:
-./scripts/package-macos.sh --from-local ../orca-dacsang97/out
+# Windows x64 (MyGo .exe + NSIS setup installer)
+pwsh ./scripts/package-windows.ps1 -RustBinDir <path-to-rust-helpers>
 ```
-
-See [GORCA_PATCHES.md](./GORCA_PATCHES.md) for the upstream patch ledger.

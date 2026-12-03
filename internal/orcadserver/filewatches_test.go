@@ -1,0 +1,116 @@
+package orcadserver
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+func TestNativeFileWatchRPC(t *testing.T) {
+	binary := os.Getenv("GORCA_TEST_RUST_WATCHER_BIN")
+	if binary == "" {
+		t.Skip("set GORCA_TEST_RUST_WATCHER_BIN to the actual Orca Rust watcher")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok := rand.Text()
+	server := &runtimeServer{id: "watch-test", catalog: catalog{repos: []orcarpc.RepoInfo{{ID: "watch", Path: dir, Kind: "folder"}}}, watches: &fileWatches{binary: binary, active: make(map[string]watchLease)}}
+	mux := &multiplex{server: server}
+	listener := httptest.NewServer(paired.NewStreaming(key, func(c string) bool { return c == tok }, mux.dispatch))
+	defer listener.Close()
+	client := orcarpc.NewWSClient(orcarpc.WSClientConfig{Endpoint: "ws" + strings.TrimPrefix(listener.URL, "http"), DeviceToken: tok, PinnedDesktopPub: key.PublicKey().Bytes()})
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	feed, err := client.Subscribe(ctx, "files.watch", map[string]string{"worktree": "id:watch::" + dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type item struct {
+		Type   string `json:"type"`
+		ID     string `json:"subscriptionId"`
+		Events []struct {
+			Kind string `json:"kind"`
+			Path string `json:"absolutePath"`
+		} `json:"events"`
+	}
+	next := func() item {
+		t.Helper()
+		select {
+		case data, ok := <-feed:
+			if !ok {
+				t.Fatal("watch stream closed")
+			}
+			var ev item
+			if err := json.Unmarshal(data, &ev); err != nil {
+				t.Fatal(err)
+			}
+			return ev
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for Rust watch event")
+		}
+		return item{}
+	}
+	starting, ready := next(), next()
+	if starting.Type != "starting" || ready.Type != "ready" || ready.ID == "" || starting.ID != ready.ID {
+		t.Fatalf("unexpected lifecycle: %+v → %+v", starting, ready)
+	}
+	want := map[string]bool{}
+	for _, file := range []string{"new.txt", ".git/HEAD"} {
+		path := filepath.Join(dir, file)
+		if err := os.WriteFile(path, []byte("watch"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		want[path] = true
+	}
+	for len(want) != 0 {
+		ev := next()
+		if ev.Type != "changed" {
+			t.Fatalf("unexpected event: %+v", ev)
+		}
+		for _, e := range ev.Events {
+			if e.Kind == "create" || e.Kind == "update" {
+				delete(want, e.Path)
+			}
+		}
+	}
+	var stopped struct {
+		Unsubscribed bool `json:"unsubscribed"`
+	}
+	if err := client.Call(ctx, "files.unwatch", map[string]string{"subscriptionId": ready.ID}, &stopped); err != nil || !stopped.Unsubscribed {
+		t.Fatalf("unwatch: %v (%+v)", err, stopped)
+	}
+	if ev := next(); ev.Type != "end" {
+		t.Fatalf("expected end, got %+v", ev)
+	}
+	select {
+	case _, ok := <-feed:
+		if ok {
+			t.Fatal("stream kept emitting")
+		}
+	case <-ctx.Done():
+		t.Fatal("stream failed to end")
+	}
+}

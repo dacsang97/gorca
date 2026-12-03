@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -24,14 +23,16 @@ type persistedLocalCredential struct {
 // Client is Gorca's narrow Strangler Fig wire client speaking Orca's official dual transport:
 // Local owner Unix/Named Pipe NDJSON + single-mode E2EE v2 (aes-256-gcm) WebSocket + terminal.multiplex.
 type Client struct {
-	Local *LocalClient
-	WS    *WSClient
-	Mux   *TerminalMultiplexer
+	Local        *LocalClient
+	WS           *WSClient
+	Mux          *TerminalMultiplexer
+	PortForwards *PortForwardSession
 
-	RuntimeID   string
-	UserDataDir string
-	DeviceID    string
-	WSEndpoint  string
+	RuntimeID    string
+	UserDataDir  string
+	DeviceID     string
+	WSEndpoint   string
+	Capabilities []string
 }
 
 type ConnectOptions struct {
@@ -51,11 +52,10 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 		return nil, errors.New("orcarpc: missing RuntimeInfo metadata")
 	}
 	meta := opts.RuntimeInfo.Metadata
-	localTr, ok := meta.FindTransport("unix", "named-pipe")
-	if !ok {
+	local, err := NewLocalClientFromMetadata(meta)
+	if err != nil {
 		return nil, errors.New("orcarpc: orca-runtime.json has no unix or named-pipe transport")
 	}
-	local := NewLocalClient(localTr.Endpoint, meta.AuthToken)
 
 	wsEndpoint := ""
 	if wsTr, ok := meta.FindTransport("websocket"); ok {
@@ -138,6 +138,9 @@ func (c *Client) Close() error {
 	if c == nil {
 		return nil
 	}
+	if c.PortForwards != nil {
+		_ = c.PortForwards.Close()
+	}
 	if c.Mux != nil {
 		c.Mux.Close()
 	}
@@ -147,7 +150,20 @@ func (c *Client) Close() error {
 	return nil
 }
 
+func isLocalOwnerOnlyMethod(method string) bool {
+	if strings.HasPrefix(method, "pairing.") {
+		return true
+	}
+	if strings.HasPrefix(method, "profile.") && method != "profile.list" {
+		return true
+	}
+	return false
+}
+
 func (c *Client) Call(ctx context.Context, method string, params any, out any) error {
+	if c.Local != nil && isLocalOwnerOnlyMethod(method) {
+		return c.Local.Call(ctx, method, params, out)
+	}
 	if c.WS != nil && c.WS.IsConnected() {
 		return c.WS.Call(ctx, method, params, out)
 	}
@@ -251,14 +267,8 @@ func provisionLocalCredential(
 		PublicKeyB64: offer.PublicKeyB64,
 		UserDataDir:  userDataDir,
 	}
-	if err := orcad.EnsurePrivateDir(credDir); err == nil {
-		if b, merr := json.MarshalIndent(cred, "", "  "); merr == nil {
-			p := credentialPath(credDir)
-			_ = os.WriteFile(p, b, 0o600)
-			if runtime.GOOS != "windows" {
-				_ = os.Chmod(p, 0o600)
-			}
-		}
+	if b, merr := json.MarshalIndent(cred, "", "  "); merr == nil {
+		_ = orcad.WritePrivateFileAtomic(credentialPath(credDir), b)
 	}
 	return cred, nil
 }

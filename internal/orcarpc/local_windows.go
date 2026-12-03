@@ -6,9 +6,9 @@ import (
 	"context"
 	"net"
 
-	"github.com/Microsoft/go-winio"
+	"github.com/dacsang97/gorca/internal/orcad"
 )
 
-func dialLocalEndpoint(ctx context.Context, pipePath string) (net.Conn, error) {
-	return winio.DialPipeContext(ctx, pipePath)
+func dialLocalEndpoint(ctx context.Context, pipePath string, expected orcad.PeerExpectation) (net.Conn, error) {
+	return orcad.DialVerifiedLocalEndpoint(ctx, pipePath, expected)
 }

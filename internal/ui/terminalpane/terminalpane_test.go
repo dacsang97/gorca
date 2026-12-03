@@ -140,10 +140,23 @@ func TestOrcadTermConnReconnectTransparentWriteAndBackpressure(t *testing.T) {
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
 
 	sender.mu.Lock()
-	if len(sender.inputs) != 1 || sender.inputs[0] != 1 {
-		t.Fatalf("expected pending input seq=1 replayed on SnapshotEnd, got %v", sender.inputs)
-	}
+	gotInputs := append([]uint64(nil), sender.inputs...)
 	sender.mu.Unlock()
+	if len(gotInputs) != 1 || gotInputs[0] != 1 {
+		t.Fatalf("expected unsent pending input seq=1 flushed on SnapshotEnd, got %v", gotInputs)
+	}
+
+	// Verify an already-sent input (`sent == true`) is NEVER replayed on a subsequent SnapshotEnd (e.g. Go orcad restart)!
+	if _, err := conn.Write([]byte("echo once\r")); err != nil {
+		t.Fatalf("second Write failed: %v", err)
+	}
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
+	sender.mu.Lock()
+	gotAfterRestart := append([]uint64(nil), sender.inputs...)
+	sender.mu.Unlock()
+	if len(gotAfterRestart) != 2 || gotAfterRestart[1] != 2 {
+		t.Fatalf("already-sent input must not replay on SnapshotEnd: got %v", gotAfterRestart)
+	}
 
 	// High watermark triggers SetOutputPaused(true)
 	big := bytes.Repeat([]byte("A"), pauseHighWatermark+1024)

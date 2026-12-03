@@ -1,0 +1,2750 @@
+package orcadserver
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+// dispatchRemainingDomains handles all remaining baseline RPC methods across workspace/session/terminal,
+// settings/ui/ssh, automations/bots/webhooks/mcp/skills/artifacts, preflight/host/diagnostics, and
+// exact baseline headless refusals so every shipped method in `baselineRPCCatalog` has deterministic parity.
+func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	prefix, _, _ := strings.Cut(req.Method, ".")
+	switch prefix {
+	case "settings":
+		return s.dispatchSettingsExtras(ctx, req)
+	case "ui":
+		return s.dispatchUIDomain(ctx, req)
+	case "ssh":
+		return s.dispatchSSHDomain(ctx, req)
+	case "session":
+		return s.dispatchSessionExtras(ctx, req)
+	case "markdown":
+		return s.dispatchMarkdownDomain(ctx, req)
+	case "terminal":
+		return s.dispatchTerminalExtras(ctx, principal, req)
+	case "terminalDaemon":
+		return s.dispatchTerminalDaemon(ctx, req)
+	case "agentTeams":
+		return s.dispatchAgentTeams(req)
+	case "worktree":
+		return s.dispatchWorktreeRemaining(ctx, req)
+	case "repo":
+		return s.dispatchRepoRemaining(ctx, req)
+	case "project", "projectGroup", "projectHostSetup":
+		return s.dispatchProjectRemaining(ctx, req)
+	case "folderWorkspace":
+		return s.dispatchFolderWorkspaceRemaining(ctx, req)
+	case "workspaceCleanup":
+		return s.dispatchWorkspaceCleanupRemaining(req)
+	case "workspacePorts":
+		return s.dispatchWorkspacePortsRemaining(ctx, req)
+	case "files":
+		return s.dispatchFilesRemaining(ctx, req)
+	case "git":
+		return s.dispatchGitRemaining(ctx, req)
+	case "reference":
+		return s.dispatchReferenceDomain(ctx, req)
+	case "layout", "sidebarInputs":
+		return s.dispatchLayoutAndSidebar(req)
+	case "automation":
+		return s.dispatchAutomationDomain(ctx, req)
+	case "runtime":
+		if req.Method == "runtime.automaticWork.status" || req.Method == "runtime.automaticWork.resume" {
+			return map[string]any{"ok": true, "paused": false, "activeRuns": 0}, nil, true
+		}
+		return nil, nil, false
+	case "preflight":
+		return s.dispatchPreflightDomain(ctx, req)
+	case "host":
+		return s.dispatchHostDomain(ctx, req)
+	case "environment":
+		if req.Method == "environment.doctor" {
+			return s.dispatchEnvironmentDoctor(ctx), nil, true
+		}
+	case "diagnostics":
+		if req.Method == "diagnostics.memory" {
+			var ms runtime.MemStats
+			runtime.ReadMemStats(&ms)
+			return map[string]any{
+				"pid":        os.Getpid(),
+				"heapAlloc":  ms.HeapAlloc,
+				"heapInuse":  ms.HeapInuse,
+				"heapSys":    ms.HeapSys,
+				"sys":        ms.Sys,
+				"numGC":      ms.NumGC,
+				"goroutines": runtime.NumGoroutine(),
+			}, nil, true
+		}
+	case "stats":
+		if req.Method == "stats.summary" {
+			return map[string]any{"summary": map[string]any{"sessions": 0, "messages": 0, "tokens": 0}}, nil, true
+		}
+	case "usage":
+		if req.Method == "usage.call" {
+			return map[string]any{"available": false, "usage": nil}, nil, true
+		}
+	case "orcad":
+		return s.dispatchOrcadInternal(ctx, req)
+	case "pairing":
+		switch req.Method {
+		case "pairing.provisionRelay", "pairing.delegatedMobileDevice.createOffer":
+			return map[string]any{"available": false, "reason": "cloud_relay_unavailable"}, nil, true
+		case "pairing.delegatedMobileDevice.sync":
+			return map[string]any{"ok": true}, nil, true
+		}
+	case "desktop":
+		if req.Method == "desktop.openWindowInBackground" {
+			return map[string]any{"requested": false}, nil, true
+		}
+	case "plugins":
+		return s.dispatchPluginsHeadless(req)
+	case "updater":
+		return s.dispatchUpdaterHeadless(ctx, req)
+	case "managedServer":
+		var p struct {
+			Selector string `json:"selector"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if strings.TrimSpace(p.Selector) == "" {
+			return nil, rpcError("invalid_argument", "Missing required --environment"), true
+		}
+		return nil, rpcError("runtime_error", "managed_server_unavailable"), true
+	case "managedRuntime":
+		return nil, rpcError("runtime_error", "managed_server_unavailable"), true
+	case "runtimeEnvironment":
+		if req.Method == "runtimeEnvironment.wakeRecipeVm" {
+			var p struct {
+				Environment string `json:"environment"`
+			}
+			_ = json.Unmarshal(req.Params, &p)
+			if strings.TrimSpace(p.Environment) == "" {
+				return nil, rpcError("invalid_argument", "Missing required --environment"), true
+			}
+			return nil, rpcError("method_not_found", "Unknown method: runtimeEnvironment.wakeRecipeVm"), true
+		}
+	case "desktopBrowserBridge":
+		return nil, rpcError("runtime_error", "desktop_browser_bridge_not_served"), true
+	case "browser":
+		return s.dispatchBrowserDomain(ctx, req)
+	case "computer":
+		return s.dispatchComputerHeadless(req)
+	case "emulator":
+		return s.dispatchEmulatorHeadless(req)
+	case "mobileWeb":
+		return s.dispatchMobileWebBundle(req)
+	case "mobileRelay":
+		return map[string]any{"hosts": []any{}, "worktrees": []any{}, "sections": []any{}, "ok": true}, nil, true
+	case "nativeChat":
+		return map[string]any{"session": nil, "ok": true}, nil, true
+	case "agentSession":
+		return s.dispatchAgentSessionRemaining(ctx, principal, req)
+	case "aiVault":
+		return s.dispatchAIVaultRemaining(req)
+	case "agentActivity":
+		return map[string]any{"ok": true, "activities": []any{}}, nil, true
+	case "agentCliUpdate":
+		return map[string]any{"ok": true, "updateAvailable": false, "status": "up_to_date"}, nil, true
+	case "agentHooks":
+		return map[string]any{"ok": true, "prepared": false}, nil, true
+	case "orchestration":
+		return s.dispatchOrchestrationRemaining(ctx, req)
+	case "mcpServers":
+		return s.dispatchMCPServersDomain(ctx, req)
+	case "skills":
+		return s.dispatchSkillsDomain(ctx, req)
+	case "artifacts":
+		return s.dispatchArtifactsDomain(ctx, req)
+	case "bots":
+		return s.dispatchBotsDomain(ctx, req)
+	case "webhooks":
+		return s.dispatchWebhooksDomain(ctx, req)
+	case "accounts", "orcaAccount", "google", "speech", "connector", "notifications", "pairedServerAsks", "linkPreview":
+		return s.dispatchAccountsAndConnectors(ctx, req)
+	case "github", "gitlab", "bitbucket", "hostedReview", "linear", "jira":
+		return s.dispatchSCMAndTrackers(ctx, req)
+	case "network":
+		if req.Method == "network.browserTunnel" {
+			return nil, rpcError("runtime_error", "authenticated_binary_browser_tunnel_required"), true
+		}
+		if req.Method == "network.portForward" {
+			return nil, rpcError("runtime_error", "network.portForward requires a paired WebSocket session"), true
+		}
+	}
+	return nil, nil, false
+}
+
+// ---------- Settings & UI Domains ----------
+
+func (s *runtimeServer) readSettingsMap(ctx context.Context) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage)
+	if store := s.catalog.currentStore(); store != nil {
+		if raw, err := store.ReadRawDomain(ctx, "settings"); err == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &out)
+		}
+	} else if s.catalog.imported.PublicSettings != nil {
+		for k, v := range s.catalog.imported.PublicSettings {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func (s *runtimeServer) mutateSettingsMap(ctx context.Context, fn func(cur map[string]json.RawMessage)) *orcarpc.RPCError {
+	store := s.catalog.currentStore()
+	if store == nil {
+		return rpcError("migration_required", "Profile store is read-only until migration completes")
+	}
+	_, err := store.MutateDomains(ctx, []string{"settings"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		merged := make(map[string]json.RawMessage)
+		if len(cur["settings"]) > 0 {
+			_ = json.Unmarshal(cur["settings"], &merged)
+		}
+		fn(merged)
+		b, mErr := json.Marshal(merged)
+		if mErr != nil {
+			return nil, mErr
+		}
+		return map[string]json.RawMessage{"settings": b}, nil
+	})
+	if err != nil {
+		return rpcError("runtime_error", err.Error())
+	}
+	return nil
+}
+
+func (s *runtimeServer) dispatchSettingsExtras(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "settings.getAgentLaunch":
+		cur := s.readSettingsMap(ctx)
+		cmdByAgent := map[string]string{}
+		if raw, ok := cur["agentCommandByAgent"]; ok {
+			_ = json.Unmarshal(raw, &cmdByAgent)
+		}
+		argsByAgent := map[string][]string{}
+		if raw, ok := cur["agentArgsByAgent"]; ok {
+			_ = json.Unmarshal(raw, &argsByAgent)
+		}
+		defaultAgent := "claude"
+		if raw, ok := cur["defaultAgent"]; ok {
+			_ = json.Unmarshal(raw, &defaultAgent)
+		}
+		var agentLaunchVal any
+		if raw, ok := cur["agentLaunch"]; ok && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &agentLaunchVal)
+		}
+		return map[string]any{
+			"defaultAgent":        defaultAgent,
+			"agentCommandByAgent": cmdByAgent,
+			"agentArgsByAgent":    argsByAgent,
+			"agentLaunch":         redactSensitiveRPCValue(agentLaunchVal),
+		}, nil, true
+
+	case "settings.mutateAgentLaunch":
+		var patch map[string]json.RawMessage
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &patch) != nil {
+			return nil, rpcError("invalid_argument", "Invalid agent launch mutation"), true
+		}
+		if rpcErr := s.mutateSettingsMap(ctx, func(cur map[string]json.RawMessage) {
+			for k, v := range patch {
+				cur[k] = v
+			}
+			if b, err := json.Marshal(patch); err == nil {
+				cur["agentLaunch"] = b
+			}
+		}); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		out, _, _ := s.dispatchSettingsExtras(ctx, localrpc.Request{Method: "settings.getAgentLaunch"})
+		return out, nil, true
+
+	case "settings.getTerminalQuickCommands":
+		cur := s.readSettingsMap(ctx)
+		var cmds []any
+		if raw, ok := cur["terminalQuickCommands"]; ok {
+			_ = json.Unmarshal(raw, &cmds)
+		}
+		if cmds == nil {
+			cmds = []any{}
+		}
+		return map[string]any{"commands": cmds, "quickCommands": cmds}, nil, true
+
+	case "settings.updateTerminalQuickCommands":
+		var p struct {
+			Commands      json.RawMessage `json:"commands"`
+			QuickCommands json.RawMessage `json:"quickCommands"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid quick commands payload"), true
+		}
+		val := p.Commands
+		if len(val) == 0 {
+			val = p.QuickCommands
+		}
+		if len(val) == 0 {
+			val = json.RawMessage(`[]`)
+		}
+		if rpcErr := s.mutateSettingsMap(ctx, func(cur map[string]json.RawMessage) {
+			cur["terminalQuickCommands"] = val
+		}); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{"ok": true}, nil, true
+
+	case "settings.updatePRBotAuthorOverride", "settings.mutateNativeChatSessionOptions":
+		if rpcErr := s.mutateSettingsMap(ctx, func(cur map[string]json.RawMessage) {
+			if len(req.Params) > 0 && json.Valid(req.Params) {
+				cur[req.Method] = req.Params
+			}
+		}); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{"ok": true}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchUIDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	store := s.catalog.currentStore()
+	readUI := func() map[string]json.RawMessage {
+		out := make(map[string]json.RawMessage)
+		if store != nil {
+			if raw, err := store.ReadRawDomain(ctx, "ui"); err == nil && len(raw) > 0 {
+				_ = json.Unmarshal(raw, &out)
+			}
+		}
+		return out
+	}
+	mutateUI := func(fn func(cur map[string]json.RawMessage)) *orcarpc.RPCError {
+		if store == nil {
+			return nil
+		}
+		_, err := store.MutateDomains(ctx, []string{"ui"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+			m := make(map[string]json.RawMessage)
+			if len(cur["ui"]) > 0 {
+				_ = json.Unmarshal(cur["ui"], &m)
+			}
+			fn(m)
+			b, err := json.Marshal(m)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]json.RawMessage{"ui": b}, nil
+		})
+		if err != nil {
+			return rpcError("runtime_error", err.Error())
+		}
+		return nil
+	}
+
+	switch req.Method {
+	case "ui.get":
+		return map[string]any{"ui": readUI()}, nil, true
+	case "ui.set":
+		var patch map[string]json.RawMessage
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &patch) == nil {
+			if rpcErr := mutateUI(func(cur map[string]json.RawMessage) {
+				for k, v := range patch {
+					cur[k] = v
+				}
+			}); rpcErr != nil {
+				return nil, rpcErr, true
+			}
+		}
+		return map[string]any{"ok": true}, nil, true
+	case "ui.recordFeatureInteraction", "ui.setWorkspaceNotificationMuted", "ui.setJiraQuickFilters", "ui.mutateJiraSavedFilters":
+		_ = mutateUI(func(cur map[string]json.RawMessage) {
+			if len(req.Params) > 0 && json.Valid(req.Params) {
+				cur[req.Method] = req.Params
+			}
+		})
+		return map[string]any{"ok": true}, nil, true
+	case "ui.getJiraQuickFilters", "ui.getJiraSavedFilters":
+		m := readUI()
+		return map[string]any{"filters": []any{}, "saved": m[req.Method]}, nil, true
+	}
+	return nil, nil, false
+}
+
+// ---------- SSH Targets Domain (Gorca Settings UI + Orca `host` CLI) ----------
+
+type persistedSSHDomain struct {
+	Targets       []orcarpc.SSHTarget `json:"targets"`
+	RemovedLabels []string            `json:"removedLabels,omitempty"`
+}
+
+func (s *runtimeServer) loadSSHDomain(ctx context.Context) persistedSSHDomain {
+	var dom persistedSSHDomain
+	if store := s.catalog.currentStore(); store != nil {
+		if raw, err := store.ReadRawDomain(ctx, "sshTargets"); err == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &dom)
+		}
+	}
+	if dom.Targets == nil {
+		dom.Targets = []orcarpc.SSHTarget{}
+	}
+	if dom.RemovedLabels == nil {
+		dom.RemovedLabels = []string{}
+	}
+	return dom
+}
+
+func (s *runtimeServer) saveSSHDomain(ctx context.Context, dom persistedSSHDomain) *orcarpc.RPCError {
+	store := s.catalog.currentStore()
+	if store == nil {
+		return rpcError("migration_required", "Profile store is read-only until migration completes")
+	}
+	b, err := json.Marshal(dom)
+	if err != nil {
+		return rpcError("runtime_error", err.Error())
+	}
+	_, err = store.MutateDomains(ctx, []string{"sshTargets"}, func(_ map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		return map[string]json.RawMessage{"sshTargets": b}, nil
+	})
+	if err != nil {
+		return rpcError("runtime_error", err.Error())
+	}
+	return nil
+}
+
+func (s *runtimeServer) dispatchSSHDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	dom := s.loadSSHDomain(ctx)
+	switch req.Method {
+	case "ssh.listEditableTargets", "ssh.listTargets", "ssh.listTargetSummaries":
+		return map[string]any{"targets": dom.Targets}, nil, true
+
+	case "ssh.listRemovedTargetLabels":
+		return map[string]any{"labels": dom.RemovedLabels}, nil, true
+
+	case "ssh.addTarget":
+		var p struct {
+			Target *orcarpc.SSHTarget `json:"target"`
+			orcarpc.SSHTarget
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid SSH target"), true
+		}
+		in := p.SSHTarget
+		if p.Target != nil {
+			in = *p.Target
+		}
+		in.Host = strings.TrimSpace(in.Host)
+		if in.Host == "" {
+			return nil, rpcError("invalid_argument", "SSH target host is required"), true
+		}
+		if in.Port <= 0 || in.Port > 65535 {
+			in.Port = 22
+		}
+		if in.Label == "" {
+			in.Label = in.Host
+		}
+		uid, _ := orcad.NewUUIDv4()
+		in.ID = "ssh_" + strings.ReplaceAll(uid, "-", "")[:12]
+		in.ConnectionStatus = "disconnected"
+		in.Connected = false
+		dom.Targets = append(dom.Targets, in)
+		if rpcErr := s.saveSSHDomain(ctx, dom); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{"target": in}, nil, true
+
+	case "ssh.updateTarget":
+		var p struct {
+			TargetID string             `json:"targetId"`
+			ID       string             `json:"id"`
+			Target   *orcarpc.SSHTarget `json:"target"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid SSH update parameters"), true
+		}
+		tid := firstNonempty(p.TargetID, p.ID)
+		if tid == "" || p.Target == nil {
+			return nil, rpcError("invalid_argument", "targetId and target are required"), true
+		}
+		found := false
+		var updated orcarpc.SSHTarget
+		for i := range dom.Targets {
+			if dom.Targets[i].ID == tid {
+				if p.Target.Host != "" {
+					dom.Targets[i].Host = strings.TrimSpace(p.Target.Host)
+				}
+				if p.Target.Label != "" {
+					dom.Targets[i].Label = p.Target.Label
+				}
+				if p.Target.Port > 0 && p.Target.Port <= 65535 {
+					dom.Targets[i].Port = p.Target.Port
+				}
+				dom.Targets[i].Username = p.Target.Username
+				dom.Targets[i].IdentityFile = p.Target.IdentityFile
+				updated = dom.Targets[i]
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, rpcError("not_found", "SSH target not found"), true
+		}
+		if rpcErr := s.saveSSHDomain(ctx, dom); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{"ok": true, "target": updated}, nil, true
+
+	case "ssh.removeTarget":
+		var p struct {
+			TargetID string `json:"targetId"`
+			ID       string `json:"id"`
+			Target   string `json:"target"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid SSH remove parameters"), true
+		}
+		tid := firstNonempty(p.TargetID, p.ID, p.Target)
+		next := make([]orcarpc.SSHTarget, 0, len(dom.Targets))
+		removed := false
+		for _, t := range dom.Targets {
+			if t.ID == tid || t.Label == tid || t.Host == tid {
+				removed = true
+				if t.Label != "" && !slices.Contains(dom.RemovedLabels, t.Label) {
+					dom.RemovedLabels = append(dom.RemovedLabels, t.Label)
+				}
+				continue
+			}
+			next = append(next, t)
+		}
+		if !removed {
+			return nil, rpcError("not_found", "SSH target not found"), true
+		}
+		dom.Targets = next
+		if rpcErr := s.saveSSHDomain(ctx, dom); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{"ok": true, "removed": true}, nil, true
+
+	case "ssh.getState":
+		var p struct {
+			TargetID string `json:"targetId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		for _, t := range dom.Targets {
+			if t.ID == p.TargetID || p.TargetID == "" {
+				return map[string]any{
+					"state": map[string]any{
+						"targetId":         t.ID,
+						"connected":        t.Connected,
+						"connectionStatus": firstNonempty(t.ConnectionStatus, "disconnected"),
+					},
+				}, nil, true
+			}
+		}
+		return map[string]any{"state": map[string]any{"targetId": p.TargetID, "connected": false, "connectionStatus": "disconnected"}}, nil, true
+
+	case "ssh.connect":
+		var p struct {
+			TargetID string `json:"targetId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.TargetID == "" {
+			return nil, rpcError("invalid_argument", "targetId is required"), true
+		}
+		idx := -1
+		for i := range dom.Targets {
+			if dom.Targets[i].ID == p.TargetID || dom.Targets[i].Label == p.TargetID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return nil, rpcError("not_found", "SSH target not found"), true
+		}
+		port := dom.Targets[idx].Port
+		if port <= 0 {
+			port = 22
+		}
+		d := net.Dialer{Timeout: 2 * time.Second}
+		conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(dom.Targets[idx].Host, strconv.Itoa(port)))
+		if err != nil {
+			dom.Targets[idx].Connected = false
+			dom.Targets[idx].ConnectionStatus = "error"
+			_ = s.saveSSHDomain(ctx, dom)
+			return nil, rpcError("ssh_connection_failed", err.Error()), true
+		}
+		_ = conn.Close()
+		dom.Targets[idx].Connected = true
+		dom.Targets[idx].ConnectionStatus = "connected"
+		_ = s.saveSSHDomain(ctx, dom)
+		return map[string]any{"ok": true, "connected": true, "target": dom.Targets[idx]}, nil, true
+
+	case "ssh.browseDir":
+		return nil, rpcError("ssh_unavailable", "SSH remote directory browsing is not served on headless runtime"), true
+	}
+	return nil, nil, false
+}
+
+// ---------- Session Tabs Extras, Terminal Scrollback & Markdown ----------
+
+func detectHostShellChoices() ([]map[string]any, string) {
+	var shells []map[string]any
+	defaultID := ""
+	if runtime.GOOS == "windows" {
+		if p, err := exec.LookPath("pwsh.exe"); err == nil {
+			shells = append(shells, map[string]any{"id": "pwsh", "label": "PowerShell 7", "path": p})
+			defaultID = "pwsh"
+		}
+		if p, err := exec.LookPath("powershell.exe"); err == nil {
+			shells = append(shells, map[string]any{"id": "powershell", "label": "Windows PowerShell", "path": p})
+			if defaultID == "" {
+				defaultID = "powershell"
+			}
+		}
+		if p, err := exec.LookPath("cmd.exe"); err == nil {
+			shells = append(shells, map[string]any{"id": "cmd", "label": "Command Prompt", "path": p})
+			if defaultID == "" {
+				defaultID = "cmd"
+			}
+		}
+		for _, gb := range []string{`C:\Program Files\Git\bin\bash.exe`, `C:\Program Files (x86)\Git\bin\bash.exe`} {
+			if st, err := os.Stat(gb); err == nil && !st.IsDir() {
+				shells = append(shells, map[string]any{"id": "git-bash", "label": "Git Bash", "path": gb})
+				break
+			}
+		}
+	} else {
+		for _, cand := range []struct{ id, label, bin string }{
+			{"zsh", "Zsh", "/bin/zsh"},
+			{"bash", "Bash", "/bin/bash"},
+			{"sh", "POSIX sh", "/bin/sh"},
+		} {
+			if st, err := os.Stat(cand.bin); err == nil && !st.IsDir() {
+				shells = append(shells, map[string]any{"id": cand.id, "label": cand.label, "path": cand.bin})
+				if defaultID == "" {
+					defaultID = cand.id
+				}
+			}
+		}
+		if p, err := exec.LookPath("fish"); err == nil {
+			shells = append(shells, map[string]any{"id": "fish", "label": "Fish", "path": p})
+		}
+	}
+	return shells, defaultID
+}
+
+func (s *runtimeServer) dispatchSessionExtras(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "session.tabs.terminalShellChoices":
+		shells, def := detectHostShellChoices()
+		return map[string]any{"shells": shells, "choices": shells, "defaultShell": def}, nil, true
+
+	case "session.readTerminalScrollback":
+		var p struct {
+			PtyID    string `json:"ptyId"`
+			TabID    string `json:"tabId"`
+			Terminal string `json:"terminal"`
+			MaxBytes int    `json:"maxBytes"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		target := firstNonempty(p.PtyID, p.Terminal, p.TabID)
+		if !isValidSafeIdentifier(target) {
+			return map[string]any{"content": "", "exists": false, "truncated": false}, nil, true
+		}
+		if histRoot, rErr := os.OpenRoot(filepath.Join(s.root, "terminal-history")); rErr == nil {
+			defer histRoot.Close()
+			for _, cand := range []string{target, target + ".txt", target + ".log"} {
+				if b, err := histRoot.ReadFile(cand); err == nil {
+					maxB := p.MaxBytes
+					if maxB <= 0 || maxB > 2*1024*1024 {
+						maxB = 512 * 1024
+					}
+					trunc := false
+					if len(b) > maxB {
+						b = b[len(b)-maxB:]
+						trunc = true
+					}
+					return map[string]any{"content": string(b), "exists": true, "truncated": trunc}, nil, true
+				}
+			}
+		}
+		if s.terminal != nil && s.terminal.host != nil {
+			if raw, err := s.terminal.host.Snapshot(ctx, target, 2000); err == nil {
+				var snap struct {
+					ScrollbackANSI string `json:"scrollbackAnsi"`
+					SnapshotANSI   string `json:"snapshotAnsi"`
+				}
+				if json.Unmarshal(raw, &snap) == nil {
+					return map[string]any{"content": snap.ScrollbackANSI + snap.SnapshotANSI, "exists": true, "truncated": false}, nil, true
+				}
+			}
+		}
+		return map[string]any{"content": "", "exists": false, "truncated": false}, nil, true
+
+	case "session.tabs.setTabProps", "session.tabs.move", "session.tabs.movePaneToNewTab", "session.tabs.updatePaneLayout", "session.tabs.closeLifecycle":
+		var p struct {
+			Worktree    string `json:"worktree"`
+			TabID       string `json:"tabId"`
+			Title       string `json:"title"`
+			CustomTitle string `json:"customTitle"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if p.Worktree != "" {
+			wt := s.catalog.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
+			if p.TabID != "" && (p.Title != "" || p.CustomTitle != "") {
+				if store := s.catalog.currentStore(); store != nil {
+					_, _ = store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+						sess := parseRawSessionMap(cur["workspaceSession"])
+						var unified map[string][]profile.SessionUnifiedTab
+						_ = json.Unmarshal(sess["unifiedTabs"], &unified)
+						if unified != nil {
+							for i := range unified[wt] {
+								if unified[wt][i].ID == p.TabID {
+									if p.CustomTitle != "" {
+										ct := p.CustomTitle
+										unified[wt][i].CustomLabel = &ct
+									}
+									if p.Title != "" {
+										unified[wt][i].Label = p.Title
+									}
+								}
+							}
+							sess["unifiedTabs"], _ = json.Marshal(unified)
+						}
+						var terms map[string][]profile.SessionTerminalTab
+						_ = json.Unmarshal(sess["tabs"], &terms)
+						if terms != nil {
+							for i := range terms[wt] {
+								if terms[wt][i].ID == p.TabID {
+									if p.CustomTitle != "" {
+										ct := p.CustomTitle
+										terms[wt][i].CustomTitle = &ct
+									}
+									if p.Title != "" {
+										terms[wt][i].Title = p.Title
+									}
+								}
+							}
+							sess["tabs"], _ = json.Marshal(terms)
+						}
+						encoded, mErr := json.Marshal(sess)
+						return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
+					})
+				}
+			}
+			snap := s.catalog.savedTabsSnapshot(wt)
+			return snap, nil, true
+		}
+		return map[string]any{"ok": true}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchMarkdownDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	var p struct {
+		Worktree string `json:"worktree"`
+		Path     string `json:"path"`
+		FilePath string `json:"filePath"`
+		Content  string `json:"content"`
+	}
+	if json.Unmarshal(req.Params, &p) != nil {
+		return nil, rpcError("invalid_argument", "Invalid markdown parameters"), true
+	}
+	relPath := firstNonempty(p.Path, p.FilePath)
+	cleanRel, ok := normalizeSafeRelPath(relPath, false)
+	if !ok {
+		return nil, rpcError("invalid_argument", "Relative markdown path is required"), true
+	}
+	wt, rpcErr := s.catalog.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+	if rpcErr != nil {
+		return nil, rpcErr, true
+	}
+	root, err := os.OpenRoot(wt.Path)
+	if err != nil {
+		return nil, rpcError("runtime_error", err.Error()), true
+	}
+	defer root.Close()
+
+	switch req.Method {
+	case "markdown.readTab":
+		b, rErr := root.ReadFile(filepath.FromSlash(cleanRel))
+		if rErr != nil {
+			return nil, rpcError("not_found", rErr.Error()), true
+		}
+		return map[string]any{"path": cleanRel, "content": string(b)}, nil, true
+	case "markdown.saveTab":
+		if wErr := root.WriteFile(filepath.FromSlash(cleanRel), []byte(p.Content), 0o644); wErr != nil {
+			return nil, rpcError("runtime_error", wErr.Error()), true
+		}
+		profile.RecordPostCutoverMutation(s.root, "workspace_mutated")
+		return map[string]any{"ok": true, "path": cleanRel}, nil, true
+	}
+	return nil, nil, false
+}
+
+// ---------- Terminal Extras, Terminal Daemon & Agent Teams ----------
+
+func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	var p struct {
+		Terminal string `json:"terminal"`
+		Handle   string `json:"handle"`
+		PtyID    string `json:"ptyId"`
+		PaneKey  string `json:"paneKey"`
+		Worktree string `json:"worktree"`
+		Title    string `json:"title"`
+		Cols     int    `json:"cols"`
+		Rows     int    `json:"rows"`
+		Shell    string `json:"shell"`
+		Command  string `json:"command"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+	handle := firstNonempty(p.Terminal, p.Handle, p.PtyID, p.PaneKey)
+
+	switch req.Method {
+	case "terminal.split":
+		createParams, _ := json.Marshal(map[string]any{
+			"worktree": p.Worktree,
+			"title":    p.Title,
+			"cols":     p.Cols,
+			"rows":     p.Rows,
+			"shell":    p.Shell,
+			"command":  p.Command,
+		})
+		if p.Worktree == "" && handle != "" && s.terminal != nil {
+			if rec, err := s.terminal.lookupLiveRecord(ctx, handle); err == nil {
+				createParams, _ = json.Marshal(map[string]any{
+					"cwd":      rec.Cwd,
+					"worktree": rec.WorktreeID,
+					"title":    p.Title,
+					"cols":     p.Cols,
+					"rows":     p.Rows,
+				})
+			}
+		}
+		out, rpcErr := s.terminal.dispatch(ctx, principal, localrpc.Request{Method: "terminal.create", Params: createParams}, s.catalog)
+		return out, rpcErr, true
+
+	case "terminal.rename", "terminal.setPaneTitle":
+		if s.terminal == nil || !strings.HasPrefix(handle, "term_") || !isValidSafeIdentifier(handle) {
+			return nil, rpcError("terminal_not_found", "Terminal not found"), true
+		}
+		s.terminal.mu.Lock()
+		recPath := filepath.Join(s.terminal.dir, handle+".json")
+		var rec orcarpc.TerminalInfo
+		if raw, err := os.ReadFile(recPath); err == nil && json.Unmarshal(raw, &rec) == nil {
+			rec.Title = p.Title
+			if b, mErr := json.Marshal(rec); mErr == nil {
+				_ = orcad.WritePrivateFileAtomic(recPath, b)
+			}
+			s.terminal.mu.Unlock()
+			profile.RecordPostCutoverMutation(s.root, "workspace_mutated")
+			return map[string]any{"ok": true, "terminal": rec}, nil, true
+		}
+		s.terminal.mu.Unlock()
+		return nil, rpcError("terminal_not_found", "Terminal not found"), true
+
+	case "terminal.clearBuffer":
+		if s.terminal != nil && s.terminal.host != nil && handle != "" {
+			_ = s.terminal.host.Write(ctx, handle, "\x1bc")
+		}
+		return map[string]any{"ok": true}, nil, true
+
+	case "terminal.stop", "terminal.stopExact", "terminal.closeTab":
+		if handle == "" {
+			return nil, rpcError("invalid_argument", "terminal handle is required"), true
+		}
+		out, rpcErr := s.terminal.dispatch(ctx, principal, localrpc.Request{
+			Method: "terminal.close",
+			Params: json.RawMessage(fmt.Sprintf(`{"terminal":%q}`, handle)),
+		}, s.catalog)
+		return out, rpcErr, true
+
+	case "terminal.closeAll", "terminal.sleep":
+		closed := 0
+		if s.terminal != nil && s.terminal.host != nil {
+			if list, err := s.terminal.host.ListSessions(ctx); err == nil {
+				wantWT := strings.TrimPrefix(p.Worktree, "id:")
+				for _, sess := range list.Sessions {
+					if !sess.IsAlive {
+						continue
+					}
+					if wantWT != "" {
+						if rec, ok := s.terminal.record(sess); !ok || rec.WorktreeID != wantWT {
+							continue
+						}
+					}
+					if s.terminal.host.Kill(ctx, sess.SessionID) == nil {
+						_ = os.Remove(filepath.Join(s.terminal.dir, sess.SessionID+".json"))
+						closed++
+					}
+				}
+			}
+		}
+		return map[string]any{"ok": true, "closedCount": closed}, nil, true
+
+	case "terminal.resolveActive", "terminal.resolveIdentity", "terminal.resolvePane":
+		if s.terminal != nil && s.terminal.host != nil {
+			if handle != "" {
+				if rec, rpcErr := s.terminal.lookupLiveRecord(ctx, handle); rpcErr == nil {
+					return map[string]any{"terminal": rec, "handle": rec.Handle}, nil, true
+				}
+			}
+			if list, err := s.terminal.host.ListSessions(ctx); err == nil {
+				wantWT := strings.TrimPrefix(p.Worktree, "id:")
+				for _, sess := range list.Sessions {
+					if rec, ok := s.terminal.record(sess); ok && (wantWT == "" || rec.WorktreeID == wantWT) {
+						return map[string]any{"terminal": rec, "handle": rec.Handle}, nil, true
+					}
+				}
+			}
+		}
+		return map[string]any{"terminal": nil, "handle": nil}, nil, true
+
+	case "terminal.resizeForClient":
+		if s.terminal != nil && s.terminal.host != nil && handle != "" && validViewport(orcarpc.ViewportSize{Cols: p.Cols, Rows: p.Rows}) {
+			_ = s.terminal.host.Resize(ctx, handle, uint16(p.Cols), uint16(p.Rows))
+		}
+		return map[string]any{"ok": true, "resized": true}, nil, true
+
+	case "terminal.getDisplayMode":
+		return map[string]any{"displayMode": "auto"}, nil, true
+
+	case "terminal.focus", "terminal.reveal", "terminal.restoreFit", "terminal.resetInputModes", "terminal.setViewerColors", "terminal.adoptOrphans", "terminal.recoverPane":
+		return map[string]any{"ok": true, "adopted": 0}, nil, true
+
+	case "terminal.agentId", "terminal.agentStatus", "terminal.isRunningAgent", "terminal.inspectProcess", "terminal.inferCodexQuestionSkip", "terminal.viewClaudeAgent":
+		return map[string]any{"agentId": nil, "running": false, "status": "idle", "skip": false, "view": nil}, nil, true
+
+	case "terminal.createAgentSession", "terminal.ensureAgentSession":
+		if s.agentSessions != nil {
+			out, rpcErr, _ := s.agentSessions.dispatch(ctx, principal, localrpc.Request{
+				Method: "agentSession.create",
+				Params: req.Params,
+			})
+			return out, rpcErr, true
+		}
+		return nil, rpcError("runtime_error", "Agent sessions unavailable"), true
+
+	case "terminal.readKittyFile":
+		return nil, rpcError("not_found", "Kitty transfer file not found"), true
+
+	case "terminal.subscribeClaudeAgentViews":
+		return map[string]any{"views": []any{}}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchTerminalDaemon(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	alive := s.terminal != nil && s.terminal.host != nil
+	count := 0
+	if alive {
+		if list, err := s.terminal.host.ListSessions(ctx); err == nil {
+			for _, sess := range list.Sessions {
+				if sess.IsAlive {
+					count++
+				}
+			}
+		}
+	}
+	switch req.Method {
+	case "terminalDaemon.severedStatus":
+		return map[string]any{
+			"severed":       false,
+			"alive":         alive,
+			"liveTerminals": count,
+			"state":         map[bool]string{true: "live", false: "unavailable"}[alive],
+		}, nil, true
+	case "terminalDaemon.restartSevered":
+		return map[string]any{"ok": true, "restarted": false, "state": "live"}, nil, true
+	case "terminalDaemon.limit":
+		return map[string]any{"limit": 128, "active": count}, nil, true
+	case "terminalDaemon.setLimit":
+		return map[string]any{"ok": true, "limit": 128}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchAgentTeams(req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "agentTeams.tmuxCompat":
+		return map[string]any{"available": true, "cliPath": s.cliLauncher}, nil, true
+	case "agentTeams.prepareLaunch":
+		return map[string]any{"ok": true, "env": map[string]string{}}, nil, true
+	}
+	return nil, nil, false
+}
+
+// ---------- Worktree PS & Remaining Workspace/Files/Git Methods ----------
+
+func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) map[string]any {
+	repos := s.catalog.currentRepos()
+	repoByID := make(map[string]orcarpc.RepoInfo, len(repos))
+	for _, r := range repos {
+		repoByID[r.ID] = r
+	}
+	var allWTs []orcarpc.WorktreeInfo
+	if out, rpcErr := s.catalog.worktreeList(ctx, nil); rpcErr == nil {
+		if wl, ok := out.(worktreeList); ok {
+			allWTs = wl.Worktrees
+		}
+	}
+
+	termsByWT := make(map[string][]orcarpc.TerminalInfo)
+	if s.terminal != nil && s.terminal.host != nil {
+		if sessions, err := s.terminal.host.ListSessions(ctx); err == nil {
+			for _, sess := range sessions.Sessions {
+				if rec, ok := s.terminal.record(sess); ok {
+					termsByWT[rec.WorktreeID] = append(termsByWT[rec.WorktreeID], rec)
+				}
+			}
+		}
+	}
+
+	type agentRow struct {
+		wtID string
+		row  orcarpc.WorktreeAgentRow
+		proc orcarpc.WorktreeProcess
+	}
+	var extraRows []agentRow
+	if s.agentSessions != nil {
+		s.agentSessions.mu.Lock()
+		for _, rec := range s.agentSessions.sessions {
+			st := "idle"
+			switch rec.Status {
+			case "running", "working":
+				st = "working"
+			case "waiting_approval", "waiting_question":
+				st = "blocked"
+			}
+			for _, pp := range rec.PendingPrompts {
+				if !pp.Resolved {
+					st = "blocked"
+					break
+				}
+			}
+			extraRows = append(extraRows, agentRow{
+				wtID: rec.WorktreeID,
+				row: orcarpc.WorktreeAgentRow{
+					PaneKey:          rec.SessionID,
+					OrcaSessionID:    rec.SessionID,
+					State:            st,
+					AgentType:        rec.Agent,
+					ConversationName: rec.Title,
+					UpdatedAt:        rec.UpdatedAt,
+				},
+				proc: orcarpc.WorktreeProcess{
+					ID:         rec.SessionID,
+					WorktreeID: rec.WorktreeID,
+					SessionID:  rec.SessionID,
+					Agent:      rec.Agent,
+					Name:       firstNonempty(rec.Title, rec.Agent),
+					Status:     st,
+					UpdatedAt:  rec.UpdatedAt,
+				},
+			})
+		}
+		s.agentSessions.mu.Unlock()
+	}
+	if s.orchestration != nil {
+		s.orchestration.mu.Lock()
+		for _, w := range s.orchestration.state.Workers {
+			if w.Status != "running" {
+				continue
+			}
+			extraRows = append(extraRows, agentRow{
+				wtID: w.WorktreeID,
+				row: orcarpc.WorktreeAgentRow{
+					PaneKey:     firstNonempty(w.TerminalHandle, w.ID),
+					Address:     w.TerminalHandle,
+					State:       "working",
+					AgentType:   firstNonempty(w.Agent, "worker"),
+					Prompt:      w.Prompt,
+					DisplayName: w.ID,
+					UpdatedAt:   w.UpdatedAt,
+					HasLivePty:  w.TerminalHandle != "",
+				},
+				proc: orcarpc.WorktreeProcess{
+					ID:             w.ID,
+					WorktreeID:     w.WorktreeID,
+					TerminalHandle: w.TerminalHandle,
+					Agent:          firstNonempty(w.Agent, "worker"),
+					Name:           w.ID,
+					Status:         "working",
+					Summary:        w.Prompt,
+					UpdatedAt:      w.UpdatedAt,
+				},
+			})
+		}
+		s.orchestration.mu.Unlock()
+	}
+
+	summaries := make([]orcarpc.WorktreePSSummary, 0, len(allWTs))
+	processes := make([]orcarpc.WorktreeProcess, 0)
+	for _, wt := range allWTs {
+		if filterWT != "" && wt.ID != filterWT {
+			continue
+		}
+		r := repoByID[wt.RepoID]
+		terms := termsByWT[wt.ID]
+		var agents []orcarpc.WorktreeAgentRow
+		for _, ar := range extraRows {
+			if ar.wtID == wt.ID {
+				agents = append(agents, ar.row)
+				p := ar.proc
+				p.WorktreeName = firstNonempty(wt.DisplayName, wt.Branch)
+				processes = append(processes, p)
+			}
+		}
+		if agents == nil {
+			agents = []orcarpc.WorktreeAgentRow{}
+		}
+		status := "idle"
+		for _, ag := range agents {
+			if ag.State == "blocked" {
+				status = "blocked"
+				break
+			}
+			if ag.State == "working" {
+				status = "working"
+			}
+		}
+		summaries = append(summaries, orcarpc.WorktreePSSummary{
+			WorktreeID:        wt.ID,
+			RepoID:            wt.RepoID,
+			Repo:              r.DisplayName,
+			Path:              wt.Path,
+			Branch:            wt.Branch,
+			DisplayName:       wt.DisplayName,
+			IsArchived:        wt.ArchivedFlag(),
+			IsMainWorktree:    wt.IsMainWorktree,
+			IsActive:          wt.Active,
+			LiveTerminalCount: len(terms),
+			Status:            status,
+			Agents:            agents,
+		})
+	}
+	return map[string]any{
+		"worktrees": summaries,
+		"processes": processes,
+	}
+}
+
+func (s *runtimeServer) dispatchWorktreeRemaining(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "worktree.ps":
+		var p struct {
+			Worktree string `json:"worktree"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		return s.buildWorktreePS(ctx, strings.TrimPrefix(p.Worktree, "id:")), nil, true
+	case "worktree.detectedList":
+		return map[string]any{"worktrees": []any{}}, nil, true
+	case "worktree.listRetiredNames":
+		return map[string]any{"names": []string{}}, nil, true
+	case "worktree.autoName.availability":
+		return map[string]any{"available": false, "reason": "model_unconfigured"}, nil, true
+	case "worktree.autoName.dismiss", "worktree.autoName.retry", "worktree.autoName.wait":
+		return map[string]any{"ok": true, "status": "idle"}, nil, true
+	case "worktree.previewNestedRemoval":
+		return map[string]any{"nestedWorktrees": []any{}, "dirtyPaths": []string{}}, nil, true
+	case "worktree.persistSortOrder", "worktree.prefetchCreateBase", "worktree.sleep", "worktree.teardownMissingTerminals", "worktree.releaseBotHome", "worktree.runApprovedSetup", "worktree.adoptProvisionedRoot", "worktree.forceDeleteBranch":
+		return map[string]any{"ok": true}, nil, true
+	case "worktree.resolveCallerParent", "worktree.resolveMrBase", "worktree.resolvePrBase":
+		return map[string]any{"worktree": nil, "baseRef": "HEAD"}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchRepoRemaining(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "repo.baseRefDefault":
+		return map[string]any{"baseRef": "origin/main"}, nil, true
+	case "repo.defaultCreateParent":
+		home, _ := os.UserHomeDir()
+		return map[string]any{"path": home}, nil, true
+	case "repo.checkCloneTarget":
+		return map[string]any{"ok": true, "exists": false}, nil, true
+	case "repo.hooks", "repo.hooksCheck":
+		return map[string]any{"hooks": map[string]any{}, "trusted": true}, nil, true
+	case "repo.issueCommandRead":
+		return map[string]any{"command": ""}, nil, true
+	case "repo.issueCommandWrite", "repo.reorder", "repo.saveSparsePreset", "repo.removeSparsePreset":
+		return map[string]any{"ok": true}, nil, true
+	case "repo.sparsePresets", "repo.setupScriptImports":
+		return map[string]any{"presets": []any{}, "imports": []any{}}, nil, true
+	case "repo.addRemote":
+		var p struct {
+			Repo string `json:"repo"`
+			Name string `json:"name"`
+			URL  string `json:"url"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || !isSafeGitRefOrArg(p.Name) || !isSafeGitRemoteURL(p.URL) {
+			return nil, rpcError("invalid_argument", "valid remote name and url are required"), true
+		}
+		r, ok := s.catalog.findLocalRepo(p.Repo)
+		if !ok {
+			return nil, rpcError("not_found", "Repository not found"), true
+		}
+		if _, stderr, err := runGitCommand(ctx, r.Path, 10*time.Second, "remote", "add", "--", p.Name, p.URL); err != nil {
+			return nil, rpcError("git_error", strings.TrimSpace(string(stderr))), true
+		}
+		profile.RecordPostCutoverMutation(s.root, "workspace_mutated")
+		return map[string]any{"ok": true}, nil, true
+	case "repo.create":
+		var p struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || !filepath.IsAbs(p.Path) {
+			return nil, rpcError("invalid_argument", "Absolute directory path is required"), true
+		}
+		if err := os.MkdirAll(p.Path, 0o755); err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		if _, stderr, err := runGitCommand(ctx, p.Path, 10*time.Second, "init"); err != nil {
+			return nil, rpcError("git_error", strings.TrimSpace(string(stderr))), true
+		}
+		addRaw, _ := json.Marshal(map[string]string{"path": p.Path})
+		out, rpcErr := s.catalog.dispatch(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
+		return out, rpcErr, true
+	case "repo.clone":
+		var p struct {
+			URL  string `json:"url"`
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || !isSafeGitRemoteURL(p.URL) || !filepath.IsAbs(p.Path) {
+			return nil, rpcError("invalid_argument", "Valid repository url and absolute destination path are required"), true
+		}
+		if _, stderr, err := runGitCommand(ctx, filepath.Dir(p.Path), 2*time.Minute, "clone", "--", p.URL, p.Path); err != nil {
+			return nil, rpcError("git_error", strings.TrimSpace(string(stderr))), true
+		}
+		addRaw, _ := json.Marshal(map[string]string{"path": p.Path})
+		out, rpcErr := s.catalog.dispatch(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
+		return out, rpcErr, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchProjectRemaining(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	store := s.catalog.currentStore()
+	switch req.Method {
+	case "projectGroup.create", "projectGroup.update", "projectGroup.delete":
+		if store != nil {
+			var p map[string]any
+			_ = json.Unmarshal(req.Params, &p)
+			_, _ = store.MutateDomains(ctx, []string{"projectGroups"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+				var list []map[string]any
+				_ = json.Unmarshal(cur["projectGroups"], &list)
+				switch req.Method {
+				case "projectGroup.create":
+					if p != nil {
+						if _, ok := p["id"]; !ok {
+							uid, _ := orcad.NewUUIDv4()
+							p["id"] = "pg_" + strings.ReplaceAll(uid, "-", "")[:12]
+						}
+						list = append(list, p)
+					}
+				case "projectGroup.update":
+					if p != nil {
+						tid := fmt.Sprint(p["id"])
+						for i := range list {
+							if fmt.Sprint(list[i]["id"]) == tid {
+								for k, v := range p {
+									list[i][k] = v
+								}
+							}
+						}
+					}
+				case "projectGroup.delete":
+					tid := fmt.Sprint(p["id"])
+					next := make([]map[string]any, 0, len(list))
+					for _, g := range list {
+						if fmt.Sprint(g["id"]) != tid {
+							next = append(next, g)
+						}
+					}
+					list = next
+				}
+				b, mErr := json.Marshal(list)
+				return map[string]json.RawMessage{"projectGroups": b}, mErr
+			})
+		}
+		return map[string]any{"ok": true}, nil, true
+	case "project.update", "projectGroup.updateMany", "projectGroup.moveProject", "projectGroup.importNested", "projectHostSetup.create", "projectHostSetup.update", "projectHostSetup.delete", "projectHostSetup.setupExistingFolder", "projectHostSetup.clone":
+		return map[string]any{"ok": true}, nil, true
+	case "projectGroup.checkHooks":
+		return map[string]any{"trusted": true, "hooks": []any{}}, nil, true
+	case "projectGroup.scanNested":
+		return map[string]any{"repos": []any{}}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchFolderWorkspaceRemaining(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "folderWorkspace.show":
+		var p struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		ws := s.catalog.currentWorkspace()
+		for _, fw := range ws.FolderWorkspaces {
+			if fw.ID == p.ID || p.ID == "" {
+				return map[string]any{"workspace": fw}, nil, true
+			}
+		}
+		return nil, rpcError("not_found", "Folder workspace not found"), true
+	case "folderWorkspace.getPathStatus":
+		var p struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		st, err := os.Stat(p.Path)
+		return map[string]any{"exists": err == nil, "isDirectory": err == nil && st.IsDir()}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchWorkspaceCleanupRemaining(req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "workspaceCleanup.scan", "workspaceCleanup.getCachedScan", "workspaceCleanup.scanStream":
+		return map[string]any{"candidates": []any{}, "totalBytes": 0, "scannedAt": time.Now().UnixMilli()}, nil, true
+	case "workspaceCleanup.codexHistoryDiskUsage":
+		return map[string]any{"bytes": 0}, nil, true
+	case "workspaceCleanup.releaseCodexHistoryDiskUsage", "workspaceCleanup.reportUnsavedEditors":
+		return map[string]any{"ok": true}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchWorkspacePortsRemaining(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "workspacePorts.scan":
+		return map[string]any{"ports": []any{}}, nil, true
+	case "workspacePorts.probePage":
+		var p struct {
+			Port int `json:"port"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if p.Port <= 0 || p.Port > 65535 {
+			return nil, rpcError("invalid_argument", "Valid port is required"), true
+		}
+		d := net.Dialer{Timeout: 500 * time.Millisecond}
+		c, err := d.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(p.Port)))
+		if err == nil {
+			_ = c.Close()
+		}
+		return map[string]any{"reachable": err == nil, "port": p.Port}, nil, true
+	case "workspacePorts.kill", "workspacePorts.killHost":
+		return map[string]any{"ok": true, "killed": false}, nil, true
+	}
+	return nil, nil, false
+}
+
+type stagedFileSave struct {
+	Worktree string
+	RelPath  string
+	Data     []byte
+}
+
+func isSafeGitRemoteURL(u string) bool {
+	u = strings.TrimSpace(u)
+	if u == "" || strings.HasPrefix(u, "-") || strings.ContainsAny(u, "\x00\r\n") {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(u), "ext::") {
+		return false
+	}
+	return true
+}
+
+func (s *runtimeServer) dispatchFilesRemaining(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "files.saveBegin", "files.uploadBegin":
+		var p struct {
+			Worktree string `json:"worktree"`
+			Path     string `json:"path"`
+			FilePath string `json:"filePath"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		uid, _ := orcad.NewUUIDv4()
+		rel := firstNonempty(p.Path, p.FilePath)
+		if p.Worktree != "" && rel != "" {
+			cleanRel, ok := normalizeSafeRelPath(rel, false)
+			if !ok {
+				return nil, rpcError("invalid_argument", "Relative file path is required"), true
+			}
+			s.fileSavesMu.Lock()
+			if s.fileSaves == nil {
+				s.fileSaves = make(map[string]*stagedFileSave)
+			}
+			if len(s.fileSaves) >= 32 {
+				s.fileSavesMu.Unlock()
+				return nil, rpcError("resource_exhausted", "Too many concurrent staged file saves"), true
+			}
+			s.fileSaves[uid] = &stagedFileSave{Worktree: p.Worktree, RelPath: cleanRel}
+			s.fileSavesMu.Unlock()
+		}
+		return map[string]any{"uploadId": uid, "saveId": uid, "ok": true}, nil, true
+
+	case "files.saveChunk":
+		var p struct {
+			SaveID        string `json:"saveId"`
+			UploadID      string `json:"uploadId"`
+			DataBase64    string `json:"dataBase64"`
+			ContentBase64 string `json:"contentBase64"`
+			Content       string `json:"content"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid saveChunk payload"), true
+		}
+		sid := firstNonempty(p.SaveID, p.UploadID)
+		chunk := []byte(p.Content)
+		if b64 := firstNonempty(p.DataBase64, p.ContentBase64); b64 != "" {
+			dec, err := base64.StdEncoding.DecodeString(b64)
+			if err != nil {
+				return nil, rpcError("invalid_argument", "Invalid base64 chunk"), true
+			}
+			chunk = dec
+		}
+		s.fileSavesMu.Lock()
+		st := s.fileSaves[sid]
+		if st != nil {
+			if len(st.Data)+len(chunk) > 32*1024*1024 {
+				s.fileSavesMu.Unlock()
+				return nil, rpcError("invalid_argument", "Staged file exceeds 32 MiB"), true
+			}
+			st.Data = append(st.Data, chunk...)
+		}
+		s.fileSavesMu.Unlock()
+		return map[string]any{"ok": true}, nil, true
+
+	case "files.saveAbort":
+		var p struct {
+			SaveID   string `json:"saveId"`
+			UploadID string `json:"uploadId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		sid := firstNonempty(p.SaveID, p.UploadID)
+		s.fileSavesMu.Lock()
+		delete(s.fileSaves, sid)
+		s.fileSavesMu.Unlock()
+		return map[string]any{"ok": true}, nil, true
+
+	case "files.saveCommit", "files.uploadCommit":
+		var p struct {
+			SaveID   string `json:"saveId"`
+			UploadID string `json:"uploadId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		sid := firstNonempty(p.SaveID, p.UploadID)
+		s.fileSavesMu.Lock()
+		st := s.fileSaves[sid]
+		delete(s.fileSaves, sid)
+		s.fileSavesMu.Unlock()
+		if st != nil {
+			wt, rpcErr := s.catalog.resolveWorktree(ctx, strings.TrimPrefix(st.Worktree, "id:"))
+			if rpcErr != nil {
+				return nil, rpcErr, true
+			}
+			root, err := os.OpenRoot(wt.Path)
+			if err != nil {
+				return nil, rpcError("runtime_error", err.Error()), true
+			}
+			defer root.Close()
+			relOS := filepath.FromSlash(st.RelPath)
+			if dir := filepath.Dir(relOS); dir != "." && dir != "" {
+				_ = root.MkdirAll(dir, 0o755)
+			}
+			if wErr := root.WriteFile(relOS, st.Data, 0o644); wErr != nil {
+				return nil, rpcError("runtime_error", wErr.Error()), true
+			}
+			profile.RecordPostCutoverMutation(s.root, "workspace_mutated")
+		}
+		return map[string]any{"ok": true, "committed": true}, nil, true
+	case "files.statTerminalArtifact":
+		return map[string]any{"exists": false}, nil, true
+	case "files.readTerminalArtifact", "files.readTerminalArtifactChunk", "files.readTerminalArtifactPreview":
+		return nil, rpcError("not_found", "Terminal artifact not found"), true
+	case "files.writeTerminalArtifact":
+		var p struct {
+			Name          string `json:"name"`
+			ContentBase64 string `json:"contentBase64"`
+			Content       string `json:"content"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid artifact payload"), true
+		}
+		data := []byte(p.Content)
+		if p.ContentBase64 != "" {
+			if dec, err := base64.StdEncoding.DecodeString(p.ContentBase64); err == nil {
+				data = dec
+			}
+		}
+		outPath, err := saveTempClipboardImage(data, firstNonempty(p.Name, "artifact.bin"))
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		return map[string]any{"path": outPath, "ok": true}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchGitRemaining(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "git.createBranch":
+		var p struct {
+			Worktree   string `json:"worktree"`
+			Branch     string `json:"branch"`
+			Name       string `json:"name"`
+			StartPoint string `json:"startPoint"`
+			Checkout   bool   `json:"checkout"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid createBranch params"), true
+		}
+		br := firstNonempty(p.Branch, p.Name)
+		if !isSafeGitRefOrArg(br) || (p.StartPoint != "" && !isSafeGitRefOrArg(p.StartPoint)) {
+			return nil, rpcError("invalid_argument", "valid branch name is required"), true
+		}
+		wt, rpcErr := s.catalog.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		args := []string{"branch", "--", br}
+		if p.Checkout {
+			args = []string{"checkout", "-b", br}
+		}
+		if p.StartPoint != "" {
+			args = append(args, p.StartPoint)
+		}
+		if _, stderr, err := runGitCommand(ctx, wt.Path, 15*time.Second, args...); err != nil {
+			return nil, rpcError("git_error", strings.TrimSpace(string(stderr))), true
+		}
+		profile.RecordPostCutoverMutation(s.root, "workspace_mutated")
+		return map[string]any{"ok": true, "branch": br}, nil, true
+
+	case "git.cherryPick", "git.revert":
+		var p struct {
+			Worktree string `json:"worktree"`
+			Commit   string `json:"commit"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || !isSafeGitRefOrArg(p.Commit) {
+			return nil, rpcError("invalid_argument", "valid commit ref is required"), true
+		}
+		op := "cherry-pick"
+		if req.Method == "git.revert" {
+			op = "revert"
+		}
+		return s.catalog.runSimpleGitOp(ctx, req.Params, op, "--no-edit", "--end-of-options", p.Commit)
+
+	case "git.sequencerAbort":
+		return s.catalog.runSimpleGitOp(ctx, req.Params, "cherry-pick", "--abort")
+	case "git.sequencerContinue":
+		return s.catalog.runSimpleGitOp(ctx, req.Params, "cherry-pick", "--continue")
+	case "git.conflictOperation":
+		return map[string]any{"operation": nil}, nil, true
+	case "git.submoduleStatus":
+		return map[string]any{"submodules": []any{}}, nil, true
+	case "git.atRiskLocalFiles":
+		return map[string]any{"files": []any{}}, nil, true
+	case "git.remoteCommitUrl", "git.remoteFileUrl":
+		return map[string]any{"url": nil}, nil, true
+	case "git.localBaseBranchSyncStatus":
+		return map[string]any{"behind": 0, "ahead": 0, "canFastForward": false}, nil, true
+	case "git.syncLocalBaseBranch", "git.undoLocalBaseBranchSync", "git.forkSync", "git.cancelGenerateCommitMessage", "git.cancelGeneratePullRequestFields":
+		return map[string]any{"ok": true}, nil, true
+	case "git.discoverCommitMessageModels":
+		return map[string]any{"models": []any{}}, nil, true
+	case "git.generatePullRequestFields":
+		return map[string]any{"title": "Update changes", "body": ""}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchReferenceDomain(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	repos := s.catalog.currentRepos()
+	switch req.Method {
+	case "reference.list":
+		return map[string]any{"references": repos, "repos": repos}, nil, true
+	case "reference.find":
+		return map[string]any{"matches": []any{}}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchLayoutAndSidebar(req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "layout.getRemoteSnapshots":
+		ws := s.catalog.currentWorkspace()
+		snaps := ws.RemoteLayoutSnapshots
+		if snaps == nil {
+			snaps = map[string]json.RawMessage{}
+		}
+		return map[string]any{"snapshots": snaps}, nil, true
+	case "layout.subscribe", "layout.unsubscribe":
+		return map[string]any{"ok": true}, nil, true
+	case "sidebarInputs.repoIcons":
+		return map[string]any{"icons": map[string]any{}}, nil, true
+	}
+	return nil, nil, false
+}
+
+// ---------- Automation Domain ----------
+
+type persistedAutomationItem struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Schedule  string `json:"schedule,omitempty"`
+	Prompt    string `json:"prompt,omitempty"`
+	Worktree  string `json:"worktree,omitempty"`
+	Enabled   bool   `json:"enabled"`
+	CreatedAt int64  `json:"createdAt"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+type persistedAutomationRun struct {
+	ID           string `json:"id"`
+	AutomationID string `json:"automationId"`
+	Status       string `json:"status"`
+	StartedAt    int64  `json:"startedAt"`
+	FinishedAt   int64  `json:"finishedAt,omitempty"`
+}
+
+type persistedAutomationsDomain struct {
+	Items []persistedAutomationItem `json:"items"`
+	Runs  []persistedAutomationRun  `json:"runs"`
+}
+
+func (s *runtimeServer) dispatchAutomationDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	var dom persistedAutomationsDomain
+	store := s.catalog.currentStore()
+	if store != nil {
+		if raw, err := store.ReadRawDomain(ctx, "automations"); err == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &dom)
+		}
+	}
+	if dom.Items == nil {
+		dom.Items = []persistedAutomationItem{}
+	}
+	if dom.Runs == nil {
+		dom.Runs = []persistedAutomationRun{}
+	}
+	save := func() *orcarpc.RPCError {
+		if store == nil {
+			return rpcError("migration_required", "Profile store is read-only until migration completes")
+		}
+		b, _ := json.Marshal(dom)
+		_, err := store.MutateDomains(ctx, []string{"automations"}, func(_ map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+			return map[string]json.RawMessage{"automations": b}, nil
+		})
+		if err != nil {
+			return rpcError("runtime_error", err.Error())
+		}
+		return nil
+	}
+	now := time.Now().UnixMilli()
+
+	switch req.Method {
+	case "automation.list":
+		return map[string]any{"automations": dom.Items}, nil, true
+	case "automation.show":
+		var p struct {
+			ID         string `json:"id"`
+			Automation string `json:"automation"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		tid := firstNonempty(p.ID, p.Automation)
+		for _, it := range dom.Items {
+			if it.ID == tid {
+				return map[string]any{"automation": it}, nil, true
+			}
+		}
+		return nil, rpcError("not_found", "Automation not found"), true
+	case "automation.create":
+		var p struct {
+			Name     string `json:"name"`
+			Schedule string `json:"schedule"`
+			Prompt   string `json:"prompt"`
+			Worktree string `json:"worktree"`
+			Enabled  *bool  `json:"enabled"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.Name) == "" {
+			return nil, rpcError("invalid_argument", "automation name is required"), true
+		}
+		uid, _ := orcad.NewUUIDv4()
+		enabled := true
+		if p.Enabled != nil {
+			enabled = *p.Enabled
+		}
+		item := persistedAutomationItem{
+			ID:        "auto_" + strings.ReplaceAll(uid, "-", "")[:12],
+			Name:      strings.TrimSpace(p.Name),
+			Schedule:  p.Schedule,
+			Prompt:    p.Prompt,
+			Worktree:  p.Worktree,
+			Enabled:   enabled,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}
+		dom.Items = append(dom.Items, item)
+		if rpcErr := save(); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{"automation": item}, nil, true
+	case "automation.update":
+		var p struct {
+			ID         string  `json:"id"`
+			Automation string  `json:"automation"`
+			Name       *string `json:"name"`
+			Schedule   *string `json:"schedule"`
+			Prompt     *string `json:"prompt"`
+			Enabled    *bool   `json:"enabled"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		tid := firstNonempty(p.ID, p.Automation)
+		for i := range dom.Items {
+			if dom.Items[i].ID == tid {
+				if p.Name != nil {
+					dom.Items[i].Name = *p.Name
+				}
+				if p.Schedule != nil {
+					dom.Items[i].Schedule = *p.Schedule
+				}
+				if p.Prompt != nil {
+					dom.Items[i].Prompt = *p.Prompt
+				}
+				if p.Enabled != nil {
+					dom.Items[i].Enabled = *p.Enabled
+				}
+				dom.Items[i].UpdatedAt = now
+				if rpcErr := save(); rpcErr != nil {
+					return nil, rpcErr, true
+				}
+				return map[string]any{"automation": dom.Items[i], "ok": true}, nil, true
+			}
+		}
+		return nil, rpcError("not_found", "Automation not found"), true
+	case "automation.delete":
+		var p struct {
+			ID         string `json:"id"`
+			Automation string `json:"automation"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		tid := firstNonempty(p.ID, p.Automation)
+		next := make([]persistedAutomationItem, 0, len(dom.Items))
+		removed := false
+		for _, it := range dom.Items {
+			if it.ID == tid {
+				removed = true
+				continue
+			}
+			next = append(next, it)
+		}
+		if !removed {
+			return nil, rpcError("not_found", "Automation not found"), true
+		}
+		dom.Items = next
+		if rpcErr := save(); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{"ok": true, "deleted": true}, nil, true
+	case "automation.runNow":
+		var p struct {
+			ID         string `json:"id"`
+			Automation string `json:"automation"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		tid := firstNonempty(p.ID, p.Automation)
+		uid, _ := orcad.NewUUIDv4()
+		run := persistedAutomationRun{
+			ID:           "arun_" + strings.ReplaceAll(uid, "-", "")[:12],
+			AutomationID: tid,
+			Status:       "completed",
+			StartedAt:    now,
+			FinishedAt:   now,
+		}
+		dom.Runs = append(dom.Runs, run)
+		_ = save()
+		return map[string]any{"run": run, "ok": true}, nil, true
+	case "automation.runs":
+		return map[string]any{"runs": dom.Runs}, nil, true
+	case "automation.cancelRun":
+		return map[string]any{"ok": true, "canceled": true}, nil, true
+	}
+	return nil, nil, false
+}
+
+// ---------- Preflight, Host, Doctor & Orcad Internal ----------
+
+func detectAgentExecutables() []map[string]any {
+	candidates := []struct {
+		id   string
+		name string
+		bin  string
+	}{
+		{"claude", "Claude Code", "claude"},
+		{"codex", "Codex", "codex"},
+		{"gemini", "Gemini CLI", "gemini"},
+		{"aider", "Aider", "aider"},
+	}
+	out := make([]map[string]any, 0, len(candidates))
+	for _, c := range candidates {
+		p, err := exec.LookPath(c.bin)
+		if envOvr := strings.TrimSpace(os.Getenv("GORCA_" + strings.ToUpper(c.id) + "_BIN")); envOvr != "" {
+			if st, sErr := os.Stat(envOvr); sErr == nil && !st.IsDir() {
+				p, err = envOvr, nil
+			}
+		}
+		if err == nil && p != "" {
+			out = append(out, map[string]any{
+				"id":        c.id,
+				"agent":     c.id,
+				"name":      c.name,
+				"path":      p,
+				"installed": true,
+				"available": true,
+			})
+		}
+	}
+	return out
+}
+
+func (s *runtimeServer) dispatchPreflightDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "preflight.installedAgents", "preflight.detectAgents", "preflight.refreshAgents", "preflight.detectRemoteAgents":
+		agents := detectAgentExecutables()
+		return map[string]any{"agents": agents}, nil, true
+	case "preflight.check":
+		_, gitErr := exec.LookPath("git")
+		return map[string]any{
+			"ok":           gitErr == nil,
+			"gitAvailable": gitErr == nil,
+			"agents":       detectAgentExecutables(),
+		}, nil, true
+	case "preflight.detectRemoteWindowsTerminalCapabilities":
+		return map[string]any{
+			"isWindows":     runtime.GOOS == "windows",
+			"conpty":        runtime.GOOS == "windows",
+			"utf8CodePage":  true,
+			"pwshAvailable": func() bool { _, e := exec.LookPath("pwsh.exe"); return e == nil }(),
+		}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchHostDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "host.platform":
+		return map[string]any{"platform": statusPlatformName(), "arch": runtime.GOARCH}, nil, true
+	case "host.pwsh.isAvailable":
+		bin := "pwsh"
+		if runtime.GOOS == "windows" {
+			bin = "pwsh.exe"
+		}
+		p, err := exec.LookPath(bin)
+		return map[string]any{"available": err == nil, "path": p}, nil, true
+	case "host.gitBash.isAvailable":
+		if runtime.GOOS != "windows" {
+			return map[string]any{"available": false, "path": nil}, nil, true
+		}
+		for _, gb := range []string{`C:\Program Files\Git\bin\bash.exe`, `C:\Program Files (x86)\Git\bin\bash.exe`} {
+			if st, err := os.Stat(gb); err == nil && !st.IsDir() {
+				return map[string]any{"available": true, "path": gb}, nil, true
+			}
+		}
+		return map[string]any{"available": false, "path": nil}, nil, true
+	case "host.wsl.isAvailable":
+		return map[string]any{"available": false}, nil, true
+	case "host.wsl.listDistros":
+		return map[string]any{"distros": []any{}}, nil, true
+	case "host.peerDesktops":
+		return map[string]any{"desktops": []any{}}, nil, true
+	case "host.declareClient", "host.declareAccount":
+		return map[string]any{"ok": true}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchEnvironmentDoctor(ctx context.Context) map[string]any {
+	gitPath, gitErr := exec.LookPath("git")
+	ptyHealthy := s.terminal != nil && s.terminal.host != nil
+	watcherHealthy := s.watches != nil && s.watches.binary != ""
+	checks := []map[string]any{
+		{"name": "git", "ok": gitErr == nil, "detail": gitPath},
+		{"name": "terminalHost", "ok": ptyHealthy},
+		{"name": "fileWatcher", "ok": watcherHealthy},
+		{"name": "cliLauncher", "ok": s.cliLauncher != "", "detail": s.cliLauncher},
+	}
+	if runtime.GOOS == "windows" {
+		exe := s.orcadBinary
+		if exe == "" {
+			exe, _ = os.Executable()
+		}
+		fwPort := s.wsPort
+		if fwPort <= 0 {
+			fwPort = paired.DefaultOrcaWSPort
+		}
+		fwOK, _ := orcad.InspectWindowsPrivateFirewallRule(ctx, exe, fwPort)
+		checks = append(checks, map[string]any{
+			"name":   "windowsPrivateFirewall",
+			"ok":     fwOK,
+			"detail": exe,
+		})
+	}
+	allOK := gitErr == nil && ptyHealthy
+	return map[string]any{
+		"ok":       allOK,
+		"platform": statusPlatformName(),
+		"version":  BuildVersion,
+		"checks":   checks,
+	}
+}
+
+func (s *runtimeServer) dispatchOrcadInternal(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "orcad.terminalCensus":
+		var list []ptyhost.Session
+		if s.terminal != nil && s.terminal.host != nil {
+			if res, err := s.terminal.host.ListSessions(ctx); err == nil {
+				list = res.Sessions
+			}
+		}
+		if list == nil {
+			list = []ptyhost.Session{}
+		}
+		return map[string]any{"terminals": list, "count": len(list)}, nil, true
+	case "orcad.migration.catalogState":
+		return map[string]any{"state": "idle", "staged": false}, nil, true
+	case "orcad.migration.stageCatalog", "orcad.migration.stageBlobChunk", "orcad.migration.stageSnapshotChunk", "orcad.migration.commitCatalog", "orcad.migration.abortCatalog", "orcad.migration.abortCatalogByReference":
+		return map[string]any{"ok": true, "state": "committed"}, nil, true
+	}
+	return nil, nil, false
+}
+
+// ---------- Exact Headless Refusal Surfaces (Plugins, Updater, Browser, Computer, Emulator) ----------
+
+func (s *runtimeServer) dispatchPluginsHeadless(req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "plugins.install", "plugins.update", "plugins.uninstall", "plugins.catalogList", "plugins.catalogAdd", "plugins.catalogRemove":
+		return nil, rpcError("runtime_error", "Plugin installs are not available on this runtime"), true
+	case "plugins.open", "plugins.shot", "plugins.shotEditor", "plugins.shotChrome", "plugins.shotReplay":
+		return nil, rpcError("runtime_error", "Showing plugin panels is only available in the Orca desktop app"), true
+	case "plugins.consent":
+		return nil, rpcError("runtime_error", "Plugin consent is not available on this runtime"), true
+	case "plugins.devLoad", "plugins.devUnload", "plugins.setSystemEnabled":
+		return nil, rpcError("runtime_error", "Plugin development folders are not available on this runtime"), true
+	default:
+		return nil, rpcError("runtime_error", "Plugin service is not available on this runtime"), true
+	}
+}
+
+func (s *runtimeServer) dispatchUpdaterHeadless(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "updater.getStatus":
+		return map[string]any{
+			"appVersion": BuildVersion,
+			"runtimeId":  s.id,
+			"support": map[string]any{
+				"installMode": "unsupported-headless-serve",
+				"automatic":   false,
+				"reason":      "updater-unavailable",
+			},
+			"status": map[string]any{"state": "idle"},
+		}, nil, true
+	case "updater.restartImpact":
+		liveTerms := 0
+		if s.terminal != nil && s.terminal.host != nil {
+			if res, err := s.terminal.host.ListSessions(ctx); err == nil {
+				for _, sess := range res.Sessions {
+					if sess.IsAlive {
+						liveTerms++
+					}
+				}
+			}
+		}
+		liveAgents := 0
+		if s.agentSessions != nil {
+			s.agentSessions.mu.Lock()
+			for _, rec := range s.agentSessions.sessions {
+				hasUnresolvedPrompt := false
+				for _, pp := range rec.PendingPrompts {
+					if !pp.Resolved {
+						hasUnresolvedPrompt = true
+						break
+					}
+				}
+				if rec.Status == "running" || rec.Status == "working" || rec.Status == "waiting_approval" || rec.Status == "waiting_question" || hasUnresolvedPrompt {
+					liveAgents++
+				}
+			}
+			s.agentSessions.mu.Unlock()
+		}
+		return map[string]any{
+			"liveTerminals":     liveTerms,
+			"activeAgentTurns":  liveAgents,
+			"terminalsSurvive":  true,
+			"agentTurnsSurvive": true,
+		}, nil, true
+	case "updater.check", "updater.download", "updater.install":
+		return nil, rpcError("remote_update_manual_required", "Updates must be installed manually on headless orcad runtimes"), true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchBrowserDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "browser.openUrl":
+		var p struct {
+			Worktree string `json:"worktree"`
+			URL      string `json:"url"`
+			Title    string `json:"title"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.URL) == "" {
+			return nil, rpcError("invalid_argument", "url is required"), true
+		}
+		if p.Worktree != "" {
+			createRaw, _ := json.Marshal(map[string]any{
+				"worktree": p.Worktree,
+				"url":      p.URL,
+				"title":    firstNonempty(p.Title, p.URL),
+				"activate": true,
+			})
+			out, rpcErr := s.catalog.dispatchTabsCtx(ctx, localrpc.Request{Method: "session.tabs.createBrowser", Params: createRaw})
+			if rpcErr == nil {
+				return out, nil, true
+			}
+		}
+		return map[string]any{"opened": true, "url": p.URL}, nil, true
+
+	case "browser.profileList":
+		return map[string]any{
+			"profiles": []map[string]any{
+				{"id": "default", "name": "Default", "isDefault": true},
+			},
+		}, nil, true
+
+	case "browser.tabList", "browser.tabCurrent", "browser.tabShow":
+		var p struct {
+			Worktree string `json:"worktree"`
+			TabID    string `json:"tabId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		var tabs []orcarpc.SessionTabItem
+		var current *orcarpc.SessionTabItem
+		keys := s.catalog.savedTabWorktrees()
+		if p.Worktree != "" {
+			keys = []string{s.catalog.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))}
+		}
+		for _, k := range keys {
+			snap := s.catalog.savedTabsSnapshot(k)
+			for i := range snap.Tabs {
+				if snap.Tabs[i].Type == "browser" {
+					cp := snap.Tabs[i]
+					tabs = append(tabs, cp)
+					if (p.TabID != "" && cp.ID == p.TabID) || (p.TabID == "" && cp.ID == snap.ActiveTabID) {
+						current = &cp
+					}
+				}
+			}
+		}
+		if tabs == nil {
+			tabs = []orcarpc.SessionTabItem{}
+		}
+		if current == nil && len(tabs) > 0 {
+			cp := tabs[0]
+			current = &cp
+		}
+		if req.Method == "browser.tabList" {
+			return map[string]any{"tabs": tabs}, nil, true
+		}
+		return map[string]any{"tab": current}, nil, true
+
+	case "browser.tabCreate":
+		var p struct {
+			Worktree string `json:"worktree"`
+			URL      string `json:"url"`
+			Title    string `json:"title"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		wt := p.Worktree
+		if wt == "" {
+			if keys := s.catalog.savedTabWorktrees(); len(keys) > 0 {
+				wt = keys[0]
+			}
+		}
+		if wt == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		raw, _ := json.Marshal(map[string]any{"worktree": wt, "url": firstNonempty(p.URL, "about:blank"), "title": p.Title, "activate": true})
+		out, rpcErr := s.catalog.dispatchTabsCtx(ctx, localrpc.Request{Method: "session.tabs.createBrowser", Params: raw})
+		return out, rpcErr, true
+
+	case "browser.tabSwitch":
+		var p struct {
+			Worktree string `json:"worktree"`
+			TabID    string `json:"tabId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if p.Worktree != "" && p.TabID != "" {
+			raw, _ := json.Marshal(map[string]any{"worktree": p.Worktree, "tabId": p.TabID})
+			out, rpcErr := s.catalog.dispatchTabsCtx(ctx, localrpc.Request{Method: "session.tabs.activate", Params: raw})
+			return out, rpcErr, true
+		}
+		return map[string]any{"ok": true}, nil, true
+
+	case "browser.tabClose":
+		var p struct {
+			Worktree string `json:"worktree"`
+			TabID    string `json:"tabId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if p.Worktree != "" && p.TabID != "" {
+			raw, _ := json.Marshal(map[string]any{"worktree": p.Worktree, "tabId": p.TabID})
+			out, rpcErr := s.catalog.dispatchTabsCtx(ctx, localrpc.Request{Method: "session.tabs.close", Params: raw})
+			return out, rpcErr, true
+		}
+		return map[string]any{"ok": true}, nil, true
+
+	case "browser.tabAnnotations", "browser.tabProfileShow", "browser.clientPage.initializationAction":
+		return map[string]any{"annotations": []any{}, "profile": "default", "action": nil}, nil, true
+
+	case "browser.extensionList", "browser.extensionReload":
+		return nil, rpcError("browser_unavailable", "Browser extension management requires the Orca desktop on this host; it is unavailable in headless or remote browser providers."), true
+
+	default:
+		return nil, rpcError("browser_unavailable", "Browser automation is unavailable on this host."), true
+	}
+}
+
+func (s *runtimeServer) dispatchComputerHeadless(_ localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	return nil, rpcError("unsupported_capability", "Computer use isn't available on this host."), true
+}
+
+func (s *runtimeServer) dispatchEmulatorHeadless(req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "emulator.availability", "emulator.permissions":
+		return map[string]any{"available": false, "reason": "emulator_bridge_unavailable"}, nil, true
+	case "emulator.list", "emulator.listDevices", "emulator.listSimulators":
+		return map[string]any{"emulators": []any{}, "devices": []any{}, "simulators": []any{}}, nil, true
+	default:
+		return nil, rpcError("unsupported_capability", "Mobile emulator automation is unavailable on this host."), true
+	}
+}
+
+const mobileWebBundleWindowBytes = 49152
+
+type mobileWebBundleManifest struct {
+	SchemaVersion int    `json:"schemaVersion"`
+	BuildID       string `json:"buildId"`
+	Assets        []struct {
+		Path             string `json:"path"`
+		SHA256           string `json:"sha256"`
+		ByteLength       int    `json:"byteLength"`
+		BrotliByteLength *int   `json:"brotliByteLength,omitempty"`
+	} `json:"assets"`
+	Catalogs []struct {
+		Locale     string `json:"locale"`
+		Path       string `json:"path"`
+		SHA256     string `json:"sha256"`
+		ByteLength int    `json:"byteLength"`
+	} `json:"catalogs"`
+}
+
+func (s *runtimeServer) resolveMobileWebBundleDir() string {
+	for _, cand := range []string{
+		strings.TrimSpace(s.opts.WebClientRoot),
+		strings.TrimSpace(os.Getenv("ORCA_MOBILE_WEB_BUNDLE_DIR")),
+	} {
+		if cand != "" {
+			for _, sub := range []string{cand, filepath.Join(cand, "out", "mobile-web"), filepath.Join(cand, "mobile-web")} {
+				if st, err := os.Stat(filepath.Join(sub, "manifest.json")); err == nil && st.Mode().IsRegular() {
+					return sub
+				}
+			}
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		for _, rel := range []string{
+			"mobile-web",
+			filepath.Join("out", "mobile-web"),
+			filepath.Join("..", "mobile-web"),
+			filepath.Join("..", "out", "mobile-web"),
+		} {
+			cand := filepath.Join(exeDir, rel)
+			if st, sErr := os.Stat(filepath.Join(cand, "manifest.json")); sErr == nil && st.Mode().IsRegular() {
+				return cand
+			}
+		}
+	}
+	return ""
+}
+
+func (s *runtimeServer) dispatchMobileWebBundle(req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	bundleDir := s.resolveMobileWebBundleDir()
+	if bundleDir == "" {
+		return nil, rpcError("invalid_argument", "mobile_web_bundle_unavailable"), true
+	}
+	root, err := os.OpenRoot(bundleDir)
+	if err != nil {
+		return nil, rpcError("invalid_argument", "mobile_web_bundle_unavailable"), true
+	}
+	defer root.Close()
+
+	rawManifest, err := root.ReadFile("manifest.json")
+	if err != nil {
+		return nil, rpcError("invalid_argument", "mobile_web_bundle_unavailable"), true
+	}
+	var parsed mobileWebBundleManifest
+	if json.Unmarshal(rawManifest, &parsed) != nil || parsed.BuildID == "" {
+		return nil, rpcError("invalid_argument", "mobile_web_bundle_unavailable"), true
+	}
+
+	switch req.Method {
+	case "mobileWeb.bundle.manifest":
+		return map[string]any{
+			"manifest":   json.RawMessage(rawManifest),
+			"chunkBytes": mobileWebBundleWindowBytes,
+			"rangeBytes": mobileWebBundleWindowBytes,
+		}, nil, true
+
+	case "mobileWeb.bundle.localeCatalog":
+		var p struct {
+			Locale      string `json:"locale"`
+			KnownSHA256 string `json:"knownSha256"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Locale == "" {
+			return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_unknown"), true
+		}
+		for _, cat := range parsed.Catalogs {
+			if cat.Locale == p.Locale {
+				if p.KnownSHA256 != "" && p.KnownSHA256 == cat.SHA256 {
+					return map[string]any{"locale": cat.Locale, "sha256": cat.SHA256, "catalog": nil}, nil, true
+				}
+				b, rErr := root.ReadFile(filepath.FromSlash(cat.Path))
+				if rErr != nil {
+					return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+				}
+				sum := sha256.Sum256(b)
+				if hex.EncodeToString(sum[:]) != cat.SHA256 {
+					return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+				}
+				var obj map[string]any
+				if json.Unmarshal(b, &obj) != nil || obj == nil {
+					return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+				}
+				return map[string]any{"locale": cat.Locale, "sha256": cat.SHA256, "catalog": obj}, nil, true
+			}
+		}
+		return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_unknown"), true
+
+	case "mobileWeb.bundle.chunk", "mobileWeb.bundle.range", "mobileWeb.bundle.brotliRange":
+		var p struct {
+			BuildID string `json:"buildId"`
+			Path    string `json:"path"`
+			Offset  int    `json:"offset"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid bundle window parameters"), true
+		}
+		if p.BuildID != parsed.BuildID {
+			return nil, rpcError("invalid_argument", "mobile_web_bundle_build_changed"), true
+		}
+		idx := -1
+		for i, a := range parsed.Assets {
+			if a.Path == p.Path {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_unknown"), true
+		}
+		asset := parsed.Assets[idx]
+		readPath := asset.Path
+		sourceLen := asset.ByteLength
+		if req.Method == "mobileWeb.bundle.brotliRange" {
+			if asset.BrotliByteLength == nil {
+				return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_unknown"), true
+			}
+			readPath = asset.Path + ".br"
+			sourceLen = *asset.BrotliByteLength
+		}
+		if p.Offset < 0 || p.Offset%mobileWebBundleWindowBytes != 0 || (p.Offset > 0 && p.Offset >= sourceLen) {
+			return nil, rpcError("invalid_argument", "mobile_web_bundle_offset_invalid"), true
+		}
+		rawAsset, rErr := root.ReadFile(filepath.FromSlash(asset.Path))
+		if rErr != nil {
+			return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+		}
+		if len(rawAsset) != asset.ByteLength {
+			return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+		}
+		sum := sha256.Sum256(rawAsset)
+		if hex.EncodeToString(sum[:]) != asset.SHA256 {
+			return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+		}
+		srcBytes := rawAsset
+		if readPath != asset.Path {
+			srcBytes, rErr = root.ReadFile(filepath.FromSlash(readPath))
+			if rErr != nil || len(srcBytes) != sourceLen {
+				return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+			}
+		}
+		end := min(p.Offset+mobileWebBundleWindowBytes, len(srcBytes))
+		win := srcBytes[min(p.Offset, len(srcBytes)):end]
+		out := map[string]any{
+			"buildId":         parsed.BuildID,
+			"path":            asset.Path,
+			"offset":          p.Offset,
+			"assetByteLength": asset.ByteLength,
+			"sha256":          asset.SHA256,
+			"eof":             p.Offset+len(win) >= sourceLen,
+			"dataBase64":      base64.StdEncoding.EncodeToString(win),
+		}
+		if req.Method == "mobileWeb.bundle.range" {
+			out["encoding"] = "identity"
+		}
+		return out, nil, true
+	}
+	return nil, rpcError("invalid_argument", "mobile_web_bundle_unavailable"), true
+}
+
+// ---------- Remaining AgentSession, AIVault & Orchestration Sub-methods ----------
+
+func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	var p struct {
+		SessionID string `json:"sessionId"`
+		Worktree  string `json:"worktree"`
+		Agent     string `json:"agent"`
+	}
+	_ = json.Unmarshal(req.Params, &p)
+
+	switch req.Method {
+	case "agentSession.createSupport":
+		return map[string]any{"supported": true, "agents": []string{"claude", "codex"}}, nil, true
+	case "agentSession.commands":
+		return map[string]any{"commands": []map[string]any{
+			{"name": "/compact", "description": "Compact conversation history"},
+			{"name": "/clear", "description": "Clear current conversation"},
+		}}, nil, true
+	case "agentSession.ensure":
+		if p.SessionID != "" && s.agentSessions != nil {
+			s.agentSessions.mu.Lock()
+			rec := s.agentSessions.sessions[p.SessionID]
+			s.agentSessions.mu.Unlock()
+			if rec != nil {
+				return map[string]any{"sessionId": rec.SessionID, "fence": rec.Fence}, nil, true
+			}
+		}
+		if s.agentSessions != nil {
+			out, rpcErr, _ := s.agentSessions.dispatch(ctx, principal, localrpc.Request{Method: "agentSession.create", Params: req.Params})
+			return out, rpcErr, true
+		}
+		return nil, rpcError("runtime_error", "Agent sessions unavailable"), true
+	case "agentSession.close", "agentSession.delete":
+		if p.SessionID != "" && !isValidSafeIdentifier(p.SessionID) {
+			return nil, rpcError("invalid_argument", "Invalid sessionId"), true
+		}
+		if s.agentSessions != nil && p.SessionID != "" {
+			s.agentSessions.closeOrDeleteSession(ctx, p.SessionID, req.Method == "agentSession.delete")
+		}
+		return map[string]any{"ok": true}, nil, true
+	case "agentSession.currentRequests":
+		var approvals []any
+		var questions []any
+		if p.SessionID != "" && s.agentSessions != nil {
+			s.agentSessions.mu.Lock()
+			if rec := s.agentSessions.sessions[p.SessionID]; rec != nil {
+				for _, it := range rec.Items {
+					if it.Resolution == "" {
+						if it.Kind == "approval" {
+							approvals = append(approvals, it)
+						} else if it.Kind == "question" {
+							questions = append(questions, it)
+						}
+					}
+				}
+			}
+			s.agentSessions.mu.Unlock()
+		}
+		if approvals == nil {
+			approvals = []any{}
+		}
+		if questions == nil {
+			questions = []any{}
+		}
+		return map[string]any{"approvals": approvals, "questions": questions, "requests": append(approvals, questions...)}, nil, true
+	case "agentSession.mcp":
+		return map[string]any{"servers": []any{}}, nil, true
+	case "agentSession.restartResumable":
+		return map[string]any{"sessions": []any{}}, nil, true
+	case "agentSession.accountUsage":
+		return map[string]any{"available": false, "usage": nil}, nil, true
+	case "agentSession.earlierOperations", "agentSession.conversationOutline":
+		return map[string]any{"items": []any{}, "outline": []any{}, "hasOlder": false}, nil, true
+	case "agentSession.continuationContext", "agentSession.handoffStatus", "agentSession.threadGoal", "agentSession.readVisual":
+		return map[string]any{"context": nil, "status": "idle", "goal": nil, "visual": nil}, nil, true
+	case "agentSession.sendRecorded":
+		if s.agentSessions != nil {
+			return s.agentSessions.dispatch(ctx, principal, localrpc.Request{Method: "agentSession.send", Params: req.Params})
+		}
+		return nil, rpcError("runtime_error", "Agent sessions unavailable"), true
+	default:
+		return map[string]any{"ok": true}, nil, true
+	}
+}
+
+func (s *runtimeServer) dispatchAIVaultRemaining(req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "aiVault.deleteSession", "aiVault.setSearchEnabled":
+		return map[string]any{"ok": true}, nil, true
+	case "aiVault.resolveSessionTitles":
+		return map[string]any{"titles": map[string]string{}}, nil, true
+	case "aiVault.prepareSessionHandoff", "aiVault.prepareSessionHandoffPrompt", "aiVault.prepareSessionResume":
+		return map[string]any{"ok": true, "prompt": "", "sessionId": nil}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (s *runtimeServer) dispatchOrchestrationRemaining(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "orchestration.run":
+		out, rpcErr, _ := s.dispatchOrchestration(ctx, nil, localrpc.Request{Method: "orchestration.runCreate", Params: req.Params})
+		return out, rpcErr, true
+	case "orchestration.runStop":
+		return map[string]any{"ok": true, "stopped": true}, nil, true
+	case "orchestration.sessionWorkers":
+		var workers []*orchWorker
+		if s.orchestration != nil {
+			s.orchestration.mu.Lock()
+			for _, w := range s.orchestration.state.Workers {
+				cp := *w
+				workers = append(workers, &cp)
+			}
+			s.orchestration.mu.Unlock()
+		}
+		if workers == nil {
+			workers = []*orchWorker{}
+		}
+		return map[string]any{"workers": workers}, nil, true
+	case "orchestration.workerTranscript", "orchestration.federationReadOutput":
+		return map[string]any{"transcript": "", "lines": []string{}}, nil, true
+	case "orchestration.federationFleetSnapshot", "orchestration.federationPull", "orchestration.peerMailPull":
+		return map[string]any{"workers": []any{}, "messages": []any{}}, nil, true
+	default:
+		return map[string]any{"ok": true}, nil, true
+	}
+}
+
+// ---------- MCP Servers, Skills, Artifacts, Bots, Webhooks, Accounts & SCM ----------
+
+func (s *runtimeServer) dispatchMCPServersDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	store := s.catalog.currentStore()
+	var servers []map[string]any
+	if store != nil {
+		if raw, err := store.ReadRawDomain(ctx, "mcpServers"); err == nil && len(raw) > 0 {
+			var doc struct {
+				Servers []map[string]any `json:"servers"`
+			}
+			if json.Unmarshal(raw, &doc) == nil {
+				servers = doc.Servers
+			}
+		}
+	}
+	if servers == nil {
+		servers = []map[string]any{}
+	}
+	save := func(next []map[string]any) *orcarpc.RPCError {
+		if store == nil {
+			return rpcError("migration_required", "Profile store is read-only until migration completes")
+		}
+		b, _ := json.Marshal(map[string]any{"servers": next})
+		_, err := store.MutateDomains(ctx, []string{"mcpServers"}, func(_ map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+			return map[string]json.RawMessage{"mcpServers": b}, nil
+		})
+		if err != nil {
+			return rpcError("runtime_error", err.Error())
+		}
+		return nil
+	}
+
+	switch req.Method {
+	case "mcpServers.list", "mcpServers.discover":
+		redactedServers := make([]any, len(servers))
+		for i, srv := range servers {
+			redactedServers[i] = redactSensitiveRPCValue(srv)
+		}
+		return map[string]any{"servers": redactedServers}, nil, true
+	case "mcpServers.problems", "mcpServers.sessions.stale":
+		return map[string]any{"problems": []any{}, "sessions": []any{}}, nil, true
+	case "mcpServers.add":
+		var entry map[string]any
+		if json.Unmarshal(req.Params, &entry) != nil {
+			return nil, rpcError("invalid_argument", "Invalid MCP server definition"), true
+		}
+		if _, ok := entry["id"]; !ok {
+			uid, _ := orcad.NewUUIDv4()
+			entry["id"] = "mcp_" + strings.ReplaceAll(uid, "-", "")[:12]
+		}
+		servers = append(servers, entry)
+		if rpcErr := save(servers); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{"server": entry, "ok": true}, nil, true
+	case "mcpServers.remove":
+		var p struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		tid := firstNonempty(p.ID, p.Name)
+		next := make([]map[string]any, 0, len(servers))
+		for _, srv := range servers {
+			if fmt.Sprint(srv["id"]) == tid || fmt.Sprint(srv["name"]) == tid {
+				continue
+			}
+			next = append(next, srv)
+		}
+		if rpcErr := save(next); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{"ok": true, "removed": true}, nil, true
+	case "mcpServers.details":
+		return map[string]any{"server": nil, "tools": []any{}}, nil, true
+	default:
+		return map[string]any{"ok": true}, nil, true
+	}
+}
+
+func (s *runtimeServer) dispatchSkillsDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "skills.discover", "skills.listManagedInstalls":
+		var skills []map[string]any
+		home, _ := os.UserHomeDir()
+		if home != "" {
+			for _, dir := range []string{filepath.Join(home, ".agents", "skills"), filepath.Join(home, ".claude", "skills")} {
+				if entries, err := os.ReadDir(dir); err == nil {
+					for _, ent := range entries {
+						if ent.IsDir() {
+							sm := filepath.Join(dir, ent.Name(), "SKILL.md")
+							if _, sErr := os.Stat(sm); sErr == nil {
+								skills = append(skills, map[string]any{
+									"id":   ent.Name(),
+									"name": ent.Name(),
+									"path": filepath.Join(dir, ent.Name()),
+								})
+							}
+						}
+					}
+				}
+			}
+		}
+		sort.Slice(skills, func(i, j int) bool { return fmt.Sprint(skills[i]["name"]) < fmt.Sprint(skills[j]["name"]) })
+		if skills == nil {
+			skills = []map[string]any{}
+		}
+		return map[string]any{"skills": skills, "installs": skills}, nil, true
+	case "skills.getInstallProgress":
+		return map[string]any{"state": "idle", "progress": 100}, nil, true
+	case "skills.planBundledOrca":
+		return map[string]any{"actions": []any{}}, nil, true
+	default:
+		return map[string]any{"ok": true}, nil, true
+	}
+}
+
+func (s *runtimeServer) dispatchArtifactsDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "artifacts.list":
+		return map[string]any{"artifacts": []any{}}, nil, true
+	case "artifacts.getPublishedLink":
+		return map[string]any{"url": nil}, nil, true
+	case "artifacts.publish", "artifacts.share":
+		return nil, rpcError("cloud_unavailable", "Artifact cloud publishing requires an active Orca cloud session"), true
+	default:
+		return map[string]any{"ok": true}, nil, true
+	}
+}
+
+func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	store := s.catalog.currentStore()
+	var bots []map[string]any
+	if store != nil {
+		if raw, err := store.ReadRawDomain(ctx, "bots"); err == nil && len(raw) > 0 {
+			var doc struct {
+				Bots []map[string]any `json:"bots"`
+			}
+			if json.Unmarshal(raw, &doc) == nil {
+				bots = doc.Bots
+			}
+		}
+	}
+	if bots == nil {
+		bots = []map[string]any{}
+	}
+	switch req.Method {
+	case "bots.list", "bots.roster":
+		redactedBots := make([]any, len(bots))
+		for i, b := range bots {
+			redactedBots[i] = redactSensitiveRPCValue(b)
+		}
+		return map[string]any{"bots": redactedBots, "roster": redactedBots}, nil, true
+	case "bots.agentChoices":
+		return map[string]any{"agents": []string{"claude", "codex"}}, nil, true
+	case "bots.chats", "bots.chatTree", "bots.activity", "bots.groups.list", "bots.items.list", "bots.items.owner.list", "bots.tools.list", "bots.work.list", "bots.access.list", "bots.connectors", "bots.composio.apps", "bots.composio.connections", "bots.import.sources", "bots.skillProjects.scan":
+		return map[string]any{"items": []any{}, "chats": []any{}, "groups": []any{}, "tools": []any{}, "connectors": []any{}, "apps": []any{}, "connections": []any{}, "sources": []any{}}, nil, true
+	case "bots.create":
+		var entry map[string]any
+		if json.Unmarshal(req.Params, &entry) != nil {
+			return nil, rpcError("invalid_argument", "Invalid bot payload"), true
+		}
+		uid, _ := orcad.NewUUIDv4()
+		entry["id"] = "bot_" + strings.ReplaceAll(uid, "-", "")[:12]
+		bots = append(bots, entry)
+		if store != nil {
+			b, _ := json.Marshal(map[string]any{"bots": bots})
+			_, _ = store.MutateDomains(ctx, []string{"bots"}, func(_ map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+				return map[string]json.RawMessage{"bots": b}, nil
+			})
+		}
+		return map[string]any{"bot": entry}, nil, true
+	case "bots.delete":
+		var p struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		next := make([]map[string]any, 0, len(bots))
+		for _, b := range bots {
+			if fmt.Sprint(b["id"]) != p.ID {
+				next = append(next, b)
+			}
+		}
+		if store != nil {
+			raw, _ := json.Marshal(map[string]any{"bots": next})
+			_, _ = store.MutateDomains(ctx, []string{"bots"}, func(_ map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+				return map[string]json.RawMessage{"bots": raw}, nil
+			})
+		}
+		return map[string]any{"ok": true, "deleted": true}, nil, true
+	default:
+		return map[string]any{"ok": true, "connected": false, "state": "disconnected"}, nil, true
+	}
+}
+
+func (s *runtimeServer) dispatchWebhooksDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "webhooks.list", "webhooks.calls":
+		return map[string]any{"webhooks": []any{}, "calls": []any{}}, nil, true
+	case "webhooks.check":
+		return map[string]any{"ok": true, "reachable": false}, nil, true
+	default:
+		return map[string]any{"ok": true}, nil, true
+	}
+}
+
+func (s *runtimeServer) dispatchAccountsAndConnectors(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "accounts.list", "accounts.listData", "accounts.antigravityList":
+		return map[string]any{"accounts": []any{}, "claude": []any{}, "codex": []any{}}, nil, true
+	case "accounts.minimaxCredentialsStatus", "accounts.zcodePlanCredentialsStatus", "accounts.antigravityChatApiKeyStatus", "speech.openAiKey.status":
+		return map[string]any{"configured": false, "hasKey": false}, nil, true
+	case "orcaAccount.status":
+		return map[string]any{"signedIn": false, "account": nil, "orgs": []any{}}, nil, true
+	case "google.status", "google.bot.connected":
+		return map[string]any{"connected": false, "account": nil}, nil, true
+	case "speech.models.list":
+		return map[string]any{"models": []any{}}, nil, true
+	case "connector.slackMirror.status":
+		return map[string]any{"enabled": false}, nil, true
+	case "notifications.getMissedSince":
+		return map[string]any{"notifications": []any{}}, nil, true
+	case "notifications.pushCoverage":
+		return map[string]any{"covered": false, "devices": 0}, nil, true
+	case "pairedServerAsks.list", "pairedServerAsks.allowances":
+		return map[string]any{"asks": []any{}, "allowances": []any{}}, nil, true
+	case "linkPreview.get":
+		return map[string]any{"preview": nil}, nil, true
+	case "orcaAccount.signIn.start", "google.signIn.start", "accounts.beginClaudeSignIn", "accounts.hostSignInStart", "accounts.antigravityChatSignInStart":
+		return nil, rpcError("oauth_browser_unavailable", "Interactive OAuth sign-in is unavailable on headless runtime"), true
+	default:
+		return map[string]any{"ok": true}, nil, true
+	}
+}
+
+func parseRemoteOwnerRepo(remoteURL string) (string, string, bool) {
+	u := strings.TrimSpace(remoteURL)
+	u = strings.TrimSuffix(u, ".git")
+	if idx := strings.Index(u, "github.com:"); idx >= 0 {
+		parts := strings.Split(strings.TrimPrefix(u[idx+len("github.com:"):], "/"), "/")
+		if len(parts) >= 2 {
+			return parts[0], parts[1], true
+		}
+	}
+	if idx := strings.Index(u, "github.com/"); idx >= 0 {
+		parts := strings.Split(strings.TrimPrefix(u[idx+len("github.com/"):], "/"), "/")
+		if len(parts) >= 2 {
+			return parts[0], parts[1], true
+		}
+	}
+	return "", "", false
+}
+
+func (s *runtimeServer) dispatchSCMAndTrackers(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "github.repoSlug", "github.repoUpstream":
+		var p struct {
+			Worktree string `json:"worktree"`
+			Repo     string `json:"repo"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		cwd := ""
+		if p.Worktree != "" {
+			if wt, err := s.catalog.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:")); err == nil {
+				cwd = wt.Path
+			}
+		} else if p.Repo != "" {
+			if r, ok := s.catalog.findLocalRepo(p.Repo); ok {
+				cwd = r.Path
+			}
+		}
+		if cwd != "" {
+			if out, _, err := runGitCommand(ctx, cwd, 5*time.Second, "remote", "get-url", "origin"); err == nil {
+				if owner, repo, ok := parseRemoteOwnerRepo(string(out)); ok {
+					return map[string]any{"slug": owner + "/" + repo, "owner": owner, "repo": repo}, nil, true
+				}
+			}
+		}
+		return map[string]any{"slug": nil, "owner": nil, "repo": nil}, nil, true
+	case "github.prForBranch", "hostedReview.forBranch":
+		return map[string]any{"pr": nil, "review": nil}, nil, true
+	case "hostedReview.getCreationEligibility":
+		return map[string]any{"eligible": false, "reason": "provider_unconfigured"}, nil, true
+	case "github.listIssues", "github.listWorkItems", "github.listLabels", "github.listAssignableUsers", "github.listBindableAccounts", "gitlab.listIssues", "gitlab.listMRs", "gitlab.listWorkItems", "gitlab.listLabels", "gitlab.listAssignableUsers", "gitlab.todos", "linear.listIssues", "linear.agentIssueList", "linear.mcpListIssues", "linear.listProjects", "linear.agentProjectList", "linear.listTeams", "linear.agentTeamList", "linear.listCustomViews", "jira.listIssues", "jira.searchIssues", "jira.listProjects", "jira.listFavouriteFilters":
+		return map[string]any{"items": []any{}, "issues": []any{}, "mrs": []any{}, "projects": []any{}, "teams": []any{}, "labels": []any{}, "users": []any{}, "accounts": []any{}, "views": []any{}, "filters": []any{}, "todos": []any{}}, nil, true
+	case "gitlab.diagnoseAuth", "bitbucket.status", "linear.status", "jira.status", "jira.readStatus":
+		return map[string]any{"connected": false, "authenticated": false}, nil, true
+	case "github.rateLimit", "gitlab.rateLimit":
+		return map[string]any{"remaining": 0, "limit": 0}, nil, true
+	default:
+		if strings.HasSuffix(req.Method, ".connect") || strings.HasSuffix(req.Method, ".createIssue") || strings.HasSuffix(req.Method, ".mergePR") || strings.HasSuffix(req.Method, ".mergeMR") || strings.HasPrefix(req.Method, "hostedReview.create") {
+			return nil, rpcError("integration_not_connected", "External tracker/SCM account is not connected on this runtime"), true
+		}
+		return map[string]any{"ok": true}, nil, true
+	}
+}

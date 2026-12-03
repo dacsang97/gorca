@@ -1,0 +1,289 @@
+package orcadserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+	if c.state == nil {
+		return nil, rpcError("runtime_error", "Profile store is not initialized")
+	}
+	switch req.Method {
+	case "profile.discoverRoots":
+		var p struct {
+			Explicit string `json:"sourceRoot"`
+		}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &p)
+		}
+		roots, ambiguous, err := profile.DiscoverOrcaRoots(p.Explicit)
+		if err != nil {
+			return nil, rpcError("invalid_argument", err.Error())
+		}
+		return map[string]any{"roots": roots, "ambiguous": ambiguous}, nil
+
+	case "profile.previewImport":
+		var p struct {
+			SourceRoot string `json:"sourceRoot"`
+		}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid preview arguments")
+		}
+		src := strings.TrimSpace(p.SourceRoot)
+		var ambigRoots []profile.DiscoveredRoot
+		if src == "" {
+			c.state.mu.RLock()
+			src = c.state.defaultSource
+			c.state.mu.RUnlock()
+		}
+		if src == "" {
+			roots, ambiguous, err := profile.DiscoverOrcaRoots("")
+			if err != nil {
+				return nil, rpcError("runtime_error", err.Error())
+			}
+			if ambiguous {
+				return &profile.MigrationPreview{AmbiguousRoots: roots}, nil
+			}
+			if len(roots) == 0 {
+				return nil, rpcError("not_found", "No installed Orca profile directory found")
+			}
+			src = roots[0].Path
+			ambigRoots = roots
+		}
+		preview, err := profile.PreviewSourceRoot(ctx, src)
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error())
+		}
+		if len(ambigRoots) > 1 {
+			preview.AmbiguousRoots = ambigRoots
+		}
+		return preview, nil
+
+	case "profile.runImport":
+		c.state.importMu.Lock()
+		defer c.state.importMu.Unlock()
+
+		var p struct {
+			SourceRoot     string `json:"sourceRoot"`
+			ConfirmCutover bool   `json:"confirmCutover"`
+		}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid import arguments")
+		}
+		src := strings.TrimSpace(p.SourceRoot)
+		if src == "" {
+			c.state.mu.RLock()
+			src = c.state.defaultSource
+			c.state.mu.RUnlock()
+		}
+		if src == "" {
+			roots, ambiguous, err := profile.DiscoverOrcaRoots("")
+			if err != nil {
+				return nil, rpcError("runtime_error", err.Error())
+			}
+			if ambiguous {
+				return nil, rpcError("ambiguous_source_root", profile.ErrAmbiguousSourceRoot.Error())
+			}
+			if len(roots) == 0 {
+				return nil, rpcError("not_found", "No installed Orca profile directory found")
+			}
+			src = roots[0].Path
+		}
+		if pathsOverlap(c.state.candidateRoot, src) || pathsOverlap(src, c.state.candidateRoot) {
+			return nil, rpcError("invalid_argument", "Candidate profile must not overlap source Orca root")
+		}
+		if _, err := profile.ImportFromOrcaSource(ctx, profile.ImportOptions{
+			SourceRoot:            src,
+			CandidateRoot:         c.state.candidateRoot,
+			RequireExclusiveFence: true,
+			ConfirmCutover:        p.ConfirmCutover,
+		}); err != nil {
+			var blockerErr *profile.BlockerError
+			if errors.As(err, &blockerErr) {
+				return nil, rpcError("source_orca_busy", blockerErr.Error())
+			}
+			return nil, rpcError("migration_failed", err.Error())
+		}
+		store, err := profile.OpenCandidateStore(ctx, c.state.candidateRoot)
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error())
+		}
+		c.state.mu.Lock()
+		c.state.store = store
+		c.state.migrationRequired = false
+		c.state.migrationErr = ""
+		hook := c.state.onCutoverImported
+		c.state.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		return c.profileListPayload(), nil
+
+	case "profile.list":
+		return c.profileListPayload(), nil
+
+	case "profile.setActive":
+		var p struct {
+			ProfileID string `json:"profileId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.ProfileID) == "" {
+			return nil, rpcError("invalid_argument", "profileId is required")
+		}
+		store := c.currentStore()
+		if store == nil {
+			return nil, rpcError("migration_required", "Complete profile migration before switching profiles")
+		}
+		if _, err := store.SetActiveProfile(ctx, strings.TrimSpace(p.ProfileID)); err != nil {
+			return nil, rpcError("invalid_argument", err.Error())
+		}
+		return c.profileListPayload(), nil
+
+	default:
+		return nil, rpcError("method_not_found", "Unknown method: "+req.Method)
+	}
+}
+
+func isSensitiveKeyName(k string) bool {
+	lower := strings.ToLower(k)
+	for _, sub := range []string{
+		"token", "secret", "encrypted", "safestorage", "apikey", "api_key",
+		"cookie", "password", "credential", "authorization", "openaikey",
+	} {
+		if strings.Contains(lower, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactSensitiveRPCValue(v any) any {
+	switch node := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(node))
+		for k, val := range node {
+			if isSensitiveKeyName(k) {
+				continue
+			}
+			lower := strings.ToLower(k)
+			if lower == "env" || lower == "headers" || lower == "customheaders" {
+				if subMap, ok := val.(map[string]any); ok {
+					cleanSub := make(map[string]any, len(subMap))
+					for sk := range subMap {
+						cleanSub[sk] = "[REDACTED]"
+					}
+					out[k] = cleanSub
+					continue
+				}
+			}
+			out[k] = redactSensitiveRPCValue(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(node))
+		for i, item := range node {
+			out[i] = redactSensitiveRPCValue(item)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func (c catalog) profileListPayload() map[string]any {
+	if c.state == nil {
+		return map[string]any{
+			"activeProfileId":   c.imported.ProfileID,
+			"migrationRequired": false,
+			"profiles":          []profile.ProfileListItem{},
+		}
+	}
+	c.state.mu.RLock()
+	store := c.state.store
+	migReq := c.state.migrationRequired
+	migErr := c.state.migrationErr
+	c.state.mu.RUnlock()
+	if store == nil {
+		return map[string]any{
+			"activeProfileId":   "",
+			"migrationRequired": migReq,
+			"migrationError":    migErr,
+			"profiles":          []profile.ProfileListItem{},
+		}
+	}
+	return map[string]any{
+		"activeProfileId":   store.ActiveProfileID(),
+		"migrationRequired": false,
+		"profiles":          store.ListProfiles(),
+	}
+}
+
+func (c catalog) dispatchSettings(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+	store := c.currentStore()
+	switch req.Method {
+	case "settings.get":
+		if store != nil {
+			raw, err := store.ReadRawDomain(ctx, "settings")
+			if err != nil {
+				return nil, rpcError("runtime_error", err.Error())
+			}
+			var generic any
+			if len(raw) > 0 {
+				_ = json.Unmarshal(raw, &generic)
+			}
+			redacted := redactSensitiveRPCValue(generic)
+			if redacted == nil {
+				redacted = map[string]any{}
+			}
+			return map[string]any{"settings": redacted}, nil
+		}
+		if c.imported.PublicSettings != nil {
+			var generic any
+			if b, err := json.Marshal(c.imported.PublicSettings); err == nil {
+				_ = json.Unmarshal(b, &generic)
+			}
+			return map[string]any{"settings": redactSensitiveRPCValue(generic)}, nil
+		}
+		return map[string]any{"settings": map[string]any{}}, nil
+
+	case "settings.update":
+		if store == nil {
+			return nil, rpcError("migration_required", "Profile store is read-only until migration completes")
+		}
+		var patch map[string]json.RawMessage
+		if json.Unmarshal(req.Params, &patch) != nil {
+			return nil, rpcError("invalid_argument", "Invalid settings patch")
+		}
+		_, err := store.MutateDomains(ctx, []string{"settings"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+			merged := make(map[string]json.RawMessage)
+			if len(cur["settings"]) > 0 {
+				_ = json.Unmarshal(cur["settings"], &merged)
+			}
+			for k, v := range patch {
+				if string(v) == "null" {
+					delete(merged, k)
+				} else {
+					merged[k] = v
+				}
+			}
+			encoded, mErr := json.Marshal(merged)
+			if mErr != nil {
+				return nil, mErr
+			}
+			return map[string]json.RawMessage{"settings": encoded}, nil
+		})
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error())
+		}
+		return map[string]any{"ok": true}, nil
+
+	default:
+		return nil, rpcError("method_not_found", "Unknown method: "+req.Method)
+	}
+}

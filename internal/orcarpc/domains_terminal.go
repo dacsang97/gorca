@@ -7,17 +7,22 @@ import (
 )
 
 type TerminalInfo struct {
-	Handle          string `json:"handle"`
-	PtyID           string `json:"ptyId,omitempty"`
-	TabID           string `json:"tabId,omitempty"`
-	LeafID          string `json:"leafId,omitempty"`
-	WorktreeID      string `json:"worktreeId,omitempty"`
-	Title           string `json:"title,omitempty"`
-	Cwd             string `json:"cwd,omitempty"`
-	WorktreePath    string `json:"worktreePath,omitempty"`
-	Command         string `json:"command,omitempty"`
-	ExecutionHostID string `json:"executionHostId,omitempty"`
-	AgentIdentity   string `json:"agentIdentity,omitempty"`
+	Handle           string  `json:"handle"`
+	PtyID            string  `json:"ptyId,omitempty"`
+	IncarnationID    string  `json:"incarnationId,omitempty"`
+	PID              *uint32 `json:"pid,omitempty"`
+	PIDStartIdentity string  `json:"pidStartIdentity,omitempty"`
+	StartedAtMS      int64   `json:"startedAtMs,omitempty"`
+	TabID            string  `json:"tabId,omitempty"`
+	LeafID           string  `json:"leafId,omitempty"`
+	WorktreeID       string  `json:"worktreeId,omitempty"`
+	Title            string  `json:"title,omitempty"`
+	Cwd              string  `json:"cwd,omitempty"`
+	WorktreePath     string  `json:"worktreePath,omitempty"`
+	Shell            string  `json:"shell,omitempty"`
+	Command          string  `json:"command,omitempty"`
+	ExecutionHostID  string  `json:"executionHostId,omitempty"`
+	AgentIdentity    string  `json:"agentIdentity,omitempty"`
 }
 
 func (t TerminalInfo) DisplayCwd() string {
@@ -30,6 +35,9 @@ func (t TerminalInfo) DisplayCwd() string {
 type TerminalCreateParams struct {
 	Worktree string            `json:"worktree,omitempty"`
 	Cwd      string            `json:"cwd,omitempty"`
+	Shell    string            `json:"shell,omitempty"`
+	Cols     int               `json:"cols,omitempty"`
+	Rows     int               `json:"rows,omitempty"`
 	Title    string            `json:"title,omitempty"`
 	Command  string            `json:"command,omitempty"`
 	Env      map[string]string `json:"env,omitempty"`

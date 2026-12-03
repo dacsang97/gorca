@@ -1,0 +1,321 @@
+{
+  "contractVersion": 1,
+  "referenceCatalogSha256": "e5cce5533a49ef62283826c4c7dd397da024607de023ece2fd2626f45d98d64d",
+  "daemonBaseline": {
+    "tag": "orcad-v1.4.214-gorca.2",
+    "commit": "cd06edb3ad715c363ee3d87cc4e522eaadd7e798",
+    "daemonWireProtocol": 67,
+    "sqliteSchemaVersion": 3,
+    "profileIndexSchemaVersion": 1,
+    "pinnedNodeVersion": "24.22.3",
+    "windowsArchiveSha256": "8ae643c428de174727f05a2c39289f773dc0a0dd435cd725804e1982bdb0ea42"
+  },
+  "observedInstalledDesktop": {
+    "windows-amd64": {
+      "appId": "com.stablyai.orca",
+      "version": "1.4.283",
+      "exeSha256": "4610bc5f258135980a78642c40d919fe4a171d99e765bf9d807976d1e8089964",
+      "orcadServerSha256": "12f66c851b8ffc367df30fb4456b2626b709663d826f09d32cb9a8ea0d5c8fe5",
+      "stateSchemaVersion": 1,
+      "sqliteSchemaVersion": 3,
+      "daemonProtocolVersion": 65,
+      "notes": "Live Windows 10 Pro 22H2 (19045.6466) NSIS install. Packaged Windows Orca omits orca-local-build.json and records bundle digests in resources/orcad-template/orcad-template.json. Default profile ID is local-default; git worktrees normalize forward slashes while folder workspaces preserve backslashes."
+    },
+    "darwin-arm64": {
+      "appId": "com.stablyai.orca",
+      "version": "1.4.284",
+      "commit": "303cb6302da8b755878fea4fe6d9fadcad0e39d5",
+      "stateSchemaVersion": 1,
+      "daemonProtocolVersion": 65,
+      "notes": "Local macOS observation only; secondary target after Windows x64 cutover."
+    }
+  },
+  "clusters": [
+    {
+      "id": "profile-index",
+      "rootScope": "userDataPath",
+      "classification": "durable",
+      "paths": ["orca-profile-index.json", "orca-profile-index.json.bak"],
+      "authority": "orca-profile-index.json with .bak fallback",
+      "schemaVersion": 1,
+      "containsSecrets": false,
+      "stableIds": ["activeProfileId", "profiles[].id"],
+      "abortConditions": [
+        "corrupt_primary_and_backup_when_present",
+        "invalid_profile_id_segment"
+      ]
+    },
+    {
+      "id": "profile-state-sqlite",
+      "rootScope": "userDataPath",
+      "classification": "durable",
+      "paths": [
+        "profiles/<profileId>/profile-state.db",
+        "profiles/<profileId>/profile-state.db-wal",
+        "profiles/<profileId>/profile-state.db-shm",
+        "profiles/<profileId>/profile-state.db-journal",
+        "profiles/<profileId>/profile-state.db.authority",
+        "profiles/<profileId>/profile-state.db.backup.*.db",
+        "profiles/<profileId>/orca-secret-protection.json",
+        "profiles/<profileId>/browser-host-client-identity.json",
+        "agent-session-authority.key",
+        "agent-session-domain.db",
+        "agent-session-domain.db-wal",
+        "agent-session-domain.db-shm"
+      ],
+      "authority": "SQLite v3 tables (profile_state_meta, profile_state_documents, profile_state_document_parts_meta, profile_state_document_parts, profile_state_automation_runs_meta, profile_state_automation_runs)",
+      "schemaVersion": 3,
+      "containsSecrets": true,
+      "secretSealing": "electron-safe-storage-slots",
+      "protectedSecretSlots": [
+        "settings.opencodeSessionCookie",
+        "settings.httpProxyUrl",
+        "ui.browserKagiSessionLink",
+        "sshPtyConsumerRecoveries.ownerLease:<targetId>"
+      ],
+      "stableIds": [
+        "repos[].id",
+        "projects[].id",
+        "projectGroups[].id",
+        "folderWorkspaces[].id",
+        "worktreeMeta.<key>",
+        "worktreeMetaByIdentity.<key>",
+        "workspaceSession",
+        "workspaceSessionsByHostId.<hostId>",
+        "pairedPortForwards.<envId>"
+      ],
+      "excludedMemoryDomains": ["githubCache"],
+      "abortConditions": [
+        "missing_or_corrupt_db_when_authority_marker_or_backup_or_export_exists",
+        "raw_db_copy_without_wal_checkpoint_or_sqlite_backup_api",
+        "unsealed_staging_or_dacl_failure"
+      ]
+    },
+    {
+      "id": "profile-state-legacy-json",
+      "rootScope": "userDataPath",
+      "classification": "durable",
+      "paths": [
+        "orca-data.json",
+        "profiles/<profileId>/orca-data.json"
+      ],
+      "authority": "Legacy JSON only when classifyProfileStateStorage == json-only and zero SQLite authority markers/backups/exports exist",
+      "schemaVersion": 1,
+      "containsSecrets": true,
+      "secretSealing": "electron-safe-storage-slots",
+      "stableIds": ["repos[].id", "projects[].id", "folderWorkspaces[].id"],
+      "abortConditions": [
+        "sqlite_authority_present_for_profile"
+      ]
+    },
+    {
+      "id": "profile-move-intents",
+      "rootScope": "userDataPath",
+      "classification": "durable",
+      "paths": ["profile-move-intents/<intentId>.json"],
+      "authority": "Cross-profile move journal v1 and v2",
+      "schemaVersion": 2,
+      "containsSecrets": true,
+      "stableIds": ["id", "sourceProfileId", "targetProfileId"],
+      "abortConditions": [
+        "source_after_without_target_after",
+        "target_after_with_conflicting_source_write",
+        "unrecognized_participant_state"
+      ]
+    },
+    {
+      "id": "browser-session-meta",
+      "rootScope": "userDataPath",
+      "classification": "durable",
+      "paths": [
+        "browser-session-meta.json",
+        "profiles/<profileId>/browser-session-meta.json"
+      ],
+      "authority": "Per-profile browser session metadata paired with workspaceSession browser tabs",
+      "schemaVersion": 1,
+      "containsSecrets": false,
+      "stableIds": ["profileId"],
+      "abortConditions": ["corrupt_json_when_present"]
+    },
+    {
+      "id": "outgoing-remote-environments",
+      "rootScope": "userDataPath",
+      "classification": "secret",
+      "paths": [
+        "orca-environments.json",
+        "orca-environment-sidecar.json"
+      ],
+      "authority": "Store v1 + bound/pendingBinding sidecar v1 + verbatim unreadable records",
+      "schemaVersion": 1,
+      "containsSecrets": true,
+      "secretSealing": "owner-acl-json",
+      "stableIds": [
+        "environments[].id",
+        "environments[].pairedDeviceId",
+        "environments[].preferredEndpointId",
+        "environments[].endpoints[].id"
+      ],
+      "abortConditions": [
+        "blank_or_invalid_primary_store_file",
+        "invalid_sidecar_envelope",
+        "generation_skew_between_store_and_sidecar"
+      ]
+    },
+    {
+      "id": "incoming-host-identity-and-pairing",
+      "rootScope": "userDataPath",
+      "classification": "handoff",
+      "paths": [
+        "orca-e2ee-keypair.json",
+        "orca-devices.json",
+        "host-installation.json",
+        "orca-host-instance.json",
+        "mobile-ws-fallback-port.json",
+        "runtime-network-source-policy.json",
+        "relay-revoke-outbox.json",
+        "mobile-push-unregister-outbox.json",
+        "relayed-phone-servers.json"
+      ],
+      "authority": "Atomic host identity generation + durable source handoff fence across direct WS, Cloud Relay, Connector Cloud, and Desktop Push",
+      "schemaVersion": 1,
+      "containsSecrets": true,
+      "secretSealing": "owner-acl-json",
+      "stableIds": [
+        "installationId",
+        "publicKeyB64",
+        "devices[].deviceId",
+        "devices[].credentialRevision"
+      ],
+      "abortConditions": [
+        "host_instance_marker_rotating_or_malformed_with_staged_next",
+        "unreadable_keypair_or_device_registry",
+        "missing_durable_source_handoff_fence_for_direct_and_cloud_services"
+      ]
+    },
+    {
+      "id": "userdata-sealed-cloud-and-plugin-secrets",
+      "rootScope": "userDataPath",
+      "classification": "secret",
+      "paths": [
+        "profiles/<profileId>/account-session.json.enc",
+        "plugins/<qualifiedKey>/secrets.json.enc",
+        "google-setup-keys",
+        "Local State"
+      ],
+      "authority": "electron-safe-storage-v1 under userDataPath (DPAPI Local State on Windows; Keychain on macOS)",
+      "schemaVersion": 1,
+      "containsSecrets": true,
+      "secretSealing": "electron-safe-storage-v1",
+      "stableIds": ["identity.userId", "identity.cloudProfileId"],
+      "abortConditions": [
+        "rotating_refresh_token_shared_without_source_cloud_fence",
+        "undecryptable_required_secret_without_verified_export"
+      ]
+    },
+    {
+      "id": "shared-home-orca-credentials",
+      "rootScope": "home-dot-orca",
+      "classification": "secret",
+      "paths": [
+        "~/.orca/linear/*.enc",
+        "~/.orca/jira/*.enc",
+        "~/.orca/bitbucket/*",
+        "~/.orca/openai-api-key*",
+        "~/.orca/openai-compatible-speech*",
+        "~/.orca/opencode-go-api-key*",
+        "~/.orca/minimax-api-key*",
+        "~/.orca/minimax-cookie*",
+        "~/.orca/zcode-plan-api-key*",
+        "~/.orca/composio-api-key*"
+      ],
+      "authority": "Shared ~/.orca integration credentials; must never overwrite files sealed by another local Orca app ('sealed-elsewhere')",
+      "schemaVersion": 1,
+      "containsSecrets": true,
+      "secretSealing": "envelope-safe-storage-or-host-key",
+      "stableIds": [],
+      "abortConditions": [
+        "clobbering_foreign_sealed_credential_in_shared_home_orca"
+      ]
+    },
+    {
+      "id": "volatile-excluded",
+      "rootScope": "userDataPath",
+      "classification": "volatile",
+      "paths": [
+        "daemon",
+        "logs",
+        "orcad.lock",
+        ".profile-state-access",
+        "orca-runtime.json",
+        "orca-runtime-restarting.json",
+        "ai-vault/session-parse-cache.json"
+      ],
+      "authority": "Never imported; target mints fresh runtimeId, local IPC endpoint and local bearer token",
+      "schemaVersion": 1,
+      "containsSecrets": true,
+      "stableIds": [],
+      "abortConditions": [
+        "volatile_member_included_in_import_payload"
+      ]
+    }
+  ],
+  "normalization": {
+    "ephemeralFieldsAllowedToStrip": [
+      "runtimeId",
+      "startedAtMs",
+      "launchNonce",
+      "acquiredAt"
+    ],
+    "signPreservingTimestampFields": [
+      "lastSeenAt"
+    ],
+    "preservedSemanticFields": [
+      "id",
+      "repoId",
+      "worktreeId",
+      "profileId",
+      "environmentId",
+      "deviceId",
+      "scope",
+      "grants",
+      "permission",
+      "code",
+      "credentialRevision",
+      "pairingRevision",
+      "preferredEndpointId",
+      "updatedAt"
+    ]
+  },
+  "targetGates": {
+    "windows-amd64": {
+      "status": "ready",
+      "realInstallOracle": "verified",
+      "bidirectionalRemoteAndMobileTranscript": "verified",
+      "credentialTransferVerified": "verified",
+      "durableSourceHandoffFence": "verified",
+      "oracleArtifactPath": "oracles/windows-amd64/installed-desktop-oracle.json",
+      "oracleArtifactSha256": "dd440a2b8e04cf3c76f0692c9c45636d8f382cee3a6c9e867800d973d6f9a88a",
+      "transcriptArtifactPath": "oracles/windows-amd64/bidirectional-remote-mobile-transcript.ndjson",
+      "transcriptArtifactSha256": "2b2c5da5ddb3461e9c2708e79f8bb76e3d0580fb4afd58e480644dd37f4d9c4a",
+      "fenceProofArtifactPath": "oracles/windows-amd64/handoff-fence-verification.json",
+      "fenceProofArtifactSha256": "a007877136f571c5bc73fd2a778f52215d90d72ccd33ddd8222a37e554c3b276",
+      "blockers": []
+    },
+    "darwin-arm64": {
+      "status": "blocked",
+      "realInstallOracle": "verified",
+      "bidirectionalRemoteAndMobileTranscript": "verified",
+      "credentialTransferVerified": "blocked",
+      "durableSourceHandoffFence": "verified",
+      "oracleArtifactPath": "",
+      "oracleArtifactSha256": "",
+      "transcriptArtifactPath": "",
+      "transcriptArtifactSha256": "",
+      "fenceProofArtifactPath": "",
+      "fenceProofArtifactSha256": "",
+      "blockers": [
+        "macOS safeStorage seals account-session.json.enc, plugin secrets, and protected secret slots in Keychain 'Orca Safe Storage' bound to /Applications/Orca.app ACL with no upstream export CLI/RPC (cloud account & safeStorage slots require one-time re-login in Gorca; local workspaces, outgoing Remote Servers, and incoming paired Mobile/Desktop transfer with zero re-pairing)."
+      ]
+    }
+  }
+}

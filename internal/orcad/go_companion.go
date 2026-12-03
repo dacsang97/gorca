@@ -1,0 +1,260 @@
+package orcad
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const GoCandidateVersion = "gorca-go-dev"
+
+func (s *Supervisor) startGoCompanion(ctx context.Context, dir string) (*RuntimeInfo, error) {
+	if !filepath.IsAbs(dir) || s.opts.Probe == nil {
+		return nil, errors.New("orcad: native Go runtime requires an absolute profile directory and a runtime probe")
+	}
+	if info := s.probeGoCompanion(ctx, dir, 0); info != nil {
+		return info, nil
+	}
+
+	var bundle NativeOrcadBundle
+	var err error
+	if strings.TrimSpace(s.opts.GoCompanion) != "" {
+		if !filepath.IsAbs(s.opts.GoCompanion) {
+			return nil, errors.New("orcad: GoCompanion executable path must be absolute")
+		}
+		compDir := filepath.Dir(s.opts.GoCompanion)
+		bundle, err = VerifyNativeOrcadBundle(compDir, s.opts.RequireSignedManifest)
+		if err != nil {
+			return nil, err
+		}
+		bundle.OrcadBinary = s.opts.GoCompanion
+	} else {
+		bundle, err = ResolveBundledNativeOrcad(s.opts.RequireSignedManifest, s.opts.ResourceDirs...)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	freshDir := false
+	if _, statErr := os.Lstat(dir); errors.Is(statErr, os.ErrNotExist) {
+		freshDir = true
+	}
+	if err := EnsurePrivateDir(dir); err != nil {
+		return nil, err
+	}
+	if freshDir {
+		if err := WritePrivateFileAtomic(filepath.Join(dir, ".gorca-go-orcad"), []byte("gorca-go-orcad\n")); err != nil {
+			return nil, err
+		}
+	}
+	logPath := filepath.Join(dir, "orcad-go.log")
+	logs, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	_ = restrictPathOwnerOnly(logPath, false)
+	startOffset, _ := logs.Seek(0, io.SeekEnd)
+
+	args := []string{
+		"-data-dir", dir,
+		"-allow-deferred-import",
+		"-pty-host", bundle.PtyHostBinary,
+		"-file-watcher", bundle.WatcherBinary,
+		"-orca-cli", bundle.OrcaCLIBinary,
+	}
+	// In BindModeAuto (with no explicit IP), let `orcad`'s `OpenHostListener` + `SourceAdmissionGuard`
+	// (`runtime-network-source-policy.json`) + `WidenToNetwork()` manage loopback vs LAN/Tailscale seamlessly!
+	bindHost := "127.0.0.1"
+	if strings.TrimSpace(s.opts.ExplicitBindIP) != "" || s.opts.BindMode == BindModeLoopback || s.opts.BindMode == BindModeLAN {
+		var refusePublic bool
+		bindHost, refusePublic = ResolveBindTarget(s.opts.BindMode, s.opts.ExplicitBindIP, DetectTailscaleIPv4)
+		args = append(args, "--bind", bindHost)
+		if refusePublic {
+			args = append(args, "--refuse-public")
+		}
+	}
+	if bundle.WebClientRoot != "" {
+		args = append(args, "--web-client-root", bundle.WebClientRoot)
+	}
+
+	cmd := exec.Command(bundle.OrcadBinary, args...)
+	cmd.Env = scrubCompanionEnv(os.Environ())
+	// Redirect BOTH stdout and stderr directly to `orcad-go.log` (never a parent-owned pipe)
+	// so `os.Exit(0)` of the MyGo UI process NEVER causes `EPIPE`/`SIGPIPE` in the detached `orcad` daemon!
+	cmd.Stdout = logs
+	cmd.Stderr = logs
+	if err := StartCompanionDetached(cmd); err != nil {
+		_ = logs.Close()
+		return nil, fmt.Errorf("orcad: launch native Go orcad: %w", err)
+	}
+	_ = logs.Close()
+
+	exit := make(chan error, 1)
+	go func() {
+		exit <- cmd.Wait()
+	}()
+	ctx, cancel := context.WithTimeout(ctx, s.opts.StartupTimeout)
+	defer cancel()
+
+	var (
+		readiness  Readiness
+		hasReady   bool
+		readCursor = startOffset
+		partial    string
+	)
+	pollNewReadiness := func() {
+		if hasReady {
+			return
+		}
+		rf, oErr := os.Open(logPath)
+		if oErr != nil {
+			return
+		}
+		defer rf.Close()
+		if _, sErr := rf.Seek(readCursor, io.SeekStart); sErr != nil {
+			return
+		}
+		chunk, rErr := io.ReadAll(io.LimitReader(rf, 256<<10))
+		if rErr != nil || len(chunk) == 0 {
+			return
+		}
+		readCursor += int64(len(chunk))
+		combined := partial + string(bytes.ReplaceAll(chunk, []byte("\r\n"), []byte("\n")))
+		lines := strings.Split(combined, "\n")
+		partial = lines[len(lines)-1]
+		for _, rawLine := range lines[:len(lines)-1] {
+			line := strings.TrimSpace(rawLine)
+			if !strings.HasPrefix(line, "{") {
+				continue
+			}
+			var r Readiness
+			if json.Unmarshal([]byte(line), &r) == nil && r.Type == "orca_server_ready" && r.RuntimeID != "" {
+				readiness = r
+				hasReady = true
+				return
+			}
+		}
+	}
+
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		pollNewReadiness()
+		expectedRuntimeID := ""
+		if hasReady {
+			expectedRuntimeID = readiness.RuntimeID
+		}
+		if info := s.probeGoCompanionWithIdentity(ctx, dir, cmd.Process.Pid, expectedRuntimeID); info != nil {
+			if hasReady {
+				info.Readiness = &readiness
+			}
+			info.BindHost = bindHost
+			info.BindMode = s.opts.BindMode
+			if ws, ok := info.Metadata.FindTransport("websocket"); ok && ws.Endpoint != "" {
+				info.BindHost = ws.Endpoint
+			}
+			s.mu.Lock()
+			s.info = info
+			s.exited = exit
+			s.orcadBin = bundle.OrcadBinary
+			s.mu.Unlock()
+			return info, nil
+		}
+		select {
+		case err := <-exit:
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) && exitErr.ExitCode() == ExitCodeConfiguration {
+				return nil, &ConfigurationError{ExitCode: exitErr.ExitCode(), Stderr: "see " + logPath}
+			}
+			return nil, fmt.Errorf("orcad: native Go orcad exited before ready (%v); see %s", err, logPath)
+		case <-ctx.Done():
+			_ = signalTerminate(cmd.Process)
+			return nil, fmt.Errorf("orcad: wait for native Go orcad: %w; see %s", ctx.Err(), logPath)
+		case <-ticker.C:
+		}
+	}
+}
+
+func scrubCompanionEnv(base []string) []string {
+	out := make([]string, 0, len(base))
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			continue
+		}
+		up := strings.ToUpper(k)
+		switch up {
+		case "ORCA_USER_DATA",
+			"ORCA_USER_DATA_PATH",
+			"ORCA_INSTANCE_ID",
+			"GORCA_PARALLEL_DEV_SNAPSHOT",
+			"GORCA_TEST_ORCA_SOURCE",
+			"ORCA_RUNTIME_SOURCE_ID",
+			"ORCA_RUNTIME_SOURCE_INCARNATION",
+			"ORCA_RUNTIME_SOURCE_PROFILE_PATH",
+			"ELECTRON_RUN_AS_NODE",
+			"NODE_OPTIONS",
+			"NODE_REPL_EXTERNAL_MODULE":
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func (s *Supervisor) probeGoCompanion(ctx context.Context, dir string, expectedPID int) *RuntimeInfo {
+	return s.probeGoCompanionWithIdentity(ctx, dir, expectedPID, "")
+}
+
+func (s *Supervisor) probeGoCompanionWithIdentity(ctx context.Context, dir string, expectedPID int, expectedRuntimeID string) *RuntimeInfo {
+	root, err := os.Lstat(dir)
+	if err != nil || !root.IsDir() {
+		return nil
+	}
+	marker, err := os.Lstat(filepath.Join(dir, ".gorca-go-orcad"))
+	if err != nil || !marker.Mode().IsRegular() {
+		return nil
+	}
+	meta, err := ReadRuntimeMetadata(dir)
+	if err != nil {
+		return nil
+	}
+	if expectedPID != 0 && meta.PID != expectedPID {
+		return nil
+	}
+	if expectedRuntimeID != "" && meta.RuntimeID != expectedRuntimeID {
+		return nil
+	}
+	if meta.PID <= 0 || meta.StartedAt <= 0 || !IsSameLiveProcess(meta.PID, meta.StartedAt) {
+		return nil
+	}
+	if !s.probeAlive(ctx, meta) {
+		return nil
+	}
+	bindHost := "127.0.0.1"
+	if ws, ok := meta.FindTransport("websocket"); ok && ws.Endpoint != "" {
+		bindHost = ws.Endpoint
+	}
+	info := &RuntimeInfo{
+		UserDataDir: dir,
+		Metadata:    meta,
+		BindHost:    bindHost,
+		BindMode:    s.opts.BindMode,
+		PID:         meta.PID,
+		StartedAt:   time.UnixMilli(meta.StartedAt),
+		Bundled:     true,
+		Owned:       false,
+	}
+	s.mu.Lock()
+	s.info = info
+	s.mu.Unlock()
+	return info
+}

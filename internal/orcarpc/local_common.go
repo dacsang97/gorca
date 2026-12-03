@@ -9,15 +9,37 @@ import (
 	"net"
 	"sync/atomic"
 	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
 )
 
 // LocalClient communicates with orcad over the owner-only local NDJSON socket or Named Pipe.
-// It enforces MaxLocalFrameBytes, filters {"_keepalive":true} heartbeats, and validates socket ownership on Unix.
+// Before sending the bearer authToken, it verifies the kernel peer's OS account, PID, and creation time.
 type LocalClient struct {
-	endpoint  string
-	authToken string
-	reqSeq    atomic.Uint64
+	endpoint            string
+	authToken           string
+	expected            orcad.PeerExpectation
+	expectedSource      *ExpectedRuntimeSource
+	requirePeerIdentity bool
+	reqSeq              atomic.Uint64
 }
+
+func (c *LocalClient) SetExpectedRuntimeSource(src *ExpectedRuntimeSource) {
+	if c != nil {
+		c.expectedSource = src
+	}
+}
+
+func ConnectLocal(ctx context.Context, userDataRoot string) (*LocalClient, error) {
+	_ = ctx
+	meta, err := orcad.ReadRuntimeMetadata(userDataRoot)
+	if err != nil {
+		return nil, err
+	}
+	return NewLocalClientFromMetadata(meta)
+}
+
+func (c *LocalClient) Close() error { return nil }
 
 func NewLocalClient(endpoint, authToken string) *LocalClient {
 	return &LocalClient{
@@ -26,12 +48,47 @@ func NewLocalClient(endpoint, authToken string) *LocalClient {
 	}
 }
 
-// Call executes a single unary NDJSON RPC call over the local owner transport.
+func NewVerifiedLocalClient(endpoint, authToken string, expected orcad.PeerExpectation) *LocalClient {
+	return &LocalClient{
+		endpoint:            endpoint,
+		authToken:           authToken,
+		expected:            expected,
+		requirePeerIdentity: true,
+	}
+}
+
+func NewLocalClientFromMetadata(meta *orcad.RuntimeMetadata) (*LocalClient, error) {
+	if meta == nil {
+		return nil, errors.New("orcarpc/local: nil runtime metadata")
+	}
+	if meta.PID <= 0 || meta.StartedAt <= 0 || meta.RuntimeID == "" {
+		return nil, errors.New("orcarpc/local: runtime metadata missing pid, startedAt, or runtimeId")
+	}
+	tr, ok := meta.FindTransport("unix", "named-pipe")
+	if !ok || tr.Endpoint == "" {
+		return nil, errors.New("orcarpc/local: runtime metadata has no local socket or named-pipe transport")
+	}
+	return &LocalClient{
+		endpoint:            tr.Endpoint,
+		authToken:           meta.AuthToken,
+		requirePeerIdentity: true,
+		expected: orcad.PeerExpectation{
+			PID:         meta.PID,
+			StartedAtMS: meta.StartedAt,
+			RuntimeID:   meta.RuntimeID,
+		},
+	}, nil
+}
+
+// Call executes a single unary NDJSON RPC call over the verified local owner transport.
 func (c *LocalClient) Call(ctx context.Context, method string, params any, out any) error {
 	if c == nil || c.endpoint == "" {
 		return errors.New("orcarpc/local: missing endpoint")
 	}
-	conn, err := dialLocalEndpoint(ctx, c.endpoint)
+	if c.requirePeerIdentity && (c.expected.PID <= 0 || c.expected.StartedAtMS <= 0) {
+		return &orcad.PeerIdentityMismatchError{Reason: "missing required expected peer pid or creation time"}
+	}
+	conn, err := dialLocalEndpoint(ctx, c.endpoint, c.expected)
 	if err != nil {
 		return err
 	}
@@ -45,10 +102,11 @@ func (c *LocalClient) Call(ctx context.Context, method string, params any, out a
 
 	id := fmt.Sprintf("local-%d", c.reqSeq.Add(1))
 	req := Request{
-		ID:        id,
-		AuthToken: c.authToken,
-		Method:    method,
-		Params:    params,
+		ID:                    id,
+		AuthToken:             c.authToken,
+		Method:                method,
+		Params:                params,
+		ExpectedRuntimeSource: c.expectedSource,
 	}
 	line, err := json.Marshal(req)
 	if err != nil {
@@ -62,7 +120,7 @@ func (c *LocalClient) Call(ctx context.Context, method string, params any, out a
 		return fmt.Errorf("orcarpc/local: write %s: %w", method, err)
 	}
 
-	resp, err := readLocalResponse(conn, id)
+	resp, err := readLocalResponse(conn, id, c.expected.RuntimeID)
 	if err != nil {
 		return fmt.Errorf("orcarpc/local: read %s: %w", method, err)
 	}
@@ -80,7 +138,7 @@ func (c *LocalClient) Call(ctx context.Context, method string, params any, out a
 	return nil
 }
 
-func readLocalResponse(conn net.Conn, wantID string) (Response, error) {
+func readLocalResponse(conn net.Conn, wantID, wantRuntimeID string) (Response, error) {
 	sc := bufio.NewScanner(conn)
 	sc.Buffer(make([]byte, 0, 64*1024), MaxLocalFrameBytes)
 	for sc.Scan() {
@@ -97,6 +155,15 @@ func readLocalResponse(conn net.Conn, wantID string) (Response, error) {
 		}
 		if resp.ID != "" && resp.ID != wantID {
 			continue
+		}
+		if wantRuntimeID != "" {
+			if resp.Meta == nil || resp.Meta.RuntimeID != wantRuntimeID {
+				gotID := ""
+				if resp.Meta != nil {
+					gotID = resp.Meta.RuntimeID
+				}
+				return Response{}, fmt.Errorf("runtimeId mismatch: got %q, want %q", gotID, wantRuntimeID)
+			}
 		}
 		return resp, nil
 	}

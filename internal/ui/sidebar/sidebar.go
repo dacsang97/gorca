@@ -199,6 +199,9 @@ func renderSidebarFooter(c *ui.Context, snap state.Snapshot, p theme.Palette, cb
 			default:
 				hostLabel = "This computer"
 			}
+			if snap.Runtime.BindMode == "paired" {
+				hostLabel = snap.Runtime.BindHost
+			}
 		} else if snap.Runtime.LastError != "" {
 			hostLabel = "orcad offline"
 		}
