@@ -62,14 +62,15 @@ type App struct {
 	AddPathModalOpen bool
 	AddPathInput     string
 
-	Sidebar  *sidebar.State
-	Palette  command.State
-	Explorer *explorer.TreeState
-	Search   *explorer.SearchState
-	GitPanel *gitpane.PanelState
-	settings *settings.State
-	Pairing  *pairing.State
-	RightTab RightPanelTab
+	Sidebar       *sidebar.State
+	Palette       command.State
+	Explorer      *explorer.TreeState
+	Search        *explorer.SearchState
+	GitPanel      *gitpane.PanelState
+	settings      *settings.State
+	Pairing       *pairing.State
+	RightTab      RightPanelTab
+	workspaceTabs tabstrip.State
 
 	TermManager    *TerminalAdapter
 	BrowserManager *BrowserAdapter
@@ -279,8 +280,8 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 // View is the root ui.View builder executed on the MyGo main UI goroutine at native VSync (60/120 Hz).
 // Layout follows Herdr-App's calm "Sheet on Chrome" architecture:
 //   - Outer darker chrome frame (BgChrome) containing the Left Sidebar (Spaces + Agents + Footer)
-//     and a single sleek 44px top bar on the right.
-//   - Floating rounded content sheet (BgPanel, 10px radius, 8px right/bottom margin) containing
+//     and a single shared 46px tab row on the right.
+//   - Floating rounded content sheet (BgPanel, 11px radius, 8px right/bottom margin) containing
 //     the recursive split-tree workbench and collapsible right Files/Changes/Search drawer.
 //   - Zero permanent bottom status bar.
 func (a *App) View(c *ui.Context) {
@@ -307,7 +308,7 @@ func (a *App) View(c *ui.Context) {
 				func() {
 					a.renderRightChromeAndSheet(c, snap, pal)
 				},
-			).SplitLimits(ui.SplitLimits{FirstMin: 200, SecondMin: 420}).Fill()
+			).SplitGap(0).SplitLimits(ui.SplitLimits{FirstMin: 200, SecondMin: 420}).Fill()
 			if sp.Changed() {
 				a.persistLayoutAsync()
 			}
@@ -434,38 +435,35 @@ func (a *App) closeActiveTab() {
 }
 
 func (a *App) renderRightChromeAndSheet(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	ui.Column(c).Fill().Background(p.BgChrome).PaddingRight(8).PaddingBottom(8).Children(func() {
-		ui.Column(c).
-			Fill().
-			Background(p.BgPanel).
-			Radius(10).
-			Border(1, p.BorderSubtle).
-			Children(func() {
-				// Surface connection error cleanly inside sheet only when disconnected with an error
-				if !snap.Runtime.Connected && snap.Runtime.LastError != "" {
-					ui.Row(c).FillWidth().PaddingX(14).PaddingY(7).Gap(8).Background(p.DangerSoft).Children(func() {
-						ui.Text(c, "⚠ "+snap.Runtime.LastError).FontSize(11).TextColor(p.Danger).SingleLine().FillWidth()
-						if ui.Button(c, "Runtime Info").Clicked() {
-							a.settings.ActiveTab = settings.TabRuntime
-							a.openSettingsWindow()
-						}
-					})
-					theme.HDivider(c, p.BorderSubtle)
-				}
-
-				if a.Layout.RightPanelVisible {
-					c.Key("gorca-right-hsplit")
-					sp := ui.SplitPercent(c, &a.Layout.RightPanelSplit,
-						func() { a.renderWorkbench(c, snap, p) },
-						func() { a.renderRightPanel(c, snap, p) },
-					).SplitLimits(ui.SplitLimits{FirstMin: 360, SecondMin: 240}).Fill()
-					if sp.Changed() {
-						a.persistLayoutAsync()
+	ui.Column(c).Fill().MinWidth(0).Background(p.BgChrome).PaddingRight(8).PaddingBottom(8).Children(func() {
+		a.renderWorkspaceTabs(c, snap, p)
+		// Only the workbench and inspector share the clipped document surface.
+		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).Radius(11).Clip().Children(func() {
+			// Surface connection error cleanly inside sheet only when disconnected with an error
+			if !snap.Runtime.Connected && snap.Runtime.LastError != "" {
+				ui.Row(c).FillWidth().PaddingX(14).PaddingY(7).Gap(8).Background(p.DangerSoft).Children(func() {
+					ui.Text(c, "⚠ "+snap.Runtime.LastError).FontSize(11).TextColor(p.Danger).SingleLine().FillWidth()
+					if ui.Button(c, "Runtime Info").Clicked() {
+						a.settings.ActiveTab = settings.TabRuntime
+						a.openSettingsWindow()
 					}
-				} else {
-					a.renderWorkbench(c, snap, p)
+				})
+				theme.HDivider(c, p.BorderSubtle)
+			}
+
+			if a.Layout.RightPanelVisible {
+				c.Key("gorca-right-hsplit")
+				sp := ui.SplitPercent(c, &a.Layout.RightPanelSplit,
+					func() { a.renderWorkbench(c, snap, p) },
+					func() { a.renderRightPanel(c, snap, p) },
+				).SplitLimits(ui.SplitLimits{FirstMin: 360, SecondMin: 240}).Fill()
+				if sp.Changed() {
+					a.persistLayoutAsync()
 				}
-			})
+			} else {
+				a.renderWorkbench(c, snap, p)
+			}
+		})
 	})
 }
 
@@ -475,7 +473,7 @@ func (a *App) renderDrawerControls(c *ui.Context, snap state.Snapshot, p theme.P
 		changesCount = len(a.GitPanel.Status.Entries)
 	}
 	filesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabFiles
-	if drawerTogglePill(c, "Files", 0, filesActive, p) {
+	if drawerTogglePill(c, icons.File, "Files", 0, filesActive, p) {
 		if filesActive {
 			a.Layout.RightPanelVisible = false
 		} else {
@@ -486,7 +484,7 @@ func (a *App) renderDrawerControls(c *ui.Context, snap state.Snapshot, p theme.P
 	}
 
 	changesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabGit
-	if drawerTogglePill(c, "Changes", changesCount, changesActive, p) {
+	if drawerTogglePill(c, icons.Diff, "Changes", changesCount, changesActive, p) {
 		if changesActive {
 			a.Layout.RightPanelVisible = false
 		} else {
@@ -498,7 +496,7 @@ func (a *App) renderDrawerControls(c *ui.Context, snap state.Snapshot, p theme.P
 	}
 
 	searchActive := a.Layout.RightPanelVisible && a.RightTab == RightTabSearch
-	if drawerTogglePill(c, "Search", 0, searchActive, p) {
+	if drawerTogglePill(c, icons.Search, "Search", 0, searchActive, p) {
 		if searchActive {
 			a.Layout.RightPanelVisible = false
 		} else {
@@ -509,8 +507,8 @@ func (a *App) renderDrawerControls(c *ui.Context, snap state.Snapshot, p theme.P
 	}
 }
 
-func drawerTogglePill(c *ui.Context, label string, badge int, active bool, p theme.Palette) bool {
-	b := ui.ButtonBase(c).Height(28).PaddingX(10).Radius(7)
+func drawerTogglePill(c *ui.Context, glyph *ui.SVG, label string, badge int, active bool, p theme.Palette) bool {
+	b := ui.ButtonBase(c).Height(28).PaddingX(8).Radius(7).Label(label)
 	txtCol := p.TextSecondary
 	if active {
 		b.Background(p.BgActive)
@@ -520,8 +518,9 @@ func drawerTogglePill(c *ui.Context, label string, badge int, active bool, p the
 		txtCol = p.TextPrimary
 	}
 	b.Children(func() {
-		ui.Row(c).Gap(5).Children(func() {
-			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(txtCol)
+		ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, glyph).Size(14, 14).TextColor(txtCol).Shrink(0)
+			ui.Text(c, label).FontSize(12).TextColor(txtCol)
 			if badge > 0 {
 				ui.Box(c).PaddingX(5).PaddingY(1).Radius(4).Background(p.AccentSoft).Children(func() {
 					ui.Text(c, strconv.Itoa(badge)).FontSize(10).FontWeight(600).TextColor(p.Accent)
@@ -608,13 +607,92 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 	}
 }
 
+func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	leaf := a.Layout.FindPane(a.Layout.FocusedPaneID)
+	if a.Layout.ZoomedPaneID != "" {
+		leaf = a.Layout.FindPane(a.Layout.ZoomedPaneID)
+	}
+	if leaf == nil {
+		return
+	}
+	zoomed := a.Layout.ZoomedPaneID == leaf.PaneID
+	multiPane := a.Layout.Root.IsSplit && !zoomed
+	c.Key("workspace-tabs:" + leaf.PaneID)
+	tabstrip.Render(c, leaf, &a.workspaceTabs, tabstrip.Callbacks{
+		Palette: p,
+		Zoomed:  zoomed,
+		NewMenu: func(m *ui.Menu) { a.buildNewTabMenu(m, leaf, snap.ActiveWorktreeID, zoomed, multiPane) },
+		Trailing: func() {
+			if multiPane {
+				paneButton := ui.ButtonBase(c.Key("switch-pane")).Size(28, 28).Radius(7).
+					Label("Switch pane").Tooltip("Switch pane · drag to swap").
+					Drag(splittree.PaneDrag{SourcePaneID: leaf.PaneID}).
+					PopoverMenuButton(func(m *ui.Menu) {
+						for i, pane := range a.Layout.AllPanes() {
+							item := m.Item(fmt.Sprintf("Pane %d", i+1)).ID(pane.PaneID)
+							if pane.PaneID == a.Layout.FocusedPaneID {
+								item.Disabled(true)
+							}
+							if item.Chosen() {
+								a.focusWorkspacePane(pane.PaneID)
+							}
+						}
+					})
+				if paneButton.Hovered() {
+					paneButton.Background(p.BgHover)
+				}
+				paneButton.Children(func() {
+					ui.Icon(c, icons.SplitRight).Size(14, 14).TextColor(p.TextSecondary)
+				})
+			}
+			a.renderDrawerControls(c, snap, p)
+		},
+		OnSelect: func(paneID string, idx int) {
+			if idx < 0 || idx >= len(leaf.Tabs) {
+				return
+			}
+			leaf.ActiveTab = idx
+			a.Layout.FocusedPaneID = paneID
+			tab := leaf.Tabs[idx]
+			a.activateTabContentAsync(tab)
+			if tab.RemoteTabID != "" && tab.WorktreeID != "" {
+				if cl := a.Client(); cl != nil {
+					go func() {
+						_, _ = cl.SessionTabsActivate(context.Background(), tab.WorktreeID, tab.RemoteTabID, tab.LeafID)
+					}()
+				}
+			}
+		},
+		OnClose: func(paneID string, idx int) {
+			if removed, ok := a.Layout.CloseTab(paneID, idx); ok {
+				if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
+					a.TermManager.Detach(removed.TerminalHandle)
+				}
+				if removed.Kind == splittree.TabBrowser && a.BrowserManager != nil && a.BrowserManager.Close != nil {
+					a.BrowserManager.Close(browserStateKey(removed))
+				}
+				a.closeRemoteTabAsync(removed)
+				a.persistLayoutAsync()
+			}
+		},
+		OnReorder: func(paneID string, from, to int) {
+			a.Layout.MoveTab(paneID, from, paneID, to)
+			a.persistLayoutAsync()
+		},
+	})
+}
+
+func (a *App) focusWorkspacePane(paneID string) {
+	if a.Layout.FocusedPaneID != paneID {
+		a.Layout.FocusedPaneID = paneID
+		a.persistLayoutAsync()
+	}
+}
+
 func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	multiPane := a.Layout.Root != nil && a.Layout.Root.IsSplit && a.Layout.ZoomedPaneID == ""
 	splittree.Render(c, a.Layout, splittree.RenderCallbacks{
 		Palette: p,
-		OnFocus: func(paneID string) {
-			a.Layout.FocusedPaneID = paneID
-		},
+		OnFocus: a.focusWorkspacePane,
 		OnSwap: func(src, dst string) {
 			a.Layout.SwapPanes(src, dst)
 			a.persistLayoutAsync()
@@ -624,56 +702,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			a.persistLayoutAsync()
 		},
 		OnChanged: a.persistLayoutAsync,
-		RenderLeaf: func(c *ui.Context, leaf *splittree.Node, focused bool) {
-			zoomed := a.Layout.ZoomedPaneID == leaf.PaneID
-			tabstrip.Render(c, leaf, tabstrip.Callbacks{
-				Palette:    p,
-				DragWindow: !multiPane,
-				NewMenu:    func(m *ui.Menu) { a.buildNewTabMenu(m, leaf, snap.ActiveWorktreeID, zoomed, multiPane) },
-				Trailing: func() {
-					if focused || !multiPane {
-						a.renderDrawerControls(c, snap, p)
-					}
-				},
-				OnSelect: func(paneID string, idx int) {
-					if lp := a.Layout.FindPane(paneID); lp != nil {
-						lp.ActiveTab = idx
-						a.Layout.FocusedPaneID = paneID
-						if idx >= 0 && idx < len(lp.Tabs) {
-							tab := lp.Tabs[idx]
-							a.activateTabContentAsync(tab)
-							if tab.RemoteTabID != "" && tab.WorktreeID != "" {
-								if cl := a.Client(); cl != nil {
-									go func(wtID, tabID, leafID string) {
-										_, _ = cl.SessionTabsActivate(context.Background(), wtID, tabID, leafID)
-									}(tab.WorktreeID, tab.RemoteTabID, tab.LeafID)
-								}
-							}
-						}
-					}
-				},
-				OnClose: func(paneID string, idx int) {
-					if removed, ok := a.Layout.CloseTab(paneID, idx); ok {
-						if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
-							a.TermManager.Detach(removed.TerminalHandle)
-						}
-						if removed.Kind == splittree.TabBrowser && a.BrowserManager != nil && a.BrowserManager.Close != nil {
-							a.BrowserManager.Close(browserStateKey(removed))
-						}
-						a.closeRemoteTabAsync(removed)
-						a.persistLayoutAsync()
-					}
-				},
-				OnReorder: func(paneID string, from, to int) {
-					a.Layout.MoveTab(paneID, from, paneID, to)
-					a.persistLayoutAsync()
-				},
-				OnMoveAcross: func(drag splittree.TabDrag, dstPaneID string, dstIdx int) {
-					a.Layout.MoveTab(drag.SourcePaneID, drag.TabIndex, dstPaneID, dstIdx)
-					a.persistLayoutAsync()
-				},
-			})
-
+		RenderLeaf: func(c *ui.Context, leaf *splittree.Node, _ bool) {
 			if len(leaf.Tabs) == 0 || leaf.ActiveTab < 0 || leaf.ActiveTab >= len(leaf.Tabs) {
 				a.renderWelcomeWorkbench(c, snap, leaf.PaneID, p)
 				return
@@ -1011,145 +1040,142 @@ func (a *App) renderAddPathModal(c *ui.Context, p theme.Palette) {
 }
 
 func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	ui.Row(c).Fill().Background(p.BgPanel).Children(func() {
-		theme.VDivider(c, p.BorderSubtle)
-		ui.Column(c).Fill().Children(func() {
-			switch a.RightTab {
-			case RightTabFiles:
-				explorer.RenderTree(c, a.Explorer, explorer.TreeCallbacks{
-					Palette:        p,
-					OnBrowseFolder: a.triggerBrowseProjectFolder,
-					OnLoadDir: func(wtID, dirPath string) {
-						go a.loadExplorerDir(wtID, dirPath)
-					},
-					OnRefresh: func(wtID string) {
-						go a.loadExplorerDir(wtID, "")
-					},
-					OnOpenFile: func(wtID, relPath string) {
-						a.openFileAsync(wtID, relPath, 0, 0)
-					},
-					OnCreateFile: func(wtID, relPath string) {
-						go func() {
-							if cl := a.Client(); cl != nil {
-								if err := cl.FilesCreateFile(context.Background(), wtID, relPath, ""); err != nil {
-									a.PostToast("Create file failed: " + err.Error())
-									return
-								}
-								dir := path.Dir(relPath)
-								if dir == "." {
-									dir = ""
-								}
-								a.loadExplorerDir(wtID, dir)
-								a.openFileAsync(wtID, relPath, 0, 0)
+	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
+		switch a.RightTab {
+		case RightTabFiles:
+			explorer.RenderTree(c, a.Explorer, explorer.TreeCallbacks{
+				Palette:        p,
+				OnBrowseFolder: a.triggerBrowseProjectFolder,
+				OnLoadDir: func(wtID, dirPath string) {
+					go a.loadExplorerDir(wtID, dirPath)
+				},
+				OnRefresh: func(wtID string) {
+					go a.loadExplorerDir(wtID, "")
+				},
+				OnOpenFile: func(wtID, relPath string) {
+					a.openFileAsync(wtID, relPath, 0, 0)
+				},
+				OnCreateFile: func(wtID, relPath string) {
+					go func() {
+						if cl := a.Client(); cl != nil {
+							if err := cl.FilesCreateFile(context.Background(), wtID, relPath, ""); err != nil {
+								a.PostToast("Create file failed: " + err.Error())
+								return
 							}
-						}()
-					},
-					OnCreateDir: func(wtID, relPath string) {
-						go func() {
-							if cl := a.Client(); cl != nil {
-								if err := cl.FilesCreateDir(context.Background(), wtID, relPath); err != nil {
-									a.PostToast("Create folder failed: " + err.Error())
-									return
-								}
-								dir := path.Dir(relPath)
-								if dir == "." {
-									dir = ""
-								}
-								a.loadExplorerDir(wtID, dir)
+							dir := path.Dir(relPath)
+							if dir == "." {
+								dir = ""
 							}
-						}()
-					},
-				})
+							a.loadExplorerDir(wtID, dir)
+							a.openFileAsync(wtID, relPath, 0, 0)
+						}
+					}()
+				},
+				OnCreateDir: func(wtID, relPath string) {
+					go func() {
+						if cl := a.Client(); cl != nil {
+							if err := cl.FilesCreateDir(context.Background(), wtID, relPath); err != nil {
+								a.PostToast("Create folder failed: " + err.Error())
+								return
+							}
+							dir := path.Dir(relPath)
+							if dir == "." {
+								dir = ""
+							}
+							a.loadExplorerDir(wtID, dir)
+						}
+					}()
+				},
+			})
 
-			case RightTabGit:
-				gitpane.RenderPanel(c, a.GitPanel, gitpane.PanelCallbacks{
-					Palette: p,
-					OnOpenDiff: func(wtID, relPath string, staged bool) {
-						go a.openDiffTab(wtID, relPath, staged)
-					},
-					OnStage:   func(wtID, fp string) { go a.gitStage(wtID, fp) },
-					OnUnstage: func(wtID, fp string) { go a.gitUnstage(wtID, fp) },
-					OnDiscard: func(wtID, fp string) { go a.gitDiscard(wtID, fp) },
-					OnCommit:  func(wtID, msg string) { go a.gitCommit(wtID, msg) },
-					OnGenerateCommit: func(wtID string) {
-						go func() {
-							if cl := a.Client(); cl != nil {
-								msg, err := cl.GitGenerateCommitMessage(context.Background(), wtID)
-								if err != nil {
-									a.PostToast("Generate commit message failed: " + err.Error())
-									return
-								}
-								if msg != "" {
-									a.GitPanel.CommitMsg.Set(msg)
-									if a.Invalidate != nil {
-										a.Invalidate()
-									}
+		case RightTabGit:
+			gitpane.RenderPanel(c, a.GitPanel, gitpane.PanelCallbacks{
+				Palette: p,
+				OnOpenDiff: func(wtID, relPath string, staged bool) {
+					go a.openDiffTab(wtID, relPath, staged)
+				},
+				OnStage:   func(wtID, fp string) { go a.gitStage(wtID, fp) },
+				OnUnstage: func(wtID, fp string) { go a.gitUnstage(wtID, fp) },
+				OnDiscard: func(wtID, fp string) { go a.gitDiscard(wtID, fp) },
+				OnCommit:  func(wtID, msg string) { go a.gitCommit(wtID, msg) },
+				OnGenerateCommit: func(wtID string) {
+					go func() {
+						if cl := a.Client(); cl != nil {
+							msg, err := cl.GitGenerateCommitMessage(context.Background(), wtID)
+							if err != nil {
+								a.PostToast("Generate commit message failed: " + err.Error())
+								return
+							}
+							if msg != "" {
+								a.GitPanel.CommitMsg.Set(msg)
+								if a.Invalidate != nil {
+									a.Invalidate()
 								}
 							}
-						}()
-					},
-					OnPush: func(wtID string) {
-						go func() {
-							if cl := a.Client(); cl != nil {
-								if err := cl.GitPush(context.Background(), wtID); err != nil {
-									a.PostToast("Push failed: " + err.Error())
-								} else {
-									a.PostToast("Pushed successfully")
-									a.refreshGitStatus(wtID)
-								}
-							}
-						}()
-					},
-					OnPull: func(wtID string) {
-						go func() {
-							if cl := a.Client(); cl != nil {
-								if err := cl.GitPull(context.Background(), wtID); err != nil {
-									a.PostToast("Pull failed: " + err.Error())
-								} else {
-									a.PostToast("Pulled successfully")
-									a.refreshGitStatus(wtID)
-								}
-							}
-						}()
-					},
-					OnSwitchBranch: func(wtID, br string) {
-						go func() {
-							if cl := a.Client(); cl != nil {
-								if err := cl.GitSwitchBranch(context.Background(), wtID, br); err != nil {
-									a.PostToast("Switch branch failed: " + err.Error())
-									return
-								}
-								a.PostToast("Switched to " + br)
+						}
+					}()
+				},
+				OnPush: func(wtID string) {
+					go func() {
+						if cl := a.Client(); cl != nil {
+							if err := cl.GitPush(context.Background(), wtID); err != nil {
+								a.PostToast("Push failed: " + err.Error())
+							} else {
+								a.PostToast("Pushed successfully")
 								a.refreshGitStatus(wtID)
-								a.RefreshInitialData(context.Background())
 							}
-						}()
-					},
-					OnCreateBranch: func(wtID, br string) {
-						go func() {
-							if cl := a.Client(); cl != nil {
-								if err := cl.GitCreateBranch(context.Background(), wtID, br); err != nil {
-									a.PostToast("Create branch failed: " + err.Error())
-									return
-								}
-								a.PostToast("Created & switched to " + br)
+						}
+					}()
+				},
+				OnPull: func(wtID string) {
+					go func() {
+						if cl := a.Client(); cl != nil {
+							if err := cl.GitPull(context.Background(), wtID); err != nil {
+								a.PostToast("Pull failed: " + err.Error())
+							} else {
+								a.PostToast("Pulled successfully")
 								a.refreshGitStatus(wtID)
-								a.RefreshInitialData(context.Background())
 							}
-						}()
-					},
-				})
+						}
+					}()
+				},
+				OnSwitchBranch: func(wtID, br string) {
+					go func() {
+						if cl := a.Client(); cl != nil {
+							if err := cl.GitSwitchBranch(context.Background(), wtID, br); err != nil {
+								a.PostToast("Switch branch failed: " + err.Error())
+								return
+							}
+							a.PostToast("Switched to " + br)
+							a.refreshGitStatus(wtID)
+							a.RefreshInitialData(context.Background())
+						}
+					}()
+				},
+				OnCreateBranch: func(wtID, br string) {
+					go func() {
+						if cl := a.Client(); cl != nil {
+							if err := cl.GitCreateBranch(context.Background(), wtID, br); err != nil {
+								a.PostToast("Create branch failed: " + err.Error())
+								return
+							}
+							a.PostToast("Created & switched to " + br)
+							a.refreshGitStatus(wtID)
+							a.RefreshInitialData(context.Background())
+						}
+					}()
+				},
+			})
 
-			case RightTabSearch:
-				explorer.RenderContentSearchPanel(c, a.Search, explorer.SearchCallbacks{
-					Palette:         p,
-					OnSearchContent: a.searchContentAsync,
-					OnOpenFileAtLine: func(relPath string, line, col int) {
-						a.openFileAsync(snap.ActiveWorktreeID, relPath, line, col)
-					},
-				})
-			}
-		})
+		case RightTabSearch:
+			explorer.RenderContentSearchPanel(c, a.Search, explorer.SearchCallbacks{
+				Palette:         p,
+				OnSearchContent: a.searchContentAsync,
+				OnOpenFileAtLine: func(relPath string, line, col int) {
+					a.openFileAsync(snap.ActiveWorktreeID, relPath, line, col)
+				},
+			})
+		}
 	})
 }
 

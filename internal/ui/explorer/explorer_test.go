@@ -27,3 +27,21 @@ func TestExplorerOutlineGenerationAndRender(t *testing.T) {
 	}, 300, 600)
 	tester.Frame()
 }
+
+func TestExplorerCreateFolderFromToolbar(t *testing.T) {
+	ts := NewTreeState()
+	ts.WorktreeID = "wt-1"
+	tester := ui.NewTester(func(c *ui.Context) {
+		RenderTree(c, ts, TreeCallbacks{Palette: theme.Dark})
+	}, 300, 600)
+	tester.Frame()
+	if err := tester.Click("New file or folder"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("New Folder"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.HasText("New Folder") || !ts.NewItemModalOpen || !ts.NewItemIsDir {
+		t.Fatal("New Folder did not open the folder creation dialog")
+	}
+}
