@@ -37,15 +37,17 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 
 Open **Settings** with the sidebar gear, the **Open Settings** command, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
 
+Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, or to split the pane. The menu also suggests installed agent CLIs detected on the workspace runtime host; select one to launch its terminal interface. Switch profiles in **Settings → Profiles**.
+
 ### Run in Development
 
-```bash
-# Run the GOrca desktop app + detached Go orcad dev loop (uses ~/.gorca/dev-orcad-profile by default)
-ns dev
+With [Naspeed](https://github.com/dacsang97/naspeed) and the native helper bundle staged in `resources/<os>-<arch>/orcad`, run:
 
-# Or launch MyGo dev directly
-CGO_ENABLED=0 go tool mygo dev
+```bash
+ns dev
 ```
+
+MyGo reloads the desktop UI. Naspeed rebuilds `orcad` when its Go sources change and only replaces the running daemon after a successful build. The desktop reconnects to the replacement. Both use `~/.gorca/dev-orcad-profile` by default; set `GORCA_GO_ORCAD_PROFILE` before `ns dev` to choose a different development profile. `go tool mygo dev` on its own does not rebuild `orcad`.
 
 ### Run the Test Suite
 
@@ -71,7 +73,7 @@ pwsh ./scripts/package-windows.ps1 -RustBinDir <path-to-rust-helpers>
 ## Switching from Orca
 
 - **Does GOrca touch my existing Orca installation?**
-  No. GOrca stores its state in a separate profile directory and reads your existing Orca profile read-only during preview. If you opt in to paired Mobile & Remote Server continuity handoff, GOrca seals a verified rollback snapshot first (`Settings` / `Switch GOrca Profile` → rollback anytime).
+  No. GOrca stores its state in a separate profile directory and reads your existing Orca profile read-only during preview. If you opt in to paired Mobile & Remote Server continuity handoff, GOrca seals a verified rollback snapshot first.
 - **Do I need to re-pair Orca Mobile or Remote Servers?**
   No. Confirmed cutover transfers your host E2EE identity, paired device registry, and saved outgoing server credentials so existing devices reconnect automatically.
 
