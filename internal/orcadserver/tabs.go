@@ -361,7 +361,7 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 		// Materialize a fresh local PTY on demand for persisted terminal tabs in an active candidate store
 		// (e.g. a tab created before a daemon restart), while never reusing foreign imported handles.
 		if matched == nil && c.currentStore() != nil && c.server.terminal != nil && c.server.terminal.host != nil {
-			if spawned, rpcErr := c.spawnTabTerminal(context.Background(), worktree, items[i].ID, items[i].Title, "", "", "", nil); rpcErr == nil && spawned.Handle != "" {
+			if spawned, rpcErr := c.spawnTabTerminal(context.Background(), worktree, items[i].ID, items[i].Title, "", "", "", "", nil); rpcErr == nil && spawned.Handle != "" {
 				lt := liveTermWithAgent{rec: spawned}
 				liveTerms = append(liveTerms, lt)
 				matched = &liveTerms[len(liveTerms)-1]
@@ -471,6 +471,7 @@ func (c catalog) spawnTabTerminal(
 	title string,
 	shellOverride string,
 	command string,
+	launchAgent string,
 	cwdOverride string,
 	extraEnv map[string]string,
 ) (orcarpc.TerminalInfo, *orcarpc.RPCError) {
@@ -478,14 +479,15 @@ func (c catalog) spawnTabTerminal(
 		return orcarpc.TerminalInfo{}, nil
 	}
 	createParams := orcarpc.TerminalCreateParams{
-		Worktree: "id:" + strings.TrimPrefix(worktree, "id:"),
-		Cwd:      cwdOverride,
-		Shell:    shellOverride,
-		Title:    firstNonempty(title, "Terminal"),
-		Command:  command,
-		TabID:    tabID,
-		LeafID:   tabID,
-		Env:      extraEnv,
+		Worktree:    "id:" + strings.TrimPrefix(worktree, "id:"),
+		Cwd:         cwdOverride,
+		Shell:       shellOverride,
+		Title:       firstNonempty(title, "Terminal"),
+		Command:     command,
+		LaunchAgent: launchAgent,
+		TabID:       tabID,
+		LeafID:      tabID,
+		Env:         extraEnv,
 	}
 	rawParams, _ := json.Marshal(createParams)
 	out, rpcErr := c.server.terminal.dispatch(ctx, nil, localrpc.Request{
@@ -1182,7 +1184,7 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	reqAgent := strings.TrimSpace(firstNonempty(p.LaunchAgent, p.Agent))
 	cmdStr := strings.TrimSpace(p.Command)
 	if cmdStr == "" && reqAgent != "" {
-		cmdStr = reqAgent
+		cmdStr, p.Shell, p.Env = detectedAgentCommand(reqAgent, p.Shell, p.Env)
 	}
 	title := strings.TrimSpace(p.Title)
 	if title == "" {
@@ -1203,7 +1205,7 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	var spawned orcarpc.TerminalInfo
 	if c.server != nil && c.server.terminal != nil && c.server.terminal.host != nil {
 		var ptyErr *orcarpc.RPCError
-		spawned, ptyErr = c.spawnTabTerminal(ctx, wt, tabID, title, p.Shell, cmdStr, p.Cwd, p.Env)
+		spawned, ptyErr = c.spawnTabTerminal(ctx, wt, tabID, title, p.Shell, cmdStr, reqAgent, p.Cwd, p.Env)
 		if ptyErr != nil {
 			return nil, ptyErr
 		}

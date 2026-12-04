@@ -2022,44 +2022,27 @@ func (s *runtimeServer) dispatchAutomationDomain(ctx context.Context, req localr
 
 // ---------- Preflight, Host, Doctor & Orcad Internal ----------
 
-func detectAgentExecutables() []map[string]any {
-	candidates := []struct {
-		id   string
-		name string
-		bin  string
-	}{
-		{"claude", "Claude Code", "claude"},
-		{"codex", "Codex", "codex"},
-		{"gemini", "Gemini CLI", "gemini"},
-		{"aider", "Aider", "aider"},
-	}
-	out := make([]map[string]any, 0, len(candidates))
-	for _, c := range candidates {
-		p, err := exec.LookPath(c.bin)
-		if envOvr := strings.TrimSpace(os.Getenv("GORCA_" + strings.ToUpper(c.id) + "_BIN")); envOvr != "" {
-			if st, sErr := os.Stat(envOvr); sErr == nil && !st.IsDir() {
-				p, err = envOvr, nil
-			}
-		}
-		if err == nil && p != "" {
-			out = append(out, map[string]any{
-				"id":        c.id,
-				"agent":     c.id,
-				"name":      c.name,
-				"path":      p,
-				"installed": true,
-				"available": true,
-			})
-		}
-	}
-	return out
-}
-
 func (s *runtimeServer) dispatchPreflightDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
-	case "preflight.installedAgents", "preflight.detectAgents", "preflight.refreshAgents", "preflight.detectRemoteAgents":
-		agents := detectAgentExecutables()
-		return map[string]any{"agents": agents}, nil, true
+	case "preflight.installedAgents":
+		var p struct {
+			WorktreeID string `json:"worktreeId"`
+		}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid agent inventory target"), true
+		}
+		if p.WorktreeID != "" {
+			wt, err := s.catalog.resolveWorktree(ctx, orcarpc.WorktreeSelector(p.WorktreeID))
+			if err != nil {
+				return nil, err, true
+			}
+			if wt.DerivedHostKind() != "local" || (wt.HostID != "" && wt.HostID != "local") {
+				return nil, rpcError("unsupported", "Agent inventory must be read from the workspace host"), true
+			}
+		}
+		return map[string]any{"agents": detectAgentExecutables()}, nil, true
+	case "preflight.detectAgents", "preflight.refreshAgents", "preflight.detectRemoteAgents":
+		return map[string]any{"agents": detectAgentExecutables()}, nil, true
 	case "preflight.check":
 		_, gitErr := exec.LookPath("git")
 		return map[string]any{

@@ -66,6 +66,9 @@ func (a *App) settingsView(c *ui.Context) {
 			a.renderToasts(c)
 		}
 	}
+	a.mu.RLock()
+	profiles, activeProfileID := a.Migration.Profiles, a.Migration.ActiveProfileID
+	a.mu.RUnlock()
 	settings.Render(c, a.settings, snap.Runtime, p, settings.Callbacks{
 		OnChangeTheme: func(mode theme.Mode) {
 			a.setThemeMode(mode)
@@ -82,6 +85,18 @@ func (a *App) settingsView(c *ui.Context) {
 		OnChangeBindMode: func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
 		OnDismissSafeStg: func() {
 			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
+		},
+		Profiles:        profiles,
+		ActiveProfileID: activeProfileID,
+		OnSwitchProfile: a.switchActiveProfileAsync,
+		OnImportProfile: func() {
+			a.mu.Lock()
+			a.Migration.Open = true
+			a.mu.Unlock()
+			if w := a.settingsWindow.Load(); w != nil {
+				w.Update(w.Close)
+			}
+			go a.loadMigrationPreview("")
 		},
 	})
 }

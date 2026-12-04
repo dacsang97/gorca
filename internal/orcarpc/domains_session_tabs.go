@@ -198,6 +198,15 @@ func (c *Client) SessionTabsClose(ctx context.Context, worktreeID, tabID string)
 }
 
 func (c *Client) SessionTabsCreateTerminal(ctx context.Context, worktreeID string, targetGroupID string) (*SessionTabItem, error) {
+	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, "")
+}
+
+// SessionTabsCreateAgent opens a terminal tab for an installed agent on the workspace host.
+func (c *Client) SessionTabsCreateAgent(ctx context.Context, worktreeID, targetGroupID, agentID string) (*SessionTabItem, error) {
+	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, agentID)
+}
+
+func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targetGroupID, agentID string) (*SessionTabItem, error) {
 	params := map[string]any{
 		"worktree": WorktreeSelector(worktreeID),
 		"activate": true,
@@ -205,6 +214,9 @@ func (c *Client) SessionTabsCreateTerminal(ctx context.Context, worktreeID strin
 	}
 	if targetGroupID != "" {
 		params["targetGroupId"] = targetGroupID
+	}
+	if agentID != "" {
+		params["agent"] = agentID
 	}
 	var res struct {
 		Tab *SessionTabItem `json:"tab"`

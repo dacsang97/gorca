@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -57,12 +56,11 @@ type App struct {
 	client         *orcarpc.Client
 	pendingToasts  []string
 	wakingTabs     map[string]bool
+	agentInventory map[string]agentInventory
 	settingsWindow atomic.Pointer[mygo.Window]
 
 	AddPathModalOpen bool
 	AddPathInput     string
-	NewMenuOpen      bool
-	NewMenuPaneID    string
 
 	Sidebar  *sidebar.State
 	Palette  command.State
@@ -127,6 +125,9 @@ func (a *App) SetTerminalAdapter(adapter TerminalAdapter) {
 
 func (a *App) SetClient(c *orcarpc.Client) {
 	a.mu.Lock()
+	if a.client != c {
+		a.agentInventory = nil
+	}
 	a.client = c
 	a.mu.Unlock()
 	if c != nil {
@@ -318,9 +319,8 @@ func (a *App) View(c *ui.Context) {
 		a.dispatchCommand(chosenID, snap)
 	}
 
-	a.renderNewMenuModal(c, snap, pal)
 	a.renderAddPathModal(c, pal)
-	a.renderMigrationAndProfileModals(c, pal)
+	a.renderMigrationModal(c, pal)
 
 	explorer.RenderQuickOpenModal(c, a.Search, explorer.SearchCallbacks{
 		Palette:         pal,
@@ -435,10 +435,6 @@ func (a *App) closeActiveTab() {
 
 func (a *App) renderRightChromeAndSheet(c *ui.Context, snap state.Snapshot, p theme.Palette) {
 	ui.Column(c).Fill().Background(p.BgChrome).PaddingRight(8).PaddingBottom(8).Children(func() {
-		// 1. Single sleek 44px chrome top bar (Herdr style: active space context + quick new + right panel toggles)
-		a.renderSheetTopBar(c, snap, p)
-
-		// 2. Floating rounded content sheet (10px radius, subtle 1px border over darker BgChrome)
 		ui.Column(c).
 			Fill().
 			Background(p.BgPanel).
@@ -473,125 +469,44 @@ func (a *App) renderRightChromeAndSheet(c *ui.Context, snap state.Snapshot, p th
 	})
 }
 
-func (a *App) renderSheetTopBar(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	ui.Row(c).FillWidth().Height(44).PaddingLeft(6).PaddingRight(4).Gap(6).Background(p.BgChrome).DragWindow().Children(func() {
-		// Active space breadcrumb pill (click to open folder / switch space)
-		wt, hasWT := snap.WorktreeByID[snap.ActiveWorktreeID]
-		spaceLabel := "Open Project Folder…"
-		branchLabel := ""
-		if hasWT {
-			spaceLabel = wt.Name
-			if wt.RepoName != "" && wt.RepoName != wt.Name {
-				spaceLabel = wt.RepoName + " / " + wt.Name
-			}
-			if spaceLabel == "" && wt.Path != "" {
-				spaceLabel = filepath.Base(wt.Path)
-			}
-			br := cleanBranchRef(wt.Branch)
-			if br != "" && br != spaceLabel && br != wt.Name {
-				branchLabel = br
-			}
-		}
-
-		spaceBtn := ui.ButtonBase(c).PaddingX(9).PaddingY(5).Radius(7)
-		if spaceBtn.Hovered() {
-			spaceBtn.Background(p.BgHover)
-		}
-		spaceBtn.Children(func() {
-			ui.Row(c).Gap(6).Children(func() {
-				if hasWT {
-					ui.Box(c).Width(8).Height(8).Radius(2).Background(p.Accent)
-					ui.Text(c, spaceLabel).FontSize(12.5).FontWeight(600).TextColor(p.TextPrimary).SingleLine()
-					if branchLabel != "" {
-						ui.Text(c, "⎇ "+branchLabel).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
-					}
-				} else {
-					ui.Text(c, "+ Open Project Folder…").FontSize(12).FontWeight(500).TextColor(p.Accent)
-				}
-			})
-		})
-		if spaceBtn.Clicked() {
-			if hasWT {
-				a.Palette.Open = true
-			} else {
-				a.triggerBrowseProjectFolder()
-			}
-		}
-
-		// Quick "+ Terminal", "+ Browser" & "+ Chat" buttons right beside the space label
-		if chromeGhostBtn(c, "+ Terminal", p) {
-			a.createTerminalTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
-		}
-		if chromeGhostBtn(c, "🌐 Browser", p) {
-			a.createBrowserTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
-		}
-		if chromeGhostBtn(c, "✦ Chat", p) {
-			a.createChatTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
-		}
-		a.mu.RLock()
-		profCount := len(a.Migration.Profiles)
-		activeProf := a.Migration.ActiveProfileID
-		a.mu.RUnlock()
-		if profCount > 0 {
-			if chromeGhostBtn(c, "👤 "+activeProf, p) {
-				a.mu.Lock()
-				a.Migration.SwitcherOpen = true
-				a.mu.Unlock()
-			}
-		}
-
-		ui.Box(c).FillWidth()
-
-		// Herdr-style right panel toggles: Files | Changes (N) | Search
-		changesCount := 0
-		if a.GitPanel.Status != nil {
-			changesCount = len(a.GitPanel.Status.Entries)
-		}
-		filesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabFiles
-		if drawerTogglePill(c, "Files", 0, filesActive, p) {
-			if filesActive {
-				a.Layout.RightPanelVisible = false
-			} else {
-				a.Layout.RightPanelVisible = true
-				a.RightTab = RightTabFiles
-			}
-			a.persistLayoutAsync()
-		}
-
-		changesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabGit
-		if drawerTogglePill(c, "Changes", changesCount, changesActive, p) {
-			if changesActive {
-				a.Layout.RightPanelVisible = false
-			} else {
-				a.Layout.RightPanelVisible = true
-				a.RightTab = RightTabGit
-				go a.refreshGitStatus(snap.ActiveWorktreeID)
-			}
-			a.persistLayoutAsync()
-		}
-
-		searchActive := a.Layout.RightPanelVisible && a.RightTab == RightTabSearch
-		if drawerTogglePill(c, "Search", 0, searchActive, p) {
-			if searchActive {
-				a.Layout.RightPanelVisible = false
-			} else {
-				a.Layout.RightPanelVisible = true
-				a.RightTab = RightTabSearch
-			}
-			a.persistLayoutAsync()
-		}
-	})
-}
-
-func chromeGhostBtn(c *ui.Context, label string, p theme.Palette) bool {
-	b := ui.ButtonBase(c).PaddingX(8).PaddingY(5).Radius(7)
-	if b.Hovered() {
-		b.Background(p.BgHover)
+func (a *App) renderDrawerControls(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	changesCount := 0
+	if a.GitPanel.Status != nil {
+		changesCount = len(a.GitPanel.Status.Entries)
 	}
-	b.Children(func() {
-		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(p.TextSecondary)
-	})
-	return b.Clicked()
+	filesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabFiles
+	if drawerTogglePill(c, "Files", 0, filesActive, p) {
+		if filesActive {
+			a.Layout.RightPanelVisible = false
+		} else {
+			a.Layout.RightPanelVisible = true
+			a.RightTab = RightTabFiles
+		}
+		a.persistLayoutAsync()
+	}
+
+	changesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabGit
+	if drawerTogglePill(c, "Changes", changesCount, changesActive, p) {
+		if changesActive {
+			a.Layout.RightPanelVisible = false
+		} else {
+			a.Layout.RightPanelVisible = true
+			a.RightTab = RightTabGit
+			go a.refreshGitStatus(snap.ActiveWorktreeID)
+		}
+		a.persistLayoutAsync()
+	}
+
+	searchActive := a.Layout.RightPanelVisible && a.RightTab == RightTabSearch
+	if drawerTogglePill(c, "Search", 0, searchActive, p) {
+		if searchActive {
+			a.Layout.RightPanelVisible = false
+		} else {
+			a.Layout.RightPanelVisible = true
+			a.RightTab = RightTabSearch
+		}
+		a.persistLayoutAsync()
+	}
 }
 
 func drawerTogglePill(c *ui.Context, label string, badge int, active bool, p theme.Palette) bool {
@@ -710,21 +625,16 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 		},
 		OnChanged: a.persistLayoutAsync,
 		RenderLeaf: func(c *ui.Context, leaf *splittree.Node, focused bool) {
-			var ctxTail string
-			if len(leaf.Tabs) > 0 && leaf.ActiveTab >= 0 && leaf.ActiveTab < len(leaf.Tabs) {
-				if wt, ok := snap.WorktreeByID[leaf.Tabs[leaf.ActiveTab].WorktreeID]; ok {
-					ctxTail = wt.Name
-					br := cleanBranchRef(wt.Branch)
-					if br != "" && br != "main" && br != "master" && br != wt.Name {
-						ctxTail += " · " + br
+			zoomed := a.Layout.ZoomedPaneID == leaf.PaneID
+			tabstrip.Render(c, leaf, tabstrip.Callbacks{
+				Palette:    p,
+				DragWindow: !multiPane,
+				NewMenu:    func(m *ui.Menu) { a.buildNewTabMenu(m, leaf, snap.ActiveWorktreeID, zoomed, multiPane) },
+				Trailing: func() {
+					if focused || !multiPane {
+						a.renderDrawerControls(c, snap, p)
 					}
-				}
-			}
-
-			tabstrip.Render(c, leaf, focused, a.Layout.ZoomedPaneID == leaf.PaneID, tabstrip.Callbacks{
-				Palette:     p,
-				ContextTail: ctxTail,
-				MultiPane:   multiPane,
+				},
 				OnSelect: func(paneID string, idx int) {
 					if lp := a.Layout.FindPane(paneID); lp != nil {
 						lp.ActiveTab = idx
@@ -761,27 +671,6 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 				OnMoveAcross: func(drag splittree.TabDrag, dstPaneID string, dstIdx int) {
 					a.Layout.MoveTab(drag.SourcePaneID, drag.TabIndex, dstPaneID, dstIdx)
 					a.persistLayoutAsync()
-				},
-				OnNewMenu: func(paneID string) {
-					a.NewMenuPaneID = paneID
-					a.NewMenuOpen = true
-				},
-				OnNewTerm: func(paneID string) {
-					a.createTerminalTabAsync(paneID, snap.ActiveWorktreeID)
-				},
-				OnNewChat: func(paneID string) {
-					a.createChatTabAsync(paneID, snap.ActiveWorktreeID)
-				},
-				OnSplitH: func(paneID string) {
-					a.Layout.FocusedPaneID = paneID
-					a.splitFocusedPane(splittree.AxisHorizontal, snap.ActiveWorktreeID)
-				},
-				OnSplitV: func(paneID string) {
-					a.Layout.FocusedPaneID = paneID
-					a.splitFocusedPane(splittree.AxisVertical, snap.ActiveWorktreeID)
-				},
-				OnToggleZoom: func(paneID string) {
-					a.Layout.ToggleZoom(paneID)
 				},
 			})
 
@@ -1057,59 +946,41 @@ func welcomeActionRow(c *ui.Context, title, desc, hint string, primary bool, p t
 	return b.Clicked()
 }
 
-func (a *App) renderNewMenuModal(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	if !a.NewMenuOpen {
-		return
+func (a *App) buildNewTabMenu(m *ui.Menu, pane *splittree.Node, worktreeID string, zoomed, multiPane bool) {
+	paneID := pane.PaneID
+	if m.Item("Terminal").Shortcut(ui.Cmd, ui.KeyT).Chosen() {
+		a.createTerminalTabAsync(paneID, worktreeID)
 	}
-	paneID := a.NewMenuPaneID
-	if paneID == "" {
-		paneID = a.Layout.FocusedPaneID
+	if m.Item("Browser").Chosen() {
+		a.createBrowserTabAsync(paneID, worktreeID)
 	}
-	ui.Modal(c, &a.NewMenuOpen, func() {
-		ui.Column(c).Width(320).Padding(10).Gap(4).Background(p.BgSurface).Border(1, p.BorderStrong).Radius(10).Children(func() {
-			ui.Text(c, "New").FontSize(11).FontWeight(600).TextColor(p.TextMuted).PaddingX(8).PaddingY(4)
-			if menuActionRow(c, ">_  Terminal", "⌘T", p) {
-				a.NewMenuOpen = false
-				a.createTerminalTabAsync(paneID, snap.ActiveWorktreeID)
-			}
-			if menuActionRow(c, "✦  Agent Chat (Claude / Codex)", "", p) {
-				a.NewMenuOpen = false
-				a.createChatTabAsync(paneID, snap.ActiveWorktreeID)
-			}
-			theme.HDivider(c, p.BorderSubtle)
-			if menuActionRow(c, "◫  Split Pane Right", "⌘D", p) {
-				a.NewMenuOpen = false
-				a.Layout.FocusedPaneID = paneID
-				a.splitFocusedPane(splittree.AxisHorizontal, snap.ActiveWorktreeID)
-			}
-			if menuActionRow(c, "⬓  Split Pane Down", "⌘⇧D", p) {
-				a.NewMenuOpen = false
-				a.Layout.FocusedPaneID = paneID
-				a.splitFocusedPane(splittree.AxisVertical, snap.ActiveWorktreeID)
-			}
-			theme.HDivider(c, p.BorderSubtle)
-			if menuActionRow(c, "▸  Open Project Folder…", "⌘O", p) {
-				a.NewMenuOpen = false
-				a.triggerBrowseProjectFolder()
-			}
-		})
-	})
-}
-
-func menuActionRow(c *ui.Context, label, shortcut string, p theme.Palette) bool {
-	b := ui.ButtonBase(c).FillWidth().Height(32).PaddingX(10).Radius(7)
-	if b.Hovered() {
-		b.Background(p.BgHover)
+	if m.Item("Agent Chat").Chosen() {
+		a.createChatTabAsync(paneID, worktreeID)
 	}
-	b.Children(func() {
-		ui.Row(c).Fill().Gap(8).Children(func() {
-			ui.Text(c, label).FontSize(12.5).TextColor(p.TextPrimary).SingleLine().FillWidth()
-			if shortcut != "" {
-				ui.Text(c, shortcut).FontSize(10.5).TextColor(p.TextMuted)
-			}
-		})
-	})
-	return b.Clicked()
+	m.Separator()
+	a.buildInstalledAgentMenu(m, pane, worktreeID)
+	m.Separator()
+	if m.Item("Split Pane Right").Shortcut(ui.Cmd, ui.KeyD).Chosen() {
+		a.Layout.FocusedPaneID = paneID
+		a.splitFocusedPane(splittree.AxisHorizontal, worktreeID)
+	}
+	if m.Item("Split Pane Down").Shortcut(ui.Cmd|ui.Shift, ui.KeyD).Chosen() {
+		a.Layout.FocusedPaneID = paneID
+		a.splitFocusedPane(splittree.AxisVertical, worktreeID)
+	}
+	if multiPane || zoomed {
+		label := "Zoom Pane"
+		if zoomed {
+			label = "Unzoom Pane"
+		}
+		if m.Item(label).Chosen() {
+			a.Layout.ToggleZoom(paneID)
+		}
+	}
+	m.Separator()
+	if m.Item("Open Project Folder…").Shortcut(ui.Cmd, ui.KeyO).Chosen() {
+		a.triggerBrowseProjectFolder()
+	}
 }
 
 func (a *App) renderAddPathModal(c *ui.Context, p theme.Palette) {
