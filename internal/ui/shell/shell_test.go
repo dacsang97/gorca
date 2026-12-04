@@ -75,9 +75,12 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	app.RightTab = RightTabSearch
 	tester.Frame()
 
-	app.NewMenuOpen = true
-	tester.Frame()
-	app.NewMenuOpen = false
+	if err := tester.Click("New tab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("Browser"); err != nil {
+		t.Fatal(err)
+	}
 
 	app.Palette.Open = true
 	tester.Frame()
@@ -87,6 +90,71 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	tester.Frame()
 	app.Pairing.Open = false
 	tester.Frame()
+}
+
+func TestSharedWorkspaceHeaderFollowsSplitPaneSelection(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	left := app.Layout.FocusedPaneID
+	app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabEditor, Title: "left-only.go", FilePath: "left-only.go"}, nil)
+	app.Layout.SplitPane(left, splittree.AxisHorizontal, splittree.Tab{Kind: splittree.TabEditor, Title: "right-only.go", FilePath: "right-only.go"})
+	tester := ui.NewTester(app.View, 1000, 620)
+	tester.Frame()
+	if !tester.HasText("right-only.go") || tester.HasText("left-only.go") {
+		t.Fatal("shared header should show only the focused pane’s tabs")
+	}
+	if err := tester.Click("Switch pane"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("Pane 1"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if app.Layout.FocusedPaneID != left || !tester.HasText("left-only.go") || tester.HasText("right-only.go") {
+		t.Fatal("switching panes did not update the shared header")
+	}
+}
+
+func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	for _, name := range []string{"architecture-overview.md", "workspace-configuration.md", "integration-checklist.md", "release-notes.md", "contributing-guide.md"} {
+		app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabEditor, Title: name, FilePath: name}, nil)
+	}
+	tester := ui.NewTester(app.View, 760, 500)
+	tester.Frame()
+	if err := tester.Click("Close contributing-guide.md"); err != nil {
+		t.Fatalf("active tab should be scrolled into view: %v", err)
+	}
+	if err := tester.Click("New tab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("Agent Chat"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Changes"); err != nil {
+		t.Fatal(err)
+	}
+	if !app.Layout.RightPanelVisible || app.RightTab != RightTabGit {
+		t.Fatal("workspace Changes button did not open the drawer")
+	}
+}
+
+func TestActiveProfileAppearsInSettings(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Migration.ActiveProfileID = "local-default"
+	app.Migration.Profiles = []orcarpc.ProfileSummaryItem{{ID: "local-default", Name: "Local default"}}
+	workspace := ui.NewTester(app.View, 1000, 620)
+	workspace.Frame()
+	if workspace.HasText("local-default") {
+		t.Fatal("profile leaked into the workspace header")
+	}
+	settings := ui.NewTester(app.settingsView, 820, 620)
+	settings.Frame()
+	if err := settings.Click("Profiles"); err != nil {
+		t.Fatal(err)
+	}
+	if !settings.HasText("local-default") || !settings.HasText("Active") {
+		t.Fatal("active profile is missing from Settings")
+	}
 }
 
 func TestSettingsViewShowsLiveRuntimeWithoutWorkspaceFrame(t *testing.T) {

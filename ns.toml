@@ -1,15 +1,12 @@
 [dev]
 toolchain = "go"
-bins = ["orcad", "gorca"]
+bins = ["orcad", "mygo"]
 
-# Uses GORCA_GO_ORCAD_PROFILE when set, or defaults safely to ~/.gorca/dev-orcad-profile
-# (never overlapping the installed Orca profile).
+# Naspeed rebuilds the Go daemon before replacing the running process.
 [dev.apps.orcad]
-command = ["go", "run", "./scripts/dev-orcad.go"]
-cwd = "."
-reload = "external"
+args = ["--ns-dev"]
 
 [dev.apps.mygo]
-command = ["go", "tool", "mygo", "dev"]
+command = ["go", "run", "./scripts/dev-mygo.go"]
 cwd = "."
 reload = "external"

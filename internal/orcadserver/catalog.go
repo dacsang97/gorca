@@ -43,7 +43,7 @@ type worktreeList struct {
 	Unavailable []string               `json:"unavailableRepoIds,omitempty"`
 }
 
-func openCandidateCatalog(ctx context.Context, candidateRoot, source string, allowDeferred bool, parallelSnapshot bool, confirmCutover bool) (catalog, error) {
+func openCandidateCatalog(ctx context.Context, candidateRoot, source string, opts RunOptions) (catalog, error) {
 	st := &catalogState{
 		candidateRoot: candidateRoot,
 		defaultSource: source,
@@ -66,13 +66,14 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, all
 	}
 
 	resolvedSource := strings.TrimSpace(source)
-	if resolvedSource == "" {
+	confirmCutover := opts.ConfirmCutover && !opts.ParallelDevSnapshot
+	if resolvedSource == "" && (!opts.InitEmptyDevProfile || confirmCutover) {
 		roots, ambiguous, err := profile.DiscoverOrcaRoots("")
 		if err != nil {
 			return catalog{}, err
 		}
 		if ambiguous {
-			if allowDeferred {
+			if opts.AllowDeferredImport {
 				st.migrationRequired = true
 				st.migrationErr = profile.ErrAmbiguousSourceRoot.Error()
 				return catalog{state: st}, nil
@@ -86,7 +87,7 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, all
 	}
 
 	if resolvedSource == "" {
-		// Fresh installation with no prior Orca data: initialize a clean empty local-default store.
+		// Fresh dev profiles and installations without an Orca source start empty.
 		if err := initFreshEmptyCandidateStore(ctx, candidateRoot); err != nil {
 			return catalog{}, err
 		}
@@ -101,7 +102,7 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, all
 	// When launched in interactive/supervised deferred mode without an explicit `--import-orca` or `--confirm-cutover`,
 	// NEVER silently auto-commit `ConfirmCutover: false` (which would mint a brand-new host identity and force re-pairing!).
 	// Instead, enter `migrationRequired: true` so the user can review and confirm full continuity cutover via `profile.runImport`!
-	if allowDeferred && !parallelSnapshot && !confirmCutover && strings.TrimSpace(source) == "" {
+	if opts.AllowDeferredImport && !opts.ParallelDevSnapshot && !confirmCutover && strings.TrimSpace(source) == "" {
 		st.migrationRequired = true
 		return catalog{state: st}, nil
 	}
@@ -109,11 +110,11 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, all
 	_, err := profile.ImportFromOrcaSource(ctx, profile.ImportOptions{
 		SourceRoot:            resolvedSource,
 		CandidateRoot:         candidateRoot,
-		RequireExclusiveFence: !parallelSnapshot,
+		RequireExclusiveFence: !opts.ParallelDevSnapshot,
 		ConfirmCutover:        confirmCutover,
 	})
 	if err != nil {
-		if allowDeferred {
+		if opts.AllowDeferredImport {
 			st.migrationRequired = true
 			st.migrationErr = err.Error()
 			return catalog{state: st}, nil

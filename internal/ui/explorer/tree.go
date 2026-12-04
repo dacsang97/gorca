@@ -161,35 +161,29 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 	t.mu.RUnlock()
 
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		// Workspace header & quick toolbar
-		ui.Row(c).FillWidth().Height(34).PaddingX(10).Gap(4).Background(p.BgPanel).Children(func() {
+		ui.Row(c).FillWidth().Height(32).PaddingX(12).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, "Files").FontSize(12.5).FontWeight(500).TextColor(p.TextPrimary).Shrink(0)
 			title := wtLabel
 			if title == "" && wtPath != "" {
 				title = filepath.Base(wtPath)
 			}
-			if title == "" {
-				title = "EXPLORER"
-			}
-			ui.Text(c, strings.ToUpper(title)).
-				FontSize(11).FontWeight(700).TextColor(p.TextSecondary).SingleLine().FillWidth()
-
+			ui.Text(c, title).FontSize(12).TextColor(p.TextMuted).
+				SingleLine().Ellipsis("…").MinWidth(0).FillWidth().TextAlign(ui.End)
 			if wtID != "" {
-				if iconBtn(c, "+F", p) {
-					t.NewItemIsDir = false
-					t.NewItemPath = ""
-					t.NewItemModalOpen = true
-				}
-				if iconBtn(c, "+D", p) {
-					t.NewItemIsDir = true
-					t.NewItemPath = ""
-					t.NewItemModalOpen = true
-				}
-				if iconSVGBtn(c, icons.Refresh, p) && cb.OnRefresh != nil {
+				inspectorIconButton(c, icons.Plus, "New file or folder", p).PopoverMenuButton(func(m *ui.Menu) {
+					file := m.Item("New File").Chosen()
+					dir := m.Item("New Folder").Chosen()
+					if file || dir {
+						t.NewItemIsDir = dir
+						t.NewItemPath = ""
+						t.NewItemModalOpen = true
+					}
+				})
+				if inspectorIconButton(c, icons.Refresh, "Refresh files", p).Clicked() && cb.OnRefresh != nil {
 					cb.OnRefresh(wtID)
 				}
 			}
 		})
-		theme.HDivider(c, p.BorderSubtle)
 
 		if wtID == "" {
 			// Empty state: direct native folder browser CTA
@@ -327,22 +321,13 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 	}
 }
 
-func iconBtn(c *ui.Context, label string, p theme.Palette) bool {
-	b := ui.ButtonBase(c).PaddingX(6).PaddingY(3).Radius(5)
+func inspectorIconButton(c *ui.Context, svg *ui.SVG, label string, p theme.Palette) ui.Element {
+	b := ui.ButtonBase(c.Key(label)).Size(26, 26).Shrink(0).Radius(6).Label(label).Tooltip(label)
 	if b.Hovered() {
 		b.Background(p.BgHover)
 	}
-	b.Children(func() { ui.Text(c, label).FontSize(11).TextColor(p.TextSecondary) })
-	return b.Clicked()
-}
-
-func iconSVGBtn(c *ui.Context, svg *ui.SVG, p theme.Palette) bool {
-	b := ui.ButtonBase(c).PaddingX(5).PaddingY(4).Radius(5)
-	if b.Hovered() {
-		b.Background(p.BgHover)
-	}
-	b.Children(func() { ui.Icon(c, svg).Size(12, 12).TextColor(p.TextSecondary).Shrink(0) })
-	return b.Clicked()
+	b.Children(func() { ui.Icon(c, svg).Size(14, 14).TextColor(p.TextMuted) })
+	return b
 }
 
 func gitMarkColor(mark string, p theme.Palette) ui.Color {

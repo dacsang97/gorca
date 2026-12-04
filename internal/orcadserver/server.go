@@ -96,6 +96,7 @@ type sessionTabSubscriber struct {
 // RunOptions configures candidate runtime startup, migration, and WebSocket listener behavior.
 type RunOptions struct {
 	AllowDeferredImport bool
+	InitEmptyDevProfile bool // skip auto-import for an uninitialized ns dev profile
 	ParallelDevSnapshot bool
 	ConfirmCutover      bool
 	ReclaimStaleLock    bool
@@ -142,14 +143,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	}
 	defer instLock.Close()
 
-	workspaces, err := openCandidateCatalog(
-		ctx,
-		root,
-		source,
-		opts.AllowDeferredImport,
-		opts.ParallelDevSnapshot,
-		opts.ConfirmCutover && !opts.ParallelDevSnapshot,
-	)
+	workspaces, err := openCandidateCatalog(ctx, root, source, opts)
 	if err != nil {
 		return err
 	}

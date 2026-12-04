@@ -60,8 +60,10 @@ func main() {
 	goProfile := strings.TrimSpace(os.Getenv("GORCA_GO_ORCAD_PROFILE"))
 	remoteID := strings.TrimSpace(os.Getenv("GORCA_REMOTE_ENVIRONMENT"))
 	isPackaged := mygo.App.IsPackaged()
+	// MyGo dev also runs inside a bundle. Naspeed, not the bundle, owns this daemon.
+	nsDev := mygo.IsDev() && os.Getenv("GORCA_NS_DEV") == "1"
 	goCompanion := ""
-	if isPackaged {
+	if isPackaged && !nsDev {
 		goCompanion, err = findGoCompanionBundle()
 		if err != nil {
 			log.Fatalf("gorca: %v", err)
@@ -102,7 +104,7 @@ func main() {
 	store := state.NewStore(invalidate)
 	sup := orcad.NewSupervisor(orcad.SupervisorOptions{
 		UserDataDir:           goProfile,
-		AttachOnly:            remoteID != "" || (explicitDevProfile && !isPackaged && goCompanion == "" && os.Getenv("GORCA_ORCAD_BIN") == ""),
+		AttachOnly:            nsDev || remoteID != "" || (explicitDevProfile && !isPackaged && goCompanion == "" && os.Getenv("GORCA_ORCAD_BIN") == ""),
 		GoCompanion:           goCompanion,
 		RequireSignedManifest: isPackaged,
 		ResourceDirs:          resDirs,
