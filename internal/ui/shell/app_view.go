@@ -19,6 +19,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/explorer"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/pairing"
 	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
@@ -840,7 +841,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			case splittree.TabTerminal:
 				if tab.SavedOnly {
 					ui.Column(c).Fill().Padding(24).Gap(10).Children(func() {
-						ui.Text(c, "This terminal is still separate from Gorca.").FontSize(13).TextColor(p.TextMuted)
+						ui.Text(c, "This terminal is still separate from GOrca.").FontSize(13).TextColor(p.TextMuted)
 						if welcomeActionRow(c, "New Terminal", "Start a separate shell in this workspace", "⌘T", true, p) {
 							a.createTerminalTabAsync(leaf.PaneID, tab.WorktreeID)
 						}
@@ -1034,17 +1035,22 @@ func (a *App) renderWelcomeWorkbench(c *ui.Context, snap state.Snapshot, paneID 
 				Border(1, p.BorderSubtle).
 				Gap(12).
 				Children(func() {
-					ui.Column(c).Gap(3).Children(func() {
-						title := "Gorca"
-						if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Name != "" {
-							title = wt.Name
+					ui.Row(c).FillWidth().Gap(12).Children(func() {
+						if logo := icons.BrandLogo(); logo != nil {
+							ui.Image(c, logo).Size(44, 44)
 						}
-						ui.Text(c, title).FontSize(17).FontWeight(600).TextColor(p.TextPrimary)
-						sub := "Native GPU terminal & agent workbench"
-						if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Path != "" {
-							sub = wt.Path
-						}
-						ui.Text(c, sub).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
+						ui.Column(c).FillWidth().Gap(3).Children(func() {
+							title := "GOrca"
+							if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Name != "" {
+								title = wt.Name
+							}
+							ui.Text(c, title).FontSize(17).FontWeight(600).TextColor(p.TextPrimary)
+							sub := "Native GPU terminal & agent workbench"
+							if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Path != "" {
+								sub = wt.Path
+							}
+							ui.Text(c, sub).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
+						})
 					})
 					theme.HDivider(c, p.BorderSubtle)
 					ui.Column(c).FillWidth().Gap(6).Children(func() {

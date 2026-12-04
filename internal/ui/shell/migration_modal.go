@@ -268,7 +268,7 @@ func (a *App) triggerRunProfileImport() {
 		}
 		a.Migration.Open = false
 		a.mu.Unlock()
-		a.PostToast("Imported Orca profile into Gorca")
+		a.PostToast("Imported Orca profile into GOrca")
 		a.RefreshInitialData(context.Background())
 	}()
 }
@@ -353,7 +353,7 @@ func (a *App) renderMigrationAndProfileModals(c *ui.Context, p theme.Palette) {
 	if swOpen {
 		ui.Modal(c, &a.Migration.SwitcherOpen, func() {
 			ui.Column(c).Width(420).Padding(18).Gap(10).Background(p.BgSurface).Border(1, p.BorderStrong).Radius(10).Children(func() {
-				ui.Text(c, "Switch Gorca Profile").FontSize(15).FontWeight(600).TextColor(p.TextPrimary)
+				ui.Text(c, "Switch GOrca Profile").FontSize(15).FontWeight(600).TextColor(p.TextPrimary)
 				for _, prof := range profiles {
 					pr := prof
 					row := ui.ButtonBase(c).FillWidth().PaddingX(12).PaddingY(9).Radius(7)
@@ -473,9 +473,9 @@ func (a *App) renderMigrationAndProfileModals(c *ui.Context, p theme.Palette) {
 						FontSize(11).TextColor(p.TextMuted)
 				}
 				if prev.Credentials.HasHostIdentityKeypair || prev.Credentials.HasPairedDevices {
-					cutoverLabel := "☐ Hand off paired Mobile & Remote Server continuity to Gorca (seals rollback backup)"
+					cutoverLabel := "☐ Hand off paired Mobile & Remote Server continuity to GOrca (seals rollback backup)"
 					if a.Migration.ConfirmCutover {
-						cutoverLabel = "☑ Hand off paired Mobile & Remote Server continuity to Gorca (seals rollback backup)"
+						cutoverLabel = "☑ Hand off paired Mobile & Remote Server continuity to GOrca (seals rollback backup)"
 					}
 					if ui.Button(c, cutoverLabel).Clicked() && !loading {
 						a.mu.Lock()

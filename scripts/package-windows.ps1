@@ -19,7 +19,7 @@ if ($WatcherSha256 -ne "") { $stageArgs += @("-watcher-sha256", $WatcherSha256) 
 & go @stageArgs
 if ($LASTEXITCODE -ne 0) { throw "stage-native-orcad.go failed" }
 
-Write-Host "==> Building Gorca Windows x64 MyGo desktop + NSIS installer (CGO_ENABLED=0, WebView enabled, -tags=mygo_noinspector)"
+Write-Host "==> Building GOrca Windows x64 MyGo desktop + NSIS installer (CGO_ENABLED=0, WebView enabled, -tags=mygo_noinspector)"
 $env:CGO_ENABLED = "0"
 $env:GOFLAGS = "-tags=mygo_noinspector"
 $mygoArgs = @("tool", "mygo", "build", "-platform", "windows/amd64")

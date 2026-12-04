@@ -17,6 +17,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/browserpane"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/shell"
 	"github.com/dacsang97/gorca/internal/ui/terminalpane"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -227,13 +228,16 @@ func main() {
 			titleStyle = mygo.TitleBarHiddenInset
 		}
 		w := mygo.NewWindow(mygo.WindowOptions{
-			Title:         "Gorca",
+			Title:         "GOrca",
 			Width:         1440,
 			Height:        900,
 			StateKey:      "main",
 			TitleBarStyle: titleStyle,
 			Content:       ui.View(app.View),
 		})
+		if runtime.GOOS != "darwin" && len(icons.BrandLogoPNG) > 0 {
+			_ = w.SetIcon(icons.BrandLogoPNG)
+		}
 		winMu.Lock()
 		win = w
 		winMu.Unlock()

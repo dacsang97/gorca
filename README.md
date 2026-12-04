@@ -1,6 +1,6 @@
-# Gorca — Native MyGo Desktop & Pure-Go `orcad` Runtime
+# GOrca — Native MyGo Desktop & Pure-Go `orcad` Runtime
 
-Gorca (`github.com/dacsang97/gorca`) is a zero-CGO (`CGO_ENABLED=0`) native GPU desktop client and pure-Go `orcad` daemon + `orca` CLI built on `github.com/egoist/mygo`, targeting **Windows x64** and **macOS ARM (≥ 13.5)** with **zero Node.js, Bun, or Electron dependencies**.
+GOrca (`github.com/dacsang97/gorca`) is a zero-CGO (`CGO_ENABLED=0`) native GPU desktop client and pure-Go `orcad` daemon + `orca` CLI built on `github.com/egoist/mygo`, targeting **Windows x64** and **macOS ARM (≥ 13.5)** with **zero Node.js, Bun, or Electron dependencies**.
 
 ## Architecture
 

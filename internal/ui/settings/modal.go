@@ -265,7 +265,7 @@ func RenderModal(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {
 							settingsCard(c, "Zero-Electron orcad Runtime", p, func() {
 								modeLabel := "Attached to existing Orca runtime"
 								if rt.Owned {
-									modeLabel = "Supervised (Gorca-owned, zero Electron)"
+									modeLabel = "Supervised (GOrca-owned, zero Electron)"
 								}
 								ui.Text(c, "Mode: "+modeLabel).FontSize(12).FontWeight(500).TextColor(p.TextPrimary)
 								ui.Text(c, fmt.Sprintf("PID: %d  ·  Bind: %s (%s)", rt.PID, rt.BindHost, rt.BindMode)).FontSize(11.5).TextColor(p.TextSecondary)

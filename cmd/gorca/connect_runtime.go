@@ -14,7 +14,7 @@ import (
 func resolveRemoteCatalogRoot(goProfile string) (string, error) {
 	if strings.TrimSpace(goProfile) != "" {
 		if !profile.HasCommittedMigration(goProfile) {
-			return "", errors.New("gorca: complete profile migration in Gorca before connecting to saved remote servers")
+			return "", errors.New("gorca: complete profile migration in GOrca before connecting to saved remote servers")
 		}
 		return goProfile, nil
 	}

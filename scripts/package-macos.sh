@@ -19,7 +19,7 @@ if [[ -n "$WATCHER_SHA256" ]]; then stage_args+=(-watcher-sha256 "$WATCHER_SHA25
 echo "==> Staging darwin-arm64 native Go orcad + Go orca CLI + Rust PTY/sidecar (zero Node/Bun)"
 go "${stage_args[@]}"
 
-echo "==> Building Gorca macOS ARM (.app + .dmg) with CGO_ENABLED=0 and -tags mygo_noinspector (WebView enabled)"
+echo "==> Building GOrca macOS ARM (.app + .dmg) with CGO_ENABLED=0 and -tags mygo_noinspector (WebView enabled)"
 export CGO_ENABLED=0
 export GOFLAGS="-tags=mygo_noinspector"
 mygo_args=(tool mygo build -platform darwin/arm64 -sign "$SIGN_ID" -skip-notarize)
@@ -33,10 +33,17 @@ if find "$TARGET_DIST" \( -name "node" -o -name "bun" -o -name "orcad.js" -o -na
   exit 1
 fi
 
-APP_BUNDLE_ORCAD="$TARGET_DIST/darwin-arm64/Gorca.app/Contents/Resources/orcad"
-if [[ ! -d "$APP_BUNDLE_ORCAD" && -d "$TARGET_DIST/Gorca.app/Contents/Resources/orcad" ]]; then
-  APP_BUNDLE_ORCAD="$TARGET_DIST/Gorca.app/Contents/Resources/orcad"
-fi
-echo "==> Verifying post-codesign Gorca.app bundle manifest & OS signatures at $APP_BUNDLE_ORCAD"
+APP_BUNDLE_ORCAD="$TARGET_DIST/darwin-arm64/GOrca.app/Contents/Resources/orcad"
+for candidate in \
+  "$TARGET_DIST/darwin-arm64/GOrca.app/Contents/Resources/orcad" \
+  "$TARGET_DIST/GOrca.app/Contents/Resources/orcad" \
+  "$TARGET_DIST/darwin-arm64/Gorca.app/Contents/Resources/orcad" \
+  "$TARGET_DIST/Gorca.app/Contents/Resources/orcad"; do
+  if [[ -d "$candidate" ]]; then
+    APP_BUNDLE_ORCAD="$candidate"
+    break
+  fi
+done
+echo "==> Verifying post-codesign GOrca.app bundle manifest & OS signatures at $APP_BUNDLE_ORCAD"
 GOFLAGS="" go run ./scripts/verify-packaged-bundle.go -bundle-dir "$APP_BUNDLE_ORCAD"
 ls -la "$TARGET_DIST"

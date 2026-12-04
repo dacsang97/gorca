@@ -1,15 +1,17 @@
 {
-  "name": "Gorca",
+  "name": "GOrca",
   "slug": "gorca",
   "identifier": "dev.gorca.desktop",
   "version": "0.1.0",
-  "copyright": "Copyright © 2026 Gorca",
-  "publisher": "Gorca",
+  "copyright": "Copyright © 2026 GOrca",
+  "publisher": "GOrca",
+  "icon": "./assets/gorca-source.png",
   "main": "./cmd/gorca",
   "out": "dist",
   "macos": {
+    "icon": "./assets/gorca.icon",
     "minimumSystemVersion": "13.5",
-    "dmgTitle": "Gorca",
+    "dmgTitle": "GOrca",
     "helperEntitlements": {
       "orcad/orcad": "entitlements/helper.plist",
       "orcad/orca": "entitlements/helper.plist",
