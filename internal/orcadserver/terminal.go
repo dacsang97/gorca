@@ -303,6 +303,10 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 					return nil, ptyFailure(err)
 				}
 				_ = os.Remove(filepath.Join(t.dir, session.SessionID+".json"))
+				if t.server != nil && record.WorktreeID != "" && !strings.HasPrefix(req.ID, "tab-close-") {
+					wt := record.WorktreeID
+					go t.server.broadcastSessionTabsUpdated(wt)
+				}
 				return map[string]any{"close": map[string]any{"handle": record.Handle, "closed": true}}, nil
 			}
 		}

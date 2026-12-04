@@ -730,7 +730,7 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		return s.catalog.dispatchSettings(ctx, req)
 	case "repo.list", "repo.add", "repo.rm", "worktree.list", "worktree.show", "worktree.activate", "worktree.archive", "worktree.restore", "worktree.set":
 		return s.catalog.dispatch(ctx, req)
-	case "session.tabs.list", "session.tabs.listAll", "session.tabs.activate", "session.tabs.close", "session.tabs.createTerminal", "session.tabs.createBrowser", "session.tabs.updateBrowser":
+	case "session.tabs.list", "session.tabs.listAll", "session.tabs.activate", "session.tabs.close", "session.tabs.closeLifecycle", "session.tabs.createTerminal", "session.tabs.createBrowser", "session.tabs.updateBrowser":
 		return s.catalog.dispatchTabsCtx(ctx, req)
 	case "files.read", "files.readDir", "files.write", "files.writeIfUnchanged", "files.createFile", "files.createDir", "files.searchPaths", "files.resolveTerminalPath":
 		return s.catalog.dispatchFiles(ctx, req)

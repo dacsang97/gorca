@@ -25,6 +25,7 @@ type LocalClient struct {
 	authToken           string
 	expected            orcad.PeerExpectation
 	expectedSource      *ExpectedRuntimeSource
+	ensureRuntime       func(context.Context) (*orcad.RuntimeMetadata, error)
 	requirePeerIdentity bool
 	reqSeq              atomic.Uint64
 }
@@ -33,6 +34,16 @@ func (c *LocalClient) SetExpectedRuntimeSource(src *ExpectedRuntimeSource) {
 	if c != nil {
 		c.mu.Lock()
 		c.expectedSource = src
+		c.mu.Unlock()
+	}
+}
+
+// SetEnsureRuntime wires an optional supervisor callback so LocalClient can respawn or re-attach
+// `orcad` automatically if its Unix socket / Named Pipe disappeared while the desktop UI stayed open.
+func (c *LocalClient) SetEnsureRuntime(fn func(context.Context) (*orcad.RuntimeMetadata, error)) {
+	if c != nil {
+		c.mu.Lock()
+		c.ensureRuntime = fn
 		c.mu.Unlock()
 	}
 }
@@ -47,15 +58,8 @@ func (c *LocalClient) SetUserDataRoot(dir string) {
 	}
 }
 
-func (c *LocalClient) reloadFromUserDataRoot() bool {
-	c.mu.RLock()
-	dir := c.userDataRoot
-	c.mu.RUnlock()
-	if dir == "" {
-		return false
-	}
-	meta, err := orcad.ReadRuntimeMetadata(dir)
-	if err != nil || meta == nil || meta.PID <= 0 || meta.StartedAt <= 0 || meta.RuntimeID == "" {
+func (c *LocalClient) applyRuntimeMetadata(meta *orcad.RuntimeMetadata) bool {
+	if meta == nil || meta.PID <= 0 || meta.StartedAt <= 0 || meta.RuntimeID == "" {
 		return false
 	}
 	tr, ok := meta.FindTransport("unix", "named-pipe")
@@ -74,6 +78,63 @@ func (c *LocalClient) reloadFromUserDataRoot() bool {
 	}
 	c.mu.Unlock()
 	return changed
+}
+
+func (c *LocalClient) reloadFromUserDataRoot() bool {
+	c.mu.RLock()
+	dir := c.userDataRoot
+	c.mu.RUnlock()
+	if dir == "" {
+		return false
+	}
+	meta, err := orcad.ReadRuntimeMetadata(dir)
+	if err != nil {
+		return false
+	}
+	return c.applyRuntimeMetadata(meta)
+}
+
+func (c *LocalClient) recoverConn(ctx context.Context) (net.Conn, error) {
+	tryDialCurrent := func() (net.Conn, error) {
+		c.mu.RLock()
+		ep := c.endpoint
+		exp := c.expected
+		c.mu.RUnlock()
+		if ep == "" {
+			return nil, errors.New("orcarpc/local: missing endpoint")
+		}
+		return dialLocalEndpoint(ctx, ep, exp)
+	}
+
+	c.mu.RLock()
+	hasRoot := c.userDataRoot != ""
+	ensureFn := c.ensureRuntime
+	c.mu.RUnlock()
+
+	if hasRoot {
+		for attempt := 0; attempt < 6; attempt++ {
+			if attempt > 0 {
+				select {
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				case <-time.After(150 * time.Millisecond):
+				}
+			}
+			c.reloadFromUserDataRoot()
+			if conn, err := tryDialCurrent(); err == nil {
+				return conn, nil
+			}
+		}
+	}
+	if ensureFn != nil {
+		if meta, err := ensureFn(ctx); err == nil && meta != nil {
+			c.applyRuntimeMetadata(meta)
+			if conn, dErr := tryDialCurrent(); dErr == nil {
+				return conn, nil
+			}
+		}
+	}
+	return nil, errors.New("orcarpc/local: recovery unsuccessful")
 }
 
 func ConnectLocal(ctx context.Context, userDataRoot string) (*LocalClient, error) {
@@ -151,13 +212,16 @@ func (c *LocalClient) Call(ctx context.Context, method string, params any, out a
 		return &orcad.PeerIdentityMismatchError{Reason: "missing required expected peer pid or creation time"}
 	}
 	conn, err := dialLocalEndpoint(ctx, endpoint, expected)
-	if err != nil && c.reloadFromUserDataRoot() {
-		c.mu.RLock()
-		endpoint = c.endpoint
-		authToken = c.authToken
-		expected = c.expected
-		c.mu.RUnlock()
-		conn, err = dialLocalEndpoint(ctx, endpoint, expected)
+	if err != nil {
+		if rConn, rErr := c.recoverConn(ctx); rErr == nil {
+			conn = rConn
+			err = nil
+			c.mu.RLock()
+			endpoint = c.endpoint
+			authToken = c.authToken
+			expected = c.expected
+			c.mu.RUnlock()
+		}
 	}
 	if err != nil {
 		return err

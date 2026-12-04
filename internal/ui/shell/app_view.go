@@ -435,6 +435,32 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.Snapshot) {
 	}
 }
 
+func (a *App) closeRemoteTabAsync(removed splittree.Tab) {
+	cl := a.Client()
+	if cl == nil {
+		return
+	}
+	wtID := removed.WorktreeID
+	if wtID == "" {
+		wtID = a.Store.Snapshot().ActiveWorktreeID
+	}
+	tabID := removed.RemoteTabID
+	if tabID == "" && removed.Kind == splittree.TabChat {
+		tabID = removed.SessionID
+	}
+	if tabID == "" && removed.Kind == splittree.TabTerminal {
+		tabID = removed.TerminalHandle
+	}
+	handle := removed.TerminalHandle
+	go func() {
+		if wtID != "" && tabID != "" {
+			_ = cl.SessionTabsClose(context.Background(), wtID, tabID)
+		} else if handle != "" {
+			_ = cl.TerminalClose(context.Background(), handle)
+		}
+	}()
+}
+
 func (a *App) closeActiveTab() {
 	pane := a.Layout.FindPane(a.Layout.FocusedPaneID)
 	if pane == nil || len(pane.Tabs) == 0 || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
@@ -447,13 +473,7 @@ func (a *App) closeActiveTab() {
 		if removed.Kind == splittree.TabBrowser && a.BrowserManager != nil && a.BrowserManager.Close != nil {
 			a.BrowserManager.Close(browserStateKey(removed))
 		}
-		if removed.RemoteTabID != "" && removed.WorktreeID != "" {
-			if cl := a.Client(); cl != nil {
-				go func(wtID, tabID string) {
-					_ = cl.SessionTabsClose(context.Background(), wtID, tabID)
-				}(removed.WorktreeID, removed.RemoteTabID)
-			}
-		}
+		a.closeRemoteTabAsync(removed)
 		a.persistLayoutAsync()
 	}
 }
@@ -775,13 +795,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 						if removed.Kind == splittree.TabBrowser && a.BrowserManager != nil && a.BrowserManager.Close != nil {
 							a.BrowserManager.Close(browserStateKey(removed))
 						}
-						if removed.RemoteTabID != "" && removed.WorktreeID != "" {
-							if cl := a.Client(); cl != nil {
-								go func(wtID, tabID string) {
-									_ = cl.SessionTabsClose(context.Background(), wtID, tabID)
-								}(removed.WorktreeID, removed.RemoteTabID)
-							}
-						}
+						a.closeRemoteTabAsync(removed)
 						a.persistLayoutAsync()
 					}
 				},

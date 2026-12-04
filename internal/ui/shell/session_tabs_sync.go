@@ -37,6 +37,7 @@ func (a *App) syncAllWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client
 }
 
 // syncWorktreeSessionTabs syncs a single Space's tabs & split panes from orcad's session.tabs.list.
+// Returns true whenever session.tabs.list succeeded (including an authoritative empty 0-tab workspace).
 func (a *App) syncWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client, wtID string) bool {
 	if cl == nil || wtID == "" {
 		return false
@@ -47,20 +48,55 @@ func (a *App) syncWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client, w
 	}
 	terms, _ := cl.TerminalList(ctx, wtID)
 	a.applySessionTabsSnapshot(wtID, snap, terms)
-	return len(snap.Tabs) > 0
+	return true
+}
+
+func collectNodeTabs(n *splittree.Node, out *[]splittree.Tab) {
+	if n == nil {
+		return
+	}
+	if n.IsSplit {
+		collectNodeTabs(n.First, out)
+		collectNodeTabs(n.Second, out)
+		return
+	}
+	*out = append(*out, n.Tabs...)
 }
 
 func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo) {
 	if snap == nil || snap.Removed {
 		return
 	}
+
+	var root *splittree.Node
+	var focusedPaneID string
 	if len(snap.Tabs) == 0 {
-		return
+		root = &splittree.Node{
+			ID:        "leaf-pane-main",
+			IsSplit:   false,
+			PaneID:    "pane-main",
+			Tabs:      nil,
+			ActiveTab: 0,
+		}
+		focusedPaneID = "pane-main"
+	} else {
+		root, focusedPaneID = buildSplitTreeFromSessionTabs(wtID, snap, terms)
+		if root == nil {
+			return
+		}
 	}
 
-	root, focusedPaneID := buildSplitTreeFromSessionTabs(wtID, snap, terms)
-	if root == nil {
-		return
+	var nextTabs []splittree.Tab
+	collectNodeTabs(root, &nextTabs)
+	keptHandles := make(map[string]bool, len(nextTabs))
+	keptBrowsers := make(map[string]bool, len(nextTabs))
+	for _, nt := range nextTabs {
+		if nt.TerminalHandle != "" {
+			keptHandles[nt.TerminalHandle] = true
+		}
+		if nt.Kind == splittree.TabBrowser {
+			keptBrowsers[browserStateKey(nt)] = true
+		}
 	}
 
 	a.Layout.Lock()
@@ -77,6 +113,15 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	if workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) && a.Layout.ActiveWorkspaceID != "" {
 		storeKey = a.Layout.ActiveWorkspaceID
 	}
+
+	var oldTabs []splittree.Tab
+	if prev, ok := a.Layout.Workspaces[storeKey]; ok && prev != nil {
+		collectNodeTabs(prev.Root, &oldTabs)
+	}
+	if workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) {
+		collectNodeTabs(a.Layout.Root, &oldTabs)
+	}
+
 	ws := &splittree.WorkspaceLayout{
 		Root:              root,
 		FocusedPaneID:     focusedPaneID,
@@ -105,6 +150,26 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		}
 	}
 	a.Layout.Unlock()
+
+	detachedHandles := make(map[string]bool)
+	closedBrowsers := make(map[string]bool)
+	for _, ot := range oldTabs {
+		if ot.Kind == splittree.TabTerminal && ot.TerminalHandle != "" && !keptHandles[ot.TerminalHandle] && !detachedHandles[ot.TerminalHandle] {
+			detachedHandles[ot.TerminalHandle] = true
+			if a.TermManager != nil && a.TermManager.Detach != nil {
+				a.TermManager.Detach(ot.TerminalHandle)
+			}
+		}
+		if ot.Kind == splittree.TabBrowser {
+			bKey := browserStateKey(ot)
+			if bKey != "" && !keptBrowsers[bKey] && !closedBrowsers[bKey] {
+				closedBrowsers[bKey] = true
+				if a.BrowserManager != nil && a.BrowserManager.Close != nil {
+					a.BrowserManager.Close(bKey)
+				}
+			}
+		}
+	}
 
 	for _, tab := range activeTabsToActivate {
 		a.activateTabContentAsync(tab)

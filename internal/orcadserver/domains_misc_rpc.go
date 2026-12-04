@@ -715,7 +715,7 @@ func (s *runtimeServer) dispatchSessionExtras(ctx context.Context, req localrpc.
 		}
 		return map[string]any{"content": "", "exists": false, "truncated": false}, nil, true
 
-	case "session.tabs.setTabProps", "session.tabs.move", "session.tabs.movePaneToNewTab", "session.tabs.updatePaneLayout", "session.tabs.closeLifecycle":
+	case "session.tabs.setTabProps", "session.tabs.move", "session.tabs.movePaneToNewTab", "session.tabs.updatePaneLayout":
 		var p struct {
 			Worktree    string `json:"worktree"`
 			TabID       string `json:"tabId"`
@@ -746,7 +746,7 @@ func (s *runtimeServer) dispatchSessionExtras(ctx context.Context, req localrpc.
 							sess["unifiedTabs"], _ = json.Marshal(unified)
 						}
 						var terms map[string][]profile.SessionTerminalTab
-						_ = json.Unmarshal(sess["tabs"], &terms)
+						_ = json.Unmarshal(sess["tabsByWorktree"], &terms)
 						if terms != nil {
 							for i := range terms[wt] {
 								if terms[wt][i].ID == p.TabID {
@@ -759,7 +759,7 @@ func (s *runtimeServer) dispatchSessionExtras(ctx context.Context, req localrpc.
 									}
 								}
 							}
-							sess["tabs"], _ = json.Marshal(terms)
+							sess["tabsByWorktree"], _ = json.Marshal(terms)
 						}
 						encoded, mErr := json.Marshal(sess)
 						return map[string]json.RawMessage{"workspaceSession": encoded}, mErr

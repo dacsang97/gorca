@@ -25,6 +25,7 @@ const (
 
 type WSClientConfig struct {
 	Endpoint           string
+	ResolveEndpoint    func() string
 	DeviceToken        string
 	PinnedDesktopPub   []byte
 	ClientCapabilities []string
@@ -140,9 +141,15 @@ func (c *WSClient) Close() error {
 }
 
 func (c *WSClient) dialAndHandshake(ctx context.Context, legacyCipher bool) (*websocket.Conn, *ClientE2EEV2Session, error) {
-	conn, _, err := websocket.Dial(ctx, c.cfg.Endpoint, nil)
+	endpoint := c.cfg.Endpoint
+	if c.cfg.ResolveEndpoint != nil {
+		if dynamicEP := strings.TrimSpace(c.cfg.ResolveEndpoint()); dynamicEP != "" {
+			endpoint = dynamicEP
+		}
+	}
+	conn, _, err := websocket.Dial(ctx, endpoint, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("orcarpc/ws: dial %s: %w", c.cfg.Endpoint, err)
+		return nil, nil, fmt.Errorf("orcarpc/ws: dial %s: %w", endpoint, err)
 	}
 	conn.SetReadLimit(wsReadLimitBytes)
 

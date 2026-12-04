@@ -170,6 +170,8 @@ func (s *Store) ReadRawDomain(ctx context.Context, domain string) (json.RawMessa
 		return nil, err
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, _ = db.ExecContext(ctx, "PRAGMA busy_timeout = "+strconv.Itoa(profileBusyTimeout))
 	var payload string
 	if err := db.QueryRowContext(ctx, `SELECT payload FROM profile_state_documents WHERE domain = ?`, domain).Scan(&payload); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

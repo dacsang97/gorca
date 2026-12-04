@@ -161,10 +161,19 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 				}
 
 				if s.ErrorMsg != "" {
-					ui.Column(c).FillWidth().Padding(10).Radius(6).Background(p.BgSurfaceAlt).Border(1, p.Danger).Gap(4).Children(func() {
+					ui.Column(c).FillWidth().Padding(10).Radius(6).Background(p.BgSurfaceAlt).Border(1, p.Danger).Gap(6).Children(func() {
 						ui.Text(c, "Pairing unavailable: "+s.ErrorMsg).FontSize(12).FontWeight(600).TextColor(p.Danger)
 						if s.Guidance != "" {
 							ui.Text(c, s.Guidance).FontSize(11).TextColor(p.TextSecondary)
+						}
+						if !s.Loading && cb.OnRequestOffer != nil {
+							ui.Row(c).Children(func() {
+								if ui.Button(c, "Retry QR").Clicked() {
+									s.ErrorMsg = ""
+									s.Loading = true
+									cb.OnRequestOffer(true, false)
+								}
+							})
 						}
 					})
 				}
@@ -219,8 +228,15 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 				ui.Column(c).FillWidth().Padding(8).Radius(6).Background(p.BgSurface).Gap(4).Children(func() {
 					ui.Row(c).FillWidth().Children(func() {
 						ui.Text(c, fmt.Sprintf("Paired Devices (%d)", len(s.Devices))).FontSize(11).FontWeight(600).TextColor(p.TextMuted).FillWidth()
-						if ui.Button(c, "Refresh").Clicked() && cb.OnRefreshDevices != nil {
-							cb.OnRefreshDevices()
+						if ui.Button(c, "Refresh").Clicked() {
+							if cb.OnRefreshDevices != nil {
+								cb.OnRefreshDevices()
+							}
+							if s.QRBitmap == nil && !s.Loading && cb.OnRequestOffer != nil {
+								s.ErrorMsg = ""
+								s.Loading = true
+								cb.OnRequestOffer(true, false)
+							}
 						}
 					})
 					for _, d := range s.Devices {

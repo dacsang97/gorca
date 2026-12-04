@@ -242,12 +242,25 @@ func main() {
 			bootCtx, cancel := context.WithTimeout(rootCtx, 5*time.Minute)
 			defer cancel()
 
+			var initialConnectDone sync.Once
+			booted := false
 			client, status, err := connectRuntime(bootCtx, sup, goProfile, remoteID, orcarpc.ConnectOptions{
 				CredentialDir: gorcaDataDir,
 				OnConnected: func() {
 					rt := store.Snapshot().Runtime
 					rt.Connected = true
+					rt.LastError = ""
+					if remoteID == "" && goProfile != "" {
+						if m, mErr := orcad.ReadRuntimeMetadata(goProfile); mErr == nil && m != nil {
+							rt.PID = m.PID
+							rt.RuntimeID = m.RuntimeID
+						}
+					}
 					store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: rt})
+					if booted {
+						go app.RefreshInitialData(rootCtx)
+					}
+					initialConnectDone.Do(func() { booted = true })
 				},
 				OnDisconnected: func(derr error) {
 					rt := store.Snapshot().Runtime

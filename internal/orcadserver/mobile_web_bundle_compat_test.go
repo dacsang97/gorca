@@ -561,7 +561,6 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 	var (
 		gotCreateReply bool
 		gotUpdatedPush bool
-		createdHandle  string
 		createdTabID   string
 	)
 	for !(gotCreateReply && gotUpdatedPush) {
@@ -599,7 +598,6 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 			if ptyBin != "" && (!strings.HasPrefix(res.Tab.Terminal, "term_") || res.Tab.Status != "ready") {
 				t.Fatalf("expected live PTY handle on created tab when ptyBin present, got %+v", res.Tab)
 			}
-			createdHandle = res.Tab.Terminal
 			createdTabID = res.Tab.ID
 			gotCreateReply = true
 		case "m-sub-tabs":
@@ -613,14 +611,110 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 		}
 	}
 
-	if ptyBin != "" && createdHandle != "" {
-		// Close the created tab so `RetireIdle` can retire the test `orca-terminal-host` cleanly!
+	if createdTabID != "" {
 		var closeRes map[string]any
-		callMobile("m-close-term", "session.tabs.close", map[string]any{
+		// Drain until m-close-term arrives (a subscribe push may arrive concurrently).
+		sendMobileFrame := func(reqID, method string, params map[string]any, out any) {
+			reqRaw, _ := json.Marshal(map[string]any{
+				"id":          reqID,
+				"deviceToken": decoded.DeviceToken,
+				"method":      method,
+				"params":      params,
+			})
+			encFrame, _ := mobSess.SealText(string(reqRaw))
+			if err := wsConn.Write(ctx, websocket.MessageText, []byte(encFrame)); err != nil {
+				t.Fatal(err)
+			}
+			for {
+				_, frame, rErr := wsConn.Read(ctx)
+				if rErr != nil {
+					t.Fatal(rErr)
+				}
+				plain, oErr := mobSess.OpenText(string(frame))
+				if oErr != nil {
+					t.Fatal(oErr)
+				}
+				var resp orcarpc.Response
+				if err := json.Unmarshal([]byte(plain), &resp); err != nil {
+					t.Fatal(err)
+				}
+				if resp.ID == reqID {
+					if !resp.OK {
+						t.Fatalf("%s failed: %+v", method, resp.Error)
+					}
+					if out != nil && len(resp.Result) > 0 {
+						if err := json.Unmarshal(resp.Result, out); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return
+				}
+			}
+		}
+
+		sendMobileFrame("m-close-term", "session.tabs.close", map[string]any{
 			"worktree": "id:" + rowMap["worktreeId"].(string),
 			"tabId":    createdTabID,
 			"reason":   "user",
 		}, &closeRes)
+		if closeRes["closed"] != true || closeRes["retirementConfirmed"] != true {
+			t.Fatalf("expected closed=true and retirementConfirmed=true from session.tabs.close, got %+v", closeRes)
+		}
+
+		var afterCloseSnap orcarpc.SessionTabsSnapshot
+		sendMobileFrame("m-list-after-close", "session.tabs.list", map[string]any{
+			"worktree": "id:" + rowMap["worktreeId"].(string),
+		}, &afterCloseSnap)
+		if len(afterCloseSnap.Tabs) != 0 {
+			t.Fatalf("expected 0 tabs after closing the last tab (must not resurrect from tabsByWorktree), got %+v", afterCloseSnap.Tabs)
+		}
+
+		// Also verify `session.tabs.closeLifecycle` retires a terminal tab by handle/tabId cleanly.
+		var created2 struct {
+			Tab struct {
+				ID       string `json:"id"`
+				Terminal string `json:"terminal"`
+			} `json:"tab"`
+		}
+		sendMobileFrame("m-create-term-2", "session.tabs.createTerminal", map[string]any{
+			"worktree": "id:" + rowMap["worktreeId"].(string),
+			"activate": true,
+		}, &created2)
+		targetCloseID := created2.Tab.Terminal
+		if targetCloseID == "" {
+			targetCloseID = created2.Tab.ID
+		}
+		var closeLifeRes map[string]any
+		sendMobileFrame("m-close-lifecycle", "session.tabs.closeLifecycle", map[string]any{
+			"worktree": "id:" + rowMap["worktreeId"].(string),
+			"tabId":    targetCloseID,
+			"reason":   "process-exit",
+		}, &closeLifeRes)
+		if closeLifeRes["closed"] != true || closeLifeRes["retirementConfirmed"] != true {
+			t.Fatalf("expected retirementConfirmed from session.tabs.closeLifecycle, got %+v", closeLifeRes)
+		}
+		var afterLifecycleSnap orcarpc.SessionTabsSnapshot
+		sendMobileFrame("m-list-after-lifecycle", "session.tabs.list", map[string]any{
+			"worktree": "id:" + rowMap["worktreeId"].(string),
+		}, &afterLifecycleSnap)
+		if len(afterLifecycleSnap.Tabs) != 0 {
+			t.Fatalf("expected 0 tabs after session.tabs.closeLifecycle, got %+v", afterLifecycleSnap.Tabs)
+		}
+
+		// Verify paged `files.readDir` (`limit: 500`) used by Orca Mobile explorer succeeds.
+		var dirPage struct {
+			Entries []orcarpc.DirEntry `json:"entries"`
+			Total   int                `json:"total"`
+			HasMore bool               `json:"hasMore"`
+		}
+		sendMobileFrame("m-paged-readdir", "files.readDir", map[string]any{
+			"worktree":     "id:" + rowMap["worktreeId"].(string),
+			"relativePath": "",
+			"limit":        500,
+		}, &dirPage)
+		if dirPage.HasMore {
+			t.Fatalf("unexpected hasMore on empty test repo: %+v", dirPage)
+		}
 	}
 
 	// Also verify `agent.launchReplay` with Mobile's `intent` envelope returns canonical `AgentLaunchResult`.

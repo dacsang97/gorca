@@ -76,6 +76,15 @@ func connectRuntime(ctx context.Context, sup *orcad.Supervisor, goProfile, remot
 		BindMode:    string(info.BindMode),
 	}
 	opts.RuntimeInfo = info
+	if opts.EnsureRuntime == nil && sup != nil {
+		opts.EnsureRuntime = func(ensureCtx context.Context) (*orcad.RuntimeMetadata, error) {
+			restarted, sErr := sup.Start(ensureCtx)
+			if sErr != nil || restarted == nil {
+				return nil, sErr
+			}
+			return restarted.Metadata, nil
+		}
+	}
 	client, err := orcarpc.Connect(ctx, opts)
 	return client, status, err
 }

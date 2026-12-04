@@ -39,6 +39,7 @@ type ConnectOptions struct {
 	RuntimeInfo    *orcad.RuntimeInfo
 	CredentialDir  string // Gorca-local dir (mygo.PathUserData) for persisted local desktop runtime cred
 	ClientID       string
+	EnsureRuntime  func(context.Context) (*orcad.RuntimeMetadata, error)
 	OnConnected    func()
 	OnDisconnected func(err error)
 	Logger         func(format string, args ...any)
@@ -57,6 +58,9 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 		return nil, errors.New("orcarpc: orca-runtime.json has no unix or named-pipe transport")
 	}
 	local.SetUserDataRoot(opts.RuntimeInfo.UserDataDir)
+	if opts.EnsureRuntime != nil {
+		local.SetEnsureRuntime(opts.EnsureRuntime)
+	}
 
 	wsEndpoint := ""
 	if wsTr, ok := meta.FindTransport("websocket"); ok {
@@ -84,8 +88,22 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 		return nil, fmt.Errorf("orcarpc: invalid desktop public key: %w", err)
 	}
 
+	resolveWSEndpoint := func() string {
+		if opts.RuntimeInfo != nil && opts.RuntimeInfo.UserDataDir != "" {
+			if m, mErr := orcad.ReadRuntimeMetadata(opts.RuntimeInfo.UserDataDir); mErr == nil && m != nil {
+				if tr, ok := m.FindTransport("websocket"); ok && tr.Endpoint != "" {
+					if norm := normalizeLocalWSEndpoint(tr.Endpoint); norm != "" {
+						return norm
+					}
+				}
+			}
+		}
+		return wsEndpoint
+	}
+
 	ws := NewWSClient(WSClientConfig{
 		Endpoint:           wsEndpoint,
+		ResolveEndpoint:    resolveWSEndpoint,
 		DeviceToken:        cred.DeviceToken,
 		PinnedDesktopPub:   pinnedPub,
 		ClientCapabilities: WebRuntimeClientCapabilities,
@@ -103,6 +121,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 			pinnedPub, _ = DecodeBase64Key32(cred.PublicKeyB64)
 			ws = NewWSClient(WSClientConfig{
 				Endpoint:           wsEndpoint,
+				ResolveEndpoint:    resolveWSEndpoint,
 				DeviceToken:        cred.DeviceToken,
 				PinnedDesktopPub:   pinnedPub,
 				ClientCapabilities: WebRuntimeClientCapabilities,

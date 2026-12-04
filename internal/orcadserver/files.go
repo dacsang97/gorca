@@ -39,18 +39,26 @@ func (c catalog) dispatchFiles(ctx context.Context, req localrpc.Request) (any, 
 }
 
 func (c catalog) dispatchFileReadOrList(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+	directory := req.Method == "files.readDir"
 	var params struct {
 		Worktree       string `json:"worktree"`
 		Path           string `json:"relativePath"`
+		AltPath        string `json:"path"`
 		FollowSymlinks *bool  `json:"followSymlinks"`
-		After          string `json:"after"`
-		Limit          int    `json:"limit"`
+		After          *struct {
+			Name        string `json:"name"`
+			IsDirectory bool   `json:"isDirectory"`
+		} `json:"after"`
+		Limit int `json:"limit"`
 	}
-	if json.Unmarshal(req.Params, &params) != nil || params.Worktree == "" || params.After != "" || params.Limit != 0 {
+	if json.Unmarshal(req.Params, &params) != nil || params.Worktree == "" || (!directory && (params.After != nil || params.Limit != 0)) || params.Limit < 0 {
 		return nil, rpcError("invalid_argument", "Invalid or unsupported file arguments")
 	}
-	directory := req.Method == "files.readDir"
-	path := strings.ReplaceAll(params.Path, `\`, `/`)
+	rawPath := params.Path
+	if rawPath == "" && params.AltPath != "" {
+		rawPath = params.AltPath
+	}
+	path := strings.ReplaceAll(rawPath, `\`, `/`)
 	if directory && path == "" {
 		path = "."
 	}
@@ -67,7 +75,30 @@ func (c catalog) dispatchFileReadOrList(ctx context.Context, req localrpc.Reques
 	}
 	defer root.Close()
 	if directory {
-		return listWorkspaceDirectory(root, path, params.FollowSymlinks == nil || *params.FollowSymlinks)
+		rows, lErr := listWorkspaceDirectoryRows(root, path, params.FollowSymlinks == nil || *params.FollowSymlinks)
+		if lErr != nil {
+			return nil, lErr
+		}
+		if params.Limit > 0 || params.After != nil {
+			limit := params.Limit
+			if limit <= 0 || limit > 5000 {
+				limit = 5000
+			}
+			start := 0
+			if params.After != nil {
+				cursor := orcarpc.DirEntry{Name: params.After.Name, IsDirectory: params.After.IsDirectory}
+				for start < len(rows) && compareDirEntryOrder(rows[start], cursor) <= 0 {
+					start++
+				}
+			}
+			end := min(start+limit, len(rows))
+			return map[string]any{
+				"entries": rows[start:end],
+				"total":   len(rows),
+				"hasMore": end < len(rows),
+			}, nil
+		}
+		return rows, nil
 	}
 	return readWorkspaceFile(root, tree.ID, path)
 }
@@ -312,7 +343,20 @@ func (c catalog) dispatchResolveTerminalPath(ctx context.Context, req localrpc.R
 	}, nil
 }
 
-func listWorkspaceDirectory(root *os.Root, path string, followSymlinks bool) (any, *orcarpc.RPCError) {
+func compareDirEntryOrder(a, b orcarpc.DirEntry) int {
+	if a.IsDirectory != b.IsDirectory {
+		if a.IsDirectory {
+			return -1
+		}
+		return 1
+	}
+	if cmp := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); cmp != 0 {
+		return cmp
+	}
+	return strings.Compare(a.Name, b.Name)
+}
+
+func listWorkspaceDirectoryRows(root *os.Root, path string, followSymlinks bool) ([]orcarpc.DirEntry, *orcarpc.RPCError) {
 	entries, err := fs.ReadDir(root.FS(), path)
 	if err != nil {
 		return nil, fileFailure(err)
@@ -328,15 +372,7 @@ func listWorkspaceDirectory(root *os.Root, path string, followSymlinks bool) (an
 		}
 		rows = append(rows, orcarpc.DirEntry{Name: entry.Name(), IsDirectory: isDir, IsSymlink: isLink})
 	}
-	slices.SortStableFunc(rows, func(a, b orcarpc.DirEntry) int {
-		if a.IsDirectory != b.IsDirectory {
-			if a.IsDirectory {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
-	})
+	slices.SortStableFunc(rows, compareDirEntryOrder)
 	return rows, nil
 }
 
