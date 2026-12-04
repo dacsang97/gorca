@@ -11,13 +11,16 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/andybalholm/brotli"
 	"github.com/coder/websocket"
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -133,11 +136,23 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(srvRoot, ".gorca-go-orcad"), []byte("gorca-go-orcad\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	ptyBin := ""
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	candPty := filepath.Join("..", "..", "resources", runtime.GOOS+"-"+runtime.GOARCH, "orcad", "orca-terminal-host"+ext)
+	if absPty, aErr := filepath.Abs(candPty); aErr == nil {
+		if st, sErr := os.Stat(absPty); sErr == nil && st.Mode().IsRegular() {
+			ptyBin = absPty
+		}
+	}
+
 	var readyBuf bytes.Buffer
 	runCtx, stopSrv := context.WithCancel(ctx)
 	doneCh := make(chan error, 1)
 	go func() {
-		doneCh <- RunWithOptions(runCtx, srvRoot, "", "", "", &readyBuf, RunOptions{
+		doneCh <- RunWithOptions(runCtx, srvRoot, "", ptyBin, "", &readyBuf, RunOptions{
 			AllowDeferredImport: true,
 			WebClientRoot:       bundleDir,
 		})
@@ -147,6 +162,16 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 		select {
 		case <-doneCh:
 		default:
+		}
+		if ptyBin != "" {
+			cleanCtx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+			defer stop()
+			if _, err := os.Stat(filepath.Join(srvRoot, "native-pty", "host.token")); err == nil {
+				if host, hErr := ptyhost.Start(cleanCtx, ptyBin, filepath.Join(srvRoot, "native-pty")); hErr == nil {
+					_, _ = ptyhost.RetireIdle(cleanCtx, host, host.Identity())
+					_ = host.Close()
+				}
+			}
 		}
 	}()
 
@@ -506,6 +531,157 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 	}
 	if _, hasActiveTab := tabsRaw["activeTabId"]; !hasActiveTab {
 		t.Fatalf("session.tabs.list missing explicit activeTabId: null key: %#v", tabsRaw)
+	}
+
+	// Subscribe to `session.tabs.subscribe`, then tap `+ terminal` (`session.tabs.createTerminal`) and verify
+	// immediate live PTY handle (`terminal: "term_..."` when `orca-terminal-host` is present) + `"updated"` stream push!
+	var subInitial map[string]any
+	callMobile("m-sub-tabs", "session.tabs.subscribe", map[string]any{"worktree": "id:" + rowMap["worktreeId"].(string)}, &subInitial)
+	if subInitial["type"] != "snapshot" {
+		t.Fatalf("session.tabs.subscribe initial frame = %#v, want type=snapshot", subInitial)
+	}
+
+	createReqRaw, _ := json.Marshal(map[string]any{
+		"id":          "m-create-term",
+		"deviceToken": decoded.DeviceToken,
+		"method":      "session.tabs.createTerminal",
+		"params": map[string]any{
+			"worktree":         "id:" + rowMap["worktreeId"].(string),
+			"clientMutationId": "mobile-create:test-1",
+			"activate":         false,
+			"select":           true,
+			"navigation":       "caller",
+		},
+	})
+	encCreate, _ := mobSess.SealText(string(createReqRaw))
+	if err := wsConn.Write(ctx, websocket.MessageText, []byte(encCreate)); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		gotCreateReply bool
+		gotUpdatedPush bool
+		createdHandle  string
+		createdTabID   string
+	)
+	for !(gotCreateReply && gotUpdatedPush) {
+		_, frame, rErr := wsConn.Read(ctx)
+		if rErr != nil {
+			t.Fatalf("read after createTerminal: %v", rErr)
+		}
+		plain, oErr := mobSess.OpenText(string(frame))
+		if oErr != nil {
+			t.Fatal(oErr)
+		}
+		var resp orcarpc.Response
+		if uErr := json.Unmarshal([]byte(plain), &resp); uErr != nil {
+			t.Fatal(uErr)
+		}
+		switch resp.ID {
+		case "m-create-term":
+			if !resp.OK {
+				t.Fatalf("session.tabs.createTerminal failed: %+v", resp.Error)
+			}
+			var res struct {
+				Tab struct {
+					ID       string `json:"id"`
+					Terminal string `json:"terminal"`
+					Status   string `json:"status"`
+					IsActive bool   `json:"isActive"`
+				} `json:"tab"`
+			}
+			if err := json.Unmarshal(resp.Result, &res); err != nil {
+				t.Fatal(err)
+			}
+			if res.Tab.ID == "" || !res.Tab.IsActive {
+				t.Fatalf("unexpected created tab: %+v", res.Tab)
+			}
+			if ptyBin != "" && (!strings.HasPrefix(res.Tab.Terminal, "term_") || res.Tab.Status != "ready") {
+				t.Fatalf("expected live PTY handle on created tab when ptyBin present, got %+v", res.Tab)
+			}
+			createdHandle = res.Tab.Terminal
+			createdTabID = res.Tab.ID
+			gotCreateReply = true
+		case "m-sub-tabs":
+			var upd map[string]any
+			if err := json.Unmarshal(resp.Result, &upd); err != nil {
+				t.Fatal(err)
+			}
+			if upd["type"] == "updated" {
+				gotUpdatedPush = true
+			}
+		}
+	}
+
+	if ptyBin != "" && createdHandle != "" {
+		// Close the created tab so `RetireIdle` can retire the test `orca-terminal-host` cleanly!
+		var closeRes map[string]any
+		callMobile("m-close-term", "session.tabs.close", map[string]any{
+			"worktree": "id:" + rowMap["worktreeId"].(string),
+			"tabId":    createdTabID,
+			"reason":   "user",
+		}, &closeRes)
+	}
+
+	// Also verify `agent.launchReplay` with Mobile's `intent` envelope returns canonical `AgentLaunchResult`.
+	var launchRes struct {
+		Outcome struct {
+			Kind      string `json:"kind"`
+			SessionID string `json:"sessionId"`
+			Handle    string `json:"handle"`
+		} `json:"outcome"`
+		WorktreeID string `json:"worktreeId"`
+		Receipt    struct {
+			Mode   string `json:"mode"`
+			Reason string `json:"reason"`
+		} `json:"receipt"`
+	}
+	// Drain any `m-sub-tabs` updated push alongside `m-launch` by reading until `m-launch` arrives!
+	launchReqRaw, _ := json.Marshal(map[string]any{
+		"id":          "m-launch",
+		"deviceToken": decoded.DeviceToken,
+		"method":      "agent.launchReplay",
+		"params": map[string]any{
+			"operationId": "op-mobile-launch-1",
+			"intent": map[string]any{
+				"agent":   "claude",
+				"surface": "chat",
+				"target": map[string]any{
+					"kind":     "existing",
+					"worktree": "id:" + rowMap["worktreeId"].(string),
+				},
+			},
+		},
+	})
+	encLaunch, _ := mobSess.SealText(string(launchReqRaw))
+	if err := wsConn.Write(ctx, websocket.MessageText, []byte(encLaunch)); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		_, frame, rErr := wsConn.Read(ctx)
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		plain, oErr := mobSess.OpenText(string(frame))
+		if oErr != nil {
+			t.Fatal(oErr)
+		}
+		var resp orcarpc.Response
+		if err := json.Unmarshal([]byte(plain), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.ID == "m-launch" {
+			if !resp.OK {
+				t.Fatalf("agent.launchReplay failed: %+v", resp.Error)
+			}
+			if err := json.Unmarshal(resp.Result, &launchRes); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if launchRes.Outcome.Kind != "structured" || launchRes.Outcome.Handle == "" || launchRes.WorktreeID != rowMap["worktreeId"] || launchRes.Receipt.Mode != "structured" {
+		t.Fatalf("unexpected agent.launchReplay result: %+v", launchRes)
 	}
 	wsConn.CloseNow()
 

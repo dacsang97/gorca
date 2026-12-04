@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -74,6 +75,18 @@ type runtimeServer struct {
 	bundleCacheSize    int64
 	bundleCacheValid   bool
 	bundleVerdicts     map[string]bundleAssetVerdict
+
+	tabSnapVersion atomic.Int64
+	tabSubsMu      sync.Mutex
+	tabSubs        []*sessionTabSubscriber
+}
+
+type sessionTabSubscriber struct {
+	conn     *paired.Connection
+	reqID    string
+	subID    string
+	worktree string
+	all      bool
 }
 
 // RunOptions configures candidate runtime startup, migration, and WebSocket listener behavior.
@@ -246,6 +259,8 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	if terminal != nil {
 		terminal.server = s
 	}
+	s.catalog.server = s
+	s.tabSnapVersion.Store(1)
 	s.portForwards = newPortForwardHub(s)
 	s.agentSessions = newAgentSessionManager(s)
 	if opts.ProjectRoot != "" {
@@ -543,15 +558,23 @@ func removeRuntimeMetadataIfOwned(root, runtimeID string) {
 }
 
 func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+	started := time.Now()
 	if rpcErr := s.checkRuntimeSourceFence(req.ExpectedRuntimeSource); rpcErr != nil {
+		s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
 		return nil, rpcErr
 	}
+	var (
+		out    any
+		rpcErr *orcarpc.RPCError
+	)
 	switch req.Method {
 	case "pairing.createOffer", "pairing.listDevices", "pairing.revokeDevice", "pairing.getDirectEndpoints", "pairing.getEndpoints", "profile.rollbackCutover":
-		return s.dispatchOwnerPairing(ctx, req)
+		out, rpcErr = s.dispatchOwnerPairing(ctx, req)
 	default:
-		return s.dispatch(ctx, nil, req)
+		out, rpcErr = s.dispatch(ctx, nil, req)
 	}
+	s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
+	return out, rpcErr
 }
 
 func (s *runtimeServer) servePairedAsync(ctx context.Context, c *paired.Connection, sem chan struct{}, payload []byte) ([]byte, error) {
@@ -590,11 +613,14 @@ func (s *runtimeServer) servePaired(ctx context.Context, c *paired.Connection, p
 	}
 
 	if rpcErr := s.validatePairedEnvelope(&principal, req); rpcErr != nil {
+		s.logRPCOutcome("paired", &principal, req.Method, req.Params, rpcErr, 0)
 		res.Error = rpcErr
 		return json.Marshal(res)
 	}
 
+	started := time.Now()
 	out, rpcErr := s.dispatch(ctx, &principal, req)
+	s.logRPCOutcome("paired", &principal, req.Method, req.Params, rpcErr, time.Since(started))
 	res.Error = rpcErr
 	if rpcErr == nil {
 		var err error

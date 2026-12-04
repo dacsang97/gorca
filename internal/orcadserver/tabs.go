@@ -10,6 +10,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -286,11 +287,311 @@ func (c catalog) savedTabsSnapshot(worktree string) orcarpc.SessionTabsSnapshot 
 		}
 		layout = savedLayout(&saved, allowed)
 	}
+
+	epoch := "saved"
+	snapVer := 1
+	if c.server != nil {
+		epoch = "gorca:" + c.server.id
+		if v := int(c.server.tabSnapVersion.Load()); v > 0 {
+			snapVer = v
+		}
+		items, groups, activeGroup, activeTab, activeType = c.attachLiveSurfacesToSnapshot(worktree, items, groups, activeGroup, activeTab, activeType)
+	}
+
 	return orcarpc.SessionTabsSnapshot{
-		Worktree: worktree, PublicationEpoch: "saved", SnapshotVersion: 1,
+		Worktree: worktree, PublicationEpoch: epoch, SnapshotVersion: snapVer,
 		ActiveGroupID: activeGroup, ActiveTabID: activeTab, ActiveTabType: activeType,
 		TabGroups: groups, TabGroupLayout: layout, Tabs: items,
 	}
+}
+
+func (c catalog) attachLiveSurfacesToSnapshot(
+	worktree string,
+	items []orcarpc.SessionTabItem,
+	groups []orcarpc.SessionTabGroup,
+	activeGroup, activeTab, activeType string,
+) ([]orcarpc.SessionTabItem, []orcarpc.SessionTabGroup, string, string, string) {
+	if c.server == nil {
+		return items, groups, activeGroup, activeTab, activeType
+	}
+
+	var liveTerms []orcarpc.TerminalInfo
+	if c.server.terminal != nil && c.server.terminal.host != nil {
+		if sessions, err := c.server.terminal.host.ListSessions(context.Background()); err == nil {
+			for _, sess := range sessions.Sessions {
+				if !sess.IsAlive {
+					continue
+				}
+				if rec, ok := c.server.terminal.record(sess); ok && workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) {
+					liveTerms = append(liveTerms, rec)
+				}
+			}
+		}
+	}
+
+	matchedHandles := make(map[string]bool, len(liveTerms))
+	for i := range items {
+		if items[i].Type != "terminal" {
+			continue
+		}
+		var matched *orcarpc.TerminalInfo
+		for j := range liveTerms {
+			rec := &liveTerms[j]
+			if !matchedHandles[rec.Handle] && (rec.TabID == items[i].ID || rec.LeafID == items[i].ID || rec.Handle == items[i].ID) {
+				matched = rec
+				break
+			}
+		}
+		// Materialize a fresh local PTY on demand for persisted terminal tabs in an active candidate store
+		// (e.g. a tab created before a daemon restart), while never reusing foreign imported handles.
+		if matched == nil && c.currentStore() != nil && c.server.terminal != nil && c.server.terminal.host != nil {
+			if spawned, rpcErr := c.spawnTabTerminal(context.Background(), worktree, items[i].ID, items[i].Title, "", "", "", nil); rpcErr == nil && spawned.Handle != "" {
+				matched = &spawned
+				liveTerms = append(liveTerms, spawned)
+			}
+		}
+		if matched != nil {
+			matchedHandles[matched.Handle] = true
+			items[i].ParentTabID = items[i].ID
+			items[i].LeafID = items[i].ID
+			items[i].PtyID = matched.Handle
+			items[i].IncarnationID = matched.IncarnationID
+			items[i].Terminal = matched.Handle
+			items[i].Status = "ready"
+			items[i].SavedOnly = false
+			if matched.Title != "" && items[i].CustomTitle == "" {
+				items[i].Title = matched.Title
+			}
+		}
+	}
+
+	// Surface any standalone live PTYs created directly via `terminal.create` for this worktree.
+	for _, rec := range liveTerms {
+		if matchedHandles[rec.Handle] {
+			continue
+		}
+		tabID := firstNonempty(rec.TabID, rec.Handle)
+		items = append(items, orcarpc.SessionTabItem{
+			Type:          "terminal",
+			ID:            tabID,
+			Title:         firstNonempty(rec.Title, "Terminal"),
+			ParentTabID:   tabID,
+			LeafID:        firstNonempty(rec.LeafID, tabID),
+			PtyID:         rec.Handle,
+			IncarnationID: rec.IncarnationID,
+			Terminal:      rec.Handle,
+			Status:        "ready",
+			IsActive:      activeTab == "" && len(items) == 0,
+		})
+	}
+
+	// Surface structured `agentSession` chats belonging to this worktree if not already listed.
+	if c.server.agentSessions != nil {
+		listedSessions := make(map[string]bool, len(items))
+		for _, it := range items {
+			if it.SessionID != "" {
+				listedSessions[it.SessionID] = true
+			}
+		}
+		c.server.agentSessions.mu.Lock()
+		for _, rec := range c.server.agentSessions.sessions {
+			if workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) && !listedSessions[rec.SessionID] {
+				items = append(items, orcarpc.SessionTabItem{
+					Type:      "agent-session",
+					ID:        rec.SessionID,
+					Title:     firstNonempty(rec.Title, "Chat"),
+					SessionID: rec.SessionID,
+					Agent:     firstNonempty(rec.Agent, "claude"),
+					IsActive:  activeTab == "" && len(items) == 0,
+				})
+			}
+		}
+		c.server.agentSessions.mu.Unlock()
+	}
+
+	if activeTab == "" && len(items) > 0 {
+		activeTab = items[len(items)-1].ID
+		items[len(items)-1].IsActive = true
+		activeType = items[len(items)-1].Type
+	}
+	if len(groups) == 0 && len(items) > 0 {
+		order := make([]string, len(items))
+		for i, it := range items {
+			order[i] = it.ID
+		}
+		groups = []orcarpc.SessionTabGroup{{
+			ID:          "default",
+			ActiveTabID: activeTab,
+			TabOrder:    order,
+		}}
+		activeGroup = "default"
+	}
+	return items, groups, activeGroup, activeTab, activeType
+}
+
+func (c catalog) spawnTabTerminal(
+	ctx context.Context,
+	worktree string,
+	tabID string,
+	title string,
+	shellOverride string,
+	command string,
+	cwdOverride string,
+	extraEnv map[string]string,
+) (orcarpc.TerminalInfo, *orcarpc.RPCError) {
+	if c.server == nil || c.server.terminal == nil || c.server.terminal.host == nil {
+		return orcarpc.TerminalInfo{}, nil
+	}
+	createParams := orcarpc.TerminalCreateParams{
+		Worktree: "id:" + strings.TrimPrefix(worktree, "id:"),
+		Cwd:      cwdOverride,
+		Shell:    shellOverride,
+		Title:    firstNonempty(title, "Terminal"),
+		Command:  command,
+		TabID:    tabID,
+		LeafID:   tabID,
+		Env:      extraEnv,
+	}
+	rawParams, _ := json.Marshal(createParams)
+	out, rpcErr := c.server.terminal.dispatch(ctx, nil, localrpc.Request{
+		ID:     "tab-pty-" + tabID,
+		Method: "terminal.create",
+		Params: rawParams,
+	}, c)
+	if rpcErr != nil {
+		return orcarpc.TerminalInfo{}, rpcErr
+	}
+	if m, ok := out.(map[string]any); ok {
+		if rec, ok := m["terminal"].(orcarpc.TerminalInfo); ok {
+			return rec, nil
+		}
+	}
+	return orcarpc.TerminalInfo{}, nil
+}
+
+func (c catalog) closeTabTerminals(ctx context.Context, tabID string) {
+	if c.server == nil || c.server.terminal == nil || c.server.terminal.host == nil || tabID == "" {
+		return
+	}
+	sessions, err := c.server.terminal.host.ListSessions(ctx)
+	if err != nil {
+		return
+	}
+	for _, sess := range sessions.Sessions {
+		if !sess.IsAlive {
+			continue
+		}
+		if rec, ok := c.server.terminal.record(sess); ok {
+			if rec.TabID == tabID || rec.LeafID == tabID || rec.Handle == tabID {
+				closeParams, _ := json.Marshal(map[string]string{"terminal": rec.Handle})
+				_, _ = c.server.terminal.dispatch(ctx, nil, localrpc.Request{
+					ID:     "tab-close-" + rec.Handle,
+					Method: "terminal.close",
+					Params: closeParams,
+				}, c)
+			}
+		}
+	}
+}
+
+func (s *runtimeServer) registerSessionTabSubscriber(conn *paired.Connection, reqID, subID, worktree string, all bool) {
+	if s == nil || conn == nil {
+		return
+	}
+	sub := &sessionTabSubscriber{
+		conn:     conn,
+		reqID:    reqID,
+		subID:    subID,
+		worktree: worktree,
+		all:      all,
+	}
+	s.tabSubsMu.Lock()
+	s.tabSubs = append(s.tabSubs, sub)
+	s.tabSubsMu.Unlock()
+
+	go func() {
+		<-conn.Context().Done()
+		s.tabSubsMu.Lock()
+		kept := s.tabSubs[:0]
+		for _, existing := range s.tabSubs {
+			if existing != sub {
+				kept = append(kept, existing)
+			}
+		}
+		s.tabSubs = kept
+		s.tabSubsMu.Unlock()
+	}()
+}
+
+func (s *runtimeServer) broadcastSessionTabsUpdated(worktree string) int {
+	if s == nil {
+		return 1
+	}
+	ver := int(s.tabSnapVersion.Add(1))
+	s.tabSubsMu.Lock()
+	subs := make([]*sessionTabSubscriber, len(s.tabSubs))
+	copy(subs, s.tabSubs)
+	s.tabSubsMu.Unlock()
+	if len(subs) == 0 {
+		return ver
+	}
+
+	snap := s.catalog.savedTabsSnapshot(worktree)
+	var snapMap map[string]any
+	if rawSnap, err := json.Marshal(snap); err == nil {
+		_ = json.Unmarshal(rawSnap, &snapMap)
+	}
+	if snapMap == nil {
+		snapMap = map[string]any{}
+	}
+	snapMap["type"] = "updated"
+	snapMap["snapshot"] = snap
+
+	for _, sub := range subs {
+		if sub.conn == nil || sub.conn.Context().Err() != nil {
+			continue
+		}
+		if sub.all {
+			keys := s.catalog.savedTabWorktrees()
+			snaps := make([]orcarpc.SessionTabsSnapshot, 0, len(keys))
+			for _, k := range keys {
+				snaps = append(snaps, s.catalog.savedTabsSnapshot(k))
+			}
+			updJSON, _ := json.Marshal(map[string]any{
+				"type":           "updated",
+				"subscriptionId": sub.subID,
+				"snapshots":      snaps,
+				"worktree":       worktree,
+				"snapshot":       snap,
+			})
+			b, _ := json.Marshal(orcarpc.Response{
+				ID:        sub.reqID,
+				OK:        true,
+				Streaming: true,
+				Result:    updJSON,
+				Meta:      &orcarpc.EnvelopeMeta{RuntimeID: s.id},
+			})
+			_ = sub.conn.SendText(sub.conn.Context(), b)
+			continue
+		}
+		if workspace.WorktreeIDsEqual(sub.worktree, worktree) {
+			frame := make(map[string]any, len(snapMap)+1)
+			for k, v := range snapMap {
+				frame[k] = v
+			}
+			frame["subscriptionId"] = sub.subID
+			updJSON, _ := json.Marshal(frame)
+			b, _ := json.Marshal(orcarpc.Response{
+				ID:        sub.reqID,
+				OK:        true,
+				Streaming: true,
+				Result:    updJSON,
+				Meta:      &orcarpc.EnvelopeMeta{RuntimeID: s.id},
+			})
+			_ = sub.conn.SendText(sub.conn.Context(), b)
+		}
+	}
+	return ver
 }
 
 func savedTabItem(
@@ -445,6 +746,9 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
+	if c.server != nil {
+		c.server.broadcastSessionTabsUpdated(wt)
+	}
 	return c.savedTabsSnapshot(wt), nil
 }
 
@@ -506,7 +810,11 @@ func (c catalog) mutateCloseTab(ctx context.Context, rawParams json.RawMessage) 
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
-	return map[string]any{"closed": true}, nil
+	c.closeTabTerminals(ctx, p.TabID)
+	if c.server != nil {
+		c.server.broadcastSessionTabsUpdated(wt)
+	}
+	return map[string]any{"closed": true, "retirementConfirmed": true}, nil
 }
 
 func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
@@ -515,9 +823,17 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		return nil, rpcError("migration_required", "Complete profile migration before creating tabs")
 	}
 	var p struct {
-		Worktree      string `json:"worktree"`
-		TargetGroupID string `json:"targetGroupId"`
-		Activate      bool   `json:"activate"`
+		Worktree      string            `json:"worktree"`
+		TargetGroupID string            `json:"targetGroupId"`
+		AfterTabID    string            `json:"afterTabId"`
+		Command       string            `json:"command"`
+		Shell         string            `json:"shell"`
+		Cwd           string            `json:"cwd"`
+		Title         string            `json:"title"`
+		Agent         string            `json:"agent"`
+		Env           map[string]string `json:"env"`
+		Activate      *bool             `json:"activate"`
+		Select        *bool             `json:"select"`
 	}
 	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" {
 		return nil, rpcError("invalid_argument", "worktree is required")
@@ -527,9 +843,41 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	entityID, _ := orcad.NewUUIDv4()
 	nowMS := float64(time.Now().UnixMilli())
 
+	cmdStr := strings.TrimSpace(p.Command)
+	if cmdStr == "" && strings.TrimSpace(p.Agent) != "" {
+		cmdStr = strings.TrimSpace(p.Agent)
+	}
+	title := strings.TrimSpace(p.Title)
+	if title == "" {
+		if strings.TrimSpace(p.Agent) != "" {
+			title = strings.ToUpper(p.Agent[:1]) + p.Agent[1:]
+		} else {
+			title = "Terminal"
+		}
+	}
+	makeActive := true
+	if p.Activate != nil || p.Select != nil {
+		act := p.Activate != nil && *p.Activate
+		sel := p.Select != nil && *p.Select
+		makeActive = act || sel
+	}
+
+	// Spawn a live PTY immediately when the runtime's native terminal host is running!
+	var spawned orcarpc.TerminalInfo
+	if c.server != nil && c.server.terminal != nil && c.server.terminal.host != nil {
+		var ptyErr *orcarpc.RPCError
+		spawned, ptyErr = c.spawnTabTerminal(ctx, wt, tabID, title, p.Shell, cmdStr, p.Cwd, p.Env)
+		if ptyErr != nil {
+			return nil, ptyErr
+		}
+		if spawned.Handle != "" {
+			entityID = spawned.Handle
+		}
+	}
+
 	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		sess := parseRawSessionMap(cur["workspaceSession"])
-		groupID := ensureWorktreeGroup(sess, wt, p.TargetGroupID, tabID, p.Activate)
+		groupID := ensureWorktreeGroup(sess, wt, p.TargetGroupID, tabID, makeActive)
 
 		var terms map[string][]profile.SessionTerminalTab
 		_ = json.Unmarshal(sess["tabsByWorktree"], &terms)
@@ -539,7 +887,7 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		terms[wt] = append(terms[wt], profile.SessionTerminalTab{
 			ID:         entityID,
 			WorktreeID: wt,
-			Title:      "Terminal",
+			Title:      title,
 		})
 		sess["tabsByWorktree"], _ = json.Marshal(terms)
 
@@ -554,12 +902,12 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 			GroupID:     groupID,
 			WorktreeID:  wt,
 			ContentType: "terminal",
-			Label:       "Terminal",
+			Label:       title,
 			SortOrder:   float64(len(unified[wt])),
 			CreatedAt:   nowMS,
 		})
 		sess["unifiedTabs"], _ = json.Marshal(unified)
-		if p.Activate {
+		if makeActive {
 			setNestedStringMapEntry(sess, "activeTabIdByWorktree", wt, tabID)
 			setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groupID)
 			setNestedStringMapEntry(sess, "activeTabTypeByWorktree", wt, "terminal")
@@ -568,15 +916,40 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
 	})
 	if err != nil {
+		if spawned.Handle != "" {
+			c.closeTabTerminals(ctx, tabID)
+		}
 		return nil, rpcError("runtime_error", err.Error())
 	}
+
+	epoch := "saved"
+	snapVer := 1
+	if c.server != nil {
+		epoch = "gorca:" + c.server.id
+		snapVer = c.server.broadcastSessionTabsUpdated(wt)
+	}
+
+	tabItem := orcarpc.SessionTabItem{
+		Type:     "terminal",
+		ID:       tabID,
+		Title:    title,
+		IsActive: makeActive,
+	}
+	if spawned.Handle != "" {
+		tabItem.ParentTabID = tabID
+		tabItem.LeafID = tabID
+		tabItem.PtyID = spawned.Handle
+		tabItem.IncarnationID = spawned.IncarnationID
+		tabItem.Terminal = spawned.Handle
+		tabItem.Status = "ready"
+	} else {
+		tabItem.SavedOnly = true
+	}
+
 	return map[string]any{
-		"tab": orcarpc.SessionTabItem{
-			Type:     "terminal",
-			ID:       tabID,
-			Title:    "Terminal",
-			IsActive: p.Activate,
-		},
+		"tab":              tabItem,
+		"publicationEpoch": epoch,
+		"snapshotVersion":  snapVer,
 	}, nil
 }
 

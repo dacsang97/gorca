@@ -38,11 +38,14 @@ type BrowserPageItem struct {
 type SessionTabItem struct {
 	Type               string              `json:"type"` // "terminal" | "file" | "markdown" | "agent-session" | "browser"
 	ID                 string              `json:"id"`
-	Title              string              `json:"title,omitempty"`
+	Title              string              `json:"title"`
 	CustomTitle        string              `json:"customTitle,omitempty"`
 	ParentTabID        string              `json:"parentTabId,omitempty"`
 	LeafID             string              `json:"leafId,omitempty"`
 	PtyID              string              `json:"ptyId,omitempty"`
+	IncarnationID      string              `json:"incarnationId,omitempty"`
+	Terminal           string              `json:"terminal,omitempty"`
+	Status             string              `json:"status,omitempty"` // "ready" | "pending-handle"
 	FilePath           string              `json:"filePath,omitempty"`
 	RelativePath       string              `json:"relativePath,omitempty"`
 	Mode               string              `json:"mode,omitempty"`       // "edit" | "diff" | "markdown-preview"
@@ -55,7 +58,7 @@ type SessionTabItem struct {
 	Pages              []BrowserPageItem   `json:"pages,omitempty"`
 	DocLocation        *BrowserDocLocation `json:"docLocation,omitempty"`
 	IsDirty            bool                `json:"isDirty,omitempty"`
-	IsActive           bool                `json:"isActive,omitempty"`
+	IsActive           bool                `json:"isActive"`
 	SavedOnly          bool                `json:"savedOnly,omitempty"` // metadata imported without an activatable runtime session
 }
 

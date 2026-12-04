@@ -31,6 +31,7 @@ type catalogState struct {
 }
 
 type catalog struct {
+	server   *runtimeServer
 	imported profile.Workspace
 	repos    []orcarpc.RepoInfo
 	state    *catalogState

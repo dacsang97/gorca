@@ -3154,30 +3154,152 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 
 	case "agent.launch", "agent.launchReplay":
 		var p struct {
-			Worktree string            `json:"worktree"`
-			Agent    string            `json:"agent"`
-			Prompt   string            `json:"prompt"`
-			Options  map[string]string `json:"options"`
+			OperationID string            `json:"operationId"`
+			Worktree    string            `json:"worktree"`
+			Agent       string            `json:"agent"`
+			Prompt      string            `json:"prompt"`
+			Options     map[string]string `json:"options"`
+			Intent      *struct {
+				Agent             string            `json:"agent"`
+				Surface           string            `json:"surface"`
+				NativeChatDefault *bool             `json:"nativeChatDefault"`
+				SessionID         string            `json:"sessionId"`
+				PaneKey           string            `json:"paneKey"`
+				Cwd               string            `json:"cwd"`
+				AccountEnv        map[string]string `json:"accountEnv"`
+				Target            struct {
+					Kind     string `json:"kind"`
+					Worktree string `json:"worktree"`
+				} `json:"target"`
+				Prompt *struct {
+					Text     string `json:"text"`
+					Delivery string `json:"delivery"`
+				} `json:"prompt"`
+				ChatOptions map[string]string `json:"chatOptions"`
+			} `json:"intent"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid agent.launch parameters"), true
 		}
-		ag := firstNonempty(p.Agent, "claude")
+
+		wtSel := p.Worktree
+		ag := p.Agent
+		promptText := p.Prompt
+		promptDelivery := "submit"
+		surface := ""
+		var nativeChatDefault *bool
+		reservedSID := ""
+		cwdOverride := ""
+		opts := p.Options
+
+		if p.Intent != nil {
+			if p.Intent.Target.Worktree != "" {
+				wtSel = p.Intent.Target.Worktree
+			}
+			if p.Intent.Agent != "" {
+				ag = p.Intent.Agent
+			}
+			surface = p.Intent.Surface
+			nativeChatDefault = p.Intent.NativeChatDefault
+			reservedSID = p.Intent.SessionID
+			cwdOverride = p.Intent.Cwd
+			if p.Intent.Prompt != nil {
+				promptText = p.Intent.Prompt.Text
+				if p.Intent.Prompt.Delivery != "" {
+					promptDelivery = p.Intent.Prompt.Delivery
+				}
+			}
+			if len(p.Intent.ChatOptions) > 0 && len(opts) == 0 {
+				opts = p.Intent.ChatOptions
+			}
+		}
+		ag = firstNonempty(ag, "claude")
+		wtClean := strings.TrimPrefix(wtSel, "id:")
+		if m.server != nil {
+			if resolvedWT, wErr := m.server.catalog.resolveWorktree(ctx, wtClean); wErr == nil && resolvedWT.ID != "" {
+				wtClean = resolvedWT.ID
+			}
+		}
+
+		wantTerminal := surface == "terminal" ||
+			(surface == "" && nativeChatDefault != nil && !*nativeChatDefault) ||
+			(ag != "claude" && ag != "codex")
+
+		if wantTerminal && m.server != nil {
+			createTabRaw, _ := json.Marshal(map[string]any{
+				"worktree": "id:" + wtClean,
+				"agent":    ag,
+				"cwd":      cwdOverride,
+				"select":   true,
+			})
+			tabOut, tabErr := m.server.catalog.mutateCreateTerminalTab(ctx, createTabRaw)
+			if tabErr != nil {
+				return nil, tabErr, true
+			}
+			tabMap, _ := tabOut.(map[string]any)
+			createdTab, _ := tabMap["tab"].(orcarpc.SessionTabItem)
+			if strings.TrimSpace(promptText) != "" && createdTab.Terminal != "" && promptDelivery == "submit" && m.server.terminal != nil {
+				sendRaw, _ := json.Marshal(map[string]any{
+					"terminal": createdTab.Terminal,
+					"text":     promptText,
+					"enter":    true,
+				})
+				_, _ = m.server.terminal.dispatch(ctx, principal, localrpc.Request{
+					ID:     req.ID + "-prompt",
+					Method: "terminal.send",
+					Params: sendRaw,
+				}, m.server.catalog)
+			}
+			preferred := "terminal"
+			reason := "user_default"
+			if surface == "terminal" {
+				reason = "requested"
+			} else if ag != "claude" && ag != "codex" {
+				reason = "agent_without_structured_session"
+			}
+			resp := map[string]any{
+				"outcome": map[string]any{
+					"kind":    "terminal",
+					"handle":  createdTab.Terminal,
+					"paneKey": createdTab.ID + ":" + createdTab.ID,
+				},
+				"worktreeId": wtClean,
+				"receipt": map[string]any{
+					"mode":      "terminal",
+					"preferred": preferred,
+					"reason":    reason,
+					"detail":    "Started agent in terminal.",
+				},
+			}
+			if strings.TrimSpace(promptText) != "" {
+				resp["prompt"] = map[string]any{
+					"delivery": promptDelivery,
+					"outcome":  "handed-to-terminal",
+				}
+			}
+			return resp, nil, true
+		}
+
 		u, _ := orcad.NewUUIDv4()
-		sid := "sess_" + strings.ReplaceAll(u, "-", "")
+		sid := reservedSID
+		if sid == "" {
+			sid = "sess_" + strings.ReplaceAll(u, "-", "")
+		}
+		opID := firstNonempty(p.OperationID, "op_"+sid)
+		msgID := "msg_" + u[:12]
 		createParams := map[string]any{
 			"envelope": map[string]any{
 				"sessionId":         sid,
-				"clientOperationId": "op_" + sid,
+				"clientOperationId": opID,
 			},
-			"worktree": p.Worktree,
+			"worktree": wtSel,
 			"agent":    ag,
-			"options":  p.Options,
+			"options":  opts,
 		}
-		if strings.TrimSpace(p.Prompt) != "" {
+		if strings.TrimSpace(promptText) != "" {
 			createParams["firstMessage"] = map[string]any{
-				"clientMessageId": "msg_" + u[:12],
-				"body":            map[string]any{"text": p.Prompt},
+				"clientMessageId": msgID,
+				"body":            map[string]any{"text": promptText},
 			}
 		}
 		out, rpcErr, _ := m.dispatch(ctx, principal, localrpc.Request{
@@ -3188,11 +3310,34 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		if rpcErr != nil {
 			return nil, rpcErr, true
 		}
-		return map[string]any{
-			"outcome":   map[string]any{"kind": "structured", "sessionId": sid},
-			"sessionId": sid,
-			"result":    out,
-		}, nil, true
+		if m.server != nil {
+			m.server.broadcastSessionTabsUpdated(wtClean)
+		}
+		resp := map[string]any{
+			"outcome": map[string]any{
+				"kind":      "structured",
+				"sessionId": sid,
+				"handle":    sid,
+				"tabId":     sid,
+			},
+			"worktreeId": wtClean,
+			"sessionId":  sid,
+			"result":     out,
+			"receipt": map[string]any{
+				"mode":      "structured",
+				"preferred": "structured",
+				"reason":    "user_default",
+				"detail":    "Started structured chat session.",
+			},
+		}
+		if strings.TrimSpace(promptText) != "" {
+			resp["prompt"] = map[string]any{
+				"delivery":  promptDelivery,
+				"outcome":   "journaled",
+				"messageId": msgID,
+			}
+		}
+		return resp, nil, true
 
 	case "aiVault.listSessions", "aiVault.searchSessions":
 		var p struct {

@@ -130,6 +130,8 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 		record := orcarpc.TerminalInfo{
 			Handle:     handle,
 			PtyID:      handle,
+			TabID:      p.TabID,
+			LeafID:     firstNonempty(p.LeafID, p.TabID),
 			Cwd:        cwd,
 			WorktreeID: worktreeID,
 			Title:      p.Title,
@@ -152,6 +154,14 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 			Env:           envMap,
 		})
 		if err != nil {
+			if t.server != nil {
+				t.server.logDiag("pty_error", map[string]any{
+					"op":     "CreateOrAttach",
+					"handle": handle,
+					"cwd":    cwd,
+					"error":  err.Error(),
+				})
+			}
 			if ctx.Err() == nil {
 				if _, rejected := err.(*ptyhost.RPCError); rejected {
 					_ = os.Remove(path)
@@ -175,6 +185,13 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 
 	sessions, err := t.host.ListSessions(ctx)
 	if err != nil {
+		if t.server != nil {
+			t.server.logDiag("pty_error", map[string]any{
+				"op":     "ListSessions",
+				"method": req.Method,
+				"error":  err.Error(),
+			})
+		}
 		return nil, ptyFailure(err)
 	}
 	if req.Method == "terminal.list" {

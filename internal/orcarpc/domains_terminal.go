@@ -40,6 +40,8 @@ type TerminalCreateParams struct {
 	Rows     int               `json:"rows,omitempty"`
 	Title    string            `json:"title,omitempty"`
 	Command  string            `json:"command,omitempty"`
+	TabID    string            `json:"tabId,omitempty"`
+	LeafID   string            `json:"leafId,omitempty"`
 	Env      map[string]string `json:"env,omitempty"`
 }
 

@@ -468,6 +468,7 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 		}
 	}
 	if !found {
+		m.server.logDiag("pty_error", map[string]any{"op": "terminal.subscribe", "handle": p.Terminal, "error": "terminal_not_found"})
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("terminal_not_found", "Terminal not found"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return c.SendText(ctx, b)
 	}
@@ -1140,6 +1141,8 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 		wt := m.server.catalog.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
 		snap := m.server.catalog.savedTabsSnapshot(wt)
 		subID, _ := orcad.NewUUIDv4()
+		m.server.registerSessionTabSubscriber(c, req.ID, subID, wt, false)
+		m.server.logDiag("tab_subscribe", map[string]any{"worktree": wt, "subId": subID, "tabs": len(snap.Tabs)})
 		var snapMap map[string]any
 		if rawSnap, err := json.Marshal(snap); err == nil {
 			_ = json.Unmarshal(rawSnap, &snapMap)
@@ -1161,6 +1164,7 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 			snaps = append(snaps, m.server.catalog.savedTabsSnapshot(k))
 		}
 		subID, _ := orcad.NewUUIDv4()
+		m.server.registerSessionTabSubscriber(c, req.ID, subID, "", true)
 		readyJSON, _ := json.Marshal(map[string]any{
 			"type":           "ready",
 			"subscriptionId": subID,
