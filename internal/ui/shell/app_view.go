@@ -1043,14 +1043,23 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
 		switch a.RightTab {
 		case RightTabFiles:
+			var activeFile string
+			paneID := a.Layout.FocusedPaneID
+			if a.Layout.ZoomedPaneID != "" {
+				paneID = a.Layout.ZoomedPaneID
+			}
+			if pane := a.Layout.FindPane(paneID); pane != nil && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
+				tab := pane.Tabs[pane.ActiveTab]
+				if tab.Kind == splittree.TabEditor && tab.WorktreeID == a.Explorer.CurrentWorktreeID() {
+					activeFile = tab.FilePath
+				}
+			}
 			explorer.RenderTree(c, a.Explorer, explorer.TreeCallbacks{
 				Palette:        p,
 				OnBrowseFolder: a.triggerBrowseProjectFolder,
-				OnLoadDir: func(wtID, dirPath string) {
-					go a.loadExplorerDir(wtID, dirPath)
-				},
-				OnRefresh: func(wtID string) {
-					go a.loadExplorerDir(wtID, "")
+				ActiveFile:     activeFile,
+				OnLoadDir: func(wtID, dirPath string, reload bool) {
+					go a.loadExplorerDir(wtID, dirPath, reload)
 				},
 				OnOpenFile: func(wtID, relPath string) {
 					a.openFileAsync(wtID, relPath, 0, 0)
@@ -1066,7 +1075,7 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 							if dir == "." {
 								dir = ""
 							}
-							a.loadExplorerDir(wtID, dir)
+							a.loadExplorerDir(wtID, dir, true)
 							a.openFileAsync(wtID, relPath, 0, 0)
 						}
 					}()
@@ -1082,7 +1091,7 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 							if dir == "." {
 								dir = ""
 							}
-							a.loadExplorerDir(wtID, dir)
+							a.loadExplorerDir(wtID, dir, true)
 						}
 					}()
 				},
@@ -1442,7 +1451,7 @@ func (a *App) activateWorktreeInfo(wt state.Worktree) {
 			_ = cl.WorktreeActivate(context.Background(), wtID)
 			a.hydrateWorktreeTerminals(context.Background(), cl, wtID)
 		}
-		a.loadExplorerDir(wtID, "")
+		a.loadExplorerDir(wtID, "", false)
 		a.refreshGitStatus(wtID)
 	}()
 }
@@ -1816,25 +1825,16 @@ func (a *App) fetchChatItemDetail(sessionID, itemID string) {
 	}
 }
 
-func (a *App) loadExplorerDir(wtID, dirPath string) {
+func (a *App) loadExplorerDir(wtID, dirPath string, reload bool) {
 	cl := a.Client()
 	if cl == nil || wtID == "" {
 		return
 	}
-	entries, err := cl.FilesReadDir(context.Background(), wtID, dirPath)
-	if err != nil {
-		if dirPath == "" || dirPath == "." {
-			a.Explorer.SetError(err.Error())
-			if a.Invalidate != nil {
-				a.Invalidate()
-			}
-		}
-		return
-	}
-	a.Explorer.SetEntries(dirPath, entries)
-	if a.Invalidate != nil {
-		a.Invalidate()
-	}
+	a.Explorer.LoadDirectory(wtID, dirPath, reload, func() ([]orcarpc.DirEntry, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return cl.FilesReadDir(ctx, wtID, dirPath)
+	}, a.Invalidate)
 }
 
 func (a *App) openFileAsync(wtID, relPath string, line, col int) {
@@ -1953,7 +1953,7 @@ func (a *App) refreshGitStatus(wtID string) {
 	}
 	if st, err := cl.GitStatus(context.Background(), wtID); err == nil {
 		a.GitPanel.Status = st
-		a.Explorer.SetGitStatus(st.Entries)
+		a.Explorer.SetGitStatus(wtID, st.Entries)
 	}
 	if branches, err := cl.GitLocalBranches(context.Background(), wtID); err == nil {
 		a.GitPanel.Branches = branches

@@ -48,8 +48,10 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	})
 
 	app := NewApp(store, nil, "")
-	app.Explorer.WorktreeID = "wt1"
-	app.Explorer.SetEntries("", []orcarpc.DirEntry{{Name: "main.go", Path: "main.go"}})
+	app.Explorer.ResetForWorktree("wt1", "gorca", "/work/gorca")
+	app.Explorer.LoadDirectory("wt1", "", false, func() ([]orcarpc.DirEntry, error) {
+		return []orcarpc.DirEntry{{Name: "main.go", Path: "main.go"}}, nil
+	}, nil)
 	app.Docs["wt1:main.go"] = editorpane.NewDocState("wt1", "main.go", "package main\nfunc main(){}\n", "h1", 1, false, 27)
 	app.Chats["c1"] = chatpane.NewSessionState("c1", "wt1", "claude")
 	app.Diffs["wt1:main.go:false"] = gitpane.NewDiffReviewState("wt1", "local", "main.go", false, &orcarpc.GitDiffResult{
