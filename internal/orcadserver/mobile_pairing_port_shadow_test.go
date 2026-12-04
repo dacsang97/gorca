@@ -53,12 +53,12 @@ func TestMobilePairingSkipsShadowedPortsAndSelfVerifiesEndpointKey(t *testing.T)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	fakeHome := makeShortPhase6Dir(t, "gp-qr-home-")
+	fakeHome := makeShortTestDir(t, "gp-qr-home-")
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("APPDATA", fakeHome)
 
 	// 1. Expired or near-expiry unscanned mobile offers are never reused by CreateOffer.
-	regDir := makeShortPhase6Dir(t, "gp-qr-exp-")
+	regDir := makeShortTestDir(t, "gp-qr-exp-")
 	ident, err := paired.LoadOrCreateHostIdentity(regDir)
 	if err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestMobilePairingSkipsShadowedPortsAndSelfVerifiesEndpointKey(t *testing.T)
 	}
 	if shadowLn != nil {
 		defer shadowLn.Close()
-		candDir := makeShortPhase6Dir(t, "gp-qr-lad-")
+		candDir := makeShortTestDir(t, "gp-qr-lad-")
 		_ = orcad.WritePrivateFileAtomic(filepath.Join(candDir, paired.FallbackPortFileName), []byte(`{"port":`+strconv.Itoa(shadowPort)+`}`))
 		dynLn, oErr := paired.OpenHostListener(candDir, paired.ListenerOptions{HasNetDevices: true})
 		if oErr != nil {

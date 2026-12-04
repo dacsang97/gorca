@@ -169,7 +169,7 @@ func LoadDeviceRegistry(root string) (*DeviceRegistry, error) {
 func (r *DeviceRegistry) loadInitialLocked() error {
 	st, err := os.Lstat(r.path)
 	if errors.Is(err, os.ErrNotExist) {
-		// Upgrade Phase 2 `candidate-host-state.json` local device token if present.
+		// Upgrade legacy `candidate-host-state.json` local device token if present.
 		legacyPath := filepath.Join(r.root, "candidate-host-state.json")
 		if rawLeg, lErr := os.ReadFile(legacyPath); lErr == nil {
 			var leg struct {

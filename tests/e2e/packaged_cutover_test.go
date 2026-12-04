@@ -72,9 +72,9 @@ func copyFileAndSigHash(t *testing.T, src, dst string, mode os.FileMode) string 
 	return sigSHA
 }
 
-func stageVerifiedPhase6Bundle(t *testing.T, resRoot string) orcad.NativeOrcadBundle {
+func stageVerifiedNativeBundle(t *testing.T, resRoot string) orcad.NativeOrcadBundle {
 	t.Helper()
-	orcadBin, orcaBin, ptyBin, watcherBin := resolvePhase5Binaries(t)
+	orcadBin, orcaBin, ptyBin, watcherBin := resolveTestRuntimeBinaries(t)
 	orcadDir := filepath.Join(resRoot, "orcad")
 	if err := os.MkdirAll(orcadDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func stageVerifiedPhase6Bundle(t *testing.T, resRoot string) orcad.NativeOrcadBu
 	return verified
 }
 
-// TestPhase6PackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree exercises the full Phase 6
+// TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree exercises the full
 // packaged supervisor + confirmed cutover contract end-to-end:
 //  1. Verified SHA-256-sealed native bundle (`orcad` + `orca` + `orca-terminal-host` + `orca-sidecar`, zero Node/Bun).
 //  2. Confirmed cutover from a realistic SQLite v3 installed-Orca profile preserving local workspaces, tabs,
@@ -116,7 +116,7 @@ func stageVerifiedPhase6Bundle(t *testing.T, resRoot string) orcad.NativeOrcadBu
 //  4. Quitting MyGo UI (`Supervisor.Stop()`) leaves Go `orcad`, active Rust PTY shells, and paired Mobile/Desktop live!
 //  5. Native profile-scoped `orca` CLI invoked inside the live shell PTY talks to Go `orcad`, and process-tree audit
 //     confirms zero `node`/`bun`/`electron` processes!
-func TestPhase6PackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T) {
+func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
@@ -126,7 +126,7 @@ func TestPhase6PackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *test
 	t.Setenv("ORCA_USER_DATA", filepath.Join(base, "empty"))
 	t.Setenv("ORCA_USER_DATA_PATH", filepath.Join(base, "empty"))
 	resRoot := filepath.Join(base, "bundle-resources")
-	bundle := stageVerifiedPhase6Bundle(t, resRoot)
+	bundle := stageVerifiedNativeBundle(t, resRoot)
 
 	// 1. Start a remote Go `orcad` acting as a saved outgoing Remote Orca Server + local TCP echo service on that remote!
 	echoLn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -341,7 +341,7 @@ func TestPhase6PackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *test
 	t.Setenv("ORCA_USER_DATA", srcOrca)
 	t.Setenv("ORCA_USER_DATA_PATH", srcOrca)
 
-	// Perform confirmed cutover into `candRoot` BEFORE starting the listener (matching Phase 6 Step 2)!
+	// Perform confirmed cutover into `candRoot` BEFORE starting the listener!
 	if _, err := profile.ImportFromOrcaSource(ctx, profile.ImportOptions{
 		SourceRoot:            srcOrca,
 		CandidateRoot:         candRoot,
@@ -501,7 +501,7 @@ func TestPhase6PackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *test
 	assertZeroNodeBunElectronChildren(t, ctx, rtInfo.PID)
 }
 
-// TestPhase6RealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind proves:
+// TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind proves:
 //  1. When a real MyGo UI child process calls `Supervisor.Start(ctx)` (`BindModeAuto`) and then terminates
 //     via `os.Exit(0)`, the detached Go `orcad` survives with ZERO `SIGPIPE` / pipe coupling!
 //  2. On first packaged boot when an installed Orca profile exists, `orcad` starts in `migrationRequired: true`
@@ -509,7 +509,7 @@ func TestPhase6PackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *test
 //  3. Invoking `profile.runImport(confirmCutover: true)` performs the full continuity cutover AND dynamically rebinds
 //     `orcad` onto source Orca's port so pre-paired Mobile/Desktop clients connect immediately with zero re-pairing!
 //  4. Invoking `profile.rollbackCutover` restores source Orca AND releases source Orca's port immediately!
-func TestPhase6RealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind(t *testing.T) {
+func TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -517,7 +517,7 @@ func TestPhase6RealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind(t
 	t.Setenv("HOME", base)
 	t.Setenv("APPDATA", base)
 	resRoot := filepath.Join(base, "bundle-res")
-	bundle := stageVerifiedPhase6Bundle(t, resRoot)
+	bundle := stageVerifiedNativeBundle(t, resRoot)
 
 	// Seed installed Orca profile at default platform path inside `base` with a pre-paired Mobile device on `srcPort`!
 	var srcOrca string
@@ -567,7 +567,7 @@ func TestPhase6RealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind(t
 
 	// Spawn a REAL child process that starts `orcad` via `Supervisor` (`BindModeAuto`, `RequireSignedManifest: true`)
 	// and immediately exits via `os.Exit(0)`!
-	uiCmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPhase6HelperSupervisorLauncherProcess$")
+	uiCmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHelperSupervisorLauncherProcess$")
 	uiCmd.Env = append(os.Environ(),
 		"HOME="+base,
 		"APPDATA="+base,
@@ -638,7 +638,7 @@ func TestPhase6RealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind(t
 	_ = reclaimLn.Close()
 }
 
-func TestPhase6HelperSupervisorLauncherProcess(t *testing.T) {
+func TestHelperSupervisorLauncherProcess(t *testing.T) {
 	candRoot := os.Getenv("GORCA_P6_HELPER_CAND")
 	resRoot := os.Getenv("GORCA_P6_HELPER_RES")
 	if candRoot == "" || resRoot == "" {

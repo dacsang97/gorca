@@ -24,7 +24,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 )
 
-func makeShortPhase6Dir(t *testing.T, prefix string) string {
+func makeShortTestDir(t *testing.T, prefix string) string {
 	t.Helper()
 	base := ""
 	if runtime.GOOS != "windows" {
@@ -191,9 +191,9 @@ func startInProcessMockStockPtyDaemon(t *testing.T, sourceRoot string, wireVer i
 	return retiredCh, func() { _ = ln.Close() }
 }
 
-func TestPhase6CutoverJournalCrashRecoveryBusyPtyAndSafeRollback(t *testing.T) {
+func TestCutoverJournalCrashRecoveryBusyPtyAndSafeRollback(t *testing.T) {
 	ctx := context.Background()
-	base := makeShortPhase6Dir(t, "gp6-jrn-")
+	base := makeShortTestDir(t, "gp6-jrn-")
 	t.Setenv("HOME", base)
 	t.Setenv("APPDATA", base)
 
@@ -442,7 +442,7 @@ func TestPhase6CutoverJournalCrashRecoveryBusyPtyAndSafeRollback(t *testing.T) {
 
 func startSubprocessMockIdlePtyDaemon(t *testing.T, ctx context.Context, sourceRoot string, wireVer int) {
 	t.Helper()
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestPhase6HelperIdlePtyDaemon$")
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHelperIdlePtyDaemon$")
 	cmd.Env = append(os.Environ(),
 		"GORCA_HELPER_IDLE_PTY_ROOT="+sourceRoot,
 		fmt.Sprintf("GORCA_HELPER_IDLE_PTY_VER=%d", wireVer),
@@ -475,7 +475,7 @@ func startSubprocessMockIdlePtyDaemon(t *testing.T, ctx context.Context, sourceR
 	}
 }
 
-func TestPhase6HelperIdlePtyDaemon(t *testing.T) {
+func TestHelperIdlePtyDaemon(t *testing.T) {
 	sourceRoot := os.Getenv("GORCA_HELPER_IDLE_PTY_ROOT")
 	if sourceRoot == "" {
 		return

@@ -21,7 +21,7 @@ import (
 	"golang.org/x/crypto/nacl/secretbox"
 )
 
-func TestPhase4E2EEV2XSalsaOmittedCiphersAndRelayContext(t *testing.T) {
+func TestE2EEV2XSalsaOmittedCiphersAndRelayContext(t *testing.T) {
 	root := t.TempDir()
 	ident, err := LoadOrCreateHostIdentity(root)
 	if err != nil {
@@ -145,7 +145,7 @@ func TestPhase4E2EEV2XSalsaOmittedCiphersAndRelayContext(t *testing.T) {
 	}
 }
 
-func TestPhase4LegacyV1HandshakeAndSecretbox(t *testing.T) {
+func TestLegacyV1HandshakeAndSecretbox(t *testing.T) {
 	root := t.TempDir()
 	ident, err := LoadOrCreateHostIdentity(root)
 	if err != nil {
@@ -245,7 +245,7 @@ func TestPhase4LegacyV1HandshakeAndSecretbox(t *testing.T) {
 	}
 }
 
-func TestPhase4TicketExchangeEd25519DeviceKeyAndCascadeRevoke(t *testing.T) {
+func TestTicketExchangeEd25519DeviceKeyAndCascadeRevoke(t *testing.T) {
 	root := t.TempDir()
 	ident, err := LoadOrCreateHostIdentity(root)
 	if err != nil {
@@ -406,7 +406,7 @@ func TestPhase4TicketExchangeEd25519DeviceKeyAndCascadeRevoke(t *testing.T) {
 	}
 }
 
-func TestPhase4FallbackPortPersistenceAndPublicSourceRefusal(t *testing.T) {
+func TestFallbackPortPersistenceAndPublicSourceRefusal(t *testing.T) {
 	root := t.TempDir()
 
 	probeLn, err := net.Listen("tcp4", "127.0.0.1:0")

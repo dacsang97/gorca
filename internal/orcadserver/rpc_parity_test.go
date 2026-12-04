@@ -17,7 +17,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-func newTestPhase5Server(t *testing.T) (*runtimeServer, string) {
+func newTestParityServer(t *testing.T) (*runtimeServer, string) {
 	t.Helper()
 	tmp := t.TempDir()
 	candRoot := filepath.Join(tmp, "gorca-cand")
@@ -45,7 +45,7 @@ func newTestPhase5Server(t *testing.T) (*runtimeServer, string) {
 	termDir := filepath.Join(root, "terminals")
 	_ = orcad.EnsurePrivateDir(termDir)
 	s := &runtimeServer{
-		id:            "rt_phase5_test",
+		id:            "rt_parity_test",
 		root:          root,
 		endpoint:      "ws://127.0.0.1:6768",
 		boundEndpoint: "ws://127.0.0.1:6768",
@@ -65,11 +65,11 @@ func newTestPhase5Server(t *testing.T) (*runtimeServer, string) {
 	return s, root
 }
 
-func TestPhase5All1220ShippedRPCMethodsHaveDeterministicHandlersAndPermissions(t *testing.T) {
+func TestAll1220ShippedRPCMethodsHaveDeterministicHandlersAndPermissions(t *testing.T) {
 	if len(baselineRPCCatalog) != 1245 {
 		t.Fatalf("baselineRPCCatalog count = %d, want 1245", len(baselineRPCCatalog))
 	}
-	s, _ := newTestPhase5Server(t)
+	s, _ := newTestParityServer(t)
 	ctx := context.Background()
 
 	runtimeNoGrants := paired.Principal{DeviceID: "dev_rt", Scope: "runtime"}
@@ -117,8 +117,8 @@ func TestPhase5All1220ShippedRPCMethodsHaveDeterministicHandlersAndPermissions(t
 	}
 }
 
-func TestPhase5HeadlessRefusalsRunnableDomainsAndCapabilities(t *testing.T) {
-	s, root := newTestPhase5Server(t)
+func TestHeadlessRefusalsRunnableDomainsAndCapabilities(t *testing.T) {
+	s, root := newTestParityServer(t)
 	ctx := context.Background()
 
 	// 1. Exact baseline headless refusals
@@ -285,7 +285,7 @@ func TestPhase5HeadlessRefusalsRunnableDomainsAndCapabilities(t *testing.T) {
 	}
 }
 
-func TestPhase5SidecarSQLiteImportHydrationAndRollback(t *testing.T) {
+func TestSidecarSQLiteImportHydrationAndRollback(t *testing.T) {
 	ctx := context.Background()
 	tmp := t.TempDir()
 	t.Setenv("HOME", tmp)
@@ -381,8 +381,8 @@ func TestPhase5SidecarSQLiteImportHydrationAndRollback(t *testing.T) {
 	}
 }
 
-func TestPhase5AdversarialSecurityAndDurabilityRegressions(t *testing.T) {
-	s, root := newTestPhase5Server(t)
+func TestAdversarialSecurityAndDurabilityRegressions(t *testing.T) {
+	s, root := newTestParityServer(t)
 	ctx := context.Background()
 
 	repoDir := filepath.Join(t.TempDir(), "adv-repo")

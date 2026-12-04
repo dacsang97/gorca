@@ -28,7 +28,7 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	fakeHome := makeShortPhase6Dir(t, "gp-mw-home-")
+	fakeHome := makeShortTestDir(t, "gp-mw-home-")
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("APPDATA", fakeHome)
 	t.Setenv("ORCA_USER_DATA", filepath.Join(fakeHome, "empty-orca"))

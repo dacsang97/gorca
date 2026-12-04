@@ -45,7 +45,7 @@ var extensionPermissionTable = map[string]methodPermission{
 	"profile.setActive":       permPairingAdmin,
 	"remotes.list":            permHostAdmin,
 
-	// Compatibility desktop-control aliases tested in Phase 4
+	// Compatibility desktop-control aliases
 	"desktop.controlStatus": permDesktopControl,
 	"desktop.getBounds":     permDesktopControl,
 	"desktop.click":         permDesktopControl,

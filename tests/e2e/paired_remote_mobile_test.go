@@ -108,12 +108,12 @@ func stopGoOrcadProcess(t *testing.T, candDir string, cmd *exec.Cmd, waitCh <-ch
 	}
 }
 
-func TestPhase4LiveCutoverFallbackPortShellRestartMobileResumeAndRevoke(t *testing.T) {
+func TestLiveCutoverFallbackPortShellRestartMobileResumeAndRevoke(t *testing.T) {
 	orcadBin := os.Getenv("GORCA_TEST_GO_ORCAD_BIN")
 	ptyBin := os.Getenv("GORCA_TEST_RUST_PTY_BIN")
 	watcherBin := os.Getenv("GORCA_TEST_RUST_WATCHER_BIN")
 	if orcadBin == "" || ptyBin == "" {
-		t.Skip("set GORCA_TEST_GO_ORCAD_BIN and GORCA_TEST_RUST_PTY_BIN for live Phase 4 E2E")
+		t.Skip("set GORCA_TEST_GO_ORCAD_BIN and GORCA_TEST_RUST_PTY_BIN for live paired remote/mobile E2E")
 	}
 
 	bindIP := strings.TrimSpace(os.Getenv("GORCA_TEST_BIND_IP"))
@@ -139,9 +139,9 @@ func TestPhase4LiveCutoverFallbackPortShellRestartMobileResumeAndRevoke(t *testi
 		t.Fatal(err)
 	}
 	runGitIn(t, ctx, gitRepo, "init")
-	runGitIn(t, ctx, gitRepo, "config", "user.email", "phase4@gorca.test")
-	runGitIn(t, ctx, gitRepo, "config", "user.name", "Phase4 Tester")
-	if err := os.WriteFile(filepath.Join(gitRepo, "hello.txt"), []byte("phase4-remote-ok\n"), 0o644); err != nil {
+	runGitIn(t, ctx, gitRepo, "config", "user.email", "paired@gorca.test")
+	runGitIn(t, ctx, gitRepo, "config", "user.name", "Paired Tester")
+	if err := os.WriteFile(filepath.Join(gitRepo, "hello.txt"), []byte("paired-remote-ok\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runGitIn(t, ctx, gitRepo, "add", "hello.txt")
@@ -208,7 +208,7 @@ func TestPhase4LiveCutoverFallbackPortShellRestartMobileResumeAndRevoke(t *testi
 		},
 	})
 	reposJSON, _ := json.Marshal([]map[string]any{
-		{"id": "repo-p4", "path": gitRepo, "displayName": "Phase4 Repo", "badgeColor": "#22c55e", "addedAt": 1, "kind": "git"},
+		{"id": "repo-p4", "path": gitRepo, "displayName": "Paired Repo", "badgeColor": "#22c55e", "addedAt": 1, "kind": "git"},
 	})
 	srcDBPath := filepath.Join(sourceDir, "profiles", "local-default", "profile-state.db")
 	writeSQLiteV3Profile(t, srcDBPath, "local-default", map[string]string{
@@ -357,7 +357,7 @@ func TestPhase4LiveCutoverFallbackPortShellRestartMobileResumeAndRevoke(t *testi
 	}, nil); err != nil {
 		t.Fatalf("terminal.send failed: %v", err)
 	}
-	waitForPhase4TerminalContains(t, ctx, deskClient, termInfo.Handle, "P4_READY_777")
+	waitForClientTerminalContains(t, ctx, deskClient, termInfo.Handle, "P4_READY_777")
 
 	// 3. Connect pre-paired iOS `Mobile 12/3/2026` directly to `savedEndpointURL` (ZERO re-pairing)!
 	origPubBytes, _ := orcarpc.DecodeBase64Key32(origIdent.PublicKeyB64)
@@ -399,7 +399,7 @@ func TestPhase4LiveCutoverFallbackPortShellRestartMobileResumeAndRevoke(t *testi
 	}, &sendRes1); err != nil || !sendRes1.Send.Accepted {
 		t.Fatalf("mobile sequenced terminal.send #1 failed: %v (%+v)", err, sendRes1)
 	}
-	waitForPhase4TerminalContains(t, ctx, deskClient, termInfo.Handle, "MOB_ONCE_ONLY_901")
+	waitForClientTerminalContains(t, ctx, deskClient, termInfo.Handle, "MOB_ONCE_ONLY_901")
 
 	// Subscribe via Mobile `terminal.subscribe` (`outputAck: 1`) -> capture `streamToken`, disconnect, emit output, and resume!
 	subEvents, err := mobWS.Subscribe(ctx, "terminal.subscribe", map[string]any{
@@ -462,7 +462,7 @@ func TestPhase4LiveCutoverFallbackPortShellRestartMobileResumeAndRevoke(t *testi
 
 	// Emit output WHILE Mobile is completely disconnected -> `notePtyOutput` must buffer it in `retained`!
 	_ = deskClient.Call(ctx, "terminal.send", map[string]any{"terminal": termInfo.Handle, "text": "echo OFFLINE_MISSED_778", "enter": true}, nil)
-	waitForPhase4TerminalContains(t, ctx, deskClient, termInfo.Handle, "OFFLINE_MISSED_778")
+	waitForClientTerminalContains(t, ctx, deskClient, termInfo.Handle, "OFFLINE_MISSED_778")
 
 	// Verify `deskClient` (`dev-desk-saved`) CANNOT claim Mobile's `streamToken`!
 	deskSubEv, err := deskClient.WS.Subscribe(ctx, "terminal.subscribe", map[string]any{
@@ -559,7 +559,7 @@ func TestPhase4LiveCutoverFallbackPortShellRestartMobileResumeAndRevoke(t *testi
 		checkSurviveCmd = "Write-Output ('CHECK_' + $env:P4_SURVIVE)"
 	}
 	_ = deskClient2.Call(ctx, "terminal.send", map[string]any{"terminal": termInfo.Handle, "text": checkSurviveCmd, "enter": true}, nil)
-	waitForPhase4TerminalContains(t, ctx, deskClient2, termInfo.Handle, "CHECK_KEEP_SHELL_777")
+	waitForClientTerminalContains(t, ctx, deskClient2, termInfo.Handle, "CHECK_KEEP_SHELL_777")
 
 	// Retry Mobile's pre-restart `inputSequence (sessionId, seq: 1)` -> MUST deduplicate (`deduplicated: true`) without re-executing!
 	var retrySendRes struct {
@@ -643,9 +643,9 @@ func TestPhase4LiveCutoverFallbackPortShellRestartMobileResumeAndRevoke(t *testi
 	}
 }
 
-// TestPhase4LiveCrossHostRemoteInterop runs from one real host (e.g. Windows `pcwin` 100.101.61.8 or macOS 100.99.209.25)
+// TestLiveCrossHostRemoteInterop runs from one real host (e.g. Windows `pcwin` 100.101.61.8 or macOS 100.99.209.25)
 // against a live off-host peer (Go `orcad` OR stock Node `orcad`) over real Tailscale/LAN (`GORCA_TEST_REMOTE_PAIRING_URL`).
-func TestPhase4LiveCrossHostRemoteInterop(t *testing.T) {
+func TestLiveCrossHostRemoteInterop(t *testing.T) {
 	pairingURL := strings.TrimSpace(os.Getenv("GORCA_TEST_REMOTE_PAIRING_URL"))
 	if pairingURL == "" {
 		t.Skip("set GORCA_TEST_REMOTE_PAIRING_URL to run live cross-host Tailscale/LAN remote E2E")
@@ -738,7 +738,7 @@ func TestPhase4LiveCrossHostRemoteInterop(t *testing.T) {
 		if err := cl.Call(ctx, "terminal.send", map[string]any{"terminal": term.Handle, "text": cmdText, "enter": true}, nil); err != nil {
 			t.Fatalf("cross-host terminal.send: %v", err)
 		}
-		waitForPhase4TerminalContains(t, ctx, cl, term.Handle, "XHOST_PTY_OK_2026")
+		waitForClientTerminalContains(t, ctx, cl, term.Handle, "XHOST_PTY_OK_2026")
 
 		// Disconnect and reconnect to the SAME remote shell!
 		_ = cl.Close()
@@ -747,7 +747,7 @@ func TestPhase4LiveCrossHostRemoteInterop(t *testing.T) {
 			t.Fatalf("cross-host reconnect failed: %v", err)
 		}
 		defer cl2.Close()
-		waitForPhase4TerminalContains(t, ctx, cl2, term.Handle, "XHOST_PTY_OK_2026")
+		waitForClientTerminalContains(t, ctx, cl2, term.Handle, "XHOST_PTY_OK_2026")
 		_ = cl2.TerminalClose(ctx, term.Handle)
 	}
 
@@ -786,7 +786,7 @@ func TestPhase4LiveCrossHostRemoteInterop(t *testing.T) {
 	}
 }
 
-func TestPhase4BidirectionalTailscaleAndStockNodeInterop(t *testing.T) {
+func TestBidirectionalTailscaleAndStockNodeInterop(t *testing.T) {
 	sshTarget := strings.TrimSpace(os.Getenv("GORCA_TEST_BIDIR_SSH_TARGET"))
 	orcadBin := strings.TrimSpace(os.Getenv("GORCA_TEST_GO_ORCAD_BIN"))
 	ptyBin := strings.TrimSpace(os.Getenv("GORCA_TEST_RUST_PTY_BIN"))
@@ -829,7 +829,7 @@ func TestPhase4BidirectionalTailscaleAndStockNodeInterop(t *testing.T) {
 			"$env:GORCA_TEST_REMOTE_PAIRING_URL = '" + pairingURL + "'\r\n" +
 			"$env:GORCA_TEST_REMOTE_CWD = '" + remoteCWD + "'\r\n" +
 			"$env:GORCA_TEST_REMOTE_ECHO_PORT = '" + strconv.Itoa(echoPort) + "'\r\n" +
-			"& 'C:\\Users\\DACSANG\\AppData\\Local\\Temp\\gorca-p2-e2e\\e2e-p4-win.exe' '-test.v' '-test.run' '^TestPhase4LiveCrossHostRemoteInterop$'\r\n" +
+			"& 'C:\\Users\\DACSANG\\AppData\\Local\\Temp\\gorca-p2-e2e\\e2e-p4-win.exe' '-test.v' '-test.run' '^TestLiveCrossHostRemoteInterop$'\r\n" +
 			"exit $LASTEXITCODE\r\n"
 		localPS := filepath.Join(t.TempDir(), "xhost-leg.ps1")
 		if err := os.WriteFile(localPS, []byte(psBody), 0o600); err != nil {
@@ -1116,7 +1116,7 @@ Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
 	}, nil); err != nil {
 		t.Fatal(err)
 	}
-	waitForPhase4TerminalContains(t, ctx, macToWinClient, winTerm.Handle, "MAC_TO_WIN_TAILSCALE_OK_999")
+	waitForClientTerminalContains(t, ctx, macToWinClient, winTerm.Handle, "MAC_TO_WIN_TAILSCALE_OK_999")
 
 	// Also connect `Mobile 12/3/2026` from macOS -> Windows `pcwin` over Tailscale and verify live shell visibility!
 	winPubBytes, _ := orcarpc.DecodeBase64Key32(winInfo.PublicKeyB64)
@@ -1168,7 +1168,7 @@ Remove-Item -Recurse -Force $base -ErrorAction SilentlyContinue
 	_ = macToWinClient.TerminalClose(ctx, winTerm.Handle)
 }
 
-func waitForPhase4TerminalContains(t *testing.T, ctx context.Context, cl *orcarpc.Client, handle, needle string) {
+func waitForClientTerminalContains(t *testing.T, ctx context.Context, cl *orcarpc.Client, handle, needle string) {
 	t.Helper()
 	deadline := time.Now().Add(12 * time.Second)
 	for time.Now().Before(deadline) {

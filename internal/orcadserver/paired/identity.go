@@ -164,7 +164,7 @@ func loadOrCreateE2EEKeypair(root string) (*ecdh.PrivateKey, string, error) {
 		return nil, "", fmt.Errorf("paired: stat %s: %w", KeypairFileName, err)
 	}
 
-	// Legacy migration fallback from Phase 2's `candidate-host-state.json` if present in a candidate root.
+	// Legacy migration fallback from `candidate-host-state.json` if present in a candidate root.
 	legacyPath := filepath.Join(root, "candidate-host-state.json")
 	if rawLeg, lErr := os.ReadFile(legacyPath); lErr == nil {
 		var leg struct {

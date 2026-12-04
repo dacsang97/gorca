@@ -30,7 +30,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func TestPhase3MultiProfileAuthorityOfflinePathsAndOracleParity(t *testing.T) {
+func TestMultiProfileAuthorityOfflinePathsAndOracleParity(t *testing.T) {
 	ctx := context.Background()
 	base := makeShortTempDir(t, "gp3-unit-")
 	sourceDir := filepath.Join(base, "src-orca")
@@ -49,15 +49,15 @@ func TestPhase3MultiProfileAuthorityOfflinePathsAndOracleParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	runGitIn(t, ctx, gitRepo, "init")
-	runGitIn(t, ctx, gitRepo, "config", "user.email", "phase3@gorca.test")
-	runGitIn(t, ctx, gitRepo, "config", "user.name", "Phase3 Tester")
+	runGitIn(t, ctx, gitRepo, "config", "user.email", "workspace@gorca.test")
+	runGitIn(t, ctx, gitRepo, "config", "user.name", "Workspace Tester")
 	if err := os.WriteFile(filepath.Join(gitRepo, "README.md"), []byte("# Alpha\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runGitIn(t, ctx, gitRepo, "add", "README.md")
 	runGitIn(t, ctx, gitRepo, "commit", "-m", "init")
 
-	seedPhase3MultiProfileSQLite(t, sourceDir, gitRepo, unicodeFolder, offlinePath, "https://docs.example.test/start")
+	seedMultiProfileSQLite(t, sourceDir, gitRepo, unicodeFolder, offlinePath, "https://docs.example.test/start")
 
 	// Inject a stale root `orca-data.json` (matching the Windows real-install oracle test!) — must be ignored!
 	staleRootJSON := `{"schemaVersion":1,"repos":[{"id":"stale-poison","path":"/tmp/poison","kind":"folder","displayName":"Poison"}]}`
@@ -114,9 +114,9 @@ func TestPhase3MultiProfileAuthorityOfflinePathsAndOracleParity(t *testing.T) {
 	}
 }
 
-func TestPhase3LiveDeferredImportBrowserTabsMutationsAndStandaloneReopen(t *testing.T) {
-	if os.Getenv("GORCA_PHASE3_LIVE") != "1" && os.Getenv("GORCA_PHASE2_LIVE") != "1" {
-		t.Skip("set GORCA_PHASE3_LIVE=1 (or GORCA_PHASE2_LIVE=1) with GORCA_ORCAD_BIN, GORCA_RUST_PTY_BIN, GORCA_RUST_WATCHER_BIN")
+func TestLiveDeferredImportBrowserTabsMutationsAndStandaloneReopen(t *testing.T) {
+	if os.Getenv("GORCA_LIVE_WORKSPACE") != "1" && os.Getenv("GORCA_LIVE_RUNTIME") != "1" {
+		t.Skip("set GORCA_LIVE_WORKSPACE=1 (or GORCA_LIVE_RUNTIME=1) with GORCA_ORCAD_BIN, GORCA_RUST_PTY_BIN, GORCA_RUST_WATCHER_BIN")
 	}
 	orcadBin := os.Getenv("GORCA_ORCAD_BIN")
 	ptyBin := os.Getenv("GORCA_RUST_PTY_BIN")
@@ -153,8 +153,8 @@ func TestPhase3LiveDeferredImportBrowserTabsMutationsAndStandaloneReopen(t *test
 		}
 	}
 	runGitIn(t, ctx, gitRepo, "init")
-	runGitIn(t, ctx, gitRepo, "config", "user.email", "phase3@gorca.test")
-	runGitIn(t, ctx, gitRepo, "config", "user.name", "Phase3 Tester")
+	runGitIn(t, ctx, gitRepo, "config", "user.email", "workspace@gorca.test")
+	runGitIn(t, ctx, gitRepo, "config", "user.name", "Workspace Tester")
 	if err := os.WriteFile(filepath.Join(gitRepo, "README.md"), []byte("initial content\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestPhase3LiveDeferredImportBrowserTabsMutationsAndStandaloneReopen(t *test
 	runGitIn(t, ctx, gitRepo, "commit", "-m", "seed repo")
 
 	initialBrowserURL := webSrv.URL + "/dashboard"
-	seedPhase3MultiProfileSQLite(t, sourceDir, gitRepo, unicodeFolder, offlinePath, initialBrowserURL)
+	seedMultiProfileSQLite(t, sourceDir, gitRepo, unicodeFolder, offlinePath, initialBrowserURL)
 
 	// Record source file SHA-256s before starting Gorca to prove zero source mutation.
 	srcIndexBefore, err := os.ReadFile(filepath.Join(sourceDir, "orca-profile-index.json"))
@@ -372,7 +372,7 @@ func TestPhase3LiveDeferredImportBrowserTabsMutationsAndStandaloneReopen(t *test
 	if err != nil || !badWrite.Conflict || badWrite.DiskConflict != "changed" {
 		t.Fatalf("expected stale signature conflict, got res=%+v err=%v", badWrite, err)
 	}
-	goodWrite, err := rpc1.FilesWriteIfUnchanged(ctx, mainGitWT, "README.md", "persisted via gorca phase3\n", readRes.BaselineSignature(), 0)
+	goodWrite, err := rpc1.FilesWriteIfUnchanged(ctx, mainGitWT, "README.md", "persisted via gorca\n", readRes.BaselineSignature(), 0)
 	if err != nil || !goodWrite.OK {
 		t.Fatalf("FilesWriteIfUnchanged valid write failed: res=%+v err=%v", goodWrite, err)
 	}
@@ -389,7 +389,7 @@ func TestPhase3LiveDeferredImportBrowserTabsMutationsAndStandaloneReopen(t *test
 	}
 	if createErr := rpc1.Call(ctx, "files.createFile", map[string]any{
 		"worktree":     orcarpc.WorktreeSelector(mainGitWT),
-		"relativePath": "nested/sub/dir/created-in-phase3.txt",
+		"relativePath": "nested/sub/dir/created-in-workspace.txt",
 	}, nil); createErr != nil {
 		t.Fatalf("files.createFile nested path failed: %v", createErr)
 	}
@@ -448,7 +448,7 @@ func TestPhase3LiveDeferredImportBrowserTabsMutationsAndStandaloneReopen(t *test
 	}
 
 	reopenedReadme, err := rpc2.FilesRead(ctx, mainGitWT, "README.md")
-	if err != nil || reopenedReadme.Content != "persisted via gorca phase3\n" {
+	if err != nil || reopenedReadme.Content != "persisted via gorca\n" {
 		t.Fatalf("edited README.md mismatch after reopen: %+v err=%v", reopenedReadme, err)
 	}
 
@@ -492,7 +492,7 @@ func TestPhase3LiveDeferredImportBrowserTabsMutationsAndStandaloneReopen(t *test
 	}
 }
 
-func seedPhase3MultiProfileSQLite(t *testing.T, root, gitRepo, unicodeFolder, offlinePath, browserURL string) {
+func seedMultiProfileSQLite(t *testing.T, root, gitRepo, unicodeFolder, offlinePath, browserURL string) {
 	t.Helper()
 	for _, id := range []string{"local-default", "work-profile"} {
 		if err := os.MkdirAll(filepath.Join(root, "profiles", id), 0o700); err != nil {

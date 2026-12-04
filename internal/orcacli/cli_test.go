@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestPhase5CLISpecsParityAndPreDispatch(t *testing.T) {
+func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 	refPath := filepath.Join("..", "..", "tests", "e2e", "testdata", "orcad-reference.json")
 	rawRef, err := os.ReadFile(refPath)
 	if err != nil {

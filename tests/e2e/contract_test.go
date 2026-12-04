@@ -178,7 +178,7 @@ func sha256LFNormalized(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func TestPhase1OrcadReferenceCatalogInvariants(t *testing.T) {
+func TestContractOrcadReferenceCatalogInvariants(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "orcad-reference.json"))
 	if err != nil {
 		t.Fatalf("read orcad-reference.json: %v", err)
@@ -330,7 +330,7 @@ func evaluateFixtureDecision(tc syntheticFixtureCase) (string, string) {
 	}
 }
 
-func TestPhase1MigrationManifestAndFixtureCorpus(t *testing.T) {
+func TestContractMigrationManifestAndFixtureCorpus(t *testing.T) {
 	contractRaw, err := os.ReadFile(filepath.Join("testdata", "migration-manifest-contract.json"))
 	if err != nil {
 		t.Fatalf("read migration-manifest-contract.json: %v", err)
@@ -489,7 +489,7 @@ func normalizeOracleStream(raw []byte, ephemeral, signTimestamps []string) ([]by
 	return json.Marshal(frames)
 }
 
-func TestPhase1OracleNormalizerPreservesSemanticIdentity(t *testing.T) {
+func TestContractOracleNormalizerPreservesSemanticIdentity(t *testing.T) {
 	contractRaw, err := os.ReadFile(filepath.Join("testdata", "migration-manifest-contract.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -619,7 +619,7 @@ func checkTargetGateReadiness(contract migrationManifestContract, target, testda
 	return nil
 }
 
-func TestPhase1TargetGateFailsClosedWhenBlocked(t *testing.T) {
+func TestContractTargetGateFailsClosedWhenBlocked(t *testing.T) {
 	contractRaw, err := os.ReadFile(filepath.Join("testdata", "migration-manifest-contract.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -688,11 +688,11 @@ func TestPhase1TargetGateFailsClosedWhenBlocked(t *testing.T) {
 	}
 }
 
-func TestPhase1TargetReleaseReadinessGate(t *testing.T) {
-	if os.Getenv("GORCA_PHASE1_REQUIRE_TARGET_GATE") != "1" {
-		t.Skip("set GORCA_PHASE1_REQUIRE_TARGET_GATE=1 to enforce live target oracle & fence gate")
+func TestContractTargetReleaseReadinessGate(t *testing.T) {
+	if os.Getenv("GORCA_REQUIRE_TARGET_GATE") != "1" {
+		t.Skip("set GORCA_REQUIRE_TARGET_GATE=1 to enforce live target oracle & fence gate")
 	}
-	target := os.Getenv("GORCA_PHASE1_TARGET")
+	target := os.Getenv("GORCA_TARGET_PLATFORM")
 	if target == "" {
 		target = "windows-amd64"
 	}
@@ -705,6 +705,6 @@ func TestPhase1TargetReleaseReadinessGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := checkTargetGateReadiness(contract, target, "testdata"); err != nil {
-		t.Fatalf("Phase 1 target gate FAILED for %s: %v", target, err)
+		t.Fatalf("target readiness gate FAILED for %s: %v", target, err)
 	}
 }

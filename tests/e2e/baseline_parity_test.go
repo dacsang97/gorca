@@ -22,14 +22,14 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-func resolvePhase5Binaries(t *testing.T) (orcadBin, orcaBin, ptyBin, watcherBin string) {
+func resolveTestRuntimeBinaries(t *testing.T) (orcadBin, orcaBin, ptyBin, watcherBin string) {
 	t.Helper()
 	orcadBin = strings.TrimSpace(os.Getenv("GORCA_TEST_GO_ORCAD_BIN"))
 	orcaBin = strings.TrimSpace(os.Getenv("GORCA_TEST_ORCA_CLI_BIN"))
 	ptyBin = strings.TrimSpace(os.Getenv("GORCA_TEST_RUST_PTY_BIN"))
 	watcherBin = strings.TrimSpace(os.Getenv("GORCA_TEST_RUST_WATCHER_BIN"))
 	if orcadBin == "" || ptyBin == "" {
-		t.Skip("set GORCA_TEST_GO_ORCAD_BIN and GORCA_TEST_RUST_PTY_BIN for Phase 5 E2E")
+		t.Skip("set GORCA_TEST_GO_ORCAD_BIN and GORCA_TEST_RUST_PTY_BIN for baseline parity E2E")
 	}
 	if orcaBin == "" {
 		ext := ""
@@ -94,8 +94,8 @@ func dialWSFromPairingOffer(t *testing.T, ctx context.Context, pairingURL string
 	return ws
 }
 
-func TestPhase5All23OrcadFlagsWebClientRootAndStopReclaim(t *testing.T) {
-	orcadBin, orcaBin, ptyBin, watcherBin := resolvePhase5Binaries(t)
+func TestAll23OrcadFlagsWebClientRootAndStopReclaim(t *testing.T) {
+	orcadBin, orcaBin, ptyBin, watcherBin := resolveTestRuntimeBinaries(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -210,8 +210,8 @@ func TestPhase5All23OrcadFlagsWebClientRootAndStopReclaim(t *testing.T) {
 	}
 }
 
-func TestPhase5ProfileCLILauncherDecoyPathZshAndWindowsRetiredRotation(t *testing.T) {
-	orcadBin, orcaBin, ptyBin, watcherBin := resolvePhase5Binaries(t)
+func TestProfileCLILauncherDecoyPathZshAndWindowsRetiredRotation(t *testing.T) {
+	orcadBin, orcaBin, ptyBin, watcherBin := resolveTestRuntimeBinaries(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 	defer cancel()
 
@@ -533,8 +533,8 @@ func main() {
 }
 `
 
-func TestPhase5StructuredAgentMidApprovalRestartRecoveryToolCLIAndRewind(t *testing.T) {
-	orcadBin, orcaBin, ptyBin, watcherBin := resolvePhase5Binaries(t)
+func TestStructuredAgentMidApprovalRestartRecoveryToolCLIAndRewind(t *testing.T) {
+	orcadBin, orcaBin, ptyBin, watcherBin := resolveTestRuntimeBinaries(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
@@ -783,13 +783,13 @@ func TestPhase5StructuredAgentMidApprovalRestartRecoveryToolCLIAndRewind(t *test
 	}
 }
 
-func TestPhase5StockNodeBaselineOracleComparison(t *testing.T) {
+func TestStockNodeBaselineOracleComparison(t *testing.T) {
 	stockOrcadJS := strings.TrimSpace(os.Getenv("GORCA_TEST_STOCK_ORCAD_JS"))
 	nodeBin := strings.TrimSpace(os.Getenv("GORCA_TEST_NODE_BIN"))
 	if stockOrcadJS == "" || nodeBin == "" {
 		t.Skip("set GORCA_TEST_STOCK_ORCAD_JS and GORCA_TEST_NODE_BIN for live Stock Node oracle comparison")
 	}
-	orcadBin, orcaBin, ptyBin, watcherBin := resolvePhase5Binaries(t)
+	orcadBin, orcaBin, ptyBin, watcherBin := resolveTestRuntimeBinaries(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -979,8 +979,8 @@ func main() {
 }
 `
 
-func TestPhase5CodexAppServerMultiTurnApprovalAndPairedEnvelopeSecurity(t *testing.T) {
-	orcadBin, orcaBin, ptyBin, watcherBin := resolvePhase5Binaries(t)
+func TestCodexAppServerMultiTurnApprovalAndPairedEnvelopeSecurity(t *testing.T) {
+	orcadBin, orcaBin, ptyBin, watcherBin := resolveTestRuntimeBinaries(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 

@@ -33,7 +33,7 @@ func sha256FileHex(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func createMinimalOrcaSourceForPhase4(t *testing.T, srcRoot string, hostIdent *paired.HostIdentity, mobileToken string, pfJSON string) string {
+func createMinimalOrcaSource(t *testing.T, srcRoot string, hostIdent *paired.HostIdentity, mobileToken string, pfJSON string) string {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(srcRoot, "profiles", "local-default"), 0o700); err != nil {
 		t.Fatal(err)
@@ -131,7 +131,7 @@ func createMinimalOrcaSourceForPhase4(t *testing.T, srcRoot string, hostIdent *p
 	return dbPath
 }
 
-func TestPhase4CutoverHandoffZeroRepairingAndByteExactRollback(t *testing.T) {
+func TestCutoverHandoffZeroRepairingAndByteExactRollback(t *testing.T) {
 	base := t.TempDir()
 	seedIdentDir := filepath.Join(base, "seed-ident")
 	origIdent, err := paired.LoadOrCreateHostIdentity(seedIdentDir)
@@ -143,7 +143,7 @@ func TestPhase4CutoverHandoffZeroRepairingAndByteExactRollback(t *testing.T) {
 	t.Setenv("ORCA_USER_DATA", srcRoot)
 	t.Setenv("ORCA_USER_DATA_PATH", srcRoot)
 	const mobileToken = "mobile-1203-live-bearer-token-secret"
-	srcDBPath := createMinimalOrcaSourceForPhase4(t, srcRoot, origIdent, mobileToken, "")
+	srcDBPath := createMinimalOrcaSource(t, srcRoot, origIdent, mobileToken, "")
 
 	origDBSHA := sha256FileHex(t, srcDBPath)
 	origKeypairSHA := sha256FileHex(t, filepath.Join(srcRoot, paired.KeypairFileName))
@@ -268,7 +268,7 @@ func TestPhase4CutoverHandoffZeroRepairingAndByteExactRollback(t *testing.T) {
 	}
 }
 
-func TestPhase4PortForwardPermissionsStagedReplyStreamTokensAndInputLedger(t *testing.T) {
+func TestPortForwardPermissionsStagedReplyStreamTokensAndInputLedger(t *testing.T) {
 	// 1. Start a real target TCP echo service on 127.0.0.1:<targetPort>.
 	echoLn, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {

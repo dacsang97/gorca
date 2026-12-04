@@ -205,7 +205,7 @@ func TestPtyBridgeV1DetachedWorkerSurvivalVTAndRetirement(t *testing.T) {
 	// On Windows, clear GORCA_TEST_MOCK_PTY_BRIDGE right after probing only if worker uses selfExe;
 	// instead keep a dedicated worker copy without mock env on Windows.
 	if runtime.GOOS == "windows" {
-		t.Skip("shell wrapper uses POSIX sh; Windows exercises real PE helper in Phase 2/6 CI")
+		t.Skip("shell wrapper uses POSIX sh; Windows exercises real PE helper in Windows CI")
 	}
 
 	t.Setenv("GORCA_PTY_WORKER_SELF_EXEC", "1")

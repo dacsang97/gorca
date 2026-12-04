@@ -26,11 +26,11 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/terminalpane"
 )
 
-// TestPhase2LocalPeerVerificationBlocksTokenLeak proves Red Team #5:
+// TestRuntimeLocalPeerVerificationBlocksTokenLeak proves Red Team #5:
 // if a local socket or named pipe is served by a process whose PID or creation timestamp
 // does not match the authorized owner metadata, LocalClient aborts BEFORE writing a single
 // byte of the bearer authToken onto the transport.
-func TestPhase2LocalPeerVerificationBlocksTokenLeak(t *testing.T) {
+func TestRuntimeLocalPeerVerificationBlocksTokenLeak(t *testing.T) {
 	tmp := makeShortTempDir(t, "gp2-peer-")
 	listener, _, err := localrpc.Listen(tmp)
 	if err != nil {
@@ -177,11 +177,11 @@ func TestPhase2LocalPeerVerificationBlocksTokenLeak(t *testing.T) {
 	}
 }
 
-// TestPhase2DaemonRetirementV65AndV67 verifies Red Team #6:
+// TestRuntimeDaemonRetirementV65AndV67 verifies Red Team #6:
 // CoordinateDaemonRetirement handles floating-point startedAtMs from Node v65 daemons
 // (stock Orca 1.4.283/1.4.284) as well as v67 daemons, cleanly separating already-exited,
 // busy (deferred), and idle-retired outcomes over paired control+stream sockets.
-func TestPhase2DaemonRetirementV65AndV67(t *testing.T) {
+func TestRuntimeDaemonRetirementV65AndV67(t *testing.T) {
 	tmp := makeShortTempDir(t, "gp2-ret-")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -284,11 +284,11 @@ func TestPhase2DaemonRetirementV65AndV67(t *testing.T) {
 	}
 }
 
-// TestPhase2LiveNativeRuntimePTYAndWatcher exercises the full zero-Node Go `orcad` + Rust
+// TestRuntimeLiveNativePTYAndWatcher exercises the full zero-Node Go `orcad` + Rust
 // `orca-terminal-host` + Rust `orca-sidecar` stack on Windows x64 and macOS ARM.
-func TestPhase2LiveNativeRuntimePTYAndWatcher(t *testing.T) {
-	if os.Getenv("GORCA_PHASE2_LIVE") != "1" {
-		t.Skip("set GORCA_PHASE2_LIVE=1 with GORCA_ORCAD_BIN, GORCA_RUST_PTY_BIN, GORCA_RUST_WATCHER_BIN to run live Phase 2 gate")
+func TestRuntimeLiveNativePTYAndWatcher(t *testing.T) {
+	if os.Getenv("GORCA_LIVE_RUNTIME") != "1" {
+		t.Skip("set GORCA_LIVE_RUNTIME=1 with GORCA_ORCAD_BIN, GORCA_RUST_PTY_BIN, GORCA_RUST_WATCHER_BIN to run live native runtime gate")
 	}
 	orcadBin := os.Getenv("GORCA_ORCAD_BIN")
 	ptyBin := os.Getenv("GORCA_RUST_PTY_BIN")
@@ -299,7 +299,7 @@ func TestPhase2LiveNativeRuntimePTYAndWatcher(t *testing.T) {
 		"GORCA_RUST_WATCHER_BIN": watcherBin,
 	} {
 		if p == "" {
-			t.Fatalf("%s is required when GORCA_PHASE2_LIVE=1", name)
+			t.Fatalf("%s is required when GORCA_LIVE_RUNTIME=1", name)
 		}
 		if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() {
 			t.Fatalf("%s (%s) not found: %v", name, p, err)
@@ -323,9 +323,9 @@ func TestPhase2LiveNativeRuntimePTYAndWatcher(t *testing.T) {
 
 	// Initialize a real git repository in repoDir and seed legacy JSON in sourceDir (isolated).
 	runGitIn(t, ctx, repoDir, "init")
-	runGitIn(t, ctx, repoDir, "config", "user.email", "phase2@gorca.test")
-	runGitIn(t, ctx, repoDir, "config", "user.name", "Phase2 Tester")
-	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# Phase 2\n"), 0o644); err != nil {
+	runGitIn(t, ctx, repoDir, "config", "user.email", "runtime@gorca.test")
+	runGitIn(t, ctx, repoDir, "config", "user.name", "Runtime Tester")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# Runtime Test\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runGitIn(t, ctx, repoDir, "add", "README.md")
@@ -932,7 +932,7 @@ func seedOrcaProfileJSON(t *testing.T, sourceRoot, repoID, repoPath string) {
 				"id":          repoID,
 				"path":        repoPath,
 				"kind":        "git",
-				"displayName": "Phase2 Repo",
+				"displayName": "Runtime Repo",
 			},
 		},
 	}
