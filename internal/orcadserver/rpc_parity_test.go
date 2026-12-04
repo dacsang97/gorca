@@ -30,7 +30,7 @@ func newTestParityServer(t *testing.T) (*runtimeServer, string) {
 	if err != nil {
 		t.Fatalf("candidateRoot: %v", err)
 	}
-	cat, err := openCandidateCatalog(context.Background(), root, "", false, true, false)
+	cat, err := openCandidateCatalog(context.Background(), root, "", RunOptions{ParallelDevSnapshot: true})
 	if err != nil {
 		t.Fatalf("openCandidateCatalog: %v", err)
 	}
@@ -63,6 +63,47 @@ func newTestParityServer(t *testing.T) (*runtimeServer, string) {
 	s.portForwards = newPortForwardHub(s)
 	s.agentSessions = newAgentSessionManager(s)
 	return s, root
+}
+
+func TestDevProfileAddsProjectsWithoutImportingInstalledOrca(t *testing.T) {
+	ctx := context.Background()
+	source := t.TempDir()
+	t.Setenv("ORCA_USER_DATA_PATH", source)
+	t.Setenv("ORCA_USER_DATA", source)
+	if err := os.WriteFile(filepath.Join(source, "orca-data.json"), []byte(`{"schemaVersion":1,"repos":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	project := t.TempDir()
+	params, err := json.Marshal(map[string]string{"path": project, "kind": "folder"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := filepath.Join(t.TempDir(), "profile")
+	opts := RunOptions{AllowDeferredImport: true}
+	pending, err := openCandidateCatalog(ctx, root, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, rpcErr := pending.repoAdd(ctx, params); rpcErr == nil || rpcErr.Code != "migration_required" {
+		t.Fatalf("standalone profile should require review before import: %v", rpcErr)
+	}
+
+	opts.InitEmptyDevProfile = true
+	dev, err := openCandidateCatalog(ctx, root, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, rpcErr := dev.repoAdd(ctx, params); rpcErr != nil {
+		t.Fatalf("add project to dev profile: %v", rpcErr)
+	}
+	restarted, err := openCandidateCatalog(ctx, root, "", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repos := restarted.currentRepos(); len(repos) != 1 || repos[0].Path != project {
+		t.Fatalf("dev project did not survive a restart: %+v", repos)
+	}
 }
 
 func TestAll1220ShippedRPCMethodsHaveDeterministicHandlersAndPermissions(t *testing.T) {
@@ -328,7 +369,7 @@ func TestSidecarSQLiteImportHydrationAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cat, err := openCandidateCatalog(ctx, root, srcRoot, false, false, true)
+	cat, err := openCandidateCatalog(ctx, root, srcRoot, RunOptions{ConfirmCutover: true})
 	if err != nil {
 		t.Fatalf("openCandidateCatalog import: %v", err)
 	}

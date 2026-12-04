@@ -66,7 +66,7 @@ jobs:
 
           go build -o /dev/null ./scripts/stage-native-orcad.go
           go build -o /dev/null ./scripts/verify-packaged-bundle.go
-          go build -o /dev/null ./scripts/dev-orcad.go
+          go build -o /dev/null ./scripts/dev-mygo.go
 
       - name: Validate packaging scripts syntax
         run: |

@@ -43,3 +43,74 @@ func TestSplitTreeSiblingCloseNoPanicAndStateRetention(t *testing.T) {
 		t.Fatalf("expected surviving pane %s to render cleanly after sibling close", p2)
 	}
 }
+
+func TestSplitPanePointerFocusResizeAndClose(t *testing.T) {
+	layout := NewDefaultLayout()
+	left := layout.FocusedPaneID
+	right, _ := layout.SplitPane(left, AxisHorizontal, Tab{Kind: TabTerminal, Title: "right"})
+	bottom, _ := layout.SplitPane(right, AxisVertical, Tab{Kind: TabTerminal, Title: "bottom"})
+	var presses, saved int
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, layout, RenderCallbacks{
+			Palette:   theme.Dark,
+			OnFocus:   func(id string) { layout.FocusedPaneID = id },
+			OnChanged: func() { saved++ },
+			OnCloseTab: func(id string, index int) {
+				layout.CloseTab(id, index)
+			},
+			RenderLeaf: func(c *ui.Context, leaf *Node, _ bool) {
+				ui.Box(c).Fill().Focusable().Label(leaf.PaneID).HandleInput(func(ev ui.InputEvent) bool {
+					if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+						presses++
+					}
+					return true
+				})
+			},
+		})
+	}, 900, 600)
+	img := tt.Image()
+	background := img.RGBAAt(100, 150)
+	for _, point := range [][2]int{{447, 150}, {453, 150}, {700, 297}, {700, 303}, {0, 0}} {
+		if got := img.RGBAAt(point[0], point[1]); got != background {
+			t.Fatalf("unexpected gap or pane outline at %v: got %v, want %v", point, got, background)
+		}
+	}
+	vertical, horizontal := 0, 0
+	for offset := -2; offset <= 2; offset++ {
+		if img.RGBAAt(450+offset, 150) != background {
+			vertical++
+		}
+		if img.RGBAAt(700, 300+offset) != background {
+			horizontal++
+		}
+	}
+	if vertical != 1 || horizontal != 1 {
+		t.Fatalf("want one-pixel split dividers, got %d vertical and %d horizontal", vertical, horizontal)
+	}
+	tt.Press(100, 80)
+	if layout.FocusedPaneID != left || presses != 1 {
+		t.Fatalf("press did not focus the left pane and reach its terminal: %s, %d", layout.FocusedPaneID, presses)
+	}
+	tt.Release(100, 80)
+	tt.Press(450, 150)
+	tt.Move(500, 150)
+	tt.Move(540, 150)
+	if layout.Root.Percent <= 50 || saved != 0 {
+		t.Fatalf("divider did not resize live without saving: %v, %d saves", layout.Root.Percent, saved)
+	}
+	tt.Release(540, 150)
+	if saved != 1 {
+		t.Fatalf("divider release persisted %d times, want 1", saved)
+	}
+	tt.Press(800, 460)
+	tt.Release(800, 460)
+	if layout.FocusedPaneID != bottom {
+		t.Fatalf("expected bottom split focus, got %s", layout.FocusedPaneID)
+	}
+	tt.Move(895, 305)
+	tt.Press(882, 320)
+	tt.Release(882, 320)
+	if layout.FindPane(bottom) != nil || layout.FocusedPaneID != right {
+		t.Fatalf("closing the bottom split did not promote its neighbor: focus %s", layout.FocusedPaneID)
+	}
+}

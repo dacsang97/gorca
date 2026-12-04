@@ -17,6 +17,19 @@ import (
 
 const PrimaryRuntimeMetadataFile = "orca-runtime.json"
 
+// DevRuntimeProfile is shared by both children of ns dev. It is separate
+// from the profile used by standalone MyGo dev and packaged GOrca.
+func DevRuntimeProfile() (string, error) {
+	if dir := strings.TrimSpace(os.Getenv("GORCA_GO_ORCAD_PROFILE")); dir != "" {
+		return filepath.Abs(dir)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("orcad: resolve dev profile: %w", err)
+	}
+	return filepath.Join(home, ".gorca", "dev-orcad-profile"), nil
+}
+
 // RuntimeTransport describes a transport entry inside orca-runtime.json.
 type RuntimeTransport struct {
 	Kind     string `json:"kind"` // "unix" | "named-pipe" | "websocket"

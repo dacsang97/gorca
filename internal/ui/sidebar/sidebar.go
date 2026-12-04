@@ -34,6 +34,7 @@ func NewState() *State {
 
 type Callbacks struct {
 	Palette           theme.Palette
+	TerminalTitle     func(handle string) string
 	OnOpenPalette     func()
 	OnBrowseProject   func()
 	OnSelectWorktree  func(worktreeID string)

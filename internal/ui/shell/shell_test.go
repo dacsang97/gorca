@@ -8,7 +8,9 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
+	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -48,8 +50,10 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	})
 
 	app := NewApp(store, nil, "")
-	app.Explorer.WorktreeID = "wt1"
-	app.Explorer.SetEntries("", []orcarpc.DirEntry{{Name: "main.go", Path: "main.go"}})
+	app.Explorer.ResetForWorktree("wt1", "gorca", "/work/gorca")
+	app.Explorer.LoadDirectory("wt1", "", false, func() ([]orcarpc.DirEntry, error) {
+		return []orcarpc.DirEntry{{Name: "main.go", Path: "main.go"}}, nil
+	}, nil)
 	app.Docs["wt1:main.go"] = editorpane.NewDocState("wt1", "main.go", "package main\nfunc main(){}\n", "h1", 1, false, 27)
 	app.Chats["c1"] = chatpane.NewSessionState("c1", "wt1", "claude")
 	app.Diffs["wt1:main.go:false"] = gitpane.NewDiffReviewState("wt1", "local", "main.go", false, &orcarpc.GitDiffResult{
@@ -75,9 +79,12 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	app.RightTab = RightTabSearch
 	tester.Frame()
 
-	app.NewMenuOpen = true
-	tester.Frame()
-	app.NewMenuOpen = false
+	if err := tester.Click("New tab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("Browser"); err != nil {
+		t.Fatal(err)
+	}
 
 	app.Palette.Open = true
 	tester.Frame()
@@ -87,6 +94,71 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	tester.Frame()
 	app.Pairing.Open = false
 	tester.Frame()
+}
+
+func TestSharedWorkspaceHeaderFollowsSplitPaneSelection(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	left := app.Layout.FocusedPaneID
+	app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabEditor, Title: "left-only.go", FilePath: "left-only.go"}, nil)
+	app.Layout.SplitPane(left, splittree.AxisHorizontal, splittree.Tab{Kind: splittree.TabEditor, Title: "right-only.go", FilePath: "right-only.go"})
+	tester := ui.NewTester(app.View, 1000, 620)
+	tester.Frame()
+	if !tester.HasText("right-only.go") || tester.HasText("left-only.go") {
+		t.Fatal("shared header should show only the focused pane’s tabs")
+	}
+	if err := tester.Click("Switch pane"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("Pane 1"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if app.Layout.FocusedPaneID != left || !tester.HasText("left-only.go") || tester.HasText("right-only.go") {
+		t.Fatal("switching panes did not update the shared header")
+	}
+}
+
+func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	for _, name := range []string{"architecture-overview.md", "workspace-configuration.md", "integration-checklist.md", "release-notes.md", "contributing-guide.md"} {
+		app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabEditor, Title: name, FilePath: name}, nil)
+	}
+	tester := ui.NewTester(app.View, 760, 500)
+	tester.Frame()
+	if err := tester.Click("Close contributing-guide.md"); err != nil {
+		t.Fatalf("active tab should be scrolled into view: %v", err)
+	}
+	if err := tester.Click("New tab"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("Agent Chat"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Changes"); err != nil {
+		t.Fatal(err)
+	}
+	if !app.Layout.RightPanelVisible || app.RightTab != RightTabGit {
+		t.Fatal("workspace Changes button did not open the drawer")
+	}
+}
+
+func TestActiveProfileAppearsInSettings(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Migration.ActiveProfileID = "local-default"
+	app.Migration.Profiles = []orcarpc.ProfileSummaryItem{{ID: "local-default", Name: "Local default"}}
+	workspace := ui.NewTester(app.View, 1000, 620)
+	workspace.Frame()
+	if workspace.HasText("local-default") {
+		t.Fatal("profile leaked into the workspace header")
+	}
+	settings := ui.NewTester(app.settingsView, 820, 620)
+	settings.Frame()
+	if err := settings.Click("Profiles"); err != nil {
+		t.Fatal(err)
+	}
+	if !settings.HasText("local-default") || !settings.HasText("Active") {
+		t.Fatal("active profile is missing from Settings")
+	}
 }
 
 func TestSettingsViewShowsLiveRuntimeWithoutWorkspaceFrame(t *testing.T) {
@@ -170,6 +242,55 @@ func TestBuildSplitTreeFromSessionTabsSyncsGroupsAndHandles(t *testing.T) {
 	}
 }
 
+func TestSplitSnapshotDoesNotStealPaneFocusOrResetDivider(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("wt")
+	left := &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: "left"}
+	right := &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: "right"}
+	first := orcarpc.SessionTabItem{Type: "terminal", ID: "one"}
+	second := orcarpc.SessionTabItem{Type: "terminal", ID: "two"}
+	leftGroup := orcarpc.SessionTabGroup{ID: "left", TabOrder: []string{"one"}}
+	rightGroup := orcarpc.SessionTabGroup{ID: "right", TabOrder: []string{"two"}}
+	snapshot := &orcarpc.SessionTabsSnapshot{
+		Worktree: "wt", ActiveGroupID: "left", ActiveTabID: "one",
+		TabGroups: []orcarpc.SessionTabGroup{leftGroup}, Tabs: []orcarpc.SessionTabItem{first},
+	}
+	app.applySessionTabsSnapshot("wt", snapshot, nil)
+	if app.Layout.FocusedPaneID != "pane-left" {
+		t.Fatalf("single group lost its pane identity: %s", app.Layout.FocusedPaneID)
+	}
+	snapshot.ActiveGroupID, snapshot.ActiveTabID = "right", "two"
+	snapshot.TabGroups = append(snapshot.TabGroups, rightGroup)
+	snapshot.Tabs = append(snapshot.Tabs, second)
+	snapshot.TabGroupLayout = &orcarpc.TabGroupLayoutNode{Type: "split", Direction: "horizontal", Ratio: .5, First: left, Second: right}
+	app.applySessionTabsSnapshot("wt", snapshot, nil)
+	if app.Layout.FocusedPaneID != "pane-right" {
+		t.Fatalf("new split did not receive focus: %s", app.Layout.FocusedPaneID)
+	}
+	app.focusWorkspacePane("pane-left")
+	app.Layout.Root.Percent = 63
+	app.applySessionTabsSnapshot("wt", snapshot, nil)
+	if app.Layout.FocusedPaneID != "pane-left" || app.Layout.Root.Percent != 63 {
+		t.Fatalf("refresh restored the daemon's focus or size: %s, %v", app.Layout.FocusedPaneID, app.Layout.Root.Percent)
+	}
+	snapshot.Tabs[0].AgentStatus = &orcarpc.SessionTabAgentStatus{Prompt: "Sửa sidebar Agents. Giữ layout."}
+	snapshot.Tabs[1].AgentStatus = &orcarpc.SessionTabAgentStatus{Prompt: "Kiểm tra terminal"}
+	app.applySessionTabsSnapshot("wt", snapshot, nil)
+	snapshot.Tabs[0].AgentStatus.Prompt = "Follow-up"
+	app.applySessionTabsSnapshot("wt", snapshot, nil)
+	tabsView := ui.NewTester(func(c *ui.Context) {
+		app.renderWorkspaceTabs(c, state.Snapshot{}, theme.Dark)
+	}, 900, 50)
+	if !tabsView.HasText("Sửa sidebar Agents") || tabsView.HasText("Kiểm tra terminal") {
+		t.Fatalf("tab strip did not keep the focused pane's first prompt title: %v", tabsView.Texts())
+	}
+	app.focusWorkspacePane("pane-right")
+	tabsView.Frame()
+	if !tabsView.HasText("Kiểm tra terminal") || tabsView.HasText("Sửa sidebar Agents") {
+		t.Fatalf("tab strip did not switch to the newly focused pane's title: %v", tabsView.Texts())
+	}
+}
+
 func TestSavedOnlyTerminalCannotAttachUsingSourceIdentity(t *testing.T) {
 	snap := &orcarpc.SessionTabsSnapshot{Tabs: []orcarpc.SessionTabItem{
 		{ID: "saved", Type: "terminal", Title: "Saved terminal", LeafID: "reused-id", SavedOnly: true},
@@ -180,6 +301,51 @@ func TestSavedOnlyTerminalCannotAttachUsingSourceIdentity(t *testing.T) {
 	tab := root.Tabs[0]
 	if tab.ID != "orca-saved" || !tab.SavedOnly || tab.TerminalHandle != "" || tab.RemoteTabID != "" {
 		t.Fatalf("saved tab acquired a runtime target: %+v", tab)
+	}
+}
+
+func TestTerminalMenuRenamesAndClosesClickedTab(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("wt1")
+	snapshot := &orcarpc.SessionTabsSnapshot{Worktree: "wt1", ActiveTabID: "t2", Tabs: []orcarpc.SessionTabItem{
+		{Type: "terminal", ID: "t1", Title: "Shell 1", LeafID: "t1"},
+		{Type: "terminal", ID: "t2", Title: "Shell 2", LeafID: "t2"},
+	}}
+	terms := []orcarpc.TerminalInfo{
+		{Handle: "term_1", LeafID: "t1", TabID: "t1", WorktreeID: "wt1"},
+		{Handle: "term_2", LeafID: "t2", TabID: "t2", WorktreeID: "wt1"},
+	}
+	app.applySessionTabsSnapshot("wt1", snapshot, terms)
+	paneID := app.Layout.Root.PaneID
+	app.terminalMenuAction(paneID, "orca-t1", "Rename")
+	tt := ui.NewTester(func(c *ui.Context) { app.renderTerminalRename(c, theme.Dark) }, 500, 400)
+	if err := tt.Click("Terminal name"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Command("selectAll")
+	tt.Type("Build shell")
+	if err := tt.Click("Rename"); err != nil {
+		t.Fatal(err)
+	}
+	app.UpdateTerminalTitle("term_1", "OSC title")
+	app.applySessionTabsSnapshot("wt1", snapshot, terms)
+	if tabs := app.Layout.Root.Tabs; len(tabs) != 2 || tabs[0].Title != "Build shell" || tabs[1].Title != "Shell 2" {
+		t.Fatalf("rename did not survive sync or changed the other tab: %+v", tabs)
+	}
+	app.UpdateTerminalTitle("term_2", "Live agent title")
+	snap := state.Snapshot{Agents: []*state.AgentItem{
+		{ID: "first", Provider: "omp", Name: "Stale first", TerminalHandle: "term_1"},
+		{ID: "second", Provider: "omp", Name: "Stale second", TerminalHandle: "term_2"},
+	}}
+	agentsView := ui.NewTester(func(c *ui.Context) {
+		sidebar.Render(c, app.Sidebar, snap, &app.Layout.SidebarSplitY, false, app.sidebarCallbacks(snap, theme.Dark))
+	}, 260, 600)
+	if !agentsView.HasText("Build shell") || !agentsView.HasText("Live agent title") {
+		t.Fatalf("sidebar did not show the two current pane titles: %v", agentsView.Texts())
+	}
+	app.terminalMenuAction(paneID, "orca-t1", "Close")
+	if tabs := app.Layout.Root.Tabs; len(tabs) != 1 || tabs[0].ID != "orca-t2" {
+		t.Fatalf("close did not target the clicked tab: %+v", tabs)
 	}
 }
 

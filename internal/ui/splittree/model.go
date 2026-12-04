@@ -47,6 +47,8 @@ type Tab struct {
 	LeafID             string        `json:"leafId,omitempty"`
 	Kind               TabKind       `json:"kind"`
 	Title              string        `json:"title"`
+	CustomTitle        string        `json:"customTitle,omitempty"`
+	GeneratedTitle     string        `json:"generatedTitle,omitempty"`
 	WorktreeID         string        `json:"worktreeId,omitempty"`
 	TerminalHandle     string        `json:"terminalHandle,omitempty"`
 	SessionID          string        `json:"sessionId,omitempty"`
@@ -340,8 +342,8 @@ func (l *Layout) ClosePane(targetPaneID string) bool {
 	if l.Root == nil || !l.Root.IsSplit {
 		return false
 	}
-	nextRoot, removed := closeNode(l.Root, targetPaneID)
-	if !removed || nextRoot == nil {
+	nextRoot, sibling := closeNode(l.Root, targetPaneID)
+	if sibling == nil {
 		return false
 	}
 	l.Root = nextRoot
@@ -349,32 +351,33 @@ func (l *Layout) ClosePane(targetPaneID string) bool {
 		l.ZoomedPaneID = ""
 	}
 	if l.FocusedPaneID == targetPaneID || l.FindPane(l.FocusedPaneID) == nil {
-		if panes := l.AllPanes(); len(panes) > 0 {
-			l.FocusedPaneID = panes[0].PaneID
+		for sibling.IsSplit {
+			sibling = sibling.First
 		}
+		l.FocusedPaneID = sibling.PaneID
 	}
 	return true
 }
 
-func closeNode(n *Node, targetPaneID string) (*Node, bool) {
+func closeNode(n *Node, targetPaneID string) (root, sibling *Node) {
 	if n == nil || !n.IsSplit {
-		return n, false
+		return n, nil
 	}
 	if n.First != nil && !n.First.IsSplit && n.First.PaneID == targetPaneID {
-		return n.Second, true
+		return n.Second, n.Second
 	}
 	if n.Second != nil && !n.Second.IsSplit && n.Second.PaneID == targetPaneID {
-		return n.First, true
+		return n.First, n.First
 	}
-	if first, removed := closeNode(n.First, targetPaneID); removed {
+	if first, sibling := closeNode(n.First, targetPaneID); sibling != nil {
 		n.First = first
-		return n, true
+		return n, sibling
 	}
-	if second, removed := closeNode(n.Second, targetPaneID); removed {
+	if second, sibling := closeNode(n.Second, targetPaneID); sibling != nil {
 		n.Second = second
-		return n, true
+		return n, sibling
 	}
-	return n, false
+	return n, nil
 }
 
 // ToggleZoom zooms or unzooms paneID.
@@ -470,14 +473,16 @@ func (l *Layout) CloseTab(paneID string, tabIndex int) (Tab, bool) {
 	removed := p.Tabs[tabIndex]
 	p.Tabs = append(p.Tabs[:tabIndex], p.Tabs[tabIndex+1:]...)
 	if len(p.Tabs) == 0 {
-		if len(l.AllPanes()) > 1 {
+		if l.Root.IsSplit {
 			l.ClosePane(paneID)
 		} else {
 			p.ActiveTab = 0
 		}
 		return removed, true
 	}
-	if p.ActiveTab >= len(p.Tabs) {
+	if tabIndex < p.ActiveTab {
+		p.ActiveTab--
+	} else if p.ActiveTab >= len(p.Tabs) {
 		p.ActiveTab = len(p.Tabs) - 1
 	}
 	return removed, true

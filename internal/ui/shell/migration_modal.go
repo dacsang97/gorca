@@ -30,7 +30,6 @@ type BrowserAdapter struct {
 // and profile switching in the Gorca UI without exposing any secret values.
 type MigrationModalState struct {
 	Open                  bool
-	SwitcherOpen          bool
 	Loading               bool
 	ConfirmCutover        bool
 	CutoverDefaultApplied bool
@@ -145,6 +144,7 @@ func (a *App) refreshProfilesAndSettings(ctx context.Context, cl *orcarpc.Client
 			a.Migration.ErrorMsg = plist.MigrationError
 		}
 		a.mu.Unlock()
+		a.InvalidateViews()
 		if plist.MigrationRequired {
 			go a.loadMigrationPreview("")
 		}
@@ -310,7 +310,6 @@ func (a *App) switchActiveProfileAsync(profileID string) {
 			a.Migration.ActiveProfileID = plist.ActiveProfileID
 			a.Migration.Profiles = plist.Profiles
 		}
-		a.Migration.SwitcherOpen = false
 		if a.BaseLayoutPath != "" {
 			a.LayoutPath = profileScopedLayoutPath(a.BaseLayoutPath, profileID)
 		}
@@ -332,56 +331,15 @@ func (a *App) switchActiveProfileAsync(profileID string) {
 	}()
 }
 
-func (a *App) renderMigrationAndProfileModals(c *ui.Context, p theme.Palette) {
+func (a *App) renderMigrationModal(c *ui.Context, p theme.Palette) {
 	a.mu.RLock()
 	migOpen := a.Migration.Open
-	swOpen := a.Migration.SwitcherOpen
 	loading := a.Migration.Loading
 	errMsg := a.Migration.ErrorMsg
 	selectedRoot := a.Migration.SelectedRoot
 	prev := a.Migration.Preview
 	roots := append([]orcarpc.DiscoveredRootItem(nil), a.Migration.DiscoveredRoots...)
-	profiles := append([]orcarpc.ProfileSummaryItem(nil), a.Migration.Profiles...)
-	activeProfID := a.Migration.ActiveProfileID
 	a.mu.RUnlock()
-
-	if swOpen {
-		ui.Modal(c, &a.Migration.SwitcherOpen, func() {
-			ui.Column(c).Width(420).Padding(18).Gap(10).Background(p.BgSurface).Border(1, p.BorderStrong).Radius(10).Children(func() {
-				ui.Text(c, "Switch GOrca Profile").FontSize(15).FontWeight(600).TextColor(p.TextPrimary)
-				for _, prof := range profiles {
-					pr := prof
-					row := ui.ButtonBase(c).FillWidth().PaddingX(12).PaddingY(9).Radius(7)
-					if pr.ID == activeProfID {
-						row.Background(p.BgActive)
-					} else if row.Hovered() {
-						row.Background(p.BgHover)
-					}
-					row.Children(func() {
-						ui.Row(c).FillWidth().Gap(8).Children(func() {
-							ui.Text(c, pr.Name).FontSize(13).FontWeight(600).TextColor(p.TextPrimary)
-							ui.Text(c, "("+pr.ID+")").FontSize(11.5).TextColor(p.TextMuted)
-							ui.Box(c).FillWidth()
-							if pr.ID == activeProfID {
-								ui.Text(c, "Active").FontSize(11).FontWeight(600).TextColor(p.Accent)
-							}
-						})
-					})
-					if row.Clicked() && pr.ID != activeProfID {
-						a.switchActiveProfileAsync(pr.ID)
-					}
-				}
-				theme.HDivider(c, p.BorderSubtle)
-				if ui.Button(c, "Re-import from Orca…").Clicked() {
-					a.mu.Lock()
-					a.Migration.SwitcherOpen = false
-					a.Migration.Open = true
-					a.mu.Unlock()
-					go a.loadMigrationPreview("")
-				}
-			})
-		})
-	}
 
 	if !migOpen {
 		return

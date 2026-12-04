@@ -20,6 +20,7 @@ const (
 	TabHosts
 	TabKeybindings
 	TabRuntime
+	TabProfiles
 )
 
 type State struct {
@@ -51,6 +52,10 @@ type Callbacks struct {
 	OnSwitchRemote   func(id string)
 	OnChangeBindMode func(mode orcad.BindMode)
 	OnDismissSafeStg func()
+	Profiles         []orcarpc.ProfileSummaryItem
+	ActiveProfileID  string
+	OnSwitchProfile  func(id string)
+	OnImportProfile  func()
 }
 
 type page struct {
@@ -64,6 +69,7 @@ var pages = [...]page{
 	TabHosts:       {"Machines", "Manage SSH hosts, WSL distros, and saved Orca servers.", icons.Desktop},
 	TabKeybindings: {"Keyboard", "Shortcuts for moving around the workspace.", icons.Keyboard},
 	TabRuntime:     {"Runtime", "Inspect orcad and choose where it listens for connections.", icons.Server},
+	TabProfiles:    {"Profiles", "Switch GOrca profiles or import an existing Orca profile.", icons.Folder},
 }
 
 // Render draws the standalone Settings window content.
@@ -104,11 +110,45 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 							keyboardPage(c, p)
 						case TabRuntime:
 							runtimePage(c, rt, p, cb.OnChangeBindMode)
+						case TabProfiles:
+							profilesPage(c, p, cb)
 						}
 					})
 				})
 			})
 		})
+	})
+}
+
+func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {
+	section(c, "GOrca Profiles", p, func() {
+		if len(cb.Profiles) == 0 {
+			settingRow(c, "No profiles available", "Connect to the runtime to load profiles.", p, nil)
+		}
+		for i, profile := range cb.Profiles {
+			if i > 0 {
+				theme.HDivider(c, p.BorderSubtle)
+			}
+			name, detail := profile.Name, profile.ID
+			if name == "" {
+				name, detail = detail, ""
+			}
+			settingRow(c, name, detail, p, func() {
+				if profile.ID == cb.ActiveProfileID {
+					statusBadge(c, "Active", p.AccentSoft, p.Accent)
+				} else if ui.Button(c, "Switch").Label("Switch to "+name).Clicked() && cb.OnSwitchProfile != nil {
+					cb.OnSwitchProfile(profile.ID)
+				}
+			})
+		}
+		if len(cb.Profiles) > 0 {
+			theme.HDivider(c, p.BorderSubtle)
+			settingRow(c, "Import from Orca", "Preview an existing Orca profile before importing.", p, func() {
+				if ui.Button(c, "Re-import from Orca…").Clicked() && cb.OnImportProfile != nil {
+					cb.OnImportProfile()
+				}
+			})
+		}
 	})
 }
 

@@ -7,7 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -73,6 +76,7 @@ func main() {
 	confirmCutover := fs.Bool("confirm-cutover", false, "hand off paired host identity & devices during migration with sealed rollback backup")
 	rollbackCutover := fs.Bool("rollback-cutover", false, "restore source Orca host identity & cloud sessions from sealed cutover rollback backup")
 	listRemotes := fs.Bool("list-remotes", false, "list saved server links without revealing credentials")
+	nsDev := fs.Bool("ns-dev", false, "run against the shared ns dev profile and staged native helpers")
 
 	// All 24 upstream shipped `orcad` flags:
 	showHelp := fs.Bool("help", false, "print usage and exit")
@@ -262,9 +266,46 @@ func main() {
 		fmt.Fprintln(os.Stderr, "orcad: --recipe-json requires --project-root")
 		os.Exit(orcad.ExitCodeConfiguration)
 	}
-	if *profileDir == "" {
+	if *profileDir == "" && !*nsDev {
 		fmt.Fprintln(os.Stderr, "orcad: -data-dir or GORCA_GO_ORCAD_PROFILE is required")
 		os.Exit(orcad.ExitCodeConfiguration)
+	}
+
+	if *nsDev {
+		dir, err := orcad.DevRuntimeProfile()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(orcad.ExitCodeConfiguration)
+		}
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+			fmt.Fprintf(os.Stderr, "orcad ns dev: create profile parent: %v\n", err)
+			os.Exit(orcad.ExitCodeConfiguration)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		bundleDir := filepath.Join("resources", runtime.GOOS+"-"+runtime.GOARCH, "orcad")
+		bundle, err := orcad.VerifyNativeOrcadBundle(bundleDir, true)
+		if err != nil || bundle.WebClientRoot == "" {
+			fmt.Fprintln(os.Stderr, "orcad ns dev: staging missing or invalid release helpers")
+			cmd := exec.CommandContext(ctx, "go", "run", "./scripts/stage-native-orcad.go", "-release-native")
+			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			if err := cmd.Run(); err != nil {
+				fmt.Fprintf(os.Stderr, "orcad ns dev: stage release helpers: %v\n", err)
+				os.Exit(orcad.ExitCodeConfiguration)
+			}
+			bundle, err = orcad.VerifyNativeOrcadBundle(bundleDir, true)
+		}
+		stop()
+		if err != nil || bundle.WebClientRoot == "" {
+			fmt.Fprintf(os.Stderr, "orcad ns dev: staged helpers or mobile bundle unavailable: %v\n", err)
+			os.Exit(orcad.ExitCodeConfiguration)
+		}
+		*profileDir, *allowDeferred, *noPairing = dir, true, true
+		*ptyBinary, *watcherBinary, *cliBinary = bundle.PtyHostBinary, bundle.WatcherBinary, bundle.OrcaCLIBinary
+		if *webClientRoot == "" {
+			*webClientRoot = bundle.WebClientRoot
+		}
+		*bindHost, *refusePublic = orcad.ResolveBindTarget(orcad.BindModeAuto, "", nil)
+		*allowPublic = false
 	}
 
 	orcadserver.ScrubInheritedOrcaEnv()
@@ -273,6 +314,7 @@ func main() {
 	defer stop()
 	err := orcadserver.RunWithOptions(ctx, *profileDir, *source, *ptyBinary, *watcherBinary, os.Stdout, orcadserver.RunOptions{
 		AllowDeferredImport: *allowDeferred,
+		InitEmptyDevProfile: *nsDev,
 		ParallelDevSnapshot: *parallelDev,
 		ConfirmCutover:      *confirmCutover,
 		ReclaimStaleLock:    *reclaimStaleLock,

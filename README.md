@@ -37,15 +37,23 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 
 Open **Settings** with the sidebar gear, the **Open Settings** command, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
 
+Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, or to split the pane. The menu also suggests installed agent CLIs detected on the workspace runtime host; select one to launch its terminal interface. Switch profiles in **Settings → Profiles**.
+
 ### Run in Development
 
-```bash
-# Run the GOrca desktop app + detached Go orcad dev loop (uses ~/.gorca/dev-orcad-profile by default)
-ns dev
+With [Naspeed](https://github.com/dacsang97/naspeed) and the native helper bundle staged in `resources/<os>-<arch>/orcad`, run:
 
-# Or launch MyGo dev directly
-CGO_ENABLED=0 go tool mygo dev
+```bash
+ns dev
 ```
+
+MyGo reloads the desktop UI. Naspeed rebuilds `orcad` when its Go sources change and only replaces the running daemon after a successful build. The desktop reconnects to the replacement. Both use `~/.gorca/dev-orcad-profile` by default; set `GORCA_GO_ORCAD_PROFILE` before `ns dev` to choose a different development profile. `go tool mygo dev` on its own does not rebuild `orcad`.
+
+On macOS ARM64 and Windows x64, `ns dev` verifies the staged helpers and mobile bundle before startup. If they're missing or invalid, it uses `gh` and `tar` to download and verify the pinned release and stage it automatically. A valid local bundle works offline.
+
+A new `ns dev` profile starts empty even if Orca is installed. Add a project directly; no migration is required. Existing dev profiles keep their projects.
+
+For mobile pairing in `ns dev`, connect the development machine and the phone to the same Tailscale network before launching `ns dev`. The daemon binds to the Tailscale IP when available, otherwise to loopback (desktop only). If you enable Tailscale later, restart `ns dev` and scan a fresh QR.
 
 ### Run the Test Suite
 
@@ -57,6 +65,8 @@ CGO_ENABLED=0 go test -tags=mygo_nowebview ./cmd/... ./internal/... ./tests/e2e/
 ### Build Signed Installers
 
 Stage verified Rust helpers (`orca-terminal-host` and `orca-sidecar`) and package Node-free native bundles:
+
+The installer scripts require `gh` and `tar`. They download the pinned `orcad-mobile-web.tar.gz` from the Orca fork, verify `SHA256SUMS.txt`, and bundle it with GOrca. A missing or corrupt mobile bundle stops packaging; users don't need Node or pnpm.
 
 ```bash
 # macOS Apple Silicon ≥ 13.5 (GOrca.app + .dmg)
@@ -71,7 +81,7 @@ pwsh ./scripts/package-windows.ps1 -RustBinDir <path-to-rust-helpers>
 ## Switching from Orca
 
 - **Does GOrca touch my existing Orca installation?**
-  No. GOrca stores its state in a separate profile directory and reads your existing Orca profile read-only during preview. If you opt in to paired Mobile & Remote Server continuity handoff, GOrca seals a verified rollback snapshot first (`Settings` / `Switch GOrca Profile` → rollback anytime).
+  No. GOrca stores its state in a separate profile directory and reads your existing Orca profile read-only during preview. If you opt in to paired Mobile & Remote Server continuity handoff, GOrca seals a verified rollback snapshot first.
 - **Do I need to re-pair Orca Mobile or Remote Servers?**
   No. Confirmed cutover transfers your host E2EE identity, paired device registry, and saved outgoing server credentials so existing devices reconnect automatically.
 

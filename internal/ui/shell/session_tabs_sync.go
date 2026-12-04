@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -115,12 +116,24 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	}
 
 	var oldTabs []splittree.Tab
+	active := workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID)
+	var previous splittree.Layout
 	if prev, ok := a.Layout.Workspaces[storeKey]; ok && prev != nil {
 		collectNodeTabs(prev.Root, &oldTabs)
+		previous.Root, previous.FocusedPaneID = prev.Root, prev.FocusedPaneID
 	}
-	if workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) {
+	if active {
 		collectNodeTabs(a.Layout.Root, &oldTabs)
+		previous.Root, previous.FocusedPaneID = a.Layout.Root, a.Layout.FocusedPaneID
 	}
+	restoreCustomTabTitles(root, oldTabs)
+	next := splittree.Layout{Root: root}
+	// A newly added group can take focus; a refresh of existing groups
+	// must not override the desktop's pane selection.
+	if (focusedPaneID == "" || previous.FindPane(focusedPaneID) != nil) && next.FindPane(previous.FocusedPaneID) != nil {
+		focusedPaneID = previous.FocusedPaneID
+	}
+	retainSplitSizes(root, previous.Root)
 
 	ws := &splittree.WorkspaceLayout{
 		Root:              root,
@@ -136,11 +149,13 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	}
 	a.Layout.Workspaces[storeKey] = ws
 	var activeTabsToActivate []splittree.Tab
-	if workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) {
+	if active {
 		a.Layout.ActiveWorkspaceID = storeKey
 		a.Layout.Root = ws.Root
 		a.Layout.FocusedPaneID = ws.FocusedPaneID
-		a.Layout.ZoomedPaneID = ""
+		if a.Layout.ZoomedPaneID != "" && next.FindPane(a.Layout.ZoomedPaneID) == nil {
+			a.Layout.ZoomedPaneID = ""
+		}
 		a.Layout.Validate()
 
 		for _, pane := range a.Layout.AllPanes() {
@@ -178,6 +193,21 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	if a.Invalidate != nil {
 		a.Invalidate()
 	}
+}
+func retainSplitSizes(next, previous *splittree.Node) bool {
+	if next == nil || previous == nil || next.IsSplit != previous.IsSplit {
+		return false
+	}
+	if !next.IsSplit {
+		return next.PaneID == previous.PaneID
+	}
+	left := retainSplitSizes(next.First, previous.First)
+	right := retainSplitSizes(next.Second, previous.Second)
+	if left && right && next.Axis == previous.Axis {
+		next.Percent = previous.Percent
+		return true
+	}
+	return false
 }
 
 func (a *App) activateTabContentAsync(tab splittree.Tab) {
@@ -246,6 +276,11 @@ func (a *App) HandleSessionTabsEvent(raw json.RawMessage) {
 	wtID := strings.TrimPrefix(ev.Worktree, "id:")
 	if cl := a.Client(); cl != nil && wtID != "" {
 		go a.syncWorktreeSessionTabs(context.Background(), cl, wtID)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			a.refreshAgents(ctx, cl)
+		}()
 	}
 }
 
@@ -381,7 +416,11 @@ func buildSplitTreeFromSessionTabs(wtID string, snap *orcarpc.SessionTabsSnapsho
 	} else {
 		ordered = snap.Tabs
 	}
-	leaf := buildLeaf("main", ordered, snap.ActiveTabID)
+	groupID := ""
+	if len(snap.TabGroups) == 1 {
+		groupID = snap.TabGroups[0].ID
+	}
+	leaf := buildLeaf(groupID, ordered, snap.ActiveTabID)
 	return leaf, leaf.PaneID
 }
 
@@ -401,6 +440,13 @@ func convertSessionTab(
 	}
 	switch st.Type {
 	case "terminal":
+		tab.CustomTitle = theme.CleanDisplayText(st.CustomTitle)
+		if tab.CustomTitle == "" && st.AgentStatus != nil {
+			tab.GeneratedTitle = titleFromAgentPrompt(st.AgentStatus.Prompt)
+			if tab.GeneratedTitle != "" {
+				tab.Title = tab.GeneratedTitle
+			}
+		}
 		if st.SavedOnly {
 			tab.Kind = splittree.TabTerminal
 			tab.SavedOnly = true

@@ -3,6 +3,7 @@ package terminalpane
 import (
 	"fmt"
 
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -10,11 +11,11 @@ import (
 
 // Render draws the live libghostty-vt terminal view with a Herdr-style inline scrollback find bar.
 func Render(c *ui.Context, sess *PaneSession, pal theme.Palette) {
-	RenderWithStatus(c, sess, "", pal, nil, nil)
+	RenderWithStatus(c, sess, "", pal, nil, nil, nil, nil)
 }
 
 // RenderWithStatus renders the terminal or an actionable error/connecting placeholder.
-func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme.Palette, onRetry, onNewTerm func()) {
+func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool) {
 	if sess == nil || sess.Term == nil {
 		ui.Column(c).Fill().Padding(24).Gap(10).Background(pal.BgPanel).Children(func() {
 			if errMsg != "" {
@@ -73,7 +74,41 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 		}
 
 		ui.Box(c).Fill().Children(func() {
-			terminal.View(c, sess.Term).Fill()
+			term := terminal.View(c, sess.Term).Fill()
+			if takeFocus != nil && takeFocus() && !term.Focused() {
+				term.Focus(ui.FocusOptions{PreventScroll: true})
+			}
+			term.ObserveInput(func(ev ui.InputEvent) {
+				if ev.Kind == ui.InputPointerDown && ev.Button == 1 && onAction != nil {
+					sess.menuX, sess.menuY, sess.menuOpen = ev.X, ev.Y, true
+				}
+			})
+			if sess.menuOpen {
+				anchor := ui.Box(c.Key("terminal-menu-anchor")).Absolute().Left(sess.menuX).Top(sess.menuY).Size(1, 1)
+				menu := ui.ContextMenuBase(c, anchor, &sess.menuOpen)
+				menu.Popup(func(panel ui.Element) {
+					panel.Width(164).Padding(4).Background(pal.BgPanel).Radius(8).Border(1, pal.BorderSubtle)
+					for _, item := range []struct {
+						label string
+						icon  *ui.SVG
+					}{
+						{"Rename", icons.Rename}, {"Split Right", icons.SplitRight},
+						{"Split Down", icons.SplitDown}, {"Close", icons.Close},
+					} {
+						button := menu.Item().Label(item.label).Height(30).PaddingX(8).Radius(5).Gap(8).AlignItems(ui.Center)
+						if button.Hovered() || button.Focused() {
+							button.Background(pal.BgHover)
+						}
+						button.Children(func() {
+							ui.Icon(c, item.icon).Size(14, 14).TextColor(pal.TextSecondary)
+							ui.Text(c, item.label).FontSize(12).TextColor(pal.TextPrimary)
+						})
+						if button.Clicked() {
+							onAction(item.label)
+						}
+					}
+				})
+			}
 			renderMobileDriverOverlay(c, sess, pal)
 		})
 	})

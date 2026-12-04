@@ -198,13 +198,34 @@ func (c *Client) SessionTabsClose(ctx context.Context, worktreeID, tabID string)
 }
 
 func (c *Client) SessionTabsCreateTerminal(ctx context.Context, worktreeID string, targetGroupID string) (*SessionTabItem, error) {
+	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, "", "")
+}
+
+// SessionTabsCreateAgent opens a terminal tab for an installed agent on the workspace host.
+func (c *Client) SessionTabsCreateAgent(ctx context.Context, worktreeID, targetGroupID, agentID string) (*SessionTabItem, error) {
+	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, agentID, "")
+}
+
+// SessionTabsSplitTerminal starts a terminal beside the group containing sourceTabID.
+func (c *Client) SessionTabsSplitTerminal(ctx context.Context, worktreeID, sourceTabID, direction string) error {
+	_, err := c.sessionTabsCreateTerminal(ctx, worktreeID, sourceTabID, "", direction)
+	return err
+}
+
+func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targetGroupID, agentID, splitDirection string) (*SessionTabItem, error) {
 	params := map[string]any{
 		"worktree": WorktreeSelector(worktreeID),
 		"activate": true,
 		"select":   true,
 	}
-	if targetGroupID != "" {
+	if splitDirection != "" {
+		params["splitDirection"] = splitDirection
+		params["afterTabId"] = targetGroupID
+	} else if targetGroupID != "" {
 		params["targetGroupId"] = targetGroupID
+	}
+	if agentID != "" {
+		params["agent"] = agentID
 	}
 	var res struct {
 		Tab *SessionTabItem `json:"tab"`
