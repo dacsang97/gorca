@@ -1,38 +1,73 @@
-# GOrca — Native MyGo Desktop & Pure-Go `orcad` Runtime
+<div align="center">
+  <img src="assets/icon.svg" width="132" height="132" alt="GOrca icon" />
 
-GOrca (`github.com/dacsang97/gorca`) is a zero-CGO (`CGO_ENABLED=0`) native GPU desktop client and pure-Go `orcad` daemon + `orca` CLI built on `github.com/egoist/mygo`, targeting **Windows x64** and **macOS ARM (≥ 13.5)** with **zero Node.js, Bun, or Electron dependencies**.
+  <h1>GOrca</h1>
+
+  <p>
+    <strong>A native GPU terminal and coding-agent workbench — Orca-compatible, without Electron.</strong>
+  </p>
+
+  <p>
+    <a href="https://github.com/dacsang97/gorca/actions/workflows/ci.yml"><img src="https://github.com/dacsang97/gorca/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <img src="https://img.shields.io/badge/CGO__ENABLED-0-00ADD8?logo=go&logoColor=white" alt="CGO_ENABLED=0" />
+    <img src="https://img.shields.io/badge/platform-macOS%20ARM64%20%7C%20Windows%20x64-1B2026" alt="macOS ARM64 | Windows x64" />
+  </p>
+</div>
+
+---
+
+Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in workspaces that stay alive in the background. **GOrca** pairs a native GPU desktop interface with a pure-Go `orcad` daemon — keeping full compatibility with your Orca workspaces, Remote Servers, and Orca Mobile app while shipping **zero Node.js, Bun, or Electron dependencies**.
+
+- **Native GPU speed, zero Chromium bloat.** Rendered directly on the GPU with [`mygo`](https://github.com/egoist/mygo) and `libghostty-vt` (`CGO_ENABLED=0`), with native OS WebViews reserved strictly for browser tabs when you open one.
+- **Sessions outlive the window.** Terminals and structured agent sessions run inside `orcad`, a detached background daemon. Quit GOrca and your shells keep running; reopen it and every split, tab, and scrollback is right where you left it.
+- **Seamless desktop-to-phone handoff.** Speaks Orca's end-to-end encrypted WebSocket protocol (`X25519`, `AES-256-GCM`, `XSalsa20-Poly1305`, `Ed25519` device keys). Pair **Orca Mobile** via QR over Tailscale or LAN, work at phone-fitted dimensions on the go, and click **Restore** when you return to your desk.
+- **Safe, reversible Orca migration.** Imports existing Orca SQLite v3 profiles, open tabs, saved Remote Servers, and paired devices into an isolated GOrca profile — sealing a rollback backup so you can switch back in one click without re-pairing.
+- **A CLI agents can drive.** Ships a pure-Go, profile-scoped `orca` CLI automatically placed on every shell and agent `PATH` to open tabs, split panes, inspect worktrees, and coordinate worker runs.
 
 ## Architecture
 
-- **`cmd/gorca`**: Native GPU desktop UI (`mygo`) with Ghostty VT terminal rendering, embedded native `mygo.WebView` browser tabs, multi-profile switcher, and interactive Orca profile cutover/rollback.
-- **`cmd/orcad`**: Detached pure-Go (`CGO_ENABLED=0`) background daemon speaking Orca's local Named Pipe / Unix Socket RPC and E2EE v1/v2 WebSocket protocol (`X25519`, `XSalsa20-Poly1305`, `AES-256-GCM`, `Ed25519` device keys) for paired Remote Orca Servers and Orca Mobile, backed by verified Rust `orca-terminal-host` (PTY) and `orca-sidecar` (file watcher) helpers.
-- **`cmd/orca`**: Pure-Go profile-scoped CLI (`ORCA_USER_DATA_PATH`) prepended to interactive shell and structured agent (`claude` / `codex`) `PATH`.
+| Binary | Role |
+| :--- | :--- |
+| **`cmd/gorca`** | Native GPU desktop app (`mygo` + `libghostty-vt` terminal panes, split tree, Git diff review, file explorer, native `mygo.WebView` browser tabs, QR mobile pairing, and profile switcher). |
+| **`cmd/orcad`** | Detached pure-Go (`CGO_ENABLED=0`) runtime daemon speaking Orca's local Unix Socket / Named Pipe RPC and E2EE v1/v2 WebSocket protocol, backed by verified Rust `orca-terminal-host` (PTY) and `orca-sidecar` (file watcher) helpers. |
+| **`cmd/orca`** | Pure-Go profile-scoped CLI (`ORCA_USER_DATA_PATH`) injected onto interactive shell and structured agent (`claude`, `codex`) `PATH`s. |
 
-## Development
+## Quick Start
+
+### Run in Development
 
 ```bash
-# Run MyGo desktop + Go orcad dev loop via naspeed (uses ~/.gorca/dev-orcad-profile by default)
+# Run the GOrca desktop app + detached Go orcad dev loop (uses ~/.gorca/dev-orcad-profile by default)
 ns dev
 
-# Or run MyGo dev directly
+# Or launch MyGo dev directly
 CGO_ENABLED=0 go tool mygo dev
 ```
 
-## Testing
+### Run the Test Suite
 
 ```bash
-# Run unit, protocol, SQLite v3 migration, cutover journal, and contract suites
+# Run unit, E2EE protocol, SQLite v3 migration, cutover journal, and contract suites
 CGO_ENABLED=0 go test -tags=mygo_nowebview ./cmd/... ./internal/... ./tests/e2e/...
 ```
 
-## Packaging
+### Build Signed Installers
 
-Stage verified Rust helpers (`orca-terminal-host` and `orca-sidecar`) and build signed Node-free installers:
+Stage verified Rust helpers (`orca-terminal-host` and `orca-sidecar`) and package Node-free native bundles:
 
 ```bash
-# macOS ARM (.app + .dmg)
+# macOS Apple Silicon ≥ 13.5 (GOrca.app + .dmg)
 ./scripts/package-macos.sh
+```
 
-# Windows x64 (MyGo .exe + NSIS setup installer)
+```powershell
+# Windows x64 (GOrca.exe + NSIS setup installer)
 pwsh ./scripts/package-windows.ps1 -RustBinDir <path-to-rust-helpers>
 ```
+
+## Switching from Orca
+
+- **Does GOrca touch my existing Orca installation?**
+  No. GOrca stores its state in a separate profile directory and reads your existing Orca profile read-only during preview. If you opt in to paired Mobile & Remote Server continuity handoff, GOrca seals a verified rollback snapshot first (`Settings` / `Switch GOrca Profile` → rollback anytime).
+- **Do I need to re-pair Orca Mobile or Remote Servers?**
+  No. Confirmed cutover transfers your host E2EE identity, paired device registry, and saved outgoing server credentials so existing devices reconnect automatically.
