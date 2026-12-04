@@ -56,6 +56,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 	if err != nil {
 		return nil, errors.New("orcarpc: orca-runtime.json has no unix or named-pipe transport")
 	}
+	local.SetUserDataRoot(opts.RuntimeInfo.UserDataDir)
 
 	wsEndpoint := ""
 	if wsTr, ok := meta.FindTransport("websocket"); ok {

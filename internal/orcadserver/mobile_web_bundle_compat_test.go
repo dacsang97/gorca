@@ -2,17 +2,20 @@ package orcadserver
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/andybalholm/brotli"
 	"github.com/coder/websocket"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -35,10 +38,32 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	brotliCompress := func(b []byte) []byte {
+		var buf bytes.Buffer
+		bw := brotli.NewWriterLevel(&buf, brotli.BestSpeed)
+		if _, err := bw.Write(b); err != nil {
+			t.Fatal(err)
+		}
+		if err := bw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+
 	indexBytes := []byte("<!doctype html><html><body>orca-mobile-web</body></html>")
-	indexBrBytes := []byte("br-index-compressed")
-	appBytes := bytes.Repeat([]byte("console.log('orca-mobile-chunk');\n"), 2000) // ~68 KiB (> 49152 window)
-	appBrBytes := bytes.Repeat([]byte("br-window-payload-"), 3000)                // ~54 KiB (> 49152 window)
+	indexBrBytes := brotliCompress(indexBytes)
+	// Build >100 KiB JS payload whose `.br` copy also spans multiple 48 KiB windows,
+	// and write ONLY `assets/app.js.br` (no uncompressed `assets/app.js`) just like upstream `out/mobile-web`!
+	var jsBuf bytes.Buffer
+	for i := 0; i < 6000; i++ {
+		jsBuf.WriteString("export const chunkSymbol_")
+		jsBuf.WriteString(hex.EncodeToString([]byte{byte(i >> 8), byte(i), byte(i * 31), byte(i * 97)}))
+		jsBuf.WriteString(" = ")
+		jsBuf.WriteString(hex.EncodeToString(sha256.New().Sum([]byte{byte(i >> 8), byte(i)})))
+		jsBuf.WriteString(";\n")
+	}
+	appBytes := jsBuf.Bytes()
+	appBrBytes := brotliCompress(appBytes)
 	catBytes := []byte(`{"host.updateNotice.title":"Update Orca"}`)
 
 	shaHex := func(b []byte) string {
@@ -48,8 +73,7 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 	for rel, data := range map[string][]byte{
 		"index.html":       indexBytes,
 		"index.html.br":    indexBrBytes,
-		"assets/app.js":    appBytes,
-		"assets/app.js.br": appBrBytes,
+		"assets/app.js.br": appBrBytes, // Deliberately `.br`-only (no `assets/app.js` on disk)!
 		"catalogs/en.json": catBytes,
 	} {
 		if err := os.WriteFile(filepath.Join(bundleDir, filepath.FromSlash(rel)), data, 0o644); err != nil {
@@ -340,7 +364,7 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 		t.Fatalf("reassembled brotli bytes mismatch: got %d bytes, want %d bytes", len(gotBrotli), len(appBrBytes))
 	}
 
-	// Reassemble `assets/app.js` over `mobileWeb.bundle.range` and verify SHA-256.
+	// Reassemble `.br`-only `assets/app.js` over `mobileWeb.bundle.range` (gzip or identity) and verify SHA-256.
 	var gotRaw []byte
 	for offset := 0; ; offset += manifestReply.RangeBytes {
 		var win struct {
@@ -353,20 +377,46 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 			"path":    "assets/app.js",
 			"offset":  offset,
 		}, &win)
-		if win.Encoding != "identity" {
-			t.Fatalf("unexpected range encoding %q", win.Encoding)
-		}
-		chunk, dErr := base64.StdEncoding.DecodeString(win.DataBase64)
+		rawWin, dErr := base64.StdEncoding.DecodeString(win.DataBase64)
 		if dErr != nil {
 			t.Fatal(dErr)
 		}
-		gotRaw = append(gotRaw, chunk...)
+		switch win.Encoding {
+		case "identity":
+			gotRaw = append(gotRaw, rawWin...)
+		case "gzip":
+			gr, gErr := gzip.NewReader(bytes.NewReader(rawWin))
+			if gErr != nil {
+				t.Fatalf("gzip reader: %v", gErr)
+			}
+			inflated, rErr := io.ReadAll(gr)
+			_ = gr.Close()
+			if rErr != nil {
+				t.Fatalf("gzip inflate: %v", rErr)
+			}
+			gotRaw = append(gotRaw, inflated...)
+		default:
+			t.Fatalf("unexpected range encoding %q", win.Encoding)
+		}
 		if win.EOF {
 			break
 		}
 	}
 	if shaHex(gotRaw) != shaHex(appBytes) {
 		t.Fatalf("reassembled raw asset SHA-256 mismatch")
+	}
+
+	// Verify legacy `mobileWeb.bundle.chunk` also succeeds on `.br`-only `assets/app.js`.
+	var chunkWin struct {
+		DataBase64 string `json:"dataBase64"`
+	}
+	callMobile("m-chk", "mobileWeb.bundle.chunk", map[string]any{
+		"buildId": buildID,
+		"path":    "assets/app.js",
+		"offset":  0,
+	}, &chunkWin)
+	if firstChunk, dErr := base64.StdEncoding.DecodeString(chunkWin.DataBase64); dErr != nil || !bytes.Equal(firstChunk, appBytes[:mobileWebBundleWindowBytes]) {
+		t.Fatalf("legacy chunk mismatch on .br-only asset (err=%v, len=%d)", dErr, len(firstChunk))
 	}
 
 	// Verify `mobileWeb.bundle.localeCatalog` fresh read + `knownSha256` hit.
@@ -399,5 +449,51 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 	callMobile("m-upd", "updater.getStatus", map[string]any{}, &updSt)
 	if updSt.AppVersion != PairedCompatAppVersion {
 		t.Fatalf("mobile updater.getStatus appVersion = %q, want %q", updSt.AppVersion, PairedCompatAppVersion)
+	}
+	wsConn.CloseNow()
+
+	// 4. Verify `LocalClient` with `SetUserDataRoot` (used by `Gorca` desktop pairing UI) automatically
+	// recovers when `orcad` restarts under a new socket name (`o-<newPID>-*.sock`)!
+	reloadingLC, err := orcarpc.ConnectLocal(ctx, srvRoot)
+	if err != nil {
+		t.Fatalf("ConnectLocal failed: %v", err)
+	}
+	firstRuntimeID := meta.RuntimeID
+	stopSrv()
+	<-doneCh
+
+	var readyBuf2 bytes.Buffer
+	runCtx2, stopSrv2 := context.WithCancel(ctx)
+	doneCh2 := make(chan error, 1)
+	go func() {
+		doneCh2 <- RunWithOptions(runCtx2, srvRoot, "", "", "", &readyBuf2, RunOptions{
+			AllowDeferredImport: true,
+			WebClientRoot:       bundleDir,
+		})
+	}()
+	defer func() {
+		stopSrv2()
+		<-doneCh2
+	}()
+
+	deadline2 := time.Now().Add(8 * time.Second)
+	restarted := false
+	for time.Now().Before(deadline2) {
+		if m2, mErr := orcad.ReadRuntimeMetadata(srvRoot); mErr == nil && m2.RuntimeID != "" && m2.RuntimeID != firstRuntimeID {
+			restarted = true
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if !restarted {
+		t.Fatal("timed out waiting for restarted orcad runtime metadata")
+	}
+
+	offerAfterRestart, err := reloadingLC.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+		Scope:   "mobile",
+		Address: "127.0.0.1",
+	})
+	if err != nil || !offerAfterRestart.Available {
+		t.Fatalf("LocalClient failed to auto-reload new daemon socket after restart: res=%+v err=%v", offerAfterRestart, err)
 	}
 }

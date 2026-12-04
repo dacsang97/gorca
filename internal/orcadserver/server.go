@@ -73,6 +73,7 @@ type runtimeServer struct {
 	bundleCacheModNano int64
 	bundleCacheSize    int64
 	bundleCacheValid   bool
+	bundleVerdicts     map[string]bundleAssetVerdict
 }
 
 // RunOptions configures candidate runtime startup, migration, and WebSocket listener behavior.

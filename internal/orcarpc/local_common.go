@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -15,7 +17,10 @@ import (
 
 // LocalClient communicates with orcad over the owner-only local NDJSON socket or Named Pipe.
 // Before sending the bearer authToken, it verifies the kernel peer's OS account, PID, and creation time.
+// When `userDataRoot` is set, `Call` automatically refreshes `orca-runtime.json` if the daemon restarted.
 type LocalClient struct {
+	mu                  sync.RWMutex
+	userDataRoot        string
 	endpoint            string
 	authToken           string
 	expected            orcad.PeerExpectation
@@ -26,8 +31,49 @@ type LocalClient struct {
 
 func (c *LocalClient) SetExpectedRuntimeSource(src *ExpectedRuntimeSource) {
 	if c != nil {
+		c.mu.Lock()
 		c.expectedSource = src
+		c.mu.Unlock()
 	}
+}
+
+// SetUserDataRoot enables automatic local socket refresh from `<dir>/orca-runtime.json`
+// whenever the detached `orcad` daemon restarts under a new PID/socket name.
+func (c *LocalClient) SetUserDataRoot(dir string) {
+	if c != nil {
+		c.mu.Lock()
+		c.userDataRoot = strings.TrimSpace(dir)
+		c.mu.Unlock()
+	}
+}
+
+func (c *LocalClient) reloadFromUserDataRoot() bool {
+	c.mu.RLock()
+	dir := c.userDataRoot
+	c.mu.RUnlock()
+	if dir == "" {
+		return false
+	}
+	meta, err := orcad.ReadRuntimeMetadata(dir)
+	if err != nil || meta == nil || meta.PID <= 0 || meta.StartedAt <= 0 || meta.RuntimeID == "" {
+		return false
+	}
+	tr, ok := meta.FindTransport("unix", "named-pipe")
+	if !ok || tr.Endpoint == "" {
+		return false
+	}
+	c.mu.Lock()
+	changed := c.endpoint != tr.Endpoint || c.authToken != meta.AuthToken || c.expected.PID != meta.PID || c.expected.RuntimeID != meta.RuntimeID
+	c.endpoint = tr.Endpoint
+	c.authToken = meta.AuthToken
+	c.requirePeerIdentity = true
+	c.expected = orcad.PeerExpectation{
+		PID:         meta.PID,
+		StartedAtMS: meta.StartedAt,
+		RuntimeID:   meta.RuntimeID,
+	}
+	c.mu.Unlock()
+	return changed
 }
 
 func ConnectLocal(ctx context.Context, userDataRoot string) (*LocalClient, error) {
@@ -36,7 +82,12 @@ func ConnectLocal(ctx context.Context, userDataRoot string) (*LocalClient, error
 	if err != nil {
 		return nil, err
 	}
-	return NewLocalClientFromMetadata(meta)
+	lc, err := NewLocalClientFromMetadata(meta)
+	if err != nil {
+		return nil, err
+	}
+	lc.SetUserDataRoot(userDataRoot)
+	return lc, nil
 }
 
 func (c *LocalClient) Close() error { return nil }
@@ -82,13 +133,32 @@ func NewLocalClientFromMetadata(meta *orcad.RuntimeMetadata) (*LocalClient, erro
 
 // Call executes a single unary NDJSON RPC call over the verified local owner transport.
 func (c *LocalClient) Call(ctx context.Context, method string, params any, out any) error {
-	if c == nil || c.endpoint == "" {
+	if c == nil {
 		return errors.New("orcarpc/local: missing endpoint")
 	}
-	if c.requirePeerIdentity && (c.expected.PID <= 0 || c.expected.StartedAtMS <= 0) {
+	c.mu.RLock()
+	endpoint := c.endpoint
+	authToken := c.authToken
+	expected := c.expected
+	expectedSource := c.expectedSource
+	requirePeer := c.requirePeerIdentity
+	c.mu.RUnlock()
+
+	if endpoint == "" {
+		return errors.New("orcarpc/local: missing endpoint")
+	}
+	if requirePeer && (expected.PID <= 0 || expected.StartedAtMS <= 0) {
 		return &orcad.PeerIdentityMismatchError{Reason: "missing required expected peer pid or creation time"}
 	}
-	conn, err := dialLocalEndpoint(ctx, c.endpoint, c.expected)
+	conn, err := dialLocalEndpoint(ctx, endpoint, expected)
+	if err != nil && c.reloadFromUserDataRoot() {
+		c.mu.RLock()
+		endpoint = c.endpoint
+		authToken = c.authToken
+		expected = c.expected
+		c.mu.RUnlock()
+		conn, err = dialLocalEndpoint(ctx, endpoint, expected)
+	}
 	if err != nil {
 		return err
 	}
@@ -103,10 +173,10 @@ func (c *LocalClient) Call(ctx context.Context, method string, params any, out a
 	id := fmt.Sprintf("local-%d", c.reqSeq.Add(1))
 	req := Request{
 		ID:                    id,
-		AuthToken:             c.authToken,
+		AuthToken:             authToken,
 		Method:                method,
 		Params:                params,
-		ExpectedRuntimeSource: c.expectedSource,
+		ExpectedRuntimeSource: expectedSource,
 	}
 	line, err := json.Marshal(req)
 	if err != nil {
@@ -120,7 +190,7 @@ func (c *LocalClient) Call(ctx context.Context, method string, params any, out a
 		return fmt.Errorf("orcarpc/local: write %s: %w", method, err)
 	}
 
-	resp, err := readLocalResponse(conn, id, c.expected.RuntimeID)
+	resp, err := readLocalResponse(conn, id, expected.RuntimeID)
 	if err != nil {
 		return fmt.Errorf("orcarpc/local: read %s: %w", method, err)
 	}

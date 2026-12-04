@@ -1,12 +1,16 @@
 package orcadserver
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -18,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andybalholm/brotli"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
@@ -2152,21 +2157,137 @@ func (s *runtimeServer) dispatchEmulatorHeadless(req localrpc.Request) (any, *or
 
 const mobileWebBundleWindowBytes = 49152
 
+type mobileWebBundleAsset struct {
+	Path             string `json:"path"`
+	SHA256           string `json:"sha256"`
+	ByteLength       int    `json:"byteLength"`
+	BrotliByteLength *int   `json:"brotliByteLength,omitempty"`
+}
+
 type mobileWebBundleManifest struct {
-	SchemaVersion int    `json:"schemaVersion"`
-	BuildID       string `json:"buildId"`
-	Assets        []struct {
-		Path             string `json:"path"`
-		SHA256           string `json:"sha256"`
-		ByteLength       int    `json:"byteLength"`
-		BrotliByteLength *int   `json:"brotliByteLength,omitempty"`
-	} `json:"assets"`
-	Catalogs []struct {
+	SchemaVersion int                    `json:"schemaVersion"`
+	BuildID       string                 `json:"buildId"`
+	Assets        []mobileWebBundleAsset `json:"assets"`
+	Catalogs      []struct {
 		Locale     string `json:"locale"`
 		Path       string `json:"path"`
 		SHA256     string `json:"sha256"`
 		ByteLength int    `json:"byteLength"`
 	} `json:"catalogs"`
+}
+
+type bundleAssetVerdict struct {
+	modNano    int64
+	size       int64
+	fromBrotli bool
+}
+
+func (s *runtimeServer) verifyMobileWebAsset(root *os.Root, bundleDir, buildID string, asset mobileWebBundleAsset) bool {
+	relRaw := filepath.FromSlash(asset.Path)
+	cacheKey := bundleDir + "\x00" + buildID + "\x00" + asset.Path
+
+	if st, err := root.Stat(relRaw); err == nil && st.Mode().IsRegular() {
+		if st.Size() != int64(asset.ByteLength) {
+			return false
+		}
+		modNano := st.ModTime().UnixNano()
+		s.bundleCacheMu.Lock()
+		v, ok := s.bundleVerdicts[cacheKey]
+		s.bundleCacheMu.Unlock()
+		if ok && !v.fromBrotli && v.modNano == modNano && v.size == st.Size() {
+			return true
+		}
+
+		raw, rErr := root.ReadFile(relRaw)
+		if rErr != nil || len(raw) != asset.ByteLength {
+			return false
+		}
+		sum := sha256.Sum256(raw)
+		if hex.EncodeToString(sum[:]) != asset.SHA256 {
+			return false
+		}
+		s.bundleCacheMu.Lock()
+		if s.bundleVerdicts == nil {
+			s.bundleVerdicts = make(map[string]bundleAssetVerdict)
+		}
+		s.bundleVerdicts[cacheKey] = bundleAssetVerdict{modNano: modNano, size: st.Size(), fromBrotli: false}
+		s.bundleCacheMu.Unlock()
+		return true
+	} else if !errors.Is(err, os.ErrNotExist) || asset.BrotliByteLength == nil {
+		return false
+	}
+
+	// Upstream `out/mobile-web` omits the uncompressed member when a `.br` copy is shipped (`mobile-web-bundle-asset-reader.ts`).
+	relBr := filepath.FromSlash(asset.Path + ".br")
+	stBr, err := root.Stat(relBr)
+	if err != nil || !stBr.Mode().IsRegular() || stBr.Size() != int64(*asset.BrotliByteLength) {
+		return false
+	}
+	modNano := stBr.ModTime().UnixNano()
+	s.bundleCacheMu.Lock()
+	v, ok := s.bundleVerdicts[cacheKey]
+	s.bundleCacheMu.Unlock()
+	if ok && v.fromBrotli && v.modNano == modNano && v.size == stBr.Size() {
+		return true
+	}
+
+	brFile, err := root.Open(relBr)
+	if err != nil {
+		return false
+	}
+	defer brFile.Close()
+
+	h := sha256.New()
+	brReader := brotli.NewReader(brFile)
+	n, err := io.Copy(h, io.LimitReader(brReader, int64(asset.ByteLength)+1))
+	if err != nil || n != int64(asset.ByteLength) {
+		return false
+	}
+	if hex.EncodeToString(h.Sum(nil)) != asset.SHA256 {
+		return false
+	}
+	s.bundleCacheMu.Lock()
+	if s.bundleVerdicts == nil {
+		s.bundleVerdicts = make(map[string]bundleAssetVerdict)
+	}
+	s.bundleVerdicts[cacheKey] = bundleAssetVerdict{modNano: modNano, size: stBr.Size(), fromBrotli: true}
+	s.bundleCacheMu.Unlock()
+	return true
+}
+
+func readMobileWebPositionalWindow(f *os.File, totalLen, offset, windowBytes int) ([]byte, bool) {
+	wanted := min(windowBytes, max(0, totalLen-offset))
+	if wanted == 0 {
+		return []byte{}, true
+	}
+	buf := make([]byte, wanted)
+	n, err := f.ReadAt(buf, int64(offset))
+	if n != wanted || (err != nil && !errors.Is(err, io.EOF)) {
+		return nil, false
+	}
+	return buf, true
+}
+
+func encodeMobileWebBundleRange(win []byte) (string, []byte) {
+	if len(win) == 0 {
+		return "identity", win
+	}
+	var gzBuf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&gzBuf, gzip.DefaultCompression)
+	if err != nil {
+		return "identity", win
+	}
+	if _, err := gw.Write(win); err != nil {
+		_ = gw.Close()
+		return "identity", win
+	}
+	if err := gw.Close(); err != nil {
+		return "identity", win
+	}
+	if gzBuf.Len() < len(win) {
+		return "gzip", gzBuf.Bytes()
+	}
+	return "identity", win
 }
 
 func (s *runtimeServer) resolveMobileWebBundleDir() string {
@@ -2319,38 +2440,68 @@ func (s *runtimeServer) dispatchMobileWebBundle(req localrpc.Request) (any, *orc
 			return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_unknown"), true
 		}
 		asset := parsed.Assets[idx]
-		readPath := asset.Path
 		sourceLen := asset.ByteLength
 		if req.Method == "mobileWeb.bundle.brotliRange" {
 			if asset.BrotliByteLength == nil {
 				return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_unknown"), true
 			}
-			readPath = asset.Path + ".br"
 			sourceLen = *asset.BrotliByteLength
 		}
 		if p.Offset < 0 || p.Offset%mobileWebBundleWindowBytes != 0 || (p.Offset > 0 && p.Offset >= sourceLen) {
 			return nil, rpcError("invalid_argument", "mobile_web_bundle_offset_invalid"), true
 		}
-		rawAsset, rErr := root.ReadFile(filepath.FromSlash(asset.Path))
-		if rErr != nil {
+		if !s.verifyMobileWebAsset(root, bundleDir, parsed.BuildID, asset) {
 			return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
 		}
-		if len(rawAsset) != asset.ByteLength {
-			return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
-		}
-		sum := sha256.Sum256(rawAsset)
-		if hex.EncodeToString(sum[:]) != asset.SHA256 {
-			return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
-		}
-		srcBytes := rawAsset
-		if readPath != asset.Path {
-			srcBytes, rErr = root.ReadFile(filepath.FromSlash(readPath))
-			if rErr != nil || len(srcBytes) != sourceLen {
+
+		var win []byte
+		if req.Method == "mobileWeb.bundle.brotliRange" {
+			f, oErr := root.Open(filepath.FromSlash(asset.Path + ".br"))
+			if oErr != nil {
+				return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+			}
+			st, stErr := f.Stat()
+			if stErr != nil || st.Size() != int64(sourceLen) {
+				_ = f.Close()
+				return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+			}
+			var ok bool
+			win, ok = readMobileWebPositionalWindow(f, sourceLen, p.Offset, mobileWebBundleWindowBytes)
+			_ = f.Close()
+			if !ok {
+				return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+			}
+		} else {
+			f, oErr := root.Open(filepath.FromSlash(asset.Path))
+			if oErr == nil {
+				st, stErr := f.Stat()
+				if stErr != nil || st.Size() != int64(asset.ByteLength) {
+					_ = f.Close()
+					return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+				}
+				var ok bool
+				win, ok = readMobileWebPositionalWindow(f, asset.ByteLength, p.Offset, mobileWebBundleWindowBytes)
+				_ = f.Close()
+				if !ok {
+					return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+				}
+			} else if errors.Is(oErr, os.ErrNotExist) && asset.BrotliByteLength != nil {
+				brBytes, rErr := root.ReadFile(filepath.FromSlash(asset.Path + ".br"))
+				if rErr != nil || len(brBytes) != *asset.BrotliByteLength {
+					return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+				}
+				inflated, iErr := io.ReadAll(io.LimitReader(brotli.NewReader(bytes.NewReader(brBytes)), int64(asset.ByteLength)+1))
+				if iErr != nil || len(inflated) != asset.ByteLength {
+					return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
+				}
+				end := min(p.Offset+mobileWebBundleWindowBytes, len(inflated))
+				win = inflated[min(p.Offset, len(inflated)):end]
+			} else {
 				return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
 			}
 		}
-		end := min(p.Offset+mobileWebBundleWindowBytes, len(srcBytes))
-		win := srcBytes[min(p.Offset, len(srcBytes)):end]
+
+		payloadBytes := win
 		out := map[string]any{
 			"buildId":         parsed.BuildID,
 			"path":            asset.Path,
@@ -2358,11 +2509,13 @@ func (s *runtimeServer) dispatchMobileWebBundle(req localrpc.Request) (any, *orc
 			"assetByteLength": asset.ByteLength,
 			"sha256":          asset.SHA256,
 			"eof":             p.Offset+len(win) >= sourceLen,
-			"dataBase64":      base64.StdEncoding.EncodeToString(win),
 		}
 		if req.Method == "mobileWeb.bundle.range" {
-			out["encoding"] = "identity"
+			var enc string
+			enc, payloadBytes = encodeMobileWebBundleRange(win)
+			out["encoding"] = enc
 		}
+		out["dataBase64"] = base64.StdEncoding.EncodeToString(payloadBytes)
 		return out, nil, true
 	}
 	return nil, rpcError("invalid_argument", "mobile_web_bundle_unavailable"), true
