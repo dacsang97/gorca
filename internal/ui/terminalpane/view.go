@@ -11,11 +11,11 @@ import (
 
 // Render draws the live libghostty-vt terminal view with a Herdr-style inline scrollback find bar.
 func Render(c *ui.Context, sess *PaneSession, pal theme.Palette) {
-	RenderWithStatus(c, sess, "", pal, nil, nil, nil)
+	RenderWithStatus(c, sess, "", pal, nil, nil, nil, nil)
 }
 
 // RenderWithStatus renders the terminal or an actionable error/connecting placeholder.
-func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string)) {
+func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool) {
 	if sess == nil || sess.Term == nil {
 		ui.Column(c).Fill().Padding(24).Gap(10).Background(pal.BgPanel).Children(func() {
 			if errMsg != "" {
@@ -75,6 +75,9 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 
 		ui.Box(c).Fill().Children(func() {
 			term := terminal.View(c, sess.Term).Fill()
+			if takeFocus != nil && takeFocus() && !term.Focused() {
+				term.Focus(ui.FocusOptions{PreventScroll: true})
+			}
 			term.ObserveInput(func(ev ui.InputEvent) {
 				if ev.Kind == ui.InputPointerDown && ev.Button == 1 && onAction != nil {
 					sess.menuX, sess.menuY, sess.menuOpen = ev.X, ev.Y, true

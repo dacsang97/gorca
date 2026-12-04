@@ -25,7 +25,7 @@ func TestTerminalRightClickAndSelection(t *testing.T) {
 	sess := &PaneSession{Term: term}
 	var chosen string
 	tt := ui.NewTester(func(c *ui.Context) {
-		RenderWithStatus(c, sess, "", theme.Dark, nil, nil, func(action string) { chosen = action })
+		RenderWithStatus(c, sess, "", theme.Dark, nil, nil, func(action string) { chosen = action }, nil)
 	}, 400, 260)
 	tt.Frame()
 	for _, want := range []string{"Rename", "Split Right", "Split Down", "Close"} {

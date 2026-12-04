@@ -31,27 +31,31 @@ func (a *App) terminalMenuAction(paneID, tabID, action string) {
 			if action == "Split Down" {
 				axis = splittree.AxisVertical
 			}
-			cl := a.Client()
-			if cl == nil {
-				a.PostToast("orcad is not connected yet")
-				return
-			}
-			if tab.RemoteTabID != "" && tab.WorktreeID != "" {
-				go func() {
-					if err := cl.SessionTabsSplitTerminal(context.Background(), tab.WorktreeID, tab.RemoteTabID, string(axis)); err != nil {
-						a.PostToast("Could not split terminal: " + err.Error())
-						return
-					}
-					a.syncWorktreeSessionTabs(context.Background(), cl, tab.WorktreeID)
-				}()
-			} else if newPaneID, ok := a.Layout.SplitPane(paneID, axis, splittree.Tab{Kind: splittree.TabTerminal, Title: "Terminal", WorktreeID: tab.WorktreeID}); ok {
-				a.persistLayoutAsync()
-				a.createTerminalInPaneAsync(newPaneID, tab.WorktreeID, true)
-			}
+			a.splitTerminalPane(paneID, tab, axis)
 		case "Close":
 			a.closePaneTab(paneID, i)
 		}
 		return
+	}
+}
+
+func (a *App) splitTerminalPane(paneID string, tab splittree.Tab, axis splittree.Axis) {
+	cl := a.Client()
+	if cl == nil {
+		a.PostToast("orcad is not connected yet")
+		return
+	}
+	if tab.RemoteTabID != "" && tab.WorktreeID != "" {
+		go func() {
+			if err := cl.SessionTabsSplitTerminal(context.Background(), tab.WorktreeID, tab.RemoteTabID, string(axis)); err != nil {
+				a.PostToast("Could not split terminal: " + err.Error())
+				return
+			}
+			a.syncWorktreeSessionTabs(context.Background(), cl, tab.WorktreeID)
+		}()
+	} else if newPaneID, ok := a.Layout.SplitPane(paneID, axis, splittree.Tab{Kind: splittree.TabTerminal, Title: "Terminal", WorktreeID: tab.WorktreeID}); ok {
+		a.persistLayoutAsync()
+		a.createTerminalInPaneAsync(newPaneID, tab.WorktreeID, true)
 	}
 }
 

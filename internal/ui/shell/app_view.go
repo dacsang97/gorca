@@ -63,15 +63,18 @@ type App struct {
 	AddPathInput     string
 	terminalRename   *terminalRenameState
 
-	Sidebar       *sidebar.State
-	Palette       command.State
-	Explorer      *explorer.TreeState
-	Search        *explorer.SearchState
-	GitPanel      *gitpane.PanelState
-	settings      *settings.State
-	Pairing       *pairing.State
-	RightTab      RightPanelTab
-	workspaceTabs tabstrip.State
+	Sidebar               *sidebar.State
+	Palette               command.State
+	Explorer              *explorer.TreeState
+	Search                *explorer.SearchState
+	GitPanel              *gitpane.PanelState
+	settings              *settings.State
+	Pairing               *pairing.State
+	RightTab              RightPanelTab
+	workspaceTabs         tabstrip.State
+	workbenchFocusPane    string
+	workbenchFocusTab     string
+	workbenchFocusPending bool
 
 	TermManager    *TerminalAdapter
 	BrowserManager *BrowserAdapter
@@ -86,7 +89,7 @@ type App struct {
 // TerminalAdapter decouples headless shell tests (which don't load libghostty-vt)
 // from live desktop terminal sessions.
 type TerminalAdapter struct {
-	Render   func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string))
+	Render   func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool)
 	Status   func(handle string) (connected bool, attaching bool, errMsg string)
 	Attach   func(ctx context.Context, handle, worktreeID string)
 	Detach   func(handle string)
@@ -408,15 +411,16 @@ func (a *App) closeRemoteTabAsync(removed splittree.Tab) {
 	if tabID == "" && removed.Kind == splittree.TabChat {
 		tabID = removed.SessionID
 	}
-	if tabID == "" && removed.Kind == splittree.TabTerminal {
-		tabID = removed.TerminalHandle
-	}
 	handle := removed.TerminalHandle
 	go func() {
 		if wtID != "" && tabID != "" {
-			_ = cl.SessionTabsClose(context.Background(), wtID, tabID)
+			if err := cl.SessionTabsClose(context.Background(), wtID, tabID); err != nil {
+				a.PostToast("Could not close tab: " + err.Error())
+			}
 		} else if handle != "" {
-			_ = cl.TerminalClose(context.Background(), handle)
+			if err := cl.TerminalClose(context.Background(), handle); err != nil {
+				a.PostToast("Could not close terminal: " + err.Error())
+			}
 		}
 	}()
 }
@@ -687,9 +691,17 @@ func (a *App) focusWorkspacePane(paneID string) {
 }
 
 func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	paneID, tabID := a.Layout.FocusedPaneID, ""
+	if pane := a.Layout.FindPane(paneID); pane != nil && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
+		tabID = pane.Tabs[pane.ActiveTab].ID
+	}
+	if paneID != a.workbenchFocusPane || tabID != a.workbenchFocusTab {
+		a.workbenchFocusPane, a.workbenchFocusTab, a.workbenchFocusPending = paneID, tabID, true
+	}
 	splittree.Render(c, a.Layout, splittree.RenderCallbacks{
-		Palette: p,
-		OnFocus: a.focusWorkspacePane,
+		Palette:    p,
+		OnFocus:    a.focusWorkspacePane,
+		OnCloseTab: a.closePaneTab,
 		OnSwap: func(src, dst string) {
 			a.Layout.SwapPanes(src, dst)
 			a.persistLayoutAsync()
@@ -740,6 +752,13 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 							a.createTerminalTabAsync(paneID, wtID)
 						},
 						func(action string) { a.terminalMenuAction(paneID, tab.ID, action) },
+						func() bool {
+							if a.workbenchFocusPending && paneID == a.Layout.FocusedPaneID {
+								a.workbenchFocusPending = false
+								return true
+							}
+							return false
+						},
 					)
 				} else if tab.RemoteTabID != "" && tab.WorktreeID != "" && a.TermManager != nil && a.TermManager.Render != nil {
 					a.wakeSessionTabAsync(tab)
@@ -748,6 +767,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 					a.TermManager.Render(c, "", p,
 						func() { a.wakeSessionTabAsync(tab) },
 						func() { a.createTerminalTabAsync(paneID, wtID) },
+						nil,
 						nil,
 					)
 				} else {
@@ -1625,6 +1645,13 @@ func (a *App) createWorktree(repoID, name, baseBranch string) {
 }
 
 func (a *App) splitFocusedPane(axis splittree.Axis, wtID string) {
+	if pane := a.Layout.FindPane(a.Layout.FocusedPaneID); pane != nil && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
+		tab := pane.Tabs[pane.ActiveTab]
+		if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+			a.splitTerminalPane(pane.PaneID, tab, axis)
+			return
+		}
+	}
 	newPaneID, ok := a.Layout.SplitPane(a.Layout.FocusedPaneID, axis, splittree.Tab{
 		Kind:       splittree.TabTerminal,
 		Title:      "Terminal",

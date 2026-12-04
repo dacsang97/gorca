@@ -241,6 +241,39 @@ func TestBuildSplitTreeFromSessionTabsSyncsGroupsAndHandles(t *testing.T) {
 	}
 }
 
+func TestSplitSnapshotDoesNotStealPaneFocusOrResetDivider(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("wt")
+	left := &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: "left"}
+	right := &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: "right"}
+	first := orcarpc.SessionTabItem{Type: "terminal", ID: "one"}
+	second := orcarpc.SessionTabItem{Type: "terminal", ID: "two"}
+	leftGroup := orcarpc.SessionTabGroup{ID: "left", TabOrder: []string{"one"}}
+	rightGroup := orcarpc.SessionTabGroup{ID: "right", TabOrder: []string{"two"}}
+	snapshot := &orcarpc.SessionTabsSnapshot{
+		Worktree: "wt", ActiveGroupID: "left", ActiveTabID: "one",
+		TabGroups: []orcarpc.SessionTabGroup{leftGroup}, Tabs: []orcarpc.SessionTabItem{first},
+	}
+	app.applySessionTabsSnapshot("wt", snapshot, nil)
+	if app.Layout.FocusedPaneID != "pane-left" {
+		t.Fatalf("single group lost its pane identity: %s", app.Layout.FocusedPaneID)
+	}
+	snapshot.ActiveGroupID, snapshot.ActiveTabID = "right", "two"
+	snapshot.TabGroups = append(snapshot.TabGroups, rightGroup)
+	snapshot.Tabs = append(snapshot.Tabs, second)
+	snapshot.TabGroupLayout = &orcarpc.TabGroupLayoutNode{Type: "split", Direction: "horizontal", Ratio: .5, First: left, Second: right}
+	app.applySessionTabsSnapshot("wt", snapshot, nil)
+	if app.Layout.FocusedPaneID != "pane-right" {
+		t.Fatalf("new split did not receive focus: %s", app.Layout.FocusedPaneID)
+	}
+	app.focusWorkspacePane("pane-left")
+	app.Layout.Root.Percent = 63
+	app.applySessionTabsSnapshot("wt", snapshot, nil)
+	if app.Layout.FocusedPaneID != "pane-left" || app.Layout.Root.Percent != 63 {
+		t.Fatalf("refresh restored the daemon's focus or size: %s, %v", app.Layout.FocusedPaneID, app.Layout.Root.Percent)
+	}
+}
+
 func TestSavedOnlyTerminalCannotAttachUsingSourceIdentity(t *testing.T) {
 	snap := &orcarpc.SessionTabsSnapshot{Tabs: []orcarpc.SessionTabItem{
 		{ID: "saved", Type: "terminal", Title: "Saved terminal", LeafID: "reused-id", SavedOnly: true},
