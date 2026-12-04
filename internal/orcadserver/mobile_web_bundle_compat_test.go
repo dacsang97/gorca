@@ -652,6 +652,30 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 			}
 		}
 
+		// Create a 2nd terminal tab AND a standalone PTY (so there are 3 tabs total), then close 1 tab at a time
+		// to verify closing 1 tab NEVER closes sibling tabs!
+		var created2 struct {
+			Tab struct {
+				ID       string `json:"id"`
+				Terminal string `json:"terminal"`
+			} `json:"tab"`
+		}
+		sendMobileFrame("m-create-term-a", "session.tabs.createTerminal", map[string]any{
+			"worktree": "id:" + rowMap["worktreeId"].(string),
+			"activate": true,
+		}, &created2)
+
+		var standaloneTerm struct {
+			Terminal orcarpc.TerminalInfo `json:"terminal"`
+		}
+		if ptyBin != "" {
+			sendMobileFrame("m-create-standalone", "terminal.create", map[string]any{
+				"worktree": "id:" + rowMap["worktreeId"].(string),
+				"title":    "Standalone Shell",
+			}, &standaloneTerm)
+		}
+
+		// Close ONLY createdTabID while created2 (+ standaloneTerm if ptyBin != "") are open!
 		sendMobileFrame("m-close-term", "session.tabs.close", map[string]any{
 			"worktree": "id:" + rowMap["worktreeId"].(string),
 			"tabId":    createdTabID,
@@ -661,25 +685,37 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 			t.Fatalf("expected closed=true and retirementConfirmed=true from session.tabs.close, got %+v", closeRes)
 		}
 
-		var afterCloseSnap orcarpc.SessionTabsSnapshot
-		sendMobileFrame("m-list-after-close", "session.tabs.list", map[string]any{
+		wantAfterFirstClose := 1
+		if ptyBin != "" && standaloneTerm.Terminal.Handle != "" {
+			wantAfterFirstClose = 2
+		}
+		var afterFirstClose orcarpc.SessionTabsSnapshot
+		sendMobileFrame("m-list-after-first-close", "session.tabs.list", map[string]any{
 			"worktree": "id:" + rowMap["worktreeId"].(string),
-		}, &afterCloseSnap)
-		if len(afterCloseSnap.Tabs) != 0 {
-			t.Fatalf("expected 0 tabs after closing the last tab (must not resurrect from tabsByWorktree), got %+v", afterCloseSnap.Tabs)
+		}, &afterFirstClose)
+		if len(afterFirstClose.Tabs) != wantAfterFirstClose {
+			t.Fatalf("closing 1 tab must leave %d sibling tab(s) open, got %d: %+v", wantAfterFirstClose, len(afterFirstClose.Tabs), afterFirstClose.Tabs)
 		}
 
-		// Also verify `session.tabs.closeLifecycle` retires a terminal tab by handle/tabId cleanly.
-		var created2 struct {
-			Tab struct {
-				ID       string `json:"id"`
-				Terminal string `json:"terminal"`
-			} `json:"tab"`
+		// Close standaloneTerm (if present) — created2 MUST STILL stay open!
+		if ptyBin != "" && standaloneTerm.Terminal.Handle != "" {
+			var closeStandaloneRes map[string]any
+			sendMobileFrame("m-close-standalone", "session.tabs.close", map[string]any{
+				"worktree": "id:" + rowMap["worktreeId"].(string),
+				"tabId":    standaloneTerm.Terminal.Handle,
+				"reason":   "user",
+			}, &closeStandaloneRes)
+
+			var afterSecondClose orcarpc.SessionTabsSnapshot
+			sendMobileFrame("m-list-after-second-close", "session.tabs.list", map[string]any{
+				"worktree": "id:" + rowMap["worktreeId"].(string),
+			}, &afterSecondClose)
+			if len(afterSecondClose.Tabs) != 1 || afterSecondClose.Tabs[0].ID != created2.Tab.ID {
+				t.Fatalf("closing standalone PTY must leave created2 (%s) open, got %+v", created2.Tab.ID, afterSecondClose.Tabs)
+			}
 		}
-		sendMobileFrame("m-create-term-2", "session.tabs.createTerminal", map[string]any{
-			"worktree": "id:" + rowMap["worktreeId"].(string),
-			"activate": true,
-		}, &created2)
+
+		// Close the remaining tab (`created2`) via `session.tabs.closeLifecycle` -> must leave 0 tabs!
 		targetCloseID := created2.Tab.Terminal
 		if targetCloseID == "" {
 			targetCloseID = created2.Tab.ID
@@ -698,7 +734,7 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 			"worktree": "id:" + rowMap["worktreeId"].(string),
 		}, &afterLifecycleSnap)
 		if len(afterLifecycleSnap.Tabs) != 0 {
-			t.Fatalf("expected 0 tabs after session.tabs.closeLifecycle, got %+v", afterLifecycleSnap.Tabs)
+			t.Fatalf("expected 0 tabs after closing last tab (must not resurrect from tabsByWorktree), got %+v", afterLifecycleSnap.Tabs)
 		}
 
 		// Verify paged `files.readDir` (`limit: 500`) used by Orca Mobile explorer succeeds.

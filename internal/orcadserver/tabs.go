@@ -727,6 +727,49 @@ func savedTabItem(
 	}
 }
 
+func hydrateWorktreeFromLocalHostSession(sess map[string]json.RawMessage, rawByHost json.RawMessage, wt string) {
+	if len(rawByHost) == 0 {
+		return
+	}
+	var byHost map[string]json.RawMessage
+	if json.Unmarshal(rawByHost, &byHost) != nil || len(byHost["local"]) == 0 {
+		return
+	}
+	var unified map[string][]profile.SessionUnifiedTab
+	_ = json.Unmarshal(sess["unifiedTabs"], &unified)
+	for k := range unified {
+		if worktreeKeyMatches(k, wt) {
+			return
+		}
+	}
+	localSess := parseRawSessionMap(byHost["local"])
+	copyKeySlice := func(field string) {
+		var srcMap map[string]json.RawMessage
+		if json.Unmarshal(localSess[field], &srcMap) != nil || len(srcMap) == 0 {
+			return
+		}
+		var dstMap map[string]json.RawMessage
+		_ = json.Unmarshal(sess[field], &dstMap)
+		if dstMap == nil {
+			dstMap = make(map[string]json.RawMessage)
+		}
+		copied := false
+		for k, v := range srcMap {
+			if worktreeKeyMatches(k, wt) {
+				dstMap[wt] = v
+				copied = true
+				break
+			}
+		}
+		if copied {
+			sess[field], _ = json.Marshal(dstMap)
+		}
+	}
+	for _, f := range []string{"unifiedTabs", "tabsByWorktree", "tabGroups", "openFilesByWorktree", "browserTabsByWorktree"} {
+		copyKeySlice(f)
+	}
+}
+
 func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
 	store := c.currentStore()
 	if store == nil {
@@ -741,8 +784,22 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 	}
 	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
 
-	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	// Ignore late activate calls for a tab that was already closed concurrently.
+	curSnap := c.savedTabsSnapshot(wt)
+	tabExists := false
+	for _, it := range curSnap.Tabs {
+		if it.ID == p.TabID || it.Terminal == p.TabID || it.PtyID == p.TabID || it.LeafID == p.TabID {
+			tabExists = true
+			break
+		}
+	}
+	if !tabExists {
+		return curSnap, nil
+	}
+
+	_, err := store.MutateDomains(ctx, []string{"workspaceSession", "workspaceSessionsByHostId"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		sess := parseRawSessionMap(cur["workspaceSession"])
+		hydrateWorktreeFromLocalHostSession(sess, cur["workspaceSessionsByHostId"], wt)
 		setNestedStringMapEntry(sess, "activeTabIdByWorktree", wt, p.TabID)
 
 		var groups map[string][]profile.SessionTabGroup
@@ -774,29 +831,29 @@ func worktreeKeyMatches(k, wt string) bool {
 	return k == wt || workspace.WorktreeIDsEqual(k, wt)
 }
 
-func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, matchIDs map[string]bool) []string {
+func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, targetIDs map[string]bool) []string {
+	closedSet := make(map[string]bool, len(targetIDs)+2)
+	for id := range targetIDs {
+		closedSet[id] = true
+	}
 	var closedEntities []string
 	addClosed := func(id string) {
-		if id != "" && !matchIDs[id] {
-			matchIDs[id] = true
-			closedEntities = append(closedEntities, id)
-		} else if id != "" {
+		if id != "" {
+			closedSet[id] = true
 			closedEntities = append(closedEntities, id)
 		}
 	}
 
 	var unified map[string][]profile.SessionUnifiedTab
-	hadUnifiedForWT := false
 	remainingUnifiedForWT := 0
 	if json.Unmarshal(sess["unifiedTabs"], &unified) == nil && unified != nil {
 		for k, list := range unified {
 			if !worktreeKeyMatches(k, wt) {
 				continue
 			}
-			hadUnifiedForWT = true
 			kept := make([]profile.SessionUnifiedTab, 0, len(list))
 			for _, u := range list {
-				if matchIDs[u.ID] || matchIDs[u.EntityID] {
+				if closedSet[u.ID] || closedSet[u.EntityID] {
 					addClosed(u.ID)
 					addClosed(u.EntityID)
 					continue
@@ -817,17 +874,9 @@ func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, ma
 				if !worktreeKeyMatches(k, wt) {
 					continue
 				}
-				if hadUnifiedForWT && remainingUnifiedForWT == 0 {
-					for _, t := range list {
-						addClosed(t.ID)
-					}
-					terms[k] = []profile.SessionTerminalTab{}
-					changed = true
-					continue
-				}
 				kept := make([]profile.SessionTerminalTab, 0, len(list))
 				for _, t := range list {
-					if matchIDs[t.ID] {
+					if closedSet[t.ID] {
 						addClosed(t.ID)
 						changed = true
 						continue
@@ -853,7 +902,7 @@ func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, ma
 			}
 			kept := make([]profile.SessionOpenFile, 0, len(list))
 			for _, f := range list {
-				if matchIDs[f.FilePath] || matchIDs[f.RelativePath] {
+				if closedSet[f.FilePath] || closedSet[f.RelativePath] {
 					changed = true
 					continue
 				}
@@ -878,7 +927,7 @@ func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, ma
 			}
 			kept := make([]profile.SessionBrowserTab, 0, len(list))
 			for _, b := range list {
-				if matchIDs[b.ID] {
+				if closedSet[b.ID] {
 					removedBrowserWorkspaces = append(removedBrowserWorkspaces, b.ID)
 					changed = true
 					continue
@@ -913,12 +962,12 @@ func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, ma
 			for gi := range groups[k] {
 				order := make([]string, 0, len(groups[k][gi].TabOrder))
 				for _, id := range groups[k][gi].TabOrder {
-					if !matchIDs[id] {
+					if !closedSet[id] {
 						order = append(order, id)
 					}
 				}
 				groups[k][gi].TabOrder = order
-				if groups[k][gi].ActiveTabID != nil && matchIDs[*groups[k][gi].ActiveTabID] {
+				if groups[k][gi].ActiveTabID != nil && closedSet[*groups[k][gi].ActiveTabID] {
 					if len(order) > 0 {
 						next := order[len(order)-1]
 						groups[k][gi].ActiveTabID = &next
@@ -938,7 +987,7 @@ func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, ma
 	if json.Unmarshal(sess["activeTabIdByWorktree"], &activeByWT) == nil && activeByWT != nil {
 		changed := false
 		for k, act := range activeByWT {
-			if worktreeKeyMatches(k, wt) && matchIDs[act] {
+			if worktreeKeyMatches(k, wt) && closedSet[act] {
 				if nextFallbackTabID != "" {
 					activeByWT[k] = nextFallbackTabID
 				} else {
@@ -956,7 +1005,7 @@ func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, ma
 	if json.Unmarshal(sess["activeBrowserTabIdByWorktree"], &activeBrowserByWT) == nil && activeBrowserByWT != nil {
 		changed := false
 		for k, act := range activeBrowserByWT {
-			if worktreeKeyMatches(k, wt) && matchIDs[act] {
+			if worktreeKeyMatches(k, wt) && closedSet[act] {
 				delete(activeBrowserByWT, k)
 				changed = true
 			}
@@ -982,7 +1031,7 @@ func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, ma
 		}
 	}
 
-	if topAct := savedString(sess["activeTabId"]); topAct != "" && matchIDs[topAct] {
+	if topAct := savedString(sess["activeTabId"]); topAct != "" && closedSet[topAct] {
 		if nextFallbackTabID != "" {
 			sess["activeTabId"], _ = json.Marshal(nextFallbackTabID)
 		} else {
@@ -1135,8 +1184,9 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		}
 	}
 
-	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	_, err := store.MutateDomains(ctx, []string{"workspaceSession", "workspaceSessionsByHostId"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		sess := parseRawSessionMap(cur["workspaceSession"])
+		hydrateWorktreeFromLocalHostSession(sess, cur["workspaceSessionsByHostId"], wt)
 		groupID := ensureWorktreeGroup(sess, wt, p.TargetGroupID, tabID, makeActive)
 
 		var terms map[string][]profile.SessionTerminalTab
