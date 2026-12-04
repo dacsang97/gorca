@@ -58,6 +58,8 @@ CGO_ENABLED=0 go test -tags=mygo_nowebview ./cmd/... ./internal/... ./tests/e2e/
 
 Stage verified Rust helpers (`orca-terminal-host` and `orca-sidecar`) and package Node-free native bundles:
 
+The installer scripts require `gh` and `tar`. They download the pinned `orcad-mobile-web.tar.gz` from the Orca fork, verify `SHA256SUMS.txt`, and bundle it with GOrca. A missing or corrupt mobile bundle stops packaging; users don't need Node or pnpm.
+
 ```bash
 # macOS Apple Silicon ≥ 13.5 (GOrca.app + .dmg)
 ./scripts/package-macos.sh

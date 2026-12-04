@@ -12,7 +12,7 @@ $GorcaDir = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 Set-Location $GorcaDir
 
 Write-Host "==> Staging windows-amd64 native Go orcad + Go orca CLI + Rust PTY/sidecar (zero Node/Bun)"
-$stageArgs = @("run", ".\scripts\stage-native-orcad.go", "-target", "windows-amd64")
+$stageArgs = @("run", ".\scripts\stage-native-orcad.go", "-target", "windows-amd64", "-release-mobile-web")
 if ($RustBinDir -ne "") { $stageArgs += @("-rust-bin-dir", $RustBinDir) }
 if ($PtySha256 -ne "") { $stageArgs += @("-pty-sha256", $PtySha256) }
 if ($WatcherSha256 -ne "") { $stageArgs += @("-watcher-sha256", $WatcherSha256) }
