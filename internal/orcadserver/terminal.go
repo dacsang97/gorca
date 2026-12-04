@@ -279,6 +279,17 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				if p.InputSequence != nil && t.inputSessions != nil {
 					t.inputSessions.recordApplied(p.InputSequence.SessionID, p.InputSequence.Seq, payloadSHA, bytesWritten)
 				}
+				if t.server != nil && t.server.mux != nil {
+					clientType := ""
+					clientID := ""
+					if p.Client != nil {
+						clientType = p.Client.Type
+						clientID = p.Client.ID
+					}
+					if isMobileCaller(principal, clientType) {
+						t.server.mux.markMobileActor(ctx, session.SessionID, resolveMobileClientID(principal, clientID))
+					}
+				}
 				return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": true, "bytesWritten": bytesWritten}}, nil
 			case "terminal.resize":
 				if p.Cols <= 0 || p.Cols > 1000 || p.Rows <= 0 || p.Rows > 500 {
@@ -309,6 +320,9 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				}
 				if err := t.host.Kill(ctx, session.SessionID); err != nil {
 					return nil, ptyFailure(err)
+				}
+				if t.server != nil && t.server.mux != nil {
+					t.server.mux.clearTerminalMobileState(session.SessionID)
 				}
 				_ = os.Remove(filepath.Join(t.dir, session.SessionID+".json"))
 				if t.server != nil && record.WorktreeID != "" && !strings.HasPrefix(req.ID, "tab-close-") {

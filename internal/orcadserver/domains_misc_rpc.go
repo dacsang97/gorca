@@ -942,9 +942,36 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 		return map[string]any{"ok": true, "resized": true}, nil, true
 
 	case "terminal.getDisplayMode":
-		return map[string]any{"mode": "auto", "displayMode": "auto", "isPhoneFitted": true}, nil, true
+		phoneFitted := true
+		if s.mux != nil && handle != "" {
+			phoneFitted = s.mux.isMobileFitHeld(handle)
+		}
+		return map[string]any{"mode": "auto", "displayMode": "auto", "isPhoneFitted": phoneFitted}, nil, true
 
-	case "terminal.focus", "terminal.reveal", "terminal.restoreFit", "terminal.resetInputModes", "terminal.setViewerColors", "terminal.adoptOrphans", "terminal.recoverPane":
+	case "terminal.restoreFit":
+		var rf struct {
+			Terminal string                `json:"terminal"`
+			All      bool                  `json:"all"`
+			Viewport *orcarpc.ViewportSize `json:"viewport"`
+		}
+		_ = json.Unmarshal(req.Params, &rf)
+		targetHandle := firstNonempty(rf.Terminal, handle)
+		restored := false
+		if s.mux != nil {
+			if rf.All || targetHandle == "*" {
+				restored = s.mux.reclaimAllForDesktop(ctx) > 0
+			} else if targetHandle != "" {
+				restored = s.mux.reclaimForDesktop(ctx, targetHandle)
+			}
+		}
+		if targetHandle != "" && targetHandle != "*" && rf.Viewport != nil && validViewport(*rf.Viewport) && s.terminal != nil && s.terminal.host != nil {
+			if s.terminal.host.Resize(ctx, targetHandle, uint16(rf.Viewport.Cols), uint16(rf.Viewport.Rows)) == nil && s.mux != nil {
+				s.mux.notifyTerminalResized(ctx, targetHandle, rf.Viewport.Cols, rf.Viewport.Rows, "restore-fit")
+			}
+		}
+		return map[string]any{"ok": true, "restored": restored}, nil, true
+
+	case "terminal.focus", "terminal.reveal", "terminal.resetInputModes", "terminal.setViewerColors", "terminal.adoptOrphans", "terminal.recoverPane":
 		return map[string]any{"ok": true, "restored": true, "adopted": 0}, nil, true
 
 	case "terminal.agentId", "terminal.agentStatus", "terminal.isRunningAgent", "terminal.inspectProcess", "terminal.inferCodexQuestionSkip", "terminal.viewClaudeAgent":

@@ -163,6 +163,7 @@ func main() {
 		OnOpenFilePath: app.OpenTerminalFileLink,
 		OnTitleChanged: app.UpdateTerminalTitle,
 		OnToast:        app.PostToast,
+		OnInvalidate:   invalidate,
 	})
 	app.SetTerminalAdapter(shell.TerminalAdapter{
 		Render: func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func()) {

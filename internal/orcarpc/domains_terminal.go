@@ -142,6 +142,30 @@ func (c *Client) TerminalClearBuffer(ctx context.Context, handle string) error {
 	return c.Call(ctx, "terminal.clearBuffer", map[string]any{"terminal": handle}, nil)
 }
 
+func (c *Client) TerminalRestoreFit(ctx context.Context, handle string, viewport *ViewportSize) (bool, error) {
+	params := map[string]any{"terminal": handle}
+	if viewport != nil && viewport.Cols > 0 && viewport.Rows > 0 {
+		params["viewport"] = viewport
+	}
+	var out struct {
+		Restored bool `json:"restored"`
+	}
+	if err := c.Call(ctx, "terminal.restoreFit", params, &out); err != nil {
+		return false, err
+	}
+	return out.Restored, nil
+}
+
+func (c *Client) TerminalRestoreAllFits(ctx context.Context) (bool, error) {
+	var out struct {
+		Restored bool `json:"restored"`
+	}
+	if err := c.Call(ctx, "terminal.restoreFit", map[string]any{"terminal": "*", "all": true}, &out); err != nil {
+		return false, err
+	}
+	return out.Restored, nil
+}
+
 const clipboardMaxBase64ChunkChars = 512 * 1024 // Orca clipboard-params.ts limit (multiple of 4)
 
 // ClipboardSaveImageAsTempFile saves pasted clipboard PNG/JPEG bytes to a temp path outside

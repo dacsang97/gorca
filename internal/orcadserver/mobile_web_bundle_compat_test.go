@@ -713,6 +713,110 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 			if !foundClaudeAgentRow {
 				t.Fatalf("expected worktree.ps worktrees[].agents[] to include claude terminal agent, got %+v", psRows)
 			}
+
+			// Verify end-to-end Mobile-Fit hold & Desktop Restore banner event flow:
+			// 1) Connect a real Gorca Desktop client (`orcarpc.Connect`) and subscribe via `SubscribeWithEvents`.
+			deskClient, dErr := orcarpc.Connect(ctx, orcarpc.ConnectOptions{
+				RuntimeInfo:   &orcad.RuntimeInfo{UserDataDir: srvRoot, Metadata: meta},
+				CredentialDir: t.TempDir(),
+				ClientID:      "gorca-desktop-test",
+			})
+			if dErr != nil {
+				t.Fatalf("Desktop orcarpc.Connect failed: %v", dErr)
+			}
+			defer deskClient.Close()
+
+			muxEventsCh := make(chan orcarpc.MultiplexStreamEvent, 16)
+			deskStreamID, dSubErr := deskClient.Mux.SubscribeWithEvents(
+				ctx,
+				created2.Tab.Terminal,
+				132,
+				42,
+				"desk-sess-1",
+				func(orcarpc.TerminalStreamFrame) {},
+				func(ev orcarpc.MultiplexStreamEvent) {
+					select {
+					case muxEventsCh <- ev:
+					default:
+					}
+				},
+			)
+			if dSubErr != nil {
+				t.Fatalf("Desktop SubscribeWithEvents failed: %v", dSubErr)
+			}
+
+			waitFitMode := func(wantMode string) orcarpc.MultiplexStreamEvent {
+				timeout := time.After(3 * time.Second)
+				for {
+					select {
+					case ev := <-muxEventsCh:
+						if ev.Type == "fit-override-changed" && ev.Mode == wantMode {
+							return ev
+						}
+					case <-timeout:
+						t.Fatalf("timed out waiting for fit-override-changed mode=%q on desktop multiplex", wantMode)
+					}
+				}
+			}
+
+			// Initial attach sees mobile-fit (88x65) already set by m-update-vp above!
+			initFitEv := waitFitMode("mobile-fit")
+			if initFitEv.Cols != 88 || initFitEv.Rows != 65 {
+				t.Fatalf("expected initial mobile-fit 88x65 on desktop attach, got %+v", initFitEv)
+			}
+
+			// 2) Passive Desktop SendResize(132, 42) MUST NOT clobber phone's 88x65 while held in mobile-fit!
+			if err := deskClient.Mux.SendResize(deskStreamID, 132, 42); err != nil {
+				t.Fatalf("Desktop SendResize failed: %v", err)
+			}
+			time.Sleep(80 * time.Millisecond)
+			var dispMode map[string]any
+			if err := deskClient.Call(ctx, "terminal.getDisplayMode", map[string]any{"terminal": created2.Tab.Terminal}, &dispMode); err != nil {
+				t.Fatal(err)
+			}
+			if dispMode["isPhoneFitted"] != true {
+				t.Fatalf("expected isPhoneFitted=true while held in mobile-fit, got %+v", dispMode)
+			}
+			var readBeforeRestore struct {
+				Terminal struct {
+					Cols int `json:"cols"`
+					Rows int `json:"rows"`
+				} `json:"terminal"`
+			}
+			if err := deskClient.Call(ctx, "terminal.read", map[string]any{"terminal": created2.Tab.Terminal, "screen": true}, &readBeforeRestore); err != nil {
+				t.Fatal(err)
+			}
+			if readBeforeRestore.Terminal.Cols != 88 || readBeforeRestore.Terminal.Rows != 65 {
+				t.Fatalf("passive Desktop OpResize clobbered mobile 88x65 PTY! got %dx%d", readBeforeRestore.Terminal.Cols, readBeforeRestore.Terminal.Rows)
+			}
+
+			// 3) Desktop user clicks "Restore" -> TerminalRestoreFit + SendClaimViewport(132, 42) reclaims PTY to 132x42!
+			restored, rErr := deskClient.TerminalRestoreFit(ctx, created2.Tab.Terminal, &orcarpc.ViewportSize{Cols: 132, Rows: 42})
+			if rErr != nil || !restored {
+				t.Fatalf("TerminalRestoreFit failed: restored=%v err=%v", restored, rErr)
+			}
+			_ = deskClient.Mux.SendClaimViewport(deskStreamID, 132, 42)
+			_ = waitFitMode("desktop-fit")
+
+			var dispModeAfter map[string]any
+			if err := deskClient.Call(ctx, "terminal.getDisplayMode", map[string]any{"terminal": created2.Tab.Terminal}, &dispModeAfter); err != nil {
+				t.Fatal(err)
+			}
+			if dispModeAfter["isPhoneFitted"] != false {
+				t.Fatalf("expected isPhoneFitted=false after TerminalRestoreFit, got %+v", dispModeAfter)
+			}
+			var readAfterRestore struct {
+				Terminal struct {
+					Cols int `json:"cols"`
+					Rows int `json:"rows"`
+				} `json:"terminal"`
+			}
+			if err := deskClient.Call(ctx, "terminal.read", map[string]any{"terminal": created2.Tab.Terminal, "screen": true}, &readAfterRestore); err != nil {
+				t.Fatal(err)
+			}
+			if readAfterRestore.Terminal.Cols != 132 || readAfterRestore.Terminal.Rows != 42 {
+				t.Fatalf("expected PTY resized to desktop 132x42 after Restore, got %dx%d", readAfterRestore.Terminal.Cols, readAfterRestore.Terminal.Rows)
+			}
 		}
 
 		var standaloneTerm struct {

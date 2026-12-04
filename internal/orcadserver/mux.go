@@ -22,30 +22,36 @@ const (
 )
 
 type terminalStream struct {
-	id          uint32
-	subReqID    string
-	conn        *paired.Connection
-	streamToken string
-	handle      string
-	lastCols    int
-	pending     chan ptyhost.StreamFrame
-	resync      atomic.Bool
-	resyncWake  chan struct{}
-	cancel      context.CancelFunc
-	mu          sync.Mutex // serializes snapshots with output and display callbacks
-	seq         uint64
-	paused      bool
+	id             uint32
+	subReqID       string
+	conn           *paired.Connection
+	streamToken    string
+	handle         string
+	isMobile       bool
+	mobileClientID string
+	lastCols       int
+	pending        chan ptyhost.StreamFrame
+	resync         atomic.Bool
+	resyncWake     chan struct{}
+	cancel         context.CancelFunc
+	mu             sync.Mutex // serializes snapshots with output and display callbacks
+	seq            uint64
+	paused         bool
 }
 
 type multiplex struct {
-	server          *runtimeServer
-	nextSubStreamID atomic.Uint32
-	mu              sync.Mutex
-	streams         map[*paired.Connection]map[uint32]*terminalStream
-	unarySem        map[*paired.Connection]chan struct{}
-	appliedSeq      map[string]uint64
-	metaDebounceMu  sync.Mutex
-	metaDebouncers  map[string]*time.Timer
+	server           *runtimeServer
+	nextSubStreamID  atomic.Uint32
+	mu               sync.Mutex
+	streams          map[*paired.Connection]map[uint32]*terminalStream
+	muxReqIDs        map[*paired.Connection]string
+	unarySem         map[*paired.Connection]chan struct{}
+	appliedSeq       map[string]uint64
+	metaDebounceMu   sync.Mutex
+	metaDebouncers   map[string]*time.Timer
+	mobileFitMu      sync.Mutex
+	mobileFits       map[string]*mobileFitEntry
+	autoRestoreFitMS *int64
 }
 
 func (m *multiplex) ensureConnectionStreamMap(c *paired.Connection) {
@@ -57,14 +63,19 @@ func (m *multiplex) ensureConnectionStreamMap(c *paired.Connection) {
 	m.streams[c] = make(map[uint32]*terminalStream)
 	context.AfterFunc(c.Context(), func() {
 		var orphanHandles []string
+		var closedMobileHandles []string
 		var tokensToRelease []string
 		m.mu.Lock()
 		closed := m.streams[c]
 		delete(m.streams, c)
+		delete(m.muxReqIDs, c)
 		for _, s := range closed {
 			s.cancel()
 			if s.streamToken != "" {
 				tokensToRelease = append(tokensToRelease, s.streamToken)
+			}
+			if s.isMobile {
+				closedMobileHandles = append(closedMobileHandles, s.handle)
 			}
 			if !m.hasActiveSubscribersLocked(s.handle) {
 				orphanHandles = append(orphanHandles, s.handle)
@@ -76,6 +87,9 @@ func (m *multiplex) ensureConnectionStreamMap(c *paired.Connection) {
 			}
 		}
 		m.mu.Unlock()
+		for _, mh := range closedMobileHandles {
+			m.onMobileStreamClosed(mh)
+		}
 		if m.server.streamTokens != nil {
 			for _, tok := range tokensToRelease {
 				m.server.streamTokens.releaseLive(tok)
@@ -109,6 +123,7 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 			}
 			if req.Method == "terminal.multiplex" && m.server.terminal != nil {
 				m.ensureConnectionStreamMap(c)
+				m.registerMultiplexReqID(c, req.ID)
 				b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: json.RawMessage(`{"type":"ready"}`), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 				return c.SendText(ctx, b)
 			}
@@ -148,6 +163,7 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 	switch frame.Opcode {
 	case orcarpc.OpUnsubscribe:
 		shouldDetach := false
+		wasMobile := s.isMobile
 		m.mu.Lock()
 		delete(m.streams[c], s.id)
 		shouldDetach = !m.hasActiveSubscribersLocked(s.handle)
@@ -155,6 +171,9 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 		s.cancel()
 		if m.server.streamTokens != nil {
 			m.server.streamTokens.releaseLive(s.streamToken)
+		}
+		if wasMobile {
+			m.onMobileStreamClosed(s.handle)
 		}
 		if shouldDetach {
 			_ = m.server.terminal.host.Detach(ctx, s.handle)
@@ -188,6 +207,21 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 		var dim orcarpc.ViewportSize
 		if json.Unmarshal(frame.Payload, &dim) != nil || !validViewport(dim) {
 			return streamNotice(ctx, c, s.id, "Invalid viewport dimensions")
+		}
+		if s.isMobile {
+			if err := m.server.terminal.host.Resize(ctx, s.handle, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
+				return streamNotice(ctx, c, s.id, "Could not resize native terminal")
+			}
+			m.markMobileViewport(ctx, s.handle, s.mobileClientID, dim.Cols, dim.Rows, true)
+			m.notifyTerminalResized(ctx, s.handle, dim.Cols, dim.Rows, "apply-layout")
+			return nil
+		}
+		// Passive desktop layout resizes (OpResize) MUST NOT clobber phone dimensions while held in mobile-fit.
+		if frame.Opcode == orcarpc.OpResize && m.isMobileFitHeld(s.handle) {
+			return nil
+		}
+		if frame.Opcode == orcarpc.OpClaimViewport {
+			m.reclaimForDesktop(ctx, s.handle)
 		}
 		if err := m.server.terminal.host.Resize(ctx, s.handle, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
 			return streamNotice(ctx, c, s.id, "Could not resize native terminal")
@@ -289,15 +323,30 @@ func (m *multiplex) subscribe(ctx context.Context, c *paired.Connection, p orcar
 	if _, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{SessionID: p.Terminal, AttachOnly: true, Cols: uint16(dim.Cols), Rows: uint16(dim.Rows)}); err != nil {
 		return streamNotice(ctx, c, p.StreamID, "Could not attach native terminal")
 	}
+	principal := c.Principal()
+	clientType := ""
+	clientID := ""
+	if p.Client != nil {
+		clientType = p.Client.Type
+		clientID = p.Client.ID
+	}
+	streamIsMobile := isMobileCaller(&principal, clientType)
+	mobileID := ""
+	if streamIsMobile {
+		mobileID = resolveMobileClientID(&principal, clientID)
+	}
+
 	streamCtx, cancel := context.WithCancel(c.Context())
 	s := &terminalStream{
-		id:         p.StreamID,
-		conn:       c,
-		handle:     p.Terminal,
-		lastCols:   dim.Cols,
-		pending:    make(chan ptyhost.StreamFrame, 512),
-		resyncWake: make(chan struct{}, 1),
-		cancel:     cancel,
+		id:             p.StreamID,
+		conn:           c,
+		handle:         p.Terminal,
+		isMobile:       streamIsMobile,
+		mobileClientID: mobileID,
+		lastCols:       dim.Cols,
+		pending:        make(chan ptyhost.StreamFrame, 512),
+		resyncWake:     make(chan struct{}, 1),
+		cancel:         cancel,
 	}
 	m.mu.Lock()
 	streams := m.streams[c]
@@ -323,6 +372,11 @@ func (m *multiplex) subscribe(ctx context.Context, c *paired.Connection, p orcar
 		m.mu.Unlock()
 		cancel()
 		return err
+	}
+	if streamIsMobile {
+		m.markMobileViewport(streamCtx, p.Terminal, mobileID, dim.Cols, dim.Rows, true)
+	} else {
+		m.emitInitialMobileStateToStream(streamCtx, c, s, dim.Cols, dim.Rows)
 	}
 	go m.publishStream(streamCtx, c, s)
 	return nil
@@ -552,6 +606,7 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 					delete(connStreams, s.id)
 				}
 				m.mu.Unlock()
+				m.clearTerminalMobileState(s.handle)
 				if m.server.streamTokens != nil {
 					m.server.streamTokens.releaseLive(s.streamToken)
 				}

@@ -472,9 +472,22 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("terminal_not_found", "Terminal not found"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return c.SendText(ctx, b)
 	}
+	clientType := ""
+	clientID := ""
+	if p.Client != nil {
+		clientType = p.Client.Type
+		clientID = p.Client.ID
+	}
+	subIsMobile := isMobileCaller(&principal, clientType)
+	mobileID := ""
+	if subIsMobile {
+		mobileID = resolveMobileClientID(&principal, clientID)
+	}
+	resizedOnSub := false
 	if p.Viewport != nil && validViewport(orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}) {
 		dim = orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}
 		_ = t.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows))
+		resizedOnSub = true
 	}
 	if _, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{SessionID: p.Terminal, AttachOnly: true, Cols: uint16(dim.Cols), Rows: uint16(dim.Rows)}); err != nil {
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: ptyFailure(err), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
@@ -489,14 +502,16 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 
 	streamCtx, cancel := context.WithCancel(c.Context())
 	s := &terminalStream{
-		id:         streamID,
-		subReqID:   req.ID,
-		conn:       c,
-		handle:     p.Terminal,
-		lastCols:   dim.Cols,
-		pending:    make(chan ptyhost.StreamFrame, 512),
-		resyncWake: make(chan struct{}, 1),
-		cancel:     cancel,
+		id:             streamID,
+		subReqID:       req.ID,
+		conn:           c,
+		handle:         p.Terminal,
+		isMobile:       subIsMobile,
+		mobileClientID: mobileID,
+		lastCols:       dim.Cols,
+		pending:        make(chan ptyhost.StreamFrame, 512),
+		resyncWake:     make(chan struct{}, 1),
+		cancel:         cancel,
 	}
 	// Register `s` in `m.streams[c]` BEFORE reading `currentPtySeq` / `claimResume` so zero live output frames slip through!
 	m.mu.Lock()
@@ -596,6 +611,12 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 			cleanupFailedStream(streamToken)
 			return err
 		}
+	}
+	if subIsMobile {
+		m.markMobileViewport(streamCtx, p.Terminal, mobileID, dim.Cols, dim.Rows, true)
+	}
+	if resizedOnSub {
+		m.notifyTerminalResized(streamCtx, p.Terminal, dim.Cols, dim.Rows, "apply-layout")
 	}
 	go m.publishStream(streamCtx, c, s)
 	return nil
@@ -962,11 +983,12 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 			return nil, rpcError("runtime_error", "Native terminal host is not configured"), true
 		}
 		var p struct {
-			Terminal string                `json:"terminal"`
-			Cols     int                   `json:"cols"`
-			Rows     int                   `json:"rows"`
-			Viewport *orcarpc.ViewportSize `json:"viewport"`
-			Claim    bool                  `json:"claim"`
+			Terminal string                   `json:"terminal"`
+			Cols     int                      `json:"cols"`
+			Rows     int                      `json:"rows"`
+			Viewport *orcarpc.ViewportSize    `json:"viewport"`
+			Client   *orcarpc.MultiplexClient `json:"client"`
+			Claim    bool                     `json:"claim"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil || p.Terminal == "" {
 			return nil, rpcError("invalid_argument", "valid terminal handle and viewport dimensions are required"), true
@@ -977,6 +999,16 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 		}
 		if !validViewport(dim) {
 			return nil, rpcError("invalid_argument", "valid terminal handle and viewport dimensions are required"), true
+		}
+		clientType := ""
+		clientID := ""
+		if p.Client != nil {
+			clientType = p.Client.Type
+			clientID = p.Client.ID
+		}
+		callerMobile := isMobileCaller(principal, clientType)
+		if !callerMobile && !p.Claim && s.mux != nil && s.mux.isMobileFitHeld(p.Terminal) {
+			return map[string]any{"ok": true, "updated": false, "applied": false}, nil, true
 		}
 		if err := s.terminal.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
 			return nil, ptyFailure(err), true
@@ -990,25 +1022,49 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 			seq = snapSeq.Seq
 		}
 		if s.mux != nil {
+			if callerMobile {
+				activeMob, activeMobID := s.mux.hasActiveMobileStream(p.Terminal)
+				mobID := resolveMobileClientID(principal, firstNonempty(clientID, activeMobID))
+				s.mux.markMobileViewport(ctx, p.Terminal, mobID, dim.Cols, dim.Rows, activeMob)
+			} else if p.Claim {
+				s.mux.reclaimForDesktop(ctx, p.Terminal)
+			}
 			s.mux.notifyTerminalResized(ctx, p.Terminal, dim.Cols, dim.Rows, "apply-layout")
 		}
 		return map[string]any{"ok": true, "updated": true, "applied": true, "seq": seq}, nil, true
 
 	case "terminal.setDisplayMode":
 		var p struct {
-			Terminal string                `json:"terminal"`
-			Mode     string                `json:"mode"`
-			Viewport *orcarpc.ViewportSize `json:"viewport"`
+			Terminal string                   `json:"terminal"`
+			Mode     string                   `json:"mode"`
+			Viewport *orcarpc.ViewportSize    `json:"viewport"`
+			Client   *orcarpc.MultiplexClient `json:"client"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		mode := firstNonempty(strings.TrimSpace(p.Mode), "auto")
 		var seq uint64
 		if p.Terminal != "" && s.terminal != nil && s.terminal.host != nil {
+			clientType := ""
+			clientID := ""
+			if p.Client != nil {
+				clientType = p.Client.Type
+				clientID = p.Client.ID
+			}
+			callerMobile := isMobileCaller(principal, clientType)
 			if p.Viewport != nil && validViewport(*p.Viewport) {
 				_ = s.terminal.host.Resize(ctx, p.Terminal, uint16(p.Viewport.Cols), uint16(p.Viewport.Rows))
 				if s.mux != nil {
+					if callerMobile && mode != "desktop" {
+						activeMob, activeMobID := s.mux.hasActiveMobileStream(p.Terminal)
+						mobID := resolveMobileClientID(principal, firstNonempty(clientID, activeMobID))
+						s.mux.markMobileViewport(ctx, p.Terminal, mobID, p.Viewport.Cols, p.Viewport.Rows, activeMob)
+					} else if mode == "desktop" {
+						s.mux.reclaimForDesktop(ctx, p.Terminal)
+					}
 					s.mux.notifyTerminalResized(ctx, p.Terminal, p.Viewport.Cols, p.Viewport.Rows, "apply-layout")
 				}
+			} else if s.mux != nil && mode == "desktop" {
+				s.mux.reclaimForDesktop(ctx, p.Terminal)
 			}
 			if rawSnap, sErr := s.terminal.host.Snapshot(ctx, p.Terminal, 0); sErr == nil {
 				var snapSeq struct {
@@ -1021,10 +1077,26 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 		return map[string]any{"mode": mode, "displayMode": mode, "seq": seq}, nil, true
 
 	case "terminal.getAutoRestoreFit":
-		return map[string]any{"enabled": true}, nil, true
+		var ms any = nil
+		if s.mux != nil {
+			if v := s.mux.getAutoRestoreFitMS(); v != nil {
+				ms = *v
+			}
+		}
+		return map[string]any{"enabled": ms != nil, "ms": ms}, nil, true
 
 	case "terminal.setAutoRestoreFit":
-		return map[string]any{"ok": true}, nil, true
+		var p struct {
+			MS *int64 `json:"ms"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		var out any = nil
+		if s.mux != nil {
+			if v := s.mux.setAutoRestoreFitMS(p.MS); v != nil {
+				out = *v
+			}
+		}
+		return map[string]any{"ok": true, "ms": out}, nil, true
 
 	case "desktop.controlStatus", "desktop.getBounds":
 		return map[string]any{"available": true}, nil, true
@@ -1231,6 +1303,7 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 		_ = json.Unmarshal(req.Params, &p)
 		var tokensToRelease []string
 		var orphanHandles []string
+		var closedMobileHandles []string
 		m.mu.Lock()
 		if connStreams := m.streams[c]; connStreams != nil {
 			for id, st := range connStreams {
@@ -1238,6 +1311,9 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 					st.cancel()
 					if st.streamToken != "" {
 						tokensToRelease = append(tokensToRelease, st.streamToken)
+					}
+					if st.isMobile {
+						closedMobileHandles = append(closedMobileHandles, st.handle)
 					}
 					h := st.handle
 					delete(connStreams, id)
@@ -1248,6 +1324,9 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 			}
 		}
 		m.mu.Unlock()
+		for _, mh := range closedMobileHandles {
+			m.onMobileStreamClosed(mh)
+		}
 		for _, tok := range tokensToRelease {
 			m.server.streamTokens.releaseLive(tok)
 		}

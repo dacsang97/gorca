@@ -16,13 +16,53 @@ import (
 
 // PaneSession holds one live MyGo *terminal.Terminal attached to an orcad PTY via OrcadTermConn.
 type PaneSession struct {
-	Handle     string
-	WorktreeID string
-	Term       *terminal.Terminal
-	Conn       *OrcadTermConn
-	SearchOpen bool
-	SearchText string
-	SearchInfo terminal.SearchStatus
+	Handle                    string
+	WorktreeID                string
+	Term                      *terminal.Terminal
+	Conn                      *OrcadTermConn
+	SearchOpen                bool
+	SearchText                string
+	SearchInfo                terminal.SearchStatus
+	OverlayCollapsedForDriver string
+	RestorePending            bool
+
+	onRestore       func()
+	onRestoreAll    func()
+	mobileHoldCount func() int
+}
+
+func (s *PaneSession) MobileState() MobileOverlayState {
+	if s == nil || s.Conn == nil {
+		return MobileOverlayState{}
+	}
+	return s.Conn.MobileState()
+}
+
+func (s *PaneSession) HasMobileOverlay() bool {
+	st := s.MobileState()
+	return st.MobileDriving || st.MobileFit
+}
+
+func (s *PaneSession) MobileHoldCount() int {
+	if s != nil && s.mobileHoldCount != nil {
+		return s.mobileHoldCount()
+	}
+	if s.HasMobileOverlay() {
+		return 1
+	}
+	return 0
+}
+
+func (s *PaneSession) TriggerRestore() {
+	if s != nil && s.onRestore != nil {
+		s.onRestore()
+	}
+}
+
+func (s *PaneSession) TriggerRestoreAll() {
+	if s != nil && s.onRestoreAll != nil {
+		s.onRestoreAll()
+	}
 }
 
 type ManagerCallbacks struct {
@@ -31,6 +71,7 @@ type ManagerCallbacks struct {
 	OnOpenFilePath func(worktreeID, rawLink string)
 	OnToast        func(msg string)
 	OnTitleChanged func(handle, title string)
+	OnInvalidate   func()
 }
 
 // Manager owns the pool of active *terminal.Terminal panes backed by orcad's terminal.multiplex.
@@ -167,10 +208,23 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, handle, worktreeID st
 	)
 
 	sess := &PaneSession{
-		Handle:     handle,
-		WorktreeID: worktreeID,
-		Conn:       conn,
+		Handle:          handle,
+		WorktreeID:      worktreeID,
+		Conn:            conn,
+		mobileHoldCount: m.MobileHoldCount,
 	}
+	sess.onRestore = func() {
+		m.RestoreFitAsync(context.Background(), handle)
+	}
+	sess.onRestoreAll = func() {
+		st := conn.MobileState()
+		m.RestoreAllFitsAsync(context.Background(), st.DesktopCols, st.DesktopRows)
+	}
+	conn.SetOnMobileStateChanged(func() {
+		if m.cb.OnInvalidate != nil {
+			m.cb.OnInvalidate()
+		}
+	})
 
 	opts := terminal.Options{
 		Conn:          conn,
@@ -254,7 +308,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, handle, worktreeID st
 	termMu.Unlock()
 	sess.Term = t
 
-	streamID, err := client.Mux.Subscribe(ctx, handle, 100, 32, "gorca-"+handle, conn.HandleFrame)
+	streamID, err := client.Mux.SubscribeWithEvents(ctx, handle, 100, 32, "gorca-"+handle, conn.HandleFrame, conn.HandleMultiplexEvent)
 	if err != nil {
 		_ = conn.Close()
 		_ = t.Close()
@@ -300,6 +354,119 @@ func (m *Manager) CloseAll() {
 	for _, h := range handles {
 		m.Detach(h)
 	}
+}
+
+// MobileHoldCount returns the number of attached terminal panes currently controlled by or sized for mobile.
+func (m *Manager) MobileHoldCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	for _, s := range m.sessions {
+		if s != nil && s.HasMobileOverlay() {
+			count++
+		}
+	}
+	return count
+}
+
+// RestoreFitAsync reclaims a single terminal from mobile-fit back to the Desktop window's dimensions.
+func (m *Manager) RestoreFitAsync(ctx context.Context, handle string) {
+	m.mu.Lock()
+	sess := m.sessions[handle]
+	client := m.client
+	if sess == nil || sess.RestorePending {
+		m.mu.Unlock()
+		return
+	}
+	sess.RestorePending = true
+	sess.OverlayCollapsedForDriver = ""
+	m.mu.Unlock()
+
+	if m.cb.OnInvalidate != nil {
+		m.cb.OnInvalidate()
+	}
+
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			if cur := m.sessions[handle]; cur != nil {
+				cur.RestorePending = false
+			}
+			m.mu.Unlock()
+			if m.cb.OnInvalidate != nil {
+				m.cb.OnInvalidate()
+			}
+		}()
+		var cols, rows int
+		if sess.Conn != nil {
+			cols, rows = sess.Conn.ClaimDesktopViewport(0, 0)
+		}
+		if client != nil {
+			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			var vp *orcarpc.ViewportSize
+			if cols > 0 && rows > 0 {
+				vp = &orcarpc.ViewportSize{Cols: cols, Rows: rows}
+			}
+			_, _ = client.TerminalRestoreFit(rctx, handle, vp)
+			cancel()
+		}
+	}()
+}
+
+// RestoreAllFitsAsync reclaims all mobile-fitted terminals back to Desktop dimensions.
+func (m *Manager) RestoreAllFitsAsync(ctx context.Context, fallbackCols, fallbackRows int) {
+	m.mu.Lock()
+	client := m.client
+	var targets []*PaneSession
+	for _, s := range m.sessions {
+		if s != nil && s.HasMobileOverlay() && !s.RestorePending {
+			s.RestorePending = true
+			s.OverlayCollapsedForDriver = ""
+			targets = append(targets, s)
+			if fallbackCols <= 0 || fallbackRows <= 0 {
+				st := s.MobileState()
+				if st.DesktopCols > 0 && st.DesktopRows > 0 {
+					fallbackCols, fallbackRows = st.DesktopCols, st.DesktopRows
+				}
+			}
+		}
+	}
+	m.mu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+	if m.cb.OnInvalidate != nil {
+		m.cb.OnInvalidate()
+	}
+
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			for _, t := range targets {
+				t.RestorePending = false
+			}
+			m.mu.Unlock()
+			if m.cb.OnInvalidate != nil {
+				m.cb.OnInvalidate()
+			}
+		}()
+		if client != nil {
+			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			_, _ = client.TerminalRestoreAllFits(rctx)
+			cancel()
+		}
+		for _, t := range targets {
+			var cols, rows int
+			if t.Conn != nil {
+				cols, rows = t.Conn.ClaimDesktopViewport(fallbackCols, fallbackRows)
+			}
+			if client != nil && cols > 0 && rows > 0 {
+				rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				_, _ = client.TerminalRestoreFit(rctx, t.Handle, &orcarpc.ViewportSize{Cols: cols, Rows: rows})
+				cancel()
+			}
+		}
+	}()
 }
 
 func isAppShortcutAllowedOverTerminal(mods ui.Modifiers, key ui.Key) bool {
