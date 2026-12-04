@@ -7,8 +7,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -279,14 +281,31 @@ func main() {
 			fmt.Fprintf(os.Stderr, "orcad ns dev: create profile parent: %v\n", err)
 			os.Exit(orcad.ExitCodeConfiguration)
 		}
-		bundle, err := orcad.ResolveBundledNativeOrcad(false)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "orcad ns dev: stage the native helpers first: %v\n", err)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		bundleDir := filepath.Join("resources", runtime.GOOS+"-"+runtime.GOARCH, "orcad")
+		bundle, err := orcad.VerifyNativeOrcadBundle(bundleDir, true)
+		if err != nil || bundle.WebClientRoot == "" {
+			fmt.Fprintln(os.Stderr, "orcad ns dev: staging missing or invalid release helpers")
+			cmd := exec.CommandContext(ctx, "go", "run", "./scripts/stage-native-orcad.go", "-release-native")
+			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			if err := cmd.Run(); err != nil {
+				fmt.Fprintf(os.Stderr, "orcad ns dev: stage release helpers: %v\n", err)
+				os.Exit(orcad.ExitCodeConfiguration)
+			}
+			bundle, err = orcad.VerifyNativeOrcadBundle(bundleDir, true)
+		}
+		stop()
+		if err != nil || bundle.WebClientRoot == "" {
+			fmt.Fprintf(os.Stderr, "orcad ns dev: staged helpers or mobile bundle unavailable: %v\n", err)
 			os.Exit(orcad.ExitCodeConfiguration)
 		}
 		*profileDir, *allowDeferred, *noPairing = dir, true, true
 		*ptyBinary, *watcherBinary, *cliBinary = bundle.PtyHostBinary, bundle.WatcherBinary, bundle.OrcaCLIBinary
-		*bindHost, *refusePublic, *allowPublic = "127.0.0.1", true, false
+		if *webClientRoot == "" {
+			*webClientRoot = bundle.WebClientRoot
+		}
+		*bindHost, *refusePublic = orcad.ResolveBindTarget(orcad.BindModeAuto, "", nil)
+		*allowPublic = false
 	}
 
 	orcadserver.ScrubInheritedOrcaEnv()

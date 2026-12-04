@@ -11,7 +11,7 @@ WATCHER_SHA256="${GORCA_WATCHER_SHA256:-}"
 SIGN_ID="${GORCA_MACOS_SIGN_ID:--}"
 OUT_DIR="${GORCA_DIST_DIR:-}"
 
-stage_args=(run ./scripts/stage-native-orcad.go -target darwin-arm64)
+stage_args=(run ./scripts/stage-native-orcad.go -target darwin-arm64 -release-mobile-web)
 if [[ -n "$RUST_BIN_DIR" ]]; then stage_args+=(-rust-bin-dir "$RUST_BIN_DIR"); fi
 if [[ -n "$PTY_SHA256" ]]; then stage_args+=(-pty-sha256 "$PTY_SHA256"); fi
 if [[ -n "$WATCHER_SHA256" ]]; then stage_args+=(-watcher-sha256 "$WATCHER_SHA256"); fi
