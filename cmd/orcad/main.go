@@ -295,6 +295,7 @@ func main() {
 	defer stop()
 	err := orcadserver.RunWithOptions(ctx, *profileDir, *source, *ptyBinary, *watcherBinary, os.Stdout, orcadserver.RunOptions{
 		AllowDeferredImport: *allowDeferred,
+		InitEmptyDevProfile: *nsDev,
 		ParallelDevSnapshot: *parallelDev,
 		ConfirmCutover:      *confirmCutover,
 		ReclaimStaleLock:    *reclaimStaleLock,

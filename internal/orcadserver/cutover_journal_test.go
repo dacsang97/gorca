@@ -310,7 +310,7 @@ func TestCutoverJournalCrashRecoveryBusyPtyAndSafeRollback(t *testing.T) {
 		t.Fatalf("ImportFromOrcaSource ConfirmCutover: %v", err)
 	}
 
-	cat, err := openCandidateCatalog(ctx, candRev, "", false, true, false)
+	cat, err := openCandidateCatalog(ctx, candRev, "", RunOptions{ParallelDevSnapshot: true})
 	if err != nil {
 		t.Fatalf("openCandidateCatalog: %v", err)
 	}
