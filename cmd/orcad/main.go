@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -272,6 +273,10 @@ func main() {
 		dir, err := orcad.DevRuntimeProfile()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
+			os.Exit(orcad.ExitCodeConfiguration)
+		}
+		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+			fmt.Fprintf(os.Stderr, "orcad ns dev: create profile parent: %v\n", err)
 			os.Exit(orcad.ExitCodeConfiguration)
 		}
 		bundle, err := orcad.ResolveBundledNativeOrcad(false)
