@@ -151,35 +151,30 @@ func (a *App) refreshProfilesAndSettings(ctx context.Context, cl *orcarpc.Client
 	}
 	if settingsMap, err := cl.SettingsGet(ctx); err == nil && settingsMap != nil {
 		if rawMode, ok := settingsMap["theme"].(string); ok {
-			a.applyPersistedThemeMode(rawMode)
+			a.applyPersistedThemeMode(cl, rawMode)
 		} else if rawMode2, ok2 := settingsMap["themeMode"].(string); ok2 {
-			a.applyPersistedThemeMode(rawMode2)
+			a.applyPersistedThemeMode(cl, rawMode2)
 		}
 	}
 	if rems, err := cl.RemotesList(ctx); err == nil {
-		a.mu.Lock()
-		a.Settings.SavedRemotes = rems
-		a.mu.Unlock()
+		mygo.RunOnMain(func() {
+			if a.Client() == cl {
+				a.settings.SavedRemotes = rems
+				a.invalidateSettings()
+			}
+		})
 	}
 }
 
-func (a *App) applyPersistedThemeMode(raw string) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "light":
-		a.ThemeMode = theme.ModeLight
-		if mygo.App.IsReady() {
-			mygo.Theme.SetSource(mygo.ThemeLight)
-		}
-	case "system":
-		a.ThemeMode = theme.ModeSystem
-		if mygo.App.IsReady() {
-			mygo.Theme.SetSource(mygo.ThemeSystem)
-		}
-	case "dark":
-		a.ThemeMode = theme.ModeDark
-		if mygo.App.IsReady() {
-			mygo.Theme.SetSource(mygo.ThemeDark)
-		}
+func (a *App) applyPersistedThemeMode(cl *orcarpc.Client, raw string) {
+	mode := theme.Mode(strings.ToLower(strings.TrimSpace(raw)))
+	switch mode {
+	case theme.ModeLight, theme.ModeSystem, theme.ModeDark:
+		mygo.RunOnMain(func() {
+			if a.Client() == cl {
+				a.setThemeMode(mode)
+			}
+		})
 	}
 }
 

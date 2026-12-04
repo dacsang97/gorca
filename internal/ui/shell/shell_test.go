@@ -66,7 +66,7 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	tester := ui.NewTester(app.View, 1440, 900)
 	tester.Frame()
 
-	// Exercise Right Panel (Files / Git / Search), New Menu, Command Palette, Settings, and Pairing
+	// Exercise Right Panel (Files / Git / Search), New Menu, Command Palette, and Pairing.
 	app.Layout.RightPanelVisible = true
 	app.RightTab = RightTabFiles
 	tester.Frame()
@@ -83,14 +83,47 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	tester.Frame()
 	app.Palette.Open = false
 
-	app.Settings.Open = true
-	tester.Frame()
-	app.Settings.Open = false
-
 	app.Pairing.Open = true
 	tester.Frame()
 	app.Pairing.Open = false
 	tester.Frame()
+}
+
+func TestSettingsViewShowsLiveRuntimeWithoutWorkspaceFrame(t *testing.T) {
+	store := state.NewStore(nil)
+	app := NewApp(store, nil, "")
+	tester := ui.NewTester(app.settingsView, 700, 450)
+	tester.Frame()
+	if err := tester.Click("Runtime"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.HasText("Disconnected") {
+		t.Fatal("Runtime page did not show the initial connection state")
+	}
+
+	store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: state.RuntimeStatus{
+		Connected: true, PID: 4242, BindHost: "127.0.0.1", BindMode: "loopback", SafeStorageWarn: true,
+	}})
+	tester.Frame()
+	if !tester.HasText("PID 4242") || !tester.HasText("Sign in again") {
+		t.Fatalf("Settings did not show the runtime update: %v", tester.Texts())
+	}
+	if err := tester.Click("Dismiss"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if tester.HasText("Sign in again") {
+		t.Fatal("Dismissing the warning left it visible in Settings")
+	}
+
+	if err := tester.Click("Keyboard"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Scroll(460, 320, 0, 800)
+	shortcut, ok := tester.Find("Open Settings")
+	if !ok || shortcut.W == 0 || shortcut.H == 0 || shortcut.Y+shortcut.H > 450 {
+		t.Fatalf("last keyboard shortcut is not visible after scrolling: %+v", shortcut)
+	}
 }
 
 func TestBuildSplitTreeFromSessionTabsSyncsGroupsAndHandles(t *testing.T) {

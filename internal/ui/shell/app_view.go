@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -52,25 +53,25 @@ type App struct {
 	BrowseFolder   func() (string, error)
 	OnSwitchRemote func(id string)
 
-	mu            sync.RWMutex
-	client        *orcarpc.Client
-	pendingToasts []string
-	wakingTabs    map[string]bool
+	mu             sync.RWMutex
+	client         *orcarpc.Client
+	pendingToasts  []string
+	wakingTabs     map[string]bool
+	settingsWindow atomic.Pointer[mygo.Window]
 
 	AddPathModalOpen bool
 	AddPathInput     string
 	NewMenuOpen      bool
 	NewMenuPaneID    string
 
-	Sidebar   *sidebar.State
-	Palette   command.State
-	Explorer  *explorer.TreeState
-	Search    *explorer.SearchState
-	GitPanel  *gitpane.PanelState
-	Settings  *settings.State
-	Pairing   *pairing.State
-	RightTab  RightPanelTab
-	ThemeMode theme.Mode
+	Sidebar  *sidebar.State
+	Palette  command.State
+	Explorer *explorer.TreeState
+	Search   *explorer.SearchState
+	GitPanel *gitpane.PanelState
+	settings *settings.State
+	Pairing  *pairing.State
+	RightTab RightPanelTab
 
 	TermManager    *TerminalAdapter
 	BrowserManager *BrowserAdapter
@@ -107,10 +108,9 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		Explorer:       explorer.NewTreeState(),
 		Search:         &explorer.SearchState{},
 		GitPanel:       gitpane.NewPanelState(),
-		Settings:       settings.NewState(),
+		settings:       settings.NewState(),
 		Pairing:        pairing.NewState(),
 		RightTab:       RightTabFiles,
-		ThemeMode:      theme.ModeDark,
 		Migration:      &MigrationModalState{},
 		Browsers:       make(map[string]*browserpane.State),
 		Chats:          make(map[string]*chatpane.SessionState),
@@ -131,6 +131,9 @@ func (a *App) SetClient(c *orcarpc.Client) {
 	a.mu.Unlock()
 	if c != nil {
 		go a.RefreshInitialData(context.Background())
+		if a.settingsWindow.Load() != nil {
+			go a.refreshSettingsHosts(c)
+		}
 	}
 }
 
@@ -144,9 +147,7 @@ func (a *App) PostToast(msg string) {
 	a.mu.Lock()
 	a.pendingToasts = append(a.pendingToasts, msg)
 	a.mu.Unlock()
-	if a.Invalidate != nil {
-		a.Invalidate()
-	}
+	a.InvalidateViews()
 }
 
 func (a *App) persistLayoutAsync() {
@@ -264,7 +265,7 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 		a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
 		a.persistLayoutAsync()
 	case ui.KeyComma:
-		a.openSettingsModal()
+		a.openSettingsWindow()
 	default:
 		return false
 	}
@@ -284,19 +285,10 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 func (a *App) View(c *ui.Context) {
 	snap := a.Store.Drain()
 
-	a.mu.Lock()
-	toasts := a.pendingToasts
-	a.pendingToasts = nil
-	a.mu.Unlock()
-	for _, msg := range toasts {
-		c.Toast(msg)
+	if w := a.settingsWindow.Load(); w == nil || !w.IsFocused() {
+		a.renderToasts(c)
 	}
-
-	systemDark := true
-	if a.ThemeMode == theme.ModeSystem && mygo.App.IsReady() {
-		systemDark = mygo.Theme.IsDark()
-	}
-	pal := theme.ForMode(a.ThemeMode, systemDark)
+	pal := a.palette()
 	c.SetTheme(pal.UITheme())
 
 	a.handleGlobalShortcuts(c, snap)
@@ -336,44 +328,6 @@ func (a *App) View(c *ui.Context) {
 		OnSearchContent: a.searchContentAsync,
 		OnOpenFileAtLine: func(relPath string, line, col int) {
 			a.openFileAsync(snap.ActiveWorktreeID, relPath, line, col)
-		},
-	})
-
-	settings.RenderModal(c, a.Settings, snap, settings.Callbacks{
-		Palette: pal,
-		OnChangeTheme: func(mode theme.Mode) {
-			a.ThemeMode = mode
-			if mygo.App.IsReady() {
-				switch mode {
-				case theme.ModeDark:
-					mygo.Theme.SetSource(mygo.ThemeDark)
-				case theme.ModeLight:
-					mygo.Theme.SetSource(mygo.ThemeLight)
-				default:
-					mygo.Theme.SetSource(mygo.ThemeSystem)
-				}
-			}
-			a.persistThemeSettingAsync(mode)
-		},
-		OnAddSSH: func(target orcarpc.SSHTarget) {
-			go a.addSSHTarget(target)
-		},
-		OnRemoveSSH: func(id string) {
-			go a.removeSSHTarget(id)
-		},
-		OnConnectSSH: func(id string) {
-			go a.connectSSHTarget(id)
-		},
-		OnSwitchRemote: func(id string) {
-			if a.OnSwitchRemote != nil {
-				a.OnSwitchRemote(id)
-			}
-		},
-		OnChangeBindMode: func(mode orcad.BindMode) {
-			go a.restartOrcadBindMode(mode)
-		},
-		OnDismissSafeStg: func() {
-			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
 		},
 	})
 
@@ -432,7 +386,7 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.Snapshot) {
 		a.persistLayoutAsync()
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyComma) {
-		a.openSettingsModal()
+		a.openSettingsWindow()
 	}
 }
 
@@ -496,8 +450,8 @@ func (a *App) renderRightChromeAndSheet(c *ui.Context, snap state.Snapshot, p th
 					ui.Row(c).FillWidth().PaddingX(14).PaddingY(7).Gap(8).Background(p.DangerSoft).Children(func() {
 						ui.Text(c, "⚠ "+snap.Runtime.LastError).FontSize(11).TextColor(p.Danger).SingleLine().FillWidth()
 						if ui.Button(c, "Runtime Info").Clicked() {
-							a.Settings.ActiveTab = settings.TabRuntime
-							a.openSettingsModal()
+							a.settings.ActiveTab = settings.TabRuntime
+							a.openSettingsWindow()
 						}
 					})
 					theme.HDivider(c, p.BorderSubtle)
@@ -735,7 +689,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 			go a.requestMobilePairingOffer(true, false)
 			go a.refreshPairedDevices()
 		},
-		OnOpenSettings: a.openSettingsModal,
+		OnOpenSettings: a.openSettingsWindow,
 	}
 }
 
@@ -1360,7 +1314,7 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 		go a.requestMobilePairingOffer(true, false)
 		go a.refreshPairedDevices()
 	case id == "settings.open":
-		a.openSettingsModal()
+		a.openSettingsWindow()
 	case strings.HasPrefix(id, "wt:"):
 		a.activateWorktree(strings.TrimPrefix(id, "wt:"))
 	}
@@ -2174,39 +2128,23 @@ func (a *App) gitCommit(wtID, msg string) {
 	}
 }
 
-func (a *App) openSettingsModal() {
-	a.Settings.Open = true
-	go func() {
-		cl := a.Client()
-		if cl == nil {
-			return
-		}
-		if targets, err := cl.SSHListEditableTargets(context.Background()); err == nil {
-			a.Settings.SSHTargets = targets
-		}
-		if distros, err := cl.HostWSLListDistros(context.Background()); err == nil {
-			a.Settings.WSLDistros = distros
-		}
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
-	}()
-}
-
 func (a *App) addSSHTarget(t orcarpc.SSHTarget) {
 	if cl := a.Client(); cl != nil {
 		if _, err := cl.SSHAddTarget(context.Background(), t); err != nil {
 			a.PostToast("Add SSH target failed: " + err.Error())
 			return
 		}
-		a.openSettingsModal()
+		a.refreshSettingsHosts(cl)
 	}
 }
 
 func (a *App) removeSSHTarget(id string) {
 	if cl := a.Client(); cl != nil {
-		_ = cl.SSHRemoveTarget(context.Background(), id)
-		a.openSettingsModal()
+		if err := cl.SSHRemoveTarget(context.Background(), id); err != nil {
+			a.PostToast("Remove SSH target failed: " + err.Error())
+			return
+		}
+		a.refreshSettingsHosts(cl)
 	}
 }
 
@@ -2216,6 +2154,7 @@ func (a *App) connectSSHTarget(id string) {
 			a.PostToast("SSH connect failed: " + err.Error())
 		} else {
 			a.PostToast("SSH connected")
+			a.refreshSettingsHosts(cl)
 		}
 	}
 }
