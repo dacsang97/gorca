@@ -1,4 +1,4 @@
-// Package ptyhost speaks the control protocol shared by Orca's PTY daemons (v63..v67).
+// Package ptyhost speaks the control protocol shared by Orca's PTY daemons (v63..v68).
 package ptyhost
 
 import (
@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	protocolVersion   = 67
+	protocolVersion   = 68
 	controlLineLimit  = 16 * 1024
 	retirementTimeout = 5 * time.Second
 )

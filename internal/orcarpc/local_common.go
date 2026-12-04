@@ -267,14 +267,29 @@ type CreatePairingOfferResult struct {
 	Guidance       string  `json:"guidance,omitempty"`
 }
 
-// SanitizedPairedDevice mirrors pairing.listDevices (tokens stripped server-side).
+// SanitizedPairedDevice mirrors `PairingDeviceSummary` in `pairing-device-admin-contract.ts` (tokens stripped server-side).
 type SanitizedPairedDevice struct {
-	ID         string `json:"id"`
+	DeviceID   string `json:"deviceId"`
 	Name       string `json:"name"`
 	Scope      string `json:"scope"`
-	Reach      string `json:"reach"`
 	PairedAt   int64  `json:"pairedAt"`
-	LastSeenAt int64  `json:"lastSeenAt"`
+	LastSeenAt *int64 `json:"lastSeenAt"`
+}
+
+func (d *SanitizedPairedDevice) UnmarshalJSON(raw []byte) error {
+	type alias SanitizedPairedDevice
+	var decoded struct {
+		alias
+		LegacyID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		return err
+	}
+	*d = SanitizedPairedDevice(decoded.alias)
+	if d.DeviceID == "" && decoded.LegacyID != "" {
+		d.DeviceID = decoded.LegacyID
+	}
+	return nil
 }
 
 type ListDevicesResult struct {
@@ -291,7 +306,7 @@ func (c *LocalClient) CreatePairingOffer(ctx context.Context, params CreatePairi
 
 func (c *LocalClient) ListPairedDevices(ctx context.Context) ([]SanitizedPairedDevice, error) {
 	var res ListDevicesResult
-	if err := c.Call(ctx, "pairing.listDevices", map[string]any{}, &res); err != nil {
+	if err := c.Call(ctx, "pairing.listDevices", nil, &res); err != nil {
 		return nil, err
 	}
 	return res.Devices, nil

@@ -79,6 +79,9 @@ type runtimeServer struct {
 	tabSnapVersion atomic.Int64
 	tabSubsMu      sync.Mutex
 	tabSubs        []*sessionTabSubscriber
+
+	cloneOpsMu sync.Mutex
+	cloneOps   map[string]context.CancelFunc
 }
 
 type sessionTabSubscriber struct {
@@ -193,7 +196,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	var daemonHealth *orcad.TerminalDaemonHealth
 	if ptyBinary != "" {
 		absPty, _ := filepath.Abs(ptyBinary)
-		host, err := ptyhost.Start(ctx, ptyBinary, filepath.Join(root, "native-pty"))
+		host, err := ptyhost.StartWithWorkerExec(ctx, opts.OrcadBinary, ptyBinary, filepath.Join(root, "native-pty"))
 		if err != nil {
 			return err
 		}
@@ -204,7 +207,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 			OwnsFreshSessions: true,
 			PID:               host.Identity().PID,
 			EntryPath:         absPty,
-			ProtocolVersion:   67,
+			ProtocolVersion:   68,
 		}
 	}
 

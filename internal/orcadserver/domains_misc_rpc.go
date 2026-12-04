@@ -56,7 +56,7 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "worktree":
 		return s.dispatchWorktreeRemaining(ctx, req)
 	case "repo":
-		return s.dispatchRepoRemaining(ctx, req)
+		return s.dispatchRepoRemaining(ctx, principal, req)
 	case "project", "projectGroup", "projectHostSetup":
 		return s.dispatchProjectRemaining(ctx, req)
 	case "folderWorkspace":
@@ -76,8 +76,11 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "automation":
 		return s.dispatchAutomationDomain(ctx, req)
 	case "runtime":
-		if req.Method == "runtime.automaticWork.status" || req.Method == "runtime.automaticWork.resume" {
+		switch req.Method {
+		case "runtime.automaticWork.status", "runtime.automaticWork.resume":
 			return map[string]any{"ok": true, "paused": false, "activeRuns": 0}, nil, true
+		case "runtime.clientEvents.claimLegacyJournalRetirement":
+			return map[string]any{"claimed": false, "ok": true}, nil, true
 		}
 		return nil, nil, false
 	case "preflight":
@@ -168,10 +171,21 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "aiVault":
 		return s.dispatchAIVaultRemaining(req)
 	case "agentActivity":
+		if req.Method == "agentActivity.marks" {
+			return map[string]any{"marks": []any{}}, nil, true
+		}
 		return map[string]any{"ok": true, "activities": []any{}}, nil, true
 	case "agentCliUpdate":
 		return map[string]any{"ok": true, "updateAvailable": false, "status": "up_to_date"}, nil, true
 	case "agentHooks":
+		switch req.Method {
+		case "agentHooks.statuses":
+			return map[string]any{"statuses": map[string]any{}, "claude": false, "codex": false}, nil, true
+		case "agentHooks.question":
+			return map[string]any{"question": nil}, nil, true
+		case "agentHooks.answer", "agentHooks.decide":
+			return map[string]any{"ok": true}, nil, true
+		}
 		return map[string]any{"ok": true, "prepared": false}, nil, true
 	case "orchestration":
 		return s.dispatchOrchestrationRemaining(ctx, req)
@@ -1209,7 +1223,7 @@ func (s *runtimeServer) dispatchWorktreeRemaining(ctx context.Context, req local
 	return nil, nil, false
 }
 
-func (s *runtimeServer) dispatchRepoRemaining(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+func (s *runtimeServer) dispatchRepoRemaining(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
 	case "repo.baseRefDefault":
 		return map[string]any{"baseRef": "origin/main"}, nil, true
@@ -1274,6 +1288,81 @@ func (s *runtimeServer) dispatchRepoRemaining(ctx context.Context, req localrpc.
 		addRaw, _ := json.Marshal(map[string]string{"path": p.Path})
 		out, rpcErr := s.catalog.dispatch(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
 		return out, rpcErr, true
+
+	case "repo.cloneCancellable":
+		var p struct {
+			OperationID string `json:"operationId"`
+			URL         string `json:"url"`
+			Destination string `json:"destination"`
+			FolderName  string `json:"folderName"`
+			Path        string `json:"path"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.OperationID) == "" || !isSafeGitRemoteURL(p.URL) {
+			return nil, rpcError("invalid_argument", "Valid operationId and repository url are required"), true
+		}
+		destPath := strings.TrimSpace(p.Path)
+		if destPath == "" && strings.TrimSpace(p.Destination) != "" {
+			if strings.TrimSpace(p.FolderName) != "" {
+				if strings.ContainsAny(p.FolderName, `/\`) || p.FolderName == "." || p.FolderName == ".." {
+					return nil, rpcError("invalid_argument", "Invalid destination folderName"), true
+				}
+				destPath = filepath.Join(p.Destination, p.FolderName)
+			} else {
+				destPath = p.Destination
+			}
+		}
+		if !filepath.IsAbs(destPath) {
+			return nil, rpcError("invalid_argument", "Absolute clone destination path is required"), true
+		}
+		deviceKey := "local"
+		if principal != nil && principal.DeviceID != "" {
+			deviceKey = principal.DeviceID
+		}
+		opKey := deviceKey + ":" + p.OperationID
+		cloneCtx, cancel := context.WithCancel(ctx)
+		s.cloneOpsMu.Lock()
+		if s.cloneOps == nil {
+			s.cloneOps = make(map[string]context.CancelFunc)
+		}
+		s.cloneOps[opKey] = cancel
+		s.cloneOpsMu.Unlock()
+		defer func() {
+			cancel()
+			s.cloneOpsMu.Lock()
+			delete(s.cloneOps, opKey)
+			s.cloneOpsMu.Unlock()
+		}()
+
+		if _, stderr, err := runGitCommand(cloneCtx, filepath.Dir(destPath), 5*time.Minute, "clone", "--", p.URL, destPath); err != nil {
+			if errors.Is(cloneCtx.Err(), context.Canceled) && ctx.Err() == nil {
+				return map[string]any{"cancelled": true}, nil, true
+			}
+			return nil, rpcError("git_error", strings.TrimSpace(string(stderr))), true
+		}
+		addRaw, _ := json.Marshal(map[string]string{"path": destPath})
+		out, rpcErr := s.catalog.dispatch(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
+		return out, rpcErr, true
+
+	case "repo.cloneCancel":
+		var p struct {
+			OperationID string `json:"operationId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.OperationID) == "" {
+			return nil, rpcError("invalid_argument", "operationId is required"), true
+		}
+		deviceKey := "local"
+		if principal != nil && principal.DeviceID != "" {
+			deviceKey = principal.DeviceID
+		}
+		opKey := deviceKey + ":" + p.OperationID
+		s.cloneOpsMu.Lock()
+		cancel := s.cloneOps[opKey]
+		s.cloneOpsMu.Unlock()
+		if cancel != nil {
+			cancel()
+			return map[string]any{"cancelled": true, "outcome": "cancelled"}, nil, true
+		}
+		return map[string]any{"cancelled": false, "outcome": "not_found"}, nil, true
 	}
 	return nil, nil, false
 }
@@ -1881,6 +1970,22 @@ func (s *runtimeServer) dispatchPreflightDomain(ctx context.Context, req localrp
 			"conpty":        runtime.GOOS == "windows",
 			"utf8CodePage":  true,
 			"pwshAvailable": func() bool { _, e := exec.LookPath("pwsh.exe"); return e == nil }(),
+		}, nil, true
+	case "preflight.agentModels":
+		var p struct {
+			Agent      string `json:"agent"`
+			WorktreeID string `json:"worktreeId"`
+			Worktree   string `json:"worktree"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		agent := strings.TrimSpace(p.Agent)
+		if agent == "" {
+			return nil, rpcError("invalid_argument", "agent is required"), true
+		}
+		return map[string]any{
+			"agent":  agent,
+			"origin": "static",
+			"models": []any{},
 		}, nil, true
 	}
 	return nil, nil, false
@@ -2628,6 +2733,76 @@ func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, princ
 		return map[string]any{"available": false, "usage": nil}, nil, true
 	case "agentSession.earlierOperations", "agentSession.conversationOutline":
 		return map[string]any{"items": []any{}, "outline": []any{}, "hasOlder": false}, nil, true
+	case "agentSession.find":
+		var q struct {
+			SessionID string `json:"sessionId"`
+			Query     string `json:"query"`
+		}
+		_ = json.Unmarshal(req.Params, &q)
+		needle := strings.ToLower(strings.TrimSpace(q.Query))
+		matches := []map[string]any{}
+		if needle != "" && s.agentSessions != nil {
+			s.agentSessions.mu.Lock()
+			for sid, rec := range s.agentSessions.sessions {
+				if q.SessionID != "" && sid != q.SessionID {
+					continue
+				}
+				for _, it := range rec.Items {
+					if strings.Contains(strings.ToLower(it.Text), needle) {
+						matches = append(matches, map[string]any{
+							"sessionId": sid,
+							"itemId":    it.ID,
+							"kind":      it.Kind,
+							"text":      it.Text,
+						})
+					}
+				}
+			}
+			s.agentSessions.mu.Unlock()
+		}
+		return map[string]any{"matches": matches, "total": len(matches)}, nil, true
+	case "agentSession.queuedMessagesSendAll":
+		var q struct {
+			Envelope  orcarpc.AgentSessionMutationEnvelope `json:"envelope"`
+			SessionID string                               `json:"sessionId"`
+		}
+		_ = json.Unmarshal(req.Params, &q)
+		sid := firstNonempty(q.Envelope.SessionID, q.SessionID)
+		if sid == "" {
+			return nil, rpcError("invalid_argument", "sessionId is required"), true
+		}
+		if s.agentSessions == nil {
+			return nil, rpcError("runtime_error", "Agent sessions unavailable"), true
+		}
+		s.agentSessions.mu.Lock()
+		rec := s.agentSessions.sessions[sid]
+		if rec == nil {
+			s.agentSessions.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found"), true
+		}
+		var texts []string
+		for _, qm := range rec.QueuedMessages {
+			if strings.TrimSpace(qm.Text) != "" {
+				texts = append(texts, qm.Text)
+			}
+		}
+		sentCount := len(rec.QueuedMessages)
+		rec.QueuedMessages = nil
+		rec.Sequence++
+		rec.UpdatedAt = time.Now().UnixMilli()
+		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
+		s.agentSessions.saveSessionLocked(rec)
+		fence := rec.Fence
+		s.agentSessions.mu.Unlock()
+		if len(texts) > 0 {
+			combinedRaw, _ := json.Marshal(strings.Join(texts, "\n\n"))
+			_, _ = s.agentSessions.submitTurn(ctx, sid, combinedRaw, "")
+		}
+		return mutationSuccess(false, fence, cur, map[string]any{
+			"sessionId":      sid,
+			"sentCount":      sentCount,
+			"queuedMessages": []any{},
+		}), nil, true
 	case "agentSession.continuationContext", "agentSession.handoffStatus", "agentSession.threadGoal", "agentSession.readVisual":
 		return map[string]any{"context": nil, "status": "idle", "goal": nil, "visual": nil}, nil, true
 	case "agentSession.sendRecorded":
@@ -2872,6 +3047,10 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 			})
 		}
 		return map[string]any{"ok": true, "deleted": true}, nil, true
+	case "bots.offer.lookup", "bots.offer.reservation":
+		return map[string]any{"offer": nil, "reservation": nil}, nil, true
+	case "bots.offer.reserve", "bots.offer.create", "bots.offer.abandon", "bots.offer.settle", "bots.items.owner.mark":
+		return map[string]any{"ok": true}, nil, true
 	default:
 		return map[string]any{"ok": true, "connected": false, "state": "disconnected"}, nil, true
 	}
@@ -2892,7 +3071,7 @@ func (s *runtimeServer) dispatchAccountsAndConnectors(_ context.Context, req loc
 	switch req.Method {
 	case "accounts.list", "accounts.listData", "accounts.antigravityList":
 		return map[string]any{"accounts": []any{}, "claude": []any{}, "codex": []any{}}, nil, true
-	case "accounts.minimaxCredentialsStatus", "accounts.zcodePlanCredentialsStatus", "accounts.antigravityChatApiKeyStatus", "speech.openAiKey.status":
+	case "accounts.minimaxCredentialsStatus", "accounts.zcodePlanCredentialsStatus", "accounts.deepseekCredentialsStatus", "accounts.antigravityChatApiKeyStatus", "speech.openAiKey.status":
 		return map[string]any{"configured": false, "hasKey": false}, nil, true
 	case "orcaAccount.status":
 		return map[string]any{"signedIn": false, "account": nil, "orgs": []any{}}, nil, true
@@ -2935,12 +3114,48 @@ func parseRemoteOwnerRepo(remoteURL string) (string, string, bool) {
 	return "", "", false
 }
 
+func parseAzureDevOpsRemoteURL(remoteURL string) (org, project, repo string, ok bool) {
+	u := strings.TrimSuffix(strings.TrimSpace(remoteURL), ".git")
+	if rest, has := strings.CutPrefix(u, "https://dev.azure.com/"); has {
+		parts := strings.Split(strings.Trim(rest, "/"), "/")
+		// Standard: <org>/<project>/_git/<repo>; Projectless (#56332): <org>/_git/<repo> -> project == repo!
+		if len(parts) == 4 && parts[2] == "_git" && parts[0] != "" && parts[1] != "" && parts[3] != "" {
+			return parts[0], parts[1], parts[3], true
+		}
+		if len(parts) == 3 && parts[1] == "_git" && parts[0] != "" && parts[2] != "" {
+			return parts[0], parts[2], parts[2], true
+		}
+	}
+	if strings.HasPrefix(u, "https://") && strings.Contains(u, ".visualstudio.com/") {
+		rest := strings.TrimPrefix(u, "https://")
+		host, pathPart, hasSlash := strings.Cut(rest, "/")
+		orgName := strings.TrimSuffix(host, ".visualstudio.com")
+		if hasSlash && orgName != "" && !strings.Contains(orgName, ".") {
+			parts := strings.Split(strings.Trim(pathPart, "/"), "/")
+			if len(parts) == 3 && parts[1] == "_git" && parts[0] != "" && parts[2] != "" {
+				return orgName, parts[0], parts[2], true
+			}
+			if len(parts) == 2 && parts[0] == "_git" && parts[1] != "" {
+				return orgName, parts[1], parts[1], true
+			}
+		}
+	}
+	if rest, has := strings.CutPrefix(u, "git@ssh.dev.azure.com:v3/"); has {
+		parts := strings.Split(strings.Trim(rest, "/"), "/")
+		if len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != "" {
+			return parts[0], parts[1], parts[2], true
+		}
+	}
+	return "", "", "", false
+}
+
 func (s *runtimeServer) dispatchSCMAndTrackers(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
-	case "github.repoSlug", "github.repoUpstream":
+	case "github.repoSlug", "github.repoUpstream", "github.repoIssueSource":
 		var p struct {
-			Worktree string `json:"worktree"`
-			Repo     string `json:"repo"`
+			Worktree   string `json:"worktree"`
+			Repo       string `json:"repo"`
+			Preference string `json:"preference"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		cwd := ""
@@ -2956,9 +3171,15 @@ func (s *runtimeServer) dispatchSCMAndTrackers(ctx context.Context, req localrpc
 		if cwd != "" {
 			if out, _, err := runGitCommand(ctx, cwd, 5*time.Second, "remote", "get-url", "origin"); err == nil {
 				if owner, repo, ok := parseRemoteOwnerRepo(string(out)); ok {
+					if req.Method == "github.repoIssueSource" {
+						return map[string]any{"source": "github", "ownerRepo": owner + "/" + repo, "owner": owner, "repo": repo}, nil, true
+					}
 					return map[string]any{"slug": owner + "/" + repo, "owner": owner, "repo": repo}, nil, true
 				}
 			}
+		}
+		if req.Method == "github.repoIssueSource" {
+			return map[string]any{"source": nil, "ownerRepo": nil}, nil, true
 		}
 		return map[string]any{"slug": nil, "owner": nil, "repo": nil}, nil, true
 	case "github.prForBranch", "hostedReview.forBranch":

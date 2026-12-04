@@ -27,7 +27,7 @@ CGO_ENABLED=0 go test -tags=mygo_nowebview ./cmd/... ./internal/... ./tests/e2e/
 
 ## Packaging
 
-Stage verified Rust helpers (`orca-terminal-host` and `orca-sidecar`, plus `conpty/` on Windows) and build signed Node-free installers:
+Stage verified Rust helpers (`orca-terminal-host` and `orca-sidecar`) and build signed Node-free installers:
 
 ```bash
 # macOS ARM (.app + .dmg)

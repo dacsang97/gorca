@@ -2236,7 +2236,7 @@ func (a *App) refreshPairedDevices() {
 	a.Pairing.Devices = devs
 	mobileCount := 0
 	for _, d := range devs {
-		if d.Scope == "mobile" && d.LastSeenAt > 0 {
+		if d.Scope == "mobile" && d.LastSeenAt != nil && *d.LastSeenAt > 0 {
 			mobileCount++
 		}
 	}

@@ -224,13 +224,6 @@ func VerifyNativeOrcadBundle(dir string, requireManifest bool) (NativeOrcadBundl
 		"orca-terminal-host" + ext,
 		"orca-sidecar" + ext,
 	}
-	reqLibs := []string(nil)
-	if runtime.GOOS == "windows" {
-		reqLibs = []string{
-			"conpty/conpty.dll",
-			"conpty/OpenConsole.exe",
-		}
-	}
 
 	for _, rel := range reqBins {
 		p, fi, sErr := LstatRegularNoSymlink(absDir, rel)
@@ -247,16 +240,6 @@ func VerifyNativeOrcadBundle(dir string, requireManifest bool) (NativeOrcadBundl
 			if cErr := VerifyDarwinCodesign(p); cErr != nil {
 				return NativeOrcadBundle{}, cErr
 			}
-		}
-	}
-	for _, rel := range reqLibs {
-		p, _, sErr := LstatRegularNoSymlink(absDir, rel)
-		if sErr != nil {
-			return NativeOrcadBundle{}, fmt.Errorf("orcad: missing required Windows ConPTY file %s: %w", rel, sErr)
-		}
-		mustExec := strings.HasSuffix(strings.ToLower(rel), ".exe")
-		if hErr := verifyNativeBinaryHeader(p, runtime.GOOS, runtime.GOARCH, mustExec); hErr != nil {
-			return NativeOrcadBundle{}, hErr
 		}
 	}
 
@@ -282,9 +265,7 @@ func VerifyNativeOrcadBundle(dir string, requireManifest bool) (NativeOrcadBundl
 		if man.Target != wantTarget {
 			return NativeOrcadBundle{}, fmt.Errorf("orcad: manifest target mismatch: got %q, want %q", man.Target, wantTarget)
 		}
-		allRequired := append([]string{}, reqBins...)
-		allRequired = append(allRequired, reqLibs...)
-		for _, rel := range allRequired {
+		for _, rel := range reqBins {
 			relSlash := filepath.ToSlash(rel)
 			if strings.TrimSpace(man.Files[relSlash]) == "" {
 				return NativeOrcadBundle{}, fmt.Errorf("orcad: %s missing SHA-256 entry for %s", NativeManifestFileName, relSlash)

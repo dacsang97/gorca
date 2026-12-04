@@ -27,7 +27,8 @@ func shouldLogMethodSuccess(method string) bool {
 	switch method {
 	case "terminal.create", "terminal.close", "terminal.subscribe", "terminal.unsubscribe",
 		"agentSession.create", "agentSession.delete",
-		"repo.add", "repo.rm", "worktree.create", "worktree.rm",
+		"repo.add", "repo.rm", "repo.clone", "repo.cloneCancellable", "repo.cloneCancel",
+		"worktree.create", "worktree.rm",
 		"folderWorkspace.create", "folderWorkspace.delete":
 		return true
 	}
@@ -45,6 +46,12 @@ func truncateRedactedJSON(raw []byte, limit int) string {
 	return clean
 }
 
+func isSensitiveDiagPathKey(key string) bool {
+	low := strings.ToLower(key)
+	return low == "cwd" || low == "workdir" || low == "worktree_root" || low == "worktreeroot" ||
+		strings.HasSuffix(low, "_path") || strings.HasSuffix(low, "path")
+}
+
 func (s *runtimeServer) logDiag(category string, fields map[string]any) {
 	if s == nil {
 		return
@@ -56,7 +63,11 @@ func (s *runtimeServer) logDiag(category string, fields map[string]any) {
 	entry["runtimeId"] = s.id
 	for k, v := range fields {
 		if str, ok := v.(string); ok {
-			entry[k] = orcarpc.RedactSecrets(str)
+			if isSensitiveDiagPathKey(k) && str != "" {
+				entry[k] = "[redacted:path]"
+			} else {
+				entry[k] = orcarpc.RedactSecrets(str)
+			}
 		} else {
 			entry[k] = v
 		}

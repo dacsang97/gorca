@@ -399,7 +399,7 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		return runStatusCommand(ctx, userDataPath, parsed, jsonOut, stdout, stderr)
 	}
 
-	ignoreRemote := key == "open" || strings.HasPrefix(key, "serve") || strings.HasPrefix(key, "pair") || strings.HasPrefix(key, "environment") || strings.HasPrefix(key, "profile")
+	ignoreRemote := key == "open" || strings.HasPrefix(key, "serve") || strings.HasPrefix(key, "pair") || strings.HasPrefix(key, "environment") || strings.HasPrefix(key, "profile") || (strings.HasPrefix(key, "mcp ") && key != "mcp list")
 	tr, cErr := openCLITransport(ctx, userDataPath, parsed, ignoreRemote)
 	if cErr != nil {
 		ReportCLIError(stdout, stderr, cErr, jsonOut, parsed.CommandPath, fullFlag)
@@ -743,7 +743,7 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 			"grantDesktopControl": grant,
 		}, nil, nil
 	case "pair devices":
-		return "pairing.listDevices", map[string]any{}, nil, nil
+		return "pairing.listDevices", nil, nil, nil
 	case "pair revoke":
 		return "pairing.revokeDevice", map[string]any{"deviceId": firstFlagOr(parsed, "device", firstFlagOr(parsed, "id", ""))}, nil, nil
 	case "pair endpoints":
@@ -916,6 +916,17 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	// Agent / Chat / Agent-Context / Orchestration
 	case "agent installed":
 		return "preflight.installedAgents", p, nil, nil
+	case "agent models":
+		if wt, ok := p["worktree"].(string); ok && wt != "" && p["worktreeId"] == nil {
+			p["worktreeId"] = strings.TrimPrefix(wt, "id:")
+		}
+		return "preflight.agentModels", p, nil, nil
+	case "agent hooks question":
+		return "agentHooks.question", p, nil, nil
+	case "agent hooks answer":
+		return "agentHooks.answer", p, nil, nil
+	case "agent hooks status":
+		return "agentHooks.statuses", p, nil, nil
 	case "agent list":
 		return "agent.list", p, nil, nil
 	case "agent show":
@@ -1010,7 +1021,17 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		}
 		return mapBrowserCommand(sub), p, nil, nil
 	}
+	if len(parts) >= 2 && parts[0] == "mouse" {
+		return "browser.mouse" + strings.ToUpper(parts[1][:1]) + kebabToCamel(parts[1])[1:], p, nil, nil
+	}
 	if len(parts) >= 2 && parts[0] == "bot" {
+		if key == "bot items link" {
+			for _, candidate := range []string{firstFlagOr(parsed, "session", ""), firstFlagOr(parsed, "terminal", ""), firstFlagOr(parsed, "id", "")} {
+				if strings.HasPrefix(strings.TrimSpace(candidate), "term_") {
+					return "", nil, nil, newCLIError("invalid_argument", "bot items link links structured chat sessions, not terminal handles. Use `orca orchestration worker start --terminal <handle> --item <n>` instead.", nil)
+				}
+			}
+		}
 		return "bots." + joinCamelTail(parts[1:]), p, nil, nil
 	}
 	if len(parts) >= 2 && parts[0] == "webhooks" {

@@ -182,6 +182,9 @@ func ImportFromOrcaSource(ctx context.Context, opts ImportOptions) (*MigrationCo
 	if opts.ConfirmCutover && !opts.RequireExclusiveFence {
 		return nil, errors.New("profile: ConfirmCutover requires RequireExclusiveFence")
 	}
+	if err := checkPendingSourceServeUpdate(sourceReal); err != nil {
+		return nil, err
+	}
 
 	var fence *orcad.AccessLease
 	fenceReleased := false
@@ -393,6 +396,23 @@ func ImportFromOrcaSource(ctx context.Context, opts ImportOptions) (*MigrationCo
 	published = true
 	_ = os.RemoveAll(stageDir)
 	return commit, nil
+}
+
+func checkPendingSourceServeUpdate(sourceRoot string) error {
+	for _, rel := range []string{
+		filepath.Join(".orca-remote", "orcad-pending-activation.json"),
+		"serve-orcad-pending-intent.json",
+	} {
+		p := filepath.Join(sourceRoot, rel)
+		if st, err := os.Lstat(p); err == nil {
+			if st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("profile: source Orca has a pending supervised server update (%s); finish or clear the update before importing", filepath.ToSlash(rel))
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("profile: inspect source update state %s: %w", filepath.ToSlash(rel), err)
+		}
+	}
+	return nil
 }
 
 func readSourceIndexOrLegacy(sourceRoot string) (profileIndex, bool, error) {

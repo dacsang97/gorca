@@ -1,7 +1,7 @@
 //go:build ignore
 
 // stage-native-orcad stages a 100% Node/Bun-free native Go + Rust `orcad/` resource bundle
-// (`orcad`, `orca`, `orca-terminal-host`, `orca-sidecar`, Windows `conpty/`, optional `mobile-web/`,
+// (`orcad`, `orca`, `orca-terminal-host`, `orca-sidecar`, optional `mobile-web/`,
 // and SHA-256-sealed `gorca-native-manifest.json`) while purging any legacy Node/JS artifacts.
 package main
 
@@ -27,11 +27,11 @@ import (
 func main() {
 	var (
 		target          = flag.String("target", runtime.GOOS+"-"+runtime.GOARCH, "Target platform (windows-amd64 or darwin-arm64)")
-		rustBinDir      = flag.String("rust-bin-dir", "", "Directory containing prebuilt Rust orca-terminal-host & orca-sidecar (+ conpty/ on Windows)")
+		rustBinDir      = flag.String("rust-bin-dir", "", "Directory containing prebuilt Rust orca-terminal-host & orca-sidecar")
 		ptySHA          = flag.String("pty-sha256", "", "Optional expected SHA-256 of orca-terminal-host")
 		watcherSHA      = flag.String("watcher-sha256", "", "Optional expected SHA-256 of orca-sidecar")
-		conptyDLLSHA    = flag.String("conpty-dll-sha256", "", "Optional expected SHA-256 of conpty/conpty.dll (Windows)")
-		openConsoleSHA  = flag.String("openconsole-sha256", "", "Optional expected SHA-256 of conpty/OpenConsole.exe (Windows)")
+		conptyDLLSHA    = flag.String("conpty-dll-sha256", "", "Deprecated compatibility flag (Windows ConPTY now uses kernel32 directly)")
+		openConsoleSHA  = flag.String("openconsole-sha256", "", "Deprecated compatibility flag (Windows ConPTY now uses kernel32 directly)")
 		mobileWebSrcDir = flag.String("mobile-web-dir", "", "Optional mobile-web static bundle directory containing manifest.json")
 		outDir          = flag.String("out-dir", "", "Output platform resource dir (defaults to ./resources/<target>)")
 	)
@@ -110,7 +110,9 @@ func main() {
 		ext = ".exe"
 	}
 
-	// 2. Verify and copy Rust helpers (`orca-terminal-host` + `orca-sidecar` + Windows `conpty/`).
+	// 2. Verify and copy Rust helpers (`orca-terminal-host` + `orca-sidecar`).
+	_ = *conptyDLLSHA
+	_ = *openConsoleSHA
 	ptySrc := resolveRustFile(rustDir, "orca-terminal-host"+ext)
 	watcherSrc := resolveRustFile(rustDir, "orca-sidecar"+ext)
 	mustVerifyArchAndSHA(ptySrc, goos, goarch, *ptySHA)
@@ -127,19 +129,6 @@ func main() {
 	}
 	manifestFiles["orca-terminal-host"+ext] = mustStageHashedFile(ptySrc, filepath.Join(destOrcad, "orca-terminal-host"+ext), 0o755)
 	manifestFiles["orca-sidecar"+ext] = mustStageHashedFile(watcherSrc, filepath.Join(destOrcad, "orca-sidecar"+ext), 0o755)
-
-	if goos == "windows" {
-		conptyDest := filepath.Join(destOrcad, "conpty")
-		if err := os.MkdirAll(conptyDest, 0o755); err != nil {
-			fatalf("mkdir conpty: %v", err)
-		}
-		dllSrc := resolveConptyFile(rustDir, gorcaRoot, "conpty.dll")
-		ocSrc := resolveConptyFile(rustDir, gorcaRoot, "OpenConsole.exe")
-		mustVerifyArchAndSHA(dllSrc, goos, goarch, *conptyDLLSHA)
-		mustVerifyArchAndSHA(ocSrc, goos, goarch, *openConsoleSHA)
-		manifestFiles["conpty/conpty.dll"] = mustStageHashedFile(dllSrc, filepath.Join(conptyDest, "conpty.dll"), 0o644)
-		manifestFiles["conpty/OpenConsole.exe"] = mustStageHashedFile(ocSrc, filepath.Join(conptyDest, "OpenConsole.exe"), 0o755)
-	}
 
 	// 3. Build pure-Go (`CGO_ENABLED=0`) `orcad` and `orca` CLI for target OS/arch!
 	orcadOut := filepath.Join(destOrcad, "orcad"+ext)
@@ -237,6 +226,10 @@ func resolveRustFileOptional(base, name string) string {
 	stem := strings.TrimSuffix(name, ".exe")
 	for _, cand := range []string{
 		filepath.Join(base, name),
+		filepath.Join(base, stem, ".build", "darwin-arm64", name),
+		filepath.Join(base, stem, ".build", "win32-x64", name),
+		filepath.Join(base, "native", stem, ".build", "darwin-arm64", name),
+		filepath.Join(base, "native", stem, ".build", "win32-x64", name),
 		filepath.Join(base, stem, "target", "release", name),
 	} {
 		if st, err := os.Stat(cand); err == nil && st.Mode().IsRegular() {
@@ -251,20 +244,6 @@ func resolveRustFile(base, name string) string {
 		return p
 	}
 	fatalf("missing required Rust binary %s under %s", name, base)
-	return ""
-}
-
-func resolveConptyFile(rustDir, gorcaRoot, name string) string {
-	for _, cand := range []string{
-		filepath.Join(rustDir, "conpty", name),
-		filepath.Join(rustDir, "orca-terminal-host", "target", "release", "conpty", name),
-		filepath.Join(gorcaRoot, "..", "orca-dacsang97", "resources", "conpty", name),
-	} {
-		if st, err := os.Stat(cand); err == nil && st.Mode().IsRegular() {
-			return cand
-		}
-	}
-	fatalf("missing required Windows ConPTY runtime file %s (checked %s/conpty)", name, rustDir)
 	return ""
 }
 

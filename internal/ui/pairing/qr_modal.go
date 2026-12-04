@@ -224,9 +224,13 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 						}
 					})
 					for _, d := range s.Devices {
+						statusLabel := "pending"
+						if d.LastSeenAt != nil && *d.LastSeenAt > 0 {
+							statusLabel = "paired"
+						}
 						ui.Row(c).FillWidth().PaddingY(2).Children(func() {
 							ui.Text(c, d.Name).FontSize(12).TextColor(p.TextPrimary).FillWidth()
-							ui.Text(c, fmt.Sprintf("%s · %s", d.Scope, d.Reach)).FontSize(10).TextColor(p.TextMuted)
+							ui.Text(c, fmt.Sprintf("%s · %s", d.Scope, statusLabel)).FontSize(10).TextColor(p.TextMuted)
 						})
 					}
 				})

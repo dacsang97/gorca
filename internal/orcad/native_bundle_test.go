@@ -49,12 +49,6 @@ func TestVerifyNativeOrcadBundleManifestDigestsCodesignInvarianceAndAntiNodeGuar
 		p := filepath.Join(orcadDir, name)
 		files[name] = copySelfBinaryForBundleTest(t, p)
 	}
-	if runtime.GOOS == "windows" {
-		for _, rel := range []string{"conpty/conpty.dll", "conpty/OpenConsole.exe"} {
-			p := filepath.Join(orcadDir, filepath.FromSlash(rel))
-			files[rel] = copySelfBinaryForBundleTest(t, p)
-		}
-	}
 	// Stage sealed mobile-web bundle
 	mwDir := filepath.Join(orcadDir, "mobile-web")
 	if err := os.MkdirAll(mwDir, 0o755); err != nil {

@@ -2,8 +2,6 @@ param(
   [string]$RustBinDir = "",
   [string]$PtySha256 = "",
   [string]$WatcherSha256 = "",
-  [string]$ConptyDllSha256 = "",
-  [string]$OpenConsoleSha256 = "",
   [string]$OutputDir = ""
 )
 
@@ -18,8 +16,6 @@ $stageArgs = @("run", ".\scripts\stage-native-orcad.go", "-target", "windows-amd
 if ($RustBinDir -ne "") { $stageArgs += @("-rust-bin-dir", $RustBinDir) }
 if ($PtySha256 -ne "") { $stageArgs += @("-pty-sha256", $PtySha256) }
 if ($WatcherSha256 -ne "") { $stageArgs += @("-watcher-sha256", $WatcherSha256) }
-if ($ConptyDllSha256 -ne "") { $stageArgs += @("-conpty-dll-sha256", $ConptyDllSha256) }
-if ($OpenConsoleSha256 -ne "") { $stageArgs += @("-openconsole-sha256", $OpenConsoleSha256) }
 & go @stageArgs
 if ($LASTEXITCODE -ne 0) { throw "stage-native-orcad.go failed" }
 

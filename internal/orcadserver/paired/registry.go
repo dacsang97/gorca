@@ -22,7 +22,10 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-var hexTicketTokenRe = regexp.MustCompile(`^[a-f0-9]{48,128}$`)
+var (
+	hexTicketTokenRe  = regexp.MustCompile(`^[a-f0-9]{48,128}$`)
+	sha256HexDigestRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
 type principalContextKey struct{}
 
@@ -77,6 +80,7 @@ type DeviceEntry struct {
 	DeviceID               string          `json:"deviceId"`
 	Name                   string          `json:"name"`
 	Token                  string          `json:"token,omitempty"`
+	TokenHash              string          `json:"tokenHash,omitempty"`
 	Scope                  string          `json:"scope"`
 	PairedAt               int64           `json:"pairedAt"`
 	LastSeenAt             int64           `json:"lastSeenAt"`
@@ -95,6 +99,7 @@ type DeviceEntry struct {
 	OrcaAccount            json.RawMessage `json:"orcaAccount,omitempty"`
 	Ticket                 bool            `json:"ticket,omitempty"`
 	ExchangeToken          string          `json:"exchangeToken,omitempty"`
+	ExchangeTokenHash      string          `json:"exchangeTokenHash,omitempty"`
 	TicketFirstSeenAt      *int64          `json:"ticketFirstSeenAt,omitempty"`
 	OfferExpiresAt         *int64          `json:"offerExpiresAt,omitempty"`
 	Ephemeral              bool            `json:"ephemeral,omitempty"`
@@ -120,13 +125,14 @@ type DeviceRegistry struct {
 	root string
 	path string
 
-	mu          sync.Mutex
-	devices     []DeviceEntry
-	doubtful    bool
-	lastModUnix int64
-	lastSize    int64
-	conns       map[string]map[*Connection]struct{}
-	onMutated   func(kind string)
+	mu            sync.Mutex
+	devices       []DeviceEntry
+	sessionTokens map[string]string // in-memory plaintext tokens for unscanned offers (`lastSeenAt == 0`)
+	doubtful      bool
+	lastModUnix   int64
+	lastSize      int64
+	conns         map[string]map[*Connection]struct{}
+	onMutated     func(kind string)
 }
 
 // SetMutationObserver registers an observer invoked after security-relevant device credential/revoke mutations.
@@ -149,9 +155,10 @@ func LoadDeviceRegistry(root string) (*DeviceRegistry, error) {
 		return nil, err
 	}
 	reg := &DeviceRegistry{
-		root:  absRoot,
-		path:  filepath.Join(absRoot, DevicesFileName),
-		conns: make(map[string]map[*Connection]struct{}),
+		root:          absRoot,
+		path:          filepath.Join(absRoot, DevicesFileName),
+		sessionTokens: make(map[string]string),
+		conns:         make(map[string]map[*Connection]struct{}),
 	}
 	if err := reg.loadInitialLocked(); err != nil {
 		return nil, err
@@ -237,12 +244,35 @@ func (r *DeviceRegistry) parseFromDiskLocked(st os.FileInfo, dropEphemeral bool)
 		if entry.CredentialRevision <= 0 {
 			entry.CredentialRevision = 1
 		}
+		if entry.TokenHash != "" && !sha256HexDigestRe.MatchString(entry.TokenHash) {
+			entry.TokenHash = ""
+		}
+		if entry.ExchangeTokenHash != "" && !sha256HexDigestRe.MatchString(entry.ExchangeTokenHash) {
+			entry.ExchangeTokenHash = ""
+		}
+		if entry.Token != "" {
+			if entry.TokenHash == "" {
+				entry.TokenHash = hashPairingToken(entry.Token)
+			}
+			if entry.LastSeenAt == 0 && entry.CredentialKind == "" {
+				if r.sessionTokens == nil {
+					r.sessionTokens = make(map[string]string)
+				}
+				r.sessionTokens[entry.DeviceID] = entry.Token
+			}
+		}
+		if entry.ExchangeToken != "" && entry.ExchangeTokenHash == "" {
+			entry.ExchangeTokenHash = hashPairingToken(entry.ExchangeToken)
+		}
 		if entry.CredentialKind == "device-key" {
 			pubBytes, dErr := decodeCanonicalBase64(entry.DevicePublicKeyB64, ed25519.PublicKeySize)
 			if dErr != nil || len(pubBytes) != ed25519.PublicKeySize {
 				// Keep row inert as `device-key` without falling back to bearer token!
 				entry.DevicePublicKeyB64 = ""
 				entry.Token = ""
+				entry.TokenHash = ""
+				entry.ExchangeToken = ""
+				entry.ExchangeTokenHash = ""
 			}
 		}
 		entry.Raw = rawMap
@@ -292,10 +322,12 @@ func (r *DeviceRegistry) saveLocked() error {
 		}
 		m["deviceId"] = d.DeviceID
 		m["name"] = d.Name
-		if d.Token != "" {
-			m["token"] = d.Token
+		// Upstream `stripPlaintextTokensForDisk`: never persist plaintext `token` or `exchangeToken` to disk!
+		delete(m, "token")
+		if th := deviceTokenHashOf(d); th != "" && d.CredentialKind == "" {
+			m["tokenHash"] = th
 		} else {
-			delete(m, "token")
+			delete(m, "tokenHash")
 		}
 		m["scope"] = d.Scope
 		m["pairedAt"] = d.PairedAt
@@ -359,10 +391,11 @@ func (r *DeviceRegistry) saveLocked() error {
 		} else {
 			delete(m, "ticket")
 		}
-		if d.ExchangeToken != "" {
-			m["exchangeToken"] = d.ExchangeToken
+		delete(m, "exchangeToken")
+		if eth := exchangeTokenHashOf(d); eth != "" && d.CredentialKind == "" {
+			m["exchangeTokenHash"] = eth
 		} else {
-			delete(m, "exchangeToken")
+			delete(m, "exchangeTokenHash")
 		}
 		if d.TicketFirstSeenAt != nil {
 			m["ticketFirstSeenAt"] = *d.TicketFirstSeenAt
@@ -523,12 +556,52 @@ func (r *DeviceRegistry) hasValidAncestorsLocked(d DeviceEntry) bool {
 	return true
 }
 
-func tokenCallerFingerprint(tok string) string {
+func hashPairingToken(tok string) string {
 	if tok == "" {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(tok))
 	return hex.EncodeToString(sum[:])
+}
+
+func tokenCallerFingerprint(tok string) string {
+	return hashPairingToken(tok)
+}
+
+func deviceTokenHashOf(d DeviceEntry) string {
+	if d.TokenHash != "" {
+		return d.TokenHash
+	}
+	return hashPairingToken(d.Token)
+}
+
+func exchangeTokenHashOf(d DeviceEntry) string {
+	if d.ExchangeTokenHash != "" {
+		return d.ExchangeTokenHash
+	}
+	return hashPairingToken(d.ExchangeToken)
+}
+
+func matchesDeviceToken(d DeviceEntry, candidate string) bool {
+	if candidate == "" {
+		return false
+	}
+	if d.TokenHash != "" {
+		candHash := hashPairingToken(candidate)
+		return subtle.ConstantTimeCompare([]byte(d.TokenHash), []byte(candHash)) == 1
+	}
+	return d.Token != "" && subtle.ConstantTimeCompare([]byte(d.Token), []byte(candidate)) == 1
+}
+
+func matchesExchangeToken(d DeviceEntry, candidate string) bool {
+	if candidate == "" {
+		return false
+	}
+	if d.ExchangeTokenHash != "" {
+		candHash := hashPairingToken(candidate)
+		return subtle.ConstantTimeCompare([]byte(d.ExchangeTokenHash), []byte(candHash)) == 1
+	}
+	return d.ExchangeToken != "" && subtle.ConstantTimeCompare([]byte(d.ExchangeToken), []byte(candidate)) == 1
 }
 
 // AuthenticateBearer validates a bearer `deviceToken` (or promotes a pending `exchangeToken`).
@@ -555,11 +628,11 @@ func (r *DeviceRegistry) AuthenticateBearer(
 		if d.CredentialKind != "" {
 			continue
 		}
-		if d.Token != "" && subtle.ConstantTimeCompare([]byte(d.Token), []byte(token)) == 1 {
+		if matchesDeviceToken(*d, token) {
 			matchedIdx = i
 			break
 		}
-		if d.ExchangeToken != "" && subtle.ConstantTimeCompare([]byte(d.ExchangeToken), []byte(token)) == 1 {
+		if matchesExchangeToken(*d, token) {
 			matchedIdx = i
 			promotedExchange = true
 			break
@@ -576,17 +649,28 @@ func (r *DeviceRegistry) AuthenticateBearer(
 		return Principal{}, AuthUnauthorized
 	}
 	if promotedExchange {
-		if d.CallerFingerprint == "" && d.Token != "" {
-			d.CallerFingerprint = tokenCallerFingerprint(d.Token)
+		if d.CallerFingerprint == "" {
+			if origHash := deviceTokenHashOf(*d); origHash != "" {
+				d.CallerFingerprint = origHash
+			}
 		}
-		d.Token = d.ExchangeToken
+		d.TokenHash = hashPairingToken(token)
+		d.Token = ""
 		d.ExchangeToken = ""
+		d.ExchangeTokenHash = ""
 		d.Ticket = false
 		d.TicketFirstSeenAt = nil
 		d.CredentialRevision = max(d.CredentialRevision, 1) + 1
-	} else if d.Ticket && d.TicketFirstSeenAt == nil {
-		d.TicketFirstSeenAt = &nowMS
+	} else {
+		if d.TokenHash == "" {
+			d.TokenHash = hashPairingToken(token)
+		}
+		d.Token = ""
+		if d.Ticket && d.TicketFirstSeenAt == nil {
+			d.TicketFirstSeenAt = &nowMS
+		}
 	}
+	delete(r.sessionTokens, d.DeviceID)
 	d.LastSeenAt = nowMS
 	if sourceClass != "" {
 		d.LastSourceClass = sourceClass
@@ -609,7 +693,7 @@ func (r *DeviceRegistry) AuthenticateBearer(
 		Grants:             slices.Clone(d.Grants),
 		CredentialKind:     "",
 		CredentialRevision: max(d.CredentialRevision, 1),
-		Token:              d.Token,
+		Token:              token,
 		TranscriptHash:     transcriptHash,
 		Transport:          transport,
 		SourceClass:        sourceClass,
@@ -682,7 +766,8 @@ func (r *DeviceRegistry) AuthenticateDeviceKey(
 	retiredForked := false
 	if d.ForkedFrom != "" {
 		for i := range r.devices {
-			if r.devices[i].DeviceID == d.ForkedFrom && r.devices[i].Ticket && r.devices[i].ExchangeToken == "" {
+			if r.devices[i].DeviceID == d.ForkedFrom && r.devices[i].Ticket && r.devices[i].ExchangeToken == "" && r.devices[i].ExchangeTokenHash == "" {
+				delete(r.sessionTokens, r.devices[i].DeviceID)
 				r.devices = append(r.devices[:i], r.devices[i+1:]...)
 				retiredForked = true
 				break
@@ -737,7 +822,7 @@ func (r *DeviceRegistry) revalidateLocked(p Principal) bool {
 			return false
 		}
 		if p.CredentialKind == "" {
-			if d.Token == "" || subtle.ConstantTimeCompare([]byte(d.Token), []byte(p.Token)) != 1 {
+			if !matchesDeviceToken(*d, p.Token) && !matchesExchangeToken(*d, p.Token) {
 				return false
 			}
 		} else if d.DevicePublicKeyB64 == "" {
@@ -820,7 +905,7 @@ func (r *DeviceRegistry) RegisterDeviceKey(
 	}
 	callerFP := parent.CallerFingerprint
 	if callerFP == "" {
-		callerFP = tokenCallerFingerprint(parent.Token)
+		callerFP = deviceTokenHashOf(parent)
 	}
 	nowMS := time.Now().UnixMilli()
 	newRow := DeviceEntry{
@@ -865,8 +950,7 @@ func (r *DeviceRegistry) ExchangeTicket(caller Principal, newToken string) (stri
 	r.reloadIfChangedLocked()
 
 	for i := range r.devices {
-		if (r.devices[i].Token != "" && subtle.ConstantTimeCompare([]byte(r.devices[i].Token), []byte(newToken)) == 1) ||
-			(r.devices[i].ExchangeToken != "" && subtle.ConstantTimeCompare([]byte(r.devices[i].ExchangeToken), []byte(newToken)) == 1) {
+		if matchesDeviceToken(r.devices[i], newToken) || matchesExchangeToken(r.devices[i], newToken) {
 			return "", errors.New("exchangeTicket token collides with an existing credential")
 		}
 	}
@@ -880,13 +964,14 @@ func (r *DeviceRegistry) ExchangeTicket(caller Principal, newToken string) (stri
 		if !d.Ticket || d.ParentDeviceID != "" {
 			return "", errors.New("exchangeTicket is only permitted on direct pairing tickets")
 		}
-		if d.ExchangeToken != "" {
+		if d.ExchangeToken != "" || d.ExchangeTokenHash != "" {
 			return "", errors.New("exchangeTicket already pending on this ticket")
 		}
 		if d.TicketFirstSeenAt != nil && nowMS-*d.TicketFirstSeenAt > int64((10*time.Minute).Milliseconds()) {
 			return "", errors.New("pairing ticket exchange window expired")
 		}
-		d.ExchangeToken = newToken
+		d.ExchangeTokenHash = hashPairingToken(newToken)
+		d.ExchangeToken = ""
 		if err := r.saveLocked(); err != nil {
 			return "", err
 		}
@@ -973,6 +1058,7 @@ func (r *DeviceRegistry) CreateOffer(
 	validDevices := r.devices[:0]
 	for _, d := range r.devices {
 		if d.LastSeenAt == 0 && d.OfferExpiresAt != nil && *d.OfferExpiresAt > 0 && *d.OfferExpiresAt <= nowMS {
+			delete(r.sessionTokens, d.DeviceID)
 			sweptExpired = true
 			continue
 		}
@@ -981,14 +1067,20 @@ func (r *DeviceRegistry) CreateOffer(
 	r.devices = validDevices
 
 	var chosen *DeviceEntry
+	var chosenPlainToken string
 	if !req.Rotate {
 		for i := range r.devices {
 			d := &r.devices[i]
-			if d.CredentialKind == "" && d.Token != "" && d.LastSeenAt == 0 &&
+			plainTok := r.sessionTokens[d.DeviceID]
+			if plainTok == "" {
+				plainTok = d.Token
+			}
+			if d.CredentialKind == "" && plainTok != "" && d.LastSeenAt == 0 &&
 				d.Scope == scope && d.PairingReach == reach &&
 				slices.Equal(d.Grants, grants) &&
 				(d.OfferExpiresAt == nil || *d.OfferExpiresAt-nowMS > offerReuseMarginMS) {
 				chosen = d
+				chosenPlainToken = plainTok
 				break
 			}
 		}
@@ -997,6 +1089,7 @@ func (r *DeviceRegistry) CreateOffer(
 		kept := r.devices[:0]
 		for _, d := range r.devices {
 			if d.LastSeenAt == 0 && d.Scope == scope && d.PairingReach == reach {
+				delete(r.sessionTokens, d.DeviceID)
 				continue
 			}
 			kept = append(kept, d)
@@ -1029,7 +1122,7 @@ func (r *DeviceRegistry) CreateOffer(
 		entry := DeviceEntry{
 			DeviceID:           devID,
 			Name:               label,
-			Token:              tokHex,
+			TokenHash:          hashPairingToken(tokHex),
 			Scope:              scope,
 			PairedAt:           nowMS,
 			LastSeenAt:         0,
@@ -1040,8 +1133,13 @@ func (r *DeviceRegistry) CreateOffer(
 			Ticket:             true,
 			OfferExpiresAt:     &exp,
 		}
+		if r.sessionTokens == nil {
+			r.sessionTokens = make(map[string]string)
+		}
+		r.sessionTokens[devID] = tokHex
 		r.devices = append(r.devices, entry)
 		chosen = &r.devices[len(r.devices)-1]
+		chosenPlainToken = tokHex
 		if err := r.saveLocked(); err != nil {
 			return orcarpc.CreatePairingOfferResult{}, err
 		}
@@ -1054,7 +1152,7 @@ func (r *DeviceRegistry) CreateOffer(
 	offerMap := map[string]any{
 		"v":              2,
 		"endpoint":       endpoint,
-		"deviceToken":    chosen.Token,
+		"deviceToken":    chosenPlainToken,
 		"publicKeyB64":   publicKeyB64,
 		"pairedDeviceId": chosen.DeviceID,
 		"scope":          scope,
@@ -1087,13 +1185,17 @@ func (r *DeviceRegistry) ListSanitizedDevices() []orcarpc.SanitizedPairedDevice 
 		if d.Ephemeral {
 			continue
 		}
+		var seenPtr *int64
+		if d.LastSeenAt > 0 {
+			seenVal := d.LastSeenAt
+			seenPtr = &seenVal
+		}
 		out = append(out, orcarpc.SanitizedPairedDevice{
-			ID:         d.DeviceID,
+			DeviceID:   d.DeviceID,
 			Name:       d.Name,
 			Scope:      d.Scope,
-			Reach:      d.PairingReach,
 			PairedAt:   d.PairedAt,
-			LastSeenAt: d.LastSeenAt,
+			LastSeenAt: seenPtr,
 		})
 	}
 	return out
@@ -1134,6 +1236,7 @@ func (r *DeviceRegistry) RevokeDevice(deviceID string) ([]string, error) {
 	)
 	for _, d := range r.devices {
 		if revokedSet[d.DeviceID] {
+			delete(r.sessionTokens, d.DeviceID)
 			revokedIDs = append(revokedIDs, d.DeviceID)
 			r.enqueueRevokeOutboxesLocked(d)
 			for conn := range r.conns[d.DeviceID] {

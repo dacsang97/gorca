@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -74,9 +75,13 @@ type Client struct {
 	streamErr   error
 }
 
-// Dial authenticates a paired protocol-v67 control and binary-v1 stream connection to endpoint.
+// Dial authenticates a paired protocol-v68 (falling back to v67 for legacy 0.1.0 hosts) control and binary-v1 stream connection to endpoint.
 func Dial(ctx context.Context, endpoint, token string) (*Client, error) {
-	return DialOptions(ctx, endpoint, token, protocolVersion, binaryFraming, orcad.PeerExpectation{})
+	c, err := DialOptions(ctx, endpoint, token, protocolVersion, binaryFraming, orcad.PeerExpectation{})
+	if err != nil && strings.Contains(err.Error(), "Protocol version mismatch") {
+		return DialOptions(ctx, endpoint, token, 67, binaryFraming, orcad.PeerExpectation{})
+	}
+	return c, err
 }
 
 // DialOptions authenticates a paired control and stream connection with explicit wire version,

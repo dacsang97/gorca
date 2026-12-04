@@ -40,7 +40,9 @@ func legacyAuthorityClear(dir string) error {
 	}
 	for _, e := range entries {
 		n := e.Name()
-		if n == profileDatabase || strings.HasPrefix(n, profileDatabase+"-") || strings.HasPrefix(n, profileDatabase+".") || strings.HasPrefix(n, legacyStateFile+".sqlite-export.") {
+		if n == profileDatabase || strings.HasPrefix(n, profileDatabase+"-") || strings.HasPrefix(n, profileDatabase+".") ||
+			(strings.HasPrefix(n, "profile-state-backup-") && strings.HasSuffix(n, ".db")) ||
+			strings.HasPrefix(n, legacyStateFile+".sqlite-export.") {
 			return errors.New("profile: SQLite authority remains; refusing to import legacy JSON")
 		}
 	}

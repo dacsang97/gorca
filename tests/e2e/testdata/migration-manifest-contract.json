@@ -1,14 +1,14 @@
 {
   "contractVersion": 1,
-  "referenceCatalogSha256": "e5cce5533a49ef62283826c4c7dd397da024607de023ece2fd2626f45d98d64d",
+  "referenceCatalogSha256": "30d7c1d45c85412d5fa4eb22cb2d905d42a040803307962a0b7408941e8c728b",
   "daemonBaseline": {
-    "tag": "orcad-v1.4.214-gorca.2",
-    "commit": "cd06edb3ad715c363ee3d87cc4e522eaadd7e798",
-    "daemonWireProtocol": 67,
+    "tag": "orcad-v1.4.214-gorca.3",
+    "commit": "38cf724d32a0afb23815f3db9272dbcc42231d56",
+    "daemonWireProtocol": 68,
     "sqliteSchemaVersion": 3,
     "profileIndexSchemaVersion": 1,
     "pinnedNodeVersion": "24.22.3",
-    "windowsArchiveSha256": "8ae643c428de174727f05a2c39289f773dc0a0dd435cd725804e1982bdb0ea42"
+    "windowsArchiveSha256": "73284d6a8acfbaed3d8725065a96c73e32f59e284925527753c0b224c7a98b1a"
   },
   "observedInstalledDesktop": {
     "windows-amd64": {
@@ -56,6 +56,7 @@
         "profiles/<profileId>/profile-state.db-journal",
         "profiles/<profileId>/profile-state.db.authority",
         "profiles/<profileId>/profile-state.db.backup.*.db",
+        "profiles/<profileId>/profile-state-backup-*.db",
         "profiles/<profileId>/orca-secret-protection.json",
         "profiles/<profileId>/browser-host-client-identity.json",
         "agent-session-authority.key",

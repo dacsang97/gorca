@@ -281,11 +281,11 @@ func TestLiveOrcadE2EEV2MultiplexAndCLI(t *testing.T) {
 		t.Fatalf("expected at least 1 local runtime device")
 	}
 	for _, d := range devices {
-		if d.Reach == "network" {
-			t.Fatalf("loopback purity violated: found reach=network device %+v", d)
+		if d.DeviceID == "" {
+			t.Fatalf("expected non-empty deviceId in pairing.listDevices, got %+v", d)
 		}
 	}
-	t.Logf("pairing.listDevices OK (%d device(s), all reach=this-computer)", len(devices))
+	t.Logf("pairing.listDevices OK (%d device(s))", len(devices))
 
 	// 3. Create temp git repo + register workspace so terminal.create has an active worktree
 	repoDir := filepath.Join(liveBase, "repo")

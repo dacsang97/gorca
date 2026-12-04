@@ -17,9 +17,9 @@ import (
 )
 
 const (
-	pinnedOrcadTag          = "orcad-v1.4.214-gorca.2"
-	pinnedOrcadCommit       = "cd06edb3ad715c363ee3d87cc4e522eaadd7e798"
-	pinnedDaemonWireVersion = 67
+	pinnedOrcadTag          = "orcad-v1.4.214-gorca.3"
+	pinnedOrcadCommit       = "38cf724d32a0afb23815f3db9272dbcc42231d56"
+	pinnedDaemonWireVersion = 68
 )
 
 type orcadReferenceCatalog struct {
@@ -210,17 +210,17 @@ func TestPhase1OrcadReferenceCatalogInvariants(t *testing.T) {
 	if catalog.Reference.DaemonWireProtocol != pinnedDaemonWireVersion {
 		t.Fatalf("daemonWireProtocol = %d, want %d", catalog.Reference.DaemonWireProtocol, pinnedDaemonWireVersion)
 	}
-	if len(catalog.RPC) != 1220 {
-		t.Fatalf("shipped RPC count = %d, want 1220 (dark-build switches excluded)", len(catalog.RPC))
+	if len(catalog.RPC) != 1245 {
+		t.Fatalf("shipped RPC count = %d, want 1245 (dark-build switches excluded)", len(catalog.RPC))
 	}
 	if len(catalog.TransportRPC) != 1 || catalog.TransportRPC[0].Name != "rpc.readStagedReply" {
 		t.Fatalf("transportRpc mismatch: %+v", catalog.TransportRPC)
 	}
-	if len(catalog.CLI) != 448 {
-		t.Fatalf("CLI route count = %d, want 448", len(catalog.CLI))
+	if len(catalog.CLI) != 455 {
+		t.Fatalf("CLI route count = %d, want 455", len(catalog.CLI))
 	}
-	if len(catalog.CLISpecs) != 447 {
-		t.Fatalf("CLI spec count = %d, want 447", len(catalog.CLISpecs))
+	if len(catalog.CLISpecs) != 454 {
+		t.Fatalf("CLI spec count = %d, want 454", len(catalog.CLISpecs))
 	}
 	if len(catalog.CLIPre) < 4 {
 		t.Fatalf("cliPreDispatch missing shims: %+v", catalog.CLIPre)
@@ -234,7 +234,7 @@ func TestPhase1OrcadReferenceCatalogInvariants(t *testing.T) {
 	if !sawTmuxShim {
 		t.Fatalf("cliPreDispatch missing verified agent-teams-tmux shim: %+v", catalog.CLIPre)
 	}
-	for _, requiredFlag := range []string{"--port", "--bind", "--reclaim-stale-lock", "--orcad-native-preflight", "--windows-breakaway-launch"} {
+	for _, requiredFlag := range []string{"--port", "--bind", "--version", "--reclaim-stale-lock", "--orcad-native-preflight", "--windows-breakaway-launch"} {
 		if !slices.Contains(catalog.OrcadFlags, requiredFlag) {
 			t.Fatalf("orcadFlags missing %q", requiredFlag)
 		}

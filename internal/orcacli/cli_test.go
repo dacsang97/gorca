@@ -30,7 +30,7 @@ func TestPhase5CLISpecsParityAndPreDispatch(t *testing.T) {
 		t.Fatalf("CommandSpecs count mismatch: got %d, want %d", len(CommandSpecs), len(ref.CLISpecs))
 	}
 
-	// Verify every single one of the 447 CommandSpecs parses, validates, prints help, and maps cleanly!
+	// Verify every single one of the 454 CommandSpecs parses, validates, prints help, and maps cleanly!
 	for _, spec := range CommandSpecs {
 		var helpBuf bytes.Buffer
 		argv := append(append([]string(nil), spec.Path...), "--help")
@@ -146,6 +146,29 @@ func TestPhase5CLISpecsParityAndPreDispatch(t *testing.T) {
 		ReportCLIError(&out, &errBuf, newCLIError("invalid_argument", "worker missing\ndetail line", nil), true, []string{"orchestration", "worker", "show"}, false)
 		if !strings.Contains(out.String(), `"ok":false`) || !strings.Contains(errBuf.String(), "error: invalid_argument: worker missing") {
 			t.Fatalf("unexpected concise orchestration error output: stdout=%q stderr=%q", out.String(), errBuf.String())
+		}
+	}
+
+	// Reject `--<bool-flag>=<value>` on non-global boolean flags and whitespace-only numeric flags!
+	{
+		parsedBoolEq := NormalizeCommandPositionals(CommandSpecs, ParseArgs([]string{"terminal", "send", "--enter=true", "--text", "hi"}, CommandSpecs))
+		vErr := ValidateCommandAndFlags(CommandSpecs, parsedBoolEq)
+		if vErr == nil || !strings.Contains(vErr.Message, "--enter does not take a value.") {
+			t.Fatalf("expected --enter=true rejection, got %v", vErr)
+		}
+
+		parsedSpaceNum := NormalizeCommandPositionals(CommandSpecs, ParseArgs([]string{"mouse", "click", "--x", "   ", "--y", "10"}, CommandSpecs))
+		vErrNum := ValidateCommandAndFlags(CommandSpecs, parsedSpaceNum)
+		if vErrNum == nil || vErrNum.Code != "invalid_argument" {
+			t.Fatalf("expected whitespace numeric flag rejection, got %v", vErrNum)
+		}
+
+		_, _, _, botLinkErr := mapCLICommandToRPC("bot items link", ParsedArgs{
+			CommandPath: []string{"bot", "items", "link"},
+			Flags:       map[string]FlagValue{"session": {Str: "term_123"}},
+		}, ".", nil)
+		if botLinkErr == nil || botLinkErr.Code != "invalid_argument" {
+			t.Fatalf("expected term_ handle rejection in bot items link, got %v", botLinkErr)
 		}
 	}
 }

@@ -46,6 +46,7 @@ type FlagValue struct {
 type ParsedArgs struct {
 	CommandPath             []string
 	Flags                   map[string]FlagValue
+	AssignedFlags           map[string]bool
 	PositionalFlagConflicts []string
 }
 
@@ -294,6 +295,7 @@ func ParseArgs(argv []string, specs []CommandSpec) ParsedArgs {
 		val  FlagValue
 	}
 	var entries []entry
+	assignedFlags := make(map[string]bool)
 
 	for i := 0; i < len(argv); i++ {
 		tok := argv[i]
@@ -303,6 +305,7 @@ func ParseArgs(argv []string, specs []CommandSpec) ParsedArgs {
 		}
 		assign := tok[2:]
 		if flag, val, hasEq := strings.Cut(assign, "="); hasEq {
+			assignedFlags[flag] = true
 			entries = append(entries, entry{name: flag, val: FlagValue{Str: val}})
 			continue
 		}
@@ -347,7 +350,7 @@ func ParseArgs(argv []string, specs []CommandSpec) ParsedArgs {
 			flags[e.name] = FlagValue{IsBool: true}
 		}
 	}
-	return ParsedArgs{CommandPath: cmdPath, Flags: flags}
+	return ParsedArgs{CommandPath: cmdPath, Flags: flags, AssignedFlags: assignedFlags}
 }
 
 func NormalizeCommandPositionals(specs []CommandSpec, parsed ParsedArgs) ParsedArgs {
@@ -385,6 +388,7 @@ func NormalizeCommandPositionals(specs []CommandSpec, parsed ParsedArgs) ParsedA
 			return ParsedArgs{
 				CommandPath:             slices.Clone(spec.Path),
 				Flags:                   flags,
+				AssignedFlags:           parsed.AssignedFlags,
 				PositionalFlagConflicts: conflicts,
 			}
 		}
@@ -462,6 +466,11 @@ func InvokedCLICommandName() string {
 	return "orca"
 }
 
+var cliNumericFlags = map[string]bool{
+	"x": true, "y": true, "cols": true, "rows": true, "port": true,
+	"limit": true, "offset": true, "timeout-ms": true, "max-bytes": true, "scrollback-rows": true,
+}
+
 func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 	spec := FindCommandSpec(specs, parsed.CommandPath)
 	if spec == nil {
@@ -510,6 +519,14 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 			return newCLIError("invalid_argument", fmt.Sprintf("Unknown flag --%s for command: %s", flag, strings.Join(spec.Path, " ")), map[string]any{
 				"allowedFlags": EffectiveAllowedFlags(*spec),
 			})
+		}
+		// Upstream CLI parser: reject `--<bool-flag>=<value>` on non-global boolean flags.
+		isSpecBool := slices.Contains(spec.BooleanFlags, flag) || (cliBooleanFlags[flag] && !slices.Contains(spec.ValueFlags, flag) && !cliGlobalValueFlags[flag])
+		if !isGlobal && isSpecBool && parsed.AssignedFlags[flag] {
+			return newCLIError("invalid_argument", fmt.Sprintf("--%s does not take a value.", flag), nil)
+		}
+		if cliNumericFlags[flag] && !val.IsBool && strings.TrimSpace(val.Str) == "" {
+			return newCLIError("invalid_argument", fmt.Sprintf("Flag --%s requires a numeric value.", flag), nil)
 		}
 		if repeatable[flag] && !cliBooleanFlags[flag] && val.IsBool {
 			return newCLIError("invalid_argument", fmt.Sprintf("Flag --%s requires a value.", flag), nil)

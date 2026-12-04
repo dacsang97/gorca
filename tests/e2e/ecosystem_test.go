@@ -226,8 +226,8 @@ func TestEcosystemCompatibilitySuite(t *testing.T) {
 		t.Fatalf("pairing.listDevices failed: %v", err)
 	}
 	for _, d := range devs {
-		if d.Reach == "network" {
-			t.Fatalf("unexpected reach=network row in loopback mode: %+v", d)
+		if d.DeviceID == "" {
+			t.Fatalf("unexpected empty deviceId in pairing.listDevices: %+v", d)
 		}
 	}
 

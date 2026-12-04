@@ -27,6 +27,12 @@ const (
 // survive a Gorca/orcad restart. Start verifies peer process identity before
 // transmitting bearer tokens and never terminates an occupied host.
 func Start(ctx context.Context, binary, dir string) (*Client, error) {
+	return StartWithWorkerExec(ctx, "", binary, dir)
+}
+
+// StartWithWorkerExec is identical to Start, allowing callers to supply an explicit `orcad`
+// executable path for spawning `--pty-daemon-worker` when `binary` speaks `pty-bridge-v1`.
+func StartWithWorkerExec(ctx context.Context, workerExe, binary, dir string) (*Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -79,16 +85,30 @@ func Start(ctx context.Context, binary, dir string) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create PTY host launch identity: %w", err)
 	}
-	spawnerPath, _ := os.Executable()
-	cmd := exec.Command(binaryPath,
-		"--socket", endpoint,
-		"--token", tokenPath,
-		"--pid-record", pidPath,
-		"--launch-nonce", launchNonce,
-		"--entry-path", binaryPath,
-		"--spawner-exec-path", spawnerPath,
-		"--fresh-daemon-scope",
-	)
+
+	var cmd *exec.Cmd
+	if IsBridgeBinary(ctx, binaryPath) {
+		resolvedWorker, wErr := resolveWorkerExecutable(workerExe, binaryPath)
+		if wErr != nil {
+			return nil, wErr
+		}
+		cmd = exec.Command(resolvedWorker,
+			"--pty-daemon-worker", stateDir,
+			"--pty-host", binaryPath,
+			"--launch-nonce", launchNonce,
+		)
+	} else {
+		spawnerPath, _ := os.Executable()
+		cmd = exec.Command(binaryPath,
+			"--socket", endpoint,
+			"--token", tokenPath,
+			"--pid-record", pidPath,
+			"--launch-nonce", launchNonce,
+			"--entry-path", binaryPath,
+			"--spawner-exec-path", spawnerPath,
+			"--fresh-daemon-scope",
+		)
+	}
 	cmd.Dir = stateDir
 	detachProcess(cmd)
 	if err := cmd.Start(); err != nil {
@@ -110,7 +130,7 @@ func Start(ctx context.Context, binary, dir string) (*Client, error) {
 	for {
 		if token, readErr := readHostToken(tokenPath); readErr == nil {
 			peer := orcad.PeerExpectation{PID: spawnedPID, StartedAtMS: spawnedStartMS}
-			client, dialErr := DialOptions(waitCtx, endpoint, token, protocolVersion, binaryFraming, peer)
+			client, dialErr := dialHostWithFallback(waitCtx, endpoint, token, peer)
 			if dialErr == nil {
 				if client.identity.LaunchNonce != launchNonce {
 					_ = client.Close()
@@ -142,6 +162,44 @@ func Start(ctx context.Context, binary, dir string) (*Client, error) {
 	}
 }
 
+func resolveWorkerExecutable(explicitWorker, ptyBinaryPath string) (string, error) {
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	var candidates []string
+	if strings.TrimSpace(explicitWorker) != "" {
+		candidates = append(candidates, strings.TrimSpace(explicitWorker))
+	}
+	if selfExe, err := os.Executable(); err == nil && selfExe != "" {
+		base := strings.ToLower(strings.TrimSuffix(filepath.Base(selfExe), ".exe"))
+		if base == "orcad" || os.Getenv("GORCA_PTY_WORKER_SELF_EXEC") == "1" {
+			candidates = append(candidates, selfExe)
+		}
+	}
+	if envBin := strings.TrimSpace(os.Getenv("GORCA_ORCAD_BIN")); envBin != "" {
+		candidates = append(candidates, envBin)
+	}
+	candidates = append(candidates, filepath.Join(filepath.Dir(ptyBinaryPath), "orcad"+ext))
+
+	for _, cand := range candidates {
+		if abs, err := filepath.Abs(cand); err == nil {
+			if st, sErr := os.Stat(abs); sErr == nil && st.Mode().IsRegular() {
+				return abs, nil
+			}
+		}
+	}
+	return "", fmt.Errorf("could not locate Go orcad executable to host pty-bridge-v1 worker alongside %s", ptyBinaryPath)
+}
+
+func dialHostWithFallback(ctx context.Context, endpoint, token string, peer orcad.PeerExpectation) (*Client, error) {
+	c, err := DialOptions(ctx, endpoint, token, protocolVersion, binaryFraming, peer)
+	if err != nil && strings.Contains(err.Error(), "Protocol version mismatch") {
+		return DialOptions(ctx, endpoint, token, 67, binaryFraming, peer)
+	}
+	return c, err
+}
+
 func dialPublishedHost(ctx context.Context, endpoint, tokenPath, pidPath string) (*Client, bool) {
 	token, err := readHostToken(tokenPath)
 	if err != nil {
@@ -162,7 +220,7 @@ func dialPublishedHost(ctx context.Context, endpoint, tokenPath, pidPath string)
 	peer := orcad.PeerExpectation{PID: rec.PID, StartedAtMS: startedInt}
 	probeCtx, cancel := context.WithTimeout(ctx, hostProbeTimeout)
 	defer cancel()
-	client, err := DialOptions(probeCtx, endpoint, token, protocolVersion, binaryFraming, peer)
+	client, err := dialHostWithFallback(probeCtx, endpoint, token, peer)
 	return client, err == nil
 }
 

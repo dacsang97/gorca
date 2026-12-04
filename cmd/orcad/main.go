@@ -16,6 +16,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -25,6 +26,11 @@ func main() {
 	selfExe, _ := os.Executable()
 	if selfExe != "" && orcacli.ShouldRunAsCLI(selfExe) {
 		os.Exit(orcacli.Main())
+	}
+
+	// Fast-path detached PTY daemon worker (`--pty-daemon-worker <dir> --pty-host <bin>`).
+	if workerDir, workerPty, workerNonce, ok := parsePtyWorkerArgs(os.Args[1:]); ok {
+		os.Exit(ptyhost.RunDaemonWorker(workerDir, workerPty, workerNonce))
 	}
 
 	// Fast-path detached structured agent relay worker (`--agent-relay-worker <dir>`).
@@ -68,9 +74,11 @@ func main() {
 	rollbackCutover := fs.Bool("rollback-cutover", false, "restore source Orca host identity & cloud sessions from sealed cutover rollback backup")
 	listRemotes := fs.Bool("list-remotes", false, "list saved server links without revealing credentials")
 
-	// All 23 upstream shipped `orcad` flags:
+	// All 24 upstream shipped `orcad` flags:
 	showHelp := fs.Bool("help", false, "print usage and exit")
 	showHelpShort := fs.Bool("h", false, "print usage and exit")
+	showVersion := fs.Bool("version", false, "print server version and exit")
+	showVersionShort := fs.Bool("v", false, "print server version and exit")
 	bindHost := fs.String("bind", "", "explicit WebSocket bind address (e.g. 127.0.0.1, 0.0.0.0, or Tailscale IP)")
 	port := fs.Int("port", 0, "explicit WebSocket port (>0 pins exact port; 0 uses fallback/6768/6770..6799 ladder)")
 	pairingAddr := fs.String("pairing-address", "", "explicit advertised IP/host for pairing offers")
@@ -94,10 +102,18 @@ func main() {
 	windowsBreakaway := fs.Bool("windows-breakaway-launch", false, "accepted compatibility flag for Windows breakaway spawn")
 	ensureWinFirewall := fs.Bool("ensure-windows-firewall", false, "ensure Private/Domain Windows Firewall rule for this orcad.exe and exit")
 
+	if !validateRawPortFlag(os.Args[1:]) {
+		fmt.Fprintln(os.Stderr, "orcad: --port expects an integer 0-65535")
+		os.Exit(orcad.ExitCodeConfiguration)
+	}
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
 		}
+		os.Exit(orcad.ExitCodeConfiguration)
+	}
+	if *port < 0 || *port > 65535 {
+		fmt.Fprintln(os.Stderr, "orcad: --port expects an integer 0-65535")
 		os.Exit(orcad.ExitCodeConfiguration)
 	}
 	_ = *jsonOut
@@ -107,6 +123,10 @@ func main() {
 		fs.SetOutput(os.Stdout)
 		fmt.Fprintln(os.Stdout, "Usage: orcad [options]")
 		fs.PrintDefaults()
+		return
+	}
+	if *showVersion || *showVersionShort {
+		fmt.Fprintln(os.Stdout, orcadserver.BuildVersion)
 		return
 	}
 
@@ -277,4 +297,50 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+func parsePtyWorkerArgs(args []string) (dir, ptyBin, nonce string, ok bool) {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case (a == "--pty-daemon-worker" || a == "-pty-daemon-worker") && i+1 < len(args):
+			dir = args[i+1]
+			ok = true
+			i++
+		case strings.HasPrefix(a, "--pty-daemon-worker="):
+			dir = strings.TrimPrefix(a, "--pty-daemon-worker=")
+			ok = dir != ""
+		case (a == "--pty-host" || a == "-pty-host") && i+1 < len(args):
+			ptyBin = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--pty-host="):
+			ptyBin = strings.TrimPrefix(a, "--pty-host=")
+		case (a == "--launch-nonce" || a == "-launch-nonce") && i+1 < len(args):
+			nonce = args[i+1]
+			i++
+		case strings.HasPrefix(a, "--launch-nonce="):
+			nonce = strings.TrimPrefix(a, "--launch-nonce=")
+		}
+	}
+	return dir, ptyBin, nonce, ok
+}
+
+func validateRawPortFlag(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--port" || a == "-port" {
+			if i+1 >= len(args) || strings.TrimSpace(args[i+1]) == "" {
+				return false
+			}
+			i++
+			continue
+		}
+		if val, ok := strings.CutPrefix(a, "--port="); ok && strings.TrimSpace(val) == "" {
+			return false
+		}
+		if val, ok := strings.CutPrefix(a, "-port="); ok && strings.TrimSpace(val) == "" {
+			return false
+		}
+	}
+	return true
 }

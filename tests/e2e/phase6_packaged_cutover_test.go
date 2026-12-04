@@ -89,26 +89,6 @@ func stageVerifiedPhase6Bundle(t *testing.T, resRoot string) orcad.NativeOrcadBu
 		"orca-terminal-host" + ext: copyFileAndSigHash(t, ptyBin, filepath.Join(orcadDir, "orca-terminal-host"+ext), 0o755),
 		"orca-sidecar" + ext:       copyFileAndSigHash(t, watcherBin, filepath.Join(orcadDir, "orca-sidecar"+ext), 0o755),
 	}
-	if runtime.GOOS == "windows" {
-		for _, rel := range []string{"conpty/conpty.dll", "conpty/OpenConsole.exe"} {
-			name := filepath.Base(rel)
-			var found string
-			for _, cand := range []string{
-				filepath.Join(filepath.Dir(ptyBin), "conpty", name),
-				filepath.Join("..", "..", "..", "orca-dacsang97", "resources", "conpty", name),
-				filepath.Join("..", "..", "resources", "windows-amd64", "orcad", "conpty", name),
-			} {
-				if st, err := os.Stat(cand); err == nil && st.Mode().IsRegular() {
-					found = cand
-					break
-				}
-			}
-			if found == "" {
-				t.Fatalf("missing Windows ConPTY runtime %s alongside %s or repo resources", name, ptyBin)
-			}
-			files[rel] = copyFileAndSigHash(t, found, filepath.Join(orcadDir, filepath.FromSlash(rel)), 0o755)
-		}
-	}
 	man := orcad.NativeOrcadManifest{
 		SchemaVersion: 1,
 		Target:        runtime.GOOS + "-" + runtime.GOARCH,

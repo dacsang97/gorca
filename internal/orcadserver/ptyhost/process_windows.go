@@ -21,5 +21,5 @@ func detachProcess(cmd *exec.Cmd) {
 
 func hostEndpoint(stateDir string) (string, error) {
 	digest := sha256.Sum256([]byte(strings.ToLower(stateDir)))
-	return `\\.\pipe\gorca-terminal-host-v67-` + hex.EncodeToString(digest[:10]), nil
+	return `\\.\pipe\gorca-terminal-host-v68-` + hex.EncodeToString(digest[:10]), nil
 }

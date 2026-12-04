@@ -77,7 +77,7 @@ func seedRealisticOrcaSourceRoot(t *testing.T, srcRoot string) (*paired.HostIden
 			}
 		}
 	}
-	return ident, devs[0].ID
+	return ident, devs[0].DeviceID
 }
 
 func startInProcessMockStockPtyDaemon(t *testing.T, sourceRoot string, wireVer int, busy bool) (chan struct{}, func()) {
@@ -367,7 +367,7 @@ func TestPhase6CutoverJournalCrashRecoveryBusyPtyAndSafeRollback(t *testing.T) {
 		t.Fatalf("LoadDeviceRegistry(srcRev): %v", err)
 	}
 	for _, d := range restoredSrcReg.ListSanitizedDevices() {
-		if d.ID == devID {
+		if d.DeviceID == devID {
 			t.Fatalf("CRITICAL SECURITY REGRESSION: revoked device %s was resurrected on source Orca by rollback!", devID)
 		}
 	}

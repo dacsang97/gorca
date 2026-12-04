@@ -66,8 +66,8 @@ func newTestPhase5Server(t *testing.T) (*runtimeServer, string) {
 }
 
 func TestPhase5All1220ShippedRPCMethodsHaveDeterministicHandlersAndPermissions(t *testing.T) {
-	if len(baselineRPCCatalog) != 1220 {
-		t.Fatalf("baselineRPCCatalog count = %d, want 1220", len(baselineRPCCatalog))
+	if len(baselineRPCCatalog) != 1245 {
+		t.Fatalf("baselineRPCCatalog count = %d, want 1245", len(baselineRPCCatalog))
 	}
 	s, _ := newTestPhase5Server(t)
 	ctx := context.Background()

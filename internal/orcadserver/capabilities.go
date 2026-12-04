@@ -42,6 +42,8 @@ var ServerAdvertisedCapabilities = []string{
 	"pairing.offer-creator.v1",
 	"mobile.tasks.v1",
 	"mobile.project-admission.v1",
+	"mobile.clone-cancel.v1",
+	"agent-activity.marks.v1",
 	"notifications.remote-push.v1",
 	"notifications.desktop-presence.v1",
 	"notifications.push-coverage.v1",

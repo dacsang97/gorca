@@ -28,6 +28,12 @@ var CommandSpecs = []CommandSpec{
 		AllowedFlags: []string{"account", "agent", "help", "json"},
 	},
 	{
+		Path:         []string{"agent", "hooks", "answer"},
+		ArgumentMode: "parsed",
+		Hidden:       true,
+		AllowedFlags: []string{"agent", "choice", "help", "json"},
+	},
+	{
 		Path:         []string{"agent", "hooks", "off"},
 		ArgumentMode: "parsed",
 		AllowedFlags: []string{"help", "json"},
@@ -41,6 +47,12 @@ var CommandSpecs = []CommandSpec{
 		Path:         []string{"agent", "hooks", "prepare-codex"},
 		ArgumentMode: "parsed",
 		AllowedFlags: []string{"help", "json"},
+	},
+	{
+		Path:         []string{"agent", "hooks", "question"},
+		ArgumentMode: "parsed",
+		Hidden:       true,
+		AllowedFlags: []string{"agent", "help", "json"},
 	},
 	{
 		Path:         []string{"agent", "hooks", "status"},
@@ -61,6 +73,11 @@ var CommandSpecs = []CommandSpec{
 		Path:         []string{"agent", "list"},
 		ArgumentMode: "parsed",
 		AllowedFlags: []string{"environment", "help", "json", "pairing-code", "state", "worktree"},
+	},
+	{
+		Path:         []string{"agent", "models"},
+		ArgumentMode: "parsed",
+		AllowedFlags: []string{"agent", "environment", "help", "json", "pairing-code", "worktree"},
 	},
 	{
 		Path:           []string{"agent", "read"},
@@ -233,7 +250,7 @@ var CommandSpecs = []CommandSpec{
 	{
 		Path:            []string{"bot", "create"},
 		ArgumentMode:    "parsed",
-		AllowedFlags:    []string{"agent", "does", "environment", "help", "json", "name", "offer", "pairing-code", "purpose", "reports", "template", "watches", "worktree"},
+		AllowedFlags:    []string{"agent", "does", "environment", "help", "json", "name", "offer", "on", "pairing-code", "purpose", "reports", "template", "watches", "worktree"},
 		RepeatableFlags: []string{"worktree"},
 	},
 	{
@@ -514,7 +531,7 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"check"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "selector", "worktree"},
 	},
 	{
 		Path:         []string{"claude-teams"},
@@ -525,13 +542,13 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"clear"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "selector", "worktree"},
 	},
 	{
 		Path:              []string{"click"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "selector", "worktree"},
 	},
 	{
 		Path:              []string{"clipboard", "read"},
@@ -661,7 +678,7 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"dblclick"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "selector", "worktree"},
 	},
 	{
 		Path:         []string{"diagnostics", "memory"},
@@ -961,7 +978,7 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"fill"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "value", "value-stdin", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "selector", "value", "value-stdin", "worktree"},
 	},
 	{
 		Path:              []string{"find"},
@@ -973,7 +990,7 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"focus"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "selector", "worktree"},
 	},
 	{
 		Path:              []string{"forward"},
@@ -997,7 +1014,7 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"get"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "help", "json", "pairing-code", "what", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "help", "json", "pairing-code", "selector", "what", "worktree"},
 	},
 	{
 		Path:               []string{"gmail", "archive"},
@@ -1120,7 +1137,7 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"hover"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "selector", "worktree"},
 	},
 	{
 		Path:              []string{"inserttext"},
@@ -1150,7 +1167,7 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"is"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "help", "json", "pairing-code", "what", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "help", "json", "pairing-code", "selector", "what", "worktree"},
 	},
 	{
 		Path:           []string{"jira", "assignee", "clear"},
@@ -1479,10 +1496,21 @@ var CommandSpecs = []CommandSpec{
 		PositionalArgs: []string{"id"},
 	},
 	{
+		Path:         []string{"mcp", "list"},
+		ArgumentMode: "parsed",
+		AllowedFlags: []string{"environment", "help", "json", "pairing-code"},
+	},
+	{
+		Path:              []string{"mouse", "click"},
+		ArgumentMode:      "parsed",
+		BrowserPageTarget: true,
+		AllowedFlags:      []string{"button", "environment", "expect-url", "help", "json", "pairing-code", "worktree", "x", "y"},
+	},
+	{
 		Path:              []string{"mouse", "down"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"button", "environment", "expect-url", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"button", "environment", "expect-url", "help", "json", "pairing-code", "worktree", "x", "y"},
 	},
 	{
 		Path:              []string{"mouse", "move"},
@@ -1494,7 +1522,7 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"mouse", "up"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"button", "environment", "expect-url", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"button", "environment", "expect-url", "help", "json", "pairing-code", "worktree", "x", "y"},
 	},
 	{
 		Path:              []string{"mouse", "wheel"},
@@ -1695,6 +1723,18 @@ var CommandSpecs = []CommandSpec{
 		Path:         []string{"pair"},
 		ArgumentMode: "parsed",
 		AllowedFlags: []string{"address", "environment", "grant-desktop-control", "help", "json", "mobile", "pairing-code", "relay", "rotate"},
+	},
+	{
+		Path:         []string{"pair", "devices"},
+		ArgumentMode: "parsed",
+		AllowedFlags: []string{"environment", "help", "json", "pairing-code"},
+	},
+	{
+		Path:           []string{"pair", "revoke"},
+		ArgumentMode:   "parsed",
+		Destructive:    true,
+		AllowedFlags:   []string{"device-id", "environment", "help", "json", "pairing-code"},
+		PositionalArgs: []string{"device-id"},
 	},
 	{
 		Path:              []string{"pdf"},
@@ -2023,7 +2063,7 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"scrollintoview"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "selector", "worktree"},
 	},
 	{
 		Path:            []string{"search"},
@@ -2036,13 +2076,13 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"select"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "value", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "selector", "value", "worktree"},
 	},
 	{
 		Path:              []string{"select-all"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "selector", "worktree"},
 	},
 	{
 		Path:         []string{"serve"},
@@ -2477,13 +2517,13 @@ var CommandSpecs = []CommandSpec{
 		Path:              []string{"uncheck"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "help", "json", "pairing-code", "selector", "worktree"},
 	},
 	{
 		Path:              []string{"upload"},
 		ArgumentMode:      "parsed",
 		BrowserPageTarget: true,
-		AllowedFlags:      []string{"element", "environment", "expect-url", "files", "help", "json", "pairing-code", "worktree"},
+		AllowedFlags:      []string{"element", "environment", "expect-url", "files", "help", "json", "pairing-code", "selector", "worktree"},
 	},
 	{
 		Path:              []string{"viewport"},

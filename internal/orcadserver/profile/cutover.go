@@ -157,7 +157,7 @@ func RetireSourceTerminalDaemons(ctx context.Context, sourceRoot string, aliasRo
 }
 
 func discoverSourceDaemonProtocols(runtimeDir string, aliasRuntimeDirs ...string) ([]int, error) {
-	seen := map[int]bool{67: true, 66: true, 65: true, 64: true, 63: true}
+	seen := map[int]bool{68: true, 67: true, 66: true, 65: true, 64: true, 63: true}
 	scanDir := func(dir string) error {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
@@ -213,6 +213,20 @@ func selectStockDaemonEndpoint(runtimeDir string, aliasRuntimeDirs []string, pro
 		cand := stockDaemonSocketEndpoint(ad, protocolVersion)
 		if cand != primary && stockEndpointExists(cand) {
 			return cand
+		}
+	}
+	if runtime.GOOS != "windows" && protocolVersion >= 68 {
+		for _, dir := range append([]string{runtimeDir}, aliasRuntimeDirs...) {
+			plain := filepath.Join(dir, "daemon.sock")
+			if stockEndpointExists(plain) {
+				return plain
+			}
+			sum := sha256.Sum256([]byte(dir))
+			suffix := hex.EncodeToString(sum[:])[:12]
+			shortPlain := fmt.Sprintf("/tmp/.orca-daemon-%d/%s/daemon.sock", os.Getuid(), suffix)
+			if stockEndpointExists(shortPlain) {
+				return shortPlain
+			}
 		}
 	}
 	return primary

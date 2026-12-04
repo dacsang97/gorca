@@ -1,0 +1,859 @@
+package ptyhost
+
+import (
+	"fmt"
+	"net/url"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode/utf8"
+)
+
+const (
+	maxRetainedRawANSIBytes = 512 * 1024
+	maxRetainedScrollback   = 50_000
+)
+
+type vtCell struct {
+	ch  rune
+	sgr string
+}
+
+type vtGrid struct {
+	cols        int
+	rows        int
+	cells       [][]vtCell
+	curRow      int
+	curCol      int
+	savedRow    int
+	savedCol    int
+	scrollTop   int
+	scrollBot   int
+	pendingWrap bool
+}
+
+func newVTGrid(cols, rows int) *vtGrid {
+	cols = max(1, cols)
+	rows = max(1, rows)
+	g := &vtGrid{
+		cols:      cols,
+		rows:      rows,
+		cells:     make([][]vtCell, rows),
+		scrollTop: 0,
+		scrollBot: rows - 1,
+	}
+	for r := 0; r < rows; r++ {
+		g.cells[r] = makeBlankRow(cols, "")
+	}
+	return g
+}
+
+func makeBlankRow(cols int, sgr string) []vtCell {
+	row := make([]vtCell, cols)
+	for i := range row {
+		row[i] = vtCell{ch: ' ', sgr: sgr}
+	}
+	return row
+}
+
+func (g *vtGrid) resize(cols, rows int) {
+	cols = max(1, cols)
+	rows = max(1, rows)
+	if cols == g.cols && rows == g.rows {
+		return
+	}
+	next := make([][]vtCell, rows)
+	copyRows := min(rows, g.rows)
+	srcStart := 0
+	if g.rows > rows && g.curRow >= rows {
+		srcStart = min(g.rows-rows, g.curRow-rows+1)
+	}
+	for r := 0; r < copyRows; r++ {
+		dstRow := makeBlankRow(cols, "")
+		srcRow := g.cells[srcStart+r]
+		copy(dstRow, srcRow[:min(cols, len(srcRow))])
+		next[r] = dstRow
+	}
+	for r := copyRows; r < rows; r++ {
+		next[r] = makeBlankRow(cols, "")
+	}
+	g.cells = next
+	g.curRow = max(0, min(rows-1, g.curRow-srcStart))
+	g.curCol = max(0, min(cols-1, g.curCol))
+	g.savedRow = max(0, min(rows-1, g.savedRow))
+	g.savedCol = max(0, min(cols-1, g.savedCol))
+	g.cols = cols
+	g.rows = rows
+	g.scrollTop = 0
+	g.scrollBot = rows - 1
+	g.pendingWrap = false
+}
+
+func renderRowANSI(row []vtCell) string {
+	lastNonSpace := -1
+	for i := len(row) - 1; i >= 0; i-- {
+		ch := row[i].ch
+		if (ch != 0 && ch != ' ') || row[i].sgr != "" {
+			lastNonSpace = i
+			break
+		}
+	}
+	if lastNonSpace < 0 {
+		return ""
+	}
+	var sb strings.Builder
+	curSGR := ""
+	for i := 0; i <= lastNonSpace; i++ {
+		cell := row[i]
+		if cell.sgr != curSGR {
+			if cell.sgr == "" {
+				sb.WriteString("\x1b[0m")
+			} else {
+				sb.WriteString("\x1b[0;")
+				sb.WriteString(cell.sgr)
+				sb.WriteByte('m')
+			}
+			curSGR = cell.sgr
+		}
+		ch := cell.ch
+		if ch == 0 {
+			ch = ' '
+		}
+		sb.WriteRune(ch)
+	}
+	if curSGR != "" {
+		sb.WriteString("\x1b[0m")
+	}
+	return sb.String()
+}
+
+func renderRowPlain(row []vtCell) string {
+	var sb strings.Builder
+	for _, c := range row {
+		ch := c.ch
+		if ch == 0 {
+			ch = ' '
+		}
+		sb.WriteRune(ch)
+	}
+	return strings.TrimRight(sb.String(), " ")
+}
+
+// vtState is a pure-Go (`CGO_ENABLED=0`) headless VT emulator + ANSI replay ring
+// backing `getSnapshot` and `terminal.read --screen` when `orca-terminal-host` runs in `pty-bridge-v1` mode.
+type vtState struct {
+	mu          sync.Mutex
+	cols        int
+	rows        int
+	cwd         string
+	lastTitle   string
+	altScreen   bool
+	kittyStack  []uint
+	curSGR      string
+	primary     *vtGrid
+	alt         *vtGrid
+	scrollback  []string
+	rawPrimary  []byte
+	rawCompacts int
+	utf8Carry   []byte
+	escBuf      []byte
+	escMode     uint8 // 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=OSC-ESC, 5=DCS/APC/PM, 6=DCS-ESC
+	seq         uint64
+}
+
+func newVTState(cols, rows int, cwd string) *vtState {
+	if cols <= 0 {
+		cols = 80
+	}
+	if rows <= 0 {
+		rows = 24
+	}
+	return &vtState{
+		cols:    cols,
+		rows:    rows,
+		cwd:     cwd,
+		primary: newVTGrid(cols, rows),
+		alt:     newVTGrid(cols, rows),
+	}
+}
+
+func (v *vtState) Resize(cols, rows int) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if cols <= 0 || rows <= 0 {
+		return
+	}
+	v.cols = cols
+	v.rows = rows
+	v.primary.resize(cols, rows)
+	v.alt.resize(cols, rows)
+}
+
+func (v *vtState) ClearScrollback() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.scrollback = nil
+	v.rawPrimary = nil
+	v.rawCompacts++
+}
+
+// Feed ingests raw PTY output bytes, updates the VT grid/modes/title/cwd, and returns the monotonic `outputSequence`.
+func (v *vtState) Feed(chunk []byte) uint64 {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(chunk) == 0 {
+		return v.seq
+	}
+	v.seq++
+
+	if !v.altScreen {
+		v.rawPrimary = append(v.rawPrimary, chunk...)
+		if len(v.rawPrimary) > maxRetainedRawANSIBytes {
+			v.rawPrimary = nil
+			v.rawCompacts++
+		}
+	}
+
+	data := chunk
+	if len(v.utf8Carry) > 0 {
+		combined := make([]byte, 0, len(v.utf8Carry)+len(chunk))
+		combined = append(combined, v.utf8Carry...)
+		combined = append(combined, chunk...)
+		v.utf8Carry = v.utf8Carry[:0]
+		data = combined
+	}
+
+	for len(data) > 0 {
+		if v.escMode != 0 {
+			b := data[0]
+			data = data[1:]
+			v.feedEscapeByte(b)
+			continue
+		}
+		b := data[0]
+		if b == 0x1b {
+			v.escMode = 1
+			v.escBuf = append(v.escBuf[:0], 0x1b)
+			data = data[1:]
+			continue
+		}
+		if b < 0x80 {
+			data = data[1:]
+			v.feedRune(rune(b))
+			continue
+		}
+		if !utf8.FullRune(data) {
+			if len(data) < utf8.UTFMax {
+				v.utf8Carry = append(v.utf8Carry[:0], data...)
+				break
+			}
+		}
+		r, width := utf8.DecodeRune(data)
+		if r == utf8.RuneError && width == 1 {
+			data = data[1:]
+			continue
+		}
+		data = data[width:]
+		v.feedRune(r)
+	}
+	return v.seq
+}
+
+func (v *vtState) activeGrid() *vtGrid {
+	if v.altScreen {
+		return v.alt
+	}
+	return v.primary
+}
+
+func (v *vtState) scrollUp(g *vtGrid, lines int) {
+	top, bot := g.scrollTop, g.scrollBot
+	if top < 0 || bot >= g.rows || top >= bot {
+		top, bot = 0, g.rows-1
+	}
+	for n := 0; n < lines; n++ {
+		if g == v.primary && top == 0 {
+			v.scrollback = append(v.scrollback, renderRowANSI(g.cells[0]))
+			if len(v.scrollback) > maxRetainedScrollback {
+				drop := len(v.scrollback) - maxRetainedScrollback
+				v.scrollback = append([]string(nil), v.scrollback[drop:]...)
+			}
+		}
+		for r := top; r < bot; r++ {
+			g.cells[r] = g.cells[r+1]
+		}
+		g.cells[bot] = makeBlankRow(g.cols, v.curSGR)
+	}
+}
+
+func (v *vtState) scrollDown(g *vtGrid, lines int) {
+	top, bot := g.scrollTop, g.scrollBot
+	if top < 0 || bot >= g.rows || top >= bot {
+		top, bot = 0, g.rows-1
+	}
+	for n := 0; n < lines; n++ {
+		for r := bot; r > top; r-- {
+			g.cells[r] = g.cells[r-1]
+		}
+		g.cells[top] = makeBlankRow(g.cols, v.curSGR)
+	}
+}
+
+func (v *vtState) lineFeed(g *vtGrid) {
+	g.pendingWrap = false
+	if g.curRow == g.scrollBot {
+		v.scrollUp(g, 1)
+	} else if g.curRow < g.rows-1 {
+		g.curRow++
+	}
+}
+
+func (v *vtState) feedRune(r rune) {
+	g := v.activeGrid()
+	switch r {
+	case 0x00, 0x07:
+		return
+	case '\r':
+		g.curCol = 0
+		g.pendingWrap = false
+	case '\n', '\v', '\f':
+		v.lineFeed(g)
+	case '\b':
+		g.pendingWrap = false
+		if g.curCol > 0 {
+			g.curCol--
+		}
+	case '\t':
+		g.pendingWrap = false
+		next := ((g.curCol / 8) + 1) * 8
+		g.curCol = min(g.cols-1, next)
+	default:
+		if r < 0x20 || r == 0x7f {
+			return
+		}
+		if g.pendingWrap {
+			g.curCol = 0
+			v.lineFeed(g)
+		}
+		g.cells[g.curRow][g.curCol] = vtCell{ch: r, sgr: v.curSGR}
+		if g.curCol >= g.cols-1 {
+			g.pendingWrap = true
+		} else {
+			g.curCol++
+		}
+	}
+}
+
+func (v *vtState) feedEscapeByte(b byte) {
+	v.escBuf = append(v.escBuf, b)
+	if len(v.escBuf) > 16384 {
+		v.escMode = 0
+		v.escBuf = v.escBuf[:0]
+		return
+	}
+	switch v.escMode {
+	case 1: // Saw ESC
+		switch b {
+		case '[':
+			v.escMode = 2 // CSI
+		case ']':
+			v.escMode = 3 // OSC
+		case 'P', '^', '_':
+			v.escMode = 5 // DCS / PM / APC
+		case '(', ')', '*', '+', '-', '.', '/', '#':
+			// 2-byte intermediate escape (e.g. ESC ( B); wait one more byte via mode 7.
+			v.escMode = 7
+		case '7':
+			g := v.activeGrid()
+			g.savedRow, g.savedCol = g.curRow, g.curCol
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+		case '8':
+			g := v.activeGrid()
+			g.curRow = max(0, min(g.rows-1, g.savedRow))
+			g.curCol = max(0, min(g.cols-1, g.savedCol))
+			g.pendingWrap = false
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+		case 'D':
+			v.lineFeed(v.activeGrid())
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+		case 'E':
+			g := v.activeGrid()
+			g.curCol = 0
+			v.lineFeed(g)
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+		case 'M':
+			g := v.activeGrid()
+			g.pendingWrap = false
+			if g.curRow == g.scrollTop {
+				v.scrollDown(g, 1)
+			} else if g.curRow > 0 {
+				g.curRow--
+			}
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+		case 'c':
+			v.curSGR = ""
+			v.altScreen = false
+			v.kittyStack = nil
+			v.primary = newVTGrid(v.cols, v.rows)
+			v.alt = newVTGrid(v.cols, v.rows)
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+		default:
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+		}
+	case 7: // Final byte of 3-byte charset escape
+		v.escMode = 0
+		v.escBuf = v.escBuf[:0]
+	case 2: // CSI
+		if b >= 0x40 && b <= 0x7e {
+			body := string(v.escBuf[2 : len(v.escBuf)-1])
+			v.handleCSI(body, b)
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+		}
+	case 3: // OSC
+		if b == 0x07 {
+			v.handleOSC(string(v.escBuf[2 : len(v.escBuf)-1]))
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+		} else if b == 0x1b {
+			v.escMode = 4
+		}
+	case 4: // OSC + ESC
+		if b == '\\' {
+			v.handleOSC(string(v.escBuf[2 : len(v.escBuf)-2]))
+		}
+		v.escMode = 0
+		v.escBuf = v.escBuf[:0]
+	case 5: // DCS / PM / APC
+		if b == 0x07 {
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+		} else if b == 0x1b {
+			v.escMode = 6
+		}
+	case 6:
+		if b == '\\' {
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+		} else {
+			v.escMode = 5
+		}
+	}
+}
+
+func parseCSIInts(s string) []int {
+	if s == "" {
+		return nil
+	}
+	parts := strings.Split(s, ";")
+	out := make([]int, len(parts))
+	for i, p := range parts {
+		if sub, _, hasColon := strings.Cut(p, ":"); hasColon {
+			p = sub
+		}
+		n, err := strconv.Atoi(p)
+		if err == nil {
+			out[i] = n
+		}
+	}
+	return out
+}
+
+func csiParam(nums []int, idx, def int) int {
+	if idx < len(nums) && nums[idx] > 0 {
+		return nums[idx]
+	}
+	return def
+}
+
+func (v *vtState) handleCSI(params string, final byte) {
+	g := v.activeGrid()
+	prefix := byte(0)
+	clean := params
+	if len(clean) > 0 && (clean[0] == '?' || clean[0] == '>' || clean[0] == '<' || clean[0] == '=') {
+		prefix = clean[0]
+		clean = clean[1:]
+	}
+	nums := parseCSIInts(clean)
+
+	// Kitty keyboard protocol (`CSI > flags u`, `CSI = flags u`, `CSI < count u`)
+	if final == 'u' && (prefix == '>' || prefix == '=' || prefix == '<') {
+		switch prefix {
+		case '>':
+			flags := uint(0)
+			if len(nums) > 0 && nums[0] >= 0 {
+				flags = uint(nums[0])
+			}
+			v.kittyStack = append(v.kittyStack, flags)
+			if len(v.kittyStack) > 16 {
+				v.kittyStack = v.kittyStack[len(v.kittyStack)-16:]
+			}
+		case '=':
+			flags := uint(0)
+			if len(nums) > 0 && nums[0] >= 0 {
+				flags = uint(nums[0])
+			}
+			if len(v.kittyStack) == 0 {
+				v.kittyStack = []uint{flags}
+			} else {
+				v.kittyStack[len(v.kittyStack)-1] = flags
+			}
+		case '<':
+			pop := csiParam(nums, 0, 1)
+			if pop >= len(v.kittyStack) {
+				v.kittyStack = nil
+			} else {
+				v.kittyStack = v.kittyStack[:len(v.kittyStack)-pop]
+			}
+		}
+		return
+	}
+
+	if prefix == '?' && (final == 'h' || final == 'l') {
+		enable := final == 'h'
+		for _, mode := range nums {
+			switch mode {
+			case 47, 1047, 1049:
+				if enable && !v.altScreen {
+					if mode == 1049 {
+						v.primary.savedRow, v.primary.savedCol = v.primary.curRow, v.primary.curCol
+					}
+					v.alt = newVTGrid(v.cols, v.rows)
+					v.altScreen = true
+				} else if !enable && v.altScreen {
+					v.altScreen = false
+					if mode == 1049 {
+						v.primary.curRow = max(0, min(v.primary.rows-1, v.primary.savedRow))
+						v.primary.curCol = max(0, min(v.primary.cols-1, v.primary.savedCol))
+						v.primary.pendingWrap = false
+					}
+				}
+			}
+		}
+		return
+	}
+	if prefix != 0 {
+		return
+	}
+
+	switch final {
+	case 'A':
+		g.pendingWrap = false
+		g.curRow = max(0, g.curRow-csiParam(nums, 0, 1))
+	case 'B':
+		g.pendingWrap = false
+		g.curRow = min(g.rows-1, g.curRow+csiParam(nums, 0, 1))
+	case 'C':
+		g.pendingWrap = false
+		g.curCol = min(g.cols-1, g.curCol+csiParam(nums, 0, 1))
+	case 'D':
+		g.pendingWrap = false
+		g.curCol = max(0, g.curCol-csiParam(nums, 0, 1))
+	case 'E':
+		g.pendingWrap = false
+		g.curRow = min(g.rows-1, g.curRow+csiParam(nums, 0, 1))
+		g.curCol = 0
+	case 'F':
+		g.pendingWrap = false
+		g.curRow = max(0, g.curRow-csiParam(nums, 0, 1))
+		g.curCol = 0
+	case 'G', '`':
+		g.pendingWrap = false
+		g.curCol = max(0, min(g.cols-1, csiParam(nums, 0, 1)-1))
+	case 'd':
+		g.pendingWrap = false
+		g.curRow = max(0, min(g.rows-1, csiParam(nums, 0, 1)-1))
+	case 'H', 'f':
+		g.pendingWrap = false
+		g.curRow = max(0, min(g.rows-1, csiParam(nums, 0, 1)-1))
+		g.curCol = max(0, min(g.cols-1, csiParam(nums, 1, 1)-1))
+	case 's':
+		g.savedRow, g.savedCol = g.curRow, g.curCol
+	case 'u':
+		g.curRow = max(0, min(g.rows-1, g.savedRow))
+		g.curCol = max(0, min(g.cols-1, g.savedCol))
+		g.pendingWrap = false
+	case 'J':
+		mode := 0
+		if len(nums) > 0 {
+			mode = nums[0]
+		}
+		switch mode {
+		case 0:
+			for c := g.curCol; c < g.cols; c++ {
+				g.cells[g.curRow][c] = vtCell{ch: ' ', sgr: v.curSGR}
+			}
+			for r := g.curRow + 1; r < g.rows; r++ {
+				g.cells[r] = makeBlankRow(g.cols, v.curSGR)
+			}
+		case 1:
+			for r := 0; r < g.curRow; r++ {
+				g.cells[r] = makeBlankRow(g.cols, v.curSGR)
+			}
+			for c := 0; c <= g.curCol && c < g.cols; c++ {
+				g.cells[g.curRow][c] = vtCell{ch: ' ', sgr: v.curSGR}
+			}
+		case 2, 3:
+			for r := 0; r < g.rows; r++ {
+				g.cells[r] = makeBlankRow(g.cols, v.curSGR)
+			}
+			if mode == 3 && !v.altScreen {
+				v.scrollback = nil
+				v.rawPrimary = nil
+				v.rawCompacts++
+			}
+		}
+	case 'K':
+		mode := 0
+		if len(nums) > 0 {
+			mode = nums[0]
+		}
+		switch mode {
+		case 0:
+			for c := g.curCol; c < g.cols; c++ {
+				g.cells[g.curRow][c] = vtCell{ch: ' ', sgr: v.curSGR}
+			}
+		case 1:
+			for c := 0; c <= g.curCol && c < g.cols; c++ {
+				g.cells[g.curRow][c] = vtCell{ch: ' ', sgr: v.curSGR}
+			}
+		case 2:
+			g.cells[g.curRow] = makeBlankRow(g.cols, v.curSGR)
+		}
+	case 'X':
+		n := csiParam(nums, 0, 1)
+		end := min(g.cols, g.curCol+n)
+		for c := g.curCol; c < end; c++ {
+			g.cells[g.curRow][c] = vtCell{ch: ' ', sgr: v.curSGR}
+		}
+	case 'P':
+		n := min(g.cols-g.curCol, csiParam(nums, 0, 1))
+		row := g.cells[g.curRow]
+		copy(row[g.curCol:], row[g.curCol+n:])
+		for c := g.cols - n; c < g.cols; c++ {
+			row[c] = vtCell{ch: ' ', sgr: v.curSGR}
+		}
+	case '@':
+		n := min(g.cols-g.curCol, csiParam(nums, 0, 1))
+		row := g.cells[g.curRow]
+		copy(row[g.curCol+n:], row[g.curCol:g.cols-n])
+		for c := g.curCol; c < g.curCol+n; c++ {
+			row[c] = vtCell{ch: ' ', sgr: v.curSGR}
+		}
+	case 'L':
+		if g.curRow >= g.scrollTop && g.curRow <= g.scrollBot {
+			n := min(g.scrollBot-g.curRow+1, csiParam(nums, 0, 1))
+			for i := 0; i < n; i++ {
+				for r := g.scrollBot; r > g.curRow; r-- {
+					g.cells[r] = g.cells[r-1]
+				}
+				g.cells[g.curRow] = makeBlankRow(g.cols, v.curSGR)
+			}
+		}
+	case 'M':
+		if g.curRow >= g.scrollTop && g.curRow <= g.scrollBot {
+			n := min(g.scrollBot-g.curRow+1, csiParam(nums, 0, 1))
+			for i := 0; i < n; i++ {
+				for r := g.curRow; r < g.scrollBot; r++ {
+					g.cells[r] = g.cells[r+1]
+				}
+				g.cells[g.scrollBot] = makeBlankRow(g.cols, v.curSGR)
+			}
+		}
+	case 'S':
+		v.scrollUp(g, csiParam(nums, 0, 1))
+	case 'T':
+		v.scrollDown(g, csiParam(nums, 0, 1))
+	case 'r':
+		top := csiParam(nums, 0, 1) - 1
+		bot := csiParam(nums, 1, g.rows) - 1
+		if top >= 0 && bot < g.rows && top < bot {
+			g.scrollTop = top
+			g.scrollBot = bot
+			g.curRow, g.curCol = 0, 0
+			g.pendingWrap = false
+		}
+	case 'm':
+		v.applySGR(clean)
+	}
+}
+
+func (v *vtState) applySGR(clean string) {
+	if clean == "" || clean == "0" {
+		v.curSGR = ""
+		return
+	}
+	parts := strings.Split(clean, ";")
+	var kept []string
+	if v.curSGR != "" {
+		kept = strings.Split(v.curSGR, ";")
+	}
+	for i := 0; i < len(parts); i++ {
+		p := parts[i]
+		if p == "" || p == "0" {
+			kept = nil
+			continue
+		}
+		if (p == "38" || p == "48") && i+1 < len(parts) {
+			if parts[i+1] == "5" && i+2 < len(parts) {
+				kept = append(kept, p+";5;"+parts[i+2])
+				i += 2
+				continue
+			}
+			if parts[i+1] == "2" && i+4 < len(parts) {
+				kept = append(kept, p+";2;"+parts[i+2]+";"+parts[i+3]+";"+parts[i+4])
+				i += 4
+				continue
+			}
+		}
+		kept = append(kept, p)
+	}
+	if len(kept) > 12 {
+		kept = kept[len(kept)-12:]
+	}
+	v.curSGR = strings.Join(kept, ";")
+}
+
+func (v *vtState) handleOSC(body string) {
+	code, rest, ok := strings.Cut(body, ";")
+	if !ok {
+		return
+	}
+	switch code {
+	case "0", "2":
+		if len(rest) <= 512 {
+			v.lastTitle = rest
+		}
+	case "7":
+		if u, err := url.Parse(rest); err == nil && u.Scheme == "file" && u.Path != "" {
+			p := u.Path
+			if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+				p = strings.ReplaceAll(p[1:], "/", `\`)
+			}
+			v.cwd = p
+		}
+	}
+}
+
+type vtModes struct {
+	AlternateScreen    bool  `json:"alternateScreen"`
+	KittyKeyboardFlags *uint `json:"kittyKeyboardFlags,omitempty"`
+}
+
+type vtVisibleProjection struct {
+	Lines    []string `json:"lines"`
+	TailRows int      `json:"tailRows"`
+}
+
+type vtSnapshotPayload struct {
+	Cols                  int                  `json:"cols"`
+	Rows                  int                  `json:"rows"`
+	CWD                   string               `json:"cwd,omitempty"`
+	LastTitle             string               `json:"lastTitle,omitempty"`
+	ScrollbackANSI        string               `json:"scrollbackAnsi"`
+	SnapshotANSI          string               `json:"snapshotAnsi"`
+	PendingEscapeTailANSI string               `json:"pendingEscapeTailAnsi,omitempty"`
+	RehydrateSequences    string               `json:"rehydrateSequences,omitempty"`
+	FrameRestoreANSI      string               `json:"frameRestoreAnsi,omitempty"`
+	OutputSequence        uint64               `json:"outputSequence"`
+	Modes                 vtModes              `json:"modes"`
+	VisibleProjection     *vtVisibleProjection `json:"visibleProjection,omitempty"`
+}
+
+func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPayload {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	var modes vtModes
+	modes.AlternateScreen = v.altScreen
+	if len(v.kittyStack) > 0 {
+		top := v.kittyStack[len(v.kittyStack)-1]
+		modes.KittyKeyboardFlags = &top
+	}
+
+	out := vtSnapshotPayload{
+		Cols:           v.cols,
+		Rows:           v.rows,
+		CWD:            v.cwd,
+		LastTitle:      v.lastTitle,
+		OutputSequence: v.seq,
+		Modes:          modes,
+	}
+
+	g := v.activeGrid()
+	if includeVisible {
+		lines := make([]string, g.rows)
+		for r := 0; r < g.rows; r++ {
+			lines[r] = renderRowPlain(g.cells[r])
+		}
+		out.VisibleProjection = &vtVisibleProjection{
+			Lines:    lines,
+			TailRows: g.rows,
+		}
+	}
+
+	if len(v.escBuf) > 0 {
+		out.PendingEscapeTailANSI = string(v.escBuf)
+	}
+
+	// Fast fidelity path: when in primary screen and raw output has not compacted yet,
+	// replay exact raw ANSI stream bytes (trimmed before any in-flight escape sequence).
+	if !v.altScreen && v.rawCompacts == 0 && len(v.rawPrimary) > 0 {
+		validLen := len(v.rawPrimary) - len(v.escBuf) - len(v.utf8Carry)
+		if validLen > 0 {
+			out.ScrollbackANSI = string(v.rawPrimary[:validLen])
+		}
+		return out
+	}
+
+	if scrollbackRows < 0 {
+		scrollbackRows = 0
+	}
+	if scrollbackRows > 0 && len(v.scrollback) > 0 {
+		start := max(0, len(v.scrollback)-scrollbackRows)
+		var sb strings.Builder
+		for i := start; i < len(v.scrollback); i++ {
+			sb.WriteString(v.scrollback[i])
+			sb.WriteString("\r\n")
+		}
+		out.ScrollbackANSI = sb.String()
+	}
+
+	var screenSB strings.Builder
+	if v.altScreen {
+		screenSB.WriteString("\x1b[?1049h")
+	}
+	screenSB.WriteString("\x1b[H\x1b[2J")
+	lastContentRow := -1
+	for r := g.rows - 1; r >= 0; r-- {
+		if renderRowANSI(g.cells[r]) != "" {
+			lastContentRow = r
+			break
+		}
+	}
+	maxRow := max(lastContentRow, g.curRow)
+	for r := 0; r <= maxRow && r < g.rows; r++ {
+		if r > 0 {
+			screenSB.WriteString("\r\n")
+		}
+		screenSB.WriteString(renderRowANSI(g.cells[r]))
+	}
+	screenSB.WriteString(fmt.Sprintf("\x1b[%d;%dH", g.curRow+1, g.curCol+1))
+	if v.curSGR != "" {
+		screenSB.WriteString("\x1b[0;" + v.curSGR + "m")
+	}
+	out.SnapshotANSI = screenSB.String()
+
+	if modes.KittyKeyboardFlags != nil && *modes.KittyKeyboardFlags > 0 {
+		out.RehydrateSequences = fmt.Sprintf("\x1b[>%du", *modes.KittyKeyboardFlags)
+	}
+	return out
+}
