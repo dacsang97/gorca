@@ -8,7 +8,7 @@ import (
 type SessionTabGroup struct {
 	ID          string   `json:"id"`
 	ActiveTabID string   `json:"activeTabId,omitempty"`
-	TabOrder    []string `json:"tabOrder,omitempty"`
+	TabOrder    []string `json:"tabOrder"`
 }
 
 type TabGroupLayoutNode struct {
@@ -71,15 +71,56 @@ func (t SessionTabItem) DisplayTitle() string {
 
 type SessionTabsSnapshot struct {
 	Worktree         string              `json:"worktree"`
-	PublicationEpoch string              `json:"publicationEpoch,omitempty"`
-	SnapshotVersion  int                 `json:"snapshotVersion,omitempty"`
+	PublicationEpoch string              `json:"publicationEpoch"`
+	SnapshotVersion  int                 `json:"snapshotVersion"`
 	ActiveGroupID    string              `json:"activeGroupId,omitempty"`
 	ActiveTabID      string              `json:"activeTabId,omitempty"`
 	ActiveTabType    string              `json:"activeTabType,omitempty"`
 	TabGroups        []SessionTabGroup   `json:"tabGroups,omitempty"`
 	TabGroupLayout   *TabGroupLayoutNode `json:"tabGroupLayout,omitempty"`
-	Tabs             []SessionTabItem    `json:"tabs,omitempty"`
+	Tabs             []SessionTabItem    `json:"tabs"`
 	Removed          bool                `json:"removed,omitempty"`
+}
+
+func (s SessionTabsSnapshot) MarshalJSON() ([]byte, error) {
+	tabs := s.Tabs
+	if tabs == nil {
+		tabs = []SessionTabItem{}
+	}
+	epoch := s.PublicationEpoch
+	if epoch == "" {
+		epoch = "saved"
+	}
+	ver := s.SnapshotVersion
+	if ver == 0 {
+		ver = 1
+	}
+	m := map[string]any{
+		"worktree":         s.Worktree,
+		"publicationEpoch": epoch,
+		"snapshotVersion":  ver,
+		"activeGroupId":    nullableString(s.ActiveGroupID),
+		"activeTabId":      nullableString(s.ActiveTabID),
+		"activeTabType":    nullableString(s.ActiveTabType),
+		"tabs":             tabs,
+	}
+	if len(s.TabGroups) > 0 {
+		groups := make([]SessionTabGroup, len(s.TabGroups))
+		copy(groups, s.TabGroups)
+		for i := range groups {
+			if groups[i].TabOrder == nil {
+				groups[i].TabOrder = []string{}
+			}
+		}
+		m["tabGroups"] = groups
+	}
+	if s.TabGroupLayout != nil {
+		m["tabGroupLayout"] = s.TabGroupLayout
+	}
+	if s.Removed {
+		m["removed"] = true
+	}
+	return json.Marshal(m)
 }
 
 func (c *Client) SessionTabsList(ctx context.Context, worktreeID string) (*SessionTabsSnapshot, error) {

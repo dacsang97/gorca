@@ -28,6 +28,8 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 	fakeHome := makeShortPhase6Dir(t, "gp-mw-home-")
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("APPDATA", fakeHome)
+	t.Setenv("ORCA_USER_DATA", filepath.Join(fakeHome, "empty-orca"))
+	t.Setenv("ORCA_USER_DATA_PATH", filepath.Join(fakeHome, "empty-orca"))
 
 	// Stage a verified multi-window mobile-web bundle (index.html + >48 KiB assets/app.js + .br + catalogs/en.json).
 	bundleDir := filepath.Join(fakeHome, "mobile-web")
@@ -125,6 +127,12 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 	}
 
 	srvRoot := filepath.Join(fakeHome, "cand-srv")
+	if err := os.MkdirAll(srvRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(srvRoot, ".gorca-go-orcad"), []byte("gorca-go-orcad\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var readyBuf bytes.Buffer
 	runCtx, stopSrv := context.WithCancel(ctx)
 	doneCh := make(chan error, 1)
@@ -449,6 +457,55 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 	callMobile("m-upd", "updater.getStatus", map[string]any{}, &updSt)
 	if updSt.AppVersion != PairedCompatAppVersion {
 		t.Fatalf("mobile updater.getStatus appVersion = %q, want %q", updSt.AppVersion, PairedCompatAppVersion)
+	}
+
+	// Verify folder-workspace `worktree.ps`, `worktree.list`, and `session.tabs.list` always emit
+	// non-undefined `branch: ""`, `agents: []`, `tabs: []`, `linkedPR: null`, etc. (preventing `o.branch.replace` TypeError in mobile-web!).
+	folderProj := filepath.Join(fakeHome, "plain-folder-proj")
+	if err := os.MkdirAll(folderProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var addedRepo struct {
+		Repo orcarpc.RepoInfo `json:"repo"`
+	}
+	if err := lc.Call(ctx, "repo.add", map[string]any{"path": folderProj, "kind": "folder"}, &addedRepo); err != nil {
+		t.Fatalf("repo.add folder failed: %v", err)
+	}
+
+	var psRaw map[string]any
+	callMobile("m-ps", "worktree.ps", map[string]any{"limit": 10000, "acceptRowDelta": true}, &psRaw)
+	wtSlice, _ := psRaw["worktrees"].([]any)
+	if len(wtSlice) != 1 {
+		t.Fatalf("expected 1 worktree.ps row for folder project, got %#v", psRaw)
+	}
+	rowMap, _ := wtSlice[0].(map[string]any)
+	for _, requiredStringKey := range []string{"worktreeId", "repoId", "repo", "branch", "displayName", "path", "workspaceStatus", "comment", "preview", "status"} {
+		if _, ok := rowMap[requiredStringKey].(string); !ok {
+			t.Fatalf("worktree.ps row key %q missing or not a string (got %#v) — would crash mobile-web!", requiredStringKey, rowMap[requiredStringKey])
+		}
+	}
+	for _, requiredBoolKey := range []string{"isArchived", "isMainWorktree", "hasHostSidebarActivity", "isPinned", "isActive", "unread", "hasAttachedPty"} {
+		if _, ok := rowMap[requiredBoolKey].(bool); !ok {
+			t.Fatalf("worktree.ps row key %q missing or not a bool (got %#v)", requiredBoolKey, rowMap[requiredBoolKey])
+		}
+	}
+	if _, hasLinkedPR := rowMap["linkedPR"]; !hasLinkedPR {
+		t.Fatalf("worktree.ps row missing explicit linkedPR: null key: %#v", rowMap)
+	}
+	if _, ok := rowMap["agents"].([]any); !ok {
+		t.Fatalf("worktree.ps row missing explicit agents: [] array: %#v", rowMap["agents"])
+	}
+	if rowMap["workspaceKind"] != "folder-workspace" {
+		t.Fatalf("worktree.ps workspaceKind = %#v, want folder-workspace", rowMap["workspaceKind"])
+	}
+
+	var tabsRaw map[string]any
+	callMobile("m-tabs", "session.tabs.list", map[string]any{"worktree": rowMap["worktreeId"]}, &tabsRaw)
+	if _, ok := tabsRaw["tabs"].([]any); !ok {
+		t.Fatalf("session.tabs.list missing explicit tabs: [] array: %#v", tabsRaw)
+	}
+	if _, hasActiveTab := tabsRaw["activeTabId"]; !hasActiveTab {
+		t.Fatalf("session.tabs.list missing explicit activeTabId: null key: %#v", tabsRaw)
 	}
 	wsConn.CloseNow()
 

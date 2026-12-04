@@ -30,7 +30,7 @@ type DirEntry struct {
 	Path        string `json:"path,omitempty"`
 	IsDirectory bool   `json:"isDirectory"`
 	IsDir       bool   `json:"isDir,omitempty"` // legacy/test compatibility alias
-	IsSymlink   bool   `json:"isSymlink,omitempty"`
+	IsSymlink   bool   `json:"isSymlink"`
 	Size        int64  `json:"size,omitempty"`
 	Mtime       int64  `json:"mtimeMs,omitempty"`
 }

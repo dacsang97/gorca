@@ -7,36 +7,106 @@ import (
 )
 
 type WorktreeAgentRow struct {
-	PaneKey          string `json:"paneKey"`
-	Address          string `json:"address,omitempty"`
-	OrcaSessionID    string `json:"orcaSessionId,omitempty"`
-	ParentPaneKey    string `json:"parentPaneKey,omitempty"`
-	State            string `json:"state"`
-	AgentType        string `json:"agentType,omitempty"`
-	Prompt           string `json:"prompt,omitempty"`
-	TaskTitle        string `json:"taskTitle,omitempty"`
-	DisplayName      string `json:"displayName,omitempty"`
-	ConversationName string `json:"conversationName,omitempty"`
-	ToolName         string `json:"toolName,omitempty"`
-	StateStartedAt   int64  `json:"stateStartedAt,omitempty"`
-	UpdatedAt        int64  `json:"updatedAt,omitempty"`
-	HasLivePty       bool   `json:"hasLivePty,omitempty"`
+	PaneKey              string `json:"paneKey"`
+	Address              string `json:"address,omitempty"`
+	OrcaSessionID        string `json:"orcaSessionId,omitempty"`
+	ParentPaneKey        string `json:"parentPaneKey"`
+	State                string `json:"state"`
+	AgentType            string `json:"agentType"`
+	Prompt               string `json:"prompt"`
+	TaskTitle            string `json:"taskTitle"`
+	DisplayName          string `json:"displayName"`
+	ConversationName     string `json:"conversationName,omitempty"`
+	LastAssistantMessage string `json:"lastAssistantMessage"`
+	ToolName             string `json:"toolName"`
+	ToolInput            string `json:"toolInput"`
+	Interrupted          bool   `json:"interrupted"`
+	StateStartedAt       int64  `json:"stateStartedAt"`
+	UpdatedAt            int64  `json:"updatedAt"`
+	HasLivePty           bool   `json:"hasLivePty,omitempty"`
+}
+
+func nullableString(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
+func (r WorktreeAgentRow) MarshalJSON() ([]byte, error) {
+	started := r.StateStartedAt
+	if started == 0 {
+		started = r.UpdatedAt
+	}
+	m := map[string]any{
+		"paneKey":              r.PaneKey,
+		"parentPaneKey":        nullableString(r.ParentPaneKey),
+		"state":                r.State,
+		"agentType":            nullableString(r.AgentType),
+		"prompt":               r.Prompt,
+		"taskTitle":            nullableString(r.TaskTitle),
+		"displayName":          nullableString(r.DisplayName),
+		"lastAssistantMessage": nullableString(r.LastAssistantMessage),
+		"toolName":             nullableString(r.ToolName),
+		"toolInput":            nullableString(r.ToolInput),
+		"interrupted":          r.Interrupted,
+		"stateStartedAt":       started,
+		"updatedAt":            r.UpdatedAt,
+	}
+	if r.Address != "" {
+		m["address"] = r.Address
+	}
+	if r.OrcaSessionID != "" {
+		m["orcaSessionId"] = r.OrcaSessionID
+	}
+	if r.ConversationName != "" {
+		m["conversationName"] = r.ConversationName
+	}
+	if r.HasLivePty {
+		m["hasLivePty"] = true
+	}
+	return json.Marshal(m)
+}
+
+type WorktreeLinkedPR struct {
+	Number int    `json:"number"`
+	State  string `json:"state"`
+	Title  string `json:"title,omitempty"`
+	URL    string `json:"url,omitempty"`
 }
 
 type WorktreePSSummary struct {
-	WorktreeID        string             `json:"worktreeId"`
-	RepoID            string             `json:"repoId"`
-	HostID            string             `json:"hostId,omitempty"`
-	Repo              string             `json:"repo,omitempty"`
-	Path              string             `json:"path,omitempty"`
-	Branch            string             `json:"branch,omitempty"`
-	DisplayName       string             `json:"displayName,omitempty"`
-	IsArchived        bool               `json:"isArchived,omitempty"`
-	IsMainWorktree    bool               `json:"isMainWorktree,omitempty"`
-	IsActive          bool               `json:"isActive,omitempty"`
-	LiveTerminalCount int                `json:"liveTerminalCount,omitempty"`
-	Status            string             `json:"status,omitempty"`
-	Agents            []WorktreeAgentRow `json:"agents,omitempty"`
+	WorkspaceKind          string             `json:"workspaceKind,omitempty"`
+	WorktreeID             string             `json:"worktreeId"`
+	RepoID                 string             `json:"repoId"`
+	HostID                 string             `json:"hostId,omitempty"`
+	TerminalPlatform       string             `json:"terminalPlatform,omitempty"`
+	Repo                   string             `json:"repo"`
+	Path                   string             `json:"path"`
+	Branch                 string             `json:"branch"`
+	DisplayName            string             `json:"displayName"`
+	IsArchived             bool               `json:"isArchived"`
+	IsMainWorktree         bool               `json:"isMainWorktree"`
+	HasHostSidebarActivity bool               `json:"hasHostSidebarActivity"`
+	ParentWorktreeID       *string            `json:"parentWorktreeId"`
+	ChildWorktreeIDs       []string           `json:"childWorktreeIds"`
+	WorkspaceStatus        string             `json:"workspaceStatus"`
+	SortOrder              int                `json:"sortOrder"`
+	LinkedIssue            *int               `json:"linkedIssue"`
+	LinkedPR               *WorktreeLinkedPR  `json:"linkedPR"`
+	LinkedLinearIssue      *string            `json:"linkedLinearIssue"`
+	LinkedGitLabMR         *int               `json:"linkedGitLabMR"`
+	LinkedGitLabIssue      *int               `json:"linkedGitLabIssue"`
+	Comment                string             `json:"comment"`
+	IsPinned               bool               `json:"isPinned"`
+	IsActive               bool               `json:"isActive"`
+	Unread                 bool               `json:"unread"`
+	LiveTerminalCount      int                `json:"liveTerminalCount"`
+	HasAttachedPty         bool               `json:"hasAttachedPty"`
+	LastOutputAt           *int64             `json:"lastOutputAt"`
+	Preview                string             `json:"preview"`
+	Status                 string             `json:"status"`
+	Agents                 []WorktreeAgentRow `json:"agents"`
 }
 
 // WorktreeProcess is a flattened agent/session view derived from worktree.ps.

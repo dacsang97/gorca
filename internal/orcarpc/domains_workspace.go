@@ -54,7 +54,7 @@ func (c *Client) StatusGet(ctx context.Context) (*StatusResult, error) {
 type RepoInfo struct {
 	ID              string `json:"id"`
 	Name            string `json:"name,omitempty"`
-	DisplayName     string `json:"displayName,omitempty"`
+	DisplayName     string `json:"displayName"`
 	Path            string `json:"path"`
 	Kind            string `json:"kind,omitempty"`
 	ExecutionHostID string `json:"executionHostId,omitempty"`
@@ -81,15 +81,15 @@ type WorktreeInfo struct {
 	RepoID           string          `json:"repoId"`
 	RepoName         string          `json:"repoName,omitempty"`
 	Name             string          `json:"name,omitempty"`
-	DisplayName      string          `json:"displayName,omitempty"`
-	Branch           string          `json:"branch,omitempty"`
+	DisplayName      string          `json:"displayName"`
+	Branch           string          `json:"branch"`
 	Path             string          `json:"path"`
 	HostID           string          `json:"hostId,omitempty"`
 	HostKind         string          `json:"hostKind,omitempty"` // fallback if populated
 	ParentWorktreeID string          `json:"parentWorktreeId,omitempty"`
-	IsMainWorktree   bool            `json:"isMainWorktree,omitempty"`
+	IsMainWorktree   bool            `json:"isMainWorktree"`
 	Archived         bool            `json:"archived,omitempty"`
-	IsArchived       bool            `json:"isArchived,omitempty"`
+	IsArchived       bool            `json:"isArchived"`
 	Active           bool            `json:"active,omitempty"`
 	DiffComments     json.RawMessage `json:"diffComments,omitempty"`
 }

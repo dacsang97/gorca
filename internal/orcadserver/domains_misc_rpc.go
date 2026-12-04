@@ -1098,9 +1098,17 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 		s.orchestration.mu.Unlock()
 	}
 
+	childIDsByParent := make(map[string][]string)
+	for _, wt := range allWTs {
+		if wt.ParentWorktreeID != "" {
+			childIDsByParent[wt.ParentWorktreeID] = append(childIDsByParent[wt.ParentWorktreeID], wt.ID)
+		}
+	}
+
+	platform := statusPlatformName()
 	summaries := make([]orcarpc.WorktreePSSummary, 0, len(allWTs))
 	processes := make([]orcarpc.WorktreeProcess, 0)
-	for _, wt := range allWTs {
+	for idx, wt := range allWTs {
 		if filterWT != "" && wt.ID != filterWT {
 			continue
 		}
@@ -1128,19 +1136,45 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 				status = "working"
 			}
 		}
+		wsKind := "git"
+		if r.Kind == "folder" || strings.HasPrefix(wt.ID, "folder:") {
+			wsKind = "folder-workspace"
+		}
+		var parentPtr *string
+		if wt.ParentWorktreeID != "" {
+			parentCopy := wt.ParentWorktreeID
+			parentPtr = &parentCopy
+		}
+		children := childIDsByParent[wt.ID]
+		if children == nil {
+			children = []string{}
+		}
 		summaries = append(summaries, orcarpc.WorktreePSSummary{
-			WorktreeID:        wt.ID,
-			RepoID:            wt.RepoID,
-			Repo:              r.DisplayName,
-			Path:              wt.Path,
-			Branch:            wt.Branch,
-			DisplayName:       wt.DisplayName,
-			IsArchived:        wt.ArchivedFlag(),
-			IsMainWorktree:    wt.IsMainWorktree,
-			IsActive:          wt.Active,
-			LiveTerminalCount: len(terms),
-			Status:            status,
-			Agents:            agents,
+			WorkspaceKind:          wsKind,
+			WorktreeID:             wt.ID,
+			RepoID:                 wt.RepoID,
+			HostID:                 firstNonempty(wt.HostID, "local"),
+			TerminalPlatform:       platform,
+			Repo:                   firstNonempty(r.DisplayName, r.Name, wt.RepoName),
+			Path:                   wt.Path,
+			Branch:                 wt.Branch,
+			DisplayName:            firstNonempty(wt.DisplayName, wt.Name, wt.Branch, filepath.Base(wt.Path)),
+			IsArchived:             wt.ArchivedFlag(),
+			IsMainWorktree:         wt.IsMainWorktree,
+			HasHostSidebarActivity: status != "idle" || len(terms) > 0,
+			ParentWorktreeID:       parentPtr,
+			ChildWorktreeIDs:       children,
+			WorkspaceStatus:        "",
+			SortOrder:              idx,
+			Comment:                "",
+			IsPinned:               false,
+			IsActive:               wt.Active,
+			Unread:                 false,
+			LiveTerminalCount:      len(terms),
+			HasAttachedPty:         len(terms) > 0,
+			Preview:                "",
+			Status:                 status,
+			Agents:                 agents,
 		})
 	}
 	return map[string]any{

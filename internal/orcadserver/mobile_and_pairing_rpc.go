@@ -1140,12 +1140,17 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 		wt := m.server.catalog.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
 		snap := m.server.catalog.savedTabsSnapshot(wt)
 		subID, _ := orcad.NewUUIDv4()
-		readyJSON, _ := json.Marshal(map[string]any{
-			"type":           "snapshot",
-			"subscriptionId": subID,
-			"worktree":       wt,
-			"snapshot":       snap,
-		})
+		var snapMap map[string]any
+		if rawSnap, err := json.Marshal(snap); err == nil {
+			_ = json.Unmarshal(rawSnap, &snapMap)
+		}
+		if snapMap == nil {
+			snapMap = map[string]any{}
+		}
+		snapMap["type"] = "snapshot"
+		snapMap["subscriptionId"] = subID
+		snapMap["snapshot"] = snap
+		readyJSON, _ := json.Marshal(snapMap)
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: readyJSON, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return true, c.SendText(ctx, b)
 

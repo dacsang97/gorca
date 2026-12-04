@@ -167,6 +167,17 @@ func (c catalog) currentWorkspace() profile.Workspace {
 	return c.imported
 }
 
+func normalizeRepoInfo(repo orcarpc.RepoInfo) orcarpc.RepoInfo {
+	if repo.DisplayName == "" {
+		if repo.Name != "" {
+			repo.DisplayName = repo.Name
+		} else if repo.Path != "" {
+			repo.DisplayName = filepath.Base(repo.Path)
+		}
+	}
+	return repo
+}
+
 func (c catalog) currentRepos() []orcarpc.RepoInfo {
 	if store := c.currentStore(); store != nil {
 		ws := store.Workspace()
@@ -174,19 +185,23 @@ func (c catalog) currentRepos() []orcarpc.RepoInfo {
 		for _, r := range ws.Repos {
 			var repo orcarpc.RepoInfo
 			if json.Unmarshal(r.Payload, &repo) == nil {
-				out = append(out, repo)
+				out = append(out, normalizeRepoInfo(repo))
 			}
 		}
 		return out
 	}
 	if len(c.repos) > 0 {
-		return c.repos
+		out := make([]orcarpc.RepoInfo, len(c.repos))
+		for i, repo := range c.repos {
+			out[i] = normalizeRepoInfo(repo)
+		}
+		return out
 	}
 	out := make([]orcarpc.RepoInfo, 0, len(c.imported.Repos))
 	for _, r := range c.imported.Repos {
 		var repo orcarpc.RepoInfo
 		if json.Unmarshal(r.Payload, &repo) == nil {
-			out = append(out, repo)
+			out = append(out, normalizeRepoInfo(repo))
 		}
 	}
 	return out
