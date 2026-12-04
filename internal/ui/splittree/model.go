@@ -47,6 +47,7 @@ type Tab struct {
 	LeafID             string        `json:"leafId,omitempty"`
 	Kind               TabKind       `json:"kind"`
 	Title              string        `json:"title"`
+	CustomTitle        string        `json:"customTitle,omitempty"`
 	WorktreeID         string        `json:"worktreeId,omitempty"`
 	TerminalHandle     string        `json:"terminalHandle,omitempty"`
 	SessionID          string        `json:"sessionId,omitempty"`

@@ -42,6 +42,7 @@ var (
 	Plus         = glyph("herdr/plus")
 	Search       = glyph("herdr/search")
 	Close        = glyph("herdr/x")
+	Rename       = glyph("herdr/square-pen")
 	ChevronRight = glyph("herdr/chevron-right")
 	ChevronDown  = glyph("herdr/chevron-down")
 	ChevronUp    = glyph("f7-chevron-up")

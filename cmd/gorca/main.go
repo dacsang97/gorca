@@ -170,9 +170,9 @@ func main() {
 		OnInvalidate:   invalidate,
 	})
 	app.SetTerminalAdapter(shell.TerminalAdapter{
-		Render: func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func()) {
+		Render: func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string)) {
 			sess, _, errMsg := termMgr.Status(handle)
-			terminalpane.RenderWithStatus(c, sess, errMsg, pal, onRetry, onNewTerm)
+			terminalpane.RenderWithStatus(c, sess, errMsg, pal, onRetry, onNewTerm, onAction)
 		},
 		Status: func(handle string) (bool, bool, string) {
 			sess, attaching, errMsg := termMgr.Status(handle)

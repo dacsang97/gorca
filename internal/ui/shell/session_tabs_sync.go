@@ -121,6 +121,7 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	if workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) {
 		collectNodeTabs(a.Layout.Root, &oldTabs)
 	}
+	restoreCustomTabTitles(root, oldTabs)
 
 	ws := &splittree.WorkspaceLayout{
 		Root:              root,

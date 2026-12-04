@@ -61,6 +61,7 @@ type App struct {
 
 	AddPathModalOpen bool
 	AddPathInput     string
+	terminalRename   *terminalRenameState
 
 	Sidebar       *sidebar.State
 	Palette       command.State
@@ -85,7 +86,7 @@ type App struct {
 // TerminalAdapter decouples headless shell tests (which don't load libghostty-vt)
 // from live desktop terminal sessions.
 type TerminalAdapter struct {
-	Render   func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func())
+	Render   func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string))
 	Status   func(handle string) (connected bool, attaching bool, errMsg string)
 	Attach   func(ctx context.Context, handle, worktreeID string)
 	Detach   func(handle string)
@@ -169,7 +170,7 @@ func (a *App) UpdateTerminalTitle(handle, title string) {
 	}
 	for _, pane := range a.Layout.AllWorkspacePanes() {
 		for i := range pane.Tabs {
-			if pane.Tabs[i].Kind == splittree.TabTerminal && pane.Tabs[i].TerminalHandle == handle {
+			if pane.Tabs[i].Kind == splittree.TabTerminal && pane.Tabs[i].TerminalHandle == handle && pane.Tabs[i].CustomTitle == "" {
 				pane.Tabs[i].Title = title
 			}
 		}
@@ -322,6 +323,7 @@ func (a *App) View(c *ui.Context) {
 
 	a.renderAddPathModal(c, pal)
 	a.renderMigrationModal(c, pal)
+	a.renderTerminalRename(c, pal)
 
 	explorer.RenderQuickOpenModal(c, a.Search, explorer.SearchCallbacks{
 		Palette:         pal,
@@ -424,7 +426,11 @@ func (a *App) closeActiveTab() {
 	if pane == nil || len(pane.Tabs) == 0 || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
 		return
 	}
-	if removed, ok := a.Layout.CloseTab(pane.PaneID, pane.ActiveTab); ok {
+	a.closePaneTab(pane.PaneID, pane.ActiveTab)
+}
+
+func (a *App) closePaneTab(paneID string, index int) {
+	if removed, ok := a.Layout.CloseTab(paneID, index); ok {
 		if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
 			a.TermManager.Detach(removed.TerminalHandle)
 		}
@@ -665,18 +671,7 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 				}
 			}
 		},
-		OnClose: func(paneID string, idx int) {
-			if removed, ok := a.Layout.CloseTab(paneID, idx); ok {
-				if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
-					a.TermManager.Detach(removed.TerminalHandle)
-				}
-				if removed.Kind == splittree.TabBrowser && a.BrowserManager != nil && a.BrowserManager.Close != nil {
-					a.BrowserManager.Close(browserStateKey(removed))
-				}
-				a.closeRemoteTabAsync(removed)
-				a.persistLayoutAsync()
-			}
-		},
+		OnClose: a.closePaneTab,
 		OnReorder: func(paneID string, from, to int) {
 			a.Layout.MoveTab(paneID, from, paneID, to)
 			a.persistLayoutAsync()
@@ -744,6 +739,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 						func() {
 							a.createTerminalTabAsync(paneID, wtID)
 						},
+						func(action string) { a.terminalMenuAction(paneID, tab.ID, action) },
 					)
 				} else if tab.RemoteTabID != "" && tab.WorktreeID != "" && a.TermManager != nil && a.TermManager.Render != nil {
 					a.wakeSessionTabAsync(tab)
@@ -752,6 +748,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 					a.TermManager.Render(c, "", p,
 						func() { a.wakeSessionTabAsync(tab) },
 						func() { a.createTerminalTabAsync(paneID, wtID) },
+						nil,
 					)
 				} else {
 					a.renderWelcomeWorkbench(c, snap, leaf.PaneID, p)
@@ -1640,6 +1637,10 @@ func (a *App) splitFocusedPane(axis splittree.Axis, wtID string) {
 }
 
 func (a *App) createTerminalTabAsync(paneID, wtID string) {
+	a.createTerminalInPaneAsync(paneID, wtID, false)
+}
+
+func (a *App) createTerminalInPaneAsync(paneID, wtID string, localPane bool) {
 	go func() {
 		cl := a.Client()
 		if cl == nil {
@@ -1649,7 +1650,7 @@ func (a *App) createTerminalTabAsync(paneID, wtID string) {
 		if wtID == "" {
 			wtID = a.Store.Snapshot().ActiveWorktreeID
 		}
-		if wtID != "" {
+		if wtID != "" && !localPane {
 			if _, err := cl.SessionTabsCreateTerminal(context.Background(), wtID, ""); err == nil {
 				if a.syncWorktreeSessionTabs(context.Background(), cl, wtID) {
 					return

@@ -3,6 +3,7 @@ package orcadserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -1160,21 +1161,25 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		return nil, rpcError("migration_required", "Complete profile migration before creating tabs")
 	}
 	var p struct {
-		Worktree      string            `json:"worktree"`
-		TargetGroupID string            `json:"targetGroupId"`
-		AfterTabID    string            `json:"afterTabId"`
-		Command       string            `json:"command"`
-		Shell         string            `json:"shell"`
-		Cwd           string            `json:"cwd"`
-		Title         string            `json:"title"`
-		Agent         string            `json:"agent"`
-		LaunchAgent   string            `json:"launchAgent"`
-		Env           map[string]string `json:"env"`
-		Activate      *bool             `json:"activate"`
-		Select        *bool             `json:"select"`
+		Worktree       string            `json:"worktree"`
+		TargetGroupID  string            `json:"targetGroupId"`
+		SplitDirection string            `json:"splitDirection"`
+		AfterTabID     string            `json:"afterTabId"`
+		Command        string            `json:"command"`
+		Shell          string            `json:"shell"`
+		Cwd            string            `json:"cwd"`
+		Title          string            `json:"title"`
+		Agent          string            `json:"agent"`
+		LaunchAgent    string            `json:"launchAgent"`
+		Env            map[string]string `json:"env"`
+		Activate       *bool             `json:"activate"`
+		Select         *bool             `json:"select"`
 	}
 	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" {
 		return nil, rpcError("invalid_argument", "worktree is required")
+	}
+	if p.SplitDirection != "" && (p.AfterTabID == "" || p.SplitDirection != "horizontal" && p.SplitDirection != "vertical") {
+		return nil, rpcError("invalid_argument", "split requires a source tab and horizontal or vertical direction")
 	}
 	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
 	tabID, _ := orcad.NewUUIDv4()
@@ -1217,7 +1222,15 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	_, err := store.MutateDomains(ctx, []string{"workspaceSession", "workspaceSessionsByHostId"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		sess := parseRawSessionMap(cur["workspaceSession"])
 		hydrateWorktreeFromLocalHostSession(sess, cur["workspaceSessionsByHostId"], wt)
-		groupID := ensureWorktreeGroup(sess, wt, p.TargetGroupID, tabID, makeActive)
+		var groupID string
+		if p.SplitDirection == "" {
+			groupID = ensureWorktreeGroup(sess, wt, p.TargetGroupID, tabID, makeActive)
+		} else {
+			if err := splitTerminalGroup(sess, wt, p.AfterTabID, tabID, p.SplitDirection); err != nil {
+				return nil, err
+			}
+			groupID = tabID
+		}
 
 		var terms map[string][]profile.SessionTerminalTab
 		_ = json.Unmarshal(sess["tabsByWorktree"], &terms)
@@ -1557,6 +1570,53 @@ func ensureWorktreeGroup(sess map[string]json.RawMessage, wt, targetGroupID, new
 	groups[wt] = wtGroups
 	sess["tabGroups"], _ = json.Marshal(groups)
 	return wtGroups[chosenIdx].ID
+}
+
+func splitTerminalGroup(sess map[string]json.RawMessage, wt, sourceTabID, newID, direction string) error {
+	var groups map[string][]profile.SessionTabGroup
+	_ = json.Unmarshal(sess["tabGroups"], &groups)
+	var target string
+	for _, group := range groups[wt] {
+		if slicesContainsStr(group.TabOrder, sourceTabID) {
+			target = group.ID
+			break
+		}
+	}
+	if target == "" {
+		return errors.New("terminal split source tab no longer exists")
+	}
+	var layouts map[string]profile.SessionTabGroupLayout
+	_ = json.Unmarshal(sess["tabGroupLayouts"], &layouts)
+	if layouts == nil {
+		layouts = make(map[string]profile.SessionTabGroupLayout)
+	}
+	root, ok := layouts[wt]
+	if !ok && len(groups[wt]) == 1 {
+		root = profile.SessionTabGroupLayout{Type: "leaf", GroupID: groups[wt][0].ID}
+	}
+	var split func(*profile.SessionTabGroupLayout) bool
+	split = func(node *profile.SessionTabGroupLayout) bool {
+		if node == nil {
+			return false
+		}
+		if node.Type == "leaf" && node.GroupID == target {
+			first := *node
+			*node = profile.SessionTabGroupLayout{
+				Type: "split", Direction: direction, Ratio: 0.5, First: &first,
+				Second: &profile.SessionTabGroupLayout{Type: "leaf", GroupID: newID},
+			}
+			return true
+		}
+		return split(node.First) || split(node.Second)
+	}
+	if !split(&root) {
+		return errors.New("terminal split target no longer exists")
+	}
+	groups[wt] = append(groups[wt], profile.SessionTabGroup{ID: newID, WorktreeID: wt, ActiveTabID: &newID, TabOrder: []string{newID}})
+	layouts[wt] = root
+	sess["tabGroups"], _ = json.Marshal(groups)
+	sess["tabGroupLayouts"], _ = json.Marshal(layouts)
+	return nil
 }
 
 func slicesContainsStr(s []string, v string) bool {

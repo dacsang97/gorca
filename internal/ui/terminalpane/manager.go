@@ -25,6 +25,8 @@ type PaneSession struct {
 	SearchInfo                terminal.SearchStatus
 	OverlayCollapsedForDriver string
 	RestorePending            bool
+	menuOpen                  bool
+	menuX, menuY              float32
 
 	onRestore       func()
 	onRestoreAll    func()
@@ -230,6 +232,8 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, handle, worktreeID st
 		Conn:          conn,
 		ResizeByConn:  true,
 		NoExitMessage: true,
+		CopyOnSelect:  terminal.CopyOnSelectClipboard,
+		RightClick:    terminal.RightClickIgnore,
 		OnSearch: func(s terminal.SearchStatus) {
 			sess.SearchInfo = s
 		},

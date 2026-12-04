@@ -9,6 +9,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -250,6 +251,40 @@ func TestSavedOnlyTerminalCannotAttachUsingSourceIdentity(t *testing.T) {
 	tab := root.Tabs[0]
 	if tab.ID != "orca-saved" || !tab.SavedOnly || tab.TerminalHandle != "" || tab.RemoteTabID != "" {
 		t.Fatalf("saved tab acquired a runtime target: %+v", tab)
+	}
+}
+
+func TestTerminalMenuRenamesAndClosesClickedTab(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("wt1")
+	snapshot := &orcarpc.SessionTabsSnapshot{Worktree: "wt1", ActiveTabID: "t2", Tabs: []orcarpc.SessionTabItem{
+		{Type: "terminal", ID: "t1", Title: "Shell 1", LeafID: "t1"},
+		{Type: "terminal", ID: "t2", Title: "Shell 2", LeafID: "t2"},
+	}}
+	terms := []orcarpc.TerminalInfo{
+		{Handle: "term_1", LeafID: "t1", TabID: "t1", WorktreeID: "wt1"},
+		{Handle: "term_2", LeafID: "t2", TabID: "t2", WorktreeID: "wt1"},
+	}
+	app.applySessionTabsSnapshot("wt1", snapshot, terms)
+	paneID := app.Layout.Root.PaneID
+	app.terminalMenuAction(paneID, "orca-t1", "Rename")
+	tt := ui.NewTester(func(c *ui.Context) { app.renderTerminalRename(c, theme.Dark) }, 500, 400)
+	if err := tt.Click("Terminal name"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Command("selectAll")
+	tt.Type("Build shell")
+	if err := tt.Click("Rename"); err != nil {
+		t.Fatal(err)
+	}
+	app.UpdateTerminalTitle("term_1", "OSC title")
+	app.applySessionTabsSnapshot("wt1", snapshot, terms)
+	if tabs := app.Layout.Root.Tabs; len(tabs) != 2 || tabs[0].Title != "Build shell" || tabs[1].Title != "Shell 2" {
+		t.Fatalf("rename did not survive sync or changed the other tab: %+v", tabs)
+	}
+	app.terminalMenuAction(paneID, "orca-t1", "Close")
+	if tabs := app.Layout.Root.Tabs; len(tabs) != 1 || tabs[0].ID != "orca-t2" {
+		t.Fatalf("close did not target the clicked tab: %+v", tabs)
 	}
 }
 

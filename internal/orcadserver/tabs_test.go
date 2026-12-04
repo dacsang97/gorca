@@ -10,6 +10,40 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+func TestSplitTerminalGroupTargetsSourcePane(t *testing.T) {
+	const wt = "workspace"
+	sess := map[string]json.RawMessage{
+		"tabGroups": json.RawMessage(`{"workspace":[{"id":"original","worktreeId":"workspace","tabOrder":["source","other"]}]}`),
+	}
+	if err := splitTerminalGroup(sess, wt, "source", "right", "horizontal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := splitTerminalGroup(sess, wt, "right", "below", "vertical"); err != nil {
+		t.Fatal(err)
+	}
+	var layouts map[string]profile.SessionTabGroupLayout
+	if err := json.Unmarshal(sess["tabGroupLayouts"], &layouts); err != nil {
+		t.Fatal(err)
+	}
+	root := layouts[wt]
+	if root.Direction != "horizontal" || root.First == nil || root.First.GroupID != "original" ||
+		root.Second == nil || root.Second.Direction != "vertical" || root.Second.First == nil ||
+		root.Second.First.GroupID != "right" || root.Second.Second == nil || root.Second.Second.GroupID != "below" {
+		t.Fatalf("unexpected split tree: %s", sess["tabGroupLayouts"])
+	}
+	var groups map[string][]profile.SessionTabGroup
+	if err := json.Unmarshal(sess["tabGroups"], &groups); err != nil {
+		t.Fatal(err)
+	}
+	if len(groups[wt]) != 3 || strings.Join(groups[wt][0].TabOrder, ",") != "source,other" ||
+		strings.Join(groups[wt][1].TabOrder, ",") != "right" || strings.Join(groups[wt][2].TabOrder, ",") != "below" {
+		t.Fatalf("split moved existing tabs or misplaced new ones: %s", sess["tabGroups"])
+	}
+	if err := splitTerminalGroup(sess, wt, "missing", "invalid", "vertical"); err == nil {
+		t.Fatal("split accepted a stale source tab")
+	}
+}
+
 func TestDispatchTabsProjectsSavedGroupsLayoutLabelsAndSafeContent(t *testing.T) {
 	customTerminal := "Build shell"
 	activeTerminal := "restored-terminal-tab"
