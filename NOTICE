@@ -1,0 +1,28 @@
+GOrca
+Copyright 2026 GOrca contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Third-Party Notices & Attributions
+----------------------------------
+
+1. Orca (https://github.com/stablyai/orca)
+   Copyright (c) 2026 Lovecast Inc.
+   Licensed under the MIT License.
+
+2. Herdr (https://github.com/herdrdev/herdr-app)
+   Licensed under the Apache License, Version 2.0.
+   Selected workspace vector icons in internal/ui/icons/herdr/ are adapted from Herdr.
+
+3. MyGo (https://github.com/egoist/mygo) & Kero (https://github.com/egoist/kero)
+   Copyright (c) 2026 MyGo contributors / EGOIST
+   Licensed under the MIT License.
+
+4. Ghostty / libghostty-vt (https://github.com/ghostty-org/ghostty)
+   Copyright (c) Mitchell Hashimoto and Ghostty contributors
+   Licensed under the MIT License.
+
+5. Go Gopher Character
+   The Go Gopher character in the GOrca icon is inspired by the original Go Gopher
+   designed by Renée French, licensed under Creative Commons Attribution 4.0
+   International (CC BY 4.0 — https://creativecommons.org/licenses/by/4.0/).

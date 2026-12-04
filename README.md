@@ -11,6 +11,7 @@
     <a href="https://github.com/dacsang97/gorca/actions/workflows/ci.yml"><img src="https://github.com/dacsang97/gorca/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <img src="https://img.shields.io/badge/CGO__ENABLED-0-00ADD8?logo=go&logoColor=white" alt="CGO_ENABLED=0" />
     <img src="https://img.shields.io/badge/platform-macOS%20ARM64%20%7C%20Windows%20x64-1B2026" alt="macOS ARM64 | Windows x64" />
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="Apache-2.0 License" /></a>
   </p>
 </div>
 
@@ -79,4 +80,10 @@ GOrca stands on the shoulders of three projects:
 - [**Orca**](https://github.com/stablyai/orca) — the workspace, agent orchestration, local/remote RPC contract, E2EE mobile pairing protocol, and Rust `orca-terminal-host` / `orca-sidecar` foundations that GOrca interoperates with.
 - [**Herdr**](https://github.com/herdrdev/herdr-app) — inspiration for the calm sheet-on-chrome layout, agent urgency signaling, and flat geometric icon craft.
 - [**Kero**](https://github.com/egoist/kero) & [**MyGo**](https://github.com/egoist/mygo) — pioneering a fast, zero-Electron Go + `libghostty-vt` native GPU terminal workbench with daemon-backed session persistence.
+
+The Go Gopher character in the GOrca icon is inspired by the original Go Gopher designed by Renée French ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for third-party attributions.
 
