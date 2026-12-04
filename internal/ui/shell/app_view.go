@@ -332,6 +332,10 @@ func (a *App) View(c *ui.Context) {
 		},
 	})
 
+	var enableLAN func()
+	if a.Supervisor.CanRestart() {
+		enableLAN = func() { go a.restartOrcadBindMode(orcad.BindModeLAN) }
+	}
 	pairing.RenderModal(c, a.Pairing, pairing.Callbacks{
 		Palette: pal,
 		OnRequestOffer: func(relay, rotate bool) {
@@ -346,9 +350,7 @@ func (a *App) View(c *ui.Context) {
 			}
 			a.PostToast("Copied pairing URL")
 		},
-		OnEnableLAN: func() {
-			go a.restartOrcadBindMode(orcad.BindModeLAN)
-		},
+		OnEnableLAN: enableLAN,
 	})
 }
 
@@ -2059,6 +2061,7 @@ func (a *App) connectSSHTarget(id string) {
 func (a *App) requestMobilePairingOffer(relay, rotate bool) {
 	cl := a.Client()
 	if cl == nil {
+		a.Pairing.Clear()
 		a.Pairing.Loading = false
 		a.Pairing.ErrorMsg = "orcad not connected"
 		if a.Invalidate != nil {
@@ -2069,9 +2072,8 @@ func (a *App) requestMobilePairingOffer(relay, rotate bool) {
 	res, err := cl.CreateMobilePairingOffer(context.Background(), relay, rotate, "")
 	a.Pairing.Loading = false
 	if err != nil {
+		a.Pairing.Clear()
 		a.Pairing.ErrorMsg = err.Error()
-	} else if !res.Available {
-		a.Pairing.ErrorMsg = res.Reason + ": " + res.Guidance
 	} else {
 		a.Pairing.SetOffer(res)
 	}

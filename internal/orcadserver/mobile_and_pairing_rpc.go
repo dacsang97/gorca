@@ -768,6 +768,14 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		}
 
 		offerEndpoint, advHost, curPort := resolveOfferEndpoint()
+		if scope == "mobile" && reach == "network" &&
+			(strings.EqualFold(advHost, "localhost") || net.ParseIP(advHost).IsLoopback()) {
+			return orcarpc.CreatePairingOfferResult{
+				Scope:    scope,
+				Reason:   "loopback_only",
+				Guidance: "Your phone cannot reach a loopback address. Connect both devices to Tailscale and restart orcad.",
+			}, nil
+		}
 		if reach == "network" && pubB64 != "" && paired.IsLocalInterfaceIP(advHost) {
 			for attempt := 0; attempt < 3; attempt++ {
 				shadowed, shadowDetail := verifyLocalEndpointMatchesIdentity(ctx, offerEndpoint, pubB64)

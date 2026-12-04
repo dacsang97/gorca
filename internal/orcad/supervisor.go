@@ -200,10 +200,13 @@ func (s *Supervisor) probeAlive(ctx context.Context, meta *RuntimeMetadata) bool
 	return true
 }
 
+// CanRestart reports whether this supervisor can change the runtime's bind mode.
+func (s *Supervisor) CanRestart() bool { return s != nil && !s.opts.AttachOnly }
+
 // RestartWithBindMode gracefully stops the detached Go `orcad` for this profile (leaving detached Rust PTYs alive)
 // and relaunches it with the new BindMode.
 func (s *Supervisor) RestartWithBindMode(ctx context.Context, mode BindMode) (*RuntimeInfo, error) {
-	if s.opts.AttachOnly {
+	if !s.CanRestart() {
 		return nil, errors.New("orcad: cannot restart an attach-only runtime")
 	}
 	if err := s.ShutdownRuntime(ctx); err != nil {

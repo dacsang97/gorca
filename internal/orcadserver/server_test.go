@@ -171,3 +171,47 @@ func (w readyWriter) Write(p []byte) (int, error) {
 }
 
 var _ io.Writer = readyWriter(nil)
+
+func TestLoopbackRuntimeDoesNotMintNetworkMobileQR(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "candidate")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ready := make(chan orcad.Readiness, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWithOptions(ctx, root, "", "", "", readyWriter(ready), RunOptions{
+			InitEmptyDevProfile: true,
+			PinnedBind:          "127.0.0.1",
+			RefusePublic:        true,
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("orcad: %v", err)
+		}
+	})
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("loopback daemon did not become ready")
+	}
+	meta, err := orcad.ReadRuntimeMetadata(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := orcarpc.NewLocalClientFromMetadata(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mobile, err := owner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{Scope: "mobile", Reach: "network"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mobile.Available || mobile.Reason != "loopback_only" || mobile.PairingURL != "" {
+		t.Fatalf("expected no mobile QR for loopback: available=%v reason=%q", mobile.Available, mobile.Reason)
+	}
+	desktop, err := owner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{Scope: "runtime", Reach: "this-computer"})
+	if err != nil || !desktop.Available || desktop.Endpoint == nil || !strings.HasPrefix(*desktop.Endpoint, "ws://127.0.0.1:") {
+		t.Fatalf("desktop provisioning should still work on loopback: %v", err)
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"net"
+	"net/url"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -21,7 +23,6 @@ type State struct {
 	PairingURL     string
 	Endpoint       string
 	ConnectionMode string
-	TailscaleIP    string
 	ErrorMsg       string
 	Guidance       string
 	QRBitmap       *ui.Bitmap
@@ -30,15 +31,14 @@ type State struct {
 }
 
 func NewState() *State {
-	return &State{
-		TailscaleIP: orcad.DetectTailscaleIPv4(),
-	}
+	return &State{}
 }
 
 // Clear scrubs sensitive pairing URL & QR image from memory on modal close.
 func (s *State) Clear() {
 	s.PairingURL = ""
 	s.Endpoint = ""
+	s.ConnectionMode = ""
 	s.QRBitmap = nil
 	s.ErrorMsg = ""
 	s.Guidance = ""
@@ -47,6 +47,7 @@ func (s *State) Clear() {
 
 // SetOffer encodes offer.PairingURL into a crisp pure-Go QR bitmap (ECC level M, 4-module quiet zone).
 func (s *State) SetOffer(offer *orcarpc.CreatePairingOfferResult) error {
+	s.Clear()
 	s.Loading = false
 	if offer == nil {
 		s.ErrorMsg = "Empty pairing offer"
@@ -55,8 +56,6 @@ func (s *State) SetOffer(offer *orcarpc.CreatePairingOfferResult) error {
 	if !offer.Available {
 		s.ErrorMsg = offer.Reason
 		s.Guidance = offer.Guidance
-		s.PairingURL = ""
-		s.QRBitmap = nil
 		return nil
 	}
 	img, err := EncodeQRImage(offer.PairingURL, 6)
@@ -67,8 +66,6 @@ func (s *State) SetOffer(offer *orcarpc.CreatePairingOfferResult) error {
 	s.PairingURL = offer.PairingURL
 	if offer.Endpoint != nil {
 		s.Endpoint = *offer.Endpoint
-	} else {
-		s.Endpoint = "Orca Cloud Relay (E2EE v2)"
 	}
 	if offer.ConnectionMode != nil {
 		s.ConnectionMode = *offer.ConnectionMode
@@ -151,13 +148,11 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 					}
 				})
 
-				// Tailscale-first status notice
-				if s.TailscaleIP != "" {
-					ui.Text(c, fmt.Sprintf("Tailscale Direct (%s) + Cloud Relay Push active — zero 0.0.0.0 LAN exposure.", s.TailscaleIP)).
+				endpoint, _ := url.Parse(s.Endpoint)
+				tailnet := endpoint != nil && orcad.IsTailnetIPv4(net.ParseIP(endpoint.Hostname()))
+				if tailnet && !s.Loading {
+					ui.Text(c, "Tailscale Direct · Connect your phone to the same tailnet.").
 						FontSize(11).TextColor(p.Success)
-				} else {
-					ui.Text(c, "Loopback-pinned mode: pairing via Orca Cloud Relay (E2EE v2).").
-						FontSize(11).TextColor(p.TextSecondary)
 				}
 
 				if s.ErrorMsg != "" {
@@ -178,12 +173,14 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 					})
 				}
 
-				if s.QRBitmap != nil {
+				if s.QRBitmap != nil && !s.Loading {
 					ui.Row(c).FillWidth().Padding(12).Radius(8).Background(p.BgSurface).Gap(16).Children(func() {
 						ui.Image(c, s.QRBitmap).Width(200).Height(200)
 						ui.Column(c).FillWidth().Gap(8).Children(func() {
 							ui.Text(c, "Scan with Orca Mobile").FontSize(13).FontWeight(600).TextColor(p.TextPrimary)
-							ui.Text(c, "Endpoint: "+s.Endpoint).FontSize(11).TextColor(p.TextSecondary)
+							if s.Endpoint != "" {
+								ui.Text(c, "Endpoint: "+s.Endpoint).FontSize(11).TextColor(p.TextSecondary)
+							}
 							if s.ConnectionMode != "" {
 								ui.Text(c, "Mode: "+s.ConnectionMode).FontSize(11).TextColor(p.TextMuted)
 							}
@@ -202,8 +199,7 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 					ui.Text(c, "Generating E2EE v2 pairing offer via local socket...").FontSize(12).TextColor(p.TextMuted)
 				}
 
-				// Optional confirmed Direct LAN restart ONLY when Tailscale is absent
-				if s.TailscaleIP == "" {
+				if !tailnet && cb.OnEnableLAN != nil {
 					if !s.ConfirmLANOpen {
 						if ui.Button(c, "Enable Direct LAN (requires restart on 0.0.0.0)...").Clicked() {
 							s.ConfirmLANOpen = true

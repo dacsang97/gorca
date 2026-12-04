@@ -53,3 +53,28 @@ func TestQREncodingQuietZoneAndModalClear(t *testing.T) {
 		t.Fatalf("expected sensitive PairingURL and QRBitmap cleared on modal close")
 	}
 }
+
+func TestUnavailableOfferClearsPreviouslyDisplayedQR(t *testing.T) {
+	st := NewState()
+	st.Open = true
+	ep := "ws://100.64.0.1:8444"
+	if err := st.SetOffer(&orcarpc.CreatePairingOfferResult{Available: true, PairingURL: "orca://pair?code=example", Endpoint: &ep}); err != nil {
+		t.Fatal(err)
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		RenderModal(c, st, Callbacks{Palette: theme.Dark})
+	}, 720, 640)
+	tester.Frame()
+	if !tester.HasText("Tailscale Direct · Connect your phone to the same tailnet.") {
+		t.Fatal("missing tailnet guidance for the advertised endpoint")
+	}
+	const guidance = "Connect both devices to Tailscale and restart orcad."
+	if err := st.SetOffer(&orcarpc.CreatePairingOfferResult{Reason: "loopback_only", Guidance: guidance}); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if tester.HasText("Scan with Orca Mobile") || tester.HasText("Tailscale Direct · Connect your phone to the same tailnet.") ||
+		!tester.HasText(guidance) || st.PairingURL != "" || st.QRBitmap != nil {
+		t.Fatal("unavailable pairing should show guidance instead of the old QR")
+	}
+}
