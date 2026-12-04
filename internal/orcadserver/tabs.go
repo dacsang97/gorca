@@ -324,7 +324,11 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 		return items, groups, activeGroup, activeTab, activeType
 	}
 
-	var liveTerms []orcarpc.TerminalInfo
+	type liveTermWithAgent struct {
+		rec orcarpc.TerminalInfo
+		det *detectedTerminalAgent
+	}
+	var liveTerms []liveTermWithAgent
 	if c.server.terminal != nil && c.server.terminal.host != nil {
 		if sessions, err := c.server.terminal.host.ListSessions(context.Background()); err == nil {
 			for _, sess := range sessions.Sessions {
@@ -332,7 +336,10 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 					continue
 				}
 				if rec, ok := c.server.terminal.record(sess); ok && workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) {
-					liveTerms = append(liveTerms, rec)
+					liveTerms = append(liveTerms, liveTermWithAgent{
+						rec: rec,
+						det: resolveLiveTerminalAgent(sess, rec),
+					})
 				}
 			}
 		}
@@ -343,11 +350,11 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 		if items[i].Type != "terminal" {
 			continue
 		}
-		var matched *orcarpc.TerminalInfo
+		var matched *liveTermWithAgent
 		for j := range liveTerms {
-			rec := &liveTerms[j]
-			if !matchedHandles[rec.Handle] && (rec.TabID == items[i].ID || rec.LeafID == items[i].ID || rec.Handle == items[i].ID) {
-				matched = rec
+			lt := &liveTerms[j]
+			if !matchedHandles[lt.rec.Handle] && (lt.rec.TabID == items[i].ID || lt.rec.LeafID == items[i].ID || lt.rec.Handle == items[i].ID) {
+				matched = lt
 				break
 			}
 		}
@@ -355,41 +362,60 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 		// (e.g. a tab created before a daemon restart), while never reusing foreign imported handles.
 		if matched == nil && c.currentStore() != nil && c.server.terminal != nil && c.server.terminal.host != nil {
 			if spawned, rpcErr := c.spawnTabTerminal(context.Background(), worktree, items[i].ID, items[i].Title, "", "", "", nil); rpcErr == nil && spawned.Handle != "" {
-				matched = &spawned
-				liveTerms = append(liveTerms, spawned)
+				lt := liveTermWithAgent{rec: spawned}
+				liveTerms = append(liveTerms, lt)
+				matched = &liveTerms[len(liveTerms)-1]
 			}
 		}
 		if matched != nil {
-			matchedHandles[matched.Handle] = true
+			rec := matched.rec
+			matchedHandles[rec.Handle] = true
 			items[i].ParentTabID = items[i].ID
 			items[i].LeafID = items[i].ID
-			items[i].PtyID = matched.Handle
-			items[i].IncarnationID = matched.IncarnationID
-			items[i].Terminal = matched.Handle
+			items[i].PtyID = rec.Handle
+			items[i].IncarnationID = rec.IncarnationID
+			items[i].Terminal = rec.Handle
 			items[i].Status = "ready"
 			items[i].SavedOnly = false
-			if matched.Title != "" && items[i].CustomTitle == "" {
-				items[i].Title = matched.Title
+			if rec.LaunchAgent != "" {
+				items[i].LaunchAgent = rec.LaunchAgent
+			}
+			if rec.Title != "" && items[i].CustomTitle == "" {
+				items[i].Title = rec.Title
+			}
+			if matched.det != nil {
+				items[i].AgentStatus = buildTabAgentStatusEntry(matched.det, items[i].ID, items[i].ID, rec.Handle, worktree, rec.StartedAtMS)
+				if items[i].LaunchAgent == "" {
+					items[i].LaunchAgent = matched.det.AgentType
+				}
 			}
 		}
 	}
 
 	// Surface any standalone live PTYs created directly via `terminal.create` for this worktree.
-	for _, rec := range liveTerms {
+	for _, lt := range liveTerms {
+		rec := lt.rec
 		if matchedHandles[rec.Handle] {
 			continue
 		}
 		tabID := firstNonempty(rec.TabID, rec.Handle)
+		leafID := firstNonempty(rec.LeafID, tabID)
+		launchAg := rec.LaunchAgent
+		if launchAg == "" && lt.det != nil {
+			launchAg = lt.det.AgentType
+		}
 		items = append(items, orcarpc.SessionTabItem{
 			Type:          "terminal",
 			ID:            tabID,
 			Title:         firstNonempty(rec.Title, "Terminal"),
 			ParentTabID:   tabID,
-			LeafID:        firstNonempty(rec.LeafID, tabID),
+			LeafID:        leafID,
 			PtyID:         rec.Handle,
 			IncarnationID: rec.IncarnationID,
 			Terminal:      rec.Handle,
 			Status:        "ready",
+			LaunchAgent:   launchAg,
+			AgentStatus:   buildTabAgentStatusEntry(lt.det, tabID, leafID, rec.Handle, worktree, rec.StartedAtMS),
 			IsActive:      activeTab == "" && len(items) == 0,
 		})
 	}
@@ -1140,6 +1166,7 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		Cwd           string            `json:"cwd"`
 		Title         string            `json:"title"`
 		Agent         string            `json:"agent"`
+		LaunchAgent   string            `json:"launchAgent"`
 		Env           map[string]string `json:"env"`
 		Activate      *bool             `json:"activate"`
 		Select        *bool             `json:"select"`
@@ -1152,14 +1179,15 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	entityID, _ := orcad.NewUUIDv4()
 	nowMS := float64(time.Now().UnixMilli())
 
+	reqAgent := strings.TrimSpace(firstNonempty(p.LaunchAgent, p.Agent))
 	cmdStr := strings.TrimSpace(p.Command)
-	if cmdStr == "" && strings.TrimSpace(p.Agent) != "" {
-		cmdStr = strings.TrimSpace(p.Agent)
+	if cmdStr == "" && reqAgent != "" {
+		cmdStr = reqAgent
 	}
 	title := strings.TrimSpace(p.Title)
 	if title == "" {
-		if strings.TrimSpace(p.Agent) != "" {
-			title = strings.ToUpper(p.Agent[:1]) + p.Agent[1:]
+		if reqAgent != "" {
+			title = strings.ToUpper(reqAgent[:1]) + reqAgent[1:]
 		} else {
 			title = "Terminal"
 		}
@@ -1240,10 +1268,11 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	}
 
 	tabItem := orcarpc.SessionTabItem{
-		Type:     "terminal",
-		ID:       tabID,
-		Title:    title,
-		IsActive: makeActive,
+		Type:        "terminal",
+		ID:          tabID,
+		Title:       title,
+		LaunchAgent: normalizeAgentSlug(reqAgent),
+		IsActive:    makeActive,
 	}
 	if spawned.Handle != "" {
 		tabItem.ParentTabID = tabID
@@ -1252,6 +1281,12 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		tabItem.IncarnationID = spawned.IncarnationID
 		tabItem.Terminal = spawned.Handle
 		tabItem.Status = "ready"
+		if tabItem.LaunchAgent != "" {
+			tabItem.AgentStatus = buildTabAgentStatusEntry(&detectedTerminalAgent{
+				AgentType: tabItem.LaunchAgent,
+				State:     "working",
+			}, tabID, tabID, spawned.Handle, wt, spawned.StartedAtMS)
+		}
 	} else {
 		tabItem.SavedOnly = true
 	}

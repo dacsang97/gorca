@@ -28,6 +28,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -941,13 +942,47 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 		return map[string]any{"ok": true, "resized": true}, nil, true
 
 	case "terminal.getDisplayMode":
-		return map[string]any{"displayMode": "auto"}, nil, true
+		return map[string]any{"mode": "auto", "displayMode": "auto", "isPhoneFitted": true}, nil, true
 
 	case "terminal.focus", "terminal.reveal", "terminal.restoreFit", "terminal.resetInputModes", "terminal.setViewerColors", "terminal.adoptOrphans", "terminal.recoverPane":
-		return map[string]any{"ok": true, "adopted": 0}, nil, true
+		return map[string]any{"ok": true, "restored": true, "adopted": 0}, nil, true
 
 	case "terminal.agentId", "terminal.agentStatus", "terminal.isRunningAgent", "terminal.inspectProcess", "terminal.inferCodexQuestionSkip", "terminal.viewClaudeAgent":
-		return map[string]any{"agentId": nil, "running": false, "status": "idle", "skip": false, "view": nil}, nil, true
+		var p struct {
+			Terminal string `json:"terminal"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		var agID any = nil
+		var agStatus any = nil
+		running := false
+		stLabel := "idle"
+		if p.Terminal != "" && s.terminal != nil && s.terminal.host != nil {
+			if sessions, lErr := s.terminal.host.ListSessions(ctx); lErr == nil {
+				for _, sess := range sessions.Sessions {
+					if sess.IsAlive && sess.SessionID == p.Terminal {
+						if rec, ok := s.terminal.record(sess); ok {
+							if det := resolveLiveTerminalAgent(sess, rec); det != nil && det.AgentType != "" {
+								agID = det.AgentType
+								running = true
+								stLabel = det.State
+								tabID := firstNonempty(rec.TabID, rec.Handle)
+								leafID := firstNonempty(rec.LeafID, tabID)
+								agStatus = buildTabAgentStatusEntry(det, tabID, leafID, rec.Handle, rec.WorktreeID, rec.StartedAtMS)
+							}
+						}
+						break
+					}
+				}
+			}
+		}
+		return map[string]any{
+			"agentId":     agID,
+			"agentStatus": agStatus,
+			"running":     running,
+			"status":      stLabel,
+			"skip":        false,
+			"view":        nil,
+		}, nil, true
 
 	case "terminal.createAgentSession", "terminal.ensureAgentSession":
 		if s.agentSessions != nil {
@@ -1024,22 +1059,58 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 	}
 
 	termsByWT := make(map[string][]orcarpc.TerminalInfo)
-	if s.terminal != nil && s.terminal.host != nil {
-		if sessions, err := s.terminal.host.ListSessions(ctx); err == nil {
-			for _, sess := range sessions.Sessions {
-				if rec, ok := s.terminal.record(sess); ok {
-					termsByWT[rec.WorktreeID] = append(termsByWT[rec.WorktreeID], rec)
-				}
-			}
-		}
-	}
-
 	type agentRow struct {
 		wtID string
 		row  orcarpc.WorktreeAgentRow
 		proc orcarpc.WorktreeProcess
 	}
 	var extraRows []agentRow
+	if s.terminal != nil && s.terminal.host != nil {
+		if sessions, err := s.terminal.host.ListSessions(ctx); err == nil {
+			nowMS := time.Now().UnixMilli()
+			for _, sess := range sessions.Sessions {
+				if !sess.IsAlive {
+					continue
+				}
+				rec, ok := s.terminal.record(sess)
+				if !ok || rec.WorktreeID == "" {
+					continue
+				}
+				termsByWT[rec.WorktreeID] = append(termsByWT[rec.WorktreeID], rec)
+				if det := resolveLiveTerminalAgent(sess, rec); det != nil && det.AgentType != "" {
+					tabID := firstNonempty(rec.TabID, rec.Handle)
+					leafID := firstNonempty(rec.LeafID, tabID)
+					updMS := nowMS
+					if rec.StartedAtMS > 0 {
+						updMS = rec.StartedAtMS
+					}
+					extraRows = append(extraRows, agentRow{
+						wtID: rec.WorktreeID,
+						row: orcarpc.WorktreeAgentRow{
+							PaneKey:          tabID + ":" + leafID,
+							Address:          rec.Handle,
+							State:            det.State,
+							AgentType:        det.AgentType,
+							Prompt:           det.Prompt,
+							ConversationName: firstNonempty(rec.Title, det.AgentType),
+							UpdatedAt:        updMS,
+							HasLivePty:       true,
+						},
+						proc: orcarpc.WorktreeProcess{
+							ID:             rec.Handle,
+							WorktreeID:     rec.WorktreeID,
+							TerminalHandle: rec.Handle,
+							Agent:          det.AgentType,
+							Name:           firstNonempty(rec.Title, det.AgentType),
+							Status:         det.State,
+							Summary:        det.Prompt,
+							UpdatedAt:      updMS,
+						},
+					})
+				}
+			}
+		}
+	}
 	if s.agentSessions != nil {
 		s.agentSessions.mu.Lock()
 		for _, rec := range s.agentSessions.sessions {
@@ -1127,10 +1198,15 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 			continue
 		}
 		r := repoByID[wt.RepoID]
-		terms := termsByWT[wt.ID]
+		var terms []orcarpc.TerminalInfo
+		for k, list := range termsByWT {
+			if k == wt.ID || workspace.WorktreeIDsEqual(k, wt.ID) {
+				terms = append(terms, list...)
+			}
+		}
 		var agents []orcarpc.WorktreeAgentRow
 		for _, ar := range extraRows {
-			if ar.wtID == wt.ID {
+			if ar.wtID == wt.ID || workspace.WorktreeIDsEqual(ar.wtID, wt.ID) {
 				agents = append(agents, ar.row)
 				p := ar.proc
 				p.WorktreeName = firstNonempty(wt.DisplayName, wt.Branch)

@@ -196,7 +196,7 @@ func (s *Store) MutateDomains(ctx context.Context, domains []string, fn func(cur
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(ctx, "PRAGMA journal_mode = WAL; PRAGMA busy_timeout = "+strconv.Itoa(profileBusyTimeout)); err != nil {
+	if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout = "+strconv.Itoa(profileBusyTimeout)+"; PRAGMA journal_mode = WAL"); err != nil {
 		return Workspace{}, err
 	}
 

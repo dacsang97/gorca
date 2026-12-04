@@ -115,8 +115,11 @@ type SnapshotStartPayload struct {
 }
 
 type ResizedPayload struct {
-	Cols int `json:"cols"`
-	Rows int `json:"rows"`
+	Cols        int    `json:"cols"`
+	Rows        int    `json:"rows"`
+	DisplayMode string `json:"displayMode,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	Seq         uint64 `json:"seq,omitempty"`
 }
 
 type MultiplexClient struct {

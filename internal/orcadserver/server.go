@@ -61,6 +61,7 @@ type runtimeServer struct {
 	agentSessions *agentSessionManager
 	catalog       catalog
 	terminal      *terminals
+	mux           *multiplex
 	watches       *fileWatches
 
 	metaMu      sync.Mutex
@@ -310,8 +311,10 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		streams:    make(map[*paired.Connection]map[uint32]*terminalStream),
 		appliedSeq: make(map[string]uint64),
 	}
+	s.mux = mux
 	if terminal != nil {
 		go mux.routeEvents()
+		s.startAgentPresenceWatcher(ctx)
 	}
 	wsHandler := paired.NewWithRegistry(paired.ServerOptions{
 		KeyFunc:     s.currentE2EEKey,

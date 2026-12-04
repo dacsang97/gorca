@@ -24,8 +24,10 @@ const (
 type terminalStream struct {
 	id          uint32
 	subReqID    string
+	conn        *paired.Connection
 	streamToken string
 	handle      string
+	lastCols    int
 	pending     chan ptyhost.StreamFrame
 	resync      atomic.Bool
 	resyncWake  chan struct{}
@@ -42,6 +44,8 @@ type multiplex struct {
 	streams         map[*paired.Connection]map[uint32]*terminalStream
 	unarySem        map[*paired.Connection]chan struct{}
 	appliedSeq      map[string]uint64
+	metaDebounceMu  sync.Mutex
+	metaDebouncers  map[string]*time.Timer
 }
 
 func (m *multiplex) ensureConnectionStreamMap(c *paired.Connection) {
@@ -188,7 +192,8 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 		if err := m.server.terminal.host.Resize(ctx, s.handle, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
 			return streamNotice(ctx, c, s.id, "Could not resize native terminal")
 		}
-		return sendTerm(ctx, c, orcarpc.OpResized, s.id, 0, frame.Payload)
+		m.notifyTerminalResized(ctx, s.handle, dim.Cols, dim.Rows, "apply-layout")
+		return nil
 	case orcarpc.OpSnapshotRequest:
 		rows := defaultSnapshotScrollbackRows
 		if len(frame.Payload) > 0 {
@@ -287,7 +292,9 @@ func (m *multiplex) subscribe(ctx context.Context, c *paired.Connection, p orcar
 	streamCtx, cancel := context.WithCancel(c.Context())
 	s := &terminalStream{
 		id:         p.StreamID,
+		conn:       c,
 		handle:     p.Terminal,
+		lastCols:   dim.Cols,
 		pending:    make(chan ptyhost.StreamFrame, 512),
 		resyncWake: make(chan struct{}, 1),
 		cancel:     cancel,
@@ -322,6 +329,10 @@ func (m *multiplex) subscribe(ctx context.Context, c *paired.Connection, p orcar
 }
 
 func (m *multiplex) snapshot(ctx context.Context, c *paired.Connection, s *terminalStream, scrollbackRows int) error {
+	return m.snapshotWithKind(ctx, c, s, scrollbackRows, "")
+}
+
+func (m *multiplex) snapshotWithKind(ctx context.Context, c *paired.Connection, s *terminalStream, scrollbackRows int, kind string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b, err := m.server.terminal.host.Snapshot(ctx, s.handle, scrollbackRows)
@@ -345,11 +356,14 @@ func (m *multiplex) snapshot(ctx context.Context, c *paired.Connection, s *termi
 		return streamNotice(ctx, c, s.id, "Terminal snapshot unavailable")
 	}
 	s.seq = snap.Seq
+	s.lastCols = snap.Cols
 	kittyFlags := 0
 	if snap.Modes.KittyKeyboardFlags != nil {
 		kittyFlags = int(*snap.Modes.KittyKeyboardFlags)
 	}
 	header, _ := json.Marshal(orcarpc.SnapshotStartPayload{
+		Kind:               kind,
+		DisplayMode:        "auto",
 		Cols:               snap.Cols,
 		Rows:               snap.Rows,
 		Cwd:                snap.CWD,
@@ -380,8 +394,97 @@ func (m *multiplex) snapshot(ctx context.Context, c *paired.Connection, s *termi
 	return sendTerm(ctx, c, orcarpc.OpSnapshotEnd, s.id, s.seq, nil)
 }
 
+func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, cols, rows int, reason string) {
+	if m == nil || m.server == nil || m.server.terminal == nil || handle == "" {
+		return
+	}
+	var targets []*terminalStream
+	m.mu.Lock()
+	for _, connStreams := range m.streams {
+		for _, st := range connStreams {
+			if st.handle == handle && st.conn != nil && st.conn.Context().Err() == nil {
+				targets = append(targets, st)
+			}
+		}
+	}
+	m.mu.Unlock()
+	if len(targets) == 0 {
+		return
+	}
+
+	var seq uint64
+	altScreen := false
+	if rawSnap, sErr := m.server.terminal.host.Snapshot(ctx, handle, 0); sErr == nil {
+		var snapMeta struct {
+			Seq   uint64 `json:"outputSequence"`
+			Modes struct {
+				Alt bool `json:"alternateScreen"`
+			} `json:"modes"`
+		}
+		if json.Unmarshal(rawSnap, &snapMeta) == nil {
+			seq = snapMeta.Seq
+			altScreen = snapMeta.Modes.Alt
+		}
+	}
+
+	resizedJSON, _ := json.Marshal(orcarpc.ResizedPayload{
+		Cols:        cols,
+		Rows:        rows,
+		DisplayMode: "auto",
+		Reason:      reason,
+		Seq:         seq,
+	})
+
+	for _, st := range targets {
+		st.mu.Lock()
+		widthChanged := st.lastCols > 0 && st.lastCols != cols
+		st.lastCols = cols
+		st.mu.Unlock()
+
+		// Mobile `terminal.subscribe` streams need a `kind: "resized"` buffer restream when column width changes
+		// outside alternate screen so hard-wrapped lines re-render cleanly at the phone's width.
+		if st.subReqID != "" && widthChanged && !altScreen {
+			if m.snapshotWithKind(ctx, st.conn, st, defaultSnapshotScrollbackRows, "resized") == nil {
+				continue
+			}
+		}
+		_ = sendTerm(ctx, st.conn, orcarpc.OpResized, st.id, seq, resizedJSON)
+	}
+}
+
+func (m *multiplex) scheduleDebouncedTabMetaBroadcast(sessionID string) {
+	if m == nil || m.server == nil || m.server.terminal == nil || sessionID == "" {
+		return
+	}
+	m.metaDebounceMu.Lock()
+	if m.metaDebouncers == nil {
+		m.metaDebouncers = make(map[string]*time.Timer)
+	}
+	if _, pending := m.metaDebouncers[sessionID]; pending {
+		m.metaDebounceMu.Unlock()
+		return
+	}
+	m.metaDebouncers[sessionID] = time.AfterFunc(150*time.Millisecond, func() {
+		m.metaDebounceMu.Lock()
+		delete(m.metaDebouncers, sessionID)
+		m.metaDebounceMu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		rec, rpcErr := m.server.terminal.lookupLiveRecord(ctx, sessionID)
+		cancel()
+		if rpcErr == nil && rec.WorktreeID != "" {
+			m.server.broadcastSessionTabsUpdated(rec.WorktreeID)
+		}
+	})
+	m.metaDebounceMu.Unlock()
+}
+
 func (m *multiplex) routeEvents() {
 	for frame := range m.server.terminal.host.Events() {
+		if frame.Kind == ptyhost.StreamEventFrame && frame.Event.Event == "meta" {
+			m.scheduleDebouncedTabMetaBroadcast(frame.Event.SessionID)
+			continue
+		}
 		if frame.Kind == ptyhost.StreamDataFrame && m.server.streamTokens != nil {
 			var p struct {
 				Seq uint64 `json:"seq"`

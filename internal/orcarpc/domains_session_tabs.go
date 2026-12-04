@@ -35,31 +35,46 @@ type BrowserPageItem struct {
 	DocLocation *BrowserDocLocation `json:"docLocation,omitempty"`
 }
 
+type SessionTabAgentStatus struct {
+	State          string `json:"state"` // "working" | "blocked" | "waiting" | "done"
+	Prompt         string `json:"prompt"`
+	UpdatedAt      int64  `json:"updatedAt"`
+	StateStartedAt int64  `json:"stateStartedAt"`
+	PaneKey        string `json:"paneKey"`
+	TerminalHandle string `json:"terminalHandle,omitempty"`
+	WorktreeID     string `json:"worktreeId,omitempty"`
+	AgentType      string `json:"agentType,omitempty"`
+	Model          string `json:"model,omitempty"`
+	ToolName       string `json:"toolName,omitempty"`
+}
+
 type SessionTabItem struct {
-	Type               string              `json:"type"` // "terminal" | "file" | "markdown" | "agent-session" | "browser"
-	ID                 string              `json:"id"`
-	Title              string              `json:"title"`
-	CustomTitle        string              `json:"customTitle,omitempty"`
-	ParentTabID        string              `json:"parentTabId,omitempty"`
-	LeafID             string              `json:"leafId,omitempty"`
-	PtyID              string              `json:"ptyId,omitempty"`
-	IncarnationID      string              `json:"incarnationId,omitempty"`
-	Terminal           string              `json:"terminal,omitempty"`
-	Status             string              `json:"status,omitempty"` // "ready" | "pending-handle"
-	FilePath           string              `json:"filePath,omitempty"`
-	RelativePath       string              `json:"relativePath,omitempty"`
-	Mode               string              `json:"mode,omitempty"`       // "edit" | "diff" | "markdown-preview"
-	DiffSource         string              `json:"diffSource,omitempty"` // "staged" | "unstaged"
-	SessionID          string              `json:"sessionId,omitempty"`
-	Agent              string              `json:"agent,omitempty"`
-	URL                string              `json:"url,omitempty"`
-	BrowserWorkspaceID string              `json:"browserWorkspaceId,omitempty"`
-	ActivePageID       string              `json:"activePageId,omitempty"`
-	Pages              []BrowserPageItem   `json:"pages,omitempty"`
-	DocLocation        *BrowserDocLocation `json:"docLocation,omitempty"`
-	IsDirty            bool                `json:"isDirty,omitempty"`
-	IsActive           bool                `json:"isActive"`
-	SavedOnly          bool                `json:"savedOnly,omitempty"` // metadata imported without an activatable runtime session
+	Type               string                 `json:"type"` // "terminal" | "file" | "markdown" | "agent-session" | "browser"
+	ID                 string                 `json:"id"`
+	Title              string                 `json:"title"`
+	CustomTitle        string                 `json:"customTitle,omitempty"`
+	ParentTabID        string                 `json:"parentTabId,omitempty"`
+	LeafID             string                 `json:"leafId,omitempty"`
+	PtyID              string                 `json:"ptyId,omitempty"`
+	IncarnationID      string                 `json:"incarnationId,omitempty"`
+	Terminal           string                 `json:"terminal,omitempty"`
+	Status             string                 `json:"status,omitempty"` // "ready" | "pending-handle"
+	AgentStatus        *SessionTabAgentStatus `json:"agentStatus,omitempty"`
+	LaunchAgent        string                 `json:"launchAgent,omitempty"`
+	FilePath           string                 `json:"filePath,omitempty"`
+	RelativePath       string                 `json:"relativePath,omitempty"`
+	Mode               string                 `json:"mode,omitempty"`       // "edit" | "diff" | "markdown-preview"
+	DiffSource         string                 `json:"diffSource,omitempty"` // "staged" | "unstaged"
+	SessionID          string                 `json:"sessionId,omitempty"`
+	Agent              string                 `json:"agent,omitempty"`
+	URL                string                 `json:"url,omitempty"`
+	BrowserWorkspaceID string                 `json:"browserWorkspaceId,omitempty"`
+	ActivePageID       string                 `json:"activePageId,omitempty"`
+	Pages              []BrowserPageItem      `json:"pages,omitempty"`
+	DocLocation        *BrowserDocLocation    `json:"docLocation,omitempty"`
+	IsDirty            bool                   `json:"isDirty,omitempty"`
+	IsActive           bool                   `json:"isActive"`
+	SavedOnly          bool                   `json:"savedOnly,omitempty"` // metadata imported without an activatable runtime session
 }
 
 // EffectiveTerminalHandle returns the terminal handle usable with terminal.multiplex.

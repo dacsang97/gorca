@@ -491,7 +491,9 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	s := &terminalStream{
 		id:         streamID,
 		subReqID:   req.ID,
+		conn:       c,
 		handle:     p.Terminal,
+		lastCols:   dim.Cols,
 		pending:    make(chan ptyhost.StreamFrame, 512),
 		resyncWake: make(chan struct{}, 1),
 		cancel:     cancel,
@@ -960,18 +962,63 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 			return nil, rpcError("runtime_error", "Native terminal host is not configured"), true
 		}
 		var p struct {
-			Terminal string `json:"terminal"`
-			Cols     int    `json:"cols"`
-			Rows     int    `json:"rows"`
+			Terminal string                `json:"terminal"`
+			Cols     int                   `json:"cols"`
+			Rows     int                   `json:"rows"`
+			Viewport *orcarpc.ViewportSize `json:"viewport"`
+			Claim    bool                  `json:"claim"`
 		}
-		if json.Unmarshal(req.Params, &p) != nil || p.Terminal == "" || !validViewport(orcarpc.ViewportSize{Cols: p.Cols, Rows: p.Rows}) {
+		if json.Unmarshal(req.Params, &p) != nil || p.Terminal == "" {
 			return nil, rpcError("invalid_argument", "valid terminal handle and viewport dimensions are required"), true
 		}
-		_ = s.terminal.host.Resize(ctx, p.Terminal, uint16(p.Cols), uint16(p.Rows))
-		return map[string]any{"ok": true}, nil, true
+		dim := orcarpc.ViewportSize{Cols: p.Cols, Rows: p.Rows}
+		if p.Viewport != nil && (p.Viewport.Cols > 0 || p.Viewport.Rows > 0) {
+			dim = *p.Viewport
+		}
+		if !validViewport(dim) {
+			return nil, rpcError("invalid_argument", "valid terminal handle and viewport dimensions are required"), true
+		}
+		if err := s.terminal.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
+			return nil, ptyFailure(err), true
+		}
+		var seq uint64
+		if rawSnap, sErr := s.terminal.host.Snapshot(ctx, p.Terminal, 0); sErr == nil {
+			var snapSeq struct {
+				Seq uint64 `json:"outputSequence"`
+			}
+			_ = json.Unmarshal(rawSnap, &snapSeq)
+			seq = snapSeq.Seq
+		}
+		if s.mux != nil {
+			s.mux.notifyTerminalResized(ctx, p.Terminal, dim.Cols, dim.Rows, "apply-layout")
+		}
+		return map[string]any{"ok": true, "updated": true, "applied": true, "seq": seq}, nil, true
 
 	case "terminal.setDisplayMode":
-		return map[string]any{"displayMode": "auto"}, nil, true
+		var p struct {
+			Terminal string                `json:"terminal"`
+			Mode     string                `json:"mode"`
+			Viewport *orcarpc.ViewportSize `json:"viewport"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		mode := firstNonempty(strings.TrimSpace(p.Mode), "auto")
+		var seq uint64
+		if p.Terminal != "" && s.terminal != nil && s.terminal.host != nil {
+			if p.Viewport != nil && validViewport(*p.Viewport) {
+				_ = s.terminal.host.Resize(ctx, p.Terminal, uint16(p.Viewport.Cols), uint16(p.Viewport.Rows))
+				if s.mux != nil {
+					s.mux.notifyTerminalResized(ctx, p.Terminal, p.Viewport.Cols, p.Viewport.Rows, "apply-layout")
+				}
+			}
+			if rawSnap, sErr := s.terminal.host.Snapshot(ctx, p.Terminal, 0); sErr == nil {
+				var snapSeq struct {
+					Seq uint64 `json:"outputSequence"`
+				}
+				_ = json.Unmarshal(rawSnap, &snapSeq)
+				seq = snapSeq.Seq
+			}
+		}
+		return map[string]any{"mode": mode, "displayMode": mode, "seq": seq}, nil, true
 
 	case "terminal.getAutoRestoreFit":
 		return map[string]any{"enabled": true}, nil, true

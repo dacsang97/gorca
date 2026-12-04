@@ -23,6 +23,8 @@ type TerminalInfo struct {
 	Command          string  `json:"command,omitempty"`
 	ExecutionHostID  string  `json:"executionHostId,omitempty"`
 	AgentIdentity    string  `json:"agentIdentity,omitempty"`
+	LaunchAgent      string  `json:"launchAgent,omitempty"`
+	Connected        bool    `json:"connected,omitempty"`
 }
 
 func (t TerminalInfo) DisplayCwd() string {
@@ -33,16 +35,17 @@ func (t TerminalInfo) DisplayCwd() string {
 }
 
 type TerminalCreateParams struct {
-	Worktree string            `json:"worktree,omitempty"`
-	Cwd      string            `json:"cwd,omitempty"`
-	Shell    string            `json:"shell,omitempty"`
-	Cols     int               `json:"cols,omitempty"`
-	Rows     int               `json:"rows,omitempty"`
-	Title    string            `json:"title,omitempty"`
-	Command  string            `json:"command,omitempty"`
-	TabID    string            `json:"tabId,omitempty"`
-	LeafID   string            `json:"leafId,omitempty"`
-	Env      map[string]string `json:"env,omitempty"`
+	Worktree    string            `json:"worktree,omitempty"`
+	Cwd         string            `json:"cwd,omitempty"`
+	Shell       string            `json:"shell,omitempty"`
+	Cols        int               `json:"cols,omitempty"`
+	Rows        int               `json:"rows,omitempty"`
+	Title       string            `json:"title,omitempty"`
+	Command     string            `json:"command,omitempty"`
+	LaunchAgent string            `json:"launchAgent,omitempty"`
+	TabID       string            `json:"tabId,omitempty"`
+	LeafID      string            `json:"leafId,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
 }
 
 func (c *Client) TerminalList(ctx context.Context, worktreeID string) ([]TerminalInfo, error) {

@@ -264,6 +264,24 @@ func encodeWorkerBinaryExitFrame(sessionID string, exitCode uint32, signal *uint
 	return buf
 }
 
+func encodeWorkerBinaryMetaFrame(sessionID, title, agentStatus string) []byte {
+	payloadJSON, _ := json.Marshal(map[string]string{
+		"title":       title,
+		"agentStatus": agentStatus,
+	})
+	meta, _ := json.Marshal(StreamEvent{
+		Type:      "event",
+		Event:     "meta",
+		SessionID: sessionID,
+		Payload:   payloadJSON,
+	})
+	buf := make([]byte, 5+len(meta))
+	buf[0] = byte(StreamEventFrame)
+	binary.BigEndian.PutUint32(buf[1:5], uint32(len(meta)))
+	copy(buf[5:], meta)
+	return buf
+}
+
 func (w *daemonWorker) onPtyData(ptyID uint32, _ int32, data []byte) {
 	w.mu.Lock()
 	sess := w.sessionsByPtyID[ptyID]
@@ -271,8 +289,11 @@ func (w *daemonWorker) onPtyData(ptyID uint32, _ int32, data []byte) {
 	if sess == nil {
 		return
 	}
-	seq := sess.vt.Feed(data)
+	seq, titleChanged, statusChanged, title, agentStatus := sess.vt.FeedWithMeta(data)
 	w.broadcastFrame(encodeWorkerBinaryDataFrame(sess.sessionID, seq, data))
+	if titleChanged || statusChanged {
+		w.broadcastFrame(encodeWorkerBinaryMetaFrame(sess.sessionID, title, agentStatus))
+	}
 }
 
 func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
@@ -584,6 +605,8 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 				Cols:               cols,
 				Rows:               rows,
 				CreatedAt:          s.createdAt,
+				LastTitle:          snap.LastTitle,
+				AgentStatus:        snap.AgentStatus,
 				AgentSessionOwners: []json.RawMessage{},
 			})
 		}

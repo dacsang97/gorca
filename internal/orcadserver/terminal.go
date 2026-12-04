@@ -127,16 +127,20 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 		}
 		_ = envToDelete
 
+		launchAg := normalizeAgentSlug(firstNonempty(p.LaunchAgent, classifyAgentFromArgs(p.Command, p.Command)))
 		record := orcarpc.TerminalInfo{
-			Handle:     handle,
-			PtyID:      handle,
-			TabID:      p.TabID,
-			LeafID:     firstNonempty(p.LeafID, p.TabID),
-			Cwd:        cwd,
-			WorktreeID: worktreeID,
-			Title:      p.Title,
-			Shell:      p.Shell,
-			Command:    p.Command,
+			Handle:        handle,
+			PtyID:         handle,
+			TabID:         p.TabID,
+			LeafID:        firstNonempty(p.LeafID, p.TabID),
+			Cwd:           cwd,
+			WorktreeID:    worktreeID,
+			Title:         p.Title,
+			Shell:         p.Shell,
+			Command:       p.Command,
+			LaunchAgent:   launchAg,
+			AgentIdentity: launchAg,
+			Connected:     true,
 		}
 		path := filepath.Join(t.dir, handle+".json")
 		initialBytes, _ := json.Marshal(record)
@@ -151,6 +155,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 			Rows:          uint16(rows),
 			ShellOverride: p.Shell,
 			Command:       p.Command,
+			LaunchAgent:   launchAg,
 			Env:           envMap,
 		})
 		if err != nil {
@@ -281,6 +286,9 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				}
 				if err := t.host.Resize(ctx, session.SessionID, uint16(p.Cols), uint16(p.Rows)); err != nil {
 					return nil, ptyFailure(err)
+				}
+				if t.server != nil && t.server.mux != nil {
+					go t.server.mux.notifyTerminalResized(context.Background(), session.SessionID, p.Cols, p.Rows, "terminal-resize")
 				}
 				return map[string]any{"resized": true, "cols": p.Cols, "rows": p.Rows}, nil
 			case "terminal.read":
@@ -451,8 +459,15 @@ func (t *terminals) record(session ptyhost.Session) (orcarpc.TerminalInfo, bool)
 	if session.PID != nil {
 		record.PID = session.PID
 	}
-	if session.CWD != nil {
+	if session.CWD != nil && *session.CWD != "" {
 		record.Cwd = *session.CWD
+	}
+	if strings.TrimSpace(session.LastTitle) != "" {
+		record.Title = strings.TrimSpace(session.LastTitle)
+	}
+	record.Connected = true
+	if det := resolveLiveTerminalAgent(session, record); det != nil && det.AgentType != "" {
+		record.AgentIdentity = det.AgentType
 	}
 	return record, true
 }

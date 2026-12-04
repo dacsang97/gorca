@@ -143,23 +143,24 @@ func renderRowPlain(row []vtCell) string {
 // vtState is a pure-Go (`CGO_ENABLED=0`) headless VT emulator + ANSI replay ring
 // backing `getSnapshot` and `terminal.read --screen` when `orca-terminal-host` runs in `pty-bridge-v1` mode.
 type vtState struct {
-	mu          sync.Mutex
-	cols        int
-	rows        int
-	cwd         string
-	lastTitle   string
-	altScreen   bool
-	kittyStack  []uint
-	curSGR      string
-	primary     *vtGrid
-	alt         *vtGrid
-	scrollback  []string
-	rawPrimary  []byte
-	rawCompacts int
-	utf8Carry   []byte
-	escBuf      []byte
-	escMode     uint8 // 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=OSC-ESC, 5=DCS/APC/PM, 6=DCS-ESC
-	seq         uint64
+	mu              sync.Mutex
+	cols            int
+	rows            int
+	cwd             string
+	lastTitle       string
+	lastAgentStatus string
+	altScreen       bool
+	kittyStack      []uint
+	curSGR          string
+	primary         *vtGrid
+	alt             *vtGrid
+	scrollback      []string
+	rawPrimary      []byte
+	rawCompacts     int
+	utf8Carry       []byte
+	escBuf          []byte
+	escMode         uint8 // 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=OSC-ESC, 5=DCS/APC/PM, 6=DCS-ESC
+	seq             uint64
 }
 
 func newVTState(cols, rows int, cwd string) *vtState {
@@ -184,6 +185,12 @@ func (v *vtState) Resize(cols, rows int) {
 	if cols <= 0 || rows <= 0 {
 		return
 	}
+	if cols != v.cols || rows != v.rows {
+		// Raw cursor-movement ANSI bytes recorded at the previous geometry would corrupt
+		// a resized viewport; switch snapshots cleanly to the reflowed VT grid + scrollback.
+		v.rawPrimary = nil
+		v.rawCompacts++
+	}
 	v.cols = cols
 	v.rows = rows
 	v.primary.resize(cols, rows)
@@ -200,16 +207,27 @@ func (v *vtState) ClearScrollback() {
 
 // Feed ingests raw PTY output bytes, updates the VT grid/modes/title/cwd, and returns the monotonic `outputSequence`.
 func (v *vtState) Feed(chunk []byte) uint64 {
+	seq, _, _, _, _ := v.FeedWithMeta(chunk)
+	return seq
+}
+
+// FeedWithMeta ingests raw PTY output bytes and reports whether OSC title or OSC 9999 agent status changed.
+func (v *vtState) FeedWithMeta(chunk []byte) (seq uint64, titleChanged bool, statusChanged bool, title string, agentStatus string) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if len(chunk) == 0 {
-		return v.seq
+		return v.seq, false, false, v.lastTitle, v.lastAgentStatus
 	}
+	prevTitle := v.lastTitle
+	prevStatus := v.lastAgentStatus
 	v.seq++
 
 	if !v.altScreen {
+		// Cap raw primary replay to 32 KiB so long-running TUI agents (Claude/Codex/OMP spinners)
+		// snapshot via the compact rendered VT grid in < 1 ms instead of replaying 512 KiB of old frames.
+		const fastRawReplayCap = 32 * 1024
 		v.rawPrimary = append(v.rawPrimary, chunk...)
-		if len(v.rawPrimary) > maxRetainedRawANSIBytes {
+		if len(v.rawPrimary) > fastRawReplayCap {
 			v.rawPrimary = nil
 			v.rawCompacts++
 		}
@@ -257,7 +275,7 @@ func (v *vtState) Feed(chunk []byte) uint64 {
 		data = data[width:]
 		v.feedRune(r)
 	}
-	return v.seq
+	return v.seq, v.lastTitle != prevTitle, v.lastAgentStatus != prevStatus, v.lastTitle, v.lastAgentStatus
 }
 
 func (v *vtState) activeGrid() *vtGrid {
@@ -740,6 +758,10 @@ func (v *vtState) handleOSC(body string) {
 			}
 			v.cwd = p
 		}
+	case "9999":
+		if len(rest) <= 16384 && strings.HasPrefix(strings.TrimSpace(rest), "{") {
+			v.lastAgentStatus = strings.TrimSpace(rest)
+		}
 	}
 }
 
@@ -758,6 +780,7 @@ type vtSnapshotPayload struct {
 	Rows                  int                  `json:"rows"`
 	CWD                   string               `json:"cwd,omitempty"`
 	LastTitle             string               `json:"lastTitle,omitempty"`
+	AgentStatus           string               `json:"agentStatus,omitempty"`
 	ScrollbackANSI        string               `json:"scrollbackAnsi"`
 	SnapshotANSI          string               `json:"snapshotAnsi"`
 	PendingEscapeTailANSI string               `json:"pendingEscapeTailAnsi,omitempty"`
@@ -784,6 +807,7 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 		Rows:           v.rows,
 		CWD:            v.cwd,
 		LastTitle:      v.lastTitle,
+		AgentStatus:    v.lastAgentStatus,
 		OutputSequence: v.seq,
 		Modes:          modes,
 	}

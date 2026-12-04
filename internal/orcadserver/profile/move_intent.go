@@ -364,6 +364,8 @@ func readStagedProfileDomainHashes(ctx context.Context, dbPath string) (int64, m
 		return 0, nil, err
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, _ = db.ExecContext(ctx, "PRAGMA busy_timeout = "+strconv.Itoa(profileBusyTimeout))
 	var revStr string
 	if err := db.QueryRowContext(ctx, `SELECT value FROM profile_state_meta WHERE key = 'revision'`).Scan(&revStr); err != nil {
 		return 0, nil, err
@@ -394,6 +396,8 @@ func readStagedCompactSnapshotHash(ctx context.Context, dbPath string) (int64, s
 		return 0, "", err
 	}
 	defer db.Close()
+	db.SetMaxOpenConns(1)
+	_, _ = db.ExecContext(ctx, "PRAGMA busy_timeout = "+strconv.Itoa(profileBusyTimeout))
 	var revStr string
 	if err := db.QueryRowContext(ctx, `SELECT value FROM profile_state_meta WHERE key = 'revision'`).Scan(&revStr); err != nil {
 		return 0, "", err

@@ -53,6 +53,8 @@ type Session struct {
 	Cols               uint16            `json:"cols"`
 	Rows               uint16            `json:"rows"`
 	CreatedAt          uint64            `json:"createdAt"`
+	LastTitle          string            `json:"lastTitle,omitempty"`
+	AgentStatus        string            `json:"agentStatus,omitempty"`
 	AgentSessionOwners []json.RawMessage `json:"agentSessionOwners"`
 }
 

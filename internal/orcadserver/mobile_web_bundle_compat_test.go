@@ -652,18 +652,68 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 			}
 		}
 
-		// Create a 2nd terminal tab AND a standalone PTY (so there are 3 tabs total), then close 1 tab at a time
-		// to verify closing 1 tab NEVER closes sibling tabs!
+		// Create a 2nd terminal tab with `launchAgent: "claude"` AND a standalone PTY (so there are 3 tabs total),
+		// verify Mobile agent icon metadata + `terminal.updateViewport` nested `{ viewport: { cols, rows } }`,
+		// then close 1 tab at a time to verify closing 1 tab NEVER closes sibling tabs!
 		var created2 struct {
 			Tab struct {
-				ID       string `json:"id"`
-				Terminal string `json:"terminal"`
+				ID          string                         `json:"id"`
+				Terminal    string                         `json:"terminal"`
+				LaunchAgent string                         `json:"launchAgent"`
+				AgentStatus *orcarpc.SessionTabAgentStatus `json:"agentStatus"`
 			} `json:"tab"`
 		}
 		sendMobileFrame("m-create-term-a", "session.tabs.createTerminal", map[string]any{
 			"worktree": "id:" + rowMap["worktreeId"].(string),
+			"title":    "\u2733 Claude Code",
 			"activate": true,
 		}, &created2)
+		if ptyBin != "" && created2.Tab.Terminal != "" {
+			// Verify nested `terminal.updateViewport` (Mobile's exact wire payload) succeeds!
+			var vpRes map[string]any
+			sendMobileFrame("m-update-vp", "terminal.updateViewport", map[string]any{
+				"terminal": created2.Tab.Terminal,
+				"client":   map[string]any{"id": "mob-client-1", "type": "mobile"},
+				"viewport": map[string]any{"cols": 88, "rows": 65},
+			}, &vpRes)
+			if vpRes["updated"] != true || vpRes["applied"] != true {
+				t.Fatalf("expected updated=true and applied=true from terminal.updateViewport, got %+v", vpRes)
+			}
+			// Verify `session.tabs.list` surfaces `agentStatus.agentType == "claude"` on the live terminal tab!
+			var snapWithAgent orcarpc.SessionTabsSnapshot
+			sendMobileFrame("m-tabs-agent", "session.tabs.list", map[string]any{
+				"worktree": "id:" + rowMap["worktreeId"].(string),
+			}, &snapWithAgent)
+			foundTabAgent := false
+			for _, tb := range snapWithAgent.Tabs {
+				if tb.ID == created2.Tab.ID && tb.AgentStatus != nil && tb.AgentStatus.AgentType == "claude" {
+					foundTabAgent = true
+				}
+			}
+			if !foundTabAgent {
+				t.Fatalf("expected session.tabs.list to include agentStatus.agentType=claude for %s, got %+v", created2.Tab.ID, snapWithAgent.Tabs)
+			}
+			// Verify `worktree.ps` includes the running terminal agent icon row!
+			var psWithAgent map[string]any
+			sendMobileFrame("m-ps-agent", "worktree.ps", map[string]any{"limit": 100}, &psWithAgent)
+			psRows, _ := psWithAgent["worktrees"].([]any)
+			foundClaudeAgentRow := false
+			for _, r := range psRows {
+				rm, _ := r.(map[string]any)
+				if rm["worktreeId"] == rowMap["worktreeId"] {
+					ags, _ := rm["agents"].([]any)
+					for _, ag := range ags {
+						agm, _ := ag.(map[string]any)
+						if agm["agentType"] == "claude" {
+							foundClaudeAgentRow = true
+						}
+					}
+				}
+			}
+			if !foundClaudeAgentRow {
+				t.Fatalf("expected worktree.ps worktrees[].agents[] to include claude terminal agent, got %+v", psRows)
+			}
+		}
 
 		var standaloneTerm struct {
 			Terminal orcarpc.TerminalInfo `json:"terminal"`

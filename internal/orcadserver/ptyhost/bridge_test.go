@@ -284,6 +284,26 @@ func TestPtyBridgeV1DetachedWorkerSurvivalVTAndRetirement(t *testing.T) {
 		t.Fatalf("visibleProjection missing ECHO:hello-vt: %+v", vis.Snapshot.VisibleProjection)
 	}
 
+	// Verify Resize invalidates stale rawPrimary cursor bytes and updates ListSessions LastTitle + cols/rows!
+	if err := client2.Resize(ctx, "term_bridge_1", 88, 65); err != nil {
+		t.Fatalf("Resize: %v", err)
+	}
+	var resizedSnap struct {
+		Snapshot vtSnapshotPayload `json:"snapshot"`
+	}
+	if err := client2.Call(ctx, "getSnapshot", map[string]any{
+		"sessionId": "term_bridge_1",
+	}, &resizedSnap); err != nil {
+		t.Fatalf("getSnapshot after resize: %v", err)
+	}
+	if resizedSnap.Snapshot.Cols != 88 || resizedSnap.Snapshot.Rows != 65 || resizedSnap.Snapshot.SnapshotANSI == "" {
+		t.Fatalf("expected reflowed SnapshotANSI at 88x65 after resize, got cols=%d rows=%d snapLen=%d", resizedSnap.Snapshot.Cols, resizedSnap.Snapshot.Rows, len(resizedSnap.Snapshot.SnapshotANSI))
+	}
+	listedAfter, err := client2.ListSessions(ctx)
+	if err != nil || len(listedAfter.Sessions) != 1 || listedAfter.Sessions[0].LastTitle != "MockBridgeTitle" {
+		t.Fatalf("expected ListSessions to surface LastTitle=MockBridgeTitle, got %+v err=%v", listedAfter, err)
+	}
+
 	// Kill the session, then verify CoordinateDaemonRetirement cleanly retires the idle worker!
 	if err := client2.Kill(ctx, "term_bridge_1"); err != nil {
 		t.Fatalf("Kill: %v", err)
