@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -275,6 +276,11 @@ func (a *App) HandleSessionTabsEvent(raw json.RawMessage) {
 	wtID := strings.TrimPrefix(ev.Worktree, "id:")
 	if cl := a.Client(); cl != nil && wtID != "" {
 		go a.syncWorktreeSessionTabs(context.Background(), cl, wtID)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			a.refreshAgents(ctx, cl)
+		}()
 	}
 }
 
@@ -434,6 +440,13 @@ func convertSessionTab(
 	}
 	switch st.Type {
 	case "terminal":
+		tab.CustomTitle = theme.CleanDisplayText(st.CustomTitle)
+		if tab.CustomTitle == "" && st.AgentStatus != nil {
+			tab.GeneratedTitle = titleFromAgentPrompt(st.AgentStatus.Prompt)
+			if tab.GeneratedTitle != "" {
+				tab.Title = tab.GeneratedTitle
+			}
+		}
 		if st.SavedOnly {
 			tab.Kind = splittree.TabTerminal
 			tab.SavedOnly = true

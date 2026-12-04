@@ -8,6 +8,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
+	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
@@ -272,6 +273,22 @@ func TestSplitSnapshotDoesNotStealPaneFocusOrResetDivider(t *testing.T) {
 	if app.Layout.FocusedPaneID != "pane-left" || app.Layout.Root.Percent != 63 {
 		t.Fatalf("refresh restored the daemon's focus or size: %s, %v", app.Layout.FocusedPaneID, app.Layout.Root.Percent)
 	}
+	snapshot.Tabs[0].AgentStatus = &orcarpc.SessionTabAgentStatus{Prompt: "Sửa sidebar Agents. Giữ layout."}
+	snapshot.Tabs[1].AgentStatus = &orcarpc.SessionTabAgentStatus{Prompt: "Kiểm tra terminal"}
+	app.applySessionTabsSnapshot("wt", snapshot, nil)
+	snapshot.Tabs[0].AgentStatus.Prompt = "Follow-up"
+	app.applySessionTabsSnapshot("wt", snapshot, nil)
+	tabsView := ui.NewTester(func(c *ui.Context) {
+		app.renderWorkspaceTabs(c, state.Snapshot{}, theme.Dark)
+	}, 900, 50)
+	if !tabsView.HasText("Sửa sidebar Agents") || tabsView.HasText("Kiểm tra terminal") {
+		t.Fatalf("tab strip did not keep the focused pane's first prompt title: %v", tabsView.Texts())
+	}
+	app.focusWorkspacePane("pane-right")
+	tabsView.Frame()
+	if !tabsView.HasText("Kiểm tra terminal") || tabsView.HasText("Sửa sidebar Agents") {
+		t.Fatalf("tab strip did not switch to the newly focused pane's title: %v", tabsView.Texts())
+	}
 }
 
 func TestSavedOnlyTerminalCannotAttachUsingSourceIdentity(t *testing.T) {
@@ -314,6 +331,17 @@ func TestTerminalMenuRenamesAndClosesClickedTab(t *testing.T) {
 	app.applySessionTabsSnapshot("wt1", snapshot, terms)
 	if tabs := app.Layout.Root.Tabs; len(tabs) != 2 || tabs[0].Title != "Build shell" || tabs[1].Title != "Shell 2" {
 		t.Fatalf("rename did not survive sync or changed the other tab: %+v", tabs)
+	}
+	app.UpdateTerminalTitle("term_2", "Live agent title")
+	snap := state.Snapshot{Agents: []*state.AgentItem{
+		{ID: "first", Provider: "omp", Name: "Stale first", TerminalHandle: "term_1"},
+		{ID: "second", Provider: "omp", Name: "Stale second", TerminalHandle: "term_2"},
+	}}
+	agentsView := ui.NewTester(func(c *ui.Context) {
+		sidebar.Render(c, app.Sidebar, snap, &app.Layout.SidebarSplitY, false, app.sidebarCallbacks(snap, theme.Dark))
+	}, 260, 600)
+	if !agentsView.HasText("Build shell") || !agentsView.HasText("Live agent title") {
+		t.Fatalf("sidebar did not show the two current pane titles: %v", agentsView.Texts())
 	}
 	app.terminalMenuAction(paneID, "orca-t1", "Close")
 	if tabs := app.Layout.Root.Tabs; len(tabs) != 1 || tabs[0].ID != "orca-t2" {

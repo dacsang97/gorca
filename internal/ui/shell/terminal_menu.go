@@ -95,14 +95,30 @@ func (a *App) renderTerminalRename(c *ui.Context, p theme.Palette) {
 	})
 }
 
+func titleFromAgentPrompt(prompt string) string {
+	if len(prompt) > 1024 {
+		prompt = prompt[:1024]
+	}
+	prompt = strings.TrimSpace(prompt)
+	if n := strings.IndexAny(prompt, "\n\r.!?;。！？；"); n >= 0 {
+		prompt = prompt[:n]
+	}
+	title := strings.Join(strings.Fields(theme.CleanDisplayText(prompt)), " ")
+	if runes := []rune(title); len(runes) > 56 {
+		title = strings.TrimSpace(string(runes[:55])) + "…"
+	}
+	return title
+}
+
 func restoreCustomTabTitles(root *splittree.Node, old []splittree.Tab) {
-	var names map[string]string
+	type labels struct{ custom, generated string }
+	var names map[string]labels
 	for _, tab := range old {
-		if tab.CustomTitle != "" {
+		if tab.CustomTitle != "" || tab.GeneratedTitle != "" {
 			if names == nil {
-				names = make(map[string]string)
+				names = make(map[string]labels)
 			}
-			names[tab.ID] = tab.CustomTitle
+			names[tab.ID] = labels{tab.CustomTitle, tab.GeneratedTitle}
 		}
 	}
 	if len(names) == 0 {
@@ -115,8 +131,11 @@ func restoreCustomTabTitles(root *splittree.Node, old []splittree.Tab) {
 		}
 		for i := range n.Tabs {
 			tab := &n.Tabs[i]
-			if name := names[tab.ID]; name != "" {
-				tab.Title, tab.CustomTitle = name, name
+			name := names[tab.ID]
+			if name.custom != "" {
+				tab.Title, tab.CustomTitle = name.custom, name.custom
+			} else if name.generated != "" && tab.CustomTitle == "" {
+				tab.Title, tab.GeneratedTitle = name.generated, name.generated
 			}
 		}
 		restore(n.First)

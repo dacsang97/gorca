@@ -280,6 +280,11 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 
 					ui.Column(c).FillWidth().Gap(1).Children(func() {
 						title := cleanAgentTitle(a.Name)
+						if a.TerminalHandle != "" && cb.TerminalTitle != nil {
+							if paneTitle := cleanAgentTitle(cb.TerminalTitle(a.TerminalHandle)); paneTitle != "" {
+								title = paneTitle
+							}
+						}
 						if title == "" {
 							title = cleanAgentTitle(a.Provider)
 						}

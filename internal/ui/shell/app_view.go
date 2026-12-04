@@ -53,6 +53,7 @@ type App struct {
 	OnSwitchRemote func(id string)
 
 	mu             sync.RWMutex
+	agentRefreshMu sync.Mutex
 	client         *orcarpc.Client
 	pendingToasts  []string
 	wakingTabs     map[string]bool
@@ -171,13 +172,15 @@ func (a *App) UpdateTerminalTitle(handle, title string) {
 	if handle == "" || title == "" {
 		return
 	}
+	a.Layout.Lock()
 	for _, pane := range a.Layout.AllWorkspacePanes() {
 		for i := range pane.Tabs {
-			if pane.Tabs[i].Kind == splittree.TabTerminal && pane.Tabs[i].TerminalHandle == handle && pane.Tabs[i].CustomTitle == "" {
+			if pane.Tabs[i].Kind == splittree.TabTerminal && pane.Tabs[i].TerminalHandle == handle && pane.Tabs[i].CustomTitle == "" && pane.Tabs[i].GeneratedTitle == "" {
 				pane.Tabs[i].Title = title
 			}
 		}
 	}
+	a.Layout.Unlock()
 	if a.Invalidate != nil {
 		a.Invalidate()
 	}
@@ -544,8 +547,30 @@ func drawerTogglePill(c *ui.Context, glyph *ui.SVG, label string, badge int, act
 }
 
 func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Callbacks {
+	var terminalTitles map[string]string
 	return sidebar.Callbacks{
 		Palette: p,
+		TerminalTitle: func(handle string) string {
+			if terminalTitles == nil {
+				terminalTitles = make(map[string]string)
+				a.Layout.Lock()
+				for _, pane := range a.Layout.AllWorkspacePanes() {
+					for _, tab := range pane.Tabs {
+						if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+							if _, exists := terminalTitles[tab.TerminalHandle]; !exists {
+								title := tab.Title
+								if tab.CustomTitle == "" && title == "Terminal" {
+									title = ""
+								}
+								terminalTitles[tab.TerminalHandle] = title
+							}
+						}
+					}
+				}
+				a.Layout.Unlock()
+			}
+			return terminalTitles[handle]
+		},
 		OnOpenPalette: func() {
 			a.Palette.Open = true
 		},
@@ -1375,6 +1400,17 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 			}
 		}
 	}
+	a.refreshAgents(ctx, cl)
+	a.refreshPairedDevices()
+	return loadedWts
+}
+
+func (a *App) refreshAgents(ctx context.Context, cl *orcarpc.Client) {
+	a.agentRefreshMu.Lock()
+	defer a.agentRefreshMu.Unlock()
+	if a.Client() != cl || ctx.Err() != nil {
+		return
+	}
 	if procs, err := cl.WorktreePS(ctx, ""); err == nil {
 		agents := make([]state.AgentItem, 0, len(procs))
 		for _, pr := range procs {
@@ -1403,10 +1439,10 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 				UpdatedAt:      updatedAt,
 			})
 		}
-		a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: agents})
+		if a.Client() == cl {
+			a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: agents})
+		}
 	}
-	a.refreshPairedDevices()
-	return loadedWts
 }
 
 func (a *App) ActivateWorktree(wtID string) {

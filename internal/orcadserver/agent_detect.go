@@ -464,15 +464,17 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 				b.WriteString(agType)
 				b.WriteByte('|')
 				b.WriteString(agState)
+				if det != nil {
+					b.WriteByte('|')
+					b.WriteString(det.Prompt[:min(len(det.Prompt), 1024)])
+				}
 				b.WriteByte(';')
 				sigByWT[rec.WorktreeID] = b
 				seenWT[rec.WorktreeID] = true
 			}
 			for wt, b := range sigByWT {
 				sig := b.String()
-				if prev, exists := lastSigByWT[wt]; !exists {
-					lastSigByWT[wt] = sig
-				} else if prev != sig {
+				if lastSigByWT[wt] != sig {
 					lastSigByWT[wt] = sig
 					s.broadcastSessionTabsUpdated(wt)
 				}
@@ -480,6 +482,7 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 			for wt := range lastSigByWT {
 				if !seenWT[wt] {
 					delete(lastSigByWT, wt)
+					s.broadcastSessionTabsUpdated(wt)
 				}
 			}
 		}
