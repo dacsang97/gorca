@@ -1,0 +1,1384 @@
+package orcadserver
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+// ---------- Persistent Device-Bound Terminal Input Session Ledger ----------
+
+type appliedInputRecord struct {
+	PayloadSHA      string `json:"payloadSha"`
+	BytesWritten    int    `json:"bytesWritten"`
+	DeliveryUnknown bool   `json:"deliveryUnknown,omitempty"`
+}
+
+type inputSessionRecord struct {
+	SessionID     string                        `json:"sessionId"`
+	DeviceID      string                        `json:"deviceId"`
+	PtyID         string                        `json:"ptyId"`
+	IncarnationID string                        `json:"incarnationId"`
+	StartedAtMS   int64                         `json:"startedAtMs"`
+	MaxSeq        uint64                        `json:"maxSeq"`
+	Blocked       bool                          `json:"blocked,omitempty"`
+	Applied       map[uint64]appliedInputRecord `json:"applied"`
+	UpdatedAtMS   int64                         `json:"updatedAtMs"`
+}
+
+type inputSessionLedger struct {
+	path string
+	mu   sync.Mutex
+	byID map[string]*inputSessionRecord
+}
+
+func newInputSessionLedger(dir string) *inputSessionLedger {
+	l := &inputSessionLedger{
+		path: filepath.Join(dir, "input-sessions.json"),
+		byID: make(map[string]*inputSessionRecord),
+	}
+	if raw, err := os.ReadFile(l.path); err == nil {
+		var list []*inputSessionRecord
+		if json.Unmarshal(raw, &list) == nil {
+			cutoff := time.Now().Add(-24 * time.Hour).UnixMilli()
+			for _, rec := range list {
+				if rec != nil && rec.SessionID != "" && rec.UpdatedAtMS >= cutoff {
+					if rec.Applied == nil {
+						rec.Applied = make(map[uint64]appliedInputRecord)
+					}
+					l.byID[rec.SessionID] = rec
+				}
+			}
+		}
+	}
+	return l
+}
+
+func (l *inputSessionLedger) saveLocked() {
+	if l.path == "" {
+		return
+	}
+	cutoff := time.Now().Add(-24 * time.Hour).UnixMilli()
+	list := make([]*inputSessionRecord, 0, len(l.byID))
+	for id, rec := range l.byID {
+		if rec.UpdatedAtMS < cutoff {
+			delete(l.byID, id)
+			continue
+		}
+		list = append(list, rec)
+	}
+	if b, err := json.Marshal(list); err == nil {
+		_ = orcad.WritePrivateFileAtomic(l.path, b)
+	}
+}
+
+func (l *inputSessionLedger) openSession(deviceID string, term orcarpc.TerminalInfo) (string, error) {
+	sid, err := orcad.NewUUIDv4()
+	if err != nil {
+		return "", err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.byID[sid] = &inputSessionRecord{
+		SessionID:     sid,
+		DeviceID:      deviceID,
+		PtyID:         term.PtyID,
+		IncarnationID: term.IncarnationID,
+		StartedAtMS:   term.StartedAtMS,
+		Applied:       make(map[uint64]appliedInputRecord),
+		UpdatedAtMS:   time.Now().UnixMilli(),
+	}
+	l.saveLocked()
+	return sid, nil
+}
+
+// checkBeforeWrite validates `(deviceID, ptyID, incarnationID, startedAtMS, seq, payloadSHA)`:
+//   - Returns `(alreadyAppliedRecord, true, true)` if `seq` is an exact retry of an already-written input (no-op write!).
+//   - Returns `(_, false, false)` if `sessionId` belongs to another device, another PTY, a reincarnated PTY, or conflicting `seq`!
+//   - Returns `(_, false, true)` when caller should proceed to write to the PTY and then call `recordApplied`.
+func (l *inputSessionLedger) checkBeforeWrite(
+	sessionID string,
+	seq uint64,
+	callerDeviceID string,
+	term orcarpc.TerminalInfo,
+	payloadSHA string,
+) (appliedInputRecord, bool, bool) {
+	if l == nil || sessionID == "" || seq == 0 || callerDeviceID == "" {
+		return appliedInputRecord{}, false, false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec := l.byID[sessionID]
+	if rec == nil || rec.DeviceID != callerDeviceID || rec.PtyID != term.PtyID {
+		return appliedInputRecord{}, false, false
+	}
+	if rec.IncarnationID != "" && term.IncarnationID != "" && rec.IncarnationID != term.IncarnationID {
+		return appliedInputRecord{}, false, false
+	}
+	if rec.StartedAtMS > 0 && term.StartedAtMS > 0 && !orcad.StartTimesWithinTolerance(rec.StartedAtMS, term.StartedAtMS) {
+		return appliedInputRecord{}, false, false
+	}
+	if prev, exists := rec.Applied[seq]; exists {
+		if prev.PayloadSHA == payloadSHA && !prev.DeliveryUnknown && !rec.Blocked {
+			return prev, true, true
+		}
+		rec.Blocked = true
+		l.saveLocked()
+		return appliedInputRecord{}, false, false
+	}
+	if rec.Blocked || seq != rec.MaxSeq+1 {
+		rec.Blocked = true
+		l.saveLocked()
+		return appliedInputRecord{}, false, false
+	}
+	return appliedInputRecord{}, false, true
+}
+
+func (l *inputSessionLedger) recordDeliveryUnknown(sessionID string, seq uint64, payloadSHA string) {
+	if l == nil || sessionID == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec := l.byID[sessionID]
+	if rec == nil {
+		return
+	}
+	rec.Applied[seq] = appliedInputRecord{PayloadSHA: payloadSHA, DeliveryUnknown: true}
+	if seq > rec.MaxSeq {
+		rec.MaxSeq = seq
+	}
+	rec.Blocked = true
+	rec.UpdatedAtMS = time.Now().UnixMilli()
+	l.saveLocked()
+}
+
+func (l *inputSessionLedger) recordApplied(sessionID string, seq uint64, payloadSHA string, bytesWritten int) {
+	if l == nil || sessionID == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	rec := l.byID[sessionID]
+	if rec == nil {
+		return
+	}
+	rec.Applied[seq] = appliedInputRecord{PayloadSHA: payloadSHA, BytesWritten: bytesWritten}
+	if seq > rec.MaxSeq {
+		rec.MaxSeq = seq
+	}
+	rec.UpdatedAtMS = time.Now().UnixMilli()
+	l.saveLocked()
+}
+
+// ---------- Device-Bound Terminal Stream Resume Tokens (`terminal.subscribe` + `terminal.ackOutput`) ----------
+
+type retainedOutputChunk struct {
+	EndSeq uint64
+	Data   []byte
+}
+
+type streamTokenEntry struct {
+	token      string
+	deviceID   string
+	ptyID      string
+	anchorSeq  uint64
+	ackedUnits uint64
+	chunks     []retainedOutputChunk
+	ringBytes  int
+	spent      bool
+	live       bool
+	expiresAt  time.Time
+}
+
+type streamTokenManager struct {
+	mu       sync.Mutex
+	live     map[string]*streamTokenEntry
+	retained map[string]*streamTokenEntry
+	order    []string
+}
+
+func newStreamTokenManager() *streamTokenManager {
+	return &streamTokenManager{
+		live:     make(map[string]*streamTokenEntry),
+		retained: make(map[string]*streamTokenEntry),
+	}
+}
+
+func (m *streamTokenManager) sweepExpiredLocked(now time.Time) {
+	keptOrder := m.order[:0]
+	for _, tok := range m.order {
+		e := m.retained[tok]
+		if e == nil {
+			continue
+		}
+		if !now.Before(e.expiresAt) {
+			delete(m.retained, tok)
+			continue
+		}
+		keptOrder = append(keptOrder, tok)
+	}
+	m.order = keptOrder
+}
+
+func (m *streamTokenManager) registerLive(deviceID, ptyID string, anchorSeq uint64) string {
+	tok, err := orcad.NewUUIDv4()
+	if err != nil {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.live[tok] = &streamTokenEntry{
+		token:     tok,
+		deviceID:  deviceID,
+		ptyID:     ptyID,
+		anchorSeq: anchorSeq,
+		live:      true,
+	}
+	return tok
+}
+
+func (m *streamTokenManager) appendChunkToEntryLocked(e *streamTokenEntry, seq uint64, data []byte) bool {
+	if e == nil || seq <= e.anchorSeq || (len(e.chunks) > 0 && seq <= e.chunks[len(e.chunks)-1].EndSeq) {
+		return true
+	}
+	const maxRingBytes = 256 * 1024
+	if len(data) > maxRingBytes {
+		return false
+	}
+	cp := append([]byte(nil), data...)
+	e.chunks = append(e.chunks, retainedOutputChunk{EndSeq: seq, Data: cp})
+	e.ringBytes += len(cp)
+	for e.ringBytes > maxRingBytes && len(e.chunks) > 0 {
+		e.ringBytes -= len(e.chunks[0].Data)
+		e.anchorSeq = e.chunks[0].EndSeq
+		e.chunks = e.chunks[1:]
+	}
+	return true
+}
+
+// notePtyOutput records PTY output across BOTH `live` and `retained` stream tokens for `ptyID`
+// so output emitted while a mobile client is momentarily disconnected is preserved for `claimResume`!
+func (m *streamTokenManager) notePtyOutput(ptyID string, seq uint64, data []byte) {
+	if m == nil || ptyID == "" || len(data) == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.live {
+		if e != nil && e.ptyID == ptyID {
+			if !m.appendChunkToEntryLocked(e, seq, data) {
+				e.chunks = nil
+				e.ringBytes = 0
+				e.anchorSeq = seq
+			}
+		}
+	}
+	for tok, e := range m.retained {
+		if e != nil && e.ptyID == ptyID {
+			if !m.appendChunkToEntryLocked(e, seq, data) {
+				delete(m.retained, tok)
+			}
+		}
+	}
+}
+
+func (m *streamTokenManager) noteOutput(token string, seq uint64, data []byte) {
+	if token == "" || len(data) == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.live[token]
+	if e != nil {
+		_ = m.appendChunkToEntryLocked(e, seq, data)
+	}
+}
+
+func (m *streamTokenManager) releaseLive(token string) {
+	if token == "" {
+		return
+	}
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweepExpiredLocked(now)
+	e := m.live[token]
+	if e == nil {
+		return
+	}
+	delete(m.live, token)
+	if e.spent || e.deviceID == "" {
+		return
+	}
+	e.live = false
+	e.expiresAt = now.Add(2 * time.Minute)
+	// Cap at 8 retained stream tokens per device (`MAX_RETAINED_STREAMS_PER_DEVICE`).
+	sameDevCount := 0
+	for _, t := range m.order {
+		if r := m.retained[t]; r != nil && r.deviceID == e.deviceID {
+			sameDevCount++
+		}
+	}
+	if sameDevCount >= 8 {
+		for i, t := range m.order {
+			if r := m.retained[t]; r != nil && r.deviceID == e.deviceID {
+				delete(m.retained, t)
+				m.order = append(m.order[:i], m.order[i+1:]...)
+				break
+			}
+		}
+	}
+	m.retained[token] = e
+	m.order = append(m.order, token)
+}
+
+func (m *streamTokenManager) ackOutput(token, callerDeviceID string, units uint64) bool {
+	if token == "" || callerDeviceID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.live[token]
+	if e == nil || e.deviceID != callerDeviceID {
+		return false
+	}
+	if units > e.ackedUnits {
+		e.ackedUnits = units
+	}
+	return true
+}
+
+// claimResume spends `token` (single-use for its owning `deviceID`) and returns missed chunks after `units`
+// iff `(deviceID, ptyID)` matches and the retained ring contiguously covers `(units .. currentPtySeq]`.
+func (m *streamTokenManager) claimResume(token, callerDeviceID, ptyID string, units uint64, currentPtySeq uint64) ([]retainedOutputChunk, bool) {
+	if token == "" || callerDeviceID == "" {
+		return nil, false
+	}
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweepExpiredLocked(now)
+
+	if live := m.live[token]; live != nil && live.deviceID == callerDeviceID {
+		live.spent = true
+		return nil, false
+	}
+	e := m.retained[token]
+	if e == nil || e.deviceID != callerDeviceID {
+		return nil, false
+	}
+	// Always spend & discard once presented by its owner!
+	delete(m.retained, token)
+	if e.ptyID != ptyID {
+		return nil, false
+	}
+	if units < e.anchorSeq {
+		return nil, false
+	}
+	ringTail := e.anchorSeq
+	if len(e.chunks) > 0 {
+		ringTail = e.chunks[len(e.chunks)-1].EndSeq
+	}
+	if currentPtySeq > ringTail {
+		return nil, false
+	}
+	var missed []retainedOutputChunk
+	for _, ch := range e.chunks {
+		if ch.EndSeq > units {
+			missed = append(missed, ch)
+		}
+	}
+	return missed, true
+}
+
+// ---------- Mobile `terminal.subscribe` & Streaming Subscriptions ----------
+
+type terminalSubscribeParams struct {
+	Terminal string `json:"terminal"`
+	Client   *struct {
+		Type string `json:"type"`
+		ID   string `json:"id"`
+	} `json:"client"`
+	Viewport *struct {
+		Cols int `json:"cols"`
+		Rows int `json:"rows"`
+	} `json:"viewport"`
+	Capabilities *struct {
+		TerminalBinaryStream int `json:"terminalBinaryStream"`
+		OutputAck            int `json:"outputAck"`
+	} `json:"capabilities"`
+	Resume *struct {
+		StreamToken string `json:"streamToken"`
+		Units       uint64 `json:"units"`
+	} `json:"resume"`
+}
+
+func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Connection, req localrpc.Request) error {
+	principal := c.Principal()
+	if rpcErr := authorizeCallerForMethod(&principal, "terminal.subscribe"); rpcErr != nil {
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcErr, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return c.SendText(ctx, b)
+	}
+	if m.server.terminal == nil {
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("runtime_error", "Native terminal host is not configured"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return c.SendText(ctx, b)
+	}
+	var p terminalSubscribeParams
+	if json.Unmarshal(req.Params, &p) != nil || p.Terminal == "" {
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("invalid_argument", "terminal handle is required"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return c.SendText(ctx, b)
+	}
+
+	t := m.server.terminal
+	records, err := t.host.ListSessions(ctx)
+	if err != nil {
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: ptyFailure(err), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return c.SendText(ctx, b)
+	}
+	found := false
+	dim := orcarpc.ViewportSize{Cols: 80, Rows: 24}
+	for _, session := range records.Sessions {
+		if session.SessionID == p.Terminal {
+			_, found = t.record(session)
+			if session.Cols > 0 && session.Rows > 0 {
+				dim = orcarpc.ViewportSize{Cols: int(session.Cols), Rows: int(session.Rows)}
+			}
+			break
+		}
+	}
+	if !found {
+		m.server.logDiag("pty_error", map[string]any{"op": "terminal.subscribe", "handle": p.Terminal, "error": "terminal_not_found"})
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("terminal_not_found", "Terminal not found"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return c.SendText(ctx, b)
+	}
+	clientType := ""
+	clientID := ""
+	if p.Client != nil {
+		clientType = p.Client.Type
+		clientID = p.Client.ID
+	}
+	subIsMobile := isMobileCaller(&principal, clientType)
+	mobileID := ""
+	if subIsMobile {
+		mobileID = resolveMobileClientID(&principal, clientID)
+	}
+	resizedOnSub := false
+	if p.Viewport != nil && validViewport(orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}) {
+		dim = orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}
+		_ = t.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows))
+		resizedOnSub = true
+	}
+	if _, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{SessionID: p.Terminal, AttachOnly: true, Cols: uint16(dim.Cols), Rows: uint16(dim.Rows)}); err != nil {
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: ptyFailure(err), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return c.SendText(ctx, b)
+	}
+
+	m.ensureConnectionStreamMap(c)
+	streamID := m.nextSubStreamID.Add(1)
+	if streamID == 0 {
+		streamID = m.nextSubStreamID.Add(1)
+	}
+
+	streamCtx, cancel := context.WithCancel(c.Context())
+	s := &terminalStream{
+		id:             streamID,
+		subReqID:       req.ID,
+		conn:           c,
+		handle:         p.Terminal,
+		isMobile:       subIsMobile,
+		mobileClientID: mobileID,
+		lastCols:       dim.Cols,
+		pending:        make(chan ptyhost.StreamFrame, 512),
+		resyncWake:     make(chan struct{}, 1),
+		cancel:         cancel,
+	}
+	// Register `s` in `m.streams[c]` BEFORE reading `currentPtySeq` / `claimResume` so zero live output frames slip through!
+	m.mu.Lock()
+	if m.streams[c] == nil {
+		m.mu.Unlock()
+		cancel()
+		return c.Context().Err()
+	}
+	m.streams[c][streamID] = s
+	m.mu.Unlock()
+
+	cleanupFailedStream := func(tok string) {
+		m.mu.Lock()
+		if m.streams[c] != nil && m.streams[c][streamID] == s {
+			delete(m.streams[c], streamID)
+		}
+		m.mu.Unlock()
+		cancel()
+		if tok != "" {
+			m.server.streamTokens.releaseLive(tok)
+		}
+	}
+
+	var currentPtySeq uint64
+	if rawSnap, sErr := t.host.Snapshot(ctx, p.Terminal, defaultSnapshotScrollbackRows); sErr == nil {
+		var snapSeq struct {
+			Seq uint64 `json:"outputSequence"`
+		}
+		_ = json.Unmarshal(rawSnap, &snapSeq)
+		currentPtySeq = snapSeq.Seq
+	}
+
+	var missedChunks []retainedOutputChunk
+	resumed := false
+	if p.Resume != nil && p.Resume.StreamToken != "" {
+		missedChunks, resumed = m.server.streamTokens.claimResume(p.Resume.StreamToken, principal.DeviceID, p.Terminal, p.Resume.Units, currentPtySeq)
+	}
+
+	wantOutputAck := p.Capabilities != nil && p.Capabilities.OutputAck == 1
+	anchorSeq := currentPtySeq
+	if resumed {
+		if len(missedChunks) > 0 {
+			anchorSeq = missedChunks[len(missedChunks)-1].EndSeq
+		} else if p.Resume != nil {
+			anchorSeq = p.Resume.Units
+		}
+	}
+
+	streamToken := ""
+	if wantOutputAck && principal.DeviceID != "" {
+		streamToken = m.server.streamTokens.registerLive(principal.DeviceID, p.Terminal, anchorSeq)
+	}
+	s.mu.Lock()
+	s.seq = anchorSeq
+	s.streamToken = streamToken
+	s.mu.Unlock()
+
+	subPayload := map[string]any{
+		"type":        "subscribed",
+		"streamId":    streamID,
+		"lines":       []string{},
+		"truncated":   false,
+		"cols":        dim.Cols,
+		"rows":        dim.Rows,
+		"displayMode": "auto",
+	}
+	if resumed {
+		subPayload["resumed"] = true
+	}
+	if streamToken != "" {
+		subPayload["outputAck"] = true
+		subPayload["streamToken"] = streamToken
+	}
+	subJSON, _ := json.Marshal(subPayload)
+	respBytes, _ := json.Marshal(orcarpc.Response{
+		ID:        req.ID,
+		OK:        true,
+		Streaming: true,
+		Result:    subJSON,
+		Meta:      &orcarpc.EnvelopeMeta{RuntimeID: m.server.id},
+	})
+	if err := c.SendText(ctx, respBytes); err != nil {
+		cleanupFailedStream(streamToken)
+		return err
+	}
+
+	if resumed {
+		for _, ch := range missedChunks {
+			m.server.streamTokens.noteOutput(streamToken, ch.EndSeq, ch.Data)
+			if err := sendTerm(streamCtx, c, orcarpc.OpOutput, streamID, ch.EndSeq, ch.Data); err != nil {
+				cleanupFailedStream(streamToken)
+				return err
+			}
+		}
+	} else {
+		if err := m.snapshot(streamCtx, c, s, defaultSnapshotScrollbackRows); err != nil {
+			cleanupFailedStream(streamToken)
+			return err
+		}
+	}
+	if subIsMobile {
+		m.markMobileViewport(streamCtx, p.Terminal, mobileID, dim.Cols, dim.Rows, true)
+	}
+	if resizedOnSub {
+		m.notifyTerminalResized(streamCtx, p.Terminal, dim.Cols, dim.Rows, "apply-layout")
+	}
+	go m.publishStream(streamCtx, c, s)
+	return nil
+}
+
+// ---------- Pairing, Peer Desktops, Client Events & Mobile Git Handlers ----------
+
+func (s *runtimeServer) buildRuntimeStatus(principal *paired.Principal, rawParams json.RawMessage) any {
+	var p struct {
+		Probe bool `json:"probe"`
+	}
+	if len(rawParams) > 0 {
+		_ = json.Unmarshal(rawParams, &p)
+	}
+	if p.Probe {
+		return map[string]any{
+			"runtimeId":   s.id,
+			"graphStatus": "ready",
+		}
+	}
+
+	platform := "linux"
+	switch strings.ToLower(os.Getenv("GOOS")) {
+	default:
+		// runtime.GOOS resolved via statusPlatform()
+	}
+	platform = statusPlatformName()
+	machine, _ := os.Hostname()
+
+	liveLeaves := 0
+	if s.terminal != nil && s.terminal.host != nil {
+		if sess, err := s.terminal.host.ListSessions(context.Background()); err == nil {
+			for _, it := range sess.Sessions {
+				if it.IsAlive {
+					liveLeaves++
+				}
+			}
+		}
+	}
+
+	var desc *orcarpc.HostDescriptor
+	if ident := s.currentIdentity(); ident != nil && ident.Descriptor.InstallationID != "" {
+		cp := ident.Descriptor
+		desc = &cp
+	}
+
+	caps := make([]string, 0, len(ServerAdvertisedCapabilities)+1)
+	caps = append(caps, ServerAdvertisedCapabilities...)
+	if s.hasValidMobileWebBundle() {
+		caps = append(caps, MobileWebBundleCapability)
+	}
+
+	appVer := BuildVersion
+	if principal != nil {
+		appVer = PairedCompatAppVersion
+	}
+
+	res := orcarpc.StatusResult{
+		RuntimeID:      s.id,
+		PID:            os.Getpid(),
+		AppVersion:     appVer,
+		Version:        appVer,
+		HostPlatform:   platform,
+		MachineName:    machine,
+		HostDescriptor: desc,
+		RemoteUpdateSupport: &orcarpc.RemoteUpdateSupport{
+			InstallMode: "unsupported-headless-serve",
+			Automatic:   false,
+			Reason:      "updater-unavailable",
+		},
+		DesktopWindowStatus:               "unavailable",
+		FloatingWorkspaceEnabled:          false,
+		RendererGraphEpoch:                1,
+		GraphStatus:                       "ready",
+		AuthoritativeWindowID:             0,
+		LiveTabCount:                      liveLeaves,
+		LiveLeafCount:                     liveLeaves,
+		RuntimeProtocolVersion:            3,
+		ProtocolVersion:                   3,
+		MinCompatibleRuntimeClientVersion: 2,
+		MinCompatibleMobileVersion:        2,
+		Capabilities:                      caps,
+	}
+	if principal == nil {
+		// Local owner socket: include UserDataDir, omit DeviceScope!
+		res.UserDataDir = s.root
+	} else {
+		res.DeviceScope = principal.Scope
+		res.PairedDeviceID = principal.DeviceID
+	}
+	return res
+}
+
+func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+	switch req.Method {
+	case "pairing.createOffer":
+		var p orcarpc.CreatePairingOfferParams
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid pairing.createOffer parameters")
+		}
+		scope := p.Scope
+		if scope == "" {
+			scope = "mobile"
+		}
+		reach := p.Reach
+		if reach == "" {
+			if p.Address == "127.0.0.1" {
+				reach = "this-computer"
+			} else {
+				reach = "network"
+			}
+		}
+		var desc *orcarpc.HostDescriptor
+		pubB64 := ""
+		if ident := s.currentIdentity(); ident != nil {
+			cp := ident.Descriptor
+			desc = &cp
+			pubB64 = ident.PublicKeyB64
+		}
+
+		var excludedPorts []int
+		if reach == "network" && s.dynListener != nil {
+			if err := s.dynListener.WidenToNetwork(); err != nil {
+				if s.opts.PinnedPort > 0 || s.opts.PinnedBind != "" {
+					return nil, rpcError("runtime_error", err.Error())
+				}
+				excludedPorts = append(excludedPorts, s.currentWSPort())
+				if _, rErr := s.rebindDynamicListenerExcluding(s.opts, false, true, excludedPorts); rErr != nil {
+					return nil, rpcError("runtime_error", rErr.Error())
+				}
+			}
+		}
+
+		resolveOfferEndpoint := func() (string, string, int) {
+			port := s.currentWSPort()
+			advHost := "127.0.0.1"
+			if reach == "network" {
+				bindHost := ""
+				if s.dynListener != nil {
+					bindHost = s.dynListener.BindHost()
+				}
+				advHost = paired.CandidateAdvertisedHost(firstNonempty(p.Address, s.pairingAddress), bindHost)
+			} else if s.dynListener != nil {
+				if bh := s.dynListener.BindHost(); bh != "" && bh != "0.0.0.0" && bh != "::" {
+					advHost = bh
+				}
+			}
+			return "ws://" + net.JoinHostPort(advHost, strconv.Itoa(port)), advHost, port
+		}
+
+		offerEndpoint, advHost, curPort := resolveOfferEndpoint()
+		if reach == "network" && pubB64 != "" && paired.IsLocalInterfaceIP(advHost) {
+			for attempt := 0; attempt < 3; attempt++ {
+				shadowed, shadowDetail := verifyLocalEndpointMatchesIdentity(ctx, offerEndpoint, pubB64)
+				if !shadowed {
+					break
+				}
+				if s.dynListener == nil || s.opts.PinnedPort > 0 || s.opts.PinnedBind != "" {
+					return orcarpc.CreatePairingOfferResult{
+						Available: false,
+						Scope:     scope,
+						Reason:    "port_shadowed",
+						Guidance:  fmt.Sprintf("Endpoint %s is currently answered by another process (%s). Stop the conflicting process or restart without a pinned port.", offerEndpoint, shadowDetail),
+					}, nil
+				}
+				excludedPorts = append(excludedPorts, curPort)
+				if _, rErr := s.rebindDynamicListenerExcluding(s.opts, false, true, excludedPorts); rErr != nil {
+					return nil, rpcError("runtime_error", rErr.Error())
+				}
+				offerEndpoint, advHost, curPort = resolveOfferEndpoint()
+			}
+		}
+
+		rotate := p.Rotate != nil && *p.Rotate
+		grantDC := p.GrantDesktopControl != nil && *p.GrantDesktopControl
+		out, err := s.registry.CreateOffer(paired.CreateOfferRequest{
+			Scope:               scope,
+			Reach:               reach,
+			GrantDesktopControl: grantDC,
+			Rotate:              rotate,
+		}, offerEndpoint, pubB64, desc)
+		if err != nil {
+			return nil, rpcError("invalid_argument", err.Error())
+		}
+		if rotate || grantDC {
+			profile.RecordPostCutoverMutation(s.root, "grants_updated")
+		}
+		return out, nil
+
+	case "pairing.listDevices":
+		return orcarpc.ListDevicesResult{Devices: s.registry.ListSanitizedDevices()}, nil
+
+	case "pairing.revokeDevice":
+		var p struct {
+			DeviceID string `json:"deviceId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.DeviceID) == "" {
+			return nil, rpcError("invalid_argument", "deviceId is required")
+		}
+		revoked, err := s.registry.RevokeDevice(p.DeviceID)
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error())
+		}
+		if len(revoked) > 0 {
+			profile.RecordPostCutoverMutation(s.root, "device_revoked")
+			profile.RecordPostCutoverMutation(s.root, "relay_revoke_queued")
+		}
+		return map[string]any{"revoked": len(revoked) > 0, "revokedDeviceIds": revoked}, nil
+
+	case "pairing.rotateHostIdentity":
+		if err := paired.RotateHostIdentityUnderLock(s.root, ""); err != nil {
+			return nil, rpcError("runtime_error", err.Error())
+		}
+		s.reloadAfterCutoverRollback()
+		profile.RecordPostCutoverMutation(s.root, "host_key_rotated")
+		return map[string]any{"ok": true, "publicKeyB64": s.currentIdentity().PublicKeyB64}, nil
+
+	case "pairing.getDirectEndpoints":
+		return map[string]any{"v": 1, "endpoints": s.directEndpoints()}, nil
+
+	case "pairing.getEndpoints":
+		return map[string]any{"v": 1, "relay": nil, "directEndpoints": s.directEndpoints()}, nil
+
+	case "profile.rollbackCutover":
+		var p struct {
+			SourceRoot string `json:"sourceRoot"`
+		}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &p)
+		}
+		if err := profile.RollbackSourceCutoverWithMode(ctx, s.root, p.SourceRoot, true); err != nil {
+			return nil, rpcError("rollback_failed", err.Error())
+		}
+		s.reloadAfterCutoverRollback()
+		return map[string]any{"ok": true}, nil
+	}
+	return nil, rpcError("method_not_found", "Unknown pairing method: "+req.Method)
+}
+
+func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "rpc.readStagedReply":
+		callerID := ""
+		if principal != nil {
+			callerID = principal.DeviceID
+		}
+		out, rpcErr := s.stagedReplies.readChunk(callerID, req.Params)
+		return out, rpcErr, true
+
+	case "pairing.registerDeviceKey":
+		if principal == nil {
+			return nil, rpcError("forbidden", "pairing.registerDeviceKey requires a paired WebSocket session"), true
+		}
+		var p struct {
+			DevicePublicKeyB64 string `json:"devicePublicKeyB64"`
+			DeviceProofB64     string `json:"deviceProofB64"`
+			DeviceLabel        string `json:"deviceLabel"`
+			Ephemeral          bool   `json:"ephemeral"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.DevicePublicKeyB64 == "" || p.DeviceProofB64 == "" {
+			return nil, rpcError("invalid_argument", "devicePublicKeyB64 and deviceProofB64 are required"), true
+		}
+		newID, rev, err := s.registry.RegisterDeviceKey(*principal, p.DevicePublicKeyB64, p.DeviceProofB64, p.DeviceLabel, p.Ephemeral)
+		if err != nil {
+			return nil, rpcError("invalid_argument", err.Error()), true
+		}
+		if !p.Ephemeral {
+			profile.RecordPostCutoverMutation(s.root, "device_key_registered")
+		}
+		return map[string]any{"deviceId": newID, "credentialRevision": rev}, nil, true
+
+	case "pairing.exchangeTicket":
+		if principal == nil {
+			return nil, rpcError("forbidden", "pairing.exchangeTicket requires a paired WebSocket session"), true
+		}
+		var p struct {
+			DeviceToken string `json:"deviceToken"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.DeviceToken == "" {
+			return nil, rpcError("invalid_argument", "deviceToken is required"), true
+		}
+		devID, err := s.registry.ExchangeTicket(*principal, p.DeviceToken)
+		if err != nil {
+			return nil, rpcError("invalid_argument", err.Error()), true
+		}
+		profile.RecordPostCutoverMutation(s.root, "ticket_exchanged")
+		return map[string]any{"deviceId": devID}, nil, true
+
+	case "pairing.declareOrcaAccount":
+		if principal == nil {
+			return nil, rpcError("forbidden", "pairing.declareOrcaAccount requires a paired runtime session"), true
+		}
+		var p struct {
+			Account          json.RawMessage `json:"account"`
+			ClientInstanceID string          `json:"clientInstanceId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid declareOrcaAccount parameters"), true
+		}
+		if err := s.registry.DeclareOrcaAccount(*principal, p.Account, p.ClientInstanceID); err != nil {
+			return nil, rpcError("invalid_argument", err.Error()), true
+		}
+		return map[string]any{}, nil, true
+
+	case "pairing.getDirectEndpoints":
+		return map[string]any{"v": 1, "endpoints": s.directEndpoints()}, nil, true
+
+	case "pairing.getEndpoints":
+		return map[string]any{"v": 1, "relay": nil, "directEndpoints": s.directEndpoints()}, nil, true
+
+	case "orcad.declareClient", "pairing.delegatedMobileDevices.sync":
+		return map[string]any{"ok": true}, nil, true
+
+	case "orcad.peerDesktops":
+		return map[string]any{"desktops": []any{}}, nil, true
+
+	case "remotes.list":
+		cat, err := orcarpc.ReadSavedRemoteCatalog(s.root)
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		return map[string]any{"remotes": cat.Summaries()}, nil, true
+
+	case "terminal.openInputSession":
+		var p struct {
+			Terminal string `json:"terminal"`
+			Client   *struct {
+				Type string `json:"type"`
+				ID   string `json:"id"`
+			} `json:"client"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Terminal == "" {
+			return nil, rpcError("invalid_argument", "terminal is required"), true
+		}
+		if principal == nil || principal.Scope != "mobile" || s.terminal == nil || (p.Client != nil && p.Client.Type != "" && p.Client.Type != "mobile") {
+			return map[string]any{"inputSessionId": nil}, nil, true
+		}
+		rec, rpcErr := s.terminal.lookupLiveRecord(ctx, p.Terminal)
+		if rpcErr != nil {
+			return map[string]any{"inputSessionId": nil}, nil, true
+		}
+		sid, err := s.inputSessions.openSession(principal.DeviceID, rec)
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		return map[string]any{"inputSessionId": sid}, nil, true
+
+	case "terminal.ackOutput":
+		if principal == nil {
+			return map[string]any{"credited": false}, nil, true
+		}
+		var p struct {
+			StreamToken string `json:"streamToken"`
+			Units       uint64 `json:"units"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.StreamToken == "" {
+			return nil, rpcError("invalid_argument", "streamToken is required"), true
+		}
+		ok := s.streamTokens.ackOutput(p.StreamToken, principal.DeviceID, p.Units)
+		return map[string]any{"credited": ok}, nil, true
+
+	case "terminal.updateViewport":
+		if s.terminal == nil {
+			return nil, rpcError("runtime_error", "Native terminal host is not configured"), true
+		}
+		var p struct {
+			Terminal string                   `json:"terminal"`
+			Cols     int                      `json:"cols"`
+			Rows     int                      `json:"rows"`
+			Viewport *orcarpc.ViewportSize    `json:"viewport"`
+			Client   *orcarpc.MultiplexClient `json:"client"`
+			Claim    bool                     `json:"claim"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Terminal == "" {
+			return nil, rpcError("invalid_argument", "valid terminal handle and viewport dimensions are required"), true
+		}
+		dim := orcarpc.ViewportSize{Cols: p.Cols, Rows: p.Rows}
+		if p.Viewport != nil && (p.Viewport.Cols > 0 || p.Viewport.Rows > 0) {
+			dim = *p.Viewport
+		}
+		if !validViewport(dim) {
+			return nil, rpcError("invalid_argument", "valid terminal handle and viewport dimensions are required"), true
+		}
+		clientType := ""
+		clientID := ""
+		if p.Client != nil {
+			clientType = p.Client.Type
+			clientID = p.Client.ID
+		}
+		callerMobile := isMobileCaller(principal, clientType)
+		if !callerMobile && !p.Claim && s.mux != nil && s.mux.isMobileFitHeld(p.Terminal) {
+			return map[string]any{"ok": true, "updated": false, "applied": false}, nil, true
+		}
+		if err := s.terminal.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
+			return nil, ptyFailure(err), true
+		}
+		var seq uint64
+		if rawSnap, sErr := s.terminal.host.Snapshot(ctx, p.Terminal, 0); sErr == nil {
+			var snapSeq struct {
+				Seq uint64 `json:"outputSequence"`
+			}
+			_ = json.Unmarshal(rawSnap, &snapSeq)
+			seq = snapSeq.Seq
+		}
+		if s.mux != nil {
+			if callerMobile {
+				activeMob, activeMobID := s.mux.hasActiveMobileStream(p.Terminal)
+				mobID := resolveMobileClientID(principal, firstNonempty(clientID, activeMobID))
+				s.mux.markMobileViewport(ctx, p.Terminal, mobID, dim.Cols, dim.Rows, activeMob)
+			} else if p.Claim {
+				s.mux.reclaimForDesktop(ctx, p.Terminal)
+			}
+			s.mux.notifyTerminalResized(ctx, p.Terminal, dim.Cols, dim.Rows, "apply-layout")
+		}
+		return map[string]any{"ok": true, "updated": true, "applied": true, "seq": seq}, nil, true
+
+	case "terminal.setDisplayMode":
+		var p struct {
+			Terminal string                   `json:"terminal"`
+			Mode     string                   `json:"mode"`
+			Viewport *orcarpc.ViewportSize    `json:"viewport"`
+			Client   *orcarpc.MultiplexClient `json:"client"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		mode := firstNonempty(strings.TrimSpace(p.Mode), "auto")
+		var seq uint64
+		if p.Terminal != "" && s.terminal != nil && s.terminal.host != nil {
+			clientType := ""
+			clientID := ""
+			if p.Client != nil {
+				clientType = p.Client.Type
+				clientID = p.Client.ID
+			}
+			callerMobile := isMobileCaller(principal, clientType)
+			if p.Viewport != nil && validViewport(*p.Viewport) {
+				_ = s.terminal.host.Resize(ctx, p.Terminal, uint16(p.Viewport.Cols), uint16(p.Viewport.Rows))
+				if s.mux != nil {
+					if callerMobile && mode != "desktop" {
+						activeMob, activeMobID := s.mux.hasActiveMobileStream(p.Terminal)
+						mobID := resolveMobileClientID(principal, firstNonempty(clientID, activeMobID))
+						s.mux.markMobileViewport(ctx, p.Terminal, mobID, p.Viewport.Cols, p.Viewport.Rows, activeMob)
+					} else if mode == "desktop" {
+						s.mux.reclaimForDesktop(ctx, p.Terminal)
+					}
+					s.mux.notifyTerminalResized(ctx, p.Terminal, p.Viewport.Cols, p.Viewport.Rows, "apply-layout")
+				}
+			} else if s.mux != nil && mode == "desktop" {
+				s.mux.reclaimForDesktop(ctx, p.Terminal)
+			}
+			if rawSnap, sErr := s.terminal.host.Snapshot(ctx, p.Terminal, 0); sErr == nil {
+				var snapSeq struct {
+					Seq uint64 `json:"outputSequence"`
+				}
+				_ = json.Unmarshal(rawSnap, &snapSeq)
+				seq = snapSeq.Seq
+			}
+		}
+		return map[string]any{"mode": mode, "displayMode": mode, "seq": seq}, nil, true
+
+	case "terminal.getAutoRestoreFit":
+		var ms any = nil
+		if s.mux != nil {
+			if v := s.mux.getAutoRestoreFitMS(); v != nil {
+				ms = *v
+			}
+		}
+		return map[string]any{"enabled": ms != nil, "ms": ms}, nil, true
+
+	case "terminal.setAutoRestoreFit":
+		var p struct {
+			MS *int64 `json:"ms"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		var out any = nil
+		if s.mux != nil {
+			if v := s.mux.setAutoRestoreFitMS(p.MS); v != nil {
+				out = *v
+			}
+		}
+		return map[string]any{"ok": true, "ms": out}, nil, true
+
+	case "desktop.controlStatus", "desktop.getBounds":
+		return map[string]any{"available": true}, nil, true
+
+	case "runtime.clientEvents.unsubscribe", "session.tabs.unsubscribe", "session.tabs.unsubscribeAll":
+		return map[string]any{"ok": true}, nil, true
+	}
+	return nil, nil, false
+}
+
+func verifyLocalEndpointMatchesIdentity(parent context.Context, endpoint, expectedPubB64 string) (shadowed bool, detail string) {
+	pctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(pctx, endpoint, nil)
+	if err != nil {
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+			// Sandbox / local firewall blocked outgoing self-probe; do not misclassify as port shadowing.
+			return false, ""
+		}
+		if errors.Is(err, syscall.ECONNREFUSED) {
+			return true, "connection refused on advertised interface"
+		}
+		low := strings.ToLower(err.Error())
+		if strings.Contains(low, "operation not permitted") {
+			return false, ""
+		}
+		if strings.Contains(low, "status") || strings.Contains(low, "upgrade") || strings.Contains(low, "refused") {
+			return true, err.Error()
+		}
+		return false, ""
+	}
+	defer conn.CloseNow()
+
+	_, hello, err := orcarpc.NewLegacyClientE2EEV2Session("direct", "")
+	if err != nil {
+		return false, ""
+	}
+	helloBytes, err := json.Marshal(hello)
+	if err != nil {
+		return false, ""
+	}
+	if err := conn.Write(pctx, websocket.MessageText, helloBytes); err != nil {
+		return true, "handshake write failed"
+	}
+	msgType, rawReady, err := conn.Read(pctx)
+	if err != nil || msgType != websocket.MessageText {
+		return true, "non-E2EE responder on port"
+	}
+	var ready orcarpc.E2EEV2Ready
+	if json.Unmarshal(rawReady, &ready) != nil || ready.Type != "e2ee_ready" {
+		return true, "unexpected handshake response"
+	}
+	if ready.DesktopPublicKeyB64 != expectedPubB64 {
+		return true, "mismatched E2EE host public key"
+	}
+	return false, ""
+}
+
+func (s *runtimeServer) directEndpoints() []string {
+	port := s.currentWSPort()
+	if s.dynListener != nil {
+		if bh := s.dynListener.BindHost(); bh != "" && bh != "0.0.0.0" && bh != "::" {
+			return []string{"ws://" + net.JoinHostPort(bh, strconv.Itoa(port))}
+		}
+	}
+	var out []string
+	seen := make(map[string]bool)
+	add := func(host string) {
+		if host == "" {
+			return
+		}
+		ep := "ws://" + net.JoinHostPort(host, strconv.Itoa(port))
+		if !seen[ep] {
+			seen[ep] = true
+			out = append(out, ep)
+		}
+	}
+	if s.pairingAddress != "" {
+		add(s.pairingAddress)
+	}
+	if ts := orcad.DetectTailscaleIPv4(); ts != "" {
+		add(ts)
+	}
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, _ := iface.Addrs()
+			for _, a := range addrs {
+				if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP != nil {
+					if v4 := ipNet.IP.To4(); v4 != nil && paired.ClassifyPeerIP(v4, nil) == "private" {
+						add(v4.String())
+					}
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		add("127.0.0.1")
+	}
+	return out
+}
+
+func computeTerminalInputSHA(text string, enter, interrupt bool) string {
+	h := sha256.New()
+	h.Write([]byte(text))
+	h.Write([]byte{0})
+	if enter {
+		h.Write([]byte{1})
+	} else {
+		h.Write([]byte{0})
+	}
+	if interrupt {
+		h.Write([]byte{1})
+	} else {
+		h.Write([]byte{0})
+	}
+	sum := h.Sum(nil)
+	return hex.EncodeToString(sum)
+}
+
+// Streaming helpers on multiplex for `runtime.clientEvents.subscribe`, `session.tabs.subscribe*`, `runtime.clientCapabilities.update`, and `terminal.unsubscribe`.
+func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Connection, req localrpc.Request) (bool, error) {
+	switch req.Method {
+	case "runtime.clientCapabilities.update":
+		var p struct {
+			ClientCapabilities []string `json:"clientCapabilities"`
+			Capabilities       []string `json:"capabilities"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		caps := p.ClientCapabilities
+		if len(caps) == 0 {
+			caps = p.Capabilities
+		}
+		c.SetClientCapabilities(caps)
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"ok":true}`), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, c.SendText(ctx, b)
+
+	case "runtime.clientEvents.subscribe":
+		subID, _ := orcad.NewUUIDv4()
+		readyJSON, _ := json.Marshal(map[string]any{
+			"type":           "ready",
+			"subscriptionId": subID,
+			"snapshot": map[string]any{
+				"sshStates": []any{},
+			},
+		})
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: readyJSON, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, c.SendText(ctx, b)
+
+	case "session.tabs.subscribe":
+		var p struct {
+			Worktree string `json:"worktree"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("invalid_argument", "worktree is required"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+			return true, c.SendText(ctx, b)
+		}
+		wt := m.server.catalog.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
+		snap := m.server.catalog.savedTabsSnapshot(wt)
+		subID, _ := orcad.NewUUIDv4()
+		m.server.registerSessionTabSubscriber(c, req.ID, subID, wt, false)
+		m.server.logDiag("tab_subscribe", map[string]any{"worktree": wt, "subId": subID, "tabs": len(snap.Tabs)})
+		var snapMap map[string]any
+		if rawSnap, err := json.Marshal(snap); err == nil {
+			_ = json.Unmarshal(rawSnap, &snapMap)
+		}
+		if snapMap == nil {
+			snapMap = map[string]any{}
+		}
+		snapMap["type"] = "snapshot"
+		snapMap["subscriptionId"] = subID
+		snapMap["snapshot"] = snap
+		readyJSON, _ := json.Marshal(snapMap)
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: readyJSON, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, c.SendText(ctx, b)
+
+	case "session.tabs.subscribeAll":
+		keys := m.server.catalog.savedTabWorktrees()
+		snaps := make([]orcarpc.SessionTabsSnapshot, 0, len(keys))
+		for _, k := range keys {
+			snaps = append(snaps, m.server.catalog.savedTabsSnapshot(k))
+		}
+		subID, _ := orcad.NewUUIDv4()
+		m.server.registerSessionTabSubscriber(c, req.ID, subID, "", true)
+		readyJSON, _ := json.Marshal(map[string]any{
+			"type":           "ready",
+			"subscriptionId": subID,
+			"snapshots":      snaps,
+		})
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: readyJSON, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, c.SendText(ctx, b)
+
+	case "terminal.subscribe":
+		return true, m.handleTerminalSubscribeRPC(ctx, c, req)
+
+	case "terminal.unsubscribe":
+		var p struct {
+			Terminal string `json:"terminal"`
+			StreamID uint32 `json:"streamId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		var tokensToRelease []string
+		var orphanHandles []string
+		var closedMobileHandles []string
+		m.mu.Lock()
+		if connStreams := m.streams[c]; connStreams != nil {
+			for id, st := range connStreams {
+				if (p.StreamID != 0 && id == p.StreamID) || (p.Terminal != "" && st.handle == p.Terminal) {
+					st.cancel()
+					if st.streamToken != "" {
+						tokensToRelease = append(tokensToRelease, st.streamToken)
+					}
+					if st.isMobile {
+						closedMobileHandles = append(closedMobileHandles, st.handle)
+					}
+					h := st.handle
+					delete(connStreams, id)
+					if !m.hasActiveSubscribersLocked(h) {
+						orphanHandles = append(orphanHandles, h)
+					}
+				}
+			}
+		}
+		m.mu.Unlock()
+		for _, mh := range closedMobileHandles {
+			m.onMobileStreamClosed(mh)
+		}
+		for _, tok := range tokensToRelease {
+			m.server.streamTokens.releaseLive(tok)
+		}
+		if m.server.terminal != nil {
+			for _, h := range orphanHandles {
+				_ = m.server.terminal.host.Detach(ctx, h)
+			}
+		}
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"unsubscribed":true}`), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, c.SendText(ctx, b)
+
+	case "network.portForward":
+		return true, m.server.portForwards.attach(ctx, c, req)
+
+	case "network.browserTunnel":
+		return true, m.server.portForwards.attachBrowserTunnel(ctx, c, req)
+
+	case "orchestration.workerDockSubscribe":
+		if m.server.orchestration == nil {
+			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("runtime_error", "Orchestration hub unavailable"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+			return true, c.SendText(ctx, b)
+		}
+		return true, m.server.orchestration.subscribeDock(ctx, c, m.server.id, req)
+
+	case "layout.subscribe",
+		"orchestration.workerApprovalsSubscribe",
+		"notifications.subscribe",
+		"accounts.subscribe",
+		"accounts.antigravityChatSignInSubscribe",
+		"accounts.antigravityLoginSubscribe",
+		"orcaAccount.subscribe",
+		"nativeChat.subscribe",
+		"agentCliUpdate.subscribe",
+		"managedRuntime.subscribe",
+		"terminal.subscribeClaudeAgentViews",
+		"workspaceCleanup.scanStream":
+		subID, _ := orcad.NewUUIDv4()
+		readyJSON, _ := json.Marshal(map[string]any{
+			"type":           "ready",
+			"subscriptionId": subID,
+			"items":          []any{},
+		})
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: readyJSON, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, c.SendText(ctx, b)
+	}
+	if m.server.agentSessions != nil {
+		if handled, err := m.server.agentSessions.handleStreamingRPC(ctx, c, req); handled {
+			return true, err
+		}
+	}
+	return false, nil
+}
+
+// Unused atomic import guard if needed:
+var _ atomic.Uint32

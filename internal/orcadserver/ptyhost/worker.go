@@ -1,0 +1,876 @@
+package ptyhost
+
+import (
+	"bufio"
+	"context"
+	"crypto/subtle"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+)
+
+type workerSession struct {
+	ptyID         uint32
+	sessionID     string
+	incarnationID string
+	cwd           string
+	cols          uint16
+	rows          uint16
+	pid           uint32
+	pidStartID    string
+	createdAt     uint64
+	vt            *vtState
+
+	mu       sync.Mutex
+	alive    bool
+	exitSent bool
+}
+
+type daemonWorker struct {
+	stateDir  string
+	ptyBinary string
+	endpoint  string
+	tokenPath string
+	pidPath   string
+	token     string
+	identity  Identity
+	bridge    *Bridge
+	cleanupLn func()
+
+	nextPtyID atomic.Uint32
+
+	mu               sync.Mutex
+	sessionsByHandle map[string]*workerSession
+	sessionsByPtyID  map[uint32]*workerSession
+	streams          map[chan []byte]struct{}
+	retiring         bool
+
+	stopOnce sync.Once
+	stopCh   chan struct{}
+}
+
+// RunDaemonWorker runs the detached pure-Go PTY daemon worker (`orcad --pty-daemon-worker <stateDir>`).
+// It owns a single `orca-terminal-host --pty-bridge` child process + headless Go VT/scrollback state
+// and serves the authenticated `v68` (`v67`-compatible) local socket/pipe protocol so active shells
+// survive `orcad` restarts.
+func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if stateDir == "" || ptyBinary == "" {
+		fmt.Fprintln(os.Stderr, "[gorca-pty-worker] stateDir and ptyBinary are required")
+		return 1
+	}
+	absDir, err := filepath.Abs(stateDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[gorca-pty-worker] resolve stateDir: %v\n", err)
+		return 1
+	}
+	if err := orcad.EnsurePrivateDir(absDir); err != nil {
+		fmt.Fprintf(os.Stderr, "[gorca-pty-worker] secure stateDir: %v\n", err)
+		return 1
+	}
+	endpoint, err := hostEndpoint(absDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[gorca-pty-worker] resolve endpoint: %v\n", err)
+		return 1
+	}
+
+	ln, cleanupLn, err := bindWorkerListener(ctx, endpoint)
+	if err != nil {
+		if errors.Is(err, errEndpointOccupied) {
+			return daemonExitOccupied
+		}
+		fmt.Fprintf(os.Stderr, "[gorca-pty-worker] bind endpoint: %v\n", err)
+		return 1
+	}
+
+	token, err := orcad.NewUUIDv4()
+	if err != nil {
+		cleanupLn()
+		return 1
+	}
+	if launchNonce == "" {
+		launchNonce, _ = newClientID()
+	}
+	tokenPath := filepath.Join(absDir, "host.token")
+	pidPath := filepath.Join(absDir, "host.pid")
+	if err := orcad.WritePrivateFileAtomic(tokenPath, []byte(token+"\n")); err != nil {
+		cleanupLn()
+		fmt.Fprintf(os.Stderr, "[gorca-pty-worker] write token: %v\n", err)
+		return 1
+	}
+
+	pid := os.Getpid()
+	startedMS, ok := orcad.ProcessStartTimeMS(pid)
+	if !ok || startedMS <= 0 {
+		startedMS = time.Now().UnixMilli()
+	}
+	selfExe, _ := os.Executable()
+	ident := Identity{
+		PID:             pid,
+		StartedAtMS:     float64(startedMS),
+		LaunchNonce:     launchNonce,
+		EntryPath:       ptyBinary,
+		AppVersion:      orcad.GoCandidateVersion,
+		SpawnerExecPath: selfExe,
+	}
+	identRaw, _ := json.Marshal(ident)
+	if err := orcad.WritePrivateFileAtomic(pidPath, identRaw); err != nil {
+		_ = os.Remove(tokenPath)
+		cleanupLn()
+		fmt.Fprintf(os.Stderr, "[gorca-pty-worker] write pid record: %v\n", err)
+		return 1
+	}
+
+	w := &daemonWorker{
+		stateDir:         absDir,
+		ptyBinary:        ptyBinary,
+		endpoint:         endpoint,
+		tokenPath:        tokenPath,
+		pidPath:          pidPath,
+		token:            token,
+		identity:         ident,
+		cleanupLn:        cleanupLn,
+		sessionsByHandle: make(map[string]*workerSession),
+		sessionsByPtyID:  make(map[uint32]*workerSession),
+		streams:          make(map[chan []byte]struct{}),
+		stopCh:           make(chan struct{}),
+	}
+
+	bridge, _, err := StartBridge(ctx, ptyBinary, absDir, w.onPtyData, w.onPtyEvent)
+	if err != nil {
+		_ = os.Remove(tokenPath)
+		_ = os.Remove(pidPath)
+		cleanupLn()
+		fmt.Fprintf(os.Stderr, "[gorca-pty-worker] start pty-bridge: %v\n", err)
+		return 1
+	}
+	w.bridge = bridge
+
+	go func() {
+		select {
+		case <-bridge.Done():
+			w.shutdown()
+		case <-w.stopCh:
+		}
+		_ = ln.Close()
+	}()
+
+	for {
+		conn, acceptErr := ln.Accept()
+		if acceptErr != nil {
+			select {
+			case <-w.stopCh:
+				return 0
+			default:
+			}
+			if w.isRetiring() {
+				return 0
+			}
+			return 0
+		}
+		go w.serveConn(ctx, conn)
+	}
+}
+
+func (w *daemonWorker) isRetiring() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.retiring
+}
+
+func (w *daemonWorker) shutdown() {
+	w.stopOnce.Do(func() {
+		close(w.stopCh)
+		if w.cleanupLn != nil {
+			w.cleanupLn()
+		}
+		_ = os.Remove(w.tokenPath)
+		_ = os.Remove(w.pidPath)
+		if w.bridge != nil {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = w.bridge.Shutdown(shutCtx)
+			cancel()
+		}
+		w.mu.Lock()
+		for ch := range w.streams {
+			delete(w.streams, ch)
+			close(ch)
+		}
+		w.mu.Unlock()
+	})
+}
+
+func (w *daemonWorker) broadcastFrame(raw []byte) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for ch := range w.streams {
+		select {
+		case ch <- raw:
+		default:
+		}
+	}
+}
+
+func encodeWorkerBinaryDataFrame(sessionID string, seq uint64, data []byte) []byte {
+	payloadJSON, _ := json.Marshal(map[string]uint64{"seq": seq})
+	meta, _ := json.Marshal(StreamEvent{
+		Type:      "event",
+		Event:     "data",
+		SessionID: sessionID,
+		Payload:   payloadJSON,
+	})
+	bodyLen := 2 + len(meta) + len(data)
+	buf := make([]byte, 5+bodyLen)
+	buf[0] = byte(StreamDataFrame)
+	binary.BigEndian.PutUint32(buf[1:5], uint32(bodyLen))
+	binary.BigEndian.PutUint16(buf[5:7], uint16(len(meta)))
+	copy(buf[7:7+len(meta)], meta)
+	copy(buf[7+len(meta):], data)
+	return buf
+}
+
+func encodeWorkerBinaryExitFrame(sessionID string, exitCode uint32, signal *uint32) []byte {
+	payloadJSON, _ := json.Marshal(map[string]any{
+		"exitCode": exitCode,
+		"signal":   signal,
+	})
+	meta, _ := json.Marshal(StreamEvent{
+		Type:      "event",
+		Event:     "exit",
+		SessionID: sessionID,
+		Payload:   payloadJSON,
+	})
+	buf := make([]byte, 5+len(meta))
+	buf[0] = byte(StreamEventFrame)
+	binary.BigEndian.PutUint32(buf[1:5], uint32(len(meta)))
+	copy(buf[5:], meta)
+	return buf
+}
+
+func encodeWorkerBinaryMetaFrame(sessionID, title, agentStatus string) []byte {
+	payloadJSON, _ := json.Marshal(map[string]string{
+		"title":       title,
+		"agentStatus": agentStatus,
+	})
+	meta, _ := json.Marshal(StreamEvent{
+		Type:      "event",
+		Event:     "meta",
+		SessionID: sessionID,
+		Payload:   payloadJSON,
+	})
+	buf := make([]byte, 5+len(meta))
+	buf[0] = byte(StreamEventFrame)
+	binary.BigEndian.PutUint32(buf[1:5], uint32(len(meta)))
+	copy(buf[5:], meta)
+	return buf
+}
+
+func (w *daemonWorker) onPtyData(ptyID uint32, _ int32, data []byte) {
+	w.mu.Lock()
+	sess := w.sessionsByPtyID[ptyID]
+	w.mu.Unlock()
+	if sess == nil {
+		return
+	}
+	seq, titleChanged, statusChanged, title, agentStatus := sess.vt.FeedWithMeta(data)
+	w.broadcastFrame(encodeWorkerBinaryDataFrame(sess.sessionID, seq, data))
+	if titleChanged || statusChanged {
+		w.broadcastFrame(encodeWorkerBinaryMetaFrame(sess.sessionID, title, agentStatus))
+	}
+}
+
+func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
+	if evt.Event != "exit" {
+		return
+	}
+	w.mu.Lock()
+	sess := w.sessionsByPtyID[evt.PtyID]
+	if sess != nil {
+		delete(w.sessionsByPtyID, evt.PtyID)
+		if cur := w.sessionsByHandle[sess.sessionID]; cur == sess {
+			delete(w.sessionsByHandle, sess.sessionID)
+		}
+	}
+	w.mu.Unlock()
+	if sess == nil {
+		return
+	}
+	sess.mu.Lock()
+	sess.alive = false
+	alreadySent := sess.exitSent
+	sess.exitSent = true
+	sess.mu.Unlock()
+	if !alreadySent {
+		w.broadcastFrame(encodeWorkerBinaryExitFrame(sess.sessionID, evt.ExitCode, evt.Signal))
+	}
+}
+
+func (w *daemonWorker) serveConn(ctx context.Context, conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+
+	reader := bufio.NewScanner(conn)
+	reader.Buffer(make([]byte, 4096), maxFrameBytes)
+	if !reader.Scan() {
+		return
+	}
+	_ = conn.SetReadDeadline(time.Time{})
+
+	var hello struct {
+		Type          string `json:"type"`
+		Version       int    `json:"version"`
+		Token         string `json:"token"`
+		ClientID      string `json:"clientId"`
+		Role          string `json:"role"`
+		StreamFraming string `json:"streamFraming"`
+	}
+	if json.Unmarshal(reader.Bytes(), &hello) != nil || hello.Type != "hello" {
+		_ = json.NewEncoder(conn).Encode(map[string]any{"type": "hello", "ok": false, "error": "Invalid hello"})
+		return
+	}
+	if hello.Version != protocolVersion && hello.Version != 67 {
+		_ = json.NewEncoder(conn).Encode(map[string]any{"type": "hello", "ok": false, "error": "Protocol version mismatch"})
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(hello.Token), []byte(w.token)) != 1 {
+		_ = json.NewEncoder(conn).Encode(map[string]any{"type": "hello", "ok": false, "error": "Unauthorized"})
+		return
+	}
+
+	acceptedFraming := ""
+	if hello.Role == "stream" && hello.StreamFraming == binaryFraming {
+		acceptedFraming = binaryFraming
+	}
+	if err := json.NewEncoder(conn).Encode(map[string]any{
+		"type":           "hello",
+		"ok":             true,
+		"daemonIdentity": w.identity,
+		"streamFraming":  acceptedFraming,
+	}); err != nil {
+		return
+	}
+
+	if hello.Role == "stream" {
+		if acceptedFraming != binaryFraming {
+			_, _ = io.Copy(io.Discard, conn)
+			return
+		}
+		ch := make(chan []byte, 512)
+		w.mu.Lock()
+		select {
+		case <-w.stopCh:
+			w.mu.Unlock()
+			return
+		default:
+			w.streams[ch] = struct{}{}
+		}
+		w.mu.Unlock()
+		defer func() {
+			w.mu.Lock()
+			if _, ok := w.streams[ch]; ok {
+				delete(w.streams, ch)
+				close(ch)
+			}
+			w.mu.Unlock()
+		}()
+
+		connClosed := make(chan struct{})
+		go func() {
+			defer close(connClosed)
+			_, _ = io.Copy(io.Discard, conn)
+		}()
+		for {
+			select {
+			case <-w.stopCh:
+				return
+			case <-connClosed:
+				return
+			case frame, ok := <-ch:
+				if !ok {
+					return
+				}
+				if _, err := conn.Write(frame); err != nil {
+					return
+				}
+			}
+		}
+	}
+
+	for reader.Scan() {
+		var req struct {
+			ID      string          `json:"id"`
+			Type    string          `json:"type"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if json.Unmarshal(reader.Bytes(), &req) != nil || req.ID == "" {
+			continue
+		}
+		payload, rpcErr := w.handleControl(ctx, req.Type, req.Payload)
+		var resp map[string]any
+		if rpcErr != nil {
+			resp = map[string]any{
+				"id":    req.ID,
+				"ok":    false,
+				"error": rpcErr.Error(),
+			}
+		} else {
+			resp = map[string]any{
+				"id":      req.ID,
+				"ok":      true,
+				"payload": payload,
+			}
+		}
+		if err := json.NewEncoder(conn).Encode(resp); err != nil {
+			return
+		}
+		if req.Type == "shutdownIfIdle" && w.isRetiring() {
+			go w.shutdown()
+			return
+		}
+	}
+}
+
+func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayload json.RawMessage) (any, error) {
+	switch method {
+	case "createOrAttach":
+		var req CreateRequest
+		if err := json.Unmarshal(rawPayload, &req); err != nil || strings.TrimSpace(req.SessionID) == "" {
+			return nil, errors.New("sessionId is required")
+		}
+		w.mu.Lock()
+		existing := w.sessionsByHandle[req.SessionID]
+		if existing != nil {
+			existing.mu.Lock()
+			alive := existing.alive
+			existing.mu.Unlock()
+			if alive {
+				w.mu.Unlock()
+				snap := existing.vt.snapshot(2000, false)
+				snapRaw, _ := json.Marshal(snap)
+				pidVal := existing.pid
+				return CreateResult{
+					IsNew:               false,
+					Snapshot:            snapRaw,
+					PID:                 &pidVal,
+					PIDStartIdentity:    existing.pidStartID,
+					ShellState:          "ready",
+					IncarnationID:       existing.incarnationID,
+					CWDReadableByDaemon: true,
+				}, nil
+			}
+		}
+		if req.AttachOnly {
+			w.mu.Unlock()
+			return nil, errors.New("terminal session not found")
+		}
+		if w.retiring {
+			w.mu.Unlock()
+			return nil, errors.New("terminal daemon is retiring")
+		}
+
+		cols, rows := req.Cols, req.Rows
+		if cols == 0 {
+			cols = 80
+		}
+		if rows == 0 {
+			rows = 24
+		}
+		ptyID := w.nextPtyID.Add(1)
+		incID, _ := orcad.NewUUIDv4()
+		sess := &workerSession{
+			ptyID:         ptyID,
+			sessionID:     req.SessionID,
+			incarnationID: incID,
+			cwd:           req.CWD,
+			cols:          cols,
+			rows:          rows,
+			createdAt:     uint64(time.Now().UnixMilli()),
+			vt:            newVTState(int(cols), int(rows), req.CWD),
+			alive:         true,
+		}
+		if req.HistorySeed != "" {
+			sess.vt.Feed([]byte(req.HistorySeed))
+		}
+		w.sessionsByPtyID[ptyID] = sess
+		w.sessionsByHandle[req.SessionID] = sess
+		w.mu.Unlock()
+
+		file, args := resolveShellCommand(req)
+		envPairs := buildBridgeEnvPairs(req.Env, req.EnvToDelete)
+		spawnCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		spawnRes, err := w.bridge.Spawn(spawnCtx, BridgeSpawnRequest{
+			PtyID: ptyID,
+			File:  file,
+			Args:  args,
+			CWD:   req.CWD,
+			Env:   envPairs,
+			Cols:  cols,
+			Rows:  rows,
+		})
+		cancel()
+		if err != nil {
+			w.mu.Lock()
+			delete(w.sessionsByPtyID, ptyID)
+			if w.sessionsByHandle[req.SessionID] == sess {
+				delete(w.sessionsByHandle, req.SessionID)
+			}
+			w.mu.Unlock()
+			return nil, err
+		}
+
+		pidStartStr := ""
+		if spawnRes.PIDStartIdentity != nil {
+			pidStartStr = strconv.FormatUint(*spawnRes.PIDStartIdentity, 10)
+		}
+		sess.mu.Lock()
+		sess.pid = spawnRes.PID
+		sess.pidStartID = pidStartStr
+		sess.mu.Unlock()
+
+		snap := sess.vt.snapshot(2000, false)
+		snapRaw, _ := json.Marshal(snap)
+		pidCopy := spawnRes.PID
+		cwdOK := false
+		if req.CWD != "" {
+			if st, sErr := os.Stat(req.CWD); sErr == nil && st.IsDir() {
+				cwdOK = true
+			}
+		}
+		return CreateResult{
+			IsNew:               true,
+			Snapshot:            snapRaw,
+			PID:                 &pidCopy,
+			PIDStartIdentity:    pidStartStr,
+			ShellState:          "ready",
+			HistorySeeded:       req.HistorySeed != "",
+			LaunchAgent:         req.LaunchAgent,
+			IncarnationID:       incID,
+			CWDReadableByDaemon: cwdOK,
+		}, nil
+
+	case "listSessions":
+		w.mu.Lock()
+		handles := make([]string, 0, len(w.sessionsByHandle))
+		for h := range w.sessionsByHandle {
+			handles = append(handles, h)
+		}
+		sort.Strings(handles)
+		sessions := make([]Session, 0, len(handles))
+		for _, h := range handles {
+			s := w.sessionsByHandle[h]
+			if s == nil {
+				continue
+			}
+			s.mu.Lock()
+			alive := s.alive
+			pid := s.pid
+			cols := s.cols
+			rows := s.rows
+			s.mu.Unlock()
+			if !alive {
+				continue
+			}
+			snap := s.vt.snapshot(0, false)
+			cwdCopy := snap.CWD
+			if cwdCopy == "" {
+				cwdCopy = s.cwd
+			}
+			pidCopy := pid
+			sessions = append(sessions, Session{
+				SessionID:          s.sessionID,
+				IncarnationID:      s.incarnationID,
+				State:              "running",
+				ShellState:         "ready",
+				IsAlive:            true,
+				TerminalHandle:     s.sessionID,
+				PID:                &pidCopy,
+				CWD:                &cwdCopy,
+				Cols:               cols,
+				Rows:               rows,
+				CreatedAt:          s.createdAt,
+				LastTitle:          snap.LastTitle,
+				AgentStatus:        snap.AgentStatus,
+				AgentSessionOwners: []json.RawMessage{},
+			})
+		}
+		w.mu.Unlock()
+		return ListResult{
+			Sessions:      sessions,
+			LiveRelays:    0,
+			RunningRelays: 0,
+		}, nil
+
+	case "write":
+		var req struct {
+			SessionID string `json:"sessionId"`
+			Data      string `json:"data"`
+		}
+		if err := json.Unmarshal(rawPayload, &req); err != nil || req.SessionID == "" {
+			return nil, errors.New("sessionId is required")
+		}
+		w.mu.Lock()
+		sess := w.sessionsByHandle[req.SessionID]
+		w.mu.Unlock()
+		if sess == nil {
+			return nil, errors.New("terminal session not found")
+		}
+		if req.Data != "" {
+			if err := w.bridge.Write(sess.ptyID, []byte(req.Data)); err != nil {
+				return nil, err
+			}
+		}
+		return map[string]any{}, nil
+
+	case "resize":
+		var req struct {
+			SessionID string `json:"sessionId"`
+			Cols      uint16 `json:"cols"`
+			Rows      uint16 `json:"rows"`
+		}
+		if err := json.Unmarshal(rawPayload, &req); err != nil || req.SessionID == "" || req.Cols == 0 || req.Rows == 0 {
+			return nil, errors.New("invalid resize request")
+		}
+		w.mu.Lock()
+		sess := w.sessionsByHandle[req.SessionID]
+		w.mu.Unlock()
+		if sess == nil {
+			return nil, errors.New("terminal session not found")
+		}
+		sess.mu.Lock()
+		sess.cols = req.Cols
+		sess.rows = req.Rows
+		sess.mu.Unlock()
+		sess.vt.Resize(int(req.Cols), int(req.Rows))
+		if err := w.bridge.Resize(ctx, sess.ptyID, req.Cols, req.Rows); err != nil {
+			return nil, err
+		}
+		return map[string]any{}, nil
+
+	case "detach":
+		return map[string]any{}, nil
+
+	case "clear", "clearScrollback":
+		var req struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := json.Unmarshal(rawPayload, &req); err != nil || req.SessionID == "" {
+			return nil, errors.New("sessionId is required")
+		}
+		w.mu.Lock()
+		sess := w.sessionsByHandle[req.SessionID]
+		w.mu.Unlock()
+		if sess != nil {
+			sess.vt.ClearScrollback()
+			_ = w.bridge.Clear(ctx, sess.ptyID)
+		}
+		return map[string]any{}, nil
+
+	case "kill":
+		var req struct {
+			SessionID             string `json:"sessionId"`
+			ExpectedIncarnationID string `json:"expectedIncarnationId"`
+		}
+		if err := json.Unmarshal(rawPayload, &req); err != nil || req.SessionID == "" {
+			return nil, errors.New("sessionId is required")
+		}
+		w.mu.Lock()
+		sess := w.sessionsByHandle[req.SessionID]
+		if sess == nil {
+			w.mu.Unlock()
+			return KillResult{Outcome: "already_gone"}, nil
+		}
+		if req.ExpectedIncarnationID != "" && req.ExpectedIncarnationID != sess.incarnationID {
+			w.mu.Unlock()
+			return KillResult{Outcome: "skipped", Reason: "incarnation_mismatch"}, nil
+		}
+		delete(w.sessionsByHandle, req.SessionID)
+		delete(w.sessionsByPtyID, sess.ptyID)
+		w.mu.Unlock()
+
+		sess.mu.Lock()
+		sess.alive = false
+		alreadySent := sess.exitSent
+		sess.exitSent = true
+		sess.mu.Unlock()
+
+		dispCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_ = w.bridge.Dispose(dispCtx, sess.ptyID)
+		cancel()
+		if !alreadySent {
+			w.broadcastFrame(encodeWorkerBinaryExitFrame(sess.sessionID, 0, nil))
+		}
+		return KillResult{Outcome: "killed"}, nil
+
+	case "getSnapshot":
+		var req struct {
+			SessionID         string `json:"sessionId"`
+			ScrollbackRows    int    `json:"scrollbackRows"`
+			VisibleProjection bool   `json:"visibleProjection"`
+		}
+		if err := json.Unmarshal(rawPayload, &req); err != nil || req.SessionID == "" {
+			return nil, errors.New("sessionId is required")
+		}
+		w.mu.Lock()
+		sess := w.sessionsByHandle[req.SessionID]
+		w.mu.Unlock()
+		if sess == nil {
+			return nil, errors.New("terminal session not found")
+		}
+		rows := req.ScrollbackRows
+		if rows <= 0 && !req.VisibleProjection {
+			rows = 2000
+		}
+		snap := sess.vt.snapshot(rows, req.VisibleProjection)
+		return map[string]any{"snapshot": snap}, nil
+
+	case "shutdownIfIdle":
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		for _, s := range w.sessionsByHandle {
+			s.mu.Lock()
+			alive := s.alive
+			s.mu.Unlock()
+			if alive {
+				return map[string]any{"retiring": false}, nil
+			}
+		}
+		w.retiring = true
+		return map[string]any{"retiring": true}, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported PTY method %q", method)
+	}
+}
+
+func resolveShellCommand(req CreateRequest) (string, []string) {
+	shell := strings.TrimSpace(req.ShellOverride)
+	if runtime.GOOS == "windows" {
+		if req.TerminalWindowsWSLDistro != "" && shell == "" {
+			if wslPath, err := exec.LookPath("wsl.exe"); err == nil {
+				args := []string{"-d", req.TerminalWindowsWSLDistro}
+				if req.Command != "" {
+					args = append(args, "--", "sh", "-lc", req.Command)
+				}
+				return wslPath, args
+			}
+		}
+		if shell == "" {
+			if strings.EqualFold(req.TerminalWindowsPowerShellImplementation, "pwsh") {
+				if p, err := exec.LookPath("pwsh.exe"); err == nil {
+					shell = p
+				}
+			}
+			if shell == "" {
+				if p, err := exec.LookPath("powershell.exe"); err == nil {
+					shell = p
+				} else if cs := strings.TrimSpace(os.Getenv("COMSPEC")); cs != "" {
+					shell = cs
+				} else {
+					shell = "cmd.exe"
+				}
+			}
+		}
+		if len(req.TerminalShellArgs) > 0 {
+			return shell, req.TerminalShellArgs
+		}
+		base := strings.ToLower(filepath.Base(shell))
+		if strings.Contains(base, "pwsh") || strings.Contains(base, "powershell") {
+			if req.Command != "" {
+				return shell, []string{"-NoLogo", "-Command", req.Command}
+			}
+			return shell, []string{"-NoLogo"}
+		}
+		if strings.Contains(base, "cmd") && req.Command != "" {
+			return shell, []string{"/C", req.Command}
+		}
+		return shell, nil
+	}
+
+	if shell == "" {
+		shell = strings.TrimSpace(os.Getenv("SHELL"))
+	}
+	if shell == "" {
+		for _, cand := range []string{"/bin/zsh", "/bin/bash", "/bin/sh"} {
+			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
+				shell = cand
+				break
+			}
+		}
+		if shell == "" {
+			shell = "/bin/sh"
+		}
+	}
+	if len(req.TerminalShellArgs) > 0 {
+		return shell, req.TerminalShellArgs
+	}
+	if req.Command != "" {
+		return shell, []string{"-lc", req.Command}
+	}
+	return shell, []string{"-l"}
+}
+
+func buildBridgeEnvPairs(extra map[string]string, toDelete []string) [][2]string {
+	merged := make(map[string]string, 64)
+	for _, kv := range os.Environ() {
+		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
+			merged[k] = v
+		}
+	}
+	for _, del := range toDelete {
+		if runtime.GOOS == "windows" {
+			for existing := range merged {
+				if strings.EqualFold(existing, del) {
+					delete(merged, existing)
+				}
+			}
+		} else {
+			delete(merged, del)
+		}
+	}
+	for k, v := range extra {
+		if k == "" {
+			continue
+		}
+		if runtime.GOOS == "windows" {
+			for existing := range merged {
+				if existing != k && strings.EqualFold(existing, k) {
+					delete(merged, existing)
+				}
+			}
+		}
+		merged[k] = v
+	}
+	if merged["TERM"] == "" {
+		merged["TERM"] = "xterm-256color"
+	}
+	if merged["COLORTERM"] == "" {
+		merged["COLORTERM"] = "truecolor"
+	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	pairs := make([][2]string, 0, len(keys))
+	for _, k := range keys {
+		pairs = append(pairs, [2]string{k, merged[k]})
+	}
+	return pairs
+}

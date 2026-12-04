@@ -4,9 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync"
 
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/state"
 )
 
@@ -30,21 +31,35 @@ const (
 	TabChat     TabKind = "chat"
 	TabEditor   TabKind = "editor"
 	TabDiff     TabKind = "diff"
+	TabBrowser  TabKind = "browser"
 )
 
+type BrowserPage struct {
+	ID          string `json:"id"`
+	URL         string `json:"url"`
+	Title       string `json:"title,omitempty"`
+	DocFilePath string `json:"docFilePath,omitempty"`
+}
+
 type Tab struct {
-	ID             string        `json:"id"`
-	RemoteTabID    string        `json:"remoteTabId,omitempty"`
-	LeafID         string        `json:"leafId,omitempty"`
-	Kind           TabKind       `json:"kind"`
-	Title          string        `json:"title"`
-	WorktreeID     string        `json:"worktreeId,omitempty"`
-	TerminalHandle string        `json:"terminalHandle,omitempty"`
-	SessionID      string        `json:"sessionId,omitempty"`
-	FilePath       string        `json:"filePath,omitempty"`
-	DiffStaged     bool          `json:"diffStaged,omitempty"`
-	Dirty          bool          `json:"dirty,omitempty"`
-	Urgency        state.Urgency `json:"-"`
+	ID                 string        `json:"id"`
+	RemoteTabID        string        `json:"remoteTabId,omitempty"`
+	LeafID             string        `json:"leafId,omitempty"`
+	Kind               TabKind       `json:"kind"`
+	Title              string        `json:"title"`
+	WorktreeID         string        `json:"worktreeId,omitempty"`
+	TerminalHandle     string        `json:"terminalHandle,omitempty"`
+	SessionID          string        `json:"sessionId,omitempty"`
+	FilePath           string        `json:"filePath,omitempty"`
+	URL                string        `json:"url,omitempty"`
+	BrowserWorkspaceID string        `json:"browserWorkspaceId,omitempty"`
+	ActivePageID       string        `json:"activePageId,omitempty"`
+	BrowserPages       []BrowserPage `json:"browserPages,omitempty"`
+	DocFilePath        string        `json:"docFilePath,omitempty"`
+	DiffStaged         bool          `json:"diffStaged,omitempty"`
+	Dirty              bool          `json:"dirty,omitempty"`
+	SavedOnly          bool          `json:"savedOnly,omitempty"`
+	Urgency            state.Urgency `json:"-"`
 }
 
 // Node is a binary recursive split-tree node: either a Split (First/Second != nil) or a Leaf.
@@ -128,7 +143,10 @@ func (l *Layout) newEmptyRoot() *Node {
 // SwitchWorkspace saves the current Space's full workbench (tabs, splits, focus, zoom, right drawer)
 // and swaps in the target Space's independent workbench, creating a fresh one if never visited.
 func (l *Layout) SwitchWorkspace(worktreeID string) {
-	if worktreeID == "" || l.ActiveWorkspaceID == worktreeID {
+	if worktreeID == "" || workspace.WorktreeIDsEqual(l.ActiveWorkspaceID, worktreeID) {
+		if l.ActiveWorkspaceID == "" {
+			l.ActiveWorkspaceID = worktreeID
+		}
 		return
 	}
 	if l.Workspaces == nil {
@@ -143,14 +161,27 @@ func (l *Layout) SwitchWorkspace(worktreeID string) {
 			RightPanelSplit:   l.RightPanelSplit,
 		}
 	}
-	l.ActiveWorkspaceID = worktreeID
+	matchedKey := worktreeID
+	var matchedWS *WorkspaceLayout
 	if ws, ok := l.Workspaces[worktreeID]; ok && ws != nil && ws.Root != nil {
-		l.Root = ws.Root
-		l.FocusedPaneID = ws.FocusedPaneID
-		l.ZoomedPaneID = ws.ZoomedPaneID
-		l.RightPanelVisible = ws.RightPanelVisible
-		if ws.RightPanelSplit >= 40 && ws.RightPanelSplit <= 85 {
-			l.RightPanelSplit = ws.RightPanelSplit
+		matchedWS = ws
+	} else {
+		for k, ws := range l.Workspaces {
+			if ws != nil && ws.Root != nil && workspace.WorktreeIDsEqual(k, worktreeID) {
+				matchedKey = k
+				matchedWS = ws
+				break
+			}
+		}
+	}
+	l.ActiveWorkspaceID = matchedKey
+	if matchedWS != nil {
+		l.Root = matchedWS.Root
+		l.FocusedPaneID = matchedWS.FocusedPaneID
+		l.ZoomedPaneID = matchedWS.ZoomedPaneID
+		l.RightPanelVisible = matchedWS.RightPanelVisible
+		if matchedWS.RightPanelSplit >= 40 && matchedWS.RightPanelSplit <= 85 {
+			l.RightPanelSplit = matchedWS.RightPanelSplit
 		}
 	} else {
 		root := l.newEmptyRoot()
@@ -568,14 +599,7 @@ func (l *Layout) SaveAtomic(path string) error {
 
 	l.saveMu.Lock()
 	defer l.saveMu.Unlock()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return orcad.WritePrivateFileAtomic(path, data)
 }
 
 func LoadLayout(path string) (*Layout, error) {

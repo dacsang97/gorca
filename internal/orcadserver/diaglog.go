@@ -1,0 +1,114 @@
+package orcadserver
+
+import (
+	"encoding/json"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+var diagLogMu sync.Mutex
+
+// shouldLogMethodSuccess returns true for mutating or high-signal lifecycle RPC calls
+// so `orcad-go.log` records terminal/tab/pairing/launch activity without spamming read polls.
+func shouldLogMethodSuccess(method string) bool {
+	if strings.HasPrefix(method, "session.tabs.create") ||
+		strings.HasPrefix(method, "session.tabs.close") ||
+		strings.HasPrefix(method, "session.tabs.activate") ||
+		strings.HasPrefix(method, "session.tabs.subscribe") ||
+		strings.HasPrefix(method, "agent.launch") ||
+		strings.HasPrefix(method, "pairing.") {
+		return true
+	}
+	switch method {
+	case "terminal.create", "terminal.close", "terminal.subscribe", "terminal.unsubscribe",
+		"agentSession.create", "agentSession.delete",
+		"repo.add", "repo.rm", "repo.clone", "repo.cloneCancellable", "repo.cloneCancel",
+		"worktree.create", "worktree.rm",
+		"folderWorkspace.create", "folderWorkspace.delete":
+		return true
+	}
+	return false
+}
+
+func truncateRedactedJSON(raw []byte, limit int) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	clean := orcarpc.RedactSecrets(strings.TrimSpace(string(raw)))
+	if len(clean) > limit {
+		return clean[:limit] + "...(truncated)"
+	}
+	return clean
+}
+
+func isSensitiveDiagPathKey(key string) bool {
+	low := strings.ToLower(key)
+	return low == "cwd" || low == "workdir" || low == "worktree_root" || low == "worktreeroot" ||
+		strings.HasSuffix(low, "_path") || strings.HasSuffix(low, "path")
+}
+
+func (s *runtimeServer) logDiag(category string, fields map[string]any) {
+	if s == nil {
+		return
+	}
+	entry := make(map[string]any, len(fields)+4)
+	entry["ts"] = time.Now().Format(time.RFC3339Nano)
+	entry["type"] = "orcad_diag"
+	entry["category"] = category
+	entry["runtimeId"] = s.id
+	for k, v := range fields {
+		if str, ok := v.(string); ok {
+			if isSensitiveDiagPathKey(k) && str != "" {
+				entry[k] = "[redacted:path]"
+			} else {
+				entry[k] = orcarpc.RedactSecrets(str)
+			}
+		} else {
+			entry[k] = v
+		}
+	}
+	line, err := json.Marshal(entry)
+	if err != nil {
+		return
+	}
+	diagLogMu.Lock()
+	_, _ = os.Stderr.Write(append(line, '\n'))
+	diagLogMu.Unlock()
+}
+
+func (s *runtimeServer) logRPCOutcome(transport string, principal *paired.Principal, method string, rawParams json.RawMessage, rpcErr *orcarpc.RPCError, dur time.Duration) {
+	if rpcErr == nil && !shouldLogMethodSuccess(method) {
+		return
+	}
+	scope := "local-owner"
+	deviceID := ""
+	if principal != nil {
+		scope = principal.Scope
+		deviceID = principal.DeviceID
+	}
+	fields := map[string]any{
+		"transport":  transport,
+		"scope":      scope,
+		"method":     method,
+		"ok":         rpcErr == nil,
+		"durationMs": dur.Milliseconds(),
+	}
+	if deviceID != "" {
+		fields["deviceId"] = deviceID
+	}
+	if pSnip := truncateRedactedJSON(rawParams, 240); pSnip != "" && pSnip != "{}" {
+		fields["params"] = pSnip
+	}
+	if rpcErr != nil {
+		fields["errorCode"] = rpcErr.Code
+		fields["errorMessage"] = rpcErr.Message
+		s.logDiag("rpc_error", fields)
+		return
+	}
+	s.logDiag("rpc_call", fields)
+}

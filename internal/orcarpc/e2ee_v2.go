@@ -1,8 +1,11 @@
 package orcarpc
 
 import (
+	"bytes"
+	"compress/gzip"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -21,10 +24,10 @@ import (
 )
 
 const (
-	E2EEV2Protocol          = "orca-mobile-e2ee"
-	E2EEV2TranscriptDomain  = "orca-mobile-e2ee/v2/transcript"
-	E2EEV2CipherAES256GCM   = "aes-256-gcm"
-	E2EEV2CipherXSalsa20    = "xsalsa20-poly1305"
+	E2EEV2Protocol         = "orca-mobile-e2ee"
+	E2EEV2TranscriptDomain = "orca-mobile-e2ee/v2/transcript"
+	E2EEV2CipherAES256GCM  = "aes-256-gcm"
+	E2EEV2CipherXSalsa20   = "xsalsa20-poly1305"
 
 	e2eeV2SaltLabel = "orca-mobile-e2ee/v2/salt\x00"
 	e2eeV2InfoLabel = "orca-mobile-e2ee/v2/session\x00"
@@ -266,6 +269,18 @@ func (s *ClientE2EEV2Session) CompleteHandshake(ready E2EEV2Ready, expectedDeskt
 	desktopNonceBytes, err := decodeExactBase64(ready.DesktopNonceB64, 32)
 	if err != nil {
 		return fmt.Errorf("e2ee: invalid desktopNonceB64: %w", err)
+	}
+
+	peerPub, err := ecdh.X25519().NewPublicKey(desktopPubBytes)
+	if err != nil {
+		return fmt.Errorf("e2ee: invalid desktop X25519 public key: %w", err)
+	}
+	selfPriv, err := ecdh.X25519().NewPrivateKey(s.clientPriv[:])
+	if err != nil {
+		return fmt.Errorf("e2ee: invalid client X25519 private key: %w", err)
+	}
+	if _, err := selfPriv.ECDH(peerPub); err != nil {
+		return fmt.Errorf("e2ee: rejected low-order desktop public key: %w", err)
 	}
 
 	var desktopPub, desktopNonce [32]byte
@@ -610,4 +625,74 @@ func decodeExactBase64(b64 string, wantLen int) ([]byte, error) {
 		return nil, errors.New("non-canonical base64")
 	}
 	return b, nil
+}
+
+const (
+	CompressedFrameMagic      byte = 0x7a // 'z'
+	CompressedKindText        byte = 1
+	CompressedKindBinary      byte = 2
+	maxInflatedPayloadBytes        = 32 * 1024 * 1024
+	minCompressThresholdBytes      = 1024
+)
+
+// InflateCompressedFrame decodes an Orca `0x7a` (`transport.compressed-frames.v1`) binary payload.
+// Returns (kind=1 text | 2 binary, inflatedBytes, true, nil) when data starts with `0x7a`,
+// or (0, nil, false, nil) when data is an ordinary uncompressed binary payload.
+func InflateCompressedFrame(data []byte) (byte, []byte, bool, error) {
+	if len(data) == 0 || data[0] != CompressedFrameMagic {
+		return 0, nil, false, nil
+	}
+	if len(data) < 6 {
+		return 0, nil, true, errors.New("e2ee: truncated 0x7a compressed frame")
+	}
+	kind := data[1]
+	if kind != CompressedKindText && kind != CompressedKindBinary {
+		return 0, nil, true, fmt.Errorf("e2ee: invalid 0x7a compressed frame kind=%d", kind)
+	}
+	inflatedLen := binary.LittleEndian.Uint32(data[2:6])
+	if inflatedLen > maxInflatedPayloadBytes {
+		return 0, nil, true, fmt.Errorf("e2ee: compressed frame exceeds limit (%d bytes)", inflatedLen)
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(data[6:]))
+	if err != nil {
+		return 0, nil, true, fmt.Errorf("e2ee: open gzip frame: %w", err)
+	}
+	defer gr.Close()
+	out, err := io.ReadAll(io.LimitReader(gr, int64(inflatedLen)+1))
+	if err != nil {
+		return 0, nil, true, fmt.Errorf("e2ee: inflate gzip frame: %w", err)
+	}
+	if uint32(len(out)) != inflatedLen {
+		return 0, nil, true, fmt.Errorf("e2ee: inflated length mismatch: got %d, want %d", len(out), inflatedLen)
+	}
+	return kind, out, true, nil
+}
+
+// MaybeDeflateCompressedFrame compresses payload into a `0x7a` binary frame when `len(payload) >= 1024`
+// and gzipping shrinks the wire size. `kind` must be CompressedKindText (1) or CompressedKindBinary (2).
+func MaybeDeflateCompressedFrame(kind byte, payload []byte) ([]byte, bool) {
+	if len(payload) < minCompressThresholdBytes || len(payload) > maxInflatedPayloadBytes {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	buf.WriteByte(CompressedFrameMagic)
+	buf.WriteByte(kind)
+	var lenBuf [4]byte
+	binary.LittleEndian.PutUint32(lenBuf[:], uint32(len(payload)))
+	buf.Write(lenBuf[:])
+	gw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		return nil, false
+	}
+	if _, err := gw.Write(payload); err != nil {
+		_ = gw.Close()
+		return nil, false
+	}
+	if err := gw.Close(); err != nil {
+		return nil, false
+	}
+	if buf.Len() >= len(payload) {
+		return nil, false
+	}
+	return buf.Bytes(), true
 }

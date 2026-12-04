@@ -7,17 +7,24 @@ import (
 )
 
 type TerminalInfo struct {
-	Handle          string `json:"handle"`
-	PtyID           string `json:"ptyId,omitempty"`
-	TabID           string `json:"tabId,omitempty"`
-	LeafID          string `json:"leafId,omitempty"`
-	WorktreeID      string `json:"worktreeId,omitempty"`
-	Title           string `json:"title,omitempty"`
-	Cwd             string `json:"cwd,omitempty"`
-	WorktreePath    string `json:"worktreePath,omitempty"`
-	Command         string `json:"command,omitempty"`
-	ExecutionHostID string `json:"executionHostId,omitempty"`
-	AgentIdentity   string `json:"agentIdentity,omitempty"`
+	Handle           string  `json:"handle"`
+	PtyID            string  `json:"ptyId,omitempty"`
+	IncarnationID    string  `json:"incarnationId,omitempty"`
+	PID              *uint32 `json:"pid,omitempty"`
+	PIDStartIdentity string  `json:"pidStartIdentity,omitempty"`
+	StartedAtMS      int64   `json:"startedAtMs,omitempty"`
+	TabID            string  `json:"tabId,omitempty"`
+	LeafID           string  `json:"leafId,omitempty"`
+	WorktreeID       string  `json:"worktreeId,omitempty"`
+	Title            string  `json:"title,omitempty"`
+	Cwd              string  `json:"cwd,omitempty"`
+	WorktreePath     string  `json:"worktreePath,omitempty"`
+	Shell            string  `json:"shell,omitempty"`
+	Command          string  `json:"command,omitempty"`
+	ExecutionHostID  string  `json:"executionHostId,omitempty"`
+	AgentIdentity    string  `json:"agentIdentity,omitempty"`
+	LaunchAgent      string  `json:"launchAgent,omitempty"`
+	Connected        bool    `json:"connected,omitempty"`
 }
 
 func (t TerminalInfo) DisplayCwd() string {
@@ -28,11 +35,17 @@ func (t TerminalInfo) DisplayCwd() string {
 }
 
 type TerminalCreateParams struct {
-	Worktree string            `json:"worktree,omitempty"`
-	Cwd      string            `json:"cwd,omitempty"`
-	Title    string            `json:"title,omitempty"`
-	Command  string            `json:"command,omitempty"`
-	Env      map[string]string `json:"env,omitempty"`
+	Worktree    string            `json:"worktree,omitempty"`
+	Cwd         string            `json:"cwd,omitempty"`
+	Shell       string            `json:"shell,omitempty"`
+	Cols        int               `json:"cols,omitempty"`
+	Rows        int               `json:"rows,omitempty"`
+	Title       string            `json:"title,omitempty"`
+	Command     string            `json:"command,omitempty"`
+	LaunchAgent string            `json:"launchAgent,omitempty"`
+	TabID       string            `json:"tabId,omitempty"`
+	LeafID      string            `json:"leafId,omitempty"`
+	Env         map[string]string `json:"env,omitempty"`
 }
 
 func (c *Client) TerminalList(ctx context.Context, worktreeID string) ([]TerminalInfo, error) {
@@ -127,6 +140,30 @@ func (c *Client) TerminalRename(ctx context.Context, handle, title string) error
 
 func (c *Client) TerminalClearBuffer(ctx context.Context, handle string) error {
 	return c.Call(ctx, "terminal.clearBuffer", map[string]any{"terminal": handle}, nil)
+}
+
+func (c *Client) TerminalRestoreFit(ctx context.Context, handle string, viewport *ViewportSize) (bool, error) {
+	params := map[string]any{"terminal": handle}
+	if viewport != nil && viewport.Cols > 0 && viewport.Rows > 0 {
+		params["viewport"] = viewport
+	}
+	var out struct {
+		Restored bool `json:"restored"`
+	}
+	if err := c.Call(ctx, "terminal.restoreFit", params, &out); err != nil {
+		return false, err
+	}
+	return out.Restored, nil
+}
+
+func (c *Client) TerminalRestoreAllFits(ctx context.Context) (bool, error) {
+	var out struct {
+		Restored bool `json:"restored"`
+	}
+	if err := c.Call(ctx, "terminal.restoreFit", map[string]any{"terminal": "*", "all": true}, &out); err != nil {
+		return false, err
+	}
+	return out.Restored, nil
 }
 
 const clipboardMaxBase64ChunkChars = 512 * 1024 // Orca clipboard-params.ts limit (multiple of 4)

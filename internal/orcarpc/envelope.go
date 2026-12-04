@@ -9,13 +9,20 @@ import (
 // MaxLocalFrameBytes matches Orca's local NDJSON transport limit (1 MiB).
 const MaxLocalFrameBytes = 1 << 20
 
+// ExpectedRuntimeSource carries runtime source fence fields (`{sourceId, runtimeId}`).
+type ExpectedRuntimeSource struct {
+	SourceID  string `json:"sourceId,omitempty"`
+	RuntimeID string `json:"runtimeId,omitempty"`
+}
+
 // Request matches ref/orca/src/main/runtime/rpc/core.ts RpcRequest.
 type Request struct {
-	ID            string `json:"id"`
-	AuthToken     string `json:"authToken,omitempty"`
-	Method        string `json:"method"`
-	Params        any    `json:"params,omitempty"`
-	ExecutionHost any    `json:"executionHost,omitempty"`
+	ID                    string                 `json:"id"`
+	AuthToken             string                 `json:"authToken,omitempty"`
+	Method                string                 `json:"method"`
+	Params                any                    `json:"params,omitempty"`
+	ExecutionHost         any                    `json:"executionHost,omitempty"`
+	ExpectedRuntimeSource *ExpectedRuntimeSource `json:"expectedRuntimeSource,omitempty"`
 }
 
 // EnvelopeMeta carries runtime identity metadata from Orca.
@@ -96,6 +103,14 @@ var WebRuntimeClientCapabilities = []string{
 	"worktree.visibility-defaults.v1",
 	"worktree.visibility-source-defaults.v1",
 	"orchestration.person-approvals.v1",
+	"e2ee.v2.aes-256-gcm.v1",
+	"e2ee.v2.token-capabilities.v1",
+	"transport.compressed-frames.v1",
+	"rpc.staged-reply.v1",
+	"pairing.device-key.v1",
+	"pairing.ticket-exchange.v1",
+	"network.portForward.v1",
+	"network.browserTunnel.window.v2",
 }
 
 var (

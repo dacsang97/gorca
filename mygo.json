@@ -1,17 +1,23 @@
 {
-  "name": "Gorca",
+  "name": "GOrca",
   "slug": "gorca",
   "identifier": "dev.gorca.desktop",
   "version": "0.1.0",
-  "copyright": "Copyright © 2026 Gorca",
-  "publisher": "Gorca",
+  "copyright": "Copyright © 2026 GOrca",
+  "publisher": "GOrca",
+  "license": "Apache-2.0",
+  "icon": "./assets/icon.png",
   "main": "./cmd/gorca",
   "out": "dist",
   "macos": {
+    "icon": "./assets/gorca.icon",
     "minimumSystemVersion": "13.5",
-    "dmgTitle": "Gorca",
+    "dmgTitle": "GOrca",
     "helperEntitlements": {
-      "runtimes/node-ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854/bin/node": "entitlements/node.plist"
+      "orcad/orcad": "entitlements/helper.plist",
+      "orcad/orca": "entitlements/helper.plist",
+      "orcad/orca-terminal-host": "entitlements/helper.plist",
+      "orcad/orca-sidecar": "entitlements/helper.plist"
     }
   },
   "windows": {

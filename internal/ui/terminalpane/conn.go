@@ -29,6 +29,7 @@ type MultiplexSender interface {
 type pendingInput struct {
 	seq  uint64
 	data []byte
+	sent bool
 }
 
 // OrcadTermConn bridges Orca's `terminal.multiplex` binary stream to MyGo's
@@ -54,10 +55,17 @@ type OrcadTermConn struct {
 	seenFirstSnap    bool
 	onResize         func(cols, rows int)
 	onTitle          func(title string)
+	onMobileState    func()
 	inputSeq         uint64
 	pendingInputs    []pendingInput
 	lastCols         int
 	lastRows         int
+	desktopCols      int
+	desktopRows      int
+	mobileFit        bool
+	mobileCols       int
+	mobileRows       int
+	mobileDriverID   string
 	writeUnavailable bool
 }
 
@@ -78,6 +86,86 @@ func (c *OrcadTermConn) SetStreamID(id uint32) {
 
 func (c *OrcadTermConn) StreamID() uint32 {
 	return c.streamID.Load()
+}
+
+func (c *OrcadTermConn) SetOnMobileStateChanged(fn func()) {
+	c.mu.Lock()
+	c.onMobileState = fn
+	c.mu.Unlock()
+}
+
+// MobileOverlayState reflects the live mobile-fit hold and active mobile driver status for this PTY.
+type MobileOverlayState struct {
+	MobileFit      bool
+	MobileDriving  bool
+	DriverClientID string
+	MobileCols     int
+	MobileRows     int
+	DesktopCols    int
+	DesktopRows    int
+}
+
+func (c *OrcadTermConn) MobileState() MobileOverlayState {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return MobileOverlayState{
+		MobileFit:      c.mobileFit,
+		MobileDriving:  c.mobileDriverID != "",
+		DriverClientID: c.mobileDriverID,
+		MobileCols:     c.mobileCols,
+		MobileRows:     c.mobileRows,
+		DesktopCols:    c.desktopCols,
+		DesktopRows:    c.desktopRows,
+	}
+}
+
+// HandleMultiplexEvent processes JSON fit-override-changed and driver-changed events from terminal.multiplex.
+func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
+	var notify func()
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	changed := false
+	switch ev.Type {
+	case "fit-override-changed":
+		nextFit := ev.Mode == "mobile-fit"
+		if c.mobileFit != nextFit {
+			c.mobileFit = nextFit
+			changed = true
+		}
+		if nextFit && ev.Cols > 0 && ev.Rows > 0 && (c.mobileCols != ev.Cols || c.mobileRows != ev.Rows) {
+			c.mobileCols = ev.Cols
+			c.mobileRows = ev.Rows
+			changed = true
+		}
+		if !nextFit && (c.mobileCols != 0 || c.mobileRows != 0) {
+			c.mobileCols = 0
+			c.mobileRows = 0
+			changed = true
+		}
+	case "driver-changed":
+		nextDriver := ""
+		if ev.Driver != nil && ev.Driver.Kind == "mobile" {
+			nextDriver = ev.Driver.ClientID
+			if nextDriver == "" {
+				nextDriver = "mobile"
+			}
+		}
+		if c.mobileDriverID != nextDriver {
+			c.mobileDriverID = nextDriver
+			changed = true
+		}
+	}
+	if changed {
+		notify = c.onMobileState
+	}
+	c.mu.Unlock()
+
+	if notify != nil {
+		notify()
+	}
 }
 
 // HandleFrame processes one decoded TerminalStreamFrame from orcad.
@@ -120,8 +208,11 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		}
 
 	case orcarpc.OpSnapshotEnd:
-		// Replay any unacknowledged inputs buffered during transient disconnect.
-		c.replayPendingInputs()
+		// Flush ONLY inputs that failed locally before leaving the client (`sent == false`).
+		// Inputs already written to the wire (`sent == true`) are never blindly replayed on
+		// OpSnapshotEnd (preventing duplicate command execution across Go orcad restarts);
+		// those resend only if the same runtime explicitly sends InputAckResend.
+		c.replayUnsentInputs()
 
 	case orcarpc.OpOutput:
 		if len(frame.Payload) > 0 {
@@ -150,10 +241,18 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		if json.Unmarshal(frame.Payload, &r) == nil && r.Cols > 0 && r.Rows > 0 {
 			c.mu.Lock()
 			c.lastCols, c.lastRows = r.Cols, r.Rows
+			if c.mobileFit || c.mobileDriverID != "" {
+				c.mobileCols, c.mobileRows = r.Cols, r.Rows
+			}
 			onResize := c.onResize
+			notify := c.onMobileState
+			isMob := c.mobileFit || c.mobileDriverID != ""
 			c.mu.Unlock()
 			if onResize != nil {
 				onResize(r.Cols, r.Rows)
+			}
+			if isMob && notify != nil {
+				notify()
 			}
 		}
 
@@ -244,16 +343,38 @@ func (c *OrcadTermConn) handleInputAck(appliedSeq uint64, kind orcarpc.InputAckK
 	}
 }
 
-func (c *OrcadTermConn) replayPendingInputs() {
+func (c *OrcadTermConn) replayUnsentInputs() {
 	c.mu.Lock()
-	toResend := append([]pendingInput(nil), c.pendingInputs...)
+	var unsent []pendingInput
+	keep := c.pendingInputs[:0]
+	for _, p := range c.pendingInputs {
+		if !p.sent {
+			unsent = append(unsent, p)
+			keep = append(keep, p)
+		}
+		// Drop unacked already-sent inputs across a fresh SnapshotEnd (new stream/runtime).
+	}
+	c.pendingInputs = keep
 	c.mu.Unlock()
 	if c.sender != nil {
 		sid := c.streamID.Load()
-		for _, p := range toResend {
-			_ = c.sender.SendInput(sid, p.seq, p.data)
+		for _, p := range unsent {
+			if c.sender.SendInput(sid, p.seq, p.data) == nil {
+				c.markInputSent(p.seq)
+			}
 		}
 	}
+}
+
+func (c *OrcadTermConn) markInputSent(seq uint64) {
+	c.mu.Lock()
+	for i := range c.pendingInputs {
+		if c.pendingInputs[i].seq == seq {
+			c.pendingInputs[i].sent = true
+			break
+		}
+	}
+	c.mu.Unlock()
 }
 
 // Read blocks until output bytes arrive or Close() is called. Never returns transient WS errors.
@@ -299,6 +420,11 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 		c.mu.Unlock()
 		return 0, io.EOF
 	}
+	if c.mobileDriverID != "" {
+		// Stock Orca behavior: desktop typing is paused while phone is actively driving; click "Take back" to resume.
+		c.mu.Unlock()
+		return len(p), nil
+	}
 	c.inputSeq++
 	seq := c.inputSeq
 	if len(c.pendingInputs) >= maxPendingInputChunks {
@@ -308,13 +434,17 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 	c.mu.Unlock()
 
 	if c.sender != nil {
-		// Swallow transient WS errors; pendingInputs replays after SnapshotEnd on reconnect.
-		_ = c.sender.SendInput(c.streamID.Load(), seq, cp)
+		// Swallow transient WS errors; unsent inputs flush after SnapshotEnd on reconnect.
+		if c.sender.SendInput(c.streamID.Load(), seq, cp) == nil {
+			c.markInputSent(seq)
+		}
 	}
 	return len(p), nil
 }
 
 // Resize satisfies plugins/terminal's optional Resize(cols, rows int) error interface.
+// Passive desktop layout passes record desktopCols/desktopRows and send OpResize (never OpClaimViewport),
+// suppressing wire resizes while the PTY is held for mobile until ClaimDesktopViewport is called.
 func (c *OrcadTermConn) Resize(cols, rows int) error {
 	if cols <= 0 || rows <= 0 {
 		return nil
@@ -324,15 +454,57 @@ func (c *OrcadTermConn) Resize(cols, rows int) error {
 		c.mu.Unlock()
 		return nil
 	}
+	c.desktopCols, c.desktopRows = cols, rows
+	if c.mobileFit || c.mobileDriverID != "" {
+		c.mu.Unlock()
+		return nil
+	}
 	c.lastCols, c.lastRows = cols, rows
 	c.mu.Unlock()
 
 	if c.sender != nil {
 		sid := c.streamID.Load()
-		_ = c.sender.SendClaimViewport(sid, cols, rows)
 		_ = c.sender.SendResize(sid, cols, rows)
 	}
 	return nil
+}
+
+// ClaimDesktopViewport explicitly reclaims the PTY from mobile-fit/mobile-driver back to the Desktop window's size.
+func (c *OrcadTermConn) ClaimDesktopViewport(fallbackCols, fallbackRows int) (int, int) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return 0, 0
+	}
+	cols, rows := c.desktopCols, c.desktopRows
+	if cols <= 0 || rows <= 0 {
+		cols, rows = fallbackCols, fallbackRows
+	}
+	c.mobileFit = false
+	c.mobileDriverID = ""
+	c.mobileCols = 0
+	c.mobileRows = 0
+	if cols > 0 && rows > 0 {
+		c.lastCols, c.lastRows = cols, rows
+	}
+	onResize := c.onResize
+	notify := c.onMobileState
+	c.mu.Unlock()
+
+	if cols > 0 && rows > 0 {
+		if c.sender != nil {
+			sid := c.streamID.Load()
+			_ = c.sender.SendClaimViewport(sid, cols, rows)
+			_ = c.sender.SendResize(sid, cols, rows)
+		}
+		if onResize != nil {
+			onResize(cols, rows)
+		}
+	}
+	if notify != nil {
+		notify()
+	}
+	return cols, rows
 }
 
 // Close detaches the multiplexed stream and unblocks Read with io.EOF.

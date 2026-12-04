@@ -115,8 +115,11 @@ type SnapshotStartPayload struct {
 }
 
 type ResizedPayload struct {
-	Cols int `json:"cols"`
-	Rows int `json:"rows"`
+	Cols        int    `json:"cols"`
+	Rows        int    `json:"rows"`
+	DisplayMode string `json:"displayMode,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	Seq         uint64 `json:"seq,omitempty"`
 }
 
 type MultiplexClient struct {
@@ -186,10 +189,28 @@ func DecodeInputAck(payload []byte) InputAckKind {
 // TerminalFrameHandler receives decoded binary frames for one multiplexed terminal stream.
 type TerminalFrameHandler func(frame TerminalStreamFrame)
 
+type MultiplexDriverInfo struct {
+	Kind     string `json:"kind"`
+	ClientID string `json:"clientId,omitempty"`
+}
+
+type MultiplexStreamEvent struct {
+	Type     string               `json:"type"`
+	StreamID uint32               `json:"streamId,omitempty"`
+	Mode     string               `json:"mode,omitempty"`
+	Cols     int                  `json:"cols,omitempty"`
+	Rows     int                  `json:"rows,omitempty"`
+	Driver   *MultiplexDriverInfo `json:"driver,omitempty"`
+}
+
+// TerminalEventHandler receives JSON control events (fit-override-changed, driver-changed) on terminal.multiplex.
+type TerminalEventHandler func(ev MultiplexStreamEvent)
+
 type muxSubscription struct {
-	streamID uint32
-	req      MultiplexSubscribePayload
-	handler  TerminalFrameHandler
+	streamID     uint32
+	req          MultiplexSubscribePayload
+	handler      TerminalFrameHandler
+	eventHandler TerminalEventHandler
 }
 
 // TerminalMultiplexer coordinates Orca's `terminal.multiplex` binary stream channel
@@ -263,16 +284,27 @@ func (m *TerminalMultiplexer) EnsureStarted(ctx context.Context) error {
 			m.mu.Unlock()
 		}()
 		for raw := range events {
-			var ev struct {
-				Type string `json:"type"`
+			var ev MultiplexStreamEvent
+			if json.Unmarshal(raw, &ev) != nil {
+				continue
 			}
-			if json.Unmarshal(raw, &ev) == nil && ev.Type == "ready" {
+			switch ev.Type {
+			case "ready":
 				if !readySignaled {
 					readySignaled = true
 					close(readyCh)
 				} else {
 					// Reconnected! Replay all active stream subscriptions.
 					m.replayAll()
+				}
+			case "fit-override-changed", "driver-changed":
+				if ev.StreamID != 0 {
+					m.mu.RLock()
+					sub := m.streams[ev.StreamID]
+					m.mu.RUnlock()
+					if sub != nil && sub.eventHandler != nil {
+						sub.eventHandler(ev)
+					}
 				}
 			}
 		}
@@ -322,6 +354,18 @@ func (m *TerminalMultiplexer) Subscribe(
 	inputSessionID string,
 	handler TerminalFrameHandler,
 ) (uint32, error) {
+	return m.SubscribeWithEvents(ctx, terminalHandle, cols, rows, inputSessionID, handler, nil)
+}
+
+// SubscribeWithEvents attaches to a terminal handle and delivers both binary frames and JSON fit/driver events.
+func (m *TerminalMultiplexer) SubscribeWithEvents(
+	ctx context.Context,
+	terminalHandle string,
+	cols, rows int,
+	inputSessionID string,
+	handler TerminalFrameHandler,
+	eventHandler TerminalEventHandler,
+) (uint32, error) {
 	if err := m.EnsureStarted(ctx); err != nil {
 		return 0, err
 	}
@@ -342,9 +386,10 @@ func (m *TerminalMultiplexer) Subscribe(
 		InputSessionID: inputSessionID,
 	}
 	sub := &muxSubscription{
-		streamID: streamID,
-		req:      req,
-		handler:  handler,
+		streamID:     streamID,
+		req:          req,
+		handler:      handler,
+		eventHandler: eventHandler,
 	}
 	m.mu.Lock()
 	m.streams[streamID] = sub

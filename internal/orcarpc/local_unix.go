@@ -9,10 +9,6 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 )
 
-func dialLocalEndpoint(ctx context.Context, socketPath string) (net.Conn, error) {
-	if err := orcad.ValidateUnixSocketPath(socketPath); err != nil {
-		return nil, err
-	}
-	var d net.Dialer
-	return d.DialContext(ctx, "unix", socketPath)
+func dialLocalEndpoint(ctx context.Context, socketPath string, expected orcad.PeerExpectation) (net.Conn, error) {
+	return orcad.DialVerifiedLocalEndpoint(ctx, socketPath, expected)
 }

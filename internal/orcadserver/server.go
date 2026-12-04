@@ -1,0 +1,856 @@
+// Package orcadserver owns the native Orcad process and its RPC services.
+package orcadserver
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+const BuildVersion = orcad.GoCandidateVersion
+
+// ErrConfiguration indicates a non-retryable configuration or profile boundary refusal (exit 78).
+var ErrConfiguration = errors.New("orcad_configuration_error")
+
+type runtimeServer struct {
+	id             string
+	root           string
+	endpoint       string
+	boundEndpoint  string
+	advEndpoint    string
+	wsPort         int
+	pairingAddress string
+	cliLauncher    string
+	orcadBinary    string
+	opts           RunOptions
+
+	identMu     sync.RWMutex
+	identity    *paired.HostIdentity
+	registry    *paired.DeviceRegistry
+	dynListener *paired.DynamicListener
+	sourceGuard *paired.SourceAdmissionGuard
+
+	stagedReplies *stagedReplyStore
+	streamTokens  *streamTokenManager
+	inputSessions *inputSessionLedger
+	portForwards  *portForwardHub
+	clipboard     *clipboardUploadManager
+	orchestration *orchestrationHub
+	agentSessions *agentSessionManager
+	catalog       catalog
+	terminal      *terminals
+	mux           *multiplex
+	watches       *fileWatches
+
+	metaMu      sync.Mutex
+	runtimeMeta orcad.RuntimeMetadata
+
+	fileSavesMu sync.Mutex
+	fileSaves   map[string]*stagedFileSave
+
+	bundleCacheMu      sync.Mutex
+	bundleCacheDir     string
+	bundleCacheModNano int64
+	bundleCacheSize    int64
+	bundleCacheValid   bool
+	bundleVerdicts     map[string]bundleAssetVerdict
+
+	tabSnapVersion atomic.Int64
+	tabSubsMu      sync.Mutex
+	tabSubs        []*sessionTabSubscriber
+
+	cloneOpsMu sync.Mutex
+	cloneOps   map[string]context.CancelFunc
+}
+
+type sessionTabSubscriber struct {
+	conn     *paired.Connection
+	reqID    string
+	subID    string
+	worktree string
+	all      bool
+}
+
+// RunOptions configures candidate runtime startup, migration, and WebSocket listener behavior.
+type RunOptions struct {
+	AllowDeferredImport bool
+	ParallelDevSnapshot bool
+	ConfirmCutover      bool
+	ReclaimStaleLock    bool
+	PinnedBind          string
+	PinnedPort          int
+	PairingAddress      string
+	AllowPublic         bool
+	RefusePublic        bool
+	NoPairing           bool
+	MobilePairing       bool
+	GrantDesktopControl bool
+	HumanReadiness      bool
+	RecipeJSON          bool
+	ProjectRoot         string
+	WebClientRoot       string
+	OrcaCLIBinary       string
+	OrcadBinary         string
+}
+
+// Run starts a candidate in a dedicated Gorca profile. Once migrated,
+// subsequent launches read and persist exclusively in `root` without touching `source`.
+func Run(ctx context.Context, root, source, ptyBinary, watcherBinary string, readiness io.Writer) error {
+	parallel := os.Getenv("GORCA_PARALLEL_DEV_SNAPSHOT") == "1" || os.Getenv("GORCA_TEST_ORCA_SOURCE") != ""
+	return RunWithOptions(ctx, root, source, ptyBinary, watcherBinary, readiness, RunOptions{
+		ParallelDevSnapshot: parallel,
+	})
+}
+
+// RunWithOptions starts the Go orcad runtime with explicit migration, cutover, and listener options.
+func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary string, readiness io.Writer, opts RunOptions) error {
+	root, err := candidateRoot(root, source)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrConfiguration, err)
+	}
+	lock, err := acquireRuntimeLock(root)
+	if err != nil {
+		return fmt.Errorf("%w: acquire candidate profile lease: %v", orcad.ErrInstanceLockHeld, err)
+	}
+	defer lock.Close()
+
+	instLock, err := orcad.AcquireOrcadInstanceLock(root, BuildVersion)
+	if err != nil {
+		return err
+	}
+	defer instLock.Close()
+
+	workspaces, err := openCandidateCatalog(
+		ctx,
+		root,
+		source,
+		opts.AllowDeferredImport,
+		opts.ParallelDevSnapshot,
+		opts.ConfirmCutover && !opts.ParallelDevSnapshot,
+	)
+	if err != nil {
+		return err
+	}
+
+	ident, err := paired.LoadOrCreateHostIdentity(root)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrConfiguration, err)
+	}
+	registry, err := paired.LoadDeviceRegistry(root)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrConfiguration, err)
+	}
+	registry.SetMutationObserver(func(kind string) {
+		profile.RecordPostCutoverMutation(root, kind)
+	})
+	sourceGuard, err := paired.LoadSourceAdmissionGuard(root, opts.AllowPublic, opts.RefusePublic, opts.PairingAddress)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrConfiguration, err)
+	}
+	sourceGuard.SetMutationObserver(func(kind string) {
+		profile.RecordPostCutoverMutation(root, kind)
+	})
+	migPending := workspaces.state != nil && workspaces.state.migrationRequired
+	dynLn, err := paired.OpenHostListener(root, paired.ListenerOptions{
+		PinnedBind:            opts.PinnedBind,
+		PinnedPort:            opts.PinnedPort,
+		PairingAddress:        opts.PairingAddress,
+		AllowPublic:           opts.AllowPublic,
+		RefusePublic:          opts.RefusePublic,
+		HasNetDevices:         !migPending && registry.HasActiveNetworkDevices(),
+		EphemeralLoopbackOnly: migPending,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrConfiguration, err)
+	}
+	defer dynLn.Close()
+
+	termDir := filepath.Join(root, "terminals")
+	if err := orcad.EnsurePrivateDir(termDir); err != nil {
+		return err
+	}
+	inputLedger := newInputSessionLedger(termDir)
+
+	var terminal *terminals
+	var daemonHealth *orcad.TerminalDaemonHealth
+	if ptyBinary != "" {
+		absPty, _ := filepath.Abs(ptyBinary)
+		host, err := ptyhost.StartWithWorkerExec(ctx, opts.OrcadBinary, ptyBinary, filepath.Join(root, "native-pty"))
+		if err != nil {
+			return err
+		}
+		defer host.Close()
+		terminal = &terminals{host: host, dir: termDir, inputSessions: inputLedger}
+		daemonHealth = &orcad.TerminalDaemonHealth{
+			State:             "live",
+			OwnsFreshSessions: true,
+			PID:               host.Identity().PID,
+			EntryPath:         absPty,
+			ProtocolVersion:   68,
+		}
+	}
+
+	local, kind, err := localrpc.Listen(root)
+	if err != nil {
+		return err
+	}
+	defer local.Close()
+
+	wsPort := dynLn.Port()
+	bindHost := dynLn.BindHost()
+	localDialHost := bindHost
+	if localDialHost == "" || localDialHost == "0.0.0.0" || localDialHost == "::" {
+		localDialHost = "127.0.0.1"
+	}
+	localEndpoint := "ws://" + net.JoinHostPort(localDialHost, strconv.Itoa(wsPort))
+	boundEndpoint := "ws://" + net.JoinHostPort(bindHost, strconv.Itoa(wsPort))
+	advHost := localDialHost
+	if bindHost == "0.0.0.0" || opts.PairingAddress != "" {
+		advHost = paired.CandidateAdvertisedHost(opts.PairingAddress, bindHost)
+	}
+	advEndpoint := "ws://" + net.JoinHostPort(advHost, strconv.Itoa(wsPort))
+
+	cliLauncherPath, err := PrepareProfileCLILauncher(root, opts.OrcaCLIBinary)
+	if err != nil {
+		return fmt.Errorf("%w: prepare profile CLI launcher: %v", ErrConfiguration, err)
+	}
+
+	s := &runtimeServer{
+		id:             rand.Text(),
+		root:           root,
+		endpoint:       localEndpoint,
+		boundEndpoint:  boundEndpoint,
+		advEndpoint:    advEndpoint,
+		wsPort:         wsPort,
+		pairingAddress: strings.TrimSpace(opts.PairingAddress),
+		cliLauncher:    cliLauncherPath,
+		orcadBinary:    strings.TrimSpace(opts.OrcadBinary),
+		opts:           opts,
+		identity:       ident,
+		registry:       registry,
+		dynListener:    dynLn,
+		sourceGuard:    sourceGuard,
+		stagedReplies:  newStagedReplyStore(),
+		streamTokens:   newStreamTokenManager(),
+		inputSessions:  inputLedger,
+		clipboard:      newClipboardUploadManager(),
+		orchestration:  newOrchestrationHub(root),
+		catalog:        workspaces,
+		terminal:       terminal,
+	}
+	if terminal != nil {
+		terminal.server = s
+	}
+	s.catalog.server = s
+	s.tabSnapVersion.Store(1)
+	s.portForwards = newPortForwardHub(s)
+	s.agentSessions = newAgentSessionManager(s)
+	if opts.ProjectRoot != "" {
+		if absProj, pErr := filepath.Abs(opts.ProjectRoot); pErr == nil {
+			if st, sErr := os.Stat(absProj); sErr == nil && st.IsDir() {
+				addRaw, _ := json.Marshal(map[string]string{"path": absProj})
+				_, _ = s.catalog.dispatch(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
+			}
+		}
+	}
+	if workspaces.state != nil {
+		workspaces.state.onCutoverImported = func() {
+			s.reloadAfterCutoverImport(opts)
+		}
+	}
+	if watcherBinary != "" {
+		s.watches = &fileWatches{binary: watcherBinary, active: make(map[string]watchLease)}
+	}
+
+	auth := rand.Text()
+	pid := os.Getpid()
+	startedAtMS, ok := orcad.ProcessStartTimeMS(pid)
+	if !ok {
+		startedAtMS = time.Now().UnixMilli()
+	}
+	meta := orcad.RuntimeMetadata{
+		RuntimeID: s.id,
+		PID:       pid,
+		AuthToken: auth,
+		StartedAt: startedAtMS,
+		Transports: []orcad.RuntimeTransport{
+			{Kind: kind, Endpoint: local.Addr().String()},
+			{Kind: "websocket", Endpoint: s.endpoint},
+		},
+	}
+	meta.Transport = &meta.Transports[0]
+	s.metaMu.Lock()
+	s.runtimeMeta = meta
+	s.metaMu.Unlock()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	mux := &multiplex{
+		server:     s,
+		streams:    make(map[*paired.Connection]map[uint32]*terminalStream),
+		appliedSeq: make(map[string]uint64),
+	}
+	s.mux = mux
+	if terminal != nil {
+		go mux.routeEvents()
+		s.startAgentPresenceWatcher(ctx)
+	}
+	wsHandler := paired.NewWithRegistry(paired.ServerOptions{
+		KeyFunc:     s.currentE2EEKey,
+		Registry:    registry,
+		SourceGuard: sourceGuard,
+		Dispatch:    mux.dispatch,
+	})
+	var rootHandler http.Handler = wsHandler
+	if strings.TrimSpace(opts.WebClientRoot) != "" {
+		webRootHandle, wErr := os.OpenRoot(opts.WebClientRoot)
+		if wErr != nil {
+			return fmt.Errorf("%w: open web-client-root: %v", ErrConfiguration, wErr)
+		}
+		defer webRootHandle.Close()
+		staticFS := http.FileServer(http.FS(webRootHandle.FS()))
+		rootHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+				wsHandler.ServeHTTP(w, r)
+				return
+			}
+			staticFS.ServeHTTP(w, r)
+		})
+	}
+	httpServer := &http.Server{
+		Handler:           rootHandler,
+		ReadHeaderTimeout: 5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	defer httpServer.Close()
+	s.agentSessions.startRecovery(ctx)
+	localExit := make(chan error, 1)
+	webExit := make(chan error, 1)
+	go func() { localExit <- localrpc.Serve(ctx, local, s.id, auth, s.dispatchLocal) }()
+	go func() { webExit <- httpServer.Serve(dynLn) }()
+	if err := publishRuntimeMetadata(root, meta); err != nil {
+		return err
+	}
+	defer removeRuntimeMetadataIfOwned(root, s.id)
+
+	// Watch for graceful stop marker (.orcad-stop-request) and guard metadata ownership.
+	stopDetected := make(chan struct{}, 1)
+	go func() {
+		stopTicker := time.NewTicker(100 * time.Millisecond)
+		metaTicker := time.NewTicker(2 * time.Second)
+		defer stopTicker.Stop()
+		defer metaTicker.Stop()
+		stopPath := orcad.StopRequestPath(root)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopTicker.C:
+				if _, err := os.Stat(stopPath); err == nil {
+					_ = os.Remove(stopPath)
+					select {
+					case stopDetected <- struct{}{}:
+					default:
+					}
+					return
+				}
+			case <-metaTicker.C:
+				s.metaMu.Lock()
+				curMetaSnap := s.runtimeMeta
+				s.metaMu.Unlock()
+				if cur, err := orcad.ReadRuntimeMetadata(root); err != nil {
+					_ = publishRuntimeMetadata(root, curMetaSnap)
+				} else if cur.RuntimeID != s.id && !orcad.IsSameLiveProcess(cur.PID, cur.StartedAt) {
+					_ = publishRuntimeMetadata(root, curMetaSnap)
+				}
+			}
+		}
+	}()
+
+	if readiness != nil {
+		if err := s.emitStartupReadiness(readiness, meta.PID, daemonHealth, opts); err != nil && !errors.Is(err, os.ErrClosed) {
+			return err
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return nil
+	case <-stopDetected:
+		return nil
+	case err := <-localExit:
+		return err
+	case err := <-webExit:
+		return err
+	}
+}
+
+func (s *runtimeServer) currentE2EEKey() *ecdh.PrivateKey {
+	s.identMu.RLock()
+	defer s.identMu.RUnlock()
+	if s.identity == nil {
+		return nil
+	}
+	return s.identity.Key
+}
+
+func (s *runtimeServer) currentIdentity() *paired.HostIdentity {
+	s.identMu.RLock()
+	defer s.identMu.RUnlock()
+	return s.identity
+}
+
+func (s *runtimeServer) reloadAfterCutoverImport(opts RunOptions) {
+	if ident, err := paired.LoadOrCreateHostIdentity(s.root); err == nil {
+		s.identMu.Lock()
+		s.identity = ident
+		s.identMu.Unlock()
+	}
+	if s.registry != nil {
+		s.registry.Reload()
+	}
+	if s.sourceGuard != nil {
+		s.sourceGuard.Reload()
+	}
+	// Rebind onto 6768 (or source's imported `mobile-ws-fallback-port.json`) and widen if paired network devices exist!
+	s.rebindDynamicListener(opts, false)
+}
+
+func (s *runtimeServer) reloadAfterCutoverRollback() {
+	if ident, err := paired.LoadOrCreateHostIdentity(s.root); err == nil {
+		s.identMu.Lock()
+		s.identity = ident
+		s.identMu.Unlock()
+	}
+	if s.registry != nil {
+		s.registry.Reload()
+		s.registry.CloseAllConnections()
+	}
+	if s.sourceGuard != nil {
+		s.sourceGuard.Reload()
+	}
+	// Release port 6768 (or source's fallback port) back to an ephemeral loopback port so reopened stock Orca reclaims it!
+	s.rebindDynamicListener(s.opts, true)
+}
+
+func (s *runtimeServer) currentWSPort() int {
+	if s.dynListener != nil {
+		if p := s.dynListener.Port(); p > 0 {
+			return p
+		}
+	}
+	s.metaMu.Lock()
+	defer s.metaMu.Unlock()
+	return s.wsPort
+}
+
+func (s *runtimeServer) rebindDynamicListener(opts RunOptions, ephemeralLoopback bool) {
+	_, _ = s.rebindDynamicListenerExcluding(opts, ephemeralLoopback, false, nil)
+}
+
+func (s *runtimeServer) rebindDynamicListenerExcluding(opts RunOptions, ephemeralLoopback bool, forceNetwork bool, excludePorts []int) (int, error) {
+	if s.dynListener == nil || opts.PinnedPort > 0 {
+		return s.currentWSPort(), nil
+	}
+	hasNet := !ephemeralLoopback && (forceNetwork || (s.registry != nil && s.registry.HasActiveNetworkDevices()))
+	bindHost, wsPort, err := s.dynListener.Rebind(s.root, paired.ListenerOptions{
+		PinnedBind:            opts.PinnedBind,
+		PinnedPort:            opts.PinnedPort,
+		PairingAddress:        opts.PairingAddress,
+		AllowPublic:           opts.AllowPublic,
+		RefusePublic:          opts.RefusePublic,
+		HasNetDevices:         hasNet,
+		EphemeralLoopbackOnly: ephemeralLoopback,
+		ExcludePorts:          excludePorts,
+	})
+	if err != nil || wsPort <= 0 {
+		return s.currentWSPort(), err
+	}
+	localDialHost := bindHost
+	if localDialHost == "" || localDialHost == "0.0.0.0" || localDialHost == "::" {
+		localDialHost = "127.0.0.1"
+	}
+	localEndpoint := "ws://" + net.JoinHostPort(localDialHost, strconv.Itoa(wsPort))
+	boundEndpoint := "ws://" + net.JoinHostPort(bindHost, strconv.Itoa(wsPort))
+	advHost := localDialHost
+	if bindHost == "0.0.0.0" || opts.PairingAddress != "" {
+		advHost = paired.CandidateAdvertisedHost(opts.PairingAddress, bindHost)
+	}
+	advEndpoint := "ws://" + net.JoinHostPort(advHost, strconv.Itoa(wsPort))
+
+	s.metaMu.Lock()
+	s.wsPort = wsPort
+	s.endpoint = localEndpoint
+	s.boundEndpoint = boundEndpoint
+	s.advEndpoint = advEndpoint
+	for i := range s.runtimeMeta.Transports {
+		if s.runtimeMeta.Transports[i].Kind == "websocket" {
+			s.runtimeMeta.Transports[i].Endpoint = localEndpoint
+		}
+	}
+	metaCopy := s.runtimeMeta
+	s.metaMu.Unlock()
+	if metaCopy.RuntimeID != "" {
+		_ = publishRuntimeMetadata(s.root, metaCopy)
+	}
+	return wsPort, nil
+}
+
+func (s *runtimeServer) checkRuntimeSourceFence(exp *localrpc.ExpectedRuntimeSource) *orcarpc.RPCError {
+	if exp == nil {
+		return nil
+	}
+	if strings.TrimSpace(exp.SourceID) == "" || strings.TrimSpace(exp.RuntimeID) == "" {
+		return rpcError("bad_request", "expectedRuntimeSource requires non-empty sourceId and runtimeId")
+	}
+	if exp.RuntimeID != s.id {
+		return rpcError("runtime_source_mismatch", "Request targeted a different Orca runtime incarnation")
+	}
+	ident := s.currentIdentity()
+	if ident == nil || ident.InstallationID == "" {
+		return rpcError("runtime_source_unverifiable", "Host installation identity is unavailable")
+	}
+	if ident.InstallationID != exp.SourceID {
+		return rpcError("runtime_source_mismatch", "Request targeted a different Orca host installation")
+	}
+	return nil
+}
+
+func (s *runtimeServer) validatePairedEnvelope(principal *paired.Principal, req localrpc.Request) *orcarpc.RPCError {
+	if req.DeviceToken != "" {
+		if principal == nil || principal.CredentialKind != "" || principal.Token == "" || subtle.ConstantTimeCompare([]byte(req.DeviceToken), []byte(principal.Token)) != 1 {
+			return rpcError("unauthorized", "Device token does not match the authenticated WebSocket session")
+		}
+	}
+	if rpcErr := s.checkRuntimeSourceFence(req.ExpectedRuntimeSource); rpcErr != nil {
+		return rpcErr
+	}
+	return authorizeCallerForMethod(principal, req.Method)
+}
+
+func publishRuntimeMetadata(root string, meta orcad.RuntimeMetadata) error {
+	encoded, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	return orcad.WritePrivateFileAtomic(orcad.RuntimeMetadataPath(root), encoded)
+}
+
+func removeRuntimeMetadataIfOwned(root, runtimeID string) {
+	cur, err := orcad.ReadRuntimeMetadata(root)
+	if err == nil && cur.RuntimeID == runtimeID {
+		_ = os.Remove(orcad.RuntimeMetadataPath(root))
+	}
+}
+
+func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+	started := time.Now()
+	if rpcErr := s.checkRuntimeSourceFence(req.ExpectedRuntimeSource); rpcErr != nil {
+		s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
+		return nil, rpcErr
+	}
+	var (
+		out    any
+		rpcErr *orcarpc.RPCError
+	)
+	switch req.Method {
+	case "pairing.createOffer", "pairing.listDevices", "pairing.revokeDevice", "pairing.getDirectEndpoints", "pairing.getEndpoints", "profile.rollbackCutover":
+		out, rpcErr = s.dispatchOwnerPairing(ctx, req)
+	default:
+		out, rpcErr = s.dispatch(ctx, nil, req)
+	}
+	s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
+	return out, rpcErr
+}
+
+func (s *runtimeServer) servePairedAsync(ctx context.Context, c *paired.Connection, sem chan struct{}, payload []byte) ([]byte, error) {
+	if c == nil || sem == nil {
+		return s.servePaired(ctx, c, payload)
+	}
+	select {
+	case sem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	go func() {
+		defer func() { <-sem }()
+		resp, err := s.servePaired(c.Context(), c, payload)
+		if err == nil && len(resp) > 0 {
+			_ = c.SendText(c.Context(), resp)
+		}
+	}()
+	return nil, nil
+}
+
+func (s *runtimeServer) servePaired(ctx context.Context, c *paired.Connection, payload []byte) ([]byte, error) {
+	var req localrpc.Request
+	res := orcarpc.Response{ID: "unknown", Meta: &orcarpc.EnvelopeMeta{RuntimeID: s.id}}
+	if json.Unmarshal(payload, &req) != nil || req.ID == "" || req.Method == "" {
+		res.Error = rpcError("bad_request", "Invalid RPC request")
+		return json.Marshal(res)
+	}
+	res.ID = req.ID
+
+	var principal paired.Principal
+	if c != nil {
+		principal = c.Principal()
+	} else if pCtx, ok := paired.PrincipalFromContext(ctx); ok {
+		principal = pCtx
+	}
+
+	if rpcErr := s.validatePairedEnvelope(&principal, req); rpcErr != nil {
+		s.logRPCOutcome("paired", &principal, req.Method, req.Params, rpcErr, 0)
+		res.Error = rpcErr
+		return json.Marshal(res)
+	}
+
+	started := time.Now()
+	out, rpcErr := s.dispatch(ctx, &principal, req)
+	s.logRPCOutcome("paired", &principal, req.Method, req.Params, rpcErr, time.Since(started))
+	res.Error = rpcErr
+	if rpcErr == nil {
+		var err error
+		res.Result, err = json.Marshal(out)
+		if err != nil {
+			return nil, err
+		}
+		res.OK = true
+	}
+	serialized, err := json.Marshal(res)
+	if err != nil {
+		return nil, err
+	}
+	if res.OK && s.stagedReplies != nil {
+		if replacement, staged := s.stagedReplies.maybeStageOversizeResponse(req.ID, s.id, principal, serialized, res.Result); staged {
+			return replacement, nil
+		}
+	}
+	return serialized, nil
+}
+
+func (s *runtimeServer) resolveRelayExecutable() (string, error) {
+	if s.orcadBinary != "" {
+		return s.orcadBinary, nil
+	}
+	if envBin := strings.TrimSpace(os.Getenv("GORCA_ORCAD_BIN")); envBin != "" {
+		return envBin, nil
+	}
+	return os.Executable()
+}
+
+func (s *runtimeServer) emitStartupReadiness(w io.Writer, pid int, daemonHealth *orcad.TerminalDaemonHealth, opts RunOptions) error {
+	var pairingURL string
+	if !opts.NoPairing && (opts.RecipeJSON || opts.MobilePairing || opts.GrantDesktopControl || opts.HumanReadiness) {
+		scope := "runtime"
+		if opts.MobilePairing {
+			scope = "mobile"
+		}
+		reach := "network"
+		if s.dynListener != nil && s.dynListener.BindHost() == "127.0.0.1" && !opts.MobilePairing {
+			reach = "this-computer"
+		}
+		var desc *orcarpc.HostDescriptor
+		pubB64 := ""
+		if ident := s.currentIdentity(); ident != nil {
+			cp := ident.Descriptor
+			desc = &cp
+			pubB64 = ident.PublicKeyB64
+		}
+		if offer, err := s.registry.CreateOffer(paired.CreateOfferRequest{
+			Scope:               scope,
+			Reach:               reach,
+			GrantDesktopControl: opts.GrantDesktopControl,
+		}, s.advEndpoint, pubB64, desc); err == nil {
+			pairingURL = offer.PairingURL
+		}
+	}
+	if opts.RecipeJSON {
+		payload := map[string]any{
+			"type":               "orca_recipe_ready",
+			"schemaVersion":      1,
+			"runtimeId":          s.id,
+			"endpoint":           s.endpoint,
+			"boundEndpoint":      s.boundEndpoint,
+			"advertisedEndpoint": s.advEndpoint,
+			"projectRoot":        opts.ProjectRoot,
+			"pairingUrl":         pairingURL,
+		}
+		return json.NewEncoder(w).Encode(payload)
+	}
+	if opts.HumanReadiness {
+		_, err := fmt.Fprintf(w, "Orca server ready (%s) at %s\n", BuildVersion, s.advEndpoint)
+		if err == nil && pairingURL != "" {
+			_, err = fmt.Fprintf(w, "Pairing URL: %s\n", pairingURL)
+		}
+		return err
+	}
+	return json.NewEncoder(w).Encode(orcad.Readiness{
+		Type:               "orca_server_ready",
+		SchemaVersion:      1,
+		RuntimeID:          s.id,
+		Endpoint:           s.endpoint,
+		BoundEndpoint:      s.boundEndpoint,
+		AdvertisedEndpoint: s.advEndpoint,
+		Health: &orcad.OrcadHealth{
+			PID:            pid,
+			BuildVersion:   BuildVersion,
+			TerminalDaemon: daemonHealth,
+		},
+	})
+}
+
+func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError) {
+	if req.Method == "status.get" {
+		return s.buildRuntimeStatus(principal, req.Params), nil
+	}
+	if out, rpcErr, handled := s.dispatchPairedSelfAndMobileExtras(ctx, principal, req); handled {
+		return out, rpcErr
+	}
+	switch req.Method {
+	case "profile.discoverRoots", "profile.previewImport", "profile.runImport", "profile.list", "profile.setActive":
+		return s.catalog.dispatchProfile(ctx, req)
+	case "settings.get", "settings.update":
+		return s.catalog.dispatchSettings(ctx, req)
+	case "repo.list", "repo.add", "repo.rm", "worktree.list", "worktree.show", "worktree.activate", "worktree.archive", "worktree.restore", "worktree.set":
+		return s.catalog.dispatch(ctx, req)
+	case "session.tabs.list", "session.tabs.listAll", "session.tabs.activate", "session.tabs.close", "session.tabs.closeLifecycle", "session.tabs.createTerminal", "session.tabs.createBrowser", "session.tabs.updateBrowser":
+		return s.catalog.dispatchTabsCtx(ctx, req)
+	case "files.read", "files.readDir", "files.write", "files.writeIfUnchanged", "files.createFile", "files.createDir", "files.searchPaths", "files.resolveTerminalPath":
+		return s.catalog.dispatchFiles(ctx, req)
+	case "files.watch", "files.unwatch":
+		return nil, rpcError("runtime_error", req.Method+" requires a streaming WebSocket session")
+	case "git.status":
+		return s.catalog.dispatchGitStatus(ctx, req)
+	case "terminal.create", "terminal.list", "terminal.show", "terminal.send", "terminal.close", "terminal.resize", "terminal.read", "terminal.wait":
+		return s.terminal.dispatch(ctx, principal, req, s.catalog)
+	case "terminal.multiplex", "terminal.subscribe", "session.tabs.subscribe", "session.tabs.subscribeAll", "runtime.clientEvents.subscribe":
+		return nil, rpcError("runtime_error", req.Method+" requires a streaming WebSocket session")
+	case "runtime.clientCapabilities.update", "terminal.unsubscribe":
+		return map[string]any{"ok": true}, nil
+	}
+
+	if strings.HasPrefix(req.Method, "clipboard.") && s.clipboard != nil {
+		out, rpcErr := s.clipboard.dispatch(principal, req)
+		return out, rpcErr
+	}
+	if out, rpcErr, handled := s.catalog.dispatchFilesExtra(ctx, req); handled {
+		return out, rpcErr
+	}
+	if out, rpcErr, handled := s.catalog.dispatchGitExtra(ctx, principal, req); handled {
+		return out, rpcErr
+	}
+	if out, rpcErr, handled := s.catalog.dispatchWorkspaceExtras(ctx, req); handled {
+		return out, rpcErr
+	}
+	if out, rpcErr, handled := s.dispatchOrchestration(ctx, principal, req); handled {
+		return out, rpcErr
+	}
+	if s.agentSessions != nil {
+		if out, rpcErr, handled := s.agentSessions.dispatch(ctx, principal, req); handled {
+			return out, rpcErr
+		}
+	}
+	if out, rpcErr, handled := s.dispatchRemainingDomains(ctx, principal, req); handled {
+		return out, rpcErr
+	}
+	return nil, rpcError("method_not_found", "Unknown method: "+req.Method)
+}
+
+func statusPlatformName() string {
+	if runtime.GOOS == "windows" {
+		return "win32"
+	}
+	return runtime.GOOS
+}
+
+func rpcError(code, message string) *orcarpc.RPCError {
+	return &orcarpc.RPCError{Code: code, Message: message}
+}
+
+func candidateRoot(root, source string) (string, error) {
+	if root == "" {
+		return "", errors.New("orcad: candidate profile path is required")
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(root))
+	if err != nil {
+		return "", fmt.Errorf("orcad: candidate parent must exist: %w", err)
+	}
+	root = filepath.Join(parent, filepath.Base(root))
+	if strings.TrimSpace(source) != "" {
+		resolvedSrc, sErr := filepath.EvalSymlinks(source)
+		if sErr != nil {
+			return "", sErr
+		}
+		resolvedSrc, sErr = filepath.Abs(resolvedSrc)
+		if sErr != nil {
+			return "", sErr
+		}
+		if pathsOverlap(root, resolvedSrc) || pathsOverlap(resolvedSrc, root) {
+			return "", errors.New("orcad: candidate must not overlap the Orca profile")
+		}
+	} else if roots, _, dErr := profile.DiscoverOrcaRoots(""); dErr == nil {
+		for _, r := range roots {
+			if pathsOverlap(root, r.Path) || pathsOverlap(r.Path, root) {
+				return "", errors.New("orcad: candidate must not overlap an installed Orca profile")
+			}
+		}
+	}
+	created := false
+	if _, statErr := os.Lstat(root); errors.Is(statErr, os.ErrNotExist) {
+		created = true
+	}
+	if err := orcad.EnsurePrivateDir(root); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o700) {
+		return "", errors.New("orcad: candidate profile must be a private, non-symlink directory")
+	}
+	marker := filepath.Join(root, ".gorca-go-orcad")
+	if created {
+		if err := orcad.WritePrivateFileAtomic(marker, []byte("gorca-go-orcad\n")); err != nil {
+			return "", err
+		}
+	} else {
+		info, err := os.Lstat(marker)
+		if err != nil || !info.Mode().IsRegular() {
+			return "", errors.New("orcad: existing directory is not a Gorca Go candidate profile")
+		}
+	}
+	return root, nil
+}
+
+func pathsOverlap(dir, other string) bool {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		dir, other = strings.ToLower(dir), strings.ToLower(other)
+	}
+	rel, err := filepath.Rel(dir, other)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}

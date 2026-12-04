@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
 
 	"github.com/coder/websocket"
 )
@@ -24,6 +25,7 @@ const (
 
 type WSClientConfig struct {
 	Endpoint           string
+	ResolveEndpoint    func() string
 	DeviceToken        string
 	PinnedDesktopPub   []byte
 	ClientCapabilities []string
@@ -139,9 +141,15 @@ func (c *WSClient) Close() error {
 }
 
 func (c *WSClient) dialAndHandshake(ctx context.Context, legacyCipher bool) (*websocket.Conn, *ClientE2EEV2Session, error) {
-	conn, _, err := websocket.Dial(ctx, c.cfg.Endpoint, nil)
+	endpoint := c.cfg.Endpoint
+	if c.cfg.ResolveEndpoint != nil {
+		if dynamicEP := strings.TrimSpace(c.cfg.ResolveEndpoint()); dynamicEP != "" {
+			endpoint = dynamicEP
+		}
+	}
+	conn, _, err := websocket.Dial(ctx, endpoint, nil)
 	if err != nil {
-		return nil, nil, fmt.Errorf("orcarpc/ws: dial %s: %w", c.cfg.Endpoint, err)
+		return nil, nil, fmt.Errorf("orcarpc/ws: dial %s: %w", endpoint, err)
 	}
 	conn.SetReadLimit(wsReadLimitBytes)
 
@@ -268,22 +276,27 @@ func (c *WSClient) dialAndStart(ctx context.Context) error {
 	connCtx, connCancel := context.WithCancel(c.ctx)
 
 	c.mu.Lock()
+	if c.ctx.Err() != nil {
+		c.mu.Unlock()
+		connCancel()
+		_ = conn.CloseNow()
+		return c.ctx.Err()
+	}
 	c.conn = conn
 	c.writeCh = writeCh
 	c.connected = true
 	c.connEpoch++
 	epoch := c.connEpoch
+	c.wg.Add(2)
 	c.mu.Unlock()
 
 	// Single serialized writer goroutine: guarantees monotonic E2EE v2 counter across text & binary!
-	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
 		c.writerLoop(connCtx, conn, sess, writeCh)
 	}()
 
 	// Reader + heartbeat + auto-reconnect supervisor goroutine.
-	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
 		defer connCancel()
@@ -351,6 +364,17 @@ func (c *WSClient) readerLoop(ctx context.Context, conn *websocket.Conn, sess *C
 				readErr = err
 				break
 			}
+			if kind, inflated, isCompressed, cErr := InflateCompressedFrame(pt); isCompressed {
+				if cErr != nil {
+					readErr = cErr
+					break
+				}
+				if kind == CompressedKindText {
+					c.dispatchText(string(inflated))
+					continue
+				}
+				pt = inflated
+			}
 			c.mu.RLock()
 			bh := c.binaryHandler
 			c.mu.RUnlock()
@@ -391,9 +415,29 @@ func (c *WSClient) readerLoop(ctx context.Context, conn *websocket.Conn, sess *C
 	}
 
 	// Auto-reconnect with exponential backoff unless client was closed.
-	if c.ctx.Err() == nil {
-		go c.reconnectLoop()
+	c.mu.Lock()
+	canReconnect := c.ctx.Err() == nil
+	if canReconnect {
+		c.wg.Add(1)
 	}
+	c.mu.Unlock()
+	if canReconnect {
+		go func() {
+			defer c.wg.Done()
+			c.reconnectLoop()
+		}()
+	}
+}
+
+func isPermanentAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "device_revoked") ||
+		strings.Contains(msg, "unauthorized") ||
+		strings.Contains(msg, "bad_proof") ||
+		strings.Contains(msg, "desktop public key mismatch")
 }
 
 func (c *WSClient) reconnectLoop() {
@@ -412,6 +456,9 @@ func (c *WSClient) reconnectLoop() {
 		cancel()
 		if err == nil {
 			c.replaySubscriptions()
+			return
+		}
+		if isPermanentAuthError(err) {
 			return
 		}
 		wait *= 2
@@ -549,6 +596,24 @@ func (c *WSClient) Call(ctx context.Context, method string, params any, out any)
 			return errors.New("orcarpc/ws: client closed")
 		}
 		if !resp.OK {
+			if resp.Error != nil && resp.Error.Code == "reply_staged" && method != "rpc.readStagedReply" {
+				env, sErr := c.fetchStagedReply(ctx, id, resp.Error.Data)
+				if sErr != nil {
+					return sErr
+				}
+				if !env.OK {
+					if env.Error != nil {
+						return env.Error
+					}
+					return fmt.Errorf("orcarpc/ws: staged %s failed", method)
+				}
+				if out != nil && len(env.Result) > 0 {
+					if err := json.Unmarshal(env.Result, out); err != nil {
+						return fmt.Errorf("orcarpc/ws: decode staged %s result: %w", method, err)
+					}
+				}
+				return nil
+			}
 			if resp.Error != nil {
 				return resp.Error
 			}
@@ -639,4 +704,41 @@ func DecodeBase64Key32(b64 string) ([]byte, error) {
 		return nil, fmt.Errorf("expected 32-byte key, got %d", len(b))
 	}
 	return b, nil
+}
+
+func (c *WSClient) fetchStagedReply(ctx context.Context, expectedID string, errData json.RawMessage) (Response, error) {
+	var meta struct {
+		ReplyID string `json:"replyId"`
+		Length  int    `json:"length"`
+	}
+	if err := json.Unmarshal(errData, &meta); err != nil || meta.ReplyID == "" || meta.Length <= 0 {
+		return Response{}, errors.New("orcarpc/ws: malformed reply_staged metadata")
+	}
+	var sb strings.Builder
+	if meta.Length < 64*1024*1024 {
+		sb.Grow(meta.Length)
+	}
+	offset := 0
+	for offset < meta.Length {
+		var part struct {
+			Text string `json:"text"`
+		}
+		if err := c.Call(ctx, "rpc.readStagedReply", map[string]any{
+			"replyId": meta.ReplyID,
+			"offset":  offset,
+		}, &part); err != nil {
+			return Response{}, err
+		}
+		partUnits := len(utf16.Encode([]rune(part.Text)))
+		if partUnits == 0 || offset+partUnits > meta.Length {
+			return Response{}, errors.New("orcarpc/ws: invalid staged reply part length")
+		}
+		sb.WriteString(part.Text)
+		offset += partUnits
+	}
+	var env Response
+	if err := json.Unmarshal([]byte(sb.String()), &env); err != nil || env.Keepalive || env.ID != expectedID {
+		return Response{}, errors.New("orcarpc/ws: invalid reassembled staged reply envelope")
+	}
+	return env, nil
 }

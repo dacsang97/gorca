@@ -1,0 +1,508 @@
+package orcadserver
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]`)
+
+type terminals struct {
+	server        *runtimeServer
+	host          *ptyhost.Client
+	dir           string
+	inputSessions *inputSessionLedger
+	mu            sync.Mutex
+}
+
+func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, req localrpc.Request, cat catalog) (any, *orcarpc.RPCError) {
+	if t == nil {
+		return nil, rpcError("runtime_error", "Native terminal host is not configured")
+	}
+	var p struct {
+		orcarpc.TerminalCreateParams
+		Terminal       string `json:"terminal"`
+		Text           string `json:"text"`
+		Enter          bool   `json:"enter"`
+		Interrupt      bool   `json:"interrupt"`
+		Screen         bool   `json:"screen"`
+		ScrollbackRows int    `json:"scrollbackRows"`
+		Condition      string `json:"condition"`
+		For            string `json:"for"`
+		TimeoutMS      int    `json:"timeoutMs"`
+		InputSequence  *struct {
+			SessionID string `json:"sessionId"`
+			Seq       uint64 `json:"seq"`
+		} `json:"inputSequence"`
+		Client *struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+		} `json:"client"`
+	}
+	if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
+		return nil, rpcError("invalid_argument", "Invalid terminal parameters")
+	}
+
+	if req.Method == "terminal.wait" {
+		cond := p.Condition
+		if cond == "" {
+			cond = p.For
+		}
+		return t.waitTerminal(ctx, p.Terminal, cond, p.TimeoutMS)
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if req.Method == "terminal.create" {
+		cwd, worktreeID := p.Cwd, strings.TrimPrefix(p.Worktree, "id:")
+		if strings.HasPrefix(p.Worktree, "path:") {
+			cwd = strings.TrimPrefix(p.Worktree, "path:")
+			worktreeID = ""
+		} else if !strings.HasPrefix(p.Worktree, "id:") && filepath.IsAbs(p.Worktree) {
+			cwd = p.Worktree
+			worktreeID = ""
+		} else if worktreeID != "" {
+			w, rpcErr := cat.resolveWorktree(ctx, worktreeID)
+			if rpcErr != nil {
+				return nil, rpcErr
+			}
+			worktreeID = w.ID
+			if cwd == "" {
+				cwd = w.Path
+			}
+		}
+		if cwd == "" {
+			return nil, rpcError("invalid_argument", "A local worktree or absolute cwd is required")
+		}
+		if st, err := os.Stat(cwd); err != nil || !st.IsDir() || !filepath.IsAbs(cwd) {
+			return nil, rpcError("invalid_argument", "Terminal cwd is not an accessible local directory")
+		}
+		cols, rows := p.Cols, p.Rows
+		if cols <= 0 || cols > 1000 {
+			cols = 80
+		}
+		if rows <= 0 || rows > 500 {
+			rows = 24
+		}
+		handle := "term_" + rand.Text()
+		envMap := make(map[string]string, len(p.Env)+8)
+		var envToDelete []string
+		if t.server != nil {
+			instID := ""
+			if ident := t.server.currentIdentity(); ident != nil {
+				instID = ident.InstallationID
+			}
+			var baseEnv map[string]string
+			baseEnv, envToDelete = BuildChildProcessEnv(ChildEnvParams{
+				UserDataRoot:   t.server.root,
+				LauncherPath:   t.server.cliLauncher,
+				InstallationID: instID,
+				RuntimeID:      t.server.id,
+				TerminalHandle: handle,
+				WorktreeID:     worktreeID,
+				ShellOverride:  p.Shell,
+				ExtraEnv:       p.Env,
+			})
+			for k, v := range baseEnv {
+				envMap[k] = v
+			}
+		} else {
+			for k, v := range p.Env {
+				envMap[k] = v
+			}
+			envMap["ORCA_TERMINAL_HANDLE"] = handle
+		}
+		_ = envToDelete
+
+		launchAg := normalizeAgentSlug(firstNonempty(p.LaunchAgent, classifyAgentFromArgs(p.Command, p.Command)))
+		record := orcarpc.TerminalInfo{
+			Handle:        handle,
+			PtyID:         handle,
+			TabID:         p.TabID,
+			LeafID:        firstNonempty(p.LeafID, p.TabID),
+			Cwd:           cwd,
+			WorktreeID:    worktreeID,
+			Title:         p.Title,
+			Shell:         p.Shell,
+			Command:       p.Command,
+			LaunchAgent:   launchAg,
+			AgentIdentity: launchAg,
+			Connected:     true,
+		}
+		path := filepath.Join(t.dir, handle+".json")
+		initialBytes, _ := json.Marshal(record)
+		if err := orcad.WritePrivateFileAtomic(path, initialBytes); err != nil {
+			return nil, rpcError("runtime_error", "Could not save terminal identity")
+		}
+
+		res, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{
+			SessionID:     handle,
+			CWD:           cwd,
+			Cols:          uint16(cols),
+			Rows:          uint16(rows),
+			ShellOverride: p.Shell,
+			Command:       p.Command,
+			LaunchAgent:   launchAg,
+			Env:           envMap,
+		})
+		if err != nil {
+			if t.server != nil {
+				t.server.logDiag("pty_error", map[string]any{
+					"op":     "CreateOrAttach",
+					"handle": handle,
+					"cwd":    cwd,
+					"error":  err.Error(),
+				})
+			}
+			if ctx.Err() == nil {
+				if _, rejected := err.(*ptyhost.RPCError); rejected {
+					_ = os.Remove(path)
+				}
+			}
+			return nil, ptyFailure(err)
+		}
+		record.IncarnationID = res.IncarnationID
+		record.PID = res.PID
+		record.PIDStartIdentity = res.PIDStartIdentity
+		if res.PID != nil && *res.PID > 0 {
+			if startedMS, ok := orcad.ProcessStartTimeMS(int(*res.PID)); ok {
+				record.StartedAtMS = startedMS
+			}
+		}
+		if updatedBytes, err := json.Marshal(record); err == nil {
+			_ = orcad.WritePrivateFileAtomic(path, updatedBytes)
+		}
+		return map[string]any{"terminal": record}, nil
+	}
+
+	sessions, err := t.host.ListSessions(ctx)
+	if err != nil {
+		if t.server != nil {
+			t.server.logDiag("pty_error", map[string]any{
+				"op":     "ListSessions",
+				"method": req.Method,
+				"error":  err.Error(),
+			})
+		}
+		return nil, ptyFailure(err)
+	}
+	if req.Method == "terminal.list" {
+		items := []orcarpc.TerminalInfo{}
+		aliveIDs := make(map[string]bool, len(sessions.Sessions))
+		wantWT := strings.TrimPrefix(p.Worktree, "id:")
+		for _, session := range sessions.Sessions {
+			if session.IsAlive {
+				aliveIDs[session.SessionID] = true
+			}
+			if record, ok := t.record(session); ok && (wantWT == "" || record.WorktreeID == wantWT) {
+				items = append(items, record)
+			}
+		}
+		if entries, rErr := os.ReadDir(t.dir); rErr == nil {
+			for _, ent := range entries {
+				name := ent.Name()
+				if strings.HasPrefix(name, "term_") && strings.HasSuffix(name, ".json") {
+					id := strings.TrimSuffix(name, ".json")
+					if !aliveIDs[id] {
+						_ = os.Remove(filepath.Join(t.dir, name))
+					}
+				}
+			}
+		}
+		return map[string]any{"terminals": items, "total": len(items)}, nil
+	}
+	for _, session := range sessions.Sessions {
+		if !session.IsAlive || session.SessionID != p.Terminal {
+			continue
+		}
+		if record, ok := t.record(session); ok {
+			switch req.Method {
+			case "terminal.show":
+				return map[string]any{"terminal": record}, nil
+			case "terminal.send":
+				payloadSHA := computeTerminalInputSHA(p.Text, p.Enter, p.Interrupt)
+				if p.InputSequence != nil {
+					if principal == nil {
+						if pCtx, hasP := paired.PrincipalFromContext(ctx); hasP {
+							principal = &pCtx
+						}
+					}
+					if principal == nil || principal.Scope != "mobile" || t.inputSessions == nil || (p.Client != nil && p.Client.Type != "" && p.Client.Type != "mobile") {
+						return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": false, "bytesWritten": 0}}, nil
+					}
+					prevRec, alreadyApplied, allowed := t.inputSessions.checkBeforeWrite(
+						p.InputSequence.SessionID,
+						p.InputSequence.Seq,
+						principal.DeviceID,
+						record,
+						payloadSHA,
+					)
+					if !allowed {
+						return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": false, "bytesWritten": 0}}, nil
+					}
+					if alreadyApplied {
+						return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": true, "bytesWritten": prevRec.BytesWritten, "deduplicated": true}}, nil
+					}
+				}
+				suffix := ""
+				if p.Enter {
+					suffix += "\r"
+				}
+				if p.Interrupt {
+					suffix += "\x03"
+				}
+				combinedPayload := p.Text + suffix
+				bytesWritten := len(combinedPayload)
+				if combinedPayload != "" {
+					if err := t.host.Write(ctx, session.SessionID, combinedPayload); err != nil {
+						if p.InputSequence != nil && t.inputSessions != nil {
+							// Ambiguous delivery: mark seq as delivery-unknown & block session so retry NEVER double-writes!
+							t.inputSessions.recordDeliveryUnknown(p.InputSequence.SessionID, p.InputSequence.Seq, payloadSHA)
+							return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": false, "bytesWritten": 0}}, nil
+						}
+						return nil, ptyFailure(err)
+					}
+				}
+				if p.InputSequence != nil && t.inputSessions != nil {
+					t.inputSessions.recordApplied(p.InputSequence.SessionID, p.InputSequence.Seq, payloadSHA, bytesWritten)
+				}
+				if t.server != nil && t.server.mux != nil {
+					clientType := ""
+					clientID := ""
+					if p.Client != nil {
+						clientType = p.Client.Type
+						clientID = p.Client.ID
+					}
+					if isMobileCaller(principal, clientType) {
+						t.server.mux.markMobileActor(ctx, session.SessionID, resolveMobileClientID(principal, clientID))
+					}
+				}
+				return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": true, "bytesWritten": bytesWritten}}, nil
+			case "terminal.resize":
+				if p.Cols <= 0 || p.Cols > 1000 || p.Rows <= 0 || p.Rows > 500 {
+					return nil, rpcError("invalid_argument", "Invalid terminal dimensions")
+				}
+				if err := t.host.Resize(ctx, session.SessionID, uint16(p.Cols), uint16(p.Rows)); err != nil {
+					return nil, ptyFailure(err)
+				}
+				if t.server != nil && t.server.mux != nil {
+					go t.server.mux.notifyTerminalResized(context.Background(), session.SessionID, p.Cols, p.Rows, "terminal-resize")
+				}
+				return map[string]any{"resized": true, "cols": p.Cols, "rows": p.Rows}, nil
+			case "terminal.read":
+				return t.readTerminalSnapshot(ctx, record, p.Screen, p.ScrollbackRows)
+			case "terminal.close":
+				if t.server != nil {
+					if raw, sErr := t.host.Snapshot(ctx, session.SessionID, 2000); sErr == nil {
+						var snap struct {
+							ScrollbackANSI string `json:"scrollbackAnsi"`
+							SnapshotANSI   string `json:"snapshotAnsi"`
+						}
+						if json.Unmarshal(raw, &snap) == nil && (snap.ScrollbackANSI != "" || snap.SnapshotANSI != "") {
+							histDir := filepath.Join(t.server.root, "terminal-history")
+							_ = orcad.EnsurePrivateDir(histDir)
+							_ = orcad.WritePrivateFileAtomic(filepath.Join(histDir, session.SessionID+".txt"), []byte(snap.ScrollbackANSI+snap.SnapshotANSI))
+						}
+					}
+				}
+				if err := t.host.Kill(ctx, session.SessionID); err != nil {
+					return nil, ptyFailure(err)
+				}
+				if t.server != nil && t.server.mux != nil {
+					t.server.mux.clearTerminalMobileState(session.SessionID)
+				}
+				_ = os.Remove(filepath.Join(t.dir, session.SessionID+".json"))
+				if t.server != nil && record.WorktreeID != "" && !strings.HasPrefix(req.ID, "tab-close-") {
+					wt := record.WorktreeID
+					go t.server.broadcastSessionTabsUpdated(wt)
+				}
+				return map[string]any{"close": map[string]any{"handle": record.Handle, "closed": true}}, nil
+			}
+		}
+	}
+	return nil, rpcError("terminal_not_found", "Terminal not found")
+}
+
+func (t *terminals) readTerminalSnapshot(ctx context.Context, record orcarpc.TerminalInfo, screenOnly bool, scrollbackRows int) (any, *orcarpc.RPCError) {
+	if screenOnly {
+		var proj struct {
+			Snapshot struct {
+				Cols              int    `json:"cols"`
+				Rows              int    `json:"rows"`
+				OutputSequence    uint64 `json:"outputSequence"`
+				VisibleProjection struct {
+					Lines []string `json:"lines"`
+				} `json:"visibleProjection"`
+			} `json:"snapshot"`
+		}
+		err := t.host.Call(ctx, "getSnapshot", struct {
+			SessionID         string `json:"sessionId"`
+			VisibleProjection bool   `json:"visibleProjection"`
+		}{record.PtyID, true}, &proj)
+		if err != nil {
+			return nil, ptyFailure(err)
+		}
+		return map[string]any{
+			"terminal": map[string]any{
+				"handle": record.Handle,
+				"ptyId":  record.PtyID,
+				"pid":    record.PID,
+				"source": "screen",
+				"cols":   proj.Snapshot.Cols,
+				"rows":   proj.Snapshot.Rows,
+				"seq":    proj.Snapshot.OutputSequence,
+				"tail":   proj.Snapshot.VisibleProjection.Lines,
+			},
+		}, nil
+	}
+	if scrollbackRows <= 0 {
+		scrollbackRows = 2000
+	}
+	raw, err := t.host.Snapshot(ctx, record.PtyID, scrollbackRows)
+	if err != nil {
+		return nil, ptyFailure(err)
+	}
+	var snap struct {
+		SnapshotANSI   string `json:"snapshotAnsi"`
+		ScrollbackANSI string `json:"scrollbackAnsi"`
+		Cols           int    `json:"cols"`
+		Rows           int    `json:"rows"`
+		OutputSequence uint64 `json:"outputSequence"`
+	}
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return nil, rpcError("runtime_error", "Invalid terminal snapshot")
+	}
+	combined := snap.ScrollbackANSI + snap.SnapshotANSI
+	plain := ansiEscapePattern.ReplaceAllString(combined, "")
+	plain = strings.ReplaceAll(plain, "\r\n", "\n")
+	plain = strings.ReplaceAll(plain, "\r", "\n")
+	rawLines := strings.Split(plain, "\n")
+	lines := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		lines = append(lines, strings.TrimRight(line, " "))
+	}
+	return map[string]any{
+		"terminal": map[string]any{
+			"handle": record.Handle,
+			"ptyId":  record.PtyID,
+			"pid":    record.PID,
+			"source": "headless",
+			"cols":   snap.Cols,
+			"rows":   snap.Rows,
+			"seq":    snap.OutputSequence,
+			"tail":   lines,
+		},
+	}, nil
+}
+
+func (t *terminals) waitTerminal(ctx context.Context, handle, condition string, timeoutMS int) (any, *orcarpc.RPCError) {
+	if handle == "" {
+		return nil, rpcError("invalid_argument", "Missing terminal handle")
+	}
+	if timeoutMS <= 0 || timeoutMS > 300_000 {
+		timeoutMS = 15_000
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		sessions, err := t.host.ListSessions(waitCtx)
+		if err != nil {
+			return nil, ptyFailure(err)
+		}
+		alive := false
+		for _, s := range sessions.Sessions {
+			if s.SessionID == handle && s.IsAlive {
+				alive = true
+				break
+			}
+		}
+		if !alive {
+			w := map[string]any{"satisfied": true, "status": "exited"}
+			return map[string]any{"wait": w, "satisfied": true, "status": "exited"}, nil
+		}
+		if condition == "ready" || condition == "prompt" || condition == "idle" {
+			w := map[string]any{"satisfied": true, "status": "ready"}
+			return map[string]any{"wait": w, "satisfied": true, "status": "ready"}, nil
+		}
+		select {
+		case <-waitCtx.Done():
+			w := map[string]any{"satisfied": false, "status": "timeout"}
+			return map[string]any{"wait": w, "satisfied": false, "status": "timeout"}, nil
+		case <-ticker.C:
+		}
+	}
+}
+
+func (t *terminals) record(session ptyhost.Session) (orcarpc.TerminalInfo, bool) {
+	var record orcarpc.TerminalInfo
+	if !session.IsAlive || !strings.HasPrefix(session.SessionID, "term_") || strings.ContainsAny(session.SessionID, `/\`) {
+		return record, false
+	}
+	b, err := os.ReadFile(filepath.Join(t.dir, session.SessionID+".json"))
+	if err != nil || json.Unmarshal(b, &record) != nil || record.Handle != session.SessionID {
+		return record, false
+	}
+	// Verify incarnation and OS PID+CreationTime continuity across Go orcad restarts.
+	if record.IncarnationID != "" && session.IncarnationID != "" && record.IncarnationID != session.IncarnationID {
+		return record, false
+	}
+	if record.PID != nil && session.PID != nil && *record.PID != *session.PID {
+		return record, false
+	}
+	if record.PID != nil && *record.PID > 0 && record.StartedAtMS > 0 {
+		if !orcad.IsSameLiveProcess(int(*record.PID), record.StartedAtMS) {
+			return record, false
+		}
+	}
+	record.IncarnationID = session.IncarnationID
+	if session.PID != nil {
+		record.PID = session.PID
+	}
+	if session.CWD != nil && *session.CWD != "" {
+		record.Cwd = *session.CWD
+	}
+	if strings.TrimSpace(session.LastTitle) != "" {
+		record.Title = strings.TrimSpace(session.LastTitle)
+	}
+	record.Connected = true
+	if det := resolveLiveTerminalAgent(session, record); det != nil && det.AgentType != "" {
+		record.AgentIdentity = det.AgentType
+	}
+	return record, true
+}
+
+func ptyFailure(err error) *orcarpc.RPCError {
+	return rpcError("runtime_error", "Native terminal host: "+err.Error())
+}
+
+func (t *terminals) lookupLiveRecord(ctx context.Context, handle string) (orcarpc.TerminalInfo, *orcarpc.RPCError) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sessions, err := t.host.ListSessions(ctx)
+	if err != nil {
+		return orcarpc.TerminalInfo{}, ptyFailure(err)
+	}
+	for _, s := range sessions.Sessions {
+		if s.IsAlive && s.SessionID == handle {
+			if rec, ok := t.record(s); ok {
+				return rec, nil
+			}
+		}
+	}
+	return orcarpc.TerminalInfo{}, rpcError("terminal_not_found", "Terminal not found")
+}

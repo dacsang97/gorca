@@ -1,0 +1,2533 @@
+package orcadserver
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+const (
+	maxDiffSideBytes       = 10 << 20
+	remoteDiffBudgetBytes  = 3500 << 10
+	maxClipboardUploadConc = 8
+	maxClipboardBytes      = 20 << 20
+)
+
+type clipboardUploadEntry struct {
+	expectedB64Len int
+	receivedB64Len int
+	fileName       string
+	mobileDeviceID string
+	chunks         []string
+	expiresAt      time.Time
+}
+
+type clipboardUploadManager struct {
+	mu      sync.Mutex
+	uploads map[string]*clipboardUploadEntry
+}
+
+func newClipboardUploadManager() *clipboardUploadManager {
+	return &clipboardUploadManager{uploads: make(map[string]*clipboardUploadEntry)}
+}
+
+func (m *clipboardUploadManager) pruneLocked(now time.Time) {
+	for id, u := range m.uploads {
+		if !now.Before(u.expiresAt) {
+			delete(m.uploads, id)
+		}
+	}
+}
+
+func (m *clipboardUploadManager) dispatch(principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError) {
+	callerMobileID := ""
+	if principal != nil && principal.Scope == "mobile" {
+		callerMobileID = strings.TrimSpace(principal.DeviceID)
+		if callerMobileID == "" {
+			return nil, rpcError("unauthorized", "Clipboard image upload requires an authenticated mobile client")
+		}
+	}
+	switch req.Method {
+	case "clipboard.saveImageAsTempFile":
+		var p struct {
+			ContentBase64 string `json:"contentBase64"`
+			DataBase64    string `json:"dataBase64"`
+			FileName      string `json:"fileName"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid clipboard image payload")
+		}
+		rawB64 := firstNonempty(p.ContentBase64, p.DataBase64)
+		if rawB64 == "" {
+			return nil, rpcError("invalid_argument", "contentBase64 is required")
+		}
+		decoded, err := base64.StdEncoding.DecodeString(rawB64)
+		if err != nil || len(decoded) == 0 || len(decoded) > maxClipboardBytes {
+			return nil, rpcError("invalid_argument", "Invalid or oversized base64 clipboard image")
+		}
+		saved, err := saveTempClipboardImage(decoded, p.FileName)
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error())
+		}
+		return saved, nil
+
+	case "clipboard.startImageUpload":
+		var p struct {
+			ExpectedBase64Length int    `json:"expectedBase64Length"`
+			TotalBytes           int    `json:"totalBytes"`
+			ByteLength           int    `json:"byteLength"`
+			FileName             string `json:"fileName"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid startImageUpload parameters")
+		}
+		exp := p.ExpectedBase64Length
+		rawBytes := p.TotalBytes
+		if rawBytes <= 0 {
+			rawBytes = p.ByteLength
+		}
+		if exp <= 0 && rawBytes > 0 {
+			exp = ((rawBytes + 2) / 3) * 4
+		}
+		if exp <= 0 || exp > ((maxClipboardBytes+2)/3)*4 {
+			return nil, rpcError("invalid_argument", "expectedBase64Length is out of range")
+		}
+		now := time.Now()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.pruneLocked(now)
+		if len(m.uploads) >= maxClipboardUploadConc {
+			return nil, rpcError("runtime_error", "Too many clipboard image uploads are in progress")
+		}
+		id, err := orcad.NewUUIDv4()
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error())
+		}
+		m.uploads[id] = &clipboardUploadEntry{
+			expectedB64Len: exp,
+			fileName:       p.FileName,
+			mobileDeviceID: callerMobileID,
+			expiresAt:      now.Add(5 * time.Minute),
+		}
+		return map[string]any{"uploadId": id}, nil
+
+	case "clipboard.appendImageUploadChunk":
+		var p struct {
+			UploadID      string `json:"uploadId"`
+			Offset        int    `json:"offset"`
+			ContentBase64 string `json:"contentBase64"`
+			DataBase64    string `json:"dataBase64"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.UploadID == "" {
+			return nil, rpcError("invalid_argument", "uploadId is required")
+		}
+		chunk := firstNonempty(p.ContentBase64, p.DataBase64)
+		now := time.Now()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.pruneLocked(now)
+		u := m.uploads[p.UploadID]
+		if u == nil || (callerMobileID != "" && u.mobileDeviceID != callerMobileID) {
+			return nil, rpcError("runtime_error", "Clipboard image upload was not found")
+		}
+		if p.Offset != u.receivedB64Len {
+			return nil, rpcError("runtime_error", "Clipboard image chunk offset is out of order")
+		}
+		next := u.receivedB64Len + len(chunk)
+		if next > u.expectedB64Len {
+			return nil, rpcError("runtime_error", "Clipboard image upload exceeded expected size")
+		}
+		u.chunks = append(u.chunks, chunk)
+		u.receivedB64Len = next
+		u.expiresAt = now.Add(5 * time.Minute)
+		return map[string]any{"receivedBase64Length": u.receivedB64Len}, nil
+
+	case "clipboard.commitImageUpload":
+		var p struct {
+			UploadID string `json:"uploadId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.UploadID == "" {
+			return nil, rpcError("invalid_argument", "uploadId is required")
+		}
+		now := time.Now()
+		m.mu.Lock()
+		m.pruneLocked(now)
+		u := m.uploads[p.UploadID]
+		if u == nil || (callerMobileID != "" && u.mobileDeviceID != callerMobileID) {
+			m.mu.Unlock()
+			return nil, rpcError("runtime_error", "Clipboard image upload was not found")
+		}
+		delete(m.uploads, p.UploadID)
+		m.mu.Unlock()
+		if u.receivedB64Len != u.expectedB64Len {
+			return nil, rpcError("runtime_error", "Clipboard image upload is incomplete")
+		}
+		decoded, err := base64.StdEncoding.DecodeString(strings.Join(u.chunks, ""))
+		if err != nil || len(decoded) == 0 || len(decoded) > maxClipboardBytes {
+			return nil, rpcError("invalid_argument", "Invalid base64 image data")
+		}
+		saved, err := saveTempClipboardImage(decoded, u.fileName)
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error())
+		}
+		return saved, nil
+
+	case "clipboard.abortImageUpload":
+		var p struct {
+			UploadID string `json:"uploadId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.UploadID == "" {
+			return nil, rpcError("invalid_argument", "uploadId is required")
+		}
+		m.mu.Lock()
+		u := m.uploads[p.UploadID]
+		if u != nil && callerMobileID != "" && u.mobileDeviceID != callerMobileID {
+			m.mu.Unlock()
+			return nil, rpcError("runtime_error", "Clipboard image upload was not found")
+		}
+		delete(m.uploads, p.UploadID)
+		m.mu.Unlock()
+		return map[string]any{"aborted": true}, nil
+	}
+	return nil, rpcError("method_not_found", "Unknown clipboard method: "+req.Method)
+}
+
+func saveTempClipboardImage(data []byte, fileName string) (string, error) {
+	dir := filepath.Join(os.TempDir(), "gorca-clipboard-images")
+	if err := orcad.EnsurePrivateDir(dir); err != nil {
+		return "", err
+	}
+	ext := ".png"
+	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
+		ext = ".jpg"
+	} else if len(data) >= 4 && string(data[:4]) == "GIF8" {
+		ext = ".gif"
+	} else if e := strings.ToLower(filepath.Ext(fileName)); e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".gif" || e == ".webp" {
+		ext = e
+	}
+	id, err := orcad.NewUUIDv4()
+	if err != nil {
+		return "", err
+	}
+	dst := filepath.Join(dir, "clipboard-"+id+ext)
+	if err := orcad.WritePrivateFileAtomic(dst, data); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
+// ---------- Extended Files Domain ----------
+
+func normalizeSafeRelPath(raw string, allowDot bool) (string, bool) {
+	rel := strings.ReplaceAll(strings.TrimSpace(raw), `\`, `/`)
+	rel = strings.TrimPrefix(rel, "./")
+	if rel == "" {
+		if allowDot {
+			return ".", true
+		}
+		return "", false
+	}
+	if !fs.ValidPath(rel) || (!allowDot && rel == ".") || (len(rel) >= 2 && rel[1] == ':') {
+		return "", false
+	}
+	return rel, true
+}
+
+func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	switch req.Method {
+	case "files.list", "files.listAll", "files.listMarkdownDocuments":
+		var p struct {
+			Worktree       string `json:"worktree"`
+			MaxResults     int    `json:"maxResults"`
+			IncludeIgnored bool   `json:"includeIgnored"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		maxItems := p.MaxResults
+		if maxItems <= 0 || maxItems > 5000 {
+			maxItems = 2000
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		root, err := os.OpenRoot(tree.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		onlyMD := req.Method == "files.listMarkdownDocuments"
+		type fileRow struct {
+			Name         string `json:"name"`
+			Path         string `json:"path"`
+			RelativePath string `json:"relativePath"`
+			IsDirectory  bool   `json:"isDirectory"`
+		}
+		var files []fileRow
+		var paths []string
+		truncated := false
+		_ = fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || relPath == "." {
+				return nil
+			}
+			if ctx.Err() != nil {
+				return fs.SkipAll
+			}
+			if d.IsDir() {
+				if !p.IncludeIgnored && slices.Contains(defaultWatcherIgnoreDirs, d.Name()) {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if onlyMD && !strings.EqualFold(filepath.Ext(relPath), ".md") && !strings.EqualFold(filepath.Ext(relPath), ".mdx") {
+				return nil
+			}
+			if len(files) >= maxItems {
+				truncated = true
+				return fs.SkipAll
+			}
+			files = append(files, fileRow{
+				Name:         d.Name(),
+				Path:         relPath,
+				RelativePath: relPath,
+				IsDirectory:  false,
+			})
+			paths = append(paths, relPath)
+			return nil
+		})
+		if files == nil {
+			files = []fileRow{}
+			paths = []string{}
+		}
+		return map[string]any{
+			"files":     files,
+			"entries":   files,
+			"paths":     paths,
+			"truncated": truncated,
+		}, nil, true
+
+	case "files.stat":
+		var p struct {
+			Worktree     string `json:"worktree"`
+			RelativePath string `json:"relativePath"`
+			Path         string `json:"path"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree and relativePath are required"), true
+		}
+		rel, ok := normalizeSafeRelPath(firstNonempty(p.RelativePath, p.Path), true)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		root, err := os.OpenRoot(tree.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		nativeRel := filepath.FromSlash(rel)
+		lst, lErr := root.Lstat(nativeRel)
+		if lErr != nil {
+			if errors.Is(lErr, fs.ErrNotExist) {
+				return map[string]any{"exists": false, "isFile": false, "isDirectory": false, "isSymlink": false, "size": 0, "mtimeMs": 0}, nil, true
+			}
+			return nil, fileFailure(lErr), true
+		}
+		isLink := lst.Mode()&os.ModeSymlink != 0
+		st := lst
+		if isLink {
+			if targetSt, tErr := root.Stat(nativeRel); tErr == nil {
+				st = targetSt
+			}
+		}
+		return map[string]any{
+			"exists":      true,
+			"isFile":      st.Mode().IsRegular(),
+			"isDirectory": st.IsDir(),
+			"isSymlink":   isLink,
+			"size":        st.Size(),
+			"mtimeMs":     st.ModTime().UnixMilli(),
+		}, nil, true
+
+	case "files.pathsExist":
+		var p struct {
+			Worktree      string   `json:"worktree"`
+			RelativePaths []string `json:"relativePaths"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		root, err := os.OpenRoot(tree.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		existing := []string{}
+		existsMap := make(map[string]bool, len(p.RelativePaths))
+		for _, rp := range p.RelativePaths {
+			rel, ok := normalizeSafeRelPath(rp, true)
+			if !ok {
+				existsMap[rp] = false
+				continue
+			}
+			_, sErr := root.Stat(filepath.FromSlash(rel))
+			okStat := sErr == nil
+			existsMap[rp] = okStat
+			if okStat {
+				existing = append(existing, rp)
+			}
+		}
+		return map[string]any{"existingPaths": existing, "existsByPath": existsMap}, nil, true
+
+	case "files.readPreview", "files.readDocPreview":
+		var p struct {
+			Worktree     string `json:"worktree"`
+			RelativePath string `json:"relativePath"`
+			Path         string `json:"path"`
+			MaxBytes     int    `json:"maxBytes"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree and relativePath are required"), true
+		}
+		rel, ok := normalizeSafeRelPath(firstNonempty(p.RelativePath, p.Path), false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		maxB := p.MaxBytes
+		if maxB <= 0 || maxB > maxFilePreviewBytes {
+			maxB = maxFilePreviewBytes
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		root, err := os.OpenRoot(tree.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		nativeRel := filepath.FromSlash(rel)
+		st, err := root.Stat(nativeRel)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		if !st.Mode().IsRegular() {
+			return nil, rpcError("runtime_error", "not_a_file"), true
+		}
+		f, err := root.Open(nativeRel)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer f.Close()
+		b, err := io.ReadAll(io.LimitReader(f, int64(maxB)+1))
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		isBin := bytes.IndexByte(b, 0) != -1
+		trunc := len(b) > maxB
+		if trunc {
+			b = b[:maxB]
+		}
+		sum := sha256.Sum256(b)
+		content := ""
+		if !isBin {
+			content = strings.ToValidUTF8(string(b), "\ufffd")
+		}
+		return map[string]any{
+			"worktree":     tree.ID,
+			"relativePath": rel,
+			"content":      content,
+			"byteLength":   st.Size(),
+			"size":         st.Size(),
+			"truncated":    trunc,
+			"isBinary":     isBin,
+			"snapshot":     hex.EncodeToString(sum[:]),
+			"mtimeMs":      st.ModTime().UnixMilli(),
+		}, nil, true
+
+	case "files.readChunk", "files.readDocPreviewChunk":
+		var p struct {
+			Worktree     string `json:"worktree"`
+			RelativePath string `json:"relativePath"`
+			Path         string `json:"path"`
+			Offset       int64  `json:"offset"`
+			Length       int    `json:"length"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.Offset < 0 {
+			return nil, rpcError("invalid_argument", "Invalid readChunk arguments"), true
+		}
+		rel, ok := normalizeSafeRelPath(firstNonempty(p.RelativePath, p.Path), false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		length := p.Length
+		if length <= 0 || length > (1<<20) {
+			length = 256 << 10
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		root, err := os.OpenRoot(tree.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		f, err := root.Open(filepath.FromSlash(rel))
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		if !st.Mode().IsRegular() {
+			return nil, rpcError("runtime_error", "not_a_file"), true
+		}
+		buf := make([]byte, length)
+		n, rErr := f.ReadAt(buf, p.Offset)
+		if rErr != nil && !errors.Is(rErr, io.EOF) {
+			return nil, fileFailure(rErr), true
+		}
+		chunk := buf[:n]
+		sum := sha256.Sum256(chunk)
+		return map[string]any{
+			"content":    strings.ToValidUTF8(string(chunk), "\ufffd"),
+			"offset":     p.Offset,
+			"bytesRead":  n,
+			"totalBytes": st.Size(),
+			"eof":        p.Offset+int64(n) >= st.Size(),
+			"snapshot":   hex.EncodeToString(sum[:]),
+		}, nil, true
+
+	case "files.readChatImage":
+		var p struct {
+			Worktree string `json:"worktree"`
+			Path     string `json:"path"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.Path == "" {
+			return nil, rpcError("invalid_argument", "worktree and path are required"), true
+		}
+		rel, ok := normalizeSafeRelPath(p.Path, false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		root, err := os.OpenRoot(tree.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		f, err := root.Open(filepath.FromSlash(rel))
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer f.Close()
+		b, err := io.ReadAll(io.LimitReader(f, (8<<20)+1))
+		if err != nil || len(b) > (8<<20) {
+			return nil, rpcError("runtime_error", "Image unavailable or exceeds size limit"), true
+		}
+		mime := "application/octet-stream"
+		switch strings.ToLower(filepath.Ext(rel)) {
+		case ".png":
+			mime = "image/png"
+		case ".jpg", ".jpeg":
+			mime = "image/jpeg"
+		case ".gif":
+			mime = "image/gif"
+		case ".webp":
+			mime = "image/webp"
+		}
+		return map[string]any{
+			"contentBase64": base64.StdEncoding.EncodeToString(b),
+			"mimeType":      mime,
+			"byteLength":    len(b),
+		}, nil, true
+
+	case "files.writeBase64", "files.writeBase64Chunk":
+		var p struct {
+			Worktree      string `json:"worktree"`
+			RelativePath  string `json:"relativePath"`
+			ContentBase64 string `json:"contentBase64"`
+			Append        bool   `json:"append"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "Invalid writeBase64 arguments"), true
+		}
+		rel, ok := normalizeSafeRelPath(p.RelativePath, false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		decoded, err := base64.StdEncoding.DecodeString(p.ContentBase64)
+		if err != nil {
+			return nil, rpcError("invalid_argument", "Invalid base64 payload"), true
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		root, err := os.OpenRoot(tree.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		if parent := pathParentSlash(rel); parent != "" {
+			if err := mkdirAllInRoot(root, parent); err != nil {
+				return nil, fileFailure(err), true
+			}
+		}
+		flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+		if req.Method == "files.writeBase64Chunk" && p.Append {
+			flags = os.O_WRONLY | os.O_CREATE | os.O_APPEND
+		}
+		wf, err := root.OpenFile(filepath.FromSlash(rel), flags, 0o644)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		_, wErr := wf.Write(decoded)
+		cErr := wf.Close()
+		if wErr != nil {
+			return nil, fileFailure(wErr), true
+		}
+		if cErr != nil {
+			return nil, fileFailure(cErr), true
+		}
+		c.noteWorkspaceMutated()
+		return map[string]any{"ok": true, "written": true}, nil, true
+
+	case "files.createDirNoClobber":
+		var p struct {
+			Worktree     string `json:"worktree"`
+			RelativePath string `json:"relativePath"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "Invalid createDirNoClobber arguments"), true
+		}
+		rel, ok := normalizeSafeRelPath(p.RelativePath, false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		root, err := os.OpenRoot(tree.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		if parent := pathParentSlash(rel); parent != "" {
+			if err := mkdirAllInRoot(root, parent); err != nil {
+				return nil, fileFailure(err), true
+			}
+		}
+		if err := root.Mkdir(filepath.FromSlash(rel), 0o755); err != nil {
+			return nil, fileFailure(err), true
+		}
+		c.noteWorkspaceMutated()
+		return map[string]any{"ok": true}, nil, true
+
+	case "files.rename", "files.commitUpload", "files.replaceWithUpload":
+		var p struct {
+			Worktree          string `json:"worktree"`
+			OldRelativePath   string `json:"oldRelativePath"`
+			NewRelativePath   string `json:"newRelativePath"`
+			TempRelativePath  string `json:"tempRelativePath"`
+			FinalRelativePath string `json:"finalRelativePath"`
+			FromPath          string `json:"fromPath"`
+			ToPath            string `json:"toPath"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "Invalid rename arguments"), true
+		}
+		srcRel, ok1 := normalizeSafeRelPath(firstNonempty(p.OldRelativePath, p.TempRelativePath, p.FromPath), false)
+		dstRel, ok2 := normalizeSafeRelPath(firstNonempty(p.NewRelativePath, p.FinalRelativePath, p.ToPath), false)
+		if !ok1 || !ok2 {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		root, err := os.OpenRoot(tree.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		if parent := pathParentSlash(dstRel); parent != "" {
+			if err := mkdirAllInRoot(root, parent); err != nil {
+				return nil, fileFailure(err), true
+			}
+		}
+		if err := root.Rename(filepath.FromSlash(srcRel), filepath.FromSlash(dstRel)); err != nil {
+			return nil, fileFailure(err), true
+		}
+		c.noteWorkspaceMutated()
+		return map[string]any{"ok": true, "path": dstRel}, nil, true
+
+	case "files.copy":
+		var p struct {
+			Worktree                string `json:"worktree"`
+			SourceRelativePath      string `json:"sourceRelativePath"`
+			DestinationRelativePath string `json:"destinationRelativePath"`
+			SourcePath              string `json:"sourcePath"`
+			DestinationPath         string `json:"destinationPath"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "Invalid copy arguments"), true
+		}
+		srcRel, ok1 := normalizeSafeRelPath(firstNonempty(p.SourceRelativePath, p.SourcePath), false)
+		dstRel, ok2 := normalizeSafeRelPath(firstNonempty(p.DestinationRelativePath, p.DestinationPath), false)
+		if !ok1 || !ok2 {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		root, err := os.OpenRoot(tree.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		if err := copyInRootRecursive(root, srcRel, dstRel); err != nil {
+			return nil, fileFailure(err), true
+		}
+		c.noteWorkspaceMutated()
+		return map[string]any{"ok": true, "path": dstRel}, nil, true
+
+	case "files.delete":
+		var p struct {
+			Worktree     string `json:"worktree"`
+			RelativePath string `json:"relativePath"`
+			Path         string `json:"path"`
+			Recursive    *bool  `json:"recursive"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "Invalid delete arguments"), true
+		}
+		rel, ok := normalizeSafeRelPath(firstNonempty(p.RelativePath, p.Path), false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		root, err := os.OpenRoot(tree.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		rec := p.Recursive == nil || *p.Recursive
+		if err := removeInRoot(root, rel, rec); err != nil {
+			return nil, fileFailure(err), true
+		}
+		c.noteWorkspaceMutated()
+		return map[string]any{"ok": true}, nil, true
+
+	case "files.search":
+		return c.dispatchFileContentSearch(ctx, req)
+
+	case "files.browseServerDir":
+		var p struct {
+			Path         string `json:"path"`
+			MarkGitRepos bool   `json:"markGitRepos"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		target := strings.TrimSpace(p.Path)
+		if target == "" {
+			if home, err := os.UserHomeDir(); err == nil {
+				target = home
+			} else {
+				target = "."
+			}
+		}
+		abs, err := filepath.Abs(target)
+		if err != nil {
+			return nil, rpcError("invalid_argument", "Invalid directory path"), true
+		}
+		ents, err := os.ReadDir(abs)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		type serverEntry struct {
+			Name        string `json:"name"`
+			Path        string `json:"path"`
+			IsDirectory bool   `json:"isDirectory"`
+			IsGitRepo   bool   `json:"isGitRepo,omitempty"`
+		}
+		out := make([]serverEntry, 0, min(len(ents), 500))
+		for i, e := range ents {
+			if i >= 500 {
+				break
+			}
+			full := filepath.Join(abs, e.Name())
+			isDir := e.IsDir()
+			if e.Type()&fs.ModeSymlink != 0 {
+				if st, sErr := os.Stat(full); sErr == nil {
+					isDir = st.IsDir()
+				}
+			}
+			isGit := false
+			if isDir && p.MarkGitRepos {
+				if _, gErr := os.Stat(filepath.Join(full, ".git")); gErr == nil {
+					isGit = true
+				}
+			}
+			out = append(out, serverEntry{Name: e.Name(), Path: full, IsDirectory: isDir, IsGitRepo: isGit})
+		}
+		return map[string]any{"path": abs, "entries": out}, nil, true
+
+	case "files.formatText":
+		var p struct {
+			Content string `json:"content"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		return map[string]any{"content": p.Content, "formatted": false}, nil, true
+
+	case "files.open", "files.openDiff":
+		var p struct {
+			Worktree     string `json:"worktree"`
+			RelativePath string `json:"relativePath"`
+			Staged       bool   `json:"staged"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.RelativePath == "" {
+			return nil, rpcError("invalid_argument", "worktree and relativePath are required"), true
+		}
+		rel, ok := normalizeSafeRelPath(p.RelativePath, false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{"ok": true, "worktree": tree.ID, "relativePath": rel, "staged": p.Staged}, nil, true
+	}
+	return nil, nil, false
+}
+
+func copyInRootRecursive(root *os.Root, srcSlash, dstSlash string) error {
+	srcNative := filepath.FromSlash(srcSlash)
+	st, err := root.Stat(srcNative)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() {
+		f, err := root.Open(srcNative)
+		if err != nil {
+			return err
+		}
+		data, rErr := io.ReadAll(io.LimitReader(f, (64<<20)+1))
+		_ = f.Close()
+		if rErr != nil {
+			return rErr
+		}
+		if len(data) > (64 << 20) {
+			return errors.New("file exceeds 64 MiB copy limit")
+		}
+		if parent := pathParentSlash(dstSlash); parent != "" {
+			if err := mkdirAllInRoot(root, parent); err != nil {
+				return err
+			}
+		}
+		wf, err := root.OpenFile(filepath.FromSlash(dstSlash), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, st.Mode().Perm())
+		if err != nil {
+			return err
+		}
+		_, wErr := wf.Write(data)
+		cErr := wf.Close()
+		if wErr != nil {
+			return wErr
+		}
+		return cErr
+	}
+	if err := mkdirAllInRoot(root, dstSlash); err != nil {
+		return err
+	}
+	entries, err := fs.ReadDir(root.FS(), srcSlash)
+	if err != nil {
+		return err
+	}
+	for _, ent := range entries {
+		if err := copyInRootRecursive(root, srcSlash+"/"+ent.Name(), dstSlash+"/"+ent.Name()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func removeInRoot(root *os.Root, relSlash string, recursive bool) error {
+	nativeRel := filepath.FromSlash(relSlash)
+	st, err := root.Lstat(nativeRel)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return root.Remove(nativeRel)
+	}
+	if !recursive {
+		return root.Remove(nativeRel)
+	}
+	var dirs []string
+	var files []string
+	err = fs.WalkDir(root.FS(), relSlash, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return wErr
+		}
+		if d.IsDir() && d.Type()&fs.ModeSymlink == 0 {
+			dirs = append(dirs, p)
+		} else {
+			files = append(files, p)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for _, fp := range files {
+		if rErr := root.Remove(filepath.FromSlash(fp)); rErr != nil && !errors.Is(rErr, fs.ErrNotExist) {
+			return rErr
+		}
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if rErr := root.Remove(filepath.FromSlash(dirs[i])); rErr != nil && !errors.Is(rErr, fs.ErrNotExist) {
+			return rErr
+		}
+	}
+	return nil
+}
+
+func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	var p struct {
+		Worktree      string `json:"worktree"`
+		Query         string `json:"query"`
+		CaseSensitive bool   `json:"caseSensitive"`
+		WholeWord     bool   `json:"wholeWord"`
+		UseRegex      bool   `json:"useRegex"`
+		Regex         bool   `json:"regex"`
+		MaxResults    int    `json:"maxResults"`
+	}
+	if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+		return nil, rpcError("invalid_argument", "worktree is required"), true
+	}
+	if strings.TrimSpace(p.Query) == "" {
+		return map[string]any{"files": []any{}, "matches": []any{}, "truncated": false}, nil, true
+	}
+	maxRes := p.MaxResults
+	if maxRes <= 0 || maxRes > 2000 {
+		maxRes = 200
+	}
+	tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+	if rpcErr != nil {
+		return nil, rpcErr, true
+	}
+	root, err := os.OpenRoot(tree.Path)
+	if err != nil {
+		return nil, fileFailure(err), true
+	}
+	defer root.Close()
+
+	pattern := p.Query
+	if !(p.UseRegex || p.Regex) {
+		pattern = regexp.QuoteMeta(pattern)
+	}
+	if p.WholeWord {
+		pattern = `\b` + pattern + `\b`
+	}
+	if !p.CaseSensitive {
+		pattern = `(?i)` + pattern
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, rpcError("invalid_argument", "Invalid search pattern: "+err.Error()), true
+	}
+
+	type lineMatch struct {
+		Line        int    `json:"line"`
+		Column      int    `json:"column"`
+		LineContent string `json:"lineContent"`
+	}
+	type fileGroup struct {
+		RelativePath string      `json:"relativePath"`
+		FilePath     string      `json:"filePath"`
+		Matches      []lineMatch `json:"matches"`
+	}
+	type flatMatch struct {
+		File   string `json:"file"`
+		Line   int    `json:"line"`
+		Column int    `json:"column"`
+		Text   string `json:"text"`
+	}
+	var groups []fileGroup
+	var flat []flatMatch
+	total := 0
+	truncated := false
+
+	_ = fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || relPath == "." {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return fs.SkipAll
+		}
+		if d.IsDir() {
+			if slices.Contains(defaultWatcherIgnoreDirs, d.Name()) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		f, oErr := root.Open(filepath.FromSlash(relPath))
+		if oErr != nil {
+			return nil
+		}
+		data, rErr := io.ReadAll(io.LimitReader(f, maxFilePreviewBytes+1))
+		_ = f.Close()
+		if rErr != nil || len(data) > maxFilePreviewBytes || bytes.IndexByte(data, 0) != -1 {
+			return nil
+		}
+		var fMatches []lineMatch
+		sc := bufio.NewScanner(bytes.NewReader(data))
+		lineNo := 0
+		for sc.Scan() {
+			lineNo++
+			line := sc.Text()
+			loc := re.FindStringIndex(line)
+			if loc == nil {
+				continue
+			}
+			if total >= maxRes {
+				truncated = true
+				return fs.SkipAll
+			}
+			col := utf8.RuneCountInString(line[:loc[0]]) + 1
+			trimmed := line
+			if len(trimmed) > 500 {
+				trimmed = trimmed[:500]
+			}
+			fMatches = append(fMatches, lineMatch{Line: lineNo, Column: col, LineContent: trimmed})
+			flat = append(flat, flatMatch{File: relPath, Line: lineNo, Column: col, Text: trimmed})
+			total++
+		}
+		if len(fMatches) > 0 {
+			groups = append(groups, fileGroup{
+				RelativePath: relPath,
+				FilePath:     relPath,
+				Matches:      fMatches,
+			})
+		}
+		return nil
+	})
+	if groups == nil {
+		groups = []fileGroup{}
+	}
+	if flat == nil {
+		flat = []flatMatch{}
+	}
+	return map[string]any{
+		"files":        groups,
+		"matches":      flat,
+		"totalMatches": total,
+		"truncated":    truncated,
+	}, nil, true
+}
+
+// ---------- Extended Git Domain ----------
+
+func runGitCommand(ctx context.Context, cwd string, timeout time.Duration, args ...string) ([]byte, []byte, error) {
+	gCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	fullArgs := append([]string{"--no-optional-locks", "-C", cwd}, args...)
+	cmd := exec.CommandContext(gCtx, "git", fullArgs...)
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	orcad.HideConsoleWindow(cmd)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stdout.Bytes(), stderr.Bytes(), err
+}
+
+func readGitBlobOrEmpty(ctx context.Context, cwd, spec string) ([]byte, bool, bool) {
+	out, _, err := runGitCommand(ctx, cwd, 8*time.Second, "cat-file", "-p", spec)
+	if err != nil {
+		return nil, false, false
+	}
+	if len(out) > maxDiffSideBytes {
+		return nil, false, true
+	}
+	return out, bytes.IndexByte(out, 0) != -1, false
+}
+
+func buildGitDiffPayload(orig []byte, origBin, origLarge bool, mod []byte, modBin, modLarge bool, remoteCall bool) map[string]any {
+	if origLarge || modLarge {
+		return map[string]any{
+			"kind":             "binary",
+			"originalContent":  "",
+			"modifiedContent":  "",
+			"originalIsBinary": true,
+			"modifiedIsBinary": true,
+			"tooLarge":         true,
+			"sizeBytes":        len(orig) + len(mod),
+		}
+	}
+	if origBin || modBin {
+		return map[string]any{
+			"kind":             "binary",
+			"originalContent":  "",
+			"modifiedContent":  "",
+			"originalIsBinary": origBin,
+			"modifiedIsBinary": modBin,
+			"sizeBytes":        len(orig) + len(mod),
+		}
+	}
+	if remoteCall && len(orig)+len(mod) > remoteDiffBudgetBytes {
+		return map[string]any{
+			"kind":                  "binary",
+			"originalContent":       "",
+			"modifiedContent":       "",
+			"originalIsBinary":      false,
+			"modifiedIsBinary":      true,
+			"tooLargeForConnection": true,
+			"sizeBytes":             len(orig) + len(mod),
+		}
+	}
+	origStr := strings.ToValidUTF8(string(orig), "\ufffd")
+	modStr := strings.ToValidUTF8(string(mod), "\ufffd")
+	return map[string]any{
+		"kind":             "text",
+		"originalContent":  origStr,
+		"modifiedContent":  modStr,
+		"original":         origStr,
+		"modified":         modStr,
+		"originalIsBinary": false,
+		"modifiedIsBinary": false,
+		"isBinary":         false,
+		"sizeBytes":        len(orig) + len(mod),
+	}
+}
+
+func isSafeGitRefOrArg(s string) bool {
+	s = strings.TrimSpace(s)
+	return s != "" && !strings.HasPrefix(s, "-") && !strings.ContainsRune(s, 0)
+}
+
+func (c catalog) resolveGitWorktreePath(ctx context.Context, rawSelector string) (orcarpc.WorktreeInfo, *orcarpc.RPCError) {
+	w, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(rawSelector, "id:"))
+	if rpcErr != nil {
+		return orcarpc.WorktreeInfo{}, rpcErr
+	}
+	for _, r := range c.currentRepos() {
+		if r.ID == w.RepoID && r.Kind == "folder" {
+			return orcarpc.WorktreeInfo{}, rpcError("runtime_error", "Workspace is not a Git worktree")
+		}
+	}
+	if strings.HasPrefix(w.ID, "folder:") {
+		return orcarpc.WorktreeInfo{}, rpcError("runtime_error", "Workspace is not a Git worktree")
+	}
+	return w, nil
+}
+
+func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	isRemote := principal != nil
+	switch req.Method {
+	case "git.diff":
+		var p struct {
+			Worktree           string `json:"worktree"`
+			FilePath           string `json:"filePath"`
+			OldPath            string `json:"oldPath"`
+			Staged             bool   `json:"staged"`
+			CompareAgainstHead bool   `json:"compareAgainstHead"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.FilePath == "" {
+			return nil, rpcError("invalid_argument", "worktree and filePath are required"), true
+		}
+		rel, ok := normalizeSafeRelPath(p.FilePath, false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		oldRel := rel
+		if p.OldPath != "" {
+			if cleanOld, okOld := normalizeSafeRelPath(p.OldPath, false); okOld {
+				oldRel = cleanOld
+			}
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		var origBytes, modBytes []byte
+		var origBin, origLarge, modBin, modLarge bool
+		if p.Staged {
+			origBytes, origBin, origLarge = readGitBlobOrEmpty(ctx, w.Path, "HEAD:"+oldRel)
+			modBytes, modBin, modLarge = readGitBlobOrEmpty(ctx, w.Path, ":0:"+rel)
+		} else {
+			if p.CompareAgainstHead {
+				origBytes, origBin, origLarge = readGitBlobOrEmpty(ctx, w.Path, "HEAD:"+oldRel)
+			} else {
+				origBytes, origBin, origLarge = readGitBlobOrEmpty(ctx, w.Path, ":0:"+oldRel)
+				if origBytes == nil && !origLarge {
+					origBytes, origBin, origLarge = readGitBlobOrEmpty(ctx, w.Path, "HEAD:"+oldRel)
+				}
+			}
+			if root, rErr := os.OpenRoot(w.Path); rErr == nil {
+				if f, oErr := root.Open(filepath.FromSlash(rel)); oErr == nil {
+					b, _ := io.ReadAll(io.LimitReader(f, maxDiffSideBytes+1))
+					_ = f.Close()
+					if len(b) > maxDiffSideBytes {
+						modLarge = true
+					} else {
+						modBytes = b
+						modBin = bytes.IndexByte(b, 0) != -1
+					}
+				}
+				_ = root.Close()
+			}
+		}
+		return buildGitDiffPayload(origBytes, origBin, origLarge, modBytes, modBin, modLarge, isRemote), nil, true
+
+	case "git.branchCompare":
+		var p struct {
+			Worktree string `json:"worktree"`
+			BaseRef  string `json:"baseRef"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || strings.TrimSpace(p.BaseRef) == "" {
+			return nil, rpcError("invalid_argument", "worktree and baseRef are required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		headOut, _, hErr := runGitCommand(ctx, w.Path, 5*time.Second, "rev-parse", "HEAD")
+		if hErr != nil {
+			return map[string]any{
+				"summary": map[string]any{"baseRef": p.BaseRef, "compareRef": "HEAD", "status": "unborn-head", "changedFiles": 0},
+				"entries": []any{},
+			}, nil, true
+		}
+		headOID := strings.TrimSpace(string(headOut))
+		if !isSafeGitRefOrArg(p.BaseRef) {
+			return nil, rpcError("invalid_argument", "Invalid baseRef"), true
+		}
+		baseOut, _, bErr := runGitCommand(ctx, w.Path, 5*time.Second, "rev-parse", "--verify", "--end-of-options", p.BaseRef)
+		if bErr != nil {
+			return map[string]any{
+				"summary": map[string]any{"baseRef": p.BaseRef, "compareRef": "HEAD", "headOid": headOID, "status": "invalid-base", "changedFiles": 0},
+				"entries": []any{},
+			}, nil, true
+		}
+		baseOID := strings.TrimSpace(string(baseOut))
+		mbOut, _, mbErr := runGitCommand(ctx, w.Path, 5*time.Second, "merge-base", baseOID, headOID)
+		if mbErr != nil {
+			return map[string]any{
+				"summary": map[string]any{"baseRef": p.BaseRef, "baseOid": baseOID, "compareRef": "HEAD", "headOid": headOID, "status": "no-merge-base", "changedFiles": 0},
+				"entries": []any{},
+			}, nil, true
+		}
+		mergeBase := strings.TrimSpace(string(mbOut))
+		var ahead, behind int
+		if lrOut, _, lrErr := runGitCommand(ctx, w.Path, 5*time.Second, "rev-list", "--left-right", "--count", baseOID+"..."+headOID); lrErr == nil {
+			fields := strings.Fields(string(lrOut))
+			if len(fields) == 2 {
+				behind, _ = strconv.Atoi(fields[0])
+				ahead, _ = strconv.Atoi(fields[1])
+			}
+		}
+		entries := readGitNameStatusEntries(ctx, w.Path, mergeBase, headOID)
+		return map[string]any{
+			"summary": map[string]any{
+				"baseRef":       p.BaseRef,
+				"baseOid":       baseOID,
+				"compareRef":    "HEAD",
+				"headOid":       headOID,
+				"mergeBase":     mergeBase,
+				"changedFiles":  len(entries),
+				"commitsAhead":  ahead,
+				"commitsBehind": behind,
+				"status":        "ready",
+			},
+			"entries": entries,
+		}, nil, true
+
+	case "git.branchDiff":
+		var p struct {
+			Worktree string `json:"worktree"`
+			FilePath string `json:"filePath"`
+			OldPath  string `json:"oldPath"`
+			BaseRef  string `json:"baseRef"`
+			Compare  *struct {
+				BaseRef   string `json:"baseRef"`
+				HeadOid   string `json:"headOid"`
+				MergeBase string `json:"mergeBase"`
+			} `json:"compare"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.FilePath == "" {
+			return nil, rpcError("invalid_argument", "worktree and filePath are required"), true
+		}
+		rel, ok := normalizeSafeRelPath(p.FilePath, false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		oldRel := rel
+		if p.OldPath != "" {
+			if cleanOld, okOld := normalizeSafeRelPath(p.OldPath, false); okOld {
+				oldRel = cleanOld
+			}
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		mb := ""
+		head := "HEAD"
+		if p.Compare != nil {
+			mb = p.Compare.MergeBase
+			if p.Compare.HeadOid != "" {
+				if !isSafeGitRefOrArg(p.Compare.HeadOid) {
+					return nil, rpcError("invalid_argument", "Invalid headOid"), true
+				}
+				head = p.Compare.HeadOid
+			}
+			if mb != "" && !isSafeGitRefOrArg(mb) {
+				return nil, rpcError("invalid_argument", "Invalid mergeBase"), true
+			}
+			if mb == "" && isSafeGitRefOrArg(p.Compare.BaseRef) {
+				if out, _, err := runGitCommand(ctx, w.Path, 5*time.Second, "merge-base", "--end-of-options", p.Compare.BaseRef, head); err == nil {
+					mb = strings.TrimSpace(string(out))
+				}
+			}
+		} else if isSafeGitRefOrArg(p.BaseRef) {
+			if out, _, err := runGitCommand(ctx, w.Path, 5*time.Second, "merge-base", "--end-of-options", p.BaseRef, head); err == nil {
+				mb = strings.TrimSpace(string(out))
+			}
+		}
+		if mb == "" {
+			return nil, rpcError("invalid_argument", "mergeBase or baseRef is required"), true
+		}
+		origBytes, origBin, origLarge := readGitBlobOrEmpty(ctx, w.Path, mb+":"+oldRel)
+		modBytes, modBin, modLarge := readGitBlobOrEmpty(ctx, w.Path, head+":"+rel)
+		return buildGitDiffPayload(origBytes, origBin, origLarge, modBytes, modBin, modLarge, isRemote), nil, true
+
+	case "git.commitCompare":
+		var p struct {
+			Worktree string `json:"worktree"`
+			CommitID string `json:"commitId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.CommitID == "" {
+			return nil, rpcError("invalid_argument", "worktree and commitId are required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		if !isSafeGitRefOrArg(p.CommitID) {
+			return nil, rpcError("invalid_argument", "Invalid commitId"), true
+		}
+		cOut, _, cErr := runGitCommand(ctx, w.Path, 5*time.Second, "rev-parse", "--verify", "--end-of-options", p.CommitID+"^{commit}")
+		if cErr != nil {
+			return map[string]any{
+				"summary": map[string]any{"commitOid": p.CommitID, "status": "invalid-commit", "changedFiles": 0},
+				"entries": []any{},
+			}, nil, true
+		}
+		commitOID := strings.TrimSpace(string(cOut))
+		var parentOID *string
+		baseSpec := "4b825dc642cb6eb9a060e54bf8d69288fbee4904" // Git empty tree OID
+		if pOut, _, pErr := runGitCommand(ctx, w.Path, 5*time.Second, "rev-parse", "--verify", commitOID+"^"); pErr == nil {
+			ps := strings.TrimSpace(string(pOut))
+			parentOID = &ps
+			baseSpec = ps
+		}
+		entries := readGitNameStatusEntries(ctx, w.Path, baseSpec, commitOID)
+		return map[string]any{
+			"summary": map[string]any{
+				"commitOid":    commitOID,
+				"parentOid":    parentOID,
+				"compareRef":   commitOID,
+				"baseRef":      baseSpec,
+				"changedFiles": len(entries),
+				"status":       "ready",
+			},
+			"entries": entries,
+		}, nil, true
+
+	case "git.commitDiff":
+		var p struct {
+			Worktree   string `json:"worktree"`
+			CommitOid  string `json:"commitOid"`
+			CommitHash string `json:"commitHash"`
+			ParentOid  string `json:"parentOid"`
+			FilePath   string `json:"filePath"`
+			OldPath    string `json:"oldPath"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.FilePath == "" {
+			return nil, rpcError("invalid_argument", "worktree, commitOid, and filePath are required"), true
+		}
+		cid := firstNonempty(p.CommitOid, p.CommitHash)
+		if !isSafeGitRefOrArg(cid) || (p.ParentOid != "" && !isSafeGitRefOrArg(p.ParentOid)) {
+			return nil, rpcError("invalid_argument", "Valid commitOid is required"), true
+		}
+		rel, ok := normalizeSafeRelPath(p.FilePath, false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		oldRel := rel
+		if p.OldPath != "" {
+			if cleanOld, okOld := normalizeSafeRelPath(p.OldPath, false); okOld {
+				oldRel = cleanOld
+			}
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		parent := p.ParentOid
+		if parent == "" {
+			if pOut, _, pErr := runGitCommand(ctx, w.Path, 5*time.Second, "rev-parse", "--verify", cid+"^"); pErr == nil {
+				parent = strings.TrimSpace(string(pOut))
+			}
+		}
+		var origBytes []byte
+		var origBin, origLarge bool
+		if parent != "" {
+			origBytes, origBin, origLarge = readGitBlobOrEmpty(ctx, w.Path, parent+":"+oldRel)
+		}
+		modBytes, modBin, modLarge := readGitBlobOrEmpty(ctx, w.Path, cid+":"+rel)
+		return buildGitDiffPayload(origBytes, origBin, origLarge, modBytes, modBin, modLarge, isRemote), nil, true
+
+	case "git.blame":
+		var p struct {
+			Worktree string `json:"worktree"`
+			FilePath string `json:"filePath"`
+			Path     string `json:"path"`
+		}
+		targetPath := firstNonempty(p.FilePath, p.Path)
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "worktree and filePath are required"), true
+		}
+		targetPath = firstNonempty(p.FilePath, p.Path)
+		if p.Worktree == "" || targetPath == "" {
+			return nil, rpcError("invalid_argument", "worktree and filePath are required"), true
+		}
+		rel, ok := normalizeSafeRelPath(targetPath, false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		hOut, _, _ := runGitCommand(ctx, w.Path, 5*time.Second, "rev-parse", "HEAD")
+		headText, _, _ := readGitBlobOrEmpty(ctx, w.Path, "HEAD:"+rel)
+		var blameLines []map[string]any
+		if bOut, _, bErr := runGitCommand(ctx, w.Path, 10*time.Second, "blame", "--line-porcelain", "HEAD", "--", rel); bErr == nil {
+			curOID, curAuthor := "", ""
+			var curTime int64
+			lineNo := 0
+			for _, ln := range strings.Split(string(bOut), "\n") {
+				if strings.HasPrefix(ln, "\t") {
+					lineNo++
+					blameLines = append(blameLines, map[string]any{
+						"lineNumber": lineNo,
+						"commitOid":  curOID,
+						"author":     curAuthor,
+						"authorTime": curTime,
+						"content":    ln[1:],
+					})
+					continue
+				}
+				fields := strings.Fields(ln)
+				if len(fields) >= 3 && len(fields[0]) == 40 {
+					curOID = fields[0]
+				} else if a, ok := strings.CutPrefix(ln, "author "); ok {
+					curAuthor = a
+				} else if at, ok := strings.CutPrefix(ln, "author-time "); ok {
+					curTime, _ = strconv.ParseInt(strings.TrimSpace(at), 10, 64)
+				}
+			}
+		}
+		if blameLines == nil {
+			blameLines = []map[string]any{}
+		}
+		return map[string]any{
+			"kind":     "ready",
+			"headOid":  strings.TrimSpace(string(hOut)),
+			"headText": string(headText),
+			"lines":    blameLines,
+		}, nil, true
+
+	case "git.stage", "git.bulkStage":
+		var p struct {
+			Worktree  string   `json:"worktree"`
+			FilePath  string   `json:"filePath"`
+			FilePaths []string `json:"filePaths"`
+			Scope     string   `json:"scope"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		paths := p.FilePaths
+		if p.FilePath != "" {
+			paths = []string{p.FilePath}
+		}
+		if len(paths) == 0 && (req.Method == "git.bulkStage" || p.Scope == "all") {
+			if _, stderr, err := runGitCommand(ctx, w.Path, 10*time.Second, "add", "-A"); err != nil {
+				return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+			}
+			c.noteWorkspaceMutated()
+			return map[string]any{"ok": true}, nil, true
+		}
+		clean := make([]string, 0, len(paths))
+		for _, fp := range paths {
+			r, ok := normalizeSafeRelPath(fp, false)
+			if !ok {
+				return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+			}
+			clean = append(clean, r)
+		}
+		if len(clean) == 0 {
+			return nil, rpcError("invalid_argument", "filePath is required"), true
+		}
+		args := append([]string{"add", "--"}, clean...)
+		if _, stderr, err := runGitCommand(ctx, w.Path, 10*time.Second, args...); err != nil {
+			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+		}
+		c.noteWorkspaceMutated()
+		return map[string]any{"ok": true}, nil, true
+
+	case "git.unstage", "git.bulkUnstage":
+		var p struct {
+			Worktree  string   `json:"worktree"`
+			FilePath  string   `json:"filePath"`
+			FilePaths []string `json:"filePaths"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		paths := p.FilePaths
+		if p.FilePath != "" {
+			paths = []string{p.FilePath}
+		}
+		hasHead := false
+		if _, _, hErr := runGitCommand(ctx, w.Path, 5*time.Second, "rev-parse", "--verify", "HEAD"); hErr == nil {
+			hasHead = true
+		}
+		if len(paths) == 0 && req.Method == "git.bulkUnstage" {
+			var err error
+			var stderr []byte
+			if hasHead {
+				_, stderr, err = runGitCommand(ctx, w.Path, 10*time.Second, "reset", "HEAD")
+			} else {
+				_, stderr, err = runGitCommand(ctx, w.Path, 10*time.Second, "rm", "-r", "--cached", ".")
+			}
+			if err != nil {
+				return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+			}
+			return map[string]any{"ok": true}, nil, true
+		}
+		clean := make([]string, 0, len(paths))
+		for _, fp := range paths {
+			r, ok := normalizeSafeRelPath(fp, false)
+			if !ok {
+				return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+			}
+			clean = append(clean, r)
+		}
+		if len(clean) == 0 {
+			return nil, rpcError("invalid_argument", "filePath is required"), true
+		}
+		var args []string
+		if hasHead {
+			args = append([]string{"reset", "HEAD", "--"}, clean...)
+		} else {
+			args = append([]string{"rm", "--cached", "--"}, clean...)
+		}
+		if _, stderr, err := runGitCommand(ctx, w.Path, 10*time.Second, args...); err != nil {
+			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+		}
+		c.noteWorkspaceMutated()
+		return map[string]any{"ok": true}, nil, true
+
+	case "git.discard", "git.bulkDiscard":
+		var p struct {
+			Worktree       string   `json:"worktree"`
+			FilePath       string   `json:"filePath"`
+			FilePaths      []string `json:"filePaths"`
+			UntrackedPaths []string `json:"untrackedPaths"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		all := append([]string{}, p.FilePaths...)
+		if p.FilePath != "" {
+			all = append(all, p.FilePath)
+		}
+		all = append(all, p.UntrackedPaths...)
+		if len(all) == 0 {
+			return nil, rpcError("invalid_argument", "filePath is required"), true
+		}
+		root, err := os.OpenRoot(w.Path)
+		if err != nil {
+			return nil, fileFailure(err), true
+		}
+		defer root.Close()
+		for _, fp := range all {
+			rel, ok := normalizeSafeRelPath(fp, false)
+			if !ok {
+				return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+			}
+			// Check whether tracked in index/HEAD; if tracked restore via git checkout, else remove untracked file.
+			if _, _, lsErr := runGitCommand(ctx, w.Path, 5*time.Second, "ls-files", "--error-unmatch", "--", rel); lsErr == nil {
+				if _, stderr, coErr := runGitCommand(ctx, w.Path, 10*time.Second, "checkout", "--", rel); coErr != nil {
+					return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), coErr.Error())), true
+				}
+			} else {
+				_ = removeInRoot(root, rel, true)
+			}
+		}
+		return map[string]any{"ok": true}, nil, true
+
+	case "git.commit":
+		var p struct {
+			Worktree string `json:"worktree"`
+			Message  string `json:"message"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || strings.TrimSpace(p.Message) == "" {
+			return nil, rpcError("invalid_argument", "worktree and non-empty commit message are required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		if _, stderr, err := runGitCommand(ctx, w.Path, 20*time.Second, "commit", "-m", p.Message); err != nil {
+			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+		}
+		c.noteWorkspaceMutated()
+		oidOut, _, _ := runGitCommand(ctx, w.Path, 5*time.Second, "rev-parse", "HEAD")
+		brOut, _, _ := runGitCommand(ctx, w.Path, 5*time.Second, "symbolic-ref", "--short", "-q", "HEAD")
+		return map[string]any{
+			"ok":         true,
+			"commitHash": strings.TrimSpace(string(oidOut)),
+			"branch":     strings.TrimSpace(string(brOut)),
+		}, nil, true
+
+	case "git.generateCommitMessage":
+		var p struct {
+			Worktree string `json:"worktree"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		st := readWorkspaceGitStatus(ctx, w.Path, false)
+		if len(st.Entries) == 0 {
+			return map[string]any{"success": false, "error": "No changes to summarize"}, nil, true
+		}
+		names := make([]string, 0, min(3, len(st.Entries)))
+		seen := make(map[string]bool)
+		for _, e := range st.Entries {
+			base := filepath.Base(e.Path)
+			if !seen[base] {
+				seen[base] = true
+				names = append(names, base)
+				if len(names) == 3 {
+					break
+				}
+			}
+		}
+		subject := "chore: update " + strings.Join(names, ", ")
+		if len(st.Entries) > 3 {
+			subject = fmt.Sprintf("chore: update %s and %d other files", strings.Join(names[:2], ", "), len(st.Entries)-2)
+		}
+		return map[string]any{
+			"success": true,
+			"subject": subject,
+			"message": subject,
+		}, nil, true
+
+	case "git.localBranches", "git.refs":
+		var p struct {
+			Worktree string `json:"worktree"`
+			Query    string `json:"query"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		refPrefix := "refs/heads/"
+		if req.Method == "git.refs" {
+			refPrefix = "refs/"
+		}
+		out, _, err := runGitCommand(ctx, w.Path, 5*time.Second, "for-each-ref", "--format=%(refname:short)", refPrefix)
+		if err != nil {
+			return nil, rpcError("runtime_error", "Unable to list Git refs"), true
+		}
+		curOut, _, _ := runGitCommand(ctx, w.Path, 5*time.Second, "symbolic-ref", "--short", "-q", "HEAD")
+		needle := strings.ToLower(strings.TrimSpace(p.Query))
+		var branches []string
+		for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+			b := strings.TrimSpace(line)
+			if b == "" {
+				continue
+			}
+			if needle != "" && !strings.Contains(strings.ToLower(b), needle) {
+				continue
+			}
+			branches = append(branches, b)
+		}
+		if branches == nil {
+			branches = []string{}
+		}
+		return map[string]any{
+			"current":  strings.TrimSpace(string(curOut)),
+			"branches": branches,
+			"refs":     branches,
+		}, nil, true
+
+	case "git.switchBranch", "git.checkout":
+		var p struct {
+			Worktree string `json:"worktree"`
+			Branch   string `json:"branch"`
+			Detached bool   `json:"detached"`
+			Create   bool   `json:"create"`
+			Target   *struct {
+				Kind string `json:"kind"` // "local" | "new" | "remote"
+				Name string `json:"name"`
+			} `json:"target"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		var gitArgs []string
+		branchName := p.Branch
+		if p.Target != nil {
+			branchName = strings.TrimSpace(p.Target.Name)
+			switch p.Target.Kind {
+			case "new":
+				gitArgs = []string{"checkout", "-b", branchName}
+			case "remote":
+				localName := branchName
+				if _, after, ok := strings.Cut(branchName, "/"); ok {
+					localName = after
+				}
+				gitArgs = []string{"checkout", "-B", localName, "--track", branchName}
+				branchName = localName
+			default:
+				gitArgs = []string{"checkout", branchName}
+			}
+		} else if p.Create {
+			gitArgs = []string{"checkout", "-b", branchName}
+		} else if p.Detached {
+			gitArgs = []string{"checkout", "--detach", branchName}
+		} else {
+			gitArgs = []string{"checkout", branchName}
+		}
+		if strings.TrimSpace(branchName) == "" || strings.HasPrefix(branchName, "-") {
+			return nil, rpcError("invalid_argument", "Valid branch name is required"), true
+		}
+		if _, stderr, err := runGitCommand(ctx, w.Path, 15*time.Second, gitArgs...); err != nil {
+			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+		}
+		c.noteWorkspaceMutated()
+		return map[string]any{"ok": true, "branch": branchName}, nil, true
+
+	case "git.history":
+		var p struct {
+			Worktree string `json:"worktree"`
+			Limit    int    `json:"limit"`
+			Skip     int    `json:"skip"`
+			BaseRef  string `json:"baseRef"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		limit := p.Limit
+		if limit <= 0 || limit > 200 {
+			limit = 50
+		}
+		args := []string{"log", "-z", fmt.Sprintf("-n%d", limit+1)}
+		if p.Skip > 0 {
+			args = append(args, fmt.Sprintf("--skip=%d", p.Skip))
+		}
+		args = append(args, "--format=%H\x1f%h\x1f%s\x1f%an\x1f%ae\x1f%ct\x1f%P")
+		if strings.TrimSpace(p.BaseRef) != "" {
+			if !isSafeGitRefOrArg(p.BaseRef) {
+				return nil, rpcError("invalid_argument", "Invalid baseRef"), true
+			}
+			args = append(args, "--end-of-options", strings.TrimSpace(p.BaseRef))
+		}
+		out, _, err := runGitCommand(ctx, w.Path, 10*time.Second, args...)
+		if err != nil {
+			return map[string]any{"commits": []any{}, "hasMore": false}, nil, true
+		}
+		rawRecords := bytes.Split(out, []byte{0})
+		var commits []map[string]any
+		hasMore := false
+		for _, rec := range rawRecords {
+			if len(rec) == 0 {
+				continue
+			}
+			if len(commits) >= limit {
+				hasMore = true
+				break
+			}
+			parts := strings.Split(string(rec), "\x1f")
+			if len(parts) < 7 {
+				continue
+			}
+			ts, _ := strconv.ParseInt(parts[5], 10, 64)
+			parents := strings.Fields(parts[6])
+			if parents == nil {
+				parents = []string{}
+			}
+			commits = append(commits, map[string]any{
+				"hash":        parts[0],
+				"oid":         parts[0],
+				"shortHash":   parts[1],
+				"subject":     parts[2],
+				"authorName":  parts[3],
+				"authorEmail": parts[4],
+				"committedAt": ts * 1000,
+				"parents":     parents,
+			})
+		}
+		if commits == nil {
+			commits = []map[string]any{}
+		}
+		return map[string]any{"commits": commits, "hasMore": hasMore}, nil, true
+
+	case "git.upstreamStatus":
+		var p struct {
+			Worktree string `json:"worktree"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		st := readWorkspaceGitStatus(ctx, w.Path, false)
+		up := st.UpstreamStatus
+		if up == nil {
+			up = &orcarpc.GitUpstreamStatus{}
+		}
+		return map[string]any{
+			"branch":       strings.TrimPrefix(st.Branch, "refs/heads/"),
+			"hasUpstream":  up.HasUpstream,
+			"upstream":     up.UpstreamName,
+			"upstreamName": up.UpstreamName,
+			"ahead":        up.Ahead,
+			"behind":       up.Behind,
+		}, nil, true
+
+	case "git.fetch", "git.pull", "git.fastForward", "git.push":
+		var p struct {
+			Worktree       string `json:"worktree"`
+			Publish        bool   `json:"publish"`
+			ForceWithLease bool   `json:"forceWithLease"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		var gitArgs []string
+		switch req.Method {
+		case "git.fetch":
+			gitArgs = []string{"fetch", "--prune"}
+		case "git.pull":
+			gitArgs = []string{"pull"}
+		case "git.fastForward":
+			gitArgs = []string{"pull", "--ff-only"}
+		case "git.push":
+			gitArgs = []string{"push"}
+			if p.Publish {
+				gitArgs = append(gitArgs, "-u", "origin", "HEAD")
+			}
+			if p.ForceWithLease {
+				gitArgs = append(gitArgs, "--force-with-lease")
+			}
+		}
+		stdout, stderr, err := runGitCommand(ctx, w.Path, 45*time.Second, gitArgs...)
+		if err != nil {
+			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+		}
+		return map[string]any{"ok": true, "stdout": string(stdout), "stderr": string(stderr)}, nil, true
+
+	case "git.checkIgnored":
+		var p struct {
+			Worktree string   `json:"worktree"`
+			Paths    []string `json:"paths"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
+			return nil, rpcError("invalid_argument", "worktree is required"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		ignored := []string{}
+		if len(p.Paths) > 0 {
+			args := append([]string{"check-ignore", "--"}, p.Paths...)
+			out, _, _ := runGitCommand(ctx, w.Path, 5*time.Second, args...)
+			for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+				if trimmed := strings.TrimSpace(line); trimmed != "" {
+					ignored = append(ignored, trimmed)
+				}
+			}
+		}
+		return map[string]any{"ignoredPaths": ignored}, nil, true
+
+	case "git.mutationInFlight":
+		return map[string]any{"inFlight": false}, nil, true
+
+	case "git.rebaseAutoStash":
+		return map[string]any{"hasAutoStash": false}, nil, true
+
+	case "git.abortMerge":
+		return c.runSimpleGitOp(ctx, req.Params, "merge", "--abort")
+	case "git.completeMerge":
+		return c.runSimpleGitOp(ctx, req.Params, "commit", "--no-edit")
+	case "git.abortRebase":
+		return c.runSimpleGitOp(ctx, req.Params, "rebase", "--abort")
+	case "git.continueRebase":
+		return c.runSimpleGitOp(ctx, req.Params, "rebase", "--continue")
+	case "git.rebaseFromBase":
+		var p struct {
+			Worktree string `json:"worktree"`
+			BaseRef  string `json:"baseRef"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || !isSafeGitRefOrArg(p.BaseRef) {
+			return nil, rpcError("invalid_argument", "worktree and valid baseRef are required"), true
+		}
+		return c.runSimpleGitOp(ctx, req.Params, "rebase", "--end-of-options", p.BaseRef)
+	case "git.resolveConflict":
+		var p struct {
+			Worktree   string `json:"worktree"`
+			FilePath   string `json:"filePath"`
+			Resolution string `json:"resolution"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.FilePath == "" {
+			return nil, rpcError("invalid_argument", "worktree and filePath are required"), true
+		}
+		rel, ok := normalizeSafeRelPath(p.FilePath, false)
+		if !ok {
+			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		flagSide := "--ours"
+		if p.Resolution == "theirs" {
+			flagSide = "--theirs"
+		}
+		if _, stderr, err := runGitCommand(ctx, w.Path, 10*time.Second, "checkout", flagSide, "--", rel); err != nil {
+			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+		}
+		_, _, _ = runGitCommand(ctx, w.Path, 10*time.Second, "add", "--", rel)
+		return map[string]any{"ok": true}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (c catalog) runSimpleGitOp(ctx context.Context, rawParams json.RawMessage, gitArgs ...string) (any, *orcarpc.RPCError, bool) {
+	var p struct {
+		Worktree string `json:"worktree"`
+	}
+	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" {
+		return nil, rpcError("invalid_argument", "worktree is required"), true
+	}
+	w, rpcErr := c.resolveGitWorktreePath(ctx, p.Worktree)
+	if rpcErr != nil {
+		return nil, rpcErr, true
+	}
+	if _, stderr, err := runGitCommand(ctx, w.Path, 20*time.Second, gitArgs...); err != nil {
+		return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+	}
+	c.noteWorkspaceMutated()
+	return map[string]any{"ok": true}, nil, true
+}
+
+func readGitNameStatusEntries(ctx context.Context, cwd, fromRev, toRev string) []map[string]any {
+	out, _, err := runGitCommand(ctx, cwd, 10*time.Second, "diff", "--name-status", "-z", fromRev, toRev)
+	if err != nil {
+		return []map[string]any{}
+	}
+	tokens := bytes.Split(out, []byte{0})
+	var entries []map[string]any
+	for i := 0; i < len(tokens); {
+		code := string(tokens[i])
+		if code == "" {
+			i++
+			continue
+		}
+		if (strings.HasPrefix(code, "R") || strings.HasPrefix(code, "C")) && i+2 < len(tokens) {
+			oldP := string(tokens[i+1])
+			newP := string(tokens[i+2])
+			st := "renamed"
+			if strings.HasPrefix(code, "C") {
+				st = "copied"
+			}
+			entries = append(entries, map[string]any{"path": newP, "oldPath": oldP, "status": st})
+			i += 3
+			continue
+		}
+		if i+1 < len(tokens) {
+			p := string(tokens[i+1])
+			st := gitStatusWord(code[0])
+			if st == "" {
+				st = "modified"
+			}
+			entries = append(entries, map[string]any{"path": p, "status": st})
+			i += 2
+			continue
+		}
+		break
+	}
+	if entries == nil {
+		entries = []map[string]any{}
+	}
+	return entries
+}
+
+// ---------- Worktree Create/Remove, FolderWorkspaces, Projects & Ports ----------
+
+var branchSlugUnsafe = regexp.MustCompile(`[^a-zA-Z0-9._/-]+`)
+
+func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	store := c.currentStore()
+	switch req.Method {
+	case "worktree.create":
+		if store == nil {
+			return nil, rpcError("migration_required", "Complete profile migration before creating worktrees"), true
+		}
+		var p struct {
+			Repo               string `json:"repo"`
+			Name               string `json:"name"`
+			Branch             string `json:"branch"`
+			BranchNameOverride string `json:"branchNameOverride"`
+			BaseBranch         string `json:"baseBranch"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.Repo) == "" {
+			return nil, rpcError("invalid_argument", "repo selector is required"), true
+		}
+		repo, ok := c.findLocalRepo(p.Repo)
+		if !ok {
+			return nil, rpcError("repo_not_found", "Repository not found"), true
+		}
+		rawName := firstNonempty(p.BranchNameOverride, p.Branch, p.Name)
+		if rawName == "" {
+			id, _ := orcad.NewUUIDv4()
+			rawName = "wt-" + id[:8]
+		}
+		branch := strings.Trim(branchSlugUnsafe.ReplaceAllString(strings.TrimSpace(rawName), "-"), "-/")
+		if branch == "" || strings.HasPrefix(branch, "-") {
+			return nil, rpcError("invalid_argument", "Invalid worktree branch name"), true
+		}
+		dirSlug := strings.ReplaceAll(branch, "/", "-")
+		wtPath := filepath.Join(filepath.Dir(repo.Path), filepath.Base(repo.Path)+"-"+dirSlug)
+		if _, statErr := os.Stat(wtPath); statErr == nil {
+			return nil, rpcError("worktree_create_collision", "Target worktree directory already exists: "+wtPath), true
+		}
+		var gitArgs []string
+		if _, _, refErr := runGitCommand(ctx, repo.Path, 5*time.Second, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); refErr == nil {
+			gitArgs = []string{"worktree", "add", wtPath, branch}
+		} else {
+			gitArgs = []string{"worktree", "add", "-b", branch, wtPath}
+			if strings.TrimSpace(p.BaseBranch) != "" {
+				if !isSafeGitRefOrArg(p.BaseBranch) {
+					return nil, rpcError("invalid_argument", "Invalid baseBranch"), true
+				}
+				gitArgs = append(gitArgs, strings.TrimSpace(p.BaseBranch))
+			}
+		}
+		if _, stderr, err := runGitCommand(ctx, repo.Path, 30*time.Second, gitArgs...); err != nil {
+			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+		}
+		c.noteWorkspaceMutated()
+		normPath := wtPath
+		if resolved, rErr := filepath.EvalSymlinks(wtPath); rErr == nil {
+			normPath = resolved
+		}
+		wtInfo := orcarpc.WorktreeInfo{
+			ID:          repo.ID + "::" + filepath.ToSlash(normPath),
+			RepoID:      repo.ID,
+			RepoName:    repo.Label(),
+			Name:        branch,
+			DisplayName: branch,
+			Branch:      branch,
+			Path:        normPath,
+			HostID:      "local",
+		}
+		// Match actual git worktree list ID formatting on this OS
+		if listed, lErr := c.worktreeList(ctx, mustJSON(map[string]string{"repo": "id:" + repo.ID})); lErr == nil {
+			for _, row := range listed.(worktreeList).Worktrees {
+				if workspace.PathsEqual(row.Path, normPath) || workspace.PathsEqual(row.Path, wtPath) {
+					wtInfo = row
+					break
+				}
+			}
+		}
+		return map[string]any{"worktree": wtInfo}, nil, true
+
+	case "worktree.rm":
+		if store == nil {
+			return nil, rpcError("migration_required", "Complete profile migration before removing worktrees"), true
+		}
+		var p struct {
+			Worktree     string `json:"worktree"`
+			Force        bool   `json:"force"`
+			DeleteBranch bool   `json:"deleteBranch"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.Worktree) == "" {
+			return nil, rpcError("invalid_argument", "worktree selector is required"), true
+		}
+		w, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+		if rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		if strings.HasPrefix(w.ID, "folder:") {
+			fid := strings.TrimPrefix(w.ID, "folder:")
+			return c.removeFolderWorkspaceByID(ctx, fid)
+		}
+		if w.IsMainWorktree {
+			return nil, rpcError("invalid_argument", "Cannot remove the main repository worktree"), true
+		}
+		repo, ok := c.findLocalRepo("id:" + w.RepoID)
+		if !ok {
+			return nil, rpcError("repo_not_found", "Repository not found"), true
+		}
+		args := []string{"worktree", "remove"}
+		if p.Force {
+			args = append(args, "--force")
+		}
+		args = append(args, w.Path)
+		if _, stderr, err := runGitCommand(ctx, repo.Path, 30*time.Second, args...); err != nil {
+			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+		}
+		if p.DeleteBranch && w.Branch != "" {
+			_, _, _ = runGitCommand(ctx, repo.Path, 10*time.Second, "branch", "-D", w.Branch)
+		}
+		_, _ = store.MutateDomains(ctx, []string{"worktreeMeta"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+			metaMap := make(map[string]json.RawMessage)
+			if len(cur["worktreeMeta"]) > 0 {
+				_ = json.Unmarshal(cur["worktreeMeta"], &metaMap)
+			}
+			for k := range metaMap {
+				if workspace.WorktreeIDsEqual(k, w.ID) {
+					delete(metaMap, k)
+				}
+			}
+			b, _ := json.Marshal(metaMap)
+			return map[string]json.RawMessage{"worktreeMeta": b}, nil
+		})
+		return map[string]any{"removed": true, "worktreeId": w.ID}, nil, true
+
+	case "worktree.lineageList":
+		ws := c.currentWorkspace()
+		return map[string]any{"lineageByWorktreeId": ws.WorktreeLineageByID}, nil, true
+
+	case "worktree.autoName", "worktree.autoRenameBranch":
+		return map[string]any{"renamed": false}, nil, true
+
+	case "repo.gitAvailable":
+		_, err := exec.LookPath("git")
+		return map[string]any{"available": err == nil}, nil, true
+
+	case "repo.show":
+		var p struct {
+			Repo string `json:"repo"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Repo == "" {
+			return nil, rpcError("invalid_argument", "repo is required"), true
+		}
+		repo, ok := c.findLocalRepo(p.Repo)
+		if !ok {
+			return nil, rpcError("repo_not_found", "Repository not found"), true
+		}
+		return map[string]any{"repo": repo}, nil, true
+
+	case "repo.update", "repo.setHidden", "repo.setBaseRef":
+		if store == nil {
+			return nil, rpcError("migration_required", "Complete profile migration before updating repositories"), true
+		}
+		var p struct {
+			Repo    string                     `json:"repo"`
+			Hidden  *bool                      `json:"hidden"`
+			Ref     string                     `json:"ref"`
+			Updates map[string]json.RawMessage `json:"updates"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Repo == "" {
+			return nil, rpcError("invalid_argument", "repo is required"), true
+		}
+		repo, ok := c.findLocalRepo(p.Repo)
+		if !ok {
+			return nil, rpcError("repo_not_found", "Repository not found"), true
+		}
+		var updated map[string]json.RawMessage
+		_, err := store.MutateDomains(ctx, []string{"repos"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+			var list []map[string]json.RawMessage
+			_ = json.Unmarshal(cur["repos"], &list)
+			for i := range list {
+				var id string
+				_ = json.Unmarshal(list[i]["id"], &id)
+				if id == repo.ID {
+					if p.Hidden != nil {
+						list[i]["isHidden"], _ = json.Marshal(*p.Hidden)
+					}
+					if p.Ref != "" {
+						list[i]["baseBranch"], _ = json.Marshal(p.Ref)
+					}
+					for k, v := range p.Updates {
+						list[i][k] = v
+					}
+					updated = list[i]
+				}
+			}
+			b, mErr := json.Marshal(list)
+			return map[string]json.RawMessage{"repos": b}, mErr
+		})
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		if updated == nil {
+			return map[string]any{"repo": repo}, nil, true
+		}
+		return map[string]any{"repo": updated}, nil, true
+
+	case "repo.searchRefs":
+		var p struct {
+			Repo  string `json:"repo"`
+			Query string `json:"query"`
+			Limit int    `json:"limit"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Repo == "" {
+			return nil, rpcError("invalid_argument", "repo is required"), true
+		}
+		repo, ok := c.findLocalRepo(p.Repo)
+		if !ok {
+			return nil, rpcError("repo_not_found", "Repository not found"), true
+		}
+		out, _, _ := runGitCommand(ctx, repo.Path, 5*time.Second, "for-each-ref", "--format=%(refname:short)", "refs/")
+		needle := strings.ToLower(strings.TrimSpace(p.Query))
+		lim := p.Limit
+		if lim <= 0 || lim > 100 {
+			lim = 50
+		}
+		var refs []string
+		for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+			r := strings.TrimSpace(line)
+			if r != "" && (needle == "" || strings.Contains(strings.ToLower(r), needle)) {
+				refs = append(refs, r)
+				if len(refs) >= lim {
+					break
+				}
+			}
+		}
+		if refs == nil {
+			refs = []string{}
+		}
+		return map[string]any{"refs": refs}, nil, true
+
+	case "folderWorkspace.list":
+		ws := c.currentWorkspace()
+		return map[string]any{"folders": ws.FolderWorkspaces, "folderWorkspaces": ws.FolderWorkspaces}, nil, true
+
+	case "folderWorkspace.create", "folderWorkspace.add", "folderWorkspace.openOrAdd":
+		if store == nil {
+			return nil, rpcError("migration_required", "Complete profile migration before creating folder workspaces"), true
+		}
+		var p struct {
+			Path           string `json:"path"`
+			FolderPath     string `json:"folderPath"`
+			Name           string `json:"name"`
+			DisplayName    string `json:"displayName"`
+			GroupID        string `json:"groupId"`
+			ProjectGroupID string `json:"projectGroupId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid folderWorkspace parameters"), true
+		}
+		rawPath := firstNonempty(p.Path, p.FolderPath)
+		if strings.TrimSpace(rawPath) == "" {
+			return nil, rpcError("invalid_argument", "path is required"), true
+		}
+		absPath, err := filepath.Abs(rawPath)
+		if err != nil {
+			return nil, rpcError("invalid_argument", "Invalid folder path"), true
+		}
+		if st, err := os.Stat(absPath); err != nil || !st.IsDir() {
+			return nil, rpcError("not_found", "Folder does not exist"), true
+		}
+		for _, existing := range c.currentWorkspace().FolderWorkspaces {
+			if workspace.PathsEqual(existing.FolderPath, absPath) {
+				return map[string]any{"folder": existing}, nil, true
+			}
+		}
+		newID, _ := orcad.NewUUIDv4()
+		name := firstNonempty(p.DisplayName, p.Name, filepath.Base(absPath))
+		grp := firstNonempty(p.GroupID, p.ProjectGroupID)
+		entry := map[string]any{
+			"id":              newID,
+			"name":            name,
+			"folderPath":      absPath,
+			"projectGroupId":  grp,
+			"addedAt":         time.Now().UnixMilli(),
+			"isArchived":      false,
+			"isPinned":        false,
+			"sortOrder":       0,
+			"executionHostId": "local",
+		}
+		_, err = store.MutateDomains(ctx, []string{"folderWorkspaces"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+			var list []json.RawMessage
+			_ = json.Unmarshal(cur["folderWorkspaces"], &list)
+			b, _ := json.Marshal(entry)
+			list = append(list, b)
+			enc, mErr := json.Marshal(list)
+			return map[string]json.RawMessage{"folderWorkspaces": enc}, mErr
+		})
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		return map[string]any{"folder": entry}, nil, true
+
+	case "folderWorkspace.delete", "folderWorkspace.remove":
+		var p struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.ID == "" {
+			return nil, rpcError("invalid_argument", "id is required"), true
+		}
+		return c.removeFolderWorkspaceByID(ctx, strings.TrimPrefix(p.ID, "folder:"))
+
+	case "folderWorkspace.update", "folderWorkspace.activate":
+		if store == nil {
+			return nil, rpcError("migration_required", "Complete profile migration first"), true
+		}
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(req.Params, &fields) != nil {
+			return nil, rpcError("invalid_argument", "Invalid folderWorkspace parameters"), true
+		}
+		var id string
+		_ = json.Unmarshal(fields["id"], &id)
+		id = strings.TrimPrefix(id, "folder:")
+		if id == "" {
+			return nil, rpcError("invalid_argument", "id is required"), true
+		}
+		if req.Method == "folderWorkspace.activate" {
+			actReq, _ := json.Marshal(map[string]string{"worktree": "folder:" + id})
+			out, rpcErr := c.worktreeActivate(ctx, actReq)
+			return out, rpcErr, true
+		}
+		var updated map[string]json.RawMessage
+		_, err := store.MutateDomains(ctx, []string{"folderWorkspaces"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+			var list []map[string]json.RawMessage
+			_ = json.Unmarshal(cur["folderWorkspaces"], &list)
+			for i := range list {
+				var curID string
+				_ = json.Unmarshal(list[i]["id"], &curID)
+				if curID == id {
+					for _, k := range []string{"name", "displayName", "isArchived", "isPinned", "sortOrder", "projectGroupId"} {
+						if v, ok := fields[k]; ok {
+							if k == "displayName" {
+								list[i]["name"] = v
+							} else {
+								list[i][k] = v
+							}
+						}
+					}
+					updated = list[i]
+				}
+			}
+			enc, mErr := json.Marshal(list)
+			return map[string]json.RawMessage{"folderWorkspaces": enc}, mErr
+		})
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		return map[string]any{"folder": updated, "ok": true}, nil, true
+
+	case "project.list":
+		repos := c.currentRepos()
+		ws := c.currentWorkspace()
+		projects := make([]map[string]any, 0, len(repos)+len(ws.FolderWorkspaces))
+		for _, r := range repos {
+			projects = append(projects, map[string]any{
+				"id":              r.ID,
+				"kind":            firstNonempty(r.Kind, "git"),
+				"name":            r.Label(),
+				"path":            r.Path,
+				"executionHostId": firstNonempty(r.ExecutionHostID, "local"),
+			})
+		}
+		for _, fw := range ws.FolderWorkspaces {
+			projects = append(projects, map[string]any{
+				"id":             "folder:" + fw.ID,
+				"kind":           "folder",
+				"name":           fw.Name,
+				"path":           fw.FolderPath,
+				"projectGroupId": fw.ProjectGroupID,
+			})
+		}
+		return map[string]any{"projects": projects}, nil, true
+
+	case "project.reorderRoots":
+		return map[string]any{"ok": true}, nil, true
+
+	case "projectGroup.list":
+		var groups []json.RawMessage
+		if store != nil {
+			if raw, err := store.ReadRawDomain(ctx, "projectGroups"); err == nil && len(raw) > 0 {
+				_ = json.Unmarshal(raw, &groups)
+			}
+		}
+		if groups == nil {
+			groups = []json.RawMessage{}
+		}
+		return map[string]any{"groups": groups}, nil, true
+
+	case "projectHostSetup.list":
+		var setups []json.RawMessage
+		if store != nil {
+			if raw, err := store.ReadRawDomain(ctx, "projectHostSetups"); err == nil && len(raw) > 0 {
+				_ = json.Unmarshal(raw, &setups)
+			}
+		}
+		if setups == nil {
+			setups = []json.RawMessage{}
+		}
+		return map[string]any{"setups": setups, "hostSetups": setups}, nil, true
+
+	case "workspaceCleanup.preview", "workspaceCleanup.report", "workspaceCleanup.runNow":
+		return map[string]any{"candidates": []any{}, "removed": []any{}, "status": "idle"}, nil, true
+
+	case "workspacePorts.list", "workspacePorts.scanHost":
+		return map[string]any{"ports": []any{}}, nil, true
+
+	case "network.probeLocalPort":
+		var p struct {
+			Port int `json:"port"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.Port <= 0 || p.Port > 65535 {
+			return nil, rpcError("invalid_argument", "valid port 1..65535 is required"), true
+		}
+		conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(p.Port)), 400*time.Millisecond)
+		reachable := err == nil
+		if conn != nil {
+			_ = conn.Close()
+		}
+		return map[string]any{"port": p.Port, "reachable": reachable}, nil, true
+	}
+	return nil, nil, false
+}
+
+func (c catalog) findLocalRepo(selector string) (orcarpc.RepoInfo, bool) {
+	clean := strings.TrimPrefix(strings.TrimSpace(selector), "id:")
+	for _, r := range c.currentRepos() {
+		if r.ID == clean || workspace.PathsEqual(r.Path, selector) || r.Label() == selector {
+			return r, true
+		}
+	}
+	return orcarpc.RepoInfo{}, false
+}
+
+func (c catalog) removeFolderWorkspaceByID(ctx context.Context, fid string) (any, *orcarpc.RPCError, bool) {
+	store := c.currentStore()
+	if store == nil {
+		return nil, rpcError("migration_required", "Complete profile migration before removing folder workspaces"), true
+	}
+	_, err := store.MutateDomains(ctx, []string{"folderWorkspaces"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		var list []map[string]json.RawMessage
+		_ = json.Unmarshal(cur["folderWorkspaces"], &list)
+		kept := make([]map[string]json.RawMessage, 0, len(list))
+		for _, item := range list {
+			var curID string
+			_ = json.Unmarshal(item["id"], &curID)
+			if curID != fid {
+				kept = append(kept, item)
+			}
+		}
+		enc, mErr := json.Marshal(kept)
+		return map[string]json.RawMessage{"folderWorkspaces": enc}, mErr
+	})
+	if err != nil {
+		return nil, rpcError("runtime_error", err.Error()), true
+	}
+	return map[string]any{"ok": true, "removed": true}, nil, true
+}
+
+func mustJSON(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+var _ = sort.Strings

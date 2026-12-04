@@ -136,3 +136,76 @@ func TestBuildSplitTreeFromSessionTabsSyncsGroupsAndHandles(t *testing.T) {
 		t.Fatalf("expected editor tab in g2, got %+v", root.Second.Tabs)
 	}
 }
+
+func TestSavedOnlyTerminalCannotAttachUsingSourceIdentity(t *testing.T) {
+	snap := &orcarpc.SessionTabsSnapshot{Tabs: []orcarpc.SessionTabItem{
+		{ID: "saved", Type: "terminal", Title: "Saved terminal", LeafID: "reused-id", SavedOnly: true},
+	}}
+	root, _ := buildSplitTreeFromSessionTabs("wt", snap, []orcarpc.TerminalInfo{
+		{Handle: "other-terminal", LeafID: "reused-id"},
+	})
+	tab := root.Tabs[0]
+	if tab.ID != "orca-saved" || !tab.SavedOnly || tab.TerminalHandle != "" || tab.RemoteTabID != "" {
+		t.Fatalf("saved tab acquired a runtime target: %+v", tab)
+	}
+}
+
+func TestApplySessionTabsSnapshotClosesAllTabsAndDetachesTerminals(t *testing.T) {
+	store := state.NewStore(nil)
+	app := NewApp(store, nil, "")
+	var detached []string
+	app.SetTerminalAdapter(TerminalAdapter{
+		Detach: func(handle string) {
+			detached = append(detached, handle)
+		},
+	})
+	app.Layout.SwitchWorkspace("wt1")
+
+	app.applySessionTabsSnapshot("wt1", &orcarpc.SessionTabsSnapshot{
+		Worktree:    "wt1",
+		ActiveTabID: "t2",
+		Tabs: []orcarpc.SessionTabItem{
+			{Type: "terminal", ID: "t1", Title: "Shell 1", LeafID: "t1"},
+			{Type: "terminal", ID: "t2", Title: "Shell 2", LeafID: "t2", IsActive: true},
+		},
+	}, []orcarpc.TerminalInfo{
+		{Handle: "term_1", LeafID: "t1", TabID: "t1", WorktreeID: "wt1"},
+		{Handle: "term_2", LeafID: "t2", TabID: "t2", WorktreeID: "wt1"},
+	})
+
+	panes := app.Layout.AllPanes()
+	if len(panes) != 1 || len(panes[0].Tabs) != 2 {
+		t.Fatalf("expected 2 open tabs on desktop after sync, got %+v", panes)
+	}
+
+	// Remote closes t2 -> 1 tab left; term_2 must be detached.
+	app.applySessionTabsSnapshot("wt1", &orcarpc.SessionTabsSnapshot{
+		Worktree:    "wt1",
+		ActiveTabID: "t1",
+		Tabs: []orcarpc.SessionTabItem{
+			{Type: "terminal", ID: "t1", Title: "Shell 1", LeafID: "t1", IsActive: true},
+		},
+	}, []orcarpc.TerminalInfo{
+		{Handle: "term_1", LeafID: "t1", TabID: "t1", WorktreeID: "wt1"},
+	})
+	panes = app.Layout.AllPanes()
+	if len(panes) != 1 || len(panes[0].Tabs) != 1 || panes[0].Tabs[0].TerminalHandle != "term_1" {
+		t.Fatalf("expected only term_1 remaining after closing t2 remotely, got %+v", panes[0].Tabs)
+	}
+	if len(detached) != 1 || detached[0] != "term_2" {
+		t.Fatalf("expected term_2 detached, got %v", detached)
+	}
+
+	// Remote closes the LAST tab (t1) -> 0 tabs left; desktop must clear pane tabs and detach term_1!
+	app.applySessionTabsSnapshot("wt1", &orcarpc.SessionTabsSnapshot{
+		Worktree: "wt1",
+		Tabs:     []orcarpc.SessionTabItem{},
+	}, nil)
+	panes = app.Layout.AllPanes()
+	if len(panes) != 1 || len(panes[0].Tabs) != 0 {
+		t.Fatalf("expected 0 open tabs on desktop after closing last remote tab, got %+v", panes[0].Tabs)
+	}
+	if len(detached) != 2 || detached[1] != "term_1" {
+		t.Fatalf("expected term_1 detached when last tab closed, got %v", detached)
+	}
+}

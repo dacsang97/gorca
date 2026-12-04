@@ -1,14 +1,12 @@
 package orcad
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -37,32 +35,41 @@ const (
 type ConfigurationError struct {
 	ExitCode int
 	Stderr   string
-	Shared   bool // true if orcad_data_root_shared detected
+	Shared   bool
 }
 
 func (e *ConfigurationError) Error() string {
 	return fmt.Sprintf("orcad exited with configuration error (code %d): %s", e.ExitCode, strings.TrimSpace(e.Stderr))
 }
 
-// Readiness describes the JSON line emitted by `orcad.js --json`.
+// Readiness describes the JSON line emitted by `orcad --json`.
 type Readiness struct {
-	Type               string         `json:"type"`
-	SchemaVersion      int            `json:"schemaVersion"`
-	RuntimeID          string         `json:"runtimeId"`
-	Endpoint           string         `json:"endpoint"`
-	BoundEndpoint      string         `json:"boundEndpoint"`
-	AdvertisedEndpoint string         `json:"advertisedEndpoint"`
-	Health             *OrcadHealth   `json:"health,omitempty"`
+	Type               string       `json:"type"`
+	SchemaVersion      int          `json:"schemaVersion"`
+	RuntimeID          string       `json:"runtimeId"`
+	Endpoint           string       `json:"endpoint"`
+	BoundEndpoint      string       `json:"boundEndpoint"`
+	AdvertisedEndpoint string       `json:"advertisedEndpoint"`
+	Health             *OrcadHealth `json:"health,omitempty"`
+}
+
+type TerminalDaemonHealth struct {
+	State             string `json:"state"`
+	OwnsFreshSessions bool   `json:"ownsFreshSessions"`
+	PID               int    `json:"pid,omitempty"`
+	EntryPath         string `json:"entryPath,omitempty"`
+	ProtocolVersion   int    `json:"protocolVersion,omitempty"`
 }
 
 type OrcadHealth struct {
-	PID          int    `json:"pid"`
-	BuildVersion string `json:"buildVersion"`
-	BuildHash    string `json:"buildHash"`
-	NodeVersion  string `json:"nodeVersion"`
+	PID            int                   `json:"pid"`
+	BuildVersion   string                `json:"buildVersion"`
+	BuildHash      string                `json:"buildHash,omitempty"`
+	NodeVersion    string                `json:"nodeVersion,omitempty"`
+	TerminalDaemon *TerminalDaemonHealth `json:"terminalDaemon,omitempty"`
 }
 
-// RuntimeInfo captures the live connection parameters for either an attached or supervised orcad.
+// RuntimeInfo captures the live connection parameters for an attached or detached native Go orcad.
 type RuntimeInfo struct {
 	UserDataDir string
 	Metadata    *RuntimeMetadata
@@ -79,27 +86,27 @@ type RuntimeInfo struct {
 type ProbeFunc func(ctx context.Context, meta *RuntimeMetadata) error
 
 type SupervisorOptions struct {
-	UserDataDir      string
-	ResourceDirs     []string
-	BindMode         BindMode
-	ExplicitBindIP   string
-	StartupTimeout   time.Duration
-	Probe            ProbeFunc
-	AutoDownload     bool
-	DownloadCacheDir string
-	ReleaseRepo      string
-	ReleaseTag       string
-	Logger           func(format string, args ...any)
+	UserDataDir           string
+	AttachOnly            bool
+	GoCompanion           string // optional explicit path to native Go `orcad` binary
+	RequireSignedManifest bool   // true in packaged MyGo builds (`gorca-native-manifest.json` required)
+	ResourceDirs          []string
+	BindMode              BindMode
+	ExplicitBindIP        string
+	StartupTimeout        time.Duration
+	Probe                 ProbeFunc
+	Logger                func(format string, args ...any)
 }
 
-// Supervisor attaches to an already-running orcad or spawns and manages a zero-Electron orcad child.
+// Supervisor attaches to an already-running native Go `orcad` or spawns a detached zero-Node Go `orcad` companion.
 type Supervisor struct {
 	opts SupervisorOptions
 
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	info   *RuntimeInfo
-	exited chan error
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	info     *RuntimeInfo
+	exited   chan error
+	orcadBin string
 }
 
 func NewSupervisor(opts SupervisorOptions) *Supervisor {
@@ -136,44 +143,45 @@ func ResolveBindTarget(mode BindMode, explicitIP string, tailscaleDetector func(
 	}
 }
 
-// Start attaches to an already-running orcad if reachable, otherwise spawns bundled/dev orcad.js --json.
+// Start attaches to an already-running native Go `orcad` if reachable, otherwise launches the bundled native Go `orcad`.
+// Never falls back to Node.js, Bun, Electron, or remote runtime downloads.
 func (s *Supervisor) Start(ctx context.Context) (*RuntimeInfo, error) {
-	userDataDir := s.opts.UserDataDir
+	userDataDir := strings.TrimSpace(s.opts.UserDataDir)
 	if userDataDir == "" {
-		var err error
-		userDataDir, err = ResolveUserDataDir()
+		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("orcad: resolve home dir: %w", err)
 		}
+		userDataDir = filepath.Join(home, ".gorca", "orcad-profile")
 	}
-	if err := EnsurePrivateDir(userDataDir); err != nil {
-		return nil, fmt.Errorf("orcad: ensure userDataDir: %w", err)
+	absDir, err := filepath.Abs(userDataDir)
+	if err != nil {
+		return nil, err
 	}
+	if s.opts.AttachOnly {
+		return s.awaitAttachedRuntime(ctx, absDir)
+	}
+	return s.startGoCompanion(ctx, absDir)
+}
 
-	// 1. Try attaching to an already-running orcad first.
-	if meta, err := ReadRuntimeMetadata(userDataDir); err == nil {
-		if s.probeAlive(ctx, meta) {
-			info := &RuntimeInfo{
-				UserDataDir: userDataDir,
-				Metadata:    meta,
-				Owned:       false,
-				BindMode:    s.opts.BindMode,
-				PID:         meta.PID,
-				StartedAt:   time.Now(),
-			}
-			if ws, ok := meta.FindTransport("websocket"); ok {
-				info.BindHost = ws.Endpoint
-			}
-			s.mu.Lock()
-			s.info = info
-			s.mu.Unlock()
-			s.opts.Logger("orcad: attached to existing runtime pid=%d runtimeId=%s", meta.PID, meta.RuntimeID)
+func (s *Supervisor) awaitAttachedRuntime(ctx context.Context, dir string) (*RuntimeInfo, error) {
+	if !filepath.IsAbs(dir) || s.opts.Probe == nil {
+		return nil, errors.New("orcad: attach-only mode requires an absolute candidate profile and a runtime probe")
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.opts.StartupTimeout)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if info := s.probeGoCompanion(ctx, dir, 0); info != nil {
 			return info, nil
 		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("orcad: no verified Go runtime in candidate profile: %w", ctx.Err())
+		case <-ticker.C:
+		}
 	}
-
-	// 2. Spawn zero-Electron orcad sidecar.
-	return s.spawnLocked(ctx, userDataDir, s.opts.BindMode)
 }
 
 func (s *Supervisor) probeAlive(ctx context.Context, meta *RuntimeMetadata) bool {
@@ -185,182 +193,57 @@ func (s *Supervisor) probeAlive(ctx context.Context, meta *RuntimeMetadata) bool
 		defer cancel()
 		return s.opts.Probe(pctx, meta) == nil
 	}
-	// Fallback without RPC probe: check if local unix socket exists.
 	if t, ok := meta.FindTransport("unix"); ok {
 		_, err := os.Stat(t.Endpoint)
 		return err == nil
 	}
-	return false
+	return true
 }
 
-func (s *Supervisor) spawnLocked(ctx context.Context, userDataDir string, mode BindMode) (*RuntimeInfo, error) {
-	paths, err := ResolveBundledOrcad(s.opts.ResourceDirs...)
-	if err != nil && s.opts.AutoDownload && s.opts.DownloadCacheDir != "" {
-		s.opts.Logger("orcad: local runtime not found; downloading release from GitHub...")
-		dlCtx, dlCancel := context.WithTimeout(ctx, 5*time.Minute)
-		paths, err = DownloadOrcad(dlCtx, DownloadOptions{
-			CacheDir: s.opts.DownloadCacheDir,
-			Repo:     s.opts.ReleaseRepo,
-			Tag:      s.opts.ReleaseTag,
-			Logger:   s.opts.Logger,
-		})
-		dlCancel()
+// RestartWithBindMode gracefully stops the detached Go `orcad` for this profile (leaving detached Rust PTYs alive)
+// and relaunches it with the new BindMode.
+func (s *Supervisor) RestartWithBindMode(ctx context.Context, mode BindMode) (*RuntimeInfo, error) {
+	if s.opts.AttachOnly {
+		return nil, errors.New("orcad: cannot restart an attach-only runtime")
 	}
-	if err != nil {
+	if err := s.ShutdownRuntime(ctx); err != nil {
 		return nil, err
 	}
-	bindHost, refusePublic := ResolveBindTarget(mode, s.opts.ExplicitBindIP, DetectTailscaleIPv4)
-	args := []string{
-		paths.OrcadJS,
-		"--json",
-		"--no-pairing",
-		"--bind", bindHost,
-	}
-	if refusePublic {
-		args = append(args, "--refuse-public")
-	}
-
-	cmd := exec.Command(paths.NodeBinary, args...)
-	cmd.Env = buildOrcadEnv(os.Environ(), userDataDir)
-
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, fmt.Errorf("orcad: stdout pipe: %w", err)
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return nil, fmt.Errorf("orcad: stderr pipe: %w", err)
-	}
-
-	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("orcad: start %s: %w", paths.NodeBinary, err)
-	}
-
-	var stderrMu sync.Mutex
-	var stderrBuf strings.Builder
-	go func() {
-		sc := bufio.NewScanner(stderr)
-		sc.Buffer(make([]byte, 0, 16*1024), 256*1024)
-		for sc.Scan() {
-			line := sc.Text()
-			stderrMu.Lock()
-			if stderrBuf.Len() < 16*1024 {
-				stderrBuf.WriteString(line)
-				stderrBuf.WriteByte('\n')
-			}
-			stderrMu.Unlock()
-		}
-	}()
-
-	readyCh := make(chan Readiness, 1)
-	go func() {
-		sc := bufio.NewScanner(stdout)
-		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if !strings.HasPrefix(line, "{") {
-				continue
-			}
-			var r Readiness
-			if err := json.Unmarshal([]byte(line), &r); err == nil && r.Type == "orca_server_ready" {
-				select {
-				case readyCh <- r:
-				default:
-				}
-			}
-		}
-		_, _ = io.Copy(io.Discard, stdout)
-	}()
-
-	exited := make(chan error, 1)
-	go func() {
-		exited <- cmd.Wait()
-	}()
-
-	timer := time.NewTimer(s.opts.StartupTimeout)
-	defer timer.Stop()
-
-	var readiness Readiness
-	select {
-	case readiness = <-readyCh:
-	case waitErr := <-exited:
-		stderrMu.Lock()
-		errText := stderrBuf.String()
-		stderrMu.Unlock()
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == ExitCodeConfiguration {
-			return nil, &ConfigurationError{
-				ExitCode: exitErr.ExitCode(),
-				Stderr:   errText,
-				Shared:   strings.Contains(errText, "orcad_data_root_shared"),
-			}
-		}
-		return nil, fmt.Errorf("orcad exited before ready (%v): %s", waitErr, strings.TrimSpace(errText))
-	case <-timer.C:
-		_ = signalTerminate(cmd.Process)
-		return nil, fmt.Errorf("orcad startup timed out after %s", s.opts.StartupTimeout)
-	case <-ctx.Done():
-		_ = signalTerminate(cmd.Process)
-		return nil, ctx.Err()
-	}
-
-	// Read orca-runtime.json (poll briefly in case file rename raced with stdout flush).
-	var meta *RuntimeMetadata
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		var rerr error
-		meta, rerr = ReadRuntimeMetadata(userDataDir)
-		if rerr == nil && meta.RuntimeID == readiness.RuntimeID {
-			break
-		}
-		if time.Now().After(deadline) {
-			if rerr != nil {
-				_ = signalTerminate(cmd.Process)
-				return nil, fmt.Errorf("orcad ready but runtime metadata unreadable: %w", rerr)
-			}
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-
-	info := &RuntimeInfo{
-		UserDataDir: userDataDir,
-		Metadata:    meta,
-		Readiness:   &readiness,
-		Owned:       true,
-		Bundled:     paths.Bundled,
-		BindHost:    bindHost,
-		BindMode:    mode,
-		PID:         cmd.Process.Pid,
-		StartedAt:   time.Now(),
-	}
 	s.mu.Lock()
-	s.cmd = cmd
-	s.info = info
-	s.exited = exited
+	s.opts.BindMode = mode
 	s.mu.Unlock()
-	s.opts.Logger("orcad: supervised pid=%d bind=%s runtimeId=%s", info.PID, bindHost, meta.RuntimeID)
-	return info, nil
+	return s.Start(ctx)
 }
 
-// RestartWithBindMode stops a Gorca-owned orcad and restarts it with a new BindMode.
-// Detached PTY daemons survive restart cleanly.
-func (s *Supervisor) RestartWithBindMode(ctx context.Context, mode BindMode) (*RuntimeInfo, error) {
+// ShutdownRuntime requests an explicit managed stop of the profile's Go `orcad` daemon (preserving detached Rust PTYs).
+func (s *Supervisor) ShutdownRuntime(ctx context.Context) error {
 	s.mu.Lock()
 	info := s.info
+	orcadBin := s.orcadBin
+	s.info = nil
 	s.mu.Unlock()
-	if info != nil && !info.Owned {
-		return nil, errors.New("orcad: cannot restart an externally attached orcad instance")
-	}
-	userDataDir := s.opts.UserDataDir
+
+	dir := strings.TrimSpace(s.opts.UserDataDir)
 	if info != nil && info.UserDataDir != "" {
-		userDataDir = info.UserDataDir
+		dir = info.UserDataDir
 	}
-	if err := s.Stop(); err != nil {
-		return nil, err
+	if dir == "" {
+		return nil
 	}
-	s.opts.BindMode = mode
-	return s.spawnLocked(ctx, userDataDir, mode)
+	if orcadBin == "" {
+		if b, err := ResolveBundledNativeOrcad(false, s.opts.ResourceDirs...); err == nil {
+			orcadBin = b.OrcadBinary
+		}
+	}
+	if orcadBin != "" {
+		stopCtx, cancel := context.WithTimeout(ctx, defaultStopTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(stopCtx, orcadBin, "-data-dir", dir, "--complete-managed-stop")
+		HideConsoleWindow(cmd)
+		_ = cmd.Run()
+		return nil
+	}
+	return os.WriteFile(StopRequestPath(dir), []byte("stop\n"), 0o600)
 }
 
 // Info returns the current RuntimeInfo snapshot, or nil if not started.
@@ -374,14 +257,15 @@ func (s *Supervisor) Info() *RuntimeInfo {
 	return &cp
 }
 
-// Exited returns a channel that receives once if a Gorca-owned orcad process exits.
+// Exited returns a channel that receives once if the launched orcad process exits.
 func (s *Supervisor) Exited() <-chan error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.exited
 }
 
-// Stop terminates a Gorca-owned orcad cleanly. If Gorca attached to a pre-existing orcad, Stop is a no-op.
+// Stop detaches the UI supervisor cleanly without killing the detached Go `orcad` daemon
+// (so terminals, paired Remote Desktops, and Mobile clients stay alive when MyGo UI closes).
 func (s *Supervisor) Stop() error {
 	s.mu.Lock()
 	cmd := s.cmd

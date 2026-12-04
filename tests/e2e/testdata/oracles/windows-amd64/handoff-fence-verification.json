@@ -1,0 +1,28 @@
+{
+  "provenance": "real-installed-orca",
+  "verifiedAt": "2026-12-03T01:44:58.911Z",
+  "target": "windows-amd64",
+  "installedOrcaVersion": "1.4.283",
+  "activeProfileId": "local-default",
+  "activeProfileFiles": [
+    "browser-host-client-identity.json",
+    "orca-secret-protection.json",
+    "profile-state.db",
+    "profile-state.db-shm",
+    "profile-state.db-wal",
+    "profile-state.db.authority",
+    "profile-state.db.backup.1796262261215-f3efa1ce-0956-401a-b46c-51431e3d4e91.db"
+  ],
+  "envStorePresent": true,
+  "hasLocalStateOsCrypt": true,
+  "resetIdentityResult": {
+    "reset": true,
+    "userDataPath": "<SYNTHETIC_WIN_USER_DATA>"
+  },
+  "identityPublicKeyRotated": true,
+  "postResetDeviceCount": 0,
+  "workspacesIntactAfterReset": true,
+  "reopenedOrcaRejectedTransferredClient": true,
+  "reopenedOrcaRejectionCode": "invalid_runtime_response",
+  "rollbackRestoredPairedClientContinuity": true
+}

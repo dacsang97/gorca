@@ -21,12 +21,14 @@ const (
 )
 
 type State struct {
-	Open       bool
-	ActiveTab  Tab
-	ThemeMode  theme.Mode
-	FontSize   int
-	SSHTargets []orcarpc.SSHTarget
-	WSLDistros []orcarpc.WSLDistro
+	Open           bool
+	ActiveTab      Tab
+	ThemeMode      theme.Mode
+	FontSize       int
+	SSHTargets     []orcarpc.SSHTarget
+	WSLDistros     []orcarpc.WSLDistro
+	SavedRemotes   []orcarpc.SavedRemoteSummary
+	ActiveRemoteID string
 
 	NewSSHLabel string
 	NewSSHHost  string
@@ -46,6 +48,7 @@ type Callbacks struct {
 	OnAddSSH         func(target orcarpc.SSHTarget)
 	OnRemoveSSH      func(id string)
 	OnConnectSSH     func(id string)
+	OnSwitchRemote   func(id string)
 	OnChangeBindMode func(mode orcad.BindMode)
 	OnDismissSafeStg func()
 }
@@ -154,6 +157,35 @@ func RenderModal(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {
 							})
 
 						case TabHosts:
+							if len(s.SavedRemotes) > 0 || s.ActiveRemoteID != "" {
+								settingsCard(c, fmt.Sprintf("Saved Remote Orca Servers (%d)", len(s.SavedRemotes)), p, func() {
+									if s.ActiveRemoteID != "" {
+										ui.Row(c).FillWidth().Gap(8).Children(func() {
+											ui.Text(c, "Currently attached to remote server").FontSize(12).TextColor(p.Accent).FillWidth()
+											if ui.Button(c, "Return to Local Host").Clicked() && cb.OnSwitchRemote != nil {
+												cb.OnSwitchRemote("")
+											}
+										})
+									}
+									for _, rem := range s.SavedRemotes {
+										rm := rem
+										ui.Row(c).FillWidth().PaddingX(8).PaddingY(6).Radius(6).Background(p.BgPanel).Gap(8).Children(func() {
+											lbl := rm.Name
+											if lbl == "" {
+												lbl = rm.Host
+											}
+											ui.Text(c, fmt.Sprintf("%s (%s)", lbl, rm.Host)).FontSize(12).TextColor(p.TextPrimary).SingleLine().FillWidth()
+											if rm.Unavailable != "" {
+												ui.Text(c, rm.Unavailable).FontSize(11).TextColor(p.Danger)
+											} else if rm.ID == s.ActiveRemoteID {
+												ui.Text(c, "Connected").FontSize(11).FontWeight(600).TextColor(p.Success)
+											} else if ui.Button(c, "Connect").Clicked() && cb.OnSwitchRemote != nil {
+												cb.OnSwitchRemote(rm.ID)
+											}
+										})
+									}
+								})
+							}
 							settingsCard(c, fmt.Sprintf("SSH Machines (%d)", len(s.SSHTargets)), p, func() {
 								for _, t := range s.SSHTargets {
 									target := t
@@ -233,7 +265,7 @@ func RenderModal(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {
 							settingsCard(c, "Zero-Electron orcad Runtime", p, func() {
 								modeLabel := "Attached to existing Orca runtime"
 								if rt.Owned {
-									modeLabel = "Supervised (Gorca-owned, zero Electron)"
+									modeLabel = "Supervised (GOrca-owned, zero Electron)"
 								}
 								ui.Text(c, "Mode: "+modeLabel).FontSize(12).FontWeight(500).TextColor(p.TextPrimary)
 								ui.Text(c, fmt.Sprintf("PID: %d  ·  Bind: %s (%s)", rt.PID, rt.BindHost, rt.BindMode)).FontSize(11.5).TextColor(p.TextSecondary)

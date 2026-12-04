@@ -2,16 +2,22 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/browserpane"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/shell"
 	"github.com/dacsang97/gorca/internal/ui/terminalpane"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -48,15 +54,41 @@ func main() {
 		home, _ := os.UserHomeDir()
 		gorcaDataDir = filepath.Join(home, ".gorca")
 	}
-	_ = orcad.EnsurePrivateDir(gorcaDataDir)
+	if err := orcad.EnsurePrivateDir(gorcaDataDir); err != nil {
+		log.Fatalf("gorca: initialize app data: %v", err)
+	}
+	goProfile := strings.TrimSpace(os.Getenv("GORCA_GO_ORCAD_PROFILE"))
+	remoteID := strings.TrimSpace(os.Getenv("GORCA_REMOTE_ENVIRONMENT"))
+	isPackaged := mygo.App.IsPackaged()
+	goCompanion := ""
+	if isPackaged {
+		goCompanion, err = findGoCompanionBundle()
+		if err != nil {
+			log.Fatalf("gorca: %v", err)
+		}
+	}
+	explicitDevProfile := goProfile != ""
+	if goProfile == "" {
+		goProfile = filepath.Join(gorcaDataDir, "orcad-profile")
+	}
+	if explicitDevProfile {
+		gorcaDataDir = filepath.Join(gorcaDataDir, "go-candidate-ui")
+		if err := orcad.EnsurePrivateDir(gorcaDataDir); err != nil {
+			log.Fatalf("gorca: initialize Go candidate UI data: %v", err)
+		}
+	}
+	if remoteID != "" {
+		digest := sha256.Sum256([]byte(remoteID))
+		gorcaDataDir = filepath.Join(gorcaDataDir, "remote", hex.EncodeToString(digest[:16]))
+		if err := orcad.EnsurePrivateDir(gorcaDataDir); err != nil {
+			log.Fatalf("gorca: initialize saved server UI data: %v", err)
+		}
+	}
 
-	orcadCacheDir := filepath.Join(gorcaDataDir, "orcad-cache")
-	releaseTag := orcad.EffectiveReleaseTag("")
 	var resDirs []string
 	if rdir, err := mygo.App.Path(mygo.PathResources); err == nil && rdir != "" {
 		resDirs = append(resDirs, rdir)
 	}
-	resDirs = append(resDirs, orcad.CachedPlatformDir(orcadCacheDir, releaseTag, runtime.GOOS, runtime.GOARCH))
 
 	invalidate := func() {
 		winMu.Lock()
@@ -69,20 +101,25 @@ func main() {
 
 	store := state.NewStore(invalidate)
 	sup := orcad.NewSupervisor(orcad.SupervisorOptions{
-		ResourceDirs:     resDirs,
-		BindMode:         orcad.BindModeAuto, // Tailscale-first (--bind <tailscale-ip> --refuse-public), fallback 127.0.0.1
-		AutoDownload:     true,
-		DownloadCacheDir: orcadCacheDir,
-		ReleaseRepo:      orcad.DefaultReleaseRepo,
-		ReleaseTag:       releaseTag,
+		UserDataDir:           goProfile,
+		AttachOnly:            remoteID != "" || (explicitDevProfile && !isPackaged && goCompanion == "" && os.Getenv("GORCA_ORCAD_BIN") == ""),
+		GoCompanion:           goCompanion,
+		RequireSignedManifest: isPackaged,
+		ResourceDirs:          resDirs,
+		BindMode:              orcad.BindModeAuto, // Tailscale-first (--bind <tailscale-ip> --refuse-public), fallback 127.0.0.1
 		Probe: func(ctx context.Context, meta *orcad.RuntimeMetadata) error {
-			tr, ok := meta.FindTransport("unix", "named-pipe")
-			if !ok {
+			lc, err := orcarpc.NewLocalClientFromMetadata(meta)
+			if err != nil {
 				return os.ErrNotExist
 			}
-			lc := orcarpc.NewLocalClient(tr.Endpoint, meta.AuthToken)
 			var st orcarpc.StatusResult
-			return lc.Call(ctx, "status.get", map[string]any{}, &st)
+			if err := lc.Call(ctx, "status.get", map[string]any{}, &st); err != nil {
+				return err
+			}
+			if goProfile != "" && (st.AppVersion != orcad.GoCandidateVersion || st.RuntimeID != meta.RuntimeID || st.PID != meta.PID) {
+				return errors.New("orcad: candidate runtime identity did not match its metadata")
+			}
+			return nil
 		},
 		Logger: log.Printf,
 	})
@@ -90,6 +127,17 @@ func main() {
 	layoutPath := filepath.Join(gorcaDataDir, "gorca-layout.json")
 	app := shell.NewApp(store, sup, layoutPath)
 	app.Invalidate = invalidate
+	openExternalHTTP := func(rawURL string) {
+		if browserpane.IsSafeExternalURL(rawURL) {
+			_ = mygo.Shell.OpenExternal(rawURL)
+		}
+	}
+	app.OpenSafeURL = openExternalHTTP
+	app.SetBrowserAdapter(buildBrowserAdapter(func() *mygo.Window {
+		winMu.Lock()
+		defer winMu.Unlock()
+		return win
+	}))
 	app.CopyText = func(text string) {
 		mygo.Clipboard.WriteText(text)
 	}
@@ -112,10 +160,11 @@ func main() {
 
 	termMgr := terminalpane.NewManager(nil, terminalpane.ManagerCallbacks{
 		OnAppShortcut:  app.HandleAppShortcut,
-		OnOpenSafeURL:  func(safeURL string) { _ = mygo.Shell.OpenExternal(safeURL) },
+		OnOpenSafeURL:  openExternalHTTP,
 		OnOpenFilePath: app.OpenTerminalFileLink,
 		OnTitleChanged: app.UpdateTerminalTitle,
 		OnToast:        app.PostToast,
+		OnInvalidate:   invalidate,
 	})
 	app.SetTerminalAdapter(shell.TerminalAdapter{
 		Render: func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func()) {
@@ -144,6 +193,33 @@ func main() {
 	})
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
+	app.OnSwitchRemote = func(targetRemoteID string) {
+		go func() {
+			swCtx, swCancel := context.WithTimeout(rootCtx, 30*time.Second)
+			defer swCancel()
+			nextClient, nextStatus, swErr := connectRuntime(swCtx, sup, goProfile, targetRemoteID, orcarpc.ConnectOptions{
+				CredentialDir: gorcaDataDir,
+				Logger:        log.Printf,
+			})
+			if swErr != nil {
+				app.PostToast("Remote server connection failed: " + swErr.Error())
+				return
+			}
+			if prev := app.Client(); prev != nil {
+				_ = prev.Close()
+			}
+			app.Settings.ActiveRemoteID = strings.TrimPrefix(targetRemoteID, "id:")
+			termMgr.SetClient(nextClient)
+			app.SetClient(nextClient)
+			nextStatus.Connected = true
+			store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: nextStatus})
+			if targetRemoteID == "" {
+				app.PostToast("Connected to Local Host")
+			} else {
+				app.PostToast("Connected to Remote Server (" + nextStatus.BindHost + ")")
+			}
+		}()
+	}
 
 	mygo.App.WhenReady(func() {
 		mygo.Theme.SetSource(mygo.ThemeDark)
@@ -152,13 +228,16 @@ func main() {
 			titleStyle = mygo.TitleBarHiddenInset
 		}
 		w := mygo.NewWindow(mygo.WindowOptions{
-			Title:         "Gorca",
+			Title:         "GOrca",
 			Width:         1440,
 			Height:        900,
 			StateKey:      "main",
 			TitleBarStyle: titleStyle,
 			Content:       ui.View(app.View),
 		})
+		if runtime.GOOS != "darwin" && len(icons.BrandLogoPNG) > 0 {
+			_ = w.SetIcon(icons.BrandLogoPNG)
+		}
 		winMu.Lock()
 		win = w
 		winMu.Unlock()
@@ -168,27 +247,25 @@ func main() {
 			bootCtx, cancel := context.WithTimeout(rootCtx, 5*time.Minute)
 			defer cancel()
 
-			info, err := sup.Start(bootCtx)
-			if err != nil {
-				log.Printf("gorca: orcad startup failed: %v", err)
-				store.Enqueue(state.Event{
-					Kind: state.EventRuntimeStatus,
-					Runtime: state.RuntimeStatus{
-						Connected: false,
-						LastError: err.Error(),
-					},
-				})
-				app.PostToast("orcad startup error: " + err.Error())
-				return
-			}
-
-			client, err := orcarpc.Connect(bootCtx, orcarpc.ConnectOptions{
-				RuntimeInfo:   info,
+			var initialConnectDone sync.Once
+			booted := false
+			client, status, err := connectRuntime(bootCtx, sup, goProfile, remoteID, orcarpc.ConnectOptions{
 				CredentialDir: gorcaDataDir,
 				OnConnected: func() {
 					rt := store.Snapshot().Runtime
 					rt.Connected = true
+					rt.LastError = ""
+					if remoteID == "" && goProfile != "" {
+						if m, mErr := orcad.ReadRuntimeMetadata(goProfile); mErr == nil && m != nil {
+							rt.PID = m.PID
+							rt.RuntimeID = m.RuntimeID
+						}
+					}
 					store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: rt})
+					if booted {
+						go app.RefreshInitialData(rootCtx)
+					}
+					initialConnectDone.Do(func() { booted = true })
 				},
 				OnDisconnected: func(derr error) {
 					rt := store.Snapshot().Runtime
@@ -201,37 +278,17 @@ func main() {
 				Logger: log.Printf,
 			})
 			if err != nil {
-				log.Printf("gorca: orcarpc connect failed: %v", err)
-				store.Enqueue(state.Event{
-					Kind: state.EventRuntimeStatus,
-					Runtime: state.RuntimeStatus{
-						Connected:   false,
-						Owned:       info.Owned,
-						PID:         info.PID,
-						UserDataDir: info.UserDataDir,
-						BindHost:    info.BindHost,
-						LastError:   err.Error(),
-					},
-				})
-				app.PostToast("RPC connect failed: " + err.Error())
+				log.Printf("gorca: runtime connection failed: %v", err)
+				status.LastError = err.Error()
+				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
+				app.PostToast("Runtime connection failed: " + err.Error())
 				return
 			}
 
 			termMgr.SetClient(client)
 			app.SetClient(client)
-			store.Enqueue(state.Event{
-				Kind: state.EventRuntimeStatus,
-				Runtime: state.RuntimeStatus{
-					Connected:   true,
-					Owned:       info.Owned,
-					Bundled:     info.Bundled,
-					PID:         info.PID,
-					RuntimeID:   info.Metadata.RuntimeID,
-					UserDataDir: info.UserDataDir,
-					BindHost:    info.BindHost,
-					BindMode:    string(info.BindMode),
-				},
-			})
+			status.Connected = true
+			store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
 
 			// Stream runtime.clientEvents into store
 			if evCh, err := client.SubscribeClientEvents(rootCtx); err == nil {

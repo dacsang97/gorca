@@ -1,0 +1,68 @@
+{
+  "provenance": "real-installed-orca",
+  "capturedAt": "2026-12-03T01:13:50.032Z",
+  "hostOs": {
+    "platform": "win32",
+    "arch": "x64",
+    "product": "Windows 10 Pro 22H2 (19045.6466)",
+    "privateNetworkRole": "target-cutover-host",
+    "tailscaleAddress": "100.101.61.8",
+    "lanAddress": "10.10.11.247"
+  },
+  "installedOrca": {
+    "appId": "com.stablyai.orca",
+    "version": "1.4.283",
+    "daemonProtocolVersion": 65,
+    "sqliteSchemaVersion": 3,
+    "exeSha256": "4610bc5f258135980a78642c40d919fe4a171d99e765bf9d807976d1e8089964",
+    "orcadServerJsSha256": "12f66c851b8ffc367df30fb4456b2626b709663d826f09d32cb9a8ea0d5c8fe5",
+    "daemonEntryJsSha256": "4744cbf06669bd8019babd3fd74e5b1fd5b48cbd436d66623110fbdb608c6167"
+  },
+  "diskLayoutAfterCleanQuit": {
+    "rootEntries": [
+      ".profile-state-access",
+      "Local State",
+      "agent-browser-config.json",
+      "agent-hooks",
+      "agent-session-authority.key",
+      "agent-session-domain.db",
+      "agent-session-domain.db-shm",
+      "agent-session-domain.db-wal",
+      "agent-session-runtimes",
+      "daemon",
+      "host-installation.json",
+      "http1-compatibility.json",
+      "logs",
+      "orca-e2ee-keypair.json",
+      "orca-profile-index.json",
+      "orca-runtime.json",
+      "orca-usage-worktree-history.json",
+      "orcad.lock",
+      "plugins",
+      "plugins-data",
+      "profiles",
+      "terminal-history",
+      "wsl-usage-telemetry.json"
+    ],
+    "hasLocalStateFile": true
+  },
+  "oracleComparison": {
+    "beforeRepoIds": [
+      "2e57fb36-769f-4cc6-b75f-5c574ba07c90",
+      "571b0690-5935-48a7-b8c8-5a7db978caa6"
+    ],
+    "afterRepoIds": [
+      "2e57fb36-769f-4cc6-b75f-5c574ba07c90",
+      "571b0690-5935-48a7-b8c8-5a7db978caa6"
+    ],
+    "beforeWorktreeIds": [
+      "2e57fb36-769f-4cc6-b75f-5c574ba07c90::<SYNTHETIC_TEMP>/workspaces/repo-main",
+      "571b0690-5935-48a7-b8c8-5a7db978caa6::<SYNTHETIC_TEMP>\\workspaces\\Dự-Án-Unicode-Việt-Nam"
+    ],
+    "afterWorktreeIds": [
+      "2e57fb36-769f-4cc6-b75f-5c574ba07c90::<SYNTHETIC_TEMP>/workspaces/repo-main",
+      "571b0690-5935-48a7-b8c8-5a7db978caa6::<SYNTHETIC_TEMP>\\workspaces\\Dự-Án-Unicode-Việt-Nam"
+    ],
+    "ignoredInjectedStaleJson": true
+  }
+}

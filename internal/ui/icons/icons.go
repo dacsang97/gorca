@@ -11,6 +11,17 @@ import (
 //go:embed *.svg herdr/*.svg
 var svgFS embed.FS
 
+//go:embed gorca-brand.png
+var BrandLogoPNG []byte
+
+// BrandLogoSVG is the pure flat vector GOrca mark (Golang Gopher + Orca + terminal prompt).
+var BrandLogoSVG = glyph("gorca-brand")
+
+// BrandLogo returns the vector GOrca badge so it renders razor-sharp at any DPI.
+func BrandLogo() ui.ImageSource {
+	return BrandLogoSVG
+}
+
 func glyph(name string) *ui.SVG {
 	b, err := svgFS.ReadFile(name + ".svg")
 	if err != nil {

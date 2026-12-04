@@ -1,0 +1,15 @@
+[dev]
+toolchain = "go"
+bins = ["orcad", "gorca"]
+
+# Uses GORCA_GO_ORCAD_PROFILE when set, or defaults safely to ~/.gorca/dev-orcad-profile
+# (never overlapping the installed Orca profile).
+[dev.apps.orcad]
+command = ["go", "run", "./scripts/dev-orcad.go"]
+cwd = "."
+reload = "external"
+
+[dev.apps.mygo]
+command = ["go", "tool", "mygo", "dev"]
+cwd = "."
+reload = "external"

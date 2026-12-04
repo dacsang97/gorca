@@ -140,10 +140,23 @@ func TestOrcadTermConnReconnectTransparentWriteAndBackpressure(t *testing.T) {
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
 
 	sender.mu.Lock()
-	if len(sender.inputs) != 1 || sender.inputs[0] != 1 {
-		t.Fatalf("expected pending input seq=1 replayed on SnapshotEnd, got %v", sender.inputs)
-	}
+	gotInputs := append([]uint64(nil), sender.inputs...)
 	sender.mu.Unlock()
+	if len(gotInputs) != 1 || gotInputs[0] != 1 {
+		t.Fatalf("expected unsent pending input seq=1 flushed on SnapshotEnd, got %v", gotInputs)
+	}
+
+	// Verify an already-sent input (`sent == true`) is NEVER replayed on a subsequent SnapshotEnd (e.g. Go orcad restart)!
+	if _, err := conn.Write([]byte("echo once\r")); err != nil {
+		t.Fatalf("second Write failed: %v", err)
+	}
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
+	sender.mu.Lock()
+	gotAfterRestart := append([]uint64(nil), sender.inputs...)
+	sender.mu.Unlock()
+	if len(gotAfterRestart) != 2 || gotAfterRestart[1] != 2 {
+		t.Fatalf("already-sent input must not replay on SnapshotEnd: got %v", gotAfterRestart)
+	}
 
 	// High watermark triggers SetOutputPaused(true)
 	big := bytes.Repeat([]byte("A"), pauseHighWatermark+1024)
@@ -200,4 +213,99 @@ func TestHandleOpenLinkFailClosedSecurity(t *testing.T) {
 	if len(openedFiles) != 1 || !strings.Contains(openedFiles[0], "app_view.go:42:10") {
 		t.Fatalf("workspace path not routed to editor: %v", openedFiles)
 	}
+}
+
+func TestOrcadTermConnMobileFitOverlayAndRestore(t *testing.T) {
+	sender := &fakeMuxSender{}
+	var resizedDims [][2]int
+	var stateChanges int
+	var mu sync.Mutex
+
+	conn := NewOrcadTermConn(sender, 7, func(cols, rows int) {
+		mu.Lock()
+		resizedDims = append(resizedDims, [2]int{cols, rows})
+		mu.Unlock()
+	}, nil)
+	conn.SetOnMobileStateChanged(func() {
+		mu.Lock()
+		stateChanges++
+		mu.Unlock()
+	})
+	defer conn.Close()
+
+	// 1. Normal desktop layout pass sends passive SendResize ONLY (never SendClaimViewport).
+	if err := conn.Resize(140, 42); err != nil {
+		t.Fatal(err)
+	}
+	sender.mu.Lock()
+	if len(sender.resizes) != 1 || sender.resizes[0] != [2]int{140, 42} || len(sender.claims) != 0 {
+		t.Fatalf("expected 1 passive SendResize(140,42) and 0 claims, got resizes=%v claims=%v", sender.resizes, sender.claims)
+	}
+	sender.mu.Unlock()
+
+	// 2. Mobile takes control at 48x28: fit-override-changed + driver-changed arrive.
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{
+		Type:     "fit-override-changed",
+		StreamID: 7,
+		Mode:     "mobile-fit",
+		Cols:     48,
+		Rows:     28,
+	})
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{
+		Type:     "driver-changed",
+		StreamID: 7,
+		Driver:   &orcarpc.MultiplexDriverInfo{Kind: "mobile", ClientID: "iphone-15"},
+	})
+	st := conn.MobileState()
+	if !st.MobileFit || !st.MobileDriving || st.DriverClientID != "iphone-15" || st.MobileCols != 48 || st.MobileRows != 28 {
+		t.Fatalf("unexpected MobileState while phone driving: %+v", st)
+	}
+
+	// 3. While phone is driving: passive Desktop Resize(150, 45) records desktop dimensions without clobbering mobile,
+	//    and Desktop Write() pauses typing per stock Orca's MobileDriverOverlay contract.
+	_ = conn.Resize(150, 45)
+	_, _ = conn.Write([]byte("echo desktop\r"))
+	sender.mu.Lock()
+	if len(sender.resizes) != 1 || len(sender.claims) != 0 || len(sender.inputs) != 0 {
+		t.Fatalf("desktop passive resize & typing must pause while mobile driving: resizes=%v claims=%v inputs=%v",
+			sender.resizes, sender.claims, sender.inputs)
+	}
+	sender.mu.Unlock()
+
+	// 4. Phone disconnects -> driver becomes idle, but mobile-fit stays held ("Still sized for your phone").
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{
+		Type:     "driver-changed",
+		StreamID: 7,
+		Driver:   &orcarpc.MultiplexDriverInfo{Kind: "idle"},
+	})
+	st = conn.MobileState()
+	if !st.MobileFit || st.MobileDriving || st.DesktopCols != 150 || st.DesktopRows != 45 {
+		t.Fatalf("expected held mobile-fit with preserved desktop 150x45 after mobile disconnect, got %+v", st)
+	}
+	_ = conn.Resize(160, 48)
+	sender.mu.Lock()
+	if len(sender.resizes) != 1 || len(sender.claims) != 0 {
+		t.Fatalf("passive resize must remain suppressed while held in mobile-fit: resizes=%v claims=%v", sender.resizes, sender.claims)
+	}
+	sender.mu.Unlock()
+
+	// 5. User clicks "Restore" on Desktop -> ClaimDesktopViewport reclaims 160x48!
+	cols, rows := conn.ClaimDesktopViewport(0, 0)
+	if cols != 160 || rows != 48 {
+		t.Fatalf("expected reclaimed desktop viewport 160x48, got %dx%d", cols, rows)
+	}
+	st = conn.MobileState()
+	if st.MobileFit || st.MobileDriving {
+		t.Fatalf("expected mobile overlay cleared after ClaimDesktopViewport, got %+v", st)
+	}
+	sender.mu.Lock()
+	if len(sender.claims) != 1 || sender.claims[0] != [2]int{160, 48} {
+		t.Fatalf("expected SendClaimViewport(160,48), got %v", sender.claims)
+	}
+	sender.mu.Unlock()
+	mu.Lock()
+	if len(resizedDims) == 0 || resizedDims[len(resizedDims)-1] != [2]int{160, 48} || stateChanges < 3 {
+		t.Fatalf("expected local terminal resized to 160x48 and state callbacks fired, dims=%v stateChanges=%d", resizedDims, stateChanges)
+	}
+	mu.Unlock()
 }

@@ -78,9 +78,9 @@ func (d *DocState) GoTo(line, col int) {
 }
 
 type Callbacks struct {
-	Palette     theme.Palette
-	OnSave      func(doc *DocState, forceOverwrite bool)
-	OnReload    func(doc *DocState)
+	Palette  theme.Palette
+	OnSave   func(doc *DocState, forceOverwrite bool)
+	OnReload func(doc *DocState)
 }
 
 func Render(c *ui.Context, doc *DocState, cb Callbacks) {

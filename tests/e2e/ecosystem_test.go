@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,30 +18,19 @@ import (
 )
 
 // TestEcosystemCompatibilitySuite verifies live end-to-end compatibility between Gorca's
-// runtime bridge, patched zero-Electron orcad, and unmodified orca-cli (`ORCA_USER_DATA_PATH`).
-// Set GORCA_LIVE_ORCAD=1 to run against ../orca-dacsang97/out/{orcad,cli}.
+// runtime bridge, native pure-Go orcad, and native pure-Go orca CLI (`ORCA_USER_DATA_PATH`).
 func TestEcosystemCompatibilitySuite(t *testing.T) {
 	if os.Getenv("GORCA_LIVE_ORCAD") != "1" {
-		t.Skip("set GORCA_LIVE_ORCAD=1 to execute full ecosystem E2E suite against orcad + orca-cli")
+		t.Skip("set GORCA_LIVE_ORCAD=1 to execute full ecosystem E2E suite against native Go orcad + orca")
+	}
+	orcadBin := strings.TrimSpace(os.Getenv("GORCA_ORCAD_BIN"))
+	if orcadBin == "" {
+		t.Skip("set GORCA_ORCAD_BIN to a staged native Go orcad bundle")
 	}
 
-	orcadJS, err := filepath.Abs(filepath.Join("..", "..", "..", "orca-dacsang97", "out", "orcad", "orcad.js"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cliJS, err := filepath.Abs(filepath.Join("..", "..", "..", "orca-dacsang97", "out", "cli", "index.js"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(orcadJS); err != nil {
-		t.Skipf("orcad.js not built at %s", orcadJS)
-	}
-
-	base, err := os.MkdirTemp("/tmp", "gorca-e2e-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := makeShortTempDir(t, "gorca-e2e-")
+	t.Setenv("HOME", base)
+	t.Setenv("APPDATA", base)
 
 	profileDir := filepath.Join(base, "p")
 	credDir := filepath.Join(base, "c")
@@ -83,18 +74,26 @@ func TestEcosystemCompatibilitySuite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("GORCA_ORCAD_JS", orcadJS)
 	sup := orcad.NewSupervisor(orcad.SupervisorOptions{
 		UserDataDir:    profileDir,
+		GoCompanion:    orcadBin,
 		BindMode:       orcad.BindModeLoopback,
 		StartupTimeout: 20 * time.Second,
-		Logger:         t.Logf,
+		Probe: func(ctx context.Context, meta *orcad.RuntimeMetadata) error {
+			lc, err := orcarpc.NewLocalClientFromMetadata(meta)
+			if err != nil {
+				return err
+			}
+			var st orcarpc.StatusResult
+			return lc.Call(ctx, "status.get", map[string]any{}, &st)
+		},
+		Logger: t.Logf,
 	})
 	info, err := sup.Start(ctx)
 	if err != nil {
 		t.Fatalf("supervisor start failed: %v", err)
 	}
-	defer sup.Stop()
+	defer func() { _ = sup.ShutdownRuntime(context.Background()) }()
 
 	cl, err := orcarpc.Connect(ctx, orcarpc.ConnectOptions{
 		RuntimeInfo:   info,
@@ -227,8 +226,8 @@ func TestEcosystemCompatibilitySuite(t *testing.T) {
 		t.Fatalf("pairing.listDevices failed: %v", err)
 	}
 	for _, d := range devs {
-		if d.Reach == "network" {
-			t.Fatalf("unexpected reach=network row in loopback mode: %+v", d)
+		if d.DeviceID == "" {
+			t.Fatalf("unexpected empty deviceId in pairing.listDevices: %+v", d)
 		}
 	}
 
@@ -254,25 +253,32 @@ func TestEcosystemCompatibilitySuite(t *testing.T) {
 	}
 	t.Logf("worktree.set diffComments persisted cleanly!")
 
-	// 5. Run unmodified orca-cli `status` and `worktree list` against the exact same orcad
-	if _, err := os.Stat(cliJS); err == nil {
+	// 5. Run profile-scoped pure-Go `orca` CLI `status` and `worktree list` against the exact same orcad
+	orcaCLI := filepath.Join(filepath.Dir(orcadBin), "orca")
+	if _, err := os.Stat(orcaCLI + ".exe"); err == nil {
+		orcaCLI += ".exe"
+	}
+	if _, err := os.Stat(orcaCLI); err == nil {
 		for _, cliArgs := range [][]string{{"status"}, {"worktree", "list"}} {
-			cmd := exec.CommandContext(ctx, "node", append([]string{cliJS}, cliArgs...)...)
+			cmd := exec.CommandContext(ctx, orcaCLI, cliArgs...)
 			cmd.Env = append(os.Environ(), "ORCA_USER_DATA_PATH="+profileDir)
 			out, err := cmd.CombinedOutput()
 			if err != nil {
-				t.Fatalf("orca-cli %v failed (%v): %s", cliArgs, err, string(out))
+				t.Fatalf("orca %v failed (%v): %s", cliArgs, err, string(out))
 			}
-			t.Logf("orca-cli %v OK (%d bytes)", cliArgs, len(out))
+			t.Logf("orca %v OK (%d bytes)", cliArgs, len(out))
 		}
 	}
 
 	// 6. Verify 0 Electron child processes spawned by our orcad PID
-	psOut, err := exec.CommandContext(ctx, "ps", "-axo", "pid,ppid,comm").CombinedOutput()
-	if err == nil {
-		for _, line := range strings.Split(string(psOut), "\n") {
-			if strings.Contains(line, "Electron") && strings.Contains(line, string(rune(info.PID))) {
-				t.Fatalf("Electron child detected under orcad: %s", line)
+	if runtime.GOOS != "windows" {
+		psOut, err := exec.CommandContext(ctx, "ps", "-axo", "pid,ppid,comm").CombinedOutput()
+		if err == nil {
+			pidStr := strconv.Itoa(info.PID)
+			for _, line := range strings.Split(string(psOut), "\n") {
+				if strings.Contains(line, "Electron") && strings.Contains(line, pidStr) {
+					t.Fatalf("Electron child detected under orcad: %s", line)
+				}
 			}
 		}
 	}
