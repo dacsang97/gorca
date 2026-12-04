@@ -49,7 +49,11 @@ ns dev
 
 MyGo reloads the desktop UI. Naspeed rebuilds `orcad` when its Go sources change and only replaces the running daemon after a successful build. The desktop reconnects to the replacement. Both use `~/.gorca/dev-orcad-profile` by default; set `GORCA_GO_ORCAD_PROFILE` before `ns dev` to choose a different development profile. `go tool mygo dev` on its own does not rebuild `orcad`.
 
+On macOS ARM64 and Windows x64, `ns dev` verifies the staged helpers and mobile bundle before startup. If they're missing or invalid, it uses `gh` and `tar` to download and verify the pinned release and stage it automatically. A valid local bundle works offline.
+
 A new `ns dev` profile starts empty even if Orca is installed. Add a project directly; no migration is required. Existing dev profiles keep their projects.
+
+For mobile pairing in `ns dev`, connect the development machine and the phone to the same Tailscale network before launching `ns dev`. The daemon binds to the Tailscale IP when available, otherwise to loopback (desktop only). If you enable Tailscale later, restart `ns dev` and scan a fresh QR.
 
 ### Run the Test Suite
 

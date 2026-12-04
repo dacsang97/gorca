@@ -34,6 +34,7 @@ func main() {
 		openConsoleSHA  = flag.String("openconsole-sha256", "", "Deprecated compatibility flag (Windows ConPTY now uses kernel32 directly)")
 		mobileWebSrcDir = flag.String("mobile-web-dir", "", "Optional mobile-web static bundle directory containing manifest.json")
 		requireMobile   = flag.Bool("release-mobile-web", false, "Require the pinned Orca release mobile bundle")
+		releaseNative   = flag.Bool("release-native", false, "Download the pinned Rust helpers and mobile bundle")
 		outDir          = flag.String("out-dir", "", "Output platform resource dir (defaults to ./resources/<target>)")
 	)
 	flag.Parse()
@@ -49,6 +50,24 @@ func main() {
 	gorcaRoot := cwd
 	if _, err := os.Stat(filepath.Join(gorcaRoot, "go.mod")); err != nil {
 		fatalf("run stage-native-orcad.go from the gorca module root (%s)", gorcaRoot)
+	}
+
+	if *releaseNative {
+		var archive string
+		switch *target {
+		case "darwin-arm64":
+			archive = "orcad-rust-helpers-darwin-arm64.tar.gz"
+		case "windows-amd64":
+			archive = "orcad-rust-helpers-windows-amd64.zip"
+		default:
+			fatalf("no release helpers for %s", *target)
+		}
+		dir, err := downloadReleaseArchive(archive)
+		if err != nil {
+			fatalf("load release Rust helpers: %v", err)
+		}
+		defer os.RemoveAll(dir)
+		*rustBinDir, *requireMobile = dir, true
 	}
 
 	rustDir := strings.TrimSpace(*rustBinDir)
@@ -71,12 +90,15 @@ func main() {
 	// Preserve existing mobile-web static bundle in temp if present before purging legacy JS/Node dirs!
 	var tempMobileWeb string
 	if *requireMobile {
-		dir, err := downloadMobileWeb()
+		dir, err := downloadReleaseArchive("orcad-mobile-web.tar.gz")
 		if err != nil {
 			fatalf("load release mobile-web: %v", err)
 		}
 		defer os.RemoveAll(dir)
 		tempMobileWeb = filepath.Join(dir, "mobile-web")
+		if st, err := os.Stat(filepath.Join(tempMobileWeb, "manifest.json")); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+			fatalf("release mobile-web manifest is missing or empty")
+		}
 	} else if strings.TrimSpace(*mobileWebSrcDir) == "" {
 		for _, cand := range []string{
 			filepath.Join(absDestRoot, "orcad", "mobile-web"),
@@ -332,9 +354,8 @@ func mustCopyFile(src, dst string, mode os.FileMode) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func downloadMobileWeb() (dir string, err error) {
+func downloadReleaseArchive(archive string) (dir string, err error) {
 	const tag = "orcad-v1.4.214-gorca.4"
-	const archive = "orcad-mobile-web.tar.gz"
 	tmp, err := os.MkdirTemp("", "gorca-mobile-release-*")
 	if err != nil {
 		return "", err
@@ -366,11 +387,8 @@ func downloadMobileWeb() (dir string, err error) {
 	if len(want) != sha256.Size*2 || !strings.EqualFold(want, mustSHA256(filepath.Join(tmp, archive))) {
 		return "", fmt.Errorf("missing or mismatched SHA-256 for %s", archive)
 	}
-	if out, err := exec.Command("tar", "-xzf", filepath.Join(tmp, archive), "-C", tmp).CombinedOutput(); err != nil {
+	if out, err := exec.Command("tar", "-xf", filepath.Join(tmp, archive), "-C", tmp).CombinedOutput(); err != nil {
 		return "", fmt.Errorf("extract %s: %w: %s", archive, err, out)
-	}
-	if st, err := os.Stat(filepath.Join(tmp, "mobile-web", "manifest.json")); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
-		return "", errors.New("release mobile-web manifest is missing or empty")
 	}
 	return tmp, nil
 }
