@@ -59,6 +59,9 @@ var (
 	Unzoom       = glyph("f7-arrow-down-right-arrow-up-left")
 	Refresh      = glyph("f7-arrow-clockwise")
 	Check        = glyph("herdr/check")
+	Paintbrush   = glyph("f7-paintbrush")
+	Keyboard     = glyph("f7-keyboard")
+	Server       = glyph("herdr/server")
 
 	// Herdr-App agent logos
 	Claude   = glyph("herdr/claude")

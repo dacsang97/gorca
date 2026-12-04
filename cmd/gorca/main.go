@@ -127,6 +127,7 @@ func main() {
 	layoutPath := filepath.Join(gorcaDataDir, "gorca-layout.json")
 	app := shell.NewApp(store, sup, layoutPath)
 	app.Invalidate = invalidate
+	store.SetInvalidate(app.InvalidateViews)
 	openExternalHTTP := func(rawURL string) {
 		if browserpane.IsSafeExternalURL(rawURL) {
 			_ = mygo.Shell.OpenExternal(rawURL)
@@ -208,7 +209,7 @@ func main() {
 			if prev := app.Client(); prev != nil {
 				_ = prev.Close()
 			}
-			app.Settings.ActiveRemoteID = strings.TrimPrefix(targetRemoteID, "id:")
+			app.SetSettingsRemote(strings.TrimPrefix(targetRemoteID, "id:"))
 			termMgr.SetClient(nextClient)
 			app.SetClient(nextClient)
 			nextStatus.Connected = true
@@ -235,6 +236,7 @@ func main() {
 			TitleBarStyle: titleStyle,
 			Content:       ui.View(app.View),
 		})
+		w.OnClosed(app.CloseSettingsWindow)
 		if runtime.GOOS != "darwin" && len(icons.BrandLogoPNG) > 0 {
 			_ = w.SetIcon(icons.BrandLogoPNG)
 		}

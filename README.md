@@ -35,6 +35,8 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 
 ## Quick Start
 
+Open **Settings** with the sidebar gear, the **Open Settings** command, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
+
 ### Run in Development
 
 ```bash

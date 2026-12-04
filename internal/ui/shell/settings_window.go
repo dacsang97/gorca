@@ -1,0 +1,164 @@
+package shell
+
+import (
+	"context"
+	"runtime"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/settings"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+)
+
+func (a *App) openSettingsWindow() {
+	mygo.RunOnMain(func() {
+		if w := a.settingsWindow.Load(); w != nil {
+			w.Show()
+			w.Focus()
+			w.Invalidate()
+			return
+		}
+		opts := mygo.WindowOptions{
+			Title:     "GOrca Settings",
+			Width:     820,
+			Height:    620,
+			MinWidth:  700,
+			MinHeight: 450,
+			StateKey:  "settings",
+			Content:   ui.View(a.settingsView),
+		}
+		if runtime.GOOS == "darwin" {
+			opts.TitleBarStyle = mygo.TitleBarHiddenInset
+			opts.TitleBarHeight = 42
+			opts.Vibrancy = mygo.VibrancySidebar
+		}
+		w := mygo.NewWindow(opts)
+		a.settingsWindow.Store(w)
+		w.OnClosed(func() {
+			a.settingsWindow.Store(nil)
+			if a.Invalidate != nil {
+				a.Invalidate()
+			}
+		})
+		if cl := a.Client(); cl != nil {
+			go a.refreshSettingsHosts(cl)
+		}
+	})
+}
+
+// CloseSettingsWindow closes Settings with the workspace without making it modal.
+func (a *App) CloseSettingsWindow() {
+	if w := a.settingsWindow.Load(); w != nil {
+		w.Close()
+	}
+}
+
+func (a *App) settingsView(c *ui.Context) {
+	snap := a.Store.Drain()
+	p := a.palette()
+	c.SetTheme(p.UITheme())
+	if w := a.settingsWindow.Load(); w != nil {
+		c.OnShortcut(ui.Cmd, ui.KeyW, w.Close)
+		if w.IsFocused() {
+			a.renderToasts(c)
+		}
+	}
+	settings.Render(c, a.settings, snap.Runtime, p, settings.Callbacks{
+		OnChangeTheme: func(mode theme.Mode) {
+			a.setThemeMode(mode)
+			a.persistThemeSettingAsync(mode)
+		},
+		OnAddSSH:     func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },
+		OnRemoveSSH:  func(id string) { go a.removeSSHTarget(id) },
+		OnConnectSSH: func(id string) { go a.connectSSHTarget(id) },
+		OnSwitchRemote: func(id string) {
+			if a.OnSwitchRemote != nil {
+				a.OnSwitchRemote(id)
+			}
+		},
+		OnChangeBindMode: func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
+		OnDismissSafeStg: func() {
+			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
+		},
+	})
+}
+
+func (a *App) palette() theme.Palette {
+	mode := a.settings.ThemeMode
+	systemDark := true
+	if mode == theme.ModeSystem && mygo.App.IsReady() {
+		systemDark = mygo.Theme.IsDark()
+	}
+	return theme.ForMode(mode, systemDark)
+}
+
+func (a *App) setThemeMode(mode theme.Mode) {
+	if a.settings.ThemeMode == mode {
+		return
+	}
+	a.settings.ThemeMode = mode
+	if mygo.App.IsReady() {
+		switch mode {
+		case theme.ModeDark:
+			mygo.Theme.SetSource(mygo.ThemeDark)
+		case theme.ModeLight:
+			mygo.Theme.SetSource(mygo.ThemeLight)
+		case theme.ModeSystem:
+			mygo.Theme.SetSource(mygo.ThemeSystem)
+		}
+	}
+	a.InvalidateViews()
+}
+
+func (a *App) refreshSettingsHosts(cl *orcarpc.Client) {
+	ctx := context.Background()
+	targets, sshErr := cl.SSHListEditableTargets(ctx)
+	distros, wslErr := cl.HostWSLListDistros(ctx)
+	mygo.RunOnMain(func() {
+		if a.Client() != cl {
+			return
+		}
+		if sshErr == nil {
+			a.settings.SSHTargets = targets
+		}
+		if wslErr == nil {
+			a.settings.WSLDistros = distros
+		}
+		a.invalidateSettings()
+	})
+}
+
+// SetSettingsRemote updates the selected server after a successful runtime switch.
+func (a *App) SetSettingsRemote(id string) {
+	mygo.RunOnMain(func() {
+		a.settings.ActiveRemoteID = id
+		a.invalidateSettings()
+	})
+}
+
+func (a *App) invalidateSettings() {
+	if w := a.settingsWindow.Load(); w != nil {
+		w.Invalidate()
+	}
+}
+
+// InvalidateViews wakes both windows when they share changed state or feedback.
+func (a *App) InvalidateViews() {
+	if a.Invalidate != nil {
+		a.Invalidate()
+	}
+	a.invalidateSettings()
+}
+
+func (a *App) renderToasts(c *ui.Context) {
+	a.mu.Lock()
+	toasts := a.pendingToasts
+	a.pendingToasts = nil
+	a.mu.Unlock()
+	for _, msg := range toasts {
+		c.Toast(msg)
+	}
+}
