@@ -71,3 +71,12 @@ pwsh ./scripts/package-windows.ps1 -RustBinDir <path-to-rust-helpers>
   No. GOrca stores its state in a separate profile directory and reads your existing Orca profile read-only during preview. If you opt in to paired Mobile & Remote Server continuity handoff, GOrca seals a verified rollback snapshot first (`Settings` / `Switch GOrca Profile` → rollback anytime).
 - **Do I need to re-pair Orca Mobile or Remote Servers?**
   No. Confirmed cutover transfers your host E2EE identity, paired device registry, and saved outgoing server credentials so existing devices reconnect automatically.
+
+## Credits & Prior Art
+
+GOrca stands on the shoulders of three projects:
+
+- [**Orca**](https://github.com/stablyai/orca) — the workspace, agent orchestration, local/remote RPC contract, E2EE mobile pairing protocol, and Rust `orca-terminal-host` / `orca-sidecar` foundations that GOrca interoperates with.
+- [**Herdr**](https://github.com/herdrdev/herdr-app) — inspiration for the calm sheet-on-chrome layout, agent urgency signaling, and flat geometric icon craft.
+- [**Kero**](https://github.com/egoist/kero) & [**MyGo**](https://github.com/egoist/mygo) — pioneering a fast, zero-Electron Go + `libghostty-vt` native GPU terminal workbench with daemon-backed session persistence.
+
