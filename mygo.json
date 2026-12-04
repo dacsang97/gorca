@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "copyright": "Copyright © 2026 GOrca",
   "publisher": "GOrca",
-  "icon": "./assets/gorca-source.png",
+  "icon": "./assets/icon.png",
   "main": "./cmd/gorca",
   "out": "dist",
   "macos": {

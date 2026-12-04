@@ -3,7 +3,6 @@ package icons
 import (
 	"embed"
 	"strings"
-	"sync"
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
@@ -15,19 +14,12 @@ var svgFS embed.FS
 //go:embed gorca-brand.png
 var BrandLogoPNG []byte
 
-var (
-	brandLogoOnce sync.Once
-	brandLogoImg  ui.ImageSource
-)
+// BrandLogoSVG is the pure flat vector GOrca mark (Golang Gopher + Orca + terminal prompt).
+var BrandLogoSVG = glyph("gorca-brand")
 
-// BrandLogo returns the decoded GOrca mascot badge (Go Gopher + Orca) for UI cards.
+// BrandLogo returns the vector GOrca badge so it renders razor-sharp at any DPI.
 func BrandLogo() ui.ImageSource {
-	brandLogoOnce.Do(func() {
-		if img, err := ui.DecodeImage(BrandLogoPNG); err == nil {
-			brandLogoImg = img
-		}
-	})
-	return brandLogoImg
+	return BrandLogoSVG
 }
 
 func glyph(name string) *ui.SVG {
