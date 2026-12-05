@@ -55,6 +55,31 @@ func ProcessStartTimeMS(pid int) (int64, bool) {
 	return btimeSec*1000 + (ticks*1000)/100, true
 }
 
+// ProcessParentPID returns the parent process ID of pid on Linux.
+func ProcessParentPID(pid int) (int, bool) {
+	if pid <= 0 {
+		return 0, false
+	}
+	statBytes, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return 0, false
+	}
+	statStr := string(statBytes)
+	closeParen := strings.LastIndexByte(statStr, ')')
+	if closeParen < 0 || closeParen+2 >= len(statStr) {
+		return 0, false
+	}
+	fields := strings.Fields(statStr[closeParen+2:])
+	if len(fields) < 2 || fields[0] == "Z" || fields[0] == "X" || fields[0] == "x" {
+		return 0, false
+	}
+	ppid, err := strconv.Atoi(fields[1])
+	if err != nil || ppid < 0 {
+		return 0, false
+	}
+	return ppid, true
+}
+
 // ProbeProcessAlive reports whether pid is alive and whether permission restrictions prevented full verification.
 func ProbeProcessAlive(pid int) (alive bool, unverifiable bool) {
 	if pid <= 0 {

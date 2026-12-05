@@ -37,6 +37,18 @@ func ProcessStartTimeMS(pid int) (int64, bool) {
 	return ms, true
 }
 
+// ProcessParentPID returns the parent process ID of pid on macOS.
+func ProcessParentPID(pid int) (int, bool) {
+	if pid <= 0 {
+		return 0, false
+	}
+	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
+	if err != nil || kp == nil || kp.Proc.P_stat == 5 {
+		return 0, false
+	}
+	return int(kp.Eproc.Ppid), true
+}
+
 // ProbeProcessAlive reports whether pid is alive and whether permission restrictions prevented full verification.
 func ProbeProcessAlive(pid int) (alive bool, unverifiable bool) {
 	if pid <= 0 {
