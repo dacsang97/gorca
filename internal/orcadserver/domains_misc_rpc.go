@@ -931,30 +931,34 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 		if !valid || wantTab == "" || wantLeaf == "" || strings.Contains(wantLeaf, ":") {
 			return nil, rpcError("invalid_argument", "paneKey must identify a tab and leaf"), true
 		}
+		if !s.terminal.hasLiveHost() {
+			return nil, rpcError("runtime_error", "Native terminal host is not configured"), true
+		}
+		list, err := s.terminal.listSessions(ctx)
+		if err != nil {
+			return nil, ptyFailure(err), true
+		}
+		wt := strings.TrimPrefix(p.WorktreeID, "id:")
 		var resolved *orcarpc.TerminalInfo
-		if s.terminal.hasLiveHost() {
-			list, err := s.terminal.listSessions(ctx)
-			if err != nil {
-				return nil, ptyFailure(err), true
+		for _, sess := range list.Sessions {
+			rec, ok := s.terminal.record(sess)
+			if !ok || (wt != "" && !workspace.WorktreeIDsEqual(rec.WorktreeID, wt)) {
+				continue
 			}
-			wt := strings.TrimPrefix(p.WorktreeID, "id:")
-			for _, sess := range list.Sessions {
-				rec, ok := s.terminal.record(sess)
-				if !ok || (wt != "" && !workspace.WorktreeIDsEqual(rec.WorktreeID, wt)) {
-					continue
-				}
-				tabID := firstNonempty(rec.TabID, rec.Handle)
-				leafID := firstNonempty(rec.LeafID, tabID)
-				if tabID != wantTab || leafID != wantLeaf {
-					continue
-				}
-				if resolved != nil {
-					resolved = nil
-					break
-				}
-				rec.TabID, rec.LeafID = tabID, leafID
-				resolved = &rec
+			tabID, leafID := terminalTabIdentity(rec)
+			if tabID != wantTab || leafID != wantLeaf {
+				continue
 			}
+			if resolved != nil {
+				resolved = nil
+				break
+			}
+			rec.TabID, rec.LeafID = tabID, leafID
+			resolved = &rec
+		}
+		if resolved == nil {
+			// Orca's recovery checks the error message for this exact absence verdict.
+			return nil, rpcError("terminal_not_found", "terminal_not_found"), true
 		}
 		return map[string]any{"terminal": resolved}, nil, true
 

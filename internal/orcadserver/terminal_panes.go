@@ -267,7 +267,13 @@ func (c catalog) createTerminalPaneSplit(ctx context.Context, store *profile.Sto
 			parentLayout.Root = terminalPaneLeaf(leaf)
 			parentLayout.ActiveLeafID = leaf
 		}
-		if !splitTerminalPane(parentLayout.Root, leaf, launch.LeafID, direction) {
+		// The RPC names the arrangement; Orca's terminal tree names the divider.
+		// A vertical divider places the new pane on the right.
+		divider := "vertical"
+		if direction == "vertical" {
+			divider = "horizontal"
+		}
+		if !splitTerminalPane(parentLayout.Root, leaf, launch.LeafID, divider) {
 			return nil, errors.New("terminal split source no longer belongs to the saved tab layout")
 		}
 		if activate {

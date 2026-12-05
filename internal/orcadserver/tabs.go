@@ -838,17 +838,6 @@ func (t *terminals) priorTerminalTabBindings(worktree string) map[string]bool {
 	return bound
 }
 
-func (s *runtimeServer) retireExitedSessionTerminal(handle string) {
-	worktree, err := s.applySessionTerminalExit(handle)
-	if err != nil {
-		s.logDiag("session_tab_exit_failed", map[string]any{"terminal": handle, "error": err.Error()})
-		return
-	}
-	if worktree != "" {
-		s.broadcastSessionTabsUpdated(worktree)
-	}
-}
-
 func (s *runtimeServer) applySessionTerminalExit(handle string) (string, error) {
 	s.tabLifecycleMu.Lock()
 	defer s.tabLifecycleMu.Unlock()

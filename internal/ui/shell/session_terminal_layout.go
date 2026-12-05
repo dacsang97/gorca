@@ -56,7 +56,11 @@ func expandTerminalLayout(paneID string, tabs []splittree.Tab, activeIdx int, it
 			if n.Ratio > 0 && n.Ratio < 1 {
 				pct = splittree.ClampPercent(float32(n.Ratio * 100))
 			}
-			return &splittree.Node{ID: "terminal-split-" + paneID + path, IsSplit: true, Axis: splittree.Axis(n.Direction), Percent: pct, First: first, Second: second}
+			axis := splittree.AxisVertical
+			if n.Direction == "vertical" {
+				axis = splittree.AxisHorizontal
+			}
+			return &splittree.Node{ID: "terminal-split-" + paneID + path, IsSplit: true, Axis: axis, Percent: pct, First: first, Second: second}
 		}
 		if n.Type != "leaf" {
 			return nil

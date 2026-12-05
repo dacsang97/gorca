@@ -50,8 +50,8 @@ func TestTerminalParentLayoutSplitsRightThenDown(t *testing.T) {
 		return &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: id}
 	}
 	parent := &orcarpc.TerminalParentLayout{ActiveLeafID: "bottom", Root: &orcarpc.TerminalLayoutNode{
-		Type: "split", Direction: "horizontal", First: leaf("left"),
-		Second: &orcarpc.TerminalLayoutNode{Type: "split", Direction: "vertical", First: leaf("right"), Second: leaf("bottom")},
+		Type: "split", Direction: "vertical", First: leaf("left"),
+		Second: &orcarpc.TerminalLayoutNode{Type: "split", Direction: "horizontal", First: leaf("right"), Second: leaf("bottom")},
 	}}
 	snap := &orcarpc.SessionTabsSnapshot{
 		ActiveTabID: "tab", ActiveGroupID: "main",

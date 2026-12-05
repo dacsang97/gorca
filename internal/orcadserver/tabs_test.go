@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http/httptest"
 	"os"
@@ -276,11 +277,12 @@ func TestDesktopAttachSelectsFourPanesWithoutChangingHostFocus(t *testing.T) {
 			t.Fatalf("caller did not receive the selected pane and its siblings: %+v", reply)
 		}
 	}
-	unmatched := call("terminal.resolvePane", map[string]any{
-		"worktreeId": wt, "paneKey": tabs[0] + ":missing",
-	}).(map[string]any)["terminal"]
-	if unmatched.(*orcarpc.TerminalInfo) != nil {
-		t.Fatalf("missing leaf resolved to a sibling: %+v", unmatched)
+	_, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{
+		Method: "terminal.resolvePane",
+		Params: mustJSON(map[string]any{"worktreeId": wt, "paneKey": tabs[0] + ":missing"}),
+	})
+	if rpcErr == nil || rpcErr.Code != "terminal_not_found" || rpcErr.Message != "terminal_not_found" {
+		t.Fatalf("missing leaf did not return the absence verdict: %+v", rpcErr)
 	}
 	final := call("session.tabs.list", map[string]any{"worktree": "id:" + wt}).(orcarpc.SessionTabsSnapshot)
 	if final.ActiveTabID != tabs[0] || broadcasts != 1 {
@@ -568,7 +570,7 @@ func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := rand.Text()
-	mux := &multiplex{server: s}
+	mux := &multiplex{server: s, streams: make(map[*paired.Connection]map[uint32]*terminalStream)}
 	listener := httptest.NewServer(paired.NewStreaming(key, func(candidate string) bool { return candidate == token }, mux.dispatch))
 	defer listener.Close()
 	client := orcarpc.NewWSClient(orcarpc.WSClientConfig{
@@ -579,6 +581,60 @@ func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	go mux.routeEvents()
+	frames := make(chan orcarpc.TerminalStreamFrame, 32)
+	client.SetBinaryHandler(func(raw []byte) {
+		if frame, err := orcarpc.DecodeTerminalStreamFrame(raw); err == nil && (frame.Opcode == orcarpc.OpSnapshotEnd || frame.Opcode == orcarpc.OpError) {
+			frames <- frame
+		}
+	})
+	events, err := client.Subscribe(ctx, "terminal.multiplex", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type streamEvent struct {
+		Type     string `json:"type"`
+		StreamID uint32 `json:"streamId"`
+		Verdict  string `json:"verdict"`
+	}
+	nextStreamEvent := func(kind string) streamEvent {
+		t.Helper()
+		for {
+			select {
+			case raw, ok := <-events:
+				if !ok {
+					t.Fatal("multiplex subscription closed")
+				}
+				var event streamEvent
+				if err := json.Unmarshal(raw, &event); err != nil {
+					t.Fatal(err)
+				}
+				if event.Type == kind {
+					return event
+				}
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for multiplex %s", kind)
+			}
+		}
+	}
+	nextStreamEvent("ready")
+	attach := func(id uint32, handle string) {
+		t.Helper()
+		p := orcarpc.MultiplexSubscribePayload{StreamID: id, Terminal: handle, Client: &orcarpc.MultiplexClient{Type: "desktop"}}
+		if err := client.SendBinary(orcarpc.EncodeTerminalStreamFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSubscribe, Payload: mustJSON(p)})); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case frame := <-frames:
+			if frame.Opcode == orcarpc.OpError {
+				t.Fatalf("could not attach to stream %d: %s", id, frame.Payload)
+			}
+			if frame.StreamID != id {
+				t.Fatalf("expected snapshot for stream %d, got %d", id, frame.StreamID)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out attaching to stream %d", id)
+		}
+	}
 	feed, err := client.Subscribe(ctx, "session.tabs.subscribe", map[string]string{"worktree": "id:" + wt})
 	if err != nil {
 		t.Fatal(err)
@@ -632,27 +688,61 @@ func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
 		}
 	}
 	right := create(initial.Handle, "horizontal")
-	horizontal := &orcarpc.TerminalLayoutNode{Type: "split", Direction: "horizontal", Ratio: 0.5,
+	horizontal := &orcarpc.TerminalLayoutNode{Type: "split", Direction: "vertical", Ratio: 0.5,
 		First: terminalPaneLeaf(initial.Handle), Second: terminalPaneLeaf(right.LeafID)}
 	handles := map[string]string{initial.Handle: initial.Handle, right.LeafID: right.Terminal}
 	check(next(), horizontal, handles, right.LeafID)
 
 	// An exact handle can select an already split leaf; the nested split wraps that leaf only.
 	bottom := create(right.Terminal, "vertical")
-	vertical := &orcarpc.TerminalLayoutNode{Type: "split", Direction: "vertical", Ratio: 0.5,
+	vertical := &orcarpc.TerminalLayoutNode{Type: "split", Direction: "horizontal", Ratio: 0.5,
 		First: terminalPaneLeaf(right.LeafID), Second: terminalPaneLeaf(bottom.LeafID)}
 	horizontal.Second = vertical
 	handles[bottom.LeafID] = bottom.Terminal
 	check(next(), horizontal, handles, bottom.LeafID)
 
-	// The initial leaf doubles as the parent ID. Closing it must not retire the parent.
-	local("terminal.close", map[string]string{"terminal": initial.Handle})
+	attach(1, initial.Handle)
+	attach(2, right.Terminal)
+	attach(3, bottom.Terminal)
+	// GOrca sends all three coordinates even when the original leaf doubles as the parent ID.
+	if err := client.Call(ctx, "session.tabs.close", map[string]string{
+		"worktree": "id:" + wt, "tabId": initial.Handle, "leafId": initial.Handle,
+		"terminal": initial.Handle, "reason": "user",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	emitExit(initial.Handle)
 	delete(handles, initial.Handle)
-	check(next(), vertical, handles, bottom.LeafID)
+	assertRetirement := func(snapshot orcarpc.SessionTabsSnapshot, leaf, handle string) {
+		t.Helper()
+		if !slices.ContainsFunc(snapshot.RetiredTerminalSurfaces, func(proof orcarpc.RetiredTerminalSurface) bool {
+			return proof.ParentTabID == initial.Handle && proof.LeafID == leaf && proof.Terminal == handle
+		}) {
+			t.Fatalf("missing retirement proof for %s/%s: %+v", leaf, handle, snapshot.RetiredTerminalSurfaces)
+		}
+		err := client.Call(ctx, "terminal.resolvePane", map[string]string{
+			"worktreeId": wt, "paneKey": initial.Handle + ":" + leaf,
+		}, nil)
+		var rpcErr *orcarpc.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != "terminal_not_found" || rpcErr.Message != "terminal_not_found" {
+			t.Fatalf("retired pane did not resolve as absent: %v", err)
+		}
+	}
+	if end := nextStreamEvent("end"); end.StreamID != 1 || end.Verdict != "exited" {
+		t.Fatalf("ended the wrong PTY or sent a non-exit verdict: %+v", end)
+	}
+	closed := next()
+	check(closed, vertical, handles, bottom.LeafID)
+	assertRetirement(closed, initial.Handle, initial.Handle)
 	host.remove(bottom.Terminal)
 	emitExit(bottom.Terminal)
 	delete(handles, bottom.LeafID)
-	check(next(), terminalPaneLeaf(right.LeafID), handles, right.LeafID)
+	if end := nextStreamEvent("end"); end.StreamID != 3 || end.Verdict != "exited" {
+		t.Fatalf("natural exit ended the wrong PTY or sent a non-exit verdict: %+v", end)
+	}
+	exited := next()
+	check(exited, terminalPaneLeaf(right.LeafID), handles, right.LeafID)
+	assertRetirement(exited, bottom.LeafID, bottom.Terminal)
 
 	// The remaining pane is restored from the persisted tree, not a new fallback top-level tab.
 	var reloaded orcarpc.SessionTabsSnapshot
@@ -660,6 +750,13 @@ func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(reloaded, terminalPaneLeaf(right.LeafID), handles, right.LeafID)
+	assertRetirement(reloaded, initial.Handle, initial.Handle)
+	var surviving struct{ Terminal orcarpc.TerminalInfo }
+	if err := client.Call(ctx, "terminal.resolvePane", map[string]string{
+		"worktreeId": wt, "paneKey": initial.Handle + ":" + right.LeafID,
+	}, &surviving); err != nil || surviving.Terminal.Handle != right.Terminal {
+		t.Fatalf("sibling PTY lost after closing its neighbors: %+v, %v", surviving, err)
+	}
 }
 
 // The fixture runs the terminal control protocol without owning live user PTYs.
@@ -732,6 +829,7 @@ func newTabClosePTYClient(t *testing.T, ctx context.Context, host *fakeLivePTYHa
 						host.upsert(ptyhost.Session{SessionID: handle, IsAlive: true, IncarnationID: incarnation})
 						reply["payload"] = map[string]any{"isNew": true, "incarnationId": incarnation}
 					case "getSnapshot":
+						reply["payload"] = map[string]any{"snapshot": map[string]int{"cols": 80, "rows": 24}}
 					default:
 						reply["ok"], reply["error"] = false, "unexpected PTY fixture request: "+req.Type
 					}
@@ -780,7 +878,9 @@ func TestSleepingTerminalExitPreservesSavedTab(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	s.retireExitedSessionTerminal(handle)
+	if worktree, err := s.applySessionTerminalExit(handle); err != nil || worktree != "" {
+		t.Fatalf("sleep exit requested a workspace retirement: %q, %v", worktree, err)
+	}
 	snapshot := s.catalog.savedTabsSnapshot(wt)
 	if !snapshot.TerminalsSleeping || len(snapshot.Tabs) != 1 || snapshot.Tabs[0].ID != "saved" || len(snapshot.RetiredTerminalSurfaces) != 0 {
 		t.Fatalf("sleep exit retired rather than preserved the terminal: %+v", snapshot)
