@@ -215,6 +215,32 @@ func TestHandleOpenLinkFailClosedSecurity(t *testing.T) {
 	}
 }
 
+func TestOrcadTermConnResizeFollowsBufferedOutput(t *testing.T) {
+	var dimensions [][2]int
+	conn := NewOrcadTermConn(&fakeMuxSender{}, 1, func(cols, rows int) {
+		dimensions = append(dimensions, [2]int{cols, rows})
+	}, nil)
+	defer conn.Close()
+
+	snapshot, _ := json.Marshal(orcarpc.SnapshotStartPayload{Cols: 80, Rows: 24})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, StreamID: 1, Payload: snapshot})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotChunk, StreamID: 1, Payload: []byte("snapshot")})
+	if err := conn.Resize(100, 30); err != nil {
+		t.Fatal(err)
+	}
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpOutput, StreamID: 1, Payload: []byte("redraw")})
+
+	buf := make([]byte, 32)
+	n, err := conn.Read(buf)
+	if err != nil || string(buf[:n]) != "snapshot" || len(dimensions) != 1 {
+		t.Fatalf("before resize: output=%q dimensions=%v err=%v", buf[:n], dimensions, err)
+	}
+	n, err = conn.Read(buf)
+	if err != nil || string(buf[:n]) != "redraw" || len(dimensions) != 2 || dimensions[1] != [2]int{100, 30} {
+		t.Fatalf("after resize: output=%q dimensions=%v err=%v", buf[:n], dimensions, err)
+	}
+}
+
 func TestOrcadTermConnMobileFitOverlayAndRestore(t *testing.T) {
 	sender := &fakeMuxSender{}
 	var resizedDims [][2]int

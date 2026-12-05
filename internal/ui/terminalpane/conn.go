@@ -553,18 +553,18 @@ func (c *OrcadTermConn) Resize(cols, rows int) error {
 		return nil
 	}
 	c.lastCols, c.lastRows = cols, rows
-	var syncLocalResize func(int, int)
 	if c.seenFirstSnap && c.onResize != nil {
-		c.appliedCols, c.appliedRows = cols, rows
-		syncLocalResize = c.onResize
+		// Apply the resize in the reader after all earlier output has been fed
+		// to the terminal, but before any redraw caused by this request.
+		c.pendingResizes = append(c.pendingResizes, pendingResize{
+			offset: len(c.buf),
+			cols:   cols,
+			rows:   rows,
+		})
+		c.cond.Signal()
 	}
 	c.mu.Unlock()
 
-	// Resize local libghostty-vt BEFORE sending OpResize to orcad so zsh's SIGWINCH redraw
-	// never arrives while the local screen is still at the old geometry.
-	if syncLocalResize != nil {
-		syncLocalResize(cols, rows)
-	}
 	if c.sender != nil {
 		sid := c.streamID.Load()
 		_ = c.sender.SendResize(sid, cols, rows)
