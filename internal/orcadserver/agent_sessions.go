@@ -25,6 +25,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -135,7 +136,10 @@ func RunAgentRelayWorker(relayDir string) error {
 		_ = childCmd.Process.Kill()
 		return err
 	}
-	defer removeRuntimeMetadataIfOwned(relayDir, runtimeID)
+	defer func() {
+		_ = ln.Close()
+		removeRuntimeMetadataIfOwned(relayDir, runtimeID)
+	}()
 
 	wMeta, _ := json.Marshal(relayWorkerMeta{
 		SessionID:      spec.SessionID,
@@ -149,6 +153,7 @@ func RunAgentRelayWorker(relayDir string) error {
 	var stdinMu sync.Mutex
 	var stateMu sync.Mutex
 	alive := true
+	sleeping := false
 	exitCode := 0
 	lineCount := 0
 
@@ -174,9 +179,20 @@ func RunAgentRelayWorker(relayDir string) error {
 				return map[string]any{"ok": true}, nil
 			case "relay.status":
 				stateMu.Lock()
-				a, ec, lc := alive, exitCode, lineCount
+				a, ec, lc, sl := alive, exitCode, lineCount, sleeping
 				stateMu.Unlock()
-				return map[string]any{"alive": a, "exitCode": ec, "lineCount": lc}, nil
+				return map[string]any{"alive": a, "exitCode": ec, "lineCount": lc, "sleeping": sl}, nil
+			case "relay.sleep":
+				stateMu.Lock()
+				sleeping = true
+				stateMu.Unlock()
+				stdinMu.Lock()
+				err := stdinPipe.Close()
+				stdinMu.Unlock()
+				if err != nil && !errors.Is(err, os.ErrClosed) {
+					return nil, rpcError("runtime_error", err.Error())
+				}
+				return map[string]any{"ok": true}, nil
 			case "relay.kill":
 				stdinMu.Lock()
 				_ = stdinPipe.Close()
@@ -348,6 +364,7 @@ type queuedUserMessage struct {
 	Text      string   `json:"text"`
 	Paths     []string `json:"paths,omitempty"`
 	State     string   `json:"state"`
+	session   *persistedAgentSession
 }
 
 type persistedAgentSession struct {
@@ -375,6 +392,9 @@ type persistedAgentSession struct {
 	Receipts          map[string]operationReceipt    `json:"receipts,omitempty"`
 	CreatedAt         int64                          `json:"createdAt"`
 	UpdatedAt         int64                          `json:"updatedAt"`
+	AwaitingTurnEnd   bool                           `json:"awaitingTurnEnd,omitempty"`
+
+	queuedDispatches int // Protected by agentSessionManager.mu; includes queue handoffs waiting for the turn lock.
 }
 
 type sessionStreamSub struct {
@@ -601,20 +621,25 @@ func (m *agentSessionManager) importLegacySQLiteSessions() {
 	}
 }
 
-func (m *agentSessionManager) saveSessionLocked(rec *persistedAgentSession) {
+func (m *agentSessionManager) saveSessionLocked(rec *persistedAgentSession) error {
 	if rec == nil || !isValidSafeIdentifier(rec.SessionID) {
-		return
+		return errors.New("invalid session record")
 	}
 	path := filepath.Join(m.dir, rec.SessionID+".json")
 	if filepath.Dir(path) != m.dir {
-		return
+		return errors.New("invalid session path")
 	}
-	if b, err := json.Marshal(rec); err == nil {
-		_ = orcad.WritePrivateFileAtomic(path, b)
-		if m.server != nil && m.server.root != "" {
-			profile.RecordPostCutoverMutation(m.server.root, "workspace_mutated")
-		}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
 	}
+	if err := orcad.WritePrivateFileAtomic(path, b); err != nil {
+		return err
+	}
+	if m.server != nil && m.server.root != "" {
+		profile.RecordPostCutoverMutation(m.server.root, "workspace_mutated")
+	}
+	return nil
 }
 
 func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionID string, removeFromDisk bool) {
@@ -682,6 +707,175 @@ func killRelayAndChild(ctx context.Context, relayDir string) {
 			}
 		}
 	}
+}
+
+type agentSessionSleepFailure struct {
+	SessionID string `json:"sessionId"`
+	Reason    string `json:"reason"`
+}
+
+type agentSessionSleepWorkspaceResult struct {
+	StoppedSessionIDs []string                   `json:"stoppedSessionIds"`
+	FailedSessionIDs  []string                   `json:"failedSessionIds"`
+	Failures          []agentSessionSleepFailure `json:"failures,omitempty"`
+}
+
+func (m *agentSessionManager) sleepWorkspace(ctx context.Context, workspaceID string) (agentSessionSleepWorkspaceResult, *orcarpc.RPCError) {
+	result := agentSessionSleepWorkspaceResult{StoppedSessionIDs: []string{}, FailedSessionIDs: []string{}}
+	if strings.TrimSpace(workspaceID) == "" {
+		return result, rpcError("invalid_argument", "workspaceId is required")
+	}
+	m.mu.Lock()
+	var ids []string
+	for id, rec := range m.sessions {
+		if workspace.WorktreeIDsEqual(rec.WorktreeID, workspaceID) {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	sort.Strings(ids)
+	for _, id := range ids {
+		switch stopped, verified := m.sleepWorkspaceSession(ctx, workspaceID, id); {
+		case stopped:
+			result.StoppedSessionIDs = append(result.StoppedSessionIDs, id)
+		case !verified:
+			result.FailedSessionIDs = append(result.FailedSessionIDs, id)
+			result.Failures = append(result.Failures, agentSessionSleepFailure{SessionID: id, Reason: "stop-unverifiable"})
+		}
+	}
+	return result, nil
+}
+
+func (m *agentSessionManager) sleepWorkspaceSession(ctx context.Context, workspaceID, id string) (stopped, verified bool) {
+	if !isValidSafeIdentifier(id) || ctx.Err() != nil {
+		return false, false
+	}
+	turnMu := m.sessionTurnMutex(id)
+	// Never wait behind a provider launch or an in-flight turn submission.
+	if !turnMu.TryLock() {
+		return false, false
+	}
+	defer turnMu.Unlock()
+
+	m.mu.Lock()
+	rec := m.sessions[id]
+	if rec == nil || !workspace.WorktreeIDsEqual(rec.WorktreeID, workspaceID) {
+		m.mu.Unlock()
+		return false, true
+	}
+	if !sessionCanSleep(rec) {
+		m.mu.Unlock()
+		return false, false
+	}
+	offset := rec.AppliedRelayBytes
+	hasToolToken := rec.ToolToken != ""
+	resumable := (rec.Agent == "claude" && rec.ProviderSessionID != "") ||
+		(rec.Agent == "codex" && rec.CodexThreadID != "")
+	m.mu.Unlock()
+
+	relayDir := filepath.Join(m.relayRoot, id)
+	if st, err := os.Lstat(relayDir); errors.Is(err, os.ErrNotExist) {
+		if hasToolToken {
+			return false, false
+		}
+		return true, true
+	} else if err != nil || !st.IsDir() {
+		return false, false
+	}
+	spoolPath := filepath.Join(relayDir, "stdout.ndjson")
+	if st, err := os.Stat(spoolPath); err != nil || !st.Mode().IsRegular() || st.Size() != offset {
+		return false, false
+	}
+	var worker relayWorkerMeta
+	if b, err := os.ReadFile(filepath.Join(relayDir, "relay-meta.json")); err != nil ||
+		json.Unmarshal(b, &worker) != nil || worker.SessionID != id ||
+		worker.RelayPID <= 0 || worker.RelayStartedAt <= 0 || worker.ChildPID <= 0 {
+		return false, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if !relaySleepExitVerified(relayDir, worker) {
+		meta, err := orcad.ReadRuntimeMetadata(relayDir)
+		if !resumable || err != nil || meta.RuntimeID != "relay_"+id ||
+			meta.PID != worker.RelayPID || meta.StartedAt != worker.RelayStartedAt {
+			return false, false
+		}
+		m.mu.Lock()
+		err = m.saveSessionLocked(rec)
+		m.mu.Unlock()
+		if err != nil {
+			return false, false
+		}
+		cli, err := orcarpc.NewLocalClientFromMetadata(meta)
+		if err != nil {
+			return false, false
+		}
+		err = cli.Call(ctx, "relay.sleep", nil, nil)
+		_ = cli.Close()
+		if err != nil {
+			return false, false
+		}
+	}
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if relaySleepExitVerified(relayDir, worker) {
+			m.mu.Lock()
+			if m.watchers[id] == nil {
+				st, err := os.Stat(spoolPath)
+				ok := err == nil && st.Size() == rec.AppliedRelayBytes && sessionCanSleep(rec)
+				if ok {
+					token := rec.ToolToken
+					rec.ToolToken = ""
+					if m.saveSessionLocked(rec) != nil {
+						rec.ToolToken = token
+						ok = false
+					} else if token != "" {
+						delete(m.toolTokens, token)
+					}
+				}
+				m.mu.Unlock()
+				return ok, ok
+			}
+			m.mu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return false, false
+		case <-ticker.C:
+		}
+	}
+}
+
+func sessionCanSleep(rec *persistedAgentSession) bool {
+	if rec.Status != "idle" || rec.AwaitingTurnEnd || len(rec.QueuedMessages) != 0 || rec.queuedDispatches != 0 {
+		return false
+	}
+	for _, prompt := range rec.PendingPrompts {
+		if prompt == nil || !prompt.Resolved {
+			return false
+		}
+	}
+	for _, item := range rec.Items {
+		if item != nil && item.Streaming {
+			return false
+		}
+	}
+	return true
+}
+
+func relaySleepExitVerified(relayDir string, worker relayWorkerMeta) bool {
+	var exit relayExitRecord
+	b, err := os.ReadFile(filepath.Join(relayDir, "exit.json"))
+	if err != nil || json.Unmarshal(b, &exit) != nil || exit.FinishedAt < worker.RelayStartedAt {
+		return false
+	}
+	// The worker publishes exit only after reaping the provider. Metadata
+	// removal then proves it finished socket teardown, even if its own PID
+	// remains visible as an unreaped zombie.
+	_, err = os.Lstat(orcad.RuntimeMetadataPath(relayDir))
+	return errors.Is(err, os.ErrNotExist) &&
+		!orcad.IsSameLiveProcess(worker.ChildPID, worker.ChildStartedAt)
 }
 
 func (m *agentSessionManager) resolveAgentBinary(agent string) (string, bool) {
@@ -1062,6 +1256,20 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		summaries := m.statusSummariesLocked()
 		m.mu.Unlock()
 		return map[string]any{"sessions": summaries}, nil, true
+
+	case "agentSession.sleepWorkspace":
+		var p struct {
+			WorkspaceID string `json:"workspaceId"`
+			MarkAsleep  bool   `json:"markAsleep"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid workspace sleep parameters"), true
+		}
+		if p.MarkAsleep {
+			return nil, rpcError("invalid_argument", "Chat stop cannot mark the workspace asleep"), true
+		}
+		result, err := m.sleepWorkspace(ctx, p.WorkspaceID)
+		return result, err, true
 
 	case "agentSession.unsubscribe":
 		return map[string]any{"unsubscribed": true}, nil, true
@@ -1873,6 +2081,7 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	rec.ActiveTurnID = turnID
 	rec.ActiveAssistantID = asstID
 	rec.Status = "running"
+	rec.AwaitingTurnEnd = true
 	rec.Sequence++
 	rec.UpdatedAt = time.Now().UnixMilli()
 	agent := rec.Agent
@@ -1930,9 +2139,13 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 	// Reuse an already-live relay worker for this session if still running!
 	if localCli, err := orcarpc.ConnectLocal(ctx, relayDir); err == nil {
 		var st struct {
-			Alive bool `json:"alive"`
+			Alive    bool `json:"alive"`
+			Sleeping bool `json:"sleeping"`
 		}
-		if cErr := localCli.Call(ctx, "relay.status", map[string]any{}, &st); cErr == nil && st.Alive {
+		if cErr := localCli.Call(ctx, "relay.status", map[string]any{}, &st); cErr == nil && st.Sleeping {
+			_ = localCli.Close()
+			return errors.New("provider relay is still shutting down")
+		} else if cErr == nil && st.Alive {
 			_ = localCli.Close()
 			return m.writeTurnInputToRelay(ctx, sessionID, relayDir, agent, msgID, text, paths)
 		}
@@ -2067,9 +2280,14 @@ func (m *agentSessionManager) writeTurnInputToRelay(ctx context.Context, session
 		return sendRelayStdinOrKill(ctx, relayDir, string(userFrame), false)
 	}
 
-	// Codex app-server JSON-RPC 2.0 sequence: initialize ONCE per relay process -> thread/start (await real threadId) -> turn/start
+	// Each new app-server must attach its own thread before accepting turns.
 	initMarker := filepath.Join(relayDir, "codex-initialized.marker")
-	if _, err := os.Stat(initMarker); err != nil {
+	_, initErr := os.Stat(initMarker)
+	newRelay := errors.Is(initErr, os.ErrNotExist)
+	if initErr != nil && !newRelay {
+		return initErr
+	}
+	if newRelay {
 		initFrame, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -2087,8 +2305,9 @@ func (m *agentSessionManager) writeTurnInputToRelay(ctx context.Context, session
 			"method":  "initialized",
 			"params":  map[string]any{},
 		})
-		_ = sendRelayStdinOrKill(ctx, relayDir, string(initNotif), false)
-		_ = orcad.WritePrivateFileAtomic(initMarker, []byte("ok\n"))
+		if err := sendRelayStdinOrKill(ctx, relayDir, string(initNotif), false); err != nil {
+			return err
+		}
 	}
 
 	m.mu.Lock()
@@ -2101,31 +2320,40 @@ func (m *agentSessionManager) writeTurnInputToRelay(ctx context.Context, session
 	}
 	m.mu.Unlock()
 
-	if threadID == "" {
+	if newRelay || threadID == "" {
+		method := "thread/start"
+		params := map[string]any{"cwd": cwd}
+		if threadID != "" {
+			method = "thread/resume"
+			params["threadId"] = threadID
+		}
 		tsFrame, _ := json.Marshal(map[string]any{
 			"jsonrpc": "2.0",
 			"id":      2,
-			"method":  "thread/start",
-			"params":  map[string]any{"cwd": cwd},
+			"method":  method,
+			"params":  params,
 		})
 		if err := sendRelayStdinOrKill(ctx, relayDir, string(tsFrame), false); err != nil {
 			return err
 		}
-		// Wait up to 5s for `applyCodexRelayLine` to record the server's `thread.id` before sending `turn/start`!
-		waitDeadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(waitDeadline) {
-			m.mu.Lock()
-			if r := m.sessions[sessionID]; r != nil && r.CodexThreadID != "" {
-				threadID = r.CodexThreadID
-			}
-			m.mu.Unlock()
-			if threadID != "" {
+		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if attached, err := os.ReadFile(initMarker); err == nil && len(attached) > 0 && string(attached) != "ok\n" {
+				attachedID := string(attached)
+				if threadID != "" && threadID != attachedID {
+					return errors.New("codex app-server acknowledged a different thread")
+				}
+				threadID = attachedID
 				break
 			}
-			time.Sleep(25 * time.Millisecond)
-		}
-		if threadID == "" {
-			return errors.New("codex app-server did not return thread.id on thread/start")
+			select {
+			case <-waitCtx.Done():
+				return fmt.Errorf("codex app-server did not acknowledge %s: %w", method, waitCtx.Err())
+			case <-ticker.C:
+			}
 		}
 	}
 	turnFrame, _ := json.Marshal(map[string]any{
@@ -2150,7 +2378,9 @@ func sendRelayStdinOrKill(ctx context.Context, relayDir, line string, alsoKill b
 	}
 	defer cli.Close()
 	if line != "" {
-		_ = cli.Call(ctx, "relay.writeStdin", map[string]any{"line": line}, nil)
+		if err := cli.Call(ctx, "relay.writeStdin", map[string]any{"line": line}, nil); err != nil {
+			return err
+		}
 	}
 	if alsoKill {
 		_ = cli.Call(ctx, "relay.kill", map[string]any{}, nil)
@@ -2261,6 +2491,11 @@ func (m *agentSessionManager) drainRelaySpoolOnce(sessionID, spoolPath string) {
 
 func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q queuedUserMessage) {
 	go func() {
+		defer func() {
+			m.mu.Lock()
+			q.session.queuedDispatches--
+			m.mu.Unlock()
+		}()
 		atts := make([]map[string]string, 0, len(q.Paths))
 		for _, p := range q.Paths {
 			if p != "" {
@@ -2283,6 +2518,10 @@ func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
 	if rec != nil {
+		if rec.AwaitingTurnEnd {
+			rec.AwaitingTurnEnd = false
+			changed = true
+		}
 		if rec.Status == "running" {
 			rec.Status = "idle"
 			changed = true
@@ -2296,6 +2535,8 @@ func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
 		if len(rec.QueuedMessages) > 0 {
 			q := rec.QueuedMessages[0]
 			rec.QueuedMessages = rec.QueuedMessages[1:]
+			rec.queuedDispatches++
+			q.session = rec
 			nextQueued = &q
 			changed = true
 		}
@@ -2607,9 +2848,12 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 				}
 			}
 			rec.Status = "idle"
+			rec.AwaitingTurnEnd = false
 			if len(rec.QueuedMessages) > 0 {
 				q := rec.QueuedMessages[0]
 				rec.QueuedMessages = rec.QueuedMessages[1:]
+				rec.queuedDispatches++
+				q.session = rec
 				nextQueued = &q
 			}
 			rec.Sequence++
@@ -2648,8 +2892,8 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte)
 	if json.Unmarshal(line, &msg) != nil {
 		return
 	}
-	// Handle thread/start response containing thread.id
-	if len(msg.Result) > 0 && msg.Method == "" {
+	// Only the thread attach response can publish readiness for this relay.
+	if len(msg.Result) > 0 && msg.Method == "" && string(msg.ID) == "2" {
 		var tr struct {
 			Thread struct {
 				ID string `json:"id"`
@@ -2657,10 +2901,13 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte)
 		}
 		if json.Unmarshal(msg.Result, &tr) == nil && tr.Thread.ID != "" {
 			m.mu.Lock()
-			if rec := m.sessions[sessionID]; rec != nil {
+			if rec := m.sessions[sessionID]; rec != nil && (rec.CodexThreadID == "" || rec.CodexThreadID == tr.Thread.ID) {
 				rec.CodexThreadID = tr.Thread.ID
 				rec.ProviderSessionID = tr.Thread.ID
-				m.saveSessionLocked(rec)
+				if m.saveSessionLocked(rec) == nil {
+					marker := filepath.Join(m.relayRoot, sessionID, "codex-initialized.marker")
+					_ = orcad.WritePrivateFileAtomic(marker, []byte(tr.Thread.ID))
+				}
 			}
 			m.mu.Unlock()
 		}
@@ -2756,12 +3003,15 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte)
 		m.mu.Lock()
 		if rec := m.sessions[sessionID]; rec != nil {
 			rec.Status = "idle"
+			rec.AwaitingTurnEnd = false
 			for _, it := range rec.Items {
 				it.Streaming = false
 			}
 			if len(rec.QueuedMessages) > 0 {
 				q := rec.QueuedMessages[0]
 				rec.QueuedMessages = rec.QueuedMessages[1:]
+				rec.queuedDispatches++
+				q.session = rec
 				nextQueued = &q
 			}
 			rec.Sequence++

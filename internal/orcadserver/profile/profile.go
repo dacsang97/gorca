@@ -125,6 +125,7 @@ type WorkspaceSession struct {
 	SavedUnifiedTabs                                                 map[string][]SessionUnifiedTab
 	SavedTabGroups                                                   map[string][]SessionTabGroup
 	SavedTabGroupLayouts                                             map[string]SessionTabGroupLayout
+	SavedTerminalLayouts                                             map[string]SessionTerminalLayout
 	OpenFilesByWorktree                                              map[string][]SessionOpenFile
 	BrowserTabsByWorktree                                            map[string][]SessionBrowserTab
 	BrowserPagesByWorkspace                                          map[string][]SessionBrowserPage
@@ -917,6 +918,7 @@ func projectSession(payload []byte) (WorkspaceSession, error) {
 		"unifiedTabs":                    s.SavedUnifiedTabs,
 		"tabGroups":                      s.SavedTabGroups,
 		"tabGroupLayouts":                s.SavedTabGroupLayouts,
+		"terminalLayoutsByTabId":         s.SavedTerminalLayouts,
 		"activeGroupIdByWorktree":        s.ActiveGroupIDByWorktree,
 		"activeTabIdByWorktree":          s.ActiveTabIDByWorktree,
 		"activeTabTypeByWorktree":        s.ActiveTabTypeByWorktree,

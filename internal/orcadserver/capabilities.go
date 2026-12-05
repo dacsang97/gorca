@@ -1,5 +1,7 @@
 package orcadserver
 
+import "github.com/dacsang97/gorca/internal/orcarpc"
+
 // MobileWebBundleCapability is advertised dynamically in `status.get` when a verified
 // `mobile-web/manifest.json` bundle is present on disk (`--web-client-root`,
 // `ORCA_MOBILE_WEB_BUNDLE_DIR`, or `mobile-web` adjacent to the `orcad` binary).
@@ -20,6 +22,7 @@ var ServerAdvertisedCapabilities = []string{
 	"emulator.shutdown-active-device.v1",
 	"agent-session.saved-resume-origin.v1",
 	"runtime.status.compat.v1",
+	"gorca.terminal.in-tab-split.v1",
 	"runtime.environments.v1",
 	"remote-runtime.shared-control.v1",
 	"runtime.automatic-work.v1",
@@ -175,7 +178,6 @@ var ServerAdvertisedCapabilities = []string{
 	"agent-session.status-feed.v1",
 	"agent-session.turn-completion.v1",
 	"agent-session.attention-ack.v1",
-	"agent-session.workspace-sleep-mark.v1",
 	"agentSession.delete.v1",
 	"agent-session.delete.phone.v1",
 	"agent-session.rewind.v1",
@@ -240,9 +242,6 @@ var ServerAdvertisedCapabilities = []string{
 	"skills.manage.v1",
 	"skills.install-providers.v1",
 	"skills.delete.v1",
-	"skills.bundled-orca.v1",
-	"skills.bundled-orca-renames.v1",
-	"skills.bundled-orca-auto-update.v1",
 	"skills.discover-workspace.v1",
 	"automations.launch-setup.v1",
 	"automations.surface.v1",
@@ -252,6 +251,7 @@ var ServerAdvertisedCapabilities = []string{
 	"automations.extra-agent-args.v1",
 	"automations.setup-choice.v1",
 	"worktree.create-agent-options.v1",
+	orcarpc.SharedFolderSpaceCapability,
 	"worktree.rename-error-dismiss.v1",
 	"worktree.auto-name-actions.v1",
 	"worktree.open-existing-branch.v1",

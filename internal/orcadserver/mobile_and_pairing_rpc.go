@@ -1277,15 +1277,15 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 		return true, c.SendText(ctx, b)
 
 	case "runtime.clientEvents.subscribe":
-		subID, _ := orcad.NewUUIDv4()
-		readyJSON, _ := json.Marshal(map[string]any{
-			"type":           "ready",
-			"subscriptionId": subID,
-			"snapshot": map[string]any{
-				"sshStates": []any{},
-			},
-		})
-		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: readyJSON, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, m.server.subscribeClientEvents(ctx, c, req)
+
+	case "runtime.clientEvents.unsubscribe":
+		var p struct {
+			SubscriptionID string `json:"subscriptionId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		m.server.unsubscribeClientEvents(c, p.SubscriptionID)
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"ok":true}`), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return true, c.SendText(ctx, b)
 
 	case "session.tabs.subscribe":
@@ -1297,9 +1297,16 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 			return true, c.SendText(ctx, b)
 		}
 		wt := m.server.catalog.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
-		snap := m.server.catalog.savedTabsSnapshot(wt)
 		subID, _ := orcad.NewUUIDv4()
-		m.server.registerSessionTabSubscriber(c, req.ID, subID, wt, false)
+		var initial sync.Mutex
+		initial.Lock()
+		defer initial.Unlock()
+		m.server.registerSessionTabSubscriber(c, req.ID, subID, wt, false, func(b []byte) {
+			initial.Lock()
+			defer initial.Unlock()
+			_ = c.SendText(c.Context(), b)
+		})
+		snap := m.server.catalog.savedTabsSnapshot(wt)
 		m.server.logDiag("tab_subscribe", map[string]any{"worktree": wt, "subId": subID, "tabs": len(snap.Tabs)})
 		var snapMap map[string]any
 		if rawSnap, err := json.Marshal(snap); err == nil {
@@ -1316,15 +1323,22 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 		return true, c.SendText(ctx, b)
 
 	case "session.tabs.subscribeAll":
+		subID, _ := orcad.NewUUIDv4()
+		var initial sync.Mutex
+		initial.Lock()
+		defer initial.Unlock()
+		m.server.registerSessionTabSubscriber(c, req.ID, subID, "", true, func(b []byte) {
+			initial.Lock()
+			defer initial.Unlock()
+			_ = c.SendText(c.Context(), b)
+		})
 		keys := m.server.catalog.savedTabWorktrees()
 		snaps := make([]orcarpc.SessionTabsSnapshot, 0, len(keys))
 		for _, k := range keys {
 			snaps = append(snaps, m.server.catalog.savedTabsSnapshot(k))
 		}
-		subID, _ := orcad.NewUUIDv4()
-		m.server.registerSessionTabSubscriber(c, req.ID, subID, "", true)
 		readyJSON, _ := json.Marshal(map[string]any{
-			"type":           "ready",
+			"type":           "snapshots",
 			"subscriptionId": subID,
 			"snapshots":      snaps,
 		})

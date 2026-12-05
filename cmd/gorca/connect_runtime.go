@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -20,8 +21,30 @@ func resolveRemoteCatalogRoot(goProfile string) (string, error) {
 	}
 	return orcad.ResolveUserDataDir()
 }
+func localLANAddress() (string, error) {
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return "", err
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addresses {
+			ip, _, err := net.ParseCIDR(addr.String())
+			if err == nil && ip.To4() != nil && ip.IsPrivate() {
+				return ip.String(), nil
+			}
+		}
+	}
+	return "", errors.New("no private LAN address available")
+}
 
-func connectSavedRemoteWithPortForwards(ctx context.Context, sup *orcad.Supervisor, goProfile, remoteID string, opts orcarpc.ConnectOptions) (*orcarpc.Client, state.RuntimeStatus, error) {
+func connectSavedRemote(ctx context.Context, sup *orcad.Supervisor, goProfile, remoteID string, opts orcarpc.ConnectOptions, restoreForwards bool) (*orcarpc.Client, state.RuntimeStatus, error) {
 	var status state.RuntimeStatus
 	status.BindMode = "paired"
 	catalogRoot, err := resolveRemoteCatalogRoot(goProfile)
@@ -55,7 +78,7 @@ func connectSavedRemoteWithPortForwards(ctx context.Context, sup *orcad.Supervis
 		return nil, status, err
 	}
 	status.RuntimeID = client.RuntimeID
-	if rErr == nil && profile.HasCommittedMigration(catalogRoot) {
+	if restoreForwards && rErr == nil && profile.HasCommittedMigration(catalogRoot) {
 		if pStore, sErr := profile.OpenCandidateStore(ctx, catalogRoot); sErr == nil {
 			if rawPF, dErr := pStore.ReadRawDomain(ctx, "pairedPortForwards"); dErr == nil && len(rawPF) > 0 {
 				if pfSess, pfErr := orcarpc.RestoreSavedPortForwards(ctx, resolved, client.Capabilities, rawPF); pfErr == nil {
@@ -69,7 +92,7 @@ func connectSavedRemoteWithPortForwards(ctx context.Context, sup *orcad.Supervis
 
 func connectRuntime(ctx context.Context, sup *orcad.Supervisor, goProfile, remoteID string, opts orcarpc.ConnectOptions) (*orcarpc.Client, state.RuntimeStatus, error) {
 	if remoteID != "" {
-		return connectSavedRemoteWithPortForwards(ctx, sup, goProfile, remoteID, opts)
+		return connectSavedRemote(ctx, sup, goProfile, remoteID, opts, true)
 	}
 	var status state.RuntimeStatus
 	info, err := sup.Start(ctx)

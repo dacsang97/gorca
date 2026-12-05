@@ -75,6 +75,7 @@ func (a *App) openSettingsWindow() {
 		if cl := a.Client(); cl != nil {
 			go a.refreshSettingsHosts(cl)
 		}
+		go a.refreshRemoteServers()
 	})
 }
 
@@ -115,6 +116,8 @@ func (a *App) settingsView(c *ui.Context) {
 				a.OnSwitchRemote(id)
 			}
 		},
+		OnAddRemoteLink:    a.addRemoteServer,
+		OnCopyRemoteLink:   a.copyRemoteServerLink,
 		OnChangeBindMode:   func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
 		OnSetTailnet:       a.setTailnetEnabled,
 		OnTailnetLogin:     a.OpenSafeURL,
@@ -291,6 +294,61 @@ func (a *App) SetSettingsRemote(id string) {
 		a.settings.ActiveRemoteID = id
 		a.invalidateSettings()
 	})
+}
+func (a *App) refreshRemoteServers() {
+	if a.ListRemoteServers == nil {
+		return
+	}
+	remotes, err := a.ListRemoteServers(context.Background())
+	mygo.RunOnMain(func() {
+		if err != nil {
+			a.PostToast("Could not load saved servers: " + err.Error())
+			return
+		}
+		a.settings.SavedRemotes = remotes
+		a.requestMachineCatalogRefresh()
+		a.invalidateSettings()
+	})
+}
+
+func (a *App) addRemoteServer(link string) {
+	if a.AddRemoteServer == nil || a.settings.RemoteBusy {
+		return
+	}
+	a.settings.RemoteBusy = true
+	go func() {
+		err := a.AddRemoteServer(context.Background(), link)
+		mygo.RunOnMain(func() {
+			a.settings.RemoteBusy = false
+			if err != nil {
+				a.PostToast("Could not add server: " + strings.ReplaceAll(err.Error(), link, "[redacted]"))
+			} else {
+				a.PostToast("Remote server added")
+			}
+			go a.refreshRemoteServers()
+			a.invalidateSettings()
+		})
+	}()
+}
+
+func (a *App) copyRemoteServerLink(address, reach string, rotate bool) {
+	if a.CreateRemoteLink == nil || a.CopyText == nil || a.settings.RemoteBusy {
+		return
+	}
+	a.settings.RemoteBusy = true
+	go func() {
+		link, err := a.CreateRemoteLink(context.Background(), address, reach, rotate)
+		mygo.RunOnMain(func() {
+			a.settings.RemoteBusy = false
+			if err != nil {
+				a.PostToast("Could not create access link: " + err.Error())
+			} else {
+				a.CopyText(link)
+				a.PostToast("Copied runtime access link")
+			}
+			a.invalidateSettings()
+		})
+	}()
 }
 
 func (a *App) invalidateSettings() {

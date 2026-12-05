@@ -206,8 +206,8 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 		defer func() {
 			finalCtx, stop := context.WithTimeout(c.Context(), time.Second)
 			defer stop()
-			_ = send(finalCtx, map[string]string{"type": "end"}, true, nil)
-			_ = send(finalCtx, nil, false, nil)
+			// Complete the subscription with one valid RPC success envelope.
+			_ = send(finalCtx, map[string]string{"type": "end"}, false, nil)
 		}()
 
 		mergedBatches := make(chan []watcher.Event, 128)

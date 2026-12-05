@@ -821,16 +821,17 @@ func (s *runtimeServer) dispatchMarkdownDomain(ctx context.Context, req localrpc
 
 func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	var p struct {
-		Terminal string `json:"terminal"`
-		Handle   string `json:"handle"`
-		PtyID    string `json:"ptyId"`
-		PaneKey  string `json:"paneKey"`
-		Worktree string `json:"worktree"`
-		Title    string `json:"title"`
-		Cols     int    `json:"cols"`
-		Rows     int    `json:"rows"`
-		Shell    string `json:"shell"`
-		Command  string `json:"command"`
+		Terminal   string `json:"terminal"`
+		Handle     string `json:"handle"`
+		PtyID      string `json:"ptyId"`
+		PaneKey    string `json:"paneKey"`
+		Worktree   string `json:"worktree"`
+		WorktreeID string `json:"worktreeId"`
+		Title      string `json:"title"`
+		Cols       int    `json:"cols"`
+		Rows       int    `json:"rows"`
+		Shell      string `json:"shell"`
+		Command    string `json:"command"`
 	}
 	_ = json.Unmarshal(req.Params, &p)
 	handle := firstNonempty(p.Terminal, p.Handle, p.PtyID, p.PaneKey)
@@ -865,7 +866,7 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 		}
 		s.terminal.mu.Lock()
 		recPath := filepath.Join(s.terminal.dir, handle+".json")
-		var rec orcarpc.TerminalInfo
+		var rec terminalDiskRecord
 		if raw, err := os.ReadFile(recPath); err == nil && json.Unmarshal(raw, &rec) == nil {
 			rec.Title = p.Title
 			if b, mErr := json.Marshal(rec); mErr == nil {
@@ -873,7 +874,7 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 			}
 			s.terminal.mu.Unlock()
 			profile.RecordPostCutoverMutation(s.root, "workspace_mutated")
-			return map[string]any{"ok": true, "terminal": rec}, nil, true
+			return map[string]any{"ok": true, "terminal": rec.TerminalInfo}, nil, true
 		}
 		s.terminal.mu.Unlock()
 		return nil, rpcError("terminal_not_found", "Terminal not found"), true
@@ -894,8 +895,16 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 		}, s.catalog)
 		return out, rpcErr, true
 
-	case "terminal.closeAll", "terminal.sleep":
+	case "terminal.sleep":
+		result, rpcErr := s.sleepWorktreeTerminals(ctx, req.Params)
+		return result, rpcErr, true
+
+	case "terminal.closeAll":
 		closed := 0
+		if s.terminal != nil {
+			s.terminal.mu.Lock()
+			defer s.terminal.mu.Unlock()
+		}
 		if s.terminal != nil && s.terminal.host != nil {
 			if list, err := s.terminal.host.ListSessions(ctx); err == nil {
 				wantWT := strings.TrimPrefix(p.Worktree, "id:")
@@ -917,7 +926,39 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 		}
 		return map[string]any{"ok": true, "closedCount": closed}, nil, true
 
-	case "terminal.resolveActive", "terminal.resolveIdentity", "terminal.resolvePane":
+	case "terminal.resolvePane":
+		wantTab, wantLeaf, valid := strings.Cut(p.PaneKey, ":")
+		if !valid || wantTab == "" || wantLeaf == "" || strings.Contains(wantLeaf, ":") {
+			return nil, rpcError("invalid_argument", "paneKey must identify a tab and leaf"), true
+		}
+		var resolved *orcarpc.TerminalInfo
+		if s.terminal.hasLiveHost() {
+			list, err := s.terminal.listSessions(ctx)
+			if err != nil {
+				return nil, ptyFailure(err), true
+			}
+			wt := strings.TrimPrefix(p.WorktreeID, "id:")
+			for _, sess := range list.Sessions {
+				rec, ok := s.terminal.record(sess)
+				if !ok || (wt != "" && !workspace.WorktreeIDsEqual(rec.WorktreeID, wt)) {
+					continue
+				}
+				tabID := firstNonempty(rec.TabID, rec.Handle)
+				leafID := firstNonempty(rec.LeafID, tabID)
+				if tabID != wantTab || leafID != wantLeaf {
+					continue
+				}
+				if resolved != nil {
+					resolved = nil
+					break
+				}
+				rec.TabID, rec.LeafID = tabID, leafID
+				resolved = &rec
+			}
+		}
+		return map[string]any{"terminal": resolved}, nil, true
+
+	case "terminal.resolveActive", "terminal.resolveIdentity":
 		if s.terminal != nil && s.terminal.host != nil {
 			if handle != "" {
 				if rec, rpcErr := s.terminal.lookupLiveRecord(ctx, handle); rpcErr == nil {
@@ -1308,8 +1349,6 @@ func (s *runtimeServer) dispatchWorktreeRemaining(ctx context.Context, req local
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		return s.buildWorktreePS(ctx, strings.TrimPrefix(p.Worktree, "id:")), nil, true
-	case "worktree.detectedList":
-		return map[string]any{"worktrees": []any{}}, nil, true
 	case "worktree.listRetiredNames":
 		return map[string]any{"names": []string{}}, nil, true
 	case "worktree.autoName.availability":
@@ -1318,7 +1357,10 @@ func (s *runtimeServer) dispatchWorktreeRemaining(ctx context.Context, req local
 		return map[string]any{"ok": true, "status": "idle"}, nil, true
 	case "worktree.previewNestedRemoval":
 		return map[string]any{"nestedWorktrees": []any{}, "dirtyPaths": []string{}}, nil, true
-	case "worktree.persistSortOrder", "worktree.prefetchCreateBase", "worktree.sleep", "worktree.teardownMissingTerminals", "worktree.releaseBotHome", "worktree.runApprovedSetup", "worktree.adoptProvisionedRoot", "worktree.forceDeleteBranch":
+	case "worktree.sleep":
+		result, rpcErr := s.sleepWorkspace(ctx, req.Params)
+		return result, rpcErr, true
+	case "worktree.persistSortOrder", "worktree.prefetchCreateBase", "worktree.teardownMissingTerminals", "worktree.releaseBotHome", "worktree.runApprovedSetup", "worktree.adoptProvisionedRoot", "worktree.forceDeleteBranch":
 		return map[string]any{"ok": true}, nil, true
 	case "worktree.resolveCallerParent", "worktree.resolveMrBase", "worktree.resolvePrBase":
 		return map[string]any{"worktree": nil, "baseRef": "HEAD"}, nil, true
@@ -1375,7 +1417,7 @@ func (s *runtimeServer) dispatchRepoRemaining(ctx context.Context, principal *pa
 			return nil, rpcError("git_error", strings.TrimSpace(string(stderr))), true
 		}
 		addRaw, _ := json.Marshal(map[string]string{"path": p.Path})
-		out, rpcErr := s.catalog.dispatch(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
+		out, rpcErr := s.dispatchCatalogRegistration(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
 		return out, rpcErr, true
 	case "repo.clone":
 		var p struct {
@@ -1389,7 +1431,7 @@ func (s *runtimeServer) dispatchRepoRemaining(ctx context.Context, principal *pa
 			return nil, rpcError("git_error", strings.TrimSpace(string(stderr))), true
 		}
 		addRaw, _ := json.Marshal(map[string]string{"path": p.Path})
-		out, rpcErr := s.catalog.dispatch(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
+		out, rpcErr := s.dispatchCatalogRegistration(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
 		return out, rpcErr, true
 
 	case "repo.cloneCancellable":
@@ -1443,7 +1485,7 @@ func (s *runtimeServer) dispatchRepoRemaining(ctx context.Context, principal *pa
 			return nil, rpcError("git_error", strings.TrimSpace(string(stderr))), true
 		}
 		addRaw, _ := json.Marshal(map[string]string{"path": destPath})
-		out, rpcErr := s.catalog.dispatch(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
+		out, rpcErr := s.dispatchCatalogRegistration(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
 		return out, rpcErr, true
 
 	case "repo.cloneCancel":
@@ -2042,13 +2084,25 @@ func (s *runtimeServer) dispatchPreflightDomain(ctx context.Context, req localrp
 		}
 		return map[string]any{"agents": detectAgentExecutables()}, nil, true
 	case "preflight.detectAgents", "preflight.refreshAgents", "preflight.detectRemoteAgents":
-		return map[string]any{"agents": detectAgentExecutables()}, nil, true
+		agents := make([]string, 0)
+		for _, agent := range detectAgentExecutables() {
+			agents = append(agents, agent["id"].(string))
+		}
+		return agents, nil, true
 	case "preflight.check":
 		_, gitErr := exec.LookPath("git")
+		gh, ghErr := exec.LookPath("gh")
+		authenticated := false
+		if ghErr == nil {
+			probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(probeCtx, gh, "auth", "status")
+			orcad.HideConsoleWindow(cmd)
+			authenticated = cmd.Run() == nil
+		}
 		return map[string]any{
-			"ok":           gitErr == nil,
-			"gitAvailable": gitErr == nil,
-			"agents":       detectAgentExecutables(),
+			"git": map[string]bool{"installed": gitErr == nil},
+			"gh":  map[string]bool{"installed": ghErr == nil, "authenticated": authenticated},
 		}, nil, true
 	case "preflight.detectRemoteWindowsTerminalCapabilities":
 		return map[string]any{
@@ -2982,8 +3036,10 @@ func (s *runtimeServer) dispatchMCPServersDomain(ctx context.Context, req localr
 			redactedServers[i] = redactSensitiveRPCValue(srv)
 		}
 		return map[string]any{"servers": redactedServers}, nil, true
-	case "mcpServers.problems", "mcpServers.sessions.stale":
+	case "mcpServers.problems":
 		return map[string]any{"problems": []any{}, "sessions": []any{}}, nil, true
+	case "mcpServers.sessions.stale":
+		return map[string]int{"count": 0, "restartable": 0, "busy": 0}, nil, true
 	case "mcpServers.add":
 		var entry map[string]any
 		if json.Unmarshal(req.Params, &entry) != nil {
@@ -3026,35 +3082,78 @@ func (s *runtimeServer) dispatchMCPServersDomain(ctx context.Context, req localr
 func (s *runtimeServer) dispatchSkillsDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
 	case "skills.discover", "skills.listManagedInstalls":
-		var skills []map[string]any
+		discover := req.Method == "skills.discover"
+		var p struct {
+			Names       []string `json:"names"`
+			SourceKinds []string `json:"sourceKinds"`
+		}
+		if discover && len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid skill discovery filters"), true
+		}
+		skills, sources := []map[string]any{}, []map[string]any{}
 		home, _ := os.UserHomeDir()
-		if home != "" {
-			for _, dir := range []string{filepath.Join(home, ".agents", "skills"), filepath.Join(home, ".claude", "skills")} {
-				if entries, err := os.ReadDir(dir); err == nil {
-					for _, ent := range entries {
-						if ent.IsDir() {
-							sm := filepath.Join(dir, ent.Name(), "SKILL.md")
-							if _, sErr := os.Stat(sm); sErr == nil {
-								skills = append(skills, map[string]any{
-									"id":   ent.Name(),
-									"name": ent.Name(),
-									"path": filepath.Join(dir, ent.Name()),
-								})
-							}
-						}
+		if home != "" && (len(p.SourceKinds) == 0 || slices.Contains(p.SourceKinds, "home")) {
+			roots := []struct {
+				dir, provider string
+				owner         any
+			}{
+				{".agents", "agent-skills", nil},
+				{".claude", "claude", "claude"},
+			}
+			for _, root := range roots {
+				dir := filepath.Join(home, root.dir, "skills")
+				providers := []string{root.provider}
+				entries, err := os.ReadDir(dir)
+				if discover {
+					source := map[string]any{
+						"id": dir, "label": root.dir + "/skills", "path": dir, "sourceKind": "home",
+						"providers": providers, "owner": root.owner, "exists": err == nil,
+					}
+					if errors.Is(err, os.ErrNotExist) {
+						source["skippedReason"] = "missing"
+					} else if err != nil {
+						source["skippedReason"] = "unavailable"
+					}
+					sources = append(sources, source)
+				}
+				for _, ent := range entries {
+					name := ent.Name()
+					if !ent.IsDir() && !(discover && ent.Type()&os.ModeSymlink != 0) {
+						continue
+					}
+					if len(p.Names) > 0 && !slices.ContainsFunc(p.Names, func(filter string) bool {
+						return strings.EqualFold(strings.TrimSpace(filter), name)
+					}) {
+						continue
+					}
+					path := filepath.Join(dir, name)
+					skillFile := filepath.Join(path, "SKILL.md")
+					info, err := os.Stat(skillFile)
+					if err != nil || !info.Mode().IsRegular() {
+						continue
+					}
+					if discover {
+						skills = append(skills, map[string]any{
+							"id": path, "name": name, "description": nil, "installed": true,
+							"sourceKind": "home", "sourceLabel": root.dir + "/skills", "providers": providers,
+							"rootPath": dir, "directoryPath": path, "skillFilePath": skillFile,
+							"updatedAt": info.ModTime().UnixMilli(),
+						})
+					} else {
+						skills = append(skills, map[string]any{"id": name, "name": name, "path": path})
 					}
 				}
 			}
 		}
-		sort.Slice(skills, func(i, j int) bool { return fmt.Sprint(skills[i]["name"]) < fmt.Sprint(skills[j]["name"]) })
-		if skills == nil {
-			skills = []map[string]any{}
+		sort.SliceStable(skills, func(i, j int) bool { return skills[i]["name"].(string) < skills[j]["name"].(string) })
+		if discover {
+			return map[string]any{"skills": skills, "sources": sources, "scannedAt": time.Now().UnixMilli()}, nil, true
 		}
 		return map[string]any{"skills": skills, "installs": skills}, nil, true
 	case "skills.getInstallProgress":
 		return map[string]any{"state": "idle", "progress": 100}, nil, true
-	case "skills.planBundledOrca":
-		return map[string]any{"actions": []any{}}, nil, true
+	case "skills.planBundledOrca", "skills.executeBundledOrca", "skills.autoUpdateBundledOrca":
+		return nil, rpcError("unsupported", "Bundled Orca skill updates are not available on GOrca"), true
 	default:
 		return map[string]any{"ok": true}, nil, true
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -74,6 +75,7 @@ func runMockPtyBridgeProcess() {
 
 	reader := bufio.NewReader(os.Stdin)
 	var hdr [5]byte
+	fencedDisposals := make(map[uint32]int)
 	for {
 		if _, err := io.ReadFull(reader, hdr[:]); err != nil {
 			return
@@ -100,6 +102,7 @@ func runMockPtyBridgeProcess() {
 				ID    *uint64 `json:"id"`
 				Op    string  `json:"op"`
 				PtyID uint32  `json:"ptyId"`
+				File  string  `json:"file"`
 			}
 			if json.Unmarshal(body, &cmd) != nil {
 				continue
@@ -117,6 +120,9 @@ func runMockPtyBridgeProcess() {
 					},
 				})
 			case "spawn":
+				if cmd.File == "mock-fenced-shell" {
+					fencedDisposals[cmd.PtyID] = 0
+				}
 				sendJSON(map[string]any{
 					"id": cmd.ID,
 					"ok": true,
@@ -129,7 +135,20 @@ func runMockPtyBridgeProcess() {
 					},
 				})
 				sendData(cmd.PtyID, 4242, []byte("\x1b]2;MockBridgeTitle\x07\x1b[>5uREADY$ "))
-			case "resize", "clear", "dispose", "kill":
+			case "dispose":
+				attempt, fenced := fencedDisposals[cmd.PtyID]
+				if fenced {
+					fencedDisposals[cmd.PtyID]++
+					if attempt == 0 {
+						sendJSON(map[string]any{"id": cmd.ID, "ok": false, "error": "dispose refused"})
+						continue
+					}
+				}
+				sendJSON(map[string]any{"id": cmd.ID, "ok": true, "payload": map[string]any{}})
+				if fenced && attempt == 2 {
+					sendJSON(map[string]any{"event": "exit", "ptyId": cmd.PtyID, "exitCode": 1})
+				}
+			case "resize", "clear", "kill":
 				sendJSON(map[string]any{"id": cmd.ID, "ok": true, "payload": map[string]any{}})
 			case "shutdown":
 				sendJSON(map[string]any{"id": cmd.ID, "ok": true, "payload": map[string]any{"shuttingDown": true}})
@@ -329,4 +348,77 @@ func TestPtyBridgeV1DetachedWorkerSurvivalVTAndRetirement(t *testing.T) {
 	if err != nil || outcome != RetirementRetiredIdle {
 		t.Fatalf("CoordinateDaemonRetirement = (%q, %v), want (%q, nil)", outcome, err, RetirementRetiredIdle)
 	}
+}
+
+func TestWorkerFencedKillRequiresNativeExit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	t.Setenv("GORCA_TEST_MOCK_PTY_BRIDGE", "1")
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &daemonWorker{
+		sessionsByHandle: make(map[string]*workerSession),
+		sessionsByPtyID:  make(map[uint32]*workerSession),
+	}
+	bridge, _, err := StartBridge(ctx, binary, t.TempDir(), w.onPtyData, w.onPtyEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+	w.bridge = bridge
+
+	const sessionID = "term_fenced"
+	create := json.RawMessage(`{"sessionId":"term_fenced","shellOverride":"mock-fenced-shell","historySeed":"prior terminal history"}`)
+	created, err := w.handleControl(ctx, "createOrAttach", create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := created.(CreateResult)
+	if !first.HistorySeeded || !strings.Contains(string(first.Snapshot), "prior terminal history") {
+		t.Fatalf("wake history missing from the new terminal snapshot: %+v", first)
+	}
+
+	checkAttached := func(incarnation string) {
+		t.Helper()
+		attached, err := w.handleControl(ctx, "createOrAttach", json.RawMessage(`{"sessionId":"term_fenced","attachOnly":true}`))
+		if err != nil || attached.(CreateResult).IncarnationID != incarnation {
+			t.Fatalf("original incarnation should still be attachable: %+v, %v", attached, err)
+		}
+	}
+	for _, guard := range []string{"requireNoAgentOwner", "requireUnattached"} {
+		payload := json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"expectedIncarnationId":%q,%q:true}`, sessionID, first.IncarnationID, guard))
+		if got, err := w.handleControl(ctx, "killFenced", payload); err != nil || got != (KillResult{Outcome: "skipped", Reason: "unsupported"}) {
+			t.Fatalf("%s without worker evidence = %+v, %v; want skipped", guard, got, err)
+		}
+	}
+
+	if got, err := w.killFenced(ctx, sessionID, first.IncarnationID, false); err == nil || !strings.Contains(err.Error(), "dispose refused") {
+		t.Fatalf("bridge refusal = %+v, %v; want disposal error", got, err)
+	}
+	checkAttached(first.IncarnationID)
+
+	waitCtx, stopWaiting := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer stopWaiting()
+	if got, err := w.killFenced(waitCtx, sessionID, first.IncarnationID, false); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "confirm PTY exit") {
+		t.Fatalf("dispose acknowledged without exit = %+v, %v; want unconfirmed exit error", got, err)
+	}
+	checkAttached(first.IncarnationID)
+
+	if got, err := w.killFenced(ctx, sessionID, first.IncarnationID, false); err != nil || got.Outcome != "killed" {
+		t.Fatalf("dispose with native exit = %+v, %v; want killed", got, err)
+	}
+	if got, err := w.killFenced(ctx, sessionID, first.IncarnationID, false); err != nil || got.Outcome != "already_gone" {
+		t.Fatalf("repeated fenced kill = %+v, %v; want already gone", got, err)
+	}
+
+	recreated, err := w.handleControl(ctx, "createOrAttach", create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := w.killFenced(ctx, sessionID, first.IncarnationID, false); err != nil || got != (KillResult{Outcome: "skipped", Reason: "incarnation_mismatch"}) {
+		t.Fatalf("stale-incarnation kill = %+v, %v; want skipped", got, err)
+	}
+	checkAttached(recreated.(CreateResult).IncarnationID)
 }

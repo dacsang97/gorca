@@ -531,7 +531,7 @@ func (c *WSClient) dispatchText(plaintext string) {
 				// Never block WS reader loop on a slow subscriber.
 			}
 		}
-		if !resp.Streaming && (!resp.OK || len(resp.Result) == 0) {
+		if !resp.Streaming && (!resp.OK || len(resp.Result) == 0 || isStreamEndResult(resp.Result)) {
 			// Stream terminated by server.
 			c.mu.Lock()
 			delete(c.subs, resp.ID)
@@ -541,6 +541,13 @@ func (c *WSClient) dispatchText(plaintext string) {
 			}
 		}
 	}
+}
+
+func isStreamEndResult(result json.RawMessage) bool {
+	var event struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(result, &event) == nil && event.Type == "end"
 }
 
 func (c *WSClient) enqueueWrite(item wsWriteItem) error {

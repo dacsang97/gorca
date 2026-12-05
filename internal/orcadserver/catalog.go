@@ -241,6 +241,8 @@ func (c catalog) dispatch(ctx context.Context, req localrpc.Request) (any, *orca
 		return c.worktreeSetMeta(ctx, req.Params)
 	case "worktree.list":
 		return c.worktreeList(ctx, req.Params)
+	case "worktree.detectedList":
+		return c.detectedWorktreeList(ctx, req.Params)
 	default:
 		return nil, rpcError("method_not_found", "Unknown method: "+req.Method)
 	}
@@ -254,21 +256,66 @@ func (c catalog) worktreeList(ctx context.Context, rawParams json.RawMessage) (a
 	if len(rawParams) != 0 && (json.Unmarshal(rawParams, &p) != nil || p.Limit < 0) {
 		return nil, rpcError("invalid_argument", "Invalid worktree selector or limit")
 	}
+	listed, rpcErr := c.listWorktrees(ctx, p.Repo, p.Limit)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	return listed, nil
+}
+
+func (c catalog) detectedWorktreeList(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+	var p struct {
+		Repo string `json:"repo"`
+	}
+	if json.Unmarshal(rawParams, &p) != nil || strings.TrimSpace(p.Repo) == "" {
+		return nil, rpcError("invalid_argument", "A repository selector is required")
+	}
+	repo, ok := c.findLocalRepo(p.Repo)
+	if !ok {
+		return nil, rpcError("repo_not_found", "Repository not found")
+	}
+	listed, rpcErr := c.listWorktrees(ctx, "id:"+repo.ID, 0)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	type detectedRow struct {
+		orcarpc.WorktreeInfo
+		Ownership        string `json:"ownership"`
+		SelectedCheckout bool   `json:"selectedCheckout"`
+		Visible          bool   `json:"visible"`
+	}
+	rows := make([]detectedRow, 0, len(listed.Worktrees))
+	for _, wt := range listed.Worktrees {
+		rows = append(rows, detectedRow{WorktreeInfo: wt, Ownership: "unknown-legacy", Visible: true})
+	}
+	authoritative := len(listed.Unavailable) == 0
+	source := "git"
+	if !authoritative {
+		source = "metadata-fallback"
+	} else if repo.Kind == "folder" {
+		source = "session-fallback"
+	}
+	return map[string]any{
+		"repoId": repo.ID, "worktrees": rows, "source": source, "authoritative": authoritative,
+	}, nil
+}
+
+func (c catalog) listWorktrees(ctx context.Context, repoSelector string, limit int) (worktreeList, *orcarpc.RPCError) {
 	ws := c.currentWorkspace()
 	repos := c.currentRepos()
 	rows := []orcarpc.WorktreeInfo{}
 	unavailable := []string{}
-	selected := p.Repo == ""
+	selected := repoSelector == ""
 	activeWT := ""
 	if ws.WorkspaceSession.ActiveWorktreeID != nil {
 		activeWT = *ws.WorkspaceSession.ActiveWorktreeID
 	}
 
 	for _, repo := range repos {
-		if p.Repo != "" &&
-			strings.TrimPrefix(p.Repo, "id:") != repo.ID &&
-			!workspace.PathsEqual(p.Repo, repo.Path) &&
-			p.Repo != repo.Label() {
+		if repoSelector != "" &&
+			strings.TrimPrefix(repoSelector, "id:") != repo.ID &&
+			!workspace.PathsEqual(repoSelector, repo.Path) &&
+			repoSelector != repo.Label() {
 			continue
 		}
 		selected = true
@@ -283,13 +330,14 @@ func (c catalog) worktreeList(ctx context.Context, rawParams json.RawMessage) (a
 			continue
 		}
 		if repo.Kind == "folder" {
-			rows = append(rows, c.folderRows(repo, ws, activeWT)...)
+			rows = append(rows, folderWorktreeRow(repo, ws, activeWT, repo.ID+"::"+repo.Path, true))
+			rows = append(rows, sharedFolderRows(repo, ws, activeWT)...)
 			continue
 		}
 		data, gitOK := runGitWorktreeListPorcelain(ctx, repo.Path)
 		if !gitOK {
 			if ctx.Err() != nil {
-				return nil, rpcError("runtime_error", "Worktree scan canceled")
+				return worktreeList{}, rpcError("runtime_error", "Worktree scan canceled")
 			}
 			unavailable = append(unavailable, repo.ID)
 			rows = append(rows, c.offlineStoredRows(repo, ws, activeWT)...)
@@ -300,10 +348,11 @@ func (c catalog) worktreeList(ctx context.Context, rawParams json.RawMessage) (a
 			unavailable = append(unavailable, repo.ID)
 		}
 		rows = append(rows, parsedRows...)
+		rows = append(rows, sharedFolderRows(repo, ws, activeWT)...)
 	}
 
 	// Include top-level folderWorkspaces when listing all worktrees.
-	if p.Repo == "" {
+	if repoSelector == "" {
 		for _, fw := range ws.FolderWorkspaces {
 			if fw.ExecutionHostID != nil && *fw.ExecutionHostID != "" && *fw.ExecutionHostID != "local" {
 				continue
@@ -329,11 +378,11 @@ func (c catalog) worktreeList(ctx context.Context, rawParams json.RawMessage) (a
 	}
 
 	if !selected {
-		return nil, rpcError("repo_not_found", "Repository not found")
+		return worktreeList{}, rpcError("repo_not_found", "Repository not found")
 	}
 	total := len(rows)
-	if p.Limit > 0 && p.Limit < total {
-		rows = rows[:p.Limit]
+	if limit > 0 && limit < total {
+		rows = rows[:limit]
 	}
 	return worktreeList{rows, total, unavailable}, nil
 }
@@ -374,9 +423,25 @@ func (c catalog) resolveWorktree(ctx context.Context, selector string) (orcarpc.
 		}
 		return orcarpc.WorktreeInfo{}, rpcError("worktree_not_found", "Local folder workspace not found")
 	}
-	repoID, _, _, ok := workspace.SplitWorktreeID(selector)
+	repoID, path, instance, ok := workspace.SplitWorktreeID(selector)
 	if !ok {
 		return orcarpc.WorktreeInfo{}, rpcError("invalid_argument", "An explicit worktree ID is required")
+	}
+	if instance != "" {
+		repo, found := c.findLocalRepo("id:" + repoID)
+		if found && isLocalRepo(repo) && workspace.PathsEqual(path, repo.Path) {
+			ws := c.currentWorkspace()
+			activeWT := ""
+			if ws.WorkspaceSession.ActiveWorktreeID != nil {
+				activeWT = *ws.WorkspaceSession.ActiveWorktreeID
+			}
+			for id := range ws.WorktreeMeta {
+				if workspace.WorktreeIDsEqual(id, selector) {
+					return folderWorktreeRow(repo, ws, activeWT, id, false), nil
+				}
+			}
+			return orcarpc.WorktreeInfo{}, rpcError("worktree_not_found", "Local folder space not found")
+		}
 	}
 	params, _ := json.Marshal(map[string]string{"repo": "id:" + repoID})
 	out, rpcErr := c.worktreeList(ctx, params)
@@ -397,43 +462,53 @@ func isLocalRepo(repo orcarpc.RepoInfo) bool {
 		(filepath.IsAbs(repo.Path) || workspace.IsWindowsPathLike(repo.Path))
 }
 
-func (c catalog) folderRows(repo orcarpc.RepoInfo, ws profile.Workspace, activeWT string) []orcarpc.WorktreeInfo {
-	root := repo.ID + "::" + repo.Path
-	ids := []string{}
+func sharedFolderRows(repo orcarpc.RepoInfo, ws profile.Workspace, activeWT string) []orcarpc.WorktreeInfo {
+	var ids []string
 	for id := range ws.WorktreeMeta {
 		if rID, wtPath, suffix, ok := workspace.SplitWorktreeID(id); ok && rID == repo.ID && suffix != "" && workspace.PathsEqual(wtPath, repo.Path) {
 			ids = append(ids, id)
 		}
 	}
+	if len(ids) == 0 {
+		return nil
+	}
 	slices.Sort(ids)
-	rows := make([]orcarpc.WorktreeInfo, 0, 1+len(ids))
-	for _, id := range append([]string{root}, ids...) {
-		row := orcarpc.WorktreeInfo{
-			ID:             id,
-			RepoID:         repo.ID,
-			RepoName:       repo.Label(),
-			Path:           repo.Path,
-			DisplayName:    repo.Label(),
-			IsMainWorktree: id == root,
-			HostID:         "local",
-			Active:         workspace.WorktreeIDsEqual(id, activeWT),
-		}
-		applyWorktreeMeta(&row, ws)
-		rows = append(rows, row)
+	rows := make([]orcarpc.WorktreeInfo, 0, len(ids))
+	for _, id := range ids {
+		rows = append(rows, folderWorktreeRow(repo, ws, activeWT, id, false))
 	}
 	return rows
 }
 
+func folderWorktreeRow(repo orcarpc.RepoInfo, ws profile.Workspace, activeWT, id string, main bool) orcarpc.WorktreeInfo {
+	row := orcarpc.WorktreeInfo{
+		ID:             id,
+		RepoID:         repo.ID,
+		RepoName:       repo.Label(),
+		Path:           repo.Path,
+		DisplayName:    repo.Label(),
+		IsMainWorktree: main,
+		HostID:         "local",
+		Active:         workspace.WorktreeIDsEqual(id, activeWT),
+	}
+	applyWorktreeMeta(&row, ws)
+	return row
+}
+
 func (c catalog) offlineStoredRows(repo orcarpc.RepoInfo, ws profile.Workspace, activeWT string) []orcarpc.WorktreeInfo {
 	var rows []orcarpc.WorktreeInfo
-	seen := make(map[string]bool)
+	hasMain := false
 	for id := range ws.WorktreeMeta {
-		rID, wtPath, _, ok := workspace.SplitWorktreeID(id)
+		rID, wtPath, instance, ok := workspace.SplitWorktreeID(id)
 		if !ok || rID != repo.ID {
 			continue
 		}
-		seen[id] = true
-		isMain := workspace.PathsEqual(wtPath, repo.Path)
+		isMain := instance == "" && workspace.PathsEqual(wtPath, repo.Path)
+		hasMain = hasMain || isMain
+		if instance != "" && workspace.PathsEqual(wtPath, repo.Path) {
+			rows = append(rows, folderWorktreeRow(repo, ws, activeWT, id, false))
+			continue
+		}
 		row := orcarpc.WorktreeInfo{
 			ID:             id,
 			RepoID:         repo.ID,
@@ -447,20 +522,9 @@ func (c catalog) offlineStoredRows(repo orcarpc.RepoInfo, ws profile.Workspace, 
 		applyWorktreeMeta(&row, ws)
 		rows = append(rows, row)
 	}
-	if len(rows) == 0 {
+	if !hasMain {
 		rootID := repo.ID + "::" + repo.Path
-		row := orcarpc.WorktreeInfo{
-			ID:             rootID,
-			RepoID:         repo.ID,
-			RepoName:       repo.Label(),
-			Path:           repo.Path,
-			DisplayName:    repo.Label(),
-			IsMainWorktree: true,
-			HostID:         "local",
-			Active:         workspace.WorktreeIDsEqual(rootID, activeWT),
-		}
-		applyWorktreeMeta(&row, ws)
-		rows = append(rows, row)
+		rows = append(rows, folderWorktreeRow(repo, ws, activeWT, rootID, true))
 	}
 	slices.SortFunc(rows, func(a, b orcarpc.WorktreeInfo) int { return strings.Compare(a.ID, b.ID) })
 	return rows
@@ -728,6 +792,11 @@ func (c catalog) worktreeActivate(ctx context.Context, rawParams json.RawMessage
 		return nil, rpcError("invalid_argument", "worktree selector is required")
 	}
 	wtID := strings.TrimPrefix(strings.TrimSpace(p.Worktree), "id:")
+	if c.server != nil && c.server.terminal != nil && c.server.terminal.host != nil {
+		if rpcErr := c.server.wakeWorkspaceTerminals(ctx, wtID); rpcErr != nil {
+			return nil, rpcErr
+		}
+	}
 	repoID, _, _, _ := workspace.SplitWorktreeID(wtID)
 
 	_, err := store.MutateDomains(ctx, []string{"workspaceSession"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {

@@ -601,6 +601,9 @@ func (m *multiplex) routeEvents() {
 			}
 		}
 		m.mu.Unlock()
+		if frame.Kind == ptyhost.StreamEventFrame && frame.Event.Event == "exit" {
+			go m.server.retireExitedSessionTerminal(frame.Event.SessionID)
+		}
 	}
 }
 

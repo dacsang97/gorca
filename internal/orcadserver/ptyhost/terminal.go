@@ -3,6 +3,8 @@ package ptyhost
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 )
 
 // CreateRequest describes a terminal creation or attachment. SessionID, Cols,
@@ -108,16 +110,44 @@ func (c *Client) Kill(ctx context.Context, sessionID string) error {
 	}{sessionID}, nil)
 }
 
-// KillFenced only kills the requested incarnation and can additionally refuse
-// terminals that have an agent owner or another attached client.
+// KillFenced only targets the requested incarnation and requests optional
+// owner/viewer protection. Providers without those inventories may refuse it.
+// A stock Rust host reports the kill request outcome, not verified process exit.
 func (c *Client) KillFenced(ctx context.Context, sessionID, incarnationID string, requireNoAgentOwner, requireUnattached bool) (KillResult, error) {
+	if strings.TrimSpace(incarnationID) == "" {
+		return KillResult{}, errors.New("expectedIncarnationId is required for fenced kill")
+	}
 	var result KillResult
-	err := c.Call(ctx, "kill", struct {
+	request := struct {
 		SessionID           string `json:"sessionId"`
 		IncarnationID       string `json:"expectedIncarnationId"`
 		RequireNoAgentOwner bool   `json:"requireNoAgentOwner"`
 		RequireUnattached   bool   `json:"requireUnattached"`
-	}{sessionID, incarnationID, requireNoAgentOwner, requireUnattached}, &result)
+	}{sessionID, incarnationID, requireNoAgentOwner, requireUnattached}
+	method := "kill"
+	if requireNoAgentOwner || requireUnattached {
+		// Older Go workers silently ignored the guard flags on "kill".
+		method = "killFenced"
+	}
+	err := c.Call(ctx, method, request, &result)
+	var rpcErr *RPCError
+	if method == "killFenced" && errors.As(err, &rpcErr) && rpcErr.Message == "Unsupported daemon request: killFenced" {
+		// The stock Rust daemon identifies its unsupported method explicitly
+		// and implements both guards on the original wire method.
+		err = c.Call(ctx, "kill", request, &result)
+	}
+	// The stock Rust daemon uses different names for the same wire outcomes.
+	switch result.Outcome {
+	case "ended":
+		result.Outcome = "killed"
+	case "already_exited":
+		result.Outcome = "already_gone"
+	case "refused":
+		result.Outcome = "skipped"
+		if result.Reason == "replaced" {
+			result.Reason = "incarnation_mismatch"
+		}
+	}
 	return result, err
 }
 

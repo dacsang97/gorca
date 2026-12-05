@@ -35,8 +35,10 @@ type workerSession struct {
 	pidStartID    string
 	createdAt     uint64
 	vt            *vtState
+	exited        chan struct{} // Lazily installed under daemonWorker.mu for a fenced kill.
 
 	mu       sync.Mutex
+	spawned  bool
 	alive    bool
 	exitSent bool
 }
@@ -220,6 +222,10 @@ func (w *daemonWorker) shutdown() {
 func (w *daemonWorker) broadcastFrame(raw []byte) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	w.broadcastFrameLocked(raw)
+}
+
+func (w *daemonWorker) broadcastFrameLocked(raw []byte) {
 	for ch := range w.streams {
 		select {
 		case ch <- raw:
@@ -301,16 +307,14 @@ func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
 		return
 	}
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	sess := w.sessionsByPtyID[evt.PtyID]
-	if sess != nil {
-		delete(w.sessionsByPtyID, evt.PtyID)
-		if cur := w.sessionsByHandle[sess.sessionID]; cur == sess {
-			delete(w.sessionsByHandle, sess.sessionID)
-		}
-	}
-	w.mu.Unlock()
 	if sess == nil {
 		return
+	}
+	delete(w.sessionsByPtyID, evt.PtyID)
+	if w.sessionsByHandle[sess.sessionID] == sess {
+		delete(w.sessionsByHandle, sess.sessionID)
 	}
 	sess.mu.Lock()
 	sess.alive = false
@@ -318,7 +322,10 @@ func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
 	sess.exitSent = true
 	sess.mu.Unlock()
 	if !alreadySent {
-		w.broadcastFrame(encodeWorkerBinaryExitFrame(sess.sessionID, evt.ExitCode, evt.Signal))
+		w.broadcastFrameLocked(encodeWorkerBinaryExitFrame(sess.sessionID, evt.ExitCode, evt.Signal))
+	}
+	if sess.exited != nil {
+		close(sess.exited)
 	}
 }
 
@@ -542,6 +549,7 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 		sess.mu.Lock()
 		sess.pid = spawnRes.PID
 		sess.pidStartID = pidStartStr
+		sess.spawned = true
 		sess.mu.Unlock()
 
 		snap := sess.vt.snapshot(2000, false)
@@ -686,23 +694,29 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 		}
 		return map[string]any{}, nil
 
-	case "kill":
+	case "kill", "killFenced":
 		var req struct {
-			SessionID             string `json:"sessionId"`
-			ExpectedIncarnationID string `json:"expectedIncarnationId"`
+			SessionID             string  `json:"sessionId"`
+			ExpectedIncarnationID *string `json:"expectedIncarnationId"`
+			RequireNoAgentOwner   *bool   `json:"requireNoAgentOwner"`
+			RequireUnattached     *bool   `json:"requireUnattached"`
 		}
 		if err := json.Unmarshal(rawPayload, &req); err != nil || req.SessionID == "" {
 			return nil, errors.New("sessionId is required")
+		}
+		if method == "killFenced" || req.ExpectedIncarnationID != nil || req.RequireNoAgentOwner != nil || req.RequireUnattached != nil {
+			if req.ExpectedIncarnationID == nil || strings.TrimSpace(*req.ExpectedIncarnationID) == "" {
+				return nil, errors.New("expectedIncarnationId is required for fenced kill")
+			}
+			noAgent := req.RequireNoAgentOwner != nil && *req.RequireNoAgentOwner
+			unattached := req.RequireUnattached != nil && *req.RequireUnattached
+			return w.killFenced(ctx, req.SessionID, *req.ExpectedIncarnationID, noAgent || unattached)
 		}
 		w.mu.Lock()
 		sess := w.sessionsByHandle[req.SessionID]
 		if sess == nil {
 			w.mu.Unlock()
 			return KillResult{Outcome: "already_gone"}, nil
-		}
-		if req.ExpectedIncarnationID != "" && req.ExpectedIncarnationID != sess.incarnationID {
-			w.mu.Unlock()
-			return KillResult{Outcome: "skipped", Reason: "incarnation_mismatch"}, nil
 		}
 		delete(w.sessionsByHandle, req.SessionID)
 		delete(w.sessionsByPtyID, sess.ptyID)
@@ -760,6 +774,54 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 
 	default:
 		return nil, fmt.Errorf("unsupported PTY method %q", method)
+	}
+}
+
+func (w *daemonWorker) killFenced(ctx context.Context, sessionID, incarnationID string, requireProtection bool) (KillResult, error) {
+	w.mu.Lock()
+	sess := w.sessionsByHandle[sessionID]
+	if sess == nil {
+		w.mu.Unlock()
+		return KillResult{Outcome: "already_gone"}, nil
+	}
+	if sess.incarnationID != incarnationID {
+		w.mu.Unlock()
+		return KillResult{Outcome: "skipped", Reason: "incarnation_mismatch"}, nil
+	}
+	// Stream connections receive every PTY's events, and this worker has no
+	// authoritative per-terminal viewer or agent-owner inventory.
+	if requireProtection {
+		w.mu.Unlock()
+		return KillResult{Outcome: "skipped", Reason: "unsupported"}, nil
+	}
+	sess.mu.Lock()
+	spawned := sess.spawned
+	sess.mu.Unlock()
+	if !spawned {
+		w.mu.Unlock()
+		return KillResult{Outcome: "skipped", Reason: "spawn_pending"}, nil
+	}
+	if sess.exited == nil {
+		sess.exited = make(chan struct{})
+	}
+	exited := sess.exited
+	w.mu.Unlock()
+
+	// The bridge acknowledges disposal before the native child has exited.
+	// Keep the worker inventory intact until the exit event; even bridge
+	// Inspect reports absent as soon as disposal removes its native handle.
+	dispCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	if err := w.bridge.Dispose(dispCtx, sess.ptyID); err != nil {
+		return KillResult{}, fmt.Errorf("dispose PTY session: %w", err)
+	}
+	select {
+	case <-exited:
+		return KillResult{Outcome: "killed"}, nil
+	case <-w.bridge.Done():
+		return KillResult{}, errors.New("PTY bridge closed before confirming exit")
+	case <-dispCtx.Done():
+		return KillResult{}, fmt.Errorf("confirm PTY exit: %w", dispCtx.Err())
 	}
 }
 

@@ -52,6 +52,7 @@ type Project struct {
 	ID            string
 	Name          string
 	Path          string
+	Kind          string // "folder" | "git"
 	HostKind      string // "local" | "ssh" | "wsl"
 	HostLabel     string
 	WorktreeIDs   []string

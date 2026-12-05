@@ -5,12 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -21,6 +23,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/shell"
+	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/terminalpane"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo"
@@ -151,6 +154,95 @@ func main() {
 	layoutPath := filepath.Join(gorcaDataDir, "gorca-layout.json")
 	app := shell.NewApp(store, sup, layoutPath)
 	app.Invalidate = invalidate
+	app.ListRemoteServers = func(ctx context.Context) ([]orcarpc.SavedRemoteSummary, error) {
+		root, err := resolveRemoteCatalogRoot(goProfile)
+		if err != nil {
+			return nil, err
+		}
+		catalog, err := orcarpc.ReadSavedRemoteCatalog(root)
+		if err != nil {
+			return nil, err
+		}
+		return catalog.Summaries(), nil
+	}
+	app.LoadMachineCatalog = func(ctx context.Context, id string) (sidebar.MachineCatalog, error) {
+		var cl *orcarpc.Client
+		var err error
+		if id == "" {
+			root := goProfile
+			if root == "" {
+				root, err = orcad.ResolveUserDataDir()
+			}
+			if err == nil {
+				var local *orcarpc.LocalClient
+				local, err = orcarpc.ConnectLocal(ctx, root)
+				if err == nil {
+					defer local.Close()
+					cl = &orcarpc.Client{Local: local}
+				}
+			}
+		} else {
+			cl, _, err = connectSavedRemote(ctx, sup, goProfile, id, orcarpc.ConnectOptions{}, false)
+		}
+		if err != nil {
+			return sidebar.MachineCatalog{}, err
+		}
+		defer cl.Close()
+		return shell.ReadMachineCatalog(ctx, cl)
+	}
+	app.AddRemoteServer = func(ctx context.Context, link string) error {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		root, err := resolveRemoteCatalogRoot(goProfile)
+		if err != nil {
+			return err
+		}
+		endpoint, err := orcarpc.RemoteAccessLinkEndpoint(link)
+		if err != nil {
+			return err
+		}
+		opts := orcarpc.ConnectOptions{
+			RemoteHTTPClient: orcarpc.TailnetHTTPClient(endpoint, root, func(ctx context.Context) (*orcad.RuntimeMetadata, error) {
+				info, err := sup.Start(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return info.Metadata, nil
+			}),
+		}
+		_, err = orcarpc.AddRemoteAccessLink(ctx, root, link, opts)
+		return err
+	}
+	app.CreateRemoteLink = func(ctx context.Context, address, reach string, rotate bool) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		info, err := sup.Start(ctx)
+		if err != nil {
+			return "", err
+		}
+		if reach == "lan" {
+			address, err = localLANAddress()
+			if err != nil {
+				return "", err
+			}
+		}
+		owner, err := orcarpc.NewLocalClientFromMetadata(info.Metadata)
+		if err != nil {
+			return "", err
+		}
+		grant := true
+		offer, err := owner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+			Scope: "runtime", Reach: "network", Address: address, EmbeddedTailnetOnly: reach == "tailnet",
+			GrantDesktopControl: &grant, Rotate: &rotate,
+		})
+		if err != nil {
+			return "", err
+		}
+		if !offer.Available || offer.PairingURL == "" {
+			return "", fmt.Errorf("runtime pairing unavailable (%s): %s", offer.Reason, offer.Guidance)
+		}
+		return offer.PairingURL, nil
+	}
 	store.SetInvalidate(app.InvalidateViews)
 	openExternalHTTP := func(rawURL string) {
 		if browserpane.IsSafeExternalURL(rawURL) {
@@ -223,6 +315,9 @@ func main() {
 		if evCh, err := client.SubscribeClientEvents(rootCtx); err == nil {
 			go func() {
 				for raw := range evCh {
+					if app.Client() != client {
+						return
+					}
 					app.HandleClientEvent(raw)
 				}
 			}()
@@ -230,6 +325,9 @@ func main() {
 		if dockCh, err := client.OrchestrationWorkerDockSubscribe(rootCtx, "default"); err == nil {
 			go func() {
 				for range dockCh {
+					if app.Client() != client {
+						return
+					}
 					go app.RefreshInitialData(rootCtx)
 				}
 			}()
@@ -237,6 +335,9 @@ func main() {
 		if tabCh, err := client.SessionTabsSubscribeAll(rootCtx); err == nil && tabCh != nil {
 			go func() {
 				for raw := range tabCh {
+					if app.Client() != client {
+						return
+					}
 					app.HandleSessionTabsEvent(raw)
 				}
 			}()
@@ -280,37 +381,109 @@ func main() {
 			})
 		}
 	}
-	app.OnSwitchRemote = func(targetRemoteID string) {
-		go func() {
-			swCtx, swCancel := context.WithTimeout(rootCtx, 30*time.Second)
-			defer swCancel()
-			nextClient, nextStatus, swErr := connectRuntime(swCtx, sup, goProfile, targetRemoteID, orcarpc.ConnectOptions{
-				CredentialDir: gorcaDataDir,
-				Logger:        log.Printf,
+	// Requests originate on the UI thread. Only the latest successfully
+	// validated destination may take ownership of the workbench.
+	var switchGeneration uint64
+	var cancelSwitch context.CancelFunc
+	clientOptions := func() (orcarpc.ConnectOptions, func(*orcarpc.Client)) {
+		var owner atomic.Pointer[orcarpc.Client]
+		connectionChanged := func(connected bool, err error) {
+			mygo.RunOnMain(func() {
+				cl := owner.Load()
+				if cl == nil || app.Client() != cl {
+					return
+				}
+				rt := store.Drain().Runtime
+				rt.Connected, rt.LastError = connected, ""
+				if err != nil {
+					rt.LastError = err.Error()
+				}
+				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: rt})
+				if connected {
+					go app.RefreshInitialData(rootCtx)
+				}
 			})
-			if swErr != nil {
-				app.PostToast("Remote server connection failed: " + swErr.Error())
-				return
+		}
+		return orcarpc.ConnectOptions{
+			CredentialDir: gorcaDataDir, Logger: log.Printf,
+			OnConnected:    func() { connectionChanged(true, nil) },
+			OnDisconnected: func(err error) { connectionChanged(false, err) },
+		}, owner.Store
+	}
+	app.OnActivateMachine = func(targetID, spaceID string, project *state.Project) {
+		if cancelSwitch != nil {
+			cancelSwitch()
+		}
+		switchGeneration++
+		generation := switchGeneration
+		swCtx, cancel := context.WithTimeout(rootCtx, 30*time.Second)
+		cancelSwitch = cancel
+		go func() {
+			opts, bindEvents := clientOptions()
+			nextClient, nextStatus, err := connectRuntime(swCtx, sup, goProfile, targetID, opts)
+			var target *orcarpc.WorktreeInfo
+			if err == nil && spaceID != "" {
+				target, err = nextClient.WorktreeShow(swCtx, spaceID)
+				if err == nil && (target == nil || target.ID == "" || target.ArchivedFlag()) {
+					err = errors.New("Space is no longer available on that machine")
+				}
 			}
-			if prev := app.Client(); prev != nil {
-				_ = prev.Close()
+			if err == nil && project != nil {
+				repos, listErr := nextClient.RepoList(swCtx)
+				if listErr != nil {
+					err = listErr
+				} else {
+					var found bool
+					for _, repo := range repos {
+						if repo.ID == project.ID {
+							fresh := *project
+							fresh.Name, fresh.Path, fresh.Kind = repo.Label(), repo.Path, repo.Kind
+							project, found = &fresh, true
+							break
+						}
+					}
+					if !found {
+						err = errors.New("Project is no longer available on that machine")
+					}
+				}
 			}
-			app.SetSettingsRemote(strings.TrimPrefix(targetRemoteID, "id:"))
-			termMgr.RebindClient(nextClient)
-			app.SetClient(nextClient)
-			nextStatus.Connected = true
-			store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: nextStatus})
-			subscribeRuntime(nextClient)
-			if helpers != nil && helpers.mu.TryLock() {
-				helpers.refresh()
-				helpers.mu.Unlock()
-			}
-			if targetRemoteID == "" {
-				app.PostToast("Connected to Local Host")
-			} else {
-				app.PostToast("Connected to Remote Server (" + nextStatus.BindHost + ")")
-			}
+			mygo.RunOnMain(func() {
+				defer cancel()
+				if generation != switchGeneration || err != nil || swCtx.Err() != nil {
+					if nextClient != nil {
+						go nextClient.Close()
+					}
+					if generation == switchGeneration {
+						if err == nil {
+							err = swCtx.Err()
+						}
+						app.PostToast("Could not open machine: " + err.Error())
+					}
+					return
+				}
+				cancelSwitch = nil
+				prev := app.Client()
+				termMgr.RebindClient(nextClient)
+				app.SetSettingsRemote(targetID)
+				nextStatus.Connected = true
+				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: nextStatus})
+				app.SetMachineClient(nextClient, targetID, target, project)
+				bindEvents(nextClient)
+				if prev != nil {
+					go prev.Close()
+				}
+				go subscribeRuntime(nextClient)
+				if helpers != nil && helpers.mu.TryLock() {
+					go func() {
+						defer helpers.mu.Unlock()
+						helpers.refresh()
+					}()
+				}
+			})
 		}()
+	}
+	app.OnSwitchRemote = func(id string) {
+		app.OnActivateMachine(strings.TrimPrefix(id, "id:"), "", nil)
 	}
 
 	mygo.App.WhenReady(func() {
@@ -358,59 +531,37 @@ func main() {
 					if metaErr != nil || !orcad.IsSameLiveProcess(meta.PID, meta.StartedAt) {
 						store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: state.RuntimeStatus{LastError: err.Error()}})
 						app.PostToast("Runtime helpers could not be installed. Retry in Settings → Runtime Helpers.")
+						go app.WatchMachineCatalogs(rootCtx)
 						return
 					}
 				}
 			}
 
-			var initialConnectDone sync.Once
-			booted := false
-			client, status, err := connectRuntime(bootCtx, sup, goProfile, remoteID, orcarpc.ConnectOptions{
-				CredentialDir: gorcaDataDir,
-				OnConnected: func() {
-					rt := store.Snapshot().Runtime
-					rt.Connected = true
-					rt.LastError = ""
-					if remoteID == "" && goProfile != "" {
-						if m, mErr := orcad.ReadRuntimeMetadata(goProfile); mErr == nil && m != nil {
-							rt.PID = m.PID
-							rt.RuntimeID = m.RuntimeID
-						}
-					}
-					store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: rt})
-					if booted {
-						go app.RefreshInitialData(rootCtx)
-					}
-					initialConnectDone.Do(func() { booted = true })
-				},
-				OnDisconnected: func(derr error) {
-					rt := store.Snapshot().Runtime
-					rt.Connected = false
-					if derr != nil {
-						rt.LastError = derr.Error()
-					}
-					store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: rt})
-				},
-				Logger: log.Printf,
-			})
+			opts, bindEvents := clientOptions()
+			client, status, err := connectRuntime(bootCtx, sup, goProfile, remoteID, opts)
 			if err != nil {
 				log.Printf("gorca: runtime connection failed: %v", err)
 				status.LastError = err.Error()
 				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
 				app.PostToast("Runtime connection failed: " + err.Error())
+				go app.WatchMachineCatalogs(rootCtx)
 				return
 			}
 
-			termMgr.SetClient(client)
-			app.SetClient(client)
-			status.Connected = true
-			store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
+			mygo.RunOnMain(func() {
+				termMgr.SetClient(client)
+				status.Connected = true
+				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
+				app.SetMachineClient(client, strings.TrimPrefix(remoteID, "id:"), nil, nil)
+				bindEvents(client)
+				go app.WatchMachineCatalogs(rootCtx)
+				go subscribeRuntime(client)
+			})
 
 			if helpers != nil && helpers.mu.TryLock() {
 				helpers.refresh()
 				helpers.mu.Unlock()
 			}
-			subscribeRuntime(client)
 		}()
 	})
 

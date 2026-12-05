@@ -35,7 +35,7 @@ func (a *App) currentLocalHookTitles() map[string]string {
 // (or Orca Desktop) and populates every Space's tabs & split pane tree.
 func (a *App) syncAllWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client) {
 	snaps, err := cl.SessionTabsListAll(ctx)
-	if err != nil {
+	if err != nil || a.Client() != cl {
 		return
 	}
 	hasTabs := false
@@ -46,12 +46,15 @@ func (a *App) syncAllWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client
 		}
 	}
 	if hasTabs {
-		if titles, tErr := cl.LocalAgentHookTitles(ctx); tErr == nil && titles != nil {
+		if titles, tErr := cl.LocalAgentHookTitles(ctx); tErr == nil && titles != nil && a.Client() == cl {
 			a.setLocalHookTitles(titles)
 		}
 	}
 	allTerms, _ := cl.TerminalList(ctx, "")
 	for i := range snaps {
+		if a.Client() != cl {
+			return
+		}
 		snap := &snaps[i]
 		wtID := strings.TrimPrefix(snap.Worktree, "id:")
 		if wtID == "" {
@@ -62,6 +65,14 @@ func (a *App) syncAllWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client
 			if t.WorktreeID != "" && workspace.WorktreeIDsEqual(t.WorktreeID, wtID) {
 				terms = append(terms, t)
 			}
+		}
+		if (snap.TabGroupLayout == nil || snap.TabGroupLayout.Type != "split") && a.publishLocalSessionLayout(ctx, cl, wtID, snap, terms) {
+			if updated, err := cl.SessionTabsList(ctx, wtID); err == nil && updated != nil {
+				snap = updated
+			}
+		}
+		if a.Client() != cl {
+			return
 		}
 		a.applySessionTabsSnapshot(wtID, snap, terms)
 	}
@@ -80,15 +91,18 @@ func (a *App) syncWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client, w
 		return false
 	}
 	snap, err := cl.SessionTabsList(ctx, wtID)
-	if err != nil || snap == nil {
+	if err != nil || snap == nil || a.Client() != cl {
 		return false
 	}
 	if !snap.Removed && len(snap.Tabs) > 0 {
-		if titles, tErr := cl.LocalAgentHookTitles(ctx); tErr == nil && titles != nil {
+		if titles, tErr := cl.LocalAgentHookTitles(ctx); tErr == nil && titles != nil && a.Client() == cl {
 			a.setLocalHookTitles(titles)
 		}
 	}
 	terms, _ := cl.TerminalList(ctx, wtID)
+	if a.Client() != cl {
+		return false
+	}
 	a.applySessionTabsSnapshot(wtID, snap, terms)
 	return true
 }
@@ -189,6 +203,20 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		}
 	}
 	a.Layout.Workspaces[storeKey] = ws
+	a.mu.Lock()
+	if snap.TerminalsSleeping {
+		if a.sleepingWorkspaces == nil {
+			a.sleepingWorkspaces = make(map[string]bool)
+		}
+		a.sleepingWorkspaces[wtID] = true
+	} else {
+		for key := range a.sleepingWorkspaces {
+			if workspace.WorktreeIDsEqual(key, wtID) {
+				delete(a.sleepingWorkspaces, key)
+			}
+		}
+	}
+	a.mu.Unlock()
 	var activeTabsToActivate []splittree.Tab
 	if active {
 		a.Layout.ActiveWorkspaceID = storeKey
@@ -275,10 +303,57 @@ func (a *App) activateTabContentAsync(tab splittree.Tab) {
 	}
 }
 
+func (a *App) workspaceTerminalSleepStatus(wtID string) (sleeping, waking bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	for key := range a.sleepingWorkspaces {
+		if workspace.WorktreeIDsEqual(key, wtID) {
+			return true, a.wakingTabs["workspace:"+wtID]
+		}
+	}
+	return false, false
+}
+
+func (a *App) wakeWorkspaceAsync(wtID string) {
+	cl := a.Client()
+	if cl == nil || wtID == "" {
+		return
+	}
+	key := "workspace:" + wtID
+	a.mu.Lock()
+	if a.wakingTabs[key] {
+		a.mu.Unlock()
+		return
+	}
+	a.wakingTabs[key] = true
+	a.mu.Unlock()
+	a.InvalidateViews()
+	go func() {
+		defer func() {
+			a.mu.Lock()
+			delete(a.wakingTabs, key)
+			a.mu.Unlock()
+			a.InvalidateViews()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := cl.WorktreeActivate(ctx, wtID); err != nil {
+			a.PostToast("Could not wake workspace: " + err.Error())
+			return
+		}
+		if a.Client() == cl {
+			a.syncWorktreeSessionTabs(ctx, cl, wtID)
+		}
+	}()
+}
+
 // wakeSessionTabAsync activates a slept Orca terminal tab so orcad spawns/restores its PTY,
 // then re-syncs session.tabs.list + terminal.list to obtain the live TerminalHandle.
 func (a *App) wakeSessionTabAsync(tab splittree.Tab) {
 	if tab.RemoteTabID == "" || tab.WorktreeID == "" {
+		return
+	}
+	if sleeping, _ := a.workspaceTerminalSleepStatus(tab.WorktreeID); sleeping {
 		return
 	}
 	cl := a.Client()
@@ -352,6 +427,11 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 	for _, st := range snap.Tabs {
 		tabByID[st.ID] = st
 		convertedByID[st.ID] = convertSessionTab(wtID, st, byLeafID, byPtyID, byTabID, localTitles)
+		if st.Type == "terminal" && st.ParentTabID != "" {
+			if _, exists := tabByID[st.ParentTabID]; !exists || (st.ParentLayout != nil && st.LeafID == st.ParentLayout.ActiveLeafID) {
+				tabByID[st.ParentTabID] = st
+			}
+		}
 	}
 
 	groupByID := make(map[string]orcarpc.SessionTabGroup, len(snap.TabGroups))
@@ -367,7 +447,7 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 			if !ok {
 				continue
 			}
-			if it.ID == activeTabID || (activeTabID == "" && it.IsActive) {
+			if it.ID == activeTabID || it.ParentTabID != "" && it.ParentTabID == activeTabID || (activeTabID == "" && it.IsActive) {
 				activeIdx = len(tabs)
 			}
 			tabs = append(tabs, ct)
@@ -376,13 +456,7 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 		if groupID == "" {
 			paneID = "pane-main"
 		}
-		return &splittree.Node{
-			ID:        "leaf-" + paneID,
-			IsSplit:   false,
-			PaneID:    paneID,
-			Tabs:      tabs,
-			ActiveTab: activeIdx,
-		}
+		return expandTerminalLayout(paneID, tabs, activeIdx, items, snap.Tabs, convertedByID)
 	}
 
 	if snap.TabGroupLayout != nil && len(snap.TabGroups) > 0 {
@@ -418,7 +492,7 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 			for _, tid := range g.TabOrder {
 				if st, exists := tabByID[tid]; exists {
 					items = append(items, st)
-					seen[tid] = true
+					seen[st.ID] = true
 				}
 			}
 			// If group has only 1 group and some tabs weren't in tabOrder, include them.
@@ -440,6 +514,7 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 		if snap.ActiveGroupID == "" {
 			focused = ""
 		}
+		focused = terminalLayoutFocusedPane(root, focused, snap.Tabs)
 		return root, focused
 	}
 
@@ -450,7 +525,7 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 		for _, tid := range snap.TabGroups[0].TabOrder {
 			if st, ok := tabByID[tid]; ok {
 				ordered = append(ordered, st)
-				seen[tid] = true
+				seen[st.ID] = true
 			}
 		}
 		for _, st := range snap.Tabs {
@@ -466,7 +541,11 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 		groupID = snap.TabGroups[0].ID
 	}
 	leaf := buildLeaf(groupID, ordered, snap.ActiveTabID)
-	return leaf, leaf.PaneID
+	preferred := "pane-" + groupID
+	if groupID == "" {
+		preferred = "pane-main"
+	}
+	return leaf, terminalLayoutFocusedPane(leaf, preferred, snap.Tabs)
 }
 
 func convertSessionTab(
@@ -503,6 +582,13 @@ func convertSessionTab(
 			tab.TerminalHandle = ti.Handle
 		} else if ti, ok := byPtyID[st.PtyID]; ok && ti.Handle != "" {
 			tab.TerminalHandle = ti.Handle
+		} else if st.ParentLayout != nil && st.ParentLayout.PtyIDsByLeafID[st.LeafID] != "" {
+			ptyID := st.ParentLayout.PtyIDsByLeafID[st.LeafID]
+			if ti, ok := byPtyID[ptyID]; ok && ti.Handle != "" {
+				tab.TerminalHandle = ti.Handle
+			} else {
+				tab.TerminalHandle = ptyID
+			}
 		} else if ti, ok := byTabID[st.ParentTabID]; ok && ti.Handle != "" {
 			tab.TerminalHandle = ti.Handle
 		} else if ti, ok := byTabID[st.ID]; ok && ti.Handle != "" {

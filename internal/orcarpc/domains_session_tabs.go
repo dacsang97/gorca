@@ -3,6 +3,8 @@ package orcarpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 )
 
 type SessionTabGroup struct {
@@ -18,6 +20,23 @@ type TabGroupLayoutNode struct {
 	First     *TabGroupLayoutNode `json:"first,omitempty"`
 	Second    *TabGroupLayoutNode `json:"second,omitempty"`
 	Ratio     float64             `json:"ratio,omitempty"`
+}
+
+type TerminalLayoutNode struct {
+	Type      string              `json:"type"`
+	LeafID    string              `json:"leafId,omitempty"`
+	Direction string              `json:"direction,omitempty"`
+	First     *TerminalLayoutNode `json:"first,omitempty"`
+	Second    *TerminalLayoutNode `json:"second,omitempty"`
+	Ratio     float64             `json:"ratio,omitempty"`
+}
+
+type TerminalParentLayout struct {
+	Root           *TerminalLayoutNode `json:"root"`
+	ActiveLeafID   string              `json:"activeLeafId"`
+	ExpandedLeafID *string             `json:"expandedLeafId"`
+	PtyIDsByLeafID map[string]string   `json:"ptyIdsByLeafId,omitempty"`
+	TitlesByLeafID map[string]string   `json:"titlesByLeafId,omitempty"`
 }
 
 type BrowserDocLocation struct {
@@ -56,6 +75,7 @@ type SessionTabItem struct {
 	ParentTabID        string                 `json:"parentTabId,omitempty"`
 	LeafID             string                 `json:"leafId,omitempty"`
 	PtyID              string                 `json:"ptyId,omitempty"`
+	ParentLayout       *TerminalParentLayout  `json:"parentLayout,omitempty"`
 	IncarnationID      string                 `json:"incarnationId,omitempty"`
 	Terminal           string                 `json:"terminal,omitempty"`
 	Status             string                 `json:"status,omitempty"` // "ready" | "pending-handle"
@@ -88,16 +108,26 @@ func (t SessionTabItem) DisplayTitle() string {
 }
 
 type SessionTabsSnapshot struct {
-	Worktree         string              `json:"worktree"`
-	PublicationEpoch string              `json:"publicationEpoch"`
-	SnapshotVersion  int                 `json:"snapshotVersion"`
-	ActiveGroupID    string              `json:"activeGroupId,omitempty"`
-	ActiveTabID      string              `json:"activeTabId,omitempty"`
-	ActiveTabType    string              `json:"activeTabType,omitempty"`
-	TabGroups        []SessionTabGroup   `json:"tabGroups,omitempty"`
-	TabGroupLayout   *TabGroupLayoutNode `json:"tabGroupLayout,omitempty"`
-	Tabs             []SessionTabItem    `json:"tabs"`
-	Removed          bool                `json:"removed,omitempty"`
+	Worktree                string                   `json:"worktree"`
+	PublicationEpoch        string                   `json:"publicationEpoch"`
+	SnapshotVersion         int                      `json:"snapshotVersion"`
+	ActiveGroupID           string                   `json:"activeGroupId,omitempty"`
+	ActiveTabID             string                   `json:"activeTabId,omitempty"`
+	ActiveTabType           string                   `json:"activeTabType,omitempty"`
+	TabGroups               []SessionTabGroup        `json:"tabGroups,omitempty"`
+	TabGroupLayout          *TabGroupLayoutNode      `json:"tabGroupLayout,omitempty"`
+	Tabs                    []SessionTabItem         `json:"tabs"`
+	RetiredTerminalSurfaces []RetiredTerminalSurface `json:"retiredTerminalSurfaces,omitempty"`
+	Removed                 bool                     `json:"removed,omitempty"`
+	TerminalsSleeping       bool                     `json:"terminalsSleeping,omitempty"`
+}
+
+type RetiredTerminalSurface struct {
+	ParentTabID   string `json:"parentTabId"`
+	LeafID        string `json:"leafId"`
+	PtyID         string `json:"ptyId"`
+	Terminal      string `json:"terminal"`
+	IncarnationID string `json:"incarnationId,omitempty"`
 }
 
 func (s SessionTabsSnapshot) MarshalJSON() ([]byte, error) {
@@ -135,8 +165,14 @@ func (s SessionTabsSnapshot) MarshalJSON() ([]byte, error) {
 	if s.TabGroupLayout != nil {
 		m["tabGroupLayout"] = s.TabGroupLayout
 	}
+	if len(s.RetiredTerminalSurfaces) != 0 {
+		m["retiredTerminalSurfaces"] = s.RetiredTerminalSurfaces
+	}
 	if s.Removed {
 		m["removed"] = true
+	}
+	if s.TerminalsSleeping {
+		m["terminalsSleeping"] = true
 	}
 	return json.Marshal(m)
 }
@@ -174,6 +210,20 @@ func (c *Client) SessionTabsListAll(ctx context.Context) ([]SessionTabsSnapshot,
 	return wrapped.Snapshots, nil
 }
 
+// SessionTabsPublishLayout publishes a GOrca workbench topology to its host.
+func (c *Client) SessionTabsPublishLayout(ctx context.Context, worktreeID string, groups []SessionTabGroup, layout *TabGroupLayoutNode, activeGroupID, activeTabID string) error {
+	if c == nil || c.Local == nil {
+		return ErrOwnerLocalUnavailable
+	}
+	return c.Local.Call(ctx, "gorca.sessionTabs.publishLayout", map[string]any{
+		"worktree":       WorktreeSelector(worktreeID),
+		"tabGroups":      groups,
+		"tabGroupLayout": layout,
+		"activeGroupId":  activeGroupID,
+		"activeTabId":    activeTabID,
+	}, nil)
+}
+
 func (c *Client) SessionTabsActivate(ctx context.Context, worktreeID, tabID, leafID string) (*SessionTabsSnapshot, error) {
 	params := map[string]any{
 		"worktree": WorktreeSelector(worktreeID),
@@ -190,29 +240,63 @@ func (c *Client) SessionTabsActivate(ctx context.Context, worktreeID, tabID, lea
 }
 
 func (c *Client) SessionTabsClose(ctx context.Context, worktreeID, tabID string) error {
-	return c.Call(ctx, "session.tabs.close", map[string]any{
+	return c.SessionTabsClosePane(ctx, worktreeID, tabID, "", "")
+}
+
+// SessionTabsClosePane retires one terminal leaf without closing its siblings.
+// Directly created terminals may only have a handle.
+func (c *Client) SessionTabsClosePane(ctx context.Context, worktreeID, tabID, leafID, handle string) error {
+	if tabID == "" {
+		tabID = handle
+	}
+	params := map[string]string{
 		"worktree": WorktreeSelector(worktreeID),
 		"tabId":    tabID,
 		"reason":   "user",
-	}, nil)
+	}
+	if leafID != "" {
+		params["leafId"] = leafID
+	}
+	if handle != "" {
+		params["terminal"] = handle
+	}
+	return c.Call(ctx, "session.tabs.close", params, nil)
 }
 
 func (c *Client) SessionTabsCreateTerminal(ctx context.Context, worktreeID string, targetGroupID string) (*SessionTabItem, error) {
-	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, "", "")
+	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, "", "", "")
 }
 
 // SessionTabsCreateAgent opens a terminal tab for an installed agent on the workspace host.
 func (c *Client) SessionTabsCreateAgent(ctx context.Context, worktreeID, targetGroupID, agentID string) (*SessionTabItem, error) {
-	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, agentID, "")
+	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, agentID, "", "")
 }
 
 // SessionTabsSplitTerminal starts a terminal beside the group containing sourceTabID.
 func (c *Client) SessionTabsSplitTerminal(ctx context.Context, worktreeID, sourceTabID, direction string) error {
-	_, err := c.sessionTabsCreateTerminal(ctx, worktreeID, sourceTabID, "", direction)
+	_, err := c.sessionTabsCreateTerminal(ctx, worktreeID, sourceTabID, "", direction, "")
 	return err
 }
 
-func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targetGroupID, agentID, splitDirection string) (*SessionTabItem, error) {
+const TerminalInTabSplitCapability = "gorca.terminal.in-tab-split.v1"
+
+// SessionTabsSplitPane adds a leaf to an existing terminal tab, not a tab group.
+func (c *Client) SessionTabsSplitPane(ctx context.Context, worktreeID, parentTabID, leafID, direction string) error {
+	if worktreeID == "" || parentTabID == "" || leafID == "" || (direction != "horizontal" && direction != "vertical") {
+		return errors.New("a workspace, terminal tab, leaf and split direction are required")
+	}
+	status, err := c.StatusGet(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(status.Capabilities, TerminalInTabSplitCapability) {
+		return errors.New("the connected runtime does not support splitting inside a terminal tab")
+	}
+	_, err = c.sessionTabsCreateTerminal(ctx, worktreeID, parentTabID, "", direction, leafID)
+	return err
+}
+
+func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targetGroupID, agentID, splitDirection, afterLeafID string) (*SessionTabItem, error) {
 	params := map[string]any{
 		"worktree": WorktreeSelector(worktreeID),
 		"activate": true,
@@ -221,6 +305,9 @@ func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targ
 	if splitDirection != "" {
 		params["splitDirection"] = splitDirection
 		params["afterTabId"] = targetGroupID
+		if afterLeafID != "" {
+			params["afterLeafId"] = afterLeafID
+		}
 	} else if targetGroupID != "" {
 		params["targetGroupId"] = targetGroupID
 	}

@@ -24,6 +24,7 @@ const (
 	TabRuntime
 	TabProfiles
 	TabRuntimeHelpers
+	TabRemoteServers
 )
 
 type HelperStatus struct {
@@ -32,13 +33,17 @@ type HelperStatus struct {
 }
 
 type State struct {
-	ActiveTab      Tab
-	ThemeMode      theme.Mode
-	FontSize       int
-	SSHTargets     []orcarpc.SSHTarget
-	WSLDistros     []orcarpc.WSLDistro
-	SavedRemotes   []orcarpc.SavedRemoteSummary
-	ActiveRemoteID string
+	ActiveTab       Tab
+	ThemeMode       theme.Mode
+	FontSize        int
+	SSHTargets      []orcarpc.SSHTarget
+	WSLDistros      []orcarpc.WSLDistro
+	SavedRemotes    []orcarpc.SavedRemoteSummary
+	ActiveRemoteID  string
+	RemoteLinkDraft string
+	RemoteAddress   string
+	RemoteReach     string
+	RemoteBusy      bool
 
 	AgentHooks             *agenthooks.SetupStatus
 	AgentHooksBusy         bool
@@ -71,6 +76,8 @@ type Callbacks struct {
 	OnRemoveSSH        func(id string)
 	OnConnectSSH       func(id string)
 	OnSwitchRemote     func(id string)
+	OnAddRemoteLink    func(link string)
+	OnCopyRemoteLink   func(address, reach string, rotate bool)
 	OnChangeBindMode   func(mode orcad.BindMode)
 	OnDismissSafeStg   func()
 	Profiles           []orcarpc.ProfileSummaryItem
@@ -100,6 +107,7 @@ var pages = [...]page{
 	TabRuntime:        {"Runtime", icons.Server},
 	TabProfiles:       {"Profiles", icons.Layers},
 	TabRuntimeHelpers: {"Runtime Helpers", icons.Sliders},
+	TabRemoteServers:  {"Remote Orca Servers", icons.Server},
 }
 
 // Render draws the standalone Settings window following Herdr's flat, single-layer architecture:
@@ -156,6 +164,8 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 						keyboardPage(c, p)
 					case TabRuntime:
 						runtimePage(c, s, rt, p, cb)
+					case TabRemoteServers:
+						remoteServersPage(c, s, p, cb)
 					case TabProfiles:
 						profilesPage(c, p, cb)
 					case TabRuntimeHelpers:
@@ -307,6 +317,87 @@ func appearancePicker(c *ui.Context, current theme.Mode, p theme.Palette, onChan
 			if b.Clicked() && !on && onChange != nil {
 				onChange(opt.mode)
 			}
+		}
+	})
+}
+
+func remoteServersPage(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
+	uikit.SectionGroup(c, "Share this Orca Server", "Access links contain private credentials. Share them only with people you trust.", p, func() {
+		uikit.SettingRow(c, "Network address", "Choose Tailscale, LAN, automatic network address, or enter a custom address.", nil, p, func() {
+			for _, option := range []struct{ value, label string }{{"", "Automatic"}, {"tailnet", "Tailscale"}, {"lan", "LAN"}, {"custom", "Custom"}} {
+				opt := option
+				if uikit.Button(c.Key("remote-reach-"+opt.label), opt.label, p, uikit.ButtonProps{
+					Variant: uikit.BtnDefault, Size: theme.SizeSM, Disabled: s.RemoteBusy || s.RemoteReach == opt.value,
+				}).Clicked() {
+					s.RemoteReach = opt.value
+				}
+			}
+		})
+		if s.RemoteReach == "custom" {
+			ui.Row(c).FillWidth().Padding(12, 16).Children(func() {
+				uikit.Input(c, &s.RemoteAddress, p, uikit.InputProps{Size: theme.SizeSM, Label: "Custom address", Placeholder: "Hostname or IP address", Grow: true})
+			})
+		}
+		theme.HDivider(c, p.Border)
+		uikit.SettingRow(c, "Runtime access link", "Anyone with this link can access this server. Rotating invalidates an unused link.", nil, p, func() {
+			disabled := s.RemoteBusy || (s.RemoteReach == "custom" && strings.TrimSpace(s.RemoteAddress) == "")
+			for _, item := range []struct {
+				label  string
+				rotate bool
+			}{{"Copy link", false}, {"Rotate and copy", true}} {
+				opt := item
+				if uikit.Button(c.Key("remote-copy-"+opt.label), opt.label, p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM, Disabled: disabled}).Clicked() && !disabled && cb.OnCopyRemoteLink != nil {
+					address := ""
+					if s.RemoteReach == "custom" {
+						address = strings.TrimSpace(s.RemoteAddress)
+					}
+					cb.OnCopyRemoteLink(address, s.RemoteReach, opt.rotate)
+				}
+			}
+		})
+	})
+	uikit.SectionGroup(c, "Add Remote Orca Server", "Paste an access link from another Orca Server.", p, func() {
+		ui.Row(c).FillWidth().Padding(12, 16).Gap(8).Children(func() {
+			uikit.Input(c, &s.RemoteLinkDraft, p, uikit.InputProps{Size: theme.SizeSM, Label: "Remote access link", Placeholder: "orca://pair?code=…", Grow: true})
+			link := strings.TrimSpace(s.RemoteLinkDraft)
+			if uikit.Button(c, "Add server", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Disabled: s.RemoteBusy || link == ""}).Clicked() && link != "" && !s.RemoteBusy && cb.OnAddRemoteLink != nil {
+				cb.OnAddRemoteLink(link)
+				s.RemoteLinkDraft = ""
+			}
+		})
+	})
+	uikit.SectionGroup(c, "Saved Orca Servers", "", p, func() {
+		if s.ActiveRemoteID != "" {
+			uikit.SettingRow(c, "Remote server in use", "", nil, p, func() {
+				if uikit.Button(c, "Return to Local Host", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).Clicked() && cb.OnSwitchRemote != nil {
+					cb.OnSwitchRemote("")
+				}
+			})
+		}
+		if len(s.SavedRemotes) == 0 {
+			uikit.SettingRow(c, "No saved servers", "Add an access link to connect to another server.", nil, p, nil)
+		}
+		for _, rem := range s.SavedRemotes {
+			r := rem
+			title, detail := r.Name, r.Host
+			if title == "" {
+				title, detail = detail, ""
+			}
+			if r.Unavailable != "" {
+				detail = r.Unavailable
+			}
+			uikit.SettingRow(c, title, detail, nil, p, func() {
+				switch {
+				case r.Unavailable != "":
+					uikit.StatusBadge(c, "Unavailable", uikit.ToneDanger, p)
+				case r.ID == s.ActiveRemoteID:
+					uikit.StatusBadge(c, "Connected", uikit.ToneSuccess, p)
+				default:
+					if uikit.Button(c.Key("remote-connect-"+r.ID), "Connect", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).Clicked() && cb.OnSwitchRemote != nil {
+						cb.OnSwitchRemote(r.ID)
+					}
+				}
+			})
 		}
 	})
 }
