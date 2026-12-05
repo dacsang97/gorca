@@ -6,6 +6,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -32,7 +33,7 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 	}
 
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		ui.Row(c).FillWidth().Height(32).PaddingX(12).Gap(6).AlignItems(ui.Center).Children(func() {
+		uikit.Toolbar(c, p, func() {
 			title := rootName(view.path)
 			if title == "" {
 				title = view.label
@@ -40,10 +41,15 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 			if title == "" {
 				title = "Files"
 			}
-			ui.Text(c, title).FontSize(11).FontWeight(700).TextColor(p.TextMuted).
+			ui.Text(c, title).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).
 				SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Tooltip(view.path)
 			if wtID != "" {
-				inspectorIconButton(c, icons.Plus, "New file or folder", p).PopoverMenuButton(func(m *ui.Menu) {
+				plusBtn := ui.ButtonBase(c.Key("New file or folder"))
+				uikit.StyleActionIcon(c, plusBtn, icons.Plus, p, uikit.ActionIconProps{
+					BoxSize:   24,
+					GlyphSize: 13.5,
+					Title:     "New file or folder",
+				}).PopoverMenuButton(func(m *ui.Menu) {
 					file := m.Item("New File").Chosen()
 					dir := m.Item("New Folder").Chosen()
 					if file || dir {
@@ -52,7 +58,11 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 						t.NewItemModalOpen = true
 					}
 				})
-				if inspectorIconButton(c, icons.Refresh, "Refresh files", p).Clicked() && cb.OnLoadDir != nil {
+				if uikit.ActionIcon(c.Key("Refresh files"), icons.Refresh, p, uikit.ActionIconProps{
+					BoxSize:   24,
+					GlyphSize: 13.5,
+					Title:     "Refresh files",
+				}).Clicked() && cb.OnLoadDir != nil {
 					cb.OnLoadDir(wtID, "", true)
 					for i := range t.outline.Rows() {
 						item := t.outline.Item(i)
@@ -65,23 +75,31 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 		})
 
 		if wtID == "" {
-			// Empty state: direct native folder browser CTA
-			ui.Column(c).Fill().Padding(16).Gap(10).Children(func() {
-				ui.Text(c, "No folder open").FontSize(13).FontWeight(600).TextColor(p.TextPrimary)
-				ui.Text(c, "Open any local git repository or project directory to browse files, edit code, and inspect git diffs.").
-					FontSize(11).TextColor(p.TextMuted)
-				if ui.PrimaryButton(c, "Open Project Folder…").FillWidth().Clicked() && cb.OnBrowseFolder != nil {
-					cb.OnBrowseFolder()
-				}
-			})
+			uikit.EmptyState(
+				c,
+				icons.FolderPlus,
+				"No folder open",
+				"Open any local git repository or project directory to browse files, edit code, and inspect diffs.",
+				"Open Project Folder…",
+				p,
+				cb.OnBrowseFolder,
+			)
 			return
 		}
 
 		if len(view.root.entries) == 0 {
-			ui.Column(c).FillWidth().Padding(9, 12).Gap(6).Children(func() {
+			ui.Column(c).FillWidth().Padding(12).Gap(8).Children(func() {
 				dirMessage(c, view.root, p)
-				if view.root.err != "" && cb.OnLoadDir != nil && ui.Button(c, "Retry").Clicked() {
-					cb.OnLoadDir(wtID, "", true)
+				if view.root.err != "" && cb.OnLoadDir != nil {
+					ui.Row(c).Children(func() {
+						if uikit.Button(c, "Retry", p, uikit.ButtonProps{
+							Variant: uikit.BtnDefault,
+							Size:    theme.SizeSM,
+							Icon:    icons.Refresh,
+						}).Clicked() {
+							cb.OnLoadDir(wtID, "", true)
+						}
+					})
 				}
 			})
 			return
@@ -97,7 +115,7 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 			}
 			return path.Base(item.path)
 		}
-		o.List.SelectionColor = p.BgActive
+		o.List.SelectionColor = p.FillSecondary
 		o.Prefix = func(r ui.OutlineRow) {
 			ui.Box(c).Width(5 + 12*float32(r.Depth)).Shrink(0)
 			arrow := r.Arrow().Size(17, 26).Shrink(0).AlignItems(ui.Center).Justify(ui.Center)
@@ -107,7 +125,7 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 					glyph = icons.ChevronDown
 				}
 				arrow.Children(func() {
-					ui.Icon(c, glyph).Size(10, 10).TextColor(p.TextMuted)
+					ui.Icon(c, glyph).Size(11, 11).TextColor(p.TextMuted)
 				})
 			}
 		}
@@ -120,7 +138,7 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 				return dir.entries
 			}
 			if !o.Open.Has(item) {
-				return []treeItem{} // non-nil makes unloaded folders expandable by keyboard
+				return []treeItem{}
 			}
 			if !dir.loaded && !dir.loading && dir.err == "" && cb.OnLoadDir != nil {
 				cb.OnLoadDir(wtID, item.path, false)
@@ -130,22 +148,28 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 			dir, mark := t.directory(view.scope, item.path)
 			if item.kind == statusItem {
 				if dir.err != "" && cb.OnLoadDir != nil {
-					retry := ui.ButtonBase(c).Height(26).MinWidth(0).FillWidth().Label("Retry " + path.Base(item.path)).Tooltip(dir.err)
+					retry := ui.ButtonBase(c).Height(26).MinWidth(0).FillWidth().PaddingX(6).Radius(theme.RadiusXS).
+						Label("Retry " + path.Base(item.path)).Tooltip(dir.err).Cursor(ui.CursorPointer)
+					if retry.Hovered() || retry.Focused() {
+						retry.Background(p.DangerSoft)
+					}
 					retry.Children(func() {
-						ui.Text(c, "Could not load · Retry").FontSize(11).TextColor(p.Danger).SingleLine().Ellipsis("…").MinWidth(0)
+						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, icons.Refresh).Size(11, 11).TextColor(p.Danger).Shrink(0)
+							ui.Text(c, "Could not load · Retry").FontSize(theme.FontXS + 0.5).TextColor(p.Danger).SingleLine().Ellipsis("…").MinWidth(0)
+						})
 					})
 					if retry.Clicked() {
 						cb.OnLoadDir(wtID, item.path, true)
 					}
 				} else {
-					ui.Row(c).Height(26).AlignItems(ui.Center).Children(func() { dirMessage(c, dir, p) })
+					ui.Row(c).Height(26).PaddingX(4).AlignItems(ui.Center).Children(func() { dirMessage(c, dir, p) })
 				}
 				return
 			}
 			base := path.Base(item.path)
 			row := ui.Row(c).FillWidth().MinWidth(0).Height(26).Padding(0, 7, 0, 4).
-				Gap(5).AlignItems(ui.Center).Tooltip(item.path)
-			// The outline paints hover and keyboard selection for the whole row.
+				Gap(6).AlignItems(ui.Center).Tooltip(item.path)
 			active := item.kind == fileItem && item.path == cb.ActiveFile
 			row.Children(func() {
 				nameColor := p.TextPrimary
@@ -156,13 +180,14 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 				} else {
 					glyph = icons.FileSVG(base, p.IsDark)
 				}
-				ui.Image(c, glyph).Size(16, 16).Shrink(0)
-				name := ui.Text(c, base).FontSize(12).TextColor(nameColor).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
+				ui.Image(c, glyph).Size(15, 15).Shrink(0)
+				name := ui.Text(c, base).FontSize(theme.FontSM + 0.5).TextColor(nameColor).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
 				if active {
-					name.FontWeight(600).TextColor(p.Accent)
+					name.FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
 				}
 				if mark != "" {
-					ui.Text(c, mark).FontSize(10).FontWeight(600).TextColor(gitMarkColor(mark, p)).Shrink(0)
+					ui.Text(c, mark).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).FontFeatures("tnum").
+						TextColor(gitMarkColor(mark, p)).Shrink(0)
 				}
 			})
 			if row.Clicked() {
@@ -176,37 +201,48 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 					cb.OnOpenFile(wtID, item.path)
 				}
 			}
-		}).Fill().MinHeight(0).Padding(3, 5)
+		}).Fill().MinHeight(0).Padding(4, 5)
 	})
 
 	if t.NewItemModalOpen {
-		ui.Modal(c, &t.NewItemModalOpen, func() {
-			title := "New File"
-			if t.NewItemIsDir {
-				title = "New Folder"
-			}
-			ui.Column(c).Width(400).Padding(18).Gap(12).Background(p.BgPanel).Border(1, p.BorderStrong).Radius(10).Children(func() {
-				ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.TextPrimary)
-				ui.TextInput(c, &t.NewItemPath).Placeholder("relative/path/to/item").FillWidth()
-				ui.Row(c).Gap(8).Children(func() {
-					ui.Box(c).FillWidth()
-					if ui.Button(c, "Cancel").Clicked() {
-						t.NewItemModalOpen = false
-					}
-					if ui.PrimaryButton(c, "Create").Clicked() {
-						rel := strings.TrimSpace(t.NewItemPath)
-						if rel != "" {
-							if t.NewItemIsDir && cb.OnCreateDir != nil {
-								cb.OnCreateDir(wtID, rel)
-							} else if !t.NewItemIsDir && cb.OnCreateFile != nil {
-								cb.OnCreateFile(wtID, rel)
-							}
-						}
-						t.NewItemModalOpen = false
-					}
+		title := "New File"
+		hint := "Enter a workspace-relative file path (e.g. internal/app/handler.go)."
+		if t.NewItemIsDir {
+			title = "New Folder"
+			hint = "Enter a workspace-relative directory path (e.g. internal/app)."
+		}
+		trimmed := strings.TrimSpace(t.NewItemPath)
+		var submit bool
+		if uikit.Modal(c, &t.NewItemModalOpen, p, uikit.ModalProps{
+			Title:      title,
+			Width:      420,
+			OkText:     "Create",
+			OkDisabled: trimmed == "",
+		}, func() {
+			uikit.Field(c, "Relative path", hint, "", p, func() {
+				inp := uikit.Input(c, &t.NewItemPath, p, uikit.InputProps{
+					Placeholder: "relative/path/to/item",
+					Label:       title + " path",
+					Clearable:   true,
 				})
+				if inp.Submitted() && strings.TrimSpace(t.NewItemPath) != "" {
+					submit = true
+				}
 			})
-		})
+		}) {
+			submit = true
+		}
+		if submit {
+			rel := strings.TrimSpace(t.NewItemPath)
+			if rel != "" {
+				if t.NewItemIsDir && cb.OnCreateDir != nil {
+					cb.OnCreateDir(wtID, rel)
+				} else if !t.NewItemIsDir && cb.OnCreateFile != nil {
+					cb.OnCreateFile(wtID, rel)
+				}
+			}
+			t.NewItemModalOpen = false
+		}
 	}
 }
 
@@ -219,23 +255,17 @@ func rootName(root string) string {
 }
 
 func dirMessage(c *ui.Context, dir directory, p theme.Palette) {
-	message, color := "Loading…", p.TextMuted
 	switch {
 	case dir.err != "":
-		message, color = dir.err, p.Danger
+		ui.Text(c, dir.err).FontSize(theme.FontXS + 0.5).TextColor(p.Danger).Wrap()
 	case dir.loaded && !dir.loading:
-		message = "Empty folder"
+		ui.Text(c, "Empty folder").FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).Wrap()
+	default:
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			uikit.Spinner(c, 11, p.TextMuted)
+			ui.Text(c, "Loading…").FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted)
+		})
 	}
-	ui.Text(c, message).FontSize(11).TextColor(color).Wrap()
-}
-
-func inspectorIconButton(c *ui.Context, svg *ui.SVG, label string, p theme.Palette) ui.Element {
-	b := ui.ButtonBase(c.Key(label)).Size(26, 26).Shrink(0).Radius(6).Label(label).Tooltip(label)
-	if b.Hovered() {
-		b.Background(p.BgHover)
-	}
-	b.Children(func() { ui.Icon(c, svg).Size(14, 14).TextColor(p.TextMuted) })
-	return b
 }
 
 func gitMarkColor(mark string, p theme.Palette) ui.Color {

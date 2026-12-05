@@ -1,13 +1,14 @@
 package sidebar
 
 import (
-	"fmt"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -34,8 +35,7 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 		eligible[wt.ID] = wt
 	}
 
-	// Group ONLY explicit parentWorktreeId children (matching Orca's worktree lineage, e.g.
-	// 4 dep-ci-* child worktrees under m1-seller-ai, while keeping sale-agent-app standalone).
+	// Group ONLY explicit parentWorktreeId children (matching Orca's worktree lineage).
 	childrenByParent := make(map[string][]state.Worktree)
 	hasParent := make(map[string]bool)
 	for _, wt := range snap.Worktrees {
@@ -100,8 +100,6 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 			continue
 		}
 
-		// Herdr-style simplicity: when a project has 1 top-level worktree, render it as a single
-		// Space row and place any linked/nested child worktrees directly underneath.
 		if len(activeWTs) == 1 {
 			wt := activeWTs[0]
 			seenWT[wt.ID] = true
@@ -116,8 +114,6 @@ func buildProjectRows(snap state.Snapshot) []projectRow {
 			continue
 		}
 
-		// When a workspace has multiple worktrees of its own, promote its main worktree to the
-		// clickable parent row and render all linked child worktrees indented underneath.
 		mainIdx := -1
 		for idx, wt := range activeWTs {
 			if wt.IsMain || (proj.Path != "" && wt.Path == proj.Path) {
@@ -193,38 +189,29 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 	rows := buildProjectRows(snap)
 
 	ui.Column(c).Fill().MinHeight(0).Background(p.BgSidebar).Children(func() {
-		// Section header (Herdr 30px calm heading + trailing + button)
-		ui.Row(c).FillWidth().Height(30).PaddingLeft(12).PaddingRight(8).Gap(4).Background(p.BgSidebar).Children(func() {
-			title := "Spaces"
-			if len(snap.Projects) > 0 {
-				title = fmt.Sprintf("Spaces · %d", len(snap.Projects))
-			}
-			ui.Text(c, title).FontSize(11).FontWeight(600).TextColor(p.TextMuted).FillWidth()
-
-			addBtn := ui.ButtonBase(c).Width(24).Height(22).Radius(5)
-			if addBtn.Hovered() {
-				addBtn.Background(p.BgHover)
-			}
-			addBtn.Children(func() {
-				ui.Row(c).Fill().PaddingX(6).PaddingY(2).Children(func() {
-					ui.Text(c, "+").FontSize(14).TextColor(p.TextSecondary)
-				})
-			})
-			if addBtn.Clicked() && cb.OnBrowseProject != nil {
+		uikit.SectionHeader(c, "Spaces", len(snap.Projects), p, func() {
+			if uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{
+				BoxSize:   22,
+				GlyphSize: 13,
+				Title:     "Open project folder",
+				Tooltip:   "Open project folder (⌘O)",
+			}).Clicked() && cb.OnBrowseProject != nil {
 				cb.OnBrowseProject()
 			}
 		})
 
 		if len(rows) == 0 {
-			ui.Column(c).Fill().PaddingX(10).PaddingY(8).Gap(8).Children(func() {
-				ui.Column(c).FillWidth().Padding(12).Radius(8).Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
-					ui.Text(c, "No spaces yet").FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
-					ui.Text(c, "Open a local folder or git repo to start.").FontSize(11).TextColor(p.TextMuted)
-					openBtn := ui.ButtonBase(c).FillWidth().PaddingX(10).PaddingY(6).Radius(6).Background(p.Solid)
-					openBtn.Children(func() {
-						ui.Text(c, "Open Project Folder…").FontSize(11).FontWeight(600).TextColor(p.SolidText)
-					})
-					if openBtn.Clicked() && cb.OnBrowseProject != nil {
+			ui.Column(c).Fill().PaddingX(10).PaddingY(6).Children(func() {
+				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).
+					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
+					ui.Text(c, "No spaces yet").FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+					ui.Text(c, "Open a local folder or git repository to start working.").FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).Wrap()
+					if uikit.Button(c, "Open Project Folder…", p, uikit.ButtonProps{
+						Variant: uikit.BtnPrimary,
+						Size:    theme.SizeSM,
+						Icon:    icons.FolderPlus,
+						Block:   true,
+					}).Clicked() && cb.OnBrowseProject != nil {
 						cb.OnBrowseProject()
 					}
 				})
@@ -248,99 +235,104 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 					projName = filepath.Base(r.project.Path)
 				}
 				clickedPlus := false
-				hdr := ui.ButtonBase(c).FillWidth().PaddingLeft(12).PaddingRight(8).PaddingTop(8).PaddingBottom(3).Radius(6)
-				if hdr.Hovered() {
-					hdr.Background(p.BgHover)
-				}
-				hdr.Children(func() {
-					ui.Row(c).FillWidth().Gap(7).Children(func() {
-						ui.Box(c).Width(8).Height(8).Radius(2).Background(theme.SpaceColor(r.colorIdx))
-						ui.Text(c, projName).FontSize(12).FontWeight(600).TextColor(p.TextSecondary).SingleLine().FillWidth()
-						if r.project.HostKind != "" && r.project.HostKind != "local" {
-							ui.Text(c, strings.ToUpper(r.project.HostKind)).FontSize(9).FontWeight(600).TextColor(p.Accent)
-						}
-						if hdr.Hovered() {
-							plusBtn := ui.ButtonBase(c).PaddingX(5).PaddingY(1).Radius(4)
-							if plusBtn.Hovered() {
-								plusBtn.Background(p.BgSurfaceAlt)
+				ui.Row(c).FillWidth().PaddingX(8).PaddingY(1).Children(func() {
+					hdr := ui.ButtonBase(c).FillWidth().Height(theme.ControlMD).PaddingX(8).Radius(theme.RadiusMD).
+						Label(projName).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+					if hdr.Hovered() || hdr.Focused() {
+						hdr.Background(p.BgHover)
+					}
+					hdr.Children(func() {
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							uikit.SpaceAvatar(c, projName, r.colorIdx, 18)
+							ui.Text(c, projName).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).
+								TextColor(p.TextSecondary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+							if r.project.HostKind != "" && r.project.HostKind != "local" {
+								uikit.Tag(c, strings.ToUpper(r.project.HostKind), p, uikit.TagProps{Tone: uikit.ToneAccent})
 							}
-							plusBtn.Children(func() {
-								ui.Text(c, "+").FontSize(12).TextColor(p.TextSecondary)
-							})
-							if plusBtn.Clicked() {
-								clickedPlus = true
-								s.NewWorktreeRepo = r.project.ID
-								s.NewWorktreeOpen = true
+							if hdr.Hovered() {
+								if uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{
+									BoxSize:   20,
+									GlyphSize: 12,
+									Title:     "New worktree in " + projName,
+								}).Clicked() {
+									clickedPlus = true
+									s.NewWorktreeRepo = r.project.ID
+									s.NewWorktreeOpen = true
+								}
 							}
-						}
+						})
 					})
+					if hdr.Clicked() && !clickedPlus && r.worktree.ID != "" && cb.OnSelectWorktree != nil {
+						cb.OnSelectWorktree(r.worktree.ID)
+					}
 				})
-				if hdr.Clicked() && !clickedPlus && r.worktree.ID != "" && cb.OnSelectWorktree != nil {
-					cb.OnSelectWorktree(r.worktree.ID)
-				}
 				return
 			}
 
 			wt := r.worktree
-			leftPad := float32(8)
+			rowH := theme.ControlMD
 			if r.isNestedWT {
-				leftPad = 20
+				rowH = theme.ControlSM
 			}
 			clickedPlus := false
-			ui.Row(c).FillWidth().PaddingLeft(leftPad).PaddingRight(8).PaddingY(1).Children(func() {
-				btn := ui.ButtonBase(c).FillWidth().Height(30).PaddingX(8).Radius(7)
+			ui.Row(c).FillWidth().PaddingX(8).PaddingY(1).Children(func() {
+				title := wt.Name
+				if (!r.isNestedWT || wt.IsMain) && r.project.Name != "" {
+					title = r.project.Name
+				} else if wt.IsMain && wt.RepoName != "" {
+					title = wt.RepoName
+				}
+				if title == "" && wt.Path != "" {
+					title = filepath.Base(wt.Path)
+				}
+
+				btn := ui.ButtonBase(c).FillWidth().Height(rowH).PaddingX(8).Radius(theme.RadiusMD).
+					Label(title).Selected(wt.Active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 				if wt.Active {
 					btn.Background(p.BgActive)
-				} else if btn.Hovered() {
+				} else if btn.Hovered() || btn.Focused() {
 					btn.Background(p.BgHover)
 				}
+
 				btn.Children(func() {
-					ui.Row(c).FillWidth().Gap(8).Children(func() {
+					rowInner := ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center)
+					if r.isNestedWT {
+						rowInner.PaddingLeft(18)
+					}
+					rowInner.Children(func() {
 						if r.isNestedWT {
-							ui.Text(c, "↳").FontSize(11).TextColor(p.TextMuted)
+							ui.Icon(c, icons.Branch).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
 						} else {
-							ui.Box(c).Width(8).Height(8).Radius(2).Background(theme.SpaceColor(r.colorIdx))
+							uikit.SpaceAvatar(c, title, r.colorIdx, 18)
 						}
 
-						// Smart title: for parent/single-worktree project or nested main repo use repo name;
-						// for linked branch worktrees use wt label
-						title := wt.Name
-						if (!r.isNestedWT || wt.IsMain) && r.project.Name != "" {
-							title = r.project.Name
-						} else if wt.IsMain && wt.RepoName != "" {
-							title = wt.RepoName
-						}
-						if title == "" && wt.Path != "" {
-							title = filepath.Base(wt.Path)
-						}
 						txtCol := p.TextSecondary
-						weight := 400
+						weight := theme.WeightRegular
 						if wt.Active {
 							txtCol = p.TextPrimary
-							weight = 500
+							weight = theme.WeightMedium
+						} else if btn.Hovered() || btn.Focused() {
+							txtCol = p.TextPrimary
 						}
-						ui.Text(c, title).FontSize(12.5).FontWeight(weight).TextColor(txtCol).SingleLine().FillWidth()
+						ui.Text(c, title).FontSize(theme.FontSM + 0.5).FontWeight(weight).
+							TextColor(txtCol).SingleLine().Grow(1).MinWidth(48).Ellipsis("…")
 
-						// Herdr signal-only git tail: suppress redundant main/master or duplicate branch names
 						branchTail := unusualBranchTail(wt.Branch, title)
 						if branchTail != "" {
-							ui.Text(c, branchTail).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
+							ui.Text(c, branchTail).FontSize(theme.FontXS).TextColor(p.TextMuted).
+								SingleLine().MaxWidth(96).Ellipsis("…")
 						}
 
 						if wt.RolledUrgency != state.UrgencyIdle {
-							ui.Box(c).Width(6).Height(6).Radius(3).Background(p.UrgencyColor(wt.RolledUrgency))
+							ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyColor(wt.RolledUrgency))
 						}
 
-						// Hover-only `+` to spawn a linked git worktree from a parent Space row
 						if !r.isNestedWT && r.project.ID != "" && btn.Hovered() {
-							plusBtn := ui.ButtonBase(c).PaddingX(4).PaddingY(1).Radius(4)
-							if plusBtn.Hovered() {
-								plusBtn.Background(p.BgSurfaceAlt)
-							}
-							plusBtn.Children(func() {
-								ui.Text(c, "+").FontSize(12).TextColor(p.TextSecondary)
-							})
-							if plusBtn.Clicked() {
+							if uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{
+								BoxSize:   20,
+								GlyphSize: 12,
+								Title:     "New worktree",
+							}).Clicked() {
 								clickedPlus = true
 								s.NewWorktreeRepo = r.project.ID
 								s.NewWorktreeOpen = true
@@ -363,8 +355,8 @@ func unusualBranchTail(branch, title string) string {
 	if b == "" || b == "main" || b == "master" || b == title || strings.EqualFold(b, title) {
 		return ""
 	}
-	if len(b) > 14 {
-		return b[:13] + "…"
+	if len(b) > 16 {
+		return b[:15] + "…"
 	}
 	return b
 }

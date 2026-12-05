@@ -12,8 +12,10 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -154,6 +156,14 @@ func (a *App) refreshProfilesAndSettings(ctx context.Context, cl *orcarpc.Client
 			a.applyPersistedThemeMode(cl, rawMode)
 		} else if rawMode2, ok2 := settingsMap["themeMode"].(string); ok2 {
 			a.applyPersistedThemeMode(cl, rawMode2)
+		}
+		if rawFont, ok := settingsMap["fontSize"].(float64); ok && int(rawFont) >= 10 && int(rawFont) <= 24 {
+			fs := int(rawFont)
+			mygo.RunOnMain(func() {
+				if a.Client() == cl {
+					a.setFontSize(fs)
+				}
+			})
 		}
 	}
 	if rems, err := cl.RemotesList(ctx); err == nil {
@@ -345,21 +355,34 @@ func (a *App) renderMigrationModal(c *ui.Context, p theme.Palette) {
 		return
 	}
 
-	ui.Modal(c, &a.Migration.Open, func() {
-		ui.Column(c).Width(520).Padding(18).Gap(10).Background(p.BgSurface).Border(1, p.BorderStrong).Radius(10).Children(func() {
-			ui.Text(c, "Import Installed Orca Profile").FontSize(15).FontWeight(600).TextColor(p.TextPrimary)
-			if len(roots) > 1 {
-				ui.Text(c, "Multiple Orca data directories found — select source root:").FontSize(12).FontWeight(600).TextColor(p.TextPrimary)
+	uikit.Modal(c, &a.Migration.Open, p, uikit.ModalProps{
+		Title:    "Import Installed Orca Profile",
+		Subtitle: "Preview workspaces, tabs, and credentials before importing into an isolated GOrca profile.",
+		Width:    540,
+		NoFooter: true,
+	}, func() {
+		if len(roots) > 1 {
+			ui.Column(c).FillWidth().Gap(5).Children(func() {
+				ui.Text(c, "Source Orca data directory").FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
 				for _, rt := range roots {
 					rItem := rt
-					btn := ui.ButtonBase(c).FillWidth().PaddingX(10).PaddingY(7).Radius(6)
-					if rItem.Path == selectedRoot {
-						btn.Background(p.BgActive)
-					} else if btn.Hovered() {
-						btn.Background(p.BgHover)
+					active := rItem.Path == selectedRoot
+					btn := ui.ButtonBase(c).FillWidth().PaddingX(10).PaddingY(8).Radius(theme.RadiusMD).
+						Label(rItem.Path).Selected(active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+					if active {
+						btn.Background(p.AccentSoft).Border(1, p.Accent)
+					} else {
+						btn.Background(p.BgSurface).Border(1, p.BorderSubtle)
+						if btn.Hovered() || btn.Focused() {
+							btn.Background(p.FillTertiary)
+						}
 					}
 					btn.Children(func() {
-						ui.Text(c, fmt.Sprintf("%s (%s)", rItem.Path, rItem.Source)).FontSize(11.5).TextColor(p.TextPrimary)
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Icon(c, icons.Folder).Size(14, 14).TextColor(p.TextSecondary).Shrink(0)
+							ui.Text(c, rItem.Path).FontSize(theme.FontSM).TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+							uikit.Tag(c, rItem.Source, p, uikit.TagProps{Tone: uikit.ToneNeutral})
+						})
 					})
 					if btn.Clicked() {
 						a.mu.Lock()
@@ -368,93 +391,120 @@ func (a *App) renderMigrationModal(c *ui.Context, p theme.Palette) {
 						go a.loadMigrationPreview(rItem.Path)
 					}
 				}
-			}
+			})
+		}
 
-			if errMsg != "" {
-				ui.Box(c).FillWidth().Padding(10).Radius(6).Background(p.DangerSoft).Children(func() {
-					ui.Text(c, errMsg).FontSize(11.5).TextColor(p.Danger)
+		if errMsg != "" {
+			uikit.Alert(c, "Preview failed", p, uikit.AlertProps{
+				Tone:        uikit.ToneDanger,
+				Description: errMsg,
+			})
+		}
+
+		if prev != nil {
+			if len(prev.LiveBlockers) > 0 {
+				var lines []string
+				for _, b := range prev.LiveBlockers {
+					lines = append(lines, fmt.Sprintf("%s (PID %d on %s)", b.Role, b.PID, b.Host))
+				}
+				uikit.Alert(c, "Quit Orca before importing for a consistent snapshot", p, uikit.AlertProps{
+					Tone:        uikit.ToneDanger,
+					Description: strings.Join(lines, " · "),
 				})
 			}
 
-			if prev != nil {
-				if len(prev.LiveBlockers) > 0 {
-					ui.Box(c).FillWidth().Padding(10).Radius(6).Background(p.DangerSoft).Children(func() {
-						ui.Column(c).Gap(4).Children(func() {
-							ui.Text(c, "Quit Orca before importing for a consistent snapshot:").FontSize(12).FontWeight(600).TextColor(p.Danger)
-							for _, b := range prev.LiveBlockers {
-								ui.Text(c, fmt.Sprintf("• %s (PID %d on %s)", b.Role, b.PID, b.Host)).FontSize(11.5).TextColor(p.TextPrimary)
-							}
-						})
-					})
-				}
-
-				hasInvalidProfile := false
+			hasInvalidProfile := false
+			ui.Column(c).FillWidth().Gap(6).Children(func() {
 				for _, pp := range prev.Profiles {
 					if pp.AuthorityKind == "invalid" {
 						hasInvalidProfile = true
 					}
-					ui.Column(c).FillWidth().PaddingX(10).PaddingY(6).Radius(6).Background(p.BgSurface).Gap(3).Children(func() {
-						ui.Row(c).FillWidth().Gap(8).Children(func() {
-							ui.Text(c, pp.Name).FontSize(12.5).FontWeight(600).TextColor(p.TextPrimary)
-							ui.Text(c, fmt.Sprintf("[%s · %d repos · %d worktrees · %d browser tabs]", pp.AuthorityKind, pp.RepoCount, pp.WorktreeCount, pp.BrowserTabCount)).
-								FontSize(11.5).TextColor(p.TextSecondary)
+					ui.Column(c).FillWidth().Padding(10, 12).Radius(theme.RadiusMD).
+						Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(5).Children(func() {
+						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, pp.Name).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Grow(1)
+							uikit.Tag(c, pp.AuthorityKind, p, uikit.TagProps{Tone: uikit.ToneAccent})
 						})
+						ui.Text(c, fmt.Sprintf("%d repos · %d worktrees · %d browser tabs", pp.RepoCount, pp.WorktreeCount, pp.BrowserTabCount)).
+							FontSize(theme.FontSM).FontFeatures("tnum").TextColor(p.TextSecondary)
 						if pp.Error != "" {
-							ui.Text(c, "⚠ "+pp.Error).FontSize(11).TextColor(p.Danger)
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+								ui.Icon(c, icons.TriangleAlert).Size(12, 12).TextColor(p.Danger).Shrink(0)
+								ui.Text(c, pp.Error).FontSize(theme.FontXS).TextColor(p.Danger).Wrap()
+							})
 						}
 					})
 				}
-				if prev.PendingMoveIntents > 0 {
-					ui.Text(c, fmt.Sprintf("Pending cross-profile project move intents to replay: %d", prev.PendingMoveIntents)).
-						FontSize(11.5).TextColor(p.Accent)
-				}
-				var credNotes []string
-				if prev.Credentials.HasOutgoingEnvironments {
-					credNotes = append(credNotes, "saved remote servers")
-				}
-				if prev.Credentials.HasHostIdentityKeypair {
-					credNotes = append(credNotes, "host E2EE identity")
-				}
-				if prev.Credentials.HasPairedDevices {
-					credNotes = append(credNotes, "paired devices")
-				}
-				if prev.Credentials.HasAccountSession {
-					credNotes = append(credNotes, "cloud account session")
-				}
-				if len(credNotes) > 0 {
-					ui.Text(c, "Detected credentials (values hidden): "+strings.Join(credNotes, ", ")).
-						FontSize(11).TextColor(p.TextMuted)
-				}
-				if prev.Credentials.HasHostIdentityKeypair || prev.Credentials.HasPairedDevices {
-					cutoverLabel := "☐ Hand off paired Mobile & Remote Server continuity to GOrca (seals rollback backup)"
-					if a.Migration.ConfirmCutover {
-						cutoverLabel = "☑ Hand off paired Mobile & Remote Server continuity to GOrca (seals rollback backup)"
-					}
-					if ui.Button(c, cutoverLabel).Clicked() && !loading {
-						a.mu.Lock()
-						a.Migration.ConfirmCutover = !a.Migration.ConfirmCutover
-						a.mu.Unlock()
-					}
-				}
+			})
 
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					if ui.Button(c, "Refresh Check").Clicked() && !loading {
-						go a.loadMigrationPreview(selectedRoot)
-					}
-					ui.Box(c).FillWidth()
-					canImport := !loading && prev != nil && len(prev.LiveBlockers) == 0 && prev.SourceRoot != "" && len(prev.Profiles) > 0 && !hasInvalidProfile
-					if canImport && ui.PrimaryButton(c, "Import Profile").Clicked() {
-						a.triggerRunProfileImport()
-					}
-				})
-			} else {
-				ui.Row(c).FillWidth().Gap(8).Children(func() {
-					if ui.Button(c, "Refresh Check").Clicked() && !loading {
-						go a.loadMigrationPreview(selectedRoot)
-					}
-				})
+			if prev.PendingMoveIntents > 0 {
+				ui.Text(c, fmt.Sprintf("Pending cross-profile project move intents to replay: %d", prev.PendingMoveIntents)).
+					FontSize(theme.FontSM).FontFeatures("tnum").TextColor(p.Accent)
 			}
-		})
+
+			var credNotes []string
+			if prev.Credentials.HasOutgoingEnvironments {
+				credNotes = append(credNotes, "saved remote servers")
+			}
+			if prev.Credentials.HasHostIdentityKeypair {
+				credNotes = append(credNotes, "host E2EE identity")
+			}
+			if prev.Credentials.HasPairedDevices {
+				credNotes = append(credNotes, "paired devices")
+			}
+			if prev.Credentials.HasAccountSession {
+				credNotes = append(credNotes, "cloud account session")
+			}
+			if len(credNotes) > 0 {
+				ui.Text(c, "Detected credentials (values hidden): "+strings.Join(credNotes, ", ")).
+					FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).Wrap()
+			}
+			if prev.Credentials.HasHostIdentityKeypair || prev.Credentials.HasPairedDevices {
+				a.mu.RLock()
+				chk := a.Migration.ConfirmCutover
+				a.mu.RUnlock()
+				if uikit.Checkbox(c, &chk, "Hand off paired Mobile & Remote Server continuity to GOrca (seals rollback backup)", loading, p) {
+					a.mu.Lock()
+					a.Migration.ConfirmCutover = chk
+					a.mu.Unlock()
+				}
+			}
+
+			theme.HDivider(c, p.BorderSubtle)
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				if uikit.Button(c, "Refresh Check", p, uikit.ButtonProps{
+					Variant:  uikit.BtnDefault,
+					Icon:     icons.Refresh,
+					Disabled: loading,
+				}).Clicked() {
+					go a.loadMigrationPreview(selectedRoot)
+				}
+				ui.Box(c).FillWidth()
+				canImport := !loading && len(prev.LiveBlockers) == 0 && prev.SourceRoot != "" && len(prev.Profiles) > 0 && !hasInvalidProfile
+				if uikit.Button(c, "Import Profile", p, uikit.ButtonProps{
+					Variant:  uikit.BtnPrimary,
+					Loading:  loading,
+					Disabled: !canImport,
+				}).Clicked() && canImport {
+					a.triggerRunProfileImport()
+				}
+			})
+		} else {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				if loading {
+					uikit.Spinner(c, 14, p.TextMuted)
+					ui.Text(c, "Inspecting Orca profiles…").FontSize(theme.FontSM).TextColor(p.TextMuted)
+				}
+				ui.Box(c).FillWidth()
+				if uikit.Button(c, "Refresh Check", p, uikit.ButtonProps{
+					Variant:  uikit.BtnDefault,
+					Icon:     icons.Refresh,
+					Disabled: loading,
+				}).Clicked() {
+					go a.loadMigrationPreview(selectedRoot)
+				}
+			})
+		}
 	})
 }
 

@@ -1,34 +1,52 @@
 package chatpane
 
 import (
+	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
 func renderApprovalCard(c *ui.Context, s *SessionState, item *ChatItem, cb Callbacks) {
 	p := cb.Palette
-	ui.Column(c).FillWidth().Padding(10).Radius(6).Background(p.BgSurfaceAlt).Border(1, p.UrgencyBlocked).Gap(8).Children(func() {
-		ui.Text(c, "Approval Required: "+item.Title).FontSize(12).FontWeight(600).TextColor(p.UrgencyBlocked)
+	ui.Column(c).FillWidth().Padding(12).Radius(theme.RadiusMD).
+		Background(theme.Mix(p.BgPanel, p.Danger, 0.06)).Border(1, p.DangerBorder).Gap(8).Children(func() {
+		ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icons.Shield).Size(14, 14).TextColor(p.Danger).Shrink(0)
+			ui.Text(c, "Approval Required · "+item.Title).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).
+				TextColor(p.TextPrimary).Grow(1).MinWidth(0).Wrap()
+		})
 		if item.Text != "" {
-			ui.Text(c, item.Text).FontSize(12).TextColor(p.TextSecondary)
+			ui.Text(c, item.Text).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 		}
 		if item.Answered {
-			ui.Text(c, "Response sent").FontSize(11).TextColor(p.Success)
+			uikit.Tag(c, "Response sent", p, uikit.TagProps{Tone: uikit.ToneSuccess, Icon: icons.Check})
 			return
 		}
-		ui.Row(c).Gap(8).Children(func() {
-			if ui.PrimaryButton(c, "Approve").Clicked() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if uikit.Button(c, "Approve", p, uikit.ButtonProps{
+				Variant: uikit.BtnPrimary,
+				Size:    theme.SizeSM,
+				Icon:    icons.Check,
+			}).Clicked() {
 				item.Answered = true
 				if cb.OnRespondApprove != nil {
 					cb.OnRespondApprove(s.SessionID, item.RequestID, "approve")
 				}
 			}
-			if ui.Button(c, "Always Allow").Clicked() {
+			if uikit.Button(c, "Always Allow", p, uikit.ButtonProps{
+				Variant: uikit.BtnDefault,
+				Size:    theme.SizeSM,
+			}).Clicked() {
 				item.Answered = true
 				if cb.OnRespondApprove != nil {
 					cb.OnRespondApprove(s.SessionID, item.RequestID, "allow_always")
 				}
 			}
-			if ui.Button(c, "Deny").Clicked() {
+			if uikit.Button(c, "Deny", p, uikit.ButtonProps{
+				Variant: uikit.BtnDanger,
+				Size:    theme.SizeSM,
+			}).Clicked() {
 				item.Answered = true
 				if cb.OnRespondApprove != nil {
 					cb.OnRespondApprove(s.SessionID, item.RequestID, "deny")
@@ -40,19 +58,27 @@ func renderApprovalCard(c *ui.Context, s *SessionState, item *ChatItem, cb Callb
 
 func renderQuestionCard(c *ui.Context, s *SessionState, item *ChatItem, cb Callbacks) {
 	p := cb.Palette
-	ui.Column(c).FillWidth().Padding(10).Radius(6).Background(p.BgSurfaceAlt).Border(1, p.Accent).Gap(8).Children(func() {
-		ui.Text(c, "Agent Question: "+item.Title).FontSize(12).FontWeight(600).TextColor(p.Accent)
+	ui.Column(c).FillWidth().Padding(12).Radius(theme.RadiusMD).
+		Background(theme.Mix(p.BgPanel, p.Info, 0.06)).Border(1, p.InfoBorder).Gap(8).Children(func() {
+		ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icons.MessageSquare).Size(14, 14).TextColor(p.Info).Shrink(0)
+			ui.Text(c, "Agent Question · "+item.Title).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).
+				TextColor(p.TextPrimary).Grow(1).MinWidth(0).Wrap()
+		})
 		if item.Text != "" {
-			ui.Text(c, item.Text).FontSize(12).TextColor(p.TextPrimary)
+			ui.Text(c, item.Text).FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
 		}
 		if item.Answered {
-			ui.Text(c, "Answer submitted").FontSize(11).TextColor(p.Success)
+			uikit.Tag(c, "Answer submitted", p, uikit.TagProps{Tone: uikit.ToneSuccess, Icon: icons.Check})
 			return
 		}
-		ui.Row(c).Gap(6).Children(func() {
+		ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
 			for _, opt := range item.Options {
 				choice := opt
-				if ui.Button(c, choice).Clicked() {
+				if uikit.Button(c, choice, p, uikit.ButtonProps{
+					Variant: uikit.BtnDefault,
+					Size:    theme.SizeSM,
+				}).Clicked() {
 					item.Answered = true
 					if cb.OnRespondAnswer != nil {
 						cb.OnRespondAnswer(s.SessionID, item.RequestID, choice)

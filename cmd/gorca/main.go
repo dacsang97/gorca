@@ -215,6 +215,7 @@ func main() {
 		ClearErr: func(handle string) {
 			termMgr.ClearError(handle)
 		},
+		SetFontSize: termMgr.SetFontSize,
 	})
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())

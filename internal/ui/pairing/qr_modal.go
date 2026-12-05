@@ -9,7 +9,9 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 	"rsc.io/qr"
 )
@@ -131,121 +133,145 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 		return
 	}
 	p := cb.Palette
-	ui.Modal(c, &s.Open, func() {
-		ui.Column(c).
-			Width(520).
-			Padding(16).
-			Gap(12).
-			Background(p.BgPanel).
-			Border(1, p.BorderStrong).
-			Radius(10).
-			Children(func() {
-				ui.Row(c).FillWidth().Children(func() {
-					ui.Text(c, "Pair Orca Mobile App").FontSize(16).FontWeight(600).TextColor(p.TextPrimary).FillWidth()
-					if ui.Button(c, "Close").Clicked() {
-						s.Open = false
-						s.Clear()
+	uikit.Modal(c, &s.Open, p, uikit.ModalProps{
+		Title:    "Pair Orca Mobile App",
+		Subtitle: "End-to-end encrypted mobile handoff over Tailscale or LAN.",
+		Width:    520,
+		NoFooter: true,
+		OnClose:  s.Clear,
+	}, func() {
+		endpoint, _ := url.Parse(s.Endpoint)
+		tailnet := endpoint != nil && orcad.IsTailnetIPv4(net.ParseIP(endpoint.Hostname()))
+		if tailnet && !s.Loading {
+			uikit.Alert(c, "Tailscale Direct · Connect your phone to the same tailnet.", p, uikit.AlertProps{
+				Tone: uikit.ToneSuccess,
+			})
+		}
+
+		if s.ErrorMsg != "" {
+			uikit.Alert(c, "Pairing unavailable: "+s.ErrorMsg, p, uikit.AlertProps{
+				Tone:        uikit.ToneDanger,
+				Description: s.Guidance,
+				Actions: func() {
+					if !s.Loading && cb.OnRequestOffer != nil {
+						if uikit.Button(c, "Retry QR", p, uikit.ButtonProps{
+							Variant: uikit.BtnDefault,
+							Size:    theme.SizeSM,
+							Icon:    icons.Refresh,
+						}).Clicked() {
+							s.ErrorMsg = ""
+							s.Loading = true
+							cb.OnRequestOffer(true, false)
+						}
 					}
+				},
+			})
+		}
+
+		if s.QRBitmap != nil && !s.Loading {
+			ui.Row(c).FillWidth().Padding(14).Radius(theme.RadiusMD).
+				Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(16).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Padding(4).Radius(theme.RadiusSM).Background(ui.Hex("#ffffff")).Border(1, p.BorderSubtle).Shrink(0).Children(func() {
+					ui.Image(c, s.QRBitmap).Width(192).Height(192)
 				})
-
-				endpoint, _ := url.Parse(s.Endpoint)
-				tailnet := endpoint != nil && orcad.IsTailnetIPv4(net.ParseIP(endpoint.Hostname()))
-				if tailnet && !s.Loading {
-					ui.Text(c, "Tailscale Direct · Connect your phone to the same tailnet.").
-						FontSize(11).TextColor(p.Success)
-				}
-
-				if s.ErrorMsg != "" {
-					ui.Column(c).FillWidth().Padding(10).Radius(6).Background(p.BgSurfaceAlt).Border(1, p.Danger).Gap(6).Children(func() {
-						ui.Text(c, "Pairing unavailable: "+s.ErrorMsg).FontSize(12).FontWeight(600).TextColor(p.Danger)
-						if s.Guidance != "" {
-							ui.Text(c, s.Guidance).FontSize(11).TextColor(p.TextSecondary)
-						}
-						if !s.Loading && cb.OnRequestOffer != nil {
-							ui.Row(c).Children(func() {
-								if ui.Button(c, "Retry QR").Clicked() {
-									s.ErrorMsg = ""
-									s.Loading = true
-									cb.OnRequestOffer(true, false)
-								}
-							})
-						}
-					})
-				}
-
-				if s.QRBitmap != nil && !s.Loading {
-					ui.Row(c).FillWidth().Padding(12).Radius(8).Background(p.BgSurface).Gap(16).Children(func() {
-						ui.Image(c, s.QRBitmap).Width(200).Height(200)
-						ui.Column(c).FillWidth().Gap(8).Children(func() {
-							ui.Text(c, "Scan with Orca Mobile").FontSize(13).FontWeight(600).TextColor(p.TextPrimary)
-							if s.Endpoint != "" {
-								ui.Text(c, "Endpoint: "+s.Endpoint).FontSize(11).TextColor(p.TextSecondary)
-							}
-							if s.ConnectionMode != "" {
-								ui.Text(c, "Mode: "+s.ConnectionMode).FontSize(11).TextColor(p.TextMuted)
-							}
-							ui.Row(c).Gap(6).Children(func() {
-								if ui.PrimaryButton(c, "Copy Pairing URL").Clicked() && cb.OnCopyURL != nil {
-									cb.OnCopyURL(s.PairingURL)
-								}
-								if ui.Button(c, "Rotate QR").Clicked() && cb.OnRequestOffer != nil {
-									s.Loading = true
-									cb.OnRequestOffer(true, true)
-								}
-							})
-						})
-					})
-				} else if s.Loading {
-					ui.Text(c, "Generating E2EE v2 pairing offer via local socket...").FontSize(12).TextColor(p.TextMuted)
-				}
-
-				if !tailnet && cb.OnEnableLAN != nil {
-					if !s.ConfirmLANOpen {
-						if ui.Button(c, "Enable Direct LAN (requires restart on 0.0.0.0)...").Clicked() {
-							s.ConfirmLANOpen = true
-						}
-					} else {
-						ui.Row(c).FillWidth().Padding(8).Radius(6).Background(p.BgSurfaceAlt).Border(1, p.Warning).Gap(8).Children(func() {
-							ui.Text(c, "Restart orcad bound to 0.0.0.0?").FontSize(11).TextColor(p.Warning).FillWidth()
-							if ui.Button(c, "Cancel").Clicked() {
-								s.ConfirmLANOpen = false
-							}
-							if ui.PrimaryButton(c, "Confirm LAN Restart").Clicked() {
-								s.ConfirmLANOpen = false
-								if cb.OnEnableLAN != nil {
-									cb.OnEnableLAN()
-								}
-							}
-						})
+				ui.Column(c).Grow(1).MinWidth(0).Gap(8).Children(func() {
+					ui.Text(c, "Scan with Orca Mobile").FontSize(theme.FontBase + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+					if s.Endpoint != "" {
+						ui.Text(c, "Endpoint: "+s.Endpoint).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 					}
-				}
-
-				// Sanitized paired device roster (from pairing.listDevices — zero raw tokens in UI!)
-				ui.Column(c).FillWidth().Padding(8).Radius(6).Background(p.BgSurface).Gap(4).Children(func() {
-					ui.Row(c).FillWidth().Children(func() {
-						ui.Text(c, fmt.Sprintf("Paired Devices (%d)", len(s.Devices))).FontSize(11).FontWeight(600).TextColor(p.TextMuted).FillWidth()
-						if ui.Button(c, "Refresh").Clicked() {
-							if cb.OnRefreshDevices != nil {
-								cb.OnRefreshDevices()
-							}
-							if s.QRBitmap == nil && !s.Loading && cb.OnRequestOffer != nil {
-								s.ErrorMsg = ""
-								s.Loading = true
-								cb.OnRequestOffer(true, false)
-							}
+					if s.ConnectionMode != "" {
+						uikit.Tag(c, "Mode · "+s.ConnectionMode, p, uikit.TagProps{Tone: uikit.ToneNeutral})
+					}
+					ui.Row(c).Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+						if uikit.Button(c, "Copy Pairing URL", p, uikit.ButtonProps{
+							Variant: uikit.BtnPrimary,
+							Size:    theme.SizeSM,
+							Icon:    icons.Copy,
+						}).Clicked() && cb.OnCopyURL != nil {
+							cb.OnCopyURL(s.PairingURL)
+						}
+						if uikit.Button(c, "Rotate QR", p, uikit.ButtonProps{
+							Variant: uikit.BtnDefault,
+							Size:    theme.SizeSM,
+							Icon:    icons.Refresh,
+						}).Clicked() && cb.OnRequestOffer != nil {
+							s.Loading = true
+							cb.OnRequestOffer(true, true)
 						}
 					})
-					for _, d := range s.Devices {
-						statusLabel := "pending"
-						if d.LastSeenAt != nil && *d.LastSeenAt > 0 {
-							statusLabel = "paired"
-						}
-						ui.Row(c).FillWidth().PaddingY(2).Children(func() {
-							ui.Text(c, d.Name).FontSize(12).TextColor(p.TextPrimary).FillWidth()
-							ui.Text(c, fmt.Sprintf("%s · %s", d.Scope, statusLabel)).FontSize(10).TextColor(p.TextMuted)
-						})
-					}
 				})
 			})
+		} else if s.Loading {
+			ui.Row(c).FillWidth().Padding(16).Radius(theme.RadiusMD).
+				Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).AlignItems(ui.Center).Children(func() {
+				uikit.Spinner(c, 14, p.TextMuted)
+				ui.Text(c, "Generating E2EE v2 pairing offer via local socket…").FontSize(theme.FontSM).TextColor(p.TextMuted)
+			})
+		}
+
+		if !tailnet && cb.OnEnableLAN != nil {
+			if !s.ConfirmLANOpen {
+				ui.Row(c).Children(func() {
+					if uikit.Button(c, "Enable Direct LAN (requires restart on 0.0.0.0)…", p, uikit.ButtonProps{
+						Variant: uikit.BtnDefault,
+						Size:    theme.SizeSM,
+					}).Clicked() {
+						s.ConfirmLANOpen = true
+					}
+				})
+			} else {
+				uikit.Alert(c, "Restart orcad bound to 0.0.0.0?", p, uikit.AlertProps{
+					Tone:        uikit.ToneWarning,
+					Description: "Allows direct mobile connections over the local network.",
+					Actions: func() {
+						if uikit.Button(c, "Cancel", p, uikit.ButtonProps{
+							Variant: uikit.BtnDefault,
+							Size:    theme.SizeSM,
+						}).Clicked() {
+							s.ConfirmLANOpen = false
+						}
+						if uikit.Button(c, "Confirm LAN Restart", p, uikit.ButtonProps{
+							Variant: uikit.BtnPrimary,
+							Size:    theme.SizeSM,
+						}).Clicked() {
+							s.ConfirmLANOpen = false
+							cb.OnEnableLAN()
+						}
+					},
+				})
+			}
+		}
+
+		// Sanitized paired device roster (zero raw tokens in UI)
+		uikit.SectionGroup(c, fmt.Sprintf("Paired Devices (%d)", len(s.Devices)), "", p, func() {
+			uikit.SettingRow(c, "Device roster", "Active mobile and remote desktop sessions paired with this host.", nil, p, func() {
+				if uikit.Button(c, "Refresh", p, uikit.ButtonProps{
+					Variant: uikit.BtnDefault,
+					Size:    theme.SizeSM,
+					Icon:    icons.Refresh,
+				}).Clicked() {
+					if cb.OnRefreshDevices != nil {
+						cb.OnRefreshDevices()
+					}
+					if s.QRBitmap == nil && !s.Loading && cb.OnRequestOffer != nil {
+						s.ErrorMsg = ""
+						s.Loading = true
+						cb.OnRequestOffer(true, false)
+					}
+				}
+			})
+			for _, d := range s.Devices {
+				theme.HDivider(c, p.Border)
+				statusLabel := "Pending"
+				tone := uikit.ToneWarning
+				if d.LastSeenAt != nil && *d.LastSeenAt > 0 {
+					statusLabel = "Paired"
+					tone = uikit.ToneSuccess
+				}
+				uikit.SettingRow(c, d.Name, d.Scope, nil, p, func() {
+					uikit.Tag(c, statusLabel, p, uikit.TagProps{Tone: tone})
+				})
+			}
+		})
 	})
 }

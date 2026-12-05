@@ -540,3 +540,72 @@ func TestSplitSnapshotOwnerLocalHookTitlesAndSidebar(t *testing.T) {
 		t.Fatalf("left tab's first derived title did not survive disable: %q", sb2.TerminalTitle("term_left"))
 	}
 }
+
+func TestDesignSystemThemeToggleCollapsedRailAndLiveFontSize(t *testing.T) {
+	store := state.NewStore(nil)
+	store.Enqueue(state.Event{
+		Kind: state.EventProjectsReplaced,
+		Projects: []state.Project{
+			{ID: "repo-1", Name: "nakube", HostKind: "local"},
+		},
+	})
+	store.Enqueue(state.Event{
+		Kind: state.EventWorktreesReplaced,
+		Worktrees: []state.Worktree{
+			{ID: "wt-1", RepoID: "repo-1", Name: "main", Branch: "main", Path: "/work/nakube", HostKind: "local", Active: true},
+		},
+	})
+	store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet, WorktreeID: "wt-1"})
+
+	app := NewApp(store, nil, "")
+	var propagatedFontSize int
+	app.SetTerminalAdapter(TerminalAdapter{
+		SetFontSize: func(size int) { propagatedFontSize = size },
+	})
+
+	settingsTester := ui.NewTester(app.settingsView, 840, 640)
+	settingsTester.Frame()
+
+	if err := settingsTester.Click("Light"); err != nil {
+		t.Fatalf("switch to Light: %v", err)
+	}
+	if app.palette().IsDark {
+		t.Fatal("expected Light palette after clicking Light")
+	}
+
+	if err := settingsTester.Click("Increase font size"); err != nil {
+		t.Fatalf("increase font size: %v", err)
+	}
+	if app.settings.FontSize != 14 || propagatedFontSize != 14 {
+		t.Fatalf("expected live font size 14 propagated to TermManager, got state=%d term=%d", app.settings.FontSize, propagatedFontSize)
+	}
+
+	wsTester := ui.NewTester(app.View, 1280, 800)
+	wsTester.Frame()
+
+	// Toggle sidebar into Herdr's collapsed Space Rail and back.
+	if err := wsTester.Click("Toggle sidebar"); err != nil {
+		t.Fatalf("collapse sidebar: %v", err)
+	}
+	wsTester.Frame()
+	if !app.Layout.SidebarCollapsed {
+		t.Fatal("expected sidebar collapsed into Space Rail")
+	}
+	if err := wsTester.Click("Expand sidebar"); err != nil {
+		t.Fatalf("expand sidebar: %v", err)
+	}
+	wsTester.Frame()
+	if app.Layout.SidebarCollapsed {
+		t.Fatal("expected sidebar expanded")
+	}
+
+	// Open right inspector and cycle Segmented tabs (Files -> Changes -> Search -> Files).
+	app.Layout.RightPanelVisible = true
+	wsTester.Frame()
+	for _, seg := range []string{"Changes", "Search", "Files"} {
+		if err := wsTester.Click(seg); err != nil {
+			t.Fatalf("segmented inspector tab %q: %v", seg, err)
+		}
+		wsTester.Frame()
+	}
+}

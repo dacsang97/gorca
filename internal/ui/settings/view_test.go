@@ -228,3 +228,36 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	tester.Frame()
 	requireDisabled("Check for updates", "Repair")
 }
+
+func TestSettingsHerdrSingleLayerAlignment(t *testing.T) {
+	st := NewState()
+	st.ActiveTab = TabAppearance
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, st, state.RuntimeStatus{Connected: true, Owned: true, PID: 1234, BindHost: "127.0.0.1", BindMode: "loopback"}, theme.Dark, Callbacks{})
+	}, 820, 620)
+	tester.Frame()
+
+	// Both group headings ("Theme" and "Size and fonts") and both row titles ("Color mode" and "Terminal & editor font size")
+	// must align strictly on their left X coordinates without nested tray offsets.
+	h1, ok1 := tester.Find("Theme")
+	h2, ok2 := tester.Find("Size and fonts")
+	r1, ok3 := tester.Find("Color mode")
+	r2, ok4 := tester.Find("Terminal & editor font size")
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		t.Fatalf("missing look elements: h1=%v h2=%v r1=%v r2=%v", ok1, ok2, ok3, ok4)
+	}
+	if h1.X != h2.X {
+		t.Fatalf("group headings misaligned: Theme.X=%v vs SizeAndFonts.X=%v", h1.X, h2.X)
+	}
+	if r1.X != r2.X {
+		t.Fatalf("setting rows misaligned: ColorMode.X=%v vs FontSize.X=%v", r1.X, r2.X)
+	}
+
+	st.ActiveTab = TabRuntime
+	tester.Frame()
+	connRow, okC := tester.Find("Connection")
+	procRow, okP := tester.Find("Process")
+	if !okC || !okP || connRow.X != procRow.X || connRow.X != r1.X {
+		t.Fatalf("runtime rows misaligned: Connection=%+v Process=%+v wantX=%v", connRow, procRow, r1.X)
+	}
+}

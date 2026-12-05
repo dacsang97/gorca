@@ -5,6 +5,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,10 +24,10 @@ type Callbacks struct {
 	OnReorder func(paneID string, fromIdx, toIdx int)
 }
 
-// Render draws the shared workspace header for the selected pane.
+// Render draws the shared 46px workspace header for the focused pane,
+// flaring the active 35px tab seamlessly into the 11px-radius BgPanel sheet below.
 func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks) {
 	p := cb.Palette
-	const tabHeight = 35
 	activeID := ""
 	if i := leaf.ActiveTab; i >= 0 && i < len(leaf.Tabs) {
 		activeID = leaf.Tabs[i].ID
@@ -34,20 +35,23 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 	next := State{paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab}
 	revealActive := *viewState != next
 	*viewState = next
-	ui.Column(c).FillWidth().Background(p.BgChrome).Children(func() {
-		bar := ui.Row(c).FillWidth().Height(46).PaddingX(11).
-			Gap(3).AlignItems(ui.End)
+
+	ui.Column(c).FillWidth().Shrink(0).Background(p.BgChrome).Children(func() {
+		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingX(10).
+			Gap(4).AlignItems(ui.End)
 
 		bar.Children(func() {
 			tabs := ui.TabsBase(c, &leaf.ActiveTab, len(leaf.Tabs))
-			tabs.List.Shrink(1).MinWidth(0).Height(tabHeight).Children(func() {
-				ui.ScrollHorizontal(c).MinWidth(0).Height(tabHeight).Gap(0).Children(func() {
+			tabs.List.Shrink(1).MinWidth(0).Height(theme.TabH).Children(func() {
+				ui.ScrollHorizontal(c).MinWidth(0).Height(theme.TabH).Gap(1).Children(func() {
 					for i, tab := range leaf.Tabs {
 						isActive := i == leaf.ActiveTab
 						c.Key(tab.ID)
 						tEl := tabs.Tab(i).
-							Height(tabHeight).Shrink(0).PaddingX(17).Gap(7).AlignItems(ui.Center)
+							Height(theme.TabH).Shrink(0).PaddingX(16).Gap(7).
+							AlignItems(ui.Center).Cursor(ui.CursorPointer)
 
+						hovered := tEl.Hovered() || tEl.Focused()
 						txtCol := p.TextMuted
 						if isActive {
 							tEl.Draw(func(painter *ui.Painter, rect ui.Rect) { drawSheetTab(painter, rect, p.BgPanel) })
@@ -55,9 +59,9 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 								tEl.ScrollIntoView()
 							}
 							txtCol = p.TextPrimary
-						} else if tEl.Hovered() {
-							tEl.Radius(9).Background(p.BgHover)
-							txtCol = p.TextPrimary
+						} else if hovered {
+							tEl.Radius(theme.RadiusMD).Background(p.FillTertiary)
+							txtCol = p.TextSecondary
 						}
 
 						tEl.Drag(splittree.TabDrag{
@@ -70,36 +74,42 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						}
 
 						tEl.Children(func() {
-							if tab.Kind == splittree.TabEditor && tab.FilePath != "" {
+							if (tab.Kind == splittree.TabEditor || tab.Kind == splittree.TabDiff) && tab.FilePath != "" {
 								ui.Image(c, icons.FileSVG(tab.FilePath, p.IsDark)).Size(14, 14).Shrink(0)
 							} else {
 								ui.Icon(c, kindIcon(tab.Kind)).Size(14, 14).TextColor(txtCol).Shrink(0)
 							}
-							if tab.Urgency != state.UrgencyIdle {
-								ui.Box(c).Width(6).Height(6).Radius(3).Background(p.UrgencyColor(tab.Urgency))
+
+							switch tab.Urgency {
+							case state.UrgencyWorking:
+								uikit.Spinner(c, 11, p.UrgencyWorking)
+							case state.UrgencyBlocked, state.UrgencyDone:
+								ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyColor(tab.Urgency))
 							}
+
 							label := theme.CleanDisplayText(tab.Title)
 							if label == "" {
 								label = string(tab.Kind)
 							}
 							if tab.Dirty {
-								ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Warning)
+								ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.Warning)
 							}
-							title := ui.Text(c, label).FontSize(12.5).TextColor(txtCol).
-								SingleLine().MaxWidth(170).Ellipsis("…")
+
+							title := ui.Text(c, label).FontSize(theme.FontSM + 0.5).TextColor(txtCol).
+								SingleLine().MaxWidth(172).Ellipsis("…")
 							if isActive {
-								title.FontWeight(500)
+								title.FontWeight(theme.WeightMedium)
 								if cb.Zoomed {
 									ui.Icon(c, icons.Unzoom).Size(12, 12).TextColor(p.Accent).Shrink(0)
 								}
-								closeBtn := ui.ButtonBase(c).Size(18, 18).Radius(4).Label("Close " + label)
-								if closeBtn.Hovered() {
-									closeBtn.Background(p.BgSurfaceAlt)
-								}
-								closeBtn.Children(func() {
-									ui.Icon(c, icons.Close).Size(10, 10).TextColor(p.TextMuted).Shrink(0)
-								})
-								if closeBtn.Clicked() && cb.OnClose != nil {
+							}
+
+							if isActive || hovered {
+								if uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
+									BoxSize:   18,
+									GlyphSize: 11,
+									Title:     "Close " + label,
+								}).Clicked() && cb.OnClose != nil {
 									cb.OnClose(leaf.PaneID, i)
 								}
 							}
@@ -110,19 +120,17 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 					}
 				})
 			})
-			ui.Row(c).Height(tabHeight).Shrink(0).AlignItems(ui.Center).Children(func() {
-				plusBtn := ui.ButtonBase(c.Key("new-tab")).Size(28, 28).Shrink(0).Radius(7).
-					Label("New tab").Tooltip("New tab").PopoverMenuButton(cb.NewMenu)
-				if plusBtn.Hovered() {
-					plusBtn.Background(p.BgHover)
-				}
-				plusBtn.Children(func() {
-					ui.Icon(c, icons.Plus).Size(15, 15).TextColor(p.TextMuted)
-				})
+
+			ui.Row(c).Height(theme.TabH).Shrink(0).AlignItems(ui.Center).Children(func() {
+				uikit.StyleActionIcon(c, ui.ButtonBase(c.Key("new-tab")), icons.Plus, p, uikit.ActionIconProps{
+					BoxSize:   theme.ControlSM,
+					GlyphSize: 15,
+					Title:     "New tab",
+				}).PopoverMenuButton(cb.NewMenu)
 			})
 
 			ui.Box(c).Grow(1).FillHeight().DragWindow()
-			ui.Row(c).Height(tabHeight).Shrink(0).Gap(3).AlignItems(ui.Center).Children(cb.Trailing)
+			ui.Row(c).Height(theme.TabH).Shrink(0).Gap(4).AlignItems(ui.Center).Children(cb.Trailing)
 		})
 	})
 }

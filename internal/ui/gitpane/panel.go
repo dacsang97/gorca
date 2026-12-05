@@ -5,7 +5,9 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -48,7 +50,7 @@ func RenderPanel(c *ui.Context, s *PanelState, cb PanelCallbacks) {
 	}
 
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		branch := "—"
+		branch := "HEAD"
 		ahead, behind := 0, 0
 		if s.Status != nil {
 			if s.Status.Branch != "" {
@@ -58,40 +60,54 @@ func RenderPanel(c *ui.Context, s *PanelState, cb PanelCallbacks) {
 			behind = s.Status.BehindCount()
 		}
 
-		// Clean branch & sync header
-		ui.Row(c).FillWidth().Height(34).PaddingX(10).Gap(6).Children(func() {
-			brBtn := ui.ButtonBase(c).PaddingX(7).PaddingY(3).Radius(5).Background(p.BgSurface)
-			if brBtn.Hovered() {
-				brBtn.Background(p.BgSurfaceAlt)
+		uikit.Toolbar(c, p, func() {
+			brBtn := ui.ButtonBase(c).Height(24).PaddingX(8).Radius(theme.RadiusSM).
+				Background(p.FillTertiary).Border(1, p.BorderSubtle).
+				Label("Switch branch " + branch).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+			if brBtn.Hovered() || brBtn.Focused() {
+				brBtn.Background(p.FillSecondary).Border(1, p.Border)
 			}
 			brBtn.Children(func() {
-				ui.Text(c, "⎇ "+branch).FontSize(11).FontWeight(600).TextColor(p.TextPrimary).SingleLine()
+				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, icons.Branch).Size(12, 12).TextColor(p.TextSecondary).Shrink(0)
+					ui.Text(c, branch).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).
+						TextColor(p.TextPrimary).SingleLine().MaxWidth(112).Ellipsis("…")
+					ui.Icon(c, icons.ChevronDown).Size(10, 10).TextColor(p.TextMuted).Shrink(0)
+				})
 			})
 			if brBtn.Clicked() {
 				s.BranchOpen = true
 			}
-			if ahead > 0 || behind > 0 {
-				ui.Text(c, fmt.Sprintf("↑%d ↓%d", ahead, behind)).FontSize(10.5).TextColor(p.TextMuted)
+			if ahead > 0 {
+				uikit.Tag(c, fmt.Sprintf("+%d", ahead), p, uikit.TagProps{Tone: uikit.ToneSuccess, Tabular: true})
+			}
+			if behind > 0 {
+				uikit.Tag(c, fmt.Sprintf("-%d", behind), p, uikit.TagProps{Tone: uikit.ToneWarning, Tabular: true})
 			}
 			ui.Box(c).FillWidth()
-			if compactAction(c, "Pull", p) && cb.OnPull != nil {
+			if uikit.Button(c, "Pull", p, uikit.ButtonProps{
+				Variant: uikit.BtnGhost,
+				Size:    theme.SizeSM,
+				Icon:    icons.Download,
+			}).Clicked() && cb.OnPull != nil {
 				cb.OnPull(s.WorktreeID)
 			}
-			if compactAction(c, "Push", p) && cb.OnPush != nil {
+			if uikit.Button(c, "Push", p, uikit.ButtonProps{
+				Variant: uikit.BtnGhost,
+				Size:    theme.SizeSM,
+				Icon:    icons.Upload,
+			}).Clicked() && cb.OnPush != nil {
 				cb.OnPush(s.WorktreeID)
 			}
 		})
-		theme.HDivider(c, p.BorderSubtle)
 
-		// Changed files list
 		var entries []orcarpc.GitStatusEntry
 		if s.Status != nil {
 			entries = s.Status.Entries
 		}
 		if len(entries) == 0 {
-			ui.Column(c).Fill().Padding(14).Gap(4).Children(func() {
-				ui.Text(c, "Working tree clean").FontSize(12).FontWeight(500).TextColor(p.TextSecondary)
-				ui.Text(c, "Modified and untracked files will appear here.").FontSize(11).TextColor(p.TextMuted)
+			ui.Box(c).Fill().Children(func() {
+				uikit.EmptyState(c, icons.Check, "Working tree clean", "Modified and untracked files will appear here.", "", p, nil)
 			})
 		} else {
 			s.ListState.Key = func(i int) any { return entries[i].Area + ":" + entries[i].Path }
@@ -99,123 +115,186 @@ func RenderPanel(c *ui.Context, s *PanelState, cb PanelCallbacks) {
 				e := entries[i]
 				staged := e.Area == "staged"
 				mark := e.ShortMark()
-				markCol := gitStatusColor(mark, p)
 
 				rowWrap := ui.Row(c).FillWidth().PaddingX(6).PaddingY(1)
 				rowWrap.Children(func() {
-					row := ui.Row(c).FillWidth().Height(28).PaddingX(8).Radius(6).Gap(7)
-					if row.Hovered() {
-						row.Background(p.BgHover)
+					row := ui.Row(c).FillWidth().Height(28).PaddingX(7).Radius(theme.RadiusSM).
+						Gap(6).AlignItems(ui.Center).Transition(theme.MenuItemTransition)
+					hovered := row.Hovered()
+					if hovered {
+						row.Background(p.FillTertiary)
 					}
-					row.Children(func() {
-						badge := mark
-						if staged {
-							badge = "S·" + mark
-						}
-						ui.Text(c, badge).FontSize(10).FontWeight(700).TextColor(markCol)
-						ui.Text(c, e.Path).FontSize(12).TextColor(p.TextPrimary).SingleLine().FillWidth()
+					openBtn := ui.ButtonBase(c.Key("open-" + e.Area + ":" + e.Path)).Grow(1).MinWidth(0).Height(26).
+						Label(e.Path).Tooltip(e.Path).Cursor(ui.CursorPointer)
+					openBtn.Children(func() {
+						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Image(c, icons.FileSVG(e.Path, p.IsDark)).Size(14, 14).Shrink(0)
+							ui.Text(c, e.Path).FontSize(theme.FontSM + 0.5).TextColor(p.TextPrimary).
+								SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+						})
+					})
+					if openBtn.Clicked() && cb.OnOpenDiff != nil {
+						cb.OnOpenDiff(s.WorktreeID, e.Path, staged)
+					}
 
-						if row.Hovered() {
+					row.Children(func() {
+						if hovered {
 							if staged {
-								if compactAction(c, "−", p) && cb.OnUnstage != nil {
+								if uikit.ActionIcon(c.Key("unstage-"+e.Path), icons.Minus, p, uikit.ActionIconProps{
+									BoxSize:   20,
+									GlyphSize: 11.5,
+									Title:     "Unstage " + e.Path,
+								}).Clicked() && cb.OnUnstage != nil {
 									cb.OnUnstage(s.WorktreeID, e.Path)
 								}
 							} else {
-								if compactAction(c, "+", p) && cb.OnStage != nil {
+								if uikit.ActionIcon(c.Key("stage-"+e.Path), icons.Plus, p, uikit.ActionIconProps{
+									BoxSize:   20,
+									GlyphSize: 11.5,
+									Title:     "Stage " + e.Path,
+								}).Clicked() && cb.OnStage != nil {
 									cb.OnStage(s.WorktreeID, e.Path)
 								}
-								if compactAction(c, "↺", p) && cb.OnDiscard != nil {
+								if uikit.ActionIcon(c.Key("discard-"+e.Path), icons.RotateCcw, p, uikit.ActionIconProps{
+									BoxSize:   20,
+									GlyphSize: 11.5,
+									Title:     "Discard " + e.Path,
+									Danger:    true,
+								}).Clicked() && cb.OnDiscard != nil {
 									cb.OnDiscard(s.WorktreeID, e.Path)
 								}
 							}
 						}
+						badge := mark
+						if staged {
+							badge = "S·" + mark
+						}
+						uikit.Tag(c, badge, p, uikit.TagProps{
+							Tone:    gitStatusTone(mark),
+							Tabular: true,
+						})
 					})
-					if row.Clicked() && cb.OnOpenDiff != nil {
-						cb.OnOpenDiff(s.WorktreeID, e.Path, staged)
-					}
 				})
 			}).Fill()
 		}
 
-		// Herdr-style bottom Commit bar
 		theme.HDivider(c, p.BorderSubtle)
-		ui.Column(c).FillWidth().Padding(10).Gap(6).Background(p.BgSurface).Children(func() {
-			ui.TextAreaBuffer(c, s.CommitMsg).Placeholder("Commit message…").FillWidth().Height(54)
-			ui.Row(c).FillWidth().Gap(6).Children(func() {
-				if compactAction(c, "✦ AI Msg", p) && cb.OnGenerateCommit != nil {
-					cb.OnGenerateCommit(s.WorktreeID)
-				}
-				ui.Box(c).FillWidth()
-				commitBtn := ui.ButtonBase(c).PaddingX(12).PaddingY(5).Radius(6).Background(p.Solid)
-				commitBtn.Children(func() {
-					ui.Text(c, "Commit").FontSize(11).FontWeight(600).TextColor(p.SolidText)
+		ui.Column(c).FillWidth().Padding(8, 10, 10, 10).Shrink(0).Background(p.BgPanel).Children(func() {
+			card := ui.Column(c).FillWidth().Padding(8, 10).Gap(6).Radius(theme.RadiusMD).
+				Background(p.BgSurface).Border(1, p.Border).Transition(theme.FieldTransition)
+			var msgFocused bool
+			card.Children(func() {
+				ta := uikit.TextAreaBuffer(c, s.CommitMsg, p, uikit.TextAreaProps{
+					Variant:     uikit.FieldBorderless,
+					Placeholder: "Commit message…",
+					Label:       "Commit message",
+					Height:      52,
 				})
-				if commitBtn.Clicked() {
-					msg := strings.TrimSpace(s.CommitMsg.String())
-					if msg != "" && cb.OnCommit != nil {
+				msgFocused = ta.Focused()
+				hasMsg := strings.TrimSpace(s.CommitMsg.String()) != ""
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					if uikit.Button(c, "AI Msg", p, uikit.ButtonProps{
+						Variant: uikit.BtnGhost,
+						Size:    theme.SizeSM,
+						Icon:    icons.Sparkles,
+					}).Clicked() && cb.OnGenerateCommit != nil {
+						cb.OnGenerateCommit(s.WorktreeID)
+					}
+					ui.Box(c).FillWidth()
+					if uikit.Button(c, "Commit", p, uikit.ButtonProps{
+						Variant:  uikit.BtnPrimary,
+						Size:     theme.SizeSM,
+						Icon:     icons.GitCommit,
+						Disabled: !hasMsg,
+					}).Clicked() && hasMsg && cb.OnCommit != nil {
+						msg := strings.TrimSpace(s.CommitMsg.String())
 						cb.OnCommit(s.WorktreeID, msg)
 						s.CommitMsg.Set("")
 					}
-				}
+				})
 			})
+			if msgFocused {
+				card.Border(1, p.BorderFocus).Shadow(0, 0, 0, 2, p.AccentSoft)
+			}
 		})
 	})
 
 	if s.BranchOpen {
-		ui.Modal(c, &s.BranchOpen, func() {
-			ui.Column(c).Width(380).Padding(18).Gap(10).Background(p.BgSurface).Border(1, p.BorderStrong).Radius(10).Children(func() {
-				ui.Text(c, fmt.Sprintf("Branches (%d)", len(s.Branches))).FontSize(14).FontWeight(600).TextColor(p.TextPrimary)
-				theme.HDivider(c, p.BorderSubtle)
-				for _, b := range s.Branches {
-					br := b
-					bRow := ui.ButtonBase(c).FillWidth().PaddingX(10).PaddingY(6).Radius(6)
-					if bRow.Hovered() {
-						bRow.Background(p.BgHover)
-					}
-					bRow.Children(func() {
-						ui.Text(c, "⎇ "+br).FontSize(12).TextColor(p.TextPrimary).SingleLine()
-					})
-					if bRow.Clicked() {
-						if cb.OnSwitchBranch != nil {
-							cb.OnSwitchBranch(s.WorktreeID, br)
+		curBranch := ""
+		if s.Status != nil {
+			curBranch = s.Status.Branch
+		}
+		uikit.Modal(c, &s.BranchOpen, p, uikit.ModalProps{
+			Title:    fmt.Sprintf("Branches (%d)", len(s.Branches)),
+			Width:    400,
+			NoFooter: true,
+		}, func() {
+			if len(s.Branches) == 0 {
+				ui.Text(c, "No local branches found.").FontSize(theme.FontSM).TextColor(p.TextMuted)
+			} else {
+				ui.Column(c).FillWidth().Gap(2).Children(func() {
+					for _, b := range s.Branches {
+						br := b
+						active := br == curBranch
+						bRow := ui.ButtonBase(c.Key("branch-" + br)).FillWidth().Height(30).PaddingX(10).Radius(theme.RadiusSM).
+							Label(br).Selected(active).Cursor(ui.CursorPointer).Transition(theme.MenuItemTransition)
+						if active {
+							bRow.Background(p.FillSecondary)
+						} else if bRow.Hovered() || bRow.Focused() {
+							bRow.Background(p.FillTertiary)
 						}
-						s.BranchOpen = false
-					}
-				}
-				theme.HDivider(c, p.BorderSubtle)
-				ui.Row(c).Gap(6).Children(func() {
-					ui.TextInput(c, &s.NewBranch).Placeholder("new-branch-name").FillWidth()
-					if ui.PrimaryButton(c, "Create").Clicked() {
-						if nb := strings.TrimSpace(s.NewBranch); nb != "" && cb.OnCreateBranch != nil {
-							cb.OnCreateBranch(s.WorktreeID, nb)
-							s.NewBranch = ""
+						bRow.Children(func() {
+							ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+								ui.Icon(c, icons.Branch).Size(13, 13).TextColor(p.TextSecondary).Shrink(0)
+								ui.Text(c, br).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).
+									TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+								if active {
+									ui.Icon(c, icons.Check).Size(13, 13).TextColor(p.Accent).Shrink(0)
+								}
+							})
+						})
+						if bRow.Clicked() {
+							if cb.OnSwitchBranch != nil {
+								cb.OnSwitchBranch(s.WorktreeID, br)
+							}
 							s.BranchOpen = false
 						}
 					}
 				})
+			}
+			theme.HDivider(c, p.BorderSubtle)
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				inp := uikit.Input(c, &s.NewBranch, p, uikit.InputProps{
+					Size:        theme.SizeSM,
+					Prefix:      icons.Branch,
+					Placeholder: "new-branch-name",
+					Label:       "New branch name",
+					Grow:        true,
+				})
+				nb := strings.TrimSpace(s.NewBranch)
+				if (uikit.Button(c, "Create", p, uikit.ButtonProps{
+					Variant:  uikit.BtnPrimary,
+					Size:     theme.SizeSM,
+					Disabled: nb == "",
+				}).Clicked() || inp.Submitted()) && nb != "" {
+					if cb.OnCreateBranch != nil {
+						cb.OnCreateBranch(s.WorktreeID, nb)
+					}
+					s.NewBranch = ""
+					s.BranchOpen = false
+				}
 			})
 		})
 	}
 }
 
-func compactAction(c *ui.Context, label string, p theme.Palette) bool {
-	b := ui.ButtonBase(c).PaddingX(6).PaddingY(3).Radius(5)
-	if b.Hovered() {
-		b.Background(p.BgHover)
-	}
-	b.Children(func() {
-		ui.Text(c, label).FontSize(11).TextColor(p.TextSecondary)
-	})
-	return b.Clicked()
-}
-
-func gitStatusColor(mark string, p theme.Palette) ui.Color {
+func gitStatusTone(mark string) uikit.Tone {
 	switch mark {
 	case "A", "?":
-		return p.Success
+		return uikit.ToneSuccess
 	case "D", "U":
-		return p.Danger
+		return uikit.ToneDanger
 	default:
-		return p.Warning
+		return uikit.ToneWarning
 	}
 }

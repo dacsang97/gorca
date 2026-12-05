@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -82,20 +83,78 @@ type Manager struct {
 	client *orcarpc.Client
 	cb     ManagerCallbacks
 
-	mu        sync.Mutex
-	sessions  map[string]*PaneSession
-	attaching map[string]bool
-	errors    map[string]string
+	mu            sync.Mutex
+	fontSize      int
+	lastFontApply time.Time
+	fontTimer     *time.Timer
+	sessions      map[string]*PaneSession
+	attaching     map[string]bool
+	errors        map[string]string
 }
 
 func NewManager(client *orcarpc.Client, cb ManagerCallbacks) *Manager {
 	return &Manager{
 		client:    client,
 		cb:        cb,
+		fontSize:  13,
 		sessions:  make(map[string]*PaneSession),
 		attaching: make(map[string]bool),
 		errors:    make(map[string]string),
 	}
+}
+
+// SetFontSize updates the terminal font size in DIPs across all active and future PTY views.
+// Single steps apply immediately; rapid multi-clicks coalesce over 75ms so zsh never gets
+// interrupted mid-prompt-redraw by back-to-back SIGWINCH bursts.
+func (m *Manager) SetFontSize(size int) {
+	if size < 10 {
+		size = 10
+	} else if size > 24 {
+		size = 24
+	}
+	const coalesceWindow = 75 * time.Millisecond
+	now := time.Now()
+
+	m.mu.Lock()
+	m.fontSize = size
+	if m.fontTimer != nil {
+		m.fontTimer.Stop()
+		m.fontTimer = nil
+	}
+	if now.Sub(m.lastFontApply) >= coalesceWindow {
+		m.lastFontApply = now
+		live := make([]*terminal.Terminal, 0, len(m.sessions))
+		for _, s := range m.sessions {
+			if s != nil && s.Term != nil {
+				live = append(live, s.Term)
+			}
+		}
+		m.mu.Unlock()
+		for _, t := range live {
+			t.SetFont(terminal.Font{Size: float32(size)})
+		}
+		return
+	}
+	m.fontTimer = time.AfterFunc(coalesceWindow, func() {
+		m.mu.Lock()
+		m.fontTimer = nil
+		m.lastFontApply = time.Now()
+		curSize := m.fontSize
+		live := make([]*terminal.Terminal, 0, len(m.sessions))
+		for _, s := range m.sessions {
+			if s != nil && s.Term != nil {
+				live = append(live, s.Term)
+			}
+		}
+		m.mu.Unlock()
+		for _, t := range live {
+			t.SetFont(terminal.Font{Size: float32(curSize)})
+		}
+		if m.cb.OnInvalidate != nil {
+			m.cb.OnInvalidate()
+		}
+	})
+	m.mu.Unlock()
 }
 
 func (m *Manager) SetClient(client *orcarpc.Client) {
@@ -248,12 +307,24 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		}
 	})
 
+	m.mu.Lock()
+	fontSize := m.fontSize
+	m.mu.Unlock()
+	if fontSize <= 0 {
+		fontSize = 13
+	}
+	lightTerm, darkTerm := theme.TerminalThemes()
+
 	opts := terminal.Options{
-		Conn:          conn,
-		ResizeByConn:  true,
-		NoExitMessage: true,
-		CopyOnSelect:  terminal.CopyOnSelectClipboard,
-		RightClick:    terminal.RightClickIgnore,
+		Conn:             conn,
+		ResizeByConn:     true,
+		ShellIntegration: true,
+		NoExitMessage:    true,
+		Font:             terminal.Font{Size: float32(fontSize)},
+		Theme:            lightTerm,
+		DarkTheme:        darkTerm,
+		CopyOnSelect:     terminal.CopyOnSelectClipboard,
+		RightClick:       terminal.RightClickIgnore,
 		OnSearch: func(s terminal.SearchStatus) {
 			sess.SearchInfo = s
 		},

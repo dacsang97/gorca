@@ -42,11 +42,7 @@ func (a *App) buildInstalledAgentMenu(m *ui.Menu, pane *splittree.Node, worktree
 				item.Content(func(content ui.MenuItemContent) {
 					c := content.Context
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						if glyph == icons.OpenAI {
-							ui.Image(c, glyph).Size(14, 14)
-						} else {
-							ui.Icon(c, glyph).Size(14, 14).TextColor(content.Text)
-						}
+						icons.RenderAgent(c, agent.ID, 14, content.Text)
 						ui.Text(c, agent.Name).TextColor(content.Text).SingleLine()
 					})
 				})

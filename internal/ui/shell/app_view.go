@@ -26,6 +26,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
@@ -91,11 +92,12 @@ type App struct {
 // TerminalAdapter decouples headless shell tests (which don't load libghostty-vt)
 // from live desktop terminal sessions.
 type TerminalAdapter struct {
-	Render   func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool)
-	Status   func(handle string) (connected bool, attaching bool, errMsg string)
-	Attach   func(ctx context.Context, handle, worktreeID string)
-	Detach   func(handle string)
-	ClearErr func(handle string)
+	Render      func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool)
+	Status      func(handle string) (connected bool, attaching bool, errMsg string)
+	Attach      func(ctx context.Context, handle, worktreeID string)
+	Detach      func(handle string)
+	ClearErr    func(handle string)
+	SetFontSize func(size int)
 }
 
 func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
@@ -472,20 +474,29 @@ func (a *App) releaseTabContent(tab splittree.Tab) {
 }
 
 func (a *App) renderRightChromeAndSheet(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	ui.Column(c).Fill().MinWidth(0).Background(p.BgChrome).PaddingRight(8).PaddingBottom(8).Children(func() {
+	padCol := ui.Column(c).Fill().MinWidth(0).Background(p.BgChrome).PaddingRight(8).PaddingBottom(8)
+	if a.Layout.SidebarCollapsed {
+		padCol.PaddingLeft(2)
+	}
+	padCol.Children(func() {
 		a.renderWorkspaceTabs(c, snap, p)
 		// Only the workbench and inspector share the clipped document surface.
-		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).Radius(11).Clip().Children(func() {
+		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).Radius(theme.RadiusSheet).Clip().Children(func() {
 			// Surface connection error cleanly inside sheet only when disconnected with an error
 			if !snap.Runtime.Connected && snap.Runtime.LastError != "" {
-				ui.Row(c).FillWidth().PaddingX(14).PaddingY(7).Gap(8).Background(p.DangerSoft).Children(func() {
-					ui.Text(c, "⚠ "+snap.Runtime.LastError).FontSize(11).TextColor(p.Danger).SingleLine().FillWidth()
-					if ui.Button(c, "Runtime Info").Clicked() {
-						a.settings.ActiveTab = settings.TabRuntime
-						a.openSettingsWindow()
-					}
+				uikit.Alert(c, snap.Runtime.LastError, p, uikit.AlertProps{
+					Tone:  uikit.ToneDanger,
+					Flush: true,
+					Actions: func() {
+						if uikit.Button(c, "Runtime Info", p, uikit.ButtonProps{
+							Variant: uikit.BtnDefault,
+							Size:    theme.SizeSM,
+						}).Clicked() {
+							a.settings.ActiveTab = settings.TabRuntime
+							a.openSettingsWindow()
+						}
+					},
 				})
-				theme.HDivider(c, p.BorderSubtle)
 			}
 
 			if a.Layout.RightPanelVisible {
@@ -504,63 +515,26 @@ func (a *App) renderRightChromeAndSheet(c *ui.Context, snap state.Snapshot, p th
 	})
 }
 
-func (a *App) renderDrawerControls(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	changesCount := 0
-	if a.GitPanel.Status != nil {
-		changesCount = len(a.GitPanel.Status.Entries)
-	}
-	filesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabFiles
-	if drawerTogglePill(c, icons.File, "Files", 0, filesActive, p) {
-		if filesActive {
-			a.Layout.RightPanelVisible = false
-		} else {
-			a.Layout.RightPanelVisible = true
-			a.RightTab = RightTabFiles
-		}
-		a.persistLayoutAsync()
-	}
-
-	changesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabGit
-	if drawerTogglePill(c, icons.Diff, "Changes", changesCount, changesActive, p) {
-		if changesActive {
-			a.Layout.RightPanelVisible = false
-		} else {
-			a.Layout.RightPanelVisible = true
-			a.RightTab = RightTabGit
-			go a.refreshGitStatus(snap.ActiveWorktreeID)
-		}
-		a.persistLayoutAsync()
-	}
-
-	searchActive := a.Layout.RightPanelVisible && a.RightTab == RightTabSearch
-	if drawerTogglePill(c, icons.Search, "Search", 0, searchActive, p) {
-		if searchActive {
-			a.Layout.RightPanelVisible = false
-		} else {
-			a.Layout.RightPanelVisible = true
-			a.RightTab = RightTabSearch
-		}
-		a.persistLayoutAsync()
-	}
-}
-
 func drawerTogglePill(c *ui.Context, glyph *ui.SVG, label string, badge int, active bool, p theme.Palette) bool {
-	b := ui.ButtonBase(c).Height(28).PaddingX(8).Radius(7).Label(label)
+	b := ui.ButtonBase(c.Key("drawer-" + label)).Height(theme.ControlSM).PaddingX(9).Radius(theme.RadiusSM).
+		AlignItems(ui.Center).Label(label).Selected(active).
+		Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 	txtCol := p.TextSecondary
 	if active {
 		b.Background(p.BgActive)
 		txtCol = p.TextPrimary
-	} else if b.Hovered() {
+	} else if b.Hovered() || b.Focused() {
 		b.Background(p.BgHover)
 		txtCol = p.TextPrimary
 	}
 	b.Children(func() {
-		ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, glyph).Size(14, 14).TextColor(txtCol).Shrink(0)
-			ui.Text(c, label).FontSize(12).TextColor(txtCol)
+			ui.Text(c, label).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(txtCol).SingleLine()
 			if badge > 0 {
-				ui.Box(c).PaddingX(5).PaddingY(1).Radius(4).Background(p.AccentSoft).Children(func() {
-					ui.Text(c, strconv.Itoa(badge)).FontSize(10).FontWeight(600).TextColor(p.Accent)
+				uikit.Tag(c, strconv.Itoa(badge), p, uikit.TagProps{
+					Tone:    uikit.ToneAccent,
+					Tabular: true,
 				})
 			}
 		})
@@ -696,25 +670,24 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 		NewMenu: func(m *ui.Menu) { a.buildNewTabMenu(m, leaf, snap.ActiveWorktreeID, zoomed, multiPane) },
 		Trailing: func() {
 			if multiPane {
-				paneButton := ui.ButtonBase(c.Key("switch-pane")).Size(28, 28).Radius(7).
-					Label("Switch pane").Tooltip("Switch pane · drag to swap").
-					Drag(splittree.PaneDrag{SourcePaneID: leaf.PaneID}).
-					PopoverMenuButton(func(m *ui.Menu) {
-						for i, pane := range a.Layout.AllPanes() {
-							item := m.Item(fmt.Sprintf("Pane %d", i+1)).ID(pane.PaneID)
-							if pane.PaneID == a.Layout.FocusedPaneID {
-								item.Disabled(true)
-							}
-							if item.Chosen() {
-								a.focusWorkspacePane(pane.PaneID)
-							}
+				uikit.StyleActionIcon(c,
+					ui.ButtonBase(c.Key("switch-pane")).Drag(splittree.PaneDrag{SourcePaneID: leaf.PaneID}),
+					icons.SplitRight, p, uikit.ActionIconProps{
+						BoxSize:   theme.ControlSM,
+						GlyphSize: 14,
+						Title:     "Switch pane",
+						Tooltip:   "Switch pane · drag to swap",
+					},
+				).PopoverMenuButton(func(m *ui.Menu) {
+					for i, pane := range a.Layout.AllPanes() {
+						item := m.Item(fmt.Sprintf("Pane %d", i+1)).ID(pane.PaneID)
+						if pane.PaneID == a.Layout.FocusedPaneID {
+							item.Disabled(true)
 						}
-					})
-				if paneButton.Hovered() {
-					paneButton.Background(p.BgHover)
-				}
-				paneButton.Children(func() {
-					ui.Icon(c, icons.SplitRight).Size(14, 14).TextColor(p.TextSecondary)
+						if item.Chosen() {
+							a.focusWorkspacePane(pane.PaneID)
+						}
+					}
 				})
 			}
 			a.renderDrawerControls(c, snap, p)
@@ -781,11 +754,13 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			switch tab.Kind {
 			case splittree.TabTerminal:
 				if tab.SavedOnly {
-					ui.Column(c).Fill().Padding(24).Gap(10).Children(func() {
-						ui.Text(c, "This terminal is still separate from GOrca.").FontSize(13).TextColor(p.TextMuted)
-						if welcomeActionRow(c, "New Terminal", "Start a separate shell in this workspace", "⌘T", true, p) {
-							a.createTerminalTabAsync(leaf.PaneID, tab.WorktreeID)
-						}
+					ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						ui.Column(c).Width(380).Gap(10).Children(func() {
+							ui.Text(c, "This terminal is still separate from GOrca.").FontSize(theme.FontBase).TextColor(p.TextMuted)
+							if welcomeActionRow(c, icons.Terminal, "New Terminal", "Start a separate shell in this workspace", "mod+t", true, p) {
+								a.createTerminalTabAsync(leaf.PaneID, tab.WorktreeID)
+							}
+						})
 					})
 					return
 				}
@@ -892,6 +867,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 				if doc != nil {
 					leaf.Tabs[leaf.ActiveTab].Dirty = doc.Dirty()
 				}
+				c.SetTheme(p.UIThemeForCode(a.settings.FontSize))
 				editorpane.Render(c, doc, editorpane.Callbacks{
 					Palette: p,
 					OnSave: func(d *editorpane.DocState, force bool) {
@@ -901,10 +877,12 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 						a.openFileAsync(d.WorktreeID, d.FilePath, 0, 0)
 					},
 				})
+				c.SetTheme(p.UITheme())
 
 			case splittree.TabDiff:
 				key := fmt.Sprintf("%s:%s:%v", tab.WorktreeID, tab.FilePath, tab.DiffStaged)
 				diffSt := a.Diffs[key]
+				c.SetTheme(p.UIThemeForCode(a.settings.FontSize))
 				gitpane.RenderDiffReview(c, diffSt, gitpane.DiffCallbacks{
 					Palette: p,
 					OnSaveNewSide: func(wtID, fp, content string) {
@@ -922,6 +900,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 						go a.gitStage(wtID, fp)
 					},
 				})
+				c.SetTheme(p.UITheme())
 
 			case splittree.TabBrowser:
 				bState := a.ensureBrowserTabState(tab)
@@ -974,81 +953,86 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 }
 
 func (a *App) renderWelcomeWorkbench(c *ui.Context, snap state.Snapshot, paneID string, p theme.Palette) {
-	ui.Column(c).Fill().Padding(32).Background(p.BgPanel).Children(func() {
-		ui.Box(c).FillHeight()
-		ui.Row(c).FillWidth().Children(func() {
-			ui.Box(c).FillWidth()
-			ui.Column(c).
-				Width(420).
-				Padding(22).
-				Radius(11).
-				Background(p.BgSurface).
-				Border(1, p.BorderSubtle).
-				Gap(12).
-				Children(func() {
-					ui.Row(c).FillWidth().Gap(12).Children(func() {
-						if logo := icons.BrandLogo(); logo != nil {
-							ui.Image(c, logo).Size(44, 44)
+	trayBg := p.FillQuaternary
+	if p.IsDark {
+		trayBg = p.BgChrome
+	}
+	ui.Column(c).Fill().Padding(32).AlignItems(ui.Center).Justify(ui.Center).Background(p.BgPanel).Children(func() {
+		ui.Column(c).Width(436).MaxWidthPercent(100).Radius(theme.RadiusLG).
+			Background(trayBg).Border(1, p.BorderSubtle).Padding(3).Children(func() {
+			ui.Column(c).FillWidth().Padding(20).Radius(theme.RadiusMD+1).
+				Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(14).Children(func() {
+				ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+					if logo := icons.BrandLogo(); logo != nil {
+						ui.Image(c, logo).Size(42, 42).Shrink(0)
+					}
+					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+						title := "GOrca"
+						if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Name != "" {
+							title = wt.Name
 						}
-						ui.Column(c).FillWidth().Gap(3).Children(func() {
-							title := "GOrca"
-							if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Name != "" {
-								title = wt.Name
-							}
-							ui.Text(c, title).FontSize(17).FontWeight(600).TextColor(p.TextPrimary)
-							sub := "Native GPU terminal & agent workbench"
-							if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Path != "" {
-								sub = wt.Path
-							}
-							ui.Text(c, sub).FontSize(11.5).TextColor(p.TextMuted).SingleLine()
-						})
-					})
-					theme.HDivider(c, p.BorderSubtle)
-					ui.Column(c).FillWidth().Gap(6).Children(func() {
-						if welcomeActionRow(c, "New Terminal", "Launch live shell in active space", "⌘T", true, p) {
-							a.createTerminalTabAsync(paneID, snap.ActiveWorktreeID)
+						ui.Text(c, title).FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
+						sub := "Native GPU terminal & coding-agent workbench"
+						if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Path != "" {
+							sub = wt.Path
 						}
-						if welcomeActionRow(c, "Open Project Folder…", "Add a local git repo or directory", "⌘O", false, p) {
-							a.triggerBrowseProjectFolder()
-						}
-						if welcomeActionRow(c, "New Agent Chat", "Structured Claude, Codex & ACP session", "✦", false, p) {
-							a.createChatTabAsync(paneID, snap.ActiveWorktreeID)
-						}
-						if welcomeActionRow(c, "Quick Open File", "Fuzzy jump to any file in space", "⌘P", false, p) {
-							a.Search.QuickOpenVisible = true
-							a.searchPathsAsync(a.Search.QuickOpenQuery)
-						}
+						ui.Text(c, sub).FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
 					})
 				})
-			ui.Box(c).FillWidth()
+				theme.HDivider(c, p.BorderSubtle)
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					if welcomeActionRow(c, icons.Terminal, "New Terminal", "Launch a live shell in the active space", "mod+t", true, p) {
+						a.createTerminalTabAsync(paneID, snap.ActiveWorktreeID)
+					}
+					if welcomeActionRow(c, icons.FolderPlus, "Open Project Folder…", "Add a local git repository or directory", "mod+o", false, p) {
+						a.triggerBrowseProjectFolder()
+					}
+					if welcomeActionRow(c, icons.Sparkles, "New Agent Chat", "Start a Claude, Codex, or ACP session", "", false, p) {
+						a.createChatTabAsync(paneID, snap.ActiveWorktreeID)
+					}
+					if welcomeActionRow(c, icons.Search, "Quick Open File", "Jump directly to any file in this space", "mod+p", false, p) {
+						a.Search.QuickOpenVisible = true
+						a.searchPathsAsync(a.Search.QuickOpenQuery)
+					}
+				})
+			})
 		})
-		ui.Box(c).FillHeight()
 	})
 }
 
-func welcomeActionRow(c *ui.Context, title, desc, hint string, primary bool, p theme.Palette) bool {
-	b := ui.ButtonBase(c).FillWidth().PaddingX(12).PaddingY(9).Radius(8)
+func welcomeActionRow(c *ui.Context, glyph *ui.SVG, title, desc, hotkey string, primary bool, p theme.Palette) bool {
+	b := ui.ButtonBase(c.Key("welcome-" + title)).FillWidth().PaddingX(12).PaddingY(9).Radius(theme.RadiusMD).
+		Label(title).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+
+	bg, bdr, iconCol, titleCol := p.BgPanel, p.BorderSubtle, p.TextSecondary, p.TextPrimary
 	if primary {
-		b.Background(p.AccentSoft).Border(1, p.Accent)
-	} else {
-		b.Background(p.BgPanel).Border(1, p.BorderSubtle)
+		bg, bdr, iconCol, titleCol = p.FillTertiary, p.Border, p.TextPrimary, p.TextPrimary
 	}
-	if b.Hovered() {
-		b.Background(p.BgHover)
+	if b.Pressed() {
+		bg = p.FillSecondary
+		b.Scale(0.99, 0.99)
+	} else if b.Hovered() || b.Focused() {
+		bg = p.FillTertiary
+		bdr = p.BorderStrong
+		iconCol = p.TextPrimary
 	}
+	b.Background(bg).Border(1, bdr)
+
 	b.Children(func() {
-		ui.Row(c).FillWidth().Gap(10).Children(func() {
-			ui.Column(c).FillWidth().Gap(1).Children(func() {
-				col := p.TextPrimary
-				if primary {
-					col = p.Accent
-				}
-				ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(col)
-				ui.Text(c, desc).FontSize(11).TextColor(p.TextMuted)
+		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Size(28, 28).Radius(theme.RadiusSM).Shrink(0).
+				Background(p.FillTertiary).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+				ui.Icon(c, glyph).Size(14, 14).TextColor(iconCol)
 			})
-			ui.Box(c).PaddingX(6).PaddingY(3).Radius(4).Background(p.BgBadge).Children(func() {
-				ui.Text(c, hint).FontSize(10).FontWeight(600).TextColor(p.TextSecondary)
+			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+				ui.Text(c, title).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(titleCol).SingleLine()
+				ui.Text(c, desc).FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
 			})
+			if hotkey != "" {
+				uikit.Hotkey(c, hotkey, false, p)
+			} else {
+				ui.Icon(c, icons.ChevronRight).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
+			}
 		})
 	})
 	return b.Clicked()
@@ -1091,31 +1075,70 @@ func (a *App) buildNewTabMenu(m *ui.Menu, pane *splittree.Node, worktreeID strin
 	}
 }
 
-func (a *App) renderAddPathModal(c *ui.Context, p theme.Palette) {
-	if !a.AddPathModalOpen {
-		return
+func (a *App) renderDrawerControls(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	changesCount := 0
+	if a.GitPanel.Status != nil {
+		changesCount = len(a.GitPanel.Status.Entries)
 	}
-	ui.Modal(c, &a.AddPathModalOpen, func() {
-		ui.Column(c).Width(460).Padding(18).Gap(12).Background(p.BgSurface).Border(1, p.BorderStrong).Radius(10).Children(func() {
-			ui.Text(c, "Open Project Folder").FontSize(15).FontWeight(600).TextColor(p.TextPrimary)
-			ui.Text(c, "Enter an absolute path to a local git repository or directory.").FontSize(11).TextColor(p.TextMuted)
-			ui.TextInput(c, &a.AddPathInput).Placeholder("/Users/you/code/my-project").FillWidth()
-			ui.Row(c).Gap(8).Children(func() {
-				ui.Box(c).FillWidth()
-				if ui.Button(c, "Cancel").Clicked() {
-					a.AddPathModalOpen = false
-				}
-				if ui.PrimaryButton(c, "Open Folder").Clicked() {
-					p := strings.TrimSpace(a.AddPathInput)
-					if p != "" {
-						a.AddPathModalOpen = false
-						a.AddPathInput = ""
-						go a.addProjectFolder(p)
-					}
-				}
+	filesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabFiles
+	if drawerTogglePill(c, icons.File, "Files", 0, filesActive, p) {
+		if filesActive {
+			a.Layout.RightPanelVisible = false
+		} else {
+			a.Layout.RightPanelVisible = true
+			a.RightTab = RightTabFiles
+		}
+		a.persistLayoutAsync()
+	}
+
+	changesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabGit
+	if drawerTogglePill(c, icons.Diff, "Changes", changesCount, changesActive, p) {
+		if changesActive {
+			a.Layout.RightPanelVisible = false
+		} else {
+			a.Layout.RightPanelVisible = true
+			a.RightTab = RightTabGit
+			go a.refreshGitStatus(snap.ActiveWorktreeID)
+		}
+		a.persistLayoutAsync()
+	}
+
+	searchActive := a.Layout.RightPanelVisible && a.RightTab == RightTabSearch
+	if drawerTogglePill(c, icons.Search, "Search", 0, searchActive, p) {
+		if searchActive {
+			a.Layout.RightPanelVisible = false
+		} else {
+			a.Layout.RightPanelVisible = true
+			a.RightTab = RightTabSearch
+		}
+		a.persistLayoutAsync()
+	}
+}
+
+func (a *App) renderAddPathModal(c *ui.Context, p theme.Palette) {
+	trimmed := strings.TrimSpace(a.AddPathInput)
+	var submitted bool
+	confirmed := uikit.Modal(c, &a.AddPathModalOpen, p, uikit.ModalProps{
+		Title:      "Open Project Folder",
+		Subtitle:   "Enter an absolute path to a local git repository or directory.",
+		Width:      460,
+		OkText:     "Open Folder",
+		OkDisabled: trimmed == "",
+	}, func() {
+		uikit.Field(c, "Directory path", "", "", p, func() {
+			inp := uikit.Input(c, &a.AddPathInput, p, uikit.InputProps{
+				Label:       "Directory path",
+				Placeholder: "/Users/you/code/my-project",
+				Prefix:      icons.Folder,
 			})
+			submitted = inp.Submitted()
 		})
 	})
+	if (confirmed || submitted) && trimmed != "" {
+		a.AddPathModalOpen = false
+		a.AddPathInput = ""
+		go a.addProjectFolder(trimmed)
+	}
 }
 
 func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palette) {

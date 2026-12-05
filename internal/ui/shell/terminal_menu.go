@@ -6,6 +6,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -68,31 +69,33 @@ func (a *App) renderTerminalRename(c *ui.Context, p theme.Palette) {
 		a.terminalRename = nil
 		return
 	}
-	ui.Modal(c, &s.open, func() {
-		ui.Column(c).Width(360).Padding(16).Gap(12).Radius(10).Background(p.BgPanel).Children(func() {
-			ui.Text(c, "Rename terminal").FontSize(14).FontWeight(600).TextColor(p.TextPrimary)
-			input := ui.TextInput(c, &s.name).Label("Terminal name").FillWidth()
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.End).Gap(6).Children(func() {
-				if ui.Button(c, "Cancel").Clicked() {
-					s.open = false
-				}
-				name := strings.TrimSpace(s.name)
-				if (ui.PrimaryButton(c, "Rename").Disabled(name == "").Clicked() || input.Submitted()) && name != "" {
-					if pane := a.Layout.FindPane(s.paneID); pane != nil {
-						for i := range pane.Tabs {
-							tab := &pane.Tabs[i]
-							if tab.ID == s.tabID {
-								tab.Title, tab.CustomTitle = name, name
-								a.persistLayoutAsync()
-								break
-							}
-						}
-					}
-					s.open = false
-				}
-			})
+	name := strings.TrimSpace(s.name)
+	var submitted bool
+	confirmed := uikit.Modal(c, &s.open, p, uikit.ModalProps{
+		Title:      "Rename terminal",
+		Width:      380,
+		OkText:     "Rename",
+		OkDisabled: name == "",
+	}, func() {
+		input := uikit.Input(c, &s.name, p, uikit.InputProps{
+			Label:       "Terminal name",
+			Placeholder: "Enter tab title…",
 		})
+		submitted = input.Submitted()
 	})
+	if (confirmed || submitted) && name != "" {
+		if pane := a.Layout.FindPane(s.paneID); pane != nil {
+			for i := range pane.Tabs {
+				tab := &pane.Tabs[i]
+				if tab.ID == s.tabID {
+					tab.Title, tab.CustomTitle = name, name
+					a.persistLayoutAsync()
+					break
+				}
+			}
+		}
+		s.open = false
+	}
 }
 
 func titleFromAgentPrompt(prompt string) string {

@@ -78,6 +78,10 @@ func (a *App) settingsView(c *ui.Context) {
 			a.setThemeMode(mode)
 			a.persistThemeSettingAsync(mode)
 		},
+		OnChangeFontSize: func(size int) {
+			a.setFontSize(size)
+			a.persistFontSizeAsync(size)
+		},
 		OnAddSSH:     func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },
 		OnRemoveSSH:  func(id string) { go a.removeSSHTarget(id) },
 		OnConnectSSH: func(id string) { go a.connectSSHTarget(id) },
@@ -142,6 +146,30 @@ func (a *App) setThemeMode(mode theme.Mode) {
 		}
 	}
 	a.InvalidateViews()
+}
+
+func (a *App) setFontSize(size int) {
+	if size < 10 {
+		size = 10
+	} else if size > 24 {
+		size = 24
+	}
+	if a.settings.FontSize == size {
+		return
+	}
+	a.settings.FontSize = size
+	if a.TermManager != nil && a.TermManager.SetFontSize != nil {
+		a.TermManager.SetFontSize(size)
+	}
+	a.InvalidateViews()
+}
+
+func (a *App) persistFontSizeAsync(size int) {
+	go func() {
+		if cl := a.Client(); cl != nil {
+			_ = cl.SettingsUpdate(context.Background(), map[string]any{"fontSize": size})
+		}
+	}()
 }
 
 func (a *App) refreshSettingsHosts(cl *orcarpc.Client) {
