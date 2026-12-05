@@ -1,11 +1,17 @@
 package orcad
 
 import (
+	"context"
+	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveUserDataDirPrecedence(t *testing.T) {
@@ -115,5 +121,82 @@ func TestValidateUnixSocketPathSecurity(t *testing.T) {
 	}
 	if err := ValidateUnixSocketPath(filepath.Join(linkDir, "rpc.sock")); err == nil {
 		t.Fatalf("expected symlink parent dir to be rejected")
+	}
+}
+
+func TestRetireDetachedOrcadPreservesSupervisedAndRetiresOrphan(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX reparent-to-init test")
+	}
+	ctx := context.Background()
+	root := t.TempDir()
+
+	// 1. Supervised child (parent is this live test process, PPID > 1): MUST NOT be retired!
+	supChild := exec.Command("/bin/sh", "-c", "sleep 10")
+	if err := supChild.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = supChild.Process.Kill()
+		_ = supChild.Wait()
+	})
+	supPID := supChild.Process.Pid
+	supStart, _ := ProcessStartTimeMS(supPID)
+	supMeta, _ := json.Marshal(RuntimeMetadata{RuntimeID: "rt_sup", PID: supPID, StartedAt: supStart})
+	if err := os.WriteFile(RuntimeMetadataPath(root), supMeta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	retired, err := RetireDetachedOrcadIfPresent(ctx, root)
+	if err != nil || retired {
+		t.Fatalf("expected supervised child (ppid=%d) NOT to be retired: retired=%v err=%v", os.Getpid(), retired, err)
+	}
+	if _, statErr := os.Stat(StopRequestPath(root)); !os.IsNotExist(statErr) {
+		t.Fatal("StopRequestPath was written for an actively supervised orcad")
+	}
+
+	// 2. Orphaned/detached process (PPID == 1) watching StopRequestPath: MUST be retired cleanly!
+	stopFile := StopRequestPath(root)
+	pidOutFile := filepath.Join(root, "orphan.pid")
+	launcher := exec.Command("/bin/sh", "-c",
+		`(while [ ! -f "$1" ]; do sleep 0.05; done; exit 0) </dev/null >/dev/null 2>&1 & echo $! > "$2"`,
+		"sh", stopFile, pidOutFile,
+	)
+	if err := launcher.Run(); err != nil {
+		t.Fatal(err)
+	}
+	rawPID, err := os.ReadFile(pidOutFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphanPID, err := strconv.Atoi(strings.TrimSpace(string(rawPID)))
+	if err != nil || orphanPID <= 1 {
+		t.Fatalf("invalid orphan pid %q: %v", string(rawPID), err)
+	}
+	t.Cleanup(func() {
+		if p, fErr := os.FindProcess(orphanPID); fErr == nil {
+			_ = p.Kill()
+		}
+	})
+
+	// Wait briefly until kernel reparents orphan to launchd/init (PPID <= 1).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ppid, ok := ProcessParentPID(orphanPID); ok && ppid <= 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	orphanStart, _ := ProcessStartTimeMS(orphanPID)
+	orphanMeta, _ := json.Marshal(RuntimeMetadata{RuntimeID: "rt_orphan", PID: orphanPID, StartedAt: orphanStart})
+	if err := os.WriteFile(RuntimeMetadataPath(root), orphanMeta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	retired, err = RetireDetachedOrcadIfPresent(ctx, root)
+	if err != nil || !retired {
+		t.Fatalf("expected detached orphan (pid=%d) to be retired cleanly: retired=%v err=%v", orphanPID, retired, err)
+	}
+	if _, statErr := os.Stat(stopFile); !os.IsNotExist(statErr) {
+		t.Fatal("expected leftover .orcad-stop-request marker to be cleaned up")
 	}
 }

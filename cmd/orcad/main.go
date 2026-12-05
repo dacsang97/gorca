@@ -303,6 +303,11 @@ func main() {
 			}
 			bundle, err = orcad.VerifyNativeOrcadBundle(bundleDir, true)
 		}
+		if retired, rErr := orcad.RetireDetachedOrcadIfPresent(ctx, dir); rErr != nil {
+			fmt.Fprintf(os.Stderr, "orcad ns dev: %v\n", rErr)
+		} else if retired {
+			fmt.Fprintf(os.Stderr, "orcad ns dev: retired leftover detached orcad on %s\n", dir)
+		}
 		stop()
 		if err != nil || bundle.WebClientRoot == "" {
 			fmt.Fprintf(os.Stderr, "orcad ns dev: staged helpers or mobile bundle unavailable: %v\n", err)

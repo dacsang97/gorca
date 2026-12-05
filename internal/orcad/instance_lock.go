@@ -1,12 +1,14 @@
 package orcad
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -328,4 +330,83 @@ func removeLockIfOwned(lockPath, nonce string) error {
 		return os.Remove(lockPath)
 	}
 	return nil
+}
+
+// RetireDetachedOrcadIfPresent checks whether an orphaned or detached `orcad` process
+// (PPID <= 1 on Unix, or dead parent on Windows) currently holds `root`. If so, it signals
+// `.orcad-stop-request` and waits up to 5s for the detached holder to exit cleanly while
+// keeping detached `orca-terminal-host` PTY sessions alive. It never stops an `orcad`
+// actively supervised by another live `ns dev` parent process.
+func RetireDetachedOrcadIfPresent(ctx context.Context, root string) (bool, error) {
+	holderPID, holderStartMS := findLiveOrcadHolder(root)
+	if holderPID <= 0 || holderPID == os.Getpid() {
+		return false, nil
+	}
+	ppid, ok := ProcessParentPID(holderPID)
+	if !ok {
+		return false, nil
+	}
+	detached := false
+	if runtime.GOOS == "windows" {
+		if ppid <= 0 {
+			detached = true
+		} else if parentAlive, _ := ProbeProcessAlive(ppid); !parentAlive {
+			detached = true
+		}
+	} else {
+		detached = ppid <= 1
+	}
+	if !detached {
+		return false, nil
+	}
+
+	if err := WritePrivateFileAtomic(StopRequestPath(root), []byte("stop\n")); err != nil {
+		return false, err
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		stillAlive := false
+		if holderStartMS > 0 {
+			stillAlive = IsSameLiveProcess(holderPID, holderStartMS)
+		} else {
+			stillAlive, _ = ProbeProcessAlive(holderPID)
+		}
+		if !stillAlive {
+			_ = os.Remove(StopRequestPath(root))
+			return true, nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return false, fmt.Errorf("timed out retiring detached orcad (pid %d) on %s", holderPID, root)
+		case <-ticker.C:
+		}
+	}
+}
+
+func findLiveOrcadHolder(root string) (pid int, startedAtMS int64) {
+	if raw, _, err := readLimitedRegularFile(filepath.Join(root, OrcadLockFileName), maxOrcadLockBytes); err == nil {
+		var rec OrcadLockRecord
+		if json.Unmarshal(raw, &rec) == nil && isOrcadLockRecordLive(&rec) {
+			var ms int64
+			if rec.StartedAtMS != nil {
+				ms = *rec.StartedAtMS
+			}
+			return rec.PID, ms
+		}
+	}
+	if meta, err := ReadRuntimeMetadata(root); err == nil && meta != nil && meta.PID > 0 {
+		if meta.StartedAt > 0 && IsSameLiveProcess(meta.PID, meta.StartedAt) {
+			return meta.PID, meta.StartedAt
+		}
+		if meta.StartedAt <= 0 {
+			if alive, _ := ProbeProcessAlive(meta.PID); alive {
+				return meta.PID, 0
+			}
+		}
+	}
+	return 0, 0
 }

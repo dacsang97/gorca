@@ -403,51 +403,71 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.Snapshot) {
 	}
 }
 
-func (a *App) closeRemoteTabAsync(removed splittree.Tab) {
+func (a *App) closeRemoteTabsAsync(removed ...splittree.Tab) {
 	cl := a.Client()
 	if cl == nil {
 		return
 	}
-	wtID := removed.WorktreeID
-	if wtID == "" {
-		wtID = a.Store.Snapshot().ActiveWorktreeID
-	}
-	tabID := removed.RemoteTabID
-	if tabID == "" && removed.Kind == splittree.TabChat {
-		tabID = removed.SessionID
-	}
-	handle := removed.TerminalHandle
+	activeWorktreeID := a.Store.Snapshot().ActiveWorktreeID
 	go func() {
-		if wtID != "" && tabID != "" {
-			if err := cl.SessionTabsClose(context.Background(), wtID, tabID); err != nil {
-				a.PostToast("Could not close tab: " + err.Error())
+		for _, tab := range removed {
+			wtID := tab.WorktreeID
+			if wtID == "" {
+				wtID = activeWorktreeID
 			}
-		} else if handle != "" {
-			if err := cl.TerminalClose(context.Background(), handle); err != nil {
-				a.PostToast("Could not close terminal: " + err.Error())
+			tabID := tab.RemoteTabID
+			if tabID == "" && tab.Kind == splittree.TabChat {
+				tabID = tab.SessionID
+			}
+			if wtID != "" && tabID != "" {
+				if err := cl.SessionTabsClose(context.Background(), wtID, tabID); err != nil {
+					a.PostToast("Could not close tab: " + err.Error())
+				}
+			} else if tab.TerminalHandle != "" {
+				if err := cl.TerminalClose(context.Background(), tab.TerminalHandle); err != nil {
+					a.PostToast("Could not close terminal: " + err.Error())
+				}
 			}
 		}
 	}()
 }
 
 func (a *App) closeActiveTab() {
-	pane := a.Layout.FindPane(a.Layout.FocusedPaneID)
-	if pane == nil || len(pane.Tabs) == 0 || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
+	a.Layout.Lock()
+	// The shared header represents the active content of the whole split tree,
+	// including panes hidden by zoom. Inactive entries are separate tabs.
+	panes := a.Layout.AllPanes()
+	removed := make([]splittree.Tab, 0, len(panes))
+	for _, pane := range panes {
+		if tab, ok := a.Layout.CloseTab(pane.PaneID, pane.ActiveTab); ok {
+			removed = append(removed, tab)
+		}
+	}
+	a.Layout.Unlock()
+	if len(removed) == 0 {
 		return
 	}
-	a.closePaneTab(pane.PaneID, pane.ActiveTab)
+	for _, tab := range removed {
+		a.releaseTabContent(tab)
+	}
+	a.closeRemoteTabsAsync(removed...)
+	a.persistLayoutAsync()
 }
 
 func (a *App) closePaneTab(paneID string, index int) {
 	if removed, ok := a.Layout.CloseTab(paneID, index); ok {
-		if removed.Kind == splittree.TabTerminal && removed.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
-			a.TermManager.Detach(removed.TerminalHandle)
-		}
-		if removed.Kind == splittree.TabBrowser && a.BrowserManager != nil && a.BrowserManager.Close != nil {
-			a.BrowserManager.Close(browserStateKey(removed))
-		}
-		a.closeRemoteTabAsync(removed)
+		a.releaseTabContent(removed)
+		a.closeRemoteTabsAsync(removed)
 		a.persistLayoutAsync()
+	}
+}
+
+func (a *App) releaseTabContent(tab splittree.Tab) {
+	if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
+		a.TermManager.Detach(tab.TerminalHandle)
+	}
+	if tab.Kind == splittree.TabBrowser && a.BrowserManager != nil && a.BrowserManager.Close != nil {
+		a.BrowserManager.Close(browserStateKey(tab))
 	}
 }
 
@@ -715,7 +735,7 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 				}
 			}
 		},
-		OnClose: a.closePaneTab,
+		OnClose: func(string, int) { a.closeActiveTab() },
 		OnReorder: func(paneID string, from, to int) {
 			a.Layout.MoveTab(paneID, from, paneID, to)
 			a.persistLayoutAsync()

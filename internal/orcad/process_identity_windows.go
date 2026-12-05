@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"strings"
 	"syscall"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -38,6 +39,35 @@ func ProcessStartTimeMS(pid int) (int64, bool) {
 		return 0, false
 	}
 	return ns / 1_000_000, true
+}
+
+// ProcessParentPID returns the parent process ID of pid on Windows.
+func ProcessParentPID(pid int) (int, bool) {
+	if pid <= 0 {
+		return 0, false
+	}
+	if alive, _ := ProbeProcessAlive(pid); !alive {
+		return 0, false
+	}
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return 0, false
+	}
+	defer windows.CloseHandle(snap)
+	var pe windows.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	if err := windows.Process32First(snap, &pe); err != nil {
+		return 0, false
+	}
+	for {
+		if int(pe.ProcessID) == pid {
+			return int(pe.ParentProcessID), true
+		}
+		if err := windows.Process32Next(snap, &pe); err != nil {
+			break
+		}
+	}
+	return 0, false
 }
 
 // ProbeProcessAlive reports whether pid is alive and whether ERROR_ACCESS_DENIED prevented verification.
