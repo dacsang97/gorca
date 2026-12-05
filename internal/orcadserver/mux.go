@@ -502,7 +502,26 @@ func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, co
 				continue
 			}
 		}
-		_ = sendTerm(ctx, st.conn, orcarpc.OpResized, st.id, seq, resizedJSON)
+		// Enqueue OpResized in FIFO order with StreamDataFrame output so OpResized never overtakes
+		// pre-resize PTY output still queued in st.pending.
+		resizedFrame := ptyhost.StreamFrame{
+			Kind: ptyhost.StreamEventFrame,
+			Event: ptyhost.StreamEvent{
+				Type:      "event",
+				Event:     "resized",
+				SessionID: handle,
+			},
+			Data: resizedJSON,
+		}
+		select {
+		case st.pending <- resizedFrame:
+		default:
+			st.resync.Store(true)
+			select {
+			case st.resyncWake <- struct{}{}:
+			default:
+			}
+		}
 	}
 }
 
@@ -617,6 +636,15 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 				}
 				_ = streamNotice(ctx, c, s.id, "Terminal exited")
 				return
+			}
+			if frame.Event.Event == "resized" {
+				s.mu.Lock()
+				seq := s.seq
+				s.mu.Unlock()
+				if err := sendTerm(ctx, c, orcarpc.OpResized, s.id, seq, frame.Data); err != nil {
+					return
+				}
+				continue
 			}
 			if frame.Kind != ptyhost.StreamDataFrame {
 				continue

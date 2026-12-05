@@ -1,10 +1,14 @@
 package terminalpane
 
 import (
+	"encoding/json"
+	"fmt"
 	"net"
 	"os"
+	"strings"
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -56,4 +60,94 @@ func TestTerminalRightClickAndSelection(t *testing.T) {
 	if got := tt.Clipboard(); got != "hell" {
 		t.Fatalf("selection clipboard = %q, want hell", got)
 	}
+}
+
+func TestTerminalFontSizeCycleWithZshPromptDoesNotDuplicatePrompt(t *testing.T) {
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	sender := &fakeMuxSender{}
+	var termRef *terminal.Terminal
+	var conn *OrcadTermConn
+
+	// Simulate zsh redrawing its prompt (including right-prompt space padding) whenever OpResize arrives.
+	onWireResize := func(cols, rows int) {
+		prompt := fmt.Sprintf("\r\x1b]133;A;cl=line;redraw=1\a➜  c67ml-carta2%s\x1b]133;B\a", strings.Repeat(" ", max(1, cols-16)))
+		conn.HandleFrame(orcarpc.TerminalStreamFrame{
+			Opcode:   orcarpc.OpOutput,
+			StreamID: 1,
+			Payload:  []byte(prompt),
+		})
+		resJSON, _ := json.Marshal(orcarpc.ResizedPayload{Cols: cols, Rows: rows})
+		conn.HandleFrame(orcarpc.TerminalStreamFrame{
+			Opcode:   orcarpc.OpResized,
+			StreamID: 1,
+			Payload:  resJSON,
+		})
+	}
+
+	conn = NewOrcadTermConn(resizeHookSender{fakeMuxSender: sender, onResize: onWireResize}, 1, func(cols, rows int) {
+		if termRef != nil {
+			termRef.Resize(cols, rows)
+		}
+	}, nil)
+	defer conn.Close()
+
+	lightTerm, darkTerm := theme.TerminalThemes()
+	term, err := terminal.New(terminal.Options{
+		Conn:             conn,
+		ResizeByConn:     true,
+		ShellIntegration: true,
+		NoExitMessage:    true,
+		Font:             terminal.Font{Size: 13},
+		Theme:            lightTerm,
+		DarkTheme:        darkTerm,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	termRef = term
+
+	spJSON, _ := json.Marshal(orcarpc.SnapshotStartPayload{Cols: 80, Rows: 24})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, StreamID: 1, Payload: spJSON})
+	initialPrompt := "\x1b]133;A;cl=line;redraw=1\a➜  c67ml-carta2" + strings.Repeat(" ", 64) + "\x1b]133;B\a"
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotChunk, StreamID: 1, Payload: []byte(initialPrompt)})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
+
+	sess := &PaneSession{Term: term, Conn: conn}
+	tt := ui.NewTester(func(c *ui.Context) {
+		RenderWithStatus(c, sess, "", theme.Light, nil, nil, nil, nil)
+	}, 520, 360)
+	tt.Frame()
+	tt.Frame()
+
+	for _, sz := range []float32{14, 15, 16, 18, 20, 22, 18, 15, 13} {
+		term.SetFont(terminal.Font{Size: sz})
+		tt.Frame()
+		tt.Frame()
+		// Wait briefly for the async resizeConn goroutine + Read() loop to process zsh's SIGWINCH redraw.
+		for attempt := 0; attempt < 20; attempt++ {
+			tt.Frame()
+			if strings.Count(term.Text(), "c67ml-carta2") == 1 {
+				break
+			}
+		}
+		if got := term.Text(); strings.Count(got, "c67ml-carta2") != 1 {
+			t.Fatalf("at font size %.0fpt, prompt duplicated in terminal buffer:\n%q", sz, got)
+		}
+	}
+}
+
+type resizeHookSender struct {
+	*fakeMuxSender
+	onResize func(cols, rows int)
+}
+
+func (r resizeHookSender) SendResize(streamID uint32, cols, rows int) error {
+	_ = r.fakeMuxSender.SendResize(streamID, cols, rows)
+	if r.onResize != nil {
+		r.onResize(cols, rows)
+	}
+	return nil
 }
