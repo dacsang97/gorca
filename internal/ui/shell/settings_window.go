@@ -92,7 +92,7 @@ func (a *App) settingsView(c *ui.Context) {
 		OnTailnetSignOut:   a.signOutTailnet,
 		OnConfigureTailnet: a.configureTailnet,
 		OnCopyTailnetLink:  a.copyTailnetPairingLink,
-		OnHelperAction:    a.settings.RunHelperAction,
+		OnHelperAction:     a.settings.RunHelperAction,
 		OnDismissSafeStg: func() {
 			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
 		},
