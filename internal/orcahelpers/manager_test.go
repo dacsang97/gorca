@@ -95,6 +95,9 @@ func TestLiveOrcaHelpers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if want := os.Getenv("GORCA_TEST_EXPECT_HELPER_TAG"); want != "" && installed.Version != want {
+		t.Fatalf("installed helper release %q, want %q", installed.Version, want)
+	}
 	t.Logf("installed and negotiated the PTY protocol for %s", installed.Version)
 	m.client = &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") })}
 	if cached, err := m.Ensure(ctx); err != nil || cached != installed {
