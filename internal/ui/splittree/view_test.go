@@ -114,3 +114,33 @@ func TestSplitPanePointerFocusResizeAndClose(t *testing.T) {
 		t.Fatalf("closing the bottom split did not promote its neighbor: focus %s", layout.FocusedPaneID)
 	}
 }
+
+func TestSplitDividerHoverShowsMutedAccent(t *testing.T) {
+	for _, pal := range []theme.Palette{theme.Light, theme.Dark} {
+		layout := NewDefaultLayout()
+		layout.SplitPane(layout.FocusedPaneID, AxisHorizontal, Tab{Kind: TabTerminal})
+		tt := ui.NewTester(func(c *ui.Context) {
+			c.SetTheme(pal.UITheme())
+			Render(c, layout, RenderCallbacks{
+				Palette:    pal,
+				RenderLeaf: func(c *ui.Context, _ *Node, _ bool) { ui.Box(c).Fill() },
+			})
+		}, 600, 400)
+		idle := tt.Image()
+		tt.Move(300, 200)
+		hover := tt.Image()
+		changed := 0
+		for x := 298; x <= 302; x++ {
+			pixel := hover.RGBAAt(x, 200)
+			if pixel != idle.RGBAAt(x, 200) {
+				changed++
+				if int(pixel.B)-int(pixel.R) < 8 {
+					t.Errorf("dark=%v: hovered divider has no visible blue tint: %v", pal.IsDark, pixel)
+				}
+			}
+		}
+		if changed != 1 {
+			t.Errorf("dark=%v: hover changed %d pixels across the divider, want 1", pal.IsDark, changed)
+		}
+	}
+}

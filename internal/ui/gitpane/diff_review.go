@@ -5,7 +5,9 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -110,32 +112,47 @@ type DiffCallbacks struct {
 func RenderDiffReview(c *ui.Context, d *DiffReviewState, cb DiffCallbacks) {
 	p := cb.Palette
 	if d == nil {
-		ui.Column(c).Fill().Padding(16).Background(p.BgPanel).Children(func() {
-			ui.Text(c, "Select a changed file to inspect diff").FontSize(13).TextColor(p.TextMuted)
+		ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
+			uikit.EmptyState(c, icons.Diff, "No diff selected", "Select a changed file in Source Control to inspect its diff.", "", p, nil)
 		})
 		return
 	}
 
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		// Toolbar: Split/Unified toggle, Save edited New side, Stage
-		ui.Row(c).FillWidth().Height(32).PaddingX(10).Gap(8).Background(p.BgSurface).Border(1, p.Border).Children(func() {
-			ui.Text(c, d.FilePath).FontSize(12).FontWeight(600).TextColor(p.TextPrimary).SingleLine().FillWidth()
-			if d.HostKind == "ssh" {
-				ui.Text(c, "SSH (file/commit diff)").FontSize(10).TextColor(p.Accent)
+		uikit.Toolbar(c, p, func() {
+			ui.Image(c, icons.FileSVG(d.FilePath, p.IsDark)).Size(15, 15).Shrink(0)
+			ui.Text(c, d.FilePath).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).
+				TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+			if d.Staged {
+				uikit.Tag(c, "Staged", p, uikit.TagProps{Tone: uikit.ToneSuccess})
 			}
-			if ui.Button(c, "Split").Clicked() {
+			if d.HostKind == "ssh" {
+				uikit.Tag(c, "SSH", p, uikit.TagProps{Tone: uikit.ToneAccent})
+			}
+			segIdx := 0
+			if d.Diff.Layout == editor.DiffUnified {
+				segIdx = 1
+			}
+			uikit.Segmented(c, &segIdx, []string{"Split", "Unified"}, p, uikit.SegmentedProps{Size: theme.SizeSM})
+			if segIdx == 1 {
+				d.Diff.Layout = editor.DiffUnified
+			} else {
 				d.Diff.Layout = editor.DiffSplit
 			}
-			if ui.Button(c, "Unified").Clicked() {
-				d.Diff.Layout = editor.DiffUnified
-			}
 			if d.Diff.Editable && d.Diff.New != nil {
-				if ui.Button(c, "Save New").Clicked() && cb.OnSaveNewSide != nil {
+				if uikit.Button(c, "Save New", p, uikit.ButtonProps{
+					Variant: uikit.BtnDefault,
+					Size:    theme.SizeSM,
+				}).Clicked() && cb.OnSaveNewSide != nil {
 					cb.OnSaveNewSide(d.WorktreeID, d.FilePath, d.Diff.New.String())
 				}
 			}
 			if !d.Staged && cb.OnStageFile != nil {
-				if ui.PrimaryButton(c, "Stage").Clicked() {
+				if uikit.Button(c, "Stage", p, uikit.ButtonProps{
+					Variant: uikit.BtnPrimary,
+					Size:    theme.SizeSM,
+					Icon:    icons.Plus,
+				}).Clicked() {
 					cb.OnStageFile(d.WorktreeID, d.FilePath)
 				}
 			}
@@ -144,15 +161,14 @@ func RenderDiffReview(c *ui.Context, d *DiffReviewState, cb DiffCallbacks) {
 		if d.IsBinary {
 			msg := fmt.Sprintf("Binary or oversized diff (%d bytes).", d.SizeBytes)
 			if d.TooLargeForConnection {
-				msg = "Diff exceeded WebSocket remoteDiffContentBudget; open locally or inspect via git."
+				msg = "Diff exceeded the remote connection budget. Open locally or inspect via git."
 			}
-			ui.Column(c).Fill().Padding(20).Gap(8).Children(func() {
-				ui.Text(c, msg).FontSize(13).TextColor(p.TextSecondary)
+			ui.Box(c).Fill().Children(func() {
+				uikit.EmptyState(c, icons.Diff, d.FilePath, msg, "", p, nil)
 			})
 			return
 		}
 
-		// Map annotation keys to comment bodies for inline RenderAnnotation cards.
 		commentByID := make(map[string]ReviewComment, len(d.Comments))
 		for _, rc := range d.Comments {
 			commentByID[rc.ID] = rc
@@ -163,12 +179,19 @@ func RenderDiffReview(c *ui.Context, d *DiffReviewState, cb DiffCallbacks) {
 			if !ok {
 				return
 			}
-			ui.Row(c).FillWidth().Padding(8).Radius(6).Background(p.BgSurfaceAlt).Border(1, p.Accent).Gap(8).Children(func() {
-				ui.Column(c).FillWidth().Gap(2).Children(func() {
-					ui.Text(c, fmt.Sprintf("Comment (L%d)", rc.LineNumber)).FontSize(10).FontWeight(600).TextColor(p.Accent)
-					ui.Text(c, rc.Body).FontSize(12).TextColor(p.TextPrimary).SingleLine()
+			ui.Row(c).FillWidth().Padding(8, 10).Radius(theme.RadiusMD).
+				Background(theme.Mix(p.BgPanel, p.Info, 0.06)).Border(1, p.InfoBorder).
+				Gap(8).AlignItems(ui.Center).Children(func() {
+				uikit.Tag(c, fmt.Sprintf("L%d", rc.LineNumber), p, uikit.TagProps{
+					Tone:    uikit.ToneInfo,
+					Tabular: true,
 				})
-				if ui.Button(c, "Delete").Clicked() {
+				ui.Text(c, rc.Body).FontSize(theme.FontSM).TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+				if uikit.Button(c, "Delete", p, uikit.ButtonProps{
+					Variant: uikit.BtnDanger,
+					Size:    theme.SizeSM,
+					Icon:    icons.Trash,
+				}).Clicked() {
 					next := make([]ReviewComment, 0, len(d.Comments))
 					for _, x := range d.Comments {
 						if x.ID != rc.ID {
@@ -187,34 +210,42 @@ func RenderDiffReview(c *ui.Context, d *DiffReviewState, cb DiffCallbacks) {
 		editor.DiffView(c, &d.Diff).Fill()
 	})
 
-	// Inline comment creation modal triggered by gutter `+` button
 	if d.DraftOpen {
-		ui.Modal(c, &d.DraftOpen, func() {
-			ui.Column(c).Width(420).Padding(16).Gap(10).Background(p.BgPanel).Border(1, p.BorderStrong).Radius(8).Children(func() {
-				ui.Text(c, fmt.Sprintf("Add Review Comment at %s:%d", d.FilePath, d.DraftLine+1)).
-					FontSize(13).FontWeight(600).TextColor(p.TextPrimary)
-				ui.TextInput(c, &d.DraftInput).Placeholder("Leave a review note for agents / CLI / Mobile...").FillWidth()
-				ui.Row(c).Gap(8).Children(func() {
-					if ui.Button(c, "Cancel").Clicked() {
-						d.DraftOpen = false
-					}
-					if ui.PrimaryButton(c, "Save Comment").Clicked() {
-						body := strings.TrimSpace(d.DraftInput)
-						if body != "" {
-							scope := "unstaged"
-							if d.Staged {
-								scope = "staged"
-							}
-							d.Comments = append(d.Comments, NewReviewComment(d.WorktreeID, d.FilePath, scope, d.DraftLine, body))
-							d.syncAnnotations()
-							if cb.OnSaveComments != nil {
-								cb.OnSaveComments(d.WorktreeID, d.Comments)
-							}
-						}
-						d.DraftOpen = false
-					}
+		trimmed := strings.TrimSpace(d.DraftInput)
+		var saveNow bool
+		if uikit.Modal(c, &d.DraftOpen, p, uikit.ModalProps{
+			Title:      fmt.Sprintf("Add Review Comment · %s:%d", d.FilePath, d.DraftLine+1),
+			Width:      440,
+			OkText:     "Save Comment",
+			OkDisabled: trimmed == "",
+		}, func() {
+			uikit.Field(c, "Review note", "Shared across agents, CLI, and mobile sessions.", "", p, func() {
+				inp := uikit.Input(c, &d.DraftInput, p, uikit.InputProps{
+					Placeholder: "Leave a review note…",
+					Label:       "Review comment",
+					Clearable:   true,
 				})
+				if inp.Submitted() && strings.TrimSpace(d.DraftInput) != "" {
+					saveNow = true
+				}
 			})
-		})
+		}) {
+			saveNow = true
+		}
+		if saveNow {
+			body := strings.TrimSpace(d.DraftInput)
+			if body != "" {
+				scope := "unstaged"
+				if d.Staged {
+					scope = "staged"
+				}
+				d.Comments = append(d.Comments, NewReviewComment(d.WorktreeID, d.FilePath, scope, d.DraftLine, body))
+				d.syncAnnotations()
+				if cb.OnSaveComments != nil {
+					cb.OnSaveComments(d.WorktreeID, d.Comments)
+				}
+			}
+			d.DraftOpen = false
+		}
 	}
 }

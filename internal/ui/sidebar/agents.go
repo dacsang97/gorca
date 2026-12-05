@@ -9,6 +9,7 @@ import (
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -131,7 +132,7 @@ func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFil
 		return rows, blockedCount, idleCount
 	}
 
-	// Priority mode: group into calm muted section headers (Needs you, Done, Working, Idle)
+	// Priority mode: group into calm section headers (Needs you, Done, Working, Idle)
 	var lastUrg state.Urgency = -1
 	for _, a := range filtered {
 		if a.RolledUrgency != lastUrg {
@@ -170,59 +171,58 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 
 	ui.Column(c).Fill().MinHeight(0).Background(p.BgSidebar).Children(func() {
 		theme.HDivider(c, p.BorderSubtle)
-		ui.Row(c).FillWidth().Height(30).PaddingLeft(12).PaddingRight(8).Gap(5).Background(p.BgSidebar).Children(func() {
-			title := "Agents"
-			if totalAgents > 0 {
-				title = fmt.Sprintf("Agents · %d", totalAgents)
+		uikit.SectionHeader(c, "Agents", totalAgents, p, func() {
+			if blockedCount > 0 {
+				uikit.Tag(c, fmt.Sprintf("%d waiting", blockedCount), p, uikit.TagProps{
+					Tone:    uikit.ToneDanger,
+					Tabular: true,
+				})
+			} else if idleCount > 0 {
+				chev := icons.ChevronDown
+				if !s.ShowIdleAgents {
+					chev = icons.ChevronRight
+				}
+				idleBtn := ui.ButtonBase(c).Height(22).PaddingX(6).Radius(theme.RadiusXS).
+					AlignItems(ui.Center).Label(fmt.Sprintf("Toggle %d idle agents", idleCount)).
+					Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+				if idleBtn.Hovered() || idleBtn.Focused() {
+					idleBtn.Background(p.BgHover)
+				}
+				idleBtn.Children(func() {
+					ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, fmt.Sprintf("Idle %d", idleCount)).FontSize(10.5).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
+						ui.Icon(c, chev).Size(10, 10).TextColor(p.TextMuted)
+					})
+				})
+				if idleBtn.Clicked() {
+					s.ShowIdleAgents = !s.ShowIdleAgents
+				}
 			}
-			ui.Text(c, title).FontSize(11).FontWeight(600).TextColor(p.TextMuted).FillWidth()
 
-			sortLabel := "Priority"
+			sortIcon := icons.Clock
+			sortTip := "Sort agents: Priority (click for By space)"
 			if s.AgentSortMode == "grouped" {
-				sortLabel = "By space"
+				sortIcon = icons.Layers
+				sortTip = "Sort agents: Grouped by space (click for Priority)"
 			}
-			sortBtn := ui.ButtonBase(c).PaddingX(5).PaddingY(2).Radius(4)
-			if sortBtn.Hovered() {
-				sortBtn.Background(p.BgHover)
-			}
-			sortBtn.Children(func() {
-				ui.Text(c, sortLabel).FontSize(10).TextColor(p.TextSecondary)
-			})
-			if sortBtn.Clicked() {
+			if uikit.ActionIcon(c, sortIcon, p, uikit.ActionIconProps{
+				BoxSize:   22,
+				GlyphSize: 13,
+				Title:     sortTip,
+			}).Clicked() {
 				if s.AgentSortMode == "grouped" {
 					s.AgentSortMode = "priority"
 				} else {
 					s.AgentSortMode = "grouped"
 				}
 			}
-
-			if blockedCount > 0 {
-				ui.Box(c).PaddingX(6).PaddingY(2).Radius(4).Background(p.DangerSoft).Children(func() {
-					ui.Text(c, fmt.Sprintf("%d waiting", blockedCount)).
-						FontSize(10).FontWeight(600).TextColor(p.UrgencyBlocked)
-				})
-			} else if idleCount > 0 {
-				tog := ui.ButtonBase(c).PaddingX(5).PaddingY(2).Radius(4)
-				if tog.Hovered() {
-					tog.Background(p.BgHover)
-				}
-				lbl := fmt.Sprintf("Idle %d ▾", idleCount)
-				if !s.ShowIdleAgents {
-					lbl = fmt.Sprintf("Idle %d ▸", idleCount)
-				}
-				tog.Children(func() {
-					ui.Text(c, lbl).FontSize(10).TextColor(p.TextMuted)
-				})
-				if tog.Clicked() {
-					s.ShowIdleAgents = !s.ShowIdleAgents
-				}
-			}
 		})
 
 		if totalAgents == 0 {
-			ui.Column(c).Fill().PaddingX(12).PaddingY(8).Gap(3).Children(func() {
-				ui.Text(c, "No active agents").FontSize(12).TextColor(p.TextMuted)
-				ui.Text(c, "Claude, Codex & ACP sessions appear here by urgency.").FontSize(11).TextColor(p.TextMuted)
+			ui.Column(c).Fill().PaddingX(12).PaddingY(10).Gap(4).Children(func() {
+				ui.Text(c, "No active agents").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextSecondary)
+				ui.Text(c, "Claude, Codex & ACP sessions appear here by urgency once running.").
+					FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
 			})
 			return
 		}
@@ -238,131 +238,104 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 		ui.List(c, &s.AgentsList, len(rows), func(i int) {
 			row := rows[i]
 			if row.isHeader {
-				ui.Row(c).FillWidth().PaddingLeft(12).PaddingRight(8).PaddingTop(6).PaddingBottom(2).Children(func() {
-					ui.Text(c, row.header).FontSize(10.5).FontWeight(600).TextColor(p.TextMuted).SingleLine()
+				hdrCol := p.TextMuted
+				if s.AgentSortMode != "grouped" && row.headerUrg == state.UrgencyBlocked {
+					hdrCol = p.UrgencyBlocked
+				}
+				ui.Row(c).FillWidth().PaddingLeft(14).PaddingRight(10).PaddingTop(7).PaddingBottom(3).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, row.header).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
+						FontFeatures("tnum").TextColor(hdrCol).SingleLine()
 				})
 				return
 			}
+
 			a := row.agent
 			indent := float32(8 + row.depth*14)
-			rowEl := ui.Row(c).FillWidth().PaddingLeft(indent).PaddingRight(8).PaddingY(1)
-			rowEl.Children(func() {
-				inner := ui.Row(c).FillWidth().PaddingX(8).PaddingY(5).Radius(7).Gap(7)
-				if inner.Hovered() {
-					inner.Background(p.BgHover)
+			title := cleanAgentTitle(a.Name)
+			if a.TerminalHandle != "" && cb.TerminalTitle != nil {
+				if paneTitle := cleanAgentTitle(cb.TerminalTitle(a.TerminalHandle)); paneTitle != "" {
+					title = paneTitle
 				}
-				inner.Children(func() {
-					if row.hasKids {
-						glyph := "▾"
-						if !row.expanded {
-							glyph = "▸"
-						}
-						tog := ui.ButtonBase(c).PaddingX(2)
-						tog.Children(func() {
-							ui.Text(c, glyph).FontSize(10).TextColor(p.TextMuted)
-						})
-						if tog.Clicked() {
-							s.CollapsedParents[a.ID] = !s.CollapsedParents[a.ID]
-						}
-					} else if row.depth > 0 {
-						ui.Text(c, "└").FontSize(10).TextColor(p.TextMuted)
-					}
-
-					// Calm monochrome agent icon (Herdr-App style)
-					iconCol := p.TextSecondary
-					if a.RolledUrgency == state.UrgencyIdle {
-						iconCol = p.TextMuted
-					}
-					ui.Icon(c, icons.AgentSVG(a.Provider)).
-						Size(13, 13).
-						TextColor(iconCol).
-						Shrink(0)
-
-					ui.Column(c).FillWidth().Gap(1).Children(func() {
-						title := cleanAgentTitle(a.Name)
-						if a.TerminalHandle != "" && cb.TerminalTitle != nil {
-							if paneTitle := cleanAgentTitle(cb.TerminalTitle(a.TerminalHandle)); paneTitle != "" {
-								title = paneTitle
-							}
-						}
-						if title == "" {
-							title = cleanAgentTitle(a.Provider)
-						}
-						if title == "" {
-							title = a.ID
-						}
-						nameCol := p.TextPrimary
-						if a.RolledUrgency == state.UrgencyIdle {
-							nameCol = p.TextSecondary
-						}
-						ui.Text(c, title).FontSize(12).FontWeight(500).TextColor(nameCol).SingleLine()
-						sub := a.WorktreeName
-						if cleanedSummary := cleanAgentTitle(a.Summary); cleanedSummary != "" {
-							if sub != "" {
-								sub += " · " + cleanedSummary
-							} else {
-								sub = cleanedSummary
-							}
-						}
-						if sub != "" {
-							ui.Text(c, sub).FontSize(10.5).TextColor(p.TextMuted).SingleLine()
-						}
-					})
-
-					// Elapsed time + minimal Herdr status dot
-					if age := formatElapsed(a.UpdatedAt); age != "" {
-						ui.Text(c, age).FontSize(10).TextColor(p.TextMuted)
-					}
-					switch a.RolledUrgency {
-					case state.UrgencyBlocked:
-						ui.Box(c).PaddingX(5).PaddingY(2).Radius(4).Background(p.DangerSoft).Children(func() {
-							ui.Text(c, "Needs you").FontSize(9.5).FontWeight(600).TextColor(p.UrgencyBlocked)
-						})
-					case state.UrgencyWorking:
-						ui.Box(c).Width(7).Height(7).Radius(4).Background(p.UrgencyWorking)
-					case state.UrgencyDone:
-						ui.Box(c).Width(7).Height(7).Radius(4).Background(p.UrgencyDone)
-					default:
-						ui.Box(c).Width(7).Height(7).Radius(4).Border(1.5, p.UrgencyIdle)
-					}
-				})
-			})
-			if rowEl.Clicked() && cb.OnJumpToAgent != nil {
-				cb.OnJumpToAgent(a)
 			}
+			if title == "" {
+				title = cleanAgentTitle(a.Provider)
+			}
+			if title == "" {
+				title = a.ID
+			}
+
+			toggledFold := false
+			ui.Row(c).FillWidth().PaddingLeft(indent).PaddingRight(8).PaddingY(1).Children(func() {
+				btn := ui.ButtonBase(c).FillWidth().PaddingX(8).PaddingY(6).Radius(theme.RadiusMD).
+					Label(title).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+				if btn.Hovered() || btn.Focused() {
+					btn.Background(p.BgHover)
+				}
+
+				btn.Children(func() {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						if row.hasKids {
+							chev := icons.ChevronDown
+							if !row.expanded {
+								chev = icons.ChevronRight
+							}
+							if uikit.ActionIcon(c, chev, p, uikit.ActionIconProps{
+								BoxSize:   18,
+								GlyphSize: 11,
+								Title:     "Toggle sub-agents",
+							}).Clicked() {
+								toggledFold = true
+								s.CollapsedParents[a.ID] = !s.CollapsedParents[a.ID]
+							}
+						} else if row.depth > 0 {
+							// Crisp Herdr tree connector elbow instead of raw Unicode box-drawing glyph
+							ui.Box(c).Size(9, 12).Shrink(0).Margin(0, -2, 0, 2).
+								Border(1.5, p.Border).Radius(3)
+						}
+
+						iconCol := p.TextSecondary
+						if a.RolledUrgency == state.UrgencyIdle {
+							iconCol = p.TextMuted
+						}
+						icons.RenderAgent(c, a.Provider, 15, iconCol)
+
+						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							nameCol := p.TextPrimary
+							if a.RolledUrgency == state.UrgencyIdle {
+								nameCol = p.TextSecondary
+							}
+							ui.Text(c, title).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).
+								TextColor(nameCol).SingleLine().Ellipsis("…")
+
+							sub := a.WorktreeName
+							if cleanedSummary := cleanAgentTitle(a.Summary); cleanedSummary != "" {
+								if sub != "" {
+									sub += " · " + cleanedSummary
+								} else {
+									sub = cleanedSummary
+								}
+							}
+							if sub != "" {
+								ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).
+									SingleLine().Ellipsis("…")
+							}
+						})
+
+						if age := formatElapsed(a.UpdatedAt); age != "" {
+							ui.Text(c, age).FontSize(10.5).FontFeatures("tnum").TextColor(p.TextMuted).Shrink(0).SingleLine()
+						}
+						uikit.AgentStatus(c, a.RolledUrgency, s.AgentSortMode == "priority" && row.depth > 0, p)
+					})
+				})
+
+				if btn.Clicked() && !toggledFold && cb.OnJumpToAgent != nil {
+					cb.OnJumpToAgent(a)
+				}
+			})
 		}).FillWidth().Grow(1).MinHeight(0)
 	})
 }
 
-func agentShortTag(provider string) string {
-	switch strings.ToLower(strings.TrimSpace(provider)) {
-	case "claude", "claude-code":
-		return "cc"
-	case "codex":
-		return "cx"
-	case "antigravity", "agy":
-		return "agy"
-	case "omp", "oh-my-pi":
-		return "omp"
-	case "gemini":
-		return "gm"
-	case "cursor":
-		return "cu"
-	case "opencode":
-		return "oc"
-	case "pi":
-		return "pi"
-	case "":
-		return "ag"
-	default:
-		if len(provider) >= 3 {
-			return strings.ToLower(provider[:3])
-		}
-		return strings.ToLower(provider)
-	}
-}
-
-// cleanAgentTitle removes non-printable, Nerd Font PUA, variation-selector, and emoji glyphs.
 func cleanAgentTitle(s string) string {
 	return theme.CleanDisplayText(s)
 }

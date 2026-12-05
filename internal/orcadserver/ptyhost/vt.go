@@ -150,6 +150,8 @@ type vtState struct {
 	lastTitle       string
 	lastAgentStatus string
 	altScreen       bool
+	atPrompt        bool
+	promptRow       int
 	kittyStack      []uint
 	curSGR          string
 	primary         *vtGrid
@@ -758,6 +760,18 @@ func (v *vtState) handleOSC(body string) {
 			}
 			v.cwd = p
 		}
+	case "133":
+		if rest != "" {
+			switch rest[0] {
+			case 'A':
+				v.atPrompt = true
+				v.promptRow = v.activeGrid().curRow
+			case 'B', 'I', 'N', 'P':
+				v.atPrompt = true
+			case 'C', 'D':
+				v.atPrompt = false
+			}
+		}
 	case "9999":
 		if len(rest) <= 16384 && strings.HasPrefix(strings.TrimSpace(rest), "{") {
 			v.lastAgentStatus = strings.TrimSpace(rest)
@@ -864,15 +878,25 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 		}
 	}
 	maxRow := max(lastContentRow, g.curRow)
+	markPromptRow := -1
+	if v.atPrompt && !v.altScreen {
+		markPromptRow = max(0, min(maxRow, v.promptRow))
+	}
 	for r := 0; r <= maxRow && r < g.rows; r++ {
 		if r > 0 {
 			screenSB.WriteString("\r\n")
+		}
+		if r == markPromptRow {
+			screenSB.WriteString("\x1b]133;A;cl=line;redraw=1\a")
 		}
 		screenSB.WriteString(renderRowANSI(g.cells[r]))
 	}
 	screenSB.WriteString(fmt.Sprintf("\x1b[%d;%dH", g.curRow+1, g.curCol+1))
 	if v.curSGR != "" {
 		screenSB.WriteString("\x1b[0;" + v.curSGR + "m")
+	}
+	if markPromptRow >= 0 {
+		screenSB.WriteString("\x1b]133;B\a")
 	}
 	out.SnapshotANSI = screenSB.String()
 

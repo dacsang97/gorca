@@ -32,6 +32,12 @@ type pendingInput struct {
 	sent bool
 }
 
+type pendingResize struct {
+	offset int
+	cols   int
+	rows   int
+}
+
 // OrcadTermConn bridges Orca's `terminal.multiplex` binary stream to MyGo's
 // `plugins/terminal` `Options.Conn` (`io.ReadWriteCloser` + `Resize(cols, rows int) error`).
 //
@@ -60,6 +66,9 @@ type OrcadTermConn struct {
 	pendingInputs    []pendingInput
 	lastCols         int
 	lastRows         int
+	appliedCols      int
+	appliedRows      int
+	pendingResizes   []pendingResize
 	desktopCols      int
 	desktopRows      int
 	mobileFit        bool
@@ -181,9 +190,12 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			isResync := c.seenFirstSnap
 			c.seenFirstSnap = true
 			c.buf = c.buf[:0]
+			c.pendingResizes = c.pendingResizes[:0]
 			if sp.Cols > 0 && sp.Rows > 0 {
 				c.lastCols = sp.Cols
 				c.lastRows = sp.Rows
+				c.appliedCols = sp.Cols
+				c.appliedRows = sp.Rows
 			}
 			onResize := c.onResize
 			onTitle := c.onTitle
@@ -197,8 +209,8 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 				onTitle(sp.LastTitle)
 			}
 			if isResync {
-				// RIS full terminal reset before replaying fresh resync snapshot.
-				c.appendOutput([]byte("\x1bc"))
+				// RIS full terminal reset + restore Ghostty's sticky OSC 133 redraw=1 flag before replaying snapshot.
+				c.appendOutput([]byte("\x1bc\x1b]133;A;redraw=1\a\x1b]133;C\a"))
 			}
 		}
 
@@ -213,6 +225,17 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		// OpSnapshotEnd (preventing duplicate command execution across Go orcad restarts);
 		// those resend only if the same runtime explicitly sends InputAckResend.
 		c.replayUnsentInputs()
+		// If the desktop view already measured a different viewport while the initial snapshot was streaming,
+		// apply that desktop resize cleanly now that the initial snapshot has finished replaying.
+		c.mu.Lock()
+		needPostSnapResize := !c.mobileFit && c.mobileDriverID == "" &&
+			c.desktopCols > 0 && c.desktopRows > 0 &&
+			(c.desktopCols != c.lastCols || c.desktopRows != c.lastRows)
+		dCols, dRows := c.desktopCols, c.desktopRows
+		c.mu.Unlock()
+		if needPostSnapResize {
+			_ = c.Resize(dCols, dRows)
+		}
 
 	case orcarpc.OpOutput:
 		if len(frame.Payload) > 0 {
@@ -244,12 +267,26 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			if c.mobileFit || c.mobileDriverID != "" {
 				c.mobileCols, c.mobileRows = r.Cols, r.Rows
 			}
-			onResize := c.onResize
+			alreadyApplied := len(c.pendingResizes) == 0 && c.appliedCols == r.Cols && c.appliedRows == r.Rows
+			var immediateResize func(int, int)
+			if !alreadyApplied && c.onResize != nil {
+				if len(c.buf) == 0 {
+					c.appliedCols, c.appliedRows = r.Cols, r.Rows
+					immediateResize = c.onResize
+				} else {
+					c.pendingResizes = append(c.pendingResizes, pendingResize{
+						offset: len(c.buf),
+						cols:   r.Cols,
+						rows:   r.Rows,
+					})
+					c.cond.Signal()
+				}
+			}
 			notify := c.onMobileState
 			isMob := c.mobileFit || c.mobileDriverID != ""
 			c.mu.Unlock()
-			if onResize != nil {
-				onResize(r.Cols, r.Rows)
+			if immediateResize != nil {
+				immediateResize(r.Cols, r.Rows)
 			}
 			if isMob && notify != nil {
 				notify()
@@ -299,8 +336,14 @@ func (c *OrcadTermConn) appendOutput(data []byte) {
 		overflow := (len(c.buf) + len(data)) - maxConnBufferBytes
 		if overflow >= len(c.buf) {
 			c.buf = c.buf[:0]
+			for i := range c.pendingResizes {
+				c.pendingResizes[i].offset = 0
+			}
 		} else {
 			c.buf = append(c.buf[:0], c.buf[overflow:]...)
+			for i := range c.pendingResizes {
+				c.pendingResizes[i].offset = max(0, c.pendingResizes[i].offset-overflow)
+			}
 		}
 		if len(data) > maxConnBufferBytes {
 			data = data[len(data)-maxConnBufferBytes:]
@@ -379,31 +422,76 @@ func (c *OrcadTermConn) markInputSent(seq uint64) {
 
 // Read blocks until output bytes arrive or Close() is called. Never returns transient WS errors.
 func (c *OrcadTermConn) Read(p []byte) (int, error) {
-	c.mu.Lock()
-	for len(c.buf) == 0 && !c.closed {
-		c.cond.Wait()
-	}
-	if len(c.buf) == 0 && c.closed {
-		c.mu.Unlock()
-		return 0, io.EOF
-	}
-	n := copy(p, c.buf)
-	if n == len(c.buf) {
-		c.buf = c.buf[:0]
-	} else {
-		c.buf = append(c.buf[:0], c.buf[n:]...)
-	}
-	var shouldResume bool
-	if c.paused && len(c.buf) <= pauseLowWatermark {
-		c.paused = false
-		shouldResume = true
-	}
-	c.mu.Unlock()
+	for {
+		c.mu.Lock()
+		for len(c.buf) == 0 && len(c.pendingResizes) == 0 && !c.closed {
+			c.cond.Wait()
+		}
+		// Fire any stream-ordered resizes positioned at byte offset 0 BEFORE delivering subsequent output bytes.
+		var due []pendingResize
+		for len(c.pendingResizes) > 0 && c.pendingResizes[0].offset <= 0 {
+			r := c.pendingResizes[0]
+			c.pendingResizes = c.pendingResizes[1:]
+			c.appliedCols, c.appliedRows = r.cols, r.rows
+			due = append(due, r)
+		}
+		onResize := c.onResize
+		if len(due) > 0 && onResize != nil {
+			c.mu.Unlock()
+			last := due[len(due)-1]
+			onResize(last.cols, last.rows)
+			continue
+		}
+		if len(c.buf) == 0 && c.closed {
+			c.mu.Unlock()
+			return 0, io.EOF
+		}
+		if len(c.buf) == 0 {
+			c.mu.Unlock()
+			continue
+		}
 
-	if shouldResume && c.sender != nil {
-		_ = c.sender.SendSetOutputPaused(c.streamID.Load(), false)
+		limit := len(c.buf)
+		if len(c.pendingResizes) > 0 && c.pendingResizes[0].offset > 0 && c.pendingResizes[0].offset < limit {
+			limit = c.pendingResizes[0].offset
+		}
+		n := copy(p, c.buf[:limit])
+		if n == len(c.buf) {
+			c.buf = c.buf[:0]
+		} else {
+			c.buf = append(c.buf[:0], c.buf[n:]...)
+		}
+		for i := range c.pendingResizes {
+			c.pendingResizes[i].offset = max(0, c.pendingResizes[i].offset-n)
+		}
+		var readyAfter []pendingResize
+		for len(c.pendingResizes) > 0 && c.pendingResizes[0].offset <= 0 {
+			r := c.pendingResizes[0]
+			c.pendingResizes = c.pendingResizes[1:]
+			c.appliedCols, c.appliedRows = r.cols, r.rows
+			readyAfter = append(readyAfter, r)
+		}
+		var shouldResume bool
+		if c.paused && len(c.buf) <= pauseLowWatermark {
+			c.paused = false
+			shouldResume = true
+		}
+		c.mu.Unlock()
+
+		if shouldResume && c.sender != nil {
+			_ = c.sender.SendSetOutputPaused(c.streamID.Load(), false)
+		}
+		if len(readyAfter) > 0 && onResize != nil {
+			// Apply resize boundary right after returning this pre-resize slice?
+			// Wait: caller processes returned p[:n] AFTER Read returns, so push readyAfter back at offset 0
+			// to fire at the start of the NEXT Read() call after caller has fed p[:n] into libghostty-vt!
+			c.mu.Lock()
+			c.pendingResizes = append(readyAfter, c.pendingResizes...)
+			c.cond.Signal()
+			c.mu.Unlock()
+		}
+		return n, nil
 	}
-	return n, nil
 }
 
 // Write queues user keystrokes for InputAck-tracked delivery over terminal.multiplex.
@@ -459,7 +547,22 @@ func (c *OrcadTermConn) Resize(cols, rows int) error {
 		c.mu.Unlock()
 		return nil
 	}
+	// Suppress spurious SIGWINCH when only font pixel metrics (cellW/cellH) changed without changing grid cols×rows.
+	if c.lastCols == cols && c.lastRows == rows {
+		c.mu.Unlock()
+		return nil
+	}
 	c.lastCols, c.lastRows = cols, rows
+	if c.seenFirstSnap && c.onResize != nil {
+		// Apply the resize in the reader after all earlier output has been fed
+		// to the terminal, but before any redraw caused by this request.
+		c.pendingResizes = append(c.pendingResizes, pendingResize{
+			offset: len(c.buf),
+			cols:   cols,
+			rows:   rows,
+		})
+		c.cond.Signal()
+	}
 	c.mu.Unlock()
 
 	if c.sender != nil {
@@ -486,19 +589,20 @@ func (c *OrcadTermConn) ClaimDesktopViewport(fallbackCols, fallbackRows int) (in
 	c.mobileRows = 0
 	if cols > 0 && rows > 0 {
 		c.lastCols, c.lastRows = cols, rows
+		c.appliedCols, c.appliedRows = cols, rows
 	}
 	onResize := c.onResize
 	notify := c.onMobileState
 	c.mu.Unlock()
 
 	if cols > 0 && rows > 0 {
+		if onResize != nil {
+			onResize(cols, rows)
+		}
 		if c.sender != nil {
 			sid := c.streamID.Load()
 			_ = c.sender.SendClaimViewport(sid, cols, rows)
 			_ = c.sender.SendResize(sid, cols, rows)
-		}
-		if onResize != nil {
-			onResize(cols, rows)
 		}
 	}
 	if notify != nil {

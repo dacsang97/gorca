@@ -1,13 +1,14 @@
 package sidebar
 
 import (
-	"fmt"
+	"path/filepath"
 	"runtime"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -49,91 +50,53 @@ type Callbacks struct {
 	OnOpenSettings    func()
 }
 
-// Render builds the Herdr-inspired left sidebar on the outer chrome surface:
-//   - Top traffic-light strip (macOS) + collapse toggle
-//   - "Search or run   ⌘K" command pill
-//   - 1:1 resizable split: Spaces (Projects/Worktrees) on top, Agents on bottom
-//   - Compact 36px footer: machine/runtime status pill + Pair QR + Settings gear
+// Render builds GOrca's Herdr × Lobe left chrome sidebar:
+//   - Unified 46px top window-drag bar (aligned 1:1 with workspace tabstrip)
+//   - "Search or run…  ⌘K" command trigger pill
+//   - Resizable vertical split: Spaces (with monogram avatars) & Agents (by urgency or space)
+//   - Compact 36px footer: machine/runtime selector + Pair Mobile QR + Settings
 func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, collapsed bool, cb Callbacks) {
 	p := cb.Palette
 	if collapsed {
-		// Compact icon rail (76px on macOS to clear traffic lights cleanly, 44px elsewhere)
-		railW := float32(44)
-		topPad := float32(10)
-		if runtime.GOOS == "darwin" {
-			railW = 72
-			topPad = 40
-		}
-		ui.Column(c).Width(railW).FillHeight().Background(p.BgSidebar).PaddingTop(topPad).PaddingX(8).PaddingBottom(8).Gap(6).Children(func() {
-			if railIconBtn(c, "»", p) && cb.OnToggleCollapse != nil {
-				cb.OnToggleCollapse()
-			}
-			if railIconBtn(c, "+", p) && cb.OnBrowseProject != nil {
-				cb.OnBrowseProject()
-			}
-			if railIconBtn(c, "⌘", p) && cb.OnOpenPalette != nil {
-				cb.OnOpenPalette()
-			}
-			ui.Box(c).FillHeight()
-			if railIconBtn(c, "⊞", p) && cb.OnOpenPairing != nil {
-				cb.OnOpenPairing()
-			}
-			if railIconBtn(c, "⚙", p) && cb.OnOpenSettings != nil {
-				cb.OnOpenSettings()
-			}
-		})
+		renderCollapsedRail(c, snap, p, cb)
 		return
 	}
 
 	ui.Column(c).Fill().Background(p.BgSidebar).Children(func() {
-		// 1. Top drag header row (44px): macOS traffic-light clearance on left, collapse button on right
+		// 1. Unified 46px top drag bar (clears macOS traffic lights cleanly)
 		leftPad := float32(12)
 		if runtime.GOOS == "darwin" {
 			leftPad = 76
 		}
-		ui.Row(c).FillWidth().Height(44).PaddingLeft(leftPad).PaddingRight(10).Gap(6).DragWindow().Children(func() {
-			ui.Box(c).FillWidth()
-			colBtn := ui.ButtonBase(c).Width(26).Height(26).Radius(6)
-			if colBtn.Hovered() {
-				colBtn.Background(p.BgHover)
+		ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(leftPad).PaddingRight(8).
+			Gap(8).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
+			if runtime.GOOS != "darwin" {
+				if logo := icons.BrandLogo(); logo != nil {
+					ui.Image(c, logo).Size(18, 18).Shrink(0)
+				}
+				ui.Text(c, "GOrca").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
 			}
-			colBtn.Children(func() {
-				ui.Row(c).Fill().PaddingX(6).PaddingY(6).Children(func() {
-					ui.Icon(c, icons.SidebarLeft).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
-				})
-			})
-			if colBtn.Clicked() && cb.OnToggleCollapse != nil {
+			ui.Box(c).FillWidth()
+			if uikit.ActionIcon(c, icons.PanelLeftClose, p, uikit.ActionIconProps{
+				BoxSize:   26,
+				GlyphSize: 15,
+				Title:     "Toggle sidebar",
+				Tooltip:   "Fold sidebar (⌘B)",
+			}).Clicked() && cb.OnToggleCollapse != nil {
 				cb.OnToggleCollapse()
 			}
 		})
 
-		// 2. "Search or run   ⌘K" pill directly under top bar (Herdr signature)
-		ui.Box(c).FillWidth().PaddingX(10).PaddingBottom(8).Children(func() {
-			searchPill := ui.ButtonBase(c).
-				FillWidth().
-				Height(30).
-				PaddingX(10).
-				Radius(7).
-				Background(p.BgSurface).
-				Border(1, p.BorderSubtle)
-			if searchPill.Hovered() {
-				searchPill.Background(p.BgSurfaceAlt)
-			}
-			searchPill.Children(func() {
-				ui.Row(c).Fill().Gap(6).Children(func() {
-					ui.Icon(c, icons.Search).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
-					ui.Text(c, "Search or run…").FontSize(12).TextColor(p.TextMuted).SingleLine().FillWidth()
-					ui.Text(c, "⌘K").FontSize(10).FontWeight(600).TextColor(p.TextMuted)
-				})
-			})
-			if searchPill.Clicked() && cb.OnOpenPalette != nil {
+		// 2. "Search or run…  ⌘K" command pill
+		ui.Box(c).FillWidth().PaddingX(10).PaddingBottom(6).Shrink(0).Children(func() {
+			if uikit.SearchTrigger(c, "Search or run…", "mod+k", p).Clicked() && cb.OnOpenPalette != nil {
 				cb.OnOpenPalette()
 			}
 		})
 
-		// 3. Vertically split Spaces & Agents lists (MinHeight(0) + Grow(1) ensures it never pushes the footer off-screen)
+		// 3. Vertically split Spaces & Agents lists
 		c.Key("gorca-sidebar-split")
-		sp := ui.SplitVertical(c, splitY,
+		sp := p.PaneSplit(c, ui.SplitVertical, splitY,
 			func() { renderProjectsSection(c, s, snap, cb) },
 			func() { renderAgentsSection(c, s, snap, cb) },
 		).SplitLimits(ui.SplitLimits{FirstMin: 120, SecondMin: 110}).FillWidth().Grow(1).MinHeight(0).Clip()
@@ -141,52 +104,159 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 			cb.OnSplitChanged()
 		}
 
-		// 4. Compact 36px footer: host/runtime pill on left, Pair QR + Settings on right
+		// 4. Compact 36px footer
 		theme.HDivider(c, p.BorderSubtle)
 		renderSidebarFooter(c, snap, p, cb)
 	})
 
-	if s.NewWorktreeOpen {
-		ui.Modal(c, &s.NewWorktreeOpen, func() {
-			ui.Column(c).
-				Width(420).
-				Padding(18).
-				Gap(12).
-				Background(p.BgSurface).
-				Border(1, p.BorderStrong).
-				Radius(10).
-				Children(func() {
-					ui.Text(c, "New Worktree").FontSize(15).FontWeight(600).TextColor(p.TextPrimary)
-					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						ui.Text(c, "Branch / worktree name").FontSize(11).TextColor(p.TextSecondary)
-						ui.TextInput(c, &s.NewWorktreeName).Placeholder("feat/my-task").FillWidth()
-					})
-					ui.Column(c).FillWidth().Gap(4).Children(func() {
-						ui.Text(c, "Base branch (optional)").FontSize(11).TextColor(p.TextSecondary)
-						ui.TextInput(c, &s.NewWorktreeBase).Placeholder("main").FillWidth()
-					})
-					ui.Row(c).Gap(8).Children(func() {
-						ui.Box(c).FillWidth()
-						if ui.Button(c, "Cancel").Clicked() {
-							s.NewWorktreeOpen = false
-						}
-						if ui.PrimaryButton(c, "Create Worktree").Clicked() {
-							if strings.TrimSpace(s.NewWorktreeName) != "" && cb.OnCreateWorktree != nil {
-								cb.OnCreateWorktree(s.NewWorktreeRepo, strings.TrimSpace(s.NewWorktreeName), strings.TrimSpace(s.NewWorktreeBase))
-							}
-							s.NewWorktreeName = ""
-							s.NewWorktreeBase = ""
-							s.NewWorktreeOpen = false
-						}
-					})
-				})
+	trimmedName := strings.TrimSpace(s.NewWorktreeName)
+	if uikit.Modal(c, &s.NewWorktreeOpen, p, uikit.ModalProps{
+		Title:      "New Worktree",
+		Subtitle:   "Create a linked git worktree in this repository.",
+		Width:      420,
+		OkText:     "Create Worktree",
+		OkDisabled: trimmedName == "",
+	}, func() {
+		uikit.Field(c, "Branch / worktree name", "", "", p, func() {
+			uikit.Input(c, &s.NewWorktreeName, p, uikit.InputProps{
+				Label:       "Branch / worktree name",
+				Placeholder: "feat/my-task",
+				Prefix:      icons.Branch,
+			})
 		})
+		uikit.Field(c, "Base branch (optional)", "Defaults to the repository's default branch when left blank.", "", p, func() {
+			uikit.Input(c, &s.NewWorktreeBase, p, uikit.InputProps{
+				Label:       "Base branch",
+				Placeholder: "main",
+			})
+		})
+	}) {
+		if trimmedName != "" && cb.OnCreateWorktree != nil {
+			cb.OnCreateWorktree(s.NewWorktreeRepo, trimmedName, strings.TrimSpace(s.NewWorktreeBase))
+		}
+		s.NewWorktreeName = ""
+		s.NewWorktreeBase = ""
+		s.NewWorktreeOpen = false
 	}
 }
 
+func renderCollapsedRail(c *ui.Context, snap state.Snapshot, p theme.Palette, cb Callbacks) {
+	railW := float32(48)
+	topPad := float32(10)
+	if runtime.GOOS == "darwin" {
+		railW = 72
+		topPad = theme.HeaderH
+	}
+
+	ui.Column(c).Width(railW).FillHeight().Shrink(0).Background(p.BgSidebar).
+		PaddingTop(topPad).PaddingX(6).PaddingBottom(8).Gap(4).AlignItems(ui.Center).Children(func() {
+		if uikit.ActionIcon(c, icons.PanelLeftOpen, p, uikit.ActionIconProps{
+			BoxSize:      30,
+			GlyphSize:    15,
+			Title:        "Expand sidebar",
+			Tooltip:      "Expand sidebar (⌘B)",
+			TooltipRight: true,
+		}).Clicked() && cb.OnToggleCollapse != nil {
+			cb.OnToggleCollapse()
+		}
+		if uikit.ActionIcon(c, icons.Search, p, uikit.ActionIconProps{
+			BoxSize:      30,
+			GlyphSize:    15,
+			Title:        "Command Palette",
+			Tooltip:      "Search or run (⌘K)",
+			TooltipRight: true,
+		}).Clicked() && cb.OnOpenPalette != nil {
+			cb.OnOpenPalette()
+		}
+		if uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{
+			BoxSize:      30,
+			GlyphSize:    15,
+			Title:        "Open Project Folder",
+			Tooltip:      "Open project folder (⌘O)",
+			TooltipRight: true,
+		}).Clicked() && cb.OnBrowseProject != nil {
+			cb.OnBrowseProject()
+		}
+
+		// Compact Space quick-jump avatars (Herdr rail style)
+		rows := buildProjectRows(snap)
+		shown := 0
+		if len(rows) > 0 {
+			ui.Box(c).Width(24).Height(1).Margin(3, 0).Background(p.BorderSubtle)
+		}
+		for _, r := range rows {
+			if r.isHeader || r.isNestedWT || r.worktree.ID == "" {
+				continue
+			}
+			if shown >= 7 {
+				break
+			}
+			shown++
+			wt := r.worktree
+			title := wt.Name
+			if r.project.Name != "" {
+				title = r.project.Name
+			} else if title == "" && wt.Path != "" {
+				title = filepath.Base(wt.Path)
+			}
+			c.Key("rail-wt:" + wt.ID)
+			btn := ui.ButtonBase(c).Size(32, 30).Radius(theme.RadiusSM).
+				AlignItems(ui.Center).Justify(ui.Center).
+				Label(title).Description(title).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+			ui.TooltipBase(c, btn, func(tipEl ui.Element) {
+				tipEl.AttachTo(btn, ui.AnchorEnd, ui.AnchorStart).MarginStart(6).
+					Padding(4, 8).Radius(theme.RadiusSM).
+					Background(p.BgElevated).TextColor(p.TextPrimary)
+				p.Elevate(tipEl, theme.ElevationTooltip)
+				tipEl.Children(func() {
+					ui.Text(c, title).FontSize(theme.FontXS + 0.5).TextColor(p.TextPrimary).SingleLine()
+				})
+			})
+			if wt.Active {
+				btn.Background(p.BgActive)
+			} else if btn.Hovered() || btn.Focused() {
+				btn.Background(p.BgHover)
+			}
+			btn.Children(func() {
+				uikit.SpaceAvatar(c, title, r.colorIdx, 18)
+				if wt.RolledUrgency != state.UrgencyIdle {
+					ui.Box(c).Absolute().Top(3).Right(3).Size(6, 6).
+						Radius(theme.RadiusPill).Background(p.UrgencyColor(wt.RolledUrgency))
+				}
+			})
+			if btn.Clicked() && cb.OnSelectWorktree != nil {
+				cb.OnSelectWorktree(wt.ID)
+			}
+		}
+
+		ui.Box(c).FillHeight()
+
+		if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
+			BoxSize:      30,
+			GlyphSize:    15,
+			Title:        "Pair Orca Mobile",
+			BadgeCount:   snap.Runtime.PairedMobiles,
+			TooltipRight: true,
+		}).Clicked() && cb.OnOpenPairing != nil {
+			cb.OnOpenPairing()
+		}
+		if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
+			BoxSize:      30,
+			GlyphSize:    15,
+			Title:        "Open Settings",
+			Tooltip:      "Settings (⌘,)",
+			TooltipRight: true,
+		}).Clicked() && cb.OnOpenSettings != nil {
+			cb.OnOpenSettings()
+		}
+	})
+}
+
 func renderSidebarFooter(c *ui.Context, snap state.Snapshot, p theme.Palette, cb Callbacks) {
-	ui.Row(c).FillWidth().Height(36).PaddingX(8).Gap(4).Background(p.BgSidebar).Children(func() {
+	ui.Row(c).FillWidth().Height(theme.FooterH).PaddingX(8).Gap(4).
+		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar).Children(func() {
 		dotCol := p.Danger
+		hostIcon := icons.Desktop
 		hostLabel := "Connecting…"
 		if snap.Runtime.Connected {
 			dotCol = p.Success
@@ -195,28 +265,35 @@ func renderSidebarFooter(c *ui.Context, snap state.Snapshot, p theme.Palette, cb
 				hostLabel = "This computer"
 			case "ssh":
 				hostLabel = "SSH hosts"
+				hostIcon = icons.Server
 			case "wsl":
 				hostLabel = "WSL distros"
+				hostIcon = icons.Server
 			default:
 				hostLabel = "This computer"
 			}
 			if snap.Runtime.BindMode == "paired" {
 				hostLabel = snap.Runtime.BindHost
+				hostIcon = icons.Server
 			}
 		} else if snap.Runtime.LastError != "" {
 			hostLabel = "orcad offline"
 		}
 
-		hostBtn := ui.ButtonBase(c).PaddingX(7).PaddingY(4).Radius(6)
-		if hostBtn.Hovered() {
+		hostBtn := ui.ButtonBase(c).Height(28).PaddingX(8).Radius(theme.RadiusSM).
+			AlignItems(ui.Center).Label(hostLabel).Tooltip("Filter spaces by machine").
+			Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+		if hostBtn.Hovered() || hostBtn.Focused() {
 			hostBtn.Background(p.BgHover)
 		}
 		hostBtn.Children(func() {
-			ui.Row(c).Gap(6).Children(func() {
-				ui.Box(c).Width(7).Height(7).Radius(4).Background(dotCol)
-				ui.Text(c, hostLabel).FontSize(11).FontWeight(500).TextColor(p.TextSecondary).SingleLine()
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(dotCol)
+				ui.Icon(c, hostIcon).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
+				ui.Text(c, hostLabel).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
+					TextColor(p.TextSecondary).SingleLine().MaxWidth(136).Ellipsis("…")
 				if snap.Runtime.Connected {
-					ui.Text(c, "▾").FontSize(10).TextColor(p.TextMuted)
+					ui.Icon(c, icons.ChevronDown).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
 				}
 			})
 		})
@@ -230,48 +307,22 @@ func renderSidebarFooter(c *ui.Context, snap state.Snapshot, p theme.Palette, cb
 
 		ui.Box(c).FillWidth()
 
-		// Mobile Pair QR icon button
-		pairBtn := ui.ButtonBase(c).PaddingX(6).PaddingY(5).Radius(6)
-		if pairBtn.Hovered() {
-			pairBtn.Background(p.BgHover)
-		}
-		pairBtn.Children(func() {
-			ui.Row(c).Gap(4).Children(func() {
-				ui.Icon(c, icons.Desktop).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-				if snap.Runtime.PairedMobiles > 0 {
-					ui.Text(c, fmt.Sprintf("%d", snap.Runtime.PairedMobiles)).FontSize(10.5).TextColor(p.TextMuted)
-				}
-			})
-		})
-		if pairBtn.Clicked() && cb.OnOpenPairing != nil {
+		if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
+			BoxSize:    28,
+			GlyphSize:  14,
+			Title:      "Pair Orca Mobile",
+			BadgeCount: snap.Runtime.PairedMobiles,
+		}).Clicked() && cb.OnOpenPairing != nil {
 			cb.OnOpenPairing()
 		}
 
-		// Settings gear icon button
-		gearBtn := ui.ButtonBase(c).PaddingX(6).PaddingY(5).Radius(6)
-		if gearBtn.Hovered() {
-			gearBtn.Background(p.BgHover)
-		}
-		gearBtn.Children(func() {
-			ui.Icon(c, icons.Gear).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-		})
-		if gearBtn.Clicked() && cb.OnOpenSettings != nil {
+		if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
+			BoxSize:   28,
+			GlyphSize: 14,
+			Title:     "Open Settings",
+			Tooltip:   "Settings (⌘,)",
+		}).Clicked() && cb.OnOpenSettings != nil {
 			cb.OnOpenSettings()
 		}
 	})
-}
-
-func railIconBtn(c *ui.Context, glyph string, p theme.Palette) bool {
-	b := ui.ButtonBase(c).FillWidth().Height(28).Radius(6)
-	if b.Hovered() {
-		b.Background(p.BgHover)
-	}
-	b.Children(func() {
-		ui.Row(c).Fill().PaddingX(6).PaddingY(4).Children(func() {
-			ui.Box(c).FillWidth()
-			ui.Text(c, glyph).FontSize(13).TextColor(p.TextSecondary)
-			ui.Box(c).FillWidth()
-		})
-	})
-	return b.Clicked()
 }

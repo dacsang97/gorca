@@ -1,0 +1,99 @@
+package uikit
+
+import (
+	"testing"
+
+	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestUIKitPrimitivesRenderAndInteractInDarkAndLight(t *testing.T) {
+	for _, pal := range []theme.Palette{theme.Dark, theme.Light} {
+		segIdx := 0
+		swOn := false
+		chk := false
+		inpVal := ""
+		modalOpen := true
+		expanded := false
+		fontVal := 13
+		confirmed := false
+		closed := false
+
+		tester := ui.NewTester(func(c *ui.Context) {
+			c.SetTheme(pal.UITheme())
+			ui.Column(c).Fill().Padding(16).Gap(10).Background(pal.BgPanel).Children(func() {
+				Toolbar(c, pal, func() {
+					ActionIcon(c, icons.Plus, pal, ActionIconProps{Title: "Quick add"})
+					Segmented(c, &segIdx, []string{"Split", "Unified"}, pal, SegmentedProps{})
+				})
+				SectionGroup(c, "Preferences", "Configure appearance and behavior.", pal, func() {
+					SettingRow(c, "Account guard", "Restrict inbound connections.", icons.Shield, pal, func() {
+						Switch(c, &swOn, pal, SwitchProps{Label: "Account guard", ShowState: true})
+					})
+					theme.HDivider(c, pal.BorderSubtle)
+					SettingRow(c, "Font size", "", nil, pal, func() {
+						dec, inc := Stepper(c, "13 pt", "Decrease font", "Increase font", fontVal > 10, fontVal < 24, pal)
+						if dec {
+							fontVal--
+						}
+						if inc {
+							fontVal++
+						}
+					})
+				})
+				Checkbox(c, &chk, "Transfer continuity credentials", false, pal)
+				Field(c, "Workspace name", "Lowercase slug", "", pal, func() {
+					Input(c, &inpVal, pal, InputProps{Label: "Workspace name", Placeholder: "my-space", Clearable: true})
+				})
+				SpaceAvatar(c, "gorca", 0, 18)
+				AgentStatus(c, state.UrgencyWorking, false, pal)
+				AgentStatus(c, state.UrgencyBlocked, false, pal)
+				CollapsibleCard(c, "Tool: go test", "Done", ToneSuccess, &expanded, pal, nil, func() {
+					ui.Text(c, "ok ./internal/ui/uikit")
+				})
+				Alert(c, "Runtime notice", pal, AlertProps{Tone: ToneWarning, Description: "Restart required."})
+			})
+			if Modal(c, &modalOpen, pal, ModalProps{
+				Title:   "Confirm Action",
+				OkText:  "Apply",
+				OnClose: func() { closed = true },
+			}, func() {
+				ui.Text(c, "Proceed with workspace setup?")
+			}) {
+				confirmed = true
+				modalOpen = false
+			}
+		}, 900, 760)
+		tester.Frame()
+
+		if err := tester.Click("Apply"); err != nil || !confirmed || modalOpen {
+			t.Fatalf("modal primary action failed (dark=%v): err=%v confirmed=%v open=%v", pal.IsDark, err, confirmed, modalOpen)
+		}
+		tester.Frame()
+
+		if err := tester.Click("Unified"); err != nil || segIdx != 1 {
+			t.Fatalf("segmented click failed (dark=%v): err=%v idx=%d", pal.IsDark, err, segIdx)
+		}
+		if err := tester.Click("Off"); err != nil || !swOn {
+			t.Fatalf("switch state click failed (dark=%v): err=%v sw=%v", pal.IsDark, err, swOn)
+		}
+		if err := tester.Click("Increase font"); err != nil || fontVal != 14 {
+			t.Fatalf("stepper increment failed (dark=%v): err=%v val=%d", pal.IsDark, err, fontVal)
+		}
+		if err := tester.Click("Transfer continuity credentials"); err != nil || !chk {
+			t.Fatalf("checkbox click failed (dark=%v): err=%v chk=%v", pal.IsDark, err, chk)
+		}
+		if err := tester.Click("Tool: go test"); err != nil || !expanded {
+			t.Fatalf("collapsible card click failed (dark=%v): err=%v", pal.IsDark, err)
+		}
+
+		// Reopen modal and dismiss via Close button -> must invoke OnClose
+		modalOpen = true
+		tester.Frame()
+		if err := tester.Click("Close"); err != nil || modalOpen || !closed {
+			t.Fatalf("modal close button failed (dark=%v): err=%v open=%v closed=%v", pal.IsDark, err, modalOpen, closed)
+		}
+	}
+}

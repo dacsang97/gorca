@@ -215,6 +215,7 @@ func main() {
 		ClearErr: func(handle string) {
 			termMgr.ClearError(handle)
 		},
+		SetFontSize: termMgr.SetFontSize,
 	})
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
@@ -320,6 +321,7 @@ func main() {
 		mygo.Theme.SetSource(mygo.ThemeDark)
 		titleStyle := mygo.TitleBarDefault
 		if runtime.GOOS == "darwin" {
+			app.InstallMacMenu()
 			titleStyle = mygo.TitleBarHiddenInset
 		}
 		w := mygo.NewWindow(mygo.WindowOptions{

@@ -654,9 +654,13 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 			return nil, errors.New("terminal session not found")
 		}
 		sess.mu.Lock()
+		unchanged := sess.cols == req.Cols && sess.rows == req.Rows
 		sess.cols = req.Cols
 		sess.rows = req.Rows
 		sess.mu.Unlock()
+		if unchanged {
+			return map[string]any{}, nil
+		}
 		sess.vt.Resize(int(req.Cols), int(req.Rows))
 		if err := w.bridge.Resize(ctx, sess.ptyID, req.Cols, req.Rows); err != nil {
 			return nil, err

@@ -3,8 +3,10 @@ package theme
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -16,54 +18,80 @@ const (
 	ModeSystem Mode = "system"
 )
 
-// Palette defines Gorca's Herdr-inspired "Sheet on Chrome" design tokens:
-// an outer darker chrome frame surrounding a crisp, rounded content sheet.
+// Palette defines GOrca's unified Herdr ("Sheet on Chrome") × Lobe ("Alpha Fill & Double-Shell")
+// design tokens across Dark ("Graphite") and Light ("Paper") appearances.
 type Palette struct {
 	IsDark bool
 
-	// Layered neutral surfaces (Chrome -> Sheet/Panel -> Popover/Surface -> Raised)
-	BgBase       ui.Color // main backdrop
-	BgChrome     ui.Color // outer window chrome, sidebar, tab bar backdrop
-	BgSidebar    ui.Color // sidebar surface (matches chrome for seamless framing)
-	BgPanel      ui.Color // floating content sheet (terminals, editor, chat, diff)
-	BgSurface    ui.Color // cards, inputs, search pills, modals
-	BgSurfaceAlt ui.Color // raised secondary controls, swatches
-	BgHover      ui.Color // subtle hover fill (~5% tint)
-	BgActive     ui.Color // selected row / active toggle (~9% tint)
-	BgBadge      ui.Color // neutral badge pill fill
+	// Layered neutral surfaces (Chrome -> Panel Sheet -> Surface -> SurfaceAlt / Elevated)
+	BgBase       ui.Color // base window canvas
+	BgChrome     ui.Color // outer window chrome, sidebar, workspace tab bar, recessed group tray
+	BgSidebar    ui.Color // left sidebar surface (matches chrome for seamless framing)
+	BgPanel      ui.Color // floating workspace sheet (terminals, editor, chat, diff, settings content)
+	BgSurface    ui.Color // cards, inputs, search pills, inner double-shell surfaces
+	BgSurfaceAlt ui.Color // raised secondary controls, steppers, code headers
+	BgElevated   ui.Color // floating modals, popovers, dropdown menus, tooltips, composer card
+	BgMask       ui.Color // clean translucent dialog backdrop
 
-	// Hairline borders & dividers (~9% subtle, ~15% strong)
-	BorderSubtle ui.Color
-	Border       ui.Color
-	BorderStrong ui.Color
-	BorderFocus  ui.Color
+	// Lobe 4-tier alpha fills (adapt seamlessly over chrome, sheet, or macOS vibrancy)
+	FillQuaternary ui.Color // ~1.8% light / ~2.5% dark: code blocks, subtle recessed fills
+	FillTertiary   ui.Color // ~3.8% light / ~5.5% dark: rest filled controls, list row hover, hotkeys
+	FillSecondary  ui.Color // ~7.0% light / ~9.5% dark: active list/nav row, hovered filled button
+	Fill           ui.Color // ~11.5% light / ~15% dark: pressed filled button, hovered off-switch
 
-	// Typography hierarchy
-	TextPrimary   ui.Color
-	TextSecondary ui.Color
-	TextMuted     ui.Color
+	// Interactive aliases preserved across codebase
+	BgHover  ui.Color // = FillTertiary
+	BgActive ui.Color // = FillSecondary
+	BgBadge  ui.Color // neutral badge / kbd fill
 
-	// Semantic accents & soft tints
+	// Hairline borders & dividers
+	Split        ui.Color // ultra-subtle internal row separator
+	BorderSubtle ui.Color // ~8.5% hairline card/panel divider
+	Border       ui.Color // ~12.5% default control outline
+	BorderStrong ui.Color // ~20% emphasized control outline
+	BorderFocus  ui.Color // keyboard focus border & ring
+
+	// Typography & icon ink hierarchy
+	TextPrimary     ui.Color // headings, primary body, active tab/nav ink
+	TextSecondary   ui.Color // labels, inactive nav/tabs, hovered action icons
+	TextMuted       ui.Color // descriptions, rest action icons, timestamps, breadcrumbs
+	TextPlaceholder ui.Color // input placeholders
+	TextDisabled    ui.Color // disabled text & icons
+
+	// Monochrome high-contrast Primary CTA (Herdr + Lobe signature: zero "blue button fatigue")
+	Solid       ui.Color // primary CTA rest fill
+	SolidHover  ui.Color // primary CTA hover fill
+	SolidActive ui.Color // primary CTA pressed fill
+	SolidText   ui.Color // primary CTA foreground
+
+	// Restrained brand accent (focus rings, active indicators, selection, links)
 	Accent      ui.Color
+	AccentHover ui.Color
 	AccentMuted ui.Color
 	AccentSoft  ui.Color
-	Solid       ui.Color // high-contrast primary CTA fill
-	SolidText   ui.Color // primary CTA foreground
-	Success     ui.Color
-	SuccessSoft ui.Color
-	Warning     ui.Color
-	WarningSoft ui.Color
-	Danger      ui.Color
-	DangerSoft  ui.Color
 
-	// Agent urgency tokens (Herdr graphite/paper semantics)
+	// Semantic status tokens (each with soft surface tint + subtle border)
+	Info          ui.Color
+	InfoSoft      ui.Color
+	InfoBorder    ui.Color
+	Success       ui.Color
+	SuccessSoft   ui.Color
+	SuccessBorder ui.Color
+	Warning       ui.Color
+	WarningSoft   ui.Color
+	WarningBorder ui.Color
+	Danger        ui.Color
+	DangerSoft    ui.Color
+	DangerBorder  ui.Color
+
+	// Herdr agent urgency tokens
 	UrgencyBlocked ui.Color
 	UrgencyDone    ui.Color
 	UrgencyWorking ui.Color
 	UrgencyIdle    ui.Color
 }
 
-// Dark mirrors Herdr's default "graphite" palette (#101114 chrome + #17191d floating sheet).
+// Dark mirrors Herdr's "Graphite" (#101114 chrome + #17191d floating sheet) enriched with Lobe alpha fills.
 var Dark = Palette{
 	IsDark: true,
 
@@ -71,40 +99,62 @@ var Dark = Palette{
 	BgChrome:     ui.Hex("#101114"),
 	BgSidebar:    ui.Hex("#101114"),
 	BgPanel:      ui.Hex("#17191d"),
-	BgSurface:    ui.Hex("#212328"),
-	BgSurfaceAlt: ui.Hex("#2b2e35"),
-	BgHover:      ui.RGBA(255, 255, 255, 0.055),
-	BgActive:     ui.RGBA(255, 255, 255, 0.095),
-	BgBadge:      ui.RGBA(255, 255, 255, 0.075),
+	BgSurface:    ui.Hex("#1e2026"),
+	BgSurfaceAlt: ui.Hex("#262931"),
+	BgElevated:   ui.Hex("#202329"),
+	BgMask:       ui.RGBA(8, 9, 12, 0.58),
 
+	FillQuaternary: ui.RGBA(255, 255, 255, 0.025),
+	FillTertiary:   ui.RGBA(255, 255, 255, 0.055),
+	FillSecondary:  ui.RGBA(255, 255, 255, 0.095),
+	Fill:           ui.RGBA(255, 255, 255, 0.15),
+
+	BgHover:  ui.RGBA(255, 255, 255, 0.055),
+	BgActive: ui.RGBA(255, 255, 255, 0.095),
+	BgBadge:  ui.RGBA(255, 255, 255, 0.07),
+
+	Split:        ui.RGBA(255, 255, 255, 0.06),
 	BorderSubtle: ui.RGBA(255, 255, 255, 0.085),
-	Border:       ui.RGBA(255, 255, 255, 0.12),
+	Border:       ui.RGBA(255, 255, 255, 0.125),
 	BorderStrong: ui.RGBA(255, 255, 255, 0.20),
 	BorderFocus:  ui.Hex("#96b2d7"),
 
-	TextPrimary:   ui.Hex("#eeeeef"),
-	TextSecondary: ui.Hex("#9a9ba0"),
-	TextMuted:     ui.Hex("#696a6f"),
+	TextPrimary:     ui.Hex("#eeeeef"),
+	TextSecondary:   ui.Hex("#a0a2a8"),
+	TextMuted:       ui.Hex("#6e7076"),
+	TextPlaceholder: ui.Hex("#5c5e65"),
+	TextDisabled:    ui.Hex("#4d4f56"),
+
+	Solid:       ui.Hex("#eeeeef"),
+	SolidHover:  ui.Hex("#ffffff"),
+	SolidActive: ui.Hex("#d4d5d9"),
+	SolidText:   ui.Hex("#101114"),
 
 	Accent:      ui.Hex("#96b2d7"),
+	AccentHover: ui.Hex("#aec5e3"),
 	AccentMuted: ui.Hex("#243347"),
 	AccentSoft:  ui.RGBA(150, 178, 215, 0.15),
-	Solid:       ui.Hex("#96b2d7"),
-	SolidText:   ui.Hex("#101114"),
-	Success:     ui.Hex("#52c480"),
-	SuccessSoft: ui.RGBA(82, 196, 128, 0.14),
-	Warning:     ui.Hex("#e5c07b"),
-	WarningSoft: ui.RGBA(229, 192, 123, 0.15),
-	Danger:      ui.Hex("#f0705f"),
-	DangerSoft:  ui.RGBA(240, 112, 95, 0.16),
+
+	Info:          ui.Hex("#76a8ff"),
+	InfoSoft:      ui.RGBA(118, 168, 255, 0.14),
+	InfoBorder:    ui.RGBA(118, 168, 255, 0.28),
+	Success:       ui.Hex("#52c480"),
+	SuccessSoft:   ui.RGBA(82, 196, 128, 0.14),
+	SuccessBorder: ui.RGBA(82, 196, 128, 0.28),
+	Warning:       ui.Hex("#e5c07b"),
+	WarningSoft:   ui.RGBA(229, 192, 123, 0.14),
+	WarningBorder: ui.RGBA(229, 192, 123, 0.28),
+	Danger:        ui.Hex("#f0705f"),
+	DangerSoft:    ui.RGBA(240, 112, 95, 0.15),
+	DangerBorder:  ui.RGBA(240, 112, 95, 0.30),
 
 	UrgencyBlocked: ui.Hex("#f0705f"),
 	UrgencyDone:    ui.Hex("#76a8ff"),
 	UrgencyWorking: ui.Hex("#e5c07b"),
-	UrgencyIdle:    ui.Hex("#696a6f"),
+	UrgencyIdle:    ui.Hex("#6e7076"),
 }
 
-// Light mirrors Herdr's "paper" palette (#f1f1ed chrome + #ffffff floating sheet).
+// Light mirrors Herdr's "Paper" (#f1f1ed stone chrome + #ffffff crisp sheet) enriched with Lobe alpha fills.
 var Light = Palette{
 	IsDark: false,
 
@@ -112,32 +162,54 @@ var Light = Palette{
 	BgChrome:     ui.Hex("#f1f1ed"),
 	BgSidebar:    ui.Hex("#f1f1ed"),
 	BgPanel:      ui.Hex("#ffffff"),
-	BgSurface:    ui.Hex("#f6f6f3"),
-	BgSurfaceAlt: ui.Hex("#eaeae5"),
-	BgHover:      ui.RGBA(0, 0, 0, 0.047),
-	BgActive:     ui.RGBA(0, 0, 0, 0.08),
-	BgBadge:      ui.RGBA(0, 0, 0, 0.06),
+	BgSurface:    ui.Hex("#f7f7f4"),
+	BgSurfaceAlt: ui.Hex("#ecece7"),
+	BgElevated:   ui.Hex("#ffffff"),
+	BgMask:       ui.RGBA(18, 19, 22, 0.34),
 
-	BorderSubtle: ui.RGBA(0, 0, 0, 0.09),
+	FillQuaternary: ui.RGBA(0, 0, 0, 0.02),
+	FillTertiary:   ui.RGBA(0, 0, 0, 0.042),
+	FillSecondary:  ui.RGBA(0, 0, 0, 0.075),
+	Fill:           ui.RGBA(0, 0, 0, 0.12),
+
+	BgHover:  ui.RGBA(0, 0, 0, 0.045),
+	BgActive: ui.RGBA(0, 0, 0, 0.08),
+	BgBadge:  ui.RGBA(0, 0, 0, 0.055),
+
+	Split:        ui.RGBA(0, 0, 0, 0.06),
+	BorderSubtle: ui.RGBA(0, 0, 0, 0.085),
 	Border:       ui.RGBA(0, 0, 0, 0.13),
 	BorderStrong: ui.RGBA(0, 0, 0, 0.22),
 	BorderFocus:  ui.Hex("#1f62d0"),
 
-	TextPrimary:   ui.Hex("#1b1b1e"),
-	TextSecondary: ui.Hex("#5f6066"),
-	TextMuted:     ui.Hex("#7f7f85"),
+	TextPrimary:     ui.Hex("#1b1b1e"),
+	TextSecondary:   ui.Hex("#5b5c62"),
+	TextMuted:       ui.Hex("#7e7f86"),
+	TextPlaceholder: ui.Hex("#9b9ca3"),
+	TextDisabled:    ui.Hex("#b2b3ba"),
+
+	Solid:       ui.Hex("#1b1b1e"),
+	SolidHover:  ui.Hex("#2f3036"),
+	SolidActive: ui.Hex("#0e0e11"),
+	SolidText:   ui.Hex("#ffffff"),
 
 	Accent:      ui.Hex("#1f62d0"),
+	AccentHover: ui.Hex("#1a53b4"),
 	AccentMuted: ui.Hex("#dbeafe"),
 	AccentSoft:  ui.RGBA(31, 98, 208, 0.10),
-	Solid:       ui.Hex("#1b1b1e"),
-	SolidText:   ui.Hex("#ffffff"),
-	Success:     ui.Hex("#1b8a5a"),
-	SuccessSoft: ui.RGBA(27, 138, 90, 0.10),
-	Warning:     ui.Hex("#9a6700"),
-	WarningSoft: ui.RGBA(154, 103, 0, 0.10),
-	Danger:      ui.Hex("#c93c2c"),
-	DangerSoft:  ui.RGBA(201, 60, 44, 0.12),
+
+	Info:          ui.Hex("#1f62d0"),
+	InfoSoft:      ui.RGBA(31, 98, 208, 0.09),
+	InfoBorder:    ui.RGBA(31, 98, 208, 0.22),
+	Success:       ui.Hex("#1b8a5a"),
+	SuccessSoft:   ui.RGBA(27, 138, 90, 0.10),
+	SuccessBorder: ui.RGBA(27, 138, 90, 0.22),
+	Warning:       ui.Hex("#9a6700"),
+	WarningSoft:   ui.RGBA(154, 103, 0, 0.10),
+	WarningBorder: ui.RGBA(154, 103, 0, 0.24),
+	Danger:        ui.Hex("#c93c2c"),
+	DangerSoft:    ui.RGBA(201, 60, 44, 0.10),
+	DangerBorder:  ui.RGBA(201, 60, 44, 0.24),
 
 	UrgencyBlocked: ui.Hex("#c93c2c"),
 	UrgencyDone:    ui.Hex("#2f6fe4"),
@@ -145,21 +217,36 @@ var Light = Palette{
 	UrgencyIdle:    ui.Hex("#8e8f96"),
 }
 
+// Herdr's 6 vivid space avatar colors (defaults/mods/spaces/main.js MARK).
 var spaceDotPalette = []ui.Color{
-	ui.Hex("#1b8a7e"), // teal
-	ui.Hex("#3f74d9"), // blue
-	ui.Hex("#c8653a"), // terracotta
-	ui.Hex("#7461e0"), // violet
-	ui.Hex("#2f8f55"), // emerald
-	ui.Hex("#c24f84"), // rose
+	ui.Hex("#22a99a"), // teal (ansi6)
+	ui.Hex("#5b8def"), // cobalt (ansi4)
+	ui.Hex("#e3814f"), // terracotta (ansi3)
+	ui.Hex("#8b7cf6"), // iris (ansi5)
+	ui.Hex("#3fae6a"), // emerald (ansi2)
+	ui.Hex("#d9649a"), // rose (ansi1)
 }
 
-// SpaceColor returns a deterministic Herdr-style space swatch color for index i.
+// SpaceColor returns a deterministic Herdr-style space avatar color for index i.
 func SpaceColor(i int) ui.Color {
 	if i < 0 {
 		i = -i
 	}
 	return spaceDotPalette[i%len(spaceDotPalette)]
+}
+
+// SpaceInitial extracts a clean uppercase initial for a Space monogram avatar.
+func SpaceInitial(name string) string {
+	cleaned := CleanDisplayText(name)
+	for _, r := range cleaned {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return string(unicode.ToUpper(r))
+		}
+	}
+	if r, _ := utf8.DecodeRuneInString(strings.TrimSpace(name)); r != utf8.RuneError && r > 0 {
+		return string(unicode.ToUpper(r))
+	}
+	return "S"
 }
 
 func ForMode(mode Mode, systemDark bool) Palette {
@@ -190,22 +277,25 @@ func (p Palette) UrgencyColor(u state.Urgency) ui.Color {
 }
 
 var (
-	darkUITheme  = buildUITheme(Dark)
-	lightUITheme = buildUITheme(Light)
+	darkUITheme  = buildUITheme(Dark, 0)
+	lightUITheme = buildUITheme(Light, 0)
+
+	termLightTheme = buildTerminalLightTheme()
+	termDarkTheme  = buildTerminalDarkTheme()
 )
 
-func buildUITheme(p Palette) *ui.Theme {
+func buildUITheme(p Palette, fontSize float32) *ui.Theme {
 	var t *ui.Theme
 	if p.IsDark {
 		t = ui.DarkTheme()
-		t.AccentHover = ui.Hex("#a9c2e3")
-		t.AccentPressed = ui.Hex("#7d9cc7")
-		t.AccentText = ui.Hex("#101114")
+		t.InactiveAccent = ui.Hex("#3a4454")
+		t.Inverse = ui.Hex("#f4f4f6")
+		t.InverseText = ui.Hex("#141518")
 	} else {
 		t = ui.LightTheme()
-		t.AccentHover = ui.Hex("#1a55b8")
-		t.AccentPressed = ui.Hex("#154699")
-		t.AccentText = ui.Hex("#ffffff")
+		t.InactiveAccent = ui.Hex("#5f6b7c")
+		t.Inverse = ui.Hex("#1b1b1e")
+		t.InverseText = ui.Hex("#f8f8f8")
 	}
 	t.Dark = p.IsDark
 	t.Background = p.BgPanel
@@ -215,22 +305,68 @@ func buildUITheme(p Palette) *ui.Theme {
 	t.Border = p.Border
 	t.Text = p.TextPrimary
 	t.TextMuted = p.TextMuted
-	t.Accent = p.Accent
-	t.InactiveAccent = p.BgSurfaceAlt
+	t.Accent = p.Solid
+	t.AccentHover = p.SolidHover
+	t.AccentPressed = p.SolidActive
+	t.AccentText = p.SolidText
 	t.Danger = p.Danger
 	t.Warning = p.Warning
 	t.Success = p.Success
 	t.Selection = p.AccentMuted
-	t.Focus = p.Accent
-	t.Inverse = p.BgSurfaceAlt
-	t.InverseText = p.TextPrimary
-	t.Radius = 7
+	t.Focus = p.BorderFocus
+	t.FocusRingWidth = 2
+	t.FocusRingOffset = 1
+	t.Radius = RadiusSM
+	t.Scrollbar = p.FillSecondary
+	t.ScrollbarWidth = 6
+	if fontSize >= 10 && fontSize <= 28 {
+		t.FontSize = fontSize
+	}
 	return t
 }
 
-// UITheme returns the matching MyGo *ui.Theme so every built-in widget
-// (Button, PrimaryButton, TextInput, TextAreaBuffer, Modal, Command Palette, Editor, DiffView, Scrollbar)
-// strictly follows Gorca's Dark / Light appearance instead of defaulting to LightTheme.
+// PaneSplit renders a MyGo split whose divider keeps its border color on hover
+// and drag, matching Herdr's chrome dividers. MyGo paints both states with the
+// theme Accent, which is the near-black solid control color here, so the
+// divider builds against a copy of the theme with Accent pinned to Border;
+// each pane keeps the real theme.
+func (p Palette) PaneSplit(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
+	return p.themedSplit(c, build, size, first, second, c.Theme().Border)
+}
+
+// PaneSplitFlush is PaneSplit for flush splits (SplitGap(0)) that paint no
+// divider line at all: the accent is transparent, so neither hover nor drag
+// draws the streak MyGo would otherwise paint inside the grip.
+func (p Palette) PaneSplitFlush(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
+	return p.themedSplit(c, build, size, first, second, ui.Transparent)
+}
+
+// PaneSplitAccent is PaneSplit with a muted accent on the hovered or dragged
+// divider, matching Herdr's sidebar-lists divider (hover/active: accent).
+func (p Palette) PaneSplitAccent(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
+	return p.themedSplit(c, build, size, first, second, p.Accent.Alpha(0.45))
+}
+
+func (p Palette) themedSplit(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func(), dividerAccent ui.Color) ui.Element {
+	base := c.Theme()
+	divider := *base
+	// MyGo uses Accent for both the hovered and dragged line.
+	divider.Accent = dividerAccent
+	c.SetTheme(&divider)
+	defer c.SetTheme(base)
+
+	pane := func(render func()) func() {
+		return func() {
+			c.SetTheme(base)
+			defer c.SetTheme(&divider)
+			render()
+		}
+	}
+	return build(c, size, pane(first), pane(second))
+}
+
+// UITheme returns the matching MyGo *ui.Theme so built-in widgets
+// (Command Palette, Editor, DiffView, Toast, Menus, Scrollbars) strictly follow GOrca's tokens.
 func (p Palette) UITheme() *ui.Theme {
 	if p.IsDark {
 		return darkUITheme
@@ -238,14 +374,60 @@ func (p Palette) UITheme() *ui.Theme {
 	return lightUITheme
 }
 
+// UIThemeForCode returns a *ui.Theme with the user's configured Editor/Diff font size applied.
+func (p Palette) UIThemeForCode(fontSize int) *ui.Theme {
+	if fontSize <= 0 || fontSize == 13 {
+		return p.UITheme()
+	}
+	return buildUITheme(p, float32(fontSize))
+}
+
+// TerminalThemes returns Herdr's exact Paper (Light) and Graphite (Dark) 16-color ANSI terminal themes
+// with Background matched seamlessly to BgPanel (#ffffff / #17191d).
+func TerminalThemes() (light, dark *terminal.Theme) {
+	return termLightTheme, termDarkTheme
+}
+
+func buildTerminalDarkTheme() *terminal.Theme {
+	return &terminal.Theme{
+		Background: ui.Hex("#17191d"),
+		Foreground: ui.Hex("#d2d4d9"),
+		Selection:  ui.Hex("#394454"),
+		Cursor:     ui.Hex("#d2d4d9"),
+		CursorText: ui.Hex("#17191d"),
+		Palette: [16]ui.Color{
+			ui.Hex("#45484f"), ui.Hex("#dc8c95"), ui.Hex("#a6bd91"), ui.Hex("#d8be87"),
+			ui.Hex("#96b2d7"), ui.Hex("#b5a2ce"), ui.Hex("#8cbdc3"), ui.Hex("#d2d4d9"),
+			ui.Hex("#818793"), ui.Hex("#f0a5ad"), ui.Hex("#bad5a2"), ui.Hex("#ead2a1"),
+			ui.Hex("#b0cbef"), ui.Hex("#cbb7e6"), ui.Hex("#a4d5db"), ui.Hex("#f0f0f2"),
+		},
+	}
+}
+
+func buildTerminalLightTheme() *terminal.Theme {
+	return &terminal.Theme{
+		Background: ui.Hex("#ffffff"),
+		Foreground: ui.Hex("#25272c"),
+		Selection:  ui.Hex("#cfdcf5"),
+		Cursor:     ui.Hex("#25272c"),
+		CursorText: ui.Hex("#ffffff"),
+		Palette: [16]ui.Color{
+			ui.Hex("#25272c"), ui.Hex("#c62a2a"), ui.Hex("#1a7f37"), ui.Hex("#8f5d00"),
+			ui.Hex("#1f62d0"), ui.Hex("#7a45c8"), ui.Hex("#0f6f74"), ui.Hex("#5f6068"),
+			ui.Hex("#7b7e87"), ui.Hex("#d1242f"), ui.Hex("#1f883d"), ui.Hex("#9a6700"),
+			ui.Hex("#0969da"), ui.Hex("#8250df"), ui.Hex("#1b7c83"), ui.Hex("#111214"),
+		},
+	}
+}
+
 // HDivider draws a crisp 1px horizontal hairline divider.
 func HDivider(c *ui.Context, col ui.Color) {
-	ui.Box(c).FillWidth().Height(1).Background(col)
+	ui.Box(c).FillWidth().Height(1).Shrink(0).Background(col)
 }
 
 // VDivider draws a crisp 1px vertical hairline divider.
 func VDivider(c *ui.Context, col ui.Color) {
-	ui.Box(c).Width(1).FillHeight().Background(col)
+	ui.Box(c).Width(1).FillHeight().Shrink(0).Background(col)
 }
 
 // CleanDisplayText strips Nerd Font Private Use Area glyphs, pictographs, variation selectors,

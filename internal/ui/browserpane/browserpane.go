@@ -3,8 +3,10 @@ package browserpane
 import (
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -151,7 +153,6 @@ func normalizeInputURL(raw string) string {
 		return safe
 	}
 	lower := strings.ToLower(s)
-	// Reject any other explicit URI scheme (`javascript:`, `file:`, `data:`, `about:srcdoc`, etc.).
 	if idx := strings.IndexByte(s, ':'); idx >= 0 {
 		hostPart := lower[:idx]
 		portPart := s[idx+1:]
@@ -168,16 +169,18 @@ func normalizeInputURL(raw string) string {
 func Render(c *ui.Context, st *State, cb Callbacks) {
 	p := cb.Palette
 	if st == nil {
-		ui.Column(c).Fill().Padding(24).Background(p.BgPanel).Children(func() {
-			ui.Text(c, "Loading browser tab…").FontSize(12).TextColor(p.TextMuted)
+		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Background(p.BgPanel).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				uikit.Spinner(c, 14, p.TextMuted)
+				ui.Text(c, "Loading browser tab…").FontSize(theme.FontSM).TextColor(p.TextMuted)
+			})
 		})
 		return
 	}
 
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		// Multi-page strip when multiple saved pages exist in this BrowserWorkspace
 		if len(st.Pages) > 1 {
-			ui.Row(c).FillWidth().Height(30).PaddingX(10).Gap(6).Background(p.BgSurface).Children(func() {
+			ui.Row(c).FillWidth().Height(30).PaddingX(10).Gap(5).AlignItems(ui.Center).Background(p.BgPanel).Children(func() {
 				for _, pg := range st.Pages {
 					page := pg
 					active := page.ID == st.ActivePageID
@@ -188,16 +191,14 @@ func Render(c *ui.Context, st *State, cb Callbacks) {
 					if lbl == "" {
 						lbl = page.DocFilePath
 					}
-					btn := ui.ButtonBase(c).Height(22).PaddingX(8).Radius(5)
+					variant := uikit.BtnGhost
 					if active {
-						btn.Background(p.BgActive)
-					} else if btn.Hovered() {
-						btn.Background(p.BgHover)
+						variant = uikit.BtnFilled
 					}
-					btn.Children(func() {
-						ui.Text(c, lbl).FontSize(11).TextColor(p.TextPrimary).SingleLine()
-					})
-					if btn.Clicked() {
+					if uikit.Button(c.Key("page-"+page.ID), lbl, p, uikit.ButtonProps{
+						Variant: variant,
+						Size:    theme.SizeSM,
+					}).Clicked() {
 						safeURL, _ := SafeBrowserURL(page.URL)
 						page.URL = safeURL
 						if st.DocFilePath != page.DocFilePath {
@@ -216,48 +217,83 @@ func Render(c *ui.Context, st *State, cb Callbacks) {
 			theme.HDivider(c, p.BorderSubtle)
 		}
 
-		// Navigation & URL bar
-		ui.Row(c).FillWidth().Height(38).PaddingX(10).Gap(6).Background(p.BgSurface).Children(func() {
-			if navBtn(c, "←", st.HistoryIdx > 0, p) {
+		ui.Row(c).FillWidth().Height(38).PaddingX(10).Gap(6).AlignItems(ui.Center).Background(p.BgPanel).Children(func() {
+			if uikit.ActionIcon(c, icons.ArrowLeft, p, uikit.ActionIconProps{
+				BoxSize:   26,
+				GlyphSize: 14,
+				Title:     "Back",
+				Disabled:  st.HistoryIdx <= 0,
+			}).Clicked() {
 				if u, ok := st.Back(); ok && cb.OnNavigate != nil {
 					cb.OnNavigate(u)
 				}
 			}
-			if navBtn(c, "→", st.HistoryIdx+1 < len(st.History), p) {
+			if uikit.ActionIcon(c, icons.ArrowRight, p, uikit.ActionIconProps{
+				BoxSize:   26,
+				GlyphSize: 14,
+				Title:     "Forward",
+				Disabled:  st.HistoryIdx+1 >= len(st.History),
+			}).Clicked() {
 				if u, ok := st.Forward(); ok && cb.OnNavigate != nil {
 					cb.OnNavigate(u)
 				}
 			}
-			if navBtn(c, "↻", st.CurrentURL != "", p) {
+			if uikit.ActionIcon(c, icons.Refresh, p, uikit.ActionIconProps{
+				BoxSize:   26,
+				GlyphSize: 13.5,
+				Title:     "Reload",
+				Disabled:  st.CurrentURL == "",
+			}).Clicked() {
 				if st.CurrentURL != "" && cb.OnNavigate != nil {
 					cb.OnNavigate(st.CurrentURL)
 				}
 			}
 
-			inp := ui.TextInput(c, &st.AddressInput).Placeholder("Enter http:// or https:// URL…").FillWidth()
-			if inp.Submitted() || navBtn(c, "Go", true, p) {
+			inp := uikit.Input(c, &st.AddressInput, p, uikit.InputProps{
+				Variant:     uikit.FieldFilled,
+				Size:        theme.SizeSM,
+				Prefix:      icons.Globe,
+				Placeholder: "Enter http:// or https:// URL…",
+				Label:       "Browser address",
+				Clearable:   true,
+				Grow:        true,
+			})
+			goClicked := uikit.Button(c, "Go", p, uikit.ButtonProps{
+				Variant: uikit.BtnDefault,
+				Size:    theme.SizeSM,
+			}).Clicked()
+			if inp.Submitted() || goClicked {
 				if next := st.Navigate(st.AddressInput); next != "" && cb.OnNavigate != nil {
 					cb.OnNavigate(next)
 				}
 			}
 
 			if st.CurrentURL != "" && cb.OnOpenExternal != nil {
-				if navBtn(c, "↗", true, p) {
+				if uikit.ActionIcon(c, icons.ExternalLink, p, uikit.ActionIconProps{
+					BoxSize:   26,
+					GlyphSize: 13.5,
+					Title:     "Open in system browser",
+				}).Clicked() {
 					cb.OnOpenExternal(st.CurrentURL)
 				}
 			}
 		})
 		theme.HDivider(c, p.BorderSubtle)
 
-		// Content area: workspace doc preview OR native embedded WebView OR headless summary
 		if st.DocFilePath != "" {
-			ui.Scroll(c).Fill().Padding(18).Children(func() {
-				ui.Column(c).FillWidth().Gap(8).Children(func() {
-					ui.Text(c, "Workspace Document: "+st.DocFilePath).FontSize(12).FontWeight(600).TextColor(p.Accent)
+			ui.Scroll(c).Fill().Padding(20).Children(func() {
+				ui.Column(c).FillWidth().Gap(10).Children(func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Image(c, icons.FileSVG(st.DocFilePath, p.IsDark)).Size(14, 14).Shrink(0)
+						ui.Text(c, "Workspace Document · "+st.DocFilePath).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
+					})
 					if st.DocContent != "" {
-						ui.Text(c, st.DocContent).FontSize(12.5).TextColor(p.TextPrimary)
+						ui.Text(c, st.DocContent).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
 					} else {
-						ui.Text(c, "Loading workspace document…").FontSize(12).TextColor(p.TextMuted)
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							uikit.Spinner(c, 12, p.TextMuted)
+							ui.Text(c, "Loading workspace document…").FontSize(theme.FontSM).TextColor(p.TextMuted)
+						})
 					}
 				})
 			})
@@ -271,33 +307,19 @@ func Render(c *ui.Context, st *State, cb Callbacks) {
 			}
 		}
 
-		ui.Column(c).Fill().Padding(24).Gap(10).Children(func() {
-			if st.CurrentURL != "" {
-				ui.Text(c, firstNonEmptyStr(st.Title, "Restored Browser Tab")).FontSize(14).FontWeight(600).TextColor(p.TextPrimary)
-				ui.Text(c, st.CurrentURL).FontSize(12).TextColor(p.Accent)
-				if cb.OnOpenExternal != nil && ui.PrimaryButton(c, "Open in System Browser").Clicked() {
-					cb.OnOpenExternal(st.CurrentURL)
-				}
-			} else {
-				ui.Text(c, "Enter a URL above to browse inside this workspace.").FontSize(12).TextColor(p.TextMuted)
+		if st.CurrentURL != "" {
+			var openFn func()
+			actionLbl := ""
+			if cb.OnOpenExternal != nil {
+				actionLbl = "Open in System Browser"
+				u := st.CurrentURL
+				openFn = func() { cb.OnOpenExternal(u) }
 			}
-		})
-	})
-}
-
-func navBtn(c *ui.Context, label string, enabled bool, p theme.Palette) bool {
-	b := ui.ButtonBase(c).PaddingX(8).PaddingY(4).Radius(5)
-	col := p.TextMuted
-	if enabled {
-		col = p.TextPrimary
-		if b.Hovered() {
-			b.Background(p.BgHover)
+			uikit.EmptyState(c, icons.Globe, firstNonEmptyStr(st.Title, "Restored Browser Tab"), st.CurrentURL, actionLbl, p, openFn)
+		} else {
+			uikit.EmptyState(c, icons.Globe, "Browser ready", "Enter an http:// or https:// URL above to preview inside this workspace.", "", p, nil)
 		}
-	}
-	b.Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(col)
 	})
-	return enabled && b.Clicked()
 }
 
 func firstNonEmptyStr(vals ...string) string {

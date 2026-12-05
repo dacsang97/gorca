@@ -3,6 +3,7 @@ package splittree
 import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -56,18 +57,14 @@ func renderNode(c *ui.Context, layout *Layout, node *Node, cb RenderCallbacks) {
 	}
 	node.Percent = ClampPercent(node.Percent)
 	c.Key(node.ID)
-	var sp ui.Element
+	build := ui.SplitPercent
 	if node.Axis == AxisVertical {
-		sp = ui.SplitVerticalPercent(c, &node.Percent,
-			func() { renderNode(c, layout, node.First, cb) },
-			func() { renderNode(c, layout, node.Second, cb) },
-		)
-	} else {
-		sp = ui.SplitPercent(c, &node.Percent,
-			func() { renderNode(c, layout, node.First, cb) },
-			func() { renderNode(c, layout, node.Second, cb) },
-		)
+		build = ui.SplitVerticalPercent
 	}
+	sp := cb.Palette.PaneSplitAccent(c, build, &node.Percent,
+		func() { renderNode(c, layout, node.First, cb) },
+		func() { renderNode(c, layout, node.Second, cb) },
+	)
 	sp.SplitLimits(ui.SplitLimits{FirstMin: 120, SecondMin: 120}).SplitReset(DefaultPercent).Fill()
 	type resizeState struct{ held, dirty bool }
 	resize := ui.Local(sp, resizeState{}, func() resizeState { return resizeState{} })
@@ -131,19 +128,19 @@ func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
 			}
 		})
 		if dragOver {
-			ui.Box(c.Key("pane-drop-preview")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-				PassThrough().Background(cb.Palette.Accent.Alpha(0.12))
+			ui.Box(c.Key("pane-drop-preview")).Absolute().Left(2).Top(2).Right(2).Bottom(2).
+				Radius(theme.RadiusSM).PassThrough().
+				Background(cb.Palette.AccentSoft).Border(1, cb.Palette.Accent)
 		}
 		if multiPane && cb.OnCloseTab != nil && (focused || box.Hovered()) && leaf.ActiveTab >= 0 && leaf.ActiveTab < len(leaf.Tabs) {
-			close := ui.ButtonBase(c.Key("close-pane-tab")).Absolute().Top(5).Right(5).Size(24, 24).
-				KeepFocus().Radius(6).Label("Close active tab in pane").Tooltip("Close active tab").Background(cb.Palette.BgPanel)
-			if close.Hovered() {
-				close.Background(cb.Palette.BgHover)
-			}
-			close.Children(func() {
-				ui.Icon(c, icons.Close).Size(13, 13).TextColor(cb.Palette.TextSecondary)
+			closeBtn := uikit.StyleActionIcon(c, ui.ButtonBase(c.Key("close-pane-tab")).Absolute().Top(6).Right(6).KeepFocus(), icons.Close, cb.Palette, uikit.ActionIconProps{
+				Variant:   uikit.IconOutlined,
+				BoxSize:   24,
+				GlyphSize: 12,
+				Title:     "Close active tab in pane",
+				Tooltip:   "Close active tab",
 			})
-			if close.Clicked() {
+			if closeBtn.Clicked() {
 				cb.OnCloseTab(leaf.PaneID, leaf.ActiveTab)
 			}
 		}

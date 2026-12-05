@@ -3,7 +3,9 @@ package editorpane
 import (
 	"fmt"
 
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 )
@@ -86,25 +88,42 @@ type Callbacks struct {
 func Render(c *ui.Context, doc *DocState, cb Callbacks) {
 	p := cb.Palette
 	if doc == nil {
-		ui.Column(c).Fill().Padding(16).Background(p.BgPanel).Children(func() {
-			ui.Text(c, "No file open").FontSize(13).TextColor(p.TextMuted)
+		ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
+			uikit.EmptyState(c, icons.File, "No file open", "Select a file from Explorer or press Cmd/Ctrl+P to Quick Open.", "", p, nil)
 		})
 		return
 	}
 
 	if doc.LoadError != "" {
-		ui.Column(c).Fill().Padding(16).Gap(8).Background(p.BgPanel).Children(func() {
-			ui.Text(c, "Could not load "+doc.FilePath).FontSize(13).FontWeight(600).TextColor(p.Danger)
-			ui.Text(c, doc.LoadError).FontSize(12).TextColor(p.TextSecondary)
+		ui.Column(c).Fill().Padding(20).Background(p.BgPanel).Children(func() {
+			uikit.Alert(c, "Could not load "+doc.FilePath, p, uikit.AlertProps{
+				Tone:        uikit.ToneDanger,
+				Description: doc.LoadError,
+				Actions: func() {
+					if cb.OnReload != nil && uikit.Button(c, "Retry", p, uikit.ButtonProps{
+						Variant: uikit.BtnDefault,
+						Size:    theme.SizeSM,
+						Icon:    icons.Refresh,
+					}).Clicked() {
+						cb.OnReload(doc)
+					}
+				},
+			})
 		})
 		return
 	}
 
 	if doc.IsBinary {
-		ui.Column(c).Fill().Padding(20).Gap(8).Background(p.BgPanel).Children(func() {
-			ui.Text(c, doc.FilePath).FontSize(14).FontWeight(600).TextColor(p.TextPrimary)
-			ui.Text(c, fmt.Sprintf("Binary or large file (%d bytes) — text editing disabled to keep UI responsive.", doc.SizeBytes)).
-				FontSize(12).TextColor(p.TextMuted)
+		ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
+			uikit.EmptyState(
+				c,
+				icons.File,
+				doc.FilePath,
+				fmt.Sprintf("Binary or large file (%d bytes). Text editing is disabled to keep the workspace responsive.", doc.SizeBytes),
+				"",
+				p,
+				nil,
+			)
 		})
 		return
 	}
@@ -114,44 +133,46 @@ func Render(c *ui.Context, doc *DocState, cb Callbacks) {
 	}
 
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		// Breadcrumb & save bar (clean hairline instead of 4-sided box border)
-		ui.Row(c).FillWidth().Height(30).PaddingX(12).Gap(8).Background(p.BgPanel).Children(func() {
-			ui.Text(c, doc.FilePath).FontSize(11.5).TextColor(p.TextMuted).SingleLine().FillWidth()
-			if doc.Dirty() {
-				ui.Box(c).PaddingX(6).PaddingY(2).Radius(4).Background(p.WarningSoft).Children(func() {
-					ui.Text(c, "Modified").FontSize(10).FontWeight(600).TextColor(p.Warning)
-				})
+		dirty := doc.Dirty()
+		uikit.Toolbar(c, p, func() {
+			ui.Image(c, icons.FileSVG(doc.FilePath, p.IsDark)).Size(15, 15).Shrink(0)
+			ui.Text(c, doc.FilePath).FontSize(theme.FontSM).TextColor(p.TextSecondary).
+				SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+			if dirty {
+				uikit.Tag(c, "Modified", p, uikit.TagProps{Tone: uikit.ToneWarning})
 			}
-			saveBtn := ui.ButtonBase(c).PaddingX(8).PaddingY(3).Radius(5)
-			if doc.Dirty() {
-				saveBtn.Background(p.AccentSoft)
-			} else if saveBtn.Hovered() {
-				saveBtn.Background(p.BgHover)
+			saveVariant := uikit.BtnGhost
+			if dirty {
+				saveVariant = uikit.BtnFilled
 			}
-			saveBtn.Children(func() {
-				col := p.TextSecondary
-				if doc.Dirty() {
-					col = p.Accent
-				}
-				ui.Text(c, "Save ⌘S").FontSize(11).FontWeight(500).TextColor(col)
-			})
-			if saveBtn.Clicked() && cb.OnSave != nil {
+			if uikit.Button(c, "Save", p, uikit.ButtonProps{
+				Variant: saveVariant,
+				Size:    theme.SizeSM,
+				Hotkey:  "mod+s",
+			}).Clicked() && cb.OnSave != nil {
 				cb.OnSave(doc, false)
 			}
 		})
-		theme.HDivider(c, p.BorderSubtle)
 
-		// Conflict banner if files.writeIfUnchanged detected concurrent disk edit (e.g. by an agent)
 		if doc.ConflictOpen {
-			ui.Row(c).FillWidth().Padding(8).Gap(8).Background(p.BgSurfaceAlt).Border(1, p.Danger).Children(func() {
-				ui.Text(c, "File changed on disk since open — choose Reload or Overwrite to avoid silent data loss.").
-					FontSize(11).TextColor(p.Danger).FillWidth()
-				if ui.Button(c, "Reload from Disk").Clicked() && cb.OnReload != nil {
-					cb.OnReload(doc)
-				}
-				if ui.PrimaryButton(c, "Overwrite").Clicked() && cb.OnSave != nil {
-					cb.OnSave(doc, true)
-				}
+			uikit.Alert(c, "File changed on disk since open", p, uikit.AlertProps{
+				Tone:        uikit.ToneDanger,
+				Description: "Reload from disk or overwrite to avoid silent data loss.",
+				Flush:       true,
+				Actions: func() {
+					if uikit.Button(c, "Reload from Disk", p, uikit.ButtonProps{
+						Variant: uikit.BtnDefault,
+						Size:    theme.SizeSM,
+					}).Clicked() && cb.OnReload != nil {
+						cb.OnReload(doc)
+					}
+					if uikit.Button(c, "Overwrite", p, uikit.ButtonProps{
+						Variant: uikit.BtnDanger,
+						Size:    theme.SizeSM,
+					}).Clicked() && cb.OnSave != nil {
+						cb.OnSave(doc, true)
+					}
+				},
 			})
 		}
 
