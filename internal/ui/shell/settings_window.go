@@ -38,7 +38,10 @@ func (a *App) openSettingsWindow() {
 		}
 		w := mygo.NewWindow(opts)
 		a.settingsWindow.Store(w)
+		tailnetCtx, cancelTailnet := context.WithCancel(context.Background())
+		go a.watchTailnetSettings(tailnetCtx, w)
 		w.OnClosed(func() {
+			cancelTailnet()
 			a.settingsWindow.Store(nil)
 			if a.Invalidate != nil {
 				a.Invalidate()
@@ -83,7 +86,13 @@ func (a *App) settingsView(c *ui.Context) {
 				a.OnSwitchRemote(id)
 			}
 		},
-		OnChangeBindMode: func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
+		OnChangeBindMode:   func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
+		OnSetTailnet:       a.setTailnetEnabled,
+		OnTailnetLogin:     a.OpenSafeURL,
+		OnTailnetSignOut:   a.signOutTailnet,
+		OnConfigureTailnet: a.configureTailnet,
+		OnCopyTailnetLink:  a.copyTailnetPairingLink,
+		OnHelperAction:     a.settings.RunHelperAction,
 		OnDismissSafeStg: func() {
 			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
 		},
@@ -201,6 +210,26 @@ func (a *App) toggleAgentHooksAsync(enabled bool) {
 	})
 	a.syncAllWorktreeSessionTabs(context.Background(), cl)
 	a.refreshAgentsList(context.Background(), cl, false)
+}
+
+// SetHelperManager supplies the local helper controls. The callback runs off the UI thread.
+func (a *App) SetHelperManager(canRestart bool, run func(action string)) {
+	mygo.RunOnMain(func() {
+		a.settings.CanRestartHelpers = canRestart
+		a.settings.RunHelperAction = nil
+		if run != nil {
+			a.settings.RunHelperAction = func(action string) { go run(action) }
+		}
+		a.invalidateSettings()
+	})
+}
+
+// SetHelperStatus publishes local helper state independently of the Orcad connection.
+func (a *App) SetHelperStatus(status settings.HelperStatus) {
+	mygo.RunOnMain(func() {
+		a.settings.Helpers = status
+		a.invalidateSettings()
+	})
 }
 
 // SetSettingsRemote updates the selected server after a successful runtime switch.

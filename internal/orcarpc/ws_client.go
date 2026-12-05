@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,14 +17,16 @@ import (
 )
 
 const (
-	wsReadLimitBytes   = 32 * 1024 * 1024 // 32 MiB (supports large snapshots & diff payloads)
-	wsWriteQueueSize   = 512
-	wsHeartbeatPeriod  = 15 * time.Second
-	wsReconnectMinWait = 250 * time.Millisecond
-	wsReconnectMaxWait = 5 * time.Second
+	wsReadLimitBytes     = 32 * 1024 * 1024 // 32 MiB (supports large snapshots & diff payloads)
+	wsWriteQueueSize     = 512
+	wsHeartbeatPeriod    = 15 * time.Second
+	wsReconnectMinWait   = 250 * time.Millisecond
+	wsReconnectMaxWait   = 5 * time.Second
+	wsCustomSetupTimeout = 15 * time.Second
 )
 
 type WSClientConfig struct {
+	HTTPClient         *http.Client
 	Endpoint           string
 	ResolveEndpoint    func() string
 	DeviceToken        string
@@ -147,7 +150,11 @@ func (c *WSClient) dialAndHandshake(ctx context.Context, legacyCipher bool) (*we
 			endpoint = dynamicEP
 		}
 	}
-	conn, _, err := websocket.Dial(ctx, endpoint, nil)
+	var dialOptions *websocket.DialOptions
+	if c.cfg.HTTPClient != nil {
+		dialOptions = &websocket.DialOptions{HTTPClient: c.cfg.HTTPClient}
+	}
+	conn, _, err := websocket.Dial(ctx, endpoint, dialOptions)
 	if err != nil {
 		return nil, nil, fmt.Errorf("orcarpc/ws: dial %s: %w", endpoint, err)
 	}
@@ -198,6 +205,11 @@ func (c *WSClient) dialAndHandshake(ctx context.Context, legacyCipher bool) (*we
 }
 
 func (c *WSClient) dialAndStart(ctx context.Context) error {
+	if c.cfg.HTTPClient != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, wsCustomSetupTimeout)
+		defer cancel()
+	}
 	useLegacy := c.legacyCipher.Load()
 	conn, sess, err := c.dialAndHandshake(ctx, useLegacy)
 	if err != nil && !useLegacy && strings.Contains(err.Error(), "Invalid e2ee_hello") {

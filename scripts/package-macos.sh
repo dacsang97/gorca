@@ -5,19 +5,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 GORCA_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 cd "$GORCA_DIR"
 
-RUST_BIN_DIR="${GORCA_RUST_BIN_DIR:-}"
-PTY_SHA256="${GORCA_PTY_SHA256:-}"
-WATCHER_SHA256="${GORCA_WATCHER_SHA256:-}"
 SIGN_ID="${GORCA_MACOS_SIGN_ID:--}"
 OUT_DIR="${GORCA_DIST_DIR:-}"
 
-stage_args=(run ./scripts/stage-native-orcad.go -target darwin-arm64 -release-mobile-web)
-if [[ -n "$RUST_BIN_DIR" ]]; then stage_args+=(-rust-bin-dir "$RUST_BIN_DIR"); fi
-if [[ -n "$PTY_SHA256" ]]; then stage_args+=(-pty-sha256 "$PTY_SHA256"); fi
-if [[ -n "$WATCHER_SHA256" ]]; then stage_args+=(-watcher-sha256 "$WATCHER_SHA256"); fi
-
-echo "==> Staging darwin-arm64 native Go orcad + Go orca CLI + Rust PTY/sidecar (zero Node/Bun)"
-go "${stage_args[@]}"
+echo "==> Staging darwin-arm64 Go orcad"
+go run ./scripts/stage-native-orcad.go -target darwin-arm64
 
 echo "==> Building GOrca macOS ARM (.app + .dmg) with CGO_ENABLED=0 and -tags mygo_noinspector (WebView enabled)"
 export CGO_ENABLED=0

@@ -252,6 +252,7 @@ func OpenPortForwardSession(ctx context.Context, env ResolvedRemoteEnvironment, 
 		streams:  make(map[uint32]*clientForwardStream),
 	}
 	ws := NewWSClient(WSClientConfig{
+		HTTPClient:         env.HTTPClient,
 		Endpoint:           env.URL,
 		DeviceToken:        env.DeviceToken,
 		PinnedDesktopPub:   env.PinnedDesktopPub,
@@ -597,6 +598,7 @@ func (p *PortForwardSession) resetTunnelOnExhaustion() {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	nextWS := NewWSClient(WSClientConfig{
+		HTTPClient:         p.env.HTTPClient,
 		Endpoint:           p.env.URL,
 		DeviceToken:        p.env.DeviceToken,
 		PinnedDesktopPub:   p.env.PinnedDesktopPub,

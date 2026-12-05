@@ -68,6 +68,14 @@ func LstatRegularNoSymlink(rootDir, relSlash string) (string, os.FileInfo, error
 	return "", nil, fmt.Errorf("orcad: empty path %q", relSlash)
 }
 
+// VerifyHelperExecutable verifies architecture and the platform signature of a downloaded helper.
+func VerifyHelperExecutable(path string) error {
+	if err := verifyNativeBinaryHeader(path, runtime.GOOS, runtime.GOARCH, true); err != nil {
+		return err
+	}
+	return VerifyDarwinCodesign(path)
+}
+
 // VerifyDarwinCodesign verifies OS code-signature & entitlement integrity on macOS.
 func VerifyDarwinCodesign(path string) error {
 	if runtime.GOOS != "darwin" {

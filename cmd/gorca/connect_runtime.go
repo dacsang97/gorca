@@ -21,7 +21,7 @@ func resolveRemoteCatalogRoot(goProfile string) (string, error) {
 	return orcad.ResolveUserDataDir()
 }
 
-func connectSavedRemoteWithPortForwards(ctx context.Context, goProfile, remoteID string, opts orcarpc.ConnectOptions) (*orcarpc.Client, state.RuntimeStatus, error) {
+func connectSavedRemoteWithPortForwards(ctx context.Context, sup *orcad.Supervisor, goProfile, remoteID string, opts orcarpc.ConnectOptions) (*orcarpc.Client, state.RuntimeStatus, error) {
 	var status state.RuntimeStatus
 	status.BindMode = "paired"
 	catalogRoot, err := resolveRemoteCatalogRoot(goProfile)
@@ -33,6 +33,16 @@ func connectSavedRemoteWithPortForwards(ctx context.Context, goProfile, remoteID
 		return nil, status, err
 	}
 	resolved, rErr := catalog.Resolve(remoteID)
+	if rErr == nil {
+		opts.RemoteHTTPClient = orcarpc.TailnetHTTPClient(resolved.URL, catalogRoot, func(ctx context.Context) (*orcad.RuntimeMetadata, error) {
+			info, err := sup.Start(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return info.Metadata, nil
+		})
+		resolved.HTTPClient = opts.RemoteHTTPClient
+	}
 	for _, remote := range catalog.Summaries() {
 		if remote.ID == strings.TrimPrefix(remoteID, "id:") {
 			status.BindHost = remote.Host
@@ -59,7 +69,7 @@ func connectSavedRemoteWithPortForwards(ctx context.Context, goProfile, remoteID
 
 func connectRuntime(ctx context.Context, sup *orcad.Supervisor, goProfile, remoteID string, opts orcarpc.ConnectOptions) (*orcarpc.Client, state.RuntimeStatus, error) {
 	if remoteID != "" {
-		return connectSavedRemoteWithPortForwards(ctx, goProfile, remoteID, opts)
+		return connectSavedRemoteWithPortForwards(ctx, sup, goProfile, remoteID, opts)
 	}
 	var status state.RuntimeStatus
 	info, err := sup.Start(ctx)

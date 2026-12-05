@@ -149,7 +149,7 @@ func openCLITransport(ctx context.Context, userDataPath string, parsed ParsedArg
 	}
 
 	if hasPairing && !isExplicitLocal {
-		return connectViaPairingCode(ctx, pairingCode)
+		return connectViaPairingCode(ctx, userDataPath, pairingCode)
 	}
 	if hasEnv && !isExplicitLocal {
 		return connectViaSavedEnvironment(ctx, userDataPath, envSel)
@@ -157,7 +157,7 @@ func openCLITransport(ctx context.Context, userDataPath string, parsed ParsedArg
 	return connectViaLocalMetadata(ctx, userDataPath)
 }
 
-func connectViaPairingCode(ctx context.Context, rawCode string) (*cliTransport, *CLIError) {
+func connectViaPairingCode(ctx context.Context, userDataPath, rawCode string) (*cliTransport, *CLIError) {
 	codeStr := strings.TrimSpace(rawCode)
 	if strings.HasPrefix(codeStr, "orca://") {
 		u, err := url.Parse(codeStr)
@@ -193,6 +193,7 @@ func connectViaPairingCode(ctx context.Context, rawCode string) (*cliTransport, 
 		return nil, newCLIError("invalid_argument", "Invalid host public key in pairing code", nil)
 	}
 	ws := orcarpc.NewWSClient(orcarpc.WSClientConfig{
+		HTTPClient:       orcarpc.TailnetHTTPClient(payload.Endpoint, userDataPath, nil),
 		Endpoint:         payload.Endpoint,
 		DeviceToken:      tok,
 		PinnedDesktopPub: pin,
@@ -229,7 +230,13 @@ func connectViaSavedEnvironment(ctx context.Context, userDataPath, selector stri
 			break
 		}
 	}
-	cli, err := cat.Connect(ctx, targetID, orcarpc.ConnectOptions{})
+	resolved, err := cat.Resolve(targetID)
+	if err != nil {
+		return nil, newCLIError("runtime_unavailable", err.Error(), nil)
+	}
+	cli, err := cat.Connect(ctx, targetID, orcarpc.ConnectOptions{
+		RemoteHTTPClient: orcarpc.TailnetHTTPClient(resolved.URL, userDataPath, nil),
+	})
 	if err != nil {
 		return nil, newCLIError("runtime_unavailable", err.Error(), nil)
 	}

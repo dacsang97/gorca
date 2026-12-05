@@ -729,6 +729,9 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 				reach = "network"
 			}
 		}
+		if p.EmbeddedTailnetOnly && reach != "network" {
+			return nil, rpcError("invalid_argument", "Embedded Tailscale requires network reach")
+		}
 		var desc *orcarpc.HostDescriptor
 		pubB64 := ""
 		if ident := s.currentIdentity(); ident != nil {
@@ -737,8 +740,20 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 			pubB64 = ident.PublicKeyB64
 		}
 
+		var tailnetEndpoint string
+		if reach == "network" && (p.EmbeddedTailnetOnly || firstNonempty(p.Address, s.pairingAddress) == "") {
+			if ts := s.tailnet.status(ctx); ts.Enabled || p.EmbeddedTailnetOnly {
+				tailnetEndpoint = ts.Endpoint
+				if tailnetEndpoint == "" {
+					return orcarpc.CreatePairingOfferResult{
+						Scope: scope, Reason: "tailnet_not_ready",
+						Guidance: "Connect Embedded Tailscale in Settings → Runtime, then retry pairing.",
+					}, nil
+				}
+			}
+		}
 		var excludedPorts []int
-		if reach == "network" && s.dynListener != nil {
+		if reach == "network" && tailnetEndpoint == "" && s.dynListener != nil {
 			if err := s.dynListener.WidenToNetwork(); err != nil {
 				if s.opts.PinnedPort > 0 || s.opts.PinnedBind != "" {
 					return nil, rpcError("runtime_error", err.Error())
@@ -768,6 +783,9 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		}
 
 		offerEndpoint, advHost, curPort := resolveOfferEndpoint()
+		if tailnetEndpoint != "" {
+			offerEndpoint, advHost = tailnetEndpoint, ""
+		}
 		if scope == "mobile" && reach == "network" &&
 			(strings.EqualFold(advHost, "localhost") || net.ParseIP(advHost).IsLoopback()) {
 			return orcarpc.CreatePairingOfferResult{
@@ -803,6 +821,7 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		out, err := s.registry.CreateOffer(paired.CreateOfferRequest{
 			Scope:               scope,
 			Reach:               reach,
+			EmbeddedTailnet:     tailnetEndpoint != "",
 			GrantDesktopControl: grantDC,
 			Rotate:              rotate,
 		}, offerEndpoint, pubB64, desc)
@@ -843,10 +862,10 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		return map[string]any{"ok": true, "publicKeyB64": s.currentIdentity().PublicKeyB64}, nil
 
 	case "pairing.getDirectEndpoints":
-		return map[string]any{"v": 1, "endpoints": s.directEndpoints()}, nil
+		return map[string]any{"v": 1, "endpoints": s.directEndpoints(ctx)}, nil
 
 	case "pairing.getEndpoints":
-		return map[string]any{"v": 1, "relay": nil, "directEndpoints": s.directEndpoints()}, nil
+		return map[string]any{"v": 1, "relay": nil, "directEndpoints": s.directEndpoints(ctx)}, nil
 
 	case "profile.rollbackCutover":
 		var p struct {
@@ -930,10 +949,10 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 		return map[string]any{}, nil, true
 
 	case "pairing.getDirectEndpoints":
-		return map[string]any{"v": 1, "endpoints": s.directEndpoints()}, nil, true
+		return map[string]any{"v": 1, "endpoints": s.directEndpoints(ctx)}, nil, true
 
 	case "pairing.getEndpoints":
-		return map[string]any{"v": 1, "relay": nil, "directEndpoints": s.directEndpoints()}, nil, true
+		return map[string]any{"v": 1, "relay": nil, "directEndpoints": s.directEndpoints(ctx)}, nil, true
 
 	case "orcad.declareClient", "pairing.delegatedMobileDevices.sync":
 		return map[string]any{"ok": true}, nil, true
@@ -1164,15 +1183,26 @@ func verifyLocalEndpointMatchesIdentity(parent context.Context, endpoint, expect
 	return false, ""
 }
 
-func (s *runtimeServer) directEndpoints() []string {
+func (s *runtimeServer) directEndpoints(ctx context.Context) []string {
+	embedded := s.tailnet.status(ctx).Endpoint
+	var out []string
+	if embedded != "" {
+		out = append(out, embedded)
+	}
 	port := s.currentWSPort()
 	if s.dynListener != nil {
 		if bh := s.dynListener.BindHost(); bh != "" && bh != "0.0.0.0" && bh != "::" {
-			return []string{"ws://" + net.JoinHostPort(bh, strconv.Itoa(port))}
+			native := "ws://" + net.JoinHostPort(bh, strconv.Itoa(port))
+			if native != embedded {
+				out = append(out, native)
+			}
+			return out
 		}
 	}
-	var out []string
 	seen := make(map[string]bool)
+	if embedded != "" {
+		seen[embedded] = true
+	}
 	add := func(host string) {
 		if host == "" {
 			return
@@ -1183,6 +1213,7 @@ func (s *runtimeServer) directEndpoints() []string {
 			out = append(out, ep)
 		}
 	}
+	nativeStart := len(out)
 	if s.pairingAddress != "" {
 		add(s.pairingAddress)
 	}
@@ -1204,7 +1235,7 @@ func (s *runtimeServer) directEndpoints() []string {
 			}
 		}
 	}
-	if len(out) == 0 {
+	if len(out) == nativeStart {
 		add("127.0.0.1")
 	}
 	return out

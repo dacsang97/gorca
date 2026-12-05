@@ -51,6 +51,7 @@ type runtimeServer struct {
 	registry    *paired.DeviceRegistry
 	dynListener *paired.DynamicListener
 	sourceGuard *paired.SourceAdmissionGuard
+	tailnet     *tailnetService
 
 	stagedReplies *stagedReplyStore
 	streamTokens  *streamTokenManager
@@ -116,6 +117,7 @@ type RunOptions struct {
 	WebClientRoot       string
 	OrcaCLIBinary       string
 	OrcadBinary         string
+	HelperGeneration    string
 }
 
 // Run starts a candidate in a dedicated Gorca profile. Once migrated,
@@ -193,7 +195,11 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	var daemonHealth *orcad.TerminalDaemonHealth
 	if ptyBinary != "" {
 		absPty, _ := filepath.Abs(ptyBinary)
-		host, err := ptyhost.StartWithWorkerExec(ctx, opts.OrcadBinary, ptyBinary, filepath.Join(root, "native-pty"))
+		startPTY := ptyhost.StartWithWorkerExec
+		if opts.HelperGeneration != "" {
+			startPTY = ptyhost.StartManagedWithWorkerExec
+		}
+		host, err := startPTY(ctx, opts.OrcadBinary, ptyBinary, filepath.Join(root, "native-pty"))
 		if err != nil {
 			return err
 		}
@@ -203,7 +209,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 			State:             "live",
 			OwnsFreshSessions: true,
 			PID:               host.Identity().PID,
-			EntryPath:         absPty,
+			EntryPath:         firstNonempty(host.Identity().EntryPath, absPty),
 			ProtocolVersion:   68,
 		}
 	}
@@ -288,14 +294,18 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		startedAtMS = time.Now().UnixMilli()
 	}
 	meta := orcad.RuntimeMetadata{
-		RuntimeID: s.id,
-		PID:       pid,
-		AuthToken: auth,
-		StartedAt: startedAtMS,
+		HelperGeneration: opts.HelperGeneration,
+		RuntimeID:        s.id,
+		PID:              pid,
+		AuthToken:        auth,
+		StartedAt:        startedAtMS,
 		Transports: []orcad.RuntimeTransport{
 			{Kind: kind, Endpoint: local.Addr().String()},
 			{Kind: "websocket", Endpoint: s.endpoint},
 		},
+	}
+	if daemonHealth != nil && opts.HelperGeneration != "" {
+		meta.HelperPTY = daemonHealth.EntryPath
 	}
 	meta.Transport = &meta.Transports[0]
 	s.metaMu.Lock()
@@ -335,6 +345,11 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 			staticFS.ServeHTTP(w, r)
 		})
 	}
+	s.tailnet = newTailnetService(ctx, root, opts.PinnedPort, rootHandler)
+	defer s.tailnet.close()
+	if !migPending && orcad.TailnetEnabled(root) {
+		s.tailnet.start()
+	}
 	httpServer := &http.Server{
 		Handler:           rootHandler,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -346,7 +361,9 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	s.agentSessions.startRecovery(ctx)
 	localExit := make(chan error, 1)
 	webExit := make(chan error, 1)
-	go func() { localExit <- localrpc.Serve(ctx, local, s.id, auth, s.dispatchLocal) }()
+	go func() {
+		localExit <- localrpc.ServeWithTailnet(ctx, local, s.id, auth, s.dispatchLocal, s.tailnet.dial)
+	}()
 	go func() { webExit <- httpServer.Serve(dynLn) }()
 	if err := publishRuntimeMetadata(root, meta); err != nil {
 		return err
@@ -388,7 +405,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	}()
 
 	if readiness != nil {
-		if err := s.emitStartupReadiness(readiness, meta.PID, daemonHealth, opts); err != nil && !errors.Is(err, os.ErrClosed) {
+		if err := s.emitStartupReadiness(ctx, readiness, meta.PID, daemonHealth, opts); err != nil && !errors.Is(err, os.ErrClosed) {
 			return err
 		}
 	}
@@ -577,6 +594,8 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out, rpcErr = s.dispatchOwnerPairing(ctx, req)
 	case "gorca.agentHooks.localTitles", "gorca.agentHooks.getStatus", "gorca.agentHooks.setEnabled":
 		out, rpcErr = s.dispatchOwnerAgentHooks(ctx, req)
+	case "gorca.tailnet.status", "gorca.tailnet.setEnabled", "gorca.tailnet.signOut", "gorca.tailnet.configure":
+		out, rpcErr = s.dispatchOwnerTailnet(ctx, req)
 	default:
 		out, rpcErr = s.dispatch(ctx, nil, req)
 	}
@@ -659,7 +678,7 @@ func (s *runtimeServer) resolveRelayExecutable() (string, error) {
 	return os.Executable()
 }
 
-func (s *runtimeServer) emitStartupReadiness(w io.Writer, pid int, daemonHealth *orcad.TerminalDaemonHealth, opts RunOptions) error {
+func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, pid int, daemonHealth *orcad.TerminalDaemonHealth, opts RunOptions) error {
 	var pairingURL string
 	if !opts.NoPairing && (opts.RecipeJSON || opts.MobilePairing || opts.GrantDesktopControl || opts.HumanReadiness) {
 		scope := "runtime"
@@ -670,6 +689,12 @@ func (s *runtimeServer) emitStartupReadiness(w io.Writer, pid int, daemonHealth 
 		if s.dynListener != nil && s.dynListener.BindHost() == "127.0.0.1" && !opts.MobilePairing {
 			reach = "this-computer"
 		}
+		endpoint, embedded := s.advEndpoint, false
+		if reach == "network" && s.pairingAddress == "" {
+			if st := s.tailnet.status(ctx); st.Endpoint != "" {
+				endpoint, embedded = st.Endpoint, true
+			}
+		}
 		var desc *orcarpc.HostDescriptor
 		pubB64 := ""
 		if ident := s.currentIdentity(); ident != nil {
@@ -677,12 +702,15 @@ func (s *runtimeServer) emitStartupReadiness(w io.Writer, pid int, daemonHealth 
 			desc = &cp
 			pubB64 = ident.PublicKeyB64
 		}
-		if offer, err := s.registry.CreateOffer(paired.CreateOfferRequest{
-			Scope:               scope,
-			Reach:               reach,
-			GrantDesktopControl: opts.GrantDesktopControl,
-		}, s.advEndpoint, pubB64, desc); err == nil {
-			pairingURL = offer.PairingURL
+		if endpoint != "" {
+			if offer, err := s.registry.CreateOffer(paired.CreateOfferRequest{
+				Scope:               scope,
+				Reach:               reach,
+				EmbeddedTailnet:     embedded,
+				GrantDesktopControl: opts.GrantDesktopControl,
+			}, endpoint, pubB64, desc); err == nil {
+				pairingURL = offer.PairingURL
+			}
 		}
 	}
 	if opts.RecipeJSON {

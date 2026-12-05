@@ -23,7 +23,13 @@ const (
 	TabKeybindings
 	TabRuntime
 	TabProfiles
+	TabRuntimeHelpers
 )
+
+type HelperStatus struct {
+	Installed, Available, Error    string
+	Busy, RestartRequired, Managed bool
+}
 
 type State struct {
 	ActiveTab      Tab
@@ -34,8 +40,17 @@ type State struct {
 	SavedRemotes   []orcarpc.SavedRemoteSummary
 	ActiveRemoteID string
 
-	AgentHooks     *agenthooks.SetupStatus
-	AgentHooksBusy bool
+	AgentHooks             *agenthooks.SetupStatus
+	AgentHooksBusy         bool
+	Tailnet                *orcarpc.TailnetStatus
+	TailnetBusy            bool
+	ConfirmTailnetSignOut  bool
+	EditingTailnetHostname bool
+	TailnetHostnameDraft   string
+
+	Helpers           HelperStatus
+	CanRestartHelpers bool
+	RunHelperAction   func(action string)
 
 	NewSSHLabel string
 	NewSSHHost  string
@@ -50,19 +65,25 @@ func NewState() *State {
 }
 
 type Callbacks struct {
-	OnChangeTheme    func(mode theme.Mode)
-	OnAddSSH         func(target orcarpc.SSHTarget)
-	OnRemoveSSH      func(id string)
-	OnConnectSSH     func(id string)
-	OnSwitchRemote   func(id string)
-	OnChangeBindMode func(mode orcad.BindMode)
-	OnDismissSafeStg func()
-	Profiles         []orcarpc.ProfileSummaryItem
-	ActiveProfileID  string
-	OnSwitchProfile  func(id string)
-	OnImportProfile  func()
-	OnToggleHooks    func(enabled bool)
-	OnRefreshHooks   func()
+	OnChangeTheme      func(mode theme.Mode)
+	OnAddSSH           func(target orcarpc.SSHTarget)
+	OnRemoveSSH        func(id string)
+	OnConnectSSH       func(id string)
+	OnSwitchRemote     func(id string)
+	OnChangeBindMode   func(mode orcad.BindMode)
+	OnDismissSafeStg   func()
+	Profiles           []orcarpc.ProfileSummaryItem
+	ActiveProfileID    string
+	OnSwitchProfile    func(id string)
+	OnImportProfile    func()
+	OnToggleHooks      func(enabled bool)
+	OnRefreshHooks     func()
+	OnSetTailnet       func(enabled bool)
+	OnTailnetLogin     func(url string)
+	OnTailnetSignOut   func()
+	OnConfigureTailnet func(orcarpc.TailnetSettingsPatch)
+	OnCopyTailnetLink  func()
+	OnHelperAction     func(action string)
 }
 
 type page struct {
@@ -72,12 +93,13 @@ type page struct {
 }
 
 var pages = [...]page{
-	TabAppearance:  {"Appearance", "Choose how GOrca looks on this device.", icons.Paintbrush},
-	TabAgentHooks:  {"Agent Hooks", "Enable terminal status and conversation titles for coding agents.", icons.Sparkles},
-	TabHosts:       {"Machines", "Manage SSH hosts, WSL distros, and saved Orca servers.", icons.Desktop},
-	TabKeybindings: {"Keyboard", "Shortcuts for moving around the workspace.", icons.Keyboard},
-	TabRuntime:     {"Runtime", "Inspect orcad and choose where it listens for connections.", icons.Server},
-	TabProfiles:    {"Profiles", "Switch GOrca profiles or import an existing Orca profile.", icons.Folder},
+	TabAppearance:     {"Appearance", "Choose how GOrca looks on this device.", icons.Paintbrush},
+	TabAgentHooks:     {"Agent Hooks", "Enable terminal status and conversation titles for coding agents.", icons.Sparkles},
+	TabHosts:          {"Machines", "Manage SSH hosts, WSL distros, and saved Orca servers.", icons.Desktop},
+	TabKeybindings:    {"Keyboard", "Shortcuts for moving around the workspace.", icons.Keyboard},
+	TabRuntime:        {"Runtime", "Inspect orcad and choose where it listens for connections.", icons.Server},
+	TabProfiles:       {"Profiles", "Switch GOrca profiles or import an existing Orca profile.", icons.Folder},
+	TabRuntimeHelpers: {"Runtime Helpers", "Manage downloadable components for this device.", icons.Server},
 }
 
 // Render draws the standalone Settings window content.
@@ -119,9 +141,11 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 						case TabKeybindings:
 							keyboardPage(c, p)
 						case TabRuntime:
-							runtimePage(c, rt, p, cb.OnChangeBindMode)
+							runtimePage(c, s, rt, p, cb)
 						case TabProfiles:
 							profilesPage(c, p, cb)
+						case TabRuntimeHelpers:
+							runtimeHelpersPage(c, s, p, cb.OnHelperAction)
 						}
 					})
 				})
@@ -402,7 +426,7 @@ func keyboardPage(c *ui.Context, p theme.Palette) {
 	})
 }
 
-func runtimePage(c *ui.Context, rt state.RuntimeStatus, p theme.Palette, changeBindMode func(orcad.BindMode)) {
+func runtimePage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
 	section(c, "Orcad Runtime", p, func() {
 		mode := "Attached to an existing Orca runtime"
 		if rt.Owned {
@@ -428,12 +452,16 @@ func runtimePage(c *ui.Context, rt state.RuntimeStatus, p theme.Palette, changeB
 			settingRow(c, "Connection error", rt.LastError, p, nil)
 		}
 	})
-	section(c, "Network Bind Policy", p, func() {
+	tailnetSettings(c, s, rt, p, cb)
+	if s.ActiveRemoteID != "" || rt.BindMode == "paired" {
+		return
+	}
+	section(c, "Host Network Bind Policy", p, func() {
 		for i, opt := range []struct {
 			mode          orcad.BindMode
 			title, detail string
 		}{
-			{orcad.BindModeAuto, "Automatic", "Use Tailscale if available; otherwise listen on loopback."},
+			{orcad.BindModeAuto, "Automatic", "Use the host's Tailscale if available; otherwise listen on loopback."},
 			{orcad.BindModeLoopback, "Loopback", "Listen on this device only (127.0.0.1)."},
 			{orcad.BindModeLAN, "LAN", "Listen on all network interfaces (0.0.0.0)."},
 		} {
@@ -446,12 +474,231 @@ func runtimePage(c *ui.Context, rt state.RuntimeStatus, p theme.Palette, changeB
 					statusBadge(c, "Current", p.AccentSoft, p.Accent)
 					label = "Restart"
 				}
-				if ui.Button(c, label).Clicked() && changeBindMode != nil {
-					changeBindMode(opt.mode)
+				if ui.Button(c, label).Clicked() && cb.OnChangeBindMode != nil {
+					cb.OnChangeBindMode(opt.mode)
 				}
 			})
 		}
 	})
+}
+
+func runtimeHelpersPage(c *ui.Context, s *State, p theme.Palette, run func(string)) {
+	st := s.Helpers
+	disabled := !st.Managed || st.Busy || run == nil
+	section(c, "Local components", p, func() {
+		settingRow(c, "Orcad", "The local runtime and command-line tools ship with GOrca.", p, func() {
+			statusBadge(c, "Built in", p.BgSurfaceAlt, p.TextSecondary)
+		})
+		theme.HDivider(c, p.BorderSubtle)
+		settingRow(c, "Downloadable helpers", "The PTY host, sidecar, and mobile web client are installed together as a compatible set.", p, nil)
+	})
+	section(c, "Helper updates", p, func() {
+		installed := st.Installed
+		if installed == "" {
+			installed = "Not installed"
+		}
+		available := st.Available
+		if available == "" {
+			available = "Not checked"
+		}
+		settingRow(c, "Installed version", installed, p, nil)
+		theme.HDivider(c, p.BorderSubtle)
+		settingRow(c, "Latest available release", available, p, func() {
+			if st.Installed != "" && st.Available != "" {
+				if st.Available != st.Installed {
+					statusBadge(c, "Update available", p.AccentSoft, p.Accent)
+				} else {
+					statusBadge(c, "Up to date", p.SuccessSoft, p.Success)
+				}
+			}
+		})
+		theme.HDivider(c, p.BorderSubtle)
+		detail := ""
+		if !st.Managed || run == nil {
+			detail = "This app does not manage helper downloads in the current configuration."
+		} else if st.Busy {
+			detail = "Working on runtime helpers…"
+		}
+		settingRow(c, "Manage helpers", detail, p, func() {
+			if ui.Button(c, "Check for updates").Disabled(disabled).Clicked() {
+				run("check")
+			}
+			label := "Install"
+			if st.Installed != "" {
+				label = "Repair"
+				if st.Available != "" && st.Available != st.Installed {
+					label = "Update"
+				}
+			}
+			if ui.PrimaryButton(c, label).Disabled(disabled).Clicked() {
+				run("install")
+			}
+		})
+		if st.RestartRequired {
+			theme.HDivider(c, p.BorderSubtle)
+			detail := "Restart Orcad to apply downloads. A busy terminal host keeps its previous version until it can retire."
+			if !s.CanRestartHelpers {
+				detail = "Restart local Orcad manually to use the newly installed helpers."
+			} else if s.ActiveRemoteID != "" {
+				detail = "Switch to Local Host before restarting Orcad."
+			}
+			settingRow(c, "Changes pending", detail, p, func() {
+				if ui.Button(c, "Apply via Restart Orcad").Disabled(disabled || !s.CanRestartHelpers || s.ActiveRemoteID != "").Clicked() {
+					run("restart")
+				}
+			})
+		}
+		if st.Error != "" {
+			theme.HDivider(c, p.BorderSubtle)
+			settingRow(c, "Helper error", st.Error, p, nil)
+		}
+	})
+}
+
+func tailnetSettings(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
+	section(c, "Embedded Tailscale", p, func() {
+		if s.ActiveRemoteID != "" {
+			settingRow(c, "Local runtime only", "Switch to Local Host to manage its Tailscale node.", p, nil)
+			return
+		}
+		st := s.Tailnet
+		if st == nil {
+			settingRow(c, "Private network", "Connect to the local GOrca Orcad runtime to manage Tailscale.", p, nil)
+			return
+		}
+		stateLabel, detail := "Tailscale is off", "The Orcad node is disconnected. Disabling it keeps the saved login."
+		bg, fg := p.BgSurfaceAlt, p.TextSecondary
+		switch st.State {
+		case "running":
+			stateLabel, detail = "Connected to Tailscale", "This Orcad profile has its own tailnet node."
+			bg, fg = p.SuccessSoft, p.Success
+		case "starting":
+			stateLabel, detail = "Connecting to Tailscale", "Starting the Orcad node."
+		case "needs-login":
+			stateLabel, detail = "Sign-in required", "Authorize the Orcad node in your browser."
+		case "needs-approval":
+			stateLabel, detail = "Approval required", "Approve this device in the Tailscale admin console."
+		case "error", "stopped":
+			stateLabel, detail = "Not connected", "Disable and re-enable the Orcad node to retry."
+			bg, fg = p.WarningSoft, p.Warning
+		}
+		if st.Account != "" {
+			if st.State == "running" {
+				stateLabel = "Signed in to Tailscale"
+				detail = st.Account
+			} else {
+				detail = st.Account + " · " + detail
+			}
+		}
+		disabled := s.TailnetBusy || !rt.Connected
+		canSignOut := st.State == "running" || (st.Enabled && st.Account != "" && st.LoginURL == "")
+		settingRow(c, stateLabel, detail, p, func() {
+			switch {
+			case st.LoginURL != "":
+				if ui.PrimaryButton(c, "Open sign-in").Disabled(disabled).Clicked() && cb.OnTailnetLogin != nil {
+					cb.OnTailnetLogin(st.LoginURL)
+				}
+			case canSignOut:
+				if ui.Button(c, "Sign out…").Disabled(disabled).Clicked() {
+					s.ConfirmTailnetSignOut = true
+				}
+			}
+		})
+		if s.ConfirmTailnetSignOut && canSignOut {
+			theme.HDivider(c, p.BorderSubtle)
+			settingRow(c, "Sign out the Orcad node?", "This disconnects its tailnet sessions. You’ll need to sign in again.", p, func() {
+				if ui.Button(c, "Cancel").Clicked() {
+					s.ConfirmTailnetSignOut = false
+				}
+				if ui.Button(c, "Confirm sign-out").Disabled(disabled).Clicked() && cb.OnTailnetSignOut != nil {
+					s.ConfirmTailnetSignOut = false
+					cb.OnTailnetSignOut()
+				}
+			})
+		}
+		theme.HDivider(c, p.BorderSubtle)
+		serveState := "Off"
+		if st.Endpoint != "" {
+			serveState = "Serving"
+		} else if st.Enabled {
+			serveState = "Not serving"
+		}
+		settingRow(c, "Serve over Tailscale", "Enable the embedded node for incoming pairing and outgoing tailnet connections.", p, func() {
+			statusBadge(c, serveState, bg, fg)
+			if st.Enabled {
+				if ui.Button(c, "Disable").Disabled(disabled).Clicked() && cb.OnSetTailnet != nil {
+					cb.OnSetTailnet(false)
+				}
+			} else if ui.PrimaryButton(c, "Enable").Disabled(disabled).Clicked() && cb.OnSetTailnet != nil {
+				cb.OnSetTailnet(true)
+			}
+		})
+		theme.HDivider(c, p.BorderSubtle)
+		settingRow(c, "Limit access to your Tailscale account", "Requires the same Tailscale account and Orca pairing. Changing this restarts the node.", p, func() {
+			on := st.AccountOnly
+			label := "Off"
+			if on {
+				label = "On"
+			}
+			if ui.Toggle(c, &on, label).Label("Limit access to your Tailscale account").Disabled(disabled).Changed() && cb.OnConfigureTailnet != nil {
+				cb.OnConfigureTailnet(orcarpc.TailnetSettingsPatch{AccountOnly: &on})
+			}
+		})
+		if st.Endpoint != "" {
+			theme.HDivider(c, p.BorderSubtle)
+			detail := st.Endpoint
+			if st.DNSName != "" {
+				detail += " · " + st.DNSName
+			}
+			settingRow(c, "Tailnet endpoint", detail, p, func() {
+				if ui.Button(c, "Copy desktop pairing link").Disabled(disabled).Clicked() && cb.OnCopyTailnetLink != nil {
+					cb.OnCopyTailnetLink()
+				}
+			})
+		}
+		for _, row := range [][2]string{
+			{"Tailnet", st.Tailnet},
+			{"Access policy", "Tailnet access rules and Orca pairing are both required."},
+			{"Tags", tailnetTagDetail(st)},
+			{"Control Server", st.ControlServer},
+		} {
+			if row[1] != "" {
+				theme.HDivider(c, p.BorderSubtle)
+				settingRow(c, row[0], row[1], p, nil)
+			}
+		}
+		if st.PreferredHostname != "" {
+			theme.HDivider(c, p.BorderSubtle)
+			settingRow(c, "Preferred Hostname", st.PreferredHostname, p, func() {
+				if !s.EditingTailnetHostname && ui.Button(c, "Edit").Disabled(disabled).Clicked() {
+					s.TailnetHostnameDraft = st.PreferredHostname
+					s.EditingTailnetHostname = true
+				}
+			})
+			if s.EditingTailnetHostname {
+				settingRow(c, "Change hostname", "Saving restarts an enabled node and disconnects its sessions.", p, func() {
+					ui.TextInput(c, &s.TailnetHostnameDraft).Label("Tailscale hostname").Width(160).Disabled(disabled)
+					if ui.Button(c, "Cancel edit").Clicked() {
+						s.EditingTailnetHostname = false
+					}
+					draft := strings.TrimSpace(s.TailnetHostnameDraft)
+					if ui.PrimaryButton(c, "Save hostname").Disabled(disabled || draft == "" || draft == st.PreferredHostname).Clicked() && cb.OnConfigureTailnet != nil {
+						cb.OnConfigureTailnet(orcarpc.TailnetSettingsPatch{Hostname: &draft})
+					}
+				})
+			}
+		}
+	})
+}
+
+func tailnetTagDetail(st *orcarpc.TailnetStatus) string {
+	if st.Tags != "" {
+		return st.Tags
+	}
+	if st.Endpoint != "" {
+		return "None"
+	}
+	return "Available after connecting"
 }
 
 func statusBadge(c *ui.Context, label string, background, foreground ui.Color) {

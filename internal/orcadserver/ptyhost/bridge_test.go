@@ -250,8 +250,13 @@ func TestPtyBridgeV1DetachedWorkerSurvivalVTAndRetirement(t *testing.T) {
 	// Disconnect client1 completely (simulating Go `orcad` restart) and reconnect client2!
 	workerIdentity := client1.Identity()
 	_ = client1.Close()
+	newBinDir := filepath.Join(base, "updated")
+	if err := os.Mkdir(newBinDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	updatedBridgeBin := writeMockBridgeWrapper(t, newBinDir)
 
-	client2, err := StartWithWorkerExec(ctx, selfExe, mockBridgeBin, stateDir)
+	client2, err := StartManagedWithWorkerExec(ctx, selfExe, updatedBridgeBin, stateDir)
 	if err != nil {
 		t.Fatalf("reconnect StartWithWorkerExec failed: %v", err)
 	}
@@ -309,6 +314,15 @@ func TestPtyBridgeV1DetachedWorkerSurvivalVTAndRetirement(t *testing.T) {
 		t.Fatalf("Kill: %v", err)
 	}
 	_ = client2.Close()
+
+	upgraded, err := StartManagedWithWorkerExec(ctx, selfExe, updatedBridgeBin, stateDir)
+	if err != nil {
+		t.Fatalf("adopt idle worker upgrade: %v", err)
+	}
+	defer upgraded.Close()
+	if upgraded.Identity().SameInstance(workerIdentity) || upgraded.Identity().EntryPath != updatedBridgeBin {
+		t.Fatalf("did not replace idle worker with updated helper: %+v", upgraded.Identity())
+	}
 
 	ep, _ := hostEndpoint(stateDir)
 	outcome, err := CoordinateDaemonRetirement(ctx, protocolVersion, ep, filepath.Join(stateDir, "host.token"), filepath.Join(stateDir, "host.pid"))

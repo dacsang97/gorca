@@ -58,7 +58,7 @@ jobs:
 
           GOOS=windows GOARCH=amd64 go build -tags=mygo_noinspector -o /dev/null ./cmd/gorca
           GOOS=windows GOARCH=amd64 go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca
-          GOOS=windows GOARCH=amd64 go build -ldflags="-H=windowsgui" -o /dev/null ./cmd/orcad
+          GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/orcad
           GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/orca
 
           GOOS=linux GOARCH=amd64 go build -o /dev/null ./cmd/orcad

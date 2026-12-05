@@ -2,6 +2,7 @@ package terminalpane
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -103,6 +104,22 @@ func (m *Manager) SetClient(client *orcarpc.Client) {
 	m.mu.Unlock()
 }
 
+// RebindClient drops local subscriptions so visible panes reattach to the same
+// daemon-owned terminal handles using the replacement connection.
+func (m *Manager) RebindClient(client *orcarpc.Client) {
+	m.mu.Lock()
+	sessions := m.sessions
+	m.client = client
+	m.sessions = make(map[string]*PaneSession)
+	clear(m.attaching)
+	clear(m.errors)
+	m.mu.Unlock()
+	for _, s := range sessions {
+		_ = s.Conn.Close()
+		_ = s.Term.Close()
+	}
+}
+
 func (m *Manager) Get(handle string) *PaneSession {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -136,10 +153,11 @@ func (m *Manager) EnsureAttachedAsync(ctx context.Context, handle, worktreeID st
 	}
 	m.attaching[handle] = true
 	delete(m.errors, handle)
+	client := m.client
 	m.mu.Unlock()
 
 	go func() {
-		_, err := m.attachLockedClaimed(ctx, handle, worktreeID)
+		_, err := m.attachLockedClaimed(ctx, client, handle, worktreeID)
 		if onDone != nil {
 			onDone(err)
 		}
@@ -159,23 +177,25 @@ func (m *Manager) EnsureAttached(ctx context.Context, handle, worktreeID string)
 	}
 	m.attaching[handle] = true
 	delete(m.errors, handle)
+	client := m.client
 	m.mu.Unlock()
 
-	return m.attachLockedClaimed(ctx, handle, worktreeID)
+	return m.attachLockedClaimed(ctx, client, handle, worktreeID)
 }
 
-func (m *Manager) attachLockedClaimed(ctx context.Context, handle, worktreeID string) (*PaneSession, error) {
+func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Client, handle, worktreeID string) (*PaneSession, error) {
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 	}
-	m.mu.Lock()
-	client := m.client
-	m.mu.Unlock()
 
 	fail := func(err error) (*PaneSession, error) {
 		m.mu.Lock()
+		if client != m.client {
+			m.mu.Unlock()
+			return nil, err
+		}
 		delete(m.attaching, handle)
 		if err != nil {
 			m.errors[handle] = err.Error()
@@ -321,6 +341,12 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, handle, worktreeID st
 	conn.SetStreamID(streamID)
 
 	m.mu.Lock()
+	if client != m.client {
+		m.mu.Unlock()
+		_ = conn.Close()
+		_ = t.Close()
+		return nil, errors.New("Orcad connection changed during terminal attach")
+	}
 	delete(m.attaching, handle)
 	delete(m.errors, handle)
 	m.sessions[handle] = sess

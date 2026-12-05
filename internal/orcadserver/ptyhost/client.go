@@ -60,11 +60,12 @@ func (e *RPCError) Error() string { return fmt.Sprintf("PTY %s: %s", e.Method, e
 // Client owns the paired control and stream connections to a PTY daemon.
 // Calls are serialized because the native host uses ordered NDJSON replies.
 type Client struct {
-	control  net.Conn
-	stream   net.Conn
-	reader   *bufio.Scanner
-	clientID string
-	identity Identity
+	control     net.Conn
+	stream      net.Conn
+	reader      *bufio.Scanner
+	clientID    string
+	identity    Identity
+	wireVersion int
 
 	callMu      sync.Mutex
 	reqSeq      atomic.Uint64
@@ -135,7 +136,8 @@ func DialOptions(ctx context.Context, endpoint, token string, wireVersion int, s
 	scanner.Buffer(make([]byte, 4096), maxFrameBytes)
 	c := &Client{
 		control: control, stream: stream, reader: scanner, clientID: clientID, identity: identity,
-		done: make(chan struct{}), events: make(chan StreamFrame, 512),
+		wireVersion: wireVersion,
+		done:        make(chan struct{}), events: make(chan StreamFrame, 512),
 	}
 	if streamFraming == binaryFraming {
 		go c.readStream()
