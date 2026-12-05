@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -126,15 +127,19 @@ func TestTerminalFontSizeCycleWithZshPromptDoesNotDuplicatePrompt(t *testing.T) 
 		term.SetFont(terminal.Font{Size: sz})
 		tt.Frame()
 		tt.Frame()
-		// Wait briefly for the async resizeConn goroutine + Read() loop to process zsh's SIGWINCH redraw.
-		for attempt := 0; attempt < 20; attempt++ {
+		// Rendering frames alone does not wait for the resize and reader goroutines.
+		deadline := time.Now().Add(2 * time.Second)
+		for {
 			tt.Frame()
-			if strings.Count(term.Text(), "c67ml-carta2") == 1 {
+			got := term.Text()
+			count := strings.Count(got, "c67ml-carta2")
+			if count == 1 {
 				break
 			}
-		}
-		if got := term.Text(); strings.Count(got, "c67ml-carta2") != 1 {
-			t.Fatalf("at font size %.0fpt, prompt duplicated in terminal buffer:\n%q", sz, got)
+			if count > 1 || time.Now().After(deadline) {
+				t.Fatalf("at font size %.0fpt, got %d prompts in terminal buffer:\n%q", sz, count, got)
+			}
+			time.Sleep(time.Millisecond)
 		}
 	}
 }
