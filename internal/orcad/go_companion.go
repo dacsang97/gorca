@@ -31,7 +31,12 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir string) (*Runtime
 			return nil, errors.New("orcad: GoCompanion executable path must be absolute")
 		}
 		compDir := filepath.Dir(s.opts.GoCompanion)
-		bundle, err = VerifyNativeOrcadBundle(compDir, s.opts.RequireSignedManifest)
+		if s.opts.ResolveHelpers == nil {
+			bundle, err = VerifyNativeOrcadBundle(compDir, s.opts.RequireSignedManifest)
+		}
+		if s.opts.ResolveHelpers != nil {
+			bundle, err = VerifyPackagedOrcad(compDir)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -41,6 +46,14 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir string) (*Runtime
 		if err != nil {
 			return nil, err
 		}
+	}
+	if s.opts.ResolveHelpers != nil {
+		helpers, err := s.opts.ResolveHelpers(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("orcad: provision runtime helpers: %w", err)
+		}
+		bundle.PtyHostBinary, bundle.WatcherBinary, bundle.WebClientRoot = helpers.PtyHostBinary, helpers.WatcherBinary, helpers.WebClientRoot
+		bundle.HelperGeneration = helpers.HelperGeneration
 	}
 
 	freshDir := false
@@ -69,6 +82,9 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir string) (*Runtime
 		"-pty-host", bundle.PtyHostBinary,
 		"-file-watcher", bundle.WatcherBinary,
 		"-orca-cli", bundle.OrcaCLIBinary,
+	}
+	if bundle.HelperGeneration != "" {
+		args = append(args, "--helper-generation", bundle.HelperGeneration)
 	}
 	// In BindModeAuto (with no explicit IP), let `orcad`'s `OpenHostListener` + `SourceAdmissionGuard`
 	// (`runtime-network-source-policy.json`) + `WidenToNetwork()` manage loopback vs LAN/Tailscale seamlessly!

@@ -92,6 +92,7 @@ type DeviceEntry struct {
 	LastSeenAt             int64           `json:"lastSeenAt"`
 	LastSourceClass        string          `json:"lastSourceClass,omitempty"`
 	PairingReach           string          `json:"pairingReach,omitempty"`
+	EmbeddedTailnet        bool            `json:"gorcaEmbeddedTailnet,omitempty"`
 	Grants                 []string        `json:"grants,omitempty"`
 	CredentialRevision     int64           `json:"credentialRevision,omitempty"`
 	CallerFingerprint      string          `json:"callerFingerprint,omitempty"`
@@ -120,6 +121,7 @@ type DeviceEntry struct {
 type CreateOfferRequest struct {
 	Scope               string
 	Reach               string // "this-computer" | "network"
+	EmbeddedTailnet     bool
 	GrantDesktopControl bool
 	Rotate              bool
 	CreatedByDeviceID   string
@@ -346,6 +348,9 @@ func (r *DeviceRegistry) saveLocked() error {
 		if d.PairingReach != "" {
 			m["pairingReach"] = d.PairingReach
 		}
+		if d.EmbeddedTailnet {
+			m["gorcaEmbeddedTailnet"] = true
+		}
 		if len(d.Grants) > 0 {
 			m["grants"] = d.Grants
 		} else {
@@ -449,13 +454,13 @@ func (r *DeviceRegistry) saveLocked() error {
 	return nil
 }
 
-// HasActiveNetworkDevices reports whether any non-ephemeral device has `lastSeenAt > 0 && pairingReach != "this-computer"`.
+// HasActiveNetworkDevices reports whether any paired device uses the OS network listener.
 func (r *DeviceRegistry) HasActiveNetworkDevices() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reloadIfChangedLocked()
 	for _, d := range r.devices {
-		if !d.Ephemeral && d.LastSeenAt > 0 && d.PairingReach != "this-computer" {
+		if !d.Ephemeral && d.LastSeenAt > 0 && d.PairingReach == "network" && !d.EmbeddedTailnet {
 			return true
 		}
 	}
@@ -922,6 +927,7 @@ func (r *DeviceRegistry) RegisterDeviceKey(
 		LastSeenAt:         nowMS,
 		LastSourceClass:    caller.SourceClass,
 		PairingReach:       parent.PairingReach,
+		EmbeddedTailnet:    parent.EmbeddedTailnet,
 		Grants:             slices.Clone(parent.Grants),
 		CredentialRevision: 1,
 		CallerFingerprint:  callerFP,
@@ -1082,7 +1088,7 @@ func (r *DeviceRegistry) CreateOffer(
 				plainTok = d.Token
 			}
 			if d.CredentialKind == "" && plainTok != "" && d.LastSeenAt == 0 &&
-				d.Scope == scope && d.PairingReach == reach &&
+				d.Scope == scope && d.PairingReach == reach && d.EmbeddedTailnet == req.EmbeddedTailnet &&
 				slices.Equal(d.Grants, grants) &&
 				(d.OfferExpiresAt == nil || *d.OfferExpiresAt-nowMS > offerReuseMarginMS) {
 				chosen = d
@@ -1094,7 +1100,7 @@ func (r *DeviceRegistry) CreateOffer(
 		// When rotating unscanned offers of this scope/reach, drop previous unscanned offers.
 		kept := r.devices[:0]
 		for _, d := range r.devices {
-			if d.LastSeenAt == 0 && d.Scope == scope && d.PairingReach == reach {
+			if d.LastSeenAt == 0 && d.Scope == scope && d.PairingReach == reach && d.EmbeddedTailnet == req.EmbeddedTailnet {
 				delete(r.sessionTokens, d.DeviceID)
 				continue
 			}
@@ -1133,6 +1139,7 @@ func (r *DeviceRegistry) CreateOffer(
 			PairedAt:           nowMS,
 			LastSeenAt:         0,
 			PairingReach:       reach,
+			EmbeddedTailnet:    req.EmbeddedTailnet,
 			Grants:             grants,
 			CredentialRevision: 1,
 			CreatedByDeviceID:  req.CreatedByDeviceID,

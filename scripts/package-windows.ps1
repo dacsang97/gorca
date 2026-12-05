@@ -1,7 +1,4 @@
 param(
-  [string]$RustBinDir = "",
-  [string]$PtySha256 = "",
-  [string]$WatcherSha256 = "",
   [string]$OutputDir = ""
 )
 
@@ -11,12 +8,8 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $GorcaDir = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 Set-Location $GorcaDir
 
-Write-Host "==> Staging windows-amd64 native Go orcad + Go orca CLI + Rust PTY/sidecar (zero Node/Bun)"
-$stageArgs = @("run", ".\scripts\stage-native-orcad.go", "-target", "windows-amd64", "-release-mobile-web")
-if ($RustBinDir -ne "") { $stageArgs += @("-rust-bin-dir", $RustBinDir) }
-if ($PtySha256 -ne "") { $stageArgs += @("-pty-sha256", $PtySha256) }
-if ($WatcherSha256 -ne "") { $stageArgs += @("-watcher-sha256", $WatcherSha256) }
-& go @stageArgs
+Write-Host "==> Staging windows-amd64 Go orcad"
+& go run .\scripts\stage-native-orcad.go -target windows-amd64
 if ($LASTEXITCODE -ne 0) { throw "stage-native-orcad.go failed" }
 
 Write-Host "==> Building GOrca Windows x64 MyGo desktop + NSIS installer (CGO_ENABLED=0, WebView enabled, -tags=mygo_noinspector)"
@@ -37,10 +30,7 @@ if ($badFiles) {
 }
 
 $env:GOFLAGS = ""
-$StagedWinBundle = Join-Path $TargetDist "windows-amd64\resources\orcad"
-if (-not (Test-Path $StagedWinBundle)) {
-  $StagedWinBundle = Join-Path $GorcaDir "resources\windows-amd64\orcad"
-}
+$StagedWinBundle = Join-Path $TargetDist "windows-amd64\orcad"
 Write-Host "==> Verifying packaged Windows bundle manifest & PE headers at $StagedWinBundle"
 & go run .\scripts\verify-packaged-bundle.go -bundle-dir $StagedWinBundle
 if ($LASTEXITCODE -ne 0) { throw "verify-packaged-bundle.go failed" }

@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"sync"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 const (
 	maxConcurrentConnections = 64
+	maxTailnetStreams        = 16 // leave capacity for normal owner RPCs
 	idleReadTimeout          = 30 * time.Second
 	writeTimeout             = 15 * time.Second
 	keepaliveInterval        = 10 * time.Second
@@ -43,6 +45,12 @@ type Dispatch func(context.Context, Request) (any, *orcarpc.RPCError)
 // sequential NDJSON requests per connection (used by Orca CLI status+call pipelines)
 // and emits {"_keepalive":true} frames during long-running calls.
 func Serve(ctx context.Context, listener net.Listener, runtimeID, token string, dispatch Dispatch) error {
+	return ServeWithTailnet(ctx, listener, runtimeID, token, dispatch, nil)
+}
+
+// ServeWithTailnet also lets the authenticated owner upgrade a connection to
+// a TCP stream dialed by the runtime's embedded Tailscale node.
+func ServeWithTailnet(ctx context.Context, listener net.Listener, runtimeID, token string, dispatch Dispatch, dial func(context.Context, string) (net.Conn, error)) error {
 	defer listener.Close()
 	if token == "" || runtimeID == "" || dispatch == nil {
 		return errors.New("local RPC requires a runtime identity, token and dispatcher")
@@ -53,6 +61,10 @@ func Serve(ctx context.Context, listener net.Listener, runtimeID, token string, 
 	defer stop()
 
 	sem := make(chan struct{}, maxConcurrentConnections)
+	var tailnetSlots chan struct{}
+	if dial != nil {
+		tailnetSlots = make(chan struct{}, maxTailnetStreams)
+	}
 	var connections sync.WaitGroup
 	defer func() {
 		cancel()
@@ -74,12 +86,12 @@ func Serve(ctx context.Context, listener net.Listener, runtimeID, token string, 
 		}
 		connections.Go(func() {
 			defer func() { <-sem }()
-			serveConn(ctx, conn, runtimeID, token, dispatch)
+			serveConn(ctx, conn, runtimeID, token, dispatch, dial, tailnetSlots)
 		})
 	}
 }
 
-func serveConn(ctx context.Context, conn net.Conn, runtimeID, token string, dispatch Dispatch) {
+func serveConn(ctx context.Context, conn net.Conn, runtimeID, token string, dispatch Dispatch, dial func(context.Context, string) (net.Conn, error), tailnetSlots chan struct{}) {
 	defer conn.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -143,6 +155,36 @@ func serveConn(ctx context.Context, conn net.Conn, runtimeID, token string, disp
 				fail("unauthorized", "Missing auth token")
 			case subtle.ConstantTimeCompare([]byte(token), []byte(envelope.AuthToken)) != 1:
 				fail("unauthorized", "Invalid auth token")
+			case envelope.Method == orcarpc.TailnetDialMethod && dial != nil:
+				var address string
+				if json.Unmarshal(envelope.Params, &address) != nil {
+					fail("invalid_argument", "Expected an address")
+					break
+				}
+				select {
+				case tailnetSlots <- struct{}{}:
+				default:
+					fail("tailnet_busy", "Too many embedded Tailscale streams")
+				}
+				if res.Error != nil {
+					break
+				}
+				callCtx, callCancel := context.WithTimeout(ctx, 8*time.Second)
+				remote, err := dial(callCtx, address)
+				callCancel()
+				if err != nil {
+					<-tailnetSlots
+					fail("tailnet_dial_failed", err.Error())
+					break
+				}
+				defer func() { <-tailnetSlots }()
+				defer remote.Close()
+				res.OK = true
+				// The client waits for this acknowledgement before writing any TCP data.
+				if writeLine(res) == nil && conn.SetDeadline(time.Time{}) == nil {
+					bridge(ctx, conn, remote, writeTimeout)
+				}
+				return
 			default:
 				if conn.SetReadDeadline(time.Time{}) != nil {
 					return
@@ -188,4 +230,34 @@ func serveConn(ctx context.Context, conn net.Conn, runtimeID, token string, disp
 			return
 		}
 	}
+}
+
+type tunnelWriter struct {
+	conn    net.Conn
+	timeout time.Duration
+}
+
+func (w tunnelWriter) Write(p []byte) (int, error) {
+	if err := w.conn.SetWriteDeadline(time.Now().Add(w.timeout)); err != nil {
+		return 0, err
+	}
+	return w.conn.Write(p)
+}
+
+func bridge(ctx context.Context, local, remote net.Conn, timeout time.Duration) {
+	closeBoth := func() {
+		_ = local.Close()
+		_ = remote.Close()
+	}
+	stop := context.AfterFunc(ctx, closeBoth)
+	defer stop()
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(tunnelWriter{remote, timeout}, local)
+		closeBoth()
+		close(done)
+	}()
+	_, _ = io.Copy(tunnelWriter{local, timeout}, remote)
+	closeBoth()
+	<-done
 }

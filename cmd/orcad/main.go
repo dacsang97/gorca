@@ -7,12 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcacli"
@@ -21,6 +20,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcahelpers"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -32,6 +32,20 @@ func main() {
 		os.Exit(orcacli.Main())
 	}
 
+	// The per-user Windows installer invokes this before launching the UI.
+	if len(os.Args) == 2 && os.Args[1] == "--install-orca-helpers" {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		manager, err := orcahelpers.New()
+		if err == nil {
+			_, err = manager.Ensure(ctx)
+		}
+		cancel()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "install Orca helpers: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	// Fast-path managed agent command-hook helper (`--gorca-agent-hook <codex|claude>`).
 	if len(os.Args) >= 3 && (os.Args[1] == "--gorca-agent-hook" || os.Args[1] == "-gorca-agent-hook") {
 		os.Exit(agenthooks.RunCLIHelper(os.Args[2], os.Stdin, os.Stdout))
@@ -79,6 +93,7 @@ func main() {
 	ptyBinary := fs.String("pty-host", os.Getenv("GORCA_RUST_PTY_BIN"), "verified Rust terminal host executable")
 	watcherBinary := fs.String("file-watcher", os.Getenv("GORCA_RUST_WATCHER_BIN"), "verified Rust file watcher executable")
 	cliBinary := fs.String("orca-cli", os.Getenv("GORCA_ORCA_CLI_BIN"), "explicit pure-Go orca CLI executable")
+	helperGeneration := fs.String("helper-generation", "", "managed Orca helper installation identifier")
 	source := fs.String("import-orca", "", "Orca profile root for one-time migration (ignored once candidate migration is committed)")
 	allowDeferred := fs.Bool("allow-deferred-import", false, "start RPC server in migration-pending mode if source Orca is busy or ambiguous")
 	parallelDev := fs.Bool("parallel-dev-snapshot", os.Getenv("GORCA_PARALLEL_DEV_SNAPSHOT") == "1", "read source snapshot without exclusive maintenance fence (dev only)")
@@ -291,17 +306,17 @@ func main() {
 			os.Exit(orcad.ExitCodeConfiguration)
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		bundleDir := filepath.Join("resources", runtime.GOOS+"-"+runtime.GOARCH, "orcad")
-		bundle, err := orcad.VerifyNativeOrcadBundle(bundleDir, true)
-		if err != nil || bundle.WebClientRoot == "" {
-			fmt.Fprintln(os.Stderr, "orcad ns dev: staging missing or invalid release helpers")
-			cmd := exec.CommandContext(ctx, "go", "run", "./scripts/stage-native-orcad.go", "-release-native")
-			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-			if err := cmd.Run(); err != nil {
-				fmt.Fprintf(os.Stderr, "orcad ns dev: stage release helpers: %v\n", err)
-				os.Exit(orcad.ExitCodeConfiguration)
-			}
-			bundle, err = orcad.VerifyNativeOrcadBundle(bundleDir, true)
+		setupCtx, cancelSetup := context.WithTimeout(ctx, 2*time.Minute)
+		manager, err := orcahelpers.New()
+		var helpers orcahelpers.Set
+		if err == nil {
+			helpers, err = manager.Ensure(setupCtx)
+		}
+		cancelSetup()
+		if err != nil {
+			stop()
+			fmt.Fprintf(os.Stderr, "orcad ns dev: install Orca helpers: %v\n", err)
+			os.Exit(orcad.ExitCodeConfiguration)
 		}
 		if retired, rErr := orcad.RetireDetachedOrcadIfPresent(ctx, dir); rErr != nil {
 			fmt.Fprintf(os.Stderr, "orcad ns dev: %v\n", rErr)
@@ -309,24 +324,27 @@ func main() {
 			fmt.Fprintf(os.Stderr, "orcad ns dev: retired leftover detached orcad on %s\n", dir)
 		}
 		stop()
-		if err != nil || bundle.WebClientRoot == "" {
-			fmt.Fprintf(os.Stderr, "orcad ns dev: staged helpers or mobile bundle unavailable: %v\n", err)
-			os.Exit(orcad.ExitCodeConfiguration)
-		}
 		*profileDir, *allowDeferred, *noPairing = dir, true, true
-		*ptyBinary, *watcherBinary, *cliBinary = bundle.PtyHostBinary, bundle.WatcherBinary, bundle.OrcaCLIBinary
+		*ptyBinary, *watcherBinary, *cliBinary = helpers.PtyHost, helpers.Sidecar, selfExe
+		*helperGeneration = filepath.Base(filepath.Dir(helpers.PtyHost))
 		if *webClientRoot == "" {
-			*webClientRoot = bundle.WebClientRoot
+			*webClientRoot = helpers.WebRoot
 		}
 		*bindHost, *refusePublic = orcad.ResolveBindTarget(orcad.BindModeAuto, "", nil)
 		*allowPublic = false
 	}
 
 	orcadserver.ScrubInheritedOrcaEnv()
+	// GOrca enrolls its own node via browser login, not credentials inherited
+	// from the user's shell or another Tailscale application.
+	for _, key := range []string{"TS_AUTHKEY", "TS_AUTH_KEY", "TS_CLIENT_SECRET", "TS_CLIENT_ID", "TS_ID_TOKEN", "TS_AUDIENCE", "TSNET_FORCE_LOGIN"} {
+		_ = os.Unsetenv(key)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err := orcadserver.RunWithOptions(ctx, *profileDir, *source, *ptyBinary, *watcherBinary, os.Stdout, orcadserver.RunOptions{
+		HelperGeneration:    *helperGeneration,
 		AllowDeferredImport: *allowDeferred,
 		InitEmptyDevProfile: *nsDev,
 		ParallelDevSnapshot: *parallelDev,

@@ -92,6 +92,7 @@ type SupervisorOptions struct {
 	RequireSignedManifest bool   // true in packaged MyGo builds (`gorca-native-manifest.json` required)
 	ResourceDirs          []string
 	BindMode              BindMode
+	ResolveHelpers        func(context.Context) (NativeOrcadBundle, error)
 	ExplicitBindIP        string
 	StartupTimeout        time.Duration
 	Probe                 ProbeFunc

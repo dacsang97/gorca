@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -50,6 +51,7 @@ type ResolvedRemoteEnvironment struct {
 	PublicKeyB64       string
 	HostKeyFingerprint string
 	PairedDeviceID     string
+	HTTPClient         *http.Client
 }
 
 type savedRemote struct {
@@ -364,6 +366,7 @@ func (c SavedRemoteCatalog) Connect(ctx context.Context, id string, opts Connect
 		return nil, err
 	}
 	ws := NewWSClient(WSClientConfig{
+		HTTPClient:       opts.RemoteHTTPClient,
 		Endpoint:         resolved.URL,
 		DeviceToken:      resolved.DeviceToken,
 		PinnedDesktopPub: resolved.PinnedDesktopPub,
@@ -373,6 +376,9 @@ func (c SavedRemoteCatalog) Connect(ctx context.Context, id string, opts Connect
 	})
 	if err := ws.Connect(ctx); err != nil {
 		ws.Close()
+		if opts.RemoteHTTPClient != nil {
+			return nil, errors.New("Could not connect to the saved Orca server through embedded Tailscale; check the node's status, tailnet access, and pairing")
+		}
 		return nil, errors.New("Could not authenticate to the saved Orca server")
 	}
 	var status StatusResult

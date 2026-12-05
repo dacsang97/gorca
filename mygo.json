@@ -14,13 +14,11 @@
     "minimumSystemVersion": "13.5",
     "dmgTitle": "GOrca",
     "helperEntitlements": {
-      "orcad/orcad": "entitlements/helper.plist",
-      "orcad/orca": "entitlements/helper.plist",
-      "orcad/orca-terminal-host": "entitlements/helper.plist",
-      "orcad/orca-sidecar": "entitlements/helper.plist"
+      "orcad/orcad": "entitlements/helper.plist"
     }
   },
   "windows": {
-    "installer": "nsis"
+    "installer": "nsis",
+    "installerInclude": "scripts/installer-windows.nsh"
   }
 }

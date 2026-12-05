@@ -343,7 +343,7 @@ func (a *App) View(c *ui.Context) {
 	})
 
 	var enableLAN func()
-	if a.Supervisor.CanRestart() {
+	if snap.Runtime.BindMode != "paired" && a.Supervisor.CanRestart() {
 		enableLAN = func() { go a.restartOrcadBindMode(orcad.BindModeLAN) }
 	}
 	pairing.RenderModal(c, a.Pairing, pairing.Callbacks{
@@ -2212,7 +2212,8 @@ func (a *App) refreshPairedDevices() {
 }
 
 func (a *App) restartOrcadBindMode(mode orcad.BindMode) {
-	if a.Supervisor == nil {
+	previous := a.Client()
+	if previous == nil || previous.Local == nil || !a.Supervisor.CanRestart() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -2222,12 +2223,17 @@ func (a *App) restartOrcadBindMode(mode orcad.BindMode) {
 		a.PostToast("Restart orcad failed: " + err.Error())
 		return
 	}
-	if old := a.Client(); old != nil {
-		_ = old.Close()
+	if a.Client() != previous {
+		return
 	}
+	_ = previous.Close()
 	cl, err := orcarpc.Connect(ctx, orcarpc.ConnectOptions{RuntimeInfo: info})
 	if err != nil {
 		a.PostToast("Reconnect failed: " + err.Error())
+		return
+	}
+	if a.Client() != previous {
+		_ = cl.Close()
 		return
 	}
 	a.SetClient(cl)

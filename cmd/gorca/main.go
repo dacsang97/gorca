@@ -14,10 +14,12 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcahelpers"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/browserpane"
 	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/shell"
 	"github.com/dacsang97/gorca/internal/ui/terminalpane"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -65,10 +67,27 @@ func main() {
 	nsDev := mygo.IsDev() && (os.Getenv("GORCA_NS_DEV") == "1" ||
 		(goProfile != "" && devProfile != "" && filepath.Clean(goProfile) == filepath.Clean(devProfile)))
 	goCompanion := ""
+	var manager *orcahelpers.Manager
+	var resolveHelpers func(context.Context) (orcad.NativeOrcadBundle, error)
 	if isPackaged && !nsDev {
 		goCompanion, err = findGoCompanionBundle()
 		if err != nil {
 			log.Fatalf("gorca: %v", err)
+		}
+	}
+	if isPackaged || nsDev {
+		manager, err = orcahelpers.New()
+		if err != nil {
+			log.Fatalf("gorca: locate helper store: %v", err)
+		}
+	}
+	if manager != nil && !nsDev {
+		resolveHelpers = func(ctx context.Context) (orcad.NativeOrcadBundle, error) {
+			set, err := manager.Ensure(ctx)
+			if err != nil {
+				return orcad.NativeOrcadBundle{}, err
+			}
+			return orcad.NativeOrcadBundle{PtyHostBinary: set.PtyHost, WatcherBinary: set.Sidecar, WebClientRoot: set.WebRoot, HelperGeneration: helperGeneration(set)}, nil
 		}
 	}
 	explicitDevProfile := goProfile != ""
@@ -106,10 +125,11 @@ func main() {
 	store := state.NewStore(invalidate)
 	sup := orcad.NewSupervisor(orcad.SupervisorOptions{
 		UserDataDir:           goProfile,
-		AttachOnly:            nsDev || remoteID != "" || (explicitDevProfile && !isPackaged && goCompanion == "" && os.Getenv("GORCA_ORCAD_BIN") == ""),
+		AttachOnly:            nsDev || (explicitDevProfile && !isPackaged && goCompanion == "" && os.Getenv("GORCA_ORCAD_BIN") == ""),
 		GoCompanion:           goCompanion,
 		RequireSignedManifest: isPackaged,
 		ResourceDirs:          resDirs,
+		ResolveHelpers:        resolveHelpers,
 		BindMode:              orcad.BindModeAuto, // Tailscale-first (--bind <tailscale-ip> --refuse-public), fallback 127.0.0.1
 		Probe: func(ctx context.Context, meta *orcad.RuntimeMetadata) error {
 			lc, err := orcarpc.NewLocalClientFromMetadata(meta)
@@ -198,6 +218,67 @@ func main() {
 	})
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
+	subscribeRuntime := func(client *orcarpc.Client) {
+		if evCh, err := client.SubscribeClientEvents(rootCtx); err == nil {
+			go func() {
+				for raw := range evCh {
+					app.HandleClientEvent(raw)
+				}
+			}()
+		}
+		if dockCh, err := client.OrchestrationWorkerDockSubscribe(rootCtx, "default"); err == nil {
+			go func() {
+				for range dockCh {
+					go app.RefreshInitialData(rootCtx)
+				}
+			}()
+		}
+		if tabCh, err := client.SessionTabsSubscribeAll(rootCtx); err == nil && tabCh != nil {
+			go func() {
+				for raw := range tabCh {
+					app.HandleSessionTabsEvent(raw)
+				}
+			}()
+		}
+	}
+	var helpers *desktopHelpers
+	var helperAction func(string)
+	if manager != nil {
+		helpers = &desktopHelpers{manager: manager, profile: goProfile, app: app, status: settings.HelperStatus{Managed: true}}
+		helperAction = func(action string) {
+			helpers.run(rootCtx, action, func(ctx context.Context) error {
+				if !sup.CanRestart() {
+					return nil // The development daemon applies the set on its next restart.
+				}
+				previous := app.Client()
+				if store.Snapshot().Runtime.BindMode == "paired" || (previous != nil && previous.Local == nil) {
+					return errors.New("switch to Local Host before restarting Orcad")
+				}
+				if err := stopRuntimeForHelpers(ctx, goProfile, sup); err != nil {
+					return err
+				}
+				client, status, err := connectRuntime(ctx, sup, goProfile, "", orcarpc.ConnectOptions{CredentialDir: gorcaDataDir, Logger: log.Printf})
+				if err != nil {
+					status.LastError = err.Error()
+					store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
+					return err
+				}
+				if app.Client() != previous {
+					_ = client.Close()
+					return errors.New("active host changed while restarting Orcad")
+				}
+				if previous != nil {
+					_ = previous.Close()
+				}
+				termMgr.RebindClient(client)
+				app.SetClient(client)
+				status.Connected = true
+				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
+				subscribeRuntime(client)
+				return nil
+			})
+		}
+	}
 	app.OnSwitchRemote = func(targetRemoteID string) {
 		go func() {
 			swCtx, swCancel := context.WithTimeout(rootCtx, 30*time.Second)
@@ -214,10 +295,15 @@ func main() {
 				_ = prev.Close()
 			}
 			app.SetSettingsRemote(strings.TrimPrefix(targetRemoteID, "id:"))
-			termMgr.SetClient(nextClient)
+			termMgr.RebindClient(nextClient)
 			app.SetClient(nextClient)
 			nextStatus.Connected = true
 			store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: nextStatus})
+			subscribeRuntime(nextClient)
+			if helpers != nil && helpers.mu.TryLock() {
+				helpers.refresh()
+				helpers.mu.Unlock()
+			}
 			if targetRemoteID == "" {
 				app.PostToast("Connected to Local Host")
 			} else {
@@ -227,6 +313,10 @@ func main() {
 	}
 
 	mygo.App.WhenReady(func() {
+		if helpers != nil {
+			app.SetHelperStatus(settings.HelperStatus{Managed: true})
+			app.SetHelperManager(sup.CanRestart(), helperAction)
+		}
 		mygo.Theme.SetSource(mygo.ThemeDark)
 		titleStyle := mygo.TitleBarDefault
 		if runtime.GOOS == "darwin" {
@@ -248,10 +338,28 @@ func main() {
 		win = w
 		winMu.Unlock()
 
+		app.SetSettingsRemote(strings.TrimPrefix(remoteID, "id:"))
+		if helpers != nil && !nsDev && remoteID != "" {
+			go func() {
+				ctx, cancel := context.WithTimeout(rootCtx, 2*time.Minute)
+				defer cancel()
+				_ = helpers.startup(ctx) // The local download must not gate a remote connection.
+			}()
+		}
 		// Launch or attach to zero-Electron orcad off the main UI goroutine (< 500 ms UI cold start).
 		go func() {
 			bootCtx, cancel := context.WithTimeout(rootCtx, 5*time.Minute)
 			defer cancel()
+			if helpers != nil && !nsDev && remoteID == "" {
+				if err := helpers.startup(bootCtx); err != nil {
+					meta, metaErr := orcad.ReadRuntimeMetadata(goProfile)
+					if metaErr != nil || !orcad.IsSameLiveProcess(meta.PID, meta.StartedAt) {
+						store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: state.RuntimeStatus{LastError: err.Error()}})
+						app.PostToast("Runtime helpers could not be installed. Retry in Settings → Runtime Helpers.")
+						return
+					}
+				}
+			}
 
 			var initialConnectDone sync.Once
 			booted := false
@@ -296,30 +404,11 @@ func main() {
 			status.Connected = true
 			store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
 
-			// Stream runtime.clientEvents into store
-			if evCh, err := client.SubscribeClientEvents(rootCtx); err == nil {
-				go func() {
-					for raw := range evCh {
-						app.HandleClientEvent(raw)
-					}
-				}()
+			if helpers != nil && helpers.mu.TryLock() {
+				helpers.refresh()
+				helpers.mu.Unlock()
 			}
-			// Stream orchestration worker dock updates
-			if dockCh, err := client.OrchestrationWorkerDockSubscribe(rootCtx, "default"); err == nil {
-				go func() {
-					for range dockCh {
-						go app.RefreshInitialData(rootCtx)
-					}
-				}()
-			}
-			// Stream session.tabs updates so tabs & split panels stay synced with Orca
-			if tabCh, err := client.SessionTabsSubscribeAll(rootCtx); err == nil && tabCh != nil {
-				go func() {
-					for raw := range tabCh {
-						app.HandleSessionTabsEvent(raw)
-					}
-				}()
-			}
+			subscribeRuntime(client)
 		}()
 	})
 

@@ -33,6 +33,16 @@ func Start(ctx context.Context, binary, dir string) (*Client, error) {
 // StartWithWorkerExec is identical to Start, allowing callers to supply an explicit `orcad`
 // executable path for spawning `--pty-daemon-worker` when `binary` speaks `pty-bridge-v1`.
 func StartWithWorkerExec(ctx context.Context, workerExe, binary, dir string) (*Client, error) {
+	return startWithWorkerExec(ctx, workerExe, binary, dir, false)
+}
+
+// StartManagedWithWorkerExec adopts a new helper only if the existing worker
+// can retire without closing a live terminal.
+func StartManagedWithWorkerExec(ctx context.Context, workerExe, binary, dir string) (*Client, error) {
+	return startWithWorkerExec(ctx, workerExe, binary, dir, true)
+}
+
+func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, managed bool) (*Client, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -64,7 +74,14 @@ func StartWithWorkerExec(ctx context.Context, workerExe, binary, dir string) (*C
 	tokenPath := filepath.Join(stateDir, "host.token")
 	pidPath := filepath.Join(stateDir, "host.pid")
 	if client, ok := dialPublishedHost(ctx, endpoint, tokenPath, pidPath); ok {
-		return client, nil
+		if !managed || filepath.Clean(client.Identity().EntryPath) == filepath.Clean(binary) {
+			return client, nil
+		}
+		outcome, err := CoordinateDaemonRetirement(ctx, client.wireVersion, endpoint, tokenPath, pidPath)
+		if err != nil || outcome == RetirementDeferredBusy {
+			return client, nil
+		}
+		_ = client.Close()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -87,7 +104,7 @@ func StartWithWorkerExec(ctx context.Context, workerExe, binary, dir string) (*C
 	}
 
 	var cmd *exec.Cmd
-	if IsBridgeBinary(ctx, binaryPath) {
+	if managed || IsBridgeBinary(ctx, binaryPath) {
 		resolvedWorker, wErr := resolveWorkerExecutable(workerExe, binaryPath)
 		if wErr != nil {
 			return nil, wErr

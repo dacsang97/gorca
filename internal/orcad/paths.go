@@ -38,12 +38,14 @@ type RuntimeTransport struct {
 
 // RuntimeMetadata matches ref/orca/src/shared/remote-runtime/bootstrap/runtime-bootstrap.ts.
 type RuntimeMetadata struct {
-	RuntimeID  string             `json:"runtimeId"`
-	PID        int                `json:"pid"`
-	Transports []RuntimeTransport `json:"transports"`
-	Transport  *RuntimeTransport  `json:"transport,omitempty"` // legacy singular transport
-	AuthToken  string             `json:"authToken"`
-	StartedAt  int64              `json:"startedAt"`
+	RuntimeID        string             `json:"runtimeId"`
+	PID              int                `json:"pid"`
+	Transports       []RuntimeTransport `json:"transports"`
+	Transport        *RuntimeTransport  `json:"transport,omitempty"` // legacy singular transport
+	AuthToken        string             `json:"authToken"`
+	StartedAt        int64              `json:"startedAt"`
+	HelperGeneration string             `json:"helperGeneration,omitempty"`
+	HelperPTY        string             `json:"helperPty,omitempty"`
 }
 
 // FindTransport returns the first transport matching any of the requested kinds.
@@ -200,13 +202,14 @@ type NativeOrcadManifest struct {
 // NativeOrcadBundle holds verified absolute paths to the pure-Go `orcad`, pure-Go `orca` CLI,
 // and Rust `orca-terminal-host` + `orca-sidecar` executables (zero Node/Bun).
 type NativeOrcadBundle struct {
-	Dir           string
-	OrcadBinary   string
-	OrcaCLIBinary string
-	PtyHostBinary string
-	WatcherBinary string
-	WebClientRoot string
-	Bundled       bool
+	Dir              string
+	OrcadBinary      string
+	OrcaCLIBinary    string
+	PtyHostBinary    string
+	WatcherBinary    string
+	WebClientRoot    string
+	HelperGeneration string
+	Bundled          bool
 }
 
 // VerifyNativeOrcadBundle validates a staged `orcad/` (or `orcad-go/`) directory fail-closed:
@@ -214,6 +217,15 @@ type NativeOrcadBundle struct {
 //   - verifies regular-file executable presence and native binary header (PE x64 / Mach-O arm64)
 //   - verifies every SHA-256 digest in `gorca-native-manifest.json` (mandatory when `requireManifest == true`).
 func VerifyNativeOrcadBundle(dir string, requireManifest bool) (NativeOrcadBundle, error) {
+	return verifyNativeOrcadBundle(dir, requireManifest, false)
+}
+
+// VerifyPackagedOrcad checks the embedded Go daemon without requiring downloaded helpers.
+func VerifyPackagedOrcad(dir string) (NativeOrcadBundle, error) {
+	return verifyNativeOrcadBundle(dir, true, true)
+}
+
+func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (NativeOrcadBundle, error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return NativeOrcadBundle{}, err
@@ -236,6 +248,9 @@ func VerifyNativeOrcadBundle(dir string, requireManifest bool) (NativeOrcadBundl
 		"orca" + ext,
 		"orca-terminal-host" + ext,
 		"orca-sidecar" + ext,
+	}
+	if runtimeOnly {
+		reqBins = reqBins[:1]
 	}
 
 	for _, rel := range reqBins {
@@ -305,6 +320,10 @@ func VerifyNativeOrcadBundle(dir string, requireManifest bool) (NativeOrcadBundl
 		parsedManifest = &man
 	}
 
+	if runtimeOnly {
+		bin := filepath.Join(absDir, reqBins[0])
+		return NativeOrcadBundle{Dir: absDir, OrcadBinary: bin, OrcaCLIBinary: bin, Bundled: true}, nil
+	}
 	webRoot := ""
 	for _, relBase := range []string{"mobile-web", "out/mobile-web"} {
 		if _, _, wErr := LstatRegularNoSymlink(absDir, relBase+"/manifest.json"); wErr == nil {
@@ -364,6 +383,9 @@ func ResolveBundledNativeOrcad(requireManifest bool, searchDirs ...string) (Nati
 				continue
 			}
 			b, vErr := VerifyNativeOrcadBundle(candDir, requireManifest)
+			if requireManifest && vErr != nil {
+				b, vErr = VerifyPackagedOrcad(candDir)
+			}
 			if vErr == nil {
 				return b, nil
 			}

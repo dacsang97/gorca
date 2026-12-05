@@ -41,7 +41,7 @@ Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, o
 
 ### Run in Development
 
-With [Naspeed](https://github.com/dacsang97/naspeed) and the native helper bundle staged in `resources/<os>-<arch>/orcad`, run:
+With [Naspeed](https://github.com/dacsang97/naspeed), run:
 
 ```bash
 ns dev
@@ -49,11 +49,21 @@ ns dev
 
 MyGo reloads the desktop UI. Naspeed rebuilds `orcad` when its Go sources change and only replaces the running daemon after a successful build. The desktop reconnects to the replacement. Both use `~/.gorca/dev-orcad-profile` by default; set `GORCA_GO_ORCAD_PROFILE` before `ns dev` to choose a different development profile. `go tool mygo dev` on its own does not rebuild `orcad`.
 
-On macOS ARM64 and Windows x64, `ns dev` verifies the staged helpers and mobile bundle before startup. If they're missing or invalid, it uses `gh` and `tar` to download and verify the pinned release and stage it automatically. A valid local bundle works offline.
+On macOS ARM64 and Windows x64, `ns dev` uses the same per-user helper installation as packaged GOrca. It downloads a verified helper set if missing; an existing installation works offline.
 
 A new `ns dev` profile starts empty even if Orca is installed. Add a project directly; no migration is required. Existing dev profiles keep their projects.
 
-For mobile pairing in `ns dev`, connect the development machine and the phone to the same Tailscale network before launching `ns dev`. The daemon binds to the Tailscale IP when available, otherwise to loopback (desktop only). If you enable Tailscale later, restart `ns dev` and scan a fresh QR.
+For mobile pairing in `ns dev`, use Embedded Tailscale below, or keep using the host's Tailscale: connect the development machine and phone to the same tailnet before launching `ns dev`.
+
+### Embedded Tailscale
+
+Open **Settings → Runtime → Embedded Tailscale**, click **Enable**, then **Open sign-in**. Approve the Orcad node in Tailscale if your tailnet requires device approval. Orcad keeps its own node identity in the private GOrca profile and reconnects on restart. No host Tailscale app, VPN connection, or administrator privileges are required.
+
+- **Inbound:** On another device in the tailnet, scan the existing Orca Mobile QR or use **Copy desktop pairing link** with a compatible Orca desktop or CLI. Tailnet access and Orca pairing are both required. Orcad listens on tailnet TCP `6768` by default (`orcad --port` overrides it).
+- **Outbound:** GOrca's saved Orca servers and GOrca's `orca` CLI pairing links use the embedded node for Tailscale IPs or full MagicDNS names (`*.ts.net`) while it is enabled. Other destinations use the normal host network. Embedded Tailscale does not route the host's traffic or terminal subprocesses.
+  For CLI sessions, use the `orca` launcher from a GOrca terminal (or `<profile>/cli/bin/orca` from another terminal; `orca.exe` on Windows). The bare CLI uses the stock Orca profile unless `ORCA_USER_DATA_PATH` points to the profile shown in Settings.
+- Runtime Settings shows the signed-in account, current tailnet, ACL tags, configured control server, preferred hostname, and advertised endpoint. **Disable** disconnects the node and keeps its saved login. **Sign out** disconnects the node and requires a new sign-in. The separate **Host Network Bind Policy** is unchanged.
+- **Limit access to your Tailscale account** also verifies that the inbound peer belongs to the embedded node's Tailscale account. Tagged devices are not personal accounts. The switch is off by default and does not change host listeners or outbound routing. **Preferred Hostname → Edit** changes the name Orcad requests from Tailscale; existing MagicDNS names may be managed by the tailnet admin. Saving either setting restarts an enabled embedded node and disconnects its sessions.
 
 ### Run the Test Suite
 
@@ -64,9 +74,9 @@ CGO_ENABLED=0 go test -tags=mygo_nowebview ./cmd/... ./internal/... ./tests/e2e/
 
 ### Build Signed Installers
 
-Stage verified Rust helpers (`orca-terminal-host` and `orca-sidecar`) and package Node-free native bundles:
+The app embeds the Go `orcad`, including its `orca` CLI mode. Windows Setup attempts to install Rust terminal host, sidecar, and Mobile Web for the current user; on macOS, GOrca installs them on first open. If an offline install cannot download them, retry from **Settings → Runtime Helpers** after reconnecting.
 
-The installer scripts require `gh` and `tar`. They download the pinned `orcad-mobile-web.tar.gz` from the Orca fork, verify `SHA256SUMS.txt`, and bundle it with GOrca. A missing or corrupt mobile bundle stops packaging; users don't need Node or pnpm.
+**Settings → Runtime Helpers** shows the installed release and lets you check, install, update, repair, or apply a downloaded set with an Orcad restart. Downloads come from the latest stable Orcad release in `dacsang97/orca`, not a version compiled into GOrca. GOrca verifies GitHub asset digests and the helper protocol before activation. Updating does not stop active terminals: Orcad reuses any busy PTY worker, which keeps its previous helper until it can retire. No `gh`, `tar`, Node, or pnpm is needed.
 
 ```bash
 # macOS Apple Silicon ≥ 13.5 (GOrca.app + .dmg)
@@ -75,7 +85,7 @@ The installer scripts require `gh` and `tar`. They download the pinned `orcad-mo
 
 ```powershell
 # Windows x64 (GOrca.exe + NSIS setup installer)
-pwsh ./scripts/package-windows.ps1 -RustBinDir <path-to-rust-helpers>
+pwsh ./scripts/package-windows.ps1
 ```
 
 ## Managed Agent Hooks
