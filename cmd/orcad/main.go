@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcacli"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver"
@@ -31,8 +32,14 @@ func main() {
 		os.Exit(orcacli.Main())
 	}
 
+	// Fast-path managed agent command-hook helper (`--gorca-agent-hook <codex|claude>`).
+	if len(os.Args) >= 3 && (os.Args[1] == "--gorca-agent-hook" || os.Args[1] == "-gorca-agent-hook") {
+		os.Exit(agenthooks.RunCLIHelper(os.Args[2], os.Stdin, os.Stdout))
+	}
+
 	// Fast-path detached PTY daemon worker (`--pty-daemon-worker <dir> --pty-host <bin>`).
 	if workerDir, workerPty, workerNonce, ok := parsePtyWorkerArgs(os.Args[1:]); ok {
+		orcadserver.ScrubInheritedOrcaEnv()
 		os.Exit(ptyhost.RunDaemonWorker(workerDir, workerPty, workerNonce))
 	}
 
@@ -40,6 +47,7 @@ func main() {
 	for i := 1; i < len(os.Args); i++ {
 		arg := os.Args[i]
 		if (arg == "--agent-relay-worker" || arg == "-agent-relay-worker") && i+1 < len(os.Args) {
+			orcadserver.ScrubInheritedOrcaEnv()
 			if err := orcadserver.RunAgentRelayWorker(os.Args[i+1]); err != nil {
 				fmt.Fprintf(os.Stderr, "orcad relay worker: %v\n", err)
 				os.Exit(1)
@@ -47,6 +55,7 @@ func main() {
 			return
 		}
 		if dir, ok := strings.CutPrefix(arg, "--agent-relay-worker="); ok && dir != "" {
+			orcadserver.ScrubInheritedOrcaEnv()
 			if err := orcadserver.RunAgentRelayWorker(dir); err != nil {
 				fmt.Fprintf(os.Stderr, "orcad relay worker: %v\n", err)
 				os.Exit(1)

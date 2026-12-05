@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
@@ -330,6 +331,9 @@ func rpcErrToCLIError(err error, runtimeID string) *CLIError {
 
 // Run executes an `orca` CLI invocation and returns the exit code without calling `os.Exit`.
 func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(argv) >= 2 && (argv[0] == "--gorca-agent-hook" || argv[0] == "-gorca-agent-hook") {
+		return agenthooks.RunCLIHelper(argv[1], stdin, stdout)
+	}
 	if len(argv) == 1 && argv[0] == "--orca-administrator-status" {
 		fmt.Fprintln(stdout, currentProcessAdminStatus())
 		return 0

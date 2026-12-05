@@ -101,8 +101,10 @@ func (s *runtimeServer) logRPCOutcome(transport string, principal *paired.Princi
 	if deviceID != "" {
 		fields["deviceId"] = deviceID
 	}
-	if pSnip := truncateRedactedJSON(rawParams, 240); pSnip != "" && pSnip != "{}" {
-		fields["params"] = pSnip
+	if !strings.HasPrefix(method, "gorca.agentHooks.") {
+		if pSnip := truncateRedactedJSON(rawParams, 240); pSnip != "" && pSnip != "{}" {
+			fields["params"] = pSnip
+		}
 	}
 	if rpcErr != nil {
 		fields["errorCode"] = rpcErr.Code

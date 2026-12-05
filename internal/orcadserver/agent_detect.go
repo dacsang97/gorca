@@ -293,13 +293,21 @@ func isValidAgentStatusState(s string) bool {
 	return false
 }
 
-func resolveLiveTerminalAgent(sess ptyhost.Session, rec orcarpc.TerminalInfo) *detectedTerminalAgent {
-	// 1. Explicit OSC 9999 status payload emitted by Orca hooks / wrappers
+func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, rec orcarpc.TerminalInfo) *detectedTerminalAgent {
+	// 1. Authenticated managed hook binding for this exact live PTY incarnation (highest authority).
+	// Shared projections carry normalized status only (never managed prompt or derived title).
+	if s != nil && s.agentHooks != nil {
+		if hooked := s.agentHooks.LookupStatus(sess); hooked != nil {
+			return hooked
+		}
+	}
+
+	// 2. Best-effort OSC 9999 status fallback. Untrusted OSC may supply display state/tool
+	// fallback only — never hook identity, lifecycle events, or prompt-derived titles.
 	if strings.TrimSpace(sess.AgentStatus) != "" {
 		var osc struct {
 			State     string `json:"state"`
 			AgentType string `json:"agentType"`
-			Prompt    string `json:"prompt"`
 			Model     string `json:"model"`
 			ToolName  string `json:"toolName"`
 		}
@@ -318,7 +326,7 @@ func resolveLiveTerminalAgent(sess ptyhost.Session, rec orcarpc.TerminalInfo) *d
 				return &detectedTerminalAgent{
 					AgentType: ag,
 					State:     osc.State,
-					Prompt:    osc.Prompt,
+					Prompt:    "",
 					Model:     osc.Model,
 					ToolName:  osc.ToolName,
 				}
@@ -426,7 +434,7 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 				return
 			case <-ticker.C:
 			}
-			if s.terminal == nil || s.terminal.host == nil {
+			if !s.terminal.hasLiveHost() {
 				continue
 			}
 			s.tabSubsMu.Lock()
@@ -436,7 +444,7 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 				continue
 			}
 			listCtx, cancel := context.WithTimeout(ctx, time.Second)
-			sessions, err := s.terminal.host.ListSessions(listCtx)
+			sessions, err := s.terminal.listSessions(listCtx)
 			cancel()
 			if err != nil {
 				continue
@@ -451,10 +459,10 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 				if !ok || rec.WorktreeID == "" {
 					continue
 				}
-				det := resolveLiveTerminalAgent(sess, rec)
-				agType, agState := "", ""
+				det := resolveLiveTerminalAgentForServer(s, sess, rec)
+				agType, agState, agTool := "", "", ""
 				if det != nil {
-					agType, agState = det.AgentType, det.State
+					agType, agState, agTool = det.AgentType, det.State, det.ToolName
 				}
 				b := sigByWT[rec.WorktreeID]
 				b.WriteString(rec.Handle)
@@ -464,10 +472,8 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 				b.WriteString(agType)
 				b.WriteByte('|')
 				b.WriteString(agState)
-				if det != nil {
-					b.WriteByte('|')
-					b.WriteString(det.Prompt[:min(len(det.Prompt), 1024)])
-				}
+				b.WriteByte('|')
+				b.WriteString(agTool)
 				b.WriteByte(';')
 				sigByWT[rec.WorktreeID] = b
 				seenWT[rec.WorktreeID] = true
@@ -487,4 +493,43 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+// resolvePaneForegroundAgentPID resolves a hook-reported process ID to the long-lived
+// agent process inside `paneRootPID` (climbing past any intermediate wrapper shells)
+// and verifies it is still alive before recording PID liveness tracking.
+func resolvePaneForegroundAgentPID(paneRootPID uint32, reportedPID int) (int, int64) {
+	if reportedPID <= 1 {
+		return 0, 0
+	}
+	targetPID := reportedPID
+	if paneRootPID > 0 && uint32(reportedPID) != paneRootPID {
+		if byPP := readCachedProcessChildren(); len(byPP) > 0 {
+			parentOf := make(map[uint32]uint32, len(byPP)*2)
+			for pp, kids := range byPP {
+				for _, k := range kids {
+					parentOf[k.pid] = pp
+				}
+			}
+			cur := uint32(reportedPID)
+			for depth := 0; depth < 16 && cur > 1; depth++ {
+				pp, ok := parentOf[cur]
+				if !ok {
+					break
+				}
+				if pp == paneRootPID {
+					targetPID = int(cur)
+					break
+				}
+				cur = pp
+			}
+		}
+	}
+	if startMS, ok := orcad.ProcessStartTimeMS(targetPID); ok && startMS > 0 {
+		return targetPID, startMS
+	}
+	if alive, _ := orcad.ProbeProcessAlive(targetPID); alive {
+		return targetPID, 0
+	}
+	return 0, 0
 }

@@ -330,8 +330,8 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 		det *detectedTerminalAgent
 	}
 	var liveTerms []liveTermWithAgent
-	if c.server.terminal != nil && c.server.terminal.host != nil {
-		if sessions, err := c.server.terminal.host.ListSessions(context.Background()); err == nil {
+	if c.server.terminal.hasLiveHost() {
+		if sessions, err := c.server.terminal.listSessions(context.Background()); err == nil {
 			for _, sess := range sessions.Sessions {
 				if !sess.IsAlive {
 					continue
@@ -339,7 +339,7 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 				if rec, ok := c.server.terminal.record(sess); ok && workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) {
 					liveTerms = append(liveTerms, liveTermWithAgent{
 						rec: rec,
-						det: resolveLiveTerminalAgent(sess, rec),
+						det: resolveLiveTerminalAgentForServer(c.server, sess, rec),
 					})
 				}
 			}
@@ -508,7 +508,7 @@ func (c catalog) spawnTabTerminal(
 }
 
 func (c catalog) closeTabTerminals(ctx context.Context, ids ...string) {
-	if c.server == nil || c.server.terminal == nil || c.server.terminal.host == nil {
+	if c.server == nil || !c.server.terminal.hasLiveHost() {
 		return
 	}
 	targets := make(map[string]bool, len(ids))
@@ -520,7 +520,7 @@ func (c catalog) closeTabTerminals(ctx context.Context, ids ...string) {
 	if len(targets) == 0 {
 		return
 	}
-	sessions, err := c.server.terminal.host.ListSessions(ctx)
+	sessions, err := c.server.terminal.listSessions(ctx)
 	if err != nil {
 		return
 	}
@@ -595,8 +595,15 @@ func (s *runtimeServer) broadcastSessionTabsUpdated(worktree string) int {
 	snapMap["snapshot"] = snap
 
 	for _, sub := range subs {
-		if sub.conn == nil || sub.conn.Context().Err() != nil {
+		if sub.sendOverride == nil && (sub.conn == nil || sub.conn.Context().Err() != nil) {
 			continue
+		}
+		deliver := func(b []byte) {
+			if sub.sendOverride != nil {
+				sub.sendOverride(b)
+				return
+			}
+			_ = sub.conn.SendText(sub.conn.Context(), b)
 		}
 		if sub.all {
 			keys := s.catalog.savedTabWorktrees()
@@ -618,7 +625,7 @@ func (s *runtimeServer) broadcastSessionTabsUpdated(worktree string) int {
 				Result:    updJSON,
 				Meta:      &orcarpc.EnvelopeMeta{RuntimeID: s.id},
 			})
-			_ = sub.conn.SendText(sub.conn.Context(), b)
+			deliver(b)
 			continue
 		}
 		if workspace.WorktreeIDsEqual(sub.worktree, worktree) {
@@ -635,7 +642,7 @@ func (s *runtimeServer) broadcastSessionTabsUpdated(worktree string) int {
 				Result:    updJSON,
 				Meta:      &orcarpc.EnvelopeMeta{RuntimeID: s.id},
 			})
-			_ = sub.conn.SendText(sub.conn.Context(), b)
+			deliver(b)
 		}
 	}
 	return ver

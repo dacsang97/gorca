@@ -52,13 +52,14 @@ type App struct {
 	BrowseFolder   func() (string, error)
 	OnSwitchRemote func(id string)
 
-	mu             sync.RWMutex
-	agentRefreshMu sync.Mutex
-	client         *orcarpc.Client
-	pendingToasts  []string
-	wakingTabs     map[string]bool
-	agentInventory map[string]agentInventory
-	settingsWindow atomic.Pointer[mygo.Window]
+	mu              sync.RWMutex
+	agentRefreshMu  sync.Mutex
+	client          *orcarpc.Client
+	pendingToasts   []string
+	wakingTabs      map[string]bool
+	localHookTitles map[string]string
+	agentInventory  map[string]agentInventory
+	settingsWindow  atomic.Pointer[mygo.Window]
 
 	AddPathModalOpen bool
 	AddPathInput     string
@@ -133,6 +134,7 @@ func (a *App) SetClient(c *orcarpc.Client) {
 	a.mu.Lock()
 	if a.client != c {
 		a.agentInventory = nil
+		a.localHookTitles = nil
 	}
 	a.client = c
 	a.mu.Unlock()
@@ -553,14 +555,22 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		TerminalTitle: func(handle string) string {
 			if terminalTitles == nil {
 				terminalTitles = make(map[string]string)
+				hookTitles := a.currentLocalHookTitles()
 				a.Layout.Lock()
 				for _, pane := range a.Layout.AllWorkspacePanes() {
 					for _, tab := range pane.Tabs {
 						if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
 							if _, exists := terminalTitles[tab.TerminalHandle]; !exists {
-								title := tab.Title
-								if tab.CustomTitle == "" && title == "Terminal" {
-									title = ""
+								var title string
+								switch {
+								case tab.CustomTitle != "":
+									title = tab.CustomTitle
+								case hookTitles[tab.TerminalHandle] != "":
+									title = hookTitles[tab.TerminalHandle]
+								case tab.GeneratedTitle != "":
+									title = tab.GeneratedTitle
+								case tab.Title != "" && tab.Title != "Terminal":
+									title = tab.Title
 								}
 								terminalTitles[tab.TerminalHandle] = title
 							}
@@ -568,6 +578,11 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 					}
 				}
 				a.Layout.Unlock()
+				for h, t := range hookTitles {
+					if terminalTitles[h] == "" && t != "" {
+						terminalTitles[h] = t
+					}
+				}
 			}
 			return terminalTitles[handle]
 		},
@@ -1400,16 +1415,25 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 			}
 		}
 	}
-	a.refreshAgents(ctx, cl)
+	a.refreshAgentsList(ctx, cl, false)
 	a.refreshPairedDevices()
 	return loadedWts
 }
 
 func (a *App) refreshAgents(ctx context.Context, cl *orcarpc.Client) {
+	a.refreshAgentsList(ctx, cl, true)
+}
+
+func (a *App) refreshAgentsList(ctx context.Context, cl *orcarpc.Client, fetchHookTitles bool) {
 	a.agentRefreshMu.Lock()
 	defer a.agentRefreshMu.Unlock()
 	if a.Client() != cl || ctx.Err() != nil {
 		return
+	}
+	if fetchHookTitles {
+		if titles, tErr := cl.LocalAgentHookTitles(ctx); tErr == nil && titles != nil && a.Client() == cl {
+			a.setLocalHookTitles(titles)
+		}
 	}
 	if procs, err := cl.WorktreePS(ctx, ""); err == nil {
 		agents := make([]state.AgentItem, 0, len(procs))

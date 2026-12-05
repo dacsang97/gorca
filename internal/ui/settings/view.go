@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
@@ -17,6 +18,7 @@ type Tab int
 
 const (
 	TabAppearance Tab = iota
+	TabAgentHooks
 	TabHosts
 	TabKeybindings
 	TabRuntime
@@ -31,6 +33,9 @@ type State struct {
 	WSLDistros     []orcarpc.WSLDistro
 	SavedRemotes   []orcarpc.SavedRemoteSummary
 	ActiveRemoteID string
+
+	AgentHooks     *agenthooks.SetupStatus
+	AgentHooksBusy bool
 
 	NewSSHLabel string
 	NewSSHHost  string
@@ -56,6 +61,8 @@ type Callbacks struct {
 	ActiveProfileID  string
 	OnSwitchProfile  func(id string)
 	OnImportProfile  func()
+	OnToggleHooks    func(enabled bool)
+	OnRefreshHooks   func()
 }
 
 type page struct {
@@ -66,6 +73,7 @@ type page struct {
 
 var pages = [...]page{
 	TabAppearance:  {"Appearance", "Choose how GOrca looks on this device.", icons.Paintbrush},
+	TabAgentHooks:  {"Agent Hooks", "Enable terminal status and conversation titles for coding agents.", icons.Sparkles},
 	TabHosts:       {"Machines", "Manage SSH hosts, WSL distros, and saved Orca servers.", icons.Desktop},
 	TabKeybindings: {"Keyboard", "Shortcuts for moving around the workspace.", icons.Keyboard},
 	TabRuntime:     {"Runtime", "Inspect orcad and choose where it listens for connections.", icons.Server},
@@ -104,6 +112,8 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 						switch s.ActiveTab {
 						case TabAppearance:
 							appearancePage(c, s, p, cb.OnChangeTheme)
+						case TabAgentHooks:
+							agentHooksPage(c, s, rt, p, cb)
 						case TabHosts:
 							machinesPage(c, s, p, cb)
 						case TabKeybindings:
@@ -448,4 +458,114 @@ func statusBadge(c *ui.Context, label string, background, foreground ui.Color) {
 	ui.Box(c).Padding(3, 7).Radius(5).Background(background).Children(func() {
 		ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(foreground).SingleLine()
 	})
+}
+
+func agentHooksPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
+	if s.ActiveRemoteID != "" {
+		section(c, "Managed Agent Hooks", p, func() {
+			settingRow(c, "Local host only", "Agent hook setup applies to this device's local GOrca runtime. Switch back from the remote server to configure local CLI hooks.", p, nil)
+		})
+		return
+	}
+
+	st := s.AgentHooks
+	enabled := st != nil && st.Enabled
+
+	section(c, "Managed Agent Hooks", p, func() {
+		summary := "Install additive hooks and extensions for Codex, Claude Code, Pi, and Oh My Pi without modifying existing user or Orca entries."
+		if enabled && st != nil && !st.ReceiverActive {
+			summary = "Local hook receiver is offline; terminal sessions continue normally with native fallback."
+		}
+		settingRow(c, "Terminal Status & Conversation Titles", summary, p, func() {
+			if enabled {
+				statusBadge(c, "Enabled", p.SuccessSoft, p.Success)
+				if ui.Button(c, "Repair").Disabled(s.AgentHooksBusy || !rt.Connected).Clicked() && cb.OnToggleHooks != nil {
+					cb.OnToggleHooks(true)
+				}
+				if ui.Button(c, "Disable").Disabled(s.AgentHooksBusy || !rt.Connected).Clicked() && cb.OnToggleHooks != nil {
+					cb.OnToggleHooks(false)
+				}
+			} else {
+				statusBadge(c, "Off", p.BgSurfaceAlt, p.TextSecondary)
+				if ui.PrimaryButton(c, "Enable").Disabled(s.AgentHooksBusy || !rt.Connected).Clicked() && cb.OnToggleHooks != nil {
+					cb.OnToggleHooks(true)
+				}
+			}
+		})
+		if st != nil && strings.TrimSpace(st.Notice) != "" {
+			theme.HDivider(c, p.BorderSubtle)
+			settingRow(c, "Session notice", st.Notice, p, func() {
+				if st.ReopenRequired {
+					statusBadge(c, "Reopen existing tabs", p.WarningSoft, p.Warning)
+				}
+			})
+		}
+	})
+
+	section(c, "Supported Agent CLIs", p, func() {
+		if st == nil || len(st.Providers) == 0 {
+			msg := "Connect to the local runtime to inspect installed agent CLIs."
+			if rt.Connected {
+				msg = "Inspecting local agent CLIs…"
+			}
+			settingRow(c, "Agent status unavailable", msg, p, func() {
+				if ui.Button(c, "Refresh").Disabled(s.AgentHooksBusy || !rt.Connected).Clicked() && cb.OnRefreshHooks != nil {
+					cb.OnRefreshHooks()
+				}
+			})
+			return
+		}
+		for i, prov := range st.Providers {
+			if i > 0 {
+				theme.HDivider(c, p.BorderSubtle)
+			}
+			var detailParts []string
+			if prov.Version != "" {
+				detailParts = append(detailParts, "v"+prov.Version)
+			}
+			if prov.Detail != "" {
+				detailParts = append(detailParts, prov.Detail)
+			} else if prov.ConfigPath != "" && enabled && prov.State == "ready" {
+				detailParts = append(detailParts, prov.ConfigPath)
+			}
+			detail := strings.Join(detailParts, " · ")
+
+			ui.Row(c).FillWidth().PaddingY(10).Gap(12).AlignItems(ui.Center).Children(func() {
+				ui.Icon(c, icons.AgentSVG(prov.Provider)).Size(16, 16).Shrink(0).TextColor(p.TextSecondary)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
+					ui.Text(c, prov.DisplayName).FontSize(13).FontWeight(550).TextColor(p.TextPrimary)
+					if detail != "" {
+						ui.Text(c, detail).FontSize(12).TextColor(p.TextSecondary)
+					}
+				})
+				ui.Row(c).Shrink(0).Gap(7).AlignItems(ui.Center).Children(func() {
+					label, bg, fg := providerBadgeStyle(prov.State, p)
+					statusBadge(c, label, bg, fg)
+				})
+			})
+		}
+		theme.HDivider(c, p.BorderSubtle)
+		settingRow(c, "Re-check CLI & approval status", "Re-scan PATH and provider configuration files.", p, func() {
+			if ui.Button(c, "Refresh").Disabled(s.AgentHooksBusy || !rt.Connected).Clicked() && cb.OnRefreshHooks != nil {
+				cb.OnRefreshHooks()
+			}
+		})
+	})
+}
+
+func providerBadgeStyle(stateName string, p theme.Palette) (string, ui.Color, ui.Color) {
+	switch stateName {
+	case "ready":
+		return "Ready", p.SuccessSoft, p.Success
+	case "approval_required":
+		return "Approval required", p.WarningSoft, p.Warning
+	case "not_installed":
+		return "Not installed", p.BgSurfaceAlt, p.TextSecondary
+	case "unsupported":
+		return "Unsupported", p.DangerSoft, p.Danger
+	case "error":
+		return "Needs attention", p.DangerSoft, p.Danger
+	default:
+		return "Off", p.BgSurfaceAlt, p.TextSecondary
+	}
 }

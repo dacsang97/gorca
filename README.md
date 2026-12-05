@@ -78,6 +78,15 @@ The installer scripts require `gh` and `tar`. They download the pinned `orcad-mo
 pwsh ./scripts/package-windows.ps1 -RustBinDir <path-to-rust-helpers>
 ```
 
+## Managed Agent Hooks
+
+Enable opt-in terminal status and prompt-derived conversation titles in **Settings → Agent Hooks** (local host workspaces only; remote server connections do not install or read local hook titles).
+
+- **Supported CLIs & approval:** Supports **Codex** (`codex`), **Claude Code** (`claude`), **Pi** (`pi`), and **Oh My Pi** (`omp`) without an Orca installation or any external LLM naming call. Codex hooks stay at **Approval required** until you approve GOrca's hook prompt inside Codex; GOrca never writes self-approvals into `~/.codex/config.toml` or shifts existing approved hook slots on install/repair.
+- **Reopening existing terminals:** Terminals opened before enabling hooks do not carry pane-scoped hook credentials. Reopen existing terminal tabs after enabling so newly spawned shells and `+` menu launches bind to the local receiver.
+- **Privacy & automatic fallback:** Prompt-derived titles stay on the host and are read only over the authenticated owner-local socket (`gorca.agentHooks.localTitles`) — never in shared tab snapshots, `worktree.ps`, or paired Mobile/Remote WebSocket streams. When hooks are disabled, unavailable, or unapproved, GOrca falls back automatically to native process, terminal title, and OSC status detection without blocking terminal use.
+- **Clean disable & coexistence:** Disabling revokes live pane capabilities immediately and removes only unmodified GOrca-owned artifacts (`~/.gorca/agent-hooks/`, `gorca-agent-status.ts` under `~/.pi/agent/extensions/` and `~/.omp/agent/extensions/`, and GOrca hook entries in `~/.claude/settings.json` and `~/.codex/hooks.json`), preserving user edits and any existing Orca hooks.
+
 ## Switching from Orca
 
 - **Does GOrca touch my existing Orca installation?**
