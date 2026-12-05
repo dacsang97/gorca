@@ -53,14 +53,16 @@ type App struct {
 	BrowseFolder   func() (string, error)
 	OnSwitchRemote func(id string)
 
-	mu              sync.RWMutex
-	agentRefreshMu  sync.Mutex
-	client          *orcarpc.Client
-	pendingToasts   []string
-	wakingTabs      map[string]bool
-	localHookTitles map[string]string
-	agentInventory  map[string]agentInventory
-	settingsWindow  atomic.Pointer[mygo.Window]
+	mu                 sync.RWMutex
+	agentRefreshMu     sync.Mutex
+	pairingRefreshMu   sync.Mutex
+	pairingWatchCancel context.CancelFunc
+	client             *orcarpc.Client
+	pendingToasts      []string
+	wakingTabs         map[string]bool
+	localHookTitles    map[string]string
+	agentInventory     map[string]agentInventory
+	settingsWindow     atomic.Pointer[mygo.Window]
 
 	AddPathModalOpen bool
 	AddPathInput     string
@@ -356,6 +358,15 @@ func (a *App) View(c *ui.Context) {
 		OnRefreshDevices: func() {
 			go a.refreshPairedDevices()
 		},
+		OnRemoveDevice: func(deviceID string) {
+			go a.removePairedDevice(deviceID)
+		},
+		OnClose: func() {
+			if a.pairingWatchCancel != nil {
+				a.pairingWatchCancel()
+				a.pairingWatchCancel = nil
+			}
+		},
 		OnCopyURL: func(u string) {
 			if a.CopyText != nil {
 				a.CopyText(u)
@@ -644,10 +655,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 			a.Store.Enqueue(state.Event{Kind: state.EventHostFilterSet, HostFilter: next})
 		},
 		OnOpenPairing: func() {
-			a.Pairing.Open = true
-			a.Pairing.Loading = true
-			go a.requestMobilePairingOffer(true, false)
-			go a.refreshPairedDevices()
+			a.openPairing()
 		},
 		OnOpenSettings: a.openSettingsWindow,
 	}
@@ -1317,10 +1325,7 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 		a.Layout.RightPanelVisible = !a.Layout.RightPanelVisible
 		a.persistLayoutAsync()
 	case id == "pairing.open":
-		a.Pairing.Open = true
-		a.Pairing.Loading = true
-		go a.requestMobilePairingOffer(true, false)
-		go a.refreshPairedDevices()
+		a.openPairing()
 	case id == "settings.open":
 		a.openSettingsWindow()
 	case strings.HasPrefix(id, "wt:"):
@@ -2189,6 +2194,29 @@ func (a *App) connectSSHTarget(id string) {
 	}
 }
 
+func (a *App) openPairing() {
+	if a.pairingWatchCancel != nil {
+		a.pairingWatchCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.pairingWatchCancel = cancel
+	a.Pairing.Open = true
+	a.Pairing.Loading = true
+	go a.requestMobilePairingOffer(true, false)
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			a.refreshPairedDevices()
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
 func (a *App) requestMobilePairingOffer(relay, rotate bool) {
 	cl := a.Client()
 	if cl == nil {
@@ -2214,6 +2242,8 @@ func (a *App) requestMobilePairingOffer(relay, rotate bool) {
 }
 
 func (a *App) refreshPairedDevices() {
+	a.pairingRefreshMu.Lock()
+	defer a.pairingRefreshMu.Unlock()
 	cl := a.Client()
 	if cl == nil {
 		return
@@ -2232,6 +2262,30 @@ func (a *App) refreshPairedDevices() {
 	rt := a.Store.Snapshot().Runtime
 	rt.PairedMobiles = mobileCount
 	a.Store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: rt})
+	if a.Invalidate != nil {
+		a.Invalidate()
+	}
+}
+
+func (a *App) removePairedDevice(deviceID string) {
+	cl := a.Client()
+	if cl == nil || cl.Local == nil {
+		a.PostToast("Unpair failed: local orcad not connected")
+		return
+	}
+	var result struct {
+		Revoked bool `json:"revoked"`
+	}
+	if err := cl.Local.Call(context.Background(), "pairing.revokeDevice", map[string]any{"deviceId": deviceID}, &result); err != nil {
+		a.PostToast("Unpair failed: " + err.Error())
+		return
+	}
+	a.refreshPairedDevices()
+	if result.Revoked {
+		a.PostToast("Device unpaired")
+	} else {
+		a.PostToast("Device was already unpaired")
+	}
 }
 
 func (a *App) restartOrcadBindMode(mode orcad.BindMode) {

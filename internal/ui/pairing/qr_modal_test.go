@@ -78,3 +78,38 @@ func TestUnavailableOfferClearsPreviouslyDisplayedQR(t *testing.T) {
 		t.Fatal("unavailable pairing should show guidance instead of the old QR")
 	}
 }
+
+func TestUnpairRequiresConfirmation(t *testing.T) {
+	st := NewState()
+	st.Open = true
+	st.Devices = []orcarpc.SanitizedPairedDevice{{DeviceID: "phone-1", Name: "Phone", Scope: "mobile"}}
+	var removed string
+	tester := ui.NewTester(func(c *ui.Context) {
+		RenderModal(c, st, Callbacks{Palette: theme.Dark, OnRemoveDevice: func(id string) { removed = id }})
+	}, 720, 640)
+	tester.Frame()
+	if err := tester.Click("Unpair"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if removed != "" || !tester.HasText("Confirm unpair") {
+		t.Fatal("unpair must require confirmation")
+	}
+	if err := tester.Click("Cancel"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if removed != "" || tester.HasText("Confirm unpair") {
+		t.Fatal("cancel must leave the device paired")
+	}
+	if err := tester.Click("Unpair"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("Confirm unpair"); err != nil {
+		t.Fatal(err)
+	}
+	if removed != "phone-1" {
+		t.Fatalf("unpaired device %q, want phone-1", removed)
+	}
+}
