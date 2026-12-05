@@ -443,7 +443,7 @@ func TestNativePanelCloseUpdatesConnectedSessionTabSubscribers(t *testing.T) {
 		orcarpc.SessionTabsSnapshot
 		Type           string                        `json:"type"`
 		SubscriptionID string                        `json:"subscriptionId"`
-		Snapshot       orcarpc.SessionTabsSnapshot    `json:"snapshot"`
+		Snapshot       orcarpc.SessionTabsSnapshot   `json:"snapshot"`
 		Snapshots      []orcarpc.SessionTabsSnapshot `json:"snapshots"`
 	}
 	next := func(feed <-chan json.RawMessage) update {

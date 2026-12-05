@@ -21,9 +21,9 @@ type SessionTerminalTab struct {
 // SessionTerminalLayout stores topology, not live PTY bindings.
 type SessionTerminalLayout struct {
 	Root           *orcarpc.TerminalLayoutNode `json:"root"`
-	ActiveLeafID   string                    `json:"activeLeafId"`
-	ExpandedLeafID *string                   `json:"expandedLeafId"`
-	TitlesByLeafID map[string]string         `json:"titlesByLeafId,omitempty"`
+	ActiveLeafID   string                      `json:"activeLeafId"`
+	ExpandedLeafID *string                     `json:"expandedLeafId"`
+	TitlesByLeafID map[string]string           `json:"titlesByLeafId,omitempty"`
 }
 
 type SessionUnifiedTab struct {

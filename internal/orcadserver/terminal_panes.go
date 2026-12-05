@@ -382,7 +382,9 @@ func terminalPaneCloseRecords(journal *terminalSleepJournal, live []orcarpc.Term
 	}
 	out := slices.Clone(live)
 	for _, pane := range journal.Panes {
-		if !slices.ContainsFunc(live, func(rec orcarpc.TerminalInfo) bool { return rec.Handle == pane.OldHandle || rec.Handle == pane.NewHandle }) {
+		if !slices.ContainsFunc(live, func(rec orcarpc.TerminalInfo) bool {
+			return rec.Handle == pane.OldHandle || rec.Handle == pane.NewHandle
+		}) {
 			out = append(out, orcarpc.TerminalInfo{Handle: pane.OldHandle, PtyID: pane.OldHandle,
 				TabID: pane.Launch.TabID, LeafID: pane.Launch.LeafID, WorktreeID: strings.TrimPrefix(pane.Launch.Worktree, "id:")})
 		}
