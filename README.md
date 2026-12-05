@@ -35,7 +35,7 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 
 ## Quick Start
 
-Open **Settings** with the sidebar gear, the **Open Settings** command, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
+Open **Settings** with the sidebar gear, the **Open Settings** command, **GOrca → Settings…** on macOS, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
 
 Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, or to split the pane. The menu also suggests installed agent CLIs detected on the workspace runtime host; select one to launch its terminal interface. Switch profiles in **Settings → Profiles**.
 
