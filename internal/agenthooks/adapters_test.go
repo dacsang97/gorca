@@ -12,11 +12,29 @@ import (
 	"testing"
 )
 
+func escapeWindowsCmdEcho(s string) string {
+	return strings.NewReplacer(
+		"^", "^^",
+		"&", "^&",
+		"|", "^|",
+		"<", "^<",
+		">", "^>",
+		"%", "%%",
+	).Replace(s)
+}
+
+func formatWindowsFakeCLIScript(versionOutput string) string {
+	return fmt.Sprintf(
+		"@echo off\r\nif not \"%%~1\"==\"--version\" exit /b 0\r\necho %s\r\nexit /b 0\r\n",
+		escapeWindowsCmdEcho(versionOutput),
+	)
+}
+
 func writeFakeCLI(t *testing.T, dir, name, versionOutput string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		p := filepath.Join(dir, name+".cmd")
-		body := fmt.Sprintf("@echo off\r\nif \"%%1\"==\"--version\" (\r\n  echo %s\r\n  exit /b 0\r\n)\r\nexit /b 0\r\n", versionOutput)
+		body := formatWindowsFakeCLIScript(versionOutput)
 		if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -295,8 +313,8 @@ func TestClaudeByteExactRoundTripSymlinkAndCustomizationRefusal(t *testing.T) {
 	if err := InstallClaudeHooks(home, "darwin", "2.1.302", backups); err != nil {
 		t.Fatalf("InstallClaudeHooks: %v", err)
 	}
-	if st := InspectClaudeStatus(home, "darwin", true); st.State != "ready" {
-		t.Fatalf("expected Claude status ready, got %+v", st)
+	if st := InspectClaudeStatus(home, "darwin", true); st.State != "ready" || st.Version != "2.1.302" {
+		t.Fatalf("expected Claude status ready with version 2.1.302, got %+v", st)
 	}
 
 	// Symlink and 0640 mode on target must remain intact!
@@ -378,11 +396,15 @@ func TestVersionGatesWindowsCommandsAndPiOmpCoexistence(t *testing.T) {
 	for _, s := range statuses {
 		byProv[s.Provider] = s
 	}
-	if byProv[ProviderCodex].State != "unsupported" {
-		t.Fatalf("expected codex unsupported, got %+v", byProv[ProviderCodex])
+	if byProv[ProviderCodex].State != "unsupported" || byProv[ProviderCodex].Version != "0.110.0" {
+		t.Fatalf("expected codex unsupported 0.110.0, got %+v", byProv[ProviderCodex])
 	}
-	if byProv[ProviderClaude].State != "unsupported" {
-		t.Fatalf("expected claude unsupported, got %+v", byProv[ProviderClaude])
+	if byProv[ProviderClaude].State != "unsupported" || byProv[ProviderClaude].Version != "1.0.20" {
+		t.Fatalf("expected claude unsupported 1.0.20, got %+v", byProv[ProviderClaude])
+	}
+	winFakeClaudeCmd := formatWindowsFakeCLIScript("1.0.20 (Claude Code)")
+	if strings.Contains(winFakeClaudeCmd, "(\r\n") || !strings.Contains(winFakeClaudeCmd, "\r\necho 1.0.20 (Claude Code)\r\n") {
+		t.Fatalf("Windows fake CLI script must not wrap parenthesized version strings inside an if (...) block:\n%s", winFakeClaudeCmd)
 	}
 	if byProv[ProviderPi].State != "not_installed" {
 		t.Fatalf("expected pi not_installed, got %+v", byProv[ProviderPi])
