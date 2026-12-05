@@ -118,6 +118,60 @@ func TestSharedWorkspaceHeaderFollowsSplitPaneSelection(t *testing.T) {
 	}
 }
 
+func TestWorkspaceTabCloseIncludesZoomHiddenPanes(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("other")
+	app.Layout.OpenOrFocusTab(splittree.Tab{ID: "other-tab", Kind: splittree.TabEditor, Title: "Other"}, nil)
+	app.Layout.SwitchWorkspace("current")
+	left := app.Layout.FocusedPaneID
+	app.Layout.OpenOrFocusTab(splittree.Tab{ID: "keep", Kind: splittree.TabEditor, Title: "Keep"}, nil)
+	app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabTerminal, TerminalHandle: "left", Title: "Left"}, nil)
+	right, _ := app.Layout.SplitPane(left, splittree.AxisHorizontal, splittree.Tab{Kind: splittree.TabTerminal, TerminalHandle: "right", Title: "Right"})
+	bottom, _ := app.Layout.SplitPane(right, splittree.AxisVertical, splittree.Tab{Kind: splittree.TabEditor, Title: "Bottom"})
+	app.Layout.ToggleZoom(bottom)
+	var detached []string
+	app.SetTerminalAdapter(TerminalAdapter{Detach: func(handle string) { detached = append(detached, handle) }})
+
+	tester := ui.NewTester(app.View, 1000, 620)
+	if err := tester.Click("Close Bottom"); err != nil {
+		t.Fatal(err)
+	}
+	if panes := app.Layout.AllPanes(); len(panes) != 1 || len(panes[0].Tabs) != 1 || panes[0].Tabs[0].ID != "keep" {
+		t.Fatalf("expected only the inactive tab to survive, got %+v", app.Layout.Root)
+	}
+	if app.Layout.FocusedPaneID != left || app.Layout.ZoomedPaneID != "" {
+		t.Fatalf("unexpected focus/zoom after closing splits: %q/%q", app.Layout.FocusedPaneID, app.Layout.ZoomedPaneID)
+	}
+	if len(detached) != 2 || detached[0] != "left" || detached[1] != "right" {
+		t.Fatalf("closed tab did not detach both terminals: %v", detached)
+	}
+	app.Layout.SwitchWorkspace("other")
+	if tabs := app.Layout.Root.Tabs; len(tabs) != 1 || tabs[0].ID != "other-tab" {
+		t.Fatalf("closing the current workspace tab affected another workspace: %+v", tabs)
+	}
+}
+
+func TestClosePaneControlAndTerminalCloseTabShortcut(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	left := app.Layout.FocusedPaneID
+	app.Layout.SplitPane(left, splittree.AxisHorizontal, splittree.Tab{Kind: splittree.TabEditor, Title: "Right"})
+	bottom, _ := app.Layout.SplitPane(left, splittree.AxisVertical, splittree.Tab{Kind: splittree.TabEditor, Title: "Bottom"})
+	tester := ui.NewTester(app.View, 1000, 620)
+	if err := tester.Click("Close active tab in pane"); err != nil {
+		t.Fatal(err)
+	}
+	if app.Layout.FindPane(bottom) != nil || len(app.Layout.AllPanes()) != 2 {
+		t.Fatalf("pane close should remove only the targeted split")
+	}
+
+	if !app.HandleAppShortcut(ui.Cmd, ui.KeyW) {
+		t.Fatal("terminal did not handle the close-tab shortcut")
+	}
+	if panes := app.Layout.AllPanes(); len(panes) != 1 || len(panes[0].Tabs) != 0 {
+		t.Fatalf("shortcut did not close the remaining split tab: %+v", app.Layout.Root)
+	}
+}
+
 func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	for _, name := range []string{"architecture-overview.md", "workspace-configuration.md", "integration-checklist.md", "release-notes.md", "contributing-guide.md"} {
