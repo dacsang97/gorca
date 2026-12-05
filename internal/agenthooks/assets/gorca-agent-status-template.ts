@@ -1,0 +1,342 @@
+// @gorca-managed-extension v1
+// GOrca managed terminal status & conversation title extension (`__GORCA_PROVIDER__`).
+// Self-contained; no-ops outside a scoped GOrca terminal pane.
+
+const PROTOCOL_VERSION = 1
+const PROVIDER = '__GORCA_PROVIDER__'
+const IS_OMP = __GORCA_IS_OMP__
+const OWNED_ENV = '__GORCA_OWNED_ENV__'
+const AUTH_HEADER = 'X-Gorca-Hook-Auth'
+const POST_TIMEOUT_MS = 1000
+const MAX_TITLE_BYTES = 512
+const FOREGROUND_OWNER_KEY = Symbol.for('gorca.agentHooks.__GORCA_PROVIDER__ForegroundOwner')
+
+function isProcessAlive(rawPid: string | undefined): boolean {
+  const pid = Number(rawPid)
+  if (!Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff) return false
+  if (typeof process.kill !== 'function') return true
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err: unknown) {
+    return (err as { code?: string } | null)?.code !== 'ESRCH'
+  }
+}
+
+function boundTitleSource(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  return Buffer.from(trimmed, 'utf8').subarray(0, MAX_TITLE_BYTES).toString('utf8')
+}
+
+function readVerifiedDiscovery(discoveryPath: string): { url: string; runtimeId: string } | null {
+  try {
+    const fs = require('fs') as typeof import('fs')
+    const path = require('path') as typeof import('path')
+    if (!path.isAbsolute(discoveryPath)) return null
+    const parentStat = fs.lstatSync(path.dirname(discoveryPath))
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null
+    const fileStat = fs.lstatSync(discoveryPath)
+    if (fileStat.isSymbolicLink() || !fileStat.isFile() || fileStat.size > 8192) return null
+    if (process.platform !== 'win32') {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : -1
+      if (uid >= 0 && (parentStat.uid !== uid || fileStat.uid !== uid)) return null
+      if ((parentStat.mode & 0o077) !== 0 || (fileStat.mode & 0o077) !== 0) return null
+    }
+    const parsed = JSON.parse(fs.readFileSync(discoveryPath, 'utf8')) as {
+      version?: unknown
+      url?: unknown
+      runtimeId?: unknown
+      pid?: unknown
+    }
+    if (parsed?.version !== PROTOCOL_VERSION || typeof parsed.url !== 'string') return null
+    if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/v1\/hook$/.test(parsed.url)) return null
+    if (typeof parsed.pid !== 'number' || !isProcessAlive(String(parsed.pid))) return null
+    return {
+      url: parsed.url,
+      runtimeId: typeof parsed.runtimeId === 'string' ? parsed.runtimeId : ''
+    }
+  } catch {
+    return null
+  }
+}
+
+type SessionProvenance = {
+  manager: unknown
+  sessionId: string
+  parentSession: string
+}
+
+function readSessionProvenance(ctx: unknown): SessionProvenance | null {
+  const manager = (ctx as { sessionManager?: Record<string, unknown> } | null)?.sessionManager
+  if (!manager || typeof manager !== 'object') return null
+  const getSessionId = manager.getSessionId
+  const getHeader = manager.getHeader
+  const rawId = typeof getSessionId === 'function' ? getSessionId.call(manager) : ''
+  const header = typeof getHeader === 'function' ? (getHeader.call(manager) as Record<string, unknown> | null) : null
+  const parent = typeof header?.parentSession === 'string' ? header.parentSession : ''
+  return {
+    manager,
+    sessionId: typeof rawId === 'string' ? rawId : '',
+    parentSession: parent
+  }
+}
+
+type ForegroundRecord = {
+  manager: unknown
+  sessionId: string
+  epoch: number
+  seq: number
+  runGen: number
+  turnInFlight: boolean
+}
+
+function getOwnerMap(): Map<string, ForegroundRecord> {
+  const g = globalThis as Record<symbol, unknown>
+  let map = g[FOREGROUND_OWNER_KEY]
+  if (!(map instanceof Map)) {
+    map = new Map<string, ForegroundRecord>()
+    g[FOREGROUND_OWNER_KEY] = map
+  }
+  return map as Map<string, ForegroundRecord>
+}
+
+export default function gorcaAgentStatusExtension(pi: {
+  on?: (event: string, handler: (event: Record<string, unknown>, ctx: unknown) => void) => void
+}): void {
+  const auth = process.env.GORCA_AGENT_HOOK_AUTH || ''
+  const discoveryPath = process.env.GORCA_AGENT_HOOK_DISCOVERY || ''
+  if (!auth || !discoveryPath || typeof pi?.on !== 'function') return
+
+  const prevPid = process.env[OWNED_ENV]
+  const selfPid = String(process.pid)
+  if (prevPid && prevPid !== selfPid && isProcessAlive(prevPid)) return
+  process.env[OWNED_ENV] = selfPid
+
+  const owners = getOwnerMap()
+  let revoked = false
+  let chain: Promise<void> = Promise.resolve()
+
+  function publish(
+    owner: ForegroundRecord,
+    kind: string,
+    extra: { titleSource?: string; toolName?: string } = {}
+  ): void {
+    const capturedSessionId = owner.sessionId
+    const seq = ++owner.seq
+    const runGen = owner.runGen
+    chain = chain
+      .then(async () => {
+        if (revoked) return
+        const disc = readVerifiedDiscovery(discoveryPath)
+        if (!disc) return
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+        const timer = setTimeout(() => controller?.abort(), POST_TIMEOUT_MS)
+        if (typeof (timer as { unref?: () => void }).unref === 'function') {
+          ;(timer as { unref: () => void }).unref()
+        }
+        try {
+          const res = await fetch(disc.url, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              [AUTH_HEADER]: auth
+            },
+            body: JSON.stringify({
+              version: PROTOCOL_VERSION,
+              provider: PROVIDER,
+              kind,
+              sessionId: capturedSessionId,
+              seq,
+              runGen,
+              targetRuntimeId: disc.runtimeId,
+              agentPid: process.pid,
+              ...(extra.titleSource ? { titleSource: extra.titleSource } : {}),
+              ...(extra.toolName ? { toolName: extra.toolName } : {})
+            }),
+            ...(controller ? { signal: controller.signal } : {})
+          })
+          if (res.status === 401) {
+            revoked = true
+          }
+        } catch {
+          // Never disrupt terminal use when receiver is down or unreachable.
+        } finally {
+          clearTimeout(timer)
+        }
+      })
+      .catch(() => {})
+  }
+
+  function transitionSession(owner: ForegroundRecord, nextSessionId: string, nextManager?: unknown): void {
+    if (owner.turnInFlight) {
+      owner.turnInFlight = false
+      publish(owner, 'turn_end')
+    }
+    if (nextManager !== undefined) {
+      owner.manager = nextManager
+    }
+    owner.epoch += 1
+    owner.sessionId = nextSessionId || `${PROVIDER}-${selfPid}-${owner.epoch}`
+    owner.seq = 0
+    owner.runGen = 0
+    owner.turnInFlight = false
+  }
+
+  function resolveForeground(
+    ctx: unknown,
+    eventName: string,
+    event: Record<string, unknown> | null
+  ): ForegroundRecord | null {
+    if (revoked) return null
+    if ((ctx as { agentKind?: unknown } | null)?.agentKind === 'sub') return null
+    const prov = readSessionProvenance(ctx)
+    if (prov?.parentSession) return null
+
+    let owner = owners.get(auth)
+    if (!owner) {
+      owner = {
+        manager: prov?.manager ?? null,
+        sessionId: prov?.sessionId || `${PROVIDER}-${selfPid}`,
+        epoch: 1,
+        seq: 0,
+        runGen: 0,
+        turnInFlight: false
+      }
+      owners.set(auth, owner)
+      return owner
+    }
+
+    if (IS_OMP) {
+      // OMP foreground SessionManager survives /new, /resume, and switches; task children own distinct instances.
+      if (prov && owner.manager !== null && prov.manager !== owner.manager) {
+        return null
+      }
+      if (prov && owner.manager === null) {
+        owner.manager = prov.manager
+      }
+      if (prov?.sessionId && prov.sessionId !== owner.sessionId) {
+        if (owner.sessionId.startsWith(`${PROVIDER}-`)) {
+          owner.sessionId = prov.sessionId
+        } else {
+          transitionSession(owner, prov.sessionId)
+        }
+      }
+      return owner
+    }
+
+    // Pi replaces its lead SessionManager only on explicit /new, /resume, or /fork session_start.
+    const reason = typeof event?.reason === 'string' ? event.reason : ''
+    const isExplicitSwitch =
+      eventName === 'session_start' && (reason === 'new' || reason === 'resume' || reason === 'fork')
+    if (prov && owner.manager !== null && prov.manager !== owner.manager) {
+      if (!isExplicitSwitch && (!prov.sessionId || prov.sessionId !== owner.sessionId)) {
+        return null
+      }
+      transitionSession(owner, prov.sessionId, prov.manager)
+    } else if (prov?.sessionId && prov.sessionId !== owner.sessionId) {
+      if (isExplicitSwitch) {
+        transitionSession(owner, prov.sessionId)
+      } else if (owner.sessionId.startsWith(`${PROVIDER}-`)) {
+        owner.sessionId = prov.sessionId
+      } else {
+        return null
+      }
+    }
+    return owner
+  }
+
+  pi.on('session_start', (event, ctx) => {
+    const owner = resolveForeground(ctx, 'session_start', event)
+    if (!owner || event?.reason === 'reload') return
+    publish(owner, 'session_start')
+  })
+
+  if (IS_OMP) {
+    for (const switchEv of ['session_switch', 'session_branch']) {
+      pi.on(switchEv, (event, ctx) => {
+        const owner = resolveForeground(ctx, switchEv, event)
+        if (!owner) return
+        if (owner.turnInFlight) {
+          owner.turnInFlight = false
+          publish(owner, 'turn_end')
+        }
+        publish(owner, 'session_start')
+      })
+    }
+  }
+
+  pi.on('before_agent_start', (event, ctx) => {
+    const owner = resolveForeground(ctx, 'before_agent_start', event)
+    if (!owner) return
+    owner.runGen += 1
+    owner.turnInFlight = true
+    publish(owner, 'prompt_start', { titleSource: boundTitleSource(event?.prompt) })
+  })
+
+  pi.on('agent_start', (event, ctx) => {
+    const owner = resolveForeground(ctx, 'agent_start', event)
+    if (!owner) return
+    if (!owner.turnInFlight) {
+      owner.runGen += 1
+      owner.turnInFlight = true
+    }
+    publish(owner, 'working')
+  })
+
+  for (const toolEvent of ['tool_call', 'tool_execution_start']) {
+    pi.on(toolEvent, (event, ctx) => {
+      const owner = resolveForeground(ctx, toolEvent, event)
+      if (!owner || !owner.turnInFlight) return
+      const toolName = typeof event?.toolName === 'string' ? event.toolName.slice(0, 64) : ''
+      const blocked = IS_OMP ? toolName === 'ask' : toolName === 'ask' || toolName === 'confirm'
+      publish(owner, blocked ? 'blocked' : 'working', { toolName })
+    })
+  }
+
+  pi.on('tool_execution_end', (event, ctx) => {
+    const owner = resolveForeground(ctx, 'tool_execution_end', event)
+    if (!owner || !owner.turnInFlight) return
+    publish(owner, 'working')
+  })
+
+  if (IS_OMP) {
+    pi.on('tool_approval_requested', (event, ctx) => {
+      const owner = resolveForeground(ctx, 'tool_approval_requested', event)
+      if (!owner) return
+      const toolName = typeof event?.toolName === 'string' ? event.toolName.slice(0, 64) : ''
+      publish(owner, 'blocked', { toolName })
+    })
+    pi.on('tool_approval_resolved', (event, ctx) => {
+      const owner = resolveForeground(ctx, 'tool_approval_resolved', event)
+      if (!owner) return
+      publish(owner, owner.turnInFlight ? 'working' : 'turn_end')
+    })
+    pi.on('plan_review_requested', (event, ctx) => {
+      const owner = resolveForeground(ctx, 'plan_review_requested', event)
+      if (!owner) return
+      publish(owner, 'blocked', { toolName: 'plan_review' })
+    })
+    pi.on('plan_review_resolved', (event, ctx) => {
+      const owner = resolveForeground(ctx, 'plan_review_resolved', event)
+      if (!owner) return
+      publish(owner, owner.turnInFlight ? 'working' : 'turn_end')
+    })
+  }
+
+  pi.on('agent_end', (event, ctx) => {
+    if (event?.willContinue === true) return
+    const owner = resolveForeground(ctx, 'agent_end', event)
+    if (!owner) return
+    owner.turnInFlight = false
+    publish(owner, 'turn_end')
+  })
+
+  pi.on('session_shutdown', (event, ctx) => {
+    const owner = resolveForeground(ctx, 'session_shutdown', event)
+    if (!owner) return
+    owner.turnInFlight = false
+    publish(owner, 'session_end')
+  })
+}

@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcad"
 )
 
@@ -51,6 +53,13 @@ var inheritedIdentityExactVars = []string{
 	"ORCA_REAL_GIT",
 	"ORCA_REAL_GH",
 	"ORCA_ATTRIBUTION_BYPASS",
+	"ORCA_PI_STATUS_OWNED",
+	"ORCA_PRIME_AGENT_STATUS_OWNED",
+	agenthooks.EnvHookAuth,
+	agenthooks.EnvHookDiscovery,
+	agenthooks.EnvHookHelper,
+	agenthooks.EnvPiOwnerPID,
+	agenthooks.EnvOmpOwnerPID,
 }
 
 var inheritedIdentityPrefixes = []string{
@@ -58,6 +67,7 @@ var inheritedIdentityPrefixes = []string{
 	"ORCA_AGENT_HOOK_",
 	"ORCA_AGENT_TEAMS_",
 	"ORCA_ORCHESTRATION_COMPATIBILITY_",
+	"GORCA_AGENT_HOOK_",
 }
 
 // ScrubInheritedOrcaEnv removes inherited terminal/session/runtime-source environment variables
@@ -68,17 +78,28 @@ func ScrubInheritedOrcaEnv() {
 	}
 	for _, entry := range os.Environ() {
 		name, _, ok := strings.Cut(entry, "=")
-		if !ok || name == "" {
-			continue
-		}
-		upper := strings.ToUpper(name)
-		for _, pref := range inheritedIdentityPrefixes {
-			if strings.HasPrefix(upper, pref) {
-				_ = os.Unsetenv(name)
-				break
-			}
+		if ok && isInheritedOrcaIdentityKey(name) {
+			_ = os.Unsetenv(name)
 		}
 	}
+}
+
+func isInheritedOrcaIdentityKey(name string) bool {
+	if name == "" {
+		return false
+	}
+	upper := strings.ToUpper(strings.TrimSpace(name))
+	for _, exact := range inheritedIdentityExactVars {
+		if strings.EqualFold(upper, exact) {
+			return true
+		}
+	}
+	for _, pref := range inheritedIdentityPrefixes {
+		if strings.HasPrefix(upper, pref) {
+			return true
+		}
+	}
+	return false
 }
 
 // PrepareProfileCLILauncher materializes the profile-scoped `orca` CLI launcher inside `<userDataRoot>/cli/bin`
@@ -311,6 +332,9 @@ type ChildEnvParams struct {
 	SpawnToken        string
 	ShellOverride     string
 	Command           string
+	HookAuth          string
+	HookDiscoveryPath string
+	HookHelperPath    string
 	ExtraEnv          map[string]string
 }
 
@@ -319,11 +343,11 @@ type ChildEnvParams struct {
 // fence variables are stamped cleanly.
 func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 	env := make(map[string]string, len(p.ExtraEnv)+12)
-	toDelete := make([]string, 0, len(inheritedIdentityExactVars))
-	for _, k := range inheritedIdentityExactVars {
-		toDelete = append(toDelete, k)
-	}
+	toDelete := slices.Clone(inheritedIdentityExactVars)
 	for k, v := range p.ExtraEnv {
+		if isInheritedOrcaIdentityKey(k) {
+			continue
+		}
 		env[k] = v
 	}
 
@@ -367,6 +391,13 @@ func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 		if p.WorktreeID != "" {
 			env["ORCA_WORKSPACE_ID"] = p.WorktreeID
 			env["ORCA_WORKTREE_ID"] = p.WorktreeID
+		}
+		if p.HookAuth != "" && p.HookDiscoveryPath != "" {
+			env[agenthooks.EnvHookAuth] = p.HookAuth
+			env[agenthooks.EnvHookDiscovery] = p.HookDiscoveryPath
+			if p.HookHelperPath != "" {
+				env[agenthooks.EnvHookHelper] = p.HookHelperPath
+			}
 		}
 		// Keep zsh login/interactive shells restoring ORCA_CLI_BIN_DIR even when /etc/zprofile runs path_helper.
 		if runtime.GOOS != "windows" && p.Command == "" && p.UserDataRoot != "" {

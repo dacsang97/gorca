@@ -21,11 +21,27 @@ import (
 var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]`)
 
 type terminals struct {
-	server        *runtimeServer
-	host          *ptyhost.Client
-	dir           string
-	inputSessions *inputSessionLedger
-	mu            sync.Mutex
+	server               *runtimeServer
+	host                 *ptyhost.Client
+	listSessionsOverride func(context.Context) ([]ptyhost.Session, error)
+	dir                  string
+	inputSessions        *inputSessionLedger
+	mu                   sync.Mutex
+}
+
+func (t *terminals) hasLiveHost() bool {
+	return t != nil && (t.host != nil || t.listSessionsOverride != nil)
+}
+
+func (t *terminals) listSessions(ctx context.Context) (ptyhost.ListResult, error) {
+	if t != nil && t.listSessionsOverride != nil {
+		list, err := t.listSessionsOverride(ctx)
+		return ptyhost.ListResult{Sessions: list}, err
+	}
+	if t == nil || t.host == nil {
+		return ptyhost.ListResult{}, os.ErrInvalid
+	}
+	return t.host.ListSessions(ctx)
 }
 
 func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, req localrpc.Request, cat catalog) (any, *orcarpc.RPCError) {
@@ -98,34 +114,39 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 			rows = 24
 		}
 		handle := "term_" + rand.Text()
-		envMap := make(map[string]string, len(p.Env)+8)
+		var envMap map[string]string
 		var envToDelete []string
+		var hookAuth, hookDiscovery, hookHelper string
+		var hookGen uint64
 		if t.server != nil {
+			if t.server.agentHooks != nil {
+				hookAuth, hookDiscovery, hookHelper, hookGen = t.server.agentHooks.PrepareChildBinding()
+			}
 			instID := ""
 			if ident := t.server.currentIdentity(); ident != nil {
 				instID = ident.InstallationID
 			}
-			var baseEnv map[string]string
-			baseEnv, envToDelete = BuildChildProcessEnv(ChildEnvParams{
-				UserDataRoot:   t.server.root,
-				LauncherPath:   t.server.cliLauncher,
-				InstallationID: instID,
-				RuntimeID:      t.server.id,
-				TerminalHandle: handle,
-				WorktreeID:     worktreeID,
-				ShellOverride:  p.Shell,
-				ExtraEnv:       p.Env,
+			envMap, envToDelete = BuildChildProcessEnv(ChildEnvParams{
+				UserDataRoot:      t.server.root,
+				LauncherPath:      t.server.cliLauncher,
+				InstallationID:    instID,
+				RuntimeID:         t.server.id,
+				TerminalHandle:    handle,
+				WorktreeID:        worktreeID,
+				ShellOverride:     p.Shell,
+				Command:           p.Command,
+				HookAuth:          hookAuth,
+				HookDiscoveryPath: hookDiscovery,
+				HookHelperPath:    hookHelper,
+				ExtraEnv:          p.Env,
 			})
-			for k, v := range baseEnv {
-				envMap[k] = v
-			}
 		} else {
+			envMap = make(map[string]string, len(p.Env)+1)
 			for k, v := range p.Env {
 				envMap[k] = v
 			}
 			envMap["ORCA_TERMINAL_HANDLE"] = handle
 		}
-		_ = envToDelete
 
 		launchAg := normalizeAgentSlug(firstNonempty(p.LaunchAgent, classifyAgentFromArgs(p.Command, p.Command)))
 		record := orcarpc.TerminalInfo{
@@ -157,6 +178,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 			Command:       p.Command,
 			LaunchAgent:   launchAg,
 			Env:           envMap,
+			EnvToDelete:   envToDelete,
 		})
 		if err != nil {
 			if t.server != nil {
@@ -185,10 +207,13 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 		if updatedBytes, err := json.Marshal(record); err == nil {
 			_ = orcad.WritePrivateFileAtomic(path, updatedBytes)
 		}
+		if t.server != nil && t.server.agentHooks != nil && hookAuth != "" {
+			t.server.agentHooks.CommitChildBinding(handle, record.IncarnationID, record.PID, record.StartedAtMS, worktreeID, hookAuth, hookGen)
+		}
 		return map[string]any{"terminal": record}, nil
 	}
 
-	sessions, err := t.host.ListSessions(ctx)
+	sessions, err := t.listSessions(ctx)
 	if err != nil {
 		if t.server != nil {
 			t.server.logDiag("pty_error", map[string]any{
@@ -211,16 +236,9 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				items = append(items, record)
 			}
 		}
-		if entries, rErr := os.ReadDir(t.dir); rErr == nil {
-			for _, ent := range entries {
-				name := ent.Name()
-				if strings.HasPrefix(name, "term_") && strings.HasSuffix(name, ".json") {
-					id := strings.TrimSuffix(name, ".json")
-					if !aliveIDs[id] {
-						_ = os.Remove(filepath.Join(t.dir, name))
-					}
-				}
-			}
+		pruneDeadJSONFiles(t.dir, aliveIDs)
+		if t.server != nil && t.server.agentHooks != nil {
+			t.server.agentHooks.PruneDeadHandles(aliveIDs)
 		}
 		return map[string]any{"terminals": items, "total": len(items)}, nil
 	}
@@ -323,6 +341,9 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				}
 				if t.server != nil && t.server.mux != nil {
 					t.server.mux.clearTerminalMobileState(session.SessionID)
+				}
+				if t.server != nil && t.server.agentHooks != nil {
+					t.server.agentHooks.RevokeHandle(session.SessionID)
 				}
 				_ = os.Remove(filepath.Join(t.dir, session.SessionID+".json"))
 				if t.server != nil && record.WorktreeID != "" && !strings.HasPrefix(req.ID, "tab-close-") {
@@ -480,7 +501,7 @@ func (t *terminals) record(session ptyhost.Session) (orcarpc.TerminalInfo, bool)
 		record.Title = strings.TrimSpace(session.LastTitle)
 	}
 	record.Connected = true
-	if det := resolveLiveTerminalAgent(session, record); det != nil && det.AgentType != "" {
+	if det := resolveLiveTerminalAgentForServer(t.server, session, record); det != nil && det.AgentType != "" {
 		record.AgentIdentity = det.AgentType
 	}
 	return record, true
@@ -493,7 +514,7 @@ func ptyFailure(err error) *orcarpc.RPCError {
 func (t *terminals) lookupLiveRecord(ctx context.Context, handle string) (orcarpc.TerminalInfo, *orcarpc.RPCError) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	sessions, err := t.host.ListSessions(ctx)
+	sessions, err := t.listSessions(ctx)
 	if err != nil {
 		return orcarpc.TerminalInfo{}, ptyFailure(err)
 	}

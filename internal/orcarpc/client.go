@@ -177,12 +177,21 @@ func isLocalOwnerOnlyMethod(method string) bool {
 	if strings.HasPrefix(method, "profile.") && method != "profile.list" {
 		return true
 	}
+	if strings.HasPrefix(method, "gorca.agentHooks.") {
+		return true
+	}
 	return false
 }
 
 func (c *Client) Call(ctx context.Context, method string, params any, out any) error {
-	if c.Local != nil && isLocalOwnerOnlyMethod(method) {
-		return c.Local.Call(ctx, method, params, out)
+	if c == nil {
+		return errors.New("orcarpc: client is nil")
+	}
+	if isLocalOwnerOnlyMethod(method) {
+		if c.Local != nil {
+			return c.Local.Call(ctx, method, params, out)
+		}
+		return ErrOwnerLocalUnavailable
 	}
 	if c.WS != nil && c.WS.IsConnected() {
 		return c.WS.Call(ctx, method, params, out)

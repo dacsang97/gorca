@@ -983,12 +983,12 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 		var agStatus any = nil
 		running := false
 		stLabel := "idle"
-		if p.Terminal != "" && s.terminal != nil && s.terminal.host != nil {
-			if sessions, lErr := s.terminal.host.ListSessions(ctx); lErr == nil {
+		if p.Terminal != "" && s.terminal.hasLiveHost() {
+			if sessions, lErr := s.terminal.listSessions(ctx); lErr == nil {
 				for _, sess := range sessions.Sessions {
 					if sess.IsAlive && sess.SessionID == p.Terminal {
 						if rec, ok := s.terminal.record(sess); ok {
-							if det := resolveLiveTerminalAgent(sess, rec); det != nil && det.AgentType != "" {
+							if det := resolveLiveTerminalAgentForServer(s, sess, rec); det != nil && det.AgentType != "" {
 								agID = det.AgentType
 								running = true
 								stLabel = det.State
@@ -1092,8 +1092,8 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 		proc orcarpc.WorktreeProcess
 	}
 	var extraRows []agentRow
-	if s.terminal != nil && s.terminal.host != nil {
-		if sessions, err := s.terminal.host.ListSessions(ctx); err == nil {
+	if s.terminal.hasLiveHost() {
+		if sessions, err := s.terminal.listSessions(ctx); err == nil {
 			nowMS := time.Now().UnixMilli()
 			for _, sess := range sessions.Sessions {
 				if !sess.IsAlive {
@@ -1104,7 +1104,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 					continue
 				}
 				termsByWT[rec.WorktreeID] = append(termsByWT[rec.WorktreeID], rec)
-				if det := resolveLiveTerminalAgent(sess, rec); det != nil && det.AgentType != "" {
+				if det := resolveLiveTerminalAgentForServer(s, sess, rec); det != nil && det.AgentType != "" {
 					tabID := firstNonempty(rec.TabID, rec.Handle)
 					leafID := firstNonempty(rec.LeafID, tabID)
 					updMS := nowMS

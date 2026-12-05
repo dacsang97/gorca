@@ -1,6 +1,7 @@
 package paired
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -52,6 +53,11 @@ func (p Principal) HasGrant(grant string) bool {
 
 func (p Principal) HasCapability(capName string) bool {
 	return slices.Contains(p.ClientCapabilities, capName)
+}
+
+// WithPrincipal attaches p to ctx for paired transport dispatch.
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, principalContextKey{}, p)
 }
 
 // PrincipalFromContext extracts the connection-bound Principal from ctx.

@@ -2,6 +2,7 @@ package orcadserver
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -77,6 +78,9 @@ func isMobileAllowedMethod(method string) bool {
 func authorizeCallerForMethod(principal *paired.Principal, method string) *orcarpc.RPCError {
 	if principal == nil {
 		return nil
+	}
+	if strings.HasPrefix(method, "gorca.agentHooks.") {
+		return rpcError("forbidden", fmt.Sprintf("Method '%s' is restricted to the local owner socket", method))
 	}
 	perm := permissionForMethod(method)
 	if principal.Scope == "mobile" {

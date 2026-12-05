@@ -1,0 +1,1187 @@
+package orcadserver
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/agenthooks"
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+const (
+	maxRetiredSessionsPerPane = 8
+	maxSeenTurnsPerSession    = 32
+)
+
+type persistedHookConfig struct {
+	Version int  `json:"version"`
+	Enabled bool `json:"enabled"`
+}
+
+type persistedPaneHookBinding struct {
+	Version               int      `json:"version"`
+	Handle                string   `json:"handle"`
+	IncarnationID         string   `json:"incarnationId"`
+	PID                   uint32   `json:"pid"`
+	StartedAtMS           int64    `json:"startedAtMs"`
+	WorktreeID            string   `json:"worktreeId,omitempty"`
+	ProfileInstallationID string   `json:"profileInstallationId"`
+	AuthSHA256            string   `json:"authSha256"`
+	Generation            uint64   `json:"generation"`
+	HasReceivedEvents     bool     `json:"hasReceivedEvents"`
+	FenceComplete         bool     `json:"fenceComplete"`
+	ActiveSessionID       string   `json:"activeSessionId,omitempty"`
+	RetiredSessionIDs     []string `json:"retiredSessionIds,omitempty"`
+	SeenTurnIDs           []string `json:"seenTurnIds,omitempty"`
+	CurrentTurnID         string   `json:"currentTurnId,omitempty"`
+	CurrentTurnEnded      bool     `json:"currentTurnEnded,omitempty"`
+	LastSeq               uint64   `json:"lastSeq,omitempty"`
+	CurrentRunGen         uint64   `json:"currentRunGen,omitempty"`
+	LastTurnRuntimeID     string   `json:"lastTurnRuntimeId,omitempty"`
+	AgentType             string   `json:"agentType,omitempty"`
+	State                 string   `json:"state,omitempty"`
+	ToolName              string   `json:"toolName,omitempty"`
+	Active                bool     `json:"active,omitempty"`
+	BlockedByApproval     bool     `json:"blockedByApproval,omitempty"`
+	StateStartedAtMS      int64    `json:"stateStartedAtMs,omitempty"`
+	UpdatedAtMS           int64    `json:"updatedAtMs,omitempty"`
+	AgentPID              int      `json:"agentPid,omitempty"`
+	AgentPIDStartMS       int64    `json:"agentPidStartMs,omitempty"`
+	FirstDerivedTitle     string   `json:"firstDerivedTitle,omitempty"`
+}
+
+type paneHookBinding struct {
+	persistedPaneHookBinding
+	authHash [32]byte
+}
+
+type liveSessionLookupFunc func(ctx context.Context) ([]ptyhost.Session, error)
+
+// agentHookManager owns host-local hook ingestion, per-pane capability verification,
+// replay/incarnation fencing across daemon restarts, and owner-local title projection.
+type agentHookManager struct {
+	server      *runtimeServer
+	root        string
+	dir         string
+	bindingsDir string
+	configPath  string
+	startedAtMS int64
+
+	ln         net.Listener
+	httpServer *http.Server
+
+	// Optional override for focused unit tests without a live ptyhost child.
+	listLiveSessions liveSessionLookupFunc
+
+	installAdapters func() ([]agenthooks.ProviderStatus, error)
+	removeAdapters  func() ([]agenthooks.ProviderStatus, error)
+	inspectAdapters func(enabled bool) []agenthooks.ProviderStatus
+
+	mu              sync.Mutex
+	enabled         bool
+	receiverHealthy bool
+	generation      uint64
+	byHandle        map[string]*paneHookBinding
+}
+
+func newAgentHookManager(s *runtimeServer, root string) *agentHookManager {
+	dir := filepath.Join(root, "agent-hooks")
+	suite := agenthooks.NewSuite(dir)
+	m := &agentHookManager{
+		server:          s,
+		root:            root,
+		dir:             dir,
+		bindingsDir:     filepath.Join(dir, "bindings"),
+		configPath:      filepath.Join(dir, "config.json"),
+		installAdapters: suite.InstallAll,
+		removeAdapters:  suite.RemoveAll,
+		inspectAdapters: suite.InspectAll,
+		generation:      1,
+		byHandle:        make(map[string]*paneHookBinding),
+	}
+	_ = orcad.EnsurePrivateDir(dir)
+	_ = orcad.EnsurePrivateDir(m.bindingsDir)
+	m.enabled = m.readPersistedEnabled()
+	return m
+}
+
+func (m *agentHookManager) readPersistedEnabled() bool {
+	raw, err := os.ReadFile(m.configPath)
+	if err != nil {
+		return false
+	}
+	var cfg persistedHookConfig
+	if json.Unmarshal(raw, &cfg) != nil || cfg.Version != agenthooks.ProtocolVersion {
+		return false
+	}
+	return cfg.Enabled
+}
+
+func (m *agentHookManager) writePersistedEnabled(enabled bool) error {
+	if err := orcad.EnsurePrivateDir(m.dir); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(persistedHookConfig{
+		Version: agenthooks.ProtocolVersion,
+		Enabled: enabled,
+	})
+	if err != nil {
+		return err
+	}
+	return orcad.WritePrivateFileAtomic(m.configPath, raw)
+}
+
+// Start binds the loopback-only HTTP receiver (`127.0.0.1:0`), publishes the private
+// versioned discovery record, and recovers valid live PTY bindings. If binding fails,
+// terminal creation degrades open while hook ingress remains unavailable.
+func (m *agentHookManager) Start(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		if m.server != nil {
+			m.server.logDiag("agent_hooks_unavailable", map[string]any{
+				"error": err.Error(),
+			})
+		}
+		return
+	}
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || !tcpAddr.IP.IsLoopback() || tcpAddr.Port <= 0 {
+		_ = ln.Close()
+		return
+	}
+	discURL := "http://127.0.0.1:" + strconv.Itoa(tcpAddr.Port) + agenthooks.HookHTTPPath
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(agenthooks.HookHTTPPath, m.handleHTTP)
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 2 * time.Second,
+		ReadTimeout:       3 * time.Second,
+		WriteTimeout:      3 * time.Second,
+		IdleTimeout:       5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+
+	m.mu.Lock()
+	m.ln = ln
+	m.httpServer = srv
+	m.startedAtMS = time.Now().UnixMilli()
+	m.receiverHealthy = true
+	enabled := m.enabled
+	m.mu.Unlock()
+
+	if err := m.publishDiscovery(discURL); err != nil {
+		m.mu.Lock()
+		m.receiverHealthy = false
+		m.mu.Unlock()
+		_ = srv.Close()
+		_ = ln.Close()
+		return
+	}
+
+	m.recoverBindings(ctx)
+	if enabled && m.installAdapters != nil {
+		_, _ = m.installAdapters()
+	}
+
+	go func() {
+		_ = srv.Serve(ln)
+	}()
+	go func() {
+		<-ctx.Done()
+		m.Close()
+	}()
+}
+
+func (m *agentHookManager) Close() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	srv := m.httpServer
+	ln := m.ln
+	m.httpServer = nil
+	m.ln = nil
+	m.receiverHealthy = false
+	m.mu.Unlock()
+
+	if srv != nil {
+		_ = srv.Close()
+	}
+	if ln != nil {
+		_ = ln.Close()
+	}
+	m.removeDiscoveryIfOwned()
+}
+
+func (m *agentHookManager) installationID() string {
+	if m != nil && m.server != nil {
+		if ident := m.server.currentIdentity(); ident != nil {
+			return ident.InstallationID
+		}
+	}
+	return ""
+}
+
+func (m *agentHookManager) serverRuntimeID() string {
+	if m != nil && m.server != nil {
+		return m.server.id
+	}
+	return "local"
+}
+
+func (m *agentHookManager) helperBinaryPath() string {
+	if m == nil || m.server == nil {
+		return ""
+	}
+	if m.server.cliLauncher != "" {
+		return m.server.cliLauncher
+	}
+	if m.server.orcadBinary != "" {
+		return m.server.orcadBinary
+	}
+	if exe, err := os.Executable(); err == nil {
+		return exe
+	}
+	return ""
+}
+
+func (m *agentHookManager) publishDiscovery(discURL string) error {
+	if err := orcad.EnsurePrivateDir(m.dir); err != nil {
+		return err
+	}
+	pid := os.Getpid()
+	startedMS, ok := orcad.ProcessStartTimeMS(pid)
+	if !ok || startedMS <= 0 {
+		startedMS = time.Now().UnixMilli()
+	}
+	absRoot, err := filepath.Abs(m.root)
+	if err != nil {
+		absRoot = m.root
+	}
+	rec := agenthooks.DiscoveryRecord{
+		Version:        agenthooks.ProtocolVersion,
+		URL:            discURL,
+		ProfileRoot:    absRoot,
+		InstallationID: m.installationID(),
+		RuntimeID:      m.serverRuntimeID(),
+		PID:            pid,
+		StartedAtMS:    startedMS,
+	}
+	encoded, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	return orcad.WritePrivateFileAtomic(agenthooks.DiscoveryFilePath(m.root), encoded)
+}
+
+func (m *agentHookManager) removeDiscoveryIfOwned() {
+	discPath := agenthooks.DiscoveryFilePath(m.root)
+	raw, err := os.ReadFile(discPath)
+	if err != nil {
+		return
+	}
+	var cur agenthooks.DiscoveryRecord
+	if json.Unmarshal(raw, &cur) == nil && cur.RuntimeID == m.serverRuntimeID() {
+		_ = os.Remove(discPath)
+	}
+}
+
+func isSafeTerminalHandle(handle string) bool {
+	if !strings.HasPrefix(handle, "term_") || len(handle) < 6 || len(handle) > 96 {
+		return false
+	}
+	for i := 0; i < len(handle); i++ {
+		c := handle[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *agentHookManager) bindingFilePath(handle string) (string, bool) {
+	if !isSafeTerminalHandle(handle) {
+		return "", false
+	}
+	return filepath.Join(m.bindingsDir, handle+".json"), true
+}
+
+// PrepareChildBinding mints a fresh pane-scoped capability before PTY spawn when
+// hooks are enabled and healthy. If disabled or receiver startup failed, returns
+// empty strings so terminal creation fails open.
+func (m *agentHookManager) PrepareChildBinding() (authSecret, discoveryPath, helperPath string, generation uint64) {
+	if m == nil {
+		return "", "", "", 0
+	}
+	m.mu.Lock()
+	enabled := m.enabled && m.receiverHealthy
+	gen := m.generation
+	m.mu.Unlock()
+	if !enabled {
+		return "", "", "", 0
+	}
+	authSecret = "ghk_" + rand.Text() + rand.Text()
+	return authSecret, agenthooks.DiscoveryFilePath(m.root), m.helperBinaryPath(), gen
+}
+
+// CommitChildBinding binds a freshly spawned PTY incarnation to the capability minted
+// by PrepareChildBinding. Only the SHA-256 digest of authSecret is retained.
+func (m *agentHookManager) CommitChildBinding(
+	handle, incarnationID string,
+	pid *uint32,
+	startedAtMS int64,
+	worktreeID string,
+	authSecret string,
+	generation uint64,
+) {
+	if m == nil || authSecret == "" || !isSafeTerminalHandle(handle) || incarnationID == "" {
+		return
+	}
+	hash := sha256.Sum256([]byte(authSecret))
+	hashHex := hex.EncodeToString(hash[:])
+	var rawPID uint32
+	if pid != nil {
+		rawPID = *pid
+	}
+
+	m.mu.Lock()
+	if !m.enabled || m.generation != generation {
+		m.mu.Unlock()
+		return
+	}
+	b := &paneHookBinding{
+		persistedPaneHookBinding: persistedPaneHookBinding{
+			Version:               agenthooks.ProtocolVersion,
+			Handle:                handle,
+			IncarnationID:         incarnationID,
+			PID:                   rawPID,
+			StartedAtMS:           startedAtMS,
+			WorktreeID:            worktreeID,
+			ProfileInstallationID: m.installationID(),
+			AuthSHA256:            hashHex,
+			Generation:            generation,
+			FenceComplete:         true,
+		},
+		authHash: hash,
+	}
+	m.byHandle[handle] = b
+	snap := b.persistedPaneHookBinding
+	m.mu.Unlock()
+
+	m.persistBinding(snap)
+}
+
+func (m *agentHookManager) persistBinding(snap persistedPaneHookBinding) {
+	p, ok := m.bindingFilePath(snap.Handle)
+	if !ok {
+		return
+	}
+	if err := orcad.EnsurePrivateDir(m.bindingsDir); err != nil {
+		return
+	}
+	if raw, err := json.Marshal(snap); err == nil {
+		_ = orcad.WritePrivateFileAtomic(p, raw)
+	}
+}
+
+// RevokeHandle removes a terminal handle's live binding and persisted fence.
+func (m *agentHookManager) RevokeHandle(handle string) {
+	if m == nil || !isSafeTerminalHandle(handle) {
+		return
+	}
+	m.mu.Lock()
+	delete(m.byHandle, handle)
+	m.mu.Unlock()
+	if p, ok := m.bindingFilePath(handle); ok {
+		_ = os.Remove(p)
+	}
+}
+
+// PruneDeadHandles removes bindings whose handle is absent from aliveIDs.
+func (m *agentHookManager) PruneDeadHandles(aliveIDs map[string]bool) {
+	if m == nil {
+		return
+	}
+	var stale []string
+	m.mu.Lock()
+	for h := range m.byHandle {
+		if !aliveIDs[h] {
+			stale = append(stale, h)
+			delete(m.byHandle, h)
+		}
+	}
+	m.mu.Unlock()
+	for _, h := range stale {
+		if p, ok := m.bindingFilePath(h); ok {
+			_ = os.Remove(p)
+		}
+	}
+	pruneDeadJSONFiles(m.bindingsDir, aliveIDs)
+}
+
+func pruneDeadJSONFiles(dir string, aliveIDs map[string]bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if strings.HasPrefix(name, "term_") && strings.HasSuffix(name, ".json") {
+			id := strings.TrimSuffix(name, ".json")
+			if !aliveIDs[id] {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+		}
+	}
+}
+
+func clearAllJSONFiles(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if strings.HasSuffix(ent.Name(), ".json") {
+			_ = os.Remove(filepath.Join(dir, ent.Name()))
+		}
+	}
+}
+
+func (m *agentHookManager) matchesLivePTYSession(sess ptyhost.Session, incarnationID string, pid uint32, startedAtMS int64) bool {
+	if !sess.IsAlive || incarnationID == "" || sess.IncarnationID != incarnationID {
+		return false
+	}
+	if pid > 0 && sess.PID != nil && *sess.PID != pid {
+		return false
+	}
+	if pid > 0 && startedAtMS > 0 && m.listLiveSessions == nil {
+		if !orcad.IsSameLiveProcess(int(pid), startedAtMS) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *agentHookManager) currentLiveSessions(ctx context.Context) ([]ptyhost.Session, error) {
+	if m.listLiveSessions != nil {
+		return m.listLiveSessions(ctx)
+	}
+	if m.server != nil && m.server.terminal.hasLiveHost() {
+		res, err := m.server.terminal.listSessions(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return res.Sessions, nil
+	}
+	return nil, errors.New("ptyhost unavailable")
+}
+
+func (m *agentHookManager) verifyBindingLivePTY(ctx context.Context, handle, incarnationID string, pid uint32, startedAtMS int64) bool {
+	sessions, err := m.currentLiveSessions(ctx)
+	if err != nil {
+		return false
+	}
+	for _, sess := range sessions {
+		if sess.SessionID == handle {
+			return m.matchesLivePTYSession(sess, incarnationID, pid, startedAtMS)
+		}
+	}
+	return false
+}
+
+// recoverBindings restores persisted pane bindings after an `orcad` restart ONLY when:
+// 1. Managed hooks are enabled on this profile,
+// 2. Profile installation identity matches (rejecting cross-profile tokens),
+// 3. The PTY handle is still live with the exact same IncarnationID and PID, and
+// 4. Either no hook events occurred yet or the provider session/turn replay fence is intact.
+// Any binding failing these checks is revoked immediately.
+func (m *agentHookManager) recoverBindings(ctx context.Context) {
+	entries, err := os.ReadDir(m.bindingsDir)
+	if err != nil {
+		return
+	}
+	m.mu.Lock()
+	enabled := m.enabled
+	gen := m.generation
+	m.mu.Unlock()
+
+	if !enabled {
+		clearAllJSONFiles(m.bindingsDir)
+		return
+	}
+
+	instID := m.installationID()
+	sessions, sErr := m.currentLiveSessions(ctx)
+	liveByID := make(map[string]ptyhost.Session, len(sessions))
+	if sErr == nil {
+		for _, s := range sessions {
+			if s.IsAlive {
+				liveByID[s.SessionID] = s
+			}
+		}
+	}
+
+	for _, ent := range entries {
+		name := ent.Name()
+		if !strings.HasPrefix(name, "term_") || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		fullPath := filepath.Join(m.bindingsDir, name)
+		raw, rErr := os.ReadFile(fullPath)
+		if rErr != nil {
+			_ = os.Remove(fullPath)
+			continue
+		}
+		var persisted persistedPaneHookBinding
+		if json.Unmarshal(raw, &persisted) != nil ||
+			persisted.Version != agenthooks.ProtocolVersion ||
+			!isSafeTerminalHandle(persisted.Handle) ||
+			persisted.Handle+".json" != name ||
+			persisted.IncarnationID == "" {
+			_ = os.Remove(fullPath)
+			continue
+		}
+		if instID != "" && persisted.ProfileInstallationID != instID {
+			_ = os.Remove(fullPath)
+			continue
+		}
+		hashBytes, hErr := hex.DecodeString(persisted.AuthSHA256)
+		if hErr != nil || len(hashBytes) != 32 {
+			_ = os.Remove(fullPath)
+			continue
+		}
+		liveSess, alive := liveByID[persisted.Handle]
+		if !alive || !m.matchesLivePTYSession(liveSess, persisted.IncarnationID, persisted.PID, persisted.StartedAtMS) {
+			_ = os.Remove(fullPath)
+			continue
+		}
+		if !hasRecoverableReplayFence(persisted) {
+			_ = os.Remove(fullPath)
+			continue
+		}
+
+		var hashArr [32]byte
+		copy(hashArr[:], hashBytes)
+		persisted.Generation = gen
+		m.mu.Lock()
+		if m.enabled && m.generation == gen {
+			m.byHandle[persisted.Handle] = &paneHookBinding{
+				persistedPaneHookBinding: persisted,
+				authHash:                 hashArr,
+			}
+		}
+		m.mu.Unlock()
+	}
+}
+
+func hasRecoverableReplayFence(p persistedPaneHookBinding) bool {
+	if !p.HasReceivedEvents {
+		return true
+	}
+	if !p.FenceComplete || p.ActiveSessionID == "" {
+		return false
+	}
+	if p.Active && p.CurrentTurnID == "" && p.LastSeq == 0 {
+		return false
+	}
+	return true
+}
+
+func (m *agentHookManager) handleHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	presentedAuth := strings.TrimSpace(r.Header.Get(agenthooks.AuthHeader))
+	if presentedAuth == "" || len(presentedAuth) > 256 {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	limited := http.MaxBytesReader(w, r.Body, agenthooks.MaxRequestBodyBytes)
+	defer limited.Close()
+	body, err := io.ReadAll(limited)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+
+	var ev agenthooks.EventRequest
+	if json.Unmarshal(body, &ev) != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	status := m.IngestEvent(r.Context(), presentedAuth, ev)
+	if status != http.StatusOK && status != http.StatusAccepted {
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(`{"ok":true}`))
+}
+
+// IngestEvent authenticates presentedAuth against exactly one live PTY binding,
+// enforces session/turn/sequence replay fences, updates normalized status and
+// owner-local derived title, and broadcasts meaningful transitions.
+func (m *agentHookManager) IngestEvent(ctx context.Context, presentedAuth string, ev agenthooks.EventRequest) int {
+	if m == nil || presentedAuth == "" {
+		return http.StatusUnauthorized
+	}
+	if ev.Version != agenthooks.ProtocolVersion ||
+		!agenthooks.IsValidProvider(ev.Provider) ||
+		!agenthooks.IsValidEventKind(ev.Kind) {
+		return http.StatusBadRequest
+	}
+
+	presentedHash := sha256.Sum256([]byte(presentedAuth))
+
+	m.mu.Lock()
+	if !m.enabled {
+		m.mu.Unlock()
+		return http.StatusUnauthorized
+	}
+	gen := m.generation
+	var matched *paneHookBinding
+	for _, cand := range m.byHandle {
+		if subtle.ConstantTimeCompare(cand.authHash[:], presentedHash[:]) == 1 {
+			matched = cand
+		}
+	}
+	if matched == nil || matched.Generation != gen {
+		m.mu.Unlock()
+		return http.StatusUnauthorized
+	}
+	handle := matched.Handle
+	incarnationID := matched.IncarnationID
+	pid := matched.PID
+	startedAtMS := matched.StartedAtMS
+	m.mu.Unlock()
+
+	verifyCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	liveOK := m.verifyBindingLivePTY(verifyCtx, handle, incarnationID, pid, startedAtMS)
+	cancel()
+	if !liveOK {
+		m.RevokeHandle(handle)
+		return http.StatusUnauthorized
+	}
+
+	m.mu.Lock()
+	b := m.byHandle[handle]
+	if !m.enabled || b == nil || b.Generation != gen || b.IncarnationID != incarnationID {
+		m.mu.Unlock()
+		return http.StatusUnauthorized
+	}
+	accepted, publish, snap, worktreeID := m.applyEventLocked(b, ev)
+	m.mu.Unlock()
+
+	if !accepted {
+		return http.StatusAccepted
+	}
+	m.persistBinding(snap)
+	if publish && m.server != nil && worktreeID != "" {
+		go m.server.broadcastSessionTabsUpdated(worktreeID)
+	}
+	return http.StatusOK
+}
+
+func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.EventRequest) (accepted bool, publish bool, snap persistedPaneHookBinding, worktreeID string) {
+	sessID := agenthooks.SanitizeOpaqueID(ev.SessionID, agenthooks.MaxOpaqueIDBytes)
+	turnID := agenthooks.SanitizeOpaqueID(ev.TurnID, agenthooks.MaxOpaqueIDBytes)
+	targetRT := agenthooks.SanitizeOpaqueID(ev.TargetRuntimeID, agenthooks.MaxOpaqueIDBytes)
+	toolName := strings.TrimSpace(agenthooks.TruncateUTF8(ev.ToolName, agenthooks.MaxToolNameBytes))
+
+	// Session retirement and foreground session replacement check.
+	sessionSwitched := false
+	if sessID != "" {
+		if slices.Contains(b.RetiredSessionIDs, sessID) {
+			return false, false, b.persistedPaneHookBinding, b.WorktreeID
+		}
+		if b.ActiveSessionID != "" && b.ActiveSessionID != sessID {
+			sessionSwitched = true
+		}
+	} else if b.AgentType != "" && b.AgentType != ev.Provider {
+		sessionSwitched = true
+	}
+
+	if !sessionSwitched {
+		// Reject delayed callbacks from older run generations or replayed sequence numbers.
+		if ev.RunGen > 0 && ev.RunGen < b.CurrentRunGen {
+			return false, false, b.persistedPaneHookBinding, b.WorktreeID
+		}
+		if ev.Seq > 0 && ev.Seq <= b.LastSeq {
+			return false, false, b.persistedPaneHookBinding, b.WorktreeID
+		}
+		// Reject pre-restart queued callbacks arriving after a post-restart prompt started.
+		curRT := m.serverRuntimeID()
+		isPreRestartCallback := (targetRT != "" && targetRT != curRT) ||
+			(ev.HookStartedAtMS > 0 && m.startedAtMS > 0 && ev.HookStartedAtMS < m.startedAtMS)
+		if isPreRestartCallback && b.LastTurnRuntimeID == curRT && ev.Kind != agenthooks.KindPromptStart {
+			if turnID == "" || turnID != b.CurrentTurnID {
+				return false, false, b.persistedPaneHookBinding, b.WorktreeID
+			}
+		}
+		// Turn-ID replay & reordering fence.
+		if turnID != "" {
+			seen := slices.Contains(b.SeenTurnIDs, turnID)
+			if seen && turnID != b.CurrentTurnID {
+				return false, false, b.persistedPaneHookBinding, b.WorktreeID
+			}
+			// While an active turn with a known TurnID is in flight, only a new prompt_start
+			// can supersede it; an unseen TurnID on turn_end/working is a stale/foreign turn.
+			if !seen && b.Active && !b.CurrentTurnEnded && b.CurrentTurnID != "" && ev.Kind != agenthooks.KindPromptStart {
+				b.SeenTurnIDs = appendBoundedStrings(b.SeenTurnIDs, turnID, maxSeenTurnsPerSession)
+				// Keep CurrentTurnID anchored to the live turn!
+				return false, false, b.persistedPaneHookBinding, b.WorktreeID
+			}
+		}
+	}
+
+	prevActive := b.Active
+	prevAgent := b.AgentType
+	prevState := b.State
+	prevTool := b.ToolName
+	prevTitle := b.FirstDerivedTitle
+
+	nowMS := time.Now().UnixMilli()
+	b.HasReceivedEvents = true
+
+	if sessionSwitched {
+		if b.ActiveSessionID != "" {
+			b.RetiredSessionIDs = appendBoundedStrings(b.RetiredSessionIDs, b.ActiveSessionID, maxRetiredSessionsPerPane)
+		}
+		b.ActiveSessionID = sessID
+		b.SeenTurnIDs = nil
+		b.CurrentTurnID = ""
+		b.CurrentTurnEnded = false
+		b.LastSeq = 0
+		b.CurrentRunGen = 0
+		b.State = ""
+		b.ToolName = ""
+		b.Active = false
+		b.BlockedByApproval = false
+	} else if sessID != "" && b.ActiveSessionID == "" {
+		b.ActiveSessionID = sessID
+	}
+
+	if ev.RunGen > b.CurrentRunGen {
+		b.CurrentRunGen = ev.RunGen
+		b.CurrentTurnEnded = false
+	}
+	if ev.Seq > b.LastSeq {
+		b.LastSeq = ev.Seq
+	}
+	alreadySeenTurn := turnID != "" && slices.Contains(b.SeenTurnIDs, turnID)
+	delayedPromptAfterTurnEnd := ev.Kind == agenthooks.KindPromptStart && alreadySeenTurn && b.CurrentTurnEnded
+	if turnID != "" && !alreadySeenTurn {
+		b.SeenTurnIDs = appendBoundedStrings(b.SeenTurnIDs, turnID, maxSeenTurnsPerSession)
+		b.CurrentTurnID = turnID
+		b.CurrentTurnEnded = false
+		b.BlockedByApproval = false
+	}
+
+	if ev.AgentPID > 0 {
+		if resolvedPID, startMS := resolvePaneForegroundAgentPID(b.PID, ev.AgentPID); resolvedPID > 0 {
+			b.AgentPID = resolvedPID
+			b.AgentPIDStartMS = startMS
+		}
+	}
+
+	if ev.Kind == agenthooks.KindPromptStart || ev.Kind == agenthooks.KindSessionStart {
+		if derived := agenthooks.DeriveConversationTitle(ev.TitleSource); derived != "" && b.FirstDerivedTitle == "" {
+			b.FirstDerivedTitle = derived
+		}
+	}
+
+	switch ev.Kind {
+	case agenthooks.KindSessionStart:
+		b.AgentType = ev.Provider
+		if !b.Active || b.State == "" {
+			b.Active = true
+			b.State = "done"
+			b.ToolName = ""
+			b.StateStartedAtMS = nowMS
+		}
+	case agenthooks.KindPromptStart:
+		b.AgentType = ev.Provider
+		b.Active = true
+		if delayedPromptAfterTurnEnd {
+			// Async UserPromptSubmit landed after synchronous Stop for the same prompt_id:
+			// keep the derived title captured above without reopening the completed turn!
+			break
+		}
+		if b.State != "working" {
+			b.StateStartedAtMS = nowMS
+		}
+		b.State = "working"
+		b.CurrentTurnEnded = false
+		b.BlockedByApproval = false
+		b.ToolName = ""
+		b.LastTurnRuntimeID = m.serverRuntimeID()
+	case agenthooks.KindWorking:
+		if b.CurrentTurnEnded && turnID != "" && turnID == b.CurrentTurnID {
+			break
+		}
+		if ev.Provider == agenthooks.ProviderOmp && b.BlockedByApproval {
+			break
+		}
+		b.AgentType = ev.Provider
+		b.Active = true
+		if b.State != "working" {
+			b.StateStartedAtMS = nowMS
+		}
+		b.State = "working"
+		b.ToolName = toolName
+	case agenthooks.KindWaiting:
+		b.AgentType = ev.Provider
+		b.Active = true
+		if b.State != "waiting" {
+			b.StateStartedAtMS = nowMS
+		}
+		b.State = "waiting"
+		if toolName != "" {
+			b.ToolName = toolName
+		}
+	case agenthooks.KindBlocked:
+		b.AgentType = ev.Provider
+		b.Active = true
+		if b.State != "blocked" {
+			b.StateStartedAtMS = nowMS
+		}
+		b.State = "blocked"
+		if ev.Provider == agenthooks.ProviderOmp {
+			b.BlockedByApproval = true
+		}
+		if toolName != "" {
+			b.ToolName = toolName
+		}
+	case agenthooks.KindTurnEnd:
+		if !b.Active && b.AgentType == "" {
+			b.AgentType = ev.Provider
+		}
+		b.Active = true
+		if b.State != "done" {
+			b.StateStartedAtMS = nowMS
+		}
+		b.State = "done"
+		b.CurrentTurnEnded = true
+		b.BlockedByApproval = false
+		b.ToolName = ""
+	case agenthooks.KindSessionEnd:
+		b.Active = false
+		b.State = ""
+		b.ToolName = ""
+		b.CurrentTurnEnded = true
+		b.BlockedByApproval = false
+		b.AgentPID = 0
+		b.AgentPIDStartMS = 0
+	}
+
+	b.UpdatedAtMS = nowMS
+	b.FenceComplete = b.ActiveSessionID != "" && (!b.Active || b.CurrentTurnID != "" || b.LastSeq > 0)
+
+	publish = prevActive != b.Active ||
+		prevAgent != b.AgentType ||
+		prevState != b.State ||
+		prevTool != b.ToolName ||
+		prevTitle != b.FirstDerivedTitle
+
+	return true, publish, b.persistedPaneHookBinding, b.WorktreeID
+}
+
+func appendBoundedStrings(slice []string, item string, maxLen int) []string {
+	if item == "" || maxLen <= 0 {
+		return slice
+	}
+	filtered := make([]string, 0, len(slice)+1)
+	for _, existing := range slice {
+		if existing != item {
+			filtered = append(filtered, existing)
+		}
+	}
+	filtered = append(filtered, item)
+	if len(filtered) > maxLen {
+		filtered = filtered[len(filtered)-maxLen:]
+	}
+	return filtered
+}
+
+// LookupStatus returns the normalized hook status for a live PTY session without any
+// prompt or derived title fields. Returns nil when hooks are disabled, unbound, or retired.
+func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalAgent {
+	if m == nil || !sess.IsAlive {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.enabled {
+		return nil
+	}
+	b := m.byHandle[sess.SessionID]
+	if b == nil || b.Generation != m.generation {
+		return nil
+	}
+	if sess.IncarnationID != "" && b.IncarnationID != sess.IncarnationID {
+		delete(m.byHandle, sess.SessionID)
+		return nil
+	}
+	if !b.Active || b.AgentType == "" || !isValidAgentStatusState(b.State) {
+		return nil
+	}
+	if b.AgentPID > 0 {
+		if b.AgentPIDStartMS > 0 {
+			if !orcad.IsSameLiveProcess(b.AgentPID, b.AgentPIDStartMS) {
+				b.Active = false
+				b.State = ""
+				b.ToolName = ""
+				b.AgentPID = 0
+				b.AgentPIDStartMS = 0
+				return nil
+			}
+		} else if alive, _ := orcad.ProbeProcessAlive(b.AgentPID); !alive {
+			b.Active = false
+			b.State = ""
+			b.ToolName = ""
+			b.AgentPID = 0
+			return nil
+		}
+	}
+	return &detectedTerminalAgent{
+		AgentType: b.AgentType,
+		State:     b.State,
+		Prompt:    "", // Never expose managed prompt or derived title in shared status.
+		ToolName:  b.ToolName,
+	}
+}
+
+// LocalTitles returns the owner-local `terminalHandle -> firstDerivedTitle` projection
+// verified against currently live PTY incarnations.
+func (m *agentHookManager) LocalTitles(ctx context.Context) map[string]string {
+	out := map[string]string{}
+	if m == nil {
+		return out
+	}
+	sessions, err := m.currentLiveSessions(ctx)
+	if err != nil {
+		return out
+	}
+	liveInc := make(map[string]string, len(sessions))
+	for _, s := range sessions {
+		if s.IsAlive {
+			liveInc[s.SessionID] = s.IncarnationID
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for handle, b := range m.byHandle {
+		inc, alive := liveInc[handle]
+		if !alive || (inc != "" && b.IncarnationID != inc) {
+			continue
+		}
+		if b.FirstDerivedTitle != "" {
+			out[handle] = b.FirstDerivedTitle
+		}
+	}
+	return out
+}
+
+// SetEnabled enables or disables managed agent hooks.
+// On disable, revokes all live bindings and clears hook status BEFORE attempting
+// disk cleanup of provider artifacts, and keeps the feature disabled even if cleanup
+// reports an error on a user-edited config.
+func (m *agentHookManager) SetEnabled(ctx context.Context, enabled bool) (agenthooks.SetupStatus, error) {
+	if m == nil {
+		return agenthooks.SetupStatus{}, errors.New("agent hooks unavailable")
+	}
+
+	var affectedWTs []string
+	m.mu.Lock()
+	wasEnabled := m.enabled
+	m.enabled = enabled
+	m.generation++
+	if !enabled {
+		seenWT := make(map[string]bool)
+		for _, b := range m.byHandle {
+			if b.WorktreeID != "" && !seenWT[b.WorktreeID] {
+				seenWT[b.WorktreeID] = true
+				affectedWTs = append(affectedWTs, b.WorktreeID)
+			}
+		}
+		// Revoke all live bindings and clear hook status before disk cleanup.
+		m.byHandle = make(map[string]*paneHookBinding)
+	}
+	m.mu.Unlock()
+
+	if !enabled {
+		clearAllJSONFiles(m.bindingsDir)
+	}
+	saveErr := m.writePersistedEnabled(enabled)
+
+	if m.server != nil {
+		for _, wt := range affectedWTs {
+			go m.server.broadcastSessionTabsUpdated(wt)
+		}
+	}
+
+	var providers []agenthooks.ProviderStatus
+	var adapterErr error
+	if enabled {
+		if m.installAdapters != nil {
+			providers, adapterErr = m.installAdapters()
+		}
+	} else {
+		if m.removeAdapters != nil {
+			providers, adapterErr = m.removeAdapters()
+		}
+	}
+	if len(providers) == 0 && m.inspectAdapters != nil {
+		providers = m.inspectAdapters(enabled)
+	}
+
+	reopenReq := false
+	if enabled && !wasEnabled {
+		if sessions, err := m.currentLiveSessions(ctx); err == nil {
+			for _, s := range sessions {
+				if s.IsAlive {
+					reopenReq = true
+					break
+				}
+			}
+		}
+	}
+
+	notice := ""
+	if reopenReq {
+		notice = "Reopen existing terminal tabs so running shells receive GOrca hook credentials."
+	}
+	if adapterErr != nil {
+		if notice != "" {
+			notice += " "
+		}
+		notice += adapterErr.Error()
+	}
+
+	m.mu.Lock()
+	healthy := m.receiverHealthy
+	curEnabled := m.enabled
+	m.mu.Unlock()
+
+	st := agenthooks.SetupStatus{
+		Enabled:        curEnabled,
+		ReceiverActive: healthy,
+		ReopenRequired: reopenReq,
+		Notice:         notice,
+		Providers:      providers,
+	}
+	return st, saveErr
+}
+
+// GetStatus inspects current hook enablement, receiver health, and per-provider readiness.
+func (m *agentHookManager) GetStatus(ctx context.Context) agenthooks.SetupStatus {
+	if m == nil {
+		return agenthooks.SetupStatus{}
+	}
+	m.mu.Lock()
+	enabled := m.enabled
+	healthy := m.receiverHealthy
+	boundCount := len(m.byHandle)
+	m.mu.Unlock()
+
+	var providers []agenthooks.ProviderStatus
+	if m.inspectAdapters != nil {
+		providers = m.inspectAdapters(enabled)
+	}
+
+	reopenReq := false
+	if enabled {
+		if sessions, err := m.currentLiveSessions(ctx); err == nil {
+			liveCount := 0
+			for _, s := range sessions {
+				if s.IsAlive {
+					liveCount++
+				}
+			}
+			if liveCount > boundCount {
+				reopenReq = true
+			}
+		}
+	}
+	notice := ""
+	if reopenReq {
+		notice = "Some open terminals predate hook setup; reopen them to enable managed hook titles and status."
+	}
+	return agenthooks.SetupStatus{
+		Enabled:        enabled,
+		ReceiverActive: healthy,
+		ReopenRequired: reopenReq,
+		Notice:         notice,
+		Providers:      providers,
+	}
+}
+
+func (s *runtimeServer) dispatchOwnerAgentHooks(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+	if s == nil || s.agentHooks == nil {
+		return nil, rpcError("runtime_error", "Agent hook service is unavailable")
+	}
+	switch req.Method {
+	case "gorca.agentHooks.localTitles":
+		return map[string]any{
+			"titles": s.agentHooks.LocalTitles(ctx),
+		}, nil
+	case "gorca.agentHooks.getStatus":
+		return s.agentHooks.GetStatus(ctx), nil
+	case "gorca.agentHooks.setEnabled":
+		var p struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid setEnabled parameters")
+		}
+		if p.Enabled == nil {
+			return nil, rpcError("invalid_argument", "enabled boolean is required")
+		}
+		st, err := s.agentHooks.SetEnabled(ctx, *p.Enabled)
+		if err != nil {
+			return nil, rpcError("runtime_error", "Failed to save agent hook configuration")
+		}
+		return st, nil
+	}
+	return nil, rpcError("method_not_found", "Unknown owner agentHooks method")
+}

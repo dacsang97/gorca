@@ -408,3 +408,81 @@ func TestApplySessionTabsSnapshotClosesAllTabsAndDetachesTerminals(t *testing.T)
 		t.Fatalf("expected term_1 detached when last tab closed, got %v", detached)
 	}
 }
+
+func TestSplitSnapshotOwnerLocalHookTitlesAndSidebar(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("wt_hooks")
+	app.setLocalHookTitles(map[string]string{
+		"term_left":  "Audit daemon hook receiver",
+		"term_right": "Validate Codex trust slots",
+	})
+
+	snap := &orcarpc.SessionTabsSnapshot{
+		Worktree:      "wt_hooks",
+		ActiveGroupID: "left",
+		ActiveTabID:   "t_left",
+		TabGroupLayout: &orcarpc.TabGroupLayoutNode{
+			Type:      "split",
+			Direction: "horizontal",
+			Ratio:     0.5,
+			First:     &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: "left"},
+			Second:    &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: "right"},
+		},
+		TabGroups: []orcarpc.SessionTabGroup{
+			{ID: "left", ActiveTabID: "t_left", TabOrder: []string{"t_left"}},
+			{ID: "right", ActiveTabID: "t_right", TabOrder: []string{"t_right"}},
+		},
+		Tabs: []orcarpc.SessionTabItem{
+			{
+				Type: "terminal", ID: "t_left", Title: "Terminal", LeafID: "t_left", PtyID: "term_left", Terminal: "term_left",
+				AgentStatus: &orcarpc.SessionTabAgentStatus{State: "working", Prompt: "", AgentType: "claude"},
+			},
+			{
+				Type: "terminal", ID: "t_right", Title: "Terminal", LeafID: "t_right", PtyID: "term_right", Terminal: "term_right",
+				AgentStatus: &orcarpc.SessionTabAgentStatus{State: "done", Prompt: "", AgentType: "codex"},
+			},
+		},
+	}
+	terms := []orcarpc.TerminalInfo{
+		{Handle: "term_left", PtyID: "term_left", TabID: "t_left", LeafID: "t_left", WorktreeID: "wt_hooks"},
+		{Handle: "term_right", PtyID: "term_right", TabID: "t_right", LeafID: "t_right", WorktreeID: "wt_hooks"},
+	}
+	app.applySessionTabsSnapshot("wt_hooks", snap, terms)
+
+	tabsView := ui.NewTester(func(c *ui.Context) {
+		app.renderWorkspaceTabs(c, state.Snapshot{}, theme.Dark)
+	}, 900, 50)
+	if !tabsView.HasText("Audit daemon hook receiver") || tabsView.HasText("Validate Codex trust slots") {
+		t.Fatalf("focused left pane did not show owner-local hook title: %v", tabsView.Texts())
+	}
+
+	app.focusWorkspacePane("pane-right")
+	tabsView.Frame()
+	if !tabsView.HasText("Validate Codex trust slots") || tabsView.HasText("Audit daemon hook receiver") {
+		t.Fatalf("focused right pane did not show owner-local hook title: %v", tabsView.Texts())
+	}
+
+	// Sidebar TerminalTitle callback resolves both handles identically.
+	sb := app.sidebarCallbacks(state.Snapshot{}, theme.Dark)
+	if got := sb.TerminalTitle("term_left"); got != "Audit daemon hook receiver" {
+		t.Fatalf("sidebar left title=%q", got)
+	}
+	if got := sb.TerminalTitle("term_right"); got != "Validate Codex trust slots" {
+		t.Fatalf("sidebar right title=%q", got)
+	}
+
+	// Manual rename overrides managed title and survives subsequent snapshot refreshes & hook disable.
+	if rightPane := app.Layout.FindPane("pane-right"); rightPane != nil {
+		rightPane.Tabs[0].Title = "Pinned Manual Name"
+		rightPane.Tabs[0].CustomTitle = "Pinned Manual Name"
+	}
+	app.setLocalHookTitles(map[string]string{}) // Simulate hook disable clearing live map.
+	app.applySessionTabsSnapshot("wt_hooks", snap, terms)
+
+	if sb2 := app.sidebarCallbacks(state.Snapshot{}, theme.Dark); sb2.TerminalTitle("term_right") != "Pinned Manual Name" {
+		t.Fatalf("manual rename did not win: %q", sb2.TerminalTitle("term_right"))
+	}
+	if sb2 := app.sidebarCallbacks(state.Snapshot{}, theme.Dark); sb2.TerminalTitle("term_left") != "Audit daemon hook receiver" {
+		t.Fatalf("left tab's first derived title did not survive disable: %q", sb2.TerminalTitle("term_left"))
+	}
+}

@@ -1,0 +1,706 @@
+package orcadserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"unicode/utf8"
+
+	"github.com/dacsang97/gorca/internal/agenthooks"
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+type fakeLivePTYHarness struct {
+	mu       sync.Mutex
+	sessions map[string]ptyhost.Session
+}
+
+func newFakeLivePTYHarness() *fakeLivePTYHarness {
+	return &fakeLivePTYHarness{
+		sessions: make(map[string]ptyhost.Session),
+	}
+}
+
+func (f *fakeLivePTYHarness) list(_ context.Context) ([]ptyhost.Session, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]ptyhost.Session, 0, len(f.sessions))
+	for _, s := range f.sessions {
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func (f *fakeLivePTYHarness) upsert(s ptyhost.Session) {
+	f.mu.Lock()
+	f.sessions[s.SessionID] = s
+	f.mu.Unlock()
+}
+
+func (f *fakeLivePTYHarness) remove(handle string) {
+	f.mu.Lock()
+	delete(f.sessions, handle)
+	f.mu.Unlock()
+}
+
+func newTestAgentHookEnv(t *testing.T) (*runtimeServer, *fakeLivePTYHarness, string, string) {
+	t.Helper()
+	s, root := newTestParityServer(t)
+	s.catalog.server = s
+	s.tabSnapVersion.Store(1)
+
+	ptyHarness := newFakeLivePTYHarness()
+	termDir := filepath.Join(root, "terminals")
+	_ = orcad.EnsurePrivateDir(termDir)
+	s.terminal = &terminals{
+		server:               s,
+		listSessionsOverride: ptyHarness.list,
+		dir:                  termDir,
+		inputSessions:        s.inputSessions,
+	}
+	s.agentHooks = newAgentHookManager(s, root)
+	s.agentHooks.listLiveSessions = ptyHarness.list
+	s.agentHooks.mu.Lock()
+	s.agentHooks.receiverHealthy = true
+	s.agentHooks.mu.Unlock()
+
+	wsDir := filepath.Join(t.TempDir(), "workspace")
+	if err := os.MkdirAll(wsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	addRaw, _ := json.Marshal(map[string]string{"path": wsDir, "kind": "folder"})
+	if _, rpcErr := s.dispatchLocal(context.Background(), localrpc.Request{
+		ID:     "add-ws",
+		Method: "repo.add",
+		Params: addRaw,
+	}); rpcErr != nil {
+		t.Fatalf("repo.add: %v", rpcErr)
+	}
+	wtOut, rpcErr := s.catalog.worktreeList(context.Background(), nil)
+	if rpcErr != nil {
+		t.Fatalf("worktreeList: %v", rpcErr)
+	}
+	wts := wtOut.(worktreeList).Worktrees
+	if len(wts) == 0 {
+		t.Fatal("expected folder worktree")
+	}
+	return s, ptyHarness, root, wts[0].ID
+}
+
+func registerSimulatedPTY(
+	t *testing.T,
+	s *runtimeServer,
+	ptyHarness *fakeLivePTYHarness,
+	handle, incarnationID, tabID, worktreeID, cwd string,
+	pid uint32,
+) string {
+	t.Helper()
+	auth, disc, _, gen := s.agentHooks.PrepareChildBinding()
+	rec := orcarpc.TerminalInfo{
+		Handle:        handle,
+		PtyID:         handle,
+		IncarnationID: incarnationID,
+		PID:           &pid,
+		TabID:         tabID,
+		LeafID:        tabID,
+		Cwd:           cwd,
+		WorktreeID:    worktreeID,
+		Title:         "Terminal",
+		Connected:     true,
+	}
+	raw, _ := json.Marshal(rec)
+	if err := orcad.WritePrivateFileAtomic(filepath.Join(s.terminal.dir, handle+".json"), raw); err != nil {
+		t.Fatal(err)
+	}
+	ptyHarness.upsert(ptyhost.Session{
+		SessionID:     handle,
+		IncarnationID: incarnationID,
+		PID:           &pid,
+		CWD:           &cwd,
+		IsAlive:       true,
+	})
+	if auth != "" && disc != "" {
+		s.agentHooks.CommitChildBinding(handle, incarnationID, &pid, 0, worktreeID, auth, gen)
+	}
+	return auth
+}
+
+func postHookHTTP(m *agentHookManager, remoteAddr, auth string, body []byte) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, agenthooks.HookHTTPPath, bytes.NewReader(body))
+	req.RemoteAddr = remoteAddr
+	if auth != "" {
+		req.Header.Set(agenthooks.AuthHeader, auth)
+	}
+	rr := httptest.NewRecorder()
+	m.handleHTTP(rr, req)
+	return rr
+}
+
+func TestAgentHookEnvScrubbingAndOptInInjection(t *testing.T) {
+	t.Setenv("ORCA_TERMINAL_HANDLE", "term_parent")
+	t.Setenv("ORCA_AGENT_HOOK_TOKEN", "orca_parent_tok")
+	t.Setenv(agenthooks.EnvHookAuth, "ghk_parent_secret")
+	t.Setenv(agenthooks.EnvHookDiscovery, "/tmp/parent-discovery.json")
+	t.Setenv(agenthooks.EnvPiOwnerPID, "9999")
+	t.Setenv(agenthooks.EnvOmpOwnerPID, "8888")
+
+	ScrubInheritedOrcaEnv()
+	for _, k := range []string{
+		"ORCA_TERMINAL_HANDLE",
+		"ORCA_AGENT_HOOK_TOKEN",
+		agenthooks.EnvHookAuth,
+		agenthooks.EnvHookDiscovery,
+		agenthooks.EnvPiOwnerPID,
+		agenthooks.EnvOmpOwnerPID,
+	} {
+		if got := os.Getenv(k); got != "" {
+			t.Fatalf("ScrubInheritedOrcaEnv failed to clear %s=%q", k, got)
+		}
+	}
+
+	// Disabled hooks: no hook capability env is injected into child PTYs, even if passed in ExtraEnv!
+	envDisabled, toDelete := BuildChildProcessEnv(ChildEnvParams{
+		UserDataRoot:   "/tmp/prof",
+		TerminalHandle: "term_child1",
+		WorktreeID:     "wt_1",
+		ExtraEnv: map[string]string{
+			agenthooks.EnvHookAuth:   "ghk_spoofed_extra",
+			agenthooks.EnvPiOwnerPID: "1234",
+			"USER_CUSTOM_VAR":        "keep_me",
+		},
+	})
+	if _, has := envDisabled[agenthooks.EnvHookAuth]; has {
+		t.Fatal("disabled hooks injected EnvHookAuth")
+	}
+	if _, has := envDisabled[agenthooks.EnvPiOwnerPID]; has {
+		t.Fatal("BuildChildProcessEnv failed to scrub inherited hook var from ExtraEnv")
+	}
+	if envDisabled["USER_CUSTOM_VAR"] != "keep_me" {
+		t.Fatal("BuildChildProcessEnv dropped unrelated ExtraEnv var")
+	}
+	foundScrub := false
+	for _, k := range toDelete {
+		if k == agenthooks.EnvHookAuth {
+			foundScrub = true
+			break
+		}
+	}
+	if !foundScrub {
+		t.Fatal("BuildChildProcessEnv did not mark EnvHookAuth for deletion in ptyhost")
+	}
+
+	// Enabled hooks: injects pane-scoped capability without KEY/TOKEN/SECRET/PASSWORD substrings.
+	envEnabled, _ := BuildChildProcessEnv(ChildEnvParams{
+		UserDataRoot:      "/tmp/prof",
+		TerminalHandle:    "term_child2",
+		WorktreeID:        "wt_1",
+		HookAuth:          "ghk_fresh",
+		HookDiscoveryPath: "/tmp/prof/agent-hooks/receiver.json",
+		HookHelperPath:    "/tmp/prof/cli/bin/orca",
+	})
+	if envEnabled[agenthooks.EnvHookAuth] != "ghk_fresh" ||
+		envEnabled[agenthooks.EnvHookDiscovery] != "/tmp/prof/agent-hooks/receiver.json" ||
+		envEnabled[agenthooks.EnvHookHelper] != "/tmp/prof/cli/bin/orca" {
+		t.Fatalf("unexpected enabled child env: %+v", envEnabled)
+	}
+}
+
+func TestAgentHookDiscoveryFileVerificationAndBounds(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "priv")
+	if err := orcad.EnsurePrivateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	discPath := filepath.Join(dir, "receiver.json")
+	pid := os.Getpid()
+	startMS, ok := orcad.ProcessStartTimeMS(pid)
+	if !ok {
+		startMS = 1
+	}
+	valid := agenthooks.DiscoveryRecord{
+		Version:        agenthooks.ProtocolVersion,
+		URL:            "http://127.0.0.1:43123/v1/hook",
+		ProfileRoot:    dir,
+		InstallationID: "inst_1",
+		RuntimeID:      "rt_1",
+		PID:            pid,
+		StartedAtMS:    startMS,
+	}
+	raw, _ := json.Marshal(valid)
+	if err := orcad.WritePrivateFileAtomic(discPath, raw); err != nil {
+		t.Fatal(err)
+	}
+	got, err := agenthooks.ReadVerifiedDiscoveryFile(discPath)
+	if err != nil || got.URL != valid.URL {
+		t.Fatalf("expected valid discovery file to pass: %v", err)
+	}
+
+	// Reject non-loopback URL.
+	badHost := valid
+	badHost.URL = "http://10.0.0.5:43123/v1/hook"
+	rawBad, _ := json.Marshal(badHost)
+	_ = orcad.WritePrivateFileAtomic(discPath, rawBad)
+	if _, err := agenthooks.ReadVerifiedDiscoveryFile(discPath); err == nil {
+		t.Fatal("accepted non-loopback discovery URL")
+	}
+
+	// Reject insecure POSIX permissions and symlinks.
+	_ = orcad.WritePrivateFileAtomic(discPath, raw)
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(discPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agenthooks.ReadVerifiedDiscoveryFile(discPath); err == nil {
+			t.Fatal("accepted world-readable discovery file")
+		}
+		_ = os.Chmod(discPath, 0o600)
+		symPath := filepath.Join(dir, "link.json")
+		if err := os.Symlink(discPath, symPath); err == nil {
+			if _, err := agenthooks.ReadVerifiedDiscoveryFile(symPath); err == nil {
+				t.Fatal("accepted symlinked discovery file")
+			}
+		}
+	}
+
+	// Unicode byte-safe truncation and title derivation.
+	multi := strings.Repeat("Tiếng Việt 🚀 ", 60)
+	trunc := agenthooks.TruncateUTF8(multi, 77)
+	if !utf8.ValidString(trunc) || len(trunc) > 77 {
+		t.Fatalf("TruncateUTF8 produced invalid or oversize UTF-8 (len=%d)", len(trunc))
+	}
+	title := agenthooks.DeriveConversationTitle("  Sửa lỗi   terminal hook cho Codex!\nDòng thứ hai không lấy. ")
+	if title != "Sửa lỗi terminal hook cho Codex" {
+		t.Fatalf("unexpected derived title: %q", title)
+	}
+}
+
+func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
+	s, ptyHarness, root, wtID := newTestAgentHookEnv(t)
+	ctx := context.Background()
+
+	// Enable managed hooks via owner-local RPC.
+	enableRaw, _ := json.Marshal(map[string]any{"enabled": true})
+	if _, rpcErr := s.dispatchLocal(ctx, localrpc.Request{
+		ID:     "en-1",
+		Method: "gorca.agentHooks.setEnabled",
+		Params: enableRaw,
+	}); rpcErr != nil {
+		t.Fatalf("setEnabled(true): %v", rpcErr)
+	}
+
+	// Spawn two panes in the exact same cwd and worktree, plus a third unbound pane.
+	sharedCwd := filepath.Join(t.TempDir(), "same-cwd")
+	_ = os.MkdirAll(sharedCwd, 0o700)
+	auth1 := registerSimulatedPTY(t, s, ptyHarness, "term_pane1", "inc_1", "tab_1", wtID, sharedCwd, 1001)
+	auth2 := registerSimulatedPTY(t, s, ptyHarness, "term_pane2", "inc_2", "tab_2", wtID, sharedCwd, 1002)
+
+	// Unbound pane (created without hook binding) fed untrusted OSC 9999 containing a fake prompt.
+	unboundPID := uint32(1003)
+	unboundRec := orcarpc.TerminalInfo{
+		Handle: "term_unbound", PtyID: "term_unbound", IncarnationID: "inc_3",
+		PID: &unboundPID, TabID: "tab_3", LeafID: "tab_3", Cwd: sharedCwd, WorktreeID: wtID, Title: "Terminal", Connected: true,
+	}
+	unboundRaw, _ := json.Marshal(unboundRec)
+	_ = orcad.WritePrivateFileAtomic(filepath.Join(s.terminal.dir, "term_unbound.json"), unboundRaw)
+	ptyHarness.upsert(ptyhost.Session{
+		SessionID:     "term_unbound",
+		IncarnationID: "inc_3",
+		PID:           &unboundPID,
+		CWD:           &sharedCwd,
+		IsAlive:       true,
+		AgentStatus:   `{"state":"working","agentType":"claude","prompt":"FAKE_OSC_PROMPT_SHOULD_NEVER_LEAK"}`,
+	})
+
+	// Verify neither raw auth secret nor prompt ever appears on disk in bindings/.
+	secretPrompt1 := "DISTINCTIVE_SECRET_PROMPT_ONE_88412. Extra details."
+	secretPrompt2 := "DISTINCTIVE_SECRET_PROMPT_TWO_99523. Second pane."
+
+	// Pane 1 starts working BEFORE prompt arrives (e.g. Claude PreToolUse before UserPromptSubmit),
+	// then late prompt arrives while state remains "working" -> must still bump snapshot version and set local title!
+	evWorking, _ := json.Marshal(agenthooks.EventRequest{
+		Version:   1,
+		Provider:  agenthooks.ProviderClaude,
+		Kind:      agenthooks.KindWorking,
+		SessionID: "sess_c1",
+		TurnID:    "prompt_1",
+		ToolName:  "Bash",
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:50100", auth1, evWorking); rr.Code != http.StatusOK {
+		t.Fatalf("pane1 working status=%d", rr.Code)
+	}
+	verBeforePrompt := s.tabSnapVersion.Load()
+
+	evLatePrompt, _ := json.Marshal(agenthooks.EventRequest{
+		Version:     1,
+		Provider:    agenthooks.ProviderClaude,
+		Kind:        agenthooks.KindPromptStart,
+		SessionID:   "sess_c1",
+		TurnID:      "prompt_1",
+		TitleSource: secretPrompt1,
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:50100", auth1, evLatePrompt); rr.Code != http.StatusOK {
+		t.Fatalf("pane1 late prompt status=%d", rr.Code)
+	}
+	// Wait briefly for async broadcastSessionTabsUpdated goroutine.
+	for range 50 {
+		if s.tabSnapVersion.Load() > verBeforePrompt {
+			break
+		}
+	}
+
+	// Pane 2 receives an OMP prompt_start, then turn_end -> "done".
+	evPane2Start, _ := json.Marshal(agenthooks.EventRequest{
+		Version:     1,
+		Provider:    agenthooks.ProviderOmp,
+		Kind:        agenthooks.KindPromptStart,
+		SessionID:   "sess_omp_2",
+		Seq:         1,
+		RunGen:      1,
+		TitleSource: secretPrompt2,
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:50101", auth2, evPane2Start); rr.Code != http.StatusOK {
+		t.Fatalf("pane2 start status=%d", rr.Code)
+	}
+	evPane2End, _ := json.Marshal(agenthooks.EventRequest{
+		Version:   1,
+		Provider:  agenthooks.ProviderOmp,
+		Kind:      agenthooks.KindTurnEnd,
+		SessionID: "sess_omp_2",
+		Seq:       2,
+		RunGen:    1,
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:50101", auth2, evPane2End); rr.Code != http.StatusOK {
+		t.Fatalf("pane2 end status=%d", rr.Code)
+	}
+
+	// Verify persisted binding file never stores raw capability or raw prompt!
+	bindBytes, err := os.ReadFile(filepath.Join(root, "agent-hooks", "bindings", "term_pane1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(bindBytes), auth1) || strings.Contains(string(bindBytes), "Extra details") {
+		t.Fatalf("persisted binding leaked raw auth or full prompt: %s", string(bindBytes))
+	}
+
+	// Owner-local projection MUST contain exact handle-isolated derived titles for pane1 & pane2, and NONE for unbound OSC pane!
+	titlesOut, rpcErr := s.dispatchLocal(ctx, localrpc.Request{
+		ID:     "lt-1",
+		Method: "gorca.agentHooks.localTitles",
+	})
+	if rpcErr != nil {
+		t.Fatalf("localTitles: %v", rpcErr)
+	}
+	titles := titlesOut.(map[string]any)["titles"].(map[string]string)
+	if titles["term_pane1"] != "DISTINCTIVE_SECRET_PROMPT_ONE_88412" {
+		t.Fatalf("pane1 title mismatch: %+v", titles)
+	}
+	if titles["term_pane2"] != "DISTINCTIVE_SECRET_PROMPT_TWO_99523" {
+		t.Fatalf("pane2 title mismatch: %+v", titles)
+	}
+	if _, leakedOSC := titles["term_unbound"]; leakedOSC {
+		t.Fatalf("untrusted OSC forged a managed hook title: %+v", titles)
+	}
+
+	// Audit ALL shared/paired/mobile projections: NONE may contain prompt or derived title,
+	// while shared status correctly distinguishes pane1 ("working") and pane2 ("done").
+	forbidden := []string{
+		"DISTINCTIVE_SECRET_PROMPT_ONE_88412",
+		"DISTINCTIVE_SECRET_PROMPT_TWO_99523",
+		"FAKE_OSC_PROMPT_SHOULD_NEVER_LEAK",
+	}
+	pairedDesktop := paired.Principal{DeviceID: "dev_peer", Scope: "runtime", Grants: []string{"pairing-admin", "desktop-control"}}
+	mobileClient := paired.Principal{DeviceID: "dev_phone", Scope: "mobile"}
+
+	for _, principal := range []paired.Principal{pairedDesktop, mobileClient} {
+		// Paired/mobile clients MUST be forbidden from calling owner-local hook methods.
+		reqBytes, _ := json.Marshal(localrpc.Request{
+			ID:     "forbid-1",
+			Method: "gorca.agentHooks.localTitles",
+		})
+		respBytes, err := s.servePaired(paired.WithPrincipal(ctx, principal), nil, reqBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(respBytes), `"forbidden"`) {
+			t.Fatalf("expected forbidden for principal %s calling localTitles, got %s", principal.Scope, string(respBytes))
+		}
+
+		// Audit session.tabs.list, session.tabs.listAll, worktree.ps, terminal.list, terminal.agentStatus.
+		wtParam, _ := json.Marshal(map[string]string{"worktree": "id:" + wtID})
+		termParam, _ := json.Marshal(map[string]string{"terminal": "term_pane1"})
+		checks := []localrpc.Request{
+			{ID: "c1", Method: "session.tabs.list", Params: wtParam},
+			{ID: "c2", Method: "session.tabs.listAll", Params: []byte(`{}`)},
+			{ID: "c3", Method: "worktree.ps", Params: []byte(`{}`)},
+			{ID: "c4", Method: "terminal.list", Params: []byte(`{}`)},
+			{ID: "c5", Method: "terminal.agentStatus", Params: termParam},
+		}
+		for _, chk := range checks {
+			rawReq, _ := json.Marshal(chk)
+			outBytes, sErr := s.servePaired(paired.WithPrincipal(ctx, principal), nil, rawReq)
+			if sErr != nil {
+				t.Fatal(sErr)
+			}
+			for _, needle := range forbidden {
+				if strings.Contains(string(outBytes), needle) {
+					t.Fatalf("LEAK in %s for %s: found %q in %s", chk.Method, principal.Scope, needle, string(outBytes))
+				}
+			}
+		}
+	}
+
+	// Confirm shared snapshot AND streaming subscription update payloads (`session.tabs.subscribe` / `subscribeAll`)
+	// expose accurate per-handle hook status while excluding every prompt and derived title!
+	var capturedFrames [][]byte
+	var framesMu sync.Mutex
+	capture := func(b []byte) {
+		framesMu.Lock()
+		capturedFrames = append(capturedFrames, append([]byte(nil), b...))
+		framesMu.Unlock()
+	}
+	s.tabSubsMu.Lock()
+	s.tabSubs = append(s.tabSubs,
+		&sessionTabSubscriber{sendOverride: capture, reqID: "sub-wt", subID: "s1", worktree: wtID, all: false},
+		&sessionTabSubscriber{sendOverride: capture, reqID: "sub-all", subID: "s2", all: true},
+	)
+	s.tabSubsMu.Unlock()
+	s.broadcastSessionTabsUpdated(wtID)
+
+	framesMu.Lock()
+	if len(capturedFrames) != 2 {
+		t.Fatalf("expected 2 subscription update frames, got %d", len(capturedFrames))
+	}
+	for _, frame := range capturedFrames {
+		for _, needle := range forbidden {
+			if strings.Contains(string(frame), needle) {
+				t.Fatalf("LEAK in subscription update frame: found %q in %s", needle, string(frame))
+			}
+		}
+	}
+	framesMu.Unlock()
+
+	snap := s.catalog.savedTabsSnapshot(wtID)
+	statusByHandle := map[string]string{}
+	for _, tab := range snap.Tabs {
+		if tab.AgentStatus != nil {
+			statusByHandle[tab.PtyID] = tab.AgentStatus.State
+		}
+	}
+	if statusByHandle["term_pane1"] != "working" || statusByHandle["term_pane2"] != "done" {
+		t.Fatalf("expected isolated hook statuses working/done, got %+v", statusByHandle)
+	}
+}
+
+func TestAgentHookAuthRejectionReplayOrderingRestartAndDisable(t *testing.T) {
+	s, ptyHarness, root, wtID := newTestAgentHookEnv(t)
+	ctx := context.Background()
+	_, _ = s.agentHooks.SetEnabled(ctx, true)
+
+	cwd := t.TempDir()
+	auth := registerSimulatedPTY(t, s, ptyHarness, "term_fenced", "inc_live", "tab_f", wtID, cwd, 2001)
+
+	// 1. Unauthorized token, non-loopback IP, wrong version, unknown provider, and oversized body fail closed.
+	validBody, _ := json.Marshal(agenthooks.EventRequest{
+		Version:     1,
+		Provider:    agenthooks.ProviderCodex,
+		Kind:        agenthooks.KindPromptStart,
+		SessionID:   "sess_1",
+		TurnID:      "turn_1",
+		TitleSource: "First Codex Task",
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", "ghk_wrong", validBody); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on bad token, got %d", rr.Code)
+	}
+	if rr := postHookHTTP(s.agentHooks, "192.168.1.40:51000", auth, validBody); rr.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on non-loopback remote addr, got %d", rr.Code)
+	}
+	badProvider, _ := json.Marshal(agenthooks.EventRequest{Version: 1, Provider: "unknown", Kind: agenthooks.KindWorking})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", auth, badProvider); rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on unlisted provider, got %d", rr.Code)
+	}
+	oversize := bytes.Repeat([]byte("a"), agenthooks.MaxRequestBodyBytes+128)
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", auth, oversize); rr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on oversized request, got %d", rr.Code)
+	}
+
+	// 2. Replay & out-of-order Stop fence: Turn 1 starts, Turn 2 starts, then late Turn 1 Stop arrives -> MUST NOT clear Turn 2!
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", auth, validBody); rr.Code != http.StatusOK {
+		t.Fatalf("turn_1 start failed: %d", rr.Code)
+	}
+	turn2Start, _ := json.Marshal(agenthooks.EventRequest{
+		Version:     1,
+		Provider:    agenthooks.ProviderCodex,
+		Kind:        agenthooks.KindPromptStart,
+		SessionID:   "sess_1",
+		TurnID:      "turn_2",
+		TitleSource: "Second Codex Task Should Not Overwrite First Title",
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", auth, turn2Start); rr.Code != http.StatusOK {
+		t.Fatalf("turn_2 start failed: %d", rr.Code)
+	}
+	lateTurn1Stop, _ := json.Marshal(agenthooks.EventRequest{
+		Version:   1,
+		Provider:  agenthooks.ProviderCodex,
+		Kind:      agenthooks.KindTurnEnd,
+		SessionID: "sess_1",
+		TurnID:    "turn_1",
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", auth, lateTurn1Stop); rr.Code != http.StatusAccepted {
+		t.Fatalf("expected late turn_1 stop to be fenced (202), got %d", rr.Code)
+	}
+
+	sessSnap, _ := ptyHarness.list(ctx)
+	det := s.agentHooks.LookupStatus(sessSnap[0])
+	if det == nil || det.State != "working" {
+		t.Fatalf("late turn_1 Stop wrongly cleared turn_2 working state: %+v", det)
+	}
+	if titles := s.agentHooks.LocalTitles(ctx); titles["term_fenced"] != "First Codex Task" {
+		t.Fatalf("follow-up turn overwrote sticky first derived title: %+v", titles)
+	}
+
+	// 2b. Delayed async UserPromptSubmit landing AFTER synchronous Stop for the same prompt_id
+	// must derive FirstDerivedTitle without reopening the ended turn into stuck "working"!
+	authFast := registerSimulatedPTY(t, s, ptyHarness, "term_async_claude", "inc_fast", "tab_fast", wtID, cwd, 2099)
+	fastStopFirst, _ := json.Marshal(agenthooks.EventRequest{
+		Version:   1,
+		Provider:  agenthooks.ProviderClaude,
+		Kind:      agenthooks.KindTurnEnd,
+		SessionID: "sess_fast",
+		TurnID:    "prompt_fast_1",
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", authFast, fastStopFirst); rr.Code != http.StatusOK {
+		t.Fatalf("fast Stop failed: %d", rr.Code)
+	}
+	delayedAsyncPrompt, _ := json.Marshal(agenthooks.EventRequest{
+		Version:     1,
+		Provider:    agenthooks.ProviderClaude,
+		Kind:        agenthooks.KindPromptStart,
+		SessionID:   "sess_fast",
+		TurnID:      "prompt_fast_1",
+		TitleSource: "Fast Reply Prompt Title",
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", authFast, delayedAsyncPrompt); rr.Code != http.StatusOK {
+		t.Fatalf("delayed async prompt failed: %d", rr.Code)
+	}
+	if titles := s.agentHooks.LocalTitles(ctx); titles["term_async_claude"] != "Fast Reply Prompt Title" {
+		t.Fatalf("delayed async prompt did not populate derived title: %+v", titles)
+	}
+	pid2099 := uint32(2099)
+	if detFast := s.agentHooks.LookupStatus(ptyhost.Session{SessionID: "term_async_claude", IncarnationID: "inc_fast", PID: &pid2099, IsAlive: true}); detFast == nil || detFast.State != "done" {
+		t.Fatalf("delayed async UserPromptSubmit reopened ended turn into %+v (want done)", detFast)
+	}
+
+	// 3. Daemon restart contract:
+	// Case A: Live incarnation + intact replay fence recovers across daemon restart,
+	// AND a queued pre-restart Stop delivered after a post-restart prompt does NOT clear the new turn!
+	oldRuntimeID := s.id
+	s.id = "rt_restarted_daemon"
+	restarted := newAgentHookManager(s, root)
+	restarted.listLiveSessions = ptyHarness.list
+	restarted.mu.Lock()
+	restarted.receiverHealthy = true
+	restarted.startedAtMS = 2000
+	restarted.mu.Unlock()
+	restarted.recoverBindings(ctx)
+	s.agentHooks = restarted
+
+	postRestartPrompt, _ := json.Marshal(agenthooks.EventRequest{
+		Version:         1,
+		Provider:        agenthooks.ProviderCodex,
+		Kind:            agenthooks.KindPromptStart,
+		SessionID:       "sess_1",
+		TurnID:          "turn_3",
+		TargetRuntimeID: s.id,
+		HookStartedAtMS: 2050,
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", auth, postRestartPrompt); rr.Code != http.StatusOK {
+		t.Fatalf("post-restart prompt failed on recovered binding: %d", rr.Code)
+	}
+
+	queuedPreRestartStop, _ := json.Marshal(agenthooks.EventRequest{
+		Version:         1,
+		Provider:        agenthooks.ProviderCodex,
+		Kind:            agenthooks.KindTurnEnd,
+		SessionID:       "sess_1",
+		TargetRuntimeID: s.id, // even after reading new receiver.json, HookStartedAtMS < restarted.startedAtMS!
+		HookStartedAtMS: 1500,
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", auth, queuedPreRestartStop); rr.Code != http.StatusAccepted {
+		t.Fatalf("queued pre-restart Stop was not fenced: %d", rr.Code)
+	}
+	_ = oldRuntimeID
+	var fencedSess ptyhost.Session
+	sessSnap, _ = ptyHarness.list(ctx)
+	for _, item := range sessSnap {
+		if item.SessionID == "term_fenced" {
+			fencedSess = item
+		}
+	}
+	if det := s.agentHooks.LookupStatus(fencedSess); det == nil || det.State != "working" {
+		t.Fatalf("queued pre-restart Stop cleared post-restart turn: %+v", det)
+	}
+
+	// Case B: Unfenced binding (agent omitted sessionId/turnId) MUST be revoked across daemon restart!
+	authUnfenced := registerSimulatedPTY(t, s, ptyHarness, "term_unfenced", "inc_unf", "tab_u", wtID, cwd, 2002)
+	unfencedEvent, _ := json.Marshal(agenthooks.EventRequest{
+		Version:  1,
+		Provider: agenthooks.ProviderClaude,
+		Kind:     agenthooks.KindPromptStart,
+		// No SessionID and no TurnID -> FenceComplete = false!
+	})
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", authUnfenced, unfencedEvent); rr.Code != http.StatusOK {
+		t.Fatalf("unfenced live event failed: %d", rr.Code)
+	}
+
+	// Case C: Stale incarnation & cross-profile bindings MUST be revoked across restart!
+	authStaleInc := registerSimulatedPTY(t, s, ptyHarness, "term_staleinc", "inc_old", "tab_s", wtID, cwd, 2003)
+	pid2003 := uint32(2003)
+	ptyHarness.upsert(ptyhost.Session{SessionID: "term_staleinc", IncarnationID: "inc_new", PID: &pid2003, CWD: &cwd, IsAlive: true})
+
+	restarted2 := newAgentHookManager(s, root)
+	restarted2.listLiveSessions = ptyHarness.list
+	restarted2.mu.Lock()
+	restarted2.receiverHealthy = true
+	restarted2.mu.Unlock()
+	restarted2.recoverBindings(ctx)
+	s.agentHooks = restarted2
+
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", authUnfenced, unfencedEvent); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected unfenced binding to be revoked on restart (401), got %d", rr.Code)
+	}
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", authStaleInc, validBody); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("expected stale-incarnation binding to be revoked on restart (401), got %d", rr.Code)
+	}
+
+	// 4. Disable revokes live bindings BEFORE disk cleanup; re-enable rejects pre-disable token!
+	cleanupSawLiveBindings := false
+	s.agentHooks.removeAdapters = func() ([]agenthooks.ProviderStatus, error) {
+		s.agentHooks.mu.Lock()
+		cleanupSawLiveBindings = len(s.agentHooks.byHandle) > 0
+		s.agentHooks.mu.Unlock()
+		return nil, nil
+	}
+	if _, err := s.agentHooks.SetEnabled(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	if cleanupSawLiveBindings {
+		t.Fatal("SetEnabled(false) ran adapter disk cleanup before revoking live bindings")
+	}
+	if _, err := s.agentHooks.SetEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:51000", auth, postRestartPrompt); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("re-enable accepted revoked pre-disable token: %d", rr.Code)
+	}
+}

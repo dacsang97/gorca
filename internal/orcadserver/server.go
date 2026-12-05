@@ -59,6 +59,7 @@ type runtimeServer struct {
 	clipboard     *clipboardUploadManager
 	orchestration *orchestrationHub
 	agentSessions *agentSessionManager
+	agentHooks    *agentHookManager
 	catalog       catalog
 	terminal      *terminals
 	mux           *multiplex
@@ -86,11 +87,12 @@ type runtimeServer struct {
 }
 
 type sessionTabSubscriber struct {
-	conn     *paired.Connection
-	reqID    string
-	subID    string
-	worktree string
-	all      bool
+	conn         *paired.Connection
+	sendOverride func([]byte)
+	reqID        string
+	subID        string
+	worktree     string
+	all          bool
 }
 
 // RunOptions configures candidate runtime startup, migration, and WebSocket listener behavior.
@@ -261,6 +263,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	s.tabSnapVersion.Store(1)
 	s.portForwards = newPortForwardHub(s)
 	s.agentSessions = newAgentSessionManager(s)
+	s.agentHooks = newAgentHookManager(s, root)
 	if opts.ProjectRoot != "" {
 		if absProj, pErr := filepath.Abs(opts.ProjectRoot); pErr == nil {
 			if st, sErr := os.Stat(absProj); sErr == nil && st.IsDir() {
@@ -338,6 +341,8 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	defer httpServer.Close()
+	s.agentHooks.Start(ctx)
+	defer s.agentHooks.Close()
 	s.agentSessions.startRecovery(ctx)
 	localExit := make(chan error, 1)
 	webExit := make(chan error, 1)
@@ -570,6 +575,8 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 	switch req.Method {
 	case "pairing.createOffer", "pairing.listDevices", "pairing.revokeDevice", "pairing.getDirectEndpoints", "pairing.getEndpoints", "profile.rollbackCutover":
 		out, rpcErr = s.dispatchOwnerPairing(ctx, req)
+	case "gorca.agentHooks.localTitles", "gorca.agentHooks.getStatus", "gorca.agentHooks.setEnabled":
+		out, rpcErr = s.dispatchOwnerAgentHooks(ctx, req)
 	default:
 		out, rpcErr = s.dispatch(ctx, nil, req)
 	}

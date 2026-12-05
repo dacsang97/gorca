@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"runtime"
+	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -89,6 +90,12 @@ func (a *App) settingsView(c *ui.Context) {
 		Profiles:        profiles,
 		ActiveProfileID: activeProfileID,
 		OnSwitchProfile: a.switchActiveProfileAsync,
+		OnToggleHooks:   func(enabled bool) { go a.toggleAgentHooksAsync(enabled) },
+		OnRefreshHooks: func() {
+			if cl := a.Client(); cl != nil {
+				go a.refreshAgentHooksStatus(cl)
+			}
+		},
 		OnImportProfile: func() {
 			a.mu.Lock()
 			a.Migration.Open = true
@@ -144,6 +151,56 @@ func (a *App) refreshSettingsHosts(cl *orcarpc.Client) {
 		}
 		a.invalidateSettings()
 	})
+	a.refreshAgentHooksStatus(cl)
+}
+
+func (a *App) refreshAgentHooksStatus(cl *orcarpc.Client) {
+	if cl == nil {
+		return
+	}
+	st, err := cl.AgentHooksGetStatus(context.Background())
+	mygo.RunOnMain(func() {
+		if a.Client() != cl {
+			return
+		}
+		if err == nil && st != nil {
+			a.settings.AgentHooks = st
+		}
+		a.invalidateSettings()
+	})
+}
+
+func (a *App) toggleAgentHooksAsync(enabled bool) {
+	cl := a.Client()
+	if cl == nil {
+		a.PostToast("orcad is not connected yet")
+		return
+	}
+	mygo.RunOnMain(func() {
+		a.settings.AgentHooksBusy = true
+		a.invalidateSettings()
+	})
+	st, err := cl.AgentHooksSetEnabled(context.Background(), enabled)
+	if !enabled {
+		a.setLocalHookTitles(map[string]string{})
+	}
+	mygo.RunOnMain(func() {
+		a.settings.AgentHooksBusy = false
+		if err != nil {
+			a.PostToast("Agent hooks: " + err.Error())
+			a.invalidateSettings()
+			return
+		}
+		if st != nil {
+			a.settings.AgentHooks = st
+			if strings.TrimSpace(st.Notice) != "" {
+				a.PostToast(st.Notice)
+			}
+		}
+		a.InvalidateViews()
+	})
+	a.syncAllWorktreeSessionTabs(context.Background(), cl)
+	a.refreshAgentsList(context.Background(), cl, false)
 }
 
 // SetSettingsRemote updates the selected server after a successful runtime switch.
