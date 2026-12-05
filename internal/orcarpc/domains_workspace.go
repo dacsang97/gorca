@@ -3,6 +3,8 @@ package orcarpc
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 )
 
@@ -214,12 +216,18 @@ func (c *Client) WorktreeShow(ctx context.Context, worktreeID string) (*Worktree
 	return &res, nil
 }
 
+const WorkspaceModeSharedFolder = "shared-folder"
+
+// SharedFolderSpaceCapability indicates that worktree.create honors the shared-folder mode.
+const SharedFolderSpaceCapability = "gorca.workspace.shared-folder.v1"
+
 type WorktreeCreateParams struct {
 	Repo               string `json:"repo"`
 	Name               string `json:"name,omitempty"`
 	BranchNameOverride string `json:"branchNameOverride,omitempty"`
 	BaseBranch         string `json:"baseBranch,omitempty"`
 	RepoHostID         string `json:"repoHostId,omitempty"`
+	WorkspaceMode      string `json:"workspaceMode,omitempty"`
 }
 
 func (c *Client) WorktreeCreate(ctx context.Context, params WorktreeCreateParams) (*WorktreeInfo, error) {
@@ -238,6 +246,24 @@ func (c *Client) WorktreeCreate(ctx context.Context, params WorktreeCreateParams
 		return nil, err
 	}
 	return &res, nil
+}
+
+// WorkspaceCreate creates a separate session in the project directory unless a Git worktree is requested.
+func (c *Client) WorkspaceCreate(ctx context.Context, repoID, name, baseBranch string, gitWorktree bool) (*WorktreeInfo, error) {
+	params := WorktreeCreateParams{Repo: "id:" + strings.TrimPrefix(repoID, "id:"), Name: name}
+	if gitWorktree {
+		params.BaseBranch = baseBranch
+	} else {
+		status, err := c.StatusGet(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(status.Capabilities, SharedFolderSpaceCapability) {
+			return nil, errors.New("this runtime does not support shared-folder spaces")
+		}
+		params.WorkspaceMode = WorkspaceModeSharedFolder
+	}
+	return c.WorktreeCreate(ctx, params)
 }
 
 func (c *Client) WorktreeRemove(ctx context.Context, worktreeID string, force bool) error {

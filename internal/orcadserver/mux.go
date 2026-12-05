@@ -300,7 +300,7 @@ func hasConnPrefix(key string, c *paired.Connection) bool {
 
 func (m *multiplex) subscribe(ctx context.Context, c *paired.Connection, p orcarpc.MultiplexSubscribePayload) error {
 	t := m.server.terminal
-	records, err := t.host.ListSessions(ctx)
+	records, err := t.listSessions(ctx)
 	if err != nil {
 		return streamNotice(ctx, c, p.StreamID, "Native host unavailable")
 	}
@@ -566,41 +566,63 @@ func (m *multiplex) routeEvents() {
 				m.server.streamTokens.notePtyOutput(frame.Event.SessionID, p.Seq, frame.Data)
 			}
 		}
-		m.mu.Lock()
-		for _, streams := range m.streams {
-			for _, s := range streams {
-				if s.handle != frame.Event.SessionID {
-					continue
-				}
-				if frame.Event.Event == "exit" {
-					// Exit events always win: drain one slot if full so exit is delivered cleanly.
-					select {
-					case s.pending <- frame:
-					default:
-						select {
-						case <-s.pending:
-						default:
-						}
-						select {
-						case s.pending <- frame:
-						default:
-						}
-					}
-					continue
-				}
+		if frame.Kind == ptyhost.StreamEventFrame && frame.Event.Event == "exit" {
+			// Publish the retirement proof before the client recovers its ended stream.
+			// Do the workspace write off the shared PTY event reader.
+			go m.routeTerminalExit(frame)
+			continue
+		}
+		m.routeTerminalFrame(frame)
+	}
+}
+
+func (m *multiplex) routeTerminalExit(frame ptyhost.StreamFrame) {
+	handle := frame.Event.SessionID
+	worktree, err := m.server.applySessionTerminalExit(handle)
+	if err != nil {
+		m.server.logDiag("session_tab_exit_failed", map[string]any{"terminal": handle, "error": err.Error()})
+	}
+	m.routeTerminalFrame(frame)
+	if worktree != "" {
+		m.server.broadcastSessionTabsUpdated(worktree)
+	}
+}
+
+func (m *multiplex) routeTerminalFrame(frame ptyhost.StreamFrame) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, streams := range m.streams {
+		for _, s := range streams {
+			if s.handle != frame.Event.SessionID {
+				continue
+			}
+			if frame.Event.Event == "exit" {
+				// Exit events always win: drain one slot if full so exit is delivered cleanly.
 				select {
 				case s.pending <- frame:
 				default:
-					// Backpressure recovery: coalesce overflow into an atomic resync snapshot instead of killing the stream.
-					s.resync.Store(true)
 					select {
-					case s.resyncWake <- struct{}{}:
+					case <-s.pending:
+					default:
+					}
+					select {
+					case s.pending <- frame:
 					default:
 					}
 				}
+				continue
+			}
+			select {
+			case s.pending <- frame:
+			default:
+				// Backpressure recovery: coalesce overflow into an atomic resync snapshot instead of killing the stream.
+				s.resync.Store(true)
+				select {
+				case s.resyncWake <- struct{}{}:
+				default:
+				}
 			}
 		}
-		m.mu.Unlock()
 	}
 }
 
@@ -621,20 +643,26 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 		case frame := <-s.pending:
 			if frame.Event.Event == "exit" {
 				m.mu.Lock()
-				if connStreams := m.streams[c]; connStreams != nil {
-					delete(connStreams, s.id)
+				connStreams := m.streams[c]
+				if connStreams[s.id] != s {
+					m.mu.Unlock()
+					return
 				}
+				delete(connStreams, s.id)
+				muxReqID := m.muxReqIDs[c]
 				m.mu.Unlock()
 				m.clearTerminalMobileState(s.handle)
 				if m.server.streamTokens != nil {
 					m.server.streamTokens.releaseLive(s.streamToken)
 				}
 				if s.subReqID != "" {
-					exitJSON, _ := json.Marshal(map[string]any{"type": "exit", "streamId": s.id})
-					exitResp, _ := json.Marshal(orcarpc.Response{ID: s.subReqID, OK: true, Streaming: true, Result: exitJSON, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
-					_ = c.SendText(ctx, exitResp)
+					// The standalone mobile subscription predates multiplex end verdicts.
+					m.sendStreamEvent(ctx, c, s.subReqID, map[string]any{"type": "exit", "streamId": s.id})
+					_ = streamNotice(ctx, c, s.id, "Terminal exited")
+				} else if muxReqID != "" {
+					// A binary error only reports a notice; it leaves Electron's PTY attached.
+					m.sendStreamEvent(ctx, c, muxReqID, map[string]any{"type": "end", "streamId": s.id, "verdict": "exited"})
 				}
-				_ = streamNotice(ctx, c, s.id, "Terminal exited")
 				return
 			}
 			if frame.Event.Event == "resized" {
@@ -668,6 +696,14 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 			}
 		}
 	}
+}
+
+func (m *multiplex) sendStreamEvent(ctx context.Context, c *paired.Connection, reqID string, event map[string]any) {
+	result, _ := json.Marshal(event)
+	response, _ := json.Marshal(orcarpc.Response{
+		ID: reqID, OK: true, Streaming: true, Result: result, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id},
+	})
+	_ = c.SendText(ctx, response)
 }
 
 func drainPendingDataFrames(ch chan ptyhost.StreamFrame) {

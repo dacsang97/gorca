@@ -166,14 +166,6 @@ func (a *App) refreshProfilesAndSettings(ctx context.Context, cl *orcarpc.Client
 			})
 		}
 	}
-	if rems, err := cl.RemotesList(ctx); err == nil {
-		mygo.RunOnMain(func() {
-			if a.Client() == cl {
-				a.settings.SavedRemotes = rems
-				a.invalidateSettings()
-			}
-		})
-	}
 }
 
 func (a *App) applyPersistedThemeMode(cl *orcarpc.Client, raw string) {

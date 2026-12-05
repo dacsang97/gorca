@@ -1,0 +1,128 @@
+package orcadserver
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+func TestSharedFolderSpaceWithoutGit(t *testing.T) {
+	s, _ := newTestParityServer(t)
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "keep.txt")
+	if err := os.WriteFile(marker, []byte("project data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	call := spaceRPCCaller(t, s)
+	repo := call("repo.add", map[string]string{"path": dir, "kind": "folder"}).(map[string]any)["repo"].(orcarpc.RepoInfo)
+	status := call("status.get", nil).(orcarpc.StatusResult)
+	if !slices.Contains(status.Capabilities, orcarpc.SharedFolderSpaceCapability) {
+		t.Fatal("runtime does not advertise shared-folder spaces")
+	}
+	create := func() orcarpc.WorktreeInfo {
+		t.Helper()
+		row := call("worktree.create", orcarpc.WorktreeCreateParams{
+			Repo: "id:" + repo.ID, Name: "  Review notes / API  ", WorkspaceMode: orcarpc.WorkspaceModeSharedFolder,
+		}).(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
+		repoID, path, instance, ok := workspace.SplitWorktreeID(row.ID)
+		if !ok || repoID != repo.ID || !workspace.PathsEqual(path, dir) || instance == "" || row.IsMainWorktree || row.Branch != "" || row.Label() != "Review notes / API" {
+			t.Fatalf("created space is not a named instance of the project directory: %+v", row)
+		}
+		return row
+	}
+	first, second := create(), create()
+	if first.ID == second.ID {
+		t.Fatal("two spaces sharing one directory and name must have separate identities")
+	}
+	call("worktree.activate", map[string]string{"worktree": "id:" + second.ID})
+	shown := call("worktree.show", map[string]string{"worktree": "id:" + second.ID}).(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
+	if !shown.Active || shown.Label() != second.Label() {
+		t.Fatalf("active shared space not resolved: %+v", shown)
+	}
+	call("worktree.rm", map[string]any{"worktree": "id:" + first.ID, "force": true, "deleteBranch": true})
+	rows := call("worktree.list", map[string]string{"repo": "id:" + repo.ID}).(worktreeList).Worktrees
+	if len(rows) != 2 || !rows[0].IsMainWorktree || rows[1].ID != second.ID || !rows[1].Active {
+		t.Fatalf("removal did not preserve main and sibling spaces: %+v", rows)
+	}
+	if got, err := os.ReadFile(marker); err != nil || string(got) != "project data" {
+		t.Fatalf("removal changed a shared project file: %q, %v", got, err)
+	}
+}
+
+func TestGitProjectSharedSpaceAndOptionalWorktree(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is unavailable")
+	}
+	s, _ := newTestParityServer(t)
+	dir := filepath.Join(t.TempDir(), "project")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		out, stderr, err := runGitCommand(context.Background(), dir, 5*time.Second, args...)
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, stderr)
+		}
+		return string(out)
+	}
+	git("init")
+	git("-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "initial")
+	git("branch", "base")
+	git("-c", "user.email=test@example.invalid", "-c", "user.name=Test", "commit", "--allow-empty", "-m", "current checkout")
+	call := spaceRPCCaller(t, s)
+	repo := call("repo.add", map[string]string{"path": dir}).(map[string]any)["repo"].(orcarpc.RepoInfo)
+	repoSelector := "id:" + repo.ID
+	gitList := git("worktree", "list", "--porcelain")
+	shared := call("worktree.create", orcarpc.WorktreeCreateParams{
+		Repo: repoSelector, Name: "Review notes", WorkspaceMode: orcarpc.WorkspaceModeSharedFolder,
+	}).(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
+	if !workspace.PathsEqual(shared.Path, dir) || shared.IsMainWorktree || git("worktree", "list", "--porcelain") != gitList {
+		t.Fatalf("shared space altered the Git worktree catalog: %+v", shared)
+	}
+	linked := call("worktree.create", orcarpc.WorktreeCreateParams{
+		Repo: repoSelector, Name: "linked-space", BaseBranch: "base",
+	}).(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
+	if workspace.PathsEqual(linked.Path, dir) || linked.Branch != "linked-space" || git("rev-parse", linked.Branch) != git("rev-parse", "base") {
+		t.Fatalf("optional Git worktree did not use the specified base: %+v", linked)
+	}
+	_, _, instance, _ := workspace.SplitWorktreeID(linked.ID)
+	if instance != "" {
+		t.Fatalf("Git worktree must not use a shared directory instance ID: %+v", linked)
+	}
+	list := func() []orcarpc.WorktreeInfo {
+		return call("worktree.list", map[string]string{"repo": repoSelector}).(worktreeList).Worktrees
+	}
+	rows := list()
+	if len(rows) != 3 || !slices.ContainsFunc(rows, func(row orcarpc.WorktreeInfo) bool {
+		return row.ID == shared.ID && row.Label() == "Review notes" && !row.IsMainWorktree
+	}) {
+		t.Fatalf("Git project did not list shared space alongside real worktrees: %+v", rows)
+	}
+	gitList = git("worktree", "list", "--porcelain")
+	call("worktree.rm", map[string]any{"worktree": "id:" + shared.ID, "force": true, "deleteBranch": true})
+	if rows := list(); len(rows) != 2 || git("worktree", "list", "--porcelain") != gitList {
+		t.Fatalf("removing the shared space altered Git worktrees: %+v", rows)
+	}
+}
+
+func spaceRPCCaller(t *testing.T, s *runtimeServer) func(string, any) any {
+	t.Helper()
+	return func(method string, params any) any {
+		t.Helper()
+		out, rpcErr := s.dispatchLocal(context.Background(), localrpc.Request{ID: "space-test", Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatalf("%s: %v", method, rpcErr)
+		}
+		return out
+	}
+}

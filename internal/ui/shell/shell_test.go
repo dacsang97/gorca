@@ -296,6 +296,41 @@ func TestBuildSplitTreeFromSessionTabsSyncsGroupsAndHandles(t *testing.T) {
 	}
 }
 
+func TestWorkbenchRendersSleepingTerminalsInsteadOfSeparateShells(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.client = &orcarpc.Client{}
+	app.Layout.SwitchWorkspace("wt")
+	snap := orcarpc.SessionTabsSnapshot{
+		Worktree: "wt", ActiveTabID: "saved",
+		Tabs: []orcarpc.SessionTabItem{{Type: "terminal", ID: "saved", SavedOnly: true}},
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		app.renderWorkbench(c, state.Snapshot{}, theme.Dark)
+	}, 800, 500)
+	app.applySessionTabsSnapshot("wt", &snap, nil)
+	tester.Frame()
+	if !tester.HasText("This terminal is still separate from GOrca.") {
+		t.Fatal("a saved-only tab is not necessarily asleep")
+	}
+	snap.TerminalsSleeping = true
+	app.applySessionTabsSnapshot("wt", &snap, nil)
+	tester.Frame()
+	if !tester.HasText("Wake Workspace") || tester.HasText("New Terminal") {
+		t.Fatalf("sleep did not replace the unrelated shell action: %v", tester.Texts())
+	}
+	snap.TerminalsSleeping = false
+	snap.Tabs[0].SavedOnly = false
+	snap.Tabs[0].Terminal, snap.Tabs[0].PtyID = "term_restored", "term_restored"
+	app.TermManager = &TerminalAdapter{Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ func() bool) {
+		ui.Text(c, handle)
+	}}
+	app.applySessionTabsSnapshot("wt", &snap, nil)
+	tester.Frame()
+	if !tester.HasText("term_restored") || tester.HasText("Wake Workspace") {
+		t.Fatalf("wake did not replace the sleeping view with the restored terminal: %v", tester.Texts())
+	}
+}
+
 func TestSplitSnapshotDoesNotStealPaneFocusOrResetDivider(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.Layout.SwitchWorkspace("wt")

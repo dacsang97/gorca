@@ -1,12 +1,27 @@
 package orcadserver
 
 import (
+	"context"
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"net"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -149,8 +164,725 @@ func TestDispatchTabsListAllIsStableAndIncludesLegacyDormantTabs(t *testing.T) {
 	if rpcErr != nil {
 		t.Fatal(rpcErr)
 	}
-	snapshots := got.([]orcarpc.SessionTabsSnapshot)
+	snapshots := got.(map[string]any)["snapshots"].([]orcarpc.SessionTabsSnapshot)
 	if len(snapshots) != 2 || snapshots[0].Worktree != "a-worktree" || snapshots[0].Tabs[0].ID != "legacy-a" || snapshots[1].Worktree != "z-worktree" {
 		t.Fatalf("listAll order or legacy IDs changed: %#v", snapshots)
+	}
+}
+
+func TestDetectedWorkspaceMatchesTerminalInventory(t *testing.T) {
+	path := t.TempDir()
+	id := "project::" + path
+	s := &runtimeServer{}
+	s.catalog = catalog{
+		repos: []orcarpc.RepoInfo{
+			{ID: "project", Path: path, Kind: "folder"},
+			{ID: "offline", Path: filepath.Join(path, "missing"), Kind: "folder"},
+		},
+		imported: profile.Workspace{WorkspaceSession: profile.WorkspaceSession{
+			SavedTerminalTabs: map[string][]profile.SessionTerminalTab{
+				id: {{ID: "terminal", WorktreeID: id}},
+			},
+		}},
+	}
+	call := func(method string, params map[string]string, target any) {
+		t.Helper()
+		out, rpcErr := s.dispatch(context.Background(), nil, localrpc.Request{Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+		if err := json.Unmarshal(mustJSON(out), target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var inventory struct {
+		Snapshots []orcarpc.SessionTabsSnapshot `json:"snapshots"`
+	}
+	call("session.tabs.listAll", map[string]string{}, &inventory)
+	if len(inventory.Snapshots) != 1 || len(inventory.Snapshots[0].Tabs) != 1 || inventory.Snapshots[0].Tabs[0].ID != "terminal" {
+		t.Fatalf("missing terminal inventory: %+v", inventory)
+	}
+	for _, tc := range []struct {
+		repo, source, id string
+		authoritative    bool
+	}{
+		{"project", "session-fallback", inventory.Snapshots[0].Worktree, true},
+		{"offline", "metadata-fallback", "offline::" + filepath.Join(path, "missing"), false},
+	} {
+		var detected struct {
+			RepoID        string `json:"repoId"`
+			Authoritative bool   `json:"authoritative"`
+			Source        string `json:"source"`
+			Worktrees     []struct {
+				ID      string `json:"id"`
+				Visible bool   `json:"visible"`
+			} `json:"worktrees"`
+		}
+		call("worktree.detectedList", map[string]string{"repo": tc.repo}, &detected)
+		if detected.RepoID != tc.repo || detected.Authoritative != tc.authoritative || detected.Source != tc.source ||
+			len(detected.Worktrees) != 1 || detected.Worktrees[0].ID != tc.id || !detected.Worktrees[0].Visible {
+			t.Fatalf("desktop catalog for %s: %+v", tc.repo, detected)
+		}
+	}
+}
+
+func TestEmptyFolderWorkspaceCatalogReturnsArray(t *testing.T) {
+	s := &runtimeServer{}
+	out, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{Method: "folderWorkspace.list"})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	var result struct {
+		FolderWorkspaces []profile.FolderWorkspace `json:"folderWorkspaces"`
+	}
+	if err := json.Unmarshal(mustJSON(out), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.FolderWorkspaces == nil || len(result.FolderWorkspaces) != 0 {
+		t.Fatalf("empty folder catalog is not an array: %s", mustJSON(out))
+	}
+}
+
+func TestDesktopAttachSelectsFourPanesWithoutChangingHostFocus(t *testing.T) {
+	s, host, _, wt := newTestAgentHookEnv(t)
+	tabs := []string{"left-top", "left-bottom", "right-top", "right-bottom"}
+	for _, tab := range tabs {
+		registerSimulatedPTY(t, s, host, "term_"+tab, "inc_"+tab, tab, wt, "", 0)
+	}
+	call := func(method string, params map[string]any) any {
+		t.Helper()
+		out, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+		return out
+	}
+	broadcasts := 0
+	s.tabSubs = []*sessionTabSubscriber{{all: true, sendOverride: func([]byte) { broadcasts++ }}}
+	call("session.tabs.activate", map[string]any{"worktree": "id:" + wt, "tabId": tabs[0]})
+	if broadcasts != 1 {
+		t.Fatalf("host activation should notify other clients once, got %d", broadcasts)
+	}
+	for _, tab := range tabs {
+		row := call("terminal.resolvePane", map[string]any{"worktreeId": wt, "paneKey": tab + ":" + tab})
+		resolved, _ := row.(map[string]any)["terminal"].(*orcarpc.TerminalInfo)
+		if resolved == nil || resolved.Handle != "term_"+tab {
+			t.Fatalf("attach resolved the wrong live PTY for %s: %+v", tab, resolved)
+		}
+		reply := call("session.tabs.activate", map[string]any{
+			"worktree": "id:" + wt, "tabId": tab, "leafId": tab,
+			"navigation": "caller", "notifyClients": false,
+		}).(orcarpc.SessionTabsSnapshot)
+		if reply.ActiveTabID != tab || len(reply.Tabs) != 4 {
+			t.Fatalf("caller did not receive the selected pane and its siblings: %+v", reply)
+		}
+	}
+	_, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{
+		Method: "terminal.resolvePane",
+		Params: mustJSON(map[string]any{"worktreeId": wt, "paneKey": tabs[0] + ":missing"}),
+	})
+	if rpcErr == nil || rpcErr.Code != "terminal_not_found" || rpcErr.Message != "terminal_not_found" {
+		t.Fatalf("missing leaf did not return the absence verdict: %+v", rpcErr)
+	}
+	final := call("session.tabs.list", map[string]any{"worktree": "id:" + wt}).(orcarpc.SessionTabsSnapshot)
+	if final.ActiveTabID != tabs[0] || broadcasts != 1 {
+		t.Fatalf("desktop attachment changed shared navigation: active=%q broadcasts=%d", final.ActiveTabID, broadcasts)
+	}
+}
+
+func TestLiveTabsInventoryAndFlattenedUpdate(t *testing.T) {
+	s := &runtimeServer{id: "runtime"}
+	s.agentSessions = &agentSessionManager{sessions: map[string]*persistedAgentSession{
+		"chat": {SessionID: "chat", WorktreeID: "live-worktree", Title: "Live chat"},
+	}}
+	s.catalog = catalog{server: s}
+	result, rpcErr := s.catalog.dispatchTabs(localrpc.Request{Method: "session.tabs.listAll", Params: json.RawMessage(`{}`)})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	snapshots := result.(map[string]any)["snapshots"].([]orcarpc.SessionTabsSnapshot)
+	if len(snapshots) != 1 || snapshots[0].Worktree != "live-worktree" || len(snapshots[0].Tabs) != 1 ||
+		len(snapshots[0].TabGroups) != 1 || snapshots[0].TabGroups[0].TabOrder[0] != "chat" {
+		t.Fatalf("live-only session missing from inventory: %#v", snapshots)
+	}
+	var frame orcarpc.Response
+	s.tabSubs = []*sessionTabSubscriber{{all: true, reqID: "request", subID: "sub", sendOverride: func(b []byte) {
+		if err := json.Unmarshal(b, &frame); err != nil {
+			t.Fatal(err)
+		}
+	}}}
+	s.broadcastSessionTabsUpdated("live-worktree")
+	var update struct {
+		Type     string                   `json:"type"`
+		Worktree string                   `json:"worktree"`
+		Tabs     []orcarpc.SessionTabItem `json:"tabs"`
+	}
+	if err := json.Unmarshal(frame.Result, &update); err != nil {
+		t.Fatal(err)
+	}
+	if update.Type != "updated" || update.Worktree != "live-worktree" || len(update.Tabs) != 1 || update.Tabs[0].ID != "chat" {
+		t.Fatalf("update is not a flattened snapshot: %#v", update)
+	}
+}
+
+func TestLiveTabsRetainPublishedGroupLayout(t *testing.T) {
+	s := &runtimeServer{id: "runtime"}
+	s.agentSessions = &agentSessionManager{sessions: map[string]*persistedAgentSession{
+		"one": {SessionID: "one", WorktreeID: "wt"},
+		"two": {SessionID: "two", WorktreeID: "wt"},
+	}}
+	s.catalog = catalog{server: s, imported: profile.Workspace{WorkspaceSession: profile.WorkspaceSession{
+		SavedTabGroups: map[string][]profile.SessionTabGroup{"wt": {
+			{ID: "left", WorktreeID: "wt", TabOrder: []string{"one"}},
+			{ID: "right", WorktreeID: "wt", TabOrder: []string{"two"}},
+		}},
+		SavedTabGroupLayouts: map[string]profile.SessionTabGroupLayout{"wt": {
+			Type: "split", Direction: "horizontal",
+			First:  &profile.SessionTabGroupLayout{Type: "leaf", GroupID: "left"},
+			Second: &profile.SessionTabGroupLayout{Type: "leaf", GroupID: "right"},
+		}},
+		ActiveGroupIDByWorktree: map[string]json.RawMessage{"wt": json.RawMessage(`"right"`)},
+		ActiveTabIDByWorktree:   map[string]json.RawMessage{"wt": json.RawMessage(`"two"`)},
+	}}}
+	snap := s.catalog.savedTabsSnapshot("wt")
+	if len(snap.TabGroups) != 2 || snap.TabGroupLayout == nil || snap.TabGroupLayout.Direction != "horizontal" ||
+		snap.ActiveGroupID != "right" || snap.ActiveTabID != "two" {
+		t.Fatalf("live group topology lost: %#v", snap)
+	}
+}
+
+func TestTerminalCloseTargetsOnlyTheRequestedLeaf(t *testing.T) {
+	left := orcarpc.TerminalInfo{Handle: "term_left", TabID: "parent", LeafID: "left"}
+	right := orcarpc.TerminalInfo{Handle: "term_right", TabID: "parent", LeafID: "right"}
+	for _, selector := range []sessionTabCloseSelector{
+		{TabID: "parent", LeafID: "left", Terminal: left.Handle},
+		{TabID: "parent::left"},
+		{Terminal: left.Handle},
+	} {
+		closing, ids, stale := selectTerminalTabClose(selector, []orcarpc.TerminalInfo{left, right})
+		if stale || len(closing) != 1 || closing[0].Handle != left.Handle || ids["parent"] {
+			t.Fatalf("pane selector %+v did not preserve its parent and sibling: %+v, %v, %v", selector, closing, ids, stale)
+		}
+	}
+	_, _, stale := selectTerminalTabClose(sessionTabCloseSelector{TabID: "parent", LeafID: "left", Terminal: right.Handle}, []orcarpc.TerminalInfo{left, right})
+	if !stale {
+		t.Fatal("mismatched leaf and handle were not rejected")
+	}
+	for _, selector := range []sessionTabCloseSelector{{TabID: "parent"}, {TabID: "parent", Terminal: left.Handle}} {
+		closing, ids, stale := selectTerminalTabClose(selector, []orcarpc.TerminalInfo{left, right})
+		if stale || len(closing) != 2 || !ids["parent"] {
+			t.Fatalf("explicit parent close omitted a pane or its saved tab: %+v, %v, %v", closing, ids, stale)
+		}
+	}
+}
+
+func TestNativePanelCloseUpdatesConnectedSessionTabSubscribers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix peer credentials")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, root := newTestParityServer(t)
+	s.catalog.server = s
+	s.tabSnapVersion.Store(1)
+	host := newFakeLivePTYHarness()
+	s.terminal = &terminals{server: s, dir: filepath.Join(root, "terminals"), listSessionsOverride: host.list}
+	ptyClient, emitExit := newTabClosePTYClient(t, ctx, host)
+	s.terminal.host = ptyClient
+
+	const direct = "direct-worktree"
+	const split = "split-worktree"
+	for _, rec := range []orcarpc.TerminalInfo{
+		{Handle: "term_direct", WorktreeID: direct, IncarnationID: "direct-incarnation"},
+		{Handle: "term_left", WorktreeID: split, TabID: "parent", LeafID: "left", IncarnationID: "left-incarnation"},
+		{Handle: "term_right", WorktreeID: split, TabID: "parent", LeafID: "right", IncarnationID: "right-incarnation"},
+	} {
+		if err := orcad.WritePrivateFileAtomic(filepath.Join(s.terminal.dir, rec.Handle+".json"), mustJSON(rec)); err != nil {
+			t.Fatal(err)
+		}
+		host.upsert(ptyhost.Session{SessionID: rec.Handle, IsAlive: true, IncarnationID: rec.IncarnationID})
+	}
+	store := s.catalog.currentStore()
+	if store == nil {
+		t.Fatal("isolated candidate store not active")
+	}
+	saved := json.RawMessage(`{
+		"unifiedTabs":{"split-worktree":[{"id":"parent","entityId":"terminal-entity","groupId":"group","worktreeId":"split-worktree","contentType":"terminal"}]},
+		"tabsByWorktree":{"split-worktree":[{"id":"terminal-entity","worktreeId":"split-worktree","title":"Saved terminal"}]},
+		"tabGroups":{"split-worktree":[{"id":"group","worktreeId":"split-worktree","tabOrder":["parent"],"activeTabId":"parent"}]}
+	}`)
+	if _, err := store.MutateDomains(ctx, []string{"workspaceSession", "workspaceSessionsByHostId"}, func(map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		return map[string]json.RawMessage{"workspaceSession": saved, "workspaceSessionsByHostId": mustJSON(map[string]json.RawMessage{"local": saved})}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := rand.Text()
+	mux := &multiplex{server: s}
+	listener := httptest.NewServer(paired.NewStreaming(key, func(candidate string) bool { return candidate == token }, mux.dispatch))
+	defer listener.Close()
+	client := orcarpc.NewWSClient(orcarpc.WSClientConfig{
+		Endpoint: "ws" + strings.TrimPrefix(listener.URL, "http"), DeviceToken: token, PinnedDesktopPub: key.PublicKey().Bytes(),
+	})
+	defer client.Close()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	go mux.routeEvents()
+	subscribe := func(method string, params map[string]string) <-chan json.RawMessage {
+		t.Helper()
+		feed, err := client.Subscribe(ctx, method, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return feed
+	}
+	type update struct {
+		orcarpc.SessionTabsSnapshot
+		Type           string                        `json:"type"`
+		SubscriptionID string                        `json:"subscriptionId"`
+		Snapshot       orcarpc.SessionTabsSnapshot   `json:"snapshot"`
+		Snapshots      []orcarpc.SessionTabsSnapshot `json:"snapshots"`
+	}
+	next := func(feed <-chan json.RawMessage) update {
+		t.Helper()
+		select {
+		case raw := <-feed:
+			var out update
+			if err := json.Unmarshal(raw, &out); err != nil {
+				t.Fatal(err)
+			}
+			return out
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for tab subscription")
+			return update{}
+		}
+	}
+	check := func(frame update, sub, wt string, after int, handle, parent, leaf string, wantTabs int) {
+		t.Helper()
+		proof := orcarpc.RetiredTerminalSurface{
+			ParentTabID: parent, LeafID: leaf, PtyID: handle, Terminal: handle,
+			IncarnationID: strings.TrimPrefix(handle, "term_") + "-incarnation",
+		}
+		if frame.Type != "updated" || frame.SubscriptionID != sub || frame.Worktree != wt ||
+			frame.SnapshotVersion <= after || frame.PublicationEpoch != "gorca:"+s.id {
+			t.Fatalf("wrong subscription update: %+v", frame)
+		}
+		for _, snapshot := range []orcarpc.SessionTabsSnapshot{frame.SessionTabsSnapshot, frame.Snapshot} {
+			if snapshot.Tabs == nil || len(snapshot.Tabs) != wantTabs ||
+				slices.ContainsFunc(snapshot.Tabs, func(tab orcarpc.SessionTabItem) bool { return tab.Terminal == handle }) ||
+				!slices.Contains(snapshot.RetiredTerminalSurfaces, proof) {
+				t.Fatalf("close did not publish authoritative retirement for %s: %+v", handle, snapshot)
+			}
+		}
+	}
+	closePanel := func(params sessionTabCloseSelector) {
+		t.Helper()
+		if _, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "native-close", Method: "session.tabs.close", Params: mustJSON(params)}); rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+	}
+
+	all := subscribe("session.tabs.subscribeAll", nil)
+	allInitial := next(all)
+	if allInitial.Type != "snapshots" || len(allInitial.Snapshots) != 2 {
+		t.Fatalf("paired inventory did not see both worktrees: %+v", allInitial)
+	}
+	active := subscribe("session.tabs.subscribe", map[string]string{"worktree": "id:" + split})
+	activeInitial := next(active)
+	if activeInitial.Type != "snapshot" || len(activeInitial.Tabs) != 2 {
+		t.Fatalf("paired active subscription did not see the two panes: %+v", activeInitial)
+	}
+
+	closePanel(sessionTabCloseSelector{Worktree: "id:" + direct, Terminal: "term_direct"})
+	event := next(all)
+	check(event, allInitial.SubscriptionID, direct, activeInitial.SnapshotVersion, "term_direct", "term_direct", "term_direct", 0)
+	if !slices.ContainsFunc(event.Snapshots, func(snapshot orcarpc.SessionTabsSnapshot) bool {
+		return snapshot.Worktree == direct && snapshot.Tabs != nil && len(snapshot.Tabs) == 0
+	}) {
+		t.Fatalf("last standalone close omitted the workspace from its update inventory: %+v", event.Snapshots)
+	}
+
+	closePanel(sessionTabCloseSelector{Worktree: split, TabID: "parent::left", LeafID: "left", Terminal: "term_left"})
+	left := next(active)
+	check(left, activeInitial.SubscriptionID, split, activeInitial.SnapshotVersion, "term_left", "parent", "left", 1)
+	check(next(all), allInitial.SubscriptionID, split, event.SnapshotVersion, "term_left", "parent", "left", 1)
+	if left.Tabs[0].Terminal != "term_right" || left.Tabs[0].LeafID != "right" || len(store.Workspace().WorkspaceSession.SavedUnifiedTabs[split]) != 1 {
+		t.Fatalf("closing one leaf removed its sibling or durable parent: %+v", left.Tabs)
+	}
+	// The final pane exits without a close RPC, after terminal.list has already
+	// observed it missing. The connected Electron stream still needs proof.
+	host.remove("term_right")
+	if _, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "refresh-terminals", Method: "terminal.list"}); rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	emitExit("term_right")
+	last := next(active)
+	check(last, activeInitial.SubscriptionID, split, left.SnapshotVersion, "term_right", "parent", "right", 0)
+	check(last, activeInitial.SubscriptionID, split, left.SnapshotVersion, "term_left", "parent", "left", 0)
+	ws := store.Workspace()
+	for _, saved := range []profile.WorkspaceSession{ws.WorkspaceSession, ws.WorkspaceSessionsByHostID["local"]} {
+		if len(saved.SavedUnifiedTabs[split]) != 0 || len(saved.SavedTerminalTabs[split]) != 0 {
+			t.Fatalf("closed terminal would be restored from saved state: %+v", saved)
+		}
+	}
+}
+
+func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix peer credentials")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, root := newTestParityServer(t)
+	s.catalog.server = s
+	host := newFakeLivePTYHarness()
+	ptyClient, emitExit := newTabClosePTYClient(t, ctx, host)
+	s.terminal = &terminals{server: s, dir: filepath.Join(root, "terminals"), host: ptyClient, listSessionsOverride: host.list}
+	local := func(method string, params any) any {
+		t.Helper()
+		out, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: method, Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+		return out
+	}
+	local("repo.add", map[string]string{"path": t.TempDir(), "kind": "folder"})
+	var listed worktreeList
+	if err := json.Unmarshal(mustJSON(local("worktree.list", nil)), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Worktrees) != 1 {
+		t.Fatalf("expected one fixture workspace, got %+v", listed)
+	}
+	wt := listed.Worktrees[0].ID
+	initial := local("terminal.create", map[string]string{"worktree": "id:" + wt}).(map[string]any)["terminal"].(orcarpc.TerminalInfo)
+	if initial.TabID != "" || initial.LeafID != "" {
+		t.Fatalf("direct terminal unexpectedly supplied a pane binding: %+v", initial)
+	}
+
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := rand.Text()
+	mux := &multiplex{server: s, streams: make(map[*paired.Connection]map[uint32]*terminalStream)}
+	listener := httptest.NewServer(paired.NewStreaming(key, func(candidate string) bool { return candidate == token }, mux.dispatch))
+	defer listener.Close()
+	client := orcarpc.NewWSClient(orcarpc.WSClientConfig{
+		Endpoint: "ws" + strings.TrimPrefix(listener.URL, "http"), DeviceToken: token, PinnedDesktopPub: key.PublicKey().Bytes(),
+	})
+	defer client.Close()
+	if err := client.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	go mux.routeEvents()
+	frames := make(chan orcarpc.TerminalStreamFrame, 32)
+	client.SetBinaryHandler(func(raw []byte) {
+		if frame, err := orcarpc.DecodeTerminalStreamFrame(raw); err == nil && (frame.Opcode == orcarpc.OpSnapshotEnd || frame.Opcode == orcarpc.OpError) {
+			frames <- frame
+		}
+	})
+	events, err := client.Subscribe(ctx, "terminal.multiplex", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type streamEvent struct {
+		Type     string `json:"type"`
+		StreamID uint32 `json:"streamId"`
+		Verdict  string `json:"verdict"`
+	}
+	nextStreamEvent := func(kind string) streamEvent {
+		t.Helper()
+		for {
+			select {
+			case raw, ok := <-events:
+				if !ok {
+					t.Fatal("multiplex subscription closed")
+				}
+				var event streamEvent
+				if err := json.Unmarshal(raw, &event); err != nil {
+					t.Fatal(err)
+				}
+				if event.Type == kind {
+					return event
+				}
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for multiplex %s", kind)
+			}
+		}
+	}
+	nextStreamEvent("ready")
+	attach := func(id uint32, handle string) {
+		t.Helper()
+		p := orcarpc.MultiplexSubscribePayload{StreamID: id, Terminal: handle, Client: &orcarpc.MultiplexClient{Type: "desktop"}}
+		if err := client.SendBinary(orcarpc.EncodeTerminalStreamFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSubscribe, Payload: mustJSON(p)})); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case frame := <-frames:
+			if frame.Opcode == orcarpc.OpError {
+				t.Fatalf("could not attach to stream %d: %s", id, frame.Payload)
+			}
+			if frame.StreamID != id {
+				t.Fatalf("expected snapshot for stream %d, got %d", id, frame.StreamID)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out attaching to stream %d", id)
+		}
+	}
+	feed, err := client.Subscribe(ctx, "session.tabs.subscribe", map[string]string{"worktree": "id:" + wt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := func() orcarpc.SessionTabsSnapshot {
+		t.Helper()
+		select {
+		case raw := <-feed:
+			var snapshot orcarpc.SessionTabsSnapshot
+			if err := json.Unmarshal(raw, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			return snapshot
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for the paired tab subscription")
+			return orcarpc.SessionTabsSnapshot{}
+		}
+	}
+	before := next()
+	if len(before.Tabs) != 1 || before.Tabs[0].ParentTabID != initial.Handle || before.Tabs[0].LeafID != initial.Handle || len(before.TabGroups) != 1 {
+		t.Fatalf("incorrect initial standalone terminal: %+v", before)
+	}
+	create := func(afterLeaf, direction string) orcarpc.SessionTabItem {
+		t.Helper()
+		var out struct{ Tab orcarpc.SessionTabItem }
+		params := map[string]string{"worktree": "id:" + wt, "afterTabId": initial.Handle, "afterLeafId": afterLeaf, "splitDirection": direction}
+		if err := client.Call(ctx, "session.tabs.createTerminal", params, &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Tab.Terminal == "" || out.Tab.ParentTabID != initial.Handle || out.Tab.LeafID == afterLeaf {
+			t.Fatalf("split did not create a sibling pane: %+v", out.Tab)
+		}
+		return out.Tab
+	}
+	check := func(snapshot orcarpc.SessionTabsSnapshot, root *orcarpc.TerminalLayoutNode, handles map[string]string, active string) {
+		t.Helper()
+		if len(snapshot.Tabs) != len(handles) || len(snapshot.TabGroups) != 1 ||
+			snapshot.TabGroups[0].ID != before.TabGroups[0].ID ||
+			!slices.Equal(snapshot.TabGroups[0].TabOrder, []string{initial.Handle}) ||
+			string(mustJSON(snapshot.TabGroupLayout)) != string(mustJSON(before.TabGroupLayout)) {
+			t.Fatalf("inner split changed outer tab topology: %+v", snapshot)
+		}
+		for _, row := range snapshot.Tabs {
+			layout := row.ParentLayout
+			if row.ParentTabID != initial.Handle || row.Terminal != handles[row.LeafID] ||
+				layout == nil || layout.ActiveLeafID != active || row.IsActive != (row.LeafID == active) ||
+				string(mustJSON(layout.Root)) != string(mustJSON(root)) ||
+				string(mustJSON(layout.PtyIDsByLeafID)) != string(mustJSON(handles)) {
+				t.Fatalf("bad pane or mismatched sibling layout: %+v", row)
+			}
+		}
+	}
+	right := create(initial.Handle, "horizontal")
+	horizontal := &orcarpc.TerminalLayoutNode{Type: "split", Direction: "vertical", Ratio: 0.5,
+		First: terminalPaneLeaf(initial.Handle), Second: terminalPaneLeaf(right.LeafID)}
+	handles := map[string]string{initial.Handle: initial.Handle, right.LeafID: right.Terminal}
+	check(next(), horizontal, handles, right.LeafID)
+
+	// An exact handle can select an already split leaf; the nested split wraps that leaf only.
+	bottom := create(right.Terminal, "vertical")
+	vertical := &orcarpc.TerminalLayoutNode{Type: "split", Direction: "horizontal", Ratio: 0.5,
+		First: terminalPaneLeaf(right.LeafID), Second: terminalPaneLeaf(bottom.LeafID)}
+	horizontal.Second = vertical
+	handles[bottom.LeafID] = bottom.Terminal
+	check(next(), horizontal, handles, bottom.LeafID)
+
+	attach(1, initial.Handle)
+	attach(2, right.Terminal)
+	attach(3, bottom.Terminal)
+	// GOrca sends all three coordinates even when the original leaf doubles as the parent ID.
+	if err := client.Call(ctx, "session.tabs.close", map[string]string{
+		"worktree": "id:" + wt, "tabId": initial.Handle, "leafId": initial.Handle,
+		"terminal": initial.Handle, "reason": "user",
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	emitExit(initial.Handle)
+	delete(handles, initial.Handle)
+	assertRetirement := func(snapshot orcarpc.SessionTabsSnapshot, leaf, handle string) {
+		t.Helper()
+		if !slices.ContainsFunc(snapshot.RetiredTerminalSurfaces, func(proof orcarpc.RetiredTerminalSurface) bool {
+			return proof.ParentTabID == initial.Handle && proof.LeafID == leaf && proof.Terminal == handle
+		}) {
+			t.Fatalf("missing retirement proof for %s/%s: %+v", leaf, handle, snapshot.RetiredTerminalSurfaces)
+		}
+		err := client.Call(ctx, "terminal.resolvePane", map[string]string{
+			"worktreeId": wt, "paneKey": initial.Handle + ":" + leaf,
+		}, nil)
+		var rpcErr *orcarpc.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != "terminal_not_found" || rpcErr.Message != "terminal_not_found" {
+			t.Fatalf("retired pane did not resolve as absent: %v", err)
+		}
+	}
+	if end := nextStreamEvent("end"); end.StreamID != 1 || end.Verdict != "exited" {
+		t.Fatalf("ended the wrong PTY or sent a non-exit verdict: %+v", end)
+	}
+	closed := next()
+	check(closed, vertical, handles, bottom.LeafID)
+	assertRetirement(closed, initial.Handle, initial.Handle)
+	host.remove(bottom.Terminal)
+	emitExit(bottom.Terminal)
+	delete(handles, bottom.LeafID)
+	if end := nextStreamEvent("end"); end.StreamID != 3 || end.Verdict != "exited" {
+		t.Fatalf("natural exit ended the wrong PTY or sent a non-exit verdict: %+v", end)
+	}
+	exited := next()
+	check(exited, terminalPaneLeaf(right.LeafID), handles, right.LeafID)
+	assertRetirement(exited, bottom.LeafID, bottom.Terminal)
+
+	// The remaining pane is restored from the persisted tree, not a new fallback top-level tab.
+	var reloaded orcarpc.SessionTabsSnapshot
+	if err := client.Call(ctx, "session.tabs.list", map[string]string{"worktree": "id:" + wt}, &reloaded); err != nil {
+		t.Fatal(err)
+	}
+	check(reloaded, terminalPaneLeaf(right.LeafID), handles, right.LeafID)
+	assertRetirement(reloaded, initial.Handle, initial.Handle)
+	var surviving struct{ Terminal orcarpc.TerminalInfo }
+	if err := client.Call(ctx, "terminal.resolvePane", map[string]string{
+		"worktreeId": wt, "paneKey": initial.Handle + ":" + right.LeafID,
+	}, &surviving); err != nil || surviving.Terminal.Handle != right.Terminal {
+		t.Fatalf("sibling PTY lost after closing its neighbors: %+v, %v", surviving, err)
+	}
+}
+
+// The fixture runs the terminal control protocol without owning live user PTYs.
+// Snapshots and both subscription routes are the production daemon paths.
+func newTabClosePTYClient(t *testing.T, ctx context.Context, host *fakeLivePTYHarness) (*ptyhost.Client, func(string)) {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "gorca-panel-close-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "pty.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	started, ok := orcad.ProcessStartTimeMS(os.Getpid())
+	if !ok {
+		t.Fatal("cannot identify PTY protocol fixture process")
+	}
+	identity := ptyhost.Identity{PID: os.Getpid(), StartedAtMS: float64(started), LaunchNonce: "tab-close-fixture"}
+	stream := make(chan net.Conn, 1)
+	go func() {
+		for range 2 {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+				defer stop()
+				dec, enc := json.NewDecoder(conn), json.NewEncoder(conn)
+				var hello struct {
+					StreamFraming string `json:"streamFraming"`
+				}
+				if err := dec.Decode(&hello); err != nil {
+					return
+				}
+				if err := enc.Encode(map[string]any{"type": "hello", "ok": true, "daemonIdentity": identity, "streamFraming": hello.StreamFraming}); err != nil {
+					return
+				}
+				if hello.StreamFraming != "" {
+					stream <- conn
+					<-ctx.Done()
+					return
+				}
+				for {
+					var req struct {
+						ID      string `json:"id"`
+						Type    string `json:"type"`
+						Payload struct {
+							SessionID string `json:"sessionId"`
+						} `json:"payload"`
+					}
+					if err := dec.Decode(&req); err != nil {
+						return
+					}
+					reply := map[string]any{"id": req.ID, "ok": true, "payload": map[string]any{}}
+					switch req.Type {
+					case "kill":
+						host.remove(req.Payload.SessionID)
+					case "createOrAttach":
+						handle := req.Payload.SessionID
+						incarnation := handle + "-fixture"
+						host.upsert(ptyhost.Session{SessionID: handle, IsAlive: true, IncarnationID: incarnation})
+						reply["payload"] = map[string]any{"isNew": true, "incarnationId": incarnation}
+					case "getSnapshot":
+						reply["payload"] = map[string]any{"snapshot": map[string]int{"cols": 80, "rows": 24}}
+					default:
+						reply["ok"], reply["error"] = false, "unexpected PTY fixture request: "+req.Type
+					}
+					if err := enc.Encode(reply); err != nil {
+						return
+					}
+				}
+			}()
+		}
+	}()
+	client, err := ptyhost.Dial(ctx, path, "fixture-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	exitStream := <-stream
+	return client, func(handle string) {
+		t.Helper()
+		body := mustJSON(ptyhost.StreamEvent{Type: "event", Event: "exit", SessionID: handle, Payload: json.RawMessage(`{"exitCode":0}`)})
+		frame := binary.BigEndian.AppendUint32([]byte{byte(ptyhost.StreamEventFrame)}, uint32(len(body)))
+		if _, err := exitStream.Write(append(frame, body...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSleepingTerminalExitPreservesSavedTab(t *testing.T) {
+	s, root := newTestParityServer(t)
+	s.catalog.server = s
+	host := newFakeLivePTYHarness()
+	s.terminal = &terminals{server: s, dir: filepath.Join(root, "terminals"), listSessionsOverride: host.list}
+	const wt, handle = "sleeping-worktree", "term_sleeping"
+	rec := orcarpc.TerminalInfo{Handle: handle, WorktreeID: wt, TabID: "saved", LeafID: "leaf"}
+	if err := orcad.WritePrivateFileAtomic(filepath.Join(s.terminal.dir, handle+".json"), mustJSON(rec)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.terminal.writeSleepJournal(wt, &terminalSleepJournal{Generation: 1, Panes: []sleepingTerminal{{
+		OldHandle: handle, NewHandle: "term_waking",
+		Launch: orcarpc.TerminalCreateParams{Worktree: "id:" + wt, TabID: rec.TabID, LeafID: rec.LeafID},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	store := s.catalog.currentStore()
+	if _, err := store.MutateDomains(t.Context(), []string{"workspaceSession"}, func(map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		return map[string]json.RawMessage{"workspaceSession": json.RawMessage(`{"unifiedTabs":{"sleeping-worktree":[{"id":"saved","entityId":"term_sleeping","groupId":"group","worktreeId":"sleeping-worktree","contentType":"terminal"}]}}`)}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if worktree, err := s.applySessionTerminalExit(handle); err != nil || worktree != "" {
+		t.Fatalf("sleep exit requested a workspace retirement: %q, %v", worktree, err)
+	}
+	snapshot := s.catalog.savedTabsSnapshot(wt)
+	if !snapshot.TerminalsSleeping || len(snapshot.Tabs) != 1 || snapshot.Tabs[0].ID != "saved" || len(snapshot.RetiredTerminalSurfaces) != 0 {
+		t.Fatalf("sleep exit retired rather than preserved the terminal: %+v", snapshot)
 	}
 }

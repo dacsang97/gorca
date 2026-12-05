@@ -16,13 +16,15 @@ type State struct {
 	ProjectsList ui.ListState
 	AgentsList   ui.ListState
 
-	AgentSortMode    string // "priority" (default) | "grouped"
-	CollapsedParents map[string]bool
-	ShowIdleAgents   bool
-	NewWorktreeOpen  bool
-	NewWorktreeRepo  string
-	NewWorktreeName  string
-	NewWorktreeBase  string
+	AgentSortMode     string // "priority" (default) | "grouped"
+	CollapsedParents  map[string]bool
+	collapsedProjects map[string]bool
+	ShowIdleAgents    bool
+	newSpaceOpen      bool
+	newSpaceProject   state.Project
+	newSpaceName      string
+	newSpaceBase      string
+	newSpaceGit       bool
 }
 
 func NewState() *State {
@@ -33,13 +35,29 @@ func NewState() *State {
 	}
 }
 
+// OpenNewSpace opens a fresh form, defaulting to the shared project directory.
+func (s *State) OpenNewSpace(project state.Project) {
+	s.CloseNewSpace()
+	s.newSpaceProject = project
+	s.newSpaceOpen = true
+}
+
+// CloseNewSpace discards the form when switching projects or execution hosts.
+func (s *State) CloseNewSpace() {
+	s.newSpaceOpen = false
+	s.newSpaceProject = state.Project{}
+	s.newSpaceName = ""
+	s.newSpaceBase = ""
+	s.newSpaceGit = false
+}
+
 type Callbacks struct {
 	Palette           theme.Palette
 	TerminalTitle     func(handle string) string
 	OnOpenPalette     func()
 	OnBrowseProject   func()
 	OnSelectWorktree  func(worktreeID string)
-	OnCreateWorktree  func(repoID, name, baseBranch string)
+	OnCreateSpace     func(repoID, name, baseBranch string, gitWorktree bool)
 	OnArchiveWorktree func(worktreeID string)
 	OnRemoveWorktree  func(worktreeID string)
 	OnJumpToAgent     func(agent *state.AgentItem)
@@ -48,6 +66,11 @@ type Callbacks struct {
 	OnCycleHostFilter func()
 	OnOpenPairing     func()
 	OnOpenSettings    func()
+
+	Machines             []MachineCatalog
+	OnSelectMachineSpace func(machineID string, space state.Worktree)
+	OnOpenMachineProject func(machineID string, project state.Project)
+	OnConnectMachine     func(machineID string)
 }
 
 // Render builds GOrca's Herdr × Lobe left chrome sidebar:
@@ -59,6 +82,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 	p := cb.Palette
 	if collapsed {
 		renderCollapsedRail(c, snap, p, cb)
+		renderNewSpaceDialog(c, s, cb)
 		return
 	}
 
@@ -109,34 +133,59 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 		renderSidebarFooter(c, snap, p, cb)
 	})
 
-	trimmedName := strings.TrimSpace(s.NewWorktreeName)
-	if uikit.Modal(c, &s.NewWorktreeOpen, p, uikit.ModalProps{
-		Title:      "New Worktree",
-		Subtitle:   "Create a linked git worktree in this repository.",
-		Width:      420,
-		OkText:     "Create Worktree",
-		OkDisabled: trimmedName == "",
-	}, func() {
-		uikit.Field(c, "Branch / worktree name", "", "", p, func() {
-			uikit.Input(c, &s.NewWorktreeName, p, uikit.InputProps{
-				Label:       "Branch / worktree name",
-				Placeholder: "feat/my-task",
-				Prefix:      icons.Branch,
-			})
-		})
-		uikit.Field(c, "Base branch (optional)", "Defaults to the repository's default branch when left blank.", "", p, func() {
-			uikit.Input(c, &s.NewWorktreeBase, p, uikit.InputProps{
-				Label:       "Base branch",
-				Placeholder: "main",
-			})
-		})
-	}) {
-		if trimmedName != "" && cb.OnCreateWorktree != nil {
-			cb.OnCreateWorktree(s.NewWorktreeRepo, trimmedName, strings.TrimSpace(s.NewWorktreeBase))
+	renderNewSpaceDialog(c, s, cb)
+}
+
+func renderNewSpaceDialog(c *ui.Context, s *State, cb Callbacks) {
+	p := cb.Palette
+	name := strings.TrimSpace(s.newSpaceName)
+	gitProject := s.newSpaceProject.Kind == "git"
+	height := float32(214)
+	if gitProject {
+		height = 300
+		if s.newSpaceGit {
+			height = 376
 		}
-		s.NewWorktreeName = ""
-		s.NewWorktreeBase = ""
-		s.NewWorktreeOpen = false
+	}
+	if uikit.Modal(c, &s.newSpaceOpen, p, uikit.ModalProps{
+		Title:      "New Space",
+		Subtitle:   "Create a separate session in this project.",
+		Width:      420,
+		Height:     height,
+		OkText:     "Create Space",
+		OkDisabled: name == "",
+		OnClose:    s.CloseNewSpace,
+	}, func() {
+		uikit.Field(c, "Name", "", "", p, func() {
+			uikit.Input(c, &s.newSpaceName, p, uikit.InputProps{
+				Label:       "Space name",
+				Placeholder: "My space",
+			})
+		})
+		if gitProject {
+			uikit.Field(c, "Directory", "Spaces share the project folder by default.", "", p, func() {
+				uikit.Checkbox(c, &s.newSpaceGit, "Create a Git worktree instead", false, p)
+			})
+			if s.newSpaceGit {
+				uikit.Field(c, "Base branch (optional)", "Leave blank to use the current checkout.", "", p, func() {
+					uikit.Input(c, &s.newSpaceBase, p, uikit.InputProps{
+						Label:       "Base branch",
+						Placeholder: "main",
+					})
+				})
+			}
+		}
+	}) {
+		repoID := s.newSpaceProject.ID
+		gitWorktree := gitProject && s.newSpaceGit
+		base := ""
+		if gitWorktree {
+			base = strings.TrimSpace(s.newSpaceBase)
+		}
+		s.CloseNewSpace()
+		if cb.OnCreateSpace != nil {
+			cb.OnCreateSpace(repoID, name, base, gitWorktree)
+		}
 	}
 }
 

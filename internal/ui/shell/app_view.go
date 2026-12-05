@@ -42,25 +42,43 @@ const (
 
 // App owns Gorca's pure-MyGo desktop state and wires every surface to internal/state and internal/orcarpc.
 type App struct {
-	Store          *state.Store
-	Supervisor     *orcad.Supervisor
-	Layout         *splittree.Layout
-	LayoutPath     string
-	BaseLayoutPath string
-	Invalidate     func()
-	OpenSafeURL    func(url string)
-	CopyText       func(text string)
-	BrowseFolder   func() (string, error)
-	OnSwitchRemote func(id string)
+	Store              *state.Store
+	Supervisor         *orcad.Supervisor
+	Layout             *splittree.Layout
+	LayoutPath         string
+	BaseLayoutPath     string
+	Invalidate         func()
+	OpenSafeURL        func(url string)
+	CopyText           func(text string)
+	BrowseFolder       func() (string, error)
+	OnSwitchRemote     func(id string)
+	ListRemoteServers  func(context.Context) ([]orcarpc.SavedRemoteSummary, error)
+	AddRemoteServer    func(context.Context, string) error
+	CreateRemoteLink   func(context.Context, string, string, bool) (string, error)
+	LoadMachineCatalog func(context.Context, string) (sidebar.MachineCatalog, error)
+	OnActivateMachine  func(machineID, spaceID string, project *state.Project)
 
-	mu              sync.RWMutex
-	agentRefreshMu  sync.Mutex
-	client          *orcarpc.Client
-	pendingToasts   []string
-	wakingTabs      map[string]bool
-	localHookTitles map[string]string
-	agentInventory  map[string]agentInventory
-	settingsWindow  atomic.Pointer[mygo.Window]
+	mu                 sync.RWMutex
+	agentRefreshMu     sync.Mutex
+	pairingRefreshMu   sync.Mutex
+	pairingWatchCancel context.CancelFunc
+	client             *orcarpc.Client
+	activeMachineID    string
+	machineOrder       []string
+	machineCatalogs    map[string]sidebar.MachineCatalog
+	machineRefresh     chan struct{}
+	pendingToasts      []string
+	wakingTabs         map[string]bool
+	sleepingWorkspaces map[string]bool
+	localHookTitles    map[string]string
+	agentInventory     map[string]agentInventory
+	settingsWindow     atomic.Pointer[mygo.Window]
+
+	catalogRefreshMu    sync.Mutex
+	catalogEventRefresh struct {
+		running bool
+		pending *orcarpc.Client
+	}
 
 	AddPathModalOpen bool
 	AddPathInput     string
@@ -125,6 +143,7 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		Diffs:          make(map[string]*gitpane.DiffReviewState),
 		Comments:       make(map[string][]gitpane.ReviewComment),
 		wakingTabs:     make(map[string]bool),
+		machineRefresh: make(chan struct{}, 1),
 	}
 }
 
@@ -133,13 +152,22 @@ func (a *App) SetTerminalAdapter(adapter TerminalAdapter) {
 }
 
 func (a *App) SetClient(c *orcarpc.Client) {
+	a.replaceClient(c)
+	a.refreshClientViews(c)
+}
+
+func (a *App) replaceClient(c *orcarpc.Client) {
 	a.mu.Lock()
 	if a.client != c {
 		a.agentInventory = nil
 		a.localHookTitles = nil
+		a.sleepingWorkspaces = nil
 	}
 	a.client = c
 	a.mu.Unlock()
+}
+
+func (a *App) refreshClientViews(c *orcarpc.Client) {
 	if c != nil {
 		go a.RefreshInitialData(context.Background())
 		if a.settingsWindow.Load() != nil {
@@ -162,11 +190,12 @@ func (a *App) PostToast(msg string) {
 }
 
 func (a *App) persistLayoutAsync() {
-	if a.LayoutPath == "" {
+	layout, path := a.Layout, a.LayoutPath
+	if path == "" {
 		return
 	}
 	go func() {
-		_ = a.Layout.SaveAtomic(a.LayoutPath)
+		_ = layout.SaveAtomic(path)
 	}()
 }
 
@@ -356,6 +385,15 @@ func (a *App) View(c *ui.Context) {
 		OnRefreshDevices: func() {
 			go a.refreshPairedDevices()
 		},
+		OnRemoveDevice: func(deviceID string) {
+			go a.removePairedDevice(deviceID)
+		},
+		OnClose: func() {
+			if a.pairingWatchCancel != nil {
+				a.pairingWatchCancel()
+				a.pairingWatchCancel = nil
+			}
+		},
 		OnCopyURL: func(u string) {
 			if a.CopyText != nil {
 				a.CopyText(u)
@@ -421,8 +459,12 @@ func (a *App) closeRemoteTabsAsync(removed ...splittree.Tab) {
 			if tabID == "" && tab.Kind == splittree.TabChat {
 				tabID = tab.SessionID
 			}
-			if wtID != "" && tabID != "" {
-				if err := cl.SessionTabsClose(context.Background(), wtID, tabID); err != nil {
+			if tabID == "" && tab.SavedOnly {
+				// Dormant rows have a saved presentation ID, not an attachable runtime identity.
+				tabID = strings.TrimPrefix(tab.ID, "orca-")
+			}
+			if wtID != "" && (tabID != "" || tab.TerminalHandle != "") {
+				if err := cl.SessionTabsClosePane(context.Background(), wtID, tabID, tab.LeafID, tab.TerminalHandle); err != nil {
 					a.PostToast("Could not close tab: " + err.Error())
 				}
 			} else if tab.TerminalHandle != "" {
@@ -587,8 +629,18 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnSelectWorktree: func(wtID string) {
 			a.activateWorktree(wtID)
 		},
-		OnCreateWorktree: func(repoID, name, baseBranch string) {
-			go a.createWorktree(repoID, name, baseBranch)
+		Machines:             a.machineCatalogsForSidebar(snap),
+		OnSelectMachineSpace: a.selectMachineSpace,
+		OnOpenMachineProject: a.openMachineProject,
+		OnConnectMachine: func(id string) {
+			if a.OnActivateMachine != nil {
+				a.OnActivateMachine(id, "", nil)
+			}
+		},
+		OnCreateSpace: func(repoID, name, baseBranch string, gitWorktree bool) {
+			if cl := a.Client(); cl != nil {
+				go a.createSpace(cl, repoID, name, baseBranch, gitWorktree)
+			}
 		},
 		OnArchiveWorktree: func(wtID string) {
 			go func() {
@@ -644,10 +696,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 			a.Store.Enqueue(state.Event{Kind: state.EventHostFilterSet, HostFilter: next})
 		},
 		OnOpenPairing: func() {
-			a.Pairing.Open = true
-			a.Pairing.Loading = true
-			go a.requestMobilePairingOffer(true, false)
-			go a.refreshPairedDevices()
+			a.openPairing()
 		},
 		OnOpenSettings: a.openSettingsWindow,
 	}
@@ -712,6 +761,7 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 		OnReorder: func(paneID string, from, to int) {
 			a.Layout.MoveTab(paneID, from, paneID, to)
 			a.persistLayoutAsync()
+			a.publishCurrentSessionLayoutAsync()
 		},
 	})
 }
@@ -724,6 +774,22 @@ func (a *App) focusWorkspacePane(paneID string) {
 }
 
 func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	wtID := a.Layout.ActiveWorkspaceID
+	sleeping, waking := a.workspaceTerminalSleepStatus(wtID)
+	renderSleeping := func(c *ui.Context) {
+		ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+			ui.Column(c).Width(380).Gap(10).Children(func() {
+				ui.Text(c, "Workspace terminals are asleep.").FontSize(theme.FontBase).TextColor(p.TextMuted)
+				if waking {
+					ui.Text(c, "Waking Workspace…").FontSize(theme.FontBase).TextColor(p.TextSecondary)
+				} else if a.Client() == nil {
+					ui.Text(c, "Reconnect to the host to wake this workspace.").FontSize(theme.FontBase).TextColor(p.TextSecondary)
+				} else if welcomeActionRow(c, icons.Terminal, "Wake Workspace", "Restore the saved terminals and scrollback", "", true, p) {
+					a.wakeWorkspaceAsync(wtID)
+				}
+			})
+		})
+	}
 	paneID, tabID := a.Layout.FocusedPaneID, ""
 	if pane := a.Layout.FindPane(paneID); pane != nil && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
 		tabID = pane.Tabs[pane.ActiveTab].ID
@@ -738,14 +804,23 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 		OnSwap: func(src, dst string) {
 			a.Layout.SwapPanes(src, dst)
 			a.persistLayoutAsync()
+			a.publishCurrentSessionLayoutAsync()
 		},
 		OnDropTab: func(drag splittree.TabDrag, dstPaneID string) {
 			a.Layout.MoveTab(drag.SourcePaneID, drag.TabIndex, dstPaneID, -1)
 			a.persistLayoutAsync()
+			a.publishCurrentSessionLayoutAsync()
 		},
-		OnChanged: a.persistLayoutAsync,
+		OnChanged: func() {
+			a.persistLayoutAsync()
+			a.publishCurrentSessionLayoutAsync()
+		},
 		RenderLeaf: func(c *ui.Context, leaf *splittree.Node, _ bool) {
 			if len(leaf.Tabs) == 0 || leaf.ActiveTab < 0 || leaf.ActiveTab >= len(leaf.Tabs) {
+				if sleeping {
+					renderSleeping(c)
+					return
+				}
 				a.renderWelcomeWorkbench(c, snap, leaf.PaneID, p)
 				return
 			}
@@ -753,6 +828,10 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			tab := leaf.Tabs[leaf.ActiveTab]
 			switch tab.Kind {
 			case splittree.TabTerminal:
+				if sleeping && tab.TerminalHandle == "" {
+					renderSleeping(c)
+					return
+				}
 				if tab.SavedOnly {
 					ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 						ui.Column(c).Width(380).Gap(10).Children(func() {
@@ -1317,10 +1396,7 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 		a.Layout.RightPanelVisible = !a.Layout.RightPanelVisible
 		a.persistLayoutAsync()
 	case id == "pairing.open":
-		a.Pairing.Open = true
-		a.Pairing.Loading = true
-		go a.requestMobilePairingOffer(true, false)
-		go a.refreshPairedDevices()
+		a.openPairing()
 	case id == "settings.open":
 		a.openSettingsWindow()
 	case strings.HasPrefix(id, "wt:"):
@@ -1331,7 +1407,8 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 // --- Async RPC Actions (never block UI goroutine) ---
 
 func (a *App) triggerBrowseProjectFolder() {
-	if a.BrowseFolder == nil {
+	cl := a.Client()
+	if a.BrowseFolder == nil || (cl != nil && cl.Local == nil) {
 		a.AddPathModalOpen = true
 		return
 	}
@@ -1343,6 +1420,10 @@ func (a *App) triggerBrowseProjectFolder() {
 		}
 		chosen = strings.TrimSpace(chosen)
 		if chosen == "" {
+			return
+		}
+		if a.Client() != cl {
+			a.PostToast("The active machine changed. Open the folder again on the intended machine.")
 			return
 		}
 		a.addProjectFolder(chosen)
@@ -1381,54 +1462,58 @@ func (a *App) RefreshInitialData(ctx context.Context) {
 	_ = a.refreshInitialDataWithWorktrees(ctx)
 }
 
+func (a *App) refreshActiveCatalog(ctx context.Context, cl *orcarpc.Client) []state.Worktree {
+	// A startup refresh and a stream invalidation can overlap. Apply them in
+	// request order so an older response cannot overwrite the newer catalog.
+	a.catalogRefreshMu.Lock()
+	defer a.catalogRefreshMu.Unlock()
+	if a.Client() != cl {
+		return nil
+	}
+
+	var repoNameByID map[string]string
+	if repos, err := cl.RepoList(ctx); err == nil && a.Client() == cl {
+		projs := make([]state.Project, 0, len(repos))
+		repoNameByID = make(map[string]string, len(repos))
+		for _, r := range repos {
+			proj := sidebarProject(r)
+			repoNameByID[r.ID] = proj.Name
+			projs = append(projs, proj)
+		}
+		a.Store.Enqueue(state.Event{Kind: state.EventProjectsReplaced, Projects: projs})
+	}
+	if a.Client() != cl {
+		return nil
+	}
+	wts, err := cl.WorktreeList(ctx)
+	if err != nil || a.Client() != cl {
+		return nil
+	}
+	items := make([]state.Worktree, 0, len(wts))
+	for _, w := range wts {
+		items = append(items, sidebarSpace(w, repoNameByID[w.RepoID]))
+	}
+	a.Store.Enqueue(state.Event{Kind: state.EventWorktreesReplaced, Worktrees: items})
+	return items
+}
+
 func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Worktree {
 	cl := a.Client()
 	if cl == nil {
 		return nil
 	}
 	a.refreshProfilesAndSettings(ctx, cl)
-	repoNameByID := make(map[string]string)
-	if repos, err := cl.RepoList(ctx); err == nil {
-		projs := make([]state.Project, 0, len(repos))
-		for _, r := range repos {
-			lbl := r.Label()
-			repoNameByID[r.ID] = lbl
-			projs = append(projs, state.Project{
-				ID:        r.ID,
-				Name:      lbl,
-				Path:      r.Path,
-				HostKind:  r.DerivedHostKind(),
-				HostLabel: r.HostLabel,
-			})
-		}
-		a.Store.Enqueue(state.Event{Kind: state.EventProjectsReplaced, Projects: projs})
-	}
 	a.syncAllWorktreeSessionTabs(ctx, cl)
+	if a.Client() != cl {
+		return nil
+	}
 	a.reconcileRestoredTerminals(ctx, cl)
 
-	var loadedWts []state.Worktree
-	if wts, err := cl.WorktreeList(ctx); err == nil {
-		items := make([]state.Worktree, 0, len(wts))
-		for _, w := range wts {
-			repoName := w.RepoName
-			if repoName == "" {
-				repoName = repoNameByID[w.RepoID]
-			}
-			items = append(items, state.Worktree{
-				ID:               w.ID,
-				RepoID:           w.RepoID,
-				RepoName:         repoName,
-				Name:             w.Label(),
-				Branch:           cleanBranchRef(w.Branch),
-				Path:             w.Path,
-				HostKind:         w.DerivedHostKind(),
-				ParentWorktreeID: w.ParentWorktreeID,
-				IsMain:           w.IsMainWorktree,
-				Archived:         w.ArchivedFlag(),
-			})
-		}
-		loadedWts = items
-		a.Store.Enqueue(state.Event{Kind: state.EventWorktreesReplaced, Worktrees: items})
+	items := a.refreshActiveCatalog(ctx, cl)
+	if a.Client() != cl {
+		return nil
+	}
+	if items != nil {
 		cur := a.Store.Snapshot().ActiveWorktreeID
 		if cur == "" && len(items) > 0 {
 			for _, it := range items {
@@ -1460,7 +1545,7 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 	}
 	a.refreshAgentsList(ctx, cl, false)
 	a.refreshPairedDevices()
-	return loadedWts
+	return items
 }
 
 func (a *App) refreshAgents(ctx context.Context, cl *orcarpc.Client) {
@@ -1531,11 +1616,12 @@ func (a *App) activateWorktreeInfo(wt state.Worktree) {
 	if wt.ID == "" {
 		return
 	}
+	cl := a.Client()
 	a.Layout.Lock()
 	switched := a.Layout.ActiveWorkspaceID != wt.ID
 	a.Layout.SwitchWorkspace(wt.ID)
 	var attachTabs []splittree.Tab
-	if a.TermManager != nil && a.TermManager.Attach != nil && a.Client() != nil {
+	if a.TermManager != nil && a.TermManager.Attach != nil && cl != nil {
 		for _, pane := range a.Layout.AllPanes() {
 			if len(pane.Tabs) > 0 && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
 				tab := pane.Tabs[pane.ActiveTab]
@@ -1568,10 +1654,16 @@ func (a *App) activateWorktreeInfo(wt state.Worktree) {
 	}
 	wtID := wt.ID
 	go func() {
-		cl := a.Client()
-		if cl != nil {
-			_ = cl.WorktreeActivate(context.Background(), wtID)
-			a.hydrateWorktreeTerminals(context.Background(), cl, wtID)
+		if cl == nil || a.Client() != cl {
+			return
+		}
+		_ = cl.WorktreeActivate(context.Background(), wtID)
+		if a.Client() != cl {
+			return
+		}
+		a.hydrateWorktreeTerminals(context.Background(), cl, wtID)
+		if a.Client() != cl {
+			return
 		}
 		a.loadExplorerDir(wtID, "", false)
 		a.refreshGitStatus(wtID)
@@ -1727,31 +1819,32 @@ func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, 
 	}
 }
 
-func (a *App) createWorktree(repoID, name, baseBranch string) {
-	cl := a.Client()
-	if cl == nil {
-		return
-	}
-	wt, err := cl.WorktreeCreate(context.Background(), orcarpc.WorktreeCreateParams{
-		Repo:       repoID,
-		Name:       name,
-		BaseBranch: baseBranch,
-	})
+func (a *App) createSpace(cl *orcarpc.Client, repoID, name, baseBranch string, gitWorktree bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	wt, err := cl.WorkspaceCreate(ctx, repoID, name, baseBranch, gitWorktree)
 	if err != nil {
-		a.PostToast("Create worktree failed: " + err.Error())
+		a.PostToast("Create Space failed: " + err.Error())
 		return
 	}
-	a.RefreshInitialData(context.Background())
-	if wt != nil && wt.ID != "" {
-		a.activateWorktree(wt.ID)
-	}
+	mygo.RunOnMain(func() {
+		if a.Client() != cl {
+			a.requestMachineCatalogRefresh()
+			return
+		}
+		if wt != nil && wt.ID != "" {
+			a.activateWorktreeInfo(sidebarSpace(*wt, ""))
+		}
+		a.Store.Drain()
+		go a.RefreshInitialData(context.Background())
+	})
 }
 
 func (a *App) splitFocusedPane(axis splittree.Axis, wtID string) {
 	if pane := a.Layout.FindPane(a.Layout.FocusedPaneID); pane != nil && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
 		tab := pane.Tabs[pane.ActiveTab]
 		if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
-			a.splitTerminalPane(pane.PaneID, tab, axis)
+			a.splitTerminalPane(tab, axis)
 			return
 		}
 	}
@@ -1767,10 +1860,6 @@ func (a *App) splitFocusedPane(axis splittree.Axis, wtID string) {
 }
 
 func (a *App) createTerminalTabAsync(paneID, wtID string) {
-	a.createTerminalInPaneAsync(paneID, wtID, false)
-}
-
-func (a *App) createTerminalInPaneAsync(paneID, wtID string, localPane bool) {
 	go func() {
 		cl := a.Client()
 		if cl == nil {
@@ -1780,7 +1869,7 @@ func (a *App) createTerminalInPaneAsync(paneID, wtID string, localPane bool) {
 		if wtID == "" {
 			wtID = a.Store.Snapshot().ActiveWorktreeID
 		}
-		if wtID != "" && !localPane {
+		if wtID != "" {
 			if _, err := cl.SessionTabsCreateTerminal(context.Background(), wtID, ""); err == nil {
 				if a.syncWorktreeSessionTabs(context.Background(), cl, wtID) {
 					return
@@ -2189,6 +2278,29 @@ func (a *App) connectSSHTarget(id string) {
 	}
 }
 
+func (a *App) openPairing() {
+	if a.pairingWatchCancel != nil {
+		a.pairingWatchCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.pairingWatchCancel = cancel
+	a.Pairing.Open = true
+	a.Pairing.Loading = true
+	go a.requestMobilePairingOffer(true, false)
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			a.refreshPairedDevices()
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
 func (a *App) requestMobilePairingOffer(relay, rotate bool) {
 	cl := a.Client()
 	if cl == nil {
@@ -2214,6 +2326,8 @@ func (a *App) requestMobilePairingOffer(relay, rotate bool) {
 }
 
 func (a *App) refreshPairedDevices() {
+	a.pairingRefreshMu.Lock()
+	defer a.pairingRefreshMu.Unlock()
 	cl := a.Client()
 	if cl == nil {
 		return
@@ -2232,6 +2346,30 @@ func (a *App) refreshPairedDevices() {
 	rt := a.Store.Snapshot().Runtime
 	rt.PairedMobiles = mobileCount
 	a.Store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: rt})
+	if a.Invalidate != nil {
+		a.Invalidate()
+	}
+}
+
+func (a *App) removePairedDevice(deviceID string) {
+	cl := a.Client()
+	if cl == nil || cl.Local == nil {
+		a.PostToast("Unpair failed: local orcad not connected")
+		return
+	}
+	var result struct {
+		Revoked bool `json:"revoked"`
+	}
+	if err := cl.Local.Call(context.Background(), "pairing.revokeDevice", map[string]any{"deviceId": deviceID}, &result); err != nil {
+		a.PostToast("Unpair failed: " + err.Error())
+		return
+	}
+	a.refreshPairedDevices()
+	if result.Revoked {
+		a.PostToast("Device unpaired")
+	} else {
+		a.PostToast("Device was already unpaired")
+	}
 }
 
 func (a *App) restartOrcadBindMode(mode orcad.BindMode) {
@@ -2283,5 +2421,33 @@ func (a *App) HandleClientEvent(raw json.RawMessage) {
 	switch ev.Type {
 	case "settingsChanged", "workspaceMetadataSet", "agentOrchestrationChanged":
 		go a.RefreshInitialData(context.Background())
+	case "reposChanged", "worktreesChanged":
+		a.requestActiveCatalogRefresh()
 	}
+}
+
+func (a *App) requestActiveCatalogRefresh() {
+	a.mu.Lock()
+	a.catalogEventRefresh.pending = a.client
+	if a.catalogEventRefresh.running || a.catalogEventRefresh.pending == nil {
+		a.mu.Unlock()
+		return
+	}
+	a.catalogEventRefresh.running = true
+	a.mu.Unlock()
+
+	go func() {
+		for {
+			a.mu.Lock()
+			cl := a.catalogEventRefresh.pending
+			a.catalogEventRefresh.pending = nil
+			if cl == nil {
+				a.catalogEventRefresh.running = false
+				a.mu.Unlock()
+				return
+			}
+			a.mu.Unlock()
+			a.refreshActiveCatalog(context.Background(), cl)
+		}
+	}()
 }

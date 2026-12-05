@@ -28,6 +28,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
@@ -2076,13 +2077,28 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			Branch             string `json:"branch"`
 			BranchNameOverride string `json:"branchNameOverride"`
 			BaseBranch         string `json:"baseBranch"`
+			WorkspaceMode      string `json:"workspaceMode"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.Repo) == "" {
 			return nil, rpcError("invalid_argument", "repo selector is required"), true
 		}
 		repo, ok := c.findLocalRepo(p.Repo)
-		if !ok {
+		if !ok || !isLocalRepo(repo) {
 			return nil, rpcError("repo_not_found", "Repository not found"), true
+		}
+		switch p.WorkspaceMode {
+		case orcarpc.WorkspaceModeSharedFolder:
+			row, rpcErr := c.createSharedFolderSpace(ctx, repo, p.Name)
+			if rpcErr != nil {
+				return nil, rpcErr, true
+			}
+			return map[string]any{"worktree": row}, nil, true
+		case "":
+			if repo.Kind == "folder" {
+				return nil, rpcError("invalid_argument", "Folder projects do not support Git worktrees"), true
+			}
+		default:
+			return nil, rpcError("invalid_argument", "Unknown workspaceMode"), true
 		}
 		rawName := firstNonempty(p.BranchNameOverride, p.Branch, p.Name)
 		if rawName == "" {
@@ -2166,6 +2182,12 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		if !ok {
 			return nil, rpcError("repo_not_found", "Repository not found"), true
 		}
+		if _, wtPath, instance, _ := workspace.SplitWorktreeID(w.ID); instance != "" && workspace.PathsEqual(wtPath, repo.Path) {
+			if err := removeWorktreeMeta(ctx, store, w.ID); err != nil {
+				return nil, rpcError("runtime_error", err.Error()), true
+			}
+			return map[string]any{"removed": true, "worktreeId": w.ID}, nil, true
+		}
 		args := []string{"worktree", "remove"}
 		if p.Force {
 			args = append(args, "--force")
@@ -2177,19 +2199,7 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		if p.DeleteBranch && w.Branch != "" {
 			_, _, _ = runGitCommand(ctx, repo.Path, 10*time.Second, "branch", "-D", w.Branch)
 		}
-		_, _ = store.MutateDomains(ctx, []string{"worktreeMeta"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-			metaMap := make(map[string]json.RawMessage)
-			if len(cur["worktreeMeta"]) > 0 {
-				_ = json.Unmarshal(cur["worktreeMeta"], &metaMap)
-			}
-			for k := range metaMap {
-				if workspace.WorktreeIDsEqual(k, w.ID) {
-					delete(metaMap, k)
-				}
-			}
-			b, _ := json.Marshal(metaMap)
-			return map[string]json.RawMessage{"worktreeMeta": b}, nil
-		})
+		_ = removeWorktreeMeta(ctx, store, w.ID)
 		return map[string]any{"removed": true, "worktreeId": w.ID}, nil, true
 
 	case "worktree.lineageList":
@@ -2300,6 +2310,9 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 
 	case "folderWorkspace.list":
 		ws := c.currentWorkspace()
+		if ws.FolderWorkspaces == nil {
+			ws.FolderWorkspaces = []profile.FolderWorkspace{}
+		}
 		return map[string]any{"folders": ws.FolderWorkspaces, "folderWorkspaces": ws.FolderWorkspaces}, nil, true
 
 	case "folderWorkspace.create", "folderWorkspace.add", "folderWorkspace.openOrAdd":
@@ -2488,6 +2501,43 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		return map[string]any{"port": p.Port, "reachable": reachable}, nil, true
 	}
 	return nil, nil, false
+}
+
+func (c catalog) createSharedFolderSpace(ctx context.Context, repo orcarpc.RepoInfo, name string) (orcarpc.WorktreeInfo, *orcarpc.RPCError) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return orcarpc.WorktreeInfo{}, rpcError("invalid_argument", "Space name is required")
+	}
+	if st, err := os.Stat(repo.Path); err != nil || !st.IsDir() {
+		return orcarpc.WorktreeInfo{}, rpcError("not_found", "Project directory does not exist or is inaccessible")
+	}
+	instance, err := orcad.NewUUIDv4()
+	if err != nil {
+		return orcarpc.WorktreeInfo{}, rpcError("runtime_error", err.Error())
+	}
+	id := repo.ID + "::" + repo.Path + "::workspace:" + instance
+	_, rpcErr := c.worktreeSetMeta(ctx, mustJSON(map[string]string{"worktree": "id:" + id, "displayName": name}))
+	if rpcErr != nil {
+		return orcarpc.WorktreeInfo{}, rpcErr
+	}
+	return folderWorktreeRow(repo, c.currentWorkspace(), "", id, false), nil
+}
+
+func removeWorktreeMeta(ctx context.Context, store *profile.Store, id string) error {
+	_, err := store.MutateDomains(ctx, []string{"worktreeMeta"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		metaMap := make(map[string]json.RawMessage)
+		if len(cur["worktreeMeta"]) > 0 {
+			_ = json.Unmarshal(cur["worktreeMeta"], &metaMap)
+		}
+		for k := range metaMap {
+			if workspace.WorktreeIDsEqual(k, id) {
+				delete(metaMap, k)
+			}
+		}
+		b, err := json.Marshal(metaMap)
+		return map[string]json.RawMessage{"worktreeMeta": b}, err
+	})
+	return err
 }
 
 func (c catalog) findLocalRepo(selector string) (orcarpc.RepoInfo, bool) {

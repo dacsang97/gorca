@@ -1,6 +1,10 @@
 package profile
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
 
 // SessionTerminalTab is the durable, non-live portion of a saved terminal tab.
 // Process and relay identities are intentionally not represented here.
@@ -12,6 +16,14 @@ type SessionTerminalTab struct {
 	GeneratedTitle    *string `json:"generatedTitle,omitempty"`
 	QuickCommandLabel *string `json:"quickCommandLabel,omitempty"`
 	CustomTitle       *string `json:"customTitle,omitempty"`
+}
+
+// SessionTerminalLayout stores topology, not live PTY bindings.
+type SessionTerminalLayout struct {
+	Root           *orcarpc.TerminalLayoutNode `json:"root"`
+	ActiveLeafID   string                      `json:"activeLeafId"`
+	ExpandedLeafID *string                     `json:"expandedLeafId"`
+	TitlesByLeafID map[string]string           `json:"titlesByLeafId,omitempty"`
 }
 
 type SessionUnifiedTab struct {
@@ -89,6 +101,15 @@ func decodeSessionTabs(raw map[string]json.RawMessage, session *WorkspaceSession
 	decodeRecord(raw["browserTabsByWorktree"], &session.BrowserTabsByWorktree, validBrowserTab)
 	decodeRecord(raw["browserPagesByWorkspace"], &session.BrowserPagesByWorkspace, validBrowserPage)
 	_ = json.Unmarshal(raw["activeBrowserTabIdByWorktree"], &session.ActiveBrowserTabIDByWorktree)
+	var terminalLayouts map[string]SessionTerminalLayout
+	if json.Unmarshal(raw["terminalLayoutsByTabId"], &terminalLayouts) == nil {
+		for id, layout := range terminalLayouts {
+			if id == "" || !validTerminalLayout(layout.Root, make(map[string]bool)) {
+				delete(terminalLayouts, id)
+			}
+		}
+		session.SavedTerminalLayouts = terminalLayouts
+	}
 
 	var layouts map[string]SessionTabGroupLayout
 	if json.Unmarshal(raw["tabGroupLayouts"], &layouts) == nil {
@@ -98,6 +119,25 @@ func decodeSessionTabs(raw map[string]json.RawMessage, session *WorkspaceSession
 				session.SavedTabGroupLayouts[key] = layout
 			}
 		}
+	}
+}
+
+func validTerminalLayout(node *orcarpc.TerminalLayoutNode, leaves map[string]bool) bool {
+	if node == nil {
+		return false
+	}
+	switch node.Type {
+	case "leaf":
+		if node.LeafID == "" || leaves[node.LeafID] || node.First != nil || node.Second != nil {
+			return false
+		}
+		leaves[node.LeafID] = true
+		return true
+	case "split":
+		return (node.Direction == "horizontal" || node.Direction == "vertical") &&
+			validTerminalLayout(node.First, leaves) && validTerminalLayout(node.Second, leaves)
+	default:
+		return false
 	}
 }
 

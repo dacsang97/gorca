@@ -26,6 +26,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -79,9 +80,16 @@ type runtimeServer struct {
 	bundleCacheValid   bool
 	bundleVerdicts     map[string]bundleAssetVerdict
 
+	tabLifecycleMu sync.RWMutex
 	tabSnapVersion atomic.Int64
 	tabSubsMu      sync.Mutex
 	tabSubs        []*sessionTabSubscriber
+	tabRetirements []sessionTabRetirement
+
+	clientEventsMu sync.Mutex
+	clientEvents   map[string]*clientEventSubscriber
+
+	catalogRegistrationMu sync.Mutex
 
 	cloneOpsMu sync.Mutex
 	cloneOps   map[string]context.CancelFunc
@@ -274,7 +282,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		if absProj, pErr := filepath.Abs(opts.ProjectRoot); pErr == nil {
 			if st, sErr := os.Stat(absProj); sErr == nil && st.IsDir() {
 				addRaw, _ := json.Marshal(map[string]string{"path": absProj})
-				_, _ = s.catalog.dispatch(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
+				_, _ = s.dispatchCatalogRegistration(ctx, localrpc.Request{Method: "repo.add", Params: addRaw})
 			}
 		}
 	}
@@ -596,6 +604,8 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out, rpcErr = s.dispatchOwnerAgentHooks(ctx, req)
 	case "gorca.tailnet.status", "gorca.tailnet.setEnabled", "gorca.tailnet.signOut", "gorca.tailnet.configure":
 		out, rpcErr = s.dispatchOwnerTailnet(ctx, req)
+	case "gorca.sessionTabs.publishLayout":
+		out, rpcErr = s.catalog.dispatchTabsCtx(ctx, req)
 	default:
 		out, rpcErr = s.dispatch(ctx, nil, req)
 	}
@@ -760,7 +770,47 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		return s.catalog.dispatchProfile(ctx, req)
 	case "settings.get", "settings.update":
 		return s.catalog.dispatchSettings(ctx, req)
-	case "repo.list", "repo.add", "repo.rm", "worktree.list", "worktree.show", "worktree.activate", "worktree.archive", "worktree.restore", "worktree.set":
+	case "repo.add", "repo.rm", "folderWorkspace.create", "folderWorkspace.add", "folderWorkspace.openOrAdd", "folderWorkspace.delete", "folderWorkspace.remove":
+		return s.dispatchCatalogRegistration(ctx, req)
+	case "repo.update", "repo.setHidden", "repo.setBaseRef", "folderWorkspace.update":
+		out, rpcErr, _ := s.catalog.dispatchWorkspaceExtras(ctx, req)
+		if rpcErr == nil {
+			result := out.(map[string]any)
+			repo, _ := result["repo"].(map[string]json.RawMessage)
+			folder, _ := result["folder"].(map[string]json.RawMessage)
+			if repo != nil || folder != nil {
+				s.emitReposChanged()
+			}
+		}
+		return out, rpcErr
+	case "worktree.create":
+		out, rpcErr, _ := s.catalog.dispatchWorkspaceExtras(ctx, req)
+		if rpcErr == nil {
+			result := out.(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
+			s.emitWorktreesChanged(result.RepoID)
+		}
+		return out, rpcErr
+	case "worktree.rm":
+		// The removal handler and resolver each unwrap an id: prefix.
+		if strings.HasPrefix(strings.TrimPrefix(catalogWorktreeSelector(req.Params), "id:"), "folder:") {
+			return s.dispatchCatalogRegistration(ctx, req)
+		}
+		out, rpcErr, _ := s.catalog.dispatchWorkspaceExtras(ctx, req)
+		if rpcErr == nil {
+			id := out.(map[string]any)["worktreeId"].(string)
+			repoID, _, _, _ := workspace.SplitWorktreeID(id)
+			s.emitWorktreesChanged(repoID)
+		}
+		return out, rpcErr
+	case "worktree.archive", "worktree.restore", "worktree.set":
+		out, rpcErr := s.catalog.dispatch(ctx, req)
+		if rpcErr == nil {
+			if repoID, _, _, ok := workspace.SplitWorktreeID(catalogWorktreeSelector(req.Params)); ok {
+				s.emitWorktreesChanged(repoID)
+			}
+		}
+		return out, rpcErr
+	case "repo.list", "worktree.list", "worktree.detectedList", "worktree.show", "worktree.activate":
 		return s.catalog.dispatch(ctx, req)
 	case "session.tabs.list", "session.tabs.listAll", "session.tabs.activate", "session.tabs.close", "session.tabs.closeLifecycle", "session.tabs.createTerminal", "session.tabs.createBrowser", "session.tabs.updateBrowser":
 		return s.catalog.dispatchTabsCtx(ctx, req)
@@ -770,7 +820,9 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		return nil, rpcError("runtime_error", req.Method+" requires a streaming WebSocket session")
 	case "git.status":
 		return s.catalog.dispatchGitStatus(ctx, req)
-	case "terminal.create", "terminal.list", "terminal.show", "terminal.send", "terminal.close", "terminal.resize", "terminal.read", "terminal.wait":
+	case "terminal.close":
+		return s.closeOwnedTerminal(ctx, principal, req)
+	case "terminal.create", "terminal.list", "terminal.show", "terminal.send", "terminal.resize", "terminal.read", "terminal.wait":
 		return s.terminal.dispatch(ctx, principal, req, s.catalog)
 	case "terminal.multiplex", "terminal.subscribe", "session.tabs.subscribe", "session.tabs.subscribeAll", "runtime.clientEvents.subscribe":
 		return nil, rpcError("runtime_error", req.Method+" requires a streaming WebSocket session")
@@ -803,6 +855,40 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		return out, rpcErr
 	}
 	return nil, rpcError("method_not_found", "Unknown method: "+req.Method)
+}
+
+func catalogWorktreeSelector(params json.RawMessage) string {
+	var p struct {
+		Worktree string `json:"worktree"`
+	}
+	_ = json.Unmarshal(params, &p)
+	return strings.TrimPrefix(strings.TrimSpace(p.Worktree), "id:")
+}
+
+func (s *runtimeServer) dispatchCatalogRegistration(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+	// Registration and removal can return success without changing the catalog.
+	// Serialize the registration steps so a concurrent retry cannot publish
+	// another request's change. Git init and clone run before registration.
+	s.catalogRegistrationMu.Lock()
+	defer s.catalogRegistrationMu.Unlock()
+
+	before := s.catalog.currentWorkspace()
+	var out any
+	var rpcErr *orcarpc.RPCError
+	switch req.Method {
+	case "repo.add", "repo.rm":
+		out, rpcErr = s.catalog.dispatch(ctx, req)
+	default:
+		out, rpcErr, _ = s.catalog.dispatchWorkspaceExtras(ctx, req)
+	}
+	if rpcErr == nil {
+		after := s.catalog.currentWorkspace()
+		if after.ProfileID == before.ProfileID &&
+			(len(after.Repos) != len(before.Repos) || len(after.FolderWorkspaces) != len(before.FolderWorkspaces)) {
+			s.emitReposChanged()
+		}
+	}
+	return out, rpcErr
 }
 
 func statusPlatformName() string {

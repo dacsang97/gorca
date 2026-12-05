@@ -17,6 +17,10 @@ func TestProjectSessionSalvagesKnownTabFieldsWithoutSensitiveState(t *testing.T)
 		]},
 		"tabGroups":{"wt":[{"id":"g","worktreeId":"wt","activeTabId":"tab-1","tabOrder":["tab-1"]}]},
 		"tabGroupLayouts":{"wt":{"type":"leaf","groupId":"g"}},
+		"terminalLayoutsByTabId":{"terminal-entity":{
+			"root":{"type":"split","direction":"horizontal","first":{"type":"leaf","leafId":"left"},"second":{"type":"leaf","leafId":"right"}},
+			"activeLeafId":"right","expandedLeafId":null,"ptyIdsByLeafId":{"right":"layout-pty-secret"},"buffersByLeafId":{"right":"buffer-secret"}
+		}},
 		"openFilesByWorktree":{"wt":[{"filePath":"/repo/main.go","relativePath":"main.go","worktreeId":"wt","language":"go","dirtyDraftContent":"draft-secret"}]},
 		"browserTabsByWorktree":{"wt":[{"id":"browser-1","worktreeId":"wt","url":"https://example.test","title":"Example","loading":false,"sessionPartition":"partition-secret"}]}
 	}`))
@@ -29,7 +33,12 @@ func TestProjectSessionSalvagesKnownTabFieldsWithoutSensitiveState(t *testing.T)
 	if session.OpenFilesByWorktree["wt"][0].FilePath != "/repo/main.go" || session.BrowserTabsByWorktree["wt"][0].URL != "https://example.test" {
 		t.Fatalf("known file/browser fields were not retained: %#v", session)
 	}
-	for _, forbidden := range []string{"live-pty-secret", "draft-secret", "partition-secret", "future-secret-tab"} {
+	if layout := session.SavedTerminalLayouts["terminal-entity"]; layout.Root == nil || layout.Root.Direction != "horizontal" ||
+		layout.Root.Second == nil || layout.Root.Second.LeafID != "right" || layout.ActiveLeafID != "right" ||
+		!strings.Contains(string(session.Payload), `"terminalLayoutsByTabId"`) {
+		t.Fatalf("terminal topology did not survive profile projection: %s", session.Payload)
+	}
+	for _, forbidden := range []string{"live-pty-secret", "layout-pty-secret", "buffer-secret", "draft-secret", "partition-secret", "future-secret-tab"} {
 		if strings.Contains(string(session.Payload), forbidden) {
 			t.Fatalf("unapproved saved-session field %q survived projection: %s", forbidden, session.Payload)
 		}

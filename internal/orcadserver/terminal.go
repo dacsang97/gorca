@@ -83,132 +83,9 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if req.Method == "terminal.create" {
-		cwd, worktreeID := p.Cwd, strings.TrimPrefix(p.Worktree, "id:")
-		if strings.HasPrefix(p.Worktree, "path:") {
-			cwd = strings.TrimPrefix(p.Worktree, "path:")
-			worktreeID = ""
-		} else if !strings.HasPrefix(p.Worktree, "id:") && filepath.IsAbs(p.Worktree) {
-			cwd = p.Worktree
-			worktreeID = ""
-		} else if worktreeID != "" {
-			w, rpcErr := cat.resolveWorktree(ctx, worktreeID)
-			if rpcErr != nil {
-				return nil, rpcErr
-			}
-			worktreeID = w.ID
-			if cwd == "" {
-				cwd = w.Path
-			}
-		}
-		if cwd == "" {
-			return nil, rpcError("invalid_argument", "A local worktree or absolute cwd is required")
-		}
-		if st, err := os.Stat(cwd); err != nil || !st.IsDir() || !filepath.IsAbs(cwd) {
-			return nil, rpcError("invalid_argument", "Terminal cwd is not an accessible local directory")
-		}
-		cols, rows := p.Cols, p.Rows
-		if cols <= 0 || cols > 1000 {
-			cols = 80
-		}
-		if rows <= 0 || rows > 500 {
-			rows = 24
-		}
-		handle := "term_" + rand.Text()
-		var envMap map[string]string
-		var envToDelete []string
-		var hookAuth, hookDiscovery, hookHelper string
-		var hookGen uint64
-		if t.server != nil {
-			if t.server.agentHooks != nil {
-				hookAuth, hookDiscovery, hookHelper, hookGen = t.server.agentHooks.PrepareChildBinding()
-			}
-			instID := ""
-			if ident := t.server.currentIdentity(); ident != nil {
-				instID = ident.InstallationID
-			}
-			envMap, envToDelete = BuildChildProcessEnv(ChildEnvParams{
-				UserDataRoot:      t.server.root,
-				LauncherPath:      t.server.cliLauncher,
-				InstallationID:    instID,
-				RuntimeID:         t.server.id,
-				TerminalHandle:    handle,
-				WorktreeID:        worktreeID,
-				ShellOverride:     p.Shell,
-				Command:           p.Command,
-				HookAuth:          hookAuth,
-				HookDiscoveryPath: hookDiscovery,
-				HookHelperPath:    hookHelper,
-				ExtraEnv:          p.Env,
-			})
-		} else {
-			envMap = make(map[string]string, len(p.Env)+1)
-			for k, v := range p.Env {
-				envMap[k] = v
-			}
-			envMap["ORCA_TERMINAL_HANDLE"] = handle
-		}
-
-		launchAg := normalizeAgentSlug(firstNonempty(p.LaunchAgent, classifyAgentFromArgs(p.Command, p.Command)))
-		record := orcarpc.TerminalInfo{
-			Handle:        handle,
-			PtyID:         handle,
-			TabID:         p.TabID,
-			LeafID:        firstNonempty(p.LeafID, p.TabID),
-			Cwd:           cwd,
-			WorktreeID:    worktreeID,
-			Title:         p.Title,
-			Shell:         p.Shell,
-			Command:       p.Command,
-			LaunchAgent:   launchAg,
-			AgentIdentity: launchAg,
-			Connected:     true,
-		}
-		path := filepath.Join(t.dir, handle+".json")
-		initialBytes, _ := json.Marshal(record)
-		if err := orcad.WritePrivateFileAtomic(path, initialBytes); err != nil {
-			return nil, rpcError("runtime_error", "Could not save terminal identity")
-		}
-
-		res, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{
-			SessionID:     handle,
-			CWD:           cwd,
-			Cols:          uint16(cols),
-			Rows:          uint16(rows),
-			ShellOverride: p.Shell,
-			Command:       p.Command,
-			LaunchAgent:   launchAg,
-			Env:           envMap,
-			EnvToDelete:   envToDelete,
-		})
-		if err != nil {
-			if t.server != nil {
-				t.server.logDiag("pty_error", map[string]any{
-					"op":     "CreateOrAttach",
-					"handle": handle,
-					"cwd":    cwd,
-					"error":  err.Error(),
-				})
-			}
-			if ctx.Err() == nil {
-				if _, rejected := err.(*ptyhost.RPCError); rejected {
-					_ = os.Remove(path)
-				}
-			}
-			return nil, ptyFailure(err)
-		}
-		record.IncarnationID = res.IncarnationID
-		record.PID = res.PID
-		record.PIDStartIdentity = res.PIDStartIdentity
-		if res.PID != nil && *res.PID > 0 {
-			if startedMS, ok := orcad.ProcessStartTimeMS(int(*res.PID)); ok {
-				record.StartedAtMS = startedMS
-			}
-		}
-		if updatedBytes, err := json.Marshal(record); err == nil {
-			_ = orcad.WritePrivateFileAtomic(path, updatedBytes)
-		}
-		if t.server != nil && t.server.agentHooks != nil && hookAuth != "" {
-			t.server.agentHooks.CommitChildBinding(handle, record.IncarnationID, record.PID, record.StartedAtMS, worktreeID, hookAuth, hookGen)
+		record, rpcErr := t.createLocked(ctx, p.TerminalCreateParams, cat, "", "")
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
 		return map[string]any{"terminal": record}, nil
 	}
@@ -236,7 +113,8 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				items = append(items, record)
 			}
 		}
-		pruneDeadJSONFiles(t.dir, aliveIDs)
+		// Preserve owned terminal sidecars until the exit handler can use them
+		// to retire their corresponding worktree rows.
 		if t.server != nil && t.server.agentHooks != nil {
 			t.server.agentHooks.PruneDeadHandles(aliveIDs)
 		}
@@ -355,6 +233,152 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 		}
 	}
 	return nil, rpcError("terminal_not_found", "Terminal not found")
+}
+
+// createLocked is shared by ordinary creation and journal-driven wake. Only
+// wake supplies a preallocated handle; retrying that handle cannot spawn twice.
+func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreateParams, cat catalog, handle, history string) (orcarpc.TerminalInfo, *orcarpc.RPCError) {
+	var empty orcarpc.TerminalInfo
+	cwd, worktreeID := p.Cwd, strings.TrimPrefix(p.Worktree, "id:")
+	if strings.HasPrefix(p.Worktree, "path:") {
+		cwd = strings.TrimPrefix(p.Worktree, "path:")
+		worktreeID = ""
+	} else if !strings.HasPrefix(p.Worktree, "id:") && filepath.IsAbs(p.Worktree) {
+		cwd = p.Worktree
+		worktreeID = ""
+	} else if worktreeID != "" {
+		w, rpcErr := cat.resolveWorktree(ctx, worktreeID)
+		if rpcErr != nil {
+			return empty, rpcErr
+		}
+		worktreeID = w.ID
+		if handle == "" {
+			if sleeping, err := t.hasSleepingWorkspace(worktreeID); err != nil {
+				return empty, rpcError("runtime_error", "Could not read workspace sleep state")
+			} else if sleeping {
+				return empty, rpcError("worktree_terminals_sleeping", "Open the workspace before starting terminals")
+			}
+		}
+		if cwd == "" {
+			cwd = w.Path
+		}
+	}
+	if cwd == "" {
+		return empty, rpcError("invalid_argument", "A local worktree or absolute cwd is required")
+	}
+	if st, err := os.Stat(cwd); err != nil || !st.IsDir() || !filepath.IsAbs(cwd) {
+		return empty, rpcError("invalid_argument", "Terminal cwd is not an accessible local directory")
+	}
+	cols, rows := p.Cols, p.Rows
+	if cols <= 0 || cols > 1000 {
+		cols = 80
+	}
+	if rows <= 0 || rows > 500 {
+		rows = 24
+	}
+	if handle == "" {
+		handle = "term_" + rand.Text()
+	}
+	var envMap map[string]string
+	var envToDelete []string
+	var hookAuth, hookDiscovery, hookHelper string
+	var hookGen uint64
+	if t.server != nil {
+		if t.server.agentHooks != nil {
+			hookAuth, hookDiscovery, hookHelper, hookGen = t.server.agentHooks.PrepareChildBinding()
+		}
+		instID := ""
+		if ident := t.server.currentIdentity(); ident != nil {
+			instID = ident.InstallationID
+		}
+		envMap, envToDelete = BuildChildProcessEnv(ChildEnvParams{
+			UserDataRoot:      t.server.root,
+			LauncherPath:      t.server.cliLauncher,
+			InstallationID:    instID,
+			RuntimeID:         t.server.id,
+			TerminalHandle:    handle,
+			WorktreeID:        worktreeID,
+			ShellOverride:     p.Shell,
+			Command:           p.Command,
+			HookAuth:          hookAuth,
+			HookDiscoveryPath: hookDiscovery,
+			HookHelperPath:    hookHelper,
+			ExtraEnv:          p.Env,
+		})
+	} else {
+		envMap = make(map[string]string, len(p.Env)+1)
+		for k, v := range p.Env {
+			envMap[k] = v
+		}
+		envMap["ORCA_TERMINAL_HANDLE"] = handle
+	}
+
+	launchAg := normalizeAgentSlug(firstNonempty(p.LaunchAgent, classifyAgentFromArgs(p.Command, p.Command)))
+	record := orcarpc.TerminalInfo{
+		Handle:        handle,
+		PtyID:         handle,
+		TabID:         p.TabID,
+		LeafID:        firstNonempty(p.LeafID, p.TabID),
+		Cwd:           cwd,
+		WorktreeID:    worktreeID,
+		Title:         p.Title,
+		Shell:         p.Shell,
+		Command:       p.Command,
+		LaunchAgent:   launchAg,
+		AgentIdentity: launchAg,
+		Connected:     true,
+	}
+	path := filepath.Join(t.dir, handle+".json")
+	launch := terminalDiskRecord{TerminalInfo: record, HasCustomEnv: len(p.Env) != 0}
+	initialBytes, _ := json.Marshal(launch)
+	if err := orcad.WritePrivateFileAtomic(path, initialBytes); err != nil {
+		return empty, rpcError("runtime_error", "Could not save terminal identity")
+	}
+
+	res, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{
+		SessionID:     handle,
+		CWD:           cwd,
+		Cols:          uint16(cols),
+		Rows:          uint16(rows),
+		ShellOverride: p.Shell,
+		Command:       p.Command,
+		LaunchAgent:   launchAg,
+		Env:           envMap,
+		EnvToDelete:   envToDelete,
+		HistorySeed:   history,
+	})
+	if err != nil {
+		if t.server != nil {
+			t.server.logDiag("pty_error", map[string]any{
+				"op":     "CreateOrAttach",
+				"handle": handle,
+				"cwd":    cwd,
+				"error":  err.Error(),
+			})
+		}
+		if ctx.Err() == nil {
+			if _, rejected := err.(*ptyhost.RPCError); rejected {
+				_ = os.Remove(path)
+			}
+		}
+		return empty, ptyFailure(err)
+	}
+	record.IncarnationID = res.IncarnationID
+	record.PID = res.PID
+	record.PIDStartIdentity = res.PIDStartIdentity
+	if res.PID != nil && *res.PID > 0 {
+		if startedMS, ok := orcad.ProcessStartTimeMS(int(*res.PID)); ok {
+			record.StartedAtMS = startedMS
+		}
+	}
+	launch.TerminalInfo = record
+	if updatedBytes, err := json.Marshal(launch); err == nil {
+		_ = orcad.WritePrivateFileAtomic(path, updatedBytes)
+	}
+	if t.server != nil && t.server.agentHooks != nil && hookAuth != "" {
+		t.server.agentHooks.CommitChildBinding(handle, record.IncarnationID, record.PID, record.StartedAtMS, worktreeID, hookAuth, hookGen)
+	}
+	return record, nil
 }
 
 func (t *terminals) readTerminalSnapshot(ctx context.Context, record orcarpc.TerminalInfo, screenOnly bool, scrollbackRows int) (any, *orcarpc.RPCError) {

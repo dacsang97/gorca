@@ -62,6 +62,69 @@ func TestSidebarUrgencyOrderingAndRender(t *testing.T) {
 	tester.Frame()
 }
 
+func TestProjectTreeMachineCollapseAndSpaceSelection(t *testing.T) {
+	s := NewState()
+	snap := state.Snapshot{
+		Projects:  []state.Project{{ID: "repo", Name: "Example Project"}},
+		Worktrees: []state.Worktree{{ID: "root", RepoID: "repo", IsMain: true, Branch: "main"}},
+	}
+	selected := ""
+	tester := ui.NewTester(func(c *ui.Context) {
+		renderProjectsSection(c, s, snap, Callbacks{Palette: theme.Dark, OnSelectWorktree: func(id string) { selected = id }})
+	}, 300, 500)
+	for _, step := range []struct{ click, hidden string }{
+		{"Example Project", "main"}, {"This computer", "Example Project"},
+		{"This computer", "main"}, {"Example Project", ""},
+	} {
+		if err := tester.Click(step.click); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+		if step.hidden != "" && tester.HasText(step.hidden) {
+			t.Fatalf("%q still visible after clicking %q", step.hidden, step.click)
+		}
+	}
+	if err := tester.Click("main"); err != nil || selected != "root" {
+		t.Fatalf("Space did not open its worktree: selected=%q, err=%v", selected, err)
+	}
+}
+
+func TestMachineTreeRoutesIdenticalSpaceIDsIndependently(t *testing.T) {
+	s := NewState()
+	project := []state.Project{{ID: "same-repo", Name: "Shared Project"}}
+	machines := []MachineCatalog{
+		{Name: "This computer", Active: true, Projects: project, Spaces: []state.Worktree{{ID: "same-space", RepoID: "same-repo", Name: "Local Workspace"}}},
+		{ID: "saved-remote", Name: "Studio", Projects: project, Spaces: []state.Worktree{{ID: "same-space", RepoID: "same-repo", Name: "Studio Workspace"}}},
+		{ID: "offline", Name: "Laptop", Status: "Offline"},
+	}
+	var selectedMachine, selectedSpace string
+	tester := ui.NewTester(func(c *ui.Context) {
+		renderProjectsSection(c, s, state.Snapshot{}, Callbacks{
+			Palette: theme.Dark, Machines: machines,
+			OnSelectMachineSpace: func(id string, space state.Worktree) { selectedMachine, selectedSpace = id, space.ID },
+		})
+	}, 320, 600)
+	tester.Frame()
+	for _, label := range []string{"This computer", "Studio", "Laptop", "Local Workspace", "Studio Workspace"} {
+		if !tester.HasText(label) {
+			t.Fatalf("missing machine tree row %q: %v", label, tester.Texts())
+		}
+	}
+	if tester.HasText("Offline") || tester.HasText("Connected") {
+		t.Fatal("machine status should not take up sidebar text space")
+	}
+	if err := tester.Click("This computer"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if tester.HasText("Local Workspace") || !tester.HasText("Studio Workspace") {
+		t.Fatal("collapse was not scoped to the local machine")
+	}
+	if err := tester.Click("Studio Workspace"); err != nil || selectedMachine != "saved-remote" || selectedSpace != "same-space" {
+		t.Fatalf("remote space routed incorrectly: machine=%q space=%q err=%v", selectedMachine, selectedSpace, err)
+	}
+}
+
 func TestBuildProjectRowsNestsParentWorktreeChildren(t *testing.T) {
 	store := state.NewStore(nil)
 	store.Enqueue(state.Event{

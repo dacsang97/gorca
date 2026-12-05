@@ -20,16 +20,17 @@ const qrQuietZoneModules = 4 // matches ref/orca/src/main/runtime/rpc/server/pai
 
 // State holds transient Mobile Pairing QR state. Cleared automatically when the modal closes.
 type State struct {
-	Open           bool
-	Loading        bool
-	PairingURL     string
-	Endpoint       string
-	ConnectionMode string
-	ErrorMsg       string
-	Guidance       string
-	QRBitmap       *ui.Bitmap
-	Devices        []orcarpc.SanitizedPairedDevice
-	ConfirmLANOpen bool
+	Open            bool
+	Loading         bool
+	PairingURL      string
+	Endpoint        string
+	ConnectionMode  string
+	ErrorMsg        string
+	Guidance        string
+	QRBitmap        *ui.Bitmap
+	Devices         []orcarpc.SanitizedPairedDevice
+	ConfirmLANOpen  bool
+	ConfirmRemoveID string
 }
 
 func NewState() *State {
@@ -45,6 +46,7 @@ func (s *State) Clear() {
 	s.ErrorMsg = ""
 	s.Guidance = ""
 	s.ConfirmLANOpen = false
+	s.ConfirmRemoveID = ""
 }
 
 // SetOffer encodes offer.PairingURL into a crisp pure-Go QR bitmap (ECC level M, 4-module quiet zone).
@@ -121,6 +123,8 @@ type Callbacks struct {
 	Palette          theme.Palette
 	OnRequestOffer   func(relay, rotate bool)
 	OnRefreshDevices func()
+	OnRemoveDevice   func(deviceID string)
+	OnClose          func()
 	OnCopyURL        func(url string)
 	OnEnableLAN      func()
 }
@@ -138,7 +142,12 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 		Subtitle: "End-to-end encrypted mobile handoff over Tailscale or LAN.",
 		Width:    520,
 		NoFooter: true,
-		OnClose:  s.Clear,
+		OnClose: func() {
+			s.Clear()
+			if cb.OnClose != nil {
+				cb.OnClose()
+			}
+		},
 	}, func() {
 		endpoint, _ := url.Parse(s.Endpoint)
 		tailnet := endpoint != nil && orcad.IsTailnetIPv4(net.ParseIP(endpoint.Hostname()))
@@ -270,6 +279,19 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 				}
 				uikit.SettingRow(c, d.Name, d.Scope, nil, p, func() {
 					uikit.Tag(c, statusLabel, p, uikit.TagProps{Tone: tone})
+					if cb.OnRemoveDevice != nil && d.DeviceID != "" {
+						if s.ConfirmRemoveID == d.DeviceID {
+							if uikit.Button(c, "Cancel", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).Clicked() {
+								s.ConfirmRemoveID = ""
+							}
+							if uikit.Button(c, "Confirm unpair", p, uikit.ButtonProps{Variant: uikit.BtnDanger, Size: theme.SizeSM}).Clicked() {
+								s.ConfirmRemoveID = ""
+								cb.OnRemoveDevice(d.DeviceID)
+							}
+						} else if uikit.Button(c, "Unpair", p, uikit.ButtonProps{Variant: uikit.BtnDanger, Size: theme.SizeSM}).Clicked() {
+							s.ConfirmRemoveID = d.DeviceID
+						}
+					}
 				})
 			}
 		})

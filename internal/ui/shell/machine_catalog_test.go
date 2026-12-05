@@ -1,0 +1,48 @@
+package shell
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/sidebar"
+)
+
+func TestMachineCatalogRefreshPreservesOfflineSpacesAndActiveOwnership(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.client = &orcarpc.Client{}
+	app.ListRemoteServers = func(context.Context) ([]orcarpc.SavedRemoteSummary, error) {
+		return []orcarpc.SavedRemoteSummary{{ID: "studio", Name: "Studio"}}, nil
+	}
+	offline := false
+	app.LoadMachineCatalog = func(_ context.Context, id string) (sidebar.MachineCatalog, error) {
+		if id != "studio" {
+			t.Error("a passive probe must not replace the active catalog")
+			return sidebar.MachineCatalog{}, errors.New("wrong machine")
+		}
+		if offline {
+			return sidebar.MachineCatalog{}, errors.New("offline")
+		}
+		return sidebar.MachineCatalog{Projects: []state.Project{{ID: "repo", Name: "Studio project"}}, Spaces: []state.Worktree{{ID: "space", RepoID: "repo", Name: "Studio space"}}}, nil
+	}
+	snap := state.Snapshot{Runtime: state.RuntimeStatus{Connected: true}, Projects: []state.Project{{ID: "repo", Name: "Local project"}}}
+	app.refreshMachineCatalogs(t.Context())
+	machines := app.machineCatalogsForSidebar(snap)
+	if len(machines) != 2 || !machines[0].Active || machines[0].Projects[0].Name != "Local project" || machines[1].Active || len(machines[1].Spaces) != 1 {
+		t.Fatalf("incorrect independent machine catalogs: %+v", machines)
+	}
+	offline = true
+	app.refreshMachineCatalogs(t.Context())
+	machines = app.machineCatalogsForSidebar(snap)
+	if machines[1].Status != "Offline" || len(machines[1].Spaces) != 1 || machines[1].Spaces[0].Name != "Studio space" {
+		t.Fatalf("offline refresh dropped the last known catalog: %+v", machines[1])
+	}
+	var machineID, spaceID string
+	app.OnActivateMachine = func(machine, space string, _ *state.Project) { machineID, spaceID = machine, space }
+	app.selectMachineSpace("studio", machines[1].Spaces[0])
+	if machineID != "studio" || spaceID != "space" {
+		t.Fatalf("Space activation targeted the wrong machine: %q %q", machineID, spaceID)
+	}
+}
