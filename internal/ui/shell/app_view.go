@@ -312,7 +312,7 @@ func (a *App) View(c *ui.Context) {
 			a.renderRightChromeAndSheet(c, snap, pal)
 		} else {
 			c.Key("gorca-main-hsplit")
-			sp := ui.Split(c, &a.Layout.SidebarWidth,
+			sp := pal.PaneSplitFlush(c, ui.Split, &a.Layout.SidebarWidth,
 				func() {
 					sidebar.Render(c, a.Sidebar, snap, &a.Layout.SidebarSplitY, false, a.sidebarCallbacks(snap, pal))
 				},
@@ -501,7 +501,7 @@ func (a *App) renderRightChromeAndSheet(c *ui.Context, snap state.Snapshot, p th
 
 			if a.Layout.RightPanelVisible {
 				c.Key("gorca-right-hsplit")
-				sp := ui.SplitPercent(c, &a.Layout.RightPanelSplit,
+				sp := p.PaneSplit(c, ui.SplitPercent, &a.Layout.RightPanelSplit,
 					func() { a.renderWorkbench(c, snap, p) },
 					func() { a.renderRightPanel(c, snap, p) },
 				).SplitLimits(ui.SplitLimits{FirstMin: 360, SecondMin: 240}).Fill()

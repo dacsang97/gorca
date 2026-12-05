@@ -325,6 +325,46 @@ func buildUITheme(p Palette, fontSize float32) *ui.Theme {
 	return t
 }
 
+// PaneSplit renders a MyGo split whose divider keeps its border color on hover
+// and drag, matching Herdr's chrome dividers. MyGo paints both states with the
+// theme Accent, which is the near-black solid control color here, so the
+// divider builds against a copy of the theme with Accent pinned to Border;
+// each pane keeps the real theme.
+func (p Palette) PaneSplit(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
+	return p.themedSplit(c, build, size, first, second, c.Theme().Border)
+}
+
+// PaneSplitFlush is PaneSplit for flush splits (SplitGap(0)) that paint no
+// divider line at all: the accent is transparent, so neither hover nor drag
+// draws the streak MyGo would otherwise paint inside the grip.
+func (p Palette) PaneSplitFlush(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
+	return p.themedSplit(c, build, size, first, second, ui.Transparent)
+}
+
+// PaneSplitAccent is PaneSplit with a muted accent on the hovered or dragged
+// divider, matching Herdr's sidebar-lists divider (hover/active: accent).
+func (p Palette) PaneSplitAccent(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
+	return p.themedSplit(c, build, size, first, second, p.Accent.Alpha(0.45))
+}
+
+func (p Palette) themedSplit(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func(), dividerAccent ui.Color) ui.Element {
+	base := c.Theme()
+	divider := *base
+	// MyGo uses Accent for both the hovered and dragged line.
+	divider.Accent = dividerAccent
+	c.SetTheme(&divider)
+	defer c.SetTheme(base)
+
+	pane := func(render func()) func() {
+		return func() {
+			c.SetTheme(base)
+			defer c.SetTheme(&divider)
+			render()
+		}
+	}
+	return build(c, size, pane(first), pane(second))
+}
+
 // UITheme returns the matching MyGo *ui.Theme so built-in widgets
 // (Command Palette, Editor, DiffView, Toast, Menus, Scrollbars) strictly follow GOrca's tokens.
 func (p Palette) UITheme() *ui.Theme {

@@ -96,7 +96,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 
 		// 3. Vertically split Spaces & Agents lists
 		c.Key("gorca-sidebar-split")
-		sp := ui.SplitVertical(c, splitY,
+		sp := p.PaneSplit(c, ui.SplitVertical, splitY,
 			func() { renderProjectsSection(c, s, snap, cb) },
 			func() { renderAgentsSection(c, s, snap, cb) },
 		).SplitLimits(ui.SplitLimits{FirstMin: 120, SecondMin: 110}).FillWidth().Grow(1).MinHeight(0).Clip()

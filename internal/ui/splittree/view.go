@@ -57,18 +57,14 @@ func renderNode(c *ui.Context, layout *Layout, node *Node, cb RenderCallbacks) {
 	}
 	node.Percent = ClampPercent(node.Percent)
 	c.Key(node.ID)
-	var sp ui.Element
+	build := ui.SplitPercent
 	if node.Axis == AxisVertical {
-		sp = ui.SplitVerticalPercent(c, &node.Percent,
-			func() { renderNode(c, layout, node.First, cb) },
-			func() { renderNode(c, layout, node.Second, cb) },
-		)
-	} else {
-		sp = ui.SplitPercent(c, &node.Percent,
-			func() { renderNode(c, layout, node.First, cb) },
-			func() { renderNode(c, layout, node.Second, cb) },
-		)
+		build = ui.SplitVerticalPercent
 	}
+	sp := cb.Palette.PaneSplitAccent(c, build, &node.Percent,
+		func() { renderNode(c, layout, node.First, cb) },
+		func() { renderNode(c, layout, node.Second, cb) },
+	)
 	sp.SplitLimits(ui.SplitLimits{FirstMin: 120, SecondMin: 120}).SplitReset(DefaultPercent).Fill()
 	type resizeState struct{ held, dirty bool }
 	resize := ui.Local(sp, resizeState{}, func() resizeState { return resizeState{} })
