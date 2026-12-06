@@ -2,6 +2,7 @@ package uikit
 
 import (
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -96,4 +97,37 @@ func TestUIKitPrimitivesRenderAndInteractInDarkAndLight(t *testing.T) {
 			t.Fatalf("modal close button failed (dark=%v): err=%v open=%v closed=%v", pal.IsDark, err, modalOpen, closed)
 		}
 	}
+}
+
+func TestCheckedCheckboxKeepsDarkSurfaceWithoutHover(t *testing.T) {
+	const label = "Transfer Mobile & Remote Server pairings to GOrca"
+	p := theme.Dark
+	checked := true
+	tester := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(p.UITheme())
+		ui.Column(c).Fill().Padding(10).Background(p.BgSurface).Children(func() {
+			Checkbox(c, &checked, label, false, p)
+		})
+	}, 480, 120)
+	assertReadable := func(phase string) ui.Rect {
+		t.Helper()
+		control, ok := tester.AccessByRole(ui.RoleCheckBox, label)
+		if !ok || !control.Checked || control.Offscreen {
+			t.Fatalf("%s: checked handoff checkbox not exposed: %+v", phase, control)
+		}
+		b := control.Bounds
+		// Sample the middle of the row, away from the checkmark and label.
+		pixel := tester.Image().RGBAAt(int(b.X+b.W-20), int(b.Y+b.H/2))
+		if pixel.R > 80 || pixel.G > 80 || pixel.B > 80 {
+			t.Fatalf("%s: checked row painted a light background beneath light text: %v", phase, pixel)
+		}
+		return b
+	}
+	b := assertReadable("rest")
+	tester.Move(b.X+b.W-20, b.Y+b.H/2)
+	tester.Advance(time.Second)
+	assertReadable("hover")
+	tester.Move(0, 0)
+	tester.Advance(time.Second)
+	assertReadable("after hover")
 }

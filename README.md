@@ -37,6 +37,8 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 
 Open **Settings** with the sidebar gear, the **Open Settings** command, **GOrca → Settings…** on macOS, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
 
+Check for desktop app updates in **Settings → Updates** or **GOrca → Check for Updates…** on macOS. Runtime helper updates are separate, under **Settings → Runtime**.
+
 Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, or to split the pane. The menu also suggests installed agent CLIs detected on the workspace runtime host; select one to launch its terminal interface. Switch profiles in **Settings → Profiles**.
 
 ### Run in Development
@@ -104,6 +106,8 @@ Enable opt-in terminal status and prompt-derived conversation titles in **Settin
 - **Clean disable & coexistence:** Disabling revokes live pane capabilities immediately and removes only unmodified GOrca-owned artifacts (`~/.gorca/agent-hooks/`, `gorca-agent-status.ts` under `~/.pi/agent/extensions/` and `~/.omp/agent/extensions/`, and GOrca hook entries in `~/.claude/settings.json` and `~/.codex/hooks.json`), preserving user edits and any existing Orca hooks.
 
 ## Switching from Orca
+
+On first launch, quit Orca and choose **Check & import** if GOrca still shows it running. Choose **Start fresh** to use an empty GOrca profile without changing Orca. Transferring existing Mobile and Remote Server pairings is optional and requires closing active Orca terminals.
 
 - **Does GOrca touch my existing Orca installation?**
   No. GOrca stores its state in a separate profile directory and reads your existing Orca profile read-only during preview. If you opt in to paired Mobile & Remote Server continuity handoff, GOrca seals a verified rollback snapshot first.

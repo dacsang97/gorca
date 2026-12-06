@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -171,6 +172,7 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 		a.agentInventory = nil
 		a.localHookTitles = nil
 		a.sleepingWorkspaces = nil
+		a.Migration = &MigrationModalState{ActiveProfileID: a.Migration.ActiveProfileID}
 	}
 	a.client = c
 	a.mu.Unlock()
@@ -281,6 +283,9 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 	if mods&ui.Cmd == 0 {
 		return false
 	}
+	if a.migrationRequired() {
+		return false
+	}
 	snap := a.Store.Snapshot()
 	shift := mods&ui.Shift != 0
 	switch key {
@@ -342,6 +347,10 @@ func (a *App) View(c *ui.Context) {
 	pal := a.palette()
 	c.SetTheme(pal.UITheme())
 
+	if a.migrationRequired() {
+		a.renderMigrationModal(c, pal)
+		return
+	}
 	a.handleGlobalShortcuts(c, snap)
 
 	ui.Row(c).Fill().Background(pal.BgChrome).Children(func() {
@@ -1398,6 +1407,9 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 // --- Async RPC Actions (never block UI goroutine) ---
 
 func (a *App) triggerBrowseProjectFolder() {
+	if a.migrationRequired() {
+		return
+	}
 	cl := a.Client()
 	if a.BrowseFolder == nil || (cl != nil && cl.Local == nil) {
 		a.AddPathModalOpen = true
@@ -1825,6 +1837,9 @@ func (a *App) splitFocusedPane(axis splittree.Axis, wtID string) {
 }
 
 func (a *App) createTerminalTabAsync(paneID, wtID string) {
+	if a.migrationRequired() {
+		return
+	}
 	go func() {
 		cl := a.Client()
 		if cl == nil {
@@ -1844,6 +1859,16 @@ func (a *App) createTerminalTabAsync(paneID, wtID string) {
 		params := orcarpc.TerminalCreateParams{}
 		if wtID != "" {
 			params.Worktree = wtID
+		} else if cl.Local != nil {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				a.PostToast("Could not open a terminal in your home folder: " + err.Error())
+				return
+			}
+			params.Cwd = home
+		} else {
+			a.PostToast("Open a workspace on this machine before creating a terminal")
+			return
 		}
 		info, err := cl.TerminalCreate(context.Background(), params)
 		if err != nil {

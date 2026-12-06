@@ -41,6 +41,7 @@ var extensionPermissionTable = map[string]methodPermission{
 	"profile.discoverRoots":   permPairingAdmin,
 	"profile.previewImport":   permPairingAdmin,
 	"profile.runImport":       permPairingAdmin,
+	"profile.startFresh":      permPairingAdmin,
 	"profile.rollbackCutover": permPairingAdmin,
 	"profile.list":            permWorkspace,
 	"profile.setActive":       permPairingAdmin,
@@ -79,7 +80,7 @@ func authorizeCallerForMethod(principal *paired.Principal, method string) *orcar
 	if principal == nil {
 		return nil
 	}
-	if strings.HasPrefix(method, "gorca.agentHooks.") || strings.HasPrefix(method, "gorca.tailnet.") {
+	if method == "profile.startFresh" || strings.HasPrefix(method, "gorca.agentHooks.") || strings.HasPrefix(method, "gorca.tailnet.") {
 		return rpcError("forbidden", fmt.Sprintf("Method '%s' is restricted to the local owner socket", method))
 	}
 	perm := permissionForMethod(method)

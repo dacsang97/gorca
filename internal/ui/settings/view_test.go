@@ -477,3 +477,20 @@ func TestSettingsSearchOpensRelevantPageWithoutChangingSettings(t *testing.T) {
 		t.Fatalf("Enter should open Runtime without modifying preferences: %v", tester.Texts())
 	}
 }
+
+func TestAppUpdatesAreDiscoverableSeparatelyFromHelpers(t *testing.T) {
+	s := NewState()
+	var checks int
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{}, theme.Dark, Callbacks{OnCheckAppUpdates: func() { checks++ }})
+	}, 820, 620)
+	if err := tester.Click("Updates"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.HasText("App updates") || tester.HasText("Runtime Helpers") {
+		t.Fatalf("Updates must show the desktop update action, not helper maintenance: %v", tester.Texts())
+	}
+	if err := tester.Click("Check for Updates…"); err != nil || checks != 1 {
+		t.Fatalf("manual app update check: calls=%d, err=%v", checks, err)
+	}
+}

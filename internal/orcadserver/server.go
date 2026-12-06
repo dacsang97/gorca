@@ -766,7 +766,7 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		return out, rpcErr
 	}
 	switch req.Method {
-	case "profile.discoverRoots", "profile.previewImport", "profile.runImport", "profile.list", "profile.setActive":
+	case "profile.discoverRoots", "profile.previewImport", "profile.runImport", "profile.startFresh", "profile.list", "profile.setActive":
 		return s.catalog.dispatchProfile(ctx, req)
 	case "settings.get", "settings.update":
 		return s.catalog.dispatchSettings(ctx, req)

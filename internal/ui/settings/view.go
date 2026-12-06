@@ -23,6 +23,7 @@ const (
 	TabKeybindings
 	TabRuntime
 	TabProfiles
+	TabUpdates
 )
 
 type HelperStatus struct {
@@ -111,6 +112,7 @@ type Callbacks struct {
 	OnTailnetSignOut    func()
 	OnConfigureTailnet  func(orcarpc.TailnetSettingsPatch)
 	OnHelperAction      func(action string)
+	OnCheckAppUpdates   func()
 }
 
 func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {

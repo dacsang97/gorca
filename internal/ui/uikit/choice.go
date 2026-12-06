@@ -106,7 +106,7 @@ func Switch(c *ui.Context, on *bool, p theme.Palette, props SwitchProps) bool {
 // Checkbox renders a crisp accessible vector checkbox + clickable label row.
 func Checkbox(c *ui.Context, checked *bool, label string, disabled bool, p theme.Palette) bool {
 	b := ui.ButtonBase(c).FillWidth().PaddingX(10).PaddingY(8).Radius(theme.RadiusMD).
-		Label(label).Selected(*checked).Disabled(disabled).Transition(theme.ButtonTransition)
+		Role(ui.RoleCheckBox).Label(label).Checked(*checked).Disabled(disabled).Transition(theme.ButtonTransition)
 	if disabled {
 		b.Opacity(0.5).Cursor(ui.CursorNotAllowed)
 	} else {
@@ -128,7 +128,7 @@ func Checkbox(c *ui.Context, checked *bool, label string, disabled bool, p theme
 			} else {
 				box.Background(p.BgSurface).Border(1, p.BorderStrong)
 			}
-			ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextPrimary).Grow(1).Wrap()
+			ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextPrimary).Grow(1).MinWidth(0).Wrap()
 		})
 	})
 
