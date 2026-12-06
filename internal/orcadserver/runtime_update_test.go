@@ -68,7 +68,7 @@ func TestRuntimeUpdateAcknowledgedBeforeIdleShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close()
-	var forged = *meta
+	forged := *meta
 	forged.AuthToken = "invalid"
 	unauthenticated, err := orcarpc.NewLocalClientFromMetadata(&forged)
 	if err != nil {

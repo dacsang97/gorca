@@ -168,6 +168,7 @@ VALUES(?,?,1,?,1,?) ON CONFLICT(domain) DO UPDATE SET payload=excluded.payload,r
 		t.Fatal(err)
 	}
 }
+
 func fixtureHash(payload string) string {
 	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:])

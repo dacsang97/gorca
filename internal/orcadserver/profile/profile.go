@@ -439,6 +439,7 @@ func validateDatabase(ctx context.Context, tx *sql.Tx, profileID string) error {
 	}
 	return nil
 }
+
 func validateColumns(ctx context.Context, tx *sql.Tx, table string, expected map[string]columnSpec) error {
 	rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
 	if err != nil {
@@ -797,21 +798,25 @@ func requiredString(raw map[string]json.RawMessage, key, domain string) (string,
 	}
 	return value, nil
 }
+
 func stringValue(raw map[string]json.RawMessage, key string) string {
 	var v string
 	_ = json.Unmarshal(raw[key], &v)
 	return v
 }
+
 func intValue(raw map[string]json.RawMessage, key string) int64 {
 	var v int64
 	_ = json.Unmarshal(raw[key], &v)
 	return v
 }
+
 func boolValue(raw map[string]json.RawMessage, key string) bool {
 	var v bool
 	_ = json.Unmarshal(raw[key], &v)
 	return v
 }
+
 func stringPtr(raw map[string]json.RawMessage, key string) *string {
 	var v string
 	if b, ok := raw[key]; ok && string(b) != "null" && json.Unmarshal(b, &v) == nil {
@@ -819,6 +824,7 @@ func stringPtr(raw map[string]json.RawMessage, key string) *string {
 	}
 	return nil
 }
+
 func intPtr(raw map[string]json.RawMessage, key string) *int64 {
 	var v int64
 	if b, ok := raw[key]; ok && string(b) != "null" && json.Unmarshal(b, &v) == nil {
@@ -826,6 +832,7 @@ func intPtr(raw map[string]json.RawMessage, key string) *int64 {
 	}
 	return nil
 }
+
 func boolPtr(raw map[string]json.RawMessage, key string) *bool {
 	var v bool
 	if b, ok := raw[key]; ok && string(b) != "null" && json.Unmarshal(b, &v) == nil {
@@ -833,11 +840,13 @@ func boolPtr(raw map[string]json.RawMessage, key string) *bool {
 	}
 	return nil
 }
+
 func stringsValue(raw map[string]json.RawMessage, key string) []string {
 	var v []string
 	_ = json.Unmarshal(raw[key], &v)
 	return v
 }
+
 func projected(raw map[string]json.RawMessage, keys ...string) json.RawMessage {
 	m := make(map[string]json.RawMessage)
 	for _, k := range keys {
@@ -862,6 +871,7 @@ func projectRepo(raw map[string]json.RawMessage) (Repo, error) {
 	r.Payload = projected(raw, "id", "path", "displayName", "badgeColor", "addedAt", "kind", "connectionId", "executionHostId", "worktreeBasePath", "projectGroupId", "projectGroupOrder", "hiddenAt")
 	return r, nil
 }
+
 func projectProject(raw map[string]json.RawMessage) (Project, error) {
 	id, e := requiredString(raw, "id", "projects")
 	if e != nil {
@@ -871,6 +881,7 @@ func projectProject(raw map[string]json.RawMessage) (Project, error) {
 	r.Payload = projected(raw, "id", "displayName", "badgeColor", "kind", "sourceRepoIds", "createdAt", "updatedAt")
 	return r, nil
 }
+
 func projectHostSetup(raw map[string]json.RawMessage) (ProjectHostSetup, error) {
 	id, e := requiredString(raw, "id", "projectHostSetups")
 	if e != nil {
@@ -880,6 +891,7 @@ func projectHostSetup(raw map[string]json.RawMessage) (ProjectHostSetup, error) 
 	r.Payload = projected(raw, "id", "projectId", "hostId", "repoId", "path", "displayName", "kind", "connectionId", "executionHostId", "worktreeBasePath", "setupState", "setupMethod", "createdAt", "updatedAt")
 	return r, nil
 }
+
 func projectGroup(raw map[string]json.RawMessage) (ProjectGroup, error) {
 	id, e := requiredString(raw, "id", "projectGroups")
 	if e != nil {
@@ -889,6 +901,7 @@ func projectGroup(raw map[string]json.RawMessage) (ProjectGroup, error) {
 	r.Payload = projected(raw, "id", "name", "parentPath", "connectionId", "executionHostId", "parentGroupId", "createdFrom", "tabOrder", "rootProjectOrder", "isCollapsed", "color", "createdAt", "updatedAt")
 	return r, nil
 }
+
 func projectFolder(raw map[string]json.RawMessage) (FolderWorkspace, error) {
 	id, e := requiredString(raw, "id", "folderWorkspaces")
 	if e != nil {
@@ -898,11 +911,13 @@ func projectFolder(raw map[string]json.RawMessage) (FolderWorkspace, error) {
 	r.Payload = projected(raw, "id", "projectGroupId", "name", "folderPath", "connectionId", "executionHostId", "comment", "isArchived", "isUnread", "isPinned", "sortOrder", "manualOrder", "lastActivityAt", "createdAt", "updatedAt")
 	return r, nil
 }
+
 func projectWorktreeMeta(raw map[string]json.RawMessage) (WorktreeMeta, error) {
 	r := WorktreeMeta{InstanceID: stringPtr(raw, "instanceId"), ProjectID: stringPtr(raw, "projectId"), HostID: stringPtr(raw, "hostId"), ProjectHostSetupID: stringPtr(raw, "projectHostSetupId"), DisplayName: stringValue(raw, "displayName"), DisplayNameIsPinned: boolPtr(raw, "displayNameIsPinned"), Comment: stringValue(raw, "comment"), IsArchived: boolValue(raw, "isArchived"), IsUnread: boolValue(raw, "isUnread"), IsPinned: boolValue(raw, "isPinned"), SortOrder: intValue(raw, "sortOrder"), ManualOrder: intPtr(raw, "manualOrder"), LastActivityAt: intPtr(raw, "lastActivityAt"), CreatedAt: intPtr(raw, "createdAt"), OrcaCreatedAt: intPtr(raw, "orcaCreatedAt"), OrcaCreationSource: stringPtr(raw, "orcaCreationSource"), WorkspaceStatus: stringPtr(raw, "workspaceStatus"), PriorWorktreeIDs: stringsValue(raw, "priorWorktreeIds")}
 	r.Payload = projected(raw, "instanceId", "projectId", "hostId", "projectHostSetupId", "displayName", "displayNameIsPinned", "comment", "isArchived", "isUnread", "isPinned", "sortOrder", "manualOrder", "lastActivityAt", "createdAt", "orcaCreatedAt", "orcaCreationSource", "workspaceStatus", "priorWorktreeIds")
 	return r, nil
 }
+
 func projectSession(payload []byte) (WorkspaceSession, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(payload, &raw); err != nil {

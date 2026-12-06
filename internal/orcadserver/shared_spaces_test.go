@@ -18,7 +18,7 @@ func TestSharedFolderSpaceWithoutGit(t *testing.T) {
 	s, _ := newTestParityServer(t)
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "keep.txt")
-	if err := os.WriteFile(marker, []byte("project data"), 0600); err != nil {
+	if err := os.WriteFile(marker, []byte("project data"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", t.TempDir())
@@ -64,7 +64,7 @@ func TestGitProjectSharedSpaceAndOptionalWorktree(t *testing.T) {
 	}
 	s, _ := newTestParityServer(t)
 	dir := filepath.Join(t.TempDir(), "project")
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	git := func(args ...string) string {

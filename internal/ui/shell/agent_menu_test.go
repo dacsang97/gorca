@@ -31,7 +31,7 @@ func TestNewTabMenuLoadsAgentsAndLaunchesSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	if err := os.Chmod(socket, 0600); err != nil {
+	if err := os.Chmod(socket, 0o600); err != nil {
 		t.Fatal(err)
 	}
 

@@ -98,8 +98,10 @@ func TestProjectTreeMachineCollapseAndSpaceSelection(t *testing.T) {
 		renderProjectsSection(c, s, snap, Callbacks{Palette: theme.Dark, OnSelectWorktree: func(id string) { selected = id }})
 	}, 300, 500)
 	for _, step := range []struct{ click, hidden string }{
-		{"Example Project", "main"}, {"This computer", "Example Project"},
-		{"This computer", "main"}, {"Example Project", ""},
+		{"Example Project", "main"},
+		{"This computer", "Example Project"},
+		{"This computer", "main"},
+		{"Example Project", ""},
 	} {
 		if err := tester.Click(step.click); err != nil {
 			t.Fatal(err)

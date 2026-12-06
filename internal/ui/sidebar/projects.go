@@ -454,7 +454,6 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 						if wt.RolledUrgency != state.UrgencyIdle {
 							ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyColor(wt.RolledUrgency))
 						}
-
 					})
 				})
 				if btn.Clicked() {

@@ -37,7 +37,7 @@ func TestWorkspaceCreateCapability(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Chmod(path, 0600); err != nil {
+			if err := os.Chmod(path, 0o600); err != nil {
 				ln.Close()
 				t.Fatal(err)
 			}

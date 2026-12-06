@@ -76,7 +76,7 @@ func TestDevProfileAddsProjectsWithoutImportingInstalledOrca(t *testing.T) {
 	source := t.TempDir()
 	t.Setenv("ORCA_USER_DATA_PATH", source)
 	t.Setenv("ORCA_USER_DATA", source)
-	if err := os.WriteFile(filepath.Join(source, "orca-data.json"), []byte(`{"schemaVersion":1,"repos":[]}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(source, "orca-data.json"), []byte(`{"schemaVersion":1,"repos":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	project := t.TempDir()

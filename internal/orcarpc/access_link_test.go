@@ -71,11 +71,11 @@ func TestAddRemoteAccessLinkExchangesAndPreservesCatalog(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "orca-environments.json")
 	original := `{"version":1,"futureTop":{"keep":true},"environments":[{"kind":"future","id":"future-id","data":{"preserve":"yes"}}]}`
-	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	side := `{"version":1,"entries":{"future-id":{"kind":"unknown","keep":true}}}`
-	if err := os.WriteFile(filepath.Join(root, "orca-environment-sidecar.json"), []byte(side), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "orca-environment-sidecar.json"), []byte(side), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	link := accessLink(t, "ws"+strings.TrimPrefix(server.URL, "http"), "ticket-secret", base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()), "runtime")
