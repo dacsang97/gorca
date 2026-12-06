@@ -1,6 +1,9 @@
 package main
 
 import (
+	"path/filepath"
+	"runtime"
+
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/egoist/mygo"
 )
@@ -10,7 +13,11 @@ func findGoCompanionBundle() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	bundle, err := orcad.ResolveBundledNativeOrcad(true, resources)
+	dir := "orcad"
+	if runtime.GOOS == "windows" {
+		dir = "orcad-payload"
+	}
+	bundle, err := orcad.VerifyPackagedOrcad(filepath.Join(resources, dir))
 	if err != nil {
 		return "", err
 	}

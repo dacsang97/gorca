@@ -104,7 +104,6 @@ type Supervisor struct {
 	opts SupervisorOptions
 
 	mu       sync.Mutex
-	cmd      *exec.Cmd
 	info     *RuntimeInfo
 	exited   chan error
 	orcadBin string
@@ -268,30 +267,13 @@ func (s *Supervisor) Exited() <-chan error {
 	return s.exited
 }
 
-// Stop detaches the UI supervisor cleanly without killing the detached Go `orcad` daemon
-// (so terminals, paired Remote Desktops, and Mobile clients stay alive when MyGo UI closes).
+// Stop detaches the UI without signaling the runtime or its workers.
 func (s *Supervisor) Stop() error {
 	s.mu.Lock()
-	cmd := s.cmd
-	info := s.info
-	exited := s.exited
-	s.cmd = nil
 	s.info = nil
 	s.exited = nil
 	s.mu.Unlock()
-
-	if cmd == nil || cmd.Process == nil || info == nil || !info.Owned {
-		return nil
-	}
-	_ = signalTerminate(cmd.Process)
-	select {
-	case <-exited:
-		return nil
-	case <-time.After(defaultStopTimeout):
-		_ = cmd.Process.Kill()
-		<-exited
-		return nil
-	}
+	return nil
 }
 
 // buildOrcadEnv propagates BOTH ORCA_USER_DATA and ORCA_USER_DATA_PATH plus ORCA_DISABLE_BROWSER_PROVIDER=1.

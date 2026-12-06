@@ -210,6 +210,7 @@ type NativeOrcadBundle struct {
 	WebClientRoot    string
 	HelperGeneration string
 	Bundled          bool
+	orcadSHA256      string
 }
 
 // VerifyNativeOrcadBundle validates a staged `orcad/` (or `orcad-go/`) directory fail-closed:
@@ -280,6 +281,7 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 		manRaw, manErr = os.ReadFile(filepath.Join(absDir, NativeManifestFileName))
 	}
 	var parsedManifest *NativeOrcadManifest
+	var orcadSHA256 string
 	if manErr != nil {
 		if requireManifest || !errors.Is(manErr, os.ErrNotExist) {
 			return NativeOrcadBundle{}, fmt.Errorf("orcad: read %s: %w", NativeManifestFileName, manErr)
@@ -304,15 +306,24 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 			if lErr != nil {
 				return NativeOrcadBundle{}, fmt.Errorf("orcad: unsafe or missing path %q in %s: %w", relSlash, NativeManifestFileName, lErr)
 			}
-			gotSigSHA, hErr := SignatureInvariantDigestHex(fullPath)
+			data, hErr := readHashableNativeBinary(fullPath)
+			if hErr != nil {
+				return NativeOrcadBundle{}, fmt.Errorf("orcad: verify %s: %w", relSlash, hErr)
+			}
+			gotSigSHA, hErr := SignatureInvariantBytesDigestHex(data)
 			if hErr != nil {
 				return NativeOrcadBundle{}, fmt.Errorf("orcad: verify %s: %w", relSlash, hErr)
 			}
 			wantTrim := strings.TrimSpace(wantSHA)
-			if !strings.EqualFold(gotSigSHA, wantTrim) {
-				// Fallback check against raw whole-file SHA-256 in case an older manifest recorded raw bytes.
-				rawSHA, rErr := fileSHA256Hex(fullPath)
-				if rErr != nil || !strings.EqualFold(rawSHA, wantTrim) {
+			isPackagedOrcad := runtimeOnly && relSlash == reqBins[0]
+			sigMatches := strings.EqualFold(gotSigSHA, wantTrim)
+			if isPackagedOrcad || !sigMatches {
+				sum := sha256.Sum256(data)
+				rawSHA := hex.EncodeToString(sum[:])
+				if isPackagedOrcad {
+					orcadSHA256 = rawSHA
+				}
+				if !sigMatches && !strings.EqualFold(rawSHA, wantTrim) {
 					return NativeOrcadBundle{}, fmt.Errorf("orcad: SHA-256 mismatch for %s (got %s, want %s)", relSlash, gotSigSHA, wantTrim)
 				}
 			}
@@ -322,7 +333,7 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 
 	if runtimeOnly {
 		bin := filepath.Join(absDir, reqBins[0])
-		return NativeOrcadBundle{Dir: absDir, OrcadBinary: bin, OrcaCLIBinary: bin, Bundled: true}, nil
+		return NativeOrcadBundle{Dir: absDir, OrcadBinary: bin, OrcaCLIBinary: bin, Bundled: true, orcadSHA256: orcadSHA256}, nil
 	}
 	webRoot := ""
 	for _, relBase := range []string{"mobile-web", "out/mobile-web"} {

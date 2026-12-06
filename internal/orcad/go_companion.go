@@ -68,6 +68,13 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir string) (*Runtime
 			return nil, err
 		}
 	}
+	if bundle.orcadSHA256 != "" {
+		image, err := stageRuntimeImage(dir, bundle.OrcadBinary, bundle.orcadSHA256)
+		if err != nil {
+			return nil, fmt.Errorf("orcad: stage packaged runtime: %w", err)
+		}
+		bundle.OrcadBinary, bundle.OrcaCLIBinary = image, image
+	}
 	logPath := filepath.Join(dir, "orcad-go.log")
 	logs, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {

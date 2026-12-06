@@ -38,6 +38,9 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 Open **Settings** with the sidebar gear, the **Open Settings** command, **GOrca → Settings…** on macOS, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
 
 Check for desktop app updates in **Settings → Updates** or **GOrca → Check for Updates…** on macOS. Runtime helper updates are separate, under **Settings → Runtime**.
+Desktop updates restart only the GOrca window. Local terminal and agent sessions keep running, and agents on a paired Orca host are not restarted. The local daemon picks up its new build the next time it starts.
+
+On Windows, if you manually configured a program-specific firewall rule for Orcad, it remains in place while that daemon is running. After Orcad switches to a new build, apply the rule to the new runtime executable if paired clients need inbound LAN access.
 
 Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, or to split the pane. The menu also suggests installed agent CLIs detected on the workspace runtime host; select one to launch its terminal interface. Switch profiles in **Settings → Profiles**.
 
