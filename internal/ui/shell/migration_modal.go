@@ -46,9 +46,13 @@ type MigrationModalState struct {
 	Profiles            []orcarpc.ProfileSummaryItem
 	Preview             *orcarpc.MigrationPreviewResult
 	DiscoveredRoots     []orcarpc.DiscoveredRootItem
-	// ImportNoticeShown keeps the "projects came from Orca" notice to once per app session.
-	ImportNoticeShown bool
-	revision          uint64
+	// Reason says why required setup is waiting (an orcarpc.MigrationReason value).
+	Reason string
+	// ImportNoticeShown keeps the "your Orca profile arrived" notice to once per app session.
+	ImportNoticeShown  bool
+	waitingForOrca     bool
+	lastHandoffAttempt time.Time
+	revision           uint64
 }
 
 func (a *App) SetBrowserAdapter(adapter BrowserAdapter) {
@@ -161,11 +165,14 @@ func (a *App) refreshProfilesAndSettings(ctx context.Context, cl *orcarpc.Client
 			}
 			if firstRequired {
 				m.ActionError = plist.MigrationError
+				m.Reason = plist.MigrationReason
+				// The default profile always moves pairings with it, as if Orca itself reopened.
+				m.ConfirmCutover = defaultHandoffReason(m.Reason)
 			}
 			notice := ""
 			if plist.ImportedFromOrca && !m.ImportNoticeShown {
 				m.ImportNoticeShown = true
-				notice = orcaImportNotice(plist.OrcaPairingsAvailable)
+				notice = orcaImportNotice
 			}
 			a.mu.Unlock()
 			if notice != "" {
@@ -173,7 +180,11 @@ func (a *App) refreshProfilesAndSettings(ctx context.Context, cl *orcarpc.Client
 			}
 			a.InvalidateViews()
 			if firstRequired {
-				a.loadMigrationPreview("")
+				if waitingForOrca(m.Reason) {
+					a.startOrcaHandoffWait()
+				} else {
+					a.loadMigrationPreview("")
+				}
 			}
 		} else {
 			a.mu.Unlock()
@@ -221,15 +232,6 @@ func (a *App) persistThemeSettingAsync(mode theme.Mode) {
 			_ = cl.SettingsUpdate(context.Background(), map[string]any{"theme": val, "themeMode": val})
 		}
 	}()
-}
-
-// orcaImportNotice tells the user, once, that their Orca workspace is already here and
-// where to move Orca's pairings if they want paired devices to connect to GOrca.
-func orcaImportNotice(pairingsAvailable bool) string {
-	if pairingsAvailable {
-		return "Your Orca projects and tabs are ready. Orca Mobile pairings stay with Orca until you move them in Settings → Profiles."
-	}
-	return "Your Orca projects and tabs are ready."
 }
 
 // migrationNeedsOrcaClosed reports whether the chosen setup changes Orca itself. Copying the
@@ -327,13 +329,19 @@ func (a *App) runMigration(startFresh bool) {
 		m.Action = ""
 		if err != nil {
 			m.ActionError = err.Error()
+			if hasRPCError {
+				m.Reason = migrationReasonForRPC(rpcErr.Code, m.Reason)
+			}
 			if startFresh && hasRPCError && rpcErr.Code == "method_not_found" {
 				m.NeedsRuntimeRestart = true
 				m.ActionError = "GOrca is connected to an older runtime. Restart Orcad, then choose Start fresh again."
 			}
+			waiting := m.Required && waitingForOrca(m.Reason)
 			a.mu.Unlock()
 			a.InvalidateViews()
-			if hasRPCError && rpcErr.Code == "source_orca_busy" {
+			if waiting {
+				a.startOrcaHandoffWait()
+			} else if hasRPCError && rpcErr.Code == "source_orca_busy" {
 				a.loadMigrationPreview(src)
 			}
 			return
@@ -342,15 +350,19 @@ func (a *App) runMigration(startFresh bool) {
 		m.ActiveProfileID = plist.ActiveProfileID
 		m.Profiles = plist.Profiles
 		m.Required = plist.MigrationRequired
+		m.Reason = ""
 		m.Open = m.Required
 		m.Loading = false
 		m.ConfirmCutover = false
 		m.Preview = nil
 		m.SelectedRoot = ""
 		a.mu.Unlock()
-		if startFresh {
+		switch {
+		case startFresh:
 			a.PostToast("GOrca is ready. Your Orca profile was not changed.")
-		} else {
+		case confirmCutover:
+			a.PostToast(orcaImportNotice)
+		default:
 			a.PostToast("Imported Orca profile into GOrca")
 		}
 		a.RefreshInitialData(context.Background())
@@ -445,20 +457,34 @@ func (a *App) renderMigrationModal(c *ui.Context, p theme.Palette) {
 	details := func() { a.renderMigrationDetails(c, p, m) }
 	actions := func() { a.renderMigrationActions(c, p, m) }
 	if m.Required {
+		heading := "Set up GOrca"
+		intro := "GOrca could not bring your Orca profile over. Try again, or start with an empty profile; neither choice changes Orca."
+		switch {
+		case waitingForOrca(m.Reason):
+			heading, intro = "Quit Orca to finish switching", ""
+			details = func() { a.renderOrcaHandoffWait(c, p, m) }
+			actions = nil
+		case m.Reason == orcarpc.MigrationReasonChooseSource:
+			heading = "Choose your Orca data"
+			intro = "GOrca found more than one Orca data folder. Pick the one to move into GOrca."
+		}
 		ui.Column(c).Fill().Padding(20).Background(p.BgChrome).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 			ui.Column(c).Width(560).MaxWidthPercent(100).MaxHeightPercent(100).MinHeight(0).
-				Role(ui.RoleDialog).Label(title).Background(p.BgElevated).Border(1, p.BorderSubtle).Radius(theme.RadiusLG).Clip().Children(func() {
+				Role(ui.RoleDialog).Label(heading).Background(p.BgElevated).Border(1, p.BorderSubtle).Radius(theme.RadiusLG).Clip().Children(func() {
 				ui.Column(c).FillWidth().Padding(16, 18).Gap(5).Shrink(0).Children(func() {
-					ui.Text(c, "Set up GOrca").FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
-					ui.Text(c, "Choose the Orca data to bring over, or start with an empty profile. Orca can stay open, and neither choice changes it.").
-						FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
+					ui.Text(c, heading).FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+					if intro != "" {
+						ui.Text(c, intro).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
+					}
 				})
 				theme.HDivider(c, p.BorderSubtle)
 				ui.Scroll(c).FillWidth().Shrink(1).MinHeight(0).Children(func() {
 					ui.Column(c).FillWidth().Padding(16, 18).Gap(12).Children(details)
 				})
-				theme.HDivider(c, p.BorderSubtle)
-				ui.Column(c).FillWidth().Padding(12, 18).Shrink(0).Children(actions)
+				if actions != nil {
+					theme.HDivider(c, p.BorderSubtle)
+					ui.Column(c).FillWidth().Padding(12, 18).Shrink(0).Children(actions)
+				}
 			})
 		})
 		return

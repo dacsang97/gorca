@@ -111,14 +111,14 @@ Enable opt-in terminal status and prompt-derived conversation titles in **Settin
 
 ## Switching from Orca
 
-On first launch, GOrca copies your Orca projects, workspaces, and tabs automatically. Orca can stay open, and nothing in Orca changes. GOrca asks you to choose only when it finds more than one Orca data folder or cannot read one; then you can pick a folder or choose **Start fresh**.
+On first launch, GOrca takes over your Orca profile without asking, as if Orca itself reopened: projects, workspaces, tabs, saved Remote Servers, and Orca Mobile pairings. Paired devices reconnect to GOrca without pairing again. Taking over the pairings needs Orca closed, so if Orca is still running GOrca shows **Quit Orca to finish switching** and continues automatically once Orca and its terminals have quit. GOrca asks you to choose only when it finds more than one Orca data folder, and offers **Start fresh** only if it cannot read Orca's data.
 
-Mobile and Remote Server pairings stay with Orca until you move them. To move them, open **Settings → Profiles → Import from Orca**, tick **Transfer Mobile & Remote Server pairings to GOrca**, and import. This one step needs Orca and its terminals closed. Re-importing replaces GOrca's current profile data with a fresh copy from Orca.
+To copy Orca's projects again later, open **Settings → Profiles → Import from Orca**. That re-import works while Orca is open; ticking **Transfer Mobile & Remote Server pairings to GOrca** needs Orca closed. Re-importing replaces GOrca's current profile data.
 
 - **Does GOrca touch my existing Orca installation?**
-  Copying the workspace does not. GOrca stores its state in a separate profile directory and reads your Orca profile read-only. If you move pairings, GOrca seals a verified rollback snapshot first.
+  GOrca stores its state in a separate profile directory and reads your Orca workspace read-only. Taking over the pairings moves Orca's host identity to GOrca, after sealing a verified rollback snapshot.
 - **Do I need to re-pair Orca Mobile or Remote Servers?**
-  Not if you move the pairings. The move transfers your host E2EE identity, paired device registry, and saved outgoing server credentials so existing devices reconnect to GOrca automatically. Until then they keep connecting to Orca.
+  No. The takeover transfers your host E2EE identity, paired device registry, and saved outgoing server credentials so existing devices reconnect to GOrca automatically.
 
 ## Credits & Prior Art
 

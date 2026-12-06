@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -198,13 +197,6 @@ func hasProfileAuthorityInRoot(root string) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-// HasTransferablePairings reports whether the Orca root still holds a host identity or paired
-// devices that a pairing handoff could move to GOrca. It only checks for the files.
-func HasTransferablePairings(sourceRoot string) bool {
-	return fileExistsRegular(filepath.Join(sourceRoot, paired.KeypairFileName)) ||
-		fileExistsRegular(filepath.Join(sourceRoot, paired.DevicesFileName))
 }
 
 // PreviewSourceRoot inspects sourceRoot read-only and builds a complete MigrationPreview without secret values.

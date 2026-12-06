@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,11 +28,12 @@ type catalogState struct {
 	defaultSource     string
 	migrationRequired bool
 	migrationErr      string
-	// importedFromOrca is set when this runtime copied the Orca workspace at startup,
-	// so the desktop can tell the user where their projects came from.
-	importedFromOrca      bool
-	orcaPairingsAvailable bool
-	onCutoverImported     func()
+	// migrationReason tells the desktop why setup is waiting, so it can show the matching screen.
+	migrationReason string
+	// importedFromOrca is set when this runtime moved the Orca profile in at startup,
+	// so the desktop can tell the user their Orca setup arrived.
+	importedFromOrca  bool
+	onCutoverImported func()
 }
 
 type catalog struct {
@@ -80,6 +82,7 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, opt
 			if opts.AllowDeferredImport {
 				st.migrationRequired = true
 				st.migrationErr = profile.ErrAmbiguousSourceRoot.Error()
+				st.migrationReason = orcarpc.MigrationReasonChooseSource
 				return catalog{state: st}, nil
 			}
 			return catalog{}, profile.ErrAmbiguousSourceRoot
@@ -103,10 +106,12 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, opt
 		return catalog{state: st}, nil
 	}
 
-	// GOrca replaces Orca, so first launch copies the Orca workspace without asking. The copy reads Orca's
-	// databases read-only and can run while Orca is open. Only the pairing handoff (`ConfirmCutover`) changes
-	// Orca's identity, so only it takes the exclusive maintenance fence that requires Orca to be closed.
-	// Without the handoff GOrca gets its own host identity; Orca keeps its pairings until the user moves them.
+	// GOrca replaces Orca, so the default profile moves the whole Orca profile in without asking, including
+	// Mobile and Remote Server pairings, as if Orca itself were reopening. Moving pairings rotates Orca's
+	// identity, so it needs Orca closed; while Orca runs, setup waits and the desktop asks the user to quit it.
+	if defaultOrcaHandoff(opts, source) {
+		confirmCutover = true
+	}
 	_, err := profile.ImportFromOrcaSource(ctx, profile.ImportOptions{
 		SourceRoot:            resolvedSource,
 		CandidateRoot:         candidateRoot,
@@ -117,6 +122,7 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, opt
 		if opts.AllowDeferredImport {
 			st.migrationRequired = true
 			st.migrationErr = err.Error()
+			st.migrationReason = migrationReasonFor(err)
 			return catalog{state: st}, nil
 		}
 		return catalog{}, err
@@ -127,8 +133,30 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, opt
 	}
 	st.store = store
 	st.importedFromOrca = true
-	st.orcaPairingsAvailable = !confirmCutover && profile.HasTransferablePairings(resolvedSource)
 	return catalog{state: st}, nil
+}
+
+// defaultOrcaHandoff reports whether this launch opens the default packaged profile, which takes over
+// the installed Orca completely. Dev profiles, dev snapshots, and explicit `-import-orca` sources keep
+// their own flags.
+func defaultOrcaHandoff(opts RunOptions, explicitSource string) bool {
+	return opts.AllowDeferredImport && !opts.InitEmptyDevProfile && !opts.ParallelDevSnapshot &&
+		strings.TrimSpace(explicitSource) == ""
+}
+
+// migrationReasonFor maps an import failure to the setup screen the desktop should show.
+func migrationReasonFor(err error) string {
+	var blockerErr *profile.BlockerError
+	switch {
+	case errors.As(err, &blockerErr):
+		return orcarpc.MigrationReasonOrcaRunning
+	case errors.Is(err, profile.ErrSourcePtyBusy):
+		return orcarpc.MigrationReasonOrcaTerminalsBusy
+	case errors.Is(err, profile.ErrAmbiguousSourceRoot):
+		return orcarpc.MigrationReasonChooseSource
+	default:
+		return orcarpc.MigrationReasonFailed
+	}
 }
 
 func initFreshEmptyCandidateStore(ctx context.Context, candidateRoot string) error {

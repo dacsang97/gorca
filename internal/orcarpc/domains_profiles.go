@@ -16,13 +16,24 @@ type ProfileListResult struct {
 	ActiveProfileID   string `json:"activeProfileId"`
 	MigrationRequired bool   `json:"migrationRequired"`
 	MigrationError    string `json:"migrationError,omitempty"`
-	// ImportedFromOrca reports that the runtime copied the Orca workspace when it started.
-	ImportedFromOrca bool `json:"importedFromOrca,omitempty"`
-	// OrcaPairingsAvailable reports that Orca still owns Mobile or Remote Server pairings
-	// that the user can move to GOrca from Settings.
-	OrcaPairingsAvailable bool                 `json:"orcaPairingsAvailable,omitempty"`
-	Profiles              []ProfileSummaryItem `json:"profiles"`
+	// MigrationReason says why setup is waiting: one of the MigrationReason constants.
+	MigrationReason string `json:"migrationReason,omitempty"`
+	// ImportedFromOrca reports that the runtime moved the Orca profile in when it started.
+	ImportedFromOrca bool                 `json:"importedFromOrca,omitempty"`
+	Profiles         []ProfileSummaryItem `json:"profiles"`
 }
+
+// Reasons the default profile is still waiting for setup.
+const (
+	// MigrationReasonOrcaRunning: Orca is open and must quit before its pairings can move.
+	MigrationReasonOrcaRunning = "orca_running"
+	// MigrationReasonOrcaTerminalsBusy: Orca's terminal daemon still runs shells that must close.
+	MigrationReasonOrcaTerminalsBusy = "orca_terminals_busy"
+	// MigrationReasonChooseSource: more than one Orca data folder was found.
+	MigrationReasonChooseSource = "choose_source"
+	// MigrationReasonFailed: Orca's data could not be imported.
+	MigrationReasonFailed = "failed"
+)
 
 type DiscoveredRootItem struct {
 	Path      string `json:"path"`
