@@ -1,7 +1,6 @@
 package orcad
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 )
@@ -19,12 +18,6 @@ func (p *companionProcess) terminate() error {
 	}
 	return signalTerminate(p.proc)
 }
-
-// companionExitError reports the exit code of an orcad that is not our child.
-type companionExitError struct{ code int }
-
-func (e *companionExitError) Error() string { return fmt.Sprintf("exit status %d", e.code) }
-func (e *companionExitError) ExitCode() int { return e.code }
 
 // startChildCompanion starts orcad as a detached child of this process.
 func startChildCompanion(cmd *exec.Cmd) (*companionProcess, error) {

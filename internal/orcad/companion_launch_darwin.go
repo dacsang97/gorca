@@ -179,3 +179,9 @@ func xmlEscape(s string) string {
 	_ = xml.EscapeText(&b, []byte(s))
 	return b.String()
 }
+
+// companionExitError reports the exit code of an orcad that is not our child.
+type companionExitError struct{ code int }
+
+func (e *companionExitError) Error() string { return fmt.Sprintf("exit status %d", e.code) }
+func (e *companionExitError) ExitCode() int { return e.code }
