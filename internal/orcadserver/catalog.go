@@ -27,7 +27,11 @@ type catalogState struct {
 	defaultSource     string
 	migrationRequired bool
 	migrationErr      string
-	onCutoverImported func()
+	// importedFromOrca is set when this runtime copied the Orca workspace at startup,
+	// so the desktop can tell the user where their projects came from.
+	importedFromOrca      bool
+	orcaPairingsAvailable bool
+	onCutoverImported     func()
 }
 
 type catalog struct {
@@ -99,18 +103,14 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, opt
 		return catalog{state: st}, nil
 	}
 
-	// When launched in interactive/supervised deferred mode without an explicit `--import-orca` or `--confirm-cutover`,
-	// NEVER silently auto-commit `ConfirmCutover: false` (which would mint a brand-new host identity and force re-pairing!).
-	// Instead, enter `migrationRequired: true` so the user can review and confirm full continuity cutover via `profile.runImport`!
-	if opts.AllowDeferredImport && !opts.ParallelDevSnapshot && !confirmCutover && strings.TrimSpace(source) == "" {
-		st.migrationRequired = true
-		return catalog{state: st}, nil
-	}
-
+	// GOrca replaces Orca, so first launch copies the Orca workspace without asking. The copy reads Orca's
+	// databases read-only and can run while Orca is open. Only the pairing handoff (`ConfirmCutover`) changes
+	// Orca's identity, so only it takes the exclusive maintenance fence that requires Orca to be closed.
+	// Without the handoff GOrca gets its own host identity; Orca keeps its pairings until the user moves them.
 	_, err := profile.ImportFromOrcaSource(ctx, profile.ImportOptions{
 		SourceRoot:            resolvedSource,
 		CandidateRoot:         candidateRoot,
-		RequireExclusiveFence: !opts.ParallelDevSnapshot,
+		RequireExclusiveFence: confirmCutover,
 		ConfirmCutover:        confirmCutover,
 	})
 	if err != nil {
@@ -126,6 +126,8 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, opt
 		return catalog{}, err
 	}
 	st.store = store
+	st.importedFromOrca = true
+	st.orcaPairingsAvailable = !confirmCutover && profile.HasTransferablePairings(resolvedSource)
 	return catalog{state: st}, nil
 }
 

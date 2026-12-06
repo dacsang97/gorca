@@ -111,12 +111,14 @@ Enable opt-in terminal status and prompt-derived conversation titles in **Settin
 
 ## Switching from Orca
 
-On first launch, quit Orca and choose **Check & import** if GOrca still shows it running. Choose **Start fresh** to use an empty GOrca profile without changing Orca. Transferring existing Mobile and Remote Server pairings is optional and requires closing active Orca terminals.
+On first launch, GOrca copies your Orca projects, workspaces, and tabs automatically. Orca can stay open, and nothing in Orca changes. GOrca asks you to choose only when it finds more than one Orca data folder or cannot read one; then you can pick a folder or choose **Start fresh**.
+
+Mobile and Remote Server pairings stay with Orca until you move them. To move them, open **Settings → Profiles → Import from Orca**, tick **Transfer Mobile & Remote Server pairings to GOrca**, and import. This one step needs Orca and its terminals closed. Re-importing replaces GOrca's current profile data with a fresh copy from Orca.
 
 - **Does GOrca touch my existing Orca installation?**
-  No. GOrca stores its state in a separate profile directory and reads your existing Orca profile read-only during preview. If you opt in to paired Mobile & Remote Server continuity handoff, GOrca seals a verified rollback snapshot first.
+  Copying the workspace does not. GOrca stores its state in a separate profile directory and reads your Orca profile read-only. If you move pairings, GOrca seals a verified rollback snapshot first.
 - **Do I need to re-pair Orca Mobile or Remote Servers?**
-  No. Confirmed cutover transfers your host E2EE identity, paired device registry, and saved outgoing server credentials so existing devices reconnect automatically.
+  Not if you move the pairings. The move transfers your host E2EE identity, paired device registry, and saved outgoing server credentials so existing devices reconnect to GOrca automatically. Until then they keep connecting to Orca.
 
 ## Credits & Prior Art
 

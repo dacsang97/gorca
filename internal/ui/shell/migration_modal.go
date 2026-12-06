@@ -46,7 +46,9 @@ type MigrationModalState struct {
 	Profiles            []orcarpc.ProfileSummaryItem
 	Preview             *orcarpc.MigrationPreviewResult
 	DiscoveredRoots     []orcarpc.DiscoveredRootItem
-	revision            uint64
+	// ImportNoticeShown keeps the "projects came from Orca" notice to once per app session.
+	ImportNoticeShown bool
+	revision          uint64
 }
 
 func (a *App) SetBrowserAdapter(adapter BrowserAdapter) {
@@ -160,7 +162,15 @@ func (a *App) refreshProfilesAndSettings(ctx context.Context, cl *orcarpc.Client
 			if firstRequired {
 				m.ActionError = plist.MigrationError
 			}
+			notice := ""
+			if plist.ImportedFromOrca && !m.ImportNoticeShown {
+				m.ImportNoticeShown = true
+				notice = orcaImportNotice(plist.OrcaPairingsAvailable)
+			}
 			a.mu.Unlock()
+			if notice != "" {
+				a.PostToast(notice)
+			}
 			a.InvalidateViews()
 			if firstRequired {
 				a.loadMigrationPreview("")
@@ -211,6 +221,21 @@ func (a *App) persistThemeSettingAsync(mode theme.Mode) {
 			_ = cl.SettingsUpdate(context.Background(), map[string]any{"theme": val, "themeMode": val})
 		}
 	}()
+}
+
+// orcaImportNotice tells the user, once, that their Orca workspace is already here and
+// where to move Orca's pairings if they want paired devices to connect to GOrca.
+func orcaImportNotice(pairingsAvailable bool) string {
+	if pairingsAvailable {
+		return "Your Orca projects and tabs are ready. Orca Mobile pairings stay with Orca until you move them in Settings → Profiles."
+	}
+	return "Your Orca projects and tabs are ready."
+}
+
+// migrationNeedsOrcaClosed reports whether the chosen setup changes Orca itself. Copying the
+// workspace only reads Orca, so Orca can stay open unless pairings are being moved.
+func migrationNeedsOrcaClosed(m MigrationModalState) bool {
+	return m.ConfirmCutover && m.Preview != nil && len(m.Preview.LiveBlockers) > 0
 }
 
 func (a *App) migrationRequired() bool {
@@ -416,7 +441,7 @@ func (a *App) renderMigrationModal(c *ui.Context, p theme.Palette) {
 	}
 
 	title := "Import Orca Profile"
-	subtitle := "Import Orca projects, workspaces, and tabs into GOrca. This replaces the current GOrca profile data."
+	subtitle := "Copy your Orca projects, workspaces, and tabs into GOrca again. This replaces GOrca's current profile data. Orca can stay open."
 	details := func() { a.renderMigrationDetails(c, p, m) }
 	actions := func() { a.renderMigrationActions(c, p, m) }
 	if m.Required {
@@ -425,7 +450,7 @@ func (a *App) renderMigrationModal(c *ui.Context, p theme.Palette) {
 				Role(ui.RoleDialog).Label(title).Background(p.BgElevated).Border(1, p.BorderSubtle).Radius(theme.RadiusLG).Clip().Children(func() {
 				ui.Column(c).FillWidth().Padding(16, 18).Gap(5).Shrink(0).Children(func() {
 					ui.Text(c, "Set up GOrca").FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
-					ui.Text(c, "Import your Orca profile or start with an empty GOrca profile. Starting fresh leaves Orca unchanged.").
+					ui.Text(c, "Choose the Orca data to bring over, or start with an empty profile. Orca can stay open, and neither choice changes it.").
 						FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 				})
 				theme.HDivider(c, p.BorderSubtle)
@@ -512,14 +537,14 @@ func (a *App) renderMigrationDetails(c *ui.Context, p theme.Palette, m Migration
 		}
 		return
 	}
-	if len(prev.LiveBlockers) > 0 {
+	if migrationNeedsOrcaClosed(m) {
 		lines := make([]string, 0, len(prev.LiveBlockers))
 		for _, b := range prev.LiveBlockers {
 			lines = append(lines, fmt.Sprintf("%s (PID %d on %s)", b.Role, b.PID, b.Host))
 		}
-		uikit.Alert(c, "Quit Orca before importing", p, uikit.AlertProps{
+		uikit.Alert(c, "Quit Orca to move pairings", p, uikit.AlertProps{
 			Tone:        uikit.ToneWarning,
-			Description: "Close the Orca app or stop the listed runtime, then click Check & import. Last check: " + strings.Join(lines, " · "),
+			Description: "Orca is still running. Quit it, then click Check & import, or untick the pairing option to import now. Last check: " + strings.Join(lines, " · "),
 		})
 	}
 	ui.Column(c).FillWidth().Gap(6).Children(func() {
@@ -573,7 +598,7 @@ func (a *App) renderMigrationDetails(c *ui.Context, p theme.Palette, m Migration
 				a.Migration.ConfirmCutover = chk
 				a.mu.Unlock()
 			}
-			ui.Text(c, "Optional. Transfers the existing pairing identity from Orca after sealing a rollback backup. Active Orca terminals must be closed for this step.").
+			ui.Text(c, "Optional. Paired phones and remote servers reconnect to GOrca without pairing again. Needs Orca and its terminals closed; a rollback backup is sealed first.").
 				Padding(0, 10, 6, 10).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 		})
 	}
@@ -582,7 +607,7 @@ func (a *App) renderMigrationDetails(c *ui.Context, p theme.Palette, m Migration
 func (a *App) renderMigrationActions(c *ui.Context, p theme.Palette, m MigrationModalState) {
 	busy := m.Loading || m.Action != ""
 	label := "Import profile"
-	if m.Preview != nil && len(m.Preview.LiveBlockers) > 0 {
+	if migrationNeedsOrcaClosed(m) {
 		label = "Check & import"
 	}
 	if m.Action == "Importing…" {

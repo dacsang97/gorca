@@ -59,60 +59,106 @@ func TestStartupCanRestartAnOlderRuntime(t *testing.T) {
 	}
 }
 
-const migrationSeed = `{"schemaVersion":1,"repos":[]}`
+const (
+	migrationSeed  = `{"schemaVersion":1,"repos":[]}`
+	unreadableSeed = `{"schemaVersion":1,"repos":`
+)
 
-func TestStartupChecksAgainAfterOrcaExits(t *testing.T) {
-	app, _, root, lease := newMigrationFixture(t, "")
+func TestStartupImportsOrcaWhileOrcaRuns(t *testing.T) {
+	app, _, root, lease := newMigrationFixture(t, "", migrationSeed)
+	// Check the notice before rendering: a frame hands pending toasts to the UI.
+	app.mu.RLock()
+	toasts := append([]string(nil), app.pendingToasts...)
+	app.mu.RUnlock()
+	if len(toasts) != 1 || toasts[0] != orcaImportNotice(true) {
+		t.Fatalf("expected one notice pointing to the pairing move, got %q", toasts)
+	}
+	app.refreshProfilesAndSettings(t.Context(), app.Client())
+	app.mu.RLock()
+	repeated := len(app.pendingToasts)
+	app.mu.RUnlock()
+	if repeated != 1 {
+		t.Fatalf("the import notice repeated on refresh: %d toasts", repeated)
+	}
 	tester := ui.NewTester(app.View, 820, 480)
-	if !tester.HasText("Quit Orca before importing") {
-		t.Fatalf("missing live source warning: %v", tester.Texts())
+	tester.Frame()
+	if tester.HasText("Set up GOrca") {
+		t.Fatalf("GOrca asked about importing instead of bringing Orca over: %v", tester.Texts())
+	}
+	commit, err := profile.ReadMigrationCommit(root)
+	if err != nil || commit.CutoverHandedOff {
+		t.Fatalf("startup should copy Orca without moving its pairings: %+v, %v", commit, err)
+	}
+	if err := lease.AssertActive(); err != nil {
+		t.Fatalf("importing disturbed the running Orca: %v", err)
+	}
+	if after, err := os.ReadFile(filepath.Join(os.Getenv("ORCA_USER_DATA_PATH"), "orca-data.json")); err != nil || string(after) != migrationSeed {
+		t.Fatalf("importing changed Orca's data: %v", err)
+	}
+}
+
+func TestReimportAsksToQuitOrcaOnlyToMovePairings(t *testing.T) {
+	app, _, root, lease := newMigrationFixture(t, "", migrationSeed)
+	app.mu.Lock()
+	app.Migration.Open = true
+	app.mu.Unlock()
+	app.loadMigrationPreview("")
+	waitMigration(t, func() bool {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return !app.Migration.Loading && app.Migration.Preview != nil && len(app.Migration.Preview.LiveBlockers) == 1
+	})
+	tester := ui.NewTester(app.View, 820, 600)
+	if tester.HasText("Quit Orca to move pairings") {
+		t.Fatal("copying the workspace must not require quitting Orca")
 	}
 	const handoff = "Transfer Mobile & Remote Server pairings to GOrca"
 	box, ok := tester.AccessByRole(ui.RoleCheckBox, handoff)
 	if !ok || box.Checked {
-		t.Fatalf("source identity transfer must be offered but not preselected: %+v", box)
+		t.Fatalf("pairing transfer must be offered but not preselected: %+v", box)
 	}
-	tester.Key(0, ui.KeyEscape)
-	if !tester.HasText("Set up GOrca") || tester.HasText("New tab") {
-		t.Fatal("Escape bypassed required startup setup")
+	if err := tester.Click(handoff); err != nil {
+		t.Fatal(err)
 	}
-	app.mu.RLock()
-	initialPreview := app.Migration.Preview
-	app.mu.RUnlock()
-	if err := tester.Click("Check & import"); err != nil {
+	tester.Frame()
+	if !tester.HasText("Quit Orca to move pairings") {
+		t.Fatalf("moving pairings while Orca runs must explain why Orca has to quit: %v", tester.Texts())
+	}
+	if _, ok := tester.Access("Check & import"); !ok {
+		t.Fatal("moving pairings while Orca runs should offer Check & import")
+	}
+	if err := tester.Click(handoff); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("Import profile"); err != nil {
 		t.Fatal(err)
 	}
 	waitMigration(t, func() bool {
 		app.mu.RLock()
-		rechecked := app.Migration.Preview != initialPreview
-		app.mu.RUnlock()
-		if !rechecked {
-			return false
+		defer app.mu.RUnlock()
+		if app.Migration.ActionError != "" {
+			t.Fatalf("re-import while Orca runs failed: %s", app.Migration.ActionError)
 		}
-		tester.Frame()
-		btn, ok := tester.Access("Check & import")
-		return tester.HasText("Could not complete setup") && ok && !btn.Disabled
+		return !app.Migration.Open && app.Migration.Action == ""
 	})
-	if profile.HasCommittedMigration(root) {
-		t.Fatal("source writer was bypassed")
+	if commit, err := profile.ReadMigrationCommit(root); err != nil || commit.CutoverHandedOff {
+		t.Fatalf("re-import should not move pairings: %+v, %v", commit, err)
 	}
-	lease.Release()
-	if err := tester.Click("Check & import"); err != nil {
-		t.Fatalf("retry without refreshing: %v", err)
-	}
-	waitForCompletedSetup(t, app)
-	tester.Frame()
-	commit, err := profile.ReadMigrationCommit(root)
-	if err != nil || commit.CutoverHandedOff || tester.HasText("Set up GOrca") {
-		t.Fatalf("import did not open GOrca without transferring identity: %+v, %v", commit, err)
+	if err := lease.AssertActive(); err != nil {
+		t.Fatalf("re-import disturbed the running Orca: %v", err)
 	}
 }
 
 func TestStartupFreshProfileAllowsProjectsAndLocalTerminal(t *testing.T) {
 	ptyBinary := os.Getenv("GORCA_TEST_RUST_PTY_BIN")
-	app, client, _, lease := newMigrationFixture(t, ptyBinary)
-	sourceState := filepath.Join(os.Getenv("ORCA_USER_DATA_PATH"), "orca-data.json")
+	// Orca data GOrca cannot read stops automatic import and leaves the setup choice to the user.
+	app, client, _, lease := newMigrationFixture(t, ptyBinary, unreadableSeed)
 	tester := ui.NewTester(app.View, 820, 480)
+	if !tester.HasText("Set up GOrca") || !tester.HasText("Could not complete setup") {
+		t.Fatalf("an unreadable Orca profile should show setup with the reason: %v", tester.Texts())
+	}
+	sourceState := filepath.Join(os.Getenv("ORCA_USER_DATA_PATH"), "orca-data.json")
 	if err := tester.Click("Start fresh"); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +166,7 @@ func TestStartupFreshProfileAllowsProjectsAndLocalTerminal(t *testing.T) {
 	if err := lease.AssertActive(); err != nil {
 		t.Fatalf("start fresh disturbed the source runtime: %v", err)
 	}
-	if after, err := os.ReadFile(sourceState); err != nil || string(after) != migrationSeed {
+	if after, err := os.ReadFile(sourceState); err != nil || string(after) != unreadableSeed {
 		t.Fatalf("start fresh changed source data: %v", err)
 	}
 	ctx := t.Context()
@@ -168,10 +214,12 @@ func TestStartupFreshProfileAllowsProjectsAndLocalTerminal(t *testing.T) {
 	}
 }
 
-func newMigrationFixture(t *testing.T, ptyBinary string) (*App, *orcarpc.Client, string, *orcad.AccessLease) {
+// newMigrationFixture starts a GOrca runtime on first launch while a simulated Orca keeps running
+// on a source profile seeded with seed.
+func newMigrationFixture(t *testing.T, ptyBinary, seed string) (*App, *orcarpc.Client, string, *orcad.AccessLease) {
 	t.Helper()
 	source := t.TempDir()
-	if err := os.WriteFile(filepath.Join(source, "orca-data.json"), []byte(migrationSeed), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(source, "orca-data.json"), []byte(seed), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := paired.LoadOrCreateHostIdentity(source); err != nil {
@@ -243,7 +291,8 @@ func newMigrationFixture(t *testing.T, ptyBinary string) (*App, *orcarpc.Client,
 	waitMigration(t, func() bool {
 		app.mu.RLock()
 		defer app.mu.RUnlock()
-		return app.Migration.Required && app.Migration.Preview != nil && len(app.Migration.Preview.LiveBlockers) == 1
+		m := app.Migration
+		return !m.Required || (!m.Loading && m.Preview != nil && len(m.Preview.LiveBlockers) == 1)
 	})
 	return app, client, root, lease
 }

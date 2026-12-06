@@ -101,9 +101,11 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 			return nil, rpcError("invalid_argument", "Candidate profile must not overlap source Orca root")
 		}
 		if _, err := profile.ImportFromOrcaSource(ctx, profile.ImportOptions{
-			SourceRoot:            src,
-			CandidateRoot:         c.state.candidateRoot,
-			RequireExclusiveFence: true,
+			SourceRoot:    src,
+			CandidateRoot: c.state.candidateRoot,
+			// Copying the workspace is read-only and works while Orca is open; only the pairing
+			// handoff rotates Orca's identity and therefore needs Orca closed.
+			RequireExclusiveFence: p.ConfirmCutover,
 			ConfirmCutover:        p.ConfirmCutover,
 		}); err != nil {
 			var blockerErr *profile.BlockerError
@@ -175,6 +177,9 @@ func (c catalog) finishProfileSetup(ctx context.Context) (any, *orcarpc.RPCError
 	c.state.store = store
 	c.state.migrationRequired = false
 	c.state.migrationErr = ""
+	// The desktop already reports a manual setup; the startup notice no longer applies.
+	c.state.importedFromOrca = false
+	c.state.orcaPairingsAvailable = false
 	hook := c.state.onCutoverImported
 	c.state.mu.Unlock()
 	if hook != nil {
@@ -241,6 +246,8 @@ func (c catalog) profileListPayload() map[string]any {
 	store := c.state.store
 	migReq := c.state.migrationRequired
 	migErr := c.state.migrationErr
+	imported := c.state.importedFromOrca
+	pairings := c.state.orcaPairingsAvailable
 	c.state.mu.RUnlock()
 	if store == nil {
 		return map[string]any{
@@ -251,9 +258,11 @@ func (c catalog) profileListPayload() map[string]any {
 		}
 	}
 	return map[string]any{
-		"activeProfileId":   store.ActiveProfileID(),
-		"migrationRequired": false,
-		"profiles":          store.ListProfiles(),
+		"activeProfileId":       store.ActiveProfileID(),
+		"migrationRequired":     false,
+		"importedFromOrca":      imported,
+		"orcaPairingsAvailable": pairings,
+		"profiles":              store.ListProfiles(),
 	}
 }
 

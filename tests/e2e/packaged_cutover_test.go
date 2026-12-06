@@ -490,8 +490,8 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 // TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind proves:
 //  1. When a real MyGo UI child process calls `Supervisor.Start(ctx)` (`BindModeAuto`) and then terminates
 //     via `os.Exit(0)`, the detached Go `orcad` survives with ZERO `SIGPIPE` / pipe coupling!
-//  2. On first packaged boot when an installed Orca profile exists, `orcad` starts in `migrationRequired: true`
-//     on an ephemeral loopback port (NOT silently committing `ConfirmCutover: false`, and NOT grabbing source's port yet).
+//  2. On first packaged boot when an installed Orca profile exists, `orcad` copies the workspace without moving
+//     Orca's pairings, so it does NOT grab source's port before the user confirms the pairing move.
 //  3. Invoking `profile.runImport(confirmCutover: true)` performs the full continuity cutover AND dynamically rebinds
 //     `orcad` onto source Orca's port so pre-paired Mobile/Desktop clients connect immediately with zero re-pairing!
 //  4. Invoking `profile.rollbackCutover` restores source Orca AND releases source Orca's port immediately!
@@ -581,13 +581,13 @@ func TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind(t *test
 	if err := lc.Call(ctx, "profile.list", map[string]any{}, &plistBefore); err != nil {
 		t.Fatalf("profile.list after Supervisor process exit failed: %v", err)
 	}
-	if !plistBefore.MigrationRequired {
-		t.Fatalf("expected migrationRequired=true on first boot before user confirms cutover, got %+v", plistBefore)
+	if plistBefore.MigrationRequired || !plistBefore.ImportedFromOrca || !plistBefore.OrcaPairingsAvailable {
+		t.Fatalf("expected first boot to import Orca and offer the pairing move, got %+v", plistBefore)
 	}
-	// While migrationRequired=true, `srcPort` MUST still be free (not hijacked before cutover confirmation)!
+	// Until the user confirms the pairing move, `srcPort` MUST still be free (not hijacked from Orca)!
 	checkFreeLn, fErr := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", srcPort))
 	if fErr != nil {
-		t.Fatalf("expected srcPort %d to remain free while migrationRequired=true, got %v", srcPort, fErr)
+		t.Fatalf("expected srcPort %d to remain free before the pairing move, got %v", srcPort, fErr)
 	}
 	_ = checkFreeLn.Close()
 

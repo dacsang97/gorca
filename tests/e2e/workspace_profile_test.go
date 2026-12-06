@@ -252,7 +252,7 @@ func TestLiveDeferredImportBrowserTabsMutationsAndStandaloneReopen(t *testing.T)
 		}
 	}
 
-	// 1. Start Go orcad #1 in deferred-import companion mode while stock Orca holds participant lease!
+	// 1. Start Go orcad #1 while stock Orca holds its participant lease: the workspace copy is read-only and proceeds.
 	cmd1, ready1, meta1, wait1 := startOrcad("-import-orca", sourceDir, "-allow-deferred-import")
 	var ownedPTY int
 	if ready1.Health != nil && ready1.Health.TerminalDaemon != nil {
@@ -275,13 +275,12 @@ func TestLiveDeferredImportBrowserTabsMutationsAndStandaloneReopen(t *testing.T)
 		t.Fatalf("orcarpc.Connect #1: %v", err)
 	}
 
-	// Verify deferred blocker state before stock Orca quits.
 	plist, err := rpc1.ProfileList(ctx)
 	if err != nil {
 		t.Fatalf("ProfileList: %v", err)
 	}
-	if !plist.MigrationRequired {
-		t.Fatalf("expected MigrationRequired=true while stock Orca holds lease, got %+v", plist)
+	if plist.MigrationRequired || !plist.ImportedFromOrca {
+		t.Fatalf("expected startup to import while stock Orca holds its lease, got %+v", plist)
 	}
 	prev, err := rpc1.ProfilePreviewImport(ctx, sourceDir)
 	if err != nil {
@@ -290,16 +289,16 @@ func TestLiveDeferredImportBrowserTabsMutationsAndStandaloneReopen(t *testing.T)
 	if len(prev.LiveBlockers) == 0 || prev.LiveBlockers[0].PID != os.Getpid() {
 		t.Fatalf("expected LiveBlockers to report our simulated Orca PID=%d, got %+v", os.Getpid(), prev.LiveBlockers)
 	}
-	if _, runErr := rpc1.ProfileRunImport(ctx, sourceDir); runErr == nil || !strings.Contains(runErr.Error(), "active") {
-		t.Fatalf("expected ProfileRunImport to refuse while stock Orca is active, got %v", runErr)
-	}
 
-	// 2. Simulate user quitting stock Orca -> release lease -> run import!
-	liveOrcaLease.Release()
+	// 2. Re-importing the workspace also works while stock Orca keeps running.
 	afterImport, err := rpc1.ProfileRunImport(ctx, sourceDir)
 	if err != nil {
-		t.Fatalf("ProfileRunImport after quitting Orca failed: %v", err)
+		t.Fatalf("ProfileRunImport while Orca runs failed: %v", err)
 	}
+	if err := liveOrcaLease.AssertActive(); err != nil {
+		t.Fatalf("import disturbed the running stock Orca: %v", err)
+	}
+	liveOrcaLease.Release()
 	if afterImport.MigrationRequired || afterImport.ActiveProfileID != "local-default" || len(afterImport.Profiles) != 2 {
 		t.Fatalf("unexpected ProfileRunImport result: %+v", afterImport)
 	}

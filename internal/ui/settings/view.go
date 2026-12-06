@@ -144,7 +144,7 @@ func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {
 	})
 	if cb.OnImportProfile != nil {
 		uikit.SectionGroup(c.Key("profile-import"), "Migration", "", p, func() {
-			uikit.SettingRow(c, "Import from Orca", "Preview an existing Orca profile before importing.", nil, p, func() {
+			uikit.SettingRow(c, "Import from Orca", "Copy Orca's projects again, or move its Mobile and Remote Server pairings to GOrca.", nil, p, func() {
 				if uikit.Button(c, "Import…", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
 					cb.OnImportProfile()
 				}

@@ -13,10 +13,15 @@ type ProfileSummaryItem struct {
 }
 
 type ProfileListResult struct {
-	ActiveProfileID   string               `json:"activeProfileId"`
-	MigrationRequired bool                 `json:"migrationRequired"`
-	MigrationError    string               `json:"migrationError,omitempty"`
-	Profiles          []ProfileSummaryItem `json:"profiles"`
+	ActiveProfileID   string `json:"activeProfileId"`
+	MigrationRequired bool   `json:"migrationRequired"`
+	MigrationError    string `json:"migrationError,omitempty"`
+	// ImportedFromOrca reports that the runtime copied the Orca workspace when it started.
+	ImportedFromOrca bool `json:"importedFromOrca,omitempty"`
+	// OrcaPairingsAvailable reports that Orca still owns Mobile or Remote Server pairings
+	// that the user can move to GOrca from Settings.
+	OrcaPairingsAvailable bool                 `json:"orcaPairingsAvailable,omitempty"`
+	Profiles              []ProfileSummaryItem `json:"profiles"`
 }
 
 type DiscoveredRootItem struct {
