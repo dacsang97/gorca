@@ -19,6 +19,9 @@ type State struct {
 	AgentSortMode     string // "priority" (default) | "grouped"
 	CollapsedParents  map[string]bool
 	collapsedProjects map[string]bool
+	collapsedStatuses map[state.Urgency]bool
+	pinnedAgents      map[string]bool
+	machineFilter     string
 	ShowIdleAgents    bool
 	newSpaceOpen      bool
 	newSpaceProject   state.Project
@@ -63,7 +66,6 @@ type Callbacks struct {
 	OnJumpToAgent     func(agent *state.AgentItem)
 	OnToggleCollapse  func()
 	OnSplitChanged    func()
-	OnCycleHostFilter func()
 	OnOpenPairing     func()
 	OnOpenSettings    func()
 
@@ -84,6 +86,19 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 		renderCollapsedRail(c, snap, p, cb)
 		renderNewSpaceDialog(c, s, cb)
 		return
+	}
+	filtered := cb
+	filteredAgents := snap
+	if s.machineFilter != "" {
+		for _, machine := range cb.Machines {
+			if machine.key() == s.machineFilter && machineFilterAvailable(machine) {
+				filtered.Machines = []MachineCatalog{machine}
+				break
+			}
+		}
+	}
+	if len(filtered.Machines) > 0 {
+		filteredAgents.Agents = mergeMachineAgents(filtered.Machines)
 	}
 
 	ui.Column(c).Fill().Background(p.BgSidebar).Children(func() {
@@ -121,8 +136,8 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 		// 3. Vertically split Spaces & Agents lists
 		c.Key("gorca-sidebar-split")
 		sp := p.PaneSplit(c, ui.SplitVertical, splitY,
-			func() { renderProjectsSection(c, s, snap, cb) },
-			func() { renderAgentsSection(c, s, snap, cb) },
+			func() { renderProjectsSection(c, s, snap, filtered) },
+			func() { renderAgentsSection(c, s, filteredAgents, cb) },
 		).SplitLimits(ui.SplitLimits{FirstMin: 120, SecondMin: 110}).FillWidth().Grow(1).MinHeight(0).Clip()
 		if sp.Changed() && cb.OnSplitChanged != nil {
 			cb.OnSplitChanged()
@@ -130,10 +145,33 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 
 		// 4. Compact 36px footer
 		theme.HDivider(c, p.BorderSubtle)
-		renderSidebarFooter(c, snap, p, cb)
+		renderSidebarFooter(c, s, snap, p, cb)
 	})
 
 	renderNewSpaceDialog(c, s, cb)
+}
+
+func mergeMachineAgents(machines []MachineCatalog) []*state.AgentItem {
+	var roots []*state.AgentItem
+	combined := false
+	for _, machine := range machines {
+		if len(machine.Agents) == 0 || (!machine.Active && machine.Status != "") {
+			continue
+		}
+		if len(roots) == 0 {
+			roots = machine.Agents
+			continue
+		}
+		if !combined {
+			roots = append([]*state.AgentItem(nil), roots...)
+			combined = true
+		}
+		roots = append(roots, machine.Agents...)
+	}
+	if combined {
+		state.SortAgents(roots)
+	}
+	return roots
 }
 
 func renderNewSpaceDialog(c *ui.Context, s *State, cb Callbacks) {
@@ -301,36 +339,33 @@ func renderCollapsedRail(c *ui.Context, snap state.Snapshot, p theme.Palette, cb
 	})
 }
 
-func renderSidebarFooter(c *ui.Context, snap state.Snapshot, p theme.Palette, cb Callbacks) {
+func machineFilterAvailable(m MachineCatalog) bool {
+	return m.ID == "" || m.Active || m.Status == ""
+}
+
+func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.Palette, cb Callbacks) {
+	hostLabel := "All machines"
+	var selected MachineCatalog
+	for _, machine := range cb.Machines {
+		if machine.key() == s.machineFilter && machineFilterAvailable(machine) {
+			hostLabel = machine.Name
+			selected = machine
+			break
+		}
+	}
 	ui.Row(c).FillWidth().Height(theme.FooterH).PaddingX(8).Gap(4).
 		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar).Children(func() {
 		dotCol := p.Danger
 		hostIcon := icons.Desktop
-		hostLabel := "Connecting…"
 		if snap.Runtime.Connected {
 			dotCol = p.Success
-			switch snap.HostFilter {
-			case "local":
-				hostLabel = "This computer"
-			case "ssh":
-				hostLabel = "SSH hosts"
-				hostIcon = icons.Server
-			case "wsl":
-				hostLabel = "WSL distros"
-				hostIcon = icons.Server
-			default:
-				hostLabel = "This computer"
-			}
-			if snap.Runtime.BindMode == "paired" {
-				hostLabel = snap.Runtime.BindHost
+			if selected.ID != "" {
 				hostIcon = icons.Server
 			}
-		} else if snap.Runtime.LastError != "" {
-			hostLabel = "orcad offline"
 		}
 
 		hostBtn := ui.ButtonBase(c).Height(28).PaddingX(8).Radius(theme.RadiusSM).
-			AlignItems(ui.Center).Label(hostLabel).Tooltip("Filter spaces by machine").
+			AlignItems(ui.Center).Label("Filter spaces by machine: " + hostLabel).Tooltip("Filter spaces by machine").
 			Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 		if hostBtn.Hovered() || hostBtn.Focused() {
 			hostBtn.Background(p.BgHover)
@@ -341,17 +376,24 @@ func renderSidebarFooter(c *ui.Context, snap state.Snapshot, p theme.Palette, cb
 				ui.Icon(c, hostIcon).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
 				ui.Text(c, hostLabel).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
 					TextColor(p.TextSecondary).SingleLine().MaxWidth(136).Ellipsis("…")
-				if snap.Runtime.Connected {
+				if len(cb.Machines) > 0 {
 					ui.Icon(c, icons.ChevronDown).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
 				}
 			})
 		})
-		if hostBtn.Clicked() {
-			if !snap.Runtime.Connected && cb.OnOpenSettings != nil {
-				cb.OnOpenSettings()
-			} else if cb.OnCycleHostFilter != nil {
-				cb.OnCycleHostFilter()
-			}
+		if len(cb.Machines) > 0 {
+			hostBtn.PopoverMenuButton(func(m *ui.Menu) {
+				if m.Item("All machines").Checked(selected.Name == "").Chosen() {
+					s.machineFilter = ""
+				}
+				for _, machine := range cb.Machines {
+					if machineFilterAvailable(machine) && m.Item(machine.Name).ID(machine.key()).Checked(machine.key() == s.machineFilter).Chosen() {
+						s.machineFilter = machine.key()
+					}
+				}
+			})
+		} else if !snap.Runtime.Connected && hostBtn.Clicked() && cb.OnOpenSettings != nil {
+			cb.OnOpenSettings()
 		}
 
 		ui.Box(c).FillWidth()

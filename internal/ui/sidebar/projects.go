@@ -29,6 +29,7 @@ type MachineCatalog struct {
 	Active           bool
 	Projects         []state.Project
 	Spaces           []state.Worktree
+	Agents           []*state.AgentItem
 }
 
 func (m MachineCatalog) key() string {
@@ -234,6 +235,10 @@ func projectTreeRows(snap state.Snapshot, collapsed map[string]bool, machine str
 		if collapsed[machine] {
 			continue
 		}
+		if len(spaces) == 1 {
+			rows = append(rows, projectRow{isHeader: true, colorIdx: i, project: proj, worktree: spaces[0]})
+			continue
+		}
 		rows = append(rows, projectRow{isHeader: true, colorIdx: i, project: proj})
 		if !collapsed[machine+"/project:"+proj.ID] {
 			for _, space := range spaces {
@@ -331,6 +336,13 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 			return machine + "/space:" + rows[i].worktree.ID
 		}
 		s.ProjectsList.KeepOffset = true
+		selectSpace := func(r projectRow) {
+			if cb.OnSelectMachineSpace != nil {
+				cb.OnSelectMachineSpace(r.machine.ID, r.worktree)
+			} else if cb.OnSelectWorktree != nil {
+				cb.OnSelectWorktree(r.worktree.ID)
+			}
+		}
 
 		ui.List(c, &s.ProjectsList, len(rows), func(i int) {
 			r := rows[i]
@@ -341,6 +353,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 			}
 			if r.isHeader {
 				projectKey := machine + "/project:" + r.project.ID
+				direct := r.worktree.ID != ""
 				projName := r.project.Name
 				if projName == "" && r.project.Path != "" {
 					projName = filepath.Base(r.project.Path)
@@ -348,8 +361,10 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 				clickedPlus := false
 				ui.Row(c).FillWidth().PaddingX(8).PaddingY(1).Children(func() {
 					hdr := ui.ButtonBase(c).FillWidth().Height(theme.ControlMD).PaddingX(8).Radius(theme.RadiusMD).
-						Label(projName).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-					if hdr.Hovered() || hdr.Focused() {
+						Label(projName).Selected(direct && r.worktree.Active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+					if direct && r.worktree.Active {
+						hdr.Background(p.BgActive)
+					} else if hdr.Hovered() || hdr.Focused() {
 						hdr.Background(p.BgHover)
 					}
 					hdr.Children(func() {
@@ -374,11 +389,19 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 									}
 								}
 							}
-							renderProjectChevron(c, s.collapsedProjects[projectKey], p)
+							if !direct {
+								renderProjectChevron(c, s.collapsedProjects[projectKey], p)
+							} else if r.worktree.RolledUrgency != state.UrgencyIdle {
+								ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyColor(r.worktree.RolledUrgency))
+							}
 						})
 					})
 					if hdr.Clicked() && !clickedPlus {
-						s.toggleProjectSection(projectKey)
+						if direct {
+							selectSpace(r)
+						} else {
+							s.toggleProjectSection(projectKey)
+						}
 					}
 				})
 				return
@@ -435,11 +458,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 					})
 				})
 				if btn.Clicked() {
-					if cb.OnSelectMachineSpace != nil {
-						cb.OnSelectMachineSpace(r.machine.ID, wt)
-					} else if cb.OnSelectWorktree != nil {
-						cb.OnSelectWorktree(wt.ID)
-					}
+					selectSpace(r)
 				}
 			})
 		}).FillWidth().Grow(1).MinHeight(0)

@@ -65,8 +65,11 @@ func TestSidebarUrgencyOrderingAndRender(t *testing.T) {
 func TestProjectTreeMachineCollapseAndSpaceSelection(t *testing.T) {
 	s := NewState()
 	snap := state.Snapshot{
-		Projects:  []state.Project{{ID: "repo", Name: "Example Project"}},
-		Worktrees: []state.Worktree{{ID: "root", RepoID: "repo", IsMain: true, Branch: "main"}},
+		Projects: []state.Project{{ID: "repo", Name: "Example Project"}},
+		Worktrees: []state.Worktree{
+			{ID: "root", RepoID: "repo", IsMain: true, Branch: "main"},
+			{ID: "topic", RepoID: "repo", Name: "Topic"},
+		},
 	}
 	selected := ""
 	tester := ui.NewTester(func(c *ui.Context) {
@@ -91,10 +94,11 @@ func TestProjectTreeMachineCollapseAndSpaceSelection(t *testing.T) {
 
 func TestMachineTreeRoutesIdenticalSpaceIDsIndependently(t *testing.T) {
 	s := NewState()
-	project := []state.Project{{ID: "same-repo", Name: "Shared Project"}}
+	local := []state.Project{{ID: "same-repo", Name: "Local Project"}}
+	remote := []state.Project{{ID: "same-repo", Name: "Studio Project"}}
 	machines := []MachineCatalog{
-		{Name: "This computer", Active: true, Projects: project, Spaces: []state.Worktree{{ID: "same-space", RepoID: "same-repo", Name: "Local Workspace"}}},
-		{ID: "saved-remote", Name: "Studio", Projects: project, Spaces: []state.Worktree{{ID: "same-space", RepoID: "same-repo", Name: "Studio Workspace"}}},
+		{Name: "This computer", Active: true, Projects: local, Spaces: []state.Worktree{{ID: "same-space", RepoID: "same-repo", Name: "Local Workspace"}}},
+		{ID: "saved-remote", Name: "Studio", Projects: remote, Spaces: []state.Worktree{{ID: "same-space", RepoID: "same-repo", Name: "Studio Workspace"}}},
 		{ID: "offline", Name: "Laptop", Status: "Offline"},
 	}
 	var selectedMachine, selectedSpace string
@@ -105,7 +109,7 @@ func TestMachineTreeRoutesIdenticalSpaceIDsIndependently(t *testing.T) {
 		})
 	}, 320, 600)
 	tester.Frame()
-	for _, label := range []string{"This computer", "Studio", "Laptop", "Local Workspace", "Studio Workspace"} {
+	for _, label := range []string{"This computer", "Studio", "Laptop", "Local Project", "Studio Project"} {
 		if !tester.HasText(label) {
 			t.Fatalf("missing machine tree row %q: %v", label, tester.Texts())
 		}
@@ -113,14 +117,20 @@ func TestMachineTreeRoutesIdenticalSpaceIDsIndependently(t *testing.T) {
 	if tester.HasText("Offline") || tester.HasText("Connected") {
 		t.Fatal("machine status should not take up sidebar text space")
 	}
+	if tester.HasText("Local Workspace") || tester.HasText("Studio Workspace") {
+		t.Fatal("single-workspace projects should not show a nested workspace row")
+	}
+	if err := tester.Click("Local Project"); err != nil || selectedMachine != "" || selectedSpace != "same-space" {
+		t.Fatalf("local project did not open its only space: machine=%q space=%q err=%v", selectedMachine, selectedSpace, err)
+	}
 	if err := tester.Click("This computer"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if tester.HasText("Local Workspace") || !tester.HasText("Studio Workspace") {
+	if tester.HasText("Local Project") || !tester.HasText("Studio Project") {
 		t.Fatal("collapse was not scoped to the local machine")
 	}
-	if err := tester.Click("Studio Workspace"); err != nil || selectedMachine != "saved-remote" || selectedSpace != "same-space" {
+	if err := tester.Click("Studio Project"); err != nil || selectedMachine != "saved-remote" || selectedSpace != "same-space" {
 		t.Fatalf("remote space routed incorrectly: machine=%q space=%q err=%v", selectedMachine, selectedSpace, err)
 	}
 }
@@ -172,7 +182,7 @@ func TestBuildAgentRowsPriorityAndGroupedBySpace(t *testing.T) {
 	snap := store.Drain()
 
 	// Priority mode: Needs you header -> a-wait -> Done header -> a-done -> Idle header -> a-idle
-	prioRows, blocked, idle := buildAgentRows(snap.Agents, map[string]bool{}, "", true, "priority")
+	prioRows, blocked, idle := buildAgentRows(snap.Agents, nil, nil, "", true, "priority")
 	if blocked != 1 || idle != 1 || len(prioRows) != 6 {
 		t.Fatalf("expected 6 priority rows (3 headers + 3 agents), got %d (blocked=%d idle=%d)", len(prioRows), blocked, idle)
 	}
@@ -181,7 +191,7 @@ func TestBuildAgentRowsPriorityAndGroupedBySpace(t *testing.T) {
 	}
 
 	// Grouped by space mode: dep-ci-router (blocked) comes before seller-ai (done + idle)
-	grpRows, _, _ := buildAgentRows(snap.Agents, map[string]bool{}, "", true, "grouped")
+	grpRows, _, _ := buildAgentRows(snap.Agents, nil, nil, "", true, "grouped")
 	if len(grpRows) != 5 {
 		t.Fatalf("expected 5 grouped rows (2 space headers + 3 agents), got %d", len(grpRows))
 	}
@@ -190,5 +200,157 @@ func TestBuildAgentRowsPriorityAndGroupedBySpace(t *testing.T) {
 	}
 	if !grpRows[2].isHeader || grpRows[2].header != "seller-ai · 2" {
 		t.Fatalf("expected seller-ai group second, got %+v", grpRows[2])
+	}
+}
+
+func TestMachineFilterOnlyChangesAfterSelectingMenuItem(t *testing.T) {
+	snap := state.Snapshot{Runtime: state.RuntimeStatus{Connected: true}}
+	s := NewState()
+	split := float32(55)
+	cb := Callbacks{Palette: theme.Dark, Machines: []MachineCatalog{
+		{Name: "This computer", Active: true},
+		{ID: "studio", Name: "Studio"},
+		{ID: "offline", Name: "Laptop", Status: "Offline"},
+	}}
+	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, snap, &split, false, cb) }, 320, 600)
+	for _, step := range []struct{ button, option, kind string }{
+		{"All machines", "Studio", cb.Machines[1].key()},
+		{"Studio", "All machines", ""},
+	} {
+		before := s.machineFilter
+		if err := tester.Click("Filter spaces by machine: " + step.button); err != nil {
+			t.Fatal(err)
+		}
+		if menu := tester.Menu(); len(menu) != 3 || s.machineFilter != before {
+			t.Fatalf("wrong menu or filter changed on open: menu=%v filter=%q", menu, s.machineFilter)
+		}
+		if err := tester.ChooseMenuItem(step.option); err != nil {
+			t.Fatal(err)
+		}
+		if s.machineFilter != step.kind {
+			t.Fatalf("wrong filter after selecting %q: %q", step.option, s.machineFilter)
+		}
+	}
+}
+
+func TestAgentStatusHeadersFoldIndependently(t *testing.T) {
+	s := NewState()
+	snap := state.Snapshot{Agents: []*state.AgentItem{
+		{ID: "review", Name: "Review agent", RolledUrgency: state.UrgencyBlocked},
+		{ID: "build", Name: "Build agent", RolledUrgency: state.UrgencyWorking},
+	}}
+	tester := ui.NewTester(func(c *ui.Context) {
+		renderAgentsSection(c, s, snap, Callbacks{Palette: theme.Dark})
+	}, 320, 500)
+	for _, step := range []struct {
+		label         string
+		review, build bool
+	}{
+		{"Needs you", false, true},
+		{"Working", false, false},
+		{"Needs you", true, false},
+	} {
+		if err := tester.Click(step.label); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+		if tester.HasText("Review agent") != step.review || tester.HasText("Build agent") != step.build {
+			t.Fatalf("unexpected agents after toggling %q: %v", step.label, tester.Texts())
+		}
+		if !tester.HasText("Needs you") || !tester.HasText("Working") {
+			t.Fatal("a folded group lost its header")
+		}
+	}
+}
+
+func TestAllMachinesShowsRemoteAgentsWhileLocalIsActive(t *testing.T) {
+	s := NewState()
+	split := float32(48)
+	snap := state.Snapshot{Runtime: state.RuntimeStatus{Connected: true}}
+	local := MachineCatalog{Name: "This computer", Active: true}
+	remote := MachineCatalog{ID: "studio", Name: "Studio", Agents: []*state.AgentItem{
+		{ID: "agent", MachineID: "studio", Name: "Remote review", RolledUrgency: state.UrgencyBlocked},
+	}}
+	offline := MachineCatalog{ID: "offline", Name: "Laptop", Status: "Offline", Agents: []*state.AgentItem{
+		{ID: "agent", MachineID: "offline", Name: "Stale agent"},
+	}}
+	selected := ""
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, snap, &split, false, Callbacks{
+			Palette: theme.Dark, Machines: []MachineCatalog{local, remote, offline},
+			OnJumpToAgent: func(agent *state.AgentItem) { selected = agent.MachineID },
+		})
+	}, 320, 640)
+	tester.Frame()
+	if !tester.HasText("Remote review") || tester.HasText("Stale agent") {
+		t.Fatalf("All machines should show reachable agents, even with no local agents: %v", tester.Texts())
+	}
+	if err := tester.Click("Filter spaces by machine: All machines"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("This computer"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if tester.HasText("Remote review") {
+		t.Fatal("local filter showed a remote agent")
+	}
+	if err := tester.Click("Filter spaces by machine: This computer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("Studio"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if selected != "" || !tester.HasText("Remote review") {
+		t.Fatal("remote filter must show agents without activating the machine")
+	}
+	if err := tester.Click("Remote review"); err != nil || selected != "studio" {
+		t.Fatalf("agent click lost its owner: %q, %v", selected, err)
+	}
+}
+
+func TestCompactAgentPinStaysInTrailingColumn(t *testing.T) {
+	s := NewState()
+	snap := state.Snapshot{Agents: []*state.AgentItem{
+		{ID: "short", Name: "Review", WorktreeName: "main", RolledUrgency: state.UrgencyBlocked},
+		{ID: "long", Name: "Build agent", Summary: "A long task summary that should yield space for status and controls", RolledUrgency: state.UrgencyIdle},
+	}}
+	var opened string
+	tester := ui.NewTester(func(c *ui.Context) {
+		renderAgentsSection(c, s, snap, Callbacks{Palette: theme.Light, OnJumpToAgent: func(a *state.AgentItem) { opened = a.ID }})
+	}, 250, 320)
+	hover := func(title string) ui.Rect {
+		t.Helper()
+		box, ok := tester.Find(title)
+		if !ok {
+			t.Fatalf("missing agent row %q", title)
+		}
+		tester.Move(box.X+box.W/2, box.Y+box.H/2)
+		tester.Frame()
+		pin, ok := tester.Find("Pin " + title)
+		if !ok {
+			t.Fatalf("missing hover action for %q", title)
+		}
+		return pin
+	}
+	tester.Frame()
+	short, long := hover("Review"), hover("Build agent")
+	if short.X != long.X || long.X+long.W > 250 {
+		t.Fatalf("pin column shifted with text length: short=%+v long=%+v", short, long)
+	}
+	if err := tester.Click("Pin Build agent"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if opened != "" || !tester.HasText("Pinned") {
+		t.Fatalf("pin should move the row without opening it: opened=%q, %v", opened, tester.Texts())
+	}
+	if err := tester.Click("Unpin Build agent"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if opened != "" || tester.HasText("Pinned") || !tester.HasText("Idle") {
+		t.Fatalf("unpin should restore the status group without opening the row: opened=%q, %v", opened, tester.Texts())
 	}
 }

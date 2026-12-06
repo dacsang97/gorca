@@ -165,16 +165,19 @@ func (s *Store) Snapshot() Snapshot {
 	return s.cached
 }
 
-func (s *Store) rebuildLocked() {
-	// 1. Build agent parent-child hierarchy & roll up urgency (blocked > done > working > idle).
-	nodes := make(map[string]*AgentItem, len(s.agentsByID))
-	for id, a := range s.agentsByID {
-		cp := a
-		cp.Children = nil
-		cp.RolledUrgency = cp.Urgency
-		nodes[id] = &cp
+// BuildAgentTree builds a sidebar inventory for a background machine.
+func BuildAgentTree(items []AgentItem) []*AgentItem {
+	nodes := make(map[string]*AgentItem, len(items))
+	for _, item := range items {
+		item.Children = nil
+		item.RolledUrgency = item.Urgency
+		nodes[item.ID] = &item
 	}
-	var roots []*AgentItem
+	return linkAgentTree(nodes)
+}
+
+func linkAgentTree(nodes map[string]*AgentItem) []*AgentItem {
+	roots := make([]*AgentItem, 0)
 	for _, n := range nodes {
 		if n.ParentID != "" && n.ParentID != n.ID {
 			if parent, ok := nodes[n.ParentID]; ok {
@@ -195,14 +198,25 @@ func (s *Store) rebuildLocked() {
 		for _, ch := range n.Children {
 			best = MaxUrgency(best, rollup(ch, visited))
 		}
-		sortAgents(n.Children)
+		SortAgents(n.Children)
 		n.RolledUrgency = best
 		return best
 	}
 	for _, r := range roots {
 		rollup(r, make(map[string]bool))
 	}
-	sortAgents(roots)
+	SortAgents(roots)
+	return roots
+}
+
+func (s *Store) rebuildLocked() {
+	nodes := make(map[string]*AgentItem, len(s.agentsByID))
+	for id, a := range s.agentsByID {
+		a.Children = nil
+		a.RolledUrgency = a.Urgency
+		nodes[id] = &a
+	}
+	roots := linkAgentTree(nodes)
 
 	// 2. Roll up urgency per worktree and per project.
 	wtUrgency := make(map[string]Urgency)
@@ -264,7 +278,7 @@ func (s *Store) rebuildLocked() {
 	}
 }
 
-func sortAgents(items []*AgentItem) {
+func SortAgents(items []*AgentItem) {
 	sort.SliceStable(items, func(i, j int) bool {
 		if items[i].RolledUrgency != items[j].RolledUrgency {
 			return items[i].RolledUrgency > items[j].RolledUrgency

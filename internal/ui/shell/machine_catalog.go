@@ -33,7 +33,7 @@ func sidebarSpace(w orcarpc.WorktreeInfo, repoName string) state.Worktree {
 }
 
 // ReadMachineCatalog intentionally never fetches tabs, attaches terminals or restores port forwards.
-func ReadMachineCatalog(ctx context.Context, cl *orcarpc.Client) (sidebar.MachineCatalog, error) {
+func ReadMachineCatalog(ctx context.Context, cl *orcarpc.Client, machineID string) (sidebar.MachineCatalog, error) {
 	repos, err := cl.RepoList(ctx)
 	if err != nil {
 		return sidebar.MachineCatalog{}, err
@@ -51,7 +51,36 @@ func ReadMachineCatalog(ctx context.Context, cl *orcarpc.Client) (sidebar.Machin
 	for _, space := range spaces {
 		result.Spaces = append(result.Spaces, sidebarSpace(space, names[space.RepoID]))
 	}
+	// An agent query failure must not hide reachable projects.
+	if agents, err := readMachineAgents(ctx, cl, machineID); err == nil {
+		result.Agents = state.BuildAgentTree(agents)
+	}
 	return result, nil
+}
+
+func readMachineAgents(ctx context.Context, cl *orcarpc.Client, machineID string) ([]state.AgentItem, error) {
+	procs, err := cl.WorktreePS(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	agents := make([]state.AgentItem, 0, len(procs))
+	for _, pr := range procs {
+		ts := pr.UpdatedAt
+		if ts == 0 {
+			ts = pr.StateStartedAt
+		}
+		var updatedAt time.Time
+		if ts > 0 {
+			updatedAt = time.UnixMilli(ts)
+		}
+		agents = append(agents, state.AgentItem{
+			ID: pr.ID, MachineID: machineID, Name: pr.Name, Provider: pr.Agent, Role: pr.Role,
+			WorktreeID: pr.WorktreeID, WorktreeName: pr.WorktreeName, HostKind: pr.HostKind,
+			TerminalHandle: pr.TerminalHandle, SessionID: pr.SessionID, ParentID: pr.ParentID,
+			Status: pr.Status, Summary: pr.Summary, Urgency: state.ParseUrgency(pr.Status), UpdatedAt: updatedAt,
+		})
+	}
+	return agents, nil
 }
 
 func (a *App) machineCatalogsForSidebar(snap state.Snapshot) []sidebar.MachineCatalog {
@@ -78,6 +107,7 @@ func (a *App) machineCatalogsForSidebar(snap state.Snapshot) []sidebar.MachineCa
 		if id == a.activeMachineID && a.client != nil {
 			m.Active = true
 			m.Projects, m.Spaces = snap.Projects, snap.Worktrees
+			m.Agents = snap.Agents
 			m.Status = "Connected"
 			if !snap.Runtime.Connected {
 				m.Status = "Offline"
@@ -91,7 +121,7 @@ func (a *App) machineCatalogsForSidebar(snap state.Snapshot) []sidebar.MachineCa
 		if name == "" {
 			name = "Remote machine"
 		}
-		out = append(out, sidebar.MachineCatalog{ID: a.activeMachineID, Name: name, Active: true, Projects: snap.Projects, Spaces: snap.Worktrees})
+		out = append(out, sidebar.MachineCatalog{ID: a.activeMachineID, Name: name, Active: true, Projects: snap.Projects, Spaces: snap.Worktrees, Agents: snap.Agents})
 	}
 	return out
 }
@@ -142,9 +172,8 @@ func (a *App) refreshMachineCatalogs(ctx context.Context) {
 			continue
 		}
 		if cached, ok := a.machineCatalogs[m.ID]; ok && m.Status != "Unavailable" {
-			m.Projects, m.Spaces, m.Status = cached.Projects, cached.Spaces, cached.Status
-		}
-		if m.Status == "" {
+			m.Projects, m.Spaces, m.Agents, m.Status = cached.Projects, cached.Spaces, cached.Agents, cached.Status
+		} else if m.Status == "" {
 			m.Status = "Loading…"
 		}
 		next[m.ID] = m
@@ -175,6 +204,9 @@ func (a *App) refreshMachineCatalogs(ctx context.Context) {
 				m := a.machineCatalogs[id]
 				if err == nil {
 					m.Projects, m.Spaces, m.Status = catalog.Projects, catalog.Spaces, ""
+					if catalog.Agents != nil {
+						m.Agents = catalog.Agents
+					}
 				} else {
 					m.Status = "Offline"
 				}
@@ -220,7 +252,7 @@ func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.Wor
 	oldClient := a.client
 	if oldID != id && oldClient != nil {
 		if m, ok := a.machineCatalogs[oldID]; ok {
-			m.Projects, m.Spaces, m.Status = previous.Projects, previous.Worktrees, ""
+			m.Projects, m.Spaces, m.Agents, m.Status = previous.Projects, previous.Worktrees, previous.Agents, ""
 			a.machineCatalogs[oldID] = m
 		}
 	}
@@ -279,7 +311,7 @@ func (a *App) selectMachineSpace(id string, space state.Worktree) {
 	if active {
 		a.activateWorktreeInfo(space)
 	} else if a.OnActivateMachine != nil {
-		a.OnActivateMachine(id, space.ID, nil)
+		a.OnActivateMachine(id, space.ID, nil, nil)
 	}
 }
 
@@ -290,6 +322,38 @@ func (a *App) openMachineProject(id string, project state.Project) {
 	if active {
 		a.Sidebar.OpenNewSpace(project)
 	} else if a.OnActivateMachine != nil {
-		a.OnActivateMachine(id, "", &project)
+		a.OnActivateMachine(id, "", &project, nil)
+	}
+}
+
+func (a *App) jumpToAgent(ag *state.AgentItem) {
+	a.mu.RLock()
+	active := ag.MachineID == a.activeMachineID
+	a.mu.RUnlock()
+	if !active {
+		if a.OnActivateMachine != nil {
+			a.OnActivateMachine(ag.MachineID, ag.WorktreeID, nil, func() { a.openAgentContent(ag) })
+		}
+		return
+	}
+	if ag.WorktreeID != "" {
+		a.activateWorktree(ag.WorktreeID)
+	}
+	a.openAgentContent(ag)
+}
+
+func (a *App) openAgentContent(ag *state.AgentItem) {
+	if ag.TerminalHandle != "" {
+		a.Layout.OpenOrFocusTab(splittree.Tab{
+			Kind: splittree.TabTerminal, Title: ag.Name, WorktreeID: ag.WorktreeID,
+			TerminalHandle: ag.TerminalHandle, Urgency: ag.RolledUrgency,
+		}, func(t splittree.Tab) bool {
+			return t.Kind == splittree.TabTerminal && t.TerminalHandle == ag.TerminalHandle
+		})
+		if a.TermManager != nil && a.TermManager.Attach != nil {
+			a.TermManager.Attach(context.Background(), ag.TerminalHandle, ag.WorktreeID)
+		}
+	} else if ag.SessionID != "" {
+		a.openChatTab(ag.WorktreeID, ag.SessionID, 1, ag.Provider, ag.Name)
 	}
 }

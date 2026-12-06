@@ -56,7 +56,7 @@ type App struct {
 	AddRemoteServer    func(context.Context, string) error
 	CreateRemoteLink   func(context.Context, string, string, bool) (string, error)
 	LoadMachineCatalog func(context.Context, string) (sidebar.MachineCatalog, error)
-	OnActivateMachine  func(machineID, spaceID string, project *state.Project)
+	OnActivateMachine  func(machineID, spaceID string, project *state.Project, after func())
 
 	mu                 sync.RWMutex
 	agentRefreshMu     sync.Mutex
@@ -639,7 +639,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnOpenMachineProject: a.openMachineProject,
 		OnConnectMachine: func(id string) {
 			if a.OnActivateMachine != nil {
-				a.OnActivateMachine(id, "", nil)
+				a.OnActivateMachine(id, "", nil, nil)
 			}
 		},
 		OnCreateSpace: func(repoID, name, baseBranch string, gitWorktree bool) {
@@ -663,43 +663,12 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				}
 			}()
 		},
-		OnJumpToAgent: func(ag *state.AgentItem) {
-			if ag.WorktreeID != "" {
-				a.activateWorktree(ag.WorktreeID)
-			}
-			if ag.TerminalHandle != "" {
-				a.Layout.OpenOrFocusTab(splittree.Tab{
-					Kind:           splittree.TabTerminal,
-					Title:          ag.Name,
-					WorktreeID:     ag.WorktreeID,
-					TerminalHandle: ag.TerminalHandle,
-					Urgency:        ag.RolledUrgency,
-				}, func(t splittree.Tab) bool {
-					return t.Kind == splittree.TabTerminal && t.TerminalHandle == ag.TerminalHandle
-				})
-				if a.TermManager != nil && a.TermManager.Attach != nil {
-					a.TermManager.Attach(context.Background(), ag.TerminalHandle, ag.WorktreeID)
-				}
-			} else if ag.SessionID != "" {
-				a.openChatTab(ag.WorktreeID, ag.SessionID, 1, ag.Provider, ag.Name)
-			}
-		},
+		OnJumpToAgent: a.jumpToAgent,
 		OnToggleCollapse: func() {
 			a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
 			a.persistLayoutAsync()
 		},
 		OnSplitChanged: a.persistLayoutAsync,
-		OnCycleHostFilter: func() {
-			order := []string{"", "local", "ssh", "wsl"}
-			next := ""
-			for i, k := range order {
-				if k == snap.HostFilter {
-					next = order[(i+1)%len(order)]
-					break
-				}
-			}
-			a.Store.Enqueue(state.Event{Kind: state.EventHostFilterSet, HostFilter: next})
-		},
 		OnOpenPairing: func() {
 			a.openPairing()
 		},
@@ -1578,37 +1547,11 @@ func (a *App) refreshAgentsList(ctx context.Context, cl *orcarpc.Client, fetchHo
 			a.setLocalHookTitles(titles)
 		}
 	}
-	if procs, err := cl.WorktreePS(ctx, ""); err == nil {
-		agents := make([]state.AgentItem, 0, len(procs))
-		for _, pr := range procs {
-			ts := pr.UpdatedAt
-			if ts == 0 {
-				ts = pr.StateStartedAt
-			}
-			var updatedAt time.Time
-			if ts > 0 {
-				updatedAt = time.UnixMilli(ts)
-			}
-			agents = append(agents, state.AgentItem{
-				ID:             pr.ID,
-				Name:           pr.Name,
-				Provider:       pr.Agent,
-				Role:           pr.Role,
-				WorktreeID:     pr.WorktreeID,
-				WorktreeName:   pr.WorktreeName,
-				HostKind:       pr.HostKind,
-				TerminalHandle: pr.TerminalHandle,
-				SessionID:      pr.SessionID,
-				ParentID:       pr.ParentID,
-				Status:         pr.Status,
-				Summary:        pr.Summary,
-				Urgency:        state.ParseUrgency(pr.Status),
-				UpdatedAt:      updatedAt,
-			})
-		}
-		if a.Client() == cl {
-			a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: agents})
-		}
+	a.mu.RLock()
+	machineID := a.activeMachineID
+	a.mu.RUnlock()
+	if agents, err := readMachineAgents(ctx, cl, machineID); err == nil && a.Client() == cl {
+		a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: agents})
 	}
 }
 

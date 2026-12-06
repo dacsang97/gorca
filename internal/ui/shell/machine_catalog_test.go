@@ -40,9 +40,31 @@ func TestMachineCatalogRefreshPreservesOfflineSpacesAndActiveOwnership(t *testin
 		t.Fatalf("offline refresh dropped the last known catalog: %+v", machines[1])
 	}
 	var machineID, spaceID string
-	app.OnActivateMachine = func(machine, space string, _ *state.Project) { machineID, spaceID = machine, space }
+	app.OnActivateMachine = func(machine, space string, _ *state.Project, _ func()) { machineID, spaceID = machine, space }
 	app.selectMachineSpace("studio", machines[1].Spaces[0])
 	if machineID != "studio" || spaceID != "space" {
 		t.Fatalf("Space activation targeted the wrong machine: %q %q", machineID, spaceID)
+	}
+}
+
+func TestRemoteAgentOpensOnlyAfterItsMachineIsSelected(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	var after func()
+	app.OnActivateMachine = func(machine, space string, _ *state.Project, done func()) {
+		if machine != "studio" || space != "studio-space" {
+			t.Fatalf("agent targeted the wrong machine or space: %q %q", machine, space)
+		}
+		after = done
+	}
+	handle := ""
+	app.SetTerminalAdapter(TerminalAdapter{Attach: func(_ context.Context, h, _ string) { handle = h }})
+	app.jumpToAgent(&state.AgentItem{MachineID: "studio", WorktreeID: "studio-space", TerminalHandle: "remote-handle"})
+	if after == nil || handle != "" {
+		t.Fatalf("agent attached before the machine was ready: %q", handle)
+	}
+	app.Layout.SwitchWorkspace("studio-space")
+	after()
+	if handle != "remote-handle" {
+		t.Fatalf("machine switch did not open the selected agent: %q", handle)
 	}
 }

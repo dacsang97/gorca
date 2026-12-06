@@ -188,7 +188,7 @@ func main() {
 			return sidebar.MachineCatalog{}, err
 		}
 		defer cl.Close()
-		return shell.ReadMachineCatalog(ctx, cl)
+		return shell.ReadMachineCatalog(ctx, cl, id)
 	}
 	app.AddRemoteServer = func(ctx context.Context, link string) error {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -410,7 +410,7 @@ func main() {
 			OnDisconnected: func(err error) { connectionChanged(false, err) },
 		}, owner.Store
 	}
-	app.OnActivateMachine = func(targetID, spaceID string, project *state.Project) {
+	app.OnActivateMachine = func(targetID, spaceID string, project *state.Project, after func()) {
 		if cancelSwitch != nil {
 			cancelSwitch()
 		}
@@ -468,6 +468,9 @@ func main() {
 				nextStatus.Connected = true
 				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: nextStatus})
 				app.SetMachineClient(nextClient, targetID, target, project)
+				if after != nil {
+					after()
+				}
 				bindEvents(nextClient)
 				if prev != nil {
 					go prev.Close()
@@ -483,7 +486,7 @@ func main() {
 		}()
 	}
 	app.OnSwitchRemote = func(id string) {
-		app.OnActivateMachine(strings.TrimPrefix(id, "id:"), "", nil)
+		app.OnActivateMachine(strings.TrimPrefix(id, "id:"), "", nil, nil)
 	}
 
 	mygo.App.WhenReady(func() {
