@@ -88,6 +88,8 @@ type App struct {
 	tabSnapshotRevisions map[string]tabSnapshotRevision
 	tabSelection         *hostTabSelection
 	tabSelectionQueued   *hostTabSelection
+	tabSelectionSending  *hostTabSelection
+	restoringTabs        map[string]*hostTabSelection
 	tabSelectionRunning  bool
 	agentEventRefresh    struct {
 		running bool
@@ -177,6 +179,7 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 		a.localHookTitles = nil
 		a.sleepingWorkspaces = nil
 		a.tabSelection, a.tabSelectionQueued, a.tabSnapshotRevisions = nil, nil, nil
+		clear(a.restoringTabs)
 		clear(a.wakingTabs)
 		a.Migration = &MigrationModalState{ActiveProfileID: a.Migration.ActiveProfileID}
 	}
@@ -793,7 +796,10 @@ func (a *App) focusWorkspacePane(paneID string) {
 	a.Layout.FocusedPaneID = paneID
 	a.persistLayoutAsync()
 	if pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
-		a.queueHostTabSelection(pane.Tabs[pane.ActiveTab], "")
+		tab := pane.Tabs[pane.ActiveTab]
+		if tab.Kind != splittree.TabTerminal || tab.TerminalHandle != "" {
+			a.queueHostTabSelection(tab, "")
+		}
 	}
 }
 
@@ -900,7 +906,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 					)
 				} else if tab.RemoteTabID != "" && tab.WorktreeID != "" {
 					a.mu.RLock()
-					restoring := a.wakingTabs[terminalWakeKey(tab)]
+					restoring := a.restoringTabs[terminalWakeKey(tab)] != nil
 					a.mu.RUnlock()
 					ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 						ui.Column(c).Width(380).Gap(10).Children(func() {

@@ -370,6 +370,23 @@ func TestWorkspaceTabActivationTargetsHost(t *testing.T) {
 	if err := tester.Click("Ready shell"); err != nil {
 		t.Fatal(err)
 	}
+	pane := app.Layout.FindPane(app.Layout.FocusedPaneID)
+	app.selectWorkspaceTab(pane.PaneID, pane.Tabs[0].ID)
+	app.applySessionTabsSnapshot(worktree, &orcarpc.SessionTabsSnapshot{
+		Worktree: worktree, ActiveTabID: "ready",
+		Tabs: []orcarpc.SessionTabItem{
+			{ID: "tab", Type: "terminal", LeafID: "pane", Status: "pending-handle"},
+			{ID: "ready", Type: "terminal", LeafID: "ready-pane", Terminal: "ready-pty", Status: "ready", Title: "Ready shell"},
+		},
+	}, nil)
+	pane = app.Layout.FindPane(app.Layout.FocusedPaneID)
+	if got := pane.Tabs[pane.ActiveTab].RemoteTabID; got != "tab" {
+		t.Fatalf("re-selecting the restoring tab lost to the earlier ready selection: %q", got)
+	}
+	tester.Frame()
+	if err := tester.Click("Ready shell"); err != nil {
+		t.Fatal(err)
+	}
 	wakeAck <- struct{}{}
 	expectFocus := func(handle string) {
 		t.Helper()

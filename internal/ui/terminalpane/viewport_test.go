@@ -32,6 +32,46 @@ func (p *pairedViewportPeer) SendInput(_ uint32, _ uint64, text []byte) error {
 	return nil
 }
 
+func TestPairedReconnectDoesNotTakePhoneViewport(t *testing.T) {
+	peer := &pairedViewportPeer{frames: make(chan string, 4)}
+	conn := NewOrcadTermConn(peer, 1, nil, nil)
+	conn.remoteViewport = true
+	defer conn.Close()
+	conn.setDesktopActive(true)
+	_ = conn.Resize(100, 32)
+	snapshot := func() {
+		conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, Payload: []byte(`{"cols":80,"rows":24,"displayMode":"auto"}`)})
+		conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd})
+	}
+	fit := func(mode string) {
+		conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "fit-override-changed", Mode: mode})
+	}
+	driver := func(kind string) {
+		conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "driver-changed", Driver: &orcarpc.MultiplexDriverInfo{Kind: kind}})
+	}
+	snapshot()
+	fit("desktop-fit")
+	driver("idle")
+	select {
+	case frame := <-peer.frames:
+		if frame != "claim 100x32" {
+			t.Fatalf("initial desktop claim = %q", frame)
+		}
+	default:
+		t.Fatal("no claim once desktop ownership is known")
+	}
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: orcarpc.MultiplexResubscribing})
+	snapshot()
+	fit("mobile-fit")
+	driver("mobile")
+	_ = conn.Resize(110, 34)
+	select {
+	case frame := <-peer.frames:
+		t.Fatalf("reconnecting desktop sent %q while the phone owned the PTY", frame)
+	default:
+	}
+}
+
 func TestPairedTerminalFocusResizeAndTakeover(t *testing.T) {
 	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
 		t.Skip("requires libghostty-vt")
@@ -59,6 +99,7 @@ func TestPairedTerminalFocusResizeAndTakeover(t *testing.T) {
 	// Start from a passive stream before the first paint. Draining that
 	// paint's measurement keeps it from being mistaken for the larger window.
 	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "fit-override-changed", Mode: "remote-desktop-fit"})
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "driver-changed", Driver: &orcarpc.MultiplexDriverInfo{Kind: "idle"}})
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, Payload: []byte(`{"cols":30,"rows":10}`)})
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd})
 	tt := ui.NewTester(func(c *ui.Context) {

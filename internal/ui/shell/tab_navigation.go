@@ -28,17 +28,30 @@ type hostTabSelection struct {
 
 func (a *App) queueHostTabSelection(tab splittree.Tab, wakeKey string) {
 	a.mu.Lock()
-	if a.client == nil || tab.RemoteTabID == "" || tab.WorktreeID == "" || (wakeKey != "" && a.wakingTabs[wakeKey]) {
+	if a.client == nil || tab.RemoteTabID == "" || tab.WorktreeID == "" {
 		a.mu.Unlock()
 		return
 	}
-	if a.tabSelectionQueued != nil {
-		delete(a.wakingTabs, a.tabSelectionQueued.wakeKey)
-	}
 	if wakeKey != "" {
-		a.wakingTabs[wakeKey] = true
+		if restore := a.restoringTabs[wakeKey]; restore != nil && (restore == a.tabSelectionQueued || restore == a.tabSelectionSending) {
+			// Re-select the restoring tab without sending its RPC twice.
+			// A different queued tab is no longer the user's latest choice.
+			if restore == a.tabSelectionSending {
+				a.dropQueuedHostTabSelectionLocked()
+			}
+			a.tabSelection = restore
+			a.mu.Unlock()
+			return
+		}
 	}
+	a.dropQueuedHostTabSelectionLocked()
 	selection := &hostTabSelection{client: a.client, tab: tab, wakeKey: wakeKey}
+	if wakeKey != "" {
+		if a.restoringTabs == nil {
+			a.restoringTabs = make(map[string]*hostTabSelection)
+		}
+		a.restoringTabs[wakeKey] = selection
+	}
 	a.tabSelection, a.tabSelectionQueued = selection, selection
 	start := !a.tabSelectionRunning
 	a.tabSelectionRunning = true
@@ -48,6 +61,15 @@ func (a *App) queueHostTabSelection(tab splittree.Tab, wakeKey string) {
 	}
 	if start {
 		go a.sendQueuedHostTabSelections()
+	}
+}
+
+func (a *App) dropQueuedHostTabSelectionLocked() {
+	if queued := a.tabSelectionQueued; queued != nil {
+		if a.restoringTabs[queued.wakeKey] == queued {
+			delete(a.restoringTabs, queued.wakeKey)
+		}
+		a.tabSelectionQueued = nil
 	}
 }
 
@@ -61,6 +83,7 @@ func (a *App) sendQueuedHostTabSelections() {
 			a.mu.Unlock()
 			return
 		}
+		a.tabSelectionSending = selection
 		selection.started = true
 		for wtID, revision := range a.tabSnapshotRevisions {
 			if workspace.WorktreeIDsEqual(wtID, selection.tab.WorktreeID) {
@@ -79,6 +102,7 @@ func (a *App) sendQueuedHostTabSelections() {
 		cancel()
 
 		a.mu.Lock()
+		a.tabSelectionSending = nil
 		sameClient := a.client == selection.client
 		latest := a.tabSelection == selection
 		if latest {
@@ -97,8 +121,8 @@ func (a *App) sendQueuedHostTabSelections() {
 					cancel()
 				}
 				a.mu.Lock()
-				if a.client == selection.client {
-					delete(a.wakingTabs, selection.wakeKey)
+				if a.restoringTabs[selection.wakeKey] == selection {
+					delete(a.restoringTabs, selection.wakeKey)
 				}
 				a.mu.Unlock()
 				a.InvalidateViews()

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -317,7 +318,16 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 	// can outlive the runtime binary that originally started it.
 	for _, pair := range [][2]string{{"PI_FORCE_IMAGE_PROTOCOL", "kitty"}, {"PI_KITTY_PLACEHOLDERS", "1"}} {
 		key, fallback := pair[0], pair[1]
-		if _, explicit := envMap[key]; !explicit {
+		_, explicit := envMap[key]
+		if !explicit && runtime.GOOS == "windows" {
+			for name := range envMap {
+				if strings.EqualFold(name, key) {
+					explicit = true
+					break
+				}
+			}
+		}
+		if !explicit {
 			value, inherited := os.LookupEnv(key)
 			if !inherited {
 				value = fallback

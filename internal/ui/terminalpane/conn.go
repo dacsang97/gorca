@@ -55,33 +55,35 @@ type OrcadTermConn struct {
 	remoteViewport bool // set before the connection is published
 	viewportMu     sync.Mutex
 
-	mu               sync.Mutex
-	cond             *sync.Cond
-	buf              []byte
-	closed           bool
-	paused           bool
-	seenFirstSnap    bool
-	onResize         func(cols, rows int)
-	onTitle          func(title string)
-	onMobileState    func()
-	inputSeq         uint64
-	pendingInputs    []pendingInput
-	lastCols         int
-	lastRows         int
-	appliedCols      int
-	appliedRows      int
-	pendingResizes   []pendingResize
-	desktopCols      int
-	desktopRows      int
-	desktopActive    bool
-	desktopFitMode   string
-	claimOnNextWrite bool
-	viewportReady    bool
-	mobileFit        bool
-	mobileCols       int
-	mobileRows       int
-	mobileDriverID   string
-	writeUnavailable bool
+	mu                 sync.Mutex
+	cond               *sync.Cond
+	buf                []byte
+	closed             bool
+	paused             bool
+	seenFirstSnap      bool
+	onResize           func(cols, rows int)
+	onTitle            func(title string)
+	onMobileState      func()
+	inputSeq           uint64
+	pendingInputs      []pendingInput
+	lastCols           int
+	lastRows           int
+	appliedCols        int
+	appliedRows        int
+	pendingResizes     []pendingResize
+	desktopCols        int
+	desktopRows        int
+	desktopActive      bool
+	desktopFitMode     string
+	claimOnNextWrite   bool
+	viewportReady      bool
+	seenViewportFit    bool
+	seenViewportDriver bool
+	mobileFit          bool
+	mobileCols         int
+	mobileRows         int
+	mobileDriverID     string
+	writeUnavailable   bool
 }
 
 func NewOrcadTermConn(sender MultiplexSender, streamID uint32, onResize func(cols, rows int), onTitle func(string)) *OrcadTermConn {
@@ -145,8 +147,12 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 		return
 	}
 	changed := false
+	ownershipKnown := c.seenViewportFit && c.seenViewportDriver
 	switch ev.Type {
+	case orcarpc.MultiplexResubscribing:
+		c.viewportReady, c.seenViewportFit, c.seenViewportDriver = false, false, false
 	case "fit-override-changed":
+		c.seenViewportFit = true
 		if c.remoteViewport && ev.Mode != c.desktopFitMode {
 			c.desktopFitMode = ev.Mode
 			changed = true
@@ -167,6 +173,7 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 			changed = true
 		}
 	case "driver-changed":
+		c.seenViewportDriver = true
 		nextDriver := ""
 		if ev.Driver != nil && ev.Driver.Kind == "mobile" {
 			nextDriver = ev.Driver.ClientID
@@ -182,10 +189,14 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 	if changed {
 		notify = c.onMobileState
 	}
+	claim := c.remoteViewport && !ownershipKnown && c.canResizePairedViewport() && c.desktopActive
 	c.mu.Unlock()
 
 	if notify != nil {
 		notify()
+	}
+	if claim {
+		c.claimActiveDesktop()
 	}
 }
 
