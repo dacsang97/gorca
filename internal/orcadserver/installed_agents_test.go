@@ -22,7 +22,7 @@ func TestInstalledAgentRunsDetectedExecutableWithSpaces(t *testing.T) {
 	t.Setenv("HOME", dir)
 	t.Setenv("GORCA_OPENCODE_BIN", "")
 	fake := filepath.Join(dir, "OpenCode $CLI")
-	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf 'selected opencode'\n"), 0600); err != nil {
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf 'selected opencode'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GORCA_OPENCODE_BIN", fake)
@@ -30,7 +30,7 @@ func TestInstalledAgentRunsDetectedExecutableWithSpaces(t *testing.T) {
 	if slices.ContainsFunc(detectAgentExecutables(), matches) {
 		t.Fatal("inventory offered a non-executable override")
 	}
-	if err := os.Chmod(fake, 0700); err != nil {
+	if err := os.Chmod(fake, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.ContainsFunc(detectAgentExecutables(), matches) {

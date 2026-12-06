@@ -80,9 +80,11 @@ func TestDispatchTabsProjectsSavedGroupsLayoutLabelsAndSafeContent(t *testing.T)
 			},
 		},
 		SavedTabGroupLayouts: map[string]profile.SessionTabGroupLayout{
-			"wt-main": {Type: "split", Direction: "horizontal", Ratio: 0.4,
+			"wt-main": {
+				Type: "split", Direction: "horizontal", Ratio: 0.4,
 				First:  &profile.SessionTabGroupLayout{Type: "leaf", GroupID: "group-left"},
-				Second: &profile.SessionTabGroupLayout{Type: "leaf", GroupID: "group-right"}},
+				Second: &profile.SessionTabGroupLayout{Type: "leaf", GroupID: "group-right"},
+			},
 		},
 		OpenFilesByWorktree: map[string][]profile.SessionOpenFile{
 			"wt-main": {{FilePath: "/repo/README.md", RelativePath: "README.md", WorktreeID: "wt-main", Language: "markdown"}},
@@ -688,15 +690,19 @@ func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
 		}
 	}
 	right := create(initial.Handle, "horizontal")
-	horizontal := &orcarpc.TerminalLayoutNode{Type: "split", Direction: "vertical", Ratio: 0.5,
-		First: terminalPaneLeaf(initial.Handle), Second: terminalPaneLeaf(right.LeafID)}
+	horizontal := &orcarpc.TerminalLayoutNode{
+		Type: "split", Direction: "vertical", Ratio: 0.5,
+		First: terminalPaneLeaf(initial.Handle), Second: terminalPaneLeaf(right.LeafID),
+	}
 	handles := map[string]string{initial.Handle: initial.Handle, right.LeafID: right.Terminal}
 	check(next(), horizontal, handles, right.LeafID)
 
 	// An exact handle can select an already split leaf; the nested split wraps that leaf only.
 	bottom := create(right.Terminal, "vertical")
-	vertical := &orcarpc.TerminalLayoutNode{Type: "split", Direction: "horizontal", Ratio: 0.5,
-		First: terminalPaneLeaf(right.LeafID), Second: terminalPaneLeaf(bottom.LeafID)}
+	vertical := &orcarpc.TerminalLayoutNode{
+		Type: "split", Direction: "horizontal", Ratio: 0.5,
+		First: terminalPaneLeaf(right.LeafID), Second: terminalPaneLeaf(bottom.LeafID),
+	}
 	horizontal.Second = vertical
 	handles[bottom.LeafID] = bottom.Terminal
 	check(next(), horizontal, handles, bottom.LeafID)

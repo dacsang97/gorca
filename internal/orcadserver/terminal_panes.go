@@ -53,8 +53,10 @@ func splitTerminalPane(node *orcarpc.TerminalLayoutNode, source, leaf, direction
 		return false
 	}
 	if node.Type == "leaf" && node.LeafID == source {
-		*node = orcarpc.TerminalLayoutNode{Type: "split", Direction: direction, Ratio: 0.5,
-			First: terminalPaneLeaf(source), Second: terminalPaneLeaf(leaf)}
+		*node = orcarpc.TerminalLayoutNode{
+			Type: "split", Direction: direction, Ratio: 0.5,
+			First: terminalPaneLeaf(source), Second: terminalPaneLeaf(leaf),
+		}
 		return true
 	}
 	return splitTerminalPane(node.First, source, leaf, direction) || splitTerminalPane(node.Second, source, leaf, direction)
@@ -391,8 +393,10 @@ func terminalPaneCloseRecords(journal *terminalSleepJournal, live []orcarpc.Term
 		if !slices.ContainsFunc(live, func(rec orcarpc.TerminalInfo) bool {
 			return rec.Handle == pane.OldHandle || rec.Handle == pane.NewHandle
 		}) {
-			out = append(out, orcarpc.TerminalInfo{Handle: pane.OldHandle, PtyID: pane.OldHandle,
-				TabID: pane.Launch.TabID, LeafID: pane.Launch.LeafID, WorktreeID: strings.TrimPrefix(pane.Launch.Worktree, "id:")})
+			out = append(out, orcarpc.TerminalInfo{
+				Handle: pane.OldHandle, PtyID: pane.OldHandle,
+				TabID: pane.Launch.TabID, LeafID: pane.Launch.LeafID, WorktreeID: strings.TrimPrefix(pane.Launch.Worktree, "id:"),
+			})
 		}
 	}
 	return out

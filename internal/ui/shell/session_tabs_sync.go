@@ -269,6 +269,7 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		a.Invalidate()
 	}
 }
+
 func retainSplitSizes(next, previous *splittree.Node) bool {
 	if next == nil || previous == nil || next.IsSplit != previous.IsSplit {
 		return false

@@ -20,6 +20,7 @@ func resolveRemoteCatalogRoot(goProfile string) (string, error) {
 	}
 	return orcad.ResolveUserDataDir()
 }
+
 func localLANAddress() (string, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {

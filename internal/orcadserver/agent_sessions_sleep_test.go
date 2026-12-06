@@ -95,8 +95,10 @@ func startAgentSessionSleepTestRelay(t *testing.T, ctx context.Context, m *agent
 		t.Fatal(err)
 	}
 	args := []string{"-test.run=^TestAgentSessionSleepHelper$"}
-	launch, err := json.Marshal(relayLaunchSpec{SessionID: id, Provider: "codex", Command: binary, Args: args,
-		Env: map[string]string{"GORCA_SLEEP_TEST_MODE": "provider", "GORCA_SLEEP_TEST_DIR": dir}})
+	launch, err := json.Marshal(relayLaunchSpec{
+		SessionID: id, Provider: "codex", Command: binary, Args: args,
+		Env: map[string]string{"GORCA_SLEEP_TEST_MODE": "provider", "GORCA_SLEEP_TEST_DIR": dir},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

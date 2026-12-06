@@ -322,6 +322,7 @@ func presentJSON(p json.RawMessage) bool { return len(p) != 0 && string(p) != "n
 func (b environmentBinding) valid() bool {
 	return b.CreatedAt != nil && b.PairingRevision != nil && b.PreferredEndpointID != ""
 }
+
 func (b environmentBinding) equal(other environmentBinding) bool {
 	return b.valid() && other.valid() && *b.CreatedAt == *other.CreatedAt && *b.PairingRevision == *other.PairingRevision && b.PreferredEndpointID == other.PreferredEndpointID
 }

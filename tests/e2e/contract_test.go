@@ -535,8 +535,10 @@ func TestContractOracleNormalizerPreservesSemanticIdentity(t *testing.T) {
 	}
 }
 
-var hex40Pattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
-var hex64Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+var (
+	hex40Pattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	hex64Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
 func verifyRealEvidenceArtifact(baseDir, relPath, expectedSha256, label string) error {
 	if relPath == "" || !hex64Pattern.MatchString(expectedSha256) {

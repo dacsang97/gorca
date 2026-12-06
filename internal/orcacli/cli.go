@@ -94,6 +94,7 @@ func shouldFenceRuntimeSource(srcID, srcProf, userDataPath string) bool {
 	}
 	return false
 }
+
 func sameUserDataPath(a, b string) bool {
 	if a == "" || b == "" {
 		return false
