@@ -293,6 +293,14 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 		}
 		var files []fileRow
 		var paths []string
+		// Unlike the general file listings, Orca's Markdown link index takes a bare array.
+		type markdownDocument struct {
+			FilePath     string `json:"filePath"`
+			RelativePath string `json:"relativePath"`
+			Basename     string `json:"basename"`
+			Name         string `json:"name"`
+		}
+		documents := []markdownDocument{}
 		truncated := false
 		_ = fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, walkErr error) error {
 			if walkErr != nil || relPath == "." {
@@ -307,7 +315,27 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 				}
 				return nil
 			}
-			if onlyMD && !strings.EqualFold(filepath.Ext(relPath), ".md") && !strings.EqualFold(filepath.Ext(relPath), ".mdx") {
+			if onlyMD {
+				name := d.Name()
+				ext := filepath.Ext(name)
+				if !d.Type().IsRegular() || ext == name {
+					return nil
+				}
+				switch strings.ToLower(ext) {
+				case ".md", ".mdx", ".markdown":
+				default:
+					return nil
+				}
+				if len(documents) >= maxItems {
+					truncated = true
+					return fs.SkipAll
+				}
+				documents = append(documents, markdownDocument{
+					FilePath:     filepath.Join(tree.Path, filepath.FromSlash(relPath)),
+					RelativePath: relPath,
+					Basename:     name,
+					Name:         strings.TrimSuffix(name, ext),
+				})
 				return nil
 			}
 			if len(files) >= maxItems {
@@ -323,6 +351,13 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 			paths = append(paths, relPath)
 			return nil
 		})
+		if onlyMD {
+			// An incomplete index would incorrectly tell the editor that links do not exist.
+			if truncated {
+				return nil, rpcError("markdown_document_listing_capacity", "Workspace is too large for Markdown link completion."), true
+			}
+			return documents, nil, true
+		}
 		if files == nil {
 			files = []fileRow{}
 			paths = []string{}
