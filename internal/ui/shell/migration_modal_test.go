@@ -383,7 +383,19 @@ func waitMigrationFor(t *testing.T, timeout time.Duration, ready func() bool) {
 // identity and paired devices, so when the desktop's connection drops afterwards it must pair again on
 // its own instead of staying locked out until Orcad restarts.
 func TestDesktopReconnectsAfterTakingOverOrcaPairings(t *testing.T) {
-	_, _, root, lease := newMigrationFixture(t, "", migrationSeed, true)
+	app, _, root, lease := newMigrationFixture(t, "", migrationSeed, true)
+	// The fixture's App waits for Orca to quit and then imports on its own. Detach it and let its wait
+	// end first: otherwise it races the desktop's import below and, on Windows, still holds the Orca
+	// profile while the test removes it.
+	app.mu.RLock()
+	waiting := app.Migration
+	app.mu.RUnlock()
+	app.replaceClient(nil)
+	waitMigrationFor(t, 15*time.Second, func() bool {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return !waiting.waitingForOrca
+	})
 	// The Orca being replaced has a paired phone, so its device list replaces the runtime's.
 	source := os.Getenv("ORCA_USER_DATA_PATH")
 	srcIdent, err := paired.LoadOrCreateHostIdentity(source)
