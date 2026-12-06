@@ -5,13 +5,18 @@ import (
 	"time"
 )
 
-// Urgency orders agent/worktree attention identically to Herdr: blocked > done > working > idle.
+// Urgency orders agent/worktree attention: blocked > working > done > idle.
+//
+// Herdr ranks done above working because its "done" means finished-but-unseen
+// and turns idle once looked at. Orca's "done" status persists after the turn
+// ends, so ranking it above working would bury running agents under every
+// finished one. Needing the person and still running come first here.
 type Urgency int
 
 const (
 	UrgencyIdle Urgency = iota
-	UrgencyWorking
 	UrgencyDone
+	UrgencyWorking
 	UrgencyBlocked
 )
 

@@ -151,7 +151,7 @@ func buildAgentRows(roots []*state.AgentItem, collapsed, pinnedAgents map[string
 		return rows, blockedCount, idleCount
 	}
 
-	// Priority mode: group into calm section headers (Needs you, Done, Working, Idle)
+	// Priority mode: group into calm section headers (Needs you, Working, Done, Idle)
 	var lastUrg state.Urgency = -1
 	headerIndex := 0
 	for _, a := range filtered {
