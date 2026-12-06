@@ -221,7 +221,7 @@ func TestEcosystemCompatibilitySuite(t *testing.T) {
 	t.Logf("plain folder repo.add + files.readDir OK (wt=%s entries=%d)", plainWtID, len(plainEntries))
 
 	// 2. Verify sanitized pairing.listDevices + loopback purity
-	devs, err := cl.ListPairedDevices(ctx)
+	devs, err := cl.Local.ListPairedDevices(ctx)
 	if err != nil {
 		t.Fatalf("pairing.listDevices failed: %v", err)
 	}

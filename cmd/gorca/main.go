@@ -154,6 +154,7 @@ func main() {
 			if err != nil {
 				return os.ErrNotExist
 			}
+			defer lc.Close()
 			var st orcarpc.StatusResult
 			if err := lc.Call(ctx, "status.get", map[string]any{}, &st); err != nil {
 				return err

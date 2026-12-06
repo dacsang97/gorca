@@ -139,7 +139,7 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 	p := cb.Palette
 	uikit.Modal(c, &s.Open, p, uikit.ModalProps{
 		Title:    "Pair Orca Mobile App",
-		Subtitle: "End-to-end encrypted mobile handoff over Tailscale or LAN.",
+		Subtitle: "Pair with this computer over Tailscale or LAN. Connections are end-to-end encrypted.",
 		Width:    520,
 		NoFooter: true,
 		OnClose: func() {
