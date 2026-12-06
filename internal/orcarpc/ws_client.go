@@ -35,6 +35,9 @@ type WSClientConfig struct {
 	OnConnected        func()
 	OnDisconnected     func(err error)
 	Logger             func(format string, args ...any)
+	// Reauthorize issues a fresh credential when the runtime rejects the current one while
+	// reconnecting, for example after the runtime took over another host's identity and devices.
+	Reauthorize func(ctx context.Context) (deviceToken string, pinnedDesktopPub []byte, err error)
 }
 
 type wsWriteItem struct {
@@ -196,7 +199,8 @@ func (c *WSClient) dialAndHandshake(ctx context.Context, legacyCipher bool) (*we
 		_ = conn.CloseNow()
 		return nil, nil, fmt.Errorf("orcarpc/ws: decode e2ee_ready: %w", err)
 	}
-	if err := sess.CompleteHandshake(ready, c.cfg.PinnedDesktopPub); err != nil {
+	_, pinnedPub := c.credentials()
+	if err := sess.CompleteHandshake(ready, pinnedPub); err != nil {
 		_ = conn.CloseNow()
 		return nil, nil, err
 	}
@@ -224,11 +228,12 @@ func (c *WSClient) dialAndStart(ctx context.Context) error {
 	}
 
 	// Counter 0 client -> server: encrypted e2ee_auth
+	deviceToken, _ := c.credentials()
 	authMsg := E2EEV2Auth{
 		Type:               "e2ee_auth",
 		V:                  2,
 		TranscriptHashB64:  sess.TranscriptHashB64(),
-		DeviceToken:        c.cfg.DeviceToken,
+		DeviceToken:        deviceToken,
 		ClientCapabilities: c.cfg.ClientCapabilities,
 	}
 	authJSON, err := json.Marshal(authMsg)
@@ -451,8 +456,35 @@ func isPermanentAuthError(err error) bool {
 		strings.Contains(msg, "desktop public key mismatch")
 }
 
+// credentials returns the device token and pinned desktop key used for the next handshake.
+func (c *WSClient) credentials() (string, []byte) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cfg.DeviceToken, c.cfg.PinnedDesktopPub
+}
+
+// reauthorize swaps in a fresh credential from cfg.Reauthorize. It reports whether one was issued.
+func (c *WSClient) reauthorize(cause error) bool {
+	if c.cfg.Reauthorize == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	defer cancel()
+	token, pub, err := c.cfg.Reauthorize(ctx)
+	if err != nil || token == "" || len(pub) == 0 {
+		c.cfg.Logger("orcarpc/ws: credential rejected (%v); re-pairing failed: %v", cause, err)
+		return false
+	}
+	c.mu.Lock()
+	c.cfg.DeviceToken, c.cfg.PinnedDesktopPub = token, pub
+	c.mu.Unlock()
+	c.cfg.Logger("orcarpc/ws: credential rejected (%v); re-paired with the runtime", cause)
+	return true
+}
+
 func (c *WSClient) reconnectLoop() {
 	wait := wsReconnectMinWait
+	reauthorized := false
 	for {
 		select {
 		case <-c.ctx.Done():
@@ -470,7 +502,12 @@ func (c *WSClient) reconnectLoop() {
 			return
 		}
 		if isPermanentAuthError(err) {
-			return
+			// Re-pair once per outage; a second rejection means the fresh credential is refused too.
+			if reauthorized || !c.reauthorize(err) {
+				return
+			}
+			reauthorized = true
+			continue
 		}
 		wait *= 2
 		if wait > wsReconnectMaxWait {
