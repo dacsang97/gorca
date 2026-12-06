@@ -197,20 +197,37 @@ func detectChildProcessAgent(shellPID uint32) string {
 // turn as done whenever hooks are not reporting for the pane.
 func hasSpinnerFrameRune(s string) bool {
 	for _, r := range s {
-		if (r >= 0x2800 && r <= 0x28ff) || (r >= 0x25d0 && r <= 0x25d3) {
+		if isBrailleSpinnerRune(r) || isQuarterCircleSpinnerRune(r) {
 			return true
 		}
 	}
 	return false
 }
 
+func isBrailleSpinnerRune(r rune) bool { return r >= 0x2800 && r <= 0x28ff }
+
+func isQuarterCircleSpinnerRune(r rune) bool { return r >= 0x25d0 && r <= 0x25d3 }
+
 func detectAgentFromTitle(title string) (agentType string, working bool) {
 	trimmed := strings.TrimSpace(title)
 	if trimmed == "" {
 		return "", false
 	}
+	// Quarter circles prove activity, not ownership: the agent is whoever the
+	// rest of the title names, or unknown (Orca #13925).
+	if strings.IndexFunc(trimmed, isQuarterCircleSpinnerRune) >= 0 {
+		rest := strings.Map(func(r rune) rune {
+			if isQuarterCircleSpinnerRune(r) {
+				return -1
+			}
+			return r
+		}, trimmed)
+		ag, _ := detectAgentFromTitle(rest)
+		return ag, true
+	}
 	low := strings.ToLower(trimmed)
-	spinner := hasSpinnerFrameRune(trimmed) || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, ". ")
+	// ". " marks a working legacy title and "* " a resting one, as in Orca.
+	spinner := hasSpinnerFrameRune(trimmed) || strings.HasPrefix(trimmed, ". ")
 
 	switch {
 	case strings.HasPrefix(trimmed, "OC |") || strings.Contains(low, "opencode 2") || strings.Contains(low, "opencode2"):
@@ -221,7 +238,7 @@ func detectAgentFromTitle(title string) (agentType string, working bool) {
 	case strings.Contains(low, "opencode"):
 		return "opencode", spinner
 	case strings.HasPrefix(trimmed, "\u2733 ") || trimmed == "\u2733" || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, ". "):
-		return "claude", strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, ". ") || spinner
+		return "claude", spinner
 	case strings.HasPrefix(strings.ToUpper(trimmed), "OMP") || strings.Contains(low, "omp >"):
 		return "omp", spinner
 	case strings.HasPrefix(trimmed, "π") || strings.HasPrefix(low, "pi ") || low == "pi":
