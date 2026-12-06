@@ -233,6 +233,27 @@ func TestMachineFilterOnlyChangesAfterSelectingMenuItem(t *testing.T) {
 	}
 }
 
+func TestMachineMenuActionsWorkWithoutConnectedMachines(t *testing.T) {
+	s := NewState()
+	var actions []bool
+	tester := ui.NewTester(func(c *ui.Context) {
+		renderSidebarFooter(c, s, state.Snapshot{}, theme.Light, Callbacks{
+			OnOpenMachines: func(add bool) { actions = append(actions, add) },
+		})
+	}, 250, 240)
+	for _, action := range []string{"Manage machines", "Add machine"} {
+		if err := tester.Click("Filter spaces by machine: All machines"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tester.ChooseMenuItem(action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(actions) != 2 || actions[0] || !actions[1] || s.machineFilter != "" {
+		t.Fatalf("wrong settings dispatch or filter changed: actions=%v filter=%q", actions, s.machineFilter)
+	}
+}
+
 func TestAgentStatusHeadersFoldIndependently(t *testing.T) {
 	s := NewState()
 	snap := state.Snapshot{Agents: []*state.AgentItem{

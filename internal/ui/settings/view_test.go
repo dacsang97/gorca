@@ -261,3 +261,155 @@ func TestSettingsHerdrSingleLayerAlignment(t *testing.T) {
 		t.Fatalf("runtime rows misaligned: Connection=%+v Process=%+v wantX=%v", connRow, procRow, r1.X)
 	}
 }
+
+func TestMachinesConnectionActionsMatchRuntimeState(t *testing.T) {
+	s := &State{
+		ActiveTab: TabHosts,
+		SavedRemotes: []orcarpc.SavedRemoteSummary{
+			{ID: "studio", Name: "Studio"},
+			{ID: "desk", Name: "Desktop"},
+			{ID: "invalid", Name: "Archived", Unavailable: "Profile unavailable"},
+		},
+		SSHTargets: []orcarpc.SSHTarget{{ID: "ssh", Label: "Build box", Connected: true}},
+		WSLDistros: []orcarpc.WSLDistro{{Name: "Ubuntu"}},
+	}
+	var retried string
+	var removed string
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+			OnRetryMachine: func(id string) { retried = id },
+			MachineProbeStatus: func(id string) string {
+				if id == "desk" {
+					return "Offline"
+				}
+				return ""
+			},
+			OnRemoveSSH: func(id string) { removed = id },
+		})
+	}, 700, 620)
+	tester.Frame()
+	for _, label := range []string{"This computer", "Studio", "Desktop", "Archived", "Build box", "Ubuntu", "In use", "Available", "Offline", "Unavailable"} {
+		if !tester.HasText(label) {
+			t.Fatalf("machine list is missing %q", label)
+		}
+	}
+	for _, label := range []string{"Retry connection — Archived", "Retry connection — Studio", "Retry connection — This computer", "Use machine", "Disconnected", "Add to list", "Share this computer", "Saved Orca Servers"} {
+		if _, ok := tester.Find(label); ok {
+			t.Fatalf("unexpected control %q on the machine list", label)
+		}
+	}
+	if err := tester.Click("Retry connection — Desktop"); err != nil || retried != "desk" {
+		t.Fatalf("retry did not target the offline machine: id=%q err=%v", retried, err)
+	}
+	if err := tester.Click("Remove SSH configuration for Build box"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Cancel"); err != nil || removed != "" {
+		t.Fatalf("cancel should keep the configuration; removed=%q err=%v", removed, err)
+	}
+	if err := tester.Click("Remove SSH configuration for Build box"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Remove"); err != nil || removed != "ssh" {
+		t.Fatalf("confirmation did not remove the requested configuration; removed=%q err=%v", removed, err)
+	}
+}
+
+func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
+	s := &State{ActiveTab: TabHosts}
+	s.BeginAddMachine()
+	var added string
+	var ssh orcarpc.SSHTarget
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+			OnAddRemoteLink:  func(link string) { added = link },
+			OnAddSSH:         func(target orcarpc.SSHTarget) { ssh = target },
+			OnCopyRemoteLink: func(string, string, bool) {},
+		})
+	}, 820, 880)
+	tester.Frame()
+	tester.Type("test-access-link")
+	if err := tester.Click("Add to list"); err != nil || added != "test-access-link" {
+		t.Fatalf("Add machine did not focus the input or submit it: added=%q err=%v", added, err)
+	}
+	if s.RemoteLinkDraft != added {
+		t.Fatal("draft was lost before the runtime confirmed success")
+	}
+	s.RemoteMachineAdded()
+	tester.Frame()
+	if tester.HasText("Add to list") {
+		t.Fatal("form remained open after success")
+	}
+	if err := tester.Click("Add machine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Connection method: Orca link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("SSH configuration"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("buildbox")
+	if err := tester.Click("Save SSH configuration"); err != nil || ssh.Host != "buildbox" || ssh.Username != "root" {
+		t.Fatalf("SSH mode did not save the edited configuration: host=%q user=%q err=%v", ssh.Host, ssh.Username, err)
+	}
+	if err := tester.Click("Runtime"); err != nil || !tester.HasText("Share this computer") {
+		t.Fatalf("local sharing is not available under Runtime: %v", err)
+	}
+}
+
+func TestMachinesInboundRevokeTargetsLocalGrantWhileRemoteIsSelected(t *testing.T) {
+	s := &State{ActiveTab: TabHosts, ActiveRemoteID: "outbound", InboundDevices: []orcarpc.SanitizedPairedDevice{
+		{DeviceID: "incoming", Name: "Other desktop", Scope: "runtime"},
+		{DeviceID: "phone", Name: "My phone", Scope: "mobile"},
+	}}
+	var revoked string
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+			OnInboundAccess: func(id string) { revoked = id },
+		})
+	}, 820, 620)
+	tester.Frame()
+	if !tester.HasText("Access to this computer") || tester.HasText("My phone") {
+		t.Fatal("the Machines page should show local runtime grants, not mobile pairings")
+	}
+	for _, action := range []string{"Cancel", "Revoke access"} {
+		if err := tester.Click("Revoke access for Other desktop"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tester.Click(action); err != nil {
+			t.Fatal(err)
+		}
+		if action == "Cancel" && revoked != "" {
+			t.Fatal("cancel revoked the grant")
+		}
+	}
+	if revoked != "incoming" || s.ActiveRemoteID != "outbound" {
+		t.Fatalf("revoked %q with active runtime %q", revoked, s.ActiveRemoteID)
+	}
+}
+
+func TestMachinesRemoveConfirmsSavedLinkScope(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		s := &State{ActiveTab: TabHosts, SavedRemotes: []orcarpc.SavedRemoteSummary{{ID: "studio", Name: "Studio"}}}
+		var removed string
+		tester := ui.NewTester(func(c *ui.Context) {
+			Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+				SharedRemoteCatalog: shared, OnRemoveRemote: func(id string) { removed = id },
+			})
+		}, 820, 620)
+		if err := tester.Click("Remove machine Studio"); err != nil {
+			t.Fatal(err)
+		}
+		copy := "This removes the saved link from GOrca only. Access on the remote machine is not revoked."
+		if shared {
+			copy = "This removes the saved link from both GOrca and Orca Desktop for this shared profile. If it is the default host in Orca Desktop, change that setting first. Access on the remote machine is not revoked."
+		}
+		if !tester.HasText(copy) || removed != "" {
+			t.Fatal("confirmation did not disclose the affected apps before removing")
+		}
+		if err := tester.Click("Remove machine"); err != nil || removed != "studio" {
+			t.Fatalf("removed %q: %v", removed, err)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -40,7 +41,23 @@ func (a *App) InstallMacMenu() {
 }
 
 func (a *App) openSettingsWindow() {
+	a.showSettingsWindow(nil)
+}
+
+func (a *App) openMachinesSettings(add bool) {
+	a.showSettingsWindow(func() {
+		a.settings.ActiveTab = settings.TabHosts
+		if add {
+			a.settings.BeginAddMachine()
+		}
+	})
+}
+
+func (a *App) showSettingsWindow(prepare func()) {
 	mygo.RunOnMain(func() {
+		if prepare != nil {
+			prepare()
+		}
 		if w := a.settingsWindow.Load(); w != nil {
 			w.Show()
 			w.Focus()
@@ -76,6 +93,7 @@ func (a *App) openSettingsWindow() {
 			go a.refreshSettingsHosts(cl)
 		}
 		go a.refreshRemoteServers()
+		a.updateInboundMachineAccess("")
 	})
 }
 
@@ -108,23 +126,30 @@ func (a *App) settingsView(c *ui.Context) {
 			a.setFontSize(size)
 			a.persistFontSizeAsync(size)
 		},
-		OnAddSSH:     func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },
-		OnRemoveSSH:  func(id string) { go a.removeSSHTarget(id) },
-		OnConnectSSH: func(id string) { go a.connectSSHTarget(id) },
-		OnSwitchRemote: func(id string) {
-			if a.OnSwitchRemote != nil {
-				a.OnSwitchRemote(id)
+		OnAddSSH: func(target orcarpc.SSHTarget) {
+			if cl := a.Client(); cl != nil {
+				go a.addSSHTarget(cl, target)
 			}
 		},
-		OnAddRemoteLink:    a.addRemoteServer,
-		OnCopyRemoteLink:   a.copyRemoteServerLink,
-		OnChangeBindMode:   func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
-		OnSetTailnet:       a.setTailnetEnabled,
-		OnTailnetLogin:     a.OpenSafeURL,
-		OnTailnetSignOut:   a.signOutTailnet,
-		OnConfigureTailnet: a.configureTailnet,
-		OnCopyTailnetLink:  a.copyTailnetPairingLink,
-		OnHelperAction:     a.settings.RunHelperAction,
+		OnRemoveSSH: func(id string) {
+			if cl := a.Client(); cl != nil {
+				go a.removeSSHTarget(cl, id)
+			}
+		},
+		OnRetryMachine:      a.retryMachineConnection,
+		MachineProbeStatus:  a.machineProbeStatus,
+		OnInboundAccess:     a.updateInboundMachineAccess,
+		OnAddRemoteLink:     a.addRemoteServer,
+		OnRemoveRemote:      a.removeSavedMachine,
+		SharedRemoteCatalog: a.SharedRemoteCatalog,
+		OnCopyRemoteLink:    a.copyRemoteServerLink,
+		OnChangeBindMode:    func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
+		OnSetTailnet:        a.setTailnetEnabled,
+		OnTailnetLogin:      a.OpenSafeURL,
+		OnTailnetSignOut:    a.signOutTailnet,
+		OnConfigureTailnet:  a.configureTailnet,
+		OnCopyTailnetLink:   a.copyTailnetPairingLink,
+		OnHelperAction:      a.settings.RunHelperAction,
 		OnDismissSafeStg: func() {
 			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
 		},
@@ -295,6 +320,14 @@ func (a *App) SetSettingsRemote(id string) {
 		a.invalidateSettings()
 	})
 }
+
+// SetMachineSwitchPending updates Machines while the runtime switch is in flight.
+func (a *App) SetMachineSwitchPending(id string, pending bool) {
+	a.settings.SwitchTargetID = id
+	a.settings.SwitchingMachine = pending
+	a.invalidateSettings()
+}
+
 func (a *App) refreshRemoteServers() {
 	if a.ListRemoteServers == nil {
 		return
@@ -321,9 +354,10 @@ func (a *App) addRemoteServer(link string) {
 		mygo.RunOnMain(func() {
 			a.settings.RemoteBusy = false
 			if err != nil {
-				a.PostToast("Could not add server: " + strings.ReplaceAll(err.Error(), link, "[redacted]"))
+				a.PostToast("Could not add machine: " + strings.ReplaceAll(err.Error(), link, "[redacted]"))
 			} else {
-				a.PostToast("Remote server added")
+				a.settings.RemoteMachineAdded()
+				a.PostToast("Machine added")
 			}
 			go a.refreshRemoteServers()
 			a.invalidateSettings()
@@ -373,4 +407,48 @@ func (a *App) renderToasts(c *ui.Context) {
 	for _, msg := range toasts {
 		c.Toast(msg)
 	}
+}
+
+func (a *App) updateInboundMachineAccess(revokeID string) {
+	if a.LocalMachineAccess == nil || a.settings.InboundBusy {
+		return
+	}
+	a.settings.InboundBusy = true
+	a.settings.InboundError = ""
+	a.invalidateSettings()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		devices, err := a.LocalMachineAccess(ctx, revokeID)
+		mygo.RunOnMain(func() {
+			a.settings.InboundBusy = false
+			if err != nil {
+				a.settings.InboundError = err.Error()
+			} else {
+				a.settings.InboundDevices = devices
+			}
+			a.invalidateSettings()
+		})
+	}()
+}
+
+func (a *App) removeSavedMachine(id string) {
+	if a.RemoveRemoteServer == nil || a.settings.RemoteBusy || a.settings.SwitchingMachine || id == a.settings.ActiveRemoteID {
+		return
+	}
+	a.settings.RemoteBusy = true
+	a.invalidateSettings()
+	go func() {
+		err := a.RemoveRemoteServer(id)
+		mygo.RunOnMain(func() {
+			a.settings.RemoteBusy = false
+			if err != nil {
+				a.PostToast("Could not remove machine: " + err.Error())
+			} else {
+				a.PostToast("Machine removed from the saved list")
+				go a.refreshRemoteServers()
+			}
+			a.invalidateSettings()
+		})
+	}()
 }

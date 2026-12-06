@@ -42,21 +42,24 @@ const (
 
 // App owns Gorca's pure-MyGo desktop state and wires every surface to internal/state and internal/orcarpc.
 type App struct {
-	Store              *state.Store
-	Supervisor         *orcad.Supervisor
-	Layout             *splittree.Layout
-	LayoutPath         string
-	BaseLayoutPath     string
-	Invalidate         func()
-	OpenSafeURL        func(url string)
-	CopyText           func(text string)
-	BrowseFolder       func() (string, error)
-	OnSwitchRemote     func(id string)
-	ListRemoteServers  func(context.Context) ([]orcarpc.SavedRemoteSummary, error)
-	AddRemoteServer    func(context.Context, string) error
-	CreateRemoteLink   func(context.Context, string, string, bool) (string, error)
-	LoadMachineCatalog func(context.Context, string) (sidebar.MachineCatalog, error)
-	OnActivateMachine  func(machineID, spaceID string, project *state.Project, after func())
+	Store               *state.Store
+	Supervisor          *orcad.Supervisor
+	Layout              *splittree.Layout
+	LayoutPath          string
+	BaseLayoutPath      string
+	Invalidate          func()
+	OpenSafeURL         func(url string)
+	CopyText            func(text string)
+	BrowseFolder        func() (string, error)
+	OnSwitchRemote      func(id string)
+	ListRemoteServers   func(context.Context) ([]orcarpc.SavedRemoteSummary, error)
+	AddRemoteServer     func(context.Context, string) error
+	RemoveRemoteServer  func(string) error
+	SharedRemoteCatalog bool
+	CreateRemoteLink    func(context.Context, string, string, bool) (string, error)
+	LocalMachineAccess  func(context.Context, string) ([]orcarpc.SanitizedPairedDevice, error)
+	LoadMachineCatalog  func(context.Context, string) (sidebar.MachineCatalog, error)
+	OnActivateMachine   func(machineID, spaceID string, project *state.Project, after func())
 
 	mu                 sync.RWMutex
 	agentRefreshMu     sync.Mutex
@@ -673,6 +676,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 			a.openPairing()
 		},
 		OnOpenSettings: a.openSettingsWindow,
+		OnOpenMachines: a.openMachinesSettings,
 	}
 }
 
@@ -2205,35 +2209,20 @@ func (a *App) gitCommit(wtID, msg string) {
 	}
 }
 
-func (a *App) addSSHTarget(t orcarpc.SSHTarget) {
-	if cl := a.Client(); cl != nil {
-		if _, err := cl.SSHAddTarget(context.Background(), t); err != nil {
-			a.PostToast("Add SSH target failed: " + err.Error())
-			return
-		}
-		a.refreshSettingsHosts(cl)
+func (a *App) addSSHTarget(cl *orcarpc.Client, t orcarpc.SSHTarget) {
+	if _, err := cl.SSHAddTarget(context.Background(), t); err != nil {
+		a.PostToast("Could not save SSH configuration: " + err.Error())
+		return
 	}
+	a.refreshSettingsHosts(cl)
 }
 
-func (a *App) removeSSHTarget(id string) {
-	if cl := a.Client(); cl != nil {
-		if err := cl.SSHRemoveTarget(context.Background(), id); err != nil {
-			a.PostToast("Remove SSH target failed: " + err.Error())
-			return
-		}
-		a.refreshSettingsHosts(cl)
+func (a *App) removeSSHTarget(cl *orcarpc.Client, id string) {
+	if err := cl.SSHRemoveTarget(context.Background(), id); err != nil {
+		a.PostToast("Could not remove SSH configuration: " + err.Error())
+		return
 	}
-}
-
-func (a *App) connectSSHTarget(id string) {
-	if cl := a.Client(); cl != nil {
-		if err := cl.SSHConnect(context.Background(), id); err != nil {
-			a.PostToast("SSH connect failed: " + err.Error())
-		} else {
-			a.PostToast("SSH connected")
-			a.refreshSettingsHosts(cl)
-		}
-	}
+	a.refreshSettingsHosts(cl)
 }
 
 func (a *App) openPairing() {

@@ -229,6 +229,38 @@ func (a *App) refreshMachineCatalogs(ctx context.Context) {
 	workers.Wait()
 }
 
+func (a *App) machineProbeStatus(id string) string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if m, ok := a.machineCatalogs[id]; ok {
+		return m.Status
+	}
+	return "Loading…"
+}
+
+func (a *App) retryMachineConnection(id string) {
+	if a.settings.ActiveRemoteID == id {
+		if a.OnSwitchRemote != nil {
+			a.OnSwitchRemote(id)
+		}
+		return
+	}
+
+	// Reuse the existing background probe queue. Retrying a peer must not
+	// switch the workspace or start a competing catalog refresh.
+	a.mu.Lock()
+	m, ok := a.machineCatalogs[id]
+	if !ok || m.Status != "Offline" {
+		a.mu.Unlock()
+		return
+	}
+	m.Status = "Loading…"
+	a.machineCatalogs[id] = m
+	a.mu.Unlock()
+	a.requestMachineCatalogRefresh()
+	a.InvalidateViews()
+}
+
 func (a *App) requestMachineCatalogRefresh() {
 	select {
 	case a.machineRefresh <- struct{}{}:
@@ -259,6 +291,7 @@ func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.Wor
 	a.activeMachineID = id
 	a.mu.Unlock()
 	if oldID != id {
+		a.settings.ResetMachineHostSettings()
 		a.replaceClient(nil)
 		if a.LayoutPath != "" && oldClient != nil {
 			_ = a.Layout.SaveAtomic(a.LayoutPath)

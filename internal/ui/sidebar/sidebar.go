@@ -9,6 +9,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -68,6 +69,7 @@ type Callbacks struct {
 	OnSplitChanged    func()
 	OnOpenPairing     func()
 	OnOpenSettings    func()
+	OnOpenMachines    func(add bool)
 
 	Machines             []MachineCatalog
 	OnSelectMachineSpace func(machineID string, space state.Worktree)
@@ -343,6 +345,22 @@ func machineFilterAvailable(m MachineCatalog) bool {
 	return m.ID == "" || m.Active || m.Status == ""
 }
 
+func machineMenuIcon(svg *ui.SVG) ui.MenuIcon {
+	icon, err := mygo.NewMenuIconSVG(svg, true)
+	if err != nil {
+		panic(err)
+	}
+	return icon
+}
+
+var (
+	menuAllMachines    = machineMenuIcon(icons.Layers)
+	menuThisMachine    = machineMenuIcon(icons.Desktop)
+	menuRemoteMachine  = machineMenuIcon(icons.Server)
+	menuAddMachine     = machineMenuIcon(icons.Plus)
+	menuManageMachines = machineMenuIcon(icons.Gear)
+)
+
 func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.Palette, cb Callbacks) {
 	hostLabel := "All machines"
 	var selected MachineCatalog
@@ -353,6 +371,7 @@ func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 			break
 		}
 	}
+	hasMenu := len(cb.Machines) > 0 || cb.OnOpenMachines != nil
 	ui.Row(c).FillWidth().Height(theme.FooterH).PaddingX(8).Gap(4).
 		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar).Children(func() {
 		dotCol := p.Danger
@@ -376,19 +395,35 @@ func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 				ui.Icon(c, hostIcon).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
 				ui.Text(c, hostLabel).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
 					TextColor(p.TextSecondary).SingleLine().MaxWidth(136).Ellipsis("…")
-				if len(cb.Machines) > 0 {
+				if hasMenu {
 					ui.Icon(c, icons.ChevronDown).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
 				}
 			})
 		})
-		if len(cb.Machines) > 0 {
+		if hasMenu {
 			hostBtn.PopoverMenuButton(func(m *ui.Menu) {
-				if m.Item("All machines").Checked(selected.Name == "").Chosen() {
+				if m.Item("All machines").Icon(menuAllMachines).Checked(selected.Name == "").Chosen() {
 					s.machineFilter = ""
 				}
 				for _, machine := range cb.Machines {
-					if machineFilterAvailable(machine) && m.Item(machine.Name).ID(machine.key()).Checked(machine.key() == s.machineFilter).Chosen() {
+					if !machineFilterAvailable(machine) {
+						continue
+					}
+					icon := menuThisMachine
+					if machine.ID != "" {
+						icon = menuRemoteMachine
+					}
+					if m.Item(machine.Name).ID(machine.key()).Icon(icon).Checked(machine.key() == s.machineFilter).Chosen() {
 						s.machineFilter = machine.key()
+					}
+				}
+				if cb.OnOpenMachines != nil {
+					m.Separator()
+					if m.Item("Add machine").Icon(menuAddMachine).Chosen() {
+						cb.OnOpenMachines(true)
+					}
+					if m.Item("Manage machines").Icon(menuManageMachines).Chosen() {
+						cb.OnOpenMachines(false)
 					}
 				}
 			})
