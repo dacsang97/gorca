@@ -106,6 +106,53 @@ func TestTermFrameCodecAndOutputSpan(t *testing.T) {
 	}
 }
 
+func TestMultiplexReattachUsesFreshInputSession(t *testing.T) {
+	ws := &WSClient{ctx: context.Background(), connected: true, writeCh: make(chan wsWriteItem, 1)}
+	mux := NewTerminalMultiplexer(ws, "test-desktop")
+	mux.started, mux.readyCh = true, make(chan struct{})
+	close(mux.readyCh)
+	readID := func() string {
+		t.Helper()
+		select {
+		case item := <-ws.writeCh:
+			frame, err := DecodeTerminalStreamFrame(item.binary)
+			if err != nil || frame.Opcode != OpSubscribe {
+				t.Fatalf("subscribe frame: %+v, %v", frame, err)
+			}
+			var req MultiplexSubscribePayload
+			if err := json.Unmarshal(frame.Payload, &req); err != nil || req.InputSessionID == "" {
+				t.Fatalf("no input session on subscribe: %+v, %v", req, err)
+			}
+			return req.InputSessionID
+		default:
+			t.Fatal("no subscribe frame")
+			return ""
+		}
+	}
+	subscribe := func() uint32 {
+		t.Helper()
+		id, err := mux.SubscribeWithEvents(t.Context(), "running-agent", 80, 24, "", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	old := subscribe()
+	first := readID()
+	mux.replayAll()
+	if got := readID(); got != first {
+		t.Fatal("transport reconnect changed the input session of an existing pane")
+	}
+	if err := mux.Unsubscribe(old); err != nil {
+		t.Fatal(err)
+	}
+	<-ws.writeCh
+	subscribe()
+	if readID() == first {
+		t.Fatal("reattach reused input session; host will deduplicate its new keystrokes")
+	}
+}
+
 func TestLocalUnixSocketKeepaliveFilterAndRedactSecrets(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix socket test")

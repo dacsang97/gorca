@@ -2,6 +2,7 @@ package orcarpc
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -375,6 +376,11 @@ func (m *TerminalMultiplexer) SubscribeWithEvents(
 	}
 	if rows <= 0 {
 		rows = 24
+	}
+	// The host deduplicates by PTY and input session. A new pane restarts
+	// its sequence at 1; only a reconnect of this subscription reuses its ID.
+	if inputSessionID == "" {
+		inputSessionID = rand.Text()
 	}
 	req := MultiplexSubscribePayload{
 		Terminal:       terminalHandle,

@@ -224,10 +224,12 @@ func (c *Client) SessionTabsPublishLayout(ctx context.Context, worktreeID string
 	}, nil)
 }
 
+// SessionTabsActivate opens a tab in GOrca and on its runtime host, without steering other paired clients.
 func (c *Client) SessionTabsActivate(ctx context.Context, worktreeID, tabID, leafID string) (*SessionTabsSnapshot, error) {
 	params := map[string]any{
-		"worktree": WorktreeSelector(worktreeID),
-		"tabId":    tabID,
+		"worktree":   WorktreeSelector(worktreeID),
+		"tabId":      tabID,
+		"navigation": "host",
 	}
 	if leafID != "" {
 		params["leafId"] = leafID

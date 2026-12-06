@@ -313,6 +313,18 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 		}
 		envMap["ORCA_TERMINAL_HANDLE"] = handle
 	}
+	// Send graphics defaults with the create request: a detached PTY worker
+	// can outlive the runtime binary that originally started it.
+	for _, pair := range [][2]string{{"PI_FORCE_IMAGE_PROTOCOL", "kitty"}, {"PI_KITTY_PLACEHOLDERS", "1"}} {
+		key, fallback := pair[0], pair[1]
+		if _, explicit := envMap[key]; !explicit {
+			value, inherited := os.LookupEnv(key)
+			if !inherited {
+				value = fallback
+			}
+			envMap[key] = value
+		}
+	}
 
 	launchAg := normalizeAgentSlug(firstNonempty(p.LaunchAgent, classifyAgentFromArgs(p.Command, p.Command)))
 	record := orcarpc.TerminalInfo{

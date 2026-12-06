@@ -5,8 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strings"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -26,13 +27,16 @@ type PaneSession struct {
 	SearchText                string
 	SearchInfo                terminal.SearchStatus
 	OverlayCollapsedForDriver string
-	RestorePending            bool
+	restorePending            atomic.Bool
 	menuOpen                  bool
 	menuX, menuY              float32
 
 	onRestore       func()
 	onRestoreAll    func()
 	mobileHoldCount func() int
+	attachments     terminalAttachments
+	dropFocus       bool
+	clipboard       ui.Services
 }
 
 func (s *PaneSession) MobileState() MobileOverlayState {
@@ -96,7 +100,7 @@ func NewManager(client *orcarpc.Client, cb ManagerCallbacks) *Manager {
 	return &Manager{
 		client:    client,
 		cb:        cb,
-		fontSize:  13,
+		fontSize:  theme.DefaultCodeFontSize,
 		sessions:  make(map[string]*PaneSession),
 		attaching: make(map[string]bool),
 		errors:    make(map[string]string),
@@ -131,7 +135,7 @@ func (m *Manager) SetFontSize(size int) {
 		}
 		m.mu.Unlock()
 		for _, t := range live {
-			t.SetFont(terminal.Font{Size: float32(size)})
+			t.SetFont(terminalFont(size))
 		}
 		return
 	}
@@ -148,7 +152,7 @@ func (m *Manager) SetFontSize(size int) {
 		}
 		m.mu.Unlock()
 		for _, t := range live {
-			t.SetFont(terminal.Font{Size: float32(curSize)})
+			t.SetFont(terminalFont(curSize))
 		}
 		if m.cb.OnInvalidate != nil {
 			m.cb.OnInvalidate()
@@ -278,7 +282,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 			t := termRef
 			termMu.Unlock()
 			if t != nil {
-				t.Resize(cols, rows)
+				m.applyTerminalSize(t, cols, rows)
 			}
 		},
 		func(title string) {
@@ -287,6 +291,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 			}
 		},
 	)
+	conn.remoteViewport = client.Local == nil
 
 	sess := &PaneSession{
 		Handle:          handle,
@@ -294,12 +299,15 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		Conn:            conn,
 		mobileHoldCount: m.MobileHoldCount,
 	}
+	sess.attachments.notify = m.cb.OnToast
+	if client.Local == nil {
+		sess.attachments.upload = client.StageTerminalAttachment
+	}
 	sess.onRestore = func() {
-		m.RestoreFitAsync(context.Background(), handle)
+		m.restoreFitAsync(context.Background(), handle)
 	}
 	sess.onRestoreAll = func() {
-		st := conn.MobileState()
-		m.RestoreAllFitsAsync(context.Background(), st.DesktopCols, st.DesktopRows)
+		m.restoreAllFitsAsync(context.Background())
 	}
 	conn.SetOnMobileStateChanged(func() {
 		if m.cb.OnInvalidate != nil {
@@ -310,9 +318,6 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 	m.mu.Lock()
 	fontSize := m.fontSize
 	m.mu.Unlock()
-	if fontSize <= 0 {
-		fontSize = 13
-	}
 	lightTerm, darkTerm := theme.TerminalThemes()
 
 	opts := terminal.Options{
@@ -320,7 +325,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		ResizeByConn:     true,
 		ShellIntegration: true,
 		NoExitMessage:    true,
-		Font:             terminal.Font{Size: float32(fontSize)},
+		Font:             terminalFont(fontSize),
 		Theme:            lightTerm,
 		DarkTheme:        darkTerm,
 		CopyOnSelect:     terminal.CopyOnSelectClipboard,
@@ -344,52 +349,14 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 			})
 		},
 		OnPaste: func(d transfer.Data) bool {
-			// Intercept clipboard images and save via clipboard.saveImageAsTempFile (never polluting git worktree).
-			pngBytes, err := d.Read(transfer.PNG)
-			if err != nil || len(pngBytes) == 0 {
-				return false
-			}
-			go func() {
-				path, serr := client.ClipboardSaveImageAsTempFile(context.Background(), pngBytes, "image/png")
-				if serr != nil {
-					if m.cb.OnToast != nil {
-						m.cb.OnToast("Image paste failed: " + serr.Error())
-					}
-					return
-				}
-				termMu.Lock()
-				t := termRef
-				termMu.Unlock()
-				if t != nil && path != "" {
-					t.Paste(path)
-				}
-			}()
-			return true
+			return sess.attachments.paste(d, true, sess.Term.Paste)
 		},
-		OnDrop: func(paths []string) bool {
-			if len(paths) == 0 {
-				return false
-			}
-			quoted := make([]string, 0, len(paths))
-			for _, p := range paths {
-				quoted = append(quoted, shellQuote(p))
-			}
-			termMu.Lock()
-			t := termRef
-			termMu.Unlock()
-			if t != nil {
-				t.Paste(strings.Join(quoted, " "))
+		OnDrop: sess.dropAttachmentPaths,
+		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
+			if mods == ui.Ctrl && key == ui.KeyV && sess.pasteClipboardAttachment() {
 				return true
 			}
-			return false
-		},
-		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
-			if isAppShortcutAllowedOverTerminal(mods, key) {
-				if m.cb.OnAppShortcut != nil {
-					return m.cb.OnAppShortcut(mods, key)
-				}
-			}
-			return false
+			return m.handleTerminalKey(sess.Term, mods, key)
 		},
 	}
 
@@ -403,7 +370,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 	termMu.Unlock()
 	sess.Term = t
 
-	streamID, err := client.Mux.SubscribeWithEvents(ctx, handle, 100, 32, "gorca-"+handle, conn.HandleFrame, conn.HandleMultiplexEvent)
+	streamID, err := client.Mux.SubscribeWithEvents(ctx, handle, 100, 32, "", conn.HandleFrame, conn.HandleMultiplexEvent)
 	if err != nil {
 		_ = conn.Close()
 		_ = t.Close()
@@ -470,104 +437,77 @@ func (m *Manager) MobileHoldCount() int {
 	return count
 }
 
-// RestoreFitAsync reclaims a single terminal from mobile-fit back to the Desktop window's dimensions.
-func (m *Manager) RestoreFitAsync(ctx context.Context, handle string) {
+func (m *Manager) restoreFitAsync(ctx context.Context, handle string) {
 	m.mu.Lock()
-	sess := m.sessions[handle]
-	client := m.client
-	if sess == nil || sess.RestorePending {
-		m.mu.Unlock()
-		return
-	}
-	sess.RestorePending = true
-	sess.OverlayCollapsedForDriver = ""
+	sess, client := m.sessions[handle], m.client
 	m.mu.Unlock()
+	if sess != nil && sess.restorePending.CompareAndSwap(false, true) {
+		m.restoreViewportsAsync(ctx, client, []*PaneSession{sess})
+	}
+}
 
+func (m *Manager) restoreAllFitsAsync(ctx context.Context) {
+	m.mu.Lock()
+	client := m.client
+	var targets []*PaneSession
+	for _, sess := range m.sessions {
+		if sess.HasMobileOverlay() && sess.restorePending.CompareAndSwap(false, true) {
+			targets = append(targets, sess)
+		}
+	}
+	m.mu.Unlock()
+	if len(targets) > 0 {
+		m.restoreViewportsAsync(ctx, client, targets)
+	}
+}
+
+func (m *Manager) restoreViewportsAsync(ctx context.Context, client *orcarpc.Client, targets []*PaneSession) {
 	if m.cb.OnInvalidate != nil {
 		m.cb.OnInvalidate()
 	}
-
 	go func() {
-		defer func() {
-			m.mu.Lock()
-			if cur := m.sessions[handle]; cur != nil {
-				cur.RestorePending = false
+		for _, sess := range targets {
+			err := restoreViewport(ctx, client, sess)
+			sess.restorePending.Store(false)
+			if err != nil && m.cb.OnToast != nil {
+				m.cb.OnToast("Could not take back terminal: " + err.Error())
 			}
-			m.mu.Unlock()
 			if m.cb.OnInvalidate != nil {
 				m.cb.OnInvalidate()
 			}
-		}()
-		var cols, rows int
-		if sess.Conn != nil {
-			cols, rows = sess.Conn.ClaimDesktopViewport(0, 0)
-		}
-		if client != nil {
-			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			var vp *orcarpc.ViewportSize
-			if cols > 0 && rows > 0 {
-				vp = &orcarpc.ViewportSize{Cols: cols, Rows: rows}
-			}
-			_, _ = client.TerminalRestoreFit(rctx, handle, vp)
-			cancel()
 		}
 	}()
 }
 
-// RestoreAllFitsAsync reclaims all mobile-fitted terminals back to Desktop dimensions.
-func (m *Manager) RestoreAllFitsAsync(ctx context.Context, fallbackCols, fallbackRows int) {
-	m.mu.Lock()
-	client := m.client
-	var targets []*PaneSession
-	for _, s := range m.sessions {
-		if s != nil && s.HasMobileOverlay() && !s.RestorePending {
-			s.RestorePending = true
-			s.OverlayCollapsedForDriver = ""
-			targets = append(targets, s)
-			if fallbackCols <= 0 || fallbackRows <= 0 {
-				st := s.MobileState()
-				if st.DesktopCols > 0 && st.DesktopRows > 0 {
-					fallbackCols, fallbackRows = st.DesktopCols, st.DesktopRows
-				}
-			}
+func restoreViewport(ctx context.Context, client *orcarpc.Client, sess *PaneSession) error {
+	if sess.HasMobileOverlay() {
+		// ClaimViewport alone does not release the mobile driver on Electron.
+		// Wait for the unary release before claiming geometry on this stream.
+		rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if _, err := client.TerminalRestoreFit(rctx, sess.Handle, nil); err != nil {
+			return err
 		}
 	}
-	m.mu.Unlock()
-	if len(targets) == 0 {
-		return
-	}
+	return sess.Conn.claimDesktopViewport(false)
+}
+
+func (m *Manager) applyTerminalSize(t *terminal.Terminal, cols, rows int) {
+	t.Resize(cols, rows)
+	// ResizeByConn applies the grid after the frame that measured it. An idle
+	// PTY may emit no output after SIGWINCH, so explicitly request the next frame.
 	if m.cb.OnInvalidate != nil {
 		m.cb.OnInvalidate()
 	}
+}
 
-	go func() {
-		defer func() {
-			m.mu.Lock()
-			for _, t := range targets {
-				t.RestorePending = false
-			}
-			m.mu.Unlock()
-			if m.cb.OnInvalidate != nil {
-				m.cb.OnInvalidate()
-			}
-		}()
-		if client != nil {
-			rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			_, _ = client.TerminalRestoreAllFits(rctx)
-			cancel()
-		}
-		for _, t := range targets {
-			var cols, rows int
-			if t.Conn != nil {
-				cols, rows = t.Conn.ClaimDesktopViewport(fallbackCols, fallbackRows)
-			}
-			if client != nil && cols > 0 && rows > 0 {
-				rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				_, _ = client.TerminalRestoreFit(rctx, t.Handle, &orcarpc.ViewportSize{Cols: cols, Rows: rows})
-				cancel()
-			}
-		}
-	}()
+func (m *Manager) handleTerminalKey(t *terminal.Terminal, mods ui.Modifiers, key ui.Key) bool {
+	if runtime.GOOS == "darwin" && mods == ui.Super && key == ui.KeyBackspace {
+		t.Send([]byte{0x15}) // Ctrl+U: kill the input line, as in Orca Electron.
+		return true
+	}
+	return isAppShortcutAllowedOverTerminal(mods, key) && m.cb.OnAppShortcut != nil &&
+		m.cb.OnAppShortcut(mods, key)
 }
 
 func isAppShortcutAllowedOverTerminal(mods ui.Modifiers, key ui.Key) bool {
@@ -580,11 +520,4 @@ func isAppShortcutAllowedOverTerminal(mods ui.Modifiers, key ui.Key) bool {
 	default:
 		return false
 	}
-}
-
-func shellQuote(p string) string {
-	if !strings.ContainsAny(p, " \t\n'\"\\$`()&;|<>") {
-		return p
-	}
-	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 }

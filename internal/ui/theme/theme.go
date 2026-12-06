@@ -18,6 +18,9 @@ const (
 	ModeSystem Mode = "system"
 )
 
+// DefaultCodeFontSize is the shared terminal, editor and diff setting in DIPs.
+const DefaultCodeFontSize = 14
+
 // Palette defines GOrca's unified Herdr ("Sheet on Chrome") × Lobe ("Alpha Fill & Double-Shell")
 // design tokens across Dark ("Graphite") and Light ("Paper") appearances.
 type Palette struct {
@@ -277,8 +280,10 @@ func (p Palette) UrgencyColor(u state.Urgency) ui.Color {
 }
 
 var (
-	darkUITheme  = buildUITheme(Dark, 0)
-	lightUITheme = buildUITheme(Light, 0)
+	darkUITheme    = buildUITheme(Dark, 0)
+	lightUITheme   = buildUITheme(Light, 0)
+	darkCodeTheme  = buildUITheme(Dark, DefaultCodeFontSize)
+	lightCodeTheme = buildUITheme(Light, DefaultCodeFontSize)
 
 	termLightTheme = buildTerminalLightTheme()
 	termDarkTheme  = buildTerminalDarkTheme()
@@ -376,8 +381,11 @@ func (p Palette) UITheme() *ui.Theme {
 
 // UIThemeForCode returns a *ui.Theme with the user's configured Editor/Diff font size applied.
 func (p Palette) UIThemeForCode(fontSize int) *ui.Theme {
-	if fontSize <= 0 || fontSize == 13 {
-		return p.UITheme()
+	if fontSize <= 0 || fontSize == DefaultCodeFontSize {
+		if p.IsDark {
+			return darkCodeTheme
+		}
+		return lightCodeTheme
 	}
 	return buildUITheme(p, float32(fontSize))
 }

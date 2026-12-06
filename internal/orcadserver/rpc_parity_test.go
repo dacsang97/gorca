@@ -1,6 +1,7 @@
 package orcadserver
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
@@ -639,6 +641,40 @@ func TestAdversarialSecurityAndDurabilityRegressions(t *testing.T) {
 		t.Fatalf("expected empty/nil env after delete, got %#v err=%v", tcAfterVal, tcAfterErr)
 	}
 	_ = root
+}
+
+func TestTerminalAttachmentUploadKeepsFileNameAndBytes(t *testing.T) {
+	srv, root := newTestParityServer(t)
+	listener, _, err := localrpc.Listen(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	const token = "terminal-upload-test"
+	go func() { _ = localrpc.Serve(ctx, listener, srv.id, token, srv.dispatchLocal) }()
+	client := &orcarpc.Client{Local: orcarpc.NewLocalClient(listener.Addr().String(), token)}
+
+	for _, tc := range []struct {
+		name string
+		body []byte
+	}{
+		{"ảnh sample.bin", bytes.Repeat([]byte{0, 255, 9}, 70<<10)},
+		{"empty.txt", nil},
+	} {
+		path, err := client.StageTerminalAttachment(ctx, tc.body, tc.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(path) })
+		if !strings.HasSuffix(filepath.Base(path), "-"+tc.name) {
+			t.Fatalf("uploaded file name changed: %q", path)
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, tc.body) {
+			t.Fatalf("uploaded file size = %d, err = %v; want %d bytes", len(got), err, len(tc.body))
+		}
+	}
 }
 
 func strconvQuote(s string) string {

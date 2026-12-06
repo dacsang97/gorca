@@ -1,0 +1,208 @@
+package shell
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/splittree"
+)
+
+type tabSnapshotRevision struct {
+	epoch   string
+	version int
+	hostTab [2]string
+}
+
+type hostTabSelection struct {
+	client      *orcarpc.Client
+	tab         splittree.Tab
+	wakeKey     string
+	started     bool
+	baseline    tabSnapshotRevision
+	settleUntil time.Time
+}
+
+func (a *App) queueHostTabSelection(tab splittree.Tab, wakeKey string) {
+	a.mu.Lock()
+	if a.client == nil || tab.RemoteTabID == "" || tab.WorktreeID == "" || (wakeKey != "" && a.wakingTabs[wakeKey]) {
+		a.mu.Unlock()
+		return
+	}
+	if a.tabSelectionQueued != nil {
+		delete(a.wakingTabs, a.tabSelectionQueued.wakeKey)
+	}
+	if wakeKey != "" {
+		a.wakingTabs[wakeKey] = true
+	}
+	selection := &hostTabSelection{client: a.client, tab: tab, wakeKey: wakeKey}
+	a.tabSelection, a.tabSelectionQueued = selection, selection
+	start := !a.tabSelectionRunning
+	a.tabSelectionRunning = true
+	a.mu.Unlock()
+	if wakeKey != "" {
+		a.InvalidateViews()
+	}
+	if start {
+		go a.sendQueuedHostTabSelections()
+	}
+}
+
+func (a *App) sendQueuedHostTabSelections() {
+	for {
+		a.mu.Lock()
+		selection := a.tabSelectionQueued
+		a.tabSelectionQueued = nil
+		if selection == nil {
+			a.tabSelectionRunning = false
+			a.mu.Unlock()
+			return
+		}
+		selection.started = true
+		for wtID, revision := range a.tabSnapshotRevisions {
+			if workspace.WorktreeIDsEqual(wtID, selection.tab.WorktreeID) {
+				selection.baseline = revision
+				break
+			}
+		}
+		a.mu.Unlock()
+
+		limit := 5 * time.Second
+		if selection.wakeKey != "" {
+			limit = 15 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		err := sendHostTabSelection(ctx, selection)
+		cancel()
+
+		a.mu.Lock()
+		sameClient := a.client == selection.client
+		latest := a.tabSelection == selection
+		if latest {
+			// A focus receipt can precede publication of the renderer's new tab.
+			selection.settleUntil = time.Now().Add(2 * time.Second)
+		}
+		a.mu.Unlock()
+		if err != nil && sameClient && (latest || selection.wakeKey != "") {
+			a.PostToast(err.Error())
+		}
+		if sameClient && selection.wakeKey != "" {
+			go func() {
+				if err == nil {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					a.syncWorktreeSessionTabs(ctx, selection.client, selection.tab.WorktreeID)
+					cancel()
+				}
+				a.mu.Lock()
+				if a.client == selection.client {
+					delete(a.wakingTabs, selection.wakeKey)
+				}
+				a.mu.Unlock()
+				a.InvalidateViews()
+			}()
+		}
+	}
+}
+
+func sendHostTabSelection(ctx context.Context, selection *hostTabSelection) error {
+	cl, tab := selection.client, selection.tab
+	if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+		// Resolve Electron's pane from the live PTY, not from the viewer's projected tab ID.
+		var reply struct {
+			Focus *struct {
+				Navigated bool `json:"navigated"`
+			} `json:"focus"`
+		}
+		err := cl.Call(ctx, "terminal.focus", map[string]any{
+			"terminal": tab.TerminalHandle, "navigation": "host",
+		}, &reply)
+		if err == nil && reply.Focus != nil {
+			if !reply.Focus.Navigated {
+				return errors.New("Orca did not confirm the terminal switch")
+			}
+			return nil
+		}
+		if err != nil {
+			var rpcErr *orcarpc.RPCError
+			if !errors.As(err, &rpcErr) || rpcErr.Code != "method_not_found" {
+				return errors.New("Could not switch tab on the host: " + err.Error())
+			}
+		}
+	}
+	// Native hosts lack renderer focus. Pending tabs also need activation to start their PTY.
+	_, err := cl.SessionTabsActivate(ctx, tab.WorktreeID, tab.RemoteTabID, tab.LeafID)
+	if err == nil {
+		return nil
+	}
+	if selection.wakeKey != "" {
+		return errors.New("Could not restore terminal: " + err.Error())
+	}
+	return errors.New("Could not switch tab on the host: " + err.Error())
+}
+
+// projectTabSelection merges the latest host inventory without letting old host
+// focus overwrite a newer click. A matching publication releases the local pick.
+func (a *App) projectTabSelection(wtID string, snap *orcarpc.SessionTabsSnapshot) *orcarpc.SessionTabsSnapshot {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	revision := tabSnapshotRevision{snap.PublicationEpoch, snap.SnapshotVersion, [2]string{snap.ActiveGroupID, snap.ActiveTabID}}
+	if revision.epoch != "" && revision.version > 0 {
+		if previous := a.tabSnapshotRevisions[wtID]; previous.epoch == revision.epoch && previous.version > revision.version {
+			return nil
+		}
+	}
+	if a.tabSnapshotRevisions == nil {
+		a.tabSnapshotRevisions = make(map[string]tabSnapshotRevision)
+	}
+	a.tabSnapshotRevisions[wtID] = revision
+	selection := a.tabSelection
+	if selection == nil || !workspace.WorktreeIDsEqual(wtID, selection.tab.WorktreeID) {
+		return snap
+	}
+	if !selection.settleUntil.IsZero() && time.Now().After(selection.settleUntil) && revision.hostTab != selection.baseline.hostTab {
+		// A new host selection after our request settled is independent navigation.
+		a.tabSelection = nil
+		return snap
+	}
+	for i, row := range snap.Tabs {
+		if row.ID != selection.tab.RemoteTabID || (selection.tab.LeafID != "" && row.LeafID != selection.tab.LeafID) {
+			continue
+		}
+		if selection.started && (revision.epoch != selection.baseline.epoch || revision.version == 0 || revision.version > selection.baseline.version) &&
+			(snap.ActiveTabID == row.ID || row.ParentTabID != "" && snap.ActiveTabID == row.ParentTabID && row.ParentLayout != nil && row.ParentLayout.ActiveLeafID == row.LeafID) {
+			a.tabSelection = nil
+			return snap
+		}
+		return projectSelectedTab(snap, i)
+	}
+	// A real close must remove the selected tab even if navigation hasn't settled.
+	return snap
+}
+
+func projectSelectedTab(snap *orcarpc.SessionTabsSnapshot, index int) *orcarpc.SessionTabsSnapshot {
+	row := snap.Tabs[index]
+	projected := *snap
+	projected.ActiveTabID, projected.ActiveTabType = row.ID, row.Type
+	for i, group := range snap.TabGroups {
+		if slices.Contains(group.TabOrder, row.ID) || row.ParentTabID != "" && slices.Contains(group.TabOrder, row.ParentTabID) {
+			projected.ActiveGroupID = group.ID
+			projected.TabGroups = slices.Clone(snap.TabGroups)
+			projected.TabGroups[i].ActiveTabID = row.ID
+			break
+		}
+	}
+	if row.ParentTabID != "" && row.ParentLayout != nil && row.ParentLayout.ActiveLeafID != row.LeafID {
+		layout := *row.ParentLayout
+		layout.ActiveLeafID = row.LeafID
+		projected.Tabs = slices.Clone(snap.Tabs)
+		for i := range projected.Tabs {
+			if projected.Tabs[i].ParentTabID == row.ParentTabID {
+				projected.Tabs[i].ParentLayout = &layout
+			}
+		}
+	}
+	return &projected
+}

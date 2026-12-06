@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"time"
 )
 
 type TerminalInfo struct {
@@ -157,49 +159,35 @@ func (c *Client) TerminalRestoreFit(ctx context.Context, handle string, viewport
 	return out.Restored, nil
 }
 
-func (c *Client) TerminalRestoreAllFits(ctx context.Context) (bool, error) {
-	var out struct {
-		Restored bool `json:"restored"`
-	}
-	if err := c.Call(ctx, "terminal.restoreFit", map[string]any{"terminal": "*", "all": true}, &out); err != nil {
-		return false, err
-	}
-	return out.Restored, nil
-}
+// MaxTerminalAttachmentBytes fits the clipboard upload budget on both Go and Electron hosts.
+const MaxTerminalAttachmentBytes = 18 << 20
 
-const clipboardMaxBase64ChunkChars = 512 * 1024 // Orca clipboard-params.ts limit (multiple of 4)
-
-// ClipboardSaveImageAsTempFile saves pasted clipboard PNG/JPEG bytes to a temp path outside
-// the git worktree, automatically falling back to chunked upload when base64 exceeds 512 KiB chars.
-func (c *Client) ClipboardSaveImageAsTempFile(ctx context.Context, data []byte, _ string) (string, error) {
-	b64 := base64.StdEncoding.EncodeToString(data)
-	if len(b64) <= clipboardMaxBase64ChunkChars {
-		var savedPath string
-		err := c.Call(ctx, "clipboard.saveImageAsTempFile", map[string]any{
-			"contentBase64": b64,
-		}, &savedPath)
-		return savedPath, err
+// StageTerminalAttachment stores a named file on the runtime host using Orca's
+// clipboard upload protocol. The returned path is on the terminal's host.
+func (c *Client) StageTerminalAttachment(ctx context.Context, data []byte, name string) (string, error) {
+	if len(data) > MaxTerminalAttachmentBytes {
+		return "", fmt.Errorf("terminal attachment exceeds %d MiB", MaxTerminalAttachmentBytes>>20)
 	}
 	var started struct {
 		UploadID string `json:"uploadId"`
 	}
+	encoding := base64.StdEncoding
 	if err := c.Call(ctx, "clipboard.startImageUpload", map[string]any{
-		"expectedBase64Length": len(b64),
+		"expectedBase64Length": encoding.EncodedLen(len(data)),
+		"fileName":             name,
 	}, &started); err != nil {
 		return "", err
 	}
-	const chunkChars = 256 * 1024 // multiple of 4
-	for off := 0; off < len(b64); off += chunkChars {
-		end := off + chunkChars
-		if end > len(b64) {
-			end = len(b64)
-		}
+	const chunkBytes = 192 * 1024 // divisible by 3: only the final chunk may pad
+	for off := 0; off < len(data); off += chunkBytes {
 		if err := c.Call(ctx, "clipboard.appendImageUploadChunk", map[string]any{
 			"uploadId":      started.UploadID,
-			"offset":        off,
-			"contentBase64": b64[off:end],
+			"offset":        encoding.EncodedLen(off),
+			"contentBase64": encoding.EncodeToString(data[off:min(off+chunkBytes, len(data))]),
 		}, nil); err != nil {
-			_ = c.Call(ctx, "clipboard.abortImageUpload", map[string]any{"uploadId": started.UploadID}, nil)
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			defer cancel()
+			_ = c.Call(cleanup, "clipboard.abortImageUpload", map[string]any{"uploadId": started.UploadID}, nil)
 			return "", err
 		}
 	}

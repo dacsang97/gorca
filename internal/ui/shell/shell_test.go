@@ -648,8 +648,14 @@ func TestDesignSystemThemeToggleCollapsedRailAndLiveFontSize(t *testing.T) {
 	if err := settingsTester.Click("Increase font size"); err != nil {
 		t.Fatalf("increase font size: %v", err)
 	}
+	if app.settings.FontSize != 15 || propagatedFontSize != 15 {
+		t.Fatalf("expected live font size 15 propagated to TermManager, got state=%d term=%d", app.settings.FontSize, propagatedFontSize)
+	}
+	if err := settingsTester.Click("Reset"); err != nil {
+		t.Fatalf("reset font size: %v", err)
+	}
 	if app.settings.FontSize != 14 || propagatedFontSize != 14 {
-		t.Fatalf("expected live font size 14 propagated to TermManager, got state=%d term=%d", app.settings.FontSize, propagatedFontSize)
+		t.Fatalf("expected Orca's default font size after reset, got state=%d term=%d", app.settings.FontSize, propagatedFontSize)
 	}
 
 	wsTester := ui.NewTester(app.View, 1280, 800)
