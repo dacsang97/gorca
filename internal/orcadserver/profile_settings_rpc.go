@@ -101,14 +101,19 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 			return nil, rpcError("invalid_argument", "Candidate profile must not overlap source Orca root")
 		}
 		if _, err := profile.ImportFromOrcaSource(ctx, profile.ImportOptions{
-			SourceRoot:            src,
-			CandidateRoot:         c.state.candidateRoot,
-			RequireExclusiveFence: true,
+			SourceRoot:    src,
+			CandidateRoot: c.state.candidateRoot,
+			// Copying the workspace is read-only and works while Orca is open; only the pairing
+			// handoff rotates Orca's identity and therefore needs Orca closed.
+			RequireExclusiveFence: p.ConfirmCutover,
 			ConfirmCutover:        p.ConfirmCutover,
 		}); err != nil {
 			var blockerErr *profile.BlockerError
 			if errors.As(err, &blockerErr) {
 				return nil, rpcError("source_orca_busy", blockerErr.Error())
+			}
+			if errors.Is(err, profile.ErrSourcePtyBusy) {
+				return nil, rpcError("source_terminals_busy", err.Error())
 			}
 			return nil, rpcError("migration_failed", err.Error())
 		}
@@ -175,6 +180,9 @@ func (c catalog) finishProfileSetup(ctx context.Context) (any, *orcarpc.RPCError
 	c.state.store = store
 	c.state.migrationRequired = false
 	c.state.migrationErr = ""
+	c.state.migrationReason = ""
+	// The desktop already reports a manual setup; the startup notice no longer applies.
+	c.state.importedFromOrca = false
 	hook := c.state.onCutoverImported
 	c.state.mu.Unlock()
 	if hook != nil {
@@ -241,18 +249,22 @@ func (c catalog) profileListPayload() map[string]any {
 	store := c.state.store
 	migReq := c.state.migrationRequired
 	migErr := c.state.migrationErr
+	migReason := c.state.migrationReason
+	imported := c.state.importedFromOrca
 	c.state.mu.RUnlock()
 	if store == nil {
 		return map[string]any{
 			"activeProfileId":   "",
 			"migrationRequired": migReq,
 			"migrationError":    migErr,
+			"migrationReason":   migReason,
 			"profiles":          []profile.ProfileListItem{},
 		}
 	}
 	return map[string]any{
 		"activeProfileId":   store.ActiveProfileID(),
 		"migrationRequired": false,
+		"importedFromOrca":  imported,
 		"profiles":          store.ListProfiles(),
 	}
 }

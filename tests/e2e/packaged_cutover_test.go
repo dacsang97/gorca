@@ -490,10 +490,8 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 // TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind proves:
 //  1. When a real MyGo UI child process calls `Supervisor.Start(ctx)` (`BindModeAuto`) and then terminates
 //     via `os.Exit(0)`, the detached Go `orcad` survives with ZERO `SIGPIPE` / pipe coupling!
-//  2. On first packaged boot when an installed Orca profile exists, `orcad` starts in `migrationRequired: true`
-//     on an ephemeral loopback port (NOT silently committing `ConfirmCutover: false`, and NOT grabbing source's port yet).
-//  3. Invoking `profile.runImport(confirmCutover: true)` performs the full continuity cutover AND dynamically rebinds
-//     `orcad` onto source Orca's port so pre-paired Mobile/Desktop clients connect immediately with zero re-pairing!
+//  2. On first packaged boot when an installed (closed) Orca profile exists, `orcad` takes it over without asking:
+//     the full continuity cutover binds source Orca's port so pre-paired Mobile/Desktop clients connect with zero re-pairing!
 //  4. Invoking `profile.rollbackCutover` restores source Orca AND releases source Orca's port immediately!
 func TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -581,26 +579,8 @@ func TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind(t *test
 	if err := lc.Call(ctx, "profile.list", map[string]any{}, &plistBefore); err != nil {
 		t.Fatalf("profile.list after Supervisor process exit failed: %v", err)
 	}
-	if !plistBefore.MigrationRequired {
-		t.Fatalf("expected migrationRequired=true on first boot before user confirms cutover, got %+v", plistBefore)
-	}
-	// While migrationRequired=true, `srcPort` MUST still be free (not hijacked before cutover confirmation)!
-	checkFreeLn, fErr := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", srcPort))
-	if fErr != nil {
-		t.Fatalf("expected srcPort %d to remain free while migrationRequired=true, got %v", srcPort, fErr)
-	}
-	_ = checkFreeLn.Close()
-
-	// Now confirm full continuity cutover via `profile.runImport`!
-	var plistAfter orcarpc.ProfileListResult
-	if err := lc.Call(ctx, "profile.runImport", map[string]any{
-		"sourceRoot":     srcOrca,
-		"confirmCutover": true,
-	}, &plistAfter); err != nil {
-		t.Fatalf("profile.runImport(confirmCutover=true) failed: %v", err)
-	}
-	if plistAfter.MigrationRequired {
-		t.Fatalf("expected migrationRequired=false after profile.runImport, got %+v", plistAfter)
+	if plistBefore.MigrationRequired || !plistBefore.ImportedFromOrca {
+		t.Fatalf("expected first boot to take over the closed Orca without asking, got %+v", plistBefore)
 	}
 
 	// Pre-paired Mobile device MUST now connect directly to `srcPort` without re-pairing!
