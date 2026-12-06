@@ -28,7 +28,10 @@ type hostTabSelection struct {
 
 func (a *App) queueHostTabSelection(tab splittree.Tab, wakeKey string) {
 	a.mu.Lock()
-	if a.client == nil || tab.RemoteTabID == "" || tab.WorktreeID == "" {
+	// A terminal opened from the agent list may not be in the host inventory
+	// yet; its live PTY handle is enough to focus it and to find its row later.
+	byHandle := tab.Kind == splittree.TabTerminal && tab.TerminalHandle != ""
+	if a.client == nil || (tab.RemoteTabID == "" && !byHandle) || tab.WorktreeID == "" {
 		a.mu.Unlock()
 		return
 	}
@@ -156,6 +159,9 @@ func sendHostTabSelection(ctx context.Context, selection *hostTabSelection) erro
 			}
 		}
 	}
+	if tab.RemoteTabID == "" {
+		return nil // Nothing to activate by tab ID; the local selection stands.
+	}
 	// Native hosts lack renderer focus. Pending tabs also need activation to start their PTY.
 	_, err := cl.SessionTabsActivate(ctx, tab.WorktreeID, tab.RemoteTabID, tab.LeafID)
 	if err == nil {
@@ -192,7 +198,11 @@ func (a *App) projectTabSelection(wtID string, snap *orcarpc.SessionTabsSnapshot
 		return snap
 	}
 	for i, row := range snap.Tabs {
-		if row.ID != selection.tab.RemoteTabID || (selection.tab.LeafID != "" && row.LeafID != selection.tab.LeafID) {
+		if selection.tab.RemoteTabID == "" {
+			if row.Terminal == "" || row.Terminal != selection.tab.TerminalHandle {
+				continue
+			}
+		} else if row.ID != selection.tab.RemoteTabID || (selection.tab.LeafID != "" && row.LeafID != selection.tab.LeafID) {
 			continue
 		}
 		if selection.started && (revision.epoch != selection.baseline.epoch || revision.version == 0 || revision.version > selection.baseline.version) &&
