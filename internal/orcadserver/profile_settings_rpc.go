@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
@@ -111,20 +112,33 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 			}
 			return nil, rpcError("migration_failed", err.Error())
 		}
-		store, err := profile.OpenCandidateStore(ctx, c.state.candidateRoot)
+		return c.finishProfileSetup(ctx)
+
+	case "profile.startFresh":
+		c.state.importMu.Lock()
+		defer c.state.importMu.Unlock()
+
+		if c.currentStore() != nil {
+			return nil, rpcError("profile_already_initialized", "GOrca already has a profile")
+		}
+		candidateState, err := profile.InspectCandidateMigrationState(c.state.candidateRoot)
 		if err != nil {
 			return nil, rpcError("runtime_error", err.Error())
 		}
-		c.state.mu.Lock()
-		c.state.store = store
-		c.state.migrationRequired = false
-		c.state.migrationErr = ""
-		hook := c.state.onCutoverImported
-		c.state.mu.Unlock()
-		if hook != nil {
-			hook()
+		if candidateState != profile.CandidateStateUnmigrated {
+			return nil, rpcError("profile_already_initialized", "GOrca already has a profile")
 		}
-		return c.profileListPayload(), nil
+		journal, err := profile.ReadCutoverJournal(c.state.candidateRoot)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, rpcError("runtime_error", err.Error())
+		}
+		if journal != nil && journal.State != "aborted" && journal.State != "rolled_back" {
+			return nil, rpcError("migration_recovery_required", "Restart GOrca to recover the previous import before starting fresh")
+		}
+		if err := initFreshEmptyCandidateStore(ctx, c.state.candidateRoot); err != nil {
+			return nil, rpcError("profile_setup_failed", err.Error())
+		}
+		return c.finishProfileSetup(ctx)
 
 	case "profile.list":
 		return c.profileListPayload(), nil
@@ -148,6 +162,25 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 	default:
 		return nil, rpcError("method_not_found", "Unknown method: "+req.Method)
 	}
+}
+
+// finishProfileSetup publishes the writable store and brings the runtime out
+// of its setup-only listener configuration.
+func (c catalog) finishProfileSetup(ctx context.Context) (any, *orcarpc.RPCError) {
+	store, err := profile.OpenCandidateStore(ctx, c.state.candidateRoot)
+	if err != nil {
+		return nil, rpcError("runtime_error", err.Error())
+	}
+	c.state.mu.Lock()
+	c.state.store = store
+	c.state.migrationRequired = false
+	c.state.migrationErr = ""
+	hook := c.state.onCutoverImported
+	c.state.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return c.profileListPayload(), nil
 }
 
 func isSensitiveKeyName(k string) bool {

@@ -12,14 +12,16 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 )
 
-// InstallMacMenu adds Settings to the standard macOS application menu.
+// InstallMacMenu adds Settings and app updates to the standard macOS application menu.
 func (a *App) InstallMacMenu() {
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Role: mygo.RoleAppMenu, Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
+			updater.MenuItem(),
 			mygo.Separator(),
 			{Label: "Settings…", Accelerator: "Cmd+,", Click: func(*mygo.MenuItem, *mygo.Window) {
 				a.openSettingsWindow()
@@ -149,6 +151,7 @@ func (a *App) settingsView(c *ui.Context) {
 		OnTailnetSignOut:    a.signOutTailnet,
 		OnConfigureTailnet:  a.configureTailnet,
 		OnHelperAction:      a.settings.RunHelperAction,
+		OnCheckAppUpdates:   updater.CheckForUpdates,
 		OnDismissSafeStg: func() {
 			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
 		},
@@ -168,7 +171,7 @@ func (a *App) settingsView(c *ui.Context) {
 			if w := a.settingsWindow.Load(); w != nil {
 				w.Update(w.Close)
 			}
-			go a.loadMigrationPreview("")
+			a.loadMigrationPreview("")
 		},
 	})
 }
@@ -308,7 +311,7 @@ func (a *App) SetHelperManager(canRestart bool, run func(action string)) {
 func (a *App) SetHelperStatus(status settings.HelperStatus) {
 	mygo.RunOnMain(func() {
 		a.settings.Helpers = status
-		a.invalidateSettings()
+		a.InvalidateViews()
 	})
 }
 

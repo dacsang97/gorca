@@ -24,6 +24,7 @@ var pages = [...]page{
 	TabKeybindings: {"Shortcuts", "See the keys for common workspace and terminal actions.", "keyboard keybindings hotkeys command palette quick open find search split close save", icons.Keyboard},
 	TabRuntime:     {"Runtime", "Check the Orca connection, update helpers, and configure networking.", "server process diagnostics profile path install repair restart update tailscale tailnet network lan loopback bind listening hostname", icons.Server},
 	TabProfiles:    {"Profiles", "Switch GOrca profiles or preview an import from Orca.", "account workspace credentials migration re-import", icons.Layers},
+	TabUpdates:     {"Updates", "Check for a new version of the GOrca desktop app.", "check for updates upgrade release version app software", icons.Refresh},
 }
 
 var navGroups = [...]struct {
@@ -32,7 +33,7 @@ var navGroups = [...]struct {
 }{
 	{"Connections", []Tab{TabRuntime, TabHosts}},
 	{"Workspace", []Tab{TabAppearance, TabKeybindings}},
-	{"Setup", []Tab{TabAgentHooks, TabProfiles}},
+	{"Setup", []Tab{TabAgentHooks, TabProfiles, TabUpdates}},
 }
 
 // Render draws the grouped Settings sidebar and scrollable page body.
@@ -78,6 +79,16 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 						runtimePage(c, s, rt, p, cb)
 					case TabProfiles:
 						profilesPage(c, p, cb)
+					case TabUpdates:
+						uikit.SectionGroup(c, "GOrca desktop", "", p, func() {
+							uikit.SettingRow(c, "App updates", "Runtime helpers are updated separately under Runtime.", nil, p, func() {
+								if uikit.Button(c, "Check for Updates…", p, uikit.ButtonProps{
+									Icon: icons.Refresh, Disabled: cb.OnCheckAppUpdates == nil,
+								}).Clicked() {
+									cb.OnCheckAppUpdates()
+								}
+							})
+						})
 					}
 				})
 			})

@@ -116,6 +116,14 @@ func (c *Client) ProfileRunImportWithOptions(ctx context.Context, sourceRoot str
 	return &res, nil
 }
 
+func (c *Client) ProfileStartFresh(ctx context.Context) (*ProfileListResult, error) {
+	var res ProfileListResult
+	if err := c.Call(ctx, "profile.startFresh", nil, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 func (c *Client) ProfileRollbackCutover(ctx context.Context, sourceRoot string) error {
 	return c.Call(ctx, "profile.rollbackCutover", map[string]any{"sourceRoot": sourceRoot}, nil)
 }
