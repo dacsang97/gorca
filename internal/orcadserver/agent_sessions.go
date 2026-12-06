@@ -382,6 +382,9 @@ type persistedAgentSession struct {
 	CodexThreadID     string                         `json:"codexThreadId,omitempty"`
 	ToolToken         string                         `json:"toolToken,omitempty"`
 	ActiveTurnID      string                         `json:"activeTurnId,omitempty"`
+	CodexTurnID       string                         `json:"codexTurnId,omitempty"`
+	CodexStartTracked bool                           `json:"codexStartTracked,omitempty"`
+	LastClaudeResult  string                         `json:"lastClaudeResult,omitempty"`
 	ActiveAssistantID string                         `json:"activeAssistantId,omitempty"`
 	AppliedRelayLines int                            `json:"appliedRelayLines"`
 	AppliedRelayBytes int64                          `json:"appliedRelayBytes,omitempty"`
@@ -562,8 +565,9 @@ func (m *agentSessionManager) startRecovery(ctx context.Context) {
 
 	for _, sid := range ids {
 		relayDir := filepath.Join(m.relayRoot, sid)
-		if _, err := os.Stat(filepath.Join(relayDir, "stdout.ndjson")); err == nil {
-			m.ensureRelayTailer(ctx, sid, relayDir)
+		// Rebuild state from the existing spool without announcing historical events.
+		if spool, err := os.Stat(filepath.Join(relayDir, "stdout.ndjson")); err == nil {
+			m.startRelayTailer(ctx, sid, relayDir, spool.Size())
 		}
 	}
 }
@@ -729,6 +733,7 @@ func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionI
 			delete(m.sessions, sessionID)
 		} else {
 			rec.Status = "idle"
+			rec.AwaitingTurnEnd = false
 			m.saveSessionLocked(rec)
 		}
 	}
@@ -1618,7 +1623,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			u, _ := orcad.NewUUIDv4()
 			msgID = "msg_" + u[:12]
 		}
-		if rec.Status == "running" && p.Delivery == "queue-if-active" {
+		if (rec.Status == "running" || rec.AwaitingTurnEnd) && p.Delivery == "queue-if-active" {
 			rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 				MessageID: msgID,
 				Text:      text,
@@ -1679,6 +1684,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		agent := rec.Agent
 		turnID := rec.ActiveTurnID
 		threadID := rec.CodexThreadID
+		codexTurnID := rec.CodexTurnID
 		rec.Status = "idle"
 		rec.QueuedMessages = nil
 		for _, it := range rec.Items {
@@ -1702,14 +1708,8 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 					"request":    map[string]any{"subtype": "interrupt"},
 				})
 				_ = sendRelayStdinOrKill(ctx, relayDir, string(ctrl), false)
-			} else {
-				ctrl, _ := json.Marshal(map[string]any{
-					"jsonrpc": "2.0",
-					"id":      999,
-					"method":  "turn/interrupt",
-					"params":  map[string]any{"threadId": threadID, "turnId": turnID},
-				})
-				_ = sendRelayStdinOrKill(ctx, relayDir, string(ctrl), false)
+			} else if codexTurnID != "" {
+				interruptCodexTurn(ctx, relayDir, threadID, codexTurnID)
 			}
 		}
 		m.broadcastSessionEvent(p.Envelope.SessionID, map[string]any{"type": "end", "sessionId": p.Envelope.SessionID, "fence": fence})
@@ -2122,6 +2122,10 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 		m.mu.Unlock()
 		return nil, rpcError("not_found", "Session not found")
 	}
+	if rec.AwaitingTurnEnd {
+		m.mu.Unlock()
+		return nil, rpcError("conflict", "The previous agent turn has not ended")
+	}
 	binPath, ok := m.resolveAgentBinary(rec.Agent)
 	if !ok {
 		m.mu.Unlock()
@@ -2148,6 +2152,8 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	}
 	rec.Items = append(rec.Items, userItem, asstItem)
 	rec.ActiveTurnID = turnID
+	rec.CodexStartTracked = rec.Agent == "codex"
+	rec.CodexTurnID = ""
 	rec.ActiveAssistantID = asstID
 	rec.Status = "running"
 	rec.AwaitingTurnEnd = true
@@ -2171,6 +2177,7 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 		m.mu.Lock()
 		if r := m.sessions[sessionID]; r != nil {
 			r.Status = "error"
+			r.AwaitingTurnEnd = false
 			for _, it := range r.Items {
 				if it.ID == asstID {
 					it.Streaming = false
@@ -2383,9 +2390,11 @@ func (m *agentSessionManager) writeTurnInputToRelay(ctx context.Context, session
 	rec := m.sessions[sessionID]
 	cwd := ""
 	threadID := ""
+	turnID := ""
 	if rec != nil {
 		cwd = rec.WorktreePath
 		threadID = rec.CodexThreadID
+		turnID = rec.ActiveTurnID
 	}
 	m.mu.Unlock()
 
@@ -2427,7 +2436,7 @@ func (m *agentSessionManager) writeTurnInputToRelay(ctx context.Context, session
 	}
 	turnFrame, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
-		"id":      3,
+		"id":      turnID,
 		"method":  "turn/start",
 		"params": map[string]any{
 			"threadId":            threadID,
@@ -2438,6 +2447,16 @@ func (m *agentSessionManager) writeTurnInputToRelay(ctx context.Context, session
 		},
 	})
 	return sendRelayStdinOrKill(ctx, relayDir, string(turnFrame), false)
+}
+
+func interruptCodexTurn(ctx context.Context, relayDir, threadID, turnID string) {
+	ctrl, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      999,
+		"method":  "turn/interrupt",
+		"params":  map[string]any{"threadId": threadID, "turnId": turnID},
+	})
+	_ = sendRelayStdinOrKill(ctx, relayDir, string(ctrl), false)
 }
 
 func sendRelayStdinOrKill(ctx context.Context, relayDir, line string, alsoKill bool) error {
@@ -2458,6 +2477,10 @@ func sendRelayStdinOrKill(ctx context.Context, relayDir, line string, alsoKill b
 }
 
 func (m *agentSessionManager) ensureRelayTailer(parentCtx context.Context, sessionID, relayDir string) {
+	m.startRelayTailer(parentCtx, sessionID, relayDir, 0)
+}
+
+func (m *agentSessionManager) startRelayTailer(parentCtx context.Context, sessionID, relayDir string, replayBytes int64) {
 	m.mu.Lock()
 	if m.watchers[sessionID] != nil {
 		m.mu.Unlock()
@@ -2483,10 +2506,10 @@ func (m *agentSessionManager) ensureRelayTailer(parentCtx context.Context, sessi
 				return
 			default:
 			}
-			m.drainRelaySpoolOnce(sessionID, spoolPath)
+			m.drainRelaySpoolOnce(sessionID, spoolPath, replayBytes)
 
 			if _, err := os.Stat(exitPath); err == nil {
-				m.drainRelaySpoolOnce(sessionID, spoolPath)
+				m.drainRelaySpoolOnce(sessionID, spoolPath, replayBytes)
 				m.finalizeExitedRelay(sessionID)
 				return
 			}
@@ -2495,7 +2518,7 @@ func (m *agentSessionManager) ensureRelayTailer(parentCtx context.Context, sessi
 				var wm relayWorkerMeta
 				if json.Unmarshal(rawMeta, &wm) == nil && wm.RelayPID > 0 && wm.RelayStartedAt > 0 {
 					if !orcad.IsSameLiveProcess(wm.RelayPID, wm.RelayStartedAt) {
-						m.drainRelaySpoolOnce(sessionID, spoolPath)
+						m.drainRelaySpoolOnce(sessionID, spoolPath, replayBytes)
 						m.finalizeExitedRelay(sessionID)
 						return
 					}
@@ -2506,7 +2529,7 @@ func (m *agentSessionManager) ensureRelayTailer(parentCtx context.Context, sessi
 	}()
 }
 
-func (m *agentSessionManager) drainRelaySpoolOnce(sessionID, spoolPath string) {
+func (m *agentSessionManager) drainRelaySpoolOnce(sessionID, spoolPath string, replayBytes int64) {
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
 	if rec == nil {
@@ -2540,10 +2563,11 @@ func (m *agentSessionManager) drainRelaySpoolOnce(sessionID, spoolPath string) {
 		flushNow := true
 		if len(trimmed) > 0 {
 			flushNow = relayLineRequiresImmediateFlush(trimmed)
+			live := offset >= replayBytes
 			if agent == "claude" {
-				m.applyClaudeRelayLine(sessionID, trimmed)
+				m.applyClaudeRelayLine(sessionID, trimmed, live)
 			} else {
-				m.applyCodexRelayLine(sessionID, trimmed)
+				m.applyCodexRelayLine(sessionID, trimmed, live)
 			}
 		}
 		offset += lineLen
@@ -2638,13 +2662,25 @@ func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
 	}
 }
 
-func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte) {
+func (m *agentSessionManager) emitStructuredAgentNotification(worktreeID, sessionID, state string) {
+	if worktreeID == "" {
+		return
+	}
+	hash := sha256.Sum256([]byte(sessionID))
+	leaf := hex.EncodeToString(hash[:16])
+	m.server.emitMobileAgentNotification(worktreeID, "structured-agent-session-"+sessionID+":"+
+		leaf[:8]+"-"+leaf[8:12]+"-4"+leaf[13:16]+"-a"+leaf[17:20]+"-"+leaf[20:], state)
+}
+
+func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte, live bool) {
 	var base struct {
 		Type      string          `json:"type"`
 		Subtype   string          `json:"subtype"`
 		SessionID string          `json:"session_id"`
 		RequestID string          `json:"request_id"`
 		Result    string          `json:"result"`
+		UUID      string          `json:"uuid"`
+		IsError   bool            `json:"is_error"`
 		Event     json.RawMessage `json:"event"`
 		Message   json.RawMessage `json:"message"`
 		Request   json.RawMessage `json:"request"`
@@ -2845,10 +2881,10 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 			Input     map[string]any  `json:"input"`
 			Questions json.RawMessage `json:"questions"`
 		}
-		if json.Unmarshal(base.Request, &creq) != nil || creq.Subtype != "can_use_tool" {
+		if json.Unmarshal(base.Request, &creq) != nil || creq.Subtype != "can_use_tool" || base.RequestID == "" {
 			return
 		}
-		reqID := firstNonempty(base.RequestID, "req_"+hexHexRandom(6))
+		reqID := base.RequestID
 		itemID := "prompt_" + reqID
 		kind := "approval"
 		opts := []string{"allow", "allowForSession", "deny"}
@@ -2865,8 +2901,13 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 		}
 		var emitted *agentRenderItem
 		var fence int
+		var notifyWorktree string
 		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil {
+		if rec := m.sessions[sessionID]; rec != nil && rec.Status == "running" && rec.AwaitingTurnEnd &&
+			rec.PendingPrompts[itemID] == nil && (base.SessionID == "" || rec.ProviderSessionID == "" || base.SessionID == rec.ProviderSessionID) {
+			if live {
+				notifyWorktree = rec.WorktreeID
+			}
 			fence = rec.Fence
 			pItem := &agentRenderItem{
 				ID:        itemID,
@@ -2897,6 +2938,7 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 			emitted = &cp
 		}
 		m.mu.Unlock()
+		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "waiting")
 		if emitted != nil {
 			m.broadcastSessionEvent(sessionID, map[string]any{
 				"type":      "item",
@@ -2910,38 +2952,51 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 		var finalItem *agentRenderItem
 		var nextQueued *queuedUserMessage
 		var fence int
+		var notifyWorktree string
 		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil {
-			if base.SessionID != "" {
-				rec.ProviderSessionID = base.SessionID
-			}
-			for _, it := range rec.Items {
-				if it.ID == rec.ActiveAssistantID {
-					if it.Text == "" && base.Result != "" {
-						it.Text = base.Result
-					}
-					it.Streaming = false
-					cp := *it
-					finalItem = &cp
-				} else {
-					it.Streaming = false
-				}
-			}
-			rec.Status = "idle"
-			rec.AwaitingTurnEnd = false
-			if len(rec.QueuedMessages) > 0 {
-				q := rec.QueuedMessages[0]
-				rec.QueuedMessages = rec.QueuedMessages[1:]
-				rec.queuedDispatches++
-				q.session = rec
-				nextQueued = &q
-			}
-			rec.Sequence++
-			rec.UpdatedAt = time.Now().UnixMilli()
-			fence = rec.Fence
-			m.saveSessionLocked(rec)
+		rec := m.sessions[sessionID]
+		if rec == nil || !rec.AwaitingTurnEnd ||
+			(base.SessionID != "" && rec.ProviderSessionID != "" && base.SessionID != rec.ProviderSessionID) ||
+			(base.UUID != "" && base.UUID == rec.LastClaudeResult) {
+			m.mu.Unlock()
+			return
 		}
+		if base.UUID != "" {
+			rec.LastClaudeResult = base.UUID
+		}
+		if live && rec.Status == "running" && base.Subtype == "success" && !base.IsError {
+			notifyWorktree = rec.WorktreeID
+		}
+		if base.SessionID != "" {
+			rec.ProviderSessionID = base.SessionID
+		}
+		for _, it := range rec.Items {
+			if it.ID == rec.ActiveAssistantID {
+				if it.Text == "" && base.Result != "" {
+					it.Text = base.Result
+				}
+				it.Streaming = false
+				cp := *it
+				finalItem = &cp
+			} else {
+				it.Streaming = false
+			}
+		}
+		rec.Status = "idle"
+		rec.AwaitingTurnEnd = false
+		if len(rec.QueuedMessages) > 0 {
+			q := rec.QueuedMessages[0]
+			rec.QueuedMessages = rec.QueuedMessages[1:]
+			rec.queuedDispatches++
+			q.session = rec
+			nextQueued = &q
+		}
+		rec.Sequence++
+		rec.UpdatedAt = time.Now().UnixMilli()
+		fence = rec.Fence
+		m.saveSessionLocked(rec)
 		m.mu.Unlock()
+		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "done")
 		if finalItem != nil {
 			m.broadcastSessionEvent(sessionID, map[string]any{
 				"type":      "item",
@@ -2962,12 +3017,13 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 	}
 }
 
-func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte) {
+func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte, live bool) {
 	var msg struct {
 		ID     json.RawMessage `json:"id"`
 		Method string          `json:"method"`
 		Params json.RawMessage `json:"params"`
 		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
 	}
 	if json.Unmarshal(line, &msg) != nil {
 		return
@@ -2990,6 +3046,59 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte)
 				}
 			}
 			m.mu.Unlock()
+		}
+		return
+	}
+	if msg.Method == "" && len(msg.ID) > 0 && msg.ID[0] == '"' {
+		var requestID string
+		var result struct {
+			Turn struct {
+				ID string `json:"id"`
+			} `json:"turn"`
+		}
+		if json.Unmarshal(msg.ID, &requestID) != nil {
+			return
+		}
+		if len(msg.Error) > 0 && string(msg.Error) != "null" {
+			m.mu.Lock()
+			rec := m.sessions[sessionID]
+			rejected := rec != nil && rec.AwaitingTurnEnd && rec.ActiveTurnID == requestID && rec.CodexTurnID == ""
+			if rejected {
+				if rec.Status == "running" {
+					rec.Status = "error"
+				}
+				rec.AwaitingTurnEnd = false
+				for _, it := range rec.Items {
+					if it.ID == rec.ActiveAssistantID {
+						it.Streaming = false
+						break
+					}
+				}
+				rec.Sequence++
+				rec.UpdatedAt = time.Now().UnixMilli()
+				m.saveSessionLocked(rec)
+			}
+			m.mu.Unlock()
+			if rejected {
+				m.broadcastStatusUpdate(sessionID)
+			}
+		} else if json.Unmarshal(msg.Result, &result) == nil && result.Turn.ID != "" {
+			var threadToInterrupt string
+			m.mu.Lock()
+			if rec := m.sessions[sessionID]; rec != nil && rec.AwaitingTurnEnd && rec.ActiveTurnID == requestID && rec.CodexTurnID == "" {
+				rec.CodexTurnID = result.Turn.ID
+				if live && rec.Status == "idle" {
+					// Cancel can arrive before the app-server returns its turn ID.
+					threadToInterrupt = rec.CodexThreadID
+				}
+				m.saveSessionLocked(rec)
+			}
+			m.mu.Unlock()
+			if threadToInterrupt != "" {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				interruptCodexTurn(ctx, filepath.Join(m.relayRoot, sessionID), threadToInterrupt, result.Turn.ID)
+			}
 		}
 		return
 	}
@@ -3028,10 +3137,13 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte)
 
 	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/tool/requestUserInput":
 		reqStr := strings.Trim(string(msg.ID), `"`)
-		if reqStr == "" {
-			reqStr = hexHexRandom(6)
+		var p struct {
+			ThreadID string `json:"threadId"`
+			TurnID   string `json:"turnId"`
 		}
-		itemID := "codex_prompt_" + reqStr
+		if reqStr == "" || reqStr == "null" || json.Unmarshal(msg.Params, &p) != nil {
+			return
+		}
 		kind := "approval"
 		opts := []string{"accept", "acceptForSession", "decline"}
 		if msg.Method == "item/tool/requestUserInput" {
@@ -3040,8 +3152,19 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte)
 		}
 		var emitted *agentRenderItem
 		var fence int
+		var notifyWorktree string
 		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil {
+		if rec := m.sessions[sessionID]; rec != nil && rec.Status == "running" && rec.AwaitingTurnEnd &&
+			(p.ThreadID == "" || p.ThreadID == rec.CodexThreadID) &&
+			(p.TurnID == "" || p.TurnID == rec.CodexTurnID) {
+			itemID := "codex_prompt_" + rec.ActiveTurnID + "_" + reqStr
+			if rec.PendingPrompts[itemID] != nil {
+				m.mu.Unlock()
+				return
+			}
+			if live {
+				notifyWorktree = rec.WorktreeID
+			}
 			fence = rec.Fence
 			pItem := &agentRenderItem{
 				ID:        itemID,
@@ -3068,6 +3191,7 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte)
 			emitted = &cp
 		}
 		m.mu.Unlock()
+		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "waiting")
 		if emitted != nil {
 			m.broadcastSessionEvent(sessionID, map[string]any{
 				"type":      "item",
@@ -3078,28 +3202,52 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte)
 		}
 
 	case "turn/completed":
+		var p struct {
+			ThreadID string `json:"threadId"`
+			TurnID   string `json:"turnId"`
+			Turn     struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+			} `json:"turn"`
+		}
+		if json.Unmarshal(msg.Params, &p) != nil {
+			return
+		}
+		turnID := firstNonempty(p.Turn.ID, p.TurnID)
 		var fence int
 		var nextQueued *queuedUserMessage
+		var notifyWorktree string
 		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil {
-			rec.Status = "idle"
-			rec.AwaitingTurnEnd = false
-			for _, it := range rec.Items {
-				it.Streaming = false
-			}
-			if len(rec.QueuedMessages) > 0 {
-				q := rec.QueuedMessages[0]
-				rec.QueuedMessages = rec.QueuedMessages[1:]
-				rec.queuedDispatches++
-				q.session = rec
-				nextQueued = &q
-			}
-			rec.Sequence++
-			rec.UpdatedAt = time.Now().UnixMilli()
-			fence = rec.Fence
-			m.saveSessionLocked(rec)
+		rec := m.sessions[sessionID]
+		if rec == nil || !rec.AwaitingTurnEnd || turnID == "" ||
+			(p.ThreadID != "" && p.ThreadID != rec.CodexThreadID) ||
+			(turnID != rec.CodexTurnID && (rec.CodexStartTracked || rec.CodexTurnID != "")) {
+			m.mu.Unlock()
+			return
 		}
+		// Sessions persisted before turn/start correlation can settle, but cannot announce a finish.
+		if live && rec.Status == "running" && turnID == rec.CodexTurnID &&
+			(p.Turn.Status == "completed" || (p.Turn.ID == "" && p.Turn.Status == "")) {
+			notifyWorktree = rec.WorktreeID
+		}
+		rec.Status = "idle"
+		rec.AwaitingTurnEnd = false
+		for _, it := range rec.Items {
+			it.Streaming = false
+		}
+		if len(rec.QueuedMessages) > 0 {
+			q := rec.QueuedMessages[0]
+			rec.QueuedMessages = rec.QueuedMessages[1:]
+			rec.queuedDispatches++
+			q.session = rec
+			nextQueued = &q
+		}
+		rec.Sequence++
+		rec.UpdatedAt = time.Now().UnixMilli()
+		fence = rec.Fence
+		m.saveSessionLocked(rec)
 		m.mu.Unlock()
+		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "done")
 		m.broadcastSessionEvent(sessionID, map[string]any{"type": "end", "sessionId": sessionID, "fence": fence})
 		m.broadcastStatusUpdate(sessionID)
 		if nextQueued != nil {

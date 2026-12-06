@@ -704,3 +704,126 @@ func TestAgentHookAuthRejectionReplayOrderingRestartAndDisable(t *testing.T) {
 		t.Fatalf("re-enable accepted revoked pre-disable token: %d", rr.Code)
 	}
 }
+
+func TestAgentHookMobileNotifications(t *testing.T) {
+	t.Setenv("ORCA_MOBILE_PUSH_MODE", "disabled")
+	s, ptys, root, worktreeID := newTestAgentHookEnv(t)
+	s.mobileNotifications = newMobileNotifications(s)
+	ctx := context.Background()
+	if _, err := s.agentHooks.SetEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	n := s.mobileNotifications
+	check := func(t *testing.T, m *agentHookManager, auth string, ev agenthooks.EventRequest, code int, state, paneKey string) {
+		t.Helper()
+		ev.Version = agenthooks.ProtocolVersion
+		body, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Bypass the sink's short delivery cooldown so it cannot mask a
+		// duplicate produced by the hook ingress.
+		n.mu.Lock()
+		clear(n.last)
+		since := n.seq
+		n.mu.Unlock()
+		if rr := postHookHTTP(m, "127.0.0.1:51000", auth, body); rr.Code != code {
+			t.Fatalf("%s: got HTTP %d, want %d", ev.Kind, rr.Code, code)
+		}
+		alerts := n.missed(since, nil)
+		if state == "" {
+			if len(alerts) != 0 {
+				t.Fatalf("%s: unexpected alerts: %+v", ev.Kind, alerts)
+			}
+		} else if len(alerts) != 1 || alerts[0].AgentState != state ||
+			alerts[0].WorktreeID != worktreeID || alerts[0].PaneKey != paneKey {
+			t.Fatalf("%s: got alerts %+v, want one %s alert for %q in %q", ev.Kind, alerts, state, paneKey, worktreeID)
+		}
+	}
+
+	t.Run("fenced turn routes to split leaf", func(t *testing.T) {
+		const handle, tab, leaf = "term_alerts", "parent-tab", "06962552-759a-4f6f-8544-6f1078323ec4"
+		auth := registerSimulatedPTY(t, s, ptys, handle, "inc_alerts", tab, worktreeID, t.TempDir(), 2101)
+		rec, ok := s.terminal.readTerminalTabRecord(handle)
+		if !ok {
+			t.Fatal("missing terminal identity")
+		}
+		rec.LeafID = leaf
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := orcad.WritePrivateFileAtomic(filepath.Join(s.terminal.dir, handle+".json"), raw); err != nil {
+			t.Fatal(err)
+		}
+
+		send := func(kind, turn string, timestamp int64, status int, alert string) {
+			t.Helper()
+			check(t, s.agentHooks, auth, agenthooks.EventRequest{
+				Provider: agenthooks.ProviderCodex, Kind: kind, SessionID: "codex_alerts",
+				TurnID: turn, HookStartedAtMS: timestamp,
+			}, status, alert, tab+":"+leaf)
+		}
+		check(t, s.agentHooks, "ghk_wrong", agenthooks.EventRequest{
+			Provider: agenthooks.ProviderCodex, Kind: agenthooks.KindWaiting,
+			SessionID: "codex_alerts", TurnID: "turn-1",
+		}, http.StatusUnauthorized, "", "")
+		send(agenthooks.KindSessionStart, "", 100, http.StatusOK, "")
+		send(agenthooks.KindTurnEnd, "", 110, http.StatusOK, "")
+		send(agenthooks.KindPromptStart, "turn-1", 200, http.StatusOK, "")
+		send(agenthooks.KindWorking, "turn-1", 210, http.StatusOK, "")
+		send(agenthooks.KindWaiting, "turn-1", 220, http.StatusOK, "needs-input")
+		send(agenthooks.KindWaiting, "turn-1", 220, http.StatusOK, "")
+		send(agenthooks.KindBlocked, "turn-1", 230, http.StatusOK, "")
+		send(agenthooks.KindWorking, "turn-1", 240, http.StatusOK, "")
+		send(agenthooks.KindWaiting, "turn-1", 220, http.StatusOK, "")
+		send(agenthooks.KindPromptStart, "turn-2", 300, http.StatusOK, "")
+		send(agenthooks.KindTurnEnd, "", 250, http.StatusAccepted, "")
+		send(agenthooks.KindTurnEnd, "turn-1", 250, http.StatusAccepted, "")
+		send(agenthooks.KindSessionEnd, "turn-1", 260, http.StatusAccepted, "")
+		send(agenthooks.KindTurnEnd, "turn-2", 310, http.StatusOK, "finished")
+		send(agenthooks.KindTurnEnd, "turn-2", 310, http.StatusOK, "")
+		send(agenthooks.KindWaiting, "turn-2", 305, http.StatusOK, "")
+		send(agenthooks.KindSessionEnd, "turn-2", 315, http.StatusOK, "")
+	})
+
+	t.Run("fast Claude completion survives late prompt and replay", func(t *testing.T) {
+		auth := registerSimulatedPTY(t, s, ptys, "term_fast_alert", "inc_fast_alert", "", worktreeID, t.TempDir(), 2102)
+		ev := agenthooks.EventRequest{Provider: agenthooks.ProviderClaude, SessionID: "claude_alerts"}
+		ev.Kind = agenthooks.KindSessionStart
+		check(t, s.agentHooks, auth, ev, http.StatusOK, "", "")
+		ev.Kind, ev.TurnID = agenthooks.KindTurnEnd, "fast-prompt"
+		check(t, s.agentHooks, auth, ev, http.StatusOK, "finished", "")
+		ev.Kind = agenthooks.KindPromptStart
+		check(t, s.agentHooks, auth, ev, http.StatusOK, "", "")
+		restored := newAgentHookManager(s, root)
+		restored.listLiveSessions = ptys.list
+		restored.recoverBindings(ctx)
+		ev.Kind = agenthooks.KindTurnEnd
+		check(t, restored, auth, ev, http.StatusOK, "", "")
+	})
+
+	t.Run("ordered Omp approval outside task", func(t *testing.T) {
+		auth := registerSimulatedPTY(t, s, ptys, "term_omp_alert", "inc_omp_alert", "", worktreeID, t.TempDir(), 2103)
+		send := func(kind string, seq, run uint64, status int, alert string) {
+			t.Helper()
+			check(t, s.agentHooks, auth, agenthooks.EventRequest{
+				Provider: agenthooks.ProviderOmp, Kind: kind, SessionID: "omp_alerts", Seq: seq, RunGen: run,
+			}, status, alert, "")
+		}
+		send(agenthooks.KindSessionStart, 1, 0, http.StatusOK, "")
+		send(agenthooks.KindBlocked, 2, 0, http.StatusOK, "needs-input")
+		send(agenthooks.KindBlocked, 2, 0, http.StatusAccepted, "")
+		send(agenthooks.KindTurnEnd, 3, 0, http.StatusOK, "")
+		send(agenthooks.KindPromptStart, 4, 1, http.StatusOK, "")
+		send(agenthooks.KindTurnEnd, 5, 1, http.StatusOK, "finished")
+		send(agenthooks.KindBlocked, 6, 1, http.StatusOK, "needs-input")
+		send(agenthooks.KindTurnEnd, 7, 1, http.StatusOK, "")
+		send(agenthooks.KindPromptStart, 8, 2, http.StatusOK, "")
+		send(agenthooks.KindTurnEnd, 9, 1, http.StatusAccepted, "")
+		send(agenthooks.KindTurnEnd, 10, 2, http.StatusOK, "finished")
+		send(agenthooks.KindPromptStart, 11, 3, http.StatusOK, "")
+		send(agenthooks.KindSessionEnd, 12, 3, http.StatusOK, "")
+		send(agenthooks.KindTurnEnd, 13, 3, http.StatusOK, "")
+	})
+}

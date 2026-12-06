@@ -1285,6 +1285,9 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 	case "runtime.clientEvents.subscribe":
 		return true, m.server.subscribeClientEvents(ctx, c, req)
 
+	case "notifications.subscribe", "notifications.unsubscribe", "notifications.reportDesktopPresence":
+		return true, m.server.handleMobileNotificationStream(ctx, c, req)
+
 	case "runtime.clientEvents.unsubscribe":
 		var p struct {
 			SubscriptionID string `json:"subscriptionId"`
@@ -1412,7 +1415,6 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 
 	case "layout.subscribe",
 		"orchestration.workerApprovalsSubscribe",
-		"notifications.subscribe",
 		"accounts.subscribe",
 		"accounts.antigravityChatSignInSubscribe",
 		"accounts.antigravityLoginSubscribe",

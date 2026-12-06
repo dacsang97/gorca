@@ -58,18 +58,19 @@ type runtimeServer struct {
 	sourceGuard *paired.SourceAdmissionGuard
 	tailnet     *tailnetService
 
-	stagedReplies *stagedReplyStore
-	streamTokens  *streamTokenManager
-	inputSessions *inputSessionLedger
-	portForwards  *portForwardHub
-	clipboard     *clipboardUploadManager
-	orchestration *orchestrationHub
-	agentSessions *agentSessionManager
-	agentHooks    *agentHookManager
-	catalog       catalog
-	terminal      *terminals
-	mux           *multiplex
-	watches       *fileWatches
+	stagedReplies       *stagedReplyStore
+	streamTokens        *streamTokenManager
+	inputSessions       *inputSessionLedger
+	portForwards        *portForwardHub
+	clipboard           *clipboardUploadManager
+	orchestration       *orchestrationHub
+	agentSessions       *agentSessionManager
+	agentHooks          *agentHookManager
+	mobileNotifications *mobileNotifications
+	catalog             catalog
+	terminal            *terminals
+	mux                 *multiplex
+	watches             *fileWatches
 
 	metaMu      sync.Mutex
 	runtimeMeta orcad.RuntimeMetadata
@@ -174,9 +175,6 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrConfiguration, err)
 	}
-	registry.SetMutationObserver(func(kind string) {
-		profile.RecordPostCutoverMutation(root, kind)
-	})
 	sourceGuard, err := paired.LoadSourceAdmissionGuard(root, opts.AllowPublic, opts.RefusePublic, opts.PairingAddress)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrConfiguration, err)
@@ -285,6 +283,13 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	s.portForwards = newPortForwardHub(s)
 	s.agentSessions = newAgentSessionManager(s)
 	s.agentHooks = newAgentHookManager(s, root)
+	s.mobileNotifications = newMobileNotifications(s)
+	registry.SetMutationObserver(func(kind string) {
+		profile.RecordPostCutoverMutation(root, kind)
+		if kind == "device_revoked" {
+			s.mobileNotifications.push.requestCleanup()
+		}
+	})
 	if opts.ProjectRoot != "" {
 		if absProj, pErr := filepath.Abs(opts.ProjectRoot); pErr == nil {
 			if st, sErr := os.Stat(absProj); sErr == nil && st.IsDir() {
@@ -373,6 +378,10 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	defer httpServer.Close()
+	pushCtx, stopPush := context.WithCancel(ctx)
+	defer stopPush()
+	go s.mobileNotifications.push.run(pushCtx)
+	go s.mobileNotifications.push.runCleanup(pushCtx)
 	s.agentHooks.Start(ctx)
 	defer s.agentHooks.Close()
 	s.agentSessions.startRecovery(ctx)
@@ -811,6 +820,9 @@ func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, p
 func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError) {
 	if req.Method == "status.get" {
 		return s.buildRuntimeStatus(principal, req.Params), nil
+	}
+	if strings.HasPrefix(req.Method, "notifications.") {
+		return s.dispatchMobileNotifications(ctx, principal, req)
 	}
 	if out, rpcErr, handled := s.dispatchPairedSelfAndMobileExtras(ctx, principal, req); handled {
 		return out, rpcErr
