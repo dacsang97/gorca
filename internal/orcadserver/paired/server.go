@@ -860,10 +860,6 @@ func (s *serverSession) openText(frame []byte) ([]byte, error) {
 	return s.open(raw, orcarpc.PayloadKindText)
 }
 
-func (s *serverSession) openBinary(frame []byte) ([]byte, error) {
-	return s.open(frame, orcarpc.PayloadKindBinary)
-}
-
 func (s *serverSession) openBinaryWithScratch(scratch, frame []byte) ([]byte, []byte, error) {
 	if s.legacyV1 || s.cipherName == orcarpc.E2EEV2CipherXSalsa20 {
 		pt, err := s.open(frame, orcarpc.PayloadKindBinary)
@@ -927,10 +923,6 @@ func (s *serverSession) open(frame []byte, kind orcarpc.E2EEPayloadKind) ([]byte
 
 func (s *serverSession) sealText(plaintext []byte) []byte {
 	return []byte(base64.StdEncoding.EncodeToString(s.seal(plaintext, orcarpc.PayloadKindText)))
-}
-
-func (s *serverSession) sealBinary(plaintext []byte) []byte {
-	return s.seal(plaintext, orcarpc.PayloadKindBinary)
 }
 
 func (s *serverSession) sealBinaryInto(dst, scratch, plaintext []byte) ([]byte, []byte) {

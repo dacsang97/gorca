@@ -12,14 +12,14 @@ import (
 )
 
 const (
-	maxConnBufferBytes     = 4 * 1024 * 1024 // 4 MiB bounded ring buffer
-	pauseHighWatermark     = 3 * 1024 * 1024 // pause stream above 3 MiB
-	pauseLowWatermark      = 1 * 1024 * 1024 // resume stream below 1 MiB
-	maxPendingInputChunks  = 128
-	compactBufThreshold    = 32 * 1024 // compact c.buf when rpos >= 32 KiB
-	ackCoalesceThreshold   = 32 * 1024 // flush OpAck at 1/8th of 256 KiB window or buffer drain
-	echoBypassWindow       = 200 * time.Millisecond
-	resizeDragThrottle     = 65 * time.Millisecond
+	maxConnBufferBytes    = 4 * 1024 * 1024 // 4 MiB bounded ring buffer
+	pauseHighWatermark    = 3 * 1024 * 1024 // pause stream above 3 MiB
+	pauseLowWatermark     = 1 * 1024 * 1024 // resume stream below 1 MiB
+	maxPendingInputChunks = 128
+	compactBufThreshold   = 32 * 1024 // compact c.buf when rpos >= 32 KiB
+	ackCoalesceThreshold  = 32 * 1024 // flush OpAck at 1/8th of 256 KiB window or buffer drain
+	echoBypassWindow      = 200 * time.Millisecond
+	resizeDragThrottle    = 65 * time.Millisecond
 )
 
 // MultiplexSender abstracts the subset of orcarpc.TerminalMultiplexer needed by OrcadTermConn.
@@ -77,29 +77,29 @@ type OrcadTermConn struct {
 	pendingDragCols      int
 	pendingDragRows      int
 	seenFirstSnap        bool
-	onResize           func(cols, rows int)
-	onTitle            func(title string)
-	onMobileState      func()
-	inputSeq           uint64
-	pendingInputs      []pendingInput
-	lastCols           int
-	lastRows           int
-	appliedCols        int
-	appliedRows        int
-	pendingResizes     []pendingResize
-	desktopCols        int
-	desktopRows        int
-	desktopActive      bool
-	desktopFitMode     string
-	claimOnNextWrite   bool
-	viewportReady      bool
-	seenViewportFit    bool
-	seenViewportDriver bool
-	mobileFit          bool
-	mobileCols         int
-	mobileRows         int
-	mobileDriverID     string
-	writeUnavailable   bool
+	onResize             func(cols, rows int)
+	onTitle              func(title string)
+	onMobileState        func()
+	inputSeq             uint64
+	pendingInputs        []pendingInput
+	lastCols             int
+	lastRows             int
+	appliedCols          int
+	appliedRows          int
+	pendingResizes       []pendingResize
+	desktopCols          int
+	desktopRows          int
+	desktopActive        bool
+	desktopFitMode       string
+	claimOnNextWrite     bool
+	viewportReady        bool
+	seenViewportFit      bool
+	seenViewportDriver   bool
+	mobileFit            bool
+	mobileCols           int
+	mobileRows           int
+	mobileDriverID       string
+	writeUnavailable     bool
 }
 
 func NewOrcadTermConn(sender MultiplexSender, streamID uint32, onResize func(cols, rows int), onTitle func(string)) *OrcadTermConn {

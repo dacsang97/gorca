@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -18,20 +17,16 @@ import (
 )
 
 func TestDialRedialsBinaryV1WhenLegacyWorkerDeclinesV2(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "ptyv2-*")
+	dir := makeShortPtyTestDir(t)
+	endpoint, err := hostEndpoint(dir)
 	if err != nil {
-		t.Fatalf("mkdirtemp: %v", err)
+		t.Fatalf("hostEndpoint: %v", err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	endpoint := filepath.Join(dir, "legacy.sock")
-	ln, err := net.Listen("unix", endpoint)
+	ln, cleanup, err := bindWorkerListener(context.Background(), endpoint)
 	if err != nil {
-		t.Fatalf("listen: %v", err)
+		t.Fatalf("bindWorkerListener: %v", err)
 	}
-	defer ln.Close()
-	if err := os.Chmod(endpoint, 0o600); err != nil {
-		t.Fatalf("chmod socket: %v", err)
-	}
+	defer cleanup()
 
 	startedMS, ok := orcad.ProcessStartTimeMS(os.Getpid())
 	if !ok || startedMS <= 0 {

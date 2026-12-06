@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	localPoolMaxIdle   = 4
+	localPoolMaxIdle    = 4
 	localPoolMaxIdleAge = 20 * time.Second
 )
 

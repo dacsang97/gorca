@@ -15,9 +15,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 	"net/url"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/crypto/nacl/box"

@@ -418,13 +418,13 @@ type agentSessionManager struct {
 	relayRoot     string
 	attachmentDir string
 
-	mu          sync.Mutex
-	sessions    map[string]*persistedAgentSession
-	turnLocks   map[string]*sync.Mutex
-	watchers    map[string]context.CancelFunc
-	sessionSubs map[*paired.Connection][]*sessionStreamSub
-	statusSubs  map[*paired.Connection][]string
-	availSubs   map[*paired.Connection][]string
+	mu            sync.Mutex
+	sessions      map[string]*persistedAgentSession
+	turnLocks     map[string]*sync.Mutex
+	watchers      map[string]context.CancelFunc
+	sessionSubs   map[*paired.Connection][]*sessionStreamSub
+	statusSubs    map[*paired.Connection][]string
+	availSubs     map[*paired.Connection][]string
 	uploads       map[string]*attachmentUploadState
 	toolTokens    map[string]map[string]string
 	dirtySessions map[string]bool

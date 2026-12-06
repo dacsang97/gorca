@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -108,20 +109,12 @@ func listWorkspacePathsRG(ctx context.Context, treePath string, root *os.Root, i
 	if waitErr != nil && len(paths) == 0 {
 		// rg exit code 1 means zero files matched (not an error); exit 2+ is a real error.
 		var ee *exec.ExitError
-		if !(errorsAsExit(waitErr, &ee) && ee.ExitCode() == 1) {
+		if !(errors.As(waitErr, &ee) && ee.ExitCode() == 1) {
 			return nil, false
 		}
 	}
 	sort.Strings(paths)
 	return paths, true
-}
-
-func errorsAsExit(err error, dst **exec.ExitError) bool {
-	if ee, ok := err.(*exec.ExitError); ok {
-		*dst = ee
-		return true
-	}
-	return false
 }
 
 // fuzzyScorePath computes a single-pass boundary/streak subsequence fuzzy score for query against path.
@@ -289,7 +282,7 @@ func searchWorkspaceContentRG(
 	waitErr := cmd.Wait()
 	if waitErr != nil && !truncated && len(matches) == 0 {
 		var ee *exec.ExitError
-		if !(errorsAsExit(waitErr, &ee) && ee.ExitCode() == 1) {
+		if !(errors.As(waitErr, &ee) && ee.ExitCode() == 1) {
 			return nil, false, false
 		}
 	}

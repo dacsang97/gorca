@@ -154,8 +154,6 @@ func writtenThisBoot(_ string) bool { return false }
 
 var (
 	ownerDACLOnce sync.Once
-	ownerFileSD   *windows.SECURITY_DESCRIPTOR
-	ownerDirSD    *windows.SECURITY_DESCRIPTOR
 	ownerFileDACL *windows.ACL
 	ownerDirDACL  *windows.ACL
 	ownerDACLErr  error
@@ -188,8 +186,6 @@ func cachedOwnerDACL(isDir bool) (*windows.ACL, error) {
 			ownerDACLErr = err
 			return
 		}
-		ownerFileSD = fileSD
-		ownerDirSD = dirSD
 		ownerFileDACL = fileDACL
 		ownerDirDACL = dirDACL
 	})

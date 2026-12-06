@@ -314,6 +314,7 @@ func TestCutoverJournalCrashRecoveryBusyPtyAndSafeRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openCandidateCatalog: %v", err)
 	}
+	t.Cleanup(func() { _ = cat.Close() })
 	ident, _ := paired.LoadOrCreateHostIdentity(candRev)
 	reg, _ := paired.LoadDeviceRegistry(candRev)
 	srv := &runtimeServer{

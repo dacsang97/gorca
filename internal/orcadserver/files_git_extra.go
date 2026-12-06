@@ -2247,6 +2247,7 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			Path:        normPath,
 			HostID:      "local",
 		}
+		invalidateWorktreeCache(repo.Path)
 		// Match actual git worktree list ID formatting on this OS
 		if listed, lErr := c.worktreeList(ctx, mustJSON(map[string]string{"repo": "id:" + repo.ID})); lErr == nil {
 			for _, row := range listed.(worktreeList).Worktrees {
@@ -2299,6 +2300,7 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		if _, stderr, err := runGitCommand(ctx, repo.Path, 30*time.Second, args...); err != nil {
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
 		}
+		invalidateWorktreeCache(repo.Path)
 		if p.DeleteBranch && w.Branch != "" {
 			_, _, _ = runGitCommand(ctx, repo.Path, 10*time.Second, "branch", "-D", w.Branch)
 		}
