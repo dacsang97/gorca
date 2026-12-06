@@ -85,21 +85,26 @@ func TestDevProfileAddsProjectsWithoutImportingInstalledOrca(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root := filepath.Join(t.TempDir(), "profile")
+	// A packaged profile copies the installed Orca on first launch without asking.
 	opts := RunOptions{AllowDeferredImport: true}
-	pending, err := openCandidateCatalog(ctx, root, "", opts)
+	standalone, err := openCandidateCatalog(ctx, filepath.Join(t.TempDir(), "profile"), "", opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = pending.Close() })
-	if _, rpcErr := pending.repoAdd(ctx, params); rpcErr == nil || rpcErr.Code != "migration_required" {
-		t.Fatalf("standalone profile should require review before import: %v", rpcErr)
+	t.Cleanup(func() { _ = standalone.Close() })
+	if standalone.currentStore() == nil || !standalone.state.importedFromOrca {
+		t.Fatal("standalone profile should import the installed Orca on first launch")
 	}
 
+	// A dev profile starts empty and never imports the installed Orca.
+	root := filepath.Join(t.TempDir(), "profile")
 	opts.InitEmptyDevProfile = true
 	dev, err := openCandidateCatalog(ctx, root, "", opts)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if dev.state.importedFromOrca {
+		t.Fatal("dev profile imported the installed Orca")
 	}
 	if _, rpcErr := dev.repoAdd(ctx, params); rpcErr != nil {
 		_ = dev.Close()

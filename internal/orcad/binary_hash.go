@@ -368,6 +368,20 @@ func hashPEStreaming(h hash.Hash, ra io.ReaderAt, size int64, dosHdr []byte) (bo
 	return true, nil
 }
 
+func readHashableNativeBinary(path string) ([]byte, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("orcad: %s is not a regular file", path)
+	}
+	if st.Size() > maxHashedBinarySize {
+		return nil, fmt.Errorf("orcad: %s exceeds maximum supported size", filepath.Base(path))
+	}
+	return os.ReadFile(path)
+}
+
 // SignatureInvariantBytesDigestHex computes the signature-invariant SHA-256 of in-memory file bytes.
 func SignatureInvariantBytesDigestHex(data []byte) (string, error) {
 	if len(data) >= 32 {

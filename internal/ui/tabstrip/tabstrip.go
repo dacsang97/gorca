@@ -37,7 +37,7 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 	*viewState = next
 
 	ui.Column(c).FillWidth().Shrink(0).Background(p.BgChrome).Children(func() {
-		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingX(10).
+		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(10).PaddingRight(10 + c.TitleBar().Right).
 			Gap(4).AlignItems(ui.End)
 
 		bar.Children(func() {

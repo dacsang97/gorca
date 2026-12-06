@@ -92,14 +92,15 @@ type RuntimeTransport struct {
 
 // RuntimeMetadata matches ref/orca/src/shared/remote-runtime/bootstrap/runtime-bootstrap.ts.
 type RuntimeMetadata struct {
-	RuntimeID        string             `json:"runtimeId"`
-	PID              int                `json:"pid"`
-	Transports       []RuntimeTransport `json:"transports"`
-	Transport        *RuntimeTransport  `json:"transport,omitempty"` // legacy singular transport
-	AuthToken        string             `json:"authToken"`
-	StartedAt        int64              `json:"startedAt"`
-	HelperGeneration string             `json:"helperGeneration,omitempty"`
-	HelperPTY        string             `json:"helperPty,omitempty"`
+	RuntimeID          string             `json:"runtimeId"`
+	PID                int                `json:"pid"`
+	Transports         []RuntimeTransport `json:"transports"`
+	Transport          *RuntimeTransport  `json:"transport,omitempty"` // legacy singular transport
+	AuthToken          string             `json:"authToken"`
+	StartedAt          int64              `json:"startedAt"`
+	HelperGeneration   string             `json:"helperGeneration,omitempty"`
+	HelperPTY          string             `json:"helperPty,omitempty"`
+	RuntimeImageSHA256 string             `json:"runtimeImageSha256,omitempty"`
 }
 
 // FindTransport returns the first transport matching any of the requested kinds.
@@ -266,14 +267,15 @@ type NativeOrcadManifest struct {
 // NativeOrcadBundle holds verified absolute paths to the pure-Go `orcad`, pure-Go `orca` CLI,
 // and Rust `orca-terminal-host` + `orca-sidecar` executables (zero Node/Bun).
 type NativeOrcadBundle struct {
-	Dir              string
-	OrcadBinary      string
-	OrcaCLIBinary    string
-	PtyHostBinary    string
-	WatcherBinary    string
-	WebClientRoot    string
-	HelperGeneration string
-	Bundled          bool
+	Dir                string
+	OrcadBinary        string
+	OrcaCLIBinary      string
+	PtyHostBinary      string
+	WatcherBinary      string
+	WebClientRoot      string
+	HelperGeneration   string
+	Bundled            bool
+	RuntimeImageSHA256 string
 }
 
 // VerifyNativeOrcadBundle validates a staged `orcad/` (or `orcad-go/`) directory fail-closed:
@@ -348,6 +350,7 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 		manRaw, manErr = os.ReadFile(filepath.Join(absDir, NativeManifestFileName))
 	}
 	var parsedManifest *NativeOrcadManifest
+	var orcadSHA256 string
 	if manErr != nil {
 		if requireManifest || !errors.Is(manErr, os.ErrNotExist) {
 			return NativeOrcadBundle{}, fmt.Errorf("orcad: read %s: %w", NativeManifestFileName, manErr)
@@ -372,15 +375,24 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 			if lErr != nil {
 				return NativeOrcadBundle{}, fmt.Errorf("orcad: unsafe or missing path %q in %s: %w", relSlash, NativeManifestFileName, lErr)
 			}
-			gotSigSHA, hErr := SignatureInvariantDigestHex(fullPath)
+			data, hErr := readHashableNativeBinary(fullPath)
+			if hErr != nil {
+				return NativeOrcadBundle{}, fmt.Errorf("orcad: verify %s: %w", relSlash, hErr)
+			}
+			gotSigSHA, hErr := SignatureInvariantBytesDigestHex(data)
 			if hErr != nil {
 				return NativeOrcadBundle{}, fmt.Errorf("orcad: verify %s: %w", relSlash, hErr)
 			}
 			wantTrim := strings.TrimSpace(wantSHA)
-			if !strings.EqualFold(gotSigSHA, wantTrim) {
-				// Fallback check against raw whole-file SHA-256 in case an older manifest recorded raw bytes.
-				rawSHA, rErr := fileSHA256Hex(fullPath)
-				if rErr != nil || !strings.EqualFold(rawSHA, wantTrim) {
+			isPackagedOrcad := runtimeOnly && relSlash == reqBins[0]
+			sigMatches := strings.EqualFold(gotSigSHA, wantTrim)
+			if isPackagedOrcad || !sigMatches {
+				sum := sha256.Sum256(data)
+				rawSHA := hex.EncodeToString(sum[:])
+				if isPackagedOrcad {
+					orcadSHA256 = rawSHA
+				}
+				if !sigMatches && !strings.EqualFold(rawSHA, wantTrim) {
 					return NativeOrcadBundle{}, fmt.Errorf("orcad: SHA-256 mismatch for %s (got %s, want %s)", relSlash, gotSigSHA, wantTrim)
 				}
 			}
@@ -394,7 +406,13 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 		if len(reqBins) >= 2 {
 			cliBin = filepath.Join(absDir, reqBins[1])
 		}
-		return NativeOrcadBundle{Dir: absDir, OrcadBinary: orcadBin, OrcaCLIBinary: cliBin, Bundled: true}, nil
+		return NativeOrcadBundle{
+			Dir:                absDir,
+			OrcadBinary:        orcadBin,
+			OrcaCLIBinary:      cliBin,
+			Bundled:            true,
+			RuntimeImageSHA256: orcadSHA256,
+		}, nil
 	}
 	webRoot := ""
 	for _, relBase := range []string{"mobile-web", "out/mobile-web"} {
@@ -411,13 +429,14 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 	}
 
 	return NativeOrcadBundle{
-		Dir:           absDir,
-		OrcadBinary:   filepath.Join(absDir, "orcad"+ext),
-		OrcaCLIBinary: filepath.Join(absDir, "orca"+ext),
-		PtyHostBinary: filepath.Join(absDir, "orca-terminal-host"+ext),
-		WatcherBinary: filepath.Join(absDir, "orca-sidecar"+ext),
-		WebClientRoot: webRoot,
-		Bundled:       manErr == nil,
+		Dir:                absDir,
+		OrcadBinary:        filepath.Join(absDir, "orcad"+ext),
+		OrcaCLIBinary:      filepath.Join(absDir, "orca"+ext),
+		PtyHostBinary:      filepath.Join(absDir, "orca-terminal-host"+ext),
+		WatcherBinary:      filepath.Join(absDir, "orca-sidecar"+ext),
+		WebClientRoot:      webRoot,
+		Bundled:            manErr == nil,
+		RuntimeImageSHA256: orcadSHA256,
 	}, nil
 }
 

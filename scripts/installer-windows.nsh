@@ -2,7 +2,7 @@
   Push $0
   DetailPrint "Installing Orca helpers for the current user..."
   ClearErrors
-  ExecWait '"$INSTDIR\orcad\orcad.exe" --install-orca-helpers' $0
+  ExecWait '"$INSTDIR\orcad-payload\orcad.exe" --install-orca-helpers' $0
   IfErrors gorca_helpers_launch_failed
   StrCmp $0 0 gorca_helpers_done
   DetailPrint "Orca helper installation exited with code $0. GOrca will retry when started."

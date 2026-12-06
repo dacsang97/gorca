@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/state"
@@ -60,6 +61,27 @@ func TestSidebarUrgencyOrderingAndRender(t *testing.T) {
 		Render(c, s, snap, &splitY, false, Callbacks{Palette: theme.Dark})
 	}, 280, 720)
 	tester.Frame()
+}
+
+func TestSidebarBrandClearsWindowAndSidebarControls(t *testing.T) {
+	s := NewState()
+	splitY := float32(280)
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.Snapshot{}, &splitY, false, Callbacks{Palette: theme.Dark})
+	}, 200, 600)
+	tester.SetTitleBar(ui.TitleBar{Height: 46, Left: 72})
+	tester.Frame()
+	if runtime.GOOS == "darwin" {
+		if err := tester.Click("Search or run…"); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	brand, found := tester.Find("GOrca")
+	toggle, hasToggle := tester.Find("Toggle sidebar")
+	if !found || brand.W < 36 || !hasToggle || brand.X+brand.W > toggle.X {
+		t.Fatalf("wordmark must fit before the toggle: brand=%+v toggle=%+v", brand, toggle)
+	}
 }
 
 func TestProjectTreeMachineCollapseAndSpaceSelection(t *testing.T) {

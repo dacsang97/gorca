@@ -144,7 +144,7 @@ func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {
 	})
 	if cb.OnImportProfile != nil {
 		uikit.SectionGroup(c.Key("profile-import"), "Migration", "", p, func() {
-			uikit.SettingRow(c, "Import from Orca", "Preview an existing Orca profile before importing.", nil, p, func() {
+			uikit.SettingRow(c, "Import from Orca", "Copy Orca's projects again, or move its Mobile and Remote Server pairings to GOrca.", nil, p, func() {
 				if uikit.Button(c, "Import…", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
 					cb.OnImportProfile()
 				}
@@ -480,7 +480,7 @@ func runtimeHelpersPage(c *ui.Context, s *State, p theme.Palette, run func(strin
 		})
 		if st.RestartRequired {
 			theme.HDivider(c, p.Border)
-			rDetail := "Restart Orcad to apply downloads. A busy terminal host keeps its previous version until it can retire."
+			rDetail := "Apply the runtime update after closing terminals and finishing active agent turns."
 			if !s.CanRestartHelpers {
 				rDetail = "Restart local Orcad manually to use the newly installed helpers."
 			} else if s.ActiveRemoteID != "" {

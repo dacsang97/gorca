@@ -93,18 +93,34 @@ func executableNames() (string, string) {
 }
 
 func (m *Manager) Current() (Set, error) {
-	name, _, err := orcad.LstatRegularNoSymlink(m.dir, "active.json")
+	r, err := m.readReceipt("active.json")
 	if err != nil {
 		return Set{}, err
+	}
+	return m.verifyReceipt(r)
+}
+
+func validGeneration(dir string) bool {
+	return filepath.Base(dir) == dir && strings.HasPrefix(dir, "set-")
+}
+
+func (m *Manager) readReceipt(file string) (receipt, error) {
+	name, _, err := orcad.LstatRegularNoSymlink(m.dir, file)
+	if err != nil {
+		return receipt{}, err
 	}
 	raw, err := readSmall(name, maxReceipt)
 	if err != nil {
-		return Set{}, err
+		return receipt{}, err
 	}
 	var r receipt
-	if json.Unmarshal(raw, &r) != nil || !releaseTag.MatchString(r.Version) || filepath.Base(r.Dir) != r.Dir || !strings.HasPrefix(r.Dir, "set-") {
-		return Set{}, errors.New("invalid installed helper receipt")
+	if json.Unmarshal(raw, &r) != nil || !releaseTag.MatchString(r.Version) || !validGeneration(r.Dir) {
+		return receipt{}, errors.New("invalid installed helper receipt")
 	}
+	return r, nil
+}
+
+func (m *Manager) verifyReceipt(r receipt) (Set, error) {
 	root := filepath.Join(m.dir, r.Dir)
 	info, err := os.Lstat(root)
 	if err != nil || !info.IsDir() {
@@ -145,6 +161,80 @@ func (m *Manager) Current() (Set, error) {
 		}
 	}
 	return paths(root, r.Version), nil
+}
+
+// Preflight verifies the inventory and that the generation can launch its PTY bridge.
+// An empty generation selects the active receipt.
+func (m *Manager) Preflight(ctx context.Context, generation string) (Set, error) {
+	r, err := m.generationReceipt(generation)
+	if err != nil {
+		return Set{}, err
+	}
+	set, err := m.verifyReceipt(r)
+	if err != nil {
+		return Set{}, err
+	}
+	if err := validateHelperSet(ctx, set, r.Files); err != nil {
+		return Set{}, err
+	}
+	return set, nil
+}
+
+func (m *Manager) generationReceipt(generation string) (receipt, error) {
+	r, err := m.readReceipt("active.json")
+	if generation == "" || (err == nil && r.Dir == generation) {
+		return r, err
+	}
+	if !validGeneration(generation) {
+		return receipt{}, errors.New("invalid helper generation")
+	}
+	r, err = m.readReceipt(generation + ".json")
+	if err == nil && r.Dir != generation {
+		return receipt{}, errors.New("helper generation receipt mismatch")
+	}
+	return r, err
+}
+
+// Restore switches back only if the failed candidate still owns the active receipt.
+func (m *Manager) Restore(candidate, previous string) (Set, error) {
+	if candidate == "" || previous == "" || candidate == previous {
+		return Set{}, errors.New("invalid helper rollback generations")
+	}
+	lock, err := orcad.AcquireOrcadInstanceLock(m.dir, "orca-helpers")
+	if err != nil {
+		return Set{}, fmt.Errorf("lock helper rollback: %w", err)
+	}
+	defer lock.Close()
+	active, err := m.readReceipt("active.json")
+	if err != nil {
+		return Set{}, err
+	}
+	if active.Dir != candidate {
+		return Set{}, errors.New("active helper generation changed; refusing rollback")
+	}
+	r, err := m.generationReceipt(previous)
+	if err != nil {
+		return Set{}, err
+	}
+	set, err := m.verifyReceipt(r)
+	if err != nil {
+		return Set{}, err
+	}
+	if err := m.writeReceipt("active.json", r); err != nil {
+		return Set{}, err
+	}
+	return set, nil
+}
+
+func (m *Manager) writeReceipt(file string, r receipt) error {
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if len(raw) > maxReceipt {
+		return errors.New("helper file inventory exceeds receipt limit")
+	}
+	return orcad.WritePrivateFileAtomic(filepath.Join(m.dir, file), raw)
 }
 
 func paths(dir, version string) Set {
@@ -213,14 +303,19 @@ func (m *Manager) Install(ctx context.Context, force bool) (Set, error) {
 	if err := validateHelperSet(ctx, set, files); err != nil {
 		return Set{}, err
 	}
-	raw, err := json.Marshal(receipt{Version: r.Tag, Dir: filepath.Base(staging), Files: files})
-	if err != nil {
+	// Older installs stored only the active receipt. Retain it before replacing
+	// that pointer so a daemon still using this generation can roll back.
+	if previous, err := m.readReceipt("active.json"); err == nil {
+		if err := m.writeReceipt(previous.Dir+".json", previous); err != nil {
+			return Set{}, err
+		}
+	}
+	rInstalled := receipt{Version: r.Tag, Dir: filepath.Base(staging), Files: files}
+	if err := m.writeReceipt(rInstalled.Dir+".json", rInstalled); err != nil {
 		return Set{}, err
 	}
-	if len(raw) > maxReceipt {
-		return Set{}, errors.New("helper file inventory exceeds receipt limit")
-	}
-	if err := orcad.WritePrivateFileAtomic(filepath.Join(m.dir, "active.json"), raw); err != nil {
+	if err := m.writeReceipt("active.json", rInstalled); err != nil {
+		_ = os.Remove(filepath.Join(m.dir, rInstalled.Dir+".json"))
 		return Set{}, err
 	}
 	keep = true

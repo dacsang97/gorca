@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -100,6 +101,7 @@ func stageVerifiedNativeBundle(t *testing.T, resRoot string) orcad.NativeOrcadBu
 //  3. Pre-existing paired Desktop & Mobile clients reconnect immediately over E2EE v2 WITHOUT re-pairing,
 //     while source Orca's rotated identity cannot impersonate Gorca.
 //  4. Quitting MyGo UI (`Supervisor.Stop()`) leaves Go `orcad`, active Rust PTY shells, and paired Mobile/Desktop live!
+//     Replacing the packaged binary and reopening the UI leaves the runtime PID unchanged.
 //  5. Native profile-scoped `orca` CLI invoked inside the live shell PTY talks to Go `orcad`, and process-tree audit
 //     confirms zero `node`/`bun`/`electron` processes!
 func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T) {
@@ -347,12 +349,20 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 		t.Fatal("source Orca host identity was not rotated on cutover!")
 	}
 
-	sup := orcad.NewSupervisor(orcad.SupervisorOptions{
+	opts := orcad.SupervisorOptions{
 		UserDataDir:           candRoot,
 		RequireSignedManifest: true,
-		ResourceDirs:          []string{resRoot},
-		BindMode:              orcad.BindModeLoopback,
-		StartupTimeout:        20 * time.Second,
+		GoCompanion:           bundle.OrcadBinary,
+		ResolveHelpers: func(context.Context) (orcad.NativeOrcadBundle, error) {
+			return orcad.NativeOrcadBundle{
+				PtyHostBinary:    bundle.PtyHostBinary,
+				WatcherBinary:    bundle.WatcherBinary,
+				HelperGeneration: "test",
+			}, nil
+		},
+		ResourceDirs:   []string{resRoot},
+		BindMode:       orcad.BindModeLoopback,
+		StartupTimeout: 20 * time.Second,
 		Probe: func(pctx context.Context, meta *orcad.RuntimeMetadata) error {
 			lc, lErr := orcarpc.NewLocalClientFromMetadata(meta)
 			if lErr != nil {
@@ -362,7 +372,8 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 			return lc.Call(pctx, "status.get", map[string]any{}, &st)
 		},
 		Logger: t.Logf,
-	})
+	}
+	sup := orcad.NewSupervisor(opts)
 	rtInfo, err := sup.Start(ctx)
 	if err != nil {
 		t.Fatalf("Supervisor.Start packaged native bundle failed: %v", err)
@@ -446,12 +457,24 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 	}, &createTerm); err != nil {
 		t.Fatalf("terminal.create: %v", err)
 	}
+	owner, err := orcarpc.NewLocalClientFromMetadata(rtInfo.Metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	requireUpdateBusy(t, ctx, owner, "terminal")
 
-	// Quit MyGo UI supervisor!
+	// Close the desktop UI, then move its runtime payload like an installer replacing the app.
 	if err := sup.Stop(); err != nil {
 		t.Fatalf("sup.Stop: %v", err)
 	}
-	time.Sleep(250 * time.Millisecond)
+	previousBundle := bundle.OrcadBinary + ".previous"
+	if err := os.Rename(bundle.OrcadBinary, previousBundle); err != nil {
+		t.Fatalf("replace packaged runtime while it owns a live terminal: %v", err)
+	}
+	if err := sup.StagePackagedRuntimeImage(); err == nil {
+		t.Fatal("preflight accepted a missing replacement runtime")
+	}
 
 	// Paired Mobile & Desktop must STILL work while MyGo UI is completely closed!
 	if err := wsMobile.Call(ctx, "status.get", map[string]any{}, &mobStatus); err != nil {
@@ -482,18 +505,63 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 	if err != nil || !strings.Contains(string(cliBytes), rtInfo.Metadata.RuntimeID) {
 		t.Fatalf("native orca CLI inside shell did not report live runtime %s after UI quit: %q (%v)", rtInfo.Metadata.RuntimeID, string(cliBytes), err)
 	}
+	copyFileMode(t, previousBundle, bundle.OrcadBinary, 0o755)
+	if _, err := orcad.VerifyPackagedOrcad(bundle.Dir); err != nil {
+		t.Fatalf("verify replacement bundle: %v", err)
+	}
+	if reopened, err := orcad.NewSupervisor(opts).Start(ctx); err != nil || reopened.PID != rtInfo.PID || reopened.Metadata.RuntimeID != rtInfo.Metadata.RuntimeID {
+		t.Fatalf("reopened desktop did not reattach to the same live runtime: %+v (%v)", reopened, err)
+	}
 
 	// 7. Process-tree audit: verify running Go `orcad` PID has ZERO `node`, `bun`, or `electron` children!
 	assertZeroNodeBunElectronChildren(t, ctx, rtInfo.PID)
+
+	if err := wsDesktop.Call(ctx, "terminal.close", map[string]any{"terminal": createTerm.Terminal.Handle}, nil); err != nil {
+		t.Fatal(err)
+	}
+	restartCtx, cancelRestart := context.WithTimeout(ctx, 8*time.Second)
+	defer cancelRestart()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		err := owner.Call(restartCtx, "gorca.update.restartIfIdle", nil, nil)
+		if err == nil {
+			break
+		}
+		var rpcErr *orcarpc.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != "update_busy" {
+			t.Fatal(err)
+		}
+		select {
+		case <-restartCtx.Done():
+			t.Fatalf("idle restart was not accepted after closing the terminal: %v", err)
+		case <-ticker.C:
+		}
+	}
+	for orcad.IsSameLiveProcess(rtInfo.PID, rtInfo.Metadata.StartedAt) {
+		select {
+		case <-restartCtx.Done():
+			t.Fatal("incumbent did not exit")
+		case <-ticker.C:
+		}
+	}
+	if err := os.Remove(bundle.OrcadBinary); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := sup.StartRuntimeImage(ctx, rtInfo.Metadata.RuntimeImageSHA256)
+	if err != nil {
+		t.Fatalf("cached incumbent could not start without a valid replacement bundle: %v", err)
+	}
+	if restored.Metadata.RuntimeID == rtInfo.Metadata.RuntimeID || restored.Metadata.RuntimeImageSHA256 != rtInfo.Metadata.RuntimeImageSHA256 {
+		t.Fatalf("rollback did not start the incumbent executable as a new runtime: runtime=%q image=%q", restored.Metadata.RuntimeID, restored.Metadata.RuntimeImageSHA256)
+	}
 }
 
 // TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind proves:
 //  1. When a real MyGo UI child process calls `Supervisor.Start(ctx)` (`BindModeAuto`) and then terminates
 //     via `os.Exit(0)`, the detached Go `orcad` survives with ZERO `SIGPIPE` / pipe coupling!
-//  2. On first packaged boot when an installed Orca profile exists, `orcad` starts in `migrationRequired: true`
-//     on an ephemeral loopback port (NOT silently committing `ConfirmCutover: false`, and NOT grabbing source's port yet).
-//  3. Invoking `profile.runImport(confirmCutover: true)` performs the full continuity cutover AND dynamically rebinds
-//     `orcad` onto source Orca's port so pre-paired Mobile/Desktop clients connect immediately with zero re-pairing!
+//  2. On first packaged boot when an installed (closed) Orca profile exists, `orcad` takes it over without asking:
+//     the full continuity cutover binds source Orca's port so pre-paired Mobile/Desktop clients connect with zero re-pairing!
 //  4. Invoking `profile.rollbackCutover` restores source Orca AND releases source Orca's port immediately!
 func TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -581,26 +649,8 @@ func TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind(t *test
 	if err := lc.Call(ctx, "profile.list", map[string]any{}, &plistBefore); err != nil {
 		t.Fatalf("profile.list after Supervisor process exit failed: %v", err)
 	}
-	if !plistBefore.MigrationRequired {
-		t.Fatalf("expected migrationRequired=true on first boot before user confirms cutover, got %+v", plistBefore)
-	}
-	// While migrationRequired=true, `srcPort` MUST still be free (not hijacked before cutover confirmation)!
-	checkFreeLn, fErr := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", srcPort))
-	if fErr != nil {
-		t.Fatalf("expected srcPort %d to remain free while migrationRequired=true, got %v", srcPort, fErr)
-	}
-	_ = checkFreeLn.Close()
-
-	// Now confirm full continuity cutover via `profile.runImport`!
-	var plistAfter orcarpc.ProfileListResult
-	if err := lc.Call(ctx, "profile.runImport", map[string]any{
-		"sourceRoot":     srcOrca,
-		"confirmCutover": true,
-	}, &plistAfter); err != nil {
-		t.Fatalf("profile.runImport(confirmCutover=true) failed: %v", err)
-	}
-	if plistAfter.MigrationRequired {
-		t.Fatalf("expected migrationRequired=false after profile.runImport, got %+v", plistAfter)
+	if plistBefore.MigrationRequired || !plistBefore.ImportedFromOrca {
+		t.Fatalf("expected first boot to take over the closed Orca without asking, got %+v", plistBefore)
 	}
 
 	// Pre-paired Mobile device MUST now connect directly to `srcPort` without re-pairing!

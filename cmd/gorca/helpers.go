@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcahelpers"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/shell"
 )
@@ -18,6 +22,7 @@ func helperGeneration(set orcahelpers.Set) string { return filepath.Base(filepat
 type desktopHelpers struct {
 	manager *orcahelpers.Manager
 	profile string
+	image   string
 	app     *shell.App
 	mu      sync.Mutex
 	status  settings.HelperStatus
@@ -28,11 +33,8 @@ func (h *desktopHelpers) refresh() {
 	h.status.Installed, h.status.RestartRequired = "", false
 	if err == nil {
 		h.status.Installed = set.Version
-		if meta, err := orcad.ReadRuntimeMetadata(h.profile); err == nil && orcad.IsSameLiveProcess(meta.PID, meta.StartedAt) {
-			h.status.RestartRequired = meta.HelperGeneration != helperGeneration(set) || meta.HelperPTY != set.PtyHost
-		} else {
-			h.status.RestartRequired = true
-		}
+		meta, _ := liveHelperRuntime(h.profile)
+		h.status.RestartRequired = !runtimeUsesHelpers(meta, set) || runtimeImagePending(meta, h.image)
 	}
 	h.app.SetHelperStatus(h.status)
 }
@@ -78,23 +80,95 @@ func (h *desktopHelpers) run(parent context.Context, action string, restart func
 			}
 		}
 	case "restart":
-		if _, err = h.manager.Current(); err == nil {
-			err = restart(ctx)
-		}
+		err = restart(ctx)
 	default:
 		err = errors.New("unknown helper action")
 	}
 	h.complete(err)
 }
 
-func stopRuntimeForHelpers(ctx context.Context, profile string, supervisor *orcad.Supervisor) error {
+func liveHelperRuntime(profile string) (*orcad.RuntimeMetadata, error) {
 	meta, err := orcad.ReadRuntimeMetadata(profile)
-	if err != nil || !orcad.IsSameLiveProcess(meta.PID, meta.StartedAt) {
-		return nil
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	if err := supervisor.ShutdownRuntime(ctx); err != nil {
+	if err != nil {
+		return nil, err
+	}
+	if !orcad.IsSameLiveProcess(meta.PID, meta.StartedAt) {
+		return nil, nil
+	}
+	return meta, nil
+}
+
+func runtimeImagePending(meta *orcad.RuntimeMetadata, image string) bool {
+	return meta != nil && image != "" && meta.RuntimeImageSHA256 != "" && meta.RuntimeImageSHA256 != image
+}
+
+func connectHelperRuntime(ctx context.Context, start func(context.Context) (*orcad.RuntimeInfo, error), set orcahelpers.Set, image, credentialDir string, logger func(string, ...any)) (*orcarpc.Client, state.RuntimeStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	startExpected := func(ctx context.Context) (*orcad.RuntimeInfo, error) {
+		return start(context.WithValue(ctx, helperRestartGenerationKey{}, helperGeneration(set)))
+	}
+	info, err := startExpected(ctx)
+	if err != nil {
+		return nil, state.RuntimeStatus{}, err
+	}
+	status := state.RuntimeStatus{
+		Owned:       info.Owned,
+		Bundled:     info.Bundled,
+		PID:         info.PID,
+		RuntimeID:   info.Metadata.RuntimeID,
+		UserDataDir: info.UserDataDir,
+		BindHost:    info.BindHost,
+		BindMode:    string(info.BindMode),
+	}
+	opts := orcarpc.ConnectOptions{RuntimeInfo: info, CredentialDir: credentialDir, Logger: logger}
+	var mismatch error
+	if !runtimeUsesHelpers(info.Metadata, set) || (image != "" && info.Metadata.RuntimeImageSHA256 != image) {
+		mismatch = errors.New("live Orcad does not match the requested runtime image and helpers")
+	} else {
+		opts.EnsureRuntime = func(ctx context.Context) (*orcad.RuntimeMetadata, error) {
+			info, err := startExpected(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return info.Metadata, nil
+		}
+	}
+	// A verified runtime is safe to reattach to even if it did not apply
+	// the update. Report that mismatch without requesting another restart.
+	client, err := orcarpc.Connect(ctx, opts)
+	if err != nil {
+		return nil, status, errors.Join(mismatch, err)
+	}
+	return client, status, mismatch
+}
+
+func runtimeUsesHelpers(meta *orcad.RuntimeMetadata, set orcahelpers.Set) bool {
+	return meta != nil && meta.HelperGeneration == helperGeneration(set) && meta.HelperPTY == set.PtyHost
+}
+
+func requestRuntimeUpdateRestart(ctx context.Context, meta *orcad.RuntimeMetadata) error {
+	client, err := orcarpc.NewLocalClientFromMetadata(meta)
+	if err != nil {
 		return err
 	}
+	defer client.Close()
+	requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := client.Call(requestCtx, "gorca.update.restartIfIdle", nil, nil); err != nil {
+		var rpcErr *orcarpc.RPCError
+		if errors.As(err, &rpcErr) && rpcErr.Code == "method_not_found" {
+			return errors.New("running Orcad does not support guarded updates; restart it separately once all sessions are closed")
+		}
+		return fmt.Errorf("Orcad refused the update restart: %w", err)
+	}
+	return nil
+}
+
+func awaitRuntimeUpdateExit(ctx context.Context, meta *orcad.RuntimeMetadata) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(50 * time.Millisecond)
@@ -108,3 +182,5 @@ func stopRuntimeForHelpers(ctx context.Context, profile string, supervisor *orca
 	}
 	return nil
 }
+
+type helperRestartGenerationKey struct{}

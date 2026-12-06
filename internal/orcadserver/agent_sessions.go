@@ -913,20 +913,24 @@ func (m *agentSessionManager) sleepWorkspaceSession(ctx context.Context, workspa
 }
 
 func sessionCanSleep(rec *persistedAgentSession) bool {
-	if rec.Status != "idle" || rec.AwaitingTurnEnd || len(rec.QueuedMessages) != 0 || rec.queuedDispatches != 0 {
-		return false
+	return rec.Status == "idle" && !sessionHasUnsettledWork(rec)
+}
+
+func sessionHasUnsettledWork(rec *persistedAgentSession) bool {
+	if rec.AwaitingTurnEnd || len(rec.QueuedMessages) != 0 || rec.queuedDispatches != 0 {
+		return true
 	}
 	for _, prompt := range rec.PendingPrompts {
 		if prompt == nil || !prompt.Resolved {
-			return false
+			return true
 		}
 	}
 	for _, item := range rec.Items {
 		if item != nil && item.Streaming {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func relaySleepExitVerified(relayDir string, worker relayWorkerMeta) bool {

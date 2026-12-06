@@ -38,6 +38,10 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 Open **Settings** with the sidebar gear, the **Open Settings** command, **GOrca → Settings…** on macOS, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
 
 Check for desktop app updates in **Settings → Updates** or **GOrca → Check for Updates…** on macOS. Runtime helper updates are separate, under **Settings → Runtime**.
+Desktop updates restart only the GOrca window. Local terminal and agent sessions keep running, and agents on a paired Orca host are not restarted. The local daemon picks up its new build the next time it starts.
+When a signed delta is available for the installed desktop version, GOrca downloads the patch instead of the full update. If the patch cannot be applied or verified, GOrca downloads the full signed update.
+
+On Windows, if you manually configured a program-specific firewall rule for Orcad, it remains in place while that daemon is running. After Orcad switches to a new build, apply the rule to the new runtime executable if paired clients need inbound LAN access.
 
 Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, or to split the pane. The menu also suggests installed agent CLIs detected on the workspace runtime host; select one to launch its terminal interface. Switch profiles in **Settings → Profiles**.
 
@@ -88,7 +92,7 @@ CGO_ENABLED=0 golangci-lint run
 
 The app embeds the Go `orcad`, including its `orca` CLI mode. Windows Setup attempts to install Rust terminal host, sidecar, and Mobile Web for the current user; on macOS, GOrca installs them on first open. If an offline install cannot download them, retry from **Settings → Runtime Helpers** after reconnecting.
 
-**Settings → Runtime Helpers** shows the installed release and lets you check, install, update, repair, or apply a downloaded set with an Orcad restart. Downloads come from the latest stable Orcad release in `dacsang97/orca`, not a version compiled into GOrca. GOrca verifies GitHub asset digests and the helper protocol before activation. Updating does not stop active terminals: Orcad reuses any busy PTY worker, which keeps its previous helper until it can retire. No `gh`, `tar`, Node, or pnpm is needed.
+**Settings → Runtime Helpers** shows the installed release and lets you check, download, repair, or apply runtime updates. GOrca verifies the downloaded asset digests and terminal helper protocol before activation. Applying an update leaves Orcad running if a terminal is open, an agent turn or approval is pending, or Orcad cannot verify that it is idle. If the replacement fails to start and exits, GOrca can restart the verified previous build and helper set. Desktop-only updates do not need to wait for idle.
 
 ```bash
 # macOS Apple Silicon ≥ 13.5 (GOrca.app + .dmg)
@@ -111,12 +115,14 @@ Enable opt-in terminal status and prompt-derived conversation titles in **Settin
 
 ## Switching from Orca
 
-On first launch, quit Orca and choose **Check & import** if GOrca still shows it running. Choose **Start fresh** to use an empty GOrca profile without changing Orca. Transferring existing Mobile and Remote Server pairings is optional and requires closing active Orca terminals.
+On first launch, GOrca takes over your Orca profile without asking, as if Orca itself reopened: projects, workspaces, tabs, saved Remote Servers, and Orca Mobile pairings. Paired devices reconnect to GOrca without pairing again. Taking over the pairings needs Orca closed, so if Orca is still running GOrca shows **Quit Orca to finish switching** and continues automatically once Orca and its terminals have quit. GOrca asks you to choose only when it finds more than one Orca data folder, and offers **Start fresh** only if it cannot read Orca's data.
+
+To copy Orca's projects again later, open **Settings → Profiles → Import from Orca**. That re-import works while Orca is open; ticking **Transfer Mobile & Remote Server pairings to GOrca** needs Orca closed. Re-importing replaces GOrca's current profile data.
 
 - **Does GOrca touch my existing Orca installation?**
-  No. GOrca stores its state in a separate profile directory and reads your existing Orca profile read-only during preview. If you opt in to paired Mobile & Remote Server continuity handoff, GOrca seals a verified rollback snapshot first.
+  GOrca stores its state in a separate profile directory and reads your Orca workspace read-only. Taking over the pairings moves Orca's host identity to GOrca, after sealing a verified rollback snapshot.
 - **Do I need to re-pair Orca Mobile or Remote Servers?**
-  No. Confirmed cutover transfers your host E2EE identity, paired device registry, and saved outgoing server credentials so existing devices reconnect automatically.
+  No. The takeover transfers your host E2EE identity, paired device registry, and saved outgoing server credentials so existing devices reconnect to GOrca automatically.
 
 ## Credits & Prior Art
 
