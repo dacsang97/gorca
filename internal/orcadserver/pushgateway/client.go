@@ -186,7 +186,7 @@ func (c *Client) authorized(ctx context.Context, method, path string, body, out 
 			return err
 		}
 		err = c.request(ctx, method, path, s.Token, payload, out, false)
-		if err != statusError(http.StatusUnauthorized) {
+		if !errors.Is(err, statusError(http.StatusUnauthorized)) {
 			return err
 		}
 		stale = s.Token
@@ -243,7 +243,7 @@ func (c *Client) ensureSession(ctx context.Context, stale string) (session, erro
 		c.negative, c.negativeTTL = nil, 0
 	case errors.Is(p.err, ErrRejected):
 		c.negative, c.negativeAt, c.negativeTTL = p.err, time.Now(), 30*time.Second
-	case p.err == statusError(http.StatusTooManyRequests):
+	case errors.Is(p.err, statusError(http.StatusTooManyRequests)):
 		c.negative, c.negativeAt, c.negativeTTL = p.err, time.Now(), time.Minute
 	}
 	close(p.done)

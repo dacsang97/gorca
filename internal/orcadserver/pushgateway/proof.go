@@ -8,8 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 
-	"golang.org/x/crypto/nacl/secretbox"
-	"golang.org/x/crypto/salsa20/salsa"
+	"golang.org/x/crypto/nacl/box"
 )
 
 const (
@@ -34,21 +33,19 @@ func (c *Client) answer(ch hostChallenge, now int64) string {
 	peer := decodeBase64(ch.GatewayKey)
 	nonce := decodeBase64(ch.Nonce)
 	ciphertext := decodeBase64(ch.Ciphertext)
-	if len(peer) != 32 || len(nonce) != 24 || len(ciphertext) < secretbox.Overhead {
+	if len(peer) != 32 || len(nonce) != 24 || len(ciphertext) < box.Overhead {
 		return ""
 	}
 	public, err := ecdh.X25519().NewPublicKey(peer)
 	if err != nil {
 		return ""
 	}
-	shared, err := c.key.ECDH(public)
-	if err != nil {
+	// NaCl box alone does not reject low-order peer keys. Keep that check at the
+	// gateway boundary, then use NaCl to open the protocol's sealed challenge.
+	if _, err := c.key.ECDH(public); err != nil {
 		return ""
 	}
-	// NaCl box uses HSalsa20 to derive a secretbox key from the X25519 shared secret.
-	var key [32]byte
-	salsa.HSalsa20(&key, &[16]byte{}, (*[32]byte)(shared), &salsa.Sigma)
-	plain, ok := secretbox.Open(nil, ciphertext, (*[24]byte)(nonce), &key)
+	plain, ok := box.Open(nil, ciphertext, (*[24]byte)(nonce), (*[32]byte)(peer), (*[32]byte)(c.key.Bytes()))
 	if !ok || len(plain) < len(challengeDomain)+4+32 || !bytes.HasPrefix(plain, []byte(challengeDomain)) {
 		return ""
 	}
