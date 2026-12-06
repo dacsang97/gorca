@@ -5,6 +5,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -142,7 +143,7 @@ func TestPairedMarkdownDocumentListing(t *testing.T) {
 
 	var limited json.RawMessage
 	err = client.Call(ctx, method, map[string]any{"worktree": worktree, "maxResults": 1}, &limited)
-	if rpcErr, ok := err.(*orcarpc.RPCError); !ok || rpcErr.Code != "markdown_document_listing_capacity" {
+	if rpcErr, ok := errors.AsType[*orcarpc.RPCError](err); !ok || rpcErr.Code != "markdown_document_listing_capacity" {
 		t.Fatalf("expected capacity error instead of an incomplete index, got %s (%v)", limited, err)
 	}
 	for _, legacyMethod := range []string{"files.list", "files.listAll"} {

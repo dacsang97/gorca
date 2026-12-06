@@ -377,7 +377,7 @@ func TestLiveCutoverFallbackPortShellRestartMobileResumeAndRevoke(t *testing.T) 
 	if err := mobWS.Call(ctx, "terminal.openInputSession", map[string]any{"terminal": termInfo.Handle}, &openInRes); err != nil || openInRes.InputSessionID == "" {
 		t.Fatalf("terminal.openInputSession failed: %v (%+v)", err, openInRes)
 	}
-	mobSeq1Cmd := "echo MOB_ONCE_ONLY_901"
+	var mobSeq1Cmd string
 	if runtime.GOOS == "windows" {
 		mobSeq1Cmd = "Write-Output ('MOB_ONCE_' + 'ONLY_901')"
 	} else {

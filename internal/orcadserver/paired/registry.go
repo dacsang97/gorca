@@ -532,15 +532,6 @@ func (r *DeviceRegistry) UnregisterConnection(deviceID string, conn *Connection)
 	}
 }
 
-func (r *DeviceRegistry) hasDeviceIDLocked(id string) bool {
-	for i := range r.devices {
-		if r.devices[i].DeviceID == id {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *DeviceRegistry) hasValidAncestorsLocked(d DeviceEntry) bool {
 	if d.ParentDeviceID == "" {
 		return true
@@ -573,10 +564,6 @@ func hashPairingToken(tok string) string {
 	}
 	sum := sha256.Sum256([]byte(tok))
 	return hex.EncodeToString(sum[:])
-}
-
-func tokenCallerFingerprint(tok string) string {
-	return hashPairingToken(tok)
 }
 
 func deviceTokenHashOf(d DeviceEntry) string {
@@ -979,7 +966,7 @@ func (r *DeviceRegistry) ExchangeTicket(caller Principal, newToken string) (stri
 		if d.ExchangeToken != "" || d.ExchangeTokenHash != "" {
 			return "", errors.New("exchangeTicket already pending on this ticket")
 		}
-		if d.TicketFirstSeenAt != nil && nowMS-*d.TicketFirstSeenAt > int64((10*time.Minute).Milliseconds()) {
+		if d.TicketFirstSeenAt != nil && nowMS-*d.TicketFirstSeenAt > (10*time.Minute).Milliseconds() {
 			return "", errors.New("pairing ticket exchange window expired")
 		}
 		d.ExchangeTokenHash = hashPairingToken(newToken)
@@ -1122,7 +1109,7 @@ func (r *DeviceRegistry) CreateOffer(
 			return orcarpc.CreatePairingOfferResult{}, err
 		}
 		tokHex := hex.EncodeToString(tokBytes[:])
-		exp := nowMS + int64((24 * time.Hour).Milliseconds())
+		exp := nowMS + (24 * time.Hour).Milliseconds()
 		label := fmt.Sprintf("Mobile %s", time.Now().Format("1/2/2006"))
 		if scope == "runtime" {
 			if reach == "this-computer" {

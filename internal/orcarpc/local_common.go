@@ -217,7 +217,6 @@ func (c *LocalClient) Call(ctx context.Context, method string, params any, out a
 			conn = rConn
 			err = nil
 			c.mu.RLock()
-			endpoint = c.endpoint
 			authToken = c.authToken
 			expected = c.expected
 			c.mu.RUnlock()

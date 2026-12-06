@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -133,11 +134,8 @@ func TestAll23OrcadFlagsWebClientRootAndStopReclaim(t *testing.T) {
 		cmd := exec.CommandContext(ctx, orcadBin, badArgs...)
 		orcad.HideConsoleWindow(cmd)
 		err := cmd.Run()
-		var exitErr *exec.ExitError
-		if err == nil || !strings.Contains(fmt.Sprint(err), "78") {
-			if ok := errorAsExit(err, &exitErr); !ok || exitErr.ExitCode() != orcad.ExitCodeConfiguration {
-				t.Fatalf("expected exit %d for %v, got %v", orcad.ExitCodeConfiguration, badArgs, err)
-			}
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); !ok || exitErr.ExitCode() != orcad.ExitCodeConfiguration {
+			t.Fatalf("expected exit %d for %v, got %v", orcad.ExitCodeConfiguration, badArgs, err)
 		}
 	}
 
@@ -886,11 +884,10 @@ func TestStockNodeBaselineOracleComparison(t *testing.T) {
 			t.Fatalf("oracle mismatch on %s: stock err=%v (%s) vs go err=%v (%s)", tc.method, baseErr, string(baseRes), candErr, string(candRes))
 		}
 		if baseErr != nil && candErr != nil {
-			var bRPC, cRPC *orcarpc.RPCError
-			if errorAsRPC(baseErr, &bRPC) && errorAsRPC(candErr, &cRPC) {
-				if bRPC.Code != cRPC.Code {
-					t.Fatalf("oracle error code mismatch on %s: stock=%s (%s) vs go=%s (%s)", tc.method, bRPC.Code, bRPC.Message, cRPC.Code, cRPC.Message)
-				}
+			baseRPC, baseOK := errors.AsType[*orcarpc.RPCError](baseErr)
+			candRPC, candOK := errors.AsType[*orcarpc.RPCError](candErr)
+			if baseOK && candOK && baseRPC.Code != candRPC.Code {
+				t.Fatalf("oracle error code mismatch on %s: stock=%s (%s) vs go=%s (%s)", tc.method, baseRPC.Code, baseRPC.Message, candRPC.Code, candRPC.Message)
 			}
 		}
 	}
@@ -1175,26 +1172,4 @@ func TestCodexAppServerMultiTurnApprovalAndPairedEnvelopeSecurity(t *testing.T) 
 	if badErr == nil || !strings.Contains(string(badOut), "session_tool_caller_ended") {
 		t.Fatalf("expected fail-closed session_tool_caller_ended for invalid ORCA_AGENT_SESSION_TOOL_TOKEN, got err=%v out=%s", badErr, string(badOut))
 	}
-}
-
-func errorAsExit(err error, target **exec.ExitError) bool {
-	if err == nil {
-		return false
-	}
-	e, ok := err.(*exec.ExitError)
-	if ok {
-		*target = e
-	}
-	return ok
-}
-
-func errorAsRPC(err error, target **orcarpc.RPCError) bool {
-	if err == nil {
-		return false
-	}
-	e, ok := err.(*orcarpc.RPCError)
-	if ok {
-		*target = e
-	}
-	return ok
 }

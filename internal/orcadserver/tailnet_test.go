@@ -272,7 +272,7 @@ func TestEmbeddedTailnetPairingAndOutbound(t *testing.T) {
 	peer.User = originalUser
 	control.UpdateNode(peer)
 	stopA()
-	a, _, stopA = start(rootA)
+	a, _, _ = start(rootA)
 	if fresh := await(a, func(st orcarpc.TailnetStatus) bool { return st.State == "running" }); !fresh.AccountOnly || fresh.PreferredHostname != "orcad-renamed" || fresh.Endpoint != aNode.Endpoint {
 		t.Fatal("tailnet controls did not survive daemon restart")
 	}

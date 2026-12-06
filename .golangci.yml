@@ -1,0 +1,33 @@
+version: "2"
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+  build-tags: [mygo_nowebview]
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - errorlint
+    - govet
+    - ineffassign
+    - misspell
+    - nolintlint
+    - staticcheck
+    - unconvert
+    - unused
+  settings:
+    errorlint:
+      # Do not make existing wrapped error types part of an API by rewriting fmt.Errorf.
+      errorf: false
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    staticcheck:
+      checks: ["SA*"]
+  exclusions:
+    rules:
+      # coder/websocket.Dial owns the handshake response body, even on failure.
+      - linters: [bodyclose]
+        source: '\bwebsocket\.Dial\('

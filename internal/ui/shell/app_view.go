@@ -1925,9 +1925,8 @@ func (a *App) openChatTab(wtID, sessionID string, fence int, agentID, title stri
 	if title == "" {
 		title = "Chat (" + agentID + ")"
 	}
-	sess, exists := a.Chats[sessionID]
-	if !exists {
-		sess = chatpane.NewSessionState(sessionID, wtID, agentID)
+	if _, exists := a.Chats[sessionID]; !exists {
+		sess := chatpane.NewSessionState(sessionID, wtID, agentID)
 		if fence > 0 {
 			sess.Fence = fence
 		}

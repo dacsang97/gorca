@@ -233,8 +233,6 @@ func (c *Connection) close() {
 	})
 }
 
-func (a *registryAuthenticator) closeHelper() {}
-
 func (c *Connection) closeUnauthorized() {
 	c.once.Do(func() {
 		c.cancel()
@@ -279,7 +277,7 @@ func NewWithRegistry(opts ServerOptions) http.Handler {
 			http.Error(w, "Host E2EE key unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		sourceClass := "loopback"
+		var sourceClass string
 		if opts.SourceGuard != nil {
 			var allowed bool
 			sourceClass, allowed = opts.SourceGuard.Admit(r.RemoteAddr, opts.Registry)

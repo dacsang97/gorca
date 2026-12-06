@@ -30,7 +30,7 @@ func ProcessStartTimeMS(pid int) (int64, bool) {
 	if kp.Proc.P_stat == 5 {
 		return 0, false
 	}
-	ms := int64(kp.Proc.P_starttime.Sec)*1000 + int64(kp.Proc.P_starttime.Usec)/1000
+	ms := kp.Proc.P_starttime.Sec*1000 + int64(kp.Proc.P_starttime.Usec)/1000
 	if ms <= 0 {
 		return 0, false
 	}
