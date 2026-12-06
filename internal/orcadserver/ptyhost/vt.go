@@ -791,65 +791,6 @@ func (v *vtState) handleCSI(params string, final byte) {
 	}
 }
 
-func (v *vtState) applySGR(clean string) {
-	if clean == "" || clean == "0" {
-		v.curSGR = ""
-		return
-	}
-	var partsBuf [24]string
-	nParts := 0
-	start := 0
-	for i := 0; i <= len(clean); i++ {
-		if i == len(clean) || clean[i] == ';' {
-			if nParts < len(partsBuf) {
-				partsBuf[nParts] = clean[start:i]
-				nParts++
-			}
-			start = i + 1
-		}
-	}
-	parts := partsBuf[:nParts]
-	var keptBuf [24]string
-	nKept := 0
-	if v.curSGR != "" {
-		ks := 0
-		for i := 0; i <= len(v.curSGR); i++ {
-			if i == len(v.curSGR) || v.curSGR[i] == ';' {
-				if nKept < len(keptBuf) {
-					keptBuf[nKept] = v.curSGR[ks:i]
-					nKept++
-				}
-				ks = i + 1
-			}
-		}
-	}
-	kept := keptBuf[:nKept]
-	for i := 0; i < len(parts); i++ {
-		p := parts[i]
-		if p == "" || p == "0" {
-			kept = kept[:0]
-			continue
-		}
-		if (p == "38" || p == "48") && i+1 < len(parts) {
-			if parts[i+1] == "5" && i+2 < len(parts) {
-				kept = append(kept, p+";5;"+parts[i+2])
-				i += 2
-				continue
-			}
-			if parts[i+1] == "2" && i+4 < len(parts) {
-				kept = append(kept, p+";2;"+parts[i+2]+";"+parts[i+3]+";"+parts[i+4])
-				i += 4
-				continue
-			}
-		}
-		kept = append(kept, p)
-	}
-	if len(kept) > 12 {
-		kept = kept[len(kept)-12:]
-	}
-	v.curSGR = strings.Join(kept, ";")
-}
-
 func (v *vtState) handleOSC(body string) {
 	code, rest, ok := strings.Cut(body, ";")
 	if !ok {

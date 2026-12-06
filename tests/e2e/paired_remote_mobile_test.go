@@ -486,7 +486,9 @@ func TestLiveCutoverFallbackPortShellRestartMobileResumeAndRevoke(t *testing.T) 
 	if err := mobWS2.Connect(ctx); err != nil {
 		t.Fatal(err)
 	}
-	resumedChunks := make(chan string, 8)
+	// Room for the live output that can arrive before the replayed chunk is
+	// read; a dropped frame here is a test artifact, not a lost resume.
+	resumedChunks := make(chan string, 1024)
 	mobWS2.SetBinaryHandler(func(b []byte) {
 		if f, fErr := orcarpc.DecodeTerminalStreamFrame(b); fErr == nil && f.Opcode == orcarpc.OpOutput {
 			select {
