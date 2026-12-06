@@ -53,8 +53,10 @@ func splitTerminalPane(node *orcarpc.TerminalLayoutNode, source, leaf, direction
 		return false
 	}
 	if node.Type == "leaf" && node.LeafID == source {
-		*node = orcarpc.TerminalLayoutNode{Type: "split", Direction: direction, Ratio: 0.5,
-			First: terminalPaneLeaf(source), Second: terminalPaneLeaf(leaf)}
+		*node = orcarpc.TerminalLayoutNode{
+			Type: "split", Direction: direction, Ratio: 0.5,
+			First: terminalPaneLeaf(source), Second: terminalPaneLeaf(leaf),
+		}
 		return true
 	}
 	return splitTerminalPane(node.First, source, leaf, direction) || splitTerminalPane(node.Second, source, leaf, direction)
