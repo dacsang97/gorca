@@ -191,9 +191,13 @@ func detectChildProcessAgent(shellPID uint32) string {
 	return found
 }
 
-func hasBrailleSpinnerRune(s string) bool {
+// hasSpinnerFrameRune reports a busy-spinner frame in a terminal title: braille
+// (most agents) or the quarter circles ◐◓◑◒ that Claude Code 2.1.228+ cycles
+// while a turn runs. Missing the quarter circles reads every running Claude
+// turn as done whenever hooks are not reporting for the pane.
+func hasSpinnerFrameRune(s string) bool {
 	for _, r := range s {
-		if r >= 0x2800 && r <= 0x28ff {
+		if (r >= 0x2800 && r <= 0x28ff) || (r >= 0x25d0 && r <= 0x25d3) {
 			return true
 		}
 	}
@@ -206,7 +210,7 @@ func detectAgentFromTitle(title string) (agentType string, working bool) {
 		return "", false
 	}
 	low := strings.ToLower(trimmed)
-	spinner := hasBrailleSpinnerRune(trimmed) || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, ". ")
+	spinner := hasSpinnerFrameRune(trimmed) || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, ". ")
 
 	switch {
 	case strings.HasPrefix(trimmed, "OC |") || strings.Contains(low, "opencode 2") || strings.Contains(low, "opencode2"):
