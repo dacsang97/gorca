@@ -105,7 +105,7 @@ type Supervisor struct {
 
 	mu       sync.Mutex
 	info     *RuntimeInfo
-	exited   chan error
+	exited   <-chan error
 	orcadBin string
 }
 

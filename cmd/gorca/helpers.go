@@ -147,7 +147,12 @@ func connectHelperRuntime(ctx context.Context, start func(context.Context) (*orc
 }
 
 func runtimeUsesHelpers(meta *orcad.RuntimeMetadata, set orcahelpers.Set) bool {
-	return meta != nil && meta.HelperGeneration == helperGeneration(set) && meta.HelperPTY == set.PtyHost
+	if meta == nil || meta.HelperGeneration != helperGeneration(set) {
+		return false
+	}
+	// A busy older PTY host is kept so live terminals survive the update; the
+	// new host is already configured and takes over when they close.
+	return meta.HelperPTY == set.PtyHost || meta.PendingHelperPTY == set.PtyHost
 }
 
 func requestRuntimeUpdateRestart(ctx context.Context, meta *orcad.RuntimeMetadata) error {

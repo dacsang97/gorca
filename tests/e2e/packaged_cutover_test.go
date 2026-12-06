@@ -462,7 +462,6 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 		t.Fatal(err)
 	}
 	defer owner.Close()
-	requireUpdateBusy(t, ctx, owner, "terminal")
 
 	// Close the desktop UI, then move its runtime payload like an installer replacing the app.
 	if err := sup.Stop(); err != nil {
@@ -516,9 +515,12 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 	// 7. Process-tree audit: verify running Go `orcad` PID has ZERO `node`, `bun`, or `electron` children!
 	assertZeroNodeBunElectronChildren(t, ctx, rtInfo.PID)
 
-	if err := wsDesktop.Call(ctx, "terminal.close", map[string]any{"terminal": createTerm.Terminal.Handle}, nil); err != nil {
-		t.Fatal(err)
+	// A live terminal must not block the runtime update: the detached PTY
+	// host keeps the shell running across the Orcad restart.
+	if createTerm.Terminal.PID == nil || *createTerm.Terminal.PID == 0 {
+		t.Fatal("terminal.create did not report the shell PID")
 	}
+	shellPID := int(*createTerm.Terminal.PID)
 	restartCtx, cancelRestart := context.WithTimeout(ctx, 8*time.Second)
 	defer cancelRestart()
 	ticker := time.NewTicker(25 * time.Millisecond)
@@ -534,7 +536,7 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 		}
 		select {
 		case <-restartCtx.Done():
-			t.Fatalf("idle restart was not accepted after closing the terminal: %v", err)
+			t.Fatalf("restart was not accepted with a live terminal: %v", err)
 		case <-ticker.C:
 		}
 	}
@@ -554,6 +556,9 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 	}
 	if restored.Metadata.RuntimeID == rtInfo.Metadata.RuntimeID || restored.Metadata.RuntimeImageSHA256 != rtInfo.Metadata.RuntimeImageSHA256 {
 		t.Fatalf("rollback did not start the incumbent executable as a new runtime: runtime=%q image=%q", restored.Metadata.RuntimeID, restored.Metadata.RuntimeImageSHA256)
+	}
+	if alive, _ := orcad.ProbeProcessAlive(shellPID); !alive {
+		t.Fatal("the shell did not survive the Orcad update restart")
 	}
 }
 

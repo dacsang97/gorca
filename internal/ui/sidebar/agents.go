@@ -94,11 +94,10 @@ func buildAgentRows(roots []*state.AgentItem, collapsed, pinnedAgents map[string
 
 	if sortMode == "grouped" {
 		type spaceGroup struct {
-			key      string
-			label    string
-			maxUrg   state.Urgency
-			latestAt time.Time
-			items    []*state.AgentItem
+			key    string
+			label  string
+			maxUrg state.Urgency
+			items  []*state.AgentItem
 		}
 		bySpace := make(map[string]*spaceGroup)
 		var order []*spaceGroup
@@ -117,26 +116,25 @@ func buildAgentRows(roots []*state.AgentItem, collapsed, pinnedAgents map[string
 				if lbl == "" {
 					lbl = "Other"
 				}
-				g = &spaceGroup{key: k, label: lbl, maxUrg: a.RolledUrgency, latestAt: a.UpdatedAt}
+				g = &spaceGroup{key: k, label: lbl, maxUrg: a.RolledUrgency}
 				bySpace[k] = g
 				order = append(order, g)
 			}
 			if a.RolledUrgency > g.maxUrg {
 				g.maxUrg = a.RolledUrgency
 			}
-			if a.UpdatedAt.After(g.latestAt) {
-				g.latestAt = a.UpdatedAt
-			}
 			g.items = append(g.items, a)
 		}
+		// Spaces with the same urgency keep a stable, alphabetical place:
+		// ordering by last activity made busy spaces swap on every refresh.
 		sort.SliceStable(order, func(i, j int) bool {
 			if order[i].maxUrg != order[j].maxUrg {
 				return order[i].maxUrg > order[j].maxUrg
 			}
-			if !order[i].latestAt.Equal(order[j].latestAt) {
-				return order[i].latestAt.After(order[j].latestAt)
+			if li, lj := strings.ToLower(order[i].label), strings.ToLower(order[j].label); li != lj {
+				return li < lj
 			}
-			return strings.ToLower(order[i].label) < strings.ToLower(order[j].label)
+			return order[i].key < order[j].key
 		})
 		for idx, g := range order {
 			rows = append(rows, flatAgentRow{

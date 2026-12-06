@@ -2,6 +2,7 @@ package shell
 
 import (
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -120,4 +121,98 @@ func TestRapidTabSelectionKeepsLatestThroughHostEcho(t *testing.T) {
 	selected("three")
 	snapshot(4, "one") // a new selection originating at the host still wins
 	selected("one")
+}
+
+func TestJumpToAgentKeepsItsTabThroughStaleHostSnapshot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a Unix RPC socket")
+	}
+	dir, err := os.MkdirTemp("/tmp", "gorca-agent-jump-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "rpc.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	if err := os.Chmod(socket, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	focused := make(chan string, 8)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+				var req orcarpc.Request
+				if json.NewDecoder(conn).Decode(&req) != nil {
+					return
+				}
+				if params, _ := req.Params.(map[string]any); req.Method == "terminal.focus" {
+					focused <- fmt.Sprint(params["terminal"])
+				}
+				_ = json.NewEncoder(conn).Encode(orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"focus":{"navigated":true}}`)})
+			}()
+		}
+	}()
+	client := orcarpc.NewLocalClient(socket, "fixture")
+	defer client.Close()
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.client = &orcarpc.Client{Local: client}
+
+	snapshot := func(wt string, version int, active string) {
+		app.applySessionTabsSnapshot(wt, &orcarpc.SessionTabsSnapshot{
+			Worktree: wt, PublicationEpoch: "host", SnapshotVersion: version, ActiveTabID: active,
+			Tabs: []orcarpc.SessionTabItem{
+				{ID: "one", Type: "terminal", Terminal: "pty-one", Status: "ready", Title: "Shell One"},
+				{ID: "two", Type: "terminal", Terminal: "pty-two", Status: "ready", Title: "Agent Two"},
+			},
+		}, nil)
+	}
+	selected := func(want string) {
+		t.Helper()
+		pane := app.Layout.FindPane(app.Layout.FocusedPaneID)
+		if pane == nil || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
+			t.Fatalf("no selected tab; want %s", want)
+		}
+		if got := pane.Tabs[pane.ActiveTab].TerminalHandle; got != want {
+			t.Fatalf("GOrca selected %s; want %s", got, want)
+		}
+	}
+	hostFocus := func(want string) {
+		t.Helper()
+		select {
+		case got := <-focused:
+			if got != want {
+				t.Fatalf("host focused %s; want %s", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("host was not asked to focus %s", want)
+		}
+	}
+
+	// The space's tabs are known: the jump selects the agent's tab on both sides.
+	const known = "project::/known"
+	app.Layout.SwitchWorkspace(known)
+	snapshot(known, 1, "one")
+	app.openAgentContent(&state.AgentItem{ID: "two", WorktreeID: known, TerminalHandle: "pty-two"})
+	selected("pty-two")
+	hostFocus("pty-two")
+	snapshot(known, 1, "one") // the space-switch sync can still carry the old host tab
+	selected("pty-two")
+
+	// A space whose tab inventory has not arrived yet: the agent is selected by handle.
+	const fresh = "project::/fresh"
+	app.Layout.SwitchWorkspace(fresh)
+	app.openAgentContent(&state.AgentItem{ID: "two", WorktreeID: fresh, TerminalHandle: "pty-two"})
+	hostFocus("pty-two")
+	snapshot(fresh, 1, "one")
+	selected("pty-two")
 }

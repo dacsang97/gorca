@@ -377,12 +377,24 @@ func (a *App) jumpToAgent(ag *state.AgentItem) {
 
 func (a *App) openAgentContent(ag *state.AgentItem) {
 	if ag.TerminalHandle != "" {
-		a.Layout.OpenOrFocusTab(splittree.Tab{
+		a.Layout.Lock()
+		paneID, tabID := a.Layout.OpenOrFocusTab(splittree.Tab{
 			Kind: splittree.TabTerminal, Title: ag.Name, WorktreeID: ag.WorktreeID,
 			TerminalHandle: ag.TerminalHandle, Urgency: ag.RolledUrgency,
 		}, func(t splittree.Tab) bool {
 			return t.Kind == splittree.TabTerminal && t.TerminalHandle == ag.TerminalHandle
 		})
+		// Tell the host too, or the next tab snapshot (e.g. the sync started by
+		// the space switch) restores the host's previous tab over this jump.
+		if pane := a.Layout.FindPane(paneID); pane != nil {
+			for _, tab := range pane.Tabs {
+				if tab.ID == tabID {
+					a.queueHostTabSelection(tab, "")
+					break
+				}
+			}
+		}
+		a.Layout.Unlock()
 		if a.TermManager != nil && a.TermManager.Attach != nil {
 			a.TermManager.Attach(context.Background(), ag.TerminalHandle, ag.WorktreeID)
 		}

@@ -98,6 +98,9 @@ type AgentItem struct {
 	RolledUrgency  Urgency
 	Children       []*AgentItem
 	UpdatedAt      time.Time
+	// StateSince is when the agent entered its current status. Ordering by it
+	// keeps a running agent in place while its summary or title keeps changing.
+	StateSince time.Time
 }
 
 type SessionTab struct {

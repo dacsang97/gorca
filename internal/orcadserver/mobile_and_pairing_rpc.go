@@ -511,9 +511,12 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 		lastCols:       dim.Cols,
 		pending:        make(chan ptyhost.StreamFrame, 512),
 		resyncWake:     make(chan struct{}, 1),
-		creditWake:     make(chan struct{}, 1),
-		creditBytes:    initialOutputCreditBytes,
-		cancel:         cancel,
+		// No credit window: subscribe clients acknowledge output through
+		// terminal.ackOutput (resume bookkeeping), never with OpAck, so a
+		// window would stall the stream after 256 KiB and every stall
+		// ended in a full snapshot that replaced the phone's screen.
+		// Overflow still falls back to a resync snapshot.
+		cancel: cancel,
 	}
 	// Register `s` in `m.streams[c]` BEFORE reading `currentPtySeq` / `claimResume` so zero live output frames slip through!
 	m.mu.Lock()

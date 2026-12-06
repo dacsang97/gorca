@@ -117,6 +117,7 @@ func (s *Store) Drain() Snapshot {
 				s.activeWorktreeID = s.worktrees[0].ID
 			}
 		case EventAgentsReplaced:
+			previous := s.agentsByID
 			s.agentsByID = make(map[string]AgentItem, len(ev.Agents))
 			for _, a := range ev.Agents {
 				if a.Urgency == UrgencyIdle && a.Status != "" {
@@ -125,6 +126,7 @@ func (s *Store) Drain() Snapshot {
 				if a.UpdatedAt.IsZero() {
 					a.UpdatedAt = time.Now()
 				}
+				stampStateSince(&a, previous)
 				s.agentsByID[a.ID] = a
 			}
 		case EventAgentUpserted:
@@ -136,6 +138,7 @@ func (s *Store) Drain() Snapshot {
 				if a.UpdatedAt.IsZero() {
 					a.UpdatedAt = time.Now()
 				}
+				stampStateSince(&a, s.agentsByID)
 				s.agentsByID[a.ID] = a
 			}
 		case EventTabsReplaced:
@@ -282,13 +285,28 @@ func (s *Store) rebuildLocked() {
 	}
 }
 
+// stampStateSince keeps the time an agent entered its status across refreshes,
+// so only a status change, not new output or a new title, moves it in the list.
+func stampStateSince(a *AgentItem, previous map[string]AgentItem) {
+	if prev, ok := previous[a.ID]; ok && prev.Urgency == a.Urgency && !prev.StateSince.IsZero() {
+		a.StateSince = prev.StateSince
+		return
+	}
+	if a.StateSince.IsZero() {
+		a.StateSince = a.UpdatedAt
+	}
+}
+
+// SortAgents orders agents by urgency, then by the most recent status change.
+// UpdatedAt is not a sort key: it moves on every summary or title update of a
+// running agent, which would reshuffle the list on each refresh.
 func SortAgents(items []*AgentItem) {
 	sort.SliceStable(items, func(i, j int) bool {
 		if items[i].RolledUrgency != items[j].RolledUrgency {
 			return items[i].RolledUrgency > items[j].RolledUrgency
 		}
-		if !items[i].UpdatedAt.Equal(items[j].UpdatedAt) {
-			return items[i].UpdatedAt.After(items[j].UpdatedAt)
+		if !items[i].StateSince.Equal(items[j].StateSince) {
+			return items[i].StateSince.After(items[j].StateSince)
 		}
 		return items[i].ID < items[j].ID
 	})

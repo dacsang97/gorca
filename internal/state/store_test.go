@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestStoreUrgencyRollupParentChild(t *testing.T) {
@@ -91,5 +92,43 @@ func TestStoreConcurrentBurst10kEvents(t *testing.T) {
 		default:
 			st.Drain()
 		}
+	}
+}
+
+func TestSortAgentsIgnoresActivityWithinAStatus(t *testing.T) {
+	base := time.UnixMilli(1_700_000_000_000)
+	first := &AgentItem{ID: "b", RolledUrgency: UrgencyWorking, StateSince: base.Add(time.Minute), UpdatedAt: base}
+	second := &AgentItem{ID: "a", RolledUrgency: UrgencyWorking, StateSince: base, UpdatedAt: base}
+	items := []*AgentItem{second, first}
+	SortAgents(items)
+	if items[0] != first {
+		t.Fatalf("most recently started agent should lead, got %s", items[0].ID)
+	}
+	// The older agent keeps streaming output; its place must not change.
+	second.UpdatedAt = base.Add(time.Hour)
+	SortAgents(items)
+	if items[0] != first || items[1] != second {
+		t.Fatalf("activity reshuffled the list: %s, %s", items[0].ID, items[1].ID)
+	}
+}
+
+func TestStoreKeepsStateSinceUntilStatusChanges(t *testing.T) {
+	s := NewStore(nil)
+	start := time.UnixMilli(1_700_000_000_000)
+	upsert := func(status string, at time.Time) AgentItem {
+		s.Enqueue(Event{Kind: EventAgentUpserted, Agent: &AgentItem{ID: "a", Status: status, UpdatedAt: at}})
+		s.Drain()
+		s.snapMu.RLock()
+		defer s.snapMu.RUnlock()
+		return s.agentsByID["a"]
+	}
+	if got := upsert("working", start); !got.StateSince.Equal(start) {
+		t.Fatalf("first status should start at its update, got %v", got.StateSince)
+	}
+	if got := upsert("working", start.Add(time.Minute)); !got.StateSince.Equal(start) {
+		t.Fatalf("output within a status moved StateSince to %v", got.StateSince)
+	}
+	if got := upsert("done", start.Add(2*time.Minute)); !got.StateSince.Equal(start.Add(2 * time.Minute)) {
+		t.Fatalf("status change should restart StateSince, got %v", got.StateSince)
 	}
 }
