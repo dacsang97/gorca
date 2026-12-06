@@ -197,6 +197,23 @@ func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
 	}
 }
 
+func TestWorkspaceDrawerControlsClearCaptionButtons(t *testing.T) {
+	const captionWidth = 138 // Three 46-DIP Windows caption buttons.
+	app := NewApp(state.NewStore(nil), nil, "")
+	tester := ui.NewTester(app.View, 760, 500)
+	tester.SetTitleBar(ui.TitleBar{Height: 46, Right: captionWidth})
+	tester.Frame()
+	for _, label := range []string{"Files", "Changes", "Search"} {
+		bounds, found := tester.Find(label)
+		if !found || bounds.X+bounds.W > 760-captionWidth {
+			t.Fatalf("%s overlaps the caption buttons or is missing: %+v", label, bounds)
+		}
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestActiveProfileAppearsInSettings(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.Migration.ActiveProfileID = "local-default"

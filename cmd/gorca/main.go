@@ -666,17 +666,22 @@ func main() {
 		}
 		mygo.Theme.SetSource(mygo.ThemeDark)
 		titleStyle := mygo.TitleBarDefault
+		titleHeight := 0
 		if runtime.GOOS == "darwin" {
 			app.InstallMacMenu()
 			titleStyle = mygo.TitleBarHiddenInset
+		} else if runtime.GOOS == "windows" {
+			titleStyle = mygo.TitleBarHidden
+			titleHeight = int(theme.HeaderH)
 		}
 		w := mygo.NewWindow(mygo.WindowOptions{
-			Title:         "GOrca",
-			Width:         1440,
-			Height:        900,
-			StateKey:      "main",
-			TitleBarStyle: titleStyle,
-			Content:       ui.View(app.View),
+			Title:          "GOrca",
+			Width:          1440,
+			Height:         900,
+			StateKey:       "main",
+			TitleBarStyle:  titleStyle,
+			TitleBarHeight: titleHeight,
+			Content:        ui.View(app.View),
 		})
 		w.OnClosed(app.CloseSettingsWindow)
 		if runtime.GOOS != "darwin" && len(icons.BrandLogoPNG) > 0 {
