@@ -83,7 +83,7 @@ type State struct {
 func NewState() *State {
 	return &State{
 		ThemeMode: theme.ModeDark,
-		FontSize:  13,
+		FontSize:  theme.DefaultCodeFontSize,
 	}
 }
 
@@ -184,15 +184,15 @@ func appearancePage(c *ui.Context, s *State, p theme.Palette, changeTheme func(t
 				}
 				s.FontSize = next
 			}
-			if s.FontSize != 13 {
+			if s.FontSize != theme.DefaultCodeFontSize {
 				if uikit.Button(c, "Reset", p, uikit.ButtonProps{
 					Variant: uikit.BtnDefault,
 					Size:    theme.SizeSM,
 				}).Clicked() {
 					if changeFontSize != nil {
-						changeFontSize(13)
+						changeFontSize(theme.DefaultCodeFontSize)
 					}
-					s.FontSize = 13
+					s.FontSize = theme.DefaultCodeFontSize
 				}
 			}
 		})

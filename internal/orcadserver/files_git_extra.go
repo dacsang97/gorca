@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -116,7 +117,7 @@ func (m *clipboardUploadManager) dispatch(principal *paired.Principal, req local
 		if exp <= 0 && rawBytes > 0 {
 			exp = ((rawBytes + 2) / 3) * 4
 		}
-		if exp <= 0 || exp > ((maxClipboardBytes+2)/3)*4 {
+		if exp < 0 || exp == 0 && p.FileName == "" || exp > ((maxClipboardBytes+2)/3)*4 {
 			return nil, rpcError("invalid_argument", "expectedBase64Length is out of range")
 		}
 		now := time.Now()
@@ -190,10 +191,15 @@ func (m *clipboardUploadManager) dispatch(principal *paired.Principal, req local
 			return nil, rpcError("runtime_error", "Clipboard image upload is incomplete")
 		}
 		decoded, err := base64.StdEncoding.DecodeString(strings.Join(u.chunks, ""))
-		if err != nil || len(decoded) == 0 || len(decoded) > maxClipboardBytes {
+		if err != nil || len(decoded) == 0 && u.fileName == "" || len(decoded) > maxClipboardBytes {
 			return nil, rpcError("invalid_argument", "Invalid base64 image data")
 		}
-		saved, err := saveTempClipboardImage(decoded, u.fileName)
+		var saved string
+		if u.fileName != "" {
+			saved, err = saveNamedTerminalAttachment(decoded, u.fileName)
+		} else {
+			saved, err = saveTempClipboardImage(decoded, "")
+		}
 		if err != nil {
 			return nil, rpcError("runtime_error", err.Error())
 		}
@@ -220,10 +226,6 @@ func (m *clipboardUploadManager) dispatch(principal *paired.Principal, req local
 }
 
 func saveTempClipboardImage(data []byte, fileName string) (string, error) {
-	dir := filepath.Join(os.TempDir(), "gorca-clipboard-images")
-	if err := orcad.EnsurePrivateDir(dir); err != nil {
-		return "", err
-	}
 	ext := ".png"
 	if len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF {
 		ext = ".jpg"
@@ -232,11 +234,33 @@ func saveTempClipboardImage(data []byte, fileName string) (string, error) {
 	} else if e := strings.ToLower(filepath.Ext(fileName)); e == ".png" || e == ".jpg" || e == ".jpeg" || e == ".gif" || e == ".webp" {
 		ext = e
 	}
+	return writeClipboardAttachment(data, ext)
+}
+
+func saveNamedTerminalAttachment(data []byte, name string) (string, error) {
+	name = filepath.Base(strings.ReplaceAll(name, `\`, "/"))
+	name = strings.Trim(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || strings.ContainsRune(`<>:"|?*`, r) {
+			return '_'
+		}
+		return r
+	}, name), ". ")
+	if name == "" || name == "/" || len(name) > 200 {
+		return "", errors.New("invalid terminal attachment name")
+	}
+	return writeClipboardAttachment(data, "-"+name)
+}
+
+func writeClipboardAttachment(data []byte, suffix string) (string, error) {
+	dir := filepath.Join(os.TempDir(), "gorca-clipboard-images")
+	if err := orcad.EnsurePrivateDir(dir); err != nil {
+		return "", err
+	}
 	id, err := orcad.NewUUIDv4()
 	if err != nil {
 		return "", err
 	}
-	dst := filepath.Join(dir, "clipboard-"+id+ext)
+	dst := filepath.Join(dir, "clipboard-"+id+suffix)
 	if err := orcad.WritePrivateFileAtomic(dst, data); err != nil {
 		return "", err
 	}

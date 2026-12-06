@@ -7,6 +7,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -116,10 +117,29 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 
 		ui.Box(c).Fill().Children(func() {
 			term := terminal.View(c, sess.Term).Fill()
-			if takeFocus != nil && takeFocus() && !term.Focused() {
+			wantsFocus := sess.dropFocus
+			sess.dropFocus = false
+			if takeFocus != nil && takeFocus() || wantsFocus {
+				if !term.Focused() {
+					term.Focus(ui.FocusOptions{PreventScroll: true})
+				}
+			}
+			if sess.Conn != nil {
+				sess.Conn.setDesktopActive(term.Focused() && c.WindowActive())
+				term.OnUnmount(func() { sess.Conn.setDesktopActive(false) })
+			}
+			sess.clipboard = c.Services()
+			if drop, ok := ui.DropData(term, transfer.DropOptions{Formats: attachmentFormats}); ok {
 				term.Focus(ui.FocusOptions{PreventScroll: true})
+				if sess.Conn != nil {
+					sess.Conn.noteDesktopActivity()
+				}
+				sess.attachments.paste(drop.Data, false, sess.Term.Paste)
 			}
 			term.ObserveInput(func(ev ui.InputEvent) {
+				if sess.Conn != nil && (ev.Kind == ui.InputText || ev.Kind == ui.InputKeyDown) {
+					sess.Conn.noteDesktopActivity()
+				}
 				if ev.Kind == ui.InputPointerDown && ev.Button == 1 && onAction != nil {
 					sess.menuX, sess.menuY, sess.menuOpen = ev.X, ev.Y, true
 				}
@@ -149,18 +169,31 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 					}
 				})
 			}
-			renderMobileDriverOverlay(c, sess, pal)
+			if renderViewportOverlay(c, sess, pal) {
+				term.Focus(ui.FocusOptions{PreventScroll: true})
+			}
 		})
 	})
 }
 
-func renderMobileDriverOverlay(c *ui.Context, sess *PaneSession, pal theme.Palette) {
-	if sess == nil {
-		return
-	}
+func renderViewportOverlay(c *ui.Context, sess *PaneSession, pal theme.Palette) bool {
+	restore := false
 	st := sess.MobileState()
+	pending := sess.restorePending.Load()
 	if !st.MobileDriving && !st.MobileFit {
-		return
+		sess.OverlayCollapsedForDriver = ""
+		if st.RemoteDesktopFit && uikit.Button(c, "Fit this window", pal, uikit.ButtonProps{
+			Variant:  uikit.BtnDefault,
+			Size:     theme.SizeSM,
+			Disabled: pending,
+			Loading:  pending,
+		}).Absolute().Top(10).Right(12).ZIndex(50).Clicked() {
+			restore = true
+		}
+		if restore {
+			sess.TriggerRestore()
+		}
+		return restore
 	}
 	if !st.MobileDriving && sess.OverlayCollapsedForDriver != "" {
 		sess.OverlayCollapsedForDriver = ""
@@ -186,14 +219,17 @@ func renderMobileDriverOverlay(c *ui.Context, sess *PaneSession, pal theme.Palet
 			if expandBtn.Clicked() {
 				sess.OverlayCollapsedForDriver = ""
 			}
-			if !sess.RestorePending && uikit.Button(c, "Take back", pal, uikit.ButtonProps{
+			if !pending && uikit.Button(c, "Take back", pal, uikit.ButtonProps{
 				Variant: uikit.BtnPrimary,
 				Size:    theme.SizeSM,
 			}).Clicked() {
-				sess.TriggerRestore()
+				restore = true
 			}
 		})
-		return
+		if restore {
+			sess.TriggerRestore()
+		}
+		return restore
 	}
 
 	title := "Still sized for your phone"
@@ -244,19 +280,23 @@ func renderMobileDriverOverlay(c *ui.Context, sess *PaneSession, pal theme.Palet
 				if showAll && uikit.Button(c, allLabel, pal, uikit.ButtonProps{
 					Variant:  uikit.BtnDefault,
 					Size:     theme.SizeSM,
-					Disabled: sess.RestorePending,
+					Disabled: pending,
 				}).Clicked() {
 					sess.TriggerRestoreAll()
 				}
 				if uikit.Button(c, primaryLabel, pal, uikit.ButtonProps{
 					Variant:  uikit.BtnPrimary,
 					Size:     theme.SizeSM,
-					Loading:  sess.RestorePending,
-					Disabled: sess.RestorePending,
+					Loading:  pending,
+					Disabled: pending,
 				}).Clicked() {
-					sess.TriggerRestore()
+					restore = true
 				}
 			})
 		})
 	})
+	if restore {
+		sess.TriggerRestore()
+	}
+	return restore
 }

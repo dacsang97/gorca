@@ -315,14 +315,19 @@ func TestOrcadTermConnMobileFitOverlayAndRestore(t *testing.T) {
 	}
 	sender.mu.Unlock()
 
-	// 5. User clicks "Restore" on Desktop -> ClaimDesktopViewport reclaims 160x48!
-	cols, rows := conn.ClaimDesktopViewport(0, 0)
-	if cols != 160 || rows != 48 {
-		t.Fatalf("expected reclaimed desktop viewport 160x48, got %dx%d", cols, rows)
+	// Sending the claim isn't confirmation; keep the hold until the host clears it.
+	if err := conn.claimDesktopViewport(false); err != nil {
+		t.Fatal(err)
 	}
-	st = conn.MobileState()
-	if st.MobileFit || st.MobileDriving {
-		t.Fatalf("expected mobile overlay cleared after ClaimDesktopViewport, got %+v", st)
+	if !conn.MobileState().MobileFit {
+		t.Fatal("claim cleared phone fit before the host confirmed it")
+	}
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "fit-override-changed", StreamID: 7, Mode: "desktop-fit"})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{
+		Opcode: orcarpc.OpResized, StreamID: 7, Payload: []byte(`{"cols":160,"rows":48}`),
+	})
+	if conn.MobileState().MobileFit {
+		t.Fatal("host did not clear phone fit")
 	}
 	sender.mu.Lock()
 	if len(sender.claims) != 1 || sender.claims[0] != [2]int{160, 48} {

@@ -124,6 +124,26 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		return
 	}
 
+	a.Layout.Lock()
+	if a.Layout.Workspaces == nil {
+		a.Layout.Workspaces = make(map[string]*splittree.WorkspaceLayout)
+	}
+	storeKey := wtID
+	for existingKey := range a.Layout.Workspaces {
+		if workspace.WorktreeIDsEqual(existingKey, wtID) {
+			storeKey = existingKey
+			break
+		}
+	}
+	if workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) && a.Layout.ActiveWorkspaceID != "" {
+		storeKey = a.Layout.ActiveWorkspaceID
+	}
+	snap = a.projectTabSelection(storeKey, snap)
+	if snap == nil {
+		a.Layout.Unlock()
+		return
+	}
+
 	var root *splittree.Node
 	var focusedPaneID string
 	if len(snap.Tabs) == 0 {
@@ -138,6 +158,7 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	} else {
 		root, focusedPaneID = buildSplitTreeFromSessionTabsWithLocalTitles(wtID, snap, terms, a.currentLocalHookTitles())
 		if root == nil {
+			a.Layout.Unlock()
 			return
 		}
 	}
@@ -153,21 +174,6 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		if nt.Kind == splittree.TabBrowser {
 			keptBrowsers[browserStateKey(nt)] = true
 		}
-	}
-
-	a.Layout.Lock()
-	if a.Layout.Workspaces == nil {
-		a.Layout.Workspaces = make(map[string]*splittree.WorkspaceLayout)
-	}
-	storeKey := wtID
-	for existingKey := range a.Layout.Workspaces {
-		if workspace.WorktreeIDsEqual(existingKey, wtID) {
-			storeKey = existingKey
-			break
-		}
-	}
-	if workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) && a.Layout.ActiveWorkspaceID != "" {
-		storeKey = a.Layout.ActiveWorkspaceID
 	}
 
 	var oldTabs []splittree.Tab
@@ -351,43 +357,9 @@ func terminalWakeKey(tab splittree.Tab) string {
 
 // wakeSessionTabAsync requests restoration of the existing tab, not a new terminal.
 func (a *App) wakeSessionTabAsync(tab splittree.Tab) {
-	if tab.RemoteTabID == "" || tab.WorktreeID == "" {
-		return
+	if sleeping, _ := a.workspaceTerminalSleepStatus(tab.WorktreeID); !sleeping {
+		a.queueHostTabSelection(tab, terminalWakeKey(tab))
 	}
-	if sleeping, _ := a.workspaceTerminalSleepStatus(tab.WorktreeID); sleeping {
-		return
-	}
-	cl := a.Client()
-	if cl == nil {
-		return
-	}
-	key := terminalWakeKey(tab)
-	a.mu.Lock()
-	if a.wakingTabs[key] {
-		a.mu.Unlock()
-		return
-	}
-	a.wakingTabs[key] = true
-	a.mu.Unlock()
-	a.InvalidateViews()
-
-	go func() {
-		defer func() {
-			a.mu.Lock()
-			delete(a.wakingTabs, key)
-			a.mu.Unlock()
-			a.InvalidateViews()
-		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		if _, err := cl.SessionTabsActivate(ctx, tab.WorktreeID, tab.RemoteTabID, tab.LeafID); err != nil {
-			if a.Client() == cl {
-				a.PostToast("Could not restore terminal: " + err.Error())
-			}
-			return
-		}
-		a.syncWorktreeSessionTabs(ctx, cl, tab.WorktreeID)
-	}()
 }
 
 type tabEventRefreshKey struct {

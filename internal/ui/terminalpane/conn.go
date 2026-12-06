@@ -50,32 +50,40 @@ type pendingResize struct {
 //     BEFORE delivering any OpSnapshotChunk bytes so initial/resync frames never render at 80x24.
 //   - Bounded 4 MiB output buffer with negotiated SetOutputPaused (opcode 16) backpressure.
 type OrcadTermConn struct {
-	sender   MultiplexSender
-	streamID atomic.Uint32
+	sender         MultiplexSender
+	streamID       atomic.Uint32
+	remoteViewport bool // set before the connection is published
+	viewportMu     sync.Mutex
 
-	mu               sync.Mutex
-	cond             *sync.Cond
-	buf              []byte
-	closed           bool
-	paused           bool
-	seenFirstSnap    bool
-	onResize         func(cols, rows int)
-	onTitle          func(title string)
-	onMobileState    func()
-	inputSeq         uint64
-	pendingInputs    []pendingInput
-	lastCols         int
-	lastRows         int
-	appliedCols      int
-	appliedRows      int
-	pendingResizes   []pendingResize
-	desktopCols      int
-	desktopRows      int
-	mobileFit        bool
-	mobileCols       int
-	mobileRows       int
-	mobileDriverID   string
-	writeUnavailable bool
+	mu                 sync.Mutex
+	cond               *sync.Cond
+	buf                []byte
+	closed             bool
+	paused             bool
+	seenFirstSnap      bool
+	onResize           func(cols, rows int)
+	onTitle            func(title string)
+	onMobileState      func()
+	inputSeq           uint64
+	pendingInputs      []pendingInput
+	lastCols           int
+	lastRows           int
+	appliedCols        int
+	appliedRows        int
+	pendingResizes     []pendingResize
+	desktopCols        int
+	desktopRows        int
+	desktopActive      bool
+	desktopFitMode     string
+	claimOnNextWrite   bool
+	viewportReady      bool
+	seenViewportFit    bool
+	seenViewportDriver bool
+	mobileFit          bool
+	mobileCols         int
+	mobileRows         int
+	mobileDriverID     string
+	writeUnavailable   bool
 }
 
 func NewOrcadTermConn(sender MultiplexSender, streamID uint32, onResize func(cols, rows int), onTitle func(string)) *OrcadTermConn {
@@ -105,26 +113,28 @@ func (c *OrcadTermConn) SetOnMobileStateChanged(fn func()) {
 
 // MobileOverlayState reflects the live mobile-fit hold and active mobile driver status for this PTY.
 type MobileOverlayState struct {
-	MobileFit      bool
-	MobileDriving  bool
-	DriverClientID string
-	MobileCols     int
-	MobileRows     int
-	DesktopCols    int
-	DesktopRows    int
+	MobileFit        bool
+	RemoteDesktopFit bool
+	MobileDriving    bool
+	DriverClientID   string
+	MobileCols       int
+	MobileRows       int
+	DesktopCols      int
+	DesktopRows      int
 }
 
 func (c *OrcadTermConn) MobileState() MobileOverlayState {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return MobileOverlayState{
-		MobileFit:      c.mobileFit,
-		MobileDriving:  c.mobileDriverID != "",
-		DriverClientID: c.mobileDriverID,
-		MobileCols:     c.mobileCols,
-		MobileRows:     c.mobileRows,
-		DesktopCols:    c.desktopCols,
-		DesktopRows:    c.desktopRows,
+		MobileFit:        c.mobileFit,
+		RemoteDesktopFit: c.desktopFitMode == "remote-desktop-fit",
+		MobileDriving:    c.mobileDriverID != "",
+		DriverClientID:   c.mobileDriverID,
+		MobileCols:       c.mobileCols,
+		MobileRows:       c.mobileRows,
+		DesktopCols:      c.desktopCols,
+		DesktopRows:      c.desktopRows,
 	}
 }
 
@@ -137,8 +147,16 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 		return
 	}
 	changed := false
+	ownershipKnown := c.seenViewportFit && c.seenViewportDriver
 	switch ev.Type {
+	case orcarpc.MultiplexResubscribing:
+		c.viewportReady, c.seenViewportFit, c.seenViewportDriver = false, false, false
 	case "fit-override-changed":
+		c.seenViewportFit = true
+		if c.remoteViewport && ev.Mode != c.desktopFitMode {
+			c.desktopFitMode = ev.Mode
+			changed = true
+		}
 		nextFit := ev.Mode == "mobile-fit"
 		if c.mobileFit != nextFit {
 			c.mobileFit = nextFit
@@ -155,6 +173,7 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 			changed = true
 		}
 	case "driver-changed":
+		c.seenViewportDriver = true
 		nextDriver := ""
 		if ev.Driver != nil && ev.Driver.Kind == "mobile" {
 			nextDriver = ev.Driver.ClientID
@@ -170,10 +189,14 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 	if changed {
 		notify = c.onMobileState
 	}
+	claim := c.remoteViewport && !ownershipKnown && c.canResizePairedViewport() && c.desktopActive
 	c.mu.Unlock()
 
 	if notify != nil {
 		notify()
+	}
+	if claim {
+		c.claimActiveDesktop()
 	}
 }
 
@@ -189,6 +212,10 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			c.mu.Lock()
 			isResync := c.seenFirstSnap
 			c.seenFirstSnap = true
+			c.viewportReady = false
+			if sp.DisplayMode == "phone" {
+				c.mobileFit = true
+			}
 			c.buf = c.buf[:0]
 			c.pendingResizes = c.pendingResizes[:0]
 			if sp.Cols > 0 && sp.Rows > 0 {
@@ -220,11 +247,20 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		}
 
 	case orcarpc.OpSnapshotEnd:
+		if c.remoteViewport {
+			c.mu.Lock()
+			c.viewportReady = true
+			c.mu.Unlock()
+			c.claimActiveDesktop()
+		}
 		// Flush ONLY inputs that failed locally before leaving the client (`sent == false`).
 		// Inputs already written to the wire (`sent == true`) are never blindly replayed on
 		// OpSnapshotEnd (preventing duplicate command execution across Go orcad restarts);
 		// those resend only if the same runtime explicitly sends InputAckResend.
 		c.replayUnsentInputs()
+		if c.remoteViewport {
+			return
+		}
 		// If the desktop view already measured a different viewport while the initial snapshot was streaming,
 		// apply that desktop resize cleanly now that the initial snapshot has finished replaying.
 		c.mu.Lock()
@@ -500,6 +536,15 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	if c.remoteViewport {
+		c.mu.Lock()
+		claim := c.claimOnNextWrite
+		c.claimOnNextWrite = false
+		c.mu.Unlock()
+		if claim {
+			c.claimActiveDesktop()
+		}
+	}
 	cp := make([]byte, len(p))
 	copy(cp, p)
 
@@ -531,11 +576,14 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 }
 
 // Resize satisfies plugins/terminal's optional Resize(cols, rows int) error interface.
-// Passive desktop layout passes record desktopCols/desktopRows and send OpResize (never OpClaimViewport),
-// suppressing wire resizes while the PTY is held for mobile until ClaimDesktopViewport is called.
+// Local desktop resizes remain passive. A paired pane must claim its measured
+// grid to apply it; passive Resize only registers dimensions with Orca Electron.
 func (c *OrcadTermConn) Resize(cols, rows int) error {
 	if cols <= 0 || rows <= 0 {
 		return nil
+	}
+	if c.remoteViewport {
+		return c.resizePairedViewport(cols, rows)
 	}
 	c.mu.Lock()
 	if c.closed {
@@ -570,45 +618,6 @@ func (c *OrcadTermConn) Resize(cols, rows int) error {
 		_ = c.sender.SendResize(sid, cols, rows)
 	}
 	return nil
-}
-
-// ClaimDesktopViewport explicitly reclaims the PTY from mobile-fit/mobile-driver back to the Desktop window's size.
-func (c *OrcadTermConn) ClaimDesktopViewport(fallbackCols, fallbackRows int) (int, int) {
-	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return 0, 0
-	}
-	cols, rows := c.desktopCols, c.desktopRows
-	if cols <= 0 || rows <= 0 {
-		cols, rows = fallbackCols, fallbackRows
-	}
-	c.mobileFit = false
-	c.mobileDriverID = ""
-	c.mobileCols = 0
-	c.mobileRows = 0
-	if cols > 0 && rows > 0 {
-		c.lastCols, c.lastRows = cols, rows
-		c.appliedCols, c.appliedRows = cols, rows
-	}
-	onResize := c.onResize
-	notify := c.onMobileState
-	c.mu.Unlock()
-
-	if cols > 0 && rows > 0 {
-		if onResize != nil {
-			onResize(cols, rows)
-		}
-		if c.sender != nil {
-			sid := c.streamID.Load()
-			_ = c.sender.SendClaimViewport(sid, cols, rows)
-			_ = c.sender.SendResize(sid, cols, rows)
-		}
-	}
-	if notify != nil {
-		notify()
-	}
-	return cols, rows
 }
 
 // Close detaches the multiplexed stream and unblocks Read with io.EOF.

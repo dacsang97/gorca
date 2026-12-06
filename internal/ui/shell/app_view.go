@@ -84,8 +84,14 @@ type App struct {
 		running bool
 		pending *orcarpc.Client
 	}
-	tabEventRefresh   map[tabEventRefreshKey]bool // in flight; value marks a trailing refresh
-	agentEventRefresh struct {
+	tabEventRefresh      map[tabEventRefreshKey]bool // in flight; value marks a trailing refresh
+	tabSnapshotRevisions map[string]tabSnapshotRevision
+	tabSelection         *hostTabSelection
+	tabSelectionQueued   *hostTabSelection
+	tabSelectionSending  *hostTabSelection
+	restoringTabs        map[string]*hostTabSelection
+	tabSelectionRunning  bool
+	agentEventRefresh    struct {
 		running bool
 		pending *orcarpc.Client
 	}
@@ -172,6 +178,9 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 		a.agentInventory = nil
 		a.localHookTitles = nil
 		a.sleepingWorkspaces = nil
+		a.tabSelection, a.tabSelectionQueued, a.tabSnapshotRevisions = nil, nil, nil
+		clear(a.restoringTabs)
+		clear(a.wakingTabs)
 		a.Migration = &MigrationModalState{ActiveProfileID: a.Migration.ActiveProfileID}
 	}
 	a.client = c
@@ -733,21 +742,9 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			if idx < 0 || idx >= len(leaf.Tabs) {
 				return
 			}
-			leaf.ActiveTab = idx
-			a.Layout.FocusedPaneID = paneID
-			tab := leaf.Tabs[idx]
-			if tab.Kind == splittree.TabTerminal && tab.TerminalHandle == "" && tab.RemoteTabID != "" {
-				a.wakeSessionTabAsync(tab)
-				return
-			}
-			a.activateTabContentAsync(tab)
-			if tab.RemoteTabID != "" && tab.WorktreeID != "" {
-				if cl := a.Client(); cl != nil {
-					go func() {
-						_, _ = cl.SessionTabsActivate(context.Background(), tab.WorktreeID, tab.RemoteTabID, tab.LeafID)
-					}()
-				}
-			}
+			// A refresh can replace the rendered leaf between pointer down
+			// and click. Resolve the clicked tab by ID, not a stale index.
+			a.selectWorkspaceTab(paneID, leaf.Tabs[idx].ID)
 		},
 		OnClose: func(string, int) { a.closeActiveTab() },
 		OnReorder: func(paneID string, from, to int) {
@@ -758,10 +755,51 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 	})
 }
 
-func (a *App) focusWorkspacePane(paneID string) {
-	if a.Layout.FocusedPaneID != paneID {
+func (a *App) selectWorkspaceTab(paneID, tabID string) {
+	a.Layout.Lock()
+	pane := a.Layout.FindPane(paneID)
+	if pane == nil {
+		a.Layout.Unlock()
+		return
+	}
+	for idx, tab := range pane.Tabs {
+		if tab.ID != tabID {
+			continue
+		}
+		pane.ActiveTab = idx
 		a.Layout.FocusedPaneID = paneID
-		a.persistLayoutAsync()
+		wake := tab.Kind == splittree.TabTerminal && tab.TerminalHandle == "" && tab.RemoteTabID != ""
+		if wake {
+			a.wakeSessionTabAsync(tab)
+		} else {
+			a.queueHostTabSelection(tab, "")
+		}
+		a.Layout.Unlock()
+		if !wake {
+			a.activateTabContentAsync(tab)
+		}
+		return
+	}
+	a.Layout.Unlock()
+}
+
+func (a *App) focusWorkspacePane(paneID string) {
+	a.Layout.Lock()
+	defer a.Layout.Unlock()
+	if paneID == a.Layout.FocusedPaneID {
+		return
+	}
+	pane := a.Layout.FindPane(paneID)
+	if pane == nil {
+		return
+	}
+	a.Layout.FocusedPaneID = paneID
+	a.persistLayoutAsync()
+	if pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
+		tab := pane.Tabs[pane.ActiveTab]
+		if tab.Kind != splittree.TabTerminal || tab.TerminalHandle != "" {
+			a.queueHostTabSelection(tab, "")
+		}
 	}
 }
 
@@ -868,7 +906,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 					)
 				} else if tab.RemoteTabID != "" && tab.WorktreeID != "" {
 					a.mu.RLock()
-					restoring := a.wakingTabs[terminalWakeKey(tab)]
+					restoring := a.restoringTabs[terminalWakeKey(tab)] != nil
 					a.mu.RUnlock()
 					ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 						ui.Column(c).Width(380).Gap(10).Children(func() {

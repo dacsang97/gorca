@@ -2,6 +2,7 @@ package orcarpc
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -194,6 +195,9 @@ type MultiplexDriverInfo struct {
 	ClientID string `json:"clientId,omitempty"`
 }
 
+// MultiplexResubscribing is a local event sent before replaying a stream on a new transport.
+const MultiplexResubscribing = "resubscribing"
+
 type MultiplexStreamEvent struct {
 	Type     string               `json:"type"`
 	StreamID uint32               `json:"streamId,omitempty"`
@@ -376,6 +380,11 @@ func (m *TerminalMultiplexer) SubscribeWithEvents(
 	if rows <= 0 {
 		rows = 24
 	}
+	// The host deduplicates by PTY and input session. A new pane restarts
+	// its sequence at 1; only a reconnect of this subscription reuses its ID.
+	if inputSessionID == "" {
+		inputSessionID = rand.Text()
+	}
 	req := MultiplexSubscribePayload{
 		Terminal:       terminalHandle,
 		StreamID:       streamID,
@@ -418,13 +427,16 @@ func (m *TerminalMultiplexer) sendSubscribe(req MultiplexSubscribePayload) error
 
 func (m *TerminalMultiplexer) replayAll() {
 	m.mu.RLock()
-	subs := make([]MultiplexSubscribePayload, 0, len(m.streams))
+	subs := make([]*muxSubscription, 0, len(m.streams))
 	for _, s := range m.streams {
-		subs = append(subs, s.req)
+		subs = append(subs, s)
 	}
 	m.mu.RUnlock()
-	for _, req := range subs {
-		_ = m.sendSubscribe(req)
+	for _, sub := range subs {
+		if sub.eventHandler != nil {
+			sub.eventHandler(MultiplexStreamEvent{Type: MultiplexResubscribing, StreamID: sub.streamID})
+		}
+		_ = m.sendSubscribe(sub.req)
 	}
 }
 

@@ -1,10 +1,13 @@
 package terminalpane
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +66,182 @@ func TestTerminalRightClickAndSelection(t *testing.T) {
 	}
 }
 
+func TestTerminalCommandBackspaceSendsLineKill(t *testing.T) {
+	if runtime.GOOS != "darwin" || testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires macOS and libghostty-vt")
+	}
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	m := NewManager(nil, ManagerCallbacks{})
+	var sess PaneSession
+	term, err := terminal.New(terminal.Options{Conn: conn, OnKey: func(mods ui.Modifiers, key ui.Key) bool {
+		return m.handleTerminalKey(sess.Term, mods, key)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	sess.Term = term
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, &sess, theme.Dark)
+	}, 400, 260)
+	tt.ClickAt(25, 25)
+	tt.Key(ui.Super|ui.Shift, ui.KeyBackspace)
+	tt.Key(ui.Super, ui.KeyBackspace)
+	tt.Key(0, ui.KeyBackspace)
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var input [2]byte
+	if _, err := io.ReadFull(peer, input[:]); err != nil || input != [2]byte{0x15, 0x7f} {
+		t.Fatalf("PTY input = % x, %v; want Ctrl+U followed by plain Backspace", input, err)
+	}
+}
+
+func TestTerminalFontDrawsDistinctNerdGlyphs(t *testing.T) {
+	font := terminalFont(18)
+	face := ui.Font{Family: font.Family, Size: font.Size}
+	primary, _, _ := strings.Cut(font.Family, ",")
+	plain := ui.Font{Family: primary, Size: font.Size}
+	if ui.Shape("M", face)[0].Advance != ui.Shape("M", plain)[0].Advance {
+		t.Fatal("Nerd Font fallback changed the primary monospace metrics")
+	}
+	symbol, drawFace := "\uf120", face
+	// The VT painter shapes styled runs, not isolated symbols. Keep an ASCII
+	// neighbor and disable kerning as MyGo's macOS terminal does.
+	drawFace.Features = "kern=0"
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Box(c).Fill().Draw(func(p *ui.Painter, _ ui.Rect) {
+			for _, glyph := range ui.Shape("M"+symbol, drawFace) {
+				if glyph.Cluster == 1 {
+					glyph.X = 0
+					p.Glyphs([]ui.Glyph{glyph}, 10, 24, theme.Dark.TextPrimary)
+				}
+			}
+		})
+	}, 64, 40)
+	first := bytes.Clone(tt.Image().Pix)
+	symbol = "\U000f02dc"
+	tt.Frame()
+	second := bytes.Clone(tt.Image().Pix)
+	symbol = ""
+	tt.Frame()
+	empty := tt.Image().Pix
+	if bytes.Equal(first, second) || bytes.Equal(first, empty) || bytes.Equal(second, empty) {
+		t.Fatal("BMP and supplementary Nerd Font symbols must draw distinct visible glyphs")
+	}
+	if runtime.GOOS == "darwin" {
+		// A tofu glyph is also visible and can differ from a real symbol.
+		// Compare against the exact glyph shaped directly from the bundled face.
+		drawFace.Family = terminalSymbolsFamily
+		for _, sample := range []struct {
+			symbol string
+			pixels []byte
+		}{{"\uf120", first}, {"\U000f02dc", second}} {
+			symbol = sample.symbol
+			tt.Frame()
+			if !bytes.Equal(sample.pixels, tt.Image().Pix) {
+				t.Fatalf("terminal cascade did not use the bundled glyph for %U", []rune(symbol)[0])
+			}
+		}
+	}
+}
+
+func TestMacTerminalDefaultFitsOrcaGrid(t *testing.T) {
+	if runtime.GOOS != "darwin" || testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires macOS and libghostty-vt")
+	}
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	manager := NewManager(nil, ManagerCallbacks{})
+	term, err := terminal.New(terminal.Options{Conn: conn, Font: terminalFont(manager.fontSize)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Feed([]byte("\x1b[1;36mOMP\x1b[0m  ──  \uf120 Ready  \U000f02dc  /work/tree  0123456789"))
+	sess := &PaneSession{Term: term}
+	tt := ui.NewTester(func(c *ui.Context) { Render(c, sess, theme.Dark) }, 652, 648)
+	for _, scale := range []float32{1, 2} {
+		tt.SetScale(scale)
+		// 80×40 cells at 8×16 DIPs, plus MyGo's 6×4 DIP padding per side.
+		if cols, rows := term.Size(); cols != 80 || rows != 40 {
+			t.Fatalf("OMP viewport at scale %.0f = %d×%d; want 80×40", scale, cols, rows)
+		}
+	}
+}
+
+func TestIdleTerminalFollowsWindowResize(t *testing.T) {
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	var term *terminal.Terminal
+	var services ui.Services
+	m := NewManager(nil, ManagerCallbacks{OnInvalidate: func() { services.Invalidate() }})
+	applied := make(chan [2]int, 1)
+	wire := make(chan [2]int, 1)
+	allowResize := make(chan struct{}, 1)
+	conn := NewOrcadTermConn(resizeHookSender{fakeMuxSender: &fakeMuxSender{}, onResize: func(cols, rows int) {
+		wire <- [2]int{cols, rows}
+	}}, 1, func(cols, rows int) {
+		<-allowResize
+		m.applyTerminalSize(term, cols, rows)
+		applied <- [2]int{cols, rows}
+	}, nil)
+	defer conn.Close()
+	var err error
+	term, err = terminal.New(terminal.Options{Conn: conn, ResizeByConn: true, Font: terminalFont(13)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	defer close(allowResize)
+
+	sess := &PaneSession{Term: term, Conn: conn}
+	tt := ui.NewTester(func(c *ui.Context) {
+		if services == (ui.Services{}) {
+			services = c.Services()
+		}
+		Render(c, sess, theme.Dark)
+	}, 400, 260)
+	wait := func(ch <-chan [2]int) [2]int {
+		t.Helper()
+		select {
+		case size := <-ch:
+			return size
+		case <-time.After(time.Second):
+			t.Fatal("terminal did not resize")
+			return [2]int{}
+		}
+	}
+	initial := wait(wire)
+	snap, err := json.Marshal(orcarpc.SnapshotStartPayload{Cols: initial[0], Rows: initial[1]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowResize <- struct{}{}
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, StreamID: 1, Payload: snap})
+	wait(applied)
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
+	tt.Frame()
+	tt.SetSize(620, 400)
+	resized := wait(wire)
+	allowResize <- struct{}{}
+	if resized[0] <= initial[0] || resized[1] <= initial[1] || wait(applied) != resized {
+		t.Fatalf("terminal did not fit the grown window: %v → %v", initial, resized)
+	}
+	// Do not force another frame: an idle PTY has supplied no output to wake the UI.
+	if !tt.FramePending() {
+		t.Fatal("applying an idle PTY resize did not schedule a redraw")
+	}
+	tt.SetSize(400, 260)
+	shrunk := wait(wire)
+	allowResize <- struct{}{}
+	if shrunk != initial || wait(applied) != initial {
+		t.Fatalf("terminal did not return to its original viewport %v", initial)
+	}
+}
+
 func TestTerminalFontSizeCycleWithZshPromptDoesNotDuplicatePrompt(t *testing.T) {
 	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
 		t.Skip("requires libghostty-vt")
@@ -100,7 +279,7 @@ func TestTerminalFontSizeCycleWithZshPromptDoesNotDuplicatePrompt(t *testing.T) 
 		ResizeByConn:     true,
 		ShellIntegration: true,
 		NoExitMessage:    true,
-		Font:             terminal.Font{Size: 13},
+		Font:             terminalFont(13),
 		Theme:            lightTerm,
 		DarkTheme:        darkTerm,
 	})
@@ -123,8 +302,8 @@ func TestTerminalFontSizeCycleWithZshPromptDoesNotDuplicatePrompt(t *testing.T) 
 	tt.Frame()
 	tt.Frame()
 
-	for _, sz := range []float32{14, 15, 16, 18, 20, 22, 18, 15, 13} {
-		term.SetFont(terminal.Font{Size: sz})
+	for _, sz := range []int{14, 15, 16, 18, 20, 22, 18, 15, 13} {
+		term.SetFont(terminalFont(sz))
 		tt.Frame()
 		tt.Frame()
 		// Rendering frames alone does not wait for the resize and reader goroutines.
@@ -137,7 +316,7 @@ func TestTerminalFontSizeCycleWithZshPromptDoesNotDuplicatePrompt(t *testing.T) 
 				break
 			}
 			if count > 1 || time.Now().After(deadline) {
-				t.Fatalf("at font size %.0fpt, got %d prompts in terminal buffer:\n%q", sz, count, got)
+				t.Fatalf("at font size %dpt, got %d prompts in terminal buffer:\n%q", sz, count, got)
 			}
 			time.Sleep(time.Millisecond)
 		}

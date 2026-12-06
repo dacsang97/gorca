@@ -277,7 +277,7 @@ func TestTabEventBurstKeepsTrailingRefreshWithoutConcurrentReads(t *testing.T) {
 	}
 }
 
-func TestRestoreTerminalButtonActivatesExistingPane(t *testing.T) {
+func TestWorkspaceTabActivationTargetsHost(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a local Unix RPC socket")
 	}
@@ -302,44 +302,122 @@ func TestRestoreTerminalButtonActivatesExistingPane(t *testing.T) {
 	app.Layout.SwitchWorkspace(worktree)
 	app.applySessionTabsSnapshot(worktree, &orcarpc.SessionTabsSnapshot{
 		Worktree: worktree, ActiveTabID: "tab",
-		Tabs: []orcarpc.SessionTabItem{{ID: "tab", Type: "terminal", LeafID: "pane", Status: "pending-handle"}},
+		Tabs: []orcarpc.SessionTabItem{
+			{ID: "tab", Type: "terminal", LeafID: "pane", Status: "pending-handle"},
+			{ID: "ready", Type: "terminal", LeafID: "ready-pane", Terminal: "ready-pty", Status: "ready", Title: "Ready shell"},
+		},
 	}, nil)
 	tester := ui.NewTester(func(c *ui.Context) {
-		app.renderWorkbench(c, state.Snapshot{}, theme.Dark)
+		ui.Column(c).Fill().Children(func() {
+			app.renderWorkspaceTabs(c, state.Snapshot{}, theme.Dark)
+			app.renderWorkbench(c, state.Snapshot{}, theme.Dark)
+		})
 	}, 800, 500)
-	tester.Frame()
 
-	got := make(chan orcarpc.Request, 1)
-	finish := make(chan struct{})
-	defer close(finish)
+	got := make(chan orcarpc.Request, 3)
+	wakeAck := make(chan struct{}, 1)
+	defer close(wakeAck)
 	go func() {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+				var req orcarpc.Request
+				if json.NewDecoder(conn).Decode(&req) != nil {
+					return
+				}
+				res := orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)}
+				switch req.Method {
+				case "terminal.focus":
+					got <- req
+					res.Result = json.RawMessage(`{"focus":{"navigated":true}}`)
+				case "session.tabs.activate":
+					got <- req
+					<-wakeAck
+				default:
+					res.OK = false
+					res.Error = &orcarpc.RPCError{Code: "method_not_found", Message: "not part of the focus fixture"}
+				}
+				_ = json.NewEncoder(conn).Encode(res)
+			}()
 		}
-		defer conn.Close()
-		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-		var req orcarpc.Request
-		if json.NewDecoder(conn).Decode(&req) != nil {
-			return
-		}
-		got <- req
-		<-finish
 	}()
+	expectActivation := func(tab, leaf string) {
+		t.Helper()
+		select {
+		case req := <-got:
+			params, _ := req.Params.(map[string]any)
+			if req.Method != "session.tabs.activate" || params["worktree"] != "id:"+worktree ||
+				params["tabId"] != tab || params["leafId"] != leaf || params["navigation"] != "host" {
+				t.Fatalf("activation must select %s/%s on the runtime host: %+v", tab, leaf, req)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no request to activate %s", tab)
+		}
+	}
 	if err := tester.Click("Restore Terminal"); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case req := <-got:
-		params, _ := req.Params.(map[string]any)
-		if req.Method != "session.tabs.activate" || params["worktree"] != "id:"+worktree || params["tabId"] != "tab" || params["leafId"] != "pane" {
-			t.Fatalf("restore must target the existing pane: %+v", req)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Restore Terminal did not issue a request")
-	}
+	expectActivation("tab", "pane")
 	tester.Frame()
 	if !tester.HasText("Restoring terminal…") || tester.HasText("Restore Terminal") {
 		t.Fatalf("restore should not be actionable again while in flight: %v", tester.Texts())
 	}
+	if err := tester.Click("Ready shell"); err != nil {
+		t.Fatal(err)
+	}
+	pane := app.Layout.FindPane(app.Layout.FocusedPaneID)
+	app.selectWorkspaceTab(pane.PaneID, pane.Tabs[0].ID)
+	app.applySessionTabsSnapshot(worktree, &orcarpc.SessionTabsSnapshot{
+		Worktree: worktree, ActiveTabID: "ready",
+		Tabs: []orcarpc.SessionTabItem{
+			{ID: "tab", Type: "terminal", LeafID: "pane", Status: "pending-handle"},
+			{ID: "ready", Type: "terminal", LeafID: "ready-pane", Terminal: "ready-pty", Status: "ready", Title: "Ready shell"},
+		},
+	}, nil)
+	pane = app.Layout.FindPane(app.Layout.FocusedPaneID)
+	if got := pane.Tabs[pane.ActiveTab].RemoteTabID; got != "tab" {
+		t.Fatalf("re-selecting the restoring tab lost to the earlier ready selection: %q", got)
+	}
+	tester.Frame()
+	if err := tester.Click("Ready shell"); err != nil {
+		t.Fatal(err)
+	}
+	wakeAck <- struct{}{}
+	expectFocus := func(handle string) {
+		t.Helper()
+		select {
+		case req := <-got:
+			params, _ := req.Params.(map[string]any)
+			if req.Method != "terminal.focus" || params["terminal"] != handle || params["navigation"] != "host" {
+				t.Fatalf("ready terminal must focus %s on the Electron host: %+v", handle, req)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("no host focus request for %s", handle)
+		}
+	}
+	expectFocus("ready-pty")
+	app.applySessionTabsSnapshot(worktree, &orcarpc.SessionTabsSnapshot{
+		Worktree: worktree, ActiveTabID: "ready", ActiveGroupID: "left",
+		Tabs: []orcarpc.SessionTabItem{
+			{ID: "ready", Type: "terminal", LeafID: "ready-pane", Terminal: "ready-pty", Status: "ready"},
+			{ID: "split", Type: "terminal", LeafID: "split-pane", Terminal: "split-pty", Status: "ready"},
+		},
+		TabGroups: []orcarpc.SessionTabGroup{
+			{ID: "left", TabOrder: []string{"ready"}},
+			{ID: "right", TabOrder: []string{"split"}},
+		},
+		TabGroupLayout: &orcarpc.TabGroupLayoutNode{
+			Type: "split", Direction: "horizontal", Ratio: .5,
+			First:  &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: "left"},
+			Second: &orcarpc.TabGroupLayoutNode{Type: "leaf", GroupID: "right"},
+		},
+	}, nil)
+	tester.Frame()
+	app.focusWorkspacePane("pane-right")
+	expectFocus("split-pty")
 }
