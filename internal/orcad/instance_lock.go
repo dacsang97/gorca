@@ -64,7 +64,13 @@ func WritePrivateFileAtomic(path string, data []byte) error {
 	}
 	tmpName := tmp.Name()
 	cleanup := func() { _ = os.Remove(tmpName) }
-	if err := restrictPathOwnerOnly(tmpName, false); err != nil {
+	if runtime.GOOS != "windows" {
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			cleanup()
+			return err
+		}
+	} else if err := restrictPathOwnerOnly(tmpName, false); err != nil {
 		_ = tmp.Close()
 		cleanup()
 		return err

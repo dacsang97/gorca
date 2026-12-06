@@ -4,6 +4,7 @@ import (
 	"embed"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -16,47 +17,47 @@ type fileIconPair struct {
 	light *ui.SVG
 }
 
-var fileIcons = loadFileIcons()
+var (
+	fileIconMu    sync.RWMutex
+	fileIconCache = make(map[string]fileIconPair)
+)
 
 type iconTheme struct {
 	file, folder, folderOpen, symlink string
 	names, extensions, folders        map[string]string
 }
 
-func loadFileIcons() map[string]fileIconPair {
-	entries, err := fileIconFiles.ReadDir("files")
-	if err != nil {
-		panic("gorca/icons: read embedded file icons: " + err.Error())
+func loadFileIconPair(name string) (fileIconPair, bool) {
+	var pair fileIconPair
+	found := false
+	if data, err := fileIconFiles.ReadFile("files/" + name + ".svg"); err == nil {
+		pair.dark = ui.MustParseSVG(data)
+		found = true
 	}
-	out := make(map[string]fileIconPair, len(entries)/2)
-	for _, entry := range entries {
-		if entry.IsDir() || filepath.Ext(entry.Name()) != ".svg" {
-			continue
-		}
-		name := strings.TrimSuffix(entry.Name(), ".svg")
-		light := strings.HasSuffix(name, "_light")
-		if light {
-			name = strings.TrimSuffix(name, "_light")
-		}
-		data, err := fileIconFiles.ReadFile("files/" + entry.Name())
-		if err != nil {
-			panic("gorca/icons: read embedded file icon " + name + ": " + err.Error())
-		}
-		pair := out[name]
-		if light {
-			pair.light = ui.MustParseSVG(data)
-		} else {
-			pair.dark = ui.MustParseSVG(data)
-		}
-		out[name] = pair
+	if data, err := fileIconFiles.ReadFile("files/" + name + "_light.svg"); err == nil {
+		pair.light = ui.MustParseSVG(data)
+		found = true
 	}
-	return out
+	return pair, found
 }
 
 func fileIconSVG(name string, dark bool) *ui.SVG {
-	pair, ok := fileIcons[name]
+	fileIconMu.RLock()
+	pair, ok := fileIconCache[name]
+	fileIconMu.RUnlock()
 	if !ok {
-		pair = fileIcons[fileIconTheme.file]
+		loaded, found := loadFileIconPair(name)
+		if !found && name != fileIconTheme.file {
+			return fileIconSVG(fileIconTheme.file, dark)
+		}
+		fileIconMu.Lock()
+		if existing, exists := fileIconCache[name]; exists {
+			pair = existing
+		} else {
+			fileIconCache[name] = loaded
+			pair = loaded
+		}
+		fileIconMu.Unlock()
 	}
 	if !dark && pair.light != nil {
 		return pair.light

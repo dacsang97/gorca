@@ -245,7 +245,7 @@ func ReadWorkspace(ctx context.Context, root string) (Workspace, error) {
 	return ws, nil
 }
 
-func sqliteReadOnlyURI(dbPath string) string {
+func sqliteFileURI(dbPath, rawQuery string) string {
 	slash := filepath.ToSlash(dbPath)
 	if strings.HasPrefix(dbPath, `\\`) || (len(dbPath) >= 2 && dbPath[1] == ':') {
 		slash = strings.ReplaceAll(dbPath, `\`, `/`)
@@ -253,14 +253,26 @@ func sqliteReadOnlyURI(dbPath string) string {
 	if strings.HasPrefix(slash, "//") {
 		rest := strings.TrimPrefix(slash, "//")
 		host, pathPart, _ := strings.Cut(rest, "/")
-		u := &url.URL{Scheme: "file", Host: host, Path: "/" + pathPart, RawQuery: "mode=ro"}
+		u := &url.URL{Scheme: "file", Host: host, Path: "/" + pathPart, RawQuery: rawQuery}
 		return u.String()
 	}
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	u := &url.URL{Scheme: "file", Path: slash, RawQuery: "mode=ro"}
+	u := &url.URL{Scheme: "file", Path: slash, RawQuery: rawQuery}
 	return u.String()
+}
+
+func sqliteReadOnlyURI(dbPath string) string {
+	return sqliteFileURI(dbPath, "mode=ro")
+}
+
+func sqliteReaderPoolURI(dbPath string) string {
+	return sqliteFileURI(dbPath, "mode=ro&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-4000)")
+}
+
+func sqliteWriterURI(dbPath string) string {
+	return sqliteFileURI(dbPath, "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-8000)")
 }
 
 func readSQLiteProfileWorkspace(ctx context.Context, dbPath, profDir string, summary profileSummary) (Workspace, error) {

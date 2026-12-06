@@ -15,6 +15,19 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 )
 
+const (
+	localPoolMaxIdle    = 4
+	localPoolMaxIdleAge = 20 * time.Second
+)
+
+type pooledLocalConn struct {
+	conn      net.Conn
+	reader    *bufio.Reader
+	endpoint  string
+	runtimeID string
+	lastUsed  time.Time
+}
+
 // LocalClient communicates with orcad over the owner-only local NDJSON socket or Named Pipe.
 // Before sending the bearer authToken, it verifies the kernel peer's OS account, PID, and creation time.
 // When `userDataRoot` is set, `Call` automatically refreshes `orca-runtime.json` if the daemon restarted.
@@ -28,6 +41,58 @@ type LocalClient struct {
 	ensureRuntime       func(context.Context) (*orcad.RuntimeMetadata, error)
 	requirePeerIdentity bool
 	reqSeq              atomic.Uint64
+
+	poolMu sync.Mutex
+	pool   []*pooledLocalConn
+	closed bool
+}
+
+func (c *LocalClient) drainPool() {
+	c.poolMu.Lock()
+	conns := c.pool
+	c.pool = nil
+	c.poolMu.Unlock()
+	for _, pc := range conns {
+		if pc != nil && pc.conn != nil {
+			_ = pc.conn.Close()
+		}
+	}
+}
+
+func (c *LocalClient) takeIdleConn(endpoint, runtimeID string) *pooledLocalConn {
+	now := time.Now()
+	c.poolMu.Lock()
+	defer c.poolMu.Unlock()
+	for len(c.pool) > 0 {
+		n := len(c.pool) - 1
+		pc := c.pool[n]
+		c.pool = c.pool[:n]
+		if pc == nil || pc.conn == nil {
+			continue
+		}
+		if pc.endpoint != endpoint || pc.runtimeID != runtimeID || now.Sub(pc.lastUsed) >= localPoolMaxIdleAge {
+			_ = pc.conn.Close()
+			continue
+		}
+		return pc
+	}
+	return nil
+}
+
+func (c *LocalClient) putIdleConn(pc *pooledLocalConn) {
+	if pc == nil || pc.conn == nil {
+		return
+	}
+	pc.lastUsed = time.Now()
+	_ = pc.conn.SetDeadline(time.Time{})
+	c.poolMu.Lock()
+	if c.closed || len(c.pool) >= localPoolMaxIdle {
+		c.poolMu.Unlock()
+		_ = pc.conn.Close()
+		return
+	}
+	c.pool = append(c.pool, pc)
+	c.poolMu.Unlock()
 }
 
 func (c *LocalClient) SetExpectedRuntimeSource(src *ExpectedRuntimeSource) {
@@ -77,6 +142,9 @@ func (c *LocalClient) applyRuntimeMetadata(meta *orcad.RuntimeMetadata) bool {
 		RuntimeID:   meta.RuntimeID,
 	}
 	c.mu.Unlock()
+	if changed {
+		c.drainPool()
+	}
 	return changed
 }
 
@@ -151,7 +219,22 @@ func ConnectLocal(ctx context.Context, userDataRoot string) (*LocalClient, error
 	return lc, nil
 }
 
-func (c *LocalClient) Close() error { return nil }
+func (c *LocalClient) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.poolMu.Lock()
+	c.closed = true
+	conns := c.pool
+	c.pool = nil
+	c.poolMu.Unlock()
+	for _, pc := range conns {
+		if pc != nil && pc.conn != nil {
+			_ = pc.conn.Close()
+		}
+	}
+	return nil
+}
 
 func NewLocalClient(endpoint, authToken string) *LocalClient {
 	return &LocalClient{
@@ -211,26 +294,34 @@ func (c *LocalClient) Call(ctx context.Context, method string, params any, out a
 	if requirePeer && (expected.PID <= 0 || expected.StartedAtMS <= 0) {
 		return &orcad.PeerIdentityMismatchError{Reason: "missing required expected peer pid or creation time"}
 	}
-	conn, err := dialLocalEndpoint(ctx, endpoint, expected)
-	if err != nil {
-		if rConn, rErr := c.recoverConn(ctx); rErr == nil {
-			conn = rConn
-			err = nil
-			c.mu.RLock()
-			authToken = c.authToken
-			expected = c.expected
-			c.mu.RUnlock()
-		}
-	}
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
 
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+	var pc *pooledLocalConn
+	reused := false
+	if idle := c.takeIdleConn(endpoint, expected.RuntimeID); idle != nil {
+		pc = idle
+		reused = true
 	} else {
-		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+		conn, err := dialLocalEndpoint(ctx, endpoint, expected)
+		if err != nil {
+			if rConn, rErr := c.recoverConn(ctx); rErr == nil {
+				conn = rConn
+				err = nil
+				c.mu.RLock()
+				endpoint = c.endpoint
+				authToken = c.authToken
+				expected = c.expected
+				c.mu.RUnlock()
+			}
+		}
+		if err != nil {
+			return err
+		}
+		pc = &pooledLocalConn{
+			conn:      conn,
+			reader:    bufio.NewReaderSize(conn, 64*1024),
+			endpoint:  endpoint,
+			runtimeID: expected.RuntimeID,
+		}
 	}
 
 	id := fmt.Sprintf("local-%d", c.reqSeq.Add(1))
@@ -243,19 +334,72 @@ func (c *LocalClient) Call(ctx context.Context, method string, params any, out a
 	}
 	line, err := json.Marshal(req)
 	if err != nil {
+		c.putIdleConn(pc)
 		return fmt.Errorf("orcarpc/local: marshal %s: %w", method, err)
 	}
 	if len(line)+1 > MaxLocalFrameBytes {
+		c.putIdleConn(pc)
 		return fmt.Errorf("orcarpc/local: request %s exceeds %d byte limit", method, MaxLocalFrameBytes)
 	}
 	line = append(line, '\n')
-	if _, err := conn.Write(line); err != nil {
-		return fmt.Errorf("orcarpc/local: write %s: %w", method, err)
+
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = pc.conn.SetDeadline(deadline)
+	} else {
+		_ = pc.conn.SetDeadline(time.Now().Add(15 * time.Second))
+	}
+	if _, err := pc.conn.Write(line); err != nil {
+		_ = pc.conn.Close()
+		if reused {
+			// Idle socket closed by peer before Write succeeded: redial once cleanly.
+			conn, dErr := dialLocalEndpoint(ctx, endpoint, expected)
+			if dErr != nil {
+				if rConn, rErr := c.recoverConn(ctx); rErr == nil {
+					conn = rConn
+					dErr = nil
+					c.mu.RLock()
+					endpoint = c.endpoint
+					authToken = c.authToken
+					expected = c.expected
+					c.mu.RUnlock()
+					req.AuthToken = authToken
+					if line2, mErr := json.Marshal(req); mErr == nil {
+						line = append(line2, '\n')
+					}
+				}
+			}
+			if dErr != nil {
+				return fmt.Errorf("orcarpc/local: write %s: %w", method, dErr)
+			}
+			pc = &pooledLocalConn{
+				conn:      conn,
+				reader:    bufio.NewReaderSize(conn, 64*1024),
+				endpoint:  endpoint,
+				runtimeID: expected.RuntimeID,
+			}
+			if deadline, ok := ctx.Deadline(); ok {
+				_ = pc.conn.SetDeadline(deadline)
+			} else {
+				_ = pc.conn.SetDeadline(time.Now().Add(15 * time.Second))
+			}
+			if _, err2 := pc.conn.Write(line); err2 != nil {
+				_ = pc.conn.Close()
+				return fmt.Errorf("orcarpc/local: write %s: %w", method, err2)
+			}
+		} else {
+			return fmt.Errorf("orcarpc/local: write %s: %w", method, err)
+		}
 	}
 
-	resp, err := readLocalResponse(conn, id, expected.RuntimeID)
+	resp, err := readLocalResponseFromReader(pc.reader, id, expected.RuntimeID)
 	if err != nil {
+		_ = pc.conn.Close()
 		return fmt.Errorf("orcarpc/local: read %s: %w", method, err)
+	}
+	if resp.Error != nil && (resp.Error.Code == "unauthorized" || resp.Error.Code == "bad_request") {
+		_ = pc.conn.Close()
+	} else {
+		c.putIdleConn(pc)
 	}
 	if !resp.OK {
 		if resp.Error != nil {
@@ -271,39 +415,45 @@ func (c *LocalClient) Call(ctx context.Context, method string, params any, out a
 	return nil
 }
 
-func readLocalResponse(conn net.Conn, wantID, wantRuntimeID string) (Response, error) {
-	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 0, 64*1024), MaxLocalFrameBytes)
-	for sc.Scan() {
-		raw := sc.Bytes()
-		if len(raw) == 0 {
-			continue
+func readLocalResponseFromReader(br *bufio.Reader, wantID, wantRuntimeID string) (Response, error) {
+	for {
+		raw, err := br.ReadBytes('\n')
+		if len(raw) > MaxLocalFrameBytes {
+			return Response{}, errors.New("frame exceeds max local frame bytes")
 		}
-		var resp Response
-		if err := json.Unmarshal(raw, &resp); err != nil {
-			return Response{}, fmt.Errorf("invalid ndjson frame: %w", err)
-		}
-		if resp.Keepalive {
-			continue
-		}
-		if resp.ID != "" && resp.ID != wantID {
-			continue
-		}
-		if wantRuntimeID != "" {
-			if resp.Meta == nil || resp.Meta.RuntimeID != wantRuntimeID {
-				gotID := ""
-				if resp.Meta != nil {
-					gotID = resp.Meta.RuntimeID
-				}
-				return Response{}, fmt.Errorf("runtimeId mismatch: got %q, want %q", gotID, wantRuntimeID)
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed != "" {
+			var resp Response
+			if uErr := json.Unmarshal([]byte(trimmed), &resp); uErr != nil {
+				return Response{}, fmt.Errorf("invalid ndjson frame: %w", uErr)
 			}
+			if resp.Keepalive {
+				if err != nil {
+					return Response{}, err
+				}
+				continue
+			}
+			if resp.ID != "" && resp.ID != wantID {
+				if err != nil {
+					return Response{}, err
+				}
+				continue
+			}
+			if wantRuntimeID != "" {
+				if resp.Meta == nil || resp.Meta.RuntimeID != wantRuntimeID {
+					gotID := ""
+					if resp.Meta != nil {
+						gotID = resp.Meta.RuntimeID
+					}
+					return Response{}, fmt.Errorf("runtimeId mismatch: got %q, want %q", gotID, wantRuntimeID)
+				}
+			}
+			return resp, nil
 		}
-		return resp, nil
+		if err != nil {
+			return Response{}, errors.New("connection closed before response")
+		}
 	}
-	if err := sc.Err(); err != nil {
-		return Response{}, err
-	}
-	return Response{}, errors.New("connection closed before response")
 }
 
 // CreatePairingOfferParams mirrors ref/orca PairingCreateOfferParamsSchema (including fork `reach`).

@@ -285,9 +285,22 @@ var (
 	darkCodeTheme  = buildUITheme(Dark, DefaultCodeFontSize)
 	lightCodeTheme = buildUITheme(Light, DefaultCodeFontSize)
 
+	darkSplitBorderTheme  = cloneThemeWithAccent(darkUITheme, darkUITheme.Border)
+	lightSplitBorderTheme = cloneThemeWithAccent(lightUITheme, lightUITheme.Border)
+	darkSplitFlushTheme   = cloneThemeWithAccent(darkUITheme, ui.Transparent)
+	lightSplitFlushTheme  = cloneThemeWithAccent(lightUITheme, ui.Transparent)
+	darkSplitAccentTheme  = cloneThemeWithAccent(darkUITheme, Dark.Accent.Alpha(0.45))
+	lightSplitAccentTheme = cloneThemeWithAccent(lightUITheme, Light.Accent.Alpha(0.45))
+
 	termLightTheme = buildTerminalLightTheme()
 	termDarkTheme  = buildTerminalDarkTheme()
 )
+
+func cloneThemeWithAccent(base *ui.Theme, accent ui.Color) *ui.Theme {
+	cp := *base
+	cp.Accent = accent
+	return &cp
+}
 
 func buildUITheme(p Palette, fontSize float32) *ui.Theme {
 	var t *ui.Theme
@@ -336,34 +349,57 @@ func buildUITheme(p Palette, fontSize float32) *ui.Theme {
 // divider builds against a copy of the theme with Accent pinned to Border;
 // each pane keeps the real theme.
 func (p Palette) PaneSplit(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
-	return p.themedSplit(c, build, size, first, second, c.Theme().Border)
+	var preset *ui.Theme
+	if p.IsDark {
+		preset = darkSplitBorderTheme
+	} else {
+		preset = lightSplitBorderTheme
+	}
+	return p.themedSplit(c, build, size, first, second, c.Theme().Border, preset)
 }
 
 // PaneSplitFlush is PaneSplit for flush splits (SplitGap(0)) that paint no
 // divider line at all: the accent is transparent, so neither hover nor drag
 // draws the streak MyGo would otherwise paint inside the grip.
 func (p Palette) PaneSplitFlush(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
-	return p.themedSplit(c, build, size, first, second, ui.Transparent)
+	var preset *ui.Theme
+	if p.IsDark {
+		preset = darkSplitFlushTheme
+	} else {
+		preset = lightSplitFlushTheme
+	}
+	return p.themedSplit(c, build, size, first, second, ui.Transparent, preset)
 }
 
 // PaneSplitAccent is PaneSplit with a muted accent on the hovered or dragged
-// divider, matching Herdr's sidebar-lists divider (hover/active: accent).
+// divider.
 func (p Palette) PaneSplitAccent(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func()) ui.Element {
-	return p.themedSplit(c, build, size, first, second, p.Accent.Alpha(0.45))
+	var preset *ui.Theme
+	if p.IsDark {
+		preset = darkSplitAccentTheme
+	} else {
+		preset = lightSplitAccentTheme
+	}
+	return p.themedSplit(c, build, size, first, second, p.Accent.Alpha(0.45), preset)
 }
 
-func (p Palette) themedSplit(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func(), dividerAccent ui.Color) ui.Element {
+func (p Palette) themedSplit(c *ui.Context, build func(*ui.Context, *float32, func(), func()) ui.Element, size *float32, first, second func(), dividerAccent ui.Color, preset *ui.Theme) ui.Element {
 	base := c.Theme()
-	divider := *base
-	// MyGo uses Accent for both the hovered and dragged line.
-	divider.Accent = dividerAccent
-	c.SetTheme(&divider)
+	var divider *ui.Theme
+	if preset != nil && (base == darkUITheme || base == lightUITheme) {
+		divider = preset
+	} else {
+		cp := *base
+		cp.Accent = dividerAccent
+		divider = &cp
+	}
+	c.SetTheme(divider)
 	defer c.SetTheme(base)
 
 	pane := func(render func()) func() {
 		return func() {
 			c.SetTheme(base)
-			defer c.SetTheme(&divider)
+			defer c.SetTheme(divider)
 			render()
 		}
 	}
@@ -469,4 +505,61 @@ func CleanDisplayText(s string) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+// NormalizeTerminalTitle strips animated CLI spinner glyphs and status prefixes
+// so high-frequency OSC title updates do not cause spurious UI invalidations.
+func NormalizeTerminalTitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	for {
+		trimmed := s
+		for _, pfx := range []string{"π ", "[ ! ] ", "[ . ] ", "[!] ", "[.] "} {
+			if strings.HasPrefix(trimmed, pfx) {
+				trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, pfx))
+			}
+		}
+		r, sz := utf8.DecodeRuneInString(trimmed)
+		if r != utf8.RuneError && isTitleSpinnerRune(r) {
+			trimmed = strings.TrimSpace(trimmed[sz:])
+		}
+		if trimmed == s {
+			break
+		}
+		s = trimmed
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	prevSpace := false
+	for _, r := range s {
+		if isTitleSpinnerRune(r) {
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevSpace = false
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func isTitleSpinnerRune(r rune) bool {
+	if r >= 0x2800 && r <= 0x28FF {
+		return true
+	}
+	if r >= 0x25D0 && r <= 0x25D3 {
+		return true
+	}
+	switch r {
+	case '\u2722', '\u2733', '\u2736', '\u273B', '\u273D', '\u00B7':
+		return true
+	}
+	return false
 }

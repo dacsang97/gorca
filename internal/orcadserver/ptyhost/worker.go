@@ -24,6 +24,19 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 )
 
+const exitedSnapshotTTL = 5 * time.Second
+
+type exitedSnapshotEntry struct {
+	snap      vtSnapshotPayload
+	expiresAt time.Time
+}
+
+type streamSubscriber struct {
+	ch       chan []byte
+	framing  string
+	overflow atomic.Bool
+}
+
 type workerSession struct {
 	ptyID         uint32
 	sessionID     string
@@ -33,6 +46,7 @@ type workerSession struct {
 	rows          uint16
 	pid           uint32
 	pidStartID    string
+	fgPgid        int32
 	createdAt     uint64
 	vt            *vtState
 	exited        chan struct{} // Lazily installed under daemonWorker.mu for a fenced kill.
@@ -59,7 +73,8 @@ type daemonWorker struct {
 	mu               sync.Mutex
 	sessionsByHandle map[string]*workerSession
 	sessionsByPtyID  map[uint32]*workerSession
-	streams          map[chan []byte]struct{}
+	exitedSnaps      map[string]exitedSnapshotEntry
+	streams          map[*streamSubscriber]struct{}
 	retiring         bool
 
 	stopOnce sync.Once
@@ -151,7 +166,8 @@ func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
 		cleanupLn:        cleanupLn,
 		sessionsByHandle: make(map[string]*workerSession),
 		sessionsByPtyID:  make(map[uint32]*workerSession),
-		streams:          make(map[chan []byte]struct{}),
+		exitedSnaps:      make(map[string]exitedSnapshotEntry),
+		streams:          make(map[*streamSubscriber]struct{}),
 		stopCh:           make(chan struct{}),
 	}
 
@@ -211,9 +227,9 @@ func (w *daemonWorker) shutdown() {
 			cancel()
 		}
 		w.mu.Lock()
-		for ch := range w.streams {
-			delete(w.streams, ch)
-			close(ch)
+		for sub := range w.streams {
+			delete(w.streams, sub)
+			close(sub.ch)
 		}
 		w.mu.Unlock()
 	})
@@ -226,12 +242,67 @@ func (w *daemonWorker) broadcastFrame(raw []byte) {
 }
 
 func (w *daemonWorker) broadcastFrameLocked(raw []byte) {
-	for ch := range w.streams {
+	for sub := range w.streams {
 		select {
-		case ch <- raw:
+		case sub.ch <- raw:
 		default:
+			sub.overflow.Store(true)
 		}
 	}
+}
+
+func (w *daemonWorker) broadcastDataFrame(sessionID string, seq uint64, data []byte) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.streams) == 0 {
+		return
+	}
+	var v1Frame, v2Frame []byte
+	for sub := range w.streams {
+		var raw []byte
+		if sub.framing == binaryFramingV2 {
+			if v2Frame == nil {
+				v2Frame = encodeWorkerBinaryDataV2Frame(sessionID, seq, data)
+			}
+			raw = v2Frame
+		} else {
+			if v1Frame == nil {
+				v1Frame = encodeWorkerBinaryDataFrame(sessionID, seq, data)
+			}
+			raw = v1Frame
+		}
+		select {
+		case sub.ch <- raw:
+		default:
+			sub.overflow.Store(true)
+		}
+	}
+}
+
+func encodeWorkerBinaryDataV2Frame(sessionID string, seq uint64, data []byte) []byte {
+	handleLen := len(sessionID)
+	bodyLen := 8 + 2 + handleLen + len(data)
+	buf := make([]byte, 5+bodyLen)
+	buf[0] = byte(StreamDataV2Frame)
+	binary.BigEndian.PutUint32(buf[1:5], uint32(bodyLen))
+	binary.BigEndian.PutUint64(buf[5:13], seq)
+	binary.BigEndian.PutUint16(buf[13:15], uint16(handleLen))
+	copy(buf[15:15+handleLen], sessionID)
+	copy(buf[15+handleLen:], data)
+	return buf
+}
+
+func encodeWorkerBinaryOverflowFrame(sessionID string) []byte {
+	meta, _ := json.Marshal(StreamEvent{
+		Type:      "event",
+		Event:     "overflow",
+		SessionID: sessionID,
+	})
+	buf := make([]byte, 5+len(meta))
+	buf[0] = byte(StreamEventFrame)
+	binary.BigEndian.PutUint32(buf[1:5], uint32(len(meta)))
+	copy(buf[5:], meta)
+	return buf
 }
 
 func encodeWorkerBinaryDataFrame(sessionID string, seq uint64, data []byte) []byte {
@@ -270,11 +341,15 @@ func encodeWorkerBinaryExitFrame(sessionID string, exitCode uint32, signal *uint
 	return buf
 }
 
-func encodeWorkerBinaryMetaFrame(sessionID, title, agentStatus string) []byte {
-	payloadJSON, _ := json.Marshal(map[string]string{
+func encodeWorkerBinaryMetaFrame(sessionID, title, agentStatus string, fgPgid int32) []byte {
+	payload := map[string]any{
 		"title":       title,
 		"agentStatus": agentStatus,
-	})
+	}
+	if fgPgid > 0 {
+		payload["fgPgid"] = fgPgid
+	}
+	payloadJSON, _ := json.Marshal(payload)
 	meta, _ := json.Marshal(StreamEvent{
 		Type:      "event",
 		Event:     "meta",
@@ -288,17 +363,41 @@ func encodeWorkerBinaryMetaFrame(sessionID, title, agentStatus string) []byte {
 	return buf
 }
 
-func (w *daemonWorker) onPtyData(ptyID uint32, _ int32, data []byte) {
+func (w *daemonWorker) onPtyData(ptyID uint32, fgPgid int32, data []byte) {
 	w.mu.Lock()
 	sess := w.sessionsByPtyID[ptyID]
+	hasStreams := len(w.streams) > 0
 	w.mu.Unlock()
 	if sess == nil {
 		return
 	}
+	fgChanged := false
+	if fgPgid > 0 {
+		sess.mu.Lock()
+		if sess.fgPgid != fgPgid {
+			sess.fgPgid = fgPgid
+			fgChanged = true
+		}
+		sess.mu.Unlock()
+	}
 	seq, titleChanged, statusChanged, title, agentStatus := sess.vt.FeedWithMeta(data)
-	w.broadcastFrame(encodeWorkerBinaryDataFrame(sess.sessionID, seq, data))
-	if titleChanged || statusChanged {
-		w.broadcastFrame(encodeWorkerBinaryMetaFrame(sess.sessionID, title, agentStatus))
+	if !hasStreams && w.bridge != nil {
+		m := sess.vt.meta()
+		for _, reply := range answerUnattachedQueries(data, m.CurRow, m.CurCol) {
+			_ = w.bridge.Write(ptyID, reply)
+		}
+	}
+	w.broadcastDataFrame(sess.sessionID, seq, data)
+	if titleChanged || statusChanged || fgChanged {
+		w.broadcastFrame(encodeWorkerBinaryMetaFrame(sess.sessionID, title, agentStatus, fgPgid))
+	}
+}
+
+func (w *daemonWorker) pruneExitedSnapsLocked(now time.Time) {
+	for id, entry := range w.exitedSnaps {
+		if now.After(entry.expiresAt) {
+			delete(w.exitedSnaps, id)
+		}
 	}
 }
 
@@ -311,6 +410,15 @@ func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
 	sess := w.sessionsByPtyID[evt.PtyID]
 	if sess == nil {
 		return
+	}
+	now := time.Now()
+	w.pruneExitedSnapsLocked(now)
+	if w.exitedSnaps == nil {
+		w.exitedSnaps = make(map[string]exitedSnapshotEntry)
+	}
+	w.exitedSnaps[sess.sessionID] = exitedSnapshotEntry{
+		snap:      sess.vt.snapshot(2000, false),
+		expiresAt: now.Add(exitedSnapshotTTL),
 	}
 	delete(w.sessionsByPtyID, evt.PtyID)
 	if w.sessionsByHandle[sess.sessionID] == sess {
@@ -362,8 +470,8 @@ func (w *daemonWorker) serveConn(ctx context.Context, conn net.Conn) {
 	}
 
 	acceptedFraming := ""
-	if hello.Role == "stream" && hello.StreamFraming == binaryFraming {
-		acceptedFraming = binaryFraming
+	if hello.Role == "stream" && (hello.StreamFraming == binaryFraming || hello.StreamFraming == binaryFramingV2) {
+		acceptedFraming = hello.StreamFraming
 	}
 	if err := json.NewEncoder(conn).Encode(map[string]any{
 		"type":           "hello",
@@ -375,25 +483,28 @@ func (w *daemonWorker) serveConn(ctx context.Context, conn net.Conn) {
 	}
 
 	if hello.Role == "stream" {
-		if acceptedFraming != binaryFraming {
+		if acceptedFraming != binaryFraming && acceptedFraming != binaryFramingV2 {
 			_, _ = io.Copy(io.Discard, conn)
 			return
 		}
-		ch := make(chan []byte, 512)
+		sub := &streamSubscriber{
+			ch:      make(chan []byte, 512),
+			framing: acceptedFraming,
+		}
 		w.mu.Lock()
 		select {
 		case <-w.stopCh:
 			w.mu.Unlock()
 			return
 		default:
-			w.streams[ch] = struct{}{}
+			w.streams[sub] = struct{}{}
 		}
 		w.mu.Unlock()
 		defer func() {
 			w.mu.Lock()
-			if _, ok := w.streams[ch]; ok {
-				delete(w.streams, ch)
-				close(ch)
+			if _, ok := w.streams[sub]; ok {
+				delete(w.streams, sub)
+				close(sub.ch)
 			}
 			w.mu.Unlock()
 		}()
@@ -403,18 +514,24 @@ func (w *daemonWorker) serveConn(ctx context.Context, conn net.Conn) {
 			defer close(connClosed)
 			_, _ = io.Copy(io.Discard, conn)
 		}()
+		overflowFrame := encodeWorkerBinaryOverflowFrame("")
 		for {
 			select {
 			case <-w.stopCh:
 				return
 			case <-connClosed:
 				return
-			case frame, ok := <-ch:
+			case frame, ok := <-sub.ch:
 				if !ok {
 					return
 				}
 				if _, err := conn.Write(frame); err != nil {
 					return
+				}
+				if sub.overflow.CompareAndSwap(true, false) {
+					if _, err := conn.Write(overflowFrame); err != nil {
+						return
+					}
 				}
 			}
 		}
@@ -589,19 +706,21 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 			s.mu.Lock()
 			alive := s.alive
 			pid := s.pid
+			fgPgid := s.fgPgid
 			cols := s.cols
 			rows := s.rows
 			s.mu.Unlock()
 			if !alive {
 				continue
 			}
-			snap := s.vt.snapshot(0, false)
-			cwdCopy := snap.CWD
+			meta := s.vt.meta()
+			cwdCopy := meta.CWD
 			if cwdCopy == "" {
 				cwdCopy = s.cwd
 			}
 			pidCopy := pid
 			sessions = append(sessions, Session{
+				FgPgid:             fgPgid,
 				SessionID:          s.sessionID,
 				IncarnationID:      s.incarnationID,
 				State:              "running",
@@ -613,8 +732,8 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 				Cols:               cols,
 				Rows:               rows,
 				CreatedAt:          s.createdAt,
-				LastTitle:          snap.LastTitle,
-				AgentStatus:        snap.AgentStatus,
+				LastTitle:          meta.LastTitle,
+				AgentStatus:        meta.AgentStatus,
 				AgentSessionOwners: []json.RawMessage{},
 			})
 		}
@@ -635,8 +754,20 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 		}
 		w.mu.Lock()
 		sess := w.sessionsByHandle[req.SessionID]
+		var tombstone *vtSnapshotPayload
+		if sess == nil && w.exitedSnaps != nil {
+			now := time.Now()
+			w.pruneExitedSnapsLocked(now)
+			if entry, ok := w.exitedSnaps[req.SessionID]; ok {
+				cp := entry.snap
+				tombstone = &cp
+			}
+		}
 		w.mu.Unlock()
 		if sess == nil {
+			if tombstone != nil {
+				return map[string]any{"snapshot": *tombstone}, nil
+			}
 			return nil, errors.New("terminal session not found")
 		}
 		if req.Data != "" {
@@ -657,8 +788,20 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 		}
 		w.mu.Lock()
 		sess := w.sessionsByHandle[req.SessionID]
+		var tombstone *vtSnapshotPayload
+		if sess == nil && w.exitedSnaps != nil {
+			now := time.Now()
+			w.pruneExitedSnapsLocked(now)
+			if entry, ok := w.exitedSnaps[req.SessionID]; ok {
+				cp := entry.snap
+				tombstone = &cp
+			}
+		}
 		w.mu.Unlock()
 		if sess == nil {
+			if tombstone != nil {
+				return map[string]any{"snapshot": *tombstone}, nil
+			}
 			return nil, errors.New("terminal session not found")
 		}
 		sess.mu.Lock()
@@ -747,8 +890,20 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 		}
 		w.mu.Lock()
 		sess := w.sessionsByHandle[req.SessionID]
+		var tombstone *vtSnapshotPayload
+		if sess == nil && w.exitedSnaps != nil {
+			now := time.Now()
+			w.pruneExitedSnapsLocked(now)
+			if entry, ok := w.exitedSnaps[req.SessionID]; ok {
+				cp := entry.snap
+				tombstone = &cp
+			}
+		}
 		w.mu.Unlock()
 		if sess == nil {
+			if tombstone != nil {
+				return map[string]any{"snapshot": *tombstone}, nil
+			}
 			return nil, errors.New("terminal session not found")
 		}
 		rows := req.ScrollbackRows

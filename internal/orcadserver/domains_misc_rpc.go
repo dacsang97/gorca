@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/andybalholm/brotli"
@@ -2769,12 +2770,8 @@ func (s *runtimeServer) dispatchMobileWebBundle(req localrpc.Request) (any, *orc
 					return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
 				}
 			} else if errors.Is(oErr, os.ErrNotExist) && asset.BrotliByteLength != nil {
-				brBytes, rErr := root.ReadFile(filepath.FromSlash(asset.Path + ".br"))
-				if rErr != nil || len(brBytes) != *asset.BrotliByteLength {
-					return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
-				}
-				inflated, iErr := io.ReadAll(io.LimitReader(brotli.NewReader(bytes.NewReader(brBytes)), int64(asset.ByteLength)+1))
-				if iErr != nil || len(inflated) != asset.ByteLength {
+				inflated, ok := readCachedMobileWebBrotliAsset(root, parsed.BuildID, asset.Path, *asset.BrotliByteLength, asset.ByteLength)
+				if !ok {
 					return nil, rpcError("invalid_argument", "mobile_web_bundle_asset_changed"), true
 				}
 				end := min(p.Offset+mobileWebBundleWindowBytes, len(inflated))
@@ -2802,6 +2799,67 @@ func (s *runtimeServer) dispatchMobileWebBundle(req localrpc.Request) (any, *orc
 		return out, nil, true
 	}
 	return nil, rpcError("invalid_argument", "mobile_web_bundle_unavailable"), true
+}
+
+const (
+	mobileWebBrotliCacheTTL      = 30 * time.Second
+	mobileWebBrotliCacheMaxBytes = 16 * 1024 * 1024
+)
+
+type cachedBrotliAsset struct {
+	data      []byte
+	expiresAt time.Time
+}
+
+var (
+	mobileWebBrotliMu    sync.Mutex
+	mobileWebBrotliCache = make(map[string]cachedBrotliAsset)
+	mobileWebBrotliBytes int
+)
+
+func readCachedMobileWebBrotliAsset(root *os.Root, buildID, assetPath string, wantBrLen, wantInflatedLen int) ([]byte, bool) {
+	key := buildID + "\x00" + assetPath
+	now := time.Now()
+	mobileWebBrotliMu.Lock()
+	if entry, ok := mobileWebBrotliCache[key]; ok {
+		if now.Before(entry.expiresAt) && len(entry.data) == wantInflatedLen {
+			mobileWebBrotliMu.Unlock()
+			return entry.data, true
+		}
+		mobileWebBrotliBytes -= len(entry.data)
+		delete(mobileWebBrotliCache, key)
+	}
+	mobileWebBrotliMu.Unlock()
+
+	brBytes, rErr := root.ReadFile(filepath.FromSlash(assetPath + ".br"))
+	if rErr != nil || len(brBytes) != wantBrLen {
+		return nil, false
+	}
+	inflated, iErr := io.ReadAll(io.LimitReader(brotli.NewReader(bytes.NewReader(brBytes)), int64(wantInflatedLen)+1))
+	if iErr != nil || len(inflated) != wantInflatedLen {
+		return nil, false
+	}
+
+	if len(inflated) <= mobileWebBrotliCacheMaxBytes {
+		mobileWebBrotliMu.Lock()
+		for k, e := range mobileWebBrotliCache {
+			if !now.Before(e.expiresAt) {
+				mobileWebBrotliBytes -= len(e.data)
+				delete(mobileWebBrotliCache, k)
+			}
+		}
+		if mobileWebBrotliBytes+len(inflated) > mobileWebBrotliCacheMaxBytes {
+			clear(mobileWebBrotliCache)
+			mobileWebBrotliBytes = 0
+		}
+		mobileWebBrotliCache[key] = cachedBrotliAsset{
+			data:      inflated,
+			expiresAt: now.Add(mobileWebBrotliCacheTTL),
+		}
+		mobileWebBrotliBytes += len(inflated)
+		mobileWebBrotliMu.Unlock()
+	}
+	return inflated, true
 }
 
 // ---------- Remaining AgentSession, AIVault & Orchestration Sub-methods ----------

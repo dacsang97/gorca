@@ -11,7 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 )
@@ -328,6 +328,10 @@ func (c *WSClient) dialAndStart(ctx context.Context) error {
 func (c *WSClient) writerLoop(ctx context.Context, conn *websocket.Conn, sess *ClientE2EEV2Session, writeCh <-chan wsWriteItem) {
 	pingTicker := time.NewTicker(wsHeartbeatPeriod)
 	defer pingTicker.Stop()
+	var (
+		sealDst     []byte
+		sealScratch []byte
+	)
 	for {
 		select {
 		case <-ctx.Done():
@@ -344,8 +348,11 @@ func (c *WSClient) writerLoop(ctx context.Context, conn *websocket.Conn, sess *C
 			var err error
 			if item.isBinary {
 				var sealed []byte
-				sealed, err = sess.SealBinary(item.binary)
+				sealed, sealScratch, err = sess.SealBinaryInto(sealDst, sealScratch, item.binary)
 				if err == nil {
+					if cap(sealed) > cap(sealDst) {
+						sealDst = sealed
+					}
 					err = conn.Write(ctx, websocket.MessageBinary, sealed)
 				}
 			} else {
@@ -367,7 +374,10 @@ func (c *WSClient) writerLoop(ctx context.Context, conn *websocket.Conn, sess *C
 }
 
 func (c *WSClient) readerLoop(ctx context.Context, conn *websocket.Conn, sess *ClientE2EEV2Session, epoch uint64) {
-	var readErr error
+	var (
+		readErr     error
+		openScratch []byte
+	)
 	for {
 		msgType, data, err := conn.Read(ctx)
 		if err != nil {
@@ -375,7 +385,8 @@ func (c *WSClient) readerLoop(ctx context.Context, conn *websocket.Conn, sess *C
 			break
 		}
 		if msgType == websocket.MessageBinary {
-			pt, err := sess.OpenBinary(data)
+			var pt []byte
+			pt, openScratch, err = sess.OpenBinaryWithScratch(openScratch, data)
 			if err != nil {
 				readErr = err
 				break
@@ -784,7 +795,7 @@ func (c *WSClient) fetchStagedReply(ctx context.Context, expectedID string, errD
 		}, &part); err != nil {
 			return Response{}, err
 		}
-		partUnits := len(utf16.Encode([]rune(part.Text)))
+		partUnits := utf16CodeUnitLen(part.Text)
 		if partUnits == 0 || offset+partUnits > meta.Length {
 			return Response{}, errors.New("orcarpc/ws: invalid staged reply part length")
 		}
@@ -796,4 +807,23 @@ func (c *WSClient) fetchStagedReply(ctx context.Context, expectedID string, errD
 		return Response{}, errors.New("orcarpc/ws: invalid reassembled staged reply envelope")
 	}
 	return env, nil
+}
+
+func utf16CodeUnitLen(s string) int {
+	units := 0
+	for i := 0; i < len(s); {
+		if s[i] < utf8.RuneSelf {
+			units++
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if r > 0xFFFF {
+			units += 2
+		} else {
+			units++
+		}
+		i += sz
+	}
+	return units
 }

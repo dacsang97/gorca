@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,16 +21,18 @@ import (
 )
 
 const (
-	maxFrameBytes = 16 * 1024 * 1024
-	binaryFraming = "binary-v1"
+	maxFrameBytes   = 16 * 1024 * 1024
+	binaryFraming   = "binary-v1"
+	binaryFramingV2 = "binary-v2"
 )
 
-// StreamKind identifies a binary-v1 frame body.
+// StreamKind identifies a binary stream frame body.
 type StreamKind uint8
 
 const (
-	StreamEventFrame StreamKind = 1
-	StreamDataFrame  StreamKind = 2
+	StreamEventFrame  StreamKind = 1
+	StreamDataFrame   StreamKind = 2
+	StreamDataV2Frame StreamKind = 3
 )
 
 // StreamEvent is the common metadata carried by both binary-v1 frame kinds.
@@ -43,8 +46,10 @@ type StreamEvent struct {
 
 // StreamFrame is emitted by Events. Data is populated only for StreamDataFrame
 // and is owned by the frame, so callers may retain it without copying.
+// Seq is populated directly for binary-v2 data frames (0 when legacy binary-v1 JSON metadata carries seq).
 type StreamFrame struct {
 	Kind  StreamKind
+	Seq   uint64
 	Event StreamEvent
 	Data  []byte
 }
@@ -76,9 +81,9 @@ type Client struct {
 	streamErr   error
 }
 
-// Dial authenticates a paired protocol-v68 (falling back to v67 for legacy 0.1.0 hosts) control and binary-v1 stream connection to endpoint.
+// Dial authenticates a paired protocol-v68 (falling back to v67 for legacy 0.1.0 hosts) control and binary-v2/v1 stream connection to endpoint.
 func Dial(ctx context.Context, endpoint, token string) (*Client, error) {
-	c, err := DialOptions(ctx, endpoint, token, protocolVersion, binaryFraming, orcad.PeerExpectation{})
+	c, err := DialOptions(ctx, endpoint, token, protocolVersion, binaryFramingV2, orcad.PeerExpectation{})
 	if err != nil && strings.Contains(err.Error(), "Protocol version mismatch") {
 		return DialOptions(ctx, endpoint, token, 67, binaryFraming, orcad.PeerExpectation{})
 	}
@@ -102,7 +107,7 @@ func DialOptions(ctx context.Context, endpoint, token string, wireVersion int, s
 	if err != nil {
 		return nil, fmt.Errorf("dial PTY control endpoint: %w", err)
 	}
-	identity, err := exchangeHello(ctx, control, wireVersion, token, clientID, "control", "")
+	identity, _, err := exchangeHello(ctx, control, wireVersion, token, clientID, "control", "")
 	if err != nil {
 		_ = control.Close()
 		return nil, fmt.Errorf("authenticate PTY control endpoint: %w", err)
@@ -120,11 +125,36 @@ func DialOptions(ctx context.Context, endpoint, token string, wireVersion int, s
 		_ = control.Close()
 		return nil, fmt.Errorf("dial PTY stream endpoint: %w", err)
 	}
-	streamIdentity, err := exchangeHello(ctx, stream, wireVersion, token, clientID, "stream", streamFraming)
+	streamIdentity, acceptedFraming, err := exchangeHello(ctx, stream, wireVersion, token, clientID, "stream", streamFraming)
 	if err != nil {
 		_ = stream.Close()
 		_ = control.Close()
 		return nil, fmt.Errorf("authenticate PTY stream endpoint: %w", err)
+	}
+	if streamFraming == binaryFramingV2 && acceptedFraming == "" {
+		// Pre-upgrade v0.2.0 daemon workers decline unknown streamFraming with "" and sink
+		// that socket into io.Copy(io.Discard). Close the dead stream socket and redial binary-v1.
+		_ = stream.Close()
+		stream, err = dialEndpoint(ctx, endpoint, streamPeer)
+		if err != nil {
+			_ = control.Close()
+			return nil, fmt.Errorf("redial PTY binary-v1 stream endpoint: %w", err)
+		}
+		streamIdentity, acceptedFraming, err = exchangeHello(ctx, stream, wireVersion, token, clientID, "stream", binaryFraming)
+		if err != nil {
+			_ = stream.Close()
+			_ = control.Close()
+			return nil, fmt.Errorf("authenticate PTY binary-v1 stream endpoint: %w", err)
+		}
+		if acceptedFraming != binaryFraming {
+			_ = stream.Close()
+			_ = control.Close()
+			return nil, fmt.Errorf("daemon declined %s stream framing", binaryFraming)
+		}
+	} else if streamFraming != "" && acceptedFraming != streamFraming {
+		_ = stream.Close()
+		_ = control.Close()
+		return nil, fmt.Errorf("daemon declined %s stream framing", streamFraming)
 	}
 	if !streamIdentity.SameInstance(identity) {
 		_ = stream.Close()
@@ -139,7 +169,7 @@ func DialOptions(ctx context.Context, endpoint, token string, wireVersion int, s
 		wireVersion: wireVersion,
 		done:        make(chan struct{}), events: make(chan StreamFrame, 512),
 	}
-	if streamFraming == binaryFraming {
+	if acceptedFraming == binaryFraming || acceptedFraming == binaryFramingV2 {
 		go c.readStream()
 	} else {
 		go c.drainTextStream()
@@ -284,6 +314,27 @@ func readBinaryFrame(reader io.Reader) (StreamFrame, error) {
 			return StreamFrame{}, errors.New("PTY data frame metadata length exceeds frame")
 		}
 		metadata, data = body[2:2+metaLen], body[2+metaLen:]
+	case StreamDataV2Frame:
+		if len(body) < 10 {
+			return StreamFrame{}, errors.New("PTY binary-v2 data frame is truncated")
+		}
+		seq := binary.BigEndian.Uint64(body[0:8])
+		handleLen := int(binary.BigEndian.Uint16(body[8:10]))
+		if 10+handleLen > len(body) {
+			return StreamFrame{}, errors.New("PTY binary-v2 handle length exceeds frame")
+		}
+		handle := string(body[10 : 10+handleLen])
+		rawData := body[10+handleLen:]
+		return StreamFrame{
+			Kind: StreamDataFrame,
+			Seq:  seq,
+			Event: StreamEvent{
+				Type:      "event",
+				Event:     "data",
+				SessionID: handle,
+			},
+			Data: rawData,
+		}, nil
 	default:
 		return StreamFrame{}, fmt.Errorf("unknown PTY stream frame kind %d", kind)
 	}
@@ -294,9 +345,9 @@ func readBinaryFrame(reader io.Reader) (StreamFrame, error) {
 	return StreamFrame{Kind: kind, Event: event, Data: data}, nil
 }
 
-func exchangeHello(ctx context.Context, conn net.Conn, wireVersion int, token, clientID, role, framing string) (Identity, error) {
+func exchangeHello(ctx context.Context, conn net.Conn, wireVersion int, token, clientID, role, framing string) (Identity, string, error) {
 	if err := setContextDeadline(conn, ctx); err != nil {
-		return Identity{}, err
+		return Identity{}, "", err
 	}
 	defer conn.SetDeadline(time.Time{})
 	hello := struct {
@@ -308,7 +359,7 @@ func exchangeHello(ctx context.Context, conn net.Conn, wireVersion int, token, c
 		StreamFraming string `json:"streamFraming,omitempty"`
 	}{"hello", wireVersion, token, clientID, role, framing}
 	if err := json.NewEncoder(conn).Encode(hello); err != nil {
-		return Identity{}, err
+		return Identity{}, "", err
 	}
 	scanner := bufio.NewScanner(conn)
 	scanner.Buffer(make([]byte, 4096), controlLineLimit)
@@ -320,21 +371,18 @@ func exchangeHello(ctx context.Context, conn net.Conn, wireVersion int, token, c
 		StreamFraming string   `json:"streamFraming"`
 	}
 	if err := readControlReply(scanner, &response); err != nil {
-		return Identity{}, err
+		return Identity{}, "", err
 	}
 	if response.Type != "hello" || !response.OK {
 		if response.Error == "" {
 			response.Error = "invalid hello response"
 		}
-		return Identity{}, errors.New(response.Error)
+		return Identity{}, "", errors.New(response.Error)
 	}
 	if response.Identity.PID <= 0 || response.Identity.StartedAtMS <= 0 || response.Identity.LaunchNonce == "" {
-		return Identity{}, errors.New("hello response omitted daemon identity")
+		return Identity{}, "", errors.New("hello response omitted daemon identity")
 	}
-	if role == "stream" && framing != "" && response.StreamFraming != framing {
-		return Identity{}, fmt.Errorf("daemon declined %s stream framing", framing)
-	}
-	return response.Identity, nil
+	return response.Identity, response.StreamFraming, nil
 }
 
 func setContextDeadline(conn net.Conn, ctx context.Context) error {

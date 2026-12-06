@@ -38,6 +38,12 @@ var shallowGitMetadataInclude = []string{
 	"config",
 	"config.worktree",
 	"logs/HEAD",
+	"MERGE_HEAD",
+	"CHERRY_PICK_HEAD",
+	"REVERT_HEAD",
+	"rebase-merge",
+	"rebase-apply",
+	"worktrees",
 }
 
 type watchLease struct {
@@ -50,6 +56,40 @@ type fileWatches struct {
 	binary string
 	mu     sync.Mutex
 	active map[string]watchLease
+	shared *watcher.SharedSidecar
+}
+
+func (w *fileWatches) Close() error {
+	if w == nil {
+		return nil
+	}
+	w.mu.Lock()
+	shared := w.shared
+	w.shared = nil
+	leases := make([]watchLease, 0, len(w.active))
+	for k, l := range w.active {
+		leases = append(leases, l)
+		delete(w.active, k)
+	}
+	w.mu.Unlock()
+	for _, l := range leases {
+		if l.cancel != nil {
+			l.cancel()
+		}
+	}
+	if shared != nil {
+		return shared.Close()
+	}
+	return nil
+}
+
+func (w *fileWatches) ensureShared() *watcher.SharedSidecar {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.shared == nil {
+		w.shared = watcher.NewSharedSidecar(w.binary)
+	}
+	return w.shared
 }
 
 type fsWatchEvent struct {
@@ -191,12 +231,13 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 
 	go func() {
 		defer release()
+		shared := w.ensureShared()
 		wsFilter := watcher.Filter{
 			Ignore:                   defaultWatcherIgnoreDirs,
 			IncludeDirectoryMetadata: true,
 			MaxEventsPerBatch:        200,
 		}
-		native, err := watcher.Open(watchCtx, w.binary, watchRoot, wsFilter)
+		native, err := shared.Subscribe(watchCtx, watchRoot, wsFilter)
 		if err != nil {
 			if watchCtx.Err() == nil {
 				_ = send(watchCtx, nil, false, rpcError("runtime_error", "Could not start Rust file watcher"))
@@ -213,79 +254,24 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 		mergedBatches := make(chan []watcher.Event, 128)
 		var subWG sync.WaitGroup
 
-		// Supervise a target directory with automatic crash recovery + overflow emission while watchRoot exists.
-		runSupervisedWatch := func(initial *watcher.Watcher, dir string, filter watcher.Filter, isPrimary bool) {
+		forwardSub := func(sub *watcher.Subscription) {
 			defer subWG.Done()
-			cur := initial
-			for {
-				if cur == nil {
-					if watchCtx.Err() != nil {
-						return
-					}
-					if st, statErr := os.Stat(dir); statErr != nil || !st.IsDir() {
-						if isPrimary {
-							cancel()
-						}
-						return
-					}
-					reopened, openErr := watcher.Open(watchCtx, w.binary, dir, filter)
-					if openErr != nil {
-						if watchCtx.Err() != nil {
-							return
-						}
-						select {
-						case <-watchCtx.Done():
-							return
-						case <-time.After(250 * time.Millisecond):
-							continue
-						}
-					}
-					cur = reopened
-					select {
-					case mergedBatches <- []watcher.Event{{Kind: watcher.EventOverflow, Path: watchRoot}}:
-					case <-watchCtx.Done():
-						_ = cur.Close()
-						return
-					}
-				}
-
-				crashed := false
-				for batch := range cur.Batches() {
-					for _, ev := range batch {
-						if ev.Err != nil {
-							crashed = true
-							break
-						}
-					}
-					if crashed {
-						break
-					}
-					select {
-					case mergedBatches <- batch:
-					case <-watchCtx.Done():
-						_ = cur.Close()
-						return
-					}
-				}
-				_ = cur.Close()
-				cur = nil
-				if watchCtx.Err() != nil {
+			if sub == nil {
+				return
+			}
+			defer sub.Close()
+			for batch := range sub.Batches() {
+				bumpGitWatchGeneration()
+				select {
+				case mergedBatches <- batch:
+				case <-watchCtx.Done():
 					return
-				}
-				if !crashed {
-					// Clean EOF without context cancellation only happens on unexpected sidecar termination.
-					if st, statErr := os.Stat(dir); statErr != nil || !st.IsDir() {
-						if isPrimary {
-							cancel()
-						}
-						return
-					}
 				}
 			}
 		}
 
 		subWG.Add(1)
-		go runSupervisedWatch(native, watchRoot, wsFilter, true)
+		go forwardSub(native)
 
 		gitFilter := watcher.Filter{
 			Mode:                     "shallow",
@@ -294,9 +280,10 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 			MaxEventsPerBatch:        64,
 		}
 		for _, gitDir := range resolveGitWatchDirs(watchRoot) {
-			gitWatcher, _ := watcher.Open(watchCtx, w.binary, gitDir, gitFilter)
-			subWG.Add(1)
-			go runSupervisedWatch(gitWatcher, gitDir, gitFilter, false)
+			if gitSub, gErr := shared.Subscribe(watchCtx, gitDir, gitFilter); gErr == nil {
+				subWG.Add(1)
+				go forwardSub(gitSub)
+			}
 		}
 
 		go func() {

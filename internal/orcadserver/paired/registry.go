@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -40,6 +41,7 @@ type Principal struct {
 	CredentialKind     string   // "" (bearer) | "device-key"
 	CredentialRevision int64
 	Token              string
+	TokenHash          string
 	TranscriptHash     [32]byte
 	Transport          string // "direct" | "relay"
 	SourceClass        string // "loopback" | "private" | "tailnet" | "public"
@@ -127,20 +129,31 @@ type CreateOfferRequest struct {
 	CreatedByDeviceID   string
 }
 
+const diskCheckInterval = time.Second
+
+func clipStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	cp := slices.Clone(in)
+	return cp[:len(cp):len(cp)]
+}
+
 // DeviceRegistry manages `orca-devices.json`, live reload on external disk changes, per-frame revalidation,
 // and immediate connection/stream teardown on revocation.
 type DeviceRegistry struct {
 	root string
 	path string
 
-	mu            sync.Mutex
-	devices       []DeviceEntry
-	sessionTokens map[string]string // in-memory plaintext tokens for unscanned offers (`lastSeenAt == 0`)
-	doubtful      bool
-	lastModUnix   int64
-	lastSize      int64
-	conns         map[string]map[*Connection]struct{}
-	onMutated     func(kind string)
+	mu               sync.RWMutex
+	devices          []DeviceEntry
+	sessionTokens    map[string]string // in-memory plaintext tokens for unscanned offers (`lastSeenAt == 0`)
+	doubtful         bool
+	lastModUnix      int64
+	lastSize         int64
+	lastStatUnixNano atomic.Int64
+	conns            map[string]map[*Connection]struct{}
+	onMutated        func(kind string)
 }
 
 // SetMutationObserver registers an observer invoked after security-relevant device credential/revoke mutations.
@@ -289,10 +302,13 @@ func (r *DeviceRegistry) parseFromDiskLocked(st os.FileInfo, dropEphemeral bool)
 	if droppedCorrupt {
 		r.doubtful = true
 		r.quarantineCorruptFileLocked(raw)
+	} else {
+		r.doubtful = false
 	}
 	r.devices = parsed
 	r.lastModUnix = st.ModTime().UnixNano()
 	r.lastSize = st.Size()
+	r.lastStatUnixNano.Store(time.Now().UnixNano())
 	if changedEphemeral && !droppedCorrupt {
 		_ = r.saveLocked()
 	}
@@ -305,11 +321,10 @@ func (r *DeviceRegistry) quarantineCorruptFileLocked(raw []byte) {
 }
 
 func (r *DeviceRegistry) reloadIfChangedLocked() {
+	r.lastStatUnixNano.Store(time.Now().UnixNano())
 	st, err := os.Stat(r.path)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			r.doubtful = true
-		}
+		r.doubtful = true
 		return
 	}
 	if st.ModTime().UnixNano() == r.lastModUnix && st.Size() == r.lastSize {
@@ -450,6 +465,7 @@ func (r *DeviceRegistry) saveLocked() error {
 	if st, sErr := os.Stat(r.path); sErr == nil {
 		r.lastModUnix = st.ModTime().UnixNano()
 		r.lastSize = st.Size()
+		r.lastStatUnixNano.Store(time.Now().UnixNano())
 	}
 	return nil
 }
@@ -688,14 +704,15 @@ func (r *DeviceRegistry) AuthenticateBearer(
 		DeviceID:           d.DeviceID,
 		Name:               d.Name,
 		Scope:              d.Scope,
-		Grants:             slices.Clone(d.Grants),
+		Grants:             clipStrings(d.Grants),
 		CredentialKind:     "",
 		CredentialRevision: max(d.CredentialRevision, 1),
 		Token:              token,
+		TokenHash:          hashPairingToken(token),
 		TranscriptHash:     transcriptHash,
 		Transport:          transport,
 		SourceClass:        sourceClass,
-		ClientCapabilities: slices.Clone(caps),
+		ClientCapabilities: clipStrings(caps),
 		Delegated:          d.ParentDeviceID != "",
 	}, AuthOK
 }
@@ -784,23 +801,32 @@ func (r *DeviceRegistry) AuthenticateDeviceKey(
 		DeviceID:           d.DeviceID,
 		Name:               d.Name,
 		Scope:              d.Scope,
-		Grants:             slices.Clone(d.Grants),
+		Grants:             clipStrings(d.Grants),
 		CredentialKind:     "device-key",
 		CredentialRevision: max(d.CredentialRevision, 1),
 		TranscriptHash:     transcriptHash,
 		Transport:          transport,
 		SourceClass:        sourceClass,
-		ClientCapabilities: slices.Clone(caps),
+		ClientCapabilities: clipStrings(caps),
 		Delegated:          d.ParentDeviceID != "",
 	}, AuthOK
 }
 
-// RevalidatePrincipal rechecks `(deviceId, credentialKind, credentialRevision, token, parentDeviceId)`
-// against `orca-devices.json` (adopting external disk edits) BEFORE dispatching any text or binary frame.
+// RevalidatePrincipal rechecks `(deviceId, credentialKind, credentialRevision, tokenHash, parentDeviceId)`
+// against `orca-devices.json` (checking external disk edits at most once per second) BEFORE dispatching any frame.
 func (r *DeviceRegistry) RevalidatePrincipal(p Principal) bool {
 	if r == nil || p.DeviceID == "" {
 		return false
 	}
+	now := time.Now().UnixNano()
+	r.mu.RLock()
+	if !r.doubtful && now-r.lastStatUnixNano.Load() < int64(diskCheckInterval) {
+		ok := r.revalidateLocked(p)
+		r.mu.RUnlock()
+		return ok
+	}
+	r.mu.RUnlock()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reloadIfChangedLocked()
@@ -808,6 +834,9 @@ func (r *DeviceRegistry) RevalidatePrincipal(p Principal) bool {
 }
 
 func (r *DeviceRegistry) revalidateLocked(p Principal) bool {
+	if r.doubtful {
+		return false
+	}
 	for i := range r.devices {
 		d := &r.devices[i]
 		if d.DeviceID != p.DeviceID {
@@ -820,7 +849,18 @@ func (r *DeviceRegistry) revalidateLocked(p Principal) bool {
 			return false
 		}
 		if p.CredentialKind == "" {
-			if !matchesDeviceToken(*d, p.Token) && !matchesExchangeToken(*d, p.Token) {
+			candHash := p.TokenHash
+			if candHash == "" && p.Token != "" {
+				candHash = hashPairingToken(p.Token)
+			}
+			if len(candHash) != 64 {
+				return false
+			}
+			devHash := deviceTokenHashOf(*d)
+			exHash := exchangeTokenHashOf(*d)
+			matchedDev := len(devHash) == 64 && subtle.ConstantTimeCompare([]byte(devHash), []byte(candHash)) == 1
+			matchedEx := len(exHash) == 64 && subtle.ConstantTimeCompare([]byte(exHash), []byte(candHash)) == 1
+			if !matchedDev && !matchedEx {
 				return false
 			}
 		} else if d.DevicePublicKeyB64 == "" {

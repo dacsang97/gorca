@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -273,29 +274,64 @@ func (c catalog) dispatchFileSearchPaths(ctx context.Context, req localrpc.Reque
 	}
 	defer root.Close()
 
-	needle := strings.ToLower(strings.TrimSpace(p.Query))
+	needle := strings.TrimSpace(p.Query)
 	type matchRow struct {
 		RelativePath string `json:"relativePath"`
 	}
-	var matches []matchRow
-	_ = fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return nil
-		}
-		if ctx.Err() != nil || len(matches) >= p.Limit {
-			return fs.SkipAll
-		}
-		if d.IsDir() {
-			if slices.Contains(defaultWatcherIgnoreDirs, d.Name()) {
-				return fs.SkipDir
+	type scoredMatch struct {
+		rel   string
+		score float64
+	}
+	var candidates []string
+	if rgPaths, ok := listWorkspacePathsRG(ctx, tree.Path, root, false, 20000); ok {
+		candidates = rgPaths
+	} else {
+		_ = fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || relPath == "." {
+				return nil
 			}
+			if ctx.Err() != nil || len(candidates) >= 20000 {
+				return fs.SkipAll
+			}
+			if d.IsDir() {
+				if slices.Contains(defaultWatcherIgnoreDirs, d.Name()) {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			candidates = append(candidates, relPath)
 			return nil
+		})
+	}
+
+	var scored []scoredMatch
+	for _, relPath := range candidates {
+		if needle == "" {
+			scored = append(scored, scoredMatch{rel: relPath})
+			if len(scored) >= p.Limit {
+				break
+			}
+			continue
 		}
-		if needle == "" || strings.Contains(strings.ToLower(relPath), needle) {
-			matches = append(matches, matchRow{RelativePath: relPath})
+		if sc, ok := fuzzyScorePath(relPath, needle); ok {
+			scored = append(scored, scoredMatch{rel: relPath, score: sc})
 		}
-		return nil
-	})
+	}
+	if needle != "" && len(scored) > 1 {
+		sort.Slice(scored, func(i, j int) bool {
+			if scored[i].score != scored[j].score {
+				return scored[i].score > scored[j].score
+			}
+			return scored[i].rel < scored[j].rel
+		})
+	}
+	if len(scored) > p.Limit {
+		scored = scored[:p.Limit]
+	}
+	matches := make([]matchRow, len(scored))
+	for i, s := range scored {
+		matches[i] = matchRow{RelativePath: s.rel}
+	}
 	return map[string]any{"files": matches}, nil
 }
 

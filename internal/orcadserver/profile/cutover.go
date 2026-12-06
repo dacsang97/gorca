@@ -271,6 +271,21 @@ func ReadCutoverJournal(candidateRoot string) (*CutoverJournal, error) {
 	return &j, nil
 }
 
+type cutoverJournalCacheEntry struct {
+	txID       string
+	modNano    int64
+	recordedWS bool
+}
+
+var cutoverJournalCache = make(map[string]cutoverJournalCacheEntry)
+
+func canonicalJournalRoot(candidateRoot string) string {
+	if abs, err := filepath.Abs(candidateRoot); err == nil {
+		return abs
+	}
+	return filepath.Clean(candidateRoot)
+}
+
 func writeCutoverJournal(candidateRoot string, j *CutoverJournal) error {
 	j.SchemaVersion = 1
 	j.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -278,7 +293,25 @@ func writeCutoverJournal(candidateRoot string, j *CutoverJournal) error {
 	if err != nil {
 		return err
 	}
-	return orcad.WritePrivateFileAtomic(filepath.Join(candidateRoot, CutoverJournalFileName), b)
+	path := filepath.Join(candidateRoot, CutoverJournalFileName)
+	if err := orcad.WritePrivateFileAtomic(path, b); err != nil {
+		return err
+	}
+	key := canonicalJournalRoot(candidateRoot)
+	var modNano int64
+	if st, sErr := os.Stat(path); sErr == nil {
+		modNano = st.ModTime().UnixNano()
+	}
+	if j.State == "committed" && j.PostActivationMutations > 0 && slices.Contains(j.MutationKinds, "workspace_mutated") {
+		cutoverJournalCache[key] = cutoverJournalCacheEntry{
+			txID:       j.TransactionID,
+			modNano:    modNano,
+			recordedWS: true,
+		}
+	} else {
+		delete(cutoverJournalCache, key)
+	}
+	return nil
 }
 
 // RecordPostCutoverMutation records any post-activation mutation (workspace edit, device revoke, grant change,
@@ -291,8 +324,32 @@ func RecordPostCutoverMutation(candidateRoot, kind string) {
 	journalMu.Lock()
 	defer journalMu.Unlock()
 
+	key := canonicalJournalRoot(candidateRoot)
+	if kind == "workspace_mutated" {
+		if entry, ok := cutoverJournalCache[key]; ok && entry.recordedWS {
+			path := filepath.Join(candidateRoot, CutoverJournalFileName)
+			if st, err := os.Stat(path); err == nil && st.ModTime().UnixNano() == entry.modNano {
+				return
+			}
+			delete(cutoverJournalCache, key)
+		}
+	}
+
 	j, err := ReadCutoverJournal(candidateRoot)
 	if err != nil || j.State != "committed" {
+		delete(cutoverJournalCache, key)
+		return
+	}
+	if kind == "workspace_mutated" && j.PostActivationMutations > 0 && slices.Contains(j.MutationKinds, "workspace_mutated") {
+		var modNano int64
+		if st, sErr := os.Stat(filepath.Join(candidateRoot, CutoverJournalFileName)); sErr == nil {
+			modNano = st.ModTime().UnixNano()
+		}
+		cutoverJournalCache[key] = cutoverJournalCacheEntry{
+			txID:       j.TransactionID,
+			modNano:    modNano,
+			recordedWS: true,
+		}
 		return
 	}
 	j.PostActivationMutations++

@@ -132,6 +132,7 @@ func renderChatItem(c *ui.Context, s *SessionState, item *ChatItem, cb Callbacks
 					ui.Text(c, item.ToolOutput).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 				}
 				if item.DiffOld != "" || item.DiffNew != "" {
+					largeDiff := strings.Count(item.DiffOld, "\n")+strings.Count(item.DiffNew, "\n") > 80
 					if item.DiffState == nil {
 						oldBuf := editor.NewBuffer(item.DiffOld)
 						newBuf := editor.NewBuffer(item.DiffNew)
@@ -143,11 +144,19 @@ func renderChatItem(c *ui.Context, s *SessionState, item *ChatItem, cb Callbacks
 							Old:        oldBuf,
 							New:        newBuf,
 							Layout:     editor.DiffUnified,
-							FitContent: true,
+							FitContent: !largeDiff,
 						}
 					}
-					ui.Column(c).FillWidth().Radius(theme.RadiusSM).Border(1, p.BorderSubtle).Clip().Children(func() {
-						editor.DiffView(c, item.DiffState).FillWidth()
+					diffBox := ui.Column(c).FillWidth().Radius(theme.RadiusSM).Border(1, p.BorderSubtle).Clip()
+					if largeDiff {
+						diffBox.Height(360)
+					}
+					diffBox.Children(func() {
+						if largeDiff {
+							editor.DiffView(c, item.DiffState).Fill()
+						} else {
+							editor.DiffView(c, item.DiffState).FillWidth()
+						}
 					})
 				}
 			})

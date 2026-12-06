@@ -15,6 +15,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
@@ -124,9 +125,15 @@ func (c catalog) dispatchTabsCtx(ctx context.Context, req localrpc.Request) (any
 			}
 		}
 		keys := c.savedTabWorktrees()
+		var preloaded *ptyhost.ListResult
+		if c.server != nil && c.server.terminal.hasLiveHost() {
+			if sessions, err := c.server.terminal.listSessions(ctx); err == nil {
+				preloaded = &sessions
+			}
+		}
 		snapshots := make([]orcarpc.SessionTabsSnapshot, 0, len(keys))
 		for _, key := range keys {
-			snapshots = append(snapshots, c.savedTabsSnapshot(key))
+			snapshots = append(snapshots, c.savedTabsSnapshotWithLive(key, preloaded))
 		}
 		return map[string]any{"snapshots": snapshots}, nil
 
@@ -317,6 +324,10 @@ func mergeLocalWorkspaceSession(ws profile.Workspace) profile.WorkspaceSession {
 }
 
 func (c catalog) savedTabsSnapshot(worktree string) orcarpc.SessionTabsSnapshot {
+	return c.savedTabsSnapshotWithLive(worktree, nil)
+}
+
+func (c catalog) savedTabsSnapshotWithLive(worktree string, preloaded *ptyhost.ListResult) orcarpc.SessionTabsSnapshot {
 	if c.server != nil {
 		c.server.tabLifecycleMu.RLock()
 		defer c.server.tabLifecycleMu.RUnlock()
@@ -448,7 +459,7 @@ func (c catalog) savedTabsSnapshot(worktree string) orcarpc.SessionTabsSnapshot 
 			snapVer = v
 		}
 	}
-	items, groups, activeGroup, activeTab, activeType = c.attachLiveSurfacesToSnapshot(worktree, items, groups, activeGroup, activeTab, activeType, paneLayouts)
+	items, groups, activeGroup, activeTab, activeType = c.attachLiveSurfacesToSnapshot(worktree, items, groups, activeGroup, activeTab, activeType, paneLayouts, preloaded)
 
 	if c.server != nil {
 		allItems := make(map[string]orcarpc.SessionTabItem, len(items))
@@ -519,6 +530,7 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 	groups []orcarpc.SessionTabGroup,
 	activeGroup, activeTab, activeType string,
 	paneLayouts map[string]profile.SessionTerminalLayout,
+	preloaded *ptyhost.ListResult,
 ) ([]orcarpc.SessionTabItem, []orcarpc.SessionTabGroup, string, string, string) {
 	if c.server == nil && len(paneLayouts) == 0 {
 		return items, groups, activeGroup, activeTab, activeType
@@ -531,7 +543,14 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 	var liveTerms []liveTermWithAgent
 	liveInventoryKnown := false
 	if c.server != nil && c.server.terminal.hasLiveHost() {
-		if sessions, err := c.server.terminal.listSessions(context.Background()); err == nil {
+		var sessions ptyhost.ListResult
+		var err error
+		if preloaded != nil {
+			sessions = *preloaded
+		} else {
+			sessions, err = c.server.terminal.listSessions(context.Background())
+		}
+		if err == nil {
 			liveInventoryKnown = true
 			for _, sess := range sessions.Sessions {
 				if !sess.IsAlive {
@@ -1030,6 +1049,12 @@ func (s *runtimeServer) broadcastSessionTabsUpdated(worktree string) int {
 		}
 		if sub.all {
 			if snapshots == nil {
+				var preloaded *ptyhost.ListResult
+				if s.terminal.hasLiveHost() {
+					if sessions, err := s.terminal.listSessions(context.Background()); err == nil {
+						preloaded = &sessions
+					}
+				}
 				keys := s.catalog.savedTabWorktrees()
 				snapshots = make([]orcarpc.SessionTabsSnapshot, 0, len(keys)+1)
 				found := false
@@ -1038,7 +1063,7 @@ func (s *runtimeServer) broadcastSessionTabsUpdated(worktree string) int {
 						snapshots = append(snapshots, snap)
 						found = true
 					} else {
-						snapshots = append(snapshots, s.catalog.savedTabsSnapshot(key))
+						snapshots = append(snapshots, s.catalog.savedTabsSnapshotWithLive(key, preloaded))
 					}
 				}
 				// Closing a last standalone terminal can remove the worktree's inventory key.

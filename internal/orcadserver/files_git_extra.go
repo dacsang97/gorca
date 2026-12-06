@@ -1063,6 +1063,41 @@ func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Req
 	total := 0
 	truncated := false
 
+	if rgMatches, rgTrunc, ok := searchWorkspaceContentRG(ctx, tree.Path, root, p.Query, p.UseRegex || p.Regex, p.WholeWord, p.CaseSensitive, maxRes); ok {
+		truncated = rgTrunc
+		groupIdx := make(map[string]int)
+		for _, m := range rgMatches {
+			idx, exists := groupIdx[m.RelPath]
+			if !exists {
+				idx = len(groups)
+				groupIdx[m.RelPath] = idx
+				groups = append(groups, fileGroup{
+					RelativePath: m.RelPath,
+					FilePath:     m.RelPath,
+				})
+			}
+			groups[idx].Matches = append(groups[idx].Matches, lineMatch{
+				Line:        m.Line,
+				Column:      m.Column,
+				LineContent: m.Text,
+			})
+			flat = append(flat, flatMatch{File: m.RelPath, Line: m.Line, Column: m.Column, Text: m.Text})
+			total++
+		}
+		if groups == nil {
+			groups = []fileGroup{}
+		}
+		if flat == nil {
+			flat = []flatMatch{}
+		}
+		return map[string]any{
+			"files":        groups,
+			"matches":      flat,
+			"totalMatches": total,
+			"truncated":    truncated,
+		}, nil, true
+	}
+
 	_ = fs.WalkDir(root.FS(), ".", func(relPath string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || relPath == "." {
 			return nil
@@ -1080,13 +1115,19 @@ func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Req
 		if oErr != nil {
 			return nil
 		}
-		data, rErr := io.ReadAll(io.LimitReader(f, maxFilePreviewBytes+1))
-		_ = f.Close()
-		if rErr != nil || len(data) > maxFilePreviewBytes || bytes.IndexByte(data, 0) != -1 {
+		defer f.Close()
+		var probe [8192]byte
+		pn, pErr := f.Read(probe[:])
+		if pErr != nil && pErr != io.EOF {
 			return nil
 		}
+		if bytes.IndexByte(probe[:pn], 0) != -1 {
+			return nil
+		}
+		mr := io.MultiReader(bytes.NewReader(probe[:pn]), f)
 		var fMatches []lineMatch
-		sc := bufio.NewScanner(bytes.NewReader(data))
+		sc := bufio.NewScanner(mr)
+		sc.Buffer(make([]byte, 4096), 1024*1024)
 		lineNo := 0
 		for sc.Scan() {
 			lineNo++
@@ -1136,7 +1177,11 @@ func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Req
 func runGitCommand(ctx context.Context, cwd string, timeout time.Duration, args ...string) ([]byte, []byte, error) {
 	gCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	fullArgs := append([]string{"--no-optional-locks", "-C", cwd}, args...)
+	if !acquireGitSem(gCtx, gitGeneralSem) {
+		return nil, nil, gCtx.Err()
+	}
+	defer func() { <-gitGeneralSem }()
+	fullArgs := append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "-C", cwd}, args...)
 	cmd := exec.CommandContext(gCtx, "git", fullArgs...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	orcad.HideConsoleWindow(cmd)
@@ -2202,6 +2247,7 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			Path:        normPath,
 			HostID:      "local",
 		}
+		invalidateWorktreeCache(repo.Path)
 		// Match actual git worktree list ID formatting on this OS
 		if listed, lErr := c.worktreeList(ctx, mustJSON(map[string]string{"repo": "id:" + repo.ID})); lErr == nil {
 			for _, row := range listed.(worktreeList).Worktrees {
@@ -2254,6 +2300,7 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		if _, stderr, err := runGitCommand(ctx, repo.Path, 30*time.Second, args...); err != nil {
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
 		}
+		invalidateWorktreeCache(repo.Path)
 		if p.DeleteBranch && w.Branch != "" {
 			_, _, _ = runGitCommand(ctx, repo.Path, 10*time.Second, "branch", "-D", w.Branch)
 		}

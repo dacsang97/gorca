@@ -29,6 +29,43 @@ type terminals struct {
 	dir                  string
 	inputSessions        *inputSessionLedger
 	mu                   sync.Mutex
+
+	diskCacheMu sync.RWMutex
+	diskCache   map[string]orcarpc.TerminalInfo
+}
+
+func (t *terminals) cacheDiskRecord(handle string, rec orcarpc.TerminalInfo) {
+	t.diskCacheMu.Lock()
+	if t.diskCache == nil {
+		t.diskCache = make(map[string]orcarpc.TerminalInfo)
+	}
+	t.diskCache[handle] = rec
+	t.diskCacheMu.Unlock()
+}
+
+func (t *terminals) evictDiskRecord(handle string) {
+	t.diskCacheMu.Lock()
+	delete(t.diskCache, handle)
+	t.diskCacheMu.Unlock()
+}
+
+func (t *terminals) loadDiskRecord(handle string) (orcarpc.TerminalInfo, bool) {
+	t.diskCacheMu.RLock()
+	if t.diskCache != nil {
+		if rec, ok := t.diskCache[handle]; ok {
+			t.diskCacheMu.RUnlock()
+			return rec, true
+		}
+	}
+	t.diskCacheMu.RUnlock()
+
+	b, err := os.ReadFile(filepath.Join(t.dir, handle+".json"))
+	var rec orcarpc.TerminalInfo
+	if err != nil || json.Unmarshal(b, &rec) != nil || rec.Handle != handle {
+		return orcarpc.TerminalInfo{}, false
+	}
+	t.cacheDiskRecord(handle, rec)
+	return rec, true
 }
 
 func (t *terminals) hasLiveHost() bool {
@@ -226,6 +263,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 					t.server.agentHooks.RevokeHandle(session.SessionID)
 				}
 				_ = os.Remove(filepath.Join(t.dir, session.SessionID+".json"))
+				t.evictDiskRecord(session.SessionID)
 				if t.server != nil && record.WorktreeID != "" && !strings.HasPrefix(req.ID, "tab-close-") {
 					wt := record.WorktreeID
 					go t.server.broadcastSessionTabsUpdated(wt)
@@ -357,6 +395,7 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 	if err := orcad.WritePrivateFileAtomic(path, initialBytes); err != nil {
 		return empty, rpcError("runtime_error", "Could not save terminal identity")
 	}
+	t.cacheDiskRecord(handle, record)
 
 	res, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{
 		SessionID:     handle,
@@ -398,6 +437,7 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 	if updatedBytes, err := json.Marshal(launch); err == nil {
 		_ = orcad.WritePrivateFileAtomic(path, updatedBytes)
 	}
+	t.cacheDiskRecord(handle, record)
 	if t.server != nil && t.server.agentHooks != nil && hookAuth != "" {
 		t.server.agentHooks.CommitChildBinding(handle, record.IncarnationID, record.PID, record.StartedAtMS, worktreeID, hookAuth, hookGen)
 	}
@@ -521,8 +561,8 @@ func (t *terminals) record(session ptyhost.Session) (orcarpc.TerminalInfo, bool)
 	if !session.IsAlive || !strings.HasPrefix(session.SessionID, "term_") || strings.ContainsAny(session.SessionID, `/\`) {
 		return record, false
 	}
-	b, err := os.ReadFile(filepath.Join(t.dir, session.SessionID+".json"))
-	if err != nil || json.Unmarshal(b, &record) != nil || record.Handle != session.SessionID {
+	record, ok := t.loadDiskRecord(session.SessionID)
+	if !ok {
 		return record, false
 	}
 	// Verify incarnation and OS PID+CreationTime continuity across Go orcad restarts.

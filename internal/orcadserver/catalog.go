@@ -43,6 +43,20 @@ type catalog struct {
 	state    *catalogState
 }
 
+func (c catalog) Close() error {
+	if c.state == nil {
+		return nil
+	}
+	c.state.mu.Lock()
+	st := c.state.store
+	c.state.store = nil
+	c.state.mu.Unlock()
+	if st != nil {
+		return st.Close()
+	}
+	return nil
+}
+
 type worktreeList struct {
 	Worktrees   []orcarpc.WorktreeInfo `json:"worktrees"`
 	Total       int                    `json:"total"`
@@ -63,7 +77,7 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, opt
 		// Never overwrite or re-import over a candidate root that already retains profile authority!
 		return catalog{}, candErr
 	case profile.CandidateStateCommitted:
-		store, err := profile.OpenCandidateStore(ctx, candidateRoot)
+		store, err := profile.OpenManagedStore(ctx, candidateRoot)
 		if err != nil {
 			return catalog{}, err
 		}
@@ -98,7 +112,7 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, opt
 		if err := initFreshEmptyCandidateStore(ctx, candidateRoot); err != nil {
 			return catalog{}, err
 		}
-		store, err := profile.OpenCandidateStore(ctx, candidateRoot)
+		store, err := profile.OpenManagedStore(ctx, candidateRoot)
 		if err != nil {
 			return catalog{}, err
 		}
@@ -127,7 +141,7 @@ func openCandidateCatalog(ctx context.Context, candidateRoot, source string, opt
 		}
 		return catalog{}, err
 	}
-	store, err := profile.OpenCandidateStore(ctx, candidateRoot)
+	store, err := profile.OpenManagedStore(ctx, candidateRoot)
 	if err != nil {
 		return catalog{}, err
 	}
@@ -417,26 +431,95 @@ func (c catalog) listWorktrees(ctx context.Context, repoSelector string, limit i
 	return worktreeList{rows, total, unavailable}, nil
 }
 
+type cachedWorktreePorcelain struct {
+	data      []byte
+	headMtime int64
+	wtMtime   int64
+	watchGen  uint64
+	expiresAt time.Time
+}
+
+var (
+	wtPorcelainMu    sync.Mutex
+	wtPorcelainCache = make(map[string]cachedWorktreePorcelain)
+)
+
+func gitWorktreeCacheStamps(repoPath string) (headMtime, wtMtime int64) {
+	gitDir := resolveGitDirPureGo(repoPath)
+	if gitDir == "" {
+		return 0, 0
+	}
+	if st, err := os.Stat(filepath.Join(gitDir, "HEAD")); err == nil {
+		headMtime = st.ModTime().UnixNano()
+	}
+	if st, err := os.Stat(filepath.Join(gitDir, "worktrees")); err == nil {
+		wtMtime = st.ModTime().UnixNano()
+	}
+	return headMtime, wtMtime
+}
+
+func invalidateWorktreeCache(repoPath string) {
+	wtPorcelainMu.Lock()
+	if repoPath == "" {
+		clear(wtPorcelainCache)
+	} else {
+		delete(wtPorcelainCache, filepath.Clean(repoPath))
+	}
+	wtPorcelainMu.Unlock()
+}
+
 func runGitWorktreeListPorcelain(ctx context.Context, repoPath string) ([]byte, bool) {
+	cleanPath := filepath.Clean(repoPath)
+	headMT, wtMT := gitWorktreeCacheStamps(cleanPath)
+	curGen := gitWatchGen.Load()
+	now := time.Now()
+	wtPorcelainMu.Lock()
+	if entry, ok := wtPorcelainCache[cleanPath]; ok &&
+		entry.watchGen == curGen &&
+		entry.headMtime == headMT &&
+		entry.wtMtime == wtMT &&
+		now.Before(entry.expiresAt) {
+		wtPorcelainMu.Unlock()
+		return entry.data, true
+	}
+	wtPorcelainMu.Unlock()
+
+	if !acquireGitSem(ctx, gitGeneralSem) {
+		return nil, false
+	}
+	defer func() { <-gitGeneralSem }()
+
 	gitCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	gitCmd := exec.CommandContext(gitCtx, "git", "-C", repoPath, "worktree", "list", "--porcelain", "-z")
+	gitCmd := exec.CommandContext(gitCtx, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", repoPath, "worktree", "list", "--porcelain", "-z")
 	orcad.HideConsoleWindow(gitCmd)
 	data, err := gitCmd.Output()
 	cancel()
-	if err == nil {
-		return data, true
+	if err != nil {
+		// Fallback for older Git (< 2.36) without `-z`: convert newline porcelain into NUL-delimited records.
+		gitCtx2, cancel2 := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel2()
+		gitCmd2 := exec.CommandContext(gitCtx2, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", repoPath, "worktree", "list", "--porcelain")
+		orcad.HideConsoleWindow(gitCmd2)
+		plain, err2 := gitCmd2.Output()
+		if err2 != nil {
+			return nil, false
+		}
+		normalized := bytes.ReplaceAll(plain, []byte("\r\n"), []byte("\n"))
+		data = bytes.ReplaceAll(normalized, []byte("\n"), []byte{0})
 	}
-	// Fallback for older Git (< 2.36) without `-z`: convert newline porcelain into NUL-delimited records.
-	gitCtx2, cancel2 := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel2()
-	gitCmd2 := exec.CommandContext(gitCtx2, "git", "-C", repoPath, "worktree", "list", "--porcelain")
-	orcad.HideConsoleWindow(gitCmd2)
-	plain, err2 := gitCmd2.Output()
-	if err2 != nil {
-		return nil, false
+	wtPorcelainMu.Lock()
+	if len(wtPorcelainCache) > 64 {
+		clear(wtPorcelainCache)
 	}
-	normalized := bytes.ReplaceAll(plain, []byte("\r\n"), []byte("\n"))
-	return bytes.ReplaceAll(normalized, []byte("\n"), []byte{0}), true
+	wtPorcelainCache[cleanPath] = cachedWorktreePorcelain{
+		data:      data,
+		headMtime: headMT,
+		wtMtime:   wtMT,
+		watchGen:  curGen,
+		expiresAt: time.Now().Add(3 * time.Second),
+	}
+	wtPorcelainMu.Unlock()
+	return data, true
 }
 
 func (c catalog) resolveWorktree(ctx context.Context, selector string) (orcarpc.WorktreeInfo, *orcarpc.RPCError) {

@@ -210,7 +210,7 @@ func resolveWorkerExecutable(explicitWorker, ptyBinaryPath string) (string, erro
 }
 
 func dialHostWithFallback(ctx context.Context, endpoint, token string, peer orcad.PeerExpectation) (*Client, error) {
-	c, err := DialOptions(ctx, endpoint, token, protocolVersion, binaryFraming, peer)
+	c, err := DialOptions(ctx, endpoint, token, protocolVersion, binaryFramingV2, peer)
 	if err != nil && strings.Contains(err.Error(), "Protocol version mismatch") {
 		return DialOptions(ctx, endpoint, token, 67, binaryFraming, peer)
 	}
