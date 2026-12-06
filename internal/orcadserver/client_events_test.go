@@ -125,7 +125,9 @@ func TestPairedCatalogClientEvents(t *testing.T) {
 	mux := &multiplex{server: server}
 	listener := httptest.NewServer(paired.NewStreaming(key, func(candidate string) bool { return candidate == token }, mux.dispatch))
 	t.Cleanup(listener.Close)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// Real Git worktree operations can use most of a five-second budget
+	// on Windows CI. Bound the whole scenario separately from event delivery.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	client := orcarpc.NewWSClient(orcarpc.WSClientConfig{
 		Endpoint: "ws" + strings.TrimPrefix(listener.URL, "http"), DeviceToken: token, PinnedDesktopPub: key.PublicKey().Bytes(),
@@ -145,10 +147,12 @@ func TestPairedCatalogClientEvents(t *testing.T) {
 	}
 	next := func(wantType, wantRepoID string) event {
 		t.Helper()
+		wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
 		select {
 		case payload, ok := <-feed:
 			if !ok {
-				t.Fatal("catalog event stream closed early")
+				t.Fatalf("catalog event stream closed before %s (repo ID %q); scenario context: %v", wantType, wantRepoID, ctx.Err())
 			}
 			var item event
 			if err := json.Unmarshal(payload, &item); err != nil {
@@ -160,8 +164,8 @@ func TestPairedCatalogClientEvents(t *testing.T) {
 				t.Fatalf("expected %s (repo ID %q), got %s", wantType, wantRepoID, payload)
 			}
 			return item
-		case <-ctx.Done():
-			t.Fatalf("timed out waiting for %s (repo ID %q)", wantType, wantRepoID)
+		case <-wait.Done():
+			t.Fatalf("waiting for %s (repo ID %q): %v", wantType, wantRepoID, wait.Err())
 			return event{}
 		}
 	}
@@ -188,7 +192,7 @@ func TestPairedCatalogClientEvents(t *testing.T) {
 	repoDir := filepath.Join(t.TempDir(), "project")
 	repo := local("repo.create", map[string]string{"path": repoDir}).(map[string]any)["repo"].(orcarpc.RepoInfo)
 	next("reposChanged", "")
-	if _, stderr, err := runGitCommand(ctx, repoDir, time.Second, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "initial"); err != nil {
+	if _, stderr, err := runGitCommand(ctx, repoDir, 5*time.Second, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "initial"); err != nil {
 		t.Fatalf("fixture Git commit: %v (%s)", err, stderr)
 	}
 	createParams := map[string]string{"repo": "id:" + repo.ID, "name": "scope-test"}
