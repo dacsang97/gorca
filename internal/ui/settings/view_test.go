@@ -76,6 +76,7 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 	const login = "https://login.tailscale.example/authorize"
 	enabled, signedOut, opened := false, false, ""
 	var patch orcarpc.TailnetSettingsPatch
+	const viewportHeight = 620
 	tester := ui.NewTester(func(c *ui.Context) {
 		Render(c, st, state.RuntimeStatus{Connected: true}, theme.Dark, Callbacks{
 			OnSetTailnet:       func(on bool) { enabled = on },
@@ -83,13 +84,25 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 			OnTailnetSignOut:   func() { signedOut = true },
 			OnConfigureTailnet: func(p orcarpc.TailnetSettingsPatch) { patch = p },
 		})
-	}, 820, 1160)
-	if err := tester.Click("Enable"); err != nil || !enabled {
+	}, 820, viewportHeight)
+	click := func(label string) error {
+		// Find returns a zero-area box when the element is fully clipped.
+		// Its Y still distinguishes content above and below the viewport.
+		if box, ok := tester.Find(label); ok {
+			center := box.Y + box.H/2
+			if box.H == 0 || center < 0 || center >= viewportHeight {
+				tester.Scroll(460, viewportHeight/2, 0, center-viewportHeight/2)
+				tester.Frame()
+			}
+		}
+		return tester.Click(label)
+	}
+	if err := click("Enable"); err != nil || !enabled {
 		t.Fatalf("enable action: %v", err)
 	}
 	st.Tailnet = &orcarpc.TailnetStatus{Enabled: true, State: "needs-login", LoginURL: login}
 	tester.Frame()
-	if err := tester.Click("Open sign-in"); err != nil || opened != login || tester.HasText(login) {
+	if err := click("Open sign-in"); err != nil || opened != login || tester.HasText(login) {
 		t.Fatalf("owner sign-in action failed or rendered the URL: %v", err)
 	}
 	const endpoint = "ws://100.99.88.77:6768"
@@ -104,36 +117,36 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 			t.Fatalf("missing tailnet detail %q", want)
 		}
 	}
-	if err := tester.Click("Off"); err != nil || patch.AccountOnly == nil || !*patch.AccountOnly {
+	if err := click("Off"); err != nil || patch.AccountOnly == nil || !*patch.AccountOnly {
 		t.Fatalf("account restriction toggle: %v", err)
 	}
-	if err := tester.Click("Edit"); err != nil || st.TailnetHostnameDraft != "team-orcad" {
+	if err := click("Edit"); err != nil || st.TailnetHostnameDraft != "team-orcad" {
 		t.Fatalf("hostname editor: %v", err)
 	}
 	st.TailnetHostnameDraft = "team-orcad-new"
 	tester.Frame()
-	if err := tester.Click("Save hostname"); err != nil || patch.Hostname == nil || *patch.Hostname != "team-orcad-new" {
+	if err := click("Save hostname"); err != nil || patch.Hostname == nil || *patch.Hostname != "team-orcad-new" {
 		t.Fatalf("save hostname: %v", err)
 	}
-	if err := tester.Click("Cancel edit"); err != nil {
+	if err := click("Cancel edit"); err != nil {
 		t.Fatal(err)
 	}
 	if tester.HasText("Copy desktop pairing link") {
 		t.Fatal("sharing belongs in Machines, not Tailscale settings")
 	}
-	if err := tester.Click("Disable"); err != nil || enabled {
+	if err := click("Disable"); err != nil || enabled {
 		t.Fatalf("disable action: %v", err)
 	}
-	if err := tester.Click("Sign out…"); err != nil || signedOut {
+	if err := click("Sign out…"); err != nil || signedOut {
 		t.Fatalf("sign out was not gated on confirmation: %v", err)
 	}
-	if err := tester.Click("Cancel"); err != nil || signedOut || tester.HasText("Confirm sign-out") {
+	if err := click("Cancel"); err != nil || signedOut || tester.HasText("Confirm sign-out") {
 		t.Fatalf("could not cancel sign out: %v", err)
 	}
-	if err := tester.Click("Sign out…"); err != nil {
+	if err := click("Sign out…"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("Confirm sign-out"); err != nil || !signedOut {
+	if err := click("Confirm sign-out"); err != nil || !signedOut {
 		t.Fatalf("confirmed sign-out action: %v", err)
 	}
 	st.ActiveRemoteID = "saved-remote"
