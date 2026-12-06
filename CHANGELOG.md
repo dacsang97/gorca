@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.1](https://github.com/dacsang97/gorca/compare/v0.3.0...v0.3.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **orcad:** Claude busy-title detection and pen restore in terminal snapshots ([#31](https://github.com/dacsang97/gorca/issues/31)) ([f2042b3](https://github.com/dacsang97/gorca/commit/f2042b34c1bd6aea2c37db02c27eaa9caab4ea23))
+* **pairing:** use local Orcad when browsing a remote machine ([#28](https://github.com/dacsang97/gorca/issues/28)) ([d5bb018](https://github.com/dacsang97/gorca/commit/d5bb01899f81d3df143a55e1e4105b0865a72e9e))
+* **sidebar:** list running agents above finished ones ([#30](https://github.com/dacsang97/gorca/issues/30)) ([74a6a4c](https://github.com/dacsang97/gorca/commit/74a6a4cdea3a181f43176d24b88de2cb7753984a))
+
 ## [0.3.0](https://github.com/dacsang97/gorca/compare/v0.2.1...v0.3.0) (2026-12-06)
 
 
