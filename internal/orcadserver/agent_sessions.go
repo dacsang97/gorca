@@ -214,7 +214,6 @@ func RunAgentRelayWorker(relayDir string) error {
 			trimmed := bytes.TrimRight(line, "\r\n")
 			if len(trimmed) > 0 {
 				_, _ = spoolFile.Write(append(trimmed, '\n'))
-				_ = spoolFile.Sync()
 				stateMu.Lock()
 				lineCount++
 				stateMu.Unlock()
@@ -224,6 +223,7 @@ func RunAgentRelayWorker(relayDir string) error {
 			break
 		}
 	}
+	_ = spoolFile.Sync()
 
 	waitErr := childCmd.Wait()
 	ec := 0
@@ -425,8 +425,73 @@ type agentSessionManager struct {
 	sessionSubs map[*paired.Connection][]*sessionStreamSub
 	statusSubs  map[*paired.Connection][]string
 	availSubs   map[*paired.Connection][]string
-	uploads     map[string]*attachmentUploadState
-	toolTokens  map[string]map[string]string
+	uploads       map[string]*attachmentUploadState
+	toolTokens    map[string]map[string]string
+	dirtySessions map[string]bool
+	dirtyTimers   map[string]*time.Timer
+	closed        bool
+}
+
+// Close cancels all debounced persistence timers and synchronously flushes any dirty sessions to disk.
+func (m *agentSessionManager) Close() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.closed = true
+	for id, tm := range m.dirtyTimers {
+		if tm != nil {
+			tm.Stop()
+		}
+		delete(m.dirtyTimers, id)
+	}
+	for id := range m.dirtySessions {
+		if rec := m.sessions[id]; rec != nil {
+			_ = m.saveSessionLocked(rec)
+		}
+		delete(m.dirtySessions, id)
+	}
+}
+
+func (m *agentSessionManager) scheduleDirtySaveLocked(sessionID string) {
+	if m.closed {
+		if rec := m.sessions[sessionID]; rec != nil {
+			_ = m.saveSessionLocked(rec)
+		}
+		return
+	}
+	if m.dirtySessions == nil {
+		m.dirtySessions = make(map[string]bool)
+	}
+	if m.dirtyTimers == nil {
+		m.dirtyTimers = make(map[string]*time.Timer)
+	}
+	m.dirtySessions[sessionID] = true
+	if m.dirtyTimers[sessionID] != nil {
+		return
+	}
+	m.dirtyTimers[sessionID] = time.AfterFunc(500*time.Millisecond, func() {
+		m.mu.Lock()
+		delete(m.dirtyTimers, sessionID)
+		if m.dirtySessions[sessionID] {
+			delete(m.dirtySessions, sessionID)
+			if rec := m.sessions[sessionID]; rec != nil {
+				_ = m.saveSessionLocked(rec)
+			}
+		}
+		m.mu.Unlock()
+	})
+}
+
+func relayLineRequiresImmediateFlush(trimmed []byte) bool {
+	if bytes.Contains(trimmed, []byte(`"stream_event"`)) ||
+		bytes.Contains(trimmed, []byte(`"content_block_delta"`)) ||
+		bytes.Contains(trimmed, []byte(`"text_delta"`)) ||
+		bytes.Contains(trimmed, []byte(`"thinking_delta"`)) {
+		return false
+	}
+	return true
 }
 
 func isValidSafeIdentifier(s string) bool {
@@ -2468,7 +2533,9 @@ func (m *agentSessionManager) drainRelaySpoolOnce(sessionID, spoolPath string) {
 		}
 		lineLen := int64(len(rawLine))
 		trimmed := bytes.TrimSpace(rawLine)
+		flushNow := true
 		if len(trimmed) > 0 {
+			flushNow = relayLineRequiresImmediateFlush(trimmed)
 			if agent == "claude" {
 				m.applyClaudeRelayLine(sessionID, trimmed)
 			} else {
@@ -2480,7 +2547,16 @@ func (m *agentSessionManager) drainRelaySpoolOnce(sessionID, spoolPath string) {
 		if r := m.sessions[sessionID]; r != nil && offset > r.AppliedRelayBytes {
 			r.AppliedRelayLines++
 			r.AppliedRelayBytes = offset
-			m.saveSessionLocked(r)
+			if flushNow {
+				if tm := m.dirtyTimers[sessionID]; tm != nil {
+					tm.Stop()
+					delete(m.dirtyTimers, sessionID)
+				}
+				delete(m.dirtySessions, sessionID)
+				_ = m.saveSessionLocked(r)
+			} else {
+				m.scheduleDirtySaveLocked(sessionID)
+			}
 		}
 		m.mu.Unlock()
 		if rErr != nil {

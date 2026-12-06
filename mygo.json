@@ -15,7 +15,8 @@
     "minimumSystemVersion": "13.5",
     "dmgTitle": "GOrca",
     "helperEntitlements": {
-      "orcad/orcad": "entitlements/helper.plist"
+      "orcad/orcad": "entitlements/helper.plist",
+      "orcad/orca": "entitlements/helper.plist"
     }
   },
   "windows": {

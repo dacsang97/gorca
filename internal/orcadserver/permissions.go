@@ -80,7 +80,7 @@ func authorizeCallerForMethod(principal *paired.Principal, method string) *orcar
 	if principal == nil {
 		return nil
 	}
-	if method == "profile.startFresh" || strings.HasPrefix(method, "gorca.agentHooks.") || strings.HasPrefix(method, "gorca.tailnet.") {
+	if method == "profile.startFresh" || method == "orcad.control.stop" || strings.HasPrefix(method, "gorca.agentHooks.") || strings.HasPrefix(method, "gorca.tailnet.") {
 		return rpcError("forbidden", fmt.Sprintf("Method '%s' is restricted to the local owner socket", method))
 	}
 	perm := permissionForMethod(method)

@@ -367,12 +367,16 @@ func (a *App) switchActiveProfileAsync(profileID string) {
 			a.PostToast("Could not switch profile: " + err.Error())
 			return
 		}
-		// Detach live terminal streams and destroy WebViews from the outgoing profile so zero state leaks across profiles!
-		if a.TermManager != nil && a.TermManager.Detach != nil {
-			for _, pane := range a.Layout.AllWorkspacePanes() {
-				for _, tab := range pane.Tabs {
-					if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
-						a.TermManager.Detach(tab.TerminalHandle)
+		// Detach ALL warm & visible terminal streams and destroy WebViews from the outgoing profile so zero state leaks across profiles!
+		if a.TermManager != nil {
+			if a.TermManager.DetachAll != nil {
+				a.TermManager.DetachAll()
+			} else if a.TermManager.Detach != nil {
+				for _, pane := range a.Layout.AllWorkspacePanes() {
+					for _, tab := range pane.Tabs {
+						if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+							a.TermManager.Detach(tab.TerminalHandle)
+						}
 					}
 				}
 			}
@@ -382,6 +386,12 @@ func (a *App) switchActiveProfileAsync(profileID string) {
 		}
 
 		a.mu.Lock()
+		for id, cancel := range a.chatCancels {
+			if cancel != nil {
+				cancel()
+			}
+			delete(a.chatCancels, id)
+		}
 		if plist != nil {
 			a.Migration.ActiveProfileID = plist.ActiveProfileID
 			a.Migration.Profiles = plist.Profiles

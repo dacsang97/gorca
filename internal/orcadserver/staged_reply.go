@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"sync"
 	"time"
-	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
@@ -19,10 +19,18 @@ const (
 	stagedReplyTTL       = 60 * time.Second
 )
 
+type stagedReplyPart struct {
+	utf16Offset int
+	byteStart   int
+	byteEnd     int
+}
+
 type stagedReplyEntry struct {
 	replyID   string
 	deviceID  string
-	units     []uint16
+	raw       string
+	utf16Len  int
+	parts     []stagedReplyPart
 	byteSize  int
 	expiresAt time.Time
 }
@@ -51,25 +59,92 @@ func (s *stagedReplyStore) sweepExpiredLocked(now time.Time) {
 	}
 }
 
-func computeStagedPartOffsets(units []uint16) []int {
-	var offsets []int
-	offset := 0
-	for offset < len(units) {
-		offsets = append(offsets, offset)
-		end := min(offset+stagedChunkUTF16Len, len(units))
-		if end < len(units) && end > offset && units[end-1] >= 0xD800 && units[end-1] <= 0xDBFF {
-			end--
-		}
-		if end <= offset {
-			break
-		}
-		offset = end
+// indexStagedUTF16Parts scans a UTF-8 string in a single zero-allocation pass, recording
+// UTF-16 code-unit offsets and byte boundaries without allocating []rune or []uint16.
+// Astral runes (r > 0xFFFF, 2 UTF-16 units) are never split across chunk boundaries.
+func indexStagedUTF16Parts(raw string) (utf16Len int, parts []stagedReplyPart) {
+	if len(raw) == 0 {
+		return 0, nil
 	}
-	return offsets
+	partStartByte := 0
+	partStartUTF16 := 0
+	partUnits := 0
+	totalUnits := 0
+
+	for i := 0; i < len(raw); {
+		var r rune
+		var sz int
+		if raw[i] < utf8.RuneSelf {
+			r = rune(raw[i])
+			sz = 1
+		} else {
+			r, sz = utf8.DecodeRuneInString(raw[i:])
+		}
+		u := 1
+		if r > 0xFFFF {
+			u = 2
+		}
+		if partUnits+u > stagedChunkUTF16Len && partUnits > 0 {
+			parts = append(parts, stagedReplyPart{
+				utf16Offset: partStartUTF16,
+				byteStart:   partStartByte,
+				byteEnd:     i,
+			})
+			partStartByte = i
+			partStartUTF16 = totalUnits
+			partUnits = 0
+		}
+		partUnits += u
+		totalUnits += u
+		i += sz
+	}
+	if partStartByte < len(raw) {
+		parts = append(parts, stagedReplyPart{
+			utf16Offset: partStartUTF16,
+			byteStart:   partStartByte,
+			byteEnd:     len(raw),
+		})
+	}
+	return totalUnits, parts
+}
+
+func sliceUTF16Chunk(raw string, utf16Offset, maxUnits int) (chunk string, nextUTF16 int, ok bool) {
+	curUnits := 0
+	startByte := -1
+	endByte := len(raw)
+	for i := 0; i < len(raw); {
+		if startByte < 0 && curUnits == utf16Offset {
+			startByte = i
+		}
+		var r rune
+		var sz int
+		if raw[i] < utf8.RuneSelf {
+			r = rune(raw[i])
+			sz = 1
+		} else {
+			r, sz = utf8.DecodeRuneInString(raw[i:])
+		}
+		u := 1
+		if r > 0xFFFF {
+			u = 2
+		}
+		if startByte >= 0 {
+			if (curUnits-utf16Offset)+u > maxUnits && i > startByte {
+				endByte = i
+				break
+			}
+		}
+		curUnits += u
+		i += sz
+	}
+	if startByte < 0 {
+		return "", 0, false
+	}
+	return raw[startByte:endByte], curUnits, true
 }
 
 // maybeStageOversizeResponse stages the entire serialized `orcarpc.Response` JSON envelope (`fullSerialized`)
-// when it exceeds `MaxOutboundJSONBytes`, matching upstream `RuntimeRpcStagedReplies` (`runtime-rpc-staged-replies.ts`).
+// when it exceeds `MaxOutboundJSONBytes`.
 func (s *stagedReplyStore) maybeStageOversizeResponse(
 	reqID string,
 	runtimeID string,
@@ -91,7 +166,8 @@ func (s *stagedReplyStore) maybeStageOversizeResponse(
 		return tooLarge, true
 	}
 
-	units := utf16.Encode([]rune(string(fullSerialized)))
+	rawStr := string(fullSerialized)
+	utf16Len, parts := indexStagedUTF16Parts(rawStr)
 	now := time.Now()
 	s.mu.Lock()
 	s.sweepExpiredLocked(now)
@@ -113,19 +189,24 @@ func (s *stagedReplyStore) maybeStageOversizeResponse(
 	s.entries[replyID] = &stagedReplyEntry{
 		replyID:   replyID,
 		deviceID:  principal.DeviceID,
-		units:     units,
+		raw:       rawStr,
+		utf16Len:  utf16Len,
+		parts:     parts,
 		byteSize:  len(fullSerialized),
 		expiresAt: now.Add(stagedReplyTTL),
 	}
 	s.totalBytes += len(fullSerialized)
 	s.mu.Unlock()
 
-	partOffsets := computeStagedPartOffsets(units)
 	handle := map[string]any{
 		"replyId": replyID,
-		"length":  len(units),
+		"length":  utf16Len,
 	}
-	if len(partOffsets) > 1 {
+	if len(parts) > 1 {
+		partOffsets := make([]int, len(parts))
+		for i, pt := range parts {
+			partOffsets[i] = pt.utf16Offset
+		}
 		handle["partOffsets"] = partOffsets
 	}
 	errData, _ := json.Marshal(handle)
@@ -158,16 +239,34 @@ func (s *stagedReplyStore) readChunk(callerDeviceID string, rawParams json.RawMe
 	s.sweepExpiredLocked(now)
 
 	entry := s.entries[p.ReplyID]
-	if entry == nil || callerDeviceID == "" || entry.deviceID != callerDeviceID || offset >= len(entry.units) {
+	if entry == nil || callerDeviceID == "" || entry.deviceID != callerDeviceID || offset >= entry.utf16Len {
 		return nil, rpcError("not_found", "That staged reply is gone. Run the command again.")
 	}
-	end := min(offset+stagedChunkUTF16Len, len(entry.units))
-	// Keep UTF-16 surrogate pairs together (`0xD800..0xDBFF` high surrogate at `end-1`).
-	if end < len(entry.units) && end > offset && entry.units[end-1] >= 0xD800 && entry.units[end-1] <= 0xDBFF {
-		end--
+
+	var chunkStr string
+	var endUTF16 int
+	matchedPart := false
+	for i, pt := range entry.parts {
+		if pt.utf16Offset == offset {
+			chunkStr = entry.raw[pt.byteStart:pt.byteEnd]
+			if i+1 < len(entry.parts) {
+				endUTF16 = entry.parts[i+1].utf16Offset
+			} else {
+				endUTF16 = entry.utf16Len
+			}
+			matchedPart = true
+			break
+		}
 	}
-	chunkStr := string(utf16.Decode(entry.units[offset:end]))
-	if end == len(entry.units) {
+	if !matchedPart {
+		var ok bool
+		chunkStr, endUTF16, ok = sliceUTF16Chunk(entry.raw, offset, stagedChunkUTF16Len)
+		if !ok {
+			return nil, rpcError("not_found", "That staged reply is gone. Run the command again.")
+		}
+	}
+
+	if endUTF16 >= entry.utf16Len {
 		s.totalBytes -= entry.byteSize
 		delete(s.entries, p.ReplyID)
 	} else {

@@ -1,12 +1,13 @@
 package ptyhost
 
 import (
+	"bytes"
 	"fmt"
 	"net/url"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -16,8 +17,9 @@ const (
 )
 
 type vtCell struct {
-	ch  rune
-	sgr string
+	ch       rune
+	sgr      string
+	wideCont bool
 }
 
 type vtGrid struct {
@@ -106,6 +108,9 @@ func renderRowANSI(row []vtCell) string {
 	curSGR := ""
 	for i := 0; i <= lastNonSpace; i++ {
 		cell := row[i]
+		if cell.wideCont {
+			continue
+		}
 		if cell.sgr != curSGR {
 			if cell.sgr == "" {
 				sb.WriteString("\x1b[0m")
@@ -131,6 +136,9 @@ func renderRowANSI(row []vtCell) string {
 func renderRowPlain(row []vtCell) string {
 	var sb strings.Builder
 	for _, c := range row {
+		if c.wideCont {
+			continue
+		}
 		ch := c.ch
 		if ch == 0 {
 			ch = ' '
@@ -156,7 +164,7 @@ type vtState struct {
 	curSGR          string
 	primary         *vtGrid
 	alt             *vtGrid
-	scrollback      []string
+	scrollback      [][]vtCell
 	rawPrimary      []byte
 	rawCompacts     int
 	utf8Carry       []byte
@@ -225,13 +233,16 @@ func (v *vtState) FeedWithMeta(chunk []byte) (seq uint64, titleChanged bool, sta
 	v.seq++
 
 	if !v.altScreen {
-		// Cap raw primary replay to 32 KiB so long-running TUI agents (Claude/Codex/OMP spinners)
+		// Cap raw primary replay to 32 KiB so long-running TUI agents
 		// snapshot via the compact rendered VT grid in < 1 ms instead of replaying 512 KiB of old frames.
 		const fastRawReplayCap = 32 * 1024
-		v.rawPrimary = append(v.rawPrimary, chunk...)
-		if len(v.rawPrimary) > fastRawReplayCap {
-			v.rawPrimary = nil
-			v.rawCompacts++
+		sanitized := stripTerminalQueries(chunk)
+		if len(sanitized) > 0 {
+			v.rawPrimary = append(v.rawPrimary, sanitized...)
+			if len(v.rawPrimary) > fastRawReplayCap {
+				v.rawPrimary = nil
+				v.rawCompacts++
+			}
 		}
 	}
 
@@ -294,10 +305,10 @@ func (v *vtState) scrollUp(g *vtGrid, lines int) {
 	}
 	for n := 0; n < lines; n++ {
 		if g == v.primary && top == 0 {
-			v.scrollback = append(v.scrollback, renderRowANSI(g.cells[0]))
+			v.scrollback = append(v.scrollback, g.cells[0])
 			if len(v.scrollback) > maxRetainedScrollback {
 				drop := len(v.scrollback) - maxRetainedScrollback
-				v.scrollback = append([]string(nil), v.scrollback[drop:]...)
+				v.scrollback = append([][]vtCell(nil), v.scrollback[drop:]...)
 			}
 		}
 		for r := top; r < bot; r++ {
@@ -352,17 +363,60 @@ func (v *vtState) feedRune(r rune) {
 		if r < 0x20 || r == 0x7f {
 			return
 		}
-		if g.pendingWrap {
+		w := runeDisplayWidth(r)
+		if w == 0 {
+			return
+		}
+		if g.pendingWrap || (w == 2 && g.curCol >= g.cols-1 && g.cols >= 2) {
 			g.curCol = 0
 			v.lineFeed(g)
 		}
 		g.cells[g.curRow][g.curCol] = vtCell{ch: r, sgr: v.curSGR}
-		if g.curCol >= g.cols-1 {
+		if w == 2 && g.curCol+1 < g.cols {
+			g.cells[g.curRow][g.curCol+1] = vtCell{sgr: v.curSGR, wideCont: true}
+			if g.curCol+2 >= g.cols {
+				g.curCol = g.cols - 1
+				g.pendingWrap = true
+			} else {
+				g.curCol += 2
+			}
+		} else if g.curCol >= g.cols-1 {
 			g.pendingWrap = true
 		} else {
 			g.curCol++
 		}
 	}
+}
+
+func runeDisplayWidth(r rune) int {
+	if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
+		return 0
+	}
+	if r < 0x300 {
+		return 1
+	}
+	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
+		return 0
+	}
+	if isWideRune(r) {
+		return 2
+	}
+	return 1
+}
+
+func isWideRune(r rune) bool {
+	return (r >= 0x1100 && r <= 0x115f) ||
+		r == 0x2329 || r == 0x232a ||
+		(r >= 0x2e80 && r <= 0x303e) ||
+		(r >= 0x3040 && r <= 0xa4cf) ||
+		(r >= 0xac00 && r <= 0xd7a3) ||
+		(r >= 0xf900 && r <= 0xfaff) ||
+		(r >= 0xfe10 && r <= 0xfe19) ||
+		(r >= 0xfe30 && r <= 0xfe6f) ||
+		(r >= 0xff00 && r <= 0xff60) ||
+		(r >= 0xffe0 && r <= 0xffe6) ||
+		(r >= 0x1f300 && r <= 0x1faff) ||
+		(r >= 0x20000 && r <= 0x3fffd)
 }
 
 func (v *vtState) feedEscapeByte(b byte) {
@@ -469,22 +523,37 @@ func (v *vtState) feedEscapeByte(b byte) {
 	}
 }
 
-func parseCSIInts(s string) []int {
+func parseCSIIntsInto(s string, buf *[16]int) []int {
 	if s == "" {
 		return nil
 	}
-	parts := strings.Split(s, ";")
-	out := make([]int, len(parts))
-	for i, p := range parts {
-		if sub, _, hasColon := strings.Cut(p, ":"); hasColon {
-			p = sub
+	count := 0
+	val := 0
+	inColon := false
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b == ';' {
+			if count < len(buf) {
+				buf[count] = val
+				count++
+			}
+			val = 0
+			inColon = false
+			continue
 		}
-		n, err := strconv.Atoi(p)
-		if err == nil {
-			out[i] = n
+		if b == ':' {
+			inColon = true
+			continue
+		}
+		if !inColon && b >= '0' && b <= '9' {
+			val = val*10 + int(b-'0')
 		}
 	}
-	return out
+	if count < len(buf) {
+		buf[count] = val
+		count++
+	}
+	return buf[:count]
 }
 
 func csiParam(nums []int, idx, def int) int {
@@ -502,7 +571,8 @@ func (v *vtState) handleCSI(params string, final byte) {
 		prefix = clean[0]
 		clean = clean[1:]
 	}
-	nums := parseCSIInts(clean)
+	var numBuf [16]int
+	nums := parseCSIIntsInto(clean, &numBuf)
 
 	// Kitty keyboard protocol (`CSI > flags u`, `CSI = flags u`, `CSI < count u`)
 	if final == 'u' && (prefix == '>' || prefix == '=' || prefix == '<') {
@@ -711,15 +781,38 @@ func (v *vtState) applySGR(clean string) {
 		v.curSGR = ""
 		return
 	}
-	parts := strings.Split(clean, ";")
-	var kept []string
-	if v.curSGR != "" {
-		kept = strings.Split(v.curSGR, ";")
+	var partsBuf [24]string
+	nParts := 0
+	start := 0
+	for i := 0; i <= len(clean); i++ {
+		if i == len(clean) || clean[i] == ';' {
+			if nParts < len(partsBuf) {
+				partsBuf[nParts] = clean[start:i]
+				nParts++
+			}
+			start = i + 1
+		}
 	}
+	parts := partsBuf[:nParts]
+	var keptBuf [24]string
+	nKept := 0
+	if v.curSGR != "" {
+		ks := 0
+		for i := 0; i <= len(v.curSGR); i++ {
+			if i == len(v.curSGR) || v.curSGR[i] == ';' {
+				if nKept < len(keptBuf) {
+					keptBuf[nKept] = v.curSGR[ks:i]
+					nKept++
+				}
+				ks = i + 1
+			}
+		}
+	}
+	kept := keptBuf[:nKept]
 	for i := 0; i < len(parts); i++ {
 		p := parts[i]
 		if p == "" || p == "0" {
-			kept = nil
+			kept = kept[:0]
 			continue
 		}
 		if (p == "38" || p == "48") && i+1 < len(parts) {
@@ -805,6 +898,32 @@ type vtSnapshotPayload struct {
 	VisibleProjection     *vtVisibleProjection `json:"visibleProjection,omitempty"`
 }
 
+type vtMeta struct {
+	CWD         string
+	LastTitle   string
+	AgentStatus string
+	AltScreen   bool
+	AtPrompt    bool
+	CurRow      int
+	CurCol      int
+}
+
+// meta returns O(1) VT metadata without rendering scrollback or grid ANSI.
+func (v *vtState) meta() vtMeta {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	g := v.activeGrid()
+	return vtMeta{
+		CWD:         v.cwd,
+		LastTitle:   v.lastTitle,
+		AgentStatus: v.lastAgentStatus,
+		AltScreen:   v.altScreen,
+		AtPrompt:    v.atPrompt,
+		CurRow:      g.curRow,
+		CurCol:      g.curCol,
+	}
+}
+
 func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPayload {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -859,13 +978,15 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 		start := max(0, len(v.scrollback)-scrollbackRows)
 		var sb strings.Builder
 		for i := start; i < len(v.scrollback); i++ {
-			sb.WriteString(v.scrollback[i])
+			sb.WriteString(renderRowANSI(v.scrollback[i]))
 			sb.WriteString("\r\n")
 		}
 		out.ScrollbackANSI = sb.String()
 	}
 
 	var screenSB strings.Builder
+	// Cancel any half-open APC/OSC/DCS string and release stuck DEC ?2026 synchronized output holds.
+	screenSB.WriteString("\x18\x1b\\\x1b[?2026l")
 	if v.altScreen {
 		screenSB.WriteString("\x1b[?1049h")
 	}
@@ -904,4 +1025,168 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 		out.RehydrateSequences = fmt.Sprintf("\x1b[>%du", *modes.KittyKeyboardFlags)
 	}
 	return out
+}
+
+// stripTerminalQueries removes terminal query escape sequences (CSI c/n/p/q/t/u queries,
+// OSC ? color queries, DCS $q/+q queries) before storing rawPrimary so snapshot replay
+// never triggers stale query responses into shell stdin.
+func stripTerminalQueries(chunk []byte) []byte {
+	if bytes.IndexByte(chunk, 0x1b) < 0 {
+		return chunk
+	}
+	var out []byte
+	i := 0
+	lastCopy := 0
+	for i < len(chunk) {
+		if chunk[i] != 0x1b || i+1 >= len(chunk) {
+			i++
+			continue
+		}
+		next := chunk[i+1]
+		end := -1
+		isQuery := false
+		switch next {
+		case '[': // CSI
+			j := i + 2
+			for j < len(chunk) && (chunk[j] < 0x40 || chunk[j] > 0x7e) {
+				j++
+			}
+			if j < len(chunk) {
+				final := chunk[j]
+				params := chunk[i+2 : j]
+				end = j + 1
+				switch final {
+				case 'c', 'n':
+					isQuery = true
+				case 'p':
+					isQuery = len(params) > 0 && params[len(params)-1] == '$'
+				case 'q':
+					isQuery = len(params) > 0 && params[0] == '>'
+				case 't':
+					isQuery = bytes.Equal(params, []byte("14")) || bytes.Equal(params, []byte("16")) || bytes.Equal(params, []byte("18"))
+				case 'u':
+					isQuery = bytes.Equal(params, []byte("?"))
+				}
+			}
+		case ']': // OSC
+			j := i + 2
+			for j < len(chunk) {
+				if chunk[j] == 0x07 {
+					end = j + 1
+					break
+				}
+				if chunk[j] == 0x1b && j+1 < len(chunk) && chunk[j+1] == '\\' {
+					end = j + 2
+					break
+				}
+				j++
+			}
+			if end > 0 {
+				bodyEnd := end - 1
+				if chunk[end-1] == '\\' {
+					bodyEnd = end - 2
+				}
+				body := chunk[i+2 : bodyEnd]
+				if bytes.HasSuffix(body, []byte(";?")) {
+					isQuery = true
+				}
+			}
+		case 'P': // DCS
+			j := i + 2
+			for j < len(chunk) {
+				if chunk[j] == 0x1b && j+1 < len(chunk) && chunk[j+1] == '\\' {
+					end = j + 2
+					break
+				}
+				j++
+			}
+			if end > 0 {
+				body := chunk[i+2 : end-2]
+				if bytes.HasPrefix(body, []byte("$q")) || bytes.HasPrefix(body, []byte("+q")) {
+					isQuery = true
+				}
+			}
+		}
+		if isQuery && end > i {
+			if out == nil {
+				out = make([]byte, 0, len(chunk)-(end-i))
+			}
+			out = append(out, chunk[lastCopy:i]...)
+			lastCopy = end
+			i = end
+			continue
+		}
+		i++
+	}
+	if out == nil {
+		return chunk
+	}
+	out = append(out, chunk[lastCopy:]...)
+	return out
+}
+
+// answerUnattachedQueries generates standard non-graphics responses for terminal queries
+// arriving when no viewer is attached, preventing shells/TUI tools from hanging on DA1/DSR/CPR/OSC color probes.
+func answerUnattachedQueries(chunk []byte, curRow, curCol int) [][]byte {
+	if bytes.IndexByte(chunk, 0x1b) < 0 {
+		return nil
+	}
+	var replies [][]byte
+	for i := 0; i < len(chunk); i++ {
+		if chunk[i] != 0x1b || i+1 >= len(chunk) {
+			continue
+		}
+		switch chunk[i+1] {
+		case '[':
+			j := i + 2
+			for j < len(chunk) && (chunk[j] < 0x40 || chunk[j] > 0x7e) {
+				j++
+			}
+			if j >= len(chunk) {
+				continue
+			}
+			params := chunk[i+2 : j]
+			switch chunk[j] {
+			case 'c':
+				if len(params) == 0 || bytes.Equal(params, []byte("0")) {
+					replies = append(replies, []byte("\x1b[?62;22c"))
+				}
+			case 'n':
+				if bytes.Equal(params, []byte("5")) {
+					replies = append(replies, []byte("\x1b[0n"))
+				} else if bytes.Equal(params, []byte("6")) {
+					replies = append(replies, []byte(fmt.Sprintf("\x1b[%d;%dR", curRow+1, curCol+1)))
+				}
+			}
+			i = j
+		case ']':
+			j := i + 2
+			end := -1
+			bodyEnd := -1
+			for j < len(chunk) {
+				if chunk[j] == 0x07 {
+					end = j
+					bodyEnd = j
+					break
+				}
+				if chunk[j] == 0x1b && j+1 < len(chunk) && chunk[j+1] == '\\' {
+					end = j + 1
+					bodyEnd = j
+					break
+				}
+				j++
+			}
+			if end < 0 {
+				continue
+			}
+			body := chunk[i+2 : bodyEnd]
+			if bytes.Equal(body, []byte("10;?")) {
+				replies = append(replies, []byte("\x1b]10;rgb:e6e6/e6e6/e6e6\x1b\\"))
+			} else if bytes.Equal(body, []byte("11;?")) {
+				replies = append(replies, []byte("\x1b]11;rgb:0d0d/1111/1717\x1b\\"))
+			}
+			i = end
+		}
+	}
+	return replies
 }

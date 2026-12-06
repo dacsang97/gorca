@@ -7,14 +7,13 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcad"
-	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 )
 
 func resolveRemoteCatalogRoot(goProfile string) (string, error) {
 	if strings.TrimSpace(goProfile) != "" {
-		if !profile.HasCommittedMigration(goProfile) {
+		if !orcad.HasCommittedMigration(goProfile) {
 			return "", errors.New("gorca: complete profile migration in GOrca before connecting to saved remote servers")
 		}
 		return goProfile, nil
@@ -78,12 +77,10 @@ func connectSavedRemote(ctx context.Context, sup *orcad.Supervisor, goProfile, r
 		return nil, status, err
 	}
 	status.RuntimeID = client.RuntimeID
-	if restoreForwards && rErr == nil && profile.HasCommittedMigration(catalogRoot) {
-		if pStore, sErr := profile.OpenCandidateStore(ctx, catalogRoot); sErr == nil {
-			if rawPF, dErr := pStore.ReadRawDomain(ctx, "pairedPortForwards"); dErr == nil && len(rawPF) > 0 {
-				if pfSess, pfErr := orcarpc.RestoreSavedPortForwards(ctx, resolved, client.Capabilities, rawPF); pfErr == nil {
-					client.PortForwards = pfSess
-				}
+	if restoreForwards && rErr == nil && orcad.HasCommittedMigration(catalogRoot) {
+		if rawPF, dErr := orcad.ReadMirroredPairedPortForwards(catalogRoot); dErr == nil && len(rawPF) > 0 {
+			if pfSess, pfErr := orcarpc.RestoreSavedPortForwards(ctx, resolved, client.Capabilities, rawPF); pfErr == nil {
+				client.PortForwards = pfSess
 			}
 		}
 	}

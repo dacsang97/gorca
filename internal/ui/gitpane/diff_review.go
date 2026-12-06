@@ -27,8 +27,9 @@ type DiffReviewState struct {
 	SizeBytes             int64
 	Notice                string
 
-	Diff     editor.DiffState
-	Comments []ReviewComment
+	Diff        editor.DiffState
+	Comments    []ReviewComment
+	commentByID map[string]ReviewComment
 
 	DraftOpen  bool
 	DraftSide  editor.DiffSide
@@ -90,6 +91,11 @@ func (d *DiffReviewState) ApplyDiffResult(res *orcarpc.GitDiffResult) {
 func (d *DiffReviewState) syncAnnotations() {
 	fileComments := CommentsForFile(d.Comments, d.FilePath)
 	anns := make([]editor.DiffAnnotation, 0, len(fileComments))
+	byID := make(map[string]ReviewComment, len(d.Comments))
+	for _, rc := range d.Comments {
+		byID[rc.ID] = rc
+	}
+	d.commentByID = byID
 	for _, rc := range fileComments {
 		line := max(rc.LineNumber-1, 0)
 		anns = append(anns, editor.DiffAnnotation{
@@ -169,13 +175,12 @@ func RenderDiffReview(c *ui.Context, d *DiffReviewState, cb DiffCallbacks) {
 			return
 		}
 
-		commentByID := make(map[string]ReviewComment, len(d.Comments))
-		for _, rc := range d.Comments {
-			commentByID[rc.ID] = rc
+		if d.commentByID == nil && len(d.Comments) > 0 {
+			d.syncAnnotations()
 		}
 		d.Diff.RenderAnnotation = func(c *ui.Context, a editor.DiffAnnotation) {
 			id, _ := a.Key.(string)
-			rc, ok := commentByID[id]
+			rc, ok := d.commentByID[id]
 			if !ok {
 				return
 			}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -103,12 +104,17 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 		return wsEndpoint
 	}
 
+	clientCaps := WebRuntimeClientCapabilities
+	if isLoopbackEndpoint(wsEndpoint) {
+		clientCaps = LoopbackRuntimeClientCapabilities
+	}
+
 	ws := NewWSClient(WSClientConfig{
 		Endpoint:           wsEndpoint,
 		ResolveEndpoint:    resolveWSEndpoint,
 		DeviceToken:        cred.DeviceToken,
 		PinnedDesktopPub:   pinnedPub,
-		ClientCapabilities: WebRuntimeClientCapabilities,
+		ClientCapabilities: clientCaps,
 		OnConnected:        opts.OnConnected,
 		OnDisconnected:     opts.OnDisconnected,
 		Logger:             opts.Logger,
@@ -126,7 +132,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 				ResolveEndpoint:    resolveWSEndpoint,
 				DeviceToken:        cred.DeviceToken,
 				PinnedDesktopPub:   pinnedPub,
-				ClientCapabilities: WebRuntimeClientCapabilities,
+				ClientCapabilities: clientCaps,
 				OnConnected:        opts.OnConnected,
 				OnDisconnected:     opts.OnDisconnected,
 				Logger:             opts.Logger,
@@ -166,6 +172,9 @@ func (c *Client) Close() error {
 	if c.Mux != nil {
 		c.Mux.Close()
 	}
+	if c.Local != nil {
+		_ = c.Local.Close()
+	}
 	if c.WS != nil {
 		return c.WS.Close()
 	}
@@ -179,7 +188,7 @@ func isLocalOwnerOnlyMethod(method string) bool {
 	if strings.HasPrefix(method, "profile.") && method != "profile.list" {
 		return true
 	}
-	if strings.HasPrefix(method, "gorca.agentHooks.") || isTailnetOwnerMethod(method) {
+	if strings.HasPrefix(method, "gorca.agentHooks.") || method == "orcad.control.stop" || isTailnetOwnerMethod(method) {
 		return true
 	}
 	return false
@@ -230,6 +239,19 @@ func normalizeLocalWSEndpoint(raw string) string {
 		return u.String()
 	}
 	return raw
+}
+
+func isLoopbackEndpoint(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func loadOrProvisionLocalCredential(

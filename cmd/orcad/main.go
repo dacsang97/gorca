@@ -26,6 +26,7 @@ import (
 
 func main() {
 	signal.Ignore(syscall.SIGPIPE)
+	orcad.RaiseNofileLimit()
 
 	selfExe, _ := os.Executable()
 	if selfExe != "" && orcacli.ShouldRunAsCLI(selfExe) {
@@ -325,7 +326,17 @@ func main() {
 		}
 		stop()
 		*profileDir, *allowDeferred, *noPairing = dir, true, true
-		*ptyBinary, *watcherBinary, *cliBinary = helpers.PtyHost, helpers.Sidecar, selfExe
+		cliExe := selfExe
+		if selfExe != "" {
+			siblingCLI := filepath.Join(filepath.Dir(selfExe), "orca")
+			if filepath.Ext(selfExe) == ".exe" {
+				siblingCLI += ".exe"
+			}
+			if st, sErr := os.Stat(siblingCLI); sErr == nil && st.Mode().IsRegular() {
+				cliExe = siblingCLI
+			}
+		}
+		*ptyBinary, *watcherBinary, *cliBinary = helpers.PtyHost, helpers.Sidecar, cliExe
 		*helperGeneration = filepath.Base(filepath.Dir(helpers.PtyHost))
 		if *webClientRoot == "" {
 			*webClientRoot = helpers.WebRoot

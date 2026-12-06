@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -20,7 +22,36 @@ import (
 
 const gitStatusLimit = 1000
 
-var errStatusLimit = errors.New("git status output limit")
+var (
+	errStatusLimit = errors.New("git status output limit")
+
+	gitStatusSem  = make(chan struct{}, 4)
+	gitGeneralSem = make(chan struct{}, 6)
+
+	gitWatchGen atomic.Uint64
+
+	gitStatusCacheMu sync.Mutex
+	gitStatusCache   = make(map[string]cachedGitStatus)
+)
+
+type cachedGitStatus struct {
+	status    workspaceGitStatus
+	watchGen  uint64
+	expiresAt time.Time
+}
+
+func bumpGitWatchGeneration() {
+	gitWatchGen.Add(1)
+}
+
+func acquireGitSem(ctx context.Context, sem chan struct{}) bool {
+	select {
+	case sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
 
 type workspaceGitStatus struct {
 	orcarpc.GitStatusResult
@@ -55,10 +86,29 @@ func (c catalog) dispatchGitStatus(ctx context.Context, req localrpc.Request) (a
 }
 
 func readWorkspaceGitStatus(ctx context.Context, cwd string, includeIgnored bool) workspaceGitStatus {
+	cacheKey := cwd + "\x00" + strconv.FormatBool(includeIgnored)
+	curGen := gitWatchGen.Load()
+	now := time.Now()
+	gitStatusCacheMu.Lock()
+	if entry, ok := gitStatusCache[cacheKey]; ok && entry.watchGen == curGen && now.Before(entry.expiresAt) {
+		gitStatusCacheMu.Unlock()
+		return entry.status
+	}
+	gitStatusCacheMu.Unlock()
+
+	if !acquireGitSem(ctx, gitStatusSem) {
+		status := workspaceGitStatus{ConflictOperation: "unknown"}
+		status.Entries = []orcarpc.GitStatusEntry{}
+		status.ReadError = "Unable to read Git status"
+		return status
+	}
+	defer func() { <-gitStatusSem }()
+
+	started := time.Now()
 	status := workspaceGitStatus{ConflictOperation: "unknown"}
 	status.Entries = []orcarpc.GitStatusEntry{}
 	status.UpstreamStatus = &orcarpc.GitUpstreamStatus{}
-	args := []string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-C", cwd, "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"}
+	args := []string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "-C", cwd, "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"}
 	if includeIgnored {
 		ignored := []string{}
 		status.IgnoredPaths = &ignored
@@ -88,6 +138,22 @@ func readWorkspaceGitStatus(ctx context.Context, cwd string, includeIgnored bool
 	if err != nil && !status.DidHitLimit {
 		status.ReadError = "Unable to read Git status"
 		status.UpstreamStatus = nil
+	} else {
+		dur := time.Since(started)
+		ttl := 2 * time.Second
+		if dur >= 500*time.Millisecond {
+			ttl = min(60*time.Second, 5*dur)
+		}
+		gitStatusCacheMu.Lock()
+		if len(gitStatusCache) > 64 {
+			clear(gitStatusCache)
+		}
+		gitStatusCache[cacheKey] = cachedGitStatus{
+			status:    status,
+			watchGen:  curGen,
+			expiresAt: time.Now().Add(ttl),
+		}
+		gitStatusCacheMu.Unlock()
 	}
 	return status
 }
@@ -194,14 +260,44 @@ func (status *workspaceGitStatus) readBranchHeader(row string) {
 	}
 }
 
-func activeGitOperation(ctx context.Context, cwd string) string {
-	cmd := exec.CommandContext(ctx, "git", "-C", cwd, "rev-parse", "--absolute-git-dir")
-	orcad.HideConsoleWindow(cmd)
-	out, err := cmd.Output()
-	if err != nil {
+// resolveGitDirPureGo resolves a worktree's .git directory without spawning a git subprocess.
+func resolveGitDirPureGo(cwd string) string {
+	dir := filepath.Clean(cwd)
+	for i := 0; i < 16; i++ {
+		dotGit := filepath.Join(dir, ".git")
+		st, err := os.Stat(dotGit)
+		if err == nil {
+			if st.IsDir() {
+				return dotGit
+			}
+			raw, rErr := os.ReadFile(dotGit)
+			if rErr != nil {
+				return ""
+			}
+			line := strings.TrimSpace(string(raw))
+			if strings.HasPrefix(strings.ToLower(line), "gitdir:") {
+				target := strings.TrimSpace(line[len("gitdir:"):])
+				if !filepath.IsAbs(target) {
+					target = filepath.Join(dir, target)
+				}
+				return filepath.Clean(target)
+			}
+			return ""
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
+func activeGitOperation(_ context.Context, cwd string) string {
+	dir := resolveGitDirPureGo(cwd)
+	if dir == "" {
 		return "unknown"
 	}
-	dir := strings.TrimSuffix(strings.TrimSuffix(string(out), "\n"), "\r")
 	for _, marker := range [...]struct{ path, operation string }{
 		{"MERGE_HEAD", "merge"},
 		{"rebase-merge", "rebase"},

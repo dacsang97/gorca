@@ -25,11 +25,19 @@ import (
 )
 
 const (
-	handshakeTimeout   = 10 * time.Second
-	readLimit          = 32 * 1024 * 1024
-	outboundQueueSize  = 256
-	pingHeartbeatEvery = 15 * time.Second
+	handshakeTimeout         = 10 * time.Second
+	readLimit                = 32 * 1024 * 1024
+	outboundQueueSize        = 256
+	controlOutboundQueueSize = 128
+	pingHeartbeatEvery       = 15 * time.Second
+	maxRetainedScratchBytes  = 256 * 1024
 )
+
+var errChPool = sync.Pool{
+	New: func() any {
+		return make(chan error, 1)
+	},
+}
 
 type deviceTokenContextKey struct{}
 
@@ -69,74 +77,92 @@ type outboundMessage struct {
 // Connection is an authenticated E2EE v2 (or legacy v1) WebSocket connection.
 // Its send methods are safe for concurrent use and share one serialized encryption/write stream.
 type Connection struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	conn      *websocket.Conn
-	session   *serverSession
-	writes    chan outboundMessage
-	done      chan struct{}
-	once      sync.Once
-	mu        sync.RWMutex
-	principal Principal
+	ctx           context.Context
+	cancel        context.CancelFunc
+	conn          *websocket.Conn
+	session       *serverSession
+	controlWrites chan outboundMessage
+	writes        chan outboundMessage
+	done          chan struct{}
+	once          sync.Once
+	mu            sync.RWMutex
+	principal     Principal
 }
 
 // Context is canceled when the peer disconnects, is revoked, or the connection is closed.
 func (c *Connection) Context() context.Context { return c.ctx }
 
 // Principal returns the connection's authenticated Principal snapshot.
+// Grants and ClientCapabilities are capacity-clipped copy-on-write slices.
 func (c *Connection) Principal() Principal {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
 	p := c.principal
-	p.Grants = slices.Clone(p.Grants)
-	p.ClientCapabilities = slices.Clone(p.ClientCapabilities)
+	c.mu.RUnlock()
 	return p
 }
 
 // SetClientCapabilities updates the dynamic client capability set (`runtime.clientCapabilities.update`).
 func (c *Connection) SetClientCapabilities(caps []string) {
 	c.mu.Lock()
-	c.principal.ClientCapabilities = slices.Clone(caps)
+	c.principal.ClientCapabilities = clipStrings(caps)
 	c.mu.Unlock()
 }
 
 // SendText sends one encrypted text frame (automatically gzipping into a `0x7a` binary frame when negotiated & beneficial).
 func (c *Connection) SendText(ctx context.Context, payload []byte) error {
-	return c.send(ctx, MessageText, payload, true)
+	return c.send(ctx, MessageText, payload, true, false, true)
 }
 
 // SendBinary sends one encrypted binary frame.
 func (c *Connection) SendBinary(ctx context.Context, payload []byte) error {
-	return c.send(ctx, MessageBinary, payload, false)
+	return c.send(ctx, MessageBinary, payload, false, false, true)
 }
 
 // SendCompressibleBinary sends one encrypted binary frame (eligible for `0x7a` compression when negotiated).
 func (c *Connection) SendCompressibleBinary(ctx context.Context, payload []byte) error {
-	return c.send(ctx, MessageBinary, payload, true)
+	return c.send(ctx, MessageBinary, payload, true, false, false)
 }
 
-func (c *Connection) send(ctx context.Context, kind MessageKind, payload []byte, compressible bool) error {
+// SendCompressibleBinaryOwned sends one encrypted binary frame taking ownership of payload without copying.
+// The caller must not mutate payload after calling this method.
+func (c *Connection) SendCompressibleBinaryOwned(ctx context.Context, payload []byte) error {
+	return c.send(ctx, MessageBinary, payload, true, true, false)
+}
+
+func (c *Connection) send(ctx context.Context, kind MessageKind, payload []byte, compressible bool, owned bool, highPriority bool) error {
 	if ctx == nil {
 		panic("paired: nil send context")
 	}
-	cp := append([]byte(nil), payload...)
-	result := make(chan error, 1)
-	message := outboundMessage{kind: kind, payload: cp, compressible: compressible, result: result}
+	buf := payload
+	if !owned {
+		buf = append([]byte(nil), payload...)
+	}
+	result := errChPool.Get().(chan error)
+	message := outboundMessage{kind: kind, payload: buf, compressible: compressible, result: result}
+	targetCh := c.writes
+	if highPriority && c.controlWrites != nil {
+		targetCh = c.controlWrites
+	}
 	select {
-	case c.writes <- message:
+	case targetCh <- message:
 	case <-ctx.Done():
+		errChPool.Put(result)
 		return ctx.Err()
 	case <-c.ctx.Done():
+		errChPool.Put(result)
 		return c.ctx.Err()
 	}
 	select {
 	case err := <-result:
+		errChPool.Put(result)
 		return err
 	case <-ctx.Done():
+		// Never return result to errChPool here: runWriter still holds a reference to message.result.
 		return ctx.Err()
 	case <-c.ctx.Done():
 		select {
 		case err := <-result:
+			errChPool.Put(result)
 			return err
 		default:
 			return c.ctx.Err()
@@ -156,46 +182,70 @@ func (c *Connection) supportsCompressedFrames() bool {
 func (c *Connection) runWriter() {
 	defer close(c.done)
 	defer c.cancel()
+	var (
+		sealDst     []byte
+		sealScratch []byte
+	)
 	for {
+		var message outboundMessage
 		select {
 		case <-c.ctx.Done():
 			return
-		case message := <-c.writes:
-			var (
-				messageType websocket.MessageType
-				frame       []byte
-			)
-			useCompression := message.compressible && !c.session.legacyV1 && c.supportsCompressedFrames()
-			switch message.kind {
-			case MessageText:
-				if useCompression {
-					if deflated, ok := orcarpc.MaybeDeflateCompressedFrame(orcarpc.CompressedKindText, message.payload); ok {
-						messageType = websocket.MessageBinary
-						frame = c.session.sealBinary(deflated)
-						break
-					}
-				}
-				messageType = websocket.MessageText
-				frame = c.session.sealText(message.payload)
-			case MessageBinary:
-				if useCompression {
-					if deflated, ok := orcarpc.MaybeDeflateCompressedFrame(orcarpc.CompressedKindBinary, message.payload); ok {
-						messageType = websocket.MessageBinary
-						frame = c.session.sealBinary(deflated)
-						break
-					}
-				}
-				messageType = websocket.MessageBinary
-				frame = c.session.sealBinary(message.payload)
-			default:
-				message.result <- errors.New("paired: unsupported outbound message kind")
-				continue
-			}
-			err := c.conn.Write(c.ctx, messageType, frame)
-			message.result <- err
-			if err != nil {
+		case message = <-c.controlWrites:
+		default:
+			select {
+			case <-c.ctx.Done():
 				return
+			case message = <-c.controlWrites:
+			case message = <-c.writes:
 			}
+		}
+		var (
+			messageType websocket.MessageType
+			frame       []byte
+		)
+		useCompression := message.compressible && !c.session.legacyV1 && c.supportsCompressedFrames()
+		switch message.kind {
+		case MessageText:
+			if useCompression {
+				if deflated, ok := orcarpc.MaybeDeflateCompressedFrame(orcarpc.CompressedKindText, message.payload); ok {
+					messageType = websocket.MessageBinary
+					frame, sealScratch = c.session.sealBinaryInto(sealDst, sealScratch, deflated)
+					if cap(frame) <= maxRetainedScratchBytes {
+						sealDst = frame
+					}
+					break
+				}
+			}
+			messageType = websocket.MessageText
+			frame = c.session.sealText(message.payload)
+		case MessageBinary:
+			if useCompression {
+				if deflated, ok := orcarpc.MaybeDeflateCompressedFrame(orcarpc.CompressedKindBinary, message.payload); ok {
+					messageType = websocket.MessageBinary
+					frame, sealScratch = c.session.sealBinaryInto(sealDst, sealScratch, deflated)
+					if cap(frame) <= maxRetainedScratchBytes {
+						sealDst = frame
+					}
+					break
+				}
+			}
+			messageType = websocket.MessageBinary
+			frame, sealScratch = c.session.sealBinaryInto(sealDst, sealScratch, message.payload)
+			if cap(frame) <= maxRetainedScratchBytes {
+				sealDst = frame
+			}
+		default:
+			message.result <- errors.New("paired: unsupported outbound message kind")
+			continue
+		}
+		if cap(sealScratch) > maxRetainedScratchBytes {
+			sealScratch = nil
+		}
+		err := c.conn.Write(c.ctx, messageType, frame)
+		message.result <- err
+		if err != nil {
+			return
 		}
 	}
 }
@@ -366,12 +416,13 @@ func (a *callbackAuthenticator) authenticateBearer(token, transport string, tran
 		ConnectionID:       "cb-conn",
 		DeviceID:           "cb-device",
 		Scope:              "runtime",
-		Grants:             []string{"desktop-control"},
+		Grants:             clipStrings([]string{"desktop-control"}),
 		CredentialRevision: 1,
 		Token:              token,
+		TokenHash:          hashPairingToken(token),
 		TranscriptHash:     transcriptHash,
 		Transport:          transport,
-		ClientCapabilities: slices.Clone(caps),
+		ClientCapabilities: clipStrings(caps),
 	}, AuthOK
 }
 
@@ -436,13 +487,14 @@ func serveConnection(
 	dispatchCtx = context.WithValue(dispatchCtx, principalContextKey{}, principal)
 	connectionCtx, connectionCancel := context.WithCancel(dispatchCtx)
 	connection := &Connection{
-		ctx:       connectionCtx,
-		cancel:    connectionCancel,
-		conn:      conn,
-		session:   session,
-		writes:    make(chan outboundMessage, outboundQueueSize),
-		done:      make(chan struct{}),
-		principal: principal,
+		ctx:           connectionCtx,
+		cancel:        connectionCancel,
+		conn:          conn,
+		session:       session,
+		controlWrites: make(chan outboundMessage, controlOutboundQueueSize),
+		writes:        make(chan outboundMessage, outboundQueueSize),
+		done:          make(chan struct{}),
+		principal:     principal,
 	}
 	if registry != nil {
 		if !registry.RegisterConnection(principal, connection) {
@@ -456,6 +508,7 @@ func serveConnection(
 	go connection.runHeartbeat()
 	defer connection.close()
 
+	var openScratch []byte
 	for {
 		messageType, frame, err := conn.Read(connectionCtx)
 		if err != nil {
@@ -468,7 +521,10 @@ func serveConnection(
 			message.Payload, err = session.openText(frame)
 		case websocket.MessageBinary:
 			message.Kind = MessageBinary
-			message.Payload, err = session.openBinary(frame)
+			message.Payload, openScratch, err = session.openBinaryWithScratch(openScratch, frame)
+			if cap(openScratch) > maxRetainedScratchBytes {
+				openScratch = nil
+			}
 			if err == nil && !session.legacyV1 {
 				if kind, inflated, isCompressed, cErr := orcarpc.InflateCompressedFrame(message.Payload); isCompressed {
 					if cErr != nil {
@@ -808,6 +864,26 @@ func (s *serverSession) openBinary(frame []byte) ([]byte, error) {
 	return s.open(frame, orcarpc.PayloadKindBinary)
 }
 
+func (s *serverSession) openBinaryWithScratch(scratch, frame []byte) ([]byte, []byte, error) {
+	if s.legacyV1 || s.cipherName == orcarpc.E2EEV2CipherXSalsa20 {
+		pt, err := s.open(frame, orcarpc.PayloadKindBinary)
+		return pt, scratch, err
+	}
+	pt, nextScratch, err := orcarpc.OpenAES256GCMFrameWithScratch(
+		scratch,
+		s.inbound,
+		s.schedule.SessionID[:],
+		orcarpc.DirMobileToDesktop,
+		orcarpc.PayloadKindBinary,
+		s.inCount,
+		frame,
+	)
+	if err == nil {
+		s.inCount++
+	}
+	return pt, nextScratch, err
+}
+
 func (s *serverSession) open(frame []byte, kind orcarpc.E2EEPayloadKind) ([]byte, error) {
 	if s.legacyV1 {
 		if len(frame) < 24+secretbox.Overhead {
@@ -855,6 +931,24 @@ func (s *serverSession) sealText(plaintext []byte) []byte {
 
 func (s *serverSession) sealBinary(plaintext []byte) []byte {
 	return s.seal(plaintext, orcarpc.PayloadKindBinary)
+}
+
+func (s *serverSession) sealBinaryInto(dst, scratch, plaintext []byte) ([]byte, []byte) {
+	if s.legacyV1 || s.cipherName == orcarpc.E2EEV2CipherXSalsa20 {
+		return s.seal(plaintext, orcarpc.PayloadKindBinary), scratch
+	}
+	frame, nextScratch := orcarpc.SealAES256GCMFrameInto(
+		dst,
+		scratch,
+		s.outbound,
+		s.schedule.SessionID[:],
+		orcarpc.DirDesktopToMobile,
+		orcarpc.PayloadKindBinary,
+		s.outCount,
+		plaintext,
+	)
+	s.outCount++
+	return frame, nextScratch
 }
 
 func (s *serverSession) seal(plaintext []byte, kind orcarpc.E2EEPayloadKind) []byte {

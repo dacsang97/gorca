@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/user"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -151,20 +152,58 @@ func readProcessStartIdentity(pid int) *string {
 
 func writtenThisBoot(_ string) bool { return false }
 
-func restrictPathOwnerOnly(path string, isDir bool) error {
-	sid, err := CurrentUserSIDString()
-	if err != nil {
-		return err
+var (
+	ownerDACLOnce sync.Once
+	ownerFileSD   *windows.SECURITY_DESCRIPTOR
+	ownerDirSD    *windows.SECURITY_DESCRIPTOR
+	ownerFileDACL *windows.ACL
+	ownerDirDACL  *windows.ACL
+	ownerDACLErr  error
+)
+
+func cachedOwnerDACL(isDir bool) (*windows.ACL, error) {
+	ownerDACLOnce.Do(func() {
+		sid, err := CurrentUserSIDString()
+		if err != nil {
+			ownerDACLErr = err
+			return
+		}
+		fileSD, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + sid + ")")
+		if err != nil {
+			ownerDACLErr = err
+			return
+		}
+		fileDACL, _, err := fileSD.DACL()
+		if err != nil {
+			ownerDACLErr = err
+			return
+		}
+		dirSD, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + sid + ")")
+		if err != nil {
+			ownerDACLErr = err
+			return
+		}
+		dirDACL, _, err := dirSD.DACL()
+		if err != nil {
+			ownerDACLErr = err
+			return
+		}
+		ownerFileSD = fileSD
+		ownerDirSD = dirSD
+		ownerFileDACL = fileDACL
+		ownerDirDACL = dirDACL
+	})
+	if ownerDACLErr != nil {
+		return nil, ownerDACLErr
 	}
-	sddl := "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + sid + ")"
 	if isDir {
-		sddl = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + sid + ")"
+		return ownerDirDACL, nil
 	}
-	sd, err := windows.SecurityDescriptorFromString(sddl)
-	if err != nil {
-		return err
-	}
-	dacl, _, err := sd.DACL()
+	return ownerFileDACL, nil
+}
+
+func restrictPathOwnerOnly(path string, isDir bool) error {
+	dacl, err := cachedOwnerDACL(isDir)
 	if err != nil {
 		return err
 	}

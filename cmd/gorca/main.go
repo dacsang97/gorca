@@ -26,12 +26,14 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/terminalpane"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo"
 	updaternative "github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 )
 
 func main() {
+	orcad.RaiseNofileLimit()
 	if err := enforcePackagedGhosttyGuard(); err != nil {
 		log.Fatalf("gorca: security check failed: %v", err)
 	}
@@ -331,6 +333,12 @@ func main() {
 		Detach: func(handle string) {
 			termMgr.Detach(handle)
 		},
+		DetachAll: func() {
+			termMgr.DetachAll()
+		},
+		SetVisibleHandles: func(visible map[string]bool) {
+			termMgr.SetVisibleHandles(visible)
+		},
 		ClearErr: func(handle string) {
 			termMgr.ClearError(handle)
 		},
@@ -547,6 +555,65 @@ func main() {
 		win = w
 		winMu.Unlock()
 
+		// Non-blocking main-thread confinement for background UI mutations and deduplicated Dock badge.
+		app.PostUI = func(fn func()) {
+			winMu.Lock()
+			cur := win
+			winMu.Unlock()
+			if cur != nil {
+				cur.Update(fn)
+				return
+			}
+			fn()
+		}
+		app.SetDockBadge = func(label string) {
+			mygo.App.Dock.SetBadge(label)
+		}
+
+		// Focus-aware 0-FPS animation gate and window-hide stream pause.
+		var (
+			focusMu       sync.Mutex
+			windowFocused = true
+			appActive     = true
+		)
+		updateAnimGate := func() {
+			focusMu.Lock()
+			active := windowFocused && appActive
+			focusMu.Unlock()
+			uikit.SetAnimationsActive(active)
+			if active {
+				invalidate()
+			}
+		}
+		w.OnFocus(func() {
+			focusMu.Lock()
+			windowFocused = true
+			focusMu.Unlock()
+			updateAnimGate()
+		})
+		w.OnBlur(func() {
+			focusMu.Lock()
+			windowFocused = false
+			focusMu.Unlock()
+			updateAnimGate()
+		})
+		mygo.App.OnDidBecomeActive(func() {
+			focusMu.Lock()
+			appActive = true
+			focusMu.Unlock()
+			updateAnimGate()
+		})
+		mygo.App.OnDidResignActive(func() {
+			focusMu.Lock()
+			appActive = false
+			focusMu.Unlock()
+			updateAnimGate()
+		})
+		w.OnHide(func() { termMgr.SetWindowVisible(false) })
+		w.OnMinimize(func() { termMgr.SetWindowVisible(false) })
+		w.OnShow(func() { termMgr.SetWindowVisible(true) })
+		w.OnRestore(func() { termMgr.SetWindowVisible(true) })
+
 		app.SetSettingsRemote(strings.TrimPrefix(remoteID, "id:"))
 		if helpers != nil && !nsDev && remoteID != "" {
 			go func() {
@@ -601,6 +668,9 @@ func main() {
 
 	mygo.App.OnWillQuit(func(_ *mygo.QuitEvent) {
 		rootCancel()
+		if app.BrowserManager != nil && app.BrowserManager.CloseAll != nil {
+			app.BrowserManager.CloseAll()
+		}
 		termMgr.CloseAll()
 		if cl := app.Client(); cl != nil {
 			_ = cl.Close()

@@ -19,6 +19,9 @@ const (
 	defaultSnapshotScrollbackRows = 2000
 	maxSnapshotScrollbackRows     = 50000
 	snapshotChunkSize             = 64 * 1024
+	maxCoalescedOutputBytes       = 32 * 1024
+	initialOutputCreditBytes      = 256 * 1024
+	maxOutputCreditBytes          = 4 * 1024 * 1024
 )
 
 type terminalStream struct {
@@ -33,10 +36,13 @@ type terminalStream struct {
 	pending        chan ptyhost.StreamFrame
 	resync         atomic.Bool
 	resyncWake     chan struct{}
+	creditWake     chan struct{}
 	cancel         context.CancelFunc
 	mu             sync.Mutex // serializes snapshots with output and display callbacks
 	seq            uint64
 	paused         bool
+	pausedDropped  bool
+	creditBytes    int
 }
 
 type multiplex struct {
@@ -239,7 +245,23 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 			}
 		}
 		return m.snapshot(ctx, c, s, rows)
-	case orcarpc.OpAck, orcarpc.OpSetOutputCadence:
+	case orcarpc.OpAck:
+		var ack struct {
+			Bytes int `json:"bytes"`
+		}
+		if json.Unmarshal(frame.Payload, &ack) == nil && ack.Bytes > 0 {
+			s.mu.Lock()
+			s.creditBytes = min(maxOutputCreditBytes, s.creditBytes+ack.Bytes)
+			s.mu.Unlock()
+			if s.creditWake != nil {
+				select {
+				case s.creditWake <- struct{}{}:
+				default:
+				}
+			}
+		}
+		return nil
+	case orcarpc.OpSetOutputCadence:
 		return nil
 	case orcarpc.OpSetOutputPaused:
 		var p struct {
@@ -251,8 +273,18 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 		s.mu.Lock()
 		wasPaused := s.paused
 		s.paused = p.Paused
+		if !p.Paused {
+			s.pausedDropped = false
+			s.creditBytes = max(s.creditBytes, initialOutputCreditBytes)
+		}
 		s.mu.Unlock()
 		if wasPaused && !p.Paused {
+			if s.creditWake != nil {
+				select {
+				case s.creditWake <- struct{}{}:
+				default:
+				}
+			}
 			return m.snapshot(ctx, c, s, defaultSnapshotScrollbackRows)
 		}
 	}
@@ -346,6 +378,8 @@ func (m *multiplex) subscribe(ctx context.Context, c *paired.Connection, p orcar
 		lastCols:       dim.Cols,
 		pending:        make(chan ptyhost.StreamFrame, 512),
 		resyncWake:     make(chan struct{}, 1),
+		creditWake:     make(chan struct{}, 1),
+		creditBytes:    initialOutputCreditBytes,
 		cancel:         cancel,
 	}
 	m.mu.Lock()
@@ -552,18 +586,35 @@ func (m *multiplex) scheduleDebouncedTabMetaBroadcast(sessionID string) {
 	m.metaDebounceMu.Unlock()
 }
 
+func streamFrameSeq(frame ptyhost.StreamFrame) (uint64, bool) {
+	if frame.Seq > 0 {
+		return frame.Seq, true
+	}
+	if len(frame.Event.Payload) == 0 {
+		return 0, false
+	}
+	var p struct {
+		Seq uint64 `json:"seq"`
+	}
+	if json.Unmarshal(frame.Event.Payload, &p) != nil {
+		return 0, false
+	}
+	return p.Seq, p.Seq > 0
+}
+
 func (m *multiplex) routeEvents() {
 	for frame := range m.server.terminal.host.Events() {
+		if frame.Kind == ptyhost.StreamEventFrame && frame.Event.Event == "overflow" {
+			m.markOverflowResync(frame.Event.SessionID)
+			continue
+		}
 		if frame.Kind == ptyhost.StreamEventFrame && frame.Event.Event == "meta" {
 			m.scheduleDebouncedTabMetaBroadcast(frame.Event.SessionID)
 			continue
 		}
 		if frame.Kind == ptyhost.StreamDataFrame && m.server.streamTokens != nil {
-			var p struct {
-				Seq uint64 `json:"seq"`
-			}
-			if json.Unmarshal(frame.Event.Payload, &p) == nil && p.Seq > 0 {
-				m.server.streamTokens.notePtyOutput(frame.Event.SessionID, p.Seq, frame.Data)
+			if seq, ok := streamFrameSeq(frame); ok {
+				m.server.streamTokens.notePtyOutput(frame.Event.SessionID, seq, frame.Data)
 			}
 		}
 		if frame.Kind == ptyhost.StreamEventFrame && frame.Event.Event == "exit" {
@@ -573,6 +624,23 @@ func (m *multiplex) routeEvents() {
 			continue
 		}
 		m.routeTerminalFrame(frame)
+	}
+}
+
+func (m *multiplex) markOverflowResync(sessionID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, streams := range m.streams {
+		for _, s := range streams {
+			if sessionID != "" && s.handle != sessionID {
+				continue
+			}
+			s.resync.Store(true)
+			select {
+			case s.resyncWake <- struct{}{}:
+			default:
+			}
+		}
 	}
 }
 
@@ -628,73 +696,177 @@ func (m *multiplex) routeTerminalFrame(frame ptyhost.StreamFrame) {
 
 func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *terminalStream) {
 	defer s.cancel()
+	var (
+		carried  *ptyhost.StreamFrame
+		coalesce []byte
+	)
 	for {
 		if s.resync.Swap(false) {
-			drainPendingDataFrames(s.pending)
-			if m.snapshot(ctx, c, s, defaultSnapshotScrollbackRows) != nil {
-				return
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-s.resyncWake:
-			continue
-		case frame := <-s.pending:
-			if frame.Event.Event == "exit" {
-				m.mu.Lock()
-				connStreams := m.streams[c]
-				if connStreams[s.id] != s {
-					m.mu.Unlock()
-					return
-				}
-				delete(connStreams, s.id)
-				muxReqID := m.muxReqIDs[c]
-				m.mu.Unlock()
-				m.clearTerminalMobileState(s.handle)
-				if m.server.streamTokens != nil {
-					m.server.streamTokens.releaseLive(s.streamToken)
-				}
-				if s.subReqID != "" {
-					// The standalone mobile subscription predates multiplex end verdicts.
-					m.sendStreamEvent(ctx, c, s.subReqID, map[string]any{"type": "exit", "streamId": s.id})
-					_ = streamNotice(ctx, c, s.id, "Terminal exited")
-				} else if muxReqID != "" {
-					// A binary error only reports a notice; it leaves Electron's PTY attached.
-					m.sendStreamEvent(ctx, c, muxReqID, map[string]any{"type": "end", "streamId": s.id, "verdict": "exited"})
-				}
-				return
-			}
-			if frame.Event.Event == "resized" {
-				s.mu.Lock()
-				seq := s.seq
-				s.mu.Unlock()
-				if err := sendTerm(ctx, c, orcarpc.OpResized, s.id, seq, frame.Data); err != nil {
-					return
-				}
-				continue
-			}
-			if frame.Kind != ptyhost.StreamDataFrame {
-				continue
-			}
-			var p struct {
-				Seq uint64 `json:"seq"`
-			}
-			if json.Unmarshal(frame.Event.Payload, &p) != nil {
-				continue
-			}
 			s.mu.Lock()
-			if p.Seq > s.seq && !s.paused {
-				err := sendTerm(ctx, c, orcarpc.OpOutput, s.id, p.Seq, frame.Data)
-				s.seq = p.Seq
-				s.mu.Unlock()
-				if err != nil {
+			paused := s.paused
+			if !paused {
+				s.creditBytes = max(s.creditBytes, initialOutputCreditBytes)
+			}
+			s.mu.Unlock()
+			if paused {
+				s.resync.Store(true)
+			} else {
+				carried = nil
+				drainPendingDataFrames(s.pending)
+				if m.snapshot(ctx, c, s, defaultSnapshotScrollbackRows) != nil {
 					return
 				}
-			} else {
-				s.mu.Unlock()
 			}
 		}
+
+		var frame ptyhost.StreamFrame
+		if carried != nil {
+			frame = *carried
+			carried = nil
+		} else {
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.resyncWake:
+				continue
+			case frame = <-s.pending:
+			}
+		}
+
+		if frame.Event.Event == "exit" {
+			m.mu.Lock()
+			connStreams := m.streams[c]
+			if connStreams[s.id] != s {
+				m.mu.Unlock()
+				return
+			}
+			delete(connStreams, s.id)
+			muxReqID := m.muxReqIDs[c]
+			m.mu.Unlock()
+			m.clearTerminalMobileState(s.handle)
+			if m.server.streamTokens != nil {
+				m.server.streamTokens.releaseLive(s.streamToken)
+			}
+			if s.subReqID != "" {
+				// The standalone mobile subscription predates multiplex end verdicts.
+				m.sendStreamEvent(ctx, c, s.subReqID, map[string]any{"type": "exit", "streamId": s.id})
+				_ = streamNotice(ctx, c, s.id, "Terminal exited")
+			} else if muxReqID != "" {
+				// A binary error only reports a notice; it leaves Electron's PTY attached.
+				m.sendStreamEvent(ctx, c, muxReqID, map[string]any{"type": "end", "streamId": s.id, "verdict": "exited"})
+			}
+			return
+		}
+		if frame.Event.Event == "resized" {
+			s.mu.Lock()
+			seq := s.seq
+			s.mu.Unlock()
+			if err := sendTerm(ctx, c, orcarpc.OpResized, s.id, seq, frame.Data); err != nil {
+				return
+			}
+			continue
+		}
+		if frame.Kind != ptyhost.StreamDataFrame {
+			continue
+		}
+		seq, ok := streamFrameSeq(frame)
+		if !ok {
+			continue
+		}
+
+		s.mu.Lock()
+		if s.paused {
+			s.pausedDropped = true
+			s.mu.Unlock()
+			s.resync.Store(true)
+			continue
+		}
+		if seq <= s.seq {
+			s.mu.Unlock()
+			continue
+		}
+		if s.seq > 0 && seq > s.seq+1 {
+			s.mu.Unlock()
+			s.resync.Store(true)
+			continue
+		}
+		s.mu.Unlock()
+
+		// Non-blockingly coalesce ready StreamDataFrames up to 32 KiB (stopping before resized/exit or seq gaps).
+		payload := frame.Data
+		lastSeq := seq
+		coalesced := false
+		for len(payload) < maxCoalescedOutputBytes {
+			select {
+			case next := <-s.pending:
+				if next.Kind != ptyhost.StreamDataFrame {
+					carried = &next
+					goto flushOutput
+				}
+				nextSeq, nextOK := streamFrameSeq(next)
+				if !nextOK || nextSeq <= lastSeq {
+					continue
+				}
+				if nextSeq != lastSeq+1 {
+					s.resync.Store(true)
+					goto flushOutput
+				}
+				if len(payload)+len(next.Data) > maxCoalescedOutputBytes {
+					carried = &next
+					goto flushOutput
+				}
+				if !coalesced {
+					coalesce = append(coalesce[:0], payload...)
+					coalesced = true
+				}
+				coalesce = append(coalesce, next.Data...)
+				payload = coalesce
+				lastSeq = nextSeq
+			default:
+				goto flushOutput
+			}
+		}
+
+	flushOutput:
+		// Wait for client OpAck credit window when exhausted.
+		for {
+			s.mu.Lock()
+			paused := s.paused
+			credit := s.creditBytes
+			s.mu.Unlock()
+			if paused {
+				s.resync.Store(true)
+				goto nextFrame
+			}
+			if credit > 0 || s.creditWake == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-s.resyncWake:
+				goto nextFrame
+			case <-s.creditWake:
+			}
+		}
+
+		s.mu.Lock()
+		if lastSeq > s.seq && !s.paused {
+			err := sendTerm(ctx, c, orcarpc.OpOutput, s.id, lastSeq, payload)
+			s.seq = lastSeq
+			s.creditBytes -= len(payload)
+			s.mu.Unlock()
+			if err != nil {
+				return
+			}
+		} else {
+			if s.paused {
+				s.pausedDropped = true
+				s.resync.Store(true)
+			}
+			s.mu.Unlock()
+		}
+	nextFrame:
 	}
 }
 
@@ -732,5 +904,5 @@ func streamNotice(ctx context.Context, c *paired.Connection, id uint32, msg stri
 }
 
 func sendTerm(ctx context.Context, c *paired.Connection, op orcarpc.TerminalStreamOpcode, id uint32, seq uint64, payload []byte) error {
-	return c.SendCompressibleBinary(ctx, orcarpc.EncodeTerminalStreamFrame(orcarpc.TerminalStreamFrame{Opcode: op, StreamID: id, Seq: seq, Payload: payload}))
+	return c.SendCompressibleBinaryOwned(ctx, orcarpc.EncodeTerminalStreamFrame(orcarpc.TerminalStreamFrame{Opcode: op, StreamID: id, Seq: seq, Payload: payload}))
 }

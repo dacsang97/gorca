@@ -2,6 +2,7 @@ package chatpane
 
 import (
 	"encoding/json"
+	"strings"
 	"sync"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -28,6 +29,8 @@ type ChatItem struct {
 	Kind           ItemKind
 	Title          string
 	Text           string
+	textBuf        strings.Builder
+	textDirty      bool
 	Streaming      bool
 	Expanded       bool
 	DetailLoaded   bool
@@ -123,6 +126,7 @@ func (s *SessionState) ApplyStreamEvent(raw json.RawMessage) {
 	case "end":
 		s.Running = false
 		for _, it := range s.Items {
+			it.flushText()
 			it.Streaming = false
 		}
 	case "batch":
@@ -146,7 +150,7 @@ func (s *SessionState) ApplyStreamEvent(raw json.RawMessage) {
 		s.Running = true
 		for i := len(s.Items) - 1; i >= 0; i-- {
 			if (env.ItemID != "" && s.Items[i].ID == env.ItemID) || (env.ItemID == "" && s.Items[i].Kind == ItemAssistant) {
-				s.Items[i].Text += chunk
+				s.Items[i].appendDelta(chunk)
 				s.Items[i].Streaming = true
 				return
 			}
@@ -155,13 +159,31 @@ func (s *SessionState) ApplyStreamEvent(raw json.RawMessage) {
 		if id == "" {
 			id = "assistant-stream"
 		}
-		s.Items = append(s.Items, &ChatItem{
+		it := &ChatItem{
 			ID:        id,
 			Kind:      ItemAssistant,
-			Text:      chunk,
 			Streaming: true,
-		})
+		}
+		it.appendDelta(chunk)
+		s.Items = append(s.Items, it)
 	}
+}
+
+func (it *ChatItem) appendDelta(chunk string) {
+	if !it.textDirty && it.Text != "" {
+		it.textBuf.Reset()
+		it.textBuf.WriteString(it.Text)
+	}
+	it.textBuf.WriteString(chunk)
+	it.textDirty = true
+}
+
+func (it *ChatItem) flushText() {
+	if !it.textDirty {
+		return
+	}
+	it.Text = it.textBuf.String()
+	it.textDirty = false
 }
 
 // ApplyAvailabilityEvent reduces an `agentSession.subscribeAvailability` event.
@@ -192,7 +214,10 @@ func (s *SessionState) SnapshotItems() []*ChatItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]*ChatItem, len(s.Items))
-	copy(out, s.Items)
+	for i, it := range s.Items {
+		it.flushText()
+		out[i] = it
+	}
 	return out
 }
 

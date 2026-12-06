@@ -12,6 +12,7 @@ import (
 
 // State tracks one restored or newly opened Browser tab inside a Gorca pane.
 type State struct {
+	StateKey           string
 	TabID              string
 	WorktreeID         string
 	BrowserWorkspaceID string
@@ -81,6 +82,7 @@ func NewFromTab(tab splittree.Tab) *State {
 		}
 	}
 	st := &State{
+		StateKey:           firstNonEmptyStr(tab.BrowserWorkspaceID, tab.RemoteTabID, tab.ID),
 		TabID:              tab.RemoteTabID,
 		WorktreeID:         tab.WorktreeID,
 		BrowserWorkspaceID: tab.BrowserWorkspaceID,
@@ -301,7 +303,7 @@ func Render(c *ui.Context, st *State, cb Callbacks) {
 		}
 
 		if st.CurrentURL != "" && cb.RenderWebView != nil {
-			key := firstNonEmptyStr(st.BrowserWorkspaceID, st.TabID, st.CurrentURL)
+			key := firstNonEmptyStr(st.StateKey, st.BrowserWorkspaceID, st.TabID, st.CurrentURL)
 			if cb.RenderWebView(c, key, st.CurrentURL) {
 				return
 			}

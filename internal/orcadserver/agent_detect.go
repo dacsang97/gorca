@@ -3,10 +3,7 @@ package orcadserver
 import (
 	"context"
 	"encoding/json"
-	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,48 +35,14 @@ var (
 )
 
 func readCachedProcessChildren() map[uint32][]procSnapshotEntry {
-	if runtime.GOOS == "windows" {
-		return nil
-	}
 	procCacheMu.Lock()
 	defer procCacheMu.Unlock()
-	if time.Since(procCacheAt) < 1200*time.Millisecond && procCacheByPP != nil {
+	if time.Since(procCacheAt) < procCacheTTL && procCacheByPP != nil {
 		return procCacheByPP
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ps", "-eo", "pid=,ppid=,comm=,args=")
-	orcad.HideConsoleWindow(cmd)
-	out, err := cmd.Output()
+	byPP, err := readProcessSnapshot()
 	if err != nil {
 		return procCacheByPP
-	}
-	byPP := make(map[uint32][]procSnapshotEntry, 128)
-	for _, rawLine := range strings.Split(string(out), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 3 {
-			continue
-		}
-		pid64, err1 := strconv.ParseUint(fields[0], 10, 32)
-		ppid64, err2 := strconv.ParseUint(fields[1], 10, 32)
-		if err1 != nil || err2 != nil || pid64 == 0 {
-			continue
-		}
-		comm := fields[2]
-		args := ""
-		if len(fields) > 3 {
-			args = strings.Join(fields[3:], " ")
-		}
-		byPP[uint32(ppid64)] = append(byPP[uint32(ppid64)], procSnapshotEntry{
-			pid:  uint32(pid64),
-			ppid: uint32(ppid64),
-			comm: comm,
-			args: args,
-		})
 	}
 	procCacheByPP = byPP
 	procCacheAt = time.Now()
@@ -211,7 +174,11 @@ func detectChildProcessAgent(shellPID uint32) string {
 				continue
 			}
 			visited[child.pid] = true
-			if ag := classifyAgentFromArgs(child.comm, child.args); ag != "" {
+			args := child.args
+			if args == "" {
+				args = readProcessArgs(int(child.pid))
+			}
+			if ag := classifyAgentFromArgs(child.comm, args); ag != "" {
 				if found == "" {
 					found = ag
 				} else if found == "pi" && ag == "omp" {
@@ -335,7 +302,22 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 	}
 
 	// 2. Live OS child process running inside the PTY shell
-	procAg := detectChildProcessAgent(derefUint32(sess.PID))
+	// Fast path: when fgPgid equals the interactive root shell PID, the user is back at the shell prompt.
+	// Skip process-table scanning and clear any stale spinner title from a crashed/killed agent.
+	shellPID := derefUint32(sess.PID)
+	if sess.FgPgid > 0 && shellPID > 0 && uint32(sess.FgPgid) == shellPID && rec.Command == "" {
+		return nil
+	}
+
+	var procAg string
+	if sess.FgPgid > 0 && uint32(sess.FgPgid) != shellPID {
+		if fg, ok := readSingleProcess(int(sess.FgPgid)); ok {
+			procAg = classifyAgentFromArgs(fg.comm, fg.args)
+		}
+	}
+	if procAg == "" {
+		procAg = detectChildProcessAgent(shellPID)
+	}
 	titleAg, titleWorking := detectAgentFromTitle(firstNonempty(sess.LastTitle, rec.Title))
 
 	if procAg != "" {

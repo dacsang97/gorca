@@ -91,8 +91,9 @@ type runtimeServer struct {
 
 	catalogRegistrationMu sync.Mutex
 
-	cloneOpsMu sync.Mutex
-	cloneOps   map[string]context.CancelFunc
+	cloneOpsMu   sync.Mutex
+	cloneOps     map[string]context.CancelFunc
+	stopDetected chan struct{}
 }
 
 type sessionTabSubscriber struct {
@@ -159,6 +160,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	if err != nil {
 		return err
 	}
+	defer workspaces.Close()
 
 	ident, err := paired.LoadOrCreateHostIdentity(root)
 	if err != nil {
@@ -293,6 +295,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	}
 	if watcherBinary != "" {
 		s.watches = &fileWatches{binary: watcherBinary, active: make(map[string]watchLease)}
+		defer s.watches.Close()
 	}
 
 	auth := rand.Text()
@@ -367,6 +370,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	s.agentHooks.Start(ctx)
 	defer s.agentHooks.Close()
 	s.agentSessions.startRecovery(ctx)
+	defer s.agentSessions.Close()
 	localExit := make(chan error, 1)
 	webExit := make(chan error, 1)
 	go func() {
@@ -380,8 +384,9 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 
 	// Watch for graceful stop marker (.orcad-stop-request) and guard metadata ownership.
 	stopDetected := make(chan struct{}, 1)
+	s.stopDetected = stopDetected
 	go func() {
-		stopTicker := time.NewTicker(100 * time.Millisecond)
+		stopTicker := time.NewTicker(300 * time.Millisecond)
 		metaTicker := time.NewTicker(2 * time.Second)
 		defer stopTicker.Stop()
 		defer metaTicker.Stop()
@@ -461,6 +466,22 @@ func (s *runtimeServer) reloadAfterCutoverImport(opts RunOptions) {
 }
 
 func (s *runtimeServer) reloadAfterCutoverRollback() {
+	if s.catalog.state != nil {
+		s.catalog.state.mu.Lock()
+		oldStore := s.catalog.state.store
+		s.catalog.state.store = nil
+		s.catalog.state.mu.Unlock()
+		if oldStore != nil {
+			_ = oldStore.Close()
+		}
+		if profile.HasCommittedMigration(s.root) {
+			if reopened, err := profile.OpenManagedStore(context.Background(), s.root); err == nil {
+				s.catalog.state.mu.Lock()
+				s.catalog.state.store = reopened
+				s.catalog.state.mu.Unlock()
+			}
+		}
+	}
 	if ident, err := paired.LoadOrCreateHostIdentity(s.root); err == nil {
 		s.identMu.Lock()
 		s.identity = ident
@@ -598,6 +619,14 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		rpcErr *orcarpc.RPCError
 	)
 	switch req.Method {
+	case "orcad.control.stop":
+		if s.stopDetected != nil {
+			select {
+			case s.stopDetected <- struct{}{}:
+			default:
+			}
+		}
+		out = map[string]any{"stopping": true}
 	case "pairing.createOffer", "pairing.listDevices", "pairing.revokeDevice", "pairing.getDirectEndpoints", "pairing.getEndpoints", "profile.rollbackCutover":
 		out, rpcErr = s.dispatchOwnerPairing(ctx, req)
 	case "gorca.agentHooks.localTitles", "gorca.agentHooks.getStatus", "gorca.agentHooks.setEnabled":
