@@ -2,9 +2,7 @@ package shell
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,10 +76,19 @@ func TestStartupChecksAgainAfterOrcaExits(t *testing.T) {
 	if !tester.HasText("Set up GOrca") || tester.HasText("New tab") {
 		t.Fatal("Escape bypassed required startup setup")
 	}
+	app.mu.RLock()
+	initialPreview := app.Migration.Preview
+	app.mu.RUnlock()
 	if err := tester.Click("Check & import"); err != nil {
 		t.Fatal(err)
 	}
 	waitMigration(t, func() bool {
+		app.mu.RLock()
+		rechecked := app.Migration.Preview != initialPreview
+		app.mu.RUnlock()
+		if !rechecked {
+			return false
+		}
 		tester.Frame()
 		btn, ok := tester.Access("Check & import")
 		return tester.HasText("Could not complete setup") && ok && !btn.Disabled
@@ -93,7 +100,7 @@ func TestStartupChecksAgainAfterOrcaExits(t *testing.T) {
 	if err := tester.Click("Check & import"); err != nil {
 		t.Fatalf("retry without refreshing: %v", err)
 	}
-	waitMigration(t, func() bool { return !app.migrationRequired() })
+	waitForCompletedSetup(t, app)
 	tester.Frame()
 	commit, err := profile.ReadMigrationCommit(root)
 	if err != nil || commit.CutoverHandedOff || tester.HasText("Set up GOrca") {
@@ -109,7 +116,7 @@ func TestStartupFreshProfileAllowsProjectsAndLocalTerminal(t *testing.T) {
 	if err := tester.Click("Start fresh"); err != nil {
 		t.Fatal(err)
 	}
-	waitMigration(t, func() bool { return !app.migrationRequired() })
+	waitForCompletedSetup(t, app)
 	if err := lease.AssertActive(); err != nil {
 		t.Fatalf("start fresh disturbed the source runtime: %v", err)
 	}
@@ -183,21 +190,21 @@ func newMigrationFixture(t *testing.T, ptyBinary string) (*App, *orcarpc.Client,
 	root := filepath.Join(parent, "candidate")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
-	r, w := io.Pipe()
-	defer r.Close()
+	ready := make(migrationReadyWriter, 1)
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
+	done := make(chan struct{})
+	var runErr error
 	go func() {
-		err := orcadserver.RunWithOptions(ctx, root, "", ptyBinary, "", w, orcadserver.RunOptions{
+		defer close(done)
+		runErr = orcadserver.RunWithOptions(ctx, root, "", ptyBinary, "", ready, orcadserver.RunOptions{
 			AllowDeferredImport: true, PinnedBind: "127.0.0.1", RefusePublic: true, OrcadBinary: os.Getenv("GORCA_TEST_GO_ORCAD_BIN"),
 		})
-		_ = w.CloseWithError(err)
-		done <- err
 	}()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
+		<-done
+		if runErr != nil {
+			t.Error(runErr)
 		}
 		if _, err := os.Stat(filepath.Join(root, "native-pty", "host.token")); ptyBinary != "" && err == nil {
 			ctx, stop := context.WithTimeout(context.Background(), 2*time.Second)
@@ -212,9 +219,14 @@ func newMigrationFixture(t *testing.T, ptyBinary string) (*App, *orcarpc.Client,
 			}
 		}
 	})
-	var ready orcad.Readiness
-	if err := json.NewDecoder(r).Decode(&ready); err != nil {
-		t.Fatal(err)
+	startup, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	select {
+	case <-done:
+		t.Fatalf("fixture Orcad stopped before readiness: %v", runErr)
+	case <-startup.Done():
+		t.Fatalf("fixture Orcad did not report readiness: %v", startup.Err())
+	case <-ready:
 	}
 	meta, err := orcad.ReadRuntimeMetadata(root)
 	if err != nil {
@@ -234,6 +246,30 @@ func newMigrationFixture(t *testing.T, ptyBinary string) (*App, *orcarpc.Client,
 		return app.Migration.Required && app.Migration.Preview != nil && len(app.Migration.Preview.LiveBlockers) == 1
 	})
 	return app, client, root, lease
+}
+
+// RunWithOptions writes a readiness record once the listeners are running.
+// Signal receipt without closing a pipe that the runtime is still writing to.
+type migrationReadyWriter chan struct{}
+
+func (w migrationReadyWriter) Write(p []byte) (int, error) {
+	select {
+	case w <- struct{}{}:
+	default:
+	}
+	return len(p), nil
+}
+
+func waitForCompletedSetup(t *testing.T, app *App) {
+	t.Helper()
+	waitMigration(t, func() bool {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		if app.Migration.ActionError != "" {
+			t.Fatalf("profile setup failed: %s", app.Migration.ActionError)
+		}
+		return !app.Migration.Required
+	})
 }
 
 func waitMigration(t *testing.T, ready func() bool) {
