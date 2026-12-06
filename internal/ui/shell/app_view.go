@@ -79,6 +79,11 @@ type App struct {
 		running bool
 		pending *orcarpc.Client
 	}
+	tabEventRefresh   map[tabEventRefreshKey]bool // in flight; value marks a trailing refresh
+	agentEventRefresh struct {
+		running bool
+		pending *orcarpc.Client
+	}
 
 	AddPathModalOpen bool
 	AddPathInput     string
@@ -748,6 +753,10 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			leaf.ActiveTab = idx
 			a.Layout.FocusedPaneID = paneID
 			tab := leaf.Tabs[idx]
+			if tab.Kind == splittree.TabTerminal && tab.TerminalHandle == "" && tab.RemoteTabID != "" {
+				a.wakeSessionTabAsync(tab)
+				return
+			}
 			a.activateTabContentAsync(tab)
 			if tab.RemoteTabID != "" && tab.WorktreeID != "" {
 				if cl := a.Client(); cl != nil {
@@ -874,16 +883,22 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 							return false
 						},
 					)
-				} else if tab.RemoteTabID != "" && tab.WorktreeID != "" && a.TermManager != nil && a.TermManager.Render != nil {
-					a.wakeSessionTabAsync(tab)
-					wtID := tab.WorktreeID
-					paneID := leaf.PaneID
-					a.TermManager.Render(c, "", p,
-						func() { a.wakeSessionTabAsync(tab) },
-						func() { a.createTerminalTabAsync(paneID, wtID) },
-						nil,
-						nil,
-					)
+				} else if tab.RemoteTabID != "" && tab.WorktreeID != "" {
+					a.mu.RLock()
+					restoring := a.wakingTabs[terminalWakeKey(tab)]
+					a.mu.RUnlock()
+					ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						ui.Column(c).Width(380).Gap(10).Children(func() {
+							ui.Text(c, "This terminal is not running.").FontSize(theme.FontBase).TextColor(p.TextMuted)
+							if restoring {
+								ui.Text(c, "Restoring terminal…").FontSize(theme.FontBase).TextColor(p.TextSecondary)
+							} else if a.Client() == nil {
+								ui.Text(c, "Reconnect to the host to restore this terminal.").FontSize(theme.FontBase).TextColor(p.TextSecondary)
+							} else if welcomeActionRow(c, icons.Terminal, "Restore Terminal", "Ask the host to restore this terminal tab", "", true, p) {
+								a.wakeSessionTabAsync(tab)
+							}
+						})
+					})
 				} else {
 					a.renderWelcomeWorkbench(c, snap, leaf.PaneID, p)
 				}

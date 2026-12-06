@@ -100,7 +100,7 @@ func (a *App) syncWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client, w
 		}
 	}
 	terms, _ := cl.TerminalList(ctx, wtID)
-	if a.Client() != cl {
+	if ctx.Err() != nil || a.Client() != cl {
 		return false
 	}
 	a.applySessionTabsSnapshot(wtID, snap, terms)
@@ -284,8 +284,6 @@ func (a *App) activateTabContentAsync(tab splittree.Tab) {
 	case splittree.TabTerminal:
 		if tab.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Attach != nil {
 			a.TermManager.Attach(context.Background(), tab.TerminalHandle, tab.WorktreeID)
-		} else if tab.RemoteTabID != "" && tab.WorktreeID != "" {
-			a.wakeSessionTabAsync(tab)
 		}
 	case splittree.TabEditor:
 		if tab.FilePath != "" {
@@ -347,8 +345,11 @@ func (a *App) wakeWorkspaceAsync(wtID string) {
 	}()
 }
 
-// wakeSessionTabAsync activates a slept Orca terminal tab so orcad spawns/restores its PTY,
-// then re-syncs session.tabs.list + terminal.list to obtain the live TerminalHandle.
+func terminalWakeKey(tab splittree.Tab) string {
+	return tab.WorktreeID + "::" + tab.RemoteTabID
+}
+
+// wakeSessionTabAsync requests restoration of the existing tab, not a new terminal.
 func (a *App) wakeSessionTabAsync(tab splittree.Tab) {
 	if tab.RemoteTabID == "" || tab.WorktreeID == "" {
 		return
@@ -360,7 +361,7 @@ func (a *App) wakeSessionTabAsync(tab splittree.Tab) {
 	if cl == nil {
 		return
 	}
-	key := tab.WorktreeID + "::" + tab.RemoteTabID
+	key := terminalWakeKey(tab)
 	a.mu.Lock()
 	if a.wakingTabs[key] {
 		a.mu.Unlock()
@@ -368,35 +369,105 @@ func (a *App) wakeSessionTabAsync(tab splittree.Tab) {
 	}
 	a.wakingTabs[key] = true
 	a.mu.Unlock()
+	a.InvalidateViews()
 
 	go func() {
 		defer func() {
 			a.mu.Lock()
 			delete(a.wakingTabs, key)
 			a.mu.Unlock()
+			a.InvalidateViews()
 		}()
-		_, _ = cl.SessionTabsActivate(context.Background(), tab.WorktreeID, tab.RemoteTabID, tab.LeafID)
-		_ = a.syncWorktreeSessionTabs(context.Background(), cl, tab.WorktreeID)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if _, err := cl.SessionTabsActivate(ctx, tab.WorktreeID, tab.RemoteTabID, tab.LeafID); err != nil {
+			if a.Client() == cl {
+				a.PostToast("Could not restore terminal: " + err.Error())
+			}
+			return
+		}
+		a.syncWorktreeSessionTabs(ctx, cl, tab.WorktreeID)
 	}()
+}
+
+type tabEventRefreshKey struct {
+	client   *orcarpc.Client
+	worktree string
 }
 
 // HandleSessionTabsEvent processes live `session.tabs.subscribeAll` updates from orcad.
 func (a *App) HandleSessionTabsEvent(raw json.RawMessage) {
 	var ev struct {
-		Type     string `json:"type"`
 		Worktree string `json:"worktree"`
 	}
-	if json.Unmarshal(raw, &ev) != nil || ev.Worktree == "" {
+	if json.Unmarshal(raw, &ev) != nil {
 		return
 	}
 	wtID := strings.TrimPrefix(ev.Worktree, "id:")
-	if cl := a.Client(); cl != nil && wtID != "" {
-		go a.syncWorktreeSessionTabs(context.Background(), cl, wtID)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			a.refreshAgents(ctx, cl)
-		}()
+	if wtID == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.client == nil {
+		a.mu.Unlock()
+		return
+	}
+	key := tabEventRefreshKey{a.client, wtID}
+	_, tabRunning := a.tabEventRefresh[key]
+	if a.tabEventRefresh == nil {
+		a.tabEventRefresh = make(map[tabEventRefreshKey]bool)
+	}
+	a.tabEventRefresh[key] = tabRunning
+	startAgents := !a.agentEventRefresh.running
+	a.agentEventRefresh.pending = a.client
+	a.agentEventRefresh.running = true
+	a.mu.Unlock()
+
+	// A burst during a workspace's read needs one trailing read, not one
+	// concurrent read per notification. Other workspaces can still load.
+	if !tabRunning {
+		go a.refreshTabsFromEvents(key)
+	}
+	if startAgents {
+		go a.refreshAgentsFromTabEvents()
+	}
+}
+
+func (a *App) refreshTabsFromEvents(key tabEventRefreshKey) {
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if a.Client() == key.client {
+			a.syncWorktreeSessionTabs(ctx, key.client, key.worktree)
+		}
+		cancel()
+
+		a.mu.Lock()
+		if !a.tabEventRefresh[key] || a.client != key.client {
+			delete(a.tabEventRefresh, key)
+			a.mu.Unlock()
+			return
+		}
+		a.tabEventRefresh[key] = false
+		a.mu.Unlock()
+	}
+}
+
+// Agent inventory is host-wide, so updates from different workspaces share one worker.
+func (a *App) refreshAgentsFromTabEvents() {
+	for {
+		a.mu.Lock()
+		cl := a.agentEventRefresh.pending
+		a.agentEventRefresh.pending = nil
+		if cl == nil {
+			a.agentEventRefresh.running = false
+			a.mu.Unlock()
+			return
+		}
+		a.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		a.refreshAgents(ctx, cl)
+		cancel()
 	}
 }
 
@@ -578,25 +649,34 @@ func convertSessionTab(
 			return tab
 		}
 		tab.Kind = splittree.TabTerminal
-		if ti, ok := byLeafID[st.LeafID]; ok && ti.Handle != "" {
-			tab.TerminalHandle = ti.Handle
-		} else if ti, ok := byPtyID[st.PtyID]; ok && ti.Handle != "" {
-			tab.TerminalHandle = ti.Handle
-		} else if st.ParentLayout != nil && st.ParentLayout.PtyIDsByLeafID[st.LeafID] != "" {
-			ptyID := st.ParentLayout.PtyIDsByLeafID[st.LeafID]
-			if ti, ok := byPtyID[ptyID]; ok && ti.Handle != "" {
-				tab.TerminalHandle = ti.Handle
-			} else {
-				tab.TerminalHandle = ptyID
-			}
-		} else if ti, ok := byTabID[st.ParentTabID]; ok && ti.Handle != "" {
-			tab.TerminalHandle = ti.Handle
-		} else if ti, ok := byTabID[st.ID]; ok && ti.Handle != "" {
-			tab.TerminalHandle = ti.Handle
-		} else if st.Terminal != "" {
+		switch st.Status {
+		case "pending-handle":
+			// A pending tab can carry a historical PTY ID or share a parent with a live split.
+			// Neither is a handle for this pane.
+		case "ready":
 			tab.TerminalHandle = st.Terminal
-		} else if st.PtyID != "" {
-			tab.TerminalHandle = st.PtyID
+		default:
+			// Older snapshots without a status use inventory rows to resolve handles.
+			if ti, ok := byLeafID[st.LeafID]; ok && ti.Handle != "" {
+				tab.TerminalHandle = ti.Handle
+			} else if ti, ok := byPtyID[st.PtyID]; ok && ti.Handle != "" {
+				tab.TerminalHandle = ti.Handle
+			} else if st.ParentLayout != nil && st.ParentLayout.PtyIDsByLeafID[st.LeafID] != "" {
+				ptyID := st.ParentLayout.PtyIDsByLeafID[st.LeafID]
+				if ti, ok := byPtyID[ptyID]; ok && ti.Handle != "" {
+					tab.TerminalHandle = ti.Handle
+				} else {
+					tab.TerminalHandle = ptyID
+				}
+			} else if ti, ok := byTabID[st.ParentTabID]; ok && ti.Handle != "" {
+				tab.TerminalHandle = ti.Handle
+			} else if ti, ok := byTabID[st.ID]; ok && ti.Handle != "" {
+				tab.TerminalHandle = ti.Handle
+			} else if st.Terminal != "" {
+				tab.TerminalHandle = st.Terminal
+			} else if st.PtyID != "" {
+				tab.TerminalHandle = st.PtyID
+			}
 		}
 		if tab.CustomTitle == "" {
 			if localTitle := strings.TrimSpace(localTitles[tab.TerminalHandle]); localTitle != "" {

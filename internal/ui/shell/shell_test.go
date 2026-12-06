@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -328,6 +329,39 @@ func TestWorkbenchRendersSleepingTerminalsInsteadOfSeparateShells(t *testing.T) 
 	tester.Frame()
 	if !tester.HasText("term_restored") || tester.HasText("Wake Workspace") {
 		t.Fatalf("wake did not replace the sleeping view with the restored terminal: %v", tester.Texts())
+	}
+}
+
+func TestWorkbenchShowsPendingTerminalAndAttachesReadyHandle(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.client = &orcarpc.Client{}
+	app.Layout.SwitchWorkspace("wt")
+	var attached []string
+	app.SetTerminalAdapter(TerminalAdapter{
+		Attach: func(_ context.Context, handle, _ string) { attached = append(attached, handle) },
+		Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ func() bool) {
+			ui.Text(c, handle)
+		},
+	})
+	tester := ui.NewTester(func(c *ui.Context) {
+		app.renderWorkbench(c, state.Snapshot{}, theme.Dark)
+	}, 800, 500)
+	snap := orcarpc.SessionTabsSnapshot{Worktree: "wt", ActiveTabID: "pending", Tabs: []orcarpc.SessionTabItem{{
+		ID: "pending", Type: "terminal", LeafID: "left", ParentTabID: "split",
+		Status: "pending-handle", PtyID: "historical-pty", IsActive: true,
+	}}}
+	terms := []orcarpc.TerminalInfo{{Handle: "sibling-handle", LeafID: "right", TabID: "split", Connected: true}}
+	app.applySessionTabsSnapshot("wt", &snap, terms)
+	tester.Frame()
+	if len(attached) != 0 || !tester.HasText("Restore Terminal") || tester.HasText("sibling-handle") {
+		t.Fatalf("pending pane attached or did not offer restoration: attached=%v, view=%v", attached, tester.Texts())
+	}
+
+	snap.Tabs[0].Status, snap.Tabs[0].Terminal = "ready", "live-handle"
+	app.applySessionTabsSnapshot("wt", &snap, terms)
+	tester.Frame()
+	if len(attached) != 1 || attached[0] != "live-handle" || !tester.HasText("live-handle") || tester.HasText("Restore Terminal") {
+		t.Fatalf("ready pane did not attach its own handle: attached=%v, view=%v", attached, tester.Texts())
 	}
 }
 
