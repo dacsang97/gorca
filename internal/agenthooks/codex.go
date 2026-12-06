@@ -281,10 +281,7 @@ func InstallCodexHooks(homeDir, goos string, backupStore *pristineBackupStore) e
 			// so existing user/Orca group indices 0..N-1 never shift.
 			var nextGroups []json.RawMessage
 			for _, g := range groups {
-				cleaned, keep, removed := stripGorcaFromCodexGroup(g)
-				if len(removed) > 0 {
-					changed = true
-				}
+				cleaned, keep, _ := stripGorcaFromCodexGroup(g)
 				if keep {
 					nextGroups = append(nextGroups, cleaned)
 				}

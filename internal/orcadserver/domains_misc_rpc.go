@@ -3303,41 +3303,6 @@ func parseRemoteOwnerRepo(remoteURL string) (string, string, bool) {
 	return "", "", false
 }
 
-func parseAzureDevOpsRemoteURL(remoteURL string) (org, project, repo string, ok bool) {
-	u := strings.TrimSuffix(strings.TrimSpace(remoteURL), ".git")
-	if rest, has := strings.CutPrefix(u, "https://dev.azure.com/"); has {
-		parts := strings.Split(strings.Trim(rest, "/"), "/")
-		// Standard: <org>/<project>/_git/<repo>; Projectless (#56332): <org>/_git/<repo> -> project == repo!
-		if len(parts) == 4 && parts[2] == "_git" && parts[0] != "" && parts[1] != "" && parts[3] != "" {
-			return parts[0], parts[1], parts[3], true
-		}
-		if len(parts) == 3 && parts[1] == "_git" && parts[0] != "" && parts[2] != "" {
-			return parts[0], parts[2], parts[2], true
-		}
-	}
-	if strings.HasPrefix(u, "https://") && strings.Contains(u, ".visualstudio.com/") {
-		rest := strings.TrimPrefix(u, "https://")
-		host, pathPart, hasSlash := strings.Cut(rest, "/")
-		orgName := strings.TrimSuffix(host, ".visualstudio.com")
-		if hasSlash && orgName != "" && !strings.Contains(orgName, ".") {
-			parts := strings.Split(strings.Trim(pathPart, "/"), "/")
-			if len(parts) == 3 && parts[1] == "_git" && parts[0] != "" && parts[2] != "" {
-				return orgName, parts[0], parts[2], true
-			}
-			if len(parts) == 2 && parts[0] == "_git" && parts[1] != "" {
-				return orgName, parts[1], parts[1], true
-			}
-		}
-	}
-	if rest, has := strings.CutPrefix(u, "git@ssh.dev.azure.com:v3/"); has {
-		parts := strings.Split(strings.Trim(rest, "/"), "/")
-		if len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != "" {
-			return parts[0], parts[1], parts[2], true
-		}
-	}
-	return "", "", "", false
-}
-
 func (s *runtimeServer) dispatchSCMAndTrackers(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
 	case "github.repoSlug", "github.repoUpstream", "github.repoIssueSource":

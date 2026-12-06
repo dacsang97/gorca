@@ -638,12 +638,7 @@ func (s *runtimeServer) buildRuntimeStatus(principal *paired.Principal, rawParam
 		}
 	}
 
-	platform := "linux"
-	switch strings.ToLower(os.Getenv("GOOS")) {
-	default:
-		// runtime.GOOS resolved via statusPlatform()
-	}
-	platform = statusPlatformName()
+	platform := statusPlatformName()
 	machine, _ := os.Hostname()
 
 	liveLeaves := 0
@@ -812,7 +807,7 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 				if _, rErr := s.rebindDynamicListenerExcluding(s.opts, false, true, excludedPorts); rErr != nil {
 					return nil, rpcError("runtime_error", rErr.Error())
 				}
-				offerEndpoint, advHost, curPort = resolveOfferEndpoint()
+				offerEndpoint, _, curPort = resolveOfferEndpoint()
 			}
 		}
 

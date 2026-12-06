@@ -143,13 +143,11 @@ func ResolveSharedConfigTarget(configPath string) (writePath string, perm os.Fil
 	if lErr != nil {
 		return "", 0, false, lErr
 	}
-	target := configPath
 	if fi.Mode()&os.ModeSymlink != 0 {
-		resolved, rErr := filepath.EvalSymlinks(configPath)
+		target, rErr := filepath.EvalSymlinks(configPath)
 		if rErr != nil {
 			return "", 0, false, fmt.Errorf("resolve symlinked config %s: %w", configPath, rErr)
 		}
-		target = resolved
 		tInfo, sErr := os.Stat(target)
 		if errors.Is(sErr, os.ErrNotExist) {
 			return target, 0o600, false, nil

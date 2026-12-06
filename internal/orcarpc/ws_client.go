@@ -49,13 +49,12 @@ type wsPendingCall struct {
 }
 
 type wsStreamSub struct {
-	id      string
-	method  string
-	params  any
-	events  chan json.RawMessage
-	closed  atomic.Bool
-	cancel  context.CancelFunc
-	onClose func()
+	id     string
+	method string
+	params any
+	events chan json.RawMessage
+	closed atomic.Bool
+	cancel context.CancelFunc
 }
 
 // WSClient implements Orca's single-mode E2EE v2 (aes-256-gcm) WebSocket transport.

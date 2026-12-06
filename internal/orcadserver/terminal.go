@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -357,7 +358,7 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 			})
 		}
 		if ctx.Err() == nil {
-			if _, rejected := err.(*ptyhost.RPCError); rejected {
+			if _, rejected := errors.AsType[*ptyhost.RPCError](err); rejected {
 				_ = os.Remove(path)
 			}
 		}

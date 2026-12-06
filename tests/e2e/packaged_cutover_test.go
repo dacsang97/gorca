@@ -24,20 +24,6 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-func sha256FileForBundle(t *testing.T, p string) string {
-	t.Helper()
-	f, err := os.Open(p)
-	if err != nil {
-		t.Fatalf("open %s: %v", p, err)
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
 func copyFileMode(t *testing.T, src, dst string, mode os.FileMode) string {
 	t.Helper()
 	in, err := os.Open(src)

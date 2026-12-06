@@ -1476,11 +1476,10 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 			FilePath string `json:"filePath"`
 			Path     string `json:"path"`
 		}
-		targetPath := firstNonempty(p.FilePath, p.Path)
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "worktree and filePath are required"), true
 		}
-		targetPath = firstNonempty(p.FilePath, p.Path)
+		targetPath := firstNonempty(p.FilePath, p.Path)
 		if p.Worktree == "" || targetPath == "" {
 			return nil, rpcError("invalid_argument", "worktree and filePath are required"), true
 		}

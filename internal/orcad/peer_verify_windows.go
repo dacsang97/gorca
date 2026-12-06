@@ -66,7 +66,7 @@ func getNamedPipeServerPID(pipeHandle windows.Handle) (uint32, error) {
 	var serverPID uint32
 	r1, _, e1 := procGetNamedPipeServerProcessId.Call(uintptr(pipeHandle), uintptr(unsafe.Pointer(&serverPID)))
 	if r1 == 0 {
-		if e1 != nil && e1 != windows.ERROR_SUCCESS {
+		if e1 != nil && !errors.Is(e1, windows.ERROR_SUCCESS) {
 			return 0, e1
 		}
 		return 0, errors.New("GetNamedPipeServerProcessId failed")

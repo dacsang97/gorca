@@ -72,6 +72,12 @@ Open **Settings → Runtime → Embedded Tailscale**, click **Enable**, then **O
 CGO_ENABLED=0 go test -tags=mygo_nowebview ./cmd/... ./internal/... ./tests/e2e/...
 ```
 
+Run the Go lint check locally with the [golangci-lint version pinned in CI](.github/workflows/ci.yml):
+
+```bash
+CGO_ENABLED=0 golangci-lint run
+```
+
 ### Build Signed Installers
 
 The app embeds the Go `orcad`, including its `orca` CLI mode. Windows Setup attempts to install Rust terminal host, sidecar, and Mobile Web for the current user; on macOS, GOrca installs them on first open. If an offline install cannot download them, retry from **Settings → Runtime Helpers** after reconnecting.
