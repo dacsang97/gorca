@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.0](https://github.com/dacsang97/gorca/compare/v0.2.1...v0.3.0) (2026-12-06)
+
+
+### Features
+
+* **onboarding:** take over Orca with its pairings, no import prompt ([#22](https://github.com/dacsang97/gorca/issues/22)) ([4cf895a](https://github.com/dacsang97/gorca/commit/4cf895a53ad3442945371b3753c1d9b8d9d6e996))
+
+
+### Bug Fixes
+
+* **runtime:** re-pair the desktop when Orcad rejects it after taking over Orca ([#25](https://github.com/dacsang97/gorca/issues/25)) ([e1e469f](https://github.com/dacsang97/gorca/commit/e1e469f8d8d27f527527f9e3532e1de5c7d3ac7f))
+* **sidebar:** trailing machine filter check mark; ci: faster cached builds ([#26](https://github.com/dacsang97/gorca/issues/26)) ([8113dc5](https://github.com/dacsang97/gorca/commit/8113dc5b41ca736124c3ee518d8bfc8b35af9127))
+* **terminal:** synchronize paired panes and restore native input ([#20](https://github.com/dacsang97/gorca/issues/20)) ([7a222dc](https://github.com/dacsang97/gorca/commit/7a222dc6227301e92f9b463ea51a2c352e0ffb9c))
+* **updater:** preserve active agents during desktop updates ([#24](https://github.com/dacsang97/gorca/issues/24)) ([b94950b](https://github.com/dacsang97/gorca/commit/b94950b989f1bec29c60b319726b18a83fc5b78a))
+
+
+### Performance Improvements
+
+* end-to-end terminal, UI, storage, watcher, RPC, and binary optimizations ([#23](https://github.com/dacsang97/gorca/issues/23)) ([40d34c5](https://github.com/dacsang97/gorca/commit/40d34c5950c959e4fc13d7e0b9957a50de612154))
+
 ## [0.2.1](https://github.com/dacsang97/gorca/compare/v0.2.0...v0.2.1) (2026-12-06)
 
 
