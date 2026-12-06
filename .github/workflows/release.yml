@@ -84,6 +84,12 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
+      # A tag cut before the shared cache action existed builds without it.
+      - if: hashFiles('.github/actions/go-cache/action.yml') != ''
+        uses: ./.github/actions/go-cache
+        with:
+          job: release-${{ matrix.target }}
       - name: Import macOS signing and notarization credentials
         if: matrix.target == 'darwin-arm64'
         shell: bash
@@ -143,6 +149,12 @@ jobs:
         run: |
           if (!$env:MYGO_UPDATER_PRIVATE_KEY) { throw 'DESKTOP_UPDATE_PRIVATE_KEY is required' }
           ./scripts/package-windows.ps1
+      - name: Save Go cache for every branch and tag
+        if: github.ref == 'refs/heads/main' && hashFiles('.github/actions/go-cache/action.yml') != ''
+        uses: ./.github/actions/go-cache
+        with:
+          job: release-${{ matrix.target }}
+          mode: save
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}

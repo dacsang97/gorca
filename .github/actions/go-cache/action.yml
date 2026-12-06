@@ -1,0 +1,47 @@
+name: Go build and module cache
+description: >-
+  Restore, or save, the Go build and module caches under a key of the job's own,
+  so that each job reuses what it compiled itself. Caches saved on main are
+  readable from every pull request and tag; restore falls back to the newest
+  cache of any job on the same OS and Go version.
+
+inputs:
+  job:
+    description: Name of the job's cache, unique per job and target (e.g. test, vet-darwin).
+    required: true
+  mode:
+    description: restore or save.
+    required: false
+    default: restore
+
+runs:
+  using: composite
+  steps:
+    - id: go
+      shell: bash
+      run: |
+        {
+          echo "cache=$(go env GOCACHE)"
+          echo "modcache=$(go env GOMODCACHE)"
+          echo "prefix=go-${RUNNER_OS}-${RUNNER_ARCH}-$(go env GOVERSION)-"
+        } >> "$GITHUB_OUTPUT"
+
+    - if: inputs.mode == 'restore'
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ steps.go.outputs.cache }}
+          ${{ steps.go.outputs.modcache }}
+        key: ${{ steps.go.outputs.prefix }}${{ inputs.job }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          ${{ steps.go.outputs.prefix }}${{ inputs.job }}-${{ hashFiles('go.sum') }}-
+          ${{ steps.go.outputs.prefix }}${{ inputs.job }}-
+          ${{ steps.go.outputs.prefix }}
+
+    - if: inputs.mode == 'save'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ${{ steps.go.outputs.cache }}
+          ${{ steps.go.outputs.modcache }}
+        key: ${{ steps.go.outputs.prefix }}${{ inputs.job }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
