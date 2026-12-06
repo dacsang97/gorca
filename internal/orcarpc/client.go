@@ -109,16 +109,35 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 		clientCaps = LoopbackRuntimeClientCapabilities
 	}
 
-	ws := NewWSClient(WSClientConfig{
-		Endpoint:           wsEndpoint,
-		ResolveEndpoint:    resolveWSEndpoint,
-		DeviceToken:        cred.DeviceToken,
-		PinnedDesktopPub:   pinnedPub,
-		ClientCapabilities: clientCaps,
-		OnConnected:        opts.OnConnected,
-		OnDisconnected:     opts.OnDisconnected,
-		Logger:             opts.Logger,
-	})
+	// The runtime can drop this credential while the desktop stays connected, e.g. when it takes
+	// over Orca's identity and paired devices; reconnects then pair again over the owner socket.
+	reauthorize := func(ctx context.Context) (string, []byte, error) {
+		_ = os.Remove(credentialPath(credDir))
+		fresh, err := provisionLocalCredential(ctx, local, credDir, opts.RuntimeInfo.UserDataDir, resolveWSEndpoint(), allowUnpatchedFallback)
+		if err != nil {
+			return "", nil, err
+		}
+		pub, err := DecodeBase64Key32(fresh.PublicKeyB64)
+		if err != nil {
+			return "", nil, fmt.Errorf("orcarpc: invalid desktop public key: %w", err)
+		}
+		return fresh.DeviceToken, pub, nil
+	}
+	newWS := func(token string, pub []byte) *WSClient {
+		return NewWSClient(WSClientConfig{
+			Endpoint:           wsEndpoint,
+			ResolveEndpoint:    resolveWSEndpoint,
+			DeviceToken:        token,
+			PinnedDesktopPub:   pub,
+			ClientCapabilities: clientCaps,
+			OnConnected:        opts.OnConnected,
+			OnDisconnected:     opts.OnDisconnected,
+			Logger:             opts.Logger,
+			Reauthorize:        reauthorize,
+		})
+	}
+
+	ws := newWS(cred.DeviceToken, pinnedPub)
 	if err := ws.Connect(ctx); err != nil {
 		// If stored credential was revoked or key rotated, re-provision once cleanly.
 		if removeErr := os.Remove(credentialPath(credDir)); removeErr == nil {
@@ -127,16 +146,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 				return nil, fmt.Errorf("orcarpc: ws connect failed (%w); reprovision failed: %v", err, perr)
 			}
 			pinnedPub, _ = DecodeBase64Key32(cred.PublicKeyB64)
-			ws = NewWSClient(WSClientConfig{
-				Endpoint:           wsEndpoint,
-				ResolveEndpoint:    resolveWSEndpoint,
-				DeviceToken:        cred.DeviceToken,
-				PinnedDesktopPub:   pinnedPub,
-				ClientCapabilities: clientCaps,
-				OnConnected:        opts.OnConnected,
-				OnDisconnected:     opts.OnDisconnected,
-				Logger:             opts.Logger,
-			})
+			ws = newWS(cred.DeviceToken, pinnedPub)
 			if err2 := ws.Connect(ctx); err2 != nil {
 				return nil, err2
 			}

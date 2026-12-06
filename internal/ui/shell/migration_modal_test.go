@@ -3,8 +3,12 @@ package shell
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -373,4 +377,119 @@ func waitMigrationFor(t *testing.T, timeout time.Duration, ready func() bool) {
 			t.Fatal("timed out waiting for migration state")
 		}
 	}
+}
+
+// The desktop pairs itself with the runtime before Orca quits. Taking over Orca replaces the runtime's
+// identity and paired devices, so when the desktop's connection drops afterwards it must pair again on
+// its own instead of staying locked out until Orcad restarts.
+func TestDesktopReconnectsAfterTakingOverOrcaPairings(t *testing.T) {
+	_, _, root, lease := newMigrationFixture(t, "", migrationSeed, true)
+	// The Orca being replaced has a paired phone, so its device list replaces the runtime's.
+	source := os.Getenv("ORCA_USER_DATA_PATH")
+	srcIdent, err := paired.LoadOrCreateHostIdentity(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcReg, err := paired.LoadDeviceRegistry(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srcReg.CreateOffer(paired.CreateOfferRequest{Scope: "mobile", Reach: "this-computer"},
+		"ws://127.0.0.1:6768", srcIdent.PublicKeyB64, &srcIdent.Descriptor); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := orcad.ReadRuntimeMetadata(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, ok := meta.FindTransport("websocket")
+	if !ok {
+		t.Fatal("runtime has no websocket transport")
+	}
+	// The first connection goes through a proxy the test can cut, like a dropped socket on Windows.
+	proxy := newDroppableProxy(t, strings.TrimPrefix(ws.Endpoint, "ws://"))
+	viaProxy := *meta
+	viaProxy.Transports = append([]orcad.RuntimeTransport(nil), meta.Transports...)
+	for i := range viaProxy.Transports {
+		if viaProxy.Transports[i].Kind == "websocket" {
+			viaProxy.Transports[i].Endpoint = "ws://" + proxy.addr
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	desktop, err := orcarpc.Connect(ctx, orcarpc.ConnectOptions{
+		RuntimeInfo:   &orcad.RuntimeInfo{UserDataDir: root, Metadata: &viaProxy, Owned: true},
+		CredentialDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("connect desktop before Orca quits: %v", err)
+	}
+	defer desktop.Close()
+
+	lease.Release()
+	if _, err := desktop.ProfileRunImportWithOptions(ctx, "", true); err != nil {
+		t.Fatalf("take over Orca: %v", err)
+	}
+	if commit, err := profile.ReadMigrationCommit(root); err != nil || !commit.CutoverHandedOff {
+		t.Fatalf("expected Orca pairings to move: %+v, %v", commit, err)
+	}
+
+	proxy.dropAll()
+	var lastErr error
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		callCtx, stop := context.WithTimeout(ctx, 2*time.Second)
+		var st orcarpc.StatusResult
+		lastErr = desktop.WS.Call(callCtx, "status.get", map[string]any{}, &st)
+		stop()
+		if lastErr == nil {
+			return
+		}
+	}
+	t.Fatalf("desktop stayed locked out after taking over Orca: %v", lastErr)
+}
+
+// droppableProxy forwards TCP connections to target and can cut every open one at once.
+type droppableProxy struct {
+	addr  string
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func newDroppableProxy(t *testing.T, target string) *droppableProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	p := &droppableProxy{addr: ln.Addr().String()}
+	t.Cleanup(p.dropAll)
+	go func() {
+		for {
+			in, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp4", target)
+			if err != nil {
+				_ = in.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, in, out)
+			p.mu.Unlock()
+			go func() { _, _ = io.Copy(out, in); _ = out.Close() }()
+			go func() { _, _ = io.Copy(in, out); _ = in.Close() }()
+		}
+	}()
+	return p
+}
+
+func (p *droppableProxy) dropAll() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		_ = c.Close()
+	}
+	p.conns = nil
 }
