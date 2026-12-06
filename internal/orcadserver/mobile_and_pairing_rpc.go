@@ -511,6 +511,8 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 		lastCols:       dim.Cols,
 		pending:        make(chan ptyhost.StreamFrame, 512),
 		resyncWake:     make(chan struct{}, 1),
+		creditWake:     make(chan struct{}, 1),
+		creditBytes:    initialOutputCreditBytes,
 		cancel:         cancel,
 	}
 	// Register `s` in `m.streams[c]` BEFORE reading `currentPtySeq` / `claimResume` so zero live output frames slip through!
@@ -869,7 +871,16 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		if len(req.Params) > 0 {
 			_ = json.Unmarshal(req.Params, &p)
 		}
+		// Close persistent SQLite handles before rollback modifies files under s.root.
+		_ = s.catalog.Close()
 		if err := profile.RollbackSourceCutoverWithMode(ctx, s.root, p.SourceRoot, true); err != nil {
+			if profile.HasCommittedMigration(s.root) {
+				if reopened, rErr := profile.OpenManagedStore(ctx, s.root); rErr == nil && s.catalog.state != nil {
+					s.catalog.state.mu.Lock()
+					s.catalog.state.store = reopened
+					s.catalog.state.mu.Unlock()
+				}
+			}
 			return nil, rpcError("rollback_failed", err.Error())
 		}
 		s.reloadAfterCutoverRollback()

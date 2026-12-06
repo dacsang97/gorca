@@ -67,6 +67,7 @@ jobs:
       CGO_ENABLED: '0'
       GOOS: ${{ matrix.goos }}
       GOARCH: ${{ matrix.goarch }}
+      ORCAD_DIET_TAGS: ts_omit_aws,ts_omit_bird,ts_omit_capture,ts_omit_completion,ts_omit_dbus,ts_omit_drive,ts_omit_kube,ts_omit_ssh,ts_omit_synology,ts_omit_tap,ts_omit_wakeonlan,ts_omit_webclient
     steps:
       - uses: actions/checkout@v7
         with:
@@ -108,15 +109,15 @@ jobs:
           set -eu
           go build -tags=mygo_noinspector -o /dev/null ./cmd/gorca
           go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca
-          go build -o /dev/null ./cmd/orcad
-          go build -o /dev/null ./cmd/orca
+          go build -tags="$ORCAD_DIET_TAGS" -ldflags="-s -w" -o /dev/null ./cmd/orcad
+          go build -ldflags="-s -w" -o /dev/null ./cmd/orca
 
       - name: Verify zero-CGO Linux runtime & script builds
         if: matrix.goos == 'linux'
         run: |
           set -eu
-          go build -o /dev/null ./cmd/orcad
-          go build -o /dev/null ./cmd/orca
+          go build -tags="$ORCAD_DIET_TAGS" -ldflags="-s -w" -o /dev/null ./cmd/orcad
+          go build -ldflags="-s -w" -o /dev/null ./cmd/orca
           go build -o /dev/null ./scripts/stage-native-orcad.go
           go build -o /dev/null ./scripts/verify-packaged-bundle.go
           go build -o /dev/null ./scripts/dev-mygo.go

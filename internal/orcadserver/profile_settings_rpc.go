@@ -100,6 +100,8 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 		if pathsOverlap(c.state.candidateRoot, src) || pathsOverlap(src, c.state.candidateRoot) {
 			return nil, rpcError("invalid_argument", "Candidate profile must not overlap source Orca root")
 		}
+		// Close any open persistent SQLite handles BEFORE import stages/publishes profile-state.db.
+		_ = c.Close()
 		if _, err := profile.ImportFromOrcaSource(ctx, profile.ImportOptions{
 			SourceRoot:    src,
 			CandidateRoot: c.state.candidateRoot,
@@ -172,11 +174,12 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 // finishProfileSetup publishes the writable store and brings the runtime out
 // of its setup-only listener configuration.
 func (c catalog) finishProfileSetup(ctx context.Context) (any, *orcarpc.RPCError) {
-	store, err := profile.OpenCandidateStore(ctx, c.state.candidateRoot)
+	store, err := profile.OpenManagedStore(ctx, c.state.candidateRoot)
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
 	c.state.mu.Lock()
+	prev := c.state.store
 	c.state.store = store
 	c.state.migrationRequired = false
 	c.state.migrationErr = ""
@@ -185,6 +188,9 @@ func (c catalog) finishProfileSetup(ctx context.Context) (any, *orcarpc.RPCError
 	c.state.importedFromOrca = false
 	hook := c.state.onCutoverImported
 	c.state.mu.Unlock()
+	if prev != nil && prev != store {
+		_ = prev.Close()
+	}
 	if hook != nil {
 		hook()
 	}

@@ -113,6 +113,19 @@ var WebRuntimeClientCapabilities = []string{
 	"network.browserTunnel.window.v2",
 }
 
+// LoopbackRuntimeClientCapabilities mirrors WebRuntimeClientCapabilities without
+// "transport.compressed-frames.v1" so local loopback connections skip redundant gzip overhead.
+var LoopbackRuntimeClientCapabilities = func() []string {
+	out := make([]string, 0, len(WebRuntimeClientCapabilities))
+	for _, capName := range WebRuntimeClientCapabilities {
+		if capName == "transport.compressed-frames.v1" {
+			continue
+		}
+		out = append(out, capName)
+	}
+	return out
+}()
+
 var (
 	rePairingCode = regexp.MustCompile(`orca://pair\?code=[A-Za-z0-9_-]+`)
 	reTokenField  = regexp.MustCompile(`("(?:authToken|deviceToken|exchangeToken|token|pairingUrl|inviteToken)"\s*:\s*")[^"]+(")`)

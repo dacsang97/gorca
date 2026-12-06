@@ -1,0 +1,98 @@
+package orcadserver
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestFuzzyScorePathRanking(t *testing.T) {
+	sc1, ok1 := fuzzyScorePath("internal/ui/shell/app_view.go", "avgo")
+	sc2, ok2 := fuzzyScorePath("internal/available_go_helper_long_name.txt", "avgo")
+	if !ok1 || !ok2 {
+		t.Fatalf("expected both paths to match, got ok1=%v ok2=%v", ok1, ok2)
+	}
+	if sc1 <= sc2 {
+		t.Fatalf("expected boundary match app_view.go (%f) to outrank %f", sc1, sc2)
+	}
+	if _, ok := fuzzyScorePath("foo/bar.go", "zzz"); ok {
+		t.Fatal("expected non-subsequence to return false")
+	}
+}
+
+func TestHardenedRipgrepAdversarialAndUTF8Columns(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("target outside\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(dir, "escape.txt")); err != nil && runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("target in git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "utf8.txt"), []byte("xin chào 🚀 target\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	// Adversarial flag-injection query must not execute commands or fail catastrophically.
+	pwnFile := filepath.Join(dir, "pwned")
+	_, _, _ = searchWorkspaceContentRG(context.Background(), dir, root, "--pre=touch "+pwnFile, false, false, false, 10)
+	if _, err := os.Stat(pwnFile); err == nil {
+		t.Fatal("flag injection executed --pre!")
+	}
+
+	// Verify UTF-8 1-based rune column, symlink rejection, and .git exclusion.
+	if matches, _, ok := searchWorkspaceContentRG(context.Background(), dir, root, "target", false, false, false, 50); ok {
+		if len(matches) != 1 || matches[0].RelPath != "utf8.txt" {
+			t.Fatalf("expected only utf8.txt match, got %+v", matches)
+		}
+		// "xin chào 🚀 " is 11 runes -> 't' is at 1-based rune column 12.
+		if matches[0].Column != 12 {
+			t.Fatalf("expected 1-based UTF-8 rune column 12, got %d", matches[0].Column)
+		}
+	}
+}
+
+func TestParseDarwinProcArgs2StopsAtArgc(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin-only KERN_PROCARGS2 parser")
+	}
+	var buf bytes.Buffer
+	_ = binary.Write(&buf, binary.LittleEndian, int32(2))
+	buf.WriteString("/usr/bin/sleep\x00\x00\x00")
+	buf.WriteString("sleep\x00")
+	buf.WriteString("5\x00")
+	// Simulated envp with sensitive API key and agent token that must NEVER be read.
+	buf.WriteString("ANTHROPIC_API_KEY=sk-secret-@anthropic-ai/claude-code\x00")
+
+	// Use build-tag helper directly via readProcessArgs parser when on darwin.
+	raw := buf.Bytes()
+	argc := int(int32(binary.LittleEndian.Uint32(raw[:4])))
+	if argc != 2 {
+		t.Fatalf("unexpected argc %d", argc)
+	}
+	// Verify classifyAgentFromArgs does not misclassify sleep when parsed cleanly.
+	parsed := testParseProcArgs2(raw)
+	if parsed != "sleep 5" {
+		t.Fatalf("got %q, want %q", parsed, "sleep 5")
+	}
+	if strings.Contains(parsed, "ANTHROPIC_API_KEY") || strings.Contains(parsed, "claude") {
+		t.Fatalf("envp leaked into parsed args: %q", parsed)
+	}
+}

@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,11 +101,271 @@ func VerifyDarwinCodesign(path string) error {
 //     DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY] and excluding the trailing certificate table).
 //   - For all other regular files (e.g. mobile-web static assets): computes standard whole-file SHA-256.
 func SignatureInvariantDigestHex(path string) (string, error) {
-	data, err := readHashableNativeBinary(path)
+	f, st, err := openRegularNoFollow(path)
 	if err != nil {
 		return "", err
 	}
-	return SignatureInvariantBytesDigestHex(data)
+	defer f.Close()
+	size := st.Size()
+	if size > maxHashedBinarySize {
+		return "", fmt.Errorf("orcad: %s exceeds maximum supported size", filepath.Base(path))
+	}
+	return signatureInvariantReaderAtDigestHex(f, size)
+}
+
+func signatureInvariantReaderAtDigestHex(ra io.ReaderAt, size int64) (string, error) {
+	h := sha256.New()
+	if size >= 32 {
+		var hdr [64]byte
+		probeLen := int(min(size, int64(len(hdr))))
+		if _, err := ra.ReadAt(hdr[:probeLen], 0); err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		magicLE := binary.LittleEndian.Uint32(hdr[0:4])
+		magicBE := binary.BigEndian.Uint32(hdr[0:4])
+		switch {
+		case magicLE == machOMagic64:
+			if err := hashMachO64Streaming(h, ra, 0, size); err != nil {
+				return "", err
+			}
+			return hex.EncodeToString(h.Sum(nil)), nil
+
+		case magicBE == machOFatMagicBE:
+			// Fat Mach-O binaries are rare on single-arch bundles; fall back to exact byte normalizer.
+			data := make([]byte, size)
+			if _, err := io.ReadFull(io.NewSectionReader(ra, 0, size), data); err != nil {
+				return "", err
+			}
+			return SignatureInvariantBytesDigestHex(data)
+
+		case hdr[0] == 'M' && hdr[1] == 'Z' && size >= 64:
+			handled, err := hashPEStreaming(h, ra, size, hdr[:])
+			if err != nil {
+				return "", err
+			}
+			if handled {
+				return hex.EncodeToString(h.Sum(nil)), nil
+			}
+		}
+	}
+	var copyBuf [64 * 1024]byte
+	if _, err := io.CopyBuffer(h, io.NewSectionReader(ra, 0, size), copyBuf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func writeZeroBytes(w io.Writer, n int64) error {
+	var zeros [4096]byte
+	for n > 0 {
+		chunk := min(n, int64(len(zeros)))
+		if _, err := w.Write(zeros[:chunk]); err != nil {
+			return err
+		}
+		n -= chunk
+	}
+	return nil
+}
+
+func hashMachO64Streaming(h hash.Hash, ra io.ReaderAt, baseOff, sliceLen int64) error {
+	if sliceLen < 32 {
+		return errors.New("orcad: invalid 64-bit Mach-O header")
+	}
+	var rawHdr [32]byte
+	if _, err := ra.ReadAt(rawHdr[:], baseOff); err != nil {
+		return err
+	}
+	if binary.LittleEndian.Uint32(rawHdr[0:4]) != machOMagic64 {
+		return errors.New("orcad: invalid 64-bit Mach-O header")
+	}
+	ncmds := int(binary.LittleEndian.Uint32(rawHdr[16:20]))
+	sizeofcmds := int64(binary.LittleEndian.Uint32(rawHdr[20:24]))
+	if ncmds < 0 || ncmds > 4096 || sizeofcmds < 0 || 32+sizeofcmds > sliceLen {
+		return errors.New("orcad: corrupt Mach-O load commands table")
+	}
+
+	cmdBuf := make([]byte, sizeofcmds)
+	if _, err := ra.ReadAt(cmdBuf, baseOff+32); err != nil {
+		return err
+	}
+
+	keptCmds := make([][]byte, 0, ncmds)
+	keptBytes := int64(0)
+	hasCodeSig := false
+	codeSigOff := sliceLen
+	firstContentOff := sliceLen
+
+	off := int64(0)
+	cmdsEnd := 32 + sizeofcmds
+	for i := 0; i < ncmds; i++ {
+		if off+8 > sizeofcmds {
+			return errors.New("orcad: truncated Mach-O load command")
+		}
+		cmd := binary.LittleEndian.Uint32(cmdBuf[off : off+4])
+		cmdsize := int64(binary.LittleEndian.Uint32(cmdBuf[off+4 : off+8]))
+		if cmdsize < 8 || off+cmdsize > sizeofcmds {
+			return errors.New("orcad: invalid Mach-O load command size")
+		}
+		rawCmd := cmdBuf[off : off+cmdsize]
+		off += cmdsize
+
+		if cmd == machOCmdCodeSig {
+			if cmdsize < 16 {
+				return errors.New("orcad: invalid LC_CODE_SIGNATURE command")
+			}
+			dOff := int64(binary.LittleEndian.Uint32(rawCmd[8:12]))
+			dSize := int64(binary.LittleEndian.Uint32(rawCmd[12:16]))
+			if dOff < cmdsEnd || dSize < 0 || dOff+dSize > sliceLen {
+				return errors.New("orcad: out-of-bounds LC_CODE_SIGNATURE blob")
+			}
+			hasCodeSig = true
+			codeSigOff = dOff
+			continue
+		}
+
+		cmdCopy := append([]byte(nil), rawCmd...)
+		if cmd == machOCmdSegment64 && cmdsize >= 72 {
+			segName := strings.TrimRight(string(cmdCopy[8:24]), "\x00")
+			fileOff := int64(binary.LittleEndian.Uint64(cmdCopy[40:48]))
+			fileSize := int64(binary.LittleEndian.Uint64(cmdCopy[48:56]))
+			nsects := int(binary.LittleEndian.Uint32(cmdCopy[64:68]))
+			if segName == "__LINKEDIT" {
+				clear(cmdCopy[32:40])
+				clear(cmdCopy[48:56])
+				if fileOff > 0 && fileOff < firstContentOff {
+					firstContentOff = fileOff
+				}
+			} else if fileOff > 0 && fileSize > 0 && fileOff < firstContentOff {
+				firstContentOff = fileOff
+			}
+			for s := 0; s < nsects; s++ {
+				sectPos := 72 + s*80
+				if int64(sectPos+80) > int64(len(cmdCopy)) {
+					break
+				}
+				sectSize := binary.LittleEndian.Uint64(cmdCopy[sectPos+40 : sectPos+48])
+				sectOff := int64(binary.LittleEndian.Uint32(cmdCopy[sectPos+48 : sectPos+52]))
+				if sectSize > 0 && sectOff > 0 && sectOff < firstContentOff {
+					firstContentOff = sectOff
+				}
+			}
+		}
+		keptCmds = append(keptCmds, cmdCopy)
+		keptBytes += int64(len(cmdCopy))
+	}
+
+	if firstContentOff < cmdsEnd {
+		firstContentOff = cmdsEnd
+	}
+	payloadEnd := sliceLen
+	if hasCodeSig && codeSigOff < payloadEnd {
+		payloadEnd = codeSigOff
+	}
+	if firstContentOff > payloadEnd {
+		firstContentOff = payloadEnd
+	}
+
+	alignedEnd := (payloadEnd + 15) & ^int64(15)
+	var normHdr [32]byte
+	copy(normHdr[:], rawHdr[:])
+	binary.LittleEndian.PutUint32(normHdr[16:20], uint32(len(keptCmds)))
+	binary.LittleEndian.PutUint32(normHdr[20:24], uint32(keptBytes))
+	_, _ = h.Write(normHdr[:])
+	written := int64(32)
+	for _, c := range keptCmds {
+		_, _ = h.Write(c)
+		written += int64(len(c))
+	}
+	if pad := firstContentOff - written; pad > 0 {
+		if err := writeZeroBytes(h, pad); err != nil {
+			return err
+		}
+	}
+	var copyBuf [64 * 1024]byte
+	if _, err := io.CopyBuffer(h, io.NewSectionReader(ra, baseOff+firstContentOff, payloadEnd-firstContentOff), copyBuf[:]); err != nil {
+		return err
+	}
+	if tailPad := alignedEnd - payloadEnd; tailPad > 0 {
+		if err := writeZeroBytes(h, tailPad); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func hashPEStreaming(h hash.Hash, ra io.ReaderAt, size int64, dosHdr []byte) (bool, error) {
+	peOff := int64(binary.LittleEndian.Uint32(dosHdr[0x3c:0x40]))
+	if peOff < 0 || peOff+24 > size {
+		return false, nil
+	}
+	var coffHdr [24]byte
+	if _, err := ra.ReadAt(coffHdr[:], peOff); err != nil {
+		return false, err
+	}
+	if coffHdr[0] != 'P' || coffHdr[1] != 'E' || coffHdr[2] != 0 || coffHdr[3] != 0 {
+		return false, nil
+	}
+	sizeOfOpt := int64(binary.LittleEndian.Uint16(coffHdr[20:22]))
+	optOff := peOff + 24
+	if sizeOfOpt < 96 || optOff+sizeOfOpt > size {
+		return false, errors.New("orcad: truncated PE optional header")
+	}
+	optHdr := make([]byte, sizeOfOpt)
+	if _, err := ra.ReadAt(optHdr, optOff); err != nil {
+		return false, err
+	}
+	optMagic := binary.LittleEndian.Uint16(optHdr[0:2])
+	checkSumOff := optOff + 64
+	secDirRel := int64(-1)
+	switch optMagic {
+	case peOptMagic32:
+		if sizeOfOpt >= 136 {
+			secDirRel = 128
+		}
+	case peOptMagic64:
+		if sizeOfOpt >= 152 {
+			secDirRel = 144
+		}
+	default:
+		return false, errors.New("orcad: unsupported PE optional header magic")
+	}
+	if secDirRel < 0 || secDirRel+8 > sizeOfOpt {
+		return false, nil
+	}
+	secDirOff := optOff + secDirRel
+	certOff := int64(binary.LittleEndian.Uint32(optHdr[secDirRel : secDirRel+4]))
+	certSize := int64(binary.LittleEndian.Uint32(optHdr[secDirRel+4 : secDirRel+8]))
+	payloadEnd := size
+	if certOff > 0 && certSize > 0 {
+		if certOff < optOff+sizeOfOpt || certOff+certSize > size {
+			return false, errors.New("orcad: invalid PE certificate table bounds")
+		}
+		payloadEnd = certOff
+	}
+	alignedEnd := (payloadEnd + 7) & ^int64(7)
+	var copyBuf [64 * 1024]byte
+	// Stream [0..checkSumOff), 4 zero bytes, [checkSumOff+4..secDirOff), 8 zero bytes, [secDirOff+8..payloadEnd), tail pad.
+	if _, err := io.CopyBuffer(h, io.NewSectionReader(ra, 0, checkSumOff), copyBuf[:]); err != nil {
+		return false, err
+	}
+	if err := writeZeroBytes(h, 4); err != nil {
+		return false, err
+	}
+	if _, err := io.CopyBuffer(h, io.NewSectionReader(ra, checkSumOff+4, secDirOff-(checkSumOff+4)), copyBuf[:]); err != nil {
+		return false, err
+	}
+	if err := writeZeroBytes(h, 8); err != nil {
+		return false, err
+	}
+	if _, err := io.CopyBuffer(h, io.NewSectionReader(ra, secDirOff+8, payloadEnd-(secDirOff+8)), copyBuf[:]); err != nil {
+		return false, err
+	}
+	if tailPad := alignedEnd - payloadEnd; tailPad > 0 {
+		if err := writeZeroBytes(h, tailPad); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func readHashableNativeBinary(path string) ([]byte, error) {

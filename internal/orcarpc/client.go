@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -103,6 +104,11 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 		return wsEndpoint
 	}
 
+	clientCaps := WebRuntimeClientCapabilities
+	if isLoopbackEndpoint(wsEndpoint) {
+		clientCaps = LoopbackRuntimeClientCapabilities
+	}
+
 	// The runtime can drop this credential while the desktop stays connected, e.g. when it takes
 	// over Orca's identity and paired devices; reconnects then pair again over the owner socket.
 	reauthorize := func(ctx context.Context) (string, []byte, error) {
@@ -123,7 +129,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 			ResolveEndpoint:    resolveWSEndpoint,
 			DeviceToken:        token,
 			PinnedDesktopPub:   pub,
-			ClientCapabilities: WebRuntimeClientCapabilities,
+			ClientCapabilities: clientCaps,
 			OnConnected:        opts.OnConnected,
 			OnDisconnected:     opts.OnDisconnected,
 			Logger:             opts.Logger,
@@ -176,6 +182,9 @@ func (c *Client) Close() error {
 	if c.Mux != nil {
 		c.Mux.Close()
 	}
+	if c.Local != nil {
+		_ = c.Local.Close()
+	}
 	if c.WS != nil {
 		return c.WS.Close()
 	}
@@ -189,7 +198,7 @@ func isLocalOwnerOnlyMethod(method string) bool {
 	if strings.HasPrefix(method, "profile.") && method != "profile.list" {
 		return true
 	}
-	if strings.HasPrefix(method, "gorca.agentHooks.") || isTailnetOwnerMethod(method) {
+	if strings.HasPrefix(method, "gorca.agentHooks.") || method == "orcad.control.stop" || isTailnetOwnerMethod(method) {
 		return true
 	}
 	return false
@@ -240,6 +249,19 @@ func normalizeLocalWSEndpoint(raw string) string {
 		return u.String()
 	}
 	return raw
+}
+
+func isLoopbackEndpoint(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func loadOrProvisionLocalCredential(

@@ -50,6 +50,8 @@ type App struct {
 	LayoutPath          string
 	BaseLayoutPath      string
 	Invalidate          func()
+	PostUI              func(fn func())
+	SetDockBadge        func(label string)
 	OpenSafeURL         func(url string)
 	CopyText            func(text string)
 	BrowseFolder        func() (string, error)
@@ -96,6 +98,20 @@ type App struct {
 		pending *orcarpc.Client
 	}
 
+	persistMu          sync.Mutex
+	persistTimer       *time.Timer
+	refreshInitMu      sync.Mutex
+	refreshInitRunning bool
+	refreshInitPending bool
+
+	chatCancels      map[string]context.CancelFunc
+	availStreamMu    sync.Mutex
+	availStreamFor   *orcarpc.Client
+	availStreamStop  context.CancelFunc
+	lastBadge        string
+	cachedPaletteVer uint64
+	cachedPalette    []command.Item
+
 	AddPathModalOpen bool
 	AddPathInput     string
 	terminalRename   *terminalRenameState
@@ -126,12 +142,14 @@ type App struct {
 // TerminalAdapter decouples headless shell tests (which don't load libghostty-vt)
 // from live desktop terminal sessions.
 type TerminalAdapter struct {
-	Render      func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool)
-	Status      func(handle string) (connected bool, attaching bool, errMsg string)
-	Attach      func(ctx context.Context, handle, worktreeID string)
-	Detach      func(handle string)
-	ClearErr    func(handle string)
-	SetFontSize func(size int)
+	Render            func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool)
+	Status            func(handle string) (connected bool, attaching bool, errMsg string)
+	Attach            func(ctx context.Context, handle, worktreeID string)
+	Detach            func(handle string)
+	DetachAll         func()
+	SetVisibleHandles func(visible map[string]bool)
+	ClearErr          func(handle string)
+	SetFontSize       func(size int)
 }
 
 func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
@@ -158,6 +176,7 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		Docs:           make(map[string]*editorpane.DocState),
 		Diffs:          make(map[string]*gitpane.DiffReviewState),
 		Comments:       make(map[string][]gitpane.ReviewComment),
+		chatCancels:    make(map[string]context.CancelFunc),
 		wakingTabs:     make(map[string]bool),
 		machineRefresh: make(chan struct{}, 1),
 	}
@@ -209,32 +228,57 @@ func (a *App) PostToast(msg string) {
 	a.InvalidateViews()
 }
 
-func (a *App) persistLayoutAsync() {
-	layout, path := a.Layout, a.LayoutPath
-	if path == "" {
+func (a *App) postUI(fn func()) {
+	if fn == nil {
 		return
 	}
-	go func() {
+	if a.PostUI != nil {
+		a.PostUI(fn)
+		return
+	}
+	fn()
+}
+
+func (a *App) persistLayoutAsync() {
+	layout, path := a.Layout, a.LayoutPath
+	if path == "" || layout == nil {
+		return
+	}
+	a.persistMu.Lock()
+	if a.persistTimer != nil {
+		a.persistTimer.Stop()
+	}
+	a.persistTimer = time.AfterFunc(250*time.Millisecond, func() {
+		a.persistMu.Lock()
+		a.persistTimer = nil
+		a.persistMu.Unlock()
 		_ = layout.SaveAtomic(path)
-	}()
+	})
+	a.persistMu.Unlock()
 }
 
 // UpdateTerminalTitle syncs OSC title changes from a live PTY into its open tab.
+// Animated spinner glyphs are stripped before diffing so high-frequency title ticks
+// never wake the GPU when the effective title is unchanged.
 func (a *App) UpdateTerminalTitle(handle, title string) {
-	title = strings.TrimSpace(title)
-	if handle == "" || title == "" {
+	cleaned := theme.NormalizeTerminalTitle(title)
+	if handle == "" || cleaned == "" {
 		return
 	}
+	changed := false
 	a.Layout.Lock()
 	for _, pane := range a.Layout.AllWorkspacePanes() {
 		for i := range pane.Tabs {
 			if pane.Tabs[i].Kind == splittree.TabTerminal && pane.Tabs[i].TerminalHandle == handle && pane.Tabs[i].CustomTitle == "" && pane.Tabs[i].GeneratedTitle == "" {
-				pane.Tabs[i].Title = title
+				if pane.Tabs[i].Title != cleaned {
+					pane.Tabs[i].Title = cleaned
+					changed = true
+				}
 			}
 		}
 	}
 	a.Layout.Unlock()
-	if a.Invalidate != nil {
+	if changed && a.Invalidate != nil {
 		a.Invalidate()
 	}
 }
@@ -347,8 +391,58 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 //   - Floating rounded content sheet (BgPanel, 11px radius, 8px right/bottom margin) containing
 //     the recursive split-tree workbench and collapsible right Files/Changes/Search drawer.
 //   - Zero permanent bottom status bar.
+func (a *App) syncVisibleTerminals() {
+	if a.TermManager == nil || a.TermManager.SetVisibleHandles == nil || a.Layout == nil {
+		return
+	}
+	visible := make(map[string]bool)
+	a.Layout.Lock()
+	for _, pane := range a.Layout.AllPanes() {
+		if pane == nil || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
+			continue
+		}
+		tab := pane.Tabs[pane.ActiveTab]
+		if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+			visible[tab.TerminalHandle] = true
+		}
+	}
+	a.Layout.Unlock()
+	a.TermManager.SetVisibleHandles(visible)
+}
+
+func (a *App) syncDockBadge(snap state.Snapshot) {
+	if a.SetDockBadge == nil {
+		return
+	}
+	blocked := 0
+	for _, ag := range snap.Agents {
+		if ag.ParentID == "" && ag.Urgency == state.UrgencyBlocked {
+			blocked++
+		}
+	}
+	label := ""
+	if blocked > 0 {
+		label = fmt.Sprintf("%d", blocked)
+	}
+	if label != a.lastBadge {
+		a.lastBadge = label
+		a.SetDockBadge(label)
+	}
+}
+
+func (a *App) commandPaletteItems(snap state.Snapshot) []command.Item {
+	if a.cachedPalette != nil && a.cachedPaletteVer == snap.Version {
+		return a.cachedPalette
+	}
+	a.cachedPalette = buildCommandPaletteItems(snap)
+	a.cachedPaletteVer = snap.Version
+	return a.cachedPalette
+}
+
 func (a *App) View(c *ui.Context) {
 	snap := a.Store.Drain()
+	a.syncVisibleTerminals()
+	a.syncDockBadge(snap)
 
 	if w := a.settingsWindow.Load(); w == nil || !w.IsFocused() {
 		a.renderToasts(c)
@@ -383,7 +477,7 @@ func (a *App) View(c *ui.Context) {
 	})
 
 	// Modals & Command Palette
-	if chosenID, ok := command.Palette(c, &a.Palette, buildCommandPaletteItems(snap)); ok {
+	if chosenID, ok := command.Palette(c, &a.Palette, a.commandPaletteItems(snap)); ok {
 		a.dispatchCommand(chosenID, snap)
 	}
 
@@ -537,8 +631,36 @@ func (a *App) releaseTabContent(tab splittree.Tab) {
 	if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" && a.TermManager != nil && a.TermManager.Detach != nil {
 		a.TermManager.Detach(tab.TerminalHandle)
 	}
-	if tab.Kind == splittree.TabBrowser && a.BrowserManager != nil && a.BrowserManager.Close != nil {
-		a.BrowserManager.Close(browserStateKey(tab))
+	if tab.Kind == splittree.TabBrowser {
+		key := browserStateKey(tab)
+		if a.BrowserManager != nil && a.BrowserManager.Close != nil {
+			a.BrowserManager.Close(key)
+		}
+		a.mu.Lock()
+		delete(a.Browsers, key)
+		a.mu.Unlock()
+	}
+	if tab.Kind == splittree.TabEditor && tab.FilePath != "" {
+		a.mu.Lock()
+		delete(a.Docs, tab.WorktreeID+":"+tab.FilePath)
+		a.mu.Unlock()
+	}
+	if tab.Kind == splittree.TabDiff && tab.FilePath != "" {
+		a.mu.Lock()
+		delete(a.Diffs, tab.WorktreeID+":"+tab.FilePath)
+		delete(a.Diffs, tab.WorktreeID+":staged:"+tab.FilePath)
+		delete(a.Diffs, tab.WorktreeID+":unstaged:"+tab.FilePath)
+		a.mu.Unlock()
+	}
+	if tab.Kind == splittree.TabChat && tab.SessionID != "" {
+		a.mu.Lock()
+		delete(a.Chats, tab.SessionID)
+		cancel := a.chatCancels[tab.SessionID]
+		delete(a.chatCancels, tab.SessionID)
+		a.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
 	}
 }
 
@@ -1500,7 +1622,25 @@ func (a *App) addProjectFolder(dirPath string) {
 }
 
 func (a *App) RefreshInitialData(ctx context.Context) {
-	_ = a.refreshInitialDataWithWorktrees(ctx)
+	a.refreshInitMu.Lock()
+	if a.refreshInitRunning {
+		a.refreshInitPending = true
+		a.refreshInitMu.Unlock()
+		return
+	}
+	a.refreshInitRunning = true
+	a.refreshInitMu.Unlock()
+	for {
+		_ = a.refreshInitialDataWithWorktrees(ctx)
+		a.refreshInitMu.Lock()
+		if !a.refreshInitPending {
+			a.refreshInitRunning = false
+			a.refreshInitMu.Unlock()
+			return
+		}
+		a.refreshInitPending = false
+		a.refreshInitMu.Unlock()
+	}
 }
 
 func (a *App) refreshActiveCatalog(ctx context.Context, cl *orcarpc.Client) []state.Worktree {
@@ -1988,46 +2128,91 @@ func (a *App) openChatTab(wtID, sessionID string, fence int, agentID, title stri
 	if title == "" {
 		title = "Chat (" + agentID + ")"
 	}
-	if _, exists := a.Chats[sessionID]; !exists {
-		sess := chatpane.NewSessionState(sessionID, wtID, agentID)
-		if fence > 0 {
-			sess.Fence = fence
+	a.postUI(func() {
+		a.mu.Lock()
+		var newSess *chatpane.SessionState
+		var sessCtx context.Context
+		if _, exists := a.Chats[sessionID]; !exists {
+			sess := chatpane.NewSessionState(sessionID, wtID, agentID)
+			if fence > 0 {
+				sess.Fence = fence
+			}
+			var cancel context.CancelFunc
+			sessCtx, cancel = context.WithCancel(context.Background())
+			if a.chatCancels == nil {
+				a.chatCancels = make(map[string]context.CancelFunc)
+			}
+			a.chatCancels[sessionID] = cancel
+			a.Chats[sessionID] = sess
+			newSess = sess
 		}
-		a.Chats[sessionID] = sess
-		go a.streamChatSession(sess)
-	}
-	a.Layout.OpenOrFocusTab(splittree.Tab{
-		Kind:       splittree.TabChat,
-		Title:      title,
-		WorktreeID: wtID,
-		SessionID:  sessionID,
-	}, func(t splittree.Tab) bool {
-		return t.Kind == splittree.TabChat && t.SessionID == sessionID
+		a.mu.Unlock()
+		if newSess != nil {
+			go a.streamChatSession(sessCtx, newSess)
+		}
+		a.Layout.OpenOrFocusTab(splittree.Tab{
+			Kind:       splittree.TabChat,
+			Title:      title,
+			WorktreeID: wtID,
+			SessionID:  sessionID,
+		}, func(t splittree.Tab) bool {
+			return t.Kind == splittree.TabChat && t.SessionID == sessionID
+		})
+		if a.Invalidate != nil {
+			a.Invalidate()
+		}
 	})
-	if a.Invalidate != nil {
-		a.Invalidate()
-	}
 }
 
-func (a *App) streamChatSession(sess *chatpane.SessionState) {
+func (a *App) ensureAvailabilityStream(cl *orcarpc.Client) {
+	if cl == nil {
+		return
+	}
+	a.availStreamMu.Lock()
+	if a.availStreamFor == cl {
+		a.availStreamMu.Unlock()
+		return
+	}
+	if a.availStreamStop != nil {
+		a.availStreamStop()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.availStreamFor = cl
+	a.availStreamStop = cancel
+	a.availStreamMu.Unlock()
+
+	go func() {
+		avail, err := cl.AgentSessionSubscribeAvailability(ctx)
+		if err != nil {
+			return
+		}
+		for ev := range avail {
+			a.mu.RLock()
+			chats := make([]*chatpane.SessionState, 0, len(a.Chats))
+			for _, s := range a.Chats {
+				chats = append(chats, s)
+			}
+			a.mu.RUnlock()
+			for _, s := range chats {
+				s.ApplyAvailabilityEvent(ev)
+			}
+			if a.Invalidate != nil {
+				a.Invalidate()
+			}
+		}
+	}()
+}
+
+func (a *App) streamChatSession(ctx context.Context, sess *chatpane.SessionState) {
 	cl := a.Client()
 	if cl == nil {
 		return
 	}
-	if agents, err := cl.AgentSessionAgents(context.Background()); err == nil {
+	if agents, err := cl.AgentSessionAgents(ctx); err == nil {
 		sess.Available = agents
 	}
-	if avail, err := cl.AgentSessionSubscribeAvailability(context.Background()); err == nil {
-		go func() {
-			for ev := range avail {
-				sess.ApplyAvailabilityEvent(ev)
-				if a.Invalidate != nil {
-					a.Invalidate()
-				}
-			}
-		}()
-	}
-	events, err := cl.AgentSessionSubscribe(context.Background(), sess.SessionID)
+	a.ensureAvailabilityStream(cl)
+	events, err := cl.AgentSessionSubscribe(ctx, sess.SessionID)
 	if err != nil {
 		return
 	}

@@ -3,6 +3,7 @@ package uikit
 import (
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -207,10 +208,30 @@ func parseHotkeyParts(keys string) []string {
 	return out
 }
 
-// Spinner renders a smooth GPU-rotated LoaderCircle indicator (900ms period).
+var animationsActive atomic.Bool
+
+func init() {
+	animationsActive.Store(true)
+}
+
+// SetAnimationsActive controls whether continuous frame-loop animations (e.g. Spinner) run.
+// When false (window/app unfocused), Spinner renders a static icon at 0 FPS.
+func SetAnimationsActive(active bool) {
+	animationsActive.Store(active)
+}
+
+// AnimationsActive reports whether continuous frame-loop animations are currently enabled.
+func AnimationsActive() bool {
+	return animationsActive.Load()
+}
+
+// Spinner renders a smooth GPU-rotated LoaderCircle indicator (900ms period) when focused,
+// or a strictly static icon (0 FPS) when unfocused.
 func Spinner(c *ui.Context, size float32, col ui.Color) ui.Element {
 	ic := ui.Icon(c, icons.LoaderCircle).Size(size, size).TextColor(col).Shrink(0)
-	ic.Rotate(ic.Loop("gorca-spin", 900*time.Millisecond, ui.Linear) * 360)
+	if animationsActive.Load() {
+		ic.Rotate(ic.Loop("gorca-spin", 900*time.Millisecond, ui.Linear) * 360)
+	}
 	return ic
 }
 

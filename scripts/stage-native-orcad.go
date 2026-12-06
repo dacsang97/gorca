@@ -57,15 +57,24 @@ func main() {
 	}
 
 	binary := "orcad"
+	cliBinary := "orca"
 	if goos == "windows" {
 		binary += ".exe"
+		cliBinary += ".exe"
 	}
 	binaryPath := filepath.Join(destOrcad, binary)
+	cliBinaryPath := filepath.Join(destOrcad, cliBinary)
+	const dietTags = "ts_omit_aws,ts_omit_bird,ts_omit_capture,ts_omit_completion,ts_omit_dbus,ts_omit_drive,ts_omit_kube,ts_omit_ssh,ts_omit_synology,ts_omit_tap,ts_omit_wakeonlan,ts_omit_webclient"
 	// The Windows CLI needs the console subsystem. The supervisor detaches the daemon.
-	cmd := exec.Command("go", "build", "-trimpath", "-o", binaryPath, "./cmd/orcad")
+	cmd := exec.Command("go", "build", "-trimpath", "-tags="+dietTags, "-ldflags=-s -w", "-o", binaryPath, "./cmd/orcad")
 	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOFLAGS=")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		fatalf("build orcad: %v\n%s", err, out)
+	}
+	cliCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", cliBinaryPath, "./cmd/orca")
+	cliCmd.Env = append(cliCmd.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOFLAGS=")
+	if out, err := cliCmd.CombinedOutput(); err != nil {
+		fatalf("build orca cli: %v\n%s", err, out)
 	}
 
 	notice, err := os.ReadFile("NOTICE")
@@ -80,13 +89,18 @@ func main() {
 	if err != nil {
 		fatalf("hash %s: %v", binary, err)
 	}
+	cliDigest, err := orcad.SignatureInvariantDigestHex(cliBinaryPath)
+	if err != nil {
+		fatalf("hash %s: %v", cliBinary, err)
+	}
 	manifest := orcad.NativeOrcadManifest{
 		SchemaVersion: 1,
 		Target:        *target,
 		Version:       orcad.GoCandidateVersion,
 		Files: map[string]string{
-			binary:   binaryDigest,
-			"NOTICE": fmt.Sprintf("%x", sha256.Sum256(notice)),
+			binary:    binaryDigest,
+			cliBinary: cliDigest,
+			"NOTICE":  fmt.Sprintf("%x", sha256.Sum256(notice)),
 		},
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")

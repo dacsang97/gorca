@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -81,17 +82,21 @@ func nodePlatformName() string { return "darwin" }
 
 func readPIDNamespace() *string { return nil }
 
+var (
+	bootUUIDOnce sync.Once
+	bootUUIDVal  string
+)
+
 func readBootIdentity() *string {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/sbin/sysctl", "-n", "kern.bootsessionuuid").Output()
-	if err != nil {
+	bootUUIDOnce.Do(func() {
+		if v, err := unix.Sysctl("kern.bootsessionuuid"); err == nil {
+			bootUUIDVal = strings.TrimSpace(v)
+		}
+	})
+	if bootUUIDVal == "" {
 		return nil
 	}
-	v := strings.TrimSpace(string(out))
-	if v == "" {
-		return nil
-	}
+	v := bootUUIDVal
 	return &v
 }
 

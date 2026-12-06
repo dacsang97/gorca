@@ -64,6 +64,10 @@ func newTestParityServer(t *testing.T) (*runtimeServer, string) {
 	}
 	s.portForwards = newPortForwardHub(s)
 	s.agentSessions = newAgentSessionManager(s)
+	t.Cleanup(func() {
+		s.agentSessions.Close()
+		_ = s.catalog.Close()
+	})
 	return s, root
 }
 
@@ -87,6 +91,7 @@ func TestDevProfileAddsProjectsWithoutImportingInstalledOrca(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = standalone.Close() })
 	if standalone.currentStore() == nil || !standalone.state.importedFromOrca {
 		t.Fatal("standalone profile should import the installed Orca on first launch")
 	}
@@ -102,12 +107,15 @@ func TestDevProfileAddsProjectsWithoutImportingInstalledOrca(t *testing.T) {
 		t.Fatal("dev profile imported the installed Orca")
 	}
 	if _, rpcErr := dev.repoAdd(ctx, params); rpcErr != nil {
+		_ = dev.Close()
 		t.Fatalf("add project to dev profile: %v", rpcErr)
 	}
+	_ = dev.Close()
 	restarted, err := openCandidateCatalog(ctx, root, "", opts)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = restarted.Close() })
 	if repos := restarted.currentRepos(); len(repos) != 1 || repos[0].Path != project {
 		t.Fatalf("dev project did not survive a restart: %+v", repos)
 	}
@@ -392,6 +400,10 @@ func TestSidecarSQLiteImportHydrationAndRollback(t *testing.T) {
 		catalog:       cat,
 	}
 	s.agentSessions = newAgentSessionManager(s)
+	t.Cleanup(func() {
+		s.agentSessions.Close()
+		_ = s.catalog.Close()
+	})
 
 	// Verify imported structured session + journal item hydrated cleanly!
 	histOut, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "h1", Method: "agentSession.history", Params: json.RawMessage(`{}`)})

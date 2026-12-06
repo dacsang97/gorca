@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"runtime"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +16,12 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+)
+
+const (
+	maxAttachedTerminals = 12
+	hiddenPauseGrace     = 500 * time.Millisecond
+	outputClockPeriod    = 33 * time.Millisecond // ~30 Hz background streaming coalescer
 )
 
 // PaneSession holds one live MyGo *terminal.Terminal attached to an orcad PTY via OrcadTermConn.
@@ -30,6 +37,10 @@ type PaneSession struct {
 	restorePending            atomic.Bool
 	menuOpen                  bool
 	menuX, menuY              float32
+
+	attachedAt   time.Time
+	lastUsedNano atomic.Int64
+	pauseTimer   *time.Timer
 
 	onRestore       func()
 	onRestoreAll    func()
@@ -87,24 +98,67 @@ type Manager struct {
 	client *orcarpc.Client
 	cb     ManagerCallbacks
 
-	mu            sync.Mutex
-	fontSize      int
-	lastFontApply time.Time
-	fontTimer     *time.Timer
-	sessions      map[string]*PaneSession
-	attaching     map[string]bool
-	errors        map[string]string
+	mu             sync.Mutex
+	fontSize       int
+	lastFontApply  time.Time
+	fontTimer      *time.Timer
+	sessions       map[string]*PaneSession
+	attaching      map[string]bool
+	errors         map[string]string
+	lastSizes      map[string][2]int
+	visibleHandles map[string]bool
+	windowVisible  bool
+	clockStop      chan struct{}
+	clockStarted   bool
 }
 
 func NewManager(client *orcarpc.Client, cb ManagerCallbacks) *Manager {
 	return &Manager{
-		client:    client,
-		cb:        cb,
-		fontSize:  theme.DefaultCodeFontSize,
-		sessions:  make(map[string]*PaneSession),
-		attaching: make(map[string]bool),
-		errors:    make(map[string]string),
+		client:         client,
+		cb:             cb,
+		fontSize:       theme.DefaultCodeFontSize,
+		sessions:       make(map[string]*PaneSession),
+		attaching:      make(map[string]bool),
+		errors:         make(map[string]string),
+		lastSizes:      make(map[string][2]int),
+		visibleHandles: make(map[string]bool),
+		windowVisible:  true,
 	}
+}
+
+func (m *Manager) ensureOutputClockLocked() {
+	if m.clockStarted {
+		return
+	}
+	m.clockStarted = true
+	stop := make(chan struct{})
+	m.clockStop = stop
+	go func() {
+		ticker := time.NewTicker(outputClockPeriod)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				m.mu.Lock()
+				if !m.windowVisible {
+					m.mu.Unlock()
+					continue
+				}
+				var conns []*OrcadTermConn
+				for h, s := range m.sessions {
+					if s != nil && s.Conn != nil && (len(m.visibleHandles) == 0 || m.visibleHandles[h]) {
+						conns = append(conns, s.Conn)
+					}
+				}
+				m.mu.Unlock()
+				for _, c := range conns {
+					c.FlushPendingOutput()
+				}
+			}
+		}
+	}()
 }
 
 // SetFontSize updates the terminal font size in DIPs across all active and future PTY views.
@@ -278,6 +332,11 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		client.Mux,
 		0,
 		func(cols, rows int) {
+			if cols > 0 && rows > 0 {
+				m.mu.Lock()
+				m.lastSizes[handle] = [2]int{cols, rows}
+				m.mu.Unlock()
+			}
 			termMu.Lock()
 			t := termRef
 			termMu.Unlock()
@@ -292,13 +351,17 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		},
 	)
 	conn.remoteViewport = client.Local == nil
+	conn.EnableOutputClock()
 
+	now := time.Now()
 	sess := &PaneSession{
 		Handle:          handle,
 		WorktreeID:      worktreeID,
 		Conn:            conn,
+		attachedAt:      now,
 		mobileHoldCount: m.MobileHoldCount,
 	}
+	sess.lastUsedNano.Store(now.UnixNano())
 	sess.attachments.notify = m.cb.OnToast
 	if client.Local == nil {
 		sess.attachments.upload = client.StageTerminalAttachment
@@ -325,6 +388,8 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		ResizeByConn:     true,
 		ShellIntegration: true,
 		NoExitMessage:    true,
+		Scrollback:       2 << 20,  // 2 MiB client scrollback cap
+		ImageLimit:       32 << 20, // 32 MiB client image cap
 		Font:             terminalFont(fontSize),
 		Theme:            lightTerm,
 		DarkTheme:        darkTerm,
@@ -370,7 +435,14 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 	termMu.Unlock()
 	sess.Term = t
 
-	streamID, err := client.Mux.SubscribeWithEvents(ctx, handle, 100, 32, "", conn.HandleFrame, conn.HandleMultiplexEvent)
+	m.mu.Lock()
+	initCols, initRows := 100, 32
+	if sz, ok := m.lastSizes[handle]; ok && sz[0] > 0 && sz[1] > 0 {
+		initCols, initRows = sz[0], sz[1]
+	}
+	m.mu.Unlock()
+
+	streamID, err := client.Mux.SubscribeWithEvents(ctx, handle, initCols, initRows, "", conn.HandleFrame, conn.HandleMultiplexEvent)
 	if err != nil {
 		_ = conn.Close()
 		_ = t.Close()
@@ -388,9 +460,192 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 	delete(m.attaching, handle)
 	delete(m.errors, handle)
 	m.sessions[handle] = sess
+	m.ensureOutputClockLocked()
+	evict := m.evictLRULocked()
 	m.mu.Unlock()
+	for _, old := range evict {
+		if old.pauseTimer != nil {
+			old.pauseTimer.Stop()
+		}
+		if old.Conn != nil {
+			_ = old.Conn.Close()
+		}
+		if old.Term != nil {
+			_ = old.Term.Close()
+		}
+	}
 	log.Printf("gorca/term: attached handle=%s worktree=%s streamID=%d", handle, worktreeID, streamID)
 	return sess, nil
+}
+
+// SetWindowVisible pauses all streams when the window is hidden/minimized and resumes visible panes on restore.
+func (m *Manager) SetWindowVisible(visible bool) {
+	m.mu.Lock()
+	if m.windowVisible == visible {
+		m.mu.Unlock()
+		return
+	}
+	m.windowVisible = visible
+	vis := make(map[string]bool, len(m.visibleHandles))
+	for k, v := range m.visibleHandles {
+		vis[k] = v
+	}
+	m.mu.Unlock()
+	m.applyVisibility(vis, visible)
+}
+
+// SetVisibleHandles updates the currently visible terminal handles, enforcing the 12-pane LRU
+// and server-pausing hidden warm panes after the 500 ms post-attach grace window.
+func (m *Manager) SetVisibleHandles(visible map[string]bool) {
+	m.mu.Lock()
+	// Fast check: skip if the visible set has not changed.
+	same := len(visible) == len(m.visibleHandles)
+	if same {
+		for k := range visible {
+			if !m.visibleHandles[k] {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		m.mu.Unlock()
+		return
+	}
+	next := make(map[string]bool, len(visible))
+	now := time.Now().UnixNano()
+	for k, v := range visible {
+		if v {
+			next[k] = true
+			if sess := m.sessions[k]; sess != nil {
+				sess.lastUsedNano.Store(now)
+			}
+		}
+	}
+	m.visibleHandles = next
+	winVis := m.windowVisible
+	evict := m.evictLRULocked()
+	m.mu.Unlock()
+
+	for _, old := range evict {
+		if old.pauseTimer != nil {
+			old.pauseTimer.Stop()
+		}
+		if old.Conn != nil {
+			_ = old.Conn.Close()
+		}
+		if old.Term != nil {
+			_ = old.Term.Close()
+		}
+	}
+	m.applyVisibility(next, winVis)
+}
+
+func (m *Manager) applyVisibility(visible map[string]bool, winVisible bool) {
+	var toPause []*OrcadTermConn
+	var toResume []*OrcadTermConn
+	now := time.Now()
+
+	m.mu.Lock()
+	for h, sess := range m.sessions {
+		if sess == nil || sess.Conn == nil {
+			continue
+		}
+		isVis := winVisible && visible[h]
+		if isVis {
+			if sess.pauseTimer != nil {
+				sess.pauseTimer.Stop()
+				sess.pauseTimer = nil
+			}
+			toResume = append(toResume, sess.Conn)
+			continue
+		}
+		if !winVisible || now.Sub(sess.attachedAt) >= hiddenPauseGrace {
+			if sess.pauseTimer != nil {
+				sess.pauseTimer.Stop()
+				sess.pauseTimer = nil
+			}
+			toPause = append(toPause, sess.Conn)
+		} else if sess.pauseTimer == nil {
+			rem := hiddenPauseGrace - now.Sub(sess.attachedAt)
+			handle := h
+			s := sess
+			s.pauseTimer = time.AfterFunc(rem, func() {
+				m.mu.Lock()
+				s.pauseTimer = nil
+				stillHidden := !m.windowVisible || !m.visibleHandles[handle]
+				stillLive := m.sessions[handle] == s
+				m.mu.Unlock()
+				if stillLive && stillHidden && s.Conn != nil {
+					s.Conn.SetServerPaused(true)
+				}
+			})
+		}
+	}
+	m.mu.Unlock()
+
+	for _, c := range toResume {
+		c.SetServerPaused(false)
+	}
+	for _, c := range toPause {
+		c.SetServerPaused(true)
+	}
+}
+
+func (m *Manager) evictLRULocked() []*PaneSession {
+	if len(m.sessions) <= maxAttachedTerminals {
+		return nil
+	}
+	type candidate struct {
+		handle string
+		sess   *PaneSession
+		used   int64
+	}
+	var cands []candidate
+	for h, s := range m.sessions {
+		if m.visibleHandles[h] {
+			continue
+		}
+		cands = append(cands, candidate{handle: h, sess: s, used: s.lastUsedNano.Load()})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		return cands[i].used < cands[j].used
+	})
+	need := len(m.sessions) - maxAttachedTerminals
+	if need > len(cands) {
+		need = len(cands)
+	}
+	var evicted []*PaneSession
+	for i := 0; i < need; i++ {
+		delete(m.sessions, cands[i].handle)
+		evicted = append(evicted, cands[i].sess)
+	}
+	return evicted
+}
+
+// DetachAll detaches every warm and visible terminal session (e.g. on profile switch).
+func (m *Manager) DetachAll() {
+	m.mu.Lock()
+	sessions := m.sessions
+	m.sessions = make(map[string]*PaneSession)
+	clear(m.attaching)
+	clear(m.errors)
+	clear(m.visibleHandles)
+	m.mu.Unlock()
+	for _, s := range sessions {
+		if s == nil {
+			continue
+		}
+		if s.pauseTimer != nil {
+			s.pauseTimer.Stop()
+		}
+		if s.Conn != nil {
+			_ = s.Conn.Close()
+		}
+		if s.Term != nil {
+			_ = s.Term.Close()
+		}
+	}
 }
 
 // Detach closes the local *terminal.Terminal and unsubscribes from terminal.multiplex without leaks.
@@ -404,6 +659,9 @@ func (m *Manager) Detach(handle string) {
 	if !ok || sess == nil {
 		return
 	}
+	if sess.pauseTimer != nil {
+		sess.pauseTimer.Stop()
+	}
 	if sess.Conn != nil {
 		_ = sess.Conn.Close()
 	}
@@ -414,14 +672,13 @@ func (m *Manager) Detach(handle string) {
 
 func (m *Manager) CloseAll() {
 	m.mu.Lock()
-	handles := make([]string, 0, len(m.sessions))
-	for h := range m.sessions {
-		handles = append(handles, h)
+	if m.clockStarted && m.clockStop != nil {
+		close(m.clockStop)
+		m.clockStop = nil
+		m.clockStarted = false
 	}
 	m.mu.Unlock()
-	for _, h := range handles {
-		m.Detach(h)
-	}
+	m.DetachAll()
 }
 
 // MobileHoldCount returns the number of attached terminal panes currently controlled by or sized for mobile.

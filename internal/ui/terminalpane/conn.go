@@ -1,10 +1,12 @@
 package terminalpane
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
@@ -14,6 +16,10 @@ const (
 	pauseHighWatermark    = 3 * 1024 * 1024 // pause stream above 3 MiB
 	pauseLowWatermark     = 1 * 1024 * 1024 // resume stream below 1 MiB
 	maxPendingInputChunks = 128
+	compactBufThreshold   = 32 * 1024 // compact c.buf when rpos >= 32 KiB
+	ackCoalesceThreshold  = 32 * 1024 // flush OpAck at 1/8th of 256 KiB window or buffer drain
+	echoBypassWindow      = 200 * time.Millisecond
+	resizeDragThrottle    = 65 * time.Millisecond
 )
 
 // MultiplexSender abstracts the subset of orcarpc.TerminalMultiplexer needed by OrcadTermConn.
@@ -55,35 +61,45 @@ type OrcadTermConn struct {
 	remoteViewport bool // set before the connection is published
 	viewportMu     sync.Mutex
 
-	mu                 sync.Mutex
-	cond               *sync.Cond
-	buf                []byte
-	closed             bool
-	paused             bool
-	seenFirstSnap      bool
-	onResize           func(cols, rows int)
-	onTitle            func(title string)
-	onMobileState      func()
-	inputSeq           uint64
-	pendingInputs      []pendingInput
-	lastCols           int
-	lastRows           int
-	appliedCols        int
-	appliedRows        int
-	pendingResizes     []pendingResize
-	desktopCols        int
-	desktopRows        int
-	desktopActive      bool
-	desktopFitMode     string
-	claimOnNextWrite   bool
-	viewportReady      bool
-	seenViewportFit    bool
-	seenViewportDriver bool
-	mobileFit          bool
-	mobileCols         int
-	mobileRows         int
-	mobileDriverID     string
-	writeUnavailable   bool
+	mu                   sync.Mutex
+	cond                 *sync.Cond
+	buf                  []byte
+	rpos                 int
+	unackedBytes         int
+	closed               bool
+	paused               bool
+	serverPaused         bool
+	useOutputClock       atomic.Bool
+	lastDesktopInputNano atomic.Int64
+	pendingClockSignal   bool
+	lastResizeSentAt     time.Time
+	resizeTimer          *time.Timer
+	pendingDragCols      int
+	pendingDragRows      int
+	seenFirstSnap        bool
+	onResize             func(cols, rows int)
+	onTitle              func(title string)
+	onMobileState        func()
+	inputSeq             uint64
+	pendingInputs        []pendingInput
+	lastCols             int
+	lastRows             int
+	appliedCols          int
+	appliedRows          int
+	pendingResizes       []pendingResize
+	desktopCols          int
+	desktopRows          int
+	desktopActive        bool
+	desktopFitMode       string
+	claimOnNextWrite     bool
+	viewportReady        bool
+	seenViewportFit      bool
+	seenViewportDriver   bool
+	mobileFit            bool
+	mobileCols           int
+	mobileRows           int
+	mobileDriverID       string
+	writeUnavailable     bool
 }
 
 func NewOrcadTermConn(sender MultiplexSender, streamID uint32, onResize func(cols, rows int), onTitle func(string)) *OrcadTermConn {
@@ -216,6 +232,7 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			if sp.DisplayMode == "phone" {
 				c.mobileFit = true
 			}
+			c.rpos = 0
 			c.buf = c.buf[:0]
 			c.pendingResizes = c.pendingResizes[:0]
 			if sp.Cols > 0 && sp.Rows > 0 {
@@ -236,8 +253,8 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 				onTitle(sp.LastTitle)
 			}
 			if isResync {
-				// RIS full terminal reset + restore Ghostty's sticky OSC 133 redraw=1 flag before replaying snapshot.
-				c.appendOutput([]byte("\x1bc\x1b]133;A;redraw=1\a\x1b]133;C\a"))
+				// Cancel half-open APC/OSC/DCS + release stuck DEC ?2026 hold + RIS full reset before replaying snapshot.
+				c.appendOutput([]byte("\x18\x1b\\\x1b[?2026l\x1bc\x1b]133;A;redraw=1\a\x1b]133;C\a"))
 			}
 		}
 
@@ -275,23 +292,21 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 
 	case orcarpc.OpOutput:
 		if len(frame.Payload) > 0 {
-			c.appendOutput(frame.Payload)
-			if c.sender != nil {
-				_ = c.sender.SendAck(c.streamID.Load(), len(frame.Payload))
-			}
+			c.appendStreamOutput(frame.Payload)
+			c.recordAckBytes(len(frame.Payload))
 		}
 
 	case orcarpc.OpOutputSpan:
 		if span, err := orcarpc.DecodeOutputSpan(frame.Payload); err == nil {
 			if len(span.Data) > 0 {
-				c.appendOutput([]byte(span.Data))
+				c.appendStreamOutput([]byte(span.Data))
 			}
 			ackBytes := span.RawLength
 			if ackBytes <= 0 {
 				ackBytes = len(span.Data)
 			}
-			if ackBytes > 0 && c.sender != nil {
-				_ = c.sender.SendAck(c.streamID.Load(), ackBytes)
+			if ackBytes > 0 {
+				c.recordAckBytes(ackBytes)
 			}
 		}
 
@@ -306,12 +321,13 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			alreadyApplied := len(c.pendingResizes) == 0 && c.appliedCols == r.Cols && c.appliedRows == r.Rows
 			var immediateResize func(int, int)
 			if !alreadyApplied && c.onResize != nil {
-				if len(c.buf) == 0 {
+				unreadLen := len(c.buf) - c.rpos
+				if unreadLen == 0 {
 					c.appliedCols, c.appliedRows = r.Cols, r.Rows
 					immediateResize = c.onResize
 				} else {
 					c.pendingResizes = append(c.pendingResizes, pendingResize{
-						offset: len(c.buf),
+						offset: unreadLen,
 						cols:   r.Cols,
 						rows:   r.Rows,
 					})
@@ -360,23 +376,108 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 	}
 }
 
+func (c *OrcadTermConn) recordAckBytes(n int) {
+	if n <= 0 || c.sender == nil {
+		return
+	}
+	var flush int
+	c.mu.Lock()
+	c.unackedBytes += n
+	if c.unackedBytes >= ackCoalesceThreshold {
+		flush = c.unackedBytes
+		c.unackedBytes = 0
+	}
+	c.mu.Unlock()
+	if flush > 0 {
+		_ = c.sender.SendAck(c.streamID.Load(), flush)
+	}
+}
+
+func (c *OrcadTermConn) compactBufLocked() {
+	if c.rpos == 0 {
+		return
+	}
+	if c.rpos >= len(c.buf) {
+		c.buf = c.buf[:0]
+		c.rpos = 0
+		return
+	}
+	n := copy(c.buf, c.buf[c.rpos:])
+	c.buf = c.buf[:n]
+	c.rpos = 0
+}
+
+// EnableOutputClock opts this connection into the manager-wide 30 Hz output coalescer
+// with a 200 ms 120 Hz instant-echo bypass after desktop keystrokes.
+func (c *OrcadTermConn) EnableOutputClock() {
+	c.useOutputClock.Store(true)
+}
+
+// FlushPendingOutput wakes Read() if background output accumulated since the last clock tick.
+func (c *OrcadTermConn) FlushPendingOutput() {
+	c.mu.Lock()
+	if c.pendingClockSignal && !c.closed {
+		c.pendingClockSignal = false
+		c.cond.Signal()
+	}
+	c.mu.Unlock()
+}
+
+// SetServerPaused pauses or resumes server-side streaming for hidden tabs or minimized windows.
+func (c *OrcadTermConn) SetServerPaused(paused bool) {
+	c.mu.Lock()
+	if c.closed || c.serverPaused == paused {
+		c.mu.Unlock()
+		return
+	}
+	c.serverPaused = paused
+	effPaused := c.paused || c.serverPaused
+	sid := c.streamID.Load()
+	sender := c.sender
+	c.mu.Unlock()
+	if sender != nil && sid != 0 {
+		_ = sender.SendSetOutputPaused(sid, effPaused)
+	}
+}
+
+func (c *OrcadTermConn) appendStreamOutput(data []byte) {
+	if !c.useOutputClock.Load() {
+		c.appendOutput(data)
+		return
+	}
+	lastIn := c.lastDesktopInputNano.Load()
+	instant := (lastIn > 0 && time.Now().UnixNano()-lastIn <= int64(echoBypassWindow)) ||
+		bytes.Contains(data, []byte("\x1b[?2026l"))
+	c.appendOutputWithSignal(data, instant)
+}
+
 func (c *OrcadTermConn) appendOutput(data []byte) {
+	c.appendOutputWithSignal(data, true)
+}
+
+func (c *OrcadTermConn) appendOutputWithSignal(data []byte, signalNow bool) {
 	var shouldPause bool
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return
 	}
-	if len(c.buf)+len(data) > maxConnBufferBytes {
-		// Drop oldest bytes to stay strictly bounded at 4 MiB.
-		overflow := (len(c.buf) + len(data)) - maxConnBufferBytes
-		if overflow >= len(c.buf) {
+	if c.rpos >= compactBufThreshold || (c.rpos > 0 && len(c.buf)+len(data) > maxConnBufferBytes) {
+		c.compactBufLocked()
+	}
+	unreadLen := len(c.buf) - c.rpos
+	if unreadLen+len(data) > maxConnBufferBytes {
+		// Drop oldest unread bytes to stay strictly bounded at 4 MiB.
+		overflow := (unreadLen + len(data)) - maxConnBufferBytes
+		if overflow >= unreadLen {
 			c.buf = c.buf[:0]
+			c.rpos = 0
 			for i := range c.pendingResizes {
 				c.pendingResizes[i].offset = 0
 			}
 		} else {
-			c.buf = append(c.buf[:0], c.buf[overflow:]...)
+			c.rpos += overflow
+			c.compactBufLocked()
 			for i := range c.pendingResizes {
 				c.pendingResizes[i].offset = max(0, c.pendingResizes[i].offset-overflow)
 			}
@@ -386,11 +487,17 @@ func (c *OrcadTermConn) appendOutput(data []byte) {
 		}
 	}
 	c.buf = append(c.buf, data...)
-	if !c.paused && len(c.buf) >= pauseHighWatermark {
+	unreadLen = len(c.buf) - c.rpos
+	if !c.paused && unreadLen >= pauseHighWatermark {
 		c.paused = true
-		shouldPause = true
+		shouldPause = !c.serverPaused
 	}
-	c.cond.Signal()
+	if signalNow {
+		c.pendingClockSignal = false
+		c.cond.Signal()
+	} else {
+		c.pendingClockSignal = true
+	}
 	c.mu.Unlock()
 
 	if shouldPause && c.sender != nil {
@@ -460,7 +567,7 @@ func (c *OrcadTermConn) markInputSent(seq uint64) {
 func (c *OrcadTermConn) Read(p []byte) (int, error) {
 	for {
 		c.mu.Lock()
-		for len(c.buf) == 0 && len(c.pendingResizes) == 0 && !c.closed {
+		for len(c.buf)-c.rpos == 0 && len(c.pendingResizes) == 0 && !c.closed {
 			c.cond.Wait()
 		}
 		// Fire any stream-ordered resizes positioned at byte offset 0 BEFORE delivering subsequent output bytes.
@@ -478,24 +585,27 @@ func (c *OrcadTermConn) Read(p []byte) (int, error) {
 			onResize(last.cols, last.rows)
 			continue
 		}
-		if len(c.buf) == 0 && c.closed {
+		unreadLen := len(c.buf) - c.rpos
+		if unreadLen == 0 && c.closed {
 			c.mu.Unlock()
 			return 0, io.EOF
 		}
-		if len(c.buf) == 0 {
+		if unreadLen == 0 {
 			c.mu.Unlock()
 			continue
 		}
 
-		limit := len(c.buf)
+		limit := unreadLen
 		if len(c.pendingResizes) > 0 && c.pendingResizes[0].offset > 0 && c.pendingResizes[0].offset < limit {
 			limit = c.pendingResizes[0].offset
 		}
-		n := copy(p, c.buf[:limit])
-		if n == len(c.buf) {
+		n := copy(p, c.buf[c.rpos:c.rpos+limit])
+		c.rpos += n
+		if c.rpos >= len(c.buf) {
 			c.buf = c.buf[:0]
-		} else {
-			c.buf = append(c.buf[:0], c.buf[n:]...)
+			c.rpos = 0
+		} else if c.rpos >= compactBufThreshold {
+			c.compactBufLocked()
 		}
 		for i := range c.pendingResizes {
 			c.pendingResizes[i].offset = max(0, c.pendingResizes[i].offset-n)
@@ -508,12 +618,21 @@ func (c *OrcadTermConn) Read(p []byte) (int, error) {
 			readyAfter = append(readyAfter, r)
 		}
 		var shouldResume bool
-		if c.paused && len(c.buf) <= pauseLowWatermark {
+		remaining := len(c.buf) - c.rpos
+		if c.paused && remaining <= pauseLowWatermark {
 			c.paused = false
-			shouldResume = true
+			shouldResume = !c.serverPaused
+		}
+		var flushAck int
+		if remaining == 0 && c.unackedBytes > 0 {
+			flushAck = c.unackedBytes
+			c.unackedBytes = 0
 		}
 		c.mu.Unlock()
 
+		if flushAck > 0 && c.sender != nil {
+			_ = c.sender.SendAck(c.streamID.Load(), flushAck)
+		}
 		if shouldResume && c.sender != nil {
 			_ = c.sender.SendSetOutputPaused(c.streamID.Load(), false)
 		}
@@ -536,6 +655,7 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	c.lastDesktopInputNano.Store(time.Now().UnixNano())
 	if c.remoteViewport {
 		c.mu.Lock()
 		claim := c.claimOnNextWrite
@@ -605,12 +725,39 @@ func (c *OrcadTermConn) Resize(cols, rows int) error {
 		// Apply the resize in the reader after all earlier output has been fed
 		// to the terminal, but before any redraw caused by this request.
 		c.pendingResizes = append(c.pendingResizes, pendingResize{
-			offset: len(c.buf),
+			offset: len(c.buf) - c.rpos,
 			cols:   cols,
 			rows:   rows,
 		})
 		c.cond.Signal()
 	}
+	now := time.Now()
+	if c.resizeTimer != nil {
+		c.resizeTimer.Stop()
+		c.resizeTimer = nil
+	}
+	if !c.lastResizeSentAt.IsZero() && now.Sub(c.lastResizeSentAt) < resizeDragThrottle {
+		c.pendingDragCols, c.pendingDragRows = cols, rows
+		c.resizeTimer = time.AfterFunc(resizeDragThrottle, func() {
+			c.mu.Lock()
+			c.resizeTimer = nil
+			if c.closed {
+				c.mu.Unlock()
+				return
+			}
+			dCols, dRows := c.pendingDragCols, c.pendingDragRows
+			c.lastResizeSentAt = time.Now()
+			sender := c.sender
+			sid := c.streamID.Load()
+			c.mu.Unlock()
+			if sender != nil && dCols > 0 && dRows > 0 {
+				_ = sender.SendResize(sid, dCols, dRows)
+			}
+		})
+		c.mu.Unlock()
+		return nil
+	}
+	c.lastResizeSentAt = now
 	c.mu.Unlock()
 
 	if c.sender != nil {
@@ -628,6 +775,10 @@ func (c *OrcadTermConn) Close() error {
 		return nil
 	}
 	c.closed = true
+	if c.resizeTimer != nil {
+		c.resizeTimer.Stop()
+		c.resizeTimer = nil
+	}
 	c.cond.Broadcast()
 	c.mu.Unlock()
 

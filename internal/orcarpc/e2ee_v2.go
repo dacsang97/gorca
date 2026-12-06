@@ -17,6 +17,7 @@ import (
 	"io"
 	"net/url"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/hkdf"
 	"golang.org/x/crypto/nacl/box"
@@ -341,6 +342,20 @@ func (s *ClientE2EEV2Session) SealBinary(plaintext []byte) ([]byte, error) {
 	return s.seal(plaintext, PayloadKindBinary)
 }
 
+func (s *ClientE2EEV2Session) SealBinaryInto(dst, scratch, plaintext []byte) ([]byte, []byte, error) {
+	if !s.ready {
+		return dst, scratch, errors.New("e2ee: session not ready")
+	}
+	if s.cipherName == E2EEV2CipherXSalsa20 {
+		frame := SealXSalsa20Frame(&s.schedule.MobileToDesktopKey, s.schedule.SessionID[:], DirMobileToDesktop, PayloadKindBinary, s.outboundCounter, plaintext)
+		s.outboundCounter++
+		return frame, scratch, nil
+	}
+	frame, nextScratch := SealAES256GCMFrameInto(dst, scratch, s.outboundAEAD, s.schedule.SessionID[:], DirMobileToDesktop, PayloadKindBinary, s.outboundCounter, plaintext)
+	s.outboundCounter++
+	return frame, nextScratch, nil
+}
+
 func (s *ClientE2EEV2Session) OpenText(frameB64 string) (string, error) {
 	frame, err := base64.StdEncoding.DecodeString(frameB64)
 	if err != nil {
@@ -355,6 +370,26 @@ func (s *ClientE2EEV2Session) OpenText(frameB64 string) (string, error) {
 
 func (s *ClientE2EEV2Session) OpenBinary(frame []byte) ([]byte, error) {
 	return s.open(frame, PayloadKindBinary)
+}
+
+func (s *ClientE2EEV2Session) OpenBinaryWithScratch(scratch, frame []byte) ([]byte, []byte, error) {
+	if !s.ready {
+		return nil, scratch, errors.New("e2ee: session not ready")
+	}
+	if s.cipherName == E2EEV2CipherXSalsa20 {
+		pt, err := OpenXSalsa20Frame(&s.schedule.DesktopToMobileKey, s.schedule.SessionID[:], DirDesktopToMobile, PayloadKindBinary, s.inboundCounter, frame)
+		if err != nil {
+			return nil, scratch, err
+		}
+		s.inboundCounter++
+		return pt, scratch, nil
+	}
+	pt, nextScratch, err := OpenAES256GCMFrameWithScratch(scratch, s.inboundAEAD, s.schedule.SessionID[:], DirDesktopToMobile, PayloadKindBinary, s.inboundCounter, frame)
+	if err != nil {
+		return nil, nextScratch, err
+	}
+	s.inboundCounter++
+	return pt, nextScratch, nil
 }
 
 func (s *ClientE2EEV2Session) seal(plaintext []byte, kind E2EEPayloadKind) ([]byte, error) {
@@ -454,15 +489,36 @@ func SealAES256GCMFrame(
 	counter uint64,
 	plaintext []byte,
 ) []byte {
+	out, _ := SealAES256GCMFrameInto(nil, nil, aead, sessionID, dir, kind, counter, plaintext)
+	return out
+}
+
+// SealAES256GCMFrameInto seals an AES-256-GCM frame reusing caller-owned dst and scratch buffers.
+// The caller must finish transmitting out before reusing dst on the next iteration.
+func SealAES256GCMFrameInto(
+	dst []byte,
+	scratch []byte,
+	aead cipher.AEAD,
+	sessionID []byte,
+	dir E2EEDirection,
+	kind E2EEPayloadKind,
+	counter uint64,
+	plaintext []byte,
+) ([]byte, []byte) {
 	iv := encodeAESGCMIV(sessionID, dir, kind, counter)
 	aad := encodeE2EEHeader(sessionID, dir, kind, counter)
-	ctAndTag := aead.Seal(nil, iv[:], plaintext, aad[:])
+	ctAndTag := aead.Seal(scratch[:0], iv[:], plaintext, aad[:])
 	ctLen := len(ctAndTag) - aesGCMTagLength
-	out := make([]byte, aesGCMIVLength+aesGCMTagLength+ctLen)
-	copy(out[0:aesGCMIVLength], iv[:])
-	copy(out[aesGCMIVLength:aesGCMIVLength+aesGCMTagLength], ctAndTag[ctLen:])
-	copy(out[aesGCMIVLength+aesGCMTagLength:], ctAndTag[:ctLen])
-	return out
+	needed := aesGCMIVLength + aesGCMTagLength + ctLen
+	if cap(dst) < needed {
+		dst = make([]byte, needed)
+	} else {
+		dst = dst[:needed]
+	}
+	copy(dst[0:aesGCMIVLength], iv[:])
+	copy(dst[aesGCMIVLength:aesGCMIVLength+aesGCMTagLength], ctAndTag[ctLen:])
+	copy(dst[aesGCMIVLength+aesGCMTagLength:], ctAndTag[:ctLen])
+	return dst, ctAndTag
 }
 
 func OpenAES256GCMFrame(
@@ -473,24 +529,44 @@ func OpenAES256GCMFrame(
 	expectedCounter uint64,
 	frame []byte,
 ) ([]byte, error) {
+	pt, _, err := OpenAES256GCMFrameWithScratch(nil, aead, sessionID, dir, kind, expectedCounter, frame)
+	return pt, err
+}
+
+// OpenAES256GCMFrameWithScratch opens an AES-256-GCM frame reusing scratch only for the
+// temporary [ct][tag] permutation buffer. The returned plaintext is always an independent slice.
+func OpenAES256GCMFrameWithScratch(
+	scratch []byte,
+	aead cipher.AEAD,
+	sessionID []byte,
+	dir E2EEDirection,
+	kind E2EEPayloadKind,
+	expectedCounter uint64,
+	frame []byte,
+) ([]byte, []byte, error) {
 	if len(frame) < aesGCMIVLength+aesGCMTagLength {
-		return nil, errors.New("e2ee: frame too short")
+		return nil, scratch, errors.New("e2ee: frame too short")
 	}
 	iv := encodeAESGCMIV(sessionID, dir, kind, expectedCounter)
 	if subtle.ConstantTimeCompare(frame[:aesGCMIVLength], iv[:]) != 1 {
-		return nil, errors.New("e2ee: iv mismatch")
+		return nil, scratch, errors.New("e2ee: iv mismatch")
 	}
 	aad := encodeE2EEHeader(sessionID, dir, kind, expectedCounter)
 	tag := frame[aesGCMIVLength : aesGCMIVLength+aesGCMTagLength]
 	ct := frame[aesGCMIVLength+aesGCMTagLength:]
-	combined := make([]byte, len(ct)+aesGCMTagLength)
-	copy(combined, ct)
-	copy(combined[len(ct):], tag)
-	pt, err := aead.Open(nil, iv[:], combined, aad[:])
-	if err != nil {
-		return nil, fmt.Errorf("e2ee: aes-gcm open failed: %w", err)
+	needed := len(ct) + aesGCMTagLength
+	if cap(scratch) < needed {
+		scratch = make([]byte, needed)
+	} else {
+		scratch = scratch[:needed]
 	}
-	return pt, nil
+	copy(scratch, ct)
+	copy(scratch[len(ct):], tag)
+	pt, err := aead.Open(nil, iv[:], scratch, aad[:])
+	if err != nil {
+		return nil, scratch, fmt.Errorf("e2ee: aes-gcm open failed: %w", err)
+	}
+	return pt, scratch, nil
 }
 
 func encodeAESGCMIV(sessionID []byte, dir E2EEDirection, kind E2EEPayloadKind, counter uint64) [aesGCMIVLength]byte {
@@ -635,6 +711,19 @@ const (
 	minCompressThresholdBytes      = 1024
 )
 
+var (
+	gzipBestSpeedWriterPool = sync.Pool{
+		New: func() any {
+			gw, err := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+			if err != nil {
+				return nil
+			}
+			return gw
+		},
+	}
+	gzipReaderPool sync.Pool
+)
+
 // InflateCompressedFrame decodes an Orca `0x7a` (`transport.compressed-frames.v1`) binary payload.
 // Returns (kind=1 text | 2 binary, inflatedBytes, true, nil) when data starts with `0x7a`,
 // or (0, nil, false, nil) when data is an ordinary uncompressed binary payload.
@@ -653,19 +742,35 @@ func InflateCompressedFrame(data []byte) (byte, []byte, bool, error) {
 	if inflatedLen > maxInflatedPayloadBytes {
 		return 0, nil, true, fmt.Errorf("e2ee: compressed frame exceeds limit (%d bytes)", inflatedLen)
 	}
-	gr, err := gzip.NewReader(bytes.NewReader(data[6:]))
+	br := bytes.NewReader(data[6:])
+	var gr *gzip.Reader
+	var err error
+	if pooled := gzipReaderPool.Get(); pooled != nil {
+		gr = pooled.(*gzip.Reader)
+		err = gr.Reset(br)
+	} else {
+		gr, err = gzip.NewReader(br)
+	}
 	if err != nil {
+		if gr != nil {
+			gzipReaderPool.Put(gr)
+		}
 		return 0, nil, true, fmt.Errorf("e2ee: open gzip frame: %w", err)
 	}
-	defer gr.Close()
-	out, err := io.ReadAll(io.LimitReader(gr, int64(inflatedLen)+1))
-	if err != nil {
+	defer func() {
+		_ = gr.Close()
+		gzipReaderPool.Put(gr)
+	}()
+	out := make([]byte, 0, inflatedLen)
+	buf := bytes.NewBuffer(out)
+	if _, err := io.Copy(buf, io.LimitReader(gr, int64(inflatedLen)+1)); err != nil {
 		return 0, nil, true, fmt.Errorf("e2ee: inflate gzip frame: %w", err)
 	}
-	if uint32(len(out)) != inflatedLen {
-		return 0, nil, true, fmt.Errorf("e2ee: inflated length mismatch: got %d, want %d", len(out), inflatedLen)
+	res := buf.Bytes()
+	if uint32(len(res)) != inflatedLen {
+		return 0, nil, true, fmt.Errorf("e2ee: inflated length mismatch: got %d, want %d", len(res), inflatedLen)
 	}
-	return kind, out, true, nil
+	return kind, res, true, nil
 }
 
 // MaybeDeflateCompressedFrame compresses payload into a `0x7a` binary frame when `len(payload) >= 1024`
@@ -675,20 +780,30 @@ func MaybeDeflateCompressedFrame(kind byte, payload []byte) ([]byte, bool) {
 		return nil, false
 	}
 	var buf bytes.Buffer
+	buf.Grow(6 + len(payload)/2)
 	buf.WriteByte(CompressedFrameMagic)
 	buf.WriteByte(kind)
 	var lenBuf [4]byte
 	binary.LittleEndian.PutUint32(lenBuf[:], uint32(len(payload)))
 	buf.Write(lenBuf[:])
-	gw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-	if err != nil {
-		return nil, false
+	gw, _ := gzipBestSpeedWriterPool.Get().(*gzip.Writer)
+	if gw == nil {
+		var err error
+		gw, err = gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if err != nil {
+			return nil, false
+		}
+	} else {
+		gw.Reset(&buf)
 	}
+	writeErr := error(nil)
 	if _, err := gw.Write(payload); err != nil {
-		_ = gw.Close()
-		return nil, false
+		writeErr = err
 	}
-	if err := gw.Close(); err != nil {
+	closeErr := gw.Close()
+	gw.Reset(io.Discard)
+	gzipBestSpeedWriterPool.Put(gw)
+	if writeErr != nil || closeErr != nil {
 		return nil, false
 	}
 	if buf.Len() >= len(payload) {

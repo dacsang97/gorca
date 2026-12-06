@@ -42,6 +42,7 @@ type CreateResult struct {
 
 type Session struct {
 	ForegroundProcess  string            `json:"foregroundProcess,omitempty"`
+	FgPgid             int32             `json:"fgPgid,omitempty"`
 	SessionID          string            `json:"sessionId"`
 	IncarnationID      string            `json:"incarnationId"`
 	State              string            `json:"state"`

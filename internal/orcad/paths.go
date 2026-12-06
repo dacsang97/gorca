@@ -15,7 +15,61 @@ import (
 	"strings"
 )
 
-const PrimaryRuntimeMetadataFile = "orca-runtime.json"
+const (
+	PrimaryRuntimeMetadataFile   = "orca-runtime.json"
+	CommitMarkerFile             = "gorca-migration-commit.json"
+	PairedPortForwardsMirrorFile = "gorca-paired-port-forwards.json"
+)
+
+// HasCommittedMigration reports whether candidateRoot contains a valid committed migration marker.
+func HasCommittedMigration(candidateRoot string) bool {
+	if strings.TrimSpace(candidateRoot) == "" {
+		return false
+	}
+	raw, err := os.ReadFile(filepath.Join(candidateRoot, CommitMarkerFile))
+	if err != nil {
+		return false
+	}
+	var m struct {
+		SchemaVersion   int    `json:"schemaVersion"`
+		ActiveProfileID string `json:"activeProfileId"`
+	}
+	return json.Unmarshal(raw, &m) == nil && m.SchemaVersion == 1 && strings.TrimSpace(m.ActiveProfileID) != ""
+}
+
+// WriteMirroredPairedPortForwards atomically persists the active profile's pairedPortForwards
+// domain as a 0600 sidecar JSON file so remote-only desktop clients can restore forwards without SQLite.
+func WriteMirroredPairedPortForwards(candidateRoot string, raw json.RawMessage) error {
+	if strings.TrimSpace(candidateRoot) == "" {
+		return nil
+	}
+	path := filepath.Join(candidateRoot, PairedPortForwardsMirrorFile)
+	if len(raw) == 0 || string(raw) == "null" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return WritePrivateFileAtomic(path, raw)
+}
+
+// ReadMirroredPairedPortForwards reads the 0600 pairedPortForwards sidecar mirror if present.
+func ReadMirroredPairedPortForwards(candidateRoot string) (json.RawMessage, error) {
+	if strings.TrimSpace(candidateRoot) == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(filepath.Join(candidateRoot, PairedPortForwardsMirrorFile))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !json.Valid(raw) {
+		return nil, nil
+	}
+	return json.RawMessage(raw), nil
+}
 
 // DevRuntimeProfile is shared by both children of ns dev. It is separate
 // from the profile used by standalone MyGo dev and packaged GOrca.
@@ -130,6 +184,16 @@ func ReadRuntimeMetadata(userDataDir string) (*RuntimeMetadata, error) {
 
 // EnsurePrivateDir creates dir with owner-only permissions (0700 on Unix; protected owner DACL on Windows).
 func EnsurePrivateDir(dir string) error {
+	if runtime.GOOS != "windows" {
+		if st, err := os.Lstat(dir); err == nil {
+			if st.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("orcad: refusing symlink private directory: %s", dir)
+			}
+			if st.IsDir() && st.Mode().Perm() == 0o700 {
+				return nil
+			}
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -252,7 +316,11 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 		"orca-sidecar" + ext,
 	}
 	if runtimeOnly {
-		reqBins = reqBins[:1]
+		if _, _, cliErr := LstatRegularNoSymlink(absDir, "orca"+ext); cliErr == nil {
+			reqBins = reqBins[:2]
+		} else {
+			reqBins = reqBins[:1]
+		}
 	}
 
 	for _, rel := range reqBins {
@@ -333,8 +401,18 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 	}
 
 	if runtimeOnly {
-		bin := filepath.Join(absDir, reqBins[0])
-		return NativeOrcadBundle{Dir: absDir, OrcadBinary: bin, OrcaCLIBinary: bin, Bundled: true, RuntimeImageSHA256: orcadSHA256}, nil
+		orcadBin := filepath.Join(absDir, reqBins[0])
+		cliBin := orcadBin
+		if len(reqBins) >= 2 {
+			cliBin = filepath.Join(absDir, reqBins[1])
+		}
+		return NativeOrcadBundle{
+			Dir:                absDir,
+			OrcadBinary:        orcadBin,
+			OrcaCLIBinary:      cliBin,
+			Bundled:            true,
+			RuntimeImageSHA256: orcadSHA256,
+		}, nil
 	}
 	webRoot := ""
 	for _, relBase := range []string{"mobile-web", "out/mobile-web"} {
@@ -351,13 +429,14 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 	}
 
 	return NativeOrcadBundle{
-		Dir:           absDir,
-		OrcadBinary:   filepath.Join(absDir, "orcad"+ext),
-		OrcaCLIBinary: filepath.Join(absDir, "orca"+ext),
-		PtyHostBinary: filepath.Join(absDir, "orca-terminal-host"+ext),
-		WatcherBinary: filepath.Join(absDir, "orca-sidecar"+ext),
-		WebClientRoot: webRoot,
-		Bundled:       manErr == nil,
+		Dir:                absDir,
+		OrcadBinary:        filepath.Join(absDir, "orcad"+ext),
+		OrcaCLIBinary:      filepath.Join(absDir, "orca"+ext),
+		PtyHostBinary:      filepath.Join(absDir, "orca-terminal-host"+ext),
+		WatcherBinary:      filepath.Join(absDir, "orca-sidecar"+ext),
+		WebClientRoot:      webRoot,
+		Bundled:            manErr == nil,
+		RuntimeImageSHA256: orcadSHA256,
 	}, nil
 }
 
