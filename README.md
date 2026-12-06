@@ -39,6 +39,7 @@ Open **Settings** with the sidebar gear, the **Open Settings** command, **GOrca 
 
 Check for desktop app updates in **Settings → Updates** or **GOrca → Check for Updates…** on macOS. Runtime helper updates are separate, under **Settings → Runtime**.
 Desktop updates restart only the GOrca window. Local terminal and agent sessions keep running, and agents on a paired Orca host are not restarted. The local daemon picks up its new build the next time it starts.
+When a signed delta is available for the installed desktop version, GOrca downloads the patch instead of the full update. If the patch cannot be applied or verified, GOrca downloads the full signed update.
 
 On Windows, if you manually configured a program-specific firewall rule for Orcad, it remains in place while that daemon is running. After Orcad switches to a new build, apply the rule to the new runtime executable if paired clients need inbound LAN access.
 

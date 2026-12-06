@@ -96,6 +96,9 @@ jobs:
           bash -n scripts/package-macos.sh
           pwsh -NoProfile -Command '$e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/package-windows.ps1), [ref]$null, [ref]$e) | Out-Null; if ($e) { $e; exit 1 }'
 
+      - name: Verify signed release feed preparation and upload ordering
+        run: bash scripts/test-release-feed.sh
+
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -118,6 +121,11 @@ jobs:
           CGO_ENABLED: '0'
         run: go test -count=1 -tags=mygo_nowebview ./cmd/... ./internal/... ./tests/e2e/...
 
+      - name: Verify pinned MyGo delta generation, installation and fallback
+        env:
+          CGO_ENABLED: '0'
+        run: go test -v -count=1 -timeout=2m -tags=mygo_nowebview github.com/egoist/mygo github.com/egoist/mygo/cmd/mygo -run '^(TestUpdaterDelta|TestWriteDeltas)$'
+
       - name: Enforce Windows x64 target readiness & oracle gate
         if: matrix.os == 'windows-latest'
         env:
@@ -139,7 +147,7 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Build candidate and test against the published Windows installer
+      - name: Build candidate and run Windows upgrade regressions
         shell: pwsh
         env:
           CGO_ENABLED: '0'
@@ -172,6 +180,8 @@ jobs:
             $env:GORCA_TEST_WINDOWS_UPGRADE_ROOT = $root
             go test -v -count=1 -timeout=5m -tags=mygo_nowebview ./tests/e2e -run '^TestWindowsNSISUpgradePreservesLegacyPTY$'
             if ($LASTEXITCODE -ne 0) { throw 'Windows NSIS upgrade regression failed' }
+            go test -v -count=1 -timeout=5m -tags=mygo_nowebview ./tests/e2e -run '^TestWindowsMyGoDeltaPreservesLivePTY$'
+            if ($LASTEXITCODE -ne 0) { throw 'Windows MyGo delta regression failed' }
           } finally {
             Remove-Item -LiteralPath $root -Recurse -Force
           }

@@ -151,6 +151,7 @@ jobs:
             dist/${{ matrix.target }}/gorca-*.dmg
             dist/${{ matrix.target }}/gorca-setup-*.exe
             dist/${{ matrix.target }}/gorca-*.tar.gz
+            dist/${{ matrix.target }}/gorca-*.delta
             dist/${{ matrix.target }}/update-${{ matrix.target }}.json
 
   publish:
