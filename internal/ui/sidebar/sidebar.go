@@ -349,6 +349,20 @@ func machineFilterAvailable(m MachineCatalog) bool {
 	return m.ID == "" || m.Active || m.Status == ""
 }
 
+// trailingCheck draws a menu item's label with its check mark after it, at
+// the row's end. Checked would reserve a mark column before every item's
+// icon, crowding the start of each row.
+func trailingCheck(label string, on bool) func(ui.MenuItemContent) {
+	return func(x ui.MenuItemContent) {
+		ui.Row(x.Context).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(x.Context, label).SingleLine().Grow(1).Shrink(1).MinWidth(0).Ellipsis("…")
+			if on {
+				ui.Icon(x.Context, icons.Check).Size(14, 14).TextColor(x.Text).Shrink(0)
+			}
+		})
+	}
+}
+
 func machineMenuIcon(svg *ui.SVG) ui.MenuIcon {
 	icon, err := mygo.NewMenuIconSVG(svg, true)
 	if err != nil {
@@ -388,17 +402,19 @@ func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 		}
 
 		hostBtn := ui.ButtonBase(c).Height(28).PaddingX(8).Radius(theme.RadiusSM).
+			Grow(1).Shrink(1).MinWidth(0).
 			AlignItems(ui.Center).Label("Filter spaces by machine: " + hostLabel).Tooltip("Filter spaces by machine").
 			Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 		if hostBtn.Hovered() || hostBtn.Focused() {
 			hostBtn.Background(p.BgHover)
 		}
 		hostBtn.Children(func() {
-			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(dotCol)
 				ui.Icon(c, hostIcon).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
+				// The label takes the room left so the caret sits at the button's end.
 				ui.Text(c, hostLabel).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
-					TextColor(p.TextSecondary).SingleLine().MaxWidth(136).Ellipsis("…")
+					TextColor(p.TextSecondary).SingleLine().Grow(1).Shrink(1).MinWidth(0).Ellipsis("…")
 				if hasMenu {
 					ui.Icon(c, icons.ChevronDown).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
 				}
@@ -406,7 +422,7 @@ func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 		})
 		if hasMenu {
 			hostBtn.PopoverMenuButton(func(m *ui.Menu) {
-				if m.Item("All machines").Icon(menuAllMachines).Checked(selected.Name == "").Chosen() {
+				if m.Item("All machines").Icon(menuAllMachines).Content(trailingCheck("All machines", selected.Name == "")).Chosen() {
 					s.machineFilter = ""
 				}
 				for _, machine := range cb.Machines {
@@ -417,7 +433,7 @@ func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 					if machine.ID != "" {
 						icon = menuRemoteMachine
 					}
-					if m.Item(machine.Name).ID(machine.key()).Icon(icon).Checked(machine.key() == s.machineFilter).Chosen() {
+					if m.Item(machine.Name).ID(machine.key()).Icon(icon).Content(trailingCheck(machine.Name, machine.key() == s.machineFilter)).Chosen() {
 						s.machineFilter = machine.key()
 					}
 				}
@@ -434,8 +450,6 @@ func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 		} else if !snap.Runtime.Connected && hostBtn.Clicked() && cb.OnOpenSettings != nil {
 			cb.OnOpenSettings()
 		}
-
-		ui.Box(c).FillWidth()
 
 		if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
 			BoxSize:    28,
