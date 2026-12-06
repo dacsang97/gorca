@@ -38,7 +38,7 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 Open **Settings** with the sidebar gear, the **Open Settings** command, **GOrca → Settings…** on macOS, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
 
 Check for desktop app updates in **Settings → Updates** or **GOrca → Check for Updates…** on macOS. Runtime helper updates are separate, under **Settings → Runtime**.
-Desktop updates restart only the GOrca window. Local terminal and agent sessions keep running, and agents on a paired Orca host are not restarted. The local daemon picks up its new build the next time it starts.
+Desktop updates restart only the GOrca window. Local terminal and agent sessions keep running (on macOS Orcad runs as its own launchd job, so quitting the app for an update cannot take it down), and agents on a paired Orca host are not restarted. The local daemon picks up its new build the next time it starts.
 When a signed delta is available for the installed desktop version, GOrca downloads the patch instead of the full update. If the patch cannot be applied or verified, GOrca downloads the full signed update.
 
 On Windows, if you manually configured a program-specific firewall rule for Orcad, it remains in place while that daemon is running. After Orcad switches to a new build, apply the rule to the new runtime executable if paired clients need inbound LAN access.
@@ -92,7 +92,7 @@ CGO_ENABLED=0 golangci-lint run
 
 The app embeds the Go `orcad`, including its `orca` CLI mode. Windows Setup attempts to install Rust terminal host, sidecar, and Mobile Web for the current user; on macOS, GOrca installs them on first open. If an offline install cannot download them, retry from **Settings → Runtime Helpers** after reconnecting.
 
-**Settings → Runtime Helpers** shows the installed release and lets you check, download, repair, or apply runtime updates. GOrca verifies the downloaded asset digests and terminal helper protocol before activation. Applying an update leaves Orcad running if a terminal is open, an agent turn or approval is pending, or Orcad cannot verify that it is idle. If the replacement fails to start and exits, GOrca can restart the verified previous build and helper set. Desktop-only updates do not need to wait for idle.
+**Settings → Runtime Helpers** shows the installed release and lets you check, download, repair, or apply runtime updates. GOrca verifies the downloaded asset digests and terminal helper protocol before activation. Applying an update restarts Orcad with open terminals still running: they reattach to the new Orcad, and a terminal helper update takes over once those terminals close. The update leaves Orcad running if an agent turn or approval is pending, or if Orcad cannot verify its terminals. If the replacement fails to start and exits, GOrca can restart the verified previous build and helper set. Desktop-only updates do not need to wait for idle.
 
 ```bash
 # macOS Apple Silicon ≥ 13.5 (GOrca.app + .dmg)

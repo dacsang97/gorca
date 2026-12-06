@@ -323,6 +323,9 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	meta.RuntimeImageSHA256 = orcad.RuntimeImageDigest(root, opts.OrcadBinary)
 	if daemonHealth != nil && opts.HelperGeneration != "" {
 		meta.HelperPTY = daemonHealth.EntryPath
+		if absPty, _ := filepath.Abs(ptyBinary); filepath.Clean(meta.HelperPTY) != filepath.Clean(absPty) {
+			meta.PendingHelperPTY = absPty
+		}
 	}
 	meta.Transport = &meta.Transports[0]
 	s.metaMu.Lock()

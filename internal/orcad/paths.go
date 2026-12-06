@@ -92,15 +92,18 @@ type RuntimeTransport struct {
 
 // RuntimeMetadata matches ref/orca/src/shared/remote-runtime/bootstrap/runtime-bootstrap.ts.
 type RuntimeMetadata struct {
-	RuntimeID          string             `json:"runtimeId"`
-	PID                int                `json:"pid"`
-	Transports         []RuntimeTransport `json:"transports"`
-	Transport          *RuntimeTransport  `json:"transport,omitempty"` // legacy singular transport
-	AuthToken          string             `json:"authToken"`
-	StartedAt          int64              `json:"startedAt"`
-	HelperGeneration   string             `json:"helperGeneration,omitempty"`
-	HelperPTY          string             `json:"helperPty,omitempty"`
-	RuntimeImageSHA256 string             `json:"runtimeImageSha256,omitempty"`
+	RuntimeID        string             `json:"runtimeId"`
+	PID              int                `json:"pid"`
+	Transports       []RuntimeTransport `json:"transports"`
+	Transport        *RuntimeTransport  `json:"transport,omitempty"` // legacy singular transport
+	AuthToken        string             `json:"authToken"`
+	StartedAt        int64              `json:"startedAt"`
+	HelperGeneration string             `json:"helperGeneration,omitempty"`
+	HelperPTY        string             `json:"helperPty,omitempty"`
+	// PendingHelperPTY is the configured PTY host when a busy older host was
+	// kept so its terminals survive; it takes over once those terminals close.
+	PendingHelperPTY   string `json:"pendingHelperPty,omitempty"`
+	RuntimeImageSHA256 string `json:"runtimeImageSha256,omitempty"`
 }
 
 // FindTransport returns the first transport matching any of the requested kinds.

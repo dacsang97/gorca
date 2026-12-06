@@ -123,16 +123,12 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 	// so `os.Exit(0)` of the MyGo UI process NEVER causes `EPIPE`/`SIGPIPE` in the detached `orcad` daemon!
 	cmd.Stdout = logs
 	cmd.Stderr = logs
-	if err := StartCompanionDetached(cmd); err != nil {
-		_ = logs.Close()
+	proc, err := launchCompanion(cmd, dir, logPath, s.opts.Logger)
+	_ = logs.Close()
+	if err != nil {
 		return nil, fmt.Errorf("orcad: launch native Go orcad: %w", err)
 	}
-	_ = logs.Close()
-
-	exit := make(chan error, 1)
-	go func() {
-		exit <- cmd.Wait()
-	}()
+	exit := proc.exit
 	ctx, cancel := context.WithTimeout(ctx, s.opts.StartupTimeout)
 	defer cancel()
 
@@ -184,7 +180,7 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		if hasReady {
 			expectedRuntimeID = readiness.RuntimeID
 		}
-		if info := s.probeGoCompanionWithIdentity(ctx, dir, cmd.Process.Pid, expectedRuntimeID); info != nil {
+		if info := s.probeGoCompanionWithIdentity(ctx, dir, proc.pid, expectedRuntimeID); info != nil {
 			if hasReady {
 				info.Readiness = &readiness
 			}
@@ -202,22 +198,22 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		}
 		select {
 		case err := <-exit:
-			var exitErr *exec.ExitError
+			var exitErr interface{ ExitCode() int }
 			if errors.As(err, &exitErr) && exitErr.ExitCode() == ExitCodeConfiguration {
 				return nil, &ConfigurationError{ExitCode: exitErr.ExitCode(), Stderr: "see " + logPath}
 			}
 			return nil, fmt.Errorf("orcad: native Go orcad exited before ready (%v); see %s", err, logPath)
 		case <-ctx.Done():
-			if meta, err := ReadRuntimeMetadata(dir); err == nil && meta.PID == cmd.Process.Pid && IsSameLiveProcess(meta.PID, meta.StartedAt) {
+			if meta, err := ReadRuntimeMetadata(dir); err == nil && meta.PID == proc.pid && IsSameLiveProcess(meta.PID, meta.StartedAt) {
 				return nil, fmt.Errorf("%w: PID %d published an endpoint; see %s", ErrRuntimeExitUnconfirmed, meta.PID, logPath)
 			}
-			_ = signalTerminate(cmd.Process)
+			_ = proc.terminate()
 			grace := time.NewTimer(defaultStopTimeout)
 			defer grace.Stop()
 			select {
 			case <-exit:
 			case <-grace.C:
-				return nil, fmt.Errorf("%w (PID %d); see %s", ErrRuntimeExitUnconfirmed, cmd.Process.Pid, logPath)
+				return nil, fmt.Errorf("%w (PID %d); see %s", ErrRuntimeExitUnconfirmed, proc.pid, logPath)
 			}
 			return nil, fmt.Errorf("orcad: wait for native Go orcad: %w; see %s", ctx.Err(), logPath)
 		case <-ticker.C:

@@ -40,17 +40,14 @@ func (s *runtimeServer) restartIfIdle(ctx context.Context) (any, *orcarpc.RPCErr
 	if s.hasUnsettledAgentWork() {
 		return nil, runtimeUpdateBusy("An agent is running or waiting for input. Finish the turn before applying the Orcad update.")
 	}
+	// Live terminals do not block the restart: the PTY host is a separate,
+	// detached process that the next Orcad reattaches to, and a busy host is
+	// kept until its terminals close. Only an unreachable host is refused.
 	if s.terminal != nil {
 		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		sessions, err := s.terminal.host.ListSessions(probeCtx)
-		if err != nil {
+		if _, err := s.terminal.host.ListSessions(probeCtx); err != nil {
 			return nil, runtimeUpdateBusy("Orcad could not verify its terminal sessions. The update was not applied.")
-		}
-		for _, sess := range sessions.Sessions {
-			if sess.IsAlive {
-				return nil, runtimeUpdateBusy("A terminal session is still running. Close it before applying the Orcad update.")
-			}
 		}
 	}
 	if ctx.Err() != nil {
