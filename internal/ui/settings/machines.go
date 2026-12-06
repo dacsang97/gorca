@@ -34,9 +34,15 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 		}
 		return "Loading…"
 	}
+	uikit.SectionGroup(c.Key("local-machine"), "", "", p, func() {
+		runtimeMachineRow(c.Key("local"), s, rt.Connected, "", "This computer", "Local", probeStatus(""), icons.Desktop, p, cb)
+	})
+	if s.shareMachineOpen && cb.OnCopyRemoteLink != nil {
+		shareLocalRuntime(c.Key("machine-sharing"), s, p, cb)
+	}
 	ui.Column(c).FillWidth().Gap(12).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "Machines").FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Grow(1)
+			ui.Text(c, "Remote machines").FontSize(theme.FontMD).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Grow(1)
 			if !s.addMachineOpen && (cb.OnAddRemoteLink != nil || cb.OnAddSSH != nil) {
 				if uikit.Button(c, "Add machine", p, uikit.ButtonProps{
 					Variant: uikit.BtnPrimary, Size: theme.SizeSM, Icon: icons.Plus,
@@ -49,9 +55,18 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 			addMachineForm(c.Key("add-machine"), s, rt.Connected, p, cb)
 		}
 		uikit.SectionGroup(c.Key("machine-list"), "", "", p, func() {
-			runtimeMachineRow(c.Key("local"), s, rt.Connected, "", "This computer", "Local", probeStatus(""), icons.Desktop, p, cb)
+			if len(s.SavedRemotes)+len(s.SSHTargets)+len(s.WSLDistros) == 0 {
+				uikit.SettingRow(c, "No remote machines", "Add an Orca access link or save an SSH configuration.", nil, p, nil)
+			}
+			first := true
+			divider := func() {
+				if !first {
+					theme.HDivider(c, p.BorderSubtle)
+				}
+				first = false
+			}
 			for _, remote := range s.SavedRemotes {
-				theme.HDivider(c, p.BorderSubtle)
+				divider()
 				name := remote.Name
 				if name == "" {
 					name = remote.Host
@@ -70,7 +85,7 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 				runtimeMachineRow(c.Key("remote-"+remote.ID), s, rt.Connected, remote.ID, name, detail, probe, icons.Server, p, cb)
 			}
 			for _, target := range s.SSHTargets {
-				theme.HDivider(c, p.BorderSubtle)
+				divider()
 				name := target.Label
 				if name == "" {
 					name = target.Host
@@ -89,7 +104,7 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 				})
 			}
 			for _, distro := range s.WSLDistros {
-				theme.HDivider(c, p.BorderSubtle)
+				divider()
 				machineRow(c.Key("wsl-"+distro.Name), distro.Name, "WSL distro", "", icons.Layers, p.TextSecondary, p, nil)
 			}
 		})
@@ -151,6 +166,14 @@ func runtimeMachineRow(c *ui.Context, s *State, connected bool, id, name, detail
 				Label: "Retry connection — " + name,
 			}).Clicked() {
 				cb.OnRetryMachine(id)
+			}
+			if id == "" && cb.OnCopyRemoteLink != nil {
+				if uikit.Button(c, "Share this machine", p, uikit.ButtonProps{
+					Size: theme.SizeSM, Active: s.shareMachineOpen,
+				}).Clicked() {
+					s.shareMachineOpen = !s.shareMachineOpen
+					c.Invalidate()
+				}
 			}
 			if id != "" && probe != "Unavailable" && cb.OnRemoveRemote != nil &&
 				uikit.Button(c, "Remove…", p, uikit.ButtonProps{

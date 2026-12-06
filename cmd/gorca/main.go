@@ -562,7 +562,7 @@ func main() {
 					meta, metaErr := orcad.ReadRuntimeMetadata(goProfile)
 					if metaErr != nil || !orcad.IsSameLiveProcess(meta.PID, meta.StartedAt) {
 						store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: state.RuntimeStatus{LastError: err.Error()}})
-						app.PostToast("Runtime helpers could not be installed. Retry in Settings → Runtime Helpers.")
+						app.PostToast("Runtime helpers could not be installed. Retry in Settings → Runtime.")
 						go app.WatchMachineCatalogs(rootCtx)
 						return
 					}

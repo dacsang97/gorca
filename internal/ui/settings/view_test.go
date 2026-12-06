@@ -74,7 +74,7 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 	st.ActiveTab = TabRuntime
 	st.Tailnet = &orcarpc.TailnetStatus{State: "disabled"}
 	const login = "https://login.tailscale.example/authorize"
-	enabled, copied, signedOut, opened := false, false, false, ""
+	enabled, signedOut, opened := false, false, ""
 	var patch orcarpc.TailnetSettingsPatch
 	tester := ui.NewTester(func(c *ui.Context) {
 		Render(c, st, state.RuntimeStatus{Connected: true}, theme.Dark, Callbacks{
@@ -82,9 +82,8 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 			OnTailnetLogin:     func(url string) { opened = url },
 			OnTailnetSignOut:   func() { signedOut = true },
 			OnConfigureTailnet: func(p orcarpc.TailnetSettingsPatch) { patch = p },
-			OnCopyTailnetLink:  func() { copied = true },
 		})
-	}, 820, 850)
+	}, 820, 1160)
 	if err := tester.Click("Enable"); err != nil || !enabled {
 		t.Fatalf("enable action: %v", err)
 	}
@@ -119,8 +118,8 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 	if err := tester.Click("Cancel edit"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("Copy desktop pairing link"); err != nil || !copied {
-		t.Fatalf("desktop pairing action: %v", err)
+	if tester.HasText("Copy desktop pairing link") {
+		t.Fatal("sharing belongs in Machines, not Tailscale settings")
 	}
 	if err := tester.Click("Disable"); err != nil || enabled {
 		t.Fatalf("disable action: %v", err)
@@ -139,7 +138,7 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 	}
 	st.ActiveRemoteID = "saved-remote"
 	tester.Frame()
-	if !tester.HasText("Local runtime only") || tester.HasText(endpoint) || tester.HasText("owner@example.com") || tester.HasText("Host Network Bind Policy") {
+	if !tester.HasText("Local runtime only") || tester.HasText(endpoint) || tester.HasText("owner@example.com") || tester.HasText("Listening interfaces") {
 		t.Fatal("remote settings expose local tailnet credentials or controls")
 	}
 }
@@ -154,7 +153,7 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 		Render(c, st, state.RuntimeStatus{}, theme.Dark, Callbacks{
 			OnHelperAction: func(action string) { actions = append(actions, action) },
 		})
-	}, 820, 620)
+	}, 820, 760)
 
 	requireText := func(labels ...string) {
 		t.Helper()
@@ -186,7 +185,7 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 		}
 	}
 
-	if err := tester.Click("Runtime Helpers"); err != nil {
+	if err := tester.Click("Runtime"); err != nil {
 		t.Fatal(err)
 	}
 	requireText("Built in", "Downloadable helpers", "Not installed", "Not checked")
@@ -229,7 +228,7 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	requireDisabled("Check for updates", "Repair")
 }
 
-func TestSettingsHerdrSingleLayerAlignment(t *testing.T) {
+func TestSettingsContentAlignment(t *testing.T) {
 	st := NewState()
 	st.ActiveTab = TabAppearance
 	tester := ui.NewTester(func(c *ui.Context) {
@@ -237,10 +236,8 @@ func TestSettingsHerdrSingleLayerAlignment(t *testing.T) {
 	}, 820, 620)
 	tester.Frame()
 
-	// Both group headings ("Theme" and "Size and fonts") and both row titles ("Color mode" and "Terminal & editor font size")
-	// must align strictly on their left X coordinates without nested tray offsets.
 	h1, ok1 := tester.Find("Theme")
-	h2, ok2 := tester.Find("Size and fonts")
+	h2, ok2 := tester.Find("Typography")
 	r1, ok3 := tester.Find("Color mode")
 	r2, ok4 := tester.Find("Terminal & editor font size")
 	if !ok1 || !ok2 || !ok3 || !ok4 {
@@ -254,6 +251,13 @@ func TestSettingsHerdrSingleLayerAlignment(t *testing.T) {
 	}
 
 	st.ActiveTab = TabRuntime
+	tester.Frame()
+	if tester.HasText("Process") {
+		t.Fatal("process details should be collapsed by default")
+	}
+	if err := tester.Click("Details"); err != nil {
+		t.Fatal(err)
+	}
 	tester.Frame()
 	connRow, okC := tester.Find("Connection")
 	procRow, okP := tester.Find("Process")
@@ -319,12 +323,17 @@ func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
 	s := &State{ActiveTab: TabHosts}
 	s.BeginAddMachine()
 	var added string
+	var copiedReach string
 	var ssh orcarpc.SSHTarget
 	tester := ui.NewTester(func(c *ui.Context) {
 		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
-			OnAddRemoteLink:  func(link string) { added = link },
-			OnAddSSH:         func(target orcarpc.SSHTarget) { ssh = target },
-			OnCopyRemoteLink: func(string, string, bool) {},
+			OnAddRemoteLink: func(link string) { added = link },
+			OnAddSSH:        func(target orcarpc.SSHTarget) { ssh = target },
+			OnCopyRemoteLink: func(_, reach string, rotate bool) {
+				if !rotate {
+					copiedReach = reach
+				}
+			},
 		})
 	}, 820, 880)
 	tester.Frame()
@@ -353,8 +362,23 @@ func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
 	if err := tester.Click("Save SSH configuration"); err != nil || ssh.Host != "buildbox" || ssh.Username != "root" {
 		t.Fatalf("SSH mode did not save the edited configuration: host=%q user=%q err=%v", ssh.Host, ssh.Username, err)
 	}
-	if err := tester.Click("Runtime"); err != nil || !tester.HasText("Share this computer") {
-		t.Fatalf("local sharing is not available under Runtime: %v", err)
+	if err := tester.Click("Share this machine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Network address: Automatic"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("LAN"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Copy link"); err != nil || copiedReach != "lan" {
+		t.Fatalf("Machines did not copy the local access link: %v", err)
+	}
+	if err := tester.Click("Share this machine"); err != nil || tester.HasText("Copy link") {
+		t.Fatalf("sharing controls did not collapse: %v", err)
+	}
+	if err := tester.Click("Runtime"); err != nil || tester.HasText("Share this computer") {
+		t.Fatalf("Runtime still shows the duplicate sharing panel: %v", err)
 	}
 }
 
@@ -411,5 +435,32 @@ func TestMachinesRemoveConfirmsSavedLinkScope(t *testing.T) {
 		if err := tester.Click("Remove machine"); err != nil || removed != "studio" {
 			t.Fatalf("removed %q: %v", removed, err)
 		}
+	}
+}
+
+func TestSettingsSearchOpensRelevantPageWithoutChangingSettings(t *testing.T) {
+	s := NewState()
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{}, theme.Light, Callbacks{})
+	}, 700, 540)
+	if err := tester.Click("Search Settings"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("not-a-setting")
+	if !tester.HasText("No matching settings") || !tester.HasText("Color mode") {
+		t.Fatalf("empty search should leave the current page intact: %v", tester.Texts())
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Type("SSH")
+	if err := tester.Click("Machines"); err != nil || !tester.HasText("No remote machines") {
+		t.Fatalf("SSH search should lead to Machines: %v", err)
+	}
+	if err := tester.Click("Search Settings"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("helper update")
+	tester.Key(0, ui.KeyEnter)
+	if !tester.HasText("Runtime Helpers") || s.ThemeMode != theme.ModeDark {
+		t.Fatalf("Enter should open Runtime without modifying preferences: %v", tester.Texts())
 	}
 }

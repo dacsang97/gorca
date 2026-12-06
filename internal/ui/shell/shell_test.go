@@ -232,7 +232,7 @@ func TestSettingsViewShowsLiveRuntimeWithoutWorkspaceFrame(t *testing.T) {
 		Connected: true, PID: 4242, BindHost: "127.0.0.1", BindMode: "loopback", SafeStorageWarn: true,
 	}})
 	tester.Frame()
-	if !tester.HasText("PID 4242") || !tester.HasText("Sign in again") {
+	if !tester.HasText("Connected") || !tester.HasText("Sign in again") {
 		t.Fatalf("Settings did not show the runtime update: %v", tester.Texts())
 	}
 	if err := tester.Click("Dismiss"); err != nil {
@@ -242,12 +242,15 @@ func TestSettingsViewShowsLiveRuntimeWithoutWorkspaceFrame(t *testing.T) {
 	if tester.HasText("Sign in again") {
 		t.Fatal("Dismissing the warning left it visible in Settings")
 	}
+	if err := tester.Click("Details"); err != nil || !tester.HasText("PID 4242") {
+		t.Fatalf("Runtime diagnostics did not show the current process: %v", err)
+	}
 
-	if err := tester.Click("Keyboard"); err != nil {
+	if err := tester.Click("Shortcuts"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Scroll(460, 320, 0, 800)
-	shortcut, ok := tester.Find("Open Settings")
+	shortcut, ok := tester.Find("Find in terminal")
 	if !ok || shortcut.W == 0 || shortcut.H == 0 || shortcut.Y+shortcut.H > 450 {
 		t.Fatalf("last keyboard shortcut is not visible after scrolling: %+v", shortcut)
 	}
