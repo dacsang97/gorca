@@ -21,20 +21,22 @@ const (
 	EventHostFilterSet
 	EventSettingsUpdated
 	EventSafeStorageWarning
+	EventPairedMobilesSet
 )
 
 type Event struct {
-	Kind       EventKind
-	Runtime    RuntimeStatus
-	Projects   []Project
-	Worktrees  []Worktree
-	Agents     []AgentItem
-	Agent      *AgentItem
-	Tabs       []SessionTab
-	WorktreeID string
-	HostFilter string
-	Settings   map[string]any
-	Warn       bool
+	Kind          EventKind
+	Runtime       RuntimeStatus
+	Projects      []Project
+	Worktrees     []Worktree
+	Agents        []AgentItem
+	Agent         *AgentItem
+	Tabs          []SessionTab
+	WorktreeID    string
+	HostFilter    string
+	Settings      map[string]any
+	Warn          bool
+	PairedMobiles int
 }
 
 // Store owns the thread-safe event mailbox and normalized UI snapshot.
@@ -148,6 +150,8 @@ func (s *Store) Drain() Snapshot {
 			}
 		case EventSafeStorageWarning:
 			s.runtime.SafeStorageWarn = ev.Warn
+		case EventPairedMobilesSet:
+			s.runtime.PairedMobiles = ev.PairedMobiles
 		}
 		s.dirty = true
 	}

@@ -67,7 +67,8 @@ type App struct {
 
 	mu                 sync.RWMutex
 	agentRefreshMu     sync.Mutex
-	pairingRefreshMu   sync.Mutex
+	pairingRPCMu       sync.Mutex
+	pairingWatchCtx    context.Context
 	pairingWatchCancel context.CancelFunc
 	client             *orcarpc.Client
 	activeMachineID    string
@@ -498,21 +499,23 @@ func (a *App) View(c *ui.Context) {
 	if snap.Runtime.BindMode != "paired" && a.Supervisor.CanRestart() {
 		enableLAN = func() { go a.restartOrcadBindMode(orcad.BindModeLAN) }
 	}
+	pairingCtx := a.pairingWatchCtx
 	pairing.RenderModal(c, a.Pairing, pairing.Callbacks{
 		Palette: pal,
 		OnRequestOffer: func(relay, rotate bool) {
-			go a.requestMobilePairingOffer(relay, rotate)
+			go a.requestMobilePairingOffer(pairingCtx, relay, rotate)
 		},
 		OnRefreshDevices: func() {
-			go a.refreshPairedDevices()
+			go a.refreshPairedDevices(pairingCtx)
 		},
 		OnRemoveDevice: func(deviceID string) {
-			go a.removePairedDevice(deviceID)
+			go a.removePairedDevice(pairingCtx, deviceID)
 		},
 		OnClose: func() {
 			if a.pairingWatchCancel != nil {
 				a.pairingWatchCancel()
 				a.pairingWatchCancel = nil
+				a.pairingWatchCtx = nil
 			}
 		},
 		OnCopyURL: func(u string) {
@@ -1725,7 +1728,9 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 		}
 	}
 	a.refreshAgentsList(ctx, cl, false)
-	a.refreshPairedDevices()
+	if cl.Local != nil {
+		a.refreshPairedDevices(ctx)
+	}
 	return items
 }
 
@@ -2480,15 +2485,16 @@ func (a *App) openPairing() {
 		a.pairingWatchCancel()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	a.pairingWatchCtx = ctx
 	a.pairingWatchCancel = cancel
 	a.Pairing.Open = true
 	a.Pairing.Loading = true
-	go a.requestMobilePairingOffer(true, false)
+	go a.requestMobilePairingOffer(ctx, true, false)
 	go func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
-		for {
-			a.refreshPairedDevices()
+		for ctx.Err() == nil {
+			a.refreshPairedDevices(ctx)
 			select {
 			case <-ctx.Done():
 				return
@@ -2498,70 +2504,92 @@ func (a *App) openPairing() {
 	}()
 }
 
-func (a *App) requestMobilePairingOffer(relay, rotate bool) {
-	cl := a.Client()
-	if cl == nil {
-		a.Pairing.Clear()
-		a.Pairing.Loading = false
-		a.Pairing.ErrorMsg = "orcad not connected"
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
-		return
+// Pairing administers this computer, even when the active workspace is remote.
+func (a *App) withPairingOwner(ctx context.Context, fn func(*orcarpc.LocalClient) error) error {
+	a.pairingRPCMu.Lock()
+	defer a.pairingRPCMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	res, err := cl.CreateMobilePairingOffer(context.Background(), relay, rotate, "")
-	a.Pairing.Loading = false
+	if cl := a.Client(); cl != nil && cl.Local != nil {
+		return fn(cl.Local)
+	}
+	if a.Supervisor == nil {
+		return orcarpc.ErrOwnerLocalUnavailable
+	}
+	info, err := a.Supervisor.Start(ctx)
 	if err != nil {
-		a.Pairing.Clear()
-		a.Pairing.ErrorMsg = err.Error()
-	} else {
-		a.Pairing.SetOffer(res)
+		return err
 	}
-	if a.Invalidate != nil {
-		a.Invalidate()
+	owner, err := orcarpc.NewLocalClientFromMetadata(info.Metadata)
+	if err != nil {
+		return err
 	}
+	defer owner.Close()
+	return fn(owner)
 }
 
-func (a *App) refreshPairedDevices() {
-	a.pairingRefreshMu.Lock()
-	defer a.pairingRefreshMu.Unlock()
-	cl := a.Client()
-	if cl == nil {
-		return
-	}
-	devs, err := cl.ListPairedDevices(context.Background())
-	if err != nil {
-		return
-	}
-	a.Pairing.Devices = devs
-	mobileCount := 0
-	for _, d := range devs {
-		if d.Scope == "mobile" && d.LastSeenAt != nil && *d.LastSeenAt > 0 {
-			mobileCount++
+func (a *App) requestMobilePairingOffer(ctx context.Context, relay, rotate bool) {
+	var offer *orcarpc.CreatePairingOfferResult
+	err := a.withPairingOwner(ctx, func(owner *orcarpc.LocalClient) error {
+		var err error
+		offer, err = owner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+			Scope: "mobile", Relay: &relay, Rotate: &rotate,
+		})
+		return err
+	})
+	a.postUI(func() {
+		if ctx.Err() != nil {
+			return
 		}
-	}
-	rt := a.Store.Snapshot().Runtime
-	rt.PairedMobiles = mobileCount
-	a.Store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: rt})
-	if a.Invalidate != nil {
-		a.Invalidate()
-	}
+		if err != nil {
+			a.Pairing.Clear()
+			a.Pairing.Loading = false
+			a.Pairing.ErrorMsg = err.Error()
+		} else {
+			_ = a.Pairing.SetOffer(offer)
+		}
+	})
 }
 
-func (a *App) removePairedDevice(deviceID string) {
-	cl := a.Client()
-	if cl == nil || cl.Local == nil {
-		a.PostToast("Unpair failed: local orcad not connected")
-		return
-	}
+func (a *App) refreshPairedDevices(ctx context.Context) {
+	_ = a.withPairingOwner(ctx, func(owner *orcarpc.LocalClient) error {
+		devs, err := owner.ListPairedDevices(ctx)
+		if err != nil {
+			return err
+		}
+		mobileCount := 0
+		for _, d := range devs {
+			if d.Scope == "mobile" && d.LastSeenAt != nil && *d.LastSeenAt > 0 {
+				mobileCount++
+			}
+		}
+		a.postUI(func() {
+			if ctx.Err() != nil {
+				return
+			}
+			a.Pairing.Devices = devs
+			a.Store.Enqueue(state.Event{Kind: state.EventPairedMobilesSet, PairedMobiles: mobileCount})
+		})
+		return nil
+	})
+}
+
+func (a *App) removePairedDevice(ctx context.Context, deviceID string) {
 	var result struct {
 		Revoked bool `json:"revoked"`
 	}
-	if err := cl.Local.Call(context.Background(), "pairing.revokeDevice", map[string]any{"deviceId": deviceID}, &result); err != nil {
+	err := a.withPairingOwner(ctx, func(owner *orcarpc.LocalClient) error {
+		return owner.Call(ctx, "pairing.revokeDevice", map[string]string{"deviceId": deviceID}, &result)
+	})
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
 		a.PostToast("Unpair failed: " + err.Error())
 		return
 	}
-	a.refreshPairedDevices()
+	a.refreshPairedDevices(ctx)
 	if result.Revoked {
 		a.PostToast("Device unpaired")
 	} else {

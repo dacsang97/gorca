@@ -320,7 +320,7 @@ func TestLiveOrcadE2EEV2MultiplexAndCLI(t *testing.T) {
 	t.Logf("status.get over E2EE v2 OK: runtimeId=%s pid=%d", status.RuntimeID, status.PID)
 
 	// 2. Verify sanitized pairing.listDevices + zero reach:'network' leak
-	devices, err := client.ListPairedDevices(ctx)
+	devices, err := client.Local.ListPairedDevices(ctx)
 	if err != nil {
 		t.Fatalf("pairing.listDevices failed: %v", err)
 	}

@@ -3,7 +3,6 @@ package orcarpc
 import (
 	"context"
 	"encoding/json"
-	"errors"
 )
 
 func (c *Client) SettingsGet(ctx context.Context) (map[string]any, error) {
@@ -119,25 +118,4 @@ func (c *Client) SSHRemoveTarget(ctx context.Context, targetID string) error {
 
 func (c *Client) SSHConnect(ctx context.Context, targetID string) error {
 	return c.Call(ctx, "ssh.connect", map[string]any{"targetId": targetID}, nil)
-}
-
-// CreateMobilePairingOffer strictly routes over the local owner Unix/Named Pipe socket.
-func (c *Client) CreateMobilePairingOffer(ctx context.Context, relay, rotate bool, address string) (*CreatePairingOfferResult, error) {
-	if c.Local == nil {
-		return nil, errors.New("orcarpc: local owner transport unavailable for pairing.createOffer")
-	}
-	return c.Local.CreatePairingOffer(ctx, CreatePairingOfferParams{
-		Scope:   "mobile",
-		Address: address,
-		Relay:   &relay,
-		Rotate:  &rotate,
-	})
-}
-
-// ListPairedDevices strictly routes over the local owner transport and returns token-stripped rows.
-func (c *Client) ListPairedDevices(ctx context.Context) ([]SanitizedPairedDevice, error) {
-	if c.Local == nil {
-		return nil, errors.New("orcarpc: local owner transport unavailable for pairing.listDevices")
-	}
-	return c.Local.ListPairedDevices(ctx)
 }
