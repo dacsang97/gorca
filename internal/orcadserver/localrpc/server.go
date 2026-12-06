@@ -41,6 +41,12 @@ type Request struct {
 
 type Dispatch func(context.Context, Request) (any, *orcarpc.RPCError)
 
+// AfterReply releases or commits a local reservation once the response was written or failed.
+type AfterReply struct {
+	Result any
+	Finish func(delivered bool)
+}
+
 // Serve owns listener until ctx is canceled or Accept fails. Supports multiple
 // sequential NDJSON requests per connection (used by Orca CLI status+call pipelines)
 // and emits {"_keepalive":true} frames during long-running calls.
@@ -140,6 +146,7 @@ func serveConn(ctx context.Context, conn net.Conn, runtimeID, token string, disp
 		}
 		res := orcarpc.Response{ID: "unknown", Meta: &orcarpc.EnvelopeMeta{RuntimeID: runtimeID}}
 		fail := func(code, message string) { res.Error = &orcarpc.RPCError{Code: code, Message: message} }
+		var finish func(bool)
 
 		switch {
 		case json.Unmarshal(raw, &envelope) != nil:
@@ -212,6 +219,9 @@ func serveConn(ctx context.Context, conn net.Conn, runtimeID, token string, disp
 				callCancel()
 				<-kaDone
 
+				if reply, ok := result.(AfterReply); ok {
+					result, finish = reply.Result, reply.Finish
+				}
 				if rpcErr != nil {
 					res.Error = rpcErr
 				} else if encoded, err := json.Marshal(result); err == nil {
@@ -223,7 +233,11 @@ func serveConn(ctx context.Context, conn net.Conn, runtimeID, token string, disp
 			}
 		}
 
-		if writeLine(res) != nil {
+		err := writeLine(res)
+		if finish != nil {
+			finish(err == nil && res.OK)
+		}
+		if err != nil {
 			return
 		}
 		if res.Error != nil && (res.Error.Code == "unauthorized" || res.Error.Code == "bad_request") {

@@ -47,6 +47,10 @@ type runtimeServer struct {
 	orcadBinary    string
 	opts           RunOptions
 
+	updateAdmission sync.RWMutex
+	updateStop      chan struct{}
+	updateCommitted bool
+
 	identMu     sync.RWMutex
 	identity    *paired.HostIdentity
 	registry    *paired.DeviceRegistry
@@ -270,6 +274,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		catalog:        workspaces,
 		terminal:       terminal,
 	}
+	s.updateStop = make(chan struct{})
 	if terminal != nil {
 		terminal.server = s
 	}
@@ -312,6 +317,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 			{Kind: "websocket", Endpoint: s.endpoint},
 		},
 	}
+	meta.RuntimeImageSHA256 = orcad.RuntimeImageDigest(root, opts.OrcadBinary)
 	if daemonHealth != nil && opts.HelperGeneration != "" {
 		meta.HelperPTY = daemonHealth.EntryPath
 	}
@@ -421,6 +427,8 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	case <-ctx.Done():
 		return nil
 	case <-stopDetected:
+		return nil
+	case <-s.updateStop:
 		return nil
 	case err := <-localExit:
 		return err
@@ -593,11 +601,19 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
 		return nil, rpcErr
 	}
+	if req.Method != "gorca.update.restartIfIdle" {
+		if !s.admitRuntimeRPC() {
+			return nil, runtimeUpdateBusy("Orcad is checking or applying an update. Try again in a moment.")
+		}
+		defer s.updateAdmission.RUnlock()
+	}
 	var (
 		out    any
 		rpcErr *orcarpc.RPCError
 	)
 	switch req.Method {
+	case "gorca.update.restartIfIdle":
+		out, rpcErr = s.restartIfIdle(ctx)
 	case "pairing.createOffer", "pairing.listDevices", "pairing.revokeDevice", "pairing.getDirectEndpoints", "pairing.getEndpoints", "profile.rollbackCutover":
 		out, rpcErr = s.dispatchOwnerPairing(ctx, req)
 	case "gorca.agentHooks.localTitles", "gorca.agentHooks.getStatus", "gorca.agentHooks.setEnabled":
@@ -653,6 +669,11 @@ func (s *runtimeServer) servePaired(ctx context.Context, c *paired.Connection, p
 		res.Error = rpcErr
 		return json.Marshal(res)
 	}
+	if !s.admitRuntimeRPC() {
+		res.Error = runtimeUpdateBusy("Orcad is checking or applying an update. Try again in a moment.")
+		return json.Marshal(res)
+	}
+	defer s.updateAdmission.RUnlock()
 
 	started := time.Now()
 	out, rpcErr := s.dispatch(ctx, &principal, req)

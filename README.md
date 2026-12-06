@@ -91,7 +91,7 @@ CGO_ENABLED=0 golangci-lint run
 
 The app embeds the Go `orcad`, including its `orca` CLI mode. Windows Setup attempts to install Rust terminal host, sidecar, and Mobile Web for the current user; on macOS, GOrca installs them on first open. If an offline install cannot download them, retry from **Settings → Runtime Helpers** after reconnecting.
 
-**Settings → Runtime Helpers** shows the installed release and lets you check, install, update, repair, or apply a downloaded set with an Orcad restart. Downloads come from the latest stable Orcad release in `dacsang97/orca`, not a version compiled into GOrca. GOrca verifies GitHub asset digests and the helper protocol before activation. Updating does not stop active terminals: Orcad reuses any busy PTY worker, which keeps its previous helper until it can retire. No `gh`, `tar`, Node, or pnpm is needed.
+**Settings → Runtime Helpers** shows the installed release and lets you check, download, repair, or apply runtime updates. GOrca verifies the downloaded asset digests and terminal helper protocol before activation. Applying an update leaves Orcad running if a terminal is open, an agent turn or approval is pending, or Orcad cannot verify that it is idle. If the replacement fails to start and exits, GOrca can restart the verified previous build and helper set. Desktop-only updates do not need to wait for idle.
 
 ```bash
 # macOS Apple Silicon ≥ 13.5 (GOrca.app + .dmg)

@@ -16,7 +16,10 @@ import (
 
 const GoCandidateVersion = "gorca-go-dev"
 
-func (s *Supervisor) startGoCompanion(ctx context.Context, dir string) (*RuntimeInfo, error) {
+// ErrRuntimeExitUnconfirmed means a replacement might still own the profile.
+var ErrRuntimeExitUnconfirmed = errors.New("orcad: replacement runtime exit not confirmed")
+
+func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage string) (*RuntimeInfo, error) {
 	if !filepath.IsAbs(dir) || s.opts.Probe == nil {
 		return nil, errors.New("orcad: native Go runtime requires an absolute profile directory and a runtime probe")
 	}
@@ -26,7 +29,13 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir string) (*Runtime
 
 	var bundle NativeOrcadBundle
 	var err error
-	if strings.TrimSpace(s.opts.GoCompanion) != "" {
+	if previousImage != "" {
+		image, err := verifiedRuntimeImage(dir, previousImage, filepath.Base(s.opts.GoCompanion))
+		if err != nil {
+			return nil, fmt.Errorf("orcad: load previous runtime image: %w", err)
+		}
+		bundle.OrcadBinary, bundle.OrcaCLIBinary = image, image
+	} else if strings.TrimSpace(s.opts.GoCompanion) != "" {
 		if !filepath.IsAbs(s.opts.GoCompanion) {
 			return nil, errors.New("orcad: GoCompanion executable path must be absolute")
 		}
@@ -68,8 +77,8 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir string) (*Runtime
 			return nil, err
 		}
 	}
-	if bundle.orcadSHA256 != "" {
-		image, err := stageRuntimeImage(dir, bundle.OrcadBinary, bundle.orcadSHA256)
+	if bundle.RuntimeImageSHA256 != "" {
+		image, err := stageRuntimeImage(dir, bundle.OrcadBinary, bundle.RuntimeImageSHA256)
 		if err != nil {
 			return nil, fmt.Errorf("orcad: stage packaged runtime: %w", err)
 		}
@@ -199,7 +208,17 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir string) (*Runtime
 			}
 			return nil, fmt.Errorf("orcad: native Go orcad exited before ready (%v); see %s", err, logPath)
 		case <-ctx.Done():
+			if meta, err := ReadRuntimeMetadata(dir); err == nil && meta.PID == cmd.Process.Pid && IsSameLiveProcess(meta.PID, meta.StartedAt) {
+				return nil, fmt.Errorf("%w: PID %d published an endpoint; see %s", ErrRuntimeExitUnconfirmed, meta.PID, logPath)
+			}
 			_ = signalTerminate(cmd.Process)
+			grace := time.NewTimer(defaultStopTimeout)
+			defer grace.Stop()
+			select {
+			case <-exit:
+			case <-grace.C:
+				return nil, fmt.Errorf("%w (PID %d); see %s", ErrRuntimeExitUnconfirmed, cmd.Process.Pid, logPath)
+			}
 			return nil, fmt.Errorf("orcad: wait for native Go orcad: %w; see %s", ctx.Err(), logPath)
 		case <-ticker.C:
 		}

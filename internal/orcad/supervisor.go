@@ -146,22 +146,38 @@ func ResolveBindTarget(mode BindMode, explicitIP string, tailscaleDetector func(
 // Start attaches to an already-running native Go `orcad` if reachable, otherwise launches the bundled native Go `orcad`.
 // Never falls back to Node.js, Bun, Electron, or remote runtime downloads.
 func (s *Supervisor) Start(ctx context.Context) (*RuntimeInfo, error) {
-	userDataDir := strings.TrimSpace(s.opts.UserDataDir)
-	if userDataDir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("orcad: resolve home dir: %w", err)
-		}
-		userDataDir = filepath.Join(home, ".gorca", "orcad-profile")
+	return s.startWithImage(ctx, "")
+}
+
+// StartRuntimeImage starts an incumbent packaged runtime again after a failed update.
+func (s *Supervisor) StartRuntimeImage(ctx context.Context, digest string) (*RuntimeInfo, error) {
+	if !s.managesRuntimeImages() || !validRuntimeImageDigest(digest) {
+		return nil, errors.New("orcad: previous verified runtime image is unavailable")
 	}
-	absDir, err := filepath.Abs(userDataDir)
+	return s.startWithImage(ctx, digest)
+}
+
+func (s *Supervisor) startWithImage(ctx context.Context, digest string) (*RuntimeInfo, error) {
+	absDir, err := s.profilePath()
 	if err != nil {
 		return nil, err
 	}
 	if s.opts.AttachOnly {
 		return s.awaitAttachedRuntime(ctx, absDir)
 	}
-	return s.startGoCompanion(ctx, absDir)
+	return s.startGoCompanion(ctx, absDir, digest)
+}
+
+func (s *Supervisor) profilePath() (string, error) {
+	userDataDir := strings.TrimSpace(s.opts.UserDataDir)
+	if userDataDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("orcad: resolve home dir: %w", err)
+		}
+		userDataDir = filepath.Join(home, ".gorca", "orcad-profile")
+	}
+	return filepath.Abs(userDataDir)
 }
 
 func (s *Supervisor) awaitAttachedRuntime(ctx context.Context, dir string) (*RuntimeInfo, error) {

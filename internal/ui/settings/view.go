@@ -480,7 +480,7 @@ func runtimeHelpersPage(c *ui.Context, s *State, p theme.Palette, run func(strin
 		})
 		if st.RestartRequired {
 			theme.HDivider(c, p.Border)
-			rDetail := "Restart Orcad to apply downloads. A busy terminal host keeps its previous version until it can retire."
+			rDetail := "Apply the runtime update after closing terminals and finishing active agent turns."
 			if !s.CanRestartHelpers {
 				rDetail = "Restart local Orcad manually to use the newly installed helpers."
 			} else if s.ActiveRemoteID != "" {

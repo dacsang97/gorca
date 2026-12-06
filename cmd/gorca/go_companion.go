@@ -8,18 +8,14 @@ import (
 	"github.com/egoist/mygo"
 )
 
-func findGoCompanionBundle() (string, error) {
+func findGoCompanionBundle() (orcad.NativeOrcadBundle, error) {
 	resources, err := mygo.App.Path(mygo.PathResources)
 	if err != nil {
-		return "", err
+		return orcad.NativeOrcadBundle{}, err
 	}
 	dir := "orcad"
 	if runtime.GOOS == "windows" {
 		dir = "orcad-payload"
 	}
-	bundle, err := orcad.VerifyPackagedOrcad(filepath.Join(resources, dir))
-	if err != nil {
-		return "", err
-	}
-	return bundle.OrcadBinary, nil
+	return orcad.VerifyPackagedOrcad(filepath.Join(resources, dir))
 }

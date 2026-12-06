@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -456,6 +457,12 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 	}, &createTerm); err != nil {
 		t.Fatalf("terminal.create: %v", err)
 	}
+	owner, err := orcarpc.NewLocalClientFromMetadata(rtInfo.Metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	requireUpdateBusy(t, ctx, owner, "terminal")
 
 	// Close the desktop UI, then move its runtime payload like an installer replacing the app.
 	if err := sup.Stop(); err != nil {
@@ -464,6 +471,9 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 	previousBundle := bundle.OrcadBinary + ".previous"
 	if err := os.Rename(bundle.OrcadBinary, previousBundle); err != nil {
 		t.Fatalf("replace packaged runtime while it owns a live terminal: %v", err)
+	}
+	if err := sup.StagePackagedRuntimeImage(); err == nil {
+		t.Fatal("preflight accepted a missing replacement runtime")
 	}
 
 	// Paired Mobile & Desktop must STILL work while MyGo UI is completely closed!
@@ -505,6 +515,46 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 
 	// 7. Process-tree audit: verify running Go `orcad` PID has ZERO `node`, `bun`, or `electron` children!
 	assertZeroNodeBunElectronChildren(t, ctx, rtInfo.PID)
+
+	if err := wsDesktop.Call(ctx, "terminal.close", map[string]any{"terminal": createTerm.Terminal.Handle}, nil); err != nil {
+		t.Fatal(err)
+	}
+	restartCtx, cancelRestart := context.WithTimeout(ctx, 8*time.Second)
+	defer cancelRestart()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		err := owner.Call(restartCtx, "gorca.update.restartIfIdle", nil, nil)
+		if err == nil {
+			break
+		}
+		var rpcErr *orcarpc.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != "update_busy" {
+			t.Fatal(err)
+		}
+		select {
+		case <-restartCtx.Done():
+			t.Fatalf("idle restart was not accepted after closing the terminal: %v", err)
+		case <-ticker.C:
+		}
+	}
+	for orcad.IsSameLiveProcess(rtInfo.PID, rtInfo.Metadata.StartedAt) {
+		select {
+		case <-restartCtx.Done():
+			t.Fatal("incumbent did not exit")
+		case <-ticker.C:
+		}
+	}
+	if err := os.Remove(bundle.OrcadBinary); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := sup.StartRuntimeImage(ctx, rtInfo.Metadata.RuntimeImageSHA256)
+	if err != nil {
+		t.Fatalf("cached incumbent could not start without a valid replacement bundle: %v", err)
+	}
+	if restored.Metadata.RuntimeID == rtInfo.Metadata.RuntimeID || restored.Metadata.RuntimeImageSHA256 != rtInfo.Metadata.RuntimeImageSHA256 {
+		t.Fatalf("rollback did not start the incumbent executable as a new runtime: runtime=%q image=%q", restored.Metadata.RuntimeID, restored.Metadata.RuntimeImageSHA256)
+	}
 }
 
 // TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind proves:

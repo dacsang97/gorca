@@ -72,13 +72,15 @@ func main() {
 	nsDev := mygo.IsDev() && (os.Getenv("GORCA_NS_DEV") == "1" ||
 		(goProfile != "" && devProfile != "" && filepath.Clean(goProfile) == filepath.Clean(devProfile)))
 	goCompanion := ""
+	var packagedImage string
 	var manager *orcahelpers.Manager
 	var resolveHelpers func(context.Context) (orcad.NativeOrcadBundle, error)
 	if isPackaged && !nsDev {
-		goCompanion, err = findGoCompanionBundle()
+		bundle, err := findGoCompanionBundle()
 		if err != nil {
 			log.Fatalf("gorca: %v", err)
 		}
+		goCompanion, packagedImage = bundle.OrcadBinary, bundle.RuntimeImageSHA256
 	}
 	if isPackaged || nsDev {
 		manager, err = orcahelpers.New()
@@ -88,7 +90,16 @@ func main() {
 	}
 	if manager != nil && !nsDev {
 		resolveHelpers = func(ctx context.Context) (orcad.NativeOrcadBundle, error) {
-			set, err := manager.Ensure(ctx)
+			var set orcahelpers.Set
+			var err error
+			if generation, _ := ctx.Value(helperRestartGenerationKey{}).(string); generation != "" {
+				set, err = manager.Current()
+				if err == nil && helperGeneration(set) != generation {
+					err = errors.New("active helper generation changed during restart")
+				}
+			} else {
+				set, err = manager.Ensure(ctx)
+			}
 			if err != nil {
 				return orcad.NativeOrcadBundle{}, err
 			}
@@ -373,7 +384,7 @@ func main() {
 	var helpers *desktopHelpers
 	var helperAction func(string)
 	if manager != nil {
-		helpers = &desktopHelpers{manager: manager, profile: goProfile, app: app, status: settings.HelperStatus{Managed: true}}
+		helpers = &desktopHelpers{manager: manager, profile: goProfile, image: packagedImage, app: app, status: settings.HelperStatus{Managed: true}}
 		helperAction = func(action string) {
 			helpers.run(rootCtx, action, func(ctx context.Context) error {
 				if !sup.CanRestart() {
@@ -383,11 +394,139 @@ func main() {
 				if store.Snapshot().Runtime.BindMode == "paired" || (previous != nil && previous.Local == nil) {
 					return errors.New("switch to Local Host before restarting Orcad")
 				}
-				if err := stopRuntimeForHelpers(ctx, goProfile, sup); err != nil {
+				candidate, err := manager.Preflight(ctx, "")
+				if err != nil {
+					return fmt.Errorf("validate staged helpers: %w", err)
+				}
+				old, err := liveHelperRuntime(goProfile)
+				if err != nil {
 					return err
 				}
-				client, status, err := connectRuntime(ctx, sup, goProfile, "", orcarpc.ConnectOptions{CredentialDir: gorcaDataDir, Logger: log.Printf})
+				if action == "install" && old != nil {
+					return nil // Installation only stages downloads while Orcad is already running.
+				}
+				bundle, err := orcad.VerifyPackagedOrcad(filepath.Dir(goCompanion))
 				if err != nil {
+					return fmt.Errorf("validate packaged runtime before restart: %w", err)
+				}
+				helpers.image = bundle.RuntimeImageSHA256
+				helpersChanged := old != nil && !runtimeUsesHelpers(old, candidate)
+				shouldStop := helpersChanged || runtimeImagePending(old, helpers.image)
+				if old != nil && !shouldStop && previous != nil {
+					return nil
+				}
+				fallback := candidate
+				if shouldStop {
+					if err := sup.StagePackagedRuntimeImage(); err != nil {
+						return fmt.Errorf("stage packaged runtime before restart: %w", err)
+					}
+					if err := sup.VerifyRuntimeImage(helpers.image); err != nil {
+						return fmt.Errorf("validate staged runtime before restart: %w", err)
+					}
+					if old.RuntimeImageSHA256 != "" {
+						if err := sup.VerifyRuntimeImage(old.RuntimeImageSHA256); err != nil {
+							return fmt.Errorf("validate rollback runtime image before restart: %w", err)
+						}
+					}
+					if old.HelperGeneration == "" {
+						return errors.New("running Orcad has no verified helper generation to restore")
+					}
+					if helpersChanged {
+						fallback, err = manager.Preflight(ctx, old.HelperGeneration)
+					}
+					if err != nil {
+						return fmt.Errorf("validate running helpers before restart: %w", err)
+					}
+					if !runtimeUsesHelpers(old, fallback) {
+						return errors.New("running Orcad does not match the verified rollback helpers")
+					}
+					if app.Client() != previous {
+						return errors.New("active host changed before restarting Orcad")
+					}
+					accepted := false
+					if previous != nil {
+						// Do not let socket-recovery traffic launch an untracked
+						// candidate while this restart owns the startup attempt.
+						previous.Local.SetEnsureRuntime(nil)
+						defer func() {
+							if !accepted && app.Client() == previous && orcad.IsSameLiveProcess(old.PID, old.StartedAt) {
+								previous.Local.SetEnsureRuntime(func(ctx context.Context) (*orcad.RuntimeMetadata, error) {
+									info, err := sup.Start(ctx)
+									if err != nil {
+										return nil, err
+									}
+									return info.Metadata, nil
+								})
+							}
+						}()
+					}
+					if err := requestRuntimeUpdateRestart(ctx, old); err != nil {
+						return err
+					}
+					accepted = true
+					if previous != nil {
+						_ = previous.Close()
+					}
+					if err := awaitRuntimeUpdateExit(ctx, old); err != nil {
+						return err
+					}
+				}
+				expectedImage := helpers.image
+				if old != nil && !shouldStop && old.RuntimeImageSHA256 == "" {
+					expectedImage = "" // Connecting to an already-running legacy Orcad is harmless.
+				}
+				startCandidate := sup.Start
+				if shouldStop {
+					startCandidate = func(ctx context.Context) (*orcad.RuntimeInfo, error) {
+						return sup.StartRuntimeImage(ctx, expectedImage)
+					}
+				}
+				client, status, err := connectHelperRuntime(ctx, startCandidate, candidate, expectedImage, gorcaDataDir, log.Printf)
+				var updateErr error
+				if client != nil {
+					updateErr, err = err, nil
+				}
+				if err != nil && shouldStop && status.PID == 0 && !errors.Is(err, orcad.ErrRuntimeExitUnconfirmed) {
+					live, metaErr := liveHelperRuntime(goProfile)
+					switch {
+					case metaErr != nil:
+						err = errors.Join(err, fmt.Errorf("cannot verify profile for helper rollback: %w", metaErr))
+					case live != nil:
+						err = errors.Join(err, errors.New("another Orcad is running; refusing helper rollback"))
+					default:
+						var restoreErr error
+						if helpersChanged {
+							fallback, restoreErr = manager.Restore(helperGeneration(candidate), old.HelperGeneration)
+						}
+						if restoreErr != nil {
+							err = errors.Join(err, fmt.Errorf("restore previous helpers: %w", restoreErr))
+							break
+						}
+						start := sup.Start
+						if old.RuntimeImageSHA256 != "" {
+							start = func(ctx context.Context) (*orcad.RuntimeInfo, error) {
+								return sup.StartRuntimeImage(ctx, old.RuntimeImageSHA256)
+							}
+						}
+						startErr := err
+						client, status, err = connectHelperRuntime(rootCtx, start, fallback, old.RuntimeImageSHA256, gorcaDataDir, log.Printf)
+						switch {
+						case client != nil && err != nil:
+							updateErr = errors.Join(startErr, err)
+							err = nil
+						case err != nil:
+							err = errors.Join(startErr, fmt.Errorf("restart with previous runtime components: %w", err))
+						case old.RuntimeImageSHA256 != "":
+							updateErr = fmt.Errorf("updated Orcad did not start; restored the previous runtime image and helpers: %w", startErr)
+						default:
+							updateErr = fmt.Errorf("updated Orcad did not start; restored the previous helpers (previous runtime image was unknown): %w", startErr)
+						}
+					}
+				}
+				if err != nil {
+					if app.Client() != previous {
+						return err
+					}
 					status.LastError = err.Error()
 					store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
 					return err
@@ -396,7 +535,7 @@ func main() {
 					_ = client.Close()
 					return errors.New("active host changed while restarting Orcad")
 				}
-				if previous != nil {
+				if previous != nil && !shouldStop {
 					_ = previous.Close()
 				}
 				termMgr.RebindClient(client)
@@ -404,7 +543,7 @@ func main() {
 				status.Connected = true
 				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
 				subscribeRuntime(client)
-				return nil
+				return updateErr
 			})
 		}
 	}

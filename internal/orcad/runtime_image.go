@@ -10,9 +10,86 @@ import (
 	"path/filepath"
 )
 
+const runtimeImageDir = "runtime-images"
+
+func (s *Supervisor) managesRuntimeImages() bool {
+	return s.CanRestart() && s.opts.RequireSignedManifest && s.opts.ResolveHelpers != nil && filepath.IsAbs(s.opts.GoCompanion)
+}
+
+// StagePackagedRuntimeImage prepares the candidate while the incumbent is still running.
+func (s *Supervisor) StagePackagedRuntimeImage() error {
+	if !s.managesRuntimeImages() {
+		return errors.New("orcad: no managed runtime image")
+	}
+	dir, err := s.profilePath()
+	if err != nil {
+		return err
+	}
+	bundle, err := VerifyPackagedOrcad(filepath.Dir(s.opts.GoCompanion))
+	if err != nil {
+		return err
+	}
+	_, err = stageRuntimeImage(dir, s.opts.GoCompanion, bundle.RuntimeImageSHA256)
+	return err
+}
+
+// VerifyRuntimeImage checks that the incumbent can be relaunched before stopping it.
+func (s *Supervisor) VerifyRuntimeImage(digest string) error {
+	if !s.managesRuntimeImages() || !validRuntimeImageDigest(digest) {
+		return errors.New("orcad: previous verified runtime image is unavailable")
+	}
+	dir, err := s.profilePath()
+	if err != nil {
+		return err
+	}
+	_, err = verifiedRuntimeImage(dir, digest, filepath.Base(s.opts.GoCompanion))
+	return err
+}
+
+func validRuntimeImageDigest(digest string) bool {
+	if len(digest) != sha256.Size*2 {
+		return false
+	}
+	var decoded [sha256.Size]byte
+	_, err := hex.Decode(decoded[:], []byte(digest))
+	return err == nil
+}
+
+// RuntimeImageDigest identifies a runtime launched from this profile's image store.
+func RuntimeImageDigest(profile, executable string) string {
+	executable, err := filepath.EvalSymlinks(executable)
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(filepath.Join(profile, runtimeImageDir), executable)
+	generation := filepath.Dir(rel)
+	if err != nil || filepath.Dir(generation) != "." {
+		return ""
+	}
+	if digest := filepath.Base(generation); validRuntimeImageDigest(digest) {
+		return digest
+	}
+	return ""
+}
+
+func verifiedRuntimeImage(profile, digest, name string) (string, error) {
+	image, _, err := LstatRegularNoSymlink(profile, runtimeImageDir+"/"+digest+"/"+name)
+	if err != nil {
+		return "", err
+	}
+	got, err := fileSHA256Hex(image)
+	if err != nil {
+		return "", err
+	}
+	if got != digest {
+		return "", fmt.Errorf("runtime image does not match the packaged executable: %s", image)
+	}
+	return image, nil
+}
+
 // A running daemon can exec itself to start workers after the desktop bundle has been replaced.
 func stageRuntimeImage(profile, verifiedSource, digest string) (string, error) {
-	cache := filepath.Join(profile, "runtime-images")
+	cache := filepath.Join(profile, runtimeImageDir)
 	if err := os.Mkdir(cache, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return "", err
 	}
@@ -23,21 +100,7 @@ func stageRuntimeImage(profile, verifiedSource, digest string) (string, error) {
 		return "", err
 	}
 	name := filepath.Base(verifiedSource)
-	verify := func() (string, error) {
-		image, _, err := LstatRegularNoSymlink(cache, digest+"/"+name)
-		if err != nil {
-			return "", err
-		}
-		got, err := fileSHA256Hex(image)
-		if err != nil {
-			return "", err
-		}
-		if got != digest {
-			return "", fmt.Errorf("runtime image does not match the packaged executable: %s", image)
-		}
-		return image, nil
-	}
-	if image, err := verify(); !errors.Is(err, os.ErrNotExist) {
+	if image, err := verifiedRuntimeImage(profile, digest, name); !errors.Is(err, os.ErrNotExist) {
 		return image, err
 	}
 
@@ -52,7 +115,7 @@ func stageRuntimeImage(profile, verifiedSource, digest string) (string, error) {
 	generation := filepath.Join(cache, digest)
 	if err := os.Rename(staging, generation); err != nil {
 		// Another launcher may have published the same generation first.
-		if image, verifyErr := verify(); verifyErr == nil {
+		if image, verifyErr := verifiedRuntimeImage(profile, digest, name); verifyErr == nil {
 			return image, nil
 		}
 		return "", err
