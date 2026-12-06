@@ -207,7 +207,7 @@ func Field(c *ui.Context, label, hint, errText string, p theme.Palette, control 
 }
 
 // SearchTrigger renders Herdr × Lobe's "Search or run…  ⌘K" command palette trigger pill.
-func SearchTrigger(c *ui.Context, placeholder, hotkey string, p theme.Palette) ui.Element {
+func SearchTrigger(c *ui.Context, placeholder, hotkey string, leading ui.ImageSource, p theme.Palette) ui.Element {
 	b := ui.ButtonBase(c).
 		FillWidth().Height(30).PaddingX(9).Radius(theme.RadiusMD).
 		Label(placeholder).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
@@ -227,7 +227,11 @@ func SearchTrigger(c *ui.Context, placeholder, hotkey string, p theme.Palette) u
 
 	b.Children(func() {
 		ui.Row(c).Fill().Gap(7).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, icons.Search).Size(13, 13).TextColor(txtCol).Shrink(0)
+			if leading != nil {
+				ui.Image(c, leading).Size(16, 16).Shrink(0)
+			} else {
+				ui.Icon(c, icons.Search).Size(13, 13).TextColor(txtCol).Shrink(0)
+			}
 			ui.Text(c, placeholder).FontSize(theme.FontSM).TextColor(txtCol).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 			if hotkey != "" {
 				Hotkey(c, hotkey, true, p)
