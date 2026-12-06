@@ -31,3 +31,8 @@ linters:
       # coder/websocket.Dial owns the handshake response body, even on failure.
       - linters: [bodyclose]
         source: '\bwebsocket\.Dial\('
+
+formatters:
+  enable:
+    # A stricter gofmt; `golangci-lint fmt` rewrites files to match.
+    - gofumpt

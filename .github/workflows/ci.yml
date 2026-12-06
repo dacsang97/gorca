@@ -52,8 +52,8 @@ jobs:
           job: lint
           mode: save
 
-  lint-and-build:
-    name: Vet & Cross-Build (${{ matrix.target }})
+  cross-build:
+    name: Cross-Build (${{ matrix.target }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -80,28 +80,7 @@ jobs:
 
       - uses: ./.github/actions/go-cache
         with:
-          job: vet-${{ matrix.target }}
-
-      - name: Check gofmt formatting
-        if: matrix.goos == 'linux'
-        run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "::error::Files not gofmt-formatted:"
-            echo "$unformatted"
-            exit 1
-          fi
-
-      - name: Go vet (desktop target)
-        if: matrix.goos != 'linux'
-        run: go vet -tags=mygo_nowebview ./...
-
-      - name: Go vet (host & Linux runtime)
-        if: matrix.goos == 'linux'
-        run: |
-          set -eu
-          go vet -tags=mygo_nowebview ./...
-          go vet -tags=mygo_nowebview ./cmd/orcad ./cmd/orca ./internal/orcad/... ./internal/orcadserver/... ./internal/orcarpc/...
+          job: build-${{ matrix.target }}
 
       - name: Verify zero-CGO desktop builds
         if: matrix.goos != 'linux'
@@ -132,7 +111,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/go-cache
         with:
-          job: vet-${{ matrix.target }}
+          job: build-${{ matrix.target }}
           mode: save
 
   test:
