@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -231,7 +232,7 @@ func TestSettingsViewShowsLiveRuntimeWithoutWorkspaceFrame(t *testing.T) {
 		Connected: true, PID: 4242, BindHost: "127.0.0.1", BindMode: "loopback", SafeStorageWarn: true,
 	}})
 	tester.Frame()
-	if !tester.HasText("PID 4242") || !tester.HasText("Sign in again") {
+	if !tester.HasText("Connected") || !tester.HasText("Sign in again") {
 		t.Fatalf("Settings did not show the runtime update: %v", tester.Texts())
 	}
 	if err := tester.Click("Dismiss"); err != nil {
@@ -241,12 +242,15 @@ func TestSettingsViewShowsLiveRuntimeWithoutWorkspaceFrame(t *testing.T) {
 	if tester.HasText("Sign in again") {
 		t.Fatal("Dismissing the warning left it visible in Settings")
 	}
+	if err := tester.Click("Details"); err != nil || !tester.HasText("PID 4242") {
+		t.Fatalf("Runtime diagnostics did not show the current process: %v", err)
+	}
 
-	if err := tester.Click("Keyboard"); err != nil {
+	if err := tester.Click("Shortcuts"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Scroll(460, 320, 0, 800)
-	shortcut, ok := tester.Find("Open Settings")
+	shortcut, ok := tester.Find("Find in terminal")
 	if !ok || shortcut.W == 0 || shortcut.H == 0 || shortcut.Y+shortcut.H > 450 {
 		t.Fatalf("last keyboard shortcut is not visible after scrolling: %+v", shortcut)
 	}
@@ -328,6 +332,39 @@ func TestWorkbenchRendersSleepingTerminalsInsteadOfSeparateShells(t *testing.T) 
 	tester.Frame()
 	if !tester.HasText("term_restored") || tester.HasText("Wake Workspace") {
 		t.Fatalf("wake did not replace the sleeping view with the restored terminal: %v", tester.Texts())
+	}
+}
+
+func TestWorkbenchShowsPendingTerminalAndAttachesReadyHandle(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.client = &orcarpc.Client{}
+	app.Layout.SwitchWorkspace("wt")
+	var attached []string
+	app.SetTerminalAdapter(TerminalAdapter{
+		Attach: func(_ context.Context, handle, _ string) { attached = append(attached, handle) },
+		Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ func() bool) {
+			ui.Text(c, handle)
+		},
+	})
+	tester := ui.NewTester(func(c *ui.Context) {
+		app.renderWorkbench(c, state.Snapshot{}, theme.Dark)
+	}, 800, 500)
+	snap := orcarpc.SessionTabsSnapshot{Worktree: "wt", ActiveTabID: "pending", Tabs: []orcarpc.SessionTabItem{{
+		ID: "pending", Type: "terminal", LeafID: "left", ParentTabID: "split",
+		Status: "pending-handle", PtyID: "historical-pty", IsActive: true,
+	}}}
+	terms := []orcarpc.TerminalInfo{{Handle: "sibling-handle", LeafID: "right", TabID: "split", Connected: true}}
+	app.applySessionTabsSnapshot("wt", &snap, terms)
+	tester.Frame()
+	if len(attached) != 0 || !tester.HasText("Restore Terminal") || tester.HasText("sibling-handle") {
+		t.Fatalf("pending pane attached or did not offer restoration: attached=%v, view=%v", attached, tester.Texts())
+	}
+
+	snap.Tabs[0].Status, snap.Tabs[0].Terminal = "ready", "live-handle"
+	app.applySessionTabsSnapshot("wt", &snap, terms)
+	tester.Frame()
+	if len(attached) != 1 || attached[0] != "live-handle" || !tester.HasText("live-handle") || tester.HasText("Restore Terminal") {
+		t.Fatalf("ready pane did not attach its own handle: attached=%v, view=%v", attached, tester.Texts())
 	}
 }
 

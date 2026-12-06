@@ -188,7 +188,7 @@ func main() {
 			return sidebar.MachineCatalog{}, err
 		}
 		defer cl.Close()
-		return shell.ReadMachineCatalog(ctx, cl)
+		return shell.ReadMachineCatalog(ctx, cl, id)
 	}
 	app.AddRemoteServer = func(ctx context.Context, link string) error {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -212,6 +212,31 @@ func main() {
 		}
 		_, err = orcarpc.AddRemoteAccessLink(ctx, root, link, opts)
 		return err
+	}
+	app.SharedRemoteCatalog = goProfile == ""
+	app.RemoveRemoteServer = func(id string) error {
+		root, err := resolveRemoteCatalogRoot(goProfile)
+		if err != nil {
+			return err
+		}
+		return orcarpc.RemoveSavedRemote(root, id)
+	}
+	app.LocalMachineAccess = func(ctx context.Context, revokeID string) ([]orcarpc.SanitizedPairedDevice, error) {
+		info, err := sup.Start(ctx)
+		if err != nil {
+			return nil, err
+		}
+		owner, err := orcarpc.NewLocalClientFromMetadata(info.Metadata)
+		if err != nil {
+			return nil, err
+		}
+		defer owner.Close()
+		if revokeID != "" {
+			if err := owner.Call(ctx, "pairing.revokeDevice", map[string]string{"deviceId": revokeID}, nil); err != nil {
+				return nil, err
+			}
+		}
+		return owner.ListPairedDevices(ctx)
 	}
 	app.CreateRemoteLink = func(ctx context.Context, address, reach string, rotate bool) (string, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -410,7 +435,7 @@ func main() {
 			OnDisconnected: func(err error) { connectionChanged(false, err) },
 		}, owner.Store
 	}
-	app.OnActivateMachine = func(targetID, spaceID string, project *state.Project) {
+	app.OnActivateMachine = func(targetID, spaceID string, project *state.Project, after func()) {
 		if cancelSwitch != nil {
 			cancelSwitch()
 		}
@@ -418,6 +443,7 @@ func main() {
 		generation := switchGeneration
 		swCtx, cancel := context.WithTimeout(rootCtx, 30*time.Second)
 		cancelSwitch = cancel
+		app.SetMachineSwitchPending(targetID, true)
 		go func() {
 			opts, bindEvents := clientOptions()
 			nextClient, nextStatus, err := connectRuntime(swCtx, sup, goProfile, targetID, opts)
@@ -449,6 +475,9 @@ func main() {
 			}
 			mygo.RunOnMain(func() {
 				defer cancel()
+				if generation == switchGeneration {
+					app.SetMachineSwitchPending("", false)
+				}
 				if generation != switchGeneration || err != nil || swCtx.Err() != nil {
 					if nextClient != nil {
 						go nextClient.Close()
@@ -468,6 +497,9 @@ func main() {
 				nextStatus.Connected = true
 				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: nextStatus})
 				app.SetMachineClient(nextClient, targetID, target, project)
+				if after != nil {
+					after()
+				}
 				bindEvents(nextClient)
 				if prev != nil {
 					go prev.Close()
@@ -483,7 +515,7 @@ func main() {
 		}()
 	}
 	app.OnSwitchRemote = func(id string) {
-		app.OnActivateMachine(strings.TrimPrefix(id, "id:"), "", nil)
+		app.OnActivateMachine(strings.TrimPrefix(id, "id:"), "", nil, nil)
 	}
 
 	mygo.App.WhenReady(func() {
@@ -530,7 +562,7 @@ func main() {
 					meta, metaErr := orcad.ReadRuntimeMetadata(goProfile)
 					if metaErr != nil || !orcad.IsSameLiveProcess(meta.PID, meta.StartedAt) {
 						store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: state.RuntimeStatus{LastError: err.Error()}})
-						app.PostToast("Runtime helpers could not be installed. Retry in Settings → Runtime Helpers.")
+						app.PostToast("Runtime helpers could not be installed. Retry in Settings → Runtime.")
 						go app.WatchMachineCatalogs(rootCtx)
 						return
 					}

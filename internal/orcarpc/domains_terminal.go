@@ -49,7 +49,8 @@ type TerminalCreateParams struct {
 }
 
 func (c *Client) TerminalList(ctx context.Context, worktreeID string) ([]TerminalInfo, error) {
-	params := map[string]any{}
+	// Layout hydration needs terminal handles, not screen contents or render layouts.
+	params := map[string]any{"includePreview": false, "includeVisualLayouts": false}
 	if worktreeID != "" {
 		params["worktree"] = WorktreeSelector(worktreeID)
 	}

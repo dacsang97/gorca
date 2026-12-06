@@ -83,30 +83,3 @@ func (a *App) updateTailnet(action func(*orcarpc.LocalClient, context.Context) (
 		})
 	}()
 }
-
-func (a *App) copyTailnetPairingLink() {
-	cl := a.Client()
-	if cl == nil || cl.Local == nil || a.CopyText == nil {
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		offer, err := cl.Local.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
-			Scope: "runtime", Reach: "network", EmbeddedTailnetOnly: true,
-		})
-		mygo.RunOnMain(func() {
-			if a.Client() != cl {
-				return
-			}
-			if err != nil {
-				a.PostToast("Desktop pairing: " + err.Error())
-			} else if offer.Available && offer.PairingURL != "" {
-				a.CopyText(offer.PairingURL)
-				a.PostToast("Copied desktop pairing link")
-			} else {
-				a.PostToast("Desktop pairing: " + offer.Guidance)
-			}
-		})
-	}()
-}

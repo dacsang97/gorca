@@ -23,8 +23,6 @@ const (
 	TabKeybindings
 	TabRuntime
 	TabProfiles
-	TabRuntimeHelpers
-	TabRemoteServers
 )
 
 type HelperStatus struct {
@@ -33,17 +31,36 @@ type HelperStatus struct {
 }
 
 type State struct {
-	ActiveTab       Tab
-	ThemeMode       theme.Mode
-	FontSize        int
-	SSHTargets      []orcarpc.SSHTarget
-	WSLDistros      []orcarpc.WSLDistro
-	SavedRemotes    []orcarpc.SavedRemoteSummary
-	ActiveRemoteID  string
-	RemoteLinkDraft string
-	RemoteAddress   string
-	RemoteReach     string
-	RemoteBusy      bool
+	ActiveTab         Tab
+	search            string
+	ThemeMode         theme.Mode
+	FontSize          int
+	SSHTargets        []orcarpc.SSHTarget
+	WSLDistros        []orcarpc.WSLDistro
+	SavedRemotes      []orcarpc.SavedRemoteSummary
+	ActiveRemoteID    string
+	RemoteLinkDraft   string
+	focusMachineInput bool
+	RemoteAddress     string
+	RemoteReach       string
+	RemoteBusy        bool
+	SwitchingMachine  bool
+	SwitchTargetID    string
+
+	addMachineOpen         bool
+	addMachineSSH          bool
+	removeSSHID            string
+	removeSSHName          string
+	removeRemoteID         string
+	removeRemoteName       string
+	shareMachineOpen       bool
+	advancedRuntimeNetwork bool
+	runtimeDetailsOpen     bool
+	InboundDevices         []orcarpc.SanitizedPairedDevice
+	InboundBusy            bool
+	InboundError           string
+	revokeInboundID        string
+	revokeInboundName      string
 
 	AgentHooks             *agenthooks.SetupStatus
 	AgentHooksBusy         bool
@@ -70,140 +87,34 @@ func NewState() *State {
 }
 
 type Callbacks struct {
-	OnChangeTheme      func(mode theme.Mode)
-	OnChangeFontSize   func(size int)
-	OnAddSSH           func(target orcarpc.SSHTarget)
-	OnRemoveSSH        func(id string)
-	OnConnectSSH       func(id string)
-	OnSwitchRemote     func(id string)
-	OnAddRemoteLink    func(link string)
-	OnCopyRemoteLink   func(address, reach string, rotate bool)
-	OnChangeBindMode   func(mode orcad.BindMode)
-	OnDismissSafeStg   func()
-	Profiles           []orcarpc.ProfileSummaryItem
-	ActiveProfileID    string
-	OnSwitchProfile    func(id string)
-	OnImportProfile    func()
-	OnToggleHooks      func(enabled bool)
-	OnRefreshHooks     func()
-	OnSetTailnet       func(enabled bool)
-	OnTailnetLogin     func(url string)
-	OnTailnetSignOut   func()
-	OnConfigureTailnet func(orcarpc.TailnetSettingsPatch)
-	OnCopyTailnetLink  func()
-	OnHelperAction     func(action string)
-}
-
-type page struct {
-	title string
-	icon  *ui.SVG
-}
-
-var pages = [...]page{
-	TabAppearance:     {"Appearance", icons.Paintbrush},
-	TabAgentHooks:     {"Agent Hooks", icons.Sparkles},
-	TabHosts:          {"Machines", icons.Desktop},
-	TabKeybindings:    {"Keyboard", icons.Keyboard},
-	TabRuntime:        {"Runtime", icons.Server},
-	TabProfiles:       {"Profiles", icons.Layers},
-	TabRuntimeHelpers: {"Runtime Helpers", icons.Sliders},
-	TabRemoteServers:  {"Remote Orca Servers", icons.Server},
-}
-
-// Render draws the standalone Settings window following Herdr's flat, single-layer architecture:
-//   - 190px left navigation separated by a single 1px vertical hairline (zero nested outer sheets)
-//   - Clean scrollable BgPanel body (px 28, py 22, gap 26)
-//   - Single-layer SectionGroup cards with edge-to-edge 1px dividers and uniform left alignment
-func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
-	titleBarH := c.TitleBar().Height
-	navTop := max(titleBarH, 10)
-
-	row := ui.Row(c).Fill().AlignItems(ui.Stretch)
-	if !c.Vibrancy() {
-		row.Background(p.BgPanel)
-	}
-	row.Children(func() {
-		navCol := ui.Column(c).Width(190).Shrink(0).FillHeight().Padding(0, 10, 10, 10).Gap(2)
-		if !c.Vibrancy() {
-			navCol.Background(p.BgChrome)
-		}
-		navCol.Children(func() {
-			ui.Box(c).Height(navTop).FillWidth().DragWindow()
-			ui.Text(c, "Settings").FontSize(16).FontWeight(theme.WeightSemibold).
-				TextColor(p.TextPrimary).Padding(6, 10, 12, 10)
-			for i, pg := range pages {
-				hasUpdateDot := Tab(i) == TabRuntimeHelpers && s.Helpers.Installed != "" && s.Helpers.Available != "" && s.Helpers.Available != s.Helpers.Installed
-				navButton(c, pg, s.ActiveTab == Tab(i), hasUpdateDot, p, func() { s.ActiveTab = Tab(i) })
-			}
-		})
-
-		theme.VDivider(c, p.Border)
-
-		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(p.BgPanel).Children(func() {
-			if titleBarH > 0 {
-				ui.Box(c).Height(max(titleBarH-16, 16)).FillWidth().Shrink(0).DragWindow()
-			}
-			pg := pages[s.ActiveTab]
-			ui.Scroll(c.Key(pg.title)).Grow(1).MinHeight(0).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(680).Padding(22, 28, 28, 28).Gap(26).Children(func() {
-					if rt.SafeStorageWarn {
-						uikit.Alert(c, "Sign in again to restore saved tokens", p, uikit.AlertProps{
-							Tone:        uikit.ToneWarning,
-							Description: "GOrca cannot read some tokens sealed by Electron Orca.",
-							OnDismiss:   cb.OnDismissSafeStg,
-						})
-					}
-					switch s.ActiveTab {
-					case TabAppearance:
-						appearancePage(c, s, p, cb.OnChangeTheme, cb.OnChangeFontSize)
-					case TabAgentHooks:
-						agentHooksPage(c, s, rt, p, cb)
-					case TabHosts:
-						machinesPage(c, s, p, cb)
-					case TabKeybindings:
-						keyboardPage(c, p)
-					case TabRuntime:
-						runtimePage(c, s, rt, p, cb)
-					case TabRemoteServers:
-						remoteServersPage(c, s, p, cb)
-					case TabProfiles:
-						profilesPage(c, p, cb)
-					case TabRuntimeHelpers:
-						runtimeHelpersPage(c, s, p, cb.OnHelperAction)
-					}
-				})
-			})
-		})
-	})
-}
-
-func navButton(c *ui.Context, pg page, active, showDot bool, p theme.Palette, onClick func()) {
-	b := ui.ButtonBase(c.Key(pg.title)).FillWidth().Height(32).PaddingX(10).Gap(10).
-		Justify(ui.Start).AlignItems(ui.Center).Radius(7).
-		Label(pg.title).Selected(active).Cursor(ui.CursorPointer).Transition(theme.MenuItemTransition)
-
-	iconColor, textColor := p.TextMuted, p.TextSecondary
-	if active {
-		b.Background(p.BgSurface)
-		iconColor, textColor = p.Accent, p.TextPrimary
-	} else if b.Hovered() || b.Focused() {
-		b.Background(p.BgHover)
-		textColor = p.TextPrimary
-	}
-	b.Children(func() {
-		ui.Icon(c, pg.icon).Size(15, 15).Shrink(0).TextColor(iconColor)
-		ui.Text(c, pg.title).Grow(1).FontSize(13.5).TextColor(textColor).SingleLine()
-		if showDot {
-			ui.Box(c).Size(7, 7).Radius(4).Shrink(0).Background(p.Accent)
-		}
-	})
-	if b.Clicked() && !active {
-		onClick()
-	}
+	OnChangeTheme       func(mode theme.Mode)
+	OnChangeFontSize    func(size int)
+	OnAddSSH            func(target orcarpc.SSHTarget)
+	OnRemoveSSH         func(id string)
+	OnRetryMachine      func(id string)
+	MachineProbeStatus  func(id string) string
+	OnInboundAccess     func(revokeID string)
+	OnAddRemoteLink     func(link string)
+	OnRemoveRemote      func(id string)
+	SharedRemoteCatalog bool
+	OnCopyRemoteLink    func(address, reach string, rotate bool)
+	OnChangeBindMode    func(mode orcad.BindMode)
+	OnDismissSafeStg    func()
+	Profiles            []orcarpc.ProfileSummaryItem
+	ActiveProfileID     string
+	OnSwitchProfile     func(id string)
+	OnImportProfile     func()
+	OnToggleHooks       func(enabled bool)
+	OnRefreshHooks      func()
+	OnSetTailnet        func(enabled bool)
+	OnTailnetLogin      func(url string)
+	OnTailnetSignOut    func()
+	OnConfigureTailnet  func(orcarpc.TailnetSettingsPatch)
+	OnHelperAction      func(action string)
 }
 
 func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {
-	uikit.SectionGroup(c, "GOrca Profiles", "Each profile keeps its own workspaces, session tabs, and credentials.", p, func() {
+	uikit.SectionGroup(c, "Available profiles", "Each profile keeps its own workspaces, session tabs, and credentials.", p, func() {
 		if len(cb.Profiles) == 0 {
 			uikit.SettingRow(c, "No profiles available", "Connect to the runtime to load profiles.", nil, p, nil)
 		}
@@ -228,29 +139,27 @@ func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {
 				}
 			})
 		}
-		if len(cb.Profiles) > 0 {
-			theme.HDivider(c, p.Border)
+	})
+	if cb.OnImportProfile != nil {
+		uikit.SectionGroup(c.Key("profile-import"), "Migration", "", p, func() {
 			uikit.SettingRow(c, "Import from Orca", "Preview an existing Orca profile before importing.", nil, p, func() {
-				if uikit.Button(c, "Re-import from Orca…", p, uikit.ButtonProps{
-					Variant: uikit.BtnDefault,
-					Size:    theme.SizeSM,
-				}).Clicked() && cb.OnImportProfile != nil {
+				if uikit.Button(c, "Import…", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
 					cb.OnImportProfile()
 				}
 			})
-		}
-	})
+		})
+	}
 }
 
 func appearancePage(c *ui.Context, s *State, p theme.Palette, changeTheme func(theme.Mode), changeFontSize func(int)) {
-	uikit.SectionGroup(c, "Theme", "Graphite dark chrome and Paper light sheets, applied live across workspaces and terminals.", p, func() {
-		uikit.SettingRow(c, "Color mode", "Light or dark, or as your system is now.", nil, p, func() {
+	uikit.SectionGroup(c, "Theme", "", p, func() {
+		uikit.SettingRow(c, "Color mode", "Apply a theme now or follow your system.", nil, p, func() {
 			appearancePicker(c, s.ThemeMode, p, changeTheme)
 		})
 	})
 
-	uikit.SectionGroup(c, "Size and fonts", "", p, func() {
-		uikit.SettingRow(c, "Terminal & editor font size", "Everything in terminals, code editors, and diff views.", nil, p, func() {
+	uikit.SectionGroup(c, "Typography", "", p, func() {
+		uikit.SettingRow(c, "Terminal & editor font size", "Also applies to diff views.", nil, p, func() {
 			dec, inc := uikit.Stepper(
 				c,
 				fmt.Sprintf("%d pt", s.FontSize),
@@ -321,17 +230,26 @@ func appearancePicker(c *ui.Context, current theme.Mode, p theme.Palette, onChan
 	})
 }
 
-func remoteServersPage(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	uikit.SectionGroup(c, "Share this Orca Server", "Access links contain private credentials. Share them only with people you trust.", p, func() {
-		uikit.SettingRow(c, "Network address", "Choose Tailscale, LAN, automatic network address, or enter a custom address.", nil, p, func() {
-			for _, option := range []struct{ value, label string }{{"", "Automatic"}, {"tailnet", "Tailscale"}, {"lan", "LAN"}, {"custom", "Custom"}} {
-				opt := option
-				if uikit.Button(c.Key("remote-reach-"+opt.label), opt.label, p, uikit.ButtonProps{
-					Variant: uikit.BtnDefault, Size: theme.SizeSM, Disabled: s.RemoteBusy || s.RemoteReach == opt.value,
-				}).Clicked() {
-					s.RemoteReach = opt.value
+func shareLocalRuntime(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
+	uikit.SectionGroup(c, "Share this computer", "Use an access link to add this computer to GOrca on another device.", p, func() {
+		uikit.SettingRow(c, "Network address", "How the other machine reaches this computer.", nil, p, func() {
+			options := [...]struct{ value, label string }{{"", "Automatic"}, {"tailnet", "Tailscale"}, {"lan", "LAN"}, {"custom", "Custom"}}
+			label := options[0].label
+			for _, option := range options {
+				if option.value == s.RemoteReach {
+					label = option.label
+					break
 				}
 			}
+			uikit.Button(c, label, p, uikit.ButtonProps{
+				Size: theme.SizeSM, Label: "Network address: " + label, TrailingIcon: icons.ChevronDown, Disabled: s.RemoteBusy,
+			}).PopoverMenuButton(func(m *ui.Menu) {
+				for _, option := range options {
+					if m.Item(option.label).Checked(s.RemoteReach == option.value).Chosen() {
+						s.RemoteReach = option.value
+					}
+				}
+			})
 		})
 		if s.RemoteReach == "custom" {
 			ui.Row(c).FillWidth().Padding(12, 16).Children(func() {
@@ -339,7 +257,7 @@ func remoteServersPage(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 			})
 		}
 		theme.HDivider(c, p.Border)
-		uikit.SettingRow(c, "Runtime access link", "Anyone with this link can access this server. Rotating invalidates an unused link.", nil, p, func() {
+		uikit.SettingRow(c, "Access link", "Share only with people you trust. Rotating invalidates the previous unused link.", nil, p, func() {
 			disabled := s.RemoteBusy || (s.RemoteReach == "custom" && strings.TrimSpace(s.RemoteAddress) == "")
 			for _, item := range []struct {
 				label  string
@@ -356,222 +274,62 @@ func remoteServersPage(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 			}
 		})
 	})
-	uikit.SectionGroup(c, "Add Remote Orca Server", "Paste an access link from another Orca Server.", p, func() {
-		ui.Row(c).FillWidth().Padding(12, 16).Gap(8).Children(func() {
-			uikit.Input(c, &s.RemoteLinkDraft, p, uikit.InputProps{Size: theme.SizeSM, Label: "Remote access link", Placeholder: "orca://pair?code=…", Grow: true})
-			link := strings.TrimSpace(s.RemoteLinkDraft)
-			if uikit.Button(c, "Add server", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Disabled: s.RemoteBusy || link == ""}).Clicked() && link != "" && !s.RemoteBusy && cb.OnAddRemoteLink != nil {
-				cb.OnAddRemoteLink(link)
-				s.RemoteLinkDraft = ""
-			}
-		})
-	})
-	uikit.SectionGroup(c, "Saved Orca Servers", "", p, func() {
-		if s.ActiveRemoteID != "" {
-			uikit.SettingRow(c, "Remote server in use", "", nil, p, func() {
-				if uikit.Button(c, "Return to Local Host", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).Clicked() && cb.OnSwitchRemote != nil {
-					cb.OnSwitchRemote("")
-				}
-			})
-		}
-		if len(s.SavedRemotes) == 0 {
-			uikit.SettingRow(c, "No saved servers", "Add an access link to connect to another server.", nil, p, nil)
-		}
-		for _, rem := range s.SavedRemotes {
-			r := rem
-			title, detail := r.Name, r.Host
-			if title == "" {
-				title, detail = detail, ""
-			}
-			if r.Unavailable != "" {
-				detail = r.Unavailable
-			}
-			uikit.SettingRow(c, title, detail, nil, p, func() {
-				switch {
-				case r.Unavailable != "":
-					uikit.StatusBadge(c, "Unavailable", uikit.ToneDanger, p)
-				case r.ID == s.ActiveRemoteID:
-					uikit.StatusBadge(c, "Connected", uikit.ToneSuccess, p)
-				default:
-					if uikit.Button(c.Key("remote-connect-"+r.ID), "Connect", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).Clicked() && cb.OnSwitchRemote != nil {
-						cb.OnSwitchRemote(r.ID)
-					}
-				}
-			})
-		}
-	})
-}
-
-func machinesPage(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	if len(s.SavedRemotes) > 0 || s.ActiveRemoteID != "" {
-		uikit.SectionGroup(c, "Saved Orca Servers", "", p, func() {
-			if s.ActiveRemoteID != "" {
-				uikit.SettingRow(c, "Remote server in use", "", nil, p, func() {
-					if uikit.Button(c, "Return to Local Host", p, uikit.ButtonProps{
-						Variant: uikit.BtnDefault,
-						Size:    theme.SizeSM,
-					}).Clicked() && cb.OnSwitchRemote != nil {
-						cb.OnSwitchRemote("")
-					}
-				})
-			}
-			for i, rem := range s.SavedRemotes {
-				if i > 0 || s.ActiveRemoteID != "" {
-					theme.HDivider(c, p.Border)
-				}
-				rItem := rem
-				title, detail := rItem.Name, rItem.Host
-				if title == "" {
-					title, detail = detail, ""
-				}
-				if rItem.Unavailable != "" {
-					detail = rItem.Unavailable
-				}
-				uikit.SettingRow(c, title, detail, nil, p, func() {
-					switch {
-					case rItem.Unavailable != "":
-						uikit.StatusBadge(c, "Unavailable", uikit.ToneDanger, p)
-					case rItem.ID == s.ActiveRemoteID:
-						uikit.StatusBadge(c, "Connected", uikit.ToneSuccess, p)
-					default:
-						if uikit.Button(c.Key("connect-rem-"+rItem.ID), "Connect", p, uikit.ButtonProps{
-							Variant: uikit.BtnDefault,
-							Size:    theme.SizeSM,
-						}).Clicked() && cb.OnSwitchRemote != nil {
-							cb.OnSwitchRemote(rItem.ID)
-						}
-					}
-				})
-			}
-		})
-	}
-
-	uikit.SectionGroup(c, "SSH Machines", "Your computers reached over SSH. Their terminals keep running when you disconnect.", p, func() {
-		if len(s.SSHTargets) == 0 {
-			uikit.SettingRow(c, "No SSH machines", "Add a host below to connect over SSH.", nil, p, nil)
-		}
-		for i, target := range s.SSHTargets {
-			if i > 0 {
-				theme.HDivider(c, p.Border)
-			}
-			tgt := target
-			label := tgt.Label
-			if label == "" {
-				label = tgt.Host
-			}
-			uikit.SettingRow(c, label, tgt.Username+"@"+tgt.Host, nil, p, func() {
-				if tgt.Connected {
-					uikit.StatusBadge(c, "Connected", uikit.ToneSuccess, p)
-				}
-				if uikit.Button(c.Key("ssh-conn-"+tgt.ID), "Connect", p, uikit.ButtonProps{
-					Variant: uikit.BtnDefault,
-					Size:    theme.SizeSM,
-				}).Clicked() && cb.OnConnectSSH != nil {
-					cb.OnConnectSSH(tgt.ID)
-				}
-				if uikit.Button(c.Key("ssh-rm-"+tgt.ID), "Remove", p, uikit.ButtonProps{
-					Variant: uikit.BtnDanger,
-					Size:    theme.SizeSM,
-				}).Clicked() && cb.OnRemoveSSH != nil {
-					cb.OnRemoveSSH(tgt.ID)
-				}
-			})
-		}
-		theme.HDivider(c, p.Border)
-		ui.Row(c).FillWidth().MinHeight(52).Padding(12, 16).Gap(8).AlignItems(ui.Center).Children(func() {
-			uikit.Input(c, &s.NewSSHLabel, p, uikit.InputProps{
-				Size:        theme.SizeSM,
-				Label:       "SSH label",
-				Placeholder: "Label",
-				Width:       96,
-			})
-			uikit.Input(c, &s.NewSSHHost, p, uikit.InputProps{
-				Size:        theme.SizeSM,
-				Label:       "SSH hostname",
-				Placeholder: "Hostname",
-				Grow:        true,
-			})
-			uikit.Input(c, &s.NewSSHUser, p, uikit.InputProps{
-				Size:        theme.SizeSM,
-				Label:       "SSH user",
-				Placeholder: "User",
-				Width:       84,
-			})
-			host := strings.TrimSpace(s.NewSSHHost)
-			if uikit.Button(c, "Add", p, uikit.ButtonProps{
-				Variant:  uikit.BtnPrimary,
-				Size:     theme.SizeSM,
-				Icon:     icons.Plus,
-				Disabled: host == "",
-			}).Clicked() && host != "" && cb.OnAddSSH != nil {
-				user := strings.TrimSpace(s.NewSSHUser)
-				if user == "" {
-					user = "root"
-				}
-				cb.OnAddSSH(orcarpc.SSHTarget{
-					Label: strings.TrimSpace(s.NewSSHLabel), Host: host, Username: user, Port: 22,
-				})
-				s.NewSSHLabel, s.NewSSHHost, s.NewSSHUser = "", "", ""
-			}
-		})
-	})
-
-	if len(s.WSLDistros) > 0 {
-		uikit.SectionGroup(c, "WSL Distros", "", p, func() {
-			for i, distro := range s.WSLDistros {
-				if i > 0 {
-					theme.HDivider(c, p.Border)
-				}
-				d := distro
-				uikit.SettingRow(c, d.Name, "", nil, p, func() {
-					uikit.StatusBadge(c, "WSL", uikit.ToneNeutral, p)
-				})
-			}
-		})
-	}
 }
 
 func keyboardPage(c *ui.Context, p theme.Palette) {
-	uikit.SectionGroup(c, "Shortcuts", "", p, func() {
-		shortcuts := []struct {
-			title string
-			keys  []string
-		}{
-			{"Command Palette", []string{"mod+k", "mod+shift+p"}},
-			{"Open Project Folder", []string{"mod+o"}},
-			{"Quick Open File", []string{"mod+p"}},
-			{"Search in Workspace (ripgrep)", []string{"mod+shift+f"}},
-			{"New Terminal Tab", []string{"mod+t"}},
-			{"Close Active Tab", []string{"mod+w"}},
-			{"Split Pane Right / Down", []string{"mod+d", "mod+shift+d"}},
-			{"Toggle Pane Zoom", []string{"mod+shift+enter"}},
-			{"Toggle Sidebar", []string{"mod+b", "mod+backslash"}},
-			{"Find in Terminal", []string{"mod+f"}},
-			{"Save Active File (conflict-safe)", []string{"mod+s"}},
+	type shortcut struct {
+		title string
+		keys  []string
+	}
+	for _, group := range []struct {
+		title string
+		items []shortcut
+	}{
+		{"App", []shortcut{
+			{"Command palette", []string{"mod+k", "mod+shift+p"}},
 			{"Open Settings", []string{"mod+comma"}},
-		}
-		for i, sc := range shortcuts {
-			if i > 0 {
-				theme.HDivider(c, p.Border)
-			}
-			item := sc
-			uikit.SettingRow(c, item.title, "", nil, p, func() {
-				for j, k := range item.keys {
-					if j > 0 {
-						ui.Text(c, "/").FontSize(theme.FontXS).TextColor(p.TextMuted).PaddingX(2)
-					}
-					uikit.Hotkey(c.Key(fmt.Sprintf("%d-%d", i, j)), k, false, p)
+		}},
+		{"Workspace & files", []shortcut{
+			{"Open project folder", []string{"mod+o"}},
+			{"Quick open file", []string{"mod+p"}},
+			{"Search in workspace", []string{"mod+shift+f"}},
+			{"Save active file", []string{"mod+s"}},
+			{"Toggle sidebar", []string{"mod+b", "mod+backslash"}},
+		}},
+		{"Terminal & panes", []shortcut{
+			{"New terminal tab", []string{"mod+t"}},
+			{"Close active tab", []string{"mod+w"}},
+			{"Split pane right / down", []string{"mod+d", "mod+shift+d"}},
+			{"Toggle pane zoom", []string{"mod+shift+enter"}},
+			{"Find in terminal", []string{"mod+f"}},
+		}},
+	} {
+		uikit.SectionGroup(c.Key(group.title), group.title, "", p, func() {
+			for i, item := range group.items {
+				if i > 0 {
+					theme.HDivider(c, p.BorderSubtle)
 				}
-			})
-		}
-	})
+				uikit.SettingRow(c.Key(item.title), item.title, "", nil, p, func() {
+					for j, key := range item.keys {
+						if j > 0 {
+							ui.Text(c, "or").FontSize(theme.FontXS).TextColor(p.TextSecondary)
+						}
+						uikit.Hotkey(c.Key(fmt.Sprint(j)), key, false, p)
+					}
+				})
+			}
+		})
+	}
 }
 
 func runtimePage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
-	uikit.SectionGroup(c, "Orcad Runtime", "", p, func() {
-		mode := "Attached to an existing Orca runtime"
-		if rt.Owned {
-			mode = "Supervised by GOrca without Electron"
+	uikit.SectionGroup(c, "Connection status", "", p, func() {
+		mode := "Existing Orca runtime on this computer"
+		switch {
+		case s.ActiveRemoteID != "" || rt.BindMode == "paired":
+			mode = "Remote Orca runtime"
+		case rt.Owned:
+			mode = "Local runtime managed by GOrca"
 		}
 		uikit.SettingRow(c, "Connection", mode, nil, p, func() {
 			if rt.Connected {
@@ -579,14 +337,28 @@ func runtimePage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 			} else {
 				uikit.StatusBadge(c, "Disconnected", uikit.ToneNeutral, p)
 			}
+			if rt.PID > 0 || rt.BindHost != "" || rt.UserDataDir != "" {
+				if uikit.Button(c, "Details", p, uikit.ButtonProps{
+					Size: theme.SizeSM, Active: s.runtimeDetailsOpen,
+				}).Clicked() {
+					s.runtimeDetailsOpen = !s.runtimeDetailsOpen
+					c.Invalidate()
+				}
+			}
 		})
-		if rt.PID > 0 || rt.BindHost != "" {
-			theme.HDivider(c, p.Border)
-			uikit.SettingRow(c, "Process", fmt.Sprintf("PID %d · %s (%s)", rt.PID, rt.BindHost, rt.BindMode), nil, p, nil)
-		}
-		if rt.UserDataDir != "" {
-			theme.HDivider(c, p.Border)
-			uikit.SettingRow(c, "Profile", rt.UserDataDir, nil, p, nil)
+		if s.runtimeDetailsOpen {
+			if rt.PID > 0 {
+				theme.HDivider(c, p.BorderSubtle)
+				uikit.SettingRow(c, "Process", fmt.Sprintf("PID %d", rt.PID), nil, p, nil)
+			}
+			if rt.BindHost != "" {
+				theme.HDivider(c, p.BorderSubtle)
+				uikit.SettingRow(c, "Listen address", rt.BindHost, nil, p, nil)
+			}
+			if rt.UserDataDir != "" {
+				theme.HDivider(c, p.BorderSubtle)
+				uikit.SettingRow(c, "Profile folder", rt.UserDataDir, nil, p, nil)
+			}
 		}
 		if !rt.Connected && rt.LastError != "" {
 			theme.HDivider(c, p.Border)
@@ -594,12 +366,27 @@ func runtimePage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 		}
 	})
 
+	runtimeHelpersPage(c, s, p, cb.OnHelperAction)
 	tailnetSettings(c, s, rt, p, cb)
 	if s.ActiveRemoteID != "" || rt.BindMode == "paired" {
 		return
 	}
 
-	uikit.SectionGroup(c, "Host Network Bind Policy", "", p, func() {
+	uikit.SectionGroup(c.Key("runtime-network"), "Advanced network", "", p, func() {
+		uikit.SettingRow(c, "Listening interfaces", "Choose where the local runtime accepts connections.", nil, p, func() {
+			label := "Configure…"
+			if s.advancedRuntimeNetwork {
+				label = "Done"
+			}
+			if uikit.Button(c, label, p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
+				s.advancedRuntimeNetwork = !s.advancedRuntimeNetwork
+				c.Invalidate()
+			}
+		})
+		if !s.advancedRuntimeNetwork {
+			return
+		}
+		ui.Text(c, "Changing the policy restarts the local runtime.").Padding(theme.Space1, theme.Space4).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 		for i, opt := range []struct {
 			mode          orcad.BindMode
 			title, detail string
@@ -632,15 +419,13 @@ func runtimePage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 func runtimeHelpersPage(c *ui.Context, s *State, p theme.Palette, run func(string)) {
 	st := s.Helpers
 	disabled := !st.Managed || st.Busy || run == nil
-	uikit.SectionGroup(c, "Local components", "", p, func() {
-		uikit.SettingRow(c, "Orcad", "The local runtime and command-line tools ship with GOrca.", nil, p, func() {
+	uikit.SectionGroup(c, "Runtime Helpers", "", p, func() {
+		uikit.SettingRow(c, "Orcad", "", nil, p, func() {
 			uikit.StatusBadge(c, "Built in", uikit.ToneNeutral, p)
 		})
-		theme.HDivider(c, p.Border)
-		uikit.SettingRow(c, "Downloadable helpers", "The PTY host, sidecar, and mobile web client are installed together as a compatible set.", nil, p, nil)
-	})
-
-	uikit.SectionGroup(c, "Helper updates", "", p, func() {
+		theme.HDivider(c, p.BorderSubtle)
+		uikit.SettingRow(c, "Downloadable helpers", "PTY host, sidecar, and mobile web client.", nil, p, nil)
+		theme.HDivider(c, p.BorderSubtle)
 		installed := st.Installed
 		if installed == "" {
 			installed = "Not installed"
@@ -727,7 +512,11 @@ func tailnetSettings(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Pa
 		}
 		st := s.Tailnet
 		if st == nil {
-			uikit.SettingRow(c, "Private network", "Connect to the local GOrca Orcad runtime to manage Tailscale.", nil, p, nil)
+			detail := "Connect to the local runtime to manage Tailscale."
+			if rt.Connected {
+				detail = "Tailscale status is not available from this runtime."
+			}
+			uikit.SettingRow(c, "Private network", detail, nil, p, nil)
 			return
 		}
 		stateLabel, detail := "Tailscale is off", "The Orcad node is disconnected. Disabling it keeps the saved login."
@@ -841,16 +630,7 @@ func tailnetSettings(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Pa
 			if st.DNSName != "" {
 				epDetail += " · " + st.DNSName
 			}
-			uikit.SettingRow(c, "Tailnet endpoint", epDetail, nil, p, func() {
-				if uikit.Button(c, "Copy desktop pairing link", p, uikit.ButtonProps{
-					Variant:  uikit.BtnDefault,
-					Size:     theme.SizeSM,
-					Icon:     icons.Copy,
-					Disabled: disabled,
-				}).Clicked() && !disabled && cb.OnCopyTailnetLink != nil {
-					cb.OnCopyTailnetLink()
-				}
-			})
+			uikit.SettingRow(c, "Tailnet endpoint", epDetail, nil, p, nil)
 		}
 		for _, row := range [][2]string{
 			{"Tailnet", st.Tailnet},
@@ -917,7 +697,7 @@ func tailnetTagDetail(st *orcarpc.TailnetStatus) string {
 
 func agentHooksPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
 	if s.ActiveRemoteID != "" {
-		uikit.SectionGroup(c, "Managed Agent Hooks", "", p, func() {
+		uikit.SectionGroup(c, "Integration", "", p, func() {
 			uikit.SettingRow(c, "Local host only", "Agent hook setup applies to this device's local GOrca runtime. Switch back from the remote server to configure local CLI hooks.", nil, p, nil)
 		})
 		return
@@ -927,12 +707,12 @@ func agentHooksPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Pal
 	enabled := st != nil && st.Enabled
 	busy := s.AgentHooksBusy || !rt.Connected
 
-	uikit.SectionGroup(c, "Managed Agent Hooks", "", p, func() {
-		summary := "Install additive hooks and extensions for Codex, Claude Code, Pi, and Oh My Pi without modifying existing user or Orca entries."
+	uikit.SectionGroup(c, "Integration", "", p, func() {
+		summary := "Installs GOrca hooks without replacing your existing hooks."
 		if enabled && st != nil && !st.ReceiverActive {
 			summary = "Local hook receiver is offline; terminal sessions continue normally with native fallback."
 		}
-		uikit.SettingRow(c, "Terminal Status & Conversation Titles", summary, nil, p, func() {
+		uikit.SettingRow(c, "Report agent status and titles", summary, nil, p, func() {
 			if enabled {
 				uikit.StatusBadge(c, "Enabled", uikit.ToneSuccess, p)
 				if uikit.Button(c, "Repair", p, uikit.ButtonProps{
@@ -970,7 +750,7 @@ func agentHooksPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Pal
 		}
 	})
 
-	uikit.SectionGroup(c, "Supported Agent CLIs", "", p, func() {
+	uikit.SectionGroup(c, "Installed agents", "", p, func() {
 		if st == nil || len(st.Providers) == 0 {
 			msg := "Connect to the local runtime to inspect installed agent CLIs."
 			if rt.Connected {

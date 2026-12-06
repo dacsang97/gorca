@@ -74,23 +74,35 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 	st.ActiveTab = TabRuntime
 	st.Tailnet = &orcarpc.TailnetStatus{State: "disabled"}
 	const login = "https://login.tailscale.example/authorize"
-	enabled, copied, signedOut, opened := false, false, false, ""
+	enabled, signedOut, opened := false, false, ""
 	var patch orcarpc.TailnetSettingsPatch
+	const viewportHeight = 620
 	tester := ui.NewTester(func(c *ui.Context) {
 		Render(c, st, state.RuntimeStatus{Connected: true}, theme.Dark, Callbacks{
 			OnSetTailnet:       func(on bool) { enabled = on },
 			OnTailnetLogin:     func(url string) { opened = url },
 			OnTailnetSignOut:   func() { signedOut = true },
 			OnConfigureTailnet: func(p orcarpc.TailnetSettingsPatch) { patch = p },
-			OnCopyTailnetLink:  func() { copied = true },
 		})
-	}, 820, 850)
-	if err := tester.Click("Enable"); err != nil || !enabled {
+	}, 820, viewportHeight)
+	click := func(label string) error {
+		// Find returns a zero-area box when the element is fully clipped.
+		// Its Y still distinguishes content above and below the viewport.
+		if box, ok := tester.Find(label); ok {
+			center := box.Y + box.H/2
+			if box.H == 0 || center < 0 || center >= viewportHeight {
+				tester.Scroll(460, viewportHeight/2, 0, center-viewportHeight/2)
+				tester.Frame()
+			}
+		}
+		return tester.Click(label)
+	}
+	if err := click("Enable"); err != nil || !enabled {
 		t.Fatalf("enable action: %v", err)
 	}
 	st.Tailnet = &orcarpc.TailnetStatus{Enabled: true, State: "needs-login", LoginURL: login}
 	tester.Frame()
-	if err := tester.Click("Open sign-in"); err != nil || opened != login || tester.HasText(login) {
+	if err := click("Open sign-in"); err != nil || opened != login || tester.HasText(login) {
 		t.Fatalf("owner sign-in action failed or rendered the URL: %v", err)
 	}
 	const endpoint = "ws://100.99.88.77:6768"
@@ -105,41 +117,41 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 			t.Fatalf("missing tailnet detail %q", want)
 		}
 	}
-	if err := tester.Click("Off"); err != nil || patch.AccountOnly == nil || !*patch.AccountOnly {
+	if err := click("Off"); err != nil || patch.AccountOnly == nil || !*patch.AccountOnly {
 		t.Fatalf("account restriction toggle: %v", err)
 	}
-	if err := tester.Click("Edit"); err != nil || st.TailnetHostnameDraft != "team-orcad" {
+	if err := click("Edit"); err != nil || st.TailnetHostnameDraft != "team-orcad" {
 		t.Fatalf("hostname editor: %v", err)
 	}
 	st.TailnetHostnameDraft = "team-orcad-new"
 	tester.Frame()
-	if err := tester.Click("Save hostname"); err != nil || patch.Hostname == nil || *patch.Hostname != "team-orcad-new" {
+	if err := click("Save hostname"); err != nil || patch.Hostname == nil || *patch.Hostname != "team-orcad-new" {
 		t.Fatalf("save hostname: %v", err)
 	}
-	if err := tester.Click("Cancel edit"); err != nil {
+	if err := click("Cancel edit"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("Copy desktop pairing link"); err != nil || !copied {
-		t.Fatalf("desktop pairing action: %v", err)
+	if tester.HasText("Copy desktop pairing link") {
+		t.Fatal("sharing belongs in Machines, not Tailscale settings")
 	}
-	if err := tester.Click("Disable"); err != nil || enabled {
+	if err := click("Disable"); err != nil || enabled {
 		t.Fatalf("disable action: %v", err)
 	}
-	if err := tester.Click("Sign out…"); err != nil || signedOut {
+	if err := click("Sign out…"); err != nil || signedOut {
 		t.Fatalf("sign out was not gated on confirmation: %v", err)
 	}
-	if err := tester.Click("Cancel"); err != nil || signedOut || tester.HasText("Confirm sign-out") {
+	if err := click("Cancel"); err != nil || signedOut || tester.HasText("Confirm sign-out") {
 		t.Fatalf("could not cancel sign out: %v", err)
 	}
-	if err := tester.Click("Sign out…"); err != nil {
+	if err := click("Sign out…"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("Confirm sign-out"); err != nil || !signedOut {
+	if err := click("Confirm sign-out"); err != nil || !signedOut {
 		t.Fatalf("confirmed sign-out action: %v", err)
 	}
 	st.ActiveRemoteID = "saved-remote"
 	tester.Frame()
-	if !tester.HasText("Local runtime only") || tester.HasText(endpoint) || tester.HasText("owner@example.com") || tester.HasText("Host Network Bind Policy") {
+	if !tester.HasText("Local runtime only") || tester.HasText(endpoint) || tester.HasText("owner@example.com") || tester.HasText("Listening interfaces") {
 		t.Fatal("remote settings expose local tailnet credentials or controls")
 	}
 }
@@ -154,7 +166,7 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 		Render(c, st, state.RuntimeStatus{}, theme.Dark, Callbacks{
 			OnHelperAction: func(action string) { actions = append(actions, action) },
 		})
-	}, 820, 620)
+	}, 820, 760)
 
 	requireText := func(labels ...string) {
 		t.Helper()
@@ -186,7 +198,7 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 		}
 	}
 
-	if err := tester.Click("Runtime Helpers"); err != nil {
+	if err := tester.Click("Runtime"); err != nil {
 		t.Fatal(err)
 	}
 	requireText("Built in", "Downloadable helpers", "Not installed", "Not checked")
@@ -229,7 +241,7 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	requireDisabled("Check for updates", "Repair")
 }
 
-func TestSettingsHerdrSingleLayerAlignment(t *testing.T) {
+func TestSettingsContentAlignment(t *testing.T) {
 	st := NewState()
 	st.ActiveTab = TabAppearance
 	tester := ui.NewTester(func(c *ui.Context) {
@@ -237,10 +249,8 @@ func TestSettingsHerdrSingleLayerAlignment(t *testing.T) {
 	}, 820, 620)
 	tester.Frame()
 
-	// Both group headings ("Theme" and "Size and fonts") and both row titles ("Color mode" and "Terminal & editor font size")
-	// must align strictly on their left X coordinates without nested tray offsets.
 	h1, ok1 := tester.Find("Theme")
-	h2, ok2 := tester.Find("Size and fonts")
+	h2, ok2 := tester.Find("Typography")
 	r1, ok3 := tester.Find("Color mode")
 	r2, ok4 := tester.Find("Terminal & editor font size")
 	if !ok1 || !ok2 || !ok3 || !ok4 {
@@ -255,9 +265,215 @@ func TestSettingsHerdrSingleLayerAlignment(t *testing.T) {
 
 	st.ActiveTab = TabRuntime
 	tester.Frame()
+	if tester.HasText("Process") {
+		t.Fatal("process details should be collapsed by default")
+	}
+	if err := tester.Click("Details"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
 	connRow, okC := tester.Find("Connection")
 	procRow, okP := tester.Find("Process")
 	if !okC || !okP || connRow.X != procRow.X || connRow.X != r1.X {
 		t.Fatalf("runtime rows misaligned: Connection=%+v Process=%+v wantX=%v", connRow, procRow, r1.X)
+	}
+}
+
+func TestMachinesConnectionActionsMatchRuntimeState(t *testing.T) {
+	s := &State{
+		ActiveTab: TabHosts,
+		SavedRemotes: []orcarpc.SavedRemoteSummary{
+			{ID: "studio", Name: "Studio"},
+			{ID: "desk", Name: "Desktop"},
+			{ID: "invalid", Name: "Archived", Unavailable: "Profile unavailable"},
+		},
+		SSHTargets: []orcarpc.SSHTarget{{ID: "ssh", Label: "Build box", Connected: true}},
+		WSLDistros: []orcarpc.WSLDistro{{Name: "Ubuntu"}},
+	}
+	var retried string
+	var removed string
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+			OnRetryMachine: func(id string) { retried = id },
+			MachineProbeStatus: func(id string) string {
+				if id == "desk" {
+					return "Offline"
+				}
+				return ""
+			},
+			OnRemoveSSH: func(id string) { removed = id },
+		})
+	}, 700, 620)
+	tester.Frame()
+	for _, label := range []string{"This computer", "Studio", "Desktop", "Archived", "Build box", "Ubuntu", "In use", "Available", "Offline", "Unavailable"} {
+		if !tester.HasText(label) {
+			t.Fatalf("machine list is missing %q", label)
+		}
+	}
+	for _, label := range []string{"Retry connection — Archived", "Retry connection — Studio", "Retry connection — This computer", "Use machine", "Disconnected", "Add to list", "Share this computer", "Saved Orca Servers"} {
+		if _, ok := tester.Find(label); ok {
+			t.Fatalf("unexpected control %q on the machine list", label)
+		}
+	}
+	if err := tester.Click("Retry connection — Desktop"); err != nil || retried != "desk" {
+		t.Fatalf("retry did not target the offline machine: id=%q err=%v", retried, err)
+	}
+	if err := tester.Click("Remove SSH configuration for Build box"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Cancel"); err != nil || removed != "" {
+		t.Fatalf("cancel should keep the configuration; removed=%q err=%v", removed, err)
+	}
+	if err := tester.Click("Remove SSH configuration for Build box"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Remove"); err != nil || removed != "ssh" {
+		t.Fatalf("confirmation did not remove the requested configuration; removed=%q err=%v", removed, err)
+	}
+}
+
+func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
+	s := &State{ActiveTab: TabHosts}
+	s.BeginAddMachine()
+	var added string
+	var copiedReach string
+	var ssh orcarpc.SSHTarget
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+			OnAddRemoteLink: func(link string) { added = link },
+			OnAddSSH:        func(target orcarpc.SSHTarget) { ssh = target },
+			OnCopyRemoteLink: func(_, reach string, rotate bool) {
+				if !rotate {
+					copiedReach = reach
+				}
+			},
+		})
+	}, 820, 880)
+	tester.Frame()
+	tester.Type("test-access-link")
+	if err := tester.Click("Add to list"); err != nil || added != "test-access-link" {
+		t.Fatalf("Add machine did not focus the input or submit it: added=%q err=%v", added, err)
+	}
+	if s.RemoteLinkDraft != added {
+		t.Fatal("draft was lost before the runtime confirmed success")
+	}
+	s.RemoteMachineAdded()
+	tester.Frame()
+	if tester.HasText("Add to list") {
+		t.Fatal("form remained open after success")
+	}
+	if err := tester.Click("Add machine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Connection method: Orca link"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("SSH configuration"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("buildbox")
+	if err := tester.Click("Save SSH configuration"); err != nil || ssh.Host != "buildbox" || ssh.Username != "root" {
+		t.Fatalf("SSH mode did not save the edited configuration: host=%q user=%q err=%v", ssh.Host, ssh.Username, err)
+	}
+	if err := tester.Click("Share this machine"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Network address: Automatic"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("LAN"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Copy link"); err != nil || copiedReach != "lan" {
+		t.Fatalf("Machines did not copy the local access link: %v", err)
+	}
+	if err := tester.Click("Share this machine"); err != nil || tester.HasText("Copy link") {
+		t.Fatalf("sharing controls did not collapse: %v", err)
+	}
+	if err := tester.Click("Runtime"); err != nil || tester.HasText("Share this computer") {
+		t.Fatalf("Runtime still shows the duplicate sharing panel: %v", err)
+	}
+}
+
+func TestMachinesInboundRevokeTargetsLocalGrantWhileRemoteIsSelected(t *testing.T) {
+	s := &State{ActiveTab: TabHosts, ActiveRemoteID: "outbound", InboundDevices: []orcarpc.SanitizedPairedDevice{
+		{DeviceID: "incoming", Name: "Other desktop", Scope: "runtime"},
+		{DeviceID: "phone", Name: "My phone", Scope: "mobile"},
+	}}
+	var revoked string
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+			OnInboundAccess: func(id string) { revoked = id },
+		})
+	}, 820, 620)
+	tester.Frame()
+	if !tester.HasText("Access to this computer") || tester.HasText("My phone") {
+		t.Fatal("the Machines page should show local runtime grants, not mobile pairings")
+	}
+	for _, action := range []string{"Cancel", "Revoke access"} {
+		if err := tester.Click("Revoke access for Other desktop"); err != nil {
+			t.Fatal(err)
+		}
+		if err := tester.Click(action); err != nil {
+			t.Fatal(err)
+		}
+		if action == "Cancel" && revoked != "" {
+			t.Fatal("cancel revoked the grant")
+		}
+	}
+	if revoked != "incoming" || s.ActiveRemoteID != "outbound" {
+		t.Fatalf("revoked %q with active runtime %q", revoked, s.ActiveRemoteID)
+	}
+}
+
+func TestMachinesRemoveConfirmsSavedLinkScope(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		s := &State{ActiveTab: TabHosts, SavedRemotes: []orcarpc.SavedRemoteSummary{{ID: "studio", Name: "Studio"}}}
+		var removed string
+		tester := ui.NewTester(func(c *ui.Context) {
+			Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+				SharedRemoteCatalog: shared, OnRemoveRemote: func(id string) { removed = id },
+			})
+		}, 820, 620)
+		if err := tester.Click("Remove machine Studio"); err != nil {
+			t.Fatal(err)
+		}
+		copy := "This removes the saved link from GOrca only. Access on the remote machine is not revoked."
+		if shared {
+			copy = "This removes the saved link from both GOrca and Orca Desktop for this shared profile. If it is the default host in Orca Desktop, change that setting first. Access on the remote machine is not revoked."
+		}
+		if !tester.HasText(copy) || removed != "" {
+			t.Fatal("confirmation did not disclose the affected apps before removing")
+		}
+		if err := tester.Click("Remove machine"); err != nil || removed != "studio" {
+			t.Fatalf("removed %q: %v", removed, err)
+		}
+	}
+}
+
+func TestSettingsSearchOpensRelevantPageWithoutChangingSettings(t *testing.T) {
+	s := NewState()
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{}, theme.Light, Callbacks{})
+	}, 700, 540)
+	if err := tester.Click("Search Settings"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("not-a-setting")
+	if !tester.HasText("No matching settings") || !tester.HasText("Color mode") {
+		t.Fatalf("empty search should leave the current page intact: %v", tester.Texts())
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Type("SSH")
+	if err := tester.Click("Machines"); err != nil || !tester.HasText("No remote machines") {
+		t.Fatalf("SSH search should lead to Machines: %v", err)
+	}
+	if err := tester.Click("Search Settings"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("helper update")
+	tester.Key(0, ui.KeyEnter)
+	if !tester.HasText("Runtime Helpers") || s.ThemeMode != theme.ModeDark {
+		t.Fatalf("Enter should open Runtime without modifying preferences: %v", tester.Texts())
 	}
 }

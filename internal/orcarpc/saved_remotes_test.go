@@ -110,3 +110,24 @@ func TestSavedRemoteDoesNotOpenManagedPreferredEndpoint(t *testing.T) {
 		t.Fatal("attempted a direct connection from a managed link")
 	}
 }
+
+func TestRemoveSavedRemotePreservesOtherRecords(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "orca-environments.json")
+	studio := `{"id":"studio","name":"Studio","createdAt":1,"preferredEndpointId":"main","endpoints":[{"id":"main","kind":"websocket","endpoint":"ws://studio.invalid","deviceToken":"test-fixture","publicKeyB64":"` + base64.StdEncoding.EncodeToString(make([]byte, 32)) + `"}]}`
+	other := strings.Replace(studio, `"id":"studio"`, `"id":"other"`, 1)
+	registry := `{"version":1,"futureField":42,"environments":[` + studio + `,` + other + `]}`
+	if err := os.WriteFile(path, []byte(registry), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := orcarpc.RemoveSavedRemote(root, "studio"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(raw, []byte(other)) || !bytes.Contains(raw, []byte(`"futureField":42`)) || bytes.Contains(raw, []byte(`"id":"studio"`)) {
+		t.Fatalf("removal modified the wrong entries: %v", err)
+	}
+	if err := orcarpc.RemoveSavedRemote(root, "studio"); err == nil {
+		t.Fatal("removing an unknown ID reported success")
+	}
+}

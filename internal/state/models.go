@@ -77,6 +77,7 @@ type Worktree struct {
 
 type AgentItem struct {
 	ID             string
+	MachineID      string
 	Name           string
 	Provider       string
 	Role           string

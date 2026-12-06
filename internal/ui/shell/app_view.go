@@ -42,21 +42,24 @@ const (
 
 // App owns Gorca's pure-MyGo desktop state and wires every surface to internal/state and internal/orcarpc.
 type App struct {
-	Store              *state.Store
-	Supervisor         *orcad.Supervisor
-	Layout             *splittree.Layout
-	LayoutPath         string
-	BaseLayoutPath     string
-	Invalidate         func()
-	OpenSafeURL        func(url string)
-	CopyText           func(text string)
-	BrowseFolder       func() (string, error)
-	OnSwitchRemote     func(id string)
-	ListRemoteServers  func(context.Context) ([]orcarpc.SavedRemoteSummary, error)
-	AddRemoteServer    func(context.Context, string) error
-	CreateRemoteLink   func(context.Context, string, string, bool) (string, error)
-	LoadMachineCatalog func(context.Context, string) (sidebar.MachineCatalog, error)
-	OnActivateMachine  func(machineID, spaceID string, project *state.Project)
+	Store               *state.Store
+	Supervisor          *orcad.Supervisor
+	Layout              *splittree.Layout
+	LayoutPath          string
+	BaseLayoutPath      string
+	Invalidate          func()
+	OpenSafeURL         func(url string)
+	CopyText            func(text string)
+	BrowseFolder        func() (string, error)
+	OnSwitchRemote      func(id string)
+	ListRemoteServers   func(context.Context) ([]orcarpc.SavedRemoteSummary, error)
+	AddRemoteServer     func(context.Context, string) error
+	RemoveRemoteServer  func(string) error
+	SharedRemoteCatalog bool
+	CreateRemoteLink    func(context.Context, string, string, bool) (string, error)
+	LocalMachineAccess  func(context.Context, string) ([]orcarpc.SanitizedPairedDevice, error)
+	LoadMachineCatalog  func(context.Context, string) (sidebar.MachineCatalog, error)
+	OnActivateMachine   func(machineID, spaceID string, project *state.Project, after func())
 
 	mu                 sync.RWMutex
 	agentRefreshMu     sync.Mutex
@@ -76,6 +79,11 @@ type App struct {
 
 	catalogRefreshMu    sync.Mutex
 	catalogEventRefresh struct {
+		running bool
+		pending *orcarpc.Client
+	}
+	tabEventRefresh   map[tabEventRefreshKey]bool // in flight; value marks a trailing refresh
+	agentEventRefresh struct {
 		running bool
 		pending *orcarpc.Client
 	}
@@ -634,7 +642,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnOpenMachineProject: a.openMachineProject,
 		OnConnectMachine: func(id string) {
 			if a.OnActivateMachine != nil {
-				a.OnActivateMachine(id, "", nil)
+				a.OnActivateMachine(id, "", nil, nil)
 			}
 		},
 		OnCreateSpace: func(repoID, name, baseBranch string, gitWorktree bool) {
@@ -658,47 +666,17 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				}
 			}()
 		},
-		OnJumpToAgent: func(ag *state.AgentItem) {
-			if ag.WorktreeID != "" {
-				a.activateWorktree(ag.WorktreeID)
-			}
-			if ag.TerminalHandle != "" {
-				a.Layout.OpenOrFocusTab(splittree.Tab{
-					Kind:           splittree.TabTerminal,
-					Title:          ag.Name,
-					WorktreeID:     ag.WorktreeID,
-					TerminalHandle: ag.TerminalHandle,
-					Urgency:        ag.RolledUrgency,
-				}, func(t splittree.Tab) bool {
-					return t.Kind == splittree.TabTerminal && t.TerminalHandle == ag.TerminalHandle
-				})
-				if a.TermManager != nil && a.TermManager.Attach != nil {
-					a.TermManager.Attach(context.Background(), ag.TerminalHandle, ag.WorktreeID)
-				}
-			} else if ag.SessionID != "" {
-				a.openChatTab(ag.WorktreeID, ag.SessionID, 1, ag.Provider, ag.Name)
-			}
-		},
+		OnJumpToAgent: a.jumpToAgent,
 		OnToggleCollapse: func() {
 			a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
 			a.persistLayoutAsync()
 		},
 		OnSplitChanged: a.persistLayoutAsync,
-		OnCycleHostFilter: func() {
-			order := []string{"", "local", "ssh", "wsl"}
-			next := ""
-			for i, k := range order {
-				if k == snap.HostFilter {
-					next = order[(i+1)%len(order)]
-					break
-				}
-			}
-			a.Store.Enqueue(state.Event{Kind: state.EventHostFilterSet, HostFilter: next})
-		},
 		OnOpenPairing: func() {
 			a.openPairing()
 		},
 		OnOpenSettings: a.openSettingsWindow,
+		OnOpenMachines: a.openMachinesSettings,
 	}
 }
 
@@ -748,6 +726,10 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			leaf.ActiveTab = idx
 			a.Layout.FocusedPaneID = paneID
 			tab := leaf.Tabs[idx]
+			if tab.Kind == splittree.TabTerminal && tab.TerminalHandle == "" && tab.RemoteTabID != "" {
+				a.wakeSessionTabAsync(tab)
+				return
+			}
 			a.activateTabContentAsync(tab)
 			if tab.RemoteTabID != "" && tab.WorktreeID != "" {
 				if cl := a.Client(); cl != nil {
@@ -874,16 +856,22 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 							return false
 						},
 					)
-				} else if tab.RemoteTabID != "" && tab.WorktreeID != "" && a.TermManager != nil && a.TermManager.Render != nil {
-					a.wakeSessionTabAsync(tab)
-					wtID := tab.WorktreeID
-					paneID := leaf.PaneID
-					a.TermManager.Render(c, "", p,
-						func() { a.wakeSessionTabAsync(tab) },
-						func() { a.createTerminalTabAsync(paneID, wtID) },
-						nil,
-						nil,
-					)
+				} else if tab.RemoteTabID != "" && tab.WorktreeID != "" {
+					a.mu.RLock()
+					restoring := a.wakingTabs[terminalWakeKey(tab)]
+					a.mu.RUnlock()
+					ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						ui.Column(c).Width(380).Gap(10).Children(func() {
+							ui.Text(c, "This terminal is not running.").FontSize(theme.FontBase).TextColor(p.TextMuted)
+							if restoring {
+								ui.Text(c, "Restoring terminal…").FontSize(theme.FontBase).TextColor(p.TextSecondary)
+							} else if a.Client() == nil {
+								ui.Text(c, "Reconnect to the host to restore this terminal.").FontSize(theme.FontBase).TextColor(p.TextSecondary)
+							} else if welcomeActionRow(c, icons.Terminal, "Restore Terminal", "Ask the host to restore this terminal tab", "", true, p) {
+								a.wakeSessionTabAsync(tab)
+							}
+						})
+					})
 				} else {
 					a.renderWelcomeWorkbench(c, snap, leaf.PaneID, p)
 				}
@@ -1563,37 +1551,11 @@ func (a *App) refreshAgentsList(ctx context.Context, cl *orcarpc.Client, fetchHo
 			a.setLocalHookTitles(titles)
 		}
 	}
-	if procs, err := cl.WorktreePS(ctx, ""); err == nil {
-		agents := make([]state.AgentItem, 0, len(procs))
-		for _, pr := range procs {
-			ts := pr.UpdatedAt
-			if ts == 0 {
-				ts = pr.StateStartedAt
-			}
-			var updatedAt time.Time
-			if ts > 0 {
-				updatedAt = time.UnixMilli(ts)
-			}
-			agents = append(agents, state.AgentItem{
-				ID:             pr.ID,
-				Name:           pr.Name,
-				Provider:       pr.Agent,
-				Role:           pr.Role,
-				WorktreeID:     pr.WorktreeID,
-				WorktreeName:   pr.WorktreeName,
-				HostKind:       pr.HostKind,
-				TerminalHandle: pr.TerminalHandle,
-				SessionID:      pr.SessionID,
-				ParentID:       pr.ParentID,
-				Status:         pr.Status,
-				Summary:        pr.Summary,
-				Urgency:        state.ParseUrgency(pr.Status),
-				UpdatedAt:      updatedAt,
-			})
-		}
-		if a.Client() == cl {
-			a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: agents})
-		}
+	a.mu.RLock()
+	machineID := a.activeMachineID
+	a.mu.RUnlock()
+	if agents, err := readMachineAgents(ctx, cl, machineID); err == nil && a.Client() == cl {
+		a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: agents})
 	}
 }
 
@@ -2247,35 +2209,20 @@ func (a *App) gitCommit(wtID, msg string) {
 	}
 }
 
-func (a *App) addSSHTarget(t orcarpc.SSHTarget) {
-	if cl := a.Client(); cl != nil {
-		if _, err := cl.SSHAddTarget(context.Background(), t); err != nil {
-			a.PostToast("Add SSH target failed: " + err.Error())
-			return
-		}
-		a.refreshSettingsHosts(cl)
+func (a *App) addSSHTarget(cl *orcarpc.Client, t orcarpc.SSHTarget) {
+	if _, err := cl.SSHAddTarget(context.Background(), t); err != nil {
+		a.PostToast("Could not save SSH configuration: " + err.Error())
+		return
 	}
+	a.refreshSettingsHosts(cl)
 }
 
-func (a *App) removeSSHTarget(id string) {
-	if cl := a.Client(); cl != nil {
-		if err := cl.SSHRemoveTarget(context.Background(), id); err != nil {
-			a.PostToast("Remove SSH target failed: " + err.Error())
-			return
-		}
-		a.refreshSettingsHosts(cl)
+func (a *App) removeSSHTarget(cl *orcarpc.Client, id string) {
+	if err := cl.SSHRemoveTarget(context.Background(), id); err != nil {
+		a.PostToast("Could not remove SSH configuration: " + err.Error())
+		return
 	}
-}
-
-func (a *App) connectSSHTarget(id string) {
-	if cl := a.Client(); cl != nil {
-		if err := cl.SSHConnect(context.Background(), id); err != nil {
-			a.PostToast("SSH connect failed: " + err.Error())
-		} else {
-			a.PostToast("SSH connected")
-			a.refreshSettingsHosts(cl)
-		}
-	}
+	a.refreshSettingsHosts(cl)
 }
 
 func (a *App) openPairing() {

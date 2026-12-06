@@ -16,7 +16,9 @@ import (
 type flatAgentRow struct {
 	isHeader  bool
 	header    string
+	headerKey string
 	headerUrg state.Urgency
+	count     int
 	colorIdx  int
 	agent     *state.AgentItem
 	depth     int
@@ -37,8 +39,15 @@ func urgencySectionTitle(u state.Urgency) string {
 	}
 }
 
-func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFilter string, showIdle bool, sortMode string) (rows []flatAgentRow, blockedCount, idleCount int) {
-	var filtered []*state.AgentItem
+func agentMachineKey(machineID, id string) string {
+	if machineID == "" {
+		return id
+	}
+	return machineID + "\x00" + id
+}
+
+func buildAgentRows(roots []*state.AgentItem, collapsed, pinnedAgents map[string]bool, hostFilter string, showIdle bool, sortMode string) (rows []flatAgentRow, blockedCount, idleCount int) {
+	var filtered, pinned []*state.AgentItem
 	for _, a := range roots {
 		if hostFilter != "" && a.HostKind != "" && a.HostKind != hostFilter {
 			continue
@@ -52,6 +61,10 @@ func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFil
 				continue
 			}
 		}
+		if pinnedAgents[agentMachineKey(a.MachineID, a.ID)] {
+			pinned = append(pinned, a)
+			continue
+		}
 		filtered = append(filtered, a)
 	}
 
@@ -62,7 +75,7 @@ func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFil
 				continue
 			}
 			hasKids := len(a.Children) > 0
-			expanded := !collapsed[a.ID]
+			expanded := !collapsed[agentMachineKey(a.MachineID, a.ID)]
 			rows = append(rows, flatAgentRow{
 				agent:    a,
 				depth:    depth,
@@ -73,6 +86,10 @@ func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFil
 				appendTree(a.Children, depth+1)
 			}
 		}
+	}
+	if len(pinned) > 0 {
+		rows = append(rows, flatAgentRow{isHeader: true, header: "Pinned", headerKey: "\x00pinned"})
+		appendTree(pinned, 0)
 	}
 
 	if sortMode == "grouped" {
@@ -93,6 +110,7 @@ func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFil
 			if k == "" {
 				k = "_other"
 			}
+			k = agentMachineKey(a.MachineID, k)
 			g, ok := bySpace[k]
 			if !ok {
 				lbl := a.WorktreeName
@@ -124,6 +142,7 @@ func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFil
 			rows = append(rows, flatAgentRow{
 				isHeader:  true,
 				header:    fmt.Sprintf("%s · %d", g.label, len(g.items)),
+				headerKey: g.key,
 				headerUrg: g.maxUrg,
 				colorIdx:  idx,
 			})
@@ -134,6 +153,7 @@ func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFil
 
 	// Priority mode: group into calm section headers (Needs you, Done, Working, Idle)
 	var lastUrg state.Urgency = -1
+	headerIndex := 0
 	for _, a := range filtered {
 		if a.RolledUrgency != lastUrg {
 			lastUrg = a.RolledUrgency
@@ -142,7 +162,9 @@ func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFil
 				header:    urgencySectionTitle(a.RolledUrgency),
 				headerUrg: a.RolledUrgency,
 			})
+			headerIndex = len(rows) - 1
 		}
+		rows[headerIndex].count++
 		appendTree([]*state.AgentItem{a}, 0)
 	}
 	return rows, blockedCount, idleCount
@@ -150,7 +172,7 @@ func buildAgentRows(roots []*state.AgentItem, collapsed map[string]bool, hostFil
 
 // flattenAgents is kept for backwards compatibility with unit tests.
 func flattenAgents(roots []*state.AgentItem, collapsed map[string]bool, hostFilter string, showIdle bool) (rows []flatAgentRow, blockedCount, idleCount int) {
-	all, blocked, idle := buildAgentRows(roots, collapsed, hostFilter, showIdle, "priority")
+	all, blocked, idle := buildAgentRows(roots, collapsed, nil, hostFilter, showIdle, "priority")
 	for _, r := range all {
 		if !r.isHeader {
 			rows = append(rows, r)
@@ -161,23 +183,44 @@ func flattenAgents(roots []*state.AgentItem, collapsed map[string]bool, hostFilt
 
 func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {
 	p := cb.Palette
-	rows, blockedCount, idleCount := buildAgentRows(snap.Agents, s.CollapsedParents, snap.HostFilter, s.ShowIdleAgents, s.AgentSortMode)
+	var activeMachineID string
+	for _, machine := range cb.Machines {
+		if machine.Active {
+			activeMachineID = machine.ID
+			break
+		}
+	}
+	byPriority := s.AgentSortMode != "grouped"
+	rows, blockedCount, idleCount := buildAgentRows(snap.Agents, s.CollapsedParents, s.pinnedAgents, snap.HostFilter, byPriority || s.ShowIdleAgents, s.AgentSortMode)
 	totalAgents := 0
 	for _, r := range rows {
 		if !r.isHeader {
 			totalAgents++
 		}
 	}
+	if byPriority {
+		visible := rows[:0]
+		folded := false
+		for _, row := range rows {
+			if row.isHeader {
+				folded = row.headerKey == "" && s.collapsedStatuses[row.headerUrg]
+			}
+			if row.isHeader || !folded {
+				visible = append(visible, row)
+			}
+		}
+		rows = visible
+	}
 
 	ui.Column(c).Fill().MinHeight(0).Background(p.BgSidebar).Children(func() {
 		theme.HDivider(c, p.BorderSubtle)
 		uikit.SectionHeader(c, "Agents", totalAgents, p, func() {
-			if blockedCount > 0 {
+			if !byPriority && blockedCount > 0 {
 				uikit.Tag(c, fmt.Sprintf("%d waiting", blockedCount), p, uikit.TagProps{
 					Tone:    uikit.ToneDanger,
 					Tabular: true,
 				})
-			} else if idleCount > 0 {
+			} else if !byPriority && idleCount > 0 {
 				chev := icons.ChevronDown
 				if !s.ShowIdleAgents {
 					chev = icons.ChevronRight
@@ -229,9 +272,12 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 
 		s.AgentsList.Key = func(i int) any {
 			if rows[i].isHeader {
+				if rows[i].headerKey != "" {
+					return "space-agents:" + rows[i].headerKey
+				}
 				return "hdr:" + rows[i].header
 			}
-			return rows[i].agent.ID
+			return agentMachineKey(rows[i].agent.MachineID, rows[i].agent.ID)
 		}
 		s.AgentsList.KeepOffset = true
 
@@ -241,6 +287,35 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 				hdrCol := p.TextMuted
 				if s.AgentSortMode != "grouped" && row.headerUrg == state.UrgencyBlocked {
 					hdrCol = p.UrgencyBlocked
+				}
+				if byPriority && row.headerKey == "" {
+					folded := s.collapsedStatuses[row.headerUrg]
+					chevron := icons.ChevronDown
+					if folded {
+						chevron = icons.ChevronRight
+					}
+					btn := ui.ButtonBase(c).FillWidth().PaddingLeft(12).PaddingRight(16).Height(theme.ControlSM).
+						Radius(theme.RadiusSM).Label(row.header).Cursor(ui.CursorPointer)
+					if btn.Hovered() || btn.Focused() {
+						btn.Background(p.BgHover)
+					}
+					btn.Children(func() {
+						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, row.header).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(hdrCol)
+							ui.Text(c, fmt.Sprint(row.count)).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted)
+							ui.Box(c).Grow(1)
+							ui.Row(c).Size(16, 16).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+								ui.Icon(c, chevron).Size(11, 11).TextColor(p.TextMuted)
+							})
+						})
+					})
+					if btn.Clicked() {
+						if s.collapsedStatuses == nil {
+							s.collapsedStatuses = make(map[state.Urgency]bool)
+						}
+						s.collapsedStatuses[row.headerUrg] = !folded
+					}
+					return
 				}
 				ui.Row(c).FillWidth().PaddingLeft(14).PaddingRight(10).PaddingTop(7).PaddingBottom(3).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, row.header).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
@@ -252,7 +327,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			a := row.agent
 			indent := float32(8 + row.depth*14)
 			title := cleanAgentTitle(a.Name)
-			if a.TerminalHandle != "" && cb.TerminalTitle != nil {
+			if a.MachineID == activeMachineID && a.TerminalHandle != "" && cb.TerminalTitle != nil {
 				if paneTitle := cleanAgentTitle(cb.TerminalTitle(a.TerminalHandle)); paneTitle != "" {
 					title = paneTitle
 				}
@@ -264,10 +339,24 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 				title = a.ID
 			}
 
-			toggledFold := false
+			key := agentMachineKey(a.MachineID, a.ID)
+			pinAllowed := row.depth == 0
+			pinned := s.pinnedAgents[key]
+			actionClicked := false
+			sub := a.WorktreeName
+			if summary := cleanAgentTitle(a.Summary); summary != "" {
+				if sub != "" {
+					sub += " · "
+				}
+				sub += summary
+			}
+			description := urgencySectionTitle(a.RolledUrgency)
+			if sub != "" {
+				description += " · " + sub
+			}
 			ui.Row(c).FillWidth().PaddingLeft(indent).PaddingRight(8).PaddingY(1).Children(func() {
-				btn := ui.ButtonBase(c).FillWidth().PaddingX(8).PaddingY(6).Radius(theme.RadiusMD).
-					Label(title).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+				btn := ui.ButtonBase(c).FillWidth().Height(theme.ControlMD).PaddingX(8).Radius(theme.RadiusMD).
+					Label(title).Description(description).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 				if btn.Hovered() || btn.Focused() {
 					btn.Background(p.BgHover)
 				}
@@ -284,8 +373,8 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 								GlyphSize: 11,
 								Title:     "Toggle sub-agents",
 							}).Clicked() {
-								toggledFold = true
-								s.CollapsedParents[a.ID] = !s.CollapsedParents[a.ID]
+								actionClicked = true
+								s.CollapsedParents[key] = !s.CollapsedParents[key]
 							}
 						} else if row.depth > 0 {
 							// Crisp Herdr tree connector elbow instead of raw Unicode box-drawing glyph
@@ -299,36 +388,50 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						}
 						icons.RenderAgent(c, a.Provider, 15, iconCol)
 
-						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+						ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Clip().Children(func() {
 							nameCol := p.TextPrimary
 							if a.RolledUrgency == state.UrgencyIdle {
 								nameCol = p.TextSecondary
 							}
-							ui.Text(c, title).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).
-								TextColor(nameCol).SingleLine().Ellipsis("…")
-
-							sub := a.WorktreeName
-							if cleanedSummary := cleanAgentTitle(a.Summary); cleanedSummary != "" {
-								if sub != "" {
-									sub += " · " + cleanedSummary
-								} else {
-									sub = cleanedSummary
-								}
-							}
+							name := ui.Text(c, title).FontSize(theme.FontSM).TextColor(nameCol).
+								MinWidth(0).SingleLine().Ellipsis("…")
 							if sub != "" {
-								ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).
-									SingleLine().Ellipsis("…")
+								name.MaxWidthPercent(72).Shrink(0)
+								ui.Text(c, "· "+sub).FontSize(theme.FontXS).TextColor(p.TextMuted).
+									Grow(1).Basis(0).MinWidth(0).SingleLine().Ellipsis("…")
 							}
 						})
 
-						if age := formatElapsed(a.UpdatedAt); age != "" {
-							ui.Text(c, age).FontSize(10.5).FontFeatures("tnum").TextColor(p.TextMuted).Shrink(0).SingleLine()
-						}
-						uikit.AgentStatus(c, a.RolledUrgency, s.AgentSortMode == "priority" && row.depth > 0, p)
+						ui.Row(c).Size(24, 24).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+							if pinAllowed && (pinned || btn.Hovered() || btn.Focused()) {
+								action := "Pin " + title
+								if pinned {
+									action = "Unpin " + title
+								}
+								if uikit.ActionIcon(c, icons.Pin, p, uikit.ActionIconProps{
+									BoxSize: 24, GlyphSize: 12, Title: action, Active: pinned,
+								}).Clicked() {
+									actionClicked = true
+									if pinned {
+										delete(s.pinnedAgents, key)
+									} else {
+										if s.pinnedAgents == nil {
+											s.pinnedAgents = make(map[string]bool)
+										}
+										s.pinnedAgents[key] = true
+									}
+								}
+							} else if age := formatElapsed(a.UpdatedAt); age != "" {
+								ui.Text(c, age).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
+							}
+						})
+						ui.Row(c).Size(16, 16).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+							uikit.AgentStatus(c, a.RolledUrgency, true, p)
+						})
 					})
 				})
 
-				if btn.Clicked() && !toggledFold && cb.OnJumpToAgent != nil {
+				if btn.Clicked() && !actionClicked && cb.OnJumpToAgent != nil {
 					cb.OnJumpToAgent(a)
 				}
 			})
