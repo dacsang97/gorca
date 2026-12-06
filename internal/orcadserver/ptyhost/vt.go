@@ -23,13 +23,16 @@ type vtCell struct {
 }
 
 type vtGrid struct {
-	cols        int
-	rows        int
-	cells       [][]vtCell
-	curRow      int
-	curCol      int
-	savedRow    int
-	savedCol    int
+	cols     int
+	rows     int
+	cells    [][]vtCell
+	curRow   int
+	curCol   int
+	savedRow int
+	savedCol int
+	// savedSGR is the pen DECSC saved with the cursor: DECRC restores both,
+	// so text a program writes after restoring is drawn in the saved style.
+	savedSGR    string
 	scrollTop   int
 	scrollBot   int
 	pendingWrap bool
@@ -291,6 +294,22 @@ func (v *vtState) FeedWithMeta(chunk []byte) (seq uint64, titleChanged bool, sta
 	return v.seq, v.lastTitle != prevTitle, v.lastAgentStatus != prevStatus, v.lastTitle, v.lastAgentStatus
 }
 
+// saveCursor is DECSC: the cursor's place and its pen.
+func (v *vtState) saveCursor(g *vtGrid) {
+	g.savedRow, g.savedCol, g.savedSGR = g.curRow, g.curCol, v.curSGR
+}
+
+// restoreCursor is DECRC: the saved place and pen, as a real terminal
+// restores them. Keeping the current pen instead paints the text written
+// after the restore in whatever style was active, such as a selected
+// item's inverse highlight, until the next full redraw.
+func (v *vtState) restoreCursor(g *vtGrid) {
+	g.curRow = max(0, min(g.rows-1, g.savedRow))
+	g.curCol = max(0, min(g.cols-1, g.savedCol))
+	g.pendingWrap = false
+	v.curSGR = g.savedSGR
+}
+
 func (v *vtState) activeGrid() *vtGrid {
 	if v.altScreen {
 		return v.alt
@@ -439,15 +458,11 @@ func (v *vtState) feedEscapeByte(b byte) {
 			// 2-byte intermediate escape (e.g. ESC ( B); wait one more byte via mode 7.
 			v.escMode = 7
 		case '7':
-			g := v.activeGrid()
-			g.savedRow, g.savedCol = g.curRow, g.curCol
+			v.saveCursor(v.activeGrid())
 			v.escMode = 0
 			v.escBuf = v.escBuf[:0]
 		case '8':
-			g := v.activeGrid()
-			g.curRow = max(0, min(g.rows-1, g.savedRow))
-			g.curCol = max(0, min(g.cols-1, g.savedCol))
-			g.pendingWrap = false
+			v.restoreCursor(v.activeGrid())
 			v.escMode = 0
 			v.escBuf = v.escBuf[:0]
 		case 'D':
@@ -614,16 +629,14 @@ func (v *vtState) handleCSI(params string, final byte) {
 			case 47, 1047, 1049:
 				if enable && !v.altScreen {
 					if mode == 1049 {
-						v.primary.savedRow, v.primary.savedCol = v.primary.curRow, v.primary.curCol
+						v.saveCursor(v.primary)
 					}
 					v.alt = newVTGrid(v.cols, v.rows)
 					v.altScreen = true
 				} else if !enable && v.altScreen {
 					v.altScreen = false
 					if mode == 1049 {
-						v.primary.curRow = max(0, min(v.primary.rows-1, v.primary.savedRow))
-						v.primary.curCol = max(0, min(v.primary.cols-1, v.primary.savedCol))
-						v.primary.pendingWrap = false
+						v.restoreCursor(v.primary)
 					}
 				}
 			}
@@ -635,6 +648,14 @@ func (v *vtState) handleCSI(params string, final byte) {
 	}
 
 	switch final {
+	case 's':
+		// SCOSC; with parameters it is DECSLRM, which the grid does not model.
+		if len(nums) == 0 {
+			v.saveCursor(g)
+		}
+	case 'u':
+		// SCORC (kitty keyboard `CSI > u` and friends returned above).
+		v.restoreCursor(g)
 	case 'A':
 		g.pendingWrap = false
 		g.curRow = max(0, g.curRow-csiParam(nums, 0, 1))
@@ -665,12 +686,6 @@ func (v *vtState) handleCSI(params string, final byte) {
 		g.pendingWrap = false
 		g.curRow = max(0, min(g.rows-1, csiParam(nums, 0, 1)-1))
 		g.curCol = max(0, min(g.cols-1, csiParam(nums, 1, 1)-1))
-	case 's':
-		g.savedRow, g.savedCol = g.curRow, g.curCol
-	case 'u':
-		g.curRow = max(0, min(g.rows-1, g.savedRow))
-		g.curCol = max(0, min(g.cols-1, g.savedCol))
-		g.pendingWrap = false
 	case 'J':
 		mode := 0
 		if len(nums) > 0 {
