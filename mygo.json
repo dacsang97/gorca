@@ -1,7 +1,7 @@
 {
   "name": "GOrca",
   "slug": "gorca",
-  "identifier": "dev.gorca.desktop",
+  "identifier": "io.gnas.gorca",
   "version": "0.1.0",
   "copyright": "Copyright © 2026 GOrca",
   "publisher": "GOrca",

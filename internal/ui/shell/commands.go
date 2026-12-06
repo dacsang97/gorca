@@ -2,11 +2,16 @@ package shell
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
 )
+
+// Enabled probes the installation directory; don't repeat it on palette redraws.
+var appUpdatesEnabled = sync.OnceValue(mygo.Updater.Enabled)
 
 func buildCommandPaletteItems(snap state.Snapshot) []command.Item {
 	items := []command.Item{
@@ -90,6 +95,12 @@ func buildCommandPaletteItems(snap state.Snapshot) []command.Item {
 			Keywords: "preferences theme ssh wsl runtime",
 			Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyComma},
 		},
+	}
+	if appUpdatesEnabled() {
+		items = append(items, command.Item{
+			ID: "updates.check", Title: "Check for App Updates…",
+			Detail: "Check for a new version of GOrca", Keywords: "upgrade software release version",
+		})
 	}
 
 	for _, wt := range snap.Worktrees {

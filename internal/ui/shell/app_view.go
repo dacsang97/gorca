@@ -28,6 +28,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
 )
@@ -1387,6 +1388,8 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 		a.openPairing()
 	case id == "settings.open":
 		a.openSettingsWindow()
+	case id == "updates.check":
+		updater.CheckForUpdates()
 	case strings.HasPrefix(id, "wt:"):
 		a.activateWorktree(strings.TrimPrefix(id, "wt:"))
 	}

@@ -14,7 +14,8 @@ go run ./scripts/stage-native-orcad.go -target darwin-arm64
 echo "==> Building GOrca macOS ARM (.app + .dmg) with CGO_ENABLED=0 and -tags mygo_noinspector (WebView enabled)"
 export CGO_ENABLED=0
 export GOFLAGS="-tags=mygo_noinspector"
-mygo_args=(tool mygo build -platform darwin/arm64 -sign "$SIGN_ID" -skip-notarize)
+mygo_args=(tool mygo build -platform darwin/arm64 -sign "$SIGN_ID")
+if [[ "$SIGN_ID" == "-" ]]; then mygo_args+=(-skip-notarize); fi
 if [[ -n "$OUT_DIR" ]]; then mygo_args+=(-o "$OUT_DIR"); fi
 go "${mygo_args[@]}"
 

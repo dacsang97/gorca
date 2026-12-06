@@ -27,6 +27,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/terminalpane"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo"
+	updaternative "github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -38,6 +39,7 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
+	mygo.Use(updaternative.Plugin)
 
 	var (
 		winMu sync.Mutex
