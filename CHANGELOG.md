@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/dacsang97/gorca/compare/v0.2.0...v0.2.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* recover first-run Orca import and expose app updates ([#18](https://github.com/dacsang97/gorca/issues/18)) ([fd290bd](https://github.com/dacsang97/gorca/commit/fd290bdefa82ed5c2541db0e15c1e5fd8354f619))
+
 ## [0.2.0](https://github.com/dacsang97/gorca/compare/v0.1.0...v0.2.0) (2026-12-06)
 
 
