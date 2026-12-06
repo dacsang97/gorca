@@ -1,0 +1,198 @@
+name: Release Desktop
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing desktop draft tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gorca-desktop-release
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+        with:
+          target-branch: main
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
+
+  prepare:
+    needs: release-please
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/main' &&
+      ((needs.release-please.result == 'success' && needs.release-please.outputs.tag != '') || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve the current stable tag on main
+        id: tag
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || needs.release-please.outputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          version=${TAG#v}
+          sha=$(git rev-parse --verify "refs/tags/${TAG}^{commit}")
+          git merge-base --is-ancestor "$sha" HEAD
+          [[ $(jq -er '.version' mygo.json) == "$version" ]]
+          [[ $(git show "${sha}:mygo.json" | jq -er '.version') == "$version" ]]
+          printf 'sha=%s\ntag=%s\nversion=%s\n' "$sha" "$TAG" "$version" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    environment: desktop-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: darwin-arm64, runner: macos-26 }
+          - { target: windows-amd64, runner: windows-latest }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Import macOS signing and notarization credentials
+        if: matrix.target == 'darwin-arm64'
+        shell: bash
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ vars.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ vars.APPLE_API_ISSUER }}
+        run: |
+          set -euo pipefail
+          : "${MACOS_CERTIFICATE:?}" "${MACOS_CERTIFICATE_PASSWORD:?}" "${APPLE_API_KEY_P8:?}" "${APPLE_API_KEY_ID:?}" "${APPLE_API_ISSUER:?}"
+          umask 077
+          keychain="$RUNNER_TEMP/gorca-signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          printf '::add-mask::%s\n' "$password"
+          cert="$RUNNER_TEMP/gorca-signing.p12"
+          key="$RUNNER_TEMP/gorca-notary.p8"
+          trap 'rm -f "$cert" "$key"' EXIT
+          printf '%s' "$MACOS_CERTIFICATE" | base64 --decode > "$cert"
+          printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
+          security create-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          security unlock-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security import "$cert" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+          xcrun notarytool store-credentials gorca-release --keychain "$keychain" \
+            --key "$key" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER"
+          printf 'NOTARY_KEYCHAIN=%s\n' "$keychain" >> "$GITHUB_ENV"
+      - name: Configure signed desktop update feed
+        shell: bash
+        env:
+          DESKTOP_UPDATE_URL: ${{ vars.DESKTOP_UPDATE_URL }}
+          DESKTOP_UPDATE_PUBLIC_KEY: ${{ vars.DESKTOP_UPDATE_PUBLIC_KEY }}
+          TARGET: ${{ matrix.target }}
+          GORCA_MACOS_SIGN_ID: ${{ vars.GORCA_MACOS_SIGN_ID }}
+        run: bash scripts/release-feed.sh configure
+      - name: Package macOS ARM64
+        if: matrix.target == 'darwin-arm64'
+        shell: bash
+        env:
+          GORCA_MACOS_SIGN_ID: ${{ vars.GORCA_MACOS_SIGN_ID }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.DESKTOP_UPDATE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          : "${MYGO_UPDATER_PRIVATE_KEY:?}"
+          bash scripts/package-macos.sh
+          codesign --verify --deep --strict dist/darwin-arm64/GOrca.app
+          xcrun stapler validate dist/darwin-arm64/GOrca.app
+          xcrun stapler validate dist/darwin-arm64/*.dmg
+      - name: Package Windows x64
+        if: matrix.target == 'windows-amd64'
+        shell: pwsh
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.DESKTOP_UPDATE_PRIVATE_KEY }}
+        run: |
+          if (!$env:MYGO_UPDATER_PRIVATE_KEY) { throw 'DESKTOP_UPDATE_PRIVATE_KEY is required' }
+          ./scripts/package-windows.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          if-no-files-found: error
+          path: |
+            dist/${{ matrix.target }}/gorca-*.dmg
+            dist/${{ matrix.target }}/gorca-setup-*.exe
+            dist/${{ matrix.target }}/gorca-*.tar.gz
+            dist/${{ matrix.target }}/update-${{ matrix.target }}.json
+
+  publish:
+    needs: [prepare, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: desktop-release
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      DESKTOP_UPDATE_URL: ${{ vars.DESKTOP_UPDATE_URL }}
+      ASSET_PREFIX: ${{ github.run_id }}-${{ github.run_attempt }}-
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+      - name: Prepare both platform feeds and attach installers to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $(gh api "repos/$GITHUB_REPOSITORY/contents/mygo.json?ref=main" --jq .content | base64 --decode | jq -er '.version') == "$VERSION" ]]
+          [[ $(gh release view "$TAG" --json isDraft --jq .isDraft) == true ]]
+          bash scripts/release-feed.sh prepare
+          gh release upload "$TAG" artifacts/darwin-arm64/*.dmg artifacts/windows-amd64/*.exe --clobber
+      - name: Publish assets before advancing the update feed
+        env:
+          DESKTOP_STORAGE_ENDPOINT: ${{ secrets.DESKTOP_STORAGE_ENDPOINT }}
+          DESKTOP_STORAGE_BUCKET: ${{ vars.DESKTOP_STORAGE_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.DESKTOP_STORAGE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DESKTOP_STORAGE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: bash scripts/release-feed.sh publish
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --draft=false --verify-tag
