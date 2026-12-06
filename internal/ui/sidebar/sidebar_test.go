@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"fmt"
 	"runtime"
 	"testing"
 
@@ -205,7 +206,7 @@ func TestBuildAgentRowsPriorityAndGroupedBySpace(t *testing.T) {
 	})
 	snap := store.Drain()
 
-	// Priority mode: Needs you header -> a-wait -> Done header -> a-done -> Idle header -> a-idle
+	// Priority mode: Needs you header -> a-wait -> Done header -> a-done -> Idle header -> a-idle (no working agents here)
 	prioRows, blocked, idle := buildAgentRows(snap.Agents, nil, nil, "", true, "priority")
 	if blocked != 1 || idle != 1 || len(prioRows) != 6 {
 		t.Fatalf("expected 6 priority rows (3 headers + 3 agents), got %d (blocked=%d idle=%d)", len(prioRows), blocked, idle)
@@ -224,6 +225,44 @@ func TestBuildAgentRowsPriorityAndGroupedBySpace(t *testing.T) {
 	}
 	if !grpRows[2].isHeader || grpRows[2].header != "seller-ai · 2" {
 		t.Fatalf("expected seller-ai group second, got %+v", grpRows[2])
+	}
+}
+
+func TestPriorityPutsRunningAgentsAboveDone(t *testing.T) {
+	store := state.NewStore(nil)
+	store.Enqueue(state.Event{
+		Kind: state.EventAgentsReplaced,
+		Agents: []state.AgentItem{
+			{ID: "a-done", Name: "Finished", Status: "done"},
+			{ID: "a-idle", Name: "Idle", Status: "idle"},
+			{ID: "a-run", Name: "Running", Status: "working"},
+			{ID: "a-wait", Name: "Waiting", Status: "waiting"},
+			{ID: "a-parent", Name: "Coordinator", Status: "working"},
+			{ID: "a-kid", Name: "Helper", ParentID: "a-parent", Status: "done"},
+		},
+	})
+	snap := store.Drain()
+
+	rows, _, _ := buildAgentRows(snap.Agents, nil, nil, "", true, "priority")
+	var headers []string
+	section := map[string]string{}
+	current := ""
+	for _, r := range rows {
+		if r.isHeader {
+			headers = append(headers, r.header)
+			current = r.header
+			continue
+		}
+		section[r.agent.ID] = current
+	}
+	want := []string{"Needs you", "Working", "Done", "Idle"}
+	if fmt.Sprint(headers) != fmt.Sprint(want) {
+		t.Fatalf("section order = %v, want %v", headers, want)
+	}
+	for id, sec := range map[string]string{"a-wait": "Needs you", "a-run": "Working", "a-parent": "Working", "a-kid": "Working", "a-done": "Done", "a-idle": "Idle"} {
+		if section[id] != sec {
+			t.Fatalf("%s in section %q, want %q", id, section[id], sec)
+		}
 	}
 }
 
