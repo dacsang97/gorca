@@ -40,14 +40,18 @@ func main() {
 		fatalf("run from the gorca module root: %v", err)
 	}
 
-	// Remove previous helper bundles so restaging cannot ship old resources.
-	for _, name := range []string{"runtimes", "gorca-orcad-manifest.json", "orcad", "orcad-go"} {
+	// Do not install over the old Windows executable: existing sessions may still be using it.
+	bundleDir := "orcad"
+	if goos == "windows" {
+		bundleDir = "orcad-payload"
+	}
+	for _, name := range []string{"runtimes", "gorca-orcad-manifest.json", "orcad", "orcad-go", "orcad-payload"} {
 		path := filepath.Join(absDestRoot, name)
 		if err := os.RemoveAll(path); err != nil {
 			fatalf("purge %s: %v", path, err)
 		}
 	}
-	destOrcad := filepath.Join(absDestRoot, "orcad")
+	destOrcad := filepath.Join(absDestRoot, bundleDir)
 	if err := os.MkdirAll(destOrcad, 0o755); err != nil {
 		fatalf("mkdir %s: %v", destOrcad, err)
 	}

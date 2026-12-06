@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -100,6 +101,7 @@ func stageVerifiedNativeBundle(t *testing.T, resRoot string) orcad.NativeOrcadBu
 //  3. Pre-existing paired Desktop & Mobile clients reconnect immediately over E2EE v2 WITHOUT re-pairing,
 //     while source Orca's rotated identity cannot impersonate Gorca.
 //  4. Quitting MyGo UI (`Supervisor.Stop()`) leaves Go `orcad`, active Rust PTY shells, and paired Mobile/Desktop live!
+//     Replacing the packaged binary and reopening the UI leaves the runtime PID unchanged.
 //  5. Native profile-scoped `orca` CLI invoked inside the live shell PTY talks to Go `orcad`, and process-tree audit
 //     confirms zero `node`/`bun`/`electron` processes!
 func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T) {
@@ -347,12 +349,20 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 		t.Fatal("source Orca host identity was not rotated on cutover!")
 	}
 
-	sup := orcad.NewSupervisor(orcad.SupervisorOptions{
+	opts := orcad.SupervisorOptions{
 		UserDataDir:           candRoot,
 		RequireSignedManifest: true,
-		ResourceDirs:          []string{resRoot},
-		BindMode:              orcad.BindModeLoopback,
-		StartupTimeout:        20 * time.Second,
+		GoCompanion:           bundle.OrcadBinary,
+		ResolveHelpers: func(context.Context) (orcad.NativeOrcadBundle, error) {
+			return orcad.NativeOrcadBundle{
+				PtyHostBinary:    bundle.PtyHostBinary,
+				WatcherBinary:    bundle.WatcherBinary,
+				HelperGeneration: "test",
+			}, nil
+		},
+		ResourceDirs:   []string{resRoot},
+		BindMode:       orcad.BindModeLoopback,
+		StartupTimeout: 20 * time.Second,
 		Probe: func(pctx context.Context, meta *orcad.RuntimeMetadata) error {
 			lc, lErr := orcarpc.NewLocalClientFromMetadata(meta)
 			if lErr != nil {
@@ -362,7 +372,8 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 			return lc.Call(pctx, "status.get", map[string]any{}, &st)
 		},
 		Logger: t.Logf,
-	})
+	}
+	sup := orcad.NewSupervisor(opts)
 	rtInfo, err := sup.Start(ctx)
 	if err != nil {
 		t.Fatalf("Supervisor.Start packaged native bundle failed: %v", err)
@@ -446,12 +457,24 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 	}, &createTerm); err != nil {
 		t.Fatalf("terminal.create: %v", err)
 	}
+	owner, err := orcarpc.NewLocalClientFromMetadata(rtInfo.Metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	requireUpdateBusy(t, ctx, owner, "terminal")
 
-	// Quit MyGo UI supervisor!
+	// Close the desktop UI, then move its runtime payload like an installer replacing the app.
 	if err := sup.Stop(); err != nil {
 		t.Fatalf("sup.Stop: %v", err)
 	}
-	time.Sleep(250 * time.Millisecond)
+	previousBundle := bundle.OrcadBinary + ".previous"
+	if err := os.Rename(bundle.OrcadBinary, previousBundle); err != nil {
+		t.Fatalf("replace packaged runtime while it owns a live terminal: %v", err)
+	}
+	if err := sup.StagePackagedRuntimeImage(); err == nil {
+		t.Fatal("preflight accepted a missing replacement runtime")
+	}
 
 	// Paired Mobile & Desktop must STILL work while MyGo UI is completely closed!
 	if err := wsMobile.Call(ctx, "status.get", map[string]any{}, &mobStatus); err != nil {
@@ -482,9 +505,56 @@ func TestPackagedCutoverZeroRepairingUIQuitSurvivalAndNodeFreeTree(t *testing.T)
 	if err != nil || !strings.Contains(string(cliBytes), rtInfo.Metadata.RuntimeID) {
 		t.Fatalf("native orca CLI inside shell did not report live runtime %s after UI quit: %q (%v)", rtInfo.Metadata.RuntimeID, string(cliBytes), err)
 	}
+	copyFileMode(t, previousBundle, bundle.OrcadBinary, 0o755)
+	if _, err := orcad.VerifyPackagedOrcad(bundle.Dir); err != nil {
+		t.Fatalf("verify replacement bundle: %v", err)
+	}
+	if reopened, err := orcad.NewSupervisor(opts).Start(ctx); err != nil || reopened.PID != rtInfo.PID || reopened.Metadata.RuntimeID != rtInfo.Metadata.RuntimeID {
+		t.Fatalf("reopened desktop did not reattach to the same live runtime: %+v (%v)", reopened, err)
+	}
 
 	// 7. Process-tree audit: verify running Go `orcad` PID has ZERO `node`, `bun`, or `electron` children!
 	assertZeroNodeBunElectronChildren(t, ctx, rtInfo.PID)
+
+	if err := wsDesktop.Call(ctx, "terminal.close", map[string]any{"terminal": createTerm.Terminal.Handle}, nil); err != nil {
+		t.Fatal(err)
+	}
+	restartCtx, cancelRestart := context.WithTimeout(ctx, 8*time.Second)
+	defer cancelRestart()
+	ticker := time.NewTicker(25 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		err := owner.Call(restartCtx, "gorca.update.restartIfIdle", nil, nil)
+		if err == nil {
+			break
+		}
+		var rpcErr *orcarpc.RPCError
+		if !errors.As(err, &rpcErr) || rpcErr.Code != "update_busy" {
+			t.Fatal(err)
+		}
+		select {
+		case <-restartCtx.Done():
+			t.Fatalf("idle restart was not accepted after closing the terminal: %v", err)
+		case <-ticker.C:
+		}
+	}
+	for orcad.IsSameLiveProcess(rtInfo.PID, rtInfo.Metadata.StartedAt) {
+		select {
+		case <-restartCtx.Done():
+			t.Fatal("incumbent did not exit")
+		case <-ticker.C:
+		}
+	}
+	if err := os.Remove(bundle.OrcadBinary); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := sup.StartRuntimeImage(ctx, rtInfo.Metadata.RuntimeImageSHA256)
+	if err != nil {
+		t.Fatalf("cached incumbent could not start without a valid replacement bundle: %v", err)
+	}
+	if restored.Metadata.RuntimeID == rtInfo.Metadata.RuntimeID || restored.Metadata.RuntimeImageSHA256 != rtInfo.Metadata.RuntimeImageSHA256 {
+		t.Fatalf("rollback did not start the incumbent executable as a new runtime: runtime=%q image=%q", restored.Metadata.RuntimeID, restored.Metadata.RuntimeImageSHA256)
+	}
 }
 
 // TestRealChildProcessSupervisorExitAndDeferredFirstBootCutoverRebind proves:

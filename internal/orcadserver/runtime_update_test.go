@@ -1,0 +1,92 @@
+package orcadserver
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+func TestRuntimeUpdateDefersAnInFlightRequestAndReleasesFailedReply(t *testing.T) {
+	s := &runtimeServer{updateStop: make(chan struct{})}
+	if !s.admitRuntimeRPC() {
+		t.Fatal("idle runtime refused normal work")
+	}
+	_, rpcErr := s.restartIfIdle(t.Context())
+	s.updateAdmission.RUnlock()
+	if rpcErr == nil || rpcErr.Code != "update_busy" {
+		t.Fatalf("in-flight work was not protected: %v", rpcErr)
+	}
+	result, rpcErr := s.restartIfIdle(t.Context())
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	if s.admitRuntimeRPC() {
+		s.updateAdmission.RUnlock()
+		t.Fatal("new work slipped in after the idle census")
+	}
+	result.(localrpc.AfterReply).Finish(false)
+	select {
+	case <-s.updateStop:
+		t.Fatal("failed acknowledgement stopped the runtime")
+	default:
+	}
+	if !s.admitRuntimeRPC() {
+		t.Fatal("failed acknowledgement left admission closed")
+	}
+	s.updateAdmission.RUnlock()
+}
+
+func TestRuntimeUpdateAcknowledgedBeforeIdleShutdown(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "candidate")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ready := make(chan orcad.Readiness, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWithOptions(ctx, root, "", "", "", readyWriter(ready), RunOptions{
+			InitEmptyDevProfile: true, PinnedBind: "127.0.0.1", RefusePublic: true,
+		})
+	}()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("daemon exited before ready: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	meta, err := orcad.ReadRuntimeMetadata(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err := orcarpc.NewLocalClientFromMetadata(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	var forged = *meta
+	forged.AuthToken = "invalid"
+	unauthenticated, err := orcarpc.NewLocalClientFromMetadata(&forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unauthenticated.Close()
+	if err := unauthenticated.Call(ctx, "gorca.update.restartIfIdle", nil, nil); err == nil {
+		t.Fatal("unauthenticated request stopped Orcad")
+	}
+	if err := owner.Call(ctx, "gorca.update.restartIfIdle", nil, nil); err != nil {
+		t.Fatalf("idle update did not acknowledge before shutdown: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("daemon stayed up after acknowledging an idle update")
+	}
+}

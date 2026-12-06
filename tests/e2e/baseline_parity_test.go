@@ -531,6 +531,15 @@ func main() {
 }
 `
 
+func requireUpdateBusy(t *testing.T, ctx context.Context, owner *orcarpc.LocalClient, reason string) {
+	t.Helper()
+	var rpcErr *orcarpc.RPCError
+	err := owner.Call(ctx, "gorca.update.restartIfIdle", nil, nil)
+	if !errors.As(err, &rpcErr) || rpcErr.Code != "update_busy" || !strings.Contains(rpcErr.Message, reason) {
+		t.Fatalf("expected Orcad to defer its update, got %v", err)
+	}
+}
+
 func TestStructuredAgentMidApprovalRestartRecoveryToolCLIAndRewind(t *testing.T) {
 	orcadBin, orcaBin, ptyBin, watcherBin := resolveTestRuntimeBinaries(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -648,6 +657,7 @@ func TestStructuredAgentMidApprovalRestartRecoveryToolCLIAndRewind(t *testing.T)
 			t.Fatal("timed out waiting for req_bash_restart_1 approval before restart")
 		}
 	}
+	requireUpdateBusy(t, ctx, local1, "agent")
 	ws1.Close()
 
 	// 2. HARD-KILL Go `orcad #1` mid-turn while provider is paused waiting for approval!

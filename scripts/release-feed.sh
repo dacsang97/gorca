@@ -23,7 +23,7 @@ case "${1:-}" in
     esac
     jq --arg base "$base" --arg key "$DESKTOP_UPDATE_PUBLIC_KEY" --arg target "$TARGET" \
       --arg identity "${GORCA_MACOS_SIGN_ID:-}" --arg keychain "${NOTARY_KEYCHAIN:-}" '
-      .updates = {url: $base, publicKey: ($key | gsub("\\s"; "")), deltas: 0}
+      .updates = {url: $base, publicKey: ($key | gsub("\\s"; "")), deltas: 1}
       | if $target == "darwin-arm64" then
           .macos.signingIdentity = $identity
           | .macos.notarize = {keychainProfile: "gorca-release", keychain: $keychain}
@@ -45,12 +45,35 @@ case "${1:-}" in
       [[ -s "$dir/$archive" && -s "$dir/$installer" ]] || fail "Missing archive or installer for $target"
       size=$(wc -c < "$dir/$archive" | tr -d '[:space:]')
       jq -e --arg version "$VERSION" --argjson size "$size" \
-        --arg built "$base/$archive" --arg public "$base/$ASSET_PREFIX$archive" '
-        if .version == $version and .size == $size and .url == $built
-          and (.signature | type == "string" and test("^[A-Za-z0-9+/]{86}==$"))
-          and ((.deltas // []) | length == 0) and ((.previous // []) | length == 0)
-        then .url = $public else error("update manifest does not match signed build") end
+        --arg base "$base" --arg archive "$archive" --arg prefix "$ASSET_PREFIX" --arg target "$target" '
+        def signature: type == "string" and test("^[A-Za-z0-9+/]{86}==$");
+        def semver: split(".") | map(tonumber);
+        def delta_name: "gorca-\(.from)-to-\($version)-\($target).delta";
+        def valid_delta:
+          (.from | type == "string"
+            and test("^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")
+            and (semver < ($version | semver)))
+          and .url == ($base + "/" + delta_name)
+          and (.size | type == "number" and . > 0 and . < $size and floor == .)
+          and (.signature | signature);
+        def valid_deltas:
+          .deltas == null or (.deltas | type == "array" and length <= 1 and all(.[]; valid_delta));
+        if .version == $version and .size == $size and .url == ($base + "/" + $archive)
+          and (.signature | signature) and valid_deltas
+        then
+          .url = ($base + "/" + $prefix + $archive)
+          # Previous archives already have published URLs; only rewrite new assets.
+          | if .deltas != null then .deltas[].url |= (split("/") | last | $base + "/" + $prefix + .) else . end
+        else error("update manifest does not match signed build") end
         ' "$dir/$name" > "publish/$name"
+      delta=$(jq -r '.deltas[]? | [(.url | split("/") | last), .size] | @tsv' "$dir/$name")
+      if [[ -n "$delta" ]]; then
+        IFS=$'\t' read -r filename expected_size <<< "$delta"
+        file="$dir/$filename"
+        [[ -s "$file" ]] || fail "Missing delta for $target"
+        size=$(wc -c < "$file" | tr -d '[:space:]')
+        [[ "$size" == "$expected_size" ]] || fail "Incorrect delta size for $target"
+      fi
     done
     jq -n --arg version "$VERSION" --arg prefix "$base/$ASSET_PREFIX" \
       '{version:$version, pub_date:(now | todate), urls:{"darwin-arm64":($prefix + "gorca-" + $version + "-arm64.dmg"), "windows-amd64":($prefix + "gorca-setup-" + $version + "-amd64.exe")}}' > publish/latest.json
@@ -65,6 +88,13 @@ case "${1:-}" in
       "artifacts/windows-amd64/gorca-$VERSION-windows-amd64.tar.gz"; do
       aws s3 cp "$file" "$destination/$ASSET_PREFIX${file##*/}" --endpoint-url "$DESKTOP_STORAGE_ENDPOINT" \
         --only-show-errors --cache-control 'public, max-age=31536000, immutable'
+    done
+    for target in darwin-arm64 windows-amd64; do
+      delta=$(jq -r '.deltas[]?.url | split("/") | last' "publish/update-$target.json")
+      if [[ -n "$delta" ]]; then
+        aws s3 cp "artifacts/$target/${delta#"$ASSET_PREFIX"}" "$destination/$delta" --endpoint-url "$DESKTOP_STORAGE_ENDPOINT" \
+          --only-show-errors --cache-control 'public, max-age=31536000, immutable'
+      fi
     done
     for name in update-darwin-arm64.json update-windows-amd64.json latest.json; do
       aws s3 cp "publish/$name" "$destination/$name" --endpoint-url "$DESKTOP_STORAGE_ENDPOINT" \

@@ -115,9 +115,9 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 				if logo := icons.BrandLogo(); logo != nil {
 					ui.Image(c, logo).Size(18, 18).Shrink(0)
 				}
-				ui.Text(c, "GOrca").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
+				ui.Text(c, "GOrca").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Shrink(0)
 			}
-			ui.Box(c).FillWidth()
+			ui.Box(c).Grow(1).MinWidth(0)
 			if uikit.ActionIcon(c, icons.PanelLeftClose, p, uikit.ActionIconProps{
 				BoxSize:   26,
 				GlyphSize: 15,
@@ -130,7 +130,11 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 
 		// 2. "Search or run…  ⌘K" command pill
 		ui.Box(c).FillWidth().PaddingX(10).PaddingBottom(6).Shrink(0).Children(func() {
-			if uikit.SearchTrigger(c, "Search or run…", "mod+k", p).Clicked() && cb.OnOpenPalette != nil {
+			var logo ui.ImageSource
+			if runtime.GOOS == "darwin" {
+				logo = icons.BrandLogo()
+			}
+			if uikit.SearchTrigger(c, "Search or run…", "mod+k", logo, p).Clicked() && cb.OnOpenPalette != nil {
 				cb.OnOpenPalette()
 			}
 		})

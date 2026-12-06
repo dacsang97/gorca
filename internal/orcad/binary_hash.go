@@ -99,21 +99,25 @@ func VerifyDarwinCodesign(path string) error {
 //     DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY] and excluding the trailing certificate table).
 //   - For all other regular files (e.g. mobile-web static assets): computes standard whole-file SHA-256.
 func SignatureInvariantDigestHex(path string) (string, error) {
-	st, err := os.Lstat(path)
-	if err != nil {
-		return "", err
-	}
-	if !st.Mode().IsRegular() {
-		return "", fmt.Errorf("orcad: %s is not a regular file", path)
-	}
-	if st.Size() > maxHashedBinarySize {
-		return "", fmt.Errorf("orcad: %s exceeds maximum supported size", filepath.Base(path))
-	}
-	data, err := os.ReadFile(path)
+	data, err := readHashableNativeBinary(path)
 	if err != nil {
 		return "", err
 	}
 	return SignatureInvariantBytesDigestHex(data)
+}
+
+func readHashableNativeBinary(path string) ([]byte, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("orcad: %s is not a regular file", path)
+	}
+	if st.Size() > maxHashedBinarySize {
+		return nil, fmt.Errorf("orcad: %s exceeds maximum supported size", filepath.Base(path))
+	}
+	return os.ReadFile(path)
 }
 
 // SignatureInvariantBytesDigestHex computes the signature-invariant SHA-256 of in-memory file bytes.
