@@ -15,6 +15,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/theme"
 )
 
 func sidebarProject(r orcarpc.RepoInfo) state.Project {
@@ -69,15 +70,24 @@ func readMachineAgents(ctx context.Context, cl *orcarpc.Client, machineID string
 		if ts == 0 {
 			ts = pr.StateStartedAt
 		}
-		var updatedAt time.Time
+		var updatedAt, stateSince time.Time
 		if ts > 0 {
 			updatedAt = time.UnixMilli(ts)
 		}
+		if pr.StateStartedAt > 0 {
+			// Left zero otherwise: the store then keeps the time it first saw
+			// this status, since UpdatedAt moves with every output line.
+			stateSince = time.UnixMilli(pr.StateStartedAt)
+		}
+		name := pr.Name
+		if normalized := theme.NormalizeTerminalTitle(name); normalized != "" {
+			name = normalized // Drop the spinner frame the title had when read.
+		}
 		agents = append(agents, state.AgentItem{
-			ID: pr.ID, MachineID: machineID, Name: pr.Name, Provider: pr.Agent, Role: pr.Role,
+			ID: pr.ID, MachineID: machineID, Name: name, Provider: pr.Agent, Role: pr.Role,
 			WorktreeID: pr.WorktreeID, WorktreeName: pr.WorktreeName, HostKind: pr.HostKind,
 			TerminalHandle: pr.TerminalHandle, SessionID: pr.SessionID, ParentID: pr.ParentID,
-			Status: pr.Status, Summary: pr.Summary, Urgency: state.ParseUrgency(pr.Status), UpdatedAt: updatedAt,
+			Status: pr.Status, Summary: pr.Summary, Urgency: state.ParseUrgency(pr.Status), UpdatedAt: updatedAt, StateSince: stateSince,
 		})
 	}
 	return agents, nil
@@ -375,6 +385,10 @@ func (a *App) jumpToAgent(ag *state.AgentItem) {
 	a.openAgentContent(ag)
 }
 
+// openAgentContent shows the agent's terminal and selects it on the host too.
+// Without the host selection, the session-tab sync that follows a space
+// switch rebuilds the layout around Orca's previously active tab and the
+// agent's tab is lost again.
 func (a *App) openAgentContent(ag *state.AgentItem) {
 	if ag.TerminalHandle != "" {
 		a.Layout.Lock()
@@ -384,17 +398,21 @@ func (a *App) openAgentContent(ag *state.AgentItem) {
 		}, func(t splittree.Tab) bool {
 			return t.Kind == splittree.TabTerminal && t.TerminalHandle == ag.TerminalHandle
 		})
-		// Tell the host too, or the next tab snapshot (e.g. the sync started by
-		// the space switch) restores the host's previous tab over this jump.
+		selected := splittree.Tab{Kind: splittree.TabTerminal, WorktreeID: ag.WorktreeID, TerminalHandle: ag.TerminalHandle}
 		if pane := a.Layout.FindPane(paneID); pane != nil {
-			for _, tab := range pane.Tabs {
-				if tab.ID == tabID {
-					a.queueHostTabSelection(tab, "")
+			for _, t := range pane.Tabs {
+				if t.ID == tabID {
+					selected = t
 					break
 				}
 			}
 		}
+		if selected.WorktreeID == "" {
+			selected.WorktreeID = ag.WorktreeID
+		}
+		a.queueHostTabSelection(selected, "")
 		a.Layout.Unlock()
+		a.persistLayoutAsync()
 		if a.TermManager != nil && a.TermManager.Attach != nil {
 			a.TermManager.Attach(context.Background(), ag.TerminalHandle, ag.WorktreeID)
 		}

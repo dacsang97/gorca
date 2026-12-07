@@ -288,13 +288,14 @@ func (s *Store) rebuildLocked() {
 // stampStateSince keeps the time an agent entered its status across refreshes,
 // so only a status change, not new output or a new title, moves it in the list.
 func stampStateSince(a *AgentItem, previous map[string]AgentItem) {
+	if !a.StateSince.IsZero() {
+		return // The host recorded when this status began.
+	}
 	if prev, ok := previous[a.ID]; ok && prev.Urgency == a.Urgency && !prev.StateSince.IsZero() {
 		a.StateSince = prev.StateSince
 		return
 	}
-	if a.StateSince.IsZero() {
-		a.StateSince = a.UpdatedAt
-	}
+	a.StateSince = a.UpdatedAt
 }
 
 // SortAgents orders agents by urgency, then by the most recent status change.

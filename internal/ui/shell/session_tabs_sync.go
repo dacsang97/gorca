@@ -17,7 +17,7 @@ func (a *App) setLocalHookTitles(titles map[string]string) {
 	copied := make(map[string]string, len(titles))
 	for k, v := range titles {
 		if k != "" && v != "" {
-			copied[k] = theme.CleanDisplayText(v)
+			copied[k] = theme.NormalizeTerminalTitle(theme.CleanDisplayText(v))
 		}
 	}
 	a.mu.Lock()
@@ -391,9 +391,6 @@ func (a *App) HandleSessionTabsEvent(raw json.RawMessage) {
 		a.tabEventRefresh = make(map[tabEventRefreshKey]bool)
 	}
 	a.tabEventRefresh[key] = tabRunning
-	startAgents := !a.agentEventRefresh.running
-	a.agentEventRefresh.pending = a.client
-	a.agentEventRefresh.running = true
 	a.mu.Unlock()
 
 	// A burst during a workspace's read needs one trailing read, not one
@@ -401,8 +398,42 @@ func (a *App) HandleSessionTabsEvent(raw json.RawMessage) {
 	if !tabRunning {
 		go a.refreshTabsFromEvents(key)
 	}
-	if startAgents {
+	a.requestAgentRefresh()
+}
+
+// requestAgentRefresh rereads the host's agent list, coalescing requests that
+// arrive while a read is in flight into one trailing read.
+func (a *App) requestAgentRefresh() {
+	a.mu.Lock()
+	if a.client == nil {
+		a.mu.Unlock()
+		return
+	}
+	start := !a.agentEventRefresh.running
+	a.agentEventRefresh.pending = a.client
+	a.agentEventRefresh.running = true
+	a.mu.Unlock()
+	if start {
 		go a.refreshAgentsFromTabEvents()
+	}
+}
+
+// agentReconcileInterval bounds how long the agent list can lag the host when
+// a push is missed. Each pass is one worktree.ps read.
+const agentReconcileInterval = 5 * time.Second
+
+// WatchAgents rereads the agent list on a timer as well as on pushes, so a
+// missed event cannot leave a new agent unlisted or a finished one listed.
+func (a *App) WatchAgents(ctx context.Context) {
+	ticker := time.NewTicker(agentReconcileInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			a.requestAgentRefresh()
+		}
 	}
 }
 
@@ -609,6 +640,11 @@ func convertSessionTab(
 	}
 	switch st.Type {
 	case "terminal":
+		// A host snapshot catches one frame of the agent's animated title; the
+		// live title path strips these glyphs too, so the two agree.
+		if normalized := theme.NormalizeTerminalTitle(title); normalized != "" {
+			tab.Title = normalized
+		}
 		tab.CustomTitle = theme.CleanDisplayText(st.CustomTitle)
 		if st.SavedOnly {
 			tab.Kind = splittree.TabTerminal

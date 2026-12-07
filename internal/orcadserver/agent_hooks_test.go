@@ -478,8 +478,11 @@ func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
 	s.broadcastSessionTabsUpdated(wtID)
 
 	framesMu.Lock()
-	if len(capturedFrames) != 2 {
-		t.Fatalf("expected 2 subscription update frames, got %d", len(capturedFrames))
+	// One frame per subscriber at least: a broadcast the hook events above
+	// started in their own goroutines can still land here, and its frames must
+	// be just as clean.
+	if len(capturedFrames) < 2 {
+		t.Fatalf("expected a subscription update frame per subscriber, got %d", len(capturedFrames))
 	}
 	for _, frame := range capturedFrames {
 		for _, needle := range forbidden {
