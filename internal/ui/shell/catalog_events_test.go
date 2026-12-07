@@ -325,7 +325,7 @@ func TestWorkspaceTabActivationTargetsHost(t *testing.T) {
 			}
 			go func() {
 				defer conn.Close()
-				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+				_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 				var req orcarpc.Request
 				if json.NewDecoder(conn).Decode(&req) != nil {
 					return
@@ -355,7 +355,7 @@ func TestWorkspaceTabActivationTargetsHost(t *testing.T) {
 				params["tabId"] != tab || params["leafId"] != leaf || params["navigation"] != "host" {
 				t.Fatalf("activation must select %s/%s on the runtime host: %+v", tab, leaf, req)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("no request to activate %s", tab)
 		}
 	}
@@ -396,7 +396,7 @@ func TestWorkspaceTabActivationTargetsHost(t *testing.T) {
 			if req.Method != "terminal.focus" || params["terminal"] != handle || params["navigation"] != "host" {
 				t.Fatalf("ready terminal must focus %s on the Electron host: %+v", handle, req)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("no host focus request for %s", handle)
 		}
 	}

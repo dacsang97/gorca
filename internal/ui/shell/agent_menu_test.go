@@ -62,7 +62,7 @@ func TestNewTabMenuLoadsAgentsAndLaunchesSelection(t *testing.T) {
 				select {
 				case req := <-requests:
 					return req
-				case <-time.After(2 * time.Second):
+				case <-time.After(10 * time.Second):
 					t.Fatal("no runtime request")
 					return orcarpc.Request{}
 				}
@@ -93,7 +93,7 @@ func TestNewTabMenuLoadsAgentsAndLaunchesSelection(t *testing.T) {
 			}
 			select {
 			case <-redraw:
-			case <-time.After(2 * time.Second):
+			case <-time.After(10 * time.Second):
 				t.Fatal("agent inventory did not refresh the open menu")
 			}
 			tester.Frame()

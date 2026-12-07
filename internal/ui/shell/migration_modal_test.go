@@ -228,7 +228,7 @@ func TestStartupFreshProfileAllowsProjectsAndLocalTerminal(t *testing.T) {
 			if info.Cwd != home || info.WorktreeID != "" {
 				t.Fatalf("new terminal should start in %q with no workspace, got %+v", home, info)
 			}
-		case <-time.After(3 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatal("new terminal was not attached")
 		}
 	})

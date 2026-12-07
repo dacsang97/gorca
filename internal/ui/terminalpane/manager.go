@@ -110,6 +110,7 @@ type Manager struct {
 	windowVisible  bool
 	clockStop      chan struct{}
 	clockStarted   bool
+	clockWake      chan struct{} // poked when output is deferred to the clock; never closed
 }
 
 func NewManager(client *orcarpc.Client, cb ManagerCallbacks) *Manager {
@@ -122,6 +123,7 @@ func NewManager(client *orcarpc.Client, cb ManagerCallbacks) *Manager {
 		errors:         make(map[string]string),
 		lastSizes:      make(map[string][2]int),
 		visibleHandles: make(map[string]bool),
+		clockWake:      make(chan struct{}, 1),
 		windowVisible:  true,
 	}
 }
@@ -134,31 +136,47 @@ func (m *Manager) ensureOutputClockLocked() {
 	stop := make(chan struct{})
 	m.clockStop = stop
 	go func() {
-		ticker := time.NewTicker(outputClockPeriod)
-		defer ticker.Stop()
+		// Sleep until some output is deferred, then flush once per period while it keeps
+		// coming. An idle terminal costs no timer wakeups at all.
 		for {
 			select {
 			case <-stop:
 				return
-			case <-ticker.C:
-				m.mu.Lock()
-				if !m.windowVisible {
-					m.mu.Unlock()
-					continue
-				}
-				var conns []*OrcadTermConn
-				for h, s := range m.sessions {
-					if s != nil && s.Conn != nil && (len(m.visibleHandles) == 0 || m.visibleHandles[h]) {
-						conns = append(conns, s.Conn)
-					}
-				}
+			case <-m.clockWake:
+			}
+			select {
+			case <-stop:
+				return
+			case <-time.After(outputClockPeriod):
+			}
+			m.mu.Lock()
+			if !m.windowVisible {
 				m.mu.Unlock()
-				for _, c := range conns {
-					c.FlushPendingOutput()
+				continue // SetWindowVisible pokes the clock again on restore
+			}
+			var conns []*OrcadTermConn
+			for h, s := range m.sessions {
+				if s != nil && s.Conn != nil && (len(m.visibleHandles) == 0 || m.visibleHandles[h]) {
+					conns = append(conns, s.Conn)
 				}
+			}
+			m.mu.Unlock()
+			for _, c := range conns {
+				c.FlushPendingOutput()
 			}
 		}
 	}()
+}
+
+// wakeOutputClock asks the output clock for a flush without blocking; one pending poke is enough.
+func wakeOutputClock(wake chan<- struct{}) {
+	if wake == nil {
+		return
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
 }
 
 // SetFontSize updates the terminal font size in DIPs across all active and future PTY views.
@@ -351,7 +369,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		},
 	)
 	conn.remoteViewport = client.Local == nil
-	conn.EnableOutputClock()
+	conn.EnableOutputClock(m.clockWake)
 
 	now := time.Now()
 	sess := &PaneSession{
@@ -492,6 +510,7 @@ func (m *Manager) SetWindowVisible(visible bool) {
 	}
 	m.mu.Unlock()
 	m.applyVisibility(vis, visible)
+	wakeOutputClock(m.clockWake) // flush output that arrived while hidden
 }
 
 // SetVisibleHandles updates the currently visible terminal handles, enforcing the 12-pane LRU
@@ -526,6 +545,7 @@ func (m *Manager) SetVisibleHandles(visible map[string]bool) {
 	winVis := m.windowVisible
 	evict := m.evictLRULocked()
 	m.mu.Unlock()
+	wakeOutputClock(m.clockWake) // flush output that arrived while these panes were hidden
 
 	for _, old := range evict {
 		if old.pauseTimer != nil {
