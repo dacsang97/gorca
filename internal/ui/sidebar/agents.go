@@ -218,7 +218,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 		rows = visible
 	}
 
-	ui.Column(c).Fill().MinHeight(0).Background(p.BgSidebar).Children(func() {
+	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Clip().Background(p.BgSidebar).Children(func() {
 		theme.HDivider(c, p.BorderSubtle)
 		uikit.SectionHeader(c, "Agents", totalAgents, p, func() {
 			if !byPriority && blockedCount > 0 {
@@ -449,7 +449,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 								name.FontWeight(theme.WeightMedium)
 							}
 							if sub != "" {
-								name.MaxWidthPercent(72).Shrink(0)
+								name.MaxWidthPercent(72)
 								ui.Text(c, "· "+sub).FontSize(theme.FontXS).TextColor(p.TextMuted).
 									Grow(1).Basis(0).MinWidth(0).SingleLine().Ellipsis("…")
 							}

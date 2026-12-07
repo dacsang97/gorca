@@ -109,7 +109,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 		filteredAgents.Agents = mergeMachineAgents(filtered.Machines)
 	}
 
-	ui.Column(c).Fill().Background(p.BgSidebar).Children(func() {
+	ui.Column(c).Fill().MinWidth(0).Clip().Background(p.BgSidebar).Children(func() {
 		// 1. Unified 46px top drag bar (clears macOS traffic lights cleanly)
 		leftPad := float32(12)
 		if runtime.GOOS == "darwin" {

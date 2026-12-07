@@ -294,7 +294,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 		}
 	}
 
-	ui.Column(c).Fill().MinHeight(0).Background(p.BgSidebar).Children(func() {
+	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Clip().Background(p.BgSidebar).Children(func() {
 		uikit.SectionHeader(c, "Projects", count, p, func() {
 			if uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{
 				BoxSize:   22,

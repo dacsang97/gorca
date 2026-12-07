@@ -317,6 +317,11 @@ func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.Wor
 		if err != nil || layout == nil {
 			layout = splittree.NewDefaultLayout()
 		}
+		if a.Layout != nil {
+			layout.SidebarWidth = a.Layout.SidebarWidth
+			layout.SidebarSplitY = a.Layout.SidebarSplitY
+			layout.SidebarCollapsed = a.Layout.SidebarCollapsed
+		}
 		a.Layout = layout
 		a.Browsers = make(map[string]*browserpane.State)
 		a.Chats = make(map[string]*chatpane.SessionState)
