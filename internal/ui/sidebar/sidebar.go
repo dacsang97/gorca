@@ -3,13 +3,13 @@ package sidebar
 import (
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -22,13 +22,30 @@ type State struct {
 	collapsedProjects map[string]bool
 	collapsedStatuses map[state.Urgency]bool
 	pinnedAgents      map[string]bool
-	machineFilter     string
 	ShowIdleAgents    bool
-	newSpaceOpen      bool
-	newSpaceProject   state.Project
-	newSpaceName      string
-	newSpaceBase      string
-	newSpaceGit       bool
+
+	// MachineScope holds the keys of the machines the sidebar shows. Empty
+	// shows every machine; scopeOnline stands for every reachable one.
+	MachineScope []string
+	// FilterQuery narrows Projects by project, space, branch and path names.
+	FilterQuery string
+	// FilterAttention and FilterRunning keep only spaces whose agents need
+	// the user or are working.
+	FilterAttention bool
+	FilterRunning   bool
+
+	scopeOwner      any
+	scopeOpen       bool
+	filterField     ui.Handle
+	filterFocused   bool
+	filterCursor    int
+	filterTargets   []projectRow
+	lastQuery       string
+	newSpaceOpen    bool
+	newSpaceProject state.Project
+	newSpaceName    string
+	newSpaceBase    string
+	newSpaceGit     bool
 }
 
 func NewState() *State {
@@ -44,6 +61,37 @@ func (s *State) OpenNewSpace(project state.Project) {
 	s.CloseNewSpace()
 	s.newSpaceProject = project
 	s.newSpaceOpen = true
+}
+
+// FocusFilter moves the keyboard focus to the Projects filter field.
+func (s *State) FocusFilter() { s.filterField.Focus() }
+
+// FilterActive reports whether the text, status or machine scope narrows the
+// sidebar.
+func (s *State) FilterActive() bool {
+	return s.filter().active() || len(s.MachineScope) > 0
+}
+
+// ClearFilter shows every project on every machine again.
+func (s *State) ClearFilter() {
+	s.FilterQuery = ""
+	s.FilterAttention, s.FilterRunning = false, false
+	s.MachineScope = nil
+	s.filterCursor = 0
+}
+
+// SyncMachineScope loads a saved scope whenever owner, the layout that keeps
+// it, changes; within one owner the sidebar's own changes stand.
+func (s *State) SyncMachineScope(owner any, scope []string) {
+	if owner == s.scopeOwner {
+		return
+	}
+	s.scopeOwner = owner
+	s.MachineScope = slices.Clone(scope)
+}
+
+func (s *State) filter() projectFilter {
+	return newProjectFilter(s.FilterQuery, s.FilterAttention, s.FilterRunning)
 }
 
 // CloseNewSpace discards the form when switching projects or execution hosts.
@@ -81,6 +129,12 @@ type Callbacks struct {
 	OnSelectMachineSpace func(machineID string, space state.Worktree)
 	OnOpenMachineProject func(machineID string, project state.Project)
 	OnConnectMachine     func(machineID string)
+	// OnMachineScopeChanged receives the scope after the user changes it, so
+	// it can be saved; nil means all machines.
+	OnMachineScopeChanged func(scope []string)
+	// OnFilterDismissed returns the focus to the workspace when Escape leaves
+	// an empty filter field.
+	OnFilterDismissed func()
 }
 
 // Render builds GOrca's Herdr × Lobe left chrome sidebar:
@@ -91,23 +145,20 @@ type Callbacks struct {
 func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, collapsed bool, cb Callbacks) {
 	p := cb.Palette
 	if collapsed {
-		renderCollapsedRail(c, snap, p, cb)
+		renderCollapsedRail(c, s, snap, p, cb)
 		renderNewSpaceDialog(c, s, cb)
 		return
 	}
 	filtered := cb
 	filteredAgents := snap
-	if s.machineFilter != "" {
-		for _, machine := range cb.Machines {
-			if machine.key() == s.machineFilter && machineFilterAvailable(machine) {
-				filtered.Machines = []MachineCatalog{machine}
-				break
-			}
-		}
+	scoped := len(s.MachineScope) > 0 && len(cb.Machines) > 0
+	if scoped {
+		filtered.Machines = scopedMachines(s.MachineScope, cb.Machines)
 	}
-	if len(filtered.Machines) > 0 {
+	if scoped || len(filtered.Machines) > 0 {
 		filteredAgents.Agents = mergeMachineAgents(filtered.Machines)
 	}
+	filteredAgents.Agents = s.filter().filterAgents(filteredAgents.Agents)
 
 	ui.Column(c).Fill().MinWidth(0).Clip().Background(p.BgSidebar).Children(func() {
 		// 1. Unified 46px top drag bar (clears macOS traffic lights cleanly)
@@ -134,21 +185,13 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 			}
 		})
 
-		// 2. "Search or run…  ⌘K" command pill
-		ui.Box(c).FillWidth().PaddingX(10).PaddingBottom(6).Shrink(0).Children(func() {
-			var logo ui.ImageSource
-			if runtime.GOOS == "darwin" {
-				logo = icons.BrandLogo()
-			}
-			if uikit.SearchTrigger(c, "Search or run…", "mod+k", logo, p).Clicked() && cb.OnOpenPalette != nil {
-				cb.OnOpenPalette()
-			}
-		})
+		// 2. Search field (filters projects, spaces and agents) + Command Palette
+		renderSearchRow(c, s, p, cb)
 
 		// 3. Vertically split Spaces & Agents lists
 		c.Key("gorca-sidebar-split")
 		sp := p.PaneSplit(c, ui.SplitVertical, splitY,
-			func() { renderProjectsSection(c, s, snap, filtered) },
+			func() { renderProjectsSection(c, s, snap, filtered, scoped) },
 			func() { renderAgentsSection(c, s, filteredAgents, cb) },
 		).SplitLimits(ui.SplitLimits{FirstMin: 120, SecondMin: 110}).FillWidth().Grow(1).MinHeight(0).Clip()
 		if sp.Changed() && cb.OnSplitChanged != nil {
@@ -239,7 +282,7 @@ func renderNewSpaceDialog(c *ui.Context, s *State, cb Callbacks) {
 	}
 }
 
-func renderCollapsedRail(c *ui.Context, snap state.Snapshot, p theme.Palette, cb Callbacks) {
+func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.Palette, cb Callbacks) {
 	railW := float32(48)
 	topPad := float32(10)
 	if runtime.GOOS == "darwin" {
@@ -258,13 +301,18 @@ func renderCollapsedRail(c *ui.Context, snap state.Snapshot, p theme.Palette, cb
 		}).Clicked() && cb.OnToggleCollapse != nil {
 			cb.OnToggleCollapse()
 		}
-		if uikit.ActionIcon(c, icons.Search, p, uikit.ActionIconProps{
+		searchProps := uikit.ActionIconProps{
 			BoxSize:      30,
 			GlyphSize:    15,
 			Title:        "Command Palette",
 			Tooltip:      "Search or run (⌘K)",
 			TooltipRight: true,
-		}).Clicked() && cb.OnOpenPalette != nil {
+		}
+		if s.FilterActive() {
+			searchProps.Dot = p.Accent
+			searchProps.Tooltip = "Search or run (⌘K) · Projects filter on"
+		}
+		if uikit.ActionIcon(c, icons.Search, p, searchProps).Clicked() && cb.OnOpenPalette != nil {
 			cb.OnOpenPalette()
 		}
 		if uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{
@@ -355,111 +403,10 @@ func renderCollapsedRail(c *ui.Context, snap state.Snapshot, p theme.Palette, cb
 	})
 }
 
-func machineFilterAvailable(m MachineCatalog) bool {
-	return m.ID == "" || m.Active || m.Status == ""
-}
-
-// trailingCheck draws a menu item's label with its check mark after it, at
-// the row's end. Checked would reserve a mark column before every item's
-// icon, crowding the start of each row.
-func trailingCheck(label string, on bool) func(ui.MenuItemContent) {
-	return func(x ui.MenuItemContent) {
-		ui.Row(x.Context).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(x.Context, label).SingleLine().Grow(1).Shrink(1).MinWidth(0).Ellipsis("…")
-			if on {
-				ui.Icon(x.Context, icons.Check).Size(14, 14).TextColor(x.Text).Shrink(0)
-			}
-		})
-	}
-}
-
-func machineMenuIcon(svg *ui.SVG) ui.MenuIcon {
-	icon, err := mygo.NewMenuIconSVG(svg, true)
-	if err != nil {
-		panic(err)
-	}
-	return icon
-}
-
-var (
-	menuAllMachines    = machineMenuIcon(icons.Layers)
-	menuThisMachine    = machineMenuIcon(icons.Desktop)
-	menuRemoteMachine  = machineMenuIcon(icons.Server)
-	menuAddMachine     = machineMenuIcon(icons.Plus)
-	menuManageMachines = machineMenuIcon(icons.Gear)
-)
-
 func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.Palette, cb Callbacks) {
-	hostLabel := "All machines"
-	var selected MachineCatalog
-	for _, machine := range cb.Machines {
-		if machine.key() == s.machineFilter && machineFilterAvailable(machine) {
-			hostLabel = machine.Name
-			selected = machine
-			break
-		}
-	}
-	hasMenu := len(cb.Machines) > 0 || cb.OnOpenMachines != nil
 	ui.Row(c).FillWidth().Height(theme.FooterH).PaddingX(8).Gap(4).
 		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar).Children(func() {
-		dotCol := p.Danger
-		hostIcon := icons.Desktop
-		if snap.Runtime.Connected {
-			dotCol = p.Success
-			if selected.ID != "" {
-				hostIcon = icons.Server
-			}
-		}
-
-		hostBtn := ui.ButtonBase(c).Height(28).PaddingX(8).Radius(theme.RadiusSM).
-			Grow(1).Shrink(1).MinWidth(0).
-			AlignItems(ui.Center).Label("Filter spaces by machine: " + hostLabel).Tooltip("Filter spaces by machine").
-			Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-		if hostBtn.Hovered() || hostBtn.Focused() {
-			hostBtn.Background(p.BgHover)
-		}
-		hostBtn.Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(dotCol)
-				ui.Icon(c, hostIcon).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-				// The label takes the room left so the caret sits at the button's end.
-				ui.Text(c, hostLabel).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
-					TextColor(p.TextSecondary).SingleLine().Grow(1).Shrink(1).MinWidth(0).Ellipsis("…")
-				if hasMenu {
-					ui.Icon(c, icons.ChevronDown).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
-				}
-			})
-		})
-		if hasMenu {
-			hostBtn.PopoverMenuButton(func(m *ui.Menu) {
-				if m.Item("All machines").Icon(menuAllMachines).Content(trailingCheck("All machines", selected.Name == "")).Chosen() {
-					s.machineFilter = ""
-				}
-				for _, machine := range cb.Machines {
-					if !machineFilterAvailable(machine) {
-						continue
-					}
-					icon := menuThisMachine
-					if machine.ID != "" {
-						icon = menuRemoteMachine
-					}
-					if m.Item(machine.Name).ID(machine.key()).Icon(icon).Content(trailingCheck(machine.Name, machine.key() == s.machineFilter)).Chosen() {
-						s.machineFilter = machine.key()
-					}
-				}
-				if cb.OnOpenMachines != nil {
-					m.Separator()
-					if m.Item("Add machine").Icon(menuAddMachine).Chosen() {
-						cb.OnOpenMachines(true)
-					}
-					if m.Item("Manage machines").Icon(menuManageMachines).Chosen() {
-						cb.OnOpenMachines(false)
-					}
-				}
-			})
-		} else if !snap.Runtime.Connected && hostBtn.Clicked() && cb.OnOpenSettings != nil {
-			cb.OnOpenSettings()
-		}
+		renderScopeButton(c, s, snap, p, cb)
 
 		if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
 			BoxSize:    28,

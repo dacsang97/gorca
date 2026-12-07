@@ -365,7 +365,9 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 			a.splitFocusedPane(splittree.AxisHorizontal, snap.ActiveWorktreeID)
 		}
 	case ui.KeyF:
-		if shift {
+		if mods&ui.Alt != 0 {
+			a.focusSidebarSearch()
+		} else if shift {
 			a.Layout.RightPanelVisible = true
 			a.RightTab = RightTabSearch
 		} else {
@@ -456,6 +458,7 @@ func (a *App) View(c *ui.Context) {
 		return
 	}
 	a.handleGlobalShortcuts(c, snap)
+	a.Sidebar.SyncMachineScope(a.Layout, a.Layout.SidebarMachineScope)
 
 	ui.Row(c).Fill().Background(pal.BgChrome).Children(func() {
 		if a.Layout.SidebarCollapsed {
@@ -542,6 +545,9 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.Snapshot) {
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyF) {
 		a.Layout.RightPanelVisible = true
 		a.RightTab = RightTabSearch
+	}
+	if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
+		a.focusSidebarSearch()
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyT) {
 		a.createTerminalTabAsync(a.Layout.FocusedPaneID, snap.ActiveWorktreeID)
@@ -825,6 +831,16 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		},
 		OnOpenSettings: a.openSettingsWindow,
 		OnOpenMachines: a.openMachinesSettings,
+		OnMachineScopeChanged: func(scope []string) {
+			a.Layout.SidebarMachineScope = scope
+			a.persistLayoutAsync()
+		},
+		OnFilterDismissed: func() {
+			a.workbenchFocusPending = true
+			if a.Invalidate != nil {
+				a.Invalidate()
+			}
+		},
 	}
 }
 
@@ -1019,6 +1035,16 @@ func (a *App) selectWorkspaceTab(paneID, tabID string) {
 		return
 	}
 	a.Layout.Unlock()
+}
+
+// focusSidebarSearch opens the sidebar if it is folded and puts the cursor
+// in its search field.
+func (a *App) focusSidebarSearch() {
+	if a.Layout.SidebarCollapsed {
+		a.Layout.SidebarCollapsed = false
+		a.persistLayoutAsync()
+	}
+	a.Sidebar.FocusFilter()
 }
 
 func (a *App) focusWorkspacePane(paneID string) {
@@ -1666,6 +1692,8 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 	case id == "file.search":
 		a.Layout.RightPanelVisible = true
 		a.RightTab = RightTabSearch
+	case id == "sidebar.search":
+		a.focusSidebarSearch()
 	case id == "sidebar.toggle":
 		a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
 		a.persistLayoutAsync()

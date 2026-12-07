@@ -99,10 +99,12 @@ type Layout struct {
 	SidebarWidth      float32                     `json:"sidebarWidth"`
 	SidebarCollapsed  bool                        `json:"sidebarCollapsed"`
 	SidebarSplitY     float32                     `json:"sidebarSplitY"`
-	RightPanelWidth   float32                     `json:"rightPanelWidth"`
-	RightPanelSplit   float32                     `json:"rightPanelSplit"`
-	RightPanelVisible bool                        `json:"rightPanelVisible"`
-	NextSeq           int                         `json:"nextSeq"`
+	// SidebarMachineScope keeps the sidebar's machine filter; empty shows all.
+	SidebarMachineScope []string `json:"sidebarMachineScope,omitempty"`
+	RightPanelWidth     float32  `json:"rightPanelWidth"`
+	RightPanelSplit     float32  `json:"rightPanelSplit"`
+	RightPanelVisible   bool     `json:"rightPanelVisible"`
+	NextSeq             int      `json:"nextSeq"`
 }
 
 func (l *Layout) Lock()   { l.mu.Lock() }

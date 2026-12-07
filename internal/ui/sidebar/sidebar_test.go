@@ -73,8 +73,10 @@ func TestSidebarBrandClearsWindowAndSidebarControls(t *testing.T) {
 	tester.SetTitleBar(ui.TitleBar{Height: 46, Left: 72})
 	tester.Frame()
 	if runtime.GOOS == "darwin" {
-		if err := tester.Click("Search or run…"); err != nil {
-			t.Fatal(err)
+		for _, control := range []string{"Search projects, spaces and agents", "Command Palette"} {
+			if err := tester.Click(control); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return
 	}
@@ -96,7 +98,7 @@ func TestProjectTreeMachineCollapseAndSpaceSelection(t *testing.T) {
 	}
 	selected := ""
 	tester := ui.NewTester(func(c *ui.Context) {
-		renderProjectsSection(c, s, snap, Callbacks{Palette: theme.Dark, OnSelectWorktree: func(id string) { selected = id }})
+		renderProjectsSection(c, s, snap, Callbacks{Palette: theme.Dark, OnSelectWorktree: func(id string) { selected = id }}, false)
 	}, 300, 500)
 	for _, step := range []struct{ click, hidden string }{
 		{"Example Project", "main"},
@@ -131,7 +133,7 @@ func TestMachineTreeRoutesIdenticalSpaceIDsIndependently(t *testing.T) {
 		renderProjectsSection(c, s, state.Snapshot{}, Callbacks{
 			Palette: theme.Dark, Machines: machines,
 			OnSelectMachineSpace: func(id string, space state.Worktree) { selectedMachine, selectedSpace = id, space.ID },
-		})
+		}, false)
 	}, 320, 600)
 	tester.Frame()
 	for _, label := range []string{"This computer", "Studio", "Laptop", "Local Project", "Studio Project"} {
@@ -266,33 +268,56 @@ func TestPriorityPutsRunningAgentsAboveDone(t *testing.T) {
 	}
 }
 
-func TestMachineFilterOnlyChangesAfterSelectingMenuItem(t *testing.T) {
+func TestMachineScopeRowSelectsOneAndCheckboxSelectsMany(t *testing.T) {
 	snap := state.Snapshot{Runtime: state.RuntimeStatus{Connected: true}}
 	s := NewState()
 	split := float32(55)
+	var saved [][]string
 	cb := Callbacks{Palette: theme.Dark, Machines: []MachineCatalog{
 		{Name: "This computer", Active: true},
 		{ID: "studio", Name: "Studio"},
 		{ID: "offline", Name: "Laptop", Status: "Offline"},
-	}}
+	}, OnMachineScopeChanged: func(scope []string) { saved = append(saved, scope) }}
 	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, snap, &split, false, cb) }, 320, 600)
-	for _, step := range []struct{ button, option, kind string }{
-		{"All machines", "Studio", cb.Machines[1].key()},
-		{"Studio", "All machines", ""},
-	} {
-		before := s.machineFilter
-		if err := tester.Click("Filter spaces by machine: " + step.button); err != nil {
-			t.Fatal(err)
-		}
-		if menu := tester.Menu(); len(menu) != 3 || s.machineFilter != before {
-			t.Fatalf("wrong menu or filter changed on open: menu=%v filter=%q", menu, s.machineFilter)
-		}
-		if err := tester.ChooseMenuItem(step.option); err != nil {
-			t.Fatal(err)
-		}
-		if s.machineFilter != step.kind {
-			t.Fatalf("wrong filter after selecting %q: %q", step.option, s.machineFilter)
-		}
+
+	if err := tester.Click("Filter by machine: All machines"); err != nil {
+		t.Fatal(err)
+	}
+	if !s.scopeOpen || len(s.MachineScope) != 0 {
+		t.Fatalf("opening the popover changed the scope: open=%v scope=%v", s.scopeOpen, s.MachineScope)
+	}
+	if !tester.HasText("Laptop") {
+		t.Fatal("an offline machine must stay listed in the popover")
+	}
+	if err := tester.Click("Show only Studio"); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(s.MachineScope) != fmt.Sprint([]string{cb.Machines[1].key()}) || s.scopeOpen {
+		t.Fatalf("row press must select only Studio and close: scope=%v open=%v", s.MachineScope, s.scopeOpen)
+	}
+
+	if err := tester.Click("Filter by machine: Studio"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.Click("Include Laptop"); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.MachineScope) != 2 || !s.scopeOpen {
+		t.Fatalf("checkbox must add Laptop and keep the popover open: scope=%v open=%v", s.MachineScope, s.scopeOpen)
+	}
+	tester.Frame()
+	if err := tester.Click("Include Studio"); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(s.MachineScope) != fmt.Sprint([]string{cb.Machines[2].key()}) {
+		t.Fatalf("checkbox must remove Studio: %v", s.MachineScope)
+	}
+	tester.Frame()
+	if err := tester.Click("All machines"); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.MachineScope) != 0 || len(saved) != 4 || saved[3] != nil {
+		t.Fatalf("All machines must clear and report the scope: scope=%v saved=%v", s.MachineScope, saved)
 	}
 }
 
@@ -303,17 +328,18 @@ func TestMachineMenuActionsWorkWithoutConnectedMachines(t *testing.T) {
 		renderSidebarFooter(c, s, state.Snapshot{}, theme.Light, Callbacks{
 			OnOpenMachines: func(add bool) { actions = append(actions, add) },
 		})
-	}, 250, 240)
+	}, 250, 400)
 	for _, action := range []string{"Manage machines", "Add machine"} {
-		if err := tester.Click("Filter spaces by machine: All machines"); err != nil {
+		if err := tester.Click("Filter by machine: All machines"); err != nil {
 			t.Fatal(err)
 		}
-		if err := tester.ChooseMenuItem(action); err != nil {
+		if err := tester.Click(action); err != nil {
 			t.Fatal(err)
 		}
+		tester.Frame()
 	}
-	if len(actions) != 2 || actions[0] || !actions[1] || s.machineFilter != "" {
-		t.Fatalf("wrong settings dispatch or filter changed: actions=%v filter=%q", actions, s.machineFilter)
+	if len(actions) != 2 || actions[0] || !actions[1] || len(s.MachineScope) != 0 {
+		t.Fatalf("wrong settings dispatch or filter changed: actions=%v scope=%v", actions, s.MachineScope)
 	}
 }
 
@@ -369,20 +395,20 @@ func TestAllMachinesShowsRemoteAgentsWhileLocalIsActive(t *testing.T) {
 	if !tester.HasText("Remote review") || tester.HasText("Stale agent") {
 		t.Fatalf("All machines should show reachable agents, even with no local agents: %v", tester.Texts())
 	}
-	if err := tester.Click("Filter spaces by machine: All machines"); err != nil {
+	if err := tester.Click("Filter by machine: All machines"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("This computer"); err != nil {
+	if err := tester.Click("Show only This computer"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
 	if tester.HasText("Remote review") {
 		t.Fatal("local filter showed a remote agent")
 	}
-	if err := tester.Click("Filter spaces by machine: This computer"); err != nil {
+	if err := tester.Click("Filter by machine: This computer"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("Studio"); err != nil {
+	if err := tester.Click("Show only Studio"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
@@ -528,11 +554,12 @@ func TestSidebarWidthDoesNotExpandForLongAgentTitles(t *testing.T) {
 		})
 	}, 1200, 720)
 	tester.Frame()
-	pill, ok := tester.Find("Search or run…")
+	// The search row ends with the Command Palette button, its rightmost control.
+	palette, ok := tester.Find("Command Palette")
 	if !ok {
-		t.Fatalf("missing search pill")
+		t.Fatalf("missing search row")
 	}
-	if pill.X+pill.W > 270 || sidebarWidth > 270 {
-		t.Fatalf("sidebar expanded past 264px: sidebarWidth=%.1f pill=%+v", sidebarWidth, pill)
+	if palette.X+palette.W > 270 || sidebarWidth > 270 {
+		t.Fatalf("sidebar expanded past 264px: sidebarWidth=%.1f palette=%+v", sidebarWidth, palette)
 	}
 }
