@@ -104,21 +104,22 @@ func (s *State) CloseNewSpace() {
 }
 
 type Callbacks struct {
-	Palette           theme.Palette
-	TerminalTitle     func(handle string) string
-	OnOpenPalette     func()
-	OnBrowseProject   func()
-	OnSelectWorktree  func(worktreeID string)
-	OnCreateSpace     func(repoID, name, baseBranch string, gitWorktree bool)
-	OnArchiveWorktree func(worktreeID string)
-	OnRemoveWorktree  func(worktreeID string)
-	OnJumpToAgent     func(agent *state.AgentItem)
-	OnSetAgentUnread  func(agent *state.AgentItem, unread bool)
-	OnToggleCollapse  func()
-	OnSplitChanged    func()
-	OnOpenPairing     func()
-	OnOpenSettings    func()
-	OnOpenMachines    func(add bool)
+	Palette              theme.Palette
+	TerminalTitle        func(handle string) string
+	MachineTerminalTitle func(machineID, handle, provider string) string
+	OnOpenPalette        func()
+	OnBrowseProject      func()
+	OnSelectWorktree     func(worktreeID string)
+	OnCreateSpace        func(repoID, name, baseBranch string, gitWorktree bool)
+	OnArchiveWorktree    func(worktreeID string)
+	OnRemoveWorktree     func(worktreeID string)
+	OnJumpToAgent        func(agent *state.AgentItem)
+	OnSetAgentUnread     func(agent *state.AgentItem, unread bool)
+	OnToggleCollapse     func()
+	OnSplitChanged       func()
+	OnOpenPairing        func()
+	OnOpenSettings       func()
+	OnOpenMachines       func(add bool)
 
 	// Active agent identity for the currently focused pane/tab on the active machine.
 	ActiveTerminalHandle string

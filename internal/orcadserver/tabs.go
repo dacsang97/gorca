@@ -380,7 +380,11 @@ func (c catalog) savedTabsSnapshotWithLive(worktree string, preloaded *ptyhost.L
 			}
 		}
 		if ((!hasUnifiedEntry && len(unified) == 0) || hasLayout) && workspace.WorktreeIDsEqual(tab.WorktreeID, worktree) {
-			itemsByID[tab.ID] = orcarpc.SessionTabItem{Type: "terminal", ID: tab.ID, Title: terminalTitle(tab), SavedOnly: true}
+			custom := ""
+			if tab.CustomTitle != nil {
+				custom = strings.TrimSpace(*tab.CustomTitle)
+			}
+			itemsByID[tab.ID] = orcarpc.SessionTabItem{Type: "terminal", ID: tab.ID, Title: terminalTitle(tab), CustomTitle: custom, SavedOnly: true}
 		}
 	}
 
@@ -604,7 +608,10 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 		item.PtyID = firstNonempty(rec.PtyID, rec.Handle)
 		item.IncarnationID, item.Terminal = rec.IncarnationID, rec.Handle
 		item.Status, item.SavedOnly = "ready", false
-		if rec.Title != "" && item.CustomTitle == "" {
+		if item.CustomTitle == "" && rec.CustomTitle != "" {
+			item.CustomTitle = rec.CustomTitle
+			item.Title = rec.CustomTitle
+		} else if rec.Title != "" && item.CustomTitle == "" {
 			item.Title = rec.Title
 		}
 		item.LaunchAgent = rec.LaunchAgent
@@ -1116,7 +1123,11 @@ func savedTabItem(
 	pagesByWorkspace map[string][]profile.SessionBrowserPage,
 ) (orcarpc.SessionTabItem, bool) {
 	title := savedLabel(tab)
-	item := orcarpc.SessionTabItem{ID: tab.ID, Title: title}
+	custom := ""
+	if tab.CustomLabel != nil {
+		custom = strings.TrimSpace(*tab.CustomLabel)
+	}
+	item := orcarpc.SessionTabItem{ID: tab.ID, Title: title, CustomTitle: custom}
 	switch tab.ContentType {
 	case "terminal":
 		item.Type = "terminal"

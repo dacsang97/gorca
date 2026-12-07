@@ -447,7 +447,7 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 			s.tabSubsMu.Lock()
 			hasSubs := len(s.tabSubs) > 0
 			s.tabSubsMu.Unlock()
-			if !hasSubs {
+			if !hasSubs && !s.hasClientEventSubscribers() {
 				continue
 			}
 			listCtx, cancel := context.WithTimeout(ctx, time.Second)
@@ -485,18 +485,25 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 				sigByWT[rec.WorktreeID] = b
 				seenWT[rec.WorktreeID] = true
 			}
+			rowsChanged := false
 			for wt, b := range sigByWT {
 				sig := b.String()
 				if lastSigByWT[wt] != sig {
 					lastSigByWT[wt] = sig
 					s.broadcastSessionTabsUpdated(wt)
+					rowsChanged = true
 				}
 			}
 			for wt := range lastSigByWT {
 				if !seenWT[wt] {
 					delete(lastSigByWT, wt)
 					s.broadcastSessionTabsUpdated(wt)
+					rowsChanged = true
 				}
+			}
+			if rowsChanged {
+				s.emitWorktreeRowsChanged()
+				s.emitAgentListChanged()
 			}
 		}
 	}()

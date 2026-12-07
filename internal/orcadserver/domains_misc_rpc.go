@@ -119,10 +119,11 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 		return s.dispatchOrcadInternal(ctx, req)
 	case "pairing":
 		switch req.Method {
-		case "pairing.provisionRelay", "pairing.delegatedMobileDevice.createOffer":
+		case "pairing.provisionRelay":
 			return map[string]any{"available": false, "reason": "cloud_relay_unavailable"}, nil, true
-		case "pairing.delegatedMobileDevice.sync":
-			return map[string]any{"ok": true}, nil, true
+		case "pairing.delegatedMobileDevice.createOffer", "pairing.delegatedMobileDevice.sync", "pairing.delegatedMobileDevices.sync":
+			out, rpcErr := s.dispatchDelegatedMobilePairing(ctx, principal, req)
+			return out, rpcErr, true
 		}
 	case "desktop":
 		if req.Method == "desktop.openWindowInBackground" {
@@ -165,7 +166,8 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "mobileWeb":
 		return s.dispatchMobileWebBundle(req)
 	case "mobileRelay":
-		return map[string]any{"hosts": []any{}, "worktrees": []any{}, "sections": []any{}, "ok": true}, nil, true
+		out, rpcErr := s.ensureMobileRelay().dispatchRPC(ctx, principal, req)
+		return out, rpcErr, true
 	case "nativeChat":
 		return map[string]any{"session": nil, "ok": true}, nil, true
 	case "agentSession":
@@ -897,11 +899,19 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 		var rec terminalDiskRecord
 		if raw, err := os.ReadFile(recPath); err == nil && json.Unmarshal(raw, &rec) == nil {
 			rec.Title = p.Title
+			rec.CustomTitle = strings.TrimSpace(p.Title)
 			if b, mErr := json.Marshal(rec); mErr == nil {
 				_ = orcad.WritePrivateFileAtomic(recPath, b)
 			}
+			s.terminal.cacheDiskRecord(handle, rec.TerminalInfo)
+			wtID := rec.WorktreeID
 			s.terminal.mu.Unlock()
 			profile.RecordPostCutoverMutation(s.root, "workspace_mutated")
+			if wtID != "" {
+				go s.broadcastSessionTabsUpdated(wtID)
+			}
+			s.emitWorktreeRowsChanged()
+			s.emitAgentListChanged()
 			return map[string]any{"ok": true, "terminal": rec.TerminalInfo}, nil, true
 		}
 		s.terminal.mu.Unlock()
@@ -1164,6 +1174,42 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 		row  orcarpc.WorktreeAgentRow
 		proc orcarpc.WorktreeProcess
 	}
+	savedTabTitles := make(map[string]struct{ custom, label string })
+	session := mergeLocalWorkspaceSession(s.catalog.currentWorkspace())
+	for _, list := range session.SavedUnifiedTabs {
+		for _, ut := range list {
+			if ut.ContentType != "terminal" {
+				continue
+			}
+			var custom string
+			if ut.CustomLabel != nil {
+				custom = strings.TrimSpace(*ut.CustomLabel)
+			}
+			lbl := savedLabel(ut)
+			if ut.ID != "" {
+				savedTabTitles[ut.ID] = struct{ custom, label string }{custom: custom, label: lbl}
+			}
+			if ut.EntityID != "" {
+				savedTabTitles[ut.EntityID] = struct{ custom, label string }{custom: custom, label: lbl}
+			}
+		}
+	}
+	for _, list := range session.SavedTerminalTabs {
+		for _, tt := range list {
+			if tt.ID == "" {
+				continue
+			}
+			if _, exists := savedTabTitles[tt.ID]; exists {
+				continue
+			}
+			var custom string
+			if tt.CustomTitle != nil {
+				custom = strings.TrimSpace(*tt.CustomTitle)
+			}
+			savedTabTitles[tt.ID] = struct{ custom, label string }{custom: custom, label: terminalTitle(tt)}
+		}
+	}
+
 	var extraRows []agentRow
 	if s.terminal.hasLiveHost() {
 		if sessions, err := s.terminal.listSessions(ctx); err == nil {
@@ -1180,14 +1226,27 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 				if det := resolveLiveTerminalAgentForServer(s, sess, rec); det != nil && det.AgentType != "" {
 					tabID := firstNonempty(rec.TabID, rec.Handle)
 					leafID := firstNonempty(rec.LeafID, tabID)
-					updMS := nowMS
-					if rec.StartedAtMS > 0 {
-						updMS = rec.StartedAtMS
-					}
 					stateStartedMS := det.StateStartedAtMS
 					if stateStartedMS <= 0 && rec.StartedAtMS > 0 {
 						stateStartedMS = rec.StartedAtMS
 					}
+					updMS := max((nowMS/60_000)*60_000, stateStartedMS, rec.StartedAtMS)
+					savedMeta := savedTabTitles[tabID]
+					if savedMeta.custom == "" && savedMeta.label == "" {
+						savedMeta = savedTabTitles[rec.Handle]
+					}
+					customTitle := firstNonempty(orcarpc.NormalizeAgentTitle(rec.CustomTitle), orcarpc.NormalizeAgentTitle(savedMeta.custom))
+					convName := firstNonempty(
+						customTitle,
+						orcarpc.ConversationTitleOrEmpty(rec.Title, det.AgentType),
+						orcarpc.ConversationTitleOrEmpty(savedMeta.label, det.AgentType),
+					)
+					procName := firstNonempty(
+						convName,
+						orcarpc.PromptDerivedTitle(det.Prompt),
+						det.AgentType,
+						"Agent",
+					)
 					extraRows = append(extraRows, agentRow{
 						wtID: rec.WorktreeID,
 						row: orcarpc.WorktreeAgentRow{
@@ -1196,7 +1255,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 							State:            det.State,
 							AgentType:        det.AgentType,
 							Prompt:           det.Prompt,
-							ConversationName: firstNonempty(rec.Title, det.AgentType),
+							ConversationName: convName,
 							StateStartedAt:   stateStartedMS,
 							UpdatedAt:        updMS,
 							HasLivePty:       true,
@@ -1206,7 +1265,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 							WorktreeID:     rec.WorktreeID,
 							TerminalHandle: rec.Handle,
 							Agent:          det.AgentType,
-							Name:           firstNonempty(rec.Title, det.AgentType),
+							Name:           procName,
 							Status:         det.State,
 							Summary:        det.Prompt,
 							StateStartedAt: stateStartedMS,
@@ -1218,6 +1277,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 		}
 	}
 	if s.agentSessions != nil {
+		nowSessMS := time.Now().UnixMilli()
 		s.agentSessions.mu.Lock()
 		for _, rec := range s.agentSessions.sessions {
 			st := "idle"
@@ -1233,24 +1293,30 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 					break
 				}
 			}
+			updAt := rec.UpdatedAt
+			if st != "idle" {
+				updAt = max(updAt, (nowSessMS/60_000)*60_000)
+			}
+			convName := orcarpc.ConversationTitleOrEmpty(rec.Title, rec.Agent)
 			extraRows = append(extraRows, agentRow{
 				wtID: rec.WorktreeID,
 				row: orcarpc.WorktreeAgentRow{
-					PaneKey:          rec.SessionID,
-					OrcaSessionID:    rec.SessionID,
-					State:            st,
-					AgentType:        rec.Agent,
-					ConversationName: rec.Title,
-					UpdatedAt:        rec.UpdatedAt,
+					PaneKey:             rec.SessionID,
+					OrcaSessionID:       rec.SessionID,
+					State:               st,
+					AgentType:           rec.Agent,
+					ConversationName:    convName,
+					UpdatedAt:           updAt,
+					StructuredHostOwned: true,
 				},
 				proc: orcarpc.WorktreeProcess{
 					ID:         rec.SessionID,
 					WorktreeID: rec.WorktreeID,
 					SessionID:  rec.SessionID,
 					Agent:      rec.Agent,
-					Name:       firstNonempty(rec.Title, rec.Agent),
+					Name:       firstNonempty(convName, rec.Agent, "Agent"),
 					Status:     st,
-					UpdatedAt:  rec.UpdatedAt,
+					UpdatedAt:  updAt,
 				},
 			})
 		}

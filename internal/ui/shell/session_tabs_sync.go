@@ -13,6 +13,80 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/theme"
 )
 
+type sessionTabTitleEntry struct {
+	worktree  string
+	custom    string
+	generated string
+	title     string
+}
+
+func (a *App) currentSessionTabTitles() map[string]sessionTabTitleEntry {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	if len(a.sessionTabTitles) == 0 {
+		return nil
+	}
+	cp := make(map[string]sessionTabTitleEntry, len(a.sessionTabTitles))
+	for k, v := range a.sessionTabTitles {
+		cp[k] = v
+	}
+	return cp
+}
+
+func (a *App) recordWorktreeSessionTabTitles(wtID string, snap *orcarpc.SessionTabsSnapshot, terms []orcarpc.TerminalInfo, localTitles map[string]string) {
+	if snap == nil {
+		return
+	}
+	byLeafID := make(map[string]orcarpc.TerminalInfo, len(terms))
+	byPtyID := make(map[string]orcarpc.TerminalInfo, len(terms))
+	byTabID := make(map[string]orcarpc.TerminalInfo, len(terms))
+	for _, t := range terms {
+		if t.LeafID != "" {
+			byLeafID[t.LeafID] = t
+		}
+		if t.PtyID != "" {
+			byPtyID[t.PtyID] = t
+		}
+		if t.Handle != "" {
+			if _, ok := byPtyID[t.Handle]; !ok {
+				byPtyID[t.Handle] = t
+			}
+		}
+		if t.TabID != "" {
+			byTabID[t.TabID] = t
+		}
+	}
+	entries := make(map[string]sessionTabTitleEntry, len(snap.Tabs))
+	for _, st := range snap.Tabs {
+		if st.Type != "terminal" {
+			continue
+		}
+		ct := convertSessionTab(wtID, st, byLeafID, byPtyID, byTabID, localTitles)
+		if ct.TerminalHandle == "" {
+			continue
+		}
+		entries[ct.TerminalHandle] = sessionTabTitleEntry{
+			worktree:  wtID,
+			custom:    ct.CustomTitle,
+			generated: ct.GeneratedTitle,
+			title:     ct.Title,
+		}
+	}
+	a.mu.Lock()
+	if a.sessionTabTitles == nil {
+		a.sessionTabTitles = make(map[string]sessionTabTitleEntry)
+	}
+	for k, existing := range a.sessionTabTitles {
+		if workspace.WorktreeIDsEqual(existing.worktree, wtID) {
+			delete(a.sessionTabTitles, k)
+		}
+	}
+	for k, v := range entries {
+		a.sessionTabTitles[k] = v
+	}
+	a.mu.Unlock()
+}
+
 func (a *App) setLocalHookTitles(titles map[string]string) {
 	copied := make(map[string]string, len(titles))
 	for k, v := range titles {
@@ -81,6 +155,13 @@ func (a *App) syncAllWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client
 // SyncWorktreeSessionTabs syncs a single Space's tabs & split panes from orcad's session.tabs.list
 // and owner-local gorca.agentHooks.localTitles.
 func (a *App) SyncWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client, wtID string) bool {
+	if cl != nil {
+		a.mu.Lock()
+		if a.client == nil {
+			a.client = cl
+		}
+		a.mu.Unlock()
+	}
 	return a.syncWorktreeSessionTabs(ctx, cl, wtID)
 }
 
@@ -144,6 +225,8 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		return
 	}
 
+	localTitles := a.currentLocalHookTitles()
+	a.recordWorktreeSessionTabTitles(wtID, snap, terms, localTitles)
 	var root *splittree.Node
 	var focusedPaneID string
 	if len(snap.Tabs) == 0 {
@@ -156,7 +239,7 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		}
 		focusedPaneID = "pane-main"
 	} else {
-		root, focusedPaneID = buildSplitTreeFromSessionTabsWithLocalTitles(wtID, snap, terms, a.currentLocalHookTitles())
+		root, focusedPaneID = buildSplitTreeFromSessionTabsWithLocalTitles(wtID, snap, terms, localTitles)
 		if root == nil {
 			a.Layout.Unlock()
 			return
@@ -492,6 +575,11 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 		if t.PtyID != "" {
 			byPtyID[t.PtyID] = t
 		}
+		if t.Handle != "" {
+			if _, ok := byPtyID[t.Handle]; !ok {
+				byPtyID[t.Handle] = t
+			}
+		}
 		if t.TabID != "" {
 			byTabID[t.TabID] = t
 		}
@@ -642,9 +730,7 @@ func convertSessionTab(
 	case "terminal":
 		// A host snapshot catches one frame of the agent's animated title; the
 		// live title path strips these glyphs too, so the two agree.
-		if normalized := theme.NormalizeTerminalTitle(title); normalized != "" {
-			tab.Title = normalized
-		}
+		tab.Title = theme.NormalizeTerminalTitle(title)
 		tab.CustomTitle = theme.CleanDisplayText(st.CustomTitle)
 		if st.SavedOnly {
 			tab.Kind = splittree.TabTerminal
@@ -685,6 +771,12 @@ func convertSessionTab(
 				tab.TerminalHandle = st.Terminal
 			} else if st.PtyID != "" {
 				tab.TerminalHandle = st.PtyID
+			}
+		}
+		if tab.CustomTitle == "" && tab.TerminalHandle != "" {
+			if ti, ok := byPtyID[tab.TerminalHandle]; ok && ti.CustomTitle != "" {
+				tab.CustomTitle = theme.CleanDisplayText(ti.CustomTitle)
+				tab.Title = tab.CustomTitle
 			}
 		}
 		if tab.CustomTitle == "" {

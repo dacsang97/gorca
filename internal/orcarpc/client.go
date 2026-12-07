@@ -193,6 +193,15 @@ func (c *Client) Close() error {
 
 func isLocalOwnerOnlyMethod(method string) bool {
 	if strings.HasPrefix(method, "pairing.") {
+		switch method {
+		case "pairing.delegatedMobileDevice.sync",
+			"pairing.delegatedMobileDevices.sync",
+			"pairing.delegatedMobileDevice.createOffer",
+			"pairing.registerDeviceKey",
+			"pairing.exchangeTicket",
+			"pairing.declareOrcaAccount":
+			return false
+		}
 		return true
 	}
 	if strings.HasPrefix(method, "profile.") && method != "profile.list" {

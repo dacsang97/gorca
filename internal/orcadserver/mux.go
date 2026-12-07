@@ -121,6 +121,9 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 				b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcErr, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 				return c.SendText(ctx, b)
 			}
+			if handled, err := m.server.ensureMobileRelay().maybeForwardPairedFrame(ctx, c, req, msg.Payload); handled {
+				return err
+			}
 			if req.Method == "files.watch" || req.Method == "files.unwatch" {
 				return m.server.dispatchWatch(ctx, c, req)
 			}

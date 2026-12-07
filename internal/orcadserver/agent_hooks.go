@@ -731,6 +731,8 @@ func (m *agentHookManager) IngestEvent(ctx context.Context, presentedAuth string
 	if m.server != nil && snap.WorktreeID != "" {
 		if publish {
 			go m.server.broadcastSessionTabsUpdated(snap.WorktreeID)
+			m.server.emitWorktreeRowsChanged()
+			m.server.emitAgentListChanged()
 		}
 		if alertState != "" && m.server.mobileNotifications != nil {
 			m.server.emitMobileAgentNotification(snap.WorktreeID, m.notificationPaneKey(snap), alertState)

@@ -105,6 +105,7 @@ type DeviceEntry struct {
 	CreatedByDeviceID      string          `json:"createdByDeviceId,omitempty"`
 	OriginClientInstanceID string          `json:"originClientInstanceId,omitempty"`
 	PhoneKey               string          `json:"phoneKey,omitempty"`
+	DelegatedBrowser       bool            `json:"delegatedBrowser,omitempty"`
 	OrcaAccount            json.RawMessage `json:"orcaAccount,omitempty"`
 	Ticket                 bool            `json:"ticket,omitempty"`
 	ExchangeToken          string          `json:"exchangeToken,omitempty"`
@@ -407,6 +408,16 @@ func (r *DeviceRegistry) saveLocked() error {
 		} else {
 			delete(m, "originClientInstanceId")
 		}
+		if d.PhoneKey != "" {
+			m["phoneKey"] = d.PhoneKey
+		} else {
+			delete(m, "phoneKey")
+		}
+		if d.DelegatedBrowser {
+			m["delegatedBrowser"] = true
+		} else {
+			delete(m, "delegatedBrowser")
+		}
 		if len(d.OrcaAccount) > 0 {
 			m["orcaAccount"] = d.OrcaAccount
 		} else {
@@ -684,7 +695,9 @@ func (r *DeviceRegistry) AuthenticateBearer(
 			d.TicketFirstSeenAt = &nowMS
 		}
 	}
-	delete(r.sessionTokens, d.DeviceID)
+	if d.ParentDeviceID == "" {
+		delete(r.sessionTokens, d.DeviceID)
+	}
 	d.LastSeenAt = nowMS
 	if sourceClass != "" {
 		d.LastSourceClass = sourceClass
