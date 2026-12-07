@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.3](https://github.com/dacsang97/gorca/compare/v0.3.2...v0.3.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **orcad:** wait for in-flight requests before refusing an update restart ([#36](https://github.com/dacsang97/gorca/issues/36)) ([0e367a0](https://github.com/dacsang97/gorca/commit/0e367a088f3e2dd0f851bca9faa79dfc157c3efa))
+* **sidebar:** active agent state, stable list order, and unread done bells ([#37](https://github.com/dacsang97/gorca/issues/37)) ([00608b2](https://github.com/dacsang97/gorca/commit/00608b2289c5e3b3c50eff554d4667c1342b71e4))
+
 ## [0.3.2](https://github.com/dacsang97/gorca/compare/v0.3.1...v0.3.2) (2026-12-07)
 
 
