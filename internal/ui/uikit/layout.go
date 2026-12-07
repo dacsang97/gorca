@@ -19,12 +19,22 @@ func Toolbar(c *ui.Context, p theme.Palette, children func()) {
 
 // SectionHeader renders a calm 30px sidebar section header ("Spaces", "Agents") with tabular item count.
 func SectionHeader(c *ui.Context, title string, count int, p theme.Palette, trailing func()) {
+	countText := ""
+	if count > 0 {
+		countText = fmt.Sprintf("%d", count)
+	}
+	SectionHeaderText(c, title, countText, p, trailing)
+}
+
+// SectionHeaderText is SectionHeader with a preformatted count, such as
+// "4 / 63" while a filter narrows the section; "" hides the count.
+func SectionHeaderText(c *ui.Context, title, countText string, p theme.Palette, trailing func()) {
 	ui.Row(c).FillWidth().Height(30).PaddingLeft(12).PaddingRight(8).Gap(6).
 		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar).Children(func() {
 		ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 			ui.Text(c, title).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).SingleLine()
-			if count > 0 {
-				ui.Text(c, fmt.Sprintf("%d", count)).FontSize(theme.FontXS).FontWeight(theme.WeightMedium).
+			if countText != "" {
+				ui.Text(c, countText).FontSize(theme.FontXS).FontWeight(theme.WeightMedium).
 					FontFeatures("tnum").TextColor(p.TextMuted).Opacity(0.8).SingleLine()
 			}
 		})

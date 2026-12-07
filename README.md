@@ -43,6 +43,8 @@ When a signed delta is available for the installed desktop version, GOrca downlo
 
 On Windows, if you manually configured a program-specific firewall rule for Orcad, it remains in place while that daemon is running. After Orcad switches to a new build, apply the rule to the new runtime executable if paired clients need inbound LAN access.
 
+Type in the sidebar's **Search** field (**⌥⌘F** on macOS, **Ctrl+Alt+F** on Windows) to filter projects, spaces and agents by name, branch or folder; **↑/↓** and **Enter** open a match, and **Esc** clears the search, then returns to the workspace. The **⌘** button beside it opens the Command Palette (**⌘K**). The footer's machine filter works like Rex: click a machine to show only it, or tick its checkbox to show several; **Online machines** follows whichever machines are reachable, and **Needs attention** / **Agents running** narrow the list to spaces whose agents need you or are working. The machine choice is remembered per window.
+
 Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, or to split the pane. The menu also suggests installed agent CLIs detected on the workspace runtime host; select one to launch its terminal interface. Switch profiles in **Settings → Profiles**.
 
 On macOS, **⌘ Backspace** clears the terminal input line. The terminal includes Nerd Font prompt symbols; no separate font installation is needed. When GOrca is paired to an Orca desktop host, selecting a synced tab also selects it on that host.

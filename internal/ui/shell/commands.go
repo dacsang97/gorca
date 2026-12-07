@@ -71,6 +71,13 @@ func buildCommandPaletteItems(snap state.Snapshot) []command.Item {
 			Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Shift, Key: ui.KeyF},
 		},
 		{
+			ID:       "sidebar.search",
+			Title:    "Search Sidebar",
+			Detail:   "Filter projects, spaces and agents by name",
+			Keywords: "filter find projects spaces agents machines",
+			Shortcut: command.Shortcut{Mods: ui.Cmd | ui.Alt, Key: ui.KeyF},
+		},
+		{
 			ID:       "sidebar.toggle",
 			Title:    "Toggle Left Sidebar",
 			Detail:   "Show or collapse Projects / Agents split sidebar",

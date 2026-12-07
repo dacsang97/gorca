@@ -3,6 +3,7 @@ package sidebar
 import (
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/state"
@@ -216,51 +217,72 @@ func machineSection(snap state.Snapshot) (key, name string) {
 	return "machine:paired:" + id, name
 }
 
-func projectTreeRows(snap state.Snapshot, collapsed map[string]bool, machine string) ([]projectRow, int) {
+// projectTreeRows lists one machine's projects and spaces. While f is active,
+// rows that do not match are left out and collapsed groups are shown open,
+// without touching the stored collapse state. shown counts the projects that
+// pass f; total counts them all.
+func projectTreeRows(snap state.Snapshot, collapsed map[string]bool, machine string, f projectFilter) (rows []projectRow, shown, total int) {
+	hostOK := func(wt state.Worktree) bool {
+		return !wt.Archived && (snap.HostFilter == "" || wt.HostKind == "" || wt.HostKind == snap.HostFilter)
+	}
 	byRepo := make(map[string][]state.Worktree)
 	for _, wt := range snap.Worktrees {
-		if !wt.Archived && (snap.HostFilter == "" || wt.HostKind == "" || wt.HostKind == snap.HostFilter) {
+		if hostOK(wt) {
 			byRepo[wt.RepoID] = append(byRepo[wt.RepoID], wt)
 		}
 	}
-	rows := make([]projectRow, 0, len(snap.Projects)+len(snap.Worktrees))
-	count := 0
+	isCollapsed := func(key string) bool { return collapsed[key] && !f.active() }
+	rows = make([]projectRow, 0, len(snap.Projects)+len(snap.Worktrees))
 	for i, proj := range snap.Projects {
 		spaces := byRepo[proj.ID]
 		delete(byRepo, proj.ID)
 		if snap.HostFilter != "" && proj.HostKind != "" && proj.HostKind != snap.HostFilter && len(spaces) == 0 {
 			continue
 		}
-		count++
-		if collapsed[machine] {
+		total++
+		kept, ok := f.filterSpaces(proj, spaces)
+		if !ok {
 			continue
 		}
+		shown++
+		if isCollapsed(machine) {
+			continue
+		}
+		// The row shape follows the unfiltered project, so a filtered
+		// multi-space project still names its matching spaces.
 		if len(spaces) == 1 {
-			rows = append(rows, projectRow{isHeader: true, colorIdx: i, project: proj, worktree: spaces[0]})
+			rows = append(rows, projectRow{isHeader: true, colorIdx: i, project: proj, worktree: kept[0]})
 			continue
 		}
 		rows = append(rows, projectRow{isHeader: true, colorIdx: i, project: proj})
-		if !collapsed[machine+"/project:"+proj.ID] {
-			for _, space := range spaces {
+		if !isCollapsed(machine + "/project:" + proj.ID) {
+			for _, space := range kept {
 				rows = append(rows, projectRow{isNestedWT: true, colorIdx: i, project: proj, worktree: space})
 			}
 		}
 	}
 	if len(byRepo) != 0 {
-		count++
-		if !collapsed[machine] {
-			rows = append(rows, projectRow{isHeader: true, project: state.Project{Name: "Other Spaces"}})
-			if !collapsed[machine+"/project:"] {
-				for _, wt := range snap.Worktrees {
-					if !wt.Archived && len(byRepo[wt.RepoID]) != 0 &&
-						(snap.HostFilter == "" || wt.HostKind == "" || wt.HostKind == snap.HostFilter) {
+		var others []state.Worktree
+		for _, wt := range snap.Worktrees {
+			if hostOK(wt) && len(byRepo[wt.RepoID]) != 0 {
+				others = append(others, wt)
+			}
+		}
+		other := state.Project{Name: "Other Spaces"}
+		total++
+		if kept, ok := f.filterSpaces(other, others); ok {
+			shown++
+			if !isCollapsed(machine) {
+				rows = append(rows, projectRow{isHeader: true, project: other})
+				if !isCollapsed(machine + "/project:") {
+					for _, wt := range kept {
 						rows = append(rows, projectRow{isNestedWT: true, worktree: wt})
 					}
 				}
 			}
 		}
 	}
-	return rows, count
+	return rows, shown, total
 }
 
 func (s *State) toggleProjectSection(key string) {
@@ -274,28 +296,59 @@ func (s *State) toggleProjectSection(key string) {
 	}
 }
 
-func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks) {
+// renderProjectsSection lists the machines in cb.Machines; scoped says the
+// machine scope chose them, so an empty list is a filter result rather than
+// a sidebar with no machines.
+func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks, scoped bool) {
 	p := cb.Palette
 	machines := cb.Machines
-	if len(machines) == 0 {
+	if len(machines) == 0 && !scoped {
 		_, name := machineSection(snap)
 		machines = []MachineCatalog{{Name: name, Active: true, Projects: snap.Projects, Spaces: snap.Worktrees}}
 	}
+	f := s.filter()
+	narrowed := f.active() || scoped
 	var rows []projectRow
-	count := 0
+	count, total := 0, 0
 	for i := range machines {
 		m := &machines[i]
+		children, shown, all := projectTreeRows(state.Snapshot{HostFilter: snap.HostFilter, Projects: m.Projects, Worktrees: m.Spaces}, s.collapsedProjects, m.key(), f)
+		count += shown
+		total += all
+		if f.active() && shown == 0 {
+			continue
+		}
 		rows = append(rows, projectRow{machine: m, isMachine: true})
-		children, total := projectTreeRows(state.Snapshot{HostFilter: snap.HostFilter, Projects: m.Projects, Worktrees: m.Spaces}, s.collapsedProjects, m.key())
-		count += total
 		for _, row := range children {
 			row.machine = m
 			rows = append(rows, row)
 		}
 	}
+	// Rows the filter field's arrows and Enter move through: every row that
+	// opens a space.
+	s.filterTargets = s.filterTargets[:0]
+	if f.active() {
+		for _, r := range rows {
+			if !r.isMachine && r.worktree.ID != "" {
+				s.filterTargets = append(s.filterTargets, r)
+			}
+		}
+	}
+	s.filterCursor = min(s.filterCursor, max(len(s.filterTargets)-1, 0))
+	cursorKey := ""
+	if s.filterFocused && len(s.filterTargets) > 0 {
+		cursorKey = rowKey(s.filterTargets[s.filterCursor])
+	}
 
 	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Clip().Background(p.BgSidebar).Children(func() {
-		uikit.SectionHeader(c, "Projects", count, p, func() {
+		countText := ""
+		switch {
+		case f.active():
+			countText = strconv.Itoa(count) + " / " + strconv.Itoa(total)
+		case count > 0:
+			countText = strconv.Itoa(count)
+		}
+		uikit.SectionHeaderText(c, "Projects", countText, p, func() {
 			if uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{
 				BoxSize:   22,
 				GlyphSize: 13,
@@ -306,7 +359,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 			}
 		})
 
-		if count == 0 && len(cb.Machines) == 0 {
+		if count == 0 && len(cb.Machines) == 0 && !narrowed {
 			ui.Column(c).Fill().PaddingX(10).PaddingY(6).Children(func() {
 				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).
 					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
@@ -325,24 +378,33 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 			return
 		}
 
-		s.ProjectsList.Key = func(i int) any {
-			machine := rows[i].machine.key()
-			if rows[i].isMachine {
-				return machine
-			}
-			if rows[i].isHeader {
-				return machine + "/project:" + rows[i].project.ID
-			}
-			return machine + "/space:" + rows[i].worktree.ID
+		if narrowed && len(rows) == 0 {
+			ui.Column(c).Fill().PaddingX(10).PaddingY(6).Children(func() {
+				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).
+					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
+					msg := "No projects match the filter"
+					if q := strings.TrimSpace(s.FilterQuery); q != "" {
+						msg = "No projects match \u201c" + q + "\u201d"
+					}
+					ui.Text(c, msg).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap()
+					if uikit.Button(c, "Clear filter", p, uikit.ButtonProps{
+						Variant: uikit.BtnDefault,
+						Size:    theme.SizeSM,
+						Block:   true,
+					}).Clicked() {
+						s.ClearFilter()
+						if cb.OnMachineScopeChanged != nil {
+							cb.OnMachineScopeChanged(nil)
+						}
+					}
+				})
+			})
+			return
 		}
+
+		s.ProjectsList.Key = func(i int) any { return rowKey(rows[i]) }
 		s.ProjectsList.KeepOffset = true
-		selectSpace := func(r projectRow) {
-			if cb.OnSelectMachineSpace != nil {
-				cb.OnSelectMachineSpace(r.machine.ID, r.worktree)
-			} else if cb.OnSelectWorktree != nil {
-				cb.OnSelectWorktree(r.worktree.ID)
-			}
-		}
+		selectSpace := func(r projectRow) { selectProjectRow(cb, r) }
 
 		ui.List(c, &s.ProjectsList, len(rows), func(i int) {
 			r := rows[i]
@@ -364,7 +426,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 						Label(projName).Selected(direct && r.worktree.Active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 					if direct && r.worktree.Active {
 						hdr.Background(p.BgActive)
-					} else if hdr.Hovered() || hdr.Focused() {
+					} else if hdr.Hovered() || hdr.Focused() || (direct && rowKey(r) == cursorKey) {
 						hdr.Background(p.BgHover)
 					}
 					hdr.Children(func() {
@@ -421,7 +483,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 					Label(title).Selected(wt.Active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 				if wt.Active {
 					btn.Background(p.BgActive)
-				} else if btn.Hovered() || btn.Focused() {
+				} else if btn.Hovered() || btn.Focused() || rowKey(r) == cursorKey {
 					btn.Background(p.BgHover)
 				}
 
@@ -460,6 +522,26 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 			})
 		}).FillWidth().Grow(1).MinHeight(0)
 	})
+}
+
+func rowKey(r projectRow) string {
+	machine := r.machine.key()
+	switch {
+	case r.isMachine:
+		return machine
+	case r.isHeader:
+		// A project row that opens its only space keeps its project key.
+		return machine + "/project:" + r.project.ID
+	}
+	return machine + "/space:" + r.worktree.ID
+}
+
+func selectProjectRow(cb Callbacks, r projectRow) {
+	if cb.OnSelectMachineSpace != nil {
+		cb.OnSelectMachineSpace(r.machine.ID, r.worktree)
+	} else if cb.OnSelectWorktree != nil {
+		cb.OnSelectWorktree(r.worktree.ID)
+	}
 }
 
 func renderWorktreeAttention(c *ui.Context, wt state.Worktree, p theme.Palette) {
