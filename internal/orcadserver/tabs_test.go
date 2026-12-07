@@ -892,3 +892,61 @@ func TestSleepingTerminalExitPreservesSavedTab(t *testing.T) {
 		t.Fatalf("sleep exit retired rather than preserved the terminal: %+v", snapshot)
 	}
 }
+
+// A terminal record left behind by a PTY host that died (no exit event ever
+// arrived) must not keep its saved tab dormant forever. Only a record from the
+// current host can be a PTY exit racing the snapshot.
+func TestSnapshotRespawnsTerminalOrphanedByPreviousPTYHost(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix peer credentials")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, root := newTestParityServer(t)
+	s.catalog.server = s
+	host := newFakeLivePTYHarness()
+	ptyClient, _ := newTabClosePTYClient(t, ctx, host)
+	s.terminal = &terminals{server: s, dir: filepath.Join(root, "terminals"), host: ptyClient, listSessionsOverride: host.list}
+	if _, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "repo.add", Method: "repo.add", Params: mustJSON(map[string]string{"path": t.TempDir(), "kind": "folder"})}); rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	out, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "worktree.list", Method: "worktree.list"})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	var listed worktreeList
+	if err := json.Unmarshal(mustJSON(out), &listed); err != nil || len(listed.Worktrees) != 1 {
+		t.Fatalf("expected one fixture workspace, got %+v, %v", listed, err)
+	}
+	wt := listed.Worktrees[0].ID
+	hostStarted := int64(ptyClient.Identity().StartedAtMS)
+	for _, rec := range []orcarpc.TerminalInfo{
+		{Handle: "term_orphaned", PtyID: "term_orphaned", WorktreeID: wt, TabID: "orphaned", LeafID: "orphaned", StartedAtMS: hostStarted - 60_000},
+		{Handle: "term_exiting", PtyID: "term_exiting", WorktreeID: wt, TabID: "exiting", LeafID: "exiting", StartedAtMS: hostStarted + 1},
+	} {
+		if err := orcad.WritePrivateFileAtomic(filepath.Join(s.terminal.dir, rec.Handle+".json"), mustJSON(rec)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tabs := []map[string]string{
+		{"id": "orphaned", "entityId": "term_orphaned", "groupId": "group", "worktreeId": wt, "contentType": "terminal"},
+		{"id": "exiting", "entityId": "term_exiting", "groupId": "group", "worktreeId": wt, "contentType": "terminal"},
+	}
+	session := mustJSON(map[string]any{"unifiedTabs": map[string]any{wt: tabs}})
+	if _, err := s.catalog.currentStore().MutateDomains(ctx, []string{"workspaceSession"}, func(map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		return map[string]json.RawMessage{"workspaceSession": session}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	byID := map[string]orcarpc.SessionTabItem{}
+	for _, item := range s.catalog.savedTabsSnapshot(wt).Tabs {
+		byID[item.ID] = item
+	}
+	if got := byID["orphaned"]; got.SavedOnly || got.Status != "ready" || got.Terminal == "" || got.Terminal == "term_orphaned" {
+		t.Fatalf("tab orphaned by a dead PTY host stayed dormant: %+v", got)
+	}
+	if got := byID["exiting"]; !got.SavedOnly || got.Terminal != "" {
+		t.Fatalf("tab whose PTY just exited on the current host was respawned: %+v", got)
+	}
+}

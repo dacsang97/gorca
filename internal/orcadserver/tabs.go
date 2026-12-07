@@ -850,12 +850,21 @@ func (t *terminals) priorTerminalTabBindings(worktree string) map[string]bool {
 	if err != nil {
 		return nil
 	}
+	// A shell started before the current PTY host belonged to a host that is gone;
+	// its exit event can never arrive, so its record cannot be a racing exit.
+	var hostStartedMS int64
+	if t.host != nil {
+		hostStartedMS = int64(t.host.Identity().StartedAtMS)
+	}
 	bound := make(map[string]bool)
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
 		rec, ok := t.readTerminalTabRecord(strings.TrimSuffix(entry.Name(), ".json"))
+		if ok && hostStartedMS > 0 && rec.StartedAtMS > 0 && rec.StartedAtMS < hostStartedMS {
+			continue
+		}
 		if ok && workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) {
 			parent, leaf := terminalTabIdentity(rec)
 			bound[rec.Handle], bound[parent], bound[leaf], bound[parent+"::"+leaf] = true, true, true, true
