@@ -270,6 +270,7 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		collectNodeTabs(a.Layout.Root, &oldTabs)
 		previous.Root, previous.FocusedPaneID = a.Layout.Root, a.Layout.FocusedPaneID
 	}
+	retainLocalOnlyTabs(root, previous.Root, previous.FocusedPaneID)
 	restoreCustomTabTitles(root, oldTabs)
 	next := splittree.Layout{Root: root}
 	// A newly added group can take focus; a refresh of existing groups
@@ -350,6 +351,71 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	a.persistLayoutAsync()
 	if a.Invalidate != nil {
 		a.Invalidate()
+	}
+}
+
+func collectLeaves(n *splittree.Node, out *[]*splittree.Node) {
+	if n == nil {
+		return
+	}
+	if n.IsSplit {
+		collectLeaves(n.First, out)
+		collectLeaves(n.Second, out)
+		return
+	}
+	*out = append(*out, n)
+}
+
+func isLocalOnlyTab(t splittree.Tab) bool {
+	return t.RemoteTabID == "" && t.TerminalHandle == "" && (t.Kind == splittree.TabEditor || t.Kind == splittree.TabDiff)
+}
+
+// Files and diffs opened on this desktop have no host row, so a host snapshot
+// rebuilt from rows alone would close them and hand their pane's selection back
+// to the host's active tab. Carry them into the same pane (or the focused one).
+func retainLocalOnlyTabs(next, previous *splittree.Node, previousFocusedPaneID string) {
+	var nextLeaves, prevLeaves []*splittree.Node
+	collectLeaves(next, &nextLeaves)
+	collectLeaves(previous, &prevLeaves)
+	if len(nextLeaves) == 0 {
+		return
+	}
+	findLeaf := func(paneID string) *splittree.Node {
+		for _, leaf := range nextLeaves {
+			if leaf.PaneID == paneID {
+				return leaf
+			}
+		}
+		return nil
+	}
+	fallback := findLeaf(previousFocusedPaneID)
+	if fallback == nil {
+		fallback = nextLeaves[0]
+	}
+	present := func(t splittree.Tab) bool {
+		for _, leaf := range nextLeaves {
+			for _, existing := range leaf.Tabs {
+				if existing.Kind == t.Kind && existing.WorktreeID == t.WorktreeID && existing.FilePath == t.FilePath && existing.DiffStaged == t.DiffStaged {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, prev := range prevLeaves {
+		target := findLeaf(prev.PaneID)
+		if target == nil {
+			target = fallback
+		}
+		for i, t := range prev.Tabs {
+			if !isLocalOnlyTab(t) || present(t) {
+				continue
+			}
+			target.Tabs = append(target.Tabs, t)
+			if i == prev.ActiveTab {
+				target.ActiveTab = len(target.Tabs) - 1
+			}
+		}
 	}
 }
 
