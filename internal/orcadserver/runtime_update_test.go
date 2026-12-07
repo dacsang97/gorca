@@ -11,7 +11,32 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+func shortenUpdateDrain(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := updateDrainTimeout
+	updateDrainTimeout = d
+	t.Cleanup(func() { updateDrainTimeout = prev })
+}
+
+func TestRuntimeUpdateWaitsForABriefInFlightRequest(t *testing.T) {
+	shortenUpdateDrain(t, 2*time.Second)
+	s := &runtimeServer{updateStop: make(chan struct{})}
+	if !s.admitRuntimeRPC() {
+		t.Fatal("idle runtime refused normal work")
+	}
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		s.updateAdmission.RUnlock()
+	}()
+	result, rpcErr := s.restartIfIdle(t.Context())
+	if rpcErr != nil {
+		t.Fatalf("a short in-flight request made the update fail: %v", rpcErr)
+	}
+	result.(localrpc.AfterReply).Finish(false)
+}
+
 func TestRuntimeUpdateDefersAnInFlightRequestAndReleasesFailedReply(t *testing.T) {
+	shortenUpdateDrain(t, 50*time.Millisecond)
 	s := &runtimeServer{updateStop: make(chan struct{})}
 	if !s.admitRuntimeRPC() {
 		t.Fatal("idle runtime refused normal work")

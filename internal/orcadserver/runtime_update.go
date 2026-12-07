@@ -8,6 +8,14 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+// updateDrainTimeout bounds how long an update waits for in-flight requests to
+// finish. The desktop polls Orcad continually, so a request is often in flight
+// at the instant the update arrives; refusing outright made the update fail at
+// random. The bound stays below the caller's 5s reply deadline.
+var updateDrainTimeout = 3 * time.Second
+
+const updateDrainPoll = 20 * time.Millisecond
+
 func runtimeUpdateBusy(message string) *orcarpc.RPCError {
 	return rpcError("update_busy", message)
 }
@@ -25,7 +33,7 @@ func (s *runtimeServer) admitRuntimeRPC() bool {
 }
 
 func (s *runtimeServer) restartIfIdle(ctx context.Context) (any, *orcarpc.RPCError) {
-	if !s.updateAdmission.TryLock() {
+	if !s.lockUpdateAdmission(ctx) {
 		return nil, runtimeUpdateBusy("Orcad is processing a request. Retry the update when it is idle.")
 	}
 	reserved := false
@@ -61,6 +69,31 @@ func (s *runtimeServer) restartIfIdle(ctx context.Context) (any, *orcarpc.RPCErr
 		}
 		s.updateAdmission.Unlock()
 	}}, nil
+}
+
+// lockUpdateAdmission waits, within updateDrainTimeout, for in-flight requests
+// to release admission. It polls TryLock rather than blocking in Lock so new
+// requests keep being admitted while it waits; a pending Lock would refuse them.
+func (s *runtimeServer) lockUpdateAdmission(ctx context.Context) bool {
+	if s.updateAdmission.TryLock() {
+		return true
+	}
+	deadline := time.NewTimer(updateDrainTimeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(updateDrainPoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline.C:
+			return false
+		case <-ticker.C:
+			if s.updateAdmission.TryLock() {
+				return true
+			}
+		}
+	}
 }
 
 func (s *runtimeServer) hasUnsettledAgentWork() bool {
