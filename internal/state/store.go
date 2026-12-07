@@ -53,13 +53,13 @@ type Store struct {
 	onInvalidate func()
 
 	// UI-thread-owned normalized state (mutated inside Drain under snapMu).
-	snapMu           sync.RWMutex
-	version          uint64
-	runtime          RuntimeStatus
-	activeWorktreeID string
-	hostFilter       string
-	projects         []Project
-	worktrees        []Worktree
+	snapMu            sync.RWMutex
+	version           uint64
+	runtime           RuntimeStatus
+	activeWorktreeID  string
+	hostFilter        string
+	projects          []Project
+	worktrees         []Worktree
 	agentsByID        map[string]AgentItem
 	unreadAgents      map[string]bool
 	seenUrgency       map[string]Urgency
