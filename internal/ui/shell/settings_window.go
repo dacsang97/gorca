@@ -79,8 +79,7 @@ func (a *App) showSettingsWindow(prepare func()) {
 			Content:   ui.View(a.settingsView),
 		}
 		if runtime.GOOS == "darwin" {
-			opts.TitleBarStyle = mygo.TitleBarHiddenInset
-			opts.TitleBarHeight = 42
+			opts.TitleBarStyle = mygo.TitleBarHidden
 			opts.Vibrancy = mygo.VibrancySidebar
 		}
 		w := mygo.NewWindow(opts)
