@@ -112,46 +112,54 @@ func (l *inputSessionLedger) openSession(deviceID string, term orcarpc.TerminalI
 	return sid, nil
 }
 
-// checkBeforeWrite validates `(deviceID, ptyID, incarnationID, startedAtMS, seq, payloadSHA)`:
-//   - Returns `(alreadyAppliedRecord, true, true)` if `seq` is an exact retry of an already-written input (no-op write!).
-//   - Returns `(_, false, false)` if `sessionId` belongs to another device, another PTY, a reincarnated PTY, or conflicting `seq`!
-//   - Returns `(_, false, true)` when caller should proceed to write to the PTY and then call `recordApplied`.
+type inputWriteDecision string
+
+const (
+	inputWriteNew      inputWriteDecision = "new"
+	inputWriteRetry    inputWriteDecision = "retry"
+	inputWriteRefused  inputWriteDecision = "refused"
+	inputWriteGap      inputWriteDecision = "sequence_gap"
+	inputWriteConflict inputWriteDecision = "sequence_conflict"
+)
+
+// checkBeforeWrite binds each sequence to the device, PTY incarnation and payload.
+// A gap or conflict blocks the session; only the first such refusal reports why.
 func (l *inputSessionLedger) checkBeforeWrite(
 	sessionID string,
 	seq uint64,
 	callerDeviceID string,
 	term orcarpc.TerminalInfo,
 	payloadSHA string,
-) (appliedInputRecord, bool, bool) {
-	if l == nil || sessionID == "" || seq == 0 || callerDeviceID == "" {
-		return appliedInputRecord{}, false, false
+) (appliedInputRecord, inputWriteDecision) {
+	if sessionID == "" || seq == 0 || callerDeviceID == "" {
+		return appliedInputRecord{}, inputWriteRefused
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	rec := l.byID[sessionID]
-	if rec == nil || rec.DeviceID != callerDeviceID || rec.PtyID != term.PtyID {
-		return appliedInputRecord{}, false, false
+	if rec == nil || rec.Blocked || rec.DeviceID != callerDeviceID || rec.PtyID != term.PtyID {
+		return appliedInputRecord{}, inputWriteRefused
 	}
 	if rec.IncarnationID != "" && term.IncarnationID != "" && rec.IncarnationID != term.IncarnationID {
-		return appliedInputRecord{}, false, false
+		return appliedInputRecord{}, inputWriteRefused
 	}
 	if rec.StartedAtMS > 0 && term.StartedAtMS > 0 && !orcad.StartTimesWithinTolerance(rec.StartedAtMS, term.StartedAtMS) {
-		return appliedInputRecord{}, false, false
+		return appliedInputRecord{}, inputWriteRefused
 	}
 	if prev, exists := rec.Applied[seq]; exists {
-		if prev.PayloadSHA == payloadSHA && !prev.DeliveryUnknown && !rec.Blocked {
-			return prev, true, true
+		if prev.PayloadSHA == payloadSHA && !prev.DeliveryUnknown {
+			return prev, inputWriteRetry
 		}
 		rec.Blocked = true
 		l.saveLocked()
-		return appliedInputRecord{}, false, false
+		return appliedInputRecord{}, inputWriteConflict
 	}
-	if rec.Blocked || seq != rec.MaxSeq+1 {
+	if seq != rec.MaxSeq+1 {
 		rec.Blocked = true
 		l.saveLocked()
-		return appliedInputRecord{}, false, false
+		return appliedInputRecord{}, inputWriteGap
 	}
-	return appliedInputRecord{}, false, true
+	return appliedInputRecord{}, inputWriteNew
 }
 
 func (l *inputSessionLedger) recordDeliveryUnknown(sessionID string, seq uint64, payloadSHA string) {
