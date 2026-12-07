@@ -2470,12 +2470,18 @@ func (a *App) openFileAsync(wtID, relPath string, line, col int) {
 			}
 			a.Docs[key] = doc
 		}
-		a.Layout.OpenOrFocusTab(splittree.Tab{
+		tab := splittree.Tab{
 			Kind:       splittree.TabEditor,
 			Title:      path.Base(relPath),
 			WorktreeID: wtID,
 			FilePath:   relPath,
-		}, func(t splittree.Tab) bool {
+		}
+		// As in Orca, the opened file belongs to the host's session; otherwise the
+		// next host snapshot would rebuild the tabs without it.
+		if hostTab, err := cl.SessionTabsOpenFile(context.Background(), wtID, relPath); err == nil && hostTab != nil && hostTab.ID != "" {
+			tab.ID, tab.RemoteTabID = "orca-"+hostTab.ID, hostTab.ID
+		}
+		a.Layout.OpenOrFocusTab(tab, func(t splittree.Tab) bool {
 			return t.Kind == splittree.TabEditor && t.WorktreeID == wtID && t.FilePath == relPath
 		})
 		if a.Invalidate != nil {

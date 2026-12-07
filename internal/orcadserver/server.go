@@ -931,7 +931,7 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		return out, rpcErr
 	case "repo.list", "worktree.list", "worktree.detectedList", "worktree.show", "worktree.activate":
 		return s.catalog.dispatch(ctx, req)
-	case "session.tabs.list", "session.tabs.listAll", "session.tabs.activate", "session.tabs.close", "session.tabs.closeLifecycle", "session.tabs.createTerminal", "session.tabs.createBrowser", "session.tabs.updateBrowser":
+	case "session.tabs.list", "session.tabs.listAll", "session.tabs.activate", "session.tabs.close", "session.tabs.closeLifecycle", "session.tabs.createTerminal", "session.tabs.createBrowser", "session.tabs.updateBrowser", "session.tabs.openFile":
 		return s.catalog.dispatchTabsCtx(ctx, req)
 	case "files.read", "files.readDir", "files.write", "files.writeIfUnchanged", "files.createFile", "files.createDir", "files.searchPaths", "files.resolveTerminalPath":
 		return s.catalog.dispatchFiles(ctx, req)

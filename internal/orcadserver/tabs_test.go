@@ -892,3 +892,120 @@ func TestSleepingTerminalExitPreservesSavedTab(t *testing.T) {
 		t.Fatalf("sleep exit retired rather than preserved the terminal: %+v", snapshot)
 	}
 }
+
+// A terminal record left behind by a PTY host that died (no exit event ever
+// arrived) must not keep its saved tab dormant forever. Only a record from the
+// current host can be a PTY exit racing the snapshot.
+func TestSnapshotRespawnsTerminalOrphanedByPreviousPTYHost(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix peer credentials")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, root := newTestParityServer(t)
+	s.catalog.server = s
+	host := newFakeLivePTYHarness()
+	ptyClient, _ := newTabClosePTYClient(t, ctx, host)
+	s.terminal = &terminals{server: s, dir: filepath.Join(root, "terminals"), host: ptyClient, listSessionsOverride: host.list}
+	if _, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "repo.add", Method: "repo.add", Params: mustJSON(map[string]string{"path": t.TempDir(), "kind": "folder"})}); rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	out, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "worktree.list", Method: "worktree.list"})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	var listed worktreeList
+	if err := json.Unmarshal(mustJSON(out), &listed); err != nil || len(listed.Worktrees) != 1 {
+		t.Fatalf("expected one fixture workspace, got %+v, %v", listed, err)
+	}
+	wt := listed.Worktrees[0].ID
+	hostStarted := int64(ptyClient.Identity().StartedAtMS)
+	for _, rec := range []orcarpc.TerminalInfo{
+		{Handle: "term_orphaned", PtyID: "term_orphaned", WorktreeID: wt, TabID: "orphaned", LeafID: "orphaned", StartedAtMS: hostStarted - 60_000},
+		{Handle: "term_exiting", PtyID: "term_exiting", WorktreeID: wt, TabID: "exiting", LeafID: "exiting", StartedAtMS: hostStarted + 1},
+	} {
+		if err := orcad.WritePrivateFileAtomic(filepath.Join(s.terminal.dir, rec.Handle+".json"), mustJSON(rec)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tabs := []map[string]string{
+		{"id": "orphaned", "entityId": "term_orphaned", "groupId": "group", "worktreeId": wt, "contentType": "terminal"},
+		{"id": "exiting", "entityId": "term_exiting", "groupId": "group", "worktreeId": wt, "contentType": "terminal"},
+	}
+	session := mustJSON(map[string]any{"unifiedTabs": map[string]any{wt: tabs}})
+	if _, err := s.catalog.currentStore().MutateDomains(ctx, []string{"workspaceSession"}, func(map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		return map[string]json.RawMessage{"workspaceSession": session}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	byID := map[string]orcarpc.SessionTabItem{}
+	for _, item := range s.catalog.savedTabsSnapshot(wt).Tabs {
+		byID[item.ID] = item
+	}
+	if got := byID["orphaned"]; got.SavedOnly || got.Status != "ready" || got.Terminal == "" || got.Terminal == "term_orphaned" {
+		t.Fatalf("tab orphaned by a dead PTY host stayed dormant: %+v", got)
+	}
+	if got := byID["exiting"]; !got.SavedOnly || got.Terminal != "" {
+		t.Fatalf("tab whose PTY just exited on the current host was respawned: %+v", got)
+	}
+}
+
+// A file opened on the desktop is part of the host session, so every later
+// snapshot lists it (and it stays the active tab) until it is closed.
+func TestOpenFileTabPersistsInHostSnapshots(t *testing.T) {
+	ctx := t.Context()
+	s, _ := newTestParityServer(t)
+	s.catalog.server = s
+	local := func(method string, params any) any {
+		t.Helper()
+		out, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: method, Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatalf("%s: %v", method, rpcErr)
+		}
+		return out
+	}
+	local("repo.add", map[string]string{"path": t.TempDir(), "kind": "folder"})
+	var listed worktreeList
+	if err := json.Unmarshal(mustJSON(local("worktree.list", nil)), &listed); err != nil || len(listed.Worktrees) != 1 {
+		t.Fatalf("expected one fixture workspace, got %+v, %v", listed, err)
+	}
+	wt := listed.Worktrees[0].ID
+	if _, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "bad", Method: "session.tabs.openFile", Params: mustJSON(map[string]string{"worktree": "id:" + wt, "relativePath": "../escape.txt"})}); rpcErr == nil {
+		t.Fatal("a path outside the workspace was accepted")
+	}
+	open := func(rel string) orcarpc.SessionTabItem {
+		t.Helper()
+		var res struct {
+			Tab orcarpc.SessionTabItem `json:"tab"`
+		}
+		if err := json.Unmarshal(mustJSON(local("session.tabs.openFile", map[string]string{"worktree": "id:" + wt, "relativePath": rel})), &res); err != nil {
+			t.Fatal(err)
+		}
+		return res.Tab
+	}
+	first := open("src/main.go")
+	again := open("src/main.go")
+	readme := open("README.md")
+	if first.ID == "" || again.ID != first.ID || readme.Type != "markdown" {
+		t.Fatalf("unexpected open results: %+v %+v %+v", first, again, readme)
+	}
+	files := func(snap orcarpc.SessionTabsSnapshot) map[string]orcarpc.SessionTabItem {
+		out := map[string]orcarpc.SessionTabItem{}
+		for _, item := range snap.Tabs {
+			if item.Type == "file" || item.Type == "markdown" {
+				out[item.RelativePath] = item
+			}
+		}
+		return out
+	}
+	snap := s.catalog.savedTabsSnapshot(wt)
+	got := files(snap)
+	if len(got) != 2 || got["src/main.go"].ID != first.ID || snap.ActiveTabID != readme.ID {
+		t.Fatalf("host snapshot does not hold the opened files: %+v", snap)
+	}
+	local("session.tabs.close", map[string]string{"worktree": "id:" + wt, "tabId": first.ID})
+	if got = files(s.catalog.savedTabsSnapshot(wt)); len(got) != 1 || got["README.md"].ID != readme.ID {
+		t.Fatalf("closing the file tab did not remove it from the host session: %+v", got)
+	}
+}

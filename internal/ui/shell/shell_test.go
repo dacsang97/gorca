@@ -704,3 +704,38 @@ func TestDesignSystemThemeToggleCollapsedRailAndLiveFontSize(t *testing.T) {
 		wsTester.Frame()
 	}
 }
+
+// A file opened from the Files panel exists only on this desktop. A host
+// snapshot (sent repeatedly while an agent runs) must not close it or move the
+// pane's selection back to the agent tab.
+func TestHostSnapshotKeepsLocallyOpenedFileTab(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.client = &orcarpc.Client{}
+	app.Layout.SwitchWorkspace("wt")
+	snap := orcarpc.SessionTabsSnapshot{
+		Worktree: "wt", ActiveTabID: "agent",
+		Tabs: []orcarpc.SessionTabItem{{Type: "terminal", ID: "agent", LeafID: "agent", Terminal: "term_agent", PtyID: "term_agent", Status: "ready", Title: "claude"}},
+	}
+	app.applySessionTabsSnapshot("wt", &snap, nil)
+	app.Docs["wt:README.md"] = &editorpane.DocState{WorktreeID: "wt", FilePath: "README.md"}
+	app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabEditor, Title: "README.md", WorktreeID: "wt", FilePath: "README.md"}, nil)
+
+	snap.SnapshotVersion = 2
+	snap.Tabs[0].Title = "claude working"
+	app.applySessionTabsSnapshot("wt", &snap, nil)
+
+	pane := app.Layout.FindPane(app.Layout.FocusedPaneID)
+	if pane == nil || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
+		t.Fatalf("no focused pane after snapshot: %+v", app.Layout.Root)
+	}
+	if got := pane.Tabs[pane.ActiveTab]; got.Kind != splittree.TabEditor || got.FilePath != "README.md" {
+		t.Fatalf("host snapshot closed or deselected the local file tab: %+v", pane.Tabs)
+	}
+	if len(pane.Tabs) != 2 || pane.Tabs[0].TerminalHandle != "term_agent" {
+		t.Fatalf("expected the agent tab and one file tab, got %+v", pane.Tabs)
+	}
+	app.applySessionTabsSnapshot("wt", &snap, nil)
+	if pane = app.Layout.FindPane(app.Layout.FocusedPaneID); len(pane.Tabs) != 2 {
+		t.Fatalf("repeated snapshots duplicated the local file tab: %+v", pane.Tabs)
+	}
+}
