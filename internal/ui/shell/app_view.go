@@ -824,6 +824,23 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 	}
 }
 
+// agentUrgencyByHandle maps each agent's terminal to its own live status, so a
+// tab's spinner follows the agent instead of the status it was opened with.
+func agentUrgencyByHandle(roots []*state.AgentItem) map[string]state.Urgency {
+	out := make(map[string]state.Urgency)
+	var walk func([]*state.AgentItem)
+	walk = func(items []*state.AgentItem) {
+		for _, a := range items {
+			if a.TerminalHandle != "" && a.Urgency > out[a.TerminalHandle] {
+				out[a.TerminalHandle] = a.Urgency
+			}
+			walk(a.Children)
+		}
+	}
+	walk(roots)
+	return out
+}
+
 func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Palette) {
 	leaf := a.Layout.FindPane(a.Layout.FocusedPaneID)
 	if a.Layout.ZoomedPaneID != "" {
@@ -835,9 +852,19 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 	zoomed := a.Layout.ZoomedPaneID == leaf.PaneID
 	multiPane := a.Layout.Root.IsSplit && !zoomed
 	c.Key("workspace-tabs:" + leaf.PaneID)
+	urgencyByHandle := agentUrgencyByHandle(snap.Agents)
 	tabstrip.Render(c, leaf, &a.workspaceTabs, tabstrip.Callbacks{
 		Palette: p,
 		Zoomed:  zoomed,
+		Urgency: func(tab splittree.Tab) state.Urgency {
+			if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+				if u, ok := urgencyByHandle[tab.TerminalHandle]; ok {
+					return u
+				}
+				return state.UrgencyIdle // No agent reports for this terminal now.
+			}
+			return tab.Urgency
+		},
 		NewMenu: func(m *ui.Menu) { a.buildNewTabMenu(m, leaf, snap.ActiveWorktreeID, zoomed, multiPane) },
 		Trailing: func() {
 			if multiPane {

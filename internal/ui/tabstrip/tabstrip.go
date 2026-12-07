@@ -15,9 +15,12 @@ type State struct {
 }
 
 type Callbacks struct {
-	Palette   theme.Palette
-	Zoomed    bool
-	NewMenu   func(*ui.Menu)
+	Palette theme.Palette
+	Zoomed  bool
+	NewMenu func(*ui.Menu)
+	// Urgency reports a tab's live agent status. Without it the strip falls
+	// back to the status the tab was opened with.
+	Urgency   func(splittree.Tab) state.Urgency
 	Trailing  func()
 	OnSelect  func(paneID string, idx int)
 	OnClose   func(paneID string, idx int)
@@ -80,14 +83,18 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 								ui.Icon(c, kindIcon(tab.Kind)).Size(14, 14).TextColor(txtCol).Shrink(0)
 							}
 
-							switch tab.Urgency {
+							urgency := tab.Urgency
+							if cb.Urgency != nil {
+								urgency = cb.Urgency(tab)
+							}
+							switch urgency {
 							case state.UrgencyWorking:
 								uikit.Spinner(c, 11, p.UrgencyWorking)
 							case state.UrgencyBlocked, state.UrgencyDone:
-								ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyColor(tab.Urgency))
+								ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyColor(urgency))
 							}
 
-							label := theme.CleanDisplayText(tab.Title)
+							label := theme.NormalizeTerminalTitle(theme.CleanDisplayText(tab.Title))
 							if label == "" {
 								label = string(tab.Kind)
 							}

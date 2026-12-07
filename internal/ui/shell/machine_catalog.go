@@ -15,6 +15,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/theme"
 )
 
 func sidebarProject(r orcarpc.RepoInfo) state.Project {
@@ -78,8 +79,12 @@ func readMachineAgents(ctx context.Context, cl *orcarpc.Client, machineID string
 			// this status, since UpdatedAt moves with every output line.
 			stateSince = time.UnixMilli(pr.StateStartedAt)
 		}
+		name := pr.Name
+		if normalized := theme.NormalizeTerminalTitle(name); normalized != "" {
+			name = normalized // Drop the spinner frame the title had when read.
+		}
 		agents = append(agents, state.AgentItem{
-			ID: pr.ID, MachineID: machineID, Name: pr.Name, Provider: pr.Agent, Role: pr.Role,
+			ID: pr.ID, MachineID: machineID, Name: name, Provider: pr.Agent, Role: pr.Role,
 			WorktreeID: pr.WorktreeID, WorktreeName: pr.WorktreeName, HostKind: pr.HostKind,
 			TerminalHandle: pr.TerminalHandle, SessionID: pr.SessionID, ParentID: pr.ParentID,
 			Status: pr.Status, Summary: pr.Summary, Urgency: state.ParseUrgency(pr.Status), UpdatedAt: updatedAt, StateSince: stateSince,

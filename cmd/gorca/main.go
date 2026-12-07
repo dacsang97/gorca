@@ -358,6 +358,7 @@ func main() {
 	})
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
+	go app.WatchAgents(rootCtx)
 	subscribeRuntime := func(client *orcarpc.Client) {
 		if evCh, err := client.SubscribeClientEvents(rootCtx); err == nil {
 			go func() {
