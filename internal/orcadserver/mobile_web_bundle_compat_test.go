@@ -727,13 +727,25 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 			defer deskClient.Close()
 
 			muxEventsCh := make(chan orcarpc.MultiplexStreamEvent, 16)
+			snapshots := make(chan orcarpc.SnapshotStartPayload, 4)
 			deskStreamID, dSubErr := deskClient.Mux.SubscribeWithEvents(
 				ctx,
 				created2.Tab.Terminal,
 				132,
 				42,
 				"desk-sess-1",
-				func(orcarpc.TerminalStreamFrame) {},
+				func(frame orcarpc.TerminalStreamFrame) {
+					if frame.Opcode != orcarpc.OpSnapshotStart {
+						return
+					}
+					var snap orcarpc.SnapshotStartPayload
+					if json.Unmarshal(frame.Payload, &snap) == nil {
+						select {
+						case snapshots <- snap:
+						default:
+						}
+					}
+				},
 				func(ev orcarpc.MultiplexStreamEvent) {
 					select {
 					case muxEventsCh <- ev:
@@ -758,18 +770,53 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 					}
 				}
 			}
+			readSnapshot := func() orcarpc.SnapshotStartPayload {
+				t.Helper()
+				select {
+				case snap := <-snapshots:
+					return snap
+				case <-ctx.Done():
+					t.Fatal("timed out waiting for a desktop snapshot")
+					return orcarpc.SnapshotStartPayload{}
+				}
+			}
+			snapshotAfterLayout := func(id int) orcarpc.SnapshotStartPayload {
+				t.Helper()
+				// The request follows the layout frame on the same socket.
+				if err := deskClient.Mux.SendSnapshotRequest(deskStreamID, id); err != nil {
+					t.Fatal(err)
+				}
+				return readSnapshot()
+			}
 
 			// Initial attach sees mobile-fit (88x65) already set by m-update-vp above!
 			initFitEv := waitFitMode("mobile-fit")
 			if initFitEv.Cols != 88 || initFitEv.Rows != 65 {
 				t.Fatalf("expected initial mobile-fit 88x65 on desktop attach, got %+v", initFitEv)
 			}
+			_ = readSnapshot() // discard the initial attach snapshot before requesting another
 
-			// 2) Passive Desktop SendResize(132, 42) MUST NOT clobber phone's 88x65 while held in mobile-fit!
+			// Neither passive layout nor a focus claim may take the phone's viewport.
+			var vpAfterClaim struct {
+				Applied bool `json:"applied"`
+			}
+			if err := deskClient.Call(ctx, "terminal.updateViewport", map[string]any{
+				"terminal": created2.Tab.Terminal,
+				"client":   map[string]any{"id": "gorca-desktop-test", "type": "desktop"},
+				"viewport": orcarpc.ViewportSize{Cols: 132, Rows: 42},
+				"claim":    true,
+			}, &vpAfterClaim); err != nil || vpAfterClaim.Applied {
+				t.Fatalf("desktop viewport claim under phone fit: applied=%v err=%v", vpAfterClaim.Applied, err)
+			}
 			if err := deskClient.Mux.SendResize(deskStreamID, 132, 42); err != nil {
 				t.Fatalf("Desktop SendResize failed: %v", err)
 			}
-			time.Sleep(80 * time.Millisecond)
+			if err := deskClient.Mux.SendClaimViewport(deskStreamID, 132, 42); err != nil {
+				t.Fatalf("Desktop SendClaimViewport failed: %v", err)
+			}
+			if snap := snapshotAfterLayout(1); snap.Cols != 88 || snap.Rows != 65 {
+				t.Fatalf("desktop layout clobbered mobile 88x65 PTY: got %dx%d", snap.Cols, snap.Rows)
+			}
 			var dispMode map[string]any
 			if err := deskClient.Call(ctx, "terminal.getDisplayMode", map[string]any{"terminal": created2.Tab.Terminal}, &dispMode); err != nil {
 				t.Fatal(err)
@@ -777,25 +824,18 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 			if dispMode["isPhoneFitted"] != true {
 				t.Fatalf("expected isPhoneFitted=true while held in mobile-fit, got %+v", dispMode)
 			}
-			var readBeforeRestore struct {
-				Terminal struct {
-					Cols int `json:"cols"`
-					Rows int `json:"rows"`
-				} `json:"terminal"`
-			}
-			if err := deskClient.Call(ctx, "terminal.read", map[string]any{"terminal": created2.Tab.Terminal, "screen": true}, &readBeforeRestore); err != nil {
-				t.Fatal(err)
-			}
-			if readBeforeRestore.Terminal.Cols != 88 || readBeforeRestore.Terminal.Rows != 65 {
-				t.Fatalf("passive Desktop OpResize clobbered mobile 88x65 PTY! got %dx%d", readBeforeRestore.Terminal.Cols, readBeforeRestore.Terminal.Rows)
-			}
 
 			// 3) Desktop user clicks "Restore" -> TerminalRestoreFit + SendClaimViewport(132, 42) reclaims PTY to 132x42!
-			restored, rErr := deskClient.TerminalRestoreFit(ctx, created2.Tab.Terminal, &orcarpc.ViewportSize{Cols: 132, Rows: 42})
+			restored, rErr := deskClient.TerminalRestoreFit(ctx, created2.Tab.Terminal, nil)
 			if rErr != nil || !restored {
 				t.Fatalf("TerminalRestoreFit failed: restored=%v err=%v", restored, rErr)
 			}
-			_ = deskClient.Mux.SendClaimViewport(deskStreamID, 132, 42)
+			if err := deskClient.Mux.SendClaimViewport(deskStreamID, 132, 42); err != nil {
+				t.Fatalf("Desktop SendClaimViewport after restore failed: %v", err)
+			}
+			if snap := snapshotAfterLayout(2); snap.Cols != 132 || snap.Rows != 42 {
+				t.Fatalf("expected desktop 132x42 PTY after restore: got %dx%d", snap.Cols, snap.Rows)
+			}
 			_ = waitFitMode("desktop-fit")
 
 			var dispModeAfter map[string]any
@@ -804,18 +844,6 @@ func TestMobilePostConnectBundleAndCapabilityCompatibility(t *testing.T) {
 			}
 			if dispModeAfter["isPhoneFitted"] != false {
 				t.Fatalf("expected isPhoneFitted=false after TerminalRestoreFit, got %+v", dispModeAfter)
-			}
-			var readAfterRestore struct {
-				Terminal struct {
-					Cols int `json:"cols"`
-					Rows int `json:"rows"`
-				} `json:"terminal"`
-			}
-			if err := deskClient.Call(ctx, "terminal.read", map[string]any{"terminal": created2.Tab.Terminal, "screen": true}, &readAfterRestore); err != nil {
-				t.Fatal(err)
-			}
-			if readAfterRestore.Terminal.Cols != 132 || readAfterRestore.Terminal.Rows != 42 {
-				t.Fatalf("expected PTY resized to desktop 132x42 after Restore, got %dx%d", readAfterRestore.Terminal.Cols, readAfterRestore.Terminal.Rows)
 			}
 		}
 

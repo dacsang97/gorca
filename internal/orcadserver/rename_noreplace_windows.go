@@ -1,6 +1,7 @@
 package orcadserver
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -68,7 +69,8 @@ func isWindowsRenameChild(name string) bool {
 }
 
 func windowsRenameError(err error) error {
-	if status, ok := err.(windows.NTStatus); ok {
+	var status windows.NTStatus
+	if errors.As(err, &status) {
 		if status == windows.STATUS_OBJECT_NAME_COLLISION {
 			return windows.ERROR_ALREADY_EXISTS
 		}
