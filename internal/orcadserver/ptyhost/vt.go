@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	maxRetainedRawANSIBytes = 512 * 1024
-	maxRetainedScrollback   = 50_000
+	fastRawReplayCap      = 32 * 1024
+	maxRetainedScrollback = 50_000
 )
 
 type vtCell struct {
@@ -115,13 +115,7 @@ func renderRowANSI(row []vtCell) string {
 			continue
 		}
 		if cell.sgr != curSGR {
-			if cell.sgr == "" {
-				sb.WriteString("\x1b[0m")
-			} else {
-				sb.WriteString("\x1b[0;")
-				sb.WriteString(cell.sgr)
-				sb.WriteByte('m')
-			}
+			writeSGRANSI(&sb, cell.sgr)
 			curSGR = cell.sgr
 		}
 		ch := cell.ch
@@ -131,9 +125,18 @@ func renderRowANSI(row []vtCell) string {
 		sb.WriteRune(ch)
 	}
 	if curSGR != "" {
-		sb.WriteString("\x1b[0m")
+		writeSGRANSI(&sb, "")
 	}
 	return sb.String()
+}
+
+func writeSGRANSI(sb *strings.Builder, sgr string) {
+	sb.WriteString("\x1b[0")
+	if sgr != "" {
+		sb.WriteByte(';')
+		sb.WriteString(sgr)
+	}
+	sb.WriteByte('m')
 }
 
 func renderRowPlain(row []vtCell) string {
@@ -169,7 +172,7 @@ type vtState struct {
 	alt             *vtGrid
 	scrollback      [][]vtCell
 	rawPrimary      []byte
-	rawCompacts     int
+	rawReplayLost   bool
 	utf8Carry       []byte
 	escBuf          []byte
 	escMode         uint8 // 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=OSC-ESC, 5=DCS/APC/PM, 6=DCS-ESC
@@ -201,8 +204,7 @@ func (v *vtState) Resize(cols, rows int) {
 	if cols != v.cols || rows != v.rows {
 		// Raw cursor-movement ANSI bytes recorded at the previous geometry would corrupt
 		// a resized viewport; switch snapshots cleanly to the reflowed VT grid + scrollback.
-		v.rawPrimary = nil
-		v.rawCompacts++
+		v.invalidateRawReplay()
 	}
 	v.cols = cols
 	v.rows = rows
@@ -214,8 +216,12 @@ func (v *vtState) ClearScrollback() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.scrollback = nil
+	v.invalidateRawReplay()
+}
+
+func (v *vtState) invalidateRawReplay() {
 	v.rawPrimary = nil
-	v.rawCompacts++
+	v.rawReplayLost = true
 }
 
 // Feed ingests raw PTY output bytes, updates the VT grid/modes/title/cwd, and returns the monotonic `outputSequence`.
@@ -235,17 +241,13 @@ func (v *vtState) FeedWithMeta(chunk []byte) (seq uint64, titleChanged bool, sta
 	prevStatus := v.lastAgentStatus
 	v.seq++
 
-	if !v.altScreen {
-		// Cap raw primary replay to 32 KiB so long-running TUI agents
-		// snapshot via the compact rendered VT grid in < 1 ms instead of replaying 512 KiB of old frames.
-		const fastRawReplayCap = 32 * 1024
+	if !v.rawReplayLost {
+		// Fall back to the VT grid for long-running sessions rather than replaying old frames.
 		sanitized := stripTerminalQueries(chunk)
-		if len(sanitized) > 0 {
+		if len(sanitized) > fastRawReplayCap-len(v.rawPrimary) {
+			v.invalidateRawReplay()
+		} else {
 			v.rawPrimary = append(v.rawPrimary, sanitized...)
-			if len(v.rawPrimary) > fastRawReplayCap {
-				v.rawPrimary = nil
-				v.rawCompacts++
-			}
 		}
 	}
 
@@ -628,6 +630,9 @@ func (v *vtState) handleCSI(params string, final byte) {
 			switch mode {
 			case 47, 1047, 1049:
 				if enable && !v.altScreen {
+					// A PTY read can straddle the buffer switch. Replaying only
+					// primary reads could re-enter alt without its matching exit.
+					v.invalidateRawReplay()
 					if mode == 1049 {
 						v.saveCursor(v.primary)
 					}
@@ -712,8 +717,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 			}
 			if mode == 3 && !v.altScreen {
 				v.scrollback = nil
-				v.rawPrimary = nil
-				v.rawCompacts++
+				v.invalidateRawReplay()
 			}
 		}
 	case 'K':
@@ -917,9 +921,8 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 		out.PendingEscapeTailANSI = string(v.escBuf)
 	}
 
-	// Fast fidelity path: when in primary screen and raw output has not compacted yet,
-	// replay exact raw ANSI stream bytes (trimmed before any in-flight escape sequence).
-	if !v.altScreen && v.rawCompacts == 0 && len(v.rawPrimary) > 0 {
+	// Replay exact bytes only before any event that made the raw history incomplete.
+	if !v.rawReplayLost && len(v.rawPrimary) > 0 {
 		validLen := len(v.rawPrimary) - len(v.escBuf) - len(v.utf8Carry)
 		if validLen > 0 {
 			out.ScrollbackANSI = string(v.rawPrimary[:validLen])
@@ -968,9 +971,18 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 		}
 		screenSB.WriteString(renderRowANSI(g.cells[r]))
 	}
-	screenSB.WriteString(fmt.Sprintf("\x1b[%d;%dH", g.curRow+1, g.curCol+1))
-	if v.curSGR != "" {
-		screenSB.WriteString("\x1b[0;" + v.curSGR + "m")
+	// Restore the saved register as well as the live cursor: a subsequent
+	// DECRC must use the application's saved position and pen, not home/default.
+	if g.savedRow != 0 || g.savedCol != 0 || g.savedSGR != "" {
+		fmt.Fprintf(&screenSB, "\x1b[%d;%dH", g.savedRow+1, g.savedCol+1)
+		if g.savedSGR != "" {
+			writeSGRANSI(&screenSB, g.savedSGR)
+		}
+		screenSB.WriteString("\x1b7")
+	}
+	fmt.Fprintf(&screenSB, "\x1b[%d;%dH", g.curRow+1, g.curCol+1)
+	if v.curSGR != g.savedSGR {
+		writeSGRANSI(&screenSB, v.curSGR)
 	}
 	if markPromptRow >= 0 {
 		screenSB.WriteString("\x1b]133;B\a")

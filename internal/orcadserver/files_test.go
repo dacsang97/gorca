@@ -65,6 +65,52 @@ func TestImportedWorktreeDirectoryAndFileBoundary(t *testing.T) {
 	}
 }
 
+func TestFilesRenameNoClobber(t *testing.T) {
+	root := t.TempDir()
+	for name, contents := range map[string]string{"source.txt": "source", "existing.txt": "destination"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := runtimeServer{catalog: catalog{repos: []orcarpc.RepoInfo{{Path: root, ID: "folder", Kind: "folder"}}}}
+	rename := func(dst string) *orcarpc.RPCError {
+		params, err := json.Marshal(map[string]any{
+			"worktree":        "id:folder::" + root,
+			"oldRelativePath": "source.txt",
+			"newRelativePath": dst,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rpcErr := server.dispatch(t.Context(), nil, localrpc.Request{Method: "files.renameNoClobber", Params: params})
+		return rpcErr
+	}
+	assertContents := func(name, want string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s: got %q, %v; want %q", name, got, err, want)
+		}
+	}
+
+	if err := rename("existing.txt"); err == nil || err.Code != "runtime_error" || err.Message != "already_exists" {
+		t.Fatalf("expected destination collision, got %v", err)
+	}
+	assertContents("existing.txt", "destination")
+	assertContents("source.txt", "source")
+
+	if err := rename("source.txt"); err != nil {
+		t.Fatalf("rename to same path: %v", err)
+	}
+	if err := rename("nested/new.txt"); err != nil {
+		t.Fatalf("rename to unused path: %v", err)
+	}
+	assertContents("nested/new.txt", "source")
+	if _, err := os.Lstat(filepath.Join(root, "source.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("source still present or inaccessible after rename: %v", err)
+	}
+}
+
 func TestPairedMarkdownDocumentListing(t *testing.T) {
 	root := t.TempDir()
 	server := &runtimeServer{

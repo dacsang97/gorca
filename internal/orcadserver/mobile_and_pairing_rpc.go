@@ -1095,7 +1095,6 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 			Rows     int                      `json:"rows"`
 			Viewport *orcarpc.ViewportSize    `json:"viewport"`
 			Client   *orcarpc.MultiplexClient `json:"client"`
-			Claim    bool                     `json:"claim"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil || p.Terminal == "" {
 			return nil, rpcError("invalid_argument", "valid terminal handle and viewport dimensions are required"), true
@@ -1114,7 +1113,7 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 			clientID = p.Client.ID
 		}
 		callerMobile := isMobileCaller(principal, clientType)
-		if !callerMobile && !p.Claim && s.mux != nil && s.mux.isMobileFitHeld(p.Terminal) {
+		if !callerMobile && s.mux != nil && s.mux.isMobileFitHeld(p.Terminal) {
 			return map[string]any{"ok": true, "updated": false, "applied": false}, nil, true
 		}
 		if err := s.terminal.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
@@ -1133,8 +1132,6 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 				activeMob, activeMobID := s.mux.hasActiveMobileStream(p.Terminal)
 				mobID := resolveMobileClientID(principal, firstNonempty(clientID, activeMobID))
 				s.mux.markMobileViewport(ctx, p.Terminal, mobID, dim.Cols, dim.Rows, activeMob)
-			} else if p.Claim {
-				s.mux.reclaimForDesktop(ctx, p.Terminal)
 			}
 			s.mux.notifyTerminalResized(ctx, p.Terminal, dim.Cols, dim.Rows, "apply-layout")
 		}

@@ -735,12 +735,16 @@ func (s *runtimeServer) servePairedAsync(ctx context.Context, c *paired.Connecti
 	}
 	go func() {
 		defer func() { <-sem }()
-		resp, err := s.servePaired(c.Context(), c, payload)
-		if err == nil && len(resp) > 0 {
-			_ = c.SendText(c.Context(), resp)
-		}
+		s.replyPaired(c, payload)
 	}()
 	return nil, nil
+}
+
+func (s *runtimeServer) replyPaired(c *paired.Connection, payload []byte) {
+	ctx := c.Context()
+	if resp, err := s.servePaired(ctx, c, payload); err == nil && len(resp) > 0 {
+		_ = c.SendText(ctx, resp)
+	}
 }
 
 func (s *runtimeServer) servePaired(ctx context.Context, c *paired.Connection, payload []byte) ([]byte, error) {

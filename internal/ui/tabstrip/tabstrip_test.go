@@ -58,3 +58,31 @@ func TestTabstripRendersUnreadDoneHighlightAndBell(t *testing.T) {
 		t.Fatalf("selected = %d, want 1", selected)
 	}
 }
+
+func TestTabstripCopyIDUsesClickedTab(t *testing.T) {
+	leaf := &splittree.Node{
+		PaneID: "pane-1",
+		Tabs: []splittree.Tab{
+			{ID: "editor-1", Kind: splittree.TabEditor, Title: "Local editor"},
+			{ID: "orca-tab-2::leaf-3", RemoteTabID: "tab-2::leaf-3", Kind: splittree.TabTerminal, Title: "Host split terminal"},
+		},
+	}
+	var st State
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, leaf, &st, Callbacks{Palette: theme.Dark})
+	}, 600, 150)
+	for _, tc := range []struct{ label, id string }{
+		{"Host split terminal", "tab-2"},
+		{"Local editor", "editor-1"},
+	} {
+		if err := tt.RightClick(tc.label); err != nil {
+			t.Fatal(err)
+		}
+		if err := tt.Click("Copy ID"); err != nil {
+			t.Fatal(err)
+		}
+		if got := tt.Clipboard(); got != tc.id || leaf.ActiveTab != 0 {
+			t.Fatalf("copying %q wrote %q (want %q), active tab %d (want 0)", tc.label, got, tc.id, leaf.ActiveTab)
+		}
+	}
+}

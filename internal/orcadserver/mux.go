@@ -41,7 +41,6 @@ type terminalStream struct {
 	mu             sync.Mutex // serializes snapshots with output and display callbacks
 	seq            uint64
 	paused         bool
-	pausedDropped  bool
 	creditBytes    int
 }
 
@@ -51,7 +50,7 @@ type multiplex struct {
 	mu               sync.Mutex
 	streams          map[*paired.Connection]map[uint32]*terminalStream
 	muxReqIDs        map[*paired.Connection]string
-	unarySem         map[*paired.Connection]chan struct{}
+	unaryQueues      map[*paired.Connection]*pairedUnaryQueue
 	appliedSeq       map[string]uint64
 	metaDebounceMu   sync.Mutex
 	metaDebouncers   map[string]*time.Timer
@@ -121,8 +120,21 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 				b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcErr, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 				return c.SendText(ctx, b)
 			}
-			if handled, err := m.server.ensureMobileRelay().maybeForwardPairedFrame(ctx, c, req, msg.Payload); handled {
-				return err
+			orderedSend := req.Method == "terminal.send" && principal.Scope == "mobile"
+			if handled, forward, err := m.server.ensureMobileRelay().prepareForwardPairedFrame(ctx, c, req, msg.Payload); handled {
+				if forward == nil {
+					return err
+				}
+				if orderedSend {
+					return m.enqueueMobileTerminalSend(ctx, c, req.ID, forward)
+				}
+				go forward()
+				return nil
+			}
+			if orderedSend {
+				return m.enqueueMobileTerminalSend(ctx, c, req.ID, func() {
+					m.server.replyPaired(c, msg.Payload)
+				})
 			}
 			if req.Method == "files.watch" || req.Method == "files.unwatch" {
 				return m.server.dispatchWatch(ctx, c, req)
@@ -137,7 +149,7 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 				return c.SendText(ctx, b)
 			}
 		}
-		b, err := m.server.servePairedAsync(ctx, c, m.connUnarySem(c), msg.Payload)
+		b, err := m.server.servePairedAsync(ctx, c, m.connUnaryQueue(c).sem, msg.Payload)
 		if err != nil || b == nil {
 			return err
 		}
@@ -225,12 +237,10 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 			m.notifyTerminalResized(ctx, s.handle, dim.Cols, dim.Rows, "apply-layout")
 			return nil
 		}
-		// Passive desktop layout resizes (OpResize) MUST NOT clobber phone dimensions while held in mobile-fit.
-		if frame.Opcode == orcarpc.OpResize && m.isMobileFitHeld(s.handle) {
+		// A desktop viewport claim can follow focus or layout automatically.
+		// Only an explicit restore releases the phone's fit hold.
+		if m.isMobileFitHeld(s.handle) {
 			return nil
-		}
-		if frame.Opcode == orcarpc.OpClaimViewport {
-			m.reclaimForDesktop(ctx, s.handle)
 		}
 		if err := m.server.terminal.host.Resize(ctx, s.handle, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
 			return streamNotice(ctx, c, s.id, "Could not resize native terminal")
@@ -273,44 +283,69 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 		if err := json.Unmarshal(frame.Payload, &p); err != nil {
 			return err
 		}
-		s.mu.Lock()
-		wasPaused := s.paused
-		s.paused = p.Paused
-		if !p.Paused {
-			s.pausedDropped = false
-			s.creditBytes = max(s.creditBytes, initialOutputCreditBytes)
-		}
-		s.mu.Unlock()
-		if wasPaused && !p.Paused {
-			if s.creditWake != nil {
-				select {
-				case s.creditWake <- struct{}{}:
-				default:
-				}
-			}
-			return m.snapshot(ctx, c, s, defaultSnapshotScrollbackRows)
-		}
+		s.setOutputPaused(p.Paused)
 	}
 	return nil
 }
 
-func (m *multiplex) connUnarySem(c *paired.Connection) chan struct{} {
+type pairedUnaryQueue struct {
+	sem           chan struct{}
+	terminalSends chan func()
+}
+
+// Only the connection's read loop enqueues. Keep that loop available for stream
+// ACKs while the worker preserves the mobile client's pipelined input order.
+func (q *pairedUnaryQueue) enqueueTerminalSend(ctx context.Context, send func()) bool {
+	if q.terminalSends == nil {
+		sends := make(chan func(), 32)
+		q.terminalSends = sends
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case send := <-sends:
+					if ctx.Err() != nil {
+						return
+					}
+					send()
+				}
+			}
+		}()
+	}
+	select {
+	case q.terminalSends <- send:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m *multiplex) enqueueMobileTerminalSend(ctx context.Context, c *paired.Connection, id string, send func()) error {
+	if m.connUnaryQueue(c).enqueueTerminalSend(c.Context(), send) {
+		return nil
+	}
+	b, _ := json.Marshal(orcarpc.Response{ID: id, Error: rpcError("terminal_input_busy", "Too much pending terminal input"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+	return c.SendText(ctx, b)
+}
+
+func (m *multiplex) connUnaryQueue(c *paired.Connection) *pairedUnaryQueue {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.unarySem == nil {
-		m.unarySem = make(map[*paired.Connection]chan struct{})
+	if m.unaryQueues == nil {
+		m.unaryQueues = make(map[*paired.Connection]*pairedUnaryQueue)
 	}
-	sem := m.unarySem[c]
-	if sem == nil {
-		sem = make(chan struct{}, 32)
-		m.unarySem[c] = sem
+	q := m.unaryQueues[c]
+	if q == nil {
+		q = &pairedUnaryQueue{sem: make(chan struct{}, 32)}
+		m.unaryQueues[c] = q
 		context.AfterFunc(c.Context(), func() {
 			m.mu.Lock()
-			delete(m.unarySem, c)
+			delete(m.unaryQueues, c)
 			m.mu.Unlock()
 		})
 	}
-	return sem
+	return q
 }
 
 func (m *multiplex) hasActiveSubscribersLocked(handle string) bool {
@@ -704,19 +739,23 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 		coalesce []byte
 	)
 	for {
-		if s.resync.Swap(false) {
+		if s.resync.Load() {
 			s.mu.Lock()
-			paused := s.paused
-			if !paused {
+			replay := !s.paused && s.resync.Swap(false)
+			if replay {
 				s.creditBytes = max(s.creditBytes, initialOutputCreditBytes)
 			}
 			s.mu.Unlock()
-			if paused {
-				s.resync.Store(true)
-			} else {
+			if replay {
 				carried = nil
 				drainPendingDataFrames(s.pending)
-				if m.snapshot(ctx, c, s, defaultSnapshotScrollbackRows) != nil {
+				kind := ""
+				if s.isMobile || s.subReqID != "" {
+					// Mobile replaces a live terminal only for the "resized"
+					// snapshot class. Scrollback hydration is ignored after attach.
+					kind = "resized"
+				}
+				if m.snapshotWithKind(ctx, c, s, defaultSnapshotScrollbackRows, kind) != nil {
 					return
 				}
 			}
@@ -779,9 +818,8 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 
 		s.mu.Lock()
 		if s.paused {
-			s.pausedDropped = true
-			s.mu.Unlock()
 			s.resync.Store(true)
+			s.mu.Unlock()
 			continue
 		}
 		if seq <= s.seq {
@@ -848,6 +886,9 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 			case <-ctx.Done():
 				return
 			case <-s.resyncWake:
+				if !s.resync.Load() {
+					continue
+				}
 				goto nextFrame
 			case <-s.creditWake:
 			}
@@ -864,12 +905,37 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 			}
 		} else {
 			if s.paused {
-				s.pausedDropped = true
 				s.resync.Store(true)
 			}
 			s.mu.Unlock()
 		}
 	nextFrame:
+	}
+}
+
+func (s *terminalStream) setOutputPaused(paused bool) {
+	s.mu.Lock()
+	if s.paused == paused {
+		s.mu.Unlock()
+		return
+	}
+	s.paused = paused
+	if !paused {
+		s.creditBytes = max(s.creditBytes, initialOutputCreditBytes)
+	}
+	s.mu.Unlock()
+
+	// An idle tab did not lose any output: keep its existing VT state. If
+	// output was missed, its publisher replays once before sending new bytes.
+	if !paused && s.resync.Load() {
+		select {
+		case s.resyncWake <- struct{}{}:
+		default:
+		}
+	}
+	select {
+	case s.creditWake <- struct{}{}:
+	default:
 	}
 }
 

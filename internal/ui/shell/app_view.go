@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1191,7 +1192,13 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 						func() {
 							a.createTerminalTabAsync(paneID, wtID)
 						},
-						func(action string) { a.terminalMenuAction(paneID, tab.ID, action) },
+						func(action string) {
+							if action == "Copy ID" {
+								c.WriteClipboard(leaf.CopyID())
+								return
+							}
+							a.terminalMenuAction(paneID, tab.ID, action)
+						},
 						func() bool {
 							if a.workbenchFocusPending && paneID == a.Layout.FocusedPaneID {
 								a.workbenchFocusPending = false
@@ -1567,8 +1574,18 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 					activeFile = tab.FilePath
 				}
 			}
+			client := a.Client()
+			wt := snap.WorktreeByID[a.Explorer.CurrentWorktreeID()]
+			var renamePath func(string, string, string)
+			if client != nil && (client.Local != nil || slices.Contains(client.Capabilities, orcarpc.FilesRenameNoClobberCapability)) {
+				renamePath = func(wtID, oldPath, newPath string) {
+					go a.mutateExplorerPath(client, wtID, oldPath, newPath)
+				}
+			}
 			explorer.RenderTree(c, a.Explorer, explorer.TreeCallbacks{
 				Palette:        p,
+				CanReveal:      client != nil && client.Local != nil && wt.HostKind == "local",
+				OnRevealPath:   mygo.Shell.ShowItemInFolder,
 				OnBrowseFolder: a.triggerBrowseProjectFolder,
 				ActiveFile:     activeFile,
 				OnLoadDir: func(wtID, dirPath string, reload bool) {
@@ -1578,35 +1595,14 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 					a.openFileAsync(wtID, relPath, 0, 0)
 				},
 				OnCreateFile: func(wtID, relPath string) {
-					go func() {
-						if cl := a.Client(); cl != nil {
-							if err := cl.FilesCreateFile(context.Background(), wtID, relPath, ""); err != nil {
-								a.PostToast("Create file failed: " + err.Error())
-								return
-							}
-							dir := path.Dir(relPath)
-							if dir == "." {
-								dir = ""
-							}
-							a.loadExplorerDir(wtID, dir, true)
-							a.openFileAsync(wtID, relPath, 0, 0)
-						}
-					}()
+					go a.createExplorerPath(client, wtID, relPath, false)
 				},
 				OnCreateDir: func(wtID, relPath string) {
-					go func() {
-						if cl := a.Client(); cl != nil {
-							if err := cl.FilesCreateDir(context.Background(), wtID, relPath); err != nil {
-								a.PostToast("Create folder failed: " + err.Error())
-								return
-							}
-							dir := path.Dir(relPath)
-							if dir == "." {
-								dir = ""
-							}
-							a.loadExplorerDir(wtID, dir, true)
-						}
-					}()
+					go a.createExplorerPath(client, wtID, relPath, true)
+				},
+				OnRenamePath: renamePath,
+				OnDeletePath: func(wtID, relPath string) {
+					go a.mutateExplorerPath(client, wtID, relPath, "")
 				},
 			})
 

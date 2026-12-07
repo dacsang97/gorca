@@ -158,6 +158,7 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 						{"Rename", icons.Rename, "", false},
 						{"Split Right", icons.SplitRight, "mod+d", false},
 						{"Split Down", icons.SplitDown, "mod+shift+d", false},
+						{"Copy ID", icons.Copy, "", false},
 						{"Close", icons.Close, "mod+w", true},
 					} {
 						if item.danger {

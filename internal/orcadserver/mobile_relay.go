@@ -949,39 +949,38 @@ func parseRelayedExecutionTarget(req localrpc.Request) (envID string, shouldRela
 	return "", false, rpcError("invalid_argument", "Invalid executionHost")
 }
 
-func (r *mobileDesktopRelay) maybeForwardPairedFrame(
+func (r *mobileDesktopRelay) prepareForwardPairedFrame(
 	ctx context.Context,
 	c *paired.Connection,
 	req localrpc.Request,
 	rawPayload []byte,
-) (bool, error) {
+) (handled bool, forward func(), err error) {
 	envID, shouldRelay, targetErr := parseRelayedExecutionTarget(req)
 	if targetErr != nil {
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: targetErr, Meta: &orcarpc.EnvelopeMeta{RuntimeID: r.server.id}})
-		return true, c.SendText(ctx, b)
+		return true, nil, c.SendText(ctx, b)
 	}
 	if !shouldRelay {
-		return false, nil
+		return false, nil, nil
 	}
 	principal := c.Principal()
 	if req.DeviceToken != "" {
 		if principal.CredentialKind != "" || principal.Token == "" || subtle.ConstantTimeCompare([]byte(req.DeviceToken), []byte(principal.Token)) != 1 {
 			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("unauthorized", "Device token does not match the authenticated WebSocket session"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: r.server.id}})
-			return true, c.SendText(ctx, b)
+			return true, nil, c.SendText(ctx, b)
 		}
 	}
 	if authErr := authorizeCallerForMethod(&principal, req.Method); authErr != nil {
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: authErr, Meta: &orcarpc.EnvelopeMeta{RuntimeID: r.server.id}})
-		return true, c.SendText(ctx, b)
+		return true, nil, c.SendText(ctx, b)
 	}
 	if principal.Scope != "mobile" {
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("remote_runtime_unavailable", "This computer only relays paired mobile devices to configured servers"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: r.server.id}})
-		return true, c.SendText(ctx, b)
+		return true, nil, c.SendText(ctx, b)
 	}
 
 	rawCopy := string(rawPayload)
-	go r.forwardPhoneRequest(c, principal, envID, req, rawCopy)
-	return true, nil
+	return true, func() { r.forwardPhoneRequest(c, principal, envID, req, rawCopy) }, nil
 }
 
 func (r *mobileDesktopRelay) forwardPhoneRequest(

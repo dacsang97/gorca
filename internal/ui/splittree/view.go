@@ -98,6 +98,11 @@ func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
 	box := ui.Column(c).
 		Fill().
 		Background(cb.Palette.BgPanel)
+	box.PopoverMenu(func(menu *ui.Menu) {
+		if menu.Item("Copy ID").Chosen() {
+			c.WriteClipboard(leaf.CopyID())
+		}
+	})
 
 	if drag, ok := ui.Drop[PaneDrag](box); ok && drag.SourcePaneID != leaf.PaneID {
 		if cb.OnSwap != nil {
