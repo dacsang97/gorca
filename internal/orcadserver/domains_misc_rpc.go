@@ -1184,6 +1184,10 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 					if rec.StartedAtMS > 0 {
 						updMS = rec.StartedAtMS
 					}
+					stateStartedMS := det.StateStartedAtMS
+					if stateStartedMS <= 0 && rec.StartedAtMS > 0 {
+						stateStartedMS = rec.StartedAtMS
+					}
 					extraRows = append(extraRows, agentRow{
 						wtID: rec.WorktreeID,
 						row: orcarpc.WorktreeAgentRow{
@@ -1193,6 +1197,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 							AgentType:        det.AgentType,
 							Prompt:           det.Prompt,
 							ConversationName: firstNonempty(rec.Title, det.AgentType),
+							StateStartedAt:   stateStartedMS,
 							UpdatedAt:        updMS,
 							HasLivePty:       true,
 						},
@@ -1204,6 +1209,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 							Name:           firstNonempty(rec.Title, det.AgentType),
 							Status:         det.State,
 							Summary:        det.Prompt,
+							StateStartedAt: stateStartedMS,
 							UpdatedAt:      updMS,
 						},
 					})

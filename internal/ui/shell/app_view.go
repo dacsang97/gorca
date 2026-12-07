@@ -738,6 +738,7 @@ func drawerTogglePill(c *ui.Context, glyph *ui.SVG, label string, badge int, act
 
 func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Callbacks {
 	var terminalTitles map[string]string
+	activeTermHandle, activeSessionID := a.activeTabIdentity()
 	return sidebar.Callbacks{
 		Palette: p,
 		TerminalTitle: func(handle string) string {
@@ -810,7 +811,10 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				}
 			}()
 		},
-		OnJumpToAgent: a.jumpToAgent,
+		OnJumpToAgent:        a.jumpToAgent,
+		OnSetAgentUnread:     a.setAgentUnread,
+		ActiveTerminalHandle: activeTermHandle,
+		ActiveSessionID:      activeSessionID,
 		OnToggleCollapse: func() {
 			a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
 			a.persistLayoutAsync()
@@ -841,6 +845,77 @@ func agentUrgencyByHandle(roots []*state.AgentItem) map[string]state.Urgency {
 	return out
 }
 
+func agentUnreadMaps(roots []*state.AgentItem) (byHandle, bySession map[string]bool) {
+	byHandle = make(map[string]bool)
+	bySession = make(map[string]bool)
+	var walk func([]*state.AgentItem)
+	walk = func(items []*state.AgentItem) {
+		for _, a := range items {
+			if a.Unread {
+				if a.TerminalHandle != "" {
+					byHandle[a.TerminalHandle] = true
+				}
+				if a.SessionID != "" {
+					bySession[a.SessionID] = true
+				}
+			}
+			walk(a.Children)
+		}
+	}
+	walk(roots)
+	return byHandle, bySession
+}
+
+func (a *App) activeTabIdentity() (termHandle, sessionID string) {
+	if a.Layout == nil {
+		return "", ""
+	}
+	a.Layout.Lock()
+	defer a.Layout.Unlock()
+	leaf := a.Layout.FindPane(a.Layout.FocusedPaneID)
+	if a.Layout.ZoomedPaneID != "" {
+		leaf = a.Layout.FindPane(a.Layout.ZoomedPaneID)
+	}
+	if leaf == nil || leaf.ActiveTab < 0 || leaf.ActiveTab >= len(leaf.Tabs) {
+		return "", ""
+	}
+	tab := leaf.Tabs[leaf.ActiveTab]
+	switch tab.Kind {
+	case splittree.TabTerminal:
+		return tab.TerminalHandle, ""
+	case splittree.TabChat:
+		return "", tab.SessionID
+	default:
+		return "", ""
+	}
+}
+
+func (a *App) syncActiveAgentKey() {
+	if a.Store == nil {
+		return
+	}
+	a.mu.RLock()
+	machineID := a.activeMachineID
+	a.mu.RUnlock()
+	termHandle, sessionID := a.activeTabIdentity()
+	key := ""
+	if termHandle != "" || sessionID != "" {
+		key = state.AgentAttentionKey(machineID, termHandle, sessionID, "")
+	}
+	a.Store.Enqueue(state.Event{Kind: state.EventActiveAgentSet, AgentKey: key})
+}
+
+func (a *App) setAgentUnread(ag *state.AgentItem, unread bool) {
+	if a.Store == nil || ag == nil {
+		return
+	}
+	key := ag.AttentionKey()
+	if key == "" {
+		return
+	}
+	a.Store.Enqueue(state.Event{Kind: state.EventAgentUnreadSet, AgentKey: key, Unread: unread})
+}
+
 func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Palette) {
 	leaf := a.Layout.FindPane(a.Layout.FocusedPaneID)
 	if a.Layout.ZoomedPaneID != "" {
@@ -853,6 +928,7 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 	multiPane := a.Layout.Root.IsSplit && !zoomed
 	c.Key("workspace-tabs:" + leaf.PaneID)
 	urgencyByHandle := agentUrgencyByHandle(snap.Agents)
+	unreadByHandle, unreadBySession := agentUnreadMaps(snap.Agents)
 	tabstrip.Render(c, leaf, &a.workspaceTabs, tabstrip.Callbacks{
 		Palette: p,
 		Zoomed:  zoomed,
@@ -864,6 +940,15 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 				return state.UrgencyIdle // No agent reports for this terminal now.
 			}
 			return tab.Urgency
+		},
+		Unread: func(tab splittree.Tab) bool {
+			if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+				return unreadByHandle[tab.TerminalHandle]
+			}
+			if tab.Kind == splittree.TabChat && tab.SessionID != "" {
+				return unreadBySession[tab.SessionID]
+			}
+			return false
 		},
 		NewMenu: func(m *ui.Menu) { a.buildNewTabMenu(m, leaf, snap.ActiveWorktreeID, zoomed, multiPane) },
 		Trailing: func() {
@@ -927,6 +1012,7 @@ func (a *App) selectWorkspaceTab(paneID, tabID string) {
 			a.queueHostTabSelection(tab, "")
 		}
 		a.Layout.Unlock()
+		a.syncActiveAgentKey()
 		if !wake {
 			a.activateTabContentAsync(tab)
 		}
@@ -937,12 +1023,13 @@ func (a *App) selectWorkspaceTab(paneID, tabID string) {
 
 func (a *App) focusWorkspacePane(paneID string) {
 	a.Layout.Lock()
-	defer a.Layout.Unlock()
 	if paneID == a.Layout.FocusedPaneID {
+		a.Layout.Unlock()
 		return
 	}
 	pane := a.Layout.FindPane(paneID)
 	if pane == nil {
+		a.Layout.Unlock()
 		return
 	}
 	a.Layout.FocusedPaneID = paneID
@@ -953,6 +1040,8 @@ func (a *App) focusWorkspacePane(paneID string) {
 			a.queueHostTabSelection(tab, "")
 		}
 	}
+	a.Layout.Unlock()
+	a.syncActiveAgentKey()
 }
 
 func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palette) {
@@ -1821,6 +1910,7 @@ func (a *App) activateWorktreeInfo(wt state.Worktree) {
 	a.Layout.Unlock()
 
 	a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet, WorktreeID: wt.ID})
+	a.syncActiveAgentKey()
 	if switched || a.Explorer.CurrentWorktreeID() != wt.ID {
 		a.Explorer.ResetForWorktree(wt.ID, wt.Name, wt.Path)
 		a.GitPanel.Status = nil

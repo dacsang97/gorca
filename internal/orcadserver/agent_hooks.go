@@ -1049,10 +1049,11 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 		}
 	}
 	return &detectedTerminalAgent{
-		AgentType: b.AgentType,
-		State:     b.State,
-		Prompt:    "", // Never expose managed prompt or derived title in shared status.
-		ToolName:  b.ToolName,
+		AgentType:        b.AgentType,
+		State:            b.State,
+		Prompt:           "", // Never expose managed prompt or derived title in shared status.
+		ToolName:         b.ToolName,
+		StateStartedAtMS: b.StateStartedAtMS,
 	}
 }
 

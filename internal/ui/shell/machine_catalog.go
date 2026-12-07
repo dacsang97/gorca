@@ -412,11 +412,13 @@ func (a *App) openAgentContent(ag *state.AgentItem) {
 		}
 		a.queueHostTabSelection(selected, "")
 		a.Layout.Unlock()
+		a.syncActiveAgentKey()
 		a.persistLayoutAsync()
 		if a.TermManager != nil && a.TermManager.Attach != nil {
 			a.TermManager.Attach(context.Background(), ag.TerminalHandle, ag.WorktreeID)
 		}
 	} else if ag.SessionID != "" {
 		a.openChatTab(ag.WorktreeID, ag.SessionID, 1, ag.Provider, ag.Name)
+		a.syncActiveAgentKey()
 	}
 }

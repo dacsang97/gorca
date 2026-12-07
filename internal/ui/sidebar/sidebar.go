@@ -65,11 +65,17 @@ type Callbacks struct {
 	OnArchiveWorktree func(worktreeID string)
 	OnRemoveWorktree  func(worktreeID string)
 	OnJumpToAgent     func(agent *state.AgentItem)
+	OnSetAgentUnread  func(agent *state.AgentItem, unread bool)
 	OnToggleCollapse  func()
 	OnSplitChanged    func()
 	OnOpenPairing     func()
 	OnOpenSettings    func()
 	OnOpenMachines    func(add bool)
+
+	// Active agent identity for the currently focused pane/tab on the active machine.
+	ActiveTerminalHandle string
+	ActiveSessionID      string
+	ActiveAgentID        string
 
 	Machines             []MachineCatalog
 	OnSelectMachineSpace func(machineID string, space state.Worktree)
@@ -312,9 +318,13 @@ func renderCollapsedRail(c *ui.Context, snap state.Snapshot, p theme.Palette, cb
 			}
 			btn.Children(func() {
 				uikit.SpaceAvatar(c, title, r.colorIdx, 18)
-				if wt.RolledUrgency != state.UrgencyIdle {
+				switch {
+				case wt.RolledUrgency == state.UrgencyBlocked, wt.RolledUrgency == state.UrgencyWorking:
 					ui.Box(c).Absolute().Top(3).Right(3).Size(6, 6).
 						Radius(theme.RadiusPill).Background(p.UrgencyColor(wt.RolledUrgency))
+				case wt.RolledUnread:
+					ui.Box(c).Absolute().Top(3).Right(3).Size(6, 6).
+						Radius(theme.RadiusPill).Background(p.Warning)
 				}
 			})
 			if btn.Clicked() && cb.OnSelectWorktree != nil {

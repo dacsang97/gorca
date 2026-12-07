@@ -391,8 +391,8 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 							}
 							if !direct {
 								renderProjectChevron(c, s.collapsedProjects[projectKey], p)
-							} else if r.worktree.RolledUrgency != state.UrgencyIdle {
-								ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyColor(r.worktree.RolledUrgency))
+							} else {
+								renderWorktreeAttention(c, r.worktree, p)
 							}
 						})
 					})
@@ -451,9 +451,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 								SingleLine().MaxWidth(96).Ellipsis("…")
 						}
 
-						if wt.RolledUrgency != state.UrgencyIdle {
-							ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyColor(wt.RolledUrgency))
-						}
+						renderWorktreeAttention(c, wt, p)
 					})
 				})
 				if btn.Clicked() {
@@ -462,6 +460,17 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 			})
 		}).FillWidth().Grow(1).MinHeight(0)
 	})
+}
+
+func renderWorktreeAttention(c *ui.Context, wt state.Worktree, p theme.Palette) {
+	switch {
+	case wt.RolledUrgency == state.UrgencyBlocked:
+		ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyBlocked)
+	case wt.RolledUrgency == state.UrgencyWorking:
+		uikit.Spinner(c, 11, p.UrgencyWorking)
+	case wt.RolledUnread:
+		ui.Icon(c, icons.BellFilled).Size(11, 11).TextColor(p.Warning).Shrink(0)
+	}
 }
 
 func renderProjectChevron(c *ui.Context, collapsed bool, p theme.Palette) {

@@ -14,16 +14,17 @@ import (
 )
 
 type flatAgentRow struct {
-	isHeader  bool
-	header    string
-	headerKey string
-	headerUrg state.Urgency
-	count     int
-	colorIdx  int
-	agent     *state.AgentItem
-	depth     int
-	hasKids   bool
-	expanded  bool
+	isHeader    bool
+	header      string
+	headerKey   string
+	headerUrg   state.Urgency
+	count       int
+	unreadCount int
+	colorIdx    int
+	agent       *state.AgentItem
+	depth       int
+	hasKids     bool
+	expanded    bool
 }
 
 func urgencySectionTitle(u state.Urgency) string {
@@ -163,6 +164,9 @@ func buildAgentRows(roots []*state.AgentItem, collapsed, pinnedAgents map[string
 			headerIndex = len(rows) - 1
 		}
 		rows[headerIndex].count++
+		if a.Unread || a.RolledUnread {
+			rows[headerIndex].unreadCount++
+		}
 		appendTree([]*state.AgentItem{a}, 0)
 	}
 	return rows, blockedCount, idleCount
@@ -191,9 +195,13 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 	byPriority := s.AgentSortMode != "grouped"
 	rows, blockedCount, idleCount := buildAgentRows(snap.Agents, s.CollapsedParents, s.pinnedAgents, snap.HostFilter, byPriority || s.ShowIdleAgents, s.AgentSortMode)
 	totalAgents := 0
+	unreadCount := 0
 	for _, r := range rows {
 		if !r.isHeader {
 			totalAgents++
+			if r.agent.Unread {
+				unreadCount++
+			}
 		}
 	}
 	if byPriority {
@@ -216,6 +224,12 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			if !byPriority && blockedCount > 0 {
 				uikit.Tag(c, fmt.Sprintf("%d waiting", blockedCount), p, uikit.TagProps{
 					Tone:    uikit.ToneDanger,
+					Tabular: true,
+				})
+			} else if !byPriority && unreadCount > 0 {
+				uikit.Tag(c, fmt.Sprintf("%d unread", unreadCount), p, uikit.TagProps{
+					Tone:    uikit.ToneWarning,
+					Icon:    icons.BellFilled,
 					Tabular: true,
 				})
 			} else if !byPriority && idleCount > 0 {
@@ -301,6 +315,14 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, row.header).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(hdrCol)
 							ui.Text(c, fmt.Sprint(row.count)).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted)
+							if row.headerUrg == state.UrgencyDone && row.unreadCount > 0 {
+								ui.Row(c).Height(16).PaddingX(5).Gap(3).Radius(theme.RadiusPill).Shrink(0).
+									Background(p.WarningSoft).AlignItems(ui.Center).Children(func() {
+									ui.Icon(c, icons.BellFilled).Size(9, 9).TextColor(p.Warning).Shrink(0)
+									ui.Text(c, fmt.Sprint(row.unreadCount)).FontSize(10).FontWeight(theme.WeightSemibold).
+										FontFeatures("tnum").TextColor(p.Warning).SingleLine()
+								})
+							}
 							ui.Box(c).Grow(1)
 							ui.Row(c).Size(16, 16).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 								ui.Icon(c, chevron).Size(11, 11).TextColor(p.TextMuted)
@@ -340,6 +362,8 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			key := agentMachineKey(a.MachineID, a.ID)
 			pinAllowed := row.depth == 0
 			pinned := s.pinnedAgents[key]
+			active := isAgentActive(a, activeMachineID, cb)
+			isUnread := a.Unread || (row.hasKids && !row.expanded && a.RolledUnread)
 			actionClicked := false
 			sub := a.WorktreeName
 			if summary := cleanAgentTitle(a.Summary); summary != "" {
@@ -349,18 +373,40 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 				sub += summary
 			}
 			description := urgencySectionTitle(a.RolledUrgency)
+			if isUnread {
+				description += " · Unread"
+			} else if a.RolledUrgency == state.UrgencyDone {
+				description += " · Read"
+			}
+			if active {
+				description += " · Active"
+			}
 			if sub != "" {
 				description += " · " + sub
 			}
+			rowHeight := float32(theme.ControlMD)
+			if row.depth > 0 {
+				rowHeight = 26
+			}
 			ui.Row(c).FillWidth().PaddingLeft(indent).PaddingRight(8).PaddingY(1).Children(func() {
-				btn := ui.ButtonBase(c).FillWidth().Height(theme.ControlMD).PaddingX(8).Radius(theme.RadiusMD).
-					Label(title).Description(description).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-				if btn.Hovered() || btn.Focused() {
+				btn := ui.ButtonBase(c).FillWidth().Height(rowHeight).PaddingX(8).Radius(theme.RadiusMD).
+					Label(title).Description(description).Selected(active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+				hovered := btn.Hovered() || btn.Focused()
+				switch {
+				case active:
+					btn.Background(p.BgActive)
+				case isUnread:
+					if hovered {
+						btn.Background(p.Warning.Alpha(0.20))
+					} else {
+						btn.Background(p.WarningSoft)
+					}
+				case hovered:
 					btn.Background(p.BgHover)
 				}
 
 				btn.Children(func() {
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).FillWidth().Gap(7).AlignItems(ui.Center).Children(func() {
 						if row.hasKids {
 							chev := icons.ChevronDown
 							if !row.expanded {
@@ -381,18 +427,27 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						}
 
 						iconCol := p.TextSecondary
-						if a.RolledUrgency == state.UrgencyIdle {
+						if active || isUnread {
+							iconCol = p.TextPrimary
+						} else if a.RolledUrgency == state.UrgencyIdle {
 							iconCol = p.TextMuted
 						}
-						icons.RenderAgent(c, a.Provider, 15, iconCol)
+						iconSize := float32(15)
+						if row.depth > 0 {
+							iconSize = 14
+						}
+						icons.RenderAgent(c, a.Provider, iconSize, iconCol)
 
 						ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Clip().Children(func() {
 							nameCol := p.TextPrimary
-							if a.RolledUrgency == state.UrgencyIdle {
+							if !active && !isUnread && (a.RolledUrgency == state.UrgencyIdle || a.RolledUrgency == state.UrgencyDone) {
 								nameCol = p.TextSecondary
 							}
 							name := ui.Text(c, title).FontSize(theme.FontSM).TextColor(nameCol).
 								MinWidth(0).SingleLine().Ellipsis("…")
+							if active || isUnread {
+								name.FontWeight(theme.WeightMedium)
+							}
 							if sub != "" {
 								name.MaxWidthPercent(72).Shrink(0)
 								ui.Text(c, "· "+sub).FontSize(theme.FontXS).TextColor(p.TextMuted).
@@ -401,7 +456,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						})
 
 						ui.Row(c).Size(24, 24).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-							if pinAllowed && (pinned || btn.Hovered() || btn.Focused()) {
+							if pinAllowed && (pinned || hovered) {
 								action := "Pin " + title
 								if pinned {
 									action = "Unpin " + title
@@ -419,12 +474,57 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 										s.pinnedAgents[key] = true
 									}
 								}
-							} else if age := formatElapsed(a.UpdatedAt); age != "" {
-								ui.Text(c, age).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
+							} else {
+								ts := a.StateSince
+								if ts.IsZero() {
+									ts = a.UpdatedAt
+								}
+								if age := formatElapsed(ts); age != "" {
+									ui.Text(c, age).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
+								}
 							}
 						})
-						ui.Row(c).Size(16, 16).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-							uikit.AgentStatus(c, a.RolledUrgency, true, p)
+						ui.Row(c).Size(18, 18).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+							switch {
+							case isUnread:
+								bellBtn := ui.ButtonBase(c).Size(18, 18).Radius(theme.RadiusXS).
+									AlignItems(ui.Center).Justify(ui.Center).
+									Label("Mark " + title + " as read").Tooltip("Mark as read").
+									Cursor(ui.CursorPointer)
+								if bellBtn.Hovered() || bellBtn.Focused() {
+									bellBtn.Background(p.Warning.Alpha(0.22))
+								}
+								bellBtn.Children(func() {
+									ui.Icon(c, icons.BellFilled).Size(12, 12).TextColor(p.Warning)
+								})
+								if bellBtn.Clicked() {
+									actionClicked = true
+									if cb.OnSetAgentUnread != nil {
+										cb.OnSetAgentUnread(a, false)
+									}
+								}
+							case a.RolledUrgency == state.UrgencyDone:
+								if hovered && cb.OnSetAgentUnread != nil {
+									bellBtn := ui.ButtonBase(c).Size(18, 18).Radius(theme.RadiusXS).
+										AlignItems(ui.Center).Justify(ui.Center).
+										Label("Mark " + title + " as unread").Tooltip("Mark as unread").
+										Cursor(ui.CursorPointer)
+									if bellBtn.Hovered() || bellBtn.Focused() {
+										bellBtn.Background(p.BgHover)
+									}
+									bellBtn.Children(func() {
+										ui.Icon(c, icons.Bell).Size(12, 12).TextColor(p.TextMuted)
+									})
+									if bellBtn.Clicked() {
+										actionClicked = true
+										cb.OnSetAgentUnread(a, true)
+									}
+								} else {
+									ui.Icon(c, icons.Check).Size(12, 12).TextColor(p.TextMuted)
+								}
+							default:
+								uikit.AgentStatus(c, a.RolledUrgency, true, p)
+							}
 						})
 					})
 				})
@@ -435,6 +535,22 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			})
 		}).FillWidth().Grow(1).MinHeight(0)
 	})
+}
+
+func isAgentActive(a *state.AgentItem, activeMachineID string, cb Callbacks) bool {
+	if a == nil || a.MachineID != activeMachineID {
+		return false
+	}
+	if cb.ActiveTerminalHandle != "" && a.TerminalHandle == cb.ActiveTerminalHandle {
+		return true
+	}
+	if cb.ActiveSessionID != "" && a.SessionID == cb.ActiveSessionID {
+		return true
+	}
+	if cb.ActiveAgentID != "" && a.ID == cb.ActiveAgentID {
+		return true
+	}
+	return false
 }
 
 func cleanAgentTitle(s string) string {

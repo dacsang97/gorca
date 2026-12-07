@@ -1,0 +1,60 @@
+package tabstrip
+
+import (
+	"testing"
+
+	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestTabstripRendersUnreadDoneHighlightAndBell(t *testing.T) {
+	leaf := &splittree.Node{
+		PaneID:    "pane-1",
+		ActiveTab: 0,
+		Tabs: []splittree.Tab{
+			{ID: "t1", Kind: splittree.TabTerminal, Title: "Active tab", TerminalHandle: "term_1"},
+			{ID: "t2", Kind: splittree.TabTerminal, Title: "Unread done", TerminalHandle: "term_2"},
+			{ID: "t3", Kind: splittree.TabTerminal, Title: "Read done", TerminalHandle: "term_3"},
+			{ID: "t4", Kind: splittree.TabTerminal, Title: "Working", TerminalHandle: "term_4"},
+		},
+	}
+	var st State
+	selected := -1
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, leaf, &st, Callbacks{
+			Palette: theme.Dark,
+			Urgency: func(tab splittree.Tab) state.Urgency {
+				switch tab.TerminalHandle {
+				case "term_2", "term_3":
+					return state.UrgencyDone
+				case "term_4":
+					return state.UrgencyWorking
+				default:
+					return state.UrgencyIdle
+				}
+			},
+			Unread: func(tab splittree.Tab) bool {
+				return tab.TerminalHandle == "term_2"
+			},
+			OnSelect: func(_ string, idx int) {
+				selected = idx
+				leaf.ActiveTab = idx
+			},
+		})
+	}, 640, 80)
+	tester.Frame()
+
+	for _, label := range []string{"Active tab", "Unread done", "Read done", "Working"} {
+		if !tester.HasText(label) {
+			t.Fatalf("missing tab %q: %v", label, tester.Texts())
+		}
+	}
+	if err := tester.Click("Unread done"); err != nil {
+		t.Fatalf("failed to click unread tab: %v", err)
+	}
+	if selected != 1 {
+		t.Fatalf("selected = %d, want 1", selected)
+	}
+}

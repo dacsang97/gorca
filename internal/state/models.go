@@ -62,6 +62,7 @@ type Project struct {
 	HostLabel     string
 	WorktreeIDs   []string
 	RolledUrgency Urgency
+	RolledUnread  bool
 }
 
 type Worktree struct {
@@ -78,6 +79,7 @@ type Worktree struct {
 	Archived         bool
 	Active           bool
 	RolledUrgency    Urgency
+	RolledUnread     bool
 }
 
 type AgentItem struct {
@@ -96,11 +98,37 @@ type AgentItem struct {
 	Summary        string
 	Urgency        Urgency
 	RolledUrgency  Urgency
+	Unread         bool
+	RolledUnread   bool
 	Children       []*AgentItem
 	UpdatedAt      time.Time
 	// StateSince is when the agent entered its current status. Ordering by it
 	// keeps a running agent in place while its summary or title keeps changing.
 	StateSince time.Time
+}
+
+// AgentAttentionKey returns a stable identifier for tracking unread/read
+// completion state across refreshes even if a host re-keys PaneKey on tab bind.
+func AgentAttentionKey(machineID, termHandle, sessionID, id string) string {
+	base := termHandle
+	if base == "" {
+		base = sessionID
+	}
+	if base == "" {
+		base = id
+	}
+	if machineID == "" {
+		return base
+	}
+	return machineID + "\x00" + base
+}
+
+// AttentionKey returns this agent's stable attention tracking key.
+func (a *AgentItem) AttentionKey() string {
+	if a == nil {
+		return ""
+	}
+	return AgentAttentionKey(a.MachineID, a.TerminalHandle, a.SessionID, a.ID)
 }
 
 type SessionTab struct {
