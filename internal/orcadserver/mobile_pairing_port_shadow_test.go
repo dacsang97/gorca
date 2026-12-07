@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -411,9 +412,16 @@ func TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops(t *testi
 		}
 		_ = lc.Close()
 
-		// Deleting srvRoot out from under a running orcad MUST cause it to exit on its own without
-		// resurrecting srvRoot or holding its port forever!
-		if err := os.RemoveAll(srvRoot); err != nil {
+		// Deleting srvRoot (on Unix) or unlinking orcad.lock + orca-runtime.json (on Windows where
+		// .runtime.lock holds an exclusive LockFileEx handle until RunWithOptions exits) MUST cause
+		// orcad to self-stop cleanly without recreating metadata or holding its port!
+		if runtime.GOOS == "windows" {
+			if err := os.Remove(filepath.Join(srvRoot, orcad.OrcadLockFileName)); err != nil {
+				stopSrv()
+				t.Fatal(err)
+			}
+			_ = os.Remove(filepath.Join(srvRoot, "orca-runtime.json"))
+		} else if err := os.RemoveAll(srvRoot); err != nil {
 			stopSrv()
 			t.Fatal(err)
 		}
@@ -421,13 +429,20 @@ func TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops(t *testi
 		case runErr := <-doneCh:
 			stopSrv()
 			if runErr != nil {
-				t.Fatalf("expected clean self-stop when profile root removed, got %v", runErr)
+				t.Fatalf("expected clean self-stop when profile root/lock removed, got %v", runErr)
 			}
 		case <-time.After(5 * time.Second):
 			stopSrv()
 			t.Fatal("orcad stayed alive after its profile root and orcad.lock were deleted")
 		}
-		if _, statErr := os.Stat(srvRoot); !os.IsNotExist(statErr) {
+		if runtime.GOOS == "windows" {
+			if _, statErr := os.Stat(filepath.Join(srvRoot, "orca-runtime.json")); !os.IsNotExist(statErr) {
+				t.Fatalf("orca-runtime.json remained after self-stop: %v", statErr)
+			}
+			if err := os.RemoveAll(srvRoot); err != nil {
+				t.Fatalf("expected all Windows file locks on %s released after self-stop: %v", srvRoot, err)
+			}
+		} else if _, statErr := os.Stat(srvRoot); !os.IsNotExist(statErr) {
 			t.Fatalf("deleted profile root %s was resurrected by background ticker", srvRoot)
 		}
 	}
