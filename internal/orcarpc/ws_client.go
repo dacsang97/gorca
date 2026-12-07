@@ -32,6 +32,8 @@ type WSClientConfig struct {
 	DeviceToken        string
 	PinnedDesktopPub   []byte
 	ClientCapabilities []string
+	DisableReconnect   bool
+	TextHandler        func(string)
 	OnConnected        func()
 	OnDisconnected     func(err error)
 	Logger             func(format string, args ...any)
@@ -441,9 +443,9 @@ func (c *WSClient) readerLoop(ctx context.Context, conn *websocket.Conn, sess *C
 		c.cfg.OnDisconnected(readErr)
 	}
 
-	// Auto-reconnect with exponential backoff unless client was closed.
+	// Auto-reconnect with exponential backoff unless client was closed or DisableReconnect is set.
 	c.mu.Lock()
-	canReconnect := c.ctx.Err() == nil
+	canReconnect := c.ctx.Err() == nil && !c.cfg.DisableReconnect
 	if canReconnect {
 		c.wg.Add(1)
 	}
@@ -566,6 +568,7 @@ func (c *WSClient) dispatchText(plaintext string) {
 		return
 	}
 	sub := c.subs[resp.ID]
+	th := c.cfg.TextHandler
 	c.mu.Unlock()
 
 	if sub != nil && !sub.closed.Load() {
@@ -587,6 +590,10 @@ func (c *WSClient) dispatchText(plaintext string) {
 				close(sub.events)
 			}
 		}
+		return
+	}
+	if th != nil {
+		th(plaintext)
 	}
 }
 
@@ -611,6 +618,11 @@ func (c *WSClient) enqueueWrite(item wsWriteItem) error {
 	case <-c.ctx.Done():
 		return c.ctx.Err()
 	}
+}
+
+// SendRawText enqueues a pre-serialized JSON frame onto the single serialized WS writer goroutine.
+func (c *WSClient) SendRawText(text string) error {
+	return c.enqueueWrite(wsWriteItem{text: text})
 }
 
 // SendBinary enqueues a binary frame onto the single serialized WS writer goroutine.

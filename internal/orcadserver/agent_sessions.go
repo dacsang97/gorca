@@ -3790,6 +3790,8 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		}
 		if m.server != nil {
 			m.server.broadcastSessionTabsUpdated(wtClean)
+			m.server.emitWorktreeRowsChanged()
+			m.server.emitAgentListChanged()
 		}
 		resp := map[string]any{
 			"outcome": map[string]any{

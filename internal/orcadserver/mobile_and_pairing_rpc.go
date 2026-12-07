@@ -963,7 +963,7 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 	case "pairing.getEndpoints":
 		return map[string]any{"v": 1, "relay": nil, "directEndpoints": s.directEndpoints(ctx)}, nil, true
 
-	case "orcad.declareClient", "pairing.delegatedMobileDevices.sync":
+	case "orcad.declareClient":
 		return map[string]any{"ok": true}, nil, true
 
 	case "orcad.peerDesktops":
@@ -1282,6 +1282,7 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 			caps = p.Capabilities
 		}
 		c.SetClientCapabilities(caps)
+		m.server.ensureMobileRelay().forwardClientCapabilities(c.Principal().ConnectionID, caps)
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"ok":true}`), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return true, c.SendText(ctx, b)
 

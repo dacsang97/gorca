@@ -104,6 +104,15 @@ func (s *runtimeServer) emitTerminalSleepState(worktreeID string, generation uin
 	})
 }
 
+func (s *runtimeServer) hasClientEventSubscribers() bool {
+	if s == nil {
+		return false
+	}
+	s.clientEventsMu.Lock()
+	defer s.clientEventsMu.Unlock()
+	return len(s.clientEvents) > 0
+}
+
 func (s *runtimeServer) emitReposChanged() {
 	s.emitClientEvent(struct {
 		Type string `json:"type"`
@@ -115,6 +124,31 @@ func (s *runtimeServer) emitWorktreesChanged(repoID string) {
 		Type   string `json:"type"`
 		RepoID string `json:"repoId"`
 	}{Type: "worktreesChanged", RepoID: repoID})
+}
+
+func (s *runtimeServer) emitWorktreeRowsChanged() {
+	s.emitClientEvent(struct {
+		Type string `json:"type"`
+	}{Type: "worktreeRowsChanged"})
+}
+
+func (s *runtimeServer) emitAgentListChanged() {
+	s.emitClientEvent(struct {
+		Type string `json:"type"`
+	}{Type: "agentListChanged"})
+}
+
+func (s *runtimeServer) emitRelayHostsChanged() {
+	s.emitClientEvent(struct {
+		Type string `json:"type"`
+	}{Type: "relayHostsChanged"})
+}
+
+func (s *runtimeServer) emitRelayHostRowsChanged(hostID string) {
+	s.emitClientEvent(struct {
+		Type   string `json:"type"`
+		HostID string `json:"hostId"`
+	}{Type: "relayHostRowsChanged", HostID: hostID})
 }
 
 func (s *runtimeServer) emitClientEvent(event any) {

@@ -67,6 +67,8 @@ type runtimeServer struct {
 	agentSessions       *agentSessionManager
 	agentHooks          *agentHookManager
 	mobileNotifications *mobileNotifications
+	mobileRelay         *mobileDesktopRelay
+	mobileRelayOnce     sync.Once
 	catalog             catalog
 	terminal            *terminals
 	mux                 *multiplex
@@ -284,11 +286,14 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	s.agentSessions = newAgentSessionManager(s)
 	s.agentHooks = newAgentHookManager(s, root)
 	s.mobileNotifications = newMobileNotifications(s)
+	s.ensureMobileRelay()
+	defer s.mobileRelay.Close()
 	registry.SetMutationObserver(func(kind string) {
 		profile.RecordPostCutoverMutation(root, kind)
 		if kind == "device_revoked" {
 			s.mobileNotifications.push.requestCleanup()
 		}
+		s.ensureMobileRelay().onDevicesMutated()
 	})
 	if opts.ProjectRoot != "" {
 		if absProj, pErr := filepath.Abs(opts.ProjectRoot); pErr == nil {
@@ -344,6 +349,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		appliedSeq: make(map[string]uint64),
 	}
 	s.mux = mux
+	s.ensureMobileRelay().start(ctx)
 	if terminal != nil {
 		go mux.routeEvents()
 		s.startAgentPresenceWatcher(ctx)
@@ -601,14 +607,28 @@ func (s *runtimeServer) checkRuntimeSourceFence(exp *localrpc.ExpectedRuntimeSou
 	return nil
 }
 
+func (s *runtimeServer) ensureMobileRelay() *mobileDesktopRelay {
+	if s == nil {
+		return nil
+	}
+	s.mobileRelayOnce.Do(func() {
+		if s.mobileRelay == nil {
+			s.mobileRelay = newMobileDesktopRelay(s)
+		}
+	})
+	return s.mobileRelay
+}
+
 func (s *runtimeServer) validatePairedEnvelope(principal *paired.Principal, req localrpc.Request) *orcarpc.RPCError {
 	if req.DeviceToken != "" {
 		if principal == nil || principal.CredentialKind != "" || principal.Token == "" || subtle.ConstantTimeCompare([]byte(req.DeviceToken), []byte(principal.Token)) != 1 {
 			return rpcError("unauthorized", "Device token does not match the authenticated WebSocket session")
 		}
 	}
-	if rpcErr := s.checkRuntimeSourceFence(req.ExpectedRuntimeSource); rpcErr != nil {
-		return rpcErr
+	if _, relayed, _ := parseRelayedExecutionTarget(req); !relayed {
+		if rpcErr := s.checkRuntimeSourceFence(req.ExpectedRuntimeSource); rpcErr != nil {
+			return rpcErr
+		}
 	}
 	return authorizeCallerForMethod(principal, req.Method)
 }
