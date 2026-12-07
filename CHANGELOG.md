@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.0](https://github.com/dacsang97/gorca/compare/v0.3.3...v0.4.0) (2026-12-07)
+
+
+### Features
+
+* **sidebar:** search projects, spaces and agents with a Rex-style machine filter ([#41](https://github.com/dacsang97/gorca/issues/41)) ([e14d178](https://github.com/dacsang97/gorca/commit/e14d17868e7c412f17424314f6215c6681629082))
+
+
+### Bug Fixes
+
+* **sidebar:** load agent hook titles on startup and keep sidebar width bounded ([#39](https://github.com/dacsang97/gorca/issues/39)) ([9c4d8fb](https://github.com/dacsang97/gorca/commit/9c4d8fbc92e2527f5e1000be3b98d8359c40ea05))
+
 ## [0.3.3](https://github.com/dacsang97/gorca/compare/v0.3.2...v0.3.3) (2026-12-07)
 
 
