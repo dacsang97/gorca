@@ -14,11 +14,12 @@ import (
 )
 
 type detectedTerminalAgent struct {
-	AgentType string
-	State     string // "working" | "blocked" | "waiting" | "done"
-	Prompt    string
-	Model     string
-	ToolName  string
+	AgentType        string
+	State            string // "working" | "blocked" | "waiting" | "done"
+	Prompt           string
+	Model            string
+	ToolName         string
+	StateStartedAtMS int64
 }
 
 type procSnapshotEntry struct {
@@ -399,6 +400,9 @@ func buildTabAgentStatusEntry(det *detectedTerminalAgent, tabID, leafID, handle,
 		return nil
 	}
 	nowMS := time.Now().UnixMilli()
+	if det.StateStartedAtMS > 0 {
+		startedAtMS = det.StateStartedAtMS
+	}
 	if startedAtMS <= 0 {
 		startedAtMS = nowMS
 	}

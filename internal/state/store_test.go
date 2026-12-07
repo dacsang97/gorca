@@ -151,3 +151,88 @@ func TestStoreTrustsHostStateSince(t *testing.T) {
 		t.Fatalf("host status restart ignored, got %v", got.StateSince)
 	}
 }
+
+func TestStoreTracksUnreadDoneWithoutReshuffling(t *testing.T) {
+	s := NewStore(nil)
+	t0 := time.UnixMilli(1_700_000_000_000)
+
+	// Initial load: two working agents, one already done.
+	s.Enqueue(Event{
+		Kind: EventAgentsReplaced,
+		Agents: []AgentItem{
+			{ID: "p1", TerminalHandle: "term_1", Status: "working", StateSince: t0.Add(2 * time.Minute), UpdatedAt: t0.Add(2 * time.Minute)},
+			{ID: "p2", TerminalHandle: "term_2", Status: "working", StateSince: t0.Add(time.Minute), UpdatedAt: t0.Add(time.Minute)},
+			{ID: "p3", TerminalHandle: "term_3", Status: "done", StateSince: t0, UpdatedAt: t0},
+		},
+	})
+	snap := s.Drain()
+	// Already-done agent on initial load starts as read.
+	for _, a := range snap.Agents {
+		if a.ID == "p3" && a.Unread {
+			t.Fatalf("initial done agent should start read")
+		}
+	}
+
+	// Focus term_2; both term_1 and term_2 finish.
+	s.Enqueue(Event{Kind: EventActiveAgentSet, AgentKey: AgentAttentionKey("", "term_2", "", "")})
+	s.Enqueue(Event{
+		Kind: EventAgentsReplaced,
+		Agents: []AgentItem{
+			{ID: "p1", TerminalHandle: "term_1", Status: "done", StateSince: t0.Add(3 * time.Minute), UpdatedAt: t0.Add(3 * time.Minute)},
+			{ID: "p2", TerminalHandle: "term_2", Status: "done", StateSince: t0.Add(4 * time.Minute), UpdatedAt: t0.Add(4 * time.Minute)},
+			{ID: "p3", TerminalHandle: "term_3", Status: "done", StateSince: t0, UpdatedAt: t0},
+		},
+	})
+	snap = s.Drain()
+	orderBefore := []string{snap.Agents[0].ID, snap.Agents[1].ID, snap.Agents[2].ID}
+	wantOrder := []string{"p2", "p1", "p3"}
+	if fmt.Sprint(orderBefore) != fmt.Sprint(wantOrder) {
+		t.Fatalf("order = %v, want %v", orderBefore, wantOrder)
+	}
+	if !snap.Agents[1].Unread {
+		t.Fatalf("unfocused term_1 transitioning working->done should be unread")
+	}
+	if snap.Agents[0].Unread {
+		t.Fatalf("focused term_2 transitioning working->done should stay read")
+	}
+
+	// Selecting term_1 marks it read AND preserves the exact list order.
+	s.Enqueue(Event{Kind: EventActiveAgentSet, AgentKey: AgentAttentionKey("", "term_1", "", "")})
+	snap = s.Drain()
+	orderAfter := []string{snap.Agents[0].ID, snap.Agents[1].ID, snap.Agents[2].ID}
+	if fmt.Sprint(orderAfter) != fmt.Sprint(wantOrder) {
+		t.Fatalf("selecting an agent reshuffled the list: %v -> %v", orderBefore, orderAfter)
+	}
+	if snap.Agents[1].Unread {
+		t.Fatalf("selecting term_1 should mark it read")
+	}
+
+	// Host refresh with fabricated stateStartedAt==updatedAt and re-keyed PaneKey keeps StateSince & order.
+	s.Enqueue(Event{
+		Kind: EventAgentsReplaced,
+		Agents: []AgentItem{
+			{ID: "tab1:leaf1", TerminalHandle: "term_1", Status: "done", StateSince: t0.Add(10 * time.Minute), UpdatedAt: t0.Add(10 * time.Minute)},
+			{ID: "p2", TerminalHandle: "term_2", Status: "done", StateSince: t0.Add(4 * time.Minute), UpdatedAt: t0.Add(4 * time.Minute)},
+			{ID: "p3", TerminalHandle: "term_3", Status: "done", StateSince: t0, UpdatedAt: t0},
+		},
+	})
+	snap = s.Drain()
+	if snap.Agents[0].TerminalHandle != "term_2" || snap.Agents[1].TerminalHandle != "term_1" || snap.Agents[2].TerminalHandle != "term_3" {
+		t.Fatalf("refresh with fabricated StateSince==UpdatedAt reshuffled the list: %+v", snap.Agents)
+	}
+
+	// Manual mark unread works, and re-entering working clears unread.
+	s.Enqueue(Event{Kind: EventAgentUnreadSet, AgentKey: AgentAttentionKey("", "term_1", "", ""), Unread: true})
+	snap = s.Drain()
+	if !snap.Agents[1].Unread {
+		t.Fatalf("manual mark unread failed")
+	}
+	s.Enqueue(Event{
+		Kind:  EventAgentUpserted,
+		Agent: &AgentItem{ID: "tab1:leaf1", TerminalHandle: "term_1", Status: "working", UpdatedAt: t0.Add(11 * time.Minute)},
+	})
+	snap = s.Drain()
+	if snap.Agents[0].TerminalHandle != "term_1" || snap.Agents[0].Unread {
+		t.Fatalf("working agent should clear unread, got %+v", snap.Agents[0])
+	}
+}

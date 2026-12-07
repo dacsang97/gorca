@@ -20,7 +20,9 @@ type Callbacks struct {
 	NewMenu func(*ui.Menu)
 	// Urgency reports a tab's live agent status. Without it the strip falls
 	// back to the status the tab was opened with.
-	Urgency   func(splittree.Tab) state.Urgency
+	Urgency func(splittree.Tab) state.Urgency
+	// Unread reports whether a finished agent tab has an unacknowledged completion.
+	Unread    func(splittree.Tab) bool
 	Trailing  func()
 	OnSelect  func(paneID string, idx int)
 	OnClose   func(paneID string, idx int)
@@ -54,12 +56,26 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 							Height(theme.TabH).Shrink(0).PaddingX(16).Gap(7).
 							AlignItems(ui.Center).Cursor(ui.CursorPointer)
 
+						urgency := tab.Urgency
+						if cb.Urgency != nil {
+							urgency = cb.Urgency(tab)
+						}
+						isUnread := cb.Unread != nil && cb.Unread(tab)
+						showUnread := isUnread && !isActive && urgency != state.UrgencyWorking && urgency != state.UrgencyBlocked
+
 						hovered := tEl.Hovered() || tEl.Focused()
 						txtCol := p.TextMuted
 						if isActive {
 							tEl.Draw(func(painter *ui.Painter, rect ui.Rect) { drawSheetTab(painter, rect, p.BgPanel) })
 							if revealActive {
 								tEl.ScrollIntoView()
+							}
+							txtCol = p.TextPrimary
+						} else if showUnread {
+							if hovered {
+								tEl.Radius(theme.RadiusMD).Background(p.Warning.Alpha(0.20))
+							} else {
+								tEl.Radius(theme.RadiusMD).Background(p.WarningSoft)
 							}
 							txtCol = p.TextPrimary
 						} else if hovered {
@@ -77,21 +93,22 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						}
 
 						tEl.Children(func() {
+							if showUnread {
+								ui.Icon(c, icons.BellFilled).Size(12, 12).TextColor(p.Warning).Shrink(0)
+							}
 							if (tab.Kind == splittree.TabEditor || tab.Kind == splittree.TabDiff) && tab.FilePath != "" {
 								ui.Image(c, icons.FileSVG(tab.FilePath, p.IsDark)).Size(14, 14).Shrink(0)
 							} else {
 								ui.Icon(c, kindIcon(tab.Kind)).Size(14, 14).TextColor(txtCol).Shrink(0)
 							}
 
-							urgency := tab.Urgency
-							if cb.Urgency != nil {
-								urgency = cb.Urgency(tab)
-							}
-							switch urgency {
-							case state.UrgencyWorking:
-								uikit.Spinner(c, 11, p.UrgencyWorking)
-							case state.UrgencyBlocked, state.UrgencyDone:
-								ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyColor(urgency))
+							if !showUnread {
+								switch urgency {
+								case state.UrgencyWorking:
+									uikit.Spinner(c, 11, p.UrgencyWorking)
+								case state.UrgencyBlocked:
+									ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyBlocked)
+								}
 							}
 
 							label := theme.NormalizeTerminalTitle(theme.CleanDisplayText(tab.Title))
@@ -104,11 +121,11 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 
 							title := ui.Text(c, label).FontSize(theme.FontSM + 0.5).TextColor(txtCol).
 								SingleLine().MaxWidth(172).Ellipsis("…")
-							if isActive {
+							if isActive || showUnread {
 								title.FontWeight(theme.WeightMedium)
-								if cb.Zoomed {
-									ui.Icon(c, icons.Unzoom).Size(12, 12).TextColor(p.Accent).Shrink(0)
-								}
+							}
+							if isActive && cb.Zoomed {
+								ui.Icon(c, icons.Unzoom).Size(12, 12).TextColor(p.Accent).Shrink(0)
 							}
 
 							if isActive || hovered {

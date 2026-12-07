@@ -438,3 +438,61 @@ func TestCompactAgentPinStaysInTrailingColumn(t *testing.T) {
 		t.Fatalf("unpin should restore the status group without opening the row: opened=%q, %v", opened, tester.Texts())
 	}
 }
+
+func TestAgentRowActiveAndUnreadBellToggle(t *testing.T) {
+	s := NewState()
+	a1 := &state.AgentItem{ID: "a1", Name: "Finished unread", TerminalHandle: "term_1", Urgency: state.UrgencyDone, RolledUrgency: state.UrgencyDone, Unread: true, RolledUnread: true}
+	a2 := &state.AgentItem{ID: "a2", Name: "Finished read", TerminalHandle: "term_2", Urgency: state.UrgencyDone, RolledUrgency: state.UrgencyDone, Unread: false}
+	snap := state.Snapshot{Agents: []*state.AgentItem{a1, a2}}
+
+	var jumped string
+	var toggledID string
+	var toggledUnread bool
+	tester := ui.NewTester(func(c *ui.Context) {
+		renderAgentsSection(c, s, snap, Callbacks{
+			Palette:              theme.Dark,
+			ActiveTerminalHandle: "term_2",
+			OnJumpToAgent:        func(a *state.AgentItem) { jumped = a.ID },
+			OnSetAgentUnread: func(a *state.AgentItem, unread bool) {
+				toggledID = a.ID
+				toggledUnread = unread
+				a.Unread = unread
+				a.RolledUnread = unread
+			},
+		})
+	}, 280, 360)
+	tester.Frame()
+
+	// Unread bell click marks read without triggering OnJumpToAgent.
+	if err := tester.Click("Mark Finished unread as read"); err != nil {
+		t.Fatalf("missing unread bell button: %v", err)
+	}
+	tester.Frame()
+	if jumped != "" || toggledID != "a1" || toggledUnread {
+		t.Fatalf("mark-read bell failed: jumped=%q toggledID=%q unread=%v", jumped, toggledID, toggledUnread)
+	}
+
+	// Hovering a read Done agent reveals the mark-unread bell.
+	box, ok := tester.Find("Finished read")
+	if !ok {
+		t.Fatalf("missing read agent row")
+	}
+	tester.Move(box.X+box.W/2, box.Y+box.H/2)
+	tester.Frame()
+	if err := tester.Click("Mark Finished read as unread"); err != nil {
+		t.Fatalf("missing hover mark-unread bell: %v", err)
+	}
+	tester.Frame()
+	if jumped != "" || toggledID != "a2" || !toggledUnread {
+		t.Fatalf("mark-unread bell failed: jumped=%q toggledID=%q unread=%v", jumped, toggledID, toggledUnread)
+	}
+
+	// Active helper only matches the active machine.
+	remote := &state.AgentItem{ID: "a2", MachineID: "studio", TerminalHandle: "term_2"}
+	if isAgentActive(remote, "", Callbacks{ActiveTerminalHandle: "term_2"}) {
+		t.Fatalf("remote agent should not be marked active on local machine")
+	}
+	if !isAgentActive(a2, "", Callbacks{ActiveTerminalHandle: "term_2"}) {
+		t.Fatalf("matching local agent should be marked active")
+	}
+}

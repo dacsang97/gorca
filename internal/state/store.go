@@ -22,6 +22,8 @@ const (
 	EventSettingsUpdated
 	EventSafeStorageWarning
 	EventPairedMobilesSet
+	EventActiveAgentSet
+	EventAgentUnreadSet
 )
 
 type Event struct {
@@ -37,6 +39,8 @@ type Event struct {
 	Settings      map[string]any
 	Warn          bool
 	PairedMobiles int
+	AgentKey      string
+	Unread        bool
 }
 
 // Store owns the thread-safe event mailbox and normalized UI snapshot.
@@ -49,24 +53,30 @@ type Store struct {
 	onInvalidate func()
 
 	// UI-thread-owned normalized state (mutated inside Drain under snapMu).
-	snapMu           sync.RWMutex
-	version          uint64
-	runtime          RuntimeStatus
-	activeWorktreeID string
-	hostFilter       string
-	projects         []Project
-	worktrees        []Worktree
-	agentsByID       map[string]AgentItem
-	tabs             []SessionTab
-	settings         map[string]any
-	cached           Snapshot
-	dirty            bool
+	snapMu            sync.RWMutex
+	version           uint64
+	runtime           RuntimeStatus
+	activeWorktreeID  string
+	hostFilter        string
+	projects          []Project
+	worktrees         []Worktree
+	agentsByID        map[string]AgentItem
+	unreadAgents      map[string]bool
+	seenUrgency       map[string]Urgency
+	activeAgentKey    string
+	agentsInitialized bool
+	tabs              []SessionTab
+	settings          map[string]any
+	cached            Snapshot
+	dirty             bool
 }
 
 func NewStore(onInvalidate func()) *Store {
 	s := &Store{
 		onInvalidate: onInvalidate,
 		agentsByID:   make(map[string]AgentItem),
+		unreadAgents: make(map[string]bool),
+		seenUrgency:  make(map[string]Urgency),
 		settings:     make(map[string]any),
 		dirty:        true,
 	}
@@ -118,7 +128,9 @@ func (s *Store) Drain() Snapshot {
 			}
 		case EventAgentsReplaced:
 			previous := s.agentsByID
+			prevByKey := indexAgentsByAttentionKey(previous)
 			s.agentsByID = make(map[string]AgentItem, len(ev.Agents))
+			liveKeys := make(map[string]bool, len(ev.Agents))
 			for _, a := range ev.Agents {
 				if a.Urgency == UrgencyIdle && a.Status != "" {
 					a.Urgency = ParseUrgency(a.Status)
@@ -126,8 +138,28 @@ func (s *Store) Drain() Snapshot {
 				if a.UpdatedAt.IsZero() {
 					a.UpdatedAt = time.Now()
 				}
-				stampStateSince(&a, previous)
+				stampStateSince(&a, previous, prevByKey)
+				s.reconcileAgentUnread(&a, s.agentsInitialized)
+				if key := a.AttentionKey(); key != "" {
+					liveKeys[key] = true
+				}
 				s.agentsByID[a.ID] = a
+			}
+			// Drop unread/seen entries for agents that are no longer present.
+			for k := range s.unreadAgents {
+				if !liveKeys[k] {
+					delete(s.unreadAgents, k)
+				}
+			}
+			for k := range s.seenUrgency {
+				if !liveKeys[k] {
+					delete(s.seenUrgency, k)
+				}
+			}
+			if len(ev.Agents) > 0 {
+				s.agentsInitialized = true
+			} else {
+				s.agentsInitialized = false
 			}
 		case EventAgentUpserted:
 			if ev.Agent != nil && ev.Agent.ID != "" {
@@ -138,7 +170,9 @@ func (s *Store) Drain() Snapshot {
 				if a.UpdatedAt.IsZero() {
 					a.UpdatedAt = time.Now()
 				}
-				stampStateSince(&a, s.agentsByID)
+				stampStateSince(&a, s.agentsByID, indexAgentsByAttentionKey(s.agentsByID))
+				s.reconcileAgentUnread(&a, s.agentsInitialized)
+				s.agentsInitialized = true
 				s.agentsByID[a.ID] = a
 			}
 		case EventTabsReplaced:
@@ -155,6 +189,19 @@ func (s *Store) Drain() Snapshot {
 			s.runtime.SafeStorageWarn = ev.Warn
 		case EventPairedMobilesSet:
 			s.runtime.PairedMobiles = ev.PairedMobiles
+		case EventActiveAgentSet:
+			s.activeAgentKey = ev.AgentKey
+			if ev.AgentKey != "" {
+				delete(s.unreadAgents, ev.AgentKey)
+			}
+		case EventAgentUnreadSet:
+			if ev.AgentKey != "" {
+				if ev.Unread {
+					s.unreadAgents[ev.AgentKey] = true
+				} else {
+					delete(s.unreadAgents, ev.AgentKey)
+				}
+			}
 		}
 		s.dirty = true
 	}
@@ -195,19 +242,25 @@ func linkAgentTree(nodes map[string]*AgentItem) []*AgentItem {
 		roots = append(roots, n)
 	}
 
-	var rollup func(n *AgentItem, visited map[string]bool) Urgency
-	rollup = func(n *AgentItem, visited map[string]bool) Urgency {
+	var rollup func(n *AgentItem, visited map[string]bool) (Urgency, bool)
+	rollup = func(n *AgentItem, visited map[string]bool) (Urgency, bool) {
 		if visited[n.ID] {
-			return n.Urgency
+			return n.Urgency, n.Unread
 		}
 		visited[n.ID] = true
 		best := n.Urgency
+		unread := n.Unread
 		for _, ch := range n.Children {
-			best = MaxUrgency(best, rollup(ch, visited))
+			chUrg, chUnread := rollup(ch, visited)
+			best = MaxUrgency(best, chUrg)
+			if chUnread {
+				unread = true
+			}
 		}
 		SortAgents(n.Children)
 		n.RolledUrgency = best
-		return best
+		n.RolledUnread = unread
+		return best, unread
 	}
 	for _, r := range roots {
 		rollup(r, make(map[string]bool))
@@ -221,25 +274,33 @@ func (s *Store) rebuildLocked() {
 	for id, a := range s.agentsByID {
 		a.Children = nil
 		a.RolledUrgency = a.Urgency
+		a.Unread = a.Urgency == UrgencyDone && s.unreadAgents[a.AttentionKey()]
+		a.RolledUnread = a.Unread
 		nodes[id] = &a
 	}
 	roots := linkAgentTree(nodes)
 
-	// 2. Roll up urgency per worktree and per project.
+	// 2. Roll up urgency and unread completion state per worktree and per project.
 	wtUrgency := make(map[string]Urgency)
+	wtUnread := make(map[string]bool)
 	for _, n := range nodes {
 		if n.WorktreeID != "" {
 			wtUrgency[n.WorktreeID] = MaxUrgency(wtUrgency[n.WorktreeID], n.RolledUrgency)
+			if n.RolledUnread {
+				wtUnread[n.WorktreeID] = true
+			}
 		}
 	}
 
 	wtByID := make(map[string]Worktree, len(s.worktrees))
 	wts := make([]Worktree, 0, len(s.worktrees))
 	projUrgency := make(map[string]Urgency)
+	projUnread := make(map[string]bool)
 	projWTs := make(map[string][]string)
 
 	for _, wt := range s.worktrees {
 		wt.RolledUrgency = wtUrgency[wt.ID]
+		wt.RolledUnread = wtUnread[wt.ID]
 		wt.Active = wt.ID == s.activeWorktreeID
 		if wt.HostKind == "" {
 			wt.HostKind = "local"
@@ -247,12 +308,16 @@ func (s *Store) rebuildLocked() {
 		wtByID[wt.ID] = wt
 		wts = append(wts, wt)
 		projUrgency[wt.RepoID] = MaxUrgency(projUrgency[wt.RepoID], wt.RolledUrgency)
+		if wt.RolledUnread {
+			projUnread[wt.RepoID] = true
+		}
 		projWTs[wt.RepoID] = append(projWTs[wt.RepoID], wt.ID)
 	}
 
 	projs := make([]Project, 0, len(s.projects))
 	for _, p := range s.projects {
 		p.RolledUrgency = projUrgency[p.ID]
+		p.RolledUnread = projUnread[p.ID]
 		p.WorktreeIDs = projWTs[p.ID]
 		if p.HostKind == "" {
 			p.HostKind = "local"
@@ -285,15 +350,64 @@ func (s *Store) rebuildLocked() {
 	}
 }
 
+func indexAgentsByAttentionKey(items map[string]AgentItem) map[string]AgentItem {
+	out := make(map[string]AgentItem, len(items))
+	for _, a := range items {
+		if key := a.AttentionKey(); key != "" {
+			out[key] = a
+		}
+	}
+	return out
+}
+
+func (s *Store) reconcileAgentUnread(a *AgentItem, initialized bool) {
+	key := a.AttentionKey()
+	if key == "" {
+		return
+	}
+	prevUrg, hadPrev := s.seenUrgency[key]
+	s.seenUrgency[key] = a.Urgency
+
+	if a.Urgency != UrgencyDone {
+		// A live working/blocked/idle turn supersedes any prior completion unread.
+		delete(s.unreadAgents, key)
+		return
+	}
+	// Explicit unread flag from host or caller.
+	if a.Unread {
+		if key != s.activeAgentKey {
+			s.unreadAgents[key] = true
+		}
+		return
+	}
+	// Transition into Done (from a non-Done state, or newly appearing Done after initial load)
+	// marks the agent unread unless the user is already viewing it.
+	if (hadPrev && prevUrg != UrgencyDone) || (!hadPrev && initialized) {
+		if key != s.activeAgentKey {
+			s.unreadAgents[key] = true
+		}
+	}
+}
+
 // stampStateSince keeps the time an agent entered its status across refreshes,
-// so only a status change, not new output or a new title, moves it in the list.
-func stampStateSince(a *AgentItem, previous map[string]AgentItem) {
+// so only a status change, not new output, title ticks, or tab re-keying, moves it in the list.
+func stampStateSince(a *AgentItem, previous, prevByKey map[string]AgentItem) {
+	prev, ok := previous[a.ID]
+	if !ok {
+		if key := a.AttentionKey(); key != "" {
+			prev, ok = prevByKey[key]
+		}
+	}
+	if ok && prev.Urgency == a.Urgency && !prev.StateSince.IsZero() {
+		// Keep previous StateSince when host did not supply one, or when host
+		// fabricated stateStartedAt == updatedAt on a refresh.
+		if a.StateSince.IsZero() || a.StateSince.Equal(a.UpdatedAt) {
+			a.StateSince = prev.StateSince
+			return
+		}
+	}
 	if !a.StateSince.IsZero() {
 		return // The host recorded when this status began.
-	}
-	if prev, ok := previous[a.ID]; ok && prev.Urgency == a.Urgency && !prev.StateSince.IsZero() {
-		a.StateSince = prev.StateSince
-		return
 	}
 	a.StateSince = a.UpdatedAt
 }

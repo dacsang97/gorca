@@ -276,7 +276,7 @@ func AgentStatus(c *ui.Context, u state.Urgency, compact bool, p theme.Palette) 
 			})
 		}
 	case state.UrgencyDone:
-		ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyDone)
+		ui.Icon(c, icons.Check).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
 	default:
 		ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Border(1.5, p.UrgencyIdle)
 	}
