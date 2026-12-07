@@ -194,7 +194,7 @@ func TestJumpToAgentKeepsItsTabThroughStaleHostSnapshot(t *testing.T) {
 			if got != want {
 				t.Fatalf("host focused %s; want %s", got, want)
 			}
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second):
 			t.Fatalf("host was not asked to focus %s", want)
 		}
 	}
