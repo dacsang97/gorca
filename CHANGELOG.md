@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.1](https://github.com/dacsang97/gorca/compare/v0.4.0...v0.4.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **ci:** simplify CI and stop timing flakes; idle the terminal output clock ([#42](https://github.com/dacsang97/gorca/issues/42)) ([84e9d32](https://github.com/dacsang97/gorca/commit/84e9d32eec0fe58f8433be0ae389315e5020e8e9))
+* stable remote agent titles and mobile multi-host relay ([#44](https://github.com/dacsang97/gorca/issues/44)) ([cc50132](https://github.com/dacsang97/gorca/commit/cc501329fedbada3440f55f2b3d05ede8822d5bd))
+
 ## [0.4.0](https://github.com/dacsang97/gorca/compare/v0.3.3...v0.4.0) (2026-12-07)
 
 
