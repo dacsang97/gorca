@@ -28,8 +28,8 @@ type hostTabSelection struct {
 
 func (a *App) queueHostTabSelection(tab splittree.Tab, wakeKey string) {
 	a.mu.Lock()
-	// A terminal opened from the agent list may not be in the host inventory
-	// yet; its live PTY handle is enough to focus it and to find its row later.
+	// A terminal can be selected by its live handle before the host's tab
+	// inventory has reached this desktop (right after a space switch).
 	byHandle := tab.Kind == splittree.TabTerminal && tab.TerminalHandle != ""
 	if a.client == nil || (tab.RemoteTabID == "" && !byHandle) || tab.WorktreeID == "" {
 		a.mu.Unlock()
@@ -160,7 +160,9 @@ func sendHostTabSelection(ctx context.Context, selection *hostTabSelection) erro
 		}
 	}
 	if tab.RemoteTabID == "" {
-		return nil // Nothing to activate by tab ID; the local selection stands.
+		// Selected by handle only: the local projection keeps it shown until
+		// the host's inventory names the tab.
+		return nil
 	}
 	// Native hosts lack renderer focus. Pending tabs also need activation to start their PTY.
 	_, err := cl.SessionTabsActivate(ctx, tab.WorktreeID, tab.RemoteTabID, tab.LeafID)
@@ -198,11 +200,7 @@ func (a *App) projectTabSelection(wtID string, snap *orcarpc.SessionTabsSnapshot
 		return snap
 	}
 	for i, row := range snap.Tabs {
-		if selection.tab.RemoteTabID == "" {
-			if row.Terminal == "" || row.Terminal != selection.tab.TerminalHandle {
-				continue
-			}
-		} else if row.ID != selection.tab.RemoteTabID || (selection.tab.LeafID != "" && row.LeafID != selection.tab.LeafID) {
+		if !selectionMatchesRow(selection.tab, row) {
 			continue
 		}
 		if selection.started && (revision.epoch != selection.baseline.epoch || revision.version == 0 || revision.version > selection.baseline.version) &&
@@ -214,6 +212,14 @@ func (a *App) projectTabSelection(wtID string, snap *orcarpc.SessionTabsSnapshot
 	}
 	// A real close must remove the selected tab even if navigation hasn't settled.
 	return snap
+}
+
+func selectionMatchesRow(tab splittree.Tab, row orcarpc.SessionTabItem) bool {
+	if tab.RemoteTabID == "" {
+		h := tab.TerminalHandle
+		return h != "" && row.Type == "terminal" && (row.Terminal == h || row.PtyID == h)
+	}
+	return row.ID == tab.RemoteTabID && (tab.LeafID == "" || row.LeafID == tab.LeafID)
 }
 
 func projectSelectedTab(snap *orcarpc.SessionTabsSnapshot, index int) *orcarpc.SessionTabsSnapshot {

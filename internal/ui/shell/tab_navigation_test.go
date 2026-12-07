@@ -12,6 +12,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -215,4 +216,26 @@ func TestJumpToAgentKeepsItsTabThroughStaleHostSnapshot(t *testing.T) {
 	hostFocus("pty-two")
 	snapshot(fresh, 1, "one")
 	selected("pty-two")
+}
+
+func TestSelectionByHandleMatchesTerminalOrPtyRow(t *testing.T) {
+	byHandle := splittree.Tab{Kind: splittree.TabTerminal, TerminalHandle: "pty-7"}
+	for _, tc := range []struct {
+		name string
+		row  orcarpc.SessionTabItem
+		want bool
+	}{
+		{"terminal handle", orcarpc.SessionTabItem{Type: "terminal", ID: "t1", Terminal: "pty-7"}, true},
+		{"pty id when the row has no handle", orcarpc.SessionTabItem{Type: "terminal", ID: "t1", PtyID: "pty-7"}, true},
+		{"other terminal", orcarpc.SessionTabItem{Type: "terminal", ID: "t2", Terminal: "pty-8"}, false},
+		{"not a terminal", orcarpc.SessionTabItem{Type: "file", ID: "f", PtyID: "pty-7"}, false},
+	} {
+		if got := selectionMatchesRow(byHandle, tc.row); got != tc.want {
+			t.Errorf("%s: match = %v; want %v", tc.name, got, tc.want)
+		}
+	}
+	byID := splittree.Tab{RemoteTabID: "t1", LeafID: "l1"}
+	if !selectionMatchesRow(byID, orcarpc.SessionTabItem{ID: "t1", LeafID: "l1"}) || selectionMatchesRow(byID, orcarpc.SessionTabItem{ID: "t1", LeafID: "l2"}) {
+		t.Error("tab ID selection must still match on tab and leaf")
+	}
 }

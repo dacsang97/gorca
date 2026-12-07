@@ -132,3 +132,22 @@ func TestStoreKeepsStateSinceUntilStatusChanges(t *testing.T) {
 		t.Fatalf("status change should restart StateSince, got %v", got.StateSince)
 	}
 }
+
+func TestStoreTrustsHostStateSince(t *testing.T) {
+	s := NewStore(nil)
+	began := time.UnixMilli(1_700_000_000_000)
+	upsert := func(status string, since time.Time) AgentItem {
+		s.Enqueue(Event{Kind: EventAgentUpserted, Agent: &AgentItem{ID: "a", Status: status, UpdatedAt: began.Add(time.Hour), StateSince: since}})
+		s.Drain()
+		s.snapMu.RLock()
+		defer s.snapMu.RUnlock()
+		return s.agentsByID["a"]
+	}
+	if got := upsert("working", began); !got.StateSince.Equal(began) {
+		t.Fatalf("host status start replaced by %v", got.StateSince)
+	}
+	// A new status of the same urgency still restarts at the host's time.
+	if got := upsert("working", began.Add(time.Minute)); !got.StateSince.Equal(began.Add(time.Minute)) {
+		t.Fatalf("host status restart ignored, got %v", got.StateSince)
+	}
+}
