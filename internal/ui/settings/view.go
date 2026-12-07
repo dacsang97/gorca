@@ -2,6 +2,7 @@ package settings
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/agenthooks"
@@ -46,6 +47,10 @@ type State struct {
 	RemoteAddress     string
 	RemoteReach       string
 	RemoteBusy        bool
+	RemoteLinkCopied  bool
+	RemoteShareError  string
+	HostTailscaleIP   string
+	HostLANIP         string
 	SwitchingMachine  bool
 	SwitchTargetID    string
 
@@ -103,6 +108,7 @@ type Callbacks struct {
 	OnRemoveRemote            func(id string)
 	SharedRemoteCatalog       bool
 	OnCopyRemoteLink          func(address, reach string, rotate bool)
+	OnOpenMobilePairing       func()
 	OnChangeBindMode          func(mode orcad.BindMode)
 	OnDismissSafeStg          func()
 	Profiles                  []orcarpc.ProfileSummaryItem
@@ -240,9 +246,61 @@ func appearancePicker(c *ui.Context, current theme.Mode, p theme.Palette, onChan
 	})
 }
 
-func shareLocalRuntime(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	uikit.SectionGroup(c, "Share this computer", "Use an access link to add this computer to GOrca on another device.", p, func() {
-		uikit.SettingRow(c, "Network address", "How the other machine reaches this computer.", nil, p, func() {
+func shareRoutePreview(s *State) (detail, badge string, tone uikit.Tone) {
+	embHost := ""
+	if s.Tailnet != nil && s.Tailnet.Enabled && s.Tailnet.Endpoint != "" {
+		if u, err := url.Parse(s.Tailnet.Endpoint); err == nil && u.Host != "" {
+			embHost = u.Host
+		} else {
+			embHost = s.Tailnet.Endpoint
+		}
+		if s.Tailnet.DNSName != "" {
+			embHost = s.Tailnet.DNSName
+		}
+	}
+	hostTS := strings.TrimSpace(s.HostTailscaleIP)
+	hostLAN := strings.TrimSpace(s.HostLANIP)
+
+	switch s.RemoteReach {
+	case "tailnet":
+		if embHost != "" {
+			return "Embedded Tailscale · " + embHost, "Ready", uikit.ToneSuccess
+		}
+		if hostTS != "" {
+			return "Host Tailscale · " + hostTS, "Ready", uikit.ToneSuccess
+		}
+		return "Uses host Tailscale or Embedded Tailscale on this computer.", "", uikit.ToneNeutral
+	case "lan":
+		if hostLAN != "" {
+			return "Local Wi-Fi / Ethernet · " + hostLAN, "Ready", uikit.ToneInfo
+		}
+		return "Uses this computer's private Wi-Fi or Ethernet IPv4 address.", "", uikit.ToneNeutral
+	case "custom":
+		if addr := strings.TrimSpace(s.RemoteAddress); addr != "" {
+			return "Custom endpoint · " + addr, "", uikit.ToneNeutral
+		}
+		return "Enter a reachable hostname, MagicDNS name, or IPv4 address below.", "", uikit.ToneNeutral
+	default:
+		if embHost != "" {
+			return "Embedded Tailscale · " + embHost, "Tailscale", uikit.ToneSuccess
+		}
+		if hostTS != "" {
+			return "Tailscale Direct · " + hostTS, "Tailscale", uikit.ToneSuccess
+		}
+		if hostLAN != "" {
+			return "Local network · " + hostLAN, "LAN", uikit.ToneInfo
+		}
+		return "Prefers Tailscale when connected, otherwise local network.", "", uikit.ToneNeutral
+	}
+}
+
+func shareLocalRuntime(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
+	uikit.SectionGroup(c, "Share this computer", "", p, func() {
+		routeDetail, routeBadge, routeTone := shareRoutePreview(s)
+		uikit.SettingRow(c, "Network address", routeDetail, icons.Globe, p, func() {
+			if routeBadge != "" {
+				uikit.Tag(c, routeBadge, p, uikit.TagProps{Tone: routeTone, Tabular: true})
+			}
 			options := [...]struct{ value, label string }{{"", "Automatic"}, {"tailnet", "Tailscale"}, {"lan", "LAN"}, {"custom", "Custom"}}
 			label := options[0].label
 			for _, option := range options {
@@ -257,30 +315,106 @@ func shareLocalRuntime(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 				for _, option := range options {
 					if m.Item(option.label).Checked(s.RemoteReach == option.value).Chosen() {
 						s.RemoteReach = option.value
+						s.RemoteLinkCopied = false
+						s.RemoteShareError = ""
 					}
 				}
 			})
 		})
 		if s.RemoteReach == "custom" {
-			ui.Row(c).FillWidth().Padding(12, 16).Children(func() {
-				uikit.Input(c, &s.RemoteAddress, p, uikit.InputProps{Size: theme.SizeSM, Label: "Custom address", Placeholder: "Hostname or IP address", Grow: true})
+			ui.Column(c).FillWidth().Padding(4, 16, 14, 16).Children(func() {
+				trimmed := strings.TrimSpace(s.RemoteAddress)
+				errMsg := ""
+				if strings.ContainsAny(trimmed, " \t/") {
+					errMsg = "Enter a bare hostname or IP address without protocol or spaces."
+				}
+				uikit.Field(c, "Hostname or IP address", "Example: mac-studio.tailnet.ts.net or 100.99.209.25", errMsg, p, func() {
+					in := uikit.Input(c, &s.RemoteAddress, p, uikit.InputProps{
+						Size:        theme.SizeMD,
+						Label:       "Custom address",
+						Placeholder: "mac-studio.tailnet.ts.net",
+						Clearable:   true,
+						Invalid:     errMsg != "",
+					})
+					if in.Changed() {
+						s.RemoteLinkCopied = false
+						s.RemoteShareError = ""
+					}
+				})
 			})
 		}
-		theme.HDivider(c, p.Border)
-		uikit.SettingRow(c, "Access link", "Share only with people you trust. Rotating invalidates the previous unused link.", nil, p, func() {
-			disabled := s.RemoteBusy || (s.RemoteReach == "custom" && strings.TrimSpace(s.RemoteAddress) == "")
-			for _, item := range []struct {
-				label  string
-				rotate bool
-			}{{"Copy link", false}, {"Rotate and copy", true}} {
-				opt := item
-				if uikit.Button(c.Key("remote-copy-"+opt.label), opt.label, p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM, Disabled: disabled}).Clicked() && !disabled && cb.OnCopyRemoteLink != nil {
-					address := ""
-					if s.RemoteReach == "custom" {
-						address = strings.TrimSpace(s.RemoteAddress)
-					}
-					cb.OnCopyRemoteLink(address, s.RemoteReach, opt.rotate)
+
+		embeddedServing := s.Tailnet != nil && s.Tailnet.Enabled && s.Tailnet.Endpoint != ""
+		showLoopbackWarn := rt.BindMode == string(orcad.BindModeLoopback) && !embeddedServing && s.RemoteReach != "custom"
+		if showLoopbackWarn || s.RemoteShareError != "" {
+			ui.Column(c).FillWidth().Padding(4, 16, 14, 16).Gap(theme.Space2).Children(func() {
+				if showLoopbackWarn {
+					uikit.Alert(c, "Host Network Bind Policy is set to Loopback (127.0.0.1)", p, uikit.AlertProps{
+						Tone:        uikit.ToneWarning,
+						Description: "Other machines cannot reach loopback. Switch to Automatic to listen on Tailscale and local interfaces.",
+						Actions: func() {
+							if cb.OnChangeBindMode != nil {
+								if uikit.Button(c, "Switch to Automatic", p, uikit.ButtonProps{
+									Variant: uikit.BtnDefault,
+									Size:    theme.SizeSM,
+								}).Clicked() {
+									cb.OnChangeBindMode(orcad.BindModeAuto)
+								}
+							}
+						},
+					})
 				}
+				if s.RemoteShareError != "" {
+					uikit.Alert(c, "Could not create access link", p, uikit.AlertProps{
+						Tone:        uikit.ToneDanger,
+						Description: s.RemoteShareError,
+						OnDismiss: func() {
+							s.RemoteShareError = ""
+						},
+					})
+				}
+			})
+		}
+
+		theme.HDivider(c, p.BorderSubtle)
+		trimmedCustom := strings.TrimSpace(s.RemoteAddress)
+		customInvalid := s.RemoteReach == "custom" && (trimmedCustom == "" || strings.ContainsAny(trimmedCustom, " \t/"))
+		disabled := s.RemoteBusy || customInvalid
+		uikit.SettingRow(c, "Access link", "Paste into Add machine on the other computer.", nil, p, func() {
+			if s.RemoteLinkCopied && !s.RemoteBusy {
+				uikit.Tag(c, "Copied", p, uikit.TagProps{Tone: uikit.ToneSuccess, Icon: icons.Check})
+			}
+			if uikit.Button(c.Key("remote-copy-rotate"), "Rotate and copy", p, uikit.ButtonProps{
+				Variant:  uikit.BtnDefault,
+				Size:     theme.SizeSM,
+				Icon:     icons.Refresh,
+				Disabled: disabled,
+				Tooltip:  "Invalidate previous unused link and copy a fresh one",
+			}).Clicked() && !disabled && cb.OnCopyRemoteLink != nil {
+				address := ""
+				if s.RemoteReach == "custom" {
+					address = trimmedCustom
+				}
+				s.RemoteShareError = ""
+				cb.OnCopyRemoteLink(address, s.RemoteReach, true)
+			}
+			copyIcon := icons.Copy
+			if s.RemoteLinkCopied && !s.RemoteBusy {
+				copyIcon = icons.Check
+			}
+			if uikit.Button(c.Key("remote-copy-primary"), "Copy link", p, uikit.ButtonProps{
+				Variant:  uikit.BtnPrimary,
+				Size:     theme.SizeSM,
+				Icon:     copyIcon,
+				Loading:  s.RemoteBusy,
+				Disabled: disabled,
+			}).Clicked() && !disabled && cb.OnCopyRemoteLink != nil {
+				address := ""
+				if s.RemoteReach == "custom" {
+					address = trimmedCustom
+				}
+				s.RemoteShareError = ""
+				cb.OnCopyRemoteLink(address, s.RemoteReach, false)
 			}
 		})
 	})

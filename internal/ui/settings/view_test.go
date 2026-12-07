@@ -1,14 +1,38 @@
 package settings
 
 import (
+	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/agenthooks"
+	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
+
+func saveSettingsSnapshot(t *testing.T, name string, tester *ui.Tester) {
+	t.Helper()
+	dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(dir, name+".png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tester.Image()); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestAgentHooksSettingsPageRendersStatesAndToggle(t *testing.T) {
 	st := NewState()
@@ -492,5 +516,86 @@ func TestAppUpdatesAreDiscoverableSeparatelyFromHelpers(t *testing.T) {
 	}
 	if err := tester.Click("Check for Updates…"); err != nil || checks != 1 {
 		t.Fatalf("manual app update check: calls=%d, err=%v", checks, err)
+	}
+}
+
+func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
+	now := int64(1733560000000)
+	s := NewState()
+	s.ActiveTab = TabHosts
+	s.shareMachineOpen = true
+	s.HostTailscaleIP = "100.99.209.25"
+	s.HostLANIP = "192.168.1.42"
+	s.SavedRemotes = []orcarpc.SavedRemoteSummary{
+		{ID: "win-pc", Name: "Windows Workstation", Host: "100.101.61.8:6768"},
+	}
+	s.InboundDevices = []orcarpc.SanitizedPairedDevice{
+		{DeviceID: "gorca-local", Name: "Local Desktop Client", Scope: "runtime", PairedAt: now, LastSeenAt: &now},
+		{DeviceID: "macbook", Name: "MacBook Pro", Scope: "runtime", PairedAt: now, LastSeenAt: &now},
+		{DeviceID: "pending-ticket", Name: "Remote Desktop 12/7/2026", Scope: "runtime", PairedAt: now},
+	}
+
+	var switchedBind orcad.BindMode
+	var openedQR bool
+	var copiedReach string
+	rt := state.RuntimeStatus{Connected: true, Owned: true, BindMode: string(orcad.BindModeAuto)}
+	palette := theme.Dark
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, rt, palette, Callbacks{
+			OnCopyRemoteLink: func(_, reach string, _ bool) {
+				copiedReach = reach
+				s.RemoteLinkCopied = true
+			},
+			OnOpenMobilePairing: func() { openedQR = true },
+			OnChangeBindMode:    func(m orcad.BindMode) { switchedBind = m },
+			OnInboundAccess:     func(string) {},
+			MachineProbeStatus:  func(string) string { return "" },
+		})
+	}, 860, 760)
+	tester.Frame()
+	saveSettingsSnapshot(t, "settings-share-machine-dark", tester)
+
+	if !tester.HasText("Tailscale Direct · 100.99.209.25") {
+		t.Fatalf("expected live detected host Tailscale preview, got %v", tester.Texts())
+	}
+	if tester.HasText("Local Desktop Client") || !tester.HasText("MacBook Pro") || !tester.HasText("Unused link") {
+		t.Fatalf("expected internal gorca-local filtered and pending ticket shown, got %v", tester.Texts())
+	}
+	if err := tester.Click("Mobile QR"); err != nil || !openedQR {
+		t.Fatalf("Mobile QR button failed: err=%v opened=%v", err, openedQR)
+	}
+	if err := tester.Click("Copy link"); err != nil || copiedReach != "" || !tester.HasText("Copied") {
+		t.Fatalf("Copy link feedback failed: err=%v reach=%q", err, copiedReach)
+	}
+
+	// Loopback bind policy surfaces an inline recovery banner inside Share this computer.
+	rt.BindMode = string(orcad.BindModeLoopback)
+	s.RemoteShareError = "Tailscale is disconnected on this host."
+	palette = theme.Light
+	tester.SetDark(false)
+	tester.Frame()
+	tester.Advance(300 * time.Millisecond)
+	tester.Frame()
+	saveSettingsSnapshot(t, "settings-share-machine-loopback-light", tester)
+	if err := tester.Click("Switch to Automatic"); err != nil || switchedBind != orcad.BindModeAuto {
+		t.Fatalf("expected Switch to Automatic to invoke OnChangeBindMode(auto): err=%v mode=%q", err, switchedBind)
+	}
+	if err := tester.Click("Dismiss"); err != nil || s.RemoteShareError != "" {
+		t.Fatalf("expected Dismiss to clear RemoteShareError: err=%v errStr=%q", err, s.RemoteShareError)
+	}
+
+	// Verify responsive layout at minimum Settings window width (700x560) with Custom address open.
+	s.RemoteReach = "custom"
+	s.RemoteAddress = "mac-studio.team.ts.net"
+	rt.BindMode = string(orcad.BindModeAuto)
+	tester.SetSize(700, 560)
+	tester.Frame()
+	tester.Advance(300 * time.Millisecond)
+	tester.Frame()
+	saveSettingsSnapshot(t, "settings-share-machine-custom-compact-light", tester)
+	copyBox, okCopy := tester.Find("Copy link")
+	rotBox, okRot := tester.Find("Rotate and copy")
+	if !okCopy || !okRot || copyBox.X+copyBox.W > 700 || copyBox.Y != rotBox.Y {
+		t.Fatalf("expected Copy link and Rotate and copy aligned without overflow at 700px: copy=%+v rot=%+v", copyBox, rotBox)
 	}
 }

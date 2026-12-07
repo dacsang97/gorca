@@ -580,7 +580,14 @@ func (a *App) renderMigrationDetails(c *ui.Context, p theme.Palette, m Migration
 		}
 		uikit.Alert(c, "Quit Orca to move pairings", p, uikit.AlertProps{
 			Tone:        uikit.ToneWarning,
-			Description: "Orca is still running. Quit it, then click Check & import, or untick the pairing option to import now. Last check: " + strings.Join(lines, " · "),
+			Description: "Orca is still running. Quit it (or click Quit Orca & import to close background processes), then import, or untick the pairing option to import now. Last check: " + strings.Join(lines, " · "),
+			Actions: func() {
+				if uikit.Button(c, "Quit Orca & import", p, uikit.ButtonProps{
+					Size: theme.SizeSM, Disabled: busy, Loading: m.Action == "Quitting Orca…",
+				}).Clicked() {
+					a.quitOrcaAndImport(true)
+				}
+			},
 		})
 	}
 	ui.Column(c).FillWidth().Gap(6).Children(func() {

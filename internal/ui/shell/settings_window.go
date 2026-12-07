@@ -141,13 +141,24 @@ func (a *App) settingsView(c *ui.Context) {
 				go a.removeSSHTarget(cl, id)
 			}
 		},
-		OnRetryMachine:            a.retryMachineConnection,
-		MachineProbeStatus:        a.machineProbeStatus,
-		OnInboundAccess:           a.updateInboundMachineAccess,
-		OnAddRemoteLink:           a.addRemoteServer,
-		OnRemoveRemote:            a.removeSavedMachine,
-		SharedRemoteCatalog:       a.SharedRemoteCatalog,
-		OnCopyRemoteLink:          a.copyRemoteServerLink,
+		OnRetryMachine:      a.retryMachineConnection,
+		MachineProbeStatus:  a.machineProbeStatus,
+		OnInboundAccess:     a.updateInboundMachineAccess,
+		OnAddRemoteLink:     a.addRemoteServer,
+		OnRemoveRemote:      a.removeSavedMachine,
+		SharedRemoteCatalog: a.SharedRemoteCatalog,
+		OnCopyRemoteLink:    a.copyRemoteServerLink,
+		OnOpenMobilePairing: func() {
+			if w := a.settingsWindow.Load(); w != nil {
+				w.Update(w.Close)
+			}
+			mygo.RunOnMain(func() {
+				a.openPairing()
+				if a.Invalidate != nil {
+					a.Invalidate()
+				}
+			})
+		},
 		OnChangeBindMode:          func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
 		OnSetTailnet:              a.setTailnetEnabled,
 		OnTailnetLogin:            a.OpenSafeURL,
@@ -431,15 +442,20 @@ func (a *App) copyRemoteServerLink(address, reach string, rotate bool) {
 		return
 	}
 	a.settings.RemoteBusy = true
+	a.settings.RemoteLinkCopied = false
+	a.settings.RemoteShareError = ""
 	go func() {
 		link, err := a.CreateRemoteLink(context.Background(), address, reach, rotate)
 		mygo.RunOnMain(func() {
 			a.settings.RemoteBusy = false
 			if err != nil {
+				a.settings.RemoteShareError = err.Error()
 				a.PostToast("Could not create access link: " + err.Error())
 			} else {
 				a.CopyText(link)
+				a.settings.RemoteLinkCopied = true
 				a.PostToast("Copied runtime access link")
+				a.updateInboundMachineAccess("")
 			}
 			a.invalidateSettings()
 		})

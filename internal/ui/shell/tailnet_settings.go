@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/egoist/mygo"
 )
@@ -22,15 +23,21 @@ func (a *App) watchTailnetSettings(ctx context.Context, window *mygo.Window) {
 				status = &st
 			}
 		}
+		hostTS := orcad.DetectTailscaleIPv4()
+		hostLAN := orcad.DetectPrivateLANIPv4()
 		mygo.RunOnMain(func() {
 			if a.settingsWindow.Load() != window || a.Client() != cl || a.settings.TailnetBusy {
 				return
 			}
 			old := a.settings.Tailnet
-			if (old == nil && status == nil) || (old != nil && status != nil && *old == *status) {
+			tailnetSame := (old == nil && status == nil) || (old != nil && status != nil && *old == *status)
+			ipsSame := a.settings.HostTailscaleIP == hostTS && a.settings.HostLANIP == hostLAN
+			if tailnetSame && ipsSame {
 				return
 			}
 			a.settings.Tailnet = status
+			a.settings.HostTailscaleIP = hostTS
+			a.settings.HostLANIP = hostLAN
 			a.invalidateSettings()
 		})
 		select {

@@ -292,7 +292,7 @@ func main() {
 		}
 		grant := true
 		offer, err := owner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
-			Scope: "runtime", Reach: "network", Address: address, EmbeddedTailnetOnly: reach == "tailnet",
+			Scope: "runtime", Reach: "network", Address: address, RequireTailnet: reach == "tailnet",
 			GrantDesktopControl: &grant, Rotate: &rotate,
 		})
 		if err != nil {
