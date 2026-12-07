@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.3](https://github.com/dacsang97/gorca/compare/v0.4.2...v0.4.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* respawn orphaned terminal tabs and keep locally opened file tabs ([#48](https://github.com/dacsang97/gorca/issues/48)) ([e65a967](https://github.com/dacsang97/gorca/commit/e65a9671fe171d47a7129edffbb0ff55bacf41b1))
+* **terminal:** open macOS terminals with the account login shell ([#49](https://github.com/dacsang97/gorca/issues/49)) ([b02d1a3](https://github.com/dacsang97/gorca/commit/b02d1a3ed2dda4a9c0ac118d27d5abf8372c1b42))
+
 ## [0.4.2](https://github.com/dacsang97/gorca/compare/v0.4.1...v0.4.2) (2026-12-07)
 
 
