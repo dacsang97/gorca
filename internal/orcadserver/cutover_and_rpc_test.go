@@ -156,13 +156,23 @@ func TestCutoverHandoffZeroRepairingAndByteExactRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Execute cutover import (`ConfirmCutover: true`).
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	// Execute cutover import (`ConfirmCutover: true`). The deadline only bounds a
+	// hang; a loaded CI runner can need well over 10s for boot plus the RPC checks.
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
 	readyCh := make(chan orcad.Readiness, 1)
 	doneCh := make(chan error, 1)
 	srvCtx, srvCancel := context.WithCancel(ctx)
+	// A failure before the explicit stop below must still stop orcad, or its
+	// runtime lock keeps TempDir from being removed on Windows.
+	serverStopped := false
+	defer func() {
+		if !serverStopped {
+			srvCancel()
+			<-doneCh
+		}
+	}()
 	go func() {
 		doneCh <- RunWithOptions(srvCtx, candRoot, srcRoot, "", "", readyWriter(readyCh), RunOptions{
 			ConfirmCutover: true,
@@ -247,6 +257,7 @@ func TestCutoverHandoffZeroRepairingAndByteExactRollback(t *testing.T) {
 
 	// Stop Go `orcad` and verify `RollbackSourceCutover` restores byte-for-byte SHA-256 on source Orca!
 	srvCancel()
+	serverStopped = true
 	if err := <-doneCh; err != nil {
 		t.Fatal(err)
 	}

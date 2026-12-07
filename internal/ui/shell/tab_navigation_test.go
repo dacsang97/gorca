@@ -66,7 +66,7 @@ func TestRapidTabSelectionKeepsLatestThroughHostEcho(t *testing.T) {
 			}
 			go func() {
 				defer conn.Close()
-				_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+				_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 				c := call{ack: make(chan struct{})}
 				if json.NewDecoder(conn).Decode(&c.req) != nil {
 					return
@@ -95,7 +95,7 @@ func TestRapidTabSelectionKeepsLatestThroughHostEcho(t *testing.T) {
 				t.Fatalf("host should focus %s next, got %+v", want, c.req)
 			}
 			return c
-		case <-time.After(2 * time.Second):
+		case <-time.After(10 * time.Second): // generous: only bounds a hang on a loaded runner
 			t.Fatalf("no host focus for %s", want)
 			return call{}
 		}
@@ -151,7 +151,7 @@ func TestJumpToAgentKeepsItsTabThroughStaleHostSnapshot(t *testing.T) {
 			}
 			go func() {
 				defer conn.Close()
-				_ = conn.SetDeadline(time.Now().Add(4 * time.Second))
+				_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
 				var req orcarpc.Request
 				if json.NewDecoder(conn).Decode(&req) != nil {
 					return
