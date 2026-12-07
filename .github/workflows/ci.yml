@@ -17,14 +17,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # One Linux job lints and builds every target: with CGO disabled, GOOS alone
-  # selects the files, so a Windows or macOS runner would check the same code.
+  # Linux runners lint and build every target: with CGO disabled, GOOS alone
+  # selects the files, so Windows or macOS runners would check the same code.
   check:
-    name: Lint & cross-build
+    name: Lint & build (${{ matrix.goos }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: darwin, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+          - { goos: linux, goarch: amd64 }
     env:
       CGO_ENABLED: '0'
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
       ORCAD_DIET_TAGS: ts_omit_aws,ts_omit_bird,ts_omit_capture,ts_omit_completion,ts_omit_dbus,ts_omit_drive,ts_omit_kube,ts_omit_ssh,ts_omit_synology,ts_omit_tap,ts_omit_wakeonlan,ts_omit_webclient
     steps:
       - uses: actions/checkout@v7
@@ -38,42 +47,28 @@ jobs:
 
       - uses: ./.github/actions/go-cache
         with:
-          job: check
+          job: check-${{ matrix.goos }}
 
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
-          install-only: true
-
-      - name: Lint
-        run: |
-          set -eu
-          for os in linux darwin windows; do
-            echo "::group::golangci-lint GOOS=$os"
-            GOOS=$os golangci-lint run
-            echo "::endgroup::"
-          done
 
       - name: Build
         run: |
           set -eu
-          for target in darwin/arm64 windows/amd64; do
-            export GOOS=${target%/*} GOARCH=${target#*/}
+          if [ "$GOOS" != linux ]; then
             go build -tags=mygo_noinspector -o /dev/null ./cmd/gorca
             go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca
-          done
-          for target in darwin/arm64 windows/amd64 linux/amd64; do
-            export GOOS=${target%/*} GOARCH=${target#*/}
-            go build -tags="$ORCAD_DIET_TAGS" -ldflags="-s -w" -o /dev/null ./cmd/orcad
-            go build -ldflags="-s -w" -o /dev/null ./cmd/orca
-          done
-          unset GOOS GOARCH
+          fi
+          go build -tags="$ORCAD_DIET_TAGS" -ldflags="-s -w" -o /dev/null ./cmd/orcad
+          go build -ldflags="-s -w" -o /dev/null ./cmd/orca
+
+      - name: Build scripts & validate packaging scripts syntax
+        if: matrix.goos == 'linux'
+        run: |
           go build -o /dev/null ./scripts/stage-native-orcad.go
           go build -o /dev/null ./scripts/verify-packaged-bundle.go
           go build -o /dev/null ./scripts/dev-mygo.go
-
-      - name: Validate packaging scripts syntax
-        run: |
           bash -n scripts/package-macos.sh
           pwsh -NoProfile -Command '$e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/package-windows.ps1), [ref]$null, [ref]$e) | Out-Null; if ($e) { $e; exit 1 }'
 
@@ -81,7 +76,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/go-cache
         with:
-          job: check
+          job: check-${{ matrix.goos }}
           mode: save
 
   test:
