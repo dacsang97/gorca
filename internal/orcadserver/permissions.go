@@ -32,10 +32,10 @@ var runtimePairedStandardPerms = map[methodPermission]bool{
 	permDeviceSelf:    true,
 }
 
-// extensionPermissionTable covers WebSocket transport RPC (`rpc.readStagedReply`) and
-// Gorca's local owner-only profile migration / cutover management methods.
+// extensionPermissionTable covers Gorca-specific RPC methods.
 var extensionPermissionTable = map[string]methodPermission{
-	"rpc.readStagedReply": permPublic,
+	"rpc.readStagedReply":   permPublic,
+	"files.renameNoClobber": permWorkspace,
 
 	// Profile migration & cutover rollback are strictly owner-only
 	"profile.discoverRoots":   permPairingAdmin,

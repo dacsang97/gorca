@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -64,6 +65,22 @@ type Tab struct {
 	Urgency            state.Urgency `json:"-"`
 }
 
+// CopyID returns the host tab ID when known, or the desktop tab ID.
+func (t Tab) CopyID() string {
+	if t.Kind == TabTerminal {
+		if parent, _, _ := strings.Cut(t.RemoteTabID, "::"); parent != "" {
+			return parent
+		}
+		if t.TerminalHandle != "" {
+			return t.TerminalHandle
+		}
+	}
+	if t.RemoteTabID != "" {
+		return t.RemoteTabID
+	}
+	return t.ID
+}
+
 // Node is a binary recursive split-tree node: either a Split (First/Second != nil) or a Leaf.
 // Percent is stored on MyGo's native 0..100 scale, clamped to [10, 90].
 type Node struct {
@@ -76,6 +93,21 @@ type Node struct {
 	PaneID    string  `json:"paneId,omitempty"`
 	Tabs      []Tab   `json:"tabs,omitempty"`
 	ActiveTab int     `json:"activeTab,omitempty"`
+}
+
+// CopyID returns an Orca pane key for a host terminal, or the desktop pane ID.
+func (n *Node) CopyID() string {
+	if i := n.ActiveTab; i >= 0 && i < len(n.Tabs) {
+		tab := n.Tabs[i]
+		if tab.Kind == TabTerminal && (tab.RemoteTabID != "" || tab.TerminalHandle != "") {
+			parent, leaf := tab.CopyID(), tab.LeafID
+			if leaf == "" {
+				leaf = parent
+			}
+			return parent + ":" + leaf
+		}
+	}
+	return n.PaneID
 }
 
 // WorkspaceLayout stores the independent workbench tree & drawer state for one Space (worktree).

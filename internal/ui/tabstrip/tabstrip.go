@@ -55,6 +55,11 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						tEl := tabs.Tab(i).
 							Height(theme.TabH).Shrink(0).PaddingX(16).Gap(7).
 							AlignItems(ui.Center).Cursor(ui.CursorPointer)
+						tEl.PopoverMenu(func(menu *ui.Menu) {
+							if menu.Item("Copy ID").Chosen() {
+								c.WriteClipboard(tab.CopyID())
+							}
+						})
 
 						urgency := tab.Urgency
 						if cb.Urgency != nil {

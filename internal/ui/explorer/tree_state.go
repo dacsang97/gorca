@@ -37,15 +37,14 @@ type TreeState struct {
 	mu                      sync.RWMutex
 	worktreeID, label, path string
 	scope, revision         uint64
+	nextRequest             uint64
 	dirs                    map[string]directory
 	gitMarks                map[string]string
 
-	renderedScope    uint64
-	outline          ui.OutlineState[treeItem]
-	selected         int
-	NewItemModalOpen bool
-	NewItemIsDir     bool
-	NewItemPath      string
+	renderedScope uint64
+	outline       ui.OutlineState[treeItem]
+	selected      int
+	action        treeAction
 }
 
 func NewTreeState() *TreeState { return &TreeState{selected: -1} }
@@ -87,6 +86,24 @@ func (t *TreeState) directory(scope uint64, path string) (directory, string) {
 	return t.dirs[path], t.gitMarks[path]
 }
 
+// ForgetPath drops cached descendants of a folder removed or renamed on disk.
+func (t *TreeState) ForgetPath(wtID, relPath string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.worktreeID != wtID {
+		return
+	}
+	if _, ok := t.dirs[relPath]; !ok {
+		return
+	}
+	prefix := relPath + "/"
+	for dir := range t.dirs {
+		if dir == relPath || strings.HasPrefix(dir, prefix) {
+			delete(t.dirs, dir)
+		}
+	}
+}
+
 // LoadDirectory loads one directory on the caller's goroutine. Reload supersedes any
 // older request for that directory; switching worktrees invalidates all requests.
 func (t *TreeState) LoadDirectory(wtID, dirPath string, reload bool, read func() ([]orcarpc.DirEntry, error), repaint func()) {
@@ -99,7 +116,8 @@ func (t *TreeState) LoadDirectory(wtID, dirPath string, reload bool, read func()
 		t.mu.Unlock()
 		return
 	}
-	scope, request := t.scope, dir.request+1
+	t.nextRequest++
+	scope, request := t.scope, t.nextRequest
 	dir.request, dir.loading, dir.err = request, true, ""
 	t.dirs[dirPath] = dir
 	t.mu.Unlock()

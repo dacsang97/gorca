@@ -23,6 +23,7 @@ var ServerAdvertisedCapabilities = []string{
 	"agent-session.saved-resume-origin.v1",
 	"runtime.status.compat.v1",
 	"gorca.terminal.in-tab-split.v1",
+	orcarpc.FilesRenameNoClobberCapability,
 	"runtime.environments.v1",
 	"remote-runtime.shared-control.v1",
 	"runtime.automatic-work.v1",

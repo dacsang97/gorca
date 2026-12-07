@@ -171,13 +171,21 @@ func (c *Client) FilesCreateDir(ctx context.Context, worktreeID, relPath string)
 	}, nil)
 }
 
-func (c *Client) FilesRename(ctx context.Context, worktreeID, oldRelPath, newRelPath string) error {
-	return c.Call(ctx, "files.rename", map[string]any{
+const FilesRenameNoClobberCapability = "gorca.files.rename-no-clobber.v1"
+
+// FilesRenameNoClobber never falls back to a legacy RPC that may overwrite.
+func (c *Client) FilesRenameNoClobber(ctx context.Context, worktreeID, oldRelPath, newRelPath string) error {
+	err := c.Call(ctx, "files.renameNoClobber", map[string]any{
 		"worktree":                WorktreeSelector(worktreeID),
 		"oldRelativePath":         oldRelPath,
 		"newRelativePath":         newRelPath,
 		"expectedExecutionHostId": "local",
 	}, nil)
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == "method_not_found" {
+		return errors.New("safe rename is not supported by this server")
+	}
+	return err
 }
 
 func (c *Client) FilesDelete(ctx context.Context, worktreeID, relPath string) error {

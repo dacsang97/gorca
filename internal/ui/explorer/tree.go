@@ -12,6 +12,7 @@ import (
 
 type TreeCallbacks struct {
 	Palette        theme.Palette
+	CanReveal      bool
 	ActiveFile     string
 	OnLoadDir      func(worktreeID, dirPath string, reload bool)
 	OnOpenFile     func(worktreeID, filePath string)
@@ -19,6 +20,8 @@ type TreeCallbacks struct {
 	OnCreateFile   func(worktreeID, relPath string)
 	OnCreateDir    func(worktreeID, relPath string)
 	OnDeletePath   func(worktreeID, relPath string)
+	OnRenamePath   func(worktreeID, oldPath, newPath string)
+	OnRevealPath   func(absolutePath string)
 }
 
 func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
@@ -28,11 +31,16 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 	if t.renderedScope != view.scope {
 		t.outline = ui.OutlineState[treeItem]{}
 		t.selected = -1
-		t.NewItemModalOpen = false
+		t.action = treeAction{}
 		t.renderedScope = view.scope
 	}
 
-	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
+	rootMenu := func(m *ui.Menu) { t.pathMenu(c, m, view, treeItem{}, cb) }
+	panel := ui.Column(c).Fill().Background(p.BgPanel)
+	if wtID != "" && len(view.root.entries) == 0 {
+		panel.ContextMenu(rootMenu)
+	}
+	panel.Children(func() {
 		uikit.Toolbar(c, p, func() {
 			title := rootName(view.path)
 			if title == "" {
@@ -41,22 +49,17 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 			if title == "" {
 				title = "Files"
 			}
-			ui.Text(c, title).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).
+			titleEl := ui.Text(c, title).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).
 				SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Tooltip(view.path)
 			if wtID != "" {
+				titleEl.ContextMenu(rootMenu)
 				plusBtn := ui.ButtonBase(c.Key("New file or folder"))
 				uikit.StyleActionIcon(c, plusBtn, icons.Plus, p, uikit.ActionIconProps{
 					BoxSize:   24,
 					GlyphSize: 13.5,
 					Title:     "New file or folder",
 				}).PopoverMenuButton(func(m *ui.Menu) {
-					file := m.Item("New File").Chosen()
-					dir := m.Item("New Folder").Chosen()
-					if file || dir {
-						t.NewItemIsDir = dir
-						t.NewItemPath = ""
-						t.NewItemModalOpen = true
-					}
+					t.createMenu(m, "", true, false)
 				})
 				if uikit.ActionIcon(c.Key("Refresh files"), icons.Refresh, p, uikit.ActionIconProps{
 					BoxSize:   24,
@@ -170,6 +173,9 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 			base := path.Base(item.path)
 			row := ui.Row(c).FillWidth().MinWidth(0).Height(26).Padding(0, 7, 0, 4).
 				Gap(6).AlignItems(ui.Center).Tooltip(item.path)
+			row.ContextMenu(func(m *ui.Menu) {
+				t.pathMenu(c, m, view, item, cb)
+			})
 			active := item.kind == fileItem && item.path == cb.ActiveFile
 			row.Children(func() {
 				nameColor := p.TextPrimary
@@ -204,46 +210,7 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 		}).Fill().MinHeight(0).Padding(4, 5)
 	})
 
-	if t.NewItemModalOpen {
-		title := "New File"
-		hint := "Enter a workspace-relative file path (e.g. internal/app/handler.go)."
-		if t.NewItemIsDir {
-			title = "New Folder"
-			hint = "Enter a workspace-relative directory path (e.g. internal/app)."
-		}
-		trimmed := strings.TrimSpace(t.NewItemPath)
-		var submit bool
-		if uikit.Modal(c, &t.NewItemModalOpen, p, uikit.ModalProps{
-			Title:      title,
-			Width:      420,
-			OkText:     "Create",
-			OkDisabled: trimmed == "",
-		}, func() {
-			uikit.Field(c, "Relative path", hint, "", p, func() {
-				inp := uikit.Input(c, &t.NewItemPath, p, uikit.InputProps{
-					Placeholder: "relative/path/to/item",
-					Label:       title + " path",
-					Clearable:   true,
-				})
-				if inp.Submitted() && strings.TrimSpace(t.NewItemPath) != "" {
-					submit = true
-				}
-			})
-		}) {
-			submit = true
-		}
-		if submit {
-			rel := strings.TrimSpace(t.NewItemPath)
-			if rel != "" {
-				if t.NewItemIsDir && cb.OnCreateDir != nil {
-					cb.OnCreateDir(wtID, rel)
-				} else if !t.NewItemIsDir && cb.OnCreateFile != nil {
-					cb.OnCreateFile(wtID, rel)
-				}
-			}
-			t.NewItemModalOpen = false
-		}
-	}
+	t.renderPathDialog(c, wtID, cb)
 }
 
 func rootName(root string) string {

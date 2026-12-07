@@ -725,7 +725,7 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 		c.noteWorkspaceMutated()
 		return map[string]any{"ok": true}, nil, true
 
-	case "files.rename", "files.commitUpload", "files.replaceWithUpload":
+	case "files.rename", "files.renameNoClobber", "files.commitUpload", "files.replaceWithUpload":
 		var p struct {
 			Worktree          string `json:"worktree"`
 			OldRelativePath   string `json:"oldRelativePath"`
@@ -757,8 +757,15 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 				return nil, fileFailure(err), true
 			}
 		}
-		if err := root.Rename(filepath.FromSlash(srcRel), filepath.FromSlash(dstRel)); err != nil {
-			return nil, fileFailure(err), true
+		srcPath, dstPath := filepath.FromSlash(srcRel), filepath.FromSlash(dstRel)
+		var renameErr error
+		if req.Method == "files.renameNoClobber" {
+			renameErr = renameNoClobber(root, srcPath, dstPath)
+		} else {
+			renameErr = root.Rename(srcPath, dstPath)
+		}
+		if renameErr != nil {
+			return nil, fileFailure(renameErr), true
 		}
 		c.noteWorkspaceMutated()
 		return map[string]any{"ok": true, "path": dstRel}, nil, true

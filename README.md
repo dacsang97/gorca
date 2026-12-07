@@ -24,6 +24,7 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 - **Seamless desktop-to-phone handoff.** Speaks Orca's end-to-end encrypted WebSocket protocol (`X25519`, `AES-256-GCM`, `XSalsa20-Poly1305`, `Ed25519` device keys). Pair **Orca Mobile** via QR over Tailscale or LAN, work at phone-fitted dimensions on the go, and click **Restore** when you return to your desk.
 - **Safe, reversible Orca migration.** Imports existing Orca SQLite v3 profiles, open tabs, saved Remote Servers, and paired devices into an isolated GOrca profile — sealing a rollback backup so you can switch back in one click without re-pairing.
 - **A CLI agents can drive.** Ships a pure-Go, profile-scoped `orca` CLI automatically placed on every shell and agent `PATH` to open tabs, split panes, inspect worktrees, and coordinate worker runs.
+- **Workspace context menus.** Right-click a pane or tab to copy its ID for debugging. In Files, right-click to create files and folders, copy absolute or workspace-relative paths, reveal local items in Finder or Explorer, rename, or delete with confirmation. Close affected editor or diff tabs before renaming or deleting. Remote rename requires a GOrca server that supports safe rename.
 
 ## Architecture
 

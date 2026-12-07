@@ -101,7 +101,7 @@ func TestExplorerCreateFolderFromToolbar(t *testing.T) {
 	if err := tester.ChooseMenuItem("New Folder"); err != nil {
 		t.Fatal(err)
 	}
-	if !tester.HasText("New Folder") || !ts.NewItemModalOpen || !ts.NewItemIsDir {
+	if !tester.HasText("New Folder") || !tester.HasText("Create") {
 		t.Fatal("New Folder did not open the folder creation dialog")
 	}
 }

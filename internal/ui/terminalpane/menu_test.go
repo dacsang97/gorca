@@ -36,7 +36,7 @@ func TestTerminalRightClickAndSelection(t *testing.T) {
 		RenderWithStatus(c, sess, "", theme.Dark, nil, nil, func(action string) { chosen = action }, nil)
 	}, 400, 260)
 	tt.Frame()
-	for _, want := range []string{"Rename", "Split Right", "Split Down", "Close"} {
+	for _, want := range []string{"Rename", "Split Right", "Split Down", "Copy ID", "Close"} {
 		tt.RightClickAt(95, 45)
 		if !tt.HasText(want) || tt.HasText("Select All") {
 			t.Fatalf("right-click did not show the pane menu with %q: %v", want, tt.Texts())

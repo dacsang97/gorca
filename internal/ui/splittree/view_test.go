@@ -144,3 +144,38 @@ func TestSplitDividerHoverShowsMutedAccent(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitPaneCopyIDUsesClickedPane(t *testing.T) {
+	layout := NewDefaultLayout()
+	left := layout.FocusedPaneID
+	right, ok := layout.SplitPane(left, AxisHorizontal, Tab{
+		Kind: TabTerminal, RemoteTabID: "terminal-tab::right-leaf", LeafID: "right-leaf",
+	})
+	if !ok {
+		t.Fatal("SplitPane failed")
+	}
+	layout.FocusedPaneID = left
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, layout, RenderCallbacks{
+			Palette: theme.Dark,
+			OnFocus: func(id string) { layout.FocusedPaneID = id },
+			RenderLeaf: func(c *ui.Context, leaf *Node, _ bool) {
+				ui.Text(c, leaf.PaneID)
+			},
+		})
+	}, 600, 300)
+	for _, tc := range []struct{ label, id string }{
+		{right, "terminal-tab:right-leaf"},
+		{left, left},
+	} {
+		if err := tt.RightClick(tc.label); err != nil {
+			t.Fatal(err)
+		}
+		if err := tt.Click("Copy ID"); err != nil {
+			t.Fatal(err)
+		}
+		if got := tt.Clipboard(); got != tc.id || layout.FocusedPaneID != left {
+			t.Fatalf("copying %q wrote %q (want %q), focused pane %q (want %q)", tc.label, got, tc.id, layout.FocusedPaneID, left)
+		}
+	}
+}
