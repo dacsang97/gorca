@@ -70,6 +70,7 @@ type OrcadTermConn struct {
 	paused               bool
 	serverPaused         bool
 	useOutputClock       atomic.Bool
+	clockWake            chan<- struct{} // set with useOutputClock, before the connection is published
 	lastDesktopInputNano atomic.Int64
 	pendingClockSignal   bool
 	lastResizeSentAt     time.Time
@@ -408,8 +409,10 @@ func (c *OrcadTermConn) compactBufLocked() {
 }
 
 // EnableOutputClock opts this connection into the manager-wide 30 Hz output coalescer
-// with a 200 ms 120 Hz instant-echo bypass after desktop keystrokes.
-func (c *OrcadTermConn) EnableOutputClock() {
+// with a 200 ms 120 Hz instant-echo bypass after desktop keystrokes. Deferred output
+// pokes wake so the clock only runs while some output is waiting.
+func (c *OrcadTermConn) EnableOutputClock(wake chan<- struct{}) {
+	c.clockWake = wake
 	c.useOutputClock.Store(true)
 }
 
@@ -499,6 +502,9 @@ func (c *OrcadTermConn) appendOutputWithSignal(data []byte, signalNow bool) {
 		c.pendingClockSignal = true
 	}
 	c.mu.Unlock()
+	if !signalNow {
+		wakeOutputClock(c.clockWake)
+	}
 
 	if shouldPause && c.sender != nil {
 		_ = c.sender.SendSetOutputPaused(c.streamID.Load(), true)
