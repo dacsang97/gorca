@@ -79,9 +79,9 @@ func readMachineAgents(ctx context.Context, cl *orcarpc.Client, machineID string
 			// this status, since UpdatedAt moves with every output line.
 			stateSince = time.UnixMilli(pr.StateStartedAt)
 		}
-		name := pr.Name
-		if normalized := theme.NormalizeTerminalTitle(name); normalized != "" {
-			name = normalized // Drop the spinner frame the title had when read.
+		name := orcarpc.NormalizeAgentTitle(pr.Name)
+		if name == "" {
+			name = orcarpc.NormalizeAgentTitle(pr.Agent)
 		}
 		agents = append(agents, state.AgentItem{
 			ID: pr.ID, MachineID: machineID, Name: name, Provider: pr.Agent, Role: pr.Role,
@@ -210,11 +210,19 @@ func (a *App) refreshMachineCatalogs(ctx context.Context) {
 				if ctx.Err() != nil {
 					return
 				}
+				persistedTitles := a.loadPersistedMachineTabTitles(id)
 				a.mu.Lock()
+				if persistedTitles != nil {
+					if a.inactiveTabTitles == nil {
+						a.inactiveTabTitles = make(map[string]map[string]string)
+					}
+					a.inactiveTabTitles[id] = persistedTitles
+				}
 				m := a.machineCatalogs[id]
 				if err == nil {
 					m.Projects, m.Spaces, m.Status = catalog.Projects, catalog.Spaces, ""
 					if catalog.Agents != nil {
+						stampAgentTreeTitles(catalog.Agents, persistedTitles)
 						m.Agents = catalog.Agents
 					}
 				} else {
@@ -285,14 +293,128 @@ func machineLayoutPath(basePath, machineID string) string {
 	return profileScopedLayoutPath(basePath, fmt.Sprintf("machine-%x", sha256.Sum256([]byte(machineID))))
 }
 
+func (a *App) loadPersistedMachineTabTitles(machineID string) map[string]string {
+	if a.BaseLayoutPath == "" {
+		return nil
+	}
+	path := machineLayoutPath(a.BaseLayoutPath, machineID)
+	if machineID == "" {
+		path = profileScopedLayoutPath(path, a.Migration.ActiveProfileID)
+	}
+	layout, err := splittree.LoadLayout(path)
+	if err != nil || layout == nil {
+		return nil
+	}
+	titles := make(map[string]string)
+	for _, pane := range layout.AllWorkspacePanes() {
+		for _, tab := range pane.Tabs {
+			if tab.Kind != splittree.TabTerminal || tab.TerminalHandle == "" {
+				continue
+			}
+			if _, exists := titles[tab.TerminalHandle]; exists {
+				continue
+			}
+			switch {
+			case tab.CustomTitle != "":
+				titles[tab.TerminalHandle] = tab.CustomTitle
+			case tab.GeneratedTitle != "":
+				titles[tab.TerminalHandle] = tab.GeneratedTitle
+			}
+		}
+	}
+	return titles
+}
+
+func (a *App) inactiveMachineTerminalTitle(machineID, handle string) string {
+	if handle == "" {
+		return ""
+	}
+	a.mu.RLock()
+	if a.inactiveTabTitles != nil {
+		if m, ok := a.inactiveTabTitles[machineID]; ok {
+			t := m[handle]
+			a.mu.RUnlock()
+			return t
+		}
+	}
+	a.mu.RUnlock()
+	loaded := a.loadPersistedMachineTabTitles(machineID)
+	a.mu.Lock()
+	if a.inactiveTabTitles == nil {
+		a.inactiveTabTitles = make(map[string]map[string]string)
+	}
+	if loaded == nil {
+		loaded = map[string]string{}
+	}
+	a.inactiveTabTitles[machineID] = loaded
+	a.mu.Unlock()
+	return loaded[handle]
+}
+
+func stampAgentTreeTitles(roots []*state.AgentItem, titles map[string]string) {
+	if len(titles) == 0 {
+		return
+	}
+	var walk func(items []*state.AgentItem)
+	walk = func(items []*state.AgentItem) {
+		for _, it := range items {
+			if it == nil {
+				continue
+			}
+			if it.TerminalHandle != "" {
+				if t := orcarpc.NormalizeAgentTitle(titles[it.TerminalHandle]); t != "" {
+					it.Name = t
+				}
+			}
+			walk(it.Children)
+		}
+	}
+	walk(roots)
+}
+
 // SetMachineClient installs the new client and its own layout on the UI thread.
 // A pending Space selection is resolved on the destination before this method runs.
 func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.WorktreeInfo, project *state.Project) {
 	previous := a.Store.Drain()
+	var outgoingTitles map[string]string
+	a.mu.RLock()
+	switching := a.activeMachineID != id && a.client != nil
+	a.mu.RUnlock()
+	if switching {
+		cb := a.sidebarCallbacks(previous, theme.Dark)
+		outgoingTitles = make(map[string]string)
+		var handles []string
+		if a.Layout != nil {
+			a.Layout.Lock()
+			for _, pane := range a.Layout.AllWorkspacePanes() {
+				for _, tab := range pane.Tabs {
+					if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+						handles = append(handles, tab.TerminalHandle)
+					}
+				}
+			}
+			a.Layout.Unlock()
+		}
+		a.mu.RLock()
+		curMachineID := a.activeMachineID
+		a.mu.RUnlock()
+		for _, h := range handles {
+			if t := cb.MachineTerminalTitle(curMachineID, h, ""); t != "" {
+				outgoingTitles[h] = t
+			}
+		}
+		stampAgentTreeTitles(previous.Agents, outgoingTitles)
+	}
 	a.mu.Lock()
 	oldID := a.activeMachineID
 	oldClient := a.client
 	if oldID != id && oldClient != nil {
+		if outgoingTitles != nil {
+			if a.inactiveTabTitles == nil {
+				a.inactiveTabTitles = make(map[string]map[string]string)
+			}
+			a.inactiveTabTitles[oldID] = outgoingTitles
+		}
 		if m, ok := a.machineCatalogs[oldID]; ok {
 			m.Projects, m.Spaces, m.Agents, m.Status = previous.Projects, previous.Worktrees, previous.Agents, ""
 			a.machineCatalogs[oldID] = m

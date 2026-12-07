@@ -516,7 +516,7 @@ func NormalizeTerminalTitle(raw string) string {
 	}
 	for {
 		trimmed := s
-		for _, pfx := range []string{"π ", "[ ! ] ", "[ . ] ", "[!] ", "[.] "} {
+		for _, pfx := range []string{"π ", "[ ! ] ", "[ . ] ", "[!] ", "[.] ", ". ", "* "} {
 			if strings.HasPrefix(trimmed, pfx) {
 				trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, pfx))
 			}

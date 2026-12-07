@@ -6,24 +6,35 @@ import (
 	"strings"
 )
 
+type WorktreeAgentActivity struct {
+	Listed  *bool   `json:"listed,omitempty"`
+	Title   string  `json:"title,omitempty"`
+	Status  string  `json:"status,omitempty"`
+	Unread  *bool   `json:"unread,omitempty"`
+	SortAt  *int64  `json:"sortAt,omitempty"`
+	ChildOf *string `json:"childOf,omitempty"`
+}
+
 type WorktreeAgentRow struct {
-	PaneKey              string `json:"paneKey"`
-	Address              string `json:"address,omitempty"`
-	OrcaSessionID        string `json:"orcaSessionId,omitempty"`
-	ParentPaneKey        string `json:"parentPaneKey"`
-	State                string `json:"state"`
-	AgentType            string `json:"agentType"`
-	Prompt               string `json:"prompt"`
-	TaskTitle            string `json:"taskTitle"`
-	DisplayName          string `json:"displayName"`
-	ConversationName     string `json:"conversationName,omitempty"`
-	LastAssistantMessage string `json:"lastAssistantMessage"`
-	ToolName             string `json:"toolName"`
-	ToolInput            string `json:"toolInput"`
-	Interrupted          bool   `json:"interrupted"`
-	StateStartedAt       int64  `json:"stateStartedAt"`
-	UpdatedAt            int64  `json:"updatedAt"`
-	HasLivePty           bool   `json:"hasLivePty,omitempty"`
+	PaneKey              string                 `json:"paneKey"`
+	Address              string                 `json:"address,omitempty"`
+	OrcaSessionID        string                 `json:"orcaSessionId,omitempty"`
+	ParentPaneKey        string                 `json:"parentPaneKey"`
+	State                string                 `json:"state"`
+	AgentType            string                 `json:"agentType"`
+	Prompt               string                 `json:"prompt"`
+	TaskTitle            string                 `json:"taskTitle"`
+	DisplayName          string                 `json:"displayName"`
+	ConversationName     string                 `json:"conversationName,omitempty"`
+	LastAssistantMessage string                 `json:"lastAssistantMessage"`
+	ToolName             string                 `json:"toolName"`
+	ToolInput            string                 `json:"toolInput"`
+	Interrupted          bool                   `json:"interrupted"`
+	StateStartedAt       int64                  `json:"stateStartedAt"`
+	UpdatedAt            int64                  `json:"updatedAt"`
+	HasLivePty           bool                   `json:"hasLivePty,omitempty"`
+	StructuredHostOwned  bool                   `json:"structuredHostOwned,omitempty"`
+	Activity             *WorktreeAgentActivity `json:"activity,omitempty"`
 }
 
 func nullableString(s string) any {
@@ -64,6 +75,12 @@ func (r WorktreeAgentRow) MarshalJSON() ([]byte, error) {
 	}
 	if r.HasLivePty {
 		m["hasLivePty"] = true
+	}
+	if r.StructuredHostOwned {
+		m["structuredHostOwned"] = true
+	}
+	if r.Activity != nil {
+		m["activity"] = r.Activity
 	}
 	return json.Marshal(m)
 }
@@ -174,7 +191,19 @@ func (c *Client) WorktreePS(ctx context.Context, worktreeID string) ([]WorktreeP
 			if id == "" {
 				id = firstNonEmpty(termHandle, sessID, wt.WorktreeID+":"+ag.AgentType)
 			}
-			name := firstNonEmpty(ag.ConversationName, ag.TaskTitle, ag.DisplayName, ag.AgentType, "Agent")
+			var activityTitle string
+			if ag.Activity != nil {
+				activityTitle = NormalizeAgentTitle(ag.Activity.Title)
+			}
+			name := firstNonEmpty(
+				activityTitle,
+				ConversationTitleOrEmpty(ag.ConversationName, ag.AgentType),
+				ConversationTitleOrEmpty(ag.DisplayName, ag.AgentType),
+				NormalizeAgentTitle(ag.TaskTitle),
+				PromptDerivedTitle(ag.Prompt),
+				NormalizeAgentTitle(ag.AgentType),
+				"Agent",
+			)
 			summary := firstNonEmpty(ag.ToolName, ag.Prompt)
 			if len(summary) > 72 {
 				summary = summary[:72] + "…"

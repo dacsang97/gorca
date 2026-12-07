@@ -19,6 +19,7 @@ type TerminalInfo struct {
 	LeafID           string  `json:"leafId,omitempty"`
 	WorktreeID       string  `json:"worktreeId,omitempty"`
 	Title            string  `json:"title,omitempty"`
+	CustomTitle      string  `json:"customTitle,omitempty"`
 	Cwd              string  `json:"cwd,omitempty"`
 	WorktreePath     string  `json:"worktreePath,omitempty"`
 	Shell            string  `json:"shell,omitempty"`

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -347,9 +348,15 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			a := row.agent
 			indent := float32(8 + row.depth*14)
 			title := cleanAgentTitle(a.Name)
-			if a.MachineID == activeMachineID && a.TerminalHandle != "" && cb.TerminalTitle != nil {
-				if paneTitle := cleanAgentTitle(cb.TerminalTitle(a.TerminalHandle)); paneTitle != "" {
-					title = paneTitle
+			if a.TerminalHandle != "" {
+				if cb.MachineTerminalTitle != nil {
+					if paneTitle := cleanAgentTitle(cb.MachineTerminalTitle(a.MachineID, a.TerminalHandle, a.Provider)); paneTitle != "" {
+						title = paneTitle
+					}
+				} else if a.MachineID == activeMachineID && cb.TerminalTitle != nil {
+					if paneTitle := cleanAgentTitle(cb.TerminalTitle(a.TerminalHandle)); paneTitle != "" {
+						title = paneTitle
+					}
 				}
 			}
 			if title == "" {
@@ -554,7 +561,7 @@ func isAgentActive(a *state.AgentItem, activeMachineID string, cb Callbacks) boo
 }
 
 func cleanAgentTitle(s string) string {
-	return theme.CleanDisplayText(s)
+	return orcarpc.NormalizeAgentTitle(s)
 }
 
 func formatElapsed(t time.Time) string {

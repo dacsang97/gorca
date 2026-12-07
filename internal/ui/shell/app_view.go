@@ -79,6 +79,8 @@ type App struct {
 	wakingTabs         map[string]bool
 	sleepingWorkspaces map[string]bool
 	localHookTitles    map[string]string
+	sessionTabTitles   map[string]sessionTabTitleEntry
+	inactiveTabTitles  map[string]map[string]string
 	agentInventory     map[string]agentInventory
 	settingsWindow     atomic.Pointer[mygo.Window]
 
@@ -197,6 +199,7 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 	if a.client != c {
 		a.agentInventory = nil
 		a.localHookTitles = nil
+		a.sessionTabTitles = nil
 		a.sleepingWorkspaces = nil
 		a.tabSelection, a.tabSelectionQueued, a.tabSnapshotRevisions = nil, nil, nil
 		clear(a.restoringTabs)
@@ -743,43 +746,65 @@ func drawerTogglePill(c *ui.Context, glyph *ui.SVG, label string, badge int, act
 }
 
 func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Callbacks {
-	var terminalTitles map[string]string
+	var terminalTitles map[string]splittree.Tab
+	var hookTitles map[string]string
+	var sessionTitles map[string]sessionTabTitleEntry
+	ensureActiveMaps := func() {
+		if terminalTitles != nil {
+			return
+		}
+		terminalTitles = make(map[string]splittree.Tab)
+		hookTitles = a.currentLocalHookTitles()
+		sessionTitles = a.currentSessionTabTitles()
+		a.Layout.Lock()
+		for _, pane := range a.Layout.AllWorkspacePanes() {
+			for _, tab := range pane.Tabs {
+				if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+					if _, exists := terminalTitles[tab.TerminalHandle]; !exists {
+						terminalTitles[tab.TerminalHandle] = tab
+					}
+				}
+			}
+		}
+		a.Layout.Unlock()
+	}
+	resolveActiveHandle := func(handle, provider string) string {
+		ensureActiveMaps()
+		tab := terminalTitles[handle]
+		st := sessionTitles[handle]
+		switch {
+		case tab.CustomTitle != "":
+			return tab.CustomTitle
+		case st.custom != "":
+			return st.custom
+		case hookTitles[handle] != "":
+			return hookTitles[handle]
+		case tab.GeneratedTitle != "":
+			return tab.GeneratedTitle
+		case st.generated != "":
+			return st.generated
+		case orcarpc.ConversationTitleOrEmpty(tab.Title, provider) != "":
+			return orcarpc.ConversationTitleOrEmpty(tab.Title, provider)
+		case orcarpc.ConversationTitleOrEmpty(st.title, provider) != "":
+			return orcarpc.ConversationTitleOrEmpty(st.title, provider)
+		default:
+			return ""
+		}
+	}
+	a.mu.RLock()
+	activeMachineID := a.activeMachineID
+	a.mu.RUnlock()
 	activeTermHandle, activeSessionID := a.activeTabIdentity()
 	return sidebar.Callbacks{
 		Palette: p,
 		TerminalTitle: func(handle string) string {
-			if terminalTitles == nil {
-				terminalTitles = make(map[string]string)
-				hookTitles := a.currentLocalHookTitles()
-				a.Layout.Lock()
-				for _, pane := range a.Layout.AllWorkspacePanes() {
-					for _, tab := range pane.Tabs {
-						if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
-							if _, exists := terminalTitles[tab.TerminalHandle]; !exists {
-								var title string
-								switch {
-								case tab.CustomTitle != "":
-									title = tab.CustomTitle
-								case hookTitles[tab.TerminalHandle] != "":
-									title = hookTitles[tab.TerminalHandle]
-								case tab.GeneratedTitle != "":
-									title = tab.GeneratedTitle
-								case tab.Title != "" && tab.Title != "Terminal":
-									title = tab.Title
-								}
-								terminalTitles[tab.TerminalHandle] = title
-							}
-						}
-					}
-				}
-				a.Layout.Unlock()
-				for h, t := range hookTitles {
-					if terminalTitles[h] == "" && t != "" {
-						terminalTitles[h] = t
-					}
-				}
+			return resolveActiveHandle(handle, "")
+		},
+		MachineTerminalTitle: func(machineID, handle, provider string) string {
+			if machineID == activeMachineID {
+				return resolveActiveHandle(handle, provider)
 			}
-			return terminalTitles[handle]
+			return a.inactiveMachineTerminalTitle(machineID, handle)
 		},
 		OnOpenPalette: func() {
 			a.Palette.Open = true

@@ -3,7 +3,9 @@ package shell
 import (
 	"context"
 	"strings"
+	"time"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -91,14 +93,27 @@ func (a *App) renderTerminalRename(c *ui.Context, p theme.Palette) {
 		submitted = input.Submitted()
 	})
 	if (confirmed || submitted) && name != "" {
+		var renamedHandle string
+		a.Layout.Lock()
 		if pane := a.Layout.FindPane(s.paneID); pane != nil {
 			for i := range pane.Tabs {
 				tab := &pane.Tabs[i]
 				if tab.ID == s.tabID {
 					tab.Title, tab.CustomTitle = name, name
-					a.persistLayoutAsync()
+					renamedHandle = tab.TerminalHandle
 					break
 				}
+			}
+		}
+		a.Layout.Unlock()
+		a.persistLayoutAsync()
+		if renamedHandle != "" {
+			if cl := a.Client(); cl != nil {
+				go func(cl *orcarpc.Client, handle, title string) {
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					_ = cl.TerminalRename(ctx, handle, title)
+				}(cl, renamedHandle, name)
 			}
 		}
 		s.open = false
@@ -106,18 +121,7 @@ func (a *App) renderTerminalRename(c *ui.Context, p theme.Palette) {
 }
 
 func titleFromAgentPrompt(prompt string) string {
-	if len(prompt) > 1024 {
-		prompt = prompt[:1024]
-	}
-	prompt = strings.TrimSpace(prompt)
-	if n := strings.IndexAny(prompt, "\n\r.!?;。！？；"); n >= 0 {
-		prompt = prompt[:n]
-	}
-	title := strings.Join(strings.Fields(theme.CleanDisplayText(prompt)), " ")
-	if runes := []rune(title); len(runes) > 56 {
-		title = strings.TrimSpace(string(runes[:55])) + "…"
-	}
-	return title
+	return orcarpc.PromptDerivedTitle(prompt)
 }
 
 func restoreCustomTabTitles(root *splittree.Node, old []splittree.Tab) {
