@@ -59,8 +59,64 @@ func (c *LocalClient) SignOutTailnet(ctx context.Context) (TailnetStatus, error)
 	return st, err
 }
 
+// DialTailnetWithHostFallback tries dialEmbedded first when embeddedEnabled is
+// true, falling back to the host OS network stack (for example host Tailscale)
+// whenever embedded Tailscale is disabled, disconnected, or cannot reach the
+// destination peer.
+func DialTailnetWithHostFallback(
+	ctx context.Context,
+	network, address string,
+	embeddedEnabled, hostTailnetActive bool,
+	dialEmbedded func(context.Context, string) (net.Conn, error),
+) (net.Conn, error) {
+	if network == "" {
+		network = "tcp"
+	}
+	hostDialer := &net.Dialer{Timeout: 10 * time.Second}
+	if !embeddedEnabled || dialEmbedded == nil {
+		return hostDialer.DialContext(ctx, network, address)
+	}
+	embCtx := ctx
+	var cancel context.CancelFunc
+	if hostTailnetActive {
+		// Reserve budget for host Tailscale fallback during short probes (e.g. 5s sidebar refresh).
+		capDur := 5 * time.Second
+		if deadline, ok := ctx.Deadline(); ok {
+			if half := time.Until(deadline) / 2; half < capDur {
+				if half < 1500*time.Millisecond {
+					capDur = 1500 * time.Millisecond
+				} else {
+					capDur = half
+				}
+			}
+		}
+		embCtx, cancel = context.WithTimeout(ctx, capDur)
+	}
+	conn, embErr := dialEmbedded(embCtx, address)
+	if cancel != nil {
+		cancel()
+	}
+	if embErr == nil {
+		return conn, nil
+	}
+	if ctx.Err() != nil {
+		return nil, embErr
+	}
+	hostConn, hostErr := hostDialer.DialContext(ctx, network, address)
+	if hostErr == nil {
+		return hostConn, nil
+	}
+	if hostTailnetActive {
+		return nil, hostErr
+	}
+	return nil, embErr
+}
+
 // TailnetHTTPClient routes a tailnet WebSocket through the verified owner IPC
-// of its embedded Orcad node. A nil result keeps the normal host route.
+// of its embedded Orcad node when enabled, falling back to the normal host
+// network (such as an active host Tailscale daemon) if the embedded node is
+// disconnected or cannot reach the target peer. A nil result keeps the normal
+// host route directly.
 func TailnetHTTPClient(endpoint, root string, ensureRuntime func(context.Context) (*orcad.RuntimeMetadata, error)) *http.Client {
 	u, err := url.Parse(endpoint)
 	if err != nil || orcad.TailnetHost(u.Hostname()) == "" || !orcad.TailnetEnabled(root) {
@@ -71,23 +127,32 @@ func TailnetHTTPClient(endpoint, root string, ensureRuntime func(context.Context
 		Transport: &http.Transport{
 			DisableKeepAlives:   true,
 			TLSHandshakeTimeout: 10 * time.Second,
-			DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
-				lc, err := ConnectLocal(ctx, root)
-				if err != nil && ensureRuntime != nil {
-					meta, startErr := ensureRuntime(ctx)
-					if startErr != nil {
-						return nil, startErr
-					}
-					lc, err = NewLocalClientFromMetadata(meta)
-					if err == nil {
-						lc.SetUserDataRoot(root)
-					}
-				}
-				if err != nil {
-					return nil, err
-				}
-				lc.SetEnsureRuntime(ensureRuntime)
-				return lc.dialTailnet(ctx, address)
+			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				return DialTailnetWithHostFallback(
+					ctx,
+					network,
+					address,
+					orcad.TailnetEnabled(root),
+					orcad.DetectTailscaleIPv4() != "",
+					func(dCtx context.Context, addr string) (net.Conn, error) {
+						lc, err := ConnectLocal(dCtx, root)
+						if err != nil && ensureRuntime != nil {
+							meta, startErr := ensureRuntime(dCtx)
+							if startErr != nil {
+								return nil, startErr
+							}
+							lc, err = NewLocalClientFromMetadata(meta)
+							if err == nil {
+								lc.SetUserDataRoot(root)
+							}
+						}
+						if err != nil {
+							return nil, err
+						}
+						lc.SetEnsureRuntime(ensureRuntime)
+						return lc.dialTailnet(dCtx, addr)
+					},
+				)
 			},
 		},
 	}

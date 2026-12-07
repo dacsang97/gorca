@@ -156,6 +156,144 @@ func RetireSourceTerminalDaemons(ctx context.Context, sourceRoot string, aliasRo
 	}, nil
 }
 
+// ForceRetireSourceTerminalDaemons retires all discovered source PTY daemons on `<sourceRoot>/daemon`,
+// closing active shells and terminating stubborn verified `orca-terminal-host` helper processes when
+// the user explicitly requests quitting Orca and its background terminals.
+func ForceRetireSourceTerminalDaemons(ctx context.Context, sourceRoot string, aliasRoots ...string) (SourcePtyRetirementRecord, error) {
+	runtimeDir := filepath.Join(sourceRoot, "daemon")
+	aliasRuntimeDirs := make([]string, 0, len(aliasRoots))
+	for _, a := range aliasRoots {
+		if strings.TrimSpace(a) == "" {
+			continue
+		}
+		ad := filepath.Join(a, "daemon")
+		if ad != runtimeDir && !slices.Contains(aliasRuntimeDirs, ad) {
+			aliasRuntimeDirs = append(aliasRuntimeDirs, ad)
+		}
+	}
+	protocols, err := discoverSourceDaemonProtocols(runtimeDir, aliasRuntimeDirs...)
+	if err != nil {
+		return SourcePtyRetirementRecord{}, err
+	}
+	overallOutcome := string(ptyhost.RetirementAlreadyExited)
+	for _, ver := range protocols {
+		pidPath := filepath.Join(runtimeDir, fmt.Sprintf("daemon-v%d.pid", ver))
+		tokenPath := filepath.Join(runtimeDir, fmt.Sprintf("daemon-v%d.token", ver))
+		endpoint := selectStockDaemonEndpoint(runtimeDir, aliasRuntimeDirs, ver)
+		outcome, fErr := ptyhost.ForceRetireDaemon(ctx, ver, endpoint, tokenPath, pidPath)
+		if fErr != nil {
+			return SourcePtyRetirementRecord{}, fmt.Errorf("profile: force-retire source PTY daemon v%d: %w", ver, fErr)
+		}
+		if outcome == ptyhost.RetirementDeferredBusy {
+			return SourcePtyRetirementRecord{}, fmt.Errorf("%w (protocol v%d)", ErrSourcePtyBusy, ver)
+		}
+		if outcome == ptyhost.RetirementRetiredIdle {
+			overallOutcome = string(ptyhost.RetirementRetiredIdle)
+		}
+	}
+	return SourcePtyRetirementRecord{
+		Outcome:          overallOutcome,
+		CheckedProtocols: protocols,
+		VerifiedAt:       time.Now().UTC().Format(time.RFC3339Nano),
+	}, nil
+}
+
+// QuitSourceOrcaResult summarizes verified source Orca processes and terminal daemons retired by QuitSourceOrca.
+type QuitSourceOrcaResult struct {
+	OK               bool   `json:"ok"`
+	SourceRoot       string `json:"sourceRoot"`
+	StoppedProcesses int    `json:"stoppedProcesses"`
+	TerminalsOutcome string `json:"terminalsOutcome"`
+}
+
+func isRecognizedOrcaProfileDir(realDir string) bool {
+	for _, marker := range []string{
+		profileIndexName,
+		legacyStateFile,
+		".profile-state-access",
+		orcad.OrcadLockFileName,
+		"orca-runtime.json",
+		"daemon",
+	} {
+		if _, err := os.Lstat(filepath.Join(realDir, marker)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// QuitSourceOrca gracefully closes and, if still alive (e.g. minimized to the Windows system tray),
+// terminates verified source Orca processes (`Orca.exe`, detached `orcad`, browser sidecars, and
+// optionally active `orca-terminal-host` daemons) owning sourceRoot without touching unrelated apps.
+func QuitSourceOrca(ctx context.Context, sourceRoot string, closeTerminals bool) (*QuitSourceOrcaResult, error) {
+	if strings.TrimSpace(sourceRoot) == "" {
+		return nil, errors.New("profile: sourceRoot is required")
+	}
+	sourceAbs, err := filepath.Abs(sourceRoot)
+	if err != nil {
+		return nil, err
+	}
+	sourceReal, err := filepath.EvalSymlinks(sourceAbs)
+	if err != nil {
+		return nil, fmt.Errorf("profile: resolve source root: %w", err)
+	}
+	if !isRecognizedOrcaProfileDir(sourceReal) {
+		return nil, fmt.Errorf("profile: %s is not a recognized Orca profile directory", sourceReal)
+	}
+
+	stopFiles := []string{orcad.StopRequestPath(sourceReal)}
+	if sidecarDir := filepath.Join(sourceReal, "browser-sidecar-profile"); sidecarDir != sourceReal {
+		if st, sErr := os.Stat(sidecarDir); sErr == nil && st.IsDir() {
+			stopFiles = append(stopFiles, orcad.StopRequestPath(sidecarDir))
+		}
+	}
+	for _, sf := range stopFiles {
+		_ = orcad.WritePrivateFileAtomic(sf, []byte("stop\n"))
+	}
+	defer func() {
+		for _, sf := range stopFiles {
+			_ = os.Remove(sf)
+		}
+	}()
+
+	roots := orcad.InspectVerifiedProfileProcesses(sourceReal)
+	stopped, termErr := orcad.TerminateVerifiedProcessTree(ctx, roots, 1500*time.Millisecond)
+	if termErr != nil {
+		return nil, termErr
+	}
+
+	var (
+		ptyRec SourcePtyRetirementRecord
+		ptyErr error
+	)
+	if closeTerminals {
+		ptyRec, ptyErr = ForceRetireSourceTerminalDaemons(ctx, sourceReal, sourceRoot, sourceAbs)
+	} else {
+		ptyRec, ptyErr = RetireSourceTerminalDaemons(ctx, sourceReal, sourceRoot, sourceAbs)
+	}
+	if ptyErr != nil {
+		return nil, ptyErr
+	}
+
+	if blockers := orcad.InspectLiveProfileBlockers(sourceReal); len(blockers) > 0 {
+		// Second sweep in case a restarting helper grabbed a participant lease during shutdown.
+		moreRoots := orcad.InspectVerifiedProfileProcesses(sourceReal)
+		if moreStopped, mErr := orcad.TerminateVerifiedProcessTree(ctx, moreRoots, 800*time.Millisecond); mErr == nil {
+			stopped += moreStopped
+		}
+		if blockers = orcad.InspectLiveProfileBlockers(sourceReal); len(blockers) > 0 {
+			return nil, &BlockerError{Blockers: blockers}
+		}
+	}
+
+	return &QuitSourceOrcaResult{
+		OK:               true,
+		SourceRoot:       sourceReal,
+		StoppedProcesses: stopped,
+		TerminalsOutcome: ptyRec.Outcome,
+	}, nil
+}
+
 func discoverSourceDaemonProtocols(runtimeDir string, aliasRuntimeDirs ...string) ([]int, error) {
 	seen := map[int]bool{68: true, 67: true, 66: true, 65: true, 64: true, 63: true}
 	scanDir := func(dir string) error {

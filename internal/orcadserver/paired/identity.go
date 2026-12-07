@@ -566,7 +566,8 @@ func probeCandidatePortUnshadowed(port int, bindHost string, pinnedBind bool) er
 		}
 		return nil
 	}
-	// Pinned specific IP with unpinned port: also check wildcard 0.0.0.0 so we don't shadow an existing wildcard listener.
+	// Pinned specific IP with unpinned port: also check wildcard 0.0.0.0 and loopback 127.0.0.1
+	// so we don't share a port number with an existing wildcard or local listener on BSD/macOS.
 	probeWild, err := listenTCP4Exclusive(net.JoinHostPort("0.0.0.0", strconv.Itoa(port)))
 	if err != nil {
 		if isPortInUseError(err) {
@@ -574,6 +575,16 @@ func probeCandidatePortUnshadowed(port int, bindHost string, pinnedBind bool) er
 		}
 	} else {
 		_ = probeWild.Close()
+	}
+	if bindHost != "127.0.0.1" {
+		probeLoop, lErr := listenTCP4Exclusive(net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if lErr != nil {
+			if isPortInUseError(lErr) {
+				return lErr
+			}
+		} else {
+			_ = probeLoop.Close()
+		}
 	}
 	return nil
 }
@@ -983,13 +994,21 @@ func localOnLinkSubnets() []*net.IPNet {
 
 // CandidateAdvertisedHost picks the best LAN/Tailscale IPv4 address for pairing offers (`--pairing-address` -> Tailscale -> private LAN -> 127.0.0.1).
 func CandidateAdvertisedHost(explicitAddress, bindHost string) string {
+	return CandidateAdvertisedHostWithTailscale(explicitAddress, bindHost, orcad.DetectTailscaleIPv4)
+}
+
+// CandidateAdvertisedHostWithTailscale resolves the best advertised host using a customizable Tailscale IPv4 detector.
+func CandidateAdvertisedHostWithTailscale(explicitAddress, bindHost string, detectTailscale func() string) string {
 	if s := strings.TrimSpace(explicitAddress); s != "" {
 		return s
 	}
 	if bindHost != "" && bindHost != "0.0.0.0" && bindHost != "::" {
 		return bindHost
 	}
-	if ts := orcad.DetectTailscaleIPv4(); ts != "" {
+	if detectTailscale == nil {
+		detectTailscale = orcad.DetectTailscaleIPv4
+	}
+	if ts := detectTailscale(); ts != "" {
 		return ts
 	}
 	ifaces, err := net.Interfaces()
@@ -1001,7 +1020,7 @@ func CandidateAdvertisedHost(explicitAddress, bindHost string) string {
 			addrs, _ := iface.Addrs()
 			for _, a := range addrs {
 				if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP != nil {
-					if v4 := ipNet.IP.To4(); v4 != nil && ClassifyPeerIP(v4, nil) == "private" {
+					if v4 := ipNet.IP.To4(); v4 != nil && v4.IsPrivate() {
 						return v4.String()
 					}
 				}

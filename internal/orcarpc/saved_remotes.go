@@ -15,6 +15,8 @@ import (
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/dacsang97/gorca/internal/orcad"
 )
 
 const remoteCatalogLimit = 1 << 20
@@ -269,9 +271,10 @@ func resolveSavedRemote(env savedEnvironment, entry environmentOverlay, hasOverl
 		env.PairingRevision = env.CreatedAt
 	}
 	if hasOverlay {
-		if entry.PairingRevisionFloor != nil && *env.PairingRevision < *entry.PairingRevisionFloor {
-			return unavailableRemote(env, "Saved server credential superseded")
-		}
+		// Upstream `overlayRuntimeEnvironmentSidecar` (`runtime-environment-sidecar.ts:153-214`):
+		// only a sidecar whose binding or pendingBinding matches the stored environment is current,
+		// and `pairingRevisionFloor` simply raises the effective revision floor (e.g. after unlinking
+		// SSH access so the server uses its direct Tailscale/LAN endpoint) rather than invalidating it.
 		if entry.Binding.equal(env.environmentBinding) || entry.PendingBinding.equal(env.environmentBinding) {
 			if presentJSON(entry.SSH) || presentJSON(entry.Managed) || presentJSON(entry.PendingOperation) {
 				return unavailableRemote(env, "This link needs an Orca-managed transport")
@@ -377,7 +380,7 @@ func (c SavedRemoteCatalog) Connect(ctx context.Context, id string, opts Connect
 	})
 	if err := ws.Connect(ctx); err != nil {
 		ws.Close()
-		if opts.RemoteHTTPClient != nil {
+		if opts.RemoteHTTPClient != nil && orcad.DetectTailscaleIPv4() == "" {
 			return nil, errors.New("Could not connect to the saved Orca server through embedded Tailscale; check the node's status, tailnet access, and pairing")
 		}
 		return nil, errors.New("Could not authenticate to the saved Orca server")

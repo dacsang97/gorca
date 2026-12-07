@@ -481,13 +481,21 @@ func (r *DeviceRegistry) saveLocked() error {
 	return nil
 }
 
-// HasActiveNetworkDevices reports whether any paired device uses the OS network listener.
+// HasActiveNetworkDevices reports whether any paired device or unexpired offer uses the OS network listener.
 func (r *DeviceRegistry) HasActiveNetworkDevices() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.reloadIfChangedLocked()
+	nowMS := time.Now().UnixMilli()
+	embeddedEnabled := orcad.TailnetEnabled(r.root)
 	for _, d := range r.devices {
-		if !d.Ephemeral && d.LastSeenAt > 0 && d.PairingReach == "network" && !d.EmbeddedTailnet {
+		if d.Ephemeral || d.PairingReach != "network" {
+			continue
+		}
+		if d.EmbeddedTailnet && embeddedEnabled {
+			continue
+		}
+		if d.LastSeenAt > 0 || (d.OfferExpiresAt != nil && *d.OfferExpiresAt > nowMS) {
 			return true
 		}
 	}

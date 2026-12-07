@@ -157,6 +157,17 @@ func main() {
 		}
 		os.Exit(orcad.ExitCodeConfiguration)
 	}
+	var explicitBind, explicitAllowPublic, explicitRefusePublic bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "bind":
+			explicitBind = true
+		case "allow-public":
+			explicitAllowPublic = true
+		case "refuse-public":
+			explicitRefusePublic = true
+		}
+	})
 	if *port < 0 || *port > 65535 {
 		fmt.Fprintln(os.Stderr, "orcad: --port expects an integer 0-65535")
 		os.Exit(orcad.ExitCodeConfiguration)
@@ -217,7 +228,7 @@ func main() {
 		if *cancelManagedStop {
 			_ = os.Remove(stopPath)
 		} else {
-			_ = orcad.WritePrivateFileAtomic(stopPath, []byte("stop\n"))
+			_ = orcad.CompleteManagedStop(context.Background(), *profileDir, 5*time.Second)
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true})
 		return
@@ -357,8 +368,16 @@ func main() {
 		if *webClientRoot == "" {
 			*webClientRoot = helpers.WebRoot
 		}
-		*bindHost, *refusePublic = orcad.ResolveBindTarget(orcad.BindModeAuto, "", nil)
-		*allowPublic = false
+		// Match Supervisor.startGoCompanion: leave *bindHost unpinned when --bind was not explicitly
+		// supplied so DynamicListener.WidenToNetwork() + SourceAdmissionGuard serve loopback, Tailscale,
+		// and LAN routes without pinning exclusively to a single interface IP.
+		if !explicitBind {
+			*bindHost = ""
+		}
+		if !explicitAllowPublic && !explicitRefusePublic {
+			*refusePublic = true
+			*allowPublic = false
+		}
 	}
 
 	orcadserver.ScrubInheritedOrcaEnv()

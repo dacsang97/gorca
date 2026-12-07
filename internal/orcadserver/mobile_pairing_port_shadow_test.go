@@ -323,3 +323,112 @@ func orcarpcDecodeDevicesFileForTest(root string) ([]map[string]any, error) {
 	}
 	return out, json.Unmarshal(raw, &out)
 }
+
+func TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	localIP := firstNonLoopbackLocalIPv4()
+	if localIP != "" {
+		// Find a distinct local IPv4 (or synthetic private IPv4 if only one interface is up) to verify
+		// pinned-bind mismatch is never misreported as "answered by another process".
+		otherLocalIP := ""
+		if ifaces, err := net.Interfaces(); err == nil {
+			for _, iface := range ifaces {
+				if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+					continue
+				}
+				addrs, _ := iface.Addrs()
+				for _, a := range addrs {
+					if ipNet, ok := a.(*net.IPNet); ok && ipNet != nil && ipNet.IP != nil {
+						if v4 := ipNet.IP.To4(); v4 != nil && !v4.IsLoopback() && !v4.IsUnspecified() && v4.String() != localIP {
+							otherLocalIP = v4.String()
+							break
+						}
+					}
+				}
+				if otherLocalIP != "" {
+					break
+				}
+			}
+		}
+
+		fakeHome := makeShortTestDir(t, "gp-pin-home-")
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("APPDATA", fakeHome)
+		srvRoot := filepath.Join(fakeHome, "pinned-srv")
+		runCtx, stopSrv := context.WithCancel(ctx)
+		doneCh := make(chan error, 1)
+		go func() {
+			doneCh <- RunWithOptions(runCtx, srvRoot, "", "", "", nil, RunOptions{
+				AllowDeferredImport: true,
+				InitEmptyDevProfile: true,
+				PinnedBind:          localIP,
+				RefusePublic:        true,
+			})
+		}()
+
+		var meta *orcad.RuntimeMetadata
+		for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+			if m, err := orcad.ReadRuntimeMetadata(srvRoot); err == nil && m.RuntimeID != "" {
+				meta = m
+				break
+			}
+		}
+		if meta == nil {
+			stopSrv()
+			t.Fatal("timed out waiting for pinned runtime metadata")
+		}
+		lc, err := orcarpc.NewLocalClientFromMetadata(meta)
+		if err != nil {
+			stopSrv()
+			t.Fatal(err)
+		}
+
+		// Requesting the pinned interface itself succeeds cleanly.
+		okOffer, err := lc.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+			Scope:   "mobile",
+			Address: localIP,
+		})
+		if err != nil || !okOffer.Available {
+			stopSrv()
+			t.Fatalf("expected offer on pinned interface %s to succeed, got %+v err=%v", localIP, okOffer, err)
+		}
+
+		if otherLocalIP != "" {
+			mismatchOffer, mErr := lc.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+				Scope:   "mobile",
+				Address: otherLocalIP,
+			})
+			if mErr != nil {
+				stopSrv()
+				t.Fatalf("CreatePairingOffer on %s failed: %v", otherLocalIP, mErr)
+			}
+			if mismatchOffer.Available || mismatchOffer.Reason != "pinned_bind_mismatch" {
+				stopSrv()
+				t.Fatalf("expected pinned_bind_mismatch when pinned to %s and requesting %s, got %+v", localIP, otherLocalIP, mismatchOffer)
+			}
+		}
+		_ = lc.Close()
+
+		// Deleting srvRoot out from under a running orcad MUST cause it to exit on its own without
+		// resurrecting srvRoot or holding its port forever!
+		if err := os.RemoveAll(srvRoot); err != nil {
+			stopSrv()
+			t.Fatal(err)
+		}
+		select {
+		case runErr := <-doneCh:
+			stopSrv()
+			if runErr != nil {
+				t.Fatalf("expected clean self-stop when profile root removed, got %v", runErr)
+			}
+		case <-time.After(5 * time.Second):
+			stopSrv()
+			t.Fatal("orcad stayed alive after its profile root and orcad.lock were deleted")
+		}
+		if _, statErr := os.Stat(srvRoot); !os.IsNotExist(statErr) {
+			t.Fatalf("deleted profile root %s was resurrected by background ticker", srvRoot)
+		}
+	}
+}

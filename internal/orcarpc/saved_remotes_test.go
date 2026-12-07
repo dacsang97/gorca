@@ -7,6 +7,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -129,5 +132,82 @@ func TestRemoveSavedRemotePreservesOtherRecords(t *testing.T) {
 	}
 	if err := orcarpc.RemoveSavedRemote(root, "studio"); err == nil {
 		t.Fatal("removing an unknown ID reported success")
+	}
+}
+
+func TestSavedRemoteAllowsDirectServerWithSidecarPairingRevisionFloor(t *testing.T) {
+	root := t.TempDir()
+	pub := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	registry := `{"version":1,"environments":[{"id":"tailnet-peer","name":"Studio Mac","createdAt":1000,"pairingRevision":1000,"preferredEndpointId":"ep-ts","pairedDeviceId":"dev-1","endpoints":[{"id":"ep-ts","kind":"websocket","endpoint":"ws://100.99.209.25:6768","deviceToken":"tok-123","publicKeyB64":"` + pub + `"}]}]}`
+	sidecar := `{"version":1,"entries":{"tailnet-peer":{"binding":{"createdAt":1000,"pairingRevision":1000,"preferredEndpointId":"ep-ts"},"pairingRevisionFloor":2000,"runtimeId":"rt-prev"}}}`
+	for name, value := range map[string]string{"orca-environments.json": registry, "orca-environment-sidecar.json": sidecar} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog, err := orcarpc.ReadSavedRemoteCatalog(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := catalog.Summaries()
+	if len(rows) != 1 || rows[0].Unavailable != "" {
+		t.Fatalf("expected direct Tailscale server with sidecar pairingRevisionFloor to remain available, got %+v", rows)
+	}
+	resolved, err := catalog.Resolve("tailnet-peer")
+	if err != nil || resolved.URL != "ws://100.99.209.25:6768" {
+		t.Fatalf("unexpected resolved server: %+v, err=%v", resolved, err)
+	}
+}
+
+func TestDialTailnetWithHostFallbackReachesHostServer(t *testing.T) {
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const token = "host-tailscale-token"
+	server := httptest.NewServer(paired.New(key, func(value string) bool { return value == token }, func(_ context.Context, request []byte) ([]byte, error) {
+		var req orcarpc.Request
+		if err := json.Unmarshal(request, &req); err != nil {
+			return nil, err
+		}
+		res := orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"runtimeId":"host-ts-rt","pairedDeviceId":"dev-host-ts"}`)}
+		return json.Marshal(res)
+	}))
+	defer server.Close()
+	targetAddr := strings.TrimPrefix(server.URL, "http://")
+
+	embeddedAttempts := 0
+	httpClient := &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return orcarpc.DialTailnetWithHostFallback(ctx, network, targetAddr, true, true, func(context.Context, string) (net.Conn, error) {
+					embeddedAttempts++
+					return nil, errors.New("embedded Tailscale is not connected")
+				})
+			},
+		},
+	}
+
+	root := t.TempDir()
+	pub := base64.StdEncoding.EncodeToString(key.PublicKey().Bytes())
+	record := `{"version":1,"environments":[{"id":"host-ts","name":"Host Tailnet","createdAt":1,"pairingRevision":1,"preferredEndpointId":"main","pairedDeviceId":"dev-host-ts","endpoints":[{"id":"main","kind":"websocket","endpoint":"ws://100.99.209.25:6768","deviceToken":"` + token + `","publicKeyB64":"` + pub + `"}]}]}`
+	if err := os.WriteFile(filepath.Join(root, "orca-environments.json"), []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := orcarpc.ReadSavedRemoteCatalog(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cl, err := catalog.Connect(ctx, "host-ts", orcarpc.ConnectOptions{RemoteHTTPClient: httpClient})
+	if err != nil {
+		t.Fatalf("expected fallback to host network to succeed when embedded Tailscale is disconnected: %v", err)
+	}
+	defer cl.Close()
+	if embeddedAttempts == 0 || cl.RuntimeID != "host-ts-rt" {
+		t.Fatalf("unexpected fallback connection state: attempts=%d runtimeID=%q", embeddedAttempts, cl.RuntimeID)
 	}
 }

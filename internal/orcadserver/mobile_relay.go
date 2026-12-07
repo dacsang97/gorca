@@ -403,8 +403,15 @@ func (s *runtimeServer) remoteHTTPClient(endpoint string) *http.Client {
 		Transport: &http.Transport{
 			DisableKeepAlives:   true,
 			TLSHandshakeTimeout: 10 * time.Second,
-			DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
-				return s.tailnet.dial(ctx, address)
+			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+				return orcarpc.DialTailnetWithHostFallback(
+					ctx,
+					network,
+					address,
+					orcad.TailnetEnabled(s.root),
+					detectHostTailscaleIPv4() != "",
+					s.tailnet.dial,
+				)
 			},
 		},
 	}

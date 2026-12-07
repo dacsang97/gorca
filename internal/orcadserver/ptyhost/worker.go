@@ -68,7 +68,9 @@ type daemonWorker struct {
 	bridge    *Bridge
 	cleanupLn func()
 
-	nextPtyID atomic.Uint32
+	nextPtyID    atomic.Uint32
+	activeConns  atomic.Int32
+	lastActiveMS atomic.Int64
 
 	mu               sync.Mutex
 	sessionsByHandle map[string]*workerSession
@@ -170,6 +172,7 @@ func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
 		streams:          make(map[*streamSubscriber]struct{}),
 		stopCh:           make(chan struct{}),
 	}
+	w.lastActiveMS.Store(time.Now().UnixMilli())
 
 	bridge, _, err := StartBridge(ctx, ptyBinary, absDir, w.onPtyData, w.onPtyEvent)
 	if err != nil {
@@ -189,6 +192,7 @@ func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
 		}
 		_ = ln.Close()
 	}()
+	go w.runLifecycleJanitor()
 
 	for {
 		conn, acceptErr := ln.Accept()
@@ -211,6 +215,87 @@ func (w *daemonWorker) isRetiring() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.retiring
+}
+
+const workerUnattachedIdleTTL = 15 * time.Second
+
+func (w *daemonWorker) hasLiveSessionsOrTombstones() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, s := range w.sessionsByHandle {
+		if s == nil {
+			continue
+		}
+		s.mu.Lock()
+		alive := s.alive
+		s.mu.Unlock()
+		if alive {
+			return true
+		}
+	}
+	if len(w.exitedSnaps) > 0 {
+		w.pruneExitedSnapsLocked(time.Now())
+		if len(w.exitedSnaps) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *daemonWorker) pidRecordOwnedOrPresent() (present bool, owned bool) {
+	raw, err := os.ReadFile(w.pidPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, false
+		}
+		return true, true
+	}
+	var rec Identity
+	if json.Unmarshal(raw, &rec) != nil {
+		return true, true
+	}
+	return true, rec.LaunchNonce == "" || rec.LaunchNonce == w.identity.LaunchNonce
+}
+
+// runLifecycleJanitor prevents orphaned detached `--pty-daemon-worker` and `orca-terminal-host`
+// processes from lingering forever when `orcad` exits abnormally or a profile directory is deleted,
+// while keeping any worker that owns live PTY sessions alive across `orcad` restarts.
+func (w *daemonWorker) runLifecycleJanitor() {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-w.stopCh:
+			return
+		case <-ticker.C:
+			if w.activeConns.Load() > 0 {
+				w.lastActiveMS.Store(time.Now().UnixMilli())
+				continue
+			}
+			// If our stateDir itself was removed from disk while no client is attached, no future
+			// orcad can ever dial our endpoint again; shut down cleanly to prevent zombie helpers.
+			if _, err := os.Stat(w.stateDir); errors.Is(err, os.ErrNotExist) {
+				w.shutdown()
+				return
+			}
+			if w.hasLiveSessionsOrTombstones() {
+				w.lastActiveMS.Store(time.Now().UnixMilli())
+				continue
+			}
+			pidPresent, pidOwned := w.pidRecordOwnedOrPresent()
+			if !pidPresent || !pidOwned {
+				w.shutdown()
+				return
+			}
+			if time.Duration(time.Now().UnixMilli()-w.lastActiveMS.Load())*time.Millisecond >= workerUnattachedIdleTTL {
+				w.mu.Lock()
+				w.retiring = true
+				w.mu.Unlock()
+				w.shutdown()
+				return
+			}
+		}
+	}
 }
 
 func (w *daemonWorker) shutdown() {
@@ -468,6 +553,12 @@ func (w *daemonWorker) serveConn(ctx context.Context, conn net.Conn) {
 		_ = json.NewEncoder(conn).Encode(map[string]any{"type": "hello", "ok": false, "error": "Unauthorized"})
 		return
 	}
+	w.activeConns.Add(1)
+	w.lastActiveMS.Store(time.Now().UnixMilli())
+	defer func() {
+		w.activeConns.Add(-1)
+		w.lastActiveMS.Store(time.Now().UnixMilli())
+	}()
 
 	acceptedFraming := ""
 	if hello.Role == "stream" && (hello.StreamFraming == binaryFraming || hello.StreamFraming == binaryFramingV2) {

@@ -245,7 +245,8 @@ func (s *Supervisor) OrcadBinary() string {
 	return s.opts.GoCompanion
 }
 
-// ShutdownRuntime requests an explicit managed stop of the profile's Go `orcad` daemon (preserving detached Rust PTYs).
+// ShutdownRuntime requests an explicit managed stop of the profile's Go `orcad` daemon (preserving detached live PTYs)
+// and waits for the incumbent `orcad` process to exit before returning.
 func (s *Supervisor) ShutdownRuntime(ctx context.Context) error {
 	s.mu.Lock()
 	info := s.info
@@ -270,10 +271,13 @@ func (s *Supervisor) ShutdownRuntime(ctx context.Context) error {
 		defer cancel()
 		cmd := exec.CommandContext(stopCtx, orcadBin, "-data-dir", dir, "--complete-managed-stop")
 		HideConsoleWindow(cmd)
-		_ = cmd.Run()
-		return nil
+		if err := cmd.Run(); err == nil {
+			if holderPID, _ := findLiveOrcadHolder(dir); holderPID <= 0 {
+				return nil
+			}
+		}
 	}
-	return os.WriteFile(StopRequestPath(dir), []byte("stop\n"), 0o600)
+	return CompleteManagedStop(ctx, dir, defaultStopTimeout)
 }
 
 // Info returns the current RuntimeInfo snapshot, or nil if not started.

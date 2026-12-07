@@ -67,6 +67,52 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 		}
 		return preview, nil
 
+	case "profile.quitSourceOrca":
+		c.state.importMu.Lock()
+		defer c.state.importMu.Unlock()
+
+		var p struct {
+			SourceRoot     string `json:"sourceRoot"`
+			CloseTerminals bool   `json:"closeTerminals"`
+		}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid quitSourceOrca arguments")
+		}
+		src := strings.TrimSpace(p.SourceRoot)
+		if src == "" {
+			c.state.mu.RLock()
+			src = c.state.defaultSource
+			c.state.mu.RUnlock()
+		}
+		if src == "" {
+			roots, ambiguous, err := profile.DiscoverOrcaRoots("")
+			if err != nil {
+				return nil, rpcError("runtime_error", err.Error())
+			}
+			if ambiguous {
+				return nil, rpcError("ambiguous_source_root", profile.ErrAmbiguousSourceRoot.Error())
+			}
+			if len(roots) == 0 {
+				return nil, rpcError("not_found", "No installed Orca profile directory found")
+			}
+			src = roots[0].Path
+		}
+		if pathsOverlap(c.state.candidateRoot, src) || pathsOverlap(src, c.state.candidateRoot) {
+			return nil, rpcError("invalid_argument", "Candidate profile must not overlap source Orca root")
+		}
+		res, err := profile.QuitSourceOrca(ctx, src, p.CloseTerminals)
+		if err != nil {
+			var blockerErr *profile.BlockerError
+			if errors.As(err, &blockerErr) {
+				return nil, rpcError("source_orca_busy", blockerErr.Error())
+			}
+			if errors.Is(err, profile.ErrSourcePtyBusy) {
+				return nil, rpcError("source_terminals_busy", err.Error())
+			}
+			return nil, rpcError("runtime_error", err.Error())
+		}
+		return res, nil
+
 	case "profile.runImport":
 		c.state.importMu.Lock()
 		defer c.state.importMu.Unlock()

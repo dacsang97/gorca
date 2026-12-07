@@ -732,6 +732,9 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		if p.EmbeddedTailnetOnly && reach != "network" {
 			return nil, rpcError("invalid_argument", "Embedded Tailscale requires network reach")
 		}
+		if p.RequireTailnet && reach != "network" {
+			return nil, rpcError("invalid_argument", "Tailscale pairing requires network reach")
+		}
 		var desc *orcarpc.HostDescriptor
 		pubB64 := ""
 		if ident := s.currentIdentity(); ident != nil {
@@ -740,15 +743,34 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 			pubB64 = ident.PublicKeyB64
 		}
 
+		explicitAddr := firstNonempty(p.Address, s.pairingAddress)
 		var tailnetEndpoint string
-		if reach == "network" && (p.EmbeddedTailnetOnly || firstNonempty(p.Address, s.pairingAddress) == "") {
-			if ts := s.tailnet.status(ctx); ts.Enabled || p.EmbeddedTailnetOnly {
-				tailnetEndpoint = ts.Endpoint
+		var tailnetStatus orcarpc.TailnetStatus
+		if reach == "network" && (p.EmbeddedTailnetOnly || p.RequireTailnet || explicitAddr == "") {
+			tailnetStatus = s.tailnet.status(ctx)
+			switch {
+			case p.EmbeddedTailnetOnly:
+				tailnetEndpoint = tailnetStatus.Endpoint
 				if tailnetEndpoint == "" {
 					return orcarpc.CreatePairingOfferResult{
 						Scope: scope, Reason: "tailnet_not_ready",
 						Guidance: "Connect Embedded Tailscale in Settings → Runtime, then retry pairing.",
 					}, nil
+				}
+			case p.RequireTailnet:
+				if tailnetStatus.Enabled && tailnetStatus.Endpoint != "" {
+					tailnetEndpoint = tailnetStatus.Endpoint
+				} else if hostTS := detectHostTailscaleIPv4(); hostTS != "" {
+					explicitAddr = hostTS
+				} else {
+					return orcarpc.CreatePairingOfferResult{
+						Scope: scope, Reason: "tailnet_not_ready",
+						Guidance: "Connect Tailscale on this computer, or enable Embedded Tailscale in Settings → Runtime, then retry pairing.",
+					}, nil
+				}
+			default:
+				if tailnetStatus.Enabled && tailnetStatus.Endpoint != "" {
+					tailnetEndpoint = tailnetStatus.Endpoint
 				}
 			}
 		}
@@ -773,7 +795,12 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 				if s.dynListener != nil {
 					bindHost = s.dynListener.BindHost()
 				}
-				advHost = paired.CandidateAdvertisedHost(firstNonempty(p.Address, s.pairingAddress), bindHost)
+				if bindHost != "" && (strings.EqualFold(bindHost, "localhost") || net.ParseIP(bindHost).IsLoopback()) &&
+					(explicitAddr == "" || (paired.IsLocalInterfaceIP(explicitAddr) && !net.ParseIP(explicitAddr).IsLoopback())) {
+					advHost = bindHost
+				} else {
+					advHost = paired.CandidateAdvertisedHostWithTailscale(explicitAddr, bindHost, detectHostTailscaleIPv4)
+				}
 			} else if s.dynListener != nil {
 				if bh := s.dynListener.BindHost(); bh != "" && bh != "0.0.0.0" && bh != "::" {
 					advHost = bh
@@ -786,21 +813,65 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		if tailnetEndpoint != "" {
 			offerEndpoint, advHost = tailnetEndpoint, ""
 		}
-		if scope == "mobile" && reach == "network" &&
-			(strings.EqualFold(advHost, "localhost") || net.ParseIP(advHost).IsLoopback()) {
-			return orcarpc.CreatePairingOfferResult{
-				Scope:    scope,
-				Reason:   "loopback_only",
-				Guidance: "Your phone cannot reach a loopback address. Connect both devices to Tailscale and restart orcad.",
-			}, nil
+		if reach == "network" && tailnetEndpoint == "" && s.dynListener != nil && advHost != "" {
+			bh := strings.TrimSpace(s.dynListener.BindHost())
+			bhIP := net.ParseIP(bh)
+			advIP := net.ParseIP(advHost)
+			if bh != "" && bh != "0.0.0.0" && bh != "::" && bhIP != nil && !bhIP.IsLoopback() && advIP != nil && !bhIP.Equal(advIP) {
+				return orcarpc.CreatePairingOfferResult{
+					Available: false,
+					Scope:     scope,
+					Reason:    "pinned_bind_mismatch",
+					Guidance:  fmt.Sprintf("Runtime WebSocket listener is pinned to %s and cannot accept connections on %s. Restart orcad without --bind %s, or switch Network route.", bh, advHost, bh),
+				}, nil
+			}
+		}
+		isLoopbackAdv := tailnetEndpoint == "" && (strings.EqualFold(advHost, "localhost") || net.ParseIP(advHost).IsLoopback())
+		if reach == "network" && isLoopbackAdv {
+			if scope == "mobile" {
+				if tailnetStatus.Enabled && tailnetStatus.Endpoint == "" && s.opts.PinnedBind == "" {
+					return orcarpc.CreatePairingOfferResult{
+						Scope:    scope,
+						Reason:   "tailnet_not_ready",
+						Guidance: "Connect Tailscale on this computer, or finish signing in to Embedded Tailscale in Settings → Runtime, then retry pairing.",
+					}, nil
+				}
+				return orcarpc.CreatePairingOfferResult{
+					Scope:    scope,
+					Reason:   "loopback_only",
+					Guidance: "Your phone cannot reach a loopback address. Connect both devices to Tailscale and restart orcad.",
+				}, nil
+			}
+			if p.RequireTailnet || (explicitAddr != "" && paired.IsLocalInterfaceIP(explicitAddr) && !net.ParseIP(explicitAddr).IsLoopback()) {
+				return orcarpc.CreatePairingOfferResult{
+					Scope:    scope,
+					Reason:   "loopback_only",
+					Guidance: "Host Network Bind Policy is set to Loopback (127.0.0.1). Switch it to Automatic in Settings → Runtime, then retry pairing.",
+				}, nil
+			}
+			if explicitAddr == "" && tailnetStatus.Enabled && tailnetStatus.Endpoint == "" && s.opts.PinnedBind == "" {
+				return orcarpc.CreatePairingOfferResult{
+					Scope:    scope,
+					Reason:   "tailnet_not_ready",
+					Guidance: "Connect Tailscale on this computer, or finish signing in to Embedded Tailscale in Settings → Runtime, then retry pairing.",
+				}, nil
+			}
 		}
 		if reach == "network" && pubB64 != "" && paired.IsLocalInterfaceIP(advHost) {
 			for attempt := 0; attempt < 3; attempt++ {
-				shadowed, shadowDetail := verifyLocalEndpointMatchesIdentity(ctx, offerEndpoint, pubB64)
-				if !shadowed {
+				probeStatus, shadowDetail := verifyLocalEndpointMatchesIdentity(ctx, offerEndpoint, pubB64)
+				if probeStatus == endpointProbeOK {
 					break
 				}
 				if s.dynListener == nil || s.opts.PinnedPort > 0 || s.opts.PinnedBind != "" {
+					if probeStatus == endpointProbeRefused {
+						return orcarpc.CreatePairingOfferResult{
+							Available: false,
+							Scope:     scope,
+							Reason:    "interface_unreachable",
+							Guidance:  fmt.Sprintf("Endpoint %s could not be reached on this network interface (%s). Check your firewall or bind address settings, or switch Network route.", offerEndpoint, shadowDetail),
+						}, nil
+					}
 					return orcarpc.CreatePairingOfferResult{
 						Available: false,
 						Scope:     scope,
@@ -1143,7 +1214,15 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 	return nil, nil, false
 }
 
-func verifyLocalEndpointMatchesIdentity(parent context.Context, endpoint, expectedPubB64 string) (shadowed bool, detail string) {
+type endpointProbeResult int
+
+const (
+	endpointProbeOK endpointProbeResult = iota
+	endpointProbeRefused
+	endpointProbeShadowed
+)
+
+func verifyLocalEndpointMatchesIdentity(parent context.Context, endpoint, expectedPubB64 string) (status endpointProbeResult, detail string) {
 	pctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
 	defer cancel()
 
@@ -1151,45 +1230,48 @@ func verifyLocalEndpointMatchesIdentity(parent context.Context, endpoint, expect
 	if err != nil {
 		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 			// Sandbox / local firewall blocked outgoing self-probe; do not misclassify as port shadowing.
-			return false, ""
+			return endpointProbeOK, ""
 		}
 		if errors.Is(err, syscall.ECONNREFUSED) {
-			return true, "connection refused on advertised interface"
+			return endpointProbeRefused, "connection refused on advertised interface"
 		}
 		low := strings.ToLower(err.Error())
 		if strings.Contains(low, "operation not permitted") {
-			return false, ""
+			return endpointProbeOK, ""
 		}
-		if strings.Contains(low, "status") || strings.Contains(low, "upgrade") || strings.Contains(low, "refused") {
-			return true, err.Error()
+		if strings.Contains(low, "refused") {
+			return endpointProbeRefused, err.Error()
 		}
-		return false, ""
+		if strings.Contains(low, "status") || strings.Contains(low, "upgrade") {
+			return endpointProbeShadowed, err.Error()
+		}
+		return endpointProbeOK, ""
 	}
 	defer conn.CloseNow()
 
 	_, hello, err := orcarpc.NewLegacyClientE2EEV2Session("direct", "")
 	if err != nil {
-		return false, ""
+		return endpointProbeOK, ""
 	}
 	helloBytes, err := json.Marshal(hello)
 	if err != nil {
-		return false, ""
+		return endpointProbeOK, ""
 	}
 	if err := conn.Write(pctx, websocket.MessageText, helloBytes); err != nil {
-		return true, "handshake write failed"
+		return endpointProbeShadowed, "handshake write failed"
 	}
 	msgType, rawReady, err := conn.Read(pctx)
 	if err != nil || msgType != websocket.MessageText {
-		return true, "non-E2EE responder on port"
+		return endpointProbeShadowed, "non-E2EE responder on port"
 	}
 	var ready orcarpc.E2EEV2Ready
 	if json.Unmarshal(rawReady, &ready) != nil || ready.Type != "e2ee_ready" {
-		return true, "unexpected handshake response"
+		return endpointProbeShadowed, "unexpected handshake response"
 	}
 	if ready.DesktopPublicKeyB64 != expectedPubB64 {
-		return true, "mismatched E2EE host public key"
+		return endpointProbeShadowed, "mismatched E2EE host public key"
 	}
-	return false, ""
+	return endpointProbeOK, ""
 }
 
 func (s *runtimeServer) directEndpoints(ctx context.Context) []string {
@@ -1226,7 +1308,7 @@ func (s *runtimeServer) directEndpoints(ctx context.Context) []string {
 	if s.pairingAddress != "" {
 		add(s.pairingAddress)
 	}
-	if ts := orcad.DetectTailscaleIPv4(); ts != "" {
+	if ts := detectHostTailscaleIPv4(); ts != "" {
 		add(ts)
 	}
 	if ifaces, err := net.Interfaces(); err == nil {
@@ -1237,7 +1319,7 @@ func (s *runtimeServer) directEndpoints(ctx context.Context) []string {
 			addrs, _ := iface.Addrs()
 			for _, a := range addrs {
 				if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP != nil {
-					if v4 := ipNet.IP.To4(); v4 != nil && paired.ClassifyPeerIP(v4, nil) == "private" {
+					if v4 := ipNet.IP.To4(); v4 != nil && v4.IsPrivate() {
 						add(v4.String())
 					}
 				}
