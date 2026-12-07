@@ -56,6 +56,33 @@ type BlockerError struct {
 	Blockers []orcad.LiveBlocker
 }
 
+// tryAutoRetireDetachedSourceOrcad retires a leftover detached background `orcad` daemon on sourceReal
+// when no separate Orca Desktop participant holds sourceReal (i.e. every live blocker belongs to the
+// same detached `orcad` PID left running after the user already closed Orca Desktop).
+func tryAutoRetireDetachedSourceOrcad(ctx context.Context, sourceReal string) {
+	blockers := orcad.InspectLiveProfileBlockers(sourceReal)
+	if len(blockers) == 0 {
+		return
+	}
+	orcadPID := 0
+	for _, b := range blockers {
+		if b.Role == "orcad" && b.PID > 0 {
+			orcadPID = b.PID
+			break
+		}
+	}
+	if orcadPID <= 0 {
+		return
+	}
+	for _, b := range blockers {
+		if b.PID != orcadPID {
+			// Another distinct process (e.g. Electron main window) is also active; wait for user confirmation.
+			return
+		}
+	}
+	_, _ = orcad.RetireDetachedOrcadIfPresent(ctx, sourceReal)
+}
+
 func (e *BlockerError) Error() string {
 	pids := make([]string, 0, len(e.Blockers))
 	for _, b := range e.Blockers {
@@ -195,6 +222,9 @@ func ImportFromOrcaSource(ctx context.Context, opts ImportOptions) (*MigrationCo
 		}
 	}
 	if opts.RequireExclusiveFence {
+		if opts.ConfirmCutover {
+			tryAutoRetireDetachedSourceOrcad(ctx, sourceReal)
+		}
 		if blockers := orcad.InspectLiveProfileBlockers(sourceReal); len(blockers) > 0 {
 			return nil, &BlockerError{Blockers: blockers}
 		}

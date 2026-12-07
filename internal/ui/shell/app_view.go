@@ -506,10 +506,14 @@ func (a *App) View(c *ui.Context) {
 		enableLAN = func() { go a.restartOrcadBindMode(orcad.BindModeLAN) }
 	}
 	pairingCtx := a.pairingWatchCtx
+	pairingReach := a.Pairing.Reach
 	pairing.RenderModal(c, a.Pairing, pairing.Callbacks{
 		Palette: pal,
 		OnRequestOffer: func(relay, rotate bool) {
-			go a.requestMobilePairingOffer(pairingCtx, relay, rotate)
+			go a.requestMobilePairingOfferWithReach(pairingCtx, pairingReach, relay, rotate)
+		},
+		OnChangeReach: func(reach string) {
+			go a.requestMobilePairingOfferWithReach(pairingCtx, reach, true, false)
 		},
 		OnRefreshDevices: func() {
 			go a.refreshPairedDevices(pairingCtx)
@@ -2661,11 +2665,22 @@ func (a *App) openPairing() {
 	a.pairingWatchCancel = cancel
 	a.Pairing.Open = true
 	a.Pairing.Loading = true
-	go a.requestMobilePairingOffer(ctx, true, false)
+	a.Pairing.Copied = false
+	reach := a.Pairing.Reach
+	go a.requestMobilePairingOfferWithReach(ctx, reach, true, false)
 	go func() {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		for ctx.Err() == nil {
+			hostTS := orcad.DetectTailscaleIPv4()
+			hostLAN := orcad.DetectPrivateLANIPv4()
+			a.postUI(func() {
+				if ctx.Err() != nil {
+					return
+				}
+				a.Pairing.HostTailscaleIP = hostTS
+				a.Pairing.HostLANIP = hostLAN
+			})
 			a.refreshPairedDevices(ctx)
 			select {
 			case <-ctx.Done():
@@ -2701,17 +2716,44 @@ func (a *App) withPairingOwner(ctx context.Context, fn func(*orcarpc.LocalClient
 	return fn(owner)
 }
 
-func (a *App) requestMobilePairingOffer(ctx context.Context, relay, rotate bool) {
+func (a *App) requestMobilePairingOfferWithReach(ctx context.Context, reach string, relay, rotate bool) {
+	if ctx == nil {
+		return
+	}
 	var offer *orcarpc.CreatePairingOfferResult
-	err := a.withPairingOwner(ctx, func(owner *orcarpc.LocalClient) error {
-		var err error
-		offer, err = owner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
-			Scope: "mobile", Relay: &relay, Rotate: &rotate,
+	var err error
+	if reach == "lan" {
+		lanIP := orcad.DetectPrivateLANIPv4()
+		if lanIP == "" {
+			offer = &orcarpc.CreatePairingOfferResult{
+				Available: false,
+				Scope:     "mobile",
+				Reason:    "lan_unavailable",
+				Guidance:  "Connect this computer to Wi-Fi or Ethernet, or switch the network route above to Tailscale.",
+			}
+		} else {
+			err = a.withPairingOwner(ctx, func(owner *orcarpc.LocalClient) error {
+				var cErr error
+				offer, cErr = owner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+					Scope: "mobile", Address: lanIP, Relay: &relay, Rotate: &rotate,
+				})
+				return cErr
+			})
+		}
+	} else {
+		err = a.withPairingOwner(ctx, func(owner *orcarpc.LocalClient) error {
+			var cErr error
+			offer, cErr = owner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+				Scope:          "mobile",
+				RequireTailnet: reach == "tailnet",
+				Relay:          &relay,
+				Rotate:         &rotate,
+			})
+			return cErr
 		})
-		return err
-	})
+	}
 	a.postUI(func() {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || a.Pairing.Reach != reach {
 			return
 		}
 		if err != nil {

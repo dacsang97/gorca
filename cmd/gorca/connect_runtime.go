@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"net"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -22,24 +21,8 @@ func resolveRemoteCatalogRoot(goProfile string) (string, error) {
 }
 
 func localLANAddress() (string, error) {
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		return "", err
-	}
-	for _, iface := range interfaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addresses, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, addr := range addresses {
-			ip, _, err := net.ParseCIDR(addr.String())
-			if err == nil && ip.To4() != nil && ip.IsPrivate() {
-				return ip.String(), nil
-			}
-		}
+	if ip := orcad.DetectPrivateLANIPv4(); ip != "" {
+		return ip, nil
 	}
 	return "", errors.New("no private LAN address available")
 }

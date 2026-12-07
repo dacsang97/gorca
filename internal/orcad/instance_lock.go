@@ -323,6 +323,80 @@ func (l *InstanceLock) Close() error {
 	return removeLockIfOwned(l.lockPath, l.nonce)
 }
 
+// StillOwned reports whether this InstanceLock's profile root and orcad.lock still exist on disk
+// with this instance's nonce. When a profile directory is deleted or superseded, StillOwned returns
+// false so the daemon exits cleanly instead of recreating files in a removed directory.
+func (l *InstanceLock) StillOwned() bool {
+	if l == nil || l.lockPath == "" || l.nonce == "" {
+		return false
+	}
+	raw, err := os.ReadFile(l.lockPath)
+	if err != nil {
+		return false
+	}
+	var cur OrcadLockRecord
+	if json.Unmarshal(raw, &cur) != nil {
+		return false
+	}
+	return cur.Nonce == l.nonce
+}
+
+// CompleteManagedStop writes the graceful stop marker for root and, if a live orcad process currently
+// holds root, waits up to timeout for that verified process incarnation to exit (escalating to
+// signalTerminate on timeout so callers never race a still-running holder).
+func CompleteManagedStop(ctx context.Context, root string, timeout time.Duration) error {
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	holderPID, holderStartMS := findLiveOrcadHolder(root)
+	stopPath := StopRequestPath(root)
+	if err := WritePrivateFileAtomic(stopPath, []byte("stop\n")); err != nil {
+		return err
+	}
+	if holderPID <= 0 || holderPID == os.Getpid() {
+		return nil
+	}
+	isStillHolder := func() bool {
+		if holderStartMS > 0 {
+			return IsSameLiveProcess(holderPID, holderStartMS)
+		}
+		alive, _ := ProbeProcessAlive(holderPID)
+		return alive
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(40 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if !isStillHolder() {
+			_ = os.Remove(stopPath)
+			return nil
+		}
+		select {
+		case <-waitCtx.Done():
+			if holderStartMS > 0 && IsSameLiveProcess(holderPID, holderStartMS) {
+				if proc, err := os.FindProcess(holderPID); err == nil {
+					_ = signalTerminate(proc)
+					deadline := time.Now().Add(1500 * time.Millisecond)
+					for time.Now().Before(deadline) {
+						if !IsSameLiveProcess(holderPID, holderStartMS) {
+							_ = os.Remove(stopPath)
+							return nil
+						}
+						time.Sleep(40 * time.Millisecond)
+					}
+				}
+			}
+			return fmt.Errorf("timed out stopping orcad (pid %d) on %s", holderPID, root)
+		case <-ticker.C:
+		}
+	}
+}
+
 func removeLockIfOwned(lockPath, nonce string) error {
 	raw, err := os.ReadFile(lockPath)
 	if err != nil {

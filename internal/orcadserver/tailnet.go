@@ -29,6 +29,8 @@ import (
 	"tailscale.com/tsnet"
 )
 
+var detectHostTailscaleIPv4 = orcad.DetectTailscaleIPv4
+
 type tailnetService struct {
 	ctx           context.Context
 	root          string
@@ -305,9 +307,15 @@ func (s *runtimeServer) dispatchOwnerTailnet(ctx context.Context, req localrpc.R
 		if err := s.tailnet.setEnabled(*in.Enabled); err != nil {
 			return nil, rpcError("runtime_error", "Could not save the embedded Tailscale setting")
 		}
+		if !*in.Enabled && s.dynListener != nil && s.registry != nil && s.registry.HasActiveNetworkDevices() {
+			_ = s.dynListener.WidenToNetwork()
+		}
 	case "gorca.tailnet.signOut":
 		if err := s.tailnet.signOut(ctx); err != nil {
 			return nil, rpcError("runtime_error", err.Error())
+		}
+		if s.dynListener != nil && s.registry != nil && s.registry.HasActiveNetworkDevices() {
+			_ = s.dynListener.WidenToNetwork()
 		}
 	case "gorca.tailnet.configure":
 		var patch orcarpc.TailnetSettingsPatch

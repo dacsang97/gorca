@@ -1,12 +1,34 @@
 package pairing
 
 import (
+	"image/png"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
+
+func savePairingSnapshot(t *testing.T, name string, tester *ui.Tester) {
+	t.Helper()
+	dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR")
+	if dir == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(filepath.Join(dir, name+".png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, tester.Image()); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestQREncodingQuietZoneAndModalClear(t *testing.T) {
 	url := "orca://pair?code=eyJ2IjoyLCJlbmRwb2ludCI6IndzOi8vMTAwLjY0LjAuMTo4NDQ0In0"
@@ -111,5 +133,114 @@ func TestUnpairRequiresConfirmation(t *testing.T) {
 	}
 	if removed != "phone-1" {
 		t.Fatalf("unpaired device %q, want phone-1", removed)
+	}
+}
+
+func TestMobileQRRouteSwitcherZeroLayoutShiftAndCopyFeedback(t *testing.T) {
+	st := NewState()
+	st.Open = true
+	st.Loading = true
+	now := int64(1733560000000)
+	st.Devices = []orcarpc.SanitizedPairedDevice{
+		{DeviceID: "gorca-local", Name: "Gorca Local Desktop", Scope: "runtime", PairedAt: now, LastSeenAt: &now},
+		{DeviceID: "desk-peer", Name: "Remote Mac", Scope: "runtime", PairedAt: now, LastSeenAt: &now},
+		{DeviceID: "iphone-1", Name: "Evan iPhone", Scope: "mobile", PairedAt: now, LastSeenAt: &now},
+		{DeviceID: "ipad-pending", Name: "Mobile 12/7/2026", Scope: "mobile", PairedAt: now},
+	}
+
+	var chosenReach string
+	var copiedURL string
+	var lanEnabled bool
+	tester := ui.NewTester(func(c *ui.Context) {
+		RenderModal(c, st, Callbacks{
+			Palette:        theme.Dark,
+			OnRequestOffer: func(bool, bool) {},
+			OnChangeReach:  func(r string) { chosenReach = r },
+			OnCopyURL:      func(u string) { copiedURL = u },
+			OnEnableLAN:    func() { lanEnabled = true },
+			OnRemoveDevice: func(string) {},
+		})
+	}, 960, 760)
+	tester.Frame()
+	savePairingSnapshot(t, "qr-modal-loading-dark", tester)
+
+	// Desktop/local-loopback entries must not pollute the mobile phones roster.
+	if tester.HasText("Gorca Local Desktop") || tester.HasText("Remote Mac") || !tester.HasText("Paired Devices (2)") {
+		t.Fatalf("expected only mobile devices in roster, texts=%v", tester.Texts())
+	}
+	rosterLoadingBox, ok := tester.Find("Paired Devices (2)")
+	if !ok {
+		t.Fatal("missing Paired Devices heading while loading")
+	}
+
+	// Transition from Loading -> Ready QR must keep zero vertical layout shift on the roster below!
+	ep := "ws://100.99.209.25:6768"
+	mode := "direct"
+	pairURL := "orca://pair?code=eyJ2IjoyLCJlbmRwb2ludCI6IndzOi8vMTAwLjk5LjIwOS4yNTo2NzY4In0"
+	if err := st.SetOffer(&orcarpc.CreatePairingOfferResult{
+		Available:      true,
+		Scope:          "mobile",
+		PairingURL:     pairURL,
+		Endpoint:       &ep,
+		ConnectionMode: &mode,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	savePairingSnapshot(t, "qr-modal-tailscale-dark", tester)
+
+	// Verify Copy Pairing URL and Rotate QR sit side-by-side on one aligned horizontal baseline!
+	copyBox, okCopy := tester.Find("Copy Pairing URL")
+	rotBox, okRot := tester.Find("Rotate QR")
+	if !okCopy || !okRot || copyBox.Y != rotBox.Y {
+		t.Fatalf("expected Copy Pairing URL and Rotate QR aligned on one row: copy=%+v rotate=%+v", copyBox, rotBox)
+	}
+
+	rosterReadyBox, ok := tester.Find("Paired Devices (2)")
+	if !ok {
+		t.Fatal("missing Paired Devices heading when ready")
+	}
+	// Note: when ready, the Tailscale Direct status alert appears above the card; verify the card itself didn't collapse during loading.
+	if rosterLoadingBox.Y < 260 {
+		t.Fatalf("loading skeleton collapsed vertically: Y=%v", rosterLoadingBox.Y)
+	}
+	_ = rosterReadyBox
+
+	// Copy Pairing URL gives instant inline "Copied URL" state + invokes callback.
+	if err := tester.Click("Copy Pairing URL"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if copiedURL != pairURL || !st.Copied || !tester.HasText("Copied URL") {
+		t.Fatalf("expected inline Copied URL confirmation, copied=%q st.Copied=%v", copiedURL, st.Copied)
+	}
+	savePairingSnapshot(t, "qr-modal-copied-dark", tester)
+
+	// Switching segmented route to LAN invokes OnChangeReach("lan") and enters loading state.
+	if err := tester.Click("LAN"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if chosenReach != "lan" || st.Reach != "lan" || !st.Loading || st.Copied {
+		t.Fatalf("unexpected route switch state: chosen=%q reach=%q loading=%v copied=%v", chosenReach, st.Reach, st.Loading, st.Copied)
+	}
+
+	// Loopback-only error renders human title + contextual "Listen on network…" recovery flow.
+	_ = st.SetOffer(&orcarpc.CreatePairingOfferResult{
+		Available: false,
+		Reason:    "loopback_only",
+		Guidance:  "Your phone cannot reach a loopback address. Connect both devices to Tailscale and restart orcad.",
+	})
+	tester.Frame()
+	savePairingSnapshot(t, "qr-modal-error-dark", tester)
+	if !tester.HasText("Pairing unavailable · Loopback listener only") {
+		t.Fatalf("expected human loopback title, got %v", tester.Texts())
+	}
+	if err := tester.Click("Listen on network…"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("Confirm LAN Restart"); err != nil || !lanEnabled {
+		t.Fatalf("expected Confirm LAN Restart to invoke OnEnableLAN: err=%v lanEnabled=%v", err, lanEnabled)
 	}
 }

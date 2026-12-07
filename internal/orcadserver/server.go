@@ -206,7 +206,9 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	inputLedger := newInputSessionLedger(termDir)
 
 	var terminal *terminals
+	var ptyClient *ptyhost.Client
 	var daemonHealth *orcad.TerminalDaemonHealth
+	var updatingRuntime atomic.Bool
 	if ptyBinary != "" {
 		absPty, _ := filepath.Abs(ptyBinary)
 		startPTY := ptyhost.StartWithWorkerExec
@@ -217,7 +219,17 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		if err != nil {
 			return err
 		}
-		defer host.Close()
+		ptyClient = host
+		defer func() {
+			// On normal stop (not an in-place runtime image update), retire the detached PTY worker
+			// immediately when it owns zero live terminal sessions so idle helper processes never accumulate.
+			if !updatingRuntime.Load() {
+				retireCtx, cancelRetire := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+				_, _ = ptyhost.RetireIdle(retireCtx, ptyClient, ptyClient.Identity())
+				cancelRetire()
+			}
+			_ = ptyClient.Close()
+		}()
 		terminal = &terminals{host: host, dir: termDir, inputSessions: inputLedger}
 		daemonHealth = &orcad.TerminalDaemonHealth{
 			State:             "live",
@@ -406,11 +418,11 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	}
 	defer removeRuntimeMetadataIfOwned(root, s.id)
 
-	// Watch for graceful stop marker (.orcad-stop-request) and guard metadata ownership.
+	// Watch for graceful stop marker (.orcad-stop-request) and guard lock/metadata ownership.
 	stopDetected := make(chan struct{}, 1)
 	s.stopDetected = stopDetected
 	go func() {
-		stopTicker := time.NewTicker(300 * time.Millisecond)
+		stopTicker := time.NewTicker(100 * time.Millisecond)
 		metaTicker := time.NewTicker(2 * time.Second)
 		defer stopTicker.Stop()
 		defer metaTicker.Stop()
@@ -429,13 +441,34 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 					return
 				}
 			case <-metaTicker.C:
+				// If the profile root or our orcad.lock was removed or superseded, exit cleanly
+				// instead of recreating files inside a deleted directory and leaking ports.
+				if !instLock.StillOwned() {
+					select {
+					case stopDetected <- struct{}{}:
+					default:
+					}
+					return
+				}
 				s.metaMu.Lock()
 				curMetaSnap := s.runtimeMeta
 				s.metaMu.Unlock()
 				if cur, err := orcad.ReadRuntimeMetadata(root); err != nil {
-					_ = publishRuntimeMetadata(root, curMetaSnap)
-				} else if cur.RuntimeID != s.id && !orcad.IsSameLiveProcess(cur.PID, cur.StartedAt) {
-					_ = publishRuntimeMetadata(root, curMetaSnap)
+					if instLock.StillOwned() {
+						_ = publishRuntimeMetadata(root, curMetaSnap)
+					}
+				} else if cur.RuntimeID != s.id {
+					if orcad.IsSameLiveProcess(cur.PID, cur.StartedAt) {
+						// Another live runtime now owns orca-runtime.json; yield cleanly.
+						select {
+						case stopDetected <- struct{}{}:
+						default:
+						}
+						return
+					}
+					if instLock.StillOwned() {
+						_ = publishRuntimeMetadata(root, curMetaSnap)
+					}
 				}
 			}
 		}
@@ -452,6 +485,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	case <-stopDetected:
 		return nil
 	case <-s.updateStop:
+		updatingRuntime.Store(true)
 		return nil
 	case err := <-localExit:
 		return err
@@ -851,7 +885,7 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		return out, rpcErr
 	}
 	switch req.Method {
-	case "profile.discoverRoots", "profile.previewImport", "profile.runImport", "profile.startFresh", "profile.list", "profile.setActive":
+	case "profile.discoverRoots", "profile.previewImport", "profile.quitSourceOrca", "profile.runImport", "profile.startFresh", "profile.list", "profile.setActive":
 		return s.catalog.dispatchProfile(ctx, req)
 	case "settings.get", "settings.update":
 		return s.catalog.dispatchSettings(ctx, req)

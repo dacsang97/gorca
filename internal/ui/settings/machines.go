@@ -38,7 +38,7 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 		runtimeMachineRow(c.Key("local"), s, rt.Connected, "", "This computer", "Local", probeStatus(""), icons.Desktop, p, cb)
 	})
 	if s.shareMachineOpen && cb.OnCopyRemoteLink != nil {
-		shareLocalRuntime(c.Key("machine-sharing"), s, p, cb)
+		shareLocalRuntime(c.Key("machine-sharing"), s, rt, p, cb)
 	}
 	ui.Column(c).FillWidth().Gap(12).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
@@ -167,11 +167,24 @@ func runtimeMachineRow(c *ui.Context, s *State, connected bool, id, name, detail
 			}).Clicked() {
 				cb.OnRetryMachine(id)
 			}
+			if id == "" && cb.OnOpenMobilePairing != nil {
+				if uikit.Button(c, "Mobile QR", p, uikit.ButtonProps{
+					Variant: uikit.BtnDefault,
+					Size:    theme.SizeSM,
+					Icon:    icons.QrCode,
+					Tooltip: "Pair Orca Mobile via QR code",
+				}).Clicked() {
+					cb.OnOpenMobilePairing()
+				}
+			}
 			if id == "" && cb.OnCopyRemoteLink != nil {
 				if uikit.Button(c, "Share this machine", p, uikit.ButtonProps{
 					Size: theme.SizeSM, Active: s.shareMachineOpen,
 				}).Clicked() {
 					s.shareMachineOpen = !s.shareMachineOpen
+					if !s.shareMachineOpen {
+						s.RemoteShareError = ""
+					}
 					c.Invalidate()
 				}
 			}

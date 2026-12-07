@@ -140,6 +140,24 @@ func (c *Client) ProfileStartFresh(ctx context.Context) (*ProfileListResult, err
 	return &res, nil
 }
 
+type QuitSourceOrcaResult struct {
+	OK               bool   `json:"ok"`
+	SourceRoot       string `json:"sourceRoot"`
+	StoppedProcesses int    `json:"stoppedProcesses"`
+	TerminalsOutcome string `json:"terminalsOutcome"`
+}
+
+func (c *Client) ProfileQuitSourceOrca(ctx context.Context, sourceRoot string, closeTerminals bool) (*QuitSourceOrcaResult, error) {
+	var res QuitSourceOrcaResult
+	if err := c.Call(ctx, "profile.quitSourceOrca", map[string]any{
+		"sourceRoot":     sourceRoot,
+		"closeTerminals": closeTerminals,
+	}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 func (c *Client) ProfileRollbackCutover(ctx context.Context, sourceRoot string) error {
 	return c.Call(ctx, "profile.rollbackCutover", map[string]any{"sourceRoot": sourceRoot}, nil)
 }

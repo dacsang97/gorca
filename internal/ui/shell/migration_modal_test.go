@@ -6,9 +6,12 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -504,4 +507,136 @@ func (p *droppableProxy) dropAll() {
 		_ = c.Close()
 	}
 	p.conns = nil
+}
+
+func TestHelperBackgroundOrcaTrayProcess(t *testing.T) {
+	src := os.Getenv("GORCA_TEST_TRAY_ORCA_SOURCE")
+	ready := os.Getenv("GORCA_TEST_TRAY_ORCA_READY")
+	if src == "" || ready == "" {
+		return
+	}
+	sigCh := make(chan os.Signal, 4)
+	signal.Notify(sigCh, syscall.SIGTERM, os.Interrupt)
+	lease, err := orcad.AcquireProfileStateRuntimeAdmission(src)
+	if err != nil {
+		os.Exit(2)
+	}
+	defer lease.Release()
+	_ = os.WriteFile(ready, []byte("ready"), 0o600)
+	time.Sleep(60 * time.Second)
+	os.Exit(0)
+}
+
+func TestQuitOrcaButtonTerminatesBackgroundProcessAndCompletesTakeover(t *testing.T) {
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "orca-data.json"), []byte(migrationSeed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := paired.LoadOrCreateHostIdentity(source); err != nil {
+		t.Fatal(err)
+	}
+	readyFile := filepath.Join(t.TempDir(), "tray.ready")
+	bgOrca := exec.Command(os.Args[0], "-test.run=^TestHelperBackgroundOrcaTrayProcess$")
+	bgOrca.Env = append(os.Environ(),
+		"GORCA_TEST_TRAY_ORCA_SOURCE="+source,
+		"GORCA_TEST_TRAY_ORCA_READY="+readyFile,
+	)
+	orcad.HideConsoleWindow(bgOrca)
+	if err := bgOrca.Start(); err != nil {
+		t.Fatal(err)
+	}
+	bgExited := make(chan error, 1)
+	go func() { bgExited <- bgOrca.Wait() }()
+	t.Cleanup(func() {
+		if bgOrca.Process != nil {
+			_ = bgOrca.Process.Kill()
+		}
+	})
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(readyFile); err == nil {
+			break
+		}
+	}
+	if _, err := os.Stat(readyFile); err != nil {
+		t.Fatal("background Orca fixture did not acquire source profile lease")
+	}
+	bgPID := bgOrca.Process.Pid
+	bgStartMS, ok := orcad.ProcessStartTimeMS(bgPID)
+	if !ok {
+		t.Fatal("could not read background Orca start timestamp")
+	}
+
+	t.Setenv("ORCA_USER_DATA_PATH", source)
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(parent, "candidate")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	ready := make(migrationReadyWriter, 1)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = orcadserver.RunWithOptions(ctx, root, "", "", "", ready, orcadserver.RunOptions{
+			AllowDeferredImport: true, PinnedBind: "127.0.0.1", RefusePublic: true,
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	select {
+	case <-ready:
+	case <-time.After(10 * time.Second):
+		t.Fatal("fixture Orcad did not report readiness")
+	}
+	meta, err := orcad.ReadRuntimeMetadata(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := orcarpc.NewLocalClientFromMetadata(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &orcarpc.Client{Local: local}
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.replaceClient(client)
+	app.refreshProfilesAndSettings(ctx, client)
+	waitMigration(t, func() bool {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		return app.Migration.Required && !app.Migration.Loading && app.Migration.Preview != nil
+	})
+
+	tester := ui.NewTester(app.View, 820, 480)
+	if !tester.HasText("Quit Orca to finish switching") {
+		t.Fatalf("expected Quit Orca handoff screen, got %v", tester.Texts())
+	}
+	if err := tester.Click("Quit Orca"); err != nil {
+		t.Fatalf("expected Quit Orca button on handoff screen: %v", err)
+	}
+
+	select {
+	case <-bgExited:
+	case <-time.After(8 * time.Second):
+		t.Fatal("background Orca process was not terminated by Quit Orca")
+	}
+	if orcad.IsSameLiveProcess(bgPID, bgStartMS) {
+		t.Fatalf("background Orca PID %d remained alive", bgPID)
+	}
+
+	waitMigrationFor(t, 15*time.Second, func() bool {
+		app.mu.RLock()
+		defer app.mu.RUnlock()
+		if app.Migration.ActionError != "" {
+			t.Fatalf("Quit Orca & import failed: %s", app.Migration.ActionError)
+		}
+		return !app.Migration.Required
+	})
+	commit, err := profile.ReadMigrationCommit(root)
+	if err != nil || !commit.CutoverHandedOff {
+		t.Fatalf("expected pairings cutover after Quit Orca, got %+v err=%v", commit, err)
+	}
 }

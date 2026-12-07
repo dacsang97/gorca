@@ -462,6 +462,7 @@ type CreatePairingOfferParams struct {
 	Address             string `json:"address,omitempty"`
 	Relay               *bool  `json:"relay,omitempty"`
 	EmbeddedTailnetOnly bool   `json:"embeddedTailnetOnly,omitempty"`
+	RequireTailnet      bool   `json:"requireTailnet,omitempty"`
 	Reach               string `json:"reach,omitempty"`
 	GrantDesktopControl *bool  `json:"grantDesktopControl,omitempty"`
 	Rotate              *bool  `json:"rotate,omitempty"`

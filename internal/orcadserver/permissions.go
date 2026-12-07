@@ -40,6 +40,7 @@ var extensionPermissionTable = map[string]methodPermission{
 	// Profile migration & cutover rollback are strictly owner-only
 	"profile.discoverRoots":   permPairingAdmin,
 	"profile.previewImport":   permPairingAdmin,
+	"profile.quitSourceOrca":  permPairingAdmin,
 	"profile.runImport":       permPairingAdmin,
 	"profile.startFresh":      permPairingAdmin,
 	"profile.rollbackCutover": permPairingAdmin,
@@ -80,7 +81,7 @@ func authorizeCallerForMethod(principal *paired.Principal, method string) *orcar
 	if principal == nil {
 		return nil
 	}
-	if method == "profile.startFresh" || method == "orcad.control.stop" || strings.HasPrefix(method, "gorca.agentHooks.") || strings.HasPrefix(method, "gorca.tailnet.") {
+	if method == "profile.startFresh" || method == "profile.quitSourceOrca" || method == "orcad.control.stop" || strings.HasPrefix(method, "gorca.agentHooks.") || strings.HasPrefix(method, "gorca.tailnet.") {
 		return rpcError("forbidden", fmt.Sprintf("Method '%s' is restricted to the local owner socket", method))
 	}
 	perm := permissionForMethod(method)

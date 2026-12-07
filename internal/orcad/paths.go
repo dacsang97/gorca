@@ -229,6 +229,19 @@ func IsTailnetIPv4(ip net.IP) bool {
 // DetectTailscaleIPv4 inspects local network interfaces and returns the first
 // active Tailscale IPv4 address (100.64.0.0/10), or "" if Tailscale is not active.
 func DetectTailscaleIPv4() string {
+	return detectInterfaceIPv4(IsTailnetIPv4)
+}
+
+// DetectPrivateLANIPv4 inspects local network interfaces and returns the first
+// active RFC1918 private LAN IPv4 address (10/8, 172.16/12, 192.168/16), or "".
+func DetectPrivateLANIPv4() string {
+	return detectInterfaceIPv4(func(ip net.IP) bool {
+		v4 := ip.To4()
+		return v4 != nil && v4.IsPrivate()
+	})
+}
+
+func detectInterfaceIPv4(match func(net.IP) bool) string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""
@@ -249,7 +262,7 @@ func DetectTailscaleIPv4() string {
 			case *net.IPAddr:
 				ip = v.IP
 			}
-			if IsTailnetIPv4(ip) {
+			if match(ip) {
 				return ip.To4().String()
 			}
 		}

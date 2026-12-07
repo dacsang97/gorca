@@ -203,6 +203,119 @@ func CoordinateDaemonRetirement(ctx context.Context, wireVersion int, endpoint, 
 	return "", errors.New("PTY daemon acknowledged shutdownIfIdle but did not exit before timeout")
 }
 
+// ForceRetireDaemon retires a source PTY daemon even when it still owns active terminal sessions:
+//   - First attempts clean idle retirement (`CoordinateDaemonRetirement`).
+//   - If busy, connects over the authenticated control socket, disposes active sessions, and retries `RetireIdle`.
+//   - If still running (or legacy/unresponsive), terminates the verified daemon PID + helper tree and waits for exit.
+func ForceRetireDaemon(ctx context.Context, wireVersion int, endpoint, tokenPath, pidPath string) (RetirementOutcome, error) {
+	if wireVersion <= 0 {
+		wireVersion = protocolVersion
+	}
+	outcome, err := CoordinateDaemonRetirement(ctx, wireVersion, endpoint, tokenPath, pidPath)
+	if err == nil && (outcome == RetirementAlreadyExited || outcome == RetirementRetiredIdle) {
+		return outcome, nil
+	}
+
+	var target Identity
+	var targetStarted int64
+	if pidRaw, readErr := os.ReadFile(pidPath); readErr == nil {
+		if parsed, pErr := parseDaemonPidRecord(pidRaw); pErr == nil && parsed.PID > 0 {
+			target = parsed
+			if parsed.StartedAtMS > 0 {
+				targetStarted = int64(math.Round(parsed.StartedAtMS))
+			} else if ms, ok := orcad.ProcessStartTimeMS(parsed.PID); ok && ms > 0 {
+				targetStarted = ms
+				target.StartedAtMS = float64(ms)
+			}
+		}
+	}
+
+	if wireVersion >= 63 {
+		if token, tokErr := readHostToken(tokenPath); tokErr == nil {
+			var peer orcad.PeerExpectation
+			if target.PID > 0 && targetStarted > 0 {
+				peer = orcad.PeerExpectation{PID: target.PID, StartedAtMS: targetStarted}
+			}
+			if client, dialErr := DialOptions(ctx, endpoint, token, wireVersion, "", peer); dialErr == nil {
+				ident := client.Identity()
+				if target.PID <= 0 && ident.PID > 0 {
+					target = ident
+					if ident.StartedAtMS > 0 {
+						targetStarted = int64(math.Round(ident.StartedAtMS))
+					} else if ms, ok := orcad.ProcessStartTimeMS(ident.PID); ok && ms > 0 {
+						targetStarted = ms
+					}
+				}
+				var list ListResult
+				if client.Call(ctx, "listSessions", struct{}{}, &list) == nil {
+					for _, sess := range list.Sessions {
+						handle := sess.SessionID
+						if handle == "" {
+							handle = sess.TerminalHandle
+						}
+						if handle != "" {
+							var killRes map[string]any
+							_ = client.Call(ctx, "kill", map[string]any{"sessionId": handle}, &killRes)
+						}
+					}
+				}
+				retiring, rErr := client.RetireIdle(ctx, ident)
+				_ = client.Close()
+				if rErr == nil && retiring {
+					waitDeadline := time.Now().Add(2 * time.Second)
+					for time.Now().Before(waitDeadline) {
+						procAlive, unv := checkPidRecordStillAlive(target, targetStarted)
+						if !unv && !procAlive && !daemonEndpointListening(ctx, endpoint) {
+							return RetirementRetiredIdle, nil
+						}
+						time.Sleep(30 * time.Millisecond)
+					}
+				}
+			}
+		}
+	}
+
+	if target.PID > 1 && targetStarted > 0 {
+		_, _ = orcad.TerminateVerifiedProcessTree(ctx, []orcad.VerifiedProcess{{
+			PID:         target.PID,
+			StartedAtMS: targetStarted,
+			Role:        "orca-terminal-host",
+		}}, 800*time.Millisecond)
+	}
+
+	waitDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitDeadline) {
+		procAlive, unv := checkPidRecordStillAlive(target, targetStarted)
+		if !unv && !procAlive && !daemonEndpointListening(ctx, endpoint) {
+			_ = os.Remove(pidPath)
+			_ = os.Remove(tokenPath)
+			if runtime.GOOS != "windows" && endpoint != "" {
+				_ = os.Remove(endpoint)
+			}
+			return RetirementRetiredIdle, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+
+	procAlive, unv := checkPidRecordStillAlive(target, targetStarted)
+	if !unv && !procAlive && !daemonEndpointListening(ctx, endpoint) {
+		_ = os.Remove(pidPath)
+		_ = os.Remove(tokenPath)
+		if runtime.GOOS != "windows" && endpoint != "" {
+			_ = os.Remove(endpoint)
+		}
+		return RetirementRetiredIdle, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return RetirementDeferredBusy, errors.New("source PTY daemon remained active after forced retirement")
+}
+
 func parseDaemonPidRecord(raw []byte) (Identity, error) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {

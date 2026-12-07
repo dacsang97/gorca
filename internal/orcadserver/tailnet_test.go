@@ -306,3 +306,150 @@ func TestEmbeddedTailnetPairingAndOutbound(t *testing.T) {
 	}
 	await(a, func(st orcarpc.TailnetStatus) bool { return st.State == "needs-login" && st.LoginURL != "" })
 }
+
+func TestHostTailscaleWorksWithoutForcingEmbeddedTailscale(t *testing.T) {
+	control := &testcontrol.Server{
+		DERPMap:        integration.RunDERPAndSTUN(t, logger.Discard, "127.0.0.1"),
+		DNSConfig:      &tailcfg.DNSConfig{Proxied: true},
+		MagicDNSDomain: "test-gorca-host.ts.net",
+		RequireAuth:    true,
+	}
+	control.HTTPTestServer = httptest.NewServer(control)
+	t.Cleanup(control.HTTPTestServer.Close)
+	t.Setenv("TS_CONTROL_URL", control.HTTPTestServer.URL)
+	t.Setenv("TS_NO_LOGS_NO_SUPPORT", "true")
+
+	prevDetector := detectHostTailscaleIPv4
+	fakeHostTS := "100.88.77.66"
+	detectHostTailscaleIPv4 = func() string { return fakeHostTS }
+	t.Cleanup(func() { detectHostTailscaleIPv4 = prevDetector })
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	start := func(root string) (*orcarpc.LocalClient, orcad.Readiness, func()) {
+		t.Helper()
+		daemonCtx, stop := context.WithCancel(ctx)
+		ready := make(chan orcad.Readiness, 1)
+		done := make(chan error, 1)
+		go func() {
+			done <- RunWithOptions(daemonCtx, root, "", "", "", readyWriter(ready), RunOptions{InitEmptyDevProfile: true, NoPairing: true})
+		}()
+		closeDaemon := sync.OnceFunc(func() {
+			stop()
+			if err := <-done; err != nil {
+				t.Errorf("orcad shutdown: %v", err)
+			}
+		})
+		t.Cleanup(closeDaemon)
+		var rd orcad.Readiness
+		select {
+		case rd = <-ready:
+		case err := <-done:
+			t.Fatalf("orcad exited before readiness: %v", err)
+		case <-ctx.Done():
+			t.Fatal("orcad did not become ready")
+		}
+		owner, err := orcarpc.ConnectLocal(ctx, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return owner, rd, closeDaemon
+	}
+
+	hostRoot := filepath.Join(t.TempDir(), "host")
+	clientRoot := filepath.Join(t.TempDir(), "client")
+	hostOwner, hostReady, stopHost := start(hostRoot)
+	clientOwner, _, _ := start(clientRoot)
+
+	// 1. With Embedded Tailscale OFF and Host Tailscale ON, "Share this machine -> Tailscale" (RequireTailnet)
+	// and Mobile Pairing QR both advertise the host's Tailscale IP without demanding Embedded Tailscale.
+	grant := true
+	shareOffer, err := hostOwner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+		Scope: "runtime", Reach: "network", RequireTailnet: true, GrantDesktopControl: &grant,
+	})
+	if err != nil || !shareOffer.Available || shareOffer.Endpoint == nil || !strings.HasPrefix(*shareOffer.Endpoint, "ws://100.88.77.66:") {
+		t.Fatalf("RequireTailnet did not use host Tailscale when embedded node was disabled: %+v, err=%v", shareOffer, err)
+	}
+	mobileOffer, err := hostOwner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+		Scope: "mobile", Reach: "network",
+	})
+	if err != nil || !mobileOffer.Available || mobileOffer.Endpoint == nil || !strings.HasPrefix(*mobileOffer.Endpoint, "ws://100.88.77.66:") {
+		t.Fatalf("mobile pairing did not use host Tailscale: %+v, err=%v", mobileOffer, err)
+	}
+
+	// 2. Restarting host orcad while the network pairing offer is still unscanned (LastSeenAt == 0)
+	// must keep the network listener open (0.0.0.0) so pasting the link still connects!
+	_ = hostOwner.Close()
+	stopHost()
+	hostOwner, hostReady, _ = start(hostRoot)
+	if !strings.HasPrefix(hostReady.BoundEndpoint, "ws://0.0.0.0:") {
+		t.Fatalf("expected restart with unexpired pending network offer to bind 0.0.0.0, got %s", hostReady.BoundEndpoint)
+	}
+
+	// 3. Even if Embedded Tailscale is toggled ON in needs-login (unconnected) on both machines,
+	// pairing offers and outbound TailnetHTTPClient fall back to the host network instead of failing.
+	if _, err := hostOwner.SetTailnetEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := clientOwner.SetTailnetEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	shareWhileNeedsLogin, err := hostOwner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+		Scope: "runtime", Reach: "network", RequireTailnet: true, GrantDesktopControl: &grant,
+	})
+	if err != nil || !shareWhileNeedsLogin.Available || shareWhileNeedsLogin.Endpoint == nil || !strings.HasPrefix(*shareWhileNeedsLogin.Endpoint, "ws://100.88.77.66:") {
+		t.Fatalf("RequireTailnet failed when embedded Tailscale was needs-login and host Tailscale was active: %+v, err=%v", shareWhileNeedsLogin, err)
+	}
+
+	// Rewrite advertised host IP to 127.0.0.1:<boundPort> only for local loopback test transport verification,
+	// while exercising TailnetHTTPClient's fallback when embedded Tailscale is enabled & needs-login.
+	offerURL, err := url.Parse(*shareWhileNeedsLogin.Endpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localReachableLink := rewriteOfferEndpointForTest(t, shareWhileNeedsLogin.PairingURL, "ws://127.0.0.1:"+offerURL.Port())
+	if _, err := orcarpc.AddRemoteAccessLink(ctx, clientRoot, localReachableLink, orcarpc.ConnectOptions{
+		RemoteHTTPClient: orcarpc.TailnetHTTPClient("ws://100.88.77.66:"+offerURL.Port(), clientRoot, nil),
+	}); err != nil {
+		t.Fatalf("AddRemoteAccessLink with TailnetHTTPClient fallback failed: %v", err)
+	}
+
+	// 4. When NEITHER host Tailscale NOR embedded Tailscale is active, RequireTailnet reports tailnet_not_ready.
+	fakeHostTS = ""
+	_ = hostOwner.SetTailnetEnabled
+	if _, err := hostOwner.SetTailnetEnabled(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	noTS, err := hostOwner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+		Scope: "runtime", Reach: "network", RequireTailnet: true,
+	})
+	if err != nil || noTS.Available || noTS.Reason != "tailnet_not_ready" {
+		t.Fatalf("expected tailnet_not_ready when no Tailscale is active, got %+v, err=%v", noTS, err)
+	}
+}
+
+func rewriteOfferEndpointForTest(t *testing.T, pairingURL, newEndpoint string) string {
+	t.Helper()
+	u, err := url.Parse(pairingURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(u.Query().Get("code"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["endpoint"] = newEndpoint
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("code", base64.RawURLEncoding.EncodeToString(encoded))
+	u.RawQuery = q.Encode()
+	return u.String()
+}
