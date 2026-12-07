@@ -19,13 +19,15 @@ import (
 	"github.com/ebitengine/purego/objc"
 )
 
-type cgPoint struct{ X, Y float64 }
-type cgSize struct{ W, H float64 }
-type cgRect struct {
-	Origin cgPoint
-	Size   cgSize
-}
-type nsEdgeInsets struct{ Top, Left, Bottom, Right float64 }
+type (
+	cgPoint struct{ X, Y float64 }
+	cgSize  struct{ W, H float64 }
+	cgRect  struct {
+		Origin cgPoint
+		Size   cgSize
+	}
+	nsEdgeInsets struct{ Top, Left, Bottom, Right float64 }
+)
 
 const (
 	nsWindowStyleMaskBorderless         uint64  = 0
