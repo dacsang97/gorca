@@ -6,13 +6,48 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Test seams: the account login shell source and the system shell allow-list.
 var (
-	loginShellLookup = defaultLoginShellLookup
+	loginShellLookup = cachedLoginShellLookup
 	etcShellsPath    = "/etc/shells"
 )
+
+// Directory Services answers are cached briefly: terminal create holds the
+// terminal mutex, and a degraded directory (AD binds) would otherwise stall
+// every terminal RPC behind the lookup timeouts. Hits refresh fast enough
+// that `chsh` still feels immediate; misses (where the timeouts hurt) stick longer.
+const (
+	loginShellCacheHitTTL  = 5 * time.Second
+	loginShellCacheMissTTL = time.Minute
+)
+
+var loginShellCache struct {
+	mu     sync.Mutex
+	shell  string
+	err    error
+	expiry time.Time
+}
+
+func cachedLoginShellLookup() (string, error) {
+	loginShellCache.mu.Lock()
+	defer loginShellCache.mu.Unlock()
+	if now := time.Now(); now.Before(loginShellCache.expiry) {
+		return loginShellCache.shell, loginShellCache.err
+	}
+	shell, err := defaultLoginShellLookup()
+	ttl := loginShellCacheHitTTL
+	if err != nil {
+		ttl = loginShellCacheMissTTL
+	}
+	loginShellCache.shell = shell
+	loginShellCache.err = err
+	loginShellCache.expiry = time.Now().Add(ttl)
+	return shell, err
+}
 
 // resolveTerminalShell returns the shell a new PTY should run. Like macOS
 // Terminal.app it prefers the account's login shell (changed with `chsh`) over
