@@ -10,7 +10,10 @@ import (
 	"path/filepath"
 )
 
-const runtimeImageDir = "runtime-images"
+const (
+	runtimeImageDir        = "runtime-images"
+	runtimeImageCurrentDir = "current"
+)
 
 func (s *Supervisor) managesRuntimeImages() bool {
 	return s.CanRestart() && s.opts.RequireSignedManifest && s.opts.ResolveHelpers != nil && filepath.IsAbs(s.opts.GoCompanion)
@@ -61,7 +64,11 @@ func RuntimeImageDigest(profile, executable string) string {
 	if err != nil {
 		return ""
 	}
-	rel, err := filepath.Rel(filepath.Join(profile, runtimeImageDir), executable)
+	base := filepath.Join(profile, runtimeImageDir)
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
+	}
+	rel, err := filepath.Rel(base, executable)
 	generation := filepath.Dir(rel)
 	if err != nil || filepath.Dir(generation) != "." {
 		return ""
@@ -69,7 +76,57 @@ func RuntimeImageDigest(profile, executable string) string {
 	if digest := filepath.Base(generation); validRuntimeImageDigest(digest) {
 		return digest
 	}
+	if filepath.Base(generation) == runtimeImageCurrentDir {
+		if digest, err := fileSHA256Hex(executable); err == nil && validRuntimeImageDigest(digest) {
+			return digest
+		}
+	}
 	return ""
+}
+
+// activateRuntimeImage publishes a verified staged image at the stable
+// <profile>/runtime-images/current/<name> path so macOS TCC permissions
+// (Accessibility, Screen Recording, etc.) survive GOrca updates without
+// changing executable path on every release.
+func activateRuntimeImage(profile, stagedImage, digest string) (string, error) {
+	if !validRuntimeImageDigest(digest) {
+		return "", errors.New("orcad: invalid runtime image digest")
+	}
+	cache := filepath.Join(profile, runtimeImageDir)
+	if err := os.Mkdir(cache, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	currentDir := filepath.Join(cache, runtimeImageCurrentDir)
+	if err := os.Mkdir(currentDir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", err
+	}
+	if info, err := os.Lstat(currentDir); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("not a runtime current directory: %s", currentDir)
+	}
+	if err := restrictPathOwnerOnly(currentDir, true); err != nil {
+		return "", err
+	}
+	name := filepath.Base(stagedImage)
+	if current, _, err := LstatRegularNoSymlink(profile, runtimeImageDir+"/"+runtimeImageCurrentDir+"/"+name); err == nil {
+		if got, hashErr := fileSHA256Hex(current); hashErr == nil && got == digest {
+			return current, nil
+		}
+	}
+
+	tmpDir, err := os.MkdirTemp(currentDir, ".activate-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpDir)
+	tmpFile := filepath.Join(tmpDir, name)
+	if err := copyRuntimeImage(stagedImage, tmpFile, digest); err != nil {
+		return "", err
+	}
+	target := filepath.Join(currentDir, name)
+	if err := os.Rename(tmpFile, target); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 func verifiedRuntimeImage(profile, digest, name string) (string, error) {
