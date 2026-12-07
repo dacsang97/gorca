@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.2](https://github.com/dacsang97/gorca/compare/v0.4.1...v0.4.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **settings:** shrink the macOS title bar ([#45](https://github.com/dacsang97/gorca/issues/45)) ([40a9914](https://github.com/dacsang97/gorca/commit/40a9914b1d6caaa3a74c9894deb11010bccd5d26))
+* support host Tailscale directly, polish pairing UI, and retire leftover Orca/orcad processes ([#47](https://github.com/dacsang97/gorca/issues/47)) ([9223862](https://github.com/dacsang97/gorca/commit/922386229a9b48b9b07753599205d9419e81df9a))
+
 ## [0.4.1](https://github.com/dacsang97/gorca/compare/v0.4.0...v0.4.1) (2026-12-07)
 
 
