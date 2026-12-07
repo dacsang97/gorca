@@ -201,7 +201,7 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 		return s.dispatchBotsDomain(ctx, req)
 	case "webhooks":
 		return s.dispatchWebhooksDomain(ctx, req)
-	case "accounts", "orcaAccount", "google", "speech", "connector", "notifications", "pairedServerAsks", "linkPreview":
+	case "accounts", "orcaAccount", "google", "speech", "connector", "pairedServerAsks", "linkPreview":
 		return s.dispatchAccountsAndConnectors(ctx, req)
 	case "github", "gitlab", "bitbucket", "hostedReview", "linear", "jira":
 		return s.dispatchSCMAndTrackers(ctx, req)
@@ -394,7 +394,34 @@ func (s *runtimeServer) dispatchUIDomain(ctx context.Context, req localrpc.Reque
 			}
 		}
 		return map[string]any{"ok": true}, nil, true
-	case "ui.recordFeatureInteraction", "ui.setWorkspaceNotificationMuted", "ui.setJiraQuickFilters", "ui.mutateJiraSavedFilters":
+	case "ui.setWorkspaceNotificationMuted":
+		var p struct {
+			WorktreeID string `json:"worktreeId"`
+			Muted      *bool  `json:"muted"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.WorktreeID == "" || p.Muted == nil {
+			return nil, rpcError("invalid_argument", "worktreeId and muted are required"), true
+		}
+		if store == nil {
+			return nil, rpcError("migration_required", "Profile store is read-only until migration completes"), true
+		}
+		if rpcErr := mutateUI(func(cur map[string]json.RawMessage) {
+			mutes := make(map[string]bool)
+			_ = json.Unmarshal(cur["notificationsMutedByWorktree"], &mutes)
+			if *p.Muted {
+				if mutes == nil {
+					mutes = make(map[string]bool)
+				}
+				mutes[p.WorktreeID] = true
+			} else {
+				delete(mutes, p.WorktreeID)
+			}
+			cur["notificationsMutedByWorktree"], _ = json.Marshal(mutes)
+		}); rpcErr != nil {
+			return nil, rpcErr, true
+		}
+		return map[string]any{"ui": readUI()}, nil, true
+	case "ui.recordFeatureInteraction", "ui.setJiraQuickFilters", "ui.mutateJiraSavedFilters":
 		_ = mutateUI(func(cur map[string]json.RawMessage) {
 			if len(req.Params) > 0 && json.Valid(req.Params) {
 				cur[req.Method] = req.Params
@@ -3328,10 +3355,6 @@ func (s *runtimeServer) dispatchAccountsAndConnectors(_ context.Context, req loc
 		return map[string]any{"models": []any{}}, nil, true
 	case "connector.slackMirror.status":
 		return map[string]any{"enabled": false}, nil, true
-	case "notifications.getMissedSince":
-		return map[string]any{"notifications": []any{}}, nil, true
-	case "notifications.pushCoverage":
-		return map[string]any{"covered": false, "devices": 0}, nil, true
 	case "pairedServerAsks.list", "pairedServerAsks.allowances":
 		return map[string]any{"asks": []any{}, "allowances": []any{}}, nil, true
 	case "linkPreview.get":

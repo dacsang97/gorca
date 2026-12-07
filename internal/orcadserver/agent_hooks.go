@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,9 @@ const (
 	maxRetiredSessionsPerPane = 8
 	maxSeenTurnsPerSession    = 32
 )
+
+// Match the stable terminal leaf IDs accepted by mobile pane navigation.
+var hookNotificationLeafID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 
 type persistedHookConfig struct {
 	Version int  `json:"version"`
@@ -52,6 +56,8 @@ type persistedPaneHookBinding struct {
 	RetiredSessionIDs     []string `json:"retiredSessionIds,omitempty"`
 	SeenTurnIDs           []string `json:"seenTurnIds,omitempty"`
 	CurrentTurnID         string   `json:"currentTurnId,omitempty"`
+	LastPromptHookStartMS int64    `json:"lastPromptHookStartMs,omitempty"`
+	LastInputHookStartMS  int64    `json:"lastInputHookStartMs,omitempty"`
 	CurrentTurnEnded      bool     `json:"currentTurnEnded,omitempty"`
 	LastSeq               uint64   `json:"lastSeq,omitempty"`
 	CurrentRunGen         uint64   `json:"currentRunGen,omitempty"`
@@ -70,6 +76,7 @@ type persistedPaneHookBinding struct {
 
 type paneHookBinding struct {
 	persistedPaneHookBinding
+	ingestMu sync.Mutex // Orders callbacks, persisted fences, and alerts for this incarnation.
 	authHash [32]byte
 }
 
@@ -386,10 +393,12 @@ func (m *agentHookManager) CommitChildBinding(
 		},
 		authHash: hash,
 	}
+	b.ingestMu.Lock()
 	m.byHandle[handle] = b
 	snap := b.persistedPaneHookBinding
 	m.mu.Unlock()
 
+	defer b.ingestMu.Unlock()
 	m.persistBinding(snap)
 }
 
@@ -702,26 +711,53 @@ func (m *agentHookManager) IngestEvent(ctx context.Context, presentedAuth string
 		return http.StatusUnauthorized
 	}
 
+	matched.ingestMu.Lock()
+	defer matched.ingestMu.Unlock()
+
 	m.mu.Lock()
 	b := m.byHandle[handle]
-	if !m.enabled || b == nil || b.Generation != gen || b.IncarnationID != incarnationID {
+	if !m.enabled || b != matched || b.Generation != gen {
 		m.mu.Unlock()
 		return http.StatusUnauthorized
 	}
-	accepted, publish, snap, worktreeID := m.applyEventLocked(b, ev)
-	m.mu.Unlock()
-
+	accepted, publish, alertState := m.applyEventLocked(b, ev)
 	if !accepted {
+		m.mu.Unlock()
 		return http.StatusAccepted
 	}
+	snap := b.persistedPaneHookBinding
+	m.mu.Unlock()
 	m.persistBinding(snap)
-	if publish && m.server != nil && worktreeID != "" {
-		go m.server.broadcastSessionTabsUpdated(worktreeID)
+	if m.server != nil && snap.WorktreeID != "" {
+		if publish {
+			go m.server.broadcastSessionTabsUpdated(snap.WorktreeID)
+		}
+		if alertState != "" && m.server.mobileNotifications != nil {
+			m.server.emitMobileAgentNotification(snap.WorktreeID, m.notificationPaneKey(snap), alertState)
+		}
 	}
 	return http.StatusOK
 }
 
-func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.EventRequest) (accepted bool, publish bool, snap persistedPaneHookBinding, worktreeID string) {
+func (m *agentHookManager) notificationPaneKey(snap persistedPaneHookBinding) string {
+	t := m.server.terminal
+	if t == nil {
+		return ""
+	}
+	rec, ok := t.readTerminalTabRecord(snap.Handle)
+	if !ok || rec.IncarnationID != snap.IncarnationID || rec.WorktreeID != snap.WorktreeID || rec.TabID == "" {
+		// Legacy records without a tab binding may be projected under a different
+		// saved tab. Let mobile open the workspace rather than guessing.
+		return ""
+	}
+	tab, leaf := terminalTabIdentity(rec)
+	if strings.Contains(tab, ":") || !hookNotificationLeafID.MatchString(leaf) {
+		return ""
+	}
+	return tab + ":" + leaf
+}
+
+func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.EventRequest) (accepted, publish bool, alertState string) {
 	sessID := agenthooks.SanitizeOpaqueID(ev.SessionID, agenthooks.MaxOpaqueIDBytes)
 	turnID := agenthooks.SanitizeOpaqueID(ev.TurnID, agenthooks.MaxOpaqueIDBytes)
 	targetRT := agenthooks.SanitizeOpaqueID(ev.TargetRuntimeID, agenthooks.MaxOpaqueIDBytes)
@@ -731,7 +767,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	sessionSwitched := false
 	if sessID != "" {
 		if slices.Contains(b.RetiredSessionIDs, sessID) {
-			return false, false, b.persistedPaneHookBinding, b.WorktreeID
+			return false, false, ""
 		}
 		if b.ActiveSessionID != "" && b.ActiveSessionID != sessID {
 			sessionSwitched = true
@@ -743,10 +779,16 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	if !sessionSwitched {
 		// Reject delayed callbacks from older run generations or replayed sequence numbers.
 		if ev.RunGen > 0 && ev.RunGen < b.CurrentRunGen {
-			return false, false, b.persistedPaneHookBinding, b.WorktreeID
+			return false, false, ""
 		}
 		if ev.Seq > 0 && ev.Seq <= b.LastSeq {
-			return false, false, b.persistedPaneHookBinding, b.WorktreeID
+			return false, false, ""
+		}
+		// Command hooks may omit a turn ID. Do not let a callback launched
+		// before the current prompt consume the new turn's state.
+		if ev.Kind != agenthooks.KindPromptStart && ev.HookStartedAtMS > 0 &&
+			ev.HookStartedAtMS < b.LastPromptHookStartMS && (turnID == "" || turnID != b.CurrentTurnID) {
+			return false, false, ""
 		}
 		// Reject pre-restart queued callbacks arriving after a post-restart prompt started.
 		curRT := m.serverRuntimeID()
@@ -754,21 +796,21 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 			(ev.HookStartedAtMS > 0 && m.startedAtMS > 0 && ev.HookStartedAtMS < m.startedAtMS)
 		if isPreRestartCallback && b.LastTurnRuntimeID == curRT && ev.Kind != agenthooks.KindPromptStart {
 			if turnID == "" || turnID != b.CurrentTurnID {
-				return false, false, b.persistedPaneHookBinding, b.WorktreeID
+				return false, false, ""
 			}
 		}
 		// Turn-ID replay & reordering fence.
 		if turnID != "" {
 			seen := slices.Contains(b.SeenTurnIDs, turnID)
 			if seen && turnID != b.CurrentTurnID {
-				return false, false, b.persistedPaneHookBinding, b.WorktreeID
+				return false, false, ""
 			}
 			// While an active turn with a known TurnID is in flight, only a new prompt_start
 			// can supersede it; an unseen TurnID on turn_end/working is a stale/foreign turn.
 			if !seen && b.Active && !b.CurrentTurnEnded && b.CurrentTurnID != "" && ev.Kind != agenthooks.KindPromptStart {
 				b.SeenTurnIDs = appendBoundedStrings(b.SeenTurnIDs, turnID, maxSeenTurnsPerSession)
 				// Keep CurrentTurnID anchored to the live turn!
-				return false, false, b.persistedPaneHookBinding, b.WorktreeID
+				return false, false, ""
 			}
 		}
 	}
@@ -778,6 +820,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	prevState := b.State
 	prevTool := b.ToolName
 	prevTitle := b.FirstDerivedTitle
+	hadSession := b.ActiveSessionID != ""
+	wasWorking := prevState == "working" || prevState == "waiting" || prevState == "blocked"
 
 	nowMS := time.Now().UnixMilli()
 	b.HasReceivedEvents = true
@@ -796,11 +840,14 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.ToolName = ""
 		b.Active = false
 		b.BlockedByApproval = false
+		b.LastPromptHookStartMS = 0
+		b.LastInputHookStartMS = 0
 	} else if sessID != "" && b.ActiveSessionID == "" {
 		b.ActiveSessionID = sessID
 	}
 
-	if ev.RunGen > b.CurrentRunGen {
+	newRun := ev.RunGen > b.CurrentRunGen
+	if newRun {
 		b.CurrentRunGen = ev.RunGen
 		b.CurrentTurnEnded = false
 	}
@@ -809,7 +856,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	}
 	alreadySeenTurn := turnID != "" && slices.Contains(b.SeenTurnIDs, turnID)
 	delayedPromptAfterTurnEnd := ev.Kind == agenthooks.KindPromptStart && alreadySeenTurn && b.CurrentTurnEnded
-	if turnID != "" && !alreadySeenTurn {
+	newTurn := turnID != "" && !alreadySeenTurn
+	if newTurn {
 		b.SeenTurnIDs = appendBoundedStrings(b.SeenTurnIDs, turnID, maxSeenTurnsPerSession)
 		b.CurrentTurnID = turnID
 		b.CurrentTurnEnded = false
@@ -853,6 +901,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.CurrentTurnEnded = false
 		b.BlockedByApproval = false
 		b.ToolName = ""
+		b.LastPromptHookStartMS = ev.HookStartedAtMS
 		b.LastTurnRuntimeID = m.serverRuntimeID()
 	case agenthooks.KindWorking:
 		if b.CurrentTurnEnded && turnID != "" && turnID == b.CurrentTurnID {
@@ -868,30 +917,44 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		}
 		b.State = "working"
 		b.ToolName = toolName
-	case agenthooks.KindWaiting:
+	case agenthooks.KindWaiting, agenthooks.KindBlocked:
+		prevNeedsInput := prevState == "waiting" || prevState == "blocked"
+		// Omp can ask for approval outside a turn. Its sequence fence still
+		// distinguishes new callbacks from replays after a completed run.
+		if b.CurrentTurnEnded && (ev.Provider != agenthooks.ProviderOmp || ev.Seq == 0) {
+			break
+		}
+		if ev.HookStartedAtMS > 0 {
+			if ev.HookStartedAtMS <= b.LastInputHookStartMS {
+				break
+			}
+			b.LastInputHookStartMS = ev.HookStartedAtMS
+		}
+		if !prevNeedsInput || sessionSwitched || newRun || newTurn {
+			alertState = ev.Kind
+		}
 		b.AgentType = ev.Provider
 		b.Active = true
-		if b.State != "waiting" {
+		if b.State != ev.Kind {
 			b.StateStartedAtMS = nowMS
 		}
-		b.State = "waiting"
-		if toolName != "" {
-			b.ToolName = toolName
-		}
-	case agenthooks.KindBlocked:
-		b.AgentType = ev.Provider
-		b.Active = true
-		if b.State != "blocked" {
-			b.StateStartedAtMS = nowMS
-		}
-		b.State = "blocked"
-		if ev.Provider == agenthooks.ProviderOmp {
+		b.State = ev.Kind
+		if ev.Kind == agenthooks.KindBlocked && ev.Provider == agenthooks.ProviderOmp {
 			b.BlockedByApproval = true
 		}
 		if toolName != "" {
 			b.ToolName = toolName
 		}
 	case agenthooks.KindTurnEnd:
+		// A synchronous Stop can be the first evidence of a Claude prompt.
+		// The turn ID fences that finish even before async PromptSubmit arrives.
+		identifiedTurn := turnID != "" && (prevActive || !hadSession)
+		// Sequenced extensions can emit turn_end on resolving an approval
+		// outside any run; run generation zero has no task to finish.
+		busyRun := wasWorking && (ev.Seq == 0 || b.CurrentRunGen > 0)
+		if !sessionSwitched && !b.CurrentTurnEnded && (identifiedTurn || busyRun) {
+			alertState = "done"
+		}
 		if !b.Active && b.AgentType == "" {
 			b.AgentType = ev.Provider
 		}
@@ -922,7 +985,10 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		prevTool != b.ToolName ||
 		prevTitle != b.FirstDerivedTitle
 
-	return true, publish, b.persistedPaneHookBinding, b.WorktreeID
+	if b.ActiveSessionID == "" {
+		alertState = ""
+	}
+	return true, publish, alertState
 }
 
 func appendBoundedStrings(slice []string, item string, maxLen int) []string {

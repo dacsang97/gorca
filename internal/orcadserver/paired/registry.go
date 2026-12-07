@@ -1269,6 +1269,19 @@ func (r *DeviceRegistry) RevokeDevice(deviceID string) ([]string, error) {
 		}
 	}
 
+	var pushDeletes []PushUnregisterEntry
+	for _, d := range r.devices {
+		if revokedSet[d.DeviceID] {
+			if id := pushRegistrationID(d.PushRegistration); id != "" {
+				pushDeletes = append(pushDeletes, PushUnregisterEntry{DeviceID: d.DeviceID, RegistrationID: id})
+			}
+		}
+	}
+	if err := r.queuePushUnregistersLocked(pushDeletes...); err != nil {
+		r.mu.Unlock()
+		return nil, err
+	}
+
 	var (
 		revokedIDs []string
 		kept       = make([]DeviceEntry, 0, len(r.devices))
@@ -1276,19 +1289,26 @@ func (r *DeviceRegistry) RevokeDevice(deviceID string) ([]string, error) {
 	)
 	for _, d := range r.devices {
 		if revokedSet[d.DeviceID] {
-			delete(r.sessionTokens, d.DeviceID)
 			revokedIDs = append(revokedIDs, d.DeviceID)
-			r.enqueueRevokeOutboxesLocked(d)
-			for conn := range r.conns[d.DeviceID] {
-				toClose = append(toClose, conn)
-			}
-			delete(r.conns, d.DeviceID)
+			r.enqueueRelayRevokeLocked(d)
 		} else {
 			kept = append(kept, d)
 		}
 	}
+	previous := r.devices
 	r.devices = kept
-	saveErr := r.saveLocked()
+	if err := r.saveLocked(); err != nil {
+		r.devices = previous
+		r.mu.Unlock()
+		return nil, err
+	}
+	for _, id := range revokedIDs {
+		delete(r.sessionTokens, id)
+		for conn := range r.conns[id] {
+			toClose = append(toClose, conn)
+		}
+		delete(r.conns, id)
+	}
 	obs := r.onMutated
 	r.mu.Unlock()
 
@@ -1300,31 +1320,17 @@ func (r *DeviceRegistry) RevokeDevice(deviceID string) ([]string, error) {
 	for _, conn := range toClose {
 		conn.closeUnauthorized()
 	}
-	return revokedIDs, saveErr
+	return revokedIDs, nil
 }
 
-func (r *DeviceRegistry) enqueueRevokeOutboxesLocked(d DeviceEntry) {
-	nowMS := time.Now().UnixMilli()
+func (r *DeviceRegistry) enqueueRelayRevokeLocked(d DeviceEntry) {
 	if len(d.RelayBinding) > 0 && string(d.RelayBinding) != "null" {
 		var rb map[string]any
 		if json.Unmarshal(d.RelayBinding, &rb) == nil && len(rb) > 0 {
 			reqID, _ := orcad.NewUUIDv4()
 			rb["reqId"] = reqID
-			rb["createdAt"] = nowMS
+			rb["createdAt"] = time.Now().UnixMilli()
 			appendJSONArrayFile(filepath.Join(r.root, RelayRevokeOutboxFileName), rb)
-		}
-	}
-	if len(d.PushRegistration) > 0 && string(d.PushRegistration) != "null" {
-		var pr struct {
-			RegistrationID string `json:"registrationId"`
-		}
-		if json.Unmarshal(d.PushRegistration, &pr) == nil && pr.RegistrationID != "" {
-			reqID, _ := orcad.NewUUIDv4()
-			appendJSONArrayFile(filepath.Join(r.root, PushUnregisterOutboxFileName), map[string]any{
-				"reqId":          reqID,
-				"registrationId": pr.RegistrationID,
-				"deviceId":       d.DeviceID,
-			})
 		}
 	}
 }

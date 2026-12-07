@@ -75,6 +75,12 @@ Open **Settings → Runtime → Embedded Tailscale**, click **Enable**, then **O
 - Runtime Settings shows the signed-in account, current tailnet, ACL tags, configured control server, preferred hostname, and advertised endpoint. **Disable** disconnects the node and keeps its saved login. **Sign out** disconnects the node and requires a new sign-in. The separate **Host Network Bind Policy** is unchanged.
 - **Limit access to your Tailscale account** also verifies that the inbound peer belongs to the embedded node's Tailscale account. Tagged devices are not personal accounts. The switch is off by default and does not change host listeners or outbound routing. **Preferred Hostname → Edit** changes the name Orcad requests from Tailscale; existing MagicDNS names may be managed by the tailnet admin. Saving either setting restarts an enabled embedded node and disconnects its sessions.
 
+### Orca Mobile Notifications
+
+In Orca Mobile, open **Settings → Notifications**, turn on **Enable notifications**, and allow notifications in iOS or Android settings. Use **Send test notification** to check delivery. If **Only when desktop is away** is enabled, a connected desktop reporting itself active can suppress agent alerts.
+
+For agent CLIs running in GOrca terminals, enable [Managed Agent Hooks](#managed-agent-hooks) and reopen the terminal before starting the agent. Terminal status shown without hooks does not send push alerts. Supported structured agent chats do not need terminal hooks.
+
 ### Run the Test Suite
 
 ```bash
