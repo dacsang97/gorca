@@ -344,6 +344,22 @@ func (c *Client) SessionTabsCreateBrowser(ctx context.Context, worktreeID, url, 
 	return res.Tab, nil
 }
 
+// SessionTabsOpenFile records a desktop-opened file in the host's workspace
+// session so host snapshots keep listing it.
+func (c *Client) SessionTabsOpenFile(ctx context.Context, worktreeID, relativePath string) (*SessionTabItem, error) {
+	var res struct {
+		Tab *SessionTabItem `json:"tab"`
+	}
+	if err := c.Call(ctx, "session.tabs.openFile", map[string]any{
+		"worktree":     WorktreeSelector(worktreeID),
+		"relativePath": relativePath,
+		"activate":     true,
+	}, &res); err != nil {
+		return nil, err
+	}
+	return res.Tab, nil
+}
+
 func (c *Client) SessionTabsUpdateBrowser(ctx context.Context, worktreeID, tabID, url, title, activePageID string) error {
 	params := map[string]any{
 		"worktree": WorktreeSelector(worktreeID),

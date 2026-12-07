@@ -950,3 +950,62 @@ func TestSnapshotRespawnsTerminalOrphanedByPreviousPTYHost(t *testing.T) {
 		t.Fatalf("tab whose PTY just exited on the current host was respawned: %+v", got)
 	}
 }
+
+// A file opened on the desktop is part of the host session, so every later
+// snapshot lists it (and it stays the active tab) until it is closed.
+func TestOpenFileTabPersistsInHostSnapshots(t *testing.T) {
+	ctx := t.Context()
+	s, _ := newTestParityServer(t)
+	s.catalog.server = s
+	local := func(method string, params any) any {
+		t.Helper()
+		out, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: method, Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatalf("%s: %v", method, rpcErr)
+		}
+		return out
+	}
+	local("repo.add", map[string]string{"path": t.TempDir(), "kind": "folder"})
+	var listed worktreeList
+	if err := json.Unmarshal(mustJSON(local("worktree.list", nil)), &listed); err != nil || len(listed.Worktrees) != 1 {
+		t.Fatalf("expected one fixture workspace, got %+v, %v", listed, err)
+	}
+	wt := listed.Worktrees[0].ID
+	if _, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "bad", Method: "session.tabs.openFile", Params: mustJSON(map[string]string{"worktree": "id:" + wt, "relativePath": "../escape.txt"})}); rpcErr == nil {
+		t.Fatal("a path outside the workspace was accepted")
+	}
+	open := func(rel string) orcarpc.SessionTabItem {
+		t.Helper()
+		var res struct {
+			Tab orcarpc.SessionTabItem `json:"tab"`
+		}
+		if err := json.Unmarshal(mustJSON(local("session.tabs.openFile", map[string]string{"worktree": "id:" + wt, "relativePath": rel})), &res); err != nil {
+			t.Fatal(err)
+		}
+		return res.Tab
+	}
+	first := open("src/main.go")
+	again := open("src/main.go")
+	readme := open("README.md")
+	if first.ID == "" || again.ID != first.ID || readme.Type != "markdown" {
+		t.Fatalf("unexpected open results: %+v %+v %+v", first, again, readme)
+	}
+	files := func(snap orcarpc.SessionTabsSnapshot) map[string]orcarpc.SessionTabItem {
+		out := map[string]orcarpc.SessionTabItem{}
+		for _, item := range snap.Tabs {
+			if item.Type == "file" || item.Type == "markdown" {
+				out[item.RelativePath] = item
+			}
+		}
+		return out
+	}
+	snap := s.catalog.savedTabsSnapshot(wt)
+	got := files(snap)
+	if len(got) != 2 || got["src/main.go"].ID != first.ID || snap.ActiveTabID != readme.ID {
+		t.Fatalf("host snapshot does not hold the opened files: %+v", snap)
+	}
+	local("session.tabs.close", map[string]string{"worktree": "id:" + wt, "tabId": first.ID})
+	if got = files(s.catalog.savedTabsSnapshot(wt)); len(got) != 1 || got["README.md"].ID != readme.ID {
+		t.Fatalf("closing the file tab did not remove it from the host session: %+v", got)
+	}
+}

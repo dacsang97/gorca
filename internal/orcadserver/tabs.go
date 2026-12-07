@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -151,6 +152,9 @@ func (c catalog) dispatchTabsCtx(ctx context.Context, req localrpc.Request) (any
 
 	case "session.tabs.createBrowser":
 		return c.mutateCreateBrowserTab(ctx, req.Params)
+
+	case "session.tabs.openFile":
+		return c.mutateOpenFileTab(ctx, req.Params)
 
 	case "session.tabs.updateBrowser":
 		return c.mutateUpdateBrowserTab(ctx, req.Params)
@@ -2372,4 +2376,113 @@ func firstNonempty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// mutateOpenFileTab records a file opened on the desktop in the workspace
+// session, as Orca's renderer does, so host snapshots list it like any other
+// tab instead of dropping a desktop-only tab on the next refresh.
+func (c catalog) mutateOpenFileTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+	store := c.currentStore()
+	if store == nil {
+		return nil, rpcError("migration_required", "Complete profile migration before opening files")
+	}
+	var p struct {
+		Worktree      string `json:"worktree"`
+		RelativePath  string `json:"relativePath"`
+		TargetGroupID string `json:"targetGroupId"`
+		Activate      *bool  `json:"activate"`
+	}
+	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" {
+		return nil, rpcError("invalid_argument", "worktree and relativePath are required")
+	}
+	rel := strings.ReplaceAll(p.RelativePath, `\`, `/`)
+	if !fs.ValidPath(rel) || rel == "." || (len(rel) >= 2 && rel[1] == ':') {
+		return nil, rpcError("invalid_argument", "invalid_relative_path")
+	}
+	tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	activate := p.Activate == nil || *p.Activate
+	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
+	filePath := filepath.Join(tree.Path, filepath.FromSlash(rel))
+	language := "plaintext"
+	if ext := strings.ToLower(filepath.Ext(rel)); ext == ".md" || ext == ".markdown" {
+		language = "markdown"
+	}
+	newID, _ := orcad.NewUUIDv4()
+	tabID := newID
+
+	_, err := store.MutateDomains(ctx, []string{"workspaceSession", "workspaceSessionsByHostId"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		sess := parseRawSessionMap(cur["workspaceSession"])
+		hydrateWorktreeFromLocalHostSession(sess, cur["workspaceSessionsByHostId"], wt)
+
+		var openFiles map[string][]profile.SessionOpenFile
+		_ = json.Unmarshal(sess["openFilesByWorktree"], &openFiles)
+		if openFiles == nil {
+			openFiles = make(map[string][]profile.SessionOpenFile)
+		}
+		if !slices.ContainsFunc(openFiles[wt], func(f profile.SessionOpenFile) bool { return f.FilePath == filePath }) {
+			openFiles[wt] = append(openFiles[wt], profile.SessionOpenFile{FilePath: filePath, RelativePath: rel, WorktreeID: wt, Language: language})
+			sess["openFilesByWorktree"], _ = json.Marshal(openFiles)
+		}
+
+		var unified map[string][]profile.SessionUnifiedTab
+		_ = json.Unmarshal(sess["unifiedTabs"], &unified)
+		if unified == nil {
+			unified = make(map[string][]profile.SessionUnifiedTab)
+		}
+		var groupID string
+		if i := slices.IndexFunc(unified[wt], func(t profile.SessionUnifiedTab) bool {
+			return t.ContentType == "editor" && t.EntityID == filePath
+		}); i >= 0 {
+			tabID, groupID = unified[wt][i].ID, unified[wt][i].GroupID
+			if activate {
+				var groups map[string][]profile.SessionTabGroup
+				_ = json.Unmarshal(sess["tabGroups"], &groups)
+				for g := range groups[wt] {
+					if groups[wt][g].ID == groupID {
+						id := tabID
+						groups[wt][g].ActiveTabID = &id
+					}
+				}
+				sess["tabGroups"], _ = json.Marshal(groups)
+			}
+		} else {
+			tabID = newID
+			groupID = ensureWorktreeGroup(sess, wt, p.TargetGroupID, tabID, activate)
+			unified[wt] = append(unified[wt], profile.SessionUnifiedTab{
+				ID:          tabID,
+				EntityID:    filePath,
+				GroupID:     groupID,
+				WorktreeID:  wt,
+				ContentType: "editor",
+				Label:       filepath.Base(rel),
+				SortOrder:   float64(len(unified[wt])),
+				CreatedAt:   float64(time.Now().UnixMilli()),
+			})
+			sess["unifiedTabs"], _ = json.Marshal(unified)
+		}
+		if activate {
+			setNestedStringMapEntry(sess, "activeTabIdByWorktree", wt, tabID)
+			setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groupID)
+			setNestedStringMapEntry(sess, "activeFileIdByWorktree", wt, filePath)
+			setNestedStringMapEntry(sess, "activeTabTypeByWorktree", wt, "editor")
+		}
+		encoded, mErr := json.Marshal(sess)
+		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
+	})
+	if err != nil {
+		return nil, rpcError("runtime_error", err.Error())
+	}
+	if c.server != nil {
+		c.server.broadcastSessionTabsUpdated(wt)
+	}
+	itemType := "file"
+	if language == "markdown" {
+		itemType = "markdown"
+	}
+	return map[string]any{"tab": orcarpc.SessionTabItem{
+		Type: itemType, ID: tabID, Title: filepath.Base(rel), FilePath: filePath, RelativePath: rel, Mode: "edit", IsActive: activate,
+	}}, nil
 }
