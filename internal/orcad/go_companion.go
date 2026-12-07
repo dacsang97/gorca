@@ -34,6 +34,9 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		if err != nil {
 			return nil, fmt.Errorf("orcad: load previous runtime image: %w", err)
 		}
+		if stable, actErr := activateRuntimeImage(dir, image, previousImage); actErr == nil {
+			image = stable
+		}
 		bundle.OrcadBinary, bundle.OrcaCLIBinary = image, image
 	} else if strings.TrimSpace(s.opts.GoCompanion) != "" {
 		if !filepath.IsAbs(s.opts.GoCompanion) {
@@ -81,6 +84,9 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		image, err := stageRuntimeImage(dir, bundle.OrcadBinary, bundle.RuntimeImageSHA256)
 		if err != nil {
 			return nil, fmt.Errorf("orcad: stage packaged runtime: %w", err)
+		}
+		if stable, actErr := activateRuntimeImage(dir, image, bundle.RuntimeImageSHA256); actErr == nil {
+			image = stable
 		}
 		bundle.OrcadBinary, bundle.OrcaCLIBinary = image, image
 	}

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/macosperm"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcahelpers"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -33,6 +34,24 @@ import (
 )
 
 func main() {
+	// Fast-path macOS TCC permission probe / floating drag-to-grant guide.
+	if len(os.Args) == 3 && os.Args[1] == "--permission-probe" {
+		switch os.Args[2] {
+		case "accessibility":
+			if macosperm.Preflight(macosperm.StepAccessibility) {
+				os.Exit(0)
+			}
+		case "screen-recording":
+			if macosperm.Preflight(macosperm.StepScreenRecording) {
+				os.Exit(0)
+			}
+		}
+		os.Exit(1)
+	}
+	if len(os.Args) == 3 && os.Args[1] == "--permission-guide" {
+		os.Exit(macosperm.RunGuide(os.Args[2], 0))
+	}
+
 	orcad.RaiseNofileLimit()
 	if err := enforcePackagedGhosttyGuard(); err != nil {
 		log.Fatalf("gorca: security check failed: %v", err)

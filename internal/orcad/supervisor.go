@@ -234,6 +234,17 @@ func (s *Supervisor) RestartWithBindMode(ctx context.Context, mode BindMode) (*R
 	return s.Start(ctx)
 }
 
+// OrcadBinary returns the executable path of the currently managed orcad binary, if known.
+func (s *Supervisor) OrcadBinary() string {
+	s.mu.Lock()
+	bin := s.orcadBin
+	s.mu.Unlock()
+	if bin != "" {
+		return bin
+	}
+	return s.opts.GoCompanion
+}
+
 // ShutdownRuntime requests an explicit managed stop of the profile's Go `orcad` daemon (preserving detached Rust PTYs).
 func (s *Supervisor) ShutdownRuntime(ctx context.Context) error {
 	s.mu.Lock()

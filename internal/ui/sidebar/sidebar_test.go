@@ -496,3 +496,43 @@ func TestAgentRowActiveAndUnreadBellToggle(t *testing.T) {
 		t.Fatalf("matching local agent should be marked active")
 	}
 }
+
+func TestSidebarWidthDoesNotExpandForLongAgentTitles(t *testing.T) {
+	s := NewState()
+	sidebarWidth := float32(264)
+	splitY := float32(280)
+	snap := state.Snapshot{
+		Agents: []*state.AgentItem{
+			{
+				ID:             "a1",
+				Name:           "OMP > THREAD: Fix desktop thread chat conflicts with a very long title",
+				WorktreeName:   "gchat",
+				Summary:        "chat mới không tự mở và nhiều text rất dài nữa",
+				TerminalHandle: "term_1",
+				Urgency:        state.UrgencyDone,
+				RolledUrgency:  state.UrgencyDone,
+			},
+		},
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Row(c).Fill().Children(func() {
+			theme.Dark.PaneSplitFlush(c, ui.Split, &sidebarWidth,
+				func() {
+					Render(c, s, snap, &splitY, false, Callbacks{
+						Palette:              theme.Dark,
+						ActiveTerminalHandle: "term_1",
+					})
+				},
+				func() { ui.Box(c).Fill() },
+			).SplitGap(0).SplitLimits(ui.SplitLimits{FirstMin: 200, SecondMin: 420}).Fill()
+		})
+	}, 1200, 720)
+	tester.Frame()
+	pill, ok := tester.Find("Search or run…")
+	if !ok {
+		t.Fatalf("missing search pill")
+	}
+	if pill.X+pill.W > 270 || sidebarWidth > 270 {
+		t.Fatalf("sidebar expanded past 264px: sidebarWidth=%.1f pill=%+v", sidebarWidth, pill)
+	}
+}

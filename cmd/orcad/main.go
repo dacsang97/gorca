@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/agenthooks"
+	"github.com/dacsang97/gorca/internal/macosperm"
 	"github.com/dacsang97/gorca/internal/orcacli"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver"
@@ -31,6 +32,21 @@ func main() {
 	selfExe, _ := os.Executable()
 	if selfExe != "" && orcacli.ShouldRunAsCLI(selfExe) {
 		os.Exit(orcacli.Main())
+	}
+
+	// Fast-path macOS TCC permission probe (`--permission-probe <accessibility|screen-recording>`).
+	if len(os.Args) == 3 && os.Args[1] == "--permission-probe" {
+		switch os.Args[2] {
+		case "accessibility":
+			if macosperm.Preflight(macosperm.StepAccessibility) {
+				os.Exit(0)
+			}
+		case "screen-recording":
+			if macosperm.Preflight(macosperm.StepScreenRecording) {
+				os.Exit(0)
+			}
+		}
+		os.Exit(1)
 	}
 
 	// The per-user Windows installer invokes this before launching the UI.

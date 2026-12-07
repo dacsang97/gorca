@@ -470,7 +470,7 @@ func (a *App) View(c *ui.Context) {
 				func() {
 					a.renderRightChromeAndSheet(c, snap, pal)
 				},
-			).SplitGap(0).SplitLimits(ui.SplitLimits{FirstMin: 200, SecondMin: 420}).Fill()
+			).SplitGap(0).SplitLimits(ui.SplitLimits{FirstMin: 200, FirstMax: 420, SecondMin: 420}).Fill()
 			if sp.Changed() {
 				a.persistLayoutAsync()
 			}
@@ -1674,6 +1674,8 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 		a.persistLayoutAsync()
 	case id == "pairing.open":
 		a.openPairing()
+	case id == "permissions.guide":
+		a.openMacPermissionsGuide()
 	case id == "settings.open":
 		a.openSettingsWindow()
 	case id == "updates.check":
@@ -1843,7 +1845,7 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 			}
 		}
 	}
-	a.refreshAgentsList(ctx, cl, false)
+	a.refreshAgentsList(ctx, cl, true)
 	if cl.Local != nil {
 		a.refreshPairedDevices(ctx)
 	}

@@ -553,6 +553,8 @@ func (l *Layout) Validate() {
 	}
 	if l.SidebarWidth < 160 {
 		l.SidebarWidth = 260
+	} else if l.SidebarWidth > 420 {
+		l.SidebarWidth = 420
 	}
 	if l.SidebarSplitY < 100 {
 		l.SidebarSplitY = 320

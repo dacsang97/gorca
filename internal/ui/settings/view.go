@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/agenthooks"
+	"github.com/dacsang97/gorca/internal/macosperm"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
@@ -75,6 +76,9 @@ type State struct {
 	CanRestartHelpers bool
 	RunHelperAction   func(action string)
 
+	MacPermissions     macosperm.Status
+	MacPermissionsBusy bool
+
 	NewSSHLabel string
 	NewSSHHost  string
 	NewSSHUser  string
@@ -88,31 +92,35 @@ func NewState() *State {
 }
 
 type Callbacks struct {
-	OnChangeTheme       func(mode theme.Mode)
-	OnChangeFontSize    func(size int)
-	OnAddSSH            func(target orcarpc.SSHTarget)
-	OnRemoveSSH         func(id string)
-	OnRetryMachine      func(id string)
-	MachineProbeStatus  func(id string) string
-	OnInboundAccess     func(revokeID string)
-	OnAddRemoteLink     func(link string)
-	OnRemoveRemote      func(id string)
-	SharedRemoteCatalog bool
-	OnCopyRemoteLink    func(address, reach string, rotate bool)
-	OnChangeBindMode    func(mode orcad.BindMode)
-	OnDismissSafeStg    func()
-	Profiles            []orcarpc.ProfileSummaryItem
-	ActiveProfileID     string
-	OnSwitchProfile     func(id string)
-	OnImportProfile     func()
-	OnToggleHooks       func(enabled bool)
-	OnRefreshHooks      func()
-	OnSetTailnet        func(enabled bool)
-	OnTailnetLogin      func(url string)
-	OnTailnetSignOut    func()
-	OnConfigureTailnet  func(orcarpc.TailnetSettingsPatch)
-	OnHelperAction      func(action string)
-	OnCheckAppUpdates   func()
+	OnChangeTheme             func(mode theme.Mode)
+	OnChangeFontSize          func(size int)
+	OnAddSSH                  func(target orcarpc.SSHTarget)
+	OnRemoveSSH               func(id string)
+	OnRetryMachine            func(id string)
+	MachineProbeStatus        func(id string) string
+	OnInboundAccess           func(revokeID string)
+	OnAddRemoteLink           func(link string)
+	OnRemoveRemote            func(id string)
+	SharedRemoteCatalog       bool
+	OnCopyRemoteLink          func(address, reach string, rotate bool)
+	OnChangeBindMode          func(mode orcad.BindMode)
+	OnDismissSafeStg          func()
+	Profiles                  []orcarpc.ProfileSummaryItem
+	ActiveProfileID           string
+	OnSwitchProfile           func(id string)
+	OnImportProfile           func()
+	OnToggleHooks             func(enabled bool)
+	OnRefreshHooks            func()
+	OnSetTailnet              func(enabled bool)
+	OnTailnetLogin            func(url string)
+	OnTailnetSignOut          func()
+	OnConfigureTailnet        func(orcarpc.TailnetSettingsPatch)
+	OnHelperAction            func(action string)
+	OnCheckAppUpdates         func()
+	OnOpenMacPermissionsGuide func()
+	OnRefreshMacPermissions   func()
+	OnCopyMacPermPath         func(path string)
+	OnRevealMacPermPath       func(path string)
 }
 
 func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {
@@ -369,6 +377,9 @@ func runtimePage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 	})
 
 	runtimeHelpersPage(c, s, p, cb.OnHelperAction)
+	if s.MacPermissions.Supported && s.ActiveRemoteID == "" {
+		macPermissionsSection(c, s, p, cb)
+	}
 	tailnetSettings(c, s, rt, p, cb)
 	if s.ActiveRemoteID != "" || rt.BindMode == "paired" {
 		return
@@ -503,6 +514,71 @@ func runtimeHelpersPage(c *ui.Context, s *State, p theme.Palette, run func(strin
 				uikit.StatusBadge(c, "Error", uikit.ToneDanger, p)
 			})
 		}
+	})
+}
+
+func macPermissionsSection(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
+	st := s.MacPermissions
+	uikit.SectionGroup(c.Key("macos-permissions"), "macOS Permissions", "Grant Accessibility and Screen Recording once to GOrca's stable runtime binary. Permissions persist across updates.", p, func() {
+		uikit.SettingRow(c, "Accessibility", "Allows terminal tools and agents to inspect and control desktop apps.", nil, p, func() {
+			if st.Accessibility {
+				uikit.StatusBadge(c, "Granted", uikit.ToneSuccess, p)
+			} else {
+				uikit.StatusBadge(c, "Not granted", uikit.ToneWarning, p)
+			}
+		})
+		theme.HDivider(c, p.BorderSubtle)
+		uikit.SettingRow(c, "Screen Recording", "Allows terminal tools and agents to capture screenshots of windows.", nil, p, func() {
+			if st.ScreenRecording {
+				uikit.StatusBadge(c, "Granted", uikit.ToneSuccess, p)
+			} else {
+				uikit.StatusBadge(c, "Not granted", uikit.ToneWarning, p)
+			}
+		})
+		if st.TargetPath != "" {
+			theme.HDivider(c, p.BorderSubtle)
+			uikit.SettingRow(c, "Runtime binary", st.TargetPath, nil, p, func() {
+				if uikit.Button(c.Key("perm-copy"), "Copy path", p, uikit.ButtonProps{
+					Size:     theme.SizeSM,
+					Icon:     icons.Copy,
+					Disabled: cb.OnCopyMacPermPath == nil,
+				}).Clicked() && cb.OnCopyMacPermPath != nil {
+					cb.OnCopyMacPermPath(st.TargetPath)
+				}
+				if uikit.Button(c.Key("perm-reveal"), "Reveal", p, uikit.ButtonProps{
+					Size:     theme.SizeSM,
+					Icon:     icons.Folder,
+					Disabled: cb.OnRevealMacPermPath == nil,
+				}).Clicked() && cb.OnRevealMacPermPath != nil {
+					cb.OnRevealMacPermPath(st.TargetPath)
+				}
+			})
+		}
+		theme.HDivider(c, p.Border)
+		uikit.SettingRow(c, "Interactive guide", "Opens System Settings beside a floating drag-and-drop card.", nil, p, func() {
+			if uikit.Button(c.Key("perm-refresh"), "Refresh", p, uikit.ButtonProps{
+				Size:     theme.SizeSM,
+				Icon:     icons.Refresh,
+				Loading:  s.MacPermissionsBusy,
+				Disabled: s.MacPermissionsBusy || cb.OnRefreshMacPermissions == nil,
+			}).Clicked() && cb.OnRefreshMacPermissions != nil {
+				cb.OnRefreshMacPermissions()
+			}
+			label := "Open Permission Guide…"
+			variant := uikit.BtnPrimary
+			if st.AllGranted() {
+				label = "All Granted"
+				variant = uikit.BtnDefault
+			}
+			if uikit.Button(c.Key("perm-guide"), label, p, uikit.ButtonProps{
+				Variant:  variant,
+				Size:     theme.SizeSM,
+				Icon:     icons.Shield,
+				Disabled: cb.OnOpenMacPermissionsGuide == nil,
+			}).Clicked() && cb.OnOpenMacPermissionsGuide != nil {
+				cb.OnOpenMacPermissionsGuide()
+			}
+		})
 	})
 }
 
