@@ -319,6 +319,9 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 	if handle == "" {
 		handle = "term_" + rand.Text()
 	}
+	// Resolved per create so `chsh` applies to the next terminal; the disk record keeps
+	// only the caller's override so wake/restore re-resolve too.
+	shell := resolveTerminalShell(p.Shell)
 	var envMap map[string]string
 	var envToDelete []string
 	var hookAuth, hookDiscovery, hookHelper string
@@ -338,7 +341,7 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 			RuntimeID:         t.server.id,
 			TerminalHandle:    handle,
 			WorktreeID:        worktreeID,
-			ShellOverride:     p.Shell,
+			ShellOverride:     shell,
 			Command:           p.Command,
 			HookAuth:          hookAuth,
 			HookDiscoveryPath: hookDiscovery,
@@ -351,6 +354,9 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 			envMap[k] = v
 		}
 		envMap["ORCA_TERMINAL_HANDLE"] = handle
+	}
+	if _, explicit := p.Env["SHELL"]; shell != "" && !explicit {
+		envMap["SHELL"] = shell
 	}
 	// Send graphics defaults with the create request: a detached PTY worker
 	// can outlive the runtime binary that originally started it.
@@ -402,7 +408,7 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 		CWD:           cwd,
 		Cols:          uint16(cols),
 		Rows:          uint16(rows),
-		ShellOverride: p.Shell,
+		ShellOverride: shell,
 		Command:       p.Command,
 		LaunchAgent:   launchAg,
 		Env:           envMap,

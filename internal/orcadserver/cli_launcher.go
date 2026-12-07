@@ -427,12 +427,9 @@ func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 			}
 		}
 		// Keep zsh login/interactive shells restoring ORCA_CLI_BIN_DIR even when /etc/zprofile runs path_helper.
+		// Callers pass the resolved terminal shell, not the inherited $SHELL.
 		if runtime.GOOS != "windows" && p.Command == "" && p.UserDataRoot != "" {
-			sh := p.ShellOverride
-			if sh == "" {
-				sh = os.Getenv("SHELL")
-			}
-			if filepath.Base(sh) == "zsh" {
+			if filepath.Base(p.ShellOverride) == "zsh" {
 				wrapDir := filepath.Join(p.UserDataRoot, "cli", "zsh-wrapper")
 				if st, err := os.Stat(wrapDir); err == nil && st.IsDir() {
 					origZdot := env["ZDOTDIR"]

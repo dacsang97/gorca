@@ -686,16 +686,37 @@ func detectHostShellChoices() ([]map[string]any, string) {
 		} {
 			if st, err := os.Stat(cand.bin); err == nil && !st.IsDir() {
 				shells = append(shells, map[string]any{"id": cand.id, "label": cand.label, "path": cand.bin})
-				if defaultID == "" {
-					defaultID = cand.id
-				}
 			}
 		}
-		if p, err := exec.LookPath("fish"); err == nil {
+		if p, err := exec.LookPath("fish"); err == nil && !hasShellPath(shells, p) {
 			shells = append(shells, map[string]any{"id": "fish", "label": "Fish", "path": p})
+		}
+		// Default to what a new terminal actually runs (the account login shell on macOS).
+		def := resolveTerminalShell("")
+		for _, s := range shells {
+			if s["path"] == def {
+				defaultID = s["id"].(string)
+			}
+		}
+		if defaultID == "" {
+			base := filepath.Base(def)
+			id := base
+			for i := 2; hasShellID(shells, id); i++ {
+				id = base + "-" + strconv.Itoa(i)
+			}
+			shells = append(shells, map[string]any{"id": id, "label": base + " (" + def + ")", "path": def})
+			defaultID = id
 		}
 	}
 	return shells, defaultID
+}
+
+func hasShellPath(shells []map[string]any, p string) bool {
+	return slices.ContainsFunc(shells, func(s map[string]any) bool { return s["path"] == p })
+}
+
+func hasShellID(shells []map[string]any, id string) bool {
+	return slices.ContainsFunc(shells, func(s map[string]any) bool { return s["id"] == id })
 }
 
 func (s *runtimeServer) dispatchSessionExtras(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
