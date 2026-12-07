@@ -389,7 +389,7 @@ func TestNativePanelCloseUpdatesConnectedSessionTabSubscribers(t *testing.T) {
 	s.tabSnapVersion.Store(1)
 	host := newFakeLivePTYHarness()
 	s.terminal = &terminals{server: s, dir: filepath.Join(root, "terminals"), listSessionsOverride: host.list}
-	ptyClient, emitExit := newTabClosePTYClient(t, ctx, host)
+	ptyClient, emitExit := newTerminalProtocolFixture(t, ctx, host)
 	s.terminal.host = ptyClient
 
 	const direct = "direct-worktree"
@@ -543,7 +543,7 @@ func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
 	s, root := newTestParityServer(t)
 	s.catalog.server = s
 	host := newFakeLivePTYHarness()
-	ptyClient, emitExit := newTabClosePTYClient(t, ctx, host)
+	ptyClient, emitExit := newTerminalProtocolFixture(t, ctx, host)
 	s.terminal = &terminals{server: s, dir: filepath.Join(root, "terminals"), host: ptyClient, listSessionsOverride: host.list}
 	local := func(method string, params any) any {
 		t.Helper()
@@ -766,10 +766,9 @@ func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
 }
 
 // The fixture runs the terminal control protocol without owning live user PTYs.
-// Snapshots and both subscription routes are the production daemon paths.
-func newTabClosePTYClient(t *testing.T, ctx context.Context, host *fakeLivePTYHarness) (*ptyhost.Client, func(string)) {
+func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLivePTYHarness) (*ptyhost.Client, func(string)) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "gorca-panel-close-")
+	dir, err := os.MkdirTemp("/tmp", "gorca-test-pty-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -787,7 +786,7 @@ func newTabClosePTYClient(t *testing.T, ctx context.Context, host *fakeLivePTYHa
 	if !ok {
 		t.Fatal("cannot identify PTY protocol fixture process")
 	}
-	identity := ptyhost.Identity{PID: os.Getpid(), StartedAtMS: float64(started), LaunchNonce: "tab-close-fixture"}
+	identity := ptyhost.Identity{PID: os.Getpid(), StartedAtMS: float64(started), LaunchNonce: "terminal-test-fixture"}
 	stream := make(chan net.Conn, 1)
 	go func() {
 		for range 2 {
@@ -820,6 +819,7 @@ func newTabClosePTYClient(t *testing.T, ctx context.Context, host *fakeLivePTYHa
 						Type    string `json:"type"`
 						Payload struct {
 							SessionID string `json:"sessionId"`
+							Data      string `json:"data"`
 						} `json:"payload"`
 					}
 					if err := dec.Decode(&req); err != nil {
@@ -836,6 +836,12 @@ func newTabClosePTYClient(t *testing.T, ctx context.Context, host *fakeLivePTYHa
 						reply["payload"] = map[string]any{"isNew": true, "incarnationId": incarnation}
 					case "getSnapshot":
 						reply["payload"] = map[string]any{"snapshot": map[string]int{"cols": 80, "rows": 24}}
+					case "write":
+						if host.onWrite == nil {
+							reply["ok"], reply["error"] = false, "unexpected write"
+						} else {
+							host.onWrite(req.Payload.SessionID, req.Payload.Data)
+						}
 					default:
 						reply["ok"], reply["error"] = false, "unexpected PTY fixture request: "+req.Type
 					}
@@ -905,7 +911,7 @@ func TestSnapshotRespawnsTerminalOrphanedByPreviousPTYHost(t *testing.T) {
 	s, root := newTestParityServer(t)
 	s.catalog.server = s
 	host := newFakeLivePTYHarness()
-	ptyClient, _ := newTabClosePTYClient(t, ctx, host)
+	ptyClient, _ := newTerminalProtocolFixture(t, ctx, host)
 	s.terminal = &terminals{server: s, dir: filepath.Join(root, "terminals"), host: ptyClient, listSessionsOverride: host.list}
 	if _, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: "repo.add", Method: "repo.add", Params: mustJSON(map[string]string{"path": t.TempDir(), "kind": "folder"})}); rpcErr != nil {
 		t.Fatal(rpcErr)

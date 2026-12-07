@@ -178,18 +178,23 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 					if principal == nil || principal.Scope != "mobile" || t.inputSessions == nil || (p.Client != nil && p.Client.Type != "" && p.Client.Type != "mobile") {
 						return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": false, "bytesWritten": 0}}, nil
 					}
-					prevRec, alreadyApplied, allowed := t.inputSessions.checkBeforeWrite(
+					prevRec, decision := t.inputSessions.checkBeforeWrite(
 						p.InputSequence.SessionID,
 						p.InputSequence.Seq,
 						principal.DeviceID,
 						record,
 						payloadSHA,
 					)
-					if !allowed {
-						return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": false, "bytesWritten": 0}}, nil
-					}
-					if alreadyApplied {
+					switch decision {
+					case inputWriteNew:
+						// Write below.
+					case inputWriteRetry:
 						return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": true, "bytesWritten": prevRec.BytesWritten, "deduplicated": true}}, nil
+					default:
+						if decision == inputWriteGap || decision == inputWriteConflict {
+							t.server.logTerminalInputBlocked(record.Handle, string(decision), p.InputSequence.Seq)
+						}
+						return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": false, "bytesWritten": 0}}, nil
 					}
 				}
 				suffix := ""
@@ -206,6 +211,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 						if p.InputSequence != nil && t.inputSessions != nil {
 							// Ambiguous delivery: mark seq as delivery-unknown & block session so retry NEVER double-writes!
 							t.inputSessions.recordDeliveryUnknown(p.InputSequence.SessionID, p.InputSequence.Seq, payloadSHA)
+							t.server.logTerminalInputBlocked(record.Handle, "delivery_unknown", p.InputSequence.Seq)
 							return map[string]any{"send": map[string]any{"handle": record.Handle, "accepted": false, "bytesWritten": 0}}, nil
 						}
 						return nil, ptyFailure(err)

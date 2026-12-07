@@ -81,6 +81,14 @@ func (s *runtimeServer) logDiag(category string, fields map[string]any) {
 	diagLogMu.Unlock()
 }
 
+func (s *runtimeServer) logTerminalInputBlocked(handle, reason string, seq uint64) {
+	s.logDiag("terminal_input_blocked", map[string]any{
+		"handle": handle,
+		"reason": reason,
+		"seq":    seq,
+	})
+}
+
 func (s *runtimeServer) logRPCOutcome(transport string, principal *paired.Principal, method string, rawParams json.RawMessage, rpcErr *orcarpc.RPCError, dur time.Duration) {
 	if rpcErr == nil && !shouldLogMethodSuccess(method) {
 		return

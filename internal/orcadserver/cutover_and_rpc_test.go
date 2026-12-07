@@ -573,26 +573,26 @@ func TestPortForwardPermissionsStagedReplyStreamTokensAndInputLedger(t *testing.
 		t.Fatal(err)
 	}
 	sha := computeTerminalInputSHA("echo hi", true, false)
-	if _, dup, allowed := l1.checkBeforeWrite(sid, 1, "dev-A", termRec, sha); !allowed || dup {
-		t.Fatalf("first seq=1 write should be allowed: dup=%v allowed=%v", dup, allowed)
+	if _, decision := l1.checkBeforeWrite(sid, 1, "dev-A", termRec, sha); decision != inputWriteNew {
+		t.Fatalf("first seq=1 write should be allowed: %s", decision)
 	}
 	l1.recordApplied(sid, 1, sha, 8)
 
 	// Reload ledger from disk (simulating Go `orcad` restart while Rust PTY stays alive):
 	l2 := newInputSessionLedger(ledgerDir)
-	if prev, dup, allowed := l2.checkBeforeWrite(sid, 1, "dev-A", termRec, sha); !allowed || !dup || prev.BytesWritten != 8 {
-		t.Fatalf("retry of seq=1 after daemon restart must deduplicate without re-writing: prev=%+v dup=%v allowed=%v", prev, dup, allowed)
+	if prev, decision := l2.checkBeforeWrite(sid, 1, "dev-A", termRec, sha); decision != inputWriteRetry || prev.BytesWritten != 8 {
+		t.Fatalf("retry of seq=1 after daemon restart must deduplicate without re-writing: prev=%+v decision=%s", prev, decision)
 	}
 	// Sequence gap (`seq: 5` when `MaxSeq == 1`) MUST be rejected and block the session!
-	if _, _, allowed := l2.checkBeforeWrite(sid, 5, "dev-A", termRec, sha); allowed {
-		t.Fatal("sequence gap (seq != MaxSeq+1) must be rejected")
+	if _, decision := l2.checkBeforeWrite(sid, 5, "dev-A", termRec, sha); decision != inputWriteGap {
+		t.Fatalf("sequence gap (seq != MaxSeq+1) must be rejected: %s", decision)
 	}
-	if _, _, allowed := l2.checkBeforeWrite(sid, 2, "dev-B", termRec, sha); allowed {
+	if _, decision := l1.checkBeforeWrite(sid, 2, "dev-B", termRec, sha); decision != inputWriteRefused {
 		t.Fatal("cross-device inputSequence must be rejected")
 	}
 	reincarnated := termRec
 	reincarnated.IncarnationID = "inc-2"
-	if _, _, allowed := l2.checkBeforeWrite(sid, 2, "dev-A", reincarnated, sha); allowed {
+	if _, decision := l1.checkBeforeWrite(sid, 2, "dev-A", reincarnated, sha); decision != inputWriteRefused {
 		t.Fatal("inputSequence against reincarnated PTY must be rejected")
 	}
 }

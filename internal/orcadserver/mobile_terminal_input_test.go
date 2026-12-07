@@ -2,62 +2,149 @@ package orcadserver
 
 import (
 	"context"
+	"encoding/json"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"testing"
-	"testing/synctest"
+	"time"
 
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 func TestPipelinedMobileTerminalInputReachesPTYInOrder(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		ledger := &inputSessionLedger{byID: make(map[string]*inputSessionRecord)}
-		term := orcarpc.TerminalInfo{Handle: "term_1", PtyID: "term_1", IncarnationID: "pty_1"}
-		const deviceID = "phone"
-		session, err := ledger.openSession(deviceID, term)
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix peer credentials")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	node := startLivePairedTestNode(t, "mobile-input")
+	term := node.server.terminal
+	const handle = "term_vietnamese_input"
+	const incarnation = "live-pty"
+	host := newFakeLivePTYHarness()
+	host.upsert(ptyhost.Session{SessionID: handle, IncarnationID: incarnation, IsAlive: true})
+	type write struct{ handle, text string }
+	writes := make(chan write, 16)
+	host.onWrite = func(handle, text string) {
+		writes <- write{handle, text}
+	}
+	term.host, _ = newTerminalProtocolFixture(t, ctx, host)
+	term.listSessionsOverride = host.list
+	term.inputSessions = node.server.inputSessions
+	if err := orcad.WritePrivateFileAtomic(filepath.Join(term.dir, handle+".json"), mustJSON(orcarpc.TerminalInfo{
+		Handle: handle, PtyID: handle, IncarnationID: incarnation,
+	})); err != nil {
+		t.Fatal(err)
+	}
+
+	offer, err := node.server.registry.CreateOffer(paired.CreateOfferRequest{Scope: "mobile", Reach: "network"},
+		node.wsURL, node.server.identity.PublicKeyB64, &node.server.identity.Descriptor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := orcarpc.DecodePairingOffer(offer.PairingURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := orcarpc.DecodeBase64Key32(parsed.PublicKeyB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies := make(chan string, 16)
+	phone := orcarpc.NewWSClient(orcarpc.WSClientConfig{
+		Endpoint: node.wsURL, DeviceToken: parsed.DeviceToken, PinnedDesktopPub: pin,
+		TextHandler: func(text string) { replies <- text },
+	})
+	t.Cleanup(func() { _ = phone.Close() })
+	if err := phone.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	open := func() string {
+		t.Helper()
+		var result struct{ InputSessionID string }
+		if err := phone.Call(ctx, "terminal.openInputSession", map[string]string{"terminal": handle}, &result); err != nil || result.InputSessionID == "" {
+			t.Fatalf("open input session: %v", err)
+		}
+		return result.InputSessionID
+	}
+	send := func(id, session string, seq int, text string) {
+		t.Helper()
+		err := phone.SendRawText(string(mustJSON(map[string]any{
+			"id": id, "method": "terminal.send",
+			"params": map[string]any{
+				"terminal": handle, "text": text,
+				"inputSequence": map[string]any{"sessionId": session, "seq": seq},
+			},
+		})))
 		if err != nil {
 			t.Fatal(err)
 		}
-
-		var queue pairedUnaryQueue
-		firstStarted := make(chan struct{})
-		releaseFirst := make(chan struct{})
-		written := make(chan byte, 8)
-		const text = "abc123\r\n" // The upstream phone can issue eight sends without waiting for a receipt.
-		for i := range len(text) {
-			if !queue.enqueueTerminalSend(ctx, func() {
-				if i == 0 {
-					close(firstStarted)
-					select {
-					case <-releaseFirst:
-					case <-ctx.Done():
-						return
+	}
+	receipt := func(id string, accepted bool, bytes int, deduplicated bool) {
+		t.Helper()
+		select {
+		case text := <-replies:
+			var reply struct {
+				ID     string
+				OK     bool
+				Result struct {
+					Send struct {
+						Accepted     bool
+						BytesWritten int
+						Deduplicated bool
 					}
 				}
-				seq := uint64(i + 1)
-				sha := computeTerminalInputSHA(text[i:i+1], false, false)
-				if _, duplicate, allowed := ledger.checkBeforeWrite(session, seq, deviceID, term, sha); allowed && !duplicate {
-					written <- text[i]
-					ledger.recordApplied(session, seq, sha, 1)
-				}
-			}) {
-				t.Fatalf("input %d was refused at enqueue", i+1)
 			}
-			if i == 0 {
-				<-firstStarted
+			if err := json.Unmarshal([]byte(text), &reply); err != nil {
+				t.Fatal(err)
 			}
-		}
-		synctest.Wait()
-		close(releaseFirst)
-		synctest.Wait()
-		if len(written) != len(text) {
-			t.Fatalf("PTY received %d of %d writes; a sequence gap blocks the session", len(written), len(text))
-		}
-		for i := range len(text) {
-			if got := <-written; got != text[i] {
-				t.Fatalf("PTY write %d = %q, want %q", i+1, got, text[i])
+			got := reply.Result.Send
+			if reply.ID != id || !reply.OK || got.Accepted != accepted || got.BytesWritten != bytes || got.Deduplicated != deduplicated {
+				t.Fatalf("input %s: want accepted=%v bytes=%d deduplicated=%v; got %s", id, accepted, bytes, deduplicated, text)
 			}
+		case <-ctx.Done():
+			t.Fatalf("did not receive input receipt %s: %v", id, ctx.Err())
 		}
-	})
+	}
+
+	session := open()
+	// Telex-style input replaces the last two keys with a precomposed vowel.
+	// Also pass a decomposed vowel; the host must preserve its bytes.
+	chunks := []string{"t", "i", "e", "s", "\x7f\x7fế", "n", "g", " Vie\u0323\u0302t\r"}
+	for i, text := range chunks {
+		send(strconv.Itoa(i+1), session, i+1, text)
+	}
+	for i, text := range chunks {
+		receipt(strconv.Itoa(i+1), true, len(text), false)
+	}
+	send("retry", session, 5, chunks[4])
+	receipt("retry", true, len(chunks[4]), true)
+	send("gap", session, 10, "must not reach PTY")
+	receipt("gap", false, 0, false)
+	send("after-gap", session, 9, "must not reach PTY")
+	receipt("after-gap", false, 0, false)
+	const recovery = "được"
+	send("fresh", open(), 1, recovery)
+	receipt("fresh", true, len(recovery), false)
+
+	for _, text := range append(chunks, recovery) {
+		select {
+		case got := <-writes:
+			if got != (write{handle, text}) {
+				t.Fatalf("PTY got %+v, want %s %q", got, handle, text)
+			}
+		default:
+			t.Fatalf("PTY did not receive %q", text)
+		}
+	}
+	select {
+	case got := <-writes:
+		t.Fatalf("unexpected PTY write %+v", got)
+	default:
+	}
 }

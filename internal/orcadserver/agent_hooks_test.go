@@ -25,6 +25,7 @@ import (
 type fakeLivePTYHarness struct {
 	mu       sync.Mutex
 	sessions map[string]ptyhost.Session
+	onWrite  func(string, string)
 }
 
 func newFakeLivePTYHarness() *fakeLivePTYHarness {
