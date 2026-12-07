@@ -2,10 +2,13 @@ package shell
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/macosperm"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
@@ -95,6 +98,7 @@ func (a *App) showSettingsWindow(prepare func()) {
 			go a.refreshSettingsHosts(cl)
 		}
 		go a.refreshRemoteServers()
+		go a.refreshMacPermissionsAsync()
 		a.updateInboundMachineAccess("")
 	})
 }
@@ -138,20 +142,33 @@ func (a *App) settingsView(c *ui.Context) {
 				go a.removeSSHTarget(cl, id)
 			}
 		},
-		OnRetryMachine:      a.retryMachineConnection,
-		MachineProbeStatus:  a.machineProbeStatus,
-		OnInboundAccess:     a.updateInboundMachineAccess,
-		OnAddRemoteLink:     a.addRemoteServer,
-		OnRemoveRemote:      a.removeSavedMachine,
-		SharedRemoteCatalog: a.SharedRemoteCatalog,
-		OnCopyRemoteLink:    a.copyRemoteServerLink,
-		OnChangeBindMode:    func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
-		OnSetTailnet:        a.setTailnetEnabled,
-		OnTailnetLogin:      a.OpenSafeURL,
-		OnTailnetSignOut:    a.signOutTailnet,
-		OnConfigureTailnet:  a.configureTailnet,
-		OnHelperAction:      a.settings.RunHelperAction,
-		OnCheckAppUpdates:   updater.CheckForUpdates,
+		OnRetryMachine:            a.retryMachineConnection,
+		MachineProbeStatus:        a.machineProbeStatus,
+		OnInboundAccess:           a.updateInboundMachineAccess,
+		OnAddRemoteLink:           a.addRemoteServer,
+		OnRemoveRemote:            a.removeSavedMachine,
+		SharedRemoteCatalog:       a.SharedRemoteCatalog,
+		OnCopyRemoteLink:          a.copyRemoteServerLink,
+		OnChangeBindMode:          func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
+		OnSetTailnet:              a.setTailnetEnabled,
+		OnTailnetLogin:            a.OpenSafeURL,
+		OnTailnetSignOut:          a.signOutTailnet,
+		OnConfigureTailnet:        a.configureTailnet,
+		OnHelperAction:            a.settings.RunHelperAction,
+		OnCheckAppUpdates:         updater.CheckForUpdates,
+		OnOpenMacPermissionsGuide: a.openMacPermissionsGuide,
+		OnRefreshMacPermissions:   func() { go a.refreshMacPermissionsAsync() },
+		OnCopyMacPermPath: func(path string) {
+			if a.CopyText != nil && path != "" {
+				a.CopyText(path)
+				a.PostToast("Copied runtime binary path")
+			}
+		},
+		OnRevealMacPermPath: func(path string) {
+			if err := macosperm.RevealInFinder(path); err != nil {
+				a.PostToast("Could not reveal in Finder: " + err.Error())
+			}
+		},
 		OnDismissSafeStg: func() {
 			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
 		},
@@ -174,6 +191,49 @@ func (a *App) settingsView(c *ui.Context) {
 			a.loadMigrationPreview("")
 		},
 	})
+}
+
+func (a *App) macPermissionTargetPath() string {
+	snap := a.Store.Snapshot()
+	if snap.Runtime.UserDataDir != "" {
+		stable := filepath.Join(snap.Runtime.UserDataDir, "runtime-images", "current", "orcad")
+		if info, err := os.Stat(stable); err == nil && !info.IsDir() {
+			return stable
+		}
+	}
+	if a.Supervisor != nil {
+		if bin := a.Supervisor.OrcadBinary(); bin != "" {
+			return bin
+		}
+	}
+	exe, _ := os.Executable()
+	return exe
+}
+
+func (a *App) refreshMacPermissionsAsync() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	a.postUI(func() {
+		a.settings.MacPermissionsBusy = true
+		a.InvalidateViews()
+	})
+	st := macosperm.ProbeTarget(a.macPermissionTargetPath())
+	a.postUI(func() {
+		a.settings.MacPermissions = st
+		a.settings.MacPermissionsBusy = false
+		a.InvalidateViews()
+	})
+}
+
+func (a *App) openMacPermissionsGuide() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	target := a.macPermissionTargetPath()
+	if err := macosperm.LaunchGuide(target); err != nil {
+		a.PostToast("Could not open Permission Guide: " + err.Error())
+	}
 }
 
 func (a *App) palette() theme.Palette {

@@ -2,6 +2,7 @@ package shell
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 
 	"github.com/dacsang97/gorca/internal/state"
@@ -88,14 +89,22 @@ func buildCommandPaletteItems(snap state.Snapshot) []command.Item {
 			Detail:   "Open E2EE v2 Mobile Pairing QR modal (Tailscale-first + Cloud Relay)",
 			Keywords: "mobile qr pair phone tailscale relay",
 		},
-		{
-			ID:       "settings.open",
-			Title:    "Open Settings",
-			Detail:   "Appearance, SSH/WSL hosts, Keybindings, and orcad runtime info",
-			Keywords: "preferences theme ssh wsl runtime",
-			Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyComma},
-		},
 	}
+	if runtime.GOOS == "darwin" {
+		items = append(items, command.Item{
+			ID:       "permissions.guide",
+			Title:    "macOS Permissions Guide…",
+			Detail:   "Drag-and-drop guide to grant Accessibility & Screen Recording to GOrca",
+			Keywords: "macos permissions accessibility screen recording tcc privacy guide",
+		})
+	}
+	items = append(items, command.Item{
+		ID:       "settings.open",
+		Title:    "Open Settings",
+		Detail:   "Appearance, SSH/WSL hosts, Keybindings, and orcad runtime info",
+		Keywords: "preferences theme ssh wsl runtime",
+		Shortcut: command.Shortcut{Mods: ui.Cmd, Key: ui.KeyComma},
+	})
 	if appUpdatesEnabled() {
 		items = append(items, command.Item{
 			ID: "updates.check", Title: "Check for App Updates…",

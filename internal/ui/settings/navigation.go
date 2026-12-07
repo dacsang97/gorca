@@ -22,7 +22,7 @@ var pages = [...]page{
 	TabAgentHooks:  {"Agent Hooks", "Set up activity and conversation titles for coding agents on this computer.", "integrations codex claude code pi omp oh my pi approval repair", icons.Sparkles},
 	TabHosts:       {"Machines", "Manage saved connections and who can access this computer.", "remote hosts add machine orca link share this machine copy pair revoke access remove ssh wsl retry", icons.Desktop},
 	TabKeybindings: {"Shortcuts", "See the keys for common workspace and terminal actions.", "keyboard keybindings hotkeys command palette quick open find search split close save", icons.Keyboard},
-	TabRuntime:     {"Runtime", "Check the Orca connection, update helpers, and configure networking.", "server process diagnostics profile path install repair restart update tailscale tailnet network lan loopback bind listening hostname", icons.Server},
+	TabRuntime:     {"Runtime", "Check the Orca connection, update helpers, and configure networking.", "server process diagnostics profile path install repair restart update tailscale tailnet network lan loopback bind listening hostname permissions accessibility screen recording tcc macos privacy", icons.Server},
 	TabProfiles:    {"Profiles", "Switch GOrca profiles or preview an import from Orca.", "account workspace credentials migration re-import", icons.Layers},
 	TabUpdates:     {"Updates", "Check for a new version of the GOrca desktop app.", "check for updates upgrade release version app software", icons.Refresh},
 }

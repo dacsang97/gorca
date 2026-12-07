@@ -1674,6 +1674,8 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 		a.persistLayoutAsync()
 	case id == "pairing.open":
 		a.openPairing()
+	case id == "permissions.guide":
+		a.openMacPermissionsGuide()
 	case id == "settings.open":
 		a.openSettingsWindow()
 	case id == "updates.check":
