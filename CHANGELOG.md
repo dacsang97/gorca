@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.2](https://github.com/dacsang97/gorca/compare/v0.3.1...v0.3.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **agents:** live agent list, tab status and spinner-free titles ([#35](https://github.com/dacsang97/gorca/issues/35)) ([040e976](https://github.com/dacsang97/gorca/commit/040e97667ff0f75bca77be67676ddbb468d4a703))
+* **mobile:** deliver agent notifications from Gorca ([#33](https://github.com/dacsang97/gorca/issues/33)) ([e7bc99c](https://github.com/dacsang97/gorca/commit/e7bc99c77514476a5dc5deb774e2236569a3ee87))
+* stable agent jumps, terminals that survive updates, mobile terminal colors and input ([#32](https://github.com/dacsang97/gorca/issues/32)) ([16145a8](https://github.com/dacsang97/gorca/commit/16145a8a7eee30da8bdd2928de605389f3ca4e9d))
+
 ## [0.3.1](https://github.com/dacsang97/gorca/compare/v0.3.0...v0.3.1) (2026-12-06)
 
 
