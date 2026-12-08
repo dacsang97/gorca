@@ -32,8 +32,7 @@ type Callbacks struct {
 	OnReorder func(paneID string, fromIdx, toIdx int)
 }
 
-// Render draws the shared 46px workspace header for the focused pane,
-// flaring the active 35px tab seamlessly into the 11px-radius BgPanel sheet below.
+// Render draws the workspace header with flat tabs and an active underline.
 func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks) {
 	p := cb.Palette
 	activeID := ""
@@ -80,20 +79,22 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						hovered := tEl.Hovered() || tEl.Focused()
 						txtCol := p.TextMuted
 						if isActive {
-							tEl.Draw(func(painter *ui.Painter, rect ui.Rect) { drawSheetTab(painter, rect, p.BgPanel) })
+							tEl.Background(p.BgPanel).Draw(func(painter *ui.Painter, r ui.Rect) {
+								painter.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 2, W: r.W, H: 2}, p.Accent, 0)
+							})
 							if revealActive {
 								tEl.ScrollIntoView(ui.ScrollIntoViewOptions{Inline: ui.ScrollEnd})
 							}
 							txtCol = p.TextPrimary
 						} else if showUnread {
 							if hovered {
-								tEl.Radius(theme.RadiusMD).Background(p.Warning.Alpha(0.20))
+								tEl.Background(p.Warning.Alpha(0.20))
 							} else {
-								tEl.Radius(theme.RadiusMD).Background(p.WarningSoft)
+								tEl.Background(p.WarningSoft)
 							}
 							txtCol = p.TextPrimary
 						} else if hovered {
-							tEl.Radius(theme.RadiusMD).Background(p.FillTertiary)
+							tEl.Background(p.FillTertiary)
 							txtCol = p.TextSecondary
 						}
 
@@ -171,24 +172,6 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 			ui.Row(c).Height(theme.TabH).Shrink(0).Gap(4).AlignItems(ui.Center).Children(cb.Trailing)
 		})
 	})
-}
-
-// drawSheetTab rounds the shoulders inward at the top and flares the feet
-// into the pane at the bottom, without adding hit regions over adjacent tabs.
-func drawSheetTab(p *ui.Painter, r ui.Rect, fill ui.Color) {
-	const foot, corner = 9, 9
-	left, right, top, bottom := r.X, r.X+r.W, r.Y, r.Y+r.H
-	var path ui.Path
-	path.MoveTo(left, bottom).
-		QuadTo(left+foot, bottom, left+foot, bottom-foot).
-		LineTo(left+foot, top+corner).
-		QuadTo(left+foot, top, left+foot+corner, top).
-		LineTo(right-foot-corner, top).
-		QuadTo(right-foot, top, right-foot, top+corner).
-		LineTo(right-foot, bottom-foot).
-		QuadTo(right-foot, bottom, right, bottom).
-		Close()
-	p.FillPath(&path, fill)
 }
 
 func kindIcon(k splittree.TabKind) *ui.SVG {
