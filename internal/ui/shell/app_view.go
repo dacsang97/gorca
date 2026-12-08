@@ -1555,8 +1555,6 @@ func (a *App) renderRightSidebar(c *ui.Context, snap state.Snapshot, p theme.Pal
 		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).PaddingLeft(theme.Space2).
 			PaddingRight(theme.Space2 + c.TitleBar().Right).Gap(theme.Space1).AlignItems(ui.Center).DragWindow().Children(func() {
 			a.renderRightActivity(c, snap, p)
-			ui.Text(c, rightActivities[a.RightTab].label).FontSize(theme.FontBase).
-				FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…").MinWidth(0)
 		})
 		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).
 			Radius(theme.RadiusSheet).Clip().Children(func() { a.renderRightPanel(c, snap, p) })
