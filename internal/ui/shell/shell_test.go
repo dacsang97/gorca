@@ -189,6 +189,9 @@ func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
 	if err := tester.ChooseMenuItem("Agent Chat"); err != nil {
 		t.Fatal(err)
 	}
+	if err := tester.Click("Toggle right sidebar"); err != nil {
+		t.Fatal(err)
+	}
 	if err := tester.Click("Changes sidebar"); err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +203,7 @@ func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
 	}
 }
 
-func TestRightSidebarActionsStayInWorkspaceHeader(t *testing.T) {
+func TestRightSidebarActionsStayInSidebarHeader(t *testing.T) {
 	const captionWidth = 138 // Three 46-DIP Windows caption buttons.
 	app := NewApp(state.NewStore(nil), nil, "")
 	activePane := app.Layout.FocusedPaneID
@@ -210,6 +213,12 @@ func TestRightSidebarActionsStayInWorkspaceHeader(t *testing.T) {
 	newTab, found := tester.Find("New tab")
 	if !found || newTab.X+newTab.W > MinWorkspaceWidth-captionWidth {
 		t.Fatalf("New tab overlaps the caption buttons: %+v", newTab)
+	}
+	if tester.HasText("Search sidebar") {
+		t.Fatal("sidebar activities should be hidden when closed")
+	}
+	if err := tester.Click("Toggle right sidebar"); err != nil {
+		t.Fatal(err)
 	}
 	for _, activity := range []struct {
 		label   string
@@ -222,7 +231,7 @@ func TestRightSidebarActionsStayInWorkspaceHeader(t *testing.T) {
 	} {
 		bounds, found := tester.Find(activity.label)
 		if !found || bounds.X+bounds.W > MinWorkspaceWidth-captionWidth || bounds.Y+bounds.H > theme.HeaderH {
-			t.Fatalf("%s is not in the caption-safe tab header: %+v", activity.label, bounds)
+			t.Fatalf("%s is not in the caption-safe sidebar header: %+v", activity.label, bounds)
 		}
 		if err := tester.Click(activity.label); err != nil {
 			t.Fatal(err)
@@ -236,11 +245,11 @@ func TestRightSidebarActionsStayInWorkspaceHeader(t *testing.T) {
 			t.Fatalf("%s changed the workspace pane instead of only selecting the sidebar tool", activity.label)
 		}
 	}
-	if err := tester.Click("Search sidebar"); err != nil {
+	if err := tester.Click("Toggle right sidebar"); err != nil {
 		t.Fatal(err)
 	}
 	if app.Layout.RightPanelVisible || tester.HasText("Search across files") {
-		t.Fatal("clicking the selected activity should close the sidebar")
+		t.Fatal("toggle did not close the sidebar")
 	}
 	tester.Key(ui.Cmd|ui.Shift, ui.KeyF)
 	if !app.Layout.RightPanelVisible || app.RightTab != RightTabSearch {
@@ -248,25 +257,25 @@ func TestRightSidebarActionsStayInWorkspaceHeader(t *testing.T) {
 	}
 }
 
-func TestRightSidebarResizeKeepsActionsInHeader(t *testing.T) {
+func TestRightSidebarResizeMovesItsHeaderActions(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	tester := ui.NewTester(app.View, 1440, 640)
 	tester.Frame()
-	if err := tester.Click("Search sidebar"); err != nil {
+	if err := tester.Click("Toggle right sidebar"); err != nil {
 		t.Fatal(err)
 	}
-	title, titleFound := tester.Find("Search")
+	title, titleFound := tester.Find("Files sidebar")
 	rail, railFound := tester.Find("Search sidebar")
 	if !titleFound || !railFound {
 		t.Fatal("Search sidebar or its activity button is missing")
 	}
-	divider := title.X - theme.Space3 - 0.5
+	divider := title.X - theme.Space2 - 0.5
 	tester.Press(divider, 240)
 	tester.Move(divider-96, 240)
 	tester.Release(divider-96, 240)
-	resized, panelFound := tester.Find("Search")
+	resized, panelFound := tester.Find("Files sidebar")
 	action, actionFound := tester.Find("Search sidebar")
-	if !panelFound || !actionFound || resized.X >= title.X || action.Y != rail.Y || action.X+action.W >= resized.X {
+	if !panelFound || !actionFound || resized.X >= title.X || action.Y != rail.Y || action.X-rail.X != resized.X-title.X {
 		t.Fatalf("resizing displaced the header action: panel %v → %v; action %v → %v", title, resized, rail, action)
 	}
 }

@@ -1032,7 +1032,11 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 					}
 				})
 			}
-			a.renderRightActivity(c, snap, p)
+			if uikit.ActionIcon(c.Key("toggle-right-sidebar"), icons.SidebarRight, p, uikit.ActionIconProps{
+				Size: theme.SizeSM, Title: "Toggle right sidebar", Active: a.Layout.RightPanelVisible,
+			}).Clicked() {
+				a.setRightPanelVisible(!a.Layout.RightPanelVisible, snap.ActiveWorktreeID)
+			}
 		},
 		OnSelect: func(paneID string, idx int) {
 			if idx < 0 || idx >= len(leaf.Tabs) {
@@ -1519,7 +1523,7 @@ var rightActivities = [...]struct {
 func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Palette) {
 	for i, item := range rightActivities {
 		tab := RightPanelTab(i)
-		active := a.Layout.RightPanelVisible && a.RightTab == tab
+		active := a.RightTab == tab
 		props := uikit.ActionIconProps{
 			BoxSize:   theme.ControlSM,
 			GlyphSize: theme.FontLG,
@@ -1541,26 +1545,18 @@ func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Pa
 			})
 		}
 		if button.Clicked() {
-			if active {
-				a.setRightPanelVisible(false, snap.ActiveWorktreeID)
-			} else {
-				a.selectRightPanel(tab, snap.ActiveWorktreeID)
-			}
+			a.selectRightPanel(tab, snap.ActiveWorktreeID)
 		}
 	}
 }
 
 func (a *App) renderRightSidebar(c *ui.Context, snap state.Snapshot, p theme.Palette) {
 	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgSidebar).PaddingBottom(theme.Space2).Children(func() {
-		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).PaddingX(theme.Space3).
-			Gap(theme.Space2).AlignItems(ui.Center).DragWindow().Children(func() {
+		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).PaddingLeft(theme.Space2).
+			PaddingRight(theme.Space2 + c.TitleBar().Right).Gap(theme.Space1).AlignItems(ui.Center).DragWindow().Children(func() {
+			a.renderRightActivity(c, snap, p)
 			ui.Text(c, rightActivities[a.RightTab].label).FontSize(theme.FontBase).
-				FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
-			if a.RightTab == RightTabGit && a.GitPanel.Status != nil {
-				if count := len(a.GitPanel.Status.Entries); count > 0 {
-					uikit.Tag(c, strconv.Itoa(count), p, uikit.TagProps{Tone: uikit.ToneAccent, Tabular: true})
-				}
-			}
+				FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…").MinWidth(0)
 		})
 		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).
 			Radius(theme.RadiusSheet).Clip().Children(func() { a.renderRightPanel(c, snap, p) })
