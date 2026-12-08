@@ -41,13 +41,15 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 	}
 
 	ui.Column(c).FillWidth().Shrink(0).Background(p.BgChrome).Children(func() {
-		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(10).PaddingRight(10).
+		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingRight(10).
 			Gap(4).AlignItems(ui.Center)
 
 		bar.Children(func() {
 			tabs := ui.TabsBase(c, &leaf.ActiveTab, len(leaf.Tabs))
-			tabs.List.Shrink(1).MinWidth(0).Height(theme.TabH).Children(func() {
-				scroll := ui.ScrollHorizontal(c).MinWidth(0).Height(theme.TabH).Gap(1)
+			tabs.List.Shrink(1).MinWidth(0).Height(theme.HeaderH).Children(func() {
+				// Reserve the bottom gutter for the scrollbar's hit area, outside the tabs.
+				scroll := ui.ScrollHorizontal(c).MinWidth(0).Height(theme.HeaderH).PaddingTop(theme.Space1).
+					AlignItems(ui.Start).ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: theme.Space1, ThumbWidth: 2}).Gap(1)
 				windowWidth, _ := c.Size()
 				next := State{
 					paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab,
