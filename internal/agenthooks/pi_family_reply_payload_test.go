@@ -38,6 +38,8 @@ func TestPiFamilyExtensionPayloadCarriesReplyAndToolInput(t *testing.T) {
 	}
 	outPath := filepath.Join(dir, "captured.json")
 	driver := `import fs from 'node:fs'
+const step = (name) => process.stderr.write('step: ' + name + '\n')
+step('node ' + process.version + ' ' + process.platform)
 import { createRequire } from 'node:module'
 globalThis.require = createRequire(import.meta.url)
 const captured = []
@@ -57,7 +59,9 @@ process.env.GORCA_AGENT_HOOK_DISCOVERY = ` + mustJSONQuote(discPath) + `
 
 process.env.GORCA_AGENT_HOOK_AUTH = 'ghk_pi_reply'
 const pi = makeBus()
+step('import pi')
 ;(await import('./pi.ts')).default(pi)
+step('pi events')
 const piCtx = { sessionManager: { getSessionId: () => 'pi_reply', getHeader: () => ({}) } }
 pi.emit('session_start', { reason: 'startup' }, piCtx)
 pi.emit('before_agent_start', { prompt: 'Run the tests' }, piCtx)
@@ -72,11 +76,14 @@ pi.emit('message_end', { message: { role: 'assistant', content: [
 pi.emit('agent_end', {}, piCtx)
 pi.emit('before_agent_start', { prompt: 'Again' }, piCtx)
 pi.emit('agent_end', {}, piCtx)
+step('pi flush')
 await flush()
 
 process.env.GORCA_AGENT_HOOK_AUTH = 'ghk_omp_reply'
 const omp = makeBus()
+step('import omp')
 ;(await import('./omp.ts')).default(omp)
+step('omp events')
 const ompCtx = { sessionManager: { getSessionId: () => 'omp_reply', getHeader: () => ({}) } }
 omp.emit('before_agent_start', { prompt: 'Clean up' }, ompCtx)
 omp.emit('tool_approval_requested', { toolName: 'bash', reason: 'Delete the build folder' }, ompCtx)
@@ -84,16 +91,21 @@ omp.emit('tool_approval_resolved', { toolName: 'bash', approved: true }, ompCtx)
 omp.emit('message_end', { message: { role: 'assistant', content: 'Removed build/.' } }, ompCtx)
 omp.emit('agent_end', { willContinue: true }, ompCtx)
 omp.emit('agent_end', {}, ompCtx)
+step('omp flush')
 await flush()
+step('write result')
 fs.writeFileSync(` + mustJSONQuote(outPath) + `, JSON.stringify(captured))
 `
 	driverPath := filepath.Join(dir, "driver.mjs")
 	if err := os.WriteFile(driverPath, []byte(driver), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// Node on a cold Windows runner has taken from a few seconds to over 30 here, so the
+	// limit only guards against a real hang; the step lines show where one stopped.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, node, driverPath)
+	cmd.WaitDelay = 5 * time.Second
 	cmd.Dir = dir
 	// HOME stays as is: a version-manager node shim would fetch a runtime into a fresh HOME.
 	cmd.Env = append(os.Environ(), "NODE_NO_WARNINGS=1")
