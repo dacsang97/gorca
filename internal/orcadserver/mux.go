@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -501,7 +502,7 @@ func (m *multiplex) snapshotWithKind(ctx context.Context, c *paired.Connection, 
 	if err := sendTerm(ctx, c, orcarpc.OpSnapshotStart, s.id, s.seq, header); err != nil {
 		return err
 	}
-	for _, part := range []string{snap.ScrollbackANSI, snap.SnapshotANSI, snap.Rehydrate, snap.Restore, snap.PendingEscapeTailANSI} {
+	for _, part := range snapshotParts(snap.Modes.Alt, snap.ScrollbackANSI, snap.SnapshotANSI, snap.Rehydrate, snap.Restore, snap.PendingEscapeTailANSI) {
 		for len(part) > 0 {
 			take := min(len(part), snapshotChunkSize)
 			// Avoid splitting multi-byte UTF-8 sequences mid-rune across chunks.
@@ -518,6 +519,31 @@ func (m *multiplex) snapshotWithKind(ctx context.Context, c *paired.Connection, 
 		}
 	}
 	return sendTerm(ctx, c, orcarpc.OpSnapshotEnd, s.id, s.seq, nil)
+}
+
+var screenSwitchOn = regexp.MustCompile(`\x1b\[\?(?:1049|1047|47)h`)
+
+// snapshotParts orders the pieces of a host snapshot for replay on a client so
+// that every piece lands on the screen it describes.
+//
+// A snapshot body that enters the alternate screen itself (the Go host) is
+// replayed as sent: body, then modes, then cursor restore.
+//
+// Otherwise (the older Rust host) the body carries no screen switch and the
+// switch plus the terminal modes arrive in Rehydrate/Restore, after the rows.
+// Replayed as sent, an alternate-screen app (omp, pi, vim) draws onto the
+// primary screen and the client ends on a blank alternate one, and per-screen
+// state such as kitty keyboard flags lands on the wrong screen. So the client
+// switches first, applies the modes, draws the body, and only then restores the
+// cursor. The switch itself is dropped from Rehydrate/Restore: re-entering the
+// alternate screen clears it.
+func snapshotParts(alt bool, scrollback, body, rehydrate, restore, pending string) []string {
+	if !alt || screenSwitchOn.MatchString(body) {
+		return []string{scrollback, body, rehydrate, restore, pending}
+	}
+	rehydrate = screenSwitchOn.ReplaceAllString(rehydrate, "")
+	restore = screenSwitchOn.ReplaceAllString(restore, "")
+	return []string{scrollback, "\x1b[?1049h\x1b[H\x1b[2J", rehydrate, body, restore, pending}
 }
 
 func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, cols, rows int, reason string) {
