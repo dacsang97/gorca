@@ -171,7 +171,6 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 	filteredAgents.Agents = s.filter().filterAgents(filteredAgents.Agents)
 
 	ui.Column(c).Fill().MinWidth(0).Clip().Background(p.BgSidebar).Children(func() {
-		// 1. Unified 46px top drag bar (clears macOS traffic lights cleanly)
 		leftPad := float32(12)
 		if runtime.GOOS == "darwin" {
 			leftPad = 76
@@ -186,7 +185,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 			}
 			ui.Box(c).Grow(1).MinWidth(0)
 			if uikit.ActionIcon(c, icons.PanelLeftClose, p, uikit.ActionIconProps{
-				BoxSize:   26,
+				BoxSize:   theme.ControlSM,
 				GlyphSize: 15,
 				Title:     "Toggle sidebar",
 				Tooltip:   "Fold sidebar (⌘B)",
@@ -304,7 +303,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 	ui.Column(c).Width(railW).FillHeight().Shrink(0).Background(p.BgSidebar).
 		PaddingTop(topPad).PaddingX(6).PaddingBottom(8).Gap(4).AlignItems(ui.Center).Children(func() {
 		if uikit.ActionIcon(c, icons.PanelLeftOpen, p, uikit.ActionIconProps{
-			BoxSize:      30,
+			BoxSize:      theme.ControlMD,
 			GlyphSize:    15,
 			Title:        "Expand sidebar",
 			Tooltip:      "Expand sidebar (⌘B)",
@@ -313,7 +312,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 			cb.OnToggleCollapse()
 		}
 		searchProps := uikit.ActionIconProps{
-			BoxSize:      30,
+			BoxSize:      theme.ControlMD,
 			GlyphSize:    15,
 			Title:        "Command Palette",
 			Tooltip:      "Search or run (⌘K)",
@@ -327,7 +326,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 			cb.OnOpenPalette()
 		}
 		if uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{
-			BoxSize:      30,
+			BoxSize:      theme.ControlMD,
 			GlyphSize:    15,
 			Title:        "Open Project Folder",
 			Tooltip:      "Open project folder (⌘O)",
@@ -395,7 +394,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 		ui.Box(c).FillHeight()
 
 		if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
-			BoxSize:      30,
+			BoxSize:      theme.ControlMD,
 			GlyphSize:    15,
 			Title:        "Pair Orca Mobile",
 			BadgeCount:   snap.Runtime.PairedMobiles,
@@ -404,7 +403,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 			cb.OnOpenPairing()
 		}
 		if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
-			BoxSize:      30,
+			BoxSize:      theme.ControlMD,
 			GlyphSize:    15,
 			Title:        "Open Settings",
 			Tooltip:      "Settings (⌘,)",
@@ -421,7 +420,7 @@ func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 		renderScopeButton(c, s, snap, p, cb)
 
 		if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
-			BoxSize:    28,
+			BoxSize:    theme.ControlSM,
 			GlyphSize:  14,
 			Title:      "Pair Orca Mobile",
 			BadgeCount: snap.Runtime.PairedMobiles,
@@ -430,7 +429,7 @@ func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 		}
 
 		if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
-			BoxSize:   28,
+			BoxSize:   theme.ControlSM,
 			GlyphSize: 14,
 			Title:     "Open Settings",
 			Tooltip:   "Settings (⌘,)",

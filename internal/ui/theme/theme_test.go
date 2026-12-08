@@ -2,6 +2,7 @@ package theme
 
 import (
 	"image"
+	"math"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -92,5 +93,52 @@ func TestProjectBadgeColorTreatsOrcaDefaultAsAuto(t *testing.T) {
 	}
 	if ProjectColor("", 1) != SpaceColor(1) || ProjectColor("#5b8def", 0) != SpaceColor(1) {
 		t.Fatal("ProjectColor must fall back to the auto color and honor a picked color")
+	}
+}
+
+func TestSmallChromeTextContrast(t *testing.T) {
+	luminance := func(c ui.Color) float64 {
+		channel := func(b uint8) float64 {
+			v := float64(b) / 255
+			if v <= 0.04045 {
+				return v / 12.92
+			}
+			return math.Pow((v+0.055)/1.055, 2.4)
+		}
+		return 0.2126*channel(c.R) + 0.7152*channel(c.G) + 0.0722*channel(c.B)
+	}
+	contrastRatio := func(fg, bg ui.Color) float64 {
+		a, b := luminance(fg), luminance(bg)
+		return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+	}
+	for _, pal := range []Palette{Light, Dark} {
+		for _, pair := range []struct {
+			name string
+			fg   ui.Color
+			bg   ui.Color
+			min  float64
+		}{
+			{"primary on panel", pal.TextPrimary, pal.BgPanel, 12.0},
+			{"secondary on sidebar", pal.TextSecondary, pal.BgSidebar, 7.0},
+			{"sidebar label", pal.TextMuted, pal.BgSidebar, 4.5},
+			{"settings detail", pal.TextMuted, pal.BgSurface, 4.5},
+			{"search placeholder", pal.TextPlaceholder, LayerAlpha(pal.BgSidebar, pal.FillTertiary), 3.0},
+			{"hovered search placeholder", pal.TextPlaceholder, LayerAlpha(pal.BgSidebar, pal.FillSecondary), 2.9},
+		} {
+			if contrast := contrastRatio(pair.fg, pair.bg); contrast < pair.min {
+				t.Errorf("dark=%v: %s contrast %.2f:1, want at least %.1f:1", pal.IsDark, pair.name, contrast, pair.min)
+			}
+		}
+
+		// Guard against collapsing tiers into identical colors (e.g. TextSecondary == TextMuted == TextPlaceholder).
+		cPrimary := contrastRatio(pal.TextPrimary, pal.BgSidebar)
+		cSecondary := contrastRatio(pal.TextSecondary, pal.BgSidebar)
+		cMuted := contrastRatio(pal.TextMuted, pal.BgSidebar)
+		cPlaceholder := contrastRatio(pal.TextPlaceholder, pal.BgSidebar)
+		cDisabled := contrastRatio(pal.TextDisabled, pal.BgSidebar)
+		if !(cPrimary > cSecondary+3.0 && cSecondary > cMuted+1.8 && cMuted > cPlaceholder+0.7 && cPlaceholder > cDisabled+0.5) {
+			t.Errorf("dark=%v: collapsed ink hierarchy (%.2f > %.2f > %.2f > %.2f > %.2f)",
+				pal.IsDark, cPrimary, cSecondary, cMuted, cPlaceholder, cDisabled)
+		}
 	}
 }

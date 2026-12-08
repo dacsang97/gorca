@@ -35,7 +35,7 @@ func SectionHeaderText(c *ui.Context, title, countText string, p theme.Palette, 
 			ui.Text(c, title).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).SingleLine()
 			if countText != "" {
 				ui.Text(c, countText).FontSize(theme.FontXS).FontWeight(theme.WeightMedium).
-					FontFeatures("tnum").TextColor(p.TextMuted).Opacity(0.8).SingleLine()
+					FontFeatures("tnum").TextColor(p.TextMuted).Opacity(0.85).SingleLine()
 			}
 		})
 		if trailing != nil {
@@ -58,7 +58,7 @@ func SectionGroup(c *ui.Context, title, caption string, p theme.Palette, body fu
 		ui.Column(c).FillWidth().Radius(11).Background(p.BgSurface).Border(1, p.Border).Clip().Children(body)
 		if caption != "" {
 			ui.Box(c).FillWidth().Padding(8, 2, 0, 2).Children(func() {
-				ui.Text(c, caption).FontSize(12).TextColor(p.TextMuted).Wrap()
+				ui.Text(c, caption).FontSize(12).TextColor(p.TextMuted).Wrap().Pretty()
 			})
 		}
 	})
@@ -73,7 +73,7 @@ func SettingRow(c *ui.Context, title, detail string, icon *ui.SVG, p theme.Palet
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 			ui.Text(c, title).FontSize(13.5).TextColor(p.TextPrimary)
 			if detail != "" {
-				ui.Text(c, detail).FontSize(12).TextColor(p.TextMuted).Wrap()
+				ui.Text(c, detail).FontSize(12).TextColor(p.TextMuted).Wrap().Pretty()
 			}
 		})
 		if control != nil {
@@ -108,9 +108,9 @@ func Alert(c *ui.Context, title string, p theme.Palette, props AlertProps) ui.El
 		box.Children(func() {
 			ui.Icon(c, glyph).Size(15, 15).TextColor(accent).Shrink(0)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, title).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap()
+				ui.Text(c, title).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap().Balance()
 				if props.Description != "" {
-					ui.Text(c, props.Description).FontSize(theme.FontXS + 0.5).TextColor(p.TextSecondary).Wrap()
+					ui.Text(c, props.Description).FontSize(theme.FontXS + 0.5).TextColor(p.TextSecondary).Wrap().Pretty()
 				}
 			})
 			if props.Actions != nil {
@@ -150,14 +150,18 @@ func EmptyState(c *ui.Context, icon *ui.SVG, title, desc, actionLabel string, p 
 				ui.Row(c).Size(36, 36).Radius(theme.RadiusMD+2).
 					Background(p.FillTertiary).Border(1, p.BorderSubtle).
 					AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-					ui.Icon(c, icon).Size(17, 17).TextColor(p.TextMuted)
+					if icon == icons.LoaderCircle {
+						Spinner(c, 17, p.TextMuted)
+					} else {
+						ui.Icon(c, icon).Size(17, 17).TextColor(p.TextMuted)
+					}
 				})
 			}
 			ui.Text(c, title).FontSize(theme.FontBase + 0.5).FontWeight(theme.WeightSemibold).
-				TextColor(p.TextPrimary).TextAlign(ui.Center)
+				TextColor(p.TextPrimary).TextAlign(ui.Center).Wrap().Balance()
 			if desc != "" {
 				ui.Text(c, desc).FontSize(theme.FontSM).TextColor(p.TextMuted).
-					TextAlign(ui.Center).Wrap()
+					TextAlign(ui.Center).Wrap().Pretty()
 			}
 			if actionLabel != "" && onAction != nil {
 				ui.Box(c).Height(2)
@@ -219,7 +223,7 @@ func StyleMenuPopup(panel ui.Element, width float32, p theme.Palette) {
 // MenuRow builds a styled item row inside a ui.MenuParts popup.
 func MenuRow(c *ui.Context, m ui.MenuParts, icon *ui.SVG, label, hotkey string, danger, disabled bool, p theme.Palette) ui.Element {
 	item := m.Item().Label(label).Disabled(disabled).
-		Height(30).PaddingX(9).Radius(theme.RadiusSM - 1).Gap(8).
+		Height(30).PaddingX(9).Radius(theme.RadiusXS).Gap(8).
 		AlignItems(ui.Center).AlignSelf(ui.Stretch).Transition(theme.MenuItemTransition)
 
 	fg, icCol := p.TextPrimary, p.TextSecondary

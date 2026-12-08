@@ -15,19 +15,102 @@ import (
 type SearchState struct {
 	QuickOpenVisible bool
 	QuickOpenQuery   string
-	QuickOpenPaths   []string
-	QuickOpenList    ui.ListState
+	ContentQuery     string
 
-	ContentVisible bool
-	ContentQuery   string
-	ContentMatches []orcarpc.SearchMatch
-	ContentList    ui.ListState
+	paths   searchResults[string]
+	content searchResults[orcarpc.SearchMatch]
+}
+
+// SearchRequest identifies one dispatch, including repeat searches for the same query.
+type SearchRequest struct {
+	WorktreeID string
+	Query      string
+	generation uint64
+}
+
+type searchResults[T any] struct {
+	request SearchRequest
+	pending bool
+	err     error
+	items   []T
+	list    ui.ListState
+}
+
+func (s *searchResults[T]) reset() {
+	*s = searchResults[T]{request: SearchRequest{generation: s.request.generation + 1}}
+}
+
+func (s *searchResults[T]) start(worktreeID, query string, search func(SearchRequest)) {
+	s.reset()
+	s.request.WorktreeID, s.request.Query = worktreeID, query
+	if worktreeID != "" && search != nil {
+		s.pending = true
+		search(s.request)
+	}
+}
+
+func (s *searchResults[T]) update(worktreeID, query string, search func(SearchRequest)) {
+	if s.request.WorktreeID != worktreeID || s.request.Query != query {
+		s.start(worktreeID, query, search)
+	}
+}
+
+func (s *searchResults[T]) complete(request SearchRequest, items []T, err error) bool {
+	if !s.pending || s.request != request {
+		return false
+	}
+	s.pending, s.err = false, err
+	if err == nil {
+		s.items = items
+	}
+	return true
+}
+
+func (s *searchResults[T]) renderStatus(c *ui.Context, p theme.Palette, title, description string, search func(SearchRequest)) bool {
+	icon := icons.Search
+	switch {
+	case s.pending:
+		icon = icons.LoaderCircle
+		title, description = "Searching…", ""
+	case s.err != nil:
+		uikit.EmptyState(c, icons.Search, "Search failed", s.err.Error(), "Retry", p, func() {
+			s.start(s.request.WorktreeID, s.request.Query, search)
+			c.Invalidate()
+		})
+		return true
+	case len(s.items) > 0:
+		return false
+	}
+	uikit.EmptyState(c, icon, title, description, "", p, nil)
+	return true
+}
+
+func (s *SearchState) OpenQuickOpen() {
+	if !s.QuickOpenVisible {
+		s.paths.reset()
+		s.QuickOpenVisible = true
+	}
+}
+
+// ResetResults invalidates in-flight searches without discarding either query.
+func (s *SearchState) ResetResults() {
+	s.paths.reset()
+	s.content.reset()
+}
+
+func (s *SearchState) CompletePaths(request SearchRequest, paths []string, err error) bool {
+	return strings.TrimSpace(s.QuickOpenQuery) == request.Query && s.paths.complete(request, paths, err)
+}
+
+func (s *SearchState) CompleteContent(request SearchRequest, matches []orcarpc.SearchMatch, err error) bool {
+	return strings.TrimSpace(s.ContentQuery) == request.Query && s.content.complete(request, matches, err)
 }
 
 type SearchCallbacks struct {
 	Palette          theme.Palette
-	OnSearchPaths    func(query string)
-	OnSearchContent  func(query string)
+	WorktreeID       string
+	OnSearchPaths    func(SearchRequest)
+	OnSearchContent  func(SearchRequest)
 	OnOpenFileAtLine func(relPath string, line, col int)
 }
 
@@ -48,23 +131,28 @@ func RenderQuickOpenModal(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 			Label:       "Quick open file query",
 			Clearable:   true,
 		})
-		if inp.Changed() && cb.OnSearchPaths != nil {
-			cb.OnSearchPaths(strings.TrimSpace(s.QuickOpenQuery))
-		}
-		if inp.Submitted() && len(s.QuickOpenPaths) > 0 {
-			first := s.QuickOpenPaths[0]
+		query := strings.TrimSpace(s.QuickOpenQuery)
+		s.paths.update(cb.WorktreeID, query, cb.OnSearchPaths)
+		if inp.Submitted() && len(s.paths.items) > 0 {
+			first := s.paths.items[0]
 			s.QuickOpenVisible = false
 			if cb.OnOpenFileAtLine != nil {
 				cb.OnOpenFileAtLine(first, 0, 0)
 			}
 			return
 		}
-		if len(s.QuickOpenPaths) == 0 {
-			uikit.EmptyState(c, icons.Search, "No matching files", "Try another file name or directory fragment.", "", p, nil)
+		title, description := "No matching files", "Try another file name or directory fragment."
+		switch {
+		case cb.WorktreeID == "":
+			title, description = "Choose a workspace", "Open a workspace to jump to its files."
+		case query == "":
+			title, description = "No files to show", ""
+		}
+		if s.paths.renderStatus(c, p, title, description, cb.OnSearchPaths) {
 			return
 		}
-		ui.List(c, &s.QuickOpenList, len(s.QuickOpenPaths), func(i int) {
-			fp := s.QuickOpenPaths[i]
+		ui.List(c, &s.paths.list, len(s.paths.items), func(i int) {
+			fp := s.paths.items[i]
 			base := path.Base(fp)
 			dir := path.Dir(fp)
 			if dir == "." {
@@ -98,33 +186,37 @@ func RenderQuickOpenModal(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 	p := cb.Palette
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		ui.Column(c).FillWidth().Padding(8, 10).Shrink(0).Children(func() {
-			inp := uikit.Input(c, &s.ContentQuery, p, uikit.InputProps{
+		ui.Row(c).FillWidth().Height(theme.ToolbarH).PaddingX(10).AlignItems(ui.Center).Shrink(0).Children(func() {
+			uikit.Input(c, &s.ContentQuery, p, uikit.InputProps{
 				Size:        theme.SizeSM,
 				Prefix:      icons.Search,
 				Placeholder: "Search workspace files…",
 				Label:       "Search in workspace",
 				Clearable:   true,
 			})
-			if inp.Changed() && cb.OnSearchContent != nil {
-				cb.OnSearchContent(strings.TrimSpace(s.ContentQuery))
-			}
 		})
 		theme.HDivider(c, p.BorderSubtle)
 
-		if len(s.ContentMatches) == 0 {
-			title := "Search across files"
-			desc := "Type to find text in the current workspace."
-			if strings.TrimSpace(s.ContentQuery) != "" {
-				title = "No matches found"
-				desc = "No lines matched the current search query."
-			}
-			uikit.EmptyState(c, icons.Search, title, desc, "", p, nil)
+		query := strings.TrimSpace(s.ContentQuery)
+		search := cb.OnSearchContent
+		if query == "" {
+			search = nil
+		}
+		s.content.update(cb.WorktreeID, query, search)
+
+		title, description := "No matches found", "No lines matched the current search query."
+		switch {
+		case cb.WorktreeID == "":
+			title, description = "Choose a workspace", "Open a workspace to search its files."
+		case query == "":
+			title, description = "Search across files", "Type to find text in the current workspace."
+		}
+		if s.content.renderStatus(c, p, title, description, search) {
 			return
 		}
 
-		ui.List(c, &s.ContentList, len(s.ContentMatches), func(i int) {
-			m := s.ContentMatches[i]
+		ui.List(c, &s.content.list, len(s.content.items), func(i int) {
+			m := s.content.items[i]
 			rowWrap := ui.Box(c).FillWidth().Padding(2, 6)
 			rowWrap.Children(func() {
 				row := ui.ButtonBase(c).FillWidth().Padding(6, 8).Radius(theme.RadiusSM).

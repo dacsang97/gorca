@@ -29,6 +29,7 @@ type ButtonProps struct {
 	Loading      bool
 	Active       bool
 	Block        bool
+	Static       bool // Keep color feedback without changing scale
 }
 
 type interactState int
@@ -77,7 +78,17 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 		b.FillWidth()
 	}
 
-	b.Height(h).PaddingX(padX).Radius(rad).
+	padL, padR := padX, padX
+	if text != "" {
+		if (props.Loading || props.Icon != nil) && padL >= 4 {
+			padL -= 2
+		}
+		if (props.Hotkey != "" || props.TrailingIcon != nil) && padR >= 4 {
+			padR -= 2
+		}
+	}
+
+	b.Height(h).PaddingLeft(padL).PaddingRight(padR).Radius(rad).
 		AlignItems(ui.Center).Justify(ui.Center).
 		Disabled(disabled).Transition(theme.ButtonTransition)
 
@@ -93,9 +104,7 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 	if border.A > 0 {
 		b.Border(1, border)
 	}
-	if st == stateActive && !disabled {
-		b.Scale(0.985, 0.985)
-	}
+	theme.PressFeedback(c, b, st == stateActive, props.Static || disabled)
 
 	b.Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
@@ -160,7 +169,7 @@ func buttonPalette(p theme.Palette, v ButtonVariant, st interactState, active bo
 		if st != stateRest {
 			fgCol = p.TextPrimary
 		}
-		return pick(ui.Transparent, p.FillTertiary, p.FillSecondary), ui.Transparent, fgCol
+		return pick(p.FillTertiary.Alpha(0), p.FillTertiary, p.FillSecondary), ui.Transparent, fgCol
 
 	case BtnDanger:
 		return pick(

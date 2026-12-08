@@ -1,6 +1,7 @@
 package gitpane
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -41,4 +42,116 @@ func TestGitDiffReviewTextBinaryAndInlineComments(t *testing.T) {
 		t.Fatalf("expected binary tooLargeForConnection guard")
 	}
 	tester.Frame()
+}
+
+func TestChangesStatusDoesNotReportCleanUntilLoaded(t *testing.T) {
+	const wtID = "wt-1"
+	data := PanelData{WorktreeID: wtID}
+	st := NewPanelState()
+	var retried string
+	tester := ui.NewTester(func(c *ui.Context) {
+		RenderPanel(c, st, data, PanelCallbacks{
+			Palette:   theme.Dark,
+			OnRefresh: func(id string) { retried = id },
+		})
+	}, 320, 430)
+
+	check := func(label string) {
+		t.Helper()
+		tester.Frame()
+		if !tester.HasText(label) {
+			t.Fatalf("Changes did not show %q", label)
+		}
+		if label != "Working tree clean" && tester.HasText("Working tree clean") {
+			t.Fatal("Changes reported clean without a valid result")
+		}
+	}
+	check("Loading Git status…")
+	data.StatusError = "Workspace is not a Git worktree"
+	check("Could not load Git status")
+	if !tester.HasText(data.StatusError) {
+		t.Fatal("Changes did not explain why Git status failed")
+	}
+	if err := tester.Click("Retry"); err != nil || retried != wtID {
+		t.Fatalf("retry worktree = %q, click error = %v", retried, err)
+	}
+	data = PanelData{WorktreeID: wtID, Status: &orcarpc.GitStatusResult{Entries: []orcarpc.GitStatusEntry{}}}
+	check("Working tree clean")
+}
+
+func TestChangesRowActionsAreKeyboardReachableAndKeepTheirSlots(t *testing.T) {
+	const wtID = "wt-1"
+	data := PanelData{WorktreeID: wtID, Status: &orcarpc.GitStatusResult{Entries: []orcarpc.GitStatusEntry{
+		{Path: "working.go", Area: "unstaged", Status: "modified"},
+		{Path: "index.go", Area: "staged", Status: "modified"},
+	}}}
+	st := NewPanelState()
+	var actions []string
+	record := func(action string) func(string, string) {
+		return func(wt, path string) { actions = append(actions, action+" "+wt+" "+path) }
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		RenderPanel(c, st, data, PanelCallbacks{
+			Palette: theme.Dark,
+			OnOpenDiff: func(wt, path string, staged bool) {
+				action := "open"
+				if staged {
+					action = "open staged"
+				}
+				actions = append(actions, action+" "+wt+" "+path)
+			},
+			OnStage:   record("stage"),
+			OnDiscard: record("discard"),
+			OnUnstage: record("unstage"),
+		})
+	}, 300, 440)
+	tester.Frame()
+
+	bounds := func(label string) ui.Rect {
+		t.Helper()
+		info, found := tester.AccessByRole(ui.RoleButton, label)
+		if !found {
+			t.Fatalf("%q is unavailable without hovering", label)
+		}
+		return info.Bounds
+	}
+	open := bounds("Open diff for working.go")
+	stage := bounds("Stage working.go")
+	discard := bounds("Discard working.go")
+	index := bounds("Open staged diff for index.go")
+	unstage := bounds("Unstage index.go")
+	if open.H < theme.ControlMD || stage.W < theme.ControlXS || stage.H != open.H ||
+		discard.W != stage.W || discard.H != stage.H || unstage.X != stage.X || index.W != open.W ||
+		open.X+open.W > stage.X || stage.X+stage.W > discard.X {
+		t.Fatalf("changes row targets overlap, are undersized or shift between stages: %v %v %v / %v %v",
+			open, stage, discard, index, unstage)
+	}
+
+	for i := 0; i < 12 && !tester.Focused("Open diff for working.go"); i++ {
+		tester.Key(0, ui.KeyTab)
+	}
+	for i, label := range []string{
+		"Open diff for working.go", "Stage working.go", "Discard working.go", "Open staged diff for index.go", "Unstage index.go",
+	} {
+		if i > 0 {
+			tester.Key(0, ui.KeyTab)
+		}
+		if !tester.Focused(label) {
+			t.Fatalf("Tab did not reach %q", label)
+		}
+		tester.Key(0, ui.KeyEnter)
+	}
+	want := []string{"open wt-1 working.go", "stage wt-1 working.go", "discard wt-1 working.go", "open staged wt-1 index.go", "unstage wt-1 index.go"}
+	if !slices.Equal(actions, want) {
+		t.Fatalf("keyboard actions = %v, want %v", actions, want)
+	}
+
+	tester.Move(open.X+6, open.Y+6)
+	if hovered := bounds("Open diff for working.go"); hovered != open {
+		t.Fatalf("hover changed the diff target from %v to %v", open, hovered)
+	}
+	tester.ClickAt(discard.X+2, discard.Y+2)
+	if !slices.Equal(actions[len(want):], []string{"discard wt-1 working.go"}) {
+		t.Fatalf("the edge of the discard slot did not activate only discard: %v", actions)
+	}
 }

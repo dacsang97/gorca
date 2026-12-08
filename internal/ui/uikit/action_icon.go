@@ -28,6 +28,7 @@ type ActionIconProps struct {
 	Active       bool
 	Danger       bool
 	Disabled     bool
+	Static       bool // Keep color feedback without changing scale
 	BadgeCount   int      // Optional numeric count pill next to glyph
 	Dot          ui.Color // Optional 6px status dot in top-right corner
 }
@@ -78,7 +79,7 @@ func StyleActionIcon(c *ui.Context, b ui.Element, svg *ui.SVG, p theme.Palette, 
 	}
 
 	if props.BadgeCount > 0 {
-		b.Height(box).PaddingX(6)
+		b.Height(box).MinWidth(box).PaddingX(6)
 	} else {
 		b.Size(box, box)
 	}
@@ -99,9 +100,7 @@ func StyleActionIcon(c *ui.Context, b ui.Element, svg *ui.SVG, p theme.Palette, 
 	if border.A > 0 {
 		b.Border(1, border)
 	}
-	if st == stateActive && !props.Disabled {
-		b.Scale(0.95, 0.95)
-	}
+	theme.PressFeedback(c, b, st == stateActive, props.Static || props.Disabled)
 
 	b.Children(func() {
 		if props.BadgeCount > 0 {
@@ -165,7 +164,7 @@ func actionIconSurface(p theme.Palette, v IconVariant, st interactState, active 
 		case stateHover:
 			return p.FillTertiary, ui.Transparent
 		default:
-			return ui.Transparent, ui.Transparent
+			return p.FillTertiary.Alpha(0), ui.Transparent
 		}
 	}
 }
