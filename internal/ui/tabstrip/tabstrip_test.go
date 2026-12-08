@@ -86,3 +86,56 @@ func TestTabstripCopyIDUsesClickedTab(t *testing.T) {
 		}
 	}
 }
+
+func TestTabHoverShowsCloseWithoutMovingNeighbors(t *testing.T) {
+	leaf := &splittree.Node{
+		PaneID: "pane-1",
+		Tabs: []splittree.Tab{
+			{ID: "a", Kind: splittree.TabTerminal, Title: "Terminal"},
+			{ID: "b", Kind: splittree.TabEditor, Title: "README.md"},
+			{ID: "c", Kind: splittree.TabEditor, Title: "main.go"},
+		},
+	}
+	var st State
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, leaf, &st, Callbacks{Palette: theme.Dark})
+	}, 600, 80)
+	tt.Frame()
+	target, targetFound := tt.Find("README.md")
+	next, nextFound := tt.Find("main.go")
+	add, addFound := tt.Find("New tab")
+	if !targetFound || !nextFound || !addFound || tt.HasText("Close README.md") {
+		t.Fatal("expected visible tabs with the inactive close button hidden")
+	}
+	tt.Move(target.X+target.W/2, target.Y+target.H/2)
+	if !tt.HasText("Close README.md") {
+		t.Fatal("hovering an inactive tab did not reveal its close button")
+	}
+	for label, before := range map[string]ui.Rect{"README.md": target, "main.go": next, "New tab": add} {
+		if after, found := tt.Find(label); !found || before != after {
+			t.Errorf("%s moved on hover: %v → %v", label, before, after)
+		}
+	}
+}
+
+func TestOverflowScrollbarDoesNotInterceptTabBottom(t *testing.T) {
+	leaf := &splittree.Node{PaneID: "pane-1"}
+	for _, title := range []string{"Terminal", "README.md", "configuration.md", "release-notes.md"} {
+		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: title, Kind: splittree.TabTerminal, Title: title})
+	}
+	var st State
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, leaf, &st, Callbacks{Palette: theme.Dark})
+	}, 340, 80)
+	tt.Frame()
+	tab, found := tt.Find("README.md")
+	if !found {
+		t.Fatal("missing second tab")
+	}
+	x, y := tab.X+tab.W/2, theme.Space1+theme.TabH-1
+	tt.Move(x, y)
+	tt.ClickAt(x, y)
+	if leaf.ActiveTab != 1 {
+		t.Fatal("click at the bottom of the tab did not select it")
+	}
+}

@@ -102,7 +102,7 @@ func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks)
 			inp := uikit.Input(c, &s.ContentQuery, p, uikit.InputProps{
 				Size:        theme.SizeSM,
 				Prefix:      icons.Search,
-				Placeholder: "Search in workspace (ripgrep)…",
+				Placeholder: "Search workspace files…",
 				Label:       "Search in workspace",
 				Clearable:   true,
 			})
@@ -114,7 +114,7 @@ func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks)
 
 		if len(s.ContentMatches) == 0 {
 			title := "Search across files"
-			desc := "Type a query above to search workspace files with ripgrep."
+			desc := "Type to find text in the current workspace."
 			if strings.TrimSpace(s.ContentQuery) != "" {
 				title = "No matches found"
 				desc = "No lines matched the current search query."

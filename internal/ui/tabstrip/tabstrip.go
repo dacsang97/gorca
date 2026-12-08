@@ -12,6 +12,9 @@ import (
 type State struct {
 	paneID, tabID string
 	index         int
+	scrollID      uint64
+	scrollWidth   float32
+	windowWidth   float32
 }
 
 type Callbacks struct {
@@ -29,31 +32,38 @@ type Callbacks struct {
 	OnReorder func(paneID string, fromIdx, toIdx int)
 }
 
-// Render draws the shared 46px workspace header for the focused pane,
-// flaring the active 35px tab seamlessly into the 11px-radius BgPanel sheet below.
+// Render draws the workspace header with a separate, softly rounded active tab.
 func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks) {
 	p := cb.Palette
 	activeID := ""
 	if i := leaf.ActiveTab; i >= 0 && i < len(leaf.Tabs) {
 		activeID = leaf.Tabs[i].ID
 	}
-	next := State{paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab}
-	revealActive := *viewState != next
-	*viewState = next
 
 	ui.Column(c).FillWidth().Shrink(0).Background(p.BgChrome).Children(func() {
-		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(10).PaddingRight(10 + c.TitleBar().Right).
-			Gap(4).AlignItems(ui.End)
+		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingRight(10).
+			Gap(4).AlignItems(ui.Center)
 
 		bar.Children(func() {
 			tabs := ui.TabsBase(c, &leaf.ActiveTab, len(leaf.Tabs))
-			tabs.List.Shrink(1).MinWidth(0).Height(theme.TabH).Children(func() {
-				ui.ScrollHorizontal(c).MinWidth(0).Height(theme.TabH).Gap(1).Children(func() {
+			tabs.List.Shrink(1).MinWidth(0).Height(theme.HeaderH).Children(func() {
+				// Reserve the bottom gutter for the scrollbar's hit area, outside the tabs.
+				scroll := ui.ScrollHorizontal(c).MinWidth(0).Height(theme.HeaderH).PaddingTop(theme.Space1).
+					AlignItems(ui.Start).ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: theme.Space1, ThumbWidth: 2}).Gap(1)
+				windowWidth, _ := c.Size()
+				next := State{
+					paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab,
+					scrollID: scroll.ID(), scrollWidth: scroll.LayoutBounds().W, windowWidth: windowWidth,
+				}
+				// The selected tab can be clipped when a sidebar takes some of the strip's width.
+				revealActive := *viewState != next
+				*viewState = next
+				scroll.Children(func() {
 					for i, tab := range leaf.Tabs {
 						isActive := i == leaf.ActiveTab
 						c.Key(tab.ID)
 						tEl := tabs.Tab(i).
-							Height(theme.TabH).Shrink(0).PaddingX(16).Gap(7).
+							Height(theme.TabH).Shrink(0).PaddingX(theme.Space3).Gap(7).
 							AlignItems(ui.Center).Cursor(ui.CursorPointer)
 						tEl.PopoverMenu(func(menu *ui.Menu) {
 							if menu.Item("Copy ID").Chosen() {
@@ -71,9 +81,9 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						hovered := tEl.Hovered() || tEl.Focused()
 						txtCol := p.TextMuted
 						if isActive {
-							tEl.Draw(func(painter *ui.Painter, rect ui.Rect) { drawSheetTab(painter, rect, p.BgPanel) })
+							tEl.Radius(theme.RadiusMD).Background(theme.LayerAlpha(p.BgChrome, p.Fill))
 							if revealActive {
-								tEl.ScrollIntoView()
+								tEl.ScrollIntoView(ui.ScrollIntoViewOptions{Inline: ui.ScrollEnd})
 							}
 							txtCol = p.TextPrimary
 						} else if showUnread {
@@ -86,6 +96,11 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						} else if hovered {
 							tEl.Radius(theme.RadiusMD).Background(p.FillTertiary)
 							txtCol = p.TextSecondary
+						}
+						if !isActive && i+1 < len(leaf.Tabs) && i+1 != leaf.ActiveTab {
+							tEl.Draw(func(painter *ui.Painter, r ui.Rect) {
+								painter.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + r.H/4, W: 1, H: r.H / 2}, p.BorderStrong, 0)
+							})
 						}
 
 						tEl.Drag(splittree.TabDrag{
@@ -133,14 +148,18 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 								ui.Icon(c, icons.Unzoom).Size(12, 12).TextColor(p.Accent).Shrink(0)
 							}
 
+							const closeSize = 18
 							if isActive || hovered {
 								if uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
-									BoxSize:   18,
+									BoxSize:   closeSize,
 									GlyphSize: 11,
 									Title:     "Close " + label,
 								}).Clicked() && cb.OnClose != nil {
 									cb.OnClose(leaf.PaneID, i)
 								}
+							} else {
+								// Keep the label and neighboring tabs still when Close appears.
+								ui.Box(c).Size(closeSize, closeSize).Shrink(0)
 							}
 						})
 						if tEl.Clicked() && cb.OnSelect != nil {
@@ -150,36 +169,19 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 				})
 			})
 
-			ui.Row(c).Height(theme.TabH).Shrink(0).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Grow(1).FillHeight().DragWindow()
+			ui.Row(c).Height(theme.TabH).Shrink(0).Gap(theme.Space1).AlignItems(ui.Center).Children(func() {
 				uikit.StyleActionIcon(c, ui.ButtonBase(c.Key("new-tab")), icons.Plus, p, uikit.ActionIconProps{
 					BoxSize:   theme.ControlSM,
 					GlyphSize: 15,
 					Title:     "New tab",
 				}).PopoverMenuButton(cb.NewMenu)
+				if cb.Trailing != nil {
+					cb.Trailing()
+				}
 			})
-
-			ui.Box(c).Grow(1).FillHeight().DragWindow()
-			ui.Row(c).Height(theme.TabH).Shrink(0).Gap(4).AlignItems(ui.Center).Children(cb.Trailing)
 		})
 	})
-}
-
-// drawSheetTab rounds the shoulders inward at the top and flares the feet
-// into the pane at the bottom, without adding hit regions over adjacent tabs.
-func drawSheetTab(p *ui.Painter, r ui.Rect, fill ui.Color) {
-	const foot, corner = 9, 9
-	left, right, top, bottom := r.X, r.X+r.W, r.Y, r.Y+r.H
-	var path ui.Path
-	path.MoveTo(left, bottom).
-		QuadTo(left+foot, bottom, left+foot, bottom-foot).
-		LineTo(left+foot, top+corner).
-		QuadTo(left+foot, top, left+foot+corner, top).
-		LineTo(right-foot-corner, top).
-		QuadTo(right-foot, top, right-foot, top+corner).
-		LineTo(right-foot, bottom-foot).
-		QuadTo(right-foot, bottom, right, bottom).
-		Close()
-	p.FillPath(&path, fill)
 }
 
 func kindIcon(k splittree.TabKind) *ui.SVG {

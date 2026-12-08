@@ -43,6 +43,14 @@ const (
 	RightTabSearch
 )
 
+const (
+	leftSidebarMin  = 200
+	workbenchMin    = 280
+	rightSidebarMin = 280
+	// MinWorkspaceWidth leaves room for both sidebars, the resize seam, and the workbench.
+	MinWorkspaceWidth = 768
+)
+
 // App owns Gorca's pure-MyGo desktop state and wires every surface to internal/state and internal/orcarpc.
 type App struct {
 	Store               *state.Store
@@ -374,8 +382,7 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 		if mods&ui.Alt != 0 {
 			a.focusSidebarSearch()
 		} else if shift {
-			a.Layout.RightPanelVisible = true
-			a.RightTab = RightTabSearch
+			a.selectRightPanel(RightTabSearch, snap.ActiveWorktreeID)
 		} else {
 			return false // let terminalpane handle Cmd+F scrollback find
 		}
@@ -393,13 +400,6 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 	return true
 }
 
-// View is the root ui.View builder executed on the MyGo main UI goroutine at native VSync (60/120 Hz).
-// Layout follows Herdr-App's calm "Sheet on Chrome" architecture:
-//   - Outer darker chrome frame (BgChrome) containing the Left Sidebar (Spaces + Agents + Footer)
-//     and a single shared 46px tab row on the right.
-//   - Floating rounded content sheet (BgPanel, 11px radius, 8px right/bottom margin) containing
-//     the recursive split-tree workbench and collapsible right Files/Changes/Search drawer.
-//   - Zero permanent bottom status bar.
 func (a *App) syncVisibleTerminals() {
 	if a.TermManager == nil || a.TermManager.SetVisibleHandles == nil || a.Layout == nil {
 		return
@@ -448,6 +448,8 @@ func (a *App) commandPaletteItems(snap state.Snapshot) []command.Item {
 	return a.cachedPalette
 }
 
+// View builds the native shell: projects and agents on the left, workspace
+// tabs and panes in the center, and an independent activity sidebar on the right.
 func (a *App) View(c *ui.Context) {
 	snap := a.Store.Drain()
 	a.syncVisibleTerminals()
@@ -467,19 +469,26 @@ func (a *App) View(c *ui.Context) {
 	a.Sidebar.SyncMachineScope(a.Layout, a.Layout.SidebarMachineScope)
 
 	ui.Row(c).Fill().Background(pal.BgChrome).Children(func() {
+		rightOpen := a.Layout.RightPanelVisible
+		centerMin := float32(420)
+		if rightOpen {
+			centerMin = workbenchMin + rightSidebarMin + 1
+		}
+		renderCenter := func() {
+			a.renderWorkspaceArea(c, snap, pal, rightOpen)
+		}
 		if a.Layout.SidebarCollapsed {
 			sidebar.Render(c, a.Sidebar, snap, &a.Layout.SidebarSplitY, true, a.sidebarCallbacks(snap, pal))
-			a.renderRightChromeAndSheet(c, snap, pal)
+			theme.VDivider(c, pal.BorderSubtle)
+			renderCenter()
 		} else {
 			c.Key("gorca-main-hsplit")
-			sp := pal.PaneSplitFlush(c, ui.Split, &a.Layout.SidebarWidth,
+			sp := pal.PaneSplit(c, ui.Split, &a.Layout.SidebarWidth,
 				func() {
 					sidebar.Render(c, a.Sidebar, snap, &a.Layout.SidebarSplitY, false, a.sidebarCallbacks(snap, pal))
 				},
-				func() {
-					a.renderRightChromeAndSheet(c, snap, pal)
-				},
-			).SplitGap(0).SplitLimits(ui.SplitLimits{FirstMin: 200, FirstMax: 420, SecondMin: 420}).Fill()
+				renderCenter,
+			).SplitLimits(ui.SplitLimits{FirstMin: leftSidebarMin, FirstMax: 420, SecondMin: centerMin}).Fill().MinWidth(0)
 			if sp.Changed() {
 				a.persistLayoutAsync()
 			}
@@ -553,8 +562,7 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.Snapshot) {
 		a.searchPathsAsync(a.Search.QuickOpenQuery)
 	}
 	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyF) {
-		a.Layout.RightPanelVisible = true
-		a.RightTab = RightTabSearch
+		a.selectRightPanel(RightTabSearch, snap.ActiveWorktreeID)
 	}
 	if c.Shortcut(ui.Cmd|ui.Alt, ui.KeyF) {
 		a.focusSidebarSearch()
@@ -683,16 +691,27 @@ func (a *App) releaseTabContent(tab splittree.Tab) {
 	}
 }
 
-func (a *App) renderRightChromeAndSheet(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	padCol := ui.Column(c).Fill().MinWidth(0).Background(p.BgChrome).PaddingRight(8).PaddingBottom(8)
-	if a.Layout.SidebarCollapsed {
-		padCol.PaddingLeft(2)
+func (a *App) renderWorkspaceArea(c *ui.Context, snap state.Snapshot, p theme.Palette, rightOpen bool) {
+	if !rightOpen {
+		a.renderWorkspace(c, snap, p, c.TitleBar().Right)
+		return
 	}
-	padCol.Children(func() {
-		a.renderWorkspaceTabs(c, snap, p)
-		// Only the workbench and inspector share the clipped document surface.
-		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).Radius(theme.RadiusSheet).Clip().Children(func() {
-			// Surface connection error cleanly inside sheet only when disconnected with an error
+	c.Key("gorca-right-hsplit")
+	sp := p.PaneSplit(c, ui.SplitPercent, &a.Layout.RightPanelSplit,
+		func() { a.renderWorkspace(c, snap, p, 0) },
+		func() { a.renderRightSidebar(c, snap, p) },
+	).SplitLimits(ui.SplitLimits{FirstMin: workbenchMin, SecondMin: rightSidebarMin}).Fill().MinWidth(0)
+	if sp.Changed() {
+		a.persistLayoutAsync()
+	}
+}
+
+func (a *App) renderWorkspace(c *ui.Context, snap state.Snapshot, p theme.Palette, captionInset float32) {
+	ui.Column(c).Fill().MinWidth(0).Background(p.BgChrome).Children(func() {
+		ui.Column(c).FillWidth().Shrink(0).PaddingRight(captionInset).Children(func() {
+			a.renderWorkspaceTabs(c, snap, p)
+		})
+		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).Clip().Children(func() {
 			if !snap.Runtime.Connected && snap.Runtime.LastError != "" {
 				uikit.Alert(c, snap.Runtime.LastError, p, uikit.AlertProps{
 					Tone:  uikit.ToneDanger,
@@ -709,47 +728,9 @@ func (a *App) renderRightChromeAndSheet(c *ui.Context, snap state.Snapshot, p th
 				})
 			}
 
-			if a.Layout.RightPanelVisible {
-				c.Key("gorca-right-hsplit")
-				sp := p.PaneSplit(c, ui.SplitPercent, &a.Layout.RightPanelSplit,
-					func() { a.renderWorkbench(c, snap, p) },
-					func() { a.renderRightPanel(c, snap, p) },
-				).SplitLimits(ui.SplitLimits{FirstMin: 360, SecondMin: 240}).Fill()
-				if sp.Changed() {
-					a.persistLayoutAsync()
-				}
-			} else {
-				a.renderWorkbench(c, snap, p)
-			}
+			a.renderWorkbench(c, snap, p)
 		})
 	})
-}
-
-func drawerTogglePill(c *ui.Context, glyph *ui.SVG, label string, badge int, active bool, p theme.Palette) bool {
-	b := ui.ButtonBase(c.Key("drawer-" + label)).Height(theme.ControlSM).PaddingX(9).Radius(theme.RadiusSM).
-		AlignItems(ui.Center).Label(label).Selected(active).
-		Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-	txtCol := p.TextSecondary
-	if active {
-		b.Background(p.BgActive)
-		txtCol = p.TextPrimary
-	} else if b.Hovered() || b.Focused() {
-		b.Background(p.BgHover)
-		txtCol = p.TextPrimary
-	}
-	b.Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, glyph).Size(14, 14).TextColor(txtCol).Shrink(0)
-			ui.Text(c, label).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(txtCol).SingleLine()
-			if badge > 0 {
-				uikit.Tag(c, strconv.Itoa(badge), p, uikit.TagProps{
-					Tone:    uikit.ToneAccent,
-					Tabular: true,
-				})
-			}
-		})
-	})
-	return b.Clicked()
 }
 
 func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Callbacks {
@@ -1047,7 +1028,9 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 					}
 				})
 			}
-			a.renderDrawerControls(c, snap, p)
+			if !a.Layout.RightPanelVisible {
+				a.renderRightSidebarToggle(c, snap, p)
+			}
 		},
 		OnSelect: func(paneID string, idx int) {
 			if idx < 0 || idx >= len(leaf.Tabs) {
@@ -1521,44 +1504,92 @@ func (a *App) buildNewTabMenu(m *ui.Menu, pane *splittree.Node, worktreeID strin
 	}
 }
 
-func (a *App) renderDrawerControls(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	changesCount := 0
-	if a.GitPanel.Status != nil {
-		changesCount = len(a.GitPanel.Status.Entries)
-	}
-	filesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabFiles
-	if drawerTogglePill(c, icons.File, "Files", 0, filesActive, p) {
-		if filesActive {
-			a.Layout.RightPanelVisible = false
-		} else {
-			a.Layout.RightPanelVisible = true
-			a.RightTab = RightTabFiles
-		}
-		a.persistLayoutAsync()
-	}
+var rightActivities = [...]struct {
+	control string
+	label   string
+	glyph   *ui.SVG
+}{
+	RightTabFiles:  {"Files sidebar", "Files", icons.File},
+	RightTabGit:    {"Changes sidebar", "Changes", icons.Diff},
+	RightTabSearch: {"Search sidebar", "Search", icons.Search},
+}
 
-	changesActive := a.Layout.RightPanelVisible && a.RightTab == RightTabGit
-	if drawerTogglePill(c, icons.Diff, "Changes", changesCount, changesActive, p) {
-		if changesActive {
-			a.Layout.RightPanelVisible = false
-		} else {
-			a.Layout.RightPanelVisible = true
-			a.RightTab = RightTabGit
-			go a.refreshGitStatus(snap.ActiveWorktreeID)
+func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	for i, item := range rightActivities {
+		tab := RightPanelTab(i)
+		active := a.RightTab == tab
+		props := uikit.ActionIconProps{
+			BoxSize:   theme.ControlSM,
+			GlyphSize: theme.FontLG,
+			Title:     item.control,
+			Tooltip:   item.label,
+			Active:    active,
 		}
-		a.persistLayoutAsync()
+		if tab == RightTabGit && a.GitPanel.Status != nil {
+			if count := len(a.GitPanel.Status.Entries); count > 0 {
+				props.Dot = p.Accent
+				props.Tooltip = fmt.Sprintf("Changes (%d)", count)
+			}
+		}
+		button := ui.ButtonBase(c.Key(item.control)).Selected(active).FocusRing(true).FocusRingOffset(-2)
+		uikit.StyleActionIcon(c, button, item.glyph, p, props)
+		if active {
+			button.Draw(func(painter *ui.Painter, r ui.Rect) {
+				painter.Fill(ui.Rect{X: r.X + theme.Space2, Y: r.Y + r.H - 2, W: r.W - 2*theme.Space2, H: 2}, p.Accent, 1)
+			})
+		}
+		if button.Clicked() {
+			a.selectRightPanel(tab, snap.ActiveWorktreeID)
+		}
 	}
+}
 
-	searchActive := a.Layout.RightPanelVisible && a.RightTab == RightTabSearch
-	if drawerTogglePill(c, icons.Search, "Search", 0, searchActive, p) {
-		if searchActive {
-			a.Layout.RightPanelVisible = false
-		} else {
-			a.Layout.RightPanelVisible = true
-			a.RightTab = RightTabSearch
-		}
-		a.persistLayoutAsync()
+func (a *App) renderRightSidebar(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgSidebar).Children(func() {
+		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).PaddingLeft(theme.Space2).
+			PaddingRight(theme.Space2 + c.TitleBar().Right).Gap(theme.Space1).AlignItems(ui.Center).DragWindow().Children(func() {
+			a.renderRightActivity(c, snap, p)
+			ui.Box(c).Grow(1).MinWidth(0)
+			a.renderRightSidebarToggle(c, snap, p)
+		})
+		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).
+			Clip().Children(func() { a.renderRightPanel(c, snap, p) })
+	})
+}
+
+func (a *App) renderRightSidebarToggle(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	visible := a.Layout.RightPanelVisible
+	tooltip := "Show right sidebar"
+	if visible {
+		tooltip = "Hide right sidebar"
 	}
+	if uikit.ActionIcon(c.Key("toggle-right-sidebar"), icons.SidebarRight, p, uikit.ActionIconProps{
+		BoxSize: theme.ControlSM, Title: "Toggle right sidebar", Tooltip: tooltip,
+	}).Clicked() {
+		a.setRightPanelVisible(!visible, snap.ActiveWorktreeID)
+	}
+}
+
+func (a *App) selectRightPanel(tab RightPanelTab, worktreeID string) {
+	if a.Layout.RightPanelVisible && a.RightTab == tab {
+		return
+	}
+	a.RightTab = tab
+	if a.Layout.RightPanelVisible {
+		if tab == RightTabGit {
+			go a.refreshGitStatus(worktreeID)
+		}
+		return
+	}
+	a.setRightPanelVisible(true, worktreeID)
+}
+
+func (a *App) setRightPanelVisible(visible bool, worktreeID string) {
+	a.Layout.RightPanelVisible = visible
+	if visible && a.RightTab == RightTabGit {
+		go a.refreshGitStatus(worktreeID)
+	}
+	a.persistLayoutAsync()
 }
 
 func (a *App) renderAddPathModal(c *ui.Context, p theme.Palette) {
@@ -1743,16 +1774,14 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 		a.Search.QuickOpenVisible = true
 		a.searchPathsAsync(a.Search.QuickOpenQuery)
 	case id == "file.search":
-		a.Layout.RightPanelVisible = true
-		a.RightTab = RightTabSearch
+		a.selectRightPanel(RightTabSearch, snap.ActiveWorktreeID)
 	case id == "sidebar.search":
 		a.focusSidebarSearch()
 	case id == "sidebar.toggle":
 		a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
 		a.persistLayoutAsync()
 	case id == "rightpanel.toggle":
-		a.Layout.RightPanelVisible = !a.Layout.RightPanelVisible
-		a.persistLayoutAsync()
+		a.setRightPanelVisible(!a.Layout.RightPanelVisible, snap.ActiveWorktreeID)
 	case id == "pairing.open":
 		a.openPairing()
 	case id == "permissions.guide":
