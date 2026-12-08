@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -486,22 +486,29 @@ func (m *multiplex) snapshotWithKind(ctx context.Context, c *paired.Connection, 
 	return sendTerm(ctx, c, orcarpc.OpSnapshotEnd, s.id, s.seq, nil)
 }
 
-// snapshotParts orders the pieces of a host snapshot for replay on a client.
+var screenSwitchOn = regexp.MustCompile(`\x1b\[\?(?:1049|1047|47)h`)
+
+// snapshotParts orders the pieces of a host snapshot for replay on a client so
+// that every piece lands on the screen it describes.
 //
-// The older Rust host snapshots an alternate-screen app (omp's /model, vim)
-// without switching screens and appends the switch afterwards via
-// Rehydrate/Restore: replayed as sent, the rows land on the primary screen and
-// the client ends on a blank alternate screen. So for an alternate-screen
-// snapshot whose body does not switch itself, the switch goes first and the
-// later copies are dropped (re-entering the alternate screen clears it).
+// A snapshot body that enters the alternate screen itself (the Go host) is
+// replayed as sent: body, then modes, then cursor restore.
+//
+// Otherwise (the older Rust host) the body carries no screen switch and the
+// switch plus the terminal modes arrive in Rehydrate/Restore, after the rows.
+// Replayed as sent, an alternate-screen app (omp, pi, vim) draws onto the
+// primary screen and the client ends on a blank alternate one, and per-screen
+// state such as kitty keyboard flags lands on the wrong screen. So the client
+// switches first, applies the modes, draws the body, and only then restores the
+// cursor. The switch itself is dropped from Rehydrate/Restore: re-entering the
+// alternate screen clears it.
 func snapshotParts(alt bool, scrollback, body, rehydrate, restore, pending string) []string {
-	entry := ""
-	if alt && !strings.Contains(body, "\x1b[?1049h") && !strings.Contains(body, "\x1b[?1047h") && !strings.Contains(body, "\x1b[?47h") {
-		entry = "\x1b[?1049h\x1b[H\x1b[2J"
-		rehydrate = strings.ReplaceAll(rehydrate, "\x1b[?1049h", "")
-		restore = strings.ReplaceAll(restore, "\x1b[?1049h", "")
+	if !alt || screenSwitchOn.MatchString(body) {
+		return []string{scrollback, body, rehydrate, restore, pending}
 	}
-	return []string{scrollback, entry, body, rehydrate, restore, pending}
+	rehydrate = screenSwitchOn.ReplaceAllString(rehydrate, "")
+	restore = screenSwitchOn.ReplaceAllString(restore, "")
+	return []string{scrollback, "\x1b[?1049h\x1b[H\x1b[2J", rehydrate, body, restore, pending}
 }
 
 func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, cols, rows int, reason string) {

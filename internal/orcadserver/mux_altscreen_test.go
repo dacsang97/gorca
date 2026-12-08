@@ -21,11 +21,23 @@ func TestAltScreenSnapshotFromOlderHostIsNotBlank(t *testing.T) {
 	rehydrate := "\x1b[0m\x1b[?1049h\x1b[?2004h\x1b[?1003h\x1b[?1006h"
 	restore := rehydrate + "\x1b[3;1H\x1b[?25l"
 
-	if got := snapshotParts(true, scrollback, "\x1b[?1049h"+body, rehydrate, restore, "")[1]; got != "" {
-		t.Fatalf("entry added to a body that already enters the alternate screen: %q", got)
+	// A body that switches screens itself, or a primary-screen snapshot, replays as sent.
+	for _, tc := range []struct {
+		alt  bool
+		body string
+	}{{true, "\x1b[?1049h" + body}, {false, body}} {
+		if got := strings.Join(snapshotParts(tc.alt, scrollback, tc.body, rehydrate, restore, "tail"), ""); got != scrollback+tc.body+rehydrate+restore+"tail" {
+			t.Fatalf("alt=%v snapshot reordered: %q", tc.alt, got)
+		}
 	}
-	if got := snapshotParts(false, scrollback, body, "", "", "")[1]; got != "" {
-		t.Fatalf("entry added to a primary-screen snapshot: %q", got)
+
+	// Older host: switch first, modes before the rows, one switch only.
+	joined := strings.Join(snapshotParts(true, scrollback, body, rehydrate, restore, ""), "")
+	if n := strings.Count(joined, "\x1b[?1049h"); n != 1 {
+		t.Fatalf("alternate screen entered %d times: %q", n, joined)
+	}
+	if strings.Index(joined, "\x1b[?1003h") > strings.Index(joined, "Models") {
+		t.Fatalf("modes applied after the rows: %q", joined)
 	}
 
 	conn, peer := net.Pipe()
