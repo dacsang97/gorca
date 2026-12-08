@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/dacsang97/gorca/compare/v0.4.3...v0.5.0) (2026-12-07)
+
+
+### Features
+
+* **desktop:** add context menus and fix terminal replay ([#51](https://github.com/dacsang97/gorca/issues/51)) ([1f60a90](https://github.com/dacsang97/gorca/commit/1f60a908ceb9c9edc3e90c01cabffa7b3cfe532c))
+
+
+### Bug Fixes
+
+* **mobile:** harden interrupted terminal input handling ([#53](https://github.com/dacsang97/gorca/issues/53)) ([b46955c](https://github.com/dacsang97/gorca/commit/b46955c998ea6eda3b41cd7288de8cf84961a1f5))
+
 ## [0.4.3](https://github.com/dacsang97/gorca/compare/v0.4.2...v0.4.3) (2026-12-07)
 
 
