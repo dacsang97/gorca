@@ -35,6 +35,27 @@ func TestNewTabMenuLoadsAgentsAndLaunchesSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// serve queues the answer for the next request; the fixture holds each request until then.
+	requests, results := make(chan orcarpc.Request, 2), make(chan json.RawMessage, 4)
+	serve := func(result json.RawMessage) { results <- result }
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go serveFixtureConn(conn, func(req orcarpc.Request) (orcarpc.Response, bool) {
+				select {
+				case result := <-results:
+					requests <- req
+					return orcarpc.Response{ID: req.ID, OK: true, Result: result}, true
+				case <-t.Context().Done():
+					return orcarpc.Response{}, false
+				}
+			})
+		}
+	}()
+
 	for _, scenario := range []struct {
 		worktree string
 		result   json.RawMessage
@@ -43,20 +64,6 @@ func TestNewTabMenuLoadsAgentsAndLaunchesSelection(t *testing.T) {
 		{"empty", json.RawMessage(`{"agents":[]}`)},
 	} {
 		t.Run(scenario.worktree, func(t *testing.T) {
-			requests := make(chan orcarpc.Request, 2)
-			serve := func(result json.RawMessage) {
-				conn, err := listener.Accept()
-				if err != nil {
-					return
-				}
-				defer conn.Close()
-				var request orcarpc.Request
-				if json.NewDecoder(conn).Decode(&request) != nil {
-					return
-				}
-				requests <- request
-				_ = json.NewEncoder(conn).Encode(orcarpc.Response{ID: request.ID, OK: true, Result: result})
-			}
 			nextRequest := func() orcarpc.Request {
 				t.Helper()
 				select {

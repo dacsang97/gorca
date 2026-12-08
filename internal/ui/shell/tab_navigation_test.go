@@ -64,20 +64,16 @@ func TestRapidTabSelectionKeepsLatestThroughHostEcho(t *testing.T) {
 			if err != nil {
 				return
 			}
-			go func() {
-				defer conn.Close()
-				_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-				c := call{ack: make(chan struct{})}
-				if json.NewDecoder(conn).Decode(&c.req) != nil {
-					return
-				}
+			go serveFixtureConn(conn, func(req orcarpc.Request) (orcarpc.Response, bool) {
+				c := call{req: req, ack: make(chan struct{})}
 				calls <- c
 				select {
 				case <-c.ack:
-					_ = json.NewEncoder(conn).Encode(orcarpc.Response{ID: c.req.ID, OK: true, Result: json.RawMessage(`{"focus":{"navigated":true}}`)})
+					return orcarpc.Response{ID: c.req.ID, OK: true, Result: json.RawMessage(`{"focus":{"navigated":true}}`)}, true
 				case <-t.Context().Done():
+					return orcarpc.Response{}, false
 				}
-			}()
+			})
 		}
 	}()
 	click := func(title string) {
@@ -149,18 +145,12 @@ func TestJumpToAgentKeepsItsTabThroughStaleHostSnapshot(t *testing.T) {
 			if err != nil {
 				return
 			}
-			go func() {
-				defer conn.Close()
-				_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-				var req orcarpc.Request
-				if json.NewDecoder(conn).Decode(&req) != nil {
-					return
-				}
+			go serveFixtureConn(conn, func(req orcarpc.Request) (orcarpc.Response, bool) {
 				if params, _ := req.Params.(map[string]any); req.Method == "terminal.focus" {
 					focused <- fmt.Sprint(params["terminal"])
 				}
-				_ = json.NewEncoder(conn).Encode(orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"focus":{"navigated":true}}`)})
-			}()
+				return orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"focus":{"navigated":true}}`)}, true
+			})
 		}
 	}()
 	client := orcarpc.NewLocalClient(socket, "fixture")

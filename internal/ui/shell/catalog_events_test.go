@@ -42,15 +42,17 @@ func TestCatalogEventsRefreshActiveSpacesWithoutActivation(t *testing.T) {
 	served := make(chan error, 1)
 	const active = "project::/fixture/main"
 	const created = "project::/fixture/topic"
+	calls := make(chan fixtureCall)
+	go serveFixtureCalls(listener, calls, ctx.Done())
 	go func() {
 		for pass := range 2 {
-			if err := serveCatalogRPC(listener, "repo.list", func() (json.RawMessage, error) {
+			if err := serveCatalogRPC(ctx, calls, "repo.list", func() (json.RawMessage, error) {
 				return json.RawMessage(`[{"id":"project","displayName":"Fixture","path":"/fixture/main"}]`), nil
 			}); err != nil {
 				served <- err
 				return
 			}
-			if err := serveCatalogRPC(listener, "worktree.list", func() (json.RawMessage, error) {
+			if err := serveCatalogRPC(ctx, calls, "worktree.list", func() (json.RawMessage, error) {
 				rows := []orcarpc.WorktreeInfo{{ID: active, RepoID: "project"}}
 				if pass == 1 {
 					rows = append(rows, orcarpc.WorktreeInfo{ID: created, RepoID: "project", DisplayName: "Topic"})
@@ -118,25 +120,22 @@ func TestCatalogEventsRefreshActiveSpacesWithoutActivation(t *testing.T) {
 	}
 }
 
-func serveCatalogRPC(listener net.Listener, method string, reply func() (json.RawMessage, error)) error {
-	conn, err := listener.Accept()
-	if err != nil {
-		return err
+func serveCatalogRPC(ctx context.Context, calls <-chan fixtureCall, method string, reply func() (json.RawMessage, error)) error {
+	var call fixtureCall
+	select {
+	case call = <-calls:
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(time.Second))
-	var req orcarpc.Request
-	if err := json.NewDecoder(conn).Decode(&req); err != nil {
-		return err
-	}
-	if req.Method != method {
-		return fmt.Errorf("expected catalog call %q; got %q", method, req.Method)
+	if call.req.Method != method {
+		return fmt.Errorf("expected catalog call %q; got %q", method, call.req.Method)
 	}
 	result, err := reply()
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(conn).Encode(orcarpc.Response{ID: req.ID, OK: true, Result: result})
+	call.reply <- result
+	return nil
 }
 
 func TestTabEventBurstKeepsTrailingRefreshWithoutConcurrentReads(t *testing.T) {
@@ -163,10 +162,7 @@ func TestTabEventBurstKeepsTrailingRefreshWithoutConcurrentReads(t *testing.T) {
 	const worktree = "project::/fixture/main"
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.client = &orcarpc.Client{Local: orcarpc.NewLocalClient(socket, "fixture")}
-	type read struct {
-		req   orcarpc.Request
-		reply chan json.RawMessage
-	}
+	type read = fixtureCall
 	calls := make(chan read)
 	go func() {
 		for {
@@ -174,29 +170,23 @@ func TestTabEventBurstKeepsTrailingRefreshWithoutConcurrentReads(t *testing.T) {
 			if err != nil {
 				return
 			}
-			go func() {
-				defer conn.Close()
-				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-				var req orcarpc.Request
-				if json.NewDecoder(conn).Decode(&req) != nil {
-					return
-				}
+			go serveFixtureConn(conn, func(req orcarpc.Request) (orcarpc.Response, bool) {
 				result := json.RawMessage(`{}`)
 				if req.Method != "gorca.agentHooks.localTitles" {
 					reply := make(chan json.RawMessage, 1)
 					select {
 					case calls <- read{req, reply}:
 					case <-ctx.Done():
-						return
+						return orcarpc.Response{}, false
 					}
 					select {
 					case result = <-reply:
 					case <-ctx.Done():
-						return
+						return orcarpc.Response{}, false
 					}
 				}
-				_ = json.NewEncoder(conn).Encode(orcarpc.Response{ID: req.ID, OK: true, Result: result})
-			}()
+				return orcarpc.Response{ID: req.ID, OK: true, Result: result}, true
+			})
 		}
 	}()
 
@@ -323,13 +313,7 @@ func TestWorkspaceTabActivationTargetsHost(t *testing.T) {
 			if err != nil {
 				return
 			}
-			go func() {
-				defer conn.Close()
-				_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
-				var req orcarpc.Request
-				if json.NewDecoder(conn).Decode(&req) != nil {
-					return
-				}
+			go serveFixtureConn(conn, func(req orcarpc.Request) (orcarpc.Response, bool) {
 				res := orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{}`)}
 				switch req.Method {
 				case "terminal.focus":
@@ -342,8 +326,8 @@ func TestWorkspaceTabActivationTargetsHost(t *testing.T) {
 					res.OK = false
 					res.Error = &orcarpc.RPCError{Code: "method_not_found", Message: "not part of the focus fixture"}
 				}
-				_ = json.NewEncoder(conn).Encode(res)
-			}()
+				return res, true
+			})
 		}
 	}()
 	expectActivation := func(tab, leaf string) {
