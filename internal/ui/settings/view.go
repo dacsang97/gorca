@@ -31,6 +31,7 @@ const (
 type HelperStatus struct {
 	Installed, Available, Error    string
 	Busy, RestartRequired, Managed bool
+	Operation                      string
 }
 
 type State struct {
@@ -44,6 +45,8 @@ type State struct {
 	ActiveRemoteID    string
 	RemoteLinkDraft   string
 	focusMachineInput bool
+	focusHelperAction bool
+	helperDetails     bool
 	RemoteAddress     string
 	RemoteReach       string
 	RemoteBusy        bool
@@ -510,7 +513,14 @@ func runtimePage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 		}
 	})
 
-	runtimeHelpersPage(c, s, p, cb.OnHelperAction)
+	uikit.SectionGroup(c, "Updates", "", p, func() {
+		uikit.SettingRow(c, "Runtime updates", "Check, download, or apply updates for this computer.", nil, p, func() {
+			if uikit.Button(c, "Manage runtime updates", p, uikit.ButtonProps{}).Clicked() {
+				s.ActiveTab, s.search, s.focusHelperAction = TabUpdates, "", true
+				c.Invalidate()
+			}
+		})
+	})
 	if s.MacPermissions.Supported && s.ActiveRemoteID == "" {
 		macPermissionsSection(c, s, p, cb)
 	}
@@ -558,94 +568,6 @@ func runtimePage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 				}).Clicked() && cb.OnChangeBindMode != nil {
 					cb.OnChangeBindMode(item.mode)
 				}
-			})
-		}
-	})
-}
-
-func runtimeHelpersPage(c *ui.Context, s *State, p theme.Palette, run func(string)) {
-	st := s.Helpers
-	disabled := !st.Managed || st.Busy || run == nil
-	uikit.SectionGroup(c, "Runtime Helpers", "", p, func() {
-		uikit.SettingRow(c, "Orcad", "", nil, p, func() {
-			uikit.StatusBadge(c, "Built in", uikit.ToneNeutral, p)
-		})
-		theme.HDivider(c, p.BorderSubtle)
-		uikit.SettingRow(c, "Downloadable helpers", "PTY host, sidecar, and mobile web client.", nil, p, nil)
-		theme.HDivider(c, p.BorderSubtle)
-		installed := st.Installed
-		if installed == "" {
-			installed = "Not installed"
-		}
-		available := st.Available
-		if available == "" {
-			available = "Not checked"
-		}
-		uikit.SettingRow(c, "Installed version", installed, nil, p, nil)
-		theme.HDivider(c, p.Border)
-		uikit.SettingRow(c, "Latest available release", available, nil, p, func() {
-			if st.Installed != "" && st.Available != "" {
-				if st.Available != st.Installed {
-					uikit.StatusBadge(c, "Update available", uikit.ToneAccent, p)
-				} else {
-					uikit.StatusBadge(c, "Up to date", uikit.ToneSuccess, p)
-				}
-			}
-		})
-		theme.HDivider(c, p.Border)
-		detail := ""
-		if !st.Managed || run == nil {
-			detail = "This app does not manage helper downloads in the current configuration."
-		} else if st.Busy {
-			detail = "Working on runtime helpers…"
-		}
-		uikit.SettingRow(c, "Manage helpers", detail, nil, p, func() {
-			if uikit.Button(c, "Check for updates", p, uikit.ButtonProps{
-				Variant:  uikit.BtnDefault,
-				Size:     theme.SizeSM,
-				Disabled: disabled,
-			}).Clicked() && !disabled {
-				run("check")
-			}
-			label := "Install"
-			if st.Installed != "" {
-				label = "Repair"
-				if st.Available != "" && st.Available != st.Installed {
-					label = "Update"
-				}
-			}
-			if uikit.Button(c, label, p, uikit.ButtonProps{
-				Variant:  uikit.BtnPrimary,
-				Size:     theme.SizeSM,
-				Loading:  st.Busy,
-				Disabled: disabled,
-			}).Clicked() && !disabled {
-				run("install")
-			}
-		})
-		if st.RestartRequired {
-			theme.HDivider(c, p.Border)
-			rDetail := "Apply the runtime update after closing terminals and finishing active agent turns."
-			if !s.CanRestartHelpers {
-				rDetail = "Restart local Orcad manually to use the newly installed helpers."
-			} else if s.ActiveRemoteID != "" {
-				rDetail = "Switch to Local Host before restarting Orcad."
-			}
-			rDisabled := disabled || !s.CanRestartHelpers || s.ActiveRemoteID != ""
-			uikit.SettingRow(c, "Changes pending", rDetail, nil, p, func() {
-				if uikit.Button(c, "Apply via Restart Orcad", p, uikit.ButtonProps{
-					Variant:  uikit.BtnDefault,
-					Size:     theme.SizeSM,
-					Disabled: rDisabled,
-				}).Clicked() && !rDisabled {
-					run("restart")
-				}
-			})
-		}
-		if st.Error != "" {
-			theme.HDivider(c, p.Border)
-			uikit.SettingRow(c, "Helper error", st.Error, nil, p, func() {
-				uikit.StatusBadge(c, "Error", uikit.ToneDanger, p)
 			})
 		}
 	})
