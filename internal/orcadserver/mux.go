@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -466,7 +467,7 @@ func (m *multiplex) snapshotWithKind(ctx context.Context, c *paired.Connection, 
 	if err := sendTerm(ctx, c, orcarpc.OpSnapshotStart, s.id, s.seq, header); err != nil {
 		return err
 	}
-	for _, part := range []string{snap.ScrollbackANSI, snap.SnapshotANSI, snap.Rehydrate, snap.Restore, snap.PendingEscapeTailANSI} {
+	for _, part := range snapshotParts(snap.Modes.Alt, snap.ScrollbackANSI, snap.SnapshotANSI, snap.Rehydrate, snap.Restore, snap.PendingEscapeTailANSI) {
 		for len(part) > 0 {
 			take := min(len(part), snapshotChunkSize)
 			// Avoid splitting multi-byte UTF-8 sequences mid-rune across chunks.
@@ -483,6 +484,24 @@ func (m *multiplex) snapshotWithKind(ctx context.Context, c *paired.Connection, 
 		}
 	}
 	return sendTerm(ctx, c, orcarpc.OpSnapshotEnd, s.id, s.seq, nil)
+}
+
+// snapshotParts orders the pieces of a host snapshot for replay on a client.
+//
+// The older Rust host snapshots an alternate-screen app (omp's /model, vim)
+// without switching screens and appends the switch afterwards via
+// Rehydrate/Restore: replayed as sent, the rows land on the primary screen and
+// the client ends on a blank alternate screen. So for an alternate-screen
+// snapshot whose body does not switch itself, the switch goes first and the
+// later copies are dropped (re-entering the alternate screen clears it).
+func snapshotParts(alt bool, scrollback, body, rehydrate, restore, pending string) []string {
+	entry := ""
+	if alt && !strings.Contains(body, "\x1b[?1049h") && !strings.Contains(body, "\x1b[?1047h") && !strings.Contains(body, "\x1b[?47h") {
+		entry = "\x1b[?1049h\x1b[H\x1b[2J"
+		rehydrate = strings.ReplaceAll(rehydrate, "\x1b[?1049h", "")
+		restore = strings.ReplaceAll(restore, "\x1b[?1049h", "")
+	}
+	return []string{scrollback, entry, body, rehydrate, restore, pending}
 }
 
 func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, cols, rows int, reason string) {
