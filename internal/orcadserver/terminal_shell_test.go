@@ -124,6 +124,44 @@ func TestBuildChildProcessEnvZshWrapperUsesResolvedShell(t *testing.T) {
 	}
 }
 
+func TestTerminalChildColorEnvironment(t *testing.T) {
+	t.Setenv("COLORTERM", "24bit")
+	t.Run("interactive PTY from a dumb launcher", func(t *testing.T) {
+		t.Setenv("TERM", "dumb")
+		t.Setenv("NO_COLOR", "1")
+		env, toDelete := BuildChildProcessEnv(ChildEnvParams{})
+		if env["TERM"] != "xterm-256color" || env["COLORTERM"] != "truecolor" {
+			t.Fatalf("PTY capabilities = %q, %q; want xterm-256color, truecolor", env["TERM"], env["COLORTERM"])
+		}
+		if _, set := env["NO_COLOR"]; set || !slices.Contains(toDelete, "NO_COLOR") {
+			t.Fatal("dumb launcher's NO_COLOR would leak into the PTY")
+		}
+	})
+
+	t.Run("keep color preference from a capable launcher", func(t *testing.T) {
+		t.Setenv("TERM", "xterm-256color")
+		t.Setenv("NO_COLOR", "1")
+		env, _ := BuildChildProcessEnv(ChildEnvParams{})
+		if env["NO_COLOR"] != "1" {
+			t.Fatal("PTY ignored the launcher color preference")
+		}
+	})
+
+	t.Run("explicit pane environment wins", func(t *testing.T) {
+		t.Setenv("TERM", "dumb")
+		term, colorTerm, noColor := "TERM", "COLORTERM", "NO_COLOR"
+		if runtime.GOOS == "windows" {
+			term, colorTerm, noColor = "term", "Colorterm", "No_Color"
+		}
+		env, _ := BuildChildProcessEnv(ChildEnvParams{
+			ExtraEnv: map[string]string{term: "vt100", colorTerm: "24bit", noColor: "1"},
+		})
+		if env["TERM"] != "vt100" || env["COLORTERM"] != "24bit" || env["NO_COLOR"] != "1" {
+			t.Fatalf("PTY ignored explicit overrides: %q, %q, %q", env["TERM"], env["COLORTERM"], env["NO_COLOR"])
+		}
+	})
+}
+
 func TestDetectHostShellChoicesDefaultFollowsLoginShell(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("login shell lookup is darwin-only")

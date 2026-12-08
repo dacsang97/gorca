@@ -375,6 +375,12 @@ func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 		if isInheritedOrcaIdentityKey(k) {
 			continue
 		}
+		if runtime.GOOS == "windows" && !p.StructuredSession {
+			switch key := strings.ToUpper(k); key {
+			case "TERM", "COLORTERM", "NO_COLOR":
+				k = key
+			}
+		}
 		env[k] = v
 	}
 
@@ -412,6 +418,23 @@ func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 		env["ORCA_PAIRING_CODE"] = ""
 		env["ORCA_REMOTE_PAIRING"] = ""
 	} else {
+		// The new PTY advertises its own capabilities, not those of the
+		// launcher or a detached worker that may predate this runtime.
+		if _, explicit := env["TERM"]; !explicit {
+			env["TERM"] = "xterm-256color"
+		}
+		if _, explicit := env["COLORTERM"]; !explicit {
+			env["COLORTERM"] = "truecolor"
+		}
+		// Drop stale worker settings. Honor the runtime's color opt-out unless
+		// it came from a dumb terminal, where disabling color is only useful
+		// for the launcher. Per-pane overrides and shell startup still win.
+		toDelete = append(toDelete, "NO_COLOR")
+		if _, explicit := env["NO_COLOR"]; !explicit && os.Getenv("TERM") != "dumb" {
+			if value, ok := os.LookupEnv("NO_COLOR"); ok {
+				env["NO_COLOR"] = value
+			}
+		}
 		if p.TerminalHandle != "" {
 			env["ORCA_TERMINAL_HANDLE"] = p.TerminalHandle
 		}
