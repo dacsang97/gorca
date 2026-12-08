@@ -413,6 +413,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		DarkTheme:        darkTerm,
 		CopyOnSelect:     terminal.CopyOnSelectClipboard,
 		RightClick:       terminal.RightClickIgnore,
+		Keybinds:         terminalKeybinds(),
 		OnSearch: func(s terminal.SearchStatus) {
 			sess.SearchInfo = s
 		},
@@ -778,10 +779,19 @@ func (m *Manager) applyTerminalSize(t *terminal.Terminal, cols, rows int) {
 	}
 }
 
+func terminalKeybinds() []terminal.Keybind {
+	if runtime.GOOS != "darwin" {
+		return nil
+	}
+	return []terminal.Keybind{{Mods: ui.Super, Key: ui.KeyBackspace, Action: terminal.ActionScrollToBottom}}
+}
+
 func (m *Manager) handleTerminalKey(t *terminal.Terminal, mods ui.Modifiers, key ui.Key) bool {
 	if runtime.GOOS == "darwin" && mods == ui.Super && key == ui.KeyBackspace {
 		t.Send([]byte{0x15}) // Ctrl+U: kill the input line, as in Orca Electron.
-		return true
+		// Send bypasses MyGo's usual scroll-to-live on keypress. Let the
+		// binding below OnKey return to the live prompt without pressing Enter.
+		return false
 	}
 	return isAppShortcutAllowedOverTerminal(mods, key) && m.cb.OnAppShortcut != nil &&
 		m.cb.OnAppShortcut(mods, key)

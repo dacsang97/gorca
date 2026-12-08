@@ -66,7 +66,7 @@ func TestTerminalRightClickAndSelection(t *testing.T) {
 	}
 }
 
-func TestTerminalCommandBackspaceSendsLineKill(t *testing.T) {
+func TestTerminalCommandBackspaceClearsInputAndReturnsToLivePrompt(t *testing.T) {
 	if runtime.GOOS != "darwin" || testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
 		t.Skip("requires macOS and libghostty-vt")
 	}
@@ -74,9 +74,13 @@ func TestTerminalCommandBackspaceSendsLineKill(t *testing.T) {
 	defer peer.Close()
 	m := NewManager(nil, ManagerCallbacks{})
 	var sess PaneSession
-	term, err := terminal.New(terminal.Options{Conn: conn, OnKey: func(mods ui.Modifiers, key ui.Key) bool {
-		return m.handleTerminalKey(sess.Term, mods, key)
-	}})
+	term, err := terminal.New(terminal.Options{
+		Conn:     conn,
+		Keybinds: terminalKeybinds(),
+		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
+			return m.handleTerminalKey(sess.Term, mods, key)
+		},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,15 +90,41 @@ func TestTerminalCommandBackspaceSendsLineKill(t *testing.T) {
 		Render(c, &sess, theme.Dark)
 	}, 400, 260)
 	tt.ClickAt(25, 25)
+	// The live prompt uses a unique color, distinct from the older scrollback.
+	// Check pixels: terminal.Text also includes text hidden above the viewport.
+	term.Feed([]byte(strings.Repeat("older output\r\n", 48) + "\x1b[38;2;255;0;204mPROMPT>\x1b[0m cd gorc"))
+	tt.Key(0, ui.KeyTab)
+	term.Feed([]byte("a/"))
+	promptVisible := func() bool {
+		tt.Frame()
+		img := tt.Image()
+		for i := 0; i < len(img.Pix); i += 4 {
+			if img.Pix[i] > 205 && img.Pix[i+1] < 90 && img.Pix[i+2] > 150 {
+				return true
+			}
+		}
+		return false
+	}
+	if !promptVisible() {
+		t.Fatal("live prompt did not render after completion")
+	}
+	tt.Key(ui.Super, ui.KeyHome)
+	if promptVisible() {
+		t.Fatal("scrollback did not move off the live prompt")
+	}
 	tt.Key(ui.Super|ui.Shift, ui.KeyBackspace)
 	tt.Key(ui.Super, ui.KeyBackspace)
+	term.Feed([]byte("\x1b[9D\x1b[K")) // zsh's line edit: erase the completed input without redrawing the prompt.
+	if !promptVisible() {
+		t.Fatal("Cmd+Backspace left the live prompt hidden until another key")
+	}
 	tt.Key(0, ui.KeyBackspace)
 	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	var input [2]byte
-	if _, err := io.ReadFull(peer, input[:]); err != nil || input != [2]byte{0x15, 0x7f} {
-		t.Fatalf("PTY input = % x, %v; want Ctrl+U followed by plain Backspace", input, err)
+	var input [3]byte
+	if _, err := io.ReadFull(peer, input[:]); err != nil || input != [3]byte{'\t', 0x15, 0x7f} {
+		t.Fatalf("PTY input = % x, %v; want Tab, Ctrl+U and plain Backspace", input, err)
 	}
 }
 
