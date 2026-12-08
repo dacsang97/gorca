@@ -45,8 +45,8 @@ const (
 
 const (
 	leftSidebarMin  = 200
-	workbenchMin    = 300
-	rightSidebarMin = 260
+	workbenchMin    = 280
+	rightSidebarMin = 280
 	// MinWorkspaceWidth leaves room for both sidebars, the resize seam, and the workbench.
 	MinWorkspaceWidth = 768
 )
@@ -1032,10 +1032,8 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 					}
 				})
 			}
-			if uikit.ActionIcon(c.Key("toggle-right-sidebar"), icons.SidebarRight, p, uikit.ActionIconProps{
-				Size: theme.SizeSM, Title: "Toggle right sidebar", Active: a.Layout.RightPanelVisible,
-			}).Clicked() {
-				a.setRightPanelVisible(!a.Layout.RightPanelVisible, snap.ActiveWorktreeID)
+			if !a.Layout.RightPanelVisible {
+				a.renderRightSidebarToggle(c, snap, p)
 			}
 		},
 		OnSelect: func(paneID string, idx int) {
@@ -1555,10 +1553,25 @@ func (a *App) renderRightSidebar(c *ui.Context, snap state.Snapshot, p theme.Pal
 		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).PaddingLeft(theme.Space2).
 			PaddingRight(theme.Space2 + c.TitleBar().Right).Gap(theme.Space1).AlignItems(ui.Center).DragWindow().Children(func() {
 			a.renderRightActivity(c, snap, p)
+			ui.Box(c).Grow(1).MinWidth(0)
+			a.renderRightSidebarToggle(c, snap, p)
 		})
 		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).
 			Radius(theme.RadiusSheet).Clip().Children(func() { a.renderRightPanel(c, snap, p) })
 	})
+}
+
+func (a *App) renderRightSidebarToggle(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	visible := a.Layout.RightPanelVisible
+	tooltip := "Show right sidebar"
+	if visible {
+		tooltip = "Hide right sidebar"
+	}
+	if uikit.ActionIcon(c.Key("toggle-right-sidebar"), icons.SidebarRight, p, uikit.ActionIconProps{
+		BoxSize: theme.ControlSM, Title: "Toggle right sidebar", Tooltip: tooltip,
+	}).Clicked() {
+		a.setRightPanelVisible(!visible, snap.ActiveWorktreeID)
+	}
 }
 
 func (a *App) selectRightPanel(tab RightPanelTab, worktreeID string) {

@@ -245,6 +245,11 @@ func TestRightSidebarActionsStayInSidebarHeader(t *testing.T) {
 			t.Fatalf("%s changed the workspace pane instead of only selecting the sidebar tool", activity.label)
 		}
 	}
+	hide, hideFound := tester.Find("Toggle right sidebar")
+	search, searchFound := tester.Find("Search sidebar")
+	if !hideFound || !searchFound || hide.X < search.X+search.W || hide.X+hide.W > MinWorkspaceWidth-captionWidth || hide.Y != search.Y {
+		t.Fatalf("hide button is not at the right of the sidebar header: hide=%+v search=%+v", hide, search)
+	}
 	if err := tester.Click("Toggle right sidebar"); err != nil {
 		t.Fatal(err)
 	}
