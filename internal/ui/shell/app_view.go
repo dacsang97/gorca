@@ -80,6 +80,7 @@ type App struct {
 	wakingTabs         map[string]bool
 	sleepingWorkspaces map[string]bool
 	localHookTitles    map[string]string
+	localHookMessages  map[string]string
 	sessionTabTitles   map[string]sessionTabTitleEntry
 	inactiveTabTitles  map[string]map[string]string
 	agentInventory     map[string]agentInventory
@@ -200,6 +201,7 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 	if a.client != c {
 		a.agentInventory = nil
 		a.localHookTitles = nil
+		a.localHookMessages = nil
 		a.sessionTabTitles = nil
 		a.sleepingWorkspaces = nil
 		a.tabSelection, a.tabSelectionQueued, a.tabSnapshotRevisions = nil, nil, nil
@@ -810,6 +812,12 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				return resolveActiveHandle(handle, provider)
 			}
 			return a.inactiveMachineTerminalTitle(machineID, handle)
+		},
+		TerminalSummary: func(machineID, handle string) string {
+			if machineID != activeMachineID {
+				return ""
+			}
+			return a.currentLocalHookMessage(handle)
 		},
 		OnOpenPalette: func() {
 			a.Palette.Open = true
@@ -1936,9 +1944,7 @@ func (a *App) refreshAgentsList(ctx context.Context, cl *orcarpc.Client, fetchHo
 		return
 	}
 	if fetchHookTitles {
-		if titles, tErr := cl.LocalAgentHookTitles(ctx); tErr == nil && titles != nil && a.Client() == cl {
-			a.setLocalHookTitles(titles)
-		}
+		a.refreshLocalHookProjection(ctx, cl)
 	}
 	a.mu.RLock()
 	machineID := a.activeMachineID

@@ -65,6 +65,8 @@ type SessionTabAgentStatus struct {
 	AgentType      string `json:"agentType,omitempty"`
 	Model          string `json:"model,omitempty"`
 	ToolName       string `json:"toolName,omitempty"`
+	// WorkingMode is "monitoring" while a working agent only waits on background tasks.
+	WorkingMode string `json:"workingMode,omitempty"`
 }
 
 type SessionTabItem struct {

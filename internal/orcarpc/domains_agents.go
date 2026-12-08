@@ -16,11 +16,13 @@ type WorktreeAgentActivity struct {
 }
 
 type WorktreeAgentRow struct {
-	PaneKey              string                 `json:"paneKey"`
-	Address              string                 `json:"address,omitempty"`
-	OrcaSessionID        string                 `json:"orcaSessionId,omitempty"`
-	ParentPaneKey        string                 `json:"parentPaneKey"`
-	State                string                 `json:"state"`
+	PaneKey       string `json:"paneKey"`
+	Address       string `json:"address,omitempty"`
+	OrcaSessionID string `json:"orcaSessionId,omitempty"`
+	ParentPaneKey string `json:"parentPaneKey"`
+	State         string `json:"state"`
+	// WorkingMode is "monitoring" while a working agent only waits on background tasks.
+	WorkingMode          string                 `json:"workingMode,omitempty"`
 	AgentType            string                 `json:"agentType"`
 	Prompt               string                 `json:"prompt"`
 	TaskTitle            string                 `json:"taskTitle"`
@@ -63,6 +65,9 @@ func (r WorktreeAgentRow) MarshalJSON() ([]byte, error) {
 		"interrupted":          r.Interrupted,
 		"stateStartedAt":       started,
 		"updatedAt":            r.UpdatedAt,
+	}
+	if r.WorkingMode != "" && r.State == "working" {
+		m["workingMode"] = r.WorkingMode
 	}
 	if r.Address != "" {
 		m["address"] = r.Address

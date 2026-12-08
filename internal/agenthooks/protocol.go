@@ -41,7 +41,9 @@ const (
 	MaxTitleInputBytes  = 512
 	MaxOpaqueIDBytes    = 128
 	MaxToolNameBytes    = 64
-	MaxDerivedTitleRune = 56
+	// MaxAssistantMessageBytes bounds the final assistant text carried by a turn-end event.
+	MaxAssistantMessageBytes = 8000
+	MaxDerivedTitleRune      = 56
 )
 
 // Supported managed hook providers.
@@ -121,6 +123,18 @@ type EventRequest struct {
 	// HasUserInput marks an Antigravity event that carries the user's input, which is how a
 	// top-level conversation is told apart from a helper agent running inside the same pane.
 	HasUserInput bool `json:"hasUserInput,omitempty"`
+	// StopStillBusy marks an Antigravity Stop that agy reported with helpers or background
+	// commands still running, so the turn stays open.
+	StopStillBusy bool `json:"stopStillBusy,omitempty"`
+	// BackgroundCommandKey identifies an Antigravity run_command step
+	// (`conversationId:stepIdx`). PreToolUse opens it and PostToolUse closes it; agy sends
+	// that PostToolUse only when a backgrounded command exits.
+	BackgroundCommandKey string `json:"backgroundCommandKey,omitempty"`
+	// BackgroundCommandEnded marks the PostToolUse that closes BackgroundCommandKey.
+	BackgroundCommandEnded bool `json:"backgroundCommandEnded,omitempty"`
+	// LastAssistantMessage is the agent's final text for a finished turn. It stays on the
+	// owning host like the prompt-derived title.
+	LastAssistantMessage string `json:"lastAssistantMessage,omitempty"`
 }
 
 // ProviderStatus reports the per-agent installation and readiness state for Settings UI.

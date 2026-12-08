@@ -563,3 +563,38 @@ func TestSidebarWidthDoesNotExpandForLongAgentTitles(t *testing.T) {
 		t.Fatalf("sidebar expanded past 264px: sidebarWidth=%.1f palette=%+v", sidebarWidth, palette)
 	}
 }
+
+// Like Orca's agent rows, a hook-reported last assistant reply is the row's secondary text,
+// and an agent kept open only by background tasks reads as monitoring.
+func TestAgentRowShowsAssistantReplyAndMonitoring(t *testing.T) {
+	s := NewState()
+	agy := &state.AgentItem{ID: "agy", Name: "Run the job", Provider: "antigravity", TerminalHandle: "term_agy",
+		Status: "monitoring", Urgency: state.UrgencyWorking, RolledUrgency: state.UrgencyWorking, Summary: "start the job"}
+	other := &state.AgentItem{ID: "remote", MachineID: "studio", Name: "Remote task", TerminalHandle: "term_agy",
+		Status: "done", Urgency: state.UrgencyDone, RolledUrgency: state.UrgencyDone, Summary: "remote prompt"}
+	snap := state.Snapshot{Agents: []*state.AgentItem{agy, other}}
+	tester := ui.NewTester(func(c *ui.Context) {
+		renderAgentsSection(c, s, snap, Callbacks{
+			Palette: theme.Dark,
+			TerminalSummary: func(machineID, handle string) string {
+				if machineID == "" && handle == "term_agy" {
+					return "The job is still running."
+				}
+				return ""
+			},
+		})
+	}, 320, 360)
+	tester.Frame()
+	if !tester.HasText("· The job is still running.") {
+		t.Fatalf("assistant reply missing from the row: %q", tester.Texts())
+	}
+	if tester.HasText("start the job") {
+		t.Fatalf("the reply should replace the prompt summary: %q", tester.Texts())
+	}
+	if !tester.HasText("· remote prompt") {
+		t.Fatalf("an agent without a local reply keeps its summary: %q", tester.Texts())
+	}
+	if _, ok := tester.Find("Run the job"); !ok {
+		t.Fatalf("monitoring agent row missing: %q", tester.Texts())
+	}
+}

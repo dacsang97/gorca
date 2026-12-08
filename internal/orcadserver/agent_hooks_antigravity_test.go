@@ -73,3 +73,81 @@ func TestAgentHookAntigravityTurnStates(t *testing.T) {
 		t.Fatalf("LookupStatus = %+v, want antigravity working", det)
 	}
 }
+
+// Hook order captured from agy 1.5.2 when the model backgrounds run_command (the same replay
+// as Orca's antigravity-background-command.test.ts).
+func TestAgentHookAntigravityBackgroundCommandMonitoring(t *testing.T) {
+	s, ptyHarness, _, wtID := newTestAgentHookEnv(t)
+	ctx := context.Background()
+	_, _ = s.agentHooks.SetEnabled(ctx, true)
+	auth := registerSimulatedPTY(t, s, ptyHarness, "term_agy_bg", "inc_agy_bg", "tab_agy_bg", wtID, t.TempDir(), 3002)
+
+	post := func(event, payload string) {
+		t.Helper()
+		ev := agenthooks.NormalizeAntigravityPayload(event, []byte(payload), "", 0)
+		body, _ := json.Marshal(ev)
+		if rr := postHookHTTP(s.agentHooks, "127.0.0.1:52000", auth, body); rr.Code != http.StatusOK && rr.Code != http.StatusAccepted {
+			t.Fatalf("%s: status %d", event, rr.Code)
+		}
+	}
+	expect := func(step, wantState, wantMode string) {
+		t.Helper()
+		det := s.agentHooks.LookupStatus(ptyHarness.sessions["term_agy_bg"])
+		if det == nil || det.State != wantState || det.WorkingMode != wantMode {
+			t.Fatalf("%s: status = %+v, want state %q mode %q", step, det, wantState, wantMode)
+		}
+	}
+
+	const turn = `"conversationId":"parent","lastUserInput":"start the job"`
+	const command = turn + `,"stepIdx":2,"toolCall":{"name":"run_command","args":{"CommandLine":"sleep 600","IsDaemon":false}}`
+	post("PreInvocation", `{`+turn+`}`)
+	post("PreToolUse", `{`+command+`}`)
+	post("PostInvocation", `{`+turn+`}`)
+	expect("command started", "working", "")
+	post("Stop", `{`+turn+`,"fullyIdle":false,"terminationReason":"NO_TOOL_CALL"}`)
+	expect("Stop while the command runs", "working", "monitoring")
+	if det := s.agentHooks.LookupStatus(ptyHarness.sessions["term_agy_bg"]); agentProcessStatus(det) != "monitoring" {
+		t.Fatalf("sidebar status = %q, want monitoring", agentProcessStatus(det))
+	}
+	// Sent when the backgrounded command exits; agy then wakes the parent.
+	post("PostToolUse", `{`+command+`}`)
+	expect("command exited", "working", "")
+	post("PreInvocation", `{`+turn+`}`)
+	post("Stop", `{`+turn+`,"fullyIdle":true,"terminationReason":"NO_TOOL_CALL","last_assistant_message":"The job finished."}`)
+	expect("final Stop", "done", "")
+
+	_, messages := s.agentHooks.LocalProjection(ctx)
+	if messages["term_agy_bg"] != "The job finished." {
+		t.Fatalf("owner-local assistant text = %q", messages["term_agy_bg"])
+	}
+	// The message never enters shared status.
+	if det := s.agentHooks.LookupStatus(ptyHarness.sessions["term_agy_bg"]); det.Prompt != "" {
+		t.Fatalf("shared status leaked conversation text: %+v", det)
+	}
+	post("PreInvocation", `{`+turn+`}`)
+	if _, messages := s.agentHooks.LocalProjection(ctx); messages["term_agy_bg"] != "" {
+		t.Fatalf("a new turn must clear the previous reply, got %q", messages["term_agy_bg"])
+	}
+}
+
+// A helper agent holds a busy Stop as ordinary work, not monitoring.
+func TestAgentHookAntigravityHelperHoldIsNotMonitoring(t *testing.T) {
+	s, ptyHarness, _, wtID := newTestAgentHookEnv(t)
+	ctx := context.Background()
+	_, _ = s.agentHooks.SetEnabled(ctx, true)
+	auth := registerSimulatedPTY(t, s, ptyHarness, "term_agy_helper", "inc_agy_helper", "tab_agy_helper", wtID, t.TempDir(), 3003)
+	post := func(event, payload string) {
+		t.Helper()
+		body, _ := json.Marshal(agenthooks.NormalizeAntigravityPayload(event, []byte(payload), "", 0))
+		_ = postHookHTTP(s.agentHooks, "127.0.0.1:52000", auth, body)
+	}
+	const turn = `"conversationId":"parent","lastUserInput":"go"`
+	post("PreInvocation", `{`+turn+`}`)
+	post("PreToolUse", `{`+turn+`,"stepIdx":1,"toolCall":{"name":"run_command","args":{}}}`)
+	post("PreToolUse", `{`+turn+`,"toolCall":{"name":"invoke_subagent","args":{}}}`)
+	post("Stop", `{`+turn+`,"fullyIdle":false}`)
+	det := s.agentHooks.LookupStatus(ptyHarness.sessions["term_agy_helper"])
+	if det == nil || det.State != "working" || det.WorkingMode != "" {
+		t.Fatalf("helper hold = %+v, want working without monitoring", det)
+	}
+}

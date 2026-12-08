@@ -28,7 +28,7 @@ const antigravityUserHooksJSON = `{
 func antigravityTestHome(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
-		t.Skip("GOrca Antigravity hooks are POSIX-only")
+		t.Skip("these tests run the POSIX hook scripts with /bin/sh")
 	}
 	return t.TempDir()
 }
@@ -295,8 +295,9 @@ func TestAntigravityStatusInspection(t *testing.T) {
 	if st := InspectAntigravityStatus(home, runtime.GOOS, true); st.State != "ready" {
 		t.Fatalf("status after install = %+v, want ready", st)
 	}
-	if st := InspectAntigravityStatus(home, "windows", true); st.State != "unsupported" {
-		t.Fatalf("windows status = %+v, want unsupported", st)
+	// Windows uses its own .cmd core and per-event wrappers, which this install did not write.
+	if st := InspectAntigravityStatus(home, "windows", true); st.State != "error" {
+		t.Fatalf("windows status before a Windows install = %+v, want error", st)
 	}
 	t.Setenv("GORCA_ANTIGRAVITY_BIN", filepath.Join(binDir, "missing"))
 	if st := InspectAntigravityStatus(home, runtime.GOOS, true); st.State != "not_installed" {

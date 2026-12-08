@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -111,14 +112,10 @@ func buildAntigravityScriptContent() string {
 	return StampManagedArtifact(strings.Join(lines, "\n"), "#")
 }
 
-func isGorcaAntigravityCommand(cmd string) bool {
-	return strings.Contains(cmd, ".gorca/agent-hooks/"+ProviderAntigravity+"-hook.sh")
-}
-
-func buildAntigravityDefinition(spec antigravityEventSpec) (json.RawMessage, error) {
+func buildAntigravityDefinition(homeDir, goos string, spec antigravityEventSpec) (json.RawMessage, error) {
 	handler := map[string]any{
 		"type":    "command",
-		"command": BuildAntigravityHookCommand(spec.Name),
+		"command": antigravityHookCommand(homeDir, goos, spec.Name),
 		"timeout": antigravityHookTimeoutSeconds,
 	}
 	if spec.Tool {
@@ -214,11 +211,10 @@ func writeAntigravityBundle(top map[string]json.RawMessage, bundle map[string][]
 // `~/.gemini/config/hooks.json`, preserving every other bundle and any user handler inside it.
 // Re-running is a no-op when the file already holds the current entries.
 func InstallAntigravityHooks(homeDir, goos string, backupStore *pristineBackupStore) error {
-	if goos == "windows" {
-		return nil
-	}
-	if err := WriteOwnedArtifact(antigravityManagedScriptPath(homeDir, goos), []byte(buildAntigravityScriptContent()), managedScriptMarker, 0o700); err != nil {
-		return err
+	for _, art := range antigravityManagedArtifacts(homeDir, goos) {
+		if err := WriteOwnedArtifact(art.Path, []byte(art.Content), managedScriptMarker, art.Perm); err != nil {
+			return err
+		}
 	}
 	configPath := antigravityHooksJSONPath(homeDir)
 	return MutateSharedConfigAtomically(configPath, true, func(previous []byte, existed bool) ([]byte, bool, error) {
@@ -240,7 +236,7 @@ func InstallAntigravityHooks(homeDir, goos string, backupStore *pristineBackupSt
 			}
 		}
 		for _, spec := range antigravityManagedEvents {
-			def, err := buildAntigravityDefinition(spec)
+			def, err := buildAntigravityDefinition(homeDir, goos, spec)
 			if err != nil {
 				return nil, false, err
 			}
@@ -302,8 +298,11 @@ func RemoveAntigravityHooks(homeDir, goos string, backupStore *pristineBackupSto
 		}
 		return next, true, nil
 	})
-	scriptErr := RemoveOwnedArtifact(antigravityManagedScriptPath(homeDir, goos), managedScriptMarker)
-	return errors.Join(cfgErr, scriptErr)
+	errs := []error{cfgErr}
+	for _, art := range antigravityManagedArtifacts(homeDir, goos) {
+		errs = append(errs, RemoveOwnedArtifact(art.Path, managedScriptMarker))
+	}
+	return errors.Join(errs...)
 }
 
 // InspectAntigravityStatus reports agy hook readiness without mutating disk state.
@@ -313,20 +312,17 @@ func InspectAntigravityStatus(homeDir, goos string, enabled bool) ProviderStatus
 	if !ok {
 		return st
 	}
-	if goos == "windows" {
-		st.State = "unsupported"
-		st.Detail = "GOrca Antigravity hooks are not available on Windows yet."
-		return st
-	}
-	if okArt, detail := inspectManagedRegularArtifact(
-		antigravityManagedScriptPath(homeDir, goos),
-		managedScriptMarker,
-		"GOrca Antigravity hook script is not installed yet.",
-		"Refused customized Antigravity hook script; revert or remove it manually.",
-	); !okArt {
-		st.State = "error"
-		st.Detail = detail
-		return st
+	for _, art := range antigravityManagedArtifacts(homeDir, goos) {
+		if okArt, detail := inspectManagedRegularArtifact(
+			art.Path,
+			managedScriptMarker,
+			"GOrca Antigravity hook script is not installed yet.",
+			"Refused customized Antigravity hook script; revert or remove it manually.",
+		); !okArt {
+			st.State = "error"
+			st.Detail = detail
+			return st
+		}
 	}
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
@@ -343,7 +339,7 @@ func InspectAntigravityStatus(homeDir, goos string, enabled bool) ProviderStatus
 	bundle := readAntigravityBundle(top)
 	var missing []string
 	for _, spec := range antigravityManagedEvents {
-		want := BuildAntigravityHookCommand(spec.Name)
+		want := antigravityHookCommand(homeDir, goos, spec.Name)
 		found := false
 		for _, def := range bundle[spec.Name] {
 			var obj struct {
@@ -384,6 +380,7 @@ func isAntigravityFeedbackTool(toolName string) bool {
 // NormalizeAntigravityPayload maps one agy hook invocation to a bounded EventRequest:
 // PreInvocation opens a turn, tool and invocation events keep it working, a feedback tool
 // waits on the user, and Stop ends the turn unless agy reports helpers still running.
+// The prompt and the final assistant text fall back to the transcript, as in Orca.
 func NormalizeAntigravityPayload(eventName string, raw []byte, targetRuntimeID string, agentPID int) *EventRequest {
 	m := map[string]any{}
 	if len(strings.TrimSpace(string(raw))) > 0 {
@@ -395,13 +392,18 @@ func NormalizeAntigravityPayload(eventName string, raw []byte, targetRuntimeID s
 		eventName = readStringField(m, "hook_event_name", "event_name")
 	}
 	var toolName string
+	var toolArgs map[string]any
 	if tc, ok := m["toolCall"].(map[string]any); ok {
 		toolName = readStringField(tc, "name", "toolName", "tool_name")
+		toolArgs, _ = tc["args"].(map[string]any)
 	}
 	toolName = TruncateUTF8(strings.TrimSpace(toolName), MaxToolNameBytes)
 	userInput := readStringField(m, "lastUserInput")
+	conversationID := SanitizeOpaqueID(readStringField(m, "conversationId", "conversation_id"), MaxOpaqueIDBytes)
+	transcriptPath := readStringField(m, "transcriptPath", "transcript_path")
 
 	var kind string
+	stopStillBusy := false
 	switch eventName {
 	case "PreInvocation":
 		kind = KindPromptStart
@@ -415,8 +417,11 @@ func NormalizeAntigravityPayload(eventName string, raw []byte, targetRuntimeID s
 	case "Stop":
 		kind = KindTurnEnd
 		if v, ok := m["fullyIdle"].(bool); ok && !v {
-			kind = KindWorking
+			stopStillBusy = true
 		} else if v, ok := m["fully_idle"].(bool); ok && !v {
+			stopStillBusy = true
+		}
+		if stopStillBusy {
 			kind = KindWorking
 		}
 	default:
@@ -427,16 +432,50 @@ func NormalizeAntigravityPayload(eventName string, raw []byte, targetRuntimeID s
 		Version:         ProtocolVersion,
 		Provider:        ProviderAntigravity,
 		Kind:            kind,
-		SessionID:       SanitizeOpaqueID(readStringField(m, "conversationId", "conversation_id"), MaxOpaqueIDBytes),
+		SessionID:       conversationID,
 		TargetRuntimeID: SanitizeOpaqueID(targetRuntimeID, MaxOpaqueIDBytes),
 		ToolName:        toolName,
 		AgentPID:        agentPID,
 		HasUserInput:    userInput != "",
+		StopStillBusy:   stopStillBusy,
 	}
-	if kind == KindPromptStart && !IsSyntheticPrompt(userInput) {
-		ev.TitleSource = TruncateUTF8(userInput, MaxTitleInputBytes)
+	if kind == KindPromptStart {
+		prompt := userInput
+		if prompt == "" {
+			prompt = ReadLastUserPromptFromTranscript(transcriptPath)
+		}
+		if !IsSyntheticPrompt(prompt) {
+			ev.TitleSource = TruncateUTF8(prompt, MaxTitleInputBytes)
+		}
 	}
+	if eventName == "Stop" && !stopStillBusy {
+		msg := readStringField(m, "last_assistant_message")
+		if msg == "" {
+			msg = ReadLastAssistantFromTranscript(transcriptPath)
+		}
+		ev.LastAssistantMessage = TruncateUTF8(strings.TrimSpace(msg), MaxAssistantMessageBytes)
+	}
+	ev.BackgroundCommandKey = antigravityBackgroundCommandKey(eventName, toolName, conversationID, m["stepIdx"], toolArgs)
+	ev.BackgroundCommandEnded = ev.BackgroundCommandKey != "" && eventName == "PostToolUse"
 	return ev
+}
+
+// antigravityBackgroundCommandKey names a run_command step whose PostToolUse may arrive only
+// when the command exits. Daemons are never expected to exit, so they are not tracked.
+func antigravityBackgroundCommandKey(eventName, toolName, conversationID string, stepIdx any, args map[string]any) string {
+	if toolName != "run_command" || conversationID == "" || (eventName != "PreToolUse" && eventName != "PostToolUse") {
+		return ""
+	}
+	step, ok := stepIdx.(float64)
+	if !ok {
+		return ""
+	}
+	if eventName == "PreToolUse" {
+		if daemon, ok := args["IsDaemon"].(bool); ok && daemon {
+			return ""
+		}
+	}
+	return conversationID + ":" + strconv.FormatFloat(step, 'f', -1, 64)
 }
 
 // IsAntigravitySubagentTool reports agy tools that start or message a helper agent, whose

@@ -75,6 +75,14 @@ type persistedPaneHookBinding struct {
 	// AntigravitySubagentParent is the agy conversation that started a helper agent; the
 	// helper's hooks fire in this pane under their own conversation ID.
 	AntigravitySubagentParent string `json:"antigravitySubagentParent,omitempty"`
+	// AntigravityCommands holds agy run_command steps that started but have not reported
+	// PostToolUse; agy sends it only when a backgrounded command exits.
+	AntigravityCommands []string `json:"antigravityCommands,omitempty"`
+	// WorkingMode is "monitoring" while a turn stays open only for background commands.
+	WorkingMode string `json:"workingMode,omitempty"`
+	// LastAssistantMessage is the final assistant text of the last finished turn. Like the
+	// derived title it is shown only on the owning host.
+	LastAssistantMessage string `json:"lastAssistantMessage,omitempty"`
 }
 
 type paneHookBinding struct {
@@ -835,6 +843,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	prevState := b.State
 	prevTool := b.ToolName
 	prevTitle := b.FirstDerivedTitle
+	prevMode := b.WorkingMode
+	prevMessage := b.LastAssistantMessage
 	hadSession := b.ActiveSessionID != ""
 	wasWorking := prevState == "working" || prevState == "waiting" || prevState == "blocked"
 
@@ -858,6 +868,9 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.LastPromptHookStartMS = 0
 		b.LastInputHookStartMS = 0
 		b.AntigravitySubagentParent = ""
+		b.AntigravityCommands = nil
+		b.WorkingMode = ""
+		b.LastAssistantMessage = ""
 	} else if sessID != "" && b.ActiveSessionID == "" {
 		b.ActiveSessionID = sessID
 	}
@@ -893,6 +906,10 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		}
 	}
 
+	if ev.Provider == agenthooks.ProviderAntigravity {
+		trackAntigravityBackgroundCommand(b, ev)
+	}
+
 	switch ev.Kind {
 	case agenthooks.KindSessionStart:
 		b.AgentType = ev.Provider
@@ -917,6 +934,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.CurrentTurnEnded = false
 		b.BlockedByApproval = false
 		b.ToolName = ""
+		b.WorkingMode = ""
+		b.LastAssistantMessage = ""
 		b.LastPromptHookStartMS = ev.HookStartedAtMS
 		b.LastTurnRuntimeID = m.serverRuntimeID()
 	case agenthooks.KindWorking:
@@ -937,6 +956,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		}
 		b.State = "working"
 		b.ToolName = toolName
+		b.WorkingMode = antigravityWorkingMode(b, ev)
 	case agenthooks.KindWaiting, agenthooks.KindBlocked:
 		prevNeedsInput := prevState == "waiting" || prevState == "blocked"
 		// Omp can ask for approval outside a turn. Its sequence fence still
@@ -959,6 +979,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 			b.StateStartedAtMS = nowMS
 		}
 		b.State = ev.Kind
+		b.WorkingMode = ""
 		if ev.Kind == agenthooks.KindBlocked && ev.Provider == agenthooks.ProviderOmp {
 			b.BlockedByApproval = true
 		}
@@ -986,6 +1007,12 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.CurrentTurnEnded = true
 		b.BlockedByApproval = false
 		b.ToolName = ""
+		b.WorkingMode = ""
+		// Only a fully idle Stop is terminal, so helpers and commands are forgotten here.
+		b.AntigravityCommands = nil
+		if msg := strings.TrimSpace(agenthooks.TruncateUTF8(ev.LastAssistantMessage, agenthooks.MaxAssistantMessageBytes)); msg != "" {
+			b.LastAssistantMessage = msg
+		}
 	case agenthooks.KindSessionEnd:
 		b.Active = false
 		b.State = ""
@@ -994,6 +1021,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.BlockedByApproval = false
 		b.AgentPID = 0
 		b.AgentPIDStartMS = 0
+		b.WorkingMode = ""
+		b.AntigravityCommands = nil
 	}
 
 	if ev.Provider == agenthooks.ProviderAntigravity && sessID != "" && agenthooks.IsAntigravitySubagentTool(toolName) {
@@ -1007,12 +1036,45 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		prevAgent != b.AgentType ||
 		prevState != b.State ||
 		prevTool != b.ToolName ||
-		prevTitle != b.FirstDerivedTitle
+		prevTitle != b.FirstDerivedTitle ||
+		prevMode != b.WorkingMode ||
+		prevMessage != b.LastAssistantMessage
 
 	if b.ActiveSessionID == "" {
 		alertState = ""
 	}
 	return true, publish, alertState
+}
+
+// maxAntigravityCommandsPerPane bounds tracked background commands when agy never reports
+// their PostToolUse.
+const maxAntigravityCommandsPerPane = 64
+
+// trackAntigravityBackgroundCommand records run_command steps from PreToolUse until their
+// PostToolUse. Hooks that agy sends after its final Stop are bookkeeping and change nothing.
+func trackAntigravityBackgroundCommand(b *paneHookBinding, ev agenthooks.EventRequest) {
+	key := agenthooks.SanitizeOpaqueID(ev.BackgroundCommandKey, 2*agenthooks.MaxOpaqueIDBytes)
+	if key == "" || b.CurrentTurnEnded {
+		return
+	}
+	if ev.BackgroundCommandEnded {
+		b.AntigravityCommands = slices.DeleteFunc(b.AntigravityCommands, func(k string) bool { return k == key })
+		return
+	}
+	b.AntigravityCommands = appendBoundedStrings(b.AntigravityCommands, key, maxAntigravityCommandsPerPane)
+}
+
+// antigravityWorkingMode reports "monitoring" when agy ended the model's turn with
+// fullyIdle=false and only background commands keep the pane open. Helper agents hold the
+// turn as ordinary work.
+func antigravityWorkingMode(b *paneHookBinding, ev agenthooks.EventRequest) string {
+	if ev.Provider != agenthooks.ProviderAntigravity || !ev.StopStillBusy {
+		return ""
+	}
+	if b.AntigravitySubagentParent == "" && len(b.AntigravityCommands) > 0 {
+		return "monitoring"
+	}
+	return ""
 }
 
 func appendBoundedStrings(slice []string, item string, maxLen int) []string {
@@ -1078,19 +1140,28 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 		Prompt:           "", // Never expose managed prompt or derived title in shared status.
 		ToolName:         b.ToolName,
 		StateStartedAtMS: b.StateStartedAtMS,
+		WorkingMode:      b.WorkingMode,
 	}
 }
 
 // LocalTitles returns the owner-local `terminalHandle -> firstDerivedTitle` projection
 // verified against currently live PTY incarnations.
 func (m *agentHookManager) LocalTitles(ctx context.Context) map[string]string {
-	out := map[string]string{}
+	titles, _ := m.LocalProjection(ctx)
+	return titles
+}
+
+// LocalProjection returns the owner-local `terminalHandle -> firstDerivedTitle` and
+// `terminalHandle -> lastAssistantMessage` maps for currently live PTY incarnations. Both
+// derive from the user's conversation, so they never enter shared status.
+func (m *agentHookManager) LocalProjection(ctx context.Context) (titles, assistantMessages map[string]string) {
+	titles, assistantMessages = map[string]string{}, map[string]string{}
 	if m == nil {
-		return out
+		return titles, assistantMessages
 	}
 	sessions, err := m.currentLiveSessions(ctx)
 	if err != nil {
-		return out
+		return titles, assistantMessages
 	}
 	liveInc := make(map[string]string, len(sessions))
 	for _, s := range sessions {
@@ -1107,10 +1178,13 @@ func (m *agentHookManager) LocalTitles(ctx context.Context) map[string]string {
 			continue
 		}
 		if b.FirstDerivedTitle != "" {
-			out[handle] = b.FirstDerivedTitle
+			titles[handle] = b.FirstDerivedTitle
+		}
+		if b.Active && b.LastAssistantMessage != "" {
+			assistantMessages[handle] = b.LastAssistantMessage
 		}
 	}
-	return out
+	return titles, assistantMessages
 }
 
 // SetEnabled enables or disables managed agent hooks.
@@ -1253,8 +1327,10 @@ func (s *runtimeServer) dispatchOwnerAgentHooks(ctx context.Context, req localrp
 	}
 	switch req.Method {
 	case "gorca.agentHooks.localTitles":
+		titles, messages := s.agentHooks.LocalProjection(ctx)
 		return map[string]any{
-			"titles": s.agentHooks.LocalTitles(ctx),
+			"titles":                titles,
+			"lastAssistantMessages": messages,
 		}, nil
 	case "gorca.agentHooks.getStatus":
 		return s.agentHooks.GetStatus(ctx), nil

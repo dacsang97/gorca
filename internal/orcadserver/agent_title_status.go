@@ -422,9 +422,9 @@ func titleAgentIdentity(title string) string {
 	return ""
 }
 
-// titleStatusRowState maps title activity onto a pane agent state: a permission
-// title needs the user ("waiting", as Orca's title-derived rows report it) and
-// any other title is at rest.
+// titleStatusRowState maps title activity onto a pane agent state the way Orca's
+// title-derived rows do: a permission title needs the user ("waiting") and any other
+// title is at rest ("idle"). Only an observed turn end turns rest into "done".
 func titleStatusRowState(status string) string {
 	switch status {
 	case titleStatusWorking:
@@ -432,5 +432,5 @@ func titleStatusRowState(status string) string {
 	case titleStatusPermission:
 		return "waiting"
 	}
-	return "done"
+	return "idle"
 }

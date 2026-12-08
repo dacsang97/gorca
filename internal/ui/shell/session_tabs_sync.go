@@ -99,6 +99,33 @@ func (a *App) setLocalHookTitles(titles map[string]string) {
 	a.mu.Unlock()
 }
 
+// refreshLocalHookProjection pulls the owner-local hook titles and last assistant texts.
+func (a *App) refreshLocalHookProjection(ctx context.Context, cl *orcarpc.Client) {
+	if proj, err := cl.LocalAgentHookProjection(ctx); err == nil && proj != nil && a.Client() == cl {
+		a.setLocalHookTitles(proj.Titles)
+		a.setLocalHookMessages(proj.LastAssistantMessages)
+	}
+}
+
+// setLocalHookMessages stores the owner-local last assistant text per terminal handle.
+func (a *App) setLocalHookMessages(messages map[string]string) {
+	copied := make(map[string]string, len(messages))
+	for k, v := range messages {
+		if k != "" && strings.TrimSpace(v) != "" {
+			copied[k] = theme.CleanDisplayText(v)
+		}
+	}
+	a.mu.Lock()
+	a.localHookMessages = copied
+	a.mu.Unlock()
+}
+
+func (a *App) currentLocalHookMessage(handle string) string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.localHookMessages[handle]
+}
+
 func (a *App) currentLocalHookTitles() map[string]string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -120,9 +147,7 @@ func (a *App) syncAllWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client
 		}
 	}
 	if hasTabs {
-		if titles, tErr := cl.LocalAgentHookTitles(ctx); tErr == nil && titles != nil && a.Client() == cl {
-			a.setLocalHookTitles(titles)
-		}
+		a.refreshLocalHookProjection(ctx, cl)
 	}
 	allTerms, _ := cl.TerminalList(ctx, "")
 	for i := range snaps {
@@ -176,9 +201,7 @@ func (a *App) syncWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client, w
 		return false
 	}
 	if !snap.Removed && len(snap.Tabs) > 0 {
-		if titles, tErr := cl.LocalAgentHookTitles(ctx); tErr == nil && titles != nil && a.Client() == cl {
-			a.setLocalHookTitles(titles)
-		}
+		a.refreshLocalHookProjection(ctx, cl)
 	}
 	terms, _ := cl.TerminalList(ctx, wtID)
 	if ctx.Err() != nil || a.Client() != cl {

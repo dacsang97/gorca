@@ -47,6 +47,10 @@ type runtimeServer struct {
 	orcadBinary    string
 	opts           RunOptions
 
+	// titleTurns follows terminal titles to tell finished hookless turns from idle agents.
+	titleTurnsOnce sync.Once
+	titleTurns     *titleTurnTracker
+
 	updateAdmission sync.RWMutex
 	updateStop      chan struct{}
 	updateCommitted bool

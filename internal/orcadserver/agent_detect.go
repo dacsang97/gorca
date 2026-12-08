@@ -14,12 +14,16 @@ import (
 )
 
 type detectedTerminalAgent struct {
-	AgentType        string
-	State            string // "working" | "blocked" | "waiting" | "done"
+	AgentType string
+	// "working" | "blocked" | "waiting" | "done", or "idle" for a hookless agent at rest
+	// that has not been seen finishing a turn.
+	State            string
 	Prompt           string
 	Model            string
 	ToolName         string
 	StateStartedAtMS int64
+	// WorkingMode is "monitoring" when a working agent only waits on background tasks.
+	WorkingMode string
 }
 
 type procSnapshotEntry struct {
@@ -194,7 +198,7 @@ func detectChildProcessAgent(shellPID uint32) string {
 
 // Busy-spinner frames in a terminal title: braille (most agents) or the quarter
 // circles ◐◓◑◒ that Claude Code 2.1.228+ cycles while a turn runs. Missing the
-// quarter circles reads every running Claude turn as done whenever hooks are not
+// quarter circles reads every running Claude turn as at rest whenever hooks are not
 // reporting for the pane.
 func isBrailleSpinnerRune(r rune) bool { return r >= 0x2800 && r <= 0x28ff }
 
@@ -293,12 +297,21 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 	if procAg == "" {
 		procAg = detectChildProcessAgent(shellPID)
 	}
-	titleAg, titleStatus := detectAgentTitle(firstNonempty(sess.LastTitle, rec.Title))
+	title := firstNonempty(sess.LastTitle, rec.Title)
+	titleAg, titleStatus := detectAgentTitle(title)
+	// Hookless agents at rest are idle unless their title was seen finishing a turn.
+	rowState := func() string {
+		if st := titleStatusRowState(titleStatus); st != "idle" {
+			s.titleTurnTracker().observe(sess.SessionID, title)
+			return st
+		}
+		return s.titleTurnTracker().restState(sess.SessionID, title)
+	}
 
 	if procAg != "" {
 		return &detectedTerminalAgent{
 			AgentType: procAg,
-			State:     titleStatusRowState(titleStatus),
+			State:     rowState(),
 		}
 	}
 
@@ -306,7 +319,7 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 	if titleAg != "" && titleStatus != "" {
 		return &detectedTerminalAgent{
 			AgentType: titleAg,
-			State:     titleStatusRowState(titleStatus),
+			State:     rowState(),
 		}
 	}
 
@@ -317,7 +330,7 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 	if launchAg != "" && titleStatus != "" {
 		return &detectedTerminalAgent{
 			AgentType: launchAg,
-			State:     titleStatusRowState(titleStatus),
+			State:     rowState(),
 		}
 	}
 	if launchAg != "" && rec.StartedAtMS > 0 && time.Now().UnixMilli()-rec.StartedAtMS < 5000 {
@@ -366,8 +379,14 @@ func buildTabAgentStatusEntry(det *detectedTerminalAgent, tabID, leafID, handle,
 		}
 		paneKey = tabID + ":" + leafID
 	}
+	state := det.State
+	if state == "idle" {
+		// The tab status wire has no idle state; like Orca, an agent known only by identity
+		// is published as a settled "done".
+		state = "done"
+	}
 	return &orcarpc.SessionTabAgentStatus{
-		State:          det.State,
+		State:          state,
 		Prompt:         det.Prompt,
 		UpdatedAt:      nowMS,
 		StateStartedAt: startedAtMS,
@@ -377,6 +396,7 @@ func buildTabAgentStatusEntry(det *detectedTerminalAgent, tabID, leafID, handle,
 		AgentType:      det.AgentType,
 		Model:          det.Model,
 		ToolName:       det.ToolName,
+		WorkingMode:    det.WorkingMode,
 	}
 }
 
@@ -422,7 +442,7 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 				det := resolveLiveTerminalAgentForServer(s, sess, rec)
 				agType, agState, agTool := "", "", ""
 				if det != nil {
-					agType, agState, agTool = det.AgentType, det.State, det.ToolName
+					agType, agState, agTool = det.AgentType, agentProcessStatus(det), det.ToolName
 				}
 				b := sigByWT[rec.WorktreeID]
 				b.WriteString(rec.Handle)
@@ -499,4 +519,14 @@ func resolvePaneForegroundAgentPID(paneRootPID uint32, reportedPID int) (int, in
 		return targetPID, 0
 	}
 	return 0, 0
+}
+
+// agentProcessStatus is the sidebar status for a live agent. A working agent that only waits
+// on background tasks reports "monitoring", which GOrca's sidebar groups with working agents
+// as Orca's agent list does.
+func agentProcessStatus(det *detectedTerminalAgent) string {
+	if det.State == "working" && det.WorkingMode == "monitoring" {
+		return "monitoring"
+	}
+	return det.State
 }

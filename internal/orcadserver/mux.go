@@ -647,6 +647,7 @@ func (m *multiplex) routeEvents() {
 			continue
 		}
 		if frame.Kind == ptyhost.StreamEventFrame && frame.Event.Event == "meta" {
+			m.server.titleTurnTracker().observeMetaFrame(frame.Event.SessionID, frame.Event.Payload)
 			m.scheduleDebouncedTabMetaBroadcast(frame.Event.SessionID)
 			continue
 		}
@@ -656,6 +657,7 @@ func (m *multiplex) routeEvents() {
 			}
 		}
 		if frame.Kind == ptyhost.StreamEventFrame && frame.Event.Event == "exit" {
+			m.server.titleTurnTracker().forget(frame.Event.SessionID)
 			// Publish the retirement proof before the client recovers its ended stream.
 			// Do the workspace write off the shared PTY event reader.
 			go m.routeTerminalExit(frame)

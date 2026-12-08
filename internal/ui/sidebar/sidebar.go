@@ -110,6 +110,7 @@ type Callbacks struct {
 	Palette              theme.Palette
 	TerminalTitle        func(handle string) string
 	MachineTerminalTitle func(machineID, handle, provider string) string
+	TerminalSummary      func(machineID, handle string) string // owner-local last assistant text
 	OnOpenPalette        func()
 	OnBrowseProject      func()
 	OnSelectWorktree     func(worktreeID string)
