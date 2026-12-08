@@ -44,10 +44,10 @@ const (
 	ControlMD float32 = 30 // Standard button / sidebar row / menu item
 	ControlLG float32 = 36 // Prominent form input / large CTA
 
-	HeaderH  float32 = 46 // Shared top horizon for workspace tabs and both sidebars
-	TabH     float32 = 35 // Flared active sheet tab height inside HeaderH
-	ToolbarH float32 = 34 // Unified pane & inspector sub-header (Files, Git, Diff, Editor, Chat, Find)
-	FooterH  float32 = 36 // Left sidebar status footer
+	HeaderH  float32 = ControlSM + 2*Space1 // Shared header with one space above and below its controls
+	TabH     float32 = ControlSM            // Match the Files, Changes, and Search buttons
+	ToolbarH float32 = 34                   // Unified pane & inspector sub-header (Files, Git, Diff, Editor, Chat, Find)
+	FooterH  float32 = 36                   // Left sidebar status footer
 )
 
 // 4-point spatial rhythm scale.
