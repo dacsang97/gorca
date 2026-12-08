@@ -120,9 +120,9 @@ func TestAgentHookAntigravityBackgroundCommandMonitoring(t *testing.T) {
 	if messages["term_agy_bg"] != "The job finished." {
 		t.Fatalf("owner-local assistant text = %q", messages["term_agy_bg"])
 	}
-	// The message never enters shared status.
-	if det := s.agentHooks.LookupStatus(ptyHarness.sessions["term_agy_bg"]); det.Prompt != "" {
-		t.Fatalf("shared status leaked conversation text: %+v", det)
+	// Like Orca, shared status carries the finished turn's reply but never the prompt.
+	if det := s.agentHooks.LookupStatus(ptyHarness.sessions["term_agy_bg"]); det.Prompt != "" || det.LastAssistantMessage != "The job finished." {
+		t.Fatalf("shared status = %+v, want the reply without the prompt", det)
 	}
 	post("PreInvocation", `{`+turn+`}`)
 	if _, messages := s.agentHooks.LocalProjection(ctx); messages["term_agy_bg"] != "" {

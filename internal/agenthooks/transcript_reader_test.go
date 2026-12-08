@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func writeTranscript(t *testing.T, lines ...string) string {
@@ -132,5 +133,48 @@ func TestNormalizeAntigravityTranscriptAndBackgroundFields(t *testing.T) {
 	ev = NormalizeAntigravityPayload("PreToolUse", []byte(`{"conversationId":"c1","stepIdx":4,"toolCall":{"name":"view_file","args":{}}}`), "", 0)
 	if ev.BackgroundCommandKey != "" {
 		t.Fatalf("only run_command is tracked: %+v", ev)
+	}
+}
+
+// Orca's normalizeMultilineField (agent-status-field-normalization.ts:90-115) with the 8000
+// character cap (agent-status-types.ts:217).
+func TestNormalizeAssistantMessage(t *testing.T) {
+	cases := map[string]string{
+		"  done  ":           "done",
+		"a\r\nb\rc d e":      "a\nb\nc\nd\ne",
+		"para\n\n\n\n\nnext": "para\n\nnext",
+		"x\r\n\r\n\r\n\r\ny": "x\n\ny",
+		"":                   "",
+		"\n\n  \n":           "",
+	}
+	for in, want := range cases {
+		if got := NormalizeAssistantMessage(in); got != want {
+			t.Errorf("NormalizeAssistantMessage(%q) = %q, want %q", in, got, want)
+		}
+	}
+	long := strings.Repeat("é", MaxAssistantMessageRunes+50)
+	if got := NormalizeAssistantMessage(long); utf8.RuneCountInString(got) != MaxAssistantMessageRunes || !utf8.ValidString(got) {
+		t.Fatalf("cap: %d runes", utf8.RuneCountInString(got))
+	}
+}
+
+// Claude and Codex report the final reply on Stop (Orca claude-tool-fields.ts:57-66,
+// codex-tool-fields.ts:34-39); Claude falls back to its transcript.
+func TestStopEventsCarryTheFinalReply(t *testing.T) {
+	ev := NormalizeClaudePayload([]byte(`{"hook_event_name":"Stop","session_id":"s","last_assistant_message":"Fixed it.\r\n"}`), "", 0)
+	if ev == nil || ev.LastAssistantMessage != "Fixed it." {
+		t.Fatalf("claude Stop: %+v", ev)
+	}
+	transcript := writeTranscript(t, jsonLine(t, map[string]any{"type": "assistant", "message": map[string]any{"role": "assistant", "content": []any{map[string]any{"type": "text", "text": "From transcript."}}}}))
+	ev = NormalizeClaudePayload([]byte(`{"hook_event_name":"Stop","session_id":"s","transcript_path":`+jsonLine(t, transcript)+`}`), "", 0)
+	if ev == nil || ev.LastAssistantMessage != "From transcript." {
+		t.Fatalf("claude Stop from transcript: %+v", ev)
+	}
+	if ev := NormalizeClaudePayload([]byte(`{"hook_event_name":"PostToolUse","session_id":"s","last_assistant_message":"mid-turn"}`), "", 0); ev == nil || ev.LastAssistantMessage != "" {
+		t.Fatalf("mid-turn events carry no reply: %+v", ev)
+	}
+	ev = NormalizeCodexPayload([]byte(`{"hook_event_name":"Stop","session_id":"s","last_assistant_message":"Codex reply"}`), "", 0)
+	if ev == nil || ev.LastAssistantMessage != "Codex reply" {
+		t.Fatalf("codex Stop: %+v", ev)
 	}
 }

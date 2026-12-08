@@ -41,8 +41,9 @@ const (
 	MaxTitleInputBytes  = 512
 	MaxOpaqueIDBytes    = 128
 	MaxToolNameBytes    = 64
-	// MaxAssistantMessageBytes bounds the final assistant text carried by a turn-end event.
-	MaxAssistantMessageBytes = 8000
+	// MaxAssistantMessageRunes bounds the final assistant text carried by a turn-end event
+	// (Orca's AGENT_STATUS_ASSISTANT_MESSAGE_MAX_LENGTH).
+	MaxAssistantMessageRunes = 8000
 	MaxDerivedTitleRune      = 56
 )
 
@@ -132,8 +133,8 @@ type EventRequest struct {
 	BackgroundCommandKey string `json:"backgroundCommandKey,omitempty"`
 	// BackgroundCommandEnded marks the PostToolUse that closes BackgroundCommandKey.
 	BackgroundCommandEnded bool `json:"backgroundCommandEnded,omitempty"`
-	// LastAssistantMessage is the agent's final text for a finished turn. It stays on the
-	// owning host like the prompt-derived title.
+	// LastAssistantMessage is the agent's final reply for a finished turn, normalized by
+	// NormalizeAssistantMessage. Like Orca, it is published with the turn's done status.
 	LastAssistantMessage string `json:"lastAssistantMessage,omitempty"`
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 // Agent transcripts are JSONL files that can grow to many megabytes, so the latest matching
@@ -185,4 +186,32 @@ func assistantContentText(content any) string {
 		}
 	}
 	return ""
+}
+
+// NormalizeAssistantMessage prepares an agent's final reply for status, as Orca's
+// normalizeMultilineField does: trim, fold CRLF, CR and Unicode line/paragraph separators to
+// "\n", keep at most two consecutive line breaks, and cap the length.
+func NormalizeAssistantMessage(s string) string {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	runes, newlineRun := 0, 0
+	for i := 0; i < len(s) && runes < MaxAssistantMessageRunes; {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		if r == '\r' || r == '\n' || r == ' ' || r == ' ' {
+			if r == '\r' && i < len(s) && s[i] == '\n' {
+				i++
+			}
+			if newlineRun < 2 {
+				b.WriteByte('\n')
+				runes++
+			}
+			newlineRun++
+			continue
+		}
+		b.WriteRune(r)
+		runes++
+		newlineRun = 0
+	}
+	return b.String()
 }

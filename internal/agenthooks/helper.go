@@ -181,7 +181,7 @@ func NormalizeCodexPayload(raw []byte, targetRuntimeID string, agentPID int) *Ev
 		return nil
 	}
 
-	return &EventRequest{
+	ev := &EventRequest{
 		Version:         ProtocolVersion,
 		Provider:        ProviderCodex,
 		Kind:            kind,
@@ -192,6 +192,12 @@ func NormalizeCodexPayload(raw []byte, targetRuntimeID string, agentPID int) *Ev
 		ToolName:        toolName,
 		AgentPID:        agentPID,
 	}
+	if eventName == "Stop" {
+		// Codex reports its final reply only on Stop.
+		msg, _ := m["last_assistant_message"].(string)
+		ev.LastAssistantMessage = NormalizeAssistantMessage(msg)
+	}
+	return ev
 }
 
 // NormalizeClaudePayload maps a Claude Code command-hook stdin JSON payload to a bounded EventRequest.
@@ -264,7 +270,7 @@ func NormalizeClaudePayload(raw []byte, targetRuntimeID string, agentPID int) *E
 		return nil
 	}
 
-	return &EventRequest{
+	ev := &EventRequest{
 		Version:         ProtocolVersion,
 		Provider:        ProviderClaude,
 		Kind:            kind,
@@ -275,6 +281,16 @@ func NormalizeClaudePayload(raw []byte, targetRuntimeID string, agentPID int) *E
 		ToolName:        toolName,
 		AgentPID:        agentPID,
 	}
+	if eventName == "Stop" {
+		// Claude's Stop carries the final reply; older builds only have it in the transcript.
+		msg, _ := m["last_assistant_message"].(string)
+		if strings.TrimSpace(msg) == "" {
+			path, _ := m["transcript_path"].(string)
+			msg = ReadLastAssistantFromTranscript(path)
+		}
+		ev.LastAssistantMessage = NormalizeAssistantMessage(msg)
+	}
+	return ev
 }
 
 func readStringField(m map[string]any, keys ...string) string {

@@ -209,9 +209,10 @@ func (c *Client) WorktreePS(ctx context.Context, worktreeID string) ([]WorktreeP
 				NormalizeAgentTitle(ag.AgentType),
 				"Agent",
 			)
-			summary := firstNonEmpty(ag.ToolName, ag.Prompt)
-			if len(summary) > 72 {
-				summary = summary[:72] + "…"
+			// Like Orca's agent rows, a finished turn's reply describes the agent better than its prompt.
+			summary := strings.Join(strings.Fields(firstNonEmpty(ag.ToolName, ag.LastAssistantMessage, ag.Prompt)), " ")
+			if r := []rune(summary); len(r) > 72 {
+				summary = string(r[:72]) + "…"
 			}
 			out = append(out, WorktreeProcess{
 				ID:             id,

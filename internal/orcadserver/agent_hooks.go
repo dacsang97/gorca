@@ -80,8 +80,8 @@ type persistedPaneHookBinding struct {
 	AntigravityCommands []string `json:"antigravityCommands,omitempty"`
 	// WorkingMode is "monitoring" while a turn stays open only for background commands.
 	WorkingMode string `json:"workingMode,omitempty"`
-	// LastAssistantMessage is the final assistant text of the last finished turn. Like the
-	// derived title it is shown only on the owning host.
+	// LastAssistantMessage is the final reply of the last finished turn. It is cleared when
+	// the next turn starts, so it only ever describes a completed turn.
 	LastAssistantMessage string `json:"lastAssistantMessage,omitempty"`
 }
 
@@ -745,6 +745,9 @@ func (m *agentHookManager) IngestEvent(ctx context.Context, presentedAuth string
 			m.server.emitWorktreeRowsChanged()
 			m.server.emitAgentListChanged()
 		}
+		if alertState == "done" {
+			m.server.titleTurnTracker().noteHookCompletion(snap.Handle)
+		}
 		if alertState != "" && m.server.mobileNotifications != nil {
 			m.server.emitMobileAgentNotification(snap.WorktreeID, m.notificationPaneKey(snap), alertState)
 		}
@@ -761,6 +764,15 @@ func (m *agentHookManager) notificationPaneKey(snap persistedPaneHookBinding) st
 	if !ok || rec.IncarnationID != snap.IncarnationID || rec.WorktreeID != snap.WorktreeID || rec.TabID == "" {
 		// Legacy records without a tab binding may be projected under a different
 		// saved tab. Let mobile open the workspace rather than guessing.
+		return ""
+	}
+	return terminalNotificationPaneKey(rec)
+}
+
+// terminalNotificationPaneKey is the `tab:leaf` key a mobile alert opens for a terminal
+// record, or "" when the record has no stable tab binding.
+func terminalNotificationPaneKey(rec orcarpc.TerminalInfo) string {
+	if rec.TabID == "" {
 		return ""
 	}
 	tab, leaf := terminalTabIdentity(rec)
@@ -1010,7 +1022,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.WorkingMode = ""
 		// Only a fully idle Stop is terminal, so helpers and commands are forgotten here.
 		b.AntigravityCommands = nil
-		if msg := strings.TrimSpace(agenthooks.TruncateUTF8(ev.LastAssistantMessage, agenthooks.MaxAssistantMessageBytes)); msg != "" {
+		if msg := agenthooks.NormalizeAssistantMessage(ev.LastAssistantMessage); msg != "" {
 			b.LastAssistantMessage = msg
 		}
 	case agenthooks.KindSessionEnd:
@@ -1141,6 +1153,8 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 		ToolName:         b.ToolName,
 		StateStartedAtMS: b.StateStartedAtMS,
 		WorkingMode:      b.WorkingMode,
+		// Orca publishes the finished turn's reply with its status; the prompt stays private.
+		LastAssistantMessage: b.LastAssistantMessage,
 	}
 }
 
@@ -1152,8 +1166,8 @@ func (m *agentHookManager) LocalTitles(ctx context.Context) map[string]string {
 }
 
 // LocalProjection returns the owner-local `terminalHandle -> firstDerivedTitle` and
-// `terminalHandle -> lastAssistantMessage` maps for currently live PTY incarnations. Both
-// derive from the user's conversation, so they never enter shared status.
+// `terminalHandle -> lastAssistantMessage` maps for currently live PTY incarnations. The
+// derived title never enters shared status; the reply is also shared with the turn's status.
 func (m *agentHookManager) LocalProjection(ctx context.Context) (titles, assistantMessages map[string]string) {
 	titles, assistantMessages = map[string]string{}, map[string]string{}
 	if m == nil {

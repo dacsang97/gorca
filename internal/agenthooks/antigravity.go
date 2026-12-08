@@ -453,7 +453,7 @@ func NormalizeAntigravityPayload(eventName string, raw []byte, targetRuntimeID s
 		if msg == "" {
 			msg = ReadLastAssistantFromTranscript(transcriptPath)
 		}
-		ev.LastAssistantMessage = TruncateUTF8(strings.TrimSpace(msg), MaxAssistantMessageBytes)
+		ev.LastAssistantMessage = NormalizeAssistantMessage(msg)
 	}
 	ev.BackgroundCommandKey = antigravityBackgroundCommandKey(eventName, toolName, conversationID, m["stepIdx"], toolArgs)
 	ev.BackgroundCommandEnded = ev.BackgroundCommandKey != "" && eventName == "PostToolUse"

@@ -24,6 +24,8 @@ type detectedTerminalAgent struct {
 	StateStartedAtMS int64
 	// WorkingMode is "monitoring" when a working agent only waits on background tasks.
 	WorkingMode string
+	// LastAssistantMessage is the reply that ended the agent's last turn, when hooks reported it.
+	LastAssistantMessage string
 }
 
 type procSnapshotEntry struct {
@@ -385,7 +387,7 @@ func buildTabAgentStatusEntry(det *detectedTerminalAgent, tabID, leafID, handle,
 		// is published as a settled "done".
 		state = "done"
 	}
-	return &orcarpc.SessionTabAgentStatus{
+	entry := &orcarpc.SessionTabAgentStatus{
 		State:          state,
 		Prompt:         det.Prompt,
 		UpdatedAt:      nowMS,
@@ -398,6 +400,11 @@ func buildTabAgentStatusEntry(det *detectedTerminalAgent, tabID, leafID, handle,
 		ToolName:       det.ToolName,
 		WorkingMode:    det.WorkingMode,
 	}
+	if state == "done" {
+		// Like Orca, only a completed turn's reply is final; mid-turn rows carry none.
+		entry.LastAssistantMessage = det.LastAssistantMessage
+	}
+	return entry
 }
 
 func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
