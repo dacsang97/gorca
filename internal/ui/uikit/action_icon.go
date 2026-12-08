@@ -28,7 +28,7 @@ type ActionIconProps struct {
 	Active       bool
 	Danger       bool
 	Disabled     bool
-	Static       bool // Keep color feedback without changing scale
+	Static       bool     // Keep color feedback without changing scale
 	BadgeCount   int      // Optional numeric count pill next to glyph
 	Dot          ui.Color // Optional 6px status dot in top-right corner
 }

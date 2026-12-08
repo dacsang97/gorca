@@ -57,7 +57,7 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 			tabs.List.Shrink(1).MinWidth(0).Height(theme.HeaderH).Children(func() {
 				// Center the tabs above the scrollbar's separate bottom gutter.
 				scroll := ui.ScrollHorizontal(c).MinWidth(0).Height(theme.HeaderH).
-					PaddingTop((theme.HeaderH-theme.TabH)/2).
+					PaddingTop((theme.HeaderH - theme.TabH) / 2).
 					AlignItems(ui.Start).ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: theme.Space1, ThumbWidth: 2}).Gap(2)
 				windowWidth, _ := c.Size()
 				next := State{

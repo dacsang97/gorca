@@ -523,9 +523,9 @@ func (a *App) View(c *ui.Context) {
 	a.renderTerminalRename(c, pal)
 
 	explorer.RenderQuickOpenModal(c, a.Search, explorer.SearchCallbacks{
-		Palette:          pal,
-		WorktreeID:       snap.ActiveWorktreeID,
-		OnSearchPaths:    a.searchPathsAsync,
+		Palette:       pal,
+		WorktreeID:    snap.ActiveWorktreeID,
+		OnSearchPaths: a.searchPathsAsync,
 		OnOpenFileAtLine: func(relPath string, line, col int) {
 			a.openSearchResult(snap.ActiveWorktreeID, relPath, line, col)
 		},
@@ -1550,7 +1550,7 @@ func welcomeActionRow(c *ui.Context, glyph *ui.SVG, title, desc, hotkey string, 
 
 	b.Children(func() {
 		ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Size(28, 28).Radius(theme.RadiusXS+1).Shrink(0).
+			ui.Row(c).Size(28, 28).Radius(theme.RadiusXS + 1).Shrink(0).
 				Background(iconBg).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 				ui.Icon(c, glyph).Size(14, 14).TextColor(iconCol)
 			})
