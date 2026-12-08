@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -235,7 +236,7 @@ func (t *titleTurnTracker) observeMetaFrame(handle string, payload json.RawMessa
 // the same mobile notification path hooks use. Panes whose hooks report status are left to
 // the hook lane, as Orca suppresses title completion while a hook owns the turn
 // (pane-agent-title-lifecycle.ts:17-25), and the alert needs agent evidence for the pane.
-func (s *runtimeServer) announceTitleTurnCompletion(handle, _ string) {
+func (s *runtimeServer) announceTitleTurnCompletion(handle, title string) {
 	if s == nil || s.mobileNotifications == nil || s.terminal == nil || !s.terminal.hasLiveHost() {
 		return
 	}
@@ -259,7 +260,18 @@ func (s *runtimeServer) announceTitleTurnCompletion(handle, _ string) {
 		if det := resolveLiveTerminalAgentForServer(s, sess, rec); det == nil || det.State != "done" {
 			return
 		}
-		s.emitMobileAgentNotification(rec.WorktreeID, terminalNotificationPaneKey(rec), "done")
+		s.emitMobileAgentNotification(rec.WorktreeID, terminalNotificationPaneKey(rec), "done", s.titleCompletionAlertRequest(rec.WorktreeID, title))
 		return
 	}
+}
+
+// titleCompletionAlertRequest is the request Orca's desktop words a title-only completion
+// from (dispatch-terminal-notification.ts:182-221): workspace labels and the pane title, with
+// no agent snapshot, since no hook reported the turn. buildAgentNotificationOptions then
+// gives Orca's "Task complete in <worktree>" alert. The worktree falls back to the pane
+// title, as getNotificationWorkspaceLabels does (notification-workspace-labels.ts:74).
+func (s *runtimeServer) titleCompletionAlertRequest(worktreeID, title string) agentNotificationRequest {
+	req := agentNotificationRequest{TerminalTitle: title}
+	req.RepoLabel, req.WorktreeLabel = s.notificationWorkspaceLabels(worktreeID, firstNonempty(strings.TrimSpace(title), "workspace"))
+	return req
 }

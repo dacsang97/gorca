@@ -83,6 +83,11 @@ type persistedPaneHookBinding struct {
 	// LastAssistantMessage is the final reply of the last finished turn. It is cleared when
 	// the next turn starts, so it only ever describes a completed turn.
 	LastAssistantMessage string `json:"lastAssistantMessage,omitempty"`
+	// TurnToolName and TurnToolInput are the tool the turn is inside, else the last one it
+	// used, and its argument preview. Like Orca's row tool fields they outlive the turn end
+	// and reset on the next prompt; they only word agent alerts.
+	TurnToolName  string `json:"turnToolName,omitempty"`
+	TurnToolInput string `json:"turnToolInput,omitempty"`
 }
 
 type paneHookBinding struct {
@@ -749,10 +754,43 @@ func (m *agentHookManager) IngestEvent(ctx context.Context, presentedAuth string
 			m.server.titleTurnTracker().noteHookCompletion(snap.Handle)
 		}
 		if alertState != "" && m.server.mobileNotifications != nil {
-			m.server.emitMobileAgentNotification(snap.WorktreeID, m.notificationPaneKey(snap), alertState)
+			m.server.emitMobileAgentNotification(snap.WorktreeID, m.notificationPaneKey(snap), alertState, m.hookAlertRequest(snap, alertState))
 		}
 	}
 	return http.StatusOK
+}
+
+// noteTurnTool records the tool a hook names, as Orca's resolveToolState
+// (shared/agent-hook-listener/prompt-fields.ts:115-155) does: a new tool replaces the input,
+// so an unpreviewable call never shows the previous tool's argument.
+func noteTurnTool(b *paneHookBinding, toolName, toolInput string) {
+	if toolName == "" {
+		return
+	}
+	b.TurnToolName = toolName
+	b.TurnToolInput = agenthooks.NormalizeToolInputPreview(toolInput)
+}
+
+// hookAlertRequest is the request Orca's windowless host words a hook alert from
+// (terminal-agent-phone-push.ts:71-85): the workspace labels plus the pane's agent row. The
+// prompt is left out: with the state present it does not change the wording, and prompts stay
+// owner-local here.
+func (m *agentHookManager) hookAlertRequest(snap persistedPaneHookBinding, alertState string) agentNotificationRequest {
+	tabTitle := ""
+	if t := m.server.terminal; t != nil {
+		if rec, ok := t.readTerminalTabRecord(snap.Handle); ok && rec.IncarnationID == snap.IncarnationID {
+			tabTitle = strings.TrimSpace(rec.Title)
+		}
+	}
+	req := agentNotificationRequest{
+		AgentType:          snap.AgentType,
+		AgentState:         alertState,
+		AgentToolName:      snap.TurnToolName,
+		AgentToolInput:     snap.TurnToolInput,
+		AgentLastAssistant: snap.LastAssistantMessage,
+	}
+	req.RepoLabel, req.WorktreeLabel = m.server.notificationWorkspaceLabels(snap.WorktreeID, firstNonempty(tabTitle, snap.AgentType, "workspace"))
+	return req
 }
 
 func (m *agentHookManager) notificationPaneKey(snap persistedPaneHookBinding) string {
@@ -883,6 +921,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.AntigravityCommands = nil
 		b.WorkingMode = ""
 		b.LastAssistantMessage = ""
+		b.TurnToolName = ""
+		b.TurnToolInput = ""
 	} else if sessID != "" && b.ActiveSessionID == "" {
 		b.ActiveSessionID = sessID
 	}
@@ -948,6 +988,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.ToolName = ""
 		b.WorkingMode = ""
 		b.LastAssistantMessage = ""
+		b.TurnToolName = ""
+		b.TurnToolInput = ""
 		b.LastPromptHookStartMS = ev.HookStartedAtMS
 		b.LastTurnRuntimeID = m.serverRuntimeID()
 	case agenthooks.KindWorking:
@@ -969,6 +1011,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.State = "working"
 		b.ToolName = toolName
 		b.WorkingMode = antigravityWorkingMode(b, ev)
+		noteTurnTool(b, toolName, ev.ToolInput)
 	case agenthooks.KindWaiting, agenthooks.KindBlocked:
 		prevNeedsInput := prevState == "waiting" || prevState == "blocked"
 		// Omp can ask for approval outside a turn. Its sequence fence still
@@ -998,6 +1041,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		if toolName != "" {
 			b.ToolName = toolName
 		}
+		noteTurnTool(b, toolName, ev.ToolInput)
 	case agenthooks.KindTurnEnd:
 		// A synchronous Stop can be the first evidence of a Claude prompt.
 		// The turn ID fences that finish even before async PromptSubmit arrives.

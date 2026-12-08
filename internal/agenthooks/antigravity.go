@@ -393,9 +393,11 @@ func NormalizeAntigravityPayload(eventName string, raw []byte, targetRuntimeID s
 	}
 	var toolName string
 	var toolArgs map[string]any
+	var toolInputSource any
 	if tc, ok := m["toolCall"].(map[string]any); ok {
 		toolName = readStringField(tc, "name", "toolName", "tool_name")
 		toolArgs, _ = tc["args"].(map[string]any)
+		toolInputSource = tc["args"]
 	}
 	toolName = TruncateUTF8(strings.TrimSpace(toolName), MaxToolNameBytes)
 	userInput := readStringField(m, "lastUserInput")
@@ -446,6 +448,13 @@ func NormalizeAntigravityPayload(eventName string, raw []byte, targetRuntimeID s
 		}
 		if !IsSyntheticPrompt(prompt) {
 			ev.TitleSource = TruncateUTF8(prompt, MaxTitleInputBytes)
+		}
+	}
+	if eventName == "PreToolUse" || eventName == "PostToolUse" {
+		// Orca's extractAntigravityToolFields (antigravity-tool-fields.ts:31-41).
+		ev.ToolInput = DeriveToolInputPreview(toolName, toolInputSource)
+		if ev.ToolInput == "" {
+			ev.ToolInput = DeriveFallbackToolInputPreview(toolInputSource)
 		}
 	}
 	if eventName == "Stop" && !stopStillBusy {

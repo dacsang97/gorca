@@ -287,7 +287,9 @@ func TestAgentHookDiscoveryFileVerificationAndBounds(t *testing.T) {
 }
 
 func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
+	t.Setenv("ORCA_MOBILE_PUSH_MODE", "disabled")
 	s, ptyHarness, root, wtID := newTestAgentHookEnv(t)
+	s.mobileNotifications = newMobileNotifications(s)
 	ctx := context.Background()
 
 	// Enable managed hooks via owner-local RPC.
@@ -514,6 +516,23 @@ func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
 		}
 	}
 	framesMu.Unlock()
+
+	// Agent alerts carry what Orca's buildNotificationOptions words them from: the workspace
+	// labels, the agent and its state in the title, and the finished turn's reply (whitespace
+	// collapsed, 180 characters) as the body. They never carry a prompt, a derived title, or
+	// untrusted OSC text; pane1 is still working, so it has no alert.
+	alerts := s.mobileNotifications.missed(0, nil)
+	repoLabel, worktreeLabel := s.notificationWorkspaceLabels(wtID, "unused")
+	if len(alerts) != 1 || alerts[0].WorktreeID != wtID ||
+		alerts[0].Title != repoLabel+" / "+worktreeLabel+" - OMP finished" ||
+		alerts[0].Body != "DISTINCTIVE_REPLY_PANE_TWO_51234 Second paragraph." {
+		t.Fatalf("agent alerts = %+v", alerts)
+	}
+	for _, needle := range forbidden {
+		if strings.Contains(alerts[0].Title+alerts[0].Body, needle) {
+			t.Fatalf("LEAK in agent alert: found %q in %+v", needle, alerts[0])
+		}
+	}
 
 	snap := s.catalog.savedTabsSnapshot(wtID)
 	statusByHandle := map[string]string{}

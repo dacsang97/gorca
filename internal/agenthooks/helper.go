@@ -192,6 +192,15 @@ func NormalizeCodexPayload(raw []byte, targetRuntimeID string, agentPID int) *Ev
 		ToolName:        toolName,
 		AgentPID:        agentPID,
 	}
+	switch eventName {
+	case "PreToolUse", "PermissionRequest", "PostToolUse":
+		// Orca's extractCodexToolFields (codex-tool-fields.ts:19-24) tries each input field.
+		for _, key := range []string{"tool_input", "input", "arguments"} {
+			if ev.ToolInput = DeriveToolInputPreview(toolName, m[key]); ev.ToolInput != "" {
+				break
+			}
+		}
+	}
 	if eventName == "Stop" {
 		// Codex reports its final reply only on Stop.
 		msg, _ := m["last_assistant_message"].(string)
@@ -280,6 +289,11 @@ func NormalizeClaudePayload(raw []byte, targetRuntimeID string, agentPID int) *E
 		TargetRuntimeID: SanitizeOpaqueID(targetRuntimeID, MaxOpaqueIDBytes),
 		ToolName:        toolName,
 		AgentPID:        agentPID,
+	}
+	switch eventName {
+	case "PreToolUse", "PostToolUse", "PermissionRequest":
+		// Orca's extractClaudeToolFields (claude-tool-fields.ts:22-38).
+		ev.ToolInput = DeriveToolInputPreview(toolName, m["tool_input"])
 	}
 	if eventName == "Stop" {
 		// Claude's Stop carries the final reply; older builds only have it in the transcript.

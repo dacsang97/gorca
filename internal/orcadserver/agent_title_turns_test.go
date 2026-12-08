@@ -219,8 +219,9 @@ func TestTitleCompletionDoesNotFireAfterRestart(t *testing.T) {
 	}
 }
 
-// End to end: a hookless turn end sends one "Agent finished" alert through the hook alert
-// path, while a pane whose hooks own the turn gets none from titles.
+// End to end: a hookless turn end sends one alert through the hook alert path, worded as
+// Orca words a title-only completion ("Task complete in <worktree>", repository and pane
+// title), while a pane whose hooks own the turn gets none from titles.
 func TestHooklessTurnEndSendsMobileAlert(t *testing.T) {
 	s, ptyHarness, _, wtID := newTestAgentHookEnv(t)
 	s.mobileNotifications = newMobileNotifications(s)
@@ -252,6 +253,10 @@ func TestHooklessTurnEndSendsMobileAlert(t *testing.T) {
 	got := alerts(1)
 	if len(got) != 1 || got[0].AgentState != "finished" || got[0].WorktreeID != wtID || got[0].PaneKey != leaf+":"+leaf {
 		t.Fatalf("hookless turn end alerts = %+v", got)
+	}
+	repoLabel, worktreeLabel := s.notificationWorkspaceLabels(wtID, "unused")
+	if repoLabel == "" || got[0].Title != "Task complete in "+worktreeLabel || got[0].Body != repoLabel+" · ✳ Claude Code" {
+		t.Fatalf("hookless alert wording = %q / %q (labels %q, %q)", got[0].Title, got[0].Body, repoLabel, worktreeLabel)
 	}
 
 	start, _ := json.Marshal(agenthooks.EventRequest{Version: 1, Provider: agenthooks.ProviderClaude, Kind: agenthooks.KindPromptStart, SessionID: "s_hooked", TurnID: "p1"})

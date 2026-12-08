@@ -2,6 +2,7 @@ package agenthooks
 
 import (
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,10 +41,12 @@ func BuiltExtensionSource(provider string) string {
 		ownedEnv = EnvOmpOwnerPID
 		prov = ProviderOmp
 	}
+	toolInputKeys, _ := json.Marshal(toolInputKeysByTool)
 	rendered := strings.NewReplacer(
 		"__GORCA_PROVIDER__", prov,
 		"__GORCA_IS_OMP__", isOmp,
 		"__GORCA_OWNED_ENV__", ownedEnv,
+		"__GORCA_TOOL_INPUT_KEYS__", string(toolInputKeys),
 	).Replace(rawExtensionTemplate)
 	return StampManagedArtifact(rendered, "//")
 }

@@ -58,23 +58,25 @@ func newMobileNotifications(s *runtimeServer) *mobileNotifications {
 	}
 }
 
-func (s *runtimeServer) emitMobileAgentNotification(worktreeID, paneKey, state string) {
+// emitMobileAgentNotification publishes an agent alert worded by buildAgentNotificationOptions
+// from req, as Orca's hosts word every agent-task-complete alert with buildNotificationOptions.
+func (s *runtimeServer) emitMobileAgentNotification(worktreeID, paneKey, state string, req agentNotificationRequest) {
 	n := s.mobileNotifications
 	if n == nil || worktreeID == "" {
 		return
 	}
-	var title, body string
 	switch state {
 	case "waiting", "blocked", "needs-input":
-		state, title, body = "needs-input", "Agent needs input", "Open Orca to respond."
+		state = "needs-input"
 	case "done", "finished":
-		state, title, body = "finished", "Agent finished", "Open Orca to view the result."
+		state = "finished"
 	default:
 		return
 	}
 	if !s.mobileAgentNotificationEnabled(worktreeID, state) {
 		return
 	}
+	title, body := buildAgentNotificationOptions(req)
 	// Both the socket and provider payload use these IDs to deduplicate the same alert.
 	n.publish(mobileNotification{
 		Type: "notification", Source: "agent-task-complete", Title: title, Body: body,
