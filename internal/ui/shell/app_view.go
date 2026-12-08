@@ -842,7 +842,19 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnRemoveWorktree: func(wtID string) {
 			go func() {
 				if c := a.Client(); c != nil {
-					_ = c.WorktreeRemove(context.Background(), wtID, false)
+					if err := c.WorktreeRemove(context.Background(), wtID, false); err != nil {
+						a.PostToast("Remove failed: " + err.Error())
+					}
+					a.RefreshInitialData(context.Background())
+				}
+			}()
+		},
+		OnRemoveProject: func(repoID string) {
+			go func() {
+				if c := a.Client(); c != nil {
+					if err := c.RepoRemove(context.Background(), repoID); err != nil {
+						a.PostToast("Remove Project failed: " + err.Error())
+					}
 					a.RefreshInitialData(context.Background())
 				}
 			}()

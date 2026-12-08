@@ -459,7 +459,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 						})
 					})
 					if r.machine.Active {
-						projectColorMenu(c, s, hdr, projectKey, r.project, r.colorIdx, cb)
+						projectContextMenu(c, s, hdr, projectKey, r.project, r.colorIdx, cb)
 					}
 					if hdr.Clicked() && !clickedPlus {
 						if direct {
@@ -519,6 +519,9 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 						renderWorktreeAttention(c, wt, p)
 					})
 				})
+				if r.machine.Active {
+					spaceContextMenu(c, s, btn, rowKey(r), r.project, wt, title, cb)
+				}
 				if btn.Clicked() {
 					selectSpace(r)
 				}

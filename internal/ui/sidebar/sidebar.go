@@ -20,7 +20,9 @@ type State struct {
 	AgentSortMode     string // "priority" (default) | "grouped"
 	CollapsedParents  map[string]bool
 	collapsedProjects map[string]bool
-	projectMenus      map[string]*bool // open state of each project color menu
+	projectMenus      map[string]*bool // open state of each sidebar context menu
+	removeTarget      removeTarget     // item a Remove menu action waits to confirm
+	removeOpen        bool
 	collapsedStatuses map[state.Urgency]bool
 	pinnedAgents      map[string]bool
 	ShowIdleAgents    bool
@@ -114,6 +116,8 @@ type Callbacks struct {
 	OnCreateSpace        func(repoID, name, baseBranch string, gitWorktree bool)
 	OnArchiveWorktree    func(worktreeID string)
 	OnRemoveWorktree     func(worktreeID string)
+	// OnRemoveProject removes a project (repo) from the list; files stay on disk.
+	OnRemoveProject func(repoID string)
 	// OnSetProjectColor stores a project color (#rrggbb) on the active connection.
 	OnSetProjectColor func(repoID, color string)
 	OnJumpToAgent     func(agent *state.AgentItem)
@@ -151,6 +155,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 	if collapsed {
 		renderCollapsedRail(c, s, snap, p, cb)
 		renderNewSpaceDialog(c, s, cb)
+		renderRemoveDialog(c, s, cb)
 		return
 	}
 	filtered := cb
@@ -208,6 +213,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 	})
 
 	renderNewSpaceDialog(c, s, cb)
+	renderRemoveDialog(c, s, cb)
 }
 
 func mergeMachineAgents(machines []MachineCatalog) []*state.AgentItem {
@@ -379,7 +385,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 						Radius(theme.RadiusPill).Background(p.Warning)
 				}
 			})
-			projectColorMenu(c, s, btn, "rail:"+wt.ID, r.project, r.colorIdx, cb)
+			projectContextMenu(c, s, btn, "rail:"+wt.ID, r.project, r.colorIdx, cb)
 			if btn.Clicked() && cb.OnSelectWorktree != nil {
 				cb.OnSelectWorktree(wt.ID)
 			}
