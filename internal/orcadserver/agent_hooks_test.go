@@ -287,7 +287,9 @@ func TestAgentHookDiscoveryFileVerificationAndBounds(t *testing.T) {
 }
 
 func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
+	t.Setenv("ORCA_MOBILE_PUSH_MODE", "disabled")
 	s, ptyHarness, root, wtID := newTestAgentHookEnv(t)
+	s.mobileNotifications = newMobileNotifications(s)
 	ctx := context.Background()
 
 	// Enable managed hooks via owner-local RPC.
@@ -373,13 +375,15 @@ func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
 	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:50101", auth2, evPane2Start); rr.Code != http.StatusOK {
 		t.Fatalf("pane2 start status=%d", rr.Code)
 	}
+	// The turn-end reply arrives raw; it is published normalized (Orca's multiline rules).
 	evPane2End, _ := json.Marshal(agenthooks.EventRequest{
-		Version:   1,
-		Provider:  agenthooks.ProviderOmp,
-		Kind:      agenthooks.KindTurnEnd,
-		SessionID: "sess_omp_2",
-		Seq:       2,
-		RunGen:    1,
+		Version:              1,
+		Provider:             agenthooks.ProviderOmp,
+		Kind:                 agenthooks.KindTurnEnd,
+		SessionID:            "sess_omp_2",
+		Seq:                  2,
+		RunGen:               1,
+		LastAssistantMessage: "  DISTINCTIVE_REPLY_PANE_TWO_51234\r\n\r\n\r\n\r\nSecond paragraph.  ",
 	})
 	if rr := postHookHTTP(s.agentHooks, "127.0.0.1:50101", auth2, evPane2End); rr.Code != http.StatusOK {
 		t.Fatalf("pane2 end status=%d", rr.Code)
@@ -413,8 +417,11 @@ func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
 		t.Fatalf("untrusted OSC forged a managed hook title: %+v", titles)
 	}
 
-	// Audit ALL shared/paired/mobile projections: NONE may contain prompt or derived title,
-	// while shared status correctly distinguishes pane1 ("working") and pane2 ("done").
+	// Audit ALL shared/paired/mobile projections: NONE may contain a prompt, a derived title, or
+	// untrusted OSC text, while shared status distinguishes pane1 ("working") and pane2
+	// ("done"). Like Orca, the reply that ended pane2's turn IS shared: on worktree.ps agent
+	// rows and on the done tab status, and never on pane1's working status.
+	const pane2Reply = "DISTINCTIVE_REPLY_PANE_TWO_51234\n\nSecond paragraph."
 	forbidden := []string{
 		"DISTINCTIVE_SECRET_PROMPT_ONE_88412",
 		"DISTINCTIVE_SECRET_PROMPT_TWO_99523",
@@ -447,6 +454,7 @@ func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
 			{ID: "c4", Method: "terminal.list", Params: []byte(`{}`)},
 			{ID: "c5", Method: "terminal.agentStatus", Params: termParam},
 		}
+		replyIn := map[string]bool{}
 		for _, chk := range checks {
 			rawReq, _ := json.Marshal(chk)
 			outBytes, sErr := s.servePaired(paired.WithPrincipal(ctx, principal), nil, rawReq)
@@ -458,6 +466,21 @@ func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
 					t.Fatalf("LEAK in %s for %s: found %q in %s", chk.Method, principal.Scope, needle, string(outBytes))
 				}
 			}
+			replyIn[chk.Method] = strings.Contains(string(outBytes), "DISTINCTIVE_REPLY_PANE_TWO_51234")
+			if replyIn[chk.Method] {
+				want, _ := json.Marshal(pane2Reply)
+				if !strings.Contains(string(outBytes), string(want)) {
+					t.Fatalf("%s for %s shares the reply un-normalized: %s", chk.Method, principal.Scope, string(outBytes))
+				}
+			}
+		}
+		for _, method := range []string{"worktree.ps", "session.tabs.list", "session.tabs.listAll"} {
+			if !replyIn[method] {
+				t.Fatalf("%s for %s should carry pane2's finished-turn reply", method, principal.Scope)
+			}
+		}
+		if replyIn["terminal.agentStatus"] || replyIn["terminal.list"] {
+			t.Fatalf("pane1's working status or the terminal list carried another pane's reply for %s", principal.Scope)
 		}
 	}
 
@@ -493,6 +516,23 @@ func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
 		}
 	}
 	framesMu.Unlock()
+
+	// Agent alerts carry what Orca's buildNotificationOptions words them from: the workspace
+	// labels, the agent and its state in the title, and the finished turn's reply (whitespace
+	// collapsed, 180 characters) as the body. They never carry a prompt, a derived title, or
+	// untrusted OSC text; pane1 is still working, so it has no alert.
+	alerts := s.mobileNotifications.missed(0, nil)
+	repoLabel, worktreeLabel := s.notificationWorkspaceLabels(wtID, "unused")
+	if len(alerts) != 1 || alerts[0].WorktreeID != wtID ||
+		alerts[0].Title != repoLabel+" / "+worktreeLabel+" - OMP finished" ||
+		alerts[0].Body != "DISTINCTIVE_REPLY_PANE_TWO_51234 Second paragraph." {
+		t.Fatalf("agent alerts = %+v", alerts)
+	}
+	for _, needle := range forbidden {
+		if strings.Contains(alerts[0].Title+alerts[0].Body, needle) {
+			t.Fatalf("LEAK in agent alert: found %q in %+v", needle, alerts[0])
+		}
+	}
 
 	snap := s.catalog.savedTabsSnapshot(wtID)
 	statusByHandle := map[string]string{}

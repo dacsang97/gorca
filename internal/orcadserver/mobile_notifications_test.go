@@ -154,7 +154,7 @@ func TestPairedMobileNotificationDelivery(t *testing.T) {
 
 	emit := func(worktree, pane, inputState, wantState string, wantAway bool) mobileNotification {
 		t.Helper()
-		s.emitMobileAgentNotification(worktree, pane, inputState)
+		s.emitMobileAgentNotification(worktree, pane, inputState, agentNotificationRequest{})
 		event, _ := next("notification")
 		if event.Source != "agent-task-complete" || event.AgentState != wantState || event.DesktopAway != wantAway ||
 			event.WorktreeID != worktree || event.PaneKey != pane || event.ID == "" || event.Epoch != n.epoch {
@@ -240,12 +240,12 @@ func TestMobileAgentNotificationRespectsHostSettings(t *testing.T) {
 		}
 	}
 	call("settings.update", `{"notifications":{"agentTaskComplete":false}}`)
-	s.emitMobileAgentNotification("workspace", "tab:pane", "done")
-	s.emitMobileAgentNotification("workspace", "tab:pane", "blocked")
+	s.emitMobileAgentNotification("workspace", "tab:pane", "done", agentNotificationRequest{})
+	s.emitMobileAgentNotification("workspace", "tab:pane", "blocked", agentNotificationRequest{})
 	call("ui.setWorkspaceNotificationMuted", `{"worktreeId":"muted","muted":true}`)
-	s.emitMobileAgentNotification("muted", "tab:muted", "blocked")
+	s.emitMobileAgentNotification("muted", "tab:muted", "blocked", agentNotificationRequest{})
 	call("ui.setWorkspaceNotificationMuted", `{"worktreeId":"muted","muted":false}`)
-	s.emitMobileAgentNotification("muted", "tab:muted", "waiting")
+	s.emitMobileAgentNotification("muted", "tab:muted", "waiting", agentNotificationRequest{})
 	got := s.mobileNotifications.missed(0, nil)
 	if len(got) != 2 || got[0].AgentState != "needs-input" || got[1].WorktreeID != "muted" || got[1].AgentState != "needs-input" {
 		t.Fatalf("notification settings not applied to agent alerts: %+v", got)

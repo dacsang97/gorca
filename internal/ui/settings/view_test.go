@@ -472,6 +472,9 @@ func TestMachinesRemoveConfirmsSavedLinkScope(t *testing.T) {
 		if err := tester.Click("Remove machine"); err != nil || removed != "studio" {
 			t.Fatalf("removed %q: %v", removed, err)
 		}
+		if tester.HasText(copy) {
+			t.Fatal("remove dialog stayed open after confirming")
+		}
 	}
 }
 

@@ -63,7 +63,7 @@ func main() {
 		}
 		return
 	}
-	// Fast-path managed agent command-hook helper (`--gorca-agent-hook <codex|claude>`).
+	// Fast-path managed agent command-hook helper (`--gorca-agent-hook <codex|claude|antigravity>`).
 	if len(os.Args) >= 3 && (os.Args[1] == "--gorca-agent-hook" || os.Args[1] == "-gorca-agent-hook") {
 		os.Exit(agenthooks.RunCLIHelper(os.Args[2], os.Stdin, os.Stdout))
 	}

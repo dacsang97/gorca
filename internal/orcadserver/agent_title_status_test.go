@@ -1,0 +1,105 @@
+package orcadserver
+
+import (
+	"testing"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+// Expected verdicts come from Orca's detectAgentStatusFromTitle and getAgentLabel
+// run over the same titles, except that quarter circles alone never name Claude.
+func TestDetectAgentTitleMatchesOrcaTitleRules(t *testing.T) {
+	cases := []struct {
+		title, agent, status string
+	}{
+		// Shell, path, and hyphenated titles name no agent.
+		{"zsh", "", ""},
+		{"nwparker@mac: ~/orca", "", ""},
+		{"opencode-blinker", "", ""},
+		{"claude-scratch", "", ""},
+		{"~/codex/ready", "", ""},
+		{"review-14600-codex", "", ""},
+		{"android build running", "", ""},
+		{"/usr/local/bin/claude/notes", "", ""},
+		{"agy-nightly", "", ""},
+		{"Fix permission handling", "", ""},
+
+		// Claude Code frames.
+		{"✳", "claude", titleStatusIdle},
+		{"✳ Claude Code", "claude", titleStatusIdle},
+		{"✳ Fix codex title bug", "claude", titleStatusIdle},
+		{"Claude Code", "claude", titleStatusIdle},
+		{"Claude ready", "claude", titleStatusIdle},
+		{"claude - action required", "claude", titleStatusPermission},
+		{"Claude Code permission required", "claude", titleStatusPermission},
+		{"tmux | claude - action required", "", titleStatusPermission},
+		{"⠋ Claude Code", "claude", titleStatusWorking},
+		{"⠂ Fix sidebar title", "claude", titleStatusWorking},
+		{"◐ Claude Code", "claude", titleStatusWorking},
+		{"◐ Fix sidebar title", "", titleStatusWorking},
+		// A legacy prefix names Claude but, without an agent name, reports no activity.
+		{". building the parser", "claude", ""},
+		{"* done", "claude", ""},
+		// `claude agents` is the agent manager screen, not a session.
+		{"claude agents", "", ""},
+		{`"/usr/local/bin/claude" agents`, "", ""},
+
+		// Antigravity: identity by whole token or Orca's owner suffix; its
+		// conversation summary never reads as a permission prompt.
+		{"agy", "antigravity", titleStatusIdle},
+		{"Antigravity", "antigravity", titleStatusIdle},
+		{"antigravity gemini 3 pro", "antigravity", titleStatusIdle},
+		{"agy - gemini 2 flash", "antigravity", titleStatusIdle},
+		{"agy · Gemini 3 Pro", "antigravity", titleStatusIdle},
+		{"⠋ agy", "antigravity", titleStatusWorking},
+		{"Fix login bug - agy", "antigravity", titleStatusIdle},
+		{"Refactor permission checks - agy", "antigravity", titleStatusIdle},
+		{"agy - action required", "antigravity", titleStatusIdle},
+		{"Antigravity permission required", "antigravity", titleStatusIdle},
+		{"✳ agy", "claude", titleStatusIdle},
+
+		// Gemini glyphs and keyword-bearing agent titles.
+		{"✦ gemini", "gemini", titleStatusWorking},
+		{"✋ Gemini CLI", "gemini", titleStatusPermission},
+		{"◇ Gemini CLI", "gemini", titleStatusIdle},
+		{"codex working", "codex", titleStatusWorking},
+		{"codex ready", "codex", titleStatusIdle},
+		{"copilot waiting", "copilot", titleStatusPermission},
+		{"aider running", "aider", titleStatusWorking},
+		{"zsh | ⠋ Codex", "codex", titleStatusWorking},
+		{"openclaude", "openclaude", titleStatusIdle},
+	}
+	for _, tc := range cases {
+		agent, status := detectAgentTitle(tc.title)
+		if agent != tc.agent || status != tc.status {
+			t.Errorf("detectAgentTitle(%q) = (%q, %q), want (%q, %q)", tc.title, agent, status, tc.agent, tc.status)
+		}
+	}
+}
+
+func TestResolveLiveTerminalAgentTitleStates(t *testing.T) {
+	longAgo := time.Now().Add(-time.Hour).UnixMilli()
+	resolve := func(title, launch string) *detectedTerminalAgent {
+		return resolveLiveTerminalAgentForServer(nil,
+			ptyhost.Session{SessionID: "s1", IsAlive: true, LastTitle: title},
+			orcarpc.TerminalInfo{Handle: "s1", LaunchAgent: launch, StartedAtMS: longAgo})
+	}
+
+	// A permission title needs the user; it is not a finished turn.
+	if det := resolve("claude - action required", ""); det == nil || det.AgentType != "claude" || det.State != "waiting" {
+		t.Fatalf("permission title = %+v, want claude waiting", det)
+	}
+	// A quarter-circle conversation title proves activity; the launched agent owns it.
+	if det := resolve("◐ Fix sidebar title", "claude"); det == nil || det.AgentType != "claude" || det.State != "working" {
+		t.Fatalf("launched pane with activity title = %+v, want claude working", det)
+	}
+	// Free text inside a path names no agent.
+	if det := resolve("android build running", ""); det != nil {
+		t.Fatalf("path-like title = %+v, want no agent", det)
+	}
+	if det := resolve("claude agents", "claude"); det != nil {
+		t.Fatalf("claude agents screen = %+v, want no agent row", det)
+	}
+}

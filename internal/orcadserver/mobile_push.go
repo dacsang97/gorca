@@ -421,7 +421,10 @@ func (p *mobilePush) deliver(ctx context.Context, event mobileNotification) {
 	}
 	payload := mobilePushPayload{
 		ID: event.ID, Seq: event.Seq, Epoch: event.Epoch, Source: event.Source, ExpiresAt: expires.UnixMilli(),
-		Title: event.Title, Body: event.Body, AgentState: &event.AgentState,
+		// Orca's mobilePushAlertContent clips push text (src/shared/mobile-push-alert.ts:84-85).
+		Title:      normalizeNotificationText(event.Title, mobilePushTitleMaxLength),
+		Body:       normalizeNotificationText(event.Body, mobilePushBodyMaxLength),
+		AgentState: &event.AgentState,
 	}
 	if p.mode != "redacted" && len(event.WorktreeID) <= 2048 {
 		payload.WorktreeID = event.WorktreeID

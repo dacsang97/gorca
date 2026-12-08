@@ -10,6 +10,11 @@ const AUTH_HEADER = 'X-Gorca-Hook-Auth'
 const POST_TIMEOUT_MS = 1000
 const MAX_TITLE_BYTES = 512
 const FOREGROUND_OWNER_KEY = Symbol.for('gorca.agentHooks.__GORCA_PROVIDER__ForegroundOwner')
+// The daemon caps replies at 8000 characters and tool previews at 160 after normalizing.
+const MAX_REPLY_CHARS = 8000
+const MAX_TOOL_INPUT_CHARS = 1024
+// Per-tool preview arguments, stamped from the daemon's table so both sides agree.
+const TOOL_INPUT_KEYS: Record<string, string[]> = __GORCA_TOOL_INPUT_KEYS__
 
 function isProcessAlive(rawPid: string | undefined): boolean {
   const pid = Number(rawPid)
@@ -28,6 +33,82 @@ function boundTitleSource(raw: unknown): string {
   const trimmed = raw.trim()
   if (!trimmed) return ''
   return Buffer.from(trimmed, 'utf8').subarray(0, MAX_TITLE_BYTES).toString('utf8')
+}
+
+// Preview only assistant text; reasoning and tool parts are not the reply.
+function extractAssistantText(message: unknown): string {
+  if (!message || typeof message !== 'object') return ''
+  const content = (message as { content?: unknown }).content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  let out = ''
+  for (const part of content) {
+    if (part && typeof part === 'object' && (part as { type?: unknown }).type === 'text') {
+      const text = (part as { text?: unknown }).text
+      if (typeof text === 'string') out += text
+    }
+  }
+  return out
+}
+
+function boundReply(raw: string): string {
+  const trimmed = raw.trim()
+  return trimmed.length > MAX_REPLY_CHARS ? trimmed.slice(0, MAX_REPLY_CHARS) : trimmed
+}
+
+function referencesCredentialPath(value: string): boolean {
+  const path = value.replace(/\\/g, '/')
+  return (
+    /(?:^|[^a-z0-9_.-]|\$(?:[a-z_][a-z0-9_]*|[0-9]))\.(?:ssh|ssh-mcp)(?=$|[^a-z0-9_.-])/i.test(path) ||
+    /\.mcp-secrets\.env(?=$|[^a-z0-9_.-])/i.test(path) ||
+    /(?:^|[^a-z0-9_.-]|\$(?:[a-z_][a-z0-9_]*|[0-9]))\.omp-backups-archive\/omp-bak-keyfile(?=$|[^a-z0-9_.-])/i.test(path)
+  )
+}
+
+// Input that names a credential path, or is too large or odd to inspect, previews as nothing.
+function isRedactedToolInput(input: unknown): boolean {
+  let nodes = 4096
+  let chars = 262144
+  const ancestors = new Set<object>()
+  function visit(value: unknown, depth: number): boolean {
+    if (--nodes < 0 || depth > 64) return true
+    if (typeof value === 'string') {
+      chars -= value.length
+      return chars < 0 || referencesCredentialPath(value)
+    }
+    if (value === null || typeof value !== 'object') return false
+    if (ancestors.has(value)) return true
+    ancestors.add(value)
+    for (const key of Object.keys(value)) {
+      chars -= key.length
+      if (chars < 0 || referencesCredentialPath(key)) return true
+      if (visit((value as Record<string, unknown>)[key], depth + 1)) return true
+    }
+    ancestors.delete(value)
+    return false
+  }
+  try {
+    return visit(input, 0)
+  } catch {
+    return true
+  }
+}
+
+function toolInputPreview(toolName: string, input: unknown): string {
+  if (isRedactedToolInput(input)) return ''
+  let preview = ''
+  if (typeof input === 'string') {
+    preview = input
+  } else if (input && typeof input === 'object' && toolName) {
+    for (const key of TOOL_INPUT_KEYS[toolName] ?? []) {
+      const value = (input as Record<string, unknown>)[key]
+      if (typeof value === 'string' && value.trim().length > 0) {
+        preview = value
+        break
+      }
+    }
+  }
+  return preview.trim().slice(0, MAX_TOOL_INPUT_CHARS)
 }
 
 function readVerifiedDiscovery(discoveryPath: string): { url: string; runtimeId: string } | null {
@@ -90,6 +171,7 @@ type ForegroundRecord = {
   seq: number
   runGen: number
   turnInFlight: boolean
+  lastReply: string
 }
 
 function getOwnerMap(): Map<string, ForegroundRecord> {
@@ -121,7 +203,7 @@ export default function gorcaAgentStatusExtension(pi: {
   function publish(
     owner: ForegroundRecord,
     kind: string,
-    extra: { titleSource?: string; toolName?: string } = {}
+    extra: { titleSource?: string; toolName?: string; toolInput?: string; lastAssistantMessage?: string } = {}
   ): void {
     const capturedSessionId = owner.sessionId
     const seq = ++owner.seq
@@ -153,7 +235,9 @@ export default function gorcaAgentStatusExtension(pi: {
               targetRuntimeId: disc.runtimeId,
               agentPid: process.pid,
               ...(extra.titleSource ? { titleSource: extra.titleSource } : {}),
-              ...(extra.toolName ? { toolName: extra.toolName } : {})
+              ...(extra.toolName ? { toolName: extra.toolName } : {}),
+              ...(extra.toolInput ? { toolInput: extra.toolInput } : {}),
+              ...(extra.lastAssistantMessage ? { lastAssistantMessage: extra.lastAssistantMessage } : {})
             }),
             ...(controller ? { signal: controller.signal } : {})
           })
@@ -182,6 +266,7 @@ export default function gorcaAgentStatusExtension(pi: {
     owner.seq = 0
     owner.runGen = 0
     owner.turnInFlight = false
+    owner.lastReply = ''
   }
 
   function resolveForeground(
@@ -202,7 +287,8 @@ export default function gorcaAgentStatusExtension(pi: {
         epoch: 1,
         seq: 0,
         runGen: 0,
-        turnInFlight: false
+        turnInFlight: false,
+        lastReply: ''
       }
       owners.set(auth, owner)
       return owner
@@ -272,6 +358,7 @@ export default function gorcaAgentStatusExtension(pi: {
     if (!owner) return
     owner.runGen += 1
     owner.turnInFlight = true
+    owner.lastReply = ''
     publish(owner, 'prompt_start', { titleSource: boundTitleSource(event?.prompt) })
   })
 
@@ -281,6 +368,7 @@ export default function gorcaAgentStatusExtension(pi: {
     if (!owner.turnInFlight) {
       owner.runGen += 1
       owner.turnInFlight = true
+      owner.lastReply = ''
     }
     publish(owner, 'working')
   })
@@ -291,7 +379,9 @@ export default function gorcaAgentStatusExtension(pi: {
       if (!owner || !owner.turnInFlight) return
       const toolName = typeof event?.toolName === 'string' ? event.toolName.slice(0, 64) : ''
       const blocked = IS_OMP ? toolName === 'ask' : toolName === 'ask' || toolName === 'confirm'
-      publish(owner, blocked ? 'blocked' : 'working', { toolName })
+      // Orca reads tool_call's `input` and tool_execution_start's `args`.
+      const toolInput = toolInputPreview(toolName, toolEvent === 'tool_call' ? event?.input : event?.args)
+      publish(owner, blocked ? 'blocked' : 'working', { toolName, toolInput })
     })
   }
 
@@ -306,7 +396,9 @@ export default function gorcaAgentStatusExtension(pi: {
       const owner = resolveForeground(ctx, 'tool_approval_requested', event)
       if (!owner) return
       const toolName = typeof event?.toolName === 'string' ? event.toolName.slice(0, 64) : ''
-      publish(owner, 'blocked', { toolName })
+      // An approval previews its reason, as Orca's pi-family tool fields do.
+      const toolInput = typeof event?.reason === 'string' ? event.reason.trim().slice(0, MAX_TOOL_INPUT_CHARS) : ''
+      publish(owner, 'blocked', { toolName, toolInput })
     })
     pi.on('tool_approval_resolved', (event, ctx) => {
       const owner = resolveForeground(ctx, 'tool_approval_resolved', event)
@@ -325,12 +417,24 @@ export default function gorcaAgentStatusExtension(pi: {
     })
   }
 
+  // message_end finalizes each assistant message; the last one before agent_end is the reply.
+  pi.on('message_end', (event, ctx) => {
+    const message = (event as { message?: { role?: unknown } } | null)?.message
+    if (message?.role !== 'assistant') return
+    const owner = resolveForeground(ctx, 'message_end', event)
+    if (!owner) return
+    const text = boundReply(extractAssistantText(message))
+    if (text) owner.lastReply = text
+  })
+
   pi.on('agent_end', (event, ctx) => {
     if (event?.willContinue === true) return
     const owner = resolveForeground(ctx, 'agent_end', event)
     if (!owner) return
     owner.turnInFlight = false
-    publish(owner, 'turn_end')
+    const lastAssistantMessage = owner.lastReply
+    owner.lastReply = ''
+    publish(owner, 'turn_end', { lastAssistantMessage })
   })
 
   pi.on('session_shutdown', (event, ctx) => {

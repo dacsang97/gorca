@@ -65,6 +65,10 @@ type SessionTabAgentStatus struct {
 	AgentType      string `json:"agentType,omitempty"`
 	Model          string `json:"model,omitempty"`
 	ToolName       string `json:"toolName,omitempty"`
+	// WorkingMode is "monitoring" while a working agent only waits on background tasks.
+	WorkingMode string `json:"workingMode,omitempty"`
+	// LastAssistantMessage is the reply that ended the turn; present only when State is "done".
+	LastAssistantMessage string `json:"lastAssistantMessage,omitempty"`
 }
 
 type SessionTabItem struct {

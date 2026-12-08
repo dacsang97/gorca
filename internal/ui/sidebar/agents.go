@@ -373,13 +373,24 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			isUnread := a.Unread || (row.hasKids && !row.expanded && a.RolledUnread)
 			actionClicked := false
 			sub := a.WorktreeName
-			if summary := cleanAgentTitle(a.Summary); summary != "" {
+			summary := cleanAgentTitle(a.Summary)
+			// Like Orca's agent rows, the last assistant reply describes the agent better than its prompt.
+			if a.TerminalHandle != "" && cb.TerminalSummary != nil {
+				if reply := cleanAgentTitle(cb.TerminalSummary(a.MachineID, a.TerminalHandle)); reply != "" {
+					summary = reply
+				}
+			}
+			if summary != "" {
 				if sub != "" {
 					sub += " · "
 				}
 				sub += summary
 			}
 			description := urgencySectionTitle(a.RolledUrgency)
+			if a.Status == "monitoring" && a.RolledUrgency == state.UrgencyWorking {
+				// Orca's label for an agent kept open only by background tasks.
+				description = "Monitoring background tasks"
+			}
 			if isUnread {
 				description += " · Unread"
 			} else if a.RolledUrgency == state.UrgencyDone {

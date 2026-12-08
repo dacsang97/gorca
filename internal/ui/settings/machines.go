@@ -121,6 +121,7 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 				ui.Text(c, detail).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 			}) {
 				cb.OnRemoveRemote(s.removeRemoteID)
+				open = false // Modal reports OK but leaves closing to the caller
 			}
 			if !open {
 				s.removeRemoteID, s.removeRemoteName = "", ""
@@ -135,6 +136,7 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 				ui.Text(c, s.removeSSHName+" will be removed from this runtime.").FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 			}) {
 				cb.OnRemoveSSH(s.removeSSHID)
+				open = false
 			}
 			if !open {
 				s.removeSSHID, s.removeSSHName = "", ""

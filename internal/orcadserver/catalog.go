@@ -820,7 +820,7 @@ func (c catalog) repoAdd(ctx context.Context, rawParams json.RawMessage) (any, *
 		"id":              newID,
 		"path":            absPath,
 		"displayName":     displayName,
-		"badgeColor":      "#3b82f6",
+		"badgeColor":      "#737373", // Orca's DEFAULT_REPO_BADGE_COLOR (neutral = auto color)
 		"addedAt":         nowMS,
 		"kind":            kind,
 		"executionHostId": "local",

@@ -2669,7 +2669,28 @@ func (m *agentSessionManager) emitStructuredAgentNotification(worktreeID, sessio
 	hash := sha256.Sum256([]byte(sessionID))
 	leaf := hex.EncodeToString(hash[:16])
 	m.server.emitMobileAgentNotification(worktreeID, "structured-agent-session-"+sessionID+":"+
-		leaf[:8]+"-"+leaf[8:12]+"-4"+leaf[13:16]+"-a"+leaf[17:20]+"-"+leaf[20:], state)
+		leaf[:8]+"-"+leaf[8:12]+"-4"+leaf[13:16]+"-a"+leaf[17:20]+"-"+leaf[20:], state,
+		m.structuredAlertRequest(worktreeID, sessionID, state))
+}
+
+// structuredAlertRequest is the request Orca words a chat session alert from
+// (structured-agent-session-mobile-attention.ts:107-121): workspace labels, the state, the
+// chat's agent and its newest assistant prose.
+func (m *agentSessionManager) structuredAlertRequest(worktreeID, sessionID, state string) agentNotificationRequest {
+	req := agentNotificationRequest{AgentState: state}
+	m.mu.Lock()
+	if rec := m.sessions[sessionID]; rec != nil {
+		req.AgentType = rec.Agent
+		for i := len(rec.Items) - 1; i >= 0; i-- {
+			if it := rec.Items[i]; it != nil && it.Kind == "assistant" && strings.TrimSpace(it.Text) != "" {
+				req.AgentLastAssistant = it.Text
+				break
+			}
+		}
+	}
+	m.mu.Unlock()
+	req.RepoLabel, req.WorktreeLabel = m.server.notificationWorkspaceLabels(worktreeID, "")
+	return req
 }
 
 func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte, live bool) {

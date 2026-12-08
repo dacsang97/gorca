@@ -48,7 +48,7 @@ func TestUIKitPrimitivesRenderAndInteractInDarkAndLight(t *testing.T) {
 				Field(c, "Workspace name", "Lowercase slug", "", pal, func() {
 					Input(c, &inpVal, pal, InputProps{Label: "Workspace name", Placeholder: "my-space", Clearable: true})
 				})
-				SpaceAvatar(c, "gorca", 0, 18)
+				SpaceAvatar(c, theme.SpaceColor(0), 18)
 				AgentStatus(c, state.UrgencyWorking, false, pal)
 				AgentStatus(c, state.UrgencyBlocked, false, pal)
 				CollapsibleCard(c, "Tool: go test", "Done", ToneSuccess, &expanded, pal, nil, func() {

@@ -20,6 +20,9 @@ type State struct {
 	AgentSortMode     string // "priority" (default) | "grouped"
 	CollapsedParents  map[string]bool
 	collapsedProjects map[string]bool
+	projectMenus      map[string]*bool // open state of each sidebar context menu
+	removeTarget      removeTarget     // item a Remove menu action waits to confirm
+	removeOpen        bool
 	collapsedStatuses map[state.Urgency]bool
 	pinnedAgents      map[string]bool
 	ShowIdleAgents    bool
@@ -107,19 +110,24 @@ type Callbacks struct {
 	Palette              theme.Palette
 	TerminalTitle        func(handle string) string
 	MachineTerminalTitle func(machineID, handle, provider string) string
+	TerminalSummary      func(machineID, handle string) string // owner-local last assistant text
 	OnOpenPalette        func()
 	OnBrowseProject      func()
 	OnSelectWorktree     func(worktreeID string)
 	OnCreateSpace        func(repoID, name, baseBranch string, gitWorktree bool)
 	OnArchiveWorktree    func(worktreeID string)
 	OnRemoveWorktree     func(worktreeID string)
-	OnJumpToAgent        func(agent *state.AgentItem)
-	OnSetAgentUnread     func(agent *state.AgentItem, unread bool)
-	OnToggleCollapse     func()
-	OnSplitChanged       func()
-	OnOpenPairing        func()
-	OnOpenSettings       func()
-	OnOpenMachines       func(add bool)
+	// OnRemoveProject removes a project (repo) from the list; files stay on disk.
+	OnRemoveProject func(repoID string)
+	// OnSetProjectColor stores a project color (#rrggbb) on the active connection.
+	OnSetProjectColor func(repoID, color string)
+	OnJumpToAgent     func(agent *state.AgentItem)
+	OnSetAgentUnread  func(agent *state.AgentItem, unread bool)
+	OnToggleCollapse  func()
+	OnSplitChanged    func()
+	OnOpenPairing     func()
+	OnOpenSettings    func()
+	OnOpenMachines    func(add bool)
 
 	// Active agent identity for the currently focused pane/tab on the active machine.
 	ActiveTerminalHandle string
@@ -141,13 +149,14 @@ type Callbacks struct {
 // Render builds GOrca's Herdr × Lobe left chrome sidebar:
 //   - Unified 46px top window-drag bar (aligned 1:1 with workspace tabstrip)
 //   - "Search or run…  ⌘K" command trigger pill
-//   - Resizable vertical split: Spaces (with monogram avatars) & Agents (by urgency or space)
+//   - Resizable vertical split: Spaces (with color-mark avatars) & Agents (by urgency or space)
 //   - Compact 36px footer: machine/runtime selector + Pair Mobile QR + Settings
 func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, collapsed bool, cb Callbacks) {
 	p := cb.Palette
 	if collapsed {
 		renderCollapsedRail(c, s, snap, p, cb)
 		renderNewSpaceDialog(c, s, cb)
+		renderRemoveDialog(c, s, cb)
 		return
 	}
 	filtered := cb
@@ -205,6 +214,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 	})
 
 	renderNewSpaceDialog(c, s, cb)
+	renderRemoveDialog(c, s, cb)
 }
 
 func mergeMachineAgents(machines []MachineCatalog) []*state.AgentItem {
@@ -366,7 +376,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 				btn.Background(p.BgHover)
 			}
 			btn.Children(func() {
-				uikit.SpaceAvatar(c, title, r.colorIdx, 18)
+				uikit.SpaceAvatar(c, theme.ProjectColor(r.project.BadgeColor, r.colorIdx), 18)
 				switch {
 				case wt.RolledUrgency == state.UrgencyBlocked, wt.RolledUrgency == state.UrgencyWorking:
 					ui.Box(c).Absolute().Top(3).Right(3).Size(6, 6).
@@ -376,6 +386,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 						Radius(theme.RadiusPill).Background(p.Warning)
 				}
 			})
+			projectContextMenu(c, s, btn, "rail:"+wt.ID, r.project, r.colorIdx, cb)
 			if btn.Clicked() && cb.OnSelectWorktree != nil {
 				cb.OnSelectWorktree(wt.ID)
 			}

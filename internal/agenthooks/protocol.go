@@ -41,7 +41,10 @@ const (
 	MaxTitleInputBytes  = 512
 	MaxOpaqueIDBytes    = 128
 	MaxToolNameBytes    = 64
-	MaxDerivedTitleRune = 56
+	// MaxAssistantMessageRunes bounds the final assistant text carried by a turn-end event
+	// (Orca's AGENT_STATUS_ASSISTANT_MESSAGE_MAX_LENGTH).
+	MaxAssistantMessageRunes = 8000
+	MaxDerivedTitleRune      = 56
 )
 
 // Supported managed hook providers.
@@ -50,6 +53,8 @@ const (
 	ProviderClaude = "claude"
 	ProviderPi     = "pi"
 	ProviderOmp    = "omp"
+	// ProviderAntigravity is Antigravity CLI, launched as `agy`.
+	ProviderAntigravity = "antigravity"
 )
 
 // Normalized lifecycle event kinds.
@@ -69,12 +74,13 @@ var SupportedProviders = []string{
 	ProviderClaude,
 	ProviderPi,
 	ProviderOmp,
+	ProviderAntigravity,
 }
 
 // IsValidProvider reports whether p is an allowlisted managed hook provider.
 func IsValidProvider(p string) bool {
 	switch p {
-	case ProviderCodex, ProviderClaude, ProviderPi, ProviderOmp:
+	case ProviderCodex, ProviderClaude, ProviderPi, ProviderOmp, ProviderAntigravity:
 		return true
 	}
 	return false
@@ -115,6 +121,24 @@ type EventRequest struct {
 	HookStartedAtMS int64  `json:"hookStartedAtMs,omitempty"`
 	ToolName        string `json:"toolName,omitempty"`
 	AgentPID        int    `json:"agentPid,omitempty"`
+	// HasUserInput marks an Antigravity event that carries the user's input, which is how a
+	// top-level conversation is told apart from a helper agent running inside the same pane.
+	HasUserInput bool `json:"hasUserInput,omitempty"`
+	// StopStillBusy marks an Antigravity Stop that agy reported with helpers or background
+	// commands still running, so the turn stays open.
+	StopStillBusy bool `json:"stopStillBusy,omitempty"`
+	// BackgroundCommandKey identifies an Antigravity run_command step
+	// (`conversationId:stepIdx`). PreToolUse opens it and PostToolUse closes it; agy sends
+	// that PostToolUse only when a backgrounded command exits.
+	BackgroundCommandKey string `json:"backgroundCommandKey,omitempty"`
+	// BackgroundCommandEnded marks the PostToolUse that closes BackgroundCommandKey.
+	BackgroundCommandEnded bool `json:"backgroundCommandEnded,omitempty"`
+	// LastAssistantMessage is the agent's final reply for a finished turn, normalized by
+	// NormalizeAssistantMessage. Like Orca, it is published with the turn's done status.
+	LastAssistantMessage string `json:"lastAssistantMessage,omitempty"`
+	// ToolInput previews the arguments of the ToolName call (DeriveToolInputPreview). It only
+	// feeds the agent alert body ("Using Bash: npm test"), as Orca's agentToolInput does.
+	ToolInput string `json:"toolInput,omitempty"`
 }
 
 // ProviderStatus reports the per-agent installation and readiness state for Settings UI.

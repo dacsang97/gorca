@@ -16,10 +16,11 @@ import (
 
 const maxHookStdinBytes = 256 * 1024
 
-// RunCLIHelper handles `<bin> --gorca-agent-hook <provider>` for Codex and Claude Code
-// command hooks. It drains stdin safely, emits `{}` for Claude on every path so tool
-// and permission hooks never block, and posts normalized status to the verified
-// loopback receiver when running inside an enabled GOrca pane.
+// RunCLIHelper handles `<bin> --gorca-agent-hook <provider>` for Codex, Claude Code, and
+// Antigravity command hooks. It drains stdin safely, emits `{}` for Claude on every path so
+// tool and permission hooks never block, and posts normalized status to the verified
+// loopback receiver when running inside an enabled GOrca pane. Antigravity's managed script
+// prints agy's hook decision itself before invoking the helper.
 func RunCLIHelper(provider string, stdin io.Reader, stdout io.Writer) int {
 	prov := strings.ToLower(strings.TrimSpace(provider))
 	needsClaudeJSON := prov == ProviderClaude
@@ -30,7 +31,7 @@ func RunCLIHelper(provider string, stdin io.Reader, stdout io.Writer) int {
 		_, _ = io.WriteString(stdout, "{}\n")
 	}
 
-	if prov != ProviderCodex && prov != ProviderClaude {
+	if prov != ProviderCodex && prov != ProviderClaude && prov != ProviderAntigravity {
 		return 0
 	}
 	// Ignore background job workers or foreign IDE wrappers that inherit pane env.
@@ -39,7 +40,8 @@ func RunCLIHelper(provider string, stdin io.Reader, stdout io.Writer) int {
 	}
 	auth := strings.TrimSpace(os.Getenv(EnvHookAuth))
 	discPath := strings.TrimSpace(os.Getenv(EnvHookDiscovery))
-	if auth == "" || discPath == "" || len(rawPayload) == 0 {
+	// agy can invoke hooks without stdin; those events still report status.
+	if auth == "" || discPath == "" || (len(rawPayload) == 0 && prov != ProviderAntigravity) {
 		return 0
 	}
 
@@ -60,6 +62,8 @@ func RunCLIHelper(provider string, stdin io.Reader, stdout io.Writer) int {
 		ev = NormalizeCodexPayload(rawPayload, disc.RuntimeID, agentPID)
 	case ProviderClaude:
 		ev = NormalizeClaudePayload(rawPayload, disc.RuntimeID, agentPID)
+	case ProviderAntigravity:
+		ev = NormalizeAntigravityPayload(os.Getenv(EnvAntigravityEvent), rawPayload, disc.RuntimeID, agentPID)
 	}
 	if ev == nil {
 		return 0
@@ -177,7 +181,7 @@ func NormalizeCodexPayload(raw []byte, targetRuntimeID string, agentPID int) *Ev
 		return nil
 	}
 
-	return &EventRequest{
+	ev := &EventRequest{
 		Version:         ProtocolVersion,
 		Provider:        ProviderCodex,
 		Kind:            kind,
@@ -188,6 +192,21 @@ func NormalizeCodexPayload(raw []byte, targetRuntimeID string, agentPID int) *Ev
 		ToolName:        toolName,
 		AgentPID:        agentPID,
 	}
+	switch eventName {
+	case "PreToolUse", "PermissionRequest", "PostToolUse":
+		// Orca's extractCodexToolFields (codex-tool-fields.ts:19-24) tries each input field.
+		for _, key := range []string{"tool_input", "input", "arguments"} {
+			if ev.ToolInput = DeriveToolInputPreview(toolName, m[key]); ev.ToolInput != "" {
+				break
+			}
+		}
+	}
+	if eventName == "Stop" {
+		// Codex reports its final reply only on Stop.
+		msg, _ := m["last_assistant_message"].(string)
+		ev.LastAssistantMessage = NormalizeAssistantMessage(msg)
+	}
+	return ev
 }
 
 // NormalizeClaudePayload maps a Claude Code command-hook stdin JSON payload to a bounded EventRequest.
@@ -260,7 +279,7 @@ func NormalizeClaudePayload(raw []byte, targetRuntimeID string, agentPID int) *E
 		return nil
 	}
 
-	return &EventRequest{
+	ev := &EventRequest{
 		Version:         ProtocolVersion,
 		Provider:        ProviderClaude,
 		Kind:            kind,
@@ -271,6 +290,21 @@ func NormalizeClaudePayload(raw []byte, targetRuntimeID string, agentPID int) *E
 		ToolName:        toolName,
 		AgentPID:        agentPID,
 	}
+	switch eventName {
+	case "PreToolUse", "PostToolUse", "PermissionRequest":
+		// Orca's extractClaudeToolFields (claude-tool-fields.ts:22-38).
+		ev.ToolInput = DeriveToolInputPreview(toolName, m["tool_input"])
+	}
+	if eventName == "Stop" {
+		// Claude's Stop carries the final reply; older builds only have it in the transcript.
+		msg, _ := m["last_assistant_message"].(string)
+		if strings.TrimSpace(msg) == "" {
+			path, _ := m["transcript_path"].(string)
+			msg = ReadLastAssistantFromTranscript(path)
+		}
+		ev.LastAssistantMessage = NormalizeAssistantMessage(msg)
+	}
+	return ev
 }
 
 func readStringField(m map[string]any, keys ...string) string {

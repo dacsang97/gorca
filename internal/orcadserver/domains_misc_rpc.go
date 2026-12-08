@@ -1271,15 +1271,17 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 					extraRows = append(extraRows, agentRow{
 						wtID: rec.WorktreeID,
 						row: orcarpc.WorktreeAgentRow{
-							PaneKey:          tabID + ":" + leafID,
-							Address:          rec.Handle,
-							State:            det.State,
-							AgentType:        det.AgentType,
-							Prompt:           det.Prompt,
-							ConversationName: convName,
-							StateStartedAt:   stateStartedMS,
-							UpdatedAt:        updMS,
-							HasLivePty:       true,
+							PaneKey:              tabID + ":" + leafID,
+							Address:              rec.Handle,
+							State:                det.State,
+							WorkingMode:          det.WorkingMode,
+							AgentType:            det.AgentType,
+							Prompt:               det.Prompt,
+							LastAssistantMessage: det.LastAssistantMessage,
+							ConversationName:     convName,
+							StateStartedAt:       stateStartedMS,
+							UpdatedAt:            updMS,
+							HasLivePty:           true,
 						},
 						proc: orcarpc.WorktreeProcess{
 							ID:             rec.Handle,
@@ -1287,8 +1289,8 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 							TerminalHandle: rec.Handle,
 							Agent:          det.AgentType,
 							Name:           procName,
-							Status:         det.State,
-							Summary:        det.Prompt,
+							Status:         agentProcessStatus(det),
+							Summary:        strings.Join(strings.Fields(firstNonempty(det.LastAssistantMessage, det.Prompt)), " "),
 							StateStartedAt: stateStartedMS,
 							UpdatedAt:      updMS,
 						},
@@ -1411,7 +1413,8 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 		}
 		status := "idle"
 		for _, ag := range agents {
-			if ag.State == "blocked" {
+			// A blocked or waiting agent both need the user (Orca rolls both up to permission).
+			if ag.State == "blocked" || ag.State == "waiting" {
 				status = "blocked"
 				break
 			}
