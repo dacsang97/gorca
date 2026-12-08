@@ -3652,67 +3652,65 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		}
 
 	case "agent.launch", "agent.launchReplay":
+		type launchIntent struct {
+			Agent             string `json:"agent"`
+			Surface           string `json:"surface"`
+			NativeChatDefault *bool  `json:"nativeChatDefault"`
+			SessionID         string `json:"sessionId"`
+			Cwd               string `json:"cwd"`
+			Target            struct {
+				Worktree string `json:"worktree"`
+			} `json:"target"`
+			Prompt         json.RawMessage   `json:"prompt"`
+			SessionOptions map[string]string `json:"sessionOptions"`
+			ChatOptions    map[string]string `json:"chatOptions"`
+		}
 		var p struct {
+			launchIntent
 			OperationID string            `json:"operationId"`
 			Worktree    string            `json:"worktree"`
-			Agent       string            `json:"agent"`
-			Prompt      string            `json:"prompt"`
 			Options     map[string]string `json:"options"`
-			Intent      *struct {
-				Agent             string            `json:"agent"`
-				Surface           string            `json:"surface"`
-				NativeChatDefault *bool             `json:"nativeChatDefault"`
-				SessionID         string            `json:"sessionId"`
-				PaneKey           string            `json:"paneKey"`
-				Cwd               string            `json:"cwd"`
-				AccountEnv        map[string]string `json:"accountEnv"`
-				Target            struct {
-					Kind     string `json:"kind"`
-					Worktree string `json:"worktree"`
-				} `json:"target"`
-				Prompt *struct {
-					Text     string `json:"text"`
-					Delivery string `json:"delivery"`
-				} `json:"prompt"`
-				ChatOptions map[string]string `json:"chatOptions"`
-			} `json:"intent"`
+			Intent      *launchIntent     `json:"intent"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid agent.launch parameters"), true
 		}
 
-		wtSel := p.Worktree
-		ag := p.Agent
-		promptText := p.Prompt
-		promptDelivery := "submit"
-		surface := ""
-		var nativeChatDefault *bool
-		reservedSID := ""
-		cwdOverride := ""
-		opts := p.Options
-
+		// Current phones send intent fields at the top level. Older callers
+		// send a nested intent or just worktree, agent and a string prompt.
+		intent := p.launchIntent
 		if p.Intent != nil {
-			if p.Intent.Target.Worktree != "" {
-				wtSel = p.Intent.Target.Worktree
-			}
-			if p.Intent.Agent != "" {
-				ag = p.Intent.Agent
-			}
-			surface = p.Intent.Surface
-			nativeChatDefault = p.Intent.NativeChatDefault
-			reservedSID = p.Intent.SessionID
-			cwdOverride = p.Intent.Cwd
-			if p.Intent.Prompt != nil {
-				promptText = p.Intent.Prompt.Text
-				if p.Intent.Prompt.Delivery != "" {
-					promptDelivery = p.Intent.Prompt.Delivery
+			intent = *p.Intent
+		}
+		wtSel := firstNonempty(intent.Target.Worktree, p.Worktree)
+		ag := firstNonempty(intent.Agent, p.Agent, "claude")
+		var prompt struct {
+			Text     string `json:"text"`
+			Delivery string `json:"delivery"`
+		}
+		rawPrompt := intent.Prompt
+		if len(rawPrompt) == 0 {
+			rawPrompt = p.Prompt
+		}
+		if len(rawPrompt) > 0 {
+			if rawPrompt[0] == '"' {
+				if err := json.Unmarshal(rawPrompt, &prompt.Text); err != nil {
+					return nil, rpcError("invalid_argument", "Invalid agent launch prompt"), true
 				}
-			}
-			if len(p.Intent.ChatOptions) > 0 && len(opts) == 0 {
-				opts = p.Intent.ChatOptions
+			} else if err := json.Unmarshal(rawPrompt, &prompt); err != nil {
+				return nil, rpcError("invalid_argument", "Invalid agent launch prompt"), true
 			}
 		}
-		ag = firstNonempty(ag, "claude")
+		promptText := prompt.Text
+		promptDelivery := firstNonempty(prompt.Delivery, "submit")
+		surface := intent.Surface
+		opts := p.Options
+		if len(opts) == 0 {
+			opts = intent.ChatOptions
+		}
+		if len(opts) == 0 {
+			opts = intent.SessionOptions
+		}
 		wtClean := strings.TrimPrefix(wtSel, "id:")
 		if m.server != nil {
 			if resolvedWT, wErr := m.server.catalog.resolveWorktree(ctx, wtClean); wErr == nil && resolvedWT.ID != "" {
@@ -3721,14 +3719,14 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		}
 
 		wantTerminal := surface == "terminal" ||
-			(surface == "" && nativeChatDefault != nil && !*nativeChatDefault) ||
+			(surface == "" && intent.NativeChatDefault != nil && !*intent.NativeChatDefault) ||
 			(ag != "claude" && ag != "codex")
 
 		if wantTerminal && m.server != nil {
 			createTabRaw, _ := json.Marshal(map[string]any{
 				"worktree": "id:" + wtClean,
 				"agent":    ag,
-				"cwd":      cwdOverride,
+				"cwd":      intent.Cwd,
 				"select":   true,
 			})
 			tabOut, tabErr := m.server.catalog.mutateCreateTerminalTab(ctx, createTabRaw)
@@ -3780,7 +3778,7 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		}
 
 		u, _ := orcad.NewUUIDv4()
-		sid := reservedSID
+		sid := intent.SessionID
 		if sid == "" {
 			sid = "sess_" + strings.ReplaceAll(u, "-", "")
 		}

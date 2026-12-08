@@ -534,6 +534,62 @@ func TestNativePanelCloseUpdatesConnectedSessionTabSubscribers(t *testing.T) {
 	}
 }
 
+func TestMobileNewTabLaunchesAgentInWorkspace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix peer credentials")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, host, _, wt := newTestAgentHookEnv(t)
+	s.terminal.host, _ = newTerminalProtocolFixture(t, ctx, host)
+	worktree, rpcErr := s.catalog.resolveWorktree(ctx, wt)
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	principal := &paired.Principal{Scope: "mobile", DeviceID: "test-mobile"}
+	for _, tc := range []struct {
+		agent  string
+		method string
+		extra  map[string]any
+	}{
+		{agent: "omp", method: "agent.launchReplay", extra: map[string]any{"operationId": "mobile-omp"}},
+		{agent: "codex", method: "agent.launch", extra: map[string]any{"nativeChatDefault": false}},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			params := tc.extra
+			params["agent"] = tc.agent
+			params["target"] = map[string]string{"kind": "existing", "worktree": "id:" + wt}
+			reply, rpcErr := s.dispatch(ctx, principal, localrpc.Request{
+				ID: tc.agent, Method: tc.method, Params: mustJSON(params),
+			})
+			if rpcErr != nil {
+				t.Fatal(rpcErr)
+			}
+			var result struct {
+				WorktreeID string `json:"worktreeId"`
+				Outcome    struct {
+					Kind    string `json:"kind"`
+					Handle  string `json:"handle"`
+					PaneKey string `json:"paneKey"`
+				} `json:"outcome"`
+			}
+			if err := json.Unmarshal(mustJSON(reply), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.WorktreeID != wt || result.Outcome.Kind != "terminal" || result.Outcome.Handle == "" {
+				t.Fatalf("unexpected launch result: %+v", result)
+			}
+			term, ok := s.terminal.readTerminalTabRecord(result.Outcome.Handle)
+			if !ok || term.Cwd != worktree.Path || term.WorktreeID != wt || term.LaunchAgent != tc.agent {
+				t.Fatalf("unexpected launched terminal: %+v (found: %v)", term, ok)
+			}
+			if result.Outcome.PaneKey != term.TabID+":"+term.LeafID {
+				t.Fatalf("pane key %q does not identify terminal %+v", result.Outcome.PaneKey, term)
+			}
+		})
+	}
+}
+
 func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("PTY protocol fixture uses Unix peer credentials")
