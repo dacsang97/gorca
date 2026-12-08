@@ -61,7 +61,7 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						isActive := i == leaf.ActiveTab
 						c.Key(tab.ID)
 						tEl := tabs.Tab(i).
-							Height(theme.TabH).Shrink(0).PaddingX(16).Gap(7).
+							Height(theme.TabH).Shrink(0).PaddingX(theme.Space3).Gap(7).
 							AlignItems(ui.Center).Cursor(ui.CursorPointer)
 						tEl.PopoverMenu(func(menu *ui.Menu) {
 							if menu.Item("Copy ID").Chosen() {
@@ -146,14 +146,18 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 								ui.Icon(c, icons.Unzoom).Size(12, 12).TextColor(p.Accent).Shrink(0)
 							}
 
+							const closeSize = 18
 							if isActive || hovered {
 								if uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
-									BoxSize:   18,
+									BoxSize:   closeSize,
 									GlyphSize: 11,
 									Title:     "Close " + label,
 								}).Clicked() && cb.OnClose != nil {
 									cb.OnClose(leaf.PaneID, i)
 								}
+							} else {
+								// Keep the label and neighboring tabs still when Close appears.
+								ui.Box(c).Size(closeSize, closeSize).Shrink(0)
 							}
 						})
 						if tEl.Clicked() && cb.OnSelect != nil {
