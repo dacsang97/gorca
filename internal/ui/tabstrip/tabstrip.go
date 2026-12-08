@@ -95,6 +95,11 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 							tEl.Radius(theme.RadiusMD).Background(p.FillTertiary)
 							txtCol = p.TextSecondary
 						}
+						if !isActive && i+1 < len(leaf.Tabs) && i+1 != leaf.ActiveTab {
+							tEl.Draw(func(painter *ui.Painter, r ui.Rect) {
+								painter.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + r.H/4, W: 1, H: r.H / 2}, p.BorderStrong, 0)
+							})
+						}
 
 						tEl.Drag(splittree.TabDrag{
 							SourcePaneID: leaf.PaneID,
