@@ -55,14 +55,14 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 				titleEl.ContextMenu(rootMenu)
 				plusBtn := ui.ButtonBase(c.Key("New file or folder"))
 				uikit.StyleActionIcon(c, plusBtn, icons.Plus, p, uikit.ActionIconProps{
-					BoxSize:   24,
+					BoxSize:   theme.ControlXS,
 					GlyphSize: 13.5,
 					Title:     "New file or folder",
 				}).PopoverMenuButton(func(m *ui.Menu) {
 					t.createMenu(m, "", true, false)
 				})
 				if uikit.ActionIcon(c.Key("Refresh files"), icons.Refresh, p, uikit.ActionIconProps{
-					BoxSize:   24,
+					BoxSize:   theme.ControlXS,
 					GlyphSize: 13.5,
 					Title:     "Refresh files",
 				}).Clicked() && cb.OnLoadDir != nil {

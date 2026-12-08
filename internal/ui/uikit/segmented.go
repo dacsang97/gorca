@@ -24,7 +24,7 @@ func Segmented(c *ui.Context, selected *int, options []string, p theme.Palette, 
 	case theme.SizeSM:
 		itemH, padX, fontSz, trackRad, pillRad = 22, 8, theme.FontXS, theme.RadiusSM, theme.RadiusXS
 	case theme.SizeLG:
-		itemH, padX, fontSz, trackRad, pillRad = 30, 14, theme.FontBase, theme.RadiusLG, theme.RadiusMD
+		itemH, padX, fontSz, trackRad, pillRad = 30, 14, theme.FontBase, theme.RadiusLG, theme.RadiusLG-2
 	}
 
 	parts := ui.SegmentedBase(c, selected, len(options))
@@ -63,9 +63,6 @@ func Segmented(c *ui.Context, selected *int, options []string, p theme.Palette, 
 				weight = theme.WeightSemibold
 			} else if seg.Hovered() || seg.Focused() {
 				fg = p.TextPrimary
-			}
-			if seg.Pressed() {
-				seg.Scale(0.98, 0.98)
 			}
 
 			seg.Children(func() {

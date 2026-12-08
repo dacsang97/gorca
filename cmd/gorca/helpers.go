@@ -51,6 +51,7 @@ func (h *desktopHelpers) startup(ctx context.Context) error {
 
 func (h *desktopHelpers) complete(err error) {
 	h.status.Busy, h.status.Error = false, ""
+	h.status.Operation = ""
 	if err != nil {
 		h.status.Error = err.Error()
 	}
@@ -65,6 +66,15 @@ func (h *desktopHelpers) run(parent context.Context, action string, restart func
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	h.status.Busy, h.status.Error = true, ""
+	h.status.Operation = action
+	if action == "install" && h.status.Installed != "" {
+		switch {
+		case h.status.Available != "" && h.status.Available != h.status.Installed:
+			h.status.Operation = "download"
+		default:
+			h.status.Operation = "repair"
+		}
+	}
 	h.app.SetHelperStatus(h.status)
 	var err error
 	switch action {

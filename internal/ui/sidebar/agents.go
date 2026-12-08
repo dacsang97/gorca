@@ -278,7 +278,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			ui.Column(c).Fill().PaddingX(12).PaddingY(10).Gap(4).Children(func() {
 				ui.Text(c, "No active agents").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextSecondary)
 				ui.Text(c, "Claude, Codex & ACP sessions appear here by urgency once running.").
-					FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+					FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap().Pretty()
 			})
 			return
 		}

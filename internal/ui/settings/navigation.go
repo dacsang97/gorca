@@ -22,9 +22,9 @@ var pages = [...]page{
 	TabAgentHooks:  {"Agent Hooks", "Set up activity and conversation titles for coding agents on this computer.", "integrations codex claude code pi omp oh my pi approval repair", icons.Sparkles},
 	TabHosts:       {"Machines", "Manage saved connections and who can access this computer.", "remote hosts add machine orca link share this machine copy pair revoke access remove ssh wsl retry", icons.Desktop},
 	TabKeybindings: {"Shortcuts", "See the keys for common workspace and terminal actions.", "keyboard keybindings hotkeys command palette quick open find search split close save", icons.Keyboard},
-	TabRuntime:     {"Runtime", "Check the Orca connection, update helpers, and configure networking.", "server process diagnostics profile path install repair restart update tailscale tailnet network lan loopback bind listening hostname permissions accessibility screen recording tcc macos privacy", icons.Server},
+	TabRuntime:     {"Runtime", "Check the Orca connection and configure networking.", "server process diagnostics profile path tailscale tailnet network lan loopback bind listening hostname permissions accessibility screen recording tcc macos privacy", icons.Server},
 	TabProfiles:    {"Profiles", "Switch GOrca profiles or preview an import from Orca.", "account workspace credentials migration re-import", icons.Layers},
-	TabUpdates:     {"Updates", "Check for a new version of the GOrca desktop app.", "check for updates upgrade release version app software", icons.Refresh},
+	TabUpdates:     {"Updates", "Manage the GOrca desktop app and local runtime helpers.", "check for updates upgrade release version app software runtime helpers install download repair restart", icons.Refresh},
 }
 
 var navGroups = [...]struct {
@@ -80,15 +80,7 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 					case TabProfiles:
 						profilesPage(c, p, cb)
 					case TabUpdates:
-						uikit.SectionGroup(c, "GOrca desktop", "", p, func() {
-							uikit.SettingRow(c, "App updates", "Runtime helpers are updated separately under Runtime.", nil, p, func() {
-								if uikit.Button(c, "Check for Updates…", p, uikit.ButtonProps{
-									Icon: icons.Refresh, Disabled: cb.OnCheckAppUpdates == nil,
-								}).Clicked() {
-									cb.OnCheckAppUpdates()
-								}
-							})
-						})
+						updatesPage(c, s, rt, p, cb)
 					}
 				})
 			})
@@ -113,7 +105,7 @@ func settingsNav(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 		ui.Scroll(c.Key("settings-nav")).Grow(1).MinHeight(0).FillWidth().Children(func() {
 			ui.Column(c).FillWidth().Gap(theme.Space3).Children(func() {
 				renderItem := func(tab Tab) {
-					if settingsNavItem(c, pages[tab], tab == s.ActiveTab, tab == TabRuntime, rt, s.Helpers, p).Clicked() {
+					if settingsNavItem(c, pages[tab], tab == s.ActiveTab, tab, rt, s.Helpers, p).Clicked() {
 						selectPage(tab)
 					}
 				}
@@ -164,7 +156,7 @@ func matchesPage(pg page, words []string) bool {
 	return true
 }
 
-func settingsNavItem(c *ui.Context, pg page, active, runtime bool, rt state.RuntimeStatus, helpers HelperStatus, p theme.Palette) ui.Element {
+func settingsNavItem(c *ui.Context, pg page, active bool, tab Tab, rt state.RuntimeStatus, helpers HelperStatus, p theme.Palette) ui.Element {
 	button := ui.ButtonBase(c.Key(pg.title)).FillWidth().Height(theme.ControlMD).PaddingX(theme.Space2).Gap(theme.Space2).
 		Justify(ui.Start).AlignItems(ui.Center).Radius(theme.RadiusMD).
 		Label(pg.title).Selected(active).Cursor(ui.CursorPointer)
@@ -181,14 +173,16 @@ func settingsNavItem(c *ui.Context, pg page, active, runtime bool, rt state.Runt
 	button.Children(func() {
 		ui.Icon(c, pg.icon).Size(15, 15).Shrink(0).TextColor(iconColor)
 		ui.Text(c, pg.title).Grow(1).MinWidth(0).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(textColor).SingleLine()
-		if runtime {
-			if helpers.Installed != "" && helpers.Available != "" && helpers.Available != helpers.Installed {
-				button.Description("Runtime helper update available")
-				ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Background(p.Accent)
-			} else if rt.Connected {
-				button.Description("Connected")
-				ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Background(p.Success)
-			}
+		switch {
+		case tab == TabUpdates && helpers.RestartRequired:
+			button.Description("Local runtime restart required")
+			ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Background(p.Accent)
+		case tab == TabUpdates && helperUpdateAvailable(helpers):
+			button.Description("Runtime helper update available")
+			ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Background(p.Accent)
+		case tab == TabRuntime && rt.Connected:
+			button.Description("Connected")
+			ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Background(p.Success)
 		}
 	})
 	return button

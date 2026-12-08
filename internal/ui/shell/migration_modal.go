@@ -77,31 +77,36 @@ func (a *App) ensureBrowserTabState(tab splittree.Tab) *browserpane.State {
 		st = browserpane.NewFromTab(tab)
 		a.Browsers[key] = st
 	}
-	needDocLoad := st.DocFilePath != "" && st.DocContent == "" && tab.WorktreeID != ""
-	docPath := st.DocFilePath
-	wtID := tab.WorktreeID
+	cl := a.client
 	a.mu.Unlock()
-
-	if needDocLoad {
-		go func() {
-			cl := a.Client()
-			if cl == nil {
-				return
-			}
-			res, err := cl.FilesRead(context.Background(), wtID, docPath)
-			a.mu.Lock()
-			if err == nil && res != nil {
-				st.DocContent = res.Content
-			} else if err != nil {
-				st.DocContent = "Could not load document: " + err.Error()
-			}
-			a.mu.Unlock()
-			if a.Invalidate != nil {
-				a.Invalidate()
-			}
-		}()
-	}
+	a.loadBrowserDocument(cl, key, st, false)
 	return st
+}
+
+func (a *App) loadBrowserDocument(cl *orcarpc.Client, key string, st *browserpane.State, retry bool) {
+	if cl == nil {
+		return
+	}
+	docPath, request := st.BeginDocumentLoad(retry)
+	if request == 0 {
+		return
+	}
+	if retry && a.Invalidate != nil {
+		a.Invalidate()
+	}
+	go func() {
+		res, err := cl.FilesRead(context.Background(), st.WorktreeID, docPath)
+		var content string
+		if err == nil {
+			content = res.Content
+		}
+		a.mu.RLock()
+		applied := a.Browsers[key] == st && st.CompleteDocumentLoad(request, content, err)
+		a.mu.RUnlock()
+		if applied && a.Invalidate != nil {
+			a.Invalidate()
+		}
+	}()
 }
 
 func (a *App) createBrowserTabAsync(paneID, worktreeID string) {

@@ -225,44 +225,65 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	if err := tester.Click("Runtime"); err != nil {
 		t.Fatal(err)
 	}
-	requireText("Built in", "Downloadable helpers", "Not installed", "Not checked")
-	if tester.HasText("Apply via Restart Orcad") {
-		t.Fatal("restart shown before any changes are pending")
+	requireText("Manage runtime updates")
+	if tester.HasText("Install helpers") {
+		t.Fatal("runtime connection settings must not duplicate update actions")
 	}
-	clickAction("Check for updates", "check")
-	clickAction("Install", "install")
+	if err := tester.Click("Manage runtime updates"); err != nil {
+		t.Fatal(err)
+	}
+	requireText("Helpers not installed", "GOrca desktop")
+	clickAction("Install helpers", "install")
 
-	st.Helpers.Installed, st.Helpers.Available = "v1.2.3", "v1.2.4"
+	st.Helpers.Installed = "v1.2.3"
 	tester.Frame()
-	requireText("v1.2.3", "v1.2.4", "Update available")
-	clickAction("Update", "install")
+	clickAction("Check for helper updates", "check")
+	st.Helpers.Available = "v1.2.4"
+	tester.Frame()
+	requireText("Helper update available")
+	clickAction("Download helper update", "install")
 
 	st.Helpers.Installed = st.Helpers.Available
 	st.Helpers.RestartRequired = true
 	tester.Frame()
-	requireText("Up to date", "Changes pending")
-	clickAction("Repair", "install")
-	requireDisabled("Apply via Restart Orcad")
+	requireText("Restart required", "Switch to Local Host before applying the update.")
+	if tester.HasText("Up to date") || tester.HasText("Repair helpers") || tester.HasText("Restart local runtime to apply") {
+		t.Fatal("staged updates must not show conflicting or remote actions")
+	}
 	st.ActiveRemoteID = ""
 	tester.Frame()
-	clickAction("Apply via Restart Orcad", "restart")
+	clickAction("Restart local runtime to apply", "restart")
+	saveSettingsSnapshot(t, "updates-helpers-pending", tester)
 
-	st.Helpers.Busy = true
+	st.Helpers.Busy, st.Helpers.Operation = true, "restart"
 	tester.Frame()
-	requireText("Working on runtime helpers…")
-	requireDisabled("Check for updates", "Repair", "Apply via Restart Orcad")
+	requireDisabled("Restarting local runtime…")
 
 	st.Helpers.Busy = false
-	st.Helpers.Error = "Could not download helpers"
+	st.Helpers.Error = "Could not verify terminal sessions"
 	st.CanRestartHelpers = false
 	tester.Frame()
-	requireText(st.Helpers.Error)
-	requireDisabled("Apply via Restart Orcad")
-	clickAction("Repair", "install")
+	requireText(st.Helpers.Error, "Restart local Orcad manually to apply the update.")
+	if tester.HasText("Restart local runtime to apply") {
+		t.Fatal("unmanaged restart must not be offered")
+	}
+	st.Helpers.RestartRequired, st.Helpers.Error = false, ""
+	tester.Frame()
+	requireText("Up to date")
+	if tester.HasText("Repair helpers") {
+		t.Fatal("repair should not compete with the normal update action")
+	}
+	if err := tester.Click("Show runtime helper details"); err != nil {
+		t.Fatal(err)
+	}
+	clickAction("Repair helpers", "install")
 
 	st.Helpers.Managed = false
 	tester.Frame()
-	requireDisabled("Check for updates", "Repair")
+	requireText("Managed externally")
+	if tester.HasText("Repair helpers") || tester.HasText("Check for helper updates") {
+		t.Fatal("local helper controls must not be offered in unmanaged settings")
+	}
 }
 
 func TestSettingsContentAlignment(t *testing.T) {
@@ -501,11 +522,14 @@ func TestSettingsSearchOpensRelevantPageWithoutChangingSettings(t *testing.T) {
 	tester.Type("helper update")
 	tester.Key(0, ui.KeyEnter)
 	if !tester.HasText("Runtime Helpers") || s.ThemeMode != theme.ModeDark {
-		t.Fatalf("Enter should open Runtime without modifying preferences: %v", tester.Texts())
+		t.Fatalf("Enter should open Updates without modifying preferences: %v", tester.Texts())
+	}
+	if s.ActiveTab != TabUpdates {
+		t.Fatalf("helper update search opened tab %v", s.ActiveTab)
 	}
 }
 
-func TestAppUpdatesAreDiscoverableSeparatelyFromHelpers(t *testing.T) {
+func TestUpdatesKeepsDesktopAndHelperActionsSeparate(t *testing.T) {
 	s := NewState()
 	var checks int
 	tester := ui.NewTester(func(c *ui.Context) {
@@ -514,11 +538,11 @@ func TestAppUpdatesAreDiscoverableSeparatelyFromHelpers(t *testing.T) {
 	if err := tester.Click("Updates"); err != nil {
 		t.Fatal(err)
 	}
-	if !tester.HasText("App updates") || tester.HasText("Runtime Helpers") {
-		t.Fatalf("Updates must show the desktop update action, not helper maintenance: %v", tester.Texts())
+	if !tester.HasText("GOrca desktop") || !tester.HasText("Runtime Helpers") {
+		t.Fatalf("Updates must show both components: %v", tester.Texts())
 	}
-	if err := tester.Click("Check for Updates…"); err != nil || checks != 1 {
-		t.Fatalf("manual app update check: calls=%d, err=%v", checks, err)
+	if err := tester.Click("Check for desktop updates…"); err != nil || checks != 1 {
+		t.Fatalf("manual desktop update check: calls=%d, err=%v", checks, err)
 	}
 }
 

@@ -229,7 +229,7 @@ func AnimationsActive() bool {
 // or a strictly static icon (0 FPS) when unfocused.
 func Spinner(c *ui.Context, size float32, col ui.Color) ui.Element {
 	ic := ui.Icon(c, icons.LoaderCircle).Size(size, size).TextColor(col).Shrink(0)
-	if animationsActive.Load() {
+	if animationsActive.Load() && !c.Preferences().ReduceMotion {
 		ic.Rotate(ic.Loop("gorca-spin", 900*time.Millisecond, ui.Linear) * 360)
 	}
 	return ic

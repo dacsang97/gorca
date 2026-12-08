@@ -68,3 +68,18 @@ var (
 	ModalExitAnim  = ui.Animation{Duration: 120 * time.Millisecond, Ease: ExitEase}
 	BackdropAnim   = ui.Animation{Duration: 160 * time.Millisecond, Ease: SoftEase}
 )
+
+// PressFeedback animates only the visual scale and follows the latest press state.
+func PressFeedback(c *ui.Context, e ui.Element, pressed, static bool) {
+	if static || c.Preferences().ReduceMotion {
+		return
+	}
+	target := float32(1)
+	if pressed {
+		target = 0.96
+	}
+	scale := e.AnimateTo("press-scale", target, PressAnim)
+	if scale != 1 {
+		e.Scale(scale, scale)
+	}
+}

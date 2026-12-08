@@ -364,7 +364,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).
 					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
 					ui.Text(c, "No projects yet").FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
-					ui.Text(c, "Open a local folder or git repository to start working.").FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).Wrap()
+					ui.Text(c, "Open a local folder or git repository to start working.").FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).Wrap().Pretty()
 					if uikit.Button(c, "Open Project Folder…", p, uikit.ButtonProps{
 						Variant: uikit.BtnPrimary,
 						Size:    theme.SizeSM,

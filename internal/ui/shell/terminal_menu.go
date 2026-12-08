@@ -125,17 +125,17 @@ func titleFromAgentPrompt(prompt string) string {
 }
 
 func restoreCustomTabTitles(root *splittree.Node, old []splittree.Tab) {
-	type labels struct{ custom, generated string }
-	var names map[string]labels
+	type savedMeta struct{ custom, generated, shell string }
+	var metaByID map[string]savedMeta
 	for _, tab := range old {
-		if tab.CustomTitle != "" || tab.GeneratedTitle != "" {
-			if names == nil {
-				names = make(map[string]labels)
+		if tab.CustomTitle != "" || tab.GeneratedTitle != "" || tab.Shell != "" {
+			if metaByID == nil {
+				metaByID = make(map[string]savedMeta)
 			}
-			names[tab.ID] = labels{tab.CustomTitle, tab.GeneratedTitle}
+			metaByID[tab.ID] = savedMeta{tab.CustomTitle, tab.GeneratedTitle, tab.Shell}
 		}
 	}
-	if len(names) == 0 {
+	if len(metaByID) == 0 {
 		return
 	}
 	var restore func(*splittree.Node)
@@ -145,11 +145,14 @@ func restoreCustomTabTitles(root *splittree.Node, old []splittree.Tab) {
 		}
 		for i := range n.Tabs {
 			tab := &n.Tabs[i]
-			name := names[tab.ID]
-			if name.custom != "" {
-				tab.Title, tab.CustomTitle = name.custom, name.custom
-			} else if name.generated != "" && tab.CustomTitle == "" {
-				tab.Title, tab.GeneratedTitle = name.generated, name.generated
+			m := metaByID[tab.ID]
+			if m.custom != "" {
+				tab.Title, tab.CustomTitle = m.custom, m.custom
+			} else if m.generated != "" && tab.CustomTitle == "" {
+				tab.Title, tab.GeneratedTitle = m.generated, m.generated
+			}
+			if tab.Shell == "" && m.shell != "" {
+				tab.Shell = m.shell
 			}
 		}
 		restore(n.First)

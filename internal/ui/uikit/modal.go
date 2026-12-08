@@ -39,9 +39,12 @@ func Modal(c *ui.Context, open *bool, p theme.Palette, props ModalProps, content
 			Radius(theme.RadiusLG).Clip().
 			Background(p.BgElevated).TextColor(p.TextPrimary).
 			Transition(ui.ElementTransition{
-				Duration: theme.DurMid,
-				Ease:     theme.SoftEase,
-				Enter:    &ui.Motion{Scale: 0.97},
+				Duration:     theme.DurMid,
+				Ease:         theme.SoftEase,
+				ExitDuration: theme.DurFast,
+				ExitEase:     theme.ExitEase,
+				Enter:        &ui.Motion{Scale: 0.97},
+				Exit:         &ui.Motion{Scale: 0.98, Y: -4},
 			})
 		if props.Height > 0 {
 			panel.Height(props.Height)
@@ -52,9 +55,9 @@ func Modal(c *ui.Context, open *bool, p theme.Palette, props ModalProps, content
 			if props.Title != "" {
 				ui.Row(c).FillWidth().Padding(14, 14, 10, 18).Gap(10).AlignItems(ui.Start).Shrink(0).Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Text(c, props.Title).FontSize(theme.FontLG - 1).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+						ui.Text(c, props.Title).FontSize(theme.FontLG - 1).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap().Balance()
 						if props.Subtitle != "" {
-							ui.Text(c, props.Subtitle).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
+							ui.Text(c, props.Subtitle).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap().Pretty()
 						}
 					})
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {

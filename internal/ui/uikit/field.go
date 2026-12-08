@@ -199,9 +199,9 @@ func Field(c *ui.Context, label, hint, errText string, p theme.Palette, control 
 		}
 		control()
 		if errText != "" {
-			ui.Text(c, errText).FontSize(theme.FontXS).TextColor(p.Danger).Wrap()
+			ui.Text(c, errText).FontSize(theme.FontXS).TextColor(p.Danger).Wrap().Pretty()
 		} else if hint != "" {
-			ui.Text(c, hint).FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+			ui.Text(c, hint).FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap().Pretty()
 		}
 	})
 }

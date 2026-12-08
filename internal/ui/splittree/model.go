@@ -53,6 +53,8 @@ type Tab struct {
 	WorktreeID         string        `json:"worktreeId,omitempty"`
 	TerminalHandle     string        `json:"terminalHandle,omitempty"`
 	SessionID          string        `json:"sessionId,omitempty"`
+	Agent              string        `json:"agent,omitempty"`
+	Shell              string        `json:"shell,omitempty"`
 	FilePath           string        `json:"filePath,omitempty"`
 	URL                string        `json:"url,omitempty"`
 	BrowserWorkspaceID string        `json:"browserWorkspaceId,omitempty"`

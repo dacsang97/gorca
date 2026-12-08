@@ -16,7 +16,11 @@ import (
 // button.
 func renderSearchRow(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	ui.Row(c).FillWidth().PaddingX(10).PaddingBottom(6).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
-		field := ui.Row(c).Height(30).PaddingLeft(9).PaddingRight(4).Gap(7).Radius(theme.RadiusMD).
+		rightPad := float32(6)
+		if s.FilterQuery != "" {
+			rightPad = 5
+		}
+		field := ui.Row(c).Height(theme.ControlMD).PaddingLeft(9).PaddingRight(rightPad).Gap(7).Radius(theme.RadiusMD).
 			Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Cursor(ui.CursorText).Transition(theme.FieldTransition)
 		var input ui.Element
 		field.Children(func() {
@@ -80,7 +84,7 @@ func renderSearchRow(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 		}
 
 		if uikit.ActionIcon(c, icons.Command, p, uikit.ActionIconProps{
-			BoxSize:   30,
+			BoxSize:   theme.ControlMD,
 			GlyphSize: 14,
 			Title:     "Command Palette",
 			Tooltip:   "Command Palette (⌘K)",

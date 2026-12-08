@@ -123,9 +123,9 @@ var Dark = Palette{
 	BorderFocus:  ui.Hex("#96b2d7"),
 
 	TextPrimary:     ui.Hex("#eeeeef"),
-	TextSecondary:   ui.Hex("#a0a2a8"),
-	TextMuted:       ui.Hex("#6e7076"),
-	TextPlaceholder: ui.Hex("#5c5e65"),
+	TextSecondary:   ui.Hex("#b2b5be"),
+	TextMuted:       ui.Hex("#868993"),
+	TextPlaceholder: ui.Hex("#6f727c"),
 	TextDisabled:    ui.Hex("#4d4f56"),
 
 	Solid:       ui.Hex("#eeeeef"),
@@ -186,9 +186,9 @@ var Light = Palette{
 	BorderFocus:  ui.Hex("#1f62d0"),
 
 	TextPrimary:     ui.Hex("#1b1b1e"),
-	TextSecondary:   ui.Hex("#5b5c62"),
-	TextMuted:       ui.Hex("#7e7f86"),
-	TextPlaceholder: ui.Hex("#9b9ca3"),
+	TextSecondary:   ui.Hex("#484a50"),
+	TextMuted:       ui.Hex("#696b73"),
+	TextPlaceholder: ui.Hex("#7a7c84"),
 	TextDisabled:    ui.Hex("#b2b3ba"),
 
 	Solid:       ui.Hex("#1b1b1e"),
