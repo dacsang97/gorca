@@ -98,8 +98,8 @@ func (b *pristineBackupStore) restoreIfEquivalent(targetPath string, strippedByt
 	return rec.RawBytes, true
 }
 
-// Suite coordinates setup, repair, removal, and status inspection across all four
-// allowlisted providers (`codex`, `claude`, `pi`, `omp`).
+// Suite coordinates setup, repair, removal, and status inspection across the allowlisted
+// providers (`codex`, `claude`, `pi`, `omp`, `antigravity`).
 type Suite struct {
 	mu          sync.Mutex
 	homeDirFunc func() (string, error)
@@ -166,6 +166,8 @@ func (s *Suite) InstallAll() ([]ProviderStatus, error) {
 			iErr = InstallClaudeHooks(home, goos, pre.Version, s.backups)
 		case ProviderPi, ProviderOmp:
 			iErr = InstallPiFamilyExtension(p, home)
+		case ProviderAntigravity:
+			iErr = InstallAntigravityHooks(home, goos, s.backups)
 		}
 		if iErr != nil {
 			errs = append(errs, iErr)
@@ -175,7 +177,7 @@ func (s *Suite) InstallAll() ([]ProviderStatus, error) {
 	return s.InspectAll(true), errors.Join(errs...)
 }
 
-// RemoveAll unregisters only GOrca-owned entries and artifacts across all four providers.
+// RemoveAll unregisters only GOrca-owned entries and artifacts across all providers.
 func (s *Suite) RemoveAll() ([]ProviderStatus, error) {
 	home, goos, err := s.resolveEnv()
 	if err != nil {
@@ -192,6 +194,9 @@ func (s *Suite) RemoveAll() ([]ProviderStatus, error) {
 		errs = append(errs, rErr)
 	}
 	if rErr := RemovePiFamilyExtension(ProviderOmp, home); rErr != nil {
+		errs = append(errs, rErr)
+	}
+	if rErr := RemoveAntigravityHooks(home, goos, s.backups); rErr != nil {
 		errs = append(errs, rErr)
 	}
 	return s.InspectAll(false), errors.Join(errs...)
@@ -217,5 +222,6 @@ func (s *Suite) InspectAll(enabled bool) []ProviderStatus {
 		InspectClaudeStatus(home, goos, enabled),
 		InspectPiFamilyStatus(ProviderPi, home, enabled),
 		InspectPiFamilyStatus(ProviderOmp, home, enabled),
+		InspectAntigravityStatus(home, goos, enabled),
 	}
 }

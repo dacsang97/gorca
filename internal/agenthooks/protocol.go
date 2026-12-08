@@ -50,6 +50,8 @@ const (
 	ProviderClaude = "claude"
 	ProviderPi     = "pi"
 	ProviderOmp    = "omp"
+	// ProviderAntigravity is Antigravity CLI, launched as `agy`.
+	ProviderAntigravity = "antigravity"
 )
 
 // Normalized lifecycle event kinds.
@@ -69,12 +71,13 @@ var SupportedProviders = []string{
 	ProviderClaude,
 	ProviderPi,
 	ProviderOmp,
+	ProviderAntigravity,
 }
 
 // IsValidProvider reports whether p is an allowlisted managed hook provider.
 func IsValidProvider(p string) bool {
 	switch p {
-	case ProviderCodex, ProviderClaude, ProviderPi, ProviderOmp:
+	case ProviderCodex, ProviderClaude, ProviderPi, ProviderOmp, ProviderAntigravity:
 		return true
 	}
 	return false
@@ -115,6 +118,9 @@ type EventRequest struct {
 	HookStartedAtMS int64  `json:"hookStartedAtMs,omitempty"`
 	ToolName        string `json:"toolName,omitempty"`
 	AgentPID        int    `json:"agentPid,omitempty"`
+	// HasUserInput marks an Antigravity event that carries the user's input, which is how a
+	// top-level conversation is told apart from a helper agent running inside the same pane.
+	HasUserInput bool `json:"hasUserInput,omitempty"`
 }
 
 // ProviderStatus reports the per-agent installation and readiness state for Settings UI.

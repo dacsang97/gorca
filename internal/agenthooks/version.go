@@ -57,6 +57,8 @@ func ProviderDisplayName(provider string) string {
 		return "Pi"
 	case ProviderOmp:
 		return "Oh My Pi"
+	case ProviderAntigravity:
+		return "Antigravity"
 	default:
 		return provider
 	}
@@ -72,7 +74,8 @@ func ResolveProviderBinary(provider, homeDir string) string {
 		}
 		return ""
 	}
-	if p, err := exec.LookPath(provider); err == nil && executableExists(p) {
+	binName := providerBinaryName(provider)
+	if p, err := exec.LookPath(binName); err == nil && executableExists(p) {
 		return p
 	}
 	if homeDir == "" {
@@ -90,9 +93,9 @@ func ResolveProviderBinary(provider, homeDir string) string {
 	if runtime.GOOS != "windows" {
 		dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
 	}
-	names := []string{provider}
+	names := []string{binName}
 	if runtime.GOOS == "windows" {
-		names = []string{provider + ".exe", provider + ".cmd", provider + ".bat", provider}
+		names = []string{binName + ".exe", binName + ".cmd", binName + ".bat", binName}
 	}
 	for _, dir := range dirs {
 		for _, n := range names {
@@ -103,6 +106,14 @@ func ResolveProviderBinary(provider, homeDir string) string {
 		}
 	}
 	return ""
+}
+
+// providerBinaryName is the executable a provider's CLI runs as.
+func providerBinaryName(provider string) string {
+	if provider == ProviderAntigravity {
+		return "agy"
+	}
+	return provider
 }
 
 func executableExists(path string) bool {
@@ -239,6 +250,9 @@ func CheckProviderVersionGate(provider, version string) (supported bool, minFloo
 		minFloor = MinPiVersion
 	case ProviderOmp:
 		minFloor = MinOmpVersion
+	case ProviderAntigravity:
+		// agy hooks have no published version floor.
+		return true, ""
 	default:
 		return false, ""
 	}

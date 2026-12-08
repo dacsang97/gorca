@@ -72,6 +72,9 @@ type persistedPaneHookBinding struct {
 	AgentPID              int      `json:"agentPid,omitempty"`
 	AgentPIDStartMS       int64    `json:"agentPidStartMs,omitempty"`
 	FirstDerivedTitle     string   `json:"firstDerivedTitle,omitempty"`
+	// AntigravitySubagentParent is the agy conversation that started a helper agent; the
+	// helper's hooks fire in this pane under their own conversation ID.
+	AntigravitySubagentParent string `json:"antigravitySubagentParent,omitempty"`
 }
 
 type paneHookBinding struct {
@@ -765,6 +768,16 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	targetRT := agenthooks.SanitizeOpaqueID(ev.TargetRuntimeID, agenthooks.MaxOpaqueIDBytes)
 	toolName := strings.TrimSpace(agenthooks.TruncateUTF8(ev.ToolName, agenthooks.MaxToolNameBytes))
 
+	// agy helper agents run inside the parent's pane under their own conversation ID and never
+	// carry user input; their hooks must not take over the parent's status.
+	if ev.Provider == agenthooks.ProviderAntigravity && b.AntigravitySubagentParent != "" &&
+		sessID != "" && sessID != b.AntigravitySubagentParent {
+		if !ev.HasUserInput {
+			return false, false, ""
+		}
+		b.AntigravitySubagentParent = ""
+	}
+
 	// Session retirement and foreground session replacement check.
 	sessionSwitched := false
 	if sessID != "" {
@@ -844,6 +857,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.BlockedByApproval = false
 		b.LastPromptHookStartMS = 0
 		b.LastInputHookStartMS = 0
+		b.AntigravitySubagentParent = ""
 	} else if sessID != "" && b.ActiveSessionID == "" {
 		b.ActiveSessionID = sessID
 	}
@@ -912,6 +926,10 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		if ev.Provider == agenthooks.ProviderOmp && b.BlockedByApproval {
 			break
 		}
+		// agy sends bookkeeping tool hooks after its final Stop; only PreInvocation reopens the turn.
+		if ev.Provider == agenthooks.ProviderAntigravity && b.CurrentTurnEnded {
+			break
+		}
 		b.AgentType = ev.Provider
 		b.Active = true
 		if b.State != "working" {
@@ -976,6 +994,10 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.BlockedByApproval = false
 		b.AgentPID = 0
 		b.AgentPIDStartMS = 0
+	}
+
+	if ev.Provider == agenthooks.ProviderAntigravity && sessID != "" && agenthooks.IsAntigravitySubagentTool(toolName) {
+		b.AntigravitySubagentParent = sessID
 	}
 
 	b.UpdatedAtMS = nowMS
