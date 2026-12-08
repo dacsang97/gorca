@@ -41,19 +41,14 @@ func TestAgentRefreshListsUnannouncedAgentWithoutSpinnerFrame(t *testing.T) {
 			if err != nil {
 				return
 			}
-			go func() {
-				defer conn.Close()
-				var req orcarpc.Request
-				if json.NewDecoder(conn).Decode(&req) != nil {
-					return
-				}
+			go serveFixtureConn(conn, func(req orcarpc.Request) (orcarpc.Response, bool) {
 				result := json.RawMessage(`{"titles":{}}`)
 				if req.Method == "worktree.ps" {
 					result = json.RawMessage(`{"worktrees":[{"worktreeId":"project::/fixture","path":"/fixture","agents":[
 						{"paneKey":"term_A","address":"term_A","agentType":"claude","state":"working","displayName":"◐ Fix the bug","taskTitle":"◐ Fix the bug","stateStartedAt":1700000000000}]}]}`)
 				}
-				_ = json.NewEncoder(conn).Encode(orcarpc.Response{ID: req.ID, OK: true, Result: result})
-			}()
+				return orcarpc.Response{ID: req.ID, OK: true, Result: result}, true
+			})
 		}
 	}()
 
