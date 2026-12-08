@@ -452,7 +452,7 @@ func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.Wor
 		a.Comments = make(map[string][]gitpane.ReviewComment)
 		a.Search.QuickOpenVisible = false
 		a.Explorer.ResetForWorktree("", "", "")
-		a.GitPanel.Status, a.GitPanel.Branches = nil, nil
+		a.setGitWorktree("")
 		a.Sidebar.CloseNewSpace()
 		a.AddPathModalOpen = false
 		a.AddPathInput = ""
@@ -521,7 +521,7 @@ func (a *App) openAgentContent(ag *state.AgentItem) {
 		a.Layout.Lock()
 		paneID, tabID := a.Layout.OpenOrFocusTab(splittree.Tab{
 			Kind: splittree.TabTerminal, Title: ag.Name, WorktreeID: ag.WorktreeID,
-			TerminalHandle: ag.TerminalHandle, Urgency: ag.RolledUrgency,
+			TerminalHandle: ag.TerminalHandle, Agent: ag.Provider, Urgency: ag.RolledUrgency,
 		}, func(t splittree.Tab) bool {
 			return t.Kind == splittree.TabTerminal && t.TerminalHandle == ag.TerminalHandle
 		})

@@ -152,6 +152,26 @@ func TestWorkspaceTabCloseIncludesZoomHiddenPanes(t *testing.T) {
 	}
 }
 
+func TestWorkspaceCloseInactiveTabKeepsActiveTab(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.OpenOrFocusTab(splittree.Tab{ID: "inactive", Kind: splittree.TabEditor, Title: "Inactive"}, nil)
+	app.Layout.OpenOrFocusTab(splittree.Tab{ID: "active", Kind: splittree.TabEditor, Title: "Active"}, nil)
+	before := len(app.Layout.Root.Tabs)
+	tester := ui.NewTester(app.View, 1000, 620)
+	if err := tester.Click("Close Inactive"); err != nil {
+		t.Fatal(err)
+	}
+	pane := app.Layout.Root
+	if len(pane.Tabs) != before-1 || pane.Tabs[pane.ActiveTab].ID != "active" {
+		t.Fatalf("closing the inactive tab changed the active tab: %+v", pane)
+	}
+	for _, tab := range pane.Tabs {
+		if tab.ID == "inactive" {
+			t.Fatal("the requested inactive tab survived")
+		}
+	}
+}
+
 func TestClosePaneControlAndTerminalCloseTabShortcut(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	left := app.Layout.FocusedPaneID
@@ -228,7 +248,7 @@ func TestRightSidebarActionsStayInSidebarHeader(t *testing.T) {
 		content string
 	}{
 		{"Files sidebar", RightTabFiles, "No folder open"},
-		{"Changes sidebar", RightTabGit, "Working tree clean"},
+		{"Changes sidebar", RightTabGit, "No worktree selected"},
 		{"Search sidebar", RightTabSearch, "Search in workspace"},
 	} {
 		bounds, found := tester.Find(activity.label)
@@ -810,5 +830,85 @@ func TestHostSnapshotKeepsLocallyOpenedFileTab(t *testing.T) {
 	app.applySessionTabsSnapshot("wt", &snap, nil)
 	if pane = app.Layout.FindPane(app.Layout.FocusedPaneID); len(pane.Tabs) != 2 {
 		t.Fatalf("repeated snapshots duplicated the local file tab: %+v", pane.Tabs)
+	}
+}
+
+func TestSessionTabsHydrateAgentAndShellMetadata(t *testing.T) {
+	snap := &orcarpc.SessionTabsSnapshot{
+		Worktree:    "wt1",
+		ActiveTabID: "t-claude",
+		Tabs: []orcarpc.SessionTabItem{
+			{
+				Type:     "terminal",
+				ID:       "t-claude",
+				LeafID:   "leaf-claude",
+				Terminal: "term_claude",
+				Status:   "ready",
+				Title:    "\u2733 Implement tab icons",
+				AgentStatus: &orcarpc.SessionTabAgentStatus{
+					State:     "working",
+					AgentType: "claude",
+					Prompt:    "Implement tab icons",
+				},
+			},
+			{
+				Type:     "terminal",
+				ID:       "t-omp",
+				LeafID:   "leaf-omp",
+				Terminal: "term_omp",
+				Status:   "ready",
+				Title:    "OMP > \U000f0b79 ZCODE",
+			},
+			{
+				Type:     "terminal",
+				ID:       "t-pwsh",
+				LeafID:   "leaf-pwsh",
+				Terminal: "term_pwsh",
+				Status:   "ready",
+				Title:    "pwsh",
+			},
+			{
+				Type:      "agent-session",
+				ID:        "t-chat",
+				SessionID: "sess-codex",
+				Agent:     "codex",
+				Title:     "Codex review",
+			},
+		},
+	}
+	terms := []orcarpc.TerminalInfo{
+		{Handle: "term_claude", LeafID: "leaf-claude", WorktreeID: "wt1", Shell: "/bin/zsh", AgentIdentity: "claude"},
+		{Handle: "term_omp", LeafID: "leaf-omp", WorktreeID: "wt1", Shell: "/bin/zsh"},
+		{Handle: "term_pwsh", LeafID: "leaf-pwsh", WorktreeID: "wt1", Shell: "pwsh.exe"},
+	}
+
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.client = &orcarpc.Client{}
+	app.Layout.SwitchWorkspace("wt1")
+	app.applySessionTabsSnapshot("wt1", snap, terms)
+
+	pane := app.Layout.FindPane(app.Layout.FocusedPaneID)
+	if pane == nil || len(pane.Tabs) != 4 {
+		t.Fatalf("expected 4 hydrated tabs, got %+v", pane)
+	}
+	if pane.Tabs[0].Agent != "claude" || pane.Tabs[0].Shell != "/bin/zsh" {
+		t.Fatalf("expected claude terminal metadata, got agent=%q shell=%q", pane.Tabs[0].Agent, pane.Tabs[0].Shell)
+	}
+	if pane.Tabs[1].Agent != "omp" {
+		t.Fatalf("expected OMP inferred from raw terminal title before glyph stripping, got %q", pane.Tabs[1].Agent)
+	}
+	if pane.Tabs[2].Agent != "" || pane.Tabs[2].Shell != "pwsh.exe" {
+		t.Fatalf("expected plain PowerShell tab metadata, got agent=%q shell=%q", pane.Tabs[2].Agent, pane.Tabs[2].Shell)
+	}
+	if pane.Tabs[3].Kind != splittree.TabChat || pane.Tabs[3].Agent != "codex" {
+		t.Fatalf("expected chat tab agent=codex, got kind=%v agent=%q", pane.Tabs[3].Kind, pane.Tabs[3].Agent)
+	}
+
+	// Subsequent snapshot without TerminalInfo preserves cached Shell via restoreCustomTabTitles.
+	snap.SnapshotVersion = 2
+	app.applySessionTabsSnapshot("wt1", snap, nil)
+	pane = app.Layout.FindPane(app.Layout.FocusedPaneID)
+	if pane.Tabs[2].Shell != "pwsh.exe" {
+		t.Fatalf("expected Shell preserved across terminal-less snapshot, got %q", pane.Tabs[2].Shell)
 	}
 }

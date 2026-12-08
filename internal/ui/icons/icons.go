@@ -112,61 +112,226 @@ var (
 	KeyShift   = lucideSVG(`<path d="M9 19a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1v-6a1 1 0 0 1 1-1h3.293a.707.707 0 0 0 .5-1.207l-7.086-7.086a1 1 0 0 0-1.414 0l-7.086 7.086a.707.707 0 0 0 .5 1.207H8a1 1 0 0 1 1 1z"/>`)
 	KeyEnter   = lucideSVG(`<path d="M20 4v7a4 4 0 0 1-4 4H4"/><path d="m9 10-5 5 5 5"/>`)
 
-	// Herdr-App agent brand marks
+	// Herdr-App & Orca agent brand marks
 	Claude      = glyph("herdr/claude")
 	OpenAI      = glyph("herdr/codex")
-	Gemini      = glyph("herdr/gemini")
+	Gemini      = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="gorca-gemini" x1="0" y1="24" x2="24" y2="0" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#4796E3"/><stop offset="0.5" stop-color="#9177C7"/><stop offset="1" stop-color="#CA6673"/></linearGradient></defs><path fill="url(#gorca-gemini)" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/></svg>`))
 	OpenCode    = glyph("herdr/opencode")
 	Copilot     = glyph("herdr/copilot")
 	Cursor      = glyph("herdr/cursor")
-	OMP         = glyph("herdr/omp")
+	OMP         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="gorca-omp" x1="10" y1="14" x2="54" y2="56" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#F04DB8"/><stop offset="0.5" stop-color="#9B6DFF"/><stop offset="1" stop-color="#4FD6F7"/></linearGradient></defs><path fill="url(#gorca-omp)" d="M10 14h44v9H43v33h-9V23h-9v22h-9V23H10z"/></svg>`))
 	Pi          = glyph("herdr/pi")
 	Shell       = glyph("herdr/shell")
-	Amp         = glyph("si-amp")
+	Amp         = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#F34E3F" d="M15.087 23.18L12.03 24l-2.097-7.823-5.738 5.738-2.251-2.251 5.718-5.719-7.769-2.082.82-3.057 11.294 3.08 3.08 11.295z"/><path fill="#F34E3F" d="M19.505 18.762l-3.057.82-2.564-9.573-9.572-2.564.819-3.057 11.295 3.079 3.08 11.295z"/><path fill="#F34E3F" d="M23.893 14.374l-3.057.82-2.565-9.572L8.7 3.057 9.52 0l11.295 3.08 3.079 11.294z"/></svg>`))
 	Cline       = glyph("si-cline")
 	Kimi        = glyph("si-kimi")
-	Antigravity = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/></svg>`))
+	Antigravity = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="gorca-agy" x1="2" y1="22" x2="22" y2="2" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#00B95C"/><stop offset="0.36" stop-color="#3186FF"/><stop offset="0.72" stop-color="#FC413D"/><stop offset="1" stop-color="#FBBC04"/></linearGradient></defs><path fill="url(#gorca-agy)" d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"/></svg>`))
+	Grok        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815"/></svg>`))
+	Goose       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" fill-rule="evenodd"><path d="M21.595 23.61c1.167-.254 2.405-.944 2.405-.944l-2.167-1.784a12.124 12.124 0 01-2.695-3.131 12.127 12.127 0 00-3.97-4.049l-.794-.462a1.115 1.115 0 01-.488-.815.844.844 0 01.154-.575c.413-.582 2.548-3.115 2.94-3.44.503-.416 1.065-.762 1.586-1.159.074-.056.148-.112.221-.17l.009-.007c.167-.131.325-.272.45-.438.453-.524.563-.988.59-1.193-.061-.197-.244-.639-.753-1.148.319.02.705.272 1.056.569.235-.376.481-.773.727-1.171.165-.266-.08-.465-.086-.471v-.002c-.007-.007-.206-.25-.471-.086-.567.35-1.134.702-1.639 1.021 0 0-.597-.012-1.305.599a2.464 2.464 0 00-.438.45l-.007.009-.17.221c-.397.521-.743 1.083-1.16 1.587-.323.391-2.857 2.526-3.44 2.94a.842.842 0 01-.574.153 1.115 1.115 0 01-.815-.488l-.462-.794a12.123 12.123 0 00-4.049-3.97 12.133 12.133 0 01-3.13-2.695L1.332 0S.643 1.238.39 2.405c.352.428 1.27 1.49 2.34 2.302C1.58 4.167.73 3.75.06 3.4c-.103.765-.063 1.92.043 2.816.726.317 1.961.806 3.219 1.066-1.006.236-2.11.278-2.961.262.15.554.358 1.119.64 1.688.119.263.25.52.39.77.452.125 2.222.383 3.164.171l-2.51.897a27.776 27.776 0 002.544 2.726c2.031-1.092 2.494-1.241 4.018-2.238-2.467 2.008-3.108 2.828-3.8 3.67l-.483.678a4.2 4.2 0 00-.65 1.117c-.61 1.31-1.47 4.1-1.47 4.1-.154.486.202.842.674.674 0 0 2.79-.861 4.1-1.47.392-.182.766-.4 1.118-.65l.677-.483.701-.586s1.705 2.02 3.458 3.349l.896-2.511c-.211.942.046 2.712.17 3.163.252.142.509.272.772.392.569.28 1.134.49 1.688.64-.016-.853.026-1.956.261-2.962.26 1.258.75 2.493 1.067 3.219.895.106 2.051.146 2.816.043a73.87 73.87 0 01-1.308-2.67c.811 1.07 1.874 1.988 2.302 2.34h-.001z"/></svg>`))
+	Aider       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M3 4a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4zm4.8 13h2.3l.7-2.1h2.4l.7 2.1h2.3L13.1 7h-2.2L7.8 17zm3.6-4.2.6-2 .6 2h-1.2z"/></svg>`))
+	Droid       = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="4.5" fill="#18191E"/><circle cx="12" cy="12" r="2.2" fill="#FFFFFF"/><g stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"><line x1="12" y1="4.8" x2="12" y2="8.1"/><line x1="12" y1="15.9" x2="12" y2="19.2"/><line x1="4.8" y1="12" x2="8.1" y2="12"/><line x1="15.9" y1="12" x2="19.2" y2="12"/><line x1="6.9" y1="6.9" x2="9.3" y2="9.3"/><line x1="14.7" y1="14.7" x2="17.1" y2="17.1"/><line x1="17.1" y1="6.9" x2="14.7" y2="9.3"/><line x1="9.3" y1="14.7" x2="6.9" y2="17.1"/></g></svg>`))
+	Kilo        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="96" fill="#18191E"/><path fill="#FAF74F" d="M322 377H377V421H307.857L278 391.143V322H322V377ZM421 307.857L391.143 278H322V322L377 322V377H421V307.857ZM234 278H190V322H234V278ZM91 391.143L120.857 421H234V377H135V278H91V391.143ZM371.172 189.999V120.856L341.315 90.9995H278V135H327.172V189.999H278V233.999H421V189.999H371.172ZM135 91H91V233.999H135V184.5H190V233.999H234V184.5L190 140.5H135V91ZM234 91H190V140.5H234V91Z"/></svg>`))
+	Kiro        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="4.5" fill="#9046FF"/><path fill="#FFFFFF" d="M7.9 16.5c-1.5 3.3 1.7 4.2 4.1 2.2.7 2.2 3.3.6 4.3-1.1 2.1-3.8 1.3-7.6 1-8.4-1.5-5.4-8.9-5.4-10.2 0-.3 1-.3 2.1-.5 3.2-.2 1.2-.5 1.8-1 2.9-.4.7 0 2 2.3 1.2z"/><ellipse cx="12.5" cy="10" rx="0.9" ry="1.3" fill="#18191E"/><ellipse cx="15.2" cy="10" rx="0.9" ry="1.3" fill="#18191E"/></svg>`))
+	Bot         = lucideSVG(`<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>`)
+
+	// Orca branded terminal shell tiles (PowerShell, CMD, WSL, Git Bash)
+	ShellPowerShell = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="3" width="21" height="18" rx="3" fill="#2E74B5"/><path d="M6.5 7.5l6 4.5-6 4.5-1.2-1.2 4.4-3.3-4.4-3.3z" fill="#FFFFFF"/><rect x="12.5" y="15.1" width="5.2" height="1.5" rx="0.5" fill="#FFFFFF"/></svg>`))
+	ShellCmd        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="3" width="21" height="18" rx="3" fill="#26282E"/><path d="M6 8l4 4-4 4-1.2-1.2L7.6 12 4.8 9.2z" fill="#FFFFFF"/><rect x="10.8" y="15" width="7.2" height="1.5" rx="0.5" fill="#FFFFFF"/></svg>`))
+	ShellWSL        = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="3" width="21" height="18" rx="3" fill="#F4B400"/><path fill="none" stroke="#1B1B1E" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" d="M4.6 9.4l1.1 5.2 1.4-3.6 1.4 3.6 1.1-5.2M14.8 9.7c-.5-.3-1.9-.4-2.1.6-.2.9 2.4 1.1 2.2 2.4-.2 1.2-1.9 1.1-2.5.7M17.1 9.4v5.1h2.5"/></svg>`))
+	ShellGitBash    = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3.2" transform="rotate(45 12 12)" fill="#F05032"/><path fill="none" stroke="#FFFFFF" stroke-width="1.7" stroke-linecap="round" d="M9.4 6.8L14.8 12.2M12 9.4v6.2"/><circle cx="12" cy="9.4" r="1.45" fill="#FFFFFF"/><circle cx="14.8" cy="12.2" r="1.45" fill="#FFFFFF"/><circle cx="12" cy="15.6" r="1.45" fill="#FFFFFF"/></svg>`))
 )
 
-// AgentSVG returns the vector mark for a coding agent provider.
-func AgentSVG(provider string) *ui.SVG {
+// AgentSpec resolves the vector mark for a coding agent provider and reports
+// whether it carries intrinsic brand colors (rendered via ui.Image rather than monochrome ui.Icon).
+func AgentSpec(provider string) (svg *ui.SVG, fullColor bool) {
 	p := strings.ToLower(strings.TrimSpace(provider))
 	switch {
+	case p == "":
+		return Shell, false
 	case strings.Contains(p, "claude"):
-		return Claude
+		return Claude, true
 	case strings.Contains(p, "codex"), strings.Contains(p, "openai"):
-		return OpenAI
+		return OpenAI, true
 	case strings.Contains(p, "gemini"):
-		return Gemini
+		return Gemini, true
 	case strings.Contains(p, "opencode"):
-		return OpenCode
+		return OpenCode, false
 	case strings.Contains(p, "copilot"):
-		return Copilot
+		return Copilot, false
 	case strings.Contains(p, "cursor"):
-		return Cursor
+		return Cursor, false
 	case strings.Contains(p, "amp"):
-		return Amp
-	case strings.Contains(p, "cline"):
-		return Cline
+		return Amp, true
+	case strings.Contains(p, "cline"), p == "roo":
+		return Cline, false
 	case strings.Contains(p, "kimi"):
-		return Kimi
+		return Kimi, false
 	case strings.Contains(p, "antigravity"), p == "agy":
-		return Antigravity
+		return Antigravity, true
 	case p == "omp", strings.Contains(p, "oh-my-pi"):
-		return OMP
+		return OMP, true
 	case p == "pi":
-		return Pi
+		return Pi, false
+	case strings.Contains(p, "grok"):
+		return Grok, false
+	case strings.Contains(p, "goose"):
+		return Goose, false
+	case strings.Contains(p, "aider"):
+		return Aider, false
+	case strings.Contains(p, "droid"):
+		return Droid, true
+	case strings.Contains(p, "kilo"):
+		return Kilo, true
+	case strings.Contains(p, "kiro"):
+		return Kiro, true
 	default:
-		return Shell
+		return Bot, false
 	}
 }
 
-// RenderAgent renders an agent mark cleanly: full-color SVGs (Codex) render via ui.Image so their
-// white badge background never collapses into a solid monochrome square, while silhouette marks tint via ui.Icon.
+// AgentSVG returns the vector mark for a coding agent provider.
+func AgentSVG(provider string) *ui.SVG {
+	svg, _ := AgentSpec(provider)
+	return svg
+}
+
+// RenderAgent renders an agent mark cleanly: brand-colored SVGs (Claude, Codex, Gemini, OMP,
+// Antigravity, Amp, Droid, Kilo, Kiro) render via ui.Image so their native fills & gradients
+// stay intact, while silhouette marks tint via ui.Icon.
 func RenderAgent(c *ui.Context, provider string, size float32, tint ui.Color) ui.Element {
-	svg := AgentSVG(provider)
-	if svg == OpenAI {
-		return ui.Image(c, svg).Size(size, size).Shrink(0)
+	return RenderAgentWithOpacity(c, provider, size, tint, 1)
+}
+
+// RenderAgentWithOpacity renders an agent mark and dims full-color brand badges when opacity < 1
+// (matching Herdr & Orca inactive tab icon dimming).
+func RenderAgentWithOpacity(c *ui.Context, provider string, size float32, tint ui.Color, opacity float32) ui.Element {
+	svg, fullColor := AgentSpec(provider)
+	if fullColor {
+		el := ui.Image(c, svg).Size(size, size).Shrink(0)
+		if opacity > 0 && opacity < 1 {
+			el.Opacity(opacity)
+		}
+		return el
 	}
 	return ui.Icon(c, svg).Size(size, size).TextColor(tint).Shrink(0)
+}
+
+// ShellSpec resolves a terminal shell identifier (e.g. pwsh, cmd.exe, wsl, git-bash, zsh)
+// to its Orca-style branded tile or the clean default Terminal prompt glyph.
+func ShellSpec(shell string) (svg *ui.SVG, fullColor bool) {
+	s := strings.ToLower(strings.TrimSpace(shell))
+	base := s
+	if idx := strings.LastIndexAny(s, `/\`); idx >= 0 {
+		base = s[idx+1:]
+	}
+	switch {
+	case base == "pwsh", base == "pwsh.exe", base == "powershell", base == "powershell.exe":
+		return ShellPowerShell, true
+	case base == "cmd", base == "cmd.exe":
+		return ShellCmd, true
+	case base == "wsl", base == "wsl.exe", strings.HasPrefix(s, "wsl"):
+		return ShellWSL, true
+	case strings.Contains(s, "git") && (base == "bash.exe" || base == "sh.exe" || strings.Contains(s, "git-bash")),
+		strings.Contains(s, "mingw"), base == "git-bash":
+		return ShellGitBash, true
+	default:
+		return Terminal, false
+	}
+}
+
+// RenderShell renders the leading icon for a non-agent terminal tab.
+func RenderShell(c *ui.Context, shell string, size float32, tint ui.Color, opacity float32) ui.Element {
+	svg, fullColor := ShellSpec(shell)
+	if fullColor {
+		el := ui.Image(c, svg).Size(size, size).Shrink(0)
+		if opacity > 0 && opacity < 1 {
+			el.Opacity(opacity)
+		}
+		return el
+	}
+	return ui.Icon(c, svg).Size(size, size).TextColor(tint).Shrink(0)
+}
+
+// InferAgentFromTitle conservatively extracts an agent provider ID when a raw or normalized
+// terminal title explicitly carries an agent's prefix or identity banner (matching Orca's
+// title-derived pane identity without misclassifying ordinary task prose or filenames).
+func InferAgentFromTitle(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	for trimmed != "" {
+		var advanced bool
+		for _, pfx := range []string{"[ ! ] ", "[ . ] ", "[!] ", "[.] "} {
+			if strings.HasPrefix(trimmed, pfx) {
+				trimmed = strings.TrimSpace(trimmed[len(pfx):])
+				advanced = true
+			}
+		}
+		for _, r := range trimmed {
+			if (r >= 0x2800 && r <= 0x28FF) || (r >= 0x25D0 && r <= 0x25D3) {
+				trimmed = strings.TrimSpace(trimmed[len(string(r)):])
+				advanced = true
+			}
+			break
+		}
+		if !advanced {
+			break
+		}
+	}
+	if trimmed == "" {
+		return ""
+	}
+	for _, star := range []string{"\u2722", "\u2733", "\u2736", "\u273B", "\u273D"} {
+		if trimmed == star || strings.HasPrefix(trimmed, star+" ") {
+			return "claude"
+		}
+	}
+	if trimmed == "π" || strings.HasPrefix(trimmed, "π ") {
+		return "pi"
+	}
+	low := strings.ToLower(trimmed)
+	for _, entry := range [...]struct {
+		prefix, agent string
+	}{
+		{"claude code", "claude"},
+		{"openclaude", "claude"},
+		{"claude", "claude"},
+		{"codex", "codex"},
+		{"oh-my-pi", "omp"},
+		{"omp", "omp"},
+		{"opencode", "opencode"},
+		{"antigravity", "antigravity"},
+		{"agy", "antigravity"},
+		{"gemini cli", "gemini"},
+		{"gemini", "gemini"},
+		{"cursor agent", "cursor"},
+		{"github copilot", "copilot"},
+		{"copilot", "copilot"},
+		{"aider", "aider"},
+		{"amp", "amp"},
+		{"cline", "cline"},
+		{"roo", "cline"},
+		{"kimi", "kimi"},
+		{"grok", "grok"},
+		{"goose", "goose"},
+		{"droid", "droid"},
+		{"kilo", "kilo"},
+		{"kiro", "kiro"},
+		{"pi", "pi"},
+	} {
+		if low == entry.prefix {
+			return entry.agent
+		}
+		if strings.HasPrefix(low, entry.prefix) {
+			rest := low[len(entry.prefix):]
+			if strings.HasPrefix(rest, " - ") || strings.HasPrefix(rest, " — ") ||
+				strings.HasPrefix(rest, ": ") || strings.HasPrefix(rest, " · ") ||
+				strings.HasPrefix(rest, " > ") ||
+				rest == " working" || rest == " ready" || rest == " idle" ||
+				rest == " done" || rest == " waiting" || rest == " running" ||
+				rest == " thinking" || rest == " permission required" ||
+				rest == " - action required" {
+				return entry.agent
+			}
+		}
+	}
+	return ""
 }

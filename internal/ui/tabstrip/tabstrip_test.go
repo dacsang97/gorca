@@ -87,7 +87,7 @@ func TestTabstripCopyIDUsesClickedTab(t *testing.T) {
 	}
 }
 
-func TestTabHoverShowsCloseWithoutMovingNeighbors(t *testing.T) {
+func TestTabCloseHasDedicatedTargetWithoutMovingNeighbors(t *testing.T) {
 	leaf := &splittree.Node{
 		PaneID: "pane-1",
 		Tabs: []splittree.Tab{
@@ -97,25 +97,82 @@ func TestTabHoverShowsCloseWithoutMovingNeighbors(t *testing.T) {
 		},
 	}
 	var st State
+	selected, closed := -1, -1
 	tt := ui.NewTester(func(c *ui.Context) {
-		Render(c, leaf, &st, Callbacks{Palette: theme.Dark})
+		Render(c, leaf, &st, Callbacks{
+			Palette:  theme.Dark,
+			OnSelect: func(_ string, i int) { selected = i },
+			OnClose:  func(_ string, i int) { closed = i },
+		})
 	}, 600, 80)
 	tt.Frame()
 	target, targetFound := tt.Find("README.md")
 	next, nextFound := tt.Find("main.go")
 	add, addFound := tt.Find("New tab")
-	if !targetFound || !nextFound || !addFound || tt.HasText("Close README.md") {
-		t.Fatal("expected visible tabs with the inactive close button hidden")
+	tab, tabFound := tt.AccessByRole(ui.RoleTab, "README.md")
+	close, closeFound := tt.AccessByRole(ui.RoleButton, "Close README.md")
+	if !targetFound || !nextFound || !addFound || !tabFound || !closeFound {
+		t.Fatal("expected visible tabs and a separate, accessible Close button before pointer hover")
+	}
+	if b := close.Bounds; b.H != theme.TabH || b.Y != tab.Bounds.Y || b.X < tab.Bounds.X+tab.Bounds.W {
+		t.Fatalf("close button overlaps the tab or doesn't span the row: tab %v, close %v", tab.Bounds, b)
+	}
+	if add.W != theme.ControlSM || add.H != theme.ControlSM || add.Y+add.H/2 != tab.Bounds.Y+tab.Bounds.H/2 {
+		t.Fatalf("New tab target %v isn't %g square and centered with the tabs", add, theme.ControlSM)
 	}
 	tt.Move(target.X+target.W/2, target.Y+target.H/2)
-	if !tt.HasText("Close README.md") {
-		t.Fatal("hovering an inactive tab did not reveal its close button")
+	if after, found := tt.AccessByRole(ui.RoleButton, "Close README.md"); !found || after.Bounds != close.Bounds {
+		t.Fatalf("close target moved on hover: %v → %v", close.Bounds, after.Bounds)
 	}
 	for label, before := range map[string]ui.Rect{"README.md": target, "main.go": next, "New tab": add} {
 		if after, found := tt.Find(label); !found || before != after {
 			t.Errorf("%s moved on hover: %v → %v", label, before, after)
 		}
 	}
+	// The bottom-right corner is outside the old glyph-sized button.
+	x, y := close.Bounds.X+close.Bounds.W-1, close.Bounds.Y+close.Bounds.H-1
+	tt.Move(x, y)
+	tt.ClickAt(x, y)
+	if closed != 1 || selected != -1 || leaf.ActiveTab != 0 {
+		t.Fatalf("clicking inactive Close: closed %d, selected %d, active %d", closed, selected, leaf.ActiveTab)
+	}
+}
+
+func TestDuplicateTabNamesStayDistinctThroughSelectionAndReordering(t *testing.T) {
+	leaf := &splittree.Node{
+		PaneID: "pane-1",
+		Tabs: []splittree.Tab{
+			{ID: "a", Kind: splittree.TabTerminal, Title: "Terminal"},
+			{ID: "b", Kind: splittree.TabTerminal, Title: "⠋ Terminal"},
+			{ID: "c", Kind: splittree.TabTerminal, Title: "Terminal (1)"},
+		},
+	}
+	var st State
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, leaf, &st, Callbacks{Palette: theme.Dark})
+	}, 600, 80)
+	tt.Frame()
+	assertSelected := func(want string) {
+		t.Helper()
+		for _, name := range []string{"Terminal (1)", "Terminal (2)", "Terminal (3)"} {
+			tab, ok := tt.AccessByRole(ui.RoleTab, name)
+			if !ok || tab.Selected != (name == want) {
+				t.Errorf("tab %q: present %t, selected %t (want %t)", name, ok, tab.Selected, name == want)
+			}
+			if _, ok := tt.AccessByRole(ui.RoleButton, "Close "+name); !ok {
+				t.Errorf("missing separate Close button for %q", name)
+			}
+		}
+	}
+	assertSelected("Terminal (2)")
+	if err := tt.Click("Terminal (3)"); err != nil {
+		t.Fatal(err)
+	}
+	assertSelected("Terminal (3)")
+	leaf.Tabs[0], leaf.Tabs[1] = leaf.Tabs[1], leaf.Tabs[0]
+	leaf.ActiveTab = 0
+	tt.Frame()
+	assertSelected("Terminal (3)")
 }
 
 func TestOverflowScrollbarDoesNotInterceptTabBottom(t *testing.T) {
@@ -128,14 +185,108 @@ func TestOverflowScrollbarDoesNotInterceptTabBottom(t *testing.T) {
 		Render(c, leaf, &st, Callbacks{Palette: theme.Dark})
 	}, 340, 80)
 	tt.Frame()
-	tab, found := tt.Find("README.md")
+	tab, found := tt.AccessByRole(ui.RoleTab, "README.md")
 	if !found {
 		t.Fatal("missing second tab")
 	}
-	x, y := tab.X+tab.W/2, theme.Space1+theme.TabH-1
+	x, y := tab.Bounds.X+tab.Bounds.W/2, tab.Bounds.Y+tab.Bounds.H-1
 	tt.Move(x, y)
 	tt.ClickAt(x, y)
 	if leaf.ActiveTab != 1 {
 		t.Fatal("click at the bottom of the tab did not select it")
+	}
+}
+
+func TestTabstripRendersBrandAgentShellAndKindIcons(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pal  theme.Palette
+		dark bool
+	}{
+		{"dark", theme.Dark, true},
+		{"light", theme.Light, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			leaf := &splittree.Node{
+				PaneID:    "pane-1",
+				ActiveTab: 0,
+				Tabs: []splittree.Tab{
+					{ID: "claude-active", Kind: splittree.TabTerminal, Title: "Claude active", Agent: "claude"},
+					{ID: "pwsh", Kind: splittree.TabTerminal, Title: "PowerShell", Shell: "pwsh"},
+					{ID: "edit-go", Kind: splittree.TabEditor, Title: "SameFile", FilePath: "main.go"},
+					{ID: "diff-go", Kind: splittree.TabDiff, Title: "SameDiff", FilePath: "main.go"},
+					{ID: "web", Kind: splittree.TabBrowser, Title: "WebPage", URL: "https://example.com"},
+					{ID: "doc", Kind: splittree.TabBrowser, Title: "DocPage", DocFilePath: "README.md"},
+					{ID: "chat", Kind: splittree.TabChat, Title: "Codex chat", Agent: "codex"},
+				},
+			}
+			var st State
+			tt := ui.NewTester(func(c *ui.Context) {
+				Render(c, leaf, &st, Callbacks{
+					Palette: tc.pal,
+					Agent:   func(tab splittree.Tab) string { return tab.Agent },
+					Shell:   func(tab splittree.Tab) string { return tab.Shell },
+				})
+			}, 980, 64)
+			tt.SetDark(tc.dark)
+			tt.SetScale(2)
+			tt.Frame()
+
+			img := tt.Image()
+			claudeTab, ok := tt.AccessByRole(ui.RoleTab, "Claude active")
+			if !ok {
+				t.Fatal("missing Claude active tab")
+			}
+			// Sample the leading icon region inside the active Claude tab (2x scale) and
+			// verify Claude's warm terracotta brand fill (#D97757) is preserved rather than monochrome.
+			ix0 := int(claudeTab.Bounds.X*2) + 8
+			iy0 := int(claudeTab.Bounds.Y*2) + 8
+			ix1 := ix0 + 40
+			iy1 := int((claudeTab.Bounds.Y+claudeTab.Bounds.H)*2) - 8
+			foundTerracotta := false
+			for y := iy0; y < iy1 && y < img.Bounds().Max.Y; y++ {
+				for x := ix0; x < ix1 && x < img.Bounds().Max.X; x++ {
+					px := img.RGBAAt(x, y)
+					if int(px.R) > 170 && int(px.R)-int(px.G) > 35 && int(px.R)-int(px.B) > 65 {
+						foundTerracotta = true
+						break
+					}
+				}
+			}
+			if !foundTerracotta {
+				t.Fatalf("expected Claude brand terracotta pixels in leading icon region (%d..%d, %d..%d)", ix0, ix1, iy0, iy1)
+			}
+
+			iconChecksum := func(tabLabel string) uint64 {
+				node, found := tt.AccessByRole(ui.RoleTab, tabLabel)
+				if !found {
+					t.Fatalf("missing tab %q", tabLabel)
+				}
+				x0 := int(node.Bounds.X*2) + 12
+				y0 := int(node.Bounds.Y*2) + 10
+				var sum uint64
+				for dy := 0; dy < 32; dy++ {
+					for dx := 0; dx < 32; dx++ {
+						px := img.RGBAAt(x0+dx, y0+dy)
+						// Normalize relative to tab background at top-left corner of the tab interior
+						bg := img.RGBAAt(int(node.Bounds.X*2)+4, int(node.Bounds.Y*2)+10)
+						dr := int(px.R) - int(bg.R)
+						dg := int(px.G) - int(bg.G)
+						db := int(px.B) - int(bg.B)
+						if dr != 0 || dg != 0 || db != 0 {
+							sum = sum*131 + uint64(dx*37+dy*17+dr*7+dg*5+db*3+1024)
+						}
+					}
+				}
+				return sum
+			}
+
+			if editHash, diffHash := iconChecksum("SameFile"), iconChecksum("SameDiff"); editHash == 0 || diffHash == 0 || editHash == diffHash {
+				t.Fatalf("expected Editor and Diff tabs for main.go to render distinct leading icons (edit=%d diff=%d)", editHash, diffHash)
+			}
+			if webHash, docHash := iconChecksum("WebPage"), iconChecksum("DocPage"); webHash == 0 || docHash == 0 || webHash == docHash {
+				t.Fatalf("expected Browser web and workspace-doc tabs to render distinct leading icons (web=%d doc=%d)", webHash, docHash)
+			}
+		})
 	}
 }

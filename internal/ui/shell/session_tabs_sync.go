@@ -9,6 +9,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 )
@@ -473,7 +474,7 @@ func (a *App) activateTabContentAsync(tab splittree.Tab) {
 		}
 	case splittree.TabChat:
 		if tab.SessionID != "" && a.Chats[tab.SessionID] == nil {
-			a.openChatTab(tab.WorktreeID, tab.SessionID, 1, "", tab.Title)
+			a.openChatTab(tab.WorktreeID, tab.SessionID, 1, tab.Agent, tab.Title)
 		}
 	case splittree.TabBrowser:
 		a.ensureBrowserTabState(tab)
@@ -817,6 +818,17 @@ func convertSessionTab(
 	}
 	switch st.Type {
 	case "terminal":
+		rawOscTitle := theme.CleanDisplayText(st.Title)
+		hasLiveStatusAgent := st.AgentStatus != nil && strings.TrimSpace(st.AgentStatus.AgentType) != ""
+		if hasLiveStatusAgent {
+			tab.Agent = strings.TrimSpace(st.AgentStatus.AgentType)
+		} else if inferred := icons.InferAgentFromTitle(rawOscTitle); inferred != "" {
+			tab.Agent = inferred
+		} else if strings.TrimSpace(st.LaunchAgent) != "" {
+			tab.Agent = strings.TrimSpace(st.LaunchAgent)
+		} else if strings.TrimSpace(st.Agent) != "" {
+			tab.Agent = strings.TrimSpace(st.Agent)
+		}
 		// A host snapshot catches one frame of the agent's animated title; the
 		// live title path strips these glyphs too, so the two agree.
 		tab.Title = theme.NormalizeTerminalTitle(title)
@@ -862,6 +874,20 @@ func convertSessionTab(
 				tab.TerminalHandle = st.PtyID
 			}
 		}
+		if ti, ok := matchSessionTabTerminal(st, tab.TerminalHandle, byLeafID, byPtyID, byTabID); ok {
+			if strings.TrimSpace(ti.Shell) != "" {
+				tab.Shell = strings.TrimSpace(ti.Shell)
+			}
+			if !hasLiveStatusAgent {
+				if strings.TrimSpace(ti.AgentIdentity) != "" {
+					tab.Agent = strings.TrimSpace(ti.AgentIdentity)
+				} else if inferred := icons.InferAgentFromTitle(theme.CleanDisplayText(ti.Title)); inferred != "" {
+					tab.Agent = inferred
+				} else if tab.Agent == "" && strings.TrimSpace(ti.LaunchAgent) != "" {
+					tab.Agent = strings.TrimSpace(ti.LaunchAgent)
+				}
+			}
+		}
 		if tab.CustomTitle == "" && tab.TerminalHandle != "" {
 			if ti, ok := byPtyID[tab.TerminalHandle]; ok && ti.CustomTitle != "" {
 				tab.CustomTitle = theme.CleanDisplayText(ti.CustomTitle)
@@ -885,6 +911,7 @@ func convertSessionTab(
 	case "agent-session":
 		tab.Kind = splittree.TabChat
 		tab.SessionID = st.SessionID
+		tab.Agent = strings.TrimSpace(st.Agent)
 		if tab.Title == "" {
 			tab.Title = "Chat"
 		}
@@ -945,4 +972,44 @@ func convertSessionTab(
 		}
 	}
 	return tab
+}
+
+func matchSessionTabTerminal(
+	st orcarpc.SessionTabItem,
+	resolvedHandle string,
+	byLeafID, byPtyID, byTabID map[string]orcarpc.TerminalInfo,
+) (orcarpc.TerminalInfo, bool) {
+	if resolvedHandle != "" {
+		if ti, ok := byPtyID[resolvedHandle]; ok {
+			return ti, true
+		}
+	}
+	if st.LeafID != "" {
+		if ti, ok := byLeafID[st.LeafID]; ok {
+			return ti, true
+		}
+	}
+	if st.PtyID != "" {
+		if ti, ok := byPtyID[st.PtyID]; ok {
+			return ti, true
+		}
+	}
+	if st.ParentLayout != nil && st.LeafID != "" {
+		if ptyID := st.ParentLayout.PtyIDsByLeafID[st.LeafID]; ptyID != "" {
+			if ti, ok := byPtyID[ptyID]; ok {
+				return ti, true
+			}
+		}
+	}
+	if st.ParentTabID != "" {
+		if ti, ok := byTabID[st.ParentTabID]; ok {
+			return ti, true
+		}
+	}
+	if st.ID != "" {
+		if ti, ok := byTabID[st.ID]; ok {
+			return ti, true
+		}
+	}
+	return orcarpc.TerminalInfo{}, false
 }
