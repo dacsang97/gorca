@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.0](https://github.com/dacsang97/gorca/compare/v0.5.0...v0.6.0) (2026-12-08)
+
+
+### Features
+
+* project color & remove menus, Antigravity hooks; fix orcad hang, agent detection and remove-machine dialog ([#54](https://github.com/dacsang97/gorca/issues/54)) ([0b7d832](https://github.com/dacsang97/gorca/commit/0b7d8329bf414d89c28c8a6187d5d060143253d0))
+
+
+### Bug Fixes
+
+* **terminal:** replay alt-screen snapshots from older PTY hosts without blanking ([#55](https://github.com/dacsang97/gorca/issues/55)) ([672976d](https://github.com/dacsang97/gorca/commit/672976d467ad71b089ea3f5ab74349c66154a7cc))
+
 ## [0.5.0](https://github.com/dacsang97/gorca/compare/v0.4.3...v0.5.0) (2026-12-07)
 
 
