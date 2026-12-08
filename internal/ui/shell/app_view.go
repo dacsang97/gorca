@@ -44,10 +44,9 @@ const (
 )
 
 const (
-	leftSidebarMin     = 200
-	workbenchMin       = 260
-	rightSidebarMin    = 260
-	rightActivityWidth = 44
+	leftSidebarMin  = 200
+	workbenchMin    = 300
+	rightSidebarMin = 260
 	// MinWorkspaceWidth leaves room for both sidebars, the resize seam, and the workbench.
 	MinWorkspaceWidth = 768
 )
@@ -493,7 +492,6 @@ func (a *App) View(c *ui.Context) {
 				a.persistLayoutAsync()
 			}
 		}
-		a.renderRightActivity(c, snap, pal)
 	})
 
 	// Modals & Command Palette
@@ -694,8 +692,7 @@ func (a *App) releaseTabContent(tab splittree.Tab) {
 
 func (a *App) renderWorkspaceArea(c *ui.Context, snap state.Snapshot, p theme.Palette, rightOpen bool) {
 	if !rightOpen {
-		// Caption buttons can extend past the closed sidebar's activity rail.
-		a.renderWorkspace(c, snap, p, max(0, c.TitleBar().Right-rightActivityWidth))
+		a.renderWorkspace(c, snap, p, c.TitleBar().Right)
 		return
 	}
 	c.Key("gorca-right-hsplit")
@@ -1035,6 +1032,7 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 					}
 				})
 			}
+			a.renderRightActivity(c, snap, p)
 		},
 		OnSelect: func(paneID string, idx int) {
 			if idx < 0 || idx >= len(leaf.Tabs) {
@@ -1519,42 +1517,37 @@ var rightActivities = [...]struct {
 }
 
 func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	rail := ui.Column(c).Width(rightActivityWidth).FillHeight().Shrink(0).Background(p.BgSidebar)
-	rail.Children(func() {
-		// Keep the rail below the shared header and outside the native caption hit area.
-		ui.Box(c).FillWidth().Height(max(theme.HeaderH, c.TitleBar().Height)).Shrink(0).DragWindow()
-		for i, item := range rightActivities {
-			tab := RightPanelTab(i)
-			active := a.Layout.RightPanelVisible && a.RightTab == tab
-			props := uikit.ActionIconProps{
-				BoxSize:   rightActivityWidth,
-				GlyphSize: theme.FontLG,
-				Title:     item.control,
-				Tooltip:   item.label,
-				Active:    active,
-			}
-			if tab == RightTabGit && a.GitPanel.Status != nil {
-				if count := len(a.GitPanel.Status.Entries); count > 0 {
-					props.Dot = p.Accent
-					props.Tooltip = fmt.Sprintf("Changes (%d)", count)
-				}
-			}
-			button := ui.ButtonBase(c.Key(item.control)).Selected(active).FocusRing(true).FocusRingOffset(-2)
-			uikit.StyleActionIcon(c, button, item.glyph, p, props)
-			if active {
-				button.Draw(func(painter *ui.Painter, r ui.Rect) {
-					painter.Fill(ui.Rect{X: r.X + 1, Y: r.Y + theme.Space3, W: 2, H: r.H - 2*theme.Space3}, p.Accent, 1)
-				})
-			}
-			if button.Clicked() {
-				if active {
-					a.setRightPanelVisible(false, snap.ActiveWorktreeID)
-				} else {
-					a.selectRightPanel(tab, snap.ActiveWorktreeID)
-				}
+	for i, item := range rightActivities {
+		tab := RightPanelTab(i)
+		active := a.Layout.RightPanelVisible && a.RightTab == tab
+		props := uikit.ActionIconProps{
+			BoxSize:   theme.ControlSM,
+			GlyphSize: theme.FontLG,
+			Title:     item.control,
+			Tooltip:   item.label,
+			Active:    active,
+		}
+		if tab == RightTabGit && a.GitPanel.Status != nil {
+			if count := len(a.GitPanel.Status.Entries); count > 0 {
+				props.Dot = p.Accent
+				props.Tooltip = fmt.Sprintf("Changes (%d)", count)
 			}
 		}
-	})
+		button := ui.ButtonBase(c.Key(item.control)).Selected(active).FocusRing(true).FocusRingOffset(-2)
+		uikit.StyleActionIcon(c, button, item.glyph, p, props)
+		if active {
+			button.Draw(func(painter *ui.Painter, r ui.Rect) {
+				painter.Fill(ui.Rect{X: r.X + theme.Space2, Y: r.Y + r.H - 2, W: r.W - 2*theme.Space2, H: 2}, p.Accent, 1)
+			})
+		}
+		if button.Clicked() {
+			if active {
+				a.setRightPanelVisible(false, snap.ActiveWorktreeID)
+			} else {
+				a.selectRightPanel(tab, snap.ActiveWorktreeID)
+			}
+		}
+	}
 }
 
 func (a *App) renderRightSidebar(c *ui.Context, snap state.Snapshot, p theme.Palette) {

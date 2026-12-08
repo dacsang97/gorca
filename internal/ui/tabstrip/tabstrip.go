@@ -82,7 +82,7 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						if isActive {
 							tEl.Draw(func(painter *ui.Painter, rect ui.Rect) { drawSheetTab(painter, rect, p.BgPanel) })
 							if revealActive {
-								tEl.ScrollIntoView()
+								tEl.ScrollIntoView(ui.ScrollIntoViewOptions{Inline: ui.ScrollEnd})
 							}
 							txtCol = p.TextPrimary
 						} else if showUnread {
