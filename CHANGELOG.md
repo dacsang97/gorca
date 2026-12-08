@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0](https://github.com/dacsang97/gorca/compare/v0.6.0...v0.7.0) (2026-12-08)
+
+
+### Features
+
+* **workbench:** separate workspace tabs from sidebars ([#58](https://github.com/dacsang97/gorca/issues/58)) ([d9ca262](https://github.com/dacsang97/gorca/commit/d9ca262d1fe5554a0344947c7b84b0ca929dd72c))
+
+
+### Bug Fixes
+
+* restore terminal line kill and mobile agent launches ([#61](https://github.com/dacsang97/gorca/issues/61)) ([d9466fa](https://github.com/dacsang97/gorca/commit/d9466fa79161889ab2a2d9ea88d598c75382a2c7))
+* **terminal:** restore truecolor for agy in GOrca panes ([#62](https://github.com/dacsang97/gorca/issues/62)) ([f3933b9](https://github.com/dacsang97/gorca/commit/f3933b947c0d2b97df68008f3163d5a90aeb3bdf))
+
 ## [0.6.0](https://github.com/dacsang97/gorca/compare/v0.5.0...v0.6.0) (2026-12-08)
 
 
