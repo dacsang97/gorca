@@ -568,10 +568,14 @@ func TestSidebarWidthDoesNotExpandForLongAgentTitles(t *testing.T) {
 // and an agent kept open only by background tasks reads as monitoring.
 func TestAgentRowShowsAssistantReplyAndMonitoring(t *testing.T) {
 	s := NewState()
-	agy := &state.AgentItem{ID: "agy", Name: "Run the job", Provider: "antigravity", TerminalHandle: "term_agy",
-		Status: "monitoring", Urgency: state.UrgencyWorking, RolledUrgency: state.UrgencyWorking, Summary: "start the job"}
-	other := &state.AgentItem{ID: "remote", MachineID: "studio", Name: "Remote task", TerminalHandle: "term_agy",
-		Status: "done", Urgency: state.UrgencyDone, RolledUrgency: state.UrgencyDone, Summary: "remote prompt"}
+	agy := &state.AgentItem{
+		ID: "agy", Name: "Run the job", Provider: "antigravity", TerminalHandle: "term_agy",
+		Status: "monitoring", Urgency: state.UrgencyWorking, RolledUrgency: state.UrgencyWorking, Summary: "start the job",
+	}
+	other := &state.AgentItem{
+		ID: "remote", MachineID: "studio", Name: "Remote task", TerminalHandle: "term_agy",
+		Status: "done", Urgency: state.UrgencyDone, RolledUrgency: state.UrgencyDone, Summary: "remote prompt",
+	}
 	snap := state.Snapshot{Agents: []*state.AgentItem{agy, other}}
 	tester := ui.NewTester(func(c *ui.Context) {
 		renderAgentsSection(c, s, snap, Callbacks{

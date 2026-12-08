@@ -3,6 +3,7 @@ package agenthooks
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -188,7 +189,7 @@ func runAntigravityHookCommand(t *testing.T, home, event string, env ...string) 
 	cmd.Stdin = strings.NewReader(`{"conversationId":"c1"}`)
 	out, err := cmd.Output()
 	code := 0
-	if ee, ok := err.(*exec.ExitError); ok {
+	if ee := (*exec.ExitError)(nil); errors.As(err, &ee) {
 		code = ee.ExitCode()
 	} else if err != nil {
 		t.Fatalf("%s: %v", event, err)

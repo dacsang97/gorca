@@ -114,13 +114,6 @@ func titleHasAnyLegacyAgentName(title string) bool {
 	return false
 }
 
-func titleHasAnyAgentName(title string) bool {
-	return titleHasAnyLegacyAgentName(title) ||
-		titleHasAgentName(title, "agy") ||
-		titleHasAgentName(title, "droid") ||
-		titleHasAgentName(title, "hermes")
-}
-
 func titleHasStrongKeyword(title string, words ...string) bool {
 	for _, w := range words {
 		if titleHasBoundedWord(title, w, isWordOrHyphenRune) {
