@@ -479,15 +479,16 @@ func (a *App) View(c *ui.Context) {
 		}
 		if a.Layout.SidebarCollapsed {
 			sidebar.Render(c, a.Sidebar, snap, &a.Layout.SidebarSplitY, true, a.sidebarCallbacks(snap, pal))
+			theme.VDivider(c, pal.BorderSubtle)
 			renderCenter()
 		} else {
 			c.Key("gorca-main-hsplit")
-			sp := pal.PaneSplitFlush(c, ui.Split, &a.Layout.SidebarWidth,
+			sp := pal.PaneSplit(c, ui.Split, &a.Layout.SidebarWidth,
 				func() {
 					sidebar.Render(c, a.Sidebar, snap, &a.Layout.SidebarSplitY, false, a.sidebarCallbacks(snap, pal))
 				},
 				renderCenter,
-			).SplitGap(0).SplitLimits(ui.SplitLimits{FirstMin: leftSidebarMin, FirstMax: 420, SecondMin: centerMin}).Fill().MinWidth(0)
+			).SplitLimits(ui.SplitLimits{FirstMin: leftSidebarMin, FirstMax: 420, SecondMin: centerMin}).Fill().MinWidth(0)
 			if sp.Changed() {
 				a.persistLayoutAsync()
 			}
@@ -706,16 +707,11 @@ func (a *App) renderWorkspaceArea(c *ui.Context, snap state.Snapshot, p theme.Pa
 }
 
 func (a *App) renderWorkspace(c *ui.Context, snap state.Snapshot, p theme.Palette, captionInset float32) {
-	padCol := ui.Column(c).Fill().MinWidth(0).Background(p.BgChrome).PaddingRight(theme.Space2).PaddingBottom(theme.Space2)
-	if a.Layout.SidebarCollapsed {
-		padCol.PaddingLeft(2)
-	}
-	padCol.Children(func() {
+	ui.Column(c).Fill().MinWidth(0).Background(p.BgChrome).Children(func() {
 		ui.Column(c).FillWidth().Shrink(0).PaddingRight(captionInset).Children(func() {
 			a.renderWorkspaceTabs(c, snap, p)
 		})
-		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).Radius(theme.RadiusSheet).Clip().Children(func() {
-			// Surface connection error cleanly inside sheet only when disconnected with an error
+		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).Clip().Children(func() {
 			if !snap.Runtime.Connected && snap.Runtime.LastError != "" {
 				uikit.Alert(c, snap.Runtime.LastError, p, uikit.AlertProps{
 					Tone:  uikit.ToneDanger,
@@ -1549,7 +1545,7 @@ func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Pa
 }
 
 func (a *App) renderRightSidebar(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgSidebar).PaddingBottom(theme.Space2).Children(func() {
+	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgSidebar).Children(func() {
 		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).PaddingLeft(theme.Space2).
 			PaddingRight(theme.Space2 + c.TitleBar().Right).Gap(theme.Space1).AlignItems(ui.Center).DragWindow().Children(func() {
 			a.renderRightActivity(c, snap, p)
@@ -1557,7 +1553,7 @@ func (a *App) renderRightSidebar(c *ui.Context, snap state.Snapshot, p theme.Pal
 			a.renderRightSidebarToggle(c, snap, p)
 		})
 		ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).
-			Radius(theme.RadiusSheet).Clip().Children(func() { a.renderRightPanel(c, snap, p) })
+			Clip().Children(func() { a.renderRightPanel(c, snap, p) })
 	})
 }
 
