@@ -132,3 +132,14 @@ func TestWorktreePSResolvesActivityAndPromptTitles(t *testing.T) {
 		t.Fatalf("hookless generic-terminal agent resolved to %q, want %q", got, "claude")
 	}
 }
+
+func TestConversationTitleRejectsClaudeManagementScreen(t *testing.T) {
+	for _, raw := range []string{"claude agents", `"/usr/local/bin/claude" agents`, "claude.exe agents"} {
+		if got := ConversationTitleOrEmpty(raw, "claude"); got != "" {
+			t.Errorf("ConversationTitleOrEmpty(%q) = %q, want empty", raw, got)
+		}
+	}
+	if got := ConversationTitleOrEmpty("Review claude agents config", "claude"); got == "" {
+		t.Error("task text mentioning claude agents must stay a conversation title")
+	}
+}

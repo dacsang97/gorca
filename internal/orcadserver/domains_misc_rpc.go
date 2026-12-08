@@ -1411,7 +1411,8 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 		}
 		status := "idle"
 		for _, ag := range agents {
-			if ag.State == "blocked" {
+			// A blocked or waiting agent both need the user (Orca rolls both up to permission).
+			if ag.State == "blocked" || ag.State == "waiting" {
 				status = "blocked"
 				break
 			}

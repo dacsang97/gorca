@@ -11,7 +11,15 @@ var (
 	defaultTerminalTitleRe = regexp.MustCompile(`^(?i)terminal(?:\s+\d+)?$`)
 	statusWithContextRe    = regexp.MustCompile(`^(?i)(?:ready|idle|done)(?:\s+\([^)]*\))?$`)
 	windowsDrivePathRe     = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
+	// `claude agents` (bare, quoted, or by path) opens Claude Code's agent manager, not a session.
+	claudeManagementTitleRe = regexp.MustCompile(`(?i)^\s*(?:"(?:.*[\\/])?claude(?:\.(?:exe|cmd|bat|ps1))?"|'(?:.*[\\/])?claude(?:\.(?:exe|cmd|bat|ps1))?'|(?:.*[\\/])?claude(?:\.(?:exe|cmd|bat|ps1))?)\s+agents\s*$`)
 )
+
+// IsClaudeManagementTitle reports Claude Code's `claude agents` management screen title,
+// which names neither a conversation nor an agent turn.
+func IsClaudeManagementTitle(title string) bool {
+	return claudeManagementTitleRe.MatchString(title)
+}
 
 var agentIdentityNamesLower = []string{
 	"claude",
@@ -34,6 +42,9 @@ var agentIdentityNamesLower = []string{
 	"antigravity",
 	"agy",
 	"jcode",
+	"hermes",
+	"zcode",
+	"cursor agent",
 }
 
 var agentIdentitySuffixes = []string{
@@ -148,7 +159,7 @@ func ConversationTitleOrEmpty(raw, agentType string) string {
 	if isAgentIdentityStatusTitle(lower, strings.ToLower(strings.TrimSpace(agentType))) {
 		return ""
 	}
-	if isCwdLikeTitle(stripped) {
+	if IsClaudeManagementTitle(stripped) || isCwdLikeTitle(stripped) {
 		return ""
 	}
 	return stripped

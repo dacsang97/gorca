@@ -192,86 +192,39 @@ func detectChildProcessAgent(shellPID uint32) string {
 	return found
 }
 
-// hasSpinnerFrameRune reports a busy-spinner frame in a terminal title: braille
-// (most agents) or the quarter circles ◐◓◑◒ that Claude Code 2.1.228+ cycles
-// while a turn runs. Missing the quarter circles reads every running Claude
-// turn as done whenever hooks are not reporting for the pane.
-func hasSpinnerFrameRune(s string) bool {
-	for _, r := range s {
-		if isBrailleSpinnerRune(r) || isQuarterCircleSpinnerRune(r) {
-			return true
-		}
-	}
-	return false
-}
-
+// Busy-spinner frames in a terminal title: braille (most agents) or the quarter
+// circles ◐◓◑◒ that Claude Code 2.1.228+ cycles while a turn runs. Missing the
+// quarter circles reads every running Claude turn as done whenever hooks are not
+// reporting for the pane.
 func isBrailleSpinnerRune(r rune) bool { return r >= 0x2800 && r <= 0x28ff }
 
 func isQuarterCircleSpinnerRune(r rune) bool { return r >= 0x25d0 && r <= 0x25d3 }
 
 func detectAgentFromTitle(title string) (agentType string, working bool) {
+	agentType, status := detectAgentTitle(title)
+	return agentType, status == titleStatusWorking
+}
+
+// detectAgentTitle classifies a terminal title into the agent it names and its
+// activity (titleStatus* or ""), following Orca's title rules.
+func detectAgentTitle(title string) (agentType, status string) {
 	trimmed := strings.TrimSpace(title)
 	if trimmed == "" {
-		return "", false
+		return "", ""
 	}
+	status = titleAgentStatus(trimmed)
 	// Quarter circles prove activity, not ownership: the agent is whoever the
 	// rest of the title names, or unknown (Orca #13925).
 	if strings.IndexFunc(trimmed, isQuarterCircleSpinnerRune) >= 0 {
-		rest := strings.Map(func(r rune) rune {
+		rest := strings.TrimSpace(strings.Map(func(r rune) rune {
 			if isQuarterCircleSpinnerRune(r) {
 				return -1
 			}
 			return r
-		}, trimmed)
-		ag, _ := detectAgentFromTitle(rest)
-		return ag, true
+		}, trimmed))
+		return titleAgentIdentity(rest), status
 	}
-	low := strings.ToLower(trimmed)
-	// ". " marks a working legacy title and "* " a resting one, as in Orca.
-	spinner := hasSpinnerFrameRune(trimmed) || strings.HasPrefix(trimmed, ". ")
-
-	switch {
-	case strings.HasPrefix(trimmed, "OC |") || strings.Contains(low, "opencode 2") || strings.Contains(low, "opencode2"):
-		if strings.Contains(low, "opencode 2") || strings.Contains(low, "opencode2") {
-			return "opencode2", spinner
-		}
-		return "opencode", spinner
-	case strings.Contains(low, "opencode"):
-		return "opencode", spinner
-	case strings.HasPrefix(trimmed, "\u2733 ") || trimmed == "\u2733" || strings.HasPrefix(trimmed, "* ") || strings.HasPrefix(trimmed, ". "):
-		return "claude", spinner
-	case strings.HasPrefix(strings.ToUpper(trimmed), "OMP") || strings.Contains(low, "omp >"):
-		return "omp", spinner
-	case strings.HasPrefix(trimmed, "π") || strings.HasPrefix(low, "pi ") || low == "pi":
-		return "pi", spinner
-	case strings.Contains(low, "codex"):
-		return "codex", spinner
-	case strings.Contains(low, "antigravity") || strings.HasPrefix(low, "agy ") || low == "agy":
-		return "antigravity", spinner
-	case strings.Contains(low, "aider"):
-		return "aider", spinner
-	case strings.Contains(low, "cursor agent") || strings.HasPrefix(low, "cursor "):
-		return "cursor", spinner
-	case strings.Contains(low, "droid"):
-		return "droid", spinner
-	case strings.Contains(low, "hermes"):
-		return "hermes", spinner
-	case strings.Contains(low, "copilot"):
-		return "copilot", spinner
-	case strings.Contains(low, "qoder"):
-		return "qoder", spinner
-	case strings.Contains(low, "jcode"):
-		return "jcode", spinner
-	case strings.Contains(low, "devin"):
-		return "devin", spinner
-	case strings.Contains(low, "grok"):
-		return "grok", spinner
-	case strings.Contains(low, "zcode"):
-		return "zcode", spinner
-	case strings.HasPrefix(low, "claude") || (spinner && !strings.Contains(low, "openclaude")):
-		return "claude", spinner
-	}
-	return "", false
+	return titleAgentIdentity(trimmed), status
 }
 
 func isValidAgentStatusState(s string) bool {
@@ -340,33 +293,33 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 	if procAg == "" {
 		procAg = detectChildProcessAgent(shellPID)
 	}
-	titleAg, titleWorking := detectAgentFromTitle(firstNonempty(sess.LastTitle, rec.Title))
+	titleAg, titleStatus := detectAgentTitle(firstNonempty(sess.LastTitle, rec.Title))
 
 	if procAg != "" {
-		st := "done"
-		if titleWorking {
-			st = "working"
-		}
 		return &detectedTerminalAgent{
 			AgentType: procAg,
-			State:     st,
+			State:     titleStatusRowState(titleStatus),
 		}
 	}
 
 	// 3. Explicit terminal window title (e.g. remote/detached PTY or hookless TUI title)
-	if titleAg != "" {
-		st := "done"
-		if titleWorking {
-			st = "working"
-		}
+	if titleAg != "" && titleStatus != "" {
 		return &detectedTerminalAgent{
 			AgentType: titleAg,
-			State:     st,
+			State:     titleStatusRowState(titleStatus),
 		}
 	}
 
-	// 4. Launch intent (`launchAgent` / `command`) if shell just started (< 5s old) before child forks
+	// 4. Launch intent (`launchAgent` / `command`): a title showing agent activity
+	// belongs to the launched agent, and a shell that just started (< 5s old) is
+	// still forking it.
 	launchAg := normalizeAgentSlug(firstNonempty(rec.LaunchAgent, classifyAgentFromArgs(rec.Command, rec.Command)))
+	if launchAg != "" && titleStatus != "" {
+		return &detectedTerminalAgent{
+			AgentType: launchAg,
+			State:     titleStatusRowState(titleStatus),
+		}
+	}
 	if launchAg != "" && rec.StartedAtMS > 0 && time.Now().UnixMilli()-rec.StartedAtMS < 5000 {
 		return &detectedTerminalAgent{
 			AgentType: launchAg,
