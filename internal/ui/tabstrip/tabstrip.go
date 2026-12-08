@@ -169,16 +169,17 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 				})
 			})
 
-			ui.Row(c).Height(theme.TabH).Shrink(0).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Grow(1).FillHeight().DragWindow()
+			ui.Row(c).Height(theme.TabH).Shrink(0).Gap(theme.Space1).AlignItems(ui.Center).Children(func() {
 				uikit.StyleActionIcon(c, ui.ButtonBase(c.Key("new-tab")), icons.Plus, p, uikit.ActionIconProps{
 					BoxSize:   theme.ControlSM,
 					GlyphSize: 15,
 					Title:     "New tab",
 				}).PopoverMenuButton(cb.NewMenu)
+				if cb.Trailing != nil {
+					cb.Trailing()
+				}
 			})
-
-			ui.Box(c).Grow(1).FillHeight().DragWindow()
-			ui.Row(c).Height(theme.TabH).Shrink(0).Gap(4).AlignItems(ui.Center).Children(cb.Trailing)
 		})
 	})
 }

@@ -210,9 +210,11 @@ func TestRightSidebarActionsStayInSidebarHeader(t *testing.T) {
 	tester := ui.NewTester(app.View, MinWorkspaceWidth, 500)
 	tester.SetTitleBar(ui.TitleBar{Height: theme.HeaderH, Right: captionWidth})
 	tester.Frame()
-	newTab, found := tester.Find("New tab")
-	if !found || newTab.X+newTab.W > MinWorkspaceWidth-captionWidth {
-		t.Fatalf("New tab overlaps the caption buttons: %+v", newTab)
+	newTab, newTabFound := tester.Find("New tab")
+	show, showFound := tester.Find("Toggle right sidebar")
+	gap := show.X - (newTab.X + newTab.W)
+	if !newTabFound || !showFound || gap < 0 || gap > theme.Space1 || show.X+show.W > MinWorkspaceWidth-captionWidth {
+		t.Fatalf("New tab and Show sidebar must be adjacent and clear of the caption buttons: new=%+v show=%+v", newTab, show)
 	}
 	if tester.HasText("Search sidebar") {
 		t.Fatal("sidebar activities should be hidden when closed")
