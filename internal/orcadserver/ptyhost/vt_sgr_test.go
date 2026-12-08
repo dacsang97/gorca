@@ -56,3 +56,20 @@ func TestSGRPenNeverInventsBackgroundOrInverse(t *testing.T) {
 		t.Fatalf("pen after closing every style = %q; want default", v.curSGR)
 	}
 }
+
+func TestRenderedSnapshotPreservesForegroundAndBackgroundColors(t *testing.T) {
+	v := newVTState(80, 24, "")
+	// The foreground RGB components also spell a valid indexed background
+	// command if a replay drops the leading 38;2.
+	v.Feed([]byte("\x1b[38;2;48;5;149mseed" +
+		"\x1b[39m\x1b[1m\x1b[22m\x1b[2m\x1b[22m\x1b[3m\x1b[23m\x1b[4m\x1b[24mstatus" +
+		"\r\n\x1b[48;5;24mbackground\x1b[49m plain"))
+	v.Resize(41, 24) // Mobile resize forces the rendered grid, not raw replay.
+
+	got := v.snapshot(0, false).SnapshotANSI
+	const want = "\x1b[0;38;2;48;5;149mseed\x1b[0mstatus" +
+		"\r\n\x1b[0;48;5;24mbackground\x1b[0m plain"
+	if !strings.Contains(got, want) {
+		t.Fatalf("rendered frame lost foreground, background, or reset:\n got %q\nwant %q", got, want)
+	}
+}
