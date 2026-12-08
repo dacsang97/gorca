@@ -12,6 +12,9 @@ import (
 type State struct {
 	paneID, tabID string
 	index         int
+	scrollID      uint64
+	scrollWidth   float32
+	windowWidth   float32
 }
 
 type Callbacks struct {
@@ -37,18 +40,24 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 	if i := leaf.ActiveTab; i >= 0 && i < len(leaf.Tabs) {
 		activeID = leaf.Tabs[i].ID
 	}
-	next := State{paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab}
-	revealActive := *viewState != next
-	*viewState = next
 
 	ui.Column(c).FillWidth().Shrink(0).Background(p.BgChrome).Children(func() {
-		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(10).PaddingRight(10 + c.TitleBar().Right).
+		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(10).PaddingRight(10).
 			Gap(4).AlignItems(ui.End)
 
 		bar.Children(func() {
 			tabs := ui.TabsBase(c, &leaf.ActiveTab, len(leaf.Tabs))
 			tabs.List.Shrink(1).MinWidth(0).Height(theme.TabH).Children(func() {
-				ui.ScrollHorizontal(c).MinWidth(0).Height(theme.TabH).Gap(1).Children(func() {
+				scroll := ui.ScrollHorizontal(c).MinWidth(0).Height(theme.TabH).Gap(1)
+				windowWidth, _ := c.Size()
+				next := State{
+					paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab,
+					scrollID: scroll.ID(), scrollWidth: scroll.LayoutBounds().W, windowWidth: windowWidth,
+				}
+				// The selected tab can be clipped when a sidebar takes some of the strip's width.
+				revealActive := *viewState != next
+				*viewState = next
+				scroll.Children(func() {
 					for i, tab := range leaf.Tabs {
 						isActive := i == leaf.ActiveTab
 						c.Key(tab.ID)

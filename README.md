@@ -48,6 +48,8 @@ Type in the sidebar's **Search** field (**⌥⌘F** on macOS, **Ctrl+Alt+F** on 
 
 Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, or to split the pane. The menu also suggests installed agent CLIs detected on the workspace runtime host; select one to launch its terminal interface. Switch profiles in **Settings → Profiles**.
 
+The left sidebar holds projects, spaces, and agents. Use the separate **Files**, **Changes**, and **Search** icons on the right to open or switch workspace tools; click the selected icon again to hide that sidebar. Drag the divider to resize it.
+
 On macOS, **⌘ Backspace** clears the terminal input line. The terminal includes Nerd Font prompt symbols; no separate font installation is needed. When GOrca is paired to an Orca desktop host, selecting a synced tab also selects it on that host.
 
 Paste a screenshot or copied files, or drop files onto a terminal pane, to insert their paths without running a command. For paired hosts, GOrca uploads files into the host’s temporary directory rather than the worktree (up to 18 MiB per file).

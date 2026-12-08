@@ -707,6 +707,7 @@ func main() {
 			Title:          "GOrca",
 			Width:          1440,
 			Height:         900,
+			MinWidth:       shell.MinWorkspaceWidth,
 			StateKey:       "main",
 			TitleBarStyle:  titleStyle,
 			TitleBarHeight: titleHeight,

@@ -40,11 +40,11 @@ const (
 // Standardized component & chrome heights.
 const (
 	ControlXS float32 = 24 // Compact chip / small button / small icon action
-	ControlSM float32 = 28 // Drawer pill / toolbar icon button / stepper cell
+	ControlSM float32 = 28 // Toolbar icon button / stepper cell
 	ControlMD float32 = 30 // Standard button / sidebar row / menu item
 	ControlLG float32 = 36 // Prominent form input / large CTA
 
-	HeaderH  float32 = 46 // Unified top horizon: left sidebar drag bar & right workspace tab bar
+	HeaderH  float32 = 46 // Shared top horizon for workspace tabs and both sidebars
 	TabH     float32 = 35 // Flared active sheet tab height inside HeaderH
 	ToolbarH float32 = 34 // Unified pane & inspector sub-header (Files, Git, Diff, Editor, Chat, Find)
 	FooterH  float32 = 36 // Left sidebar status footer

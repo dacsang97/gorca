@@ -178,7 +178,7 @@ func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
 	for _, name := range []string{"architecture-overview.md", "workspace-configuration.md", "integration-checklist.md", "release-notes.md", "contributing-guide.md"} {
 		app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabEditor, Title: name, FilePath: name}, nil)
 	}
-	tester := ui.NewTester(app.View, 760, 500)
+	tester := ui.NewTester(app.View, MinWorkspaceWidth, 500)
 	tester.Frame()
 	if err := tester.Click("Close contributing-guide.md"); err != nil {
 		t.Fatalf("active tab should be scrolled into view: %v", err)
@@ -189,28 +189,85 @@ func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
 	if err := tester.ChooseMenuItem("Agent Chat"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.Click("Changes"); err != nil {
+	if err := tester.Click("Changes sidebar"); err != nil {
 		t.Fatal(err)
 	}
 	if !app.Layout.RightPanelVisible || app.RightTab != RightTabGit {
-		t.Fatal("workspace Changes button did not open the drawer")
+		t.Fatal("right activity button did not open Changes")
+	}
+	if err := tester.Click("Close release-notes.md"); err != nil {
+		t.Fatalf("opening the sidebar hid the active tab's close button: %v", err)
 	}
 }
 
-func TestWorkspaceDrawerControlsClearCaptionButtons(t *testing.T) {
+func TestRightSidebarDoesNotShareWorkspaceTabStrip(t *testing.T) {
 	const captionWidth = 138 // Three 46-DIP Windows caption buttons.
 	app := NewApp(state.NewStore(nil), nil, "")
-	tester := ui.NewTester(app.View, 760, 500)
-	tester.SetTitleBar(ui.TitleBar{Height: 46, Right: captionWidth})
+	activePane := app.Layout.FocusedPaneID
+	tester := ui.NewTester(app.View, MinWorkspaceWidth, 500)
+	tester.SetTitleBar(ui.TitleBar{Height: theme.HeaderH, Right: captionWidth})
 	tester.Frame()
-	for _, label := range []string{"Files", "Changes", "Search"} {
-		bounds, found := tester.Find(label)
-		if !found || bounds.X+bounds.W > 760-captionWidth {
-			t.Fatalf("%s overlaps the caption buttons or is missing: %+v", label, bounds)
+	newTab, found := tester.Find("New tab")
+	if !found || newTab.X+newTab.W > MinWorkspaceWidth-captionWidth {
+		t.Fatalf("New tab overlaps the caption buttons: %+v", newTab)
+	}
+	for _, activity := range []struct {
+		label   string
+		tab     RightPanelTab
+		content string
+	}{
+		{"Files sidebar", RightTabFiles, "No folder open"},
+		{"Changes sidebar", RightTabGit, "Working tree clean"},
+		{"Search sidebar", RightTabSearch, "Search in workspace"},
+	} {
+		bounds, found := tester.Find(activity.label)
+		if !found || bounds.X < MinWorkspaceWidth-rightActivityWidth || bounds.Y < theme.HeaderH {
+			t.Fatalf("%s is not in the right activity rail: %+v", activity.label, bounds)
 		}
-		if err := tester.Click(label); err != nil {
+		if err := tester.Click(activity.label); err != nil {
 			t.Fatal(err)
 		}
+		content, found := tester.Find(activity.content)
+		newTab, tabFound := tester.Find("New tab")
+		if !found || !tabFound || content.X < newTab.X+newTab.W || content.X+content.W > bounds.X {
+			t.Fatalf("%s is not between the workbench and activity rail: content=%+v tab=%+v rail=%+v", activity.label, content, newTab, bounds)
+		}
+		if !app.Layout.RightPanelVisible || app.RightTab != activity.tab || app.Layout.FocusedPaneID != activePane {
+			t.Fatalf("%s changed the workspace pane instead of only selecting the sidebar tool", activity.label)
+		}
+	}
+	if err := tester.Click("Search sidebar"); err != nil {
+		t.Fatal(err)
+	}
+	if app.Layout.RightPanelVisible || tester.HasText("Search across files") {
+		t.Fatal("clicking the selected activity should close the sidebar")
+	}
+	tester.Key(ui.Cmd|ui.Shift, ui.KeyF)
+	if !app.Layout.RightPanelVisible || app.RightTab != RightTabSearch {
+		t.Fatal("workspace search shortcut did not reopen Search")
+	}
+}
+
+func TestRightSidebarResizeKeepsActivityRailAnchored(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	tester := ui.NewTester(app.View, 1440, 640)
+	tester.Frame()
+	if err := tester.Click("Search sidebar"); err != nil {
+		t.Fatal(err)
+	}
+	title, titleFound := tester.Find("Search")
+	rail, railFound := tester.Find("Search sidebar")
+	if !titleFound || !railFound {
+		t.Fatal("Search sidebar or its activity button is missing")
+	}
+	divider := title.X - theme.Space3 - 0.5
+	tester.Press(divider, 240)
+	tester.Move(divider-96, 240)
+	tester.Release(divider-96, 240)
+	resized, _ := tester.Find("Search")
+	anchored, _ := tester.Find("Search sidebar")
+	if resized.X >= title.X || anchored != rail {
+		t.Fatalf("resizing should widen the panel without moving the activity button: panel %v → %v; rail %v → %v", title, resized, rail, anchored)
 	}
 }
 
@@ -694,12 +751,12 @@ func TestDesignSystemThemeToggleCollapsedRailAndLiveFontSize(t *testing.T) {
 		t.Fatal("expected sidebar expanded")
 	}
 
-	// Open right inspector and cycle Segmented tabs (Files -> Changes -> Search -> Files).
+	// The right activity rail stays available after toggling the left rail.
 	app.Layout.RightPanelVisible = true
 	wsTester.Frame()
-	for _, seg := range []string{"Changes", "Search", "Files"} {
-		if err := wsTester.Click(seg); err != nil {
-			t.Fatalf("segmented inspector tab %q: %v", seg, err)
+	for _, activity := range []string{"Changes sidebar", "Search sidebar", "Files sidebar"} {
+		if err := wsTester.Click(activity); err != nil {
+			t.Fatalf("right sidebar activity %q: %v", activity, err)
 		}
 		wsTester.Frame()
 	}
