@@ -74,3 +74,23 @@ func TestPaneSplitFlushPaintsNothingOnHover(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectBadgeColorTreatsOrcaDefaultAsAuto(t *testing.T) {
+	cases := map[string]string{
+		"":         "",
+		"#737373":  "",
+		"737373":   "",
+		"blue":     "",
+		"#5B8DEF":  "#5b8def",
+		"#abc":     "#aabbcc",
+		" 22a99a ": "#22a99a",
+	}
+	for in, want := range cases {
+		if got := ProjectBadgeColor(in); got != want {
+			t.Errorf("ProjectBadgeColor(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if ProjectColor("", 1) != SpaceColor(1) || ProjectColor("#5b8def", 0) != SpaceColor(1) {
+		t.Fatal("ProjectColor must fall back to the auto color and honor a picked color")
+	}
+}

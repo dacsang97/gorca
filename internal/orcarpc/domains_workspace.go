@@ -62,6 +62,8 @@ type RepoInfo struct {
 	ExecutionHostID string `json:"executionHostId,omitempty"`
 	ConnectionID    string `json:"connectionId,omitempty"`
 	HostLabel       string `json:"hostLabel,omitempty"`
+	// BadgeColor is Orca's persisted project color (#rrggbb), synced with the profile.
+	BadgeColor string `json:"badgeColor,omitempty"`
 }
 
 func (r RepoInfo) Label() string {
@@ -147,6 +149,15 @@ func (c *Client) RepoAdd(ctx context.Context, path string) (*RepoInfo, error) {
 
 func (c *Client) RepoRemove(ctx context.Context, repoID string) error {
 	return c.Call(ctx, "repo.rm", map[string]any{"repo": repoID}, nil)
+}
+
+// RepoSetBadgeColor stores a project's color in Orca's repos domain, the same
+// field Orca's own color picker writes, so every machine sharing the profile sees it.
+func (c *Client) RepoSetBadgeColor(ctx context.Context, repoID, color string) error {
+	return c.Call(ctx, "repo.update", map[string]any{
+		"repo":    "id:" + repoID,
+		"updates": map[string]any{"badgeColor": color},
+	}, nil)
 }
 
 func (c *Client) RepoList(ctx context.Context) ([]RepoInfo, error) {

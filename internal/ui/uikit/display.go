@@ -235,23 +235,18 @@ func Spinner(c *ui.Context, size float32, col ui.Color) ui.Element {
 	return ic
 }
 
-// SpaceAvatar renders Herdr's 18×18 vivid rounded-square monogram badge for a workspace Space.
-func SpaceAvatar(c *ui.Context, name string, colorIdx int, size float32) ui.Element {
+// SpaceAvatar renders a workspace Space's color mark: a vivid rounded swatch
+// centered in a size×size slot, so rows keep their alignment without a monogram.
+func SpaceAvatar(c *ui.Context, fill ui.Color, size float32) ui.Element {
 	if size <= 0 {
 		size = 18
 	}
-	rad := float32(5)
-	if size < 16 {
-		rad = 4
-	}
-	fill := theme.SpaceColor(colorIdx)
-	initial := theme.SpaceInitial(name)
-	box := ui.Row(c).Size(size, size).Radius(rad).Shrink(0).
-		Background(fill).AlignItems(ui.Center).Justify(ui.Center)
-	box.Children(func() {
-		ui.Text(c, initial).FontSize(size * 0.58).FontWeight(700).TextColor(ui.Hex("#ffffff")).SingleLine()
+	mark := size * 0.56
+	slot := ui.Row(c).Size(size, size).Shrink(0).AlignItems(ui.Center).Justify(ui.Center)
+	slot.Children(func() {
+		ui.Box(c).Size(mark, mark).Radius(mark * 0.3).Shrink(0).Background(fill)
 	})
-	return box
+	return slot
 }
 
 // AgentStatus renders Herdr's signature agent urgency indicator:

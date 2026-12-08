@@ -847,6 +847,14 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				}
 			}()
 		},
+		OnSetProjectColor: func(repoID, color string) {
+			go func() {
+				if c := a.Client(); c != nil {
+					_ = c.RepoSetBadgeColor(context.Background(), repoID, color)
+					a.RefreshInitialData(context.Background())
+				}
+			}()
+		},
 		OnJumpToAgent:        a.jumpToAgent,
 		OnSetAgentUnread:     a.setAgentUnread,
 		ActiveTerminalHandle: activeTermHandle,

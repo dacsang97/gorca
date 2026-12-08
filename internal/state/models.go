@@ -60,6 +60,7 @@ type Project struct {
 	Kind          string // "folder" | "git"
 	HostKind      string // "local" | "ssh" | "wsl"
 	HostLabel     string
+	BadgeColor    string // Orca repo badgeColor (#rrggbb); empty or neutral means auto
 	WorktreeIDs   []string
 	RolledUrgency Urgency
 	RolledUnread  bool

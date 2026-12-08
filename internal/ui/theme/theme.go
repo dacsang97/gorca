@@ -220,36 +220,70 @@ var Light = Palette{
 	UrgencyIdle:    ui.Hex("#8e8f96"),
 }
 
-// Herdr's 6 vivid space avatar colors (defaults/mods/spaces/main.js MARK).
-var spaceDotPalette = []ui.Color{
-	ui.Hex("#22a99a"), // teal (ansi6)
-	ui.Hex("#5b8def"), // cobalt (ansi4)
-	ui.Hex("#e3814f"), // terracotta (ansi3)
-	ui.Hex("#8b7cf6"), // iris (ansi5)
-	ui.Hex("#3fae6a"), // emerald (ansi2)
-	ui.Hex("#d9649a"), // rose (ansi1)
+// SpaceColorChoice is one named project color offered in the sidebar menu.
+type SpaceColorChoice struct {
+	Name string
+	Hex  string
 }
+
+// SpaceColorChoices are Herdr's 6 vivid space avatar colors
+// (defaults/mods/spaces/main.js MARK), in auto-assignment order.
+var SpaceColorChoices = []SpaceColorChoice{
+	{"Teal", "#22a99a"},       // ansi6
+	{"Cobalt", "#5b8def"},     // ansi4
+	{"Terracotta", "#e3814f"}, // ansi3
+	{"Iris", "#8b7cf6"},       // ansi5
+	{"Emerald", "#3fae6a"},    // ansi2
+	{"Rose", "#d9649a"},       // ansi1
+}
+
+// DefaultBadgeColor is Orca's DEFAULT_REPO_BADGE_COLOR. A repo still carrying
+// it (or none) has never been colored, so it gets an automatic color.
+const DefaultBadgeColor = "#737373"
 
 // SpaceColor returns a deterministic Herdr-style space avatar color for index i.
 func SpaceColor(i int) ui.Color {
 	if i < 0 {
 		i = -i
 	}
-	return spaceDotPalette[i%len(spaceDotPalette)]
+	return ui.Hex(SpaceColorChoices[i%len(SpaceColorChoices)].Hex)
 }
 
-// SpaceInitial extracts a clean uppercase initial for a Space monogram avatar.
-func SpaceInitial(name string) string {
-	cleaned := CleanDisplayText(name)
-	for _, r := range cleaned {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return string(unicode.ToUpper(r))
+// NormalizeBadgeColor mirrors Orca's normalizeRepoBadgeColor: "#rgb" or
+// "#rrggbb" (the "#" optional) becomes lowercase "#rrggbb"; anything else is "".
+func NormalizeBadgeColor(v string) string {
+	h := strings.TrimPrefix(strings.TrimSpace(v), "#")
+	if len(h) != 3 && len(h) != 6 {
+		return ""
+	}
+	for _, r := range h {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", r) {
+			return ""
 		}
 	}
-	if r, _ := utf8.DecodeRuneInString(strings.TrimSpace(name)); r != utf8.RuneError && r > 0 {
-		return string(unicode.ToUpper(r))
+	h = strings.ToLower(h)
+	if len(h) == 3 {
+		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})
 	}
-	return "S"
+	return "#" + h
+}
+
+// ProjectBadgeColor reports the color the user picked for a project, or ""
+// when it should be automatic (unset or Orca's neutral default).
+func ProjectBadgeColor(badge string) string {
+	if n := NormalizeBadgeColor(badge); n != DefaultBadgeColor {
+		return n
+	}
+	return ""
+}
+
+// ProjectColor resolves a project's avatar color: its picked badge color, or
+// the automatic Herdr color for its sidebar position.
+func ProjectColor(badge string, autoIdx int) ui.Color {
+	if hex := ProjectBadgeColor(badge); hex != "" {
+		return ui.Hex(hex)
+	}
+	return SpaceColor(autoIdx)
 }
 
 func ForMode(mode Mode, systemDark bool) Palette {

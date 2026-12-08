@@ -19,7 +19,7 @@ import (
 )
 
 func sidebarProject(r orcarpc.RepoInfo) state.Project {
-	return state.Project{ID: r.ID, Name: r.Label(), Kind: r.Kind, Path: r.Path, HostKind: r.DerivedHostKind(), HostLabel: r.HostLabel}
+	return state.Project{ID: r.ID, Name: r.Label(), Kind: r.Kind, Path: r.Path, HostKind: r.DerivedHostKind(), HostLabel: r.HostLabel, BadgeColor: r.BadgeColor}
 }
 
 func sidebarSpace(w orcarpc.WorktreeInfo, repoName string) state.Worktree {

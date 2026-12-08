@@ -431,7 +431,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 					}
 					hdr.Children(func() {
 						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							uikit.SpaceAvatar(c, projName, r.colorIdx, 18)
+							uikit.SpaceAvatar(c, theme.ProjectColor(r.project.BadgeColor, r.colorIdx), 18)
 							ui.Text(c, projName).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).
 								TextColor(p.TextSecondary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 							if r.project.HostKind != "" && r.project.HostKind != "local" {
@@ -458,6 +458,9 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 							}
 						})
 					})
+					if r.machine.Active {
+						projectColorMenu(c, s, hdr, projectKey, r.project, r.colorIdx, cb)
+					}
 					if hdr.Clicked() && !clickedPlus {
 						if direct {
 							selectSpace(r)
