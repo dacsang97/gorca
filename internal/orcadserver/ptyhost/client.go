@@ -190,6 +190,9 @@ func (c *Client) StreamError() error {
 	return c.streamErr
 }
 
+// defaultCallTimeout bounds a PTY call whose context has no deadline.
+var defaultCallTimeout = 30 * time.Second
+
 // Call sends {id,type,payload} on the control connection and decodes the reply's payload into out.
 func (c *Client) Call(ctx context.Context, method string, payload, out any) error {
 	if method == "" {
@@ -197,6 +200,16 @@ func (c *Client) Call(ctx context.Context, method string, payload, out any) erro
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	// Every PTY method is a short request/reply. Bound callers that pass no
+	// deadline (debounced broadcasts run on a background context): a worker
+	// that stops reading would otherwise block the write forever while this
+	// call holds callMu and the caller holds the terminals lock, hanging all of
+	// orcad's RPCs.
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultCallTimeout)
+		defer cancel()
 	}
 	c.callMu.Lock()
 	defer c.callMu.Unlock()
