@@ -32,7 +32,7 @@ type Callbacks struct {
 	OnReorder func(paneID string, fromIdx, toIdx int)
 }
 
-// Render draws the workspace header with flat tabs and an active underline.
+// Render draws the workspace header with a separate, softly rounded active tab.
 func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks) {
 	p := cb.Palette
 	activeID := ""
@@ -42,7 +42,7 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 
 	ui.Column(c).FillWidth().Shrink(0).Background(p.BgChrome).Children(func() {
 		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(10).PaddingRight(10).
-			Gap(4).AlignItems(ui.End)
+			Gap(4).AlignItems(ui.Center)
 
 		bar.Children(func() {
 			tabs := ui.TabsBase(c, &leaf.ActiveTab, len(leaf.Tabs))
@@ -79,22 +79,20 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						hovered := tEl.Hovered() || tEl.Focused()
 						txtCol := p.TextMuted
 						if isActive {
-							tEl.Background(p.BgPanel).Draw(func(painter *ui.Painter, r ui.Rect) {
-								painter.Fill(ui.Rect{X: r.X, Y: r.Y + r.H - 2, W: r.W, H: 2}, p.Accent, 0)
-							})
+							tEl.Radius(theme.RadiusMD).Background(theme.LayerAlpha(p.BgChrome, p.Fill))
 							if revealActive {
 								tEl.ScrollIntoView(ui.ScrollIntoViewOptions{Inline: ui.ScrollEnd})
 							}
 							txtCol = p.TextPrimary
 						} else if showUnread {
 							if hovered {
-								tEl.Background(p.Warning.Alpha(0.20))
+								tEl.Radius(theme.RadiusMD).Background(p.Warning.Alpha(0.20))
 							} else {
-								tEl.Background(p.WarningSoft)
+								tEl.Radius(theme.RadiusMD).Background(p.WarningSoft)
 							}
 							txtCol = p.TextPrimary
 						} else if hovered {
-							tEl.Background(p.FillTertiary)
+							tEl.Radius(theme.RadiusMD).Background(p.FillTertiary)
 							txtCol = p.TextSecondary
 						}
 

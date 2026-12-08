@@ -1553,7 +1553,7 @@ func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Pa
 func (a *App) renderRightSidebar(c *ui.Context, snap state.Snapshot, p theme.Palette) {
 	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgSidebar).PaddingBottom(theme.Space2).Children(func() {
 		ui.Row(c).FillWidth().Height(theme.HeaderH).Shrink(0).PaddingX(theme.Space3).
-			PaddingTop(theme.HeaderH - theme.TabH).Gap(theme.Space2).AlignItems(ui.Center).DragWindow().Children(func() {
+			Gap(theme.Space2).AlignItems(ui.Center).DragWindow().Children(func() {
 			ui.Text(c, rightActivities[a.RightTab].label).FontSize(theme.FontBase).
 				FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
 			if a.RightTab == RightTabGit && a.GitPanel.Status != nil {
