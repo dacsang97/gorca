@@ -488,8 +488,8 @@ func renderRunInspector(c *ui.Context, s *State, rows []HostAutomationRow, p the
 				}
 			}
 			if uikit.ActionIcon(c.Key("insp-del"), icons.Trash, p, uikit.ActionIconProps{
-				BoxSize:   theme.ControlSM + 2,
-				GlyphSize: 14,
+				BoxSize:   theme.ControlXS,
+				GlyphSize: 13,
 				Title:     "Delete automation",
 				Danger:    true,
 			}).Clicked() {
@@ -529,6 +529,8 @@ func renderRunInspector(c *ui.Context, s *State, rows []HostAutomationRow, p the
 				if uikit.Button(c.Key("run-pill-"+r.ID), pillLbl, p, uikit.ButtonProps{
 					Variant: variant,
 					Size:    theme.SizeSM,
+					Active:  isSel,
+					Tabular: true,
 				}).Clicked() {
 					s.SelectedRunID = r.ID
 				}
@@ -593,7 +595,7 @@ func renderRunDetailBody(c *ui.Context, row HostAutomationRow, run orcarpc.Autom
 
 			if run.Error != nil && strings.TrimSpace(*run.Error) != "" {
 				ui.Column(c).FillWidth().Padding(10, 12).Radius(theme.RadiusMD).
-					Background(p.DangerSoft).Border(1, p.Danger).Gap(4).Children(func() {
+					Background(p.DangerSoft).Border(1, p.DangerBorder).Gap(4).Children(func() {
 					ui.Text(c, "Run Error").FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.Danger)
 					ui.Text(c, *run.Error).FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
 				})

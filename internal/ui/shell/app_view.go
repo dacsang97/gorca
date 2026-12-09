@@ -566,6 +566,7 @@ func (a *App) View(c *ui.Context) {
 				ActiveSection:        section,
 				SidebarCollapsed:     a.Layout.SidebarCollapsed,
 				AutomationsAttention: a.Automations != nil && a.Automations.HasAttention(),
+				PairedMobiles:        snap.Runtime.PairedMobiles,
 				Palette:              pal,
 				OnSelectWorkspaces: func() {
 					nextSec, nextCol := apprail.HandleWorkspacesClick(a.currentSection(), a.Layout.SidebarCollapsed)

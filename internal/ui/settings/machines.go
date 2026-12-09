@@ -249,7 +249,7 @@ func addMachineForm(c *ui.Context, s *State, connected bool, p theme.Palette, cb
 				}
 				uikit.Button(c, method, p, uikit.ButtonProps{
 					Variant: uikit.BtnDefault, Size: theme.SizeSM, TrailingIcon: icons.ChevronDown,
-					Label: "Connection method: " + method, Disabled: s.RemoteBusy,
+					Label: "Connection method: " + method, Disabled: s.RemoteBusy, Block: true,
 				}).PopoverMenuButton(func(m *ui.Menu) {
 					if m.Item("Orca link").Checked(!s.addMachineSSH).Chosen() {
 						s.addMachineSSH, s.focusMachineInput = false, true

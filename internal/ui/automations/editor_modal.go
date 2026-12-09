@@ -51,7 +51,7 @@ func renderEditorModal(c *ui.Context, s *State, cb Callbacks) {
 	}, func() {
 		if d.ValidationErr != "" {
 			ui.Column(c).FillWidth().Padding(8, 12).Radius(theme.RadiusMD).
-				Background(p.DangerSoft).Border(1, p.Danger).Children(func() {
+				Background(p.DangerSoft).Border(1, p.DangerBorder).Children(func() {
 				ui.Text(c, d.ValidationErr).FontSize(theme.FontXS).TextColor(p.Danger).Wrap()
 			})
 		}

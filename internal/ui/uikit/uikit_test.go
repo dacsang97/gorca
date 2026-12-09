@@ -131,3 +131,48 @@ func TestCheckedCheckboxKeepsDarkSurfaceWithoutHover(t *testing.T) {
 	tester.Advance(time.Second)
 	assertReadable("after hover")
 }
+
+func TestDropdownButtonLeftAlignsLabelAndPinsChevronRight(t *testing.T) {
+	p := theme.Dark
+	tester := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(p.UITheme())
+		ui.Column(c).Width(480).Padding(16).Gap(8).Background(p.BgPanel).Children(func() {
+			Button(c.Key("dd-block"), "This computer", p, ButtonProps{
+				Variant:      BtnDefault,
+				TrailingIcon: icons.ChevronDown,
+				Block:        true,
+				Label:        "Host select",
+			})
+			Button(c.Key("cta-block"), "Save Changes", p, ButtonProps{
+				Variant: BtnPrimary,
+				Block:   true,
+				Label:   "Save CTA",
+			})
+		})
+	}, 520, 200)
+	tester.Frame()
+
+	ddBtn, ok := tester.Find("Host select")
+	if !ok {
+		t.Fatal("expected Host select button")
+	}
+	ddText, ok := tester.Find("This computer")
+	if !ok {
+		t.Fatal("expected This computer label")
+	}
+	if offset := ddText.X - ddBtn.X; offset > 20 {
+		t.Fatalf("dropdown text must be left-aligned inside wide trigger, got left offset %.1f (btn=%+v text=%+v)", offset, ddBtn, ddText)
+	}
+
+	ctaBtn, ok := tester.Find("Save CTA")
+	if !ok {
+		t.Fatal("expected Save CTA button")
+	}
+	ctaText, ok := tester.Find("Save Changes")
+	if !ok {
+		t.Fatal("expected Save Changes label")
+	}
+	if offset := ctaText.X - ctaBtn.X; offset < 120 {
+		t.Fatalf("regular block CTA text should stay centered, got left offset %.1f (btn=%+v text=%+v)", offset, ctaBtn, ctaText)
+	}
+}

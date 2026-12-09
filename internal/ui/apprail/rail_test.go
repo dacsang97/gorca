@@ -65,8 +65,20 @@ func TestAppRailRenderAndDarwinTrafficLightClearance(t *testing.T) {
 	if !ok {
 		t.Fatal("expected Workspaces button in app rail")
 	}
-	if runtime.GOOS == "darwin" && wsRect.Y < theme.HeaderH {
-		t.Fatalf("expected Workspaces button to clear darwin traffic lights (y >= %v), got y=%v", theme.HeaderH, wsRect.Y)
+	if runtime.GOOS == "darwin" {
+		if wsRect.Y < theme.HeaderH {
+			t.Fatalf("expected Workspaces button to clear darwin traffic lights (y >= %v), got y=%v", theme.HeaderH, wsRect.Y)
+		}
+		img := tester.Image()
+		topEdge := img.RGBAAt(int(RailWidth)-1, int(theme.HeaderH)/2)
+		bodyEdge := img.RGBAAt(int(RailWidth)-1, int(theme.HeaderH)+40)
+		bgSample := img.RGBAAt(4, int(theme.HeaderH)/2)
+		if topEdge != bgSample {
+			t.Fatalf("expected no vertical divider in darwin traffic-light band (y < %v): got %v, want bg %v", theme.HeaderH, topEdge, bgSample)
+		}
+		if bodyEdge == bgSample {
+			t.Fatalf("expected vertical divider below darwin traffic-light band (y > %v), got bg %v", theme.HeaderH, bodyEdge)
+		}
 	}
 
 	if err := tester.Click("Automations"); err != nil {
@@ -77,11 +89,11 @@ func TestAppRailRenderAndDarwinTrafficLightClearance(t *testing.T) {
 		t.Fatalf("unexpected state after clicking Automations: active=%s collapsed=%v", active, collapsed)
 	}
 
-	if err := tester.Click("Pair Mobile"); err != nil {
-		t.Fatalf("Click(Pair Mobile): %v", err)
+	if err := tester.Click("Pair Orca Mobile"); err != nil {
+		t.Fatalf("Click(Pair Orca Mobile): %v", err)
 	}
-	if err := tester.Click("Settings"); err != nil {
-		t.Fatalf("Click(Settings): %v", err)
+	if err := tester.Click("Open Settings"); err != nil {
+		t.Fatalf("Click(Open Settings): %v", err)
 	}
 	if !pairedOpened || !settingsOpened {
 		t.Fatalf("expected bottom rail icons to fire callbacks: pair=%v settings=%v", pairedOpened, settingsOpened)

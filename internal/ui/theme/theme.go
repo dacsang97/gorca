@@ -129,8 +129,8 @@ var Dark = Palette{
 	TextDisabled:    ui.Hex("#4d4f56"),
 
 	Solid:       ui.Hex("#eeeeef"),
-	SolidHover:  ui.Hex("#ffffff"),
-	SolidActive: ui.Hex("#d4d5d9"),
+	SolidHover:  ui.Hex("#dcdde2"),
+	SolidActive: ui.Hex("#c8cad0"),
 	SolidText:   ui.Hex("#101114"),
 
 	Accent:      ui.Hex("#96b2d7"),
@@ -340,27 +340,39 @@ func buildUITheme(p Palette, fontSize float32) *ui.Theme {
 	var t *ui.Theme
 	if p.IsDark {
 		t = ui.DarkTheme()
-		t.InactiveAccent = ui.Hex("#3a4454")
-		t.Inverse = ui.Hex("#f4f4f6")
-		t.InverseText = ui.Hex("#141518")
+		t.InactiveAccent = ui.Hex("#252932")
+		// Keep tooltips and toasts in elevated dark graphite instead of bright white in dark theme.
+		t.Inverse = ui.Hex("#282c34")
+		t.InverseText = p.TextPrimary
 	} else {
 		t = ui.LightTheme()
-		t.InactiveAccent = ui.Hex("#5f6b7c")
+		t.InactiveAccent = ui.Hex("#e5e5e0")
 		t.Inverse = ui.Hex("#1b1b1e")
 		t.InverseText = ui.Hex("#f8f8f8")
 	}
 	t.Dark = p.IsDark
 	t.Background = p.BgPanel
 	t.Surface = p.BgSurface
-	t.SurfaceHover = p.BgSurfaceAlt
 	t.SurfacePressed = p.BgActive
 	t.Border = p.Border
 	t.Text = p.TextPrimary
 	t.TextMuted = p.TextMuted
-	t.Accent = p.Solid
-	t.AccentHover = p.SolidHover
-	t.AccentPressed = p.SolidActive
-	t.AccentText = p.SolidText
+	if p.IsDark {
+		// MyGo's PopoverMenu (+ New Tab, context menus, dropdowns), Command Palette, and Select
+		// paint highlighted/hovered rows with t.Accent + t.AccentText and t.SurfaceHover.
+		// Use calm elevated graphite highlights instead of p.Solid (#eeeeef) white bars.
+		t.SurfaceHover = ui.Hex("#21242b")
+		t.Accent = ui.Hex("#2a2e37")
+		t.AccentHover = ui.Hex("#323742")
+		t.AccentPressed = ui.Hex("#23262e")
+		t.AccentText = p.TextPrimary
+	} else {
+		t.SurfaceHover = p.BgSurfaceAlt
+		t.Accent = ui.Hex("#e6e6e1")
+		t.AccentHover = ui.Hex("#ddddD7")
+		t.AccentPressed = ui.Hex("#d4d4cd")
+		t.AccentText = p.TextPrimary
+	}
 	t.Danger = p.Danger
 	t.Warning = p.Warning
 	t.Success = p.Success

@@ -142,3 +142,20 @@ func TestSmallChromeTextContrast(t *testing.T) {
 		}
 	}
 }
+
+func TestDarkUIThemeKeepsTooltipsAndMenuHoversDark(t *testing.T) {
+	dt := Dark.UITheme()
+	for name, col := range map[string]ui.Color{
+		"Tooltip/Toast Inverse": dt.Inverse,
+		"Menu/Command Accent":   dt.Accent,
+		"Menu AccentHover":      dt.AccentHover,
+		"List SurfaceHover":     dt.SurfaceHover,
+	} {
+		if col.R > 75 || col.G > 75 || col.B > 85 {
+			t.Fatalf("%s is too bright for dark theme: %+v", name, col)
+		}
+	}
+	if dt.InverseText.R < 200 || dt.AccentText.R < 200 {
+		t.Fatalf("expected crisp light text on dark tooltip and menu hover, got inverseText=%+v accentText=%+v", dt.InverseText, dt.AccentText)
+	}
+}

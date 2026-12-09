@@ -239,4 +239,36 @@ func TestShellPreferencesRoundTripAndDarwinRailHeaderClearance(t *testing.T) {
 			t.Fatalf("expected darwin header controls to clear 76px traffic lights, got title=%+v refresh=%+v", titleRect, refreshRect)
 		}
 	}
+
+	// Switch to Workspaces with ShowAppRail=true: Pair Orca Mobile & Open Settings must live ONLY in the 40px rail (no duplicates in sidebar footer).
+	appRailOn.SetActiveSection(apprail.SectionWorkspaces)
+	tester.Frame()
+	var qrCount, gearCount int
+	for _, n := range tester.AccessAll() {
+		switch n.Name {
+		case "Pair Orca Mobile":
+			qrCount++
+			if n.Bounds.X >= apprail.RailWidth {
+				t.Fatalf("expected Pair Orca Mobile inside 40px rail when ShowAppRail=true, got bounds=%+v", n.Bounds)
+			}
+		case "Open Settings":
+			gearCount++
+			if n.Bounds.X >= apprail.RailWidth {
+				t.Fatalf("expected Open Settings inside 40px rail when ShowAppRail=true, got bounds=%+v", n.Bounds)
+			}
+		}
+	}
+	if qrCount != 1 || gearCount != 1 {
+		t.Fatalf("expected exactly 1 Pair Orca Mobile and 1 Open Settings when rail is visible, got qr=%d gear=%d", qrCount, gearCount)
+	}
+
+	// Hide App Rail: fallback Pair Orca Mobile & Open Settings appear in sidebar footer.
+	appRailOn.settings.ShowAppRail = false
+	tester.Frame()
+	if _, ok := tester.Find("Pair Orca Mobile"); !ok {
+		t.Fatal("expected fallback Pair Orca Mobile in sidebar footer when ShowAppRail=false")
+	}
+	if _, ok := tester.Find("Open Settings"); !ok {
+		t.Fatal("expected fallback Open Settings in sidebar footer when ShowAppRail=false")
+	}
 }

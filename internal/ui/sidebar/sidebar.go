@@ -324,7 +324,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 	topPad := float32(10)
 	if runtime.GOOS == "darwin" {
 		if !cb.RailVisible {
-			railW = 72
+			railW = 76
 		}
 		topPad = 0
 	}
@@ -423,25 +423,27 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 			}
 		}
 
-		ui.Box(c).FillHeight()
+		if !cb.RailVisible {
+			ui.Box(c).FillHeight()
 
-		if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
-			BoxSize:      theme.ControlMD,
-			GlyphSize:    15,
-			Title:        "Pair Orca Mobile",
-			BadgeCount:   snap.Runtime.PairedMobiles,
-			TooltipRight: true,
-		}).Clicked() && cb.OnOpenPairing != nil {
-			cb.OnOpenPairing()
-		}
-		if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
-			BoxSize:      theme.ControlMD,
-			GlyphSize:    15,
-			Title:        "Open Settings",
-			Tooltip:      "Settings (⌘,)",
-			TooltipRight: true,
-		}).Clicked() && cb.OnOpenSettings != nil {
-			cb.OnOpenSettings()
+			if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
+				BoxSize:      theme.ControlMD,
+				GlyphSize:    15,
+				Title:        "Pair Orca Mobile",
+				BadgeCount:   snap.Runtime.PairedMobiles,
+				TooltipRight: true,
+			}).Clicked() && cb.OnOpenPairing != nil {
+				cb.OnOpenPairing()
+			}
+			if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
+				BoxSize:      theme.ControlMD,
+				GlyphSize:    15,
+				Title:        "Open Settings",
+				Tooltip:      "Settings (⌘,)",
+				TooltipRight: true,
+			}).Clicked() && cb.OnOpenSettings != nil {
+				cb.OnOpenSettings()
+			}
 		}
 	})
 }
@@ -451,22 +453,24 @@ func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar).Children(func() {
 		renderScopeButton(c, s, snap, p, cb)
 
-		if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
-			BoxSize:    theme.ControlSM,
-			GlyphSize:  14,
-			Title:      "Pair Orca Mobile",
-			BadgeCount: snap.Runtime.PairedMobiles,
-		}).Clicked() && cb.OnOpenPairing != nil {
-			cb.OnOpenPairing()
-		}
+		if !cb.RailVisible {
+			if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
+				BoxSize:    theme.ControlSM,
+				GlyphSize:  14,
+				Title:      "Pair Orca Mobile",
+				BadgeCount: snap.Runtime.PairedMobiles,
+			}).Clicked() && cb.OnOpenPairing != nil {
+				cb.OnOpenPairing()
+			}
 
-		if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
-			BoxSize:   theme.ControlSM,
-			GlyphSize: 14,
-			Title:     "Open Settings",
-			Tooltip:   "Settings (⌘,)",
-		}).Clicked() && cb.OnOpenSettings != nil {
-			cb.OnOpenSettings()
+			if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
+				BoxSize:   theme.ControlSM,
+				GlyphSize: 14,
+				Title:     "Open Settings",
+				Tooltip:   "Settings (⌘,)",
+			}).Clicked() && cb.OnOpenSettings != nil {
+				cb.OnOpenSettings()
+			}
 		}
 	})
 }
