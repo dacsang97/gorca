@@ -26,6 +26,7 @@ type vtGrid struct {
 	cols     int
 	rows     int
 	cells    [][]vtCell
+	wrapped  []bool
 	curRow   int
 	curCol   int
 	savedRow int
@@ -45,6 +46,7 @@ func newVTGrid(cols, rows int) *vtGrid {
 		cols:      cols,
 		rows:      rows,
 		cells:     make([][]vtCell, rows),
+		wrapped:   make([]bool, rows),
 		scrollTop: 0,
 		scrollBot: rows - 1,
 	}
@@ -69,6 +71,7 @@ func (g *vtGrid) resize(cols, rows int) {
 		return
 	}
 	next := make([][]vtCell, rows)
+	nextWrapped := make([]bool, rows)
 	copyRows := min(rows, g.rows)
 	srcStart := 0
 	if g.rows > rows && g.curRow >= rows {
@@ -79,11 +82,15 @@ func (g *vtGrid) resize(cols, rows int) {
 		srcRow := g.cells[srcStart+r]
 		copy(dstRow, srcRow[:min(cols, len(srcRow))])
 		next[r] = dstRow
+		if srcStart+r < len(g.wrapped) {
+			nextWrapped[r] = g.wrapped[srcStart+r] && cols >= g.cols
+		}
 	}
 	for r := copyRows; r < rows; r++ {
 		next[r] = makeBlankRow(cols, "")
 	}
 	g.cells = next
+	g.wrapped = nextWrapped
 	g.curRow = max(0, min(rows-1, g.curRow-srcStart))
 	g.curCol = max(0, min(cols-1, g.curCol))
 	g.savedRow = max(0, min(rows-1, g.savedRow))
@@ -157,26 +164,27 @@ func renderRowPlain(row []vtCell) string {
 // vtState is a pure-Go (`CGO_ENABLED=0`) headless VT emulator + ANSI replay ring
 // backing `getSnapshot` and `terminal.read --screen` when `orca-terminal-host` runs in `pty-bridge-v1` mode.
 type vtState struct {
-	mu              sync.Mutex
-	cols            int
-	rows            int
-	cwd             string
-	lastTitle       string
-	lastAgentStatus string
-	altScreen       bool
-	atPrompt        bool
-	promptRow       int
-	kittyStack      []uint
-	curSGR          string
-	primary         *vtGrid
-	alt             *vtGrid
-	scrollback      [][]vtCell
-	rawPrimary      []byte
-	rawReplayLost   bool
-	utf8Carry       []byte
-	escBuf          []byte
-	escMode         uint8 // 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=OSC-ESC, 5=DCS/APC/PM, 6=DCS-ESC
-	seq             uint64
+	mu                sync.Mutex
+	cols              int
+	rows              int
+	cwd               string
+	lastTitle         string
+	lastAgentStatus   string
+	altScreen         bool
+	atPrompt          bool
+	promptRow         int
+	kittyStack        []uint
+	curSGR            string
+	primary           *vtGrid
+	alt               *vtGrid
+	scrollback        [][]vtCell
+	scrollbackWrapped []bool
+	rawPrimary        []byte
+	rawReplayLost     bool
+	utf8Carry         []byte
+	escBuf            []byte
+	escMode           uint8 // 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=OSC-ESC, 5=DCS/APC/PM, 6=DCS-ESC
+	seq               uint64
 }
 
 func newVTState(cols, rows int, cwd string) *vtState {
@@ -201,14 +209,15 @@ func (v *vtState) Resize(cols, rows int) {
 	if cols <= 0 || rows <= 0 {
 		return
 	}
-	if cols != v.cols || rows != v.rows {
-		// Raw cursor-movement ANSI bytes recorded at the previous geometry would corrupt
-		// a resized viewport; switch snapshots cleanly to the reflowed VT grid + scrollback.
-		v.invalidateRawReplay()
+	if cols == v.cols && rows == v.rows {
+		return
 	}
+	// Raw cursor-movement ANSI bytes recorded at the previous geometry would corrupt
+	// a resized viewport; switch snapshots cleanly to the reflowed VT grid + scrollback.
+	v.invalidateRawReplay()
 	v.cols = cols
 	v.rows = rows
-	v.primary.resize(cols, rows)
+	v.reflowPrimary(cols, rows)
 	v.alt.resize(cols, rows)
 }
 
@@ -216,7 +225,231 @@ func (v *vtState) ClearScrollback() {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.scrollback = nil
+	v.scrollbackWrapped = nil
 	v.invalidateRawReplay()
+}
+
+func rowHasContent(row []vtCell) bool {
+	for _, c := range row {
+		if (c.ch != 0 && c.ch != ' ') || c.sgr != "" || c.wideCont {
+			return true
+		}
+	}
+	return false
+}
+
+func (v *vtState) reflowPrimary(cols, rows int) {
+	g := v.primary
+	lastActive := g.curRow
+	for r := g.rows - 1; r > lastActive; r-- {
+		if rowHasContent(g.cells[r]) || g.wrapped[r] {
+			lastActive = r
+			break
+		}
+	}
+
+	sbLen := len(v.scrollback)
+	totalIn := sbLen + lastActive + 1
+	inRow := func(idx int) []vtCell {
+		if idx < sbLen {
+			return v.scrollback[idx]
+		}
+		return g.cells[idx-sbLen]
+	}
+	inWrapped := func(idx int) bool {
+		if idx < sbLen {
+			return idx < len(v.scrollbackWrapped) && v.scrollbackWrapped[idx]
+		}
+		return g.wrapped[idx-sbLen]
+	}
+
+	curAbsRow := sbLen + g.curRow
+	savedAbsRow := sbLen + g.savedRow
+	promptAbsRow := -1
+	if v.atPrompt && !v.altScreen {
+		promptAbsRow = sbLen + v.promptRow
+	}
+
+	outCells := make([][]vtCell, 0, totalIn)
+	outWrapped := make([]bool, 0, totalIn)
+	newCurRow, newCurCol := 0, 0
+	newPendingWrap := false
+	newSavedRow, newSavedCol := 0, 0
+	newPromptRow := 0
+
+	for i := 0; i < totalIn; {
+		j := i
+		for j < totalIn-1 && inWrapped(j) {
+			j++
+		}
+
+		var logical []vtCell
+		curIdx := -1
+		savedIdx := -1
+		hasPrompt := false
+
+		for k := i; k <= j; k++ {
+			row := inRow(k)
+			rowEnd := len(row)
+			if k == j {
+				for rowEnd > 0 {
+					c := row[rowEnd-1]
+					if (c.ch == 0 || c.ch == ' ') && c.sgr == "" && !c.wideCont {
+						rowEnd--
+					} else {
+						break
+					}
+				}
+			} else if rowEnd > 0 {
+				nextRow := inRow(k + 1)
+				last := row[rowEnd-1]
+				if (last.ch == 0 || last.ch == ' ') && last.sgr == "" && !last.wideCont && len(nextRow) >= 2 && nextRow[1].wideCont {
+					if !(k == curAbsRow && g.curCol == rowEnd-1) && !(k == savedAbsRow && g.savedCol == rowEnd-1) {
+						rowEnd--
+					}
+				}
+			}
+
+			for col := 0; col < rowEnd; col++ {
+				c := row[col]
+				if c.wideCont {
+					if k == curAbsRow && g.curCol == col && curIdx < 0 && len(logical) > 0 {
+						curIdx = len(logical) - 1
+					}
+					if k == savedAbsRow && g.savedCol == col && savedIdx < 0 && len(logical) > 0 {
+						savedIdx = len(logical) - 1
+					}
+					continue
+				}
+				if k == curAbsRow && g.curCol == col {
+					curIdx = len(logical)
+				}
+				if k == savedAbsRow && g.savedCol == col {
+					savedIdx = len(logical)
+				}
+				logical = append(logical, c)
+			}
+
+			if k == curAbsRow && curIdx < 0 {
+				if g.pendingWrap && k == j {
+					curIdx = len(logical)
+				} else {
+					curIdx = len(logical) + max(0, g.curCol-rowEnd)
+				}
+			}
+			if k == savedAbsRow && savedIdx < 0 {
+				savedIdx = len(logical) + max(0, g.savedCol-rowEnd)
+			}
+			if k == promptAbsRow {
+				hasPrompt = true
+			}
+		}
+
+		lineStartRow := len(outCells)
+		rowIdx := len(outCells)
+		curOut := makeBlankRow(cols, "")
+		outCells = append(outCells, curOut)
+		outWrapped = append(outWrapped, false)
+		outCol := 0
+
+		for idx, c := range logical {
+			w := 1
+			if c.ch != 0 && isWideRune(c.ch) {
+				w = 2
+			}
+			if (w == 2 && cols >= 2 && outCol >= cols-1) || outCol >= cols {
+				outWrapped[rowIdx] = true
+				curOut = makeBlankRow(cols, "")
+				outCol = 0
+				rowIdx = len(outCells)
+				outCells = append(outCells, curOut)
+				outWrapped = append(outWrapped, false)
+			}
+			if idx == curIdx {
+				newCurRow = rowIdx
+				newCurCol = outCol
+				newPendingWrap = false
+			}
+			if idx == savedIdx {
+				newSavedRow = rowIdx
+				newSavedCol = outCol
+			}
+			curOut[outCol] = c
+			if w == 2 && outCol+1 < cols {
+				curOut[outCol+1] = vtCell{sgr: c.sgr, wideCont: true}
+				outCol += 2
+			} else {
+				outCol++
+			}
+		}
+
+		if curIdx >= len(logical) {
+			if outCol >= cols {
+				newCurRow = rowIdx
+				newCurCol = cols - 1
+				newPendingWrap = true
+			} else {
+				newCurRow = rowIdx
+				newCurCol = min(cols-1, outCol+(curIdx-len(logical)))
+				newPendingWrap = false
+			}
+		}
+		if savedIdx >= len(logical) {
+			newSavedRow = rowIdx
+			newSavedCol = min(cols-1, outCol+(savedIdx-len(logical)))
+		}
+		if hasPrompt {
+			newPromptRow = lineStartRow
+		}
+
+		i = j + 1
+	}
+
+	split := 0
+	if len(outCells) > rows {
+		split = len(outCells) - rows
+		if split > newCurRow {
+			split = newCurRow
+		}
+	}
+
+	if split > 0 {
+		sbStart := 0
+		if split > maxRetainedScrollback {
+			sbStart = split - maxRetainedScrollback
+		}
+		v.scrollback = append([][]vtCell(nil), outCells[sbStart:split]...)
+		v.scrollbackWrapped = append([]bool(nil), outWrapped[sbStart:split]...)
+	} else {
+		v.scrollback = nil
+		v.scrollbackWrapped = nil
+	}
+
+	nextCells := make([][]vtCell, rows)
+	nextWrapped := make([]bool, rows)
+	copyCount := min(rows, len(outCells)-split)
+	for r := 0; r < copyCount; r++ {
+		nextCells[r] = outCells[split+r]
+		nextWrapped[r] = outWrapped[split+r]
+	}
+	for r := copyCount; r < rows; r++ {
+		nextCells[r] = makeBlankRow(cols, "")
+	}
+
+	g.cells = nextCells
+	g.wrapped = nextWrapped
+	g.cols = cols
+	g.rows = rows
+	g.scrollTop = 0
+	g.scrollBot = rows - 1
+	g.curRow = max(0, min(rows-1, newCurRow-split))
+	g.curCol = max(0, min(cols-1, newCurCol))
+	g.pendingWrap = newPendingWrap
+	g.savedRow = max(0, min(rows-1, newSavedRow-split))
+	g.savedCol = max(0, min(cols-1, newSavedCol))
+	if v.atPrompt && !v.altScreen {
+		v.promptRow = max(0, min(rows-1, newPromptRow-split))
+	}
 }
 
 func (v *vtState) invalidateRawReplay() {
@@ -327,15 +560,19 @@ func (v *vtState) scrollUp(g *vtGrid, lines int) {
 	for n := 0; n < lines; n++ {
 		if g == v.primary && top == 0 {
 			v.scrollback = append(v.scrollback, g.cells[0])
+			v.scrollbackWrapped = append(v.scrollbackWrapped, g.wrapped[0])
 			if len(v.scrollback) > maxRetainedScrollback {
 				drop := len(v.scrollback) - maxRetainedScrollback
 				v.scrollback = append([][]vtCell(nil), v.scrollback[drop:]...)
+				v.scrollbackWrapped = append([]bool(nil), v.scrollbackWrapped[drop:]...)
 			}
 		}
 		for r := top; r < bot; r++ {
 			g.cells[r] = g.cells[r+1]
+			g.wrapped[r] = g.wrapped[r+1]
 		}
 		g.cells[bot] = makeBlankRow(g.cols, v.curSGR)
+		g.wrapped[bot] = false
 	}
 }
 
@@ -347,8 +584,10 @@ func (v *vtState) scrollDown(g *vtGrid, lines int) {
 	for n := 0; n < lines; n++ {
 		for r := bot; r > top; r-- {
 			g.cells[r] = g.cells[r-1]
+			g.wrapped[r] = g.wrapped[r-1]
 		}
 		g.cells[top] = makeBlankRow(g.cols, v.curSGR)
+		g.wrapped[top] = false
 	}
 }
 
@@ -369,7 +608,9 @@ func (v *vtState) feedRune(r rune) {
 	case '\r':
 		g.curCol = 0
 		g.pendingWrap = false
+		g.wrapped[g.curRow] = false
 	case '\n', '\v', '\f':
+		g.wrapped[g.curRow] = false
 		v.lineFeed(g)
 	case '\b':
 		g.pendingWrap = false
@@ -389,6 +630,7 @@ func (v *vtState) feedRune(r rune) {
 			return
 		}
 		if g.pendingWrap || (w == 2 && g.curCol >= g.cols-1 && g.cols >= 2) {
+			g.wrapped[g.curRow] = true
 			g.curCol = 0
 			v.lineFeed(g)
 		}
@@ -468,11 +710,14 @@ func (v *vtState) feedEscapeByte(b byte) {
 			v.escMode = 0
 			v.escBuf = v.escBuf[:0]
 		case 'D':
-			v.lineFeed(v.activeGrid())
+			g := v.activeGrid()
+			g.wrapped[g.curRow] = false
+			v.lineFeed(g)
 			v.escMode = 0
 			v.escBuf = v.escBuf[:0]
 		case 'E':
 			g := v.activeGrid()
+			g.wrapped[g.curRow] = false
 			g.curCol = 0
 			v.lineFeed(g)
 			v.escMode = 0
@@ -698,15 +943,18 @@ func (v *vtState) handleCSI(params string, final byte) {
 		}
 		switch mode {
 		case 0:
+			g.wrapped[g.curRow] = false
 			for c := g.curCol; c < g.cols; c++ {
 				g.cells[g.curRow][c] = vtCell{ch: ' ', sgr: v.curSGR}
 			}
 			for r := g.curRow + 1; r < g.rows; r++ {
 				g.cells[r] = makeBlankRow(g.cols, v.curSGR)
+				g.wrapped[r] = false
 			}
 		case 1:
 			for r := 0; r < g.curRow; r++ {
 				g.cells[r] = makeBlankRow(g.cols, v.curSGR)
+				g.wrapped[r] = false
 			}
 			for c := 0; c <= g.curCol && c < g.cols; c++ {
 				g.cells[g.curRow][c] = vtCell{ch: ' ', sgr: v.curSGR}
@@ -714,9 +962,11 @@ func (v *vtState) handleCSI(params string, final byte) {
 		case 2, 3:
 			for r := 0; r < g.rows; r++ {
 				g.cells[r] = makeBlankRow(g.cols, v.curSGR)
+				g.wrapped[r] = false
 			}
 			if mode == 3 && !v.altScreen {
 				v.scrollback = nil
+				v.scrollbackWrapped = nil
 				v.invalidateRawReplay()
 			}
 		}
@@ -727,6 +977,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 		}
 		switch mode {
 		case 0:
+			g.wrapped[g.curRow] = false
 			for c := g.curCol; c < g.cols; c++ {
 				g.cells[g.curRow][c] = vtCell{ch: ' ', sgr: v.curSGR}
 			}
@@ -736,6 +987,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 			}
 		case 2:
 			g.cells[g.curRow] = makeBlankRow(g.cols, v.curSGR)
+			g.wrapped[g.curRow] = false
 		}
 	case 'X':
 		n := csiParam(nums, 0, 1)
@@ -763,8 +1015,10 @@ func (v *vtState) handleCSI(params string, final byte) {
 			for i := 0; i < n; i++ {
 				for r := g.scrollBot; r > g.curRow; r-- {
 					g.cells[r] = g.cells[r-1]
+					g.wrapped[r] = g.wrapped[r-1]
 				}
 				g.cells[g.curRow] = makeBlankRow(g.cols, v.curSGR)
+				g.wrapped[g.curRow] = false
 			}
 		}
 	case 'M':
@@ -773,8 +1027,10 @@ func (v *vtState) handleCSI(params string, final byte) {
 			for i := 0; i < n; i++ {
 				for r := g.curRow; r < g.scrollBot; r++ {
 					g.cells[r] = g.cells[r+1]
+					g.wrapped[r] = g.wrapped[r+1]
 				}
 				g.cells[g.scrollBot] = makeBlankRow(g.cols, v.curSGR)
+				g.wrapped[g.scrollBot] = false
 			}
 		}
 	case 'S':
