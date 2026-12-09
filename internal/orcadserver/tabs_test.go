@@ -983,7 +983,8 @@ func TestSnapshotRespawnsTerminalOrphanedByPreviousPTYHost(t *testing.T) {
 	wt := listed.Worktrees[0].ID
 	hostStarted := int64(ptyClient.Identity().StartedAtMS)
 	for _, rec := range []orcarpc.TerminalInfo{
-		{Handle: "term_orphaned", PtyID: "term_orphaned", WorktreeID: wt, TabID: "orphaned", LeafID: "orphaned", StartedAtMS: hostStarted - 60_000},
+		{Handle: "term_older", PtyID: "term_older", IncarnationID: "oldest", WorktreeID: wt, TabID: "orphaned", LeafID: "orphaned", StartedAtMS: hostStarted - 120_000},
+		{Handle: "term_orphaned", PtyID: "term_orphaned", IncarnationID: "previous", WorktreeID: wt, TabID: "orphaned", LeafID: "orphaned", StartedAtMS: hostStarted - 60_000},
 		{Handle: "term_exiting", PtyID: "term_exiting", WorktreeID: wt, TabID: "exiting", LeafID: "exiting", StartedAtMS: hostStarted + 1},
 	} {
 		if err := orcad.WritePrivateFileAtomic(filepath.Join(s.terminal.dir, rec.Handle+".json"), mustJSON(rec)); err != nil {
@@ -1010,6 +1011,11 @@ func TestSnapshotRespawnsTerminalOrphanedByPreviousPTYHost(t *testing.T) {
 	}
 	if got := byID["exiting"]; !got.SavedOnly || got.Terminal != "" {
 		t.Fatalf("tab whose PTY just exited on the current host was respawned: %+v", got)
+	}
+	for _, retired := range []string{"term_older", "term_orphaned"} {
+		if _, exists := s.terminal.readTerminalTabRecord(retired); exists {
+			t.Fatalf("old terminal %q can still compete for the restored pane", retired)
+		}
 	}
 }
 

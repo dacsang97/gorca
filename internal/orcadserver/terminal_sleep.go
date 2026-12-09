@@ -344,7 +344,7 @@ func (s *runtimeServer) wakeWorkspaceTerminals(ctx context.Context, wtID string)
 		if sleepingProcessMayBeLive(pane) {
 			return rpcError("terminal_liveness_unavailable", "A previous terminal process has not stopped")
 		}
-		if _, rpcErr := t.createLocked(ctx, pane.Launch, s.catalog, pane.NewHandle, pane.History); rpcErr != nil {
+		if _, rpcErr := t.createLocked(ctx, pane.Launch, s.catalog, pane.NewHandle, pane.History, nil); rpcErr != nil {
 			return rpcErr
 		}
 	}
