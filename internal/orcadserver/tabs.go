@@ -682,6 +682,37 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 		items = projected
 	}
 
+	if c.server != nil {
+		bh := c.server.ensureBrowserHost()
+		for i := range items {
+			if items[i].Type != "browser" {
+				continue
+			}
+			if items[i].DocLocation != nil {
+				items[i].BrowserPageID = nil
+				continue
+			}
+			if items[i].ActivePageID != "" && items[i].BrowserPageID == nil {
+				pid := items[i].ActivePageID
+				items[i].BrowserPageID = &pid
+			}
+			if items[i].ActivePageID != "" {
+				if liveSt, ok := bh.pageState(items[i].ActivePageID); ok {
+					l, gb, gf := liveSt.Loading, liveSt.CanGoBack, liveSt.CanGoForward
+					items[i].Loading = &l
+					items[i].CanGoBack = &gb
+					items[i].CanGoForward = &gf
+					if liveSt.URL != "" {
+						items[i].URL = liveSt.URL
+					}
+					if liveSt.Title != "" && items[i].CustomTitle == "" {
+						items[i].Title = liveSt.Title
+					}
+				}
+			}
+		}
+	}
+
 	// Surface any standalone live PTYs created directly via `terminal.create` for this worktree.
 	for _, lt := range liveTerms {
 		rec := lt.rec
@@ -1164,6 +1195,41 @@ func savedTabItem(
 			item.Title = filepath.Base(firstNonempty(file.RelativePath, file.FilePath))
 		}
 		return item, true
+	case "diff":
+		diffSource, rel, ok := parseDiffTabEntityID(tab.EntityID)
+		if !ok {
+			return orcarpc.SessionTabItem{}, false
+		}
+		filePath := ""
+		language := ""
+		if file, hasFile := files[tab.EntityID]; hasFile {
+			filePath = file.FilePath
+			if file.RelativePath != "" {
+				rel = file.RelativePath
+			}
+			language = file.Language
+		} else {
+			for _, f := range files {
+				if f.RelativePath == rel {
+					filePath = f.FilePath
+					language = f.Language
+					break
+				}
+			}
+		}
+		ext := strings.ToLower(filepath.Ext(rel))
+		item.Type = "file"
+		if language == "markdown" || ext == ".md" || ext == ".markdown" || ext == ".mdx" {
+			item.Type = "markdown"
+		}
+		item.FilePath = filePath
+		item.RelativePath = rel
+		item.Mode = "diff"
+		item.DiffSource = diffSource
+		if item.Title == "" {
+			item.Title = filepath.Base(firstNonempty(rel, filePath))
+		}
+		return item, true
 	case "browser":
 		browser, ok := browsers[tab.EntityID]
 		if !ok {
@@ -1232,6 +1298,14 @@ func savedTabItem(
 				docName = filepath.Base(item.DocLocation.FilePath)
 			}
 			item.Title = firstNonempty(browser.Title, browser.Label, docName, item.URL, "Browser")
+		}
+		f := false
+		item.Loading = &f
+		item.CanGoBack = &f
+		item.CanGoForward = &f
+		if item.DocLocation == nil && item.ActivePageID != "" {
+			pid := item.ActivePageID
+			item.BrowserPageID = &pid
 		}
 		return item, true
 	case "agent-session":
@@ -1450,6 +1524,26 @@ func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, ta
 
 	var openFiles map[string][]profile.SessionOpenFile
 	if json.Unmarshal(sess["openFilesByWorktree"], &openFiles) == nil && openFiles != nil {
+		var currentUnified map[string][]profile.SessionUnifiedTab
+		_ = json.Unmarshal(sess["unifiedTabs"], &currentUnified)
+		stillReferenced := func(wtKey, filePath, relPath string) bool {
+			for uk, tabs := range currentUnified {
+				if !worktreeKeyMatches(uk, wtKey) {
+					continue
+				}
+				for _, ut := range tabs {
+					if ut.EntityID == filePath {
+						return true
+					}
+					if ut.ContentType == "diff" {
+						if _, dRel, ok := parseDiffTabEntityID(ut.EntityID); ok && dRel == relPath {
+							return true
+						}
+					}
+				}
+			}
+			return false
+		}
 		changed := false
 		for k, list := range openFiles {
 			if !worktreeKeyMatches(k, wt) {
@@ -1457,7 +1551,7 @@ func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, ta
 			}
 			kept := make([]profile.SessionOpenFile, 0, len(list))
 			for _, f := range list {
-				if closedSet[f.FilePath] || closedSet[f.RelativePath] {
+				if (closedSet[f.FilePath] || closedSet[f.RelativePath]) && !stillReferenced(k, f.FilePath, f.RelativePath) {
 					changed = true
 					continue
 				}
@@ -1501,6 +1595,9 @@ func purgeClosedTabFromRawSession(sess map[string]json.RawMessage, wt string, ta
 		var pages map[string][]profile.SessionBrowserPage
 		if json.Unmarshal(sess["browserPagesByWorkspace"], &pages) == nil && pages != nil {
 			for _, wsID := range removedBrowserWorkspaces {
+				for _, pg := range pages[wsID] {
+					addClosed(pg.ID)
+				}
 				delete(pages, wsID)
 			}
 			sess["browserPagesByWorkspace"], _ = json.Marshal(pages)
@@ -1768,6 +1865,11 @@ func (c catalog) retireSessionTab(ctx context.Context, store *profile.Store, wt 
 
 	if c.server != nil {
 		c.server.recordSessionTabRetirements(wt, closed)
+		closedIDs := make([]string, 0, len(savedIDs))
+		for id := range savedIDs {
+			closedIDs = append(closedIDs, id)
+		}
+		c.server.ensureBrowserHost().onPagesClosed(closedIDs)
 	}
 	return true, closeErr
 }
@@ -2054,6 +2156,8 @@ func (c catalog) mutateCreateBrowserTab(ctx context.Context, rawParams json.RawM
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
+	f := false
+	pidCopy := pageID
 	return map[string]any{
 		"tab": orcarpc.SessionTabItem{
 			Type:               "browser",
@@ -2061,7 +2165,11 @@ func (c catalog) mutateCreateBrowserTab(ctx context.Context, rawParams json.RawM
 			Title:              title,
 			URL:                p.URL,
 			BrowserWorkspaceID: wsID,
+			BrowserPageID:      &pidCopy,
 			ActivePageID:       pageID,
+			Loading:            &f,
+			CanGoBack:          &f,
+			CanGoForward:       &f,
 			Pages: []orcarpc.BrowserPageItem{{
 				ID:          pageID,
 				WorkspaceID: wsID,
@@ -2378,6 +2486,175 @@ func firstNonempty(values ...string) string {
 	return ""
 }
 
+func parseDiffTabEntityID(entityID string) (diffSource, rel string, ok bool) {
+	if idx := strings.Index(entityID, "::diff::"); idx >= 0 {
+		rest := entityID[idx+len("::diff::"):]
+		src, relPath, hasSep := strings.Cut(rest, "::")
+		if hasSep && (src == "staged" || src == "unstaged") && relPath != "" {
+			return src, relPath, true
+		}
+	}
+	if rest, hasPrefix := strings.CutPrefix(entityID, "editor-diff:"); hasPrefix {
+		parts := strings.SplitN(rest, ":", 4)
+		if len(parts) == 4 && (parts[2] == "staged" || parts[2] == "unstaged") && parts[3] != "" {
+			decodedRel := parts[3]
+			if unesc, err := urlQueryOrPathUnescape(decodedRel); err == nil && unesc != "" {
+				decodedRel = unesc
+			}
+			return parts[2], decodedRel, true
+		}
+	}
+	return "", "", false
+}
+
+func urlQueryOrPathUnescape(s string) (string, error) {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			hi := unhexByte(s[i+1])
+			lo := unhexByte(s[i+2])
+			if hi >= 0 && lo >= 0 {
+				b.WriteByte(byte(hi<<4 | lo))
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String(), nil
+}
+
+func unhexByte(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
+	default:
+		return -1
+	}
+}
+
+func (c catalog) openWorkspaceFileOrDiffTab(
+	ctx context.Context,
+	store *profile.Store,
+	tree orcarpc.WorktreeInfo,
+	worktreeSelector, rel, targetGroupID string,
+	activateSharedFocus, isDiff, staged bool,
+) (orcarpc.SessionTabItem, *orcarpc.RPCError) {
+	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(worktreeSelector, "id:"))
+	filePath := filepath.Join(tree.Path, filepath.FromSlash(rel))
+	language := "plaintext"
+	if ext := strings.ToLower(filepath.Ext(rel)); ext == ".md" || ext == ".markdown" || ext == ".mdx" {
+		language = "markdown"
+	}
+	contentType := "editor"
+	mode := "edit"
+	diffSource := ""
+	entityID := filePath
+	openFileKey := filePath
+	if isDiff {
+		contentType = "diff"
+		mode = "diff"
+		diffSource = "unstaged"
+		if staged {
+			diffSource = "staged"
+		}
+		entityID = wt + "::diff::" + diffSource + "::" + rel
+		openFileKey = entityID
+	}
+
+	newID, _ := orcad.NewUUIDv4()
+	tabID := newID
+
+	_, err := store.MutateDomains(ctx, []string{"workspaceSession", "workspaceSessionsByHostId"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		sess := parseRawSessionMap(cur["workspaceSession"])
+		hydrateWorktreeFromLocalHostSession(sess, cur["workspaceSessionsByHostId"], wt)
+
+		var openFiles map[string][]profile.SessionOpenFile
+		_ = json.Unmarshal(sess["openFilesByWorktree"], &openFiles)
+		if openFiles == nil {
+			openFiles = make(map[string][]profile.SessionOpenFile)
+		}
+		if !slices.ContainsFunc(openFiles[wt], func(f profile.SessionOpenFile) bool { return f.FilePath == openFileKey }) {
+			openFiles[wt] = append(openFiles[wt], profile.SessionOpenFile{
+				FilePath:     openFileKey,
+				RelativePath: rel,
+				WorktreeID:   wt,
+				Language:     language,
+			})
+			sess["openFilesByWorktree"], _ = json.Marshal(openFiles)
+		}
+
+		var unified map[string][]profile.SessionUnifiedTab
+		_ = json.Unmarshal(sess["unifiedTabs"], &unified)
+		if unified == nil {
+			unified = make(map[string][]profile.SessionUnifiedTab)
+		}
+		var groupID string
+		if i := slices.IndexFunc(unified[wt], func(t profile.SessionUnifiedTab) bool {
+			return t.ContentType == contentType && t.EntityID == entityID
+		}); i >= 0 {
+			tabID, groupID = unified[wt][i].ID, unified[wt][i].GroupID
+			if activateSharedFocus {
+				var groups map[string][]profile.SessionTabGroup
+				_ = json.Unmarshal(sess["tabGroups"], &groups)
+				for g := range groups[wt] {
+					if groups[wt][g].ID == groupID {
+						id := tabID
+						groups[wt][g].ActiveTabID = &id
+					}
+				}
+				sess["tabGroups"], _ = json.Marshal(groups)
+			}
+		} else {
+			tabID = newID
+			groupID = ensureWorktreeGroup(sess, wt, targetGroupID, tabID, activateSharedFocus)
+			unified[wt] = append(unified[wt], profile.SessionUnifiedTab{
+				ID:          tabID,
+				EntityID:    entityID,
+				GroupID:     groupID,
+				WorktreeID:  wt,
+				ContentType: contentType,
+				Label:       filepath.Base(rel),
+				SortOrder:   float64(len(unified[wt])),
+				CreatedAt:   float64(time.Now().UnixMilli()),
+			})
+			sess["unifiedTabs"], _ = json.Marshal(unified)
+		}
+		if activateSharedFocus {
+			setNestedStringMapEntry(sess, "activeTabIdByWorktree", wt, tabID)
+			setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groupID)
+			setNestedStringMapEntry(sess, "activeFileIdByWorktree", wt, entityID)
+			setNestedStringMapEntry(sess, "activeTabTypeByWorktree", wt, contentType)
+		}
+		encoded, mErr := json.Marshal(sess)
+		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
+	})
+	if err != nil {
+		return orcarpc.SessionTabItem{}, rpcError("runtime_error", err.Error())
+	}
+	if c.server != nil {
+		c.server.broadcastSessionTabsUpdated(wt)
+	}
+	itemType := "file"
+	if language == "markdown" {
+		itemType = "markdown"
+	}
+	return orcarpc.SessionTabItem{
+		Type:         itemType,
+		ID:           tabID,
+		Title:        filepath.Base(rel),
+		FilePath:     filePath,
+		RelativePath: rel,
+		Mode:         mode,
+		DiffSource:   diffSource,
+		IsActive:     activateSharedFocus,
+	}, nil
+}
+
 // mutateOpenFileTab records a file opened on the desktop in the workspace
 // session, as Orca's renderer does, so host snapshots list it like any other
 // tab instead of dropping a desktop-only tab on the next refresh.
@@ -2391,6 +2668,7 @@ func (c catalog) mutateOpenFileTab(ctx context.Context, rawParams json.RawMessag
 		RelativePath  string `json:"relativePath"`
 		TargetGroupID string `json:"targetGroupId"`
 		Activate      *bool  `json:"activate"`
+		Navigation    string `json:"navigation"`
 	}
 	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" {
 		return nil, rpcError("invalid_argument", "worktree and relativePath are required")
@@ -2404,85 +2682,12 @@ func (c catalog) mutateOpenFileTab(ctx context.Context, rawParams json.RawMessag
 		return nil, rpcErr
 	}
 	activate := p.Activate == nil || *p.Activate
-	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
-	filePath := filepath.Join(tree.Path, filepath.FromSlash(rel))
-	language := "plaintext"
-	if ext := strings.ToLower(filepath.Ext(rel)); ext == ".md" || ext == ".markdown" {
-		language = "markdown"
+	if strings.TrimSpace(p.Navigation) == "caller" && p.Activate == nil {
+		activate = false
 	}
-	newID, _ := orcad.NewUUIDv4()
-	tabID := newID
-
-	_, err := store.MutateDomains(ctx, []string{"workspaceSession", "workspaceSessionsByHostId"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-		sess := parseRawSessionMap(cur["workspaceSession"])
-		hydrateWorktreeFromLocalHostSession(sess, cur["workspaceSessionsByHostId"], wt)
-
-		var openFiles map[string][]profile.SessionOpenFile
-		_ = json.Unmarshal(sess["openFilesByWorktree"], &openFiles)
-		if openFiles == nil {
-			openFiles = make(map[string][]profile.SessionOpenFile)
-		}
-		if !slices.ContainsFunc(openFiles[wt], func(f profile.SessionOpenFile) bool { return f.FilePath == filePath }) {
-			openFiles[wt] = append(openFiles[wt], profile.SessionOpenFile{FilePath: filePath, RelativePath: rel, WorktreeID: wt, Language: language})
-			sess["openFilesByWorktree"], _ = json.Marshal(openFiles)
-		}
-
-		var unified map[string][]profile.SessionUnifiedTab
-		_ = json.Unmarshal(sess["unifiedTabs"], &unified)
-		if unified == nil {
-			unified = make(map[string][]profile.SessionUnifiedTab)
-		}
-		var groupID string
-		if i := slices.IndexFunc(unified[wt], func(t profile.SessionUnifiedTab) bool {
-			return t.ContentType == "editor" && t.EntityID == filePath
-		}); i >= 0 {
-			tabID, groupID = unified[wt][i].ID, unified[wt][i].GroupID
-			if activate {
-				var groups map[string][]profile.SessionTabGroup
-				_ = json.Unmarshal(sess["tabGroups"], &groups)
-				for g := range groups[wt] {
-					if groups[wt][g].ID == groupID {
-						id := tabID
-						groups[wt][g].ActiveTabID = &id
-					}
-				}
-				sess["tabGroups"], _ = json.Marshal(groups)
-			}
-		} else {
-			tabID = newID
-			groupID = ensureWorktreeGroup(sess, wt, p.TargetGroupID, tabID, activate)
-			unified[wt] = append(unified[wt], profile.SessionUnifiedTab{
-				ID:          tabID,
-				EntityID:    filePath,
-				GroupID:     groupID,
-				WorktreeID:  wt,
-				ContentType: "editor",
-				Label:       filepath.Base(rel),
-				SortOrder:   float64(len(unified[wt])),
-				CreatedAt:   float64(time.Now().UnixMilli()),
-			})
-			sess["unifiedTabs"], _ = json.Marshal(unified)
-		}
-		if activate {
-			setNestedStringMapEntry(sess, "activeTabIdByWorktree", wt, tabID)
-			setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groupID)
-			setNestedStringMapEntry(sess, "activeFileIdByWorktree", wt, filePath)
-			setNestedStringMapEntry(sess, "activeTabTypeByWorktree", wt, "editor")
-		}
-		encoded, mErr := json.Marshal(sess)
-		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
-	})
-	if err != nil {
-		return nil, rpcError("runtime_error", err.Error())
+	item, rpcErr := c.openWorkspaceFileOrDiffTab(ctx, store, tree, p.Worktree, rel, p.TargetGroupID, activate, false, false)
+	if rpcErr != nil {
+		return nil, rpcErr
 	}
-	if c.server != nil {
-		c.server.broadcastSessionTabsUpdated(wt)
-	}
-	itemType := "file"
-	if language == "markdown" {
-		itemType = "markdown"
-	}
-	return map[string]any{"tab": orcarpc.SessionTabItem{
-		Type: itemType, ID: tabID, Title: filepath.Base(rel), FilePath: filePath, RelativePath: rel, Mode: "edit", IsActive: activate,
-	}}, nil
+	return map[string]any{"tab": item}, nil
 }

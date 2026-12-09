@@ -33,6 +33,7 @@ type WSClientConfig struct {
 	PinnedDesktopPub   []byte
 	ClientCapabilities []string
 	DisableReconnect   bool
+	ConnectTimeout     time.Duration
 	TextHandler        func(string)
 	OnConnected        func()
 	OnDisconnected     func(err error)
@@ -81,8 +82,9 @@ type WSClient struct {
 	binaryHandler func([]byte)
 	connEpoch     uint64
 
-	reqSeq       atomic.Uint64
-	legacyCipher atomic.Bool
+	reqSeq        atomic.Uint64
+	legacyCipher  atomic.Bool
+	lastRuntimeID atomic.Value // string
 }
 
 func NewWSClient(cfg WSClientConfig) *WSClient {
@@ -209,8 +211,17 @@ func (c *WSClient) dialAndHandshake(ctx context.Context, legacyCipher bool) (*we
 	return conn, sess, nil
 }
 
+func (c *WSClient) LastMetaRuntimeID() string {
+	v, _ := c.lastRuntimeID.Load().(string)
+	return v
+}
+
 func (c *WSClient) dialAndStart(ctx context.Context) error {
-	if c.cfg.HTTPClient != nil {
+	if c.cfg.ConnectTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.cfg.ConnectTimeout)
+		defer cancel()
+	} else if c.cfg.HTTPClient != nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, wsCustomSetupTimeout)
 		defer cancel()
@@ -673,11 +684,17 @@ func (c *WSClient) Call(ctx context.Context, method string, params any, out any)
 		if !ok {
 			return errors.New("orcarpc/ws: client closed")
 		}
+		if resp.Meta != nil && resp.Meta.RuntimeID != "" {
+			c.lastRuntimeID.Store(resp.Meta.RuntimeID)
+		}
 		if !resp.OK {
 			if resp.Error != nil && resp.Error.Code == "reply_staged" && method != "rpc.readStagedReply" {
 				env, sErr := c.fetchStagedReply(ctx, id, resp.Error.Data)
 				if sErr != nil {
 					return sErr
+				}
+				if env.Meta != nil && env.Meta.RuntimeID != "" {
+					c.lastRuntimeID.Store(env.Meta.RuntimeID)
 				}
 				if !env.OK {
 					if env.Error != nil {

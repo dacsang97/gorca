@@ -9,7 +9,7 @@ import (
 func cellSGRs(v *vtState, row, n int) []string {
 	out := make([]string, n)
 	for c := 0; c < n; c++ {
-		out[c] = v.primary.cells[row][c].sgr
+		out[c] = v.cellSGR(v.primary.cells[row][c])
 	}
 	return out
 }
@@ -43,7 +43,7 @@ func TestRestoreCursorRestoresThePen(t *testing.T) {
 func TestRestoreCursorRestoresASavedStyledPen(t *testing.T) {
 	v := newVTState(20, 4, "")
 	v.Feed([]byte("\x1b[2m\x1b7\x1b[0;7mx\x1b8y"))
-	if got := v.primary.cells[0][0].sgr; got != "2" {
+	if got := v.cellSGR(v.primary.cells[0][0]); got != "2" {
 		t.Fatalf("pen after DECRC = %q, want the saved faint pen %q", got, "2")
 	}
 }
@@ -51,7 +51,7 @@ func TestRestoreCursorRestoresASavedStyledPen(t *testing.T) {
 func TestAltScreen1049RestoresThePrimaryPen(t *testing.T) {
 	v := newVTState(20, 4, "")
 	v.Feed([]byte("\x1b[?1049h\x1b[7malt\x1b[?1049lz"))
-	if got := v.primary.cells[0][0].sgr; got != "" {
+	if got := v.cellSGR(v.primary.cells[0][0]); got != "" {
 		t.Fatalf("pen after leaving 1049 = %q, want the default pen", got)
 	}
 }
@@ -93,7 +93,7 @@ func TestRenderedSnapshotRestoresSavedCursorAndPen(t *testing.T) {
 	if got := renderRowPlain(restored.primary.cells[1]); got != "  next" {
 		t.Fatalf("live DECRC after replay wrote to the wrong row or column: %q", got)
 	}
-	if got := restored.primary.cells[1][2].sgr; got != "38;2;177;185;249" {
+	if got := restored.cellSGR(restored.primary.cells[1][2]); got != "38;2;177;185;249" {
 		t.Fatalf("live DECRC after replay used pen %q; want the saved foreground", got)
 	}
 }

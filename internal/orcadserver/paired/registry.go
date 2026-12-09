@@ -1262,6 +1262,21 @@ func (r *DeviceRegistry) ListSanitizedDevices() []orcarpc.SanitizedPairedDevice 
 	return out
 }
 
+// ActiveDeviceIDs returns the set of currently registered (non-revoked) device IDs, including ephemeral peers.
+func (r *DeviceRegistry) ActiveDeviceIDs() map[string]bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reloadIfChangedLocked()
+
+	active := make(map[string]bool, len(r.devices))
+	for _, d := range r.devices {
+		if d.DeviceID != "" {
+			active[d.DeviceID] = true
+		}
+	}
+	return active
+}
+
 // RevokeDevice removes `deviceID` and all transitive child/forked devices, queues relay/push outboxes,
 // persists `orca-devices.json`, and immediately terminates all active WebSocket connections & streams!
 func (r *DeviceRegistry) RevokeDevice(deviceID string) ([]string, error) {

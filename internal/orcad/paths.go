@@ -292,6 +292,7 @@ type NativeOrcadBundle struct {
 	HelperGeneration   string
 	Bundled            bool
 	RuntimeImageSHA256 string
+	CLIImageSHA256     string
 }
 
 // VerifyNativeOrcadBundle validates a staged `orcad/` (or `orcad-go/`) directory fail-closed:
@@ -367,6 +368,7 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 	}
 	var parsedManifest *NativeOrcadManifest
 	var orcadSHA256 string
+	var cliSHA256 string
 	if manErr != nil {
 		if requireManifest || !errors.Is(manErr, os.ErrNotExist) {
 			return NativeOrcadBundle{}, fmt.Errorf("orcad: read %s: %w", NativeManifestFileName, manErr)
@@ -400,13 +402,17 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 				return NativeOrcadBundle{}, fmt.Errorf("orcad: verify %s: %w", relSlash, hErr)
 			}
 			wantTrim := strings.TrimSpace(wantSHA)
-			isPackagedOrcad := runtimeOnly && relSlash == reqBins[0]
+			isOrcadBin := relSlash == reqBins[0]
+			isCLIBin := len(reqBins) >= 2 && relSlash == reqBins[1]
 			sigMatches := strings.EqualFold(gotSigSHA, wantTrim)
-			if isPackagedOrcad || !sigMatches {
+			if isOrcadBin || isCLIBin || !sigMatches {
 				sum := sha256.Sum256(data)
 				rawSHA := hex.EncodeToString(sum[:])
-				if isPackagedOrcad {
+				if isOrcadBin {
 					orcadSHA256 = rawSHA
+				}
+				if isCLIBin {
+					cliSHA256 = rawSHA
 				}
 				if !sigMatches && !strings.EqualFold(rawSHA, wantTrim) {
 					return NativeOrcadBundle{}, fmt.Errorf("orcad: SHA-256 mismatch for %s (got %s, want %s)", relSlash, gotSigSHA, wantTrim)
@@ -428,6 +434,7 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 			OrcaCLIBinary:      cliBin,
 			Bundled:            true,
 			RuntimeImageSHA256: orcadSHA256,
+			CLIImageSHA256:     cliSHA256,
 		}, nil
 	}
 	webRoot := ""
@@ -453,6 +460,7 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 		WebClientRoot:      webRoot,
 		Bundled:            manErr == nil,
 		RuntimeImageSHA256: orcadSHA256,
+		CLIImageSHA256:     cliSHA256,
 	}, nil
 }
 

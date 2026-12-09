@@ -135,21 +135,31 @@ func TailnetHTTPClient(endpoint, root string, ensureRuntime func(context.Context
 					orcad.TailnetEnabled(root),
 					orcad.DetectTailscaleIPv4() != "",
 					func(dCtx context.Context, addr string) (net.Conn, error) {
-						lc, err := ConnectLocal(dCtx, root)
-						if err != nil && ensureRuntime != nil {
-							meta, startErr := ensureRuntime(dCtx)
+						var lc *LocalClient
+						meta, mErr := orcad.ReadRuntimeMetadata(root)
+						if mErr == nil && meta != nil && (meta.PID <= 0 || orcad.IsSameLiveProcess(meta.PID, meta.StartedAt)) {
+							lc, mErr = NewLocalClientFromMetadata(meta)
+							if mErr == nil && ensureRuntime != nil {
+								lc.SetUserDataRoot(root)
+							}
+						} else if mErr == nil {
+							mErr = errors.New("orcarpc/tailnet: stale local runtime metadata")
+						}
+						if mErr != nil && ensureRuntime != nil {
+							startedMeta, startErr := ensureRuntime(dCtx)
 							if startErr != nil {
 								return nil, startErr
 							}
-							lc, err = NewLocalClientFromMetadata(meta)
-							if err == nil {
+							lc, mErr = NewLocalClientFromMetadata(startedMeta)
+							if mErr == nil {
 								lc.SetUserDataRoot(root)
 							}
 						}
-						if err != nil {
-							return nil, err
+						if mErr != nil {
+							return nil, mErr
 						}
 						lc.SetEnsureRuntime(ensureRuntime)
+						defer lc.Close()
 						return lc.dialTailnet(dCtx, addr)
 					},
 				)

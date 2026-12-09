@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -284,7 +282,7 @@ func normalizeSafeRelPath(raw string, allowDot bool) (string, bool) {
 	return rel, true
 }
 
-func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+func (c catalog) dispatchFilesExtra(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
 	case "files.list", "files.listAll", "files.listMarkdownDocuments":
 		var p struct {
@@ -418,25 +416,28 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 		nativeRel := filepath.FromSlash(rel)
 		lst, lErr := root.Lstat(nativeRel)
 		if lErr != nil {
-			if errors.Is(lErr, fs.ErrNotExist) {
-				return map[string]any{"exists": false, "isFile": false, "isDirectory": false, "isSymlink": false, "size": 0, "mtimeMs": 0}, nil, true
-			}
 			return nil, fileFailure(lErr), true
 		}
 		isLink := lst.Mode()&os.ModeSymlink != 0
 		st := lst
 		if isLink {
-			if targetSt, tErr := root.Stat(nativeRel); tErr == nil {
-				st = targetSt
+			targetSt, tErr := root.Stat(nativeRel)
+			if tErr != nil {
+				return nil, fileFailure(tErr), true
 			}
+			st = targetSt
 		}
+		ms := st.ModTime().UnixMilli()
 		return map[string]any{
 			"exists":      true,
 			"isFile":      st.Mode().IsRegular(),
 			"isDirectory": st.IsDir(),
 			"isSymlink":   isLink,
 			"size":        st.Size(),
-			"mtimeMs":     st.ModTime().UnixMilli(),
+			"mtime":       ms,
+			"ctime":       ms,
+			"mtimeMs":     ms,
+			"mode":        uint32(st.Mode().Perm()),
 		}, nil, true
 
 	case "files.pathsExist":
@@ -444,8 +445,11 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 			Worktree      string   `json:"worktree"`
 			RelativePaths []string `json:"relativePaths"`
 		}
-		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
-			return nil, rpcError("invalid_argument", "worktree is required"), true
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.RelativePaths == nil {
+			return nil, rpcError("invalid_argument", "worktree and relativePaths are required"), true
+		}
+		if len(p.RelativePaths) > maxPathExistenceBatch {
+			return nil, rpcError("invalid_argument", fmt.Sprintf("relativePaths exceeds maximum batch size of %d", maxPathExistenceBatch)), true
 		}
 		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
 		if rpcErr != nil {
@@ -456,22 +460,23 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 			return nil, fileFailure(err), true
 		}
 		defer root.Close()
-		existing := []string{}
-		existsMap := make(map[string]bool, len(p.RelativePaths))
-		for _, rp := range p.RelativePaths {
+		results := make([]map[string]any, len(p.RelativePaths))
+		for i, rp := range p.RelativePaths {
 			rel, ok := normalizeSafeRelPath(rp, true)
 			if !ok {
-				existsMap[rp] = false
+				results[i] = map[string]any{"error": "invalid_relative_path"}
 				continue
 			}
 			_, sErr := root.Stat(filepath.FromSlash(rel))
-			okStat := sErr == nil
-			existsMap[rp] = okStat
-			if okStat {
-				existing = append(existing, rp)
+			if sErr == nil {
+				results[i] = map[string]any{"exists": true}
+			} else if errors.Is(sErr, fs.ErrNotExist) {
+				results[i] = map[string]any{"exists": false}
+			} else {
+				results[i] = map[string]any{"error": sErr.Error()}
 			}
 		}
-		return map[string]any{"existingPaths": existing, "existsByPath": existsMap}, nil, true
+		return results, nil, true
 
 	case "files.readPreview", "files.readDocPreview":
 		var p struct {
@@ -486,10 +491,6 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 		rel, ok := normalizeSafeRelPath(firstNonempty(p.RelativePath, p.Path), false)
 		if !ok {
 			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
-		}
-		maxB := p.MaxBytes
-		if maxB <= 0 || maxB > maxFilePreviewBytes {
-			maxB = maxFilePreviewBytes
 		}
 		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
 		if rpcErr != nil {
@@ -513,31 +514,16 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 			return nil, fileFailure(err), true
 		}
 		defer f.Close()
-		b, err := io.ReadAll(io.LimitReader(f, int64(maxB)+1))
-		if err != nil {
-			return nil, fileFailure(err), true
+		out, fErr := formatPreviewPayloadFromFile(f, st, rel, previewableBinaryByteLimit(principal))
+		if fErr != nil {
+			return nil, fErr, true
 		}
-		isBin := bytes.IndexByte(b, 0) != -1
-		trunc := len(b) > maxB
-		if trunc {
-			b = b[:maxB]
-		}
-		sum := sha256.Sum256(b)
-		content := ""
-		if !isBin {
-			content = strings.ToValidUTF8(string(b), "\ufffd")
-		}
-		return map[string]any{
-			"worktree":     tree.ID,
-			"relativePath": rel,
-			"content":      content,
-			"byteLength":   st.Size(),
-			"size":         st.Size(),
-			"truncated":    trunc,
-			"isBinary":     isBin,
-			"snapshot":     hex.EncodeToString(sum[:]),
-			"mtimeMs":      st.ModTime().UnixMilli(),
-		}, nil, true
+		out["worktree"] = tree.ID
+		out["relativePath"] = rel
+		out["byteLength"] = st.Size()
+		out["size"] = st.Size()
+		out["mtimeMs"] = st.ModTime().UnixMilli()
+		return out, nil, true
 
 	case "files.readChunk", "files.readDocPreviewChunk":
 		var p struct {
@@ -547,16 +533,15 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 			Offset       int64  `json:"offset"`
 			Length       int    `json:"length"`
 		}
-		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.Offset < 0 {
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
 			return nil, rpcError("invalid_argument", "Invalid readChunk arguments"), true
+		}
+		if p.Offset < 0 || p.Length < 1 || p.Length > maxFileRangeReadBytes {
+			return nil, rpcError("invalid_argument", "Invalid file read range"), true
 		}
 		rel, ok := normalizeSafeRelPath(firstNonempty(p.RelativePath, p.Path), false)
 		if !ok {
 			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
-		}
-		length := p.Length
-		if length <= 0 || length > (1<<20) {
-			length = 256 << 10
 		}
 		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
 		if rpcErr != nil {
@@ -579,20 +564,20 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 		if !st.Mode().IsRegular() {
 			return nil, rpcError("runtime_error", "not_a_file"), true
 		}
-		buf := make([]byte, length)
+		if p.Offset > st.Size() {
+			return nil, rpcError("invalid_argument", "File read offset exceeds file size"), true
+		}
+		take := min(int64(p.Length), st.Size()-p.Offset)
+		buf := make([]byte, take)
 		n, rErr := f.ReadAt(buf, p.Offset)
 		if rErr != nil && !errors.Is(rErr, io.EOF) {
 			return nil, fileFailure(rErr), true
 		}
 		chunk := buf[:n]
-		sum := sha256.Sum256(chunk)
 		return map[string]any{
-			"content":    strings.ToValidUTF8(string(chunk), "\ufffd"),
-			"offset":     p.Offset,
-			"bytesRead":  n,
-			"totalBytes": st.Size(),
-			"eof":        p.Offset+int64(n) >= st.Size(),
-			"snapshot":   hex.EncodeToString(sum[:]),
+			"contentBase64": base64.StdEncoding.EncodeToString(chunk),
+			"bytesRead":     n,
+			"eof":           p.Offset+int64(n) >= st.Size(),
 		}, nil, true
 
 	case "files.readChatImage":
@@ -600,46 +585,122 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 			Worktree string `json:"worktree"`
 			Path     string `json:"path"`
 		}
-		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.Path == "" {
+		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || strings.TrimSpace(p.Path) == "" || len(p.Path) > 4096 {
 			return nil, rpcError("invalid_argument", "worktree and path are required"), true
-		}
-		rel, ok := normalizeSafeRelPath(p.Path, false)
-		if !ok {
-			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
 		}
 		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
 		if rpcErr != nil {
 			return nil, rpcErr, true
 		}
-		root, err := os.OpenRoot(tree.Path)
+		rawPath := strings.TrimSpace(p.Path)
+		if strings.HasPrefix(rawPath, `\\`) {
+			return nil, rpcError("forbidden", "UNC paths are not allowed"), true
+		}
+		if rawPath == "~" || strings.HasPrefix(rawPath, "~/") || strings.HasPrefix(rawPath, `~\`) {
+			if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+				if rawPath == "~" {
+					rawPath = home
+				} else {
+					rawPath = filepath.Join(home, filepath.FromSlash(strings.ReplaceAll(rawPath[2:], `\`, `/`)))
+				}
+			}
+		}
+		var targetFile *os.File
+		var targetRoot *os.Root
+		var targetInfo fs.FileInfo
+		if filepath.IsAbs(rawPath) {
+			canonTarget, eErr := filepath.EvalSymlinks(rawPath)
+			if eErr != nil {
+				return nil, fileFailure(eErr), true
+			}
+			if strings.HasPrefix(canonTarget, `\\`) {
+				return nil, rpcError("forbidden", "UNC paths are not allowed"), true
+			}
+			r, oErr := os.OpenRoot(filepath.Dir(canonTarget))
+			if oErr != nil {
+				return nil, fileFailure(oErr), true
+			}
+			targetRoot = r
+			base := filepath.Base(canonTarget)
+			lst, lErr := r.Lstat(base)
+			if lErr != nil {
+				_ = r.Close()
+				return nil, fileFailure(lErr), true
+			}
+			if !lst.Mode().IsRegular() {
+				_ = r.Close()
+				return nil, rpcError("runtime_error", "not_an_image"), true
+			}
+			f, fErr := r.Open(base)
+			if fErr != nil {
+				_ = r.Close()
+				return nil, fileFailure(fErr), true
+			}
+			targetFile = f
+			targetInfo = lst
+		} else {
+			rel, ok := normalizeSafeRelPath(rawPath, false)
+			if !ok {
+				return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+			}
+			r, oErr := os.OpenRoot(tree.Path)
+			if oErr != nil {
+				return nil, fileFailure(oErr), true
+			}
+			targetRoot = r
+			nativeRel := filepath.FromSlash(rel)
+			st, sErr := r.Stat(nativeRel)
+			if sErr != nil {
+				_ = r.Close()
+				return nil, fileFailure(sErr), true
+			}
+			if !st.Mode().IsRegular() {
+				_ = r.Close()
+				return nil, rpcError("runtime_error", "not_an_image"), true
+			}
+			f, fErr := r.Open(nativeRel)
+			if fErr != nil {
+				_ = r.Close()
+				return nil, fileFailure(fErr), true
+			}
+			targetFile = f
+			targetInfo = st
+		}
+		defer func() {
+			if targetFile != nil {
+				_ = targetFile.Close()
+			}
+			if targetRoot != nil {
+				_ = targetRoot.Close()
+			}
+		}()
+
+		var head [512]byte
+		nHead, _ := io.ReadFull(targetFile, head[:])
+		mime, okImg := verifyImageMime(rawPath, head[:nHead], true)
+		if !okImg {
+			return nil, rpcError("runtime_error", "not_an_image"), true
+		}
+		limit := previewableBinaryByteLimit(principal)
+		if targetInfo.Size() > limit {
+			return nil, rpcError("runtime_error", "file_too_large"), true
+		}
+		if _, err := targetFile.Seek(0, io.SeekStart); err != nil {
+			return nil, fileFailure(err), true
+		}
+		b, err := io.ReadAll(io.LimitReader(targetFile, limit+1))
 		if err != nil {
 			return nil, fileFailure(err), true
 		}
-		defer root.Close()
-		f, err := root.Open(filepath.FromSlash(rel))
-		if err != nil {
-			return nil, fileFailure(err), true
-		}
-		defer f.Close()
-		b, err := io.ReadAll(io.LimitReader(f, (8<<20)+1))
-		if err != nil || len(b) > (8<<20) {
-			return nil, rpcError("runtime_error", "Image unavailable or exceeds size limit"), true
-		}
-		mime := "application/octet-stream"
-		switch strings.ToLower(filepath.Ext(rel)) {
-		case ".png":
-			mime = "image/png"
-		case ".jpg", ".jpeg":
-			mime = "image/jpeg"
-		case ".gif":
-			mime = "image/gif"
-		case ".webp":
-			mime = "image/webp"
+		if int64(len(b)) > limit {
+			return nil, rpcError("runtime_error", "file_too_large"), true
 		}
 		return map[string]any{
-			"contentBase64": base64.StdEncoding.EncodeToString(b),
-			"mimeType":      mime,
-			"byteLength":    len(b),
+			"content":    base64.StdEncoding.EncodeToString(b),
+			"isBinary":   true,
+			"isImage":    true,
+			"mimeType":   mime,
+			"byteLength": len(b),
 		}, nil, true
 
 	case "files.writeBase64", "files.writeBase64Chunk":
@@ -895,20 +956,95 @@ func (c catalog) dispatchFilesExtra(ctx context.Context, req localrpc.Request) (
 		var p struct {
 			Worktree     string `json:"worktree"`
 			RelativePath string `json:"relativePath"`
+			Path         string `json:"path"`
+			FilePath     string `json:"filePath"`
+			Navigation   string `json:"navigation"`
+			Line         *int   `json:"line"`
+			Column       *int   `json:"column"`
 			Staged       bool   `json:"staged"`
+			OldPath      string `json:"oldPath"`
 		}
-		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.RelativePath == "" {
+		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "worktree and relativePath are required"), true
 		}
-		rel, ok := normalizeSafeRelPath(p.RelativePath, false)
+		rawRel := firstNonempty(p.RelativePath, p.Path, p.FilePath)
+		if p.Worktree == "" || rawRel == "" {
+			return nil, rpcError("invalid_argument", "worktree and relativePath are required"), true
+		}
+		if p.Column != nil && p.Line == nil {
+			return nil, rpcError("invalid_argument", "column requires line"), true
+		}
+		if (p.Line != nil && *p.Line < 1) || (p.Column != nil && *p.Column < 1) {
+			return nil, rpcError("invalid_argument", "line and column must be >= 1"), true
+		}
+		rel, ok := normalizeSafeRelPath(rawRel, false)
 		if !ok {
 			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+		}
+		if p.OldPath != "" {
+			if _, okOld := normalizeSafeRelPath(p.OldPath, false); !okOld {
+				return nil, rpcError("invalid_argument", "invalid_relative_path"), true
+			}
 		}
 		tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
 		if rpcErr != nil {
 			return nil, rpcErr, true
 		}
-		return map[string]any{"ok": true, "worktree": tree.ID, "relativePath": rel, "staged": p.Staged}, nil, true
+		store := c.currentStore()
+		if store == nil {
+			return nil, rpcError("renderer_unavailable", "renderer_unavailable"), true
+		}
+
+		isDiff := req.Method == "files.openDiff"
+		var sample []byte
+		root, rErr := os.OpenRoot(tree.Path)
+		if rErr != nil {
+			return nil, fileFailure(rErr), true
+		}
+		defer root.Close()
+		nativeRel := filepath.FromSlash(rel)
+		fullPath := filepath.Join(tree.Path, nativeRel)
+		st, sErr := root.Stat(nativeRel)
+		if !isDiff {
+			if sErr != nil {
+				if errors.Is(sErr, fs.ErrNotExist) {
+					return nil, rpcError("runtime_error", fmt.Sprintf("ENOENT: no such file or directory, open '%s'", fullPath)), true
+				}
+				return nil, fileFailure(sErr), true
+			}
+			if st.IsDir() {
+				return nil, rpcError("runtime_error", fmt.Sprintf("EISDIR: illegal operation on a directory, open '%s'", fullPath)), true
+			}
+		} else if sErr == nil && st.IsDir() {
+			return nil, rpcError("runtime_error", fmt.Sprintf("EISDIR: illegal operation on a directory, open '%s'", fullPath)), true
+		}
+		if sErr == nil && st.Mode().IsRegular() {
+			if f, oErr := root.Open(nativeRel); oErr == nil {
+				var probe [512]byte
+				n, _ := io.ReadFull(f, probe[:])
+				sample = append([]byte(nil), probe[:n]...)
+				_ = f.Close()
+			}
+		}
+
+		nav := strings.TrimSpace(p.Navigation)
+		if nav == "" {
+			nav = "caller"
+		}
+		if nav != "caller" && nav != "host" && nav != "all" {
+			return nil, rpcError("invalid_argument", "invalid navigation target"), true
+		}
+		activateSharedFocus := nav == "host" || nav == "all"
+		if _, mutErr := c.openWorkspaceFileOrDiffTab(ctx, store, tree, p.Worktree, rel, "", activateSharedFocus, isDiff, p.Staged); mutErr != nil {
+			return nil, mutErr, true
+		}
+		kind := classifyOpenedFileKind(rel, sample, isDiff)
+		return map[string]any{
+			"worktree":     tree.ID,
+			"relativePath": rel,
+			"kind":         kind,
+			"opened":       true,
+		}, nil, true
 	}
 	return nil, nil, false
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -183,6 +184,63 @@ func TestWindowsNSISUpgradePreservesLegacyPTY(t *testing.T) {
 		t.Fatalf("installer interrupted the original shell PID %d", shellPID)
 	}
 	checkWindowsUpgradeShell(t, reconnected, session, "after", marker)
+
+	// Start and probe the upgraded candidate `orcad.exe` daemon (verifying running PID + RuntimeImageSHA256)
+	// while the legacy detached PTY worker and shell stay alive!
+	profileDir := filepath.Join(base, "runtime-profile")
+	installedCandidateCompanion := filepath.Join(install, candidateWorker)
+	candBundle, err := orcad.VerifyPackagedOrcad(filepath.Dir(installedCandidateCompanion))
+	if err != nil {
+		t.Fatalf("VerifyPackagedOrcad(installed candidate): %v", err)
+	}
+	sup := orcad.NewSupervisor(orcad.SupervisorOptions{
+		UserDataDir:           profileDir,
+		GoCompanion:           installedCandidateCompanion,
+		RequireSignedManifest: true,
+		BindMode:              orcad.BindModeLoopback,
+		ResolveHelpers: func(context.Context) (orcad.NativeOrcadBundle, error) {
+			return orcad.NativeOrcadBundle{
+				PtyHostBinary:    bridge,
+				HelperGeneration: "nsis-upgrade-helpers",
+			}, nil
+		},
+		Probe: func(pctx context.Context, meta *orcad.RuntimeMetadata) error {
+			lc, pErr := orcarpc.NewLocalClientFromMetadata(meta)
+			if pErr != nil {
+				return pErr
+			}
+			defer lc.Close()
+			var st orcarpc.StatusResult
+			if pErr := lc.Call(pctx, "status.get", map[string]any{}, &st); pErr != nil {
+				return pErr
+			}
+			if st.RuntimeID != meta.RuntimeID || st.PID != meta.PID {
+				return fmt.Errorf("candidate status identity mismatch: got (%s,%d), want (%s,%d)",
+					st.RuntimeID, st.PID, meta.RuntimeID, meta.PID)
+			}
+			return nil
+		},
+	})
+	t.Cleanup(func() {
+		shutCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = sup.ShutdownRuntime(shutCtx)
+		stop()
+	})
+	candInfo, err := sup.Start(ctx)
+	if err != nil {
+		t.Fatalf("start upgraded candidate orcad daemon: %v", err)
+	}
+	if candInfo.Metadata.RuntimeImageSHA256 != candBundle.RuntimeImageSHA256 || candInfo.Metadata.PID <= 0 {
+		t.Fatalf("upgraded candidate runtime metadata mismatch: got sha=%q pid=%d, want sha=%q",
+			candInfo.Metadata.RuntimeImageSHA256, candInfo.Metadata.PID, candBundle.RuntimeImageSHA256)
+	}
+	if err := sup.ShutdownRuntime(ctx); err != nil {
+		t.Fatalf("shut down probed candidate daemon: %v", err)
+	}
+	if started, ok := orcad.ProcessStartTimeMS(shellPID); !ok || started != shellStart {
+		t.Fatalf("probing candidate daemon interrupted original shell PID %d", shellPID)
+	}
+	checkWindowsUpgradeShell(t, reconnected, session, "post-daemon-probe", marker)
 }
 
 func dialWindowsUpgradeWorker(t *testing.T, endpoint, stateDir string, peer orcad.PeerExpectation) *ptyhost.Client {

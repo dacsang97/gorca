@@ -47,8 +47,9 @@ func TestSGRPenNeverInventsBackgroundOrInverse(t *testing.T) {
 	}
 	for r, row := range v.primary.cells {
 		for c, cell := range row {
-			if pen := parseSGRPen(cell.sgr); pen.bg != "" || pen.attrs&(1<<7) != 0 {
-				t.Fatalf("cell %d,%d has pen %q", r, c, cell.sgr)
+			sgr := v.cellSGR(cell)
+			if pen := parseSGRPen(sgr); pen.bg != "" || pen.attrs&(1<<7) != 0 {
+				t.Fatalf("cell %d,%d has pen %q", r, c, sgr)
 			}
 		}
 	}

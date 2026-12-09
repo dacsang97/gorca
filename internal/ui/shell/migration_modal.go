@@ -24,10 +24,11 @@ import (
 
 // BrowserAdapter decouples headless tests (`-tags=mygo_nowebview`) from live `mygo.WebView` instances.
 type BrowserAdapter struct {
-	Render   func(c *ui.Context, key, url string) bool
-	Navigate func(key, url string)
-	Close    func(key string)
-	CloseAll func()
+	Render           func(c *ui.Context, key, url string) bool
+	RenderBackground func(c *ui.Context, visibleKeys map[string]bool)
+	Navigate         func(key, url string)
+	Close            func(key string)
+	CloseAll         func()
 }
 
 // MigrationModalState manages multi-root selection, preview inspection, live Orca blocker prompts,

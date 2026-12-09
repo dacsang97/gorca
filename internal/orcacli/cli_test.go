@@ -26,12 +26,13 @@ func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 	if err := json.Unmarshal(rawRef, &ref); err != nil {
 		t.Fatalf("parse orcad-reference.json: %v", err)
 	}
-	if len(CommandSpecs) != len(ref.CLISpecs) {
-		t.Fatalf("CommandSpecs count mismatch: got %d, want %d", len(CommandSpecs), len(ref.CLISpecs))
+	specs := getCommandSpecs()
+	if len(specs) != len(ref.CLISpecs) {
+		t.Fatalf("CommandSpecs count mismatch: got %d, want %d", len(specs), len(ref.CLISpecs))
 	}
 
 	// Verify every single one of the 454 CommandSpecs parses, validates, prints help, and maps cleanly!
-	for _, spec := range CommandSpecs {
+	for _, spec := range specs {
 		var helpBuf bytes.Buffer
 		argv := append(append([]string(nil), spec.Path...), "--help")
 		if code := Run(context.Background(), argv, ".", strings.NewReader(""), &helpBuf, &helpBuf); code != 0 {
@@ -41,8 +42,8 @@ func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 			t.Fatalf("empty help output for %v", spec.Path)
 		}
 
-		parsed := NormalizeCommandPositionals(CommandSpecs, ParseArgs(spec.Path, CommandSpecs))
-		if vErr := ValidateCommandAndFlags(CommandSpecs, parsed); vErr != nil {
+		parsed := NormalizeCommandPositionals(specs, ParseArgs(spec.Path, specs))
+		if vErr := ValidateCommandAndFlags(specs, parsed); vErr != nil {
 			t.Fatalf("ValidateCommandAndFlags failed for %v: %v", spec.Path, vErr)
 		}
 		key := strings.Join(spec.Path, " ")
@@ -151,14 +152,14 @@ func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 
 	// Reject `--<bool-flag>=<value>` on non-global boolean flags and whitespace-only numeric flags!
 	{
-		parsedBoolEq := NormalizeCommandPositionals(CommandSpecs, ParseArgs([]string{"terminal", "send", "--enter=true", "--text", "hi"}, CommandSpecs))
-		vErr := ValidateCommandAndFlags(CommandSpecs, parsedBoolEq)
+		parsedBoolEq := NormalizeCommandPositionals(specs, ParseArgs([]string{"terminal", "send", "--enter=true", "--text", "hi"}, specs))
+		vErr := ValidateCommandAndFlags(specs, parsedBoolEq)
 		if vErr == nil || !strings.Contains(vErr.Message, "--enter does not take a value.") {
 			t.Fatalf("expected --enter=true rejection, got %v", vErr)
 		}
 
-		parsedSpaceNum := NormalizeCommandPositionals(CommandSpecs, ParseArgs([]string{"mouse", "click", "--x", "   ", "--y", "10"}, CommandSpecs))
-		vErrNum := ValidateCommandAndFlags(CommandSpecs, parsedSpaceNum)
+		parsedSpaceNum := NormalizeCommandPositionals(specs, ParseArgs([]string{"mouse", "click", "--x", "   ", "--y", "10"}, specs))
+		vErrNum := ValidateCommandAndFlags(specs, parsedSpaceNum)
 		if vErrNum == nil || vErrNum.Code != "invalid_argument" {
 			t.Fatalf("expected whitespace numeric flag rejection, got %v", vErrNum)
 		}

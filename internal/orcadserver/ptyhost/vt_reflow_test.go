@@ -108,8 +108,8 @@ func TestVTResizeAltScreenDoesNotPollutePrimaryOrReflow(t *testing.T) {
 	v.Feed([]byte("\x1b[?1049h\x1b[2Jalt-content"))
 	v.Resize(10, 4)
 	v.Resize(20, 4)
-	if len(v.scrollback) != 0 {
-		t.Fatalf("alt screen resize polluted primary scrollback: %d lines", len(v.scrollback))
+	if v.scrollback.Len() != 0 {
+		t.Fatalf("alt screen resize polluted primary scrollback: %d lines", v.scrollback.Len())
 	}
 	v.Feed([]byte("\x1b[?1049l"))
 	snap := v.snapshot(100, true)
@@ -129,8 +129,8 @@ func renderGridPlain(g *vtGrid) string {
 
 func renderAllPlain(v *vtState) string {
 	var lines []string
-	for _, row := range v.scrollback {
-		lines = append(lines, renderRowPlain(row))
+	for i := 0; i < v.scrollback.Len(); i++ {
+		lines = append(lines, renderRowPlain(v.scrollback.At(i).cells))
 	}
 	for r := 0; r < v.primary.rows; r++ {
 		lines = append(lines, renderRowPlain(v.primary.cells[r]))

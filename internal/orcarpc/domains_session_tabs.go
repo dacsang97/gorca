@@ -93,9 +93,14 @@ type SessionTabItem struct {
 	Agent              string                 `json:"agent,omitempty"`
 	URL                string                 `json:"url,omitempty"`
 	BrowserWorkspaceID string                 `json:"browserWorkspaceId,omitempty"`
+	BrowserPageID      *string                `json:"browserPageId,omitempty"`
+	BrowserProfileID   string                 `json:"browserProfileId,omitempty"`
 	ActivePageID       string                 `json:"activePageId,omitempty"`
 	Pages              []BrowserPageItem      `json:"pages,omitempty"`
 	DocLocation        *BrowserDocLocation    `json:"docLocation,omitempty"`
+	Loading            *bool                  `json:"loading,omitempty"`
+	CanGoBack          *bool                  `json:"canGoBack,omitempty"`
+	CanGoForward       *bool                  `json:"canGoForward,omitempty"`
 	IsDirty            bool                   `json:"isDirty,omitempty"`
 	IsActive           bool                   `json:"isActive"`
 	SavedOnly          bool                   `json:"savedOnly,omitempty"` // metadata imported without an activatable runtime session

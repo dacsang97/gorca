@@ -433,6 +433,42 @@ func (a *App) syncVisibleTerminals() {
 	a.TermManager.SetVisibleHandles(visible)
 }
 
+func (a *App) renderBackgroundBrowsers(c *ui.Context) {
+	if a.BrowserManager == nil || a.BrowserManager.RenderBackground == nil {
+		return
+	}
+	a.mu.RLock()
+	isLocal := a.activeMachineID == ""
+	a.mu.RUnlock()
+	var visible map[string]bool
+	if isLocal && a.Layout != nil {
+		visible = make(map[string]bool)
+		a.Layout.Lock()
+		for _, pane := range a.Layout.AllPanes() {
+			if pane == nil || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
+				continue
+			}
+			tab := pane.Tabs[pane.ActiveTab]
+			if tab.Kind == splittree.TabBrowser && tab.DocFilePath == "" && tab.URL != "" {
+				if k := browserStateKey(tab); k != "" {
+					visible[k] = true
+				}
+				if tab.ActivePageID != "" {
+					visible[tab.ActivePageID] = true
+				}
+				if tab.BrowserWorkspaceID != "" {
+					visible[tab.BrowserWorkspaceID] = true
+				}
+				if tab.RemoteTabID != "" {
+					visible[tab.RemoteTabID] = true
+				}
+			}
+		}
+		a.Layout.Unlock()
+	}
+	a.BrowserManager.RenderBackground(c, visible)
+}
+
 func (a *App) syncDockBadge(snap state.Snapshot) {
 	if a.SetDockBadge == nil {
 		return
@@ -485,6 +521,7 @@ func (a *App) View(c *ui.Context) {
 	}
 	a.handleGlobalShortcuts(c, snap)
 	a.Sidebar.SyncMachineScope(a.Layout, a.Layout.SidebarMachineScope)
+	a.renderBackgroundBrowsers(c)
 
 	ui.Row(c).Fill().Background(pal.BgChrome).Children(func() {
 		rightOpen := a.Layout.RightPanelVisible

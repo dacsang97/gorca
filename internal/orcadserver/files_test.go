@@ -39,7 +39,7 @@ func TestImportedWorktreeDirectoryAndFileBoundary(t *testing.T) {
 	cat := catalog{repos: []orcarpc.RepoInfo{{Path: root, ID: "folder", Kind: "folder"}}}
 	call := func(method, path string) (any, *orcarpc.RPCError) {
 		params, _ := json.Marshal(map[string]string{"worktree": "id:folder::" + root, "relativePath": path})
-		return cat.dispatchFiles(t.Context(), localrpc.Request{Method: method, Params: params})
+		return cat.dispatchFiles(t.Context(), nil, localrpc.Request{Method: method, Params: params})
 	}
 	out, err := call("files.readDir", "")
 	if err != nil {

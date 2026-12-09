@@ -26,23 +26,25 @@ const (
 )
 
 type terminalStream struct {
-	id             uint32
-	subReqID       string
-	conn           *paired.Connection
-	streamToken    string
-	handle         string
-	isMobile       bool
-	mobileClientID string
-	lastCols       int
-	pending        chan ptyhost.StreamFrame
-	resync         atomic.Bool
-	resyncWake     chan struct{}
-	creditWake     chan struct{}
-	cancel         context.CancelFunc
-	mu             sync.Mutex // serializes snapshots with output and display callbacks
-	seq            uint64
-	paused         bool
-	creditBytes    int
+	id                  uint32
+	subReqID            string
+	conn                *paired.Connection
+	streamToken         string
+	handle              string
+	isMobile            bool
+	mobileClientID      string
+	lastCols            int
+	lastRows            int
+	initialSnapshotSent bool
+	pending             chan ptyhost.StreamFrame
+	resync              atomic.Bool
+	resyncWake          chan struct{}
+	creditWake          chan struct{}
+	cancel              context.CancelFunc
+	mu                  sync.Mutex // serializes snapshots with output and display callbacks
+	seq                 uint64
+	paused              bool
+	creditBytes         int
 }
 
 type multiplex struct {
@@ -159,6 +161,9 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 
 	if len(msg.Payload) > 0 && msg.Payload[0] == orcarpc.PortForwardMagicByte {
 		return m.server.portForwards.handleBinary(ctx, c, msg.Payload)
+	}
+	if len(msg.Payload) > 0 && msg.Payload[0] == orcarpc.BrowserScreencastMagicByte {
+		return nil
 	}
 
 	frame, err := orcarpc.DecodeTerminalStreamFrame(msg.Payload)
@@ -462,6 +467,10 @@ func (m *multiplex) snapshot(ctx context.Context, c *paired.Connection, s *termi
 func (m *multiplex) snapshotWithKind(ctx context.Context, c *paired.Connection, s *terminalStream, scrollbackRows int, kind string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return m.snapshotWithKindLocked(ctx, c, s, scrollbackRows, kind)
+}
+
+func (m *multiplex) snapshotWithKindLocked(ctx context.Context, c *paired.Connection, s *terminalStream, scrollbackRows int, kind string) error {
 	b, err := m.server.terminal.host.Snapshot(ctx, s.handle, scrollbackRows)
 	var snap struct {
 		SnapshotANSI          string `json:"snapshotAnsi"`
@@ -484,6 +493,15 @@ func (m *multiplex) snapshotWithKind(ctx context.Context, c *paired.Connection, 
 	}
 	s.seq = snap.Seq
 	s.lastCols = snap.Cols
+	s.lastRows = snap.Rows
+	if m.server != nil && m.server.streamTokens != nil && s.streamToken != "" {
+		if !s.initialSnapshotSent {
+			s.initialSnapshotSent = true
+			m.server.streamTokens.anchorLive(s.streamToken, snap.Seq, snap.Cols, snap.Rows)
+		} else {
+			m.server.streamTokens.invalidateStream(s.streamToken)
+		}
+	}
 	kittyFlags := 0
 	if snap.Modes.KittyKeyboardFlags != nil {
 		kittyFlags = int(*snap.Modes.KittyKeyboardFlags)
@@ -550,6 +568,9 @@ func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, co
 	if m == nil || m.server == nil || m.server.terminal == nil || handle == "" {
 		return
 	}
+	if m.server.streamTokens != nil {
+		m.server.streamTokens.notePtyGeometry(handle, cols, rows)
+	}
 	var targets []*terminalStream
 	m.mu.Lock()
 	for _, connStreams := range m.streams {
@@ -591,6 +612,7 @@ func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, co
 		st.mu.Lock()
 		widthChanged := st.lastCols > 0 && st.lastCols != cols
 		st.lastCols = cols
+		st.lastRows = rows
 		st.mu.Unlock()
 
 		// Mobile `terminal.subscribe` streams need a `kind: "resized"` buffer restream when column width changes
@@ -694,6 +716,9 @@ func (m *multiplex) routeEvents() {
 }
 
 func (m *multiplex) markOverflowResync(sessionID string) {
+	if m != nil && m.server != nil && m.server.streamTokens != nil && sessionID != "" {
+		m.server.streamTokens.bumpPtyEpoch(sessionID)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, streams := range m.streams {
@@ -924,6 +949,10 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 
 		s.mu.Lock()
 		if lastSeq > s.seq && !s.paused {
+			cols, rows, tok := s.lastCols, s.lastRows, s.streamToken
+			if m.server != nil && m.server.streamTokens != nil && tok != "" {
+				m.server.streamTokens.noteOutput(tok, lastSeq, cols, rows, payload)
+			}
 			err := sendTerm(ctx, c, orcarpc.OpOutput, s.id, lastSeq, payload)
 			s.seq = lastSeq
 			s.creditBytes -= len(payload)

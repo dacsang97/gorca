@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1309,7 +1310,7 @@ func recordReceiptLocked(rec *persistedAgentSession, env orcarpc.AgentSessionMut
 
 func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	if strings.HasPrefix(req.Method, "agentSessionAttachment.") {
-		return m.dispatchAttachments(req)
+		return m.dispatchAttachments(principal, req)
 	}
 	if strings.HasPrefix(req.Method, "agent.") || strings.HasPrefix(req.Method, "aiVault.") || req.Method == "chat.rename" {
 		return m.dispatchAgentCLIAndVault(ctx, principal, req)
@@ -3362,7 +3363,7 @@ func defaultModelsForAgent(agent string) []map[string]any {
 
 // ---------- Structured Session Attachments (`agentSessionAttachment.*`) ----------
 
-func (m *agentSessionManager) dispatchAttachments(req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+func (m *agentSessionManager) dispatchAttachments(principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	if !strings.HasPrefix(req.Method, "agentSessionAttachment.") {
 		return nil, nil, false
 	}
@@ -3375,7 +3376,7 @@ func (m *agentSessionManager) dispatchAttachments(req localrpc.Request) (any, *o
 			Name       string `json:"name"`
 			ByteLength int    `json:"byteLength"`
 		}
-		if json.Unmarshal(req.Params, &p) != nil || p.ByteLength < 0 || p.ByteLength > (25<<20) {
+		if json.Unmarshal(req.Params, &p) != nil || p.ByteLength < 0 || p.ByteLength > (50<<20) {
 			return nil, rpcError("invalid_argument", "Invalid attachment uploadStart parameters"), true
 		}
 		id, err := orcad.NewUUIDv4()
@@ -3401,7 +3402,7 @@ func (m *agentSessionManager) dispatchAttachments(req localrpc.Request) (any, *o
 			expiresAt:  now.Add(10 * time.Minute),
 		}
 		m.mu.Unlock()
-		return map[string]any{"uploadId": id, "maxChunkBytes": 256 * 1024}, nil, true
+		return map[string]any{"uploadId": id, "maxChunkBytes": 384 * 1024}, nil, true
 
 	case "agentSessionAttachment.uploadAppend":
 		var p struct {
@@ -3432,7 +3433,7 @@ func (m *agentSessionManager) dispatchAttachments(req localrpc.Request) (any, *o
 		u.expiresAt = now.Add(10 * time.Minute)
 		newOff := len(u.buf)
 		m.mu.Unlock()
-		return map[string]any{"offset": newOff}, nil, true
+		return map[string]any{"offset": newOff, "receivedBytes": newOff}, nil, true
 
 	case "agentSessionAttachment.uploadCommit":
 		var p struct {
@@ -3451,8 +3452,12 @@ func (m *agentSessionManager) dispatchAttachments(req localrpc.Request) (any, *o
 		if len(u.buf) != u.byteLength {
 			return nil, rpcError("invalid_argument", "Incomplete attachment upload"), true
 		}
-		safeName := branchSlugUnsafe.ReplaceAllString(u.name, "_")
-		dst := filepath.Join(m.attachmentDir, u.uploadID+"-"+safeName)
+		safeName := sanitizeAgentAttachmentFileName(u.name)
+		uploadDir := filepath.Join(m.attachmentDir, u.uploadID)
+		if err := orcad.EnsurePrivateDir(uploadDir); err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		dst := filepath.Join(uploadDir, safeName)
 		if err := orcad.WritePrivateFileAtomic(dst, u.buf); err != nil {
 			return nil, rpcError("runtime_error", err.Error()), true
 		}
@@ -3462,11 +3467,13 @@ func (m *agentSessionManager) dispatchAttachments(req localrpc.Request) (any, *o
 		att := map[string]any{
 			"uploadId":   u.uploadID,
 			"path":       dst,
-			"name":       u.name,
+			"name":       safeName,
 			"byteLength": len(u.buf),
 		}
 		return map[string]any{
 			"path":       dst,
+			"name":       safeName,
+			"byteLength": len(u.buf),
 			"attachment": att,
 		}, nil, true
 
@@ -3482,64 +3489,161 @@ func (m *agentSessionManager) dispatchAttachments(req localrpc.Request) (any, *o
 
 	case "agentSessionAttachment.read", "agentSessionAttachment.readTextChunk":
 		var p struct {
-			Path   string `json:"path"`
-			Offset int64  `json:"offset"`
-			Length int    `json:"length"`
+			Path             string `json:"path"`
+			Offset           int64  `json:"offset"`
+			Length           int    `json:"length"`
+			ExpectedSnapshot string `json:"expectedSnapshot"`
 		}
-		if json.Unmarshal(req.Params, &p) != nil || p.Path == "" {
+		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.Path) == "" {
 			return nil, rpcError("invalid_argument", "path is required"), true
 		}
 		canonDir := m.attachmentDir
 		if resolvedDir, eErr := filepath.EvalSymlinks(m.attachmentDir); eErr == nil {
 			canonDir = resolvedDir
 		}
-		canonTarget := filepath.Clean(p.Path)
-		if resolvedTarget, eErr := filepath.EvalSymlinks(p.Path); eErr == nil {
-			canonTarget = resolvedTarget
+		canonTarget, eErr := filepath.EvalSymlinks(p.Path)
+		if eErr != nil {
+			if req.Method == "agentSessionAttachment.read" {
+				return nil, rpcError("runtime_error", "Not an attachment image"), true
+			}
+			return nil, fileFailure(eErr), true
 		}
 		rel, rErr := filepath.Rel(canonDir, canonTarget)
-		if rErr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		if rErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			if req.Method == "agentSessionAttachment.read" {
+				return nil, rpcError("runtime_error", "Not an attachment image"), true
+			}
 			return nil, rpcError("forbidden", "Attachment path must reside inside agent-session-attachments"), true
+		}
+		baseName := filepath.Base(canonTarget)
+		if strings.HasPrefix(baseName, ".upload.part") || strings.Contains(baseName, ".tmp.") {
+			if req.Method == "agentSessionAttachment.read" {
+				return nil, rpcError("runtime_error", "Not an attachment image"), true
+			}
+			return nil, rpcError("forbidden", "Temporary attachment upload cannot be read"), true
 		}
 		root, err := os.OpenRoot(canonDir)
 		if err != nil {
+			if req.Method == "agentSessionAttachment.read" {
+				return nil, rpcError("runtime_error", "Not an attachment image"), true
+			}
 			return nil, fileFailure(err), true
 		}
 		defer root.Close()
+		lst, lErr := root.Lstat(rel)
+		if lErr != nil || !lst.Mode().IsRegular() {
+			if req.Method == "agentSessionAttachment.read" {
+				return nil, rpcError("runtime_error", "Not an attachment image"), true
+			}
+			if lErr != nil {
+				return nil, fileFailure(lErr), true
+			}
+			return nil, rpcError("runtime_error", "not_a_file"), true
+		}
 		f, err := root.Open(rel)
 		if err != nil {
+			if req.Method == "agentSessionAttachment.read" {
+				return nil, rpcError("runtime_error", "Not an attachment image"), true
+			}
 			return nil, fileFailure(err), true
 		}
 		defer f.Close()
-		b, err := io.ReadAll(io.LimitReader(f, (10<<20)+1))
+		stBefore, err := f.Stat()
+		if err != nil || !stBefore.Mode().IsRegular() || stBefore.Size() > (50<<20) {
+			if req.Method == "agentSessionAttachment.read" {
+				return nil, rpcError("runtime_error", "Not an attachment image"), true
+			}
+			return nil, rpcError("runtime_error", "Attachment unavailable"), true
+		}
+
+		if req.Method == "agentSessionAttachment.readTextChunk" {
+			if p.Offset < 0 || p.Length < 1 || p.Length > maxFileRangeReadBytes {
+				return nil, rpcError("invalid_argument", "Invalid file read range"), true
+			}
+			if p.Offset > stBefore.Size() {
+				return nil, rpcError("invalid_argument", "Attachment offset is beyond its end"), true
+			}
+			snapBefore := computeAttachmentStatSnapshot(canonTarget, stBefore)
+			if p.ExpectedSnapshot != "" && p.ExpectedSnapshot != snapBefore {
+				return nil, rpcError("runtime_error", "Attachment changed. Close it and try again."), true
+			}
+			take := min(int64(p.Length), stBefore.Size()-p.Offset)
+			buf := make([]byte, take)
+			n, rErr := f.ReadAt(buf, p.Offset)
+			if rErr != nil && !errors.Is(rErr, io.EOF) {
+				return nil, fileFailure(rErr), true
+			}
+			stAfter, sErr := f.Stat()
+			if sErr != nil || computeAttachmentStatSnapshot(canonTarget, stAfter) != snapBefore {
+				return nil, rpcError("runtime_error", "Attachment changed. Close it and try again."), true
+			}
+			return map[string]any{
+				"snapshot":      snapBefore,
+				"size":          stBefore.Size(),
+				"contentBase64": base64.StdEncoding.EncodeToString(buf[:n]),
+				"bytesRead":     n,
+				"eof":           p.Offset+int64(n) >= stBefore.Size(),
+			}, nil, true
+		}
+
+		var head [512]byte
+		nHead, _ := io.ReadFull(f, head[:])
+		mime, okImg := verifyImageMime(baseName, head[:nHead], false)
+		if !okImg {
+			return nil, rpcError("runtime_error", "Not an attachment image"), true
+		}
+		limit := previewableBinaryByteLimit(principal)
+		if stBefore.Size() > limit {
+			return nil, rpcError("runtime_error", "file_too_large"), true
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, fileFailure(err), true
+		}
+		b, err := io.ReadAll(io.LimitReader(f, limit+1))
 		if err != nil {
 			return nil, fileFailure(err), true
 		}
-		if req.Method == "agentSessionAttachment.readTextChunk" {
-			start := min(int(max(p.Offset, 0)), len(b))
-			take := p.Length
-			if take <= 0 {
-				take = 64 << 10
-			}
-			end := min(start+take, len(b))
-			chunk := b[start:end]
-			sum := sha256.Sum256(chunk)
-			return map[string]any{
-				"content":    string(chunk),
-				"offset":     start,
-				"bytesRead":  len(chunk),
-				"totalBytes": len(b),
-				"eof":        end >= len(b),
-				"snapshot":   hex.EncodeToString(sum[:]),
-			}, nil, true
+		if int64(len(b)) > limit {
+			return nil, rpcError("runtime_error", "file_too_large"), true
 		}
 		return map[string]any{
-			"contentBase64": base64.StdEncoding.EncodeToString(b),
-			"mimeType":      "application/octet-stream",
-			"byteLength":    len(b),
+			"content":  base64.StdEncoding.EncodeToString(b),
+			"isBinary": true,
+			"isImage":  true,
+			"mimeType": mime,
 		}, nil, true
 	}
 	return nil, nil, false
+}
+
+func computeAttachmentStatSnapshot(canonTarget string, st fs.FileInfo) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%d", canonTarget, st.Size(), st.ModTime().UnixNano())))
+	return hex.EncodeToString(sum[:])
+}
+
+func sanitizeAgentAttachmentFileName(raw string) string {
+	base := filepath.Base(strings.ReplaceAll(strings.TrimSpace(raw), `\`, `/`))
+	var sb strings.Builder
+	for _, r := range base {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune(`<>:"/\|?*`, r) {
+			sb.WriteByte('_')
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	cleaned := strings.Trim(sb.String(), ". ")
+	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".upload.part") {
+		cleaned = "attachment.bin"
+	}
+	if len(cleaned) > 200 {
+		ext := filepath.Ext(cleaned)
+		if len(ext) > 20 {
+			ext = ext[:20]
+		}
+		stem := cleaned[:200-len(ext)]
+		cleaned = stem + ext
+	}
+	return cleaned
 }
 
 // ---------- `agent.*` CLI Conversation Surface & `aiVault.*` ----------

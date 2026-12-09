@@ -135,9 +135,22 @@ func PrepareProfileCLILauncher(userDataRoot, explicitCliBinary string) (string, 
 }
 
 func resolveNativeCLIBinary(explicit string) (string, error) {
+	exeName := "orca"
+	if runtime.GOOS == "windows" {
+		exeName = "orca.exe"
+	}
 	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
 		if abs, err := filepath.Abs(trimmed); err == nil {
 			if st, sErr := os.Stat(abs); sErr == nil && st.Mode().IsRegular() {
+				// If caller passed `orcad[.exe]` and a verified sibling `orca[.exe]` sits next to it
+				// (without an explicit `GORCA_ORCA_CLI_BIN` override), prefer the slim standalone CLI.
+				base := strings.ToLower(strings.TrimSuffix(filepath.Base(abs), ".exe"))
+				if base == "orcad" && strings.TrimSpace(os.Getenv("GORCA_ORCA_CLI_BIN")) == "" {
+					sibling := filepath.Join(filepath.Dir(abs), exeName)
+					if sibSt, sibErr := os.Stat(sibling); sibErr == nil && sibSt.Mode().IsRegular() {
+						return sibling, nil
+					}
+				}
 				return abs, nil
 			}
 		}
@@ -155,10 +168,6 @@ func resolveNativeCLIBinary(explicit string) (string, error) {
 	}
 	if resolved, rErr := filepath.EvalSymlinks(selfExe); rErr == nil {
 		selfExe = resolved
-	}
-	exeName := "orca"
-	if runtime.GOOS == "windows" {
-		exeName = "orca.exe"
 	}
 	exeDir := filepath.Dir(selfExe)
 	candidates := []string{
@@ -200,7 +209,7 @@ func prepareUnixCLILauncher(userDataRoot, binDir, targetBin string) (string, err
 
 // BuildUnixCLILauncherScript generates the POSIX profile-scoped `orca` launcher script.
 func BuildUnixCLILauncherScript(targetBin, userDataRoot string) string {
-	return fmt.Sprintf(`#!/usr/bin/env sh
+	return fmt.Sprintf(`#!/bin/sh
 set -eu
 export ORCA_USER_DATA_PATH=%s
 export ORCA_CLI_MULTICALL=1

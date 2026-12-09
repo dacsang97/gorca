@@ -45,9 +45,9 @@ func (p sgrPen) String() string {
 
 // applySGR folds one SGR parameter list into the current pen.
 func (v *vtState) applySGR(clean string) {
-	pen := parseSGRPen(v.curSGR)
-	pen.apply(clean)
-	v.curSGR = pen.String()
+	v.curPen.apply(clean)
+	v.curSGR = v.curPen.String()
+	v.curSGRID = v.internSGRLocked(v.curSGR)
 }
 
 func parseSGRPen(canonical string) sgrPen {

@@ -7,6 +7,10 @@ import "github.com/dacsang97/gorca/internal/orcarpc"
 // `ORCA_MOBILE_WEB_BUNDLE_DIR`, or `mobile-web` adjacent to the `orcad` binary).
 const MobileWebBundleCapability = "mobileWeb.bundle.v1"
 
+// TerminalSubscribeReplayEndCapability advertises negotiated post-replay `OpMetadata`
+// `{"replayEnd":true,...}` barriers on `terminal.subscribe` (`capabilities.replayEnd == 1`).
+const TerminalSubscribeReplayEndCapability = "terminal.subscribe-replay-end.v1"
+
 // PairedCompatAppVersion is the SemVer version reported to paired WebSocket clients
 // (such as Orca Mobile) so SemVer floor checks (`hasReachedAppVersion`) recognize
 // the Go `orcad` host as current, while local owner sockets keep `BuildVersion`
@@ -330,6 +334,7 @@ var ServerAdvertisedCapabilities = []string{
 	"terminal.create.shell-selection.v1",
 	"terminal.split-retry.v1",
 	"terminal.send-approval-guard.v1",
+	TerminalSubscribeReplayEndCapability,
 	"files.pathsExist",
 	"files.resolve-terminal-path.cross-workspace.v1",
 	"files.resolve-terminal-path.absolute-files.v1",
