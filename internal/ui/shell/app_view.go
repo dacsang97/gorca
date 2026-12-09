@@ -3226,6 +3226,8 @@ func (a *App) HandleClientEvent(raw json.RawMessage) {
 		go a.RefreshInitialData(context.Background())
 	case "reposChanged", "worktreesChanged":
 		a.requestActiveCatalogRefresh()
+	case "agentListChanged":
+		a.requestAgentRefresh()
 	}
 }
 

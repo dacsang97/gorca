@@ -463,22 +463,29 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 	return record, nil
 }
 
+type visibleTerminalSnapshot struct {
+	Cols              int    `json:"cols"`
+	Rows              int    `json:"rows"`
+	OutputSequence    uint64 `json:"outputSequence"`
+	VisibleProjection struct {
+		Lines []string `json:"lines"`
+	} `json:"visibleProjection"`
+}
+
+func (t *terminals) visibleSnapshot(ctx context.Context, sessionID string) (visibleTerminalSnapshot, error) {
+	var result struct {
+		Snapshot visibleTerminalSnapshot `json:"snapshot"`
+	}
+	err := t.host.Call(ctx, "getSnapshot", struct {
+		SessionID         string `json:"sessionId"`
+		VisibleProjection bool   `json:"visibleProjection"`
+	}{sessionID, true}, &result)
+	return result.Snapshot, err
+}
+
 func (t *terminals) readTerminalSnapshot(ctx context.Context, record orcarpc.TerminalInfo, screenOnly bool, scrollbackRows int) (any, *orcarpc.RPCError) {
 	if screenOnly {
-		var proj struct {
-			Snapshot struct {
-				Cols              int    `json:"cols"`
-				Rows              int    `json:"rows"`
-				OutputSequence    uint64 `json:"outputSequence"`
-				VisibleProjection struct {
-					Lines []string `json:"lines"`
-				} `json:"visibleProjection"`
-			} `json:"snapshot"`
-		}
-		err := t.host.Call(ctx, "getSnapshot", struct {
-			SessionID         string `json:"sessionId"`
-			VisibleProjection bool   `json:"visibleProjection"`
-		}{record.PtyID, true}, &proj)
+		screen, err := t.visibleSnapshot(ctx, record.PtyID)
 		if err != nil {
 			return nil, ptyFailure(err)
 		}
@@ -488,10 +495,10 @@ func (t *terminals) readTerminalSnapshot(ctx context.Context, record orcarpc.Ter
 				"ptyId":  record.PtyID,
 				"pid":    record.PID,
 				"source": "screen",
-				"cols":   proj.Snapshot.Cols,
-				"rows":   proj.Snapshot.Rows,
-				"seq":    proj.Snapshot.OutputSequence,
-				"tail":   proj.Snapshot.VisibleProjection.Lines,
+				"cols":   screen.Cols,
+				"rows":   screen.Rows,
+				"seq":    screen.OutputSequence,
+				"tail":   screen.VisibleProjection.Lines,
 			},
 		}, nil
 	}
@@ -607,7 +614,9 @@ func (t *terminals) record(session ptyhost.Session) (orcarpc.TerminalInfo, bool)
 		record.Title = strings.TrimSpace(session.LastTitle)
 	}
 	record.Connected = true
-	if det := resolveLiveTerminalAgentForServer(t.server, session, record); det != nil && det.AgentType != "" {
+	// The record needs only identity, which doesn't depend on the screen. Status
+	// consumers resolve again after loading the record and may then probe it.
+	if det := resolveLiveTerminalAgent(t.server, session, record, false); det != nil && det.AgentType != "" {
 		record.AgentIdentity = det.AgentType
 	}
 	return record, true
