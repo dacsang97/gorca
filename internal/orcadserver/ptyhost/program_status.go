@@ -1,6 +1,10 @@
 package ptyhost
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+	"time"
+)
 
 const programStatusQueryReply = "\x1b]7501;?:states=idle,working,blocked,done,error:kinds=permission,question,auth\x1b\\"
 
@@ -29,6 +33,14 @@ func (v *vtState) handleProgramStatus(body string) {
 			kind = strings.TrimSpace(value)
 		}
 	}
+	if state == "done" {
+		// Renewal of an unchanged verdict is not evidence that a later turn ended.
+		const prefix = `{"state":"done","programStateAt":`
+		if !strings.HasPrefix(v.lastAgentStatus, prefix) {
+			v.lastAgentStatus = prefix + strconv.FormatInt(time.Now().UnixMilli(), 10) + `}`
+		}
+		return
+	}
 	switch state {
 	case "clear":
 		v.lastAgentStatus = ""
@@ -39,7 +51,7 @@ func (v *vtState) handleProgramStatus(body string) {
 		}
 	case "error":
 		state = "done" // The existing agent-row vocabulary has no error state.
-	case "idle", "working", "done":
+	case "idle", "working":
 	default:
 		return
 	}

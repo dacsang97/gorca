@@ -126,7 +126,10 @@ type EventRequest struct {
 	HasUserInput bool `json:"hasUserInput,omitempty"`
 	// StopStillBusy marks an Antigravity Stop that agy reported with helpers or background
 	// commands still running, so the turn stays open.
-	StopStillBusy bool `json:"stopStillBusy,omitempty"`
+	StopStillBusy     bool   `json:"stopStillBusy,omitempty"`
+	AntigravityEvent  string `json:"antigravityEvent,omitempty"`
+	AntigravityChild  bool   `json:"antigravityChild,omitempty"`
+	AntigravityFailed bool   `json:"antigravityFailed,omitempty"`
 	// BackgroundCommandKey identifies an Antigravity run_command step
 	// (`conversationId:stepIdx`). PreToolUse opens it and PostToolUse closes it; agy sends
 	// that PostToolUse only when a backgrounded command exits.

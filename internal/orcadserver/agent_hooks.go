@@ -74,7 +74,12 @@ type persistedPaneHookBinding struct {
 	FirstDerivedTitle     string   `json:"firstDerivedTitle,omitempty"`
 	// AntigravitySubagentParent is the agy conversation that started a helper agent; the
 	// helper's hooks fire in this pane under their own conversation ID.
-	AntigravitySubagentParent string `json:"antigravitySubagentParent,omitempty"`
+	AntigravitySubagentParent string   `json:"antigravitySubagentParent,omitempty"`
+	AntigravityHelpers        []string `json:"antigravityHelpers,omitempty"`
+	AntigravityParkedHelpers  []string `json:"antigravityParkedHelpers,omitempty"`
+	AntigravitySwarmParked    bool     `json:"antigravitySwarmParked,omitempty"`
+	AntigravityHelperHoldMS   int64    `json:"antigravityHelperHoldMs,omitempty"`
+	AntigravityHelpersIdleMS  int64    `json:"antigravityHelpersIdleMs,omitempty"`
 	// AntigravityCommands holds agy run_command steps that started but have not reported
 	// PostToolUse; agy sends it only when a backgrounded command exits.
 	AntigravityCommands []string `json:"antigravityCommands,omitempty"`
@@ -826,14 +831,13 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	targetRT := agenthooks.SanitizeOpaqueID(ev.TargetRuntimeID, agenthooks.MaxOpaqueIDBytes)
 	toolName := strings.TrimSpace(agenthooks.TruncateUTF8(ev.ToolName, agenthooks.MaxToolNameBytes))
 
-	// agy helper agents run inside the parent's pane under their own conversation ID and never
-	// carry user input; their hooks must not take over the parent's status.
-	if ev.Provider == agenthooks.ProviderAntigravity && b.AntigravitySubagentParent != "" &&
-		sessID != "" && sessID != b.AntigravitySubagentParent {
-		if !ev.HasUserInput {
-			return false, false, ""
+	if ev.Provider == agenthooks.ProviderAntigravity {
+		root := firstNonempty(b.AntigravitySubagentParent, b.ActiveSessionID)
+		if ev.AntigravityChild || slices.Contains(b.AntigravityHelpers, sessID) ||
+			(root != "" && sessID != "" && sessID != root && !ev.HasUserInput) {
+			b.trackAntigravityHelper(sessID, ev)
+			return true, false, ""
 		}
-		b.AntigravitySubagentParent = ""
 	}
 
 	// Session retirement and foreground session replacement check.
@@ -918,6 +922,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.LastPromptHookStartMS = 0
 		b.LastInputHookStartMS = 0
 		b.AntigravitySubagentParent = ""
+		b.resetAntigravityHelpers()
 		b.AntigravityCommands = nil
 		b.WorkingMode = ""
 		b.LastAssistantMessage = ""
@@ -959,6 +964,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	}
 
 	if ev.Provider == agenthooks.ProviderAntigravity {
+		b.updateAntigravityParent(&ev, toolName, nowMS)
 		trackAntigravityBackgroundCommand(b, ev)
 	}
 
@@ -1066,6 +1072,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.WorkingMode = ""
 		// Only a fully idle Stop is terminal, so helpers and commands are forgotten here.
 		b.AntigravityCommands = nil
+		b.resetAntigravityHelpers()
 		if msg := agenthooks.NormalizeAssistantMessage(ev.LastAssistantMessage); msg != "" {
 			b.LastAssistantMessage = msg
 		}
@@ -1079,9 +1086,12 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.AgentPIDStartMS = 0
 		b.WorkingMode = ""
 		b.AntigravityCommands = nil
+		b.resetAntigravityHelpers()
 	}
 
-	if ev.Provider == agenthooks.ProviderAntigravity && sessID != "" && agenthooks.IsAntigravitySubagentTool(toolName) {
+	if ev.Provider == agenthooks.ProviderAntigravity && sessID != "" &&
+		(ev.AntigravityEvent == "PreToolUse" || ev.AntigravityEvent == "PostToolUse") &&
+		agenthooks.IsAntigravitySubagentTool(toolName) {
 		b.AntigravitySubagentParent = sessID
 	}
 
@@ -1190,12 +1200,16 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 			return nil
 		}
 	}
+	state, toolName, startedAt := b.State, b.ToolName, b.StateStartedAtMS
+	if doneAt := b.antigravityProgramDoneAt(sess.AgentStatus, time.Now().UnixMilli()); doneAt > 0 {
+		state, toolName, startedAt = "done", "", doneAt
+	}
 	return &detectedTerminalAgent{
 		AgentType:        b.AgentType,
-		State:            b.State,
+		State:            state,
 		Prompt:           "", // Never expose managed prompt or derived title in shared status.
-		ToolName:         b.ToolName,
-		StateStartedAtMS: b.StateStartedAtMS,
+		ToolName:         toolName,
+		StateStartedAtMS: startedAt,
 		WorkingMode:      b.WorkingMode,
 		// Orca publishes the finished turn's reply with its status; the prompt stays private.
 		LastAssistantMessage: b.LastAssistantMessage,
