@@ -68,7 +68,7 @@ func TestClaudeChildHookInstallVersionGate(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	home := t.TempDir()
 	for _, tt := range []struct {
-		version string
+		version            string
 		start, idle, batch bool
 	}{
 		{"2.1.118", true, true, true},

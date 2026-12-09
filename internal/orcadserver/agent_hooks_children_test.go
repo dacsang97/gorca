@@ -21,8 +21,10 @@ func TestAgentHookChildRowsHoldPaneAndClear(t *testing.T) {
 	auth := registerSimulatedPTY(t, s, ptys, handle, "inc", "tab", worktree, t.TempDir(), 3011)
 	send := func(kind, session, id, state string, want int) {
 		t.Helper()
-		ev := agenthooks.EventRequest{Version: agenthooks.ProtocolVersion, Provider: agenthooks.ProviderClaude,
-			Kind: kind, SessionID: session, ChildID: id, ChildState: state, ChildLabel: "Reviewer"}
+		ev := agenthooks.EventRequest{
+			Version: agenthooks.ProtocolVersion, Provider: agenthooks.ProviderClaude,
+			Kind: kind, SessionID: session, ChildID: id, ChildState: state, ChildLabel: "Reviewer",
+		}
 		if got := s.agentHooks.IngestEvent(ctx, auth, ev); got != want {
 			t.Fatalf("%s %s: HTTP %d, want %d", kind, id, got, want)
 		}

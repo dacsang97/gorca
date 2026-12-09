@@ -35,14 +35,14 @@ type CodexRosterReader struct {
 }
 
 type codexRosterChild struct {
-	id, path, label, parentTurn              string
-	activity, boundary                       string
-	activityAt, boundaryAt, interruptAt       int64
-	boundaryOffset, interruptOffset          int64
-	spawnAt                                  time.Time
-	fromItem, linked, interrupted, fenceNew  bool
-	cursor                                   codexRolloutCursor
-	published                                CodexRosterUpdate
+	id, path, label, parentTurn             string
+	activity, boundary                      string
+	activityAt, boundaryAt, interruptAt     int64
+	boundaryOffset, interruptOffset         int64
+	spawnAt                                 time.Time
+	fromItem, linked, interrupted, fenceNew bool
+	cursor                                  codexRolloutCursor
+	published                               CodexRosterUpdate
 }
 
 // Read returns changed evidence and whether the scan was incomplete (a budget was hit,
@@ -371,7 +371,7 @@ func readCodexRolloutHeader(f *os.File, id string) (codexRolloutIdentity, bool) 
 		Nickname string `json:"agent_nickname"`
 	}
 	var header struct {
-		Type string `json:"type"`
+		Type    string `json:"type"`
 		Payload struct {
 			agent
 			ID     string          `json:"id"`

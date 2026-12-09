@@ -197,15 +197,15 @@ func NormalizeCodexPayload(raw []byte, targetRuntimeID string, agentPID int) *Ev
 	}
 
 	ev := &EventRequest{
-		Version:         ProtocolVersion,
-		Provider:        ProviderCodex,
-		Kind:            kind,
-		TitleSource:     titleSource,
-		SessionID:       sessionID,
-		TurnID:          turnID,
-		TargetRuntimeID: SanitizeOpaqueID(targetRuntimeID, MaxOpaqueIDBytes),
-		ToolName:        toolName,
-		AgentPID:        agentPID,
+		Version:             ProtocolVersion,
+		Provider:            ProviderCodex,
+		Kind:                kind,
+		TitleSource:         titleSource,
+		SessionID:           sessionID,
+		TurnID:              turnID,
+		TargetRuntimeID:     SanitizeOpaqueID(targetRuntimeID, MaxOpaqueIDBytes),
+		ToolName:            toolName,
+		AgentPID:            agentPID,
 		CodexTranscriptPath: transcriptPath,
 	}
 	switch eventName {

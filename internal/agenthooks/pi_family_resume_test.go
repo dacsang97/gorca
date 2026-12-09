@@ -79,9 +79,15 @@ omp.events.emit('task:subagent:lifecycle', { id: 'fresh', status: 'started' })
 		{"pi_source", "parked", "done", 3},
 	}
 	wantOMP := []child{
-		{"omp_source", "job", "working", 1}, {"omp_source", "woken", "working", 1}, {"omp_source", "ended", "working", 1},
-		{"omp_resume", "job", "working", 2}, {"omp_resume", "woken", "working", 2}, {"omp_resume", "ended", "working", 2},
-		{"omp_fork", "ended", "done", 3}, {"omp_fork", "job", "working", 3}, {"omp_fork", "woken", "working", 3},
+		{"omp_source", "job", "working", 1},
+		{"omp_source", "woken", "working", 1},
+		{"omp_source", "ended", "working", 1},
+		{"omp_resume", "job", "working", 2},
+		{"omp_resume", "woken", "working", 2},
+		{"omp_resume", "ended", "working", 2},
+		{"omp_fork", "ended", "done", 3},
+		{"omp_fork", "job", "working", 3},
+		{"omp_fork", "woken", "working", 3},
 		{"omp_fork", "fresh", "working", 4},
 	}
 	if !reflect.DeepEqual(pi, wantPi) || !reflect.DeepEqual(omp, wantOMP) {

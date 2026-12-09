@@ -231,7 +231,7 @@ omp.events.emit(taskEvent, { id: 'after-shutdown', status: 'started' })
 `)
 	type step struct {
 		provider, kind, session, child, state, label string
-		seq, gen                                   uint64
+		seq, gen                                     uint64
 	}
 	want := []step{
 		{ProviderPi, KindSessionStart, "pi_root", "", "", "", 1, 0},

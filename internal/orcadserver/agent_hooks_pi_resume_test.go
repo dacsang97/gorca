@@ -15,8 +15,10 @@ func TestAgentHookPiFamilyResumeFencesPriorVisits(t *testing.T) {
 			session := ptyhost.Session{SessionID: "term_pi", IncarnationID: "inc", IsAlive: true}
 			send := func(id string, epoch, seq uint64, kind, childState string, want bool) {
 				t.Helper()
-				ev := agenthooks.EventRequest{Provider: provider, SessionID: id, PiSessionEpoch: epoch, Seq: seq,
-					Kind: kind, ChildState: childState, ChildID: "reviewer"}
+				ev := agenthooks.EventRequest{
+					Provider: provider, SessionID: id, PiSessionEpoch: epoch, Seq: seq,
+					Kind: kind, ChildState: childState, ChildID: "reviewer",
+				}
 				if got, _, _ := m.applyEventLocked(b, ev); got != want {
 					t.Fatalf("%s %s visit %d accepted = %t, want %t", id, kind, epoch, got, want)
 				}
