@@ -118,9 +118,7 @@ func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
 	_, dragOver := ui.DragOver[PaneDrag](box)
 
 	box.Children(func() {
-		// Reserve a header so the hover controls never cover the tab's own toolbar.
-		renderPaneActions(c, layout, leaf, cb)
-		content := ui.Column(c.Key("pane-content")).Grow(1).MinWidth(0).MinHeight(0)
+		content := ui.Column(c.Key("pane-content")).Fill()
 		// Terminal and editor handlers take the press before Clicked can
 		// propagate. Observe it without consuming their input.
 		if cb.OnFocus != nil && !focused {
@@ -140,6 +138,7 @@ func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
 				Radius(theme.RadiusSM).PassThrough().
 				Background(cb.Palette.AccentSoft).Border(1, cb.Palette.Accent)
 		}
+		renderPaneActions(c, layout, leaf, cb)
 	})
 }
 
@@ -152,7 +151,7 @@ func renderPaneActions(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallb
 	}
 
 	p := cb.Palette
-	row := ui.Row(c.Key("pane-actions")).Height(30).Shrink(0).AlignSelf(ui.End).
+	row := ui.Row(c.Key("pane-actions")).Absolute().Top(0).Right(0).Height(30).ZIndex(1).
 		PaddingX(6).Gap(2).AlignItems(ui.Center)
 	if !row.Hovered() && !row.FocusWithin() {
 		row.Opacity(0)

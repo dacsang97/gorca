@@ -133,7 +133,7 @@ func TestPaneQuickActions(t *testing.T) {
 			},
 			RenderLeaf: func(c *ui.Context, leaf *Node, _ bool) {
 				if leaf.PaneID == right {
-					ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+					ui.Row(c).FillWidth().Children(func() {
 						if ui.ButtonBase(c).Size(28, 28).Label("Tab toolbar action").Clicked() {
 							toolbarClicks++
 						}
@@ -148,6 +148,9 @@ func TestPaneQuickActions(t *testing.T) {
 		tt.ClickAt(x, y)
 	}
 
+	if bounds, ok := tt.Find("Tab toolbar action"); !ok || bounds.Y != 0 {
+		t.Fatalf("quick actions must not offset the pane content: %+v", bounds)
+	}
 	tt.Move(800, 80)
 	hidden := tt.Image().RGBAAt(882, 18)
 	tt.Move(899, 1)
