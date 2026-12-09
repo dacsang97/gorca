@@ -1,0 +1,642 @@
+package orcadserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+const (
+	automationPromptEnvVar   = "GORCA_AUTOMATION_PROMPT"
+	automationExecPathEnvVar = "GORCA_AUTOMATION_AGENT_EXEC"
+	tuiPromptStartupWaitMax  = 6 * time.Second
+	tuiPromptSubmitDelay     = 200 * time.Millisecond
+)
+
+type ptyLaunchPlan struct {
+	Command           string
+	Shell             string
+	ShellDialect      AgentStartupShell
+	Env               map[string]string
+	PostSpawnStdinTxt string
+}
+
+// ResolvePTYStartupShell determines the exact shell executable and quoting dialect (`posix`, `powershell`, or `cmd`)
+// that `ptyhost/worker.go` will execute so command tokens are quoted strictly for that dialect.
+func ResolvePTYStartupShell(explicitShell string) (string, AgentStartupShell) {
+	sh := strings.TrimSpace(explicitShell)
+	if runtime.GOOS == "windows" {
+		if sh == "" {
+			if p, err := exec.LookPath("powershell.exe"); err == nil {
+				return p, StartupShellPowerShell
+			}
+			if p, err := exec.LookPath("pwsh.exe"); err == nil {
+				return p, StartupShellPowerShell
+			}
+			if cs := strings.TrimSpace(os.Getenv("COMSPEC")); cs != "" {
+				return cs, StartupShellCmd
+			}
+			return "cmd.exe", StartupShellCmd
+		}
+		base := strings.ToLower(filepath.Base(sh))
+		if strings.Contains(base, "pwsh") || strings.Contains(base, "powershell") {
+			return sh, StartupShellPowerShell
+		}
+		return sh, StartupShellCmd
+	}
+	if sh == "" {
+		cand := resolveTerminalShell("")
+		switch strings.ToLower(filepath.Base(cand)) {
+		case "zsh", "bash", "sh", "dash", "ksh":
+			return cand, StartupShellPosix
+		default:
+			if p, err := exec.LookPath("sh"); err == nil && filepath.IsAbs(p) {
+				return p, StartupShellPosix
+			}
+			return "/bin/sh", StartupShellPosix
+		}
+	}
+	return sh, StartupShellPosix
+}
+
+// BuildShellSafePTYLaunchPlan constructs a shell-dialect-quoted startup command for `agentID`
+// with zero prompt interpolation in command text:
+// - CLI-argv agents on POSIX/PowerShell reference `$GORCA_AUTOMATION_PROMPT` / `$env:GORCA_AUTOMATION_PROMPT` as a single argument.
+// - Interactive-only TUIs (`antigravity`, `aider`, `amp`, etc.) or `cmd.exe` launch with validated flags only and deliver `prompt + "\r"` via PTY stdin after attach!
+func BuildShellSafePTYLaunchPlan(
+	agentID string,
+	execPath string,
+	shellOverride string,
+	auto Automation,
+	wtPath string,
+	orcadRoot string,
+) (ptyLaunchPlan, error) {
+	normAgent, err := NormalizeAutomationAgentID(agentID)
+	if err != nil {
+		return ptyLaunchPlan{}, err
+	}
+	if strings.TrimSpace(execPath) == "" {
+		return ptyLaunchPlan{}, fmt.Errorf("The %s CLI executable was not found on PATH.", normAgent)
+	}
+
+	rawArgs := auto.ExtraAgentArgs
+	if auto.AgentArgs != nil && strings.TrimSpace(*auto.AgentArgs) != "" {
+		rawArgs = *auto.AgentArgs
+	}
+	parsedExtras, err := ParseAndValidateExtraAgentArgs(normAgent, rawArgs, wtPath, orcadRoot)
+	if err != nil {
+		return ptyLaunchPlan{}, err
+	}
+
+	var flagTokens []string
+	// Structured LaunchPreferences (`model`, `effort`, owner-approved `permissionMode`)
+	if auto.LaunchPreferences != nil {
+		if auto.LaunchPreferences.Model != "" && !parsedExtras.HasModel {
+			flagTokens = append(flagTokens, "--model", auto.LaunchPreferences.Model)
+		}
+		if eff := auto.LaunchPreferences.Options["effort"]; eff != "" && !parsedExtras.HasEffort {
+			switch normAgent {
+			case "codex":
+				flagTokens = append(flagTokens, "-c", "model_reasoning_effort="+eff)
+			case "pi":
+				flagTokens = append(flagTokens, "--thinking", eff)
+			case "claude", "antigravity", "codebuddy", "grok":
+				flagTokens = append(flagTokens, "--effort", eff)
+			}
+		}
+		if pm := strings.TrimSpace(auto.LaunchPreferences.PermissionMode); pm != "" && pm != "default" {
+			flagTokens = append(flagTokens, mapOwnerPermissionModeToProviderFlags(normAgent, pm)...)
+		}
+	}
+	flagTokens = append(flagTokens, parsedExtras.Tokens...)
+
+	resolvedShell, dialect := ResolvePTYStartupShell(shellOverride)
+	env := map[string]string{
+		automationExecPathEnvVar: execPath,
+	}
+
+	// Build quoted argv tokens and verify zero control chars + round-trip tokenization!
+	quotedFlags := make([]string, len(flagTokens))
+	for i, tok := range flagTokens {
+		if hasExtraAgentControlChar(tok) {
+			return ptyLaunchPlan{}, fmt.Errorf("Startup flag %q contains forbidden control characters.", tok)
+		}
+		quotedFlags[i] = QuoteStartupArg(tok, dialect)
+		if dialect == StartupShellPosix {
+			reparsed, spans, tErr := TokenizePosixCommandTemplate(quotedFlags[i])
+			if tErr != nil || len(reparsed) != 1 || reparsed[0] != tok || (len(spans) == 1 && spans[0].divergesFromShell) {
+				return ptyLaunchPlan{}, fmt.Errorf("Failed to safely quote startup flag %q.", tok)
+			}
+		}
+	}
+
+	var execExpr string
+	switch dialect {
+	case StartupShellPowerShell:
+		execExpr = `& $env:` + automationExecPathEnvVar
+	case StartupShellCmd:
+		execExpr = `"%` + automationExecPathEnvVar + `%"`
+	default:
+		execExpr = `"$` + automationExecPathEnvVar + `"`
+	}
+
+	parts := []string{execExpr}
+	parts = append(parts, quotedFlags...)
+
+	promptSpec, supportsArgvPrompt := agentPromptArgs[normAgent]
+	// On `cmd.exe`, `%VAR%` cannot safely carry multiline prompts; fall back to post-spawn PTY stdin delivery!
+	if supportsArgvPrompt && dialect != StartupShellCmd {
+		env[automationPromptEnvVar] = auto.Prompt
+		if promptSpec.before != "" {
+			parts = append(parts, QuoteStartupArg(promptSpec.before, dialect))
+		}
+		if promptSpec.after != "" {
+			parts = append(parts, QuoteStartupArg(promptSpec.after, dialect))
+		}
+		if dialect == StartupShellPowerShell {
+			parts = append(parts, "$env:"+automationPromptEnvVar)
+		} else {
+			parts = append(parts, `"$`+automationPromptEnvVar+`"`)
+		}
+		return ptyLaunchPlan{
+			Command:      strings.Join(parts, " "),
+			Shell:        resolvedShell,
+			ShellDialect: dialect,
+			Env:          env,
+		}, nil
+	}
+
+	// Interactive-only TUI (`antigravity`/`agy`, `aider`, `amp`) or `cmd.exe`: deliver prompt via PTY stdin post-spawn!
+	return ptyLaunchPlan{
+		Command:           strings.Join(parts, " "),
+		Shell:             resolvedShell,
+		ShellDialect:      dialect,
+		Env:               env,
+		PostSpawnStdinTxt: auto.Prompt,
+	}, nil
+}
+
+func mapOwnerPermissionModeToProviderFlags(normAgent, permMode string) []string {
+	switch normAgent {
+	case "claude":
+		switch permMode {
+		case "bypassPermissions", "full-access":
+			return []string{"--dangerously-skip-permissions"}
+		case "auto", "acceptEdits", "plan":
+			return []string{"--permission-mode", permMode}
+		}
+	case "codex":
+		switch permMode {
+		case "bypassPermissions", "full-access":
+			return []string{"--dangerously-bypass-approvals-and-sandbox"}
+		case "auto":
+			return []string{"--full-auto"}
+		}
+	}
+	return nil
+}
+
+// CanReuseAuthenticatedAgentPTY enforces Finding #10:
+// NEVER trust spoofable OSC 9999 `sess.AgentStatus` or terminal window titles!
+// Reuse is permitted ONLY when:
+// 1. `s.agentHooks.LookupStatus(sess) != nil` (proving an authenticated Managed Hook binding with live `AgentPID` + start time), AND
+// 2. `hooked.AgentType == normAgent`, AND
+// 3. `hooked.State == "idle" || hooked.State == "done"` (not currently mid-turn or blocked on permission), AND
+// 4. `sess.FgPgid != shellPID` when both are reported (guaranteeing the agent was not Ctrl+Z suspended back to a login shell).
+func CanReuseAuthenticatedAgentPTY(s *runtimeServer, sess ptyhost.Session, normAgent string) bool {
+	if s == nil || s.agentHooks == nil || !sess.IsAlive {
+		return false
+	}
+	if !s.agentHooks.HasVerifiedLiveAgentPID(sess, normAgent) {
+		return false
+	}
+	hooked := s.agentHooks.LookupStatus(sess)
+	if hooked == nil || hooked.AgentType != normAgent {
+		return false
+	}
+	if hooked.State != "idle" && hooked.State != "done" {
+		return false
+	}
+	shellPID := derefUint32(sess.PID)
+	if runtime.GOOS != "windows" {
+		if sess.FgPgid <= 0 || shellPID == 0 || uint32(sess.FgPgid) == shellPID {
+			return false
+		}
+	} else if sess.FgPgid > 0 && shellPID > 0 && uint32(sess.FgPgid) == shellPID {
+		return false
+	}
+	return true
+}
+
+func (svc *AutomationService) executeDetachedPTYRun(
+	ctx context.Context,
+	profileID string,
+	auto Automation,
+	run AutomationRun,
+	wt orcarpc.WorktreeInfo,
+) (AutomationRun, error) {
+	t := svc.s.terminal
+	if t == nil || t.host == nil {
+		return run, errors.New("Native PTY terminal host is not available on this runtime.")
+	}
+	normAgent, err := NormalizeAutomationAgentID(auto.AgentID)
+	if err != nil {
+		return run, err
+	}
+
+	store := svc.s.catalog.currentStore()
+	var handle, paneKey string
+	reusedExisting := false
+
+	// Check authenticated `reuseSession` eligibility on `existing` workspaces first!
+	if auto.ReuseSession && auto.WorkspaceMode == "existing" && store != nil {
+		if _, prevRuns, lErr := loadAutomationSnapshotFromStore(ctx, store); lErr == nil {
+			for _, prev := range prevRuns {
+				if prev.AutomationID == auto.ID && prev.ID != run.ID && prev.TerminalPtyID != nil && *prev.TerminalPtyID != "" {
+					candHandle := *prev.TerminalPtyID
+					if sessions, sErr := t.listSessions(ctx); sErr == nil {
+						for _, sess := range sessions.Sessions {
+							if sess.SessionID == candHandle && CanReuseAuthenticatedAgentPTY(svc.s, sess, normAgent) {
+								handle = candHandle
+								if prev.TerminalPaneKey != nil && *prev.TerminalPaneKey != "" {
+									paneKey = *prev.TerminalPaneKey
+								} else {
+									paneKey = candHandle + ":" + candHandle
+								}
+								reusedExisting = true
+								break
+							}
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+
+	var stdinToDeliver string
+	if reusedExisting {
+		stdinToDeliver = auto.Prompt
+	} else {
+		execPath := terminalAgentExecutable(normAgent)
+		if execPath == "" {
+			return run, fmt.Errorf("The %s CLI executable was not found on this host's PATH.", normAgent)
+		}
+		plan, pErr := BuildShellSafePTYLaunchPlan(normAgent, execPath, "", auto, wt.Path, svc.s.root)
+		if pErr != nil {
+			return run, pErr
+		}
+
+		activate := false
+		createRaw, _ := json.Marshal(map[string]any{
+			"worktree":    "id:" + wt.ID,
+			"cwd":         wt.Path,
+			"title":       firstNonempty(run.Title, auto.Name),
+			"command":     plan.Command,
+			"shell":       plan.Shell,
+			"launchAgent": normAgent,
+			"env":         plan.Env,
+			"activate":    &activate,
+			"select":      &activate,
+		})
+		createdOut, rpcErr := svc.s.catalog.mutateCreateTerminalTab(ctx, createRaw)
+		if rpcErr != nil {
+			return run, errors.New(rpcErr.Message)
+		}
+		tabItem := createdOut.(map[string]any)["tab"].(orcarpc.SessionTabItem)
+		handle = firstNonempty(tabItem.Terminal, tabItem.PtyID)
+		if handle == "" {
+			return run, errors.New("Terminal tab was created without a live PTY handle.")
+		}
+		leafID := firstNonempty(tabItem.LeafID, tabItem.ID)
+		paneKey = tabItem.ID + ":" + leafID
+		stdinToDeliver = plan.PostSpawnStdinTxt
+	}
+
+	dispatchedAt := time.Now().UnixMilli()
+	run.SessionKind = "terminal"
+	run.ChatSessionID = nil
+	run.ChatTurnID = ""
+	run.TerminalSessionID = &handle
+	run.TerminalPaneKey = &paneKey
+	run.TerminalPtyID = &handle
+	run.Status = "dispatched"
+	run.DispatchedAt = &dispatchedAt
+	run.LaunchedAt = &dispatchedAt
+	if store != nil {
+		_ = svc.saveRunMutation(ctx, store, profileID, run)
+		sel := svc.projectItemSelector(ctx, auto)
+		svc.s.emitAutomationsChanged(toChangeSelector(sel), "run")
+	}
+
+	if stdinToDeliver != "" {
+		if err := svc.deliverPromptToTUIStdin(ctx, handle, normAgent, stdinToDeliver, reusedExisting); err != nil {
+			return run, err
+		}
+	}
+
+	return svc.observePTYRunCompletion(ctx, auto, run, wt, handle, paneKey, normAgent, dispatchedAt)
+}
+
+func (svc *AutomationService) deliverPromptToTUIStdin(
+	ctx context.Context,
+	handle string,
+	normAgent string,
+	prompt string,
+	reused bool,
+) error {
+	t := svc.s.terminal
+	if t == nil || t.host == nil {
+		return errors.New("PTY host unavailable")
+	}
+	if !reused {
+		// Wait for interactive TUI binary to fork from shell / attach hooks or produce initial render output!
+		waitDeadline := time.Now().Add(tuiPromptStartupWaitMax)
+		for time.Now().Before(waitDeadline) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			ready := false
+			if sessions, err := t.listSessions(ctx); err == nil {
+				for _, sess := range sessions.Sessions {
+					if sess.SessionID != handle {
+						continue
+					}
+					if !sess.IsAlive {
+						return fmt.Errorf("%s exited before accepting the automation prompt.", normAgent)
+					}
+					if svc.s.agentHooks != nil && svc.s.agentHooks.LookupStatus(sess) != nil {
+						ready = true
+						break
+					}
+					shellPID := derefUint32(sess.PID)
+					if (sess.FgPgid > 0 && shellPID > 0 && uint32(sess.FgPgid) != shellPID) || sess.LastTitle != "" || sess.AgentStatus != "" {
+						ready = true
+						break
+					}
+				}
+			}
+			if ready {
+				// Short settle pause so TUI input loop is mounted after initial ANSI banner.
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(250 * time.Millisecond):
+				}
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+	}
+
+	cleanPrompt := strings.TrimRight(prompt, "\r\n")
+	if err := t.host.Write(ctx, handle, cleanPrompt); err != nil {
+		return fmt.Errorf("Failed to write automation prompt to PTY stdin: %w", err)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(tuiPromptSubmitDelay):
+	}
+	if err := t.host.Write(ctx, handle, "\r"); err != nil {
+		return fmt.Errorf("Failed to submit automation prompt Enter key to PTY stdin: %w", err)
+	}
+	return nil
+}
+
+func (svc *AutomationService) observePTYRunCompletion(
+	ctx context.Context,
+	auto Automation,
+	run AutomationRun,
+	wt orcarpc.WorktreeInfo,
+	handle string,
+	paneKey string,
+	normAgent string,
+	dispatchedAtMS int64,
+) (AutomationRun, error) {
+	t := svc.s.terminal
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+
+	sawWorkingAfterDispatch := false
+	waitingAlerted := false
+
+	for {
+		select {
+		case <-ctx.Done():
+			if snap := svc.capturePTYSnapshot(context.Background(), handle); snap != nil {
+				run.OutputSnapshot = snap
+			}
+			return run, ctx.Err()
+		case <-ticker.C:
+		}
+
+		sessions, err := t.listSessions(ctx)
+		if err != nil {
+			continue
+		}
+		var foundSess *ptyhost.Session
+		for i := range sessions.Sessions {
+			if sessions.Sessions[i].SessionID == handle {
+				foundSess = &sessions.Sessions[i]
+				break
+			}
+		}
+
+		// Case A: PTY process exited!
+		if foundSess == nil || !foundSess.IsAlive {
+			if snap := svc.capturePTYSnapshot(context.Background(), handle); snap != nil {
+				run.OutputSnapshot = snap
+			}
+			if exitCode, hasExit := svc.lookupPTYExitCode(handle); hasExit && exitCode != 0 {
+				errMsg := fmt.Sprintf("Agent terminal exited with code %d.", exitCode)
+				run.Status = "dispatch_failed"
+				run.Error = &errMsg
+				return run, errors.New(errMsg)
+			}
+			run.Status = "completed"
+			run.Error = nil
+			return run, nil
+		}
+
+		// Case B: Authenticated Managed Agent Hook lifecycle!
+		if svc.s.agentHooks != nil {
+			if hooked := svc.s.agentHooks.LookupStatus(*foundSess); hooked != nil {
+				switch hooked.State {
+				case "working":
+					sawWorkingAfterDispatch = true
+					waitingAlerted = false
+				case "waiting", "blocked":
+					sawWorkingAfterDispatch = true
+					if !waitingAlerted {
+						waitingAlerted = true
+						svc.emitAutomationWaitingAlert(auto, run, wt.ID, paneKey, normAgent, hooked.ToolName)
+					}
+				case "done":
+					if sawWorkingAfterDispatch || hooked.StateStartedAtMS >= dispatchedAtMS {
+						capturedAt := time.Now().UnixMilli()
+						if strings.TrimSpace(hooked.LastAssistantMessage) != "" {
+							run.OutputSnapshot = &AutomationRunOutputSnapshot{
+								Format:     "plain_text",
+								Content:    hooked.LastAssistantMessage,
+								CapturedAt: capturedAt,
+								Truncated:  false,
+							}
+						} else if snap := svc.capturePTYSnapshot(ctx, handle); snap != nil {
+							run.OutputSnapshot = snap
+						}
+						run.Status = "completed"
+						run.Error = nil
+						return run, nil
+					}
+				case "idle":
+					if sawWorkingAfterDispatch && hooked.StateStartedAtMS > dispatchedAtMS {
+						if strings.TrimSpace(hooked.LastAssistantMessage) != "" {
+							run.OutputSnapshot = &AutomationRunOutputSnapshot{
+								Format:     "plain_text",
+								Content:    hooked.LastAssistantMessage,
+								CapturedAt: time.Now().UnixMilli(),
+								Truncated:  false,
+							}
+						} else if snap := svc.capturePTYSnapshot(ctx, handle); snap != nil {
+							run.OutputSnapshot = snap
+						}
+						run.Status = "completed"
+						run.Error = nil
+						return run, nil
+					}
+				}
+				continue
+			}
+		}
+
+		// Case C: Hookless TUI fallback (`titleTurnTracker` working -> done edge + child-process exit back to shell)
+		rec, hasRec := t.record(*foundSess)
+		if hasRec {
+			det := resolveLiveTerminalAgentForServer(svc.s, *foundSess, rec)
+			if det != nil {
+				switch det.State {
+				case "working":
+					sawWorkingAfterDispatch = true
+					waitingAlerted = false
+				case "waiting", "blocked":
+					sawWorkingAfterDispatch = true
+					if !waitingAlerted {
+						waitingAlerted = true
+						svc.emitAutomationWaitingAlert(auto, run, wt.ID, paneKey, normAgent, det.ToolName)
+					}
+				case "done":
+					if sawWorkingAfterDispatch {
+						if snap := svc.capturePTYSnapshot(ctx, handle); snap != nil {
+							run.OutputSnapshot = snap
+						}
+						run.Status = "completed"
+						run.Error = nil
+						return run, nil
+					}
+				}
+			} else if sawWorkingAfterDispatch {
+				// Foreground agent exited back to interactive shell prompt!
+				if snap := svc.capturePTYSnapshot(ctx, handle); snap != nil {
+					run.OutputSnapshot = snap
+				}
+				run.Status = "completed"
+				run.Error = nil
+				return run, nil
+			}
+		}
+	}
+}
+
+func (svc *AutomationService) capturePTYSnapshot(ctx context.Context, handle string) *AutomationRunOutputSnapshot {
+	if handle == "" || svc.s == nil || svc.s.terminal == nil || svc.s.terminal.host == nil {
+		return nil
+	}
+	sCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	raw, err := svc.s.terminal.host.Snapshot(sCtx, handle, 500)
+	var combined string
+	if err == nil && len(raw) > 0 {
+		var snap struct {
+			ScrollbackANSI string `json:"scrollbackAnsi"`
+			SnapshotANSI   string `json:"snapshotAnsi"`
+		}
+		if json.Unmarshal(raw, &snap) == nil {
+			combined = snap.ScrollbackANSI + snap.SnapshotANSI
+		}
+	}
+	if combined == "" && svc.s.root != "" {
+		if hist, hErr := os.ReadFile(filepath.Join(svc.s.root, "terminal-history", handle+".txt")); hErr == nil {
+			combined = string(hist)
+		}
+	}
+	if strings.TrimSpace(combined) == "" {
+		return nil
+	}
+	plain := ansiEscapePattern.ReplaceAllString(combined, "")
+	plain = strings.ReplaceAll(plain, "\r\n", "\n")
+	plain = strings.ReplaceAll(plain, "\r", "\n")
+	plain = strings.TrimSpace(plain)
+	if plain == "" {
+		return nil
+	}
+	return &AutomationRunOutputSnapshot{
+		Format:     "plain_text",
+		Content:    plain,
+		CapturedAt: time.Now().UnixMilli(),
+		Truncated:  false,
+	}
+}
+
+// RecordPTYExitFromFrame records a PTY session's observed exit code from `ptyhost` stream exit frames.
+func (svc *AutomationService) RecordPTYExitFromFrame(sessionID string, payload json.RawMessage) {
+	if svc == nil || sessionID == "" || len(payload) == 0 {
+		return
+	}
+	var p struct {
+		ExitCode *int `json:"exitCode"`
+	}
+	if json.Unmarshal(payload, &p) != nil || p.ExitCode == nil {
+		return
+	}
+	svc.RecordPTYExitCode(sessionID, *p.ExitCode)
+}
+
+func (svc *AutomationService) RecordPTYExitCode(sessionID string, code int) {
+	if svc == nil || sessionID == "" {
+		return
+	}
+	svc.schedMu.Lock()
+	defer svc.schedMu.Unlock()
+	if svc.ptyExitCodes == nil || len(svc.ptyExitCodes) >= 256 {
+		svc.ptyExitCodes = make(map[string]int, 32)
+	}
+	svc.ptyExitCodes[sessionID] = code
+}
+
+func (svc *AutomationService) lookupPTYExitCode(sessionID string) (int, bool) {
+	if svc == nil || sessionID == "" {
+		return 0, false
+	}
+	svc.schedMu.Lock()
+	defer svc.schedMu.Unlock()
+	if svc.ptyExitCodes == nil {
+		return 0, false
+	}
+	c, ok := svc.ptyExitCodes[sessionID]
+	return c, ok
+}

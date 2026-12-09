@@ -1323,7 +1323,10 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		if len(req.Params) > 0 {
 			_ = json.Unmarshal(req.Params, &p)
 		}
-		// Close persistent SQLite handles before rollback modifies files under s.root.
+		// Quiesce background automations and close persistent SQLite handles before rollback modifies files under s.root.
+		if s.automations != nil {
+			s.automations.Quiesce()
+		}
 		_ = s.catalog.Close()
 		if err := profile.RollbackSourceCutoverWithMode(ctx, s.root, p.SourceRoot, true); err != nil {
 			if profile.HasCommittedMigration(s.root) {
@@ -1331,6 +1334,9 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 					s.catalog.state.mu.Lock()
 					s.catalog.state.store = reopened
 					s.catalog.state.mu.Unlock()
+					if s.automations != nil && s.runCtx != nil {
+						s.automations.Start(s.runCtx)
+					}
 				}
 			}
 			return nil, rpcError("rollback_failed", err.Error())

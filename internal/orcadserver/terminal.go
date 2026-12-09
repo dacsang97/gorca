@@ -98,6 +98,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 		Condition      string `json:"condition"`
 		For            string `json:"for"`
 		TimeoutMS      int    `json:"timeoutMs"`
+		Limit          int    `json:"limit"`
 		InputSequence  *struct {
 			SessionID string `json:"sessionId"`
 			Seq       uint64 `json:"seq"`
@@ -157,7 +158,19 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 		if t.server != nil && t.server.agentHooks != nil {
 			t.server.agentHooks.PruneDeadHandles(aliveIDs)
 		}
-		return map[string]any{"terminals": items, "total": len(items)}, nil
+		total := len(items)
+		truncated := false
+		if p.Limit > 0 && p.Limit < total {
+			items = items[:p.Limit]
+			truncated = true
+		}
+		return map[string]any{
+			"terminals":  items,
+			"total":      total,
+			"totalCount": total,
+			"truncated":  truncated,
+			"hostScope":  defaultLocalHostScope(),
+		}, nil
 	}
 	for _, session := range sessions.Sessions {
 		if !session.IsAlive || session.SessionID != p.Terminal {
@@ -612,6 +625,19 @@ func (t *terminals) record(session ptyhost.Session) (orcarpc.TerminalInfo, bool)
 	}
 	if strings.TrimSpace(session.LastTitle) != "" {
 		record.Title = strings.TrimSpace(session.LastTitle)
+	}
+	if record.TabID == "" {
+		record.TabID = record.Handle
+	}
+	if record.LeafID == "" {
+		record.LeafID = firstNonempty(record.TabID, record.Handle)
+	}
+	if record.PaneKey == "" {
+		if session.PaneKey != "" {
+			record.PaneKey = session.PaneKey
+		} else {
+			record.PaneKey = record.TabID + ":" + record.LeafID
+		}
 	}
 	record.Connected = true
 	// The record needs only identity, which doesn't depend on the screen. Status

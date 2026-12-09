@@ -17,6 +17,7 @@ type TerminalInfo struct {
 	StartedAtMS      int64   `json:"startedAtMs,omitempty"`
 	TabID            string  `json:"tabId,omitempty"`
 	LeafID           string  `json:"leafId,omitempty"`
+	PaneKey          string  `json:"paneKey,omitempty"`
 	WorktreeID       string  `json:"worktreeId,omitempty"`
 	Title            string  `json:"title,omitempty"`
 	CustomTitle      string  `json:"customTitle,omitempty"`

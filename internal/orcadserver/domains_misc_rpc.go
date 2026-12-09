@@ -76,11 +76,13 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "layout", "sidebarInputs":
 		return s.dispatchLayoutAndSidebar(req)
 	case "automation":
-		return s.dispatchAutomationDomain(ctx, req)
+		return s.ensureAutomations().DispatchRPC(ctx, principal, req)
 	case "runtime":
 		switch req.Method {
-		case "runtime.automaticWork.status", "runtime.automaticWork.resume":
-			return map[string]any{"ok": true, "paused": false, "activeRuns": 0}, nil, true
+		case "runtime.automaticWork.status":
+			return s.ensureAutomations().AutomaticWorkStatus(false), nil, true
+		case "runtime.automaticWork.resume":
+			return s.ensureAutomations().AutomaticWorkStatus(true), nil, true
 		case "runtime.clientEvents.claimLegacyJournalRetirement":
 			return map[string]any{"claimed": false, "ok": true}, nil, true
 		}
@@ -1527,7 +1529,37 @@ func (s *runtimeServer) dispatchRepoRemaining(ctx context.Context, principal *pa
 	case "repo.checkCloneTarget":
 		return map[string]any{"ok": true, "exists": false}, nil, true
 	case "repo.hooks", "repo.hooksCheck":
-		return map[string]any{"hooks": map[string]any{}, "trusted": true}, nil, true
+		var p struct {
+			Repo         string `json:"repo"`
+			CreateSource *struct {
+				Kind       string `json:"kind"`
+				BaseBranch string `json:"baseBranch"`
+			} `json:"createSource"`
+		}
+		if len(req.Params) > 0 && json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid repo.hooks parameters"), true
+		}
+		if strings.TrimSpace(p.Repo) == "" {
+			return map[string]any{"hasHooksFile": false, "hooks": nil, "setupRunPolicy": "ask", "source": nil, "trusted": false}, nil, true
+		}
+		repo, ok := s.catalog.findLocalRepo(p.Repo)
+		if !ok {
+			return nil, rpcError("repo_not_found", "Repository not found"), true
+		}
+		baseBranch := ""
+		if p.CreateSource != nil {
+			baseBranch = strings.TrimSpace(p.CreateSource.BaseBranch)
+		}
+		if req.Method == "repo.hooksCheck" {
+			hooks, _, _, _ := ReadOrcaHooksForRepoOrRef(ctx, repo, baseBranch)
+			return map[string]any{
+				"status":        "ok",
+				"hasHooks":      hooks != nil,
+				"hooks":         hooks,
+				"mayNeedUpdate": false,
+			}, nil, true
+		}
+		return buildRepoHooksPayload(ctx, repo, baseBranch), nil, true
 	case "repo.issueCommandRead":
 		return map[string]any{"command": ""}, nil, true
 	case "repo.issueCommandWrite", "repo.reorder", "repo.saveSparsePreset", "repo.removeSparsePreset":
@@ -2009,191 +2041,6 @@ func (s *runtimeServer) dispatchLayoutAndSidebar(req localrpc.Request) (any, *or
 	return nil, nil, false
 }
 
-// ---------- Automation Domain ----------
-
-type persistedAutomationItem struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Schedule  string `json:"schedule,omitempty"`
-	Prompt    string `json:"prompt,omitempty"`
-	Worktree  string `json:"worktree,omitempty"`
-	Enabled   bool   `json:"enabled"`
-	CreatedAt int64  `json:"createdAt"`
-	UpdatedAt int64  `json:"updatedAt"`
-}
-
-type persistedAutomationRun struct {
-	ID           string `json:"id"`
-	AutomationID string `json:"automationId"`
-	Status       string `json:"status"`
-	StartedAt    int64  `json:"startedAt"`
-	FinishedAt   int64  `json:"finishedAt,omitempty"`
-}
-
-type persistedAutomationsDomain struct {
-	Items []persistedAutomationItem `json:"items"`
-	Runs  []persistedAutomationRun  `json:"runs"`
-}
-
-func (s *runtimeServer) dispatchAutomationDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
-	var dom persistedAutomationsDomain
-	store := s.catalog.currentStore()
-	if store != nil {
-		if raw, err := store.ReadRawDomain(ctx, "automations"); err == nil && len(raw) > 0 {
-			_ = json.Unmarshal(raw, &dom)
-		}
-	}
-	if dom.Items == nil {
-		dom.Items = []persistedAutomationItem{}
-	}
-	if dom.Runs == nil {
-		dom.Runs = []persistedAutomationRun{}
-	}
-	save := func() *orcarpc.RPCError {
-		if store == nil {
-			return rpcError("migration_required", "Profile store is read-only until migration completes")
-		}
-		b, _ := json.Marshal(dom)
-		_, err := store.MutateDomains(ctx, []string{"automations"}, func(_ map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-			return map[string]json.RawMessage{"automations": b}, nil
-		})
-		if err != nil {
-			return rpcError("runtime_error", err.Error())
-		}
-		return nil
-	}
-	now := time.Now().UnixMilli()
-
-	switch req.Method {
-	case "automation.list":
-		return map[string]any{"automations": dom.Items}, nil, true
-	case "automation.show":
-		var p struct {
-			ID         string `json:"id"`
-			Automation string `json:"automation"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		tid := firstNonempty(p.ID, p.Automation)
-		for _, it := range dom.Items {
-			if it.ID == tid {
-				return map[string]any{"automation": it}, nil, true
-			}
-		}
-		return nil, rpcError("not_found", "Automation not found"), true
-	case "automation.create":
-		var p struct {
-			Name     string `json:"name"`
-			Schedule string `json:"schedule"`
-			Prompt   string `json:"prompt"`
-			Worktree string `json:"worktree"`
-			Enabled  *bool  `json:"enabled"`
-		}
-		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.Name) == "" {
-			return nil, rpcError("invalid_argument", "automation name is required"), true
-		}
-		uid, _ := orcad.NewUUIDv4()
-		enabled := true
-		if p.Enabled != nil {
-			enabled = *p.Enabled
-		}
-		item := persistedAutomationItem{
-			ID:        "auto_" + strings.ReplaceAll(uid, "-", "")[:12],
-			Name:      strings.TrimSpace(p.Name),
-			Schedule:  p.Schedule,
-			Prompt:    p.Prompt,
-			Worktree:  p.Worktree,
-			Enabled:   enabled,
-			CreatedAt: now,
-			UpdatedAt: now,
-		}
-		dom.Items = append(dom.Items, item)
-		if rpcErr := save(); rpcErr != nil {
-			return nil, rpcErr, true
-		}
-		return map[string]any{"automation": item}, nil, true
-	case "automation.update":
-		var p struct {
-			ID         string  `json:"id"`
-			Automation string  `json:"automation"`
-			Name       *string `json:"name"`
-			Schedule   *string `json:"schedule"`
-			Prompt     *string `json:"prompt"`
-			Enabled    *bool   `json:"enabled"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		tid := firstNonempty(p.ID, p.Automation)
-		for i := range dom.Items {
-			if dom.Items[i].ID == tid {
-				if p.Name != nil {
-					dom.Items[i].Name = *p.Name
-				}
-				if p.Schedule != nil {
-					dom.Items[i].Schedule = *p.Schedule
-				}
-				if p.Prompt != nil {
-					dom.Items[i].Prompt = *p.Prompt
-				}
-				if p.Enabled != nil {
-					dom.Items[i].Enabled = *p.Enabled
-				}
-				dom.Items[i].UpdatedAt = now
-				if rpcErr := save(); rpcErr != nil {
-					return nil, rpcErr, true
-				}
-				return map[string]any{"automation": dom.Items[i], "ok": true}, nil, true
-			}
-		}
-		return nil, rpcError("not_found", "Automation not found"), true
-	case "automation.delete":
-		var p struct {
-			ID         string `json:"id"`
-			Automation string `json:"automation"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		tid := firstNonempty(p.ID, p.Automation)
-		next := make([]persistedAutomationItem, 0, len(dom.Items))
-		removed := false
-		for _, it := range dom.Items {
-			if it.ID == tid {
-				removed = true
-				continue
-			}
-			next = append(next, it)
-		}
-		if !removed {
-			return nil, rpcError("not_found", "Automation not found"), true
-		}
-		dom.Items = next
-		if rpcErr := save(); rpcErr != nil {
-			return nil, rpcErr, true
-		}
-		return map[string]any{"ok": true, "deleted": true}, nil, true
-	case "automation.runNow":
-		var p struct {
-			ID         string `json:"id"`
-			Automation string `json:"automation"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		tid := firstNonempty(p.ID, p.Automation)
-		uid, _ := orcad.NewUUIDv4()
-		run := persistedAutomationRun{
-			ID:           "arun_" + strings.ReplaceAll(uid, "-", "")[:12],
-			AutomationID: tid,
-			Status:       "completed",
-			StartedAt:    now,
-			FinishedAt:   now,
-		}
-		dom.Runs = append(dom.Runs, run)
-		_ = save()
-		return map[string]any{"run": run, "ok": true}, nil, true
-	case "automation.runs":
-		return map[string]any{"runs": dom.Runs}, nil, true
-	case "automation.cancelRun":
-		return map[string]any{"ok": true, "canceled": true}, nil, true
-	}
-	return nil, nil, false
-}
-
 // ---------- Preflight, Host, Doctor & Orcad Internal ----------
 
 func (s *runtimeServer) dispatchPreflightDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
@@ -2343,9 +2190,18 @@ func (s *runtimeServer) dispatchEnvironmentDoctor(ctx context.Context) map[strin
 func (s *runtimeServer) dispatchOrcadInternal(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
 	case "orcad.terminalCensus":
+		var p struct {
+			ReleaseFinishedAutomationTerminals bool `json:"releaseFinishedAutomationTerminals"`
+		}
+		if len(req.Params) > 0 {
+			_ = json.Unmarshal(req.Params, &p)
+		}
+		if p.ReleaseFinishedAutomationTerminals && s.automations != nil {
+			s.automations.DrainAllFinishedTerminals(ctx)
+		}
 		var list []ptyhost.Session
-		if s.terminal != nil && s.terminal.host != nil {
-			if res, err := s.terminal.host.ListSessions(ctx); err == nil {
+		if s.terminal != nil && s.terminal.hasLiveHost() {
+			if res, err := s.terminal.listSessions(ctx); err == nil {
 				list = res.Sessions
 			}
 		}

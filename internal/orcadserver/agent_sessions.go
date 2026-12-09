@@ -368,35 +368,50 @@ type queuedUserMessage struct {
 	session   *persistedAgentSession
 }
 
+type agentTurnCompletionReceipt struct {
+	TurnID     string              `json:"turnId"`
+	Status     string              `json:"status"` // "completed" | "failed" | "cancelled"
+	Error      string              `json:"error,omitempty"`
+	ExitCode   int                 `json:"exitCode,omitempty"`
+	ReplyText  string              `json:"replyText,omitempty"`
+	Usage      *AutomationRunUsage `json:"usage,omitempty"`
+	FinishedAt int64               `json:"finishedAt"`
+}
+
 type persistedAgentSession struct {
-	SessionID         string                         `json:"sessionId"`
-	WorktreeID        string                         `json:"worktreeId"`
-	WorktreePath      string                         `json:"worktreePath"`
-	Agent             string                         `json:"agent"`
-	Title             string                         `json:"title"`
-	Status            string                         `json:"status"` // "idle" | "running" | "error"
-	Fence             int                            `json:"fence"`
-	Epoch             string                         `json:"epoch"`
-	Sequence          int                            `json:"sequence"`
-	Options           map[string]string              `json:"options,omitempty"`
-	ProviderSessionID string                         `json:"providerSessionId,omitempty"`
-	CodexThreadID     string                         `json:"codexThreadId,omitempty"`
-	ToolToken         string                         `json:"toolToken,omitempty"`
-	ActiveTurnID      string                         `json:"activeTurnId,omitempty"`
-	CodexTurnID       string                         `json:"codexTurnId,omitempty"`
-	CodexStartTracked bool                           `json:"codexStartTracked,omitempty"`
-	LastClaudeResult  string                         `json:"lastClaudeResult,omitempty"`
-	ActiveAssistantID string                         `json:"activeAssistantId,omitempty"`
-	AppliedRelayLines int                            `json:"appliedRelayLines"`
-	AppliedRelayBytes int64                          `json:"appliedRelayBytes,omitempty"`
-	Items             []*agentRenderItem             `json:"items,omitempty"`
-	DetailByItemID    map[string]string              `json:"detailByItemId,omitempty"`
-	PendingPrompts    map[string]*pendingPromptState `json:"pendingPrompts,omitempty"`
-	QueuedMessages    []queuedUserMessage            `json:"queuedMessages,omitempty"`
-	Receipts          map[string]operationReceipt    `json:"receipts,omitempty"`
-	CreatedAt         int64                          `json:"createdAt"`
-	UpdatedAt         int64                          `json:"updatedAt"`
-	AwaitingTurnEnd   bool                           `json:"awaitingTurnEnd,omitempty"`
+	SessionID         string                                `json:"sessionId"`
+	WorktreeID        string                                `json:"worktreeId"`
+	WorktreePath      string                                `json:"worktreePath"`
+	Agent             string                                `json:"agent"`
+	Title             string                                `json:"title"`
+	Status            string                                `json:"status"` // "idle" | "running" | "error"
+	Fence             int                                   `json:"fence"`
+	Epoch             string                                `json:"epoch"`
+	Sequence          int                                   `json:"sequence"`
+	Options           map[string]string                     `json:"options,omitempty"`
+	AddDirs           []string                              `json:"addDirs,omitempty"`
+	ProviderSessionID string                                `json:"providerSessionId,omitempty"`
+	CodexThreadID     string                                `json:"codexThreadId,omitempty"`
+	ToolToken         string                                `json:"toolToken,omitempty"`
+	ActiveTurnID      string                                `json:"activeTurnId,omitempty"`
+	CodexTurnID       string                                `json:"codexTurnId,omitempty"`
+	CodexStartTracked bool                                  `json:"codexStartTracked,omitempty"`
+	LastClaudeResult  string                                `json:"lastClaudeResult,omitempty"`
+	ActiveAssistantID string                                `json:"activeAssistantId,omitempty"`
+	LastTurnError     string                                `json:"lastTurnError,omitempty"`
+	LastTurnExitCode  int                                   `json:"lastTurnExitCode,omitempty"`
+	LastTurnUsage     *AutomationRunUsage                   `json:"lastTurnUsage,omitempty"`
+	TurnReceipts      map[string]agentTurnCompletionReceipt `json:"turnReceipts,omitempty"`
+	AppliedRelayLines int                                   `json:"appliedRelayLines"`
+	AppliedRelayBytes int64                                 `json:"appliedRelayBytes,omitempty"`
+	Items             []*agentRenderItem                    `json:"items,omitempty"`
+	DetailByItemID    map[string]string                     `json:"detailByItemId,omitempty"`
+	PendingPrompts    map[string]*pendingPromptState        `json:"pendingPrompts,omitempty"`
+	QueuedMessages    []queuedUserMessage                   `json:"queuedMessages,omitempty"`
+	Receipts          map[string]operationReceipt           `json:"receipts,omitempty"`
+	CreatedAt         int64                                 `json:"createdAt"`
+	UpdatedAt         int64                                 `json:"updatedAt"`
+	AwaitingTurnEnd   bool                                  `json:"awaitingTurnEnd,omitempty"`
 
 	queuedDispatches int // Protected by agentSessionManager.mu; includes queue handoffs waiting for the turn lock.
 }
@@ -596,6 +611,9 @@ func (m *agentSessionManager) loadPersistedSessions() {
 			}
 			if rec.PendingPrompts == nil {
 				rec.PendingPrompts = make(map[string]*pendingPromptState)
+			}
+			if rec.TurnReceipts == nil {
+				rec.TurnReceipts = make(map[string]agentTurnCompletionReceipt)
 			}
 			if rec.Receipts == nil {
 				rec.Receipts = make(map[string]operationReceipt)
@@ -1687,9 +1705,20 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		threadID := rec.CodexThreadID
 		codexTurnID := rec.CodexTurnID
 		rec.Status = "idle"
+		rec.AwaitingTurnEnd = false
 		rec.QueuedMessages = nil
+		markUnresolvedPromptsCancelledLocked(rec)
 		for _, it := range rec.Items {
 			it.Streaming = false
+		}
+		if turnID != "" {
+			recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
+				TurnID:     turnID,
+				Status:     "cancelled",
+				Error:      "Cancelled",
+				ReplyText:  latestAssistantTurnTextLocked(rec, turnID),
+				FinishedAt: now,
+			})
 		}
 		rec.Sequence++
 		rec.UpdatedAt = now
@@ -2156,6 +2185,9 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	rec.CodexStartTracked = rec.Agent == "codex"
 	rec.CodexTurnID = ""
 	rec.ActiveAssistantID = asstID
+	rec.LastTurnError = ""
+	rec.LastTurnExitCode = 0
+	rec.LastTurnUsage = nil
 	rec.Status = "running"
 	rec.AwaitingTurnEnd = true
 	rec.Sequence++
@@ -2164,7 +2196,9 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	cwd := rec.WorktreePath
 	wtID := rec.WorktreeID
 	modelOpt := rec.Options["model"]
+	effortOpt := rec.Options["effort"]
 	permOpt := rec.Options["permissionMode"]
+	addDirs := slices.Clone(rec.AddDirs)
 	provSessID := rec.ProviderSessionID
 	fence := rec.Fence
 	m.saveSessionLocked(rec)
@@ -2174,17 +2208,24 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": asstItem})
 	m.broadcastStatusUpdate(sessionID)
 
-	if err := m.spawnAndSendTurnViaRelay(ctx, sessionID, agent, binPath, cwd, wtID, modelOpt, permOpt, provSessID, msgID, text, paths); err != nil {
+	if err := m.spawnAndSendTurnViaRelay(ctx, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt, addDirs, provSessID, msgID, text, paths); err != nil {
 		m.mu.Lock()
 		if r := m.sessions[sessionID]; r != nil {
 			r.Status = "error"
 			r.AwaitingTurnEnd = false
+			r.LastTurnError = "Provider launch error: " + err.Error()
 			for _, it := range r.Items {
 				if it.ID == asstID {
 					it.Streaming = false
 					it.Text = "Provider launch error: " + err.Error()
 				}
 			}
+			recordTurnReceiptLocked(r, agentTurnCompletionReceipt{
+				TurnID:     turnID,
+				Status:     "failed",
+				Error:      r.LastTurnError,
+				FinishedAt: time.Now().UnixMilli(),
+			})
 			m.saveSessionLocked(r)
 		}
 		m.mu.Unlock()
@@ -2203,7 +2244,9 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 
 func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 	ctx context.Context,
-	sessionID, agent, binPath, cwd, wtID, modelOpt, permOpt, provSessID, msgID, text string,
+	sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt string,
+	addDirs []string,
+	provSessID, msgID, text string,
 	paths []string,
 ) error {
 	if !isValidSafeIdentifier(sessionID) {
@@ -2264,16 +2307,37 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 		if modelOpt != "" {
 			args = append(args, "--model", modelOpt)
 		}
-		if permOpt == "yolo" || permOpt == "bypassPermissions" {
+		if effortOpt != "" {
+			args = append(args, "--effort", effortOpt)
+		}
+		if permOpt == "yolo" || permOpt == "bypassPermissions" || permOpt == "full-access" {
 			args = append(args, "--dangerously-skip-permissions")
 		} else if permOpt != "" && permOpt != "default" {
 			args = append(args, "--permission-mode", permOpt)
+		}
+		for _, ad := range addDirs {
+			if strings.TrimSpace(ad) != "" {
+				args = append(args, "--add-dir", strings.TrimSpace(ad))
+			}
 		}
 		if provSessID != "" {
 			args = append(args, "--resume", provSessID)
 		}
 	} else {
-		args = []string{"app-server"}
+		args = []string{}
+		if modelOpt != "" {
+			args = append(args, "-m", modelOpt)
+		}
+		if effortOpt != "" {
+			args = append(args, "-c", "model_reasoning_effort="+effortOpt)
+		}
+		switch permOpt {
+		case "yolo", "bypassPermissions", "full-access":
+			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
+		case "auto":
+			args = append(args, "--full-auto")
+		}
+		args = append(args, "app-server")
 	}
 
 	instID := ""
@@ -2620,11 +2684,54 @@ func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
 	var fence int
 	changed := false
 
+	var exitRec relayExitRecord
+	hasExitFile := false
+	relayDir := filepath.Join(m.relayRoot, sessionID)
+	if filepath.Dir(relayDir) == m.relayRoot {
+		if rawExit, err := os.ReadFile(filepath.Join(relayDir, "exit.json")); err == nil {
+			if json.Unmarshal(rawExit, &exitRec) == nil {
+				hasExitFile = true
+			}
+		}
+	}
+
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
 	if rec != nil {
+		wasAwaiting := rec.AwaitingTurnEnd
 		if rec.AwaitingTurnEnd {
 			rec.AwaitingTurnEnd = false
+			changed = true
+		}
+		if markUnresolvedPromptsCancelledLocked(rec) {
+			changed = true
+		}
+		if hasExitFile && exitRec.ExitCode != 0 {
+			rec.LastTurnExitCode = exitRec.ExitCode
+			if rec.LastTurnError == "" {
+				rec.LastTurnError = fmt.Sprintf("Agent relay exited unexpectedly (code %d)", exitRec.ExitCode)
+			}
+			changed = true
+		} else if wasAwaiting && rec.LastTurnError == "" {
+			code := exitRec.ExitCode
+			rec.LastTurnExitCode = code
+			rec.LastTurnError = fmt.Sprintf("Agent relay exited unexpectedly before turn completion (code %d)", code)
+			changed = true
+		}
+		if wasAwaiting && rec.ActiveTurnID != "" {
+			st := "completed"
+			if rec.LastTurnError != "" {
+				st = "failed"
+			}
+			recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
+				TurnID:     rec.ActiveTurnID,
+				Status:     st,
+				Error:      rec.LastTurnError,
+				ExitCode:   rec.LastTurnExitCode,
+				ReplyText:  latestAssistantTurnTextLocked(rec, rec.ActiveTurnID),
+				Usage:      rec.LastTurnUsage,
+				FinishedAt: time.Now().UnixMilli(),
+			})
 			changed = true
 		}
 		if rec.Status == "running" {
@@ -2663,6 +2770,66 @@ func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
 	}
 }
 
+func markUnresolvedPromptsCancelledLocked(rec *persistedAgentSession) bool {
+	if rec == nil || len(rec.PendingPrompts) == 0 {
+		return false
+	}
+	changed := false
+	for _, pp := range rec.PendingPrompts {
+		if pp != nil && !pp.Resolved {
+			pp.Resolved = true
+			changed = true
+			for _, it := range rec.Items {
+				if it != nil && it.ID == pp.ItemID && it.Resolution == "" {
+					it.Resolution = "cancelled"
+				}
+			}
+		}
+	}
+	return changed
+}
+
+func latestAssistantTurnTextLocked(rec *persistedAgentSession, turnID string) string {
+	if rec == nil {
+		return ""
+	}
+	for i := len(rec.Items) - 1; i >= 0; i-- {
+		it := rec.Items[i]
+		if it != nil && it.Kind == "assistant" && (turnID == "" || it.TurnID == turnID) {
+			return it.Text
+		}
+	}
+	return ""
+}
+
+func recordTurnReceiptLocked(rec *persistedAgentSession, receipt agentTurnCompletionReceipt) {
+	if rec == nil || receipt.TurnID == "" {
+		return
+	}
+	if rec.TurnReceipts == nil {
+		rec.TurnReceipts = make(map[string]agentTurnCompletionReceipt)
+	}
+	// Preserve an earlier explicit cancellation receipt against late exit overwrites.
+	if existing, ok := rec.TurnReceipts[receipt.TurnID]; ok && existing.Status == "cancelled" {
+		return
+	}
+	if len(rec.TurnReceipts) >= 64 {
+		// Evict oldest receipt to keep session JSON bounded.
+		var oldestKey string
+		var oldestAt int64
+		for k, v := range rec.TurnReceipts {
+			if oldestKey == "" || v.FinishedAt < oldestAt {
+				oldestKey = k
+				oldestAt = v.FinishedAt
+			}
+		}
+		if oldestKey != "" {
+			delete(rec.TurnReceipts, oldestKey)
+		}
+	}
+	rec.TurnReceipts[receipt.TurnID] = receipt
+}
+
 func (m *agentSessionManager) emitStructuredAgentNotification(worktreeID, sessionID, state string) {
 	if worktreeID == "" {
 		return
@@ -2696,16 +2863,23 @@ func (m *agentSessionManager) structuredAlertRequest(worktreeID, sessionID, stat
 
 func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte, live bool) {
 	var base struct {
-		Type      string          `json:"type"`
-		Subtype   string          `json:"subtype"`
-		SessionID string          `json:"session_id"`
-		RequestID string          `json:"request_id"`
-		Result    string          `json:"result"`
-		UUID      string          `json:"uuid"`
-		IsError   bool            `json:"is_error"`
-		Event     json.RawMessage `json:"event"`
-		Message   json.RawMessage `json:"message"`
-		Request   json.RawMessage `json:"request"`
+		Type         string          `json:"type"`
+		Subtype      string          `json:"subtype"`
+		SessionID    string          `json:"session_id"`
+		RequestID    string          `json:"request_id"`
+		Result       string          `json:"result"`
+		UUID         string          `json:"uuid"`
+		IsError      bool            `json:"is_error"`
+		TotalCostUSD *float64        `json:"total_cost_usd"`
+		Usage        *struct {
+			InputTokens              *int64 `json:"input_tokens"`
+			OutputTokens             *int64 `json:"output_tokens"`
+			CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
+		} `json:"usage"`
+		Event   json.RawMessage `json:"event"`
+		Message json.RawMessage `json:"message"`
+		Request json.RawMessage `json:"request"`
 	}
 	if json.Unmarshal(line, &base) != nil || base.Type == "" {
 		return
@@ -3004,6 +3178,78 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 				it.Streaming = false
 			}
 		}
+		markUnresolvedPromptsCancelledLocked(rec)
+		nowMS := time.Now().UnixMilli()
+		if base.Usage != nil || base.TotalCostUSD != nil {
+			prov := "claude"
+			var modelPtr *string
+			if mOpt := strings.TrimSpace(rec.Options["model"]); mOpt != "" {
+				modelPtr = &mOpt
+			}
+			var provSessPtr *string
+			if rec.ProviderSessionID != "" {
+				ps := rec.ProviderSessionID
+				provSessPtr = &ps
+			}
+			attr := "provider_session_time_window"
+			var costSrc *string
+			if base.TotalCostUSD != nil {
+				cs := "api_equivalent"
+				costSrc = &cs
+			}
+			var inTok, outTok, cacheRead, cacheWrite, totalTok *int64
+			var sum int64
+			hasTok := false
+			if base.Usage != nil {
+				inTok = base.Usage.InputTokens
+				outTok = base.Usage.OutputTokens
+				cacheRead = base.Usage.CacheReadInputTokens
+				cacheWrite = base.Usage.CacheCreationInputTokens
+				for _, p := range []*int64{inTok, outTok, cacheRead, cacheWrite} {
+					if p != nil {
+						sum += *p
+						hasTok = true
+					}
+				}
+			}
+			if hasTok {
+				totalTok = &sum
+			}
+			rec.LastTurnUsage = &AutomationRunUsage{
+				Status:              "known",
+				Provider:            &prov,
+				Model:               modelPtr,
+				InputTokens:         inTok,
+				OutputTokens:        outTok,
+				CacheReadTokens:     cacheRead,
+				CacheWriteTokens:    cacheWrite,
+				TotalTokens:         totalTok,
+				EstimatedCostUSD:    base.TotalCostUSD,
+				EstimatedCostSource: costSrc,
+				ProviderSessionID:   provSessPtr,
+				Attribution:         &attr,
+				CollectedAt:         nowMS,
+			}
+		}
+		if base.IsError || (base.Subtype != "" && base.Subtype != "success") {
+			rec.LastTurnError = firstNonempty(strings.TrimSpace(base.Result), fmt.Sprintf("Claude turn failed (%s)", firstNonempty(base.Subtype, "error")))
+		}
+		replyTxt := ""
+		if finalItem != nil {
+			replyTxt = finalItem.Text
+		}
+		receiptStatus := "completed"
+		if rec.LastTurnError != "" {
+			receiptStatus = "failed"
+		}
+		recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
+			TurnID:     rec.ActiveTurnID,
+			Status:     receiptStatus,
+			Error:      rec.LastTurnError,
+			ReplyText:  replyTxt,
+			Usage:      rec.LastTurnUsage,
+			FinishedAt: nowMS,
+		})
 		rec.Status = "idle"
 		rec.AwaitingTurnEnd = false
 		if len(rec.QueuedMessages) > 0 {
@@ -3090,12 +3336,20 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte,
 					rec.Status = "error"
 				}
 				rec.AwaitingTurnEnd = false
+				rec.LastTurnError = "Codex rejected turn/start: " + strings.TrimSpace(string(msg.Error))
+				markUnresolvedPromptsCancelledLocked(rec)
 				for _, it := range rec.Items {
 					if it.ID == rec.ActiveAssistantID {
 						it.Streaming = false
 						break
 					}
 				}
+				recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
+					TurnID:     rec.ActiveTurnID,
+					Status:     "failed",
+					Error:      rec.LastTurnError,
+					FinishedAt: time.Now().UnixMilli(),
+				})
 				rec.Sequence++
 				rec.UpdatedAt = time.Now().UnixMilli()
 				m.saveSessionLocked(rec)
@@ -3223,13 +3477,72 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte,
 			})
 		}
 
+	case "thread/tokenUsage/updated":
+		var p struct {
+			ThreadID   string `json:"threadId"`
+			TokenUsage struct {
+				Last *struct {
+					InputTokens           *int64 `json:"inputTokens"`
+					CachedInputTokens     *int64 `json:"cachedInputTokens"`
+					OutputTokens          *int64 `json:"outputTokens"`
+					ReasoningOutputTokens *int64 `json:"reasoningOutputTokens"`
+					TotalTokens           *int64 `json:"totalTokens"`
+				} `json:"last"`
+				Total *struct {
+					InputTokens           *int64 `json:"inputTokens"`
+					CachedInputTokens     *int64 `json:"cachedInputTokens"`
+					OutputTokens          *int64 `json:"outputTokens"`
+					ReasoningOutputTokens *int64 `json:"reasoningOutputTokens"`
+					TotalTokens           *int64 `json:"totalTokens"`
+				} `json:"total"`
+			} `json:"tokenUsage"`
+		}
+		if json.Unmarshal(msg.Params, &p) == nil {
+			src := p.TokenUsage.Last
+			if src == nil {
+				src = p.TokenUsage.Total
+			}
+			if src != nil {
+				m.mu.Lock()
+				if rec := m.sessions[sessionID]; rec != nil && (p.ThreadID == "" || p.ThreadID == rec.CodexThreadID) {
+					prov := "codex"
+					var modelPtr *string
+					if mOpt := strings.TrimSpace(rec.Options["model"]); mOpt != "" {
+						modelPtr = &mOpt
+					}
+					var psPtr *string
+					if rec.CodexThreadID != "" {
+						ps := rec.CodexThreadID
+						psPtr = &ps
+					}
+					attr := "provider_session_time_window"
+					rec.LastTurnUsage = &AutomationRunUsage{
+						Status:                "known",
+						Provider:              &prov,
+						Model:                 modelPtr,
+						InputTokens:           src.InputTokens,
+						OutputTokens:          src.OutputTokens,
+						CacheReadTokens:       src.CachedInputTokens,
+						ReasoningOutputTokens: src.ReasoningOutputTokens,
+						TotalTokens:           src.TotalTokens,
+						ProviderSessionID:     psPtr,
+						Attribution:           &attr,
+						CollectedAt:           time.Now().UnixMilli(),
+					}
+					m.saveSessionLocked(rec)
+				}
+				m.mu.Unlock()
+			}
+		}
+
 	case "turn/completed":
 		var p struct {
 			ThreadID string `json:"threadId"`
 			TurnID   string `json:"turnId"`
 			Turn     struct {
-				ID     string `json:"id"`
-				Status string `json:"status"`
+				ID     string          `json:"id"`
+				Status string          `json:"status"`
+				Error  json.RawMessage `json:"error"`
 			} `json:"turn"`
 		}
 		if json.Unmarshal(msg.Params, &p) != nil {
@@ -3252,11 +3565,31 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte,
 			(p.Turn.Status == "completed" || (p.Turn.ID == "" && p.Turn.Status == "")) {
 			notifyWorktree = rec.WorktreeID
 		}
+		markUnresolvedPromptsCancelledLocked(rec)
+		if p.Turn.Status == "failed" || p.Turn.Status == "error" {
+			errDetail := strings.TrimSpace(string(p.Turn.Error))
+			if errDetail == "" || errDetail == "null" {
+				errDetail = "Codex turn failed"
+			}
+			rec.LastTurnError = errDetail
+		}
 		rec.Status = "idle"
 		rec.AwaitingTurnEnd = false
 		for _, it := range rec.Items {
 			it.Streaming = false
 		}
+		rStatus := "completed"
+		if rec.LastTurnError != "" {
+			rStatus = "failed"
+		}
+		recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
+			TurnID:     rec.ActiveTurnID,
+			Status:     rStatus,
+			Error:      rec.LastTurnError,
+			ReplyText:  latestAssistantTurnTextLocked(rec, rec.ActiveTurnID),
+			Usage:      rec.LastTurnUsage,
+			FinishedAt: time.Now().UnixMilli(),
+		})
 		if len(rec.QueuedMessages) > 0 {
 			q := rec.QueuedMessages[0]
 			rec.QueuedMessages = rec.QueuedMessages[1:]

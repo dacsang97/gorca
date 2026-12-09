@@ -114,6 +114,9 @@ func (s *runtimeServer) lockUpdateAdmission(ctx context.Context) bool {
 }
 
 func (s *runtimeServer) hasUnsettledAgentWork() bool {
+	if s.automations != nil && s.automations.HasActiveTransition() {
+		return true
+	}
 	m := s.agentSessions
 	if m == nil {
 		return false

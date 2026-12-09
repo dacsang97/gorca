@@ -1289,6 +1289,31 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 	}
 }
 
+// HasVerifiedLiveAgentPID requires an active authenticated Managed Hook binding with a concrete
+// non-zero `AgentPID` verified alive against the OS process table (never skipping PID check when `AgentPID == 0`).
+func (m *agentHookManager) HasVerifiedLiveAgentPID(sess ptyhost.Session, wantAgent string) bool {
+	if m == nil || !sess.IsAlive {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.enabled {
+		return false
+	}
+	b := m.byHandle[sess.SessionID]
+	if b == nil || b.Generation != m.generation || !b.Active || b.AgentType != wantAgent || b.AgentPID <= 0 {
+		return false
+	}
+	if sess.IncarnationID != "" && b.IncarnationID != sess.IncarnationID {
+		return false
+	}
+	if b.AgentPIDStartMS > 0 {
+		return orcad.IsSameLiveProcess(b.AgentPID, b.AgentPIDStartMS)
+	}
+	alive, _ := orcad.ProbeProcessAlive(b.AgentPID)
+	return alive
+}
+
 // LocalTitles returns the owner-local `terminalHandle -> firstDerivedTitle` projection
 // verified against currently live PTY incarnations.
 func (m *agentHookManager) LocalTitles(ctx context.Context) map[string]string {

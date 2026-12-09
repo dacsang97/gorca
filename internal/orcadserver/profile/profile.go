@@ -102,6 +102,21 @@ type FolderWorkspace struct {
 	Payload                              json.RawMessage
 }
 
+type AutomationProvenance struct {
+	Kind                       string `json:"kind"`
+	AutomationID               string `json:"automationId"`
+	AutomationNameSnapshot     string `json:"automationNameSnapshot,omitempty"`
+	AutomationRunID            string `json:"automationRunId,omitempty"`
+	AutomationRunTitleSnapshot string `json:"automationRunTitleSnapshot,omitempty"`
+	CreatedAt                  int64  `json:"createdAt,omitempty"`
+	CreatedBaseOID             string `json:"createdBaseOid,omitempty"`
+	ExecutionTargetType        string `json:"executionTargetType,omitempty"`
+	ExecutionTargetID          string `json:"executionTargetId,omitempty"`
+	ProjectID                  string `json:"projectId,omitempty"`
+	RepoID                     string `json:"repoId,omitempty"`
+	HostID                     string `json:"hostId,omitempty"`
+}
+
 type WorktreeMeta struct {
 	InstanceID, ProjectID, HostID, ProjectHostSetupID *string
 	DisplayName                                       string
@@ -113,6 +128,7 @@ type WorktreeMeta struct {
 	OrcaCreatedAt                                     *int64
 	OrcaCreationSource, WorkspaceStatus               *string
 	PriorWorktreeIDs                                  []string
+	AutomationProvenance                              *AutomationProvenance
 	Payload                                           json.RawMessage
 }
 
@@ -914,7 +930,13 @@ func projectFolder(raw map[string]json.RawMessage) (FolderWorkspace, error) {
 
 func projectWorktreeMeta(raw map[string]json.RawMessage) (WorktreeMeta, error) {
 	r := WorktreeMeta{InstanceID: stringPtr(raw, "instanceId"), ProjectID: stringPtr(raw, "projectId"), HostID: stringPtr(raw, "hostId"), ProjectHostSetupID: stringPtr(raw, "projectHostSetupId"), DisplayName: stringValue(raw, "displayName"), DisplayNameIsPinned: boolPtr(raw, "displayNameIsPinned"), Comment: stringValue(raw, "comment"), IsArchived: boolValue(raw, "isArchived"), IsUnread: boolValue(raw, "isUnread"), IsPinned: boolValue(raw, "isPinned"), SortOrder: intValue(raw, "sortOrder"), ManualOrder: intPtr(raw, "manualOrder"), LastActivityAt: intPtr(raw, "lastActivityAt"), CreatedAt: intPtr(raw, "createdAt"), OrcaCreatedAt: intPtr(raw, "orcaCreatedAt"), OrcaCreationSource: stringPtr(raw, "orcaCreationSource"), WorkspaceStatus: stringPtr(raw, "workspaceStatus"), PriorWorktreeIDs: stringsValue(raw, "priorWorktreeIds")}
-	r.Payload = projected(raw, "instanceId", "projectId", "hostId", "projectHostSetupId", "displayName", "displayNameIsPinned", "comment", "isArchived", "isUnread", "isPinned", "sortOrder", "manualOrder", "lastActivityAt", "createdAt", "orcaCreatedAt", "orcaCreationSource", "workspaceStatus", "priorWorktreeIds")
+	if provRaw, ok := raw["automationProvenance"]; ok && len(provRaw) > 0 && string(provRaw) != "null" {
+		var prov AutomationProvenance
+		if json.Unmarshal(provRaw, &prov) == nil && prov.Kind != "" {
+			r.AutomationProvenance = &prov
+		}
+	}
+	r.Payload = projected(raw, "instanceId", "projectId", "hostId", "projectHostSetupId", "displayName", "displayNameIsPinned", "comment", "isArchived", "isUnread", "isPinned", "sortOrder", "manualOrder", "lastActivityAt", "createdAt", "orcaCreatedAt", "orcaCreationSource", "workspaceStatus", "priorWorktreeIds", "automationProvenance")
 	return r, nil
 }
 

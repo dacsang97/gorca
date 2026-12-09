@@ -367,6 +367,38 @@ func (m *multiplex) hasActiveSubscribersLocked(handle string) bool {
 	return false
 }
 
+// HasActiveUnpausedViewer reports whether `handle` currently has at least one connected,
+// unpaused terminal stream (either a mobile/remote `terminal.subscribe` stream or a visible
+// desktop `terminal.multiplex` stream). Paused desktop 12-pane LRU cache streams (`st.paused == true`)
+// return false so finished background automation PTYs prune cleanly while hidden.
+func (m *multiplex) HasActiveUnpausedViewer(handle string) bool {
+	if m == nil || handle == "" {
+		return false
+	}
+	var matched []*terminalStream
+	m.mu.Lock()
+	for conn, connStreams := range m.streams {
+		if conn != nil && conn.Context().Err() != nil {
+			continue
+		}
+		for _, st := range connStreams {
+			if st != nil && st.handle == handle {
+				matched = append(matched, st)
+			}
+		}
+	}
+	m.mu.Unlock()
+	for _, st := range matched {
+		st.mu.Lock()
+		paused := st.paused
+		st.mu.Unlock()
+		if !paused {
+			return true
+		}
+	}
+	return false
+}
+
 func connStreamKey(c *paired.Connection, streamID uint32, handle string) string {
 	return fmt.Sprintf("%p:%d:%s", c, streamID, handle)
 }
@@ -708,6 +740,9 @@ func (m *multiplex) routeEvents() {
 		}
 		if frame.Kind == ptyhost.StreamEventFrame && frame.Event.Event == "exit" {
 			m.server.titleTurnTracker().forget(frame.Event.SessionID)
+			if m.server.automations != nil {
+				m.server.automations.RecordPTYExitFromFrame(frame.Event.SessionID, frame.Event.Payload)
+			}
 			// Publish the retirement proof before the client recovers its ended stream.
 			// Do the workspace write off the shared PTY event reader.
 			go m.routeTerminalExit(frame)

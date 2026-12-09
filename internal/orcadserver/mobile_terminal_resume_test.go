@@ -22,6 +22,12 @@ import (
 
 func TestMain(m *testing.M) {
 	for i := 1; i < len(os.Args); i++ {
+		if os.Args[i] == "--agent-relay-worker" && i+1 < len(os.Args) {
+			if err := RunAgentRelayWorker(os.Args[i+1]); err != nil {
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
 		if os.Args[i] == "--pty-daemon-worker" && i+1 < len(os.Args) {
 			dir := os.Args[i+1]
 			ptyBin := ""

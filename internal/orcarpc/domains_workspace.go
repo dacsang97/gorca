@@ -81,21 +81,24 @@ func (r RepoInfo) DerivedHostKind() string {
 }
 
 type WorktreeInfo struct {
-	ID               string          `json:"id"`
-	RepoID           string          `json:"repoId"`
-	RepoName         string          `json:"repoName,omitempty"`
-	Name             string          `json:"name,omitempty"`
-	DisplayName      string          `json:"displayName"`
-	Branch           string          `json:"branch"`
-	Path             string          `json:"path"`
-	HostID           string          `json:"hostId,omitempty"`
-	HostKind         string          `json:"hostKind,omitempty"` // fallback if populated
-	ParentWorktreeID string          `json:"parentWorktreeId,omitempty"`
-	IsMainWorktree   bool            `json:"isMainWorktree"`
-	Archived         bool            `json:"archived,omitempty"`
-	IsArchived       bool            `json:"isArchived"`
-	Active           bool            `json:"active,omitempty"`
-	DiffComments     json.RawMessage `json:"diffComments,omitempty"`
+	ID                  string          `json:"id"`
+	RepoID              string          `json:"repoId"`
+	RepoName            string          `json:"repoName,omitempty"`
+	Name                string          `json:"name,omitempty"`
+	DisplayName         string          `json:"displayName"`
+	Branch              string          `json:"branch"`
+	Path                string          `json:"path"`
+	HostID              string          `json:"hostId,omitempty"`
+	HostKind            string          `json:"hostKind,omitempty"` // fallback if populated
+	ParentWorktreeID    string          `json:"parentWorktreeId,omitempty"`
+	IsMainWorktree      bool            `json:"isMainWorktree"`
+	Archived            bool            `json:"archived,omitempty"`
+	IsArchived          bool            `json:"isArchived"`
+	IsPinned            bool            `json:"isPinned,omitempty"`
+	CreatedByAutomation bool            `json:"createdByAutomation,omitempty"`
+	AutomationID        string          `json:"automationId,omitempty"`
+	Active              bool            `json:"active,omitempty"`
+	DiffComments        json.RawMessage `json:"diffComments,omitempty"`
 }
 
 func (w WorktreeInfo) Label() string {

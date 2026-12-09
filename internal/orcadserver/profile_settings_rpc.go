@@ -146,7 +146,10 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 		if pathsOverlap(c.state.candidateRoot, src) || pathsOverlap(src, c.state.candidateRoot) {
 			return nil, rpcError("invalid_argument", "Candidate profile must not overlap source Orca root")
 		}
-		// Close any open persistent SQLite handles BEFORE import stages/publishes profile-state.db.
+		// Quiesce background automations and close open persistent SQLite handles BEFORE import stages/publishes profile-state.db.
+		if c.server != nil && c.server.automations != nil {
+			c.server.automations.Quiesce()
+		}
 		_ = c.Close()
 		if _, err := profile.ImportFromOrcaSource(ctx, profile.ImportOptions{
 			SourceRoot:    src,
@@ -207,8 +210,25 @@ func (c catalog) dispatchProfile(ctx context.Context, req localrpc.Request) (any
 		if store == nil {
 			return nil, rpcError("migration_required", "Complete profile migration before switching profiles")
 		}
+		if c.server != nil && c.server.automations != nil {
+			c.server.automations.Quiesce()
+		}
 		if _, err := store.SetActiveProfile(ctx, strings.TrimSpace(p.ProfileID)); err != nil {
+			if c.server != nil && c.server.automations != nil {
+				rCtx := ctx
+				if c.server.runCtx != nil {
+					rCtx = c.server.runCtx
+				}
+				c.server.automations.Start(rCtx)
+			}
 			return nil, rpcError("invalid_argument", err.Error())
+		}
+		if c.server != nil && c.server.automations != nil {
+			rCtx := ctx
+			if c.server.runCtx != nil {
+				rCtx = c.server.runCtx
+			}
+			c.server.automations.OnProfileSwitched(rCtx)
 		}
 		return c.profileListPayload(), nil
 

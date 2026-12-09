@@ -296,11 +296,24 @@ func (s *Store) ReadRawDomain(ctx context.Context, domain string) (json.RawMessa
 	return json.RawMessage(payload), nil
 }
 
+// ErrProfileChanged indicates that the active profile switched before a profile-fenced mutation could run.
+var ErrProfileChanged = errors.New("profile: active profile changed before mutation")
+
 // MutateDomains executes an atomic read-modify-write SQLite transaction on `domains` inside the active
 // candidate profile database, preserving 100% of untouched desktop-only domains and fields.
 func (s *Store) MutateDomains(ctx context.Context, domains []string, fn func(current map[string]json.RawMessage) (map[string]json.RawMessage, error)) (Workspace, error) {
+	return s.MutateDomainsForProfile(ctx, "", domains, fn)
+}
+
+// MutateDomainsForProfile executes an atomic read-modify-write SQLite transaction fenced to `expectedProfileID`
+// (when non-empty), ensuring background workers from a previous profile never write into a newly activated profile.
+func (s *Store) MutateDomainsForProfile(ctx context.Context, expectedProfileID string, domains []string, fn func(current map[string]json.RawMessage) (map[string]json.RawMessage, error)) (Workspace, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if expectedProfileID != "" && s.active.ID != expectedProfileID {
+		return Workspace{}, ErrProfileChanged
+	}
 
 	var (
 		db      *sql.DB
@@ -359,9 +372,33 @@ func (s *Store) MutateDomains(ctx context.Context, domains []string, fn func(cur
 
 	// Project mutated domains onto an updated Workspace BEFORE committing so malformed updates roll back cleanly
 	// without re-reading untouched domains or running PRAGMA quick_check.
-	nextDocs := make(map[string]documentRow, len(s.ws.Payloads)+len(updates))
+	nextDocs := make(map[string]documentRow, len(s.ws.Payloads)+len(optionalReadDomains)+len(updates))
 	for d, raw := range s.ws.Payloads {
 		nextDocs[d] = documentRow{domain: d, payload: raw}
+	}
+	if len(s.ws.WorktreeMetaByIdentity) > 0 {
+		rows := make(map[string]json.RawMessage, len(s.ws.WorktreeMetaByIdentity))
+		for id, meta := range s.ws.WorktreeMetaByIdentity {
+			rows[id] = meta.Payload
+		}
+		if b, mErr := json.Marshal(rows); mErr == nil {
+			nextDocs["worktreeMetaByIdentity"] = documentRow{domain: "worktreeMetaByIdentity", payload: b}
+		}
+	}
+	if len(s.ws.WorktreeIdentityAliases) > 0 {
+		if b, mErr := json.Marshal(s.ws.WorktreeIdentityAliases); mErr == nil {
+			nextDocs["worktreeIdentityAliases"] = documentRow{domain: "worktreeIdentityAliases", payload: b}
+		}
+	}
+	if len(s.ws.WorktreeLineageByID) > 0 {
+		if b, mErr := json.Marshal(s.ws.WorktreeLineageByID); mErr == nil {
+			nextDocs["worktreeLineageById"] = documentRow{domain: "worktreeLineageById", payload: b}
+		}
+	}
+	if len(s.ws.PublicSettings) > 0 {
+		if b, mErr := json.Marshal(s.ws.PublicSettings); mErr == nil {
+			nextDocs["settings"] = documentRow{domain: "settings", payload: b}
+		}
 	}
 	for d, payload := range updates {
 		if !json.Valid(payload) {
@@ -375,15 +412,25 @@ func (s *Store) MutateDomains(ctx context.Context, domains []string, fn func(cur
 	}
 
 	for d, payload := range updates {
+		hash := digest(payload)
 		if _, err := tx.ExecContext(ctx, `
 INSERT INTO profile_state_documents(domain,payload,domain_version,revision,updated_at,content_hash)
 VALUES(?,?,1,?,?,?)
 ON CONFLICT(domain) DO UPDATE SET payload=excluded.payload,revision=excluded.revision,updated_at=excluded.updated_at,content_hash=excluded.content_hash`,
-			d, string(payload), nextRev, nowMS, digest(payload)); err != nil {
+			d, string(payload), nextRev, nowMS, hash); err != nil {
 			return Workspace{}, err
 		}
 		if err := clearSplitDomainPartsTx(ctx, tx, d); err != nil {
 			return Workspace{}, err
+		}
+		if d == "automationRuns" {
+			if _, err := tx.ExecContext(ctx, `
+INSERT INTO profile_state_automation_runs_meta(domain,presence,domain_version,revision,updated_at,content_hash)
+VALUES('automationRuns','document',1,?,?,?)
+ON CONFLICT(domain) DO UPDATE SET presence='document',domain_version=excluded.domain_version,revision=excluded.revision,updated_at=excluded.updated_at,content_hash=excluded.content_hash`,
+				nextRev, nowMS, hash); err != nil {
+				return Workspace{}, err
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE profile_state_meta SET value = ? WHERE key = 'revision'`, strconv.FormatInt(nextRev, 10)); err != nil {

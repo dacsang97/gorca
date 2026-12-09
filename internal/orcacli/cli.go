@@ -389,7 +389,7 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	}
 	if len(argv) > 0 && argv[0] == "claude-teams" {
 		if len(argv) == 2 && (argv[1] == "--help" || argv[1] == "-h") {
-			return PrintHelp(stdout, getCommandSpecs(), []string{"claude-teams"})
+			return PrintHelp(stdout, effectiveCommandSpecs(), []string{"claude-teams"})
 		}
 		if runtime.GOOS == "windows" {
 			cliErr := newCLIError("unsupported_platform", "Claude Agent Teams native panes are not supported on Windows.", nil)
@@ -404,7 +404,7 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		return 0
 	}
 
-	specs := getCommandSpecs()
+	specs := effectiveCommandSpecs()
 	if len(argv) == 0 || (len(argv) == 1 && (argv[0] == "--help" || argv[0] == "-h")) {
 		return PrintHelp(stdout, specs, nil)
 	}
@@ -760,9 +760,12 @@ func flagsToCamelParams(parsed ParsedArgs, cwd string, stdin io.Reader) map[stri
 			out["value"] = string(b)
 		}
 	}
-	if _, hasWT := out["worktree"]; !hasWT {
-		if envWT := strings.TrimSpace(os.Getenv("ORCA_WORKTREE_ID")); envWT != "" {
-			out["worktree"] = envWT
+	isAutomationsCmd := len(parsed.CommandPath) > 0 && parsed.CommandPath[0] == "automations"
+	if !isAutomationsCmd {
+		if _, hasWT := out["worktree"]; !hasWT {
+			if envWT := strings.TrimSpace(os.Getenv("ORCA_WORKTREE_ID")); envWT != "" {
+				out["worktree"] = envWT
+			}
 		}
 	}
 	_ = cwd
@@ -1062,14 +1065,20 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "automation.show", p, nil, nil
 	case "automations create":
 		return "automation.create", p, nil, nil
-	case "automations update":
+	case "automations edit", "automations update":
 		return "automation.update", p, nil, nil
-	case "automations delete", "automations rm":
+	case "automations remove", "automations delete", "automations rm":
 		return "automation.delete", p, nil, nil
 	case "automations run":
 		return "automation.runNow", p, nil, nil
 	case "automations runs":
 		return "automation.runs", p, nil, nil
+	case "automations cancel-run":
+		return "automation.cancelRun", p, nil, nil
+	case "automations trigger-options":
+		return "automation.triggerOptions", p, nil, nil
+	case "automations watch-pr":
+		return "automation.watchPr", p, nil, nil
 	case "mcp list":
 		return "mcpServers.list", p, nil, nil
 	case "mcp add":

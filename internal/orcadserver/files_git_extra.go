@@ -2694,21 +2694,46 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 	case "project.list":
 		repos := c.currentRepos()
 		ws := c.currentWorkspace()
-		projects := make([]map[string]any, 0, len(repos)+len(ws.FolderWorkspaces))
+		seenIDs := make(map[string]bool, len(ws.Projects)+len(repos)+len(ws.FolderWorkspaces))
+		projects := make([]map[string]any, 0, len(ws.Projects)+len(repos)+len(ws.FolderWorkspaces))
+		for _, p := range ws.Projects {
+			seenIDs[p.ID] = true
+			label := firstNonempty(p.DisplayName, p.ID)
+			projects = append(projects, map[string]any{
+				"id":            p.ID,
+				"kind":          firstNonempty(p.Kind, "git"),
+				"name":          label,
+				"displayName":   label,
+				"badgeColor":    p.BadgeColor,
+				"sourceRepoIds": p.SourceRepoIDs,
+			})
+		}
 		for _, r := range repos {
+			if seenIDs[r.ID] {
+				continue
+			}
+			seenIDs[r.ID] = true
+			label := r.Label()
 			projects = append(projects, map[string]any{
 				"id":              r.ID,
 				"kind":            firstNonempty(r.Kind, "git"),
-				"name":            r.Label(),
+				"name":            label,
+				"displayName":     label,
 				"path":            r.Path,
 				"executionHostId": firstNonempty(r.ExecutionHostID, "local"),
 			})
 		}
 		for _, fw := range ws.FolderWorkspaces {
+			fid := "folder:" + fw.ID
+			if seenIDs[fid] {
+				continue
+			}
+			seenIDs[fid] = true
 			projects = append(projects, map[string]any{
-				"id":             "folder:" + fw.ID,
+				"id":             fid,
 				"kind":           "folder",
 				"name":           fw.Name,
+				"displayName":    fw.Name,
 				"path":           fw.FolderPath,
 				"projectGroupId": fw.ProjectGroupID,
 			})
@@ -2735,6 +2760,45 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		if store != nil {
 			if raw, err := store.ReadRawDomain(ctx, "projectHostSetups"); err == nil && len(raw) > 0 {
 				_ = json.Unmarshal(raw, &setups)
+			}
+		}
+		coveredRepoIDs := make(map[string]bool, len(setups))
+		for _, rawSetup := range setups {
+			var probe struct {
+				RepoID string `json:"repoId"`
+			}
+			if json.Unmarshal(rawSetup, &probe) == nil && probe.RepoID != "" {
+				coveredRepoIDs[probe.RepoID] = true
+			}
+		}
+		ws := c.currentWorkspace()
+		projectIDByRepo := make(map[string]string, len(ws.Projects))
+		for _, proj := range ws.Projects {
+			for _, rid := range proj.SourceRepoIDs {
+				if rid != "" && projectIDByRepo[rid] == "" {
+					projectIDByRepo[rid] = proj.ID
+				}
+			}
+		}
+		for _, r := range c.currentRepos() {
+			if coveredRepoIDs[r.ID] || !isLocalRepo(r) {
+				continue
+			}
+			projID := firstNonempty(projectIDByRepo[r.ID], r.ID)
+			synth, mErr := json.Marshal(map[string]any{
+				"id":              "setup:local:" + r.ID,
+				"projectId":       projID,
+				"hostId":          "local",
+				"executionHostId": "local",
+				"repoId":          r.ID,
+				"path":            r.Path,
+				"displayName":     r.Label(),
+				"kind":            firstNonempty(r.Kind, "git"),
+				"setupState":      "ready",
+				"setupMethod":     "local",
+			})
+			if mErr == nil {
+				setups = append(setups, synth)
 			}
 		}
 		if setups == nil {

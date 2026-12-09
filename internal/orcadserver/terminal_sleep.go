@@ -111,6 +111,12 @@ func (s *runtimeServer) sleepWorktreeTerminals(ctx context.Context, raw json.Raw
 	if rpcErr != nil {
 		return terminalSleepResult{}, rpcErr
 	}
+	if s.automations != nil {
+		if s.automations.HasActiveRunInWorkspace(ctx, wt.ID) {
+			return terminalSleepResult{}, rpcError("automation_run_active", "An automation run is actively executing in this workspace. Wait for it to finish or cancel it before sleeping.")
+		}
+		s.automations.DrainFinishedWorkspaceTerminals(ctx, wt.ID)
+	}
 	return s.sleepResolvedTerminals(ctx, wt)
 }
 
@@ -118,6 +124,12 @@ func (s *runtimeServer) sleepWorkspace(ctx context.Context, raw json.RawMessage)
 	wt, rpcErr := s.sleepTarget(ctx, raw)
 	if rpcErr != nil {
 		return nil, rpcErr
+	}
+	if s.automations != nil {
+		if s.automations.HasActiveRunInWorkspace(ctx, wt.ID) {
+			return nil, rpcError("automation_run_active", "An automation run is actively executing in this workspace. Wait for it to finish or cancel it before sleeping.")
+		}
+		s.automations.DrainFinishedWorkspaceTerminals(ctx, wt.ID)
 	}
 	result, rpcErr := s.sleepResolvedTerminals(ctx, wt)
 	if rpcErr != nil {
