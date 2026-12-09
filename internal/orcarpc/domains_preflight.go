@@ -77,6 +77,8 @@ func AgentCLIName(id string) string {
 		return "Oh My Pi"
 	case "pi":
 		return "Pi"
+	case "antigravity":
+		return "Antigravity"
 	default:
 		return id
 	}

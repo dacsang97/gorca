@@ -554,6 +554,7 @@ func TestMobileNewTabLaunchesAgentInWorkspace(t *testing.T) {
 	}{
 		{agent: "omp", method: "agent.launchReplay", extra: map[string]any{"operationId": "mobile-omp"}},
 		{agent: "codex", method: "agent.launch", extra: map[string]any{"nativeChatDefault": false}},
+		{agent: "antigravity", method: "agent.launchReplay", extra: map[string]any{"operationId": "mobile-antigravity"}},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			params := tc.extra

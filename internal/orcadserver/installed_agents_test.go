@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 )
 
 func TestInstalledAgentRunsDetectedExecutableWithSpaces(t *testing.T) {
@@ -44,6 +45,84 @@ func TestInstalledAgentRunsDetectedExecutableWithSpaces(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "selected opencode" {
 		t.Fatalf("agent invocation: %q (%v)", out, err)
+	}
+}
+
+func TestAntigravityAgentInventoryAndLaunch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("exercise the POSIX desktop launcher's home-directory fallback")
+	}
+	home := filepath.Join(t.TempDir(), "user home")
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(bin, "agy")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nprintf 'selected agy'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("GORCA_ANTIGRAVITY_BIN", "")
+
+	const agent = "antigravity"
+	s := &runtimeServer{}
+	reply, rpcErr := s.dispatchLocal(t.Context(), localrpc.Request{Method: "preflight.installedAgents"})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	var inventory struct {
+		Agents []struct {
+			ID, Name, Path       string
+			Installed, Available bool
+		}
+	}
+	if err := json.Unmarshal(mustJSON(reply), &inventory); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, entry := range inventory.Agents {
+		if entry.ID == agent {
+			found = entry.Name == "Antigravity" && entry.Path == fake && entry.Installed && entry.Available
+		}
+	}
+	if !found {
+		t.Fatalf("desktop inventory did not offer Antigravity from %q: %s", fake, mustJSON(reply))
+	}
+
+	for _, scope := range []string{"mobile", "runtime"} {
+		t.Run(scope, func(t *testing.T) {
+			principal := &paired.Principal{Scope: scope, DeviceID: "inventory-client"}
+			for _, method := range []string{"preflight.detectAgents", "preflight.refreshAgents"} {
+				if rpcErr := authorizeCallerForMethod(principal, method); rpcErr != nil {
+					t.Fatal(rpcErr)
+				}
+				reply, rpcErr := s.dispatch(t.Context(), principal, localrpc.Request{Method: method})
+				if rpcErr != nil {
+					t.Fatal(rpcErr)
+				}
+				var result struct{ Agents []string }
+				target := any(&result)
+				if method == "preflight.detectAgents" {
+					target = &result.Agents
+				}
+				if err := json.Unmarshal(mustJSON(reply), target); err != nil {
+					t.Fatalf("%s: %v", method, err)
+				}
+				if !slices.Contains(result.Agents, agent) {
+					t.Errorf("%s did not offer Antigravity: %v", method, result.Agents)
+				}
+			}
+		})
+	}
+
+	command, _, env := detectedAgentCommand(agent, "", nil)
+	cmd := exec.Command("/bin/sh", "-c", command)
+	for k, v := range env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "selected agy" {
+		t.Fatalf("Antigravity invocation: %q (%v)", out, err)
 	}
 }
 

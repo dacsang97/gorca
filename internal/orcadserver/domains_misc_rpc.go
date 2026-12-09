@@ -2198,9 +2198,18 @@ func (s *runtimeServer) dispatchPreflightDomain(ctx context.Context, req localrp
 		}
 		return map[string]any{"agents": detectAgentExecutables()}, nil, true
 	case "preflight.detectAgents", "preflight.refreshAgents", "preflight.detectRemoteAgents":
-		agents := make([]string, 0)
-		for _, agent := range detectAgentExecutables() {
-			agents = append(agents, agent["id"].(string))
+		agents := make([]string, 0, len(terminalAgentIDs))
+		for _, id := range terminalAgentIDs {
+			if terminalAgentExecutable(id) != "" {
+				agents = append(agents, id)
+			}
+		}
+		if req.Method == "preflight.refreshAgents" {
+			// GOrca rechecks the daemon's existing PATH and fallback directories.
+			return map[string]any{
+				"agents": agents, "addedPathSegments": []string{}, "shellHydrationOk": false,
+				"pathSource": "sync_seed_only", "pathFailureReason": "none",
+			}, nil, true
 		}
 		return agents, nil, true
 	case "preflight.check":
