@@ -115,3 +115,44 @@ func TestRuntimeUpdateAcknowledgedBeforeIdleShutdown(t *testing.T) {
 		t.Fatal("daemon stayed up after acknowledging an idle update")
 	}
 }
+
+// The desktop browser host keeps a nextCommand long-poll pending almost all
+// the time; an update restart must not wait for it.
+func TestRuntimeUpdateDoesNotWaitForBrowserHostLongPoll(t *testing.T) {
+	shortenUpdateDrain(t, 200*time.Millisecond)
+	s := &runtimeServer{updateStop: make(chan struct{})}
+	attached, rpcErr := s.dispatchLocal(t.Context(), localrpc.Request{ID: "a", Method: "gorca.browserHost.attach"})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	sid := attached.(map[string]any)["hostSessionId"].(string)
+	pollCtx, cancelPoll := context.WithCancel(t.Context())
+	defer cancelPoll()
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
+		params := []byte(`{"hostSessionId":"` + sid + `","waitMs":15000}`)
+		_, _ = s.dispatchLocal(pollCtx, localrpc.Request{ID: "p", Method: "gorca.browserHost.nextCommand", Params: params})
+	}()
+	time.Sleep(50 * time.Millisecond)
+	result, rpcErr := s.restartIfIdle(t.Context())
+	if rpcErr != nil {
+		t.Fatalf("a pending browser host poll blocked the update: %v", rpcErr)
+	}
+	result.(localrpc.AfterReply).Finish(false)
+	cancelPoll()
+	<-polled
+}
+
+func TestRuntimeUpdateStillWaitsForStateChangingRequests(t *testing.T) {
+	for _, method := range []string{"terminal.create", "terminal.send", "agent.send", "files.write"} {
+		if !holdsUpdateAdmission(method) {
+			t.Fatalf("%s must hold update admission", method)
+		}
+	}
+	for _, method := range []string{"gorca.update.restartIfIdle", "gorca.browserHost.nextCommand", "terminal.wait", "agent.wait"} {
+		if holdsUpdateAdmission(method) {
+			t.Fatalf("%s must not hold update admission", method)
+		}
+	}
+}

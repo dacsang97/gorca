@@ -61,7 +61,7 @@ type runtimeServer struct {
 	dynListener *paired.DynamicListener
 	sourceGuard *paired.SourceAdmissionGuard
 	tailnet     *tailnetService
-	developer   *developerMCPService
+	developer   *developerSettings
 
 	stagedReplies         *stagedReplyStore
 	streamTokens          *streamTokenManager
@@ -420,9 +420,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	if !migPending && orcad.TailnetEnabled(root) {
 		s.tailnet.start()
 	}
-	s.developer = newDeveloperMCPService(ctx, s, root, opts.NSDev)
-	go s.developer.run()
-	defer s.developer.close()
+	s.developer = newDeveloperSettings(root, opts.NSDev)
 	httpServer := &http.Server{
 		Handler:           rootHandler,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -710,7 +708,7 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
 		return nil, rpcErr
 	}
-	if req.Method != "gorca.update.restartIfIdle" {
+	if holdsUpdateAdmission(req.Method) {
 		if !s.admitRuntimeRPC() {
 			return nil, runtimeUpdateBusy("Orcad is checking or applying an update. Try again in a moment.")
 		}
@@ -796,11 +794,13 @@ func (s *runtimeServer) servePaired(ctx context.Context, c *paired.Connection, p
 		res.Error = rpcErr
 		return json.Marshal(res)
 	}
-	if !s.admitRuntimeRPC() {
-		res.Error = runtimeUpdateBusy("Orcad is checking or applying an update. Try again in a moment.")
-		return json.Marshal(res)
+	if holdsUpdateAdmission(req.Method) {
+		if !s.admitRuntimeRPC() {
+			res.Error = runtimeUpdateBusy("Orcad is checking or applying an update. Try again in a moment.")
+			return json.Marshal(res)
+		}
+		defer s.updateAdmission.RUnlock()
 	}
-	defer s.updateAdmission.RUnlock()
 
 	started := time.Now()
 	out, rpcErr := s.dispatch(ctx, &principal, req)
@@ -912,6 +912,9 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 	}
 	if strings.HasPrefix(req.Method, "notifications.") {
 		return s.dispatchMobileNotifications(ctx, principal, req)
+	}
+	if strings.HasPrefix(req.Method, "gorca.debug.") {
+		return s.dispatchDebug(ctx, principal, req)
 	}
 	if out, rpcErr, handled := s.dispatchPairedSelfAndMobileExtras(ctx, principal, req); handled {
 		return out, rpcErr

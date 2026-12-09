@@ -355,7 +355,7 @@ func main() {
 		stop()
 		*profileDir, *allowDeferred, *noPairing = dir, true, true
 		// Naspeed shows Orcad's output in its terminal; keep a copy in the
-		// profile so the developer MCP server can read it like a packaged log.
+		// profile so `orca debug` can read it like a packaged log.
 		if stopTee, tErr := orcad.TeeStderrToLog(filepath.Join(dir, orcad.OrcadLogFile)); tErr != nil {
 			fmt.Fprintf(os.Stderr, "orcad ns dev: keep log copy: %v\n", tErr)
 		} else {

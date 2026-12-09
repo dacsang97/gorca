@@ -77,11 +77,7 @@ func DevRuntimeProfile() (string, error) {
 	if dir := strings.TrimSpace(os.Getenv("GORCA_GO_ORCAD_PROFILE")); dir != "" {
 		return filepath.Abs(dir)
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("orcad: resolve dev profile: %w", err)
-	}
-	return filepath.Join(home, ".gorca", "dev-orcad-profile"), nil
+	return DefaultDevRuntimeProfile()
 }
 
 // RuntimeTransport describes a transport entry inside orca-runtime.json.
@@ -674,4 +670,27 @@ func verifyNativeBinaryHeader(path, goos, goarch string, mustBeExecutable bool) 
 		}
 	}
 	return nil
+}
+
+// ProductionRuntimeProfile is the Orcad profile of packaged GOrca: the
+// "orcad-profile" folder in the desktop app's user data folder, which mygo
+// places at the user config folder joined with the app name.
+func ProductionRuntimeProfile() (string, error) {
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("orcad: resolve production profile: %w", err)
+	}
+	return filepath.Join(cfg, "GOrca", "orcad-profile"), nil
+}
+
+// DefaultDevRuntimeProfile is the `ns dev` Orcad profile when no
+// GORCA_GO_ORCAD_PROFILE override is set. Terminals of a packaged GOrca carry
+// that variable for their own profile, so callers that target the dev build
+// from such a terminal use this path rather than DevRuntimeProfile.
+func DefaultDevRuntimeProfile() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("orcad: resolve dev profile: %w", err)
+	}
+	return filepath.Join(home, ".gorca", "dev-orcad-profile"), nil
 }

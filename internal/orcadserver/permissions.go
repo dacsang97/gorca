@@ -37,6 +37,13 @@ var extensionPermissionTable = map[string]methodPermission{
 	"rpc.readStagedReply":   permPublic,
 	"files.renameNoClobber": permWorkspace,
 
+	// `orca debug` reads logs and runtime state of this computer. Paired
+	// desktops may call it while Developer Mode is on; phones never may.
+	"gorca.debug.status":   permHostAdmin,
+	"gorca.debug.listLogs": permHostAdmin,
+	"gorca.debug.readLog":  permHostAdmin,
+	"gorca.debug.rpc":      permHostAdmin,
+
 	// Profile migration & cutover rollback are strictly owner-only
 	"profile.discoverRoots":   permPairingAdmin,
 	"profile.previewImport":   permPairingAdmin,

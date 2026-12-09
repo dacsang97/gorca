@@ -134,7 +134,7 @@ func main() {
 	if goProfile == "" {
 		goProfile = filepath.Join(gorcaDataDir, "orcad-profile")
 	}
-	// Keep this window's log beside Orcad's so the developer MCP server can read both.
+	// Keep this window's log beside Orcad's so `orca debug` can read both.
 	log.SetOutput(io.MultiWriter(orcad.NewProfileLog(goProfile, orcad.DesktopLogFile), os.Stderr))
 	if explicitDevProfile {
 		gorcaDataDir = filepath.Join(gorcaDataDir, "go-candidate-ui")
@@ -518,7 +518,7 @@ func main() {
 							}
 						}()
 					}
-					if err := requestRuntimeUpdateRestart(ctx, old); err != nil {
+					if err := requestRuntimeUpdateRestart(ctx, old, action == "force-restart"); err != nil {
 						return err
 					}
 					accepted = true

@@ -20,6 +20,23 @@ func runtimeUpdateBusy(message string) *orcarpc.RPCError {
 	return rpcError("update_busy", message)
 }
 
+// longPollMethods only wait for an event or a state and change no runtime state
+// themselves, so a restart may cut them off: their callers poll again or
+// reconnect. They must not hold update admission, because the desktop keeps
+// gorca.browserHost.nextCommand pending for up to 15s and re-polls at once, so
+// admission would never drain and every update restart would be refused.
+var longPollMethods = map[string]bool{
+	"gorca.browserHost.nextCommand": true,
+	"terminal.wait":                 true,
+	"agent.wait":                    true,
+}
+
+// holdsUpdateAdmission reports whether a request must finish before an update
+// restart may proceed.
+func holdsUpdateAdmission(method string) bool {
+	return method != "gorca.update.restartIfIdle" && !longPollMethods[method]
+}
+
 // admitRuntimeRPC holds the read side until a request finishes mutating runtime state.
 func (s *runtimeServer) admitRuntimeRPC() bool {
 	if !s.updateAdmission.TryRLock() {

@@ -12,6 +12,11 @@ import (
 // hand-offs and terminal control to `orca-cli`.
 var OrchestratorSkills = []string{"orchestration", "orca-cli"}
 
+// DebugSkills is the read-only debugging skill installed from Settings →
+// Developer. Its name is prefixed so it never collides with a user's own
+// generic "debug" skill, which installOne would refuse to replace.
+var DebugSkills = []string{"gorca-debug"}
+
 // managedMarker marks a skill folder GOrca wrote, so Remove never deletes a
 // folder the user or another tool owns.
 const managedMarker = ".gorca-managed"
@@ -121,11 +126,24 @@ func stub(name string) ([]byte, error) {
 }
 
 // GetStatus inspects every root for the Orchestrator skills.
-func (e Env) GetStatus(detected []string) Status {
-	st := Status{Skills: append([]string(nil), OrchestratorSkills...), Installed: true, Current: true}
+func (e Env) GetStatus(detected []string) Status { return e.SkillsStatus(OrchestratorSkills, detected) }
+
+// Install writes the Orchestrator skills; see InstallSkills.
+func (e Env) Install(detected []string) (Status, error) {
+	return e.InstallSkills(OrchestratorSkills, detected)
+}
+
+// Remove deletes the Orchestrator skills GOrca installed.
+func (e Env) Remove(detected []string) (Status, error) {
+	return e.RemoveSkills(OrchestratorSkills, detected)
+}
+
+// SkillsStatus inspects every root for one set of bundled skills.
+func (e Env) SkillsStatus(skills, detected []string) Status {
+	st := Status{Skills: append([]string(nil), skills...), Installed: true, Current: true}
 	for _, root := range e.Roots(detected) {
 		rs := RootStatus{Root: root, Installed: true, Managed: true, Current: true}
-		for _, name := range OrchestratorSkills {
+		for _, name := range skills {
 			dir := filepath.Join(root.Path, name)
 			have, err := os.ReadFile(filepath.Join(dir, "SKILL.md"))
 			if err != nil {
@@ -159,19 +177,19 @@ func (e Env) GetStatus(detected []string) Status {
 	return st
 }
 
-// Install writes the Orchestrator stubs into every root. A folder that already
-// holds a different skill of the same name is replaced only when GOrca owns it
-// or it is an Orca discovery stub; otherwise it is left alone and reported.
-func (e Env) Install(detected []string) (Status, error) {
+// InstallSkills writes the stubs of skills into every root. A folder that
+// already holds a different skill of the same name is replaced only when GOrca
+// owns it or it is an Orca discovery stub; otherwise it is left alone and reported.
+func (e Env) InstallSkills(skills, detected []string) (Status, error) {
 	var errs []error
 	for _, root := range e.Roots(detected) {
-		for _, name := range OrchestratorSkills {
+		for _, name := range skills {
 			if err := installOne(root.Path, name); err != nil {
 				errs = append(errs, err)
 			}
 		}
 	}
-	st := e.GetStatus(detected)
+	st := e.SkillsStatus(skills, detected)
 	if len(errs) > 0 {
 		st.Detail = errors.Join(errs...).Error()
 	}
@@ -200,14 +218,14 @@ func installOne(root, name string) error {
 	if err := writeAtomic(skillFile, want); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, managedMarker), []byte("Installed by GOrca Settings → Integrations → Orchestrator.\n"), 0o644)
+	return os.WriteFile(filepath.Join(dir, managedMarker), []byte("Installed by GOrca Settings.\n"), 0o644)
 }
 
-// Remove deletes only skill folders GOrca installed.
-func (e Env) Remove(detected []string) (Status, error) {
+// RemoveSkills deletes only the folders of skills that GOrca installed.
+func (e Env) RemoveSkills(skills, detected []string) (Status, error) {
 	var errs []error
 	for _, root := range e.Roots(detected) {
-		for _, name := range OrchestratorSkills {
+		for _, name := range skills {
 			dir := filepath.Join(root.Path, name)
 			if !fileExists(filepath.Join(dir, managedMarker)) {
 				continue
@@ -217,7 +235,7 @@ func (e Env) Remove(detected []string) (Status, error) {
 			}
 		}
 	}
-	st := e.GetStatus(detected)
+	st := e.SkillsStatus(skills, detected)
 	if len(errs) > 0 {
 		st.Detail = errors.Join(errs...).Error()
 	}
