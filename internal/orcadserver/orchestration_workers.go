@@ -348,7 +348,7 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 	}
 
 	receipt := map[string]any{"messageId": msg.ID, "message": msg, "to": msg.To}
-	receipt["delivery"] = s.wakeMailbox(ctx, msg.To, msg.ID, p.Interrupt)
+	receipt["delivery"] = s.deliverMail(ctx, msg.To)
 	if msg.Type == "question" {
 		receipt["next"] = "End your turn now; Orca wakes you with the answer."
 	}
@@ -440,7 +440,7 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 			return orchMessage{}, nil, rpcError("invalid_argument", "worker_done needs --dispatch-id from your preamble")
 		case p.DispatchID != "" && w.DispatchID != p.DispatchID:
 			return orchMessage{}, nil, rpcError("dispatch_mismatch", "This terminal's Dispatch is "+w.DispatchID+", not "+p.DispatchID)
-		case w.Status != "running":
+		case w.Status != "running" && w.Status != "exited": // A late report still settles its Task.
 			return orchMessage{}, nil, rpcError("already_reported", "Dispatch "+w.DispatchID+" already finished ("+w.Status+")")
 		}
 		outcome := firstNonempty(strings.TrimSpace(p.Outcome), "succeeded")
@@ -459,53 +459,10 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 	msg := &orchMessage{
 		ID: newOrchID("msg"), RunID: h.state.CurrentRunID, From: from, To: to, Type: typ,
 		Subject: p.Subject, Body: body, ReplyTo: replyTo, TaskID: p.TaskID, DispatchID: p.DispatchID,
-		Outcome: p.Outcome, ReportPath: p.ReportPath, FilesModified: p.FilesModified, CreatedAt: now,
+		Outcome: p.Outcome, ReportPath: p.ReportPath, FilesModified: p.FilesModified, Interrupt: p.Interrupt, CreatedAt: now,
 	}
 	h.state.Messages = append(h.state.Messages, msg)
 	return *msg, settled, nil
-}
-
-// wakeMailbox types a one-line pointer into the recipient's terminal, as Orca
-// does for terminal agents. Mail stays queued when no agent is in the
-// foreground: typed into a shell prompt, the pointer would run as a command.
-func (s *runtimeServer) wakeMailbox(ctx context.Context, mailbox, messageID string, interrupt bool) string {
-	if !strings.HasPrefix(mailbox, "term_") || !s.terminalHasLiveAgent(ctx, mailbox) {
-		return "queued"
-	}
-	text := fmt.Sprintf("You have 1 orchestration message (%s). Run `orca orchestration check --terminal %s`.", messageID, mailbox)
-	if interrupt {
-		if err := s.terminal.host.Write(ctx, mailbox, "\x1b"); err != nil {
-			return "queued"
-		}
-		time.Sleep(workerWakeDelay)
-	}
-	if err := s.terminal.host.Write(ctx, mailbox, text); err != nil {
-		return "queued"
-	}
-	time.Sleep(workerWakeDelay)
-	if err := s.terminal.host.Write(ctx, mailbox, "\r"); err != nil {
-		return "queued"
-	}
-	return "woke"
-}
-
-// terminalHasLiveAgent reports whether an agent, not a shell, owns the terminal's input.
-func (s *runtimeServer) terminalHasLiveAgent(ctx context.Context, handle string) bool {
-	if s.terminal == nil || s.terminal.host == nil {
-		return false
-	}
-	sessions, err := s.terminal.listSessions(ctx)
-	if err != nil {
-		return false
-	}
-	for _, sess := range sessions.Sessions {
-		if !sess.IsAlive || sess.SessionID != handle {
-			continue
-		}
-		rec, ok := s.terminal.record(sess)
-		return ok && resolveLiveTerminalAgentForServer(s, sess, rec) != nil
-	}
-	return false
 }
 
 // closeWorkerLater retires a finished worker's tab after its last output lands.

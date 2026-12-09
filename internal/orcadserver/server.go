@@ -68,6 +68,7 @@ type runtimeServer struct {
 	portForwards          *portForwardHub
 	clipboard             *clipboardUploadManager
 	orchestration         *orchestrationHub
+	inputGate             *inputGate
 	agentSessions         *agentSessionManager
 	agentHooks            *agentHookManager
 	mobileNotifications   *mobileNotifications
@@ -294,6 +295,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		inputSessions:  inputLedger,
 		clipboard:      newClipboardUploadManager(),
 		orchestration:  newOrchestrationHub(root),
+		inputGate:      newInputGate(),
 		catalog:        workspaces,
 		terminal:       terminal,
 	}
@@ -386,6 +388,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	if terminal != nil {
 		go mux.routeEvents()
 		s.startAgentPresenceWatcher(ctx)
+		s.startOrchestrationDelivery(ctx)
 	}
 	wsHandler := paired.NewWithRegistry(paired.ServerOptions{
 		KeyFunc:     s.currentE2EEKey,

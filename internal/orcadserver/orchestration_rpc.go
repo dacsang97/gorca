@@ -50,7 +50,7 @@ type orchWorker struct {
 	WorktreeID     string `json:"worktreeId,omitempty"`
 	Agent          string `json:"agent,omitempty"`
 	Prompt         string `json:"prompt,omitempty"`
-	Status         string `json:"status"` // "running" | "done" | "closed" | "stopped" | "abandoned"
+	Status         string `json:"status"` // "running" | "done" | "closed" | "exited" | "stopped" | "abandoned"
 	Outcome        string `json:"outcome,omitempty"`
 	TerminalHandle string `json:"terminalHandle,omitempty"`
 	TabID          string `json:"tabId,omitempty"`
@@ -58,10 +58,14 @@ type orchWorker struct {
 	CoordinatorTerminal string `json:"coordinatorTerminal,omitempty"`
 	KeepOpen            bool   `json:"keepOpen,omitempty"`
 	CreatedWorktree     bool   `json:"createdWorktree,omitempty"`
-	SessionID           string `json:"sessionId,omitempty"`
-	Retained            bool   `json:"retained,omitempty"`
-	CreatedAt           int64  `json:"createdAt"`
-	UpdatedAt           int64  `json:"updatedAt"`
+	// SeenAgent: its agent was seen running, so a bare shell later means it exited.
+	SeenAgent bool `json:"seenAgent,omitempty"`
+	// Blocked: the coordinator was told the agent waits on a prompt.
+	Blocked   bool   `json:"blocked,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Retained  bool   `json:"retained,omitempty"`
+	CreatedAt int64  `json:"createdAt"`
+	UpdatedAt int64  `json:"updatedAt"`
 }
 
 type orchApproval struct {
@@ -91,8 +95,13 @@ type orchMessage struct {
 	Outcome       string `json:"outcome,omitempty"`
 	ReportPath    string `json:"reportPath,omitempty"`
 	FilesModified any    `json:"filesModified,omitempty"`
-	Read          bool   `json:"read,omitempty"`
-	CreatedAt     int64  `json:"createdAt"`
+	// StopReason says why an escalation's worker stopped without worker_done.
+	StopReason string `json:"stopReason,omitempty"`
+	Read       bool   `json:"read,omitempty"`
+	// Woken: the recipient's terminal was told about it; Interrupt: tell it mid-turn.
+	Woken     bool  `json:"woken,omitempty"`
+	Interrupt bool  `json:"interrupt,omitempty"`
+	CreatedAt int64 `json:"createdAt"`
 }
 
 type orchGate struct {
@@ -128,6 +137,11 @@ type orchestrationHub struct {
 	mu          sync.Mutex
 	state       persistedOrchState
 	subs        map[*paired.Connection][]*orchSubscriber
+	// deliverMu serialises typed deliveries; kick asks the delivery loop for a pass.
+	deliverMu sync.Mutex
+	kick      chan struct{}
+	// agentMisses counts passes a running worker's agent went unseen (guarded by mu).
+	agentMisses map[string]int
 }
 
 func newOrchestrationHub(root string) *orchestrationHub {
@@ -135,6 +149,7 @@ func newOrchestrationHub(root string) *orchestrationHub {
 		root: root,
 		path: filepath.Join(root, "orchestration-state.json"),
 		subs: make(map[*paired.Connection][]*orchSubscriber),
+		kick: make(chan struct{}, 1),
 	}
 	if raw, err := os.ReadFile(h.path); err == nil {
 		_ = json.Unmarshal(raw, &h.state)
