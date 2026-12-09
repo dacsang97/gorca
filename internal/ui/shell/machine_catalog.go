@@ -114,6 +114,10 @@ func (a *App) machineCatalogsForSidebar(snap state.Snapshot) []sidebar.MachineCa
 		if m.Name == "" && id == "" {
 			m.Name = "This computer"
 		}
+		m.SavedName = m.Name
+		if custom := a.machineNames[id]; custom != "" && id != "" {
+			m.Name = custom
+		}
 		if id == a.activeMachineID && a.client != nil {
 			m.Active = true
 			m.Projects, m.Spaces = snap.Projects, snap.Worktrees
@@ -131,7 +135,11 @@ func (a *App) machineCatalogsForSidebar(snap state.Snapshot) []sidebar.MachineCa
 		if name == "" {
 			name = "Remote machine"
 		}
-		out = append(out, sidebar.MachineCatalog{ID: a.activeMachineID, Name: name, Active: true, Projects: snap.Projects, Spaces: snap.Worktrees, Agents: snap.Agents})
+		m := sidebar.MachineCatalog{ID: a.activeMachineID, Name: name, SavedName: name, Active: true, Projects: snap.Projects, Spaces: snap.Worktrees, Agents: snap.Agents}
+		if custom := a.machineNames[a.activeMachineID]; custom != "" && a.activeMachineID != "" {
+			m.Name = custom
+		}
+		out = append(out, m)
 	}
 	return out
 }
@@ -164,7 +172,7 @@ func (a *App) refreshMachineCatalogs(ctx context.Context) {
 		if name == "" {
 			name = "Remote machine"
 		}
-		m := sidebar.MachineCatalog{ID: remote.ID, Name: name}
+		m := sidebar.MachineCatalog{ID: remote.ID, Name: name, Host: remote.Host}
 		if remote.Unavailable != "" {
 			m.Status = "Unavailable"
 		}

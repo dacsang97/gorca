@@ -18,6 +18,10 @@ import (
 type appPreferences struct {
 	Theme    string `json:"theme,omitempty"`
 	FontSize int    `json:"fontSize,omitempty"`
+	// MachineNames holds the names the user gave saved machines, by machine
+	// ID. Like Orca's host display labels they stay on this computer: the
+	// saved link and the remote machine keep their own names.
+	MachineNames map[string]string `json:"machineNames,omitempty"`
 }
 
 // LoadAppPreferences applies the saved theme and font size from
@@ -42,6 +46,7 @@ func (a *App) LoadAppPreferences() {
 	if prefs.FontSize >= 10 && prefs.FontSize <= 24 {
 		a.setFontSize(prefs.FontSize)
 	}
+	a.setMachineNames(prefs.MachineNames)
 }
 
 // saveAppPreferences writes the current theme and font size beside the app's
@@ -52,8 +57,9 @@ func (a *App) saveAppPreferences() {
 	}
 	a.prefsLoaded.Store(true)
 	raw, err := json.MarshalIndent(appPreferences{
-		Theme:    themeModeValue(a.settings.ThemeMode),
-		FontSize: a.settings.FontSize,
+		Theme:        themeModeValue(a.settings.ThemeMode),
+		FontSize:     a.settings.FontSize,
+		MachineNames: a.machineNamesSnapshot(),
 	}, "", "  ")
 	if err != nil {
 		return

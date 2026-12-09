@@ -141,6 +141,7 @@ func (a *App) settingsView(c *ui.Context) {
 		OnInboundAccess:     a.updateInboundMachineAccess,
 		OnAddRemoteLink:     a.addRemoteServer,
 		OnRemoveRemote:      a.removeSavedMachine,
+		OnRenameMachine:     a.renameMachine,
 		SharedRemoteCatalog: a.SharedRemoteCatalog,
 		OnCopyRemoteLink:    a.copyRemoteServerLink,
 		OnOpenMobilePairing: func() {
@@ -595,6 +596,7 @@ func (a *App) removeInactiveMachine(id string) {
 				a.PostToast("Could not remove machine: " + err.Error())
 			} else {
 				a.PostToast("Machine removed from the saved list")
+				a.forgetMachineName(id)
 				go a.refreshRemoteServers()
 			}
 			a.invalidateSettings()

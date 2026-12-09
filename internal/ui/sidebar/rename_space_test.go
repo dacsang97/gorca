@@ -109,3 +109,51 @@ func TestSpaceMenuRenamesWorktreesAndWorkspaces(t *testing.T) {
 		t.Fatalf("an unchanged name was sent: %v", renamed[len(want):])
 	}
 }
+
+// A saved machine's header can be renamed from its menu; this computer cannot.
+func TestMachineMenuRenamesSavedMachine(t *testing.T) {
+	s := NewState()
+	split := float32(420)
+	snap := state.Snapshot{Runtime: state.RuntimeStatus{Connected: true}}
+	var gotID, gotLabel string
+	cb := Callbacks{
+		Palette: theme.Dark,
+		Machines: []MachineCatalog{
+			{Name: "This computer", SavedName: "This computer", Active: true},
+			{ID: "studio", Name: "Build box", SavedName: "Studio", Host: "studio.ts.net:6768"},
+		},
+		OnRenameMachine: func(id, label string) { gotID, gotLabel = id, label },
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, snap, &split, false, cb)
+	}, 320, 900)
+	tester.Frame()
+	if err := tester.RightClick("This computer"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if tester.HasText("Rename Machine…") {
+		t.Fatal("this computer has no saved link to rename")
+	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
+	if err := tester.RightClick("Build box"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("Rename Machine…"); err != nil {
+		t.Fatalf("machine menu: %v (%v)", err, tester.Texts())
+	}
+	tester.Frame()
+	r := s.machineRename
+	if !r.Open || r.ID != "studio" || r.Original != "Studio" || r.Custom != "Build box" || r.Detail != "studio.ts.net:6768 · Orca link" {
+		t.Fatalf("dialog seeded with %+v", r)
+	}
+	if err := tester.Click("Use saved name"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if gotID != "studio" || gotLabel != "" {
+		t.Fatalf("reset sent %q %q", gotID, gotLabel)
+	}
+}

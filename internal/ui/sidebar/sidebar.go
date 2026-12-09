@@ -26,6 +26,7 @@ type State struct {
 	renameTarget      renameTarget // Space a Rename menu action is renaming
 	renameName        string
 	renameOpen        bool
+	machineRename     uikit.MachineRename // machine a Rename Machine action is renaming
 	collapsedStatuses map[state.Urgency]bool
 	pinnedAgents      map[string]bool
 	ShowIdleAgents    bool
@@ -147,6 +148,9 @@ type Callbacks struct {
 	OnSelectMachineSpace func(machineID string, space state.Worktree)
 	OnOpenMachineProject func(machineID string, project state.Project)
 	OnConnectMachine     func(machineID string)
+	// OnRenameMachine sets the label GOrca shows for a saved machine; ""
+	// restores the saved name.
+	OnRenameMachine func(machineID, label string)
 	// OnMachineScopeChanged receives the scope after the user changes it, so
 	// it can be saved; nil means all machines.
 	OnMachineScopeChanged func(scope []string)
@@ -167,6 +171,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 		renderNewSpaceDialog(c, s, cb)
 		renderRemoveDialog(c, s, cb)
 		renderRenameDialog(c, s, cb)
+		uikit.MachineRenameDialog(c, &s.machineRename, cb.Palette, cb.OnRenameMachine)
 		return
 	}
 	filtered := cb
@@ -225,6 +230,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 	renderNewSpaceDialog(c, s, cb)
 	renderRemoveDialog(c, s, cb)
 	renderRenameDialog(c, s, cb)
+	uikit.MachineRenameDialog(c, &s.machineRename, cb.Palette, cb.OnRenameMachine)
 }
 
 func mergeMachineAgents(machines []MachineCatalog) []*state.AgentItem {

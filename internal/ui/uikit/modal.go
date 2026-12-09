@@ -17,7 +17,10 @@ type ModalProps struct {
 	DangerOk   bool    // Styles primary button with BtnDanger
 	OkDisabled bool    // Disables primary button
 	NoFooter   bool    // Hides default Cancel/OK footer
-	OnClose    func()  // Invoked whenever the dialog closes via backdrop, Esc, X, or Cancel
+	// FooterStart renders secondary actions (such as a reset) at the footer's
+	// leading edge, apart from Cancel and the primary action.
+	FooterStart func()
+	OnClose     func() // Invoked whenever the dialog closes via backdrop, Esc, X, or Cancel
 }
 
 // Modal renders a clean single-shell dialog directly on ui.DialogBase (zero double-boxing!)
@@ -60,16 +63,15 @@ func Modal(c *ui.Context, open *bool, p theme.Palette, props ModalProps, content
 							ui.Text(c, props.Subtitle).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap().Pretty()
 						}
 					})
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-						Hotkey(c, "esc", true, p)
-						if ActionIcon(c, icons.Close, p, ActionIconProps{
-							BoxSize:   26,
-							GlyphSize: 14,
-							Title:     "Close",
-						}).Clicked() {
-							*open = false
-						}
-					})
+					// Esc already closes every dialog; a key badge beside the
+					// close button only repeats what the X says.
+					if ActionIcon(c, icons.Close, p, ActionIconProps{
+						BoxSize:   26,
+						GlyphSize: 14,
+						Title:     "Close",
+					}).Clicked() {
+						*open = false
+					}
 				})
 				theme.HDivider(c, p.BorderSubtle)
 			}
@@ -85,6 +87,9 @@ func Modal(c *ui.Context, open *bool, p theme.Palette, props ModalProps, content
 			if !props.NoFooter {
 				theme.HDivider(c, p.BorderSubtle)
 				ui.Row(c).FillWidth().Padding(12, 18).Gap(8).AlignItems(ui.Center).Justify(ui.End).Shrink(0).Children(func() {
+					if props.FooterStart != nil {
+						ui.Row(c).Grow(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(props.FooterStart)
+					}
 					cancelLbl := props.CancelText
 					if cancelLbl == "" {
 						cancelLbl = "Cancel"

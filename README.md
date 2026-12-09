@@ -47,6 +47,8 @@ On Windows, if you manually configured a program-specific firewall rule for Orca
 
 Type in the sidebar's **Search** field (**⌥⌘F** on macOS, **Ctrl+Alt+F** on Windows) to filter projects, spaces and agents by name, branch or folder; **↑/↓** and **Enter** open a match, and **Esc** clears the search, then returns to the workspace. The **⌘** button beside it opens the Command Palette (**⌘K**). The footer's machine filter works like Rex: click a machine to show only it, or tick its checkbox to show several; **Online machines** follows whichever machines are reachable, and **Needs attention** / **Agents running** narrow the list to spaces whose agents need you or are working. The machine choice is remembered per window.
 
+To rename a remote machine, right-click its header in the sidebar and choose **Rename Machine…**, or click **Rename…** beside it in **Settings → Machines**. The name is shown only in GOrca on this computer: the saved link, Orca Desktop and the remote machine keep their own names. Leave the field blank, or click **Use saved name**, to show the saved name again.
+
 Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, or to split the pane. The menu also suggests installed agent CLIs detected on the workspace runtime host; select one to launch its terminal interface. Switch profiles in **Settings → Profiles**.
 
 The left sidebar holds projects, spaces, and agents. Open the right sidebar from the right end of the tab bar, and hide it from the right corner of its own header. Use **Files**, **Changes**, and **Search** in that header to switch tools, or drag the divider to resize the sidebar.

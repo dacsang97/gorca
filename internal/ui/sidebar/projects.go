@@ -27,10 +27,14 @@ type projectRow struct {
 // and mutable operations stay on the window's active connection.
 type MachineCatalog struct {
 	ID, Name, Status string
-	Active           bool
-	Projects         []state.Project
-	Spaces           []state.Worktree
-	Agents           []*state.AgentItem
+	// SavedName is the name the saved link carries; Name differs from it
+	// when the user renamed the machine in GOrca.
+	SavedName string
+	Host      string // host:port of a saved remote link
+	Active    bool
+	Projects  []state.Project
+	Spaces    []state.Worktree
+	Agents    []*state.AgentItem
 }
 
 func (m MachineCatalog) key() string {
@@ -614,5 +618,6 @@ func renderMachineRow(c *ui.Context, s *State, m MachineCatalog, cb Callbacks) {
 		if btn.Clicked() && !clickedConnect {
 			s.toggleProjectSection(m.key())
 		}
+		machineContextMenu(c, s, btn, m, cb)
 	})
 }
