@@ -29,6 +29,7 @@ func TestRotatingLogRollsOverAtLimit(t *testing.T) {
 func TestProfileLogWaitsForOrcadProfile(t *testing.T) {
 	profile := filepath.Join(t.TempDir(), "orcad-profile")
 	l := NewProfileLog(profile, DesktopLogFile)
+	defer l.Close()
 	if _, err := l.Write([]byte("early\n")); err != nil {
 		t.Fatal(err)
 	}

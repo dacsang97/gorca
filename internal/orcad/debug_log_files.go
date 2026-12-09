@@ -186,3 +186,13 @@ func (l *ProfileLog) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// Close closes the log file if it was opened.
+func (l *ProfileLog) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.file == nil {
+		return nil
+	}
+	return l.file.Close()
+}
