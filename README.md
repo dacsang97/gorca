@@ -115,9 +115,20 @@ The app embeds the Go `orcad` daemon and standalone `orca` CLI. Windows Setup at
 pwsh ./scripts/package-windows.ps1
 ```
 
+## Orchestrator
+
+Turn on **Settings → Integrations → Orchestrator** to install the `orchestration` and `orca-cli` skills into this computer's agent skill folders (`~/.agents/skills`, plus `~/.claude/skills` and `~/.cursor/skills` for those agents). Then ask an agent running in a GOrca terminal to "use orchestration" and it splits the work across worker agents:
+
+- **Workers:** `orca orchestration worker-start --spec-file task.md --agent claude --worktree new-child` opens a tab for the worker in the chosen worktree (`current`, `new-child`, `new-top-level`, or a selector) and hands it the task. Workers can be Claude Code, Codex, Gemini, OpenCode, Copilot, Cursor, Pi, or Oh My Pi.
+- **Mail:** a worker's `ask`, `send` and `worker_done` reach the terminal that started it, which is woken with a one-line pointer to `orca orchestration check` once an agent is in the foreground; `reply` and `send --to dispatch:<id>` reach the worker the same way. A finished worker's tab closes unless it was started with `--keep-open`.
+- **Guides:** `orca skills get orchestration` (and `--reference`, `--full`) prints the guide that matches the installed GOrca version, without an Orca installation.
+- **Sidebar:** worktrees and tabs that the CLI or workers create, change, or remove appear in the sidebar as they change. Worktree selectors accept `id:`, `path:`, `name:` and `branch:`, and `--worktree current` resolves the worktree of the calling terminal or folder.
+
+Not yet supported: `--on` remote placement, chat-session workers, and `issue:` / `identity:` worktree selectors. Turning the switch off removes only skill folders GOrca installed.
+
 ## Managed Agent Hooks
 
-Enable opt-in terminal status and prompt-derived conversation titles in **Settings → Agent Hooks** (local host workspaces only; remote server connections do not install or read local hook titles).
+Enable opt-in terminal status and prompt-derived conversation titles in **Settings → Integrations → Agent hooks** (local host workspaces only; remote server connections do not install or read local hook titles).
 
 - **Supported CLIs & approval:** Supports **Codex** (`codex`), **Claude Code** (`claude`), **Antigravity** (`agy`, on macOS and Windows), **Pi** (`pi`), and **Oh My Pi** (`omp`) without an Orca installation or any external LLM naming call. Codex hooks stay at **Approval required** until you approve GOrca's hook prompt inside Codex; GOrca never writes self-approvals into `~/.codex/config.toml` or shifts existing approved hook slots on install/repair.
 - **Reopening existing terminals:** Terminals opened before enabling hooks do not carry pane-scoped hook credentials. Reopen existing terminal tabs after enabling so newly spawned shells and `+` menu launches bind to the local receiver.
