@@ -57,6 +57,10 @@ func TestMobilePairingSkipsShadowedPortsAndSelfVerifiesEndpointKey(t *testing.T)
 	fakeHome := makeShortTestDir(t, "gp-qr-home-")
 	t.Setenv("HOME", fakeHome)
 	t.Setenv("APPDATA", fakeHome)
+	// Deferred import discovers its source from these variables; a Gorca terminal points them
+	// at the live Gorca profile, so keep the test inside its fake home.
+	t.Setenv("ORCA_USER_DATA", filepath.Join(fakeHome, "no-orca"))
+	t.Setenv("ORCA_USER_DATA_PATH", filepath.Join(fakeHome, "no-orca"))
 
 	// 1. Expired or near-expiry unscanned mobile offers are never reused by CreateOffer.
 	regDir := makeShortTestDir(t, "gp-qr-exp-")
@@ -357,6 +361,10 @@ func TestPinnedBindMismatchReportsTruthfulReasonAndDeletedRootSelfStops(t *testi
 		fakeHome := makeShortTestDir(t, "gp-pin-home-")
 		t.Setenv("HOME", fakeHome)
 		t.Setenv("APPDATA", fakeHome)
+		// Deferred import discovers its source from these variables; a Gorca terminal points them
+		// at the live Gorca profile, so keep the test inside its fake home.
+		t.Setenv("ORCA_USER_DATA", filepath.Join(fakeHome, "no-orca"))
+		t.Setenv("ORCA_USER_DATA_PATH", filepath.Join(fakeHome, "no-orca"))
 		srvRoot := filepath.Join(fakeHome, "pinned-srv")
 		runCtx, stopSrv := context.WithCancel(ctx)
 		doneCh := make(chan error, 1)

@@ -209,6 +209,9 @@ func ImportFromOrcaSource(ctx context.Context, opts ImportOptions) (*MigrationCo
 	if opts.ConfirmCutover && !opts.RequireExclusiveFence {
 		return nil, errors.New("profile: ConfirmCutover requires RequireExclusiveFence")
 	}
+	if opts.RequireExclusiveFence && IsGorcaProfileRoot(sourceReal) {
+		return nil, ErrSourceIsGorcaProfile
+	}
 	if err := checkPendingSourceServeUpdate(sourceReal); err != nil {
 		return nil, err
 	}

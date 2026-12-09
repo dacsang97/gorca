@@ -57,6 +57,20 @@ type MigrationPreview struct {
 // ErrAmbiguousSourceRoot indicates multiple distinct Orca roots exist without an explicit selection.
 var ErrAmbiguousSourceRoot = errors.New("profile: multiple Orca data directories detected; explicit root selection required")
 
+// ErrSourceIsGorcaProfile rejects a cutover whose source is a Gorca orcad profile. Cutover fences the
+// source and rotates its pairing identity, which would cut off every device paired with that Gorca.
+var ErrSourceIsGorcaProfile = errors.New("profile: source is a Gorca orcad profile, not an Orca profile; refusing cutover")
+
+// gorcaProfileMarker is written into every Gorca orcad profile and never exists in an Orca profile.
+const gorcaProfileMarker = ".gorca-go-orcad"
+
+// IsGorcaProfileRoot reports whether root is a Gorca orcad profile rather than an Orca one.
+// Terminals opened from Gorca export ORCA_USER_DATA_PATH pointing at Gorca's own profile, so any
+// discovery run from such a terminal would otherwise pick the running Gorca as its Orca source.
+func IsGorcaProfileRoot(root string) bool {
+	return fileExistsRegular(filepath.Join(root, gorcaProfileMarker))
+}
+
 // DiscoverOrcaRoots probes explicit/env overrides and standard Desktop + standalone Orca directories.
 // On case-sensitive macOS/Linux volumes, both lowercase `orca` and capitalized `Orca` are probed;
 // if two distinct roots resolve to different inodes/realpaths without an explicit override, ambiguous=true.
@@ -109,6 +123,9 @@ func DiscoverOrcaRoots(explicit string) (roots []DiscoveredRoot, ambiguous bool,
 			return
 		}
 		if source != "explicit" && source != "env" && !hasIdx && !hasLeg && !hasAuth {
+			return
+		}
+		if source != "explicit" && IsGorcaProfileRoot(realPath) {
 			return
 		}
 		seen[realPath] = true
