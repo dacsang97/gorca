@@ -203,6 +203,29 @@ func detectChildProcessAgent(shellPID uint32) string {
 // circles ◐◓◑◒ that Claude Code 2.1.228+ cycles while a turn runs. Missing the
 // quarter circles reads every running Claude turn as at rest whenever hooks are not
 // reporting for the pane.
+func detectSessionProcessAgent(shellPID uint32, fgPgid int32) string {
+	if fgPgid > 0 && uint32(fgPgid) != shellPID {
+		if fg, ok := readSingleProcess(int(fgPgid)); ok {
+			if ag := classifyAgentFromArgs(fg.comm, fg.args); ag != "" {
+				return ag
+			}
+		}
+	}
+	if childAg := detectChildProcessAgent(shellPID); childAg != "" {
+		return childAg
+	}
+	// Direct-command PTYs (e.g. `session.tabs.createTerminal` launching `omp` as the PTY root
+	// process rather than inside an interactive parent shell) run the agent at `shellPID` itself.
+	if shellPID > 0 {
+		if self, ok := readSingleProcess(int(shellPID)); ok {
+			if ag := classifyAgentFromArgs(self.comm, self.args); ag != "" {
+				return ag
+			}
+		}
+	}
+	return ""
+}
+
 func isBrailleSpinnerRune(r rune) bool { return r >= 0x2800 && r <= 0x28ff }
 
 func isQuarterCircleSpinnerRune(r rune) bool { return r >= 0x25d0 && r <= 0x25d3 }
@@ -267,10 +290,15 @@ func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarp
 		if json.Unmarshal([]byte(sess.AgentStatus), &osc) == nil && (osc.State == "idle" || isValidAgentStatusState(osc.State)) {
 			ag := strings.TrimSpace(osc.AgentType)
 			if ag == "" || ag == "unknown" {
-				if procAg := detectChildProcessAgent(derefUint32(sess.PID)); procAg != "" {
+				if procAg := detectSessionProcessAgent(derefUint32(sess.PID), sess.FgPgid); procAg != "" {
 					ag = procAg
 				} else if titleAg, _ := detectAgentFromTitle(firstNonempty(sess.LastTitle, rec.Title)); titleAg != "" {
-					ag = titleAg
+					launchAg := normalizeAgentSlug(firstNonempty(rec.LaunchAgent, rec.AgentIdentity))
+					if titleAg == "pi" && launchAg == "omp" {
+						ag = "omp"
+					} else {
+						ag = titleAg
+					}
 				} else {
 					ag = normalizeAgentSlug(firstNonempty(rec.LaunchAgent, rec.AgentIdentity))
 				}
@@ -295,16 +323,8 @@ func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarp
 		return nil
 	}
 
-	var procAg string
-	if sess.FgPgid > 0 && uint32(sess.FgPgid) != shellPID {
-		if fg, ok := readSingleProcess(int(sess.FgPgid)); ok {
-			procAg = classifyAgentFromArgs(fg.comm, fg.args)
-		}
-	}
+	procAg := detectSessionProcessAgent(shellPID, sess.FgPgid)
 	foregroundAntigravity := procAg == "antigravity"
-	if procAg == "" {
-		procAg = detectChildProcessAgent(shellPID)
-	}
 	title := firstNonempty(sess.LastTitle, rec.Title)
 	titleAg, titleStatus := detectAgentTitle(title)
 	// Hookless agents at rest are idle unless their title was seen finishing a turn.

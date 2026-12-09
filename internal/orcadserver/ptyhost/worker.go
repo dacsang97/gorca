@@ -144,6 +144,9 @@ func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
 		startedMS = time.Now().UnixMilli()
 	}
 	selfExe, _ := os.Executable()
+	if resolvedSelf, rErr := filepath.EvalSymlinks(selfExe); rErr == nil && resolvedSelf != "" {
+		selfExe = resolvedSelf
+	}
 	ident := Identity{
 		PID:             pid,
 		StartedAtMS:     float64(startedMS),

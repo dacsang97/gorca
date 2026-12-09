@@ -1,0 +1,235 @@
+package ptyhost
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/plugins/terminal"
+)
+
+func newGhosttyTestTerm(t *testing.T, cols, rows int) *terminal.Terminal {
+	t.Helper()
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	conn, peer := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close() })
+	term, err := terminal.New(terminal.Options{Conn: conn})
+	if err != nil {
+		t.Fatalf("terminal.New: %v", err)
+	}
+	t.Cleanup(func() { _ = term.Close() })
+	term.Resize(cols, rows)
+	return term
+}
+
+// TestVTUltravioletDifferentialRedrawParityWithGhostty reproduces the exact
+// differential primary-screen rendering sequence emitted by agy
+// (charmbracelet/ultraviolet + charmbracelet/x/ansi) while a background tab is
+// paused (> 32 KiB so rawReplayLost == true) and proves character-for-character
+// parity between vtState.snapshot replay and a live libghostty-vt terminal.
+func TestVTUltravioletDifferentialRedrawParityWithGhostty(t *testing.T) {
+	const cols, rows = 96, 20
+	v := newVTState(cols, rows, "/Users/evan1/Documents/Code/nakube")
+	live := newGhosttyTestTerm(t, cols, rows)
+
+	feedBoth := func(s string) {
+		b := []byte(s)
+		v.Feed(b)
+		live.Feed(b)
+	}
+
+	// 1. Push > 32 KiB of scrollback history so fastRawReplayCap is exceeded
+	// and snapshot() must reconstruct scrollback + screen from vtState.
+	for i := 0; i < 420; i++ {
+		feedBoth(fmt.Sprintf("history-%03d: %s\r\n", i, strings.Repeat("x", 80)))
+	}
+	if !v.rawReplayLost {
+		t.Fatal("precondition failed: expected rawReplayLost == true after > 32 KiB output")
+	}
+
+	// 2. Frame 1: agy draws OSC 8 file links, spinner status, and wide BMP emoji rows.
+	feedBoth("\x1b[?2026h\x1b[2 q")
+	feedBoth("\x1b[10;1H  \x1b]8;;file:///workspace/gorca/internal/ui/automations/editor_modal.go\x1b\\gorca/internal/ui/automations/editor_modal.go\x1b]8;;\x1b\\")
+	feedBoth("\x1b[11;1H  \x1b]8;;file:///workspace/gorca/internal/ui/automations/state.go\x1b\\gorca/internal/ui/automations/state.go\x1b]8;;\x1b\\")
+	feedBoth("\x1b[12;1H  \x1b]8;;file:///workspace/gorca/internal/ui/automations/view.go\x1b\\gorca/internal/ui/automations/view.go\x1b]8;;\x1b\\")
+	feedBoth("\x1b[14;1H✨ 4/5 steps · Loading...")
+	feedBoth("\x1b[16;1H✅ Old status row with wide BMP icons ❌⚡⭐")
+	feedBoth("\x1b[?2026l")
+
+	// 3. Intermediate CSI probes/cursor-style/shift sequences that must NOT misfire
+	// as CUU ('A'), ICH ('@'), or DECSET.
+	feedBoth("\x1b[2 A\x1b[2 @\x1b[?2026$p")
+
+	// 4. Frame 2: ultraviolet differential update erases stale links & spinner using
+	// REP (` \x1b[<n>b`), jumps across 8-col tab stops with CHT (`\x1b[<n>I`) and
+	// CBT (`\x1b[<n>Z`), draws borders with `─\x1b[<n>b`, overwrites BMP wide emoji
+	// cells cleanly, and scrolls inside a DECSTBM region with IL/DL.
+	feedBoth("\x1b[?2026h")
+	feedBoth("\x1b[10;1H \x1b[65b\x1b[10;1H│ Schedule & Execution\x1b[3I│ Ready")
+	feedBoth("\x1b[11;1H \x1b[65b\x1b[11;1H│ Responsiveness\x1b[4I│ 24/24\x1b[2Z(100%)")
+	feedBoth("\x1b[12;1H \x1b[65b\x1b[12;1H│ Tổng cộng\x1b[5I│ PASS")
+	feedBoth("\x1b[13;1H├\x1b[0m─\x1b[54b┤")
+	feedBoth("\x1b[14;1H \x1b[40b\x1b[14;1H✨ Completed all 5/5 verification checks")
+	// Overwrite right half (col 1) of wide emoji ✅ at row 16 col 0..1 with narrow ASCII.
+	feedBoth("\x1b[16;2HClean narrow overwrite\x1b[K")
+	// Exercise DECSTBM + IL + DL + post-snapshot live continuation.
+	feedBoth("\x1b[10;18r\x1b[15;6H\x1b[LInserted summary row\x1b[17;4H\x1b[M")
+	feedBoth("\x1b[18;1H\x1b]8;;https://github.com/dacsang97/gorca/pull/86\x1b\\PR #86\x1b]8;;\x1b\\")
+	feedBoth("\x1b[?2026l")
+
+	snap := v.snapshot(30, true)
+	for _, stale := range []string{
+		"editor_modal.go",
+		"state.go",
+		"view.go",
+		"4/5 steps · Loading...",
+		"Old status row",
+	} {
+		if strings.Contains(snap.SnapshotANSI, stale) {
+			t.Fatalf("stale TUI frame text %q leaked into SnapshotANSI:\n%q", stale, snap.SnapshotANSI)
+		}
+	}
+	if !strings.Contains(snap.SnapshotANSI, "\x1b]8;;https://github.com/dacsang97/gorca/pull/86\x1b\\PR #86\x1b]8;;\x1b\\") {
+		t.Fatalf("expected OSC 8 hyperlink preserved in SnapshotANSI, got:\n%q", snap.SnapshotANSI)
+	}
+
+	// Replay snapshot into a fresh Ghostty terminal (with limited 30-row scrollback on both
+	// or comparing the last 30 scrollback + 20 screen lines) and then feed one more differential
+	// update to verify cursor + DECSTBM scroll-region state also match after resume.
+	resumed := newGhosttyTestTerm(t, cols, rows)
+	resumed.Feed([]byte("\x18\x1b\\\x1b[?2026l\x1bc\x1b[3J"))
+	resumed.Feed([]byte(snap.ScrollbackANSI + snap.SnapshotANSI + snap.RehydrateSequences + snap.FrameRestoreANSI + snap.PendingEscapeTailANSI))
+
+	// Feed post-resume live output that relies on the active DECSTBM region (10..18) and cursor state.
+	postResume := "\r\nPost-resume differential line inside scroll region"
+	feedBoth(postResume)
+	resumed.Feed([]byte(postResume))
+
+	liveLines := strings.Split(live.Text(), "\n")
+	resumedLines := strings.Split(resumed.Text(), "\n")
+	// Compare the tail (30 scrollback lines + active screen lines).
+	if len(resumedLines) < 40 || len(liveLines) < len(resumedLines) {
+		t.Fatalf("unexpected line counts: live=%d resumed=%d\nresumed:\n%s", len(liveLines), len(resumedLines), resumed.Text())
+	}
+	liveTail := liveLines[len(liveLines)-len(resumedLines):]
+	for i := range resumedLines {
+		if resumedLines[i] != liveTail[i] {
+			t.Fatalf("line %d mismatch against libghostty-vt:\n got: %q\nwant: %q\nfull resumed:\n%s\nfull live tail:\n%s",
+				i, resumedLines[i], liveTail[i], strings.Join(resumedLines, "\n"), strings.Join(liveTail, "\n"))
+		}
+	}
+}
+
+func TestVTScrollbackNotErasedBySnapshotClearScreen(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		totalLines int
+		rows       int
+	}{
+		{"FewerScrollbackLinesThanScreenHeight", 9, 6}, // 4 scrollback lines (< rows-1 = 5)
+		{"ExactScreenfulOfScrollback", 11, 6},          // 5 scrollback lines (== rows-1)
+		{"MultiScreenScrollback", 25, 6},               // 20 scrollback lines (> rows)
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newVTState(40, tc.rows, "")
+			live := newGhosttyTestTerm(t, 40, tc.rows)
+			v.invalidateRawReplay()
+
+			for i := 0; i < tc.totalLines; i++ {
+				var line string
+				if i < tc.totalLines-1 {
+					line = fmt.Sprintf("line-%02d\r\n", i)
+				} else {
+					line = fmt.Sprintf("line-%02d", i)
+				}
+				v.Feed([]byte(line))
+				live.Feed([]byte(line))
+			}
+
+			snap := v.snapshot(2000, true)
+			replayed := replayVTSnapshot(snap)
+			if replayed.scrollback.Len() != v.scrollback.Len() {
+				t.Fatalf("vtState scrollback count after replay = %d, want %d", replayed.scrollback.Len(), v.scrollback.Len())
+			}
+			if got, want := renderAllPlain(replayed), renderAllPlain(v); got != want {
+				t.Fatalf("vtState replay lost lines:\ngot:\n%s\nwant:\n%s", got, want)
+			}
+
+			resumed := newGhosttyTestTerm(t, 40, tc.rows)
+			resumed.Feed([]byte(snap.ScrollbackANSI + snap.SnapshotANSI))
+			if got, want := resumed.Text(), live.Text(); got != want {
+				t.Fatalf("libghostty-vt replay mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+			}
+		})
+	}
+}
+
+func TestVTWideEmojiOverlapAndEscapeRecovery(t *testing.T) {
+	const cols, rows = 32, 6
+	v := newVTState(cols, rows, "")
+	live := newGhosttyTestTerm(t, cols, rows)
+	v.invalidateRawReplay()
+
+	seq := strings.Join([]string{
+		// Row 1: overwrite left half of ✨ and right half of ✅, then DCH/ICH across ⚡.
+		"\x1b[1;1H✨AB✅CD⚡EF",
+		"\x1b[1;1HX", // overwrites left half of ✨ -> "X AB..."
+		"\x1b[1;6HY", // overwrites right half of ✅ -> "X AB YCD..."
+		"\x1b[1;9H\x1b[P",
+		// Row 2: C0 carriage return inside CSI + CAN aborting broken CSI.
+		"\x1b[2;5HHELLO\x1b[\r2C!",
+		"\x1b[99;99\x18OK",
+		// Row 3: Unterminated OSC aborted by ESC [ CUP.
+		"\x1b]0;broken-title\x1b[3;1HRECOVERED",
+		// Row 4: Soft-wrapped line into wide rune at col cols-1, plus pendingWrap at end.
+		"\x1b[4;1H" + strings.Repeat("a", cols-1) + "你好" + strings.Repeat("z", cols-4),
+	}, "")
+
+	v.Feed([]byte(seq))
+	live.Feed([]byte(seq))
+
+	// Feed one more character to verify pendingWrap parity at the right margin.
+	v.Feed([]byte("W"))
+	live.Feed([]byte("W"))
+
+	snap := v.snapshot(100, true)
+	resumed := newGhosttyTestTerm(t, cols, rows)
+	resumed.Feed([]byte(snap.ScrollbackANSI + snap.SnapshotANSI))
+
+	if got, want := resumed.Text(), live.Text(); got != want {
+		t.Fatalf("wide-overlap/escape parity mismatch with libghostty-vt:\ngot:\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func TestVTDECAWMAutoWrapAndSaveRestore(t *testing.T) {
+	const cols, rows = 20, 6
+	v := newVTState(cols, rows, "")
+	live := newGhosttyTestTerm(t, cols, rows)
+	v.invalidateRawReplay()
+
+	// Oh My Pi (`omp`) wraps every render in `\x1b[?7l ... \x1b[?7h` and writes full-width
+	// lines + `\x1b[B\r`, and uses `\x1b7\x1b[?7l ... \x1b8` during startup probes.
+	seq := strings.Join([]string{
+		"\x1b[1;1H\x1b7\x1b[?7l",
+		strings.Repeat("A", cols) + "XYZ", // clamps last char to Z at col 20 without wrapping onto row 2!
+		"\x1b[B\rROW2-NO-WRAP-" + strings.Repeat("B", cols),
+		"\x1b8", // DECRC restores col 1, row 1 while DECAWM remains off until ?7h!
+		"\x1b[3;1H" + strings.Repeat("C", cols) + "CLAMPED",
+		"\x1b[?7h\x1b[4;1H" + strings.Repeat("D", cols) + "WRAPPED",
+	}, "")
+
+	v.Feed([]byte(seq))
+	live.Feed([]byte(seq))
+
+	snap := v.snapshot(50, true)
+	resumed := newGhosttyTestTerm(t, cols, rows)
+	resumed.Feed([]byte(snap.ScrollbackANSI + snap.SnapshotANSI + snap.RehydrateSequences))
+
+	if got, want := resumed.Text(), live.Text(); got != want {
+		t.Fatalf("DECAWM (?7l/?7h) parity mismatch with libghostty-vt:\ngot:\n%q\nwant:\n%q", got, want)
+	}
+}

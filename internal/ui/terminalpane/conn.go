@@ -236,6 +236,11 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			c.rpos = 0
 			c.buf = c.buf[:0]
 			c.pendingResizes = c.pendingResizes[:0]
+			wasClientPaused := c.paused
+			c.paused = false
+			resumeServer := wasClientPaused && !c.serverPaused && c.sender != nil
+			sid := c.streamID.Load()
+			sender := c.sender
 			if sp.Cols > 0 && sp.Rows > 0 {
 				c.lastCols = sp.Cols
 				c.lastRows = sp.Rows
@@ -246,6 +251,9 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			onTitle := c.onTitle
 			c.mu.Unlock()
 
+			if resumeServer && sid != 0 {
+				_ = sender.SendSetOutputPaused(sid, false)
+			}
 			// Resize synchronously BEFORE any SnapshotChunk bytes enter Read().
 			if onResize != nil && sp.Cols > 0 && sp.Rows > 0 {
 				onResize(sp.Cols, sp.Rows)
@@ -254,8 +262,8 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 				onTitle(sp.LastTitle)
 			}
 			if isResync {
-				// Cancel half-open APC/OSC/DCS + release stuck DEC ?2026 hold + RIS full reset before replaying snapshot.
-				c.appendOutput([]byte("\x18\x1b\\\x1b[?2026l\x1bc\x1b]133;A;redraw=1\a\x1b]133;C\a"))
+				// Cancel half-open APC/OSC/DCS + release stuck DEC ?2026 hold + RIS full reset + clear scrollback before replaying snapshot.
+				c.appendOutput([]byte("\x18\x1b\\\x1b[?2026l\x1bc\x1b[3J\x1b]133;A;redraw=1\a\x1b]133;C\a"))
 			}
 		}
 

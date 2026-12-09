@@ -422,3 +422,60 @@ func TestWorkerFencedKillRequiresNativeExit(t *testing.T) {
 	}
 	checkAttached(recreated.(CreateResult).IncarnationID)
 }
+
+func TestManagedDaemonMatchesCurrentBuildChecksWorkerExecutableAndSymlinkUpdates(t *testing.T) {
+	base := t.TempDir()
+	bridgeBin := filepath.Join(base, "orca-terminal-host")
+	workerV1 := filepath.Join(base, "image-v1", "orcad")
+	workerV2 := filepath.Join(base, "image-v2", "orcad")
+	currentLink := filepath.Join(base, "current")
+
+	for _, p := range []string{bridgeBin, workerV1, workerV2} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("bin"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t0 := time.Now().Add(-10 * time.Minute)
+	_ = os.Chtimes(workerV1, t0, t0)
+	t2 := time.Now()
+	_ = os.Chtimes(workerV2, t2, t2)
+
+	if err := os.Symlink(filepath.Join(base, "image-v1"), currentLink); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	currentWorker := filepath.Join(currentLink, "orcad")
+
+	ident := Identity{
+		PID:             1234,
+		StartedAtMS:     float64(t0.Add(time.Minute).UnixMilli()),
+		EntryPath:       bridgeBin,
+		SpawnerExecPath: workerV1,
+	}
+	if !managedDaemonMatchesCurrentBuild(ident, bridgeBin, currentWorker) {
+		t.Fatal("expected daemon running image-v1 to match current -> image-v1")
+	}
+
+	// Flip `current` symlink to `image-v2` while `orca-terminal-host` (`EntryPath`) stays unchanged:
+	// `managedDaemonMatchesCurrentBuild` must detect the updated Go worker binary so idle daemons retire!
+	_ = os.Remove(currentLink)
+	if err := os.Symlink(filepath.Join(base, "image-v2"), currentLink); err != nil {
+		t.Fatal(err)
+	}
+	if managedDaemonMatchesCurrentBuild(ident, bridgeBin, currentWorker) {
+		t.Fatal("expected outdated worker (image-v1) to mismatch after current -> image-v2 switch")
+	}
+
+	// Also verify older workers that stored the unresolved `current/orcad` symlink path retire via mtime check.
+	legacyIdent := Identity{
+		PID:             1234,
+		StartedAtMS:     float64(t0.Add(time.Minute).UnixMilli()),
+		EntryPath:       bridgeBin,
+		SpawnerExecPath: currentWorker,
+	}
+	if managedDaemonMatchesCurrentBuild(legacyIdent, bridgeBin, currentWorker) {
+		t.Fatal("expected legacy symlinked worker started before image-v2 mtime to mismatch")
+	}
+}

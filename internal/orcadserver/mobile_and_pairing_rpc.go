@@ -1,6 +1,7 @@
 package orcadserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -738,6 +739,7 @@ type terminalSubscribeParams struct {
 	} `json:"viewport"`
 	Capabilities *struct {
 		TerminalBinaryStream int `json:"terminalBinaryStream"`
+		MobileInputLeaseOnly int `json:"mobileInputLeaseOnly"`
 		OutputAck            int `json:"outputAck"`
 		ReplayEnd            int `json:"replayEnd"`
 	} `json:"capabilities"`
@@ -745,6 +747,7 @@ type terminalSubscribeParams struct {
 		StreamToken string `json:"streamToken"`
 		Units       uint64 `json:"units"`
 	} `json:"resume"`
+	SnapshotByteBudget *int `json:"snapshotByteBudget"`
 }
 
 func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Connection, req localrpc.Request) error {
@@ -796,8 +799,13 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	if subIsMobile {
 		mobileID = resolveMobileClientID(&principal, clientID)
 	}
+	leaseOnly := subIsMobile && p.Capabilities != nil && p.Capabilities.MobileInputLeaseOnly == 1 && mobileID != ""
+	snapshotBudget := 0
+	if p.SnapshotByteBudget != nil && *p.SnapshotByteBudget > 0 {
+		snapshotBudget = *p.SnapshotByteBudget
+	}
 	resizedOnSub := false
-	if p.Viewport != nil && validViewport(orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}) {
+	if !leaseOnly && p.Viewport != nil && validViewport(orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}) {
 		if p.Viewport.Cols != dim.Cols || p.Viewport.Rows != dim.Rows {
 			dim = orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}
 			_ = t.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows))
@@ -806,7 +814,7 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 			}
 			resizedOnSub = true
 		}
-	} else if m.server.streamTokens != nil {
+	} else if !leaseOnly && m.server.streamTokens != nil {
 		m.server.streamTokens.notePtyGeometry(p.Terminal, dim.Cols, dim.Rows)
 	}
 	if _, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{SessionID: p.Terminal, AttachOnly: true, Cols: uint16(dim.Cols), Rows: uint16(dim.Rows)}); err != nil {
@@ -822,16 +830,18 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 
 	streamCtx, cancel := context.WithCancel(c.Context())
 	s := &terminalStream{
-		id:             streamID,
-		subReqID:       req.ID,
-		conn:           c,
-		handle:         p.Terminal,
-		isMobile:       subIsMobile,
-		mobileClientID: mobileID,
-		lastCols:       dim.Cols,
-		lastRows:       dim.Rows,
-		pending:        make(chan ptyhost.StreamFrame, 512),
-		resyncWake:     make(chan struct{}, 1),
+		id:                 streamID,
+		subReqID:           req.ID,
+		conn:               c,
+		handle:             p.Terminal,
+		isMobile:           subIsMobile,
+		leaseOnly:          leaseOnly,
+		snapshotByteBudget: snapshotBudget,
+		mobileClientID:     mobileID,
+		lastCols:           dim.Cols,
+		lastRows:           dim.Rows,
+		pending:            make(chan ptyhost.StreamFrame, 512),
+		resyncWake:         make(chan struct{}, 1),
 		// No credit window: subscribe clients acknowledge output through
 		// terminal.ackOutput (resume bookkeeping), never with OpAck, so a
 		// window would stall the stream after 256 KiB and every stall
@@ -852,14 +862,33 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	}
 	defer unlockStream()
 
+	var replacedTokens []string
 	m.mu.Lock()
 	if m.streams[c] == nil {
 		m.mu.Unlock()
 		cancel()
 		return c.Context().Err()
 	}
+	if mobileID != "" {
+		// Evict any superseded subscription on the same `(terminal, mobileClientID)` key
+		// before publishing the replacement stream (e.g. Native Chat lease -> Terminal view).
+		for prevID, prev := range m.streams[c] {
+			if prev != nil && prev.subReqID != "" && prev.handle == p.Terminal && prev.mobileClientID == mobileID {
+				prev.cancel()
+				if prev.streamToken != "" {
+					replacedTokens = append(replacedTokens, prev.streamToken)
+				}
+				delete(m.streams[c], prevID)
+			}
+		}
+	}
 	m.streams[c][streamID] = s
 	m.mu.Unlock()
+	if m.server.streamTokens != nil {
+		for _, tok := range replacedTokens {
+			m.server.streamTokens.releaseLive(tok)
+		}
+	}
 
 	cleanupFailedStream := func(tok string) {
 		m.mu.Lock()
@@ -868,24 +897,46 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 		}
 		m.mu.Unlock()
 		cancel()
-		if tok != "" {
+		if tok != "" && m.server.streamTokens != nil {
 			m.server.streamTokens.releaseLive(tok)
 		}
 	}
 
-	var currentPtySeq uint64
-	if rawSnap, sErr := t.host.Snapshot(ctx, p.Terminal, defaultSnapshotScrollbackRows); sErr == nil {
-		var snapSeq struct {
-			Seq uint64 `json:"outputSequence"`
+	if leaseOnly {
+		subJSON, _ := json.Marshal(map[string]any{
+			"type":      "subscribed",
+			"streamId":  nil,
+			"lines":     []string{},
+			"truncated": false,
+		})
+		respBytes, _ := json.Marshal(orcarpc.Response{
+			ID:        req.ID,
+			OK:        true,
+			Streaming: true,
+			Result:    subJSON,
+			Meta:      &orcarpc.EnvelopeMeta{RuntimeID: m.server.id},
+		})
+		if err := c.SendText(ctx, respBytes); err != nil {
+			cleanupFailedStream("")
+			return err
 		}
-		_ = json.Unmarshal(rawSnap, &snapSeq)
-		currentPtySeq = snapSeq.Seq
+		unlockStream()
+		go m.publishStream(streamCtx, c, s)
+		return nil
 	}
 
 	var missedChunks []retainedOutputChunk
-	anchorSeq := currentPtySeq
+	var anchorSeq uint64
 	resumed := false
-	if p.Resume != nil && p.Resume.StreamToken != "" && !resizedOnSub {
+	if p.Resume != nil && p.Resume.StreamToken != "" && !resizedOnSub && m.server.streamTokens != nil {
+		var currentPtySeq uint64
+		if rawSnap, sErr := t.host.Snapshot(ctx, p.Terminal, 0); sErr == nil {
+			var snapSeq struct {
+				Seq uint64 `json:"outputSequence"`
+			}
+			_ = json.Unmarshal(rawSnap, &snapSeq)
+			currentPtySeq = snapSeq.Seq
+		}
 		if claimedChunks, claimedAnchor, ok := m.server.streamTokens.claimResume(
 			p.Resume.StreamToken,
 			principal.DeviceID,
@@ -901,11 +952,23 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 		}
 	}
 
+	var initialSnap parsedHostSnapshot
+	var initialSnapOK bool
+	if !resumed {
+		initialSnap, initialSnapOK = m.fetchBudgetedSnapshot(streamCtx, s, defaultSnapshotScrollbackRows, "", "")
+		if initialSnapOK {
+			anchorSeq = initialSnap.Seq
+			if initialSnap.Cols > 0 && initialSnap.Rows > 0 {
+				dim = orcarpc.ViewportSize{Cols: initialSnap.Cols, Rows: initialSnap.Rows}
+			}
+		}
+	}
+
 	wantOutputAck := p.Capabilities != nil && p.Capabilities.OutputAck == 1
 	wantReplayEnd := p.Capabilities != nil && p.Capabilities.ReplayEnd == 1
 
 	streamToken := ""
-	if wantOutputAck && principal.DeviceID != "" {
+	if wantOutputAck && principal.DeviceID != "" && m.server.streamTokens != nil {
 		streamToken = m.server.streamTokens.registerLive(principal.DeviceID, p.Terminal, anchorSeq, dim.Cols, dim.Rows)
 	}
 	s.seq = anchorSeq
@@ -979,9 +1042,17 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 			}
 		}
 	} else {
-		if err := m.snapshotWithKindLocked(streamCtx, c, s, defaultSnapshotScrollbackRows, ""); err != nil {
-			cleanupFailedStream(streamToken)
-			return err
+		if !initialSnapOK {
+			if err := streamNotice(streamCtx, c, s.id, "Terminal snapshot unavailable"); err != nil {
+				cleanupFailedStream(streamToken)
+				return err
+			}
+		} else {
+			if err := m.sendParsedSnapshotLocked(streamCtx, c, s, initialSnap, "", ""); err != nil {
+				cleanupFailedStream(streamToken)
+				return err
+			}
+			m.answerSwallowedPreSnapshotQueriesLocked(streamCtx, s, initialSnap.Seq)
 		}
 	}
 	unlockStream()
@@ -993,6 +1064,71 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	}
 	go m.publishStream(streamCtx, c, s)
 	return nil
+}
+
+// answerSwallowedPreSnapshotQueriesLocked drains buffered `s.pending` data frames already
+// covered by `snapSeq` (`seq <= snapSeq`) while preserving post-snapshot frames in FIFO order,
+// and replies to any terminal query (`CPR \x1b[6n`, `DSR \x1b[5n`, `DA1 \x1b[c`, `KKP \x1b[?u`)
+// that arrived during the resize/snapshot window (where snapshots strip queries and desktop
+// suppresses replies while mobile owns the viewport).
+func (m *multiplex) answerSwallowedPreSnapshotQueriesLocked(ctx context.Context, s *terminalStream, snapSeq uint64) {
+	if m == nil || m.server == nil || m.server.terminal == nil || m.server.terminal.host == nil || s == nil || snapSeq == 0 {
+		return
+	}
+	n := len(s.pending)
+	if n == 0 {
+		return
+	}
+	var kept []ptyhost.StreamFrame
+	var swallowed []byte
+	for i := 0; i < n; i++ {
+		select {
+		case f := <-s.pending:
+			if f.Kind == ptyhost.StreamDataFrame {
+				if seq, ok := streamFrameSeq(f); ok && seq <= snapSeq {
+					swallowed = append(swallowed, f.Data...)
+					continue
+				}
+			}
+			kept = append(kept, f)
+		default:
+		}
+	}
+	for _, f := range kept {
+		select {
+		case s.pending <- f:
+		default:
+			s.resync.Store(true)
+		}
+	}
+	if len(swallowed) == 0 || bytes.IndexByte(swallowed, 0x1b) < 0 {
+		return
+	}
+	var reply strings.Builder
+	if bytes.Contains(swallowed, []byte("\x1b[?u")) {
+		reply.WriteString("\x1b[?0u")
+	}
+	if bytes.Contains(swallowed, []byte("\x1b[c")) || bytes.Contains(swallowed, []byte("\x1b[0c")) {
+		reply.WriteString("\x1b[?62;22c")
+	}
+	if bytes.Contains(swallowed, []byte("\x1b[5n")) {
+		reply.WriteString("\x1b[0n")
+	}
+	if bytes.Contains(swallowed, []byte("\x1b[6n")) {
+		row, col := 1, 1
+		if vis, err := m.server.terminal.visibleSnapshot(ctx, s.handle); err == nil && vis.Rows > 0 {
+			for r := len(vis.VisibleProjection.Lines) - 1; r >= 0; r-- {
+				if strings.TrimSpace(vis.VisibleProjection.Lines[r]) != "" {
+					row = min(vis.Rows, r+1)
+					break
+				}
+			}
+		}
+		fmt.Fprintf(&reply, "\x1b[%d;%dR", row, col)
+	}
+	if reply.Len() > 0 {
+		_ = m.server.terminal.host.Write(ctx, s.handle, reply.String())
+	}
 }
 
 // ---------- Pairing, Peer Desktops, Client Events & Mobile Git Handlers ----------

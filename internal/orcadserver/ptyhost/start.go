@@ -73,8 +73,18 @@ func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, man
 	}
 	tokenPath := filepath.Join(stateDir, "host.token")
 	pidPath := filepath.Join(stateDir, "host.pid")
+	binaryPath, err := filepath.Abs(binary)
+	if err != nil {
+		return nil, fmt.Errorf("resolve PTY host binary: %w", err)
+	}
+	var desiredWorker string
+	if managed {
+		if rw, wErr := resolveWorkerExecutable(workerExe, binaryPath); wErr == nil {
+			desiredWorker = rw
+		}
+	}
 	if client, ok := dialPublishedHost(ctx, endpoint, tokenPath, pidPath); ok {
-		if !managed || filepath.Clean(client.Identity().EntryPath) == filepath.Clean(binary) {
+		if !managed || managedDaemonMatchesCurrentBuild(client.Identity(), binaryPath, desiredWorker) {
 			return client, nil
 		}
 		outcome, err := CoordinateDaemonRetirement(ctx, client.wireVersion, endpoint, tokenPath, pidPath)
@@ -87,10 +97,6 @@ func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, man
 		return nil, err
 	}
 
-	binaryPath, err := filepath.Abs(binary)
-	if err != nil {
-		return nil, fmt.Errorf("resolve PTY host binary: %w", err)
-	}
 	info, err := os.Stat(binaryPath)
 	if err != nil {
 		return nil, fmt.Errorf("inspect PTY host binary: %w", err)
@@ -177,6 +183,53 @@ func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, man
 		case <-ticker.C:
 		}
 	}
+}
+
+func canonicalExecutablePath(p string) string {
+	if p == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(p)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
+		cleaned = filepath.Clean(resolved)
+	}
+	return cleaned
+}
+
+func sameExecutablePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	ca, cb := canonicalExecutablePath(a), canonicalExecutablePath(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+// managedDaemonMatchesCurrentBuild verifies both the PTY bridge binary (`EntryPath`)
+// and the Go `--pty-daemon-worker` executable (`SpawnerExecPath`, plus mtime guard for
+// older workers launched through a `runtime-images/current/orcad` symlink before symlink
+// resolution was recorded) so idle workers from older Go `orcad` builds retire cleanly.
+func managedDaemonMatchesCurrentBuild(ident Identity, binaryPath, desiredWorker string) bool {
+	if !sameExecutablePath(ident.EntryPath, binaryPath) {
+		return false
+	}
+	if desiredWorker == "" {
+		return true
+	}
+	if ident.SpawnerExecPath != "" && !sameExecutablePath(ident.SpawnerExecPath, desiredWorker) {
+		return false
+	}
+	if st, err := os.Stat(desiredWorker); err == nil && ident.StartedAtMS > 0 {
+		if st.ModTime().UnixMilli() > int64(math.Round(ident.StartedAtMS))+1000 {
+			return false
+		}
+	}
+	return true
 }
 
 func resolveWorkerExecutable(explicitWorker, ptyBinaryPath string) (string, error) {

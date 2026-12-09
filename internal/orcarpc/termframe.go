@@ -102,17 +102,20 @@ func DecodeOutputSpan(payload []byte) (OutputSpanPayload, error) {
 }
 
 type SnapshotStartPayload struct {
-	Kind               string `json:"kind,omitempty"`
-	Cols               int    `json:"cols"`
-	Rows               int    `json:"rows"`
-	DisplayMode        string `json:"displayMode,omitempty"`
-	Seq                uint64 `json:"seq,omitempty"`
-	Cwd                string `json:"cwd,omitempty"`
-	Truncated          bool   `json:"truncated,omitempty"`
-	KittyKeyboardFlags int    `json:"kittyKeyboardFlags,omitempty"`
-	AlternateScreen    bool   `json:"alternateScreen,omitempty"`
-	LastTitle          string `json:"lastTitle,omitempty"`
-	Unavailable        string `json:"unavailable,omitempty"`
+	Kind                  string `json:"kind,omitempty"`
+	Cols                  int    `json:"cols"`
+	Rows                  int    `json:"rows"`
+	DisplayMode           string `json:"displayMode,omitempty"`
+	Reason                string `json:"reason,omitempty"`
+	Seq                   uint64 `json:"seq,omitempty"`
+	Cwd                   string `json:"cwd,omitempty"`
+	Truncated             bool   `json:"truncated,omitempty"`
+	TruncatedByByteBudget bool   `json:"truncatedByByteBudget,omitempty"`
+	ScrollbackRows        *int   `json:"scrollbackRows,omitempty"`
+	KittyKeyboardFlags    int    `json:"kittyKeyboardFlags,omitempty"`
+	AlternateScreen       bool   `json:"alternateScreen,omitempty"`
+	LastTitle             string `json:"lastTitle,omitempty"`
+	Unavailable           string `json:"unavailable,omitempty"`
 }
 
 type ResizedPayload struct {

@@ -99,6 +99,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 		For            string `json:"for"`
 		TimeoutMS      int    `json:"timeoutMs"`
 		Limit          int    `json:"limit"`
+		InputKind      string `json:"inputKind"`
 		InputSequence  *struct {
 			SessionID string `json:"sessionId"`
 			Seq       uint64 `json:"seq"`
@@ -219,7 +220,8 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				}
 				combinedPayload := p.Text + suffix
 				bytesWritten := len(combinedPayload)
-				if p.InputSequence != nil && t.server != nil {
+				isQueryReply := p.InputKind == "query-reply"
+				if p.InputSequence != nil && !isQueryReply && t.server != nil {
 					t.server.inputGate.observe(session.SessionID, []byte(combinedPayload)) // Mobile typing.
 				}
 				if combinedPayload != "" {
@@ -236,7 +238,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				if p.InputSequence != nil && t.inputSessions != nil {
 					t.inputSessions.recordApplied(p.InputSequence.SessionID, p.InputSequence.Seq, payloadSHA, bytesWritten)
 				}
-				if t.server != nil && t.server.mux != nil {
+				if !isQueryReply && t.server != nil && t.server.mux != nil {
 					clientType := ""
 					clientID := ""
 					if p.Client != nil {

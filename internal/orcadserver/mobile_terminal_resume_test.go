@@ -639,3 +639,342 @@ func TestMobileTerminalUnsubscribeUTF16ResumeAndReplayEndBarrier(t *testing.T) {
 		return false
 	})
 }
+
+func TestMobileTerminalSnapshotByteBudgetLeaseOnlyAndQueryReply(t *testing.T) {
+	// 1. Unit-verify `fetchBudgetedSnapshot` against Orca Mobile's 640 KiB `mobile-web-shell` bridge frame cap
+	//    on a 2000-row 24-bit TrueColor + OSC 8 TUI buffer (matching Oh My Pi `omp` output where `\x1b` -> `\u001b`
+	//    expands 6x in JSON and would otherwise trigger `BridgeHostSubscriptions` `cancel(id, 'overflow')`).
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	ptyBin := strings.TrimSpace(os.Getenv("GORCA_TEST_RUST_PTY_BIN"))
+	if ptyBin == "" {
+		if cfg, err := os.UserConfigDir(); err == nil {
+			activePath := filepath.Join(cfg, "GOrca", "orca-helpers", "pty-bridge-v1", runtime.GOOS+"-"+runtime.GOARCH, "active.json")
+			if raw, rErr := os.ReadFile(activePath); rErr == nil {
+				var rec struct {
+					Dir string `json:"directory"`
+				}
+				if json.Unmarshal(raw, &rec) == nil && rec.Dir != "" {
+					cand := filepath.Join(filepath.Dir(activePath), rec.Dir, "orca-terminal-host"+ext)
+					if st, sErr := os.Stat(cand); sErr == nil && st.Mode().IsRegular() {
+						ptyBin = cand
+					}
+				}
+			}
+		}
+	}
+	if ptyBin == "" {
+		cand := filepath.Join("..", "..", "resources", runtime.GOOS+"-"+runtime.GOARCH, "orcad", "orca-terminal-host"+ext)
+		if abs, err := filepath.Abs(cand); err == nil {
+			if st, sErr := os.Stat(abs); sErr == nil && st.Mode().IsRegular() {
+				ptyBin = abs
+			}
+		}
+	}
+	if ptyBin == "" {
+		t.Skip("orca-terminal-host binary not available for live Mobile snapshotByteBudget test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	fakeHome := makeShortTestDir(t, "gp-omp-mob-")
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("APPDATA", fakeHome)
+	t.Setenv("ORCA_USER_DATA", filepath.Join(fakeHome, "empty-orca"))
+	t.Setenv("ORCA_USER_DATA_PATH", filepath.Join(fakeHome, "empty-orca"))
+	t.Setenv("GORCA_PTY_WORKER_SELF_EXEC", "1")
+
+	srvRoot := filepath.Join(fakeHome, "srv")
+	_ = os.MkdirAll(srvRoot, 0o700)
+	_ = os.WriteFile(filepath.Join(srvRoot, ".gorca-go-orcad"), []byte("gorca-go-orcad\n"), 0o600)
+	projDir := filepath.Join(fakeHome, "proj")
+	_ = os.MkdirAll(projDir, 0o755)
+
+	var readyBuf bytes.Buffer
+	runCtx, stopSrv := context.WithCancel(ctx)
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- RunWithOptions(runCtx, srvRoot, "", ptyBin, "", &readyBuf, RunOptions{
+			AllowDeferredImport: true,
+		})
+	}()
+	defer func() {
+		stopSrv()
+		select {
+		case <-doneCh:
+		case <-time.After(3 * time.Second):
+		}
+		cleanCtx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		if host, hErr := ptyhost.Start(cleanCtx, ptyBin, filepath.Join(srvRoot, "native-pty")); hErr == nil {
+			if list, lErr := host.ListSessions(cleanCtx); lErr == nil {
+				for _, s := range list.Sessions {
+					_ = host.Kill(cleanCtx, s.SessionID)
+				}
+			}
+			_, _ = ptyhost.RetireIdle(cleanCtx, host, host.Identity())
+			_ = host.Close()
+		}
+	}()
+
+	var meta *orcad.RuntimeMetadata
+	for time.Now().Before(time.Now().Add(8 * time.Second)) {
+		if m, err := orcad.ReadRuntimeMetadata(srvRoot); err == nil && m.RuntimeID != "" {
+			meta = m
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if meta == nil {
+		t.Fatal("timed out waiting for runtime metadata")
+	}
+
+	lc, err := orcarpc.NewLocalClientFromMetadata(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lc.Close()
+
+	_ = lc.Call(ctx, "repo.add", map[string]any{"kind": "folder", "path": projDir}, nil)
+	var wtList struct {
+		Worktrees []orcarpc.WorktreeInfo `json:"worktrees"`
+	}
+	if err := lc.Call(ctx, "worktree.list", map[string]any{}, &wtList); err != nil || len(wtList.Worktrees) == 0 {
+		t.Fatalf("worktree.list: %v", err)
+	}
+	wtID := wtList.Worktrees[0].ID
+
+	// Write a tiny helper script that dumps 1,400 rows of per-cell 24-bit RGB SGRs (>1.2 MiB when JSON-escaped!)
+	// ending with `OMP_BOTTOM_PROMPT_READY`.
+	floodScript := filepath.Join(fakeHome, "omp_flood.sh")
+	var scriptSB strings.Builder
+	scriptSB.WriteString("#!/bin/sh\ni=0\nwhile [ $i -lt 1600 ]; do\n")
+	scriptSB.WriteString("  printf '\\033[38;2;248;79;204;48;2;15;18;22mA\\033[38;2;210;86;219mB\\033[38;2;175;93;233mC\\033[38;2;130;112;242mD\\033[38;2;90;145;238mE\\033[38;2;40;186;232mF\\033[38;2;0;255;136mG\\033[38;2;253;92;12mH\\033[38;2;248;79;204mI\\033[38;2;210;86;219mJ\\033[38;2;175;93;233mK\\033[38;2;130;112;242mL\\033[38;2;90;145;238mM\\033[38;2;40;186;232mN\\033[38;2;0;255;136mO\\033[38;2;253;92;12mP_%04d\\033[0m\\r\\n' \"$i\"\n")
+	scriptSB.WriteString("  i=$((i+1))\ndone\nprintf 'OMP_BOTTOM_PROMPT_READY\\r\\n'\n")
+	_ = os.WriteFile(floodScript, []byte(scriptSB.String()), 0o755)
+
+	shellCmd := "/bin/sh"
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell RGB flood script runs on Unix")
+	}
+	var created struct {
+		Terminal orcarpc.TerminalInfo `json:"terminal"`
+	}
+	if err := lc.Call(ctx, "terminal.create", map[string]any{
+		"worktree": "id:" + wtID,
+		"shell":    shellCmd,
+		"cols":     140,
+		"rows":     40,
+	}, &created); err != nil {
+		t.Fatalf("terminal.create: %v", err)
+	}
+	handle := created.Terminal.Handle
+
+	if err := lc.Call(ctx, "terminal.send", map[string]any{
+		"terminal": handle,
+		"text":     floodScript,
+		"enter":    true,
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	waitCond := func(desc string, fn func() bool) {
+		t.Helper()
+		dl := time.Now().Add(15 * time.Second)
+		for time.Now().Before(dl) {
+			if fn() {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for %s", desc)
+	}
+	waitCond("OMP_BOTTOM_PROMPT_READY settled", func() bool {
+		var rd struct {
+			Terminal struct {
+				Tail []string `json:"tail"`
+			} `json:"terminal"`
+		}
+		if err := lc.Call(ctx, "terminal.read", map[string]any{"terminal": handle, "screen": true}, &rd); err != nil {
+			return false
+		}
+		return strings.Contains(strings.Join(rd.Terminal.Tail, "\n"), "OMP_BOTTOM_PROMPT_READY")
+	})
+
+	offer, err := lc.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{
+		Scope:   "mobile",
+		Address: "127.0.0.1",
+	})
+	if err != nil || !offer.Available {
+		t.Fatalf("CreatePairingOffer: %v", err)
+	}
+	decoded, _ := orcarpc.DecodePairingOffer(offer.PairingURL)
+	pin, _ := orcarpc.DecodeBase64Key32(decoded.PublicKeyB64)
+	wsMob := orcarpc.NewWSClient(orcarpc.WSClientConfig{
+		Endpoint:         decoded.Endpoint,
+		DeviceToken:      decoded.DeviceToken,
+		PinnedDesktopPub: pin,
+		DisableReconnect: true,
+	})
+	if err := wsMob.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer wsMob.Close()
+
+	var (
+		frameMu        sync.Mutex
+		framesByStream = make(map[uint32][]orcarpc.TerminalStreamFrame)
+		totalFrames    int
+	)
+	wsMob.SetBinaryHandler(func(raw []byte) {
+		f, fErr := orcarpc.DecodeTerminalStreamFrame(raw)
+		if fErr != nil {
+			return
+		}
+		cp := f
+		cp.Payload = append([]byte(nil), f.Payload...)
+		frameMu.Lock()
+		framesByStream[f.StreamID] = append(framesByStream[f.StreamID], cp)
+		totalFrames++
+		frameMu.Unlock()
+	})
+
+	// A. Lease-only subscribe (Native Chat covered view on `omp`): must NOT resize the 140x40 desktop PTY
+	//    and must NOT emit binary snapshot frames.
+	leaseCtx, cancelLease := context.WithCancel(ctx)
+	defer cancelLease()
+	leaseCh, err := wsMob.Subscribe(leaseCtx, "terminal.subscribe", map[string]any{
+		"terminal":     handle,
+		"client":       map[string]any{"type": "mobile", "id": "mob-omp-1"},
+		"capabilities": map[string]any{"terminalBinaryStream": 1, "mobileInputLeaseOnly": 1},
+	})
+	if err != nil {
+		t.Fatalf("lease subscribe: %v", err)
+	}
+	var leaseSub struct {
+		Type     string  `json:"type"`
+		StreamID *uint32 `json:"streamId"`
+	}
+	select {
+	case msg := <-leaseCh:
+		_ = json.Unmarshal(msg, &leaseSub)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for lease subscribed")
+	}
+	if leaseSub.Type != "subscribed" || leaseSub.StreamID != nil {
+		t.Fatalf("expected lease-only subscribed with streamId=nil, got %+v", leaseSub)
+	}
+	time.Sleep(80 * time.Millisecond)
+	frameMu.Lock()
+	gotLeaseBinary := totalFrames
+	frameMu.Unlock()
+	if gotLeaseBinary != 0 {
+		t.Fatalf("lease-only subscription emitted %d unexpected binary frames", gotLeaseBinary)
+	}
+	var screenCheck struct {
+		Terminal struct {
+			Cols int `json:"cols"`
+			Rows int `json:"rows"`
+		} `json:"terminal"`
+	}
+	_ = lc.Call(ctx, "terminal.read", map[string]any{"terminal": handle, "screen": true}, &screenCheck)
+	if screenCheck.Terminal.Cols != 140 || screenCheck.Terminal.Rows != 40 {
+		t.Fatalf("lease-only subscribe resized desktop PTY to %dx%d, want 140x40", screenCheck.Terminal.Cols, screenCheck.Terminal.Rows)
+	}
+
+	// B. Switch to Terminal view with Orca Mobile's `mobile-web-shell` `snapshotByteBudget` (< 640 KiB):
+	//    must resize to 46x32, evict the lease-only stream, and trim scrollback so the JSON-serialized
+	//    client event strictly fits inside `budget` while preserving `OMP_BOTTOM_PROMPT_READY`.
+	const mobileBridgeBudget = 640*1024 - 512
+	viewCtx, cancelView := context.WithCancel(ctx)
+	defer cancelView()
+	viewCh, err := wsMob.Subscribe(viewCtx, "terminal.subscribe", map[string]any{
+		"terminal":           handle,
+		"viewport":           map[string]any{"cols": 46, "rows": 32},
+		"client":             map[string]any{"type": "mobile", "id": "mob-omp-1"},
+		"capabilities":       map[string]any{"terminalBinaryStream": 1, "outputAck": 1, "replayEnd": 1},
+		"snapshotByteBudget": mobileBridgeBudget,
+	})
+	if err != nil {
+		t.Fatalf("view subscribe: %v", err)
+	}
+	var viewSub struct {
+		StreamID uint32 `json:"streamId"`
+		Cols     int    `json:"cols"`
+		Rows     int    `json:"rows"`
+	}
+	select {
+	case msg := <-viewCh:
+		_ = json.Unmarshal(msg, &viewSub)
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for view subscribed")
+	}
+	if viewSub.StreamID == 0 || viewSub.Cols != 46 || viewSub.Rows != 32 {
+		t.Fatalf("unexpected viewSub: %+v", viewSub)
+	}
+	waitCond("view OpSnapshotEnd", func() bool {
+		frameMu.Lock()
+		defer frameMu.Unlock()
+		for _, f := range framesByStream[viewSub.StreamID] {
+			if f.Opcode == orcarpc.OpSnapshotEnd {
+				return true
+			}
+		}
+		return false
+	})
+
+	frameMu.Lock()
+	streamFrames := append([]orcarpc.TerminalStreamFrame(nil), framesByStream[viewSub.StreamID]...)
+	frameMu.Unlock()
+
+	var snapMeta map[string]any
+	var snapText strings.Builder
+	for _, f := range streamFrames {
+		switch f.Opcode {
+		case orcarpc.OpSnapshotStart:
+			_ = json.Unmarshal(f.Payload, &snapMeta)
+		case orcarpc.OpSnapshotChunk:
+			snapText.Write(f.Payload)
+		}
+	}
+	if snapMeta == nil {
+		t.Fatal("missing OpSnapshotStart")
+	}
+	if snapMeta["truncatedByByteBudget"] != true {
+		t.Fatalf("expected truncatedByByteBudget=true on RGB flood snapshot, got meta=%+v", snapMeta)
+	}
+	clientAssembled := map[string]any{
+		"type":       "scrollback",
+		"streamId":   viewSub.StreamID,
+		"serialized": snapText.String(),
+	}
+	for k, v := range snapMeta {
+		clientAssembled[k] = v
+	}
+	assembledJSON, _ := json.Marshal(clientAssembled)
+	if len(assembledJSON) > mobileBridgeBudget {
+		t.Fatalf("client-assembled snapshot JSON = %d bytes, exceeds mobileBridgeBudget %d", len(assembledJSON), mobileBridgeBudget)
+	}
+	if !strings.Contains(snapText.String(), "OMP_BOTTOM_PROMPT_READY") {
+		t.Fatalf("budgeted snapshot lost visible viewport prompt OMP_BOTTOM_PROMPT_READY (len=%d)", snapText.Len())
+	}
+
+	// C. Verify `terminal.send` with `inputKind: "query-reply"` succeeds cleanly.
+	var sendRes struct {
+		Send struct {
+			Accepted bool `json:"accepted"`
+		} `json:"send"`
+	}
+	if err := wsMob.Call(ctx, "terminal.send", map[string]any{
+		"terminal":  handle,
+		"text":      "\x1b[12;1R",
+		"enter":     false,
+		"inputKind": "query-reply",
+		"client":    map[string]any{"type": "mobile", "id": "mob-omp-1"},
+	}, &sendRes); err != nil || !sendRes.Send.Accepted {
+		t.Fatalf("query-reply terminal.send failed: err=%v res=%+v", err, sendRes)
+	}
+}
