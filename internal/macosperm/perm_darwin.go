@@ -68,6 +68,9 @@ func ProbeTarget(targetPath string) Status {
 }
 
 func probeChild(binary, kind string) bool {
+	if ok, err := runDisclaimed(binary, []string{"--permission-probe", kind}, 3*time.Second); err == nil {
+		return ok
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "--permission-probe", kind)

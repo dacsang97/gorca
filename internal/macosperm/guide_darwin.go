@@ -230,10 +230,13 @@ func registerGuideClasses() (panelCls, iconCls, btnTargetCls objc.Class) {
 		return existing, objc.GetClass("GorcaGuideDragIcon"), objc.GetClass("GorcaGuideActions")
 	}
 
+	// The guide must never take keyboard focus: a non-activating panel that becomes
+	// key steals keystrokes from System Settings' password / Touch ID prompt.
+	// Clicks and drags still work through acceptsFirstMouse.
 	panelCls, _ = objc.RegisterClass("GorcaGuidePanel", objc.GetClass("NSPanel"), nil, nil, []objc.MethodDef{
 		{
 			Cmd: objc.RegisterName("canBecomeKeyWindow"),
-			Fn:  func(objc.ID, objc.SEL) bool { return true },
+			Fn:  func(objc.ID, objc.SEL) bool { return false },
 		},
 	})
 
