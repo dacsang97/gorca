@@ -265,6 +265,9 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				if t.server != nil && t.server.mux != nil {
 					t.server.mux.clearTerminalMobileState(session.SessionID)
 				}
+				if t.server != nil && t.server.streamTokens != nil {
+					t.server.streamTokens.forgetPty(session.SessionID)
+				}
 				if t.server != nil && t.server.agentHooks != nil {
 					t.server.agentHooks.RevokeHandle(session.SessionID)
 				}

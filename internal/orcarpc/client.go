@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 )
@@ -30,11 +31,12 @@ type Client struct {
 	Mux          *TerminalMultiplexer
 	PortForwards *PortForwardSession
 
-	RuntimeID    string
-	UserDataDir  string
-	DeviceID     string
-	WSEndpoint   string
-	Capabilities []string
+	RuntimeID     string
+	UserDataDir   string
+	DeviceID      string
+	WSEndpoint    string
+	Capabilities  []string
+	InitialStatus *StatusResult
 }
 
 type ConnectOptions struct {
@@ -43,6 +45,8 @@ type ConnectOptions struct {
 	ClientID         string
 	EnsureRuntime    func(context.Context) (*orcad.RuntimeMetadata, error)
 	RemoteHTTPClient *http.Client // optional transport for a saved remote, not the local runtime
+	DisableReconnect bool
+	ConnectTimeout   time.Duration
 	OnConnected      func()
 	OnDisconnected   func(err error)
 	Logger           func(format string, args ...any)

@@ -62,21 +62,23 @@ type runtimeServer struct {
 	sourceGuard *paired.SourceAdmissionGuard
 	tailnet     *tailnetService
 
-	stagedReplies       *stagedReplyStore
-	streamTokens        *streamTokenManager
-	inputSessions       *inputSessionLedger
-	portForwards        *portForwardHub
-	clipboard           *clipboardUploadManager
-	orchestration       *orchestrationHub
-	agentSessions       *agentSessionManager
-	agentHooks          *agentHookManager
-	mobileNotifications *mobileNotifications
-	mobileRelay         *mobileDesktopRelay
-	mobileRelayOnce     sync.Once
-	catalog             catalog
-	terminal            *terminals
-	mux                 *multiplex
-	watches             *fileWatches
+	stagedReplies         *stagedReplyStore
+	streamTokens          *streamTokenManager
+	inputSessions         *inputSessionLedger
+	portForwards          *portForwardHub
+	clipboard             *clipboardUploadManager
+	orchestration         *orchestrationHub
+	agentSessions         *agentSessionManager
+	agentHooks            *agentHookManager
+	mobileNotifications   *mobileNotifications
+	mobileRelay           *mobileDesktopRelay
+	mobileRelayOnce       sync.Once
+	terminalArtifacts     *terminalArtifactStore
+	terminalArtifactsOnce sync.Once
+	catalog               catalog
+	terminal              *terminals
+	mux                   *multiplex
+	watches               *fileWatches
 
 	metaMu      sync.Mutex
 	runtimeMeta orcad.RuntimeMetadata
@@ -99,6 +101,9 @@ type runtimeServer struct {
 
 	clientEventsMu sync.Mutex
 	clientEvents   map[string]*clientEventSubscriber
+
+	browserHostOnce sync.Once
+	browserHost     *browserHostHub
 
 	catalogRegistrationMu sync.Mutex
 
@@ -304,10 +309,22 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	s.mobileNotifications = newMobileNotifications(s)
 	s.ensureMobileRelay()
 	defer s.mobileRelay.Close()
+	defer func() {
+		if bh := s.ensureBrowserHost(); bh != nil {
+			bh.mu.Lock()
+			sid := bh.hostSessionID
+			bh.mu.Unlock()
+			if sid != "" {
+				bh.detachSession(sid, "server_shutdown")
+			}
+		}
+	}()
 	registry.SetMutationObserver(func(kind string) {
 		profile.RecordPostCutoverMutation(root, kind)
 		if kind == "device_revoked" {
 			s.mobileNotifications.push.requestCleanup()
+			s.ensureTerminalArtifacts().revokeActiveDeviceGrants(registry)
+			s.ensureBrowserHost().revokeActiveDeviceStreams(registry)
 		}
 		s.ensureMobileRelay().onDevicesMutated()
 	})
@@ -708,6 +725,13 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out, rpcErr = s.dispatchOwnerTailnet(ctx, req)
 	case "gorca.sessionTabs.publishLayout":
 		out, rpcErr = s.catalog.dispatchTabsCtx(ctx, req)
+	case "gorca.browserHost.attach",
+		"gorca.browserHost.detach",
+		"gorca.browserHost.nextCommand",
+		"gorca.browserHost.reply",
+		"gorca.browserHost.syncPages",
+		"gorca.browserHost.pushFrame":
+		out, rpcErr = s.ensureBrowserHost().dispatchOwnerRPC(ctx, req)
 	default:
 		out, rpcErr = s.dispatch(ctx, nil, req)
 	}
@@ -929,7 +953,7 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 	case "session.tabs.list", "session.tabs.listAll", "session.tabs.activate", "session.tabs.close", "session.tabs.closeLifecycle", "session.tabs.createTerminal", "session.tabs.createBrowser", "session.tabs.updateBrowser", "session.tabs.openFile":
 		return s.catalog.dispatchTabsCtx(ctx, req)
 	case "files.read", "files.readDir", "files.write", "files.writeIfUnchanged", "files.createFile", "files.createDir", "files.searchPaths", "files.resolveTerminalPath":
-		return s.catalog.dispatchFiles(ctx, req)
+		return s.catalog.dispatchFiles(ctx, principal, req)
 	case "files.watch", "files.unwatch":
 		return nil, rpcError("runtime_error", req.Method+" requires a streaming WebSocket session")
 	case "git.status":
@@ -948,7 +972,7 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		out, rpcErr := s.clipboard.dispatch(principal, req)
 		return out, rpcErr
 	}
-	if out, rpcErr, handled := s.catalog.dispatchFilesExtra(ctx, req); handled {
+	if out, rpcErr, handled := s.catalog.dispatchFilesExtra(ctx, principal, req); handled {
 		return out, rpcErr
 	}
 	if out, rpcErr, handled := s.catalog.dispatchGitExtra(ctx, principal, req); handled {

@@ -369,11 +369,17 @@ func (c SavedRemoteCatalog) Connect(ctx context.Context, id string, opts Connect
 	if err != nil {
 		return nil, err
 	}
+	return c.ConnectResolved(ctx, resolved, opts)
+}
+
+func (c SavedRemoteCatalog) ConnectResolved(ctx context.Context, resolved ResolvedRemoteEnvironment, opts ConnectOptions) (*Client, error) {
 	ws := NewWSClient(WSClientConfig{
 		HTTPClient:       opts.RemoteHTTPClient,
 		Endpoint:         resolved.URL,
 		DeviceToken:      resolved.DeviceToken,
 		PinnedDesktopPub: resolved.PinnedDesktopPub,
+		DisableReconnect: opts.DisableReconnect,
+		ConnectTimeout:   opts.ConnectTimeout,
 		OnConnected:      opts.OnConnected,
 		OnDisconnected:   opts.OnDisconnected,
 		Logger:           opts.Logger,
@@ -386,7 +392,7 @@ func (c SavedRemoteCatalog) Connect(ctx context.Context, id string, opts Connect
 		return nil, errors.New("Could not authenticate to the saved Orca server")
 	}
 	var status StatusResult
-	err = ws.Call(ctx, "status.get", map[string]any{}, &status)
+	err := ws.Call(ctx, "status.get", map[string]any{}, &status)
 	if err != nil || status.RuntimeID == "" || (status.PairedDeviceID != "" && resolved.PairedDeviceID != "" && status.PairedDeviceID != resolved.PairedDeviceID) {
 		ws.Close()
 		return nil, errors.New("Saved Orca server identity did not match its authenticated status")
@@ -399,12 +405,14 @@ func (c SavedRemoteCatalog) Connect(ctx context.Context, id string, opts Connect
 	if clientID == "" {
 		clientID = "gorca-" + rand.Text()
 	}
+	stCopy := status
 	return &Client{
-		WS:           ws,
-		Mux:          NewTerminalMultiplexer(ws, clientID),
-		RuntimeID:    status.RuntimeID,
-		DeviceID:     resolved.PairedDeviceID,
-		WSEndpoint:   resolved.URL,
-		Capabilities: slices.Clone(status.Capabilities),
+		WS:            ws,
+		Mux:           NewTerminalMultiplexer(ws, clientID),
+		RuntimeID:     status.RuntimeID,
+		DeviceID:      resolved.PairedDeviceID,
+		WSEndpoint:    resolved.URL,
+		Capabilities:  slices.Clone(status.Capabilities),
+		InitialStatus: &stCopy,
 	}, nil
 }

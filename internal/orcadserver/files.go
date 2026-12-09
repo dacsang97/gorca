@@ -15,12 +15,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 const maxFilePreviewBytes = 512 << 10
 
-func (c catalog) dispatchFiles(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+func (c catalog) dispatchFiles(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError) {
 	switch req.Method {
 	case "files.read", "files.readDir":
 		return c.dispatchFileReadOrList(ctx, req)
@@ -33,7 +34,7 @@ func (c catalog) dispatchFiles(ctx context.Context, req localrpc.Request) (any, 
 	case "files.searchPaths":
 		return c.dispatchFileSearchPaths(ctx, req)
 	case "files.resolveTerminalPath":
-		return c.dispatchResolveTerminalPath(ctx, req)
+		return c.dispatchResolveTerminalPath(ctx, principal, req)
 	default:
 		return nil, rpcError("method_not_found", "Unknown method: "+req.Method)
 	}
@@ -333,50 +334,6 @@ func (c catalog) dispatchFileSearchPaths(ctx context.Context, req localrpc.Reque
 		matches[i] = matchRow{RelativePath: s.rel}
 	}
 	return map[string]any{"files": matches}, nil
-}
-
-func (c catalog) dispatchResolveTerminalPath(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
-	var p struct {
-		Worktree string `json:"worktree"`
-		PathText string `json:"pathText"`
-		RawPath  string `json:"rawPath"`
-	}
-	if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
-		return nil, rpcError("invalid_argument", "worktree and pathText are required")
-	}
-	rawInput := firstNonempty(p.PathText, p.RawPath)
-	if rawInput == "" {
-		return nil, rpcError("invalid_argument", "pathText is required")
-	}
-	tree, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(p.Worktree, "id:"))
-	if rpcErr != nil {
-		return nil, rpcErr
-	}
-	cleaned := strings.TrimSpace(rawInput)
-	// Strip trailing :line[:col] while preserving Windows drive letter C:\...
-	if idx := strings.IndexByte(cleaned[min(2, len(cleaned)):], ':'); idx >= 0 {
-		cleaned = cleaned[:min(2, len(cleaned))+idx]
-	}
-	rel := strings.ReplaceAll(cleaned, `\`, `/`)
-	rel = strings.TrimPrefix(rel, "./")
-	if !fs.ValidPath(rel) || rel == "." {
-		return map[string]any{"exists": false}, nil
-	}
-	root, err := os.OpenRoot(tree.Path)
-	if err != nil {
-		return map[string]any{"exists": false}, nil
-	}
-	defer root.Close()
-	st, err := root.Stat(filepath.FromSlash(rel))
-	if err != nil {
-		return map[string]any{"exists": false}, nil
-	}
-	return map[string]any{
-		"exists":       true,
-		"isDirectory":  st.IsDir(),
-		"relativePath": rel,
-		"worktree":     tree.ID,
-	}, nil
 }
 
 func compareDirEntryOrder(a, b orcarpc.DirEntry) int {

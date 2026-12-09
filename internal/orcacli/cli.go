@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -30,17 +31,29 @@ func ShouldRunAsCLI(exePath string) bool {
 	return base == "orca" || base == "orca-dev" || base == "orca-ide"
 }
 
+const cliOneShotConnectTimeout = 6 * time.Second
+
 // Main runs the CLI against `os.Args[1:]`, `os.Stdout`, `os.Stderr` and returns the process exit code.
 func Main() int {
-	applySiblingLauncherConfig()
-	cwd, err := os.Getwd()
-	if err != nil {
-		cwd = "."
+	argv := os.Args[1:]
+	if len(argv) >= 2 && (argv[0] == "--gorca-agent-hook" || argv[0] == "-gorca-agent-hook") {
+		return agenthooks.RunCLIHelper(argv[1], os.Stdin, os.Stdout)
 	}
-	if ovr := strings.TrimSpace(os.Getenv("ORCA_CLI_CWD")); ovr != "" {
-		cwd = ovr
+	if len(argv) == 1 {
+		switch argv[0] {
+		case "--version", "-v":
+			fmt.Fprintln(os.Stdout, PinnedCLIVersion)
+			return 0
+		case "--orca-administrator-status":
+			fmt.Fprintln(os.Stdout, currentProcessAdminStatus())
+			return 0
+		}
 	}
-	return Run(context.Background(), os.Args[1:], cwd, os.Stdin, os.Stdout, os.Stderr)
+	if runtime.GOOS == "windows" {
+		applySiblingLauncherConfig()
+	}
+	cwd := strings.TrimSpace(os.Getenv("ORCA_CLI_CWD"))
+	return Run(context.Background(), argv, cwd, os.Stdin, os.Stdout, os.Stderr)
 }
 
 func applySiblingLauncherConfig() {
@@ -111,10 +124,11 @@ func sameUserDataPath(a, b string) bool {
 }
 
 type cliTransport struct {
-	runtimeID string
-	isRemote  bool
-	callFn    func(ctx context.Context, method string, params any) (json.RawMessage, string, *CLIError)
-	closeFn   func()
+	runtimeID    string
+	isRemote     bool
+	cachedStatus *orcarpc.StatusResult
+	callFn       func(ctx context.Context, method string, params any) (json.RawMessage, string, *CLIError)
+	closeFn      func()
 }
 
 func (t *cliTransport) close() {
@@ -193,27 +207,32 @@ func connectViaPairingCode(ctx context.Context, userDataPath, rawCode string) (*
 	if err != nil {
 		return nil, newCLIError("invalid_argument", "Invalid host public key in pairing code", nil)
 	}
+	httpCli := orcarpc.TailnetHTTPClient(payload.Endpoint, userDataPath, nil)
+	connTimeout := time.Duration(0)
+	if httpCli == nil {
+		connTimeout = cliOneShotConnectTimeout
+	}
 	ws := orcarpc.NewWSClient(orcarpc.WSClientConfig{
-		HTTPClient:       orcarpc.TailnetHTTPClient(payload.Endpoint, userDataPath, nil),
+		HTTPClient:       httpCli,
 		Endpoint:         payload.Endpoint,
 		DeviceToken:      tok,
 		PinnedDesktopPub: pin,
+		DisableReconnect: true,
+		ConnectTimeout:   connTimeout,
 	})
 	if err := ws.Connect(ctx); err != nil {
 		ws.Close()
 		return nil, newCLIError("runtime_unavailable", "Could not connect using pairing code: "+err.Error(), nil)
 	}
-	var st orcarpc.StatusResult
-	_ = ws.Call(ctx, "status.get", map[string]any{}, &st)
 	return &cliTransport{
-		runtimeID: st.RuntimeID,
-		isRemote:  true,
+		isRemote: true,
 		callFn: func(cCtx context.Context, method string, params any) (json.RawMessage, string, *CLIError) {
 			var raw json.RawMessage
 			if cErr := ws.Call(cCtx, method, params, &raw); cErr != nil {
-				return nil, st.RuntimeID, rpcErrToCLIError(cErr, st.RuntimeID)
+				rtID := ws.LastMetaRuntimeID()
+				return nil, rtID, rpcErrToCLIError(cErr, rtID)
 			}
-			return raw, st.RuntimeID, nil
+			return raw, ws.LastMetaRuntimeID(), nil
 		},
 		closeFn: func() { ws.Close() },
 	}, nil
@@ -235,15 +254,23 @@ func connectViaSavedEnvironment(ctx context.Context, userDataPath, selector stri
 	if err != nil {
 		return nil, newCLIError("runtime_unavailable", err.Error(), nil)
 	}
-	cli, err := cat.Connect(ctx, targetID, orcarpc.ConnectOptions{
-		RemoteHTTPClient: orcarpc.TailnetHTTPClient(resolved.URL, userDataPath, nil),
+	httpCli := orcarpc.TailnetHTTPClient(resolved.URL, userDataPath, nil)
+	connTimeout := time.Duration(0)
+	if httpCli == nil {
+		connTimeout = cliOneShotConnectTimeout
+	}
+	cli, err := cat.ConnectResolved(ctx, resolved, orcarpc.ConnectOptions{
+		RemoteHTTPClient: httpCli,
+		DisableReconnect: true,
+		ConnectTimeout:   connTimeout,
 	})
 	if err != nil {
 		return nil, newCLIError("runtime_unavailable", err.Error(), nil)
 	}
 	return &cliTransport{
-		runtimeID: cli.RuntimeID,
-		isRemote:  true,
+		runtimeID:    cli.RuntimeID,
+		isRemote:     true,
+		cachedStatus: cli.InitialStatus,
 		callFn: func(cCtx context.Context, method string, params any) (json.RawMessage, string, *CLIError) {
 			var raw json.RawMessage
 			if cErr := cli.Call(cCtx, method, params, &raw); cErr != nil {
@@ -257,7 +284,11 @@ func connectViaSavedEnvironment(ctx context.Context, userDataPath, selector stri
 
 func connectViaLocalMetadata(ctx context.Context, userDataPath string) (*cliTransport, *CLIError) {
 	meta, err := orcad.ReadRuntimeMetadata(userDataPath)
-	if err != nil {
+	return connectViaLoadedLocalMetadata(ctx, userDataPath, meta, err)
+}
+
+func connectViaLoadedLocalMetadata(_ context.Context, userDataPath string, meta *orcad.RuntimeMetadata, err error) (*cliTransport, *CLIError) {
+	if err != nil || meta == nil {
 		return nil, newCLIError("runtime_unavailable", "Orca runtime is not running for profile "+userDataPath, nil)
 	}
 	localCli, err := orcarpc.NewLocalClientFromMetadata(meta)
@@ -355,7 +386,7 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	}
 	if len(argv) > 0 && argv[0] == "claude-teams" {
 		if len(argv) == 2 && (argv[1] == "--help" || argv[1] == "-h") {
-			return PrintHelp(stdout, CommandSpecs, []string{"claude-teams"})
+			return PrintHelp(stdout, getCommandSpecs(), []string{"claude-teams"})
 		}
 		if runtime.GOOS == "windows" {
 			cliErr := newCLIError("unsupported_platform", "Claude Agent Teams native panes are not supported on Windows.", nil)
@@ -370,26 +401,31 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		return 0
 	}
 
+	specs := getCommandSpecs()
+	if len(argv) == 0 || (len(argv) == 1 && (argv[0] == "--help" || argv[0] == "-h")) {
+		return PrintHelp(stdout, specs, nil)
+	}
+
 	commandArgv := argv
 	if len(argv) == 1 && (strings.HasPrefix(strings.ToLower(argv[0]), "http://") || strings.HasPrefix(strings.ToLower(argv[0]), "https://")) {
 		commandArgv = []string{"open-url", "--url", argv[0]}
 	}
 
-	parsed := NormalizeCommandPositionals(CommandSpecs, ParseArgs(commandArgv, CommandSpecs))
+	parsed := NormalizeCommandPositionals(specs, ParseArgs(commandArgv, specs))
 	if helpPath, isHelp := ResolveHelpPath(parsed); isHelp {
-		return PrintHelp(stdout, CommandSpecs, helpPath)
+		return PrintHelp(stdout, specs, helpPath)
 	}
 	if len(parsed.CommandPath) == 0 {
-		return PrintHelp(stdout, CommandSpecs, nil)
+		return PrintHelp(stdout, specs, nil)
 	}
-	if len(parsed.Flags) == 0 && FindCommandSpec(CommandSpecs, parsed.CommandPath) == nil && IsCommandGroup(CommandSpecs, parsed.CommandPath) {
-		return PrintHelp(stdout, CommandSpecs, parsed.CommandPath)
+	if len(parsed.Flags) == 0 && FindCommandSpec(specs, parsed.CommandPath) == nil && IsCommandGroup(specs, parsed.CommandPath) {
+		return PrintHelp(stdout, specs, parsed.CommandPath)
 	}
 
 	jsonOut := parsed.BoolFlag("json")
 	fullFlag := parsed.BoolFlag("full")
 
-	if vErr := ValidateCommandAndFlags(CommandSpecs, parsed); vErr != nil {
+	if vErr := ValidateCommandAndFlags(specs, parsed); vErr != nil {
 		ReportCLIError(stdout, stderr, vErr, jsonOut, parsed.CommandPath, fullFlag)
 		return CLIExitCode(vErr, parsed.CommandPath)
 	}
@@ -477,13 +513,26 @@ func runStatusCommand(ctx context.Context, userDataPath string, parsed ParsedArg
 			return 1
 		}
 		defer tr.close()
-		raw, rtID, cErr := tr.callFn(ctx, "status.get", map[string]any{})
-		if cErr != nil {
-			ReportCLIError(stdout, stderr, cErr, jsonOut, []string{"status"}, false)
-			return 1
-		}
 		var st orcarpc.StatusResult
-		_ = json.Unmarshal(raw, &st)
+		rtID := tr.runtimeID
+		if tr.cachedStatus != nil {
+			st = *tr.cachedStatus
+			if rtID == "" {
+				rtID = st.RuntimeID
+			}
+		} else {
+			var raw json.RawMessage
+			var cErr *CLIError
+			raw, rtID, cErr = tr.callFn(ctx, "status.get", map[string]any{})
+			if cErr != nil {
+				ReportCLIError(stdout, stderr, cErr, jsonOut, []string{"status"}, false)
+				return 1
+			}
+			_ = json.Unmarshal(raw, &st)
+			if rtID == "" {
+				rtID = st.RuntimeID
+			}
+		}
 		proj := map[string]any{
 			"target": map[string]any{"kind": "remote"},
 			"app":    map[string]any{"running": true, "pid": nil},
@@ -503,7 +552,7 @@ func runStatusCommand(ctx context.Context, userDataPath string, parsed ParsedArg
 	}
 
 	meta, mErr := orcad.ReadRuntimeMetadata(userDataPath)
-	tr, cErr := connectViaLocalMetadata(ctx, userDataPath)
+	tr, cErr := connectViaLoadedLocalMetadata(ctx, userDataPath, meta, mErr)
 	if cErr != nil {
 		state := "not_running"
 		if mErr == nil {
@@ -770,6 +819,13 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "repo.list", p, nil, nil
 	case "repo add":
 		if pathStr, ok := p["path"].(string); ok && !filepath.IsAbs(pathStr) {
+			if cwd == "" {
+				if wd, err := os.Getwd(); err == nil {
+					cwd = wd
+				} else {
+					cwd = "."
+				}
+			}
 			p["path"] = filepath.Join(cwd, pathStr)
 		}
 		return "repo.add", p, nil, nil

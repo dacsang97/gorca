@@ -136,23 +136,43 @@ func (m *Manager) ensureOutputClockLocked() {
 	stop := make(chan struct{})
 	m.clockStop = stop
 	go func() {
-		// Sleep until some output is deferred, then flush once per period while it keeps
-		// coming. An idle terminal costs no timer wakeups at all.
+		// Sleep until some output is deferred. Flush the first post-idle batch immediately,
+		// then coalesce subsequent bursts relative to the last flush while output keeps arriving.
+		// An idle terminal costs zero timer wakeups.
+		var lastFlush time.Time
+		timer := time.NewTimer(outputClockPeriod)
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
 		for {
 			select {
 			case <-stop:
 				return
 			case <-m.clockWake:
 			}
-			select {
-			case <-stop:
-				return
-			case <-time.After(outputClockPeriod):
+			if !lastFlush.IsZero() {
+				if elapsed := time.Since(lastFlush); elapsed < outputClockPeriod {
+					timer.Reset(outputClockPeriod - elapsed)
+					select {
+					case <-stop:
+						if !timer.Stop() {
+							select {
+							case <-timer.C:
+							default:
+							}
+						}
+						return
+					case <-timer.C:
+					}
+				}
 			}
 			m.mu.Lock()
 			if !m.windowVisible {
 				m.mu.Unlock()
-				continue // SetWindowVisible pokes the clock again on restore
+				continue // SetWindowVisible pokes the clock again on restore; keep lastFlush untouched.
 			}
 			var conns []*OrcadTermConn
 			for h, s := range m.sessions {
@@ -160,6 +180,7 @@ func (m *Manager) ensureOutputClockLocked() {
 					conns = append(conns, s.Conn)
 				}
 			}
+			lastFlush = time.Now()
 			m.mu.Unlock()
 			for _, c := range conns {
 				c.FlushPendingOutput()

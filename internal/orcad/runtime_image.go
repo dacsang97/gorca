@@ -8,11 +8,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 )
 
 const (
 	runtimeImageDir        = "runtime-images"
 	runtimeImageCurrentDir = "current"
+	companionCLIDigestFile = "orca.sha256"
 )
 
 func (s *Supervisor) managesRuntimeImages() bool {
@@ -32,8 +35,15 @@ func (s *Supervisor) StagePackagedRuntimeImage() error {
 	if err != nil {
 		return err
 	}
-	_, err = stageRuntimeImage(dir, s.opts.GoCompanion, bundle.RuntimeImageSHA256)
-	return err
+	if _, err := stageRuntimeImage(dir, s.opts.GoCompanion, bundle.RuntimeImageSHA256); err != nil {
+		return err
+	}
+	if bundle.CLIImageSHA256 != "" && bundle.OrcaCLIBinary != "" && bundle.OrcaCLIBinary != bundle.OrcadBinary {
+		if _, err := stageCompanionCLIImage(dir, bundle.OrcaCLIBinary, bundle.RuntimeImageSHA256, bundle.CLIImageSHA256); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // VerifyRuntimeImage checks that the incumbent can be relaunched before stopping it.
@@ -178,6 +188,78 @@ func stageRuntimeImage(profile, verifiedSource, digest string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(generation, name), nil
+}
+
+func companionCLIName() string {
+	if runtime.GOOS == "windows" {
+		return "orca.exe"
+	}
+	return "orca"
+}
+
+func verifiedCompanionCLIImage(profile, runtimeDigest string) (string, string, error) {
+	if !validRuntimeImageDigest(runtimeDigest) {
+		return "", "", errors.New("orcad: invalid runtime image digest")
+	}
+	digestPath, _, err := LstatRegularNoSymlink(profile, runtimeImageDir+"/"+runtimeDigest+"/"+companionCLIDigestFile)
+	if err != nil {
+		return "", "", err
+	}
+	rawDigest, err := os.ReadFile(digestPath)
+	if err != nil {
+		return "", "", err
+	}
+	cliDigest := strings.TrimSpace(string(rawDigest))
+	if !validRuntimeImageDigest(cliDigest) {
+		return "", "", errors.New("orcad: invalid companion CLI digest")
+	}
+	name := companionCLIName()
+	cliPath, _, err := LstatRegularNoSymlink(profile, runtimeImageDir+"/"+runtimeDigest+"/"+name)
+	if err != nil {
+		return "", "", err
+	}
+	got, err := fileSHA256Hex(cliPath)
+	if err != nil {
+		return "", "", err
+	}
+	if got != cliDigest {
+		return "", "", fmt.Errorf("companion CLI image does not match sealed digest: %s", cliPath)
+	}
+	return cliPath, cliDigest, nil
+}
+
+func stageCompanionCLIImage(profile, verifiedSource, runtimeDigest, cliDigest string) (string, error) {
+	if !validRuntimeImageDigest(runtimeDigest) || !validRuntimeImageDigest(cliDigest) {
+		return "", errors.New("orcad: invalid runtime or companion CLI digest")
+	}
+	if existing, gotDigest, err := verifiedCompanionCLIImage(profile, runtimeDigest); err == nil && gotDigest == cliDigest {
+		return existing, nil
+	}
+	genDir := filepath.Join(profile, runtimeImageDir, runtimeDigest)
+	if info, err := os.Lstat(genDir); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("runtime generation directory unavailable: %s", genDir)
+	}
+	name := companionCLIName()
+	tmpDir, err := os.MkdirTemp(genDir, ".cli-stage-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpDir)
+	tmpBin := filepath.Join(tmpDir, name)
+	if err := copyRuntimeImage(verifiedSource, tmpBin, cliDigest); err != nil {
+		return "", err
+	}
+	targetBin := filepath.Join(genDir, name)
+	if err := os.Rename(tmpBin, targetBin); err != nil {
+		if existing, gotDigest, vErr := verifiedCompanionCLIImage(profile, runtimeDigest); vErr == nil && gotDigest == cliDigest {
+			return existing, nil
+		}
+		return "", err
+	}
+	if err := WritePrivateFileAtomic(filepath.Join(genDir, companionCLIDigestFile), []byte(cliDigest+"\n")); err != nil {
+		return "", err
+	}
+	return targetBin, nil
 }
 
 func copyRuntimeImage(source, target, digest string) error {

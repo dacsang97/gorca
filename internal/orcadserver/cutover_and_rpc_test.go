@@ -537,29 +537,32 @@ func TestPortForwardPermissionsStagedReplyStreamTokensAndInputLedger(t *testing.
 
 	// 4. Verify `streamTokenManager` cross-device, cross-PTY, and offline `notePtyOutput` capture:
 	stm := newStreamTokenManager()
-	tokA := stm.registerLive("dev-A", "term_1", 10)
-	stm.notePtyOutput("term_1", 15, []byte("chunk-15\n"))
-	if stm.ackOutput(tokA, "dev-B", 15) {
+	tokA := stm.registerLive("dev-A", "term_1", 10, 80, 24)
+	chunk11 := []byte("chunk-11\n")
+	stm.notePtyOutput("term_1", 11, chunk11)
+	stm.noteOutput(tokA, 11, 80, 24, chunk11)
+	units11 := whatwgUTF16Units(chunk11)
+	if stm.ackOutput(tokA, "dev-B", units11) {
 		t.Fatal("wrong deviceId should not get credited on ackOutput")
 	}
-	if !stm.ackOutput(tokA, "dev-A", 15) {
+	if !stm.ackOutput(tokA, "dev-A", units11) {
 		t.Fatal("owning deviceId should get credited on ackOutput")
 	}
 	stm.releaseLive(tokA)
 	// Output emitted WHILE `tokA` is disconnected (`retained`) MUST be captured!
-	stm.notePtyOutput("term_1", 22, []byte("offline-chunk-22\n"))
+	stm.notePtyOutput("term_1", 12, []byte("offline-chunk-12\n"))
 
 	// Device B attempting to claim tokA MUST fail AND MUST NOT spend Device A's token!
-	if _, ok := stm.claimResume(tokA, "dev-B", "term_1", 15, 22); ok {
+	if _, _, ok := stm.claimResume(tokA, "dev-B", "term_1", units11, 12, 80, 24); ok {
 		t.Fatal("Device B must not resume Device A's streamToken")
 	}
-	// Device A claiming tokA for `term_1` from seq 15 receives offline missed chunk 22!
-	missed, ok := stm.claimResume(tokA, "dev-A", "term_1", 15, 22)
-	if !ok || len(missed) != 1 || string(missed[0].Data) != "offline-chunk-22\n" {
-		t.Fatalf("unexpected resumed chunks: ok=%v missed=%+v", ok, missed)
+	// Device A claiming tokA for `term_1` from UTF-16 `units11` receives offline missed chunk 12!
+	missed, anchorSeq, ok := stm.claimResume(tokA, "dev-A", "term_1", units11, 12, 80, 24)
+	if !ok || anchorSeq != 12 || len(missed) != 1 || string(missed[0].Data) != "offline-chunk-12\n" {
+		t.Fatalf("unexpected resumed chunks: ok=%v anchor=%d missed=%+v", ok, anchorSeq, missed)
 	}
 	// Replay of spent token by Device A must now return false:
-	if _, ok := stm.claimResume(tokA, "dev-A", "term_1", 15, 22); ok {
+	if _, _, ok := stm.claimResume(tokA, "dev-A", "term_1", units11, 12, 80, 24); ok {
 		t.Fatal("spent streamToken must not be reusable")
 	}
 

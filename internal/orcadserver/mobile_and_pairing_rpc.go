@@ -201,26 +201,55 @@ func (l *inputSessionLedger) recordApplied(sessionID string, seq uint64, payload
 
 // ---------- Device-Bound Terminal Stream Resume Tokens (`terminal.subscribe` + `terminal.ackOutput`) ----------
 
+const (
+	maxPtyOutputRingBytes  = 256 * 1024
+	maxPtyOutputRingChunks = 2048
+	maxStreamResumePoints  = 4096
+	maxRetainedPerDevice   = 8
+	retainedStreamTokenTTL = 2 * time.Minute
+)
+
 type retainedOutputChunk struct {
 	EndSeq uint64
+	Cols   int
+	Rows   int
 	Data   []byte
 }
 
+type ptyOutputRing struct {
+	epoch          uint64
+	cols           int
+	rows           int
+	beforeStartSeq uint64
+	endSeq         uint64
+	ringBytes      int
+	chunks         []retainedOutputChunk
+}
+
+type streamResumePoint struct {
+	units  uint64
+	ptySeq uint64
+	epoch  uint64
+	cols   int
+	rows   int
+}
+
 type streamTokenEntry struct {
-	token      string
-	deviceID   string
-	ptyID      string
-	anchorSeq  uint64
-	ackedUnits uint64
-	chunks     []retainedOutputChunk
-	ringBytes  int
-	spent      bool
-	live       bool
-	expiresAt  time.Time
+	token       string
+	deviceID    string
+	ptyID       string
+	ackedUnits  uint64
+	sentUnits   uint64
+	points      []streamResumePoint
+	invalidated bool
+	spent       bool
+	live        bool
+	expiresAt   time.Time
 }
 
 type streamTokenManager struct {
 	mu       sync.Mutex
+	rings    map[string]*ptyOutputRing
 	live     map[string]*streamTokenEntry
 	retained map[string]*streamTokenEntry
 	order    []string
@@ -228,9 +257,136 @@ type streamTokenManager struct {
 
 func newStreamTokenManager() *streamTokenManager {
 	return &streamTokenManager{
+		rings:    make(map[string]*ptyOutputRing),
 		live:     make(map[string]*streamTokenEntry),
 		retained: make(map[string]*streamTokenEntry),
 	}
+}
+
+// whatwgUTF16Units computes the exact UTF-16 `.length` produced by JavaScript's
+// non-streaming `new TextDecoder('utf-8').decode(b)` (WHATWG maximal-subpart replacement).
+func whatwgUTF16Units(b []byte) uint64 {
+	var units uint64
+	for i := 0; i < len(b); {
+		c := b[i]
+		if c < 0x80 {
+			units++
+			i++
+			continue
+		}
+		if c >= 0xC2 && c <= 0xDF {
+			if i+1 < len(b) && b[i+1] >= 0x80 && b[i+1] <= 0xBF {
+				units++
+				i += 2
+				continue
+			}
+			units++
+			i++
+			continue
+		}
+		if c >= 0xE0 && c <= 0xEF {
+			lo1, hi1 := byte(0x80), byte(0xBF)
+			if c == 0xE0 {
+				lo1 = 0xA0
+			} else if c == 0xED {
+				hi1 = 0x9F
+			}
+			if i+1 >= len(b) || b[i+1] < lo1 || b[i+1] > hi1 {
+				units++
+				i++
+				continue
+			}
+			if i+2 >= len(b) || b[i+2] < 0x80 || b[i+2] > 0xBF {
+				units++
+				i += 2
+				continue
+			}
+			units++
+			i += 3
+			continue
+		}
+		if c >= 0xF0 && c <= 0xF4 {
+			lo1, hi1 := byte(0x80), byte(0xBF)
+			if c == 0xF0 {
+				lo1 = 0x90
+			} else if c == 0xF4 {
+				hi1 = 0x8F
+			}
+			if i+1 >= len(b) || b[i+1] < lo1 || b[i+1] > hi1 {
+				units++
+				i++
+				continue
+			}
+			if i+2 >= len(b) || b[i+2] < 0x80 || b[i+2] > 0xBF {
+				units++
+				i += 2
+				continue
+			}
+			if i+3 >= len(b) || b[i+3] < 0x80 || b[i+3] > 0xBF {
+				units++
+				i += 3
+				continue
+			}
+			// Supplementary plane scalar encodes as a UTF-16 surrogate pair (2 code units).
+			units += 2
+			i += 4
+			continue
+		}
+		units++
+		i++
+	}
+	return units
+}
+
+func (m *streamTokenManager) ensureRingLocked(ptyID string) *ptyOutputRing {
+	r := m.rings[ptyID]
+	if r == nil {
+		r = &ptyOutputRing{epoch: 1}
+		m.rings[ptyID] = r
+	}
+	return r
+}
+
+func (m *streamTokenManager) bumpPtyEpoch(ptyID string) {
+	if m == nil || ptyID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.ensureRingLocked(ptyID)
+	r.epoch++
+	r.chunks = nil
+	r.ringBytes = 0
+}
+
+func (m *streamTokenManager) forgetPty(ptyID string) {
+	if m == nil || ptyID == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.rings, ptyID)
+	for tok, e := range m.retained {
+		if e != nil && e.ptyID == ptyID {
+			delete(m.retained, tok)
+		}
+	}
+}
+
+func (m *streamTokenManager) notePtyGeometry(ptyID string, cols, rows int) {
+	if m == nil || ptyID == "" || cols <= 0 || rows <= 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.ensureRingLocked(ptyID)
+	if (r.cols > 0 && r.cols != cols) || (r.rows > 0 && r.rows != rows) {
+		r.epoch++
+		r.chunks = nil
+		r.ringBytes = 0
+	}
+	r.cols = cols
+	r.rows = rows
 }
 
 func (m *streamTokenManager) sweepExpiredLocked(now time.Time) {
@@ -249,78 +405,178 @@ func (m *streamTokenManager) sweepExpiredLocked(now time.Time) {
 	m.order = keptOrder
 }
 
-func (m *streamTokenManager) registerLive(deviceID, ptyID string, anchorSeq uint64) string {
+func appendResumePointLocked(e *streamTokenEntry, pt streamResumePoint) {
+	if n := len(e.points); n > 0 && e.points[n-1].units == pt.units {
+		e.points[n-1] = pt
+		return
+	}
+	if len(e.points) >= maxStreamResumePoints {
+		copy(e.points, e.points[1:])
+		e.points[len(e.points)-1] = pt
+		return
+	}
+	e.points = append(e.points, pt)
+}
+
+func (m *streamTokenManager) registerLive(deviceID, ptyID string, anchorSeq uint64, cols, rows int) string {
 	tok, err := orcad.NewUUIDv4()
 	if err != nil {
 		return ""
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.live[tok] = &streamTokenEntry{
-		token:     tok,
-		deviceID:  deviceID,
-		ptyID:     ptyID,
-		anchorSeq: anchorSeq,
-		live:      true,
+	r := m.ensureRingLocked(ptyID)
+	if cols > 0 && rows > 0 {
+		if r.cols == 0 && r.rows == 0 {
+			r.cols, r.rows = cols, rows
+		}
 	}
+	if len(r.chunks) == 0 && anchorSeq > r.endSeq {
+		r.beforeStartSeq = anchorSeq
+		r.endSeq = anchorSeq
+	}
+	e := &streamTokenEntry{
+		token:    tok,
+		deviceID: deviceID,
+		ptyID:    ptyID,
+		live:     true,
+	}
+	appendResumePointLocked(e, streamResumePoint{
+		units:  0,
+		ptySeq: anchorSeq,
+		epoch:  r.epoch,
+		cols:   cols,
+		rows:   rows,
+	})
+	m.live[tok] = e
 	return tok
 }
 
-func (m *streamTokenManager) appendChunkToEntryLocked(e *streamTokenEntry, seq uint64, data []byte) bool {
-	if e == nil || seq <= e.anchorSeq || (len(e.chunks) > 0 && seq <= e.chunks[len(e.chunks)-1].EndSeq) {
-		return true
+func (m *streamTokenManager) anchorLive(token string, anchorSeq uint64, cols, rows int) {
+	if m == nil || token == "" {
+		return
 	}
-	const maxRingBytes = 256 * 1024
-	if len(data) > maxRingBytes {
-		return false
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.live[token]
+	if e == nil || e.invalidated {
+		return
 	}
-	cp := append([]byte(nil), data...)
-	e.chunks = append(e.chunks, retainedOutputChunk{EndSeq: seq, Data: cp})
-	e.ringBytes += len(cp)
-	for e.ringBytes > maxRingBytes && len(e.chunks) > 0 {
-		e.ringBytes -= len(e.chunks[0].Data)
-		e.anchorSeq = e.chunks[0].EndSeq
-		e.chunks = e.chunks[1:]
+	r := m.ensureRingLocked(e.ptyID)
+	if cols > 0 && rows > 0 && r.cols == 0 && r.rows == 0 {
+		r.cols, r.rows = cols, rows
 	}
-	return true
+	if len(r.chunks) == 0 && anchorSeq >= r.endSeq {
+		r.beforeStartSeq = anchorSeq
+		r.endSeq = anchorSeq
+	}
+	e.sentUnits = 0
+	e.points = e.points[:0]
+	appendResumePointLocked(e, streamResumePoint{
+		units:  0,
+		ptySeq: anchorSeq,
+		epoch:  r.epoch,
+		cols:   cols,
+		rows:   rows,
+	})
 }
 
-// notePtyOutput records PTY output across BOTH `live` and `retained` stream tokens for `ptyID`
-// so output emitted while a mobile client is momentarily disconnected is preserved for `claimResume`!
+func (m *streamTokenManager) invalidateStream(token string) {
+	if m == nil || token == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e := m.live[token]; e != nil {
+		e.invalidated = true
+		e.points = nil
+	}
+}
+
+// notePtyOutput records authoritative PTY chunks into the per-PTY ring (even while Mobile is
+// momentarily disconnected) so `claimResume` can replay missed chunks from the exact `ptySeq`
+// corresponding to Mobile's UTF-16 `units` watermark.
 func (m *streamTokenManager) notePtyOutput(ptyID string, seq uint64, data []byte) {
 	if m == nil || ptyID == "" || len(data) == 0 {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, e := range m.live {
-		if e != nil && e.ptyID == ptyID {
-			if !m.appendChunkToEntryLocked(e, seq, data) {
-				e.chunks = nil
-				e.ringBytes = 0
-				e.anchorSeq = seq
-			}
-		}
+	r := m.ensureRingLocked(ptyID)
+	// Full reset (`ESC c`) or scrollback purge (`CSI 3 J`) invalidates differential replay.
+	if strings.Contains(string(data), "\x1b[3J") || strings.Contains(string(data), "\x1bc") {
+		r.epoch++
+		r.chunks = nil
+		r.ringBytes = 0
+		r.beforeStartSeq = seq
+		r.endSeq = seq
+		return
 	}
-	for tok, e := range m.retained {
-		if e != nil && e.ptyID == ptyID {
-			if !m.appendChunkToEntryLocked(e, seq, data) {
-				delete(m.retained, tok)
-			}
+	if len(data) > maxPtyOutputRingBytes {
+		r.epoch++
+		r.chunks = nil
+		r.ringBytes = 0
+		r.beforeStartSeq = seq
+		r.endSeq = seq
+		return
+	}
+	if len(r.chunks) > 0 {
+		if seq <= r.endSeq {
+			return
 		}
+		if seq != r.endSeq+1 {
+			// Non-contiguous PTY sequence gap: reset ring window cleanly at `seq - 1`.
+			r.epoch++
+			r.chunks = nil
+			r.ringBytes = 0
+			r.beforeStartSeq = seq - 1
+		}
+	} else {
+		r.beforeStartSeq = seq - 1
+	}
+	cp := append([]byte(nil), data...)
+	r.chunks = append(r.chunks, retainedOutputChunk{
+		EndSeq: seq,
+		Cols:   r.cols,
+		Rows:   r.rows,
+		Data:   cp,
+	})
+	r.ringBytes += len(cp)
+	r.endSeq = seq
+	for (r.ringBytes > maxPtyOutputRingBytes || len(r.chunks) > maxPtyOutputRingChunks) && len(r.chunks) > 0 {
+		r.ringBytes -= len(r.chunks[0].Data)
+		r.beforeStartSeq = r.chunks[0].EndSeq
+		r.chunks = r.chunks[1:]
 	}
 }
 
-func (m *streamTokenManager) noteOutput(token string, seq uint64, data []byte) {
-	if token == "" || len(data) == 0 {
+// noteOutput records an `OpOutput` frame actually transmitted on `token`'s stream, advancing
+// `sentUnits` by the exact WHATWG UTF-16 code unit count Mobile's `TextDecoder` observes.
+func (m *streamTokenManager) noteOutput(token string, endPtySeq uint64, cols, rows int, data []byte) {
+	if m == nil || token == "" || len(data) == 0 {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.live[token]
-	if e != nil {
-		_ = m.appendChunkToEntryLocked(e, seq, data)
+	if e == nil || e.invalidated {
+		return
 	}
+	r := m.ensureRingLocked(e.ptyID)
+	if cols <= 0 {
+		cols = r.cols
+	}
+	if rows <= 0 {
+		rows = r.rows
+	}
+	e.sentUnits += whatwgUTF16Units(data)
+	appendResumePointLocked(e, streamResumePoint{
+		units:  e.sentUnits,
+		ptySeq: endPtySeq,
+		epoch:  r.epoch,
+		cols:   cols,
+		rows:   rows,
+	})
 }
 
 func (m *streamTokenManager) releaseLive(token string) {
@@ -336,19 +592,18 @@ func (m *streamTokenManager) releaseLive(token string) {
 		return
 	}
 	delete(m.live, token)
-	if e.spent || e.deviceID == "" {
+	if e.spent || e.invalidated || e.deviceID == "" {
 		return
 	}
 	e.live = false
-	e.expiresAt = now.Add(2 * time.Minute)
-	// Cap at 8 retained stream tokens per device (`MAX_RETAINED_STREAMS_PER_DEVICE`).
+	e.expiresAt = now.Add(retainedStreamTokenTTL)
 	sameDevCount := 0
 	for _, t := range m.order {
 		if r := m.retained[t]; r != nil && r.deviceID == e.deviceID {
 			sameDevCount++
 		}
 	}
-	if sameDevCount >= 8 {
+	if sameDevCount >= maxRetainedPerDevice {
 		for i, t := range m.order {
 			if r := m.retained[t]; r != nil && r.deviceID == e.deviceID {
 				delete(m.retained, t)
@@ -377,11 +632,18 @@ func (m *streamTokenManager) ackOutput(token, callerDeviceID string, units uint6
 	return true
 }
 
-// claimResume spends `token` (single-use for its owning `deviceID`) and returns missed chunks after `units`
-// iff `(deviceID, ptyID)` matches and the retained ring contiguously covers `(units .. currentPtySeq]`.
-func (m *streamTokenManager) claimResume(token, callerDeviceID, ptyID string, units uint64, currentPtySeq uint64) ([]retainedOutputChunk, bool) {
-	if token == "" || callerDeviceID == "" {
-		return nil, false
+// claimResume spends `token` (single-use for its owning `deviceID`), translates Mobile's
+// UTF-16 `units` cursor through `e.points` to the exact `ptySeq`, verifies epoch + geometry +
+// contiguous ring window coverage up to `currentPtySeq`, and returns `(missedChunks, anchorSeq, ok)`.
+// Any unit, epoch, geometry, or window mismatch fails closed (`ok == false`) for full-snapshot fallback.
+func (m *streamTokenManager) claimResume(
+	token, callerDeviceID, ptyID string,
+	units uint64,
+	currentPtySeq uint64,
+	currentCols, currentRows int,
+) ([]retainedOutputChunk, uint64, bool) {
+	if m == nil || token == "" || callerDeviceID == "" {
+		return nil, 0, false
 	}
 	now := time.Now()
 	m.mu.Lock()
@@ -390,34 +652,76 @@ func (m *streamTokenManager) claimResume(token, callerDeviceID, ptyID string, un
 
 	if live := m.live[token]; live != nil && live.deviceID == callerDeviceID {
 		live.spent = true
-		return nil, false
+		return nil, 0, false
 	}
 	e := m.retained[token]
 	if e == nil || e.deviceID != callerDeviceID {
-		return nil, false
+		return nil, 0, false
 	}
-	// Always spend & discard once presented by its owner!
+	// Single-use: always spend & discard once presented by its owning principal.
 	delete(m.retained, token)
-	if e.ptyID != ptyID {
-		return nil, false
+	if e.ptyID != ptyID || e.invalidated {
+		return nil, 0, false
 	}
-	if units < e.anchorSeq {
-		return nil, false
+	r := m.rings[ptyID]
+	if r == nil {
+		return nil, 0, false
 	}
-	ringTail := e.anchorSeq
-	if len(e.chunks) > 0 {
-		ringTail = e.chunks[len(e.chunks)-1].EndSeq
-	}
-	if currentPtySeq > ringTail {
-		return nil, false
-	}
-	var missed []retainedOutputChunk
-	for _, ch := range e.chunks {
-		if ch.EndSeq > units {
-			missed = append(missed, ch)
+
+	var matched *streamResumePoint
+	for i := len(e.points) - 1; i >= 0; i-- {
+		if e.points[i].units == units {
+			pt := e.points[i]
+			matched = &pt
+			break
 		}
 	}
-	return missed, true
+	if matched == nil {
+		return nil, 0, false
+	}
+	if matched.epoch != r.epoch {
+		return nil, 0, false
+	}
+	if currentCols > 0 && currentRows > 0 && (matched.cols != currentCols || matched.rows != currentRows) {
+		return nil, 0, false
+	}
+	if matched.ptySeq > currentPtySeq {
+		return nil, 0, false
+	}
+	if matched.ptySeq == currentPtySeq {
+		return nil, currentPtySeq, true
+	}
+	if len(r.chunks) == 0 || matched.ptySeq < r.beforeStartSeq || r.endSeq < currentPtySeq {
+		return nil, 0, false
+	}
+	var missed []retainedOutputChunk
+	expectedPrev := matched.ptySeq
+	for _, ch := range r.chunks {
+		if ch.EndSeq <= matched.ptySeq {
+			continue
+		}
+		if ch.EndSeq > currentPtySeq {
+			break
+		}
+		if ch.EndSeq != expectedPrev+1 {
+			return nil, 0, false
+		}
+		if currentCols > 0 && currentRows > 0 && ch.Cols > 0 && ch.Rows > 0 && (ch.Cols != currentCols || ch.Rows != currentRows) {
+			return nil, 0, false
+		}
+		cp := append([]byte(nil), ch.Data...)
+		missed = append(missed, retainedOutputChunk{
+			EndSeq: ch.EndSeq,
+			Cols:   ch.Cols,
+			Rows:   ch.Rows,
+			Data:   cp,
+		})
+		expectedPrev = ch.EndSeq
+	}
+	if expectedPrev != currentPtySeq {
+		return nil, 0, false
+	}
+	return missed, currentPtySeq, true
 }
 
 // ---------- Mobile `terminal.subscribe` & Streaming Subscriptions ----------
@@ -435,6 +739,7 @@ type terminalSubscribeParams struct {
 	Capabilities *struct {
 		TerminalBinaryStream int `json:"terminalBinaryStream"`
 		OutputAck            int `json:"outputAck"`
+		ReplayEnd            int `json:"replayEnd"`
 	} `json:"capabilities"`
 	Resume *struct {
 		StreamToken string `json:"streamToken"`
@@ -493,9 +798,16 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	}
 	resizedOnSub := false
 	if p.Viewport != nil && validViewport(orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}) {
-		dim = orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}
-		_ = t.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows))
-		resizedOnSub = true
+		if p.Viewport.Cols != dim.Cols || p.Viewport.Rows != dim.Rows {
+			dim = orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}
+			_ = t.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows))
+			if m.server.streamTokens != nil {
+				m.server.streamTokens.notePtyGeometry(p.Terminal, dim.Cols, dim.Rows)
+			}
+			resizedOnSub = true
+		}
+	} else if m.server.streamTokens != nil {
+		m.server.streamTokens.notePtyGeometry(p.Terminal, dim.Cols, dim.Rows)
 	}
 	if _, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{SessionID: p.Terminal, AttachOnly: true, Cols: uint16(dim.Cols), Rows: uint16(dim.Rows)}); err != nil {
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: ptyFailure(err), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
@@ -517,6 +829,7 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 		isMobile:       subIsMobile,
 		mobileClientID: mobileID,
 		lastCols:       dim.Cols,
+		lastRows:       dim.Rows,
 		pending:        make(chan ptyhost.StreamFrame, 512),
 		resyncWake:     make(chan struct{}, 1),
 		// No credit window: subscribe clients acknowledge output through
@@ -526,7 +839,19 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 		// Overflow still falls back to a resync snapshot.
 		cancel: cancel,
 	}
-	// Register `s` in `m.streams[c]` BEFORE reading `currentPtySeq` / `claimResume` so zero live output frames slip through!
+	// Hold `s.mu` across publication into `m.streams[c]`, `"subscribed"` emission, and initial snapshot / resumed replay
+	// so concurrent `notifyTerminalResized` cannot interleave binary frames ahead of `"subscribed"` or `OpMetadata(replayEnd)`.
+	// Lock order invariant: `s.mu` is always outer and `m.mu` is always inner.
+	s.mu.Lock()
+	sUnlocked := false
+	unlockStream := func() {
+		if !sUnlocked {
+			sUnlocked = true
+			s.mu.Unlock()
+		}
+	}
+	defer unlockStream()
+
 	m.mu.Lock()
 	if m.streams[c] == nil {
 		m.mu.Unlock()
@@ -558,29 +883,45 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	}
 
 	var missedChunks []retainedOutputChunk
-	resumed := false
-	if p.Resume != nil && p.Resume.StreamToken != "" {
-		missedChunks, resumed = m.server.streamTokens.claimResume(p.Resume.StreamToken, principal.DeviceID, p.Terminal, p.Resume.Units, currentPtySeq)
-	}
-
-	wantOutputAck := p.Capabilities != nil && p.Capabilities.OutputAck == 1
 	anchorSeq := currentPtySeq
-	if resumed {
-		if len(missedChunks) > 0 {
-			anchorSeq = missedChunks[len(missedChunks)-1].EndSeq
-		} else if p.Resume != nil {
-			anchorSeq = p.Resume.Units
+	resumed := false
+	if p.Resume != nil && p.Resume.StreamToken != "" && !resizedOnSub {
+		if claimedChunks, claimedAnchor, ok := m.server.streamTokens.claimResume(
+			p.Resume.StreamToken,
+			principal.DeviceID,
+			p.Terminal,
+			p.Resume.Units,
+			currentPtySeq,
+			dim.Cols,
+			dim.Rows,
+		); ok {
+			missedChunks = claimedChunks
+			anchorSeq = claimedAnchor
+			resumed = true
 		}
 	}
 
+	wantOutputAck := p.Capabilities != nil && p.Capabilities.OutputAck == 1
+	wantReplayEnd := p.Capabilities != nil && p.Capabilities.ReplayEnd == 1
+
 	streamToken := ""
 	if wantOutputAck && principal.DeviceID != "" {
-		streamToken = m.server.streamTokens.registerLive(principal.DeviceID, p.Terminal, anchorSeq)
+		streamToken = m.server.streamTokens.registerLive(principal.DeviceID, p.Terminal, anchorSeq, dim.Cols, dim.Rows)
 	}
-	s.mu.Lock()
 	s.seq = anchorSeq
-	s.streamToken = streamToken
-	s.mu.Unlock()
+	if resumed {
+		s.initialSnapshotSent = true
+	}
+	m.mu.Lock()
+	stillActive := m.streams[c] != nil && m.streams[c][streamID] == s
+	if stillActive {
+		s.streamToken = streamToken
+	}
+	m.mu.Unlock()
+	if !stillActive {
+		cleanupFailedStream(streamToken)
+		return c.Context().Err()
+	}
 
 	subPayload := map[string]any{
 		"type":        "subscribed",
@@ -593,6 +934,11 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	}
 	if resumed {
 		subPayload["resumed"] = true
+		if wantReplayEnd {
+			subPayload["replayEnd"] = true
+			subPayload["replayedChunks"] = len(missedChunks)
+			subPayload["replayPtySeq"] = anchorSeq
+		}
 	}
 	if streamToken != "" {
 		subPayload["outputAck"] = true
@@ -612,19 +958,33 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	}
 
 	if resumed {
+		var replayedUnits uint64
 		for _, ch := range missedChunks {
-			m.server.streamTokens.noteOutput(streamToken, ch.EndSeq, ch.Data)
+			replayedUnits += whatwgUTF16Units(ch.Data)
+			m.server.streamTokens.noteOutput(streamToken, ch.EndSeq, dim.Cols, dim.Rows, ch.Data)
 			if err := sendTerm(streamCtx, c, orcarpc.OpOutput, streamID, ch.EndSeq, ch.Data); err != nil {
 				cleanupFailedStream(streamToken)
 				return err
 			}
 		}
+		if wantReplayEnd {
+			barrierJSON, _ := json.Marshal(map[string]any{
+				"replayEnd":     true,
+				"replayedUnits": replayedUnits,
+				"replayPtySeq":  anchorSeq,
+			})
+			if err := sendTerm(streamCtx, c, orcarpc.OpMetadata, streamID, anchorSeq, barrierJSON); err != nil {
+				cleanupFailedStream(streamToken)
+				return err
+			}
+		}
 	} else {
-		if err := m.snapshot(streamCtx, c, s, defaultSnapshotScrollbackRows); err != nil {
+		if err := m.snapshotWithKindLocked(streamCtx, c, s, defaultSnapshotScrollbackRows, ""); err != nil {
 			cleanupFailedStream(streamToken)
 			return err
 		}
 	}
+	unlockStream()
 	if subIsMobile {
 		m.markMobileViewport(streamCtx, p.Terminal, mobileID, dim.Cols, dim.Rows, true)
 	}
@@ -671,10 +1031,20 @@ func (s *runtimeServer) buildRuntimeStatus(principal *paired.Principal, rawParam
 		desc = &cp
 	}
 
-	caps := make([]string, 0, len(ServerAdvertisedCapabilities)+1)
+	caps := make([]string, 0, len(ServerAdvertisedCapabilities)+5)
 	caps = append(caps, ServerAdvertisedCapabilities...)
 	if s.hasValidMobileWebBundle() {
 		caps = append(caps, MobileWebBundleCapability)
+	}
+	desktopWindowStatus := "unavailable"
+	if s.ensureBrowserHost().isAttached() {
+		caps = append(caps,
+			BrowserScreencastCapability,
+			BrowserTabCreateKnownIDCapability,
+			BrowserMobileStopCapability,
+			BrowserStopHardReloadCapability,
+		)
+		desktopWindowStatus = "ready"
 	}
 
 	appVer := BuildVersion
@@ -695,7 +1065,7 @@ func (s *runtimeServer) buildRuntimeStatus(principal *paired.Principal, rawParam
 			Automatic:   false,
 			Reason:      "updater-unavailable",
 		},
-		DesktopWindowStatus:               "unavailable",
+		DesktopWindowStatus:               desktopWindowStatus,
 		FloatingWorkspaceEnabled:          false,
 		RendererGraphEpoch:                1,
 		GraphStatus:                       "ready",
@@ -1445,22 +1815,52 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: readyJSON, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return true, c.SendText(ctx, b)
 
+	case "browser.screencast":
+		return true, m.server.ensureBrowserHost().handleScreencastSubscribe(ctx, c, req)
+
 	case "terminal.subscribe":
 		return true, m.handleTerminalSubscribeRPC(ctx, c, req)
 
 	case "terminal.unsubscribe":
 		var p struct {
-			Terminal string `json:"terminal"`
-			StreamID uint32 `json:"streamId"`
+			RequestID      string `json:"requestId"`
+			SubscriptionID string `json:"subscriptionId"`
+			Terminal       string `json:"terminal"`
+			StreamID       uint32 `json:"streamId"`
+			Client         *struct {
+				ID string `json:"id"`
+			} `json:"client"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
+		callerClientID := ""
+		if p.Client != nil {
+			callerClientID = strings.TrimSpace(p.Client.ID)
+		}
 		var tokensToRelease []string
 		var orphanHandles []string
 		var closedMobileHandles []string
 		m.mu.Lock()
 		if connStreams := m.streams[c]; connStreams != nil {
 			for id, st := range connStreams {
-				if (p.StreamID != 0 && id == p.StreamID) || (p.Terminal != "" && st.handle == p.Terminal) {
+				match := false
+				if p.RequestID != "" {
+					// Request-scoped unsubscribe strictly targets that subscription request so a
+					// delayed unsubscribe never tears down a newer resubscription on the same handle.
+					match = st.subReqID == p.RequestID
+				} else if p.StreamID != 0 {
+					match = id == p.StreamID
+				} else if p.Terminal != "" {
+					match = st.handle == p.Terminal && (callerClientID == "" || st.mobileClientID == "" || st.mobileClientID == callerClientID)
+				} else if p.SubscriptionID != "" {
+					if st.handle == p.SubscriptionID || (st.mobileClientID != "" && st.handle+":"+st.mobileClientID == p.SubscriptionID) {
+						match = true
+					} else if callerClientID != "" && st.handle+":"+callerClientID == p.SubscriptionID {
+						match = true
+					} else if strings.HasPrefix(p.SubscriptionID, st.handle+":") && st.subReqID != "" {
+						match = true
+					}
+				}
+				if match {
 					st.cancel()
 					if st.streamToken != "" {
 						tokensToRelease = append(tokensToRelease, st.streamToken)

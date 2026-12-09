@@ -68,7 +68,7 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "workspacePorts":
 		return s.dispatchWorkspacePortsRemaining(ctx, req)
 	case "files":
-		return s.dispatchFilesRemaining(ctx, req)
+		return s.dispatchFilesRemaining(ctx, principal, req)
 	case "git":
 		return s.dispatchGitRemaining(ctx, req)
 	case "reference":
@@ -158,7 +158,7 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "desktopBrowserBridge":
 		return nil, rpcError("runtime_error", "desktop_browser_bridge_not_served"), true
 	case "browser":
-		return s.dispatchBrowserDomain(ctx, req)
+		return s.dispatchBrowserDomain(ctx, principal, req)
 	case "computer":
 		return s.dispatchComputerHeadless(req)
 	case "emulator":
@@ -1042,6 +1042,9 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 	case "terminal.resizeForClient":
 		if s.terminal != nil && s.terminal.host != nil && handle != "" && validViewport(orcarpc.ViewportSize{Cols: p.Cols, Rows: p.Rows}) {
 			_ = s.terminal.host.Resize(ctx, handle, uint16(p.Cols), uint16(p.Rows))
+			if s.streamTokens != nil {
+				s.streamTokens.notePtyGeometry(handle, p.Cols, p.Rows)
+			}
 		}
 		return map[string]any{"ok": true, "resized": true}, nil, true
 
@@ -1773,7 +1776,7 @@ func isSafeGitRemoteURL(u string) bool {
 	return true
 }
 
-func (s *runtimeServer) dispatchFilesRemaining(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+func (s *runtimeServer) dispatchFilesRemaining(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
 	case "files.saveBegin", "files.uploadBegin":
 		var p struct {
@@ -1877,30 +1880,13 @@ func (s *runtimeServer) dispatchFilesRemaining(ctx context.Context, req localrpc
 			profile.RecordPostCutoverMutation(s.root, "workspace_mutated")
 		}
 		return map[string]any{"ok": true, "committed": true}, nil, true
-	case "files.statTerminalArtifact":
-		return map[string]any{"exists": false}, nil, true
-	case "files.readTerminalArtifact", "files.readTerminalArtifactChunk", "files.readTerminalArtifactPreview":
-		return nil, rpcError("not_found", "Terminal artifact not found"), true
-	case "files.writeTerminalArtifact":
-		var p struct {
-			Name          string `json:"name"`
-			ContentBase64 string `json:"contentBase64"`
-			Content       string `json:"content"`
-		}
-		if json.Unmarshal(req.Params, &p) != nil {
-			return nil, rpcError("invalid_argument", "Invalid artifact payload"), true
-		}
-		data := []byte(p.Content)
-		if p.ContentBase64 != "" {
-			if dec, err := base64.StdEncoding.DecodeString(p.ContentBase64); err == nil {
-				data = dec
-			}
-		}
-		outPath, err := saveTempClipboardImage(data, firstNonempty(p.Name, "artifact.bin"))
-		if err != nil {
-			return nil, rpcError("runtime_error", err.Error()), true
-		}
-		return map[string]any{"path": outPath, "ok": true}, nil, true
+	case "files.statTerminalArtifact",
+		"files.readTerminalArtifact",
+		"files.readTerminalArtifactChunk",
+		"files.readTerminalArtifactPreview",
+		"files.writeTerminalArtifact":
+		out, rpcErr := s.dispatchTerminalArtifactRPC(ctx, principal, req)
+		return out, rpcErr, true
 	}
 	return nil, nil, false
 }
@@ -2422,7 +2408,10 @@ func (s *runtimeServer) dispatchUpdaterHeadless(ctx context.Context, principal *
 	return nil, nil, false
 }
 
-func (s *runtimeServer) dispatchBrowserDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+func (s *runtimeServer) dispatchBrowserDomain(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	if out, rpcErr, handled := s.ensureBrowserHost().handlePageCommand(ctx, principal, req); handled {
+		return out, rpcErr, true
+	}
 	switch req.Method {
 	case "browser.openUrl":
 		var p struct {

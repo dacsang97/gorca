@@ -20,6 +20,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcahelpers"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/browserhost"
 	"github.com/dacsang97/gorca/internal/ui/browserpane"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/settings"
@@ -320,11 +321,12 @@ func main() {
 		}
 	}
 	app.OpenSafeURL = openExternalHTTP
-	app.SetBrowserAdapter(buildBrowserAdapter(func() *mygo.Window {
+	browserMgr := browserhost.NewManager(func() *mygo.Window {
 		winMu.Lock()
 		defer winMu.Unlock()
 		return win
-	}))
+	}, invalidate)
+	app.SetBrowserAdapter(browserMgr.Adapter())
 	app.CopyText = func(text string) {
 		mygo.Clipboard.WriteText(text)
 	}
@@ -845,6 +847,17 @@ func main() {
 				return
 			}
 
+			if remoteID == "" {
+				browserMgr.StartLocalBridge(rootCtx, func(dialCtx context.Context) (*orcarpc.LocalClient, error) {
+					if meta, mErr := orcad.ReadRuntimeMetadata(goProfile); mErr == nil && meta != nil && meta.RuntimeID != "" {
+						if lc, cErr := orcarpc.NewLocalClientFromMetadata(meta); cErr == nil {
+							return lc, nil
+						}
+					}
+					return orcarpc.ConnectLocal(dialCtx, goProfile)
+				})
+			}
+
 			mygo.RunOnMain(func() {
 				termMgr.SetClient(client)
 				status.Connected = true
@@ -863,6 +876,7 @@ func main() {
 	})
 
 	mygo.App.OnWillQuit(func(_ *mygo.QuitEvent) {
+		browserMgr.Shutdown()
 		rootCancel()
 		if app.BrowserManager != nil && app.BrowserManager.CloseAll != nil {
 			app.BrowserManager.CloseAll()

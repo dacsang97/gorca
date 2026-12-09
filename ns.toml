@@ -1,6 +1,6 @@
 [dev]
 toolchain = "go"
-bins = ["orcad", "mygo"]
+bins = ["orcad", "orca", "mygo"]
 
 # Naspeed rebuilds the Go daemon before replacing the running process.
 [dev.apps.orcad]

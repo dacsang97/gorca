@@ -37,7 +37,14 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		if stable, actErr := activateRuntimeImage(dir, image, previousImage); actErr == nil {
 			image = stable
 		}
-		bundle.OrcadBinary, bundle.OrcaCLIBinary = image, image
+		cliImage := image
+		if stagedCLI, cliDigest, cErr := verifiedCompanionCLIImage(dir, previousImage); cErr == nil {
+			cliImage = stagedCLI
+			if stableCLI, actErr := activateRuntimeImage(dir, stagedCLI, cliDigest); actErr == nil {
+				cliImage = stableCLI
+			}
+		}
+		bundle.OrcadBinary, bundle.OrcaCLIBinary = image, cliImage
 	} else if strings.TrimSpace(s.opts.GoCompanion) != "" {
 		if !filepath.IsAbs(s.opts.GoCompanion) {
 			return nil, errors.New("orcad: GoCompanion executable path must be absolute")
@@ -81,14 +88,25 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		}
 	}
 	if bundle.RuntimeImageSHA256 != "" {
-		image, err := stageRuntimeImage(dir, bundle.OrcadBinary, bundle.RuntimeImageSHA256)
+		origOrcad := bundle.OrcadBinary
+		origCLI := bundle.OrcaCLIBinary
+		image, err := stageRuntimeImage(dir, origOrcad, bundle.RuntimeImageSHA256)
 		if err != nil {
 			return nil, fmt.Errorf("orcad: stage packaged runtime: %w", err)
 		}
 		if stable, actErr := activateRuntimeImage(dir, image, bundle.RuntimeImageSHA256); actErr == nil {
 			image = stable
 		}
-		bundle.OrcadBinary, bundle.OrcaCLIBinary = image, image
+		cliImage := image
+		if bundle.CLIImageSHA256 != "" && origCLI != "" && origCLI != origOrcad {
+			if stagedCLI, cErr := stageCompanionCLIImage(dir, origCLI, bundle.RuntimeImageSHA256, bundle.CLIImageSHA256); cErr == nil {
+				cliImage = stagedCLI
+				if stableCLI, actErr := activateRuntimeImage(dir, stagedCLI, bundle.CLIImageSHA256); actErr == nil {
+					cliImage = stableCLI
+				}
+			}
+		}
+		bundle.OrcadBinary, bundle.OrcaCLIBinary = image, cliImage
 	}
 	logPath := filepath.Join(dir, "orcad-go.log")
 	logs, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
