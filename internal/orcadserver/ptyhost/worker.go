@@ -50,6 +50,7 @@ type workerSession struct {
 	createdAt     uint64
 	vt            *vtState
 	exited        chan struct{} // Lazily installed under daemonWorker.mu for a fenced kill.
+	resume        *resumePane
 
 	mu       sync.Mutex
 	spawned  bool
@@ -66,6 +67,7 @@ type daemonWorker struct {
 	token     string
 	identity  Identity
 	bridge    *Bridge
+	resume    *resumeWorker
 	cleanupLn func()
 
 	nextPtyID    atomic.Uint32
@@ -89,6 +91,7 @@ type daemonWorker struct {
 // survive `orcad` restarts.
 func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
 	ctx, cancel := context.WithCancel(context.Background())
+	scrubResumeToken()
 	defer cancel()
 
 	if stateDir == "" || ptyBinary == "" {
@@ -171,6 +174,10 @@ func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
 		exitedSnaps:      make(map[string]exitedSnapshotEntry),
 		streams:          make(map[*streamSubscriber]struct{}),
 		stopCh:           make(chan struct{}),
+	}
+	w.resume = newResumeWorker(absDir)
+	if w.resume != nil {
+		defer w.resume.dir.Close()
 	}
 	w.lastActiveMS.Store(time.Now().UnixMilli())
 
@@ -268,6 +275,9 @@ func (w *daemonWorker) runLifecycleJanitor() {
 		case <-w.stopCh:
 			return
 		case <-ticker.C:
+			if w.resume != nil {
+				w.resume.prune(time.Now())
+			}
 			if w.activeConns.Load() > 0 {
 				w.lastActiveMS.Store(time.Now().UnixMilli())
 				continue
@@ -465,14 +475,21 @@ func (w *daemonWorker) onPtyData(ptyID uint32, fgPgid int32, data []byte) {
 		}
 		sess.mu.Unlock()
 	}
-	seq, titleChanged, statusChanged, title, agentStatus := sess.vt.FeedWithMeta(data)
+	var report func(string)
+	if sess.resume != nil {
+		report = func(body string) { w.resume.capture(sess.resume, body, time.Now().Unix()) }
+	}
+	seq, titleChanged, statusChanged, title, agentStatus, statusQuery, output := sess.vt.feedWithResumeOutput(data, report)
+	if statusQuery && w.bridge != nil {
+		_ = w.bridge.Write(ptyID, []byte(programStatusQueryReply))
+	}
 	if !hasStreams && w.bridge != nil {
 		m := sess.vt.meta()
-		for _, reply := range answerUnattachedQueries(data, m.CurRow, m.CurCol) {
+		for _, reply := range answerUnattachedQueries(output, m.CurRow, m.CurCol) {
 			_ = w.bridge.Write(ptyID, reply)
 		}
 	}
-	w.broadcastDataFrame(sess.sessionID, seq, data)
+	w.broadcastDataFrame(sess.sessionID, seq, output)
 	if titleChanged || statusChanged || fgChanged {
 		w.broadcastFrame(encodeWorkerBinaryMetaFrame(sess.sessionID, title, agentStatus, fgPgid))
 	}
@@ -496,6 +513,7 @@ func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
 	if sess == nil {
 		return
 	}
+	w.closeResume(sess)
 	now := time.Now()
 	w.pruneExitedSnapsLocked(now)
 	if w.exitedSnaps == nil {
@@ -720,6 +738,9 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 			vt:            newVTState(int(cols), int(rows), req.CWD),
 			alive:         true,
 		}
+		if w.resume != nil {
+			sess.resume = w.resume.newPane(req.SessionID, incID)
+		}
 		if req.HistorySeed != "" {
 			sess.vt.Feed([]byte(req.HistorySeed))
 		}
@@ -729,6 +750,15 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 
 		file, args := resolveShellCommand(req)
 		envPairs := buildBridgeEnvPairs(req.Env, req.EnvToDelete)
+		resuming := false
+		if sess.resume != nil {
+			envPairs = append(envPairs, [2]string{resumeTokenEnv, sess.resume.token})
+			if saved := w.resume.consume(req.ResumeFrom); saved != nil && req.Command == "" && len(req.TerminalShellArgs) == 0 {
+				if resumeArgs := resumeShellArgs(file, saved); resumeArgs != nil {
+					args, resuming = resumeArgs, true
+				}
+			}
+		}
 		spawnCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		spawnRes, err := w.bridge.Spawn(spawnCtx, BridgeSpawnRequest{
 			PtyID: ptyID,
@@ -747,6 +777,10 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 				delete(w.sessionsByHandle, req.SessionID)
 			}
 			w.mu.Unlock()
+			w.closeResume(sess)
+			if resuming || (sess.resume != nil && strings.Contains(err.Error(), sess.resume.token)) {
+				return nil, &RPCError{Method: "spawn", Message: "could not start PTY"}
+			}
 			return nil, err
 		}
 
@@ -759,6 +793,13 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 		sess.pidStartID = pidStartStr
 		sess.spawned = true
 		sess.mu.Unlock()
+		if sess.resume != nil {
+			var start uint64
+			if spawnRes.PIDStartIdentity != nil {
+				start = *spawnRes.PIDStartIdentity
+			}
+			w.resume.ready(sess.resume, resumeProcessID{PID: int(spawnRes.PID), Start: start})
+		}
 
 		snap := sess.vt.snapshot(2000, false)
 		snapRaw, _ := json.Marshal(snap)
@@ -952,6 +993,7 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 			w.mu.Unlock()
 			return KillResult{Outcome: "already_gone"}, nil
 		}
+		w.closeResume(sess)
 		delete(w.sessionsByHandle, req.SessionID)
 		delete(w.sessionsByPtyID, sess.ptyID)
 		w.mu.Unlock()
@@ -1051,6 +1093,7 @@ func (w *daemonWorker) killFenced(ctx context.Context, sessionID, incarnationID 
 		sess.exited = make(chan struct{})
 	}
 	exited := sess.exited
+	w.closeResume(sess)
 	w.mu.Unlock()
 
 	// The bridge acknowledges disposal before the native child has exited.
@@ -1141,7 +1184,7 @@ func resolveShellCommand(req CreateRequest) (string, []string) {
 func buildBridgeEnvPairs(extra map[string]string, toDelete []string) [][2]string {
 	merged := make(map[string]string, 64)
 	for _, kv := range os.Environ() {
-		if k, v, ok := strings.Cut(kv, "="); ok && k != "" {
+		if k, v, ok := strings.Cut(kv, "="); ok && k != "" && !strings.EqualFold(k, resumeTokenEnv) {
 			merged[k] = v
 		}
 	}
@@ -1157,7 +1200,7 @@ func buildBridgeEnvPairs(extra map[string]string, toDelete []string) [][2]string
 		}
 	}
 	for k, v := range extra {
-		if k == "" {
+		if k == "" || strings.ContainsAny(k, "=\x00") || strings.EqualFold(k, resumeTokenEnv) {
 			continue
 		}
 		if runtime.GOOS == "windows" {

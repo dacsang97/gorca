@@ -259,7 +259,7 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 			Model     string `json:"model"`
 			ToolName  string `json:"toolName"`
 		}
-		if json.Unmarshal([]byte(sess.AgentStatus), &osc) == nil && isValidAgentStatusState(osc.State) {
+		if json.Unmarshal([]byte(sess.AgentStatus), &osc) == nil && (osc.State == "idle" || isValidAgentStatusState(osc.State)) {
 			ag := strings.TrimSpace(osc.AgentType)
 			if ag == "" || ag == "unknown" {
 				if procAg := detectChildProcessAgent(derefUint32(sess.PID)); procAg != "" {

@@ -20,9 +20,9 @@ const (
 	// not reliably name their own event.
 	EnvAntigravityEvent = "GORCA_ANTIGRAVITY_EVENT"
 
-	// agy treats a silent PreToolUse hook as a denial, so the hook always answers "ask" and
-	// leaves the user's permission policy in charge.
-	AntigravityPreToolUseDecision = `{"decision":"ask"}`
+	// This status hook must defer to other hooks and agy's permission policy. "ask"
+	// requests a separate tool approval and can prevent agy's own question picker from opening.
+	AntigravityPreToolUseDecision = `{"decision":"allow"}`
 	// An empty Stop decision lets the turn end normally.
 	AntigravityStopDecision = `{"decision":""}`
 
@@ -68,8 +68,8 @@ func quotePosixShellArg(s string) string {
 }
 
 // BuildAntigravityHookCommand returns the command stored for one agy event. agy tokenizes hook
-// commands into argv, so the shell itself is the executable. A missing script drains stdin and,
-// for PreToolUse, still answers "ask" so tools keep working.
+// commands into argv, so the shell itself is the executable. A missing script drains stdin and
+// still returns the neutral PreToolUse decision.
 func BuildAntigravityHookCommand(eventName string) string {
 	script := `"$HOME/.gorca/agent-hooks/` + ProviderAntigravity + `-hook.sh"`
 	fallback := "cat >/dev/null 2>&1 || true"

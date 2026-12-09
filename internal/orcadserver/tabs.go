@@ -581,13 +581,14 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 
 	matchedHandles := make(map[string]bool, len(liveTerms))
 	var priorBindings map[string]bool
+	var lostBindings map[[2]string][]orcarpc.TerminalInfo
 	materializePane := func(parent, leaf, title, binding string) *liveTermWithAgent {
 		if materialize && priorBindings == nil {
-			priorBindings = c.server.terminal.priorTerminalTabBindings(worktree)
+			priorBindings, lostBindings = c.server.terminal.priorTerminalTabBindings(worktree)
 			materialize = priorBindings != nil
 		}
 		if materialize && !priorBindings[binding] {
-			if spawned, rpcErr := c.spawnTabTerminal(context.Background(), worktree, parent, leaf, title, "", "", "", "", nil); rpcErr == nil && spawned.Handle != "" {
+			if spawned, rpcErr := c.materializeSavedTerminal(context.Background(), worktree, parent, leaf, title, lostBindings[[2]string{parent, leaf}]); rpcErr == nil && spawned.Handle != "" {
 				return &liveTermWithAgent{rec: spawned}
 			}
 		}
@@ -880,10 +881,10 @@ func (t *terminals) readTerminalTabRecord(handle string) (orcarpc.TerminalInfo, 
 	return rec, true
 }
 
-func (t *terminals) priorTerminalTabBindings(worktree string) map[string]bool {
+func (t *terminals) priorTerminalTabBindings(worktree string) (map[string]bool, map[[2]string][]orcarpc.TerminalInfo) {
 	entries, err := os.ReadDir(t.dir)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	// A shell started before the current PTY host belonged to a host that is gone;
 	// its exit event can never arrive, so its record cannot be a racing exit.
@@ -892,20 +893,23 @@ func (t *terminals) priorTerminalTabBindings(worktree string) map[string]bool {
 		hostStartedMS = int64(t.host.Identity().StartedAtMS)
 	}
 	bound := make(map[string]bool)
+	lost := make(map[[2]string][]orcarpc.TerminalInfo)
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
 			continue
 		}
 		rec, ok := t.readTerminalTabRecord(strings.TrimSuffix(entry.Name(), ".json"))
-		if ok && hostStartedMS > 0 && rec.StartedAtMS > 0 && rec.StartedAtMS < hostStartedMS {
-			continue
-		}
 		if ok && workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) {
 			parent, leaf := terminalTabIdentity(rec)
+			if hostStartedMS > 0 && rec.StartedAtMS > 0 && rec.StartedAtMS < hostStartedMS {
+				key := [2]string{parent, leaf}
+				lost[key] = append(lost[key], rec)
+				continue
+			}
 			bound[rec.Handle], bound[parent], bound[leaf], bound[parent+"::"+leaf] = true, true, true, true
 		}
 	}
-	return bound
+	return bound, lost
 }
 
 func (s *runtimeServer) applySessionTerminalExit(handle string) (string, error) {

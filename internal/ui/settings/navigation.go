@@ -25,6 +25,7 @@ var pages = [...]page{
 	TabRuntime:      {"Runtime", "Check the Orca connection and configure networking.", "server process diagnostics profile path tailscale tailnet network lan loopback bind listening hostname permissions accessibility screen recording tcc macos privacy", icons.Server},
 	TabProfiles:     {"Profiles", "Switch GOrca profiles or preview an import from Orca.", "account workspace credentials migration re-import", icons.Layers},
 	TabUpdates:      {"Updates", "Manage the GOrca desktop app and local runtime helpers.", "check for updates upgrade release version app software runtime helpers install download repair restart", icons.Refresh},
+	TabExperimental: {"Experimental", "Opt in to features that are still being tested.", "osc 7577 program resume terminal recovery restart pi", icons.Sparkles},
 }
 
 var navGroups = [...]struct {
@@ -33,7 +34,7 @@ var navGroups = [...]struct {
 }{
 	{"Connections", []Tab{TabRuntime, TabHosts}},
 	{"Workspace", []Tab{TabAppearance, TabKeybindings}},
-	{"Setup", []Tab{TabIntegrations, TabProfiles, TabUpdates}},
+	{"Setup", []Tab{TabIntegrations, TabProfiles, TabUpdates, TabExperimental}},
 }
 
 // Render draws the grouped Settings sidebar and scrollable page body.
@@ -81,6 +82,8 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 						profilesPage(c, p, cb)
 					case TabUpdates:
 						updatesPage(c, s, rt, p, cb)
+					case TabExperimental:
+						experimentalPage(c, s, rt, p)
 					}
 				})
 			})

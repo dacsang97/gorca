@@ -54,6 +54,12 @@ On macOS, **⌘ Backspace** clears the terminal input line. The terminal include
 
 Paste a screenshot or copied files, or drop files onto a terminal pane, to insert their paths without running a command. For paired hosts, GOrca uploads files into the host’s temporary directory rather than the worktree (up to 18 MiB per file).
 
+### Resume terminal programs after a restart
+
+On macOS and Linux, go to **Settings → Experimental → Program Resume (OSC 7577)**, click **Enable**, and open a new terminal. An OSC 7577-aware program (for example, Pi) can register a resume command. If the PTY host is lost, reopening the workspace can restore that program in its saved pane instead of opening a fresh shell. Existing live panes reattach normally; closing a pane or quitting its program does not schedule a relaunch.
+
+Enable this only for profiles where you trust the programs you run locally: a program that registers a resume command can cause it to run later under your account. Resume is off by default and does not apply to elevated sessions, Windows, or paired remote hosts.
+
 ### Run in Development
 
 With [Naspeed](https://github.com/dacsang97/naspeed), run:

@@ -46,7 +46,7 @@ func TestAntigravityWindowsScriptsAnswerAgyBeforeAnythingElse(t *testing.T) {
 	for _, want := range []string{
 		"setlocal DisableDelayedExpansion",
 		`if /I "%GORCA_ANTIGRAVITY_EVENT%"=="Stop" (` + "\n  echo " + AntigravityStopDecision,
-		`) else if /I "%GORCA_ANTIGRAVITY_EVENT%"=="PreToolUse" (` + "\n  echo " + AntigravityPreToolUseDecision,
+		`) else if /I "%GORCA_ANTIGRAVITY_EVENT%"=="PreToolUse" (` + "\n  echo " + `{"decision":"allow"}`,
 		`if "%GORCA_AGENT_HOOK_AUTH%"=="" exit /b 0`,
 		`"%GORCA_AGENT_HOOK_HELPER%" --gorca-agent-hook antigravity >nul 2>nul`,
 	} {
@@ -67,7 +67,7 @@ func TestAntigravityWindowsScriptsAnswerAgyBeforeAnythingElse(t *testing.T) {
 			`set "GORCA_ANTIGRAVITY_EVENT=` + spec.Name + `"`,
 			`set "GORCA_ANTIGRAVITY_CORE=%~dp0antigravity-hook.cmd"`,
 			`  call "%GORCA_ANTIGRAVITY_CORE%"`,
-			"echo " + AntigravityPreToolUseDecision,
+			`echo {"decision":"allow"}`,
 		} {
 			if !strings.Contains(w, want) {
 				t.Fatalf("%s wrapper missing %q:\n%s", spec.Name, want, w)

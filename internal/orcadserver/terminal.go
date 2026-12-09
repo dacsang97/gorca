@@ -122,7 +122,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if req.Method == "terminal.create" {
-		record, rpcErr := t.createLocked(ctx, p.TerminalCreateParams, cat, "", "")
+		record, rpcErr := t.createLocked(ctx, p.TerminalCreateParams, cat, "", "", nil)
 		if rpcErr != nil {
 			return nil, rpcErr
 		}
@@ -287,9 +287,9 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 	return nil, rpcError("terminal_not_found", "Terminal not found")
 }
 
-// createLocked is shared by ordinary creation and journal-driven wake. Only
-// wake supplies a preallocated handle; retrying that handle cannot spawn twice.
-func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreateParams, cat catalog, handle, history string) (orcarpc.TerminalInfo, *orcarpc.RPCError) {
+// createLocked is shared by ordinary creation, saved pane recovery, and
+// journal-driven wake. Only wake supplies a preallocated handle.
+func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreateParams, cat catalog, handle, history string, resumeFrom *ptyhost.ResumeSource) (orcarpc.TerminalInfo, *orcarpc.RPCError) {
 	var empty orcarpc.TerminalInfo
 	cwd, worktreeID := p.Cwd, strings.TrimPrefix(p.Worktree, "id:")
 	if strings.HasPrefix(p.Worktree, "path:") {
@@ -426,6 +426,7 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 		Env:           envMap,
 		EnvToDelete:   envToDelete,
 		HistorySeed:   history,
+		ResumeFrom:    resumeFrom,
 	})
 	if err != nil {
 		if t.server != nil {

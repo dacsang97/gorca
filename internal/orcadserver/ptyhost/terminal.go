@@ -24,6 +24,13 @@ type CreateRequest struct {
 	TerminalWindowsPowerShellImplementation string            `json:"terminalWindowsPowerShellImplementation,omitempty"`
 	LaunchAgent                             string            `json:"launchAgent,omitempty"`
 	HistorySeed                             string            `json:"historySeed,omitempty"`
+	ResumeFrom                              *ResumeSource     `json:"resumeFrom,omitempty"`
+}
+
+// ResumeSource identifies a previous-host terminal, never a command or token.
+type ResumeSource struct {
+	Handle        string `json:"handle"`
+	IncarnationID string `json:"incarnationId"`
 }
 
 type CreateResult struct {
