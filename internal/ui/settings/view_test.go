@@ -716,3 +716,35 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 		t.Fatalf("expected Copy link and Rotate and copy aligned without overflow at 700px: copy=%+v rot=%+v", copyBox, rotBox)
 	}
 }
+
+func TestMachinesRenameShowsCustomNameAndSavedName(t *testing.T) {
+	s := &State{ActiveTab: TabHosts, SavedRemotes: []orcarpc.SavedRemoteSummary{{ID: "studio", Name: "Studio", Host: "studio.ts.net:6768"}}}
+	var gotID, gotLabel string
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Light, Callbacks{
+			OnRenameMachine: func(id, label string) {
+				gotID, gotLabel = id, label
+				s.MachineNames = map[string]string{id: label}
+			},
+		})
+	}, 820, 620)
+	if err := tester.Click("Rename machine Studio"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("Rename machine") {
+		t.Fatalf("rename dialog did not open: %v", tester.Texts())
+	}
+	s.machineRename.Draft = "Build box"
+	tester.Frame()
+	if err := tester.Click("Save"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if gotID != "studio" || gotLabel != "Build box" {
+		t.Fatalf("renamed %q to %q", gotID, gotLabel)
+	}
+	if !tester.HasText("Build box") || !tester.HasText("Orca link · studio.ts.net:6768 · Saved as Studio") {
+		t.Fatalf("row must show the new name and keep the saved one visible: %v", tester.Texts())
+	}
+}

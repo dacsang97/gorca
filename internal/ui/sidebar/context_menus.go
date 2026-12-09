@@ -108,6 +108,39 @@ func projectContextMenu(c *ui.Context, s *State, target ui.Element, menuKey, mac
 	})
 }
 
+// machineContextMenu gives a saved machine's header a right-click menu to
+// rename it, as Orca's host header menu does. This computer keeps its name.
+func machineContextMenu(c *ui.Context, s *State, target ui.Element, m MachineCatalog, cb Callbacks) {
+	if m.ID == "" || cb.OnRenameMachine == nil {
+		return
+	}
+	p := cb.Palette
+	menu := ui.ContextMenuBase(c, target, s.menuOpen("machine-menu:"+m.ID))
+	menu.Popup(func(panel ui.Element) {
+		uikit.StyleMenuPopup(panel, 188, p)
+		if uikit.MenuRow(c, menu, icons.Rename, "Rename Machine…", "", false, false, p).Clicked() {
+			s.BeginMachineRename(m)
+		}
+	})
+}
+
+// BeginMachineRename opens the Rename Machine dialog for m.
+func (s *State) BeginMachineRename(m MachineCatalog) {
+	saved := m.SavedName
+	if saved == "" {
+		saved = m.Name
+	}
+	custom := ""
+	if m.Name != saved {
+		custom = m.Name
+	}
+	detail := "Orca link"
+	if m.Host != "" && m.Host != saved {
+		detail = m.Host + " · " + detail
+	}
+	s.machineRename.Begin(m.ID, saved, detail, custom)
+}
+
 // renameTarget is the Space a Rename menu action is renaming.
 type renameTarget struct {
 	machine string // "" is this computer

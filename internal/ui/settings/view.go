@@ -38,13 +38,16 @@ type HelperStatus struct {
 }
 
 type State struct {
-	ActiveTab      Tab
-	search         string
-	ThemeMode      theme.Mode
-	FontSize       int
-	SSHTargets     []orcarpc.SSHTarget
-	WSLDistros     []orcarpc.WSLDistro
-	SavedRemotes   []orcarpc.SavedRemoteSummary
+	ActiveTab    Tab
+	search       string
+	ThemeMode    theme.Mode
+	FontSize     int
+	SSHTargets   []orcarpc.SSHTarget
+	WSLDistros   []orcarpc.WSLDistro
+	SavedRemotes []orcarpc.SavedRemoteSummary
+	// MachineNames holds the labels the user gave saved machines in GOrca,
+	// by machine ID.
+	MachineNames   map[string]string
 	ActiveRemoteID string
 	// ActiveConnected reports the active machine's connection. The runtime
 	// status Settings is given is always this computer's.
@@ -68,6 +71,7 @@ type State struct {
 	removeSSHID            string
 	removeSSHName          string
 	removeRemoteID         string
+	machineRename          uikit.MachineRename
 	removeRemoteName       string
 	shareMachineOpen       bool
 	advancedRuntimeNetwork bool
@@ -121,6 +125,7 @@ type Callbacks struct {
 	OnInboundAccess     func(revokeID string)
 	OnAddRemoteLink     func(link string)
 	OnRemoveRemote      func(id string)
+	OnRenameMachine     func(id, label string)
 	SharedRemoteCatalog bool
 	OnCopyRemoteLink    func(address, reach string, rotate bool)
 	OnOpenMobilePairing func()

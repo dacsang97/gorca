@@ -90,6 +90,7 @@ type App struct {
 	activeMachineID    string
 	machineOrder       []string
 	machineCatalogs    map[string]sidebar.MachineCatalog
+	machineNames       map[string]string // user-given machine labels, by machine ID
 	machineRefresh     chan struct{}
 	pendingToasts      []string
 	updates            updateNoticeState
@@ -878,6 +879,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		Machines:             a.machineCatalogsForSidebar(snap),
 		OnSelectMachineSpace: a.selectMachineSpace,
 		OnOpenMachineProject: a.openMachineProject,
+		OnRenameMachine:      a.renameMachine,
 		OnConnectMachine: func(id string) {
 			if a.OnActivateMachine != nil {
 				a.OnActivateMachine(id, "", nil, nil)

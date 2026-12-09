@@ -67,16 +67,17 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 			}
 			for _, remote := range s.SavedRemotes {
 				divider()
-				name := remote.Name
-				if name == "" {
-					name = remote.Host
-				}
-				if name == "" {
-					name = "Remote machine"
+				saved := savedRemoteName(remote)
+				name := saved
+				if custom := s.MachineNames[remote.ID]; custom != "" {
+					name = custom
 				}
 				detail := "Orca link"
-				if remote.Host != "" && name != remote.Host {
+				if remote.Host != "" && saved != remote.Host {
 					detail += " · " + remote.Host
+				}
+				if name != saved {
+					detail += " · Saved as " + saved
 				}
 				probe := probeStatus(remote.ID)
 				if remote.Unavailable != "" {
@@ -108,6 +109,7 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 				machineRow(c.Key("wsl-"+distro.Name), distro.Name, "WSL distro", "", icons.Layers, p.TextSecondary, p, nil)
 			}
 		})
+		uikit.MachineRenameDialog(c.Key("rename-machine"), &s.machineRename, p, cb.OnRenameMachine)
 		if s.removeRemoteID != "" {
 			open := true
 			detail := "This removes the saved link from GOrca only. Access on the remote machine is not revoked."
@@ -197,6 +199,13 @@ func runtimeMachineRow(c *ui.Context, s *State, connected bool, id, name, detail
 					}
 					c.Invalidate()
 				}
+			}
+			if id != "" && cb.OnRenameMachine != nil &&
+				uikit.Button(c, "Rename…", p, uikit.ButtonProps{
+					Size: theme.SizeSM, Label: "Rename machine " + name, Disabled: s.SwitchingMachine,
+					Tooltip: "Change the name GOrca shows for this machine.",
+				}).Clicked() {
+				s.beginMachineRename(id)
 			}
 			if id != "" && probe != "Unavailable" && cb.OnRemoveRemote != nil &&
 				uikit.Button(c, "Remove…", p, uikit.ButtonProps{
@@ -305,4 +314,32 @@ func machineField(c *ui.Context, value *string, label, placeholder string, p the
 		input = uikit.Input(c, value, p, uikit.InputProps{Size: theme.SizeSM, Label: label, Placeholder: placeholder})
 	})
 	return input
+}
+
+// savedRemoteName is the name a saved link carries, or its host when the link
+// has none.
+func savedRemoteName(remote orcarpc.SavedRemoteSummary) string {
+	switch {
+	case remote.Name != "":
+		return remote.Name
+	case remote.Host != "":
+		return remote.Host
+	}
+	return "Remote machine"
+}
+
+// beginMachineRename opens the Rename Machine dialog for a saved remote.
+func (s *State) beginMachineRename(id string) {
+	for _, remote := range s.SavedRemotes {
+		if remote.ID != id {
+			continue
+		}
+		saved := savedRemoteName(remote)
+		detail := "Orca link"
+		if remote.Host != "" && remote.Host != saved {
+			detail = remote.Host + " · " + detail
+		}
+		s.machineRename.Begin(id, saved, detail, s.MachineNames[id])
+		return
+	}
 }
