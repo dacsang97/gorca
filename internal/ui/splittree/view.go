@@ -23,6 +23,8 @@ type RenderCallbacks struct {
 	Palette    theme.Palette
 	RenderLeaf func(c *ui.Context, leaf *Node, focused bool)
 	OnFocus    func(paneID string)
+	OnSplit    func(paneID string, axis Axis)
+	OnZoom     func(paneID string)
 	OnCloseTab func(paneID string, index int)
 	OnSwap     func(srcPaneID, dstPaneID string)
 	OnDropTab  func(drag TabDrag, dstPaneID string)
@@ -92,7 +94,6 @@ func renderNode(c *ui.Context, layout *Layout, node *Node, cb RenderCallbacks) {
 
 func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
 	focused := layout.FocusedPaneID == leaf.PaneID
-	multiPane := layout.Root != nil && layout.Root.IsSplit && layout.ZoomedPaneID == ""
 
 	c.Key(leaf.PaneID)
 	box := ui.Column(c).
@@ -117,7 +118,9 @@ func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
 	_, dragOver := ui.DragOver[PaneDrag](box)
 
 	box.Children(func() {
-		content := ui.Column(c.Key("pane-content")).Fill()
+		// Reserve a header so the hover controls never cover the tab's own toolbar.
+		renderPaneActions(c, layout, leaf, cb)
+		content := ui.Column(c.Key("pane-content")).Grow(1).MinWidth(0).MinHeight(0)
 		// Terminal and editor handlers take the press before Clicked can
 		// propagate. Observe it without consuming their input.
 		if cb.OnFocus != nil && !focused {
@@ -137,17 +140,48 @@ func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
 				Radius(theme.RadiusSM).PassThrough().
 				Background(cb.Palette.AccentSoft).Border(1, cb.Palette.Accent)
 		}
-		if multiPane && cb.OnCloseTab != nil && (focused || box.Hovered()) && leaf.ActiveTab >= 0 && leaf.ActiveTab < len(leaf.Tabs) {
-			closeBtn := uikit.StyleActionIcon(c, ui.ButtonBase(c.Key("close-pane-tab")).Absolute().Top(6).Right(6).KeepFocus(), icons.Close, cb.Palette, uikit.ActionIconProps{
-				Variant:   uikit.IconOutlined,
-				BoxSize:   24,
-				GlyphSize: 12,
-				Title:     "Close active tab in pane",
-				Tooltip:   "Close active tab",
-			})
-			if closeBtn.Clicked() {
-				cb.OnCloseTab(leaf.PaneID, leaf.ActiveTab)
+	})
+}
+
+func renderPaneActions(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
+	canSplit := cb.OnSplit != nil
+	canZoom := cb.OnZoom != nil && layout.Root.IsSplit
+	canClose := cb.OnCloseTab != nil && leaf.ActiveTab >= 0 && leaf.ActiveTab < len(leaf.Tabs)
+	if !canSplit && !canZoom && !canClose {
+		return
+	}
+
+	p := cb.Palette
+	row := ui.Row(c.Key("pane-actions")).Height(30).Shrink(0).AlignSelf(ui.End).
+		PaddingX(6).Gap(2).AlignItems(ui.Center)
+	if !row.Hovered() && !row.FocusWithin() {
+		row.Opacity(0)
+	}
+	row.Children(func() {
+		button := func(key, label string, icon *ui.SVG, danger bool) bool {
+			return uikit.StyleActionIcon(c, ui.ButtonBase(c.Key(key)).KeepFocus().FocusRing(true), icon, p, uikit.ActionIconProps{
+				Variant: uikit.IconOutlined, BoxSize: 24, GlyphSize: 12, Title: label, Danger: danger,
+			}).Clicked()
+		}
+		if canSplit {
+			if button("split-right", "Split pane right", icons.SplitRight, false) {
+				cb.OnSplit(leaf.PaneID, AxisHorizontal)
 			}
+			if button("split-down", "Split pane down", icons.SplitDown, false) {
+				cb.OnSplit(leaf.PaneID, AxisVertical)
+			}
+		}
+		if canZoom {
+			label, icon := "Expand pane", icons.Zoom
+			if layout.ZoomedPaneID == leaf.PaneID {
+				label, icon = "Restore pane layout", icons.Unzoom
+			}
+			if button("zoom", label, icon, false) {
+				cb.OnZoom(leaf.PaneID)
+			}
+		}
+		if canClose && button("close", "Close active tab in pane", icons.Close, true) {
+			cb.OnCloseTab(leaf.PaneID, leaf.ActiveTab)
 		}
 	})
 }

@@ -115,6 +115,80 @@ func TestSplitPanePointerFocusResizeAndClose(t *testing.T) {
 	}
 }
 
+func TestPaneQuickActions(t *testing.T) {
+	layout := NewDefaultLayout()
+	left := layout.FocusedPaneID
+	right, _ := layout.SplitPane(left, AxisHorizontal, Tab{Kind: TabEditor, Title: "Right"})
+	layout.FocusedPaneID = left
+	toolbarClicks := 0
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, layout, RenderCallbacks{
+			Palette: theme.Dark,
+			OnSplit: func(id string, axis Axis) {
+				layout.SplitPane(id, axis, Tab{Kind: TabTerminal, Title: "Terminal"})
+			},
+			OnZoom: layout.ToggleZoom,
+			OnCloseTab: func(id string, index int) {
+				layout.CloseTab(id, index)
+			},
+			RenderLeaf: func(c *ui.Context, leaf *Node, _ bool) {
+				if leaf.PaneID == right {
+					ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+						if ui.ButtonBase(c).Size(28, 28).Label("Tab toolbar action").Clicked() {
+							toolbarClicks++
+						}
+					})
+				}
+			},
+		})
+	}, 900, 600)
+	click := func(x, y float32) {
+		t.Helper()
+		tt.Move(x, y)
+		tt.ClickAt(x, y)
+	}
+
+	tt.Move(800, 80)
+	hidden := tt.Image().RGBAAt(882, 18)
+	tt.Move(899, 1)
+	if tt.Image().RGBAAt(882, 18) == hidden {
+		t.Fatal("entering the top-right corner did not reveal the controls")
+	}
+	tt.Move(800, 80)
+	if tt.Image().RGBAAt(882, 18) != hidden {
+		t.Fatal("leaving the corner did not hide the controls")
+	}
+	if err := tt.Click("Tab toolbar action"); err != nil || toolbarClicks != 1 {
+		t.Fatalf("pane actions blocked the tab toolbar: clicks=%d, err=%v", toolbarClicks, err)
+	}
+
+	click(856, 18)
+	if layout.ZoomedPaneID != right || layout.FocusedPaneID != right {
+		t.Fatal("Expand should target the hovered pane, not the previously focused one")
+	}
+	click(856, 18)
+	if layout.ZoomedPaneID != "" {
+		t.Fatal("Restore should leave zoom")
+	}
+	layout.FocusedPaneID = left
+	tt.Frame()
+	click(804, 18)
+	branch := layout.Root.Second
+	if !branch.IsSplit || branch.Axis != AxisHorizontal || branch.First.PaneID != right {
+		t.Fatal("Split right should insert a horizontal split at the hovered pane")
+	}
+	click(830, 18)
+	branch = layout.Root.Second.Second
+	if !branch.IsSplit || branch.Axis != AxisVertical {
+		t.Fatal("Split down should insert a vertical split at the hovered pane")
+	}
+	bottom := branch.Second.PaneID
+	click(882, 318)
+	if layout.FindPane(bottom) != nil || layout.FindPane(right) == nil {
+		t.Fatal("Close should remove only the clicked split")
+	}
+}
+
 func TestSplitDividerHoverShowsMutedAccent(t *testing.T) {
 	for _, pal := range []theme.Palette{theme.Light, theme.Dark} {
 		layout := NewDefaultLayout()

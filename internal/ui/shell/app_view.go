@@ -1276,8 +1276,16 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 		a.workbenchFocusPane, a.workbenchFocusTab, a.workbenchFocusPending = paneID, tabID, true
 	}
 	splittree.Render(c, a.Layout, splittree.RenderCallbacks{
-		Palette:    p,
-		OnFocus:    a.focusWorkspacePane,
+		Palette: p,
+		OnFocus: a.focusWorkspacePane,
+		OnSplit: func(paneID string, axis splittree.Axis) {
+			a.splitPane(paneID, axis, snap.ActiveWorktreeID)
+		},
+		OnZoom: func(paneID string) {
+			a.focusWorkspacePane(paneID)
+			a.Layout.ToggleZoom(paneID)
+			a.persistLayoutAsync()
+		},
 		OnCloseTab: a.closePaneTab,
 		OnSwap: func(src, dst string) {
 			a.Layout.SwapPanes(src, dst)
@@ -2399,14 +2407,18 @@ func (a *App) createSpace(cl *orcarpc.Client, repoID, name, baseBranch string, g
 }
 
 func (a *App) splitFocusedPane(axis splittree.Axis, wtID string) {
-	if pane := a.Layout.FindPane(a.Layout.FocusedPaneID); pane != nil && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
+	a.splitPane(a.Layout.FocusedPaneID, axis, wtID)
+}
+
+func (a *App) splitPane(paneID string, axis splittree.Axis, wtID string) {
+	if pane := a.Layout.FindPane(paneID); pane != nil && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
 		tab := pane.Tabs[pane.ActiveTab]
 		if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
 			a.splitTerminalPane(tab, axis)
 			return
 		}
 	}
-	newPaneID, ok := a.Layout.SplitPane(a.Layout.FocusedPaneID, axis, splittree.Tab{
+	newPaneID, ok := a.Layout.SplitPane(paneID, axis, splittree.Tab{
 		Kind:       splittree.TabTerminal,
 		Title:      "Terminal",
 		WorktreeID: wtID,
