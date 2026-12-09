@@ -131,25 +131,40 @@ func readAndDrainStdin(r io.Reader, limit int64) []byte {
 }
 
 // NormalizeCodexPayload maps a Codex command-hook stdin JSON payload to a bounded EventRequest.
-// Returns nil when the event belongs to a child subagent or carries no foreground transition.
+// Child events are isolated from foreground transitions; irrelevant events return nil.
 func NormalizeCodexPayload(raw []byte, targetRuntimeID string, agentPID int) *EventRequest {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil || len(m) == 0 {
-		return nil
-	}
-	// Ignore subagent callbacks (`agent_id` set or explicit SubagentStart/Stop) so child tasks
-	// never overwrite foreground pane session identity or end the foreground turn early.
-	if readStringField(m, "agent_id", "agentId") != "" {
-		return nil
-	}
-	eventName := readStringField(m, "hook_event_name", "event_name", "event")
-	if eventName == "SubagentStart" || eventName == "SubagentStop" {
 		return nil
 	}
 
 	sessionID := SanitizeOpaqueID(readStringField(m, "session_id", "sessionId", "thread_id"), MaxOpaqueIDBytes)
 	turnID := SanitizeOpaqueID(readStringField(m, "turn_id", "turnId"), MaxOpaqueIDBytes)
 	toolName := TruncateUTF8(strings.TrimSpace(readStringField(m, "tool_name", "name")), MaxToolNameBytes)
+	eventName := readStringField(m, "hook_event_name", "event_name", "event")
+	childID := readStringField(m, "agent_id", "agentId")
+	transcriptPath := readStringField(m, "transcript_path", "transcriptPath")
+	rolloutID := childID
+	if rolloutID == "" {
+		rolloutID = sessionID
+	}
+	childPath := trustedCodexRolloutPath(transcriptPath, rolloutID)
+	var identity codexRolloutIdentity
+	if childPath != "" {
+		var ok bool
+		identity, ok = readCodexRolloutIdentity(childPath, rolloutID)
+		if !ok {
+			childPath = ""
+		}
+	}
+	// An older Codex may omit agent_id. A verified thread_spawn header still identifies
+	// this as descendant activity, never a new foreground session.
+	if childID == "" && identity.parent != "" {
+		childID = rolloutID
+	}
+	if childID != "" || eventName == "SubagentStart" || eventName == "SubagentStop" {
+		return normalizeCodexChild(m, eventName, toolName, sessionID, childID, targetRuntimeID, agentPID, identity, childPath)
+	}
 
 	var kind string
 	var titleSource string
@@ -191,6 +206,7 @@ func NormalizeCodexPayload(raw []byte, targetRuntimeID string, agentPID int) *Ev
 		TargetRuntimeID: SanitizeOpaqueID(targetRuntimeID, MaxOpaqueIDBytes),
 		ToolName:        toolName,
 		AgentPID:        agentPID,
+		CodexTranscriptPath: transcriptPath,
 	}
 	switch eventName {
 	case "PreToolUse", "PermissionRequest", "PostToolUse":
@@ -210,25 +226,21 @@ func NormalizeCodexPayload(raw []byte, targetRuntimeID string, agentPID int) *Ev
 }
 
 // NormalizeClaudePayload maps a Claude Code command-hook stdin JSON payload to a bounded EventRequest.
-// Returns nil for background subagents, synthetic compact turns, or non-status notifications.
+// Child events are isolated from foreground transitions; irrelevant events return nil.
 func NormalizeClaudePayload(raw []byte, targetRuntimeID string, agentPID int) *EventRequest {
 	var m map[string]any
 	if json.Unmarshal(raw, &m) != nil || len(m) == 0 {
 		return nil
 	}
-	// Subagents in Claude share the parent session_id while carrying their own `agent_id`.
-	if readStringField(m, "agent_id", "agentId") != "" {
-		return nil
-	}
-	eventName := readStringField(m, "hook_event_name", "event_name", "event")
-	switch eventName {
-	case "SubagentStart", "SubagentStop", "TeammateIdle":
-		return nil
-	}
-
 	sessionID := SanitizeOpaqueID(readStringField(m, "session_id", "sessionId"), MaxOpaqueIDBytes)
 	turnID := SanitizeOpaqueID(readStringField(m, "prompt_id", "promptId", "turn_id"), MaxOpaqueIDBytes)
 	toolName := TruncateUTF8(strings.TrimSpace(readStringField(m, "tool_name", "toolName")), MaxToolNameBytes)
+	eventName := readStringField(m, "hook_event_name", "event_name", "event")
+	childID := readStringField(m, "agent_id", "agentId")
+	// Claude subagents share the foreground session_id but carry a separate agent_id.
+	if childID != "" || eventName == "SubagentStart" || eventName == "SubagentStop" || eventName == "TeammateIdle" {
+		return normalizeClaudeChild(m, eventName, toolName, sessionID, childID, targetRuntimeID, agentPID)
+	}
 
 	var kind string
 	var titleSource string

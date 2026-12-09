@@ -41,37 +41,40 @@ type persistedHookConfig struct {
 }
 
 type persistedPaneHookBinding struct {
-	Version               int      `json:"version"`
-	Handle                string   `json:"handle"`
-	IncarnationID         string   `json:"incarnationId"`
-	PID                   uint32   `json:"pid"`
-	StartedAtMS           int64    `json:"startedAtMs"`
-	WorktreeID            string   `json:"worktreeId,omitempty"`
-	ProfileInstallationID string   `json:"profileInstallationId"`
-	AuthSHA256            string   `json:"authSha256"`
-	Generation            uint64   `json:"generation"`
-	HasReceivedEvents     bool     `json:"hasReceivedEvents"`
-	FenceComplete         bool     `json:"fenceComplete"`
-	ActiveSessionID       string   `json:"activeSessionId,omitempty"`
-	RetiredSessionIDs     []string `json:"retiredSessionIds,omitempty"`
-	SeenTurnIDs           []string `json:"seenTurnIds,omitempty"`
-	CurrentTurnID         string   `json:"currentTurnId,omitempty"`
-	LastPromptHookStartMS int64    `json:"lastPromptHookStartMs,omitempty"`
-	LastInputHookStartMS  int64    `json:"lastInputHookStartMs,omitempty"`
-	CurrentTurnEnded      bool     `json:"currentTurnEnded,omitempty"`
-	LastSeq               uint64   `json:"lastSeq,omitempty"`
-	CurrentRunGen         uint64   `json:"currentRunGen,omitempty"`
-	LastTurnRuntimeID     string   `json:"lastTurnRuntimeId,omitempty"`
-	AgentType             string   `json:"agentType,omitempty"`
-	State                 string   `json:"state,omitempty"`
-	ToolName              string   `json:"toolName,omitempty"`
-	Active                bool     `json:"active,omitempty"`
-	BlockedByApproval     bool     `json:"blockedByApproval,omitempty"`
-	StateStartedAtMS      int64    `json:"stateStartedAtMs,omitempty"`
-	UpdatedAtMS           int64    `json:"updatedAtMs,omitempty"`
-	AgentPID              int      `json:"agentPid,omitempty"`
-	AgentPIDStartMS       int64    `json:"agentPidStartMs,omitempty"`
-	FirstDerivedTitle     string   `json:"firstDerivedTitle,omitempty"`
+	Version                int             `json:"version"`
+	Handle                 string          `json:"handle"`
+	IncarnationID          string          `json:"incarnationId"`
+	PID                    uint32          `json:"pid"`
+	StartedAtMS            int64           `json:"startedAtMs"`
+	WorktreeID             string          `json:"worktreeId,omitempty"`
+	ProfileInstallationID  string          `json:"profileInstallationId"`
+	AuthSHA256             string          `json:"authSha256"`
+	Generation             uint64          `json:"generation"`
+	HasReceivedEvents      bool            `json:"hasReceivedEvents"`
+	FenceComplete          bool            `json:"fenceComplete"`
+	ActiveSessionID        string          `json:"activeSessionId,omitempty"`
+	RetiredSessionIDs      []string        `json:"retiredSessionIds,omitempty"`
+	SeenTurnIDs            []string        `json:"seenTurnIds,omitempty"`
+	CurrentTurnID          string          `json:"currentTurnId,omitempty"`
+	LastPromptHookStartMS  int64           `json:"lastPromptHookStartMs,omitempty"`
+	LastInputHookStartMS   int64           `json:"lastInputHookStartMs,omitempty"`
+	CurrentTurnEnded       bool            `json:"currentTurnEnded,omitempty"`
+	LastSeq                uint64          `json:"lastSeq,omitempty"`
+	CurrentRunGen          uint64          `json:"currentRunGen,omitempty"`
+	LastTurnRuntimeID      string          `json:"lastTurnRuntimeId,omitempty"`
+	AgentType              string          `json:"agentType,omitempty"`
+	State                  string          `json:"state,omitempty"`
+	ToolName               string          `json:"toolName,omitempty"`
+	Active                 bool            `json:"active,omitempty"`
+	BlockedByApproval      bool            `json:"blockedByApproval,omitempty"`
+	StateStartedAtMS       int64           `json:"stateStartedAtMs,omitempty"`
+	UpdatedAtMS            int64           `json:"updatedAtMs,omitempty"`
+	AgentPID               int             `json:"agentPid,omitempty"`
+	AgentPIDStartMS        int64           `json:"agentPidStartMs,omitempty"`
+	FirstDerivedTitle      string          `json:"firstDerivedTitle,omitempty"`
+	Children               []paneHookChild `json:"children,omitempty"`
+	ChildCompletionPending bool            `json:"childCompletionPending,omitempty"`
+	CodexTranscriptPath    string          `json:"codexTranscriptPath,omitempty"`
 	// AntigravitySubagentParent is the agy conversation that started a helper agent; the
 	// helper's hooks fire in this pane under their own conversation ID.
 	AntigravitySubagentParent string   `json:"antigravitySubagentParent,omitempty"`
@@ -97,8 +100,9 @@ type persistedPaneHookBinding struct {
 
 type paneHookBinding struct {
 	persistedPaneHookBinding
-	ingestMu sync.Mutex // Orders callbacks, persisted fences, and alerts for this incarnation.
-	authHash [32]byte
+	ingestMu        sync.Mutex // Orders callbacks, persisted fences, and alerts for this incarnation.
+	authHash        [32]byte
+	codexChildHooks map[string]int64
 }
 
 type liveSessionLookupFunc func(ctx context.Context) ([]ptyhost.Session, error)
@@ -749,6 +753,11 @@ func (m *agentHookManager) IngestEvent(ctx context.Context, presentedAuth string
 	snap := b.persistedPaneHookBinding
 	m.mu.Unlock()
 	m.persistBinding(snap)
+	m.publishHookTransition(snap, publish, alertState)
+	return http.StatusOK
+}
+
+func (m *agentHookManager) publishHookTransition(snap persistedPaneHookBinding, publish bool, alertState string) {
 	if m.server != nil && snap.WorktreeID != "" {
 		if publish {
 			go m.server.broadcastSessionTabsUpdated(snap.WorktreeID)
@@ -762,7 +771,6 @@ func (m *agentHookManager) IngestEvent(ctx context.Context, presentedAuth string
 			m.server.emitMobileAgentNotification(snap.WorktreeID, m.notificationPaneKey(snap), alertState, m.hookAlertRequest(snap, alertState))
 		}
 	}
-	return http.StatusOK
 }
 
 // noteTurnTool records the tool a hook names, as Orca's resolveToolState
@@ -830,6 +838,10 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	turnID := agenthooks.SanitizeOpaqueID(ev.TurnID, agenthooks.MaxOpaqueIDBytes)
 	targetRT := agenthooks.SanitizeOpaqueID(ev.TargetRuntimeID, agenthooks.MaxOpaqueIDBytes)
 	toolName := strings.TrimSpace(agenthooks.TruncateUTF8(ev.ToolName, agenthooks.MaxToolNameBytes))
+	if ev.Kind == agenthooks.KindChildUpdate {
+		b.noteDirectCodexChild(ev, sessID)
+		return b.applyChildUpdate(ev, sessID)
+	}
 
 	if ev.Provider == agenthooks.ProviderAntigravity {
 		root := firstNonempty(b.AntigravitySubagentParent, b.ActiveSessionID)
@@ -923,6 +935,10 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.LastInputHookStartMS = 0
 		b.AntigravitySubagentParent = ""
 		b.resetAntigravityHelpers()
+		b.Children = nil
+		b.ChildCompletionPending = false
+		b.CodexTranscriptPath = ""
+		b.codexChildHooks = nil
 		b.AntigravityCommands = nil
 		b.WorkingMode = ""
 		b.LastAssistantMessage = ""
@@ -962,6 +978,9 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 			b.FirstDerivedTitle = derived
 		}
 	}
+	if ev.Provider == agenthooks.ProviderCodex && ev.CodexTranscriptPath != "" && len(ev.CodexTranscriptPath) <= 4096 {
+		b.CodexTranscriptPath = ev.CodexTranscriptPath
+	}
 
 	if ev.Provider == agenthooks.ProviderAntigravity {
 		b.updateAntigravityParent(&ev, toolName, nowMS)
@@ -985,6 +1004,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 			// keep the derived title captured above without reopening the completed turn!
 			break
 		}
+		b.ChildCompletionPending = false
 		if b.State != "working" {
 			b.StateStartedAtMS = nowMS
 		}
@@ -1057,6 +1077,10 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		busyRun := wasWorking && (ev.Seq == 0 || b.CurrentRunGen > 0)
 		if !sessionSwitched && !b.CurrentTurnEnded && (identifiedTurn || busyRun) {
 			alertState = "done"
+			if b.hasOpenChildren() {
+				b.ChildCompletionPending = true
+				alertState = ""
+			}
 		}
 		if !b.Active && b.AgentType == "" {
 			b.AgentType = ev.Provider
@@ -1087,6 +1111,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.WorkingMode = ""
 		b.AntigravityCommands = nil
 		b.resetAntigravityHelpers()
+		b.Children = nil
+		b.ChildCompletionPending = false
 	}
 
 	if ev.Provider == agenthooks.ProviderAntigravity && sessID != "" &&
@@ -1204,6 +1230,16 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 	if doneAt := b.antigravityProgramDoneAt(sess.AgentStatus, time.Now().UnixMilli()); doneAt > 0 {
 		state, toolName, startedAt = "done", "", doneAt
 	}
+	if state == "done" || state == "idle" {
+		for _, child := range b.Children {
+			if child.State == "waiting" || child.State == "working" {
+				state, startedAt = child.State, child.Since
+				if state == "waiting" {
+					break
+				}
+			}
+		}
+	}
 	return &detectedTerminalAgent{
 		AgentType:        b.AgentType,
 		State:            state,
@@ -1211,6 +1247,7 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 		ToolName:         toolName,
 		StateStartedAtMS: startedAt,
 		WorkingMode:      b.WorkingMode,
+		Children:         b.Children,
 		// Orca publishes the finished turn's reply with its status; the prompt stays private.
 		LastAssistantMessage: b.LastAssistantMessage,
 	}

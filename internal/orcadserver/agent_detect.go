@@ -26,6 +26,7 @@ type detectedTerminalAgent struct {
 	WorkingMode string
 	// LastAssistantMessage is the reply that ended the agent's last turn, when hooks reported it.
 	LastAssistantMessage string
+	Children             []paneHookChild
 }
 
 type procSnapshotEntry struct {
@@ -467,6 +468,7 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		lastSigByWT := make(map[string]string)
+		codexRosters := make(map[string]*codexPaneRoster)
 		for {
 			select {
 			case <-ctx.Done():
@@ -488,6 +490,7 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 			if err != nil {
 				continue
 			}
+			s.agentHooks.pollCodexRosters(sessions.Sessions, codexRosters)
 			sigByWT := make(map[string]strings.Builder)
 			seenWT := make(map[string]bool)
 			for _, sess := range sessions.Sessions {

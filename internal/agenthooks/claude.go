@@ -24,10 +24,16 @@ var claudeManagedEvents = []claudeEventSpec{
 	{Name: "PreToolUse", Matcher: "*", MinVersion: "1.0.23"},
 	{Name: "PostToolUse", Matcher: "*", MinVersion: "1.0.23"},
 	{Name: "Stop", MinVersion: "1.0.31"},
+	{Name: "SubagentStop", MinVersion: "1.0.41"},
+	{Name: "SubagentStart", MinVersion: "2.0.43"},
 	{Name: "PermissionRequest", Matcher: "*", MinVersion: "2.0.45"},
 	{Name: "PostToolUseFailure", Matcher: "*", MinVersion: "2.0.56"},
+	{Name: "TeammateIdle", MinVersion: "2.1.33"},
+	{Name: "Elicitation", Matcher: "*", MinVersion: "2.1.63"},
+	{Name: "ElicitationResult", Matcher: "*", MinVersion: "2.1.63"},
 	{Name: "PostCompact", MinVersion: "2.1.76"},
 	{Name: "StopFailure", MinVersion: "2.1.78"},
+	{Name: "PostToolBatch", MinVersion: "2.1.118"},
 	{Name: "SessionEnd", MinVersion: "2.1.261"},
 }
 
