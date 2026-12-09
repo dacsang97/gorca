@@ -341,6 +341,11 @@ func (a *App) OpenTerminalFileLink(wtID, rawLink string) {
 			return
 		}
 		rel := res.RelativePath
+		if t := res.OpenTarget; rel == "" && t != nil && t.Kind == "absolute-file" && t.GrantID != "" {
+			// Files outside every workspace come back with a read-only grant.
+			a.openOutsideFile(cl, wtID, t.AbsolutePath, t.GrantID, max(line-1, 0), max(col-1, 0))
+			return
+		}
 		if rel == "" {
 			rel = pathPart
 		}
@@ -2684,18 +2689,15 @@ func (a *App) openFileAsync(wtID, relPath string, line, col int) {
 		if cl == nil || wtID == "" || relPath == "" {
 			return
 		}
-		res, err := cl.FilesRead(context.Background(), wtID, relPath)
-		key := wtID + ":" + relPath
-		if err != nil {
-			doc := &editorpane.DocState{WorktreeID: wtID, FilePath: relPath, LoadError: err.Error()}
-			a.Docs[key] = doc
-		} else {
-			doc := editorpane.NewDocState(wtID, relPath, res.Content, res.BaselineSignature(), 0, res.IsBinary || res.Truncated, res.EffectiveSize())
-			if line > 0 || col > 0 {
-				doc.GoTo(line, col)
-			}
-			a.Docs[key] = doc
+		if isOutsideWorkspacePath(relPath) {
+			a.reopenOutsideFile(cl, wtID, relPath, line, col)
+			return
 		}
+		doc := a.loadWorkspaceDoc(cl, wtID, relPath)
+		if line > 0 || col > 0 {
+			doc.GoTo(line, col)
+		}
+		a.Docs[wtID+":"+relPath] = doc
 		tab := splittree.Tab{
 			Kind:       splittree.TabEditor,
 			Title:      path.Base(relPath),
@@ -2718,7 +2720,7 @@ func (a *App) openFileAsync(wtID, relPath string, line, col int) {
 
 func (a *App) saveEditorDoc(doc *editorpane.DocState, force bool) {
 	cl := a.Client()
-	if cl == nil || doc == nil || doc.State.Buffer == nil {
+	if cl == nil || doc == nil || doc.State.Buffer == nil || doc.ReadOnly {
 		return
 	}
 	expSig := doc.ExpectedHash
