@@ -12,6 +12,10 @@ import (
 // machineActionTimeout bounds work run on a machine through a client of its own.
 const machineActionTimeout = 30 * time.Second
 
+// worktreeRemoveWait is how long the app waits for a worktree removal: longer
+// than the runtime lets git run, so the answer is git's, never our timeout.
+const worktreeRemoveWait = 16 * time.Minute
+
 // withMachineClient runs fn on machine id ("" is this computer): through the
 // active client when id is the active machine, otherwise through a client of
 // its own that is closed afterwards. Which machine is active never limits
@@ -46,7 +50,13 @@ func (a *App) isActiveMachine(id string) bool {
 // reloads the list that shows that machine: the workspace's for the active
 // machine, the machine catalogs for any other.
 func (a *App) changeMachineCatalog(id, failure string, change func(context.Context, *orcarpc.Client) error) {
-	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+	a.changeMachineCatalogWithin(id, failure, machineActionTimeout, change)
+}
+
+// changeMachineCatalogWithin is changeMachineCatalog for a change that may
+// take longer than an ordinary catalog edit.
+func (a *App) changeMachineCatalogWithin(id, failure string, wait time.Duration, change func(context.Context, *orcarpc.Client) error) {
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	err := a.withMachineClient(ctx, id, change)
 	cancel()
 	if err != nil {
