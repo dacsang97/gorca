@@ -419,6 +419,14 @@ func TestAutomationLaunchSetupSecurityAndPrincipalFencing(t *testing.T) {
 			"extraAgentArgs": "--add-dir " + srv.root,
 		},
 		{
+			"name": "Bad4Quoted", "prompt": "p", "agentId": "claude", "repo": "id:repo-1", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "dtstart": 1700000000000,
+			"extraAgentArgs": "--add-dir " + QuoteStartupArg(srv.root, StartupShellPosix),
+		},
+		{
+			"name": "Bad4WinDriveRel", "prompt": "p", "agentId": "claude", "repo": "id:repo-1", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "dtstart": 1700000000000,
+			"extraAgentArgs": "--add-dir C:UsersRUNNER~1AppDataLocalTemp",
+		},
+		{
 			"name": "Bad5", "prompt": "p", "agentId": "claude", "repo": "id:repo-1", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "dtstart": 1700000000000,
 			"extraAgentArgs": "--add-dir ../outside",
 		},

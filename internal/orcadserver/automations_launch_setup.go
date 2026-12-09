@@ -410,11 +410,24 @@ func ValidateContainedAddDir(dirArg, containRoot, forbiddenOrcadRoot string) err
 	if cleaned == "" || strings.ContainsRune(cleaned, 0) {
 		return errors.New("--add-dir requires a valid relative directory path inside the repository.")
 	}
+	// Reject Windows drive-relative paths (`C:foo` without `/` or `\`, including unquoted Windows paths
+	// whose backslashes were consumed by POSIX command-template tokenization) and NTFS ADS / colon segments.
+	hasWinDrivePrefix := len(cleaned) >= 2 && ((cleaned[0] >= 'A' && cleaned[0] <= 'Z') || (cleaned[0] >= 'a' && cleaned[0] <= 'z')) && cleaned[1] == ':'
+	if hasWinDrivePrefix {
+		if len(cleaned) < 3 || (cleaned[2] != '/' && cleaned[2] != '\\') {
+			return fmt.Errorf("Invalid --add-dir path %q.", dirArg)
+		}
+		if strings.ContainsRune(cleaned[2:], ':') {
+			return fmt.Errorf("Invalid --add-dir path %q.", dirArg)
+		}
+	} else if strings.ContainsRune(cleaned, ':') {
+		return fmt.Errorf("Invalid --add-dir path %q.", dirArg)
+	}
 	candidate := cleaned
 	if strings.TrimSpace(containRoot) == "" {
 		return fmt.Errorf("--add-dir %q requires a resolved repository or workspace root.", dirArg)
 	}
-	if !filepath.IsAbs(candidate) && !strings.HasPrefix(candidate, "/") && !strings.HasPrefix(candidate, `\`) {
+	if !filepath.IsAbs(candidate) && !hasWinDrivePrefix && !strings.HasPrefix(candidate, "/") && !strings.HasPrefix(candidate, `\`) {
 		candidate = filepath.Join(containRoot, candidate)
 	}
 	absCand, err := filepath.Abs(candidate)

@@ -159,6 +159,9 @@ func (a *App) knownMachineIDsAndNames() []struct{ id, name string } {
 		if mc, ok := a.machineCatalogs[id]; ok && mc.Name != "" {
 			name = mc.Name
 		}
+		if custom := a.machineNames[id]; custom != "" {
+			name = custom
+		}
 		list = append(list, struct{ id, name string }{id: id, name: name})
 	}
 	return list

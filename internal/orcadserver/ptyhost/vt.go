@@ -1242,21 +1242,21 @@ func (v *vtState) handleCSI(params string, final byte) {
 		v.lastGraphicRune = 0
 	}
 	g := v.activeGrid()
-	intermStart := len(params)
+	intermediateStart := len(params)
 	for i := 0; i < len(params); i++ {
 		b := params[i]
 		if b >= 0x20 && b <= 0x2f {
-			intermStart = i
+			intermediateStart = i
 			break
 		}
 		if b < 0x30 || b > 0x3f {
 			return
 		}
 	}
-	paramPart := params[:intermStart]
-	interm := params[intermStart:]
-	for i := 0; i < len(interm); i++ {
-		if interm[i] < 0x20 || interm[i] > 0x2f {
+	paramPart := params[:intermediateStart]
+	intermediate := params[intermediateStart:]
+	for i := 0; i < len(intermediate); i++ {
+		if intermediate[i] < 0x20 || intermediate[i] > 0x2f {
 			return
 		}
 	}
@@ -1271,8 +1271,8 @@ func (v *vtState) handleCSI(params string, final byte) {
 			return
 		}
 	}
-	if interm != "" {
-		if interm == "!" && prefix == 0 && final == 'p' {
+	if intermediate != "" {
+		if intermediate == "!" && prefix == 0 && final == 'p' {
 			// DECSTR: soft terminal reset.
 			v.curSGR = ""
 			v.curSGRID = 0
