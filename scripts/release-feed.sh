@@ -86,9 +86,10 @@ case "${1:-}" in
       [[ -s "$manifest" ]] || fail "Release v$VERSION has no update-$target.json"
       jq -e --arg version "$VERSION" --arg base "$base" --slurpfile release release-assets.json '
         def signature: type == "string" and test("^[A-Za-z0-9+/]{86}==$");
-        def hosted: . as $file | .url | startswith($base + "/")
-          and (split("/") | last) as $name
-          | any($release[0].assets[]; .name == $name and .size == $file.size);
+        # Bind before testing: jq 1.8 reads `a and b as $x | c` as `(a and b) as $x | c`.
+        def hosted: .size as $size | (.url | split("/") | last) as $name
+          | (.url | startswith($base + "/"))
+            and any($release[0].assets[]; .name == $name and .size == $size);
         .version == $version and (.signature | signature) and hosted
           and ((.deltas // []) | all(.[]; (.signature | signature) and hosted))
         ' "$manifest" > /dev/null || fail "update-$target.json does not match the published release v$VERSION"
