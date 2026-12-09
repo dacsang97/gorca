@@ -61,6 +61,8 @@ type persistedPaneHookBinding struct {
 	CurrentTurnEnded       bool            `json:"currentTurnEnded,omitempty"`
 	LastSeq                uint64          `json:"lastSeq,omitempty"`
 	CurrentRunGen          uint64          `json:"currentRunGen,omitempty"`
+	PiSessionEpoch         uint64          `json:"piSessionEpoch,omitempty"`
+	PiSessionPID           int             `json:"piSessionPid,omitempty"`
 	LastTurnRuntimeID      string          `json:"lastTurnRuntimeId,omitempty"`
 	AgentType              string          `json:"agentType,omitempty"`
 	State                  string          `json:"state,omitempty"`
@@ -838,6 +840,33 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	turnID := agenthooks.SanitizeOpaqueID(ev.TurnID, agenthooks.MaxOpaqueIDBytes)
 	targetRT := agenthooks.SanitizeOpaqueID(ev.TargetRuntimeID, agenthooks.MaxOpaqueIDBytes)
 	toolName := strings.TrimSpace(agenthooks.TruncateUTF8(ev.ToolName, agenthooks.MaxToolNameBytes))
+	// Pi-family session IDs can recur on /resume. Compare the visit epoch before
+	// admitting child updates, which don't consume the foreground turn sequence.
+	piFamily := ev.Provider == agenthooks.ProviderPi || ev.Provider == agenthooks.ProviderOmp
+	newPiVisit := false
+	if piFamily && b.AgentType == ev.Provider && b.PiSessionEpoch != 0 {
+		switch {
+		case ev.PiSessionEpoch == 0:
+			return false, false, ""
+		case ev.AgentPID != b.PiSessionPID:
+			if ev.Kind != agenthooks.KindSessionStart && ev.Kind != agenthooks.KindPromptStart {
+				return false, false, ""
+			}
+			if pid, _ := resolvePaneForegroundAgentPID(b.PID, ev.AgentPID); pid == 0 {
+				return false, false, ""
+			}
+			newPiVisit = true
+		case ev.PiSessionEpoch < b.PiSessionEpoch:
+			return false, false, ""
+		case ev.PiSessionEpoch > b.PiSessionEpoch:
+			newPiVisit = true
+		case sessID != b.ActiveSessionID:
+			return false, false, ""
+		}
+		if newPiVisit && ev.Kind != agenthooks.KindSessionStart && ev.Kind != agenthooks.KindPromptStart && ev.Kind != agenthooks.KindWorking {
+			return false, false, ""
+		}
+	}
 	if ev.Kind == agenthooks.KindChildUpdate {
 		b.noteDirectCodexChild(ev, sessID)
 		return b.applyChildUpdate(ev, sessID)
@@ -853,9 +882,9 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	}
 
 	// Session retirement and foreground session replacement check.
-	sessionSwitched := false
+	sessionSwitched := newPiVisit
 	if sessID != "" {
-		if slices.Contains(b.RetiredSessionIDs, sessID) {
+		if slices.Contains(b.RetiredSessionIDs, sessID) && !(newPiVisit && ev.Kind == agenthooks.KindSessionStart) {
 			return false, false, ""
 		}
 		if b.ActiveSessionID != "" && b.ActiveSessionID != sessID {
@@ -918,9 +947,13 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	b.HasReceivedEvents = true
 
 	if sessionSwitched {
-		if b.ActiveSessionID != "" {
+		if b.ActiveSessionID != "" && b.ActiveSessionID != sessID {
 			b.RetiredSessionIDs = appendBoundedStrings(b.RetiredSessionIDs, b.ActiveSessionID, maxRetiredSessionsPerPane)
 		}
+		if newPiVisit {
+			b.RetiredSessionIDs = slices.DeleteFunc(slices.Clone(b.RetiredSessionIDs), func(id string) bool { return id == sessID })
+		}
+		b.PiSessionEpoch, b.PiSessionPID = 0, 0
 		b.ActiveSessionID = sessID
 		b.SeenTurnIDs = nil
 		b.CurrentTurnID = ""
@@ -946,6 +979,9 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.TurnToolInput = ""
 	} else if sessID != "" && b.ActiveSessionID == "" {
 		b.ActiveSessionID = sessID
+	}
+	if piFamily && ev.PiSessionEpoch > 0 {
+		b.PiSessionEpoch, b.PiSessionPID = ev.PiSessionEpoch, ev.AgentPID
 	}
 
 	newRun := ev.RunGen > b.CurrentRunGen

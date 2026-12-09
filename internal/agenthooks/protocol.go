@@ -118,6 +118,7 @@ type EventRequest struct {
 	TurnID               string `json:"turnId,omitempty"`
 	Seq                  uint64 `json:"seq,omitempty"`
 	RunGen               uint64 `json:"runGen,omitempty"`
+	PiSessionEpoch       uint64 `json:"piSessionEpoch,omitempty"`
 	TargetRuntimeID      string `json:"targetRuntimeId,omitempty"`
 	HookStartedAtMS      int64  `json:"hookStartedAtMs,omitempty"`
 	ToolName             string `json:"toolName,omitempty"`
