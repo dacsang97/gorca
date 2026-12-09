@@ -916,6 +916,9 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 			result := out.(map[string]any)
 			repo, _ := result["repo"].(map[string]json.RawMessage)
 			folder, _ := result["folder"].(map[string]json.RawMessage)
+			if f, ok := result["folderWorkspace"].(map[string]json.RawMessage); ok && f != nil {
+				folder = f // Orca's answer shape.
+			}
 			if repo != nil || folder != nil {
 				s.emitReposChanged()
 			}

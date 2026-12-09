@@ -108,25 +108,93 @@ func projectContextMenu(c *ui.Context, s *State, target ui.Element, menuKey, mac
 	})
 }
 
-// spaceContextMenu gives a Space row a right-click menu to remove it, named
-// for what removing does (worktree or workspace). The main checkout has none.
+// renameTarget is the Space a Rename menu action is renaming.
+type renameTarget struct {
+	machine string // "" is this computer
+	id      string // worktree id; folder workspaces are "folder:<id>"
+	title   string // "Rename Worktree" or "Rename Workspace"
+	current string // the name the row shows
+}
+
+// spaceNoun names a Space the way its menu does: folder workspaces and Spaces
+// at the project path are workspaces, every other Space is a worktree.
+func spaceNoun(project state.Project, wt state.Worktree) string {
+	if spaceRemoveKind(project, wt) == removeWorkspace {
+		return "Workspace"
+	}
+	return "Worktree"
+}
+
+// spaceContextMenu gives a Space row a right-click menu to rename it, as
+// Orca's sidebar does, and to remove it, named for what removing does
+// (worktree or workspace). The main checkout can be renamed, not removed.
 func spaceContextMenu(c *ui.Context, s *State, target ui.Element, menuKey, machineID string, project state.Project, wt state.Worktree, title string, cb Callbacks) {
 	kind := spaceRemoveKind(project, wt)
-	if kind == removeNone || cb.OnRemoveWorktree == nil {
+	canRemove := kind != removeNone && cb.OnRemoveWorktree != nil
+	canRename := wt.ID != "" && cb.OnRenameWorkspace != nil
+	if !canRemove && !canRename {
 		return
 	}
-	label := "Remove Worktree"
-	if kind == removeWorkspace {
-		label = "Remove Workspace"
-	}
+	noun := spaceNoun(project, wt)
 	p := cb.Palette
 	menu := ui.ContextMenuBase(c, target, s.menuOpen(menuKey))
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 188, p)
-		if uikit.MenuRow(c, menu, icons.Trash, label, "", true, false, p).Clicked() {
-			s.askRemove(removeTarget{kind: kind, machine: machineID, id: wt.ID, name: title, path: wt.Path})
+		if canRename && uikit.MenuRow(c, menu, icons.Rename, "Rename "+noun+"…", "", false, false, p).Clicked() {
+			s.askRename(renameTarget{machine: machineID, id: wt.ID, title: "Rename " + noun, current: title})
+		}
+		if canRemove {
+			if canRename {
+				menuSeparator(c, p)
+			}
+			if uikit.MenuRow(c, menu, icons.Trash, "Remove "+noun, "", true, false, p).Clicked() {
+				s.askRemove(removeTarget{kind: kind, machine: machineID, id: wt.ID, name: title, path: wt.Path})
+			}
 		}
 	})
+}
+
+func (s *State) askRename(t renameTarget) {
+	s.renameTarget, s.renameName, s.renameOpen = t, t.current, true
+}
+
+// renameCommit is Orca's inline rename rule: the name is trimmed, and an
+// empty or unchanged name renames nothing.
+func renameCommit(current, next string) (string, bool) {
+	name := strings.TrimSpace(next)
+	if name == "" || name == current {
+		return "", false
+	}
+	return name, true
+}
+
+// renderRenameDialog asks for a Space's new name.
+func renderRenameDialog(c *ui.Context, s *State, cb Callbacks) {
+	t := s.renameTarget
+	if t.id == "" || !s.renameOpen {
+		s.renameTarget, s.renameOpen = renameTarget{}, false
+		return
+	}
+	p := cb.Palette
+	name, ok := renameCommit(t.current, s.renameName)
+	var submitted bool
+	confirmed := uikit.Modal(c, &s.renameOpen, p, uikit.ModalProps{
+		Title:      t.title,
+		Subtitle:   t.current,
+		Width:      380,
+		OkText:     "Rename",
+		OkDisabled: !ok,
+		OnClose:    func() { s.renameTarget = renameTarget{} },
+	}, func() {
+		input := uikit.Input(c, &s.renameName, p, uikit.InputProps{Label: "Name", Placeholder: t.current})
+		submitted = input.Submitted()
+	})
+	if (confirmed || submitted) && ok {
+		if cb.OnRenameWorkspace != nil {
+			cb.OnRenameWorkspace(t.machine, t.id, name)
+		}
+		s.renameTarget, s.renameOpen = renameTarget{}, false
+	}
 }
 
 // renderRemoveDialog asks before a Remove menu action runs.
