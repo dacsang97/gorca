@@ -30,6 +30,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/plugins/updater"
 	updaternative "github.com/egoist/mygo/plugins/updater/native"
 	"github.com/egoist/mygo/ui"
 )
@@ -724,7 +725,12 @@ func main() {
 		if helpers != nil {
 			app.SetHelperStatus(settings.HelperStatus{Managed: true})
 			app.SetHelperManager(sup.CanRestart(), helperAction)
+			if !nsDev {
+				go helpers.watchReleases(rootCtx, time.Minute)
+			}
 		}
+		updater.OnChange(func() { app.SetAppUpdateVersion(updater.AvailableVersion()) })
+		app.SetAppUpdateVersion(updater.AvailableVersion())
 		app.ApplyThemeSource()
 		titleStyle := mygo.TitleBarDefault
 		titleHeight := 0
