@@ -324,7 +324,7 @@ func (a *App) refreshOrchestrationSkillStatus() {
 	var st *orcaskills.Status
 	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
 	defer cancel()
-	err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+	err := a.withHostOwnerClient(ctx, func(ctx context.Context, cl *orcarpc.Client) error {
 		var err error
 		st, err = cl.OrchestrationSkillGetStatus(ctx)
 		return err
@@ -344,7 +344,7 @@ func (a *App) setOrchestrationSkillAsync(installed bool) {
 	})
 	var st *orcaskills.Status
 	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
-	err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+	err := a.withHostOwnerClient(ctx, func(ctx context.Context, cl *orcarpc.Client) error {
 		var err error
 		st, err = cl.OrchestrationSkillSetInstalled(ctx, installed)
 		return err
@@ -369,7 +369,7 @@ func (a *App) refreshAgentHooksStatus() {
 	var st *agenthooks.SetupStatus
 	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
 	defer cancel()
-	err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+	err := a.withHostOwnerClient(ctx, func(ctx context.Context, cl *orcarpc.Client) error {
 		var err error
 		st, err = cl.AgentHooksGetStatus(ctx)
 		return err
@@ -389,7 +389,7 @@ func (a *App) toggleAgentHooksAsync(enabled bool) {
 	})
 	var st *agenthooks.SetupStatus
 	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
-	err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+	err := a.withHostOwnerClient(ctx, func(ctx context.Context, cl *orcarpc.Client) error {
 		var err error
 		st, err = cl.AgentHooksSetEnabled(ctx, enabled)
 		return err

@@ -1317,6 +1317,10 @@ func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Req
 
 // ---------- Extended Git Domain ----------
 
+// worktreeRemoveTimeout bounds git worktree remove, which deletes the whole
+// checkout (node_modules included) and can take minutes on a large one.
+const worktreeRemoveTimeout = 15 * time.Minute
+
 func runGitCommand(ctx context.Context, cwd string, timeout time.Duration, args ...string) ([]byte, []byte, error) {
 	gCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -2440,14 +2444,19 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			args = append(args, "--force")
 		}
 		args = append(args, w.Path)
-		if _, stderr, err := runGitCommand(ctx, repo.Path, 30*time.Second, args...); err != nil {
+		// git deletes the checkout file by file; stopping it part-way leaves a
+		// half-deleted worktree that git still registers and then refuses to
+		// remove without --force. So the removal outlives the caller and only
+		// a generous bound stops it.
+		rmCtx := context.WithoutCancel(ctx)
+		if _, stderr, err := runGitCommand(rmCtx, repo.Path, worktreeRemoveTimeout, args...); err != nil {
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
 		}
 		invalidateWorktreeCache(repo.Path)
 		if p.DeleteBranch && w.Branch != "" {
-			_, _, _ = runGitCommand(ctx, repo.Path, 10*time.Second, "branch", "-D", w.Branch)
+			_, _, _ = runGitCommand(rmCtx, repo.Path, 10*time.Second, "branch", "-D", w.Branch)
 		}
-		_ = removeWorktreeMeta(ctx, store, w.ID)
+		_ = removeWorktreeMeta(rmCtx, store, w.ID)
 		return map[string]any{"removed": true, "worktreeId": w.ID}, nil, true
 
 	case "worktree.lineageList":
