@@ -177,6 +177,7 @@ func TestClosePaneControlAndTerminalCloseTabShortcut(t *testing.T) {
 	left := app.Layout.FocusedPaneID
 	app.Layout.SplitPane(left, splittree.AxisHorizontal, splittree.Tab{Kind: splittree.TabEditor, Title: "Right"})
 	bottom, _ := app.Layout.SplitPane(left, splittree.AxisVertical, splittree.Tab{Kind: splittree.TabEditor, Title: "Bottom"})
+	app.Layout.ToggleZoom(bottom)
 	tester := ui.NewTester(app.View, 1000, 620)
 	if err := tester.Click("Close active tab in pane"); err != nil {
 		t.Fatal(err)
