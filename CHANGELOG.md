@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.1](https://github.com/dacsang97/gorca/compare/v0.11.0...v0.11.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **orcad:** unblock runtime helper restarts; replace developer MCP with gorca-debug skill ([#84](https://github.com/dacsang97/gorca/issues/84)) ([4a31199](https://github.com/dacsang97/gorca/commit/4a3119927e35e232ee8579e8a9acb9c670e80e26))
+* **release:** bind asset name before testing it in the bridge check ([#82](https://github.com/dacsang97/gorca/issues/82)) ([c355652](https://github.com/dacsang97/gorca/commit/c355652ef76b83acd472496ce5592f7d2e5fe14b))
+
 ## [0.11.0](https://github.com/dacsang97/gorca/compare/v0.10.0...v0.11.0) (2026-12-09)
 
 
