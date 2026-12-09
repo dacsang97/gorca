@@ -60,7 +60,7 @@ func TestNewTabMenuLoadsAgentsAndLaunchesSelection(t *testing.T) {
 		worktree string
 		result   json.RawMessage
 	}{
-		{"with-agents", json.RawMessage(`{"agents":["claude","codex",{"id":"opencode","name":"OpenCode","installed":true},{"id":"gemini","installed":false}],"settings":{"disabledTuiAgents":["claude"]}}`)},
+		{"with-agents", json.RawMessage(`{"agents":["claude","codex","antigravity",{"id":"opencode","name":"OpenCode","installed":true},{"id":"gemini","installed":false}],"settings":{"disabledTuiAgents":["claude"]}}`)},
 		{"empty", json.RawMessage(`{"agents":[]}`)},
 	} {
 		t.Run(scenario.worktree, func(t *testing.T) {
@@ -111,16 +111,17 @@ func TestNewTabMenuLoadsAgentsAndLaunchesSelection(t *testing.T) {
 				}
 				return
 			}
-			if !slices.Contains(menu, "Codex") || !slices.Contains(menu, "OpenCode") || slices.Contains(menu, "Claude Code") || slices.Contains(menu, "Gemini CLI") {
+			if !slices.Contains(menu, "Codex") || !slices.Contains(menu, "OpenCode") || !slices.Contains(menu, "Antigravity") ||
+				slices.Contains(menu, "Claude Code") || slices.Contains(menu, "Gemini CLI") {
 				t.Fatalf("incorrect installed agents: %v", menu)
 			}
-			go serve(json.RawMessage(`{"tab":{"id":"tab-open-code"}}`))
-			if err := tester.ChooseMenuItem("OpenCode"); err != nil {
+			go serve(json.RawMessage(`{"tab":{"id":"tab-antigravity"}}`))
+			if err := tester.ChooseMenuItem("Antigravity"); err != nil {
 				t.Fatal(err)
 			}
 			req = nextRequest()
 			args, _ = req.Params.(map[string]any)
-			if req.Method != "session.tabs.createTerminal" || args["agent"] != "opencode" || args["worktree"] != "id:with-agents" || args["targetGroupId"] != "right-group" {
+			if req.Method != "session.tabs.createTerminal" || args["agent"] != "antigravity" || args["worktree"] != "id:with-agents" || args["targetGroupId"] != "right-group" {
 				t.Fatalf("wrong launch request: %s %v", req.Method, req.Params)
 			}
 			go serve(json.RawMessage(`{"removed":true}`))

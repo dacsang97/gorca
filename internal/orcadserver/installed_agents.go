@@ -10,12 +10,15 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-var terminalAgentIDs = [...]string{"claude", "codex", "gemini", "opencode", "copilot", "cursor", "aider", "amp", "omp", "pi"}
+var terminalAgentIDs = [...]string{"claude", "codex", "gemini", "opencode", "copilot", "cursor", "aider", "amp", "omp", "pi", "antigravity"}
 
 func terminalAgentExecutable(id string) string {
 	bin := id
-	if id == "cursor" {
+	switch id {
+	case "cursor":
 		bin = "cursor-agent"
+	case "antigravity":
+		bin = "agy"
 	}
 	look := func(name string) string {
 		if path, err := exec.LookPath(name); err == nil && filepath.IsAbs(path) {
