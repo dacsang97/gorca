@@ -12,8 +12,8 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-// folderWorkspaceUpdateFields are the fields of Orca's FolderWorkspaceUpdate
-// `updates` that GOrca stores as given. folderPath and the linked-item fields
+// folderWorkspaceUpdateFields are the folderWorkspace.update `updates` fields
+// that GOrca stores as given. folderPath and the linked-item fields
 // need validation and normalization GOrca does not have, so they are refused
 // rather than stored unchecked.
 var folderWorkspaceUpdateFields = map[string]bool{
@@ -52,7 +52,7 @@ func (c catalog) updateFolderWorkspace(ctx context.Context, store *profile.Store
 		sort.Strings(unsupported)
 		return nil, rpcError("invalid_argument", "This GOrca cannot change "+strings.Join(unsupported, ", ")+" of a folder workspace. Nothing was changed.")
 	}
-	// Orca's OptionalString: an empty name means no change.
+	// An empty name means no change.
 	if v, ok := p.Updates["name"]; ok {
 		var name string
 		if json.Unmarshal(v, &name) != nil || name == "" {

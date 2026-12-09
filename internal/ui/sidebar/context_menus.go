@@ -158,7 +158,7 @@ func (s *State) askRename(t renameTarget) {
 	s.renameTarget, s.renameName, s.renameOpen = t, t.current, true
 }
 
-// renameCommit is Orca's inline rename rule: the name is trimmed, and an
+// renameCommit applies the rename rule: the name is trimmed, and an
 // empty or unchanged name renames nothing.
 func renameCommit(current, next string) (string, bool) {
 	name := strings.TrimSpace(next)
