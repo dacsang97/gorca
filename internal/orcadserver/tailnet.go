@@ -123,16 +123,6 @@ func tailnetAccountGuard(client *local.Client, next http.Handler) http.Handler {
 	})
 }
 
-// accountOnly reports whether the node admits only its own Tailscale account.
-func (s *tailnetService) accountOnly() bool {
-	if s == nil {
-		return true
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.settings.AccountOnly
-}
-
 func (s *tailnetService) stop() {
 	if n := s.node; n != nil {
 		n.cancel()
