@@ -203,12 +203,13 @@ func TestPairedCatalogClientEvents(t *testing.T) {
 		t.Fatal("duplicate worktree creation unexpectedly succeeded")
 	}
 	// worktree.set renames as Orca's sidebar does and answers with the worktree.
-	set := local("worktree.set", map[string]string{"worktree": "id:" + created.ID, "displayName": "Renamed space"}).(map[string]any)
+	// Named selectors resolve to the exact id, so metadata and sidebar events land on the right space.
+	set := local("worktree.set", map[string]string{"worktree": "name:" + created.DisplayName, "displayName": "Renamed space"}).(map[string]any)
 	next("worktreesChanged", repo.ID)
 	if wt, ok := set["worktree"].(orcarpc.WorktreeInfo); !ok || wt.DisplayName != "Renamed space" {
 		t.Fatalf("worktree.set answer = %#v", set)
 	}
-	local("worktree.rm", map[string]string{"worktree": "id:" + created.ID})
+	local("worktree.rm", map[string]string{"worktree": "path:" + created.Path})
 	next("worktreesChanged", repo.ID)
 	assertWorkspaceListed(repo.ID, created.ID, false)
 

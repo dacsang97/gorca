@@ -357,10 +357,7 @@ func (c catalog) listWorktrees(ctx context.Context, repoSelector string, limit i
 	}
 
 	for _, repo := range repos {
-		if repoSelector != "" &&
-			strings.TrimPrefix(repoSelector, "id:") != repo.ID &&
-			!workspace.PathsEqual(repoSelector, repo.Path) &&
-			repoSelector != repo.Label() {
+		if repoSelector != "" && !repoMatchesSelector(repo, repoSelector) {
 			continue
 		}
 		selected = true
@@ -524,7 +521,17 @@ func runGitWorktreeListPorcelain(ctx context.Context, repoPath string) ([]byte, 
 }
 
 func (c catalog) resolveWorktree(ctx context.Context, selector string) (orcarpc.WorktreeInfo, *orcarpc.RPCError) {
-	selector = strings.TrimPrefix(selector, "id:")
+	selector = strings.TrimPrefix(strings.TrimSpace(selector), "id:")
+	if isNamedWorktreeSelector(selector) {
+		row, found, rpcErr := c.resolveNamedWorktree(ctx, selector)
+		if rpcErr != nil {
+			return orcarpc.WorktreeInfo{}, rpcErr
+		}
+		if !found {
+			return orcarpc.WorktreeInfo{}, rpcError("worktree_not_found", "No workspace matches "+selector)
+		}
+		return row, nil
+	}
 	if strings.HasPrefix(selector, "folder:") {
 		out, rpcErr := c.worktreeList(ctx, nil)
 		if rpcErr != nil {

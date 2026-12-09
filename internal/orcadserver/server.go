@@ -721,6 +721,8 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out, rpcErr = s.dispatchOwnerPairing(ctx, req)
 	case "gorca.agentHooks.localTitles", "gorca.agentHooks.getStatus", "gorca.agentHooks.setEnabled":
 		out, rpcErr = s.dispatchOwnerAgentHooks(ctx, req)
+	case "gorca.orchestrationSkill.getStatus", "gorca.orchestrationSkill.setInstalled":
+		out, rpcErr = s.dispatchOwnerOrchestrationSkill(req)
 	case "gorca.tailnet.status", "gorca.tailnet.setEnabled", "gorca.tailnet.signOut", "gorca.tailnet.configure":
 		out, rpcErr = s.dispatchOwnerTailnet(ctx, req)
 	case "gorca.sessionTabs.publishLayout":
@@ -903,6 +905,11 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 	if out, rpcErr, handled := s.dispatchPairedSelfAndMobileExtras(ctx, principal, req); handled {
 		return out, rpcErr
 	}
+	if canon, rpcErr := s.catalog.canonicalizeWorktreeParam(ctx, req); rpcErr != nil {
+		return nil, rpcErr
+	} else {
+		req = canon
+	}
 	switch req.Method {
 	case "profile.discoverRoots", "profile.previewImport", "profile.quitSourceOrca", "profile.runImport", "profile.startFresh", "profile.list", "profile.setActive":
 		return s.catalog.dispatchProfile(ctx, req)
@@ -929,6 +936,11 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		if rpcErr == nil {
 			result := out.(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
 			s.emitWorktreesChanged(result.RepoID)
+			if launched, launchErr := s.launchCreatedWorktreeAgent(ctx, req.Params, result); launchErr != nil {
+				out.(map[string]any)["agentLaunchError"] = launchErr
+			} else if launched != nil {
+				out.(map[string]any)["agent"] = launched
+			}
 		}
 		return out, rpcErr
 	case "worktree.rm":
