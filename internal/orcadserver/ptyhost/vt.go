@@ -164,27 +164,27 @@ func renderRowPlain(row []vtCell) string {
 // vtState is a pure-Go (`CGO_ENABLED=0`) headless VT emulator + ANSI replay ring
 // backing `getSnapshot` and `terminal.read --screen` when `orca-terminal-host` runs in `pty-bridge-v1` mode.
 type vtState struct {
-	mu              sync.Mutex
-	cols            int
-	rows            int
-	cwd             string
-	lastTitle       string
-	lastAgentStatus string
-	altScreen       bool
-	atPrompt        bool
-	promptRow       int
-	kittyStack      []uint
-	curSGR          string
+	mu                sync.Mutex
+	cols              int
+	rows              int
+	cwd               string
+	lastTitle         string
+	lastAgentStatus   string
+	altScreen         bool
+	atPrompt          bool
+	promptRow         int
+	kittyStack        []uint
+	curSGR            string
 	primary           *vtGrid
 	alt               *vtGrid
 	scrollback        [][]vtCell
 	scrollbackWrapped []bool
 	rawPrimary        []byte
-	rawReplayLost   bool
-	utf8Carry       []byte
-	escBuf          []byte
-	escMode         uint8 // 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=OSC-ESC, 5=DCS/APC/PM, 6=DCS-ESC
-	seq             uint64
+	rawReplayLost     bool
+	utf8Carry         []byte
+	escBuf            []byte
+	escMode           uint8 // 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=OSC-ESC, 5=DCS/APC/PM, 6=DCS-ESC
+	seq               uint64
 }
 
 func newVTState(cols, rows int, cwd string) *vtState {

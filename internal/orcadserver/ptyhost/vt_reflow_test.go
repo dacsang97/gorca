@@ -5,17 +5,6 @@ import (
 	"testing"
 )
 
-func allVisibleText(snap vtSnapshotPayload) string {
-	var parts []string
-	if snap.ScrollbackANSI != "" {
-		parts = append(parts, snap.ScrollbackANSI)
-	}
-	if snap.VisibleProjection != nil {
-		parts = append(parts, strings.Join(snap.VisibleProjection.Lines, "\n"))
-	}
-	return strings.Join(parts, "\n")
-}
-
 func TestVTResizeReflowPreservesRightEdgeWitnessFromCursorPositioning(t *testing.T) {
 	v := newVTState(146, 57, "")
 	prefix := strings.Repeat("A", 64)
