@@ -323,6 +323,7 @@ func main() {
 		os.Exit(orcad.ExitCodeConfiguration)
 	}
 
+	var stopLogCopy func()
 	if *nsDev {
 		dir, err := orcad.DevRuntimeProfile()
 		if err != nil {
@@ -353,6 +354,13 @@ func main() {
 		}
 		stop()
 		*profileDir, *allowDeferred, *noPairing = dir, true, true
+		// Naspeed shows Orcad's output in its terminal; keep a copy in the
+		// profile so the developer MCP server can read it like a packaged log.
+		if stopTee, tErr := orcad.TeeStderrToLog(filepath.Join(dir, orcad.OrcadLogFile)); tErr != nil {
+			fmt.Fprintf(os.Stderr, "orcad ns dev: keep log copy: %v\n", tErr)
+		} else {
+			stopLogCopy = stopTee
+		}
 		cliExe := selfExe
 		if selfExe != "" {
 			siblingCLI := filepath.Join(filepath.Dir(selfExe), "orca")
@@ -401,6 +409,7 @@ func main() {
 		HelperGeneration:    *helperGeneration,
 		AllowDeferredImport: *allowDeferred,
 		InitEmptyDevProfile: *nsDev,
+		NSDev:               *nsDev,
 		ParallelDevSnapshot: *parallelDev,
 		ConfirmCutover:      *confirmCutover,
 		ReclaimStaleLock:    *reclaimStaleLock,
@@ -420,6 +429,11 @@ func main() {
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+	}
+	if stopLogCopy != nil {
+		stopLogCopy() // flush before os.Exit skips deferred calls
+	}
+	if err != nil {
 		if errors.Is(err, orcad.ErrInstanceLockHeld) || errors.Is(err, orcadserver.ErrConfiguration) || errors.Is(err, paired.ErrPinnedPortUnavailable) {
 			os.Exit(orcad.ExitCodeConfiguration)
 		}

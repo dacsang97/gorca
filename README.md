@@ -86,6 +86,16 @@ Open **Settings → Runtime → Embedded Tailscale**, click **Enable**, then **O
 - Runtime Settings shows the signed-in account, current tailnet, ACL tags, configured control server, preferred hostname, and advertised endpoint. **Disable** disconnects the node and keeps its saved login. **Sign out** disconnects the node and requires a new sign-in. The separate **Host Network Bind Policy** is unchanged.
 - **Limit access to your Tailscale account** also verifies that the inbound peer belongs to the embedded node's Tailscale account. Tagged devices are not personal accounts. The switch is off by default and does not change host listeners or outbound routing. **Preferred Hostname → Edit** changes the name Orcad requests from Tailscale; existing MagicDNS names may be managed by the tailnet admin. Saving either setting restarts an enabled embedded node and disconnects its sessions.
 
+### Developer Mode & MCP Debugging
+
+Open **Settings → Developer** and turn on **Developer Mode** to let a coding agent debug GOrca through a local [MCP](https://modelcontextprotocol.io) server that Orcad hosts.
+
+- **MCP server** listens on `http://127.0.0.1:6820/mcp` for packaged GOrca and `http://127.0.0.1:6821/mcp` for `ns dev`, so both builds can run on one computer at once; **Port → Change** picks another. If the port is taken, Settings says so and Orcad retries the same port rather than moving to a new one.
+- Every request needs the profile's access token as `Authorization: Bearer …`; browser requests (any `Origin` header) and foreign `Host` names are refused. **Connect an agent → Claude Code** copies a ready `claude mcp add` command (server name `gorca`, or `gorca-dev` for `ns dev`); **JSON** copies an `mcpServers` entry for other agents. **New token…** disconnects agents that use the old token.
+- Tools: `gorca_status` (build, process, profile, Tailscale, endpoints), `gorca_list_logs`, `gorca_read_log` (newest lines of the `orcad` or `desktop` log, filtered by text, regex or time; pass the returned `cursor` back to follow new lines) and `gorca_rpc` (a fixed set of read-only Orcad calls such as `terminal.list` and `terminal.read`).
+- Logs live in the Orcad profile: `orcad-go.log` from the daemon and `gorca-desktop.log` from the app window, which rolls over to `.1` at 16 MiB. Under `ns dev`, Orcad also copies its terminal output, crash reports included, into `orcad-go.log` and rolls it over the same way. Logs and `terminal.read` can contain paths and command output, so treat the token like a password.
+- **Remote Debugging → Serve over Tailscale** also serves the MCP endpoint on the [embedded Tailscale](#embedded-tailscale) node at the same port, with the same token and the node's **Limit access to your Tailscale account** setting; turn that setting on unless you trust every device in the tailnet. Settings shows the tailnet URL once the node is connected.
+
 ### Orca Mobile Notifications
 
 In Orca Mobile, open **Settings → Notifications**, turn on **Enable notifications**, and allow notifications in iOS or Android settings. Use **Send test notification** to check delivery. If **Only when desktop is away** is enabled, a connected desktop reporting itself active can suppress agent alerts.

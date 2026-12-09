@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -133,6 +134,8 @@ func main() {
 	if goProfile == "" {
 		goProfile = filepath.Join(gorcaDataDir, "orcad-profile")
 	}
+	// Keep this window's log beside Orcad's so the developer MCP server can read both.
+	log.SetOutput(io.MultiWriter(orcad.NewProfileLog(goProfile, orcad.DesktopLogFile), os.Stderr))
 	if explicitDevProfile {
 		gorcaDataDir = filepath.Join(gorcaDataDir, "go-candidate-ui")
 		if err := orcad.EnsurePrivateDir(gorcaDataDir); err != nil {

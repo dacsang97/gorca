@@ -174,6 +174,8 @@ func (a *App) settingsView(c *ui.Context) {
 				a.PostToast("Could not reveal in Finder: " + err.Error())
 			}
 		},
+		OnConfigureDeveloper: a.configureDeveloper,
+		OnCopyText:           a.copyDeveloperText,
 		OnDismissSafeStg: func() {
 			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
 		},

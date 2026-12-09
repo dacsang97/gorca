@@ -88,21 +88,7 @@ func (s *tailnetService) start() {
 		}
 		handler := s.handler
 		if settings.AccountOnly {
-			handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-				defer cancel()
-				self, err := client.StatusWithoutPeers(ctx)
-				if err != nil || self.BackendState != ipn.Running.String() || self.Self == nil || self.Self.IsTagged() || self.Self.UserID == 0 {
-					http.Error(w, "Tailscale account could not be verified", http.StatusForbidden)
-					return
-				}
-				peer, err := client.WhoIs(ctx, r.RemoteAddr)
-				if err != nil || peer.Node == nil || peer.Node.IsTagged() || peer.Node.User != self.Self.UserID {
-					http.Error(w, "This node only accepts its own Tailscale account", http.StatusForbidden)
-					return
-				}
-				s.handler.ServeHTTP(w, r)
-			})
+			handler = tailnetAccountGuard(client, s.handler)
 		}
 		h := &http.Server{
 			Handler:           handler,
@@ -115,6 +101,36 @@ func (s *tailnetService) start() {
 		close(n.ready)
 		_ = h.Serve(ln)
 	}()
+}
+
+// tailnetAccountGuard admits only peers signed in to this node's own,
+// untagged Tailscale account.
+func tailnetAccountGuard(client *local.Client, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		self, err := client.StatusWithoutPeers(ctx)
+		if err != nil || self.BackendState != ipn.Running.String() || self.Self == nil || self.Self.IsTagged() || self.Self.UserID == 0 {
+			http.Error(w, "Tailscale account could not be verified", http.StatusForbidden)
+			return
+		}
+		peer, err := client.WhoIs(ctx, r.RemoteAddr)
+		if err != nil || peer.Node == nil || peer.Node.IsTagged() || peer.Node.User != self.Self.UserID {
+			http.Error(w, "This node only accepts its own Tailscale account", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// accountOnly reports whether the node admits only its own Tailscale account.
+func (s *tailnetService) accountOnly() bool {
+	if s == nil {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings.AccountOnly
 }
 
 func (s *tailnetService) stop() {
