@@ -9,6 +9,8 @@ const OWNED_ENV = '__GORCA_OWNED_ENV__'
 const AUTH_HEADER = 'X-Gorca-Hook-Auth'
 const POST_TIMEOUT_MS = 1000
 const MAX_TITLE_BYTES = 512
+const MAX_CHILD_ID_BYTES = 128
+const MAX_CHILD_LABEL_CHARS = 160
 const FOREGROUND_OWNER_KEY = Symbol.for('gorca.agentHooks.__GORCA_PROVIDER__ForegroundOwner')
 // The daemon caps replies at 8000 characters and tool previews at 160 after normalizing.
 const MAX_REPLY_CHARS = 8000
@@ -63,6 +65,11 @@ function referencesCredentialPath(value: string): boolean {
     /\.mcp-secrets\.env(?=$|[^a-z0-9_.-])/i.test(path) ||
     /(?:^|[^a-z0-9_.-]|\$(?:[a-z_][a-z0-9_]*|[0-9]))\.omp-backups-archive\/omp-bak-keyfile(?=$|[^a-z0-9_.-])/i.test(path)
   )
+}
+
+function childLabelPreview(raw: unknown): string {
+  if (typeof raw !== 'string' || referencesCredentialPath(raw)) return ''
+  return raw.trim().replace(/[\r\n\u2028\u2029]+/g, ' ').slice(0, MAX_CHILD_LABEL_CHARS).trimEnd().replace(/[\ud800-\udbff]$/, '')
 }
 
 // Input that names a credential path, or is too large or odd to inspect, previews as nothing.
@@ -143,35 +150,64 @@ function readVerifiedDiscovery(discoveryPath: string): { url: string; runtimeId:
   }
 }
 
+type SessionManager = Record<string, unknown>
+
+function readSessionId(manager: SessionManager): string {
+  const rawId = typeof manager.getSessionId === 'function' ? manager.getSessionId() : ''
+  return typeof rawId === 'string' ? rawId : ''
+}
+
 type SessionProvenance = {
-  manager: unknown
+  manager: SessionManager
   sessionId: string
   parentSession: string
+  sessionFile: string
 }
 
 function readSessionProvenance(ctx: unknown): SessionProvenance | null {
-  const manager = (ctx as { sessionManager?: Record<string, unknown> } | null)?.sessionManager
+  const manager = (ctx as { sessionManager?: SessionManager } | null)?.sessionManager
   if (!manager || typeof manager !== 'object') return null
-  const getSessionId = manager.getSessionId
   const getHeader = manager.getHeader
-  const rawId = typeof getSessionId === 'function' ? getSessionId.call(manager) : ''
   const header = typeof getHeader === 'function' ? (getHeader.call(manager) as Record<string, unknown> | null) : null
   const parent = typeof header?.parentSession === 'string' ? header.parentSession : ''
+  const file = typeof manager.getSessionFile === 'function' ? manager.getSessionFile() : ''
   return {
     manager,
-    sessionId: typeof rawId === 'string' ? rawId : '',
+    sessionId: readSessionId(manager),
+    sessionFile: typeof file === 'string' ? file : '',
     parentSession: parent
   }
 }
 
+type ChildEventBus = {
+  on?: (event: string, handler: (event: unknown) => void) => unknown
+}
+
+type ChildUpdate = {
+  childId: string
+  childState: 'working' | 'done'
+  childLabel: string
+}
+
+type ChildRoster = {
+  manager: SessionManager
+  active: Map<string, string>
+  close: () => void
+}
+
 type ForegroundRecord = {
-  manager: unknown
+  manager: SessionManager | null
   sessionId: string
+  sessionFile: string
+  parkedChildren?: Map<string, Map<string, string>>
   epoch: number
   seq: number
   runGen: number
   turnInFlight: boolean
   lastReply: string
+  // Replacement Pi registrations still send on the same foreground pane.
+  chain: Promise<void>
+  childRoster?: ChildRoster
 }
 
 function getOwnerMap(): Map<string, ForegroundRecord> {
@@ -186,6 +222,14 @@ function getOwnerMap(): Map<string, ForegroundRecord> {
 
 export default function gorcaAgentStatusExtension(pi: {
   on?: (event: string, handler: (event: Record<string, unknown>, ctx: unknown) => void) => void
+  events?: ChildEventBus
+  pi?: {
+    AgentRegistry?: {
+      global?: () => {
+        get?: (id: string) => { session?: { isStreaming?: boolean; hasPendingAsyncWork?: () => boolean } } | undefined
+      }
+    }
+  }
 }): void {
   const auth = process.env.GORCA_AGENT_HOOK_AUTH || ''
   const discoveryPath = process.env.GORCA_AGENT_HOOK_DISCOVERY || ''
@@ -198,17 +242,19 @@ export default function gorcaAgentStatusExtension(pi: {
 
   const owners = getOwnerMap()
   let revoked = false
-  let chain: Promise<void> = Promise.resolve()
+  let suspended = false
+  let attachedRoster: ChildRoster | undefined
 
   function publish(
     owner: ForegroundRecord,
     kind: string,
-    extra: { titleSource?: string; toolName?: string; toolInput?: string; lastAssistantMessage?: string } = {}
+    extra: { titleSource?: string; toolName?: string; toolInput?: string; lastAssistantMessage?: string; child?: ChildUpdate } = {}
   ): void {
     const capturedSessionId = owner.sessionId
-    const seq = ++owner.seq
-    const runGen = owner.runGen
-    chain = chain
+    const seq = extra.child ? undefined : ++owner.seq
+    const runGen = extra.child ? undefined : owner.runGen
+    const piSessionEpoch = owner.epoch
+    owner.chain = owner.chain
       .then(async () => {
         if (revoked) return
         const disc = readVerifiedDiscovery(discoveryPath)
@@ -232,8 +278,10 @@ export default function gorcaAgentStatusExtension(pi: {
               sessionId: capturedSessionId,
               seq,
               runGen,
+              piSessionEpoch,
               targetRuntimeId: disc.runtimeId,
               agentPid: process.pid,
+              ...extra.child,
               ...(extra.titleSource ? { titleSource: extra.titleSource } : {}),
               ...(extra.toolName ? { toolName: extra.toolName } : {}),
               ...(extra.toolInput ? { toolInput: extra.toolInput } : {}),
@@ -253,14 +301,128 @@ export default function gorcaAgentStatusExtension(pi: {
       .catch(() => {})
   }
 
-  function transitionSession(owner: ForegroundRecord, nextSessionId: string, nextManager?: unknown): void {
+  function attachChildRoster(owner: ForegroundRecord, prov: SessionProvenance | null, eventName: string, reload: boolean): void {
+    const bus = pi.events
+    if (typeof bus?.on !== 'function' || !prov?.sessionId || prov.sessionId !== owner.sessionId) return
+    if (owner.childRoster === attachedRoster && attachedRoster?.manager === prov.manager) return
+    const startsSession = eventName === 'session_start' || eventName === 'session_switch' || eventName === 'session_branch'
+    if (!startsSession && (owner.childRoster || (eventName !== 'before_agent_start' && eventName !== 'agent_start'))) return
+    if (reload && !owner.childRoster) return
+
+    // Only an accepted root lifecycle callback may bind a bus. Custom bus events have no
+    // ExtensionContext and cannot prove a pane owner, even if they arrive before session_start.
+    const active = owner.childRoster?.active ?? new Map<string, string>()
+    owner.childRoster?.close()
+    const manager = prov.manager
+    const roster: ChildRoster = {
+      manager,
+      active,
+      close() {
+        if (owner.childRoster === roster) owner.childRoster = undefined
+        for (const unsubscribe of subscriptions) {
+          if (typeof unsubscribe === 'function') unsubscribe()
+        }
+      }
+    }
+    attachedRoster = owner.childRoster = roster
+
+    function onChildEvent(event: unknown, forcedStatus?: 'started' | 'completed' | 'exited'): void {
+      if (revoked || suspended || owner.childRoster !== roster || !event || typeof event !== 'object') return
+      if (readSessionId(manager) !== owner.sessionId) return
+      const record = event as Record<string, unknown>
+      const rawId = forcedStatus !== 'exited' && typeof record.id === 'string' && record.id ? record.id : record.runId
+      if (typeof rawId !== 'string' || !rawId.trim() || Buffer.byteLength(rawId) > MAX_CHILD_ID_BYTES) return
+      const status = forcedStatus ?? record.status
+      if (status === 'started') {
+        // Workflow containers are not agents; their individual runs have their own IDs.
+        if (record.mode === 'workflow' || active.has(rawId)) return
+        const childLabel = childLabelPreview(record.description) || childLabelPreview(record.workflowKey) || childLabelPreview(record.agent) || childLabelPreview(rawId)
+        active.set(rawId, childLabel)
+        publish(owner, 'child_update', { child: { childId: rawId, childState: 'working', childLabel } })
+      } else if (status === 'completed' || status === 'failed' || status === 'aborted' || status === 'exited') {
+        const childLabel = active.get(rawId)
+        if (childLabel === undefined) return
+        active.delete(rawId)
+        publish(owner, 'child_update', { child: { childId: rawId, childState: 'done', childLabel } })
+      }
+    }
+
+    const subscriptions = [
+      bus.on('task:subagent:lifecycle', onChildEvent),
+      bus.on('subagent:async-started', (event) => onChildEvent(event, 'started')),
+      bus.on('subagent:async-complete', (event) => onChildEvent(event, 'completed')),
+      bus.on('subagent:process-terminal', (event) => onChildEvent(event, 'exited'))
+    ]
+  }
+
+  function parkPiChildren(owner: ForegroundRecord): void {
+    const roster = owner.childRoster
+    if (IS_OMP || !roster || !owner.sessionFile || roster.active.size === 0) return
+    const parked = (owner.parkedChildren ??= new Map())
+    // One foreground process can visit many sessions; retain the most recent rosters.
+    parked.delete(owner.sessionFile)
+    if (parked.size >= 32) {
+      const oldest = parked.keys().next().value
+      if (oldest !== undefined) parked.delete(oldest)
+    }
+    parked.set(owner.sessionFile, roster.active)
+  }
+
+  function republishChildren(owner: ForegroundRecord, restoreParked: boolean): void {
+    const active = owner.childRoster?.active
+    if (!active) return
+    if (restoreParked) {
+      const parked = owner.parkedChildren?.get(owner.sessionFile)
+      if (parked) {
+        owner.parkedChildren?.delete(owner.sessionFile)
+        for (const [id, label] of parked) active.set(id, label)
+      }
+    }
+    for (const [childId, childLabel] of active) {
+      publish(owner, 'child_update', { child: { childId, childState: 'working', childLabel } })
+    }
+  }
+
+  function pruneFinishedOmpChildren(owner: ForegroundRecord, ctx: unknown): void {
+    const active = owner.childRoster?.active
+    if (!active?.size) return
+    const live = new Set<string>()
+    try {
+      const running = (ctx as { getAsyncJobSnapshot?: () => { running?: unknown } } | null)?.getAsyncJobSnapshot?.()?.running
+      if (!Array.isArray(running)) return
+      for (const job of running) {
+        if (job?.type !== 'task') continue
+        // Older OMP omits agent IDs. A partial snapshot cannot prove a task ended.
+        if (typeof job.agentId !== 'string' || !job.agentId) return
+        live.add(job.agentId)
+      }
+      const registry = pi.pi?.AgentRegistry?.global?.()
+      if (typeof registry?.get !== 'function') return
+      for (const id of active.keys()) {
+        if (live.has(id)) continue
+        const child = registry.get(id)?.session
+        if (child?.isStreaming === true || child?.hasPendingAsyncWork?.() === true) live.add(id)
+      }
+    } catch {
+      return
+    }
+    for (const [childId, childLabel] of active) {
+      if (live.has(childId)) continue
+      active.delete(childId)
+      publish(owner, 'child_update', { child: { childId, childState: 'done', childLabel } })
+    }
+  }
+
+  function transitionSession(owner: ForegroundRecord, nextSessionId: string, keepOmpChildren = false): void {
+    if (!keepOmpChildren) {
+      parkPiChildren(owner)
+      owner.childRoster?.close()
+    }
     if (owner.turnInFlight) {
       owner.turnInFlight = false
       publish(owner, 'turn_end')
     }
-    if (nextManager !== undefined) {
-      owner.manager = nextManager
-    }
+    owner.sessionFile = ''
     owner.epoch += 1
     owner.sessionId = nextSessionId || `${PROVIDER}-${selfPid}-${owner.epoch}`
     owner.seq = 0
@@ -274,7 +436,7 @@ export default function gorcaAgentStatusExtension(pi: {
     eventName: string,
     event: Record<string, unknown> | null
   ): ForegroundRecord | null {
-    if (revoked) return null
+    if (revoked || suspended) return null
     if ((ctx as { agentKind?: unknown } | null)?.agentKind === 'sub') return null
     const prov = readSessionProvenance(ctx)
     if (prov?.parentSession) return null
@@ -284,17 +446,16 @@ export default function gorcaAgentStatusExtension(pi: {
       owner = {
         manager: prov?.manager ?? null,
         sessionId: prov?.sessionId || `${PROVIDER}-${selfPid}`,
+        sessionFile: prov?.sessionFile ?? '',
         epoch: 1,
         seq: 0,
         runGen: 0,
         turnInFlight: false,
-        lastReply: ''
+        lastReply: '',
+        chain: Promise.resolve()
       }
       owners.set(auth, owner)
-      return owner
-    }
-
-    if (IS_OMP) {
+    } else if (IS_OMP) {
       // OMP foreground SessionManager survives /new, /resume, and switches; task children own distinct instances.
       if (prov && owner.manager !== null && prov.manager !== owner.manager) {
         return null
@@ -302,34 +463,36 @@ export default function gorcaAgentStatusExtension(pi: {
       if (prov && owner.manager === null) {
         owner.manager = prov.manager
       }
-      if (prov?.sessionId && prov.sessionId !== owner.sessionId) {
-        if (owner.sessionId.startsWith(`${PROVIDER}-`)) {
-          owner.sessionId = prov.sessionId
-        } else {
+      const keepChildren = event?.reason === 'resume' || event?.reason === 'fork'
+      const resetsChildren = !keepChildren && (eventName === 'session_switch' || eventName === 'session_branch')
+      if (prov?.sessionId && (prov.sessionId !== owner.sessionId || resetsChildren)) {
+        transitionSession(owner, prov.sessionId, keepChildren)
+      }
+    } else {
+      // Pi replaces its lead SessionManager only on explicit /new, /resume, or /fork session_start.
+      const reason = typeof event?.reason === 'string' ? event.reason : ''
+      const isExplicitSwitch =
+        eventName === 'session_start' && (reason === 'new' || reason === 'resume' || reason === 'fork')
+      const replacement = prov && (prov.sessionId !== owner.sessionId || (isExplicitSwitch &&
+        (reason !== 'resume' || Boolean(owner.sessionFile && prov.sessionFile && owner.sessionFile !== prov.sessionFile))))
+      if (prov && owner.manager !== null && prov.manager !== owner.manager) {
+        if (!isExplicitSwitch && (!prov.sessionId || prov.sessionId !== owner.sessionId)) {
+          return null
+        }
+        if (replacement) transitionSession(owner, prov.sessionId)
+        owner.manager = prov.manager
+      } else if (prov?.sessionId && replacement) {
+        if (isExplicitSwitch) {
           transitionSession(owner, prov.sessionId)
+        } else if (owner.sessionId.startsWith(`${PROVIDER}-`)) {
+          transitionSession(owner, prov.sessionId)
+        } else {
+          return null
         }
       }
-      return owner
     }
-
-    // Pi replaces its lead SessionManager only on explicit /new, /resume, or /fork session_start.
-    const reason = typeof event?.reason === 'string' ? event.reason : ''
-    const isExplicitSwitch =
-      eventName === 'session_start' && (reason === 'new' || reason === 'resume' || reason === 'fork')
-    if (prov && owner.manager !== null && prov.manager !== owner.manager) {
-      if (!isExplicitSwitch && (!prov.sessionId || prov.sessionId !== owner.sessionId)) {
-        return null
-      }
-      transitionSession(owner, prov.sessionId, prov.manager)
-    } else if (prov?.sessionId && prov.sessionId !== owner.sessionId) {
-      if (isExplicitSwitch) {
-        transitionSession(owner, prov.sessionId)
-      } else if (owner.sessionId.startsWith(`${PROVIDER}-`)) {
-        owner.sessionId = prov.sessionId
-      } else {
-        return null
-      }
-    }
+    if (prov?.sessionFile) owner.sessionFile = prov.sessionFile
+    attachChildRoster(owner, prov, eventName, event?.reason === 'reload')
     return owner
   }
 
@@ -337,6 +500,7 @@ export default function gorcaAgentStatusExtension(pi: {
     const owner = resolveForeground(ctx, 'session_start', event)
     if (!owner || event?.reason === 'reload') return
     publish(owner, 'session_start')
+    republishChildren(owner, !IS_OMP && event?.reason === 'resume')
   })
 
   if (IS_OMP) {
@@ -344,11 +508,17 @@ export default function gorcaAgentStatusExtension(pi: {
       pi.on(switchEv, (event, ctx) => {
         const owner = resolveForeground(ctx, switchEv, event)
         if (!owner) return
+        const keepChildren = event?.reason === 'resume' || event?.reason === 'fork'
+        if (!keepChildren) owner.childRoster?.active.clear()
         if (owner.turnInFlight) {
           owner.turnInFlight = false
           publish(owner, 'turn_end')
         }
         publish(owner, 'session_start')
+        if (keepChildren) {
+          pruneFinishedOmpChildren(owner, ctx)
+          republishChildren(owner, false)
+        }
       })
     }
   }
@@ -431,6 +601,7 @@ export default function gorcaAgentStatusExtension(pi: {
     if (event?.willContinue === true) return
     const owner = resolveForeground(ctx, 'agent_end', event)
     if (!owner) return
+    if (IS_OMP) pruneFinishedOmpChildren(owner, ctx)
     owner.turnInFlight = false
     const lastAssistantMessage = owner.lastReply
     owner.lastReply = ''
@@ -440,7 +611,16 @@ export default function gorcaAgentStatusExtension(pi: {
   pi.on('session_shutdown', (event, ctx) => {
     const owner = resolveForeground(ctx, 'session_shutdown', event)
     if (!owner) return
+    // Reload and resume of the current file replace the registration, not the run.
+    if (!IS_OMP && (event?.reason === 'reload' ||
+      (event?.reason === 'resume' && owner.sessionFile && event.targetSessionFile === owner.sessionFile))) {
+      suspended = true
+      return
+    }
+    if (event?.reason !== 'quit') parkPiChildren(owner)
+    if (owner.childRoster === attachedRoster) attachedRoster?.close()
     owner.turnInFlight = false
     publish(owner, 'session_end')
+    if (!IS_OMP) suspended = true
   })
 }

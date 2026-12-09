@@ -41,40 +41,50 @@ type persistedHookConfig struct {
 }
 
 type persistedPaneHookBinding struct {
-	Version               int      `json:"version"`
-	Handle                string   `json:"handle"`
-	IncarnationID         string   `json:"incarnationId"`
-	PID                   uint32   `json:"pid"`
-	StartedAtMS           int64    `json:"startedAtMs"`
-	WorktreeID            string   `json:"worktreeId,omitempty"`
-	ProfileInstallationID string   `json:"profileInstallationId"`
-	AuthSHA256            string   `json:"authSha256"`
-	Generation            uint64   `json:"generation"`
-	HasReceivedEvents     bool     `json:"hasReceivedEvents"`
-	FenceComplete         bool     `json:"fenceComplete"`
-	ActiveSessionID       string   `json:"activeSessionId,omitempty"`
-	RetiredSessionIDs     []string `json:"retiredSessionIds,omitempty"`
-	SeenTurnIDs           []string `json:"seenTurnIds,omitempty"`
-	CurrentTurnID         string   `json:"currentTurnId,omitempty"`
-	LastPromptHookStartMS int64    `json:"lastPromptHookStartMs,omitempty"`
-	LastInputHookStartMS  int64    `json:"lastInputHookStartMs,omitempty"`
-	CurrentTurnEnded      bool     `json:"currentTurnEnded,omitempty"`
-	LastSeq               uint64   `json:"lastSeq,omitempty"`
-	CurrentRunGen         uint64   `json:"currentRunGen,omitempty"`
-	LastTurnRuntimeID     string   `json:"lastTurnRuntimeId,omitempty"`
-	AgentType             string   `json:"agentType,omitempty"`
-	State                 string   `json:"state,omitempty"`
-	ToolName              string   `json:"toolName,omitempty"`
-	Active                bool     `json:"active,omitempty"`
-	BlockedByApproval     bool     `json:"blockedByApproval,omitempty"`
-	StateStartedAtMS      int64    `json:"stateStartedAtMs,omitempty"`
-	UpdatedAtMS           int64    `json:"updatedAtMs,omitempty"`
-	AgentPID              int      `json:"agentPid,omitempty"`
-	AgentPIDStartMS       int64    `json:"agentPidStartMs,omitempty"`
-	FirstDerivedTitle     string   `json:"firstDerivedTitle,omitempty"`
+	Version                int             `json:"version"`
+	Handle                 string          `json:"handle"`
+	IncarnationID          string          `json:"incarnationId"`
+	PID                    uint32          `json:"pid"`
+	StartedAtMS            int64           `json:"startedAtMs"`
+	WorktreeID             string          `json:"worktreeId,omitempty"`
+	ProfileInstallationID  string          `json:"profileInstallationId"`
+	AuthSHA256             string          `json:"authSha256"`
+	Generation             uint64          `json:"generation"`
+	HasReceivedEvents      bool            `json:"hasReceivedEvents"`
+	FenceComplete          bool            `json:"fenceComplete"`
+	ActiveSessionID        string          `json:"activeSessionId,omitempty"`
+	RetiredSessionIDs      []string        `json:"retiredSessionIds,omitempty"`
+	SeenTurnIDs            []string        `json:"seenTurnIds,omitempty"`
+	CurrentTurnID          string          `json:"currentTurnId,omitempty"`
+	LastPromptHookStartMS  int64           `json:"lastPromptHookStartMs,omitempty"`
+	LastInputHookStartMS   int64           `json:"lastInputHookStartMs,omitempty"`
+	CurrentTurnEnded       bool            `json:"currentTurnEnded,omitempty"`
+	LastSeq                uint64          `json:"lastSeq,omitempty"`
+	CurrentRunGen          uint64          `json:"currentRunGen,omitempty"`
+	PiSessionEpoch         uint64          `json:"piSessionEpoch,omitempty"`
+	PiSessionPID           int             `json:"piSessionPid,omitempty"`
+	LastTurnRuntimeID      string          `json:"lastTurnRuntimeId,omitempty"`
+	AgentType              string          `json:"agentType,omitempty"`
+	State                  string          `json:"state,omitempty"`
+	ToolName               string          `json:"toolName,omitempty"`
+	Active                 bool            `json:"active,omitempty"`
+	BlockedByApproval      bool            `json:"blockedByApproval,omitempty"`
+	StateStartedAtMS       int64           `json:"stateStartedAtMs,omitempty"`
+	UpdatedAtMS            int64           `json:"updatedAtMs,omitempty"`
+	AgentPID               int             `json:"agentPid,omitempty"`
+	AgentPIDStartMS        int64           `json:"agentPidStartMs,omitempty"`
+	FirstDerivedTitle      string          `json:"firstDerivedTitle,omitempty"`
+	Children               []paneHookChild `json:"children,omitempty"`
+	ChildCompletionPending bool            `json:"childCompletionPending,omitempty"`
+	CodexTranscriptPath    string          `json:"codexTranscriptPath,omitempty"`
 	// AntigravitySubagentParent is the agy conversation that started a helper agent; the
 	// helper's hooks fire in this pane under their own conversation ID.
-	AntigravitySubagentParent string `json:"antigravitySubagentParent,omitempty"`
+	AntigravitySubagentParent string   `json:"antigravitySubagentParent,omitempty"`
+	AntigravityHelpers        []string `json:"antigravityHelpers,omitempty"`
+	AntigravityParkedHelpers  []string `json:"antigravityParkedHelpers,omitempty"`
+	AntigravitySwarmParked    bool     `json:"antigravitySwarmParked,omitempty"`
+	AntigravityHelperHoldMS   int64    `json:"antigravityHelperHoldMs,omitempty"`
+	AntigravityHelpersIdleMS  int64    `json:"antigravityHelpersIdleMs,omitempty"`
 	// AntigravityCommands holds agy run_command steps that started but have not reported
 	// PostToolUse; agy sends it only when a backgrounded command exits.
 	AntigravityCommands []string `json:"antigravityCommands,omitempty"`
@@ -92,8 +102,9 @@ type persistedPaneHookBinding struct {
 
 type paneHookBinding struct {
 	persistedPaneHookBinding
-	ingestMu sync.Mutex // Orders callbacks, persisted fences, and alerts for this incarnation.
-	authHash [32]byte
+	ingestMu        sync.Mutex // Orders callbacks, persisted fences, and alerts for this incarnation.
+	authHash        [32]byte
+	codexChildHooks map[string]int64
 }
 
 type liveSessionLookupFunc func(ctx context.Context) ([]ptyhost.Session, error)
@@ -744,6 +755,11 @@ func (m *agentHookManager) IngestEvent(ctx context.Context, presentedAuth string
 	snap := b.persistedPaneHookBinding
 	m.mu.Unlock()
 	m.persistBinding(snap)
+	m.publishHookTransition(snap, publish, alertState)
+	return http.StatusOK
+}
+
+func (m *agentHookManager) publishHookTransition(snap persistedPaneHookBinding, publish bool, alertState string) {
 	if m.server != nil && snap.WorktreeID != "" {
 		if publish {
 			go m.server.broadcastSessionTabsUpdated(snap.WorktreeID)
@@ -757,7 +773,6 @@ func (m *agentHookManager) IngestEvent(ctx context.Context, presentedAuth string
 			m.server.emitMobileAgentNotification(snap.WorktreeID, m.notificationPaneKey(snap), alertState, m.hookAlertRequest(snap, alertState))
 		}
 	}
-	return http.StatusOK
 }
 
 // noteTurnTool records the tool a hook names, as Orca's resolveToolState
@@ -825,21 +840,51 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	turnID := agenthooks.SanitizeOpaqueID(ev.TurnID, agenthooks.MaxOpaqueIDBytes)
 	targetRT := agenthooks.SanitizeOpaqueID(ev.TargetRuntimeID, agenthooks.MaxOpaqueIDBytes)
 	toolName := strings.TrimSpace(agenthooks.TruncateUTF8(ev.ToolName, agenthooks.MaxToolNameBytes))
-
-	// agy helper agents run inside the parent's pane under their own conversation ID and never
-	// carry user input; their hooks must not take over the parent's status.
-	if ev.Provider == agenthooks.ProviderAntigravity && b.AntigravitySubagentParent != "" &&
-		sessID != "" && sessID != b.AntigravitySubagentParent {
-		if !ev.HasUserInput {
+	// Pi-family session IDs can recur on /resume. Compare the visit epoch before
+	// admitting child updates, which don't consume the foreground turn sequence.
+	piFamily := ev.Provider == agenthooks.ProviderPi || ev.Provider == agenthooks.ProviderOmp
+	newPiVisit := false
+	if piFamily && b.AgentType == ev.Provider && b.PiSessionEpoch != 0 {
+		switch {
+		case ev.PiSessionEpoch == 0:
+			return false, false, ""
+		case ev.AgentPID != b.PiSessionPID:
+			if ev.Kind != agenthooks.KindSessionStart && ev.Kind != agenthooks.KindPromptStart {
+				return false, false, ""
+			}
+			if pid, _ := resolvePaneForegroundAgentPID(b.PID, ev.AgentPID); pid == 0 {
+				return false, false, ""
+			}
+			newPiVisit = true
+		case ev.PiSessionEpoch < b.PiSessionEpoch:
+			return false, false, ""
+		case ev.PiSessionEpoch > b.PiSessionEpoch:
+			newPiVisit = true
+		case sessID != b.ActiveSessionID:
 			return false, false, ""
 		}
-		b.AntigravitySubagentParent = ""
+		if newPiVisit && ev.Kind != agenthooks.KindSessionStart && ev.Kind != agenthooks.KindPromptStart && ev.Kind != agenthooks.KindWorking {
+			return false, false, ""
+		}
+	}
+	if ev.Kind == agenthooks.KindChildUpdate {
+		b.noteDirectCodexChild(ev, sessID)
+		return b.applyChildUpdate(ev, sessID)
+	}
+
+	if ev.Provider == agenthooks.ProviderAntigravity {
+		root := firstNonempty(b.AntigravitySubagentParent, b.ActiveSessionID)
+		if ev.AntigravityChild || slices.Contains(b.AntigravityHelpers, sessID) ||
+			(root != "" && sessID != "" && sessID != root && !ev.HasUserInput) {
+			b.trackAntigravityHelper(sessID, ev)
+			return true, false, ""
+		}
 	}
 
 	// Session retirement and foreground session replacement check.
-	sessionSwitched := false
+	sessionSwitched := newPiVisit
 	if sessID != "" {
-		if slices.Contains(b.RetiredSessionIDs, sessID) {
+		if slices.Contains(b.RetiredSessionIDs, sessID) && !(newPiVisit && ev.Kind == agenthooks.KindSessionStart) {
 			return false, false, ""
 		}
 		if b.ActiveSessionID != "" && b.ActiveSessionID != sessID {
@@ -902,9 +947,13 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	b.HasReceivedEvents = true
 
 	if sessionSwitched {
-		if b.ActiveSessionID != "" {
+		if b.ActiveSessionID != "" && b.ActiveSessionID != sessID {
 			b.RetiredSessionIDs = appendBoundedStrings(b.RetiredSessionIDs, b.ActiveSessionID, maxRetiredSessionsPerPane)
 		}
+		if newPiVisit {
+			b.RetiredSessionIDs = slices.DeleteFunc(slices.Clone(b.RetiredSessionIDs), func(id string) bool { return id == sessID })
+		}
+		b.PiSessionEpoch, b.PiSessionPID = 0, 0
 		b.ActiveSessionID = sessID
 		b.SeenTurnIDs = nil
 		b.CurrentTurnID = ""
@@ -918,6 +967,11 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.LastPromptHookStartMS = 0
 		b.LastInputHookStartMS = 0
 		b.AntigravitySubagentParent = ""
+		b.resetAntigravityHelpers()
+		b.Children = nil
+		b.ChildCompletionPending = false
+		b.CodexTranscriptPath = ""
+		b.codexChildHooks = nil
 		b.AntigravityCommands = nil
 		b.WorkingMode = ""
 		b.LastAssistantMessage = ""
@@ -925,6 +979,9 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.TurnToolInput = ""
 	} else if sessID != "" && b.ActiveSessionID == "" {
 		b.ActiveSessionID = sessID
+	}
+	if piFamily && ev.PiSessionEpoch > 0 {
+		b.PiSessionEpoch, b.PiSessionPID = ev.PiSessionEpoch, ev.AgentPID
 	}
 
 	newRun := ev.RunGen > b.CurrentRunGen
@@ -957,8 +1014,12 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 			b.FirstDerivedTitle = derived
 		}
 	}
+	if ev.Provider == agenthooks.ProviderCodex && ev.CodexTranscriptPath != "" && len(ev.CodexTranscriptPath) <= 4096 {
+		b.CodexTranscriptPath = ev.CodexTranscriptPath
+	}
 
 	if ev.Provider == agenthooks.ProviderAntigravity {
+		b.updateAntigravityParent(&ev, toolName, nowMS)
 		trackAntigravityBackgroundCommand(b, ev)
 	}
 
@@ -979,6 +1040,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 			// keep the derived title captured above without reopening the completed turn!
 			break
 		}
+		b.ChildCompletionPending = false
 		if b.State != "working" {
 			b.StateStartedAtMS = nowMS
 		}
@@ -1051,6 +1113,10 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		busyRun := wasWorking && (ev.Seq == 0 || b.CurrentRunGen > 0)
 		if !sessionSwitched && !b.CurrentTurnEnded && (identifiedTurn || busyRun) {
 			alertState = "done"
+			if b.hasOpenChildren() {
+				b.ChildCompletionPending = true
+				alertState = ""
+			}
 		}
 		if !b.Active && b.AgentType == "" {
 			b.AgentType = ev.Provider
@@ -1066,6 +1132,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.WorkingMode = ""
 		// Only a fully idle Stop is terminal, so helpers and commands are forgotten here.
 		b.AntigravityCommands = nil
+		b.resetAntigravityHelpers()
 		if msg := agenthooks.NormalizeAssistantMessage(ev.LastAssistantMessage); msg != "" {
 			b.LastAssistantMessage = msg
 		}
@@ -1079,9 +1146,14 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.AgentPIDStartMS = 0
 		b.WorkingMode = ""
 		b.AntigravityCommands = nil
+		b.resetAntigravityHelpers()
+		b.Children = nil
+		b.ChildCompletionPending = false
 	}
 
-	if ev.Provider == agenthooks.ProviderAntigravity && sessID != "" && agenthooks.IsAntigravitySubagentTool(toolName) {
+	if ev.Provider == agenthooks.ProviderAntigravity && sessID != "" &&
+		(ev.AntigravityEvent == "PreToolUse" || ev.AntigravityEvent == "PostToolUse") &&
+		agenthooks.IsAntigravitySubagentTool(toolName) {
 		b.AntigravitySubagentParent = sessID
 	}
 
@@ -1190,13 +1262,28 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 			return nil
 		}
 	}
+	state, toolName, startedAt := b.State, b.ToolName, b.StateStartedAtMS
+	if doneAt := b.antigravityProgramDoneAt(sess.AgentStatus, time.Now().UnixMilli()); doneAt > 0 {
+		state, toolName, startedAt = "done", "", doneAt
+	}
+	if state == "done" || state == "idle" {
+		for _, child := range b.Children {
+			if child.State == "waiting" || child.State == "working" {
+				state, startedAt = child.State, child.Since
+				if state == "waiting" {
+					break
+				}
+			}
+		}
+	}
 	return &detectedTerminalAgent{
 		AgentType:        b.AgentType,
-		State:            b.State,
+		State:            state,
 		Prompt:           "", // Never expose managed prompt or derived title in shared status.
-		ToolName:         b.ToolName,
-		StateStartedAtMS: b.StateStartedAtMS,
+		ToolName:         toolName,
+		StateStartedAtMS: startedAt,
 		WorkingMode:      b.WorkingMode,
+		Children:         b.Children,
 		// Orca publishes the finished turn's reply with its status; the prompt stays private.
 		LastAssistantMessage: b.LastAssistantMessage,
 	}

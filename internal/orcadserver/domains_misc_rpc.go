@@ -1298,6 +1298,24 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 							UpdatedAt:      updMS,
 						},
 					})
+					parent := tabID + ":" + leafID
+					for _, child := range det.Children {
+						id := "child:" + parent + ":" + child.ID
+						label := firstNonempty(child.Label, "Subagent")
+						extraRows = append(extraRows, agentRow{
+							wtID: rec.WorktreeID,
+							row: orcarpc.WorktreeAgentRow{
+								PaneKey: id, ParentPaneKey: parent, AgentType: det.AgentType,
+								DisplayName: label, State: child.State, StateStartedAt: child.Since,
+								UpdatedAt: max(updMS, child.Since),
+							},
+							proc: orcarpc.WorktreeProcess{
+								ID: id, ParentID: rec.Handle, WorktreeID: rec.WorktreeID,
+								Agent: det.AgentType, Name: label, Status: child.State,
+								StateStartedAt: child.Since, UpdatedAt: max(updMS, child.Since),
+							},
+						})
+					}
 				}
 			}
 		}

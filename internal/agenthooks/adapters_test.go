@@ -49,7 +49,7 @@ func writeFakeCLI(t *testing.T, dir, name, versionOutput string) string {
 }
 
 func TestCodexAndClaudeFixtureNormalization(t *testing.T) {
-	// Codex UserPromptSubmit, PreToolUse, PermissionRequest, Stop, Interrupt, and Subagent filtering.
+	// Codex UserPromptSubmit, PreToolUse, PermissionRequest, Stop, Interrupt, and subagent isolation.
 	codexPrompt := NormalizeCodexPayload([]byte(`{
 		"hook_event_name": "UserPromptSubmit",
 		"session_id": "01965a00-1111-7000-8000-000000000001",
@@ -68,8 +68,8 @@ func TestCodexAndClaudeFixtureNormalization(t *testing.T) {
 		"hook_event_name": "Stop",
 		"session_id": "01965a00-1111-7000-8000-000000000001",
 		"agent_id": "subagent_99"
-	}`), "rt_live", 4242); child != nil {
-		t.Fatalf("expected Codex subagent callback to be ignored, got %+v", child)
+	}`), "rt_live", 4242); child == nil || child.Kind != KindChildUpdate || child.ChildState != "done" {
+		t.Fatalf("expected Codex child-only completion, got %+v", child)
 	}
 
 	codexInterrupt := NormalizeCodexPayload([]byte(`{
@@ -81,7 +81,7 @@ func TestCodexAndClaudeFixtureNormalization(t *testing.T) {
 		t.Fatalf("expected Codex Interrupt -> turn_end, got %+v", codexInterrupt)
 	}
 
-	// Claude Code fixtures: UserPromptSubmit, AskUserQuestion PreToolUse, PermissionRequest, Stop, SessionEnd, Subagent filtering.
+	// Claude Code fixtures: UserPromptSubmit, AskUserQuestion PreToolUse, PermissionRequest, Stop, SessionEnd, and subagent isolation.
 	claudePrompt := NormalizeClaudePayload([]byte(`{
 		"hook_event_name": "UserPromptSubmit",
 		"session_id": "claude_sess_1",
@@ -109,8 +109,8 @@ func TestCodexAndClaudeFixtureNormalization(t *testing.T) {
 		"prompt_id": "p_001",
 		"agent_id": "agent_sub_1",
 		"tool_name": "Bash"
-	}`), "rt_live", 5151); claudeChild != nil {
-		t.Fatalf("expected Claude subagent tool event to be ignored, got %+v", claudeChild)
+	}`), "rt_live", 5151); claudeChild == nil || claudeChild.Kind != KindChildUpdate || claudeChild.ChildState != "working" {
+		t.Fatalf("expected Claude child-only tool activity, got %+v", claudeChild)
 	}
 
 	if claudeCompactAuto := NormalizeClaudePayload([]byte(`{

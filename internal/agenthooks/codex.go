@@ -28,6 +28,8 @@ var codexManagedEvents = []codexEventSpec{
 	{Name: "PreToolUse", Label: "pre_tool_use", Timeout: 5},
 	{Name: "PermissionRequest", Label: "permission_request", Timeout: 5},
 	{Name: "PostToolUse", Label: "post_tool_use", Timeout: 5},
+	{Name: "SubagentStart", Label: "subagent_start", Timeout: 5},
+	{Name: "SubagentStop", Label: "subagent_stop", Timeout: 5},
 	{Name: "Stop", Label: "stop", Timeout: 5},
 	{Name: "Interrupt", Label: "interrupt", Timeout: 3},
 }

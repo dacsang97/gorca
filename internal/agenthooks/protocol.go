@@ -60,6 +60,7 @@ const (
 // Normalized lifecycle event kinds.
 const (
 	KindSessionStart = "session_start"
+	KindChildUpdate  = "child_update"
 	KindPromptStart  = "prompt_start"
 	KindWorking      = "working"
 	KindWaiting      = "waiting"
@@ -89,7 +90,7 @@ func IsValidProvider(p string) bool {
 // IsValidEventKind reports whether k is a valid normalized hook event kind.
 func IsValidEventKind(k string) bool {
 	switch k {
-	case KindSessionStart, KindPromptStart, KindWorking, KindWaiting, KindBlocked, KindTurnEnd, KindSessionEnd:
+	case KindSessionStart, KindPromptStart, KindWorking, KindWaiting, KindBlocked, KindTurnEnd, KindSessionEnd, KindChildUpdate:
 		return true
 	}
 	return false
@@ -109,24 +110,34 @@ type DiscoveryRecord struct {
 
 // EventRequest is the bounded, versioned event sent to the loopback receiver.
 type EventRequest struct {
-	Version         int    `json:"version"`
-	Provider        string `json:"provider"`
-	Kind            string `json:"kind"`
-	TitleSource     string `json:"titleSource,omitempty"`
-	SessionID       string `json:"sessionId,omitempty"`
-	TurnID          string `json:"turnId,omitempty"`
-	Seq             uint64 `json:"seq,omitempty"`
-	RunGen          uint64 `json:"runGen,omitempty"`
-	TargetRuntimeID string `json:"targetRuntimeId,omitempty"`
-	HookStartedAtMS int64  `json:"hookStartedAtMs,omitempty"`
-	ToolName        string `json:"toolName,omitempty"`
-	AgentPID        int    `json:"agentPid,omitempty"`
+	Version              int    `json:"version"`
+	Provider             string `json:"provider"`
+	Kind                 string `json:"kind"`
+	TitleSource          string `json:"titleSource,omitempty"`
+	SessionID            string `json:"sessionId,omitempty"`
+	TurnID               string `json:"turnId,omitempty"`
+	Seq                  uint64 `json:"seq,omitempty"`
+	RunGen               uint64 `json:"runGen,omitempty"`
+	PiSessionEpoch       uint64 `json:"piSessionEpoch,omitempty"`
+	TargetRuntimeID      string `json:"targetRuntimeId,omitempty"`
+	HookStartedAtMS      int64  `json:"hookStartedAtMs,omitempty"`
+	ToolName             string `json:"toolName,omitempty"`
+	AgentPID             int    `json:"agentPid,omitempty"`
+	ChildID              string `json:"childId,omitempty"`
+	ChildState           string `json:"childState,omitempty"`
+	ChildLabel           string `json:"childLabel,omitempty"`
+	ChildParentSessionID string `json:"childParentSessionId,omitempty"`
+	CodexTranscriptPath  string `json:"codexTranscriptPath,omitempty"`
+	ChildTeammateName    string `json:"childTeammateName,omitempty"`
 	// HasUserInput marks an Antigravity event that carries the user's input, which is how a
 	// top-level conversation is told apart from a helper agent running inside the same pane.
 	HasUserInput bool `json:"hasUserInput,omitempty"`
 	// StopStillBusy marks an Antigravity Stop that agy reported with helpers or background
 	// commands still running, so the turn stays open.
-	StopStillBusy bool `json:"stopStillBusy,omitempty"`
+	StopStillBusy     bool   `json:"stopStillBusy,omitempty"`
+	AntigravityEvent  string `json:"antigravityEvent,omitempty"`
+	AntigravityChild  bool   `json:"antigravityChild,omitempty"`
+	AntigravityFailed bool   `json:"antigravityFailed,omitempty"`
 	// BackgroundCommandKey identifies an Antigravity run_command step
 	// (`conversationId:stepIdx`). PreToolUse opens it and PostToolUse closes it; agy sends
 	// that PostToolUse only when a backgrounded command exits.

@@ -26,6 +26,7 @@ type detectedTerminalAgent struct {
 	WorkingMode string
 	// LastAssistantMessage is the reply that ended the agent's last turn, when hooks reported it.
 	LastAssistantMessage string
+	Children             []paneHookChild
 }
 
 type procSnapshotEntry struct {
@@ -242,6 +243,10 @@ func isValidAgentStatusState(s string) bool {
 }
 
 func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, rec orcarpc.TerminalInfo) *detectedTerminalAgent {
+	return resolveLiveTerminalAgent(s, sess, rec, true)
+}
+
+func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarpc.TerminalInfo, probeScreen bool) *detectedTerminalAgent {
 	// 1. Authenticated managed hook binding for this exact live PTY incarnation (highest authority).
 	// Shared projections carry normalized status only (never managed prompt or derived title).
 	if s != nil && s.agentHooks != nil {
@@ -250,8 +255,8 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 		}
 	}
 
-	// 2. Best-effort OSC 9999 status fallback. Untrusted OSC may supply display state/tool
-	// fallback only — never hook identity, lifecycle events, or prompt-derived titles.
+	// 2. Best-effort OSC status (7501 or 9999). Untrusted terminal output can supply display
+	// state, but never hook identity, lifecycle events, or prompt-derived titles.
 	if strings.TrimSpace(sess.AgentStatus) != "" {
 		var osc struct {
 			State     string `json:"state"`
@@ -282,7 +287,7 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 		}
 	}
 
-	// 2. Live OS child process running inside the PTY shell
+	// 3. Live OS child process running inside the PTY shell.
 	// Fast path: when fgPgid equals the interactive root shell PID, the user is back at the shell prompt.
 	// Skip process-table scanning and clear any stale spinner title from a crashed/killed agent.
 	shellPID := derefUint32(sess.PID)
@@ -296,6 +301,7 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 			procAg = classifyAgentFromArgs(fg.comm, fg.args)
 		}
 	}
+	foregroundAntigravity := procAg == "antigravity"
 	if procAg == "" {
 		procAg = detectChildProcessAgent(shellPID)
 	}
@@ -311,13 +317,26 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 	}
 
 	if procAg != "" {
+		state := rowState()
+		// A retained PTY worker can predate OSC 7501, and a shell opened before hooks
+		// were enabled cannot send them. In that case agy's visible composer is the
+		// only activity signal. Don't read it for a background process or over OSC/hooks.
+		if probeScreen && state == "idle" && foregroundAntigravity && sess.IsAlive &&
+			s != nil && s.terminal != nil && s.terminal.host != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			screen, err := s.terminal.visibleSnapshot(ctx, sess.SessionID)
+			cancel()
+			if err == nil && antigravityComposerBusy(screen.VisibleProjection.Lines) {
+				state = "working"
+			}
+		}
 		return &detectedTerminalAgent{
 			AgentType: procAg,
-			State:     rowState(),
+			State:     state,
 		}
 	}
 
-	// 3. Explicit terminal window title (e.g. remote/detached PTY or hookless TUI title)
+	// 4. Explicit terminal window title (e.g. remote/detached PTY or hookless TUI title).
 	if titleAg != "" && titleStatus != "" {
 		return &detectedTerminalAgent{
 			AgentType: titleAg,
@@ -325,7 +344,7 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 		}
 	}
 
-	// 4. Launch intent (`launchAgent` / `command`): a title showing agent activity
+	// 5. Launch intent (`launchAgent` / `command`): a title showing agent activity
 	// belongs to the launched agent, and a shell that just started (< 5s old) is
 	// still forking it.
 	launchAg := normalizeAgentSlug(firstNonempty(rec.LaunchAgent, classifyAgentFromArgs(rec.Command, rec.Command)))
@@ -343,6 +362,40 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 	}
 
 	return nil
+}
+
+// Check only the live composer footer. agy's dialog hints and tool output can
+// also contain "esc to cancel", without the prompt between horizontal rules.
+func antigravityComposerBusy(lines []string) bool {
+	end := len(lines)
+	for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	if end < 4 {
+		return false
+	}
+	footer := strings.TrimRight(lines[end-1], " ")
+	const cancelHint = "esc to cancel"
+	if footer != cancelHint && !strings.HasPrefix(footer, cancelHint+" ") {
+		return false
+	}
+
+	isRule := func(line string) bool {
+		line = strings.TrimRight(line, " ")
+		return strings.HasPrefix(line, "────────") && strings.Trim(line, "─") == ""
+	}
+	bottom := end - 2
+	if !isRule(lines[bottom]) {
+		return false
+	}
+	// agy can render a multiline draft; only the first row has the caret.
+	for top := bottom - 2; top >= max(0, bottom-13); top-- {
+		if isRule(lines[top]) {
+			prompt := strings.TrimRight(lines[top+1], " ")
+			return prompt == ">" || strings.HasPrefix(prompt, "> ")
+		}
+	}
+	return false
 }
 
 func normalizeAgentSlug(raw string) string {
@@ -415,6 +468,7 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		lastSigByWT := make(map[string]string)
+		codexRosters := make(map[string]*codexPaneRoster)
 		for {
 			select {
 			case <-ctx.Done():
@@ -436,6 +490,7 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 			if err != nil {
 				continue
 			}
+			s.agentHooks.pollCodexRosters(sessions.Sessions, codexRosters)
 			sigByWT := make(map[string]strings.Builder)
 			seenWT := make(map[string]bool)
 			for _, sess := range sessions.Sessions {

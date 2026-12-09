@@ -103,3 +103,25 @@ func TestResolveLiveTerminalAgentTitleStates(t *testing.T) {
 		t.Fatalf("claude agents screen = %+v, want no agent row", det)
 	}
 }
+
+func TestAntigravityComposerBusy(t *testing.T) {
+	const rule = "────────────────────"
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		busy  bool
+	}{
+		{"live turn", []string{"⣾  Running command...", rule, "> ", rule, "esc to cancel   Gemini 3.8 Flash", "", "  "}, true},
+		{"multiline draft", []string{rule, "> Draft", "  continued", rule, "esc to cancel"}, true},
+		{"turn settled", []string{"⣾  Running command...", rule, ">", rule, "   Gemini 3.8 Flash"}, false},
+		{"dialog hint", []string{"Select a model", "esc to cancel"}, false},
+		{"task tray", []string{rule, "Background tasks", rule, "esc to cancel"}, false},
+		{"old footer in output", []string{rule, ">", rule, "esc to cancel", rule, ">", rule, "   Gemini 3.8 Flash"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := antigravityComposerBusy(tc.lines); got != tc.busy {
+				t.Fatalf("busy = %v, want %v", got, tc.busy)
+			}
+		})
+	}
+}

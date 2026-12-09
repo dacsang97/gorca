@@ -403,6 +403,9 @@ func NormalizeAntigravityPayload(eventName string, raw []byte, targetRuntimeID s
 	userInput := readStringField(m, "lastUserInput")
 	conversationID := SanitizeOpaqueID(readStringField(m, "conversationId", "conversation_id"), MaxOpaqueIDBytes)
 	transcriptPath := readStringField(m, "transcriptPath", "transcript_path")
+	parentID := readStringField(m, "parentConversationId", "parent_conversation_id")
+	rootID := readStringField(m, "rootConversationId", "root_conversation_id")
+	reason := strings.ToLower(readStringField(m, "terminationReason", "termination_reason"))
 
 	var kind string
 	stopStillBusy := false
@@ -431,15 +434,19 @@ func NormalizeAntigravityPayload(eventName string, raw []byte, targetRuntimeID s
 	}
 
 	ev := &EventRequest{
-		Version:         ProtocolVersion,
-		Provider:        ProviderAntigravity,
-		Kind:            kind,
-		SessionID:       conversationID,
-		TargetRuntimeID: SanitizeOpaqueID(targetRuntimeID, MaxOpaqueIDBytes),
-		ToolName:        toolName,
-		AgentPID:        agentPID,
-		HasUserInput:    userInput != "",
-		StopStillBusy:   stopStillBusy,
+		Version:          ProtocolVersion,
+		Provider:         ProviderAntigravity,
+		Kind:             kind,
+		SessionID:        conversationID,
+		TargetRuntimeID:  SanitizeOpaqueID(targetRuntimeID, MaxOpaqueIDBytes),
+		ToolName:         toolName,
+		AgentPID:         agentPID,
+		HasUserInput:     userInput != "",
+		StopStillBusy:    stopStillBusy,
+		AntigravityEvent: eventName,
+		AntigravityChild: parentID != "" && parentID != conversationID ||
+			rootID != "" && conversationID != "" && rootID != conversationID,
+		AntigravityFailed: reason == "error" || reason == "user_canceled" || readStringField(m, "error") != "",
 	}
 	if kind == KindPromptStart {
 		prompt := userInput
@@ -490,5 +497,9 @@ func antigravityBackgroundCommandKey(eventName, toolName, conversationID string,
 // IsAntigravitySubagentTool reports agy tools that start or message a helper agent, whose
 // hooks then fire inside the parent pane under their own conversation ID.
 func IsAntigravitySubagentTool(toolName string) bool {
-	return toolName == "invoke_subagent" || toolName == "send_message"
+	switch toolName {
+	case "invoke_subagent", "send_message", "manage_subagents", "swarm", "swarm_wait", "post_message", "read_board", "run_workflow":
+		return true
+	}
+	return false
 }

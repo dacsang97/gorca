@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,9 +16,9 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 )
 
-// A reconcile pass must pick up an agent no push announced, with the spinner
-// frame its title had at read time removed from its name.
-func TestAgentRefreshListsUnannouncedAgentWithoutSpinnerFrame(t *testing.T) {
+// A reconcile pass discovers an agent without a push. A completion push then
+// updates the same sidebar row without waiting for another pass or a focus change.
+func TestAgentRefreshListsUnannouncedAgentAndAppliesCompletionPush(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a local Unix RPC socket")
 	}
@@ -35,6 +36,7 @@ func TestAgentRefreshListsUnannouncedAgentWithoutSpinnerFrame(t *testing.T) {
 	if err := os.Chmod(socket, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var completed atomic.Bool
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -44,8 +46,12 @@ func TestAgentRefreshListsUnannouncedAgentWithoutSpinnerFrame(t *testing.T) {
 			go serveFixtureConn(conn, func(req orcarpc.Request) (orcarpc.Response, bool) {
 				result := json.RawMessage(`{"titles":{}}`)
 				if req.Method == "worktree.ps" {
+					hostState := "blocked"
+					if completed.Load() {
+						hostState = "done"
+					}
 					result = json.RawMessage(`{"worktrees":[{"worktreeId":"project::/fixture","path":"/fixture","agents":[
-						{"paneKey":"term_A","address":"term_A","agentType":"claude","state":"working","displayName":"◐ Fix the bug","taskTitle":"◐ Fix the bug","stateStartedAt":1700000000000}]}]}`)
+						{"paneKey":"term_A","address":"term_A","agentType":"claude","state":"` + hostState + `","displayName":"◐ Fix the bug","taskTitle":"◐ Fix the bug","stateStartedAt":1700000000000}]}]}`)
 				}
 				return orcarpc.Response{ID: req.ID, OK: true, Result: result}, true
 			})
@@ -57,25 +63,37 @@ func TestAgentRefreshListsUnannouncedAgentWithoutSpinnerFrame(t *testing.T) {
 	app.client = &orcarpc.Client{Local: orcarpc.NewLocalClient(socket, "fixture")}
 	app.requestAgentRefresh()
 
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
-	for {
-		snap := store.Drain()
-		if len(snap.Agents) == 1 {
-			ag := snap.Agents[0]
-			if ag.Name != "Fix the bug" || ag.TerminalHandle != "term_A" || ag.Urgency != state.UrgencyWorking {
-				t.Fatalf("agent = %q %q %v", ag.Name, ag.TerminalHandle, ag.Urgency)
+	waitForUrgency := func(want state.Urgency) *state.AgentItem {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			snap := store.Drain()
+			if len(snap.Agents) == 1 && snap.Agents[0].Urgency == want {
+				return snap.Agents[0]
 			}
-			if !ag.StateSince.Equal(time.UnixMilli(1700000000000)) {
-				t.Fatalf("StateSince = %v; want the host's status start", ag.StateSince)
+			select {
+			case <-ctx.Done():
+				t.Fatalf("sidebar did not apply urgency %v without changing focus", want)
+				return nil
+			case <-ticker.C:
 			}
-			return
 		}
-		select {
-		case <-ctx.Done():
-			t.Fatal("agent refresh never listed the host's agent")
-		case <-time.After(10 * time.Millisecond):
-		}
+	}
+	ag := waitForUrgency(state.UrgencyBlocked)
+	if ag.Name != "Fix the bug" || ag.TerminalHandle != "term_A" {
+		t.Fatalf("agent = %q %q", ag.Name, ag.TerminalHandle)
+	}
+	if !ag.StateSince.Equal(time.UnixMilli(1700000000000)) {
+		t.Fatalf("StateSince = %v; want the host's status start", ag.StateSince)
+	}
+
+	completed.Store(true)
+	app.HandleClientEvent(json.RawMessage(`{"type":"agentListChanged"}`))
+	if done := waitForUrgency(state.UrgencyDone); done.TerminalHandle != ag.TerminalHandle {
+		t.Fatalf("completion moved to a different terminal: %q", done.TerminalHandle)
 	}
 }
 
