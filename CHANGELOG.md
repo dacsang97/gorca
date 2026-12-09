@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.10.0](https://github.com/dacsang97/gorca/compare/v0.9.0...v0.10.0) (2026-12-09)
+
+
+### Features
+
+* open agent file links and view images/Markdown in editor tabs ([#73](https://github.com/dacsang97/gorca/issues/73)) ([e80c673](https://github.com/dacsang97/gorca/commit/e80c673602c3a9b09de4fb1ad240a8e49c4ea646))
+* **settings:** Developer Mode with a local MCP debug server ([#75](https://github.com/dacsang97/gorca/issues/75)) ([f9a6bfb](https://github.com/dacsang97/gorca/commit/f9a6bfb916f23dcf7eba18b76ace87dc04934958))
+
+
+### Bug Fixes
+
+* **agents:** detect Antigravity on the host ([#74](https://github.com/dacsang97/gorca/issues/74)) ([a0c1ada](https://github.com/dacsang97/gorca/commit/a0c1ada56ce55e25a179359ee1a0d4808a7dc237))
+
 ## [0.9.0](https://github.com/dacsang97/gorca/compare/v0.8.0...v0.9.0) (2026-12-09)
 
 
