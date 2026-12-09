@@ -131,3 +131,22 @@ func TestInstallRefreshesOrcaStub(t *testing.T) {
 		t.Fatalf("install = %+v, %v", st, err)
 	}
 }
+
+func TestDebugSkillInstallsSeparatelyAndServesGuide(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home}
+	st, err := env.InstallSkills(DebugSkills, nil)
+	if err != nil || !st.Installed || !st.Current {
+		t.Fatalf("install debug skill: %+v %v", st, err)
+	}
+	if env.GetStatus(nil).Installed {
+		t.Fatal("installing the debug skill must not install the Orchestrator skills")
+	}
+	if _, err := env.RemoveSkills(DebugSkills, nil); err != nil || env.SkillsStatus(DebugSkills, nil).Installed {
+		t.Fatalf("remove debug skill: %v", err)
+	}
+	g, err := Lookup("gorca-debug")
+	if err != nil || !strings.Contains(g.Markdown, "ORCA debug log") {
+		t.Fatalf("gorca-debug guide: %v", err)
+	}
+}

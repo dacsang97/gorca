@@ -3,43 +3,49 @@ package orcarpc
 import (
 	"context"
 	"strings"
+
+	"github.com/dacsang97/gorca/internal/orcaskills"
 )
 
-// DeveloperLogFile is one log the developer MCP server can read.
+// DeveloperLogFile is one log `orca debug` can read.
 type DeveloperLogFile struct {
 	Name       string `json:"name"`
+	About      string `json:"about,omitempty"`
 	Path       string `json:"path"`
 	Size       int64  `json:"size"`
 	ModifiedAt string `json:"modifiedAt,omitempty"`
 }
 
-// DeveloperStatus is Developer Mode and the local MCP debug server of one Orcad profile.
+// DeveloperStatus is Developer Mode and the debug skill of one Orcad profile.
 type DeveloperStatus struct {
 	DeveloperMode bool `json:"developerMode"`
 	// Build is "production" for a packaged profile and "development" for `ns dev`.
-	Build          string `json:"build"`
-	MCPEnabled     bool   `json:"mcpEnabled"`
-	MCPPort        int    `json:"mcpPort"`
-	MCPDefaultPort int    `json:"mcpDefaultPort"`
-	MCPTailnet     bool   `json:"mcpTailnet"`
-	MCPToken       string `json:"mcpToken,omitempty"`
-	MCPListening   bool   `json:"mcpListening"`
-	MCPLocalURL    string `json:"mcpLocalUrl,omitempty"`
-	MCPError       string `json:"mcpError,omitempty"`
-	// MCPTailnetURL is set while the MCP server also listens on the embedded Tailscale node.
-	MCPTailnetURL   string             `json:"mcpTailnetUrl,omitempty"`
-	MCPTailnetError string             `json:"mcpTailnetError,omitempty"`
-	Logs            []DeveloperLogFile `json:"logs,omitempty"`
+	Build string             `json:"build"`
+	Logs  []DeveloperLogFile `json:"logs,omitempty"`
+	// DebugSkill is where the gorca-debug agent skill is installed.
+	DebugSkill *orcaskills.Status `json:"debugSkill,omitempty"`
 }
 
 // DeveloperPatch changes Developer Mode settings. Nil fields stay unchanged.
 type DeveloperPatch struct {
 	DeveloperMode *bool `json:"developerMode,omitempty"`
-	MCPEnabled    *bool `json:"mcpEnabled,omitempty"`
-	// MCPPort 0 restores the build's default port.
-	MCPPort     *int  `json:"mcpPort,omitempty"`
-	MCPTailnet  *bool `json:"mcpTailnet,omitempty"`
-	RotateToken bool  `json:"rotateToken,omitempty"`
+	// DebugSkillInstalled installs or removes the gorca-debug agent skill.
+	DebugSkillInstalled *bool `json:"debugSkillInstalled,omitempty"`
+}
+
+// DebugRPCMethods are the read-only runtime calls `orca debug rpc` may make,
+// with what each returns. Orcad enforces this list; the CLI prints it as help.
+var DebugRPCMethods = map[string]string{
+	"status.get":           "Runtime status: version, host, terminal counts.",
+	"gorca.tailnet.status": "Embedded Tailscale node state (this computer only).",
+	"repo.list":            "Registered repositories.",
+	"worktree.list":        "Worktrees of the registered repositories.",
+	"folderWorkspace.list": "Folder workspaces.",
+	"session.tabs.listAll": "Open workspace tabs of every worktree.",
+	"session.tabs.list":    "Open tabs of one worktree; params {\"worktree\": \"<worktree id>\"}.",
+	"terminal.list":        "Terminals and their handles; params {\"worktree\": \"<worktree id>\"} optional.",
+	"terminal.read":        "Screen and scrollback of one terminal; params {\"terminal\": \"<handle>\", \"scrollbackRows\": 200}.",
+	"agent.list":           "Running and recent coding agents.",
 }
 
 func isDeveloperOwnerMethod(method string) bool { return strings.HasPrefix(method, "gorca.developer.") }

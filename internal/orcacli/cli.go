@@ -381,6 +381,9 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		fmt.Fprintln(stdout, PinnedCLIVersion)
 		return 0
 	}
+	if len(argv) > 0 && argv[0] == "debug" {
+		return runDebugCommand(ctx, argv[1:], stdout, stderr)
+	}
 	if len(argv) > 0 && argv[0] == "agent-teams-tmux" {
 		return runAgentTeamsTmuxShim(ctx, argv[1:], stdout, stderr)
 	}

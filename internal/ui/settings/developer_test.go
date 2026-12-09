@@ -1,20 +1,20 @@
 package settings
 
 import (
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/orcaskills"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
 
-func TestDeveloperSettingsTogglesModeAndCopiesAgentCommand(t *testing.T) {
+func TestDeveloperSettingsTogglesModeAndDebugSkill(t *testing.T) {
 	st := NewState()
 	st.ActiveTab = TabDeveloper
-	st.Developer = &orcarpc.DeveloperStatus{Build: "development", MCPPort: 6821, MCPDefaultPort: 6821}
+	st.Developer = &orcarpc.DeveloperStatus{Build: "development"}
 	var patches []orcarpc.DeveloperPatch
 	copied := map[string]string{}
 	tester := ui.NewTester(func(c *ui.Context) {
@@ -24,7 +24,7 @@ func TestDeveloperSettingsTogglesModeAndCopiesAgentCommand(t *testing.T) {
 		})
 	}, 860, 900)
 
-	if !tester.HasText("Expose settings for development and debugging.") || tester.HasText("Local MCP Server") {
+	if !tester.HasText("Expose settings for development and debugging.") || tester.HasText("Debug Skill") {
 		t.Fatalf("Developer Mode off should show only its switch: %v", tester.Texts())
 	}
 	if err := tester.Click("Toggle Developer Mode"); err != nil {
@@ -35,45 +35,41 @@ func TestDeveloperSettingsTogglesModeAndCopiesAgentCommand(t *testing.T) {
 	}
 
 	st.Developer = &orcarpc.DeveloperStatus{
-		DeveloperMode: true, Build: "development", MCPEnabled: true, MCPListening: true,
-		MCPPort: 6821, MCPDefaultPort: 6821, MCPToken: "gorca_mcp_abc",
-		MCPLocalURL: "http://127.0.0.1:6821/mcp", MCPTailnet: true,
-		MCPTailnetError: "Enable Embedded Tailscale under Runtime to serve over Tailscale.",
-		Logs:            []orcarpc.DeveloperLogFile{{Name: "orcad", Path: "/p/orcad-go.log", Size: 2048}},
+		DeveloperMode: true, Build: "development",
+		Logs:       []orcarpc.DeveloperLogFile{{Name: "orcad", Path: "/p/orcad-go.log", Size: 2048}},
+		DebugSkill: &orcaskills.Status{Skills: orcaskills.DebugSkills},
 	}
 	tester.Frame()
 	tester.Advance(time.Second)
 	tester.Frame()
-	saveSettingsSnapshot(t, "developer-mcp", tester)
-	for _, want := range []string{"Local MCP Server", "Running", "http://127.0.0.1:6821/mcp", "Port 6821", "Remote Debugging", "Not serving over Tailscale", "orcad · 2 KB"} {
+	saveSettingsSnapshot(t, "developer-debug-skill", tester)
+	for _, want := range []string{"Debug Skill", "gorca-debug skill", "Remote Debugging", "orcad · 2 KB"} {
 		if !tester.HasText(want) {
 			t.Fatalf("Developer page missing %q: %v", want, tester.Texts())
 		}
 	}
-	if err := tester.Click("Copy Claude Code command"); err != nil {
-		t.Fatal(err)
+	for _, gone := range []string{"Local MCP Server", "Access token", "MCP URL"} {
+		if tester.HasText(gone) {
+			t.Fatalf("Developer page still shows %q", gone)
+		}
 	}
-	cmd := copied["Claude Code command"]
-	if !strings.Contains(cmd, "claude mcp add --transport http gorca-dev http://127.0.0.1:6821/mcp") || !strings.Contains(cmd, "Bearer gorca_mcp_abc") {
-		t.Fatalf("Claude Code command = %q", cmd)
-	}
-	if err := tester.Click("Copy MCP JSON config"); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(copied["MCP JSON config"], `"gorca-dev"`) {
-		t.Fatalf("JSON config = %q", copied["MCP JSON config"])
-	}
-	if err := tester.Click("Serve MCP over Tailscale"); err != nil {
+	if err := tester.Click("Install debug skill"); err != nil {
 		t.Fatal(err)
 	}
 	last := patches[len(patches)-1]
-	if last.MCPTailnet == nil || *last.MCPTailnet {
-		t.Fatalf("tailnet switch patch = %+v", last)
+	if last.DebugSkillInstalled == nil || !*last.DebugSkillInstalled {
+		t.Fatalf("debug skill switch patch = %+v", last)
+	}
+	if err := tester.Click("Copy debug prompt"); err != nil {
+		t.Fatal(err)
+	}
+	if copied["debug prompt"] != DebugSkillPrompt {
+		t.Fatalf("copied prompt = %q", copied["debug prompt"])
 	}
 }
 
-func TestDeveloperSettingsSearchFindsMCP(t *testing.T) {
-	if !matchesPage(pages[TabDeveloper], []string{"mcp"}) || !matchesPage(pages[TabDeveloper], []string{"logs"}) {
-		t.Fatal("Developer page should match mcp and logs searches")
+func TestDeveloperSettingsSearchFindsDebugSkill(t *testing.T) {
+	if !matchesPage(pages[TabDeveloper], []string{"gorca-debug"}) || !matchesPage(pages[TabDeveloper], []string{"logs"}) {
+		t.Fatal("Developer page should match debug skill and logs searches")
 	}
 }

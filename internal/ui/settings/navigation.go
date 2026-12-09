@@ -24,7 +24,7 @@ var pages = [...]page{
 	TabKeybindings:  {"Shortcuts", "See the keys for common workspace and terminal actions.", "keyboard keybindings hotkeys command palette quick open find search split close save", icons.Keyboard},
 	TabRuntime:      {"Runtime", "Check the Orca connection and configure networking.", "server process diagnostics profile path tailscale tailnet network lan loopback bind listening hostname permissions accessibility screen recording tcc macos privacy", icons.Server},
 	TabProfiles:     {"Profiles", "Switch GOrca profiles or preview an import from Orca.", "account workspace credentials migration re-import", icons.Layers},
-	TabDeveloper:    {"Developer", "Debugging tools for GOrca and the coding agents that fix it.", "developer mode debug debugging mcp model context protocol logs log agent claude codex port token tailscale remote", icons.Hammer},
+	TabDeveloper:    {"Developer", "Debugging tools for GOrca and the coding agents that fix it.", "developer mode debug debugging gorca-debug skill orca debug logs log agent claude codex remote paired", icons.Hammer},
 	TabUpdates:      {"Updates", "Manage the GOrca desktop app and local runtime helpers.", "check for updates upgrade release version app software runtime helpers install download repair restart", icons.Refresh},
 	TabExperimental: {"Experimental", "Opt in to features that are still being tested.", "osc 7577 program resume terminal recovery restart pi", icons.Sparkles},
 }
@@ -188,8 +188,8 @@ func settingsNavItem(c *ui.Context, pg page, active bool, tab Tab, rt state.Runt
 		case tab == TabUpdates && helperUpdateAvailable(helpers):
 			button.Description("Runtime helper update available")
 			ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Background(p.Accent)
-		case tab == TabDeveloper && s.Developer != nil && s.Developer.MCPListening:
-			button.Description("MCP server running")
+		case tab == TabDeveloper && s.Developer != nil && s.Developer.DeveloperMode:
+			button.Description("Developer Mode on")
 			ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Background(p.Success)
 		case tab == TabRuntime && rt.Connected:
 			button.Description("Connected")

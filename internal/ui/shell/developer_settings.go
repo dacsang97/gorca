@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// configureDeveloper changes Developer Mode and the MCP debug server of this
+// configureDeveloper changes Developer Mode and the debug skill of this
 // computer's runtime, whichever machine's workspace is open.
 func (a *App) configureDeveloper(patch orcarpc.DeveloperPatch) {
 	if a.settings.DeveloperBusy {
@@ -37,9 +37,6 @@ func (a *App) configureDeveloper(patch orcarpc.DeveloperPatch) {
 				a.PostToast("Developer settings: " + err.Error())
 			case st != nil:
 				a.settings.Developer = st
-				if patch.RotateToken {
-					a.PostToast("New MCP access token created. Reconnect your agents with it.")
-				}
 			}
 			a.InvalidateViews()
 		})

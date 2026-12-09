@@ -89,11 +89,8 @@ type State struct {
 	EditingTailnetHostname bool
 	TailnetHostnameDraft   string
 
-	Developer        *orcarpc.DeveloperStatus
-	DeveloperBusy    bool
-	developerPort    string
-	editingDevPort   bool
-	confirmDevRotate bool
+	Developer     *orcarpc.DeveloperStatus
+	DeveloperBusy bool
 
 	Helpers           HelperStatus
 	CanRestartHelpers bool
