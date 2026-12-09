@@ -1131,6 +1131,35 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 	urgencyByHandle := agentUrgencyByHandle(snap.Agents)
 	unreadByHandle, unreadBySession := agentUnreadMaps(snap.Agents)
 	providerByHandle, providerBySession := agentProvidersByIdentity(snap.Agents)
+	var trailing func()
+	if multiPane || !a.Layout.RightPanelVisible {
+		trailing = func() {
+			if multiPane {
+				uikit.StyleActionIcon(c,
+					ui.ButtonBase(c.Key("switch-pane")).Drag(splittree.PaneDrag{SourcePaneID: leaf.PaneID}),
+					icons.SplitRight, p, uikit.ActionIconProps{
+						BoxSize:   theme.ControlSM,
+						GlyphSize: 14,
+						Title:     "Switch pane",
+						Tooltip:   "Switch pane · drag to swap",
+					},
+				).PopoverMenuButton(func(m *ui.Menu) {
+					for i, pane := range a.Layout.AllPanes() {
+						item := m.Item(fmt.Sprintf("Pane %d", i+1)).ID(pane.PaneID)
+						if pane.PaneID == a.Layout.FocusedPaneID {
+							item.Disabled(true)
+						}
+						if item.Chosen() {
+							a.focusWorkspacePane(pane.PaneID)
+						}
+					}
+				})
+			}
+			if !a.Layout.RightPanelVisible {
+				a.renderRightSidebarToggle(c, snap, p)
+			}
+		}
+	}
 	tabstrip.Render(c, leaf, &a.workspaceTabs, tabstrip.Callbacks{
 		Palette: p,
 		Zoomed:  zoomed,
@@ -1190,33 +1219,8 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			}
 			return ""
 		},
-		NewMenu: func(m *ui.Menu) { a.buildNewTabMenu(m, leaf, snap.ActiveWorktreeID, zoomed, multiPane) },
-		Trailing: func() {
-			if multiPane {
-				uikit.StyleActionIcon(c,
-					ui.ButtonBase(c.Key("switch-pane")).Drag(splittree.PaneDrag{SourcePaneID: leaf.PaneID}),
-					icons.SplitRight, p, uikit.ActionIconProps{
-						BoxSize:   theme.ControlSM,
-						GlyphSize: 14,
-						Title:     "Switch pane",
-						Tooltip:   "Switch pane · drag to swap",
-					},
-				).PopoverMenuButton(func(m *ui.Menu) {
-					for i, pane := range a.Layout.AllPanes() {
-						item := m.Item(fmt.Sprintf("Pane %d", i+1)).ID(pane.PaneID)
-						if pane.PaneID == a.Layout.FocusedPaneID {
-							item.Disabled(true)
-						}
-						if item.Chosen() {
-							a.focusWorkspacePane(pane.PaneID)
-						}
-					}
-				})
-			}
-			if !a.Layout.RightPanelVisible {
-				a.renderRightSidebarToggle(c, snap, p)
-			}
-		},
+		NewMenu:  func(m *ui.Menu) { a.buildNewTabMenu(m, leaf, snap.ActiveWorktreeID, zoomed, multiPane) },
+		Trailing: trailing,
 		OnSelect: func(paneID string, idx int) {
 			if idx < 0 || idx >= len(leaf.Tabs) {
 				return
