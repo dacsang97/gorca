@@ -61,6 +61,7 @@ type runtimeServer struct {
 	dynListener *paired.DynamicListener
 	sourceGuard *paired.SourceAdmissionGuard
 	tailnet     *tailnetService
+	developer   *developerMCPService
 
 	stagedReplies         *stagedReplyStore
 	streamTokens          *streamTokenManager
@@ -144,6 +145,8 @@ type RunOptions struct {
 	OrcaCLIBinary       string
 	OrcadBinary         string
 	HelperGeneration    string
+	// NSDev marks the shared `ns dev` profile; it picks the development MCP port.
+	NSDev bool
 }
 
 // Run starts a candidate in a dedicated Gorca profile. Once migrated,
@@ -417,6 +420,9 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	if !migPending && orcad.TailnetEnabled(root) {
 		s.tailnet.start()
 	}
+	s.developer = newDeveloperMCPService(ctx, s, root, opts.NSDev)
+	go s.developer.run()
+	defer s.developer.close()
 	httpServer := &http.Server{
 		Handler:           rootHandler,
 		ReadHeaderTimeout: 5 * time.Second,
@@ -728,6 +734,8 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out, rpcErr = s.dispatchOwnerOrchestrationSkill(req)
 	case "gorca.tailnet.status", "gorca.tailnet.setEnabled", "gorca.tailnet.signOut", "gorca.tailnet.configure":
 		out, rpcErr = s.dispatchOwnerTailnet(ctx, req)
+	case "gorca.developer.status", "gorca.developer.configure":
+		out, rpcErr = s.dispatchOwnerDeveloper(req)
 	case "gorca.sessionTabs.publishLayout":
 		out, rpcErr = s.catalog.dispatchTabsCtx(ctx, req)
 	case "gorca.browserHost.attach",

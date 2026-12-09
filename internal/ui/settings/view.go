@@ -28,6 +28,7 @@ const (
 	TabProfiles
 	TabUpdates
 	TabExperimental
+	TabDeveloper
 )
 
 type HelperStatus struct {
@@ -88,6 +89,12 @@ type State struct {
 	EditingTailnetHostname bool
 	TailnetHostnameDraft   string
 
+	Developer        *orcarpc.DeveloperStatus
+	DeveloperBusy    bool
+	developerPort    string
+	editingDevPort   bool
+	confirmDevRotate bool
+
 	Helpers           HelperStatus
 	CanRestartHelpers bool
 	RunHelperAction   func(action string)
@@ -141,6 +148,9 @@ type Callbacks struct {
 	OnRefreshMacPermissions     func()
 	OnCopyMacPermPath           func(path string)
 	OnRevealMacPermPath         func(path string)
+	OnConfigureDeveloper        func(orcarpc.DeveloperPatch)
+	// OnCopyText copies text and confirms with a toast naming what was copied.
+	OnCopyText func(what, text string)
 }
 
 func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {

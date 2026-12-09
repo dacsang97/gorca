@@ -50,10 +50,23 @@ func (a *App) watchTailnetSettings(ctx context.Context, window *mygo.Window) {
 				dropOwn() // Reconnect on the next tick.
 			}
 		}
+		var developer *orcarpc.DeveloperStatus
+		if local != nil {
+			callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			developer, _ = local.DeveloperStatus(callCtx)
+			cancel()
+		}
 		hostTS := orcad.DetectTailscaleIPv4()
 		hostLAN := orcad.DetectPrivateLANIPv4()
 		mygo.RunOnMain(func() {
-			if a.settingsWindow.Load() != window || a.settings.TailnetBusy {
+			if a.settingsWindow.Load() != window {
+				return
+			}
+			if !a.settings.DeveloperBusy && !developerStatusEqual(a.settings.Developer, developer) {
+				a.settings.Developer = developer
+				a.invalidateSettings()
+			}
+			if a.settings.TailnetBusy {
 				return
 			}
 			old := a.settings.Tailnet
