@@ -26,3 +26,17 @@ func TestOpenLocalFileOutsideWorkspaceOpensOnlyViewOnlyFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestIsOutsideWorkspacePath(t *testing.T) {
+	for p, want := range map[string]bool{
+		"/private/var/folders/x/T/shot.png": true,
+		`C:\Users\me\shot.png`:              true,
+		"C:/Users/me/shot.png":              true,
+		"internal/ui/shell/app_view.go":     false,
+		"docs/README.md":                    false,
+	} {
+		if got := isOutsideWorkspacePath(p); got != want {
+			t.Fatalf("isOutsideWorkspacePath(%q) = %v, want %v", p, got, want)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package orcarpc
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -288,13 +289,63 @@ func (c *Client) FilesSearch(ctx context.Context, worktreeID, query string, limi
 }
 
 type ResolvedTerminalPath struct {
-	Worktree     string `json:"worktree,omitempty"`
-	RelativePath string `json:"relativePath,omitempty"`
+	Worktree     string              `json:"worktree,omitempty"`
+	RelativePath string              `json:"relativePath,omitempty"`
+	AbsolutePath string              `json:"absolutePath,omitempty"`
+	Exists       bool                `json:"exists,omitempty"`
+	IsDirectory  bool                `json:"isDirectory,omitempty"`
+	Line         int                 `json:"line,omitempty"`
+	Col          int                 `json:"col,omitempty"`
+	OpenTarget   *TerminalOpenTarget `json:"openTarget,omitempty"`
+}
+
+// TerminalOpenTarget says how to read a resolved terminal path. A file outside
+// every workspace is "absolute-file" and is read through its read-only grant.
+type TerminalOpenTarget struct {
+	Kind         string `json:"kind,omitempty"` // "worktree-file" | "absolute-file"
 	AbsolutePath string `json:"absolutePath,omitempty"`
-	Exists       bool   `json:"exists,omitempty"`
-	IsDirectory  bool   `json:"isDirectory,omitempty"`
-	Line         int    `json:"line,omitempty"`
-	Col          int    `json:"col,omitempty"`
+	GrantID      string `json:"grantId,omitempty"`
+	ReadOnly     bool   `json:"readOnly,omitempty"`
+}
+
+// FilePreviewResult is a file read for display: base64 bytes for images and
+// PDFs (IsBinary with MimeType), text otherwise, or empty for other binaries.
+type FilePreviewResult struct {
+	Content    string `json:"content"`
+	IsBinary   bool   `json:"isBinary,omitempty"`
+	IsImage    bool   `json:"isImage,omitempty"`
+	MimeType   string `json:"mimeType,omitempty"`
+	ByteLength int64  `json:"byteLength,omitempty"`
+}
+
+// Bytes decodes a binary preview's base64 content.
+func (r FilePreviewResult) Bytes() ([]byte, error) {
+	return base64.StdEncoding.DecodeString(r.Content)
+}
+
+func (c *Client) FilesReadPreview(ctx context.Context, worktreeID, relPath string) (*FilePreviewResult, error) {
+	var res FilePreviewResult
+	if err := c.Call(ctx, "files.readPreview", map[string]any{
+		"worktree":     WorktreeSelector(worktreeID),
+		"relativePath": relPath,
+	}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// FilesReadTerminalArtifactPreview reads a file outside every workspace through
+// the read-only grant files.resolveTerminalPath minted for it.
+func (c *Client) FilesReadTerminalArtifactPreview(ctx context.Context, worktreeID, grantID, absPath string) (*FilePreviewResult, error) {
+	var res FilePreviewResult
+	if err := c.Call(ctx, "files.readTerminalArtifactPreview", map[string]any{
+		"worktree":     WorktreeSelector(worktreeID),
+		"grantId":      grantID,
+		"absolutePath": absPath,
+	}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
 }
 
 func (c *Client) FilesResolveTerminalPath(ctx context.Context, worktreeID, rawLink string) (*ResolvedTerminalPath, error) {

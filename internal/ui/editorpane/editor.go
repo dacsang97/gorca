@@ -8,6 +8,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 const MaxEditableBytes = 5 * 1024 * 1024 // 5 MiB safety guard
@@ -24,6 +25,17 @@ type DocState struct {
 	SizeBytes    int64
 	ConflictOpen bool
 	LoadError    string
+
+	// ReadOnly marks a file read through a terminal grant (outside every
+	// workspace): it shows and copies but has no Save.
+	ReadOnly bool
+	// Image is set for image files, which have no text buffer.
+	Image           ui.ImageSource
+	ImageW, ImageH  float32
+	ImageActualSize bool
+	// MarkdownPreview shows a Markdown file rendered instead of its source.
+	MarkdownPreview bool
+	MD              markdown.Options
 }
 
 func NewDocState(worktreeID, filePath, content, hash string, mtimeMs int64, isBinary bool, sizeBytes int64) *DocState {
@@ -34,6 +46,8 @@ func NewDocState(worktreeID, filePath, content, hash string, mtimeMs int64, isBi
 		ExpectedMtm:  mtimeMs,
 		IsBinary:     isBinary || sizeBytes > MaxEditableBytes,
 		SizeBytes:    sizeBytes,
+		// As in Orca, Markdown opens rendered; the toolbar switches to source.
+		MarkdownPreview: IsMarkdownPath(filePath),
 	}
 	if !doc.IsBinary {
 		buf := editor.NewBuffer(content)
@@ -48,8 +62,14 @@ func NewDocState(worktreeID, filePath, content, hash string, mtimeMs int64, isBi
 	return doc
 }
 
+// SetReadOnly makes the doc view-only (no editing, no Save).
+func (d *DocState) SetReadOnly() {
+	d.ReadOnly = true
+	d.State.ReadOnly = true
+}
+
 func (d *DocState) Dirty() bool {
-	if d == nil || d.State.Buffer == nil || d.IsBinary {
+	if d == nil || d.State.Buffer == nil || d.IsBinary || d.ReadOnly {
 		return false
 	}
 	return d.State.Buffer.Version() != d.SavedVersion
@@ -113,6 +133,11 @@ func Render(c *ui.Context, doc *DocState, cb Callbacks) {
 		return
 	}
 
+	if doc.Image != nil {
+		renderImage(c, doc, p)
+		return
+	}
+
 	if doc.IsBinary {
 		ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
 			uikit.EmptyState(
@@ -128,7 +153,7 @@ func Render(c *ui.Context, doc *DocState, cb Callbacks) {
 		return
 	}
 
-	if c.Shortcut(ui.Cmd, ui.KeyS) && cb.OnSave != nil {
+	if !doc.ReadOnly && c.Shortcut(ui.Cmd, ui.KeyS) && cb.OnSave != nil {
 		cb.OnSave(doc, false)
 	}
 
@@ -140,6 +165,13 @@ func Render(c *ui.Context, doc *DocState, cb Callbacks) {
 				SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 			if dirty {
 				uikit.Tag(c, "Modified", p, uikit.TagProps{Tone: uikit.ToneWarning})
+			}
+			if IsMarkdownPath(doc.FilePath) {
+				markdownModeToggle(c, doc, p)
+			}
+			if doc.ReadOnly {
+				uikit.Tag(c, "Read-only", p, uikit.TagProps{})
+				return
 			}
 			saveVariant := uikit.BtnGhost
 			if dirty {
@@ -176,6 +208,14 @@ func Render(c *ui.Context, doc *DocState, cb Callbacks) {
 			})
 		}
 
+		if doc.MarkdownPreview && IsMarkdownPath(doc.FilePath) {
+			ui.Scroll(c).Fill().Children(func() {
+				ui.Column(c).FillWidth().Padding(20, 28).Children(func() {
+					markdown.View(c, doc.State.Buffer.String(), &doc.MD).FillWidth()
+				})
+			})
+			return
+		}
 		editor.View(c, &doc.State).Fill()
 	})
 }
