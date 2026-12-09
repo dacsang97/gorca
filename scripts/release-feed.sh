@@ -4,6 +4,9 @@
 #   configure  points mygo.json at this repository's releases (tags vX.Y.Z), so
 #              the build signs manifests whose archives live on the release.
 #   verify     checks every built manifest against the release it is uploaded to.
+#   check-published
+#              checks manifests downloaded from a published release against
+#              the assets of that release, before a manual bridge.
 #   bridge     copies the published manifests to the legacy storage feed, so apps
 #              installed before the move to GitHub update onto it. Run it only
 #              after the GitHub release is public: the manifests link there.
@@ -71,6 +74,26 @@ case "${1:-}" in
       done < <(jq -r '.deltas[]? | [(.url | split("/") | last), .size] | @tsv' "$manifest")
     done
     ;;
+  check-published)
+    # The manifests downloaded from a published release, in artifacts/<target>/,
+    # must name files that release holds, at their sizes. release-assets.json is
+    # `gh release view --json assets` of that release.
+    : "${VERSION:?}"
+    base="https://github.com/$repo/releases/download/v$VERSION"
+    [[ -s release-assets.json ]] || fail 'Missing release-assets.json'
+    for target in "${targets[@]}"; do
+      manifest="artifacts/$target/update-$target.json"
+      [[ -s "$manifest" ]] || fail "Release v$VERSION has no update-$target.json"
+      jq -e --arg version "$VERSION" --arg base "$base" --slurpfile release release-assets.json '
+        def signature: type == "string" and test("^[A-Za-z0-9+/]{86}==$");
+        def hosted: . as $file | .url | startswith($base + "/")
+          and (split("/") | last) as $name
+          | any($release[0].assets[]; .name == $name and .size == $file.size);
+        .version == $version and (.signature | signature) and hosted
+          and ((.deltas // []) | all(.[]; (.signature | signature) and hosted))
+        ' "$manifest" > /dev/null || fail "update-$target.json does not match the published release v$VERSION"
+    done
+    ;;
   bridge)
     : "${VERSION:?}"
     if [[ -z "${DESKTOP_STORAGE_BUCKET:-}" || -z "${DESKTOP_STORAGE_ENDPOINT:-}" || -z "${AWS_ACCESS_KEY_ID:-}" || -z "${AWS_SECRET_ACCESS_KEY:-}" ]]; then
@@ -85,5 +108,5 @@ case "${1:-}" in
         --content-type application/json --cache-control no-store
     done
     ;;
-  *) fail 'Usage: bash scripts/release-feed.sh {configure|verify|bridge}' ;;
+  *) fail 'Usage: bash scripts/release-feed.sh {configure|verify|check-published|bridge}' ;;
 esac

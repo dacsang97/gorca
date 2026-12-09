@@ -75,6 +75,40 @@ rm "$mac/gorca-$VERSION-arm64.dmg"
 reject 'a release with no installer' 'Missing manifest, archive or installer'
 printf 'installer' > "$mac/gorca-$VERSION-arm64.dmg"
 
+# check-published matches downloaded manifests against the release's assets.
+assets() {
+  for file in artifacts/*/gorca-*; do
+    jq -n --arg name "${file##*/}" --argjson size "$(wc -c < "$file" | tr -d '[:space:]')" '{name:$name,size:$size}'
+  done | jq -s '{assets:.}' > release-assets.json
+}
+assets
+bash "$feed" check-published
+reject_published() {
+  if bash "$feed" check-published > rejection 2>&1; then
+    echo "check-published accepted $1" >&2
+    exit 1
+  fi
+  grep -Fq "$2" rejection
+  cp valid.json "$manifest"
+  assets
+}
+jq '.version = "2.9.0"' valid.json > "$manifest"
+reject_published 'a manifest of another version' 'does not match the published release'
+jq '.url = "https://pub.example.r2.dev/releases/gorca-2.10.0-darwin-arm64.tar.gz"' valid.json > "$manifest"
+reject_published 'an archive outside the release' 'does not match the published release'
+jq '.assets |= map(select(.name | endswith(".delta") | not))' release-assets.json > trimmed.json
+mv trimmed.json release-assets.json
+reject_published 'a delta the release does not hold' 'does not match the published release'
+jq '.assets |= map(if .name | endswith(".tar.gz") then .size += 1 else . end)' release-assets.json > changed.json
+mv changed.json release-assets.json
+reject_published 'an archive of another size' 'does not match the published release'
+rm artifacts/windows-amd64/update-windows-amd64.json
+reject_published 'a release without a platform manifest' 'has no update-windows-amd64.json'
+jq -n --arg version "$VERSION" --arg url "$base/gorca-$VERSION-windows-amd64.tar.gz" \
+  --arg signature "$signature" '{version:$version,url:$url,size:12,signature:$signature}' \
+  > artifacts/windows-amd64/update-windows-amd64.json
+bash "$feed" check-published
+
 # bridge copies only the manifests to the legacy feed, and skips without storage.
 bash "$feed" bridge | grep -Fq 'skipping the bridge'
 export DESKTOP_STORAGE_ENDPOINT=https://storage.example.test DESKTOP_STORAGE_BUCKET=fixture

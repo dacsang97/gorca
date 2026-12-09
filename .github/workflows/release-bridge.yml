@@ -1,0 +1,65 @@
+name: Release Bridge
+
+# Points the legacy storage feed, which apps installed before the move to
+# GitHub Releases still read, at a published GitHub release, so those apps
+# update onto a build that reads GitHub. The release workflow does this after
+# publishing; run this to retry it, or to point the feed at another release.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published desktop release tag (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gorca-desktop-release
+  cancel-in-progress: false
+
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: desktop-release
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Download the manifests of the published release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "Not a release tag: $TAG" >&2; exit 1; }
+          gh release view "$TAG" --json isDraft,isPrerelease,assets > release.json
+          [[ $(jq -r '.isDraft or .isPrerelease' release.json) == false ]] || { echo "$TAG is a draft or prerelease" >&2; exit 1; }
+          jq '{assets: [.assets[] | {name, size}]}' release.json > release-assets.json
+          for target in darwin-arm64 windows-amd64; do
+            gh release download "$TAG" --pattern "update-$target.json" --dir "artifacts/$target"
+          done
+          printf 'version=%s\n' "${TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: Check the manifests against the release
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: bash scripts/release-feed.sh check-published
+      - name: Point the legacy storage feed at this release
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          DESKTOP_STORAGE_ENDPOINT: ${{ secrets.DESKTOP_STORAGE_ENDPOINT }}
+          DESKTOP_STORAGE_BUCKET: ${{ vars.DESKTOP_STORAGE_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.DESKTOP_STORAGE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.DESKTOP_STORAGE_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        run: |
+          set -euo pipefail
+          : "${DESKTOP_STORAGE_ENDPOINT:?}" "${DESKTOP_STORAGE_BUCKET:?}" "${AWS_ACCESS_KEY_ID:?}" "${AWS_SECRET_ACCESS_KEY:?}"
+          bash scripts/release-feed.sh bridge
