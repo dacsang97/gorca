@@ -202,7 +202,14 @@ func TestPairedCatalogClientEvents(t *testing.T) {
 	if _, rpcErr := server.dispatchLocal(ctx, localrpc.Request{Method: "worktree.create", Params: mustJSON(createParams)}); rpcErr == nil {
 		t.Fatal("duplicate worktree creation unexpectedly succeeded")
 	}
-	local("worktree.rm", map[string]string{"worktree": "id:" + created.ID})
+	// worktree.set renames as Orca's sidebar does and answers with the worktree.
+	// Named selectors resolve to the exact id, so metadata and sidebar events land on the right space.
+	set := local("worktree.set", map[string]string{"worktree": "name:" + created.DisplayName, "displayName": "Renamed space"}).(map[string]any)
+	next("worktreesChanged", repo.ID)
+	if wt, ok := set["worktree"].(orcarpc.WorktreeInfo); !ok || wt.DisplayName != "Renamed space" {
+		t.Fatalf("worktree.set answer = %#v", set)
+	}
+	local("worktree.rm", map[string]string{"worktree": "path:" + created.Path})
 	next("worktreesChanged", repo.ID)
 	assertWorkspaceListed(repo.ID, created.ID, false)
 
@@ -228,6 +235,33 @@ func TestPairedCatalogClientEvents(t *testing.T) {
 	folderID := folder["id"].(string)
 	local("folderWorkspace.update", map[string]string{"id": folderID, "name": "Updated folder"})
 	next("reposChanged", "")
+	// Orca's shape, as Orca's sidebar rename and CLI send it.
+	orcaUpdate := func(params map[string]any) (map[string]any, *orcarpc.RPCError) {
+		t.Helper()
+		out, rpcErr := server.dispatchLocal(ctx, localrpc.Request{Method: "folderWorkspace.update", Params: mustJSON(params)})
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		return out.(map[string]any), nil
+	}
+	renamed, rpcErr := orcaUpdate(map[string]any{
+		"folderWorkspaceId": folderID, "requireUniqueId": true,
+		"updates": map[string]any{"name": "Renamed folder", "pendingFirstAgentMessageRename": false, "firstAgentMessageRenameError": nil},
+	})
+	if rpcErr != nil {
+		t.Fatalf("Orca-shaped folderWorkspace.update: %v", rpcErr)
+	}
+	next("reposChanged", "")
+	row, _ := renamed["folderWorkspace"].(map[string]json.RawMessage)
+	if string(row["name"]) != `"Renamed folder"` || string(row["pendingFirstAgentMessageRename"]) != "false" || string(row["firstAgentMessageRenameError"]) != "null" {
+		t.Fatalf("renamed folder workspace = %v", renamed)
+	}
+	if missing, rpcErr := orcaUpdate(map[string]any{"folderWorkspaceId": "missing", "updates": map[string]any{"name": "x"}}); rpcErr != nil || missing["folderWorkspace"] != nil {
+		t.Fatalf("unknown folder workspace: %v, %v", missing, rpcErr)
+	}
+	if _, rpcErr := orcaUpdate(map[string]any{"folderWorkspaceId": folderID, "updates": map[string]any{"folderPath": "/elsewhere"}}); rpcErr == nil {
+		t.Fatal("an unsupported folder workspace update was accepted")
+	}
 	local("worktree.rm", map[string]string{"worktree": "id:folder:" + folderID})
 	next("reposChanged", "")
 	local("folderWorkspace.delete", map[string]string{"id": folderID}) // Already removed; no event.

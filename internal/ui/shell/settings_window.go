@@ -12,6 +12,7 @@ import (
 	"github.com/dacsang97/gorca/internal/macosperm"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/orcaskills"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -181,6 +182,10 @@ func (a *App) settingsView(c *ui.Context) {
 		OnSwitchProfile: a.switchActiveProfileAsync,
 		OnToggleHooks:   func(enabled bool) { go a.toggleAgentHooksAsync(enabled) },
 		OnRefreshHooks:  func() { go a.refreshAgentHooksStatus() },
+		OnSetOrchestrationSkill: func(installed bool) {
+			go a.setOrchestrationSkillAsync(installed)
+		},
+		OnRefreshOrchestrationSkill: func() { go a.refreshOrchestrationSkillStatus() },
 		OnImportProfile: func() {
 			a.mu.Lock()
 			a.Migration.Open = true
@@ -308,6 +313,54 @@ func (a *App) refreshSettingsHosts() {
 		a.invalidateSettings()
 	})
 	a.refreshAgentHooksStatus()
+	a.refreshOrchestrationSkillStatus()
+}
+
+// refreshOrchestrationSkillStatus reads this computer's skill folders: the
+// Orchestrator skill is for agents running here, whichever machine is open.
+func (a *App) refreshOrchestrationSkillStatus() {
+	var st *orcaskills.Status
+	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+	defer cancel()
+	err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+		var err error
+		st, err = cl.OrchestrationSkillGetStatus(ctx)
+		return err
+	})
+	mygo.RunOnMain(func() {
+		if err == nil && st != nil {
+			a.settings.OrchestrationSkill = st
+		}
+		a.invalidateSettings()
+	})
+}
+
+func (a *App) setOrchestrationSkillAsync(installed bool) {
+	mygo.RunOnMain(func() {
+		a.settings.OrchestrationSkillBusy = true
+		a.invalidateSettings()
+	})
+	var st *orcaskills.Status
+	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+	err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+		var err error
+		st, err = cl.OrchestrationSkillSetInstalled(ctx, installed)
+		return err
+	})
+	cancel()
+	mygo.RunOnMain(func() {
+		a.settings.OrchestrationSkillBusy = false
+		switch {
+		case err != nil:
+			a.PostToast("Orchestrator: " + err.Error())
+		case st != nil:
+			a.settings.OrchestrationSkill = st
+			if installed && st.Installed {
+				a.PostToast("Orchestration skill installed. Start a new agent session to load it.")
+			}
+		}
+		a.invalidateSettings()
+	})
 }
 
 func (a *App) refreshAgentHooksStatus() {

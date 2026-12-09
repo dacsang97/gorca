@@ -9,6 +9,7 @@ import (
 	"github.com/dacsang97/gorca/internal/macosperm"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/orcaskills"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -20,7 +21,7 @@ type Tab int
 
 const (
 	TabAppearance Tab = iota
-	TabAgentHooks
+	TabIntegrations
 	TabHosts
 	TabKeybindings
 	TabRuntime
@@ -79,6 +80,8 @@ type State struct {
 	AgentHooks             *agenthooks.SetupStatus
 	AgentHooksBusy         bool
 	ProgramResumeError     string
+	OrchestrationSkill     *orcaskills.Status
+	OrchestrationSkillBusy bool
 	Tailnet                *orcarpc.TailnetStatus
 	TailnetBusy            bool
 	ConfirmTailnetSignOut  bool
@@ -105,36 +108,39 @@ func NewState() *State {
 }
 
 type Callbacks struct {
-	OnChangeTheme             func(mode theme.Mode)
-	OnChangeFontSize          func(size int)
-	OnAddSSH                  func(target orcarpc.SSHTarget)
-	OnRemoveSSH               func(id string)
-	OnRetryMachine            func(id string)
-	MachineProbeStatus        func(id string) string
-	OnInboundAccess           func(revokeID string)
-	OnAddRemoteLink           func(link string)
-	OnRemoveRemote            func(id string)
-	SharedRemoteCatalog       bool
-	OnCopyRemoteLink          func(address, reach string, rotate bool)
-	OnOpenMobilePairing       func()
-	OnChangeBindMode          func(mode orcad.BindMode)
-	OnDismissSafeStg          func()
-	Profiles                  []orcarpc.ProfileSummaryItem
-	ActiveProfileID           string
-	OnSwitchProfile           func(id string)
-	OnImportProfile           func()
-	OnToggleHooks             func(enabled bool)
-	OnRefreshHooks            func()
-	OnSetTailnet              func(enabled bool)
-	OnTailnetLogin            func(url string)
-	OnTailnetSignOut          func()
-	OnConfigureTailnet        func(orcarpc.TailnetSettingsPatch)
-	OnHelperAction            func(action string)
-	OnCheckAppUpdates         func()
-	OnOpenMacPermissionsGuide func()
-	OnRefreshMacPermissions   func()
-	OnCopyMacPermPath         func(path string)
-	OnRevealMacPermPath       func(path string)
+	OnChangeTheme       func(mode theme.Mode)
+	OnChangeFontSize    func(size int)
+	OnAddSSH            func(target orcarpc.SSHTarget)
+	OnRemoveSSH         func(id string)
+	OnRetryMachine      func(id string)
+	MachineProbeStatus  func(id string) string
+	OnInboundAccess     func(revokeID string)
+	OnAddRemoteLink     func(link string)
+	OnRemoveRemote      func(id string)
+	SharedRemoteCatalog bool
+	OnCopyRemoteLink    func(address, reach string, rotate bool)
+	OnOpenMobilePairing func()
+	OnChangeBindMode    func(mode orcad.BindMode)
+	OnDismissSafeStg    func()
+	Profiles            []orcarpc.ProfileSummaryItem
+	ActiveProfileID     string
+	OnSwitchProfile     func(id string)
+	OnImportProfile     func()
+	OnToggleHooks       func(enabled bool)
+	OnRefreshHooks      func()
+	// OnSetOrchestrationSkill installs (true) or removes the Orchestrator skills.
+	OnSetOrchestrationSkill     func(installed bool)
+	OnRefreshOrchestrationSkill func()
+	OnSetTailnet                func(enabled bool)
+	OnTailnetLogin              func(url string)
+	OnTailnetSignOut            func()
+	OnConfigureTailnet          func(orcarpc.TailnetSettingsPatch)
+	OnHelperAction              func(action string)
+	OnCheckAppUpdates           func()
+	OnOpenMacPermissionsGuide   func()
+	OnRefreshMacPermissions     func()
+	OnCopyMacPermPath           func(path string)
+	OnRevealMacPermPath         func(path string)
 }
 
 func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {
@@ -829,7 +835,7 @@ func agentHooksPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Pal
 	enabled := st != nil && st.Enabled
 	busy := s.AgentHooksBusy || !rt.Connected
 
-	uikit.SectionGroup(c, "Integration", "", p, func() {
+	uikit.SectionGroup(c, "Agent hooks", "", p, func() {
 		summary := "Installs GOrca hooks without replacing your existing hooks."
 		if enabled && st != nil && !st.ReceiverActive {
 			summary = "Local hook receiver is offline; terminal sessions continue normally with native fallback."

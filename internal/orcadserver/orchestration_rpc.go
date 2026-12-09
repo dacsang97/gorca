@@ -32,9 +32,11 @@ type orchTask struct {
 	RunID       string   `json:"runId,omitempty"`
 	Title       string   `json:"title"`
 	Description string   `json:"description,omitempty"`
-	Status      string   `json:"status"` // "pending" | "in_progress" | "completed" | "blocked"
+	Status      string   `json:"status"` // "pending" | "in_progress" | "completed" | "failed" | "blocked"
 	BlockedBy   []string `json:"blockedBy,omitempty"`
 	AssigneeID  string   `json:"assigneeId,omitempty"`
+	Result      string   `json:"result,omitempty"`
+	Notes       []string `json:"notes,omitempty"`
 	CreatedAt   int64    `json:"createdAt"`
 	UpdatedAt   int64    `json:"updatedAt"`
 }
@@ -48,12 +50,22 @@ type orchWorker struct {
 	WorktreeID     string `json:"worktreeId,omitempty"`
 	Agent          string `json:"agent,omitempty"`
 	Prompt         string `json:"prompt,omitempty"`
-	Status         string `json:"status"` // "running" | "stopped" | "completed" | "abandoned"
+	Status         string `json:"status"` // "running" | "done" | "closed" | "exited" | "stopped" | "abandoned"
+	Outcome        string `json:"outcome,omitempty"`
 	TerminalHandle string `json:"terminalHandle,omitempty"`
-	SessionID      string `json:"sessionId,omitempty"`
-	Retained       bool   `json:"retained,omitempty"`
-	CreatedAt      int64  `json:"createdAt"`
-	UpdatedAt      int64  `json:"updatedAt"`
+	TabID          string `json:"tabId,omitempty"`
+	// CoordinatorTerminal is the terminal that started the worker; its mail wakes there.
+	CoordinatorTerminal string `json:"coordinatorTerminal,omitempty"`
+	KeepOpen            bool   `json:"keepOpen,omitempty"`
+	CreatedWorktree     bool   `json:"createdWorktree,omitempty"`
+	// SeenAgent: its agent was seen running, so a bare shell later means it exited.
+	SeenAgent bool `json:"seenAgent,omitempty"`
+	// Blocked: the coordinator was told the agent waits on a prompt.
+	Blocked   bool   `json:"blocked,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	Retained  bool   `json:"retained,omitempty"`
+	CreatedAt int64  `json:"createdAt"`
+	UpdatedAt int64  `json:"updatedAt"`
 }
 
 type orchApproval struct {
@@ -70,15 +82,26 @@ type orchApproval struct {
 }
 
 type orchMessage struct {
-	ID        string `json:"id"`
-	RunID     string `json:"runId,omitempty"`
-	From      string `json:"from,omitempty"`
-	To        string `json:"to"`
-	Subject   string `json:"subject,omitempty"`
-	Body      string `json:"body"`
-	ReplyTo   string `json:"replyTo,omitempty"`
-	Read      bool   `json:"read,omitempty"`
-	CreatedAt int64  `json:"createdAt"`
+	ID            string `json:"id"`
+	RunID         string `json:"runId,omitempty"`
+	From          string `json:"from,omitempty"`
+	To            string `json:"to"`
+	Type          string `json:"type,omitempty"`
+	Subject       string `json:"subject,omitempty"`
+	Body          string `json:"body"`
+	ReplyTo       string `json:"replyTo,omitempty"`
+	TaskID        string `json:"taskId,omitempty"`
+	DispatchID    string `json:"dispatchId,omitempty"`
+	Outcome       string `json:"outcome,omitempty"`
+	ReportPath    string `json:"reportPath,omitempty"`
+	FilesModified any    `json:"filesModified,omitempty"`
+	// StopReason says why an escalation's worker stopped without worker_done.
+	StopReason string `json:"stopReason,omitempty"`
+	Read       bool   `json:"read,omitempty"`
+	// Woken: the recipient's terminal was told about it; Interrupt: tell it mid-turn.
+	Woken     bool  `json:"woken,omitempty"`
+	Interrupt bool  `json:"interrupt,omitempty"`
+	CreatedAt int64 `json:"createdAt"`
 }
 
 type orchGate struct {
@@ -114,6 +137,11 @@ type orchestrationHub struct {
 	mu          sync.Mutex
 	state       persistedOrchState
 	subs        map[*paired.Connection][]*orchSubscriber
+	// deliverMu serialises typed deliveries; kick asks the delivery loop for a pass.
+	deliverMu sync.Mutex
+	kick      chan struct{}
+	// agentMisses counts passes a running worker's agent went unseen (guarded by mu).
+	agentMisses map[string]int
 }
 
 func newOrchestrationHub(root string) *orchestrationHub {
@@ -121,6 +149,7 @@ func newOrchestrationHub(root string) *orchestrationHub {
 		root: root,
 		path: filepath.Join(root, "orchestration-state.json"),
 		subs: make(map[*paired.Connection][]*orchSubscriber),
+		kick: make(chan struct{}, 1),
 	}
 	if raw, err := os.ReadFile(h.path); err == nil {
 		_ = json.Unmarshal(raw, &h.state)
@@ -358,16 +387,16 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 
 	case "orchestration.runCreate":
 		var p struct {
-			Title string `json:"title"`
-			Name  string `json:"name"`
-			Party string `json:"party"`
+			Title     string `json:"title"`
+			Name      string `json:"name"`
+			Objective string `json:"objective"`
+			Party     string `json:"party"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		id, _ := orcad.NewUUIDv4()
-		runID := "run_" + id[:12]
+		runID := newOrchID("run")
 		rec := &orchRun{
 			ID:        runID,
-			Title:     firstNonempty(p.Title, p.Name, "Orchestration Run"),
+			Title:     firstNonempty(p.Title, p.Name, taskTitleFromSpec(p.Objective), "Orchestration Run"),
 			Party:     firstNonempty(p.Party, "default"),
 			Status:    "active",
 			CreatedAt: now,
@@ -461,14 +490,21 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 			Run         string   `json:"run"`
 			RunID       string   `json:"runId"`
 			Title       string   `json:"title"`
+			TaskTitle   string   `json:"taskTitle"`
+			DisplayName string   `json:"displayName"`
+			Spec        string   `json:"spec"`
 			Description string   `json:"description"`
 			BlockedBy   []string `json:"blockedBy"`
 		}
-		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.Title) == "" {
-			return nil, rpcError("invalid_argument", "title is required"), true
+		if json.Unmarshal(req.Params, &p) != nil {
+			return nil, rpcError("invalid_argument", "Invalid task-create parameters"), true
 		}
-		id, _ := orcad.NewUUIDv4()
-		tid := "task_" + id[:12]
+		p.Description = firstNonempty(p.Description, p.Spec)
+		p.Title = firstNonempty(strings.TrimSpace(p.Title), strings.TrimSpace(p.TaskTitle), strings.TrimSpace(p.DisplayName), taskTitleFromSpec(p.Description))
+		if p.Title == "" {
+			return nil, rpcError("invalid_argument", "--spec or --task-title is required"), true
+		}
+		tid := newOrchID("task")
 		h.mu.Lock()
 		runID := firstNonempty(p.Run, p.RunID, h.state.CurrentRunID)
 		task := &orchTask{
@@ -509,22 +545,39 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 
 	case "orchestration.taskUpdate":
 		var p struct {
-			Task        string `json:"task"`
-			TaskID      string `json:"taskId"`
-			Status      string `json:"status"`
-			Title       string `json:"title"`
-			Description string `json:"description"`
+			Task           string `json:"task"`
+			TaskID         string `json:"taskId"`
+			ID             string `json:"id"`
+			Status         string `json:"status"`
+			Title          string `json:"title"`
+			Description    string `json:"description"`
+			Note           string `json:"note"`
+			Result         string `json:"result"`
+			From           string `json:"from"`
+			CallerTerminal string `json:"callerTerminal"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid taskUpdate parameters"), true
 		}
-		want := firstNonempty(p.Task, p.TaskID)
+		want := firstNonempty(p.Task, p.TaskID, p.ID)
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		if want == "" {
+			// A worker's progress note names no Task: use its Dispatch's.
+			if w := h.workerLocked(firstNonempty(p.From, p.CallerTerminal)); w != nil {
+				want = w.TaskID
+			}
+		}
 		for _, t := range h.state.Tasks {
 			if t.ID == want {
 				if p.Status != "" {
 					t.Status = p.Status
+				}
+				if note := strings.TrimSpace(p.Note); note != "" {
+					t.Notes = append(t.Notes, note)
+				}
+				if p.Result != "" {
+					t.Result = p.Result
 				}
 				if p.Title != "" {
 					t.Title = p.Title
@@ -540,70 +593,25 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		return nil, rpcError("not_found", "Task not found: "+want), true
 
 	case "orchestration.workerStart", "orchestration.dispatch":
+		out, rpcErr := s.orchestrationWorkerStart(ctx, req.Params)
+		return out, rpcErr, true
+
+	case "orchestration.workerKeepOpen":
 		var p struct {
-			Run      string `json:"run"`
-			Party    string `json:"party"`
-			Task     string `json:"task"`
-			TaskID   string `json:"taskId"`
-			Worktree string `json:"worktree"`
-			Agent    string `json:"agent"`
-			Prompt   string `json:"prompt"`
-			Command  string `json:"command"`
+			Dispatch string `json:"dispatch"`
 		}
-		if json.Unmarshal(req.Params, &p) != nil {
-			return nil, rpcError("invalid_argument", "Invalid workerStart parameters"), true
-		}
-		u1, _ := orcad.NewUUIDv4()
-		u2, _ := orcad.NewUUIDv4()
-		workerID := "wrk_" + u1[:12]
-		dispatchID := "dsp_" + u2[:12]
-
-		var termHandle string
-		if p.Worktree != "" && s.terminal != nil {
-			createReq := localrpc.Request{
-				ID:     "orch-spawn",
-				Method: "terminal.create",
-				Params: mustJSON(map[string]any{
-					"worktree": p.Worktree,
-					"title":    "Worker " + workerID,
-					"command":  p.Command,
-				}),
-			}
-			if out, tErr := s.terminal.dispatch(ctx, principal, createReq, s.catalog); tErr == nil {
-				if m, ok := out.(map[string]any); ok {
-					if ti, ok2 := m["terminal"].(orcarpc.TerminalInfo); ok2 {
-						termHandle = ti.Handle
-					}
-				}
-			}
-		}
-
+		_ = json.Unmarshal(req.Params, &p)
 		h.mu.Lock()
-		runID := firstNonempty(p.Run, h.state.CurrentRunID)
-		w := &orchWorker{
-			ID:             workerID,
-			DispatchID:     dispatchID,
-			RunID:          runID,
-			Party:          firstNonempty(p.Party, "default"),
-			TaskID:         firstNonempty(p.Task, p.TaskID),
-			WorktreeID:     strings.TrimPrefix(p.Worktree, "id:"),
-			Agent:          firstNonempty(p.Agent, "shell"),
-			Prompt:         p.Prompt,
-			Status:         "running",
-			TerminalHandle: termHandle,
-			CreatedAt:      now,
-			UpdatedAt:      now,
+		w := h.workerLocked(p.Dispatch)
+		if w == nil {
+			h.mu.Unlock()
+			return nil, rpcError("not_found", "Dispatch not found: "+p.Dispatch), true
 		}
-		h.state.Workers = append(h.state.Workers, w)
+		w.KeepOpen, w.UpdatedAt = true, now
+		cp := *w
 		h.saveLocked()
 		h.mu.Unlock()
-		h.broadcastDockUpdate(s.id)
-		return map[string]any{
-			"worker":         w,
-			"workerId":       workerID,
-			"dispatchId":     dispatchID,
-			"terminalHandle": termHandle,
-		}, nil, true
+		return map[string]any{"ok": true, "worker": cp}, nil, true
 
 	case "orchestration.workerList":
 		h.mu.Lock()
@@ -697,91 +705,13 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		h.broadcastDockUpdate(s.id)
 		return map[string]any{"ok": true}, nil, true
 
-	case "orchestration.send", "orchestration.reply":
-		var p struct {
-			To      string `json:"to"`
-			From    string `json:"from"`
-			Subject string `json:"subject"`
-			Body    string `json:"body"`
-			Message string `json:"message"`
-			ReplyTo string `json:"replyTo"`
-		}
-		if json.Unmarshal(req.Params, &p) != nil {
-			return nil, rpcError("invalid_argument", "Invalid message parameters"), true
-		}
-		body := firstNonempty(p.Body, p.Message)
-		if body == "" {
-			return nil, rpcError("invalid_argument", "message body is required"), true
-		}
-		id, _ := orcad.NewUUIDv4()
-		mid := "msg_" + id[:12]
-		h.mu.Lock()
-		msg := &orchMessage{
-			ID:        mid,
-			RunID:     h.state.CurrentRunID,
-			From:      firstNonempty(p.From, "coordinator"),
-			To:        firstNonempty(p.To, "coordinator"),
-			Subject:   p.Subject,
-			Body:      body,
-			ReplyTo:   p.ReplyTo,
-			CreatedAt: now,
-		}
-		h.state.Messages = append(h.state.Messages, msg)
-		h.saveLocked()
-		h.mu.Unlock()
-		return map[string]any{"messageId": mid, "message": msg}, nil, true
+	case "orchestration.send", "orchestration.reply", "orchestration.ask":
+		out, rpcErr := s.orchestrationSend(ctx, req.Method, req.Params)
+		return out, rpcErr, true
 
 	case "orchestration.check", "orchestration.inbox":
-		var p struct {
-			For string `json:"for"`
-			To  string `json:"to"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		want := firstNonempty(p.For, p.To)
-		h.mu.Lock()
-		var msgs []*orchMessage
-		for _, m := range h.state.Messages {
-			if want == "" || m.To == want {
-				cp := *m
-				msgs = append(msgs, &cp)
-				if req.Method == "orchestration.check" {
-					m.Read = true
-				}
-			}
-		}
-		h.saveLocked()
-		h.mu.Unlock()
-		if msgs == nil {
-			msgs = []*orchMessage{}
-		}
-		return map[string]any{"messages": msgs, "count": len(msgs)}, nil, true
-
-	case "orchestration.ask":
-		var p struct {
-			Question string `json:"question"`
-			Dispatch string `json:"dispatch"`
-			WorkerID string `json:"workerId"`
-		}
-		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.Question) == "" {
-			return nil, rpcError("invalid_argument", "question is required"), true
-		}
-		id, _ := orcad.NewUUIDv4()
-		aid := "apr_" + id[:12]
-		apr := &orchApproval{
-			ID:         aid,
-			PromptID:   aid,
-			DispatchID: p.Dispatch,
-			WorkerID:   p.WorkerID,
-			Question:   p.Question,
-			Status:     "pending",
-			CreatedAt:  now,
-		}
-		h.mu.Lock()
-		h.state.Approvals = append(h.state.Approvals, apr)
-		h.saveLocked()
-		h.mu.Unlock()
-		h.broadcastDockUpdate(s.id)
-		return map[string]any{"promptId": aid, "approval": apr}, nil, true
+		out, rpcErr := s.orchestrationCheck(req.Method, req.Params)
+		return out, rpcErr, true
 
 	case "orchestration.gateCreate":
 		var p struct {
@@ -790,8 +720,7 @@ func (s *runtimeServer) dispatchOrchestration(ctx context.Context, principal *pa
 		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.Name) == "" {
 			return nil, rpcError("invalid_argument", "gate name is required"), true
 		}
-		id, _ := orcad.NewUUIDv4()
-		gid := "gate_" + id[:12]
+		gid := newOrchID("gate")
 		g := &orchGate{
 			ID:        gid,
 			RunID:     h.state.CurrentRunID,

@@ -341,3 +341,44 @@ func (c *Client) HostWSLListDistros(ctx context.Context) ([]WSLDistro, error) {
 	}
 	return res.Distros, nil
 }
+
+// RenameWorkspace renames a sidebar Space as Orca's sidebar does. A worktree
+// gets `worktree.set {worktree, displayName}`; a folder workspace
+// (`folder:<id>`) gets `folderWorkspace.update` with the name, which also
+// cancels a pending automatic rename from the first agent message. The name is
+// trimmed; an empty name is refused.
+func (c *Client) RenameWorkspace(ctx context.Context, worktreeID, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("name is required")
+	}
+	folderID, isFolder := strings.CutPrefix(strings.TrimPrefix(worktreeID, "id:"), "folder:")
+	if !isFolder {
+		return c.Call(ctx, "worktree.set", map[string]any{"worktree": WorktreeSelector(worktreeID), "displayName": name}, nil)
+	}
+	var out struct {
+		FolderWorkspace json.RawMessage `json:"folderWorkspace"`
+	}
+	err := c.Call(ctx, "folderWorkspace.update", map[string]any{
+		"folderWorkspaceId": folderID,
+		// Twins on two hosts can share a folder id; refuse rather than rename both.
+		"requireUniqueId": true,
+		"updates": map[string]any{
+			"name":                           name,
+			"pendingFirstAgentMessageRename": false,
+			"firstAgentMessageRenameError":   nil,
+		},
+	}, &out)
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) && rpcErr.Code == "invalid_argument" && rpcErr.Message == "id is required" {
+		// An older GOrca runtime knows only its own {id, name} shape.
+		return c.Call(ctx, "folderWorkspace.update", map[string]any{"id": folderID, "name": name}, nil)
+	}
+	if err != nil {
+		return err
+	}
+	if len(out.FolderWorkspace) == 0 || string(out.FolderWorkspace) == "null" {
+		return errors.New("this workspace no longer exists")
+	}
+	return nil
+}

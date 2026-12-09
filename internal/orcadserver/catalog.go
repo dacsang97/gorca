@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -356,10 +357,7 @@ func (c catalog) listWorktrees(ctx context.Context, repoSelector string, limit i
 	}
 
 	for _, repo := range repos {
-		if repoSelector != "" &&
-			strings.TrimPrefix(repoSelector, "id:") != repo.ID &&
-			!workspace.PathsEqual(repoSelector, repo.Path) &&
-			repoSelector != repo.Label() {
+		if repoSelector != "" && !repoMatchesSelector(repo, repoSelector) {
 			continue
 		}
 		selected = true
@@ -523,7 +521,17 @@ func runGitWorktreeListPorcelain(ctx context.Context, repoPath string) ([]byte, 
 }
 
 func (c catalog) resolveWorktree(ctx context.Context, selector string) (orcarpc.WorktreeInfo, *orcarpc.RPCError) {
-	selector = strings.TrimPrefix(selector, "id:")
+	selector = strings.TrimPrefix(strings.TrimSpace(selector), "id:")
+	if isNamedWorktreeSelector(selector) {
+		row, found, rpcErr := c.resolveNamedWorktree(ctx, selector)
+		if rpcErr != nil {
+			return orcarpc.WorktreeInfo{}, rpcErr
+		}
+		if !found {
+			return orcarpc.WorktreeInfo{}, rpcError("worktree_not_found", "No workspace matches "+selector)
+		}
+		return row, nil
+	}
 	if strings.HasPrefix(selector, "folder:") {
 		out, rpcErr := c.worktreeList(ctx, nil)
 		if rpcErr != nil {
@@ -991,6 +999,16 @@ func (c catalog) worktreeSetMeta(ctx context.Context, rawParams json.RawMessage)
 				entry[allowed] = v
 			}
 		}
+		// As in Orca: a typed name pins the label, so an automatic rename (first
+		// agent message) never replaces it; clearing the name unpins it.
+		if v, ok := fields["displayName"]; ok {
+			var name string
+			_ = json.Unmarshal(v, &name)
+			entry["displayNameIsPinned"] = json.RawMessage(strconv.FormatBool(strings.TrimSpace(name) != ""))
+		}
+		if v, ok := fields["firstAgentMessageRenameError"]; ok && string(v) == "null" {
+			entry["firstAgentMessageRenameError"] = v
+		}
 		metaMap[targetKey] = entry
 		encoded, mErr := json.Marshal(metaMap)
 		if mErr != nil {
@@ -1001,5 +1019,10 @@ func (c catalog) worktreeSetMeta(ctx context.Context, rawParams json.RawMessage)
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
-	return map[string]any{"ok": true}, nil
+	// Orca answers with the updated worktree; "ok" stays for older GOrca clients.
+	out := map[string]any{"ok": true}
+	if wt, rpcErr := c.resolveWorktree(ctx, wtID); rpcErr == nil {
+		out["worktree"] = wt
+	}
+	return out, nil
 }

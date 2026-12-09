@@ -68,6 +68,7 @@ type runtimeServer struct {
 	portForwards          *portForwardHub
 	clipboard             *clipboardUploadManager
 	orchestration         *orchestrationHub
+	inputGate             *inputGate
 	agentSessions         *agentSessionManager
 	agentHooks            *agentHookManager
 	mobileNotifications   *mobileNotifications
@@ -294,6 +295,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		inputSessions:  inputLedger,
 		clipboard:      newClipboardUploadManager(),
 		orchestration:  newOrchestrationHub(root),
+		inputGate:      newInputGate(),
 		catalog:        workspaces,
 		terminal:       terminal,
 	}
@@ -386,6 +388,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	if terminal != nil {
 		go mux.routeEvents()
 		s.startAgentPresenceWatcher(ctx)
+		s.startOrchestrationDelivery(ctx)
 	}
 	wsHandler := paired.NewWithRegistry(paired.ServerOptions{
 		KeyFunc:     s.currentE2EEKey,
@@ -721,6 +724,8 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out, rpcErr = s.dispatchOwnerPairing(ctx, req)
 	case "gorca.agentHooks.localTitles", "gorca.agentHooks.getStatus", "gorca.agentHooks.setEnabled":
 		out, rpcErr = s.dispatchOwnerAgentHooks(ctx, req)
+	case "gorca.orchestrationSkill.getStatus", "gorca.orchestrationSkill.setInstalled":
+		out, rpcErr = s.dispatchOwnerOrchestrationSkill(req)
 	case "gorca.tailnet.status", "gorca.tailnet.setEnabled", "gorca.tailnet.signOut", "gorca.tailnet.configure":
 		out, rpcErr = s.dispatchOwnerTailnet(ctx, req)
 	case "gorca.sessionTabs.publishLayout":
@@ -903,6 +908,11 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 	if out, rpcErr, handled := s.dispatchPairedSelfAndMobileExtras(ctx, principal, req); handled {
 		return out, rpcErr
 	}
+	if canon, rpcErr := s.catalog.canonicalizeWorktreeParam(ctx, req); rpcErr != nil {
+		return nil, rpcErr
+	} else {
+		req = canon
+	}
 	switch req.Method {
 	case "profile.discoverRoots", "profile.previewImport", "profile.quitSourceOrca", "profile.runImport", "profile.startFresh", "profile.list", "profile.setActive":
 		return s.catalog.dispatchProfile(ctx, req)
@@ -916,6 +926,9 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 			result := out.(map[string]any)
 			repo, _ := result["repo"].(map[string]json.RawMessage)
 			folder, _ := result["folder"].(map[string]json.RawMessage)
+			if f, ok := result["folderWorkspace"].(map[string]json.RawMessage); ok && f != nil {
+				folder = f // Orca's answer shape.
+			}
 			if repo != nil || folder != nil {
 				s.emitReposChanged()
 			}
@@ -926,6 +939,11 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		if rpcErr == nil {
 			result := out.(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
 			s.emitWorktreesChanged(result.RepoID)
+			if launched, launchErr := s.launchCreatedWorktreeAgent(ctx, req.Params, result); launchErr != nil {
+				out.(map[string]any)["agentLaunchError"] = launchErr
+			} else if launched != nil {
+				out.(map[string]any)["agent"] = launched
+			}
 		}
 		return out, rpcErr
 	case "worktree.rm":

@@ -1,0 +1,619 @@
+package orcadserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+// coordinatorMailbox holds mail for a coordinator that is not running in a
+// GOrca terminal. It is read by a `check` with no terminal of its own.
+const coordinatorMailbox = "coordinator"
+
+// workerPromptEnv carries the dispatch brief into the agent's argv. Passing it
+// as data keeps a multi-kilobyte prompt out of shell quoting.
+const workerPromptEnv = "GORCA_WORKER_PROMPT"
+
+// workerWakeDelay separates typed text from Enter so agent TUIs submit it
+// instead of treating the pair as one paste.
+const workerWakeDelay = 200 * time.Millisecond
+
+// workerCloseDelay lets a worker's final output reach the screen before its tab closes.
+const workerCloseDelay = 3 * time.Second
+
+// agentPromptArgs mirrors how Orca hands an initial prompt to each terminal
+// agent GOrca launches (Orca's TUI agent catalog). Agents that only accept a
+// prompt after start-up are not listed; worker-start refuses them.
+var agentPromptArgs = map[string]struct{ before, after string }{
+	"claude":   {after: "--"},
+	"codex":    {after: "--"},
+	"pi":       {},
+	"omp":      {},
+	"cursor":   {},
+	"opencode": {before: "--prompt"},
+	"gemini":   {before: "--prompt-interactive"},
+	"copilot":  {before: "-i"},
+}
+
+// agentModelFlag names the model flag of the agents that accept one.
+var agentModelFlag = map[string]string{
+	"claude": "--model", "codex": "--model", "pi": "--model", "omp": "--model",
+	"cursor": "--model", "opencode": "--model", "gemini": "--model", "copilot": "--model",
+}
+
+var safeAgentArg = regexp.MustCompile(`^[A-Za-z0-9._:/@+=-]+$`)
+
+// workerLaunchCommand builds the shell command that starts agent with the
+// dispatch brief from workerPromptEnv. The executable path also travels as data.
+func workerLaunchCommand(agent, model string, env map[string]string) (command, shell string, outEnv map[string]string, rpcErr *orcarpc.RPCError) {
+	args, ok := agentPromptArgs[agent]
+	if !ok {
+		return "", "", nil, rpcError("invalid_argument", fmt.Sprintf("worker-start cannot pass a task to %q yet; use one of: claude, codex, gemini, opencode, copilot, cursor, pi, omp", agent))
+	}
+	if model != "" && !safeAgentArg.MatchString(model) {
+		return "", "", nil, rpcError("invalid_argument", "--model contains unsupported characters")
+	}
+	base, shell, env := detectedAgentCommand(agent, "", env)
+	if env == nil || env["GORCA_TAB_AGENT_EXEC"] == "" {
+		return "", "", nil, rpcError("agent_readiness", fmt.Sprintf("The %s CLI was not found on this computer's PATH", agent))
+	}
+	powershell := runtime.GOOS == "windows" && shell != ""
+	if runtime.GOOS == "windows" && !powershell {
+		return "", "", nil, rpcError("unsupported", "worker-start needs PowerShell on Windows")
+	}
+	parts := []string{base}
+	if model != "" {
+		parts = append(parts, agentModelFlag[agent], model)
+	}
+	if args.before != "" {
+		parts = append(parts, args.before)
+	}
+	if args.after != "" {
+		sep := args.after
+		if powershell {
+			sep = "'" + sep + "'" // Windows PowerShell drops a bare -- before native commands.
+		}
+		parts = append(parts, sep)
+	}
+	if powershell {
+		parts = append(parts, "$env:"+workerPromptEnv)
+	} else {
+		parts = append(parts, `"$`+workerPromptEnv+`"`)
+	}
+	return strings.Join(parts, " "), shell, env, nil
+}
+
+// buildWorkerBrief is the preamble Orca gives a dispatched terminal worker,
+// trimmed to the commands GOrca's runtime implements. The worker's own
+// terminal identifies it, so commands need no --from.
+func buildWorkerBrief(cli, taskID, dispatchID, spec string, coordinated bool) string {
+	coordinator := "Your coordinator receives mail you send with no recipient."
+	if !coordinated {
+		coordinator = "Your coordinator is not in a GOrca terminal; it reads your mail with `" + cli + " orchestration check`."
+	}
+	return fmt.Sprintf(`You are working inside Orca, a multi-agent IDE. You are a dispatched worker.
+%[4]s
+Your task ID is: %[2]s
+
+The coordinator cannot see this terminal. Reach it with the `+"`%[1]s orchestration`"+` commands
+below: ask, report a blocker, and finish with one worker_done; it needs no progress mail unless
+the task asks. Use task-update --note for progress.
+Do only this task, yourself: no subagents or helper workers unless the task asks.
+
+=== CLI COMMANDS ===
+
+`+"```sh"+`
+  # When Orca says you have messages, read them:
+  %[1]s orchestration check
+
+  # Ask the coordinator, then end your turn; Orca wakes you with the answer.
+  # Never use a local question prompt such as AskUserQuestion; the
+  # coordinator cannot see or answer it.
+  %[1]s orchestration ask --question "<your question>"
+
+  # Blocked, and the coordinator must act before you can continue:
+  %[1]s orchestration send --type escalation --subject "Blocked: <reason>" --body "<details>" --task-id %[2]s --dispatch-id %[3]s
+
+  # Finish: send exactly once. --body is three sentences: what you did, what
+  # you found, what is left. --outcome failed means only that you could not
+  # finish (e.g. no access to the repo). Finished work is succeeded even when
+  # results are bad (e.g. tests found bugs); list the problems in --body.
+  # For multiline text write a file and pass --body-file <path>.
+  %[1]s orchestration send --type worker_done --subject "<short status>" --body "<3-sentence summary: what you did, what you found, what's left>" --task-id %[2]s --dispatch-id %[3]s --outcome succeeded
+
+  # Optional passive progress for long runs: %[1]s orchestration task-update --note "<status>"
+`+"```"+`
+
+=== AFTER YOU SEND worker_done ===
+
+worker_done ends your turn for this task: return to an idle prompt. Do NOT
+start other work, do NOT run a sleep/poll loop, and do NOT keep calling
+`+"`%[1]s orchestration check`"+`. Orca closes this terminal unless the coordinator keeps it open.
+
+=== TASK ===
+%[5]s`, cli, taskID, dispatchID, coordinator, spec)
+}
+
+func taskTitleFromSpec(spec string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(spec), "\n")
+	line = strings.TrimSpace(line)
+	if r := []rune(line); len(r) > 80 {
+		line = string(r[:77]) + "…"
+	}
+	return line
+}
+
+var workerNameUnsafe = regexp.MustCompile(`[^a-z0-9-]+`)
+
+func workerWorktreeName(name, title string) string {
+	if n := strings.TrimSpace(name); n != "" {
+		return n
+	}
+	slug := strings.Trim(workerNameUnsafe.ReplaceAllString(strings.ToLower(title), "-"), "-")
+	if len(slug) > 32 {
+		slug = strings.Trim(slug[:32], "-")
+	}
+	if slug == "" {
+		slug = "worker"
+	}
+	return slug
+}
+
+type workerStartParams struct {
+	Spec           string `json:"spec"`
+	Prompt         string `json:"prompt"`
+	TaskTitle      string `json:"taskTitle"`
+	DisplayName    string `json:"displayName"`
+	Task           string `json:"task"`
+	TaskID         string `json:"taskId"`
+	Run            string `json:"run"`
+	Worktree       string `json:"worktree"`
+	Repo           string `json:"repo"`
+	Name           string `json:"name"`
+	BaseBranch     string `json:"baseBranch"`
+	Agent          string `json:"agent"`
+	Model          string `json:"model"`
+	KeepOpen       bool   `json:"keepOpen"`
+	CallerTerminal string `json:"callerTerminal"`
+	CallerWorktree string `json:"callerWorktree"`
+	On             string `json:"on"`
+}
+
+// resolveWorkerWorktree picks the workspace a worker runs in, creating a Git
+// worktree for new-child and new-top-level. New worktrees reach the sidebar
+// through the same event as `orca worktree create`.
+func (s *runtimeServer) resolveWorkerWorktree(ctx context.Context, p workerStartParams, title string) (orcarpc.WorktreeInfo, bool, *orcarpc.RPCError) {
+	sel := strings.TrimSpace(p.Worktree)
+	switch sel {
+	case "", "current", "active":
+		caller := strings.TrimPrefix(strings.TrimSpace(p.CallerWorktree), "id:")
+		if caller == "" {
+			return orcarpc.WorktreeInfo{}, false, rpcError("invalid_argument", "--worktree current needs a GOrca terminal; pass --worktree <selector>")
+		}
+		wt, rpcErr := s.catalog.resolveWorktree(ctx, caller)
+		return wt, false, rpcErr
+	case "new-child", "new-top-level":
+		repo := strings.TrimSpace(p.Repo)
+		if repo == "" && sel == "new-child" {
+			if caller := strings.TrimPrefix(strings.TrimSpace(p.CallerWorktree), "id:"); caller != "" {
+				if wt, rpcErr := s.catalog.resolveWorktree(ctx, caller); rpcErr == nil {
+					repo = "id:" + wt.RepoID
+				}
+			}
+		}
+		if repo == "" {
+			return orcarpc.WorktreeInfo{}, false, rpcError("invalid_argument", sel+" needs --repo id:<repoId> (see `orca repo list --json`)")
+		}
+		params := map[string]any{"repo": repo, "name": workerWorktreeName(p.Name, title)}
+		if p.BaseBranch != "" {
+			params["baseBranch"] = p.BaseBranch
+		}
+		out, rpcErr := s.dispatch(ctx, nil, localRequest("worktree.create", params)) // Same path as `orca worktree create`, so the sidebar hears about it.
+		if rpcErr != nil {
+			return orcarpc.WorktreeInfo{}, false, rpcErr
+		}
+		return out.(map[string]any)["worktree"].(orcarpc.WorktreeInfo), true, nil
+	default:
+		wt, rpcErr := s.catalog.resolveWorktree(ctx, sel)
+		return wt, false, rpcErr
+	}
+}
+
+func localRequest(method string, params any) localrpc.Request {
+	return localrpc.Request{ID: "orch-" + method, Method: method, Params: mustJSON(params)}
+}
+
+// orchestrationWorkerStart launches an agent in its own tab with the dispatch
+// brief, records the Dispatch, and returns its receipt.
+func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.RawMessage) (any, *orcarpc.RPCError) {
+	h := s.orchestration
+	var p workerStartParams
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, rpcError("invalid_argument", "Invalid worker-start parameters")
+	}
+	if strings.TrimSpace(p.On) != "" {
+		return nil, rpcError("unsupported", "GOrca starts workers on this computer only; --on is not supported yet")
+	}
+	spec := strings.TrimSpace(firstNonempty(p.Spec, p.Prompt))
+	if spec == "" {
+		return nil, rpcError("invalid_argument", "--spec or --spec-file is required")
+	}
+	agent := normalizeAgentSlug(p.Agent)
+	if agent == "" {
+		return nil, rpcError("invalid_argument", "--agent is required (for example --agent claude)")
+	}
+	title := firstNonempty(strings.TrimSpace(p.TaskTitle), strings.TrimSpace(p.DisplayName), taskTitleFromSpec(spec))
+
+	// Validate the launch before creating anything.
+	if _, _, _, rpcErr := workerLaunchCommand(agent, p.Model, nil); rpcErr != nil {
+		return nil, rpcErr
+	}
+	wt, created, rpcErr := s.resolveWorkerWorktree(ctx, p, title)
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+
+	now := time.Now().UnixMilli()
+	workerID, dispatchID := newOrchID("wrk"), newOrchID("dsp")
+	coordinator := strings.TrimSpace(p.CallerTerminal)
+
+	h.mu.Lock()
+	runID := firstNonempty(p.Run, h.state.CurrentRunID)
+	taskID := firstNonempty(p.Task, p.TaskID)
+	if taskID == "" {
+		taskID = newOrchID("task")
+		h.state.Tasks = append(h.state.Tasks, &orchTask{
+			ID: taskID, RunID: runID, Title: title, Description: spec,
+			Status: "in_progress", AssigneeID: dispatchID, CreatedAt: now, UpdatedAt: now,
+		})
+	} else if t := h.taskLocked(taskID); t == nil {
+		h.mu.Unlock()
+		return nil, rpcError("not_found", "Task not found: "+taskID)
+	} else {
+		t.Status, t.AssigneeID, t.UpdatedAt = "in_progress", dispatchID, now
+	}
+	h.saveLocked()
+	h.mu.Unlock()
+
+	brief := buildWorkerBrief("orca", taskID, dispatchID, spec, coordinator != "")
+	command, shell, env, rpcErr := workerLaunchCommand(agent, p.Model, map[string]string{workerPromptEnv: brief})
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	falseVal := false
+	out, rpcErr := s.catalog.mutateCreateTerminalTab(ctx, mustJSON(map[string]any{
+		"worktree": "id:" + wt.ID, "title": orcarpc.AgentCLIName(agent) + " · " + title,
+		"agent": agent, "command": command, "shell": shell, "env": env, "activate": &falseVal,
+	}))
+	if rpcErr != nil {
+		h.mu.Lock()
+		if t := h.taskLocked(taskID); t != nil {
+			t.Status, t.UpdatedAt = "failed", time.Now().UnixMilli()
+		}
+		h.saveLocked()
+		h.mu.Unlock()
+		return nil, rpcErr
+	}
+	tab, _ := out.(map[string]any)["tab"].(orcarpc.SessionTabItem)
+
+	h.mu.Lock()
+	w := &orchWorker{
+		ID: workerID, DispatchID: dispatchID, RunID: runID, Party: "default", TaskID: taskID,
+		WorktreeID: wt.ID, Agent: agent, Prompt: spec, Status: "running",
+		TerminalHandle: tab.Terminal, TabID: tab.ID, CoordinatorTerminal: coordinator,
+		KeepOpen: p.KeepOpen, CreatedWorktree: created, CreatedAt: now, UpdatedAt: now,
+	}
+	h.state.Workers = append(h.state.Workers, w)
+	h.saveLocked()
+	receipt := map[string]any{
+		"dispatchId": dispatchID, "taskId": taskID, "workerId": workerID,
+		"terminal": tab.Terminal, "worktree": map[string]any{"id": wt.ID, "path": wt.Path, "created": created},
+		"agent": agent, "status": "running", "worker": *w,
+	}
+	h.mu.Unlock()
+	h.broadcastDockUpdate(s.id)
+	s.emitClientEvent(struct {
+		Type string `json:"type"`
+	}{Type: "agentOrchestrationChanged"})
+	if coordinator == "" {
+		receipt["note"] = "This shell is not a GOrca terminal, so nothing can wake you: read results with `orca orchestration check`."
+	}
+	return receipt, nil
+}
+
+// orchestrationSend stores mail and wakes its recipient. A worker_done settles
+// its Task and closes the worker unless it is kept open.
+func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, raw json.RawMessage) (any, *orcarpc.RPCError) {
+	var p orchSendParams
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, rpcError("invalid_argument", "Invalid message parameters")
+	}
+	h := s.orchestration
+	h.mu.Lock()
+	msg, settle, rpcErr := h.recordMessageLocked(method, p, time.Now().UnixMilli())
+	if rpcErr == nil {
+		h.saveLocked()
+	}
+	h.mu.Unlock()
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+
+	receipt := map[string]any{"messageId": msg.ID, "message": msg, "to": msg.To}
+	receipt["delivery"] = s.deliverMail(ctx, msg.To)
+	if msg.Type == "question" {
+		receipt["next"] = "End your turn now; Orca wakes you with the answer."
+	}
+	if settle != nil {
+		h.broadcastDockUpdate(s.id)
+		s.emitClientEvent(struct {
+			Type string `json:"type"`
+		}{Type: "agentOrchestrationChanged"})
+		if settle.KeepOpen {
+			receipt["next"] = "Done. Return to an idle prompt; this terminal stays open for the user."
+		} else {
+			s.closeWorkerLater(*settle)
+			receipt["next"] = "Done. Return to an idle prompt; Orca closes this terminal."
+		}
+	}
+	return receipt, nil
+}
+
+type orchSendParams struct {
+	To             string `json:"to"`
+	From           string `json:"from"`
+	Type           string `json:"type"`
+	Subject        string `json:"subject"`
+	Body           string `json:"body"`
+	Message        string `json:"message"`
+	Question       string `json:"question"`
+	ID             string `json:"id"`
+	ReplyTo        string `json:"replyTo"`
+	TaskID         string `json:"taskId"`
+	DispatchID     string `json:"dispatchId"`
+	Outcome        string `json:"outcome"`
+	FilesModified  any    `json:"filesModified"`
+	ReportPath     string `json:"reportPath"`
+	Interrupt      bool   `json:"interrupt"`
+	CallerTerminal string `json:"callerTerminal"`
+}
+
+// recordMessageLocked routes and stores one message. For worker_done it also
+// settles the Dispatch and its Task and returns the settled worker.
+func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, now int64) (orchMessage, *orchWorker, *orcarpc.RPCError) {
+	from := firstNonempty(strings.TrimSpace(p.From), strings.TrimSpace(p.CallerTerminal), coordinatorMailbox)
+	body := strings.TrimSpace(firstNonempty(p.Body, p.Message, p.Question))
+	typ := strings.TrimSpace(p.Type)
+	switch method {
+	case "orchestration.ask":
+		typ = "question"
+	case "orchestration.reply":
+		typ = "answer"
+	}
+	if typ == "" {
+		typ = "status"
+	}
+	if body == "" && typ != "worker_done" {
+		return orchMessage{}, nil, rpcError("invalid_argument", "A message body is required")
+	}
+
+	var to, replyTo string
+	switch {
+	case method == "orchestration.reply":
+		orig := h.messageLocked(firstNonempty(p.ID, p.ReplyTo))
+		if orig == nil {
+			return orchMessage{}, nil, rpcError("not_found", "Message not found: "+firstNonempty(p.ID, p.ReplyTo))
+		}
+		to, replyTo = orig.From, orig.ID
+	case strings.HasPrefix(p.To, "dispatch:"):
+		w := h.workerLocked(p.To)
+		if w == nil {
+			return orchMessage{}, nil, rpcError("not_found", "Dispatch not found: "+p.To)
+		}
+		if w.Status != "running" && w.Status != "done" {
+			return orchMessage{}, nil, rpcError("dispatch_inactive", "Dispatch "+w.DispatchID+" is "+w.Status+"; start new work with worker-start")
+		}
+		to = firstNonempty(w.TerminalHandle, p.To)
+	case strings.TrimSpace(p.To) != "":
+		to = strings.TrimSpace(p.To)
+	default:
+		w := h.senderWorkerLocked(p.DispatchID, from)
+		if w == nil {
+			return orchMessage{}, nil, rpcError("invalid_argument", "--to is required outside a dispatched worker")
+		}
+		to = firstNonempty(w.CoordinatorTerminal, coordinatorMailbox)
+	}
+
+	var settled *orchWorker
+	if typ == "worker_done" {
+		w := h.senderWorkerLocked(p.DispatchID, from)
+		switch {
+		case w == nil:
+			return orchMessage{}, nil, rpcError("invalid_argument", "worker_done needs --dispatch-id from your preamble")
+		case p.DispatchID != "" && w.DispatchID != p.DispatchID:
+			return orchMessage{}, nil, rpcError("dispatch_mismatch", "This terminal's Dispatch is "+w.DispatchID+", not "+p.DispatchID)
+		case w.Status != "running" && w.Status != "exited": // A late report still settles its Task.
+			return orchMessage{}, nil, rpcError("already_reported", "Dispatch "+w.DispatchID+" already finished ("+w.Status+")")
+		}
+		outcome := firstNonempty(strings.TrimSpace(p.Outcome), "succeeded")
+		if outcome != "succeeded" && outcome != "failed" {
+			return orchMessage{}, nil, rpcError("invalid_argument", "--outcome must be succeeded or failed")
+		}
+		w.Status, w.Outcome, w.UpdatedAt = "done", outcome, now
+		if t := h.taskLocked(w.TaskID); t != nil {
+			t.Status, t.Result, t.UpdatedAt = map[string]string{"succeeded": "completed", "failed": "failed"}[outcome], body, now
+		}
+		cp := *w
+		settled = &cp
+		p.TaskID, p.DispatchID, p.Outcome = w.TaskID, w.DispatchID, outcome
+	}
+
+	msg := &orchMessage{
+		ID: newOrchID("msg"), RunID: h.state.CurrentRunID, From: from, To: to, Type: typ,
+		Subject: p.Subject, Body: body, ReplyTo: replyTo, TaskID: p.TaskID, DispatchID: p.DispatchID,
+		Outcome: p.Outcome, ReportPath: p.ReportPath, FilesModified: p.FilesModified, Interrupt: p.Interrupt, CreatedAt: now,
+	}
+	h.state.Messages = append(h.state.Messages, msg)
+	return *msg, settled, nil
+}
+
+// closeWorkerLater retires a finished worker's tab after its last output lands.
+func (s *runtimeServer) closeWorkerLater(w orchWorker) {
+	if w.TabID == "" || w.WorktreeID == "" {
+		return
+	}
+	go func() {
+		time.Sleep(workerCloseDelay)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		h := s.orchestration
+		h.mu.Lock()
+		cur := h.workerLocked(w.DispatchID)
+		keep := cur == nil || cur.KeepOpen || cur.Status != "done"
+		h.mu.Unlock()
+		if keep {
+			return
+		}
+		if _, rpcErr := s.catalog.mutateCloseTab(ctx, mustJSON(map[string]any{
+			"worktree": "id:" + w.WorktreeID, "tabId": w.TabID, "terminal": w.TerminalHandle,
+		})); rpcErr != nil {
+			s.logDiag("orchestration_worker_close_failed", map[string]any{"dispatchId": w.DispatchID, "error": rpcErr.Message})
+			return
+		}
+		h.mu.Lock()
+		if cur := h.workerLocked(w.DispatchID); cur != nil {
+			cur.Status, cur.UpdatedAt = "closed", time.Now().UnixMilli()
+			h.saveLocked()
+		}
+		h.mu.Unlock()
+		h.broadcastDockUpdate(s.id)
+	}()
+}
+
+// orchestrationCheck returns mail for the caller's terminal, or the shared
+// coordinator mailbox outside a GOrca terminal.
+func (s *runtimeServer) orchestrationCheck(method string, raw json.RawMessage) (any, *orcarpc.RPCError) {
+	h := s.orchestration
+	var p struct {
+		Terminal       string `json:"terminal"`
+		For            string `json:"for"`
+		To             string `json:"to"`
+		Peek           bool   `json:"peek"`
+		All            bool   `json:"all"`
+		Limit          int    `json:"limit"`
+		CallerTerminal string `json:"callerTerminal"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	mailbox := firstNonempty(strings.TrimSpace(p.Terminal), strings.TrimSpace(p.For), strings.TrimSpace(p.To), strings.TrimSpace(p.CallerTerminal), coordinatorMailbox)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// A coordinator in a terminal also owns mail sent before it had one.
+	owns := func(m *orchMessage) bool {
+		if m.To == mailbox {
+			return true
+		}
+		return m.To == coordinatorMailbox && h.workerLocked(mailbox) == nil
+	}
+	msgs := []orchMessage{}
+	for _, m := range h.state.Messages {
+		if !owns(m) || (method == "orchestration.check" && m.Read && !p.All) {
+			continue
+		}
+		msgs = append(msgs, *m)
+		if method == "orchestration.check" && !p.Peek {
+			m.Read = true
+		}
+	}
+	if p.Limit > 0 && len(msgs) > p.Limit {
+		msgs = msgs[len(msgs)-p.Limit:]
+	}
+	h.saveLocked()
+	return map[string]any{"mailbox": mailbox, "messages": msgs, "count": len(msgs)}, nil
+}
+
+func (h *orchestrationHub) workerLocked(idOrHandle string) *orchWorker {
+	if idOrHandle == "" {
+		return nil
+	}
+	idOrHandle = strings.TrimPrefix(idOrHandle, "dispatch:")
+	// Newest first: a terminal can host several Dispatches over time.
+	for i := len(h.state.Workers) - 1; i >= 0; i-- {
+		w := h.state.Workers[i]
+		if w.ID == idOrHandle || w.DispatchID == idOrHandle || (w.TerminalHandle != "" && w.TerminalHandle == idOrHandle) {
+			return w
+		}
+	}
+	return nil
+}
+
+// senderWorkerLocked finds the Dispatch a worker speaks for: the one it names,
+// else the newest one running in its terminal.
+func (h *orchestrationHub) senderWorkerLocked(dispatchID, from string) *orchWorker {
+	if w := h.workerLocked(dispatchID); w != nil {
+		return w
+	}
+	if strings.HasPrefix(from, "term_") {
+		return h.workerLocked(from)
+	}
+	return nil
+}
+
+// newOrchID returns a short id without separators, so agents can copy it whole.
+func newOrchID(prefix string) string {
+	u, _ := orcad.NewUUIDv4()
+	return prefix + "_" + strings.ReplaceAll(u, "-", "")[:16]
+}
+
+func (h *orchestrationHub) taskLocked(id string) *orchTask {
+	for _, t := range h.state.Tasks {
+		if t.ID == id {
+			return t
+		}
+	}
+	return nil
+}
+
+func (h *orchestrationHub) messageLocked(id string) *orchMessage {
+	for _, m := range h.state.Messages {
+		if m.ID == id {
+			return m
+		}
+	}
+	return nil
+}
+
+// launchCreatedWorktreeAgent opens `worktree create --agent` in the new
+// worktree, handing it --prompt when given: Orca's hand-off with nothing back.
+func (s *runtimeServer) launchCreatedWorktreeAgent(ctx context.Context, raw json.RawMessage, wt orcarpc.WorktreeInfo) (map[string]any, *orcarpc.RPCError) {
+	var p struct {
+		Agent  string `json:"agent"`
+		Prompt string `json:"prompt"`
+		Model  string `json:"model"`
+	}
+	if json.Unmarshal(raw, &p) != nil || strings.TrimSpace(p.Agent) == "" {
+		return nil, nil
+	}
+	agent := normalizeAgentSlug(p.Agent)
+	tab := map[string]any{"worktree": "id:" + wt.ID, "agent": agent}
+	if prompt := strings.TrimSpace(p.Prompt); prompt != "" {
+		command, shell, env, rpcErr := workerLaunchCommand(agent, p.Model, map[string]string{workerPromptEnv: prompt})
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		tab["command"], tab["shell"], tab["env"] = command, shell, env
+	}
+	out, rpcErr := s.catalog.mutateCreateTerminalTab(ctx, mustJSON(tab))
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	item, _ := out.(map[string]any)["tab"].(orcarpc.SessionTabItem)
+	return map[string]any{"agent": agent, "terminal": item.Terminal, "tabId": item.ID}, nil
+}

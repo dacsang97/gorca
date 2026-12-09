@@ -2638,6 +2638,10 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		if json.Unmarshal(req.Params, &fields) != nil {
 			return nil, rpcError("invalid_argument", "Invalid folderWorkspace parameters"), true
 		}
+		if _, orcaShape := fields["folderWorkspaceId"]; orcaShape && req.Method == "folderWorkspace.update" {
+			out, rpcErr := c.updateFolderWorkspace(ctx, store, fields)
+			return out, rpcErr, true
+		}
 		var id string
 		_ = json.Unmarshal(fields["id"], &id)
 		id = strings.TrimPrefix(id, "folder:")
@@ -2649,6 +2653,7 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			out, rpcErr := c.worktreeActivate(ctx, actReq)
 			return out, rpcErr, true
 		}
+		// The older GOrca shape: id plus top-level fields.
 		var updated map[string]json.RawMessage
 		_, err := store.MutateDomains(ctx, []string{"folderWorkspaces"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 			var list []map[string]json.RawMessage
@@ -2789,13 +2794,31 @@ func removeWorktreeMeta(ctx context.Context, store *profile.Store, id string) er
 }
 
 func (c catalog) findLocalRepo(selector string) (orcarpc.RepoInfo, bool) {
-	clean := strings.TrimPrefix(strings.TrimSpace(selector), "id:")
 	for _, r := range c.currentRepos() {
-		if r.ID == clean || workspace.PathsEqual(r.Path, selector) || r.Label() == selector {
+		if repoMatchesSelector(r, selector) {
 			return r, true
 		}
 	}
 	return orcarpc.RepoInfo{}, false
+}
+
+// repoMatchesSelector accepts the repo selectors Orca's CLI documents: a bare id,
+// path or display name, or one prefixed with `id:`, `path:` or `name:`.
+func repoMatchesSelector(r orcarpc.RepoInfo, selector string) bool {
+	sel := strings.TrimSpace(selector)
+	if sel == "" {
+		return false
+	}
+	if v, ok := strings.CutPrefix(sel, "id:"); ok {
+		return r.ID == v
+	}
+	if v, ok := strings.CutPrefix(sel, "path:"); ok {
+		return workspace.PathsEqual(r.Path, v)
+	}
+	if v, ok := strings.CutPrefix(sel, "name:"); ok {
+		return r.Label() == v
+	}
+	return r.ID == sel || workspace.PathsEqual(r.Path, sel) || r.Label() == sel
 }
 
 func (c catalog) removeFolderWorkspaceByID(ctx context.Context, fid string) (any, *orcarpc.RPCError, bool) {

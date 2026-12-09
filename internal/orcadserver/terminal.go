@@ -206,6 +206,9 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				}
 				combinedPayload := p.Text + suffix
 				bytesWritten := len(combinedPayload)
+				if p.InputSequence != nil && t.server != nil {
+					t.server.inputGate.observe(session.SessionID, []byte(combinedPayload)) // Mobile typing.
+				}
 				if combinedPayload != "" {
 					if err := t.host.Write(ctx, session.SessionID, combinedPayload); err != nil {
 						if p.InputSequence != nil && t.inputSessions != nil {
