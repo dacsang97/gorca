@@ -339,6 +339,17 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	requireDisabled("Restarting local runtime…")
 
 	st.Helpers.Busy = false
+	if tester.HasText("Force restart local runtime") {
+		t.Fatal("force restart must only be offered after a guarded restart fails")
+	}
+	st.Helpers.Error = "Orcad refused the update restart: orca rpc error [update_busy]"
+	tester.Frame()
+	clickAction("Force restart local runtime", "force-restart")
+	st.Helpers.Busy, st.Helpers.Operation = true, "force-restart"
+	tester.Frame()
+	requireDisabled("Force restarting local runtime…")
+
+	st.Helpers.Busy = false
 	st.Helpers.Error = "Could not verify terminal sessions"
 	st.CanRestartHelpers = false
 	tester.Frame()

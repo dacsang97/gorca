@@ -710,7 +710,7 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
 		return nil, rpcErr
 	}
-	if req.Method != "gorca.update.restartIfIdle" {
+	if holdsUpdateAdmission(req.Method) {
 		if !s.admitRuntimeRPC() {
 			return nil, runtimeUpdateBusy("Orcad is checking or applying an update. Try again in a moment.")
 		}
@@ -796,11 +796,13 @@ func (s *runtimeServer) servePaired(ctx context.Context, c *paired.Connection, p
 		res.Error = rpcErr
 		return json.Marshal(res)
 	}
-	if !s.admitRuntimeRPC() {
-		res.Error = runtimeUpdateBusy("Orcad is checking or applying an update. Try again in a moment.")
-		return json.Marshal(res)
+	if holdsUpdateAdmission(req.Method) {
+		if !s.admitRuntimeRPC() {
+			res.Error = runtimeUpdateBusy("Orcad is checking or applying an update. Try again in a moment.")
+			return json.Marshal(res)
+		}
+		defer s.updateAdmission.RUnlock()
 	}
-	defer s.updateAdmission.RUnlock()
 
 	started := time.Now()
 	out, rpcErr := s.dispatch(ctx, &principal, req)

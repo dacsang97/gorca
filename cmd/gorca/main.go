@@ -518,7 +518,7 @@ func main() {
 							}
 						}()
 					}
-					if err := requestRuntimeUpdateRestart(ctx, old); err != nil {
+					if err := requestRuntimeUpdateRestart(ctx, old, action == "force-restart"); err != nil {
 						return err
 					}
 					accepted = true

@@ -48,6 +48,8 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 			label = "Repairing helpers…"
 		case "restart":
 			label = "Restarting local runtime…"
+		case "force-restart":
+			label = "Force restarting local runtime…"
 		default:
 			label = "Installing helpers…"
 		}
@@ -72,6 +74,15 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 				}
 				if button.Clicked() && action != "" && !st.Busy {
 					cb.OnHelperAction(action)
+				}
+			}
+			// A guarded restart can stay refused while Orcad is never idle. Offer
+			// to stop it regardless once that has happened, so the update can
+			// still be applied without quitting anything by hand.
+			if action == "restart" && st.Error != "" && !st.Busy {
+				ui.Text(c, "Force restart stops Orcad even while it is busy. Terminal sessions stay open and reconnect; a running agent turn is interrupted.").TextColor(p.TextSecondary).Wrap()
+				if uikit.Button(c.Key("helper-force-restart"), "Force restart local runtime", p, uikit.ButtonProps{Variant: uikit.BtnDanger, Block: true}).Clicked() {
+					cb.OnHelperAction("force-restart")
 				}
 			}
 		})

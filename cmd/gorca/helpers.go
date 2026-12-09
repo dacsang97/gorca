@@ -89,7 +89,7 @@ func (h *desktopHelpers) run(parent context.Context, action string, restart func
 				err = restart(ctx)
 			}
 		}
-	case "restart":
+	case "restart", "force-restart":
 		err = restart(ctx)
 	default:
 		err = errors.New("unknown helper action")
@@ -202,7 +202,11 @@ func runtimeUsesHelpers(meta *orcad.RuntimeMetadata, set orcahelpers.Set) bool {
 	return meta.HelperPTY == set.PtyHost || meta.PendingHelperPTY == set.PtyHost
 }
 
-func requestRuntimeUpdateRestart(ctx context.Context, meta *orcad.RuntimeMetadata) error {
+// requestRuntimeUpdateRestart asks Orcad to stop so a new build can start.
+// With force, a refusal falls back to orcad.control.stop, which every Orcad
+// accepts while busy; the detached PTY host keeps live terminals running
+// across it, but agent turns in progress inside Orcad are interrupted.
+func requestRuntimeUpdateRestart(ctx context.Context, meta *orcad.RuntimeMetadata, force bool) error {
 	client, err := orcarpc.NewLocalClientFromMetadata(meta)
 	if err != nil {
 		return err
@@ -212,6 +216,14 @@ func requestRuntimeUpdateRestart(ctx context.Context, meta *orcad.RuntimeMetadat
 	defer cancel()
 	if err := client.Call(requestCtx, "gorca.update.restartIfIdle", nil, nil); err != nil {
 		var rpcErr *orcarpc.RPCError
+		if force && errors.As(err, &rpcErr) && (rpcErr.Code == "update_busy" || rpcErr.Code == "method_not_found") {
+			stopCtx, cancelStop := context.WithTimeout(ctx, 5*time.Second)
+			defer cancelStop()
+			if stopErr := client.Call(stopCtx, "orcad.control.stop", nil, nil); stopErr != nil {
+				return fmt.Errorf("Orcad refused the forced restart: %w", stopErr)
+			}
+			return nil
+		}
 		if errors.As(err, &rpcErr) && rpcErr.Code == "method_not_found" {
 			return errors.New("running Orcad does not support guarded updates; restart it separately once all sessions are closed")
 		}
