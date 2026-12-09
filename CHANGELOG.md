@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.0](https://github.com/dacsang97/gorca/compare/v0.7.0...v0.8.0) (2026-12-09)
+
+
+### Features
+
+* **orcad,cli,mobile:** optimize runtime/CLI and add Mobile file & browser screencast parity ([#66](https://github.com/dacsang97/gorca/issues/66)) ([0761fc1](https://github.com/dacsang97/gorca/commit/0761fc1eb06547edd1f1989dc55717dbad6769d4))
+
+
+### Bug Fixes
+
+* **ptyhost:** reflow primary VT buffer across resize ([#63](https://github.com/dacsang97/gorca/issues/63)) ([2d0c3a8](https://github.com/dacsang97/gorca/commit/2d0c3a84ce15477b82b60907a59e14c704eeb0fc))
+* **ui:** keep machine actions and app preferences off the active machine ([#65](https://github.com/dacsang97/gorca/issues/65)) ([f945517](https://github.com/dacsang97/gorca/commit/f94551792b48ff7efdd1dfc2712148dcf8a36e47))
+
 ## [0.7.0](https://github.com/dacsang97/gorca/compare/v0.6.0...v0.7.0) (2026-12-08)
 
 
