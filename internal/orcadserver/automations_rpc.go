@@ -13,8 +13,8 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
-	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 const (

@@ -44,17 +44,17 @@ type AutomationOutputSnapshot struct {
 }
 
 type AutomationUsageInfo struct {
-	Status              string   `json:"status"`
-	Provider            *string  `json:"provider,omitempty"`
-	Model               *string  `json:"model,omitempty"`
-	InputTokens         *int64   `json:"inputTokens,omitempty"`
-	OutputTokens        *int64   `json:"outputTokens,omitempty"`
-	CacheReadTokens     *int64   `json:"cacheReadTokens,omitempty"`
-	CacheWriteTokens    *int64   `json:"cacheWriteTokens,omitempty"`
-	TotalTokens         *int64   `json:"totalTokens,omitempty"`
-	EstimatedCostUSD    *float64 `json:"estimatedCostUsd,omitempty"`
-	CollectedAt         int64    `json:"collectedAt"`
-	UnavailableReason   *string  `json:"unavailableReason,omitempty"`
+	Status            string   `json:"status"`
+	Provider          *string  `json:"provider,omitempty"`
+	Model             *string  `json:"model,omitempty"`
+	InputTokens       *int64   `json:"inputTokens,omitempty"`
+	OutputTokens      *int64   `json:"outputTokens,omitempty"`
+	CacheReadTokens   *int64   `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens  *int64   `json:"cacheWriteTokens,omitempty"`
+	TotalTokens       *int64   `json:"totalTokens,omitempty"`
+	EstimatedCostUSD  *float64 `json:"estimatedCostUsd,omitempty"`
+	CollectedAt       int64    `json:"collectedAt"`
+	UnavailableReason *string  `json:"unavailableReason,omitempty"`
 }
 
 type AutomationLaunchPrefsWire struct {

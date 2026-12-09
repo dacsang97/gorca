@@ -507,7 +507,12 @@ func parseAutomationCron(expr string, strictInput bool) (ParsedSchedule, error) 
 	}
 	dows, err := parseCronFieldSet(cronFieldSpec{
 		value: parts[4], min: 0, max: 7, field: "day of week", names: automationDayNames,
-		normalize:          func(v int) int { if v == 7 { return 0 }; return v },
+		normalize: func(v int) int {
+			if v == 7 {
+				return 0
+			}
+			return v
+		},
 		distinctValueCount: 7,
 		strictInput:        strictInput,
 	})

@@ -150,19 +150,19 @@ type App struct {
 	autoPollCancel         context.CancelFunc
 	hasActiveRemoteAutoRun atomic.Bool
 	pendingAutoFocus       *pendingAutomationFocus
-	Palette               command.State
-	Explorer              *explorer.TreeState
-	Search                *explorer.SearchState
-	searchClient          *orcarpc.Client
-	searchWorktreeID      string
-	GitPanel              *gitpane.PanelState
-	settings              *settings.State
-	Pairing               *pairing.State
-	RightTab              RightPanelTab
-	workspaceTabs         tabstrip.State
-	workbenchFocusPane    string
-	workbenchFocusTab     string
-	workbenchFocusPending bool
+	Palette                command.State
+	Explorer               *explorer.TreeState
+	Search                 *explorer.SearchState
+	searchClient           *orcarpc.Client
+	searchWorktreeID       string
+	GitPanel               *gitpane.PanelState
+	settings               *settings.State
+	Pairing                *pairing.State
+	RightTab               RightPanelTab
+	workspaceTabs          tabstrip.State
+	workbenchFocusPane     string
+	workbenchFocusTab      string
+	workbenchFocusPending  bool
 
 	TermManager    *TerminalAdapter
 	BrowserManager *BrowserAdapter

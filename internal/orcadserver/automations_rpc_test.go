@@ -16,6 +16,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -259,7 +260,11 @@ func TestAutomationMobileCompanionRPCsAndRunsPreview(t *testing.T) {
 	}
 
 	// 4. worktree.list must include totalCount, truncated, hostScope, and project automationProvenance
-	wtID := "repo-1::" + repoDir
+	canonRepoDir := repoDir
+	if real, err := filepath.EvalSymlinks(repoDir); err == nil {
+		canonRepoDir = real
+	}
+	wtID := "repo-1::" + filepath.ToSlash(canonRepoDir)
 	_, err := srv.catalog.currentStore().MutateDomains(ctx, []string{"worktreeMeta"}, func(_ map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		meta := map[string]any{
 			wtID: map[string]any{
@@ -290,7 +295,7 @@ func TestAutomationMobileCompanionRPCsAndRunsPreview(t *testing.T) {
 	}
 	var foundWT *orcarpc.WorktreeInfo
 	for i := range wtList.Worktrees {
-		if wtList.Worktrees[i].ID == wtID {
+		if workspace.WorktreeIDsEqual(wtList.Worktrees[i].ID, wtID) {
 			foundWT = &wtList.Worktrees[i]
 		}
 	}

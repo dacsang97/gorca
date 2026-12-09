@@ -37,13 +37,13 @@ func TestShellRailSwitchPreservesBackgroundWebViewPausesPTYAndRestoresSidebarCol
 	pane := app.Layout.AllPanes()[0]
 	pane.Tabs = []splittree.Tab{
 		{
-			ID:             "tab-browser",
-			Kind:           splittree.TabBrowser,
-			Title:          "Docs",
-			WorktreeID:     "wt1",
-			URL:            "https://example.com",
-			ActivePageID:   "page-1",
-			RemoteTabID:    "rem-b1",
+			ID:           "tab-browser",
+			Kind:         splittree.TabBrowser,
+			Title:        "Docs",
+			WorktreeID:   "wt1",
+			URL:          "https://example.com",
+			ActivePageID: "page-1",
+			RemoteTabID:  "rem-b1",
 		},
 		{
 			ID:             "tab-term",

@@ -2863,14 +2863,14 @@ func (m *agentSessionManager) structuredAlertRequest(worktreeID, sessionID, stat
 
 func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte, live bool) {
 	var base struct {
-		Type         string          `json:"type"`
-		Subtype      string          `json:"subtype"`
-		SessionID    string          `json:"session_id"`
-		RequestID    string          `json:"request_id"`
-		Result       string          `json:"result"`
-		UUID         string          `json:"uuid"`
-		IsError      bool            `json:"is_error"`
-		TotalCostUSD *float64        `json:"total_cost_usd"`
+		Type         string   `json:"type"`
+		Subtype      string   `json:"subtype"`
+		SessionID    string   `json:"session_id"`
+		RequestID    string   `json:"request_id"`
+		Result       string   `json:"result"`
+		UUID         string   `json:"uuid"`
+		IsError      bool     `json:"is_error"`
+		TotalCostUSD *float64 `json:"total_cost_usd"`
 		Usage        *struct {
 			InputTokens              *int64 `json:"input_tokens"`
 			OutputTokens             *int64 `json:"output_tokens"`

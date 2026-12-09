@@ -359,7 +359,7 @@ func nextAutomationRunNumber(runs []AutomationRun, automationID string) int {
 // instead of flooding the 100-run history buffer during prolonged offline or precheck-false intervals.
 func FoldOrAppendSkippedRun(runs []AutomationRun, candidate AutomationRun) ([]AutomationRun, AutomationRun, bool) {
 	sortAutomationRunsNewestFirst(runs)
-	var latestIdx = -1
+	latestIdx := -1
 	for i := range runs {
 		if runs[i].AutomationID == candidate.AutomationID {
 			latestIdx = i

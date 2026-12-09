@@ -12,10 +12,10 @@ import (
 )
 
 // dispatchHybridRun routes each automation run to GOrca's hybrid execution surfaces:
-// - Default (`surface == "" || surface == "terminal"`): Detached PTY + Managed Agent Hooks for ALL agents
-//   so `terminalPaneKey` and `terminalPtyId` are populated for Orca Mobile's Run Details "Open agent" button.
-// - Explicit opt-in (`surface == "chat"`): Zero-PTY Detached Structured Relay (`claude` / `codex`) with
-//   exact exit-code, reply, and token usage capture.
+//   - Default (`surface == "" || surface == "terminal"`): Detached PTY + Managed Agent Hooks for ALL agents
+//     so `terminalPaneKey` and `terminalPtyId` are populated for Orca Mobile's Run Details "Open agent" button.
+//   - Explicit opt-in (`surface == "chat"`): Zero-PTY Detached Structured Relay (`claude` / `codex`) with
+//     exact exit-code, reply, and token usage capture.
 func (svc *AutomationService) dispatchHybridRun(
 	ctx context.Context,
 	profileID string,

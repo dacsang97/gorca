@@ -457,7 +457,8 @@ func TestAutomationWorkspaceNewPerRunCollisionAndFailClosedOrcaYAMLTrust(t *test
 	}
 
 	markerBytes, err := os.ReadFile(markerPath)
-	if err != nil || strings.Count(string(markerBytes), "ran") != 2 {
+	markerText := strings.ReplaceAll(string(markerBytes), "\x00", "")
+	if err != nil || strings.Count(markerText, "ran") != 2 {
 		t.Fatalf("expected setup script to run twice with matching setupTrustHash, got err=%v content=%q", err, string(markerBytes))
 	}
 

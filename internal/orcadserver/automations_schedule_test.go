@@ -66,13 +66,13 @@ func TestAutomationScheduleCronValidationAndReachability(t *testing.T) {
 	}
 
 	for _, invalid := range []string{
-		"0 0 31 2 *",      // Impossible date (Feb 31 / EVENT_ONLY_SCHEDULE)
-		"0 0 31 4 *",      // April 31
-		"*/90 * * * *",    // Oversized minute step > 60
-		"0 9 * * */8",     // Oversized weekday step > 7
-		"0x10 9 * * *",    // Non-decimal hex rejected on strict input
-		"* * * *",         // 4 fields
-		"* * * * * *",     // 6 fields
+		"0 0 31 2 *",   // Impossible date (Feb 31 / EVENT_ONLY_SCHEDULE)
+		"0 0 31 4 *",   // April 31
+		"*/90 * * * *", // Oversized minute step > 60
+		"0 9 * * */8",  // Oversized weekday step > 7
+		"0x10 9 * * *", // Non-decimal hex rejected on strict input
+		"* * * *",      // 4 fields
+		"* * * * * *",  // 6 fields
 	} {
 		if _, err := ValidateAutomationScheduleInput(invalid, anchor); err == nil {
 			t.Fatalf("expected %q to be rejected on strict input", invalid)

@@ -307,7 +307,7 @@ func renderAutomationRowCard(c *ui.Context, s *State, row HostAutomationRow, sel
 	a := row.Automation
 	key := row.Key()
 
-	card := ui.Row(c.Key("auto-row-" + key)).FillWidth().Padding(10, 12).Gap(10).Radius(theme.RadiusMD).
+	card := ui.Row(c.Key("auto-row-"+key)).FillWidth().Padding(10, 12).Gap(10).Radius(theme.RadiusMD).
 		AlignItems(ui.Center).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 	if selected {
 		card.Background(p.BgActive).Border(1, p.BorderFocus)

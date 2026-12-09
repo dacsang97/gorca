@@ -414,7 +414,7 @@ func ValidateContainedAddDir(dirArg, containRoot, forbiddenOrcadRoot string) err
 	if strings.TrimSpace(containRoot) == "" {
 		return fmt.Errorf("--add-dir %q requires a resolved repository or workspace root.", dirArg)
 	}
-	if !filepath.IsAbs(candidate) {
+	if !filepath.IsAbs(candidate) && !strings.HasPrefix(candidate, "/") && !strings.HasPrefix(candidate, `\`) {
 		candidate = filepath.Join(containRoot, candidate)
 	}
 	absCand, err := filepath.Abs(candidate)
