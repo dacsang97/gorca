@@ -896,6 +896,11 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				return c.WorktreeRemove(ctx, wtID, false)
 			})
 		},
+		OnRenameWorkspace: func(machineID, wtID, name string) {
+			go a.changeMachineCatalog(machineID, "Rename failed", func(ctx context.Context, c *orcarpc.Client) error {
+				return c.RenameWorkspace(ctx, wtID, name)
+			})
+		},
 		OnRemoveProject: func(machineID, repoID string) {
 			go a.changeMachineCatalog(machineID, "Remove Project failed", func(ctx context.Context, c *orcarpc.Client) error {
 				return c.RepoRemove(ctx, repoID)

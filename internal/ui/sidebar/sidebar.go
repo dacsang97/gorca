@@ -23,6 +23,9 @@ type State struct {
 	projectMenus      map[string]*bool // open state of each sidebar context menu
 	removeTarget      removeTarget     // item a Remove menu action waits to confirm
 	removeOpen        bool
+	renameTarget      renameTarget // Space a Rename menu action is renaming
+	renameName        string
+	renameOpen        bool
 	collapsedStatuses map[state.Urgency]bool
 	pinnedAgents      map[string]bool
 	ShowIdleAgents    bool
@@ -120,6 +123,9 @@ type Callbacks struct {
 	// machine that holds the item (machineID "" is this computer), whichever
 	// machine is active.
 	OnRemoveWorktree func(machineID, worktreeID string)
+	// OnRenameWorkspace renames a Space (worktree or folder workspace) on the
+	// machine that holds it; name is trimmed and not empty.
+	OnRenameWorkspace func(machineID, worktreeID, name string)
 	// OnRemoveProject removes a project (repo) from the list; files stay on disk.
 	OnRemoveProject func(machineID, repoID string)
 	// OnSetProjectColor stores a project color (#rrggbb).
@@ -160,6 +166,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 		renderCollapsedRail(c, s, snap, p, cb)
 		renderNewSpaceDialog(c, s, cb)
 		renderRemoveDialog(c, s, cb)
+		renderRenameDialog(c, s, cb)
 		return
 	}
 	filtered := cb
@@ -217,6 +224,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 
 	renderNewSpaceDialog(c, s, cb)
 	renderRemoveDialog(c, s, cb)
+	renderRenameDialog(c, s, cb)
 }
 
 func mergeMachineAgents(machines []MachineCatalog) []*state.AgentItem {

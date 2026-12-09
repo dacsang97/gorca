@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -991,6 +992,16 @@ func (c catalog) worktreeSetMeta(ctx context.Context, rawParams json.RawMessage)
 				entry[allowed] = v
 			}
 		}
+		// As in Orca: a typed name pins the label, so an automatic rename (first
+		// agent message) never replaces it; clearing the name unpins it.
+		if v, ok := fields["displayName"]; ok {
+			var name string
+			_ = json.Unmarshal(v, &name)
+			entry["displayNameIsPinned"] = json.RawMessage(strconv.FormatBool(strings.TrimSpace(name) != ""))
+		}
+		if v, ok := fields["firstAgentMessageRenameError"]; ok && string(v) == "null" {
+			entry["firstAgentMessageRenameError"] = v
+		}
 		metaMap[targetKey] = entry
 		encoded, mErr := json.Marshal(metaMap)
 		if mErr != nil {
@@ -1001,5 +1012,10 @@ func (c catalog) worktreeSetMeta(ctx context.Context, rawParams json.RawMessage)
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
-	return map[string]any{"ok": true}, nil
+	// Orca answers with the updated worktree; "ok" stays for older GOrca clients.
+	out := map[string]any{"ok": true}
+	if wt, rpcErr := c.resolveWorktree(ctx, wtID); rpcErr == nil {
+		out["worktree"] = wt
+	}
+	return out, nil
 }
