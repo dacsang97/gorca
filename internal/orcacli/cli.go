@@ -430,6 +430,14 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		return CLIExitCode(vErr, parsed.CommandPath)
 	}
 
+	if code, lErr, handled := runLocalSkillsCommand(strings.Join(parsed.CommandPath, " "), parsed, jsonOut, stdout); handled {
+		if lErr != nil {
+			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
+			return CLIExitCode(lErr, parsed.CommandPath)
+		}
+		return code
+	}
+
 	userDataPath, uErr := resolveUserDataPath()
 	if uErr != nil {
 		cliErr := newCLIError("runtime_error", uErr.Error(), nil)
@@ -485,6 +493,12 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	if mapErr != nil {
 		ReportCLIError(stdout, stderr, mapErr, jsonOut, parsed.CommandPath, fullFlag)
 		return CLIExitCode(mapErr, parsed.CommandPath)
+	}
+	if params, ok := rpcParams.(map[string]any); ok {
+		if pErr := prepareRuntimeParams(ctx, tr, key, params, cwd); pErr != nil {
+			ReportCLIError(stdout, stderr, pErr, jsonOut, parsed.CommandPath, fullFlag)
+			return CLIExitCode(pErr, parsed.CommandPath)
+		}
 	}
 	if localResult != nil {
 		rawLocal, _ := jsonMarshalNoEscape(localResult)

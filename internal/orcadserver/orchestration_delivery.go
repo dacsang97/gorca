@@ -1,0 +1,357 @@
+package orcadserver
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+// Orchestration mail is told to its recipient's terminal only when the agent
+// there can take it: at rest (or mid-turn for --interrupt), not on a prompt it
+// could answer by mistake, and not while a person is typing into it. Mail that
+// cannot be told yet stays pending and is retried, so a coordinator that ends
+// its turn always hears about its workers. The same pass reports workers that
+// stopped without worker_done.
+
+const (
+	deliveryInterval = time.Second
+	// humanQuiet: a person who typed this recently is still at the keyboard.
+	humanQuiet = 1500 * time.Millisecond
+	// draftHold bounds how long an unsent draft holds deliveries after its last key.
+	draftHold = 60 * time.Second
+	// pendingMailTTL: older untold mail is left for `check` instead of typed in.
+	pendingMailTTL = 24 * time.Hour
+	// agentGoneAfter: passes without a seen agent before its worker counts as exited,
+	// so a moment of detection between processes is not an exit.
+	agentGoneAfter = 3
+)
+
+// inputGate tracks what people type into each terminal, so typed deliveries
+// never submit a half-written draft.
+type inputGate struct {
+	mu    sync.Mutex
+	terms map[string]*draftState
+}
+
+type draftState struct {
+	lastHuman time.Time
+	draft     int  // characters typed since the last submit or clear
+	escape    bool // inside an escape sequence, which types no text
+}
+
+func newInputGate() *inputGate { return &inputGate{terms: map[string]*draftState{}} }
+
+// observe records keys a person sent to handle.
+func (g *inputGate) observe(handle string, payload []byte) {
+	if g == nil || len(payload) == 0 {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	d := g.terms[handle]
+	if d == nil {
+		d = &draftState{}
+		g.terms[handle] = d
+	}
+	d.lastHuman = time.Now()
+	for _, b := range payload {
+		switch {
+		case d.escape:
+			// CSI/SS3 sequences end on a final byte; a bare ESC pair ends on its second byte.
+			if b >= 0x40 && b <= 0x7e && b != '[' && b != 'O' {
+				d.escape = false
+			}
+		case b == 0x1b:
+			d.escape = true
+		case b == '\r' || b == '\n' || b == 0x03 || b == 0x15: // submit, ctrl+c, ctrl+u
+			d.draft = 0
+		case b == 0x7f || b == 0x08:
+			if d.draft > 0 {
+				d.draft--
+			}
+		case b >= 0x20 && utf8.RuneStart(b):
+			d.draft++
+		}
+	}
+}
+
+// hold is how long deliveries to handle must still wait for its person.
+func (g *inputGate) hold(handle string) time.Duration {
+	if g == nil {
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	d := g.terms[handle]
+	if d == nil {
+		return 0
+	}
+	wait := humanQuiet
+	if d.draft > 0 {
+		wait = draftHold
+	}
+	if left := wait - time.Since(d.lastHuman); left > 0 {
+		return left
+	}
+	return 0
+}
+
+// terminalView is what delivery needs to know about one live terminal.
+type terminalView struct {
+	agent *detectedTerminalAgent
+}
+
+// liveTerminals maps each live terminal handle to its foreground agent, if any.
+func (s *runtimeServer) liveTerminals(ctx context.Context) (map[string]terminalView, bool) {
+	if s.terminal == nil || !s.terminal.hasLiveHost() {
+		return nil, false
+	}
+	sessions, err := s.terminal.listSessions(ctx)
+	if err != nil {
+		return nil, false
+	}
+	out := make(map[string]terminalView, len(sessions.Sessions))
+	for _, sess := range sessions.Sessions {
+		if !sess.IsAlive {
+			continue
+		}
+		var view terminalView
+		if rec, ok := s.terminal.record(sess); ok {
+			view.agent = resolveLiveTerminalAgentForServer(s, sess, rec)
+		}
+		out[sess.SessionID] = view
+	}
+	return out, true
+}
+
+// agentOnPrompt: the agent waits on a dialog that typing could answer.
+func agentOnPrompt(a *detectedTerminalAgent) bool {
+	return a != nil && (a.State == "blocked" || a.State == "waiting")
+}
+
+// canTakeMail reports whether mail may be typed into a terminal now.
+func (s *runtimeServer) canTakeMail(handle string, view terminalView, alive, interrupt bool) bool {
+	a := view.agent
+	if !alive || a == nil || agentOnPrompt(a) || s.inputGate.hold(handle) > 0 {
+		return false
+	}
+	return interrupt || a.State != "working"
+}
+
+// startOrchestrationDelivery runs pending deliveries and worker supervision
+// for as long as the runtime runs. kick asks for a pass now.
+func (s *runtimeServer) startOrchestrationDelivery(ctx context.Context) {
+	h := s.orchestration
+	if h == nil {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(deliveryInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			case <-h.kick:
+			}
+			if !h.hasOrchestrationWork() {
+				continue
+			}
+			passCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			s.orchestrationPass(passCtx)
+			cancel()
+		}
+	}()
+}
+
+func (h *orchestrationHub) kickDelivery() {
+	select {
+	case h.kick <- struct{}{}:
+	default:
+	}
+}
+
+// hasOrchestrationWork: some running worker to watch or untold terminal mail.
+func (h *orchestrationHub) hasOrchestrationWork() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, w := range h.state.Workers {
+		if w.Status == "running" {
+			return true
+		}
+	}
+	return len(h.pendingMailLocked(time.Now())) > 0
+}
+
+// pendingMailLocked groups untold, unread mail by recipient terminal.
+func (h *orchestrationHub) pendingMailLocked(now time.Time) map[string][]*orchMessage {
+	out := map[string][]*orchMessage{}
+	cutoff := now.Add(-pendingMailTTL).UnixMilli()
+	for _, m := range h.state.Messages {
+		if m.Read || m.Woken || !strings.HasPrefix(m.To, "term_") || m.CreatedAt < cutoff {
+			continue
+		}
+		out[m.To] = append(out[m.To], m)
+	}
+	return out
+}
+
+func (s *runtimeServer) orchestrationPass(ctx context.Context) {
+	views, ok := s.liveTerminals(ctx)
+	if !ok {
+		return
+	}
+	if s.superviseWorkers(views) {
+		s.orchestration.broadcastDockUpdate(s.id)
+		s.emitClientEvent(struct {
+			Type string `json:"type"`
+		}{Type: "agentOrchestrationChanged"})
+	}
+	h := s.orchestration
+	h.mu.Lock()
+	mailboxes := make([]string, 0)
+	for mailbox := range h.pendingMailLocked(time.Now()) {
+		mailboxes = append(mailboxes, mailbox)
+	}
+	h.mu.Unlock()
+	sort.Strings(mailboxes)
+	for _, mailbox := range mailboxes {
+		s.deliverMailbox(ctx, mailbox, views)
+	}
+}
+
+// deliverMail tries to tell mailbox about its pending mail now; the delivery
+// loop retries what it cannot.
+func (s *runtimeServer) deliverMail(ctx context.Context, mailbox string) string {
+	if !strings.HasPrefix(mailbox, "term_") {
+		return "queued"
+	}
+	views, ok := s.liveTerminals(ctx)
+	if !ok || !s.deliverMailbox(ctx, mailbox, views) {
+		s.orchestration.kickDelivery()
+		return "queued"
+	}
+	return "woke"
+}
+
+// deliverMailbox types one pointer naming all of mailbox's untold mail.
+// Deliveries are serialised so two passes never type into a terminal at once.
+func (s *runtimeServer) deliverMailbox(ctx context.Context, mailbox string, views map[string]terminalView) bool {
+	h := s.orchestration
+	h.deliverMu.Lock()
+	defer h.deliverMu.Unlock()
+
+	h.mu.Lock()
+	pending := h.pendingMailLocked(time.Now())[mailbox]
+	ids := make([]string, 0, len(pending))
+	interrupt := false
+	for _, m := range pending {
+		ids = append(ids, m.ID)
+		interrupt = interrupt || m.Interrupt
+	}
+	h.mu.Unlock()
+	view, alive := views[mailbox]
+	if len(ids) == 0 || !s.canTakeMail(mailbox, view, alive, interrupt) {
+		return false
+	}
+
+	noun := "message"
+	if len(ids) > 1 {
+		noun = "messages"
+	}
+	text := fmt.Sprintf("You have %d orchestration %s (%s). Run `orca orchestration check --terminal %s`.",
+		len(ids), noun, strings.Join(ids, ", "), mailbox)
+	if interrupt && view.agent.State == "working" {
+		if err := s.terminal.host.Write(ctx, mailbox, "\x1b"); err != nil {
+			return false
+		}
+		time.Sleep(workerWakeDelay)
+	}
+	if err := s.terminal.host.Write(ctx, mailbox, text); err != nil {
+		return false
+	}
+	time.Sleep(workerWakeDelay)
+	// A person may have started typing while the pointer went in: leave it
+	// unsubmitted for them rather than send their keys with it.
+	if s.inputGate.hold(mailbox) > humanQuiet-workerWakeDelay {
+		return false
+	}
+	if err := s.terminal.host.Write(ctx, mailbox, "\r"); err != nil {
+		return false
+	}
+
+	h.mu.Lock()
+	for _, id := range ids {
+		if m := h.messageLocked(id); m != nil {
+			m.Woken = true
+		}
+	}
+	h.saveLocked()
+	h.mu.Unlock()
+	return true
+}
+
+// superviseWorkers tells coordinators about workers that stopped without
+// worker_done: their terminal or agent exited, or the agent waits on a
+// prompt. Reports true when any worker changed.
+func (s *runtimeServer) superviseWorkers(views map[string]terminalView) bool {
+	h := s.orchestration
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now().UnixMilli()
+	changed := false
+	if h.agentMisses == nil {
+		h.agentMisses = map[string]int{}
+	}
+	for _, w := range h.state.Workers {
+		if w.Status != "running" || w.TerminalHandle == "" {
+			continue
+		}
+		view, alive := views[w.TerminalHandle]
+		if view.agent == nil && w.SeenAgent && alive {
+			h.agentMisses[w.DispatchID]++
+		} else {
+			delete(h.agentMisses, w.DispatchID)
+		}
+		switch {
+		case !alive:
+			h.escalateLocked(w, "exited", "Its terminal closed before it reported worker_done.", now)
+			w.Status = "exited"
+		case view.agent == nil && w.SeenAgent:
+			if h.agentMisses[w.DispatchID] < agentGoneAfter {
+				continue
+			}
+			delete(h.agentMisses, w.DispatchID)
+			h.escalateLocked(w, "exited", "Its agent exited to the shell before it reported worker_done.", now)
+			w.Status = "exited"
+		case agentOnPrompt(view.agent) && !w.Blocked:
+			w.SeenAgent, w.Blocked = true, true
+			h.escalateLocked(w, "blocked", "Its agent is waiting on a prompt in its terminal.", now)
+		case view.agent != nil && !agentOnPrompt(view.agent) && (w.Blocked || !w.SeenAgent):
+			w.SeenAgent, w.Blocked = true, false
+		default:
+			continue
+		}
+		w.UpdatedAt = now
+		changed = true
+	}
+	if changed {
+		h.saveLocked()
+	}
+	return changed
+}
+
+// escalateLocked mails w's coordinator that w stopped for reason.
+func (h *orchestrationHub) escalateLocked(w *orchWorker, reason, detail string, now int64) {
+	h.state.Messages = append(h.state.Messages, &orchMessage{
+		ID: newOrchID("msg"), RunID: w.RunID, From: firstNonempty(w.TerminalHandle, "dispatch:"+w.DispatchID),
+		To: firstNonempty(w.CoordinatorTerminal, coordinatorMailbox), Type: "escalation",
+		Subject: "Worker " + w.DispatchID + " " + reason, Body: detail, StopReason: reason,
+		TaskID: w.TaskID, DispatchID: w.DispatchID, CreatedAt: now,
+	})
+}

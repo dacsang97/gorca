@@ -18,13 +18,13 @@ type page struct {
 }
 
 var pages = [...]page{
-	TabAppearance:  {"Appearance", "Choose how GOrca looks and how large text appears.", "theme color mode system light dark typography font size terminal editor diff", icons.Paintbrush},
-	TabAgentHooks:  {"Agent Hooks", "Set up activity and conversation titles for coding agents on this computer.", "integrations codex claude code pi omp oh my pi approval repair", icons.Sparkles},
-	TabHosts:       {"Machines", "Manage saved connections and who can access this computer.", "remote hosts add machine orca link share this machine copy pair revoke access remove ssh wsl retry", icons.Desktop},
-	TabKeybindings: {"Shortcuts", "See the keys for common workspace and terminal actions.", "keyboard keybindings hotkeys command palette quick open find search split close save", icons.Keyboard},
-	TabRuntime:     {"Runtime", "Check the Orca connection and configure networking.", "server process diagnostics profile path tailscale tailnet network lan loopback bind listening hostname permissions accessibility screen recording tcc macos privacy", icons.Server},
-	TabProfiles:    {"Profiles", "Switch GOrca profiles or preview an import from Orca.", "account workspace credentials migration re-import", icons.Layers},
-	TabUpdates:     {"Updates", "Manage the GOrca desktop app and local runtime helpers.", "check for updates upgrade release version app software runtime helpers install download repair restart", icons.Refresh},
+	TabAppearance:   {"Appearance", "Choose how GOrca looks and how large text appears.", "theme color mode system light dark typography font size terminal editor diff", icons.Paintbrush},
+	TabIntegrations: {"Integrations", "Connect coding agents on this computer to GOrca.", "orchestrator orchestration skill workers coordinator agent hooks activity titles codex claude code opencode gemini pi omp oh my pi approval repair", icons.Sparkles},
+	TabHosts:        {"Machines", "Manage saved connections and who can access this computer.", "remote hosts add machine orca link share this machine copy pair revoke access remove ssh wsl retry", icons.Desktop},
+	TabKeybindings:  {"Shortcuts", "See the keys for common workspace and terminal actions.", "keyboard keybindings hotkeys command palette quick open find search split close save", icons.Keyboard},
+	TabRuntime:      {"Runtime", "Check the Orca connection and configure networking.", "server process diagnostics profile path tailscale tailnet network lan loopback bind listening hostname permissions accessibility screen recording tcc macos privacy", icons.Server},
+	TabProfiles:     {"Profiles", "Switch GOrca profiles or preview an import from Orca.", "account workspace credentials migration re-import", icons.Layers},
+	TabUpdates:      {"Updates", "Manage the GOrca desktop app and local runtime helpers.", "check for updates upgrade release version app software runtime helpers install download repair restart", icons.Refresh},
 }
 
 var navGroups = [...]struct {
@@ -33,7 +33,7 @@ var navGroups = [...]struct {
 }{
 	{"Connections", []Tab{TabRuntime, TabHosts}},
 	{"Workspace", []Tab{TabAppearance, TabKeybindings}},
-	{"Setup", []Tab{TabAgentHooks, TabProfiles, TabUpdates}},
+	{"Setup", []Tab{TabIntegrations, TabProfiles, TabUpdates}},
 }
 
 // Render draws the grouped Settings sidebar and scrollable page body.
@@ -68,8 +68,8 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 					switch s.ActiveTab {
 					case TabAppearance:
 						appearancePage(c, s, p, cb.OnChangeTheme, cb.OnChangeFontSize)
-					case TabAgentHooks:
-						agentHooksPage(c, s, rt, p, cb)
+					case TabIntegrations:
+						integrationsPage(c, s, rt, p, cb)
 					case TabHosts:
 						machinesPage(c, s, rt, p, cb)
 						inboundAccess(c, s, p, cb.OnInboundAccess)

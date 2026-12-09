@@ -206,6 +206,8 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 			_ = m.server.terminal.host.Detach(ctx, s.handle)
 		}
 	case orcarpc.OpInput:
+		// Stream input is a person's typing: hold orchestration deliveries for it.
+		m.server.inputGate.observe(s.handle, frame.Payload)
 		// Deduplicate sequenced inputs within this runtime session so reconnect retries never double-write.
 		if frame.Seq > 0 {
 			key := connStreamKey(c, s.id, s.handle)

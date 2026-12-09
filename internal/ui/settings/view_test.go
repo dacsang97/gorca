@@ -10,6 +10,7 @@ import (
 	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/orcaskills"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
@@ -36,7 +37,7 @@ func saveSettingsSnapshot(t *testing.T, name string, tester *ui.Tester) {
 
 func TestAgentHooksSettingsPageRendersStatesAndToggle(t *testing.T) {
 	st := NewState()
-	st.ActiveTab = TabAgentHooks
+	st.ActiveTab = TabIntegrations
 	st.AgentHooks = &agenthooks.SetupStatus{
 		Enabled:        true,
 		ReceiverActive: true,
@@ -61,7 +62,9 @@ func TestAgentHooksSettingsPageRendersStatesAndToggle(t *testing.T) {
 	}, 860, 680)
 
 	for _, want := range []string{
-		"Agent Hooks",
+		"Integrations",
+		"Orchestrator",
+		"Agent hooks",
 		"Enabled",
 		"Reopen existing tabs",
 		"Codex",
@@ -91,6 +94,51 @@ func TestAgentHooksSettingsPageRendersStatesAndToggle(t *testing.T) {
 	tester.Frame()
 	if tester.HasText("Local host only") || !tester.HasText("Report agent status and titles") {
 		t.Fatalf("Agent Hooks depend on the active machine: %v", tester.Texts())
+	}
+}
+
+func TestOrchestratorSettingsInstallsSkillAndShowsCoverage(t *testing.T) {
+	st := NewState()
+	st.ActiveTab = TabIntegrations
+	st.OrchestrationSkill = &orcaskills.Status{
+		Agents: []orcaskills.AgentStatus{
+			{Agent: "claude", Path: "~/.claude/skills"},
+			{Agent: "codex", Path: "~/.agents/skills"},
+			{Agent: "aider", Unsupported: true},
+		},
+	}
+	var installed *bool
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, st, state.RuntimeStatus{Connected: true, Owned: true}, theme.Dark, Callbacks{
+			OnSetOrchestrationSkill: func(on bool) { installed = &on },
+		})
+	}, 860, 900)
+
+	for _, want := range []string{"Orchestration skill", "Missing", "No skills support"} {
+		if !tester.HasText(want) {
+			t.Fatalf("Orchestrator section missing %q; rendered texts: %v", want, tester.Texts())
+		}
+	}
+	if err := tester.Click("Install orchestration skill"); err != nil {
+		t.Fatalf("Click switch: %v", err)
+	}
+	if installed == nil || !*installed {
+		t.Fatalf("switch should request install, got %v", installed)
+	}
+
+	// An installed but older copy offers an update alongside the switch.
+	st.OrchestrationSkill.Installed = true
+	st.OrchestrationSkill.Agents[0].Installed = true
+	installed = nil
+	tester.Frame()
+	if !tester.HasText("Ready") {
+		t.Fatalf("installed agent should read Ready: %v", tester.Texts())
+	}
+	if err := tester.Click("Update"); err != nil {
+		t.Fatalf("Click Update: %v", err)
+	}
+	if installed == nil || !*installed {
+		t.Fatalf("Update should reinstall, got %v", installed)
 	}
 }
 
