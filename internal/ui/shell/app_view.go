@@ -341,6 +341,11 @@ func (a *App) OpenTerminalFileLink(wtID, rawLink string) {
 			return
 		}
 		rel := res.RelativePath
+		if rel == "" && res.AbsolutePath != "" {
+			// Files outside every workspace come back without a relative path.
+			a.openTerminalFileOutsideWorkspace(wtID, res.AbsolutePath)
+			return
+		}
 		if rel == "" {
 			rel = pathPart
 		}

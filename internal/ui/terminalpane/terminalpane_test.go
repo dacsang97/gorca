@@ -180,7 +180,7 @@ func TestHandleOpenLinkFailClosedSecurity(t *testing.T) {
 	}
 
 	blocked := []string{
-		"file:///etc/passwd",
+		"file://evil.host/share/payload.exe",
 		"smb://evil.host/share/payload.exe",
 		"ms-msdt:id PCWDiagnostic",
 		"ssh://attacker@host",
@@ -212,6 +212,20 @@ func TestHandleOpenLinkFailClosedSecurity(t *testing.T) {
 	}
 	if len(openedFiles) != 1 || !strings.Contains(openedFiles[0], "app_view.go:42:10") {
 		t.Fatalf("workspace path not routed to editor: %v", openedFiles)
+	}
+
+	for _, local := range []struct{ link, want string }{
+		{"file:///var/folders/x/a%20b.png", "/var/folders/x/a b.png"},
+		{"file://localhost/tmp/shot.png", "/tmp/shot.png"},
+	} {
+		openedFiles = nil
+		HandleOpenLink(local.link, cb)
+		if len(openedFiles) != 1 || openedFiles[0] != local.want {
+			t.Fatalf("local file URL %q not routed as path %q: %v", local.link, local.want, openedFiles)
+		}
+	}
+	if len(rejected) != len(blocked) {
+		t.Fatalf("local file URLs must not be rejected: %v", rejected)
 	}
 }
 
