@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.9.0](https://github.com/dacsang97/gorca/compare/v0.8.0...v0.9.0) (2026-12-09)
+
+
+### Features
+
+* Orchestrator integration and CLI worktree sync ([#72](https://github.com/dacsang97/gorca/issues/72)) ([a778658](https://github.com/dacsang97/gorca/commit/a778658fa1f832983d9bbcdb50b14d55f8ef50b4))
+* **sidebar:** rename worktrees and folder workspaces ([#70](https://github.com/dacsang97/gorca/issues/70)) ([a592530](https://github.com/dacsang97/gorca/commit/a5925301297a79185d0433e418db353a69fa6dfc))
+* **ui:** show update notices in the bottom right corner ([#69](https://github.com/dacsang97/gorca/issues/69)) ([b4dbb5f](https://github.com/dacsang97/gorca/commit/b4dbb5fcb8097d3c31e4a800177d735399a6a483))
+
+
+### Bug Fixes
+
+* **orcad:** refuse a Gorca profile as the Orca cutover source ([#67](https://github.com/dacsang97/gorca/issues/67)) ([a5f489a](https://github.com/dacsang97/gorca/commit/a5f489a820b6b85c86c436f60b6e5989a78e66cb))
+
 ## [0.8.0](https://github.com/dacsang97/gorca/compare/v0.7.0...v0.8.0) (2026-12-09)
 
 
