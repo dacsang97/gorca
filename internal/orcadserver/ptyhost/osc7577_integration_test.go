@@ -28,7 +28,7 @@ func TestOSC7577RealBridgeRecovery(t *testing.T) {
 		t.Skip("openssl is needed to sign the fixture report")
 	}
 	t.Setenv("GORCA_PTY_WORKER_SELF_EXEC", "1")
-	t.Setenv("GORCA_ENABLE_OSC7577", "1")
+	t.Setenv(orcad.ProgramResumeEnv, "")
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +38,7 @@ func TestOSC7577RealBridgeRecovery(t *testing.T) {
 	defer cancel()
 	start := func() *Client {
 		t.Helper()
-		client, err := StartWithWorkerExec(ctx, self, bridge, filepath.Join(base, "state"))
+		client, err := StartWithWorkerExec(ctx, self, bridge, filepath.Join(base, "native-pty"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,6 +69,9 @@ func TestOSC7577RealBridgeRecovery(t *testing.T) {
 	}
 	command := fmt.Sprintf(`read unused; [ -n "$OSC7577_TOKEN" ] || exit 3; body="pid=$$:time=$(date +%%s):argv=%s"; mac=$(printf '%%s:%%s' "$body" "$OSC7577_TOKEN" | openssl dgst -sha256); printf '\033]7577;%%s:mac=%%s\007registered\n' "$body" "${mac##* }"; sleep 30`, strings.Join(args, ","))
 	old := start()
+	if err := orcad.SetProgramResumeEnabled(base, true); err != nil {
+		t.Fatal(err)
+	}
 	created, err := old.CreateOrAttach(ctx, CreateRequest{SessionID: "term_osc7577_source", ShellOverride: "/bin/sh", CWD: base, Command: command})
 	if err != nil || created.PID == nil {
 		t.Fatalf("create isolated terminal: %v", err)

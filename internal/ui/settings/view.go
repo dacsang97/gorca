@@ -26,6 +26,7 @@ const (
 	TabRuntime
 	TabProfiles
 	TabUpdates
+	TabExperimental
 )
 
 type HelperStatus struct {
@@ -77,6 +78,7 @@ type State struct {
 
 	AgentHooks             *agenthooks.SetupStatus
 	AgentHooksBusy         bool
+	ProgramResumeError     string
 	Tailnet                *orcarpc.TailnetStatus
 	TailnetBusy            bool
 	ConfirmTailnetSignOut  bool

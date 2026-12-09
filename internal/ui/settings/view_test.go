@@ -94,6 +94,33 @@ func TestAgentHooksSettingsPageRendersStatesAndToggle(t *testing.T) {
 	}
 }
 
+func TestExperimentalProgramResume(t *testing.T) {
+	if !orcad.ProgramResumeSupported() {
+		t.Skip("requires an unelevated macOS or Linux user")
+	}
+	t.Setenv(orcad.ProgramResumeEnv, "")
+	profile := t.TempDir()
+	st := NewState()
+	st.ActiveTab = TabExperimental
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, st, state.RuntimeStatus{Connected: true, Owned: true, UserDataDir: profile}, theme.Dark, Callbacks{})
+	}, 860, 680)
+	if err := tester.Click("Enable"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !orcad.ProgramResumeEnabled(profile) || !tester.HasText("Enabled") {
+		t.Fatal("experimental setting did not enable program resume")
+	}
+	saveSettingsSnapshot(t, "experimental-program-resume", tester)
+	if err := tester.Click("Disable"); err != nil {
+		t.Fatal(err)
+	}
+	if orcad.ProgramResumeEnabled(profile) {
+		t.Fatal("experimental setting did not disable program resume")
+	}
+}
+
 func TestEmbeddedTailnetSettings(t *testing.T) {
 	st := NewState()
 	st.ActiveTab = TabRuntime

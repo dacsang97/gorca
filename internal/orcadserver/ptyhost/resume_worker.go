@@ -17,7 +17,6 @@ import (
 
 const (
 	resumeTokenEnv       = "OSC7577_TOKEN"
-	resumeEnableEnv      = "GORCA_ENABLE_OSC7577"
 	resumeOwnerGrace     = 2 * time.Second
 	maxResumeOwners      = 64
 	maxResumeAtStamp     = 16
@@ -57,6 +56,7 @@ type resumeScope struct {
 type savedResume struct {
 	Source      ResumeSource
 	Epoch       string
+	Generation  string
 	UID         int
 	Scope       resumeScope
 	Worker      resumeProcessID
@@ -79,9 +79,10 @@ type resumeStamp struct {
 
 type resumePane struct {
 	// Immutable after publication.
-	source ResumeSource
-	file   string
-	token  string
+	source     ResumeSource
+	file       string
+	token      string
+	generation string
 
 	// The resume worker lock protects the remainder of this state.
 	root      resumeProcessID
@@ -117,7 +118,7 @@ func scrubResumeToken() {
 }
 
 func newResumeWorker(stateDir string) *resumeWorker {
-	if os.Getenv(resumeEnableEnv) != "1" || !resumeUnelevated() {
+	if !resumeUnelevated() {
 		return nil
 	}
 	uid := os.Getuid()
@@ -164,10 +165,18 @@ func resumeSafeID(id string) bool {
 	return true
 }
 
+func (r *resumeWorker) generation() string {
+	return orcad.ProgramResumeGeneration(r.dir.ReadFile(orcad.ProgramResumeSettingFile))
+}
+
 func (r *resumeWorker) newPane(handle, incarnation string) *resumePane {
+	generation := r.generation()
+	if generation == "" {
+		return nil
+	}
 	source := ResumeSource{Handle: handle, IncarnationID: incarnation}
 	if file := resumeFile(source); file != "" {
-		return &resumePane{source: source, file: file, token: rand.Text()}
+		return &resumePane{source: source, file: file, token: rand.Text(), generation: generation}
 	}
 	return nil
 }
@@ -213,6 +222,10 @@ func (r *resumeWorker) capture(pane *resumePane, body string, now int64) {
 }
 
 func (r *resumeWorker) applyLocked(pane *resumePane, report verifiedResumeReport, now int64) {
+	if r.generation() != pane.generation {
+		r.forgetLocked(pane)
+		return
+	}
 	if max(now, report.stamp)-min(now, report.stamp) > resumeTimeSkew {
 		return
 	}
@@ -256,6 +269,7 @@ func (r *resumeWorker) applyLocked(pane *resumePane, report verifiedResumeReport
 		saved := savedResume{
 			Source: pane.source, Epoch: r.epoch, UID: r.uid, Scope: r.scope, Worker: r.worker,
 			Root: pane.root, Owner: owner, Argv: report.argv, CWD: report.cwd, CWDReported: report.cwd != "",
+			Generation: pane.generation,
 		}
 		if saved.CWD == "" {
 			saved.CWD = resumeOwnerCWD(owner)
@@ -408,6 +422,10 @@ func (r *resumeWorker) consume(source *ResumeSource) *savedResume {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	generation := r.generation()
+	if generation == "" {
+		return nil
+	}
 	f, err := r.dir.OpenFile(name, os.O_RDONLY|resumeReadFlags, 0)
 	if err != nil {
 		return nil
@@ -421,6 +439,7 @@ func (r *resumeWorker) consume(source *ResumeSource) *savedResume {
 	data, err := io.ReadAll(io.LimitReader(f, maxResumeRecord+1))
 	var saved savedResume
 	if err != nil || len(data) > maxResumeRecord || json.Unmarshal(data, &saved) != nil ||
+		(saved.Generation != generation && !(saved.Generation == "" && generation == "environment")) ||
 		saved.Source != *source || saved.UID != r.uid || saved.Epoch == "" || saved.Epoch == r.epoch ||
 		!saved.Worker.valid() || !saved.Root.valid() || !saved.Owner.valid() || len(saved.Argv) == 0 ||
 		saved.Scope.Boot == "" || saved.Scope.Machine != r.scope.Machine || saved.Scope.Namespace != r.scope.Namespace {

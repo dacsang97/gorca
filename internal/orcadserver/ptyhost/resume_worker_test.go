@@ -20,6 +20,7 @@ import (
 
 func resumeFixtureWorker(t *testing.T, dir, epoch string, processes map[int]resumeProcess, uncertain map[int]bool) *resumeWorker {
 	t.Helper()
+	t.Setenv("GORCA_ENABLE_OSC7577", "1")
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)

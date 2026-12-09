@@ -56,7 +56,7 @@ Paste a screenshot or copied files, or drop files onto a terminal pane, to inser
 
 ### Resume terminal programs after a restart
 
-On macOS and Linux, set `GORCA_ENABLE_OSC7577=1` in the environment that starts `orcad`, then start a new PTY host and open a new terminal. An OSC 7577-aware program (for example, Pi) can register a resume command. If the PTY host is lost, reopening the workspace can restore that program in its saved pane instead of opening a fresh shell. Existing live panes reattach normally; closing a pane or quitting its program does not schedule a relaunch.
+On macOS and Linux, go to **Settings → Experimental → Program Resume (OSC 7577)**, click **Enable**, and open a new terminal. An OSC 7577-aware program (for example, Pi) can register a resume command. If the PTY host is lost, reopening the workspace can restore that program in its saved pane instead of opening a fresh shell. Existing live panes reattach normally; closing a pane or quitting its program does not schedule a relaunch.
 
 Enable this only for profiles where you trust the programs you run locally: a program that registers a resume command can cause it to run later under your account. Resume is off by default and does not apply to elevated sessions, Windows, or paired remote hosts.
 
