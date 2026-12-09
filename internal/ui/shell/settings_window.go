@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/macosperm"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -93,9 +94,7 @@ func (a *App) showSettingsWindow(prepare func()) {
 				a.Invalidate()
 			}
 		})
-		if cl := a.Client(); cl != nil {
-			go a.refreshSettingsHosts(cl)
-		}
+		go a.refreshSettingsHosts()
 		go a.refreshRemoteServers()
 		go a.refreshMacPermissionsAsync()
 		a.updateInboundMachineAccess("")
@@ -122,25 +121,20 @@ func (a *App) settingsView(c *ui.Context) {
 	a.mu.RLock()
 	profiles, activeProfileID := a.Migration.Profiles, a.Migration.ActiveProfileID
 	a.mu.RUnlock()
-	settings.Render(c, a.settings, snap.Runtime, p, settings.Callbacks{
+	// Settings manages this computer: it is given this computer's runtime
+	// whichever machine's workspace is open.
+	a.settings.ActiveConnected = snap.Runtime.Connected
+	settings.Render(c, a.settings, a.localRuntimeStatus(snap), p, settings.Callbacks{
 		OnChangeTheme: func(mode theme.Mode) {
 			a.setThemeMode(mode)
-			a.persistThemeSettingAsync(mode)
+			a.saveAppPreferences()
 		},
 		OnChangeFontSize: func(size int) {
 			a.setFontSize(size)
-			a.persistFontSizeAsync(size)
+			a.saveAppPreferences()
 		},
-		OnAddSSH: func(target orcarpc.SSHTarget) {
-			if cl := a.Client(); cl != nil {
-				go a.addSSHTarget(cl, target)
-			}
-		},
-		OnRemoveSSH: func(id string) {
-			if cl := a.Client(); cl != nil {
-				go a.removeSSHTarget(cl, id)
-			}
-		},
+		OnAddSSH:            func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },
+		OnRemoveSSH:         func(id string) { go a.removeSSHTarget(id) },
 		OnRetryMachine:      a.retryMachineConnection,
 		MachineProbeStatus:  a.machineProbeStatus,
 		OnInboundAccess:     a.updateInboundMachineAccess,
@@ -186,11 +180,7 @@ func (a *App) settingsView(c *ui.Context) {
 		ActiveProfileID: activeProfileID,
 		OnSwitchProfile: a.switchActiveProfileAsync,
 		OnToggleHooks:   func(enabled bool) { go a.toggleAgentHooksAsync(enabled) },
-		OnRefreshHooks: func() {
-			if cl := a.Client(); cl != nil {
-				go a.refreshAgentHooksStatus(cl)
-			}
-		},
+		OnRefreshHooks:  func() { go a.refreshAgentHooksStatus() },
 		OnImportProfile: func() {
 			a.mu.Lock()
 			a.Migration.Open = true
@@ -204,9 +194,10 @@ func (a *App) settingsView(c *ui.Context) {
 }
 
 func (a *App) macPermissionTargetPath() string {
-	snap := a.Store.Snapshot()
-	if snap.Runtime.UserDataDir != "" {
-		stable := filepath.Join(snap.Runtime.UserDataDir, "runtime-images", "current", "orcad")
+	// The binary is this computer's runtime's, whichever machine is open.
+	rt := a.localRuntimeStatus(a.Store.Snapshot())
+	if rt.UserDataDir != "" {
+		stable := filepath.Join(rt.UserDataDir, "runtime-images", "current", "orcad")
 		if info, err := os.Stat(stable); err == nil && !info.IsDir() {
 			return stable
 		}
@@ -289,42 +280,46 @@ func (a *App) setFontSize(size int) {
 	a.InvalidateViews()
 }
 
-func (a *App) persistFontSizeAsync(size int) {
-	go func() {
-		if cl := a.Client(); cl != nil {
-			_ = cl.SettingsUpdate(context.Background(), map[string]any{"fontSize": size})
+// refreshSettingsHosts reloads what Settings shows of this computer's
+// runtime: SSH targets, WSL distros and agent hooks.
+func (a *App) refreshSettingsHosts() {
+	var targets []orcarpc.SSHTarget
+	var distros []orcarpc.WSLDistro
+	var sshErr, wslErr error
+	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+	defer cancel()
+	err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+		if !a.isActiveMachine("") {
+			// Connecting may have started this computer's runtime: let the
+			// probe see it, as Settings shows its status from there.
+			defer a.requestMachineCatalogRefresh()
 		}
-	}()
-}
-
-func (a *App) refreshSettingsHosts(cl *orcarpc.Client) {
-	ctx := context.Background()
-	targets, sshErr := cl.SSHListEditableTargets(ctx)
-	distros, wslErr := cl.HostWSLListDistros(ctx)
+		targets, sshErr = cl.SSHListEditableTargets(ctx)
+		distros, wslErr = cl.HostWSLListDistros(ctx)
+		return nil
+	})
 	mygo.RunOnMain(func() {
-		if a.Client() != cl {
-			return
-		}
-		if sshErr == nil {
+		if err == nil && sshErr == nil {
 			a.settings.SSHTargets = targets
 		}
-		if wslErr == nil {
+		if err == nil && wslErr == nil {
 			a.settings.WSLDistros = distros
 		}
 		a.invalidateSettings()
 	})
-	a.refreshAgentHooksStatus(cl)
+	a.refreshAgentHooksStatus()
 }
 
-func (a *App) refreshAgentHooksStatus(cl *orcarpc.Client) {
-	if cl == nil {
-		return
-	}
-	st, err := cl.AgentHooksGetStatus(context.Background())
+func (a *App) refreshAgentHooksStatus() {
+	var st *agenthooks.SetupStatus
+	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+	defer cancel()
+	err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+		var err error
+		st, err = cl.AgentHooksGetStatus(ctx)
+		return err
+	})
 	mygo.RunOnMain(func() {
-		if a.Client() != cl {
-			return
-		}
 		if err == nil && st != nil {
 			a.settings.AgentHooks = st
 		}
@@ -333,17 +328,20 @@ func (a *App) refreshAgentHooksStatus(cl *orcarpc.Client) {
 }
 
 func (a *App) toggleAgentHooksAsync(enabled bool) {
-	cl := a.Client()
-	if cl == nil {
-		a.PostToast("orcad is not connected yet")
-		return
-	}
 	mygo.RunOnMain(func() {
 		a.settings.AgentHooksBusy = true
 		a.invalidateSettings()
 	})
-	st, err := cl.AgentHooksSetEnabled(context.Background(), enabled)
-	if !enabled {
+	var st *agenthooks.SetupStatus
+	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+	err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+		var err error
+		st, err = cl.AgentHooksSetEnabled(ctx, enabled)
+		return err
+	})
+	cancel()
+	localActive := a.isActiveMachine("")
+	if !enabled && localActive {
 		a.setLocalHookTitles(map[string]string{})
 	}
 	mygo.RunOnMain(func() {
@@ -361,8 +359,11 @@ func (a *App) toggleAgentHooksAsync(enabled bool) {
 		}
 		a.InvalidateViews()
 	})
-	a.syncAllWorktreeSessionTabs(context.Background(), cl)
-	a.refreshAgentsList(context.Background(), cl, false)
+	// Hook titles show in the workspace only while this computer's is open.
+	if cl := a.Client(); localActive && cl != nil {
+		a.syncAllWorktreeSessionTabs(context.Background(), cl)
+		a.refreshAgentsList(context.Background(), cl, false)
+	}
 }
 
 // SetHelperManager supplies the local helper controls. The callback runs off the UI thread.
@@ -510,7 +511,23 @@ func (a *App) updateInboundMachineAccess(revokeID string) {
 }
 
 func (a *App) removeSavedMachine(id string) {
-	if a.RemoveRemoteServer == nil || a.settings.RemoteBusy || a.settings.SwitchingMachine || id == a.settings.ActiveRemoteID {
+	if a.RemoveRemoteServer == nil || a.settings.RemoteBusy || a.settings.SwitchingMachine {
+		return
+	}
+	if id == a.settings.ActiveRemoteID {
+		// The machine in use goes too: open this computer first, then remove it.
+		if a.OnActivateMachine == nil {
+			return
+		}
+		a.OnActivateMachine("", "", nil, func() { a.removeInactiveMachine(id) })
+		return
+	}
+	a.removeInactiveMachine(id)
+}
+
+// removeInactiveMachine removes a saved machine whose workspace is not open.
+func (a *App) removeInactiveMachine(id string) {
+	if a.RemoveRemoteServer == nil || a.settings.RemoteBusy || a.isActiveMachine(id) {
 		return
 	}
 	a.settings.RemoteBusy = true

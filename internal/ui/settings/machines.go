@@ -111,12 +111,15 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 		if s.removeRemoteID != "" {
 			open := true
 			detail := "This removes the saved link from GOrca only. Access on the remote machine is not revoked."
+			if s.ActiveRemoteID == s.removeRemoteID {
+				detail = "GOrca switches to this computer first. " + detail
+			}
 			if cb.SharedRemoteCatalog {
 				detail = "This removes the saved link from both GOrca and Orca Desktop for this shared profile. If it is the default host in Orca Desktop, change that setting first. Access on the remote machine is not revoked."
 			}
 			if uikit.Modal(c.Key("remove-remote"), &open, p, uikit.ModalProps{
 				Title: "Remove " + s.removeRemoteName + "?", OkText: "Remove machine", DangerOk: true,
-				OkDisabled: s.RemoteBusy || s.SwitchingMachine || s.ActiveRemoteID == s.removeRemoteID || cb.OnRemoveRemote == nil,
+				OkDisabled: s.RemoteBusy || s.SwitchingMachine || cb.OnRemoveRemote == nil,
 			}, func() {
 				ui.Text(c, detail).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 			}) {
@@ -147,6 +150,11 @@ func machinesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palet
 
 func runtimeMachineRow(c *ui.Context, s *State, connected bool, id, name, detail, probe string, icon *ui.SVG, p theme.Palette, cb Callbacks) {
 	active := s.ActiveRemoteID == id
+	if active && id != "" {
+		// A remote in use shows its own connection, not this computer's
+		// runtime that the rest of Settings manages.
+		connected = s.ActiveConnected
+	}
 	status, statusColor := "Checking…", p.TextSecondary
 	switch {
 	case s.SwitchingMachine && s.SwitchTargetID == id:
@@ -192,8 +200,8 @@ func runtimeMachineRow(c *ui.Context, s *State, connected bool, id, name, detail
 			}
 			if id != "" && probe != "Unavailable" && cb.OnRemoveRemote != nil &&
 				uikit.Button(c, "Remove…", p, uikit.ButtonProps{
-					Size: theme.SizeSM, Label: "Remove machine " + name, Disabled: active || s.RemoteBusy || s.SwitchingMachine,
-					Tooltip: "Remove the saved link. Switch to this computer first if the remote is in use.",
+					Size: theme.SizeSM, Label: "Remove machine " + name, Disabled: s.RemoteBusy || s.SwitchingMachine,
+					Tooltip: "Remove the saved link.",
 				}).Clicked() {
 				s.removeRemoteID, s.removeRemoteName = id, name
 			}

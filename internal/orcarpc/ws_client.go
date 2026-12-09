@@ -72,9 +72,12 @@ type WSClient struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu            sync.RWMutex
-	connected     bool
-	writeCh       chan wsWriteItem
+	mu        sync.RWMutex
+	connected bool
+	writeCh   chan wsWriteItem
+	// writeDone closes when the writer of writeCh stops; a request still
+	// queued then is never written.
+	writeDone     <-chan struct{}
 	conn          *websocket.Conn
 	pending       map[string]*wsPendingCall
 	subs          map[string]*wsStreamSub
@@ -302,6 +305,7 @@ func (c *WSClient) dialAndStart(ctx context.Context) error {
 	}
 	c.conn = conn
 	c.writeCh = writeCh
+	c.writeDone = connCtx.Done()
 	c.connected = true
 	c.connEpoch++
 	epoch := c.connEpoch
@@ -546,7 +550,7 @@ func (c *WSClient) replaySubscriptions() {
 		}
 		b, err := json.Marshal(req)
 		if err == nil {
-			_ = c.enqueueWrite(wsWriteItem{text: string(b)})
+			_, _ = c.enqueueWrite(c.ctx, wsWriteItem{text: string(b)})
 		}
 	}
 }
@@ -604,32 +608,39 @@ func isStreamEndResult(result json.RawMessage) bool {
 	return json.Unmarshal(result, &event) == nil && event.Type == "end"
 }
 
-func (c *WSClient) enqueueWrite(item wsWriteItem) error {
+func (c *WSClient) enqueueWrite(ctx context.Context, item wsWriteItem) (<-chan struct{}, error) {
 	c.mu.RLock()
 	connected := c.connected
 	ch := c.writeCh
+	done := c.writeDone
 	c.mu.RUnlock()
 	if !connected || ch == nil {
-		return errors.New("orcarpc/ws: not connected")
+		return nil, errors.New("orcarpc/ws: not connected")
 	}
 	select {
 	case ch <- item:
-		return nil
+		return done, nil
+	case <-done:
+		return nil, errors.New("orcarpc/ws: not connected")
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-c.ctx.Done():
-		return c.ctx.Err()
+		return nil, c.ctx.Err()
 	}
 }
 
 // SendRawText enqueues a pre-serialized JSON frame onto the single serialized WS writer goroutine.
 func (c *WSClient) SendRawText(text string) error {
-	return c.enqueueWrite(wsWriteItem{text: text})
+	_, err := c.enqueueWrite(c.ctx, wsWriteItem{text: text})
+	return err
 }
 
 // SendBinary enqueues a binary frame onto the single serialized WS writer goroutine.
 func (c *WSClient) SendBinary(payload []byte) error {
 	cp := make([]byte, len(payload))
 	copy(cp, payload)
-	return c.enqueueWrite(wsWriteItem{isBinary: true, binary: cp})
+	_, err := c.enqueueWrite(c.ctx, wsWriteItem{isBinary: true, binary: cp})
+	return err
 }
 
 // Call executes an encrypted unary RPC call over the E2EE v2 WebSocket.
@@ -655,13 +666,25 @@ func (c *WSClient) Call(ctx context.Context, method string, params any, out any)
 	c.mu.Unlock()
 
 	errCh := make(chan error, 1)
-	if err := c.enqueueWrite(wsWriteItem{text: string(b), errCh: errCh}); err != nil {
+	writeDone, err := c.enqueueWrite(ctx, wsWriteItem{text: string(b), errCh: errCh})
+	if err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return err
 	}
-	if werr := <-errCh; werr != nil {
+	// The writer may stop (disconnect, failed ping, Close) with this request
+	// still queued; it then never reports back, so wait on its end and on
+	// the caller too.
+	var werr error
+	select {
+	case werr = <-errCh:
+	case <-writeDone:
+		werr = errors.New("connection lost before the request was sent")
+	case <-ctx.Done():
+		werr = ctx.Err()
+	}
+	if werr != nil {
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
@@ -744,14 +767,24 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 	c.mu.Unlock()
 
 	errCh := make(chan error, 1)
-	if err := c.enqueueWrite(wsWriteItem{text: string(b), errCh: errCh}); err != nil {
+	writeDone, err := c.enqueueWrite(ctx, wsWriteItem{text: string(b), errCh: errCh})
+	if err != nil {
 		c.mu.Lock()
 		delete(c.subs, id)
 		c.mu.Unlock()
 		cancel()
 		return nil, err
 	}
-	if werr := <-errCh; werr != nil {
+	// A writer that stops before sending never reports back. The
+	// subscription stays registered, so the next connection replays it.
+	var werr error
+	select {
+	case werr = <-errCh:
+	case <-writeDone:
+	case <-ctx.Done():
+		werr = ctx.Err()
+	}
+	if werr != nil {
 		c.mu.Lock()
 		delete(c.subs, id)
 		c.mu.Unlock()

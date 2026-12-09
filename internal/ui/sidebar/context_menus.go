@@ -29,9 +29,11 @@ const (
 // removeTarget is the item a Remove menu action is waiting to confirm.
 type removeTarget struct {
 	kind removeKind
-	id   string // repo id for removeProject, worktree id otherwise
-	name string
-	path string
+	// machine holds the item: "" is this computer.
+	machine string
+	id      string // repo id for removeProject, worktree id otherwise
+	name    string
+	path    string
 }
 
 // spaceRemoveKind reports how a Space row can be removed: the main checkout
@@ -72,9 +74,9 @@ func (s *State) askRemove(t removeTarget) {
 
 // projectContextMenu gives target (a project header or rail button) a
 // right-click menu: the project's color, written to Orca's repo badgeColor so
-// it follows the profile to every machine, and Remove Project. Only projects
-// on the active connection get it: mutable operations stay there.
-func projectContextMenu(c *ui.Context, s *State, target ui.Element, menuKey string, project state.Project, autoIdx int, cb Callbacks) {
+// it follows the profile to every machine, and Remove Project. Every machine's
+// projects get it; the actions run on machineID, the machine that holds them.
+func projectContextMenu(c *ui.Context, s *State, target ui.Element, menuKey, machineID string, project state.Project, autoIdx int, cb Callbacks) {
 	if project.ID == "" || (cb.OnSetProjectColor == nil && cb.OnRemoveProject == nil) {
 		return
 	}
@@ -87,11 +89,11 @@ func projectContextMenu(c *ui.Context, s *State, target ui.Element, menuKey stri
 				TextColor(p.TextMuted).SingleLine().Padding(4, 9)
 			current := theme.ProjectBadgeColor(project.BadgeColor)
 			colorRow(c, menu, "Auto", theme.SpaceColor(autoIdx), current == "", p, func() {
-				cb.OnSetProjectColor(project.ID, theme.DefaultBadgeColor)
+				cb.OnSetProjectColor(machineID, project.ID, theme.DefaultBadgeColor)
 			})
 			for _, choice := range theme.SpaceColorChoices {
 				colorRow(c, menu, choice.Name, ui.Hex(choice.Hex), current == choice.Hex, p, func() {
-					cb.OnSetProjectColor(project.ID, choice.Hex)
+					cb.OnSetProjectColor(machineID, project.ID, choice.Hex)
 				})
 			}
 		}
@@ -100,7 +102,7 @@ func projectContextMenu(c *ui.Context, s *State, target ui.Element, menuKey stri
 				menuSeparator(c, p)
 			}
 			if uikit.MenuRow(c, menu, icons.Trash, "Remove Project", "", true, false, p).Clicked() {
-				s.askRemove(removeTarget{kind: removeProject, id: project.ID, name: projectLabel(project), path: project.Path})
+				s.askRemove(removeTarget{kind: removeProject, machine: machineID, id: project.ID, name: projectLabel(project), path: project.Path})
 			}
 		}
 	})
@@ -108,7 +110,7 @@ func projectContextMenu(c *ui.Context, s *State, target ui.Element, menuKey stri
 
 // spaceContextMenu gives a Space row a right-click menu to remove it, named
 // for what removing does (worktree or workspace). The main checkout has none.
-func spaceContextMenu(c *ui.Context, s *State, target ui.Element, menuKey string, project state.Project, wt state.Worktree, title string, cb Callbacks) {
+func spaceContextMenu(c *ui.Context, s *State, target ui.Element, menuKey, machineID string, project state.Project, wt state.Worktree, title string, cb Callbacks) {
 	kind := spaceRemoveKind(project, wt)
 	if kind == removeNone || cb.OnRemoveWorktree == nil {
 		return
@@ -122,7 +124,7 @@ func spaceContextMenu(c *ui.Context, s *State, target ui.Element, menuKey string
 	menu.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 188, p)
 		if uikit.MenuRow(c, menu, icons.Trash, label, "", true, false, p).Clicked() {
-			s.askRemove(removeTarget{kind: kind, id: wt.ID, name: title, path: wt.Path})
+			s.askRemove(removeTarget{kind: kind, machine: machineID, id: wt.ID, name: title, path: wt.Path})
 		}
 	})
 }
@@ -160,11 +162,11 @@ func renderRemoveDialog(c *ui.Context, s *State, cb Callbacks) {
 		switch t.kind {
 		case removeProject:
 			if cb.OnRemoveProject != nil {
-				cb.OnRemoveProject(t.id)
+				cb.OnRemoveProject(t.machine, t.id)
 			}
 		case removeWorktree, removeWorkspace:
 			if cb.OnRemoveWorktree != nil {
-				cb.OnRemoveWorktree(t.id)
+				cb.OnRemoveWorktree(t.machine, t.id)
 			}
 		}
 		s.removeTarget = removeTarget{}

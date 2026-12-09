@@ -225,6 +225,16 @@ func main() {
 		defer cl.Close()
 		return shell.ReadMachineCatalog(ctx, cl, id)
 	}
+	app.ConnectMachine = func(ctx context.Context, id string) (*orcarpc.Client, error) {
+		var cl *orcarpc.Client
+		var err error
+		if id == "" {
+			cl, _, err = connectRuntime(ctx, sup, goProfile, "", orcarpc.ConnectOptions{CredentialDir: gorcaDataDir, Logger: log.Printf})
+		} else {
+			cl, _, err = connectSavedRemote(ctx, sup, goProfile, id, orcarpc.ConnectOptions{}, false)
+		}
+		return cl, err
+	}
 	app.AddRemoteServer = func(ctx context.Context, link string) error {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
@@ -375,6 +385,8 @@ func main() {
 		},
 		SetFontSize: termMgr.SetFontSize,
 	})
+	app.PreferencesPath = filepath.Join(gorcaDataDir, "gorca-preferences.json")
+	app.LoadAppPreferences()
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	go app.WatchAgents(rootCtx)
@@ -419,9 +431,20 @@ func main() {
 				if !sup.CanRestart() {
 					return nil // The development daemon applies the set on its next restart.
 				}
+				// previous is the open workspace's client when it is this
+				// computer's; another machine's workspace keeps its own
+				// connection and only this computer's runtime restarts.
 				previous := app.Client()
-				if store.Snapshot().Runtime.BindMode == "paired" || (previous != nil && previous.Local == nil) {
-					return errors.New("switch to Local Host before restarting Orcad")
+				localOpen := previous != nil && previous.Local != nil && store.Snapshot().Runtime.BindMode != "paired"
+				if !localOpen {
+					previous = nil
+				}
+				hostChanged := func() bool {
+					if localOpen {
+						return app.Client() != previous
+					}
+					cl := app.Client()
+					return cl != nil && cl.Local != nil
 				}
 				candidate, err := manager.Preflight(ctx, "")
 				if err != nil {
@@ -441,7 +464,7 @@ func main() {
 				helpers.image = bundle.RuntimeImageSHA256
 				helpersChanged := old != nil && !runtimeUsesHelpers(old, candidate)
 				shouldStop := helpersChanged || runtimeImagePending(old, helpers.image)
-				if old != nil && !shouldStop && previous != nil {
+				if old != nil && !shouldStop && (previous != nil || !localOpen) {
 					return nil
 				}
 				fallback := candidate
@@ -469,7 +492,7 @@ func main() {
 					if !runtimeUsesHelpers(old, fallback) {
 						return errors.New("running Orcad does not match the verified rollback helpers")
 					}
-					if app.Client() != previous {
+					if hostChanged() {
 						return errors.New("active host changed before restarting Orcad")
 					}
 					accepted := false
@@ -553,14 +576,21 @@ func main() {
 					}
 				}
 				if err != nil {
-					if app.Client() != previous {
+					if !localOpen || hostChanged() {
 						return err
 					}
 					status.LastError = err.Error()
 					store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
 					return err
 				}
-				if app.Client() != previous {
+				if !localOpen {
+					// Started and checked; the open workspace is another
+					// machine's, so it keeps its connection.
+					_ = client.Close()
+					app.RefreshMachineCatalogs()
+					return updateErr
+				}
+				if hostChanged() {
 					_ = client.Close()
 					return errors.New("active host changed while restarting Orcad")
 				}
@@ -693,7 +723,7 @@ func main() {
 			app.SetHelperStatus(settings.HelperStatus{Managed: true})
 			app.SetHelperManager(sup.CanRestart(), helperAction)
 		}
-		mygo.Theme.SetSource(mygo.ThemeDark)
+		app.ApplyThemeSource()
 		titleStyle := mygo.TitleBarDefault
 		titleHeight := 0
 		if runtime.GOOS == "darwin" {

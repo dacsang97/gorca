@@ -385,6 +385,7 @@ func finishStagedIdentityRotation(root, instanceID, backupStamp string) error {
 	if err := orcad.EnsurePrivateDir(backupDir); err != nil {
 		return err
 	}
+	recordIdentityRotation(root, backupDir, backupStamp)
 	members := []string{KeypairFileName, DevicesFileName, HostInstallationFileName}
 	for _, name := range members {
 		livePath := filepath.Join(root, name)
@@ -1028,4 +1029,19 @@ func CandidateAdvertisedHostWithTailscale(explicitAddress, bindHost string, dete
 		}
 	}
 	return "127.0.0.1"
+}
+
+// recordIdentityRotation notes who rotated the host identity. Rotating drops
+// every paired device, so the record names the process and call path, both
+// beside the backup and in the profile's log.
+func recordIdentityRotation(root, backupDir, backupStamp string) {
+	trace := orcad.TraceCurrentProcess(1)
+	if raw, err := json.MarshalIndent(struct {
+		At     string             `json:"at"`
+		Backup string             `json:"backup"`
+		By     orcad.ProcessTrace `json:"by"`
+	}{time.Now().Format(time.RFC3339Nano), backupStamp, trace}, "", "  "); err == nil {
+		_ = orcad.WritePrivateFileAtomic(filepath.Join(backupDir, "rotation.json"), raw)
+	}
+	orcad.AppendLifecycleLog(root, "host_identity_rotated", map[string]any{"backup": backupStamp, "by": trace})
 }

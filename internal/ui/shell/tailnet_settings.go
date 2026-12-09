@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -9,24 +10,50 @@ import (
 	"github.com/egoist/mygo"
 )
 
+// watchTailnetSettings follows this computer's embedded Tailscale node while
+// Settings is open. With another machine's workspace open it keeps a client
+// of its own to this computer's runtime.
 func (a *App) watchTailnetSettings(ctx context.Context, window *mygo.Window) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
+	var own *orcarpc.Client
+	dropOwn := func() {
+		if own != nil {
+			_ = own.Close()
+			own = nil
+		}
+	}
+	defer dropOwn()
 	for {
-		cl := a.Client()
+		var local *orcarpc.LocalClient
+		if cl := a.Client(); cl != nil && a.isActiveMachine("") {
+			dropOwn()
+			local = cl.Local
+		} else if a.ConnectMachine != nil {
+			if own == nil {
+				connectCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				own, _ = a.ConnectMachine(connectCtx, "")
+				cancel()
+			}
+			if own != nil {
+				local = own.Local
+			}
+		}
 		var status *orcarpc.TailnetStatus
-		if cl != nil && cl.Local != nil {
+		if local != nil {
 			callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			st, err := cl.Local.TailnetStatus(callCtx)
+			st, err := local.TailnetStatus(callCtx)
 			cancel()
 			if err == nil {
 				status = &st
+			} else {
+				dropOwn() // Reconnect on the next tick.
 			}
 		}
 		hostTS := orcad.DetectTailscaleIPv4()
 		hostLAN := orcad.DetectPrivateLANIPv4()
 		mygo.RunOnMain(func() {
-			if a.settingsWindow.Load() != window || a.Client() != cl || a.settings.TailnetBusy {
+			if a.settingsWindow.Load() != window || a.settings.TailnetBusy {
 				return
 			}
 			old := a.settings.Tailnet
@@ -64,27 +91,34 @@ func (a *App) configureTailnet(patch orcarpc.TailnetSettingsPatch) {
 	})
 }
 
+// updateTailnet changes this computer's embedded Tailscale node, whichever
+// machine's workspace is open.
 func (a *App) updateTailnet(action func(*orcarpc.LocalClient, context.Context) (orcarpc.TailnetStatus, error)) {
-	cl := a.Client()
-	if cl == nil || cl.Local == nil || a.settings.TailnetBusy {
+	if a.settings.TailnetBusy {
 		return
 	}
 	a.settings.TailnetBusy = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		st, err := action(cl.Local, ctx)
+		var st orcarpc.TailnetStatus
+		err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+			if cl.Local == nil {
+				return errors.New("this computer's runtime is not reachable")
+			}
+			var err error
+			st, err = action(cl.Local, ctx)
+			return err
+		})
 		mygo.RunOnMain(func() {
 			a.settings.TailnetBusy = false
-			if a.Client() == cl {
-				if err != nil {
-					a.PostToast("Embedded Tailscale: " + err.Error())
-				} else {
-					if a.settings.Tailnet != nil && a.settings.Tailnet.PreferredHostname != st.PreferredHostname {
-						a.settings.EditingTailnetHostname = false
-					}
-					a.settings.Tailnet = &st
+			if err != nil {
+				a.PostToast("Embedded Tailscale: " + err.Error())
+			} else {
+				if a.settings.Tailnet != nil && a.settings.Tailnet.PreferredHostname != st.PreferredHostname {
+					a.settings.EditingTailnetHostname = false
 				}
+				a.settings.Tailnet = &st
 			}
 			a.invalidateSettings()
 		})

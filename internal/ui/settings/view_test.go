@@ -85,11 +85,12 @@ func TestAgentHooksSettingsPageRendersStatesAndToggle(t *testing.T) {
 		t.Fatalf("expected Disable button click to invoke OnToggleHooks(false), got %v", toggled)
 	}
 
-	// Remote server view disables local hook configuration cleanly.
+	// Hooks are this computer's: they stay configurable with another
+	// machine's workspace open.
 	st.ActiveRemoteID = "rem_1"
 	tester.Frame()
-	if !tester.HasText("Local host only") {
-		t.Fatalf("expected remote host guard on Agent Hooks page, got %v", tester.Texts())
+	if tester.HasText("Local host only") || !tester.HasText("Report agent status and titles") {
+		t.Fatalf("Agent Hooks depend on the active machine: %v", tester.Texts())
 	}
 }
 
@@ -173,10 +174,12 @@ func TestEmbeddedTailnetSettings(t *testing.T) {
 	if err := click("Confirm sign-out"); err != nil || !signedOut {
 		t.Fatalf("confirmed sign-out action: %v", err)
 	}
+	// Tailscale and networking are this computer's: they stay manageable
+	// with another machine's workspace open.
 	st.ActiveRemoteID = "saved-remote"
 	tester.Frame()
-	if !tester.HasText("Local runtime only") || tester.HasText(endpoint) || tester.HasText("owner@example.com") || tester.HasText("Listening interfaces") {
-		t.Fatal("remote settings expose local tailnet credentials or controls")
+	if tester.HasText("Local runtime only") || !tester.HasText("Listening interfaces") || !tester.HasText("Embedded Tailscale") {
+		t.Fatalf("local runtime settings depend on the active machine: %v", tester.Texts())
 	}
 }
 
@@ -246,13 +249,14 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	st.Helpers.Installed = st.Helpers.Available
 	st.Helpers.RestartRequired = true
 	tester.Frame()
-	requireText("Restart required", "Switch to Local Host before applying the update.")
-	if tester.HasText("Up to date") || tester.HasText("Repair helpers") || tester.HasText("Restart local runtime to apply") {
-		t.Fatal("staged updates must not show conflicting or remote actions")
+	// This computer's runtime restarts while another machine's workspace is open.
+	requireText("Restart required")
+	if tester.HasText("Up to date") || tester.HasText("Repair helpers") {
+		t.Fatal("staged updates must not show conflicting actions")
 	}
+	clickAction("Restart local runtime to apply", "restart")
 	st.ActiveRemoteID = ""
 	tester.Frame()
-	clickAction("Restart local runtime to apply", "restart")
 	saveSettingsSnapshot(t, "updates-helpers-pending", tester)
 
 	st.Helpers.Busy, st.Helpers.Operation = true, "restart"

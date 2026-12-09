@@ -438,20 +438,14 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 			case <-stopTicker.C:
 				if _, err := os.Stat(stopPath); err == nil {
 					_ = os.Remove(stopPath)
-					select {
-					case stopDetected <- struct{}{}:
-					default:
-					}
+					s.requestStop("stop_request_file", nil)
 					return
 				}
 			case <-metaTicker.C:
 				// If the profile root or our orcad.lock was removed or superseded, exit cleanly
 				// instead of recreating files inside a deleted directory and leaking ports.
 				if !instLock.StillOwned() {
-					select {
-					case stopDetected <- struct{}{}:
-					default:
-					}
+					s.requestStop("instance_lock_lost", nil)
 					return
 				}
 				s.metaMu.Lock()
@@ -464,10 +458,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 				} else if cur.RuntimeID != s.id {
 					if orcad.IsSameLiveProcess(cur.PID, cur.StartedAt) {
 						// Another live runtime now owns orca-runtime.json; yield cleanly.
-						select {
-						case stopDetected <- struct{}{}:
-						default:
-						}
+						s.requestStop("runtime_superseded", map[string]any{"ownerPid": cur.PID, "ownerRuntimeId": cur.RuntimeID})
 						return
 					}
 					if instLock.StillOwned() {
@@ -490,6 +481,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		return nil
 	case <-s.updateStop:
 		updatingRuntime.Store(true)
+		s.logDiag("lifecycle", map[string]any{"event": "stop", "pid": os.Getpid(), "reason": "update_restart"})
 		return nil
 	case err := <-localExit:
 		return err
@@ -704,12 +696,7 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 	)
 	switch req.Method {
 	case "orcad.control.stop":
-		if s.stopDetected != nil {
-			select {
-			case s.stopDetected <- struct{}{}:
-			default:
-			}
-		}
+		s.requestStop("control_stop_rpc", nil)
 		out = map[string]any{"stopping": true}
 	case "gorca.update.restartIfIdle":
 		out, rpcErr = s.restartIfIdle(ctx)
@@ -1095,4 +1082,21 @@ func pathsOverlap(dir, other string) bool {
 	}
 	rel, err := filepath.Rel(dir, other)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// requestStop asks Run to return, and logs why: every path here exits cleanly
+// and silently, so without this an Orcad that stopped looks like it vanished.
+func (s *runtimeServer) requestStop(reason string, fields map[string]any) {
+	entry := map[string]any{"event": "stop", "pid": os.Getpid(), "reason": reason}
+	for k, v := range fields {
+		entry[k] = v
+	}
+	s.logDiag("lifecycle", entry)
+	if s.stopDetected == nil {
+		return
+	}
+	select {
+	case s.stopDetected <- struct{}{}:
+	default:
+	}
 }
