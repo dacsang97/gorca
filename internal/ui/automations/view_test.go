@@ -287,3 +287,161 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 		t.Fatal("expected clicking 'Create First Automation' in empty state to open Create modal")
 	}
 }
+
+func TestAutomationsDrillDownNavigationTemplatesAndStudioPayload(t *testing.T) {
+	machines := []MachineInfo{
+		{
+			ID:     "",
+			Name:   "This computer",
+			Online: true,
+			Projects: []state.Project{
+				{ID: "repo-gorca", Name: "gorca", Kind: "git", Path: "/code/gorca"},
+			},
+			Spaces: []state.Worktree{
+				{ID: "repo-gorca::/code/gorca", RepoID: "repo-gorca", RepoName: "gorca", Name: "main", Path: "/code/gorca"},
+			},
+		},
+	}
+
+	// 1. Clicking a starter template card in Empty State opens Create studio pre-filled with template values
+	tplState := NewState()
+	tplTester := ui.NewTester(func(c *ui.Context) {
+		Render(c, tplState, Callbacks{Palette: theme.Dark, Machines: machines})
+	}, 1100, 760)
+	tplTester.Frame()
+	if err := tplTester.Click("Release readiness"); err != nil {
+		t.Fatalf("Click(Release readiness template): %v", err)
+	}
+	if !tplState.Editor.Open || tplState.Editor.Name != "Release readiness" || tplState.Editor.Preset != "weekly" || tplState.Editor.Weekday != "FR" {
+		t.Fatalf("expected Release readiness template to prefill studio draft, got %+v", tplState.Editor)
+	}
+
+	// Verify missedRunGraceMinutes & precheck.timeoutSeconds compile into RPC payload
+	tplState.Editor.MissedRunGraceMinutes = "180"
+	tplState.Editor.PrecheckCommand = "git fetch -q origin"
+	tplState.Editor.PrecheckTimeoutSeconds = "120"
+	sub, vErr := BuildEditorSubmission(&tplState.Editor, machines[0])
+	if vErr != "" {
+		t.Fatalf("BuildEditorSubmission from template failed: %v", vErr)
+	}
+	if sub.Payload["missedRunGraceMinutes"] != 180 {
+		t.Fatalf("expected missedRunGraceMinutes=180, got %v", sub.Payload["missedRunGraceMinutes"])
+	}
+	pcMap, _ := sub.Payload["precheck"].(map[string]any)
+	if pcMap["command"] != "git fetch -q origin" || pcMap["timeoutSeconds"] != 120 {
+		t.Fatalf("expected precheck command + timeoutSeconds=120, got %#v", pcMap)
+	}
+	if sub.Payload["rrule"] != "FREQ=WEEKLY;BYDAY=FR;BYHOUR=15;BYMINUTE=0" {
+		t.Fatalf("expected Friday 15:00 RRULE, got %v", sub.Payload["rrule"])
+	}
+
+	// 2. Drill-down flow: Automations Table -> Automation Detail -> All N runs -> Run Details -> Breadcrumb back
+	s := NewState()
+	wt := "repo-gorca::/code/gorca"
+	spend := 0.25
+	s.UpsertMachineCatalog("", "This computer", orcarpc.AutomationListResponse{
+		Automations: []orcarpc.AutomationItem{
+			{
+				ID:                    "auto-drill-1",
+				Name:                  "Weekday repo audit",
+				Prompt:                "Audit dependencies and tests.",
+				AgentID:               "claude",
+				Surface:               "terminal",
+				ProjectID:             "repo-gorca",
+				WorkspaceMode:         "existing",
+				WorkspaceID:           &wt,
+				Timezone:              "UTC",
+				RRule:                 "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0",
+				Enabled:               true,
+				MissedRunGraceMinutes: 720,
+				UpdatedAt:             10_000,
+			},
+		},
+		Items: []orcarpc.AutomationListEntry{
+			{
+				AutomationID: "auto-drill-1",
+				Selector:     orcarpc.AutomationSelectorWire{Kind: "local"},
+				UsageSummary: &orcarpc.AutomationUsageSummaryWire{
+					KnownRuns:        2,
+					TotalTokens:      42_000,
+					EstimatedCostUSD: &spend,
+				},
+			},
+		},
+		LatestRuns: []orcarpc.AutomationRunItem{
+			{
+				ID:           "run-2",
+				AutomationID: "auto-drill-1",
+				RunNumber:    2,
+				Status:       "completed",
+				Trigger:      "scheduled",
+				WorkspaceID:  &wt,
+				CreatedAt:    20_000,
+			},
+		},
+	})
+	s.UpsertRuns("", "auto-drill-1", []orcarpc.AutomationRunItem{
+		{
+			ID:           "run-1",
+			AutomationID: "auto-drill-1",
+			RunNumber:    1,
+			Status:       "completed",
+			Trigger:      "manual",
+			WorkspaceID:  &wt,
+			CreatedAt:    15_000,
+		},
+	})
+
+	// Default landing view must be "automations" (even after background UpsertRuns!)
+	if got := s.EffectivePageView(); got != "automations" {
+		t.Fatalf("expected initial EffectivePageView() == 'automations', got %q", got)
+	}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, Callbacks{Palette: theme.Dark, RailVisible: true, Machines: machines})
+	}, 1200, 800)
+	tester.Frame()
+
+	// Click row to drill into Automation Detail
+	if err := tester.Click("Weekday repo audit"); err != nil {
+		t.Fatalf("Click(Weekday repo audit row): %v", err)
+	}
+	if got := s.EffectivePageView(); got != "detail" {
+		t.Fatalf("expected EffectivePageView() == 'detail' after row click, got %q", got)
+	}
+	if !tester.HasText("$0.25") {
+		t.Fatal("expected Automation Detail health strip to render '$0.25' Est. spend")
+	}
+
+	// Click "All 2 runs" in Recent runs rail to view Runs dashboard filtered to this automation
+	if err := tester.Click("All 2 runs"); err != nil {
+		t.Fatalf("Click(All 2 runs): %v", err)
+	}
+	if got := s.EffectivePageView(); got != "runs" || s.RunsAutoFilterKey != RowKey("", "auto-drill-1") {
+		t.Fatalf("expected Runs dashboard filtered to auto-drill-1, got view=%q filter=%q", got, s.RunsAutoFilterKey)
+	}
+
+	// Click Run #2 row in Runs dashboard to drill into Run Details
+	if err := tester.Click("Weekday repo audit Run 2"); err != nil {
+		t.Fatalf("Click(Weekday repo audit Run 2): %v", err)
+	}
+	if got := s.EffectivePageView(); got != "run" || s.SelectedRunID != "run-2" {
+		t.Fatalf("expected Run Details for run-2, got view=%q run=%q", got, s.SelectedRunID)
+	}
+
+	// Click Older run stepper to inspect Run #1
+	if err := tester.Click("Older run"); err != nil {
+		t.Fatalf("Click(Older run): %v", err)
+	}
+	if s.SelectedRunID != "run-1" {
+		t.Fatalf("expected Older run stepper to select run-1, got %q", s.SelectedRunID)
+	}
+
+	// Click breadcrumb "Automations" to return to root table
+	if err := tester.Click("Automations"); err != nil {
+		t.Fatalf("Click(Automations breadcrumb): %v", err)
+	}
+	if got := s.EffectivePageView(); got != "automations" {
+		t.Fatalf("expected breadcrumb click to return to 'automations' list, got %q", got)
+	}
+}

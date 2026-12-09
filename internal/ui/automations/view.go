@@ -32,28 +32,48 @@ type Callbacks struct {
 	OnSubmitEditor     func(sub EditorSubmission)
 }
 
-// Render builds GOrca's full-width native GPU Multi-Host Automations screen:
-//   - Unified 46px window-drag header (`76px` macOS traffic-light clearance when no rail, `36px` when 40px rail is mounted)
-//   - Search + Machine / Status / Outcome / Agent filter pills + Name/Last-run sort
-//   - Resizable horizontal split: Multi-Host Automations list (left) & Run Inspector + Output Snapshot + Token Usage (right)
+// Render builds GOrca's Orca-inspired full-width Automations workbench:
+//   - Unified window-drag top bar with contextual drill-down breadcrumbs & single primary CTA
+//   - Automations | Runs sub-navigation with consolidated Filters popover & active chips
+//   - Full-width sortable Automations table (adaptive single-host vs multi-host columns)
+//   - Drill-down Automation Detail (3-cell Run Health Strip + Prompt/Config + Recent Runs rail) & Run Details
 func Render(c *ui.Context, s *State, cb Callbacks) {
 	p := cb.Palette
+	viewMode := s.EffectivePageView()
 	filtered := s.FilteredRows()
+	showHost := hasMultipleHosts(s, cb.Machines)
+	winW, _ := c.Size()
+	if winW <= 0 {
+		winW = 1200
+	} else if cb.RailVisible && winW > 40 {
+		winW -= 40
+	}
 
 	ui.Column(c).Grow(1).FillHeight().MinWidth(0).Background(p.BgPanel).Children(func() {
-		renderTopBar(c, s, len(filtered), len(s.Rows), p, cb)
-		theme.HDivider(c, p.BorderSubtle)
-		renderFilterBar(c, s, p, cb)
+		renderTopBar(c, s, viewMode, len(filtered), len(s.Rows), p, cb)
 		theme.HDivider(c, p.BorderSubtle)
 
-		if len(s.Rows) == 0 {
-			renderEmptyState(c, s, p, cb)
-		} else {
-			c.Key("gorca-automations-split")
-			p.PaneSplit(c, ui.Split, &s.SplitX,
-				func() { renderAutomationsList(c, s, filtered, p, cb) },
-				func() { renderRunInspector(c, s, filtered, p, cb) },
-			).SplitLimits(ui.SplitLimits{FirstMin: 340, SecondMin: 360}).Fill().MinWidth(0).MinHeight(0)
+		switch viewMode {
+		case "detail":
+			if row := s.FindRow(s.SelectedRowKey); row != nil {
+				renderAutomationDetailPage(c, s, *row, showHost, winW, p, cb)
+			} else {
+				renderListSurface(c, s, "automations", filtered, showHost, winW, p, cb)
+			}
+		case "run":
+			if row := s.FindRow(s.SelectedRowKey); row != nil {
+				renderRunDetailsPage(c, s, *row, showHost, winW, p, cb)
+			} else {
+				renderListSurface(c, s, "automations", filtered, showHost, winW, p, cb)
+			}
+		case "runs":
+			renderListSurface(c, s, "runs", filtered, showHost, winW, p, cb)
+		default:
+			if len(s.Rows) == 0 {
+				renderEmptyState(c, s, winW, p, cb)
+			} else {
+				renderListSurface(c, s, "automations", filtered, showHost, winW, p, cb)
+			}
 		}
 	})
 
@@ -61,7 +81,19 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 	renderDeleteConfirmModal(c, s, cb)
 }
 
-func renderTopBar(c *ui.Context, s *State, shownCount, totalCount int, p theme.Palette, cb Callbacks) {
+func hasMultipleHosts(s *State, machines []MachineInfo) bool {
+	if len(machines) > 1 {
+		return true
+	}
+	for _, r := range s.Rows {
+		if r.MachineID != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func renderTopBar(c *ui.Context, s *State, viewMode string, shownCount, totalCount int, p theme.Palette, cb Callbacks) {
 	leftPad := float32(16)
 	if runtime.GOOS == "darwin" {
 		leftPad = 76
@@ -70,54 +102,174 @@ func renderTopBar(c *ui.Context, s *State, shownCount, totalCount int, p theme.P
 		}
 	}
 	ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(leftPad).PaddingRight(16).
-		Gap(10).AlignItems(ui.Center).Shrink(0).DragWindow().Background(p.BgChrome).Children(func() {
-		ui.Icon(c, icons.CalendarClock).Size(16, 16).TextColor(p.TextSecondary).Shrink(0)
-		ui.Text(c, "Automations").FontSize(theme.FontMD).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
-
-		countLabel := strconv.Itoa(totalCount)
-		if shownCount != totalCount {
-			countLabel = fmt.Sprintf("%d / %d", shownCount, totalCount)
-		}
-		uikit.Tag(c, countLabel, p, uikit.TagProps{Tone: uikit.ToneNeutral, Tabular: true})
-
-		ui.Box(c).Grow(1).MinWidth(0)
-
-		if uikit.ActionIcon(c.Key("auto-refresh"), icons.Refresh, p, uikit.ActionIconProps{
-			BoxSize:   theme.ControlMD,
-			GlyphSize: 14,
-			Title:     "Refresh automations",
-			Tooltip:   "Refresh automations across machines",
-		}).Clicked() && cb.OnRefresh != nil {
-			cb.OnRefresh()
-		}
-
-		if uikit.Button(c.Key("auto-new-btn"), "New Automation", p, uikit.ButtonProps{
-			Variant: uikit.BtnPrimary,
-			Size:    theme.SizeSM,
-			Icon:    icons.Plus,
-		}).Clicked() {
-			defaultMachine := ""
-			if s.FilterMachine != "" && s.FilterMachine != "__all__" && s.FilterMachine != "__local__" {
-				defaultMachine = s.FilterMachine
+		Gap(8).AlignItems(ui.Center).Shrink(0).DragWindow().Background(p.BgChrome).Children(func() {
+		switch viewMode {
+		case "detail":
+			row := s.FindRow(s.SelectedRowKey)
+			if uikit.Button(c.Key("bc-root-detail"), "Automations", p, uikit.ButtonProps{
+				Variant: uikit.BtnGhost,
+				Size:    theme.SizeSM,
+				Icon:    icons.ChevronLeft,
+			}).Clicked() {
+				s.ShowAutomationsList()
 			}
-			s.OpenCreateModal(defaultMachine, cb.Machines)
-			if cb.OnOpenCreate != nil {
-				cb.OnOpenCreate(defaultMachine)
+			if row != nil {
+				ui.Text(c, "/").FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine()
+				ui.Text(c, row.Automation.Name).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).
+					TextColor(p.TextPrimary).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
+			}
+			ui.Box(c).Grow(1).MinWidth(0)
+			renderRefreshIcon(c, p, cb)
+			if row != nil {
+				renderDetailHeaderActions(c, s, *row, p, cb)
+			}
+
+		case "run":
+			row := s.FindRow(s.SelectedRowKey)
+			if uikit.Button(c.Key("bc-root-run"), "Automations", p, uikit.ButtonProps{
+				Variant: uikit.BtnGhost,
+				Size:    theme.SizeSM,
+			}).Clicked() {
+				s.ShowAutomationsList()
+			}
+			if row != nil {
+				ui.Text(c, "/").FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine()
+				if uikit.Button(c.Key("bc-auto-run"), row.Automation.Name, p, uikit.ButtonProps{
+					Variant: uikit.BtnGhost,
+					Size:    theme.SizeSM,
+				}).Clicked() {
+					s.OpenDetail(row.Key())
+					if cb.OnSelectAutomation != nil {
+						cb.OnSelectAutomation(*row)
+					}
+				}
+				run := resolveCurrentRun(s, *row)
+				if run != nil {
+					ui.Text(c, "/").FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine()
+					runLbl := "Run"
+					if run.RunNumber > 0 {
+						runLbl = fmt.Sprintf("Run #%d", run.RunNumber)
+					}
+					ui.Text(c, runLbl).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).
+						FontFeatures("tnum").TextColor(p.TextPrimary).SingleLine()
+				}
+				ui.Box(c).Grow(1).MinWidth(0)
+				renderRefreshIcon(c, p, cb)
+				if run != nil {
+					renderRunHeaderActions(c, s, *row, *run, p, cb)
+				}
+			} else {
+				ui.Box(c).Grow(1).MinWidth(0)
+				renderRefreshIcon(c, p, cb)
+			}
+
+		default:
+			ui.Text(c, "Automations").FontSize(theme.FontMD).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
+
+			ui.Box(c).Grow(1).MinWidth(0)
+			renderRefreshIcon(c, p, cb)
+
+			if uikit.Button(c.Key("auto-new-btn"), "New Automation", p, uikit.ButtonProps{
+				Variant: uikit.BtnPrimary,
+				Size:    theme.SizeSM,
+				Icon:    icons.Plus,
+			}).Clicked() {
+				openCreateForCurrentScope(s, cb)
 			}
 		}
 	})
 }
 
-func renderFilterBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	ui.Row(c).FillWidth().Padding(8, 16).Gap(8).AlignItems(ui.Center).Shrink(0).Background(p.BgPanel).Children(func() {
+func renderRefreshIcon(c *ui.Context, p theme.Palette, cb Callbacks) {
+	if uikit.ActionIcon(c.Key("auto-refresh"), icons.Refresh, p, uikit.ActionIconProps{
+		BoxSize:   theme.ControlSM,
+		GlyphSize: 14,
+		Title:     "Refresh automations",
+		Tooltip:   "Refresh automations",
+	}).Clicked() && cb.OnRefresh != nil {
+		cb.OnRefresh()
+	}
+}
+
+func openCreateForCurrentScope(s *State, cb Callbacks) {
+	defaultMachine := ""
+	if s.FilterMachine != "" && s.FilterMachine != "__all__" && s.FilterMachine != "__local__" {
+		defaultMachine = s.FilterMachine
+	}
+	s.OpenCreateModal(defaultMachine, cb.Machines)
+	if cb.OnOpenCreate != nil {
+		cb.OnOpenCreate(defaultMachine)
+	}
+}
+
+func renderListSurface(c *ui.Context, s *State, tab string, filtered []HostAutomationRow, showHost bool, winW float32, p theme.Palette, cb Callbacks) {
+	renderListToolbar(c, s, tab, showHost, winW, p, cb)
+	theme.HDivider(c, p.BorderSubtle)
+	renderActiveFilterChipsBar(c, s, p, cb)
+
+	if tab == "runs" {
+		renderRunsDashboard(c, s, showHost, winW, p, cb)
+		return
+	}
+	renderAutomationsTable(c, s, filtered, showHost, winW, p, cb)
+}
+
+func renderListToolbar(c *ui.Context, s *State, activeTab string, showHost bool, winW float32, p theme.Palette, cb Callbacks) {
+	padX := float32(24)
+	searchW := float32(236)
+	if winW < 760 {
+		padX = 14
+		searchW = 176
+	}
+	ui.Row(c).FillWidth().Height(38).PaddingX(padX).Gap(12).AlignItems(ui.Center).Shrink(0).Background(p.BgPanel).Children(func() {
+		// Left: Orca Automations | Runs underline sub-tabs
+		ui.Row(c).FillHeight().Gap(16).AlignItems(ui.Center).Shrink(0).Children(func() {
+			renderUnderlineViewTab(c, "tab-automations", "Automations", len(s.Rows), activeTab == "automations", p, func() {
+				s.ShowAutomationsList()
+			})
+			renderUnderlineViewTab(c, "tab-runs", "Runs", s.TotalKnownRunsCount(), activeTab == "runs", p, func() {
+				s.ShowRunsList("")
+			})
+		})
+
+		ui.Box(c).Grow(1).MinWidth(0)
+
+		// Right: Consolidated Filters popover + Search input
+		activeFilters := s.ActiveFilterCount()
+		filterText := "Filters"
+		if activeFilters > 0 {
+			filterText = fmt.Sprintf("Filters · %d", activeFilters)
+		}
+		fBtn := uikit.Button(c.Key("auto-filters-btn"), filterText, p, uikit.ButtonProps{
+			Variant:      uikit.BtnDefault,
+			Size:         theme.SizeSM,
+			Icon:         icons.ListFilter,
+			TrailingIcon: icons.ChevronDown,
+			Active:       activeFilters > 0 || s.FilterMenuOpen,
+			Tabular:      activeFilters > 0,
+		})
+		if fBtn.Clicked() {
+			s.FilterMenuOpen = !s.FilterMenuOpen
+		}
+		ui.PopoverBase(c, fBtn, &s.FilterMenuOpen, func(panel ui.Element) {
+			uikit.StyleMenuPopup(panel, 232, p)
+			panel.Children(func() {
+				renderFiltersPopover(c, s, showHost, p, cb)
+			})
+		})
+
+		placeholder := "Search automations…"
+		if activeTab == "runs" {
+			placeholder = "Search runs…"
+		}
 		inp := uikit.Input(c.Key("auto-search"), &s.SearchQuery, p, uikit.InputProps{
 			Variant:     uikit.FieldFilled,
 			Size:        theme.SizeSM,
-			Placeholder: "Filter automations by name, host, agent, or schedule…",
+			Placeholder: placeholder,
 			Label:       "Filter automations",
 			Prefix:      icons.Search,
 			Clearable:   true,
-			Width:       280,
+			Width:       searchW,
 		})
 		inp.OnShortcut(0, ui.KeyDown, func() {
 			if next := s.MoveSelection(1); next != nil && cb.OnSelectAutomation != nil {
@@ -129,537 +281,786 @@ func renderFilterBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 				cb.OnSelectAutomation(*prev)
 			}
 		})
-
-		// Machine filter pill
-		machineLabel := "Machine: All"
-		if s.FilterMachine == "__local__" {
-			machineLabel = "Machine: This computer"
-		} else if s.FilterMachine != "" && s.FilterMachine != "__all__" {
-			machineLabel = "Machine: " + lookupMachineName(cb.Machines, s.FilterMachine)
-		}
-		uikit.Button(c.Key("auto-filter-machine"), machineLabel, p, uikit.ButtonProps{
-			Variant:      uikit.BtnDefault,
-			Size:         theme.SizeSM,
-			TrailingIcon: icons.ChevronDown,
-		}).PopoverMenuButton(func(m *ui.Menu) {
-			if m.Item("All machines").Checked(s.FilterMachine == "" || s.FilterMachine == "__all__").Chosen() {
-				s.FilterMachine = ""
-			}
-			if m.Item("This computer").Checked(s.FilterMachine == "__local__").Chosen() {
-				s.FilterMachine = "__local__"
-			}
-			for _, mach := range cb.Machines {
-				if mach.ID == "" {
-					continue
-				}
-				id := mach.ID
-				if m.Item(mach.Name).Checked(s.FilterMachine == id).Chosen() {
-					s.FilterMachine = id
+		inp.OnShortcut(0, ui.KeyEnter, func() {
+			if activeTab == "automations" && s.SelectedRowKey != "" {
+				if row := s.FindRow(s.SelectedRowKey); row != nil {
+					s.OpenDetail(row.Key())
+					if cb.OnSelectAutomation != nil {
+						cb.OnSelectAutomation(*row)
+					}
 				}
 			}
 		})
+	})
+}
 
-		// Enabled / Paused pill
-		statusLabel := "State: All"
-		switch s.FilterEnabled {
-		case "enabled":
-			statusLabel = "State: Enabled"
-		case "paused":
-			statusLabel = "State: Paused"
-		}
-		uikit.Button(c.Key("auto-filter-state"), statusLabel, p, uikit.ButtonProps{
-			Variant:      uikit.BtnDefault,
-			Size:         theme.SizeSM,
-			TrailingIcon: icons.ChevronDown,
-		}).PopoverMenuButton(func(m *ui.Menu) {
-			for _, opt := range []struct{ val, lbl string }{
-				{"", "All states"},
-				{"enabled", "Enabled"},
-				{"paused", "Paused"},
-			} {
-				v := opt.val
-				if m.Item(opt.lbl).Checked(s.FilterEnabled == v).Chosen() {
-					s.FilterEnabled = v
-				}
+func renderUnderlineViewTab(c *ui.Context, key, title string, count int, active bool, p theme.Palette, onClick func()) {
+	btn := ui.ButtonBase(c.Key(key)).FillHeight().PaddingX(2).
+		AlignItems(ui.Center).Justify(ui.Center).Label(title).Cursor(ui.CursorPointer)
+	fg := p.TextMuted
+	weight := theme.WeightMedium
+	if active {
+		fg = p.TextPrimary
+		weight = theme.WeightSemibold
+	} else if btn.Hovered() || btn.Focused() {
+		fg = p.TextSecondary
+	}
+	btn.Children(func() {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, title).FontSize(theme.FontBase).FontWeight(weight).TextColor(fg).SingleLine()
+			if count > 0 {
+				ui.Text(c, strconv.Itoa(count)).FontSize(theme.FontXS).FontWeight(theme.WeightMedium).
+					FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
 			}
 		})
-
-		// Outcome filter pill
-		outcomeLabel := "Outcome: All"
-		switch s.FilterOutcome {
-		case "completed":
-			outcomeLabel = "Outcome: Completed"
-		case "failed":
-			outcomeLabel = "Outcome: Failed"
-		case "active":
-			outcomeLabel = "Outcome: Running"
-		case "skipped":
-			outcomeLabel = "Outcome: Skipped"
+		if active {
+			ui.Box(c).Absolute().Left(0).Right(0).Bottom(0).Height(2).Radius(1).Background(p.TextPrimary)
 		}
-		uikit.Button(c.Key("auto-filter-outcome"), outcomeLabel, p, uikit.ButtonProps{
-			Variant:      uikit.BtnDefault,
-			Size:         theme.SizeSM,
-			TrailingIcon: icons.ChevronDown,
-		}).PopoverMenuButton(func(m *ui.Menu) {
-			for _, opt := range []struct{ val, lbl string }{
-				{"", "All outcomes"},
-				{"active", "Running"},
-				{"completed", "Completed"},
-				{"failed", "Failed"},
-				{"skipped", "Skipped"},
-			} {
-				v := opt.val
-				if m.Item(opt.lbl).Checked(s.FilterOutcome == v).Chosen() {
-					s.FilterOutcome = v
-				}
+	})
+	if btn.Clicked() && onClick != nil {
+		onClick()
+	}
+}
+
+func renderFiltersPopover(c *ui.Context, s *State, showHost bool, p theme.Palette, cb Callbacks) {
+	sectionHeading := func(lbl string) {
+		ui.Text(c, lbl).FontSize(theme.FontXS-0.5).FontWeight(theme.WeightSemibold).
+			TextColor(p.TextMuted).Padding(6, 8, 3, 8).SingleLine()
+	}
+	optionRow := func(key, label string, checked bool, onPick func()) {
+		btn := ui.ButtonBase(c.Key(key)).FillWidth().Height(27).PaddingX(8).Radius(theme.RadiusXS).
+			AlignItems(ui.Center).Justify(ui.SpaceBetween).Label(label).Cursor(ui.CursorPointer)
+		if btn.Hovered() || btn.Focused() {
+			btn.Background(p.FillTertiary)
+		}
+		fg := p.TextSecondary
+		w := theme.WeightRegular
+		if checked {
+			fg = p.TextPrimary
+			w = theme.WeightMedium
+		}
+		btn.Children(func() {
+			ui.Text(c, label).FontSize(theme.FontSM).FontWeight(w).TextColor(fg).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+			if checked {
+				ui.Icon(c, icons.Check).Size(13, 13).TextColor(p.Accent).Shrink(0)
 			}
 		})
-
-		// Agent filter pill
-		agentLabel := "Agent: All"
-		if s.FilterAgent != "" {
-			agentLabel = "Agent: " + s.FilterAgent
+		if btn.Clicked() && onPick != nil {
+			onPick()
 		}
-		uikit.Button(c.Key("auto-filter-agent"), agentLabel, p, uikit.ButtonProps{
-			Variant:      uikit.BtnDefault,
-			Size:         theme.SizeSM,
-			TrailingIcon: icons.ChevronDown,
-		}).PopoverMenuButton(func(m *ui.Menu) {
-			if m.Item("All agents").Checked(s.FilterAgent == "").Chosen() {
-				s.FilterAgent = ""
-			}
-			for _, ag := range []string{"claude", "codex", "antigravity", "gemini", "opencode", "pi", "omp", "cursor"} {
-				slug := ag
-				if m.Item(slug).Checked(strings.EqualFold(s.FilterAgent, slug)).Chosen() {
-					s.FilterAgent = slug
-				}
-			}
+	}
+
+	sectionHeading("STATUS")
+	for _, opt := range []struct{ val, lbl string }{
+		{"", "All statuses"},
+		{"enabled", "Active"},
+		{"paused", "Paused"},
+	} {
+		v := opt.val
+		optionRow("flt-st-"+v, opt.lbl, s.FilterEnabled == v, func() { s.FilterEnabled = v })
+	}
+
+	ui.Box(c).FillWidth().PaddingY(3).Children(func() { theme.HDivider(c, p.Split) })
+	sectionHeading("LAST RUN")
+	for _, opt := range []struct{ val, lbl string }{
+		{"", "Any result"},
+		{"active", "Running"},
+		{"completed", "Succeeded"},
+		{"failed", "Failed"},
+		{"skipped", "Skipped"},
+	} {
+		v := opt.val
+		optionRow("flt-out-"+v, opt.lbl, s.FilterOutcome == v, func() { s.FilterOutcome = v })
+	}
+
+	if showHost {
+		ui.Box(c).FillWidth().PaddingY(3).Children(func() { theme.HDivider(c, p.Split) })
+		sectionHeading("HOST")
+		optionRow("flt-host-all", "All hosts", s.FilterMachine == "" || s.FilterMachine == "__all__", func() {
+			s.FilterMachine = ""
 		})
-
-		ui.Box(c).Grow(1).MinWidth(0)
-
-		// Sort toggle button
-		sortText := "Sort: Last run"
-		if s.SortBy == "name" {
-			sortText = "Sort: Name"
+		optionRow("flt-host-local", "This computer", s.FilterMachine == "__local__", func() {
+			s.FilterMachine = "__local__"
+		})
+		for _, mach := range cb.Machines {
+			if mach.ID == "" {
+				continue
+			}
+			mid, mname := mach.ID, mach.Name
+			optionRow("flt-host-"+mid, mname, s.FilterMachine == mid, func() {
+				s.FilterMachine = mid
+			})
 		}
-		if uikit.Button(c.Key("auto-sort-btn"), sortText, p, uikit.ButtonProps{
+	}
+
+	ui.Box(c).FillWidth().PaddingY(3).Children(func() { theme.HDivider(c, p.Split) })
+	sectionHeading("AGENT")
+	optionRow("flt-ag-all", "All agents", s.FilterAgent == "", func() { s.FilterAgent = "" })
+	for _, ag := range []string{"claude", "codex", "antigravity", "gemini", "opencode", "pi", "omp", "cursor"} {
+		slug := ag
+		optionRow("flt-ag-"+slug, AgentDisplayName(slug), strings.EqualFold(s.FilterAgent, slug), func() {
+			s.FilterAgent = slug
+		})
+	}
+
+	if s.ActiveFilterCount() > 0 || s.RunsAutoFilterKey != "" {
+		ui.Box(c).FillWidth().PaddingY(3).Children(func() { theme.HDivider(c, p.Split) })
+		if uikit.Button(c.Key("flt-clear-pop"), "Clear all filters", p, uikit.ButtonProps{
 			Variant: uikit.BtnGhost,
 			Size:    theme.SizeSM,
+			Block:   true,
 		}).Clicked() {
-			if s.SortBy == "lastRun" {
-				s.SortBy = "name"
-				s.SortAsc = true
-			} else {
-				s.SortBy = "lastRun"
-				s.SortAsc = false
-			}
+			s.ClearFilters()
+			s.FilterMenuOpen = false
 		}
+	}
+}
+
+func renderActiveFilterChipsBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
+	if s.ActiveFilterCount() == 0 && s.RunsAutoFilterKey == "" {
+		return
+	}
+	ui.Column(c).FillWidth().Shrink(0).Background(p.FillQuaternary).Children(func() {
+		ui.Row(c).FillWidth().Padding(6, 24).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
+			if s.RunsAutoFilterKey != "" {
+				autoName := s.RunsAutoFilterKey
+				if r := s.FindRow(s.RunsAutoFilterKey); r != nil {
+					autoName = r.Automation.Name
+				}
+				uikit.Tag(c, "Automation: "+autoName, p, uikit.TagProps{
+					Tone:     uikit.ToneAccent,
+					Outlined: true,
+					Closable: true,
+					OnClose:  func() { s.RunsAutoFilterKey = "" },
+				})
+			}
+			if s.FilterMachine != "" && s.FilterMachine != "__all__" {
+				mName := "This computer"
+				if s.FilterMachine != "__local__" {
+					mName = lookupMachineName(cb.Machines, s.FilterMachine)
+				}
+				uikit.Tag(c, "Host: "+mName, p, uikit.TagProps{
+					Tone:     uikit.ToneNeutral,
+					Outlined: true,
+					Closable: true,
+					OnClose:  func() { s.FilterMachine = "" },
+				})
+			}
+			if s.FilterEnabled != "" {
+				lbl := "Active"
+				if s.FilterEnabled == "paused" {
+					lbl = "Paused"
+				}
+				uikit.Tag(c, "Status: "+lbl, p, uikit.TagProps{
+					Tone:     uikit.ToneNeutral,
+					Outlined: true,
+					Closable: true,
+					OnClose:  func() { s.FilterEnabled = "" },
+				})
+			}
+			if s.FilterOutcome != "" {
+				lbl := s.FilterOutcome
+				switch s.FilterOutcome {
+				case "completed":
+					lbl = "Succeeded"
+				case "failed":
+					lbl = "Failed"
+				case "active":
+					lbl = "Running"
+				case "skipped":
+					lbl = "Skipped"
+				}
+				uikit.Tag(c, "Last run: "+lbl, p, uikit.TagProps{
+					Tone:     uikit.ToneNeutral,
+					Outlined: true,
+					Closable: true,
+					OnClose:  func() { s.FilterOutcome = "" },
+				})
+			}
+			if s.FilterAgent != "" {
+				uikit.Tag(c, "Agent: "+AgentDisplayName(s.FilterAgent), p, uikit.TagProps{
+					Tone:     uikit.ToneNeutral,
+					Outlined: true,
+					Closable: true,
+					OnClose:  func() { s.FilterAgent = "" },
+				})
+			}
+			if uikit.Button(c.Key("chips-clear-all"), "Clear filters", p, uikit.ButtonProps{
+				Variant: uikit.BtnGhost,
+				Size:    theme.SizeSM,
+			}).Clicked() {
+				s.ClearFilters()
+			}
+		})
+		theme.HDivider(c, p.BorderSubtle)
 	})
 }
 
-func renderEmptyState(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(32).Gap(12).Children(func() {
-		ui.Icon(c, icons.CalendarClock).Size(32, 32).TextColor(p.TextMuted)
-		ui.Text(c, "No scheduled automations yet").FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
-		ui.Text(c, "Schedule recurring coding agents in existing workspaces or isolated git worktrees on this computer and paired 24/7 orcad hosts.").
-			FontSize(theme.FontSM).TextColor(p.TextMuted).MaxWidth(440).Wrap().Balance()
-		if uikit.Button(c.Key("empty-new-auto"), "Create First Automation", p, uikit.ButtonProps{
-			Variant: uikit.BtnPrimary,
-			Icon:    icons.Plus,
-		}).Clicked() {
-			s.OpenCreateModal("", cb.Machines)
-			if cb.OnOpenCreate != nil {
-				cb.OnOpenCreate("")
-			}
-		}
-	})
-}
-
-func renderAutomationsList(c *ui.Context, s *State, rows []HostAutomationRow, p theme.Palette, cb Callbacks) {
+func renderAutomationsTable(c *ui.Context, s *State, rows []HostAutomationRow, showHost bool, winW float32, p theme.Palette, cb Callbacks) {
 	if len(rows) == 0 {
-		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(24).Gap(8).Children(func() {
-			ui.Text(c, "No automations match the active filters").FontSize(theme.FontBase).TextColor(p.TextSecondary)
-			if uikit.Button(c.Key("clear-auto-filters"), "Clear filters", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
+		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(32).Gap(10).Children(func() {
+			ui.Text(c, "No automations match the current filters").FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
+			ui.Text(c, "Adjust your search query or clear active filters to see all scheduled automations.").
+				FontSize(theme.FontSM).TextColor(p.TextMuted)
+			if uikit.Button(c.Key("clear-auto-filters"), "Clear filters", p, uikit.ButtonProps{
+				Variant: uikit.BtnDefault,
+				Size:    theme.SizeSM,
+			}).Clicked() {
 				s.SearchQuery = ""
-				s.FilterMachine = ""
-				s.FilterEnabled = ""
-				s.FilterOutcome = ""
-				s.FilterAgent = ""
+				s.ClearFilters()
 			}
 		})
 		return
 	}
 
+	showProjectCol := winW >= 660
+	showHostCol := showHost && winW >= 780
+	showNextCol := winW >= 540
+	padX := float32(24)
+	if winW < 760 {
+		padX = 14
+	}
+
 	ui.Scroll(c).Fill().MinHeight(0).Children(func() {
-		ui.Column(c).FillWidth().Padding(8).Gap(4).Children(func() {
-			for i := range rows {
-				row := rows[i]
-				key := row.Key()
-				selected := key == s.SelectedRowKey
-				renderAutomationRowCard(c, s, row, selected, p, cb)
-			}
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(12, padX, 28, padX).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(1200).Children(func() {
+				// Sticky-style clean table header
+				ui.Row(c).FillWidth().Height(32).PaddingX(10).Gap(12).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Grow(1).MinWidth(180).AlignItems(ui.Center).Children(func() {
+						renderSortColumnHeader(c, "sort-col-name", "Name", s.SortBy == "name", s.SortAsc, p, func() {
+							if s.SortBy == "name" {
+								s.SortAsc = !s.SortAsc
+							} else {
+								s.SortBy = "name"
+								s.SortAsc = true
+							}
+						})
+					})
+					if showProjectCol {
+						ui.Box(c).Width(164).Shrink(0).Children(func() {
+							ui.Text(c, "Project").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
+						})
+					}
+					if showHostCol {
+						ui.Box(c).Width(132).Shrink(0).Children(func() {
+							ui.Text(c, "Host").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
+						})
+					}
+					if showNextCol {
+						ui.Box(c).Width(128).Shrink(0).Children(func() {
+							ui.Text(c, "Next run").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
+						})
+					}
+					ui.Row(c).Width(148).Shrink(0).AlignItems(ui.Center).Children(func() {
+						renderSortColumnHeader(c, "sort-col-last", "Last run", s.SortBy != "name", s.SortAsc, p, func() {
+							if s.SortBy == "lastRun" || s.SortBy == "" {
+								s.SortAsc = !s.SortAsc
+							} else {
+								s.SortBy = "lastRun"
+								s.SortAsc = false
+							}
+						})
+					})
+					ui.Box(c).Width(32).Shrink(0)
+				})
+				theme.HDivider(c, p.BorderSubtle)
+
+				for i := range rows {
+					row := rows[i]
+					renderAutomationTableRow(c, s, row, showProjectCol, showHostCol, showNextCol, p, cb)
+					theme.HDivider(c, p.Split)
+				}
+			})
 		})
 	})
 }
 
-func renderAutomationRowCard(c *ui.Context, s *State, row HostAutomationRow, selected bool, p theme.Palette, cb Callbacks) {
+func renderSortColumnHeader(c *ui.Context, key, label string, active, asc bool, p theme.Palette, onClick func()) {
+	btn := ui.ButtonBase(c.Key(key)).Height(24).PaddingX(4).MarginLeft(-4).Radius(theme.RadiusXS).
+		AlignItems(ui.Center).Gap(4).Label("Sort by " + label).Cursor(ui.CursorPointer)
+	fg := p.TextMuted
+	if active {
+		fg = p.TextSecondary
+	}
+	if btn.Hovered() || btn.Focused() {
+		btn.Background(p.FillTertiary)
+		fg = p.TextPrimary
+	}
+	btn.Children(func() {
+		ui.Text(c, label).FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(fg).SingleLine()
+		if active {
+			ic := icons.ArrowDown
+			if asc {
+				ic = icons.ArrowUp
+			}
+			ui.Icon(c, ic).Size(11, 11).TextColor(fg).Shrink(0)
+		}
+	})
+	if btn.Clicked() && onClick != nil {
+		onClick()
+	}
+}
+
+func renderAutomationTableRow(c *ui.Context, s *State, row HostAutomationRow, showProject, showHost, showNext bool, p theme.Palette, cb Callbacks) {
 	a := row.Automation
 	key := row.Key()
+	projName, wsName := ResolveRowProjectAndWorkspace(row, cb.Machines)
 
-	card := ui.Row(c.Key("auto-row-"+key)).FillWidth().Padding(10, 12).Gap(10).Radius(theme.RadiusMD).
-		AlignItems(ui.Center).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-	if selected {
-		card.Background(p.BgActive).Border(1, p.BorderFocus)
-	} else if card.Hovered() {
-		card.Background(p.BgHover).Border(1, p.BorderSubtle)
-	} else {
-		card.Background(p.BgSurface).Border(1, p.BorderSubtle)
+	rowWrap := ui.Row(c.Key("tbl-row-"+key)).FillWidth().MinHeight(54).Padding(8, 10).Gap(12).
+		AlignItems(ui.Center).Radius(theme.RadiusSM).Transition(theme.ButtonTransition)
+	if rowWrap.Hovered() {
+		rowWrap.Background(p.FillTertiary)
 	}
-
-	// Keyboard Up/Down navigation directly on focused row
-	card.OnShortcut(0, ui.KeyDown, func() {
-		if next := s.MoveSelection(1); next != nil && cb.OnSelectAutomation != nil {
-			cb.OnSelectAutomation(*next)
-		}
-	})
-	card.OnShortcut(0, ui.KeyUp, func() {
-		if prev := s.MoveSelection(-1); prev != nil && cb.OnSelectAutomation != nil {
-			cb.OnSelectAutomation(*prev)
-		}
+	rowWrap.PopoverMenu(func(m *ui.Menu) {
+		populateRowActionMenu(m, s, row, cb)
 	})
 
-	var toggledSwitch bool
-	var runNowClicked bool
+	rowWrap.Children(func() {
+		// Clickable main cells open Automation Detail
+		mainBtn := ui.ButtonBase(c.Key("open-detail-" + key)).Grow(1).MinWidth(0).
+			AlignItems(ui.Center).Label(a.Name).Cursor(ui.CursorPointer)
+		mainBtn.Children(func() {
+			ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+				// 1. Name + Agent mark + compact schedule subtitle
+				ui.Row(c).Grow(1).MinWidth(160).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Size(28, 28).Radius(theme.RadiusSM).Shrink(0).
+						Background(p.FillTertiary).Border(1, p.BorderSubtle).
+						AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						opacity := float32(1)
+						if !a.Enabled {
+							opacity = 0.55
+						}
+						icons.RenderAgentWithOpacity(c, a.AgentID, 15, p.TextSecondary, opacity)
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							nameCol := p.TextPrimary
+							if !a.Enabled {
+								nameCol = p.TextSecondary
+							}
+							ui.Text(c, a.Name).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).
+								TextColor(nameCol).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
+							if row.Selector.Kind == "orphan" {
+								uikit.Tag(c, "Orphaned", p, uikit.TagProps{Tone: uikit.ToneWarning})
+							}
+						})
+						schedLine := FormatScheduleShort(a.RRule)
+						if a.WorkspaceMode == "new_per_run" {
+							schedLine += " · Worktree per run"
+						}
+						ui.Text(c, schedLine).FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).
+							SingleLine().Ellipsis("…")
+					})
+				})
 
-	card.Children(func() {
-		enabled := a.Enabled
-		if uikit.Switch(c.Key("sw-"+key), &enabled, p, uikit.SwitchProps{
-			Size:  theme.SizeSM,
-			Label: "Enable " + a.Name,
-		}) {
-			toggledSwitch = true
-			if cb.OnToggleEnabled != nil {
-				cb.OnToggleEnabled(row, enabled)
-			}
-		}
+				// 2. Project / Workspace
+				if showProject {
+					ui.Column(c).Width(164).Shrink(0).Gap(1).MinWidth(0).Children(func() {
+						ui.Text(c, projName).FontSize(theme.FontSM + 0.5).TextColor(p.TextSecondary).
+							SingleLine().Ellipsis("…")
+						if wsName != "" && wsName != projName && a.WorkspaceMode != "new_per_run" {
+							ui.Text(c, wsName).FontSize(theme.FontXS).TextColor(p.TextMuted).
+								SingleLine().Ellipsis("…")
+						}
+					})
+				}
 
-		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, a.Name).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).
-					TextColor(p.TextPrimary).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
-				hostTone := uikit.ToneNeutral
-				if row.MachineID != "" {
-					hostTone = uikit.ToneInfo
+				// 3. Host (multi-host only)
+				if showHost {
+					ui.Row(c).Width(132).Shrink(0).Gap(6).AlignItems(ui.Center).MinWidth(0).Children(func() {
+						hostIcon := icons.Desktop
+						if row.MachineID != "" {
+							hostIcon = icons.Server
+						}
+						ui.Icon(c, hostIcon).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
+						ui.Text(c, row.MachineName).FontSize(theme.FontSM + 0.5).TextColor(p.TextSecondary).
+							SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+					})
 				}
-				uikit.Tag(c, row.MachineName, p, uikit.TagProps{Tone: hostTone})
-				surfLbl := strings.ToUpper(firstNonEmptyStr(a.AgentID, "claude"))
-				if strings.EqualFold(a.Surface, "chat") {
-					surfLbl += " · CHAT"
-				}
-				uikit.Tag(c, surfLbl, p, uikit.TagProps{Tone: uikit.ToneNeutral})
-			})
 
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				schedSummary := FormatScheduleHuman(a.RRule, a.Timezone)
-				ui.Text(c, schedSummary).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
-				if a.Enabled && a.NextRunAt > 0 {
-					ui.Text(c, "Next "+FormatTimestampCompact(a.NextRunAt)).FontSize(theme.FontXS).
-						FontFeatures("tnum").TextColor(p.TextSecondary).SingleLine().Shrink(0)
-				} else if !a.Enabled {
-					ui.Text(c, "Paused").FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Shrink(0)
+				// 4. Next run
+				if showNext {
+					ui.Column(c).Width(128).Shrink(0).Gap(2).Children(func() {
+						if !a.Enabled {
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+								ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Border(1.25, p.TextMuted).Shrink(0)
+								ui.Text(c, "Paused").FontSize(theme.FontSM + 0.5).TextColor(p.TextMuted).SingleLine()
+							})
+						} else if a.NextRunAt > 0 {
+							ui.Text(c, FormatRelativeTime(a.NextRunAt)).FontSize(theme.FontSM + 0.5).
+								FontFeatures("tnum").TextColor(p.TextPrimary).SingleLine()
+							ui.Text(c, FormatTimestampCompact(a.NextRunAt)).FontSize(theme.FontXS).
+								FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
+						} else {
+							ui.Text(c, "Scheduled").FontSize(theme.FontSM + 0.5).TextColor(p.TextMuted).SingleLine()
+						}
+					})
 				}
+
+				// 5. Last run status + relative time
+				ui.Column(c).Width(148).Shrink(0).Gap(2).Children(func() {
+					renderRunOutcomeCell(c, row.LatestRun, p)
+				})
 			})
 		})
-
-		if row.LatestRun != nil {
-			lbl, tone := RunStatusBadge(row.LatestRun.Status, row.LatestRun.ErrorCode)
-			uikit.Tag(c, lbl, p, uikit.TagProps{Tone: tone, Tabular: true})
-		}
-
-		if uikit.ActionIcon(c.Key("play-"+key), icons.Play, p, uikit.ActionIconProps{
-			BoxSize:   26,
-			GlyphSize: 12,
-			Title:     "Run now: " + a.Name,
-			Tooltip:   "Run now",
-			Disabled:  s.BusyByKey[key],
-		}).Clicked() {
-			runNowClicked = true
-			if cb.OnRunNow != nil {
-				cb.OnRunNow(row)
+		if mainBtn.Clicked() {
+			s.OpenDetail(key)
+			if cb.OnSelectAutomation != nil {
+				cb.OnSelectAutomation(row)
 			}
 		}
-	})
 
-	if card.Clicked() && !toggledSwitch && !runNowClicked {
-		s.SelectedRowKey = key
-		s.SelectedRunID = ""
-		s.ensureValidRunSelection(row)
+		// 6. Trailing ⋯ action menu
+		ui.Box(c).Width(32).Shrink(0).AlignItems(ui.End).Children(func() {
+			uikit.ActionIcon(c.Key("row-more-"+key), icons.MoreHorizontal, p, uikit.ActionIconProps{
+				BoxSize:   26,
+				GlyphSize: 14,
+				Title:     "Automation actions for " + a.Name,
+				Tooltip:   "Actions",
+			}).PopoverMenuButton(func(m *ui.Menu) {
+				populateRowActionMenu(m, s, row, cb)
+			})
+		})
+	})
+}
+
+func populateRowActionMenu(m *ui.Menu, s *State, row HostAutomationRow, cb Callbacks) {
+	if m.Item("Open details").Chosen() {
+		s.OpenDetail(row.Key())
 		if cb.OnSelectAutomation != nil {
 			cb.OnSelectAutomation(row)
 		}
 	}
-}
-
-func renderRunInspector(c *ui.Context, s *State, rows []HostAutomationRow, p theme.Palette, cb Callbacks) {
-	var selectedRow *HostAutomationRow
-	for i := range s.Rows {
-		if s.Rows[i].Key() == s.SelectedRowKey {
-			selectedRow = &s.Rows[i]
-			break
+	if m.Item("Run now").Disabled(s.BusyByKey[row.Key()]).Chosen() && cb.OnRunNow != nil {
+		cb.OnRunNow(row)
+	}
+	if m.Item("Edit automation…").Chosen() {
+		s.OpenEditModal(row)
+		if cb.OnOpenEdit != nil {
+			cb.OnOpenEdit(row)
 		}
 	}
-	if selectedRow == nil && len(rows) > 0 {
-		selectedRow = &rows[0]
-		s.SelectedRowKey = selectedRow.Key()
-		s.ensureValidRunSelection(*selectedRow)
+	toggleLbl := "Pause automation"
+	if !row.Automation.Enabled {
+		toggleLbl = "Resume automation"
 	}
-	if selectedRow == nil {
-		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(24).Children(func() {
-			ui.Text(c, "Select an automation to inspect its runs").FontSize(theme.FontSM).TextColor(p.TextMuted)
+	if m.Item(toggleLbl).Chosen() && cb.OnToggleEnabled != nil {
+		cb.OnToggleEnabled(row, !row.Automation.Enabled)
+	}
+	m.Separator()
+	if m.Item("Delete automation…").Chosen() {
+		cp := row
+		s.ConfirmDeleteTarget = &cp
+		s.ConfirmDeleteOpen = true
+	}
+}
+
+func renderRunOutcomeCell(c *ui.Context, run *orcarpc.AutomationRunItem, p theme.Palette) {
+	if run == nil {
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Background(p.BorderStrong).Shrink(0)
+			ui.Text(c, "Never ran").FontSize(theme.FontSM + 0.5).TextColor(p.TextMuted).SingleLine()
+		})
+		return
+	}
+	word, dotCol, textCol := runOutcomeVisual(run.Status, run.ErrorCode, p)
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		if IsActiveRunStatus(run.Status) {
+			uikit.Spinner(c, 11, dotCol)
+		} else {
+			ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Background(dotCol).Shrink(0)
+		}
+		ui.Text(c, word).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).TextColor(textCol).SingleLine()
+	})
+	if run.CreatedAt > 0 {
+		sub := FormatRelativeTime(run.CreatedAt)
+		if run.RunNumber > 0 {
+			sub = fmt.Sprintf("#%d · %s", run.RunNumber, sub)
+		}
+		ui.Text(c, sub).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
+	}
+}
+
+func runOutcomeVisual(status, errorCode string, p theme.Palette) (label string, dotCol, textCol ui.Color) {
+	switch status {
+	case "completed":
+		return "Succeeded", p.Success, p.TextPrimary
+	case "pending":
+		return "Queued", p.Info, p.TextPrimary
+	case "dispatching":
+		return "Starting", p.Info, p.TextPrimary
+	case "dispatched":
+		return "Running", p.Accent, p.TextPrimary
+	case "dispatch_failed":
+		switch errorCode {
+		case "runCancelled":
+			return "Cancelled", p.TextMuted, p.TextSecondary
+		case "runTimedOut":
+			return "Timed out", p.Danger, p.Danger
+		default:
+			return "Failed", p.Danger, p.Danger
+		}
+	case "skipped_precheck":
+		return "Skipped", p.TextMuted, p.TextSecondary
+	case "skipped_busy", "skipped_offline", "skipped_unavailable":
+		return "Skipped", p.Warning, p.TextSecondary
+	default:
+		if status == "" {
+			return "Never ran", p.BorderStrong, p.TextMuted
+		}
+		return status, p.TextMuted, p.TextSecondary
+	}
+}
+
+func renderRunsDashboard(c *ui.Context, s *State, showHost bool, winW float32, p theme.Palette, cb Callbacks) {
+	entries := s.FilteredRunEntries()
+	if len(entries) == 0 {
+		ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(32).Gap(10).Children(func() {
+			ui.Text(c, "No automation runs recorded yet").FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
+			ui.Text(c, "Scheduled ticks and manual Run Now executions appear here with live output and token spend.").
+				FontSize(theme.FontSM).TextColor(p.TextMuted).MaxWidth(420).TextAlign(ui.Center).Wrap()
+			if s.ActiveFilterCount() > 0 || s.RunsAutoFilterKey != "" || s.SearchQuery != "" {
+				if uikit.Button(c.Key("clear-runs-filters"), "Clear filters", p, uikit.ButtonProps{
+					Variant: uikit.BtnDefault,
+					Size:    theme.SizeSM,
+				}).Clicked() {
+					s.SearchQuery = ""
+					s.ClearFilters()
+				}
+			}
 		})
 		return
 	}
 
-	row := *selectedRow
-	a := row.Automation
-	key := row.Key()
-	runs := s.RunsByRowKey[key]
-	if len(runs) == 0 && row.LatestRun != nil {
-		runs = []orcarpc.AutomationRunItem{*row.LatestRun}
+	showWSCol := winW >= 700
+	showHostCol := showHost && winW >= 820
+	showSpendCol := winW >= 580
+	padX := float32(24)
+	if winW < 760 {
+		padX = 14
 	}
 
-	var activeRun *orcarpc.AutomationRunItem
-	for i := range runs {
-		if runs[i].ID == s.SelectedRunID {
-			activeRun = &runs[i]
-			break
-		}
-	}
-	if activeRun == nil && len(runs) > 0 {
-		activeRun = &runs[0]
-		s.SelectedRunID = activeRun.ID
-	}
+	ui.Scroll(c).Fill().MinHeight(0).Children(func() {
+		ui.Column(c).FillWidth().AlignItems(ui.Center).Padding(12, padX, 28, padX).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(1200).Children(func() {
+				ui.Row(c).FillWidth().Height(32).PaddingX(10).Gap(12).AlignItems(ui.Center).Children(func() {
+					ui.Box(c).Width(136).Shrink(0).Children(func() {
+						ui.Text(c, "Run").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
+					})
+					ui.Box(c).Grow(1).MinWidth(160).Children(func() {
+						ui.Text(c, "Automation").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
+					})
+					ui.Box(c).Width(132).Shrink(0).Children(func() {
+						ui.Text(c, "Result").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
+					})
+					if showWSCol {
+						ui.Box(c).Width(156).Shrink(0).Children(func() {
+							ui.Text(c, "Workspace").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
+						})
+					}
+					if showHostCol {
+						ui.Box(c).Width(128).Shrink(0).Children(func() {
+							ui.Text(c, "Host").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
+						})
+					}
+					if showSpendCol {
+						ui.Row(c).Width(96).Shrink(0).Justify(ui.End).Children(func() {
+							ui.Text(c, "Est. spend").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
+						})
+					}
+				})
+				theme.HDivider(c, p.BorderSubtle)
 
-	// Auto-fetch full untruncated `runId` once when `outputSnapshot.truncated == true`!
-	if activeRun != nil && activeRun.OutputSnapshot != nil && activeRun.OutputSnapshot.Truncated && !s.FullRunFetched[activeRun.ID] {
-		if s.FullRunFetched == nil {
-			s.FullRunFetched = make(map[string]bool)
-		}
-		s.FullRunFetched[activeRun.ID] = true
-		if cb.OnFetchFullRun != nil {
-			cb.OnFetchFullRun(row.MachineID, a.ID, activeRun.ID)
-		}
-	}
+				for i := range entries {
+					e := entries[i]
+					run := e.Run
+					row := e.Row
+					btn := ui.ButtonBase(c.Key("runs-row-"+row.Key()+"-"+run.ID)).
+						FillWidth().MinHeight(48).Padding(7, 10).Radius(theme.RadiusSM).
+						AlignItems(ui.Center).Label(fmt.Sprintf("%s Run %d", row.Automation.Name, run.RunNumber)).
+						Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+					if btn.Hovered() || btn.Focused() {
+						btn.Background(p.FillTertiary)
+					}
+					btn.Children(func() {
+						ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+							// Run # + time
+							ui.Column(c).Width(136).Shrink(0).Gap(2).Children(func() {
+								numStr := "Run"
+								if run.RunNumber > 0 {
+									numStr = fmt.Sprintf("#%d", run.RunNumber)
+								}
+								trig := "Scheduled"
+								if run.Trigger == "manual" {
+									trig = "Manual"
+								}
+								ui.Text(c, numStr+" · "+trig).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).
+									FontFeatures("tnum").TextColor(p.TextPrimary).SingleLine()
+								ui.Text(c, FormatTimestampCompact(run.CreatedAt)).FontSize(theme.FontXS).
+									FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
+							})
 
-	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Background(p.BgPanel).Children(func() {
-		// Inspector Header
-		ui.Row(c).FillWidth().Padding(12, 16).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-				ui.Text(c, a.Name).FontSize(theme.FontLG - 1).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
-				modeDesc := "Existing workspace"
-				if a.WorkspaceMode == "new_per_run" {
-					modeDesc = "New worktree per run"
+							// Automation + agent icon
+							ui.Row(c).Grow(1).MinWidth(160).Gap(8).AlignItems(ui.Center).Children(func() {
+								icons.RenderAgent(c, row.Automation.AgentID, 14, p.TextSecondary)
+								ui.Text(c, row.Automation.Name).FontSize(theme.FontBase).TextColor(p.TextPrimary).
+									SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+							})
+
+							// Result
+							ui.Row(c).Width(132).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
+								word, dotCol, textCol := runOutcomeVisual(run.Status, run.ErrorCode, p)
+								if IsActiveRunStatus(run.Status) {
+									uikit.Spinner(c, 11, dotCol)
+								} else {
+									ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Background(dotCol).Shrink(0)
+								}
+								ui.Text(c, word).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).TextColor(textCol).SingleLine()
+							})
+
+							// Workspace
+							if showWSCol {
+								projName, wsName := ResolveRowProjectAndWorkspace(row, cb.Machines)
+								wsLbl := wsName
+								if run.WorkspaceDisplayName != nil && *run.WorkspaceDisplayName != "" {
+									wsLbl = *run.WorkspaceDisplayName
+								}
+								if wsLbl == "" {
+									wsLbl = projName
+								}
+								ui.Box(c).Width(156).Shrink(0).MinWidth(0).Children(func() {
+									ui.Text(c, wsLbl).FontSize(theme.FontSM + 0.5).TextColor(p.TextSecondary).
+										SingleLine().Ellipsis("…")
+								})
+							}
+
+							// Host
+							if showHostCol {
+								ui.Box(c).Width(128).Shrink(0).MinWidth(0).Children(func() {
+									ui.Text(c, row.MachineName).FontSize(theme.FontSM + 0.5).TextColor(p.TextSecondary).
+										SingleLine().Ellipsis("…")
+								})
+							}
+
+							// Est. spend (right-aligned tabular-nums)
+							if showSpendCol {
+								spendLbl := "—"
+								if run.Usage != nil && run.Usage.EstimatedCostUSD != nil {
+									spendLbl = FormatUSD(*run.Usage.EstimatedCostUSD)
+								}
+								ui.Row(c).Width(96).Shrink(0).Justify(ui.End).Children(func() {
+									ui.Text(c, spendLbl).FontSize(theme.FontSM + 0.5).FontFeatures("tnum").
+										TextColor(p.TextSecondary).SingleLine()
+								})
+							}
+						})
+					})
+					if btn.Clicked() {
+						s.OpenRun(row.Key(), run.ID)
+					}
+					theme.HDivider(c, p.Split)
 				}
-				surfDesc := "Terminal (PTY + Hooks)"
-				if strings.EqualFold(a.Surface, "chat") {
-					surfDesc = "Chat (Zero-PTY Relay)"
-				}
-				ui.Text(c, fmt.Sprintf("%s · %s · %s", row.MachineName, modeDesc, surfDesc)).
-					FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
 			})
-
-			if uikit.Button(c.Key("insp-run-now"), "Run Now", p, uikit.ButtonProps{
-				Variant:  uikit.BtnPrimary,
-				Size:     theme.SizeSM,
-				Icon:     icons.Play,
-				Disabled: s.BusyByKey[key],
-			}).Clicked() && cb.OnRunNow != nil {
-				cb.OnRunNow(row)
-			}
-			if uikit.Button(c.Key("insp-edit"), "Edit", p, uikit.ButtonProps{
-				Variant: uikit.BtnDefault,
-				Size:    theme.SizeSM,
-				Icon:    icons.Rename,
-			}).Clicked() {
-				s.OpenEditModal(row)
-				if cb.OnOpenEdit != nil {
-					cb.OnOpenEdit(row)
-				}
-			}
-			if uikit.ActionIcon(c.Key("insp-del"), icons.Trash, p, uikit.ActionIconProps{
-				BoxSize:   theme.ControlXS,
-				GlyphSize: 13,
-				Title:     "Delete automation",
-				Danger:    true,
-			}).Clicked() {
-				cp := row
-				s.ConfirmDeleteTarget = &cp
-				s.ConfirmDeleteOpen = true
-			}
 		})
-		theme.HDivider(c, p.BorderSubtle)
-
-		if len(runs) == 0 {
-			ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Padding(24).Gap(6).Children(func() {
-				ui.Text(c, "No runs recorded yet").FontSize(theme.FontBase).TextColor(p.TextSecondary)
-				ui.Text(c, "Click Run Now to test this automation immediately or wait for its next scheduled tick.").
-					FontSize(theme.FontXS).TextColor(p.TextMuted)
-			})
-			return
-		}
-
-		// Horizontal Run Selector Pills
-		ui.Row(c).FillWidth().Padding(8, 16).Gap(6).AlignItems(ui.Center).Shrink(0).Wrap().Children(func() {
-			limit := min(8, len(runs))
-			for i := 0; i < limit; i++ {
-				r := runs[i]
-				isSel := activeRun != nil && r.ID == activeRun.ID
-				pillLbl := FormatTimestampCompact(r.CreatedAt)
-				if r.RunNumber > 0 {
-					pillLbl = fmt.Sprintf("#%d · %s", r.RunNumber, pillLbl)
-				}
-				if r.OccurrenceCount > 1 {
-					pillLbl += fmt.Sprintf(" (+%d)", r.OccurrenceCount-1)
-				}
-				variant := uikit.BtnGhost
-				if isSel {
-					variant = uikit.BtnDefault
-				}
-				if uikit.Button(c.Key("run-pill-"+r.ID), pillLbl, p, uikit.ButtonProps{
-					Variant: variant,
-					Size:    theme.SizeSM,
-					Active:  isSel,
-					Tabular: true,
-				}).Clicked() {
-					s.SelectedRunID = r.ID
-				}
-			}
-		})
-		theme.HDivider(c, p.BorderSubtle)
-
-		if activeRun != nil {
-			renderRunDetailBody(c, row, *activeRun, p, cb)
-		}
 	})
 }
 
-func renderRunDetailBody(c *ui.Context, row HostAutomationRow, run orcarpc.AutomationRunItem, p theme.Palette, cb Callbacks) {
+func renderEmptyState(c *ui.Context, s *State, winW float32, p theme.Palette, cb Callbacks) {
+	templates := StarterTemplates()
+	twoCols := winW >= 680
+
 	ui.Scroll(c).Fill().MinHeight(0).Children(func() {
-		ui.Column(c).FillWidth().Padding(14, 16).Gap(12).Children(func() {
-			// Run Status + Session Handoff Row
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
-				lbl, tone := RunStatusBadge(run.Status, run.ErrorCode)
-				uikit.Tag(c, lbl, p, uikit.TagProps{Tone: tone, Tabular: true})
-
-				trigLbl := "Scheduled"
-				if run.Trigger == "manual" {
-					trigLbl = "Manual"
-				}
-				uikit.Tag(c, trigLbl, p, uikit.TagProps{Tone: uikit.ToneNeutral})
-
-				if run.OccurrenceCount > 1 {
-					uikit.Tag(c, fmt.Sprintf("%d consecutive skips", run.OccurrenceCount), p, uikit.TagProps{
-						Tone:    uikit.ToneWarning,
-						Tabular: true,
+		ui.Column(c).FillWidth().MinHeight(520).AlignItems(ui.Center).Justify(ui.Center).Padding(32, 24).Children(func() {
+			ui.Column(c).FillWidth().MaxWidth(720).Gap(28).AlignItems(ui.Center).Children(func() {
+				// Hero lead
+				ui.Column(c).MaxWidth(480).Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Size(40, 40).Radius(theme.RadiusLG).
+						Background(p.FillTertiary).Border(1, p.BorderSubtle).
+						AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						ui.Icon(c, icons.CalendarClock).Size(19, 19).TextColor(p.TextSecondary)
 					})
-				}
-
-				ui.Text(c, FormatTimestampFull(run.CreatedAt)).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted)
-				ui.Box(c).Grow(1)
-
-				if IsActiveRunStatus(run.Status) {
-					if uikit.Button(c.Key("cancel-run-"+run.ID), "Cancel Run", p, uikit.ButtonProps{
-						Variant: uikit.BtnDanger,
-						Size:    theme.SizeSM,
-						Icon:    icons.StopSquare,
-					}).Clicked() && cb.OnCancelRun != nil {
-						cb.OnCancelRun(row, run)
+					ui.Text(c, "Automate recurring repo work").FontSize(theme.FontXL).FontWeight(theme.WeightSemibold).
+						TextColor(p.TextPrimary).TextAlign(ui.Center).Wrap().Balance()
+					ui.Text(c, "Schedule coding agents to audit dependencies, review landed commits, or triage CI on a 24/7 daemon schedule.").
+						FontSize(theme.FontBase).TextColor(p.TextMuted).TextAlign(ui.Center).Wrap().Pretty()
+					ui.Box(c).Height(2)
+					if uikit.Button(c.Key("empty-new-auto"), "Create First Automation", p, uikit.ButtonProps{
+						Variant: uikit.BtnPrimary,
+						Icon:    icons.Plus,
+					}).Clicked() {
+						openCreateForCurrentScope(s, cb)
 					}
-				}
-
-				if CanOpenRunSession(run) {
-					if uikit.Button(c.Key("open-sess-"+run.ID), "Open Session", p, uikit.ButtonProps{
-						Variant:      uikit.BtnDefault,
-						Size:         theme.SizeSM,
-						TrailingIcon: icons.ExternalLink,
-					}).Clicked() && cb.OnOpenSession != nil {
-						cb.OnOpenSession(row.MachineID, row.Automation, run)
-					}
-				}
-			})
-
-			if run.WorkspaceDisplayName != nil && *run.WorkspaceDisplayName != "" {
-				ui.Text(c, "Workspace: "+*run.WorkspaceDisplayName).FontSize(theme.FontXS).TextColor(p.TextSecondary)
-			}
-
-			if run.Error != nil && strings.TrimSpace(*run.Error) != "" {
-				ui.Column(c).FillWidth().Padding(10, 12).Radius(theme.RadiusMD).
-					Background(p.DangerSoft).Border(1, p.DangerBorder).Gap(4).Children(func() {
-					ui.Text(c, "Run Error").FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.Danger)
-					ui.Text(c, *run.Error).FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
 				})
-			}
 
-			if run.SetupSkippedReason != "" {
-				ui.Column(c).FillWidth().Padding(8, 12).Radius(theme.RadiusMD).
-					Background(p.FillTertiary).Border(1, p.BorderSubtle).Children(func() {
-					ui.Text(c, "Setup script skipped ("+run.SetupSkippedReason+")").FontSize(theme.FontXS).TextColor(p.TextMuted)
-				})
-			}
-
-			if run.PrecheckResult != nil {
-				pc := run.PrecheckResult
-				ui.Column(c).FillWidth().Padding(10, 12).Radius(theme.RadiusMD).
-					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(6).Children(func() {
-					codeStr := "exit ?"
-					if pc.TimedOut {
-						codeStr = "timed out"
-					} else if pc.ExitCode != nil {
-						codeStr = fmt.Sprintf("exit %d", *pc.ExitCode)
-					}
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, "Precheck Result").FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
-						ui.Text(c, fmt.Sprintf("%s · %d ms", codeStr, pc.DurationMS)).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted)
+				// Starter templates 2×2 grid (left-aligned editorial cards)
+				ui.Column(c).FillWidth().Gap(10).Children(func() {
+					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+						ui.Box(c).Grow(1).Height(1).Background(p.Split)
+						ui.Text(c, "START FROM A TEMPLATE").FontSize(theme.FontXS - 0.5).FontWeight(theme.WeightSemibold).
+							TextColor(p.TextMuted).SingleLine()
+						ui.Box(c).Grow(1).Height(1).Background(p.Split)
 					})
-					if tail := pc.CombinedOutputTail(); tail != "" {
-						ui.Text(c, tail).FontSize(theme.FontXS).TextColor(p.TextPrimary).Wrap()
+
+					renderCard := func(tpl AutomationTemplate) {
+						card := ui.ButtonBase(c.Key("tpl-empty-"+tpl.ID)).
+							FillWidth().Grow(1).Padding(14, 16).Radius(theme.RadiusLG).
+							AlignItems(ui.Start).Label(tpl.Name).Cursor(ui.CursorPointer).
+							Transition(theme.ButtonTransition)
+						bg := p.BgSurface
+						bdr := p.BorderSubtle
+						if card.Pressed() {
+							bg = theme.LayerAlpha(p.BgSurface, p.FillSecondary)
+							bdr = p.BorderStrong
+						} else if card.Hovered() || card.Focused() {
+							bg = theme.LayerAlpha(p.BgSurface, p.FillTertiary)
+							bdr = p.Border
+						}
+						card.Background(bg).Border(1, bdr)
+						card.Children(func() {
+							ui.Column(c).FillWidth().Gap(5).AlignItems(ui.Start).Children(func() {
+								ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
+									ui.Text(c, tpl.Category).FontSize(theme.FontXS - 0.5).FontWeight(theme.WeightSemibold).
+										TextColor(p.TextMuted).SingleLine()
+									ui.Text(c, tpl.ScheduleBadge).FontSize(theme.FontXS).FontFeatures("tnum").
+										TextColor(p.TextSecondary).SingleLine()
+								})
+								ui.Text(c, tpl.Name).FontSize(theme.FontBase + 0.5).FontWeight(theme.WeightSemibold).
+									TextColor(p.TextPrimary).SingleLine()
+								ui.Text(c, tpl.Description).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap().Pretty()
+							})
+						})
+						if card.Clicked() {
+							defaultMachine := ""
+							if s.FilterMachine != "" && s.FilterMachine != "__all__" && s.FilterMachine != "__local__" {
+								defaultMachine = s.FilterMachine
+							}
+							s.OpenCreateModalFromTemplate(defaultMachine, cb.Machines, tpl)
+							if cb.OnOpenCreate != nil {
+								cb.OnOpenCreate(defaultMachine)
+							}
+						}
+					}
+
+					if twoCols {
+						for rIdx := 0; rIdx < len(templates); rIdx += 2 {
+							idx := rIdx
+							ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Stretch).Children(func() {
+								ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
+									renderCard(templates[idx])
+								})
+								if idx+1 < len(templates) {
+									ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
+										renderCard(templates[idx+1])
+									})
+								}
+							})
+						}
+					} else {
+						for _, tpl := range templates {
+							renderCard(tpl)
+						}
 					}
 				})
-			}
-
-			if run.Usage != nil && run.Usage.Status == "known" {
-				u := run.Usage
-				ui.Row(c).FillWidth().Padding(8, 12).Radius(theme.RadiusMD).
-					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(14).AlignItems(ui.Center).Wrap().Children(func() {
-					ui.Text(c, "Token Usage").FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
-					if u.InputTokens != nil {
-						ui.Text(c, fmt.Sprintf("In: %d", *u.InputTokens)).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextPrimary)
-					}
-					if u.OutputTokens != nil {
-						ui.Text(c, fmt.Sprintf("Out: %d", *u.OutputTokens)).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextPrimary)
-					}
-					if u.CacheReadTokens != nil && *u.CacheReadTokens > 0 {
-						ui.Text(c, fmt.Sprintf("Cache: %d", *u.CacheReadTokens)).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted)
-					}
-					if u.EstimatedCostUSD != nil {
-						ui.Text(c, fmt.Sprintf("$%.4f", *u.EstimatedCostUSD)).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextSecondary)
-					}
-				})
-			}
-
-			// Output Snapshot Card
-			ui.Column(c).FillWidth().Padding(10, 12).Radius(theme.RadiusMD).
-				Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(6).Children(func() {
-				ui.Text(c, "Output Snapshot").FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
-				if run.OutputSnapshot != nil && strings.TrimSpace(run.OutputSnapshot.Content) != "" {
-					ui.Text(c, run.OutputSnapshot.Content).FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
-				} else if IsActiveRunStatus(run.Status) {
-					ui.Text(c, "Run is currently executing. Click Open Session to watch live output.").
-						FontSize(theme.FontXS).TextColor(p.TextMuted)
-				} else {
-					ui.Text(c, "No output snapshot captured for this run.").FontSize(theme.FontXS).TextColor(p.TextMuted)
-				}
 			})
 		})
 	})
@@ -680,6 +1081,9 @@ func renderDeleteConfirmModal(c *ui.Context, s *State, cb Callbacks) {
 	}, func() {}) {
 		s.ConfirmDeleteOpen = false
 		s.ConfirmDeleteTarget = nil
+		if s.SelectedRowKey == target.Key() {
+			s.ShowAutomationsList()
+		}
 		if cb.OnDelete != nil {
 			cb.OnDelete(target)
 		}
@@ -705,7 +1109,7 @@ func CanOpenRunSession(run orcarpc.AutomationRunItem) bool {
 func RunStatusBadge(status, errorCode string) (string, uikit.Tone) {
 	switch status {
 	case "completed":
-		return "Completed", uikit.ToneSuccess
+		return "Succeeded", uikit.ToneSuccess
 	case "pending":
 		return "Queued", uikit.ToneInfo
 	case "dispatching":
@@ -737,37 +1141,41 @@ func RunStatusBadge(status, errorCode string) (string, uikit.Tone) {
 	}
 }
 
-func FormatScheduleHuman(rrule, tz string) string {
+func FormatScheduleShort(rrule string) string {
 	raw := strings.TrimSpace(rrule)
 	if raw == "" {
 		return "Unscheduled"
 	}
-	tzSuffix := ""
-	if tz != "" {
-		tzSuffix = " (" + tz + ")"
-	}
 	if len(raw) >= 5 && strings.EqualFold(raw[:5], "CRON:") {
-		return "Cron " + strings.TrimSpace(raw[5:]) + tzSuffix
+		return "Cron " + strings.TrimSpace(raw[5:])
 	}
 	preset, hhmm, interval, weekday, custom := inferDraftScheduleFromRRule(raw)
 	switch preset {
 	case "daily":
-		return "Daily at " + hhmm + tzSuffix
+		return "Daily at " + hhmm
 	case "weekdays":
-		return "Weekdays at " + hhmm + tzSuffix
+		return "Weekdays at " + hhmm
 	case "hourly":
 		if interval == "1" {
-			return "Every hour" + tzSuffix
+			return "Every hour"
 		}
-		return "Every " + interval + "h" + tzSuffix
+		return "Every " + interval + "h"
 	case "weekly":
-		return "Weekly " + weekday + " at " + hhmm + tzSuffix
+		return "Weekly · " + WeekdayShortLabel(weekday) + " " + hhmm
 	default:
 		if custom != "" && !strings.Contains(custom, "=") {
-			return "Cron " + custom + tzSuffix
+			return "Cron " + custom
 		}
-		return raw + tzSuffix
+		return raw
 	}
+}
+
+func FormatScheduleHuman(rrule, tz string) string {
+	base := FormatScheduleShort(rrule)
+	if base == "Unscheduled" || strings.TrimSpace(tz) == "" {
+		return base
+	}
+	return base + " (" + tz + ")"
 }
 
 func FormatTimestampCompact(ms int64) string {
@@ -777,7 +1185,7 @@ func FormatTimestampCompact(ms int64) string {
 	t := time.UnixMilli(ms).Local()
 	now := time.Now()
 	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
-		return t.Format("15:04")
+		return "Today " + t.Format("15:04")
 	}
 	return t.Format("Jan 02 15:04")
 }

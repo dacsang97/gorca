@@ -2,6 +2,7 @@ package automations
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -23,11 +24,17 @@ type MachineInfo struct {
 }
 
 type HostAutomationRow struct {
-	MachineID   string
-	MachineName string
-	Automation  orcarpc.AutomationItem
-	Selector    orcarpc.AutomationSelectorWire
-	LatestRun   *orcarpc.AutomationRunItem
+	MachineID    string
+	MachineName  string
+	Automation   orcarpc.AutomationItem
+	Selector     orcarpc.AutomationSelectorWire
+	UsageSummary *orcarpc.AutomationUsageSummaryWire
+	LatestRun    *orcarpc.AutomationRunItem
+}
+
+type CrossHostRunEntry struct {
+	Row HostAutomationRow
+	Run orcarpc.AutomationRunItem
 }
 
 func RowKey(machineID, automationID string) string {
@@ -53,41 +60,46 @@ func (r HostAutomationRow) ExpectedOwner() any {
 }
 
 type EditorDraft struct {
-	Open            bool
-	IsEdit          bool
-	EditID          string
-	ExpectedOwner   any
-	CreationKey     string
-	MachineID       string
-	Name            string
-	AgentID         string
-	SurfaceIndex    int // 0 = Terminal (default), 1 = Chat (Zero-PTY Relay opt-in)
-	PermissionMode  string
-	Model           string
-	ExtraAgentArgs  string
-	PromptBuf       *ui.TextBuffer
-	WorkspaceIndex  int // 0 = Existing workspace, 1 = New worktree per run
-	WorkspaceID     string
-	RepoID          string
-	BaseBranch      string
-	SetupIndex      int // 0 = Skip orca.yaml setup, 1 = Run & pin setupTrustHash
-	HooksLoadedFor  string
-	HooksLoading    bool
-	HooksInfo       *orcarpc.RepoHooksInfo
-	HooksErr        string
-	ReuseSession    bool
-	Preset          string // "daily" | "weekdays" | "hourly" | "weekly" | "custom"
-	TimeHHMM        string
-	IntervalHours   string
-	Weekday         string
-	CustomSchedule  string // 5-field cron or RRULE
-	Timezone        string
-	PrecheckCommand string
-	TimeoutMinutes  string
-	KeepWorkspaces  string
-	Enabled         bool
-	ValidationErr   string
-	Submitting      bool
+	Open                   bool
+	IsEdit                 bool
+	EditID                 string
+	ExpectedOwner          any
+	CreationKey            string
+	MachineID              string
+	Name                   string
+	AgentID                string
+	SurfaceIndex           int // 0 = Terminal (default), 1 = Chat (Zero-PTY Relay opt-in)
+	PermissionMode         string
+	Model                  string
+	ExtraAgentArgs         string
+	PromptBuf              *ui.TextBuffer
+	WorkspaceIndex         int // 0 = Existing workspace, 1 = New worktree per run
+	WorkspaceID            string
+	RepoID                 string
+	BaseBranch             string
+	SetupIndex             int // 0 = Skip orca.yaml setup, 1 = Run & pin setupTrustHash
+	HooksLoadedFor         string
+	HooksLoading           bool
+	HooksInfo              *orcarpc.RepoHooksInfo
+	HooksErr               string
+	ReuseSession           bool
+	Preset                 string // "daily" | "weekdays" | "hourly" | "weekly" | "custom"
+	TimeHHMM               string
+	IntervalHours          string
+	Weekday                string
+	CustomSchedule         string // 5-field cron or RRULE
+	Timezone               string
+	MissedRunGraceMinutes  string
+	PrecheckCommand        string
+	PrecheckTimeoutSeconds string
+	TimeoutMinutes         string
+	KeepWorkspaces         string
+	Enabled                bool
+	AdvancedOpen           bool
+	TemplateMenuOpen       bool
+	AgentMenuOpen          bool
+	ValidationErr          string
+	Submitting             bool
 }
 
 type EditorSubmission struct {
@@ -99,6 +111,13 @@ type EditorSubmission struct {
 }
 
 type State struct {
+	// PageView drives the Orca RailPage drill-down navigation:
+	// "" or "automations" = Automations list, "runs" = Runs table, "detail" = Automation Detail, "run" = Run Details.
+	PageView          string
+	RunsAutoFilterKey string
+	PromptExpanded    bool
+	FilterMenuOpen    bool
+
 	SearchQuery   string
 	FilterMachine string // "__all__" or "" = all; "__local__" = local; else paired machineID
 	FilterEnabled string // "" | "enabled" | "paused"
@@ -136,6 +155,93 @@ func NewState() *State {
 	}
 }
 
+func (s *State) EffectivePageView() string {
+	switch s.PageView {
+	case "runs":
+		return "runs"
+	case "detail":
+		if s.FindRow(s.SelectedRowKey) != nil {
+			return "detail"
+		}
+		return "automations"
+	case "run":
+		if s.FindRow(s.SelectedRowKey) != nil && s.SelectedRunID != "" {
+			return "run"
+		}
+		if s.FindRow(s.SelectedRowKey) != nil {
+			return "detail"
+		}
+		return "automations"
+	case "automations":
+		return "automations"
+	default:
+		// Backward-compatible direct jump when caller/controller sets SelectedRowKey + SelectedRunID (e.g. Run Now).
+		if s.SelectedRunID != "" && s.FindRow(s.SelectedRowKey) != nil {
+			return "run"
+		}
+		return "automations"
+	}
+}
+
+func (s *State) ShowAutomationsList() {
+	s.PageView = "automations"
+	s.RunsAutoFilterKey = ""
+	s.SelectedRunID = ""
+}
+
+func (s *State) ShowRunsList(filterRowKey string) {
+	s.PageView = "runs"
+	s.RunsAutoFilterKey = filterRowKey
+	s.SelectedRunID = ""
+}
+
+func (s *State) OpenDetail(rowKey string) {
+	s.SelectedRowKey = rowKey
+	s.SelectedRunID = ""
+	s.PageView = "detail"
+	s.PromptExpanded = false
+}
+
+func (s *State) OpenRun(rowKey, runID string) {
+	s.SelectedRowKey = rowKey
+	s.SelectedRunID = runID
+	s.PageView = "run"
+}
+
+func (s *State) FindRow(rowKey string) *HostAutomationRow {
+	for i := range s.Rows {
+		if s.Rows[i].Key() == rowKey {
+			return &s.Rows[i]
+		}
+	}
+	return nil
+}
+
+func (s *State) ActiveFilterCount() int {
+	n := 0
+	if s.FilterMachine != "" && s.FilterMachine != "__all__" {
+		n++
+	}
+	if s.FilterEnabled != "" {
+		n++
+	}
+	if s.FilterOutcome != "" {
+		n++
+	}
+	if s.FilterAgent != "" {
+		n++
+	}
+	return n
+}
+
+func (s *State) ClearFilters() {
+	s.FilterMachine = ""
+	s.FilterEnabled = ""
+	s.FilterOutcome = ""
+	s.FilterAgent = ""
+	s.RunsAutoFilterKey = ""
+}
+
 func newCreationUUID() string {
 	id, err := orcad.NewUUIDv4()
 	if err != nil {
@@ -167,6 +273,12 @@ func (s *State) ResetForProfileSwitch() {
 	if strings.HasPrefix(s.SelectedRowKey, "::") {
 		s.SelectedRowKey = ""
 		s.SelectedRunID = ""
+		if s.PageView == "detail" || s.PageView == "run" {
+			s.PageView = "automations"
+		}
+	}
+	if strings.HasPrefix(s.RunsAutoFilterKey, "::") {
+		s.RunsAutoFilterKey = ""
 	}
 	s.ConfirmDeleteOpen = false
 	s.ConfirmDeleteTarget = nil
@@ -221,14 +333,22 @@ func (s *State) UpsertMachineCatalog(machineID, machineName string, resp orcarpc
 		autoItem := autoByID[id]
 		entry, hasEntry := entryByID[id]
 		sel := orcarpc.AutomationSelectorWire{Kind: "self"}
-		if hasEntry && entry.Selector.Kind != "" {
-			sel = entry.Selector
+		var usageSum *orcarpc.AutomationUsageSummaryWire
+		if hasEntry {
+			if entry.Selector.Kind != "" {
+				sel = entry.Selector
+			}
+			if entry.UsageSummary != nil {
+				cpSum := *entry.UsageSummary
+				usageSum = &cpSum
+			}
 		}
 		row := HostAutomationRow{
-			MachineID:   machineID,
-			MachineName: machineName,
-			Automation:  autoItem,
-			Selector:    sel,
+			MachineID:    machineID,
+			MachineName:  machineName,
+			Automation:   autoItem,
+			Selector:     sel,
+			UsageSummary: usageSum,
 		}
 		if lr, ok := latestByAuto[id]; ok {
 			cp := lr
@@ -237,14 +357,14 @@ func (s *State) UpsertMachineCatalog(machineID, machineName string, resp orcarpc
 		} else if hist := s.RunsByRowKey[row.Key()]; len(hist) > 0 {
 			cp := hist[0]
 			row.LatestRun = &cp
-		} else if hasEntry && entry.UsageSummary != nil && entry.UsageSummary.LastRunStatus != nil && *entry.UsageSummary.LastRunStatus != "" {
+		} else if usageSum != nil && usageSum.LastRunStatus != nil && *usageSum.LastRunStatus != "" {
 			ts := autoItem.UpdatedAt
-			if entry.UsageSummary.LastRunAt != nil && *entry.UsageSummary.LastRunAt > 0 {
-				ts = *entry.UsageSummary.LastRunAt
+			if usageSum.LastRunAt != nil && *usageSum.LastRunAt > 0 {
+				ts = *usageSum.LastRunAt
 			}
 			row.LatestRun = &orcarpc.AutomationRunItem{
 				AutomationID: id,
-				Status:       *entry.UsageSummary.LastRunStatus,
+				Status:       *usageSum.LastRunStatus,
 				CreatedAt:    ts,
 			}
 		}
@@ -255,6 +375,9 @@ func (s *State) UpsertMachineCatalog(machineID, machineName string, resp orcarpc
 }
 
 func (s *State) mergeRunIntoHistory(rowKey string, incoming orcarpc.AutomationRunItem) {
+	if incoming.ID == "" {
+		return
+	}
 	if s.RunsByRowKey == nil {
 		s.RunsByRowKey = make(map[string][]orcarpc.AutomationRunItem)
 	}
@@ -293,7 +416,7 @@ func (s *State) UpsertRuns(machineID, automationID string, runs []orcarpc.Automa
 				break
 			}
 		}
-		if s.SelectedRowKey == key && s.SelectedRunID == "" {
+		if s.PageView == "run" && s.SelectedRowKey == key && s.SelectedRunID == "" {
 			s.SelectedRunID = latest.ID
 		}
 	}
@@ -318,25 +441,34 @@ func (s *State) UpsertSingleRun(machineID string, run orcarpc.AutomationRunItem)
 }
 
 func (s *State) ensureValidSelection() {
-	filtered := s.FilteredRows()
-	if len(filtered) == 0 {
+	if s.SelectedRowKey != "" && s.FindRow(s.SelectedRowKey) != nil {
+		if s.PageView == "run" {
+			s.ensureValidRunSelection(*s.FindRow(s.SelectedRowKey))
+		}
 		return
 	}
-	for _, r := range filtered {
-		if r.Key() == s.SelectedRowKey {
-			s.ensureValidRunSelection(r)
-			return
+	filtered := s.FilteredRows()
+	if len(filtered) == 0 {
+		s.SelectedRowKey = ""
+		s.SelectedRunID = ""
+		if s.PageView == "detail" || s.PageView == "run" {
+			s.PageView = "automations"
 		}
+		return
 	}
 	s.SelectedRowKey = filtered[0].Key()
-	s.SelectedRunID = ""
-	s.ensureValidRunSelection(filtered[0])
+	if s.PageView == "run" {
+		s.ensureValidRunSelection(filtered[0])
+	} else if s.PageView == "detail" {
+		s.PageView = "automations"
+		s.SelectedRunID = ""
+	}
 }
 
 func (s *State) ensureValidRunSelection(row HostAutomationRow) {
 	runs := s.RunsByRowKey[row.Key()]
 	if len(runs) == 0 {
-		if row.LatestRun != nil {
+		if row.LatestRun != nil && row.LatestRun.ID != "" {
 			s.SelectedRunID = row.LatestRun.ID
 		} else {
 			s.SelectedRunID = ""
@@ -349,6 +481,14 @@ func (s *State) ensureValidRunSelection(row HostAutomationRow) {
 		}
 	}
 	s.SelectedRunID = runs[0].ID
+}
+
+func (s *State) RowRuns(row HostAutomationRow) []orcarpc.AutomationRunItem {
+	runs := s.RunsByRowKey[row.Key()]
+	if len(runs) == 0 && row.LatestRun != nil && row.LatestRun.ID != "" {
+		return []orcarpc.AutomationRunItem{*row.LatestRun}
+	}
+	return runs
 }
 
 func (s *State) FilteredRows() []HostAutomationRow {
@@ -387,6 +527,7 @@ func (s *State) FilteredRows() []HostAutomationRow {
 				r.Automation.Name,
 				r.MachineName,
 				r.Automation.AgentID,
+				AgentDisplayName(r.Automation.AgentID),
 				r.Automation.Prompt,
 				r.Automation.RRule,
 			}, "\x00"))
@@ -426,6 +567,92 @@ func (s *State) FilteredRows() []HostAutomationRow {
 		return ti > tj
 	})
 	return out
+}
+
+func (s *State) FilteredRunEntries() []CrossHostRunEntry {
+	terms := strings.Fields(strings.ToLower(strings.TrimSpace(s.SearchQuery)))
+	var entries []CrossHostRunEntry
+	for _, r := range s.Rows {
+		if s.RunsAutoFilterKey != "" && r.Key() != s.RunsAutoFilterKey {
+			continue
+		}
+		if s.FilterMachine != "" && s.FilterMachine != "__all__" {
+			wantID := s.FilterMachine
+			if wantID == "__local__" {
+				wantID = ""
+			}
+			if r.MachineID != wantID {
+				continue
+			}
+		}
+		switch s.FilterEnabled {
+		case "enabled":
+			if !r.Automation.Enabled {
+				continue
+			}
+		case "paused":
+			if r.Automation.Enabled {
+				continue
+			}
+		}
+		if s.FilterAgent != "" && !strings.EqualFold(r.Automation.AgentID, s.FilterAgent) {
+			continue
+		}
+		for _, run := range s.RowRuns(r) {
+			if s.FilterOutcome != "" && !matchesOutcomeFilter(&run, s.FilterOutcome) {
+				continue
+			}
+			if len(terms) > 0 {
+				wsName := ""
+				if run.WorkspaceDisplayName != nil {
+					wsName = *run.WorkspaceDisplayName
+				}
+				hay := strings.ToLower(strings.Join([]string{
+					r.Automation.Name,
+					r.MachineName,
+					r.Automation.AgentID,
+					AgentDisplayName(r.Automation.AgentID),
+					run.Title,
+					run.Status,
+					wsName,
+					fmt.Sprintf("#%d", run.RunNumber),
+				}, "\x00"))
+				matched := true
+				for _, t := range terms {
+					if !strings.Contains(hay, t) {
+						matched = false
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+			}
+			entries = append(entries, CrossHostRunEntry{Row: r, Run: run})
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].Run.CreatedAt == entries[j].Run.CreatedAt {
+			return entries[i].Run.ID > entries[j].Run.ID
+		}
+		return entries[i].Run.CreatedAt > entries[j].Run.CreatedAt
+	})
+	return entries
+}
+
+func (s *State) TotalKnownRunsCount() int {
+	total := 0
+	for _, r := range s.Rows {
+		runs := s.RowRuns(r)
+		n := len(runs)
+		if r.UsageSummary != nil {
+			if sum := r.UsageSummary.KnownRuns + r.UsageSummary.UnavailableRuns; sum > n {
+				n = sum
+			}
+		}
+		total += n
+	}
+	return total
 }
 
 func rowLastActivityMS(r HostAutomationRow) int64 {
@@ -499,8 +726,10 @@ func (s *State) MoveSelection(delta int) *HostAutomationRow {
 	nextIdx := max(0, min(len(rows)-1, idx+delta))
 	chosen := rows[nextIdx]
 	s.SelectedRowKey = chosen.Key()
-	s.SelectedRunID = ""
-	s.ensureValidRunSelection(chosen)
+	if s.PageView == "run" {
+		s.SelectedRunID = ""
+		s.ensureValidRunSelection(chosen)
+	}
 	return &chosen
 }
 
@@ -510,40 +739,59 @@ func (s *State) OpenCreateModal(defaultMachineID string, machines []MachineInfo)
 	repoID := ""
 	for _, m := range machines {
 		if m.ID == defaultMachineID {
-			if len(m.Spaces) > 0 {
-				wsID = m.Spaces[0].ID
-			}
 			for _, p := range m.Projects {
 				if p.Kind != "folder" {
 					repoID = p.ID
 					break
 				}
 			}
+			if repoID == "" && len(m.Projects) > 0 {
+				repoID = m.Projects[0].ID
+			}
+			for _, sp := range m.Spaces {
+				if repoID != "" && sp.RepoID == repoID {
+					wsID = sp.ID
+					break
+				}
+			}
+			if wsID == "" && len(m.Spaces) > 0 {
+				wsID = m.Spaces[0].ID
+				if repoID == "" && m.Spaces[0].RepoID != "" {
+					repoID = m.Spaces[0].RepoID
+				}
+			}
 			break
 		}
 	}
 	s.Editor = EditorDraft{
-		Open:           true,
-		IsEdit:         false,
-		CreationKey:    newCreationUUID(),
-		MachineID:      defaultMachineID,
-		AgentID:        "claude",
-		SurfaceIndex:   0, // Default: Terminal (PTY + Hooks) for Orca Mobile Open-agent parity!
-		PermissionMode: "default",
-		PromptBuf:      ui.NewTextBuffer(""),
-		WorkspaceIndex: 0,
-		WorkspaceID:    wsID,
-		RepoID:         repoID,
-		SetupIndex:     0,
-		Preset:         "daily",
-		TimeHHMM:       "09:00",
-		IntervalHours:  "4",
-		Weekday:        "MO",
-		Timezone:       tz,
-		TimeoutMinutes: "60",
-		KeepWorkspaces: "5",
-		Enabled:        true,
+		Open:                   true,
+		IsEdit:                 false,
+		CreationKey:            newCreationUUID(),
+		MachineID:              defaultMachineID,
+		AgentID:                "claude",
+		SurfaceIndex:           0, // Default: Terminal (PTY + Hooks) for Orca Mobile Open-agent parity!
+		PermissionMode:         "default",
+		PromptBuf:              ui.NewTextBuffer(""),
+		WorkspaceIndex:         0,
+		WorkspaceID:            wsID,
+		RepoID:                 repoID,
+		SetupIndex:             0,
+		Preset:                 "daily",
+		TimeHHMM:               "09:00",
+		IntervalHours:          "4",
+		Weekday:                "MO",
+		Timezone:               tz,
+		MissedRunGraceMinutes:  "720",
+		PrecheckTimeoutSeconds: "60",
+		TimeoutMinutes:         "60",
+		KeepWorkspaces:         "5",
+		Enabled:                true,
 	}
+}
+
+func (s *State) OpenCreateModalFromTemplate(defaultMachineID string, machines []MachineInfo, tpl AutomationTemplate) {
+	s.OpenCreateModal(defaultMachineID, machines)
+	ApplyTemplate(&s.Editor, tpl)
 }
 
 func (s *State) OpenEditModal(row HostAutomationRow) {
@@ -581,8 +829,16 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 		setupIdx = 1
 	}
 	precheckCmd := ""
+	precheckTimeout := "60"
 	if a.Precheck != nil {
 		precheckCmd = a.Precheck.Command
+		if a.Precheck.TimeoutSeconds > 0 {
+			precheckTimeout = strconv.Itoa(a.Precheck.TimeoutSeconds)
+		}
+	}
+	graceStr := "720"
+	if a.MissedRunGraceMinutes > 0 {
+		graceStr = strconv.Itoa(a.MissedRunGraceMinutes)
 	}
 	timeoutStr := "60"
 	if a.RunTimeoutMinutes != nil && *a.RunTimeoutMinutes > 0 {
@@ -593,36 +849,42 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 		keepStr = strconv.Itoa(*a.KeepCleanWorkspaces)
 	}
 	preset, hhmm, interval, weekday, custom := inferDraftScheduleFromRRule(a.RRule)
+	advOpen := strings.TrimSpace(model) != "" ||
+		strings.TrimSpace(a.ExtraAgentArgs) != "" ||
+		strings.TrimSpace(precheckCmd) != ""
 
 	s.Editor = EditorDraft{
-		Open:            true,
-		IsEdit:          true,
-		EditID:          a.ID,
-		ExpectedOwner:   row.ExpectedOwner(),
-		MachineID:       row.MachineID,
-		Name:            a.Name,
-		AgentID:         firstNonEmptyStr(a.AgentID, "claude"),
-		SurfaceIndex:    surfIdx,
-		PermissionMode:  permMode,
-		Model:           model,
-		ExtraAgentArgs:  a.ExtraAgentArgs,
-		PromptBuf:       ui.NewTextBuffer(a.Prompt),
-		WorkspaceIndex:  wsIdx,
-		WorkspaceID:     wsID,
-		RepoID:          repoID,
-		BaseBranch:      baseBranch,
-		SetupIndex:      setupIdx,
-		ReuseSession:    a.ReuseSession,
-		Preset:          preset,
-		TimeHHMM:        hhmm,
-		IntervalHours:   interval,
-		Weekday:         weekday,
-		CustomSchedule:  custom,
-		Timezone:        firstNonEmptyStr(a.Timezone, defaultIANATimezone()),
-		PrecheckCommand: precheckCmd,
-		TimeoutMinutes:  timeoutStr,
-		KeepWorkspaces:  keepStr,
-		Enabled:         a.Enabled,
+		Open:                   true,
+		IsEdit:                 true,
+		EditID:                 a.ID,
+		ExpectedOwner:          row.ExpectedOwner(),
+		MachineID:              row.MachineID,
+		Name:                   a.Name,
+		AgentID:                firstNonEmptyStr(a.AgentID, "claude"),
+		SurfaceIndex:           surfIdx,
+		PermissionMode:         permMode,
+		Model:                  model,
+		ExtraAgentArgs:         a.ExtraAgentArgs,
+		PromptBuf:              ui.NewTextBuffer(a.Prompt),
+		WorkspaceIndex:         wsIdx,
+		WorkspaceID:            wsID,
+		RepoID:                 repoID,
+		BaseBranch:             baseBranch,
+		SetupIndex:             setupIdx,
+		ReuseSession:           a.ReuseSession,
+		Preset:                 preset,
+		TimeHHMM:               hhmm,
+		IntervalHours:          interval,
+		Weekday:                weekday,
+		CustomSchedule:         custom,
+		Timezone:               firstNonEmptyStr(a.Timezone, defaultIANATimezone()),
+		MissedRunGraceMinutes:  graceStr,
+		PrecheckCommand:        precheckCmd,
+		PrecheckTimeoutSeconds: precheckTimeout,
+		TimeoutMinutes:         timeoutStr,
+		KeepWorkspaces:         keepStr,
+		Enabled:                a.Enabled,
+		AdvancedOpen:           advOpen,
 	}
 	if a.SetupTrustHash != "" {
 		s.Editor.HooksLoadedFor = row.MachineID + "::" + repoID + "::" + strings.TrimSpace(baseBranch)
@@ -631,6 +893,79 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 			SetupTrustHash: a.SetupTrustHash,
 		}
 	}
+}
+
+func ResolveRowProjectAndWorkspace(row HostAutomationRow, machines []MachineInfo) (projectName, workspaceName string) {
+	a := row.Automation
+	var mach *MachineInfo
+	for i := range machines {
+		if machines[i].ID == row.MachineID {
+			mach = &machines[i]
+			break
+		}
+	}
+	wantRepoID := a.ProjectID
+	if a.RunContext != nil && a.RunContext.RepoID != "" {
+		wantRepoID = a.RunContext.RepoID
+	}
+	wantWSID := ""
+	if a.WorkspaceID != nil {
+		wantWSID = strings.TrimSpace(*a.WorkspaceID)
+	}
+
+	if mach != nil {
+		if wantWSID != "" {
+			for _, sp := range mach.Spaces {
+				if sp.ID == wantWSID {
+					workspaceName = sp.Name
+					if sp.RepoName != "" {
+						projectName = sp.RepoName
+					}
+					if wantRepoID == "" && sp.RepoID != "" {
+						wantRepoID = sp.RepoID
+					}
+					break
+				}
+			}
+		}
+		if projectName == "" && wantRepoID != "" {
+			for _, pr := range mach.Projects {
+				if pr.ID == wantRepoID {
+					projectName = pr.Name
+					break
+				}
+			}
+		}
+	}
+
+	if workspaceName == "" && row.LatestRun != nil && row.LatestRun.WorkspaceDisplayName != nil && *row.LatestRun.WorkspaceDisplayName != "" {
+		workspaceName = *row.LatestRun.WorkspaceDisplayName
+	}
+	if workspaceName == "" && wantWSID != "" {
+		if _, after, ok := strings.Cut(wantWSID, "::"); ok && after != "" {
+			workspaceName = filepath.Base(after)
+		} else {
+			workspaceName = filepath.Base(wantWSID)
+		}
+	}
+	if projectName == "" && a.RunContext != nil && a.RunContext.Path != "" {
+		projectName = filepath.Base(a.RunContext.Path)
+	}
+	if projectName == "" && wantWSID != "" {
+		if _, after, ok := strings.Cut(wantWSID, "::"); ok && after != "" {
+			projectName = filepath.Base(after)
+		}
+	}
+	if projectName == "" && wantRepoID != "" {
+		projectName = wantRepoID
+	}
+	if projectName == "" {
+		projectName = workspaceName
+	}
+	if projectName == "" {
+		projectName = "—"
+	}
+	return projectName, workspaceName
 }
 
 func SupportsStructuredChat(agentID string) bool {
