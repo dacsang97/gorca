@@ -465,7 +465,10 @@ func (w *daemonWorker) onPtyData(ptyID uint32, fgPgid int32, data []byte) {
 		}
 		sess.mu.Unlock()
 	}
-	seq, titleChanged, statusChanged, title, agentStatus := sess.vt.FeedWithMeta(data)
+	seq, titleChanged, statusChanged, title, agentStatus, statusQuery := sess.vt.feedWithMeta(data)
+	if statusQuery && w.bridge != nil {
+		_ = w.bridge.Write(ptyID, []byte(programStatusQueryReply))
+	}
 	if !hasStreams && w.bridge != nil {
 		m := sess.vt.meta()
 		for _, reply := range answerUnattachedQueries(data, m.CurRow, m.CurCol) {

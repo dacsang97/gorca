@@ -236,6 +236,7 @@ type vtState struct {
 	cwd             string
 	lastTitle       string
 	lastAgentStatus string
+	statusQuery     bool
 	altScreen       bool
 	atPrompt        bool
 	promptRow       int
@@ -616,17 +617,18 @@ func (v *vtState) invalidateRawReplay() {
 
 // Feed ingests raw PTY output bytes, updates the VT grid/modes/title/cwd, and returns the monotonic `outputSequence`.
 func (v *vtState) Feed(chunk []byte) uint64 {
-	seq, _, _, _, _ := v.FeedWithMeta(chunk)
+	seq, _, _, _, _, _ := v.feedWithMeta(chunk)
 	return seq
 }
 
-// FeedWithMeta ingests raw PTY output bytes and reports whether OSC title or OSC 9999 agent status changed.
-func (v *vtState) FeedWithMeta(chunk []byte) (seq uint64, titleChanged bool, statusChanged bool, title string, agentStatus string) {
+// feedWithMeta projects live terminal metadata and detects program-status probes.
+func (v *vtState) feedWithMeta(chunk []byte) (seq uint64, titleChanged bool, statusChanged bool, title string, agentStatus string, statusQuery bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if len(chunk) == 0 {
-		return v.seq, false, false, v.lastTitle, v.lastAgentStatus
+		return v.seq, false, false, v.lastTitle, v.lastAgentStatus, false
 	}
+	v.statusQuery = false
 	prevTitle := v.lastTitle
 	prevStatus := v.lastAgentStatus
 	v.seq++
@@ -683,7 +685,7 @@ func (v *vtState) FeedWithMeta(chunk []byte) (seq uint64, titleChanged bool, sta
 		data = data[width:]
 		v.feedRune(r)
 	}
-	return v.seq, v.lastTitle != prevTitle, v.lastAgentStatus != prevStatus, v.lastTitle, v.lastAgentStatus
+	return v.seq, v.lastTitle != prevTitle, v.lastAgentStatus != prevStatus, v.lastTitle, v.lastAgentStatus, v.statusQuery
 }
 
 // saveCursor is DECSC: the cursor's place and its pen.
@@ -1242,6 +1244,8 @@ func (v *vtState) handleOSC(body string) {
 				v.atPrompt = false
 			}
 		}
+	case "7501":
+		v.handleProgramStatus(rest)
 	case "9999":
 		if len(rest) <= 16384 && strings.HasPrefix(strings.TrimSpace(rest), "{") {
 			v.lastAgentStatus = strings.TrimSpace(rest)

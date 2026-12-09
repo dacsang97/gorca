@@ -202,13 +202,12 @@ func TestAntigravityHookOutputContract(t *testing.T) {
 	want := map[string]string{
 		"PreInvocation":  "{}\n",
 		"PostInvocation": "{}\n",
-		"PreToolUse":     AntigravityPreToolUseDecision + "\n",
+		"PreToolUse":     "{\"decision\":\"allow\"}\n",
 		"PostToolUse":    "{}\n",
 		"Stop":           AntigravityStopDecision + "\n",
 	}
 
-	// Before install the script is missing: only PreToolUse must still answer, since agy
-	// treats silence there as a denial.
+	// Before install, the missing PreToolUse script must still defer to agy's policy.
 	for event, decision := range want {
 		out, code := runAntigravityHookCommand(t, home, event)
 		wantMissing := ""
