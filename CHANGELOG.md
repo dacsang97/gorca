@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.11.0](https://github.com/dacsang97/gorca/compare/v0.10.0...v0.11.0) (2026-12-09)
+
+
+### Features
+
+* **release:** serve desktop updates from GitHub Releases instead of R2 ([#81](https://github.com/dacsang97/gorca/issues/81)) ([cb45f17](https://github.com/dacsang97/gorca/commit/cb45f17c2a4fb642fb2f073c7b9264e8ed901e17))
+* **ui:** add pane corner quick actions ([#80](https://github.com/dacsang97/gorca/issues/80)) ([80115c9](https://github.com/dacsang97/gorca/commit/80115c98fc1db848079c73d3277b9ae6603d18e7))
+
+
+### Bug Fixes
+
+* finish worktree removals and send host-only settings to the owner socket ([#79](https://github.com/dacsang97/gorca/issues/79)) ([564682e](https://github.com/dacsang97/gorca/commit/564682e4b86a862d5404664289da24e0d338298b))
+* **macosperm:** report the runtime's own grants and keep guide off keyboard focus ([#77](https://github.com/dacsang97/gorca/issues/77)) ([b18b650](https://github.com/dacsang97/gorca/commit/b18b650379ada36051d2469f08eca185c557bd6d))
+
 ## [0.10.0](https://github.com/dacsang97/gorca/compare/v0.9.0...v0.10.0) (2026-12-09)
 
 
