@@ -96,8 +96,10 @@ func TestOSC7577RealBridgeRecovery(t *testing.T) {
 		return !alive && !unknown
 	})
 	fresh := start()
-	if _, err := fresh.CreateOrAttach(ctx, CreateRequest{SessionID: "term_osc7577_restored", ShellOverride: "/bin/sh", CWD: base,
-		ResumeFrom: &ResumeSource{Handle: "term_osc7577_source", IncarnationID: created.IncarnationID}}); err != nil {
+	if _, err := fresh.CreateOrAttach(ctx, CreateRequest{
+		SessionID: "term_osc7577_restored", ShellOverride: "/bin/sh", CWD: base,
+		ResumeFrom: &ResumeSource{Handle: "term_osc7577_source", IncarnationID: created.IncarnationID},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	wait("argv restored literally on the new worker", func() bool {
@@ -107,8 +109,10 @@ func TestOSC7577RealBridgeRecovery(t *testing.T) {
 	if err := fresh.Kill(ctx, "term_osc7577_restored"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fresh.CreateOrAttach(ctx, CreateRequest{SessionID: "term_osc7577_second_try", ShellOverride: "/bin/sh", CWD: base,
-		ResumeFrom: &ResumeSource{Handle: "term_osc7577_source", IncarnationID: created.IncarnationID}}); err != nil {
+	if _, err := fresh.CreateOrAttach(ctx, CreateRequest{
+		SessionID: "term_osc7577_second_try", ShellOverride: "/bin/sh", CWD: base,
+		ResumeFrom: &ResumeSource{Handle: "term_osc7577_source", IncarnationID: created.IncarnationID},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := fresh.Write(ctx, "term_osc7577_second_try", "printf 'plain-%s\\n' shell\n"); err != nil {

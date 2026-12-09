@@ -8,8 +8,10 @@ import (
 	"runtime"
 )
 
-const ProgramResumeSettingFile = "osc7577.setting"
-const ProgramResumeEnv = "GORCA_ENABLE_OSC7577"
+const (
+	ProgramResumeSettingFile = "osc7577.setting"
+	ProgramResumeEnv         = "GORCA_ENABLE_OSC7577"
+)
 
 func ProgramResumeSupported() bool {
 	return (runtime.GOOS == "darwin" || runtime.GOOS == "linux") && os.Geteuid() > 0 && os.Geteuid() == os.Getuid()
