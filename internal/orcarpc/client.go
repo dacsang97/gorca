@@ -211,7 +211,7 @@ func isLocalOwnerOnlyMethod(method string) bool {
 	if strings.HasPrefix(method, "profile.") && method != "profile.list" {
 		return true
 	}
-	if strings.HasPrefix(method, "gorca.agentHooks.") || method == "orcad.control.stop" || isTailnetOwnerMethod(method) || isDeveloperOwnerMethod(method) {
+	if strings.HasPrefix(method, "gorca.agentHooks.") || strings.HasPrefix(method, "gorca.orchestrationSkill.") || method == "orcad.control.stop" || isTailnetOwnerMethod(method) || isDeveloperOwnerMethod(method) {
 		return true
 	}
 	return false

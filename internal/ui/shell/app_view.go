@@ -3022,6 +3022,13 @@ func (a *App) openPairing() {
 func (a *App) withPairingOwner(ctx context.Context, fn func(*orcarpc.LocalClient) error) error {
 	a.pairingRPCMu.Lock()
 	defer a.pairingRPCMu.Unlock()
+	return a.withHostOwner(ctx, fn)
+}
+
+// withHostOwner runs fn on this computer's runtime over its owner socket,
+// whichever machine's workspace is open: settings that act on this computer
+// (pairing, agent hooks, the Orchestrator skill) never go to a remote.
+func (a *App) withHostOwner(ctx context.Context, fn func(*orcarpc.LocalClient) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -3041,6 +3048,14 @@ func (a *App) withPairingOwner(ctx context.Context, fn func(*orcarpc.LocalClient
 	}
 	defer owner.Close()
 	return fn(owner)
+}
+
+// withHostOwnerClient is withHostOwner for the owner-only calls of
+// orcarpc.Client, which a client holding only the owner socket serves.
+func (a *App) withHostOwnerClient(ctx context.Context, fn func(context.Context, *orcarpc.Client) error) error {
+	return a.withHostOwner(ctx, func(owner *orcarpc.LocalClient) error {
+		return fn(ctx, &orcarpc.Client{Local: owner})
+	})
 }
 
 func (a *App) requestMobilePairingOfferWithReach(ctx context.Context, reach string, relay, rotate bool) {
