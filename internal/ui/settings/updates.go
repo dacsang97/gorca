@@ -14,7 +14,6 @@ func helperUpdateAvailable(st HelperStatus) bool {
 func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
 	st := s.Helpers
 	managed := st.Managed && cb.OnHelperAction != nil
-	blocked := s.ActiveRemoteID != "" || rt.BindMode == "paired"
 	title, detail := "Helper release not checked", "Terminal host, file watcher, and mobile web client."
 	label, action := "Check for helper updates", "check"
 	urgent := false
@@ -24,9 +23,7 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 	case st.RestartRequired:
 		title, label, action = "Restart required", "Restart local runtime to apply", "restart"
 		detail = "Finish active agent turns first. Verified terminal sessions reconnect after the restart."
-		if blocked {
-			detail, action = "Switch to Local Host before applying the update.", ""
-		} else if !s.CanRestartHelpers {
+		if !s.CanRestartHelpers {
 			detail, action = "Restart local Orcad manually to apply the update.", ""
 		}
 		urgent = action != ""

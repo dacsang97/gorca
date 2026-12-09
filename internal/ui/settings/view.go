@@ -35,14 +35,17 @@ type HelperStatus struct {
 }
 
 type State struct {
-	ActiveTab         Tab
-	search            string
-	ThemeMode         theme.Mode
-	FontSize          int
-	SSHTargets        []orcarpc.SSHTarget
-	WSLDistros        []orcarpc.WSLDistro
-	SavedRemotes      []orcarpc.SavedRemoteSummary
-	ActiveRemoteID    string
+	ActiveTab      Tab
+	search         string
+	ThemeMode      theme.Mode
+	FontSize       int
+	SSHTargets     []orcarpc.SSHTarget
+	WSLDistros     []orcarpc.WSLDistro
+	SavedRemotes   []orcarpc.SavedRemoteSummary
+	ActiveRemoteID string
+	// ActiveConnected reports the active machine's connection. The runtime
+	// status Settings is given is always this computer's.
+	ActiveConnected   bool
 	RemoteLinkDraft   string
 	focusMachineInput bool
 	focusHelperAction bool
@@ -472,10 +475,7 @@ func keyboardPage(c *ui.Context, p theme.Palette) {
 func runtimePage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
 	uikit.SectionGroup(c, "Connection status", "", p, func() {
 		mode := "Existing Orca runtime on this computer"
-		switch {
-		case s.ActiveRemoteID != "" || rt.BindMode == "paired":
-			mode = "Remote Orca runtime"
-		case rt.Owned:
+		if rt.Owned {
 			mode = "Local runtime managed by GOrca"
 		}
 		uikit.SettingRow(c, "Connection", mode, nil, p, func() {
@@ -521,13 +521,10 @@ func runtimePage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 			}
 		})
 	})
-	if s.MacPermissions.Supported && s.ActiveRemoteID == "" {
+	if s.MacPermissions.Supported {
 		macPermissionsSection(c, s, p, cb)
 	}
 	tailnetSettings(c, s, rt, p, cb)
-	if s.ActiveRemoteID != "" || rt.BindMode == "paired" {
-		return
-	}
 
 	uikit.SectionGroup(c.Key("runtime-network"), "Advanced network", "", p, func() {
 		uikit.SettingRow(c, "Listening interfaces", "Choose where the local runtime accepts connections.", nil, p, func() {
@@ -640,10 +637,6 @@ func macPermissionsSection(c *ui.Context, s *State, p theme.Palette, cb Callback
 
 func tailnetSettings(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
 	uikit.SectionGroup(c, "Embedded Tailscale", "", p, func() {
-		if s.ActiveRemoteID != "" {
-			uikit.SettingRow(c, "Local runtime only", "Switch to Local Host to manage its Tailscale node.", nil, p, nil)
-			return
-		}
 		st := s.Tailnet
 		if st == nil {
 			detail := "Connect to the local runtime to manage Tailscale."
@@ -830,13 +823,6 @@ func tailnetTagDetail(st *orcarpc.TailnetStatus) string {
 }
 
 func agentHooksPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
-	if s.ActiveRemoteID != "" {
-		uikit.SectionGroup(c, "Integration", "", p, func() {
-			uikit.SettingRow(c, "Local host only", "Agent hook setup applies to this device's local GOrca runtime. Switch back from the remote server to configure local CLI hooks.", nil, p, nil)
-		})
-		return
-	}
-
 	st := s.AgentHooks
 	enabled := st != nil && st.Enabled
 	busy := s.AgentHooksBusy || !rt.Connected

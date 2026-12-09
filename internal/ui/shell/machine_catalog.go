@@ -279,6 +279,10 @@ func (a *App) retryMachineConnection(id string) {
 	a.InvalidateViews()
 }
 
+// RefreshMachineCatalogs asks the background probe to read every inactive
+// machine again, as after this computer's runtime restarted.
+func (a *App) RefreshMachineCatalogs() { a.requestMachineCatalogRefresh() }
+
 func (a *App) requestMachineCatalogRefresh() {
 	select {
 	case a.machineRefresh <- struct{}{}:
@@ -421,6 +425,9 @@ func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.Wor
 		}
 	}
 	a.activeMachineID = id
+	// The destination's last known catalog is what the sidebar showed for it
+	// a moment ago; keep showing it until the new client's refresh replaces it.
+	seed := a.machineCatalogs[id]
 	a.mu.Unlock()
 	if oldID != id {
 		a.settings.ResetMachineHostSettings()
@@ -456,10 +463,12 @@ func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.Wor
 		a.Sidebar.CloseNewSpace()
 		a.AddPathModalOpen = false
 		a.AddPathInput = ""
+		a.Store.Enqueue(state.Event{Kind: state.EventProjectsReplaced, Projects: seed.Projects})
+		a.Store.Enqueue(state.Event{Kind: state.EventWorktreesReplaced, Worktrees: seed.Spaces})
+		// After the cached spaces, which would otherwise make their first one
+		// active: the live refresh or the target below chooses it.
 		a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet})
-		a.Store.Enqueue(state.Event{Kind: state.EventProjectsReplaced})
-		a.Store.Enqueue(state.Event{Kind: state.EventWorktreesReplaced})
-		a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced})
+		a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: flattenAgentTree(seed.Agents), Cached: true})
 	}
 	a.replaceClient(c)
 	if target != nil {
@@ -548,4 +557,24 @@ func (a *App) openAgentContent(ag *state.AgentItem) {
 		a.openChatTab(ag.WorktreeID, ag.SessionID, 1, ag.Provider, ag.Name)
 		a.syncActiveAgentKey()
 	}
+}
+
+// flattenAgentTree lists every agent of a catalog's agent tree, parents
+// before their children, without the tree links the store rebuilds.
+func flattenAgentTree(roots []*state.AgentItem) []state.AgentItem {
+	var out []state.AgentItem
+	var walk func(items []*state.AgentItem)
+	walk = func(items []*state.AgentItem) {
+		for _, it := range items {
+			if it == nil {
+				continue
+			}
+			flat := *it
+			flat.Children = nil
+			out = append(out, flat)
+			walk(it.Children)
+		}
+	}
+	walk(roots)
+	return out
 }

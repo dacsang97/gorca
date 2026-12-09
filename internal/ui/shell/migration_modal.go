@@ -18,7 +18,6 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -195,48 +194,31 @@ func (a *App) refreshProfilesAndSettings(ctx context.Context, cl *orcarpc.Client
 			a.mu.Unlock()
 		}
 	}
-	if settingsMap, err := cl.SettingsGet(ctx); err == nil && settingsMap != nil {
-		if rawMode, ok := settingsMap["theme"].(string); ok {
-			a.applyPersistedThemeMode(cl, rawMode)
-		} else if rawMode2, ok2 := settingsMap["themeMode"].(string); ok2 {
-			a.applyPersistedThemeMode(cl, rawMode2)
-		}
-		if rawFont, ok := settingsMap["fontSize"].(float64); ok && int(rawFont) >= 10 && int(rawFont) <= 24 {
-			fs := int(rawFont)
-			mygo.RunOnMain(func() {
-				if a.Client() == cl {
-					a.setFontSize(fs)
-				}
-			})
-		}
+	// Theme and font size belong to this app, not to a runtime. Only once,
+	// before this app saved its own, adopt what earlier versions stored in
+	// this computer's runtime.
+	if a.prefsLoaded.Load() || cl.Local == nil || !a.isActiveMachine("") {
+		return
 	}
-}
-
-func (a *App) applyPersistedThemeMode(cl *orcarpc.Client, raw string) {
-	mode := theme.Mode(strings.ToLower(strings.TrimSpace(raw)))
-	switch mode {
-	case theme.ModeLight, theme.ModeSystem, theme.ModeDark:
-		mygo.RunOnMain(func() {
-			if a.Client() == cl {
+	if settingsMap, err := cl.SettingsGet(ctx); err == nil && settingsMap != nil {
+		rawMode, _ := settingsMap["theme"].(string)
+		if rawMode == "" {
+			rawMode, _ = settingsMap["themeMode"].(string)
+		}
+		rawFont, _ := settingsMap["fontSize"].(float64)
+		a.postUI(func() {
+			if a.Client() != cl || a.prefsLoaded.Load() {
+				return
+			}
+			if mode, ok := parseThemeMode(rawMode); ok {
 				a.setThemeMode(mode)
 			}
+			if fs := int(rawFont); fs >= 10 && fs <= 24 {
+				a.setFontSize(fs)
+			}
+			a.saveAppPreferences()
 		})
 	}
-}
-
-func (a *App) persistThemeSettingAsync(mode theme.Mode) {
-	val := "dark"
-	switch mode {
-	case theme.ModeLight:
-		val = "light"
-	case theme.ModeSystem:
-		val = "system"
-	}
-	go func() {
-		if cl := a.Client(); cl != nil {
-			_ = cl.SettingsUpdate(context.Background(), map[string]any{"theme": val, "themeMode": val})
-		}
-	}()
 }
 
 // migrationNeedsOrcaClosed reports whether the chosen setup changes Orca itself. Copying the

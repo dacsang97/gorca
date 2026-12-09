@@ -116,11 +116,14 @@ type Callbacks struct {
 	OnSelectWorktree     func(worktreeID string)
 	OnCreateSpace        func(repoID, name, baseBranch string, gitWorktree bool)
 	OnArchiveWorktree    func(worktreeID string)
-	OnRemoveWorktree     func(worktreeID string)
+	// OnRemoveWorktree, OnRemoveProject and OnSetProjectColor act on the
+	// machine that holds the item (machineID "" is this computer), whichever
+	// machine is active.
+	OnRemoveWorktree func(machineID, worktreeID string)
 	// OnRemoveProject removes a project (repo) from the list; files stay on disk.
-	OnRemoveProject func(repoID string)
-	// OnSetProjectColor stores a project color (#rrggbb) on the active connection.
-	OnSetProjectColor func(repoID, color string)
+	OnRemoveProject func(machineID, repoID string)
+	// OnSetProjectColor stores a project color (#rrggbb).
+	OnSetProjectColor func(machineID, repoID, color string)
 	OnJumpToAgent     func(agent *state.AgentItem)
 	OnSetAgentUnread  func(agent *state.AgentItem, unread bool)
 	OnToggleCollapse  func()
@@ -385,7 +388,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 						Radius(theme.RadiusPill).Background(p.Warning)
 				}
 			})
-			projectContextMenu(c, s, btn, "rail:"+wt.ID, r.project, r.colorIdx, cb)
+			projectContextMenu(c, s, btn, "rail:"+wt.ID, activeMachineID(cb.Machines), r.project, r.colorIdx, cb)
 			if btn.Clicked() && cb.OnSelectWorktree != nil {
 				cb.OnSelectWorktree(wt.ID)
 			}
@@ -437,4 +440,15 @@ func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 			cb.OnOpenSettings()
 		}
 	})
+}
+
+// activeMachineID is the ID of the machine whose workspace is open; the
+// collapsed rail lists only its projects.
+func activeMachineID(machines []MachineCatalog) string {
+	for _, m := range machines {
+		if m.Active {
+			return m.ID
+		}
+	}
+	return ""
 }

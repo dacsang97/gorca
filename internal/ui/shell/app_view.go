@@ -72,7 +72,14 @@ type App struct {
 	CreateRemoteLink    func(context.Context, string, string, bool) (string, error)
 	LocalMachineAccess  func(context.Context, string) ([]orcarpc.SanitizedPairedDevice, error)
 	LoadMachineCatalog  func(context.Context, string) (sidebar.MachineCatalog, error)
-	OnActivateMachine   func(machineID, spaceID string, project *state.Project, after func())
+	// ConnectMachine opens a client of its own to machine id ("" is this
+	// computer, started if it is not running) for work on a machine other
+	// than the active one; the caller closes it.
+	ConnectMachine func(context.Context, string) (*orcarpc.Client, error)
+	// PreferencesPath holds this app's theme and font size (see appPreferences).
+	PreferencesPath   string
+	prefsLoaded       atomic.Bool
+	OnActivateMachine func(machineID, spaceID string, project *state.Project, after func())
 
 	mu                 sync.RWMutex
 	agentRefreshMu     sync.Mutex
@@ -240,7 +247,7 @@ func (a *App) refreshClientViews(c *orcarpc.Client) {
 	if c != nil {
 		go a.RefreshInitialData(context.Background())
 		if a.settingsWindow.Load() != nil {
-			go a.refreshSettingsHosts(c)
+			go a.refreshSettingsHosts()
 		}
 	}
 }
@@ -845,33 +852,20 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				}
 			}()
 		},
-		OnRemoveWorktree: func(wtID string) {
-			go func() {
-				if c := a.Client(); c != nil {
-					if err := c.WorktreeRemove(context.Background(), wtID, false); err != nil {
-						a.PostToast("Remove failed: " + err.Error())
-					}
-					a.RefreshInitialData(context.Background())
-				}
-			}()
+		OnRemoveWorktree: func(machineID, wtID string) {
+			go a.changeMachineCatalog(machineID, "Remove failed", func(ctx context.Context, c *orcarpc.Client) error {
+				return c.WorktreeRemove(ctx, wtID, false)
+			})
 		},
-		OnRemoveProject: func(repoID string) {
-			go func() {
-				if c := a.Client(); c != nil {
-					if err := c.RepoRemove(context.Background(), repoID); err != nil {
-						a.PostToast("Remove Project failed: " + err.Error())
-					}
-					a.RefreshInitialData(context.Background())
-				}
-			}()
+		OnRemoveProject: func(machineID, repoID string) {
+			go a.changeMachineCatalog(machineID, "Remove Project failed", func(ctx context.Context, c *orcarpc.Client) error {
+				return c.RepoRemove(ctx, repoID)
+			})
 		},
-		OnSetProjectColor: func(repoID, color string) {
-			go func() {
-				if c := a.Client(); c != nil {
-					_ = c.RepoSetBadgeColor(context.Background(), repoID, color)
-					a.RefreshInitialData(context.Background())
-				}
-			}()
+		OnSetProjectColor: func(machineID, repoID, color string) {
+			go a.changeMachineCatalog(machineID, "Project color failed", func(ctx context.Context, c *orcarpc.Client) error {
+				return c.RepoSetBadgeColor(ctx, repoID, color)
+			})
 		},
 		OnJumpToAgent:        a.jumpToAgent,
 		OnSetAgentUnread:     a.setAgentUnread,
@@ -1978,6 +1972,9 @@ func (a *App) addProjectFolder(dirPath string) {
 	}
 }
 
+// refreshInitialDataTimeout bounds one pass of RefreshInitialData.
+const refreshInitialDataTimeout = 2 * time.Minute
+
 func (a *App) RefreshInitialData(ctx context.Context) {
 	a.refreshInitMu.Lock()
 	if a.refreshInitRunning {
@@ -1988,7 +1985,11 @@ func (a *App) RefreshInitialData(ctx context.Context) {
 	a.refreshInitRunning = true
 	a.refreshInitMu.Unlock()
 	for {
-		_ = a.refreshInitialDataWithWorktrees(ctx)
+		// One stalled host call must not hold every later refresh, a machine
+		// switch's included, behind it.
+		roundCtx, cancel := context.WithTimeout(ctx, refreshInitialDataTimeout)
+		_ = a.refreshInitialDataWithWorktrees(roundCtx)
+		cancel()
 		a.refreshInitMu.Lock()
 		if !a.refreshInitPending {
 			a.refreshInitRunning = false
@@ -2908,20 +2909,29 @@ func (a *App) gitCommit(wtID, msg string) {
 	}
 }
 
-func (a *App) addSSHTarget(cl *orcarpc.Client, t orcarpc.SSHTarget) {
-	if _, err := cl.SSHAddTarget(context.Background(), t); err != nil {
+func (a *App) addSSHTarget(t orcarpc.SSHTarget) {
+	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+	defer cancel()
+	if err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+		_, err := cl.SSHAddTarget(ctx, t)
+		return err
+	}); err != nil {
 		a.PostToast("Could not save SSH configuration: " + err.Error())
 		return
 	}
-	a.refreshSettingsHosts(cl)
+	a.refreshSettingsHosts()
 }
 
-func (a *App) removeSSHTarget(cl *orcarpc.Client, id string) {
-	if err := cl.SSHRemoveTarget(context.Background(), id); err != nil {
+func (a *App) removeSSHTarget(id string) {
+	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+	defer cancel()
+	if err := a.withMachineClient(ctx, "", func(ctx context.Context, cl *orcarpc.Client) error {
+		return cl.SSHRemoveTarget(ctx, id)
+	}); err != nil {
 		a.PostToast("Could not remove SSH configuration: " + err.Error())
 		return
 	}
-	a.refreshSettingsHosts(cl)
+	a.refreshSettingsHosts()
 }
 
 func (a *App) openPairing() {
@@ -3079,16 +3089,26 @@ func (a *App) removePairedDevice(ctx context.Context, deviceID string) {
 	}
 }
 
+// restartOrcadBindMode restarts this computer's runtime on another listening
+// mode. The workspace reconnects only when this computer's is the one open;
+// another machine's stays as it is.
 func (a *App) restartOrcadBindMode(mode orcad.BindMode) {
-	previous := a.Client()
-	if previous == nil || previous.Local == nil || !a.Supervisor.CanRestart() {
+	if a.Supervisor == nil || !a.Supervisor.CanRestart() {
 		return
 	}
+	previous := a.Client()
+	localOpen := previous != nil && previous.Local != nil && a.isActiveMachine("")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	info, err := a.Supervisor.RestartWithBindMode(ctx, mode)
 	if err != nil {
 		a.PostToast("Restart orcad failed: " + err.Error())
+		return
+	}
+	a.requestMachineCatalogRefresh()
+	if !localOpen {
+		a.InvalidateViews()
+		a.PostToast("orcad restarted on " + info.BindHost)
 		return
 	}
 	if a.Client() != previous {

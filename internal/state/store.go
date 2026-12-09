@@ -41,6 +41,10 @@ type Event struct {
 	PairedMobiles int
 	AgentKey      string
 	Unread        bool
+	// Cached marks an EventAgentsReplaced list as a last known catalog shown
+	// until a live one arrives: it is not the first load, so agents the live
+	// list adds are not taken for newly finished ones.
+	Cached bool
 }
 
 // Store owns the thread-safe event mailbox and normalized UI snapshot.
@@ -139,7 +143,7 @@ func (s *Store) Drain() Snapshot {
 					a.UpdatedAt = time.Now()
 				}
 				stampStateSince(&a, previous, prevByKey)
-				s.reconcileAgentUnread(&a, s.agentsInitialized)
+				s.reconcileAgentUnread(&a, s.agentsInitialized && !ev.Cached)
 				if key := a.AttentionKey(); key != "" {
 					liveKeys[key] = true
 				}
@@ -156,11 +160,7 @@ func (s *Store) Drain() Snapshot {
 					delete(s.seenUrgency, k)
 				}
 			}
-			if len(ev.Agents) > 0 {
-				s.agentsInitialized = true
-			} else {
-				s.agentsInitialized = false
-			}
+			s.agentsInitialized = len(ev.Agents) > 0 && !ev.Cached
 		case EventAgentUpserted:
 			if ev.Agent != nil && ev.Agent.ID != "" {
 				a := *ev.Agent
