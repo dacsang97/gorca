@@ -123,6 +123,10 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		args = append(args, "--web-client-root", bundle.WebClientRoot)
 	}
 
+	// Name who starts this Orcad. A second launch while one already runs is
+	// otherwise indistinguishable in the log from an ordinary restart.
+	WriteLifecycleLine(logs, "launch", map[string]any{"by": TraceCurrentProcess(0)})
+
 	cmd := exec.Command(bundle.OrcadBinary, args...)
 	cmd.Env = scrubCompanionEnv(os.Environ())
 	// Redirect BOTH stdout and stderr directly to `orcad-go.log` (never a parent-owned pipe)

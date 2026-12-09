@@ -387,8 +387,16 @@ func main() {
 		_ = os.Unsetenv(key)
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	orcad.WriteLifecycleLine(os.Stderr, "start", map[string]any{"by": orcad.TraceCurrentProcess(0)})
+	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		sig := <-signals
+		orcad.WriteLifecycleLine(os.Stderr, "stop", map[string]any{"pid": os.Getpid(), "reason": "signal", "signal": sig.String()})
+		stop()
+	}()
 	err := orcadserver.RunWithOptions(ctx, *profileDir, *source, *ptyBinary, *watcherBinary, os.Stdout, orcadserver.RunOptions{
 		HelperGeneration:    *helperGeneration,
 		AllowDeferredImport: *allowDeferred,
