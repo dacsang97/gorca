@@ -151,36 +151,43 @@ func renderPaneActions(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallb
 	}
 
 	p := cb.Palette
-	row := ui.Row(c.Key("pane-actions")).Absolute().Top(0).Right(0).Height(30).ZIndex(1).
-		PaddingX(6).Gap(2).AlignItems(ui.Center)
-	if !row.Hovered() && !row.FocusWithin() {
-		row.Opacity(0)
+	corner := ui.Box(c.Key("pane-actions")).Absolute().Top(0).Right(0).ZIndex(1).Padding(theme.Space1)
+	if !corner.Hovered() && !corner.FocusWithin() {
+		corner.Opacity(0)
 	}
-	row.Children(func() {
-		button := func(key, label string, icon *ui.SVG, danger bool) bool {
-			return uikit.StyleActionIcon(c, ui.ButtonBase(c.Key(key)).KeepFocus().FocusRing(true), icon, p, uikit.ActionIconProps{
-				Variant: uikit.IconOutlined, BoxSize: 24, GlyphSize: 12, Title: label, Danger: danger,
-			}).Clicked()
-		}
-		if canSplit {
-			if button("split-right", "Split pane right", icons.SplitRight, false) {
-				cb.OnSplit(leaf.PaneID, AxisHorizontal)
+	corner.Children(func() {
+		inset := theme.RadiusSM - theme.RadiusXS
+		bar := ui.Row(c.Key("pane-action-bar")).Padding(inset).Gap(inset).
+			AlignItems(ui.Center).Radius(theme.RadiusSM).Background(p.BgElevated)
+		p.Elevate(bar, theme.ElevationTooltip)
+		bar.Children(func() {
+			button := func(key, label string, icon *ui.SVG, destructive bool) bool {
+				b := ui.ButtonBase(c.Key(key)).KeepFocus().FocusRing(true)
+				return uikit.StyleActionIcon(c, b, icon, p, uikit.ActionIconProps{
+					BoxSize: theme.ControlXS, GlyphSize: 14, Title: label,
+					Danger: destructive && (b.Hovered() || b.Focused()),
+				}).Clicked()
 			}
-			if button("split-down", "Split pane down", icons.SplitDown, false) {
-				cb.OnSplit(leaf.PaneID, AxisVertical)
+			if canSplit {
+				if button("split-right", "Split pane right", icons.SplitRight, false) {
+					cb.OnSplit(leaf.PaneID, AxisHorizontal)
+				}
+				if button("split-down", "Split pane down", icons.SplitDown, false) {
+					cb.OnSplit(leaf.PaneID, AxisVertical)
+				}
 			}
-		}
-		if canZoom {
-			label, icon := "Expand pane", icons.Zoom
-			if layout.ZoomedPaneID == leaf.PaneID {
-				label, icon = "Restore pane layout", icons.Unzoom
+			if canZoom {
+				label, icon := "Expand pane", icons.Zoom
+				if layout.ZoomedPaneID == leaf.PaneID {
+					label, icon = "Restore pane layout", icons.Unzoom
+				}
+				if button("zoom", label, icon, false) {
+					cb.OnZoom(leaf.PaneID)
+				}
 			}
-			if button("zoom", label, icon, false) {
-				cb.OnZoom(leaf.PaneID)
+			if canClose && button("close", "Close active tab in pane", icons.Close, true) {
+				cb.OnCloseTab(leaf.PaneID, leaf.ActiveTab)
 			}
-		}
-		if canClose && button("close", "Close active tab in pane", icons.Close, true) {
-			cb.OnCloseTab(leaf.PaneID, leaf.ActiveTab)
-		}
+		})
 	})
 }
