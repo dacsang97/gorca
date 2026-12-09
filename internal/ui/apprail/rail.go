@@ -1,0 +1,126 @@
+package apprail
+
+import (
+	"runtime"
+
+	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/ui"
+)
+
+const (
+	RailWidth          = float32(40)
+	SectionWorkspaces  = "workspaces"
+	SectionAutomations = "automations"
+)
+
+type Props struct {
+	ActiveSection        string
+	SidebarCollapsed     bool
+	AutomationsAttention bool
+	Palette              theme.Palette
+	OnSelectWorkspaces   func()
+	OnSelectAutomations  func()
+	OnOpenPairing        func()
+	OnOpenSettings       func()
+}
+
+// HandleWorkspacesClick computes the next section and `SidebarCollapsed` state when the user clicks
+// the Workspaces rail icon:
+// - If already on `workspaces`, clicking toggles `SidebarCollapsed`.
+// - If returning from `automations` (or another page), clicking switches to `workspaces` while preserving `SidebarCollapsed`.
+func HandleWorkspacesClick(activeSection string, sidebarCollapsed bool) (nextSection string, nextSidebarCollapsed bool) {
+	if activeSection == "" || activeSection == SectionWorkspaces {
+		return SectionWorkspaces, !sidebarCollapsed
+	}
+	return SectionWorkspaces, sidebarCollapsed
+}
+
+// HandleAutomationsClick switches to `automations` without mutating the user's saved `SidebarCollapsed` state.
+func HandleAutomationsClick(sidebarCollapsed bool) (nextSection string, nextSidebarCollapsed bool) {
+	return SectionAutomations, sidebarCollapsed
+}
+
+// Render builds Orca's 40px Left App Rail at x = 0:
+//   - On macOS (`darwin`), includes a `theme.HeaderH` window-drag top spacer clearing red/yellow traffic lights.
+//   - Top section: `Workspaces` and `Automations` (with attention status dot on failed/blocked runs).
+//   - Bottom section: `Pair Mobile` QR and `Settings`.
+func Render(c *ui.Context, props Props) {
+	p := props.Palette
+	active := props.ActiveSection
+	if active == "" {
+		active = SectionWorkspaces
+	}
+
+	ui.Row(c).Width(RailWidth).FillHeight().Shrink(0).Background(p.BgSidebar).Children(func() {
+		ui.Column(c).Grow(1).FillHeight().PaddingBottom(8).AlignItems(ui.Center).Children(func() {
+			if runtime.GOOS == "darwin" {
+				ui.Box(c).FillWidth().Height(theme.HeaderH).Shrink(0).DragWindow()
+			} else {
+				ui.Box(c).FillWidth().Height(8).Shrink(0).DragWindow()
+			}
+
+			ui.Column(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+				wsTip := "Workspaces"
+				if active == SectionWorkspaces {
+					if props.SidebarCollapsed {
+						wsTip = "Workspaces · Expand sidebar (⌘B)"
+					} else {
+						wsTip = "Workspaces · Fold sidebar (⌘B)"
+					}
+				}
+				if uikit.ActionIcon(c.Key("rail-workspaces"), icons.Layers, p, uikit.ActionIconProps{
+					BoxSize:      theme.ControlMD,
+					GlyphSize:    15,
+					Title:        "Workspaces",
+					Tooltip:      wsTip,
+					TooltipRight: true,
+					Active:       active == SectionWorkspaces,
+				}).Clicked() && props.OnSelectWorkspaces != nil {
+					props.OnSelectWorkspaces()
+				}
+
+				autoProps := uikit.ActionIconProps{
+					BoxSize:      theme.ControlMD,
+					GlyphSize:    15,
+					Title:        "Automations",
+					Tooltip:      "Scheduled Automations",
+					TooltipRight: true,
+					Active:       active == SectionAutomations,
+				}
+				if props.AutomationsAttention {
+					autoProps.Dot = p.Warning
+					autoProps.Tooltip = "Scheduled Automations · Run needs attention"
+				}
+				if uikit.ActionIcon(c.Key("rail-automations"), icons.CalendarClock, p, autoProps).Clicked() && props.OnSelectAutomations != nil {
+					props.OnSelectAutomations()
+				}
+			})
+
+			ui.Box(c).Grow(1).FillWidth()
+
+			ui.Column(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+				if uikit.ActionIcon(c.Key("rail-pairing"), icons.QrCode, p, uikit.ActionIconProps{
+					BoxSize:      theme.ControlMD,
+					GlyphSize:    15,
+					Title:        "Pair Mobile",
+					Tooltip:      "Pair Orca Mobile App (QR)",
+					TooltipRight: true,
+				}).Clicked() && props.OnOpenPairing != nil {
+					props.OnOpenPairing()
+				}
+				if uikit.ActionIcon(c.Key("rail-settings"), icons.Gear, p, uikit.ActionIconProps{
+					BoxSize:      theme.ControlMD,
+					GlyphSize:    15,
+					Title:        "Settings",
+					Tooltip:      "Settings (⌘,)",
+					TooltipRight: true,
+				}).Clicked() && props.OnOpenSettings != nil {
+					props.OnOpenSettings()
+				}
+			})
+		})
+		theme.VDivider(c, p.BorderSubtle)
+	})
+}

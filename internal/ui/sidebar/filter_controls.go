@@ -101,7 +101,7 @@ func renderScopeButton(c *ui.Context, s *State, snap state.Snapshot, p theme.Pal
 	if label == "" {
 		label = "All machines"
 	}
-	narrowed := len(s.MachineScope) > 0 || s.FilterAttention || s.FilterRunning
+	narrowed := len(s.MachineScope) > 0 || s.FilterAttention || s.FilterRunning || s.HideAutomationWorkspaces
 
 	btn := ui.ButtonBase(c).Height(28).PaddingX(8).Radius(theme.RadiusSM).
 		Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).
@@ -203,6 +203,15 @@ func renderScopePopover(c *ui.Context, s *State, p theme.Palette, cb Callbacks) 
 		scopeRowStatic(c, "Agents running", icons.Activity, p)
 		if scopeCheckbox(c, "Agents running", s.FilterRunning, p) {
 			s.FilterRunning = !s.FilterRunning
+		}
+	})
+	ui.Row(c).FillWidth().Gap(2).AlignItems(ui.Center).Children(func() {
+		scopeRowStatic(c, "Hide automation spaces", icons.CalendarClock, p)
+		if scopeCheckbox(c, "Hide automation spaces", s.HideAutomationWorkspaces, p) {
+			s.HideAutomationWorkspaces = !s.HideAutomationWorkspaces
+			if cb.OnHideAutomationsChanged != nil {
+				cb.OnHideAutomationsChanged(s.HideAutomationWorkspaces)
+			}
 		}
 	})
 

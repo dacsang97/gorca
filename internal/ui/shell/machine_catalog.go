@@ -30,6 +30,7 @@ func sidebarSpace(w orcarpc.WorktreeInfo, repoName string) state.Worktree {
 		ID: w.ID, RepoID: w.RepoID, RepoName: repoName, Name: w.Label(), Path: w.Path,
 		Branch: cleanBranchRef(w.Branch), HostKind: w.DerivedHostKind(), ParentWorktreeID: w.ParentWorktreeID,
 		IsMain: w.IsMainWorktree, Archived: w.ArchivedFlag(),
+		CreatedByAutomation: w.CreatedByAutomation, AutomationID: w.AutomationID, IsPinned: w.IsPinned,
 	}
 }
 

@@ -221,13 +221,32 @@ func machineSection(snap state.Snapshot) (key, name string) {
 	return "machine:paired:" + id, name
 }
 
+// shouldHideAutomationSpace returns true when `hideAutomations` is enabled and `wt` was created
+// by a `new_per_run` automation, UNLESS `wt` is currently active or has an agent needing attention.
+func shouldHideAutomationSpace(wt state.Worktree, hideAutomations bool) bool {
+	if !hideAutomations || !wt.CreatedByAutomation {
+		return false
+	}
+	if wt.Active || wt.RolledUrgency == state.UrgencyBlocked || wt.RolledUnread {
+		return false
+	}
+	return true
+}
+
 // projectTreeRows lists one machine's projects and spaces. While f is active,
 // rows that do not match are left out and collapsed groups are shown open,
 // without touching the stored collapse state. shown counts the projects that
 // pass f; total counts them all.
 func projectTreeRows(snap state.Snapshot, collapsed map[string]bool, machine string, f projectFilter) (rows []projectRow, shown, total int) {
+	return projectTreeRowsWithOpts(snap, collapsed, machine, f, false)
+}
+
+func projectTreeRowsWithOpts(snap state.Snapshot, collapsed map[string]bool, machine string, f projectFilter, hideAutomations bool) (rows []projectRow, shown, total int) {
 	hostOK := func(wt state.Worktree) bool {
-		return !wt.Archived && (snap.HostFilter == "" || wt.HostKind == "" || wt.HostKind == snap.HostFilter)
+		if wt.Archived || shouldHideAutomationSpace(wt, hideAutomations) {
+			return false
+		}
+		return snap.HostFilter == "" || wt.HostKind == "" || wt.HostKind == snap.HostFilter
 	}
 	byRepo := make(map[string][]state.Worktree)
 	for _, wt := range snap.Worktrees {
@@ -316,7 +335,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 	count, total := 0, 0
 	for i := range machines {
 		m := &machines[i]
-		children, shown, all := projectTreeRows(state.Snapshot{HostFilter: snap.HostFilter, Projects: m.Projects, Worktrees: m.Spaces}, s.collapsedProjects, m.key(), f)
+		children, shown, all := projectTreeRowsWithOpts(state.Snapshot{HostFilter: snap.HostFilter, Projects: m.Projects, Worktrees: m.Spaces}, s.collapsedProjects, m.key(), f, s.HideAutomationWorkspaces)
 		count += shown
 		total += all
 		if f.active() && shown == 0 {

@@ -134,6 +134,14 @@ func (a *App) settingsView(c *ui.Context) {
 			a.setFontSize(size)
 			a.saveAppPreferences()
 		},
+		OnChangeShowAppRail: func(show bool) {
+			a.settings.ShowAppRail = show
+			if !show && a.currentSection() == "automations" {
+				a.SetActiveSection("workspaces")
+			}
+			a.saveAppPreferences()
+			a.InvalidateViews()
+		},
 		OnAddSSH:            func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },
 		OnRemoveSSH:         func(id string) { go a.removeSSHTarget(id) },
 		OnRetryMachine:      a.retryMachineConnection,

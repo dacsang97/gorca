@@ -372,6 +372,7 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	for _, tab := range activeTabsToActivate {
 		a.activateTabContentAsync(tab)
 	}
+	a.tryFulfillPendingAutomationFocus(wtID)
 	a.persistLayoutAsync()
 	if a.Invalidate != nil {
 		a.Invalidate()

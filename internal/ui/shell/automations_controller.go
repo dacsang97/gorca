@@ -1,0 +1,586 @@
+package shell
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/apprail"
+	"github.com/dacsang97/gorca/internal/ui/automations"
+	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+)
+
+const (
+	remoteAutomationIdlePollInterval = 15 * time.Second
+	remoteAutomationFastPollInterval = 3 * time.Second
+)
+
+type pendingAutomationFocus struct {
+	machineID       string
+	workspaceID     string
+	chatSessionID   string
+	terminalPtyID   string
+	terminalPaneKey string
+	agent           string
+	title           string
+}
+
+func (a *App) currentSection() string {
+	a.mu.RLock()
+	sec := a.activeSection
+	a.mu.RUnlock()
+	if sec == "" {
+		return apprail.SectionWorkspaces
+	}
+	return sec
+}
+
+func (a *App) currentActiveMachineID() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.activeMachineID
+}
+
+// SetActiveSection switches between `Workspaces` and `Automations` without mutating `a.Layout.SidebarCollapsed`.
+// Remote paired-host polling runs ONLY while `Automations` is open so normal coding has zero polling overhead.
+func (a *App) SetActiveSection(section string) {
+	if section == "" {
+		section = apprail.SectionWorkspaces
+	}
+	a.mu.Lock()
+	prev := a.activeSection
+	if prev == "" {
+		prev = apprail.SectionWorkspaces
+	}
+	a.activeSection = section
+	a.mu.Unlock()
+
+	if section == apprail.SectionAutomations {
+		if prev != apprail.SectionAutomations {
+			go a.RefreshAllAutomations(context.Background())
+		}
+		a.startRemoteAutomationsPoller()
+	} else {
+		a.stopRemoteAutomationsPoller()
+	}
+	a.InvalidateViews()
+}
+
+func (a *App) startRemoteAutomationsPoller() {
+	a.autoPollMu.Lock()
+	if a.autoPollCancel != nil {
+		a.autoPollMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.autoPollCancel = cancel
+	a.autoPollMu.Unlock()
+
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		var lastPoll time.Time
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				if a.currentSection() != apprail.SectionAutomations {
+					return
+				}
+				interval := remoteAutomationIdlePollInterval
+				if a.hasActiveRemoteAutoRun.Load() {
+					interval = remoteAutomationFastPollInterval
+				}
+				if !lastPoll.IsZero() && now.Sub(lastPoll) < interval {
+					continue
+				}
+				lastPoll = now
+				a.refreshNonActiveMachinesAutomations(ctx)
+			}
+		}
+	}()
+}
+
+func (a *App) stopRemoteAutomationsPoller() {
+	a.autoPollMu.Lock()
+	cancel := a.autoPollCancel
+	a.autoPollCancel = nil
+	a.autoPollMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (a *App) automationMachineList(snap state.Snapshot) []automations.MachineInfo {
+	cats := a.machineCatalogsForSidebar(snap)
+	if len(cats) == 0 {
+		return []automations.MachineInfo{{
+			ID:       "",
+			Name:     "This computer",
+			Online:   snap.Runtime.Connected,
+			Projects: snap.Projects,
+			Spaces:   snap.Worktrees,
+		}}
+	}
+	out := make([]automations.MachineInfo, 0, len(cats))
+	for _, mc := range cats {
+		out = append(out, automations.MachineInfo{
+			ID:       mc.ID,
+			Name:     mc.Name,
+			Online:   mc.Status == "" || mc.Status == "Connected",
+			Projects: mc.Projects,
+			Spaces:   mc.Spaces,
+		})
+	}
+	return out
+}
+
+func (a *App) knownMachineIDsAndNames() []struct{ id, name string } {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	seen := map[string]bool{"": true}
+	localName := "This computer"
+	if mc, ok := a.machineCatalogs[""]; ok && mc.Name != "" {
+		localName = mc.Name
+	}
+	list := []struct{ id, name string }{{id: "", name: localName}}
+	for _, id := range a.machineOrder {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		name := id
+		if mc, ok := a.machineCatalogs[id]; ok && mc.Name != "" {
+			name = mc.Name
+		}
+		list = append(list, struct{ id, name string }{id: id, name: name})
+	}
+	return list
+}
+
+func (a *App) RefreshAllAutomations(ctx context.Context) {
+	for _, m := range a.knownMachineIDsAndNames() {
+		mid, mname := m.id, m.name
+		go a.refreshMachineAutomationsNamed(ctx, mid, mname)
+	}
+}
+
+func (a *App) refreshNonActiveMachinesAutomations(ctx context.Context) {
+	activeID := a.currentActiveMachineID()
+	for _, m := range a.knownMachineIDsAndNames() {
+		if m.id == activeID {
+			continue
+		}
+		a.refreshMachineAutomationsNamed(ctx, m.id, m.name)
+	}
+}
+
+func (a *App) refreshMachineAutomations(ctx context.Context, machineID string) {
+	name := "This computer"
+	if machineID != "" {
+		name = machineID
+		a.mu.RLock()
+		if mc, ok := a.machineCatalogs[machineID]; ok && mc.Name != "" {
+			name = mc.Name
+		}
+		a.mu.RUnlock()
+	}
+	a.refreshMachineAutomationsNamed(ctx, machineID, name)
+}
+
+func (a *App) syncRemoteAutoRunFlagUI() {
+	if a.Automations != nil {
+		a.hasActiveRemoteAutoRun.Store(a.Automations.HasActiveRemoteRun())
+	} else {
+		a.hasActiveRemoteAutoRun.Store(false)
+	}
+}
+
+func (a *App) refreshMachineAutomationsNamed(ctx context.Context, machineID, machineName string) {
+	cCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	var resp orcarpc.AutomationListResponse
+	err := a.withMachineClient(cCtx, machineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+		var lErr error
+		resp, lErr = cl.AutomationList(callCtx)
+		return lErr
+	})
+	if err != nil {
+		return
+	}
+
+	a.postUI(func() {
+		if a.Automations == nil {
+			return
+		}
+		a.Automations.UpsertMachineCatalog(machineID, machineName, resp)
+		a.syncRemoteAutoRunFlagUI()
+		if strings.HasPrefix(a.Automations.SelectedRowKey, machineID+"::") {
+			if selectedAutoID := strings.TrimPrefix(a.Automations.SelectedRowKey, machineID+"::"); selectedAutoID != "" {
+				a.fetchAutomationRunsAsync(machineID, selectedAutoID)
+			}
+		}
+		a.InvalidateViews()
+	})
+}
+
+func (a *App) fetchAutomationRunsAsync(machineID, automationID string) {
+	if automationID == "" {
+		return
+	}
+	go func() {
+		cCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var runsResp orcarpc.AutomationRunsResponse
+		err := a.withMachineClient(cCtx, machineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+			var rErr error
+			runsResp, rErr = cl.AutomationRuns(callCtx, automationID, "", 30, true)
+			return rErr
+		})
+		if err != nil {
+			return
+		}
+		a.postUI(func() {
+			if a.Automations != nil {
+				a.Automations.UpsertRuns(machineID, automationID, runsResp.Runs)
+				a.syncRemoteAutoRunFlagUI()
+				a.InvalidateViews()
+			}
+		})
+	}()
+}
+
+func (a *App) fetchFullAutomationRunAsync(machineID, automationID, runID string) {
+	if runID == "" {
+		return
+	}
+	go func() {
+		cCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var runsResp orcarpc.AutomationRunsResponse
+		err := a.withMachineClient(cCtx, machineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+			var rErr error
+			runsResp, rErr = cl.AutomationRuns(callCtx, automationID, runID, 1, false)
+			return rErr
+		})
+		if err != nil || len(runsResp.Runs) == 0 {
+			return
+		}
+		fullRun := runsResp.Runs[0]
+		a.postUI(func() {
+			if a.Automations != nil {
+				a.Automations.UpsertSingleRun(machineID, fullRun)
+				a.syncRemoteAutoRunFlagUI()
+				a.InvalidateViews()
+			}
+		})
+	}()
+}
+
+func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railVisible bool) automations.Callbacks {
+	machines := a.automationMachineList(snap)
+	return automations.Callbacks{
+		Palette:     pal,
+		RailVisible: railVisible,
+		Machines:    machines,
+		OnRefresh: func() {
+			go a.RefreshAllAutomations(context.Background())
+		},
+		OnSelectAutomation: func(row automations.HostAutomationRow) {
+			a.fetchAutomationRunsAsync(row.MachineID, row.Automation.ID)
+		},
+		OnFetchFullRun: a.fetchFullAutomationRunAsync,
+		OnToggleEnabled: func(row automations.HostAutomationRow, enabled bool) {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+				defer cancel()
+				err := a.withMachineClient(ctx, row.MachineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+					_, uErr := cl.AutomationUpdate(callCtx, row.Automation.ID, map[string]any{"enabled": enabled}, row.ExpectedOwner())
+					return uErr
+				})
+				if err != nil {
+					a.PostToast("Update automation failed: " + err.Error())
+					return
+				}
+				a.refreshMachineAutomations(context.Background(), row.MachineID)
+			}()
+		},
+		OnRunNow: func(row automations.HostAutomationRow) {
+			key := row.Key()
+			a.postUI(func() {
+				if a.Automations != nil {
+					a.Automations.BusyByKey[key] = true
+					a.InvalidateViews()
+				}
+			})
+			go func() {
+				defer a.postUI(func() {
+					if a.Automations != nil {
+						delete(a.Automations.BusyByKey, key)
+						a.InvalidateViews()
+					}
+				})
+				ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+				defer cancel()
+				var run orcarpc.AutomationRunItem
+				err := a.withMachineClient(ctx, row.MachineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+					var rErr error
+					run, rErr = cl.AutomationRunNow(callCtx, row.Automation.ID, row.ExpectedOwner())
+					return rErr
+				})
+				if err != nil {
+					a.PostToast("Run now failed: " + err.Error())
+					return
+				}
+				a.postUI(func() {
+					if a.Automations != nil {
+						a.Automations.UpsertSingleRun(row.MachineID, run)
+						a.Automations.SelectedRowKey = key
+						a.Automations.SelectedRunID = run.ID
+						a.syncRemoteAutoRunFlagUI()
+						a.InvalidateViews()
+					}
+				})
+				a.refreshMachineAutomations(context.Background(), row.MachineID)
+			}()
+		},
+		OnCancelRun: func(row automations.HostAutomationRow, run orcarpc.AutomationRunItem) {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+				defer cancel()
+				err := a.withMachineClient(ctx, row.MachineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+					_, cErr := cl.AutomationCancelRun(callCtx, row.Automation.ID, run.ID, row.ExpectedOwner())
+					return cErr
+				})
+				if err != nil {
+					a.PostToast("Cancel run failed: " + err.Error())
+					return
+				}
+				a.PostToast("Automation run cancelled")
+				a.refreshMachineAutomations(context.Background(), row.MachineID)
+			}()
+		},
+		OnDelete: func(row automations.HostAutomationRow) {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+				defer cancel()
+				err := a.withMachineClient(ctx, row.MachineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+					return cl.AutomationDelete(callCtx, row.Automation.ID, row.ExpectedOwner())
+				})
+				if err != nil {
+					a.PostToast("Delete automation failed: " + err.Error())
+					return
+				}
+				a.PostToast("Deleted automation " + row.Automation.Name)
+				a.refreshMachineAutomations(context.Background(), row.MachineID)
+			}()
+		},
+		OnLoadRepoHooks: func(machineID, repoID, baseBranch string) {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				var info orcarpc.RepoHooksInfo
+				err := a.withMachineClient(ctx, machineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+					var hErr error
+					info, hErr = cl.RepoHooks(callCtx, "id:"+repoID, baseBranch)
+					return hErr
+				})
+				wantKey := machineID + "::" + repoID + "::" + strings.TrimSpace(baseBranch)
+				a.postUI(func() {
+					if a.Automations == nil {
+						return
+					}
+					d := &a.Automations.Editor
+					if d.HooksLoadedFor != wantKey {
+						return
+					}
+					d.HooksLoading = false
+					if err != nil {
+						d.HooksErr = "Could not inspect orca.yaml hooks: " + err.Error()
+					} else {
+						cp := info
+						d.HooksInfo = &cp
+						d.HooksErr = info.ParseError
+					}
+					a.InvalidateViews()
+				})
+			}()
+		},
+		OnSubmitEditor: func(sub automations.EditorSubmission) {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+				defer cancel()
+				err := a.withMachineClient(ctx, sub.MachineID, func(callCtx context.Context, cl *orcarpc.Client) error {
+					if sub.IsEdit {
+						_, uErr := cl.AutomationUpdate(callCtx, sub.AutomationID, sub.Payload, sub.ExpectedOwner)
+						return uErr
+					}
+					_, cErr := cl.AutomationCreate(callCtx, sub.Payload)
+					return cErr
+				})
+				if err != nil {
+					a.postUI(func() {
+						if a.Automations != nil {
+							a.Automations.Editor.Open = true
+							a.Automations.Editor.ValidationErr = err.Error()
+							a.InvalidateViews()
+						}
+					})
+					return
+				}
+				if sub.IsEdit {
+					a.PostToast("Saved automation changes")
+				} else {
+					a.PostToast("Created scheduled automation")
+				}
+				a.refreshMachineAutomations(context.Background(), sub.MachineID)
+			}()
+		},
+		OnOpenSession: a.openAutomationRunSession,
+	}
+}
+
+// openAutomationRunSession safely hands off from `Automations` to the target run's live Chat or Terminal tab
+// in `Workspaces`. For non-active paired hosts, it routes exclusively through `a.OnActivateMachine`
+// (never passing a borrowed `withMachineClient` connection to `SetMachineClient`) and focuses the tab
+// as soon as `session.tabs.list` hydration settles.
+func (a *App) openAutomationRunSession(machineID string, auto orcarpc.AutomationItem, run orcarpc.AutomationRunItem) {
+	if run.WorkspaceID == nil || strings.TrimSpace(*run.WorkspaceID) == "" {
+		return
+	}
+	wsID := strings.TrimSpace(*run.WorkspaceID)
+	chatID := ""
+	if run.ChatSessionID != nil {
+		chatID = strings.TrimSpace(*run.ChatSessionID)
+	}
+	ptyID := ""
+	if run.TerminalPtyID != nil {
+		ptyID = strings.TrimSpace(*run.TerminalPtyID)
+	} else if run.TerminalSessionID != nil {
+		ptyID = strings.TrimSpace(*run.TerminalSessionID)
+	}
+	paneKey := ""
+	if run.TerminalPaneKey != nil {
+		paneKey = strings.TrimSpace(*run.TerminalPaneKey)
+	}
+	title := strings.TrimSpace(run.Title)
+	if title == "" {
+		title = auto.Name
+	}
+
+	focus := &pendingAutomationFocus{
+		machineID:       machineID,
+		workspaceID:     wsID,
+		chatSessionID:   chatID,
+		terminalPtyID:   ptyID,
+		terminalPaneKey: paneKey,
+		agent:           auto.AgentID,
+		title:           title,
+	}
+	a.mu.Lock()
+	a.pendingAutoFocus = focus
+	active := machineID == a.activeMachineID
+	a.mu.Unlock()
+
+	a.SetActiveSection(apprail.SectionWorkspaces)
+
+	if !active {
+		if a.OnActivateMachine != nil {
+			a.OnActivateMachine(machineID, wsID, nil, func() {
+				a.tryFulfillPendingAutomationFocus(wsID)
+			})
+		}
+		return
+	}
+	a.activateWorktree(wsID)
+	a.tryFulfillPendingAutomationFocus(wsID)
+}
+
+func (a *App) tryFulfillPendingAutomationFocus(hydratedWTID string) {
+	a.mu.Lock()
+	f := a.pendingAutoFocus
+	if f == nil || f.machineID != a.activeMachineID {
+		a.mu.Unlock()
+		return
+	}
+	if hydratedWTID != "" && !workspace.WorktreeIDsEqual(f.workspaceID, hydratedWTID) {
+		a.mu.Unlock()
+		return
+	}
+	target := *f
+	a.mu.Unlock()
+
+	if target.chatSessionID != "" {
+		a.mu.Lock()
+		if a.pendingAutoFocus == f {
+			a.pendingAutoFocus = nil
+		}
+		a.mu.Unlock()
+		a.openChatTab(target.workspaceID, target.chatSessionID, 1, target.agent, target.title)
+		a.syncActiveAgentKey()
+		return
+	}
+
+	// Match hydrated terminal tab by `TerminalHandle == terminalPtyID` or `RemoteTabID == tabID` (`<tabID>:<leafID>`).
+	wantTabID := ""
+	if parts := strings.SplitN(target.terminalPaneKey, ":", 2); len(parts) >= 1 {
+		wantTabID = parts[0]
+	}
+
+	resolvedHandle := target.terminalPtyID
+	foundInLayout := false
+	if a.Layout != nil {
+		a.Layout.Lock()
+		for _, pane := range a.Layout.AllPanes() {
+			if pane == nil {
+				continue
+			}
+			for idx, tab := range pane.Tabs {
+				if tab.Kind != splittree.TabTerminal {
+					continue
+				}
+				if (resolvedHandle != "" && tab.TerminalHandle == resolvedHandle) ||
+					(wantTabID != "" && (tab.RemoteTabID == wantTabID || tab.ID == wantTabID)) {
+					pane.ActiveTab = idx
+					a.Layout.FocusedPaneID = pane.PaneID
+					if resolvedHandle == "" {
+						resolvedHandle = tab.TerminalHandle
+					}
+					foundInLayout = true
+					break
+				}
+			}
+			if foundInLayout {
+				break
+			}
+		}
+		a.Layout.Unlock()
+	}
+
+	if foundInLayout || resolvedHandle != "" {
+		a.mu.Lock()
+		if a.pendingAutoFocus == f {
+			a.pendingAutoFocus = nil
+		}
+		a.mu.Unlock()
+		if resolvedHandle != "" {
+			a.openAgentContent(&state.AgentItem{
+				MachineID:      target.machineID,
+				WorktreeID:     target.workspaceID,
+				TerminalHandle: resolvedHandle,
+				Provider:       target.agent,
+				Name:           target.title,
+			})
+		} else {
+			a.syncActiveAgentKey()
+			a.persistLayoutAsync()
+		}
+	}
+}

@@ -70,7 +70,7 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 					}
 					switch s.ActiveTab {
 					case TabAppearance:
-						appearancePage(c, s, p, cb.OnChangeTheme, cb.OnChangeFontSize)
+						appearancePage(c, s, p, cb.OnChangeTheme, cb.OnChangeFontSize, cb.OnChangeShowAppRail)
 					case TabIntegrations:
 						integrationsPage(c, s, rt, p, cb)
 					case TabHosts:

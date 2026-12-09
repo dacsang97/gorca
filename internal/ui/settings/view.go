@@ -42,6 +42,7 @@ type State struct {
 	search       string
 	ThemeMode    theme.Mode
 	FontSize     int
+	ShowAppRail  bool
 	SSHTargets   []orcarpc.SSHTarget
 	WSLDistros   []orcarpc.WSLDistro
 	SavedRemotes []orcarpc.SavedRemoteSummary
@@ -110,14 +111,16 @@ type State struct {
 
 func NewState() *State {
 	return &State{
-		ThemeMode: theme.ModeDark,
-		FontSize:  theme.DefaultCodeFontSize,
+		ThemeMode:   theme.ModeDark,
+		FontSize:    theme.DefaultCodeFontSize,
+		ShowAppRail: true,
 	}
 }
 
 type Callbacks struct {
 	OnChangeTheme       func(mode theme.Mode)
 	OnChangeFontSize    func(size int)
+	OnChangeShowAppRail func(show bool)
 	OnAddSSH            func(target orcarpc.SSHTarget)
 	OnRemoveSSH         func(id string)
 	OnRetryMachine      func(id string)
@@ -193,10 +196,25 @@ func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {
 	}
 }
 
-func appearancePage(c *ui.Context, s *State, p theme.Palette, changeTheme func(theme.Mode), changeFontSize func(int)) {
+func appearancePage(c *ui.Context, s *State, p theme.Palette, changeTheme func(theme.Mode), changeFontSize func(int), changeShowAppRail func(bool)) {
 	uikit.SectionGroup(c, "Theme", "", p, func() {
 		uikit.SettingRow(c, "Color mode", "Apply a theme now or follow your system.", nil, p, func() {
 			appearancePicker(c, s.ThemeMode, p, changeTheme)
+		})
+	})
+
+	uikit.SectionGroup(c, "Navigation", "", p, func() {
+		uikit.SettingRow(c, "Show left app rail", "Display the 40px navigation rail for switching between Workspaces and Automations.", nil, p, func() {
+			show := s.ShowAppRail
+			if uikit.Switch(c.Key("ap-show-rail"), &show, p, uikit.SwitchProps{
+				Label:     "Show left app rail",
+				ShowState: true,
+			}) {
+				s.ShowAppRail = show
+				if changeShowAppRail != nil {
+					changeShowAppRail(show)
+				}
+			}
 		})
 	})
 

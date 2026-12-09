@@ -435,10 +435,18 @@ func (a *App) switchActiveProfileAsync(profileID string) {
 		a.Diffs = make(map[string]*gitpane.DiffReviewState)
 		a.Comments = make(map[string][]gitpane.ReviewComment)
 		a.wakingTabs = make(map[string]bool)
+		a.pendingAutoFocus = nil
 		a.mu.Unlock()
 
+		a.postUI(func() {
+			if a.Automations != nil {
+				a.Automations.ResetForProfileSwitch()
+				a.syncRemoteAutoRunFlagUI()
+			}
+		})
 		a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet, WorktreeID: ""})
 		a.RefreshInitialData(context.Background())
+		go a.refreshMachineAutomations(context.Background(), "")
 	}()
 }
 
