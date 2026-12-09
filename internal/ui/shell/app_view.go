@@ -92,6 +92,7 @@ type App struct {
 	machineCatalogs    map[string]sidebar.MachineCatalog
 	machineRefresh     chan struct{}
 	pendingToasts      []string
+	updates            updateNoticeState
 	wakingTabs         map[string]bool
 	sleepingWorkspaces map[string]bool
 	localHookTitles    map[string]string
@@ -564,6 +565,7 @@ func (a *App) View(c *ui.Context) {
 
 	a.renderAddPathModal(c, pal)
 	a.renderMigrationModal(c, pal)
+	a.renderUpdateNotices(c, pal)
 	a.renderTerminalRename(c, pal)
 
 	explorer.RenderQuickOpenModal(c, a.Search, explorer.SearchCallbacks{

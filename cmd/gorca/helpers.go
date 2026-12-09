@@ -97,6 +97,43 @@ func (h *desktopHelpers) run(parent context.Context, action string, restart func
 	h.complete(err)
 }
 
+// helperCheckInterval is how often a running GOrca looks for a newer helper
+// release, so the update notice shows without opening Settings.
+const helperCheckInterval = 6 * time.Hour
+
+// watchReleases checks for a newer helper release in the background, first
+// shortly after launch and then every helperCheckInterval. It skips a round
+// while another helper action runs and keeps a failed check quiet: only a
+// check the user asks for reports its error.
+func (h *desktopHelpers) watchReleases(ctx context.Context, first time.Duration) {
+	timer := time.NewTimer(first)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		h.checkQuietly(ctx)
+		timer.Reset(helperCheckInterval)
+	}
+}
+
+func (h *desktopHelpers) checkQuietly(parent context.Context) {
+	if !h.mu.TryLock() {
+		return
+	}
+	defer h.mu.Unlock()
+	ctx, cancel := context.WithTimeout(parent, time.Minute)
+	defer cancel()
+	available, err := h.manager.Check(ctx)
+	if err != nil || available == "" || available == h.status.Available {
+		return
+	}
+	h.status.Available = available
+	h.refresh()
+}
+
 func liveHelperRuntime(profile string) (*orcad.RuntimeMetadata, error) {
 	meta, err := orcad.ReadRuntimeMetadata(profile)
 	if errors.Is(err, os.ErrNotExist) {

@@ -7,7 +7,10 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func helperUpdateAvailable(st HelperStatus) bool {
+func helperUpdateAvailable(st HelperStatus) bool { return st.UpdateAvailable() }
+
+// UpdateAvailable reports a checked helper release newer than the installed one.
+func (st HelperStatus) UpdateAvailable() bool {
 	return st.Installed != "" && st.Available != "" && st.Available != st.Installed
 }
 
