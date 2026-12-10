@@ -225,7 +225,10 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	var daemonHealth *orcad.TerminalDaemonHealth
 	var updatingRuntime atomic.Bool
 	if ptyBinary != "" {
-		absPty, _ := filepath.Abs(ptyBinary)
+		absPty := ptyBinary
+		if ptyBinary != ptyhost.NativePTYBinarySentinel {
+			absPty, _ = filepath.Abs(ptyBinary)
+		}
 		startPTY := ptyhost.StartWithWorkerExec
 		if opts.HelperGeneration != "" {
 			startPTY = ptyhost.StartManagedWithWorkerExec

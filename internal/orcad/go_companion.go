@@ -116,11 +116,19 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 	_ = restrictPathOwnerOnly(logPath, false)
 	startOffset, _ := logs.Seek(0, io.SeekEnd)
 
+	ptyArg := "native"
+	if os.Getenv("GORCA_LEGACY_PTY_BRIDGE") == "1" && bundle.PtyHostBinary != "" {
+		ptyArg = bundle.PtyHostBinary
+	}
+	watcherArg := "native"
+	if os.Getenv("GORCA_LEGACY_WATCHER") == "1" && bundle.WatcherBinary != "" {
+		watcherArg = bundle.WatcherBinary
+	}
 	args := []string{
 		"-data-dir", dir,
 		"-allow-deferred-import",
-		"-pty-host", bundle.PtyHostBinary,
-		"-file-watcher", bundle.WatcherBinary,
+		"-pty-host", ptyArg,
+		"-file-watcher", watcherArg,
 		"-orca-cli", bundle.OrcaCLIBinary,
 	}
 	if bundle.HelperGeneration != "" {

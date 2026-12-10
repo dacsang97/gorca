@@ -21,6 +21,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
+	"github.com/dacsang97/gorca/internal/orcadserver/watcher"
 	"github.com/dacsang97/gorca/internal/orcahelpers"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
@@ -199,7 +200,7 @@ func main() {
 		case *profilePreflight:
 			mode = "profile-state-preflight"
 		}
-		if *nativePreflight && *ptyBinary != "" {
+		if *nativePreflight && *ptyBinary != "" && *ptyBinary != ptyhost.NativePTYBinarySentinel {
 			if st, err := os.Stat(*ptyBinary); err != nil || st.IsDir() {
 				fmt.Fprintf(os.Stderr, "orcad: native preflight pty-host missing: %s\n", *ptyBinary)
 				os.Exit(1)
@@ -371,8 +372,18 @@ func main() {
 				cliExe = siblingCLI
 			}
 		}
-		*ptyBinary, *watcherBinary, *cliBinary = helpers.PtyHost, helpers.Sidecar, cliExe
-		*helperGeneration = filepath.Base(filepath.Dir(helpers.PtyHost))
+		ptyBin := ptyhost.NativePTYBinarySentinel
+		if os.Getenv("GORCA_LEGACY_PTY_BRIDGE") == "1" && helpers.PtyHost != "" {
+			ptyBin = helpers.PtyHost
+		}
+		watchBin := watcher.NativeWatcherSentinel
+		if os.Getenv("GORCA_LEGACY_WATCHER") == "1" && helpers.Sidecar != "" {
+			watchBin = helpers.Sidecar
+		}
+		*ptyBinary, *watcherBinary, *cliBinary = ptyBin, watchBin, cliExe
+		if helpers.PtyHost != "" {
+			*helperGeneration = filepath.Base(filepath.Dir(helpers.PtyHost))
+		}
 		if *webClientRoot == "" {
 			*webClientRoot = helpers.WebRoot
 		}
@@ -405,6 +416,12 @@ func main() {
 		orcad.WriteLifecycleLine(os.Stderr, "stop", map[string]any{"pid": os.Getpid(), "reason": "signal", "signal": sig.String()})
 		stop()
 	}()
+	if *ptyBinary == "" && os.Getenv("GORCA_LEGACY_PTY_BRIDGE") != "1" {
+		*ptyBinary = ptyhost.NativePTYBinarySentinel
+	}
+	if *watcherBinary == "" && os.Getenv("GORCA_LEGACY_WATCHER") != "1" {
+		*watcherBinary = watcher.NativeWatcherSentinel
+	}
 	err := orcadserver.RunWithOptions(ctx, *profileDir, *source, *ptyBinary, *watcherBinary, os.Stdout, orcadserver.RunOptions{
 		HelperGeneration:    *helperGeneration,
 		AllowDeferredImport: *allowDeferred,

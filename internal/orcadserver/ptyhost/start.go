@@ -46,9 +46,10 @@ func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, man
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if binary == "" || dir == "" {
-		return nil, errors.New("PTY host binary and state directory are required")
+	if dir == "" {
+		return nil, errors.New("PTY host state directory is required")
 	}
+	isNative := binary == "" || binary == NativePTYBinarySentinel
 	stateDir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, fmt.Errorf("resolve PTY host state directory: %w", err)
@@ -73,9 +74,13 @@ func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, man
 	}
 	tokenPath := filepath.Join(stateDir, "host.token")
 	pidPath := filepath.Join(stateDir, "host.pid")
-	binaryPath, err := filepath.Abs(binary)
-	if err != nil {
-		return nil, fmt.Errorf("resolve PTY host binary: %w", err)
+	binaryPath := NativePTYBinarySentinel
+	if !isNative {
+		var absErr error
+		binaryPath, absErr = filepath.Abs(binary)
+		if absErr != nil {
+			return nil, fmt.Errorf("resolve PTY host binary: %w", absErr)
+		}
 	}
 	var desiredWorker string
 	if managed {
@@ -97,12 +102,14 @@ func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, man
 		return nil, err
 	}
 
-	info, err := os.Stat(binaryPath)
-	if err != nil {
-		return nil, fmt.Errorf("inspect PTY host binary: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("PTY host binary is not a regular file: %s", binaryPath)
+	if !isNative {
+		info, err := os.Stat(binaryPath)
+		if err != nil {
+			return nil, fmt.Errorf("inspect PTY host binary: %w", err)
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("PTY host binary is not a regular file: %s", binaryPath)
+		}
 	}
 	launchNonce, err := newClientID()
 	if err != nil {
@@ -110,7 +117,7 @@ func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, man
 	}
 
 	var cmd *exec.Cmd
-	if managed || IsBridgeBinary(ctx, binaryPath) {
+	if isNative || managed || IsBridgeBinary(ctx, binaryPath) {
 		resolvedWorker, wErr := resolveWorkerExecutable(workerExe, binaryPath)
 		if wErr != nil {
 			return nil, wErr

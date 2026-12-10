@@ -35,6 +35,12 @@ type HelperStatus struct {
 	Installed, Available, Error    string
 	Busy, RestartRequired, Managed bool
 	Operation                      string
+	DesktopVersion                 string
+	CoreVersion                    string
+	CorePID                        int
+	CoreOutdated                   bool
+	HelpersOutdated                bool
+	BusyRefused                    bool
 }
 
 type State struct {

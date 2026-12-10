@@ -96,6 +96,16 @@ func (a *App) helperUpdateNotice(st settings.HelperStatus) (updateNotice, bool) 
 			a.openUpdatesSettings()
 		}}, true
 	case st.RestartRequired && a.settings.CanRestartHelpers:
+		if st.CoreOutdated && !st.HelpersOutdated {
+			id := "core-restart:" + st.CoreVersion
+			return updateNotice{
+				ID:     id,
+				Text:   "Orcad update is ready",
+				Action: "Restart",
+				Hint:   "Restart the local Orcad daemon to apply the updated build. Terminal sessions stay open and reconnect.",
+				run:    start("restart"),
+			}, true
+		}
 		return updateNotice{
 			ID:     "helpers-restart:" + st.Installed,
 			Text:   "Runtime helpers " + st.Installed + " are ready",

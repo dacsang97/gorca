@@ -1,6 +1,10 @@
 package settings
 
 import (
+	"fmt"
+	"runtime"
+	"strings"
+
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -14,15 +18,53 @@ func (st HelperStatus) UpdateAvailable() bool {
 	return st.Installed != "" && st.Available != "" && st.Available != st.Installed
 }
 
+func formatVersionSummary(st HelperStatus, rt state.RuntimeStatus) string {
+	var b strings.Builder
+	desktop := st.DesktopVersion
+	if desktop == "" {
+		desktop = "dev"
+	}
+	fmt.Fprintf(&b, "GOrca Desktop: %s (%s/%s)\n", desktop, runtime.GOOS, runtime.GOARCH)
+	pid := st.CorePID
+	if pid == 0 {
+		pid = rt.PID
+	}
+	coreVer := st.CoreVersion
+	if coreVer == "" {
+		coreVer = "unknown"
+	}
+	if pid > 0 {
+		fmt.Fprintf(&b, "Orcad Core: %s (PID %d)", coreVer, pid)
+		if st.CoreOutdated {
+			b.WriteString(" [restart pending]")
+		}
+		b.WriteByte('\n')
+	} else {
+		b.WriteString("Orcad Core: not running\n")
+	}
+	if st.Installed != "" {
+		fmt.Fprintf(&b, "Runtime Helpers: %s\n", st.Installed)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
 	st := s.Helpers
 	managed := st.Managed && cb.OnHelperAction != nil
-	title, detail := "Helper release not checked", "Terminal host, file watcher, and mobile web client."
+	title, detail := "Up to date", "Local runtime and desktop components are in sync."
 	label, action := "Check for helper updates", "check"
 	urgent := false
+
 	switch {
 	case !managed:
 		title, detail, action = "Managed externally", "This configuration does not manage local runtime helpers.", ""
+	case st.RestartRequired && st.CoreOutdated && !st.HelpersOutdated:
+		title, label, action = "Orcad restart required", "Restart local runtime to apply", "restart"
+		detail = "A newer Orcad build is ready. Active terminal sessions stay open and reconnect."
+		if !s.CanRestartHelpers {
+			detail, action = "Restart local Orcad manually to apply the update.", ""
+		}
+		urgent = action != ""
 	case st.RestartRequired:
 		title, label, action = "Restart required", "Restart local runtime to apply", "restart"
 		detail = "Finish active agent turns first. Verified terminal sessions reconnect after the restart."
@@ -32,12 +74,14 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 		urgent = action != ""
 	case st.Installed == "":
 		title, label, action, urgent = "Helpers not installed", "Install helpers", "install", true
+		detail = "Install terminal host, file watcher, and mobile web client for local workspaces."
 	case helperUpdateAvailable(st):
 		title, label, action, urgent = "Helper update available", "Download helper update", "install", true
-		detail = "Download " + st.Available + ". If the runtime is running, apply it separately after downloading."
-	case st.Available != "":
-		title = "Up to date"
+		detail = "Download " + st.Available + " and apply automatically when Orcad is idle."
+	case st.Available == "":
+		title, detail = "Helper release not checked", "Terminal host, file watcher, and mobile web client."
 	}
+
 	if managed && st.Busy {
 		switch st.Operation {
 		case "check":
@@ -46,7 +90,7 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 			label = "Downloading helper update…"
 		case "repair":
 			label = "Repairing helpers…"
-		case "restart":
+		case "restart", "auto-restart":
 			label = "Restarting local runtime…"
 		case "force-restart":
 			label = "Force restarting local runtime…"
@@ -55,6 +99,63 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 		}
 		urgent = false
 	}
+
+	// 1. System Status overview card: Desktop + Orcad Core + Runtime Helpers at a glance.
+	uikit.SectionGroup(c, "System Status", "Desktop app and local background runtime.", p, func() {
+		desktopVer := st.DesktopVersion
+		if desktopVer == "" {
+			desktopVer = "Development build"
+		}
+		uikit.SettingRow(c, "GOrca desktop", desktopVer, nil, p, func() {
+			uikit.StatusBadge(c, "Installed", uikit.ToneSuccess, p)
+		})
+		theme.HDivider(c, p.BorderSubtle)
+
+		pid := st.CorePID
+		if pid == 0 {
+			pid = rt.PID
+		}
+		coreDetail := "Not running"
+		coreBadge, coreTone := "Offline", uikit.ToneNeutral
+		if pid > 0 {
+			if st.CoreVersion != "" {
+				coreDetail = fmt.Sprintf("Build %s · PID %d", st.CoreVersion, pid)
+			} else {
+				coreDetail = fmt.Sprintf("PID %d", pid)
+			}
+			if st.CoreOutdated {
+				coreBadge, coreTone = "Update pending", uikit.ToneWarning
+			} else {
+				coreBadge, coreTone = "Synced", uikit.ToneSuccess
+			}
+		}
+		uikit.SettingRow(c, "Orcad core", coreDetail, nil, p, func() {
+			uikit.StatusBadge(c, coreBadge, coreTone, p)
+		})
+
+		if managed {
+			theme.HDivider(c, p.BorderSubtle)
+			helperDetail := "Not installed"
+			helperBadge, helperTone := "Missing", uikit.ToneWarning
+			switch {
+			case st.Installed == "":
+			case helperUpdateAvailable(st):
+				helperDetail = st.Installed + " → " + st.Available
+				helperBadge, helperTone = "Update available", uikit.ToneWarning
+			case st.HelpersOutdated:
+				helperDetail = st.Installed
+				helperBadge, helperTone = "Restart pending", uikit.ToneWarning
+			default:
+				helperDetail = st.Installed
+				helperBadge, helperTone = "Synced", uikit.ToneSuccess
+			}
+			uikit.SettingRow(c, "Runtime Helpers", helperDetail, nil, p, func() {
+				uikit.StatusBadge(c, helperBadge, helperTone, p)
+			})
+		}
+	})
+
+	// 2. Primary Runtime Helpers / Core Update Action card.
 	variant := uikit.BtnDefault
 	if urgent {
 		variant = uikit.BtnPrimary
@@ -63,7 +164,12 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 		ui.Column(c).FillWidth().Padding(theme.Space3).Gap(theme.Space2).Children(func() {
 			ui.Text(c, title).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap()
 			ui.Text(c, detail).TextColor(p.TextSecondary).Wrap()
-			if st.Error != "" {
+			if st.BusyRefused && !st.Busy {
+				uikit.Alert(c, "Orcad is busy with an active agent turn", p, uikit.AlertProps{
+					Tone:        uikit.ToneWarning,
+					Description: "Wait for the turn to finish and retry, or force restart below. Terminal sessions stay open and reconnect.",
+				})
+			} else if st.Error != "" {
 				uikit.Alert(c, "Runtime helper action failed", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: st.Error})
 			}
 			if st.Busy || action != "" {
@@ -76,10 +182,7 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 					cb.OnHelperAction(action)
 				}
 			}
-			// A guarded restart can stay refused while Orcad is never idle. Offer
-			// to stop it regardless once that has happened, so the update can
-			// still be applied without quitting anything by hand.
-			if action == "restart" && st.Error != "" && !st.Busy {
+			if action == "restart" && (st.Error != "" || st.BusyRefused) && !st.Busy {
 				ui.Text(c, "Force restart stops Orcad even while it is busy. Terminal sessions stay open and reconnect; a running agent turn is interrupted.").TextColor(p.TextSecondary).Wrap()
 				if uikit.Button(c.Key("helper-force-restart"), "Force restart local runtime", p, uikit.ButtonProps{Variant: uikit.BtnDanger, Block: true}).Clicked() {
 					cb.OnHelperAction("force-restart")
@@ -87,27 +190,30 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 			}
 		})
 	})
-	uikit.SectionGroup(c, "GOrca desktop", "", p, func() {
+
+	// 3. Desktop App Update card.
+	uikit.SectionGroup(c, "Desktop App", "", p, func() {
 		ui.Column(c).FillWidth().Padding(theme.Space3).Gap(theme.Space2).Children(func() {
-			ui.Text(c, "Update the desktop app separately. Local terminals and agents keep running.").TextColor(p.TextSecondary).Wrap()
-			variant := uikit.BtnPrimary
+			ui.Text(c, "Update the desktop app separately. Local terminals and agents keep running; Orcad upgrades automatically when idle.").TextColor(p.TextSecondary).Wrap()
+			desktopVariant := uikit.BtnPrimary
 			if urgent {
-				variant = uikit.BtnDefault
+				desktopVariant = uikit.BtnDefault
 			}
-			if uikit.Button(c, "Check for desktop updates…", p, uikit.ButtonProps{Variant: variant, Block: true, Disabled: cb.OnCheckAppUpdates == nil}).Clicked() && cb.OnCheckAppUpdates != nil {
+			if uikit.Button(c, "Check for desktop updates…", p, uikit.ButtonProps{Variant: desktopVariant, Block: true, Disabled: cb.OnCheckAppUpdates == nil}).Clicked() && cb.OnCheckAppUpdates != nil {
 				cb.OnCheckAppUpdates()
 			}
 		})
 	})
 
+	// 4. Recovery & Diagnostics collapsible section.
 	if managed && st.Installed != "" {
 		uikit.SectionGroup(c, "", "", p, func() {
 			ui.Column(c).FillWidth().Padding(theme.Space3).Gap(theme.Space2).Children(func() {
-				label := "Show runtime helper details"
+				detailsLabel := "Show runtime helper details"
 				if s.helperDetails {
-					label = "Hide runtime helper details"
+					detailsLabel = "Hide runtime helper details"
 				}
-				button := uikit.Button(c.Key("helper-details"), label, p, uikit.ButtonProps{Block: true})
+				button := uikit.Button(c.Key("helper-details"), detailsLabel, p, uikit.ButtonProps{Block: true})
 				if s.focusHelperAction && (st.Busy || action == "") {
 					button.Focus()
 					s.focusHelperAction = false
@@ -123,6 +229,11 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 				ui.Text(c, "Installed on disk: "+st.Installed).TextColor(p.TextSecondary).Wrap()
 				if st.Available != "" {
 					ui.Text(c, "Latest checked release: "+st.Available).TextColor(p.TextSecondary).Wrap()
+				}
+				if cb.OnCopyText != nil {
+					if uikit.Button(c.Key("copy-version-info"), "Copy version info", p, uikit.ButtonProps{Block: true}).Clicked() {
+						cb.OnCopyText("version info", formatVersionSummary(st, rt))
+					}
 				}
 				if !st.RestartRequired && !helperUpdateAvailable(st) {
 					ui.Text(c, "Repair downloads the latest available helper release again.").TextColor(p.TextSecondary).Wrap()
