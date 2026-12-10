@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.12.0](https://github.com/dacsang97/gorca/compare/v0.11.1...v0.12.0) (2026-12-10)
+
+
+### Features
+
+* add scheduled workspace automations and 40px left app rail ([#86](https://github.com/dacsang97/gorca/issues/86)) ([82e2787](https://github.com/dacsang97/gorca/commit/82e2787b1ee7f878739880771d4a077bd8c0e5fe))
+* **machines:** rename saved remote machines ([#88](https://github.com/dacsang97/gorca/issues/88)) ([79c9898](https://github.com/dacsang97/gorca/commit/79c98989ec7284be3d649aeffc23245fd4f14fb8))
+
+
+### Bug Fixes
+
+* **agents:** refresh live terminal status without focus ([#85](https://github.com/dacsang97/gorca/issues/85)) ([5a6cc7d](https://github.com/dacsang97/gorca/commit/5a6cc7d4844561e1767ab3b15a0436526dac58bb))
+
 ## [0.11.1](https://github.com/dacsang97/gorca/compare/v0.11.0...v0.11.1) (2026-12-09)
 
 
