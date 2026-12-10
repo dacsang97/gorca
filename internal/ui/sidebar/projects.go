@@ -553,7 +553,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 						renderWorktreeAttention(c, wt, p)
 					})
 				})
-				spaceContextMenu(c, s, btn, rowKey(r), r.machine.ID, r.project, wt, title, cb)
+				spaceContextMenu(c, s, btn, rowKey(r), r.machine.ID, r.machine.Status, r.project, wt, title, cb)
 				if btn.Clicked() {
 					selectSpace(r)
 				}
