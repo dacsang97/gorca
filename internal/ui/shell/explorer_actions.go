@@ -37,6 +37,18 @@ func (a *App) createExplorerPath(cl *orcarpc.Client, wtID, rel string, dir bool)
 	}
 }
 
+const (
+	explorerMutateTimeout = 15 * time.Second
+	explorerDeleteTimeout = 3 * time.Minute
+)
+
+func explorerMutationTimeout(isDelete bool) time.Duration {
+	if isDelete {
+		return explorerDeleteTimeout
+	}
+	return explorerMutateTimeout
+}
+
 func (a *App) mutateExplorerPath(cl *orcarpc.Client, wtID, oldPath, newPath string) {
 	if cl == nil || a.Client() != cl {
 		return
@@ -47,11 +59,12 @@ func (a *App) mutateExplorerPath(cl *orcarpc.Client, wtID, oldPath, newPath stri
 		a.PostToast("Close any editor or diff for this item before renaming or deleting it.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	isDelete := newPath == ""
+	ctx, cancel := context.WithTimeout(context.Background(), explorerMutationTimeout(isDelete))
 	defer cancel()
 	var err error
 	label := "Delete"
-	if newPath == "" {
+	if isDelete {
 		err = cl.FilesDelete(ctx, wtID, oldPath)
 	} else {
 		label = "Rename"
