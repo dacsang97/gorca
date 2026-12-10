@@ -2,6 +2,7 @@ package orcadserver
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,9 +30,13 @@ func TestGitFileActionsUseLiteralPaths(t *testing.T) {
 				t.Helper()
 				cmd := exec.Command("git", args...)
 				cmd.Dir = repo
-				out, err := cmd.CombinedOutput()
+				out, err := cmd.Output()
 				if err != nil {
-					t.Fatalf("git %v: %v: %s", args, err, out)
+					var exit *exec.ExitError
+					if errors.As(err, &exit) {
+						t.Fatalf("git %v: %v: %s", args, err, exit.Stderr)
+					}
+					t.Fatalf("git %v: %v", args, err)
 				}
 				return strings.TrimSpace(string(out))
 			}
