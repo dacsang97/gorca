@@ -143,3 +143,35 @@ func TestConversationTitleRejectsClaudeManagementScreen(t *testing.T) {
 		t.Error("task text mentioning claude agents must stay a conversation title")
 	}
 }
+
+func TestConversationTitleRejectsCLIInvocations(t *testing.T) {
+	rejected := []struct {
+		raw   string
+		agent string
+	}{
+		{"agy --dangerously-skip-permissions", "antigravity"},
+		{"agy --dangerously...", "antigravity"},
+		{"/opt/homebrew/bin/agy -r conv-123", "antigravity"},
+		{"agy.exe --model gemini", "antigravity"},
+		{"claude --dangerously-skip-permissions", "claude"},
+		{"codex --full-auto", "codex"},
+	}
+	for _, tc := range rejected {
+		if got := ConversationTitleOrEmpty(tc.raw, tc.agent); got != "" {
+			t.Errorf("ConversationTitleOrEmpty(%q, %q) = %q, want empty", tc.raw, tc.agent, got)
+		}
+	}
+	kept := []struct {
+		raw   string
+		agent string
+	}{
+		{"agy title update", "antigravity"},
+		{"Fix agy --dangerously flag", "antigravity"},
+		{"claude - fix sidebar", "claude"},
+	}
+	for _, tc := range kept {
+		if got := ConversationTitleOrEmpty(tc.raw, tc.agent); got == "" {
+			t.Errorf("ConversationTitleOrEmpty(%q, %q) unexpectedly empty", tc.raw, tc.agent)
+		}
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/agenthooks"
@@ -149,5 +151,61 @@ func TestAgentHookAntigravityHelperHoldIsNotMonitoring(t *testing.T) {
 	det := s.agentHooks.LookupStatus(ptyHarness.sessions["term_agy_helper"])
 	if det == nil || det.State != "working" || det.WorkingMode != "" {
 		t.Fatalf("helper hold = %+v, want working without monitoring", det)
+	}
+}
+
+func TestAgentHookAntigravityTitleBackfillAndRestartRecovery(t *testing.T) {
+	s, ptyHarness, root, wtID := newTestAgentHookEnv(t)
+	ctx := context.Background()
+	_, _ = s.agentHooks.SetEnabled(ctx, true)
+	auth := registerSimulatedPTY(t, s, ptyHarness, "term_agy_title", "inc_agy_title", "tab_agy_title", wtID, t.TempDir(), 3004)
+
+	transcriptPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+	post := func(mgr *agentHookManager, event, payload string) int {
+		t.Helper()
+		ev := agenthooks.NormalizeAntigravityPayload(event, []byte(payload), s.id, 0)
+		body, _ := json.Marshal(ev)
+		return postHookHTTP(mgr, "127.0.0.1:52000", auth, body).Code
+	}
+
+	// PreInvocation arrives before transcript.jsonl has the USER_INPUT record and without lastUserInput.
+	if code := post(s.agentHooks, "PreInvocation", `{"conversationId":"conv-agy-1","transcriptPath":`+string(mustJSON(transcriptPath))+`}`); code != http.StatusOK {
+		t.Fatalf("PreInvocation status = %d, want 200", code)
+	}
+	if titles := s.agentHooks.LocalTitles(ctx); titles["term_agy_title"] != "" {
+		t.Fatalf("expected empty title before transcript write, got %q", titles["term_agy_title"])
+	}
+
+	// Transcript flushes before PreToolUse; the subsequent hook must backfill FirstDerivedTitle.
+	line := `{"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nFix Antigravity chat title update\n</USER_REQUEST>"}` + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := post(s.agentHooks, "PreToolUse", `{"conversationId":"conv-agy-1","transcriptPath":`+string(mustJSON(transcriptPath))+`,"toolCall":{"name":"read_file","args":{}}}`); code != http.StatusOK {
+		t.Fatalf("PreToolUse status = %d, want 200", code)
+	}
+	if titles := s.agentHooks.LocalTitles(ctx); titles["term_agy_title"] != "Fix Antigravity chat title update" {
+		t.Fatalf("LocalTitles after PreToolUse backfill = %q, want %q", titles["term_agy_title"], "Fix Antigravity chat title update")
+	}
+
+	// Simulate orcad restart: Antigravity bindings (which have no TurnID/Seq) must survive
+	// recoverBindings, preserve FirstDerivedTitle, and continue accepting hooks.
+	s.id = "rt_agy_restarted"
+	restarted := newAgentHookManager(s, root)
+	restarted.listLiveSessions = ptyHarness.list
+	restarted.mu.Lock()
+	restarted.receiverHealthy = true
+	restarted.mu.Unlock()
+	restarted.recoverBindings(ctx)
+	s.agentHooks = restarted
+
+	if titles := s.agentHooks.LocalTitles(ctx); titles["term_agy_title"] != "Fix Antigravity chat title update" {
+		t.Fatalf("LocalTitles after restart = %q, want %q", titles["term_agy_title"], "Fix Antigravity chat title update")
+	}
+	if code := post(s.agentHooks, "Stop", `{"conversationId":"conv-agy-1","fullyIdle":true,"terminationReason":"NO_TOOL_CALL"}`); code != http.StatusOK {
+		t.Fatalf("post-restart Stop status = %d, want 200 (binding must not be revoked on restart)", code)
+	}
+	if det := s.agentHooks.LookupStatus(ptyHarness.sessions["term_agy_title"]); det == nil || det.State != "done" {
+		t.Fatalf("post-restart status = %+v, want done", det)
 	}
 }

@@ -400,7 +400,17 @@ func NormalizeAntigravityPayload(eventName string, raw []byte, targetRuntimeID s
 		toolInputSource = tc["args"]
 	}
 	toolName = TruncateUTF8(strings.TrimSpace(toolName), MaxToolNameBytes)
-	userInput := readStringField(m, "lastUserInput")
+	userInput := readStringField(
+		m,
+		"lastUserInput",
+		"last_user_input",
+		"prompt",
+		"user_prompt",
+		"userPrompt",
+		"initial_prompt",
+		"initialPrompt",
+		"user_message",
+	)
 	conversationID := SanitizeOpaqueID(readStringField(m, "conversationId", "conversation_id"), MaxOpaqueIDBytes)
 	transcriptPath := readStringField(m, "transcriptPath", "transcript_path")
 	parentID := readStringField(m, "parentConversationId", "parent_conversation_id")
@@ -448,9 +458,12 @@ func NormalizeAntigravityPayload(eventName string, raw []byte, targetRuntimeID s
 			rootID != "" && conversationID != "" && rootID != conversationID,
 		AntigravityFailed: reason == "error" || reason == "user_canceled" || readStringField(m, "error") != "",
 	}
-	if kind == KindPromptStart {
-		prompt := userInput
-		if prompt == "" {
+	if transcriptPath != "" && len(transcriptPath) <= 4096 {
+		ev.AntigravityTranscriptPath = transcriptPath
+	}
+	if !ev.AntigravityChild {
+		prompt := extractAntigravityUserRequest(userInput)
+		if prompt == "" && kind == KindPromptStart {
 			prompt = ReadLastUserPromptFromTranscript(transcriptPath)
 		}
 		if !IsSyntheticPrompt(prompt) {

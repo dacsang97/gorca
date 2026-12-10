@@ -159,6 +159,9 @@ func ConversationTitleOrEmpty(raw, agentType string) string {
 	if isAgentIdentityStatusTitle(lower, strings.ToLower(strings.TrimSpace(agentType))) {
 		return ""
 	}
+	if isAgentCLIInvocationTitle(stripped, strings.ToLower(strings.TrimSpace(agentType))) {
+		return ""
+	}
 	if IsClaudeManagementTitle(stripped) || isCwdLikeTitle(stripped) {
 		return ""
 	}
@@ -194,4 +197,38 @@ func isCwdLikeTitle(title string) bool {
 		return true
 	}
 	return !strings.ContainsAny(title, " \t") && strings.ContainsAny(title, `/\`)
+}
+
+// isAgentCLIInvocationTitle reports shell command-line titles like
+// "agy --dangerously-skip-permissions" or "/usr/local/bin/claude --resume".
+// Those name the launched binary and flags, not a conversation.
+func isAgentCLIInvocationTitle(title, agentTypeLower string) bool {
+	fields := strings.Fields(title)
+	if len(fields) < 2 {
+		return false
+	}
+	flag := fields[1]
+	if len(flag) < 2 || flag[0] != '-' {
+		return false
+	}
+	cmd := strings.Trim(fields[0], `"'`)
+	if idx := strings.LastIndexAny(cmd, `/\`); idx >= 0 {
+		cmd = cmd[idx+1:]
+	}
+	cmd = strings.ToLower(cmd)
+	for _, ext := range []string{".exe", ".cmd", ".bat", ".ps1"} {
+		cmd = strings.TrimSuffix(cmd, ext)
+	}
+	if cmd == "" {
+		return false
+	}
+	if agentTypeLower != "" && cmd == agentTypeLower {
+		return true
+	}
+	for _, identity := range agentIdentityNamesLower {
+		if !strings.Contains(identity, " ") && cmd == identity {
+			return true
+		}
+	}
+	return false
 }
