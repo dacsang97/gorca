@@ -528,6 +528,13 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		if cliNumericFlags[flag] && !val.IsBool && strings.TrimSpace(val.Str) == "" {
 			return newCLIError("invalid_argument", fmt.Sprintf("Flag --%s requires a numeric value.", flag), nil)
 		}
+		if flag == "button" && len(spec.Path) == 2 && spec.Path[0] == "mouse" && spec.BrowserPageTarget {
+			switch strings.ToLower(val.Str) {
+			case "left", "middle", "right":
+			default:
+				return newCLIError("invalid_argument", "Flag --button must be left, middle, or right.", nil)
+			}
+		}
 		if repeatable[flag] && !cliBooleanFlags[flag] && val.IsBool {
 			return newCLIError("invalid_argument", fmt.Sprintf("Flag --%s requires a value.", flag), nil)
 		}

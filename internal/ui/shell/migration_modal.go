@@ -114,13 +114,8 @@ func (a *App) createBrowserTabAsync(paneID, worktreeID string) {
 		a.PostToast("Open or select a workspace first")
 		return
 	}
-	go func() {
-		cl := a.Client()
-		initialURL := "https://example.com"
-		var created *orcarpc.SessionTabItem
-		if cl != nil {
-			created, _ = cl.SessionTabsCreateBrowser(context.Background(), worktreeID, initialURL, "Browser", "")
-		}
+	initialURL := "https://example.com"
+	finish := func(created *orcarpc.SessionTabItem) {
 		remoteID := ""
 		wsID := ""
 		pageID := ""
@@ -150,6 +145,15 @@ func (a *App) createBrowserTabAsync(paneID, worktreeID string) {
 		if a.Invalidate != nil {
 			a.Invalidate()
 		}
+	}
+	cl := a.Client()
+	if cl == nil {
+		finish(nil)
+		return
+	}
+	go func() {
+		created, _ := cl.SessionTabsCreateBrowser(context.Background(), worktreeID, initialURL, "Browser", "")
+		a.postUI(func() { finish(created) })
 	}()
 }
 
