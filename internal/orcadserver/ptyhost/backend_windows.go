@@ -317,6 +317,24 @@ func (b *NativePTYBackend) closeSession(sess *winPTYSession) {
 }
 
 func (b *NativePTYBackend) pumpSession(sess *winPTYSession) {
+	// On Windows ConPTY, conhost keeps outPipe open until ClosePseudoConsole is
+	// called. Wait for the child process in a separate goroutine and close the
+	// pseudo console once it exits so outPipe drains cleanly and reaches EOF.
+	exitCh := make(chan uint32, 1)
+	go func() {
+		_, _ = windows.WaitForSingleObject(sess.proc, windows.INFINITE)
+		var exitCode uint32
+		_ = windows.GetExitCodeProcess(sess.proc, &exitCode)
+		sess.mu.Lock()
+		hpc := sess.hpc
+		sess.hpc = 0
+		sess.mu.Unlock()
+		if hpc != 0 {
+			_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		}
+		exitCh <- exitCode
+	}()
+
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := sess.outPipe.Read(buf)
@@ -330,9 +348,7 @@ func (b *NativePTYBackend) pumpSession(sess *winPTYSession) {
 		}
 	}
 
-	_, _ = windows.WaitForSingleObject(sess.proc, windows.INFINITE)
-	var exitCode uint32
-	_ = windows.GetExitCodeProcess(sess.proc, &exitCode)
+	exitCode := <-exitCh
 
 	sess.mu.Lock()
 	sess.exited = true

@@ -28,45 +28,88 @@ func startNativeSubscription(sub *Subscription) error {
 		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
 		nil,
 		windows.OPEN_EXISTING,
-		windows.FILE_FLAG_BACKUP_SEMANTICS,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OVERLAPPED,
 		0,
 	)
 	if err != nil {
 		return &SidecarError{Op: "subscribe", Message: err.Error()}
 	}
 
+	ioEvent, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		_ = windows.CloseHandle(dirHandle)
+		return &SidecarError{Op: "subscribe", Message: err.Error()}
+	}
+	stopEvent, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		_ = windows.CloseHandle(ioEvent)
+		_ = windows.CloseHandle(dirHandle)
+		return &SidecarError{Op: "subscribe", Message: err.Error()}
+	}
+
 	cf := compileFilter(sub.path, sub.filter)
 	go func() {
 		<-sub.done
+		_ = windows.SetEvent(stopEvent)
 		_ = windows.CancelIoEx(dirHandle, nil)
-		_ = windows.CloseHandle(dirHandle)
 	}()
 
 	go func() {
 		defer close(sub.batches)
+		defer windows.CloseHandle(dirHandle)
+		defer windows.CloseHandle(ioEvent)
+		defer windows.CloseHandle(stopEvent)
+
 		const notifyFilter = windows.FILE_NOTIFY_CHANGE_FILE_NAME |
 			windows.FILE_NOTIFY_CHANGE_DIR_NAME |
 			windows.FILE_NOTIFY_CHANGE_SIZE |
 			windows.FILE_NOTIFY_CHANGE_LAST_WRITE
-		buf := make([]byte, 64*1024)
+		// DWORD-aligned 64 KiB buffer required by ReadDirectoryChangesW.
+		alignedBuf := make([]uint32, 16*1024)
+		bufPtr := (*byte)(unsafe.Pointer(&alignedBuf[0]))
+		bufLen := uint32(len(alignedBuf) * 4)
+		handles := []windows.Handle{ioEvent, stopEvent}
+
 		for {
-			var n uint32
-			err := windows.ReadDirectoryChanges(dirHandle, &buf[0], uint32(len(buf)), true, notifyFilter, &n, nil, 0)
-			if err != nil {
+			if sub.closed.Load() {
+				return
+			}
+			_ = windows.ResetEvent(ioEvent)
+			ov := windows.Overlapped{HEvent: ioEvent}
+			var returned uint32
+			err := windows.ReadDirectoryChanges(dirHandle, bufPtr, bufLen, true, notifyFilter, &returned, &ov, 0)
+			if err != nil && err != windows.ERROR_IO_PENDING {
 				if sub.closed.Load() {
 					return
 				}
 				deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
 				return
 			}
+
+			waitRes, waitErr := windows.WaitForMultipleObjects(handles, false, windows.INFINITE)
+			if waitErr != nil || waitRes == windows.WAIT_OBJECT_0+1 || sub.closed.Load() {
+				_ = windows.CancelIoEx(dirHandle, &ov)
+				return
+			}
+
+			var n uint32
+			if err := windows.GetOverlappedResult(dirHandle, &ov, &n, false); err != nil {
+				if sub.closed.Load() {
+					return
+				}
+				deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
+				continue
+			}
 			if n == 0 {
 				deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
 				continue
 			}
+
+			rawBytes := unsafe.Slice(bufPtr, n)
 			var events []Event
 			var offset uint32
-			for {
-				raw := (*windows.FileNotifyInformation)(unsafe.Pointer(&buf[offset]))
+			for offset < n {
+				raw := (*windows.FileNotifyInformation)(unsafe.Pointer(&rawBytes[offset]))
 				nameSlice := unsafe.Slice(&raw.FileName, raw.FileNameLength/2)
 				rel := windows.UTF16ToString(nameSlice)
 				abs := filepath.Join(sub.path, rel)

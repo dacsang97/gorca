@@ -100,15 +100,21 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 		urgent = false
 	}
 
-	// 1. System Status overview card: Desktop + Orcad Core + Runtime Helpers at a glance.
-	uikit.SectionGroup(c, "System Status", "Desktop app and local background runtime.", p, func() {
+	// 1. Compact System Status overview card: Desktop + Orcad Core + Orca Web Shell.
+	statusRow := func(name, detail, badge string, tone uikit.Tone) {
+		ui.Row(c).FillWidth().Padding(theme.Space2, theme.Space3).AlignItems(ui.Center).Gap(theme.Space2).Children(func() {
+			ui.Text(c, name).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine()
+			ui.Text(c, detail).FontSize(theme.FontXS).TextColor(p.TextSecondary).SingleLine()
+			ui.Box(c).FillWidth()
+			uikit.StatusBadge(c, badge, tone, p)
+		})
+	}
+	uikit.SectionGroup(c, "System Status", "", p, func() {
 		desktopVer := st.DesktopVersion
 		if desktopVer == "" {
 			desktopVer = "Development build"
 		}
-		uikit.SettingRow(c, "GOrca desktop", desktopVer, nil, p, func() {
-			uikit.StatusBadge(c, "Installed", uikit.ToneSuccess, p)
-		})
+		statusRow("GOrca desktop", desktopVer, "Installed", uikit.ToneSuccess)
 		theme.HDivider(c, p.BorderSubtle)
 
 		pid := st.CorePID
@@ -129,9 +135,7 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 				coreBadge, coreTone = "Synced", uikit.ToneSuccess
 			}
 		}
-		uikit.SettingRow(c, "Orcad core", coreDetail, nil, p, func() {
-			uikit.StatusBadge(c, coreBadge, coreTone, p)
-		})
+		statusRow("Orcad core", coreDetail, coreBadge, coreTone)
 
 		if managed {
 			theme.HDivider(c, p.BorderSubtle)
@@ -149,9 +153,7 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 				helperDetail = st.Installed
 				helperBadge, helperTone = "Synced", uikit.ToneSuccess
 			}
-			uikit.SettingRow(c, "Orca Web Shell", helperDetail, nil, p, func() {
-				uikit.StatusBadge(c, helperBadge, helperTone, p)
-			})
+			statusRow("Orca Web Shell", helperDetail, helperBadge, helperTone)
 		}
 	})
 
