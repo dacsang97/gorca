@@ -10,6 +10,32 @@ import (
 	"testing"
 )
 
+func TestRejectExplicitlyEmptyTerminalTextAndBrowserTabIndex(t *testing.T) {
+	specs := getCommandSpecs()
+	for _, tc := range []struct {
+		command []string
+		flag    string
+		value   string
+		method  string
+	}{
+		{[]string{"terminal", "send", "--enter"}, "text", "echo hello", "terminal.send"},
+		{[]string{"browser", "tab", "close"}, "index", "1", "browser.tabClose"},
+	} {
+		for _, flags := range [][]string{nil, {"--" + tc.flag, tc.value}, {"--" + tc.flag, ""}, {"--" + tc.flag + "="}} {
+			argv := append(append([]string(nil), tc.command...), flags...)
+			parsed := NormalizeCommandPositionals(specs, ParseArgs(argv, specs))
+			method, _, _, err := mapCLICommandToRPC(strings.Join(parsed.CommandPath, " "), parsed, ".", nil)
+			if len(flags) > 0 && (len(flags) == 1 || flags[1] == "") {
+				if err == nil || !strings.Contains(err.Error(), "--"+tc.flag+" must not be empty") || method != "" {
+					t.Errorf("%q: got method %q, error %v; want empty flag error", argv, method, err)
+				}
+			} else if err != nil || method != tc.method {
+				t.Errorf("%q: got method %q, error %v; want %q", argv, method, err, tc.method)
+			}
+		}
+	}
+}
+
 func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 	refPath := filepath.Join("..", "..", "tests", "e2e", "testdata", "orcad-reference.json")
 	rawRef, err := os.ReadFile(refPath)

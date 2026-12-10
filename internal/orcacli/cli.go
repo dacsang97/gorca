@@ -946,6 +946,9 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		}
 		return "terminal.split", p, nil, nil
 	case "terminal send":
+		if p["text"] == "" {
+			return "", nil, nil, newCLIError("invalid_argument", "--text must not be empty", nil)
+		}
 		if _, ok := p["terminal"]; !ok {
 			if id, hasID := p["id"]; hasID {
 				p["terminal"] = id
@@ -1118,7 +1121,11 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		if parts[0] == "browser" {
 			sub = parts[1:]
 		}
-		return mapBrowserCommand(sub), p, nil, nil
+		method := mapBrowserCommand(sub)
+		if method == "browser.tabClose" && p["index"] == "" {
+			return "", nil, nil, newCLIError("invalid_argument", "--index must not be empty", nil)
+		}
+		return method, p, nil, nil
 	}
 	if len(parts) >= 2 && parts[0] == "mouse" {
 		return "browser.mouse" + strings.ToUpper(parts[1][:1]) + kebabToCamel(parts[1])[1:], p, nil, nil
