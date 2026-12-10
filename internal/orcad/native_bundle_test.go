@@ -166,3 +166,56 @@ func TestBuildWindowsPrivateFirewallRuleSpecRequiresGoOrcadExeAndPrivateDomain(t
 		}
 	}
 }
+
+func TestVerifyPackagedOrcadForTargetWindowsAmd64(t *testing.T) {
+	bundleDir := filepath.Join(t.TempDir(), "orcad-payload")
+	if err := os.MkdirAll(bundleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Minimal valid x64 executable PE32+ header (MZ + e_lfanew=0x40 + PE\0\0 + COFF + OptionalHeader PE32+).
+	pe := make([]byte, 512)
+	pe[0], pe[1] = 'M', 'Z'
+	pe[0x3C] = 0x40
+	pe[0x40], pe[0x41], pe[0x42], pe[0x43] = 'P', 'E', 0, 0
+	pe[0x44], pe[0x45] = 0x64, 0x86 // AMD64 (0x8664 little-endian)
+	pe[0x54], pe[0x55] = 0xF0, 0x00 // SizeOfOptionalHeader = 240
+	pe[0x56], pe[0x57] = 0x02, 0x00 // IMAGE_FILE_EXECUTABLE_IMAGE
+	pe[0x58], pe[0x59] = 0x0B, 0x02 // PE32+ magic (0x020B)
+
+	files := map[string]string{}
+	for _, name := range []string{"orcad.exe", "orca.exe"} {
+		p := filepath.Join(bundleDir, name)
+		if err := os.WriteFile(p, pe, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sha, err := SignatureInvariantDigestHex(p)
+		if err != nil {
+			t.Fatalf("SignatureInvariantDigestHex(%s): %v", name, err)
+		}
+		files[name] = sha
+	}
+	man := NativeOrcadManifest{
+		SchemaVersion: 1,
+		Target:        "windows-amd64",
+		Version:       GoCandidateVersion,
+		Files:         files,
+	}
+	manRaw, err := json.MarshalIndent(man, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, NativeManifestFileName), manRaw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := VerifyPackagedOrcadForTarget(bundleDir, "windows", "amd64")
+	if err != nil {
+		t.Fatalf("VerifyPackagedOrcadForTarget(windows, amd64) failed: %v", err)
+	}
+	if !strings.HasSuffix(got.OrcadBinary, "orcad.exe") || !strings.HasSuffix(got.OrcaCLIBinary, "orca.exe") {
+		t.Fatalf("unexpected bundle paths: %+v", got)
+	}
+	if _, err := VerifyPackagedOrcadForTarget(bundleDir, "linux", "amd64"); err == nil {
+		t.Fatalf("expected target mismatch error when verifying windows bundle as linux-amd64")
+	}
+}

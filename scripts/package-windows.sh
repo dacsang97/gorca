@@ -26,6 +26,6 @@ fi
 
 STAGED_WIN_BUNDLE="${TARGET_DIST}/windows-amd64/orcad-payload"
 echo "==> Verifying packaged Windows bundle manifest & PE headers at ${STAGED_WIN_BUNDLE}"
-GOFLAGS="" go run ./scripts/verify-packaged-bundle.go -bundle-dir "${STAGED_WIN_BUNDLE}"
+GOFLAGS="" go run ./scripts/verify-packaged-bundle.go -bundle-dir "${STAGED_WIN_BUNDLE}" -target windows-amd64
 
 ls -la "${TARGET_DIST}/windows-amd64"

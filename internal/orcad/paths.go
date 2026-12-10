@@ -296,15 +296,27 @@ type NativeOrcadBundle struct {
 //   - verifies regular-file executable presence and native binary header (PE x64 / Mach-O arm64)
 //   - verifies every SHA-256 digest in `gorca-native-manifest.json` (mandatory when `requireManifest == true`).
 func VerifyNativeOrcadBundle(dir string, requireManifest bool) (NativeOrcadBundle, error) {
-	return verifyNativeOrcadBundle(dir, requireManifest, false)
+	return verifyNativeOrcadBundle(dir, requireManifest, false, runtime.GOOS, runtime.GOARCH)
 }
 
 // VerifyPackagedOrcad checks the embedded Go daemon without requiring downloaded helpers.
 func VerifyPackagedOrcad(dir string) (NativeOrcadBundle, error) {
-	return verifyNativeOrcadBundle(dir, true, true)
+	return VerifyPackagedOrcadForTarget(dir, runtime.GOOS, runtime.GOARCH)
 }
 
-func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (NativeOrcadBundle, error) {
+// VerifyPackagedOrcadForTarget checks a packaged Go daemon staged for targetOS/targetArch
+// (allowing cross-OS release packaging, e.g. verifying a windows-amd64 bundle on Linux).
+func VerifyPackagedOrcadForTarget(dir, targetOS, targetArch string) (NativeOrcadBundle, error) {
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+	if targetArch == "" {
+		targetArch = runtime.GOARCH
+	}
+	return verifyNativeOrcadBundle(dir, true, true, targetOS, targetArch)
+}
+
+func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targetOS, targetArch string) (NativeOrcadBundle, error) {
 	absDir, err := filepath.Abs(dir)
 	if err != nil {
 		return NativeOrcadBundle{}, err
@@ -319,7 +331,7 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 	}
 
 	ext := ""
-	if runtime.GOOS == "windows" {
+	if targetOS == "windows" {
 		ext = ".exe"
 	}
 	reqBins := []string{
@@ -341,13 +353,13 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 		if sErr != nil {
 			return NativeOrcadBundle{}, fmt.Errorf("orcad: missing or invalid native helper %s: %w", rel, sErr)
 		}
-		if runtime.GOOS != "windows" && fi.Mode()&0o111 == 0 {
+		if targetOS != "windows" && fi.Mode()&0o111 == 0 {
 			return NativeOrcadBundle{}, fmt.Errorf("orcad: native helper %s is not executable", rel)
 		}
-		if hErr := verifyNativeBinaryHeader(p, runtime.GOOS, runtime.GOARCH, true); hErr != nil {
+		if hErr := verifyNativeBinaryHeader(p, targetOS, targetArch, true); hErr != nil {
 			return NativeOrcadBundle{}, hErr
 		}
-		if requireManifest && runtime.GOOS == "darwin" {
+		if requireManifest && targetOS == "darwin" && runtime.GOOS == "darwin" {
 			if cErr := VerifyDarwinCodesign(p); cErr != nil {
 				return NativeOrcadBundle{}, cErr
 			}
@@ -374,7 +386,7 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool) (Nat
 		if err := json.Unmarshal(manRaw, &man); err != nil || man.SchemaVersion != 1 || len(man.Files) == 0 {
 			return NativeOrcadBundle{}, fmt.Errorf("orcad: invalid %s", NativeManifestFileName)
 		}
-		wantTarget := runtime.GOOS + "-" + runtime.GOARCH
+		wantTarget := targetOS + "-" + targetArch
 		if man.Target != wantTarget {
 			return NativeOrcadBundle{}, fmt.Errorf("orcad: manifest target mismatch: got %q, want %q", man.Target, wantTarget)
 		}
