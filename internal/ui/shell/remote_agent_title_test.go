@@ -173,3 +173,47 @@ func TestRemoteAgentSidebarTitleConsistentBeforeAndAfterClick(t *testing.T) {
 		t.Fatalf("after switching back: leaked Claude Code identity title: %v", backView.Texts())
 	}
 }
+
+func TestLocalHookTitlesUpdateOpenAntigravityTerminalTabs(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, filepath.Join(t.TempDir(), "layout.json"))
+	invalidated := 0
+	app.Invalidate = func() { invalidated++ }
+	app.Layout.ActiveWorkspaceID = "wt-agy"
+	app.Layout.Root = &splittree.Node{
+		ID:     "leaf-1",
+		PaneID: "pane-1",
+		Tabs: []splittree.Tab{
+			{
+				ID:             "tab-agy",
+				Kind:           splittree.TabTerminal,
+				TerminalHandle: "term_agy_1",
+				Title:          "agy --dangerously-skip-permissions",
+			},
+			{
+				ID:             "tab-custom",
+				Kind:           splittree.TabTerminal,
+				TerminalHandle: "term_agy_2",
+				Title:          "My Custom Tab",
+				CustomTitle:    "My Custom Tab",
+			},
+		},
+	}
+
+	app.setLocalHookTitles(map[string]string{
+		"term_agy_1": "Fix Antigravity chat title",
+		"term_agy_2": "Should Not Override Custom",
+	})
+
+	if got := app.Layout.Root.Tabs[0].Title; got != "Fix Antigravity chat title" {
+		t.Fatalf("open agy tab Title = %q, want %q", got, "Fix Antigravity chat title")
+	}
+	if got := app.Layout.Root.Tabs[0].GeneratedTitle; got != "Fix Antigravity chat title" {
+		t.Fatalf("open agy tab GeneratedTitle = %q, want %q", got, "Fix Antigravity chat title")
+	}
+	if got := app.Layout.Root.Tabs[1].Title; got != "My Custom Tab" {
+		t.Fatalf("custom-titled tab was overwritten: %q", got)
+	}
+	if invalidated == 0 {
+		t.Fatalf("expected Invalidate() to be called when tab title updated")
+	}
+}

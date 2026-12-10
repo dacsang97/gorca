@@ -304,3 +304,14 @@ func TestAntigravityStatusInspection(t *testing.T) {
 		t.Fatalf("status without agy = %+v, want not_installed", st)
 	}
 }
+
+func TestNormalizeAntigravityPayloadPromptAliasesAndTranscriptPath(t *testing.T) {
+	ev := NormalizeAntigravityPayload("PreInvocation", []byte(`{"conversationId":"c1","prompt":"<USER_REQUEST>\nFix agy title\n</USER_REQUEST>","transcriptPath":"/tmp/t.jsonl"}`), "rt", 7)
+	if ev == nil || ev.TitleSource != "Fix agy title" || ev.AntigravityTranscriptPath != "/tmp/t.jsonl" || !ev.HasUserInput {
+		t.Fatalf("unexpected PreInvocation event: %+v", ev)
+	}
+	toolEv := NormalizeAntigravityPayload("PreToolUse", []byte(`{"conversationId":"c1","transcriptPath":"/tmp/t.jsonl","toolCall":{"name":"read_file","args":{}}}`), "rt", 7)
+	if toolEv == nil || toolEv.AntigravityTranscriptPath != "/tmp/t.jsonl" {
+		t.Fatalf("expected PreToolUse to carry transcriptPath for title backfill, got %+v", toolEv)
+	}
+}

@@ -98,6 +98,30 @@ func (a *App) setLocalHookTitles(titles map[string]string) {
 	a.mu.Lock()
 	a.localHookTitles = copied
 	a.mu.Unlock()
+	if a.Layout == nil || len(copied) == 0 {
+		return
+	}
+	changed := false
+	a.Layout.Lock()
+	for _, pane := range a.Layout.AllWorkspacePanes() {
+		for i := range pane.Tabs {
+			tab := &pane.Tabs[i]
+			if tab.Kind != splittree.TabTerminal || tab.TerminalHandle == "" || tab.CustomTitle != "" || tab.GeneratedTitle != "" {
+				continue
+			}
+			localTitle := copied[tab.TerminalHandle]
+			if localTitle == "" {
+				continue
+			}
+			tab.GeneratedTitle = localTitle
+			tab.Title = localTitle
+			changed = true
+		}
+	}
+	a.Layout.Unlock()
+	if changed && a.Invalidate != nil {
+		a.Invalidate()
+	}
 }
 
 // refreshLocalHookProjection pulls the owner-local hook titles and last assistant texts.

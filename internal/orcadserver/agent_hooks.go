@@ -642,7 +642,7 @@ func hasRecoverableReplayFence(p persistedPaneHookBinding) bool {
 	if !p.FenceComplete || p.ActiveSessionID == "" {
 		return false
 	}
-	if p.Active && p.CurrentTurnID == "" && p.LastSeq == 0 {
+	if p.Active && p.CurrentTurnID == "" && p.LastSeq == 0 && p.AgentType != agenthooks.ProviderAntigravity {
 		return false
 	}
 	return true
@@ -731,6 +731,12 @@ func (m *agentHookManager) IngestEvent(ctx context.Context, presentedAuth string
 	incarnationID := matched.IncarnationID
 	pid := matched.PID
 	startedAtMS := matched.StartedAtMS
+	needsAntigravityTitle := ev.Provider == agenthooks.ProviderAntigravity &&
+		ev.TitleSource == "" &&
+		ev.AntigravityTranscriptPath != "" &&
+		len(ev.AntigravityTranscriptPath) <= 4096 &&
+		!ev.AntigravityChild &&
+		matched.FirstDerivedTitle == ""
 	m.mu.Unlock()
 
 	verifyCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
@@ -739,6 +745,12 @@ func (m *agentHookManager) IngestEvent(ctx context.Context, presentedAuth string
 	if !liveOK {
 		m.RevokeHandle(handle)
 		return http.StatusUnauthorized
+	}
+
+	if needsAntigravityTitle {
+		if prompt := agenthooks.ReadLastUserPromptFromTranscript(ev.AntigravityTranscriptPath); !agenthooks.IsSyntheticPrompt(prompt) {
+			ev.TitleSource = agenthooks.TruncateUTF8(prompt, agenthooks.MaxTitleInputBytes)
+		}
 	}
 
 	matched.ingestMu.Lock()
@@ -1012,7 +1024,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		}
 	}
 
-	if ev.Kind == agenthooks.KindPromptStart || ev.Kind == agenthooks.KindSessionStart {
+	if ev.Kind == agenthooks.KindPromptStart || ev.Kind == agenthooks.KindSessionStart ||
+		(ev.Provider == agenthooks.ProviderAntigravity && ev.Kind != agenthooks.KindSessionEnd) {
 		if derived := agenthooks.DeriveConversationTitle(ev.TitleSource); derived != "" && b.FirstDerivedTitle == "" {
 			b.FirstDerivedTitle = derived
 		}
@@ -1162,7 +1175,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	}
 
 	b.UpdatedAtMS = nowMS
-	b.FenceComplete = b.ActiveSessionID != "" && (!b.Active || b.CurrentTurnID != "" || b.LastSeq > 0)
+	b.FenceComplete = b.ActiveSessionID != "" &&
+		(!b.Active || b.CurrentTurnID != "" || b.LastSeq > 0 || b.AgentType == agenthooks.ProviderAntigravity)
 
 	publish = prevActive != b.Active ||
 		prevAgent != b.AgentType ||
