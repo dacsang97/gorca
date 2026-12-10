@@ -1,9 +1,8 @@
 name: Go build and module cache
 description: >-
-  Restore, or save, the Go build and module caches under a key of the job's own,
-  so that each job reuses what it compiled itself. Caches saved on main are
-  readable from every pull request and tag; restore falls back to the newest
-  cache of any job on the same OS and Go version.
+  Restore, or save, the Go module cache (keyed strictly on go.sum so it is
+  never re-uploaded when dependencies are unchanged) and the smaller Go build
+  cache (keyed per job).
 
 inputs:
   job:
@@ -23,25 +22,41 @@ runs:
         {
           echo "cache=$(go env GOCACHE)"
           echo "modcache=$(go env GOMODCACHE)"
-          echo "prefix=go-${RUNNER_OS}-${RUNNER_ARCH}-$(go env GOVERSION)-"
+          echo "mod_prefix=gomod-${RUNNER_OS}-${RUNNER_ARCH}-"
+          echo "build_prefix=gobuild-${RUNNER_OS}-${RUNNER_ARCH}-$(go env GOVERSION)-"
         } >> "$GITHUB_OUTPUT"
+
+    - id: restore-mod
+      if: inputs.mode == 'restore'
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.go.outputs.modcache }}
+        key: ${{ steps.go.outputs.mod_prefix }}${{ hashFiles('go.sum') }}
+        restore-keys: |
+          ${{ steps.go.outputs.mod_prefix }}
+
+    - if: inputs.mode == 'restore'
+      shell: bash
+      run: echo "GORCA_GOMOD_CACHE_HIT=${{ steps.restore-mod.outputs.cache-hit }}" >> "$GITHUB_ENV"
 
     - if: inputs.mode == 'restore'
       uses: actions/cache/restore@v6
       with:
-        path: |
-          ${{ steps.go.outputs.cache }}
-          ${{ steps.go.outputs.modcache }}
-        key: ${{ steps.go.outputs.prefix }}${{ inputs.job }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ steps.go.outputs.cache }}
+        key: ${{ steps.go.outputs.build_prefix }}${{ inputs.job }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
-          ${{ steps.go.outputs.prefix }}${{ inputs.job }}-${{ hashFiles('go.sum') }}-
-          ${{ steps.go.outputs.prefix }}${{ inputs.job }}-
-          ${{ steps.go.outputs.prefix }}
+          ${{ steps.go.outputs.build_prefix }}${{ inputs.job }}-${{ hashFiles('go.sum') }}-
+          ${{ steps.go.outputs.build_prefix }}${{ inputs.job }}-
+          ${{ steps.go.outputs.build_prefix }}
+
+    - if: inputs.mode == 'save' && env.GORCA_GOMOD_CACHE_HIT != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ steps.go.outputs.modcache }}
+        key: ${{ steps.go.outputs.mod_prefix }}${{ hashFiles('go.sum') }}
 
     - if: inputs.mode == 'save'
       uses: actions/cache/save@v6
       with:
-        path: |
-          ${{ steps.go.outputs.cache }}
-          ${{ steps.go.outputs.modcache }}
-        key: ${{ steps.go.outputs.prefix }}${{ inputs.job }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ steps.go.outputs.cache }}
+        key: ${{ steps.go.outputs.build_prefix }}${{ inputs.job }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
