@@ -497,6 +497,17 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		return newCLIError("invalid_argument", fmt.Sprintf("Pass %s either positionally or as a flag, not both.", strings.Join(prefixed, ", ")), nil)
 	}
 
+	var nonEmptyFlags []string
+	if len(spec.Path) == 2 {
+		switch {
+		case spec.Path[0] == "orchestration" && spec.Path[1] == "send":
+			nonEmptyFlags = []string{"chat", "to", "type"}
+		case spec.Path[0] == "orchestration" && (spec.Path[1] == "task-create" || spec.Path[1] == "worker-start"),
+			spec.Path[0] == "linear" && spec.Path[1] == "create":
+			nonEmptyFlags = []string{"parent"}
+		}
+	}
+
 	repeatable := make(map[string]bool, len(cliRepeatableStringFlags)+len(spec.RepeatableFlags))
 	for k := range cliRepeatableStringFlags {
 		repeatable[k] = true
@@ -519,6 +530,9 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 			return newCLIError("invalid_argument", fmt.Sprintf("Unknown flag --%s for command: %s", flag, strings.Join(spec.Path, " ")), map[string]any{
 				"allowedFlags": EffectiveAllowedFlags(*spec),
 			})
+		}
+		if slices.Contains(nonEmptyFlags, flag) && (val.IsBool || strings.TrimSpace(val.Str) == "") {
+			return newCLIError("invalid_argument", "Missing value for --"+flag, nil)
 		}
 		// Upstream CLI parser: reject `--<bool-flag>=<value>` on non-global boolean flags.
 		isSpecBool := slices.Contains(spec.BooleanFlags, flag) || (cliBooleanFlags[flag] && !slices.Contains(spec.ValueFlags, flag) && !cliGlobalValueFlags[flag])

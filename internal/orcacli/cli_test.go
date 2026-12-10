@@ -201,3 +201,34 @@ func TestBrowserMouseButtonValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIRoutingFlagsRejectEmptyValues(t *testing.T) {
+	for _, tc := range []struct{ domain, command, flag string }{
+		{"orchestration", "send", "chat"},
+		{"orchestration", "send", "to"},
+		{"orchestration", "send", "type"},
+		{"orchestration", "task-create", "parent"},
+		{"orchestration", "worker-start", "parent"},
+		{"linear", "create", "parent"},
+	} {
+		t.Run(tc.domain+"/"+tc.command+"/"+tc.flag, func(t *testing.T) {
+			flag := "--" + tc.flag
+			specs := effectiveCommandSpecs()
+			for _, flags := range [][]string{nil, {flag, "explicit"}} {
+				argv := append([]string{tc.domain, tc.command}, flags...)
+				parsed := NormalizeCommandPositionals(specs, ParseArgs(argv, specs))
+				if err := ValidateCommandAndFlags(specs, parsed); err != nil {
+					t.Fatalf("%q: unexpected validation error: %v", argv, err)
+				}
+			}
+			for _, flags := range [][]string{{flag}, {flag, ""}, {flag + "="}, {flag, " \t"}} {
+				argv := append([]string{tc.domain, tc.command}, flags...)
+				var out bytes.Buffer
+				code := Run(context.Background(), argv, t.TempDir(), nil, &out, &out)
+				if code == 0 || !strings.Contains(out.String(), "Missing value for "+flag) {
+					t.Errorf("%q: exit=%d, output=%q", argv, code, out.String())
+				}
+			}
+		})
+	}
+}
