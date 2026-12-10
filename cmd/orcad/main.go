@@ -381,7 +381,9 @@ func main() {
 			watchBin = helpers.Sidecar
 		}
 		*ptyBinary, *watcherBinary, *cliBinary = ptyBin, watchBin, cliExe
-		if helpers.PtyHost != "" {
+		if helpers.WebRoot != "" {
+			*helperGeneration = filepath.Base(filepath.Dir(helpers.WebRoot))
+		} else if helpers.PtyHost != "" {
 			*helperGeneration = filepath.Base(filepath.Dir(helpers.PtyHost))
 		}
 		if *webClientRoot == "" {
