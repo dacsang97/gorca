@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.13.0](https://github.com/dacsang97/gorca/compare/v0.12.0...v0.13.0) (2026-12-10)
+
+
+### Features
+
+* **runtime,ui:** smooth orcad updates, redesigned updates UI, and pure-Go PTY/watcher backends ([#94](https://github.com/dacsang97/gorca/issues/94)) ([d83e17c](https://github.com/dacsang97/gorca/commit/d83e17c80ac7ad65d79a71d182590860cfbc0784))
+
+
+### Bug Fixes
+
+* **automations:** round the panel corner without a rail divider ([#90](https://github.com/dacsang97/gorca/issues/90)) ([9012203](https://github.com/dacsang97/gorca/commit/9012203618632e2eda0c11560738973ac39ab610))
+
+
+### Performance Improvements
+
+* **ui:** optimize per-frame shell/sidebar hot paths and split app_view.go ([#91](https://github.com/dacsang97/gorca/issues/91)) ([5a9dc05](https://github.com/dacsang97/gorca/commit/5a9dc050f2db8740f8be32496af13f09e5ee83fe))
+
 ## [0.12.0](https://github.com/dacsang97/gorca/compare/v0.11.1...v0.12.0) (2026-12-10)
 
 
