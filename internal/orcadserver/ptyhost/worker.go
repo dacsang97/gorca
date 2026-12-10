@@ -66,7 +66,7 @@ type daemonWorker struct {
 	pidPath   string
 	token     string
 	identity  Identity
-	bridge    *Bridge
+	bridge    PTYBackend
 	resume    *resumeWorker
 	cleanupLn func()
 
@@ -94,8 +94,8 @@ func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
 	scrubResumeToken()
 	defer cancel()
 
-	if stateDir == "" || ptyBinary == "" {
-		fmt.Fprintln(os.Stderr, "[gorca-pty-worker] stateDir and ptyBinary are required")
+	if stateDir == "" {
+		fmt.Fprintln(os.Stderr, "[gorca-pty-worker] stateDir is required")
 		return 1
 	}
 	absDir, err := filepath.Abs(stateDir)
@@ -184,12 +184,12 @@ func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
 	}
 	w.lastActiveMS.Store(time.Now().UnixMilli())
 
-	bridge, _, err := StartBridge(ctx, ptyBinary, absDir, w.onPtyData, w.onPtyEvent)
+	bridge, err := startPTYBackend(ctx, ptyBinary, absDir, w.onPtyData, w.onPtyEvent)
 	if err != nil {
 		_ = os.Remove(tokenPath)
 		_ = os.Remove(pidPath)
 		cleanupLn()
-		fmt.Fprintf(os.Stderr, "[gorca-pty-worker] start pty-bridge: %v\n", err)
+		fmt.Fprintf(os.Stderr, "[gorca-pty-worker] start pty backend: %v\n", err)
 		return 1
 	}
 	w.bridge = bridge

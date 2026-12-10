@@ -116,19 +116,51 @@ func (s *SharedSidecar) Close() error {
 	return nil
 }
 
-// Subscribe opens a multiplexed subscription on the shared sidecar.
+func (s *SharedSidecar) isNative() bool {
+	return s != nil && (s.binary == "" || s.binary == NativeWatcherSentinel)
+}
+
+// Subscribe opens a multiplexed subscription on the shared sidecar (or in-process pure-Go watcher).
 func (s *SharedSidecar) Subscribe(ctx context.Context, path string, filter Filter) (*Subscription, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if s == nil || s.binary == "" {
-		return nil, errors.New("watcher binary is required")
+	if s == nil {
+		return nil, errors.New("shared sidecar is nil")
 	}
 	if path == "" {
 		return nil, errors.New("watcher path is required")
 	}
 	if filter.MaxEventsPerBatch < 0 {
 		return nil, errors.New("watcher max events per batch cannot be negative")
+	}
+
+	if s.isNative() {
+		id := s.nextID.Add(1)
+		sub := &Subscription{
+			id:      id,
+			sidecar: s,
+			path:    path,
+			filter:  filter,
+			batches: make(chan []Event, 128),
+			done:    make(chan struct{}),
+		}
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return nil, errors.New("shared sidecar closed")
+		}
+		s.subs[id] = sub
+		s.mu.Unlock()
+		if err := startNativeSubscription(sub); err != nil {
+			s.mu.Lock()
+			delete(s.subs, id)
+			s.mu.Unlock()
+			close(sub.done)
+			close(sub.batches)
+			return nil, err
+		}
+		return sub, nil
 	}
 
 	if err := s.ensureStarted(); err != nil {
@@ -267,6 +299,9 @@ func (s *SharedSidecar) unsubscribe(id uint64) {
 	delete(s.subs, id)
 	closed := s.closed
 	s.mu.Unlock()
+	if s.isNative() {
+		return
+	}
 	if ok && sub != nil {
 		close(sub.batches)
 	}

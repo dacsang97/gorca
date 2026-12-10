@@ -36,7 +36,7 @@ const (
 	protocol    = "pty-bridge-v1"
 )
 
-var releaseTag = regexp.MustCompile(`^orcad-v[0-9]+\.[0-9]+\.[0-9]+-gorca\.[0-9]+$`)
+var releaseTag = regexp.MustCompile(`^(orcad-v[0-9]+\.[0-9]+\.[0-9]+-gorca\.[0-9]+|web-shell-v[0-9]+\.[0-9]+\.[0-9]+.*)$`)
 
 type Manager struct {
 	dir    string
@@ -294,8 +294,8 @@ func (m *Manager) Install(ctx context.Context, force bool) (Set, error) {
 	}
 	defer root.Close()
 	files := make(map[string]string)
-	for i, a := range assets {
-		if err := m.extract(ctx, root, a, i == 1, files); err != nil {
+	for _, a := range assets {
+		if err := m.extract(ctx, root, a, a.Name == "orcad-mobile-web.tar.gz", files); err != nil {
 			return Set{}, fmt.Errorf("install %s: %w", a.Name, err)
 		}
 	}
@@ -325,13 +325,16 @@ func (m *Manager) Install(ctx context.Context, force bool) (Set, error) {
 func (m *Manager) latest(ctx context.Context) (release, []asset, error) {
 	var r release
 	native := ""
-	switch runtime.GOOS + "/" + runtime.GOARCH {
-	case "windows/amd64":
-		native = "orcad-rust-helpers-windows-amd64.zip"
-	case "darwin/arm64":
-		native = "orcad-rust-helpers-darwin-arm64.tar.gz"
-	default:
-		return r, nil, errors.New("managed Orca helpers are available for macOS Apple Silicon and Windows x64")
+	needLegacyRust := os.Getenv("GORCA_LEGACY_PTY_BRIDGE") == "1" || os.Getenv("GORCA_LEGACY_WATCHER") == "1"
+	if needLegacyRust {
+		switch runtime.GOOS + "/" + runtime.GOARCH {
+		case "windows/amd64":
+			native = "orcad-rust-helpers-windows-amd64.zip"
+		case "darwin/arm64":
+			native = "orcad-rust-helpers-darwin-arm64.tar.gz"
+		default:
+			return r, nil, errors.New("legacy Rust helpers are available for macOS Apple Silicon and Windows x64")
+		}
 	}
 	for page := 1; page <= 4; page++ {
 		resp, err := m.get(ctx, fmt.Sprintf("%s?per_page=25&page=%d", feed, page))
@@ -343,7 +346,7 @@ func (m *Manager) latest(ctx context.Context) (release, []asset, error) {
 		_ = resp.Body.Close()
 		var releases []release
 		if readErr != nil || len(raw) > maxFeed || json.Unmarshal(raw, &releases) != nil {
-			return r, nil, errors.New("invalid Orca helper release metadata")
+			return r, nil, errors.New("invalid Orca Web Shell release metadata")
 		}
 		for _, candidate := range releases {
 			if assets := helperAssets(candidate, native); assets != nil {
@@ -354,15 +357,19 @@ func (m *Manager) latest(ctx context.Context) (release, []asset, error) {
 			break
 		}
 	}
-	return r, nil, errors.New("no stable release publishes verified Orca helpers for this platform")
+	return r, nil, errors.New("no stable release publishes a verified Orca Web Shell bundle")
 }
 
 func helperAssets(r release, native string) []asset {
 	if r.Draft || r.Prerelease || !releaseTag.MatchString(r.Tag) {
 		return nil
 	}
+	want := []string{"orcad-mobile-web.tar.gz"}
+	if native != "" {
+		want = []string{native, "orcad-mobile-web.tar.gz"}
+	}
 	var assets []asset
-	for _, name := range []string{native, "orcad-mobile-web.tar.gz"} {
+	for _, name := range want {
 		var found asset
 		for _, a := range r.Assets {
 			if a.Name != name {
@@ -509,6 +516,13 @@ func unpack(root *os.Root, f *os.File, size int64, isZip, web bool, files map[st
 }
 
 func validateHelperSet(ctx context.Context, set Set, files map[string]string) error {
+	if err := validateMobileManifest(set.WebRoot, files); err != nil {
+		return err
+	}
+	// Web Shell-only releases omit Rust binaries; only validate Rust helpers when present.
+	if files["rust-helpers-manifest.json"] == "" {
+		return nil
+	}
 	pty, sidecar := executableNames()
 	var rust struct {
 		Platform   string `json:"platform"`
@@ -524,9 +538,6 @@ func validateHelperSet(ctx context.Context, set Set, files map[string]string) er
 		if err := orcad.VerifyHelperExecutable(binary); err != nil {
 			return err
 		}
-	}
-	if err := validateMobileManifest(set.WebRoot, files); err != nil {
-		return err
 	}
 	bridge, _, err := ptyhost.StartBridge(ctx, set.PtyHost, filepath.Dir(set.PtyHost), nil, nil)
 	if err != nil {

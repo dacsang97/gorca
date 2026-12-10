@@ -460,9 +460,6 @@ func main() {
 				if err != nil {
 					return err
 				}
-				if action == "install" && old != nil {
-					return nil // Installation only stages downloads while Orcad is already running.
-				}
 				bundle, err := orcad.VerifyPackagedOrcad(filepath.Dir(goCompanion))
 				if err != nil {
 					return fmt.Errorf("validate packaged runtime before restart: %w", err)
@@ -474,6 +471,8 @@ func main() {
 					return nil
 				}
 				fallback := candidate
+				canRollbackImage := false
+				canRollbackHelpers := false
 				if shouldStop {
 					if err := sup.StagePackagedRuntimeImage(); err != nil {
 						return fmt.Errorf("stage packaged runtime before restart: %w", err)
@@ -482,21 +481,23 @@ func main() {
 						return fmt.Errorf("validate staged runtime before restart: %w", err)
 					}
 					if old.RuntimeImageSHA256 != "" {
-						if err := sup.VerifyRuntimeImage(old.RuntimeImageSHA256); err != nil {
-							return fmt.Errorf("validate rollback runtime image before restart: %w", err)
+						if vErr := sup.VerifyRuntimeImage(old.RuntimeImageSHA256); vErr == nil {
+							canRollbackImage = true
+						} else {
+							log.Printf("gorca: previous runtime image unavailable for rollback (proceeding with upgrade): %v", vErr)
 						}
 					}
-					if old.HelperGeneration == "" {
-						return errors.New("running Orcad has no verified helper generation to restore")
-					}
-					if helpersChanged {
-						fallback, err = manager.Preflight(ctx, old.HelperGeneration)
-					}
-					if err != nil {
-						return fmt.Errorf("validate running helpers before restart: %w", err)
-					}
-					if !runtimeUsesHelpers(old, fallback) {
-						return errors.New("running Orcad does not match the verified rollback helpers")
+					if old.HelperGeneration != "" {
+						if helpersChanged {
+							if fb, pErr := manager.Preflight(ctx, old.HelperGeneration); pErr == nil && runtimeUsesHelpers(old, fb) {
+								fallback = fb
+								canRollbackHelpers = true
+							} else {
+								log.Printf("gorca: previous helper generation %q unavailable for rollback (proceeding with upgrade)", old.HelperGeneration)
+							}
+						} else {
+							canRollbackHelpers = true
+						}
 					}
 					if hostChanged() {
 						return errors.New("active host changed before restarting Orcad")
@@ -518,15 +519,28 @@ func main() {
 							}
 						}()
 					}
-					if err := requestRuntimeUpdateRestart(ctx, old, action == "force-restart"); err != nil {
-						return err
+					isForce := action == "force-restart"
+					if err := requestRuntimeUpdateRestart(ctx, old, isForce); err != nil {
+						if !isForce {
+							return err
+						}
+						log.Printf("gorca: force-restart RPC failed (%v); falling back to supervisor shutdown", err)
+						if shutErr := sup.ShutdownRuntime(ctx); shutErr != nil {
+							return fmt.Errorf("force stop Orcad: %w", shutErr)
+						}
 					}
 					accepted = true
 					if previous != nil {
 						_ = previous.Close()
 					}
 					if err := awaitRuntimeUpdateExit(ctx, old); err != nil {
-						return err
+						if !isForce {
+							return err
+						}
+						log.Printf("gorca: force-restart exit wait timed out; retiring via supervisor")
+						if shutErr := sup.ShutdownRuntime(ctx); shutErr != nil {
+							return shutErr
+						}
 					}
 				}
 				expectedImage := helpers.image
@@ -553,7 +567,7 @@ func main() {
 						err = errors.Join(err, errors.New("another Orcad is running; refusing helper rollback"))
 					default:
 						var restoreErr error
-						if helpersChanged {
+						if helpersChanged && canRollbackHelpers {
 							fallback, restoreErr = manager.Restore(helperGeneration(candidate), old.HelperGeneration)
 						}
 						if restoreErr != nil {
@@ -561,13 +575,15 @@ func main() {
 							break
 						}
 						start := sup.Start
-						if old.RuntimeImageSHA256 != "" {
+						rollbackImage := ""
+						if canRollbackImage && old.RuntimeImageSHA256 != "" {
+							rollbackImage = old.RuntimeImageSHA256
 							start = func(ctx context.Context) (*orcad.RuntimeInfo, error) {
-								return sup.StartRuntimeImage(ctx, old.RuntimeImageSHA256)
+								return sup.StartRuntimeImage(ctx, rollbackImage)
 							}
 						}
 						startErr := err
-						client, status, err = connectHelperRuntime(rootCtx, start, fallback, old.RuntimeImageSHA256, gorcaDataDir, log.Printf)
+						client, status, err = connectHelperRuntime(rootCtx, start, fallback, rollbackImage, gorcaDataDir, log.Printf)
 						switch {
 						case client != nil && err != nil:
 							updateErr = errors.Join(startErr, err)
@@ -879,7 +895,11 @@ func main() {
 
 			if helpers != nil && helpers.mu.TryLock() {
 				helpers.refresh()
+				autoApply := helpers.status.CoreOutdated && sup.CanRestart() && helperAction != nil
 				helpers.mu.Unlock()
+				if autoApply {
+					go helperAction("auto-restart")
+				}
 			}
 		}()
 	})

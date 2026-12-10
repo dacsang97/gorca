@@ -128,7 +128,7 @@ func TestUpdateNoticeSitsInTheBottomRightCornerAndCloses(t *testing.T) {
 	}
 
 	appText, ok := tester.Find("GOrca 0.9.0 is available")
-	helperText, ok2 := tester.Find("Runtime helpers 1.3.0 are available")
+	helperText, ok2 := tester.Find("Orca Web Shell 1.3.0 is available")
 	if !ok || !ok2 {
 		t.Fatalf("notices not drawn: %v", tester.Texts())
 	}
@@ -140,7 +140,7 @@ func TestUpdateNoticeSitsInTheBottomRightCornerAndCloses(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if tester.HasText("GOrca 0.9.0 is available") || !tester.HasText("Runtime helpers 1.3.0 are available") {
+	if tester.HasText("GOrca 0.9.0 is available") || !tester.HasText("Orca Web Shell 1.3.0 is available") {
 		t.Fatalf("closing the first notice left %v", tester.Texts())
 	}
 }
