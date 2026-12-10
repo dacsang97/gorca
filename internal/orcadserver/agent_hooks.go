@@ -98,6 +98,9 @@ type persistedPaneHookBinding struct {
 	// and reset on the next prompt; they only word agent alerts.
 	TurnToolName  string `json:"turnToolName,omitempty"`
 	TurnToolInput string `json:"turnToolInput,omitempty"`
+	// LastTurnEndedAtMS is when a turn_end last finished a turn. Session start also reports
+	// "done", so callers that wait for a finished turn must check this, not the state.
+	LastTurnEndedAtMS int64 `json:"lastTurnEndedAtMs,omitempty"`
 }
 
 type paneHookBinding struct {
@@ -1126,6 +1129,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 			b.StateStartedAtMS = nowMS
 		}
 		b.State = "done"
+		b.LastTurnEndedAtMS = nowMS
 		b.CurrentTurnEnded = true
 		b.BlockedByApproval = false
 		b.ToolName = ""
@@ -1282,6 +1286,7 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 		Prompt:           "", // Never expose managed prompt or derived title in shared status.
 		ToolName:         toolName,
 		StateStartedAtMS: startedAt,
+		TurnEndedAtMS:    b.LastTurnEndedAtMS,
 		WorkingMode:      b.WorkingMode,
 		Children:         b.Children,
 		// Orca publishes the finished turn's reply with its status; the prompt stays private.

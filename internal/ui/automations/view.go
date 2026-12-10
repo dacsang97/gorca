@@ -810,6 +810,8 @@ func runOutcomeVisual(status, errorCode string, p theme.Palette) (label string, 
 			return "Cancelled", p.TextMuted, p.TextSecondary
 		case "runTimedOut":
 			return "Timed out", p.Danger, p.Danger
+		case "runInterrupted":
+			return "Interrupted", p.Danger, p.Danger
 		default:
 			return "Failed", p.Danger, p.Danger
 		}
@@ -1193,6 +1195,8 @@ func RunStatusBadge(status, errorCode string) (string, uikit.Tone) {
 			return "Cancelled", uikit.ToneNeutral
 		case "runTimedOut":
 			return "Timed out", uikit.ToneDanger
+		case "runInterrupted":
+			return "Interrupted", uikit.ToneDanger
 		default:
 			return "Failed", uikit.ToneDanger
 		}

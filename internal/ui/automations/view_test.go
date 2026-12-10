@@ -6,6 +6,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -456,5 +457,18 @@ func TestAutomationsDrillDownNavigationTemplatesAndStudioPayload(t *testing.T) {
 	}
 	if got := s.EffectivePageView(); got != "automations" {
 		t.Fatalf("expected breadcrumb click to return to 'automations' list, got %q", got)
+	}
+}
+
+func TestRunStatusLabelsShowInterruptedRuns(t *testing.T) {
+	if label, tone := RunStatusBadge("dispatch_failed", "runInterrupted"); label != "Interrupted" || tone != uikit.ToneDanger {
+		t.Fatalf("RunStatusBadge(runInterrupted) = %q, %v", label, tone)
+	}
+	p := theme.ForMode(theme.ModeDark, true)
+	if label, _, _ := runOutcomeVisual("dispatch_failed", "runInterrupted", p); label != "Interrupted" {
+		t.Fatalf("runOutcomeVisual(runInterrupted) = %q", label)
+	}
+	if label, _, _ := runOutcomeVisual("dispatch_failed", "", p); label != "Failed" {
+		t.Fatalf("runOutcomeVisual(no error code) = %q", label)
 	}
 }

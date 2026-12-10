@@ -572,6 +572,9 @@ func (svc *AutomationService) observePTYRunCompletion(
 
 	sawWorkingAfterDispatch := false
 	waitingAlerted := false
+	// hookTurnOpen is true while hooks report a turn begun after dispatch that has not ended.
+	// If the agent or its terminal goes away then, the run was interrupted, not finished.
+	hookTurnOpen := false
 	lastHookSessionID := svc.lookupPTYProviderSessionID(handle, normAgent)
 	defer func() {
 		svc.attachProviderSessionID(&outRun, normAgent, firstNonempty(svc.lookupPTYProviderSessionID(handle, normAgent), lastHookSessionID))
@@ -607,6 +610,9 @@ func (svc *AutomationService) observePTYRunCompletion(
 			if snap := svc.capturePTYSnapshot(context.Background(), handle); snap != nil {
 				run.OutputSnapshot = snap
 			}
+			if hookTurnOpen {
+				return svc.markPTYRunInterrupted(run, handle)
+			}
 			if exitCode, hasExit := svc.lookupPTYExitCode(handle); hasExit && exitCode != 0 {
 				errMsg := fmt.Sprintf("Agent terminal exited with code %d.", exitCode)
 				run.Status = "dispatch_failed"
@@ -622,6 +628,10 @@ func (svc *AutomationService) observePTYRunCompletion(
 		if svc.s.agentHooks != nil {
 			if hooked := svc.s.agentHooks.LookupStatus(*foundSess); hooked != nil {
 				switch hooked.State {
+				case "working", "waiting", "blocked":
+					hookTurnOpen = hooked.TurnEndedAtMS < dispatchedAtMS || hooked.TurnEndedAtMS < hooked.StateStartedAtMS
+				}
+				switch hooked.State {
 				case "working":
 					sawWorkingAfterDispatch = true
 					waitingAlerted = false
@@ -632,7 +642,9 @@ func (svc *AutomationService) observePTYRunCompletion(
 						svc.emitAutomationWaitingAlert(auto, run, wt.ID, paneKey, normAgent, hooked.ToolName)
 					}
 				case "done":
-					if sawWorkingAfterDispatch || hooked.StateStartedAtMS >= dispatchedAtMS {
+					// session_start also reports "done" before the agent has run the prompt,
+					// so only a turn seen working or a turn_end after dispatch finishes the run.
+					if sawWorkingAfterDispatch || hooked.TurnEndedAtMS >= dispatchedAtMS {
 						capturedAt := time.Now().UnixMilli()
 						if strings.TrimSpace(hooked.LastAssistantMessage) != "" {
 							run.OutputSnapshot = &AutomationRunOutputSnapshot{
@@ -699,12 +711,28 @@ func (svc *AutomationService) observePTYRunCompletion(
 				if snap := svc.capturePTYSnapshot(ctx, handle); snap != nil {
 					run.OutputSnapshot = snap
 				}
+				if hookTurnOpen {
+					return svc.markPTYRunInterrupted(run, handle)
+				}
 				run.Status = "completed"
 				run.Error = nil
 				return run, nil
 			}
 		}
 	}
+}
+
+// markPTYRunInterrupted fails a run whose agent or terminal went away in the middle of a turn.
+// The caller has already stored the terminal's last screen as the run's output.
+func (svc *AutomationService) markPTYRunInterrupted(run AutomationRun, handle string) (AutomationRun, error) {
+	errMsg := "The agent stopped before finishing its turn."
+	if exitCode, hasExit := svc.lookupPTYExitCode(handle); hasExit && exitCode != 0 {
+		errMsg = fmt.Sprintf("The agent stopped before finishing its turn (terminal exited with code %d).", exitCode)
+	}
+	run.Status = "dispatch_failed"
+	run.Error = &errMsg
+	run.ErrorCode = "runInterrupted"
+	return run, errors.New(errMsg)
 }
 
 func (svc *AutomationService) capturePTYSnapshot(ctx context.Context, handle string) *AutomationRunOutputSnapshot {
