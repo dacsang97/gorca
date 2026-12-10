@@ -92,7 +92,7 @@ func TestFailedHelperStageKeepsActiveGeneration(t *testing.T) {
 		t.Fatal("helper install unexpectedly succeeded")
 	}
 	got, err := m.Current()
-	if want := paths(filepath.Join(m.dir, active.Dir), active.Version); err != nil || got != want {
+	if want := paths(filepath.Join(m.dir, active.Dir), active.Version, active.Files); err != nil || got != want {
 		t.Fatalf("active helpers = %+v (%v), want %+v", got, err, want)
 	}
 }
@@ -106,7 +106,7 @@ func TestRestoreHelperGeneration(t *testing.T) {
 			active := candidate
 			switch scenario {
 			case "tampered previous":
-				if err := os.WriteFile(paths(filepath.Join(m.dir, previous.Dir), previous.Version).PtyHost, []byte("modified"), 0o600); err != nil {
+				if err := os.WriteFile(paths(filepath.Join(m.dir, previous.Dir), previous.Version, previous.Files).PtyHost, []byte("modified"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			case "superseded candidate":
@@ -126,7 +126,7 @@ func TestRestoreHelperGeneration(t *testing.T) {
 				t.Fatal("unsafe helper rollback succeeded")
 			}
 			got, err := m.Current()
-			if expected := paths(filepath.Join(m.dir, want.Dir), want.Version); err != nil || got != expected {
+			if expected := paths(filepath.Join(m.dir, want.Dir), want.Version, want.Files); err != nil || got != expected {
 				t.Fatalf("active helpers = %+v (%v), want %+v", got, err, expected)
 			}
 		})
@@ -158,6 +158,69 @@ func writeTestGeneration(t *testing.T, m *Manager, generation, version string) r
 	return r
 }
 
+func TestWebShellOnlyReceiptAndPreflight(t *testing.T) {
+	m := Manager{dir: t.TempDir()}
+	gen := "set-webshell-only"
+	dir := filepath.Join(m.dir, gen)
+	webDir := filepath.Join(dir, "mobile-web")
+	if err := os.MkdirAll(webDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	indexContent := []byte("<!doctype html><title>Orca</title>")
+	indexPath := filepath.Join(webDir, "index.html")
+	if err := os.WriteFile(indexPath, indexContent, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	indexSHA, err := checksum(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestJSON := `{"schemaVersion":1,"buildId":"test-build","assets":[{"path":"index.html","sha256":"` + indexSHA + `","byteLength":34}],"catalogs":[]}`
+	manifestPath := filepath.Join(webDir, "manifest.json")
+	if err := os.WriteFile(manifestPath, []byte(manifestJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifestSHA, err := checksum(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := receipt{
+		Dir:     gen,
+		Version: "orcad-v1.4.302-gorca.2",
+		Files: map[string]string{
+			"mobile-web/index.html":    indexSHA,
+			"mobile-web/manifest.json": manifestSHA,
+		},
+	}
+	if err := m.writeReceipt(gen+".json", r); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.writeReceipt("active.json", r); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := m.Current()
+	if err != nil {
+		t.Fatalf("Current() failed for Web Shell-only receipt: %v", err)
+	}
+	if got.WebRoot != webDir || got.PtyHost != "" || got.Sidecar != "" {
+		t.Fatalf("unexpected Web Shell-only Set: %+v", got)
+	}
+	preflightSet, err := m.Preflight(t.Context(), "")
+	if err != nil {
+		t.Fatalf("Preflight() failed for Web Shell-only receipt: %v", err)
+	}
+	if preflightSet != got {
+		t.Fatalf("Preflight() = %+v, want %+v", preflightSet, got)
+	}
+
+	// Legacy opt-in still requires Rust helper binaries in the receipt.
+	t.Setenv("GORCA_LEGACY_PTY_BRIDGE", "1")
+	if _, err := m.Current(); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("expected missing Rust helper error when GORCA_LEGACY_PTY_BRIDGE=1, got %v", err)
+	}
+}
+
 func TestLiveOrcaHelpers(t *testing.T) {
 	if os.Getenv("GORCA_TEST_LIVE_HELPERS") != "1" {
 		t.Skip("downloads the public Orca release once")
@@ -175,6 +238,9 @@ func TestLiveOrcaHelpers(t *testing.T) {
 	}
 	if want := os.Getenv("GORCA_TEST_EXPECT_HELPER_TAG"); want != "" && installed.Version != want {
 		t.Fatalf("installed helper release %q, want %q", installed.Version, want)
+	}
+	if pref, err := m.Preflight(ctx, ""); err != nil || pref != installed {
+		t.Fatalf("Preflight after live Ensure failed: %+v (%v)", pref, err)
 	}
 	t.Logf("installed and negotiated the PTY protocol for %s", installed.Version)
 	m.client = &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") })}

@@ -85,6 +85,10 @@ func New() (*Manager, error) {
 	return &Manager{dir: filepath.Join(base, "GOrca", "orca-helpers", protocol, runtime.GOOS+"-"+runtime.GOARCH), client: client}, nil
 }
 
+func needLegacyRustHelpers() bool {
+	return os.Getenv("GORCA_LEGACY_PTY_BRIDGE") == "1" || os.Getenv("GORCA_LEGACY_WATCHER") == "1"
+}
+
 func executableNames() (string, string) {
 	if runtime.GOOS == "windows" {
 		return "orca-terminal-host.exe", "orca-sidecar.exe"
@@ -126,8 +130,12 @@ func (m *Manager) verifyReceipt(r receipt) (Set, error) {
 	if err != nil || !info.IsDir() {
 		return Set{}, errors.New("installed helper directory missing or invalid")
 	}
-	pty, sidecar := executableNames()
-	for _, name := range []string{pty, sidecar, "mobile-web/manifest.json"} {
+	required := []string{"mobile-web/manifest.json"}
+	if r.Files["rust-helpers-manifest.json"] != "" || needLegacyRustHelpers() {
+		pty, sidecar := executableNames()
+		required = append(required, pty, sidecar)
+	}
+	for _, name := range required {
 		if !validDigest(r.Files[name]) {
 			return Set{}, fmt.Errorf("installed helper receipt is missing %s", name)
 		}
@@ -160,7 +168,7 @@ func (m *Manager) verifyReceipt(r receipt) (Set, error) {
 			return Set{}, fmt.Errorf("installed helper checksum mismatch: %s", rel)
 		}
 	}
-	return paths(root, r.Version), nil
+	return paths(root, r.Version, r.Files), nil
 }
 
 // Preflight verifies the inventory and that the generation can launch its PTY bridge.
@@ -237,9 +245,16 @@ func (m *Manager) writeReceipt(file string, r receipt) error {
 	return orcad.WritePrivateFileAtomic(filepath.Join(m.dir, file), raw)
 }
 
-func paths(dir, version string) Set {
+func paths(dir, version string, files map[string]string) Set {
+	set := Set{Version: version, WebRoot: filepath.Join(dir, "mobile-web")}
 	pty, sidecar := executableNames()
-	return Set{Version: version, PtyHost: filepath.Join(dir, pty), Sidecar: filepath.Join(dir, sidecar), WebRoot: filepath.Join(dir, "mobile-web")}
+	if validDigest(files[pty]) {
+		set.PtyHost = filepath.Join(dir, pty)
+	}
+	if validDigest(files[sidecar]) {
+		set.Sidecar = filepath.Join(dir, sidecar)
+	}
+	return set
 }
 
 func (m *Manager) Check(ctx context.Context) (string, error) {
@@ -299,7 +314,7 @@ func (m *Manager) Install(ctx context.Context, force bool) (Set, error) {
 			return Set{}, fmt.Errorf("install %s: %w", a.Name, err)
 		}
 	}
-	set := paths(staging, r.Tag)
+	set := paths(staging, r.Tag, files)
 	if err := validateHelperSet(ctx, set, files); err != nil {
 		return Set{}, err
 	}
@@ -325,8 +340,7 @@ func (m *Manager) Install(ctx context.Context, force bool) (Set, error) {
 func (m *Manager) latest(ctx context.Context) (release, []asset, error) {
 	var r release
 	native := ""
-	needLegacyRust := os.Getenv("GORCA_LEGACY_PTY_BRIDGE") == "1" || os.Getenv("GORCA_LEGACY_WATCHER") == "1"
-	if needLegacyRust {
+	if needLegacyRustHelpers() {
 		switch runtime.GOOS + "/" + runtime.GOARCH {
 		case "windows/amd64":
 			native = "orcad-rust-helpers-windows-amd64.zip"
