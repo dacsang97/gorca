@@ -22,6 +22,8 @@ type detectedTerminalAgent struct {
 	Model            string
 	ToolName         string
 	StateStartedAtMS int64
+	// TurnEndedAtMS is when hooks last reported a finished turn; 0 when none was reported.
+	TurnEndedAtMS int64
 	// WorkingMode is "monitoring" when a working agent only waits on background tasks.
 	WorkingMode string
 	// LastAssistantMessage is the reply that ended the agent's last turn, when hooks reported it.

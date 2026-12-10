@@ -208,6 +208,7 @@ func TestAutomationExecDefaultSurfaceTerminalAndAgyPostSpawnHooks(t *testing.T) 
 				b.State = "done"
 				b.LastAssistantMessage = reply
 				b.StateStartedAtMS = time.Now().UnixMilli()
+				b.LastTurnEndedAtMS = b.StateStartedAtMS
 			}
 			s.agentHooks.mu.Unlock()
 		}()
@@ -486,6 +487,7 @@ func TestAutomationExecSpoofedOSC9999ReuseRejectedVsAuthenticatedHookReuse(t *te
 					b.State = "done"
 					b.LastAssistantMessage = "Fresh tab spawned safely."
 					b.StateStartedAtMS = time.Now().UnixMilli()
+					b.LastTurnEndedAtMS = b.StateStartedAtMS
 					s.agentHooks.mu.Unlock()
 					return
 				}
@@ -710,5 +712,122 @@ func TestBuildShellSafePTYResumePlanAllProviders(t *testing.T) {
 	piWithPath, err := BuildShellSafePTYResumePlan("pi", "/opt/bin/pi", "/bin/zsh", Automation{}, repoDir, rootDir, "/sessions/run.jsonl")
 	if err != nil || !strings.Contains(piWithPath.Command, "'--session' '/sessions/run.jsonl'") {
 		t.Fatalf("unexpected pi resume plan: err=%v cmd=%q", err, piWithPath.Command)
+	}
+}
+
+// A session_start hook reports "done" before the agent has run its prompt. The run must wait
+// for the real turn to end and keep that turn's reply, not the start-up banner.
+func TestAutomationExecPTYSessionStartDoneDoesNotFinishRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix domain socket")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	s, repoDir := setupAutomationTestServer(t, "document")
+	fakeAgentBinary(t, "omp")
+
+	ptyHarness := newFakeLivePTYHarness()
+	termDir := filepath.Join(s.root, "terminals")
+	_ = orcad.EnsurePrivateDir(termDir)
+	ptyClient, _ := newTerminalProtocolFixture(t, ctx, ptyHarness)
+	s.terminal = &terminals{
+		server:               s,
+		host:                 ptyClient,
+		listSessionsOverride: ptyHarness.list,
+		dir:                  termDir,
+		inputSessions:        s.inputSessions,
+	}
+	s.agentHooks = newAgentHookManager(s, s.root)
+	s.agentHooks.listLiveSessions = ptyHarness.list
+	s.agentHooks.mu.Lock()
+	s.agentHooks.enabled = true
+	s.agentHooks.receiverHealthy = true
+	s.agentHooks.mu.Unlock()
+
+	wtsOut, rpcErr := s.catalog.worktreeList(ctx, nil)
+	if rpcErr != nil {
+		t.Fatalf("worktreeList: %v", rpcErr)
+	}
+	wt := wtsOut.(worktreeList).Worktrees[0]
+	if wt.Path == "" {
+		wt.Path = repoDir
+	}
+	profID := s.catalog.currentStore().ActiveProfileID()
+
+	const reply = "Router health check finished: 0 failing routes."
+	go func() {
+		deadline := time.Now().Add(5 * time.Second)
+		var handle string
+		for handle == "" && time.Now().Before(deadline) {
+			list, _ := ptyHarness.list(ctx)
+			for _, sess := range list {
+				s.agentHooks.mu.Lock()
+				b := s.agentHooks.byHandle[sess.SessionID]
+				if b != nil && (!b.Active || b.State == "") {
+					startMS, _ := orcad.ProcessStartTimeMS(os.Getpid())
+					// What KindSessionStart leaves behind: "done" with no finished turn.
+					b.Active = true
+					b.AgentType = "omp"
+					b.AgentPID = os.Getpid()
+					b.AgentPIDStartMS = startMS
+					b.State = "done"
+					b.StateStartedAtMS = time.Now().UnixMilli()
+					handle = sess.SessionID
+					s.agentHooks.mu.Unlock()
+					break
+				}
+				s.agentHooks.mu.Unlock()
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if handle == "" {
+			return
+		}
+		time.Sleep(600 * time.Millisecond)
+		s.agentHooks.mu.Lock()
+		if b := s.agentHooks.byHandle[handle]; b != nil {
+			b.State = "working"
+			b.StateStartedAtMS = time.Now().UnixMilli()
+		}
+		s.agentHooks.mu.Unlock()
+		time.Sleep(400 * time.Millisecond)
+		s.agentHooks.mu.Lock()
+		if b := s.agentHooks.byHandle[handle]; b != nil {
+			b.State = "done"
+			b.LastAssistantMessage = reply
+			b.StateStartedAtMS = time.Now().UnixMilli()
+			b.LastTurnEndedAtMS = b.StateStartedAtMS
+		}
+		s.agentHooks.mu.Unlock()
+	}()
+
+	auto := Automation{
+		ID:            "auto_omp_session_start",
+		Name:          "Router check",
+		AgentID:       "omp",
+		Prompt:        "Check router health",
+		WorkspaceMode: "existing",
+		WorkspaceID:   &wt.ID,
+	}
+	run := AutomationRun{
+		ID:           "run_omp_session_start_1",
+		AutomationID: auto.ID,
+		Status:       "dispatching",
+		Trigger:      "scheduled",
+		ScheduledFor: time.Now().UnixMilli(),
+		CreatedAt:    time.Now().UnixMilli(),
+	}
+	_ = s.automations.saveRunMutation(ctx, s.catalog.currentStore(), profID, run)
+
+	settled, err := s.automations.dispatchHybridRun(ctx, profID, auto, run, wt)
+	if err != nil {
+		t.Fatalf("omp PTY run failed: %v", err)
+	}
+	if settled.Status != "completed" {
+		t.Fatalf("unexpected omp run status: %+v", settled)
+	}
+	if settled.OutputSnapshot == nil || settled.OutputSnapshot.Content != reply {
+		t.Fatalf("expected the finished turn's reply as output, got: %+v", settled.OutputSnapshot)
 	}
 }

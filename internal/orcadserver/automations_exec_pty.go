@@ -632,7 +632,9 @@ func (svc *AutomationService) observePTYRunCompletion(
 						svc.emitAutomationWaitingAlert(auto, run, wt.ID, paneKey, normAgent, hooked.ToolName)
 					}
 				case "done":
-					if sawWorkingAfterDispatch || hooked.StateStartedAtMS >= dispatchedAtMS {
+					// session_start also reports "done" before the agent has run the prompt,
+					// so only a turn seen working or a turn_end after dispatch finishes the run.
+					if sawWorkingAfterDispatch || hooked.TurnEndedAtMS >= dispatchedAtMS {
 						capturedAt := time.Now().UnixMilli()
 						if strings.TrimSpace(hooked.LastAssistantMessage) != "" {
 							run.OutputSnapshot = &AutomationRunOutputSnapshot{
