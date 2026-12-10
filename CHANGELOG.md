@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.2](https://github.com/dacsang97/gorca/compare/v0.14.1...v0.14.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **cli:** reject empty automation routing flags on create ([#111](https://github.com/dacsang97/gorca/issues/111)) ([e0e8fe7](https://github.com/dacsang97/gorca/commit/e0e8fe7ae6d6899db90eb1926bdd91574d896349))
+* **git:** use literal paths for source-control file actions ([#114](https://github.com/dacsang97/gorca/issues/114)) ([9fe1fc0](https://github.com/dacsang97/gorca/commit/9fe1fc0c31baf324c48a53e00de57e2b4181cd47))
+* **terminal:** preserve bracketed paste in snapshots ([#112](https://github.com/dacsang97/gorca/issues/112)) ([e256059](https://github.com/dacsang97/gorca/commit/e25605929e3c691a51e94440b79a61ac22450666))
+
 ## [0.14.1](https://github.com/dacsang97/gorca/compare/v0.14.0...v0.14.1) (2026-12-10)
 
 
