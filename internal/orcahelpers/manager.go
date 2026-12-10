@@ -27,13 +27,15 @@ import (
 )
 
 const (
-	feed        = "https://api.github.com/repos/dacsang97/orca/releases"
-	releaseBase = "https://github.com/dacsang97/orca/releases/download/"
-	maxArchive  = 64 << 20
-	maxExtract  = 128 << 20
-	maxEntries  = 4096
-	maxReceipt  = 1 << 20
-	protocol    = "pty-bridge-v1"
+	feed              = "https://api.github.com/repos/dacsang97/gorca-helpers/releases"
+	releaseBase       = "https://github.com/dacsang97/gorca-helpers/releases/download/"
+	legacyFeed        = "https://api.github.com/repos/dacsang97/orca/releases"
+	legacyReleaseBase = "https://github.com/dacsang97/orca/releases/download/"
+	maxArchive        = 64 << 20
+	maxExtract        = 128 << 20
+	maxEntries        = 4096
+	maxReceipt        = 1 << 20
+	protocol          = "pty-bridge-v1"
 )
 
 var releaseTag = regexp.MustCompile(`^(orcad-v[0-9]+\.[0-9]+\.[0-9]+-gorca\.[0-9]+|web-shell-v[0-9]+\.[0-9]+\.[0-9]+.*)$`)
@@ -340,7 +342,9 @@ func (m *Manager) Install(ctx context.Context, force bool) (Set, error) {
 func (m *Manager) latest(ctx context.Context) (release, []asset, error) {
 	var r release
 	native := ""
+	activeFeed, activeBase := feed, releaseBase
 	if needLegacyRustHelpers() {
+		activeFeed, activeBase = legacyFeed, legacyReleaseBase
 		switch runtime.GOOS + "/" + runtime.GOARCH {
 		case "windows/amd64":
 			native = "orcad-rust-helpers-windows-amd64.zip"
@@ -351,7 +355,7 @@ func (m *Manager) latest(ctx context.Context) (release, []asset, error) {
 		}
 	}
 	for page := 1; page <= 4; page++ {
-		resp, err := m.get(ctx, fmt.Sprintf("%s?per_page=25&page=%d", feed, page))
+		resp, err := m.get(ctx, fmt.Sprintf("%s?per_page=25&page=%d", activeFeed, page))
 		if err != nil {
 			return r, nil, err
 		}
@@ -363,7 +367,7 @@ func (m *Manager) latest(ctx context.Context) (release, []asset, error) {
 			return r, nil, errors.New("invalid Orca Web Shell release metadata")
 		}
 		for _, candidate := range releases {
-			if assets := helperAssets(candidate, native); assets != nil {
+			if assets := helperAssets(candidate, native, activeBase); assets != nil {
 				return candidate, assets, nil
 			}
 		}
@@ -374,7 +378,7 @@ func (m *Manager) latest(ctx context.Context) (release, []asset, error) {
 	return r, nil, errors.New("no stable release publishes a verified Orca Web Shell bundle")
 }
 
-func helperAssets(r release, native string) []asset {
+func helperAssets(r release, native, baseURL string) []asset {
 	if r.Draft || r.Prerelease || !releaseTag.MatchString(r.Tag) {
 		return nil
 	}
@@ -394,7 +398,7 @@ func helperAssets(r release, native string) []asset {
 			}
 			found = a
 		}
-		if found.Size <= 0 || found.Size > maxArchive || found.URL != releaseBase+r.Tag+"/"+name || !strings.HasPrefix(found.Digest, "sha256:") || !validDigest(strings.TrimPrefix(found.Digest, "sha256:")) {
+		if found.Size <= 0 || found.Size > maxArchive || found.URL != baseURL+r.Tag+"/"+name || !strings.HasPrefix(found.Digest, "sha256:") || !validDigest(strings.TrimPrefix(found.Digest, "sha256:")) {
 			return nil
 		}
 		assets = append(assets, found)
