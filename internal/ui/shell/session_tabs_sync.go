@@ -723,25 +723,18 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 
 	buildLeaf := func(groupID string, items []orcarpc.SessionTabItem, activeTabID string) *splittree.Node {
 		tabs := make([]splittree.Tab, 0, len(items))
-		var parents map[string]bool
+		seen := make(map[string]bool, len(items))
 		outer := make([]orcarpc.SessionTabItem, 0, len(items))
 		activeIdx := 0
 		for _, it := range items {
 			if it.Type == "terminal" && it.ParentTabID != "" {
-				parent := it.ParentTabID
-				if parents[parent] {
-					continue
-				}
-				if parents == nil {
-					parents = make(map[string]bool)
-				}
-				parents[parent] = true
-				it = tabByID[parent]
+				it = tabByID[it.ParentTabID]
 			}
 			ct, ok := convertedByID[it.ID]
-			if !ok {
+			if !ok || seen[ct.ID] {
 				continue
 			}
+			seen[ct.ID] = true
 			if it.ID == activeTabID || it.ParentTabID != "" && it.ParentTabID == activeTabID || (activeTabID == "" && it.IsActive) {
 				activeIdx = len(tabs)
 			}
@@ -786,7 +779,7 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 			var items []orcarpc.SessionTabItem
 			seen := make(map[string]bool, len(g.TabOrder))
 			for _, tid := range g.TabOrder {
-				if st, exists := tabByID[tid]; exists && !seen[st.ID] {
+				if st, exists := tabByID[tid]; exists {
 					items = append(items, st)
 					seen[st.ID] = true
 				}
@@ -796,7 +789,6 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 				for _, st := range snap.Tabs {
 					if !seen[st.ID] {
 						items = append(items, st)
-						seen[st.ID] = true
 					}
 				}
 			}
@@ -820,7 +812,7 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 	if len(snap.TabGroups) == 1 && len(snap.TabGroups[0].TabOrder) > 0 {
 		seen := make(map[string]bool, len(snap.TabGroups[0].TabOrder))
 		for _, tid := range snap.TabGroups[0].TabOrder {
-			if st, ok := tabByID[tid]; ok && !seen[st.ID] {
+			if st, ok := tabByID[tid]; ok {
 				ordered = append(ordered, st)
 				seen[st.ID] = true
 			}
@@ -828,7 +820,6 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 		for _, st := range snap.Tabs {
 			if !seen[st.ID] {
 				ordered = append(ordered, st)
-				seen[st.ID] = true
 			}
 		}
 	} else {

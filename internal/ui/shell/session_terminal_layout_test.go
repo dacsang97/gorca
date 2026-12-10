@@ -63,11 +63,28 @@ func TestTerminalParentProjectionDoesNotDuplicateActiveLeafTab(t *testing.T) {
 		}},
 	}
 	root, _ := buildSplitTreeFromSessionTabs("wt", snap, nil)
-	if root == nil || len(root.Tabs) != 1 {
+	if root == nil {
+		t.Fatal("missing projected terminal pane")
+	}
+	if len(root.Tabs) != 1 {
 		t.Fatalf("projected parent/child rows into %d tabs, want 1", len(root.Tabs))
 	}
 	if root.Tabs[0].ID != "orca-tab::a" || root.Tabs[0].TerminalHandle != "pty-a" {
 		t.Fatalf("wrong projected tab: %+v", root.Tabs[0])
+	}
+}
+
+func TestTerminalProjectionDeduplicatesUnorderedRows(t *testing.T) {
+	a := orcarpc.SessionTabItem{Type: "terminal", ID: "term-a", Terminal: "pty-a"}
+	b := orcarpc.SessionTabItem{Type: "terminal", ID: "term-b", Terminal: "pty-b"}
+	snap := &orcarpc.SessionTabsSnapshot{ActiveTabID: b.ID, Tabs: []orcarpc.SessionTabItem{a, a, b}}
+
+	root, _ := buildSplitTreeFromSessionTabs("wt", snap, nil)
+	if root == nil || len(root.Tabs) != 2 {
+		t.Fatalf("duplicate terminal row did not collapse: %+v", root)
+	}
+	if root.Tabs[0].ID != "orca-term-a" || root.ActiveTab != 1 || root.Tabs[1].ID != "orca-term-b" {
+		t.Fatalf("deduplication changed tab order or focus: %+v", root)
 	}
 }
 
