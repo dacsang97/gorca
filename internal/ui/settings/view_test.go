@@ -304,29 +304,29 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireText("Manage runtime updates")
-	if tester.HasText("Install helpers") {
+	if tester.HasText("Install Web Shell") {
 		t.Fatal("runtime connection settings must not duplicate update actions")
 	}
 	if err := tester.Click("Manage runtime updates"); err != nil {
 		t.Fatal(err)
 	}
-	requireText("Helpers not installed", "GOrca desktop")
-	clickAction("Install helpers", "install")
+	requireText("Web Shell not installed", "GOrca desktop")
+	clickAction("Install Web Shell", "install")
 
 	st.Helpers.Installed = "v1.2.3"
 	tester.Frame()
-	clickAction("Check for helper updates", "check")
+	clickAction("Check for Web Shell updates", "check")
 	st.Helpers.Available = "v1.2.4"
 	tester.Frame()
-	requireText("Helper update available")
-	clickAction("Download helper update", "install")
+	requireText("Web Shell update available")
+	clickAction("Download Web Shell update", "install")
 
 	st.Helpers.Installed = st.Helpers.Available
 	st.Helpers.RestartRequired = true
 	tester.Frame()
 	// This computer's runtime restarts while another machine's workspace is open.
 	requireText("Restart required")
-	if tester.HasText("Up to date") || tester.HasText("Repair helpers") {
+	if tester.HasText("Up to date") || tester.HasText("Repair Web Shell") {
 		t.Fatal("staged updates must not show conflicting actions")
 	}
 	clickAction("Restart local runtime to apply", "restart")
@@ -360,18 +360,18 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	st.Helpers.RestartRequired, st.Helpers.Error = false, ""
 	tester.Frame()
 	requireText("Up to date")
-	if tester.HasText("Repair helpers") {
+	if tester.HasText("Repair Web Shell") {
 		t.Fatal("repair should not compete with the normal update action")
 	}
-	if err := tester.Click("Show runtime helper details"); err != nil {
+	if err := tester.Click("Show Web Shell details"); err != nil {
 		t.Fatal(err)
 	}
-	clickAction("Repair helpers", "install")
+	clickAction("Repair Web Shell", "install")
 
 	st.Helpers.Managed = false
 	tester.Frame()
 	requireText("Managed externally")
-	if tester.HasText("Repair helpers") || tester.HasText("Check for helper updates") {
+	if tester.HasText("Repair Web Shell") || tester.HasText("Check for Web Shell updates") {
 		t.Fatal("local helper controls must not be offered in unmanaged settings")
 	}
 }
@@ -611,7 +611,7 @@ func TestSettingsSearchOpensRelevantPageWithoutChangingSettings(t *testing.T) {
 	}
 	tester.Type("helper update")
 	tester.Key(0, ui.KeyEnter)
-	if !tester.HasText("Runtime Helpers") || s.ThemeMode != theme.ModeDark {
+	if !tester.HasText("Orca Web Shell") || s.ThemeMode != theme.ModeDark {
 		t.Fatalf("Enter should open Updates without modifying preferences: %v", tester.Texts())
 	}
 	if s.ActiveTab != TabUpdates {
@@ -628,7 +628,7 @@ func TestUpdatesKeepsDesktopAndHelperActionsSeparate(t *testing.T) {
 	if err := tester.Click("Updates"); err != nil {
 		t.Fatal(err)
 	}
-	if !tester.HasText("GOrca desktop") || !tester.HasText("Runtime Helpers") {
+	if !tester.HasText("GOrca desktop") || !tester.HasText("Orca Web Shell") {
 		t.Fatalf("Updates must show both components: %v", tester.Texts())
 	}
 	if err := tester.Click("Check for desktop updates…"); err != nil || checks != 1 {

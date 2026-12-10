@@ -43,7 +43,7 @@ func formatVersionSummary(st HelperStatus, rt state.RuntimeStatus) string {
 		b.WriteString("Orcad Core: not running\n")
 	}
 	if st.Installed != "" {
-		fmt.Fprintf(&b, "Runtime Helpers: %s\n", st.Installed)
+		fmt.Fprintf(&b, "Orca Web Shell: %s\n", st.Installed)
 	}
 	return strings.TrimSpace(b.String())
 }
@@ -52,12 +52,12 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 	st := s.Helpers
 	managed := st.Managed && cb.OnHelperAction != nil
 	title, detail := "Up to date", "Local runtime and desktop components are in sync."
-	label, action := "Check for helper updates", "check"
+	label, action := "Check for Web Shell updates", "check"
 	urgent := false
 
 	switch {
 	case !managed:
-		title, detail, action = "Managed externally", "This configuration does not manage local runtime helpers.", ""
+		title, detail, action = "Managed externally", "This configuration does not manage the local Orca Web Shell.", ""
 	case st.RestartRequired && st.CoreOutdated && !st.HelpersOutdated:
 		title, label, action = "Orcad restart required", "Restart local runtime to apply", "restart"
 		detail = "A newer Orcad build is ready. Active terminal sessions stay open and reconnect."
@@ -73,29 +73,29 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 		}
 		urgent = action != ""
 	case st.Installed == "":
-		title, label, action, urgent = "Helpers not installed", "Install helpers", "install", true
-		detail = "Install terminal host, file watcher, and mobile web client for local workspaces."
+		title, label, action, urgent = "Web Shell not installed", "Install Web Shell", "install", true
+		detail = "Install the Orca Web Shell bundle for mobile and remote web access."
 	case helperUpdateAvailable(st):
-		title, label, action, urgent = "Helper update available", "Download helper update", "install", true
+		title, label, action, urgent = "Web Shell update available", "Download Web Shell update", "install", true
 		detail = "Download " + st.Available + " and apply automatically when Orcad is idle."
 	case st.Available == "":
-		title, detail = "Helper release not checked", "Terminal host, file watcher, and mobile web client."
+		title, detail = "Web Shell release not checked", "Static mobile and browser web client served by local Orcad."
 	}
 
 	if managed && st.Busy {
 		switch st.Operation {
 		case "check":
-			label = "Checking for helper updates…"
+			label = "Checking for Web Shell updates…"
 		case "download":
-			label = "Downloading helper update…"
+			label = "Downloading Web Shell update…"
 		case "repair":
-			label = "Repairing helpers…"
+			label = "Repairing Web Shell…"
 		case "restart", "auto-restart":
 			label = "Restarting local runtime…"
 		case "force-restart":
 			label = "Force restarting local runtime…"
 		default:
-			label = "Installing helpers…"
+			label = "Installing Web Shell…"
 		}
 		urgent = false
 	}
@@ -149,18 +149,18 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 				helperDetail = st.Installed
 				helperBadge, helperTone = "Synced", uikit.ToneSuccess
 			}
-			uikit.SettingRow(c, "Runtime Helpers", helperDetail, nil, p, func() {
+			uikit.SettingRow(c, "Orca Web Shell", helperDetail, nil, p, func() {
 				uikit.StatusBadge(c, helperBadge, helperTone, p)
 			})
 		}
 	})
 
-	// 2. Primary Runtime Helpers / Core Update Action card.
+	// 2. Primary Orca Web Shell / Core Update Action card.
 	variant := uikit.BtnDefault
 	if urgent {
 		variant = uikit.BtnPrimary
 	}
-	uikit.SectionGroup(c, "Runtime Helpers", "", p, func() {
+	uikit.SectionGroup(c, "Orca Web Shell", "", p, func() {
 		ui.Column(c).FillWidth().Padding(theme.Space3).Gap(theme.Space2).Children(func() {
 			ui.Text(c, title).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap()
 			ui.Text(c, detail).TextColor(p.TextSecondary).Wrap()
@@ -170,7 +170,7 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 					Description: "Wait for the turn to finish and retry, or force restart below. Terminal sessions stay open and reconnect.",
 				})
 			} else if st.Error != "" {
-				uikit.Alert(c, "Runtime helper action failed", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: st.Error})
+				uikit.Alert(c, "Orca Web Shell action failed", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: st.Error})
 			}
 			if st.Busy || action != "" {
 				button := uikit.Button(c.Key("helper-next"), label, p, uikit.ButtonProps{Variant: variant, Block: true, Disabled: st.Busy, Loading: st.Busy})
@@ -209,9 +209,9 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 	if managed && st.Installed != "" {
 		uikit.SectionGroup(c, "", "", p, func() {
 			ui.Column(c).FillWidth().Padding(theme.Space3).Gap(theme.Space2).Children(func() {
-				detailsLabel := "Show runtime helper details"
+				detailsLabel := "Show Web Shell details"
 				if s.helperDetails {
-					detailsLabel = "Hide runtime helper details"
+					detailsLabel = "Hide Web Shell details"
 				}
 				button := uikit.Button(c.Key("helper-details"), detailsLabel, p, uikit.ButtonProps{Block: true})
 				if s.focusHelperAction && (st.Busy || action == "") {
@@ -236,8 +236,8 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 					}
 				}
 				if !st.RestartRequired && !helperUpdateAvailable(st) {
-					ui.Text(c, "Repair downloads the latest available helper release again.").TextColor(p.TextSecondary).Wrap()
-					if uikit.Button(c, "Repair helpers", p, uikit.ButtonProps{Block: true, Disabled: st.Busy}).Clicked() && !st.Busy {
+					ui.Text(c, "Repair downloads the latest available Orca Web Shell release again.").TextColor(p.TextSecondary).Wrap()
+					if uikit.Button(c, "Repair Web Shell", p, uikit.ButtonProps{Block: true, Disabled: st.Busy}).Clicked() && !st.Busy {
 						cb.OnHelperAction("install")
 					}
 				}

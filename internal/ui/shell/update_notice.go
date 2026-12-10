@@ -83,7 +83,7 @@ func (a *App) helperUpdateNotice(st settings.HelperStatus) (updateNotice, bool) 
 	}
 	switch {
 	case st.Busy && a.updates.helperRunning:
-		text := "Downloading runtime helpers…"
+		text := "Downloading Orca Web Shell…"
 		if st.Operation == "restart" {
 			text = "Restarting local runtime…"
 		}
@@ -91,7 +91,7 @@ func (a *App) helperUpdateNotice(st settings.HelperStatus) (updateNotice, bool) 
 	case st.Busy:
 		return updateNotice{}, false
 	case st.Error != "" && a.updates.helperRunning:
-		return updateNotice{ID: "helpers-error:" + st.Error, Text: "Runtime helper update failed", Action: "Details", Hint: st.Error, run: func() {
+		return updateNotice{ID: "helpers-error:" + st.Error, Text: "Orca Web Shell update failed", Action: "Details", Hint: st.Error, run: func() {
 			a.updates.helperRunning = false
 			a.openUpdatesSettings()
 		}}, true
@@ -108,17 +108,17 @@ func (a *App) helperUpdateNotice(st settings.HelperStatus) (updateNotice, bool) 
 		}
 		return updateNotice{
 			ID:     "helpers-restart:" + st.Installed,
-			Text:   "Runtime helpers " + st.Installed + " are ready",
+			Text:   "Orca Web Shell " + st.Installed + " is ready",
 			Action: "Restart",
-			Hint:   "Restart the local runtime to apply the helpers. Verified terminal sessions reconnect afterwards.",
+			Hint:   "Restart the local runtime to apply the Orca Web Shell update. Verified terminal sessions reconnect afterwards.",
 			run:    start("restart"),
 		}, true
 	case st.UpdateAvailable():
 		return updateNotice{
 			ID:     "helpers:" + st.Available,
-			Text:   "Runtime helpers " + st.Available + " are available",
+			Text:   "Orca Web Shell " + st.Available + " is available",
 			Action: "Update",
-			Hint:   "Download runtime helpers " + st.Available + " for this computer.",
+			Hint:   "Download and apply Orca Web Shell " + st.Available + ".",
 			run:    start("install"),
 		}, true
 	}

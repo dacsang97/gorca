@@ -25,7 +25,7 @@ var pages = [...]page{
 	TabRuntime:      {"Runtime", "Check the Orca connection and configure networking.", "server process diagnostics profile path tailscale tailnet network lan loopback bind listening hostname permissions accessibility screen recording tcc macos privacy", icons.Server},
 	TabProfiles:     {"Profiles", "Switch GOrca profiles or preview an import from Orca.", "account workspace credentials migration re-import", icons.Layers},
 	TabDeveloper:    {"Developer", "Debugging tools for GOrca and the coding agents that fix it.", "developer mode debug debugging gorca-debug skill orca debug logs log agent claude codex remote paired", icons.Hammer},
-	TabUpdates:      {"Updates", "Manage the GOrca desktop app and local runtime helpers.", "check for updates upgrade release version app software runtime helpers install download repair restart", icons.Refresh},
+	TabUpdates:      {"Updates", "Manage the GOrca desktop app, Orcad core, and Orca Web Shell.", "check for updates upgrade release version app software orca web shell runtime helpers install download repair restart", icons.Refresh},
 	TabExperimental: {"Experimental", "Opt in to features that are still being tested.", "osc 7577 program resume terminal recovery restart pi", icons.Sparkles},
 }
 

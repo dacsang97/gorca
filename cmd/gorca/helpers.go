@@ -20,7 +20,12 @@ import (
 
 var errRuntimeUpdateBusy = errors.New("Orcad has an active agent turn in progress")
 
-func helperGeneration(set orcahelpers.Set) string { return filepath.Base(filepath.Dir(set.PtyHost)) }
+func helperGeneration(set orcahelpers.Set) string {
+	if set.WebRoot != "" {
+		return filepath.Base(filepath.Dir(set.WebRoot))
+	}
+	return filepath.Base(filepath.Dir(set.PtyHost))
+}
 
 type desktopHelpers struct {
 	manager *orcahelpers.Manager
