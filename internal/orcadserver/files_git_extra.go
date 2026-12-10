@@ -1330,6 +1330,11 @@ func runGitCommand(ctx context.Context, cwd string, timeout time.Duration, args 
 	fullArgs := append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false", "-C", cwd}, args...)
 	cmd := exec.CommandContext(gCtx, "git", fullArgs...)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	if len(args) > 0 && args[0] == "--literal-pathspecs" {
+		// Git reads these before applying its global command-line option.
+		cmd.Env = append(cmd.Env, "GIT_LITERAL_PATHSPECS=0", "GIT_GLOB_PATHSPECS=0",
+			"GIT_NOGLOB_PATHSPECS=0", "GIT_ICASE_PATHSPECS=0")
+	}
 	orcad.HideConsoleWindow(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -1781,7 +1786,7 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 		if len(clean) == 0 {
 			return nil, rpcError("invalid_argument", "filePath is required"), true
 		}
-		args := append([]string{"add", "--"}, clean...)
+		args := append([]string{"--literal-pathspecs", "add", "--"}, clean...)
 		if _, stderr, err := runGitCommand(ctx, w.Path, 10*time.Second, args...); err != nil {
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
 		}
@@ -1835,9 +1840,9 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 		}
 		var args []string
 		if hasHead {
-			args = append([]string{"reset", "HEAD", "--"}, clean...)
+			args = append([]string{"--literal-pathspecs", "reset", "HEAD", "--"}, clean...)
 		} else {
-			args = append([]string{"rm", "--cached", "--"}, clean...)
+			args = append([]string{"--literal-pathspecs", "rm", "--cached", "--"}, clean...)
 		}
 		if _, stderr, err := runGitCommand(ctx, w.Path, 10*time.Second, args...); err != nil {
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
@@ -1878,8 +1883,8 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 				return nil, rpcError("invalid_argument", "invalid_relative_path"), true
 			}
 			// Check whether tracked in index/HEAD; if tracked restore via git checkout, else remove untracked file.
-			if _, _, lsErr := runGitCommand(ctx, w.Path, 5*time.Second, "ls-files", "--error-unmatch", "--", rel); lsErr == nil {
-				if _, stderr, coErr := runGitCommand(ctx, w.Path, 10*time.Second, "checkout", "--", rel); coErr != nil {
+			if _, _, lsErr := runGitCommand(ctx, w.Path, 5*time.Second, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel); lsErr == nil {
+				if _, stderr, coErr := runGitCommand(ctx, w.Path, 10*time.Second, "--literal-pathspecs", "checkout", "--", rel); coErr != nil {
 					return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), coErr.Error())), true
 				}
 			} else {
@@ -2240,10 +2245,10 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 		if p.Resolution == "theirs" {
 			flagSide = "--theirs"
 		}
-		if _, stderr, err := runGitCommand(ctx, w.Path, 10*time.Second, "checkout", flagSide, "--", rel); err != nil {
+		if _, stderr, err := runGitCommand(ctx, w.Path, 10*time.Second, "--literal-pathspecs", "checkout", flagSide, "--", rel); err != nil {
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
 		}
-		_, _, _ = runGitCommand(ctx, w.Path, 10*time.Second, "add", "--", rel)
+		_, _, _ = runGitCommand(ctx, w.Path, 10*time.Second, "--literal-pathspecs", "add", "--", rel)
 		return map[string]any{"ok": true}, nil, true
 	}
 	return nil, nil, false
