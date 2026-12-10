@@ -78,10 +78,10 @@ func TestPairedTerminalFocusResizeAndTakeover(t *testing.T) {
 	}
 	p := &pairedViewportPeer{frames: make(chan string, 16)}
 	var term *terminal.Terminal
-	var services ui.Services
+	applied := make(chan struct{}, 1)
 	conn := NewOrcadTermConn(p, 1, func(cols, rows int) {
 		term.Resize(cols, rows)
-		services.Invalidate()
+		applied <- struct{}{}
 	}, nil)
 	conn.remoteViewport = true
 	defer conn.Close()
@@ -102,8 +102,8 @@ func TestPairedTerminalFocusResizeAndTakeover(t *testing.T) {
 	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "driver-changed", Driver: &orcarpc.MultiplexDriverInfo{Kind: "idle"}})
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, Payload: []byte(`{"cols":30,"rows":10}`)})
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd})
+	waitViewportResize(t, applied)
 	tt := ui.NewTester(func(c *ui.Context) {
-		services = c.Services()
 		Render(c, sess, theme.Dark)
 	}, 400, 260)
 	waitFrame := func(prefix string) string {
@@ -156,6 +156,7 @@ func TestPairedTerminalFocusResizeAndTakeover(t *testing.T) {
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{
 		Opcode: orcarpc.OpResized, Payload: fmt.Appendf(nil, `{"cols":%d,"rows":%d}`, cols, rows),
 	})
+	waitViewportResize(t, applied)
 	if c, r := term.Size(); c != cols || r != rows {
 		t.Fatalf("confirmed resize did not reach the emulator: %dx%d, want %dx%d", c, r, cols, rows)
 	}
@@ -167,7 +168,11 @@ func TestPairedTerminalRefitsUnfocusedSplitDown(t *testing.T) {
 	}
 	peer := &pairedViewportPeer{frames: make(chan string, 4)}
 	var term *terminal.Terminal
-	conn := NewOrcadTermConn(peer, 1, func(cols, rows int) { term.Resize(cols, rows) }, nil)
+	applied := make(chan struct{}, 1)
+	conn := NewOrcadTermConn(peer, 1, func(cols, rows int) {
+		term.Resize(cols, rows)
+		applied <- struct{}{}
+	}, nil)
 	conn.remoteViewport = true
 	defer conn.Close()
 	var err error
@@ -178,6 +183,7 @@ func TestPairedTerminalRefitsUnfocusedSplitDown(t *testing.T) {
 	defer term.Close()
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, Payload: []byte(`{"cols":40,"rows":15}`)})
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd})
+	waitViewportResize(t, applied)
 	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "fit-override-changed", Mode: "desktop-fit"})
 	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "driver-changed", Driver: &orcarpc.MultiplexDriverInfo{Kind: "idle"}})
 
@@ -203,6 +209,7 @@ func TestPairedTerminalRefitsUnfocusedSplitDown(t *testing.T) {
 			conn.HandleFrame(orcarpc.TerminalStreamFrame{
 				Opcode: orcarpc.OpResized, Payload: fmt.Appendf(nil, `{"cols":%d,"rows":%d}`, cols, rows),
 			})
+			waitViewportResize(t, applied)
 			return term.Size()
 		case <-time.After(time.Second):
 			t.Fatal("visible unfocused terminal did not resize")
@@ -231,5 +238,14 @@ func TestPairedTerminalRefitsUnfocusedSplitDown(t *testing.T) {
 	tt.SetWindowActive(true)
 	if cols, rows := applyHostResize(); cols != fullCols || rows != fullRows {
 		t.Fatalf("restored grid = %dx%d, want %dx%d without resizing the window", cols, rows, fullCols, fullRows)
+	}
+}
+
+func waitViewportResize(t *testing.T, applied <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-applied:
+	case <-time.After(time.Second):
+		t.Fatal("confirmed viewport size did not reach the emulator")
 	}
 }

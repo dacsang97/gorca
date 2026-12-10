@@ -24,6 +24,7 @@ type fakeMuxSender struct {
 	claims       [][2]int
 	unsubscribed bool
 	failWrites   bool
+	failResizes  bool
 }
 
 func (f *fakeMuxSender) SendInput(_ uint32, seq uint64, _ []byte) error {
@@ -39,6 +40,9 @@ func (f *fakeMuxSender) SendInput(_ uint32, seq uint64, _ []byte) error {
 func (f *fakeMuxSender) SendResize(_ uint32, cols, rows int) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failResizes {
+		return io.ErrClosedPipe
+	}
 	f.resizes = append(f.resizes, [2]int{cols, rows})
 	return nil
 }
@@ -263,6 +267,53 @@ func TestOrcadTermConnResizeWaitsForServerConfirmation(t *testing.T) {
 	}
 }
 
+func TestOrcadTermConnResizeWaitsForInProgressRead(t *testing.T) {
+	for _, boundary := range []orcarpc.TerminalStreamOpcode{orcarpc.OpResized, orcarpc.OpSnapshotStart} {
+		t.Run(fmt.Sprint(boundary), func(t *testing.T) {
+			var grid [2]int
+			conn := NewOrcadTermConn(nil, 1, func(cols, rows int) { grid = [2]int{cols, rows} }, nil)
+			defer conn.Close()
+			conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, Payload: []byte(`{"cols":80,"rows":24}`)})
+			conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpOutput, Payload: []byte("old-grid")})
+			var buf [256]byte
+			n, err := conn.Read(buf[:])
+			if err != nil || string(buf[:n]) != "old-grid" {
+				t.Fatalf("pre-resize read: %q, %v", buf[:n], err)
+			}
+
+			// MyGo writes the returned chunk to the emulator before its next Read.
+			conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: boundary, Payload: []byte(`{"cols":100,"rows":30}`)})
+			if grid != [2]int{80, 24} {
+				t.Fatalf("grid changed before parsing the pre-resize read: %v", grid)
+			}
+			conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpOutput, Payload: []byte("new-grid")})
+			n, err = conn.Read(buf[:])
+			if err != nil || !bytes.HasSuffix(buf[:n], []byte("new-grid")) || grid != [2]int{100, 30} {
+				t.Fatalf("post-resize read: output=%q grid=%v err=%v", buf[:n], grid, err)
+			}
+		})
+	}
+}
+
+func TestOrcadTermConnResizeRetriesFailedSend(t *testing.T) {
+	sender := &fakeMuxSender{failResizes: true}
+	conn := NewOrcadTermConn(sender, 1, nil, nil)
+	defer conn.Close()
+
+	_ = conn.Resize(100, 30)
+	sender.failResizes = false
+	conn.mu.Lock()
+	conn.lastResizeSentAt = time.Now().Add(-time.Second)
+	conn.mu.Unlock()
+	_ = conn.Resize(100, 30)
+
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	if len(sender.resizes) != 1 || sender.resizes[0] != [2]int{100, 30} {
+		t.Fatalf("same measurement after failed send did not reach server: %v", sender.resizes)
+	}
+}
+
 func TestOrcadTermConnResizeBackWhileFirstResizeIsInFlight(t *testing.T) {
 	sender := &fakeMuxSender{}
 	conn := NewOrcadTermConn(sender, 1, nil, nil)
@@ -304,12 +355,21 @@ func TestOrcadTermConnResizeRetriesAfterResubscribe(t *testing.T) {
 	conn.mu.Unlock()
 
 	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: orcarpc.MultiplexResubscribing})
+	if err := conn.Resize(110, 32); err != nil {
+		t.Fatal(err)
+	}
+	sender.mu.Lock()
+	resizesBeforeSnapshot := len(sender.resizes)
+	sender.mu.Unlock()
+	if resizesBeforeSnapshot != 1 {
+		t.Fatalf("sent resize before the replacement snapshot: %d sends", resizesBeforeSnapshot)
+	}
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, StreamID: 1, Payload: snapshot})
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
 
 	sender.mu.Lock()
 	defer sender.mu.Unlock()
-	if len(sender.resizes) != 2 || sender.resizes[1] != [2]int{100, 30} {
+	if len(sender.resizes) != 2 || sender.resizes[1] != [2]int{110, 32} {
 		t.Fatalf("resize was not retried after resubscribe: %v", sender.resizes)
 	}
 }
@@ -399,6 +459,11 @@ func TestOrcadTermConnMobileFitOverlayAndRestore(t *testing.T) {
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{
 		Opcode: orcarpc.OpResized, StreamID: 7, Payload: []byte(`{"cols":160,"rows":48}`),
 	})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpOutput, StreamID: 7, Payload: []byte("restored")})
+	var output [32]byte
+	if n, err := conn.Read(output[:]); err != nil || string(output[:n]) != "restored" {
+		t.Fatalf("read after restoring desktop viewport: %q, %v", output[:n], err)
+	}
 	if conn.MobileState().MobileFit {
 		t.Fatal("host did not clear phone fit")
 	}

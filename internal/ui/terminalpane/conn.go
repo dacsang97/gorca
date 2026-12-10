@@ -52,8 +52,8 @@ type pendingResize struct {
 //     (because plugins/terminal permanently ends the *Terminal on any I/O error).
 //     io.EOF is returned ONLY on Close() (pane closed or PTY exited).
 //   - Handles BOTH OpOutput (1) and JSON-wrapped OpOutputSpan (15) with Ack tracking.
-//   - On OpSnapshotStart (2): synchronously resets (on resync) and calls onResize(cols, rows)
-//     BEFORE delivering any OpSnapshotChunk bytes so initial/resync frames never render at 80x24.
+//   - The reader applies snapshot and live resize boundaries before handing the
+//     next chunk to the emulator, after it has parsed the previous Read.
 //   - Bounded 4 MiB output buffer with negotiated SetOutputPaused (opcode 16) backpressure.
 type OrcadTermConn struct {
 	sender         MultiplexSender
@@ -75,8 +75,6 @@ type OrcadTermConn struct {
 	pendingClockSignal   bool
 	lastResizeSentAt     time.Time
 	resizeTimer          *time.Timer
-	pendingDragCols      int
-	pendingDragRows      int
 	seenFirstSnap        bool
 	onResize             func(cols, rows int)
 	onTitle              func(title string)
@@ -85,13 +83,12 @@ type OrcadTermConn struct {
 	pendingInputs        []pendingInput
 	lastCols             int
 	lastRows             int
-	appliedCols          int
-	appliedRows          int
 	pendingResizes       []pendingResize
 	desktopCols          int
 	desktopRows          int
 	requestedCols        int
 	requestedRows        int
+	resubscribing        bool
 	desktopActive        bool
 	desktopWindowActive  bool
 	desktopFitMode       string
@@ -172,6 +169,12 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 	case orcarpc.MultiplexResubscribing:
 		c.viewportReady, c.seenViewportFit, c.seenViewportDriver = false, false, false
 		c.requestedCols, c.requestedRows = 0, 0
+		c.resubscribing = true
+		c.lastResizeSentAt = time.Time{}
+		if c.resizeTimer != nil {
+			c.resizeTimer.Stop()
+			c.resizeTimer = nil
+		}
 	case "fit-override-changed":
 		c.seenViewportFit = true
 		if c.remoteViewport && ev.Mode != c.desktopFitMode {
@@ -251,19 +254,13 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 				if c.requestedCols == sp.Cols && c.requestedRows == sp.Rows {
 					c.requestedCols, c.requestedRows = 0, 0
 				}
-				c.appliedCols = sp.Cols
-				c.appliedRows = sp.Rows
+				c.queueResizeLocked(sp.Cols, sp.Rows)
 			}
-			onResize := c.onResize
 			onTitle := c.onTitle
 			c.mu.Unlock()
 
 			if resumeServer && sid != 0 {
 				_ = sender.SendSetOutputPaused(sid, false)
-			}
-			// Resize synchronously BEFORE any SnapshotChunk bytes enter Read().
-			if onResize != nil && sp.Cols > 0 && sp.Rows > 0 {
-				onResize(sp.Cols, sp.Rows)
 			}
 			if onTitle != nil && sp.LastTitle != "" {
 				onTitle(sp.LastTitle)
@@ -294,17 +291,11 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		if c.remoteViewport {
 			return
 		}
-		// If the desktop view already measured a different viewport while the initial snapshot was streaming,
-		// apply that desktop resize cleanly now that the initial snapshot has finished replaying.
+		// Reconcile the latest measurement against the replacement snapshot.
 		c.mu.Lock()
-		needPostSnapResize := !c.mobileFit && c.mobileDriverID == "" &&
-			c.desktopCols > 0 && c.desktopRows > 0 &&
-			(c.desktopCols != c.lastCols || c.desktopRows != c.lastRows)
-		dCols, dRows := c.desktopCols, c.desktopRows
+		c.resubscribing = false
 		c.mu.Unlock()
-		if needPostSnapResize {
-			_ = c.Resize(dCols, dRows)
-		}
+		c.resizeLocalViewport(0, 0)
 
 	case orcarpc.OpOutput:
 		if len(frame.Payload) > 0 {
@@ -330,6 +321,9 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		var r orcarpc.ResizedPayload
 		if json.Unmarshal(frame.Payload, &r) == nil && r.Cols > 0 && r.Rows > 0 {
 			c.mu.Lock()
+			if c.lastCols != r.Cols || c.lastRows != r.Rows {
+				c.queueResizeLocked(r.Cols, r.Rows)
+			}
 			c.lastCols, c.lastRows = r.Cols, r.Rows
 			if c.requestedCols == r.Cols && c.requestedRows == r.Rows {
 				c.requestedCols, c.requestedRows = 0, 0
@@ -337,28 +331,9 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			if c.mobileFit || c.mobileDriverID != "" {
 				c.mobileCols, c.mobileRows = r.Cols, r.Rows
 			}
-			alreadyApplied := len(c.pendingResizes) == 0 && c.appliedCols == r.Cols && c.appliedRows == r.Rows
-			var immediateResize func(int, int)
-			if !alreadyApplied && c.onResize != nil {
-				unreadLen := len(c.buf) - c.rpos
-				if unreadLen == 0 {
-					c.appliedCols, c.appliedRows = r.Cols, r.Rows
-					immediateResize = c.onResize
-				} else {
-					c.pendingResizes = append(c.pendingResizes, pendingResize{
-						offset: unreadLen,
-						cols:   r.Cols,
-						rows:   r.Rows,
-					})
-					c.cond.Signal()
-				}
-			}
 			notify := c.onMobileState
 			isMob := c.mobileFit || c.mobileDriverID != ""
 			c.mu.Unlock()
-			if immediateResize != nil {
-				immediateResize(r.Cols, r.Rows)
-			}
 			if isMob && notify != nil {
 				notify()
 			}
@@ -392,6 +367,14 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			msg := "\r\n\x1b[33m[orcad stream notice] " + string(frame.Payload) + "\x1b[0m\r\n"
 			c.appendOutput([]byte(msg))
 		}
+	}
+}
+
+// c.mu must be held. Even an empty buffer can have a chunk still in the parser.
+func (c *OrcadTermConn) queueResizeLocked(cols, rows int) {
+	if c.onResize != nil {
+		c.pendingResizes = append(c.pendingResizes, pendingResize{offset: len(c.buf) - c.rpos, cols: cols, rows: rows})
+		c.cond.Signal()
 	}
 }
 
@@ -594,19 +577,16 @@ func (c *OrcadTermConn) Read(p []byte) (int, error) {
 		for len(c.buf)-c.rpos == 0 && len(c.pendingResizes) == 0 && !c.closed {
 			c.cond.Wait()
 		}
-		// Fire any stream-ordered resizes positioned at byte offset 0 BEFORE delivering subsequent output bytes.
-		var due []pendingResize
-		for len(c.pendingResizes) > 0 && c.pendingResizes[0].offset <= 0 {
-			r := c.pendingResizes[0]
-			c.pendingResizes = c.pendingResizes[1:]
-			c.appliedCols, c.appliedRows = r.cols, r.rows
-			due = append(due, r)
-		}
-		onResize := c.onResize
-		if len(due) > 0 && onResize != nil {
+		if len(c.pendingResizes) > 0 && c.pendingResizes[0].offset == 0 {
+			// With no output between boundaries, only the latest grid is needed.
+			i := 1
+			for i < len(c.pendingResizes) && c.pendingResizes[i].offset == 0 {
+				i++
+			}
+			r := c.pendingResizes[i-1]
+			c.pendingResizes = c.pendingResizes[i:]
 			c.mu.Unlock()
-			last := due[len(due)-1]
-			onResize(last.cols, last.rows)
+			c.onResize(r.cols, r.rows)
 			continue
 		}
 		unreadLen := len(c.buf) - c.rpos
@@ -634,13 +614,6 @@ func (c *OrcadTermConn) Read(p []byte) (int, error) {
 		for i := range c.pendingResizes {
 			c.pendingResizes[i].offset = max(0, c.pendingResizes[i].offset-n)
 		}
-		var readyAfter []pendingResize
-		for len(c.pendingResizes) > 0 && c.pendingResizes[0].offset <= 0 {
-			r := c.pendingResizes[0]
-			c.pendingResizes = c.pendingResizes[1:]
-			c.appliedCols, c.appliedRows = r.cols, r.rows
-			readyAfter = append(readyAfter, r)
-		}
 		var shouldResume bool
 		remaining := len(c.buf) - c.rpos
 		if c.paused && remaining <= pauseLowWatermark {
@@ -659,15 +632,6 @@ func (c *OrcadTermConn) Read(p []byte) (int, error) {
 		}
 		if shouldResume && c.sender != nil {
 			_ = c.sender.SendSetOutputPaused(c.streamID.Load(), false)
-		}
-		if len(readyAfter) > 0 && onResize != nil {
-			// Apply resize boundary right after returning this pre-resize slice?
-			// Wait: caller processes returned p[:n] AFTER Read returns, so push readyAfter back at offset 0
-			// to fire at the start of the NEXT Read() call after caller has fed p[:n] into libghostty-vt!
-			c.mu.Lock()
-			c.pendingResizes = append(readyAfter, c.pendingResizes...)
-			c.cond.Signal()
-			c.mu.Unlock()
 		}
 		return n, nil
 	}
@@ -729,59 +693,63 @@ func (c *OrcadTermConn) Resize(cols, rows int) error {
 	if c.remoteViewport {
 		return c.updatePairedViewport(cols, rows)
 	}
+	c.resizeLocalViewport(cols, rows)
+	return nil
+}
+
+func (c *OrcadTermConn) resizeLocalViewport(cols, rows int) {
+	c.viewportMu.Lock()
+	defer c.viewportMu.Unlock()
 	c.mu.Lock()
-	if c.closed {
-		c.mu.Unlock()
-		return nil
+	if cols > 0 && rows > 0 {
+		c.desktopCols, c.desktopRows = cols, rows
+	} else {
+		cols, rows = c.desktopCols, c.desktopRows
 	}
-	c.desktopCols, c.desktopRows = cols, rows
-	if c.mobileFit || c.mobileDriverID != "" {
+	if c.closed || c.resubscribing || c.mobileFit || c.mobileDriverID != "" ||
+		c.resizeTimer != nil || cols == 0 || rows == 0 || c.sender == nil {
 		c.mu.Unlock()
-		return nil
+		return
 	}
-	// Suppress spurious SIGWINCH when only font pixel metrics (cellW/cellH) changed without changing grid cols×rows.
-	// Do not resize the local emulator here: output already written for the old grid can still be in flight.
-	// ResizeByConn applies the grid only when orcad's FIFO OpResized boundary arrives.
-	inFlight := c.requestedCols > 0 && c.requestedRows > 0
-	if (inFlight && c.requestedCols == cols && c.requestedRows == rows) || (!inFlight && c.lastCols == cols && c.lastRows == rows) {
+	// Compare with the last successfully sent size until the server confirms it.
+	// Comparing only with the confirmed size would miss a reversal in flight.
+	prevCols, prevRows := c.requestedCols, c.requestedRows
+	if (prevCols == cols && prevRows == rows) ||
+		(prevCols == 0 && c.lastCols == cols && c.lastRows == rows) {
 		c.mu.Unlock()
-		return nil
+		return
 	}
-	c.requestedCols, c.requestedRows = cols, rows
 	now := time.Now()
-	if c.resizeTimer != nil {
-		c.resizeTimer.Stop()
-		c.resizeTimer = nil
-	}
-	if !c.lastResizeSentAt.IsZero() && now.Sub(c.lastResizeSentAt) < resizeDragThrottle {
-		c.pendingDragCols, c.pendingDragRows = cols, rows
-		c.resizeTimer = time.AfterFunc(resizeDragThrottle, func() {
+	if wait := resizeDragThrottle - now.Sub(c.lastResizeSentAt); wait > 0 {
+		var timer *time.Timer
+		timer = time.AfterFunc(wait, func() {
 			c.mu.Lock()
-			c.resizeTimer = nil
-			if c.closed {
+			if c.resizeTimer != timer {
 				c.mu.Unlock()
 				return
 			}
-			dCols, dRows := c.pendingDragCols, c.pendingDragRows
-			c.lastResizeSentAt = time.Now()
-			sender := c.sender
-			sid := c.streamID.Load()
+			c.resizeTimer = nil
 			c.mu.Unlock()
-			if sender != nil && dCols > 0 && dRows > 0 {
-				_ = sender.SendResize(sid, dCols, dRows)
-			}
+			c.resizeLocalViewport(0, 0)
 		})
+		c.resizeTimer = timer
 		c.mu.Unlock()
-		return nil
+		return
 	}
+	c.requestedCols, c.requestedRows = cols, rows
 	c.lastResizeSentAt = now
 	c.mu.Unlock()
 
-	if c.sender != nil {
-		sid := c.streamID.Load()
-		_ = c.sender.SendResize(sid, cols, rows)
+	if err := c.sender.SendResize(c.streamID.Load(), cols, rows); err != nil {
+		c.mu.Lock()
+		if c.requestedCols == cols && c.requestedRows == rows {
+			if c.lastCols == prevCols && c.lastRows == prevRows {
+				prevCols, prevRows = 0, 0
+			}
+			c.requestedCols, c.requestedRows = prevCols, prevRows
+		}
+		c.mu.Unlock()
 	}
-	return nil
 }
 
 // Close detaches the multiplexed stream and unblocks Read with io.EOF.
