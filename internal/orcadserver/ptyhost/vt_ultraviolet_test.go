@@ -1,6 +1,7 @@
 package ptyhost
 
 import (
+	"bufio"
 	"fmt"
 	"net"
 	"os"
@@ -89,6 +90,70 @@ func TestVTSnapshotPreservesBracketedPaste(t *testing.T) {
 			expectInput(tc.want)
 			tt.Key(0, ui.KeyEnter)
 			expectInput("\r")
+		})
+	}
+}
+
+func TestVTSnapshotPreservesTUITabMouseInput(t *testing.T) {
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	const header = " All  │  api  │  build "
+	// Naspeed/crossterm enables both tracking and encoding modes in this order.
+	const naspeed = "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h"
+	for _, tc := range []struct {
+		name, output string
+		mouse        bool
+	}{
+		{"Naspeed alternate screen", naspeed, true},
+		{"disabled tracking", naspeed + "\x1b[?1000l", false},
+		{"full reset", naspeed + "\x1bc\x1b[?1049h", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newVTState(80, 24, "")
+			v.Feed([]byte(tc.output + header))
+			snap := v.snapshot(0, false)
+
+			conn, peer := net.Pipe()
+			defer peer.Close()
+			term, err := terminal.New(terminal.Options{Conn: conn, Padding: terminal.Padding{X: -1, Y: -1}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer term.Close()
+			term.Resize(snap.Cols, snap.Rows)
+			term.Feed([]byte(snap.ScrollbackANSI + snap.SnapshotANSI + snap.RehydrateSequences))
+			const width, height = 640, 240
+			tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, width, height)
+			tt.Frame()
+			cols, rows := term.Size()
+			input := bufio.NewReader(peer)
+
+			// Click the center of each label on the first row. Enter fences
+			// the input queue even when a click performs local selection only.
+			for _, col := range []int{3, 11, 19} {
+				tt.ClickAt((float32(col)-0.5)*width/float32(cols), 0.5*height/float32(rows))
+				tt.Key(0, ui.KeyEnter)
+				if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				got, err := input.ReadString('\r')
+				if err != nil {
+					t.Fatalf("read input after clicking column %d: %v", col, err)
+				}
+				if !tc.mouse {
+					if got != "\r" {
+						t.Fatalf("click should stay local, PTY received %q", got)
+					}
+					continue
+				}
+				for _, action := range []byte{'M', 'm'} {
+					want := fmt.Sprintf("\x1b[<0;%d;1%c", col, action)
+					if !strings.Contains(got, want) {
+						t.Fatalf("PTY input = %q, missing %q", got, want)
+					}
+				}
+			}
 		})
 	}
 }

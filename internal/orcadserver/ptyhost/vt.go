@@ -279,6 +279,8 @@ type vtState struct {
 	statusQuery     bool
 	altScreen       bool
 	bracketedPaste  bool
+	mouseTracking   int
+	mouseEncoding   int
 	atPrompt        bool
 	promptRow       int
 	kittyStack      []uint
@@ -1133,6 +1135,8 @@ func (v *vtState) feedEscapeByte(b byte) {
 			v.lastGraphicRune = 0
 			v.altScreen = false
 			v.bracketedPaste = false
+			v.mouseTracking = 0
+			v.mouseEncoding = 0
 			v.kittyStack = nil
 			v.primary = newVTGrid(v.cols, v.rows)
 			v.alt = newVTGrid(v.cols, v.rows)
@@ -1355,6 +1359,18 @@ func (v *vtState) handleCSI(params string, final byte) {
 				}
 			case 2004:
 				v.bracketedPaste = enable
+			case 9, 1000, 1002, 1003:
+				// Like the live terminal, the last SET selects a tracking
+				// mode and a RESET of any tracking mode returns to none.
+				v.mouseTracking = 0
+				if enable {
+					v.mouseTracking = mode
+				}
+			case 1005, 1006, 1015, 1016:
+				v.mouseEncoding = 0
+				if enable {
+					v.mouseEncoding = mode
+				}
 			}
 		}
 		return
@@ -1856,6 +1872,12 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 	// Raw replay carries DECSET itself; a rendered snapshot must restore it.
 	if v.bracketedPaste {
 		out.RehydrateSequences += "\x1b[?2004h"
+	}
+	if v.mouseTracking != 0 {
+		out.RehydrateSequences += fmt.Sprintf("\x1b[?%dh", v.mouseTracking)
+	}
+	if v.mouseEncoding != 0 {
+		out.RehydrateSequences += fmt.Sprintf("\x1b[?%dh", v.mouseEncoding)
 	}
 	if modes.KittyKeyboardFlags != nil && *modes.KittyKeyboardFlags > 0 {
 		out.RehydrateSequences += fmt.Sprintf("\x1b[>%du", *modes.KittyKeyboardFlags)
