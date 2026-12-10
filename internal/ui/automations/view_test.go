@@ -157,14 +157,15 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 		t.Fatalf("expected truncated preview snapshot to auto-fetch full runId 'run-local-1', got %q", fetchedFullRunID)
 	}
 
-	// Simulate full untruncated single run arriving, then a subsequent list preview refresh -> full content must be preserved!
+	// Simulate full untruncated single run arriving AFTER its PTY exited / was pruned (`TerminalPtyID == nil`)
+	// -> full content must be preserved AND "Resume Run" must STILL be available!
+	dispatchedAt := int64(1950)
 	s.UpsertSingleRun("", orcarpc.AutomationRunItem{
-		ID:              "run-local-1",
-		AutomationID:    "auto-local-1",
-		Status:          "completed",
-		WorkspaceID:     &wtLocal,
-		TerminalPtyID:   &ptyLocal,
-		TerminalPaneKey: &paneLocal,
+		ID:           "run-local-1",
+		AutomationID: "auto-local-1",
+		Status:       "completed",
+		WorkspaceID:  &wtLocal,
+		DispatchedAt: &dispatchedAt,
 		OutputSnapshot: &orcarpc.AutomationOutputSnapshot{
 			Format:    "plain_text",
 			Content:   "Full untruncated 20KB report body!",
@@ -175,12 +176,24 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 	if got := s.RunsByRowKey[RowKey("", "auto-local-1")][0].OutputSnapshot.Content; got != "Full untruncated 20KB report body!" {
 		t.Fatalf("unexpected merged snapshot: %q", got)
 	}
+	tester.Frame()
 
-	if err := tester.Click("Open Session"); err != nil {
-		t.Fatalf("Click(Open Session): %v", err)
+	if err := tester.Click("Resume Run"); err != nil {
+		t.Fatalf("Click(Resume Run): %v", err)
 	}
 	if openedMachineID != "" || openedRunID != "run-local-1" {
-		t.Fatalf("expected Open Session callback for local run-local-1, got machine=%q run=%q", openedMachineID, openedRunID)
+		t.Fatalf("expected Resume Run callback for pruned local run-local-1, got machine=%q run=%q", openedMachineID, openedRunID)
+	}
+
+	// Verify 1-click "Resume" button directly on the Runs dashboard table row as well!
+	openedMachineID, openedRunID = "unset", ""
+	s.ShowRunsList(RowKey("", "auto-local-1"))
+	tester.Frame()
+	if err := tester.Click("Resume"); err != nil {
+		t.Fatalf("Click(Resume) on Runs dashboard row: %v", err)
+	}
+	if openedMachineID != "" || openedRunID != "run-local-1" {
+		t.Fatalf("expected Runs dashboard Resume button to open local run-local-1, got machine=%q run=%q", openedMachineID, openedRunID)
 	}
 
 	// Profile switch clears local rows while preserving paired remote host rows!

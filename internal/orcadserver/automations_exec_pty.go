@@ -189,6 +189,141 @@ func BuildShellSafePTYLaunchPlan(
 	}, nil
 }
 
+// BuildShellSafePTYResumePlan constructs a shell-dialect-quoted interactive CLI resume command
+// for an executed automation run (`--resume <id>`, `resume <id>`, `--conversation <id>`, `--session <id>`,
+// or workspace-scoped `--continue` / `resume --last` when no provider session ID was recorded).
+func BuildShellSafePTYResumePlan(
+	agentID string,
+	execPath string,
+	shellOverride string,
+	auto Automation,
+	wtPath string,
+	orcadRoot string,
+	providerSessionID string,
+) (ptyLaunchPlan, error) {
+	normAgent, err := NormalizeAutomationAgentID(agentID)
+	if err != nil {
+		return ptyLaunchPlan{}, err
+	}
+	if strings.TrimSpace(execPath) == "" {
+		return ptyLaunchPlan{}, fmt.Errorf("The %s CLI executable was not found on PATH.", normAgent)
+	}
+
+	var flagTokens []string
+	rawArgs := auto.ExtraAgentArgs
+	if auto.AgentArgs != nil && strings.TrimSpace(*auto.AgentArgs) != "" {
+		rawArgs = *auto.AgentArgs
+	}
+	if parsedExtras, pErr := ParseAndValidateExtraAgentArgs(normAgent, rawArgs, wtPath, orcadRoot); pErr == nil {
+		if auto.LaunchPreferences != nil {
+			if auto.LaunchPreferences.Model != "" && !parsedExtras.HasModel {
+				flagTokens = append(flagTokens, "--model", auto.LaunchPreferences.Model)
+			}
+			if eff := auto.LaunchPreferences.Options["effort"]; eff != "" && !parsedExtras.HasEffort {
+				switch normAgent {
+				case "codex":
+					flagTokens = append(flagTokens, "-c", "model_reasoning_effort="+eff)
+				case "pi":
+					flagTokens = append(flagTokens, "--thinking", eff)
+				case "claude", "antigravity", "codebuddy", "grok":
+					flagTokens = append(flagTokens, "--effort", eff)
+				}
+			}
+			if pm := strings.TrimSpace(auto.LaunchPreferences.PermissionMode); pm != "" && pm != "default" {
+				flagTokens = append(flagTokens, mapOwnerPermissionModeToProviderFlags(normAgent, pm)...)
+			}
+		}
+		flagTokens = append(flagTokens, parsedExtras.Tokens...)
+	}
+
+	sid := strings.TrimSpace(providerSessionID)
+	if hasExtraAgentControlChar(sid) {
+		sid = ""
+	}
+	flagTokens = append(flagTokens, providerCLIResumeTokens(normAgent, sid)...)
+
+	resolvedShell, dialect := ResolvePTYStartupShell(shellOverride)
+	env := map[string]string{
+		automationExecPathEnvVar: execPath,
+	}
+
+	quotedFlags := make([]string, len(flagTokens))
+	for i, tok := range flagTokens {
+		if hasExtraAgentControlChar(tok) {
+			return ptyLaunchPlan{}, fmt.Errorf("Resume flag %q contains forbidden control characters.", tok)
+		}
+		quotedFlags[i] = QuoteStartupArg(tok, dialect)
+		if dialect == StartupShellPosix {
+			reparsed, spans, tErr := TokenizePosixCommandTemplate(quotedFlags[i])
+			if tErr != nil || len(reparsed) != 1 || reparsed[0] != tok || (len(spans) == 1 && spans[0].divergesFromShell) {
+				return ptyLaunchPlan{}, fmt.Errorf("Failed to safely quote resume flag %q.", tok)
+			}
+		}
+	}
+
+	var execExpr string
+	switch dialect {
+	case StartupShellPowerShell:
+		execExpr = `& $env:` + automationExecPathEnvVar
+	case StartupShellCmd:
+		execExpr = `"%` + automationExecPathEnvVar + `%"`
+	default:
+		execExpr = `"$` + automationExecPathEnvVar + `"`
+	}
+
+	parts := make([]string, 0, 1+len(quotedFlags))
+	parts = append(parts, execExpr)
+	parts = append(parts, quotedFlags...)
+	return ptyLaunchPlan{
+		Command:      strings.Join(parts, " "),
+		Shell:        resolvedShell,
+		ShellDialect: dialect,
+		Env:          env,
+	}, nil
+}
+
+func providerCLIResumeTokens(normAgent, sid string) []string {
+	if sid != "" {
+		switch normAgent {
+		case "codex", "muse":
+			return []string{"resume", sid}
+		case "antigravity":
+			return []string{"--conversation", sid}
+		case "opencode", "kimi":
+			return []string{"--session", sid}
+		case "pi":
+			if strings.ContainsAny(sid, `/\`) || strings.HasSuffix(strings.ToLower(sid), ".jsonl") {
+				return []string{"--session", sid}
+			}
+			return []string{"--continue"}
+		case "copilot":
+			return []string{"--resume=" + sid}
+		case "kiro":
+			return []string{"--resume-id", sid}
+		case "cline":
+			return []string{"--id", sid}
+		case "rovo":
+			return []string{"--restore", sid}
+		case "claude", "omp", "cursor", "gemini", "droid", "grok", "devin", "qwen", "codebuddy", "hermes", "prime-agent", "jcode", "zcode":
+			return []string{"--resume", sid}
+		default:
+			return nil
+		}
+	}
+	// Fallback when no provider session ID was recorded on the run: resume the most recent
+	// conversation in the run's workspace for providers that support directory-scoped continuation.
+	switch normAgent {
+	case "claude", "omp", "pi", "opencode", "antigravity", "copilot":
+		return []string{"--continue"}
+	case "codex":
+		return []string{"resume", "--last"}
+	case "gemini":
+		return []string{"--resume", "latest"}
+	default:
+		return nil
+	}
+}
+
 func mapOwnerPermissionModeToProviderFlags(normAgent, permMode string) []string {
 	switch normAgent {
 	case "claude":
@@ -430,13 +565,17 @@ func (svc *AutomationService) observePTYRunCompletion(
 	paneKey string,
 	normAgent string,
 	dispatchedAtMS int64,
-) (AutomationRun, error) {
+) (outRun AutomationRun, outErr error) {
 	t := svc.s.terminal
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 
 	sawWorkingAfterDispatch := false
 	waitingAlerted := false
+	lastHookSessionID := svc.lookupPTYProviderSessionID(handle, normAgent)
+	defer func() {
+		svc.attachProviderSessionID(&outRun, normAgent, firstNonempty(svc.lookupPTYProviderSessionID(handle, normAgent), lastHookSessionID))
+	}()
 
 	for {
 		select {
@@ -446,6 +585,9 @@ func (svc *AutomationService) observePTYRunCompletion(
 			}
 			return run, ctx.Err()
 		case <-ticker.C:
+		}
+		if sid := svc.lookupPTYProviderSessionID(handle, normAgent); sid != "" {
+			lastHookSessionID = sid
 		}
 
 		sessions, err := t.listSessions(ctx)
@@ -642,4 +784,35 @@ func (svc *AutomationService) lookupPTYExitCode(sessionID string) (int, bool) {
 	}
 	c, ok := svc.ptyExitCodes[sessionID]
 	return c, ok
+}
+
+func (svc *AutomationService) lookupPTYProviderSessionID(handle, normAgent string) string {
+	if svc == nil || svc.s == nil || svc.s.agentHooks == nil || handle == "" {
+		return ""
+	}
+	return svc.s.agentHooks.LookupLastSessionID(handle, normAgent)
+}
+
+func (svc *AutomationService) attachProviderSessionID(run *AutomationRun, normAgent, sid string) {
+	sid = strings.TrimSpace(sid)
+	if run == nil || sid == "" {
+		return
+	}
+	if run.Usage == nil {
+		prov := normAgent
+		reason := "pty_hook_session"
+		run.Usage = &AutomationRunUsage{
+			Status:            "unavailable",
+			Provider:          &prov,
+			ProviderSessionID: &sid,
+			CollectedAt:       time.Now().UnixMilli(),
+			UnavailableReason: &reason,
+		}
+		return
+	}
+	if run.Usage.ProviderSessionID == nil || strings.TrimSpace(*run.Usage.ProviderSessionID) == "" {
+		cp := *run.Usage
+		cp.ProviderSessionID = &sid
+		run.Usage = &cp
+	}
 }

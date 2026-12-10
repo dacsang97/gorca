@@ -22,11 +22,14 @@ const (
 type pendingAutomationFocus struct {
 	machineID       string
 	workspaceID     string
+	runID           string
+	automationID    string
 	chatSessionID   string
 	terminalPtyID   string
 	terminalPaneKey string
 	agent           string
 	title           string
+	resumeRequested bool
 }
 
 func (a *App) currentSection() string {
@@ -481,6 +484,8 @@ func (a *App) openAutomationRunSession(machineID string, auto orcarpc.Automation
 	focus := &pendingAutomationFocus{
 		machineID:       machineID,
 		workspaceID:     wsID,
+		runID:           strings.TrimSpace(run.ID),
+		automationID:    strings.TrimSpace(auto.ID),
 		chatSessionID:   chatID,
 		terminalPtyID:   ptyID,
 		terminalPaneKey: paneKey,
@@ -549,6 +554,9 @@ func (a *App) tryFulfillPendingAutomationFocus(hydratedWTID string) {
 				if tab.Kind != splittree.TabTerminal {
 					continue
 				}
+				if tab.WorktreeID != "" && !workspace.WorktreeIDsEqual(tab.WorktreeID, target.workspaceID) {
+					continue
+				}
 				if (resolvedHandle != "" && tab.TerminalHandle == resolvedHandle) ||
 					(wantTabID != "" && (tab.RemoteTabID == wantTabID || tab.ID == wantTabID)) {
 					pane.ActiveTab = idx
@@ -567,7 +575,7 @@ func (a *App) tryFulfillPendingAutomationFocus(hydratedWTID string) {
 		a.Layout.Unlock()
 	}
 
-	if foundInLayout || resolvedHandle != "" {
+	if foundInLayout {
 		a.mu.Lock()
 		if a.pendingAutoFocus == f {
 			a.pendingAutoFocus = nil
@@ -585,5 +593,112 @@ func (a *App) tryFulfillPendingAutomationFocus(hydratedWTID string) {
 			a.syncActiveAgentKey()
 			a.persistLayoutAsync()
 		}
+		return
+	}
+
+	// If the run's original PTY already exited or was pruned (so it is not in the hydrated layout),
+	// ask the active runtime to focus or respawn/resume the run's agent session in `target.workspaceID`.
+	cl := a.Client()
+	if cl == nil || target.runID == "" {
+		return
+	}
+	a.mu.Lock()
+	if a.pendingAutoFocus != f || f.resumeRequested {
+		a.mu.Unlock()
+		return
+	}
+	f.resumeRequested = true
+	a.mu.Unlock()
+
+	go a.resumeAutomationTerminalRunOnClient(cl, f, target)
+}
+
+func (a *App) resumeAutomationTerminalRunOnClient(cl *orcarpc.Client, f *pendingAutomationFocus, target pendingAutomationFocus) {
+	ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+	defer cancel()
+
+	tab, err := cl.SessionTabsResumeAutomationRun(ctx, target.workspaceID, target.runID, target.agent, target.title)
+	if err != nil || tab == nil {
+		a.mu.Lock()
+		if a.pendingAutoFocus == f {
+			a.pendingAutoFocus = nil
+		}
+		a.mu.Unlock()
+		if err != nil {
+			a.PostToast("Resume run failed: " + err.Error())
+		}
+		return
+	}
+
+	handle := strings.TrimSpace(tab.Terminal)
+	if handle == "" {
+		handle = strings.TrimSpace(tab.PtyID)
+	}
+	leafID := strings.TrimSpace(tab.LeafID)
+	if leafID == "" {
+		leafID = strings.TrimSpace(tab.ID)
+	}
+	paneKey := ""
+	if tab.ID != "" && leafID != "" {
+		paneKey = tab.ID + ":" + leafID
+	}
+	tabTitle := strings.TrimSpace(tab.Title)
+	if tabTitle == "" {
+		tabTitle = target.title
+	}
+
+	a.mu.Lock()
+	stillPending := a.pendingAutoFocus == f
+	if stillPending {
+		f.terminalPtyID = handle
+		f.terminalPaneKey = paneKey
+		f.title = tabTitle
+	}
+	a.mu.Unlock()
+
+	a.postUI(func() {
+		if a.Automations != nil && handle != "" {
+			runs := a.Automations.RunsByRowKey[automations.RowKey(target.machineID, target.automationID)]
+			for i := range runs {
+				if runs[i].ID == target.runID {
+					updated := runs[i]
+					hCopy := handle
+					updated.TerminalPtyID = &hCopy
+					updated.TerminalSessionID = &hCopy
+					if paneKey != "" {
+						pkCopy := paneKey
+						updated.TerminalPaneKey = &pkCopy
+					}
+					a.Automations.UpsertSingleRun(target.machineID, updated)
+					break
+				}
+			}
+		}
+	})
+
+	if !stillPending || a.Client() != cl {
+		return
+	}
+
+	// Hydrate the newly spawned/reused tab into `a.Layout` (which also invokes `tryFulfillPendingAutomationFocus`).
+	a.syncWorktreeSessionTabs(ctx, cl, target.workspaceID)
+
+	a.mu.Lock()
+	unfulfilled := a.pendingAutoFocus == f
+	if unfulfilled {
+		a.pendingAutoFocus = nil
+	}
+	a.mu.Unlock()
+
+	if unfulfilled && handle != "" {
+		a.postUI(func() {
+			a.openAgentContent(&state.AgentItem{
+				MachineID:      target.machineID,
+				WorktreeID:     target.workspaceID,
+				TerminalHandle: handle,
+				Provider:       target.agent,
+				Name:           tabTitle,
+			})
+		})
 	}
 }

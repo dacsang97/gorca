@@ -283,6 +283,31 @@ func (c *Client) SessionTabsCreateAgent(ctx context.Context, worktreeID, targetG
 	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, agentID, "", "")
 }
 
+// SessionTabsResumeAutomationRun focuses the run's live terminal tab if still alive,
+// or spawns a resumed interactive agent terminal tab in worktreeID for a completed/exited run.
+func (c *Client) SessionTabsResumeAutomationRun(ctx context.Context, worktreeID, runID, agentID, title string) (*SessionTabItem, error) {
+	params := map[string]any{
+		"worktree":              WorktreeSelector(worktreeID),
+		"resumeAutomationRunId": runID,
+		"activate":              true,
+		"select":                true,
+	}
+	if agentID != "" {
+		params["launchAgent"] = agentID
+		params["agent"] = agentID
+	}
+	if title != "" {
+		params["title"] = title
+	}
+	var res struct {
+		Tab *SessionTabItem `json:"tab"`
+	}
+	if err := c.Call(ctx, "session.tabs.createTerminal", params, &res); err != nil {
+		return nil, err
+	}
+	return res.Tab, nil
+}
+
 // SessionTabsSplitTerminal starts a terminal beside the group containing sourceTabID.
 func (c *Client) SessionTabsSplitTerminal(ctx context.Context, worktreeID, sourceTabID, direction string) error {
 	_, err := c.sessionTabsCreateTerminal(ctx, worktreeID, sourceTabID, "", direction, "")

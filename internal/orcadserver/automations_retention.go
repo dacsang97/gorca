@@ -218,11 +218,20 @@ func (svc *AutomationService) sweepFinishedAutomationTerminals(
 				continue
 			}
 
+			runMutated := false
+			normAg, _ := NormalizeAutomationAgentID(auto.AgentID)
+			if sid := svc.lookupPTYProviderSessionID(handle, normAg); sid != "" && (r.Usage == nil || r.Usage.ProviderSessionID == nil || *r.Usage.ProviderSessionID == "") {
+				svc.attachProviderSessionID(&r, normAg, sid)
+				runMutated = true
+			}
 			if r.OutputSnapshot == nil {
 				if snap := svc.capturePTYSnapshot(ctx, handle); snap != nil {
 					r.OutputSnapshot = snap
-					_ = svc.saveRunMutation(ctx, store, profileID, r)
+					runMutated = true
 				}
+			}
+			if runMutated {
+				_ = svc.saveRunMutation(ctx, store, profileID, r)
 			}
 
 			svc.closeRunTerminalTab(ctx, r, handle, paneKey)

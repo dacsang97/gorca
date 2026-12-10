@@ -102,10 +102,16 @@ func (svc *AutomationService) performCancelRun(
 		return nil, rpcError("migration_required", "Complete profile migration first")
 	}
 
-	// Capture PTY scrollback snapshot BEFORE cancelling/killing the PTY handle!
-	if run.OutputSnapshot == nil && run.TerminalPtyID != nil && *run.TerminalPtyID != "" {
-		if snap := svc.capturePTYSnapshot(ctx, *run.TerminalPtyID); snap != nil {
-			run.OutputSnapshot = snap
+	// Capture PTY scrollback snapshot + hook session ID BEFORE cancelling/killing the PTY handle!
+	if run.TerminalPtyID != nil && *run.TerminalPtyID != "" {
+		normAg, _ := NormalizeAutomationAgentID(auto.AgentID)
+		if sid := svc.lookupPTYProviderSessionID(*run.TerminalPtyID, normAg); sid != "" {
+			svc.attachProviderSessionID(&run, normAg, sid)
+		}
+		if run.OutputSnapshot == nil {
+			if snap := svc.capturePTYSnapshot(ctx, *run.TerminalPtyID); snap != nil {
+				run.OutputSnapshot = snap
+			}
 		}
 	}
 

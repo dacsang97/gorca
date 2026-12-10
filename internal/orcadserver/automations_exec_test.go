@@ -180,6 +180,7 @@ func TestAutomationExecDefaultSurfaceTerminalAndAgyPostSpawnHooks(t *testing.T) 
 						startMS, _ := orcad.ProcessStartTimeMS(os.Getpid())
 						b.Active = true
 						b.AgentType = agentSlug
+						b.ActiveSessionID = "sess_hook_" + agentSlug
 						b.AgentPID = os.Getpid()
 						b.AgentPIDStartMS = startMS
 						b.State = "working"
@@ -246,6 +247,9 @@ func TestAutomationExecDefaultSurfaceTerminalAndAgyPostSpawnHooks(t *testing.T) 
 	if settledClaude.OutputSnapshot == nil || settledClaude.OutputSnapshot.Content != "All 3 issues triaged cleanly." {
 		t.Fatalf("unexpected claude hook outputSnapshot: %+v", settledClaude.OutputSnapshot)
 	}
+	if settledClaude.Usage == nil || settledClaude.Usage.ProviderSessionID == nil || *settledClaude.Usage.ProviderSessionID != "sess_hook_claude" {
+		t.Fatalf("expected hook ActiveSessionID to persist into Usage.ProviderSessionID, got: %+v", settledClaude.Usage)
+	}
 
 	// Cross-check against `terminal.list` companion RPC!
 	rawTermList, tErr := s.dispatchLocal(ctx, localrpc.Request{
@@ -293,6 +297,71 @@ func TestAutomationExecDefaultSurfaceTerminalAndAgyPostSpawnHooks(t *testing.T) 
 	writesMu.Unlock()
 	if len(agyWrites) != 2 || agyWrites[0] != "Summarize uncommitted changes" || agyWrites[1] != "\r" {
 		t.Fatalf("expected agy prompt + '\\r' over PTY stdin, got: %#v", agyWrites)
+	}
+
+	// Scenario C: `session.tabs.createTerminal` (`resumeAutomationRunId`) reuses a still-live run PTY,
+	// and respawns `<agent> --resume <providerSessionId>` once the original PTY exits or is pruned!
+	_ = mutateAutomationsInStore(ctx, s.catalog.currentStore(), profID, true, true, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		autos = append(autos, autoClaude)
+		for i := range runs {
+			if runs[i].ID == settledClaude.ID {
+				runs[i] = settledClaude
+			}
+		}
+		return autos, runs, true, true, nil
+	})
+	reuseOut, rErr := s.dispatchLocal(ctx, localrpc.Request{
+		ID:     "resume-live-1",
+		Method: "session.tabs.createTerminal",
+		Params: mustJSON(map[string]any{
+			"worktree":              "id:" + wt.ID,
+			"resumeAutomationRunId": settledClaude.ID,
+		}),
+	})
+	if rErr != nil {
+		t.Fatalf("resumeAutomationRunId (live PTY) failed: %v", rErr)
+	}
+	reuseMap := reuseOut.(map[string]any)
+	reuseTab := reuseMap["tab"].(orcarpc.SessionTabItem)
+	if reuseMap["reused"] != true || reuseTab.Terminal != *settledClaude.TerminalPtyID {
+		t.Fatalf("expected live run PTY %q to be reused without duplicate spawn, got: %#v", *settledClaude.TerminalPtyID, reuseOut)
+	}
+
+	_ = mutateAutomationsInStore(ctx, s.catalog.currentStore(), profID, false, true, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		for i := range runs {
+			if runs[i].ID == settledClaude.ID {
+				runs[i].TerminalPtyID = nil
+				runs[i].TerminalSessionID = nil
+				runs[i].TerminalPaneKey = nil
+			}
+		}
+		return autos, runs, false, true, nil
+	})
+	respawnOut, rErr2 := s.dispatchLocal(ctx, localrpc.Request{
+		ID:     "resume-pruned-1",
+		Method: "session.tabs.createTerminal",
+		Params: mustJSON(map[string]any{
+			"worktree":              "id:" + wt.ID,
+			"resumeAutomationRunId": settledClaude.ID,
+		}),
+	})
+	if rErr2 != nil {
+		t.Fatalf("resumeAutomationRunId (pruned PTY) failed: %v", rErr2)
+	}
+	respawnTab := respawnOut.(map[string]any)["tab"].(orcarpc.SessionTabItem)
+	if respawnTab.Terminal == "" || respawnTab.Terminal == *settledClaude.TerminalPtyID {
+		t.Fatalf("expected fresh resumed PTY handle after pruning, got %q (old %q)", respawnTab.Terminal, *settledClaude.TerminalPtyID)
+	}
+	_, runsAfterResume, _ := loadAutomationSnapshotFromStore(ctx, s.catalog.currentStore())
+	var reboundRun *AutomationRun
+	for i := range runsAfterResume {
+		if runsAfterResume[i].ID == settledClaude.ID {
+			reboundRun = &runsAfterResume[i]
+			break
+		}
+	}
+	if reboundRun == nil || reboundRun.TerminalPtyID == nil || *reboundRun.TerminalPtyID != respawnTab.Terminal {
+		t.Fatalf("expected resumed run to rebind TerminalPtyID=%q, got %+v", respawnTab.Terminal, reboundRun)
 	}
 }
 
@@ -601,4 +670,45 @@ exit 0
 		t.Fatalf("expected stranded chat run to reconcile from durable turn receipt, got: %+v", reconciled)
 	}
 	_ = orcarpc.SessionTabItem{}
+}
+
+func TestBuildShellSafePTYResumePlanAllProviders(t *testing.T) {
+	repoDir := t.TempDir()
+	rootDir := t.TempDir()
+	auto := Automation{
+		Prompt: "Audit dependencies",
+		LaunchPreferences: &AutomationLaunchPreferences{
+			Model:   "claude-sonnet-4-6",
+			Options: map[string]string{"effort": "high"},
+		},
+	}
+
+	claudeWithID, err := BuildShellSafePTYResumePlan("claude", "/opt/bin/claude", "/bin/zsh", auto, repoDir, rootDir, "sess-abc-123")
+	if err != nil || !strings.Contains(claudeWithID.Command, "'--resume' 'sess-abc-123'") || strings.Contains(claudeWithID.Command, "GORCA_AUTOMATION_PROMPT") {
+		t.Fatalf("unexpected claude resume plan: err=%v cmd=%q", err, claudeWithID.Command)
+	}
+	claudeFallback, err := BuildShellSafePTYResumePlan("claude", "/opt/bin/claude", "/bin/zsh", auto, repoDir, rootDir, "")
+	if err != nil || !strings.Contains(claudeFallback.Command, "'--continue'") {
+		t.Fatalf("unexpected claude fallback resume plan: err=%v cmd=%q", err, claudeFallback.Command)
+	}
+	codexWithID, err := BuildShellSafePTYResumePlan("codex", "/opt/bin/codex", "/bin/zsh", Automation{}, repoDir, rootDir, "thread-42")
+	if err != nil || !strings.Contains(codexWithID.Command, "'resume' 'thread-42'") {
+		t.Fatalf("unexpected codex resume plan: err=%v cmd=%q", err, codexWithID.Command)
+	}
+	codexFallback, err := BuildShellSafePTYResumePlan("codex", "/opt/bin/codex", "/bin/zsh", Automation{}, repoDir, rootDir, "")
+	if err != nil || !strings.Contains(codexFallback.Command, "'resume' '--last'") {
+		t.Fatalf("unexpected codex fallback resume plan: err=%v cmd=%q", err, codexFallback.Command)
+	}
+	agyWithID, err := BuildShellSafePTYResumePlan("agy", "/opt/bin/agy", "/bin/zsh", Automation{}, repoDir, rootDir, "conv-99")
+	if err != nil || !strings.Contains(agyWithID.Command, "'--conversation' 'conv-99'") {
+		t.Fatalf("unexpected agy resume plan: err=%v cmd=%q", err, agyWithID.Command)
+	}
+	ompWithID, err := BuildShellSafePTYResumePlan("omp", "/opt/bin/omp", "/bin/zsh", Automation{}, repoDir, rootDir, "omp_sess_7")
+	if err != nil || !strings.Contains(ompWithID.Command, "'--resume' 'omp_sess_7'") {
+		t.Fatalf("unexpected omp resume plan: err=%v cmd=%q", err, ompWithID.Command)
+	}
+	piWithPath, err := BuildShellSafePTYResumePlan("pi", "/opt/bin/pi", "/bin/zsh", Automation{}, repoDir, rootDir, "/sessions/run.jsonl")
+	if err != nil || !strings.Contains(piWithPath.Command, "'--session' '/sessions/run.jsonl'") {
+		t.Fatalf("unexpected pi resume plan: err=%v cmd=%q", err, piWithPath.Command)
+	}
 }

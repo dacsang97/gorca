@@ -731,6 +731,15 @@ func populateRowActionMenu(m *ui.Menu, s *State, row HostAutomationRow, cb Callb
 			cb.OnSelectAutomation(row)
 		}
 	}
+	if row.LatestRun != nil && CanOpenRunSession(*row.LatestRun) {
+		menuLbl := "Resume latest run"
+		if IsActiveRunStatus(row.LatestRun.Status) {
+			menuLbl = "Open live session"
+		}
+		if m.Item(menuLbl).Chosen() && cb.OnOpenSession != nil {
+			cb.OnOpenSession(row.MachineID, row.Automation, *row.LatestRun)
+		}
+	}
 	if m.Item("Run now").Disabled(s.BusyByKey[row.Key()]).Chosen() && cb.OnRunNow != nil {
 		cb.OnRunNow(row)
 	}
@@ -868,6 +877,7 @@ func renderRunsDashboard(c *ui.Context, s *State, showHost bool, winW float32, p
 							ui.Text(c, "Est. spend").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).SingleLine()
 						})
 					}
+					ui.Box(c).Width(88).Shrink(0)
 				})
 				theme.HDivider(c, p.BorderSubtle)
 
@@ -875,89 +885,111 @@ func renderRunsDashboard(c *ui.Context, s *State, showHost bool, winW float32, p
 					e := entries[i]
 					run := e.Run
 					row := e.Row
-					btn := ui.ButtonBase(c.Key("runs-row-"+row.Key()+"-"+run.ID)).
-						FillWidth().MinHeight(48).Padding(7, 10).Radius(theme.RadiusSM).
-						AlignItems(ui.Center).Label(fmt.Sprintf("%s Run %d", row.Automation.Name, run.RunNumber)).
-						Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-					if btn.Hovered() || btn.Focused() {
-						btn.Background(p.FillTertiary)
+					canOpen := CanOpenRunSession(run)
+					rowWrap := ui.Row(c.Key("runs-wrap-"+row.Key()+"-"+run.ID)).
+						FillWidth().MinHeight(48).Padding(7, 10).Gap(12).
+						AlignItems(ui.Center).Radius(theme.RadiusSM).Transition(theme.ButtonTransition)
+					if rowWrap.Hovered() {
+						rowWrap.Background(p.FillTertiary)
 					}
-					btn.Children(func() {
-						ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
-							// Run # + time
-							ui.Column(c).Width(136).Shrink(0).Gap(2).Children(func() {
-								numStr := "Run"
-								if run.RunNumber > 0 {
-									numStr = fmt.Sprintf("#%d", run.RunNumber)
-								}
-								trig := "Scheduled"
-								if run.Trigger == "manual" {
-									trig = "Manual"
-								}
-								ui.Text(c, numStr+" · "+trig).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).
-									FontFeatures("tnum").TextColor(p.TextPrimary).SingleLine()
-								ui.Text(c, FormatTimestampCompact(run.CreatedAt)).FontSize(theme.FontXS).
-									FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
-							})
-
-							// Automation + agent icon
-							ui.Row(c).Grow(1).MinWidth(160).Gap(8).AlignItems(ui.Center).Children(func() {
-								icons.RenderAgent(c, row.Automation.AgentID, 14, p.TextSecondary)
-								ui.Text(c, row.Automation.Name).FontSize(theme.FontBase).TextColor(p.TextPrimary).
-									SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
-							})
-
-							// Result
-							ui.Row(c).Width(132).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
-								word, dotCol, textCol := runOutcomeVisual(run.Status, run.ErrorCode, p)
-								if IsActiveRunStatus(run.Status) {
-									uikit.Spinner(c, 11, dotCol)
-								} else {
-									ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Background(dotCol).Shrink(0)
-								}
-								ui.Text(c, word).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).TextColor(textCol).SingleLine()
-							})
-
-							// Workspace
-							if showWSCol {
-								projName, wsName := ResolveRowProjectAndWorkspace(row, cb.Machines)
-								wsLbl := wsName
-								if run.WorkspaceDisplayName != nil && *run.WorkspaceDisplayName != "" {
-									wsLbl = *run.WorkspaceDisplayName
-								}
-								if wsLbl == "" {
-									wsLbl = projName
-								}
-								ui.Box(c).Width(156).Shrink(0).MinWidth(0).Children(func() {
-									ui.Text(c, wsLbl).FontSize(theme.FontSM + 0.5).TextColor(p.TextSecondary).
-										SingleLine().Ellipsis("…")
+					rowWrap.PopoverMenu(func(m *ui.Menu) {
+						populateRunRowActionMenu(m, s, row, run, cb)
+					})
+					rowWrap.Children(func() {
+						btn := ui.ButtonBase(c.Key("runs-row-" + row.Key() + "-" + run.ID)).
+							Grow(1).MinWidth(0).
+							AlignItems(ui.Center).Label(fmt.Sprintf("%s Run %d", row.Automation.Name, run.RunNumber)).
+							Cursor(ui.CursorPointer)
+						btn.Children(func() {
+							ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
+								// Run # + time
+								ui.Column(c).Width(136).Shrink(0).Gap(2).Children(func() {
+									numStr := "Run"
+									if run.RunNumber > 0 {
+										numStr = fmt.Sprintf("#%d", run.RunNumber)
+									}
+									trig := "Scheduled"
+									if run.Trigger == "manual" {
+										trig = "Manual"
+									}
+									ui.Text(c, numStr+" · "+trig).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).
+										FontFeatures("tnum").TextColor(p.TextPrimary).SingleLine()
+									ui.Text(c, FormatTimestampCompact(run.CreatedAt)).FontSize(theme.FontXS).
+										FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
 								})
-							}
 
-							// Host
-							if showHostCol {
-								ui.Box(c).Width(128).Shrink(0).MinWidth(0).Children(func() {
-									ui.Text(c, row.MachineName).FontSize(theme.FontSM + 0.5).TextColor(p.TextSecondary).
-										SingleLine().Ellipsis("…")
+								// Automation + agent icon
+								ui.Row(c).Grow(1).MinWidth(160).Gap(8).AlignItems(ui.Center).Children(func() {
+									icons.RenderAgent(c, row.Automation.AgentID, 14, p.TextSecondary)
+									ui.Text(c, row.Automation.Name).FontSize(theme.FontBase).TextColor(p.TextPrimary).
+										SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 								})
-							}
 
-							// Est. spend (right-aligned tabular-nums)
-							if showSpendCol {
-								spendLbl := "—"
-								if run.Usage != nil && run.Usage.EstimatedCostUSD != nil {
-									spendLbl = FormatUSD(*run.Usage.EstimatedCostUSD)
+								// Result
+								ui.Row(c).Width(132).Shrink(0).Gap(6).AlignItems(ui.Center).Children(func() {
+									word, dotCol, textCol := runOutcomeVisual(run.Status, run.ErrorCode, p)
+									if IsActiveRunStatus(run.Status) {
+										uikit.Spinner(c, 11, dotCol)
+									} else {
+										ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Background(dotCol).Shrink(0)
+									}
+									ui.Text(c, word).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).TextColor(textCol).SingleLine()
+								})
+
+								// Workspace
+								if showWSCol {
+									projName, wsName := ResolveRowProjectAndWorkspace(row, cb.Machines)
+									wsLbl := wsName
+									if run.WorkspaceDisplayName != nil && *run.WorkspaceDisplayName != "" {
+										wsLbl = *run.WorkspaceDisplayName
+									}
+									if wsLbl == "" {
+										wsLbl = projName
+									}
+									ui.Box(c).Width(156).Shrink(0).MinWidth(0).Children(func() {
+										ui.Text(c, wsLbl).FontSize(theme.FontSM + 0.5).TextColor(p.TextSecondary).
+											SingleLine().Ellipsis("…")
+									})
 								}
-								ui.Row(c).Width(96).Shrink(0).Justify(ui.End).Children(func() {
-									ui.Text(c, spendLbl).FontSize(theme.FontSM + 0.5).FontFeatures("tnum").
-										TextColor(p.TextSecondary).SingleLine()
-								})
+
+								// Host
+								if showHostCol {
+									ui.Box(c).Width(128).Shrink(0).MinWidth(0).Children(func() {
+										ui.Text(c, row.MachineName).FontSize(theme.FontSM + 0.5).TextColor(p.TextSecondary).
+											SingleLine().Ellipsis("…")
+									})
+								}
+
+								// Est. spend (right-aligned tabular-nums)
+								if showSpendCol {
+									spendLbl := "—"
+									if run.Usage != nil && run.Usage.EstimatedCostUSD != nil {
+										spendLbl = FormatUSD(*run.Usage.EstimatedCostUSD)
+									}
+									ui.Row(c).Width(96).Shrink(0).Justify(ui.End).Children(func() {
+										ui.Text(c, spendLbl).FontSize(theme.FontSM + 0.5).FontFeatures("tnum").
+											TextColor(p.TextSecondary).SingleLine()
+									})
+								}
+							})
+						})
+						if btn.Clicked() {
+							s.OpenRun(row.Key(), run.ID)
+						}
+
+						ui.Row(c).Width(88).Shrink(0).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+							if canOpen {
+								lbl := RunSessionActionLabel(run, true)
+								if uikit.Button(c.Key("runs-resume-"+row.Key()+"-"+run.ID), lbl, p, uikit.ButtonProps{
+									Variant:      uikit.BtnDefault,
+									Size:         theme.SizeSM,
+									TrailingIcon: icons.ExternalLink,
+								}).Clicked() && cb.OnOpenSession != nil {
+									cb.OnOpenSession(row.MachineID, row.Automation, run)
+								}
 							}
 						})
 					})
-					if btn.Clicked() {
-						s.OpenRun(row.Key(), run.ID)
-					}
 					theme.HDivider(c, p.Split)
 				}
 			})
@@ -1094,16 +1126,51 @@ func CanOpenRunSession(run orcarpc.AutomationRunItem) bool {
 	if run.WorkspaceID == nil || strings.TrimSpace(*run.WorkspaceID) == "" {
 		return false
 	}
-	if run.ChatSessionID != nil && *run.ChatSessionID != "" {
+	if run.ChatSessionID != nil && strings.TrimSpace(*run.ChatSessionID) != "" {
 		return true
 	}
-	if run.TerminalPtyID != nil && *run.TerminalPtyID != "" {
+	if run.TerminalPtyID != nil && strings.TrimSpace(*run.TerminalPtyID) != "" {
 		return true
 	}
-	if run.TerminalPaneKey != nil && *run.TerminalPaneKey != "" {
+	if run.TerminalPaneKey != nil && strings.TrimSpace(*run.TerminalPaneKey) != "" {
 		return true
 	}
-	return false
+	if run.DispatchedAt != nil && *run.DispatchedAt > 0 {
+		return true
+	}
+	if run.LaunchedAt != nil && *run.LaunchedAt > 0 {
+		return true
+	}
+	return run.Status == "completed" || run.Status == "dispatched"
+}
+
+func RunSessionActionLabel(run orcarpc.AutomationRunItem, compact bool) string {
+	if IsActiveRunStatus(run.Status) {
+		if compact {
+			return "Open"
+		}
+		return "Open Session"
+	}
+	if compact {
+		return "Resume"
+	}
+	return "Resume Run"
+}
+
+func populateRunRowActionMenu(m *ui.Menu, s *State, row HostAutomationRow, run orcarpc.AutomationRunItem, cb Callbacks) {
+	if CanOpenRunSession(run) {
+		if m.Item(RunSessionActionLabel(run, false)).Chosen() && cb.OnOpenSession != nil {
+			cb.OnOpenSession(row.MachineID, row.Automation, run)
+		}
+	}
+	if m.Item("Inspect run details").Chosen() {
+		s.OpenRun(row.Key(), run.ID)
+	}
+	if !IsActiveRunStatus(run.Status) {
+		if m.Item("Run automation now").Disabled(s.BusyByKey[row.Key()]).Chosen() && cb.OnRunNow != nil {
+			cb.OnRunNow(row)
+		}
+	}
 }
 
 func RunStatusBadge(status, errorCode string) (string, uikit.Tone) {

@@ -53,6 +53,7 @@ type AutomationUsageInfo struct {
 	CacheWriteTokens  *int64   `json:"cacheWriteTokens,omitempty"`
 	TotalTokens       *int64   `json:"totalTokens,omitempty"`
 	EstimatedCostUSD  *float64 `json:"estimatedCostUsd,omitempty"`
+	ProviderSessionID *string  `json:"providerSessionId,omitempty"`
 	CollectedAt       int64    `json:"collectedAt"`
 	UnavailableReason *string  `json:"unavailableReason,omitempty"`
 }
