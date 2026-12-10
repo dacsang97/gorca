@@ -278,6 +278,7 @@ type vtState struct {
 	lastAgentStatus string
 	statusQuery     bool
 	altScreen       bool
+	bracketedPaste  bool
 	atPrompt        bool
 	promptRow       int
 	kittyStack      []uint
@@ -1131,6 +1132,7 @@ func (v *vtState) feedEscapeByte(b byte) {
 			v.curLinkID = 0
 			v.lastGraphicRune = 0
 			v.altScreen = false
+			v.bracketedPaste = false
 			v.kittyStack = nil
 			v.primary = newVTGrid(v.cols, v.rows)
 			v.alt = newVTGrid(v.cols, v.rows)
@@ -1351,6 +1353,8 @@ func (v *vtState) handleCSI(params string, final byte) {
 						v.restoreCursor(v.primary)
 					}
 				}
+			case 2004:
+				v.bracketedPaste = enable
 			}
 		}
 		return
@@ -1848,6 +1852,10 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 
 	if !g.autoWrap {
 		out.RehydrateSequences += "\x1b[?7l"
+	}
+	// Raw replay carries DECSET itself; a rendered snapshot must restore it.
+	if v.bracketedPaste {
+		out.RehydrateSequences += "\x1b[?2004h"
 	}
 	if modes.KittyKeyboardFlags != nil && *modes.KittyKeyboardFlags > 0 {
 		out.RehydrateSequences += fmt.Sprintf("\x1b[>%du", *modes.KittyKeyboardFlags)

@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
 )
 
 func newGhosttyTestTerm(t *testing.T, cols, rows int) *terminal.Terminal {
@@ -24,6 +27,70 @@ func newGhosttyTestTerm(t *testing.T, cols, rows int) *terminal.Terminal {
 	t.Cleanup(func() { _ = term.Close() })
 	term.Resize(cols, rows)
 	return term
+}
+
+func TestVTSnapshotPreservesBracketedPaste(t *testing.T) {
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	const text = "first line\nsecond line\n"
+	const wrapped = "\x1b[200~" + text + "\x1b[201~"
+	const unwrapped = "first line\rsecond line\r"
+	for _, tc := range []struct {
+		name, output, want string
+		resize             bool
+	}{
+		{name: "raw replay", output: "\x1b[?2004h", want: wrapped},
+		{name: "after alternate screen exit", output: "\x1b[?1049h\x1b[?2004h\x1b[?1049l", want: wrapped},
+		{name: "after resize", output: "\x1b[?2004h", want: wrapped, resize: true},
+		{name: "after mode disabled", output: "\x1b[?2004h\x1b[?2004l", want: unwrapped, resize: true},
+		{name: "after full reset", output: "\x1b[?2004h\x1bc", want: unwrapped, resize: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := newVTState(80, 24, "")
+			v.Feed([]byte(tc.output))
+			if tc.resize {
+				v.Resize(82, 24)
+			}
+			snap := v.snapshot(0, false)
+
+			conn, peer := net.Pipe()
+			defer peer.Close()
+			term, err := terminal.New(terminal.Options{Conn: conn})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer term.Close()
+			term.Resize(snap.Cols, snap.Rows)
+			term.Feed([]byte(snap.ScrollbackANSI + snap.SnapshotANSI + snap.RehydrateSequences + snap.FrameRestoreANSI + snap.PendingEscapeTailANSI))
+			tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 400, 200)
+			tt.SetClipboard(text)
+			tt.Frame()
+
+			expectInput := func(want string) {
+				t.Helper()
+				if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				var buf [128]byte
+				n, err := peer.Read(buf[:])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := string(buf[:n]); got != want {
+					t.Fatalf("PTY input = %q, want %q", got, want)
+				}
+			}
+			mods := ui.Ctrl | ui.Shift
+			if runtime.GOOS == "darwin" {
+				mods = ui.Cmd
+			}
+			tt.Key(mods, ui.KeyV)
+			expectInput(tc.want)
+			tt.Key(0, ui.KeyEnter)
+			expectInput("\r")
+		})
+	}
 }
 
 // TestVTUltravioletDifferentialRedrawParityWithGhostty reproduces the exact
