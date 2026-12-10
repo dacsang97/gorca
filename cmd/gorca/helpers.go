@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -246,15 +247,21 @@ func runtimeUsesHelpers(meta *orcad.RuntimeMetadata, set orcahelpers.Set) bool {
 	if meta == nil {
 		return false
 	}
-	if meta.HelperPTY == "native" {
-		return meta.HelperGeneration == "" || meta.HelperGeneration == helperGeneration(set)
-	}
 	if meta.HelperGeneration != helperGeneration(set) {
 		return false
+	}
+	// Pure-Go native PTY mode (active or pending takeover while older busy
+	// terminals finish) no longer requires matching an external Rust PTY path.
+	if isNativePTYMarker(meta.HelperPTY) || isNativePTYMarker(meta.PendingHelperPTY) {
+		return true
 	}
 	// A busy older PTY host is kept so live terminals survive the update; the
 	// new host is already configured and takes over when they close.
 	return meta.HelperPTY == set.PtyHost || meta.PendingHelperPTY == set.PtyHost
+}
+
+func isNativePTYMarker(v string) bool {
+	return v == "native" || strings.HasSuffix(v, "/native") || strings.HasSuffix(v, `\native`)
 }
 
 // requestRuntimeUpdateRestart asks Orcad to stop so a new build can start.

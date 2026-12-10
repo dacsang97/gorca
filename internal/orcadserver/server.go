@@ -377,8 +377,14 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	meta.RuntimeImageSHA256 = orcad.RuntimeImageDigest(root, opts.OrcadBinary)
 	if daemonHealth != nil && opts.HelperGeneration != "" {
 		meta.HelperPTY = daemonHealth.EntryPath
-		if absPty, _ := filepath.Abs(ptyBinary); filepath.Clean(meta.HelperPTY) != filepath.Clean(absPty) {
-			meta.PendingHelperPTY = absPty
+		wantPty := ptyBinary
+		if ptyBinary != ptyhost.NativePTYBinarySentinel {
+			if absPty, err := filepath.Abs(ptyBinary); err == nil {
+				wantPty = filepath.Clean(absPty)
+			}
+		}
+		if filepath.Clean(meta.HelperPTY) != wantPty {
+			meta.PendingHelperPTY = wantPty
 		}
 	}
 	meta.Transport = &meta.Transports[0]
