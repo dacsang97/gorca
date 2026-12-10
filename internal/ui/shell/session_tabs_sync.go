@@ -786,7 +786,7 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 			var items []orcarpc.SessionTabItem
 			seen := make(map[string]bool, len(g.TabOrder))
 			for _, tid := range g.TabOrder {
-				if st, exists := tabByID[tid]; exists {
+				if st, exists := tabByID[tid]; exists && !seen[st.ID] {
 					items = append(items, st)
 					seen[st.ID] = true
 				}
@@ -796,6 +796,7 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 				for _, st := range snap.Tabs {
 					if !seen[st.ID] {
 						items = append(items, st)
+						seen[st.ID] = true
 					}
 				}
 			}
@@ -819,7 +820,7 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 	if len(snap.TabGroups) == 1 && len(snap.TabGroups[0].TabOrder) > 0 {
 		seen := make(map[string]bool, len(snap.TabGroups[0].TabOrder))
 		for _, tid := range snap.TabGroups[0].TabOrder {
-			if st, ok := tabByID[tid]; ok {
+			if st, ok := tabByID[tid]; ok && !seen[st.ID] {
 				ordered = append(ordered, st)
 				seen[st.ID] = true
 			}
@@ -827,6 +828,7 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 		for _, st := range snap.Tabs {
 			if !seen[st.ID] {
 				ordered = append(ordered, st)
+				seen[st.ID] = true
 			}
 		}
 	} else {

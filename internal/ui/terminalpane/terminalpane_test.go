@@ -232,7 +232,7 @@ func TestHandleOpenLinkFailClosedSecurity(t *testing.T) {
 	}
 }
 
-func TestOrcadTermConnResizeFollowsBufferedOutput(t *testing.T) {
+func TestOrcadTermConnResizeWaitsForServerConfirmation(t *testing.T) {
 	var dimensions [][2]int
 	conn := NewOrcadTermConn(&fakeMuxSender{}, 1, func(cols, rows int) {
 		dimensions = append(dimensions, [2]int{cols, rows})
@@ -241,20 +241,76 @@ func TestOrcadTermConnResizeFollowsBufferedOutput(t *testing.T) {
 
 	snapshot, _ := json.Marshal(orcarpc.SnapshotStartPayload{Cols: 80, Rows: 24})
 	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, StreamID: 1, Payload: snapshot})
-	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotChunk, StreamID: 1, Payload: []byte("snapshot")})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotChunk, StreamID: 1, Payload: []byte("before")})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
 	if err := conn.Resize(100, 30); err != nil {
 		t.Fatal(err)
 	}
-	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpOutput, StreamID: 1, Payload: []byte("redraw")})
+	// This output was produced before orcad applied the resize, but it can still
+	// arrive after the client's resize request. It must be consumed at 80 columns.
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpOutput, StreamID: 1, Payload: []byte("late-pre-resize")})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpResized, StreamID: 1, Payload: []byte(`{"cols":100,"rows":30}`)})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpOutput, StreamID: 1, Payload: []byte("post-resize")})
 
-	buf := make([]byte, 32)
+	buf := make([]byte, 64)
 	n, err := conn.Read(buf)
-	if err != nil || string(buf[:n]) != "snapshot" || len(dimensions) != 1 {
-		t.Fatalf("before resize: output=%q dimensions=%v err=%v", buf[:n], dimensions, err)
+	if err != nil || string(buf[:n]) != "beforelate-pre-resize" || len(dimensions) != 1 {
+		t.Fatalf("pre-resize output boundary: output=%q dimensions=%v err=%v", buf[:n], dimensions, err)
 	}
 	n, err = conn.Read(buf)
-	if err != nil || string(buf[:n]) != "redraw" || len(dimensions) != 2 || dimensions[1] != [2]int{100, 30} {
-		t.Fatalf("after resize: output=%q dimensions=%v err=%v", buf[:n], dimensions, err)
+	if err != nil || string(buf[:n]) != "post-resize" || len(dimensions) != 2 || dimensions[1] != [2]int{100, 30} {
+		t.Fatalf("post-resize output boundary: output=%q dimensions=%v err=%v", buf[:n], dimensions, err)
+	}
+}
+
+func TestOrcadTermConnResizeBackWhileFirstResizeIsInFlight(t *testing.T) {
+	sender := &fakeMuxSender{}
+	conn := NewOrcadTermConn(sender, 1, nil, nil)
+	defer conn.Close()
+
+	snapshot, _ := json.Marshal(orcarpc.SnapshotStartPayload{Cols: 80, Rows: 24})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, StreamID: 1, Payload: snapshot})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
+	if err := conn.Resize(100, 30); err != nil {
+		t.Fatal(err)
+	}
+	conn.mu.Lock()
+	conn.lastResizeSentAt = time.Now().Add(-time.Second)
+	conn.mu.Unlock()
+	if err := conn.Resize(80, 24); err != nil {
+		t.Fatal(err)
+	}
+
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	if len(sender.resizes) != 2 || sender.resizes[0] != [2]int{100, 30} || sender.resizes[1] != [2]int{80, 24} {
+		t.Fatalf("resize reversal while first request was in flight: %v", sender.resizes)
+	}
+}
+
+func TestOrcadTermConnResizeRetriesAfterResubscribe(t *testing.T) {
+	sender := &fakeMuxSender{}
+	conn := NewOrcadTermConn(sender, 1, nil, nil)
+	defer conn.Close()
+
+	snapshot, _ := json.Marshal(orcarpc.SnapshotStartPayload{Cols: 80, Rows: 24})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, StreamID: 1, Payload: snapshot})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
+	if err := conn.Resize(100, 30); err != nil {
+		t.Fatal(err)
+	}
+	conn.mu.Lock()
+	conn.lastResizeSentAt = time.Now().Add(-time.Second)
+	conn.mu.Unlock()
+
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: orcarpc.MultiplexResubscribing})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, StreamID: 1, Payload: snapshot})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
+
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	if len(sender.resizes) != 2 || sender.resizes[1] != [2]int{100, 30} {
+		t.Fatalf("resize was not retried after resubscribe: %v", sender.resizes)
 	}
 }
 

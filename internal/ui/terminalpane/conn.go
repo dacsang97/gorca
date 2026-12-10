@@ -90,6 +90,8 @@ type OrcadTermConn struct {
 	pendingResizes       []pendingResize
 	desktopCols          int
 	desktopRows          int
+	requestedCols        int
+	requestedRows        int
 	desktopActive        bool
 	desktopWindowActive  bool
 	desktopFitMode       string
@@ -169,6 +171,7 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 	switch ev.Type {
 	case orcarpc.MultiplexResubscribing:
 		c.viewportReady, c.seenViewportFit, c.seenViewportDriver = false, false, false
+		c.requestedCols, c.requestedRows = 0, 0
 	case "fit-override-changed":
 		c.seenViewportFit = true
 		if c.remoteViewport && ev.Mode != c.desktopFitMode {
@@ -245,6 +248,9 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			if sp.Cols > 0 && sp.Rows > 0 {
 				c.lastCols = sp.Cols
 				c.lastRows = sp.Rows
+				if c.requestedCols == sp.Cols && c.requestedRows == sp.Rows {
+					c.requestedCols, c.requestedRows = 0, 0
+				}
 				c.appliedCols = sp.Cols
 				c.appliedRows = sp.Rows
 			}
@@ -325,6 +331,9 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		if json.Unmarshal(frame.Payload, &r) == nil && r.Cols > 0 && r.Rows > 0 {
 			c.mu.Lock()
 			c.lastCols, c.lastRows = r.Cols, r.Rows
+			if c.requestedCols == r.Cols && c.requestedRows == r.Rows {
+				c.requestedCols, c.requestedRows = 0, 0
+			}
 			if c.mobileFit || c.mobileDriverID != "" {
 				c.mobileCols, c.mobileRows = r.Cols, r.Rows
 			}
@@ -731,21 +740,14 @@ func (c *OrcadTermConn) Resize(cols, rows int) error {
 		return nil
 	}
 	// Suppress spurious SIGWINCH when only font pixel metrics (cellW/cellH) changed without changing grid cols×rows.
-	if c.lastCols == cols && c.lastRows == rows {
+	// Do not resize the local emulator here: output already written for the old grid can still be in flight.
+	// ResizeByConn applies the grid only when orcad's FIFO OpResized boundary arrives.
+	inFlight := c.requestedCols > 0 && c.requestedRows > 0
+	if (inFlight && c.requestedCols == cols && c.requestedRows == rows) || (!inFlight && c.lastCols == cols && c.lastRows == rows) {
 		c.mu.Unlock()
 		return nil
 	}
-	c.lastCols, c.lastRows = cols, rows
-	if c.seenFirstSnap && c.onResize != nil {
-		// Apply the resize in the reader after all earlier output has been fed
-		// to the terminal, but before any redraw caused by this request.
-		c.pendingResizes = append(c.pendingResizes, pendingResize{
-			offset: len(c.buf) - c.rpos,
-			cols:   cols,
-			rows:   rows,
-		})
-		c.cond.Signal()
-	}
+	c.requestedCols, c.requestedRows = cols, rows
 	now := time.Now()
 	if c.resizeTimer != nil {
 		c.resizeTimer.Stop()

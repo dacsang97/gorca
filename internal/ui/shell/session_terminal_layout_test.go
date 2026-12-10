@@ -47,6 +47,30 @@ func TestTerminalParentLayoutPreservesFourLeaves(t *testing.T) {
 	}
 }
 
+func TestTerminalParentProjectionDoesNotDuplicateActiveLeafTab(t *testing.T) {
+	parent := &orcarpc.TerminalParentLayout{
+		Root:         &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "a"},
+		ActiveLeafID: "a",
+	}
+	snap := &orcarpc.SessionTabsSnapshot{
+		ActiveTabID:   "tab",
+		ActiveGroupID: "main",
+		TabGroups: []orcarpc.SessionTabGroup{{
+			ID: "main", ActiveTabID: "tab", TabOrder: []string{"tab", "tab::a"},
+		}},
+		Tabs: []orcarpc.SessionTabItem{{
+			Type: "terminal", ID: "tab::a", ParentTabID: "tab", LeafID: "a", PtyID: "pty-a", ParentLayout: parent,
+		}},
+	}
+	root, _ := buildSplitTreeFromSessionTabs("wt", snap, nil)
+	if root == nil || len(root.Tabs) != 1 {
+		t.Fatalf("projected parent/child rows into %d tabs, want 1", len(root.Tabs))
+	}
+	if root.Tabs[0].ID != "orca-tab::a" || root.Tabs[0].TerminalHandle != "pty-a" {
+		t.Fatalf("wrong projected tab: %+v", root.Tabs[0])
+	}
+}
+
 func TestTerminalParentLayoutSplitsRightThenDown(t *testing.T) {
 	leaf := func(id string) *orcarpc.TerminalLayoutNode {
 		return &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: id}
