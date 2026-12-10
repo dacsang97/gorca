@@ -46,7 +46,7 @@ func HandleAutomationsClick(sidebarCollapsed bool) (nextSection string, nextSide
 
 // Render builds Orca's 40px Left App Rail at x = 0:
 //   - On macOS (`darwin`), spans a borderless `theme.HeaderH` window-drag band across the top so the
-//     1px right rail divider starts below the traffic-light buttons instead of intersecting Minimize.
+//     Workspaces' 1px right rail divider starts below the traffic-light buttons.
 //   - Top section: `Workspaces` and `Automations` (with attention status dot on failed/blocked runs).
 //   - Bottom section: `Pair Orca Mobile` QR and `Open Settings`.
 func Render(c *ui.Context, props Props) {
@@ -132,7 +132,9 @@ func Render(c *ui.Context, props Props) {
 					}
 				})
 			})
-			theme.VDivider(c, p.BorderSubtle)
+			if active == SectionWorkspaces {
+				theme.VDivider(c, p.BorderSubtle)
+			}
 		})
 	})
 }

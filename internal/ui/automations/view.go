@@ -49,32 +49,36 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 		winW -= 40
 	}
 
-	ui.Column(c).Grow(1).FillHeight().MinWidth(0).Background(p.BgPanel).Children(func() {
+	ui.Column(c).Grow(1).FillHeight().MinWidth(0).Background(p.BgChrome).Children(func() {
 		renderTopBar(c, s, viewMode, len(filtered), len(s.Rows), p, cb)
-		theme.HDivider(c, p.BorderSubtle)
 
-		switch viewMode {
-		case "detail":
-			if row := s.FindRow(s.SelectedRowKey); row != nil {
-				renderAutomationDetailPage(c, s, *row, showHost, winW, p, cb)
-			} else {
-				renderListSurface(c, s, "automations", filtered, showHost, winW, p, cb)
+		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Background(p.BgPanel).
+			Radius(theme.RadiusSheet, 0, 0, 0).Clip().Children(func() {
+			theme.HDivider(c, p.BorderSubtle)
+
+			switch viewMode {
+			case "detail":
+				if row := s.FindRow(s.SelectedRowKey); row != nil {
+					renderAutomationDetailPage(c, s, *row, showHost, winW, p, cb)
+				} else {
+					renderListSurface(c, s, "automations", filtered, showHost, winW, p, cb)
+				}
+			case "run":
+				if row := s.FindRow(s.SelectedRowKey); row != nil {
+					renderRunDetailsPage(c, s, *row, showHost, winW, p, cb)
+				} else {
+					renderListSurface(c, s, "automations", filtered, showHost, winW, p, cb)
+				}
+			case "runs":
+				renderListSurface(c, s, "runs", filtered, showHost, winW, p, cb)
+			default:
+				if len(s.Rows) == 0 {
+					renderEmptyState(c, s, winW, p, cb)
+				} else {
+					renderListSurface(c, s, "automations", filtered, showHost, winW, p, cb)
+				}
 			}
-		case "run":
-			if row := s.FindRow(s.SelectedRowKey); row != nil {
-				renderRunDetailsPage(c, s, *row, showHost, winW, p, cb)
-			} else {
-				renderListSurface(c, s, "automations", filtered, showHost, winW, p, cb)
-			}
-		case "runs":
-			renderListSurface(c, s, "runs", filtered, showHost, winW, p, cb)
-		default:
-			if len(s.Rows) == 0 {
-				renderEmptyState(c, s, winW, p, cb)
-			} else {
-				renderListSurface(c, s, "automations", filtered, showHost, winW, p, cb)
-			}
-		}
+		})
 	})
 
 	renderEditorModal(c, s, cb)
