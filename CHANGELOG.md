@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.3](https://github.com/dacsang97/gorca/compare/v0.13.2...v0.13.3) (2026-12-10)
+
+
+### Bug Fixes
+
+* **webshell:** allow Web Shell-only receipts without legacy Rust helpers ([#100](https://github.com/dacsang97/gorca/issues/100)) ([b3b0a79](https://github.com/dacsang97/gorca/commit/b3b0a7993cf406be3f8def791573904a5cd84240))
+
 ## [0.13.2](https://github.com/dacsang97/gorca/compare/v0.13.1...v0.13.2) (2026-12-10)
 
 
