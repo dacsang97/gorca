@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.1](https://github.com/dacsang97/gorca/compare/v0.14.0...v0.14.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **agents:** update Antigravity chat titles and preserve hook bindings across restarts ([#109](https://github.com/dacsang97/gorca/issues/109)) ([801ca49](https://github.com/dacsang97/gorca/commit/801ca4931028f59333f8f4eb588a8805a6f0985c))
+* **sidebar:** hide worktree removal for unreachable machines ([#107](https://github.com/dacsang97/gorca/issues/107)) ([c0e4b89](https://github.com/dacsang97/gorca/commit/c0e4b89e870f06652e3c4327ff27b2249ad0fc17))
+* **terminal:** refit paired splits and suppress duplicate OSC 11 replies ([#110](https://github.com/dacsang97/gorca/issues/110)) ([e9a55d0](https://github.com/dacsang97/gorca/commit/e9a55d0d9c6bd0c3a635a83da4092f8b028e931a))
+
 ## [0.14.0](https://github.com/dacsang97/gorca/compare/v0.13.3...v0.14.0) (2026-12-10)
 
 
