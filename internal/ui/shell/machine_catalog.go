@@ -137,6 +137,9 @@ func (a *App) machineCatalogsForSidebar(snap state.Snapshot) []sidebar.MachineCa
 			name = "Remote machine"
 		}
 		m := sidebar.MachineCatalog{ID: a.activeMachineID, Name: name, SavedName: name, Active: true, Projects: snap.Projects, Spaces: snap.Worktrees, Agents: snap.Agents}
+		if !snap.Runtime.Connected {
+			m.Status = "Offline"
+		}
 		if custom := a.machineNames[a.activeMachineID]; custom != "" && a.activeMachineID != "" {
 			m.Name = custom
 		}

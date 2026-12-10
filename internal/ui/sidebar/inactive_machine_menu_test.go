@@ -93,3 +93,44 @@ func TestContextMenusActOnTheRowsMachineWhicheverIsActive(t *testing.T) {
 		t.Fatalf("Remove Worktree targeted %v", removedSpace)
 	}
 }
+
+func TestSpaceMenuHidesRemoveOnlyForKnownUnreachablePairedMachine(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, status string
+		wantRemove       bool
+	}{
+		{"offline paired", "studio", "Offline", false},
+		{"unavailable paired", "studio", "Unavailable", false},
+		{"first check", "studio", "Loading…", true},
+		{"connected paired", "studio", "Connected", true},
+		{"local", "", "Offline", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewState()
+			project := state.Project{ID: "repo", Kind: "git", Path: "/srv/app"}
+			wt := state.Worktree{ID: "feature", Path: "/srv/feature"}
+			cb := Callbacks{
+				Palette:           theme.Dark,
+				OnRemoveWorktree:  func(string, string) {},
+				OnRenameWorkspace: func(string, string, string) {},
+			}
+			tester := ui.NewTester(func(c *ui.Context) {
+				row := ui.ButtonBase(c).Label("Feature").Size(100, 32)
+				spaceContextMenu(c, s, row, "feature", tc.id, tc.status, project, wt, "Feature", cb)
+			}, 320, 240)
+			tester.Frame()
+			if err := tester.RightClick("Feature"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Frame()
+			if err := tester.Click("Remove Worktree"); (err == nil) != tc.wantRemove {
+				t.Fatalf("Remove Worktree: err=%v, want visible=%t", err, tc.wantRemove)
+			}
+			if !tc.wantRemove {
+				if err := tester.Click("Rename Worktree…"); err != nil {
+					t.Fatalf("Rename should remain available: %v", err)
+				}
+			}
+		})
+	}
+}

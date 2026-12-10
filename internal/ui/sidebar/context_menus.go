@@ -161,9 +161,10 @@ func spaceNoun(project state.Project, wt state.Worktree) string {
 // spaceContextMenu gives a Space row a right-click menu to rename it, as
 // Orca's sidebar does, and to remove it, named for what removing does
 // (worktree or workspace). The main checkout can be renamed, not removed.
-func spaceContextMenu(c *ui.Context, s *State, target ui.Element, menuKey, machineID string, project state.Project, wt state.Worktree, title string, cb Callbacks) {
+func spaceContextMenu(c *ui.Context, s *State, target ui.Element, menuKey, machineID, machineStatus string, project state.Project, wt state.Worktree, title string, cb Callbacks) {
 	kind := spaceRemoveKind(project, wt)
-	canRemove := kind != removeNone && cb.OnRemoveWorktree != nil
+	unreachable := machineID != "" && (machineStatus == "Offline" || machineStatus == "Unavailable")
+	canRemove := kind != removeNone && cb.OnRemoveWorktree != nil && !unreachable
 	canRename := wt.ID != "" && cb.OnRenameWorkspace != nil
 	if !canRemove && !canRename {
 		return
