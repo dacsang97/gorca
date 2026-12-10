@@ -173,3 +173,31 @@ func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserMouseButtonValidation(t *testing.T) {
+	specs := getCommandSpecs()
+	for _, action := range []string{"click", "down", "up"} {
+		for _, tc := range []struct {
+			flags   []string
+			invalid bool
+		}{
+			{nil, false},
+			{[]string{"--button", "right"}, false},
+			{[]string{"--button="}, true},
+			{[]string{"--button", ""}, true},
+			{[]string{"--button"}, true},
+			{[]string{"--button", "invalid"}, true},
+		} {
+			argv := append([]string{"mouse", action}, tc.flags...)
+			parsed := NormalizeCommandPositionals(specs, ParseArgs(argv, specs))
+			err := ValidateCommandAndFlags(specs, parsed)
+			if tc.invalid {
+				if err == nil || err.Code != "invalid_argument" || !strings.Contains(err.Message, "--button") {
+					t.Errorf("%q: expected invalid --button error, got %v", argv, err)
+				}
+			} else if err != nil {
+				t.Errorf("%q: unexpected error: %v", argv, err)
+			}
+		}
+	}
+}
