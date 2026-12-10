@@ -290,7 +290,14 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			}
 		}
 	}
-	tabstrip.Render(c, leaf, &a.workspaceTabs, tabstrip.Callbacks{
+	header := leaf
+	if focused != leaf {
+		projected := *leaf
+		projected.Tabs = append([]splittree.Tab(nil), leaf.Tabs...)
+		projected.Tabs[leaf.ActiveTab].Title = focused.Tabs[0].Title
+		header = &projected
+	}
+	tabstrip.Render(c, header, &a.workspaceTabs, tabstrip.Callbacks{
 		Palette: p,
 		Zoomed:  zoomed,
 		Urgency: func(tab splittree.Tab) state.Urgency {

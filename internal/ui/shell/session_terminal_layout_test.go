@@ -92,18 +92,18 @@ func TestSplitTerminalHeaderKeepsOneEntryPerTab(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.Layout.Root, app.Layout.FocusedPaneID = buildSplitTreeFromSessionTabs("wt", snap, nil)
 	tester := ui.NewTester(app.View, 1000, 620)
-	assertHeader := func() {
+	assertHeader := func(title, hidden string) {
 		t.Helper()
 		tester.Frame()
-		if tester.HasText("Left shell") || !tester.HasText("Right shell") || !tester.HasText("notes.go") {
+		if tester.HasText(hidden) || !tester.HasText(title) || !tester.HasText("notes.go") {
 			t.Fatal("header must show one terminal tab alongside the editor")
 		}
 	}
-	assertHeader()
+	assertHeader("Right shell", "Left shell")
 	snap.ActiveTabID = "terminal::right"
 	snap.TabGroups[0].ActiveTabID = "terminal"
 	app.Layout.Root, app.Layout.FocusedPaneID = buildSplitTreeFromSessionTabs("wt", snap, nil)
-	assertHeader()
+	assertHeader("Right shell", "Left shell")
 	app.focusWorkspacePane(app.Layout.Root.First.PaneID)
-	assertHeader()
+	assertHeader("Left shell", "Right shell")
 }
