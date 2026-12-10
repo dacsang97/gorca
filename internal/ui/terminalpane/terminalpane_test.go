@@ -3,13 +3,16 @@ package terminalpane
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/egoist/mygo/plugins/terminal"
 )
 
 type fakeMuxSender struct {
@@ -353,4 +356,72 @@ func TestOrcadTermConnMobileFitOverlayAndRestore(t *testing.T) {
 		t.Fatalf("expected local terminal resized to 160x48 and state callbacks fired, dims=%v stateChanges=%d", resizedDims, stateChanges)
 	}
 	mu.Unlock()
+}
+
+func TestOrcadTermConnResyncClearsStaleScrollbackAndBackpressure(t *testing.T) {
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	sender := &fakeMuxSender{}
+	var term *terminal.Terminal
+	conn := NewOrcadTermConn(sender, 9, func(cols, rows int) {
+		if term != nil {
+			term.Resize(cols, rows)
+		}
+	}, nil)
+	var err error
+	term, err = terminal.New(terminal.Options{Conn: conn, ResizeByConn: true})
+	if err != nil {
+		t.Fatalf("terminal.New: %v", err)
+	}
+	defer func() {
+		_ = conn.Close()
+		_ = term.Close()
+	}()
+
+	startPayload, _ := json.Marshal(orcarpc.SnapshotStartPayload{Cols: 60, Rows: 6})
+	sendSnapshot := func(scrollback, screen string) {
+		conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, StreamID: 9, Payload: startPayload})
+		if scrollback != "" {
+			conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotChunk, StreamID: 9, Payload: []byte(scrollback)})
+		}
+		conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotChunk, StreamID: 9, Payload: []byte(screen)})
+		conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 9})
+	}
+
+	// 1. Initial snapshot with 3 scrollback lines + 2 screen lines.
+	initialSB := "sb-old-1\r\nsb-old-2\r\nsb-old-3\r\n\x1b[6;1H\x1bD\x1bD\x1bD"
+	initialScreen := "\x18\x1b\\\x1b[?2026l\x1b[H\x1b[2Jscreen-1\r\nscreen-2"
+	sendSnapshot(initialSB, initialScreen)
+
+	// 2. Drive client buffer above pauseHighWatermark to trip c.paused == true, then resync
+	// (simulating switching away while noisy output was queued, then switching back).
+	conn.mu.Lock()
+	conn.paused = true
+	conn.mu.Unlock()
+
+	resyncSB := "sb-new-1\r\nsb-new-2\r\nsb-new-3\r\nsb-new-4\r\n\x1b[6;1H\x1bD\x1bD\x1bD\x1bD"
+	resyncScreen := "\x18\x1b\\\x1b[?2026l\x1b[H\x1b[2Jactive-top\r\nactive-bottom\x1b[2;14H"
+	sendSnapshot(resyncSB, resyncScreen)
+	// Second resync cycle to verify scrollback is never duplicated across repeated tab switches.
+	sendSnapshot(resyncSB, resyncScreen)
+
+	deadline := time.Now().Add(2 * time.Second)
+	want := "sb-new-1\nsb-new-2\nsb-new-3\nsb-new-4\nactive-top\nactive-bottom"
+	for time.Now().Before(deadline) {
+		if strings.TrimSpace(term.Text()) == want {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := strings.TrimSpace(term.Text()); got != want {
+		t.Fatalf("resync scrollback/screen mismatch (stale or duplicated scrollback):\ngot:\n%s\nwant:\n%s", got, want)
+	}
+
+	sender.mu.Lock()
+	pauses := append([]bool(nil), sender.pauses...)
+	sender.mu.Unlock()
+	if len(pauses) == 0 || pauses[len(pauses)-1] != false {
+		t.Fatalf("expected OpSnapshotStart buffer reset to release stale client backpressure (SendSetOutputPaused(false)), got %v", fmt.Sprintf("%v", pauses))
+	}
 }

@@ -49,182 +49,186 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 	}
 
 	ui.Column(c).FillWidth().Shrink(0).Background(p.BgChrome).Children(func() {
-		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingRight(10).
-			Gap(4).AlignItems(ui.Center)
+		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(theme.Space1).PaddingRight(10).
+			AlignItems(ui.Center)
 
 		bar.Children(func() {
-			tabs := ui.TabsBase(c, &leaf.ActiveTab, len(leaf.Tabs))
-			tabs.List.Shrink(1).MinWidth(0).Height(theme.HeaderH).Children(func() {
-				// Center the tabs above the scrollbar's separate bottom gutter.
-				scroll := ui.ScrollHorizontal(c).MinWidth(0).Height(theme.HeaderH).
-					PaddingTop((theme.HeaderH - theme.TabH) / 2).
-					AlignItems(ui.Start).ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: theme.Space1, ThumbWidth: 2}).Gap(2)
-				windowWidth, _ := c.Size()
-				next := State{
-					paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab,
-					scrollID: scroll.ID(), scrollWidth: scroll.LayoutBounds().W, windowWidth: windowWidth,
-				}
-				// The selected tab can be clipped when a sidebar takes some of the strip's width.
-				revealActive := *viewState != next
-				*viewState = next
-				labels := labelsForTabs(leaf.Tabs)
-				tabShowsUnread := func(idx int) bool {
-					if idx < 0 || idx >= len(leaf.Tabs) || idx == leaf.ActiveTab || cb.Unread == nil {
-						return false
+			if len(leaf.Tabs) > 0 {
+				tabs := ui.TabsBase(c, &leaf.ActiveTab, len(leaf.Tabs))
+				tabs.List.Shrink(1).MinWidth(0).Height(theme.HeaderH).MarginRight(theme.Space1).Children(func() {
+					// Center the tabs above the scrollbar's separate bottom gutter.
+					scroll := ui.ScrollHorizontal(c).MinWidth(0).Height(theme.HeaderH).
+						PaddingTop((theme.HeaderH - theme.TabH) / 2).
+						AlignItems(ui.Start).ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: theme.Space1, ThumbWidth: 2}).Gap(2)
+					windowWidth, _ := c.Size()
+					next := State{
+						paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab,
+						scrollID: scroll.ID(), scrollWidth: scroll.LayoutBounds().W, windowWidth: windowWidth,
 					}
-					t := leaf.Tabs[idx]
-					if !cb.Unread(t) {
-						return false
-					}
-					urg := t.Urgency
-					if cb.Urgency != nil {
-						urg = cb.Urgency(t)
-					}
-					return urg != state.UrgencyWorking && urg != state.UrgencyBlocked
-				}
-				scroll.Children(func() {
-					for i, tab := range leaf.Tabs {
-						isActive := i == leaf.ActiveTab
-						label := labels[i]
-						tabRow := ui.Row(c.Key(tab.ID)).Height(theme.TabH).Shrink(0).Role(ui.RoleNone)
-						tabRow.PopoverMenu(func(menu *ui.Menu) {
-							if menu.Item("Copy ID").Chosen() {
-								c.WriteClipboard(tab.CopyID())
-							}
-						})
-
-						urgency := tab.Urgency
+					// The selected tab can be clipped when a sidebar takes some of the strip's width.
+					revealActive := *viewState != next
+					*viewState = next
+					labels := labelsForTabs(leaf.Tabs)
+					tabShowsUnread := func(idx int) bool {
+						if idx < 0 || idx >= len(leaf.Tabs) || idx == leaf.ActiveTab || cb.Unread == nil {
+							return false
+						}
+						t := leaf.Tabs[idx]
+						if !cb.Unread(t) {
+							return false
+						}
+						urg := t.Urgency
 						if cb.Urgency != nil {
-							urgency = cb.Urgency(tab)
+							urg = cb.Urgency(t)
 						}
-						showUnread := tabShowsUnread(i)
-
-						hovered := tabRow.Hovered() || tabRow.FocusWithin()
-						txtCol := p.TextMuted
-						if isActive {
-							tabRow.Radius(theme.RadiusMD)
-							if p.IsDark {
-								tabRow.Background(p.BgSurface).Border(1, p.BorderSubtle)
-							} else {
-								tabRow.Background(p.BgPanel)
-								p.Elevate(tabRow, theme.ElevationTooltip)
-							}
-							if revealActive {
-								tabRow.ScrollIntoView(ui.ScrollIntoViewOptions{Inline: ui.ScrollEnd})
-							}
-							txtCol = p.TextPrimary
-						} else if showUnread {
-							if hovered {
-								tabRow.Radius(theme.RadiusMD).Background(p.Warning.Alpha(0.20))
-							} else {
-								tabRow.Radius(theme.RadiusMD).Background(p.WarningSoft)
-							}
-							txtCol = p.TextPrimary
-						} else if hovered {
-							tabRow.Radius(theme.RadiusMD).Background(p.FillTertiary)
-							txtCol = p.TextSecondary
-						}
-						nextFilled := i+1 == leaf.ActiveTab || tabShowsUnread(i+1)
-						if !isActive && !showUnread && !hovered && i+1 < len(leaf.Tabs) && !nextFilled {
-							tabRow.Draw(func(painter *ui.Painter, r ui.Rect) {
-								painter.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + (r.H-12)/2, W: 1, H: 12}, p.BorderSubtle, 0)
-							})
-						}
-
-						if dropped, ok := ui.Drop[splittree.TabDrag](tabRow); ok && dropped.SourcePaneID == leaf.PaneID && cb.OnReorder != nil {
-							cb.OnReorder(leaf.PaneID, dropped.TabIndex, i)
-						}
-
-						tabRow.Children(func() {
-							const itemGap = 6
-							tEl := tabs.Tab(i).Label(label.accessible).
-								Height(theme.TabH).PaddingLeft(10).PaddingRight(2).Gap(itemGap).
-								AlignItems(ui.Center).Cursor(ui.CursorPointer).Drag(splittree.TabDrag{
-								SourcePaneID: leaf.PaneID,
-								TabIndex:     i,
-								TabID:        tab.ID,
-							})
-							tEl.Children(func() {
-								renderTabLeadingIcon(c, tab, cb, p, txtCol, isActive, showUnread, hovered)
-								if showUnread {
-									ui.Icon(c, icons.BellFilled).Size(12, 12).TextColor(p.Warning).Shrink(0)
-								} else {
-									switch urgency {
-									case state.UrgencyWorking:
-										uikit.Spinner(c, 11, p.UrgencyWorking)
-									case state.UrgencyBlocked:
-										ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyBlocked)
-									}
-								}
-								if tab.Dirty {
-									ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.Warning)
-								}
-								title := ui.Text(c, label.display).FontSize(theme.FontSM + 0.5).TextColor(txtCol).
-									SingleLine().MaxWidth(172).Ellipsis("…")
-								if isActive || showUnread {
-									title.FontWeight(theme.WeightMedium)
-								}
-								if isActive && cb.Zoomed {
-									ui.Icon(c, icons.Unzoom).Size(12, 12).TextColor(p.Accent).Shrink(0)
-								}
-							})
-							if tEl.Clicked() && cb.OnSelect != nil {
-								cb.OnSelect(leaf.PaneID, i)
-							}
-
-							// A tab is a leaf in MyGo's accessibility tree. Its Close
-							// button stays discoverable as a sibling even when its ink is hidden,
-							// while painting only a concentric 16×16 inner hover pill.
-							const closeBox = 16
-							const closeRightPad = 6
-							close := ui.ButtonBase(c).Size(closeBox+closeRightPad, theme.TabH).PaddingRight(closeRightPad).
-								AlignItems(ui.Center).Justify(ui.Center).
-								Label("Close " + label.accessible).Tooltip("Close " + label.accessible).
-								FocusRing(true).FocusRingOffset(-3).Cursor(ui.CursorPointer)
-							if !isActive && !hovered {
-								close.Opacity(0)
-							}
-							closeInk := p.TextMuted
-							var closeBg ui.Color
-							switch {
-							case close.Pressed():
-								closeBg = p.Fill
-								closeInk = p.TextPrimary
-							case close.Hovered() || close.Focused():
-								closeBg = p.FillSecondary
-								closeInk = p.TextPrimary
-							case isActive:
-								closeInk = p.TextSecondary
-							}
-							close.Children(func() {
-								pill := ui.Row(c).Size(closeBox, closeBox).Radius(theme.RadiusXS).
-									AlignItems(ui.Center).Justify(ui.Center).Transition(theme.ButtonTransition)
-								if closeBg.A > 0 {
-									pill.Background(closeBg)
-								}
-								pill.Children(func() {
-									ui.Icon(c, icons.Close).Size(10.5, 10.5).TextColor(closeInk)
-								})
-							})
-							if close.Clicked() && cb.OnClose != nil {
-								cb.OnClose(leaf.PaneID, i)
-							}
-						})
+						return urg != state.UrgencyWorking && urg != state.UrgencyBlocked
 					}
-				})
-			})
+					scroll.Children(func() {
+						for i, tab := range leaf.Tabs {
+							isActive := i == leaf.ActiveTab
+							label := labels[i]
+							tabRow := ui.Row(c.Key(tab.ID)).Height(theme.TabH).Shrink(0).Role(ui.RoleNone)
+							tabRow.PopoverMenu(func(menu *ui.Menu) {
+								if menu.Item("Copy ID").Chosen() {
+									c.WriteClipboard(tab.CopyID())
+								}
+							})
 
-			ui.Box(c).Grow(1).FillHeight().DragWindow()
-			ui.Row(c).Height(theme.TabH).Shrink(0).Gap(theme.Space1).AlignItems(ui.Center).Children(func() {
-				uikit.StyleActionIcon(c, ui.ButtonBase(c.Key("new-tab")), icons.Plus, p, uikit.ActionIconProps{
-					BoxSize:   theme.ControlSM,
-					GlyphSize: 15,
-					Title:     "New tab",
-				}).PopoverMenuButton(cb.NewMenu)
-				if cb.Trailing != nil {
-					cb.Trailing()
-				}
-			})
+							urgency := tab.Urgency
+							if cb.Urgency != nil {
+								urgency = cb.Urgency(tab)
+							}
+							showUnread := tabShowsUnread(i)
+
+							hovered := tabRow.Hovered() || tabRow.FocusWithin()
+							txtCol := p.TextMuted
+							if isActive {
+								tabRow.Radius(theme.RadiusMD)
+								if p.IsDark {
+									tabRow.Background(p.BgSurface).Border(1, p.BorderSubtle)
+								} else {
+									tabRow.Background(p.BgPanel)
+									p.Elevate(tabRow, theme.ElevationTooltip)
+								}
+								if revealActive {
+									tabRow.ScrollIntoView(ui.ScrollIntoViewOptions{Inline: ui.ScrollEnd})
+								}
+								txtCol = p.TextPrimary
+							} else if showUnread {
+								if hovered {
+									tabRow.Radius(theme.RadiusMD).Background(p.Warning.Alpha(0.20))
+								} else {
+									tabRow.Radius(theme.RadiusMD).Background(p.WarningSoft)
+								}
+								txtCol = p.TextPrimary
+							} else if hovered {
+								tabRow.Radius(theme.RadiusMD).Background(p.FillTertiary)
+								txtCol = p.TextSecondary
+							}
+							nextFilled := i+1 == leaf.ActiveTab || tabShowsUnread(i+1)
+							if !isActive && !showUnread && !hovered && i+1 < len(leaf.Tabs) && !nextFilled {
+								tabRow.Draw(func(painter *ui.Painter, r ui.Rect) {
+									painter.Fill(ui.Rect{X: r.X + r.W - 1, Y: r.Y + (r.H-12)/2, W: 1, H: 12}, p.BorderSubtle, 0)
+								})
+							}
+
+							if dropped, ok := ui.Drop[splittree.TabDrag](tabRow); ok && dropped.SourcePaneID == leaf.PaneID && cb.OnReorder != nil {
+								cb.OnReorder(leaf.PaneID, dropped.TabIndex, i)
+							}
+
+							tabRow.Children(func() {
+								const itemGap = 6
+								tEl := tabs.Tab(i).Label(label.accessible).
+									Height(theme.TabH).PaddingLeft(10).PaddingRight(2).Gap(itemGap).
+									AlignItems(ui.Center).Cursor(ui.CursorPointer).Drag(splittree.TabDrag{
+									SourcePaneID: leaf.PaneID,
+									TabIndex:     i,
+									TabID:        tab.ID,
+								})
+								tEl.Children(func() {
+									renderTabLeadingIcon(c, tab, cb, p, txtCol, isActive, showUnread, hovered)
+									if showUnread {
+										ui.Icon(c, icons.BellFilled).Size(12, 12).TextColor(p.Warning).Shrink(0)
+									} else {
+										switch urgency {
+										case state.UrgencyWorking:
+											uikit.Spinner(c, 11, p.UrgencyWorking)
+										case state.UrgencyBlocked:
+											ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.UrgencyBlocked)
+										}
+									}
+									if tab.Dirty {
+										ui.Box(c).Size(6, 6).Radius(theme.RadiusPill).Shrink(0).Background(p.Warning)
+									}
+									title := ui.Text(c, label.display).FontSize(theme.FontSM + 0.5).TextColor(txtCol).
+										SingleLine().MaxWidth(172).Ellipsis("…")
+									if isActive || showUnread {
+										title.FontWeight(theme.WeightMedium)
+									}
+									if isActive && cb.Zoomed {
+										ui.Icon(c, icons.Unzoom).Size(12, 12).TextColor(p.Accent).Shrink(0)
+									}
+								})
+								if tEl.Clicked() && cb.OnSelect != nil {
+									cb.OnSelect(leaf.PaneID, i)
+								}
+
+								// A tab is a leaf in MyGo's accessibility tree. Its Close
+								// button stays discoverable as a sibling even when its ink is hidden,
+								// while painting only a concentric 16×16 inner hover pill.
+								const closeBox = 16
+								const closeRightPad = 6
+								close := ui.ButtonBase(c).Size(closeBox+closeRightPad, theme.TabH).PaddingRight(closeRightPad).
+									AlignItems(ui.Center).Justify(ui.Center).
+									Label("Close " + label.accessible).Tooltip("Close " + label.accessible).
+									FocusRing(true).FocusRingOffset(-3).Cursor(ui.CursorPointer)
+								if !isActive && !hovered {
+									close.Opacity(0)
+								}
+								closeInk := p.TextMuted
+								var closeBg ui.Color
+								switch {
+								case close.Pressed():
+									closeBg = p.Fill
+									closeInk = p.TextPrimary
+								case close.Hovered() || close.Focused():
+									closeBg = p.FillSecondary
+									closeInk = p.TextPrimary
+								case isActive:
+									closeInk = p.TextSecondary
+								}
+								close.Children(func() {
+									pill := ui.Row(c).Size(closeBox, closeBox).Radius(theme.RadiusXS).
+										AlignItems(ui.Center).Justify(ui.Center).Transition(theme.ButtonTransition)
+									if closeBg.A > 0 {
+										pill.Background(closeBg)
+									}
+									pill.Children(func() {
+										ui.Icon(c, icons.Close).Size(10.5, 10.5).TextColor(closeInk)
+									})
+								})
+								if close.Clicked() && cb.OnClose != nil {
+									cb.OnClose(leaf.PaneID, i)
+								}
+							})
+						}
+					})
+				})
+			} else {
+				*viewState = State{paneID: leaf.PaneID}
+			}
+
+			uikit.StyleActionIcon(c, ui.ButtonBase(c.Key("new-tab")), icons.Plus, p, uikit.ActionIconProps{
+				BoxSize:   theme.ControlSM,
+				GlyphSize: 15,
+				Title:     "New tab",
+			}).PopoverMenuButton(cb.NewMenu)
+
+			ui.Box(c).Grow(1).MinWidth(0).FillHeight().DragWindow()
+
+			if cb.Trailing != nil {
+				ui.Row(c).Height(theme.TabH).Shrink(0).MarginLeft(theme.Space1).Gap(theme.Space1).AlignItems(ui.Center).Children(cb.Trailing)
+			}
 		})
 	})
 }

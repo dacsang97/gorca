@@ -1289,6 +1289,85 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 	}
 }
 
+// LookupLastSessionID returns the last authenticated foreground provider session/conversation ID
+// observed on `handle` (even right after the foreground CLI process exits), filtering out synthetic
+// fallback IDs (`pi-<pid>`, `omp-<pid>-<epoch>`) that have no corresponding provider transcript.
+func (m *agentHookManager) LookupLastSessionID(handle, normAgent string) string {
+	if m == nil || handle == "" {
+		return ""
+	}
+	var sid string
+	m.mu.Lock()
+	if b := m.byHandle[handle]; b != nil {
+		sid = strings.TrimSpace(firstNonempty(b.AntigravitySubagentParent, b.ActiveSessionID))
+	}
+	m.mu.Unlock()
+	if sid == "" {
+		if p, ok := m.bindingFilePath(handle); ok {
+			if raw, err := os.ReadFile(p); err == nil {
+				var persisted persistedPaneHookBinding
+				if json.Unmarshal(raw, &persisted) == nil {
+					sid = strings.TrimSpace(firstNonempty(persisted.AntigravitySubagentParent, persisted.ActiveSessionID))
+				}
+			}
+		}
+	}
+	if isSyntheticPiFamilySessionID(sid, normAgent) {
+		return ""
+	}
+	return sid
+}
+
+func isSyntheticPiFamilySessionID(sid, normAgent string) bool {
+	if sid == "" {
+		return false
+	}
+	for _, prefix := range []string{"pi-", "omp-"} {
+		if normAgent != "" && normAgent+"-" != prefix {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(sid, prefix); ok && rest != "" {
+			allDigitsOrDash := true
+			for i := 0; i < len(rest); i++ {
+				ch := rest[i]
+				if (ch < '0' || ch > '9') && ch != '-' {
+					allDigitsOrDash = false
+					break
+				}
+			}
+			if allDigitsOrDash {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasVerifiedLiveAgentPID requires an active authenticated Managed Hook binding with a concrete
+// non-zero `AgentPID` verified alive against the OS process table (never skipping PID check when `AgentPID == 0`).
+func (m *agentHookManager) HasVerifiedLiveAgentPID(sess ptyhost.Session, wantAgent string) bool {
+	if m == nil || !sess.IsAlive {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.enabled {
+		return false
+	}
+	b := m.byHandle[sess.SessionID]
+	if b == nil || b.Generation != m.generation || !b.Active || b.AgentType != wantAgent || b.AgentPID <= 0 {
+		return false
+	}
+	if sess.IncarnationID != "" && b.IncarnationID != sess.IncarnationID {
+		return false
+	}
+	if b.AgentPIDStartMS > 0 {
+		return orcad.IsSameLiveProcess(b.AgentPID, b.AgentPIDStartMS)
+	}
+	alive, _ := orcad.ProbeProcessAlive(b.AgentPID)
+	return alive
+}
+
 // LocalTitles returns the owner-local `terminalHandle -> firstDerivedTitle` projection
 // verified against currently live PTY incarnations.
 func (m *agentHookManager) LocalTitles(ctx context.Context) map[string]string {

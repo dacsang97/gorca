@@ -1912,20 +1912,21 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		return nil, rpcError("migration_required", "Complete profile migration before creating tabs")
 	}
 	var p struct {
-		Worktree       string            `json:"worktree"`
-		TargetGroupID  string            `json:"targetGroupId"`
-		SplitDirection string            `json:"splitDirection"`
-		AfterTabID     string            `json:"afterTabId"`
-		AfterLeafID    string            `json:"afterLeafId"`
-		Command        string            `json:"command"`
-		Shell          string            `json:"shell"`
-		Cwd            string            `json:"cwd"`
-		Title          string            `json:"title"`
-		Agent          string            `json:"agent"`
-		LaunchAgent    string            `json:"launchAgent"`
-		Env            map[string]string `json:"env"`
-		Activate       *bool             `json:"activate"`
-		Select         *bool             `json:"select"`
+		Worktree              string            `json:"worktree"`
+		TargetGroupID         string            `json:"targetGroupId"`
+		SplitDirection        string            `json:"splitDirection"`
+		AfterTabID            string            `json:"afterTabId"`
+		AfterLeafID           string            `json:"afterLeafId"`
+		Command               string            `json:"command"`
+		Shell                 string            `json:"shell"`
+		Cwd                   string            `json:"cwd"`
+		Title                 string            `json:"title"`
+		Agent                 string            `json:"agent"`
+		LaunchAgent           string            `json:"launchAgent"`
+		ResumeAutomationRunID string            `json:"resumeAutomationRunId"`
+		Env                   map[string]string `json:"env"`
+		Activate              *bool             `json:"activate"`
+		Select                *bool             `json:"select"`
 	}
 	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" {
 		return nil, rpcError("invalid_argument", "worktree is required")
@@ -1935,12 +1936,40 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		return nil, rpcError("invalid_argument", "split requires a source tab and horizontal or vertical direction")
 	}
 	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
+	makeActive := true
+	if p.Activate != nil || p.Select != nil {
+		act := p.Activate != nil && *p.Activate
+		sel := p.Select != nil && *p.Select
+		makeActive = act || sel
+	}
+
+	reqAgent := strings.TrimSpace(firstNonempty(p.LaunchAgent, p.Agent))
+	cmdStr := strings.TrimSpace(p.Command)
+	resumeRunID := strings.TrimSpace(p.ResumeAutomationRunID)
+	var resumeAuto *Automation
+	if resumeRunID != "" {
+		existingOut, resolvedAgent, resolvedCmd, resolvedShell, resolvedCwd, resolvedTitle, resolvedEnv, matchedAuto, rpcErr := c.prepareResumeAutomationRunTab(ctx, store, wt, resumeRunID, reqAgent, p.Shell, p.Cwd, p.Title, p.Env, makeActive)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		if existingOut != nil {
+			return existingOut, nil
+		}
+		reqAgent = resolvedAgent
+		if resolvedCmd != "" {
+			cmdStr = resolvedCmd
+		}
+		p.Shell = resolvedShell
+		p.Cwd = resolvedCwd
+		p.Title = resolvedTitle
+		p.Env = resolvedEnv
+		resumeAuto = matchedAuto
+	}
+
 	tabID, _ := orcad.NewUUIDv4()
 	entityID, _ := orcad.NewUUIDv4()
 	nowMS := float64(time.Now().UnixMilli())
 
-	reqAgent := strings.TrimSpace(firstNonempty(p.LaunchAgent, p.Agent))
-	cmdStr := strings.TrimSpace(p.Command)
 	if cmdStr == "" && reqAgent != "" {
 		cmdStr, p.Shell, p.Env = detectedAgentCommand(reqAgent, p.Shell, p.Env)
 	}
@@ -1951,12 +1980,6 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		} else {
 			title = "Terminal"
 		}
-	}
-	makeActive := true
-	if p.Activate != nil || p.Select != nil {
-		act := p.Activate != nil && *p.Activate
-		sel := p.Select != nil && *p.Select
-		makeActive = act || sel
 	}
 	if p.AfterLeafID != "" {
 		item, rpcErr := c.createTerminalPaneSplit(ctx, store, wt, p.AfterTabID, p.AfterLeafID, p.SplitDirection, orcarpc.TerminalCreateParams{
@@ -2042,6 +2065,9 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	epoch := "saved"
 	snapVer := 1
 	if c.server != nil {
+		if resumeRunID != "" && spawned.Handle != "" {
+			c.rebindResumedAutomationRunTab(ctx, store, resumeRunID, spawned.Handle, tabID+":"+tabID, resumeAuto)
+		}
 		epoch = "gorca:" + c.server.id
 		snapVer = c.server.broadcastSessionTabsUpdated(wt)
 	}
@@ -2075,6 +2101,186 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		"publicationEpoch": epoch,
 		"snapshotVersion":  snapVer,
 	}, nil
+}
+
+func (c catalog) prepareResumeAutomationRunTab(
+	ctx context.Context,
+	store *profile.Store,
+	wt string,
+	runID string,
+	fallbackAgent string,
+	shell string,
+	cwd string,
+	title string,
+	env map[string]string,
+	makeActive bool,
+) (
+	existingOut map[string]any,
+	resolvedAgent string,
+	resolvedCmd string,
+	resolvedShell string,
+	resolvedCwd string,
+	resolvedTitle string,
+	resolvedEnv map[string]string,
+	matchedAuto *Automation,
+	rpcErr *orcarpc.RPCError,
+) {
+	autos, runs, err := loadAutomationSnapshotFromStore(ctx, store)
+	if err != nil {
+		return nil, "", "", "", "", "", nil, nil, rpcError("runtime_error", err.Error())
+	}
+	var matchedRun *AutomationRun
+	for i := range runs {
+		if runs[i].ID == runID {
+			matchedRun = &runs[i]
+			break
+		}
+	}
+	if matchedRun == nil {
+		return nil, "", "", "", "", "", nil, nil, rpcError("not_found", "Automation run not found")
+	}
+	var autoVal Automation
+	for i := range autos {
+		if autos[i].ID == matchedRun.AutomationID {
+			autoVal = autos[i]
+			matchedAuto = &autoVal
+			break
+		}
+	}
+
+	rawRunWT := ""
+	if matchedRun.WorkspaceID != nil {
+		rawRunWT = strings.TrimSpace(*matchedRun.WorkspaceID)
+	}
+	if rawRunWT == "" && matchedAuto != nil && matchedAuto.WorkspaceMode != "new_per_run" && matchedAuto.WorkspaceID != nil {
+		rawRunWT = strings.TrimSpace(*matchedAuto.WorkspaceID)
+	}
+	if rawRunWT == "" {
+		return nil, "", "", "", "", "", nil, nil, rpcError("invalid_argument", "Automation run did not launch a workspace")
+	}
+	runWT := c.canonicalSavedWorktreeKey(rawRunWT)
+	if !workspace.WorktreeIDsEqual(runWT, wt) {
+		return nil, "", "", "", "", "", nil, nil, rpcError("invalid_argument", "Automation run belongs to a different workspace")
+	}
+
+	// 1. If the run's PTY session is still alive and bound to a saved tab in `wt`, activate and return it directly!
+	if matchedRun.TerminalPtyID != nil && *matchedRun.TerminalPtyID != "" && c.server != nil && c.server.terminal != nil && c.server.terminal.hasLiveHost() {
+		liveHandle := strings.TrimSpace(*matchedRun.TerminalPtyID)
+		if sessions, sErr := c.server.terminal.listSessions(ctx); sErr == nil {
+			alive := false
+			for _, sess := range sessions.Sessions {
+				if sess.SessionID == liveHandle && sess.IsAlive {
+					alive = true
+					break
+				}
+			}
+			if alive {
+				snap := c.savedTabsSnapshotWithLive(wt, &sessions)
+				wantTabID := ""
+				if matchedRun.TerminalPaneKey != nil {
+					if parts := strings.SplitN(*matchedRun.TerminalPaneKey, ":", 2); len(parts) >= 1 {
+						wantTabID = parts[0]
+					}
+				}
+				for _, st := range snap.Tabs {
+					if st.Type != "terminal" {
+						continue
+					}
+					if st.Terminal == liveHandle || st.PtyID == liveHandle || (wantTabID != "" && st.ID == wantTabID) {
+						existingTab := st
+						snapVer := snap.SnapshotVersion
+						if makeActive {
+							actRaw, _ := json.Marshal(map[string]any{
+								"worktree": "id:" + wt,
+								"tabId":    existingTab.ID,
+							})
+							_, _ = c.mutateActivateTab(ctx, actRaw)
+							existingTab.IsActive = true
+							snapVer = c.server.broadcastSessionTabsUpdated(wt)
+						}
+						return map[string]any{
+							"tab":              existingTab,
+							"publicationEpoch": "gorca:" + c.server.id,
+							"snapshotVersion":  snapVer,
+							"reused":           true,
+						}, "", "", "", "", "", nil, matchedAuto, nil
+					}
+				}
+			}
+		}
+	}
+
+	// 2. PTY already exited or was pruned: resolve worktree path and build shell-safe CLI resume plan!
+	resolvedCwd = strings.TrimSpace(cwd)
+	if resolvedCwd == "" {
+		wtInfo, wErr := c.resolveWorktree(ctx, wt)
+		if wErr != nil || strings.TrimSpace(wtInfo.Path) == "" {
+			return nil, "", "", "", "", "", nil, nil, rpcError("not_found", "Run workspace is no longer available on this host")
+		}
+		resolvedCwd = wtInfo.Path
+	}
+
+	rawAgent := firstNonempty(autoVal.AgentID, fallbackAgent)
+	resolvedAgent = strings.TrimSpace(rawAgent)
+	if normAg, nErr := NormalizeAutomationAgentID(rawAgent); nErr == nil {
+		resolvedAgent = normAg
+	}
+
+	providerSID := ""
+	if matchedRun.Usage != nil && matchedRun.Usage.ProviderSessionID != nil {
+		providerSID = strings.TrimSpace(*matchedRun.Usage.ProviderSessionID)
+	}
+	if providerSID == "" && c.server != nil && c.server.agentHooks != nil && matchedRun.TerminalPtyID != nil {
+		providerSID = c.server.agentHooks.LookupLastSessionID(*matchedRun.TerminalPtyID, resolvedAgent)
+	}
+
+	resolvedTitle = strings.TrimSpace(firstNonempty(title, matchedRun.Title, autoVal.Name))
+	resolvedShell = shell
+	resolvedEnv = env
+
+	if resolvedAgent != "" && c.server != nil {
+		if execPath := terminalAgentExecutable(resolvedAgent); execPath != "" {
+			if plan, pErr := BuildShellSafePTYResumePlan(resolvedAgent, execPath, shell, autoVal, resolvedCwd, c.server.root, providerSID); pErr == nil {
+				resolvedCmd = plan.Command
+				resolvedShell = plan.Shell
+				mergedEnv := make(map[string]string, len(env)+len(plan.Env))
+				for k, v := range env {
+					mergedEnv[k] = v
+				}
+				for k, v := range plan.Env {
+					mergedEnv[k] = v
+				}
+				resolvedEnv = mergedEnv
+			}
+		}
+	}
+
+	return nil, resolvedAgent, resolvedCmd, resolvedShell, resolvedCwd, resolvedTitle, resolvedEnv, matchedAuto, nil
+}
+
+func (c catalog) rebindResumedAutomationRunTab(ctx context.Context, store *profile.Store, runID, handle, paneKey string, auto *Automation) {
+	if store == nil || runID == "" || handle == "" {
+		return
+	}
+	hCopy := handle
+	pkCopy := paneKey
+	_ = mutateAutomationsInStore(ctx, store, "", false, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		changed := false
+		for i := range curRuns {
+			if curRuns[i].ID == runID {
+				curRuns[i].TerminalPtyID = &hCopy
+				curRuns[i].TerminalSessionID = &hCopy
+				curRuns[i].TerminalPaneKey = &pkCopy
+				changed = true
+				break
+			}
+		}
+		return curAutos, curRuns, false, changed, nil
+	})
+	if c.server != nil && c.server.automations != nil && auto != nil {
+		sel := c.server.automations.projectItemSelector(ctx, *auto)
+		c.server.emitAutomationsChanged(toChangeSelector(sel), "run")
+	}
 }
 
 func (c catalog) mutateCreateBrowserTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {

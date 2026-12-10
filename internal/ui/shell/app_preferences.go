@@ -21,7 +21,9 @@ type appPreferences struct {
 	// MachineNames holds the names the user gave saved machines, by machine
 	// ID. Like Orca's host display labels they stay on this computer: the
 	// saved link and the remote machine keep their own names.
-	MachineNames map[string]string `json:"machineNames,omitempty"`
+	MachineNames             map[string]string `json:"machineNames,omitempty"`
+	ShowAppRail              *bool             `json:"showAppRail,omitempty"`
+	HideAutomationWorkspaces *bool             `json:"hideAutomationWorkspaces,omitempty"`
 }
 
 // LoadAppPreferences applies the saved theme and font size from
@@ -47,6 +49,15 @@ func (a *App) LoadAppPreferences() {
 		a.setFontSize(prefs.FontSize)
 	}
 	a.setMachineNames(prefs.MachineNames)
+	if prefs.ShowAppRail != nil {
+		a.settings.ShowAppRail = *prefs.ShowAppRail
+		if !*prefs.ShowAppRail && a.currentSection() == "automations" {
+			a.SetActiveSection("workspaces")
+		}
+	}
+	if prefs.HideAutomationWorkspaces != nil && a.Sidebar != nil {
+		a.Sidebar.HideAutomationWorkspaces = *prefs.HideAutomationWorkspaces
+	}
 }
 
 // saveAppPreferences writes the current theme and font size beside the app's
@@ -56,10 +67,17 @@ func (a *App) saveAppPreferences() {
 		return
 	}
 	a.prefsLoaded.Store(true)
+	showRail := a.settings.ShowAppRail
+	hideAuto := false
+	if a.Sidebar != nil {
+		hideAuto = a.Sidebar.HideAutomationWorkspaces
+	}
 	raw, err := json.MarshalIndent(appPreferences{
-		Theme:        themeModeValue(a.settings.ThemeMode),
-		FontSize:     a.settings.FontSize,
-		MachineNames: a.machineNamesSnapshot(),
+		Theme:                    themeModeValue(a.settings.ThemeMode),
+		FontSize:                 a.settings.FontSize,
+		MachineNames:             a.machineNamesSnapshot(),
+		ShowAppRail:              &showRail,
+		HideAutomationWorkspaces: &hideAuto,
 	}, "", "  ")
 	if err != nil {
 		return

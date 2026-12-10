@@ -72,6 +72,8 @@ type runtimeServer struct {
 	inputGate             *inputGate
 	agentSessions         *agentSessionManager
 	agentHooks            *agentHookManager
+	automations           *AutomationService
+	runCtx                context.Context
 	mobileNotifications   *mobileNotifications
 	mobileRelay           *mobileDesktopRelay
 	mobileRelayOnce       sync.Once
@@ -311,6 +313,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	s.portForwards = newPortForwardHub(s)
 	s.agentSessions = newAgentSessionManager(s)
 	s.agentHooks = newAgentHookManager(s, root)
+	s.automations = newAutomationService(s)
 	s.mobileNotifications = newMobileNotifications(s)
 	s.ensureMobileRelay()
 	defer s.mobileRelay.Close()
@@ -381,6 +384,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	s.metaMu.Unlock()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	s.runCtx = ctx
 	mux := &multiplex{
 		server:     s,
 		streams:    make(map[*paired.Connection]map[uint32]*terminalStream),
@@ -435,6 +439,8 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	defer s.agentHooks.Close()
 	s.agentSessions.startRecovery(ctx)
 	defer s.agentSessions.Close()
+	s.automations.Start(ctx)
+	defer s.automations.Quiesce()
 	localExit := make(chan error, 1)
 	webExit := make(chan error, 1)
 	go func() {
@@ -543,9 +549,19 @@ func (s *runtimeServer) reloadAfterCutoverImport(opts RunOptions) {
 	}
 	// Rebind onto 6768 (or source's imported `mobile-ws-fallback-port.json`) and widen if paired network devices exist!
 	s.rebindDynamicListener(opts, false)
+	if s.automations != nil && s.runCtx != nil {
+		s.automations.Start(s.runCtx)
+	}
 }
 
 func (s *runtimeServer) reloadAfterCutoverRollback() {
+	if s.automations != nil {
+		if s.automations.isProfileRolledBack() {
+			s.automations.HaltAfterRollback()
+		} else {
+			s.automations.Quiesce()
+		}
+	}
 	if s.catalog.state != nil {
 		s.catalog.state.mu.Lock()
 		oldStore := s.catalog.state.store
@@ -576,6 +592,9 @@ func (s *runtimeServer) reloadAfterCutoverRollback() {
 	}
 	// Release port 6768 (or source's fallback port) back to an ephemeral loopback port so reopened stock Orca reclaims it!
 	s.rebindDynamicListener(s.opts, true)
+	if s.automations != nil && !s.automations.isProfileRolledBack() && s.runCtx != nil {
+		s.automations.Start(s.runCtx)
+	}
 }
 
 func (s *runtimeServer) currentWSPort() int {

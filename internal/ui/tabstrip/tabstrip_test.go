@@ -290,3 +290,54 @@ func TestTabstripRendersBrandAgentShellAndKindIcons(t *testing.T) {
 		})
 	}
 }
+
+func TestNewTabFollowsLastTabUntilOverflowPinsItAtEnd(t *testing.T) {
+	leaf := &splittree.Node{
+		PaneID:    "pane-1",
+		ActiveTab: 0,
+		Tabs: []splittree.Tab{
+			{ID: "t1", Kind: splittree.TabTerminal, Title: "Terminal"},
+			{ID: "t2", Kind: splittree.TabEditor, Title: "main.go"},
+		},
+	}
+	var st State
+	render := func(c *ui.Context) {
+		Render(c, leaf, &st, Callbacks{
+			Palette: theme.Dark,
+			Trailing: func() {
+				ui.ButtonBase(c.Key("trail")).Size(theme.ControlSM, theme.ControlSM).Label("Trailing action")
+			},
+		})
+	}
+
+	// 1. Non-overflowing strip: "+" sits immediately right of the last tab, well left of Trailing.
+	wide := ui.NewTester(render, 800, 64)
+	wide.Frame()
+	lastClose, okClose := wide.AccessByRole(ui.RoleButton, "Close main.go")
+	add, okAdd := wide.Find("New tab")
+	trail, okTrail := wide.Find("Trailing action")
+	if !okClose || !okAdd || !okTrail {
+		t.Fatalf("expected last close, New tab, and Trailing action: close=%v add=%v trail=%v", okClose, okAdd, okTrail)
+	}
+	if gap := add.X - (lastClose.Bounds.X + lastClose.Bounds.W); gap < 0 || gap > theme.Space2 {
+		t.Fatalf("expected New tab immediately beside last tab when not overflowing, got gap=%.1f (close=%+v add=%+v)", gap, lastClose.Bounds, add)
+	}
+	if trail.X-(add.X+add.W) < 200 {
+		t.Fatalf("expected wide drag spacer between New tab and Trailing when not overflowing: add=%+v trail=%+v", add, trail)
+	}
+
+	// 2. Overflowing strip: "+" pins at the right end right before Trailing.
+	for _, title := range []string{"README.md", "go.mod", "server.go", "automations.go", "theme.go"} {
+		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: title, Kind: splittree.TabEditor, Title: title})
+	}
+	narrow := ui.NewTester(render, 420, 64)
+	narrow.Frame()
+	addN, okAddN := narrow.Find("New tab")
+	trailN, okTrailN := narrow.Find("Trailing action")
+	if !okAddN || !okTrailN {
+		t.Fatalf("expected New tab and Trailing on overflowing strip: add=%v trail=%v", okAddN, okTrailN)
+	}
+	if gap := trailN.X - (addN.X + addN.W); gap < 0 || gap > theme.Space1+1 {
+		t.Fatalf("expected New tab pinned right beside Trailing on overflow, got gap=%.1f (add=%+v trail=%+v)", gap, addN, trailN)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,12 +18,13 @@ import (
 )
 
 const (
-	defaultSnapshotScrollbackRows = 2000
-	maxSnapshotScrollbackRows     = 50000
-	snapshotChunkSize             = 64 * 1024
-	maxCoalescedOutputBytes       = 32 * 1024
-	initialOutputCreditBytes      = 256 * 1024
-	maxOutputCreditBytes          = 4 * 1024 * 1024
+	defaultSnapshotScrollbackRows   = 2000
+	maxSnapshotScrollbackRows       = 50000
+	mobileDefaultSnapshotByteBudget = 512 * 1024
+	snapshotChunkSize               = 64 * 1024
+	maxCoalescedOutputBytes         = 32 * 1024
+	initialOutputCreditBytes        = 256 * 1024
+	maxOutputCreditBytes            = 4 * 1024 * 1024
 )
 
 type terminalStream struct {
@@ -32,6 +34,8 @@ type terminalStream struct {
 	streamToken         string
 	handle              string
 	isMobile            bool
+	leaseOnly           bool
+	snapshotByteBudget  int
 	mobileClientID      string
 	lastCols            int
 	lastRows            int
@@ -367,6 +371,38 @@ func (m *multiplex) hasActiveSubscribersLocked(handle string) bool {
 	return false
 }
 
+// HasActiveUnpausedViewer reports whether `handle` currently has at least one connected,
+// unpaused terminal stream (either a mobile/remote `terminal.subscribe` stream or a visible
+// desktop `terminal.multiplex` stream). Paused desktop 12-pane LRU cache streams (`st.paused == true`)
+// return false so finished background automation PTYs prune cleanly while hidden.
+func (m *multiplex) HasActiveUnpausedViewer(handle string) bool {
+	if m == nil || handle == "" {
+		return false
+	}
+	var matched []*terminalStream
+	m.mu.Lock()
+	for conn, connStreams := range m.streams {
+		if conn != nil && conn.Context().Err() != nil {
+			continue
+		}
+		for _, st := range connStreams {
+			if st != nil && st.handle == handle {
+				matched = append(matched, st)
+			}
+		}
+	}
+	m.mu.Unlock()
+	for _, st := range matched {
+		st.mu.Lock()
+		paused := st.paused
+		st.mu.Unlock()
+		if !paused {
+			return true
+		}
+	}
+	return false
+}
+
 func connStreamKey(c *paired.Connection, streamID uint32, handle string) string {
 	return fmt.Sprintf("%p:%d:%s", c, streamID, handle)
 }
@@ -466,6 +502,153 @@ func (m *multiplex) snapshot(ctx context.Context, c *paired.Connection, s *termi
 	return m.snapshotWithKind(ctx, c, s, scrollbackRows, "")
 }
 
+type parsedHostSnapshot struct {
+	CWD                   string
+	Cols                  int
+	Rows                  int
+	Title                 string
+	Seq                   uint64
+	Alt                   bool
+	KittyFlags            int
+	Parts                 []string
+	ScrollbackRows        int
+	TruncatedByByteBudget bool
+}
+
+func mobileScrollbackCandidates(firstRows int) []int {
+	if firstRows <= 0 {
+		return []int{0}
+	}
+	base := []int{firstRows, 500, 250, 100, 25, 0}
+	out := make([]int, 0, len(base))
+	for _, r := range base {
+		if r > firstRows {
+			continue
+		}
+		if len(out) > 0 && out[len(out)-1] == r {
+			continue
+		}
+		out = append(out, r)
+	}
+	if len(out) == 0 || out[len(out)-1] != 0 {
+		out = append(out, 0)
+	}
+	return out
+}
+
+// mobileSnapshotClientJSONBytes bounds the UTF-8 byte size of the JSON event
+// assembled by Orca Mobile's `rpc-client-terminal-binary-frame.ts` on `OpSnapshotEnd`,
+// accounting for `\x1b` -> `\u001b` JSON escaping and widest metadata fields so the
+// native `mobile-web-shell` bridge (`MOBILE_BRIDGE_MAX_FRAME_BYTES = 640 KiB`) never
+// kills color-rich TUI snapshots (e.g. Oh My Pi) on frame overflow.
+func mobileSnapshotClientJSONBytes(snap parsedHostSnapshot, streamID uint32, kind, reason, serialized string) int {
+	eventType := "scrollback"
+	if kind == "resized" {
+		eventType = "resized"
+	}
+	wide := map[string]any{
+		"kind":                  kind,
+		"type":                  eventType,
+		"streamId":              streamID,
+		"cols":                  snap.Cols,
+		"rows":                  snap.Rows,
+		"displayMode":           "desktop",
+		"reason":                reason,
+		"seq":                   max(snap.Seq, uint64(9007199254740991)),
+		"cwd":                   snap.CWD,
+		"lastTitle":             snap.Title,
+		"alternateScreen":       snap.Alt,
+		"kittyKeyboardFlags":    snap.KittyFlags,
+		"truncated":             false,
+		"truncatedByByteBudget": false,
+		"scrollbackRows":        defaultSnapshotScrollbackRows,
+		"serialized":            serialized,
+	}
+	b, err := json.Marshal(wide)
+	if err != nil {
+		return len(serialized)*6 + 512
+	}
+	return len(b)
+}
+
+func (m *multiplex) fetchBudgetedSnapshot(ctx context.Context, s *terminalStream, scrollbackRows int, kind, reason string) (parsedHostSnapshot, bool) {
+	if m == nil || m.server == nil || m.server.terminal == nil || m.server.terminal.host == nil || s == nil {
+		return parsedHostSnapshot{}, false
+	}
+	useMobileBudget := s.isMobile || s.snapshotByteBudget > 0
+	candidates := []int{scrollbackRows}
+	if useMobileBudget {
+		candidates = mobileScrollbackCandidates(scrollbackRows)
+	}
+	for _, rows := range candidates {
+		b, err := m.server.terminal.host.Snapshot(ctx, s.handle, rows)
+		var raw struct {
+			SnapshotANSI          string `json:"snapshotAnsi"`
+			PendingEscapeTailANSI string `json:"pendingEscapeTailAnsi"`
+			ScrollbackANSI        string `json:"scrollbackAnsi"`
+			Rehydrate             string `json:"rehydrateSequences"`
+			Restore               string `json:"frameRestoreAnsi"`
+			CWD                   string `json:"cwd"`
+			Cols                  int    `json:"cols"`
+			Rows                  int    `json:"rows"`
+			Title                 string `json:"lastTitle"`
+			Seq                   uint64 `json:"outputSequence"`
+			Modes                 struct {
+				Alt                bool  `json:"alternateScreen"`
+				KittyKeyboardFlags *uint `json:"kittyKeyboardFlags"`
+			} `json:"modes"`
+		}
+		if err != nil || json.Unmarshal(b, &raw) != nil || raw.Cols == 0 || raw.Rows == 0 {
+			return parsedHostSnapshot{}, false
+		}
+		kittyFlags := 0
+		if raw.Modes.KittyKeyboardFlags != nil {
+			kittyFlags = int(*raw.Modes.KittyKeyboardFlags)
+		}
+		parts := snapshotParts(raw.Modes.Alt, raw.ScrollbackANSI, raw.SnapshotANSI, raw.Rehydrate, raw.Restore, raw.PendingEscapeTailANSI)
+		snap := parsedHostSnapshot{
+			CWD:            raw.CWD,
+			Cols:           raw.Cols,
+			Rows:           raw.Rows,
+			Title:          raw.Title,
+			Seq:            raw.Seq,
+			Alt:            raw.Modes.Alt,
+			KittyFlags:     kittyFlags,
+			Parts:          parts,
+			ScrollbackRows: rows,
+		}
+		if !useMobileBudget {
+			return snap, true
+		}
+		var totalLen int
+		for _, p := range parts {
+			totalLen += len(p)
+		}
+		var sb strings.Builder
+		sb.Grow(totalLen)
+		for _, p := range parts {
+			sb.WriteString(p)
+		}
+		serialized := sb.String()
+		overBudget := false
+		if s.snapshotByteBudget > 0 {
+			overBudget = mobileSnapshotClientJSONBytes(snap, s.id, kind, reason, serialized) > s.snapshotByteBudget
+		} else {
+			overBudget = len(serialized) > mobileDefaultSnapshotByteBudget
+		}
+		if !overBudget || rows == 0 {
+			snap.TruncatedByByteBudget = rows < scrollbackRows || overBudget
+			if overBudget && s.snapshotByteBudget > 0 {
+				// Even zero scrollback exceeded the client's hard bridge cap; publish empty text
+				// so `init()` still unblocks the surface and subsequent live PTY output repaints.
+				snap.Parts = nil
+			}
+			return snap, true
+		}
+	}
+	return parsedHostSnapshot{}, false
+}
+
 func (m *multiplex) snapshotWithKind(ctx context.Context, c *paired.Connection, s *terminalStream, scrollbackRows int, kind string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -473,26 +656,18 @@ func (m *multiplex) snapshotWithKind(ctx context.Context, c *paired.Connection, 
 }
 
 func (m *multiplex) snapshotWithKindLocked(ctx context.Context, c *paired.Connection, s *terminalStream, scrollbackRows int, kind string) error {
-	b, err := m.server.terminal.host.Snapshot(ctx, s.handle, scrollbackRows)
-	var snap struct {
-		SnapshotANSI          string `json:"snapshotAnsi"`
-		PendingEscapeTailANSI string `json:"pendingEscapeTailAnsi"`
-		ScrollbackANSI        string `json:"scrollbackAnsi"`
-		Rehydrate             string `json:"rehydrateSequences"`
-		Restore               string `json:"frameRestoreAnsi"`
-		CWD                   string `json:"cwd"`
-		Cols                  int    `json:"cols"`
-		Rows                  int    `json:"rows"`
-		Title                 string `json:"lastTitle"`
-		Seq                   uint64 `json:"outputSequence"`
-		Modes                 struct {
-			Alt                bool  `json:"alternateScreen"`
-			KittyKeyboardFlags *uint `json:"kittyKeyboardFlags"`
-		} `json:"modes"`
+	reason := ""
+	if kind == "resized" {
+		reason = "apply-layout"
 	}
-	if err != nil || json.Unmarshal(b, &snap) != nil || snap.Cols == 0 || snap.Rows == 0 {
+	snap, ok := m.fetchBudgetedSnapshot(ctx, s, scrollbackRows, kind, reason)
+	if !ok {
 		return streamNotice(ctx, c, s.id, "Terminal snapshot unavailable")
 	}
+	return m.sendParsedSnapshotLocked(ctx, c, s, snap, kind, reason)
+}
+
+func (m *multiplex) sendParsedSnapshotLocked(ctx context.Context, c *paired.Connection, s *terminalStream, snap parsedHostSnapshot, kind, reason string) error {
 	s.seq = snap.Seq
 	s.lastCols = snap.Cols
 	s.lastRows = snap.Rows
@@ -504,25 +679,29 @@ func (m *multiplex) snapshotWithKindLocked(ctx context.Context, c *paired.Connec
 			m.server.streamTokens.invalidateStream(s.streamToken)
 		}
 	}
-	kittyFlags := 0
-	if snap.Modes.KittyKeyboardFlags != nil {
-		kittyFlags = int(*snap.Modes.KittyKeyboardFlags)
+	var sbRowsPtr *int
+	if s.isMobile || s.snapshotByteBudget > 0 {
+		rows := snap.ScrollbackRows
+		sbRowsPtr = &rows
 	}
 	header, _ := json.Marshal(orcarpc.SnapshotStartPayload{
-		Kind:               kind,
-		DisplayMode:        "auto",
-		Cols:               snap.Cols,
-		Rows:               snap.Rows,
-		Cwd:                snap.CWD,
-		LastTitle:          snap.Title,
-		Seq:                s.seq,
-		AlternateScreen:    snap.Modes.Alt,
-		KittyKeyboardFlags: kittyFlags,
+		Kind:                  kind,
+		DisplayMode:           "auto",
+		Reason:                reason,
+		Cols:                  snap.Cols,
+		Rows:                  snap.Rows,
+		Cwd:                   snap.CWD,
+		LastTitle:             snap.Title,
+		Seq:                   s.seq,
+		TruncatedByByteBudget: snap.TruncatedByByteBudget,
+		ScrollbackRows:        sbRowsPtr,
+		AlternateScreen:       snap.Alt,
+		KittyKeyboardFlags:    snap.KittyFlags,
 	})
 	if err := sendTerm(ctx, c, orcarpc.OpSnapshotStart, s.id, s.seq, header); err != nil {
 		return err
 	}
-	for _, part := range snapshotParts(snap.Modes.Alt, snap.ScrollbackANSI, snap.SnapshotANSI, snap.Rehydrate, snap.Restore, snap.PendingEscapeTailANSI) {
+	for _, part := range snap.Parts {
 		for len(part) > 0 {
 			take := min(len(part), snapshotChunkSize)
 			// Avoid splitting multi-byte UTF-8 sequences mid-rune across chunks.
@@ -611,6 +790,9 @@ func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, co
 	})
 
 	for _, st := range targets {
+		if st.leaseOnly {
+			continue
+		}
 		st.mu.Lock()
 		widthChanged := st.lastCols > 0 && st.lastCols != cols
 		st.lastCols = cols
@@ -708,6 +890,9 @@ func (m *multiplex) routeEvents() {
 		}
 		if frame.Kind == ptyhost.StreamEventFrame && frame.Event.Event == "exit" {
 			m.server.titleTurnTracker().forget(frame.Event.SessionID)
+			if m.server.automations != nil {
+				m.server.automations.RecordPTYExitFromFrame(frame.Event.SessionID, frame.Event.Payload)
+			}
 			// Publish the retirement proof before the client recovers its ended stream.
 			// Do the workspace write off the shared PTY event reader.
 			go m.routeTerminalExit(frame)
@@ -771,6 +956,9 @@ func (m *multiplex) routeTerminalFrame(frame ptyhost.StreamFrame) {
 					default:
 					}
 				}
+				continue
+			}
+			if s.leaseOnly {
 				continue
 			}
 			select {

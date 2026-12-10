@@ -151,6 +151,22 @@ func (s *runtimeServer) emitRelayHostRowsChanged(hostID string) {
 	}{Type: "relayHostRowsChanged", HostID: hostID})
 }
 
+func (s *runtimeServer) emitAutomationsChanged(selector any, reason string) {
+	if s == nil {
+		return
+	}
+	ev := map[string]any{
+		"type": "automationsChanged",
+	}
+	if reason != "" {
+		ev["reason"] = reason
+	}
+	if selector != nil {
+		ev["selector"] = selector
+	}
+	s.emitClientEvent(ev)
+}
+
 func (s *runtimeServer) emitClientEvent(event any) {
 	s.clientEventsMu.Lock()
 	defer s.clientEventsMu.Unlock()

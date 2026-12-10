@@ -15,11 +15,13 @@ const (
 	fastRawReplayCap      = 32 * 1024
 	maxRetainedScrollback = 50_000
 	maxInternedSGRStyles  = 65_536
+	maxInternedLinks      = 16_384
 )
 
 type vtCell struct {
 	ch       rune
 	sgrID    uint32
+	linkID   uint32
 	wideCont bool
 }
 
@@ -95,8 +97,11 @@ type vtGrid struct {
 	// so text a program writes after restoring is drawn in the saved style.
 	savedSGR    string
 	savedSGRID  uint32
+	savedLink   string
+	savedLinkID uint32
 	scrollTop   int
 	scrollBot   int
+	autoWrap    bool
 	pendingWrap bool
 }
 
@@ -110,6 +115,7 @@ func newVTGrid(cols, rows int) *vtGrid {
 		wrapped:   make([]bool, rows),
 		scrollTop: 0,
 		scrollBot: rows - 1,
+		autoWrap:  true,
 	}
 	for r := 0; r < rows; r++ {
 		g.cells[r] = makeBlankRow(cols, 0)
@@ -169,23 +175,38 @@ func (g *vtGrid) resize(cols, rows int) {
 }
 
 func (v *vtState) renderRowANSI(row []vtCell) string {
+	return v.renderRowANSIWidth(row, 0)
+}
+
+// renderRowANSIWidth renders row as ANSI text, padding with default-style spaces
+// up to minCols display columns when minCols > 0 (used to preserve soft-wrapped rows).
+func (v *vtState) renderRowANSIWidth(row []vtCell, minCols int) string {
 	lastNonSpace := -1
 	for i := len(row) - 1; i >= 0; i-- {
 		ch := row[i].ch
-		if (ch != 0 && ch != ' ') || row[i].sgrID != 0 {
+		if (ch != 0 && ch != ' ') || row[i].sgrID != 0 || row[i].linkID != 0 {
 			lastNonSpace = i
 			break
 		}
 	}
-	if lastNonSpace < 0 {
+	limit := lastNonSpace
+	if minCols > 0 && minCols-1 > limit {
+		limit = min(len(row)-1, minCols-1)
+	}
+	if limit < 0 {
 		return ""
 	}
 	var sb strings.Builder
 	curSGRID := uint32(0)
-	for i := 0; i <= lastNonSpace; i++ {
+	curLinkID := uint32(0)
+	for i := 0; i <= limit; i++ {
 		cell := row[i]
 		if cell.wideCont {
 			continue
+		}
+		if cell.linkID != curLinkID {
+			writeOSC8ANSI(&sb, v.linkString(cell.linkID))
+			curLinkID = cell.linkID
 		}
 		if cell.sgrID != curSGRID {
 			writeSGRANSI(&sb, v.sgrString(cell.sgrID))
@@ -200,7 +221,26 @@ func (v *vtState) renderRowANSI(row []vtCell) string {
 	if curSGRID != 0 {
 		writeSGRANSI(&sb, "")
 	}
+	if curLinkID != 0 {
+		writeOSC8ANSI(&sb, "")
+	}
 	return sb.String()
+}
+
+func writeOSC8ANSI(sb *strings.Builder, uri string) {
+	sb.WriteString("\x1b]8;;")
+	sb.WriteString(uri)
+	sb.WriteString("\x1b\\")
+}
+
+func softWrapTargetCols(row, nextRow []vtCell, cols int) int {
+	if cols >= 2 && len(row) >= cols && len(nextRow) >= 2 && nextRow[1].wideCont {
+		last := row[cols-1]
+		if (last.ch == 0 || last.ch == ' ') && last.sgrID == 0 && last.linkID == 0 && !last.wideCont {
+			return cols - 1
+		}
+	}
+	return cols
 }
 
 func writeSGRANSI(sb *strings.Builder, sgr string) {
@@ -246,6 +286,11 @@ type vtState struct {
 	curPen          sgrPen
 	sgrTable        []string
 	sgrIndex        map[string]uint32
+	curLink         string
+	curLinkID       uint32
+	linkTable       []string
+	linkIndex       map[string]uint32
+	lastGraphicRune rune
 	primary         *vtGrid
 	alt             *vtGrid
 	scrollback      scrollbackRing
@@ -266,13 +311,15 @@ func newVTState(cols, rows int, cwd string) *vtState {
 		rows = 24
 	}
 	return &vtState{
-		cols:     cols,
-		rows:     rows,
-		cwd:      cwd,
-		sgrTable: []string{""},
-		sgrIndex: make(map[string]uint32),
-		primary:  newVTGrid(cols, rows),
-		alt:      newVTGrid(cols, rows),
+		cols:      cols,
+		rows:      rows,
+		cwd:       cwd,
+		sgrTable:  []string{""},
+		sgrIndex:  make(map[string]uint32),
+		linkTable: []string{""},
+		linkIndex: make(map[string]uint32),
+		primary:   newVTGrid(cols, rows),
+		alt:       newVTGrid(cols, rows),
 	}
 }
 
@@ -365,6 +412,90 @@ func (v *vtState) compactSGRTableLocked() {
 	v.sgrIndex = nextIndex
 }
 
+func (v *vtState) linkString(id uint32) string {
+	if id == 0 || int(id) >= len(v.linkTable) {
+		return ""
+	}
+	return v.linkTable[id]
+}
+
+func (v *vtState) internLinkLocked(uri string) uint32 {
+	if uri == "" {
+		return 0
+	}
+	if id, ok := v.linkIndex[uri]; ok {
+		return id
+	}
+	if len(v.linkTable) >= maxInternedLinks {
+		v.compactLinkTableLocked()
+		if id, ok := v.linkIndex[uri]; ok {
+			return id
+		}
+	}
+	if v.linkTable == nil {
+		v.linkTable = []string{""}
+	}
+	if v.linkIndex == nil {
+		v.linkIndex = make(map[string]uint32)
+	}
+	id := uint32(len(v.linkTable))
+	v.linkTable = append(v.linkTable, uri)
+	v.linkIndex[uri] = id
+	return id
+}
+
+func (v *vtState) compactLinkTableLocked() {
+	nextTable := []string{""}
+	nextIndex := make(map[string]uint32)
+	remap := map[uint32]uint32{0: 0}
+	translate := func(old uint32) uint32 {
+		if old == 0 || int(old) >= len(v.linkTable) {
+			return 0
+		}
+		if id, ok := remap[old]; ok {
+			return id
+		}
+		s := v.linkTable[old]
+		if s == "" {
+			remap[old] = 0
+			return 0
+		}
+		if id, ok := nextIndex[s]; ok {
+			remap[old] = id
+			return id
+		}
+		id := uint32(len(nextTable))
+		nextTable = append(nextTable, s)
+		nextIndex[s] = id
+		remap[old] = id
+		return id
+	}
+	v.curLinkID = translate(v.curLinkID)
+	for _, g := range []*vtGrid{v.primary, v.alt} {
+		if g == nil {
+			continue
+		}
+		g.savedLinkID = translate(g.savedLinkID)
+		for _, row := range g.cells {
+			for i := range row {
+				if row[i].linkID != 0 {
+					row[i].linkID = translate(row[i].linkID)
+				}
+			}
+		}
+	}
+	for i := 0; i < v.scrollback.Len(); i++ {
+		row := v.scrollback.At(i).cells
+		for j := range row {
+			if row[j].linkID != 0 {
+				row[j].linkID = translate(row[j].linkID)
+			}
+		}
+	}
+	v.linkTable = nextTable
+	v.linkIndex = nextIndex
+}
+
 func (v *vtState) Resize(cols, rows int) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -392,7 +523,7 @@ func (v *vtState) ClearScrollback() {
 
 func rowHasContent(row []vtCell) bool {
 	for _, c := range row {
-		if (c.ch != 0 && c.ch != ' ') || c.sgrID != 0 || c.wideCont {
+		if (c.ch != 0 && c.ch != ' ') || c.sgrID != 0 || c.linkID != 0 || c.wideCont {
 			return true
 		}
 	}
@@ -455,7 +586,7 @@ func (v *vtState) reflowPrimary(cols, rows int) {
 			if k == j {
 				for rowEnd > 0 {
 					c := row[rowEnd-1]
-					if (c.ch == 0 || c.ch == ' ') && c.sgrID == 0 && !c.wideCont {
+					if (c.ch == 0 || c.ch == ' ') && c.sgrID == 0 && c.linkID == 0 && !c.wideCont {
 						rowEnd--
 					} else {
 						break
@@ -464,7 +595,7 @@ func (v *vtState) reflowPrimary(cols, rows int) {
 			} else if rowEnd > 0 {
 				nextRow := inRow(k + 1)
 				last := row[rowEnd-1]
-				if (last.ch == 0 || last.ch == ' ') && last.sgrID == 0 && !last.wideCont && len(nextRow) >= 2 && nextRow[1].wideCont {
+				if (last.ch == 0 || last.ch == ' ') && last.sgrID == 0 && last.linkID == 0 && !last.wideCont && len(nextRow) >= 2 && nextRow[1].wideCont {
 					if !(k == curAbsRow && g.curCol == rowEnd-1) && !(k == savedAbsRow && g.savedCol == rowEnd-1) {
 						rowEnd--
 					}
@@ -537,7 +668,7 @@ func (v *vtState) reflowPrimary(cols, rows int) {
 			}
 			curOut[outCol] = c
 			if w == 2 && outCol+1 < cols {
-				curOut[outCol+1] = vtCell{sgrID: c.sgrID, wideCont: true}
+				curOut[outCol+1] = vtCell{sgrID: c.sgrID, linkID: c.linkID, wideCont: true}
 				outCol += 2
 			} else {
 				outCol++
@@ -705,7 +836,9 @@ func (v *vtState) feedWithResumeOutput(chunk []byte, report func(string)) (seq u
 
 // saveCursor is DECSC: the cursor's place and its pen.
 func (v *vtState) saveCursor(g *vtGrid) {
-	g.savedRow, g.savedCol, g.savedSGR, g.savedSGRID = g.curRow, g.curCol, v.curSGR, v.curSGRID
+	g.savedRow, g.savedCol = g.curRow, g.curCol
+	g.savedSGR, g.savedSGRID = v.curSGR, v.curSGRID
+	g.savedLink, g.savedLinkID = v.curLink, v.curLinkID
 }
 
 // restoreCursor is DECRC: the saved place and pen, as a real terminal
@@ -719,6 +852,8 @@ func (v *vtState) restoreCursor(g *vtGrid) {
 	v.curSGR = g.savedSGR
 	v.curSGRID = g.savedSGRID
 	v.curPen = parseSGRPen(v.curSGR)
+	v.curLink = g.savedLink
+	v.curLinkID = g.savedLinkID
 }
 
 func (v *vtState) activeGrid() *vtGrid {
@@ -777,24 +912,82 @@ func (v *vtState) lineFeed(g *vtGrid) {
 	}
 }
 
+func clearWideOverlap(row []vtCell, col int) {
+	if col < 0 || col >= len(row) {
+		return
+	}
+	if row[col].wideCont {
+		row[col] = vtCell{ch: ' ', sgrID: row[col].sgrID, linkID: row[col].linkID}
+		if col > 0 {
+			row[col-1] = vtCell{ch: ' ', sgrID: row[col-1].sgrID, linkID: row[col-1].linkID}
+		}
+		return
+	}
+	if col+1 < len(row) && row[col+1].wideCont {
+		row[col] = vtCell{ch: ' ', sgrID: row[col].sgrID, linkID: row[col].linkID}
+		row[col+1] = vtCell{ch: ' ', sgrID: row[col+1].sgrID, linkID: row[col+1].linkID}
+	}
+}
+
+func (v *vtState) printGraphicRune(g *vtGrid, r rune) {
+	w := runeDisplayWidth(r)
+	if w == 0 {
+		return
+	}
+	if !g.autoWrap {
+		g.pendingWrap = false
+		if w == 2 && g.curCol >= g.cols-1 && g.cols >= 2 {
+			g.curCol = g.cols - 2
+		}
+	} else if g.pendingWrap || (w == 2 && g.curCol >= g.cols-1 && g.cols >= 2) {
+		g.wrapped[g.curRow] = true
+		g.curCol = 0
+		v.lineFeed(g)
+	}
+	row := g.cells[g.curRow]
+	clearWideOverlap(row, g.curCol)
+	if w == 2 && g.curCol+1 < g.cols {
+		clearWideOverlap(row, g.curCol+1)
+	}
+	row[g.curCol] = vtCell{ch: r, sgrID: v.curSGRID, linkID: v.curLinkID}
+	v.lastGraphicRune = r
+	if w == 2 && g.curCol+1 < g.cols {
+		row[g.curCol+1] = vtCell{sgrID: v.curSGRID, linkID: v.curLinkID, wideCont: true}
+		if g.curCol+2 >= g.cols {
+			g.curCol = g.cols - 1
+			g.pendingWrap = g.autoWrap
+		} else {
+			g.curCol += 2
+		}
+	} else if g.curCol >= g.cols-1 {
+		g.pendingWrap = g.autoWrap
+	} else {
+		g.curCol++
+	}
+}
+
 func (v *vtState) feedRune(r rune) {
 	g := v.activeGrid()
 	switch r {
 	case 0x00, 0x07:
 		return
 	case '\r':
+		v.lastGraphicRune = 0
 		g.curCol = 0
 		g.pendingWrap = false
 		g.wrapped[g.curRow] = false
 	case '\n', '\v', '\f':
+		v.lastGraphicRune = 0
 		g.wrapped[g.curRow] = false
 		v.lineFeed(g)
 	case '\b':
+		v.lastGraphicRune = 0
 		g.pendingWrap = false
 		if g.curCol > 0 {
 			g.curCol--
 		}
 	case '\t':
+		v.lastGraphicRune = 0
 		g.pendingWrap = false
 		next := ((g.curCol / 8) + 1) * 8
 		g.curCol = min(g.cols-1, next)
@@ -802,29 +995,7 @@ func (v *vtState) feedRune(r rune) {
 		if r < 0x20 || r == 0x7f {
 			return
 		}
-		w := runeDisplayWidth(r)
-		if w == 0 {
-			return
-		}
-		if g.pendingWrap || (w == 2 && g.curCol >= g.cols-1 && g.cols >= 2) {
-			g.wrapped[g.curRow] = true
-			g.curCol = 0
-			v.lineFeed(g)
-		}
-		g.cells[g.curRow][g.curCol] = vtCell{ch: r, sgrID: v.curSGRID}
-		if w == 2 && g.curCol+1 < g.cols {
-			g.cells[g.curRow][g.curCol+1] = vtCell{sgrID: v.curSGRID, wideCont: true}
-			if g.curCol+2 >= g.cols {
-				g.curCol = g.cols - 1
-				g.pendingWrap = true
-			} else {
-				g.curCol += 2
-			}
-		} else if g.curCol >= g.cols-1 {
-			g.pendingWrap = true
-		} else {
-			g.curCol++
-		}
+		v.printGraphicRune(g, r)
 	}
 }
 
@@ -846,7 +1017,29 @@ func runeDisplayWidth(r rune) int {
 
 func isWideRune(r rune) bool {
 	return (r >= 0x1100 && r <= 0x115f) ||
+		(r >= 0x231a && r <= 0x231b) ||
 		r == 0x2329 || r == 0x232a ||
+		(r >= 0x23e9 && r <= 0x23f3) ||
+		(r >= 0x23f8 && r <= 0x23fa) ||
+		(r >= 0x25fd && r <= 0x25fe) ||
+		(r >= 0x2614 && r <= 0x2615) ||
+		(r >= 0x2648 && r <= 0x2653) ||
+		r == 0x267f || r == 0x2693 || r == 0x26a1 ||
+		(r >= 0x26aa && r <= 0x26ab) ||
+		(r >= 0x26bd && r <= 0x26be) ||
+		(r >= 0x26c4 && r <= 0x26c5) ||
+		r == 0x26ce || r == 0x26d4 || r == 0x26ea ||
+		(r >= 0x26f2 && r <= 0x26f3) ||
+		r == 0x26f5 || r == 0x26fa || r == 0x26fd ||
+		r == 0x2705 ||
+		(r >= 0x270a && r <= 0x270b) ||
+		r == 0x2728 || r == 0x274c || r == 0x274e ||
+		(r >= 0x2753 && r <= 0x2755) ||
+		r == 0x2757 ||
+		(r >= 0x2795 && r <= 0x2797) ||
+		r == 0x27b0 || r == 0x27bf ||
+		(r >= 0x2b1b && r <= 0x2b1c) ||
+		r == 0x2b50 || r == 0x2b55 ||
 		(r >= 0x2e80 && r <= 0x303e) ||
 		(r >= 0x3040 && r <= 0xa4cf) ||
 		(r >= 0xac00 && r <= 0xd7a3) ||
@@ -860,6 +1053,13 @@ func isWideRune(r rune) bool {
 }
 
 func (v *vtState) feedEscapeByte(b byte) {
+	if b == 0x18 || b == 0x1a {
+		// CAN / SUB abort any in-progress escape or control string immediately.
+		v.escMode = 0
+		v.escBuf = v.escBuf[:0]
+		v.lastGraphicRune = 0
+		return
+	}
 	v.escBuf = append(v.escBuf, b)
 	if len(v.escBuf) > 16384 {
 		v.escMode = 0
@@ -868,6 +1068,15 @@ func (v *vtState) feedEscapeByte(b byte) {
 	}
 	switch v.escMode {
 	case 1: // Saw ESC
+		if b == 0x1b {
+			v.escBuf = append(v.escBuf[:0], 0x1b)
+			return
+		}
+		if b < 0x20 {
+			v.escBuf = v.escBuf[:len(v.escBuf)-1]
+			v.feedRune(rune(b))
+			return
+		}
 		switch b {
 		case '[':
 			v.escMode = 2 // CSI
@@ -879,20 +1088,24 @@ func (v *vtState) feedEscapeByte(b byte) {
 			// 2-byte intermediate escape (e.g. ESC ( B); wait one more byte via mode 7.
 			v.escMode = 7
 		case '7':
+			v.lastGraphicRune = 0
 			v.saveCursor(v.activeGrid())
 			v.escMode = 0
 			v.escBuf = v.escBuf[:0]
 		case '8':
+			v.lastGraphicRune = 0
 			v.restoreCursor(v.activeGrid())
 			v.escMode = 0
 			v.escBuf = v.escBuf[:0]
 		case 'D':
+			v.lastGraphicRune = 0
 			g := v.activeGrid()
 			g.wrapped[g.curRow] = false
 			v.lineFeed(g)
 			v.escMode = 0
 			v.escBuf = v.escBuf[:0]
 		case 'E':
+			v.lastGraphicRune = 0
 			g := v.activeGrid()
 			g.wrapped[g.curRow] = false
 			g.curCol = 0
@@ -900,6 +1113,7 @@ func (v *vtState) feedEscapeByte(b byte) {
 			v.escMode = 0
 			v.escBuf = v.escBuf[:0]
 		case 'M':
+			v.lastGraphicRune = 0
 			g := v.activeGrid()
 			g.pendingWrap = false
 			if g.curRow == g.scrollTop {
@@ -913,6 +1127,9 @@ func (v *vtState) feedEscapeByte(b byte) {
 			v.curSGR = ""
 			v.curSGRID = 0
 			v.curPen = sgrPen{}
+			v.curLink = ""
+			v.curLinkID = 0
+			v.lastGraphicRune = 0
 			v.altScreen = false
 			v.kittyStack = nil
 			v.primary = newVTGrid(v.cols, v.rows)
@@ -927,6 +1144,17 @@ func (v *vtState) feedEscapeByte(b byte) {
 		v.escMode = 0
 		v.escBuf = v.escBuf[:0]
 	case 2: // CSI
+		if b == 0x1b {
+			v.escMode = 1
+			v.escBuf = append(v.escBuf[:0], 0x1b)
+			return
+		}
+		if b < 0x20 {
+			// VT100/Ghostty execute C0 controls mid-CSI without aborting the CSI sequence.
+			v.escBuf = v.escBuf[:len(v.escBuf)-1]
+			v.feedRune(rune(b))
+			return
+		}
 		if b >= 0x40 && b <= 0x7e {
 			body := string(v.escBuf[2 : len(v.escBuf)-1])
 			v.handleCSI(body, b)
@@ -944,9 +1172,14 @@ func (v *vtState) feedEscapeByte(b byte) {
 	case 4: // OSC + ESC
 		if b == '\\' {
 			v.handleOSC(string(v.escBuf[2 : len(v.escBuf)-2]))
+			v.escMode = 0
+			v.escBuf = v.escBuf[:0]
+			return
 		}
-		v.escMode = 0
-		v.escBuf = v.escBuf[:0]
+		// ESC followed by anything other than '\' aborted the OSC and started a new ESC sequence.
+		v.escMode = 1
+		v.escBuf = append(v.escBuf[:0], 0x1b)
+		v.feedEscapeByte(b)
 	case 5: // DCS / PM / APC
 		if b == 0x07 {
 			v.escMode = 0
@@ -958,7 +1191,7 @@ func (v *vtState) feedEscapeByte(b byte) {
 		if b == '\\' {
 			v.escMode = 0
 			v.escBuf = v.escBuf[:0]
-		} else {
+		} else if b != 0x1b {
 			v.escMode = 5
 		}
 	}
@@ -1005,12 +1238,56 @@ func csiParam(nums []int, idx, def int) int {
 }
 
 func (v *vtState) handleCSI(params string, final byte) {
+	if final != 'b' {
+		v.lastGraphicRune = 0
+	}
 	g := v.activeGrid()
+	intermediateStart := len(params)
+	for i := 0; i < len(params); i++ {
+		b := params[i]
+		if b >= 0x20 && b <= 0x2f {
+			intermediateStart = i
+			break
+		}
+		if b < 0x30 || b > 0x3f {
+			return
+		}
+	}
+	paramPart := params[:intermediateStart]
+	intermediate := params[intermediateStart:]
+	for i := 0; i < len(intermediate); i++ {
+		if intermediate[i] < 0x20 || intermediate[i] > 0x2f {
+			return
+		}
+	}
 	prefix := byte(0)
-	clean := params
+	clean := paramPart
 	if len(clean) > 0 && (clean[0] == '?' || clean[0] == '>' || clean[0] == '<' || clean[0] == '=') {
 		prefix = clean[0]
 		clean = clean[1:]
+	}
+	for i := 0; i < len(clean); i++ {
+		if clean[i] >= '<' && clean[i] <= '?' {
+			return
+		}
+	}
+	if intermediate != "" {
+		if intermediate == "!" && prefix == 0 && final == 'p' {
+			// DECSTR: soft terminal reset.
+			v.curSGR = ""
+			v.curSGRID = 0
+			v.curPen = sgrPen{}
+			v.curLink = ""
+			v.curLinkID = 0
+			g.autoWrap = true
+			g.pendingWrap = false
+			g.scrollTop = 0
+			g.scrollBot = g.rows - 1
+			g.savedRow, g.savedCol = 0, 0
+			g.savedSGR, g.savedSGRID = "", 0
+			g.savedLink, g.savedLinkID = "", 0
+		}
+		return
 	}
 	var numBuf [16]int
 	nums := parseCSIIntsInto(clean, &numBuf)
@@ -1052,6 +1329,12 @@ func (v *vtState) handleCSI(params string, final byte) {
 		enable := final == 'h'
 		for _, mode := range nums {
 			switch mode {
+			case 7:
+				ag := v.activeGrid()
+				ag.autoWrap = enable
+				if !enable {
+					ag.pendingWrap = false
+				}
 			case 47, 1047, 1049:
 				if enable && !v.altScreen {
 					// A PTY read can straddle the buffer switch. Replaying only
@@ -1091,7 +1374,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 	case 'B':
 		g.pendingWrap = false
 		g.curRow = min(g.rows-1, g.curRow+csiParam(nums, 0, 1))
-	case 'C':
+	case 'C', 'a':
 		g.pendingWrap = false
 		g.curCol = min(g.cols-1, g.curCol+csiParam(nums, 0, 1))
 	case 'D':
@@ -1108,14 +1391,43 @@ func (v *vtState) handleCSI(params string, final byte) {
 	case 'G', '`':
 		g.pendingWrap = false
 		g.curCol = max(0, min(g.cols-1, csiParam(nums, 0, 1)-1))
+	case 'I':
+		// CHT: cursor horizontal forward tab (`ultraviolet` moveCursor).
+		g.pendingWrap = false
+		n := min(g.cols, csiParam(nums, 0, 1))
+		for i := 0; i < n; i++ {
+			g.curCol = min(g.cols-1, ((g.curCol/8)+1)*8)
+		}
+	case 'Z':
+		// CBT: cursor backward tab (`ultraviolet` moveCursor).
+		g.pendingWrap = false
+		n := min(g.cols, csiParam(nums, 0, 1))
+		for i := 0; i < n; i++ {
+			if g.curCol > 0 {
+				g.curCol = ((g.curCol - 1) / 8) * 8
+			}
+		}
+	case 'b':
+		// REP: repeat preceding graphic character (`ultraviolet` space/border runs).
+		if v.lastGraphicRune != 0 {
+			n := min(max(1, g.cols*g.rows), csiParam(nums, 0, 1))
+			ch := v.lastGraphicRune
+			for i := 0; i < n; i++ {
+				v.printGraphicRune(g, ch)
+			}
+		}
 	case 'd':
 		g.pendingWrap = false
 		g.curRow = max(0, min(g.rows-1, csiParam(nums, 0, 1)-1))
+	case 'e':
+		g.pendingWrap = false
+		g.curRow = min(g.rows-1, g.curRow+csiParam(nums, 0, 1))
 	case 'H', 'f':
 		g.pendingWrap = false
 		g.curRow = max(0, min(g.rows-1, csiParam(nums, 0, 1)-1))
 		g.curCol = max(0, min(g.cols-1, csiParam(nums, 1, 1)-1))
 	case 'J':
+		g.pendingWrap = false
 		mode := 0
 		if len(nums) > 0 {
 			mode = nums[0]
@@ -1123,6 +1435,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 		switch mode {
 		case 0:
 			g.wrapped[g.curRow] = false
+			clearWideOverlap(g.cells[g.curRow], g.curCol)
 			for c := g.curCol; c < g.cols; c++ {
 				g.cells[g.curRow][c] = vtCell{ch: ' ', sgrID: v.curSGRID}
 			}
@@ -1135,6 +1448,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 				g.cells[r] = makeBlankRow(g.cols, v.curSGRID)
 				g.wrapped[r] = false
 			}
+			clearWideOverlap(g.cells[g.curRow], g.curCol)
 			for c := 0; c <= g.curCol && c < g.cols; c++ {
 				g.cells[g.curRow][c] = vtCell{ch: ' ', sgrID: v.curSGRID}
 			}
@@ -1149,6 +1463,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 			}
 		}
 	case 'K':
+		g.pendingWrap = false
 		mode := 0
 		if len(nums) > 0 {
 			mode = nums[0]
@@ -1156,10 +1471,12 @@ func (v *vtState) handleCSI(params string, final byte) {
 		switch mode {
 		case 0:
 			g.wrapped[g.curRow] = false
+			clearWideOverlap(g.cells[g.curRow], g.curCol)
 			for c := g.curCol; c < g.cols; c++ {
 				g.cells[g.curRow][c] = vtCell{ch: ' ', sgrID: v.curSGRID}
 			}
 		case 1:
+			clearWideOverlap(g.cells[g.curRow], g.curCol)
 			for c := 0; c <= g.curCol && c < g.cols; c++ {
 				g.cells[g.curRow][c] = vtCell{ch: ' ', sgrID: v.curSGRID}
 			}
@@ -1168,26 +1485,46 @@ func (v *vtState) handleCSI(params string, final byte) {
 			g.wrapped[g.curRow] = false
 		}
 	case 'X':
+		g.pendingWrap = false
 		n := csiParam(nums, 0, 1)
 		end := min(g.cols, g.curCol+n)
+		if end > g.curCol {
+			clearWideOverlap(g.cells[g.curRow], g.curCol)
+			clearWideOverlap(g.cells[g.curRow], end-1)
+		}
 		for c := g.curCol; c < end; c++ {
 			g.cells[g.curRow][c] = vtCell{ch: ' ', sgrID: v.curSGRID}
 		}
 	case 'P':
+		g.pendingWrap = false
 		n := min(g.cols-g.curCol, csiParam(nums, 0, 1))
 		row := g.cells[g.curRow]
+		clearWideOverlap(row, g.curCol)
+		if g.curCol+n < g.cols {
+			clearWideOverlap(row, g.curCol+n)
+		}
 		copy(row[g.curCol:], row[g.curCol+n:])
 		for c := g.cols - n; c < g.cols; c++ {
 			row[c] = vtCell{ch: ' ', sgrID: v.curSGRID}
 		}
 	case '@':
+		g.pendingWrap = false
 		n := min(g.cols-g.curCol, csiParam(nums, 0, 1))
 		row := g.cells[g.curRow]
+		clearWideOverlap(row, g.curCol)
+		if g.cols-n > g.curCol && g.cols-n < g.cols {
+			clearWideOverlap(row, g.cols-n)
+		}
 		copy(row[g.curCol+n:], row[g.curCol:g.cols-n])
 		for c := g.curCol; c < g.curCol+n; c++ {
 			row[c] = vtCell{ch: ' ', sgrID: v.curSGRID}
 		}
+		if g.cols > 0 && runeDisplayWidth(row[g.cols-1].ch) == 2 {
+			row[g.cols-1] = vtCell{ch: ' ', sgrID: row[g.cols-1].sgrID, linkID: row[g.cols-1].linkID}
+		}
 	case 'L':
+		g.pendingWrap = false
+		g.curCol = 0
 		if g.curRow >= g.scrollTop && g.curRow <= g.scrollBot {
 			n := min(g.scrollBot-g.curRow+1, csiParam(nums, 0, 1))
 			for i := 0; i < n; i++ {
@@ -1200,6 +1537,8 @@ func (v *vtState) handleCSI(params string, final byte) {
 			}
 		}
 	case 'M':
+		g.pendingWrap = false
+		g.curCol = 0
 		if g.curRow >= g.scrollTop && g.curRow <= g.scrollBot {
 			n := min(g.scrollBot-g.curRow+1, csiParam(nums, 0, 1))
 			for i := 0; i < n; i++ {
@@ -1246,6 +1585,20 @@ func (v *vtState) handleOSC(body string) {
 				p = strings.ReplaceAll(p[1:], "/", `\`)
 			}
 			v.cwd = p
+		}
+	case "8":
+		if _, uri, hasURI := strings.Cut(rest, ";"); hasURI && len(uri) <= 2048 {
+			clean := true
+			for i := 0; i < len(uri); i++ {
+				if uri[i] < 0x20 || uri[i] == 0x7f {
+					clean = false
+					break
+				}
+			}
+			if clean {
+				v.curLink = uri
+				v.curLinkID = v.internLinkLocked(uri)
+			}
 		}
 	case "133":
 		if rest != "" {
@@ -1372,10 +1725,31 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 	sbLen := v.scrollback.Len()
 	if scrollbackRows > 0 && sbLen > 0 {
 		start := max(0, sbLen-scrollbackRows)
+		sbCount := sbLen - start
 		var sb strings.Builder
 		for i := start; i < sbLen; i++ {
-			sb.WriteString(v.renderRowANSI(v.scrollback.At(i).cells))
+			sr := v.scrollback.At(i)
+			if sr.wrapped && i+1 < sbLen {
+				next := v.scrollback.At(i + 1)
+				sb.WriteString(v.renderRowANSIWidth(sr.cells, softWrapTargetCols(sr.cells, next.cells, v.cols)))
+				continue
+			}
+			rowANSI := v.renderRowANSI(sr.cells)
+			if rowANSI == "" && i > start && v.scrollback.At(i-1).wrapped {
+				// Advance pendingWrap onto the blank continuation row before emitting CRLF.
+				sb.WriteByte(' ')
+			} else {
+				sb.WriteString(rowANSI)
+			}
 			sb.WriteString("\r\n")
+		}
+		// Scrollback rows written with CRLF leave up to v.rows-1 rows sitting on the
+		// visible primary screen; flush them into scrollback via IND at the bottom row
+		// before SnapshotANSI runs `\x1b[H\x1b[2J` (otherwise the last screenful of
+		// scrollback above the viewport is erased on every pause/resume resync).
+		if onScreen := min(sbCount, max(0, v.rows-1)); onScreen > 0 {
+			fmt.Fprintf(&sb, "\x1b[%d;1H", v.rows)
+			sb.WriteString(strings.Repeat("\x1bD", onScreen))
 		}
 		out.ScrollbackANSI = sb.String()
 	}
@@ -1389,7 +1763,7 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 	screenSB.WriteString("\x1b[H\x1b[2J")
 	lastContentRow := -1
 	for r := g.rows - 1; r >= 0; r-- {
-		if v.renderRowANSI(g.cells[r]) != "" {
+		if rowHasContent(g.cells[r]) || g.wrapped[r] {
 			lastContentRow = r
 			break
 		}
@@ -1400,34 +1774,83 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 		markPromptRow = max(0, min(maxRow, v.promptRow))
 	}
 	for r := 0; r <= maxRow && r < g.rows; r++ {
-		if r > 0 {
+		if r > 0 && !g.wrapped[r-1] {
 			screenSB.WriteString("\r\n")
 		}
 		if r == markPromptRow {
 			screenSB.WriteString("\x1b]133;A;cl=line;redraw=1\a")
 		}
-		screenSB.WriteString(v.renderRowANSI(g.cells[r]))
+		if g.wrapped[r] && r < maxRow && r+1 < g.rows {
+			screenSB.WriteString(v.renderRowANSIWidth(g.cells[r], softWrapTargetCols(g.cells[r], g.cells[r+1], g.cols)))
+			continue
+		}
+		rowANSI := v.renderRowANSI(g.cells[r])
+		if rowANSI == "" && r > 0 && g.wrapped[r-1] {
+			screenSB.WriteByte(' ')
+		} else {
+			screenSB.WriteString(rowANSI)
+		}
+	}
+	if g.scrollTop != 0 || g.scrollBot != g.rows-1 {
+		fmt.Fprintf(&screenSB, "\x1b[%d;%dr", g.scrollTop+1, g.scrollBot+1)
 	}
 	// Restore the saved register as well as the live cursor: a subsequent
 	// DECRC must use the application's saved position and pen, not home/default.
-	if g.savedRow != 0 || g.savedCol != 0 || g.savedSGR != "" {
+	hasSaved := g.savedRow != 0 || g.savedCol != 0 || g.savedSGR != "" || g.savedLink != ""
+	if hasSaved {
 		fmt.Fprintf(&screenSB, "\x1b[%d;%dH", g.savedRow+1, g.savedCol+1)
 		if g.savedSGR != "" {
 			writeSGRANSI(&screenSB, g.savedSGR)
 		}
+		if g.savedLink != "" {
+			writeOSC8ANSI(&screenSB, g.savedLink)
+		}
 		screenSB.WriteString("\x1b7")
 	}
-	fmt.Fprintf(&screenSB, "\x1b[%d;%dH", g.curRow+1, g.curCol+1)
-	if v.curSGR != g.savedSGR {
+	if g.pendingWrap && g.curCol == g.cols-1 && g.curRow >= 0 && g.curRow < g.rows {
+		row := g.cells[g.curRow]
+		if g.cols >= 2 && row[g.cols-1].wideCont {
+			lead := row[g.cols-2]
+			fmt.Fprintf(&screenSB, "\x1b[%d;%dH", g.curRow+1, g.cols-1)
+			writeSGRANSI(&screenSB, v.sgrString(lead.sgrID))
+			writeOSC8ANSI(&screenSB, v.linkString(lead.linkID))
+			ch := lead.ch
+			if ch == 0 {
+				ch = ' '
+			}
+			screenSB.WriteRune(ch)
+		} else {
+			last := row[g.cols-1]
+			fmt.Fprintf(&screenSB, "\x1b[%d;%dH", g.curRow+1, g.cols)
+			writeSGRANSI(&screenSB, v.sgrString(last.sgrID))
+			writeOSC8ANSI(&screenSB, v.linkString(last.linkID))
+			ch := last.ch
+			if ch == 0 {
+				ch = ' '
+			}
+			screenSB.WriteRune(ch)
+		}
 		writeSGRANSI(&screenSB, v.curSGR)
+		writeOSC8ANSI(&screenSB, v.curLink)
+	} else {
+		fmt.Fprintf(&screenSB, "\x1b[%d;%dH", g.curRow+1, g.curCol+1)
+		if v.curSGR != g.savedSGR || !hasSaved && v.curSGR != "" {
+			writeSGRANSI(&screenSB, v.curSGR)
+		}
+		if v.curLink != g.savedLink || !hasSaved && v.curLink != "" {
+			writeOSC8ANSI(&screenSB, v.curLink)
+		}
 	}
 	if markPromptRow >= 0 {
 		screenSB.WriteString("\x1b]133;B\a")
 	}
 	out.SnapshotANSI = screenSB.String()
 
+	if !g.autoWrap {
+		out.RehydrateSequences += "\x1b[?7l"
+	}
 	if modes.KittyKeyboardFlags != nil && *modes.KittyKeyboardFlags > 0 {
-		out.RehydrateSequences = fmt.Sprintf("\x1b[>%du", *modes.KittyKeyboardFlags)
+		out.RehydrateSequences += fmt.Sprintf("\x1b[>%du", *modes.KittyKeyboardFlags)
 	}
 	return out
 }

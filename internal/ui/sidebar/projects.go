@@ -221,13 +221,32 @@ func machineSection(snap state.Snapshot) (key, name string) {
 	return "machine:paired:" + id, name
 }
 
+// shouldHideAutomationSpace returns true when `hideAutomations` is enabled and `wt` was created
+// by a `new_per_run` automation, UNLESS `wt` is currently active or has an agent needing attention.
+func shouldHideAutomationSpace(wt state.Worktree, hideAutomations bool) bool {
+	if !hideAutomations || !wt.CreatedByAutomation {
+		return false
+	}
+	if wt.Active || wt.RolledUrgency == state.UrgencyBlocked || wt.RolledUnread {
+		return false
+	}
+	return true
+}
+
 // projectTreeRows lists one machine's projects and spaces. While f is active,
 // rows that do not match are left out and collapsed groups are shown open,
 // without touching the stored collapse state. shown counts the projects that
 // pass f; total counts them all.
 func projectTreeRows(snap state.Snapshot, collapsed map[string]bool, machine string, f projectFilter) (rows []projectRow, shown, total int) {
+	return projectTreeRowsWithOpts(snap, collapsed, machine, f, false)
+}
+
+func projectTreeRowsWithOpts(snap state.Snapshot, collapsed map[string]bool, machine string, f projectFilter, hideAutomations bool) (rows []projectRow, shown, total int) {
 	hostOK := func(wt state.Worktree) bool {
-		return !wt.Archived && (snap.HostFilter == "" || wt.HostKind == "" || wt.HostKind == snap.HostFilter)
+		if wt.Archived || shouldHideAutomationSpace(wt, hideAutomations) {
+			return false
+		}
+		return snap.HostFilter == "" || wt.HostKind == "" || wt.HostKind == snap.HostFilter
 	}
 	byRepo := make(map[string][]state.Worktree)
 	for _, wt := range snap.Worktrees {
@@ -316,7 +335,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 	count, total := 0, 0
 	for i := range machines {
 		m := &machines[i]
-		children, shown, all := projectTreeRows(state.Snapshot{HostFilter: snap.HostFilter, Projects: m.Projects, Worktrees: m.Spaces}, s.collapsedProjects, m.key(), f)
+		children, shown, all := projectTreeRowsWithOpts(state.Snapshot{HostFilter: snap.HostFilter, Projects: m.Projects, Worktrees: m.Spaces}, s.collapsedProjects, m.key(), f, s.HideAutomationWorkspaces)
 		count += shown
 		total += all
 		if f.active() && shown == 0 {
@@ -364,7 +383,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 		})
 
 		if count == 0 && len(cb.Machines) == 0 && !narrowed {
-			ui.Column(c).Fill().PaddingX(10).PaddingY(6).Children(func() {
+			ui.Column(c).Fill().PaddingX(5).PaddingY(6).Children(func() {
 				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).
 					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
 					ui.Text(c, "No projects yet").FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
@@ -383,7 +402,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 		}
 
 		if narrowed && len(rows) == 0 {
-			ui.Column(c).Fill().PaddingX(10).PaddingY(6).Children(func() {
+			ui.Column(c).Fill().PaddingX(5).PaddingY(6).Children(func() {
 				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).
 					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
 					msg := "No projects match the filter"
@@ -425,8 +444,8 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 					projName = filepath.Base(r.project.Path)
 				}
 				clickedPlus := false
-				ui.Row(c).FillWidth().PaddingX(8).PaddingY(1).Children(func() {
-					hdr := ui.ButtonBase(c).FillWidth().Height(theme.ControlMD).PaddingX(8).Radius(theme.RadiusMD).
+				ui.Row(c).FillWidth().PaddingX(5).PaddingY(1).Children(func() {
+					hdr := ui.ButtonBase(c).FillWidth().Height(theme.ControlMD).PaddingX(7).Radius(theme.RadiusMD).
 						Label(projName).Selected(direct && r.worktree.Active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 					if direct && r.worktree.Active {
 						hdr.Background(p.BgActive)
@@ -475,7 +494,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 			}
 
 			wt := r.worktree
-			ui.Row(c).FillWidth().PaddingX(8).PaddingY(1).Children(func() {
+			ui.Row(c).FillWidth().PaddingX(5).PaddingY(1).Children(func() {
 				title := wt.Name
 				if wt.IsMain && wt.Branch != "" {
 					title = wt.Branch
@@ -484,7 +503,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 					title = filepath.Base(wt.Path)
 				}
 
-				btn := ui.ButtonBase(c).FillWidth().Height(theme.ControlSM).PaddingX(8).Radius(theme.RadiusMD).
+				btn := ui.ButtonBase(c).FillWidth().Height(theme.ControlSM).PaddingX(7).Radius(theme.RadiusMD).
 					Label(title).Selected(wt.Active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 				if wt.Active {
 					btn.Background(p.BgActive)
@@ -584,7 +603,7 @@ func unusualBranchTail(branch, title string) string {
 
 func renderMachineRow(c *ui.Context, s *State, m MachineCatalog, cb Callbacks) {
 	p := cb.Palette
-	ui.Row(c).FillWidth().PaddingX(8).Gap(4).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().PaddingX(5).Gap(4).AlignItems(ui.Center).Children(func() {
 		status, dot := m.Status, p.TextMuted
 		switch status {
 		case "", "Connected":
@@ -596,7 +615,7 @@ func renderMachineRow(c *ui.Context, s *State, m MachineCatalog, cb Callbacks) {
 			dot = p.Warning
 		}
 		clickedConnect := false
-		btn := ui.ButtonBase(c.Key(m.key())).Grow(1).MinWidth(0).PaddingX(8).Height(theme.ControlMD).
+		btn := ui.ButtonBase(c.Key(m.key())).Grow(1).MinWidth(0).PaddingX(7).Height(theme.ControlMD).
 			Label(m.Name).Tooltip(m.Name + " · " + status).Cursor(ui.CursorPointer)
 		if btn.Hovered() || btn.Focused() {
 			btn.Background(p.BgHover).Radius(theme.RadiusMD)

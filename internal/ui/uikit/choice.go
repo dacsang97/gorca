@@ -66,7 +66,10 @@ func Switch(c *ui.Context, on *bool, p theme.Palette, props SwitchProps) bool {
 		pressed := track.Pressed() && !props.Disabled
 
 		bg := p.FillSecondary
-		thumbBg := ui.Hex("#ffffff")
+		thumbBg := p.TextPrimary
+		if !p.IsDark {
+			thumbBg = ui.Hex("#ffffff")
+		}
 		switch {
 		case *on && hovered:
 			bg = p.SolidHover

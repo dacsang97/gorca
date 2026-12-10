@@ -177,7 +177,7 @@ func (m *multiplex) hasActiveMobileStream(handle string) (bool, string) {
 	defer m.mu.Unlock()
 	for _, connStreams := range m.streams {
 		for _, st := range connStreams {
-			if st.handle == handle && st.isMobile && st.conn != nil && st.conn.Context().Err() == nil {
+			if st.handle == handle && st.isMobile && !st.leaseOnly && st.conn != nil && st.conn.Context().Err() == nil {
 				return true, st.mobileClientID
 			}
 		}

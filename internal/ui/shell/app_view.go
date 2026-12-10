@@ -16,6 +16,8 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/apprail"
+	"github.com/dacsang97/gorca/internal/ui/automations"
 	"github.com/dacsang97/gorca/internal/ui/browserpane"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
@@ -47,8 +49,8 @@ const (
 	leftSidebarMin  = 200
 	workbenchMin    = 280
 	rightSidebarMin = 280
-	// MinWorkspaceWidth leaves room for both sidebars, the resize seam, and the workbench.
-	MinWorkspaceWidth = 768
+	// MinWorkspaceWidth leaves room for the 40px app rail, both sidebars, resize seams, and the workbench.
+	MinWorkspaceWidth = 808
 )
 
 // App owns Gorca's pure-MyGo desktop state and wires every surface to internal/state and internal/orcarpc.
@@ -141,20 +143,26 @@ type App struct {
 	AddPathInput     string
 	terminalRename   *terminalRenameState
 
-	Sidebar               *sidebar.State
-	Palette               command.State
-	Explorer              *explorer.TreeState
-	Search                *explorer.SearchState
-	searchClient          *orcarpc.Client
-	searchWorktreeID      string
-	GitPanel              *gitpane.PanelState
-	settings              *settings.State
-	Pairing               *pairing.State
-	RightTab              RightPanelTab
-	workspaceTabs         tabstrip.State
-	workbenchFocusPane    string
-	workbenchFocusTab     string
-	workbenchFocusPending bool
+	Sidebar                *sidebar.State
+	Automations            *automations.State
+	activeSection          string
+	autoPollMu             sync.Mutex
+	autoPollCancel         context.CancelFunc
+	hasActiveRemoteAutoRun atomic.Bool
+	pendingAutoFocus       *pendingAutomationFocus
+	Palette                command.State
+	Explorer               *explorer.TreeState
+	Search                 *explorer.SearchState
+	searchClient           *orcarpc.Client
+	searchWorktreeID       string
+	GitPanel               *gitpane.PanelState
+	settings               *settings.State
+	Pairing                *pairing.State
+	RightTab               RightPanelTab
+	workspaceTabs          tabstrip.State
+	workbenchFocusPane     string
+	workbenchFocusTab      string
+	workbenchFocusPending  bool
 
 	TermManager    *TerminalAdapter
 	BrowserManager *BrowserAdapter
@@ -191,6 +199,8 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		LayoutPath:     layoutPath,
 		BaseLayoutPath: layoutPath,
 		Sidebar:        sidebar.NewState(),
+		Automations:    automations.NewState(),
+		activeSection:  apprail.SectionWorkspaces,
 		Explorer:       explorer.NewTreeState(),
 		Search:         &explorer.SearchState{},
 		GitPanel:       gitpane.NewPanelState(),
@@ -432,6 +442,11 @@ func (a *App) syncVisibleTerminals() {
 	if a.TermManager == nil || a.TermManager.SetVisibleHandles == nil || a.Layout == nil {
 		return
 	}
+	// Pause hidden PTY multiplex streams cleanly when viewing non-workbench sections (e.g. Automations).
+	if a.currentSection() != apprail.SectionWorkspaces {
+		a.TermManager.SetVisibleHandles(nil)
+		return
+	}
 	visible := make(map[string]bool)
 	a.Layout.Lock()
 	for _, pane := range a.Layout.AllPanes() {
@@ -449,6 +464,12 @@ func (a *App) syncVisibleTerminals() {
 
 func (a *App) renderBackgroundBrowsers(c *ui.Context) {
 	if a.BrowserManager == nil || a.BrowserManager.RenderBackground == nil {
+		return
+	}
+	// Keep active browser WebViews mounted in the 0x0 background host (visible = nil) while viewing Automations
+	// so live agent browser automation and Mobile screencast streaming stay alive!
+	if a.currentSection() != apprail.SectionWorkspaces {
+		a.BrowserManager.RenderBackground(c, nil)
 		return
 	}
 	a.mu.RLock()
@@ -538,6 +559,37 @@ func (a *App) View(c *ui.Context) {
 	a.renderBackgroundBrowsers(c)
 
 	ui.Row(c).Fill().Background(pal.BgChrome).Children(func() {
+		railVisible := a.settings == nil || a.settings.ShowAppRail
+		section := a.currentSection()
+		if railVisible {
+			apprail.Render(c, apprail.Props{
+				ActiveSection:        section,
+				SidebarCollapsed:     a.Layout.SidebarCollapsed,
+				AutomationsAttention: a.Automations != nil && a.Automations.HasAttention(),
+				PairedMobiles:        snap.Runtime.PairedMobiles,
+				Palette:              pal,
+				OnSelectWorkspaces: func() {
+					nextSec, nextCol := apprail.HandleWorkspacesClick(a.currentSection(), a.Layout.SidebarCollapsed)
+					if nextCol != a.Layout.SidebarCollapsed {
+						a.Layout.SidebarCollapsed = nextCol
+						a.persistLayoutAsync()
+					}
+					a.SetActiveSection(nextSec)
+				},
+				OnSelectAutomations: func() {
+					nextSec, _ := apprail.HandleAutomationsClick(a.Layout.SidebarCollapsed)
+					a.SetActiveSection(nextSec)
+				},
+				OnOpenPairing:  a.openPairing,
+				OnOpenSettings: a.openSettingsWindow,
+			})
+		}
+
+		if section == apprail.SectionAutomations {
+			automations.Render(c, a.Automations, a.automationsCallbacks(snap, pal, railVisible))
+			return
+		}
+
 		rightOpen := a.Layout.RightPanelVisible
 		centerMin := float32(420)
 		if rightOpen {
@@ -557,7 +609,7 @@ func (a *App) View(c *ui.Context) {
 					sidebar.Render(c, a.Sidebar, snap, &a.Layout.SidebarSplitY, false, a.sidebarCallbacks(snap, pal))
 				},
 				renderCenter,
-			).SplitLimits(ui.SplitLimits{FirstMin: leftSidebarMin, FirstMax: 420, SecondMin: centerMin}).Fill().MinWidth(0)
+			).SplitLimits(ui.SplitLimits{FirstMin: leftSidebarMin, FirstMax: 420, SecondMin: centerMin}).Grow(1).FillHeight().MinWidth(0)
 			if sp.Changed() {
 				a.persistLayoutAsync()
 			}
@@ -945,6 +997,13 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				a.Invalidate()
 			}
 		},
+		RailVisible: a.settings == nil || a.settings.ShowAppRail,
+		OnHideAutomationsChanged: func(hide bool) {
+			if a.Sidebar != nil {
+				a.Sidebar.HideAutomationWorkspaces = hide
+			}
+			a.saveAppPreferences()
+		},
 	}
 }
 
@@ -1072,6 +1131,35 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 	urgencyByHandle := agentUrgencyByHandle(snap.Agents)
 	unreadByHandle, unreadBySession := agentUnreadMaps(snap.Agents)
 	providerByHandle, providerBySession := agentProvidersByIdentity(snap.Agents)
+	var trailing func()
+	if multiPane || !a.Layout.RightPanelVisible {
+		trailing = func() {
+			if multiPane {
+				uikit.StyleActionIcon(c,
+					ui.ButtonBase(c.Key("switch-pane")).Drag(splittree.PaneDrag{SourcePaneID: leaf.PaneID}),
+					icons.SplitRight, p, uikit.ActionIconProps{
+						BoxSize:   theme.ControlSM,
+						GlyphSize: 14,
+						Title:     "Switch pane",
+						Tooltip:   "Switch pane · drag to swap",
+					},
+				).PopoverMenuButton(func(m *ui.Menu) {
+					for i, pane := range a.Layout.AllPanes() {
+						item := m.Item(fmt.Sprintf("Pane %d", i+1)).ID(pane.PaneID)
+						if pane.PaneID == a.Layout.FocusedPaneID {
+							item.Disabled(true)
+						}
+						if item.Chosen() {
+							a.focusWorkspacePane(pane.PaneID)
+						}
+					}
+				})
+			}
+			if !a.Layout.RightPanelVisible {
+				a.renderRightSidebarToggle(c, snap, p)
+			}
+		}
+	}
 	tabstrip.Render(c, leaf, &a.workspaceTabs, tabstrip.Callbacks{
 		Palette: p,
 		Zoomed:  zoomed,
@@ -1131,33 +1219,8 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			}
 			return ""
 		},
-		NewMenu: func(m *ui.Menu) { a.buildNewTabMenu(m, leaf, snap.ActiveWorktreeID, zoomed, multiPane) },
-		Trailing: func() {
-			if multiPane {
-				uikit.StyleActionIcon(c,
-					ui.ButtonBase(c.Key("switch-pane")).Drag(splittree.PaneDrag{SourcePaneID: leaf.PaneID}),
-					icons.SplitRight, p, uikit.ActionIconProps{
-						BoxSize:   theme.ControlSM,
-						GlyphSize: 14,
-						Title:     "Switch pane",
-						Tooltip:   "Switch pane · drag to swap",
-					},
-				).PopoverMenuButton(func(m *ui.Menu) {
-					for i, pane := range a.Layout.AllPanes() {
-						item := m.Item(fmt.Sprintf("Pane %d", i+1)).ID(pane.PaneID)
-						if pane.PaneID == a.Layout.FocusedPaneID {
-							item.Disabled(true)
-						}
-						if item.Chosen() {
-							a.focusWorkspacePane(pane.PaneID)
-						}
-					}
-				})
-			}
-			if !a.Layout.RightPanelVisible {
-				a.renderRightSidebarToggle(c, snap, p)
-			}
-		},
+		NewMenu:  func(m *ui.Menu) { a.buildNewTabMenu(m, leaf, snap.ActiveWorktreeID, zoomed, multiPane) },
+		Trailing: trailing,
 		OnSelect: func(paneID string, idx int) {
 			if idx < 0 || idx >= len(leaf.Tabs) {
 				return
@@ -1964,6 +2027,15 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 		a.persistLayoutAsync()
 	case id == "rightpanel.toggle":
 		a.setRightPanelVisible(!a.Layout.RightPanelVisible, snap.ActiveWorktreeID)
+	case id == "automations.open":
+		a.SetActiveSection(apprail.SectionAutomations)
+	case id == "automations.new":
+		a.SetActiveSection(apprail.SectionAutomations)
+		if a.Automations != nil {
+			a.Automations.OpenCreateModal(a.currentActiveMachineID(), a.automationMachineList(snap))
+		}
+	case id == "workspaces.open":
+		a.SetActiveSection(apprail.SectionWorkspaces)
 	case id == "pairing.open":
 		a.openPairing()
 	case id == "permissions.guide":
@@ -3230,6 +3302,8 @@ func (a *App) HandleClientEvent(raw json.RawMessage) {
 		a.requestActiveCatalogRefresh()
 	case "agentListChanged":
 		a.requestAgentRefresh()
+	case "automationsChanged":
+		go a.refreshMachineAutomations(context.Background(), a.currentActiveMachineID())
 	}
 }
 

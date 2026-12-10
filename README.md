@@ -146,6 +146,15 @@ Turn on **Settings → Integrations → Orchestrator** to install the `orchestra
 
 Not yet supported: `--on` remote placement, chat-session workers, and `issue:` / `identity:` worktree selectors. Turning the switch off removes only skill folders GOrca installed.
 
+## Scheduled Automations
+
+Switch between **Workspaces** and **Automations** from the `40px` Left App Rail (toggleable in **Settings → Appearance → Show left app rail**), or manage schedules from any terminal via `orca automations`:
+
+- **24/7 detached execution:** Schedules (5-field Vixie Cron, RFC 5545 `RRULE`, or presets such as `--daily`, `--weekdays`, `--hourly`, `--weekly` with full IANA timezone & DST evaluation) run inside `orcad` even while the GOrca desktop window is closed, across this computer and paired remote `orcad` servers.
+- **Workspaces & fail-closed `orca.yaml` trust:** Target an **existing** workspace (with optional authenticated Hook-PID `--reuse-session`) or provision a clean **new git worktree per run** (`-r<runNumber>`). When `orca.yaml` setup is enabled (`--setup run`), GOrca pins `setupTrustHash` (SHA-256) and refuses modified setup scripts before execution. An optional non-interactive shell `--precheck` runs before creating worktrees so no-op ticks skip cleanly and fold consecutive skip entries.
+- **Hybrid surfaces & Orca Mobile parity:** Defaults to **`surface: "terminal"`** (Detached PTY + Managed Agent Hooks) for all agents so `terminalPaneKey` is populated for Orca Mobile's Run Details **Open agent** shortcut, while offering **`surface: "chat"`** (Zero-PTY Structured Relay with exact token usage) as an explicit opt-in for `claude` and `codex`.
+- **Guardrails & auto-pruning:** Enforces per-run `runTimeoutMinutes`, process-stopping `orca automations cancel-run`, deduplicated Orca Mobile Push alerts on blocked approvals and failures, automatic finished-PTY draining before `worktree.sleep`, and a 6-gate clean `new_per_run` worktree auto-pruner (`git branch -d`) plus a **Hide automation spaces** sidebar filter.
+
 ## Managed Agent Hooks
 
 Enable opt-in terminal status and prompt-derived conversation titles in **Settings → Integrations → Agent hooks** (local host workspaces only; remote server connections do not install or read local hook titles).

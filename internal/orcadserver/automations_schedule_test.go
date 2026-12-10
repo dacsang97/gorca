@@ -1,0 +1,158 @@
+package orcadserver
+
+import (
+	"testing"
+	"time"
+)
+
+func TestAutomationSchedulePresetsAndRRULE(t *testing.T) {
+	hourly, err := BuildAutomationRRule("hourly", 0, 15, 0)
+	if err != nil || hourly != "FREQ=HOURLY;BYMINUTE=15" {
+		t.Fatalf("hourly rrule = %q, err=%v", hourly, err)
+	}
+	daily, err := BuildAutomationRRule("daily", 8, 30, 0)
+	if err != nil || daily != "FREQ=DAILY;BYHOUR=8;BYMINUTE=30" {
+		t.Fatalf("daily rrule = %q, err=%v", daily, err)
+	}
+	weekdays, err := BuildAutomationRRule("weekdays", 9, 0, 0)
+	if err != nil || weekdays != "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0" {
+		t.Fatalf("weekdays rrule = %q, err=%v", weekdays, err)
+	}
+	weekly, err := BuildAutomationRRule("weekly", 14, 45, 5)
+	if err != nil || weekly != "FREQ=WEEKLY;BYDAY=FR;BYHOUR=14;BYMINUTE=45" {
+		t.Fatalf("weekly rrule = %q, err=%v", weekly, err)
+	}
+
+	// Lowercase input + tolerated no-ops normalize cleanly on strict input.
+	canon, err := ValidateAutomationScheduleInput("freq=daily;interval=1;bysecond=0;wkst=mo;byhour=9;byminute=30", 1700000000000)
+	if err != nil {
+		t.Fatalf("expected valid rrule with no-op clauses: %v", err)
+	}
+	if canon != "FREQ=DAILY;INTERVAL=1;BYSECOND=0;WKST=MO;BYHOUR=9;BYMINUTE=30" {
+		t.Fatalf("unexpected canonical rrule: %q", canon)
+	}
+
+	// Strict input rejects COUNT / UNTIL / INTERVAL!=1.
+	for _, bad := range []string{
+		"FREQ=DAILY;COUNT=5;BYHOUR=9;BYMINUTE=0",
+		"FREQ=DAILY;UNTIL=20270101T000000Z;BYHOUR=9;BYMINUTE=0",
+		"FREQ=DAILY;INTERVAL=2;BYHOUR=9;BYMINUTE=0",
+		"FREQ=MONTHLY;BYHOUR=9;BYMINUTE=0",
+	} {
+		if _, err := ValidateAutomationScheduleInput(bad, 1700000000000); err == nil {
+			t.Fatalf("expected strict rejection for %q", bad)
+		}
+	}
+
+	// Legacy stored RRULE with ignored part remains runnable at tick time.
+	if !IsRunnableAutomationSchedule("FREQ=DAILY;COUNT=5;BYHOUR=9;BYMINUTE=0", 1700000000000) {
+		t.Fatalf("expected stored legacy RRULE with ignored COUNT to remain runnable")
+	}
+}
+
+func TestAutomationScheduleCronValidationAndReachability(t *testing.T) {
+	anchor := time.Date(2026, time.January, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
+
+	for _, valid := range []string{
+		"*/15 * * * *",
+		"0 9 * * MON-FRI",
+		"30 14 1,15 JAN-DEC *",
+		"0 0 29 2 *", // Leap day must be accepted via 9*366 day scan!
+		"0 8 * * 7",  // Sunday = 7 -> 0
+	} {
+		if _, err := ValidateAutomationScheduleInput(valid, anchor); err != nil {
+			t.Fatalf("expected %q to be valid: %v", valid, err)
+		}
+	}
+
+	for _, invalid := range []string{
+		"0 0 31 2 *",   // Impossible date (Feb 31 / EVENT_ONLY_SCHEDULE)
+		"0 0 31 4 *",   // April 31
+		"*/90 * * * *", // Oversized minute step > 60
+		"0 9 * * */8",  // Oversized weekday step > 7
+		"0x10 9 * * *", // Non-decimal hex rejected on strict input
+		"* * * *",      // 4 fields
+		"* * * * * *",  // 6 fields
+	} {
+		if _, err := ValidateAutomationScheduleInput(invalid, anchor); err == nil {
+			t.Fatalf("expected %q to be rejected on strict input", invalid)
+		}
+	}
+}
+
+func TestAutomationScheduleVixieDaySemanticsAndDST(t *testing.T) {
+	// Vixie OR semantics when BOTH day-of-month and day-of-week are restricted (neither starts with `*`):
+	// `0 9 15 * MON` fires on the 15th OR any Monday.
+	// 2026-01-12 is a Monday; 2026-01-15 is a Thursday.
+	start := time.Date(2026, time.January, 11, 12, 0, 0, 0, time.UTC).UnixMilli()
+	next1, err := NextAutomationOccurrenceAfter("0 9 15 * MON", start, start, "UTC")
+	if err != nil {
+		t.Fatalf("vixie OR next1: %v", err)
+	}
+	wantMon := time.Date(2026, time.January, 12, 9, 0, 0, 0, time.UTC).UnixMilli()
+	if next1 != wantMon {
+		t.Fatalf("got %v, want Monday %v", time.UnixMilli(next1).UTC(), time.UnixMilli(wantMon).UTC())
+	}
+	next2, err := NextAutomationOccurrenceAfter("0 9 15 * MON", start, next1, "UTC")
+	if err != nil {
+		t.Fatalf("vixie OR next2: %v", err)
+	}
+	want15th := time.Date(2026, time.January, 15, 9, 0, 0, 0, time.UTC).UnixMilli()
+	if next2 != want15th {
+		t.Fatalf("got %v, want 15th %v", time.UnixMilli(next2).UTC(), time.UnixMilli(want15th).UTC())
+	}
+
+	// Vixie AND semantics when day-of-month uses `*/2` (unrestricted star term!):
+	// `0 9 */2 * MON` fires ONLY on odd days of month that are ALSO Monday!
+	// Jan 12 is Monday (even -> skip), Jan 19 is Monday (odd -> match!).
+	andNext, err := NextAutomationOccurrenceAfter("0 9 */2 * MON", start, start, "UTC")
+	if err != nil {
+		t.Fatalf("vixie AND: %v", err)
+	}
+	wantOddMon := time.Date(2026, time.January, 19, 9, 0, 0, 0, time.UTC).UnixMilli()
+	if andNext != wantOddMon {
+		t.Fatalf("got %v, want odd Monday %v", time.UnixMilli(andNext).UTC(), time.UnixMilli(wantOddMon).UTC())
+	}
+
+	// DST Spring-Forward in America/New_York: 2026-03-08 jumps 02:00 EST -> 03:00 EDT.
+	// A 02:30 schedule shifts forward across the skipped hour to 03:30 EDT (07:30 UTC).
+	nyLoc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation America/New_York (tzdata): %v", err)
+	}
+	springAnchor := time.Date(2026, time.March, 8, 1, 0, 0, 0, nyLoc).UnixMilli()
+	springNext, err := NextAutomationOccurrenceAfter("FREQ=DAILY;BYHOUR=2;BYMINUTE=30", springAnchor, springAnchor, "America/New_York")
+	if err != nil {
+		t.Fatalf("spring-forward: %v", err)
+	}
+	gotSpringNY := time.UnixMilli(springNext).In(nyLoc)
+	if gotSpringNY.Day() != 8 || gotSpringNY.Hour() != 3 || gotSpringNY.Minute() != 30 {
+		t.Fatalf("spring-forward got %v, want 2026-03-08 03:30 EDT", gotSpringNY)
+	}
+
+	// DST Fall-Back in America/New_York: 2026-11-01 repeats 01:00-01:59 (EDT -04:00 then EST -05:00).
+	// A 01:30 daily schedule fires ONCE on the earlier EDT pass (05:30 UTC), then next on Nov 2!
+	fallAnchor := time.Date(2026, time.November, 1, 0, 15, 0, 0, nyLoc).UnixMilli()
+	fallFirst, err := NextAutomationOccurrenceAfter("FREQ=DAILY;BYHOUR=1;BYMINUTE=30", fallAnchor, fallAnchor, "America/New_York")
+	if err != nil {
+		t.Fatalf("fall-back first: %v", err)
+	}
+	wantFirstUTC := time.Date(2026, time.November, 1, 5, 30, 0, 0, time.UTC).UnixMilli()
+	if fallFirst != wantFirstUTC {
+		t.Fatalf("fall-back first pass = %v, want %v (first EDT pass)", time.UnixMilli(fallFirst).UTC(), time.UnixMilli(wantFirstUTC).UTC())
+	}
+	fallSecond, err := NextAutomationOccurrenceAfter("FREQ=DAILY;BYHOUR=1;BYMINUTE=30", fallAnchor, fallFirst, "America/New_York")
+	if err != nil {
+		t.Fatalf("fall-back second: %v", err)
+	}
+	gotSecondNY := time.UnixMilli(fallSecond).In(nyLoc)
+	if gotSecondNY.Day() != 2 || gotSecondNY.Hour() != 1 || gotSecondNY.Minute() != 30 {
+		t.Fatalf("fall-back second run fired at %v instead of advancing to Nov 2 01:30 EST", gotSecondNY)
+	}
+
+	// LatestAutomationOccurrenceAtOrBefore checks
+	latest, ok := LatestAutomationOccurrenceAtOrBefore("FREQ=DAILY;BYHOUR=1;BYMINUTE=30", fallAnchor, fallFirst+10*60*1000, "America/New_York")
+	if !ok || latest != fallFirst {
+		t.Fatalf("LatestAutomationOccurrenceAtOrBefore = (%d, %v), want (%d, true)", latest, ok, fallFirst)
+	}
+}

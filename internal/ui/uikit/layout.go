@@ -29,7 +29,7 @@ func SectionHeader(c *ui.Context, title string, count int, p theme.Palette, trai
 // SectionHeaderText is SectionHeader with a preformatted count, such as
 // "4 / 63" while a filter narrows the section; "" hides the count.
 func SectionHeaderText(c *ui.Context, title, countText string, p theme.Palette, trailing func()) {
-	ui.Row(c).FillWidth().Height(30).PaddingLeft(12).PaddingRight(8).Gap(6).
+	ui.Row(c).FillWidth().Height(30).PaddingLeft(8).PaddingRight(5).Gap(6).
 		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar).Children(func() {
 		ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
 			ui.Text(c, title).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).SingleLine()

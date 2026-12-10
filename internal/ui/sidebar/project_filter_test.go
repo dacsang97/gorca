@@ -177,3 +177,31 @@ func TestSidebarSearchFiltersProjectsAndAgentsAndOpensMatch(t *testing.T) {
 		t.Fatal("Escape on an empty field must hand focus back to the workspace")
 	}
 }
+
+func TestHideAutomationSpacesPreservesActiveAndBlocked(t *testing.T) {
+	snap := state.Snapshot{
+		Projects: []state.Project{{ID: "repo", Name: "gorca", Kind: "git"}},
+		Worktrees: []state.Worktree{
+			{ID: "wt-main", RepoID: "repo", Name: "main", Branch: "main", IsMain: true},
+			{ID: "wt-auto-idle", RepoID: "repo", Name: "auto-r1", CreatedByAutomation: true, AutomationID: "a1"},
+			{ID: "wt-auto-active", RepoID: "repo", Name: "auto-r2", CreatedByAutomation: true, AutomationID: "a1", Active: true},
+			{ID: "wt-auto-blocked", RepoID: "repo", Name: "auto-r3", CreatedByAutomation: true, AutomationID: "a1", RolledUrgency: state.UrgencyBlocked},
+			{ID: "wt-auto-unread", RepoID: "repo", Name: "auto-r4", CreatedByAutomation: true, AutomationID: "a1", RolledUnread: true},
+		},
+	}
+
+	rowsAll, _, _ := projectTreeRowsWithOpts(snap, nil, "machine:local", projectFilter{}, false)
+	if len(rowsAll) != 6 { // 1 project header + 5 spaces
+		t.Fatalf("expected 6 rows when hideAutomations=false, got %d", len(rowsAll))
+	}
+
+	rowsHidden, _, _ := projectTreeRowsWithOpts(snap, nil, "machine:local", projectFilter{}, true)
+	if len(rowsHidden) != 5 { // 1 project header + main + active + blocked + unread (idle automation space hidden!)
+		t.Fatalf("expected idle automation space hidden while active/blocked/unread stay visible, got %d rows", len(rowsHidden))
+	}
+	for _, r := range rowsHidden {
+		if r.worktree.ID == "wt-auto-idle" {
+			t.Fatal("wt-auto-idle should have been hidden when HideAutomationWorkspaces=true")
+		}
+	}
+}

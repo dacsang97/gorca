@@ -8,7 +8,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/orcaskills"
@@ -269,6 +271,9 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 	if err := inlineFileFlags(params, effectiveCWD(cwd)); err != nil {
 		return err
 	}
+	if strings.HasPrefix(key, "automations ") {
+		return prepareAutomationsRuntimeParams(ctx, tr, key, params, cwd)
+	}
 	if err := resolveCurrentWorktreeParam(ctx, tr, key, params, cwd); err != nil {
 		return err
 	}
@@ -281,4 +286,392 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 		}
 	}
 	return nil
+}
+
+func resolveCurrentOrActiveSelector(ctx context.Context, tr *cliTransport, cwd string) (string, *CLIError) {
+	if tr != nil && tr.isRemote {
+		return "", newCLIError("invalid_argument", "`current` resolves on this machine's Orca; pass an explicit selector from that environment.", nil)
+	}
+	if id := strings.TrimSpace(os.Getenv("ORCA_WORKTREE_ID")); id != "" {
+		return "id:" + strings.TrimPrefix(id, "id:"), nil
+	}
+	if tr == nil || tr.callFn == nil {
+		return "", newCLIError("selector_not_found", "No active Orca workspace could be resolved.", nil)
+	}
+	raw, _, cErr := tr.callFn(ctx, "worktree.list", map[string]any{})
+	if cErr != nil {
+		return "", cErr
+	}
+	var listed struct {
+		Worktrees []orcarpc.WorktreeInfo `json:"worktrees"`
+	}
+	_ = json.Unmarshal(raw, &listed)
+	dir := effectiveCWD(cwd)
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	best := ""
+	bestLen := -1
+	for _, wt := range listed.Worktrees {
+		root := wt.Path
+		if real, err := filepath.EvalSymlinks(root); err == nil {
+			root = real
+		}
+		rel, err := filepath.Rel(root, dir)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if len(root) > bestLen {
+			best, bestLen = wt.ID, len(root)
+		}
+	}
+	if best == "" {
+		return "", newCLIError("selector_not_found", "No Orca workspace contains "+dir+". Pass an explicit --workspace or --repo selector.", nil)
+	}
+	return "id:" + best, nil
+}
+
+func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key string, params map[string]any, cwd string) *CLIError {
+	switch key {
+	case "automations trigger-options":
+		return newCLIError("unsupported", "`orca automations trigger-options` lists bot event triggers, which are not supported in GOrca. Create a scheduled workspace automation with `--trigger` instead.", nil)
+	case "automations watch-pr":
+		return newCLIError("unsupported", "`orca automations watch-pr` requires bot event waits, which are not supported in GOrca.", nil)
+	case "automations show", "automations remove", "automations run":
+		id, _ := params["id"].(string)
+		if strings.TrimSpace(id) == "" {
+			return newCLIError("invalid_argument", "Missing required automation <id>.", nil)
+		}
+		return nil
+	case "automations cancel-run":
+		id, _ := params["id"].(string)
+		runID, _ := params["run"].(string)
+		if strings.TrimSpace(id) == "" || strings.TrimSpace(runID) == "" {
+			return newCLIError("invalid_argument", "Usage: orca automations cancel-run <automation-id> --run <run-id>", nil)
+		}
+		params["automationId"] = strings.TrimSpace(id)
+		params["runId"] = strings.TrimSpace(runID)
+		delete(params, "id")
+		delete(params, "run")
+		return nil
+	case "automations runs":
+		if id, ok := params["id"].(string); ok && strings.TrimSpace(id) != "" {
+			params["automationId"] = strings.TrimSpace(id)
+			delete(params, "id")
+		}
+		return nil
+	case "automations list":
+		return nil
+	}
+
+	// Shared processing for `automations create` and `automations edit`
+	isCreate := key == "automations create"
+	if !isCreate {
+		id, _ := params["id"].(string)
+		if strings.TrimSpace(id) == "" {
+			return newCLIError("invalid_argument", "Missing required automation <id>.", nil)
+		}
+	}
+
+	if _, hasBot := params["bot"]; hasBot {
+		return newCLIError("invalid_argument", "Bot automations (--bot) are not supported in GOrca; use --provider <agent> for a workspace automation.", nil)
+	}
+	if _, hasOn := params["on"]; hasOn {
+		return newCLIError("invalid_argument", "Event-triggered automations (--on) are not supported in GOrca; use --trigger <preset|cron|rrule>.", nil)
+	}
+	if _, hasOnce := params["once"]; hasOnce {
+		return newCLIError("invalid_argument", "One-shot event waits (--once) are not supported in GOrca.", nil)
+	}
+
+	// Enabled / Disabled boolean pair
+	_, hasEnabled := params["enabled"]
+	_, hasDisabled := params["disabled"]
+	if hasEnabled && hasDisabled {
+		return newCLIError("invalid_argument", "Use either --enabled or --disabled, not both.", nil)
+	}
+	if hasDisabled {
+		params["enabled"] = false
+		delete(params, "disabled")
+	}
+
+	// ReuseSession / FreshSession boolean pair
+	_, hasReuse := params["reuseSession"]
+	_, hasFresh := params["freshSession"]
+	if hasReuse && hasFresh {
+		return newCLIError("invalid_argument", "Use either --reuse-session or --fresh-session, not both.", nil)
+	}
+	if hasFresh {
+		params["reuseSession"] = false
+		delete(params, "freshSession")
+	}
+
+	// Provider / Agent normalization
+	if prov, ok := params["provider"].(string); ok && strings.TrimSpace(prov) != "" {
+		params["agentId"] = strings.TrimSpace(prov)
+		delete(params, "provider")
+	} else if ag, ok := params["agent"].(string); ok && strings.TrimSpace(ag) != "" && params["agentId"] == nil {
+		params["agentId"] = strings.TrimSpace(ag)
+		delete(params, "agent")
+	}
+
+	// LaunchPreferences synthesis from `--model`, `--effort`, `--permission-mode`
+	launchPrefs := map[string]any{}
+	if m, ok := params["model"].(string); ok && strings.TrimSpace(m) != "" {
+		launchPrefs["model"] = strings.TrimSpace(m)
+		delete(params, "model")
+	}
+	if eff, ok := params["effort"].(string); ok && strings.TrimSpace(eff) != "" {
+		launchPrefs["options"] = map[string]string{"effort": strings.TrimSpace(eff)}
+		delete(params, "effort")
+	}
+	if pm, ok := params["permissionMode"].(string); ok && strings.TrimSpace(pm) != "" {
+		launchPrefs["permissionMode"] = strings.TrimSpace(pm)
+		delete(params, "permissionMode")
+	}
+	if len(launchPrefs) > 0 {
+		params["launchPreferences"] = launchPrefs
+	}
+
+	// WorkspaceMode normalization (`new-per-run` -> `new_per_run`)
+	if wm, ok := params["workspaceMode"].(string); ok {
+		switch wm {
+		case "existing":
+			params["workspaceMode"] = "existing"
+		case "new-per-run", "new_per_run":
+			params["workspaceMode"] = "new_per_run"
+		default:
+			return newCLIError("invalid_argument", "--workspace-mode must be existing or new-per-run", nil)
+		}
+	}
+
+	// Setup flag (`--setup run|skip|inherit`)
+	if setupVal, ok := params["setup"].(string); ok {
+		switch setupVal {
+		case "run", "skip", "inherit":
+			params["setupDecision"] = setupVal
+			delete(params, "setup")
+		default:
+			return newCLIError("invalid_argument", "--setup must be run or skip", nil)
+		}
+	}
+
+	// Integer flags (`--missed-run-grace-minutes`, `--run-timeout-minutes`, `--keep-clean-workspaces`)
+	for _, numKey := range []string{"missedRunGraceMinutes", "runTimeoutMinutes", "keepCleanWorkspaces"} {
+		if rawStr, ok := params[numKey].(string); ok {
+			iv, err := strconv.Atoi(strings.TrimSpace(rawStr))
+			if err != nil {
+				return newCLIError("invalid_argument", fmt.Sprintf("--%s requires an integer value.", camelToKebab(numKey)), nil)
+			}
+			params[numKey] = iv
+		}
+	}
+
+	// Precheck (`--precheck`, `--precheck-timeout`)
+	rawPC, hasPC := params["precheck"]
+	rawPCT, hasPCT := params["precheckTimeout"]
+	delete(params, "precheckTimeout")
+	if hasPC || hasPCT {
+		timeoutSec := 60
+		if hasPCT {
+			pctStr, _ := rawPCT.(string)
+			iv, err := strconv.Atoi(strings.TrimSpace(pctStr))
+			if err != nil || iv < 1 || iv > 600 {
+				return newCLIError("invalid_argument", "--precheck-timeout must be an integer between 1 and 600 seconds.", nil)
+			}
+			timeoutSec = iv
+		}
+		if hasPC {
+			pcStr, _ := rawPC.(string)
+			if strings.TrimSpace(pcStr) == "" {
+				if isCreate {
+					return newCLIError("invalid_argument", "--precheck requires a non-empty command.", nil)
+				}
+				params["precheck"] = nil
+			} else {
+				params["precheck"] = map[string]any{
+					"command":        strings.TrimSpace(pcStr),
+					"timeoutSeconds": timeoutSec,
+				}
+			}
+		} else if !isCreate && hasPCT {
+			// Retime existing precheck on edit by fetching current automation first if transport is present.
+			id, _ := params["id"].(string)
+			if tr != nil && tr.callFn != nil && id != "" {
+				rawShow, _, sErr := tr.callFn(ctx, "automation.show", map[string]any{"id": id})
+				if sErr != nil {
+					return sErr
+				}
+				var shown struct {
+					Automation struct {
+						Precheck *struct {
+							Command string `json:"command"`
+						} `json:"precheck"`
+					} `json:"automation"`
+				}
+				if json.Unmarshal(rawShow, &shown) == nil && shown.Automation.Precheck != nil && shown.Automation.Precheck.Command != "" {
+					params["precheck"] = map[string]any{
+						"command":        shown.Automation.Precheck.Command,
+						"timeoutSeconds": timeoutSec,
+					}
+				} else {
+					return newCLIError("invalid_argument", "--precheck-timeout requires --precheck because this automation has no saved precheck.", nil)
+				}
+			}
+		} else if isCreate && hasPCT {
+			return newCLIError("invalid_argument", "--precheck-timeout requires --precheck.", nil)
+		}
+	}
+
+	// Schedule / Trigger translation (`--trigger` / `--schedule`, `--time`, `--day`)
+	trigStr, hasTrig := params["trigger"].(string)
+	schedStr, hasSched := params["schedule"].(string)
+	delete(params, "trigger")
+	delete(params, "schedule")
+	if hasTrig && hasSched && trigStr != "" && schedStr != "" {
+		return newCLIError("invalid_argument", "Use either --trigger or --schedule, not both.", nil)
+	}
+	rawTrig := strings.TrimSpace(firstNonEmptyStr(trigStr, schedStr))
+	_, hasTime := params["time"]
+	_, hasDay := params["day"]
+	timeStr, _ := params["time"].(string)
+	dayStr, _ := params["day"].(string)
+	delete(params, "time")
+	delete(params, "day")
+
+	if rawTrig == "" {
+		if hasTime || hasDay {
+			return newCLIError("invalid_argument", "--time and --day require --trigger or --schedule.", nil)
+		}
+		if isCreate {
+			return newCLIError("invalid_argument", "Missing required flag --trigger <preset|cron|rrule>.", nil)
+		}
+	} else {
+		rrule, cErr := translateCLIScheduleTrigger(rawTrig, hasTime, timeStr, hasDay, dayStr)
+		if cErr != nil {
+			return cErr
+		}
+		params["rrule"] = rrule
+		params["dtstart"] = time.Now().UnixMilli()
+	}
+
+	if _, hasTZ := params["timezone"]; hasTZ {
+		params["timezoneExplicit"] = true
+	}
+
+	// Workspace / Repo target resolution
+	if wsSel, ok := params["workspace"].(string); ok && (wsSel == "current" || wsSel == "active") {
+		resolved, rErr := resolveCurrentOrActiveSelector(ctx, tr, cwd)
+		if rErr != nil {
+			return rErr
+		}
+		params["workspace"] = resolved
+	}
+	if projSel, ok := params["project"].(string); ok && strings.TrimSpace(projSel) != "" && params["repo"] == nil {
+		params["repo"] = strings.TrimSpace(projSel)
+		delete(params, "project")
+	}
+
+	if isCreate {
+		name, _ := params["name"].(string)
+		if strings.TrimSpace(name) == "" {
+			return newCLIError("invalid_argument", "Missing required flag --name <name>.", nil)
+		}
+		prompt, _ := params["prompt"].(string)
+		if strings.TrimSpace(prompt) == "" {
+			return newCLIError("invalid_argument", "Missing required flag --prompt <text>.", nil)
+		}
+		ag, _ := params["agentId"].(string)
+		if strings.TrimSpace(ag) == "" {
+			return newCLIError("invalid_argument", "Missing required flag --provider <agent>.", nil)
+		}
+		// Only fall back to enclosing workspace / ORCA_WORKTREE_ID on create when NO explicit target flag was passed!
+		hasExplicitTarget := params["repo"] != nil || params["workspace"] != nil || params["projectHostSetup"] != nil
+		if !hasExplicitTarget && (tr == nil || !tr.isRemote) {
+			if resolved, rErr := resolveCurrentOrActiveSelector(ctx, tr, cwd); rErr == nil && resolved != "" {
+				if wm, _ := params["workspaceMode"].(string); wm == "new_per_run" {
+					// Extract repoId from `id:<repoId>::<path>` so `--workspace-mode new-per-run` works cleanly from CWD.
+					cleanID := strings.TrimPrefix(resolved, "id:")
+					if repoID, _, hasSep := strings.Cut(cleanID, "::"); hasSep && repoID != "" {
+						params["repo"] = "id:" + repoID
+					} else {
+						params["workspace"] = resolved
+					}
+				} else {
+					params["workspace"] = resolved
+				}
+			}
+		}
+	} else {
+		// Wrap edit fields into `{ id, updates }` matching Orca's `automation.update` wire contract!
+		id, _ := params["id"].(string)
+		updates := make(map[string]any, len(params))
+		for k, v := range params {
+			if k == "id" {
+				continue
+			}
+			updates[k] = v
+		}
+		clear(params)
+		params["id"] = strings.TrimSpace(id)
+		params["updates"] = updates
+	}
+	return nil
+}
+
+func translateCLIScheduleTrigger(raw string, hasTime bool, timeStr string, hasDay bool, dayStr string) (string, *CLIError) {
+	if raw == "manual" || raw == "none" {
+		return "", newCLIError("invalid_argument", "Manual-only or event-only automations are not supported. Create a scheduled automation with --disabled and run it with `orca automations run <id>` when needed.", nil)
+	}
+	isPreset := raw == "hourly" || raw == "daily" || raw == "weekdays" || raw == "weekly"
+	if !isPreset {
+		if hasTime {
+			return "", newCLIError("invalid_argument", "--time can only be used with preset automation triggers", nil)
+		}
+		if hasDay {
+			return "", newCLIError("invalid_argument", "--day can only be used with the weekly automation preset", nil)
+		}
+		return raw, nil
+	}
+	if raw == "hourly" && hasTime {
+		return "", newCLIError("invalid_argument", "--time cannot be used with the hourly automation preset; use a cron trigger such as \"30 * * * *\" to choose the minute", nil)
+	}
+	if raw != "weekly" && hasDay {
+		return "", newCLIError("invalid_argument", "--day can only be used with the weekly automation preset", nil)
+	}
+	hour, minute := 9, 0
+	if raw == "hourly" {
+		hour, minute = 0, 0
+	} else if hasTime {
+		parts := strings.Split(strings.TrimSpace(timeStr), ":")
+		if len(parts) != 2 || len(parts[1]) != 2 {
+			return "", newCLIError("invalid_argument", "--time must use HH:MM format", nil)
+		}
+		h, err1 := strconv.Atoi(parts[0])
+		m, err2 := strconv.Atoi(parts[1])
+		if err1 != nil || err2 != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+			return "", newCLIError("invalid_argument", "--time must be a valid 24-hour time", nil)
+		}
+		hour, minute = h, m
+	}
+	dayCodes := [...]string{"SU", "MO", "TU", "WE", "TH", "FR", "SA"}
+	dow := 1
+	if raw == "weekly" && hasDay {
+		d, err := strconv.Atoi(strings.TrimSpace(dayStr))
+		if err != nil || d < 0 || d > 6 {
+			return "", newCLIError("invalid_argument", "--day must be an integer from 0 to 6", nil)
+		}
+		dow = d
+	}
+	switch raw {
+	case "hourly":
+		return fmt.Sprintf("FREQ=HOURLY;BYMINUTE=%d", minute), nil
+	case "daily":
+		return fmt.Sprintf("FREQ=DAILY;BYHOUR=%d;BYMINUTE=%d", hour, minute), nil
+	case "weekdays":
+		return fmt.Sprintf("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=%d;BYMINUTE=%d", hour, minute), nil
+	case "weekly":
+		return fmt.Sprintf("FREQ=WEEKLY;BYDAY=%s;BYHOUR=%d;BYMINUTE=%d", dayCodes[dow], hour, minute), nil
+	default:
+		return raw, nil
+	}
 }

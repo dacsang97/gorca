@@ -67,20 +67,23 @@ type Project struct {
 }
 
 type Worktree struct {
-	ID               string
-	RepoID           string
-	RepoName         string
-	Name             string
-	Branch           string
-	Path             string
-	HostKind         string // "local" | "ssh" | "wsl"
-	HostLabel        string
-	ParentWorktreeID string
-	IsMain           bool
-	Archived         bool
-	Active           bool
-	RolledUrgency    Urgency
-	RolledUnread     bool
+	ID                  string
+	RepoID              string
+	RepoName            string
+	Name                string
+	Branch              string
+	Path                string
+	HostKind            string // "local" | "ssh" | "wsl"
+	HostLabel           string
+	ParentWorktreeID    string
+	IsMain              bool
+	Archived            bool
+	Active              bool
+	CreatedByAutomation bool
+	AutomationID        string
+	IsPinned            bool
+	RolledUrgency       Urgency
+	RolledUnread        bool
 }
 
 type AgentItem struct {

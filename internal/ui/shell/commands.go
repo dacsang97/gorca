@@ -91,6 +91,24 @@ func buildCommandPaletteItems(snap state.Snapshot) []command.Item {
 			Keywords: "explorer git diff panel",
 		},
 		{
+			ID:       "automations.open",
+			Title:    "Open Automations",
+			Detail:   "View and manage 24/7 scheduled workspace automations across machines",
+			Keywords: "automations cron schedule recurring rrule agent",
+		},
+		{
+			ID:       "automations.new",
+			Title:    "New Automation…",
+			Detail:   "Create a scheduled coding agent automation in an existing space or git worktree",
+			Keywords: "new create automation cron schedule agent",
+		},
+		{
+			ID:       "workspaces.open",
+			Title:    "Open Workspaces",
+			Detail:   "Return to the main coding workspaces workbench",
+			Keywords: "workspaces editor terminal tabs workbench",
+		},
+		{
 			ID:       "pairing.open",
 			Title:    "Pair Orca Mobile App (QR)",
 			Detail:   "Open E2EE v2 Mobile Pairing QR modal (Tailscale-first + Cloud Relay)",

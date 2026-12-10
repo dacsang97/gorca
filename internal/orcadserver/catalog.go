@@ -58,10 +58,25 @@ func (c catalog) Close() error {
 	return nil
 }
 
+type runtimeListingHostScope struct {
+	HostIDs        []string `json:"hostIds"`
+	OmittedHostIDs []string `json:"omittedHostIds"`
+}
+
+func defaultLocalHostScope() runtimeListingHostScope {
+	return runtimeListingHostScope{
+		HostIDs:        []string{"local"},
+		OmittedHostIDs: []string{},
+	}
+}
+
 type worktreeList struct {
-	Worktrees   []orcarpc.WorktreeInfo `json:"worktrees"`
-	Total       int                    `json:"total"`
-	Unavailable []string               `json:"unavailableRepoIds,omitempty"`
+	Worktrees   []orcarpc.WorktreeInfo  `json:"worktrees"`
+	Total       int                     `json:"total"`
+	TotalCount  int                     `json:"totalCount"`
+	Truncated   bool                    `json:"truncated"`
+	HostScope   runtimeListingHostScope `json:"hostScope"`
+	Unavailable []string                `json:"unavailableRepoIds,omitempty"`
 }
 
 func openCandidateCatalog(ctx context.Context, candidateRoot, source string, opts RunOptions) (catalog, error) {
@@ -220,6 +235,13 @@ func normalizeRepoInfo(repo orcarpc.RepoInfo) orcarpc.RepoInfo {
 			repo.DisplayName = repo.Name
 		} else if repo.Path != "" {
 			repo.DisplayName = filepath.Base(repo.Path)
+		}
+	}
+	if repo.ExecutionHostID == "" {
+		if repo.ConnectionID == "" {
+			repo.ExecutionHostID = "local"
+		} else {
+			repo.ExecutionHostID = "ssh:" + repo.ConnectionID
 		}
 	}
 	return repo
@@ -414,6 +436,7 @@ func (c catalog) listWorktrees(ctx context.Context, repoSelector string, limit i
 				IsMainWorktree: true,
 				IsArchived:     fw.IsArchived,
 				Archived:       fw.IsArchived,
+				IsPinned:       fw.IsPinned,
 				Active:         workspace.WorktreeIDsEqual(id, activeWT),
 			})
 		}
@@ -423,10 +446,19 @@ func (c catalog) listWorktrees(ctx context.Context, repoSelector string, limit i
 		return worktreeList{}, rpcError("repo_not_found", "Repository not found")
 	}
 	total := len(rows)
+	truncated := false
 	if limit > 0 && limit < total {
 		rows = rows[:limit]
+		truncated = true
 	}
-	return worktreeList{rows, total, unavailable}, nil
+	return worktreeList{
+		Worktrees:   rows,
+		Total:       total,
+		TotalCount:  total,
+		Truncated:   truncated,
+		HostScope:   defaultLocalHostScope(),
+		Unavailable: unavailable,
+	}, nil
 }
 
 type cachedWorktreePorcelain struct {
@@ -761,6 +793,11 @@ func applyWorktreeMeta(row *orcarpc.WorktreeInfo, ws profile.Workspace) {
 			}
 			row.IsArchived = matched.IsArchived
 			row.Archived = matched.IsArchived
+			row.IsPinned = matched.IsPinned
+			if matched.AutomationProvenance != nil && matched.AutomationProvenance.Kind == "created-by-automation" {
+				row.CreatedByAutomation = true
+				row.AutomationID = matched.AutomationProvenance.AutomationID
+			}
 		}
 	}
 	if lin, ok := ws.WorktreeLineageByID[row.ID]; ok && lin.ParentWorktreeID != nil {

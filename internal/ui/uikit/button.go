@@ -1,6 +1,7 @@
 package uikit
 
 import (
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -29,6 +30,8 @@ type ButtonProps struct {
 	Loading      bool
 	Active       bool
 	Block        bool
+	AlignStart   bool // Left-aligns label and pushes trailing icon/hotkey to the far edge (auto-enabled for ChevronDown dropdowns)
+	Tabular      bool // Enables tabular numerals (tnum) for dynamic counts/timestamps
 	Static       bool // Keep color feedback without changing scale
 }
 
@@ -63,6 +66,7 @@ func Button(c *ui.Context, text string, p theme.Palette, props ButtonProps) ui.E
 func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, props ButtonProps) ui.Element {
 	h, padX, fontSz, iconSz, rad := buttonMetrics(props.Size)
 	disabled := props.Disabled || props.Loading
+	isSelect := props.AlignStart || props.TrailingIcon == icons.ChevronDown
 
 	accLabel := props.Label
 	if accLabel == "" {
@@ -88,8 +92,12 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 		}
 	}
 
+	justify := ui.Center
+	if isSelect {
+		justify = ui.SpaceBetween
+	}
 	b.Height(h).PaddingLeft(padL).PaddingRight(padR).Radius(rad).
-		AlignItems(ui.Center).Justify(ui.Center).
+		AlignItems(ui.Center).Justify(justify).
 		Disabled(disabled).Transition(theme.ButtonTransition)
 
 	if disabled {
@@ -104,23 +112,42 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 	if border.A > 0 {
 		b.Border(1, border)
 	}
-	theme.PressFeedback(c, b, st == stateActive, props.Static || disabled)
+	theme.PressFeedback(c, b, st == stateActive, props.Static || disabled || (isSelect && props.Block))
 
 	b.Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+		row := ui.Row(c).Gap(6).AlignItems(ui.Center)
+		if isSelect {
+			row.Grow(1).MinWidth(0)
+		} else {
+			row.Justify(ui.Center)
+		}
+		row.Children(func() {
 			if props.Loading {
 				Spinner(c, iconSz, fg)
 			} else if props.Icon != nil {
 				ui.Icon(c, props.Icon).Size(iconSz, iconSz).TextColor(fg).Shrink(0)
 			}
 			if text != "" {
-				ui.Text(c, text).FontSize(fontSz).FontWeight(theme.WeightMedium).TextColor(fg).SingleLine()
+				txt := ui.Text(c, text).FontSize(fontSz).FontWeight(theme.WeightMedium).TextColor(fg).SingleLine()
+				if props.Tabular {
+					txt.FontFeatures("tnum")
+				}
+				if isSelect {
+					txt.Grow(1).Shrink(1).MinWidth(0).Ellipsis("…")
+				}
 			}
 			if props.Hotkey != "" {
 				Hotkey(c, props.Hotkey, true, p)
 			}
 			if props.TrailingIcon != nil {
-				ui.Icon(c, props.TrailingIcon).Size(iconSz-1, iconSz-1).TextColor(fg).Shrink(0)
+				trailCol := fg
+				if props.TrailingIcon == icons.ChevronDown {
+					trailCol = p.TextMuted
+					if st != stateRest {
+						trailCol = p.TextSecondary
+					}
+				}
+				ui.Icon(c, props.TrailingIcon).Size(iconSz-1, iconSz-1).TextColor(trailCol).Shrink(0)
 			}
 		})
 	})

@@ -40,6 +40,8 @@ type State struct {
 	// the user or are working.
 	FilterAttention bool
 	FilterRunning   bool
+	// HideAutomationWorkspaces hides spaces created by `new_per_run` automations unless active or needing attention.
+	HideAutomationWorkspaces bool
 
 	scopeOwner      any
 	scopeOpen       bool
@@ -157,6 +159,11 @@ type Callbacks struct {
 	// OnFilterDismissed returns the focus to the workspace when Escape leaves
 	// an empty filter field.
 	OnFilterDismissed func()
+	// RailVisible indicates the 40px Left App Rail is mounted at x = 0 so macOS
+	// header padding adjusts from 76px -> 36px (40 + 36 = 76px) and collapsed rail 72px -> 48px.
+	RailVisible bool
+	// OnHideAutomationsChanged persists changes to `HideAutomationWorkspaces`.
+	OnHideAutomationsChanged func(hide bool)
 }
 
 // Render builds GOrca's Herdr × Lobe left chrome sidebar:
@@ -186,11 +193,14 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 	filteredAgents.Agents = s.filter().filterAgents(filteredAgents.Agents)
 
 	ui.Column(c).Fill().MinWidth(0).Clip().Background(p.BgSidebar).Children(func() {
-		leftPad := float32(12)
+		leftPad := float32(8)
 		if runtime.GOOS == "darwin" {
 			leftPad = 76
+			if cb.RailVisible {
+				leftPad = 36
+			}
 		}
-		ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(leftPad).PaddingRight(8).
+		ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(leftPad).PaddingRight(5).
 			Gap(8).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
 			if runtime.GOOS != "darwin" {
 				if logo := icons.BrandLogo(); logo != nil {
@@ -313,12 +323,17 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 	railW := float32(48)
 	topPad := float32(10)
 	if runtime.GOOS == "darwin" {
-		railW = 72
-		topPad = theme.HeaderH
+		if !cb.RailVisible {
+			railW = 76
+		}
+		topPad = 0
 	}
 
 	ui.Column(c).Width(railW).FillHeight().Shrink(0).Background(p.BgSidebar).
 		PaddingTop(topPad).PaddingX(6).PaddingBottom(8).Gap(4).AlignItems(ui.Center).Children(func() {
+		if runtime.GOOS == "darwin" {
+			ui.Box(c).FillWidth().Height(theme.HeaderH).Shrink(0).DragWindow()
+		}
 		if uikit.ActionIcon(c, icons.PanelLeftOpen, p, uikit.ActionIconProps{
 			BoxSize:      theme.ControlMD,
 			GlyphSize:    15,
@@ -408,50 +423,54 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 			}
 		}
 
-		ui.Box(c).FillHeight()
+		if !cb.RailVisible {
+			ui.Box(c).FillHeight()
 
-		if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
-			BoxSize:      theme.ControlMD,
-			GlyphSize:    15,
-			Title:        "Pair Orca Mobile",
-			BadgeCount:   snap.Runtime.PairedMobiles,
-			TooltipRight: true,
-		}).Clicked() && cb.OnOpenPairing != nil {
-			cb.OnOpenPairing()
-		}
-		if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
-			BoxSize:      theme.ControlMD,
-			GlyphSize:    15,
-			Title:        "Open Settings",
-			Tooltip:      "Settings (⌘,)",
-			TooltipRight: true,
-		}).Clicked() && cb.OnOpenSettings != nil {
-			cb.OnOpenSettings()
+			if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
+				BoxSize:      theme.ControlMD,
+				GlyphSize:    15,
+				Title:        "Pair Orca Mobile",
+				BadgeCount:   snap.Runtime.PairedMobiles,
+				TooltipRight: true,
+			}).Clicked() && cb.OnOpenPairing != nil {
+				cb.OnOpenPairing()
+			}
+			if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
+				BoxSize:      theme.ControlMD,
+				GlyphSize:    15,
+				Title:        "Open Settings",
+				Tooltip:      "Settings (⌘,)",
+				TooltipRight: true,
+			}).Clicked() && cb.OnOpenSettings != nil {
+				cb.OnOpenSettings()
+			}
 		}
 	})
 }
 
 func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.Palette, cb Callbacks) {
-	ui.Row(c).FillWidth().Height(theme.FooterH).PaddingX(8).Gap(4).
+	ui.Row(c).FillWidth().Height(theme.FooterH).PaddingX(5).Gap(4).
 		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar).Children(func() {
 		renderScopeButton(c, s, snap, p, cb)
 
-		if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
-			BoxSize:    theme.ControlSM,
-			GlyphSize:  14,
-			Title:      "Pair Orca Mobile",
-			BadgeCount: snap.Runtime.PairedMobiles,
-		}).Clicked() && cb.OnOpenPairing != nil {
-			cb.OnOpenPairing()
-		}
+		if !cb.RailVisible {
+			if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
+				BoxSize:    theme.ControlSM,
+				GlyphSize:  14,
+				Title:      "Pair Orca Mobile",
+				BadgeCount: snap.Runtime.PairedMobiles,
+			}).Clicked() && cb.OnOpenPairing != nil {
+				cb.OnOpenPairing()
+			}
 
-		if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
-			BoxSize:   theme.ControlSM,
-			GlyphSize: 14,
-			Title:     "Open Settings",
-			Tooltip:   "Settings (⌘,)",
-		}).Clicked() && cb.OnOpenSettings != nil {
-			cb.OnOpenSettings()
+			if uikit.ActionIcon(c, icons.Gear, p, uikit.ActionIconProps{
+				BoxSize:   theme.ControlSM,
+				GlyphSize: 14,
+				Title:     "Open Settings",
+				Tooltip:   "Settings (⌘,)",
+			}).Clicked() && cb.OnOpenSettings != nil {
+				cb.OnOpenSettings()
+			}
 		}
 	})
 }
