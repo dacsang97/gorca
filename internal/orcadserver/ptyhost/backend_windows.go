@@ -31,11 +31,6 @@ var (
 	procDeleteProcThreadAttr = kernel32.NewProc("DeleteProcThreadAttributeList")
 )
 
-type coord struct {
-	X int16
-	Y int16
-}
-
 type startupInfoEx struct {
 	StartupInfo   windows.StartupInfo
 	AttributeList *byte

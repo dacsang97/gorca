@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"sync"
@@ -147,9 +146,7 @@ func (b *NativePTYBackend) pumpSession(sess *unixPTYSession) {
 			b.onData(sess.id, fgPgid, chunk)
 		}
 		if err != nil {
-			if !errors.Is(err, io.EOF) {
-				// On Linux/macOS, EIO is normal when the slave side closes.
-			}
+			// On Linux/macOS, EOF or EIO is normal when the slave side closes.
 			break
 		}
 	}

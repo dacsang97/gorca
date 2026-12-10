@@ -9,10 +9,6 @@ import (
 // NativeWatcherSentinel selects the in-process pure-Go file watcher explicitly.
 const NativeWatcherSentinel = "native"
 
-func (f Filter) useNative(binary string) bool {
-	return binary == "" || binary == NativeWatcherSentinel
-}
-
 type compiledFilter struct {
 	root        string
 	ignoreNames map[string]struct{}
@@ -85,24 +81,6 @@ func (cf compiledFilter) ignored(rel string) bool {
 			return true
 		}
 		if ok, _ := path.Match(g, base); ok {
-			return true
-		}
-	}
-	return false
-}
-
-func (cf compiledFilter) shouldDescend(rel string) bool {
-	if rel == "" {
-		return true
-	}
-	if cf.ignored(rel) {
-		return false
-	}
-	if !cf.includeMode || len(cf.includeSet) == 0 {
-		return true
-	}
-	for _, inc := range cf.includeSet {
-		if rel == inc || strings.HasPrefix(rel, inc+"/") || strings.HasPrefix(inc, rel+"/") {
 			return true
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -47,6 +48,24 @@ func startNativeSubscription(sub *Subscription) error {
 		}
 	}()
 	return nil
+}
+
+func (cf compiledFilter) shouldDescend(rel string) bool {
+	if rel == "" {
+		return true
+	}
+	if cf.ignored(rel) {
+		return false
+	}
+	if !cf.includeMode || len(cf.includeSet) == 0 {
+		return true
+	}
+	for _, inc := range cf.includeSet {
+		if rel == inc || strings.HasPrefix(rel, inc+"/") || strings.HasPrefix(inc, rel+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func snapshotTree(cf compiledFilter) map[string]entryMeta {
