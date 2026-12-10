@@ -1106,38 +1106,37 @@ func removeInRoot(root *os.Root, relSlash string, recursive bool) error {
 		return err
 	}
 	if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return root.Remove(nativeRel)
+		if rErr := root.Remove(nativeRel); rErr != nil {
+			if errors.Is(rErr, fs.ErrPermission) && st.Mode()&os.ModeSymlink == 0 {
+				_ = root.Chmod(nativeRel, 0o600)
+				return root.Remove(nativeRel)
+			}
+			return rErr
+		}
+		return nil
 	}
 	if !recursive {
 		return root.Remove(nativeRel)
 	}
-	var dirs []string
-	var files []string
-	err = fs.WalkDir(root.FS(), relSlash, func(p string, d fs.DirEntry, wErr error) error {
-		if wErr != nil {
-			return wErr
+	err = root.RemoveAll(nativeRel)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	// Read-only git object packs or directories (especially on Windows) can cause
+	// RemoveAll to fail with permission denied; make remaining entries writable and retry.
+	_ = fs.WalkDir(root.FS(), relSlash, func(p string, d fs.DirEntry, wErr error) error {
+		if wErr != nil || d.Type()&fs.ModeSymlink != 0 {
+			return nil
 		}
-		if d.IsDir() && d.Type()&fs.ModeSymlink == 0 {
-			dirs = append(dirs, p)
+		np := filepath.FromSlash(p)
+		if d.IsDir() {
+			_ = root.Chmod(np, 0o700)
 		} else {
-			files = append(files, p)
+			_ = root.Chmod(np, 0o600)
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	for _, fp := range files {
-		if rErr := root.Remove(filepath.FromSlash(fp)); rErr != nil && !errors.Is(rErr, fs.ErrNotExist) {
-			return rErr
-		}
-	}
-	for i := len(dirs) - 1; i >= 0; i-- {
-		if rErr := root.Remove(filepath.FromSlash(dirs[i])); rErr != nil && !errors.Is(rErr, fs.ErrNotExist) {
-			return rErr
-		}
-	}
-	return nil
+	return root.RemoveAll(nativeRel)
 }
 
 func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
