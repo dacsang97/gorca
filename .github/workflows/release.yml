@@ -75,7 +75,7 @@ jobs:
       matrix:
         include:
           - { target: darwin-arm64, runner: macos-26 }
-          - { target: windows-amd64, runner: windows-latest }
+          - { target: windows-amd64, runner: ubuntu-latest }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -142,15 +142,23 @@ jobs:
           codesign --verify --deep --strict dist/darwin-arm64/GOrca.app
           xcrun stapler validate dist/darwin-arm64/GOrca.app
           xcrun stapler validate dist/darwin-arm64/*.dmg
+      - name: Install NSIS for Windows packaging
+        if: matrix.target == 'windows-amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nsis
       - name: Package Windows x64
         if: matrix.target == 'windows-amd64'
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.DESKTOP_UPDATE_PRIVATE_KEY }}
         run: |
-          if (!$env:MYGO_UPDATER_PRIVATE_KEY) { throw 'DESKTOP_UPDATE_PRIVATE_KEY is required' }
-          ./scripts/package-windows.ps1
+          set -euo pipefail
+          : "${MYGO_UPDATER_PRIVATE_KEY:?}"
+          bash scripts/package-windows.sh
       - name: Save Go cache for every branch and tag
         if: github.ref == 'refs/heads/main' && hashFiles('.github/actions/go-cache/action.yml') != ''
         uses: ./.github/actions/go-cache
@@ -210,15 +218,3 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$TAG" --draft=false --latest --verify-tag
-      # Apps installed before the move to GitHub still read the storage feed.
-      # Point it at this release so they update onto a build that reads GitHub.
-      - name: Point the legacy storage feed at this release
-        env:
-          DESKTOP_STORAGE_ENDPOINT: ${{ secrets.DESKTOP_STORAGE_ENDPOINT }}
-          DESKTOP_STORAGE_BUCKET: ${{ vars.DESKTOP_STORAGE_BUCKET }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.DESKTOP_STORAGE_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.DESKTOP_STORAGE_SECRET_ACCESS_KEY }}
-          AWS_DEFAULT_REGION: auto
-          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-        run: bash scripts/release-feed.sh bridge
