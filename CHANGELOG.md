@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.2](https://github.com/dacsang97/gorca/compare/v0.13.1...v0.13.2) (2026-12-10)
+
+
+### Bug Fixes
+
+* **release:** pass target platform to verify-packaged-bundle on Linux Windows builds ([#98](https://github.com/dacsang97/gorca/issues/98)) ([8b00cb3](https://github.com/dacsang97/gorca/commit/8b00cb3ecfb9e1313f6551b9fc311a826e47b4c6))
+
 ## [0.13.1](https://github.com/dacsang97/gorca/compare/v0.13.0...v0.13.1) (2026-12-10)
 
 
