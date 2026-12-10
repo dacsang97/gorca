@@ -739,7 +739,7 @@ func main() {
 		titleHeight := 0
 		if runtime.GOOS == "darwin" {
 			app.InstallMacMenu()
-			titleStyle = mygo.TitleBarHiddenInset
+			titleStyle = mygo.TitleBarHidden
 		} else if runtime.GOOS == "windows" {
 			titleStyle = mygo.TitleBarHidden
 			titleHeight = int(theme.HeaderH)
