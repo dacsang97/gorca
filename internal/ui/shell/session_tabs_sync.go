@@ -705,6 +705,10 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 	for _, st := range snap.Tabs {
 		tabByID[st.ID] = st
 		convertedByID[st.ID] = convertSessionTab(wtID, st, byLeafID, byPtyID, byTabID, localTitles)
+	}
+	// Populate parent aliases after the leaf IDs: the first leaf can have
+	// the same ID as its parent, even when another leaf is active.
+	for _, st := range snap.Tabs {
 		if st.Type == "terminal" && st.ParentTabID != "" {
 			if _, exists := tabByID[st.ParentTabID]; !exists || (st.ParentLayout != nil && st.LeafID == st.ParentLayout.ActiveLeafID) {
 				tabByID[st.ParentTabID] = st
@@ -719,8 +723,21 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 
 	buildLeaf := func(groupID string, items []orcarpc.SessionTabItem, activeTabID string) *splittree.Node {
 		tabs := make([]splittree.Tab, 0, len(items))
+		var parents map[string]bool
+		outer := make([]orcarpc.SessionTabItem, 0, len(items))
 		activeIdx := 0
 		for _, it := range items {
+			if it.Type == "terminal" && it.ParentTabID != "" {
+				parent := it.ParentTabID
+				if parents[parent] {
+					continue
+				}
+				if parents == nil {
+					parents = make(map[string]bool)
+				}
+				parents[parent] = true
+				it = tabByID[parent]
+			}
 			ct, ok := convertedByID[it.ID]
 			if !ok {
 				continue
@@ -729,12 +746,13 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 				activeIdx = len(tabs)
 			}
 			tabs = append(tabs, ct)
+			outer = append(outer, it)
 		}
 		paneID := "pane-" + groupID
 		if groupID == "" {
 			paneID = "pane-main"
 		}
-		return expandTerminalLayout(paneID, tabs, activeIdx, items, snap.Tabs, convertedByID)
+		return expandTerminalLayout(paneID, tabs, activeIdx, outer, snap.Tabs, convertedByID)
 	}
 
 	if snap.TabGroupLayout != nil && len(snap.TabGroups) > 0 {
