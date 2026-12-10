@@ -183,7 +183,10 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 	}
 
 	si := startupInfoEx{
-		StartupInfo:   windows.StartupInfo{Cb: uint32(unsafe.Sizeof(startupInfoEx{}))},
+		StartupInfo: windows.StartupInfo{
+			Cb:    uint32(unsafe.Sizeof(startupInfoEx{})),
+			Flags: windows.STARTF_USESTDHANDLES,
+		},
 		AttributeList: &attrBuf[0],
 	}
 	cmdLinePtr, err := windows.UTF16PtrFromString(buildWinCmdLine(req.File, req.Args))

@@ -3,12 +3,17 @@
 package watcher
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+const winCoalesceWindow = 50 * time.Millisecond
 
 func startNativeSubscription(sub *Subscription) error {
 	info, err := os.Stat(sub.path)
@@ -54,8 +59,47 @@ func startNativeSubscription(sub *Subscription) error {
 		_ = windows.CancelIoEx(dirHandle, nil)
 	}()
 
+	var (
+		pendingMu sync.Mutex
+		pending   []Event
+		flushCh   = make(chan struct{}, 1)
+	)
+	flushDone := make(chan struct{})
 	go func() {
-		defer close(sub.batches)
+		defer close(flushDone)
+		timer := time.NewTimer(winCoalesceWindow)
+		if !timer.Stop() {
+			<-timer.C
+		}
+		armed := false
+		for {
+			select {
+			case <-sub.done:
+				timer.Stop()
+				return
+			case <-flushCh:
+				if !armed {
+					timer.Reset(winCoalesceWindow)
+					armed = true
+				}
+			case <-timer.C:
+				armed = false
+				pendingMu.Lock()
+				batch := pending
+				pending = nil
+				pendingMu.Unlock()
+				if finalized := cf.finalizeBatch(batch); len(finalized) > 0 {
+					deliverNativeBatch(sub, finalized)
+				}
+			}
+		}
+	}()
+
+	go func() {
+		defer func() {
+			<-flushDone
+			close(sub.batches)
+		}()
 		defer windows.CloseHandle(dirHandle)
 		defer windows.CloseHandle(ioEvent)
 		defer windows.CloseHandle(stopEvent)
@@ -78,7 +122,7 @@ func startNativeSubscription(sub *Subscription) error {
 			ov := windows.Overlapped{HEvent: ioEvent}
 			var returned uint32
 			err := windows.ReadDirectoryChanges(dirHandle, bufPtr, bufLen, true, notifyFilter, &returned, &ov, 0)
-			if err != nil && err != windows.ERROR_IO_PENDING {
+			if err != nil && !errors.Is(err, windows.ERROR_IO_PENDING) {
 				if sub.closed.Load() {
 					return
 				}
@@ -136,8 +180,14 @@ func startNativeSubscription(sub *Subscription) error {
 				}
 				offset += raw.NextEntryOffset
 			}
-			if batch := cf.finalizeBatch(events); len(batch) > 0 {
-				deliverNativeBatch(sub, batch)
+			if len(events) > 0 {
+				pendingMu.Lock()
+				pending = append(pending, events...)
+				pendingMu.Unlock()
+				select {
+				case flushCh <- struct{}{}:
+				default:
+				}
 			}
 		}
 	}()
