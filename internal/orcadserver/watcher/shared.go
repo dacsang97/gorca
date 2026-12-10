@@ -110,6 +110,11 @@ func (s *SharedSidecar) Close() error {
 		_ = cmd.Process.Kill()
 	}
 	for _, sub := range subs {
+		if s.isNative() {
+			// The native worker stops on done and owns its batches channel.
+			_ = sub.Close()
+			continue
+		}
 		sub.closed.Store(true)
 		close(sub.batches)
 	}
@@ -153,10 +158,7 @@ func (s *SharedSidecar) Subscribe(ctx context.Context, path string, filter Filte
 		s.subs[id] = sub
 		s.mu.Unlock()
 		if err := startNativeSubscription(sub); err != nil {
-			s.mu.Lock()
-			delete(s.subs, id)
-			s.mu.Unlock()
-			close(sub.done)
+			_ = sub.Close()
 			close(sub.batches)
 			return nil, err
 		}

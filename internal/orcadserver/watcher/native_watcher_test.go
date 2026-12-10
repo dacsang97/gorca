@@ -78,16 +78,40 @@ func TestPureGoNativeWatcherFilterOverflowAndClose(t *testing.T) {
 	}
 	ovTimer := time.NewTimer(3 * time.Second)
 	defer ovTimer.Stop()
+waitForOverflow:
 	for {
 		select {
-		case batch := <-sub.Batches():
+		case batch, ok := <-sub.Batches():
+			if !ok {
+				t.Fatal("batches closed before overflow")
+			}
 			for _, ev := range batch {
 				if ev.Kind == EventOverflow {
-					return
+					break waitForOverflow
 				}
 			}
 		case <-ovTimer.C:
 			t.Fatal("timed out waiting for EventOverflow on burst")
+		}
+	}
+
+	if err := shared.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sub.done:
+	default:
+		t.Fatal("closing the watcher did not signal the subscription to stop")
+	}
+	deadline.Reset(3 * time.Second)
+	for {
+		select {
+		case _, ok := <-sub.Batches():
+			if !ok {
+				return
+			}
+		case <-deadline.C:
+			t.Fatal("batches remained open after closing the watcher")
 		}
 	}
 }

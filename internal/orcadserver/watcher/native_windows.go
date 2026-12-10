@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 	"unsafe"
@@ -52,30 +53,57 @@ func startNativeSubscription(sub *Subscription) error {
 		return &SidecarError{Op: "subscribe", Message: err.Error()}
 	}
 
+	const notifyFilter = windows.FILE_NOTIFY_CHANGE_FILE_NAME |
+		windows.FILE_NOTIFY_CHANGE_DIR_NAME |
+		windows.FILE_NOTIFY_CHANGE_SIZE |
+		windows.FILE_NOTIFY_CHANGE_LAST_WRITE
+	// DWORD-aligned 64 KiB buffer required by ReadDirectoryChangesW.
+	alignedBuf := make([]uint32, 16*1024)
+	bufPtr := (*byte)(unsafe.Pointer(&alignedBuf[0]))
+	bufLen := uint32(len(alignedBuf) * 4)
+	var ov windows.Overlapped
+	arm := func() error {
+		if err := windows.ResetEvent(ioEvent); err != nil {
+			return err
+		}
+		ov = windows.Overlapped{HEvent: ioEvent}
+		err := windows.ReadDirectoryChanges(dirHandle, bufPtr, bufLen, true, notifyFilter, nil, &ov, 0)
+		if errors.Is(err, windows.ERROR_IO_PENDING) {
+			return nil
+		}
+		return err
+	}
+	// Windows only starts buffering changes on the first read, not when the
+	// directory handle opens. Arm before returning a live subscription.
+	if err := arm(); err != nil {
+		_ = windows.CloseHandle(stopEvent)
+		_ = windows.CloseHandle(ioEvent)
+		_ = windows.CloseHandle(dirHandle)
+		return &SidecarError{Op: "subscribe", Message: err.Error()}
+	}
+
 	cf := compileFilter(sub.path, sub.filter)
-	go func() {
+	var workers sync.WaitGroup
+	workers.Go(func() {
 		<-sub.done
 		_ = windows.SetEvent(stopEvent)
-		_ = windows.CancelIoEx(dirHandle, nil)
-	}()
+	})
 
 	var (
 		pendingMu sync.Mutex
 		pending   []Event
 		flushCh   = make(chan struct{}, 1)
 	)
-	flushDone := make(chan struct{})
-	go func() {
-		defer close(flushDone)
+	workers.Go(func() {
 		timer := time.NewTimer(winCoalesceWindow)
 		if !timer.Stop() {
 			<-timer.C
 		}
+		defer timer.Stop()
 		armed := false
 		for {
 			select {
 			case <-sub.done:
-				timer.Stop()
 				return
 			case <-flushCh:
 				if !armed {
@@ -93,50 +121,31 @@ func startNativeSubscription(sub *Subscription) error {
 				}
 			}
 		}
-	}()
+	})
 
 	go func() {
-		defer func() {
-			<-flushDone
-			close(sub.batches)
-		}()
 		defer windows.CloseHandle(dirHandle)
 		defer windows.CloseHandle(ioEvent)
 		defer windows.CloseHandle(stopEvent)
+		defer func() {
+			_ = sub.Close()
+			workers.Wait()
+			close(sub.batches)
+		}()
 
-		const notifyFilter = windows.FILE_NOTIFY_CHANGE_FILE_NAME |
-			windows.FILE_NOTIFY_CHANGE_DIR_NAME |
-			windows.FILE_NOTIFY_CHANGE_SIZE |
-			windows.FILE_NOTIFY_CHANGE_LAST_WRITE
-		// DWORD-aligned 64 KiB buffer required by ReadDirectoryChangesW.
-		alignedBuf := make([]uint32, 16*1024)
-		bufPtr := (*byte)(unsafe.Pointer(&alignedBuf[0]))
-		bufLen := uint32(len(alignedBuf) * 4)
 		handles := []windows.Handle{ioEvent, stopEvent}
-
-		for {
-			if sub.closed.Load() {
-				return
-			}
-			_ = windows.ResetEvent(ioEvent)
-			ov := windows.Overlapped{HEvent: ioEvent}
-			var returned uint32
-			err := windows.ReadDirectoryChanges(dirHandle, bufPtr, bufLen, true, notifyFilter, &returned, &ov, 0)
-			if err != nil && !errors.Is(err, windows.ERROR_IO_PENDING) {
-				if sub.closed.Load() {
-					return
-				}
-				deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
-				return
-			}
-
+		var armErr error
+		for ; armErr == nil; armErr = arm() {
 			waitRes, waitErr := windows.WaitForMultipleObjects(handles, false, windows.INFINITE)
+			var n uint32
 			if waitErr != nil || waitRes == windows.WAIT_OBJECT_0+1 || sub.closed.Load() {
 				_ = windows.CancelIoEx(dirHandle, &ov)
+				// Cancellation is asynchronous; keep the buffer and OVERLAPPED
+				// valid until the kernel finishes the request.
+				_ = windows.GetOverlappedResult(dirHandle, &ov, &n, true)
+				runtime.KeepAlive(bufPtr)
 				return
 			}
-
-			var n uint32
 			if err := windows.GetOverlappedResult(dirHandle, &ov, &n, false); err != nil {
 				if sub.closed.Load() {
 					return
@@ -190,6 +199,7 @@ func startNativeSubscription(sub *Subscription) error {
 				}
 			}
 		}
+		deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
 	}()
 	return nil
 }

@@ -9,6 +9,19 @@ import (
 	"testing"
 )
 
+func TestAutomationsCreateRejectsEmptyTargets(t *testing.T) {
+	for _, flag := range []string{"runs-in", "results-to"} {
+		t.Run(flag, func(t *testing.T) {
+			specs := effectiveCommandSpecs()
+			parsed := ParseArgs([]string{"automations", "create", "--" + flag + "="}, specs)
+			method, _, _, err := mapCLICommandToRPC("automations create", parsed, ".", strings.NewReader(""))
+			if method != "" || err == nil || !strings.Contains(err.Error(), "--"+flag) {
+				t.Fatalf("method = %q, error = %v; want rejection of --%s", method, err, flag)
+			}
+		})
+	}
+}
+
 func TestAutomationsCLIOverlayAndFlagTranslation(t *testing.T) {
 	specs := effectiveCommandSpecs()
 	if len(specs) != len(getCommandSpecs()) {
