@@ -325,3 +325,26 @@ func (c *Client) RepoHooks(ctx context.Context, repoSelector, baseBranch string)
 	}
 	return out, nil
 }
+
+// OrcaAutomationImportSkip names one Orca automation that was not imported and why.
+type OrcaAutomationImportSkip struct {
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// OrcaAutomationImportResult is the result of AutomationImportFromOrca.
+type OrcaAutomationImportResult struct {
+	SourceRoot     string                     `json:"sourceRoot"`
+	Found          int                        `json:"found"`
+	Imported       int                        `json:"imported"`
+	AlreadyPresent int                        `json:"alreadyPresent"`
+	Skipped        []OrcaAutomationImportSkip `json:"skipped"`
+}
+
+// AutomationImportFromOrca asks the local GOrca daemon to copy the active Orca profile's
+// automations into this profile. Imported automations start paused.
+func (c *Client) AutomationImportFromOrca(ctx context.Context) (OrcaAutomationImportResult, error) {
+	var res OrcaAutomationImportResult
+	err := c.Call(ctx, "gorca.automations.importFromOrca", map[string]any{}, &res)
+	return res, err
+}

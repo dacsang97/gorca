@@ -458,3 +458,59 @@ func TestAutomationsDrillDownNavigationTemplatesAndStudioPayload(t *testing.T) {
 		t.Fatalf("expected breadcrumb click to return to 'automations' list, got %q", got)
 	}
 }
+
+func TestEmptyStateImportFromOrcaButton(t *testing.T) {
+	// Without a handler the empty state offers only "Create First Automation".
+	plain := ui.NewTester(func(c *ui.Context) {
+		Render(c, NewState(), Callbacks{Palette: theme.Dark})
+	}, 900, 640)
+	plain.Frame()
+	if plain.HasText("Import from Orca") {
+		t.Fatal("expected no 'Import from Orca' button without an OnImportFromOrca handler")
+	}
+
+	s := NewState()
+	calls := 0
+	tester := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, Callbacks{Palette: theme.Dark, OnImportFromOrca: func() {
+			calls++
+			s.ImportingFromOrca = true
+		}})
+	}, 900, 640)
+	tester.Frame()
+	if !tester.HasText("Create First Automation") {
+		t.Fatal("expected 'Create First Automation' beside 'Import from Orca'")
+	}
+	if err := tester.Click("Import from Orca"); err != nil {
+		t.Fatalf("Click(Import from Orca): %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("expected one import request, got %d", calls)
+	}
+	tester.Frame()
+	_ = tester.Click("Import from Orca")
+	if calls != 1 {
+		t.Fatalf("expected no second import while one is in flight, got %d calls", calls)
+	}
+}
+
+func TestImportFromOrcaSummary(t *testing.T) {
+	cases := []struct {
+		res  orcarpc.OrcaAutomationImportResult
+		want string
+	}{
+		{orcarpc.OrcaAutomationImportResult{}, "No automations found in Orca"},
+		{orcarpc.OrcaAutomationImportResult{Found: 2, AlreadyPresent: 2}, "All Orca automations are already in GOrca"},
+		{orcarpc.OrcaAutomationImportResult{Found: 1, Skipped: []orcarpc.OrcaAutomationImportSkip{{Name: "A", Reason: "Add project x to GOrca first."}}},
+			"No automations imported. Skipped A: Add project x to GOrca first."},
+		{orcarpc.OrcaAutomationImportResult{Found: 3, Imported: 1, Skipped: []orcarpc.OrcaAutomationImportSkip{{Name: "A", Reason: "r1"}, {Name: "B", Reason: "r2"}}},
+			"Imported 1 automation from Orca, paused. Turn it on after pausing the original in Orca. Skipped A: r1 (+1 more)"},
+		{orcarpc.OrcaAutomationImportResult{Found: 2, Imported: 2},
+			"Imported 2 automations from Orca, paused. Turn them on after pausing the originals in Orca."},
+	}
+	for _, tc := range cases {
+		if got := ImportFromOrcaSummary(tc.res); got != tc.want {
+			t.Errorf("ImportFromOrcaSummary(%+v) = %q, want %q", tc.res, got, tc.want)
+		}
+	}
+}

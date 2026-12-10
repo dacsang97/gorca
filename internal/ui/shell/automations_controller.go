@@ -450,6 +450,39 @@ func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railV
 			}()
 		},
 		OnOpenSession: a.openAutomationRunSession,
+		OnImportFromOrca: func() {
+			a.postUI(func() {
+				if a.Automations != nil {
+					a.Automations.ImportingFromOrca = true
+					a.InvalidateViews()
+				}
+			})
+			go func() {
+				defer a.postUI(func() {
+					if a.Automations != nil {
+						a.Automations.ImportingFromOrca = false
+						a.InvalidateViews()
+					}
+				})
+				ctx, cancel := context.WithTimeout(context.Background(), machineActionTimeout)
+				defer cancel()
+				var res orcarpc.OrcaAutomationImportResult
+				// Orca data lives on this computer, so the import always targets the local daemon.
+				err := a.withMachineClient(ctx, "", func(callCtx context.Context, cl *orcarpc.Client) error {
+					var iErr error
+					res, iErr = cl.AutomationImportFromOrca(callCtx)
+					return iErr
+				})
+				if err != nil {
+					a.PostToast("Import from Orca failed: " + err.Error())
+					return
+				}
+				a.PostToast(automations.ImportFromOrcaSummary(res))
+				if res.Imported > 0 {
+					a.refreshMachineAutomations(context.Background(), "")
+				}
+			}()
+		},
 	}
 }
 

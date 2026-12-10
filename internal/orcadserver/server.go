@@ -755,6 +755,8 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out, rpcErr = s.dispatchOwnerDeveloper(req)
 	case "gorca.sessionTabs.publishLayout":
 		out, rpcErr = s.catalog.dispatchTabsCtx(ctx, req)
+	case "gorca.automations.importFromOrca":
+		out, rpcErr = s.ensureAutomations().importFromOrca(ctx)
 	case "gorca.browserHost.attach",
 		"gorca.browserHost.detach",
 		"gorca.browserHost.nextCommand",

@@ -133,6 +133,8 @@ type State struct {
 	SelectedRunID  string
 	FullRunFetched map[string]bool
 	BusyByKey      map[string]bool
+	// ImportingFromOrca is true while an "Import from Orca" request is in flight.
+	ImportingFromOrca bool
 
 	SplitX float32
 

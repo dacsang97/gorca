@@ -30,6 +30,8 @@ type Callbacks struct {
 	OnOpenSession      func(machineID string, auto orcarpc.AutomationItem, run orcarpc.AutomationRunItem)
 	OnLoadRepoHooks    func(machineID, repoID, baseBranch string)
 	OnSubmitEditor     func(sub EditorSubmission)
+	// OnImportFromOrca copies the local Orca profile's automations into this computer's profile.
+	OnImportFromOrca func()
 }
 
 // Render builds GOrca's Orca-inspired full-width Automations workbench:
@@ -1016,12 +1018,23 @@ func renderEmptyState(c *ui.Context, s *State, winW float32, p theme.Palette, cb
 					ui.Text(c, "Schedule coding agents to audit dependencies, review landed commits, or triage CI on a 24/7 daemon schedule.").
 						FontSize(theme.FontBase).TextColor(p.TextMuted).TextAlign(ui.Center).Wrap().Pretty()
 					ui.Box(c).Height(2)
-					if uikit.Button(c.Key("empty-new-auto"), "Create First Automation", p, uikit.ButtonProps{
-						Variant: uikit.BtnPrimary,
-						Icon:    icons.Plus,
-					}).Clicked() {
-						openCreateForCurrentScope(s, cb)
-					}
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						if uikit.Button(c.Key("empty-new-auto"), "Create First Automation", p, uikit.ButtonProps{
+							Variant: uikit.BtnPrimary,
+							Icon:    icons.Plus,
+						}).Clicked() {
+							openCreateForCurrentScope(s, cb)
+						}
+						if cb.OnImportFromOrca != nil {
+							if uikit.Button(c.Key("empty-import-orca"), "Import from Orca", p, uikit.ButtonProps{
+								Variant: uikit.BtnDefault,
+								Icon:    icons.Download,
+								Loading: s.ImportingFromOrca,
+							}).Clicked() && !s.ImportingFromOrca {
+								cb.OnImportFromOrca()
+							}
+						}
+					})
 				})
 
 				// Starter templates 2×2 grid (left-aligned editorial cards)
