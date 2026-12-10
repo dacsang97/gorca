@@ -715,17 +715,23 @@ func TestBuildShellSafePTYResumePlanAllProviders(t *testing.T) {
 	}
 }
 
-// A session_start hook reports "done" before the agent has run its prompt. The run must wait
-// for the real turn to end and keep that turn's reply, not the start-up banner.
-func TestAutomationExecPTYSessionStartDoneDoesNotFinishRun(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("PTY protocol fixture uses Unix domain socket")
-	}
+// ptyHookRunEnv is a runtime with a fake PTY host and enabled agent hooks, for driving
+// a terminal automation run through scripted hook states.
+type ptyHookRunEnv struct {
+	s      *runtimeServer
+	pty    *fakeLivePTYHarness
+	wt     orcarpc.WorktreeInfo
+	profID string
+	ctx    context.Context
+}
+
+func newPTYHookRunEnv(t *testing.T, agentSlug string) *ptyHookRunEnv {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 
 	s, repoDir := setupAutomationTestServer(t, "document")
-	fakeAgentBinary(t, "omp")
+	fakeAgentBinary(t, agentSlug)
 
 	ptyHarness := newFakeLivePTYHarness()
 	termDir := filepath.Join(s.root, "terminals")
@@ -753,81 +759,201 @@ func TestAutomationExecPTYSessionStartDoneDoesNotFinishRun(t *testing.T) {
 	if wt.Path == "" {
 		wt.Path = repoDir
 	}
-	profID := s.catalog.currentStore().ActiveProfileID()
+	return &ptyHookRunEnv{
+		s:      s,
+		pty:    ptyHarness,
+		wt:     wt,
+		profID: s.catalog.currentStore().ActiveProfileID(),
+		ctx:    ctx,
+	}
+}
 
-	const reply = "Router health check finished: 0 failing routes."
-	go func() {
-		deadline := time.Now().Add(5 * time.Second)
-		var handle string
-		for handle == "" && time.Now().Before(deadline) {
-			list, _ := ptyHarness.list(ctx)
-			for _, sess := range list {
-				s.agentHooks.mu.Lock()
-				b := s.agentHooks.byHandle[sess.SessionID]
-				if b != nil && (!b.Active || b.State == "") {
-					startMS, _ := orcad.ProcessStartTimeMS(os.Getpid())
-					// What KindSessionStart leaves behind: "done" with no finished turn.
-					b.Active = true
-					b.AgentType = "omp"
-					b.AgentPID = os.Getpid()
-					b.AgentPIDStartMS = startMS
-					b.State = "done"
-					b.StateStartedAtMS = time.Now().UnixMilli()
-					handle = sess.SessionID
-					s.agentHooks.mu.Unlock()
-					break
-				}
-				s.agentHooks.mu.Unlock()
+// startSessionWhenBound waits for the run's PTY to get a hook binding, then leaves it as
+// KindSessionStart does: "done" with no finished turn. It returns the PTY handle, or "".
+func (e *ptyHookRunEnv) startSessionWhenBound(agentSlug string) string {
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		list, _ := e.pty.list(e.ctx)
+		for _, sess := range list {
+			e.s.agentHooks.mu.Lock()
+			b := e.s.agentHooks.byHandle[sess.SessionID]
+			if b != nil && (!b.Active || b.State == "") {
+				startMS, _ := orcad.ProcessStartTimeMS(os.Getpid())
+				b.Active = true
+				b.AgentType = agentSlug
+				b.AgentPID = os.Getpid()
+				b.AgentPIDStartMS = startMS
+				b.State = "done"
+				b.StateStartedAtMS = time.Now().UnixMilli()
+				e.s.agentHooks.mu.Unlock()
+				return sess.SessionID
 			}
-			time.Sleep(20 * time.Millisecond)
+			e.s.agentHooks.mu.Unlock()
 		}
-		if handle == "" {
-			return
-		}
-		time.Sleep(600 * time.Millisecond)
-		s.agentHooks.mu.Lock()
-		if b := s.agentHooks.byHandle[handle]; b != nil {
-			b.State = "working"
-			b.StateStartedAtMS = time.Now().UnixMilli()
-		}
-		s.agentHooks.mu.Unlock()
-		time.Sleep(400 * time.Millisecond)
-		s.agentHooks.mu.Lock()
-		if b := s.agentHooks.byHandle[handle]; b != nil {
-			b.State = "done"
-			b.LastAssistantMessage = reply
-			b.StateStartedAtMS = time.Now().UnixMilli()
-			b.LastTurnEndedAtMS = b.StateStartedAtMS
-		}
-		s.agentHooks.mu.Unlock()
-	}()
+		time.Sleep(20 * time.Millisecond)
+	}
+	return ""
+}
 
+// setHook applies a scripted hook change to the PTY's binding.
+func (e *ptyHookRunEnv) setHook(handle string, apply func(b *paneHookBinding)) {
+	e.s.agentHooks.mu.Lock()
+	if b := e.s.agentHooks.byHandle[handle]; b != nil {
+		apply(b)
+	}
+	e.s.agentHooks.mu.Unlock()
+}
+
+func (e *ptyHookRunEnv) startTurn(handle string) {
+	e.setHook(handle, func(b *paneHookBinding) {
+		b.State = "working"
+		b.StateStartedAtMS = time.Now().UnixMilli()
+	})
+}
+
+func (e *ptyHookRunEnv) dispatch(t *testing.T, agentSlug, runID string) AutomationRun {
+	t.Helper()
 	auto := Automation{
-		ID:            "auto_omp_session_start",
+		ID:            "auto_" + runID,
 		Name:          "Router check",
-		AgentID:       "omp",
+		AgentID:       agentSlug,
 		Prompt:        "Check router health",
 		WorkspaceMode: "existing",
-		WorkspaceID:   &wt.ID,
+		WorkspaceID:   &e.wt.ID,
 	}
 	run := AutomationRun{
-		ID:           "run_omp_session_start_1",
+		ID:           runID,
 		AutomationID: auto.ID,
 		Status:       "dispatching",
 		Trigger:      "scheduled",
 		ScheduledFor: time.Now().UnixMilli(),
 		CreatedAt:    time.Now().UnixMilli(),
 	}
-	_ = s.automations.saveRunMutation(ctx, s.catalog.currentStore(), profID, run)
-
-	settled, err := s.automations.dispatchHybridRun(ctx, profID, auto, run, wt)
-	if err != nil {
-		t.Fatalf("omp PTY run failed: %v", err)
+	_ = e.s.automations.saveRunMutation(e.ctx, e.s.catalog.currentStore(), e.profID, run)
+	settled, _ := e.s.automations.dispatchHybridRun(e.ctx, e.profID, auto, run, e.wt)
+	if e.ctx.Err() != nil {
+		t.Fatalf("run %s did not settle: %v", runID, e.ctx.Err())
 	}
-	if settled.Status != "completed" {
+	return settled
+}
+
+// A session_start hook reports "done" before the agent has run its prompt. The run must wait
+// for the real turn to end and keep that turn's reply, not the start-up banner.
+func TestAutomationExecPTYSessionStartDoneDoesNotFinishRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix domain socket")
+	}
+	e := newPTYHookRunEnv(t, "omp")
+	const reply = "Router health check finished: 0 failing routes."
+	go func() {
+		handle := e.startSessionWhenBound("omp")
+		if handle == "" {
+			return
+		}
+		time.Sleep(600 * time.Millisecond)
+		e.startTurn(handle)
+		time.Sleep(400 * time.Millisecond)
+		e.setHook(handle, func(b *paneHookBinding) {
+			b.State = "done"
+			b.LastAssistantMessage = reply
+			b.StateStartedAtMS = time.Now().UnixMilli()
+			b.LastTurnEndedAtMS = b.StateStartedAtMS
+		})
+	}()
+
+	settled := e.dispatch(t, "omp", "run_omp_session_start_1")
+	if settled.Status != "completed" || settled.ErrorCode != "" {
 		t.Fatalf("unexpected omp run status: %+v", settled)
 	}
 	if settled.OutputSnapshot == nil || settled.OutputSnapshot.Content != reply {
 		t.Fatalf("expected the finished turn's reply as output, got: %+v", settled.OutputSnapshot)
+	}
+}
+
+// Closing the agent's terminal in the middle of a turn interrupts the run: it must not
+// be reported as succeeded.
+func TestAutomationExecPTYTerminalClosedMidTurnInterruptsRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix domain socket")
+	}
+	e := newPTYHookRunEnv(t, "omp")
+	go func() {
+		handle := e.startSessionWhenBound("omp")
+		if handle == "" {
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+		e.startTurn(handle)
+		time.Sleep(400 * time.Millisecond)
+		e.pty.remove(handle)
+	}()
+
+	settled := e.dispatch(t, "omp", "run_omp_closed_mid_turn_1")
+	if settled.Status != "dispatch_failed" || settled.ErrorCode != "runInterrupted" {
+		t.Fatalf("expected an interrupted run, got status=%q errorCode=%q", settled.Status, settled.ErrorCode)
+	}
+	if settled.Error == nil || !strings.Contains(*settled.Error, "before finishing its turn") {
+		t.Fatalf("expected an interruption error message, got %v", settled.Error)
+	}
+}
+
+// An agent that exits back to the shell in the middle of a turn interrupts the run, while
+// its terminal stays open.
+func TestAutomationExecPTYAgentExitMidTurnInterruptsRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix domain socket")
+	}
+	e := newPTYHookRunEnv(t, "omp")
+	go func() {
+		handle := e.startSessionWhenBound("omp")
+		if handle == "" {
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+		e.startTurn(handle)
+		time.Sleep(400 * time.Millisecond)
+		// What KindSessionEnd leaves behind when the agent exits without a turn_end.
+		e.setHook(handle, func(b *paneHookBinding) {
+			b.Active = false
+			b.State = ""
+			b.AgentPID = 0
+			b.AgentPIDStartMS = 0
+		})
+	}()
+
+	settled := e.dispatch(t, "omp", "run_omp_exit_mid_turn_1")
+	if settled.Status != "dispatch_failed" || settled.ErrorCode != "runInterrupted" {
+		t.Fatalf("expected an interrupted run, got status=%q errorCode=%q", settled.Status, settled.ErrorCode)
+	}
+}
+
+// A turn that ended before the terminal closed still completes the run.
+func TestAutomationExecPTYTerminalClosedAfterTurnEndCompletesRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix domain socket")
+	}
+	e := newPTYHookRunEnv(t, "omp")
+	go func() {
+		handle := e.startSessionWhenBound("omp")
+		if handle == "" {
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+		e.startTurn(handle)
+		time.Sleep(400 * time.Millisecond)
+		// The turn ended but a child agent keeps the pane reported as working.
+		e.setHook(handle, func(b *paneHookBinding) {
+			b.State = "done"
+			b.LastTurnEndedAtMS = time.Now().UnixMilli()
+			b.StateStartedAtMS = b.LastTurnEndedAtMS
+			b.Children = []paneHookChild{{State: "working", Since: b.LastTurnEndedAtMS - 100}}
+		})
+		time.Sleep(400 * time.Millisecond)
+		e.pty.remove(handle)
+	}()
+
+	settled := e.dispatch(t, "omp", "run_omp_closed_after_turn_1")
+	if settled.Status != "completed" || settled.ErrorCode != "" {
+		t.Fatalf("expected a completed run, got status=%q errorCode=%q", settled.Status, settled.ErrorCode)
 	}
 }
