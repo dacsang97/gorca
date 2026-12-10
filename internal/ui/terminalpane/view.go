@@ -125,8 +125,8 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 				}
 			}
 			if sess.Conn != nil {
-				sess.Conn.setDesktopActive(term.Focused() && c.WindowActive())
-				term.OnUnmount(func() { sess.Conn.setDesktopActive(false) })
+				sess.Conn.setDesktopActive(c.WindowActive(), term.Focused())
+				term.OnUnmount(func() { sess.Conn.setDesktopActive(false, false) })
 			}
 			sess.clipboard = c.Services()
 			if drop, ok := ui.DropData(term, transfer.DropOptions{Formats: attachmentFormats}); ok {

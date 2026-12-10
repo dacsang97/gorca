@@ -240,6 +240,22 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 	}
 	zoomed := a.Layout.ZoomedPaneID == leaf.PaneID
 	multiPane := a.Layout.Root.IsSplit && !zoomed
+	focused := leaf
+	// Before the host confirms a split focus change, the outer tab list
+	// still lives on the previously selected leaf of that same terminal.
+	if len(leaf.Tabs) == 1 && leaf.Tabs[0].Kind == splittree.TabTerminal && leaf.Tabs[0].RemoteTabID != "" {
+		parent := leaf.Tabs[0].CopyID()
+		for _, pane := range a.Layout.AllPanes() {
+			if len(pane.Tabs) < 2 || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
+				continue
+			}
+			tab := pane.Tabs[pane.ActiveTab]
+			if tab.Kind == splittree.TabTerminal && tab.RemoteTabID != "" && tab.CopyID() == parent {
+				leaf = pane
+				break
+			}
+		}
+	}
 	c.Key("workspace-tabs:" + leaf.PaneID)
 	agentIdx := a.agentTabIndex(snap)
 	urgencyByHandle := agentIdx.urgencyByHandle
@@ -250,7 +266,7 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 		trailing = func() {
 			if multiPane {
 				uikit.StyleActionIcon(c,
-					ui.ButtonBase(c.Key("switch-pane")).Drag(splittree.PaneDrag{SourcePaneID: leaf.PaneID}),
+					ui.ButtonBase(c.Key("switch-pane")).Drag(splittree.PaneDrag{SourcePaneID: focused.PaneID}),
 					icons.SplitRight, p, uikit.ActionIconProps{
 						BoxSize:   theme.ControlSM,
 						GlyphSize: 14,
@@ -274,7 +290,14 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			}
 		}
 	}
-	tabstrip.Render(c, leaf, &a.workspaceTabs, tabstrip.Callbacks{
+	header := leaf
+	if focused != leaf {
+		projected := *leaf
+		projected.Tabs = append([]splittree.Tab(nil), leaf.Tabs...)
+		projected.Tabs[leaf.ActiveTab].Title = focused.Tabs[0].Title
+		header = &projected
+	}
+	tabstrip.Render(c, header, &a.workspaceTabs, tabstrip.Callbacks{
 		Palette: p,
 		Zoomed:  zoomed,
 		Urgency: func(tab splittree.Tab) state.Urgency {
@@ -333,7 +356,7 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			}
 			return ""
 		},
-		NewMenu:  func(m *ui.Menu) { a.buildNewTabMenu(m, leaf, snap.ActiveWorktreeID, zoomed, multiPane) },
+		NewMenu:  func(m *ui.Menu) { a.buildNewTabMenu(m, focused, snap.ActiveWorktreeID, zoomed, multiPane) },
 		Trailing: trailing,
 		OnSelect: func(paneID string, idx int) {
 			if idx < 0 || idx >= len(leaf.Tabs) {

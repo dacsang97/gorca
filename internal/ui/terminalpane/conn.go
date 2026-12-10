@@ -91,6 +91,7 @@ type OrcadTermConn struct {
 	desktopCols          int
 	desktopRows          int
 	desktopActive        bool
+	desktopWindowActive  bool
 	desktopFitMode       string
 	claimOnNextWrite     bool
 	viewportReady        bool
@@ -206,14 +207,14 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 	if changed {
 		notify = c.onMobileState
 	}
-	claim := c.remoteViewport && !ownershipKnown && c.canResizePairedViewport() && c.desktopActive
+	syncViewport := c.remoteViewport && !ownershipKnown && c.canResizePairedViewport() && c.desktopWindowActive
 	c.mu.Unlock()
 
 	if notify != nil {
 		notify()
 	}
-	if claim {
-		c.claimActiveDesktop()
+	if syncViewport {
+		c.syncPairedViewport()
 	}
 }
 
@@ -277,7 +278,7 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			c.mu.Lock()
 			c.viewportReady = true
 			c.mu.Unlock()
-			c.claimActiveDesktop()
+			c.syncPairedViewport()
 		}
 		// Flush ONLY inputs that failed locally before leaving the client (`sent == false`).
 		// Inputs already written to the wire (`sent == true`) are never blindly replayed on
@@ -717,7 +718,7 @@ func (c *OrcadTermConn) Resize(cols, rows int) error {
 		return nil
 	}
 	if c.remoteViewport {
-		return c.resizePairedViewport(cols, rows)
+		return c.updatePairedViewport(cols, rows)
 	}
 	c.mu.Lock()
 	if c.closed {

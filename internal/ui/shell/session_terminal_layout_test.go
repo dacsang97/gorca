@@ -4,7 +4,9 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestTerminalParentLayoutPreservesFourLeaves(t *testing.T) {
@@ -70,4 +72,38 @@ func TestTerminalParentLayoutSplitsRightThenDown(t *testing.T) {
 	if pane := layout.FindPane(focused); pane == nil || pane.Tabs[pane.ActiveTab].TerminalHandle != "pty-bottom" {
 		t.Fatalf("expected focus on the newly split leaf, got %q", focused)
 	}
+}
+
+func TestSplitTerminalHeaderKeepsOneEntryPerTab(t *testing.T) {
+	parent := &orcarpc.TerminalParentLayout{ActiveLeafID: "right", Root: &orcarpc.TerminalLayoutNode{
+		Type: "split", Direction: "vertical",
+		First:  &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "left"},
+		Second: &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "right"},
+	}}
+	snap := &orcarpc.SessionTabsSnapshot{
+		ActiveTabID: "editor", ActiveGroupID: "main",
+		TabGroups: []orcarpc.SessionTabGroup{{ID: "main", ActiveTabID: "editor", TabOrder: []string{"terminal", "editor"}}},
+		Tabs: []orcarpc.SessionTabItem{
+			{ID: "terminal", Type: "terminal", Title: "Left shell", ParentTabID: "terminal", LeafID: "left", PtyID: "pty-left", ParentLayout: parent},
+			{ID: "terminal::right", Type: "terminal", Title: "Right shell", ParentTabID: "terminal", LeafID: "right", PtyID: "pty-right", ParentLayout: parent},
+			{ID: "editor", Type: "file", Title: "notes.go", RelativePath: "notes.go", Mode: "edit"},
+		},
+	}
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.Root, app.Layout.FocusedPaneID = buildSplitTreeFromSessionTabs("wt", snap, nil)
+	tester := ui.NewTester(app.View, 1000, 620)
+	assertHeader := func(title, hidden string) {
+		t.Helper()
+		tester.Frame()
+		if tester.HasText(hidden) || !tester.HasText(title) || !tester.HasText("notes.go") {
+			t.Fatal("header must show one terminal tab alongside the editor")
+		}
+	}
+	assertHeader("Right shell", "Left shell")
+	snap.ActiveTabID = "terminal::right"
+	snap.TabGroups[0].ActiveTabID = "terminal"
+	app.Layout.Root, app.Layout.FocusedPaneID = buildSplitTreeFromSessionTabs("wt", snap, nil)
+	assertHeader("Right shell", "Left shell")
+	app.focusWorkspacePane(app.Layout.Root.First.PaneID)
+	assertHeader("Left shell", "Right shell")
 }

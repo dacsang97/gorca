@@ -28,6 +28,7 @@ type terminals struct {
 	listSessionsOverride func(context.Context) ([]ptyhost.Session, error)
 	dir                  string
 	inputSessions        *inputSessionLedger
+	backgroundReplies    terminalBackgroundReplies
 	mu                   sync.Mutex
 
 	diskCacheMu sync.RWMutex
@@ -221,6 +222,11 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				combinedPayload := p.Text + suffix
 				bytesWritten := len(combinedPayload)
 				isQueryReply := p.InputKind == "query-reply"
+				if isQueryReply && osc11Reply.MatchString(combinedPayload) && !t.backgroundReplies.take(session.SessionID) {
+					// Acknowledging an ignored reply stops retries on the mobile input session.
+					combinedPayload = ""
+					bytesWritten = 0
+				}
 				if p.InputSequence != nil && !isQueryReply && t.server != nil {
 					t.server.inputGate.observe(session.SessionID, []byte(combinedPayload)) // Mobile typing.
 				}
@@ -280,6 +286,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				if err := t.host.Kill(ctx, session.SessionID); err != nil {
 					return nil, ptyFailure(err)
 				}
+				t.backgroundReplies.forget(session.SessionID)
 				if t.server != nil && t.server.mux != nil {
 					t.server.mux.clearTerminalMobileState(session.SessionID)
 				}

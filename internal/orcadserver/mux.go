@@ -210,30 +210,35 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 			_ = m.server.terminal.host.Detach(ctx, s.handle)
 		}
 	case orcarpc.OpInput:
-		// Stream input is a person's typing: hold orchestration deliveries for it.
-		m.server.inputGate.observe(s.handle, frame.Payload)
-		// Deduplicate sequenced inputs within this runtime session so reconnect retries never double-write.
+		// A retry of acknowledged input must not consume a newer OSC 11 probe.
+		var key string
+		var prev uint64
 		if frame.Seq > 0 {
-			key := connStreamKey(c, s.id, s.handle)
+			key = connStreamKey(c, s.id, s.handle)
 			m.mu.Lock()
-			prev := m.appliedSeq[key]
+			prev = m.appliedSeq[key]
 			if frame.Seq <= prev {
 				m.mu.Unlock()
 				return sendTerm(ctx, c, orcarpc.OpInputAck, s.id, prev, nil)
 			}
 			m.mu.Unlock()
-			if err := m.server.terminal.host.Write(ctx, s.handle, string(frame.Payload)); err != nil {
+		}
+		terminal := m.server.terminal
+		backgroundReply := osc11Reply.Match(frame.Payload)
+		if !backgroundReply {
+			m.server.inputGate.observe(s.handle, frame.Payload)
+		}
+		if !backgroundReply || terminal.backgroundReplies.take(s.handle) {
+			if err := terminal.host.Write(ctx, s.handle, string(frame.Payload)); err != nil {
 				return sendTerm(ctx, c, orcarpc.OpInputAck, s.id, prev, []byte{1})
 			}
+		}
+		if key != "" {
 			m.mu.Lock()
 			if frame.Seq > m.appliedSeq[key] {
 				m.appliedSeq[key] = frame.Seq
 			}
 			m.mu.Unlock()
-			return sendTerm(ctx, c, orcarpc.OpInputAck, s.id, frame.Seq, nil)
-		}
-		if err := m.server.terminal.host.Write(ctx, s.handle, string(frame.Payload)); err != nil {
-			return sendTerm(ctx, c, orcarpc.OpInputAck, s.id, frame.Seq, []byte{1})
 		}
 		return sendTerm(ctx, c, orcarpc.OpInputAck, s.id, frame.Seq, nil)
 	case orcarpc.OpResize, orcarpc.OpClaimViewport:
@@ -875,6 +880,7 @@ func streamFrameSeq(frame ptyhost.StreamFrame) (uint64, bool) {
 func (m *multiplex) routeEvents() {
 	for frame := range m.server.terminal.host.Events() {
 		if frame.Kind == ptyhost.StreamEventFrame && frame.Event.Event == "overflow" {
+			m.server.terminal.backgroundReplies.forget(frame.Event.SessionID)
 			m.markOverflowResync(frame.Event.SessionID)
 			continue
 		}
@@ -935,6 +941,12 @@ func (m *multiplex) routeTerminalExit(frame ptyhost.StreamFrame) {
 }
 
 func (m *multiplex) routeTerminalFrame(frame ptyhost.StreamFrame) {
+	// Arm a single reply before any viewer receives the live probe.
+	if frame.Kind == ptyhost.StreamDataFrame {
+		m.server.terminal.backgroundReplies.observe(frame.Event.SessionID, frame.Data)
+	} else if frame.Event.Event == "exit" {
+		m.server.terminal.backgroundReplies.forget(frame.Event.SessionID)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, streams := range m.streams {

@@ -37,7 +37,7 @@ func TestPairedReconnectDoesNotTakePhoneViewport(t *testing.T) {
 	conn := NewOrcadTermConn(peer, 1, nil, nil)
 	conn.remoteViewport = true
 	defer conn.Close()
-	conn.setDesktopActive(true)
+	conn.setDesktopActive(true, true)
 	_ = conn.Resize(100, 32)
 	snapshot := func() {
 		conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, Payload: []byte(`{"cols":80,"rows":24,"displayMode":"auto"}`)})
@@ -158,5 +158,78 @@ func TestPairedTerminalFocusResizeAndTakeover(t *testing.T) {
 	})
 	if c, r := term.Size(); c != cols || r != rows {
 		t.Fatalf("confirmed resize did not reach the emulator: %dx%d, want %dx%d", c, r, cols, rows)
+	}
+}
+
+func TestPairedTerminalRefitsUnfocusedSplitDown(t *testing.T) {
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	peer := &pairedViewportPeer{frames: make(chan string, 4)}
+	var term *terminal.Terminal
+	conn := NewOrcadTermConn(peer, 1, func(cols, rows int) { term.Resize(cols, rows) }, nil)
+	conn.remoteViewport = true
+	defer conn.Close()
+	var err error
+	term, err = terminal.New(terminal.Options{Conn: conn, ResizeByConn: true, Font: terminalFont(14)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, Payload: []byte(`{"cols":40,"rows":15}`)})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd})
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "fit-override-changed", Mode: "desktop-fit"})
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "driver-changed", Driver: &orcarpc.MultiplexDriverInfo{Kind: "idle"}})
+
+	sess := &PaneSession{Conn: conn, Term: term}
+	split := false
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			ui.Box(c.Key("existing")).Fill().Children(func() { Render(c, sess, theme.Dark) })
+			if split {
+				ui.Box(c.Key("new-sibling")).Fill()
+			}
+		})
+	}, 640, 480)
+	tt.SetWindowActive(true)
+	applyHostResize := func() (int, int) {
+		t.Helper()
+		select {
+		case frame := <-peer.frames:
+			var cols, rows int
+			if _, err := fmt.Sscanf(frame, "passive %dx%d", &cols, &rows); err != nil {
+				t.Fatalf("expected unfocused pane resize, got %q", frame)
+			}
+			conn.HandleFrame(orcarpc.TerminalStreamFrame{
+				Opcode: orcarpc.OpResized, Payload: fmt.Appendf(nil, `{"cols":%d,"rows":%d}`, cols, rows),
+			})
+			return term.Size()
+		case <-time.After(time.Second):
+			t.Fatal("visible unfocused terminal did not resize")
+			return 0, 0
+		}
+	}
+	fullCols, fullRows := applyHostResize()
+
+	split = true
+	tt.Frame()
+	splitCols, splitRows := applyHostResize()
+	if splitCols != fullCols || splitRows < fullRows/2-1 || splitRows > fullRows/2+1 {
+		t.Fatalf("split-down grid = %dx%d, want full width and half height of %dx%d", splitCols, splitRows, fullCols, fullRows)
+	}
+
+	// A background window measures the new layout without resizing the
+	// shared PTY. Bringing it back must apply that measurement immediately.
+	tt.SetWindowActive(false)
+	split = false
+	tt.Frame()
+	select {
+	case frame := <-peer.frames:
+		t.Fatalf("background window resized shared PTY: %q", frame)
+	default:
+	}
+	tt.SetWindowActive(true)
+	if cols, rows := applyHostResize(); cols != fullCols || rows != fullRows {
+		t.Fatalf("restored grid = %dx%d, want %dx%d without resizing the window", cols, rows, fullCols, fullRows)
 	}
 }
