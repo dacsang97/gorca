@@ -383,7 +383,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 		})
 
 		if count == 0 && len(cb.Machines) == 0 && !narrowed {
-			ui.Column(c).Fill().PaddingX(10).PaddingY(6).Children(func() {
+			ui.Column(c).Fill().PaddingX(5).PaddingY(6).Children(func() {
 				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).
 					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
 					ui.Text(c, "No projects yet").FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
@@ -402,7 +402,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 		}
 
 		if narrowed && len(rows) == 0 {
-			ui.Column(c).Fill().PaddingX(10).PaddingY(6).Children(func() {
+			ui.Column(c).Fill().PaddingX(5).PaddingY(6).Children(func() {
 				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).
 					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
 					msg := "No projects match the filter"
@@ -444,8 +444,8 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 					projName = filepath.Base(r.project.Path)
 				}
 				clickedPlus := false
-				ui.Row(c).FillWidth().PaddingX(8).PaddingY(1).Children(func() {
-					hdr := ui.ButtonBase(c).FillWidth().Height(theme.ControlMD).PaddingX(8).Radius(theme.RadiusMD).
+				ui.Row(c).FillWidth().PaddingX(5).PaddingY(1).Children(func() {
+					hdr := ui.ButtonBase(c).FillWidth().Height(theme.ControlMD).PaddingX(7).Radius(theme.RadiusMD).
 						Label(projName).Selected(direct && r.worktree.Active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 					if direct && r.worktree.Active {
 						hdr.Background(p.BgActive)
@@ -494,7 +494,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 			}
 
 			wt := r.worktree
-			ui.Row(c).FillWidth().PaddingX(8).PaddingY(1).Children(func() {
+			ui.Row(c).FillWidth().PaddingX(5).PaddingY(1).Children(func() {
 				title := wt.Name
 				if wt.IsMain && wt.Branch != "" {
 					title = wt.Branch
@@ -503,7 +503,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 					title = filepath.Base(wt.Path)
 				}
 
-				btn := ui.ButtonBase(c).FillWidth().Height(theme.ControlSM).PaddingX(8).Radius(theme.RadiusMD).
+				btn := ui.ButtonBase(c).FillWidth().Height(theme.ControlSM).PaddingX(7).Radius(theme.RadiusMD).
 					Label(title).Selected(wt.Active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 				if wt.Active {
 					btn.Background(p.BgActive)
@@ -603,7 +603,7 @@ func unusualBranchTail(branch, title string) string {
 
 func renderMachineRow(c *ui.Context, s *State, m MachineCatalog, cb Callbacks) {
 	p := cb.Palette
-	ui.Row(c).FillWidth().PaddingX(8).Gap(4).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).FillWidth().PaddingX(5).Gap(4).AlignItems(ui.Center).Children(func() {
 		status, dot := m.Status, p.TextMuted
 		switch status {
 		case "", "Connected":
@@ -615,7 +615,7 @@ func renderMachineRow(c *ui.Context, s *State, m MachineCatalog, cb Callbacks) {
 			dot = p.Warning
 		}
 		clickedConnect := false
-		btn := ui.ButtonBase(c.Key(m.key())).Grow(1).MinWidth(0).PaddingX(8).Height(theme.ControlMD).
+		btn := ui.ButtonBase(c.Key(m.key())).Grow(1).MinWidth(0).PaddingX(7).Height(theme.ControlMD).
 			Label(m.Name).Tooltip(m.Name + " · " + status).Cursor(ui.CursorPointer)
 		if btn.Hovered() || btn.Focused() {
 			btn.Background(p.BgHover).Radius(theme.RadiusMD)

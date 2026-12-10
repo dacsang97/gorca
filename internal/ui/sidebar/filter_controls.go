@@ -15,12 +15,12 @@ import (
 // spaces and agents as the user types, and beside it the Command Palette
 // button.
 func renderSearchRow(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	ui.Row(c).FillWidth().PaddingX(10).PaddingBottom(6).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+	ui.Row(c).FillWidth().PaddingX(5).PaddingBottom(6).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 		rightPad := float32(6)
 		if s.FilterQuery != "" {
 			rightPad = 5
 		}
-		field := ui.Row(c).Height(theme.ControlMD).PaddingLeft(9).PaddingRight(rightPad).Gap(7).Radius(theme.RadiusMD).
+		field := ui.Row(c).Height(theme.ControlMD).PaddingLeft(8).PaddingRight(rightPad).Gap(7).Radius(theme.RadiusMD).
 			Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Cursor(ui.CursorText).Transition(theme.FieldTransition)
 		var input ui.Element
 		field.Children(func() {

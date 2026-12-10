@@ -275,7 +275,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 		})
 
 		if totalAgents == 0 {
-			ui.Column(c).Fill().PaddingX(12).PaddingY(10).Gap(4).Children(func() {
+			ui.Column(c).Fill().PaddingX(8).PaddingY(10).Gap(4).Children(func() {
 				ui.Text(c, "No active agents").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextSecondary)
 				ui.Text(c, "Claude, Codex & ACP sessions appear here by urgency once running.").
 					FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap().Pretty()
@@ -307,38 +307,40 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 					if folded {
 						chevron = icons.ChevronRight
 					}
-					btn := ui.ButtonBase(c).FillWidth().PaddingLeft(12).PaddingRight(16).Height(theme.ControlSM).
-						Radius(theme.RadiusSM).Label(row.header).Cursor(ui.CursorPointer)
-					if btn.Hovered() || btn.Focused() {
-						btn.Background(p.BgHover)
-					}
-					btn.Children(func() {
-						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, row.header).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(hdrCol)
-							ui.Text(c, fmt.Sprint(row.count)).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted)
-							if row.headerUrg == state.UrgencyDone && row.unreadCount > 0 {
-								ui.Row(c).Height(16).PaddingX(5).Gap(3).Radius(theme.RadiusPill).Shrink(0).
-									Background(p.WarningSoft).AlignItems(ui.Center).Children(func() {
-									ui.Icon(c, icons.BellFilled).Size(9, 9).TextColor(p.Warning).Shrink(0)
-									ui.Text(c, fmt.Sprint(row.unreadCount)).FontSize(10).FontWeight(theme.WeightSemibold).
-										FontFeatures("tnum").TextColor(p.Warning).SingleLine()
+					ui.Row(c).FillWidth().PaddingX(5).Children(func() {
+						btn := ui.ButtonBase(c).FillWidth().PaddingLeft(4).PaddingRight(6).Height(theme.ControlSM).
+							Radius(theme.RadiusSM).Label(row.header).Cursor(ui.CursorPointer)
+						if btn.Hovered() || btn.Focused() {
+							btn.Background(p.BgHover)
+						}
+						btn.Children(func() {
+							ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, row.header).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(hdrCol)
+								ui.Text(c, fmt.Sprint(row.count)).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted)
+								if row.headerUrg == state.UrgencyDone && row.unreadCount > 0 {
+									ui.Row(c).Height(16).PaddingX(5).Gap(3).Radius(theme.RadiusPill).Shrink(0).
+										Background(p.WarningSoft).AlignItems(ui.Center).Children(func() {
+										ui.Icon(c, icons.BellFilled).Size(9, 9).TextColor(p.Warning).Shrink(0)
+										ui.Text(c, fmt.Sprint(row.unreadCount)).FontSize(10).FontWeight(theme.WeightSemibold).
+											FontFeatures("tnum").TextColor(p.Warning).SingleLine()
+									})
+								}
+								ui.Box(c).Grow(1)
+								ui.Row(c).Size(16, 16).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+									ui.Icon(c, chevron).Size(11, 11).TextColor(p.TextMuted)
 								})
-							}
-							ui.Box(c).Grow(1)
-							ui.Row(c).Size(16, 16).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-								ui.Icon(c, chevron).Size(11, 11).TextColor(p.TextMuted)
 							})
 						})
-					})
-					if btn.Clicked() {
-						if s.collapsedStatuses == nil {
-							s.collapsedStatuses = make(map[state.Urgency]bool)
+						if btn.Clicked() {
+							if s.collapsedStatuses == nil {
+								s.collapsedStatuses = make(map[state.Urgency]bool)
+							}
+							s.collapsedStatuses[row.headerUrg] = !folded
 						}
-						s.collapsedStatuses[row.headerUrg] = !folded
-					}
+					})
 					return
 				}
-				ui.Row(c).FillWidth().PaddingLeft(14).PaddingRight(10).PaddingTop(7).PaddingBottom(3).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).FillWidth().PaddingLeft(9).PaddingRight(6).PaddingTop(7).PaddingBottom(3).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, row.header).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
 						FontFeatures("tnum").TextColor(hdrCol).SingleLine()
 				})
@@ -346,7 +348,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			}
 
 			a := row.agent
-			indent := float32(8 + row.depth*14)
+			indent := float32(5 + row.depth*14)
 			title := cleanAgentTitle(a.Name)
 			if a.TerminalHandle != "" {
 				if cb.MachineTerminalTitle != nil {
@@ -406,8 +408,8 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			if row.depth > 0 {
 				rowHeight = 26
 			}
-			ui.Row(c).FillWidth().PaddingLeft(indent).PaddingRight(8).PaddingY(1).Children(func() {
-				btn := ui.ButtonBase(c).FillWidth().Height(rowHeight).PaddingX(8).Radius(theme.RadiusMD).
+			ui.Row(c).FillWidth().PaddingLeft(indent).PaddingRight(5).PaddingY(1).Children(func() {
+				btn := ui.ButtonBase(c).FillWidth().Height(rowHeight).PaddingX(7).Radius(theme.RadiusMD).
 					Label(title).Description(description).Selected(active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
 				hovered := btn.Hovered() || btn.Focused()
 				switch {

@@ -193,14 +193,14 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 	filteredAgents.Agents = s.filter().filterAgents(filteredAgents.Agents)
 
 	ui.Column(c).Fill().MinWidth(0).Clip().Background(p.BgSidebar).Children(func() {
-		leftPad := float32(12)
+		leftPad := float32(8)
 		if runtime.GOOS == "darwin" {
 			leftPad = 76
 			if cb.RailVisible {
 				leftPad = 36
 			}
 		}
-		ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(leftPad).PaddingRight(8).
+		ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(leftPad).PaddingRight(5).
 			Gap(8).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
 			if runtime.GOOS != "darwin" {
 				if logo := icons.BrandLogo(); logo != nil {
@@ -449,7 +449,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 }
 
 func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.Palette, cb Callbacks) {
-	ui.Row(c).FillWidth().Height(theme.FooterH).PaddingX(8).Gap(4).
+	ui.Row(c).FillWidth().Height(theme.FooterH).PaddingX(5).Gap(4).
 		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar).Children(func() {
 		renderScopeButton(c, s, snap, p, cb)
 
