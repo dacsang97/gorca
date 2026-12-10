@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.14.0](https://github.com/dacsang97/gorca/compare/v0.13.3...v0.14.0) (2026-12-10)
+
+
+### Features
+
+* **webshell:** consume Orca Web Shell releases from dacsang97/gorca-helpers ([#104](https://github.com/dacsang97/gorca/issues/104)) ([558dac9](https://github.com/dacsang97/gorca/commit/558dac95a656eb9761e16409f099844789020e3f))
+
+
+### Bug Fixes
+
+* **automations:** report PTY runs by the agent's real final state ([#102](https://github.com/dacsang97/gorca/issues/102)) ([fa3ef4c](https://github.com/dacsang97/gorca/commit/fa3ef4c32e3a168be8c4e624a8f3789cbc680278))
+* **cli:** reject invalid browser mouse buttons ([#106](https://github.com/dacsang97/gorca/issues/106)) ([4e77e4d](https://github.com/dacsang97/gorca/commit/4e77e4d9c1aeb67594aac7eb84a0efac3f40737f))
+* **files:** increase delete timeout and use os.Root.RemoveAll for large directories ([#105](https://github.com/dacsang97/gorca/issues/105)) ([3c1a040](https://github.com/dacsang97/gorca/commit/3c1a040e10e2a1e35d5f224fbcac718b31ab5b34))
+
 ## [0.13.3](https://github.com/dacsang97/gorca/compare/v0.13.2...v0.13.3) (2026-12-10)
 
 
