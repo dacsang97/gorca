@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcahelpers"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/shell"
@@ -26,6 +27,31 @@ func TestRuntimeImagePendingDetectsLegacyAndMismatchedOrcad(t *testing.T) {
 	}
 	if !runtimeImagePending(&orcad.RuntimeMetadata{RuntimeImageSHA256: "old"}, "new") {
 		t.Fatal("mismatched image hash should be detected as pending")
+	}
+}
+
+func TestRuntimeUsesHelpersAcceptsPendingNativePTY(t *testing.T) {
+	set := orcahelpers.Set{
+		Version: "orcad-v1.4.302-gorca.2",
+		WebRoot: "/tmp/helpers/set-1785575859/mobile-web",
+		PtyHost: "/tmp/helpers/set-1785575859/orca-terminal-host",
+	}
+	for _, pending := range []string{"native", "/Users/dev/gorca/native", `C:\gorca\native`} {
+		meta := &orcad.RuntimeMetadata{
+			HelperGeneration: "set-1785575859",
+			HelperPTY:        "/tmp/helpers/set-old/orca-terminal-host",
+			PendingHelperPTY: pending,
+		}
+		if !runtimeUsesHelpers(meta, set) {
+			t.Fatalf("expected runtimeUsesHelpers=true for PendingHelperPTY=%q", pending)
+		}
+	}
+	staleGen := &orcad.RuntimeMetadata{
+		HelperGeneration: "set-old",
+		PendingHelperPTY: "native",
+	}
+	if runtimeUsesHelpers(staleGen, set) {
+		t.Fatal("expected runtimeUsesHelpers=false when HelperGeneration differs")
 	}
 }
 

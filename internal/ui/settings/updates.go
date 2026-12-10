@@ -103,10 +103,11 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 	// 1. Compact System Status overview card: Desktop + Orcad Core + Orca Web Shell.
 	statusRow := func(name, detail, badge string, tone uikit.Tone) {
 		ui.Row(c).FillWidth().Padding(theme.Space2, theme.Space3).AlignItems(ui.Center).Gap(theme.Space2).Children(func() {
-			ui.Text(c, name).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine()
-			ui.Text(c, detail).FontSize(theme.FontXS).TextColor(p.TextSecondary).SingleLine()
-			ui.Box(c).FillWidth()
-			uikit.StatusBadge(c, badge, tone, p)
+			ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(theme.Space2).Children(func() {
+				ui.Text(c, name).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine().Shrink(0)
+				ui.Text(c, detail).FontSize(theme.FontXS).TextColor(p.TextSecondary).SingleLine().MinWidth(0)
+			})
+			uikit.StatusBadge(c, badge, tone, p).Shrink(0)
 		})
 	}
 	uikit.SectionGroup(c, "System Status", "", p, func() {
