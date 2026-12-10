@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.13.1](https://github.com/dacsang97/gorca/compare/v0.13.0...v0.13.1) (2026-12-10)
+
+
+### Bug Fixes
+
+* **macos:** remove empty fullscreen toolbar ([#93](https://github.com/dacsang97/gorca/issues/93)) ([44d3be3](https://github.com/dacsang97/gorca/commit/44d3be328581887d52c1ef48d9d70182a448591b))
+* **updates:** recognize pending native PTY host and prevent System Status truncation ([#95](https://github.com/dacsang97/gorca/issues/95)) ([8c07323](https://github.com/dacsang97/gorca/commit/8c07323f2ae7ed4f9d40f9b1950fe268acb48396))
+
+
+### Performance Improvements
+
+* **ci:** split GOMODCACHE from GOCACHE, package Windows on ubuntu-latest, and remove legacy release bridge ([#96](https://github.com/dacsang97/gorca/issues/96)) ([9483957](https://github.com/dacsang97/gorca/commit/9483957921d06eef9afd5c2947be8d967f19213f))
+
 ## [0.13.0](https://github.com/dacsang97/gorca/compare/v0.12.0...v0.13.0) (2026-12-10)
 
 
