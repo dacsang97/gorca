@@ -2,19 +2,21 @@ package terminalpane
 
 import "errors"
 
-func (c *OrcadTermConn) setDesktopActive(active bool) {
+func (c *OrcadTermConn) setDesktopActive(windowActive, focused bool) {
 	if !c.remoteViewport {
 		return
 	}
 	c.mu.Lock()
-	claim := active && !c.desktopActive && c.canResizePairedViewport() && c.desktopCols > 0
-	c.desktopActive = active
+	active := windowActive && focused
+	sync := windowActive && (!c.desktopWindowActive || active && !c.desktopActive) &&
+		c.canResizePairedViewport() && c.desktopCols > 0
+	c.desktopActive, c.desktopWindowActive = active, windowActive
 	if !active {
 		c.claimOnNextWrite = false
 	}
 	c.mu.Unlock()
-	if claim {
-		go c.claimActiveDesktop()
+	if sync {
+		go c.syncPairedViewport()
 	}
 }
 
@@ -35,25 +37,39 @@ func (c *OrcadTermConn) canResizePairedViewport() bool {
 	return c.viewportReady && c.seenViewportFit && c.seenViewportDriver && !c.mobileFit && c.mobileDriverID == ""
 }
 
-func (c *OrcadTermConn) resizePairedViewport(cols, rows int) error {
+func (c *OrcadTermConn) syncPairedViewport() {
+	_ = c.updatePairedViewport(0, 0)
+}
+
+// A layout callback supplies a new measurement. On show or stream recovery,
+// reuse the last measurement instead of waiting for another window resize.
+func (c *OrcadTermConn) updatePairedViewport(cols, rows int) error {
 	c.viewportMu.Lock()
 	defer c.viewportMu.Unlock()
 	c.mu.Lock()
-	changed := cols != c.desktopCols || rows != c.desktopRows
-	c.desktopCols, c.desktopRows = cols, rows
-	ready := !c.closed && c.canResizePairedViewport()
-	claim := c.desktopActive
-	passive := c.desktopFitMode == "remote-desktop-fit"
+	measured := cols > 0 && rows > 0
+	var changed bool
+	if measured {
+		changed = cols != c.desktopCols || rows != c.desktopRows
+		c.desktopCols, c.desktopRows = cols, rows
+	} else {
+		cols, rows = c.desktopCols, c.desktopRows
+		changed = cols != c.lastCols || rows != c.lastRows
+	}
+	ready := !c.closed && c.canResizePairedViewport() && cols > 0 && rows > 0
+	claim := c.desktopActive && (!measured || changed)
+	passive := changed && (c.desktopFitMode == "desktop-fit" && c.desktopWindowActive ||
+		c.desktopFitMode == "remote-desktop-fit" && measured)
 	c.mu.Unlock()
-	if !ready || !changed || c.sender == nil {
+	if !ready || c.sender == nil {
 		return nil
 	}
 	if claim {
 		return c.sender.SendClaimViewport(c.streamID.Load(), cols, rows)
 	}
 	if passive {
-		// Electron registers a mirror's geometry without changing the PTY.
-		// Older hosts can treat Resize as a claim, so don't send it there.
+		// A visible sibling must refit after a split even without keyboard
+		// focus. Passive resize also registers mirror dimensions on Electron.
 		return c.sender.SendResize(c.streamID.Load(), cols, rows)
 	}
 	return nil
