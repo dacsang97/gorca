@@ -44,6 +44,19 @@ func (m MachineCatalog) key() string {
 	return "machine:paired:" + m.ID
 }
 
+func (s *State) cachedProjectRows(snap state.Snapshot) []projectRow {
+	if snap.Version != 0 && s.cachedRows != nil && s.cachedRowsVer == snap.Version && s.cachedRowsHostFilter == snap.HostFilter {
+		return s.cachedRows
+	}
+	rows := buildProjectRows(snap)
+	if snap.Version != 0 {
+		s.cachedRows = rows
+		s.cachedRowsVer = snap.Version
+		s.cachedRowsHostFilter = snap.HostFilter
+	}
+	return rows
+}
+
 func buildProjectRows(snap state.Snapshot) []projectRow {
 	rows := make([]projectRow, 0, len(snap.Projects)+len(snap.Worktrees))
 	seenWT := make(map[string]bool)
@@ -248,7 +261,7 @@ func projectTreeRowsWithOpts(snap state.Snapshot, collapsed map[string]bool, mac
 		}
 		return snap.HostFilter == "" || wt.HostKind == "" || wt.HostKind == snap.HostFilter
 	}
-	byRepo := make(map[string][]state.Worktree)
+	byRepo := make(map[string][]state.Worktree, len(snap.Projects))
 	for _, wt := range snap.Worktrees {
 		if hostOK(wt) {
 			byRepo[wt.RepoID] = append(byRepo[wt.RepoID], wt)

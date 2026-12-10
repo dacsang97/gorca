@@ -304,6 +304,26 @@ func (l *Layout) AllPanes() []*Node {
 	return out
 }
 
+// ForEachPane visits every leaf pane in tree order without allocating a slice.
+func (l *Layout) ForEachPane(fn func(*Node)) {
+	if l == nil || fn == nil {
+		return
+	}
+	walkPanes(l.Root, fn)
+}
+
+func walkPanes(n *Node, fn func(*Node)) {
+	if n == nil {
+		return
+	}
+	if !n.IsSplit {
+		fn(n)
+		return
+	}
+	walkPanes(n.First, fn)
+	walkPanes(n.Second, fn)
+}
+
 func collectPanes(n *Node, out *[]*Node) {
 	if n == nil {
 		return

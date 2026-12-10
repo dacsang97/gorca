@@ -55,6 +55,10 @@ type State struct {
 	newSpaceName    string
 	newSpaceBase    string
 	newSpaceGit     bool
+
+	cachedRowsVer        uint64
+	cachedRowsHostFilter string
+	cachedRows           []projectRow
 }
 
 func NewState() *State {
@@ -368,7 +372,7 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 		}
 
 		// Compact Space quick-jump avatars (Herdr rail style)
-		rows := buildProjectRows(snap)
+		rows := s.cachedProjectRows(snap)
 		shown := 0
 		if len(rows) > 0 {
 			ui.Box(c).Width(24).Height(1).Margin(3, 0).Background(p.BorderSubtle)
