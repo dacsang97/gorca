@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.14.3](https://github.com/dacsang97/gorca/compare/v0.14.2...v0.14.3) (2026-12-11)
+
+
+### Bug Fixes
+
+* **cli:** reject empty terminal text and browser tab index ([#119](https://github.com/dacsang97/gorca/issues/119)) ([e37b32e](https://github.com/dacsang97/gorca/commit/e37b32e1522804566eae1b0181aca1a468553387))
+* **pairing:** cap device labels without splitting emoji ([#118](https://github.com/dacsang97/gorca/issues/118)) ([937f4a2](https://github.com/dacsang97/gorca/commit/937f4a27586a7fdbdadf9803721404773b119ea3))
+* **terminal:** honor server resize boundaries and dedupe projected tabs ([#117](https://github.com/dacsang97/gorca/issues/117)) ([fd310c9](https://github.com/dacsang97/gorca/commit/fd310c9640510afa9acfacd1410c39ddd1274b40))
+* **terminal:** preserve mouse modes in snapshots ([#115](https://github.com/dacsang97/gorca/issues/115)) ([6a8371b](https://github.com/dacsang97/gorca/commit/6a8371b166b43a45d2607dcc5be3f668022d99e2))
+
 ## [0.14.2](https://github.com/dacsang97/gorca/compare/v0.14.1...v0.14.2) (2026-12-10)
 
 
