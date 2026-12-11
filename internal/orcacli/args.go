@@ -516,8 +516,12 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		nonblankFlags = []string{"prompt"}
 	case "orchestration worker-start":
 		nonblankFlags = []string{"repo"}
+	case "computer type-text":
+		nonblankFlags = append(nonblankFlags, "element-index")
 	case "orchestration send":
-		nonblankFlags = []string{"item", "run", "thread-id"}
+		nonblankFlags = []string{"item", "run", "thread-id", "file"}
+	case "gmail draft":
+		nonblankFlags = []string{"attach"}
 	case "orchestration task-create":
 		nonblankFlags = []string{"deps", "parent", "run"}
 	case "orchestration task-list":
@@ -556,8 +560,17 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		if !isGlobal && isSpecBool && parsed.AssignedFlags[flag] {
 			return newCLIError("invalid_argument", fmt.Sprintf("--%s does not take a value.", flag), nil)
 		}
-		if slices.Contains(nonblankFlags, flag) && (val.IsBool || strings.TrimSpace(val.Str) == "") {
-			return newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
+		if slices.Contains(nonblankFlags, flag) {
+			if val.IsBool || strings.TrimSpace(val.Str) == "" {
+				return newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
+			}
+			if repeatable[flag] {
+				for value := range strings.SplitSeq(val.Str, RepeatedFlagSeparator) {
+					if strings.TrimSpace(value) == "" {
+						return newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
+					}
+				}
+			}
 		}
 		if cliNumericFlags[flag] && !val.IsBool && strings.TrimSpace(val.Str) == "" {
 			return newCLIError("invalid_argument", fmt.Sprintf("Flag --%s requires a numeric value.", flag), nil)

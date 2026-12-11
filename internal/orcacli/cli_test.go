@@ -225,9 +225,11 @@ func TestCLIRejectsBlankSelectorsAndConditions(t *testing.T) {
 		{"wait", []string{"selector", "text", "url", "load", "fn", "state"}},
 		{"computer click", []string{"window-id", "window-index"}},
 		{"computer wait", []string{"window-id", "window-index"}},
+		{"computer type-text", []string{"element-index"}},
+		{"gmail draft", []string{"attach"}},
 		{"agent launch", []string{"prompt"}},
 		{"orchestration worker-start", []string{"repo"}},
-		{"orchestration send", []string{"item", "run", "thread-id"}},
+		{"orchestration send", []string{"item", "run", "thread-id", "file"}},
 		{"orchestration task-create", []string{"deps", "parent", "run"}},
 		{"orchestration task-list", []string{"run", "status"}},
 		{"orchestration task-update", []string{"id", "run"}},
@@ -249,6 +251,34 @@ func TestCLIRejectsBlankSelectorsAndConditions(t *testing.T) {
 			}
 			argv := append(append([]string(nil), command...), arg, "value")
 			if err := ValidateCommandAndFlags(specs, ParseArgs(argv, specs)); err != nil {
+				t.Errorf("%q: %v", argv, err)
+			}
+		}
+	}
+}
+
+func TestCLIRejectsBlankRepeatedAttachments(t *testing.T) {
+	specs := getCommandSpecs()
+	for _, tc := range []struct {
+		command string
+		flag    string
+	}{
+		{"orchestration send", "--file"},
+		{"gmail draft", "--attach"},
+	} {
+		for _, values := range [][]string{{"a", ""}, {" \t", "b"}, {"a", " ", "b"}, {"a", "b"}} {
+			argv := strings.Fields(tc.command)
+			invalid := false
+			for _, value := range values {
+				argv = append(argv, tc.flag, value)
+				invalid = invalid || strings.TrimSpace(value) == ""
+			}
+			err := ValidateCommandAndFlags(specs, ParseArgs(argv, specs))
+			if invalid {
+				if err == nil || err.Code != "invalid_argument" || !strings.Contains(err.Message, tc.flag) {
+					t.Errorf("%q: expected invalid_argument for %s, got %v", argv, tc.flag, err)
+				}
+			} else if err != nil {
 				t.Errorf("%q: %v", argv, err)
 			}
 		}
