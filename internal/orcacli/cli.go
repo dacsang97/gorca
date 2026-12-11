@@ -1113,6 +1113,22 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 
 	// Structured prefix families (`orchestration`, `browser`, `bot`, `webhooks`, `artifacts`, `account`, `auth`, `speech`, `linear`, `jira`, `github`, `gitlab`, `serve`, `vm`)
 	parts := parsed.CommandPath
+	if len(parts) >= 2 {
+		var selectors []string
+		switch parts[0] {
+		case "jira":
+			selectors = []string{"site"}
+		case "linear":
+			selectors = []string{"workspace"}
+		case "emulator":
+			selectors = []string{"device", "emulator", "worktree"}
+		}
+		for _, flag := range selectors {
+			if value, ok := parsed.StringFlag(flag); ok && strings.TrimSpace(value) == "" {
+				return "", nil, nil, newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
+			}
+		}
+	}
 	if len(parts) >= 2 && parts[0] == "orchestration" {
 		return mapOrchestrationCommand(parts[1:], p), p, nil, nil
 	}

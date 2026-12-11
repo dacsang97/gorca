@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestRejectExplicitlyEmptyTerminalTextAndBrowserTabIndex(t *testing.T) {
+func TestRejectExplicitlyEmptyCLIInputs(t *testing.T) {
 	specs := getCommandSpecs()
 	for _, tc := range []struct {
 		command []string
@@ -20,12 +20,21 @@ func TestRejectExplicitlyEmptyTerminalTextAndBrowserTabIndex(t *testing.T) {
 	}{
 		{[]string{"terminal", "send", "--enter"}, "text", "echo hello", "terminal.send"},
 		{[]string{"browser", "tab", "close"}, "index", "1", "browser.tabClose"},
+		{[]string{"jira", "assignee", "clear", "ORCA-1"}, "site", "example.atlassian.net", "jira.assigneeClear"},
+		{[]string{"linear", "create"}, "workspace", "example", "linear.create"},
+		{[]string{"emulator", "kill"}, "device", "device-1", "emulator.kill"},
+		{[]string{"emulator", "kill"}, "emulator", "device-1", "emulator.kill"},
+		{[]string{"emulator", "kill"}, "worktree", "workspace-1", "emulator.kill"},
 	} {
-		for _, flags := range [][]string{nil, {"--" + tc.flag, tc.value}, {"--" + tc.flag, ""}, {"--" + tc.flag + "="}} {
+		flagSets := [][]string{nil, {"--" + tc.flag, tc.value}, {"--" + tc.flag, ""}, {"--" + tc.flag + "="}}
+		if tc.flag != "text" && tc.flag != "index" {
+			flagSets = append(flagSets, []string{"--" + tc.flag, " \t "})
+		}
+		for _, flags := range flagSets {
 			argv := append(append([]string(nil), tc.command...), flags...)
 			parsed := NormalizeCommandPositionals(specs, ParseArgs(argv, specs))
 			method, _, _, err := mapCLICommandToRPC(strings.Join(parsed.CommandPath, " "), parsed, ".", nil)
-			if len(flags) > 0 && (len(flags) == 1 || flags[1] == "") {
+			if len(flags) > 0 && (len(flags) == 1 || strings.TrimSpace(flags[1]) == "") {
 				if err == nil || !strings.Contains(err.Error(), "--"+tc.flag+" must not be empty") || method != "" {
 					t.Errorf("%q: got method %q, error %v; want empty flag error", argv, method, err)
 				}
