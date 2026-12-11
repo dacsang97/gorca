@@ -35,12 +35,18 @@ type remoteAccessOffer struct {
 }
 
 func parseRemoteAccessLink(input string) (remoteAccessOffer, []byte, error) {
-	invalid := errors.New("Invalid Orca runtime access link")
+	invalid := errors.New("Invalid or incompatible Orca runtime access link. Generate a new link on the other host.")
 	var offer remoteAccessOffer
 	if len(input) > 129*1024 {
 		return offer, nil, invalid
 	}
 	code := strings.TrimSpace(input)
+	if code == "" {
+		return offer, nil, errors.New("Enter an Orca access link or bare pairing code.")
+	}
+	if strings.Index(strings.ToLower(code), "orca://pair") > 0 || strings.Trim(code, "'\"`<>") != code {
+		return offer, nil, errors.New("Remove surrounding quotes or extra text and paste only the Orca access link.")
+	}
 	if strings.HasPrefix(strings.ToLower(code), "orca://") {
 		u, err := url.Parse(code)
 		if err != nil || !strings.EqualFold(u.Scheme, "orca") || !strings.EqualFold(u.Host, "pair") || u.User != nil || (u.Path != "" && u.Path != "/") {
@@ -51,8 +57,14 @@ func parseRemoteAccessLink(input string) (remoteAccessOffer, []byte, error) {
 			code = u.Fragment
 		}
 	}
-	if code == "" || len(code) > 128*1024 {
+	if len(code) > 128*1024 {
 		return offer, nil, invalid
+	}
+	if code == "" {
+		return offer, nil, errors.New("This Orca access link is missing its pairing code. Copy the full link and try again.")
+	}
+	if strings.ContainsAny(code, " \t\r\n") {
+		return offer, nil, errors.New("Copy the pairing code as a single unbroken line.")
 	}
 	var raw []byte
 	var err error
@@ -62,7 +74,16 @@ func parseRemoteAccessLink(input string) (remoteAccessOffer, []byte, error) {
 			break
 		}
 	}
-	if err != nil || json.Unmarshal(raw, &offer) != nil || offer.Version != 2 || offer.Endpoint == "" || len(offer.Endpoint) > 16*1024 || offer.DeviceToken == "" || len(offer.DeviceToken) > 64*1024 || offer.PublicKeyB64 == "" || len(offer.PublicKeyB64) > 4096 || len(offer.PairedDeviceID) > 128 || (offer.Scope != "" && offer.Scope != "runtime") || presentJSON(offer.Relay) {
+	if err != nil || json.Unmarshal(raw, &offer) != nil {
+		return remoteAccessOffer{}, nil, errors.New("This pairing code could not be read. Copy the full link and try again.")
+	}
+	if offer.Scope == "mobile" {
+		return remoteAccessOffer{}, nil, errors.New("This link grants mobile-only access. Generate a link for another Orca client.")
+	}
+	if offer.Version != 0 && offer.Version != 2 {
+		return remoteAccessOffer{}, nil, errors.New("This access link uses an unsupported version. Update both devices and generate a new link.")
+	}
+	if offer.Version != 2 || offer.Endpoint == "" || len(offer.Endpoint) > 16*1024 || offer.DeviceToken == "" || len(offer.DeviceToken) > 64*1024 || offer.PublicKeyB64 == "" || len(offer.PublicKeyB64) > 4096 || len(offer.PairedDeviceID) > 128 || (offer.Scope != "" && offer.Scope != "runtime") || presentJSON(offer.Relay) {
 		return remoteAccessOffer{}, nil, invalid
 	}
 	u, err := url.Parse(offer.Endpoint)
