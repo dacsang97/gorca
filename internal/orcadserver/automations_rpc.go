@@ -58,6 +58,9 @@ type AutomationService struct {
 	alertMu    sync.Mutex
 	sentAlerts map[string]bool
 
+	// Serializes interactive terminal takeover, scheduled reuse, and terminal retention.
+	terminalOwnershipMu sync.Mutex
+
 	// Lifecycle & scheduler fields (populated/managed by Phase 2-4; safe zero-values in Phase 1).
 	schedMu           sync.Mutex
 	schedCancel       context.CancelFunc

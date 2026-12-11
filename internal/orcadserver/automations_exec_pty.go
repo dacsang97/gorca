@@ -398,9 +398,13 @@ func (svc *AutomationService) executeDetachedPTYRun(
 
 	// Check authenticated `reuseSession` eligibility on `existing` workspaces first!
 	if auto.ReuseSession && auto.WorkspaceMode == "existing" && store != nil {
+		svc.terminalOwnershipMu.Lock()
 		if _, prevRuns, lErr := loadAutomationSnapshotFromStore(ctx, store); lErr == nil {
 			for _, prev := range prevRuns {
 				if prev.AutomationID == auto.ID && prev.ID != run.ID && prev.TerminalPtyID != nil && *prev.TerminalPtyID != "" {
+					if prev.TerminalResumed {
+						break // The user took over the last terminal; start a fresh automation terminal.
+					}
 					candHandle := *prev.TerminalPtyID
 					if sessions, sErr := t.listSessions(ctx); sErr == nil {
 						for _, sess := range sessions.Sessions {
@@ -419,6 +423,9 @@ func (svc *AutomationService) executeDetachedPTYRun(
 					break
 				}
 			}
+		}
+		if !reusedExisting {
+			svc.terminalOwnershipMu.Unlock()
 		}
 	}
 
@@ -472,7 +479,13 @@ func (svc *AutomationService) executeDetachedPTYRun(
 	run.DispatchedAt = &dispatchedAt
 	run.LaunchedAt = &dispatchedAt
 	if store != nil {
-		_ = svc.saveRunMutation(ctx, store, profileID, run)
+		saveErr := svc.saveRunMutation(ctx, store, profileID, run)
+		if reusedExisting {
+			svc.terminalOwnershipMu.Unlock()
+			if saveErr != nil {
+				return run, saveErr
+			}
+		}
 		sel := svc.projectItemSelector(ctx, auto)
 		svc.s.emitAutomationsChanged(toChangeSelector(sel), "run")
 	}
