@@ -63,6 +63,9 @@ func TestNativePTYBackendSpawnWriteResizeInspectExit(t *testing.T) {
 	}
 
 	if runtime.GOOS != "windows" {
+		if err := b.WriteFenced(1, int32(resp.PID)+1, []byte("stale reply\n")); err != nil {
+			t.Fatalf("Fenced write failed: %v", err)
+		}
 		if err := b.Write(1, []byte("hello\n")); err != nil {
 			t.Fatalf("Write failed: %v", err)
 		}
@@ -83,7 +86,78 @@ func TestNativePTYBackendSpawnWriteResizeInspectExit(t *testing.T) {
 	if !strings.Contains(got, "GORCA_NATIVE_PTY_OK") {
 		t.Fatalf("missing expected PTY output, got %q", got)
 	}
-	if runtime.GOOS != "windows" && !strings.Contains(got, "GOT:hello") {
+	if runtime.GOOS != "windows" && (!strings.Contains(got, "GOT:hello") || strings.Contains(got, "stale reply")) {
 		t.Fatalf("missing stdin echo response, got %q", got)
+	}
+}
+
+func TestPTYWorkerAnswersCursorQueriesBeforeViewerFanout(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a Unix shell and stty")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	sess := &workerSession{ptyID: 1, sessionID: "term-cursor-report", vt: newVTState(80, 24, ""), alive: true}
+	viewA := &streamSubscriber{ch: make(chan []byte, 32), framing: binaryFraming}
+	viewB := &streamSubscriber{ch: make(chan []byte, 32), framing: binaryFramingV2}
+	w := &daemonWorker{
+		sessionsByPtyID:  map[uint32]*workerSession{sess.ptyID: sess},
+		sessionsByHandle: map[string]*workerSession{sess.sessionID: sess},
+		streams:          map[*streamSubscriber]struct{}{viewA: {}, viewB: {}},
+	}
+	w.bridge = NewNativePTYBackend(w.onPtyData, w.onPtyEvent)
+	defer w.bridge.Shutdown(context.Background())
+	const script = `
+saved=$(stty -g) || exit 1
+stty -echo -icanon min 1 time 0 || exit 2
+printf 'PROBE_START\033[2;4H\033[6'
+[ "$(dd bs=1 count=1 2>/dev/null)" = g ] || exit 3
+stty min 0 time 2
+printf 'n\033[3;5H\033[6n'
+got=$(dd bs=1 count=12 2>/dev/null)
+stty "$saved"
+[ "$got" = "$(printf '\033[2;4R\033[3;5R')" ] || { printf '\nCPR_MISSING\n'; exit 4; }
+printf '\nSHELL_READY\n'
+IFS= read -r next
+[ "$next" = 'next command' ] || exit 5
+printf '\nSHELL_INPUT_OK\n'
+`
+	if _, err := w.bridge.Spawn(ctx, BridgeSpawnRequest{PtyID: sess.ptyID, File: "/bin/sh", Args: []string{"-c", script}, Cols: 80, Rows: 24}); err != nil {
+		t.Fatal(err)
+	}
+	var live bytes.Buffer
+	readUntil := func(sub *streamSubscriber, out *bytes.Buffer, marker string) {
+		t.Helper()
+		for !strings.Contains(out.String(), marker) {
+			select {
+			case raw := <-sub.ch:
+				frame, err := readBinaryFrame(bytes.NewReader(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if frame.Event.Event == "exit" {
+					t.Fatalf("PTY exited before %q: %q", marker, out.String())
+				}
+				out.Write(frame.Data)
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for %q: %q", marker, out.String())
+			}
+		}
+	}
+	readUntil(viewA, &live, "PROBE_START")
+	if err := w.bridge.Write(sess.ptyID, []byte("g")); err != nil {
+		t.Fatal(err)
+	}
+	readUntil(viewA, &live, "SHELL_READY")
+	if err := w.bridge.Write(sess.ptyID, []byte("next command\n")); err != nil {
+		t.Fatal(err)
+	}
+	readUntil(viewA, &live, "SHELL_INPUT_OK")
+	var other bytes.Buffer
+	readUntil(viewB, &other, "SHELL_INPUT_OK")
+	for _, output := range []string{live.String(), other.String(), sess.vt.snapshot(10, true).ScrollbackANSI} {
+		if strings.Contains(output, "\x1b[6n") || strings.Contains(output, "^[[2;4R") || strings.Contains(output, "^[[3;5R") {
+			t.Fatalf("query or echoed reply escaped into viewer output: %q", output)
+		}
 	}
 }

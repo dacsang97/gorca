@@ -392,6 +392,10 @@ func (b *NativePTYBackend) Write(ptyID uint32, data []byte) error {
 	return nil
 }
 
+func (b *NativePTYBackend) WriteFenced(ptyID uint32, _ int32, data []byte) error {
+	return b.Write(ptyID, data) // ConPTY does not report Unix process groups.
+}
+
 func (b *NativePTYBackend) Resize(_ context.Context, ptyID uint32, cols, rows uint16) error {
 	b.mu.Lock()
 	sess := b.sessions[ptyID]

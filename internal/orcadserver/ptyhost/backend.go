@@ -11,6 +11,8 @@ type PTYBackend interface {
 	Done() <-chan struct{}
 	Spawn(ctx context.Context, req BridgeSpawnRequest) (BridgeSpawnResponse, error)
 	Write(ptyID uint32, data []byte) error
+	// WriteFenced drops a reply when the sampled foreground process group no longer owns the PTY.
+	WriteFenced(ptyID uint32, expectedFgPgid int32, data []byte) error
 	Resize(ctx context.Context, ptyID uint32, cols, rows uint16) error
 	Clear(ctx context.Context, ptyID uint32) error
 	Inspect(ctx context.Context, ptyID uint32) (BridgeInspectResponse, error)
