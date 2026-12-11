@@ -766,33 +766,23 @@ func (v *vtState) feedWithMeta(chunk []byte) (seq uint64, titleChanged bool, sta
 // feedWithResume consumes live OSC 7577 in addition to ordinary VT metadata.
 // The report callback is synchronous under v.mu and must not reenter the VT.
 func (v *vtState) feedWithResume(chunk []byte, report func(string)) (seq uint64, titleChanged bool, statusChanged bool, title string, agentStatus string, statusQuery bool) {
-	seq, titleChanged, statusChanged, title, agentStatus, statusQuery, _ = v.feedWithResumeOutput(chunk, report)
+	seq, titleChanged, statusChanged, title, agentStatus, statusQuery, _, _ = v.feedWithResumeOutput(chunk, report)
 	return
 }
 
-// feedWithResumeOutput also returns the public output, with OSC 7577 removed
-// before it reaches a viewer or recording.
-func (v *vtState) feedWithResumeOutput(chunk []byte, report func(string)) (seq uint64, titleChanged bool, statusChanged bool, title string, agentStatus string, statusQuery bool, output []byte) {
+// feedWithResumeOutput removes private OSC 7577 and answers live cursor probes
+// at the position they were issued, before any renderer can see or reply to them.
+func (v *vtState) feedWithResumeOutput(chunk []byte, report func(string)) (seq uint64, titleChanged bool, statusChanged bool, title string, agentStatus string, statusQuery bool, output, cursorReplies []byte) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if len(chunk) == 0 {
-		return v.seq, false, false, v.lastTitle, v.lastAgentStatus, false, nil
+		return v.seq, false, false, v.lastTitle, v.lastAgentStatus, false, nil, nil
 	}
 	v.statusQuery = false
 	prevTitle := v.lastTitle
 	prevStatus := v.lastAgentStatus
 	v.seq++
 	output = v.resumeOSC.filter(chunk, report)
-
-	if !v.rawReplayLost {
-		// Fall back to the VT grid for long-running sessions rather than replaying old frames.
-		sanitized := stripTerminalQueries(output)
-		if len(sanitized) > fastRawReplayCap-len(v.rawPrimary) {
-			v.invalidateRawReplay()
-		} else {
-			v.rawPrimary = append(v.rawPrimary, sanitized...)
-		}
-	}
 
 	data := output
 	if len(data) > 0 && len(v.utf8Carry) > 0 {
@@ -807,6 +797,16 @@ func (v *vtState) feedWithResumeOutput(chunk []byte, report func(string)) (seq u
 		if v.escMode != 0 {
 			b := data[0]
 			data = data[1:]
+			if b == 'n' && v.escMode == 2 && len(v.escBuf) == 3 && v.escBuf[2] == '6' {
+				g := v.activeGrid()
+				if cursorReplies == nil {
+					output = bytes.Clone(output)
+				}
+				cursorReplies = fmt.Appendf(cursorReplies, "\x1b[%d;%dR", g.curRow+1, g.curCol+1)
+				// Cancel the CSI in viewer output, even if its prefix was
+				// already sent in an earlier chunk. Keep all other bytes.
+				output[len(output)-len(data)-1] = 0x18
+			}
 			v.feedEscapeByte(b)
 			continue
 		}
@@ -836,7 +836,16 @@ func (v *vtState) feedWithResumeOutput(chunk []byte, report func(string)) (seq u
 		data = data[width:]
 		v.feedRune(r)
 	}
-	return v.seq, v.lastTitle != prevTitle, v.lastAgentStatus != prevStatus, v.lastTitle, v.lastAgentStatus, v.statusQuery, output
+	if !v.rawReplayLost {
+		// Fall back to the VT grid for long-running sessions rather than replaying old frames.
+		sanitized := stripTerminalQueries(output)
+		if len(sanitized) > fastRawReplayCap-len(v.rawPrimary) {
+			v.invalidateRawReplay()
+		} else {
+			v.rawPrimary = append(v.rawPrimary, sanitized...)
+		}
+	}
+	return v.seq, v.lastTitle != prevTitle, v.lastAgentStatus != prevStatus, v.lastTitle, v.lastAgentStatus, v.statusQuery, output, cursorReplies
 }
 
 // saveCursor is DECSC: the cursor's place and its pen.
@@ -1908,7 +1917,7 @@ func stripTerminalQueries(chunk []byte) []byte {
 		switch next {
 		case '[': // CSI
 			j := i + 2
-			for j < len(chunk) && (chunk[j] < 0x40 || chunk[j] > 0x7e) {
+			for j < len(chunk) && !csiFinishedOrCancelled(chunk[j]) {
 				j++
 			}
 			if j < len(chunk) {
@@ -1985,9 +1994,13 @@ func stripTerminalQueries(chunk []byte) []byte {
 	return out
 }
 
-// answerUnattachedQueries generates standard non-graphics responses for terminal queries
-// arriving when no viewer is attached, preventing shells/TUI tools from hanging on DA1/DSR/CPR/OSC color probes.
-func answerUnattachedQueries(chunk []byte, curRow, curCol int) [][]byte {
+func csiFinishedOrCancelled(b byte) bool {
+	return b >= 0x40 && b <= 0x7e || b == 0x18 || b == 0x1a || b == 0x1b
+}
+
+// answerUnattachedQueries keeps DA1, status and color probes working without a
+// viewer. Cursor probes are already answered by the live VT parser.
+func answerUnattachedQueries(chunk []byte) [][]byte {
 	if bytes.IndexByte(chunk, 0x1b) < 0 {
 		return nil
 	}
@@ -1999,7 +2012,7 @@ func answerUnattachedQueries(chunk []byte, curRow, curCol int) [][]byte {
 		switch chunk[i+1] {
 		case '[':
 			j := i + 2
-			for j < len(chunk) && (chunk[j] < 0x40 || chunk[j] > 0x7e) {
+			for j < len(chunk) && !csiFinishedOrCancelled(chunk[j]) {
 				j++
 			}
 			if j >= len(chunk) {
@@ -2014,11 +2027,13 @@ func answerUnattachedQueries(chunk []byte, curRow, curCol int) [][]byte {
 			case 'n':
 				if bytes.Equal(params, []byte("5")) {
 					replies = append(replies, []byte("\x1b[0n"))
-				} else if bytes.Equal(params, []byte("6")) {
-					replies = append(replies, []byte(fmt.Sprintf("\x1b[%d;%dR", curRow+1, curCol+1)))
 				}
 			}
-			i = j
+			if chunk[j] == 0x1b {
+				i = j - 1 // This ESC starts a new sequence.
+			} else {
+				i = j
+			}
 		case ']':
 			j := i + 2
 			end := -1

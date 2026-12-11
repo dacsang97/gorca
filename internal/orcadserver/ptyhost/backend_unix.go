@@ -193,6 +193,10 @@ func (b *NativePTYBackend) pumpSession(sess *unixPTYSession) {
 }
 
 func (b *NativePTYBackend) Write(ptyID uint32, data []byte) error {
+	return b.WriteFenced(ptyID, 0, data)
+}
+
+func (b *NativePTYBackend) WriteFenced(ptyID uint32, expectedFgPgid int32, data []byte) error {
 	if len(data) == 0 {
 		return nil
 	}
@@ -201,6 +205,12 @@ func (b *NativePTYBackend) Write(ptyID uint32, data []byte) error {
 	b.mu.Unlock()
 	if sess == nil {
 		return fmt.Errorf("pty: session %d not found", ptyID)
+	}
+	if expectedFgPgid > 0 {
+		actual, err := unix.IoctlGetInt(int(sess.ptmx.Fd()), unix.TIOCGPGRP)
+		if err != nil || int32(actual) != expectedFgPgid {
+			return nil
+		}
 	}
 	for len(data) > 0 {
 		n, err := sess.ptmx.Write(data)

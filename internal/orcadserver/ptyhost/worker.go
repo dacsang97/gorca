@@ -482,13 +482,21 @@ func (w *daemonWorker) onPtyData(ptyID uint32, fgPgid int32, data []byte) {
 	if sess.resume != nil {
 		report = func(body string) { w.resume.capture(sess.resume, body, time.Now().Unix()) }
 	}
-	seq, titleChanged, statusChanged, title, agentStatus, statusQuery, output := sess.vt.feedWithResumeOutput(data, report)
+	seq, titleChanged, statusChanged, title, agentStatus, statusQuery, output, cursorReplies := sess.vt.feedWithResumeOutput(data, report)
+	if len(cursorReplies) != 0 && w.bridge != nil {
+		// Reply before publishing output. A slow or second viewer must
+		// never send a cursor report into the shell that takes over later.
+		if fgPgid > 0 {
+			_ = w.bridge.WriteFenced(ptyID, fgPgid, cursorReplies)
+		} else {
+			_ = w.bridge.Write(ptyID, cursorReplies)
+		}
+	}
 	if statusQuery && w.bridge != nil {
 		_ = w.bridge.Write(ptyID, []byte(programStatusQueryReply))
 	}
 	if !hasStreams && w.bridge != nil {
-		m := sess.vt.meta()
-		for _, reply := range answerUnattachedQueries(output, m.CurRow, m.CurCol) {
+		for _, reply := range answerUnattachedQueries(output) {
 			_ = w.bridge.Write(ptyID, reply)
 		}
 	}

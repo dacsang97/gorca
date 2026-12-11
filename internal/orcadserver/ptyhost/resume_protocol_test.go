@@ -111,7 +111,7 @@ func TestResumeOSCFramesAtEverySplit(t *testing.T) {
 			var got []string
 			var public []byte
 			for _, chunk := range []string{frame[:i], frame[i:]} {
-				_, _, _, _, _, _, output := v.feedWithResumeOutput([]byte(chunk), func(body string) { got = append(got, body) })
+				_, _, _, _, _, _, output, _ := v.feedWithResumeOutput([]byte(chunk), func(body string) { got = append(got, body) })
 				public = append(public, output...)
 			}
 			if !slices.Equal(got, []string{resumeVectorSet}) || string(public) != "beforeafter" {
@@ -145,7 +145,7 @@ func TestResumeOSCRejectsEmbeddedCancelledAndOverlongFrames(t *testing.T) {
 			var got []string
 			report := func(body string) { got = append(got, body) }
 			for _, chunk := range []string{tc.before, frame[:5], frame[5:], tc.after} {
-				_, _, _, _, _, _, public := v.feedWithResumeOutput([]byte(chunk), report)
+				_, _, _, _, _, _, public, _ := v.feedWithResumeOutput([]byte(chunk), report)
 				if bytes.Contains(public, []byte("pid=74877")) {
 					t.Fatal("embedded report leaked into public output")
 				}
@@ -161,7 +161,7 @@ func TestResumeOSCRejectsEmbeddedCancelledAndOverlongFrames(t *testing.T) {
 	}
 	for _, term := range []string{"\x18", "\x1a", "\x1b\a", "\x1b\x1b\\\a", "\x9c"} {
 		v := newVTState(80, 24, "")
-		_, _, _, _, _, _, out := v.feedWithResumeOutput([]byte(resumeOSCOpen+resumeVectorSet+term), func(string) {
+		_, _, _, _, _, _, out, _ := v.feedWithResumeOutput([]byte(resumeOSCOpen+resumeVectorSet+term), func(string) {
 			t.Fatalf("malformed terminator %q reached authenticator", term)
 		})
 		if len(out) != 0 {
@@ -174,7 +174,7 @@ func TestResumeOSCStripsPrivateFramesBetweenPublicSegments(t *testing.T) {
 	v := newVTState(80, 24, "")
 	input := "a\x9d7577;" + resumeVectorSet + "\x9cb" + resumeOSCOpen + "incomplete\x18c" + resumeOSCOpen + resumeVectorClear + "\ad"
 	var got []string
-	_, _, _, _, _, _, out := v.feedWithResumeOutput([]byte(input), func(body string) { got = append(got, body) })
+	_, _, _, _, _, _, out, _ := v.feedWithResumeOutput([]byte(input), func(body string) { got = append(got, body) })
 	if !slices.Equal(got, []string{resumeVectorClear}) || string(out) != "abcd" {
 		t.Fatalf("reports=%d, public=%q, want one live report and abcd", len(got), out)
 	}
@@ -240,7 +240,7 @@ func TestResumePreservesMetadataAndPublicOutput(t *testing.T) {
 	}
 	var output []byte
 	for i, chunk := range chunks {
-		seq, titleChanged, statusChanged, title, status, query, data := v.feedWithResumeOutput([]byte(chunk), func(string) {
+		seq, titleChanged, statusChanged, title, status, query, data, _ := v.feedWithResumeOutput([]byte(chunk), func(string) {
 			t.Fatal("unrelated escape reached resume parser")
 		})
 		if got := (meta{seq, titleChanged, statusChanged, title, status, query}); got != want[i] {

@@ -182,11 +182,29 @@ func TestVTStateQueryStripWideWidthAndMeta(t *testing.T) {
 		t.Fatalf("SnapshotANSI missing resync hygiene prefix: %q", snap2.SnapshotANSI[:min(24, len(snap2.SnapshotANSI))])
 	}
 
-	replies := answerUnattachedQueries([]byte("\x1b[c\x1b[5n\x1b[6n\x1b]10;?\x07"), 2, 4)
-	if len(replies) != 4 {
-		t.Fatalf("expected 4 query replies, got %d", len(replies))
+	replies := answerUnattachedQueries([]byte("\x1b[c\x1b[6\x18\x1b[5n\x1b]10;?\x07"))
+	if len(replies) != 3 || string(replies[1]) != "\x1b[0n" {
+		t.Fatalf("unexpected detached replies after cancelled cursor probe: %q", replies)
 	}
-	if string(replies[2]) != "\x1b[3;5R" {
-		t.Fatalf("unexpected CPR reply: %q", string(replies[2]))
+}
+
+func TestVTCursorReportPreservesOutputAcrossSplits(t *testing.T) {
+	const input = "界\x1b[6nnext\x1b[6nend"
+	for split := 0; split <= len(input); split++ {
+		v := newVTState(80, 24, "")
+		var forwarded, replies []byte
+		for _, chunk := range []string{input[:split], input[split:]} {
+			_, _, _, _, _, _, out, cpr := v.feedWithResumeOutput([]byte(chunk), nil)
+			forwarded = append(forwarded, out...)
+			replies = append(replies, cpr...)
+		}
+		if string(replies) != "\x1b[1;3R\x1b[1;7R" {
+			t.Fatalf("split %d: incorrect cursor reports: %q", split, replies)
+		}
+		for _, output := range []string{string(forwarded), v.snapshot(0, true).ScrollbackANSI} {
+			if strings.Contains(output, "\x1b[6n") || !strings.Contains(output, "next") || !strings.Contains(output, "end") {
+				t.Fatalf("split %d: unexpected live or replay output: %q", split, output)
+			}
+		}
 	}
 }
