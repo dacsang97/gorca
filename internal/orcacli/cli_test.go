@@ -18,6 +18,11 @@ func TestRejectExplicitlyEmptyCLIInputs(t *testing.T) {
 		value   string
 		method  string
 	}{
+		{[]string{"terminal", "create"}, "command", "echo hello", "terminal.create"},
+		{[]string{"terminal", "create"}, "shell", "powershell", "terminal.create"},
+		{[]string{"terminal", "create"}, "worktree", "workspace-1", "terminal.create"},
+		{[]string{"terminal", "split"}, "command", "echo hello", "terminal.split"},
+		{[]string{"open-url", "--url", "https://example.com"}, "worktree", "workspace-1", "browser.openUrl"},
 		{[]string{"terminal", "send", "--enter"}, "text", "echo hello", "terminal.send"},
 		{[]string{"browser", "tab", "close"}, "index", "1", "browser.tabClose"},
 		{[]string{"jira", "assignee", "clear", "ORCA-1"}, "site", "example.atlassian.net", "jira.assigneeClear"},

@@ -800,6 +800,25 @@ func firstNonEmptyStr(vals ...string) string {
 
 // mapCLICommandToRPC maps every normalized CLI command path in `CommandSpecs` to its exact RPC method and payload.
 func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Reader) (string, any, any, *CLIError) {
+	parts := parsed.CommandPath
+	var selectors []string
+	switch key {
+	case "terminal create":
+		selectors = []string{"command", "shell", "worktree"}
+	case "terminal split":
+		selectors = []string{"command"}
+	case "open-url", "terminal list", "terminal stop":
+		selectors = []string{"worktree"}
+	default:
+		if len(parts) > 0 && (parts[0] == "browser" || isTopLevelBrowserVerb(parts[0])) {
+			selectors = []string{"worktree", "page"}
+		}
+	}
+	for _, flag := range selectors {
+		if value, ok := parsed.StringFlag(flag); ok && strings.TrimSpace(value) == "" {
+			return "", nil, nil, newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
+		}
+	}
 	p := flagsToCamelParams(parsed, cwd, stdin)
 
 	// Explicit high-traffic domain mappings
@@ -1112,7 +1131,6 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	}
 
 	// Structured prefix families (`orchestration`, `browser`, `bot`, `webhooks`, `artifacts`, `account`, `auth`, `speech`, `linear`, `jira`, `github`, `gitlab`, `serve`, `vm`)
-	parts := parsed.CommandPath
 	if len(parts) >= 2 {
 		var selectors []string
 		switch parts[0] {
