@@ -22,6 +22,24 @@ func TestAutomationsCreateRejectsEmptyTargets(t *testing.T) {
 	}
 }
 
+func TestAutomationsRejectBlankWorkspaceAndRepo(t *testing.T) {
+	specs := effectiveCommandSpecs()
+	for _, command := range []string{"create", "edit", "update"} {
+		for _, flag := range []string{"workspace", "repo"} {
+			for _, value := range []string{"", " \t"} {
+				t.Run(command+"/"+flag+"/"+value, func(t *testing.T) {
+					argv := []string{"automations", command, "--" + flag + "=" + value}
+					parsed := ParseArgs(argv, specs)
+					method, _, _, err := mapCLICommandToRPC("automations "+command, parsed, ".", strings.NewReader(""))
+					if method != "" || err == nil || !strings.Contains(err.Error(), "--"+flag) {
+						t.Fatalf("method = %q, error = %v; want rejection of --%s", method, err, flag)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestAutomationsCLIOverlayAndFlagTranslation(t *testing.T) {
 	specs := effectiveCommandSpecs()
 	if len(specs) != len(getCommandSpecs()) {

@@ -1085,14 +1085,19 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "automation.list", p, nil, nil
 	case "automations show":
 		return "automation.show", p, nil, nil
-	case "automations create":
-		for _, flag := range []string{"runs-in", "results-to"} {
-			if value, present := p[kebabToCamel(flag)]; present && value == "" {
+	case "automations create", "automations edit", "automations update":
+		flags := []string{"workspace", "repo"}
+		if key == "automations create" {
+			flags = append(flags, "runs-in", "results-to")
+		}
+		for _, flag := range flags {
+			if value, present := p[kebabToCamel(flag)].(string); present && strings.TrimSpace(value) == "" {
 				return "", nil, nil, newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
 			}
 		}
-		return "automation.create", p, nil, nil
-	case "automations edit", "automations update":
+		if key == "automations create" {
+			return "automation.create", p, nil, nil
+		}
 		return "automation.update", p, nil, nil
 	case "automations remove", "automations delete", "automations rm":
 		return "automation.delete", p, nil, nil
