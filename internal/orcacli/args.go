@@ -497,6 +497,18 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		return newCLIError("invalid_argument", fmt.Sprintf("Pass %s either positionally or as a flag, not both.", strings.Join(prefixed, ", ")), nil)
 	}
 
+	var nonblankFlags []string
+	if spec.BrowserPageTarget && len(spec.Path) == 1 {
+		switch spec.Path[0] {
+		case "get":
+			nonblankFlags = []string{"element", "selector"}
+		case "snapshot":
+			nonblankFlags = []string{"selector"}
+		case "wait":
+			nonblankFlags = []string{"selector", "text", "url", "load", "fn", "state"}
+		}
+	}
+
 	repeatable := make(map[string]bool, len(cliRepeatableStringFlags)+len(spec.RepeatableFlags))
 	for k := range cliRepeatableStringFlags {
 		repeatable[k] = true
@@ -524,6 +536,9 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		isSpecBool := slices.Contains(spec.BooleanFlags, flag) || (cliBooleanFlags[flag] && !slices.Contains(spec.ValueFlags, flag) && !cliGlobalValueFlags[flag])
 		if !isGlobal && isSpecBool && parsed.AssignedFlags[flag] {
 			return newCLIError("invalid_argument", fmt.Sprintf("--%s does not take a value.", flag), nil)
+		}
+		if slices.Contains(nonblankFlags, flag) && (val.IsBool || strings.TrimSpace(val.Str) == "") {
+			return newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
 		}
 		if cliNumericFlags[flag] && !val.IsBool && strings.TrimSpace(val.Str) == "" {
 			return newCLIError("invalid_argument", fmt.Sprintf("Flag --%s requires a numeric value.", flag), nil)

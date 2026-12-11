@@ -214,6 +214,36 @@ func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 	}
 }
 
+func TestBrowserRejectsBlankSelectorsAndConditions(t *testing.T) {
+	specs := getCommandSpecs()
+	for _, tc := range []struct {
+		command string
+		flags   []string
+	}{
+		{"get", []string{"element", "selector"}},
+		{"snapshot", []string{"selector"}},
+		{"wait", []string{"selector", "text", "url", "load", "fn", "state"}},
+	} {
+		if err := ValidateCommandAndFlags(specs, ParseArgs([]string{tc.command}, specs)); err != nil {
+			t.Errorf("%s without flags: %v", tc.command, err)
+		}
+		for _, flag := range tc.flags {
+			arg := "--" + flag
+			for _, args := range [][]string{{arg}, {arg, ""}, {arg + "="}, {arg, " \t "}} {
+				argv := append([]string{tc.command}, args...)
+				err := ValidateCommandAndFlags(specs, ParseArgs(argv, specs))
+				if err == nil || err.Code != "invalid_argument" || !strings.Contains(err.Message, arg) {
+					t.Errorf("%q: expected an error naming %s, got %v", argv, arg, err)
+				}
+			}
+			argv := []string{tc.command, arg, "value"}
+			if err := ValidateCommandAndFlags(specs, ParseArgs(argv, specs)); err != nil {
+				t.Errorf("%q: %v", argv, err)
+			}
+		}
+	}
+}
+
 func TestBrowserMouseButtonValidation(t *testing.T) {
 	specs := getCommandSpecs()
 	for _, action := range []string{"click", "down", "up"} {
