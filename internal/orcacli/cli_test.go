@@ -214,7 +214,7 @@ func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 	}
 }
 
-func TestBrowserRejectsBlankSelectorsAndConditions(t *testing.T) {
+func TestCLIRejectsBlankSelectorsAndConditions(t *testing.T) {
 	specs := getCommandSpecs()
 	for _, tc := range []struct {
 		command string
@@ -223,20 +223,31 @@ func TestBrowserRejectsBlankSelectorsAndConditions(t *testing.T) {
 		{"get", []string{"element", "selector"}},
 		{"snapshot", []string{"selector"}},
 		{"wait", []string{"selector", "text", "url", "load", "fn", "state"}},
+		{"computer click", []string{"window-id", "window-index"}},
+		{"computer wait", []string{"window-id", "window-index"}},
+		{"agent launch", []string{"prompt"}},
+		{"orchestration worker-start", []string{"repo"}},
+		{"orchestration send", []string{"item", "run", "thread-id"}},
+		{"orchestration task-create", []string{"deps", "parent", "run"}},
+		{"orchestration task-list", []string{"run", "status"}},
+		{"orchestration task-update", []string{"id", "run"}},
+		{"calendar create", []string{"title", "start", "end", "duration", "tz"}},
+		{"calendar update", []string{"title", "start", "end", "duration", "tz"}},
 	} {
-		if err := ValidateCommandAndFlags(specs, ParseArgs([]string{tc.command}, specs)); err != nil {
+		command := strings.Fields(tc.command)
+		if err := ValidateCommandAndFlags(specs, ParseArgs(command, specs)); err != nil {
 			t.Errorf("%s without flags: %v", tc.command, err)
 		}
 		for _, flag := range tc.flags {
 			arg := "--" + flag
 			for _, args := range [][]string{{arg}, {arg, ""}, {arg + "="}, {arg, " \t "}} {
-				argv := append([]string{tc.command}, args...)
+				argv := append(append([]string(nil), command...), args...)
 				err := ValidateCommandAndFlags(specs, ParseArgs(argv, specs))
 				if err == nil || err.Code != "invalid_argument" || !strings.Contains(err.Message, arg) {
 					t.Errorf("%q: expected an error naming %s, got %v", argv, arg, err)
 				}
 			}
-			argv := []string{tc.command, arg, "value"}
+			argv := append(append([]string(nil), command...), arg, "value")
 			if err := ValidateCommandAndFlags(specs, ParseArgs(argv, specs)); err != nil {
 				t.Errorf("%q: %v", argv, err)
 			}

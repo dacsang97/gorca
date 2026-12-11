@@ -508,6 +508,25 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 			nonblankFlags = []string{"selector", "text", "url", "load", "fn", "state"}
 		}
 	}
+	if len(spec.Path) >= 2 && spec.Path[0] == "computer" {
+		nonblankFlags = []string{"window-id", "window-index"}
+	}
+	switch strings.Join(spec.Path, " ") {
+	case "agent launch":
+		nonblankFlags = []string{"prompt"}
+	case "orchestration worker-start":
+		nonblankFlags = []string{"repo"}
+	case "orchestration send":
+		nonblankFlags = []string{"item", "run", "thread-id"}
+	case "orchestration task-create":
+		nonblankFlags = []string{"deps", "parent", "run"}
+	case "orchestration task-list":
+		nonblankFlags = []string{"run", "status"}
+	case "orchestration task-update":
+		nonblankFlags = []string{"id", "run"}
+	case "calendar create", "calendar update":
+		nonblankFlags = []string{"title", "start", "end", "duration", "tz"}
+	}
 
 	repeatable := make(map[string]bool, len(cliRepeatableStringFlags)+len(spec.RepeatableFlags))
 	for k := range cliRepeatableStringFlags {
