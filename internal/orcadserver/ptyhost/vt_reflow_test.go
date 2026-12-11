@@ -147,3 +147,39 @@ func nonEmptyGridLines(g *vtGrid) []string {
 	}
 	return out
 }
+
+func TestVTResizeReflowPreservesContentBelowCursorOnShrink(t *testing.T) {
+	v := newVTState(80, 30, "")
+	var sb strings.Builder
+	for i := 0; i < 25; i++ {
+		sb.WriteString("CONTENT-LINE-" + strings.Repeat(string(rune('a'+i)), 10) + "\r\n")
+	}
+	v.Feed([]byte(sb.String()))
+	// TUI-style absolute cursor positioning leaves the cursor above trailing content.
+	v.Feed([]byte("\x1b[3;1H"))
+
+	check := func(stage string) {
+		t.Helper()
+		after := renderAllPlain(replayVTSnapshot(v.snapshot(500, true)))
+		for i := 0; i < 25; i++ {
+			want := "CONTENT-LINE-" + strings.Repeat(string(rune('a'+i)), 10)
+			if !strings.Contains(after, want) {
+				t.Fatalf("%s: lost %q", stage, want)
+			}
+		}
+		if v.primary.curRow < 0 || v.primary.curRow >= v.primary.rows {
+			t.Fatalf("%s: cursor row %d outside %d rows", stage, v.primary.curRow, v.primary.rows)
+		}
+	}
+
+	// Rows pushed past the bottom edge must move through the grid/scrollback rather
+	// than vanish, even though the cursor cannot remain visible at the new height.
+	v.Resize(80, 10)
+	check("shrink rows")
+	v.Resize(80, 30)
+	check("restore rows")
+	v.Resize(40, 8)
+	check("shrink cols+rows")
+	v.Resize(80, 30)
+	check("restore cols+rows")
+}

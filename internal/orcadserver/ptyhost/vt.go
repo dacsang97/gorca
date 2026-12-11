@@ -702,10 +702,12 @@ func (v *vtState) reflowPrimary(cols, rows int) {
 
 	split := 0
 	if len(outCells) > rows {
+		// Never shrink the split to keep the cursor visible: rows pushed past the
+		// bottom edge would be dropped from both the grid and the scrollback,
+		// permanently losing text. Keeping every content row means the cursor may
+		// clamp to the screen edge until the application repaints after SIGWINCH,
+		// which is transient; lost text is not.
 		split = len(outCells) - rows
-		if split > newCurRow {
-			split = newCurRow
-		}
 	}
 
 	if split > 0 {
