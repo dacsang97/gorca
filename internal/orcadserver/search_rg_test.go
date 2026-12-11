@@ -12,16 +12,27 @@ import (
 )
 
 func TestFuzzyScorePathRanking(t *testing.T) {
-	sc1, ok1 := fuzzyScorePath("internal/ui/shell/app_view.go", "avgo")
-	sc2, ok2 := fuzzyScorePath("internal/available_go_helper_long_name.txt", "avgo")
+	query := fuzzyPathQuery("avgo")
+	sc1, ok1 := fuzzyScorePath("internal/ui/shell/app_view.go", query)
+	sc2, ok2 := fuzzyScorePath("internal/available_go_helper_long_name.txt", query)
 	if !ok1 || !ok2 {
 		t.Fatalf("expected both paths to match, got ok1=%v ok2=%v", ok1, ok2)
 	}
 	if sc1 <= sc2 {
 		t.Fatalf("expected boundary match app_view.go (%f) to outrank %f", sc1, sc2)
 	}
-	if _, ok := fuzzyScorePath("foo/bar.go", "zzz"); ok {
+	if _, ok := fuzzyScorePath("foo/bar.go", fuzzyPathQuery("zzz")); ok {
 		t.Fatal("expected non-subsequence to return false")
+	}
+}
+
+func TestFuzzyScorePathCanonicalUnicode(t *testing.T) {
+	for _, path := range []string{"docs/Café.md", "docs/Cafe\u0301.md"} {
+		for _, query := range []string{"CAFÉ", "CAFE\u0301"} {
+			if _, ok := fuzzyScorePath(path, fuzzyPathQuery(query)); !ok {
+				t.Errorf("%q did not match %q", query, path)
+			}
+		}
 	}
 }
 

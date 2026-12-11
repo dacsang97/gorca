@@ -275,7 +275,7 @@ func (c catalog) dispatchFileSearchPaths(ctx context.Context, req localrpc.Reque
 	}
 	defer root.Close()
 
-	needle := strings.TrimSpace(p.Query)
+	needle := fuzzyPathQuery(p.Query)
 	type matchRow struct {
 		RelativePath string `json:"relativePath"`
 	}
@@ -307,7 +307,7 @@ func (c catalog) dispatchFileSearchPaths(ctx context.Context, req localrpc.Reque
 
 	var scored []scoredMatch
 	for _, relPath := range candidates {
-		if needle == "" {
+		if len(needle) == 0 {
 			scored = append(scored, scoredMatch{rel: relPath})
 			if len(scored) >= p.Limit {
 				break
@@ -318,7 +318,7 @@ func (c catalog) dispatchFileSearchPaths(ctx context.Context, req localrpc.Reque
 			scored = append(scored, scoredMatch{rel: relPath, score: sc})
 		}
 	}
-	if needle != "" && len(scored) > 1 {
+	if len(needle) != 0 && len(scored) > 1 {
 		sort.Slice(scored, func(i, j int) bool {
 			if scored[i].score != scored[j].score {
 				return scored[i].score > scored[j].score

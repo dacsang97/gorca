@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"golang.org/x/text/unicode/norm"
 )
 
 // scrubbedRGEnv returns os.Environ() with RIPGREP_CONFIG_PATH removed so host ~/.ripgreprc
@@ -117,23 +118,24 @@ func listWorkspacePathsRG(ctx context.Context, treePath string, root *os.Root, i
 	return paths, true
 }
 
-// fuzzyScorePath computes a single-pass boundary/streak subsequence fuzzy score for query against path.
-// Returns (score, true) when query is a case-insensitive subsequence of path, or (0, false) otherwise.
-func fuzzyScorePath(path, query string) (float64, bool) {
-	q := []rune(strings.ToLower(strings.TrimSpace(query)))
+func fuzzyPathQuery(query string) []rune {
+	return []rune(strings.ToLower(norm.NFC.String(strings.TrimSpace(query))))
+}
+
+// fuzzyScorePath scores a normalized query against a path using subsequence and boundary matches.
+func fuzzyScorePath(path string, q []rune) (float64, bool) {
 	if len(q) == 0 {
 		return 0, true
 	}
-	p := []rune(path)
-	pLow := []rune(strings.ToLower(path))
+	p := []rune(norm.NFC.String(path))
 
 	qi := 0
 	lastMatch := -1
 	streak := 0
 	score := 0.0
 
-	for pi := 0; pi < len(pLow) && qi < len(q); pi++ {
-		if pLow[pi] != q[qi] {
+	for pi, r := range p {
+		if unicode.ToLower(r) != q[qi] {
 			streak = 0
 			continue
 		}
@@ -157,6 +159,9 @@ func fuzzyScorePath(path, query string) (float64, bool) {
 		}
 		lastMatch = pi
 		qi++
+		if qi == len(q) {
+			break
+		}
 	}
 	if qi < len(q) {
 		return 0, false
