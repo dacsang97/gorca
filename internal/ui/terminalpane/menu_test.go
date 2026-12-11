@@ -211,8 +211,16 @@ func TestIdleTerminalFollowsWindowResize(t *testing.T) {
 	applied := make(chan [2]int, 1)
 	wire := make(chan [2]int, 1)
 	allowResize := make(chan struct{}, 1)
-	conn := NewOrcadTermConn(resizeHookSender{fakeMuxSender: &fakeMuxSender{}, onResize: func(cols, rows int) {
+	var conn *OrcadTermConn
+	conn = NewOrcadTermConn(resizeHookSender{fakeMuxSender: &fakeMuxSender{}, onResize: func(cols, rows int) {
 		wire <- [2]int{cols, rows}
+		conn.mu.Lock()
+		seenSnapshot := conn.seenFirstSnap
+		conn.mu.Unlock()
+		if seenSnapshot {
+			resized, _ := json.Marshal(orcarpc.ResizedPayload{Cols: cols, Rows: rows})
+			conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpResized, StreamID: 1, Payload: resized})
+		}
 	}}, 1, func(cols, rows int) {
 		<-allowResize
 		m.applyTerminalSize(term, cols, rows)
@@ -280,19 +288,20 @@ func TestTerminalFontSizeCycleWithZshPromptDoesNotDuplicatePrompt(t *testing.T) 
 	var termRef *terminal.Terminal
 	var conn *OrcadTermConn
 
-	// Simulate zsh redrawing its prompt (including right-prompt space padding) whenever OpResize arrives.
+	// Simulate orcad's FIFO resize boundary, then zsh redrawing its prompt
+	// (including right-prompt space padding) in response to SIGWINCH.
 	onWireResize := func(cols, rows int) {
-		prompt := fmt.Sprintf("\r\x1b]133;A;cl=line;redraw=1\a➜  c67ml-carta2%s\x1b]133;B\a", strings.Repeat(" ", max(1, cols-16)))
-		conn.HandleFrame(orcarpc.TerminalStreamFrame{
-			Opcode:   orcarpc.OpOutput,
-			StreamID: 1,
-			Payload:  []byte(prompt),
-		})
 		resJSON, _ := json.Marshal(orcarpc.ResizedPayload{Cols: cols, Rows: rows})
 		conn.HandleFrame(orcarpc.TerminalStreamFrame{
 			Opcode:   orcarpc.OpResized,
 			StreamID: 1,
 			Payload:  resJSON,
+		})
+		prompt := fmt.Sprintf("\r\x1b]133;A;cl=line;redraw=1\a➜  c67ml-carta2%s\x1b]133;B\a", strings.Repeat(" ", max(1, cols-16)))
+		conn.HandleFrame(orcarpc.TerminalStreamFrame{
+			Opcode:   orcarpc.OpOutput,
+			StreamID: 1,
+			Payload:  []byte(prompt),
 		})
 	}
 

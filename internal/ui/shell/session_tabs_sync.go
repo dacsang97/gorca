@@ -723,25 +723,18 @@ func buildSplitTreeFromSessionTabsWithLocalTitles(wtID string, snap *orcarpc.Ses
 
 	buildLeaf := func(groupID string, items []orcarpc.SessionTabItem, activeTabID string) *splittree.Node {
 		tabs := make([]splittree.Tab, 0, len(items))
-		var parents map[string]bool
+		seen := make(map[string]bool, len(items))
 		outer := make([]orcarpc.SessionTabItem, 0, len(items))
 		activeIdx := 0
 		for _, it := range items {
 			if it.Type == "terminal" && it.ParentTabID != "" {
-				parent := it.ParentTabID
-				if parents[parent] {
-					continue
-				}
-				if parents == nil {
-					parents = make(map[string]bool)
-				}
-				parents[parent] = true
-				it = tabByID[parent]
+				it = tabByID[it.ParentTabID]
 			}
 			ct, ok := convertedByID[it.ID]
-			if !ok {
+			if !ok || seen[ct.ID] {
 				continue
 			}
+			seen[ct.ID] = true
 			if it.ID == activeTabID || it.ParentTabID != "" && it.ParentTabID == activeTabID || (activeTabID == "" && it.IsActive) {
 				activeIdx = len(tabs)
 			}
