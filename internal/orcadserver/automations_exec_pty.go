@@ -423,7 +423,9 @@ func (svc *AutomationService) executeDetachedPTYRun(
 	}
 
 	var stdinToDeliver string
+	var dispatchedAt int64
 	if reusedExisting {
+		dispatchedAt = time.Now().UnixMilli()
 		stdinToDeliver = auto.Prompt
 	} else {
 		execPath := terminalAgentExecutable(normAgent)
@@ -447,6 +449,8 @@ func (svc *AutomationService) executeDetachedPTYRun(
 			"activate":    &activate,
 			"select":      &activate,
 		})
+		// An argv prompt can finish before terminal tab creation returns.
+		dispatchedAt = time.Now().UnixMilli()
 		createdOut, rpcErr := svc.s.catalog.mutateCreateTerminalTab(ctx, createRaw)
 		if rpcErr != nil {
 			return run, errors.New(rpcErr.Message)
@@ -461,7 +465,6 @@ func (svc *AutomationService) executeDetachedPTYRun(
 		stdinToDeliver = plan.PostSpawnStdinTxt
 	}
 
-	dispatchedAt := time.Now().UnixMilli()
 	run.SessionKind = "terminal"
 	run.ChatSessionID = nil
 	run.ChatTurnID = ""
