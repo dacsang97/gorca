@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -895,6 +896,27 @@ func (r *DeviceRegistry) revalidateLocked(p Principal) bool {
 	return false
 }
 
+func sanitizeDeviceLabel(label string) string {
+	label = strings.Map(func(r rune) rune {
+		if unicode.In(r, unicode.Cc, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(label, ""))
+	label = strings.Join(strings.Fields(label), " ")
+	units := 0
+	for i, r := range label {
+		units++
+		if r > 0xffff {
+			units++
+		}
+		if units > 64 {
+			return label[:i]
+		}
+	}
+	return label
+}
+
 // RegisterDeviceKey verifies `"orca-device-proof/v1\x00register\x00" || transcriptHash[32]` and creates a forked Ed25519 `device-key` row.
 func (r *DeviceRegistry) RegisterDeviceKey(
 	caller Principal,
@@ -958,7 +980,7 @@ func (r *DeviceRegistry) RegisterDeviceKey(
 	if err != nil {
 		return "", 0, err
 	}
-	name := strings.TrimSpace(label)
+	name := sanitizeDeviceLabel(label)
 	if name == "" {
 		name = parent.Name
 	}
