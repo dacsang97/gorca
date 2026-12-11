@@ -331,6 +331,90 @@ func TestAutomationGuardrailsTimeoutAndCancelRun(t *testing.T) {
 	}
 }
 
+func TestAutomationRetentionKeepsResumedTerminals(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix domain socket")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, _ := setupAutomationTestServer(t, "document")
+	fakeAgentBinary(t, "omp")
+	host := newFakeLivePTYHarness()
+	client, _ := newTerminalProtocolFixture(t, ctx, host)
+	termDir := filepath.Join(s.root, "terminals")
+	if err := orcad.EnsurePrivateDir(termDir); err != nil {
+		t.Fatal(err)
+	}
+	s.terminal = &terminals{server: s, host: client, dir: termDir, listSessionsOverride: host.list, inputSessions: s.inputSessions}
+
+	worktrees, rpcErr := s.catalog.worktreeList(ctx, nil)
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	wt := worktrees.(worktreeList).Worktrees[0]
+	open := func(runID string) orcarpc.SessionTabItem {
+		t.Helper()
+		out, rpcErr := s.catalog.mutateCreateTerminalTab(ctx, mustJSON(map[string]any{
+			"worktree": "id:" + wt.ID, "resumeAutomationRunId": runID, "activate": false,
+		}))
+		if rpcErr != nil {
+			t.Fatalf("open %q: %v", runID, rpcErr)
+		}
+		tab := out.(map[string]any)["tab"].(orcarpc.SessionTabItem)
+		if tab.Terminal == "" {
+			t.Fatalf("open %q did not return a live terminal", runID)
+		}
+		return tab
+	}
+	live, untouched := open(""), open("")
+	now := time.Now()
+	old := now.Add(-time.Hour).UnixMilli()
+	automation := Automation{ID: "resume-test", Name: "Resume Test", AgentID: "omp", WorkspaceMode: "existing", WorkspaceID: &wt.ID}
+	newRun := func(id string, tab orcarpc.SessionTabItem) AutomationRun {
+		run := AutomationRun{ID: id, AutomationID: automation.ID, Status: "completed", WorkspaceID: &wt.ID, CreatedAt: old, DispatchedAt: &old}
+		if tab.Terminal != "" {
+			paneKey := tab.ID + ":" + tab.LeafID
+			run.TerminalPtyID, run.TerminalPaneKey = &tab.Terminal, &paneKey
+		}
+		return run
+	}
+	store := s.catalog.currentStore()
+	err := mutateAutomationsInStore(ctx, store, store.ActiveProfileID(), true, true, func(_ []Automation, _ []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		return []Automation{automation}, []AutomationRun{
+			newRun("live", live), newRun("live-alias", live), newRun("pruned", orcarpc.SessionTabItem{}), newRun("untouched", untouched),
+		}, true, true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := open("live").Terminal; got != live.Terminal {
+		t.Fatalf("resume should reuse the live terminal: got %q, want %q", got, live.Terminal)
+	}
+	pruned := open("pruned")
+	s.automations.retentionNowFn = func() time.Time { return now }
+	s.automations.sweepFinishedTerminalsAndWorktrees(ctx, false, "")
+	s.automations.DrainFinishedWorkspaceTerminals(ctx, wt.ID)
+
+	sessions, err := host.list(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alive := make(map[string]bool, len(sessions))
+	for _, session := range sessions {
+		alive[session.SessionID] = session.IsAlive
+	}
+	if alive[untouched.Terminal] {
+		t.Fatal("retention should still close a finished automation terminal the user did not resume")
+	}
+	for _, resumed := range []struct{ runID, handle string }{{"live-alias", live.Terminal}, {"pruned", pruned.Terminal}} {
+		if !alive[resumed.handle] {
+			t.Errorf("retention stopped the interactive terminal for %s", resumed.runID)
+		} else if got := open(resumed.runID).Terminal; got != resumed.handle {
+			t.Errorf("resume after retention for %s opened %q; want existing interactive terminal %q", resumed.runID, got, resumed.handle)
+		}
+	}
+}
+
 func TestAutomationRetentionPausedLRUMultiplexAndWorktreeSleepHarmony(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("PTY protocol fixture uses Unix domain socket")

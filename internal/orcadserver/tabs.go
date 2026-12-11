@@ -1948,6 +1948,10 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	resumeRunID := strings.TrimSpace(p.ResumeAutomationRunID)
 	var resumeAuto *Automation
 	if resumeRunID != "" {
+		if c.server != nil && c.server.automations != nil {
+			c.server.automations.terminalOwnershipMu.Lock()
+			defer c.server.automations.terminalOwnershipMu.Unlock()
+		}
 		existingOut, resolvedAgent, resolvedCmd, resolvedShell, resolvedCwd, resolvedTitle, resolvedEnv, matchedAuto, rpcErr := c.prepareResumeAutomationRunTab(ctx, store, wt, resumeRunID, reqAgent, p.Shell, p.Cwd, p.Title, p.Env, makeActive)
 		if rpcErr != nil {
 			return nil, rpcErr
@@ -2066,7 +2070,10 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	snapVer := 1
 	if c.server != nil {
 		if resumeRunID != "" && spawned.Handle != "" {
-			c.rebindResumedAutomationRunTab(ctx, store, resumeRunID, spawned.Handle, tabID+":"+tabID, resumeAuto)
+			if err := c.bindResumedAutomationRunTab(ctx, store, resumeRunID, spawned.Handle, tabID+":"+tabID, resumeAuto); err != nil {
+				// The new terminal is open and unowned by automation if its history link could not be saved.
+				c.server.logDiag("automation_resume_link_failed", map[string]any{"runId": resumeRunID, "error": err.Error()})
+			}
 		}
 		epoch = "gorca:" + c.server.id
 		snapVer = c.server.broadcastSessionTabsUpdated(wt)
@@ -2187,6 +2194,11 @@ func (c catalog) prepareResumeAutomationRunTab(
 						continue
 					}
 					if st.Terminal == liveHandle || st.PtyID == liveHandle || (wantTabID != "" && st.ID == wantTabID) {
+						if IsFinalAutomationRunStatus(matchedRun.Status) && !matchedRun.TerminalResumed {
+							if err := c.bindResumedAutomationRunTab(ctx, store, runID, liveHandle, "", matchedAuto); err != nil {
+								return nil, "", "", "", "", "", nil, nil, rpcError("runtime_error", err.Error())
+							}
+						}
 						existingTab := st
 						snapVer := snap.SnapshotVersion
 						if makeActive {
@@ -2258,29 +2270,41 @@ func (c catalog) prepareResumeAutomationRunTab(
 	return nil, resolvedAgent, resolvedCmd, resolvedShell, resolvedCwd, resolvedTitle, resolvedEnv, matchedAuto, nil
 }
 
-func (c catalog) rebindResumedAutomationRunTab(ctx context.Context, store *profile.Store, runID, handle, paneKey string, auto *Automation) {
-	if store == nil || runID == "" || handle == "" {
-		return
-	}
-	hCopy := handle
-	pkCopy := paneKey
-	_ = mutateAutomationsInStore(ctx, store, "", false, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+// bindResumedAutomationRunTab links a new PTY when paneKey is nonempty and
+// hands a finished run's PTY over to the user without changing the run outcome.
+func (c catalog) bindResumedAutomationRunTab(ctx context.Context, store *profile.Store, runID, handle, paneKey string, auto *Automation) error {
+	err := mutateAutomationsInStore(ctx, store, "", false, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		// A previous run can share a PTY with an active scheduled run. Opening
+		// that pane must not take ownership away from the active run.
+		for _, run := range curRuns {
+			if run.TerminalPtyID != nil && *run.TerminalPtyID == handle && !IsFinalAutomationRunStatus(run.Status) {
+				return curAutos, curRuns, false, false, nil
+			}
+		}
 		changed := false
 		for i := range curRuns {
-			if curRuns[i].ID == runID {
-				curRuns[i].TerminalPtyID = &hCopy
-				curRuns[i].TerminalSessionID = &hCopy
-				curRuns[i].TerminalPaneKey = &pkCopy
+			run := &curRuns[i]
+			if run.ID == runID && paneKey != "" {
+				run.TerminalPtyID = &handle
+				run.TerminalSessionID = &handle
+				run.TerminalPaneKey = &paneKey
 				changed = true
-				break
+			}
+			if run.TerminalPtyID != nil && *run.TerminalPtyID == handle && IsFinalAutomationRunStatus(run.Status) && !run.TerminalResumed {
+				run.TerminalResumed = true
+				changed = true
 			}
 		}
 		return curAutos, curRuns, false, changed, nil
 	})
+	if err != nil {
+		return err
+	}
 	if c.server != nil && c.server.automations != nil && auto != nil {
 		sel := c.server.automations.projectItemSelector(ctx, *auto)
 		c.server.emitAutomationsChanged(toChangeSelector(sel), "run")
 	}
+	return nil
 }
 
 func (c catalog) mutateCreateBrowserTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {

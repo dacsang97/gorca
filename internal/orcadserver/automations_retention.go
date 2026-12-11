@@ -65,14 +65,14 @@ func (svc *AutomationService) sweepFinishedTerminalsAndWorktrees(
 		return
 	}
 	profID := store.ActiveProfileID()
-	autos, runs, err := loadAutomationSnapshotFromStore(ctx, store)
-	if err != nil {
-		return
-	}
 	nowMS := svc.retentionNowMS()
-
-	svc.sweepFinishedAutomationTerminals(ctx, store, profID, autos, runs, nowMS, drainImmediate, onlyWorktreeID)
-	if !drainImmediate && onlyWorktreeID == "" {
+	svc.terminalOwnershipMu.Lock()
+	autos, runs, err := loadAutomationSnapshotFromStore(ctx, store)
+	if err == nil {
+		svc.sweepFinishedAutomationTerminals(ctx, store, profID, autos, runs, nowMS, drainImmediate, onlyWorktreeID)
+	}
+	svc.terminalOwnershipMu.Unlock()
+	if err == nil && !drainImmediate && onlyWorktreeID == "" {
 		// Re-load snapshot in case terminal sweep closed and cleared PTY handles on older runs.
 		if autos2, runs2, rErr := loadAutomationSnapshotFromStore(ctx, store); rErr == nil {
 			svc.pruneCleanAutomationWorktrees(ctx, store, profID, autos2, runs2, nowMS)
@@ -170,6 +170,11 @@ func (svc *AutomationService) sweepFinishedAutomationTerminals(
 				}
 			}
 
+			// Resume hands finished terminals over to the user, even when no viewer is attached.
+			if r.TerminalResumed {
+				continue
+			}
+
 			// Newer run already claimed this reused pane; older run's link will clear when the reused pane eventually closes.
 			if ownedPanes[paneKey] {
 				continue
@@ -247,6 +252,7 @@ func (svc *AutomationService) sweepFinishedAutomationTerminals(
 					curRuns[i].TerminalPtyID = nil
 					curRuns[i].TerminalSessionID = nil
 					curRuns[i].TerminalPaneKey = nil
+					curRuns[i].TerminalResumed = false
 					changed = true
 				}
 			}

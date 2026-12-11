@@ -386,6 +386,7 @@ type AutomationRun struct {
 	TerminalSessionID    *string                      `json:"terminalSessionId"`
 	TerminalPaneKey      *string                      `json:"terminalPaneKey"`
 	TerminalPtyID        *string                      `json:"terminalPtyId"`
+	TerminalResumed      bool                         `json:"terminalResumed,omitempty"`
 	OutputSnapshot       *AutomationRunOutputSnapshot `json:"outputSnapshot"`
 	PrecheckResult       *AutomationPrecheckResult    `json:"precheckResult"`
 	Usage                *AutomationRunUsage          `json:"usage"`
@@ -411,7 +412,7 @@ var knownAutomationRunJSONKeys = map[string]bool{
 	"id": true, "automationId": true, "runContext": true, "sourceContext": true, "title": true,
 	"scheduledFor": true, "status": true, "trigger": true, "workspaceId": true,
 	"workspaceDisplayName": true, "sessionKind": true, "chatSessionId": true, "chatTurnId": true,
-	"terminalSessionId": true, "terminalPaneKey": true, "terminalPtyId": true,
+	"terminalSessionId": true, "terminalPaneKey": true, "terminalPtyId": true, "terminalResumed": true,
 	"outputSnapshot": true, "precheckResult": true, "usage": true, "error": true,
 	"errorCode": true, "errorParams": true, "startedAt": true, "dispatchedAt": true,
 	"launchedAt": true, "createdAt": true, "runNumber": true, "occurrenceCount": true,
