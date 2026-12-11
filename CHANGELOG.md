@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.14.4](https://github.com/dacsang97/gorca/compare/v0.14.3...v0.14.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* **automations:** keep resumed terminals open ([#123](https://github.com/dacsang97/gorca/issues/123)) ([2023c3e](https://github.com/dacsang97/gorca/commit/2023c3e8ea96bd2fb568b28f049bd30af0b1f872))
+* **cli:** reject blank Jira, Linear, and emulator selectors ([#120](https://github.com/dacsang97/gorca/issues/120)) ([5f16c26](https://github.com/dacsang97/gorca/commit/5f16c26dffbcbf078ebf65a58a5d871f656e878d))
+* **ptyhost:** preserve content below cursor when resize shrinks grid ([#121](https://github.com/dacsang97/gorca/issues/121)) ([2abe21f](https://github.com/dacsang97/gorca/commit/2abe21fe4816d37d0b01615a561bd56a7b1f136e))
+
 ## [0.14.3](https://github.com/dacsang97/gorca/compare/v0.14.2...v0.14.3) (2026-12-11)
 
 
