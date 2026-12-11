@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -212,11 +211,7 @@ func (v *vtState) renderRowANSIWidth(row []vtCell, minCols int) string {
 			writeSGRANSI(&sb, v.sgrString(cell.sgrID))
 			curSGRID = cell.sgrID
 		}
-		ch := cell.ch
-		if ch == 0 {
-			ch = ' '
-		}
-		sb.WriteRune(ch)
+		v.writeCellText(&sb, cell.ch)
 	}
 	if curSGRID != 0 {
 		writeSGRANSI(&sb, "")
@@ -252,17 +247,13 @@ func writeSGRANSI(sb *strings.Builder, sgr string) {
 	sb.WriteByte('m')
 }
 
-func renderRowPlain(row []vtCell) string {
+func (v *vtState) renderRowPlain(row []vtCell) string {
 	var sb strings.Builder
 	for _, c := range row {
 		if c.wideCont {
 			continue
 		}
-		ch := c.ch
-		if ch == 0 {
-			ch = ' '
-		}
-		sb.WriteRune(ch)
+		v.writeCellText(&sb, c.ch)
 	}
 	return strings.TrimRight(sb.String(), " ")
 }
@@ -293,7 +284,15 @@ type vtState struct {
 	curLinkID       uint32
 	linkTable       []string
 	linkIndex       map[string]uint32
+	// lastGraphicRune is what REP repeats: the code point or cluster drawn
+	// last, with lastCell* its cell, while nothing has moved the cursor since.
 	lastGraphicRune rune
+	lastCellGrid    *vtGrid
+	lastCellRow     int
+	lastCellCol     int
+	joinNext        bool // the last cluster ends in a ZWJ
+	graphemeTable   []string
+	graphemeIndex   map[string]rune
 	primary         *vtGrid
 	alt             *vtGrid
 	scrollback      scrollbackRing
@@ -511,6 +510,7 @@ func (v *vtState) Resize(cols, rows int) {
 	// Raw cursor-movement ANSI bytes recorded at the previous geometry would corrupt
 	// a resized viewport; switch snapshots cleanly to the reflowed VT grid + scrollback.
 	v.invalidateRawReplay()
+	v.lastGraphicRune = 0
 	v.cols = cols
 	v.rows = rows
 	v.reflowPrimary(cols, rows)
@@ -648,10 +648,7 @@ func (v *vtState) reflowPrimary(cols, rows int) {
 		outCol := 0
 
 		for idx, c := range logical {
-			w := 1
-			if c.ch != 0 && isWideRune(c.ch) {
-				w = 2
-			}
+			w := v.cellWidth(c.ch)
 			if (w == 2 && cols >= 2 && outCol >= cols-1) || outCol >= cols {
 				outWrapped[rowIdx] = true
 				curOut = makeBlankRow(cols, 0)
@@ -934,8 +931,14 @@ func clearWideOverlap(row []vtCell, col int) {
 	}
 }
 
+// printGraphicRune draws a code point, or an interned cluster (r < 0) for REP.
 func (v *vtState) printGraphicRune(g *vtGrid, r rune) {
-	w := runeDisplayWidth(r)
+	w := 0
+	if r < 0 {
+		w = clusterDisplayWidth(v.graphemeString(r))
+	} else {
+		w = runeDisplayWidth(r)
+	}
 	if w == 0 {
 		return
 	}
@@ -956,6 +959,8 @@ func (v *vtState) printGraphicRune(g *vtGrid, r rune) {
 	}
 	row[g.curCol] = vtCell{ch: r, sgrID: v.curSGRID, linkID: v.curLinkID}
 	v.lastGraphicRune = r
+	v.lastCellGrid, v.lastCellRow, v.lastCellCol = g, g.curRow, g.curCol
+	v.joinNext = false
 	if w == 2 && g.curCol+1 < g.cols {
 		row[g.curCol+1] = vtCell{sgrID: v.curSGRID, linkID: v.curLinkID, wideCont: true}
 		if g.curCol+2 >= g.cols {
@@ -1000,61 +1005,12 @@ func (v *vtState) feedRune(r rune) {
 		if r < 0x20 || r == 0x7f {
 			return
 		}
+		// Nothing below U+0300 extends a cluster, which keeps plain text cheap.
+		if (r >= 0x300 || v.joinNext) && v.joinGrapheme(g, r) {
+			return
+		}
 		v.printGraphicRune(g, r)
 	}
-}
-
-func runeDisplayWidth(r rune) int {
-	if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) {
-		return 0
-	}
-	if r < 0x300 {
-		return 1
-	}
-	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
-		return 0
-	}
-	if isWideRune(r) {
-		return 2
-	}
-	return 1
-}
-
-func isWideRune(r rune) bool {
-	return (r >= 0x1100 && r <= 0x115f) ||
-		(r >= 0x231a && r <= 0x231b) ||
-		r == 0x2329 || r == 0x232a ||
-		(r >= 0x23e9 && r <= 0x23f3) ||
-		(r >= 0x23f8 && r <= 0x23fa) ||
-		(r >= 0x25fd && r <= 0x25fe) ||
-		(r >= 0x2614 && r <= 0x2615) ||
-		(r >= 0x2648 && r <= 0x2653) ||
-		r == 0x267f || r == 0x2693 || r == 0x26a1 ||
-		(r >= 0x26aa && r <= 0x26ab) ||
-		(r >= 0x26bd && r <= 0x26be) ||
-		(r >= 0x26c4 && r <= 0x26c5) ||
-		r == 0x26ce || r == 0x26d4 || r == 0x26ea ||
-		(r >= 0x26f2 && r <= 0x26f3) ||
-		r == 0x26f5 || r == 0x26fa || r == 0x26fd ||
-		r == 0x2705 ||
-		(r >= 0x270a && r <= 0x270b) ||
-		r == 0x2728 || r == 0x274c || r == 0x274e ||
-		(r >= 0x2753 && r <= 0x2755) ||
-		r == 0x2757 ||
-		(r >= 0x2795 && r <= 0x2797) ||
-		r == 0x27b0 || r == 0x27bf ||
-		(r >= 0x2b1b && r <= 0x2b1c) ||
-		r == 0x2b50 || r == 0x2b55 ||
-		(r >= 0x2e80 && r <= 0x303e) ||
-		(r >= 0x3040 && r <= 0xa4cf) ||
-		(r >= 0xac00 && r <= 0xd7a3) ||
-		(r >= 0xf900 && r <= 0xfaff) ||
-		(r >= 0xfe10 && r <= 0xfe19) ||
-		(r >= 0xfe30 && r <= 0xfe6f) ||
-		(r >= 0xff00 && r <= 0xff60) ||
-		(r >= 0xffe0 && r <= 0xffe6) ||
-		(r >= 0x1f300 && r <= 0x1faff) ||
-		(r >= 0x20000 && r <= 0x3fffd)
 }
 
 func (v *vtState) feedEscapeByte(b byte) {
@@ -1541,7 +1497,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 		for c := g.curCol; c < g.curCol+n; c++ {
 			row[c] = vtCell{ch: ' ', sgrID: v.curSGRID}
 		}
-		if g.cols > 0 && runeDisplayWidth(row[g.cols-1].ch) == 2 {
+		if g.cols > 0 && v.cellWidth(row[g.cols-1].ch) == 2 {
 			row[g.cols-1] = vtCell{ch: ' ', sgrID: row[g.cols-1].sgrID, linkID: row[g.cols-1].linkID}
 		}
 	case 'L':
@@ -1720,7 +1676,7 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 	if includeVisible {
 		lines := make([]string, g.rows)
 		for r := 0; r < g.rows; r++ {
-			lines[r] = renderRowPlain(g.cells[r])
+			lines[r] = v.renderRowPlain(g.cells[r])
 		}
 		out.VisibleProjection = &vtVisibleProjection{
 			Lines:    lines,
@@ -1836,21 +1792,13 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 			fmt.Fprintf(&screenSB, "\x1b[%d;%dH", g.curRow+1, g.cols-1)
 			writeSGRANSI(&screenSB, v.sgrString(lead.sgrID))
 			writeOSC8ANSI(&screenSB, v.linkString(lead.linkID))
-			ch := lead.ch
-			if ch == 0 {
-				ch = ' '
-			}
-			screenSB.WriteRune(ch)
+			v.writeCellText(&screenSB, lead.ch)
 		} else {
 			last := row[g.cols-1]
 			fmt.Fprintf(&screenSB, "\x1b[%d;%dH", g.curRow+1, g.cols)
 			writeSGRANSI(&screenSB, v.sgrString(last.sgrID))
 			writeOSC8ANSI(&screenSB, v.linkString(last.linkID))
-			ch := last.ch
-			if ch == 0 {
-				ch = ' '
-			}
-			screenSB.WriteRune(ch)
+			v.writeCellText(&screenSB, last.ch)
 		}
 		writeSGRANSI(&screenSB, v.curSGR)
 		writeOSC8ANSI(&screenSB, v.curLink)

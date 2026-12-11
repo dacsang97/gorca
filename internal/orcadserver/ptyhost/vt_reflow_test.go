@@ -183,3 +183,8 @@ func TestVTResizeReflowPreservesContentBelowCursorOnShrink(t *testing.T) {
 	v.Resize(80, 30)
 	check("restore cols+rows")
 }
+
+// renderRowPlain renders a row of plain code points (no interned clusters).
+func renderRowPlain(row []vtCell) string {
+	return (&vtState{}).renderRowPlain(row)
+}
