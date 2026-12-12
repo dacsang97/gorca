@@ -186,7 +186,11 @@ func inlineFileFlags(params map[string]any, cwd string) *CLIError {
 		if err != nil {
 			return newCLIError("invalid_argument", fmt.Sprintf("Could not read --%s: %v", camelToKebab(fileKey), err), nil)
 		}
-		params[key] = string(b)
+		text := strings.TrimPrefix(string(b), "\ufeff")
+		if strings.TrimSpace(text) == "" {
+			return newCLIError("invalid_argument", fmt.Sprintf("--%s: %s is empty", camelToKebab(fileKey), raw), nil)
+		}
+		params[key] = text
 		delete(params, fileKey)
 	}
 	return nil

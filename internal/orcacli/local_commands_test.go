@@ -39,6 +39,24 @@ func TestSkillsGetServesBundledGuide(t *testing.T) {
 	}
 }
 
+func TestInlineFileFlagsRejectBlankFileWithoutRejectingInlineClear(t *testing.T) {
+	dir := t.TempDir()
+	body := filepath.Join(dir, "body.md")
+	for _, text := range []string{"", " \r\n\t", "\ufeff", "\ufeff \n"} {
+		if err := os.WriteFile(body, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := inlineFileFlags(map[string]any{"bodyFile": "body.md"}, dir)
+		if err == nil || err.Code != "invalid_argument" || !strings.Contains(err.Message, "--body-file") {
+			t.Fatalf("file with %q: got %v", text, err)
+		}
+	}
+	params := map[string]any{"body": ""}
+	if err := inlineFileFlags(params, dir); err != nil || params["body"] != "" {
+		t.Fatalf("inline clear: got %v, %v", params, err)
+	}
+}
+
 func TestInlineFileFlagsReadsRelativeToCWD(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "spec.md"), []byte("Do the thing\n"), 0o600); err != nil {
