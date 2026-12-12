@@ -1877,19 +1877,8 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 			return nil, fileFailure(err), true
 		}
 		defer root.Close()
-		for _, fp := range all {
-			rel, ok := normalizeSafeRelPath(fp, false)
-			if !ok {
-				return nil, rpcError("invalid_argument", "invalid_relative_path"), true
-			}
-			// Check whether tracked in index/HEAD; if tracked restore via git checkout, else remove untracked file.
-			if _, _, lsErr := runGitCommand(ctx, w.Path, 5*time.Second, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel); lsErr == nil {
-				if _, stderr, coErr := runGitCommand(ctx, w.Path, 10*time.Second, "--literal-pathspecs", "checkout", "--", rel); coErr != nil {
-					return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), coErr.Error())), true
-				}
-			} else {
-				_ = removeInRoot(root, rel, true)
-			}
+		if err := discardGitPaths(ctx, root, w.Path, all); err != nil {
+			return nil, err, true
 		}
 		return map[string]any{"ok": true}, nil, true
 
