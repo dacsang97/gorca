@@ -656,6 +656,19 @@ func (t *terminals) waitTerminal(ctx context.Context, handle, condition string, 
 }
 
 func (t *terminals) record(session ptyhost.Session) (orcarpc.TerminalInfo, bool) {
+	record, ok := t.liveRecord(session)
+	if !ok {
+		return record, false
+	}
+	if det := resolveLiveTerminalAgent(t.server, session, record, false); det != nil && det.AgentType != "" {
+		record.AgentIdentity = det.AgentType
+	}
+	return record, true
+}
+
+// liveRecord verifies the PTY incarnation without probing its foreground job.
+// Tab snapshots resolve status once, and only for the worktree being shown.
+func (t *terminals) liveRecord(session ptyhost.Session) (orcarpc.TerminalInfo, bool) {
 	var record orcarpc.TerminalInfo
 	if !session.IsAlive || !strings.HasPrefix(session.SessionID, "term_") || strings.ContainsAny(session.SessionID, `/\`) {
 		return record, false
@@ -702,11 +715,6 @@ func (t *terminals) record(session ptyhost.Session) (orcarpc.TerminalInfo, bool)
 		}
 	}
 	record.Connected = true
-	// The record needs only identity, which doesn't depend on the screen. Status
-	// consumers resolve again after loading the record and may then probe it.
-	if det := resolveLiveTerminalAgent(t.server, session, record, false); det != nil && det.AgentType != "" {
-		record.AgentIdentity = det.AgentType
-	}
 	return record, true
 }
 

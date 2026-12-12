@@ -522,6 +522,18 @@ func hasConnPrefix(key string, c *paired.Connection) bool {
 	return len(key) >= len(prefix) && key[:len(prefix)] == prefix
 }
 
+// The stream needs an authoritative snapshot *after* it starts queueing
+// output. Don't render another 2,000 rows while checking the passive attach.
+func (t *terminals) attachStream(ctx context.Context, handle string, dim orcarpc.ViewportSize) error {
+	return t.host.Call(ctx, "createOrAttach", struct {
+		ptyhost.CreateRequest
+		SkipSnapshot bool `json:"skipSnapshot"`
+	}{
+		CreateRequest: ptyhost.CreateRequest{SessionID: handle, AttachOnly: true, Cols: uint16(dim.Cols), Rows: uint16(dim.Rows)},
+		SkipSnapshot:  true,
+	}, nil)
+}
+
 func (m *multiplex) subscribe(ctx context.Context, c *paired.Connection, p orcarpc.MultiplexSubscribePayload) error {
 	t := m.server.terminal
 	records, err := t.listSessions(ctx)
@@ -532,7 +544,7 @@ func (m *multiplex) subscribe(ctx context.Context, c *paired.Connection, p orcar
 	dim := orcarpc.ViewportSize{}
 	for _, session := range records.Sessions {
 		if session.SessionID == p.Terminal {
-			_, found = t.record(session)
+			_, found = t.liveRecord(session)
 			dim = orcarpc.ViewportSize{Cols: int(session.Cols), Rows: int(session.Rows)}
 			break
 		}
@@ -544,7 +556,7 @@ func (m *multiplex) subscribe(ctx context.Context, c *paired.Connection, p orcar
 		dim = orcarpc.ViewportSize{Cols: 80, Rows: 24}
 	}
 	// Attach passively at the session's current dimensions; viewport resize happens only on OpClaimViewport/OpResize.
-	if _, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{SessionID: p.Terminal, AttachOnly: true, Cols: uint16(dim.Cols), Rows: uint16(dim.Rows)}); err != nil {
+	if err := t.attachStream(ctx, p.Terminal, dim); err != nil {
 		return streamNotice(ctx, c, p.StreamID, "Could not attach native terminal")
 	}
 	principal := c.Principal()
@@ -860,6 +872,30 @@ func snapshotParts(alt bool, scrollback, body, rehydrate, restore, pending strin
 	return []string{scrollback, "\x1b[?1049h\x1b[H\x1b[2J", rehydrate, body, restore, pending}
 }
 
+type terminalSnapshotMetadata struct {
+	Seq   uint64 `json:"outputSequence"`
+	Modes struct {
+		Alt bool `json:"alternateScreen"`
+	} `json:"modes"`
+}
+
+// Zero scrollbackRows requests the host default, not an empty snapshot. Ask
+// explicitly for metadata so viewport events don't serialize history on the
+// same control socket as input. Older hosts return a full snapshot instead.
+func (t *terminals) snapshotMetadata(ctx context.Context, handle string) terminalSnapshotMetadata {
+	var reply struct {
+		Snapshot terminalSnapshotMetadata `json:"snapshot"`
+	}
+	err := t.host.Call(ctx, "getSnapshot", struct {
+		SessionID    string `json:"sessionId"`
+		MetadataOnly bool   `json:"metadataOnly"`
+	}{handle, true}, &reply)
+	if err != nil {
+		return terminalSnapshotMetadata{}
+	}
+	return reply.Snapshot
+}
+
 func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, cols, rows int, reason string) {
 	if m == nil || m.server == nil || m.server.terminal == nil || handle == "" {
 		return
@@ -881,27 +917,13 @@ func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, co
 		return
 	}
 
-	var seq uint64
-	altScreen := false
-	if rawSnap, sErr := m.server.terminal.host.Snapshot(ctx, handle, 0); sErr == nil {
-		var snapMeta struct {
-			Seq   uint64 `json:"outputSequence"`
-			Modes struct {
-				Alt bool `json:"alternateScreen"`
-			} `json:"modes"`
-		}
-		if json.Unmarshal(rawSnap, &snapMeta) == nil {
-			seq = snapMeta.Seq
-			altScreen = snapMeta.Modes.Alt
-		}
-	}
-
+	meta := m.server.terminal.snapshotMetadata(ctx, handle)
 	resizedJSON, _ := json.Marshal(orcarpc.ResizedPayload{
 		Cols:        cols,
 		Rows:        rows,
 		DisplayMode: "auto",
 		Reason:      reason,
-		Seq:         seq,
+		Seq:         meta.Seq,
 	})
 
 	for _, st := range targets {
@@ -916,7 +938,7 @@ func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, co
 
 		// Mobile `terminal.subscribe` streams need a `kind: "resized"` buffer restream when column width changes
 		// outside alternate screen so hard-wrapped lines re-render cleanly at the phone's width.
-		if st.subReqID != "" && widthChanged && !altScreen {
+		if st.subReqID != "" && widthChanged && !meta.Modes.Alt {
 			if m.snapshotWithKind(ctx, st.conn, st, defaultSnapshotScrollbackRows, "resized") == nil {
 				continue
 			}

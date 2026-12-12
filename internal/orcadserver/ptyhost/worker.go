@@ -694,7 +694,10 @@ func (w *daemonWorker) serveConn(ctx context.Context, conn net.Conn) {
 func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayload json.RawMessage) (any, error) {
 	switch method {
 	case "createOrAttach":
-		var req CreateRequest
+		var req struct {
+			CreateRequest
+			SkipSnapshot bool `json:"skipSnapshot"`
+		}
 		if err := json.Unmarshal(rawPayload, &req); err != nil || strings.TrimSpace(req.SessionID) == "" {
 			return nil, errors.New("sessionId is required")
 		}
@@ -706,6 +709,9 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 			existing.mu.Unlock()
 			if alive {
 				w.mu.Unlock()
+				if req.AttachOnly && req.SkipSnapshot {
+					return struct{}{}, nil
+				}
 				snap := existing.vt.snapshot(2000, false)
 				snapRaw, _ := json.Marshal(snap)
 				pidVal := existing.pid
@@ -759,7 +765,7 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 		w.sessionsByHandle[req.SessionID] = sess
 		w.mu.Unlock()
 
-		file, args := resolveShellCommand(req)
+		file, args := resolveShellCommand(req.CreateRequest)
 		envPairs := buildBridgeEnvPairs(req.Env, req.EnvToDelete)
 		if runtime.GOOS == "windows" && orcad.IsGitForWindowsBashPath(file) && !hasEnvKeyCaseInsensitive(envPairs, "CHERE_INVOKING") {
 			envPairs = append(envPairs, [2]string{"CHERE_INVOKING", "1"})
@@ -838,17 +844,18 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 
 	case "listSessions":
 		w.mu.Lock()
-		handles := make([]string, 0, len(w.sessionsByHandle))
-		for h := range w.sessionsByHandle {
-			handles = append(handles, h)
-		}
-		sort.Strings(handles)
-		sessions := make([]Session, 0, len(handles))
-		for _, h := range handles {
-			s := w.sessionsByHandle[h]
-			if s == nil {
-				continue
+		// Never hold the worker-wide lock while waiting for another pane's
+		// VT parser. The write path only needs it to look up its own session.
+		live := make([]*workerSession, 0, len(w.sessionsByHandle))
+		for _, s := range w.sessionsByHandle {
+			if s != nil {
+				live = append(live, s)
 			}
+		}
+		w.mu.Unlock()
+		sort.Slice(live, func(i, j int) bool { return live[i].sessionID < live[j].sessionID })
+		sessions := make([]Session, 0, len(live))
+		for _, s := range live {
 			s.mu.Lock()
 			alive := s.alive
 			pid := s.pid
@@ -883,7 +890,6 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 				AgentSessionOwners: []json.RawMessage{},
 			})
 		}
-		w.mu.Unlock()
 		return ListResult{
 			Sessions:      sessions,
 			LiveRelays:    0,
@@ -1031,6 +1037,7 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 			SessionID         string `json:"sessionId"`
 			ScrollbackRows    int    `json:"scrollbackRows"`
 			VisibleProjection bool   `json:"visibleProjection"`
+			MetadataOnly      bool   `json:"metadataOnly"`
 		}
 		if err := json.Unmarshal(rawPayload, &req); err != nil || req.SessionID == "" {
 			return nil, errors.New("sessionId is required")
@@ -1052,6 +1059,13 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 				return map[string]any{"snapshot": *tombstone}, nil
 			}
 			return nil, errors.New("terminal session not found")
+		}
+		if req.MetadataOnly {
+			meta := sess.vt.meta()
+			return map[string]any{"snapshot": vtSnapshotPayload{
+				OutputSequence: meta.OutputSequence,
+				Modes:          vtModes{AlternateScreen: meta.AltScreen},
+			}}, nil
 		}
 		rows := req.ScrollbackRows
 		if rows <= 0 && !req.VisibleProjection {

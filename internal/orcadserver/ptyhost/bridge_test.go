@@ -409,6 +409,47 @@ func TestForceRetireHostReplacesABusyOlderWorker(t *testing.T) {
 	}
 }
 
+func TestWorkerStreamAttachAndResizeMetadataSkipHistory(t *testing.T) {
+	vt := newVTState(40, 4, "")
+	vt.Feed([]byte("old scrollback\r\n\x1b[?1049h"))
+	seq := vt.Feed([]byte("live screen"))
+	w := &daemonWorker{sessionsByHandle: map[string]*workerSession{
+		"term_one": {sessionID: "term_one", incarnationID: "first", vt: vt, alive: true},
+	}}
+	call := func(method, payload string) []byte {
+		t.Helper()
+		result, err := w.handleControl(t.Context(), method, json.RawMessage(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	attach := call("createOrAttach", `{"sessionId":"term_one","attachOnly":true,"skipSnapshot":true}`)
+	meta := call("getSnapshot", `{"sessionId":"term_one","metadataOnly":true}`)
+	var reply struct {
+		Snapshot vtSnapshotPayload `json:"snapshot"`
+	}
+	if json.Unmarshal(meta, &reply) != nil || reply.Snapshot.OutputSequence != seq || !reply.Snapshot.Modes.AlternateScreen {
+		t.Fatalf("resize lost the live sequence or alternate screen: %s", meta)
+	}
+	for _, data := range [][]byte{attach, meta} {
+		if strings.Contains(string(data), "live screen") || strings.Contains(string(data), "old scrollback") {
+			t.Fatalf("stream control replayed terminal content: %s", data)
+		}
+	}
+	full := call("createOrAttach", `{"sessionId":"term_one","attachOnly":true}`)
+	if !strings.Contains(string(full), "live screen") {
+		t.Fatalf("regular attachment did not return the screen: %s", full)
+	}
+	if _, err := w.handleControl(t.Context(), "createOrAttach", json.RawMessage(`{"sessionId":"missing","attachOnly":true,"skipSnapshot":true}`)); err == nil {
+		t.Fatal("stream attached to a missing terminal")
+	}
+}
+
 func TestWorkerFencedKillRequiresNativeExit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

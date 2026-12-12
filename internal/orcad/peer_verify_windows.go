@@ -35,10 +35,12 @@ func (c *verifiedPipeConn) LocalAddr() net.Addr  { return pipeAddr(c.addr) }
 func (c *verifiedPipeConn) RemoteAddr() net.Addr { return pipeAddr(c.addr) }
 
 func (c *verifiedPipeConn) SetDeadline(t time.Time) error {
-	if d, ok := c.ReadWriteCloser.(interface{ SetDeadline(time.Time) error }); ok {
-		return d.SetDeadline(t)
+	// winio.NewOpenFile returns a file, not a pipe: it implements the
+	// individual deadline methods but not net.Conn's combined one.
+	if err := c.SetReadDeadline(t); err != nil {
+		return err
 	}
-	return nil
+	return c.SetWriteDeadline(t)
 }
 
 func (c *verifiedPipeConn) SetReadDeadline(t time.Time) error {
