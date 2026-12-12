@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.5](https://github.com/dacsang97/gorca/compare/v0.15.4...v0.15.5) (2026-12-12)
+
+
+### Bug Fixes
+
+* **windows:** activate bundled ConPTY when restarting from a staged runtime image ([#143](https://github.com/dacsang97/gorca/issues/143)) ([23a4849](https://github.com/dacsang97/gorca/commit/23a48492a94c0887f8a887e289f27059cb877e29))
+
 ## [0.15.4](https://github.com/dacsang97/gorca/compare/v0.15.3...v0.15.4) (2026-12-12)
 
 
