@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.3](https://github.com/dacsang97/gorca/compare/v0.15.2...v0.15.3) (2026-12-12)
+
+
+### Bug Fixes
+
+* **git:** preserve untracked content during discard ([#137](https://github.com/dacsang97/gorca/issues/137)) ([92567be](https://github.com/dacsang97/gorca/commit/92567befb42884fa54acd420f51f3c465992e045))
+* **runtime:** unblock Windows startup after updates ([#136](https://github.com/dacsang97/gorca/issues/136)) ([06195a0](https://github.com/dacsang97/gorca/commit/06195a025f89ccac443133ae56303286ba2881b7))
+* **terminal:** speed up agent switching and isolate keyboard input ([#138](https://github.com/dacsang97/gorca/issues/138)) ([212dce2](https://github.com/dacsang97/gorca/commit/212dce292a876002a28d579951639f7e04ca2dc5))
+
 ## [0.15.2](https://github.com/dacsang97/gorca/compare/v0.15.1...v0.15.2) (2026-12-12)
 
 
