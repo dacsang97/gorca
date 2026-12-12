@@ -158,6 +158,111 @@ func TestVTSnapshotPreservesTUITabMouseInput(t *testing.T) {
 	}
 }
 
+// replayGhosttySnapshot feeds a host snapshot to a fresh desktop terminal, as
+// a reattaching pane does, and returns a focused view of it and its PTY input.
+func replayGhosttySnapshot(t *testing.T, output string) (*ui.Tester, *bufio.Reader) {
+	t.Helper()
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	v := newVTState(80, 24, "")
+	v.Feed([]byte(output))
+	snap := v.snapshot(0, false)
+
+	conn, peer := net.Pipe()
+	t.Cleanup(func() { _ = peer.Close() })
+	term, err := terminal.New(terminal.Options{Conn: conn, Padding: terminal.Padding{X: -1, Y: -1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = term.Close() })
+	term.Resize(snap.Cols, snap.Rows)
+	term.Feed([]byte(snap.ScrollbackANSI + snap.SnapshotANSI + snap.RehydrateSequences))
+	tt := ui.NewTester(func(c *ui.Context) { terminal.View(c, term).Fill().AutoFocus() }, 640, 240)
+	tt.Frame()
+	return tt, bufio.NewReader(peer)
+}
+
+// readPTYInput returns what the view sent to the PTY up to the Enter that
+// fences the input queue.
+func readPTYInput(t *testing.T, tt *ui.Tester, input *bufio.Reader) string {
+	t.Helper()
+	tt.Key(0, ui.KeyEnter)
+	got, err := readWithDeadline(input)
+	if err != nil {
+		t.Fatalf("read PTY input: %v", err)
+	}
+	return got
+}
+
+func readWithDeadline(input *bufio.Reader) (string, error) {
+	type result struct {
+		s   string
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		s, err := input.ReadString('\r')
+		ch <- result{s, err}
+	}()
+	select {
+	case r := <-ch:
+		return r.s, r.err
+	case <-time.After(time.Second):
+		return "", fmt.Errorf("timed out")
+	}
+}
+
+// Codex (crossterm) enters the alternate screen, takes the mouse, turns
+// alternate scroll off and asks for focus reports.
+const codexStartup = "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1007l\x1b[?1004h\x1b[?2004h"
+
+func TestVTSnapshotPreservesAlternateScrollReset(t *testing.T) {
+	// Codex lets go of the mouse (as its static pager does) but keeps
+	// alternate scroll off: the wheel must not turn into arrow keys, which
+	// Codex reads as prompt history.
+	tt, input := replayGhosttySnapshot(t, codexStartup+"\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l")
+	tt.Wheel(320, 120, 0, -120)
+	// Focus reports are Codex's own; only the wheel must send nothing.
+	got := readPTYInput(t, tt, input)
+	if rest := strings.NewReplacer("\x1b[I", "", "\x1b[O", "").Replace(got); rest != "\r" {
+		t.Fatalf("wheel after reattach sent %q to the PTY, want nothing", got)
+	}
+}
+
+func TestVTSnapshotKeepsAlternateScrollDefault(t *testing.T) {
+	// A full-screen program that never touched mode 1007 keeps the
+	// terminal's default, which scrolls it with the arrows.
+	tt, input := replayGhosttySnapshot(t, "\x1b[?1049h")
+	tt.Wheel(320, 120, 0, -120)
+	if got := readPTYInput(t, tt, input); !strings.HasPrefix(got, "\x1b[A") {
+		t.Fatalf("wheel after reattach sent %q, want arrow keys", got)
+	}
+}
+
+func TestVTSnapshotPreservesFocusReporting(t *testing.T) {
+	for _, tc := range []struct {
+		name, output string
+		focus        bool
+	}{
+		{"Codex", codexStartup, true},
+		{"disabled", codexStartup + "\x1b[?1004l", false},
+		{"full reset", codexStartup + "\x1bc", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt, input := replayGhosttySnapshot(t, tc.output)
+			tt.SetFocused(false)
+			tt.Frame()
+			tt.SetFocused(true)
+			tt.Frame()
+			got := readPTYInput(t, tt, input)
+			if has := strings.Contains(got, "\x1b[O") && strings.Contains(got, "\x1b[I"); has != tc.focus {
+				t.Fatalf("focus reports after reattach = %q, want reports: %v", got, tc.focus)
+			}
+		})
+	}
+}
+
 // TestVTUltravioletDifferentialRedrawParityWithGhostty reproduces the exact
 // differential primary-screen rendering sequence emitted by agy
 // (charmbracelet/ultraviolet + charmbracelet/x/ansi) while a background tab is
