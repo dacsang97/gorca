@@ -54,6 +54,10 @@ func IsSameLiveProcess(pid int, startedAtMS int64) bool {
 
 // WritePrivateFileAtomic writes data to a temporary sibling restricted to the current OS owner and renames it into place.
 func WritePrivateFileAtomic(path string, data []byte) error {
+	return writePrivateFileAtomic(path, data, replacePrivateFile)
+}
+
+func writePrivateFileAtomic(path string, data []byte, replace func(string, string) error) error {
 	dir := filepath.Dir(path)
 	if err := EnsurePrivateDir(dir); err != nil {
 		return err
@@ -89,7 +93,7 @@ func WritePrivateFileAtomic(path string, data []byte) error {
 		cleanup()
 		return err
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := replace(tmpName, path); err != nil {
 		cleanup()
 		return err
 	}
