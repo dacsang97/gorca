@@ -3,12 +3,9 @@ package terminalpane
 import "errors"
 
 func (c *OrcadTermConn) setDesktopActive(windowActive, focused bool) {
-	if !c.remoteViewport {
-		return
-	}
 	c.mu.Lock()
 	active := windowActive && focused
-	sync := windowActive && (!c.desktopWindowActive || active && !c.desktopActive) &&
+	sync := c.remoteViewport && windowActive && (!c.desktopWindowActive || active && !c.desktopActive) &&
 		c.canResizePairedViewport() && c.desktopCols > 0
 	c.desktopActive, c.desktopWindowActive = active, windowActive
 	if !active {
@@ -23,11 +20,18 @@ func (c *OrcadTermConn) setDesktopActive(windowActive, focused bool) {
 // Record actual interaction, not VT focus replies or other background writes.
 // The input writer sends the claim before the keystroke over the same stream.
 func (c *OrcadTermConn) noteDesktopActivity() {
+	c.mu.Lock()
+	// Keyboard/text input only arrives while this terminal has focus in an active window.
+	c.desktopActive = true
+	c.desktopWindowActive = true
+	mismatch := c.desktopCols > 0 && c.desktopRows > 0 && c.lastCols > 0 && c.lastRows > 0 &&
+		(c.desktopCols != c.lastCols || c.desktopRows != c.lastRows)
 	if c.remoteViewport {
-		c.mu.Lock()
-		c.claimOnNextWrite = c.desktopFitMode != "desktop-fit"
-		c.mu.Unlock()
+		c.claimOnNextWrite = c.desktopFitMode != "desktop-fit" || mismatch
+	} else {
+		c.claimOnNextWrite = c.desktopFitMode == "remote-desktop-fit"
 	}
+	c.mu.Unlock()
 }
 
 // The host sends its mobile fit and driver events separately from the snapshot.
@@ -60,7 +64,11 @@ func (c *OrcadTermConn) updatePairedViewport(cols, rows int) error {
 	claim := c.desktopActive && (!measured || changed)
 	passive := changed && (c.desktopFitMode == "desktop-fit" && c.desktopWindowActive ||
 		c.desktopFitMode == "remote-desktop-fit" && measured)
+	notify := c.onMobileState
 	c.mu.Unlock()
+	if measured && changed && notify != nil {
+		notify()
+	}
 	if !ready || c.sender == nil {
 		return nil
 	}
@@ -87,7 +95,11 @@ func (c *OrcadTermConn) claimDesktopViewport(requireActive bool) error {
 	c.mu.Lock()
 	cols, rows := c.desktopCols, c.desktopRows
 	closed := c.closed
-	allowed := !requireActive || (c.desktopActive && c.canResizePairedViewport() && cols > 0 && rows > 0)
+	canResize := c.canResizePairedViewport()
+	if !c.remoteViewport {
+		canResize = c.viewportReady && !c.mobileFit && c.mobileDriverID == ""
+	}
+	allowed := !requireActive || (c.desktopActive && canResize && cols > 0 && rows > 0)
 	c.mu.Unlock()
 	if !allowed {
 		return nil

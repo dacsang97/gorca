@@ -241,6 +241,75 @@ func TestPairedTerminalRefitsUnfocusedSplitDown(t *testing.T) {
 	}
 }
 
+func TestPairedTerminalShowsFitChipAndClaimsOnTypingWhenGridSmallerEvenUnderDesktopFit(t *testing.T) {
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	p := &pairedViewportPeer{frames: make(chan string, 16)}
+	var term *terminal.Terminal
+	applied := make(chan struct{}, 1)
+	conn := NewOrcadTermConn(p, 1, func(cols, rows int) {
+		term.Resize(cols, rows)
+		applied <- struct{}{}
+	}, nil)
+	conn.remoteViewport = true
+	defer conn.Close()
+	var err error
+	term, err = terminal.New(terminal.Options{Conn: conn, ResizeByConn: true, Font: terminalFont(14)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	sess := &PaneSession{Conn: conn, Term: term, onRestore: func() {
+		if err := conn.claimDesktopViewport(false); err != nil {
+			t.Error(err)
+		}
+	}}
+	// Simulate a host whose PTY is smaller (40x12) while reporting desktop-fit.
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "fit-override-changed", Mode: "desktop-fit"})
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: "driver-changed", Driver: &orcarpc.MultiplexDriverInfo{Kind: "idle"}})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, Payload: []byte(`{"cols":40,"rows":12}`)})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd})
+	waitViewportResize(t, applied)
+
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, sess, theme.Dark)
+	}, 640, 420)
+	tt.SetWindowActive(false)
+	// Drain initial passive resize so desktopCols/desktopRows are measured (>40x12).
+	select {
+	case <-p.frames:
+	case <-time.After(time.Second):
+		t.Fatal("expected initial passive measurement")
+	}
+	// Grid differs from PTY (40x12), so "Fit this window" chip must be clickable.
+	tt.SetWindowActive(true)
+	if err := tt.Click("Fit this window"); err != nil {
+		t.Fatalf("Fit this window chip missing when remote grid differs: %v", err)
+	}
+	// Drain click claim, then keep PTY at 40x12 and verify typing auto-claims too.
+	for len(p.frames) > 0 {
+		<-p.frames
+	}
+	tt.Type("x")
+	gotClaim := false
+	gotInput := false
+	deadline := time.After(time.Second)
+	for !gotClaim || !gotInput {
+		select {
+		case frame := <-p.frames:
+			if len(frame) >= 6 && frame[:6] == "claim " {
+				gotClaim = true
+			}
+			if frame == "input x" {
+				gotInput = true
+			}
+		case <-deadline:
+			t.Fatalf("typing did not auto-claim smaller remote viewport: claim=%v input=%v", gotClaim, gotInput)
+		}
+	}
+}
+
 func waitViewportResize(t *testing.T, applied <-chan struct{}) {
 	t.Helper()
 	select {

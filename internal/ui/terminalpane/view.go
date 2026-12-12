@@ -185,13 +185,28 @@ func renderViewportOverlay(c *ui.Context, sess *PaneSession, pal theme.Palette) 
 	pending := sess.restorePending.Load()
 	if !st.MobileDriving && !st.MobileFit {
 		sess.OverlayCollapsedForDriver = ""
-		if st.RemoteDesktopFit && uikit.Button(c, "Fit this window", pal, uikit.ButtonProps{
-			Variant:  uikit.BtnDefault,
-			Size:     theme.SizeSM,
-			Disabled: pending,
-			Loading:  pending,
-		}).Absolute().Top(10).Right(12).ZIndex(50).Clicked() {
-			restore = true
+		gridDiffers := st.DesktopCols > 0 && st.DesktopRows > 0 &&
+			st.LastCols > 0 && st.LastRows > 0 &&
+			(st.DesktopCols != st.LastCols || st.DesktopRows != st.LastRows)
+		showFitChip := (st.RemoteDesktopFit && (gridDiffers || st.DesktopCols == 0 || st.LastCols == 0)) ||
+			(st.RemoteViewport && gridDiffers)
+		if showFitChip {
+			chip := ui.Row(c).Absolute().Top(10).Right(12).ZIndex(50).
+				PaddingLeft(10).PaddingRight(6).PaddingY(4).Gap(7).Radius(theme.RadiusPill).
+				AlignItems(ui.Center).Background(pal.BgElevated)
+			pal.Elevate(chip, theme.ElevationOverlay)
+			chip.Children(func() {
+				ui.Icon(c, icons.Terminal).Size(13, 13).TextColor(pal.TextMuted).Shrink(0)
+				ui.Text(c, "Sized for another window").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(pal.TextPrimary).SingleLine()
+				if uikit.Button(c, "Fit this window", pal, uikit.ButtonProps{
+					Variant:  uikit.BtnPrimary,
+					Size:     theme.SizeSM,
+					Disabled: pending,
+					Loading:  pending,
+				}).Clicked() {
+					restore = true
+				}
+			})
 		}
 		if restore {
 			sess.TriggerRestore()

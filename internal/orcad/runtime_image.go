@@ -43,6 +43,11 @@ func (s *Supervisor) StagePackagedRuntimeImage() error {
 			return err
 		}
 	}
+	if bundle.ConPTYDir != "" && bundle.ConPTYDLLSHA256 != "" && bundle.OpenConsoleSHA256 != "" {
+		if err := stageConPTYAssets(dir, bundle.ConPTYDir, bundle.RuntimeImageSHA256, bundle.ConPTYDLLSHA256, bundle.OpenConsoleSHA256); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -260,6 +265,64 @@ func stageCompanionCLIImage(profile, verifiedSource, runtimeDigest, cliDigest st
 		return "", err
 	}
 	return targetBin, nil
+}
+
+func stageConPTYAssets(profile, sourceDir, runtimeDigest, dllDigest, openConsoleDigest string) error {
+	if !validRuntimeImageDigest(runtimeDigest) || !validRuntimeImageDigest(dllDigest) || !validRuntimeImageDigest(openConsoleDigest) {
+		return errors.New("orcad: invalid ConPTY asset digest")
+	}
+	genDir := filepath.Join(profile, runtimeImageDir, runtimeDigest)
+	if info, err := os.Lstat(genDir); err != nil || !info.IsDir() {
+		return fmt.Errorf("runtime generation directory unavailable: %s", genDir)
+	}
+	return syncConPTYDir(sourceDir, filepath.Join(genDir, "conpty"), dllDigest, openConsoleDigest)
+}
+
+func activateConPTYAssets(profile, sourceDir, dllDigest, openConsoleDigest string) error {
+	if sourceDir == "" || !validRuntimeImageDigest(dllDigest) || !validRuntimeImageDigest(openConsoleDigest) {
+		return nil
+	}
+	currentDir := filepath.Join(profile, runtimeImageDir, runtimeImageCurrentDir)
+	if info, err := os.Lstat(currentDir); err != nil || !info.IsDir() {
+		return fmt.Errorf("runtime current directory unavailable: %s", currentDir)
+	}
+	return syncConPTYDir(sourceDir, filepath.Join(currentDir, "conpty"), dllDigest, openConsoleDigest)
+}
+
+func syncConPTYDir(sourceDir, targetDir, dllDigest, openConsoleDigest string) error {
+	if err := os.MkdirAll(targetDir, 0o700); err != nil {
+		return err
+	}
+	_ = restrictPathOwnerOnly(targetDir, true)
+	for _, pair := range [][2]string{
+		{"conpty.dll", dllDigest},
+		{"OpenConsole.exe", openConsoleDigest},
+	} {
+		name, want := pair[0], pair[1]
+		dst := filepath.Join(targetDir, name)
+		if got, err := fileSHA256Hex(dst); err == nil && got == want {
+			continue
+		}
+		tmpDir, err := os.MkdirTemp(targetDir, ".conpty-stage-")
+		if err != nil {
+			return err
+		}
+		tmpFile := filepath.Join(tmpDir, name)
+		err = copyRuntimeImage(filepath.Join(sourceDir, name), tmpFile, want)
+		if err == nil {
+			err = os.Rename(tmpFile, dst)
+		}
+		_ = os.RemoveAll(tmpDir)
+		if err != nil {
+			// On Windows a running orcad may still hold the same conpty.dll open;
+			// succeed if the destination already matches the desired digest.
+			if got, hErr := fileSHA256Hex(dst); hErr == nil && got == want {
+				continue
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 func copyRuntimeImage(source, target, digest string) error {

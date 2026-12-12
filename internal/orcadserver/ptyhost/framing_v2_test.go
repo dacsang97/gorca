@@ -182,8 +182,8 @@ func TestVTStateQueryStripWideWidthAndMeta(t *testing.T) {
 		t.Fatalf("SnapshotANSI missing resync hygiene prefix: %q", snap2.SnapshotANSI[:min(24, len(snap2.SnapshotANSI))])
 	}
 
-	replies := answerUnattachedQueries([]byte("\x1b[c\x1b[6\x18\x1b[5n\x1b]10;?\x07"))
-	if len(replies) != 3 || string(replies[1]) != "\x1b[0n" {
+	replies := answerUnattachedQueries([]byte("\x1b[c\x1b[6\x18\x1b[5n\x1b[?u\x1b]10;?\x07"))
+	if len(replies) != 4 || string(replies[1]) != "\x1b[0n" || string(replies[2]) != "\x1b[?0u" {
 		t.Fatalf("unexpected detached replies after cancelled cursor probe: %q", replies)
 	}
 }

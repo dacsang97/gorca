@@ -34,7 +34,7 @@ func TestTerminalPastesClipboardImagesAndPreservesText(t *testing.T) {
 			return sess.attachments.paste(d, true, sess.Term.Paste)
 		},
 		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
-			return mods == ui.Ctrl && key == ui.KeyV && sess.pasteClipboardAttachment()
+			return runtime.GOOS != "windows" && mods == ui.Ctrl && key == ui.KeyV && sess.pasteClipboardAttachment()
 		},
 	})
 	if err != nil {
@@ -68,9 +68,6 @@ func TestTerminalPastesClipboardImagesAndPreservesText(t *testing.T) {
 	}
 	imageRep := transfer.Bytes("image/bmp", encoded.Bytes())
 	tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.Text, []byte("typed text")), imageRep)))
-	if runtime.GOOS == "windows" {
-		pasteKey = ui.Ctrl | ui.Shift
-	}
 	tt.Key(pasteKey, ui.KeyV)
 	if got := readPTY(); got != "typed text" {
 		t.Fatalf("plain text paste = %q", got)
@@ -214,5 +211,16 @@ func TestTerminalNativeDropPastesHostPaths(t *testing.T) {
 	n, err := peer.Read(wire[:])
 	if err != nil || string(wire[:n]) != "/remote/tmp/first.png /remote/tmp/second.png " {
 		t.Fatalf("drop sent %q to remote terminal, err=%v", wire[:n], err)
+	}
+}
+
+func TestTerminalAttachmentQuotesRemoteWindowsPath(t *testing.T) {
+	sent := make(chan string, 1)
+	a := terminalAttachments{upload: func(context.Context, []byte, string) (string, error) { return "", nil }}
+	a.sendPaths([]string{`C:\Users\O'Brien\AppData\Local\Temp\shot.png`}, func(s string) { sent <- s })
+	got := <-sent
+	want := `'C:\Users\O''Brien\AppData\Local\Temp\shot.png' `
+	if got != want {
+		t.Fatalf("remote Windows path quoting = %q, want %q", got, want)
 	}
 }

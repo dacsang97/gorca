@@ -3,10 +3,13 @@
 package ptyhost
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,13 +26,162 @@ const (
 
 var (
 	kernel32                 = windows.NewLazySystemDLL("kernel32.dll")
-	procCreatePseudoConsole  = kernel32.NewProc("CreatePseudoConsole")
-	procResizePseudoConsole  = kernel32.NewProc("ResizePseudoConsole")
-	procClosePseudoConsole   = kernel32.NewProc("ClosePseudoConsole")
 	procInitProcThreadAttr   = kernel32.NewProc("InitializeProcThreadAttributeList")
 	procUpdateProcThreadAttr = kernel32.NewProc("UpdateProcThreadAttribute")
 	procDeleteProcThreadAttr = kernel32.NewProc("DeleteProcThreadAttributeList")
 )
+
+type conptyProcs struct {
+	create *windows.LazyProc
+	resize *windows.LazyProc
+	close  *windows.LazyProc
+	modern bool
+}
+
+var (
+	conptyOnce   sync.Once
+	cachedConPTY *conptyProcs
+)
+
+func openConsoleArchDir() string {
+	switch runtime.GOARCH {
+	case "arm64":
+		return "arm64"
+	case "386":
+		return "x86"
+	default:
+		return "x64"
+	}
+}
+
+func isRegularFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
+}
+
+func hasOpenConsoleBeside(dllPath string) bool {
+	dir := filepath.Dir(dllPath)
+	return isRegularFile(filepath.Join(dir, "OpenConsole.exe")) ||
+		isRegularFile(filepath.Join(dir, openConsoleArchDir(), "OpenConsole.exe"))
+}
+
+func candidateConPTYDLLPaths() []string {
+	var cands []string
+	seen := make(map[string]struct{})
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		key := strings.ToLower(p)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		cands = append(cands, p)
+	}
+	for _, envName := range []string{"GORCA_CONPTY_DLL", "ORCA_CONPTY_DLL"} {
+		add(os.Getenv(envName))
+	}
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		add(filepath.Join(exeDir, "conpty", "conpty.dll"))
+		add(filepath.Join(exeDir, "conpty.dll"))
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		add(filepath.Join(cwd, "resources", "windows-"+runtime.GOARCH, "orcad-payload", "conpty", "conpty.dll"))
+	}
+	return cands
+}
+
+func resolveConPTYProcs() *conptyProcs {
+	conptyOnce.Do(func() {
+		for _, dllPath := range candidateConPTYDLLPaths() {
+			if !isRegularFile(dllPath) || !hasOpenConsoleBeside(dllPath) {
+				continue
+			}
+			dll := windows.NewLazyDLL(dllPath)
+			create := dll.NewProc("CreatePseudoConsole")
+			resize := dll.NewProc("ResizePseudoConsole")
+			closeFn := dll.NewProc("ClosePseudoConsole")
+			if create.Find() == nil && resize.Find() == nil && closeFn.Find() == nil {
+				cachedConPTY = &conptyProcs{
+					create: create,
+					resize: resize,
+					close:  closeFn,
+					modern: true,
+				}
+				return
+			}
+		}
+		cachedConPTY = &conptyProcs{
+			create: kernel32.NewProc("CreatePseudoConsole"),
+			resize: kernel32.NewProc("ResizePseudoConsole"),
+			close:  kernel32.NewProc("ClosePseudoConsole"),
+			modern: false,
+		}
+	})
+	return cachedConPTY
+}
+
+// SupportsKittyGraphics reports whether the active Windows ConPTY backend can pass
+// through Kitty graphics APC sequences without printing their payload as visible text.
+// Windows 10's inbox kernel32 ConPTY strips ESC _ and prints APC payloads literally;
+// bundled modern conpty.dll (OpenConsole 1.22+) passes APC, CSI-u, OSC 7 ST, and
+// bracketed paste through intact.
+func SupportsKittyGraphics() bool {
+	return resolveConPTYProcs().modern
+}
+
+// startupDA1Filter intercepts the initial DA1 query (\x1b[c or \x1b[0c) emitted by
+// modern ConPTY 1.22+ at spawn, which blocks child output until answered.
+type startupDA1Filter struct {
+	answered bool
+	pending  []byte
+}
+
+var startupDA1Reply = []byte("\x1b[?62;22c")
+
+func (f *startupDA1Filter) filter(chunk []byte) (out []byte, reply []byte) {
+	if f.answered || len(chunk) == 0 {
+		return chunk, nil
+	}
+	in := chunk
+	if len(f.pending) > 0 {
+		in = make([]byte, len(f.pending)+len(chunk))
+		copy(in, f.pending)
+		copy(in[len(f.pending):], chunk)
+		f.pending = f.pending[:0]
+	}
+	for i := range in {
+		if in[i] != 0x1b {
+			continue
+		}
+		rem := in[i:]
+		if bytes.HasPrefix(rem, []byte("\x1b[c")) {
+			f.answered = true
+			out = make([]byte, 0, len(in)-3)
+			out = append(out, in[:i]...)
+			out = append(out, in[i+3:]...)
+			return out, startupDA1Reply
+		}
+		if bytes.HasPrefix(rem, []byte("\x1b[0c")) {
+			f.answered = true
+			out = make([]byte, 0, len(in)-4)
+			out = append(out, in[:i]...)
+			out = append(out, in[i+4:]...)
+			return out, startupDA1Reply
+		}
+		if len(rem) < 4 && (bytes.HasPrefix([]byte("\x1b[c"), rem) || bytes.HasPrefix([]byte("\x1b[0c"), rem)) {
+			f.pending = append(f.pending[:0], rem...)
+			return in[:i], nil
+		}
+	}
+	return in, nil
+}
 
 type startupInfoEx struct {
 	StartupInfo   windows.StartupInfo
@@ -38,6 +190,7 @@ type startupInfoEx struct {
 
 type winPTYSession struct {
 	id      uint32
+	procs   *conptyProcs
 	hpc     windows.Handle
 	inPipe  *os.File
 	outPipe *os.File
@@ -106,7 +259,8 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 	if req.File == "" {
 		return BridgeSpawnResponse{}, errors.New("conpty: missing executable")
 	}
-	if err := procCreatePseudoConsole.Find(); err != nil {
+	procs := resolveConPTYProcs()
+	if err := procs.create.Find(); err != nil {
 		return BridgeSpawnResponse{}, fmt.Errorf("conpty: CreatePseudoConsole unavailable: %w", err)
 	}
 	b.mu.Lock()
@@ -139,7 +293,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 	}
 
 	var hpc windows.Handle
-	r1, _, _ := procCreatePseudoConsole.Call(
+	r1, _, _ := procs.create.Call(
 		packCoord(cols, rows),
 		uintptr(ptyInRead),
 		uintptr(ptyOutWrite),
@@ -159,7 +313,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 	attrBuf := make([]byte, attrSize)
 	rInit, _, initErr := procInitProcThreadAttr.Call(uintptr(unsafe.Pointer(&attrBuf[0])), 1, 0, uintptr(unsafe.Pointer(&attrSize)))
 	if rInit == 0 {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		_, _, _ = procs.close.Call(uintptr(hpc))
 		_ = windows.CloseHandle(ptyInWrite)
 		_ = windows.CloseHandle(ptyOutRead)
 		return BridgeSpawnResponse{}, fmt.Errorf("conpty: init attr list: %w", initErr)
@@ -176,7 +330,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 		0,
 	)
 	if rUpd == 0 {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		_, _, _ = procs.close.Call(uintptr(hpc))
 		_ = windows.CloseHandle(ptyInWrite)
 		_ = windows.CloseHandle(ptyOutRead)
 		return BridgeSpawnResponse{}, fmt.Errorf("conpty: update attr list: %w", updErr)
@@ -191,7 +345,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 	}
 	cmdLinePtr, err := windows.UTF16PtrFromString(buildWinCmdLine(req.File, req.Args))
 	if err != nil {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		_, _, _ = procs.close.Call(uintptr(hpc))
 		_ = windows.CloseHandle(ptyInWrite)
 		_ = windows.CloseHandle(ptyOutRead)
 		return BridgeSpawnResponse{}, err
@@ -200,7 +354,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 	if req.CWD != "" {
 		cwdPtr, err = windows.UTF16PtrFromString(req.CWD)
 		if err != nil {
-			_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+			_, _, _ = procs.close.Call(uintptr(hpc))
 			_ = windows.CloseHandle(ptyInWrite)
 			_ = windows.CloseHandle(ptyOutRead)
 			return BridgeSpawnResponse{}, err
@@ -211,7 +365,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 	if len(req.Env) > 0 {
 		envBlock, envErr := buildWinEnvBlock(req.Env)
 		if envErr != nil {
-			_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+			_, _, _ = procs.close.Call(uintptr(hpc))
 			_ = windows.CloseHandle(ptyInWrite)
 			_ = windows.CloseHandle(ptyOutRead)
 			return BridgeSpawnResponse{}, envErr
@@ -234,7 +388,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 		&pi,
 	)
 	if err != nil {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+		_, _, _ = procs.close.Call(uintptr(hpc))
 		_ = windows.CloseHandle(ptyInWrite)
 		_ = windows.CloseHandle(ptyOutRead)
 		return BridgeSpawnResponse{}, fmt.Errorf("conpty: CreateProcess %s: %w", req.File, err)
@@ -266,6 +420,7 @@ func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (Bri
 
 	sess := &winPTYSession{
 		id:      req.PtyID,
+		procs:   procs,
 		hpc:     hpc,
 		inPipe:  os.NewFile(uintptr(ptyInWrite), "conpty-in"),
 		outPipe: os.NewFile(uintptr(ptyOutRead), "conpty-out"),
@@ -304,7 +459,7 @@ func (b *NativePTYBackend) closeSession(sess *winPTYSession) {
 		sess.job = 0
 	}
 	if sess.hpc != 0 {
-		_, _, _ = procClosePseudoConsole.Call(uintptr(sess.hpc))
+		_, _, _ = sess.procs.close.Call(uintptr(sess.hpc))
 		sess.hpc = 0
 	}
 	if sess.inPipe != nil {
@@ -333,18 +488,31 @@ func (b *NativePTYBackend) pumpSession(sess *winPTYSession) {
 		sess.hpc = 0
 		sess.mu.Unlock()
 		if hpc != 0 {
-			_, _, _ = procClosePseudoConsole.Call(uintptr(hpc))
+			_, _, _ = sess.procs.close.Call(uintptr(hpc))
 		}
 		exitCh <- exitCode
 	}()
 
+	var da1 *startupDA1Filter
+	if sess.procs != nil && sess.procs.modern {
+		da1 = &startupDA1Filter{}
+	}
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := sess.outPipe.Read(buf)
-		if n > 0 && b.onData != nil {
+		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
-			b.onData(sess.id, 0, chunk)
+			if da1 != nil {
+				var reply []byte
+				chunk, reply = da1.filter(chunk)
+				if len(reply) > 0 && sess.inPipe != nil {
+					_, _ = sess.inPipe.Write(reply)
+				}
+			}
+			if len(chunk) > 0 && b.onData != nil {
+				b.onData(sess.id, 0, chunk)
+			}
 		}
 		if err != nil {
 			break
@@ -415,7 +583,7 @@ func (b *NativePTYBackend) Resize(_ context.Context, ptyID uint32, cols, rows ui
 	if hpc == 0 {
 		return nil
 	}
-	r1, _, _ := procResizePseudoConsole.Call(uintptr(hpc), packCoord(cols, rows))
+	r1, _, _ := sess.procs.resize.Call(uintptr(hpc), packCoord(cols, rows))
 	if r1 != 0 {
 		return fmt.Errorf("conpty: ResizePseudoConsole failed (HRESULT 0x%x)", uint32(r1))
 	}

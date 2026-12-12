@@ -196,7 +196,7 @@ func (a terminalAttachments) sendPaths(paths []string, send func(string)) {
 		if strings.ContainsFunc(p, func(r rune) bool {
 			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/._-:", r))
 		}) {
-			if runtime.GOOS == "windows" && a.upload == nil {
+			if isWindowsAttachmentPath(p) || (runtime.GOOS == "windows" && a.upload == nil) {
 				p = "'" + strings.ReplaceAll(p, "'", "''") + "'"
 			} else {
 				p = "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
@@ -208,6 +208,13 @@ func (a terminalAttachments) sendPaths(paths []string, send func(string)) {
 	if out.Len() != 0 {
 		send(out.String())
 	}
+}
+
+func isWindowsAttachmentPath(p string) bool {
+	if len(p) >= 3 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' && (p[2] == '\\' || p[2] == '/') {
+		return true
+	}
+	return strings.HasPrefix(p, `\\`)
 }
 
 func (a terminalAttachments) report(message string) {
