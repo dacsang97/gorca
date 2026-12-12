@@ -348,12 +348,13 @@ func (c *Client) FilesReadTerminalArtifactPreview(ctx context.Context, worktreeI
 	return &res, nil
 }
 
-func (c *Client) FilesResolveTerminalPath(ctx context.Context, worktreeID, rawLink string) (*ResolvedTerminalPath, error) {
+func (c *Client) FilesResolveTerminalPath(ctx context.Context, worktreeID, terminalHandle, rawLink string) (*ResolvedTerminalPath, error) {
 	var res ResolvedTerminalPath
-	if err := c.Call(ctx, "files.resolveTerminalPath", map[string]any{
-		"worktree": WorktreeSelector(worktreeID),
-		"pathText": rawLink,
-	}, &res); err != nil {
+	params := map[string]any{"worktree": WorktreeSelector(worktreeID), "pathText": rawLink}
+	if terminalHandle != "" {
+		params["terminal"] = terminalHandle
+	}
+	if err := c.Call(ctx, "files.resolveTerminalPath", params, &res); err != nil {
 		return nil, err
 	}
 	return &res, nil

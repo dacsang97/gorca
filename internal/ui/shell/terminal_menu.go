@@ -124,15 +124,15 @@ func titleFromAgentPrompt(prompt string) string {
 	return orcarpc.PromptDerivedTitle(prompt)
 }
 
-func restoreCustomTabTitles(root *splittree.Node, old []splittree.Tab) {
-	type savedMeta struct{ custom, generated, shell string }
+func restoreCustomTabTitles(root *splittree.Node, old []splittree.Tab, localTitles map[string]string) {
+	type savedMeta struct{ custom, generated, shell, agent string }
 	var metaByID map[string]savedMeta
 	for _, tab := range old {
 		if tab.CustomTitle != "" || tab.GeneratedTitle != "" || tab.Shell != "" {
 			if metaByID == nil {
 				metaByID = make(map[string]savedMeta)
 			}
-			metaByID[tab.ID] = savedMeta{tab.CustomTitle, tab.GeneratedTitle, tab.Shell}
+			metaByID[tab.ID] = savedMeta{tab.CustomTitle, tab.GeneratedTitle, tab.Shell, tab.Agent}
 		}
 	}
 	if len(metaByID) == 0 {
@@ -148,7 +148,8 @@ func restoreCustomTabTitles(root *splittree.Node, old []splittree.Tab) {
 			m := metaByID[tab.ID]
 			if m.custom != "" {
 				tab.Title, tab.CustomTitle = m.custom, m.custom
-			} else if m.generated != "" && tab.CustomTitle == "" {
+			} else if m.generated != "" && tab.CustomTitle == "" && tab.Agent == m.agent && localTitles[tab.TerminalHandle] == "" {
+				// Keep the first prompt across follow-up snapshots for this agent.
 				tab.Title, tab.GeneratedTitle = m.generated, m.generated
 			}
 			if tab.Shell == "" && m.shell != "" {

@@ -106,11 +106,11 @@ func (a *App) setLocalHookTitles(titles map[string]string) {
 	for _, pane := range a.Layout.AllWorkspacePanes() {
 		for i := range pane.Tabs {
 			tab := &pane.Tabs[i]
-			if tab.Kind != splittree.TabTerminal || tab.TerminalHandle == "" || tab.CustomTitle != "" || tab.GeneratedTitle != "" {
+			if tab.Kind != splittree.TabTerminal || tab.TerminalHandle == "" || tab.CustomTitle != "" {
 				continue
 			}
 			localTitle := copied[tab.TerminalHandle]
-			if localTitle == "" {
+			if localTitle == "" || localTitle == tab.GeneratedTitle {
 				continue
 			}
 			tab.GeneratedTitle = localTitle
@@ -319,7 +319,7 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		previous.Root, previous.FocusedPaneID = a.Layout.Root, a.Layout.FocusedPaneID
 	}
 	retainLocalOnlyTabs(root, previous.Root, previous.FocusedPaneID)
-	restoreCustomTabTitles(root, oldTabs)
+	restoreCustomTabTitles(root, oldTabs, localTitles)
 	next := splittree.Layout{Root: root}
 	// A newly added group can take focus; a refresh of existing groups
 	// must not override the desktop's pane selection.

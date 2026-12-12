@@ -2,6 +2,7 @@ package explorer
 
 import (
 	"cmp"
+	"io/fs"
 	"path"
 	"slices"
 	"strings"
@@ -44,6 +45,7 @@ type TreeState struct {
 	renderedScope uint64
 	outline       ui.OutlineState[treeItem]
 	selected      int
+	revealFolder  string
 	action        treeAction
 }
 
@@ -63,6 +65,31 @@ func (t *TreeState) ResetForWorktree(wtID, label, rootPath string) {
 	t.revision++
 	t.dirs = make(map[string]directory)
 	t.gitMarks = nil
+}
+
+// RevealDirectory expands a workspace-relative folder and its parents on the UI thread.
+// The empty path reveals the workspace root.
+func (t *TreeState) RevealDirectory(wtID, folder string) bool {
+	view := t.view()
+	if wtID == "" || wtID != view.worktreeID || (folder != "" && (folder == "." || !fs.ValidPath(folder))) {
+		return false
+	}
+	t.syncOutline(view.scope)
+	t.revealFolder = folder
+	for ; folder != "" && folder != "."; folder = path.Dir(folder) {
+		t.outline.Open.Add(treeItem{path: folder, kind: folderItem})
+	}
+	return true
+}
+
+func (t *TreeState) syncOutline(scope uint64) {
+	if t.renderedScope != scope {
+		t.outline = ui.OutlineState[treeItem]{}
+		t.selected = -1
+		t.action = treeAction{}
+		t.revealFolder = ""
+		t.renderedScope = scope
+	}
 }
 
 type treeView struct {

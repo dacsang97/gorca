@@ -55,6 +55,8 @@ The left sidebar holds projects, spaces, and agents. Open the right sidebar from
 
 On macOS, **⌘ Backspace** clears the terminal input line. The terminal includes Nerd Font prompt symbols; no separate font installation is needed. When GOrca is paired to an Orca desktop host, selecting a synced tab also selects it on that host.
 
+Hold **⌘** on macOS or **Ctrl** on Windows/Linux while hovering over terminal output to underline a URL or path. Click while holding the key to open the URL in your browser, open a file in the editor, or reveal a folder in **Files**. Local folders outside the workspace are revealed in your system file manager.
+
 Paste a screenshot or copied files, or drop files onto a terminal pane, to insert their paths without running a command. For paired hosts, GOrca uploads files into the host’s temporary directory rather than the worktree (up to 18 MiB per file).
 
 ### Resume terminal programs after a restart

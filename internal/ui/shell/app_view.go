@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -331,26 +332,51 @@ func (a *App) UpdateTerminalTitle(handle, title string) {
 	}
 }
 
-// OpenTerminalFileLink resolves a clicked file link (e.g. `cmd/main.go:42:5`) via files.resolveTerminalPath
-// and opens it in an Editor tab at the exact line & column.
-func (a *App) OpenTerminalFileLink(wtID, rawLink string) {
+// OpenTerminalFileLink opens a file or reveals a folder resolved by the terminal's host.
+func (a *App) OpenTerminalFileLink(wtID, terminalHandle, rawLink string) {
+	cl := a.Client()
+	if wtID == "" {
+		wtID = a.Store.Snapshot().ActiveWorktreeID
+	}
+	if cl == nil || wtID == "" || rawLink == "" {
+		return
+	}
 	go func() {
-		cl := a.Client()
-		if cl == nil || rawLink == "" {
-			return
-		}
-		if wtID == "" {
-			wtID = a.Store.Snapshot().ActiveWorktreeID
-		}
-		if wtID == "" {
-			return
-		}
 		pathPart, line, col := splitLinkLineCol(rawLink)
-		res, err := cl.FilesResolveTerminalPath(context.Background(), wtID, pathPart)
-		if err != nil || res == nil || !res.Exists || res.IsDirectory {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		res, err := cl.FilesResolveTerminalPath(ctx, wtID, terminalHandle, pathPart)
+		if a.Client() != cl {
 			return
+		}
+		if err != nil || res == nil || !res.Exists {
+			a.PostToast("Could not resolve terminal path: " + pathPart)
+			return
+		}
+		targetWT := wtID
+		if res.Worktree != "" {
+			targetWT = strings.TrimPrefix(res.Worktree, "id:")
 		}
 		rel := res.RelativePath
+		if res.IsDirectory {
+			a.postUI(func() {
+				if a.Client() != cl {
+					return
+				}
+				wt := a.Store.Snapshot().WorktreeByID[targetWT]
+				if (rel != "" || (wt.Path != "" && wt.Path == res.AbsolutePath)) &&
+					a.Explorer.RevealDirectory(targetWT, rel) {
+					a.selectRightPanel(RightTabFiles, targetWT)
+					a.InvalidateViews()
+				} else if a.isLocalWorktree(cl, targetWT) && filepath.IsAbs(res.AbsolutePath) {
+					// Reveal rather than launch: a directory may be an app bundle.
+					mygo.Shell.ShowItemInFolder(res.AbsolutePath)
+				} else {
+					a.PostToast("Folder is outside the current workspace: " + pathPart)
+				}
+			})
+			return
+		}
 		if t := res.OpenTarget; rel == "" && t != nil && t.Kind == "absolute-file" && t.GrantID != "" {
 			// Files outside every workspace come back with a read-only grant.
 			a.openOutsideFile(cl, wtID, t.AbsolutePath, t.GrantID, max(line-1, 0), max(col-1, 0))
@@ -358,10 +384,6 @@ func (a *App) OpenTerminalFileLink(wtID, rawLink string) {
 		}
 		if rel == "" {
 			rel = pathPart
-		}
-		targetWT := wtID
-		if res.Worktree != "" {
-			targetWT = strings.TrimPrefix(res.Worktree, "id:")
 		}
 		a.openFileAsync(targetWT, rel, max(line-1, 0), max(col-1, 0))
 	}()
