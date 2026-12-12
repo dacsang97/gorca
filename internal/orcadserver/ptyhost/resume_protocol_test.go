@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// These vectors come from https://www.superlogical.com/rex/docs/build/program-resume.
+// These vectors come from the published program-resume protocol documentation.
 const (
 	resumeVectorToken = "dummy-token-replace-me"
 	resumeVectorTime  = 1795543200

@@ -171,8 +171,16 @@ type App struct {
 	Browsers       map[string]*browserpane.State
 	Chats          map[string]*chatpane.SessionState
 	Docs           map[string]*editorpane.DocState
+	docLoads       map[string]*editorDocLoad
 	Diffs          map[string]*gitpane.DiffReviewState
 	Comments       map[string][]gitpane.ReviewComment
+}
+
+// editorDocLoad is the per-read token for an editor hydration in flight. Its
+// identity distinguishes overlapping reads without exposing a blank document.
+// It must occupy memory: pointers to distinct zero-sized values may compare equal.
+type editorDocLoad struct {
+	_ byte
 }
 
 // TerminalAdapter decouples headless shell tests (which don't load libghostty-vt)
@@ -212,6 +220,7 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		Browsers:       make(map[string]*browserpane.State),
 		Chats:          make(map[string]*chatpane.SessionState),
 		Docs:           make(map[string]*editorpane.DocState),
+		docLoads:       make(map[string]*editorDocLoad),
 		Diffs:          make(map[string]*gitpane.DiffReviewState),
 		Comments:       make(map[string][]gitpane.ReviewComment),
 		chatCancels:    make(map[string]context.CancelFunc),
@@ -244,6 +253,12 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 	a.tabSelection, a.tabSelectionQueued, a.tabSnapshotRevisions = nil, nil, nil
 	clear(a.restoringTabs)
 	clear(a.wakingTabs)
+	for id, cancel := range a.chatCancels {
+		cancel()
+		delete(a.chatCancels, id)
+	}
+	// Reads tied to the previous client cannot populate these tabs.
+	clear(a.docLoads)
 	a.Migration = &MigrationModalState{ActiveProfileID: a.Migration.ActiveProfileID}
 	a.client = c
 	wtID := a.gitData.WorktreeID
@@ -476,7 +491,7 @@ func (a *App) syncVisibleTerminals() {
 		clear(a.visibleTermBuf)
 	}
 	a.Layout.Lock()
-	a.Layout.ForEachPane(func(pane *splittree.Node) {
+	collect := func(pane *splittree.Node) {
 		if pane == nil || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
 			return
 		}
@@ -484,7 +499,16 @@ func (a *App) syncVisibleTerminals() {
 		if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
 			a.visibleTermBuf[tab.TerminalHandle] = true
 		}
-	})
+	}
+	var zoomed *splittree.Node
+	if a.Layout.ZoomedPaneID != "" {
+		zoomed = a.Layout.FindPane(a.Layout.ZoomedPaneID)
+	}
+	if zoomed != nil {
+		collect(zoomed)
+	} else {
+		a.Layout.ForEachPane(collect)
+	}
 	a.Layout.Unlock()
 	a.TermManager.SetVisibleHandles(a.visibleTermBuf)
 }
@@ -582,7 +606,8 @@ func (a *App) View(c *ui.Context) {
 		a.searchClient, a.searchWorktreeID = cl, snap.ActiveWorktreeID
 		a.Search.ResetResults()
 	}
-	a.syncVisibleTerminals()
+	// The sidebar and tab strip can change the active pane during this frame.
+	defer a.syncVisibleTerminals()
 	a.syncDockBadge(snap)
 
 	if w := a.settingsWindow.Load(); w == nil || !w.IsFocused() {

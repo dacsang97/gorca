@@ -527,12 +527,16 @@ func (a *App) tryFulfillPendingAutomationFocus(hydratedWTID string) {
 
 	if target.chatSessionID != "" {
 		a.mu.Lock()
-		if a.pendingAutoFocus == f {
-			a.pendingAutoFocus = nil
+		if a.pendingAutoFocus != f {
+			a.mu.Unlock()
+			return
 		}
+		a.pendingAutoFocus = nil
 		a.mu.Unlock()
-		a.openChatTab(target.workspaceID, target.chatSessionID, 1, target.agent, target.title)
-		a.syncActiveAgentKey()
+		a.openAgentContent(&state.AgentItem{
+			MachineID: target.machineID, WorktreeID: target.workspaceID, SessionID: target.chatSessionID,
+			Provider: target.agent, Name: target.title,
+		})
 		return
 	}
 

@@ -260,21 +260,62 @@ func (a *App) loadExplorerDir(wtID, dirPath string, reload bool) {
 	}, a.Invalidate)
 }
 
+func (a *App) loadEditorDoc(cl *orcarpc.Client, wtID, file string) *editorpane.DocState {
+	if isOutsideWorkspacePath(file) {
+		return a.loadRestoredOutsideDoc(cl, wtID, file)
+	}
+	return a.loadWorkspaceDoc(cl, wtID, file)
+}
+
+// A tab in a host snapshot is already open. Loading its contents must not
+// reopen it on the host or focus its pane after the user has moved on.
+func (a *App) hydrateEditorTab(tab splittree.Tab) {
+	wtID, file := tab.WorktreeID, tab.FilePath
+	if wtID == "" || file == "" {
+		return
+	}
+	key := wtID + ":" + file
+	a.mu.Lock()
+	cl := a.client
+	if _, exists := a.Docs[key]; exists || a.docLoads[key] != nil || cl == nil {
+		a.mu.Unlock()
+		return
+	}
+	if a.docLoads == nil {
+		a.docLoads = make(map[string]*editorDocLoad)
+	}
+	load := &editorDocLoad{}
+	a.docLoads[key] = load
+	a.mu.Unlock()
+	go func() {
+		doc := a.loadEditorDoc(cl, wtID, file)
+		a.mu.Lock()
+		if a.docLoads[key] != load || a.client != cl {
+			a.mu.Unlock()
+			return
+		}
+		delete(a.docLoads, key)
+		a.Docs[key] = doc
+		a.mu.Unlock()
+		if a.Invalidate != nil {
+			a.Invalidate()
+		}
+	}()
+}
+
 func (a *App) openFileAsync(wtID, relPath string, line, col int) {
 	go func() {
 		cl := a.Client()
 		if cl == nil || wtID == "" || relPath == "" {
 			return
 		}
-		if isOutsideWorkspacePath(relPath) {
-			a.reopenOutsideFile(cl, wtID, relPath, line, col)
-			return
-		}
-		doc := a.loadWorkspaceDoc(cl, wtID, relPath)
+		doc := a.loadEditorDoc(cl, wtID, relPath)
 		if line > 0 || col > 0 {
 			doc.GoTo(line, col)
 		}
+		a.mu.Lock()
 		a.Docs[wtID+":"+relPath] = doc
+		a.mu.Unlock()
 		tab := splittree.Tab{
 			Kind:       splittree.TabEditor,
 			Title:      path.Base(relPath),
@@ -283,8 +324,10 @@ func (a *App) openFileAsync(wtID, relPath string, line, col int) {
 		}
 		// As in Orca, the opened file belongs to the host's session; otherwise the
 		// next host snapshot would rebuild the tabs without it.
-		if hostTab, err := cl.SessionTabsOpenFile(context.Background(), wtID, relPath); err == nil && hostTab != nil && hostTab.ID != "" {
-			tab.ID, tab.RemoteTabID = "orca-"+hostTab.ID, hostTab.ID
+		if !isOutsideWorkspacePath(relPath) {
+			if hostTab, err := cl.SessionTabsOpenFile(context.Background(), wtID, relPath); err == nil && hostTab != nil && hostTab.ID != "" {
+				tab.ID, tab.RemoteTabID = "orca-"+hostTab.ID, hostTab.ID
+			}
 		}
 		a.Layout.OpenOrFocusTab(tab, func(t splittree.Tab) bool {
 			return t.Kind == splittree.TabEditor && t.WorktreeID == wtID && t.FilePath == relPath

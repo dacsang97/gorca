@@ -20,6 +20,7 @@ type fakeMuxSender struct {
 	inputs       []uint64
 	acks         []int
 	pauses       []bool
+	snapshots    int
 	resizes      [][2]int
 	claims       [][2]int
 	unsubscribed bool
@@ -65,6 +66,13 @@ func (f *fakeMuxSender) SendSetOutputPaused(_ uint32, paused bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pauses = append(f.pauses, paused)
+	return nil
+}
+
+func (f *fakeMuxSender) SendSnapshotRequest(_ uint32, _ int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.snapshots++
 	return nil
 }
 
@@ -283,6 +291,9 @@ func TestOrcadTermConnResizeWaitsForInProgressRead(t *testing.T) {
 
 			// MyGo writes the returned chunk to the emulator before its next Read.
 			conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: boundary, Payload: []byte(`{"cols":100,"rows":30}`)})
+			if boundary == orcarpc.OpSnapshotStart {
+				conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd})
+			}
 			if grid != [2]int{80, 24} {
 				t.Fatalf("grid changed before parsing the pre-resize read: %v", grid)
 			}
@@ -336,6 +347,60 @@ func TestOrcadTermConnResizeBackWhileFirstResizeIsInFlight(t *testing.T) {
 	defer sender.mu.Unlock()
 	if len(sender.resizes) != 2 || sender.resizes[0] != [2]int{100, 30} || sender.resizes[1] != [2]int{80, 24} {
 		t.Fatalf("resize reversal while first request was in flight: %v", sender.resizes)
+	}
+}
+
+func TestResubscribeDiscardsIncompleteReplayBeforeNextSnapshot(t *testing.T) {
+	sender := &fakeMuxSender{}
+	conn := NewOrcadTermConn(sender, 1, nil, nil)
+	defer conn.Close()
+	start, _ := json.Marshal(orcarpc.SnapshotStartPayload{Cols: 80, Rows: 24})
+	frame := func(op orcarpc.TerminalStreamOpcode, payload []byte) orcarpc.TerminalStreamFrame {
+		return orcarpc.TerminalStreamFrame{Opcode: op, StreamID: 1, Payload: payload}
+	}
+
+	conn.HandleFrame(frame(orcarpc.OpSnapshotStart, start))
+	conn.HandleFrame(frame(orcarpc.OpSnapshotEnd, nil))
+	conn.HandleFrame(frame(orcarpc.OpSnapshotStart, start))
+	conn.HandleFrame(frame(orcarpc.OpSnapshotChunk, []byte("partial")))
+	conn.HandleFrame(frame(orcarpc.OpOutput, []byte("live-after-partial")))
+
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: orcarpc.MultiplexResubscribing})
+	conn.mu.Lock()
+	pending := len(conn.buf) - conn.rpos
+	replaying, replayReady, unacked := conn.replaying, conn.replayReady, conn.unackedBytes
+	conn.mu.Unlock()
+	if pending != 0 || replaying || replayReady || unacked != 0 {
+		t.Fatalf("old stream bytes survived resubscribe: pending=%d replaying=%v ready=%v unacked=%d", pending, replaying, replayReady, unacked)
+	}
+
+	conn.HandleFrame(frame(orcarpc.OpSnapshotStart, start))
+	conn.HandleFrame(frame(orcarpc.OpSnapshotChunk, []byte("replacement")))
+	conn.HandleFrame(frame(orcarpc.OpSnapshotEnd, nil))
+	buf := make([]byte, 4096)
+	n, err := conn.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(buf[:n])
+	if !strings.Contains(got, "replacement") || strings.Contains(got, "partial") || strings.Contains(got, "live-after-partial") {
+		t.Fatalf("replacement replay spliced stale stream bytes: %q", got)
+	}
+}
+
+func TestResubscribeReappliesResizeDiscardedBeforeReader(t *testing.T) {
+	conn := NewOrcadTermConn(&fakeMuxSender{}, 1, func(_, _ int) {}, nil)
+	defer conn.Close()
+	conn.mu.Lock()
+	conn.lastCols, conn.lastRows = 80, 24
+	conn.mu.Unlock()
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpResized, StreamID: 1, Payload: []byte(`{"cols":100,"rows":30}`)})
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: orcarpc.MultiplexResubscribing})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, StreamID: 1, Payload: []byte(`{"cols":100,"rows":30}`)})
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
+	if len(conn.pendingResizes) != 1 || conn.pendingResizes[0].cols != 100 || conn.pendingResizes[0].rows != 30 {
+		t.Fatalf("replacement snapshot did not reapply the discarded resize: %+v", conn.pendingResizes)
 	}
 }
 

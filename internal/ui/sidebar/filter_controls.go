@@ -149,9 +149,9 @@ func renderScopeButton(c *ui.Context, s *State, snap state.Snapshot, p theme.Pal
 	}
 }
 
-// renderScopePopover lists the machine scope as Rex does: pressing a machine
-// shows only that machine and closes the popover; its checkbox adds or
-// removes it and keeps the popover open for more.
+// renderScopePopover lists the machine scope: pressing a machine shows only
+// that machine and closes the popover; its checkbox adds or removes it and
+// keeps the popover open for more.
 func renderScopePopover(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	setScope := func(scope []string, close bool) {
 		s.MachineScope = scope

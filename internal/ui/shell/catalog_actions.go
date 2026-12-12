@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
@@ -261,44 +262,70 @@ func (a *App) ActivateWorktree(wtID string) {
 	a.activateWorktree(wtID)
 }
 
-func (a *App) activateWorktree(wtID string) {
-	if wtID == "" {
-		return
-	}
+func (a *App) worktreeInfo(wtID string) state.Worktree {
 	wt := a.Store.Snapshot().WorktreeByID[wtID]
 	if wt.ID == "" {
 		wt.ID = wtID
 	}
-	a.activateWorktreeInfo(wt)
+	return wt
+}
+
+func (a *App) activateWorktree(wtID string) {
+	a.activateWorktreeInfo(a.worktreeInfo(wtID))
 }
 
 func (a *App) activateWorktreeInfo(wt state.Worktree) {
 	if wt.ID == "" {
 		return
 	}
+	a.activateWorktreeTarget(wt, nil)
+}
+
+// Explicit workspace activation also refreshes the current workspace (e.g. on
+// reconnect). An agent jump only needs that work when crossing workspaces.
+func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem) {
 	cl := a.Client()
 	a.Layout.Lock()
-	switched := a.Layout.ActiveWorkspaceID != wt.ID
-	a.Layout.SwitchWorkspace(wt.ID)
+	switched := wt.ID != "" && !workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wt.ID)
+	if switched {
+		a.Layout.SwitchWorkspace(wt.ID)
+	}
+	// Select before collecting terminals or announcing focus: the previously
+	// selected tab must not attach or have its unread marker cleared.
+	var selected splittree.Tab
+	if agent != nil {
+		if agent.TerminalHandle != "" || agent.SessionID != "" {
+			selected = a.selectAgentTabLocked(agent)
+		} else if !switched {
+			a.Layout.Unlock()
+			return
+		}
+	}
 	var attachTabs []splittree.Tab
-	if a.TermManager != nil && a.TermManager.Attach != nil && cl != nil {
-		for _, pane := range a.Layout.AllPanes() {
-			if len(pane.Tabs) > 0 && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
+	activate := switched || agent == nil
+	if activate && a.TermManager != nil && a.TermManager.Attach != nil && cl != nil {
+		a.Layout.ForEachPane(func(pane *splittree.Node) {
+			if pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
 				tab := pane.Tabs[pane.ActiveTab]
-				if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+				if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" && tab.TerminalHandle != selected.TerminalHandle {
 					attachTabs = append(attachTabs, tab)
 				}
 			}
-		}
+		})
 	}
 	a.Layout.Unlock()
 
-	a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet, WorktreeID: wt.ID})
-	a.syncActiveAgentKey()
-	if switched || a.Explorer.CurrentWorktreeID() != wt.ID {
-		a.Explorer.ResetForWorktree(wt.ID, wt.Name, wt.Path)
+	if activate {
+		a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet, WorktreeID: wt.ID})
+		if switched || a.Explorer.CurrentWorktreeID() != wt.ID {
+			a.Explorer.ResetForWorktree(wt.ID, wt.Name, wt.Path)
+		}
+		a.setGitWorktree(wt.ID)
 	}
-	a.setGitWorktree(wt.ID)
+	a.syncActiveAgentKey()
+	if selected.Kind != "" {
+		a.activateTabContentAsync(selected)
+	}
 
 	for _, tab := range attachTabs {
 		a.TermManager.Attach(context.Background(), tab.TerminalHandle, wt.ID)
@@ -308,10 +335,13 @@ func (a *App) activateWorktreeInfo(wt state.Worktree) {
 	if a.Invalidate != nil {
 		a.Invalidate()
 	}
+	if !activate || cl == nil {
+		return
+	}
 	wtID := wt.ID
 	go a.refreshGitStatus(wtID)
 	go func() {
-		if cl == nil || a.Client() != cl {
+		if a.Client() != cl {
 			return
 		}
 		_ = cl.WorktreeActivate(context.Background(), wtID)

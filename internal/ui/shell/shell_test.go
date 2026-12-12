@@ -525,6 +525,14 @@ func TestSplitSnapshotDoesNotStealPaneFocusOrResetDivider(t *testing.T) {
 	if !tabsView.HasText("Kiểm tra terminal") || tabsView.HasText("Sửa sidebar Agents") {
 		t.Fatalf("tab strip did not switch to the newly focused pane's title: %v", tabsView.Texts())
 	}
+
+	app.Layout.ToggleZoom("pane-right")
+	app.Layout.SwitchWorkspace("other")
+	app.applySessionTabsSnapshot("wt", snapshot, nil)
+	app.Layout.SwitchWorkspace("wt")
+	if app.Layout.ZoomedPaneID != "pane-right" || app.Layout.FocusedPaneID != "pane-right" {
+		t.Fatal("a background refresh lost the zoomed pane on return")
+	}
 }
 
 func TestSavedOnlyTerminalCannotAttachUsingSourceIdentity(t *testing.T) {

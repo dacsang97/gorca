@@ -1396,7 +1396,8 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 	}
 	tabExists := false
 	for _, it := range curSnap.Tabs {
-		if (it.ID == p.TabID || it.ParentTabID == p.TabID || it.Terminal == p.TabID || it.PtyID == p.TabID || it.LeafID == p.TabID) &&
+		chatAlias := it.Type == "agent-session" && it.SessionID != "" && p.TabID == "agent-session:"+it.SessionID
+		if (chatAlias || it.ID == p.TabID || it.ParentTabID == p.TabID || it.Terminal == p.TabID || it.PtyID == p.TabID || it.LeafID == p.TabID) &&
 			(p.LeafID == "" || p.LeafID == it.LeafID) {
 			tabExists = true
 			p.TabID = sessionTabGroupMember(it)

@@ -1,0 +1,233 @@
+package terminalpane
+
+import (
+	"bytes"
+	"os"
+	"slices"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/plugins/terminal"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestWarmTerminalSwitchWhileAgentWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewManager(nil, ManagerCallbacks{})
+		defer m.CloseAll()
+		peer := new(fakeMuxSender)
+		conn := NewOrcadTermConn(peer, 1, nil, nil)
+		conn.EnableOutputClock(m.clockWake)
+		m.sessions["A"] = &PaneSession{Handle: "A", Conn: conn}
+		m.ensureOutputClockLocked()
+		show := func(handle string) { m.SetVisibleHandles(map[string]bool{handle: true}) }
+		show("A")
+		time.Sleep(time.Minute) // an established session, not a fresh attach
+		show("B")
+		read := make(chan string, 1)
+		go func() {
+			var buf [64]byte
+			n, _ := conn.Read(buf[:])
+			read <- string(buf[:n])
+		}()
+		conn.appendStreamOutput([]byte("agent update"))
+		time.Sleep(hiddenPauseGrace / 2)
+		synctest.Wait()
+		select {
+		case got := <-read:
+			if got != "agent update" {
+				t.Fatalf("hidden drained output = %q", got)
+			}
+		default:
+			t.Fatal("hidden output was left for a reveal-time parse burst")
+		}
+		if len(peer.pauses) != 0 {
+			t.Fatal("a brief switch paused its stream")
+		}
+
+		// Echo-class output is urgent when visible, but while hidden it must
+		// still wake the same clock rather than wait for the reveal.
+		conn.lastInteractionNano.Store(time.Now().UnixNano())
+		echoRead := make(chan string, 1)
+		go func() {
+			var buf [64]byte
+			n, _ := conn.Read(buf[:])
+			echoRead <- string(buf[:n])
+		}()
+		conn.appendStreamOutput([]byte("echo"))
+		synctest.Wait()
+		select {
+		case got := <-echoRead:
+			if got != "echo" {
+				t.Fatalf("hidden drained echo = %q", got)
+			}
+		default:
+			t.Fatal("hidden echo output was left for a reveal-time parse burst")
+		}
+		show("A")
+		synctest.Wait()
+		time.Sleep(hiddenPauseGrace)
+		synctest.Wait()
+		if len(peer.pauses) != 0 {
+			t.Fatalf("quick return sent pause frames: %v", peer.pauses)
+		}
+		show("B")
+		time.Sleep(hiddenPauseGrace)
+		synctest.Wait()
+		show("A")
+		synctest.Wait()
+		m.SetWindowVisible(false)
+		synctest.Wait()
+		m.SetWindowVisible(true)
+		synctest.Wait()
+		if !slices.Equal(peer.pauses, []bool{true, false, true, false}) {
+			t.Fatalf("long switch and minimize/restore sent %v", peer.pauses)
+		}
+	})
+}
+
+func TestPairedSwitchRestoresOnlyDroppedOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		peer := new(fakeMuxSender)
+		conn := NewOrcadTermConn(peer, 1, nil, nil)
+		defer conn.Close()
+		conn.remoteViewport = true
+		notice := orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpPausedOutputDropped}
+		for i, when := range []string{"idle", "hidden", "late"} {
+			conn.setVisibility(false, true)
+			time.Sleep(hiddenPauseGrace)
+			synctest.Wait()
+			if when == "hidden" {
+				conn.HandleFrame(notice)
+			}
+			if peer.snapshots != max(0, i-1) {
+				t.Fatalf("requested restore while hidden: %d", peer.snapshots)
+			}
+			conn.setVisibility(true, true)
+			synctest.Wait()
+			if when == "late" {
+				conn.HandleFrame(notice)
+			}
+			if peer.snapshots != i {
+				t.Fatalf("%s reveal: got %d total restores, want %d", when, peer.snapshots, i)
+			}
+		}
+	})
+}
+
+func TestReplacementSnapshotDoesNotExposePartialFrames(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		grid := 0
+		conn := NewOrcadTermConn(nil, 1, func(cols, rows int) { grid = cols }, nil)
+		defer conn.Close()
+		var writes [][]byte
+		conn.feedSnapshot = func(p []byte) { writes = append(writes, bytes.Clone(p)) }
+		go func() {
+			var buf [64 << 10]byte
+			for {
+				n, err := conn.Read(buf[:])
+				if err != nil {
+					return
+				}
+				conn.feedSnapshot(buf[:n])
+			}
+		}()
+		send := func(op orcarpc.TerminalStreamOpcode, data string) {
+			conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: op, Payload: []byte(data)})
+			synctest.Wait()
+		}
+		send(orcarpc.OpSnapshotStart, `{"cols":80,"rows":24}`)
+		send(orcarpc.OpSnapshotChunk, "previous screen")
+		send(orcarpc.OpSnapshotEnd, "")
+		send(orcarpc.OpSnapshotStart, `{"cols":100,"rows":24,"unavailable":"no-serializable-buffer"}`)
+		send(orcarpc.OpSnapshotEnd, "")
+		send(orcarpc.OpSnapshotStart, `{"cols":100,"rows":24}`)
+		send(orcarpc.OpSnapshotChunk, string(bytes.Repeat([]byte("x"), 64<<10)))
+		send(orcarpc.OpSnapshotChunk, "complete screen")
+		if grid != 80 || len(writes) != 1 || string(writes[0]) != "previous screen" {
+			t.Fatalf("reset, resize or partial screen leaked before snapshot end: grid=%d writes=%d", grid, len(writes))
+		}
+		send(orcarpc.OpSnapshotEnd, "")
+		send(orcarpc.OpOutput, " live")
+		if grid != 100 || len(writes) < 5 || string(writes[len(writes)-1]) != " live" {
+			t.Fatalf("replacement and live update out of order: grid=%d writes=%d", grid, len(writes))
+		}
+		var replacement []byte
+		for _, write := range writes[1 : len(writes)-1] {
+			replacement = append(replacement, write...)
+		}
+		want := append(bytes.Clone(snapshotResetNoRelease), synchronizedOutputBegin...)
+		want = append(want, "\x1b[3J\x1b]133;A;redraw=1\a\x1b]133;C\a"...)
+		want = append(want, bytes.Repeat([]byte("x"), 64<<10)...)
+		want = append(want, "complete screen"...)
+		want = append(want, synchronizedOutputEnd...)
+		if !bytes.Equal(replacement, want) {
+			t.Fatalf("held replacement bytes mismatch: got %d want %d", len(replacement), len(want))
+		}
+	})
+}
+
+func terminalSwitchView(t testing.TB) (*ui.Tester, func() *PaneSession) {
+	t.Helper()
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	makePane := func(prompt string) *PaneSession {
+		conn := NewOrcadTermConn(nil, 1, nil, nil)
+		conn.remoteViewport = true
+		term, err := terminal.New(terminal.Options{Conn: conn, ResizeByConn: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = term.Close() })
+		term.Feed([]byte("\x1b[?25l" + prompt))
+		return &PaneSession{Term: term, Conn: conn}
+	}
+	a, b := makePane("agent A: running"), makePane("agent B: idle")
+	current := a
+	tt := ui.NewTester(func(c *ui.Context) {
+		RenderWithStatus(c, current, "", theme.Dark, nil, nil, nil, func() bool { return true })
+	}, 400, 220)
+	tt.SetWindowActive(true)
+	tt.Frame()
+	return tt, func() *PaneSession {
+		old := current
+		if old == a {
+			current = b
+		} else {
+			current = a
+		}
+		tt.Frame()
+		return old
+	}
+}
+
+func TestTerminalSwitchRestoresPixelsAndViewportFocus(t *testing.T) {
+	tt, switchPane := terminalSwitchView(t)
+	first := bytes.Clone(tt.Image().Pix)
+	for i := range 2 {
+		old := switchPane()
+		if bytes.Equal(first, tt.Image().Pix) != (i == 1) {
+			t.Fatal("switch did not paint the selected terminal's retained screen")
+		}
+		old.Conn.mu.Lock()
+		stale := old.Conn.desktopWindowActive
+		old.Conn.mu.Unlock()
+		if stale || !tt.Focused("Terminal") {
+			t.Fatalf("viewport focus after switch: hidden=%v focused=%v", stale, tt.Focused("Terminal"))
+		}
+	}
+}
+
+func BenchmarkWarmTerminalSwitch(b *testing.B) {
+	_, switchPane := terminalSwitchView(b)
+	switchPane()
+	switchPane()
+	b.ReportAllocs()
+	for b.Loop() {
+		switchPane()
+	}
+}

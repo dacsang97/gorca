@@ -14,7 +14,7 @@ import (
 type tabSnapshotRevision struct {
 	epoch   string
 	version int
-	hostTab [2]string
+	hostTab [3]string
 }
 
 type hostTabSelection struct {
@@ -31,7 +31,8 @@ func (a *App) queueHostTabSelection(tab splittree.Tab, wakeKey string) {
 	// A terminal can be selected by its live handle before the host's tab
 	// inventory has reached this desktop (right after a space switch).
 	byHandle := tab.Kind == splittree.TabTerminal && tab.TerminalHandle != ""
-	if a.client == nil || (tab.RemoteTabID == "" && !byHandle) || tab.WorktreeID == "" {
+	bySession := tab.Kind == splittree.TabChat && tab.SessionID != ""
+	if a.client == nil || (tab.RemoteTabID == "" && !byHandle && !bySession) || tab.WorktreeID == "" {
 		a.mu.Unlock()
 		return
 	}
@@ -159,6 +160,12 @@ func sendHostTabSelection(ctx context.Context, selection *hostTabSelection) erro
 			}
 		}
 	}
+	if tab.RemoteTabID == "" && tab.Kind == splittree.TabChat {
+		// Native hosts name ungrouped structured chats `agent-session:<id>`.
+		// GOrca accepts the legacy bare session ID as well, but the canonical
+		// alias is the only form understood by a paired Orca before inventory.
+		tab.RemoteTabID = "agent-session:" + tab.SessionID
+	}
 	if tab.RemoteTabID == "" {
 		// Selected by handle only: the local projection keeps it shown until
 		// the host's inventory names the tab.
@@ -177,13 +184,15 @@ func sendHostTabSelection(ctx context.Context, selection *hostTabSelection) erro
 
 // projectTabSelection merges the latest host inventory without letting old host
 // focus overwrite a newer click. A matching publication releases the local pick.
-func (a *App) projectTabSelection(wtID string, snap *orcarpc.SessionTabsSnapshot) *orcarpc.SessionTabsSnapshot {
+func (a *App) projectTabSelection(wtID string, snap *orcarpc.SessionTabsSnapshot) (*orcarpc.SessionTabsSnapshot, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	revision := tabSnapshotRevision{snap.PublicationEpoch, snap.SnapshotVersion, [2]string{snap.ActiveGroupID, snap.ActiveTabID}}
+	revision := tabSnapshotRevision{snap.PublicationEpoch, snap.SnapshotVersion, snapshotHostFocus(snap)}
+	previous, hasPrevious := a.tabSnapshotRevisions[wtID]
+	hostFocusChanged := !hasPrevious || previous.hostTab != revision.hostTab
 	if revision.epoch != "" && revision.version > 0 {
-		if previous := a.tabSnapshotRevisions[wtID]; previous.epoch == revision.epoch && previous.version > revision.version {
-			return nil
+		if hasPrevious && previous.epoch == revision.epoch && previous.version > revision.version {
+			return nil, false
 		}
 	}
 	if a.tabSnapshotRevisions == nil {
@@ -192,30 +201,55 @@ func (a *App) projectTabSelection(wtID string, snap *orcarpc.SessionTabsSnapshot
 	a.tabSnapshotRevisions[wtID] = revision
 	selection := a.tabSelection
 	if selection == nil || !workspace.WorktreeIDsEqual(wtID, selection.tab.WorktreeID) {
-		return snap
+		return snap, hostFocusChanged
 	}
 	if !selection.settleUntil.IsZero() && time.Now().After(selection.settleUntil) && revision.hostTab != selection.baseline.hostTab {
 		// A new host selection after our request settled is independent navigation.
+		// The prior snapshot may already carry this host focus while the local
+		// pick was still projected, so releasing that projection is itself the
+		// focus transition even when the raw host focus is unchanged now.
 		a.tabSelection = nil
-		return snap
+		return snap, true
 	}
 	for i, row := range snap.Tabs {
 		if !selectionMatchesRow(selection.tab, row) {
 			continue
 		}
-		if selection.started && (revision.epoch != selection.baseline.epoch || revision.version == 0 || revision.version > selection.baseline.version) &&
-			(snap.ActiveTabID == row.ID || row.ParentTabID != "" && snap.ActiveTabID == row.ParentTabID && row.ParentLayout != nil && row.ParentLayout.ActiveLeafID == row.LeafID) {
-			a.tabSelection = nil
-			return snap
+		confirmed := snap.ActiveTabID == row.ID
+		// The first leaf can share its ID with the parent. A publication
+		// naming that parent alone does not confirm a pane switch.
+		if row.ParentTabID != "" && row.ParentLayout != nil && snap.ActiveTabID == row.ParentTabID {
+			confirmed = row.ParentLayout.ActiveLeafID == row.LeafID
 		}
-		return projectSelectedTab(snap, i)
+		if confirmed && selection.started && (revision.epoch != selection.baseline.epoch || revision.version == 0 || revision.version > selection.baseline.version) {
+			a.tabSelection = nil
+			return snap, hostFocusChanged
+		}
+		return projectSelectedTab(snap, i), hostFocusChanged
 	}
 	// A real close must remove the selected tab even if navigation hasn't settled.
-	return snap
+	return snap, hostFocusChanged
+}
+
+func snapshotHostFocus(snap *orcarpc.SessionTabsSnapshot) [3]string {
+	focus := [3]string{snap.ActiveGroupID, snap.ActiveTabID, ""}
+	for _, row := range snap.Tabs {
+		if row.ParentLayout == nil {
+			continue
+		}
+		if row.ParentTabID == snap.ActiveTabID || row.ID == snap.ActiveTabID || row.LeafID == snap.ActiveTabID {
+			focus[2] = row.ParentLayout.ActiveLeafID
+			break
+		}
+	}
+	return focus
 }
 
 func selectionMatchesRow(tab splittree.Tab, row orcarpc.SessionTabItem) bool {
 	if tab.RemoteTabID == "" {
+		if tab.Kind == splittree.TabChat {
+			return tab.SessionID != "" && row.Type == "agent-session" && row.SessionID == tab.SessionID
+		}
 		h := tab.TerminalHandle
 		return h != "" && row.Type == "terminal" && (row.Terminal == h || row.PtyID == h)
 	}
