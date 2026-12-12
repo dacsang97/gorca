@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.15.0](https://github.com/dacsang97/gorca/compare/v0.14.4...v0.15.0) (2026-12-12)
+
+
+### Features
+
+* **terminal:** add Windows shell detection and +New Tab terminal selector ([#130](https://github.com/dacsang97/gorca/issues/130)) ([a98186a](https://github.com/dacsang97/gorca/commit/a98186ae4ee32371c6351ce5940d3dfc31b1dbaf))
+
+
+### Bug Fixes
+
+* **cli:** reject blank selectors and file inputs ([#128](https://github.com/dacsang97/gorca/issues/128)) ([dc8b596](https://github.com/dacsang97/gorca/commit/dc8b596ea80b239834047ef9503c97cec94afb98))
+* **ptyhost:** keep grapheme clusters and ghostty widths in snapshots ([#125](https://github.com/dacsang97/gorca/issues/125)) ([8124188](https://github.com/dacsang97/gorca/commit/8124188ffa5782b89e298118406c9bf50b11e186))
+* reject blank CLI arguments and match Unicode filenames ([#124](https://github.com/dacsang97/gorca/issues/124)) ([961a1f1](https://github.com/dacsang97/gorca/commit/961a1f1a7f74e21b534bc29224ae17af406d8aca))
+* **terminal:** handle cursor probes, file links, and agent handoffs ([#127](https://github.com/dacsang97/gorca/issues/127)) ([8d63565](https://github.com/dacsang97/gorca/commit/8d6356557c4bb3829a17824844a4581d06230445))
+* **terminal:** restore Codex scroll and focus modes; offer a stale terminal host restart ([#129](https://github.com/dacsang97/gorca/issues/129)) ([5d32b38](https://github.com/dacsang97/gorca/commit/5d32b380d2a74a5fb9814b85cd5e4d59f105f140))
+
 ## [0.14.4](https://github.com/dacsang97/gorca/compare/v0.14.3...v0.14.4) (2026-12-11)
 
 
