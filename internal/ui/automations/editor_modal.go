@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
+	_ "time/tzdata" // Validate IANA names on clients without system tzdata.
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -845,8 +847,18 @@ func BuildEditorSubmission(d *EditorDraft, mach MachineInfo) (EditorSubmission, 
 		return EditorSubmission{}, schedErr
 	}
 	tz := strings.TrimSpace(d.Timezone)
-	if tz == "" {
-		tz = defaultIANATimezone()
+	baselineTZ := d.originalTimezone
+	if !d.IsEdit {
+		baselineTZ = defaultIANATimezone()
+		if tz == "" {
+			tz = baselineTZ
+		}
+	}
+	zoneChanged := tz != baselineTZ
+	if !d.IsEdit || zoneChanged {
+		if _, err := time.LoadLocation(tz); tz == "" || tz == "Local" || err != nil {
+			return EditorSubmission{}, fmt.Sprintf("Unknown time zone %q; use an IANA name like America/New_York.", tz)
+		}
 	}
 
 	surface := "terminal"
@@ -859,9 +871,15 @@ func BuildEditorSubmission(d *EditorDraft, mach MachineInfo) (EditorSubmission, 
 		"prompt":         prompt,
 		"agentId":        d.AgentID,
 		"surface":        surface,
-		"timezone":       tz,
 		"enabled":        d.Enabled,
 		"extraAgentArgs": strings.TrimSpace(d.ExtraAgentArgs),
+	}
+	if !d.IsEdit || zoneChanged {
+		payload["timezone"] = tz
+	}
+	if zoneChanged {
+		// Upstream hosts otherwise preserve a previously explicit zone on update.
+		payload["timezoneExplicit"] = true
 	}
 	if !d.IsEdit && d.CreationKey != "" {
 		payload["creationKey"] = d.CreationKey

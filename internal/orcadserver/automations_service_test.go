@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -21,6 +22,100 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
+
+func TestAutomationServiceKeepsScheduledAndManualRunsSeparate(t *testing.T) {
+	srv, _ := setupAutomationTestServer(t, "absent")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	now := time.Date(2026, time.November, 30, 9, 30, 0, 0, time.UTC)
+	slot := now.UnixMilli()
+	auto := Automation{
+		ID:        "auto-1",
+		Name:      "Every half hour",
+		ProjectID: "repo-1",
+		RRule:     "*/30 * * * *",
+		DTStart:   slot,
+		Timezone:  "UTC",
+		Enabled:   true,
+		NextRunAt: slot,
+	}
+	manual := AutomationRun{
+		ID:           "manual-1",
+		AutomationID: auto.ID,
+		ScheduledFor: slot,
+		CreatedAt:    slot,
+		Trigger:      "manual",
+		Status:       "completed",
+	}
+	store := srv.catalog.currentStore()
+	profileID := store.ActiveProfileID()
+	if err := mutateAutomationsInStore(ctx, store, profileID, true, true, func(_ []Automation, _ []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		return []Automation{auto}, []AutomationRun{manual}, true, true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	clock := newAwakeClock(func() time.Time { return now }, 0)
+	// Keep execution blocked so the test controls when the scheduled row leaves "pending".
+	sem := make(chan struct{}, 1)
+	sem <- struct{}{}
+	srv.automations.TickOnce(ctx, clock, sem)
+	_, runs, err := loadAutomationSnapshotFromStore(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 2 {
+		t.Fatalf("expected separate manual and scheduled history at %d, got %+v", slot, runs)
+	}
+	var scheduled AutomationRun
+	for _, run := range runs {
+		if run.Trigger == "scheduled" {
+			scheduled = run
+		}
+	}
+	if scheduled.ID == "" || scheduled.ID == manual.ID || scheduled.ScheduledFor != slot {
+		t.Fatalf("expected a distinct scheduled run at %d, got %+v", slot, scheduled)
+	}
+
+	// A completed run must dedupe too, not just get rejected by the pending-run guard.
+	scheduled.Status = "completed"
+	if err := srv.automations.saveRunMutation(ctx, store, profileID, scheduled); err != nil {
+		t.Fatal(err)
+	}
+	srv.automations.TickOnce(ctx, clock, sem)
+	_, runs, err = loadAutomationSnapshotFromStore(ctx, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 2 || !slices.ContainsFunc(runs, func(run AutomationRun) bool { return run.ID == scheduled.ID }) ||
+		!slices.ContainsFunc(runs, func(run AutomationRun) bool {
+			return run.ID == manual.ID && run.Trigger == "manual" && run.ScheduledFor == slot
+		}) {
+		t.Fatalf("second tick must preserve both run rows without duplication, got %+v", runs)
+	}
+}
+
+func TestAutomationServiceDedupesFoldedScheduledSkips(t *testing.T) {
+	const first int64 = 1000
+	last := int64(3000)
+	run := AutomationRun{
+		AutomationID:     "auto-1",
+		ScheduledFor:     first,
+		LastOccurrenceAt: &last,
+		OccurrenceCount:  3,
+		Trigger:          "scheduled",
+		Status:           "skipped_missed",
+	}
+	for _, slot := range []int64{first, 2000, last} {
+		if !hasRecordedOccurrence([]AutomationRun{run}, run.AutomationID, slot) {
+			t.Errorf("folded scheduled skip did not cover slot %d", slot)
+		}
+	}
+	if hasRecordedOccurrence([]AutomationRun{run}, run.AutomationID, last+1) {
+		t.Fatal("folded scheduled skip covered a slot outside its range")
+	}
+}
 
 func TestAutomationServiceCutoverZeroTaintRollbackAndPostRollbackHalt(t *testing.T) {
 	srcRoot := t.TempDir()
