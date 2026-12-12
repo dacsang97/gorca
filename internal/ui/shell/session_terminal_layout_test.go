@@ -2,12 +2,111 @@ package shell
 
 import (
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestHostSplitLeafNavigationMovesKeyboardFocus(t *testing.T) {
+	snapshot := func(version int, activeLeaf string) *orcarpc.SessionTabsSnapshot {
+		parent := &orcarpc.TerminalParentLayout{ActiveLeafID: activeLeaf, Root: &orcarpc.TerminalLayoutNode{
+			Type: "split", Direction: "horizontal",
+			First:  &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "left"},
+			Second: &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "right"},
+		}}
+		return &orcarpc.SessionTabsSnapshot{
+			PublicationEpoch: "host", SnapshotVersion: version, ActiveTabID: "tab",
+			Tabs: []orcarpc.SessionTabItem{
+				{Type: "terminal", ID: "tab", ParentTabID: "tab", LeafID: "left", PtyID: "pty-left", ParentLayout: parent},
+				{Type: "terminal", ID: "tab::right", ParentTabID: "tab", LeafID: "right", PtyID: "pty-right", ParentLayout: parent},
+			},
+		}
+	}
+	focusedLeaf := func(app *App) string {
+		t.Helper()
+		pane := app.Layout.FindPane(app.Layout.FocusedPaneID)
+		if pane == nil || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
+			t.Fatalf("missing focused terminal pane %q", app.Layout.FocusedPaneID)
+		}
+		return pane.Tabs[pane.ActiveTab].LeafID
+	}
+
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("wt")
+	app.applySessionTabsSnapshot("wt", snapshot(1, "right"), nil)
+	if got := focusedLeaf(app); got != "right" {
+		t.Fatalf("initial host focus leaf = %q, want right", got)
+	}
+	app.Layout.ToggleZoom(app.Layout.FocusedPaneID)
+	app.applySessionTabsSnapshot("wt", snapshot(2, "left"), nil)
+	if got := focusedLeaf(app); got != "left" {
+		t.Fatalf("host leaf navigation did not move keyboard focus: leaf=%q pane=%q", got, app.Layout.FocusedPaneID)
+	}
+	if app.Layout.ZoomedPaneID != "" {
+		t.Fatalf("host leaf navigation left the old leaf zoomed: %q", app.Layout.ZoomedPaneID)
+	}
+}
+
+func TestSettledLocalSelectionReleasesToRepeatedHostLeaf(t *testing.T) {
+	snapshot := func(version int, activeLeaf string) *orcarpc.SessionTabsSnapshot {
+		parent := &orcarpc.TerminalParentLayout{ActiveLeafID: activeLeaf, Root: &orcarpc.TerminalLayoutNode{
+			Type: "split", Direction: "horizontal",
+			First: &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "left"},
+			Second: &orcarpc.TerminalLayoutNode{
+				Type: "split", Direction: "vertical",
+				First:  &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "right"},
+				Second: &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "third"},
+			},
+		}}
+		row := func(id, leaf, pty string) orcarpc.SessionTabItem {
+			return orcarpc.SessionTabItem{Type: "terminal", ID: id, ParentTabID: "tab", LeafID: leaf, PtyID: pty, ParentLayout: parent}
+		}
+		return &orcarpc.SessionTabsSnapshot{
+			PublicationEpoch: "host", SnapshotVersion: version, ActiveTabID: "tab",
+			Tabs: []orcarpc.SessionTabItem{
+				row("tab", "left", "pty-left"),
+				row("tab::right", "right", "pty-right"),
+				row("tab::third", "third", "pty-third"),
+			},
+		}
+	}
+	focusedLeaf := func(app *App) string {
+		t.Helper()
+		pane := app.Layout.FindPane(app.Layout.FocusedPaneID)
+		if pane == nil || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
+			t.Fatalf("missing focused terminal pane %q", app.Layout.FocusedPaneID)
+		}
+		return pane.Tabs[pane.ActiveTab].LeafID
+	}
+
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("wt")
+	baseline := snapshot(1, "right")
+	app.applySessionTabsSnapshot("wt", baseline, nil)
+	baselineRevision := tabSnapshotRevision{epoch: "host", version: 1, hostTab: snapshotHostFocus(baseline)}
+	app.tabSelection = &hostTabSelection{
+		tab:         splittree.Tab{Kind: splittree.TabTerminal, WorktreeID: "wt", TerminalHandle: "pty-left"},
+		started:     true,
+		baseline:    baselineRevision,
+		settleUntil: time.Now().Add(time.Second),
+	}
+
+	// While the click is settling, the host independently chooses another leaf;
+	// the local projection still wins temporarily. Once the settle deadline
+	// passes, a repeated copy of that same host snapshot must release to it.
+	app.applySessionTabsSnapshot("wt", snapshot(2, "third"), nil)
+	if got := focusedLeaf(app); got != "left" {
+		t.Fatalf("settling local selection did not hold its leaf: %q", got)
+	}
+	app.tabSelection.settleUntil = time.Now().Add(-time.Millisecond)
+	app.applySessionTabsSnapshot("wt", snapshot(2, "third"), nil)
+	if got := focusedLeaf(app); got != "third" {
+		t.Fatalf("settled selection did not release to repeated host focus: leaf=%q pane=%q", got, app.Layout.FocusedPaneID)
+	}
+}
 
 func TestTerminalParentLayoutPreservesFourLeaves(t *testing.T) {
 	leaf := func(id string) *orcarpc.TerminalLayoutNode {
@@ -147,4 +246,10 @@ func TestSplitTerminalHeaderKeepsOneEntryPerTab(t *testing.T) {
 	assertHeader("Right shell", "Left shell")
 	app.focusWorkspacePane(app.Layout.Root.First.PaneID)
 	assertHeader("Left shell", "Right shell")
+	if err := tester.Click("Left shell"); err != nil {
+		t.Fatal(err)
+	}
+	if handle, _ := app.activeTabIdentity(); handle != "pty-left" {
+		t.Fatalf("clicking the projected header switched back to the old pane: %s", handle)
+	}
 }

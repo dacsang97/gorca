@@ -120,7 +120,9 @@ func (a *App) openOutsideFile(cl *orcarpc.Client, wtID, absPath, grantID string,
 	if line > 0 || col > 0 {
 		doc.GoTo(line, col)
 	}
+	a.mu.Lock()
 	a.Docs[wtID+":"+absPath] = doc
+	a.mu.Unlock()
 	a.Layout.OpenOrFocusTab(splittree.Tab{
 		Kind:       splittree.TabEditor,
 		Title:      filepath.Base(absPath),
@@ -134,20 +136,19 @@ func (a *App) openOutsideFile(cl *orcarpc.Client, wtID, absPath, grantID string,
 	}
 }
 
-// reopenOutsideFile reloads a restored or retried outside-workspace tab. Grants
-// expire, so the path is resolved again for a fresh one.
-func (a *App) reopenOutsideFile(cl *orcarpc.Client, wtID, absPath string, line, col int) {
+// Restores need a fresh grant but must not reopen or refocus a tab.
+func (a *App) loadRestoredOutsideDoc(cl *orcarpc.Client, wtID, absPath string) *editorpane.DocState {
 	res, err := cl.FilesResolveTerminalPath(context.Background(), wtID, "", absPath)
 	if err != nil || res == nil || !res.Exists || res.IsDirectory || res.OpenTarget == nil || res.OpenTarget.GrantID == "" {
 		msg := "File is no longer available"
 		if err != nil {
 			msg = err.Error()
 		}
-		a.Docs[wtID+":"+absPath] = &editorpane.DocState{WorktreeID: wtID, FilePath: absPath, LoadError: msg, ReadOnly: true}
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
-		return
+		return &editorpane.DocState{WorktreeID: wtID, FilePath: absPath, LoadError: msg, ReadOnly: true}
 	}
-	a.openOutsideFile(cl, wtID, res.OpenTarget.AbsolutePath, res.OpenTarget.GrantID, line, col)
+	doc, viewable := a.loadOutsideDoc(cl, wtID, res.OpenTarget.AbsolutePath, res.OpenTarget.GrantID)
+	if !viewable {
+		return &editorpane.DocState{WorktreeID: wtID, FilePath: absPath, LoadError: "Cannot preview this file.", ReadOnly: true}
+	}
+	return doc
 }

@@ -38,9 +38,7 @@ type PaneSession struct {
 	menuOpen                  bool
 	menuX, menuY              float32
 
-	attachedAt   time.Time
 	lastUsedNano atomic.Int64
-	pauseTimer   *time.Timer
 
 	onRestore       func()
 	onRestoreAll    func()
@@ -175,8 +173,12 @@ func (m *Manager) ensureOutputClockLocked() {
 				continue // SetWindowVisible pokes the clock again on restore; keep lastFlush untouched.
 			}
 			var conns []*OrcadTermConn
-			for h, s := range m.sessions {
-				if s != nil && s.Conn != nil && (len(m.visibleHandles) == 0 || m.visibleHandles[h]) {
+			for _, s := range m.sessions {
+				// Hidden panes drain at the same clock while their brief stream
+				// grace ends. Their server stream is paused after that grace, so
+				// this does not turn into continuous background rendering work;
+				// it only prevents a parse burst when the pane is revealed.
+				if s != nil && s.Conn != nil {
 					conns = append(conns, s.Conn)
 				}
 			}
@@ -397,7 +399,6 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		Handle:          handle,
 		WorktreeID:      worktreeID,
 		Conn:            conn,
-		attachedAt:      now,
 		mobileHoldCount: m.MobileHoldCount,
 	}
 	sess.lastUsedNano.Store(now.UnixNano())
@@ -474,6 +475,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 	termRef = t
 	termMu.Unlock()
 	sess.Term = t
+	conn.feedSnapshot = t.Feed
 
 	m.mu.Lock()
 	initCols, initRows := 100, 32
@@ -500,13 +502,11 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 	delete(m.attaching, handle)
 	delete(m.errors, handle)
 	m.sessions[handle] = sess
+	conn.setVisibility(m.visibleHandles[handle], m.windowVisible)
 	m.ensureOutputClockLocked()
 	evict := m.evictLRULocked()
 	m.mu.Unlock()
 	for _, old := range evict {
-		if old.pauseTimer != nil {
-			old.pauseTimer.Stop()
-		}
 		if old.Conn != nil {
 			_ = old.Conn.Close()
 		}
@@ -526,17 +526,14 @@ func (m *Manager) SetWindowVisible(visible bool) {
 		return
 	}
 	m.windowVisible = visible
-	vis := make(map[string]bool, len(m.visibleHandles))
-	for k, v := range m.visibleHandles {
-		vis[k] = v
+	for h, sess := range m.sessions {
+		sess.Conn.setVisibility(m.visibleHandles[h], visible)
 	}
 	m.mu.Unlock()
-	m.applyVisibility(vis, visible)
-	wakeOutputClock(m.clockWake) // flush output that arrived while hidden
 }
 
 // SetVisibleHandles updates the currently visible terminal handles, enforcing the 12-pane LRU
-// and server-pausing hidden warm panes after the 500 ms post-attach grace window.
+// and pausing streams that stay hidden beyond the switching grace period.
 func (m *Manager) SetVisibleHandles(visible map[string]bool) {
 	m.mu.Lock()
 	// Fast check: skip if the visible set has not changed.
@@ -553,84 +550,32 @@ func (m *Manager) SetVisibleHandles(visible map[string]bool) {
 		m.mu.Unlock()
 		return
 	}
-	next := make(map[string]bool, len(visible))
 	now := time.Now().UnixNano()
-	for k, v := range visible {
-		if v {
-			next[k] = true
-			if sess := m.sessions[k]; sess != nil {
-				sess.lastUsedNano.Store(now)
-			}
+	for h, sess := range m.sessions {
+		if visible[h] == m.visibleHandles[h] {
+			continue
+		}
+		if visible[h] {
+			sess.lastUsedNano.Store(now)
+		}
+		sess.Conn.setVisibility(visible[h], m.windowVisible)
+	}
+	clear(m.visibleHandles)
+	for h, shown := range visible {
+		if shown {
+			m.visibleHandles[h] = true
 		}
 	}
-	m.visibleHandles = next
-	winVis := m.windowVisible
 	evict := m.evictLRULocked()
 	m.mu.Unlock()
-	wakeOutputClock(m.clockWake) // flush output that arrived while these panes were hidden
 
 	for _, old := range evict {
-		if old.pauseTimer != nil {
-			old.pauseTimer.Stop()
-		}
 		if old.Conn != nil {
 			_ = old.Conn.Close()
 		}
 		if old.Term != nil {
 			_ = old.Term.Close()
 		}
-	}
-	m.applyVisibility(next, winVis)
-}
-
-func (m *Manager) applyVisibility(visible map[string]bool, winVisible bool) {
-	var toPause []*OrcadTermConn
-	var toResume []*OrcadTermConn
-	now := time.Now()
-
-	m.mu.Lock()
-	for h, sess := range m.sessions {
-		if sess == nil || sess.Conn == nil {
-			continue
-		}
-		isVis := winVisible && visible[h]
-		if isVis {
-			if sess.pauseTimer != nil {
-				sess.pauseTimer.Stop()
-				sess.pauseTimer = nil
-			}
-			toResume = append(toResume, sess.Conn)
-			continue
-		}
-		if !winVisible || now.Sub(sess.attachedAt) >= hiddenPauseGrace {
-			if sess.pauseTimer != nil {
-				sess.pauseTimer.Stop()
-				sess.pauseTimer = nil
-			}
-			toPause = append(toPause, sess.Conn)
-		} else if sess.pauseTimer == nil {
-			rem := hiddenPauseGrace - now.Sub(sess.attachedAt)
-			handle := h
-			s := sess
-			s.pauseTimer = time.AfterFunc(rem, func() {
-				m.mu.Lock()
-				s.pauseTimer = nil
-				stillHidden := !m.windowVisible || !m.visibleHandles[handle]
-				stillLive := m.sessions[handle] == s
-				m.mu.Unlock()
-				if stillLive && stillHidden && s.Conn != nil {
-					s.Conn.SetServerPaused(true)
-				}
-			})
-		}
-	}
-	m.mu.Unlock()
-
-	for _, c := range toResume {
-		c.SetServerPaused(false)
-	}
-	for _, c := range toPause {
-		c.SetServerPaused(true)
 	}
 }
 
@@ -678,9 +623,6 @@ func (m *Manager) DetachAll() {
 		if s == nil {
 			continue
 		}
-		if s.pauseTimer != nil {
-			s.pauseTimer.Stop()
-		}
 		if s.Conn != nil {
 			_ = s.Conn.Close()
 		}
@@ -700,9 +642,6 @@ func (m *Manager) Detach(handle string) {
 	m.mu.Unlock()
 	if !ok || sess == nil {
 		return
-	}
-	if sess.pauseTimer != nil {
-		sess.pauseTimer.Stop()
 	}
 	if sess.Conn != nil {
 		_ = sess.Conn.Close()

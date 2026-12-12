@@ -177,8 +177,10 @@ func (v *vtState) compactGraphemeTableLocked() {
 			translateRow(row)
 		}
 	}
-	for i := 0; i < v.scrollback.Len(); i++ {
-		translateRow(v.scrollback.At(i).cells)
+	for i := range v.scrollback.Len() {
+		row := v.scrollback.At(i).cells
+		translateRow(row)
+		v.scrollback.replaceRowCells(i, row)
 	}
 	v.graphemeTable = nextTable
 	v.graphemeIndex = nextIndex

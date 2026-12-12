@@ -24,65 +24,6 @@ type vtCell struct {
 	wideCont bool
 }
 
-type scrollbackRow struct {
-	cells   []vtCell
-	wrapped bool
-}
-
-type scrollbackRing struct {
-	buf   []scrollbackRow
-	head  int
-	count int
-}
-
-func (r *scrollbackRing) Len() int {
-	return r.count
-}
-
-func (r *scrollbackRing) At(i int) scrollbackRow {
-	return r.buf[(r.head+i)%len(r.buf)]
-}
-
-func (r *scrollbackRing) Clear() {
-	r.buf = nil
-	r.head = 0
-	r.count = 0
-}
-
-func (r *scrollbackRing) Push(cells []vtCell, wrapped bool) []vtCell {
-	if r.count < maxRetainedScrollback {
-		if len(r.buf) < maxRetainedScrollback {
-			r.buf = append(r.buf, scrollbackRow{cells: cells, wrapped: wrapped})
-		} else {
-			idx := (r.head + r.count) % len(r.buf)
-			r.buf[idx] = scrollbackRow{cells: cells, wrapped: wrapped}
-		}
-		r.count++
-		return nil
-	}
-	evicted := r.buf[r.head].cells
-	r.buf[r.head] = scrollbackRow{cells: cells, wrapped: wrapped}
-	r.head++
-	if r.head >= len(r.buf) {
-		r.head = 0
-	}
-	return evicted
-}
-
-func (r *scrollbackRing) Replace(cells [][]vtCell, wrapped []bool) {
-	r.head = 0
-	r.count = len(cells)
-	if r.count == 0 {
-		r.buf = nil
-		return
-	}
-	r.buf = make([]scrollbackRow, r.count)
-	for i, row := range cells {
-		w := i < len(wrapped) && wrapped[i]
-		r.buf[i] = scrollbackRow{cells: row, wrapped: w}
-	}
-}
-
 type vtGrid struct {
 	cols     int
 	rows     int
@@ -404,13 +345,14 @@ func (v *vtState) compactSGRTableLocked() {
 			}
 		}
 	}
-	for i := 0; i < v.scrollback.Len(); i++ {
+	for i := range v.scrollback.Len() {
 		row := v.scrollback.At(i).cells
 		for j := range row {
 			if row[j].sgrID != 0 {
 				row[j].sgrID = translate(row[j].sgrID)
 			}
 		}
+		v.scrollback.replaceRowCells(i, row)
 	}
 	v.sgrTable = nextTable
 	v.sgrIndex = nextIndex
@@ -488,13 +430,14 @@ func (v *vtState) compactLinkTableLocked() {
 			}
 		}
 	}
-	for i := 0; i < v.scrollback.Len(); i++ {
+	for i := range v.scrollback.Len() {
 		row := v.scrollback.At(i).cells
 		for j := range row {
 			if row[j].linkID != 0 {
 				row[j].linkID = translate(row[j].linkID)
 			}
 		}
+		v.scrollback.replaceRowCells(i, row)
 	}
 	v.linkTable = nextTable
 	v.linkIndex = nextIndex
@@ -547,15 +490,21 @@ func (v *vtState) reflowPrimary(cols, rows int) {
 
 	sbLen := v.scrollback.Len()
 	totalIn := sbLen + lastActive + 1
+	// Reflow reads every historical row exactly once and copies the cells it
+	// keeps into logical lines. Alternate two decode scratch buffers so packed
+	// rows do not allocate one 146-cell backing per row during a resize.
+	var rowScratch [2][]vtCell
 	inRow := func(idx int) []vtCell {
 		if idx < sbLen {
-			return v.scrollback.At(idx).cells
+			slot := idx & 1
+			rowScratch[slot] = v.scrollback.atInto(idx, rowScratch[slot]).cells
+			return rowScratch[slot]
 		}
 		return g.cells[idx-sbLen]
 	}
 	inWrapped := func(idx int) bool {
 		if idx < sbLen {
-			return v.scrollback.At(idx).wrapped
+			return v.scrollback.Wrapped(idx)
 		}
 		return g.wrapped[idx-sbLen]
 	}
@@ -1733,7 +1682,7 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 				continue
 			}
 			rowANSI := v.renderRowANSI(sr.cells)
-			if rowANSI == "" && i > start && v.scrollback.At(i-1).wrapped {
+			if rowANSI == "" && i > start && v.scrollback.Wrapped(i-1) {
 				// Advance pendingWrap onto the blank continuation row before emitting CRLF.
 				sb.WriteByte(' ')
 			} else {

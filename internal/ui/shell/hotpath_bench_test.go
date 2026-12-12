@@ -73,6 +73,25 @@ func TestSyncVisibleTerminalsReusesBuffer(t *testing.T) {
 	}
 }
 
+func TestZoomOnlyStreamsTheVisibleTerminal(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	left := app.Layout.FocusedPaneID
+	app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabTerminal, TerminalHandle: "left"}, nil)
+	right, _ := app.Layout.SplitPane(left, splittree.AxisHorizontal, splittree.Tab{Kind: splittree.TabTerminal, TerminalHandle: "right"})
+	var shown map[string]bool
+	app.TermManager = &TerminalAdapter{SetVisibleHandles: func(handles map[string]bool) { shown = handles }}
+	app.Layout.ToggleZoom(right)
+	app.syncVisibleTerminals()
+	if !shown["right"] || shown["left"] {
+		t.Fatalf("zoom still streams a covered pane: %v", shown)
+	}
+	app.Layout.ToggleZoom(right)
+	app.syncVisibleTerminals()
+	if !shown["left"] || !shown["right"] {
+		t.Fatalf("unzoom failed to resume both panes: %v", shown)
+	}
+}
+
 func BenchmarkShellPerFrameHotPath(b *testing.B) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	pane := app.Layout.FindPane(app.Layout.FocusedPaneID)

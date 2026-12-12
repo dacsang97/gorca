@@ -92,7 +92,9 @@ func (a *App) releaseTabContent(tab splittree.Tab) {
 	}
 	if tab.Kind == splittree.TabEditor && tab.FilePath != "" {
 		a.mu.Lock()
-		delete(a.Docs, tab.WorktreeID+":"+tab.FilePath)
+		key := tab.WorktreeID + ":" + tab.FilePath
+		delete(a.Docs, key)
+		delete(a.docLoads, key)
 		a.mu.Unlock()
 	}
 	if tab.Kind == splittree.TabDiff && tab.FilePath != "" {
@@ -294,7 +296,7 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 	if focused != leaf {
 		projected := *leaf
 		projected.Tabs = append([]splittree.Tab(nil), leaf.Tabs...)
-		projected.Tabs[leaf.ActiveTab].Title = focused.Tabs[0].Title
+		projected.Tabs[leaf.ActiveTab] = focused.Tabs[0]
 		header = &projected
 	}
 	tabstrip.Render(c, header, &a.workspaceTabs, tabstrip.Callbacks{
@@ -332,9 +334,7 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 				return icons.InferAgentFromTitle(tab.Title)
 			case splittree.TabChat:
 				if tab.SessionID != "" {
-					a.mu.RLock()
-					sess := a.Chats[tab.SessionID]
-					a.mu.RUnlock()
+					sess := a.chatSession(tab.SessionID)
 					if sess != nil && sess.AgentID != "" {
 						return sess.AgentID
 					}
@@ -364,6 +364,10 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			}
 			// A refresh can replace the rendered leaf between pointer down
 			// and click. Resolve the clicked tab by ID, not a stale index.
+			if focused != leaf && idx == leaf.ActiveTab {
+				a.selectWorkspaceTab(focused.PaneID, focused.Tabs[0].ID)
+				return
+			}
 			a.selectWorkspaceTab(paneID, leaf.Tabs[idx].ID)
 		},
 		OnClose: func(paneID string, idx int) {
@@ -406,7 +410,7 @@ func (a *App) selectWorkspaceTab(paneID, tabID string) {
 			continue
 		}
 		pane.ActiveTab = idx
-		a.Layout.FocusedPaneID = paneID
+		a.focusPaneLocked(paneID)
 		wake := tab.Kind == splittree.TabTerminal && tab.TerminalHandle == "" && tab.RemoteTabID != ""
 		if wake {
 			a.wakeSessionTabAsync(tab)
@@ -433,9 +437,16 @@ func (a *App) focusSidebarSearch() {
 	a.Sidebar.FocusFilter()
 }
 
+func (a *App) focusPaneLocked(paneID string) {
+	a.Layout.FocusedPaneID = paneID
+	if a.Layout.ZoomedPaneID != "" && a.Layout.ZoomedPaneID != paneID {
+		a.Layout.ZoomedPaneID = ""
+	}
+}
+
 func (a *App) focusWorkspacePane(paneID string) {
 	a.Layout.Lock()
-	if paneID == a.Layout.FocusedPaneID {
+	if paneID == a.Layout.FocusedPaneID && (a.Layout.ZoomedPaneID == "" || a.Layout.ZoomedPaneID == paneID) {
 		a.Layout.Unlock()
 		return
 	}
@@ -444,7 +455,7 @@ func (a *App) focusWorkspacePane(paneID string) {
 		a.Layout.Unlock()
 		return
 	}
-	a.Layout.FocusedPaneID = paneID
+	a.focusPaneLocked(paneID)
 	a.persistLayoutAsync()
 	if pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
 		tab := pane.Tabs[pane.ActiveTab]

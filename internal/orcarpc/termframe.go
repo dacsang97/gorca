@@ -116,6 +116,10 @@ type SnapshotStartPayload struct {
 	AlternateScreen       bool   `json:"alternateScreen,omitempty"`
 	LastTitle             string `json:"lastTitle,omitempty"`
 	Unavailable           string `json:"unavailable,omitempty"`
+	// RawReplay marks a snapshot assembled from the program's original output
+	// bytes rather than a renderer reconstruction. It is additive metadata:
+	// old clients ignore it and continue to consume the same ANSI stream.
+	RawReplay bool `json:"rawReplay,omitempty"`
 }
 
 type ResizedPayload struct {

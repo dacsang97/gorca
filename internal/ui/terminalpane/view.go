@@ -116,7 +116,9 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 		}
 
 		ui.Box(c).Fill().Children(func() {
-			term := terminal.View(c, sess.Term).Fill()
+			// A different terminal in this pane must unmount the old
+			// viewport owner instead of overwriting its OnUnmount callback.
+			term := terminal.View(c.Key(sess.Term), sess.Term).Fill()
 			wantsFocus := sess.dropFocus
 			sess.dropFocus = false
 			if takeFocus != nil && takeFocus() || wantsFocus {

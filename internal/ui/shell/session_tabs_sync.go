@@ -267,7 +267,8 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	if workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) && a.Layout.ActiveWorkspaceID != "" {
 		storeKey = a.Layout.ActiveWorkspaceID
 	}
-	snap = a.projectTabSelection(storeKey, snap)
+	var hostFocusChanged bool
+	snap, hostFocusChanged = a.projectTabSelection(storeKey, snap)
 	if snap == nil {
 		a.Layout.Unlock()
 		return
@@ -313,17 +314,20 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	if prev, ok := a.Layout.Workspaces[storeKey]; ok && prev != nil {
 		collectNodeTabs(prev.Root, &oldTabs)
 		previous.Root, previous.FocusedPaneID = prev.Root, prev.FocusedPaneID
+		previous.ZoomedPaneID = prev.ZoomedPaneID
 	}
 	if active {
 		collectNodeTabs(a.Layout.Root, &oldTabs)
 		previous.Root, previous.FocusedPaneID = a.Layout.Root, a.Layout.FocusedPaneID
+		previous.ZoomedPaneID = a.Layout.ZoomedPaneID
 	}
 	retainLocalOnlyTabs(root, previous.Root, previous.FocusedPaneID)
 	restoreCustomTabTitles(root, oldTabs, localTitles)
 	next := splittree.Layout{Root: root}
 	// A newly added group can take focus; a refresh of existing groups
-	// must not override the desktop's pane selection.
-	if (focusedPaneID == "" || previous.FindPane(focusedPaneID) != nil) && next.FindPane(previous.FocusedPaneID) != nil {
+	// must not override the desktop's pane selection. An actual host focus
+	// change still wins, including a move to another leaf of the same split.
+	if !hostFocusChanged && (focusedPaneID == "" || previous.FindPane(focusedPaneID) != nil) && next.FindPane(previous.FocusedPaneID) != nil {
 		focusedPaneID = previous.FocusedPaneID
 	}
 	retainSplitSizes(root, previous.Root)
@@ -333,6 +337,12 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		FocusedPaneID:     focusedPaneID,
 		RightPanelVisible: a.Layout.RightPanelVisible,
 		RightPanelSplit:   a.Layout.RightPanelSplit,
+	}
+	// Zoom belongs to the pane the user enlarged. When host navigation selects
+	// another leaf, keeping that zoom would mount only the old leaf and prevent
+	// the newly focused host leaf from rendering or receiving keyboard input.
+	if previous.ZoomedPaneID != "" && next.FindPane(previous.ZoomedPaneID) != nil && (!hostFocusChanged || previous.ZoomedPaneID == focusedPaneID) {
+		ws.ZoomedPaneID = previous.ZoomedPaneID
 	}
 	if prev, ok := a.Layout.Workspaces[storeKey]; ok && prev != nil {
 		ws.RightPanelVisible = prev.RightPanelVisible
@@ -360,9 +370,7 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		a.Layout.ActiveWorkspaceID = storeKey
 		a.Layout.Root = ws.Root
 		a.Layout.FocusedPaneID = ws.FocusedPaneID
-		if a.Layout.ZoomedPaneID != "" && next.FindPane(a.Layout.ZoomedPaneID) == nil {
-			a.Layout.ZoomedPaneID = ""
-		}
+		a.Layout.ZoomedPaneID = ws.ZoomedPaneID
 		a.Layout.Validate()
 
 		for _, pane := range a.Layout.AllPanes() {
@@ -491,15 +499,10 @@ func (a *App) activateTabContentAsync(tab splittree.Tab) {
 			a.TermManager.Attach(context.Background(), tab.TerminalHandle, tab.WorktreeID)
 		}
 	case splittree.TabEditor:
-		if tab.FilePath != "" {
-			key := tab.WorktreeID + ":" + tab.FilePath
-			if a.Docs[key] == nil {
-				a.openFileAsync(tab.WorktreeID, tab.FilePath, 0, 0)
-			}
-		}
+		a.hydrateEditorTab(tab)
 	case splittree.TabChat:
-		if tab.SessionID != "" && a.Chats[tab.SessionID] == nil {
-			a.openChatTab(tab.WorktreeID, tab.SessionID, 1, tab.Agent, tab.Title)
+		if tab.SessionID != "" {
+			a.ensureChatSession(tab, 1)
 		}
 	case splittree.TabBrowser:
 		a.ensureBrowserTabState(tab)

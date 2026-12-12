@@ -292,6 +292,27 @@ func TestDesktopAttachSelectsFourPanesWithoutChangingHostFocus(t *testing.T) {
 	}
 }
 
+func TestActivateStructuredChatAcceptsCanonicalAlias(t *testing.T) {
+	s, _, _, wt := newTestAgentHookEnv(t)
+	s.agentSessions = &agentSessionManager{sessions: map[string]*persistedAgentSession{
+		"chat": {SessionID: "chat", WorktreeID: wt, Title: "Live chat", Agent: "codex"},
+	}}
+	out, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{
+		Method: "session.tabs.activate",
+		Params: mustJSON(map[string]any{"worktree": "id:" + wt, "tabId": "agent-session:chat"}),
+	})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	snap, ok := out.(orcarpc.SessionTabsSnapshot)
+	if !ok {
+		t.Fatalf("activation returned %T, want session snapshot", out)
+	}
+	if snap.ActiveTabID != "chat" {
+		t.Fatalf("canonical chat alias did not activate its row: active=%q tabs=%+v", snap.ActiveTabID, snap.Tabs)
+	}
+}
+
 func TestLiveTabsInventoryAndFlattenedUpdate(t *testing.T) {
 	s := &runtimeServer{id: "runtime"}
 	s.agentSessions = &agentSessionManager{sessions: map[string]*persistedAgentSession{

@@ -16,7 +16,6 @@ const (
 	pauseHighWatermark    = 3 * 1024 * 1024 // pause stream above 3 MiB
 	pauseLowWatermark     = 1 * 1024 * 1024 // resume stream below 1 MiB
 	maxPendingInputChunks = 128
-	compactBufThreshold   = 32 * 1024 // compact c.buf when rpos >= 32 KiB
 	ackCoalesceThreshold  = 32 * 1024 // flush OpAck at 1/8th of 256 KiB window or buffer drain
 	echoBypassWindow      = 200 * time.Millisecond
 	resizeDragThrottle    = 65 * time.Millisecond
@@ -29,6 +28,7 @@ type MultiplexSender interface {
 	SendClaimViewport(streamID uint32, cols, rows int) error
 	SendAck(streamID uint32, bytes int) error
 	SendSetOutputPaused(streamID uint32, paused bool) error
+	SendSnapshotRequest(streamID uint32, requestID int) error
 	Unsubscribe(streamID uint32) error
 }
 
@@ -60,47 +60,55 @@ type OrcadTermConn struct {
 	streamID       atomic.Uint32
 	remoteViewport bool // set before the connection is published
 	viewportMu     sync.Mutex
+	pauseMu        sync.Mutex
 
-	mu                   sync.Mutex
-	cond                 *sync.Cond
-	buf                  []byte
-	rpos                 int
-	unackedBytes         int
-	closed               bool
-	paused               bool
-	serverPaused         bool
-	useOutputClock       atomic.Bool
-	clockWake            chan<- struct{} // set with useOutputClock, before the connection is published
-	lastDesktopInputNano atomic.Int64
-	pendingClockSignal   bool
-	lastResizeSentAt     time.Time
-	resizeTimer          *time.Timer
-	seenFirstSnap        bool
-	onResize             func(cols, rows int)
-	onTitle              func(title string)
-	onMobileState        func()
-	inputSeq             uint64
-	pendingInputs        []pendingInput
-	lastCols             int
-	lastRows             int
-	pendingResizes       []pendingResize
-	desktopCols          int
-	desktopRows          int
-	requestedCols        int
-	requestedRows        int
-	resubscribing        bool
-	desktopActive        bool
-	desktopWindowActive  bool
-	desktopFitMode       string
-	claimOnNextWrite     bool
-	viewportReady        bool
-	seenViewportFit      bool
-	seenViewportDriver   bool
-	mobileFit            bool
-	mobileCols           int
-	mobileRows           int
-	mobileDriverID       string
-	writeUnavailable     bool
+	mu                  sync.Mutex
+	cond                *sync.Cond
+	buf                 []byte
+	rpos                int
+	unackedBytes        int
+	closed              bool
+	paused              bool
+	serverPaused        bool
+	pausedOutputDropped bool
+	pauseTimer          *time.Timer
+	hidden              bool
+	useOutputClock      atomic.Bool
+	clockWake           chan<- struct{} // set with useOutputClock, before the connection is published
+	lastInteractionNano atomic.Int64
+	pendingClockSignal  bool
+	lastResizeSentAt    time.Time
+	resizeTimer         *time.Timer
+	seenFirstSnap       bool
+	replaying           bool
+	replayReady         bool
+	snapshotRawReplay   bool
+	feedSnapshot        func([]byte)
+	onResize            func(cols, rows int)
+	onTitle             func(title string)
+	onMobileState       func()
+	inputSeq            uint64
+	pendingInputs       []pendingInput
+	lastCols            int
+	lastRows            int
+	pendingResizes      []pendingResize
+	desktopCols         int
+	desktopRows         int
+	requestedCols       int
+	requestedRows       int
+	resubscribing       bool
+	desktopActive       bool
+	desktopWindowActive bool
+	desktopFitMode      string
+	claimOnNextWrite    bool
+	viewportReady       bool
+	seenViewportFit     bool
+	seenViewportDriver  bool
+	mobileFit           bool
+	mobileCols          int
+	mobileRows          int
+	mobileDriverID      string
+	writeUnavailable    bool
 }
 
 func NewOrcadTermConn(sender MultiplexSender, streamID uint32, onResize func(cols, rows int), onTitle func(string)) *OrcadTermConn {
@@ -170,6 +178,21 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 		c.viewportReady, c.seenViewportFit, c.seenViewportDriver = false, false, false
 		c.requestedCols, c.requestedRows = 0, 0
 		c.resubscribing = true
+		// Bytes already queued from the old subscription have no sequence
+		// boundary against the replacement snapshot. Discard an incomplete
+		// replay wholesale rather than splicing it into the next snapshot.
+		c.rpos = 0
+		c.buf = c.buf[:0]
+		c.pendingResizes = c.pendingResizes[:0]
+		c.pendingClockSignal = false
+		c.replaying = false
+		c.replayReady = false
+		c.pausedOutputDropped = false
+		c.unackedBytes = 0
+		// Queued resizes update lastCols/lastRows before the reader applies
+		// them. Forget that geometry with the queue so the replacement snapshot
+		// reapplies the grid even when its dimensions are numerically equal.
+		c.lastCols, c.lastRows = 0, 0
 		c.lastResizeSentAt = time.Time{}
 		if c.resizeTimer != nil {
 			c.resizeTimer.Stop()
@@ -232,9 +255,12 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 	switch frame.Opcode {
 	case orcarpc.OpSnapshotStart:
 		var sp orcarpc.SnapshotStartPayload
-		if json.Unmarshal(frame.Payload, &sp) == nil {
+		if json.Unmarshal(frame.Payload, &sp) == nil && sp.Unavailable == "" {
 			c.mu.Lock()
-			isResync := c.seenFirstSnap
+			c.pausedOutputDropped = false
+			c.replaying = c.seenFirstSnap
+			c.replayReady = false
+			c.snapshotRawReplay = sp.RawReplay
 			c.seenFirstSnap = true
 			c.viewportReady = false
 			if sp.DisplayMode == "phone" {
@@ -242,32 +268,37 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			}
 			c.rpos = 0
 			c.buf = c.buf[:0]
+			c.pendingClockSignal = false
+			if c.replaying {
+				// Cancel incomplete escapes, reset the VT and clear scrollback.
+				// Never expose the reset separately from the replacement screen.
+				c.buf = append(c.buf, "\x18\x1b\\\x1b[?2026l\x1bc\x1b[3J\x1b]133;A;redraw=1\a\x1b]133;C\a"...)
+			}
+			needsResize := len(c.pendingResizes) != 0 || c.lastCols != sp.Cols || c.lastRows != sp.Rows
 			c.pendingResizes = c.pendingResizes[:0]
-			wasClientPaused := c.paused
+			resumeServer := c.paused && !c.serverPaused
 			c.paused = false
-			resumeServer := wasClientPaused && !c.serverPaused && c.sender != nil
-			sid := c.streamID.Load()
-			sender := c.sender
 			if sp.Cols > 0 && sp.Rows > 0 {
 				c.lastCols = sp.Cols
 				c.lastRows = sp.Rows
 				if c.requestedCols == sp.Cols && c.requestedRows == sp.Rows {
 					c.requestedCols, c.requestedRows = 0, 0
 				}
-				c.queueResizeLocked(sp.Cols, sp.Rows)
+				if needsResize && c.onResize != nil {
+					c.pendingResizes = append(c.pendingResizes, pendingResize{cols: sp.Cols, rows: sp.Rows})
+					if !c.replaying {
+						c.cond.Signal()
+					}
+				}
 			}
 			onTitle := c.onTitle
 			c.mu.Unlock()
 
-			if resumeServer && sid != 0 {
-				_ = sender.SendSetOutputPaused(sid, false)
+			if resumeServer {
+				c.syncPause()
 			}
 			if onTitle != nil && sp.LastTitle != "" {
 				onTitle(sp.LastTitle)
-			}
-			if isResync {
-				// Cancel half-open APC/OSC/DCS + release stuck DEC ?2026 hold + RIS full reset + clear scrollback before replaying snapshot.
-				c.appendOutput([]byte("\x18\x1b\\\x1b[?2026l\x1bc\x1b[3J\x1b]133;A;redraw=1\a\x1b]133;C\a"))
 			}
 		}
 
@@ -277,10 +308,20 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		}
 
 	case orcarpc.OpSnapshotEnd:
+		c.mu.Lock()
+		if c.replaying {
+			c.replaying = false
+			c.replayReady = true
+			c.cond.Signal()
+		}
+		c.viewportReady = true
+		restorePause := c.resubscribing && c.serverPaused
+		c.resubscribing = false
+		c.mu.Unlock()
+		if restorePause {
+			c.syncPause()
+		}
 		if c.remoteViewport {
-			c.mu.Lock()
-			c.viewportReady = true
-			c.mu.Unlock()
 			c.syncPairedViewport()
 		}
 		// Flush ONLY inputs that failed locally before leaving the client (`sent == false`).
@@ -292,9 +333,6 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			return
 		}
 		// Reconcile the latest measurement against the replacement snapshot.
-		c.mu.Lock()
-		c.resubscribing = false
-		c.mu.Unlock()
 		c.resizeLocalViewport(0, 0)
 
 	case orcarpc.OpOutput:
@@ -356,6 +394,17 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		kind := orcarpc.DecodeInputAck(frame.Payload)
 		c.handleInputAck(frame.Seq, kind)
 
+	case orcarpc.OpPausedOutputDropped:
+		// Paired Orca signals gaps instead of replaying them on resume.
+		// The notice can cross the resume frame in flight.
+		c.mu.Lock()
+		c.pausedOutputDropped = true
+		resumed := !c.paused && !c.serverPaused
+		c.mu.Unlock()
+		if resumed {
+			c.syncPause()
+		}
+
 	case orcarpc.OpWriteUnavailable:
 		c.mu.Lock()
 		c.writeUnavailable = true
@@ -410,7 +459,7 @@ func (c *OrcadTermConn) compactBufLocked() {
 }
 
 // EnableOutputClock opts this connection into the manager-wide 30 Hz output coalescer
-// with a 200 ms 120 Hz instant-echo bypass after desktop keystrokes. Deferred output
+// with a 200 ms instant-echo bypass after keystrokes or reveal. Deferred output
 // pokes wake so the clock only runs while some output is waiting.
 func (c *OrcadTermConn) EnableOutputClock(wake chan<- struct{}) {
 	c.clockWake = wake
@@ -427,20 +476,67 @@ func (c *OrcadTermConn) FlushPendingOutput() {
 	c.mu.Unlock()
 }
 
-// SetServerPaused pauses or resumes server-side streaming for hidden tabs or minimized windows.
-func (c *OrcadTermConn) SetServerPaused(paused bool) {
+// Delay a tab's pause from the time it leaves the screen, not when it
+// attached. A quick round trip then needs neither a wire pause nor a replay.
+func (c *OrcadTermConn) setVisibility(visible, windowVisible bool) {
 	c.mu.Lock()
-	if c.closed || c.serverPaused == paused {
-		c.mu.Unlock()
+	defer c.mu.Unlock()
+	if c.closed {
 		return
 	}
-	c.serverPaused = paused
-	effPaused := c.paused || c.serverPaused
-	sid := c.streamID.Load()
-	sender := c.sender
+	c.hidden = !visible || !windowVisible
+	if c.hidden && windowVisible {
+		if c.pauseTimer == nil && !c.serverPaused {
+			var timer *time.Timer
+			timer = time.AfterFunc(hiddenPauseGrace, func() {
+				c.mu.Lock()
+				if c.pauseTimer != timer {
+					c.mu.Unlock()
+					return
+				}
+				c.pauseTimer = nil
+				c.serverPaused = true
+				c.mu.Unlock()
+				c.syncPause()
+			})
+			c.pauseTimer = timer
+		}
+		return
+	}
+	if c.pauseTimer != nil {
+		c.pauseTimer.Stop()
+		c.pauseTimer = nil
+	}
+	if !c.hidden {
+		c.lastInteractionNano.Store(time.Now().UnixNano())
+		if c.pendingClockSignal {
+			c.pendingClockSignal = false
+			c.cond.Signal()
+		}
+	}
+	if c.serverPaused != c.hidden {
+		c.serverPaused = c.hidden
+		// A saturated websocket writer must not stall the UI thread.
+		go c.syncPause()
+	}
+}
+
+// Serialize timer, UI and backpressure changes. Read the current state
+// after acquiring the writer so a stale pause cannot win over a reveal.
+func (c *OrcadTermConn) syncPause() {
+	c.pauseMu.Lock()
+	defer c.pauseMu.Unlock()
+	c.mu.Lock()
+	paused, closed := c.paused || c.serverPaused, c.closed
+	restore := !paused && c.pausedOutputDropped
+	if restore {
+		c.pausedOutputDropped = false
+	}
 	c.mu.Unlock()
-	if sender != nil && sid != 0 {
-		_ = sender.SendSetOutputPaused(sid, effPaused)
+	if sid := c.streamID.Load(); !closed && c.sender != nil && sid != 0 {
+		if err := c.sender.SendSetOutputPaused(sid, paused); err == nil && restore {
+			_ = c.sender.SendSnapshotRequest(sid, 0)
+		}
 	}
 }
 
@@ -449,7 +545,7 @@ func (c *OrcadTermConn) appendStreamOutput(data []byte) {
 		c.appendOutput(data)
 		return
 	}
-	lastIn := c.lastDesktopInputNano.Load()
+	lastIn := c.lastInteractionNano.Load()
 	instant := (lastIn > 0 && time.Now().UnixNano()-lastIn <= int64(echoBypassWindow)) ||
 		bytes.Contains(data, []byte("\x1b[?2026l"))
 	c.appendOutputWithSignal(data, instant)
@@ -466,7 +562,7 @@ func (c *OrcadTermConn) appendOutputWithSignal(data []byte, signalNow bool) {
 		c.mu.Unlock()
 		return
 	}
-	if c.rpos >= compactBufThreshold || (c.rpos > 0 && len(c.buf)+len(data) > maxConnBufferBytes) {
+	if c.rpos > 0 && (len(c.buf)+len(data) > cap(c.buf) || len(c.buf)+len(data) > maxConnBufferBytes) {
 		c.compactBufLocked()
 	}
 	unreadLen := len(c.buf) - c.rpos
@@ -496,19 +592,30 @@ func (c *OrcadTermConn) appendOutputWithSignal(data []byte, signalNow bool) {
 		c.paused = true
 		shouldPause = !c.serverPaused
 	}
-	if signalNow {
-		c.pendingClockSignal = false
-		c.cond.Signal()
-	} else {
-		c.pendingClockSignal = true
+	// Oversized snapshots must still drain within the connection's byte cap.
+	if c.replaying && unreadLen >= pauseHighWatermark {
+		c.replaying = false
+		c.replayReady = true
+	}
+	// Hidden panes never signal their reader immediately, so every deferred
+	// batch—including instant-echo output—must wake the clock while the brief
+	// server-stream grace is still draining it.
+	deferred := c.hidden || !signalNow
+	if !c.replaying {
+		if (signalNow && !c.hidden) || unreadLen >= pauseHighWatermark {
+			c.pendingClockSignal = false
+			c.cond.Signal()
+		} else {
+			c.pendingClockSignal = true
+		}
 	}
 	c.mu.Unlock()
-	if !signalNow {
+	if deferred {
 		wakeOutputClock(c.clockWake)
 	}
 
-	if shouldPause && c.sender != nil {
-		_ = c.sender.SendSetOutputPaused(c.streamID.Load(), true)
+	if shouldPause {
+		c.syncPause()
 	}
 }
 
@@ -574,7 +681,7 @@ func (c *OrcadTermConn) markInputSent(seq uint64) {
 func (c *OrcadTermConn) Read(p []byte) (int, error) {
 	for {
 		c.mu.Lock()
-		for len(c.buf)-c.rpos == 0 && len(c.pendingResizes) == 0 && !c.closed {
+		for !c.closed && (c.replaying || (len(c.buf) == c.rpos && len(c.pendingResizes) == 0)) {
 			c.cond.Wait()
 		}
 		if len(c.pendingResizes) > 0 && c.pendingResizes[0].offset == 0 {
@@ -603,13 +710,24 @@ func (c *OrcadTermConn) Read(p []byte) (int, error) {
 		if len(c.pendingResizes) > 0 && c.pendingResizes[0].offset > 0 && c.pendingResizes[0].offset < limit {
 			limit = c.pendingResizes[0].offset
 		}
-		n := copy(p, c.buf[c.rpos:c.rpos+limit])
-		c.rpos += n
+		// MyGo reads 64 KiB at a time and redraws after each read. Feed a
+		// larger replacement in one VT write, on this same ordered reader.
+		var replay []byte
+		var rawReplay bool
+		n := limit
+		if c.replayReady && limit > len(p) && c.feedSnapshot != nil {
+			replay = c.buf[c.rpos : c.rpos+limit]
+			rawReplay = c.snapshotRawReplay
+			c.buf = c.buf[c.rpos+limit:]
+			c.rpos = 0
+		} else {
+			n = copy(p, c.buf[c.rpos:c.rpos+limit])
+			c.rpos += n
+		}
+		c.replayReady = false
 		if c.rpos >= len(c.buf) {
 			c.buf = c.buf[:0]
 			c.rpos = 0
-		} else if c.rpos >= compactBufThreshold {
-			c.compactBufLocked()
 		}
 		for i := range c.pendingResizes {
 			c.pendingResizes[i].offset = max(0, c.pendingResizes[i].offset-n)
@@ -630,8 +748,18 @@ func (c *OrcadTermConn) Read(p []byte) (int, error) {
 		if flushAck > 0 && c.sender != nil {
 			_ = c.sender.SendAck(c.streamID.Load(), flushAck)
 		}
-		if shouldResume && c.sender != nil {
-			_ = c.sender.SendSetOutputPaused(c.streamID.Load(), false)
+		if shouldResume {
+			c.syncPause()
+		}
+		if replay != nil {
+			if rawReplay {
+				// Exact original output may contain application-owned synchronized
+				// output sequences; replay it in one write rather than rewriting them.
+				c.feedSnapshot(replay)
+			} else {
+				feedRenderedSnapshotHeld(c.feedSnapshot, replay)
+			}
+			continue
 		}
 		return n, nil
 	}
@@ -643,7 +771,7 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	c.lastDesktopInputNano.Store(time.Now().UnixNano())
+	c.lastInteractionNano.Store(time.Now().UnixNano())
 	if c.remoteViewport {
 		c.mu.Lock()
 		claim := c.claimOnNextWrite
@@ -760,6 +888,14 @@ func (c *OrcadTermConn) Close() error {
 		return nil
 	}
 	c.closed = true
+	if c.pauseTimer != nil {
+		c.pauseTimer.Stop()
+		c.pauseTimer = nil
+	}
+	if c.replaying {
+		c.buf = nil
+		c.pendingResizes = nil
+	}
 	if c.resizeTimer != nil {
 		c.resizeTimer.Stop()
 		c.resizeTimer = nil

@@ -15,6 +15,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/pierrec/lz4/v4"
 )
 
 const (
@@ -23,6 +24,8 @@ const (
 	mobileDefaultSnapshotByteBudget = 512 * 1024
 	snapshotChunkSize               = 64 * 1024
 	maxCoalescedOutputBytes         = 32 * 1024
+	maxPausedOutputCatchupBytes     = 1024 * 1024
+	pausedCatchupBlockBytes         = 64 * 1024
 	initialOutputCreditBytes        = 256 * 1024
 	maxOutputCreditBytes            = 4 * 1024 * 1024
 )
@@ -48,7 +51,109 @@ type terminalStream struct {
 	mu                  sync.Mutex // serializes snapshots with output and display callbacks
 	seq                 uint64
 	paused              bool
+	catchup             pausedOutput
 	creditBytes         int
+}
+
+// A hidden desktop pane can catch up in one normal output frame if its
+// snapshot boundary and geometry still match. Only the publisher sends it.
+// Bytes are compressed in independent 64 KiB blocks: terminal output is
+// highly repetitive, so retaining a larger exact replay window costs far
+// less memory than keeping the raw PTY stream. Mobile and standalone
+// subscribers intentionally never use this path.
+type pausedOutput struct {
+	base, seq  uint64
+	cols, rows int
+	rawBytes   int
+	blocks     [][]byte
+	blockRaw   []int
+	compressed []bool
+	tail       []byte
+}
+
+func compressPausedCatchupBlock(raw []byte) ([]byte, bool) {
+	bound := lz4.CompressBlockBound(len(raw))
+	dst := make([]byte, bound)
+	compressor := vtCatchupCompressorPool.Get().(*lz4.Compressor)
+	n, err := compressor.CompressBlock(raw, dst)
+	vtCatchupCompressorPool.Put(compressor)
+	if err == nil && n > 0 && n < len(raw) {
+		return append([]byte(nil), dst[:n]...), true
+	}
+	return append([]byte(nil), raw...), false
+}
+
+var vtCatchupCompressorPool = sync.Pool{New: func() any { return new(lz4.Compressor) }}
+
+func (d *pausedOutput) append(data []byte) {
+	for len(data) > 0 {
+		n := min(len(data), pausedCatchupBlockBytes-len(d.tail))
+		d.tail = append(d.tail, data[:n]...)
+		data = data[n:]
+		d.rawBytes += n
+		if len(d.tail) == pausedCatchupBlockBytes {
+			packed, compressed := compressPausedCatchupBlock(d.tail)
+			d.blocks = append(d.blocks, packed)
+			d.blockRaw = append(d.blockRaw, len(d.tail))
+			d.compressed = append(d.compressed, compressed)
+			d.tail = d.tail[:0]
+		}
+	}
+}
+
+func (d *pausedOutput) decode() ([]byte, bool) {
+	out := make([]byte, 0, d.rawBytes)
+	for i, packed := range d.blocks {
+		rawLen := d.blockRaw[i]
+		if !d.compressed[i] {
+			if len(packed) != rawLen {
+				return nil, false
+			}
+			out = append(out, packed...)
+			continue
+		}
+		end := len(out) + rawLen
+		if end > cap(out) {
+			return nil, false
+		}
+		out = out[:end]
+		n, err := lz4.UncompressBlock(packed, out[len(out)-rawLen:end])
+		if err != nil || n != rawLen {
+			return nil, false
+		}
+	}
+	out = append(out, d.tail...)
+	if len(out) != d.rawBytes {
+		return nil, false
+	}
+	return out, true
+}
+
+func (s *terminalStream) holdOutputLocked(first, last uint64, data []byte) {
+	if s.resync.Load() {
+		return
+	}
+	if s.isMobile || s.subReqID != "" || first == 0 {
+		s.resync.Store(true)
+		return
+	}
+	d := &s.catchup
+	prev := max(s.seq, d.seq)
+	if last <= prev {
+		return // already covered by the snapshot or buffered output
+	}
+	if first != prev+1 || d.rawBytes+len(data) > maxPausedOutputCatchupBytes {
+		s.resync.Store(true)
+		return
+	}
+	if d.seq == 0 {
+		d.base, d.cols, d.rows = s.seq, s.lastCols, s.lastRows
+	}
+	// Frame data can be shared across viewers. append copies it into blocks or
+	// the short tail, so later reuse of the PTY frame backing cannot mutate
+	// the retained replay.
+	d.append(data)
+	d.seq = last
 }
 
 type multiplex struct {
@@ -518,6 +623,7 @@ type parsedHostSnapshot struct {
 	Parts                 []string
 	ScrollbackRows        int
 	TruncatedByByteBudget bool
+	RawReplay             bool
 }
 
 func mobileScrollbackCandidates(firstRows int) []int {
@@ -621,6 +727,9 @@ func (m *multiplex) fetchBudgetedSnapshot(ctx context.Context, s *terminalStream
 			KittyFlags:     kittyFlags,
 			Parts:          parts,
 			ScrollbackRows: rows,
+			// A renderer reconstruction always contains at least the reset/clear
+			// prelude; an empty body is the exact-original-byte fast path.
+			RawReplay: raw.SnapshotANSI == "",
 		}
 		if !useMobileBudget {
 			return snap, true
@@ -702,6 +811,7 @@ func (m *multiplex) sendParsedSnapshotLocked(ctx context.Context, c *paired.Conn
 		ScrollbackRows:        sbRowsPtr,
 		AlternateScreen:       snap.Alt,
 		KittyKeyboardFlags:    snap.KittyFlags,
+		RawReplay:             snap.RawReplay,
 	})
 	if err := sendTerm(ctx, c, orcarpc.OpSnapshotStart, s.id, s.seq, header); err != nil {
 		return err
@@ -996,14 +1106,16 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 	for {
 		if s.resync.Load() {
 			s.mu.Lock()
+			s.catchup = pausedOutput{}
 			replay := !s.paused && s.resync.Swap(false)
 			if replay {
 				s.creditBytes = max(s.creditBytes, initialOutputCreditBytes)
 			}
 			s.mu.Unlock()
-			if replay {
-				carried = nil
-				drainPendingDataFrames(s.pending)
+			if replay && (carried == nil || carried.Event.Event != "exit") {
+				carried = drainPendingDataFrames(s.pending)
+			}
+			if replay && carried == nil {
 				kind := ""
 				if s.isMobile || s.subReqID != "" {
 					// Mobile replaces a live terminal only for the "resized"
@@ -1025,7 +1137,7 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 			case <-ctx.Done():
 				return
 			case <-s.resyncWake:
-				continue
+				// A resume may have only buffered output, no new PTY frame.
 			case frame = <-s.pending:
 			}
 		}
@@ -1054,8 +1166,40 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 			}
 			return
 		}
+		var seq uint64
+		if frame.Kind == ptyhost.StreamDataFrame {
+			seq, _ = streamFrameSeq(frame)
+		}
+		s.mu.Lock()
+		// A live frame can win the select against the resume wake. Flush
+		// first, under the same lock as the pause decision for that frame.
+		if !s.paused && s.catchup.seq != 0 {
+			d := s.catchup
+			s.catchup = pausedOutput{}
+			if s.resync.Load() || d.base != s.seq || d.cols != s.lastCols || d.rows != s.lastRows {
+				s.resync.Store(true)
+				s.mu.Unlock()
+				continue
+			}
+			payload, ok := d.decode()
+			if !ok {
+				// A corrupt internal catchup block cannot be replayed safely;
+				// fall back to the authoritative snapshot path.
+				s.resync.Store(true)
+				s.mu.Unlock()
+				continue
+			}
+			// Resume replenishes at least one window, larger than this batch.
+			if err := m.sendOutputLocked(ctx, c, s, d.seq, payload); err != nil {
+				s.mu.Unlock()
+				return
+			}
+		}
 		if frame.Event.Event == "resized" {
-			s.mu.Lock()
+			if s.catchup.seq != 0 {
+				// Pre-resize bytes must never follow a resize on the wire.
+				s.resync.Store(true)
+			}
 			seq := s.seq
 			s.mu.Unlock()
 			if err := sendTerm(ctx, c, orcarpc.OpResized, s.id, seq, frame.Data); err != nil {
@@ -1064,20 +1208,15 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 			continue
 		}
 		if frame.Kind != ptyhost.StreamDataFrame {
-			continue
-		}
-		seq, ok := streamFrameSeq(frame)
-		if !ok {
-			continue
-		}
-
-		s.mu.Lock()
-		if s.paused {
-			s.resync.Store(true)
 			s.mu.Unlock()
 			continue
 		}
-		if seq <= s.seq {
+		if s.paused {
+			s.holdOutputLocked(seq, seq, frame.Data)
+			s.mu.Unlock()
+			continue
+		}
+		if seq <= s.seq || s.resync.Load() {
 			s.mu.Unlock()
 			continue
 		}
@@ -1127,49 +1266,44 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 		// Wait for client OpAck credit window when exhausted.
 		for {
 			s.mu.Lock()
-			paused := s.paused
-			credit := s.creditBytes
-			s.mu.Unlock()
-			if paused {
-				s.resync.Store(true)
-				goto nextFrame
-			}
-			if credit > 0 || s.creditWake == nil {
+			if s.paused {
+				s.holdOutputLocked(seq, lastSeq, payload)
+				s.mu.Unlock()
 				break
 			}
+			if s.resync.Load() || lastSeq <= s.seq {
+				s.mu.Unlock()
+				break
+			}
+			if s.creditBytes > 0 || s.creditWake == nil {
+				err := m.sendOutputLocked(ctx, c, s, lastSeq, payload)
+				s.mu.Unlock()
+				if err != nil {
+					return
+				}
+				break
+			}
+			s.mu.Unlock()
 			select {
 			case <-ctx.Done():
 				return
 			case <-s.resyncWake:
-				if !s.resync.Load() {
-					continue
-				}
-				goto nextFrame
 			case <-s.creditWake:
 			}
 		}
-
-		s.mu.Lock()
-		if lastSeq > s.seq && !s.paused {
-			cols, rows, tok := s.lastCols, s.lastRows, s.streamToken
-			if m.server != nil && m.server.streamTokens != nil && tok != "" {
-				m.server.streamTokens.noteOutput(tok, lastSeq, cols, rows, payload)
-			}
-			err := sendTerm(ctx, c, orcarpc.OpOutput, s.id, lastSeq, payload)
-			s.seq = lastSeq
-			s.creditBytes -= len(payload)
-			s.mu.Unlock()
-			if err != nil {
-				return
-			}
-		} else {
-			if s.paused {
-				s.resync.Store(true)
-			}
-			s.mu.Unlock()
-		}
-	nextFrame:
 	}
+}
+
+func (m *multiplex) sendOutputLocked(ctx context.Context, c *paired.Connection, s *terminalStream, seq uint64, payload []byte) error {
+	if m.server != nil && m.server.streamTokens != nil && s.streamToken != "" {
+		m.server.streamTokens.noteOutput(s.streamToken, seq, s.lastCols, s.lastRows, payload)
+	}
+	if err := sendTerm(ctx, c, orcarpc.OpOutput, s.id, seq, payload); err != nil {
+		return err
+	}
+	s.seq = seq
+	s.creditBytes -= len(payload)
+	return nil
 }
 
 func (s *terminalStream) setOutputPaused(paused bool) {
@@ -1182,11 +1316,10 @@ func (s *terminalStream) setOutputPaused(paused bool) {
 	if !paused {
 		s.creditBytes = max(s.creditBytes, initialOutputCreditBytes)
 	}
+	wake := !paused && (s.catchup.seq != 0 || s.resync.Load())
 	s.mu.Unlock()
 
-	// An idle tab did not lose any output: keep its existing VT state. If
-	// output was missed, its publisher replays once before sending new bytes.
-	if !paused && s.resync.Load() {
+	if wake {
 		select {
 		case s.resyncWake <- struct{}{}:
 		default:
@@ -1206,21 +1339,19 @@ func (m *multiplex) sendStreamEvent(ctx context.Context, c *paired.Connection, r
 	_ = c.SendText(ctx, response)
 }
 
-func drainPendingDataFrames(ch chan ptyhost.StreamFrame) {
-	for {
+// Return an exit directly: putting it back could lose it to a full queue.
+func drainPendingDataFrames(ch chan ptyhost.StreamFrame) *ptyhost.StreamFrame {
+	for range len(ch) {
 		select {
 		case f := <-ch:
 			if f.Event.Event == "exit" {
-				select {
-				case ch <- f:
-				default:
-				}
-				return
+				return &f
 			}
 		default:
-			return
+			return nil
 		}
 	}
+	return nil
 }
 
 func validViewport(dim orcarpc.ViewportSize) bool {

@@ -436,6 +436,7 @@ func (a *App) switchActiveProfileAsync(profileID string) {
 		a.Browsers = make(map[string]*browserpane.State)
 		a.Chats = make(map[string]*chatpane.SessionState)
 		a.Docs = make(map[string]*editorpane.DocState)
+		a.docLoads = make(map[string]*editorDocLoad)
 		a.Diffs = make(map[string]*gitpane.DiffReviewState)
 		a.Comments = make(map[string][]gitpane.ReviewComment)
 		a.wakingTabs = make(map[string]bool)

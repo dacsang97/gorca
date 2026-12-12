@@ -3,7 +3,9 @@ package shell
 import (
 	"context"
 
+	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 )
@@ -34,57 +36,64 @@ func (a *App) createChatTabAsync(paneID, wtID string) {
 			a.PostToast("New chat failed: " + err.Error())
 			return
 		}
-		a.Layout.FocusedPaneID = paneID
-		a.openChatTab(wtID, res.SessionID, res.Fence, agent, res.Title)
+		a.postUI(func() {
+			if a.Client() != cl {
+				return
+			}
+			a.Layout.Lock()
+			if a.Layout.ActiveWorkspaceID != "" && !workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) {
+				a.Layout.Unlock()
+				return
+			}
+			if a.Layout.FindPane(paneID) != nil {
+				a.focusPaneLocked(paneID)
+			}
+			tab := a.selectAgentTabLocked(&state.AgentItem{
+				WorktreeID: wtID, SessionID: res.SessionID, Provider: agent, Name: res.Title,
+			})
+			a.Layout.Unlock()
+			a.ensureChatSession(tab, res.Fence)
+			a.syncActiveAgentKey()
+			a.persistLayoutAsync()
+			a.InvalidateViews()
+		})
 	}()
 }
 
+func (a *App) chatSession(sessionID string) *chatpane.SessionState {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.Chats[sessionID]
+}
+
 func (a *App) chatFence(sessionID string) int {
-	if sess, ok := a.Chats[sessionID]; ok && sess.Fence > 0 {
+	if sess := a.chatSession(sessionID); sess != nil && sess.Fence > 0 {
 		return sess.Fence
 	}
 	return 1
 }
 
-func (a *App) openChatTab(wtID, sessionID string, fence int, agentID, title string) {
-	if title == "" {
-		title = "Chat (" + agentID + ")"
+// Hydrating a visible chat is not navigation. In particular, a host refresh
+// can hydrate several panes long after the user selected a different tab.
+func (a *App) ensureChatSession(tab splittree.Tab, fence int) {
+	a.mu.Lock()
+	sess := a.Chats[tab.SessionID]
+	if sess == nil {
+		sess = chatpane.NewSessionState(tab.SessionID, tab.WorktreeID, tab.Agent)
+		if fence > 0 {
+			sess.Fence = fence
+		}
+		a.Chats[tab.SessionID] = sess
 	}
-	a.postUI(func() {
-		a.mu.Lock()
-		var newSess *chatpane.SessionState
-		var sessCtx context.Context
-		if _, exists := a.Chats[sessionID]; !exists {
-			sess := chatpane.NewSessionState(sessionID, wtID, agentID)
-			if fence > 0 {
-				sess.Fence = fence
-			}
-			var cancel context.CancelFunc
-			sessCtx, cancel = context.WithCancel(context.Background())
-			if a.chatCancels == nil {
-				a.chatCancels = make(map[string]context.CancelFunc)
-			}
-			a.chatCancels[sessionID] = cancel
-			a.Chats[sessionID] = sess
-			newSess = sess
-		}
+	cl := a.client
+	if cl == nil || cl.WS == nil || a.chatCancels[tab.SessionID] != nil {
 		a.mu.Unlock()
-		if newSess != nil {
-			go a.streamChatSession(sessCtx, newSess)
-		}
-		a.Layout.OpenOrFocusTab(splittree.Tab{
-			Kind:       splittree.TabChat,
-			Title:      title,
-			WorktreeID: wtID,
-			SessionID:  sessionID,
-			Agent:      agentID,
-		}, func(t splittree.Tab) bool {
-			return t.Kind == splittree.TabChat && t.SessionID == sessionID
-		})
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
-	})
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.chatCancels[tab.SessionID] = cancel
+	a.mu.Unlock()
+	go a.streamChatSession(ctx, cl, sess)
 }
 
 func (a *App) ensureAvailabilityStream(cl *orcarpc.Client) {
@@ -126,13 +135,12 @@ func (a *App) ensureAvailabilityStream(cl *orcarpc.Client) {
 	}()
 }
 
-func (a *App) streamChatSession(ctx context.Context, sess *chatpane.SessionState) {
-	cl := a.Client()
-	if cl == nil {
-		return
-	}
+func (a *App) streamChatSession(ctx context.Context, cl *orcarpc.Client, sess *chatpane.SessionState) {
 	if agents, err := cl.AgentSessionAgents(ctx); err == nil {
 		sess.Available = agents
+	}
+	if ctx.Err() != nil {
+		return
 	}
 	a.ensureAvailabilityStream(cl)
 	events, err := cl.AgentSessionSubscribe(ctx, sess.SessionID)
@@ -174,7 +182,7 @@ func (a *App) fetchChatItemDetail(sessionID, itemID string) {
 	if err != nil {
 		return
 	}
-	if sess, ok := a.Chats[sessionID]; ok {
+	if sess := a.chatSession(sessionID); sess != nil {
 		sess.SetToolDetail(itemID, string(raw))
 		if a.Invalidate != nil {
 			a.Invalidate()

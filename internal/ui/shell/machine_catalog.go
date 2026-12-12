@@ -465,8 +465,10 @@ func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.Wor
 		}
 		a.Layout = layout
 		a.Browsers = make(map[string]*browserpane.State)
+		a.mu.Lock()
 		a.Chats = make(map[string]*chatpane.SessionState)
 		a.Docs = make(map[string]*editorpane.DocState)
+		a.mu.Unlock()
 		a.Diffs = make(map[string]*gitpane.DiffReviewState)
 		a.Comments = make(map[string][]gitpane.ReviewComment)
 		a.Search.QuickOpenVisible = false
@@ -527,48 +529,44 @@ func (a *App) jumpToAgent(ag *state.AgentItem) {
 		}
 		return
 	}
-	if ag.WorktreeID != "" {
-		a.activateWorktree(ag.WorktreeID)
-	}
 	a.openAgentContent(ag)
 }
 
-// openAgentContent shows the agent's terminal and selects it on the host too.
-// Without the host selection, the session-tab sync that follows a space
-// switch rebuilds the layout around Orca's previously active tab and the
-// agent's tab is lost again.
 func (a *App) openAgentContent(ag *state.AgentItem) {
-	if ag.TerminalHandle != "" {
-		a.Layout.Lock()
-		paneID, tabID := a.Layout.OpenOrFocusTab(splittree.Tab{
-			Kind: splittree.TabTerminal, Title: ag.Name, WorktreeID: ag.WorktreeID,
-			TerminalHandle: ag.TerminalHandle, Agent: ag.Provider, Urgency: ag.RolledUrgency,
-		}, func(t splittree.Tab) bool {
-			return t.Kind == splittree.TabTerminal && t.TerminalHandle == ag.TerminalHandle
-		})
-		selected := splittree.Tab{Kind: splittree.TabTerminal, WorktreeID: ag.WorktreeID, TerminalHandle: ag.TerminalHandle}
-		if pane := a.Layout.FindPane(paneID); pane != nil {
-			for _, t := range pane.Tabs {
-				if t.ID == tabID {
-					selected = t
-					break
-				}
-			}
-		}
-		if selected.WorktreeID == "" {
-			selected.WorktreeID = ag.WorktreeID
-		}
-		a.queueHostTabSelection(selected, "")
-		a.Layout.Unlock()
-		a.syncActiveAgentKey()
-		a.persistLayoutAsync()
-		if a.TermManager != nil && a.TermManager.Attach != nil {
-			a.TermManager.Attach(context.Background(), ag.TerminalHandle, ag.WorktreeID)
-		}
-	} else if ag.SessionID != "" {
-		a.openChatTab(ag.WorktreeID, ag.SessionID, 1, ag.Provider, ag.Name)
-		a.syncActiveAgentKey()
+	a.activateWorktreeTarget(a.worktreeInfo(ag.WorktreeID), ag)
+}
+
+// Queue host navigation under the layout lock so an old host publication
+// cannot land between the local selection and its projection.
+func (a *App) selectAgentTabLocked(ag *state.AgentItem) splittree.Tab {
+	tab := splittree.Tab{Title: ag.Name, WorktreeID: ag.WorktreeID, Agent: ag.Provider}
+	if tab.WorktreeID == "" {
+		tab.WorktreeID = a.Layout.ActiveWorkspaceID
 	}
+	if ag.TerminalHandle != "" {
+		tab.Kind, tab.TerminalHandle, tab.Urgency = splittree.TabTerminal, ag.TerminalHandle, ag.RolledUrgency
+	} else {
+		tab.Kind, tab.SessionID = splittree.TabChat, ag.SessionID
+		if tab.Title == "" {
+			tab.Title = "Chat (" + ag.Provider + ")"
+		}
+	}
+	paneID, _ := a.Layout.OpenOrFocusTab(tab, func(t splittree.Tab) bool {
+		if tab.Kind == splittree.TabTerminal {
+			return t.Kind == tab.Kind && t.TerminalHandle == tab.TerminalHandle
+		}
+		return t.Kind == tab.Kind && t.SessionID == tab.SessionID
+	})
+	if pane := a.Layout.FindPane(paneID); pane != nil {
+		a.focusPaneLocked(paneID)
+		selected := &pane.Tabs[pane.ActiveTab]
+		if selected.WorktreeID == "" {
+			selected.WorktreeID = tab.WorktreeID
+		}
+		tab = *selected
+	}
+	a.queueHostTabSelection(tab, "")
+	return tab
 }
 
 // flattenAgentTree lists every agent of a catalog's agent tree, parents

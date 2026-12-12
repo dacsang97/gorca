@@ -153,7 +153,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 				}
 
 			case splittree.TabChat:
-				sess := a.Chats[tab.SessionID]
+				sess := a.chatSession(tab.SessionID)
 				chatpane.Render(c, sess, chatpane.Callbacks{
 					Palette: p,
 					OnSend:  a.sendChatMessageAsync,
@@ -206,7 +206,9 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 				})
 
 			case splittree.TabEditor:
+				a.mu.RLock()
 				doc := a.Docs[tab.WorktreeID+":"+tab.FilePath]
+				a.mu.RUnlock()
 				if doc != nil {
 					leaf.Tabs[leaf.ActiveTab].Dirty = doc.Dirty()
 				}
