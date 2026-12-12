@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
@@ -1633,6 +1634,10 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			return refusal, nil, true
 		}
 		text, paths := extractSendBodyTextAndPaths(bodyRaw)
+		if err := rejectClaudeResetPrompt(rec.Agent, text); err != nil {
+			m.mu.Unlock()
+			return nil, err, true
+		}
 		if strings.TrimSpace(text) == "" && len(paths) == 0 {
 			m.mu.Unlock()
 			return nil, rpcError("invalid_argument", "Message text or attachment is required"), true
@@ -2132,6 +2137,22 @@ func (m *agentSessionManager) resolvePromptResponse(
 	return mutationSuccess(false, fence, cur, val), nil, true
 }
 
+// Reset commands switch Claude's provider session ID mid-stream, invalidating the active turn.
+func rejectClaudeResetPrompt(agent, text string) *orcarpc.RPCError {
+	if agent != "claude" {
+		return nil
+	}
+	command := strings.TrimSpace(text)
+	if i := strings.IndexFunc(command, unicode.IsSpace); i >= 0 {
+		command = command[:i]
+	}
+	switch command {
+	case "/clear", "/reset", "/new":
+		return rpcError("invalid_argument", "Claude chat reset commands are not available as message prompts; start a new chat instead")
+	}
+	return nil
+}
+
 func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string) (map[string]any, *orcarpc.RPCError) {
 	if !isValidSafeIdentifier(sessionID) {
 		return nil, rpcError("invalid_argument", "Invalid sessionId")
@@ -2151,6 +2172,10 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	if rec == nil {
 		m.mu.Unlock()
 		return nil, rpcError("not_found", "Session not found")
+	}
+	if err := rejectClaudeResetPrompt(rec.Agent, text); err != nil {
+		m.mu.Unlock()
+		return nil, err
 	}
 	if rec.AwaitingTurnEnd {
 		m.mu.Unlock()
