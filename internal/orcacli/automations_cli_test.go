@@ -22,10 +22,10 @@ func TestAutomationsCreateRejectsEmptyTargets(t *testing.T) {
 	}
 }
 
-func TestAutomationsRejectBlankWorkspaceAndRepo(t *testing.T) {
+func TestAutomationsRejectBlankWorkspaceRepoAndTimezone(t *testing.T) {
 	specs := effectiveCommandSpecs()
 	for _, command := range []string{"create", "edit", "update"} {
-		for _, flag := range []string{"workspace", "repo"} {
+		for _, flag := range []string{"workspace", "repo", "timezone"} {
 			for _, value := range []string{"", " \t"} {
 				t.Run(command+"/"+flag+"/"+value, func(t *testing.T) {
 					argv := []string{"automations", command, "--" + flag + "=" + value}

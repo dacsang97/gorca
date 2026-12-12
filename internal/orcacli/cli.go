@@ -1086,7 +1086,7 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	case "automations show":
 		return "automation.show", p, nil, nil
 	case "automations create", "automations edit", "automations update":
-		flags := []string{"workspace", "repo"}
+		flags := []string{"workspace", "repo", "timezone"}
 		if key == "automations create" {
 			flags = append(flags, "runs-in", "results-to")
 		}
