@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.4](https://github.com/dacsang97/gorca/compare/v0.15.3...v0.15.4) (2026-12-12)
+
+
+### Bug Fixes
+
+* **windows:** bundle modern ConPTY, fix local shell menu, paste and remote viewport fit ([#140](https://github.com/dacsang97/gorca/issues/140)) ([24e0b9a](https://github.com/dacsang97/gorca/commit/24e0b9a851d365f0b3f98aece56989d80fe68504))
+
 ## [0.15.3](https://github.com/dacsang97/gorca/compare/v0.15.2...v0.15.3) (2026-12-12)
 
 
