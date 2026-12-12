@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/dacsang97/gorca/internal/agenthooks"
@@ -148,6 +149,74 @@ func postHookHTTP(m *agentHookManager, remoteAddr, auth string, body []byte) *ht
 	rr := httptest.NewRecorder()
 	m.handleHTTP(rr, req)
 	return rr
+}
+
+func TestAgentHookStartupDoesNotWaitForAdapterRepair(t *testing.T) {
+	for _, stop := range []string{"shutdown", "disable"} {
+		t.Run(stop, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			manager := newAgentHookManager(nil, t.TempDir())
+			manager.enabled = true
+			manager.inspectAdapters = nil
+			repairing, repaired := make(chan struct{}), make(chan struct{})
+			manager.repairAdapters = func(ctx context.Context) error {
+				close(repairing)
+				<-ctx.Done()
+				close(repaired)
+				return ctx.Err()
+			}
+
+			started := make(chan struct{})
+			go func() {
+				manager.Start(ctx)
+				close(started)
+			}()
+			t.Cleanup(func() {
+				cancel()
+				<-started
+				manager.Close()
+			})
+			select {
+			case <-repairing:
+			case <-ctx.Done():
+				t.Fatal("startup did not start adapter repair")
+			}
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("startup waited for adapter repair")
+			}
+			if status := manager.GetStatus(ctx); !status.ReceiverActive {
+				t.Fatal("hook receiver was not ready while adapters were repairing")
+			}
+
+			if stop == "disable" {
+				manager.removeAdapters = func() ([]agenthooks.ProviderStatus, error) {
+					select {
+					case <-repaired:
+					default:
+						t.Error("adapter cleanup raced with startup repair")
+					}
+					return nil, nil
+				}
+				status, err := manager.SetEnabled(ctx, false)
+				if err != nil || status.Enabled {
+					t.Fatalf("disable hooks: %+v, %v", status, err)
+				}
+			} else {
+				manager.Close()
+			}
+			select {
+			case <-repaired:
+				if ctx.Err() != nil {
+					t.Fatal("repair stopped only after the test deadline")
+				}
+			default:
+				t.Fatal("adapter repair had not stopped")
+			}
+		})
+	}
 }
 
 func TestAgentHookEnvScrubbingAndOptInInjection(t *testing.T) {

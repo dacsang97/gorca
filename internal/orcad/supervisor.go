@@ -101,7 +101,8 @@ type SupervisorOptions struct {
 
 // Supervisor attaches to an already-running native Go `orcad` or spawns a detached zero-Node Go `orcad` companion.
 type Supervisor struct {
-	opts SupervisorOptions
+	opts      SupervisorOptions
+	startGate chan struct{}
 
 	mu       sync.Mutex
 	info     *RuntimeInfo
@@ -119,7 +120,7 @@ func NewSupervisor(opts SupervisorOptions) *Supervisor {
 	if opts.Logger == nil {
 		opts.Logger = func(string, ...any) {}
 	}
-	return &Supervisor{opts: opts}
+	return &Supervisor{opts: opts, startGate: make(chan struct{}, 1)}
 }
 
 // ResolveBindTarget computes the literal --bind host and whether --refuse-public should be passed.
@@ -164,6 +165,18 @@ func (s *Supervisor) startWithImage(ctx context.Context, digest string) (*Runtim
 	}
 	if s.opts.AttachOnly {
 		return s.awaitAttachedRuntime(ctx, absDir)
+	}
+
+	// Wait for an in-flight launch before probing again. An unready runtime
+	// has no metadata yet, so parallel callers would each try to spawn it.
+	select {
+	case s.startGate <- struct{}{}:
+		defer func() { <-s.startGate }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return s.startGoCompanion(ctx, absDir, digest)
 }
