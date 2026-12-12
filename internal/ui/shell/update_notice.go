@@ -113,6 +113,16 @@ func (a *App) helperUpdateNotice(st settings.HelperStatus) (updateNotice, bool) 
 			Hint:   "Restart the local runtime to apply the Orca Web Shell update. Verified terminal sessions reconnect afterwards.",
 			run:    start("restart"),
 		}, true
+	case st.TerminalHostStale && a.settings.CanRestartHelpers:
+		// Restarting the host closes every terminal, so the notice only
+		// points to Settings, where the user chooses when to do it.
+		return updateNotice{
+			ID:     "terminal-host-stale:" + st.CoreVersion,
+			Text:   "Terminal fixes need a terminal host restart",
+			Action: "Details",
+			Hint:   "Open terminals still run on an older terminal host. Restarting it closes them.",
+			run:    a.openUpdatesSettings,
+		}, true
 	case st.UpdateAvailable():
 		return updateNotice{
 			ID:     "helpers:" + st.Available,

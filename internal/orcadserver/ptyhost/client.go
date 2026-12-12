@@ -79,7 +79,14 @@ type Client struct {
 	events      chan StreamFrame
 	streamErrMu sync.Mutex
 	streamErr   error
+	// staleBuild marks a host from an older build that was kept because it
+	// still owned live terminals; its fixes wait for a restart of the host.
+	staleBuild bool
 }
+
+// StaleBuild reports whether this host predates the current build and was
+// kept only because it still owned live terminals.
+func (c *Client) StaleBuild() bool { return c != nil && c.staleBuild }
 
 // Dial authenticates a paired protocol-v68 (falling back to v67 for legacy 0.1.0 hosts) control and binary-v2/v1 stream connection to endpoint.
 func Dial(ctx context.Context, endpoint, token string) (*Client, error) {

@@ -72,6 +72,12 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 			detail, action = "Restart local Orcad manually to apply the update.", ""
 		}
 		urgent = action != ""
+	case st.TerminalHostStale:
+		title, label, action = "Terminal host restart pending", "Restart terminal host", "restart-terminal-host"
+		detail = "Open terminals still run on a terminal host from an older build, so terminal fixes in this build are not active yet. Restarting it closes every open terminal; resume agent sessions afterwards."
+		if !s.CanRestartHelpers {
+			detail, action = "Close every terminal, then quit and reopen GOrca to apply terminal fixes.", ""
+		}
 	case st.Installed == "":
 		title, label, action, urgent = "Web Shell not installed", "Install Web Shell", "install", true
 		detail = "Install the Orca Web Shell bundle for mobile and remote web access."
@@ -94,6 +100,8 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 			label = "Restarting local runtime…"
 		case "force-restart":
 			label = "Force restarting local runtime…"
+		case "restart-terminal-host":
+			label = "Restarting terminal host…"
 		default:
 			label = "Installing Web Shell…"
 		}
@@ -137,6 +145,10 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 			}
 		}
 		statusRow("Orcad core", coreDetail, coreBadge, coreTone)
+		if st.TerminalHostStale {
+			theme.HDivider(c, p.BorderSubtle)
+			statusRow("Terminal host", "Older build kept for open terminals", "Restart pending", uikit.ToneWarning)
+		}
 
 		if managed {
 			theme.HDivider(c, p.BorderSubtle)

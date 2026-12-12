@@ -41,6 +41,9 @@ type HelperStatus struct {
 	CoreOutdated                   bool
 	HelpersOutdated                bool
 	BusyRefused                    bool
+	// TerminalHostStale: open terminals still run on an older terminal host,
+	// so terminal fixes apply only after it restarts.
+	TerminalHostStale bool
 }
 
 type State struct {
