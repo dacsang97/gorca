@@ -37,6 +37,7 @@ func (c catalog) materializeSavedTerminal(ctx context.Context, worktree, tab, le
 	if rec, ok := latestLostTerminal(lost); ok && rec.IncarnationID != "" {
 		if prior, present := t.readTerminalTabRecord(rec.Handle); present && prior.IncarnationID == rec.IncarnationID {
 			resumeFrom = &ptyhost.ResumeSource{Handle: rec.Handle, IncarnationID: rec.IncarnationID}
+			title = firstNonempty(title, prior.CustomTitle)
 		} else {
 			return orcarpc.TerminalInfo{}, nil // Closed or rebound after the snapshot was taken.
 		}
@@ -45,7 +46,7 @@ func (c catalog) materializeSavedTerminal(ctx context.Context, worktree, tab, le
 		Worktree: "id:" + worktree,
 		TabID:    tab,
 		LeafID:   leaf,
-		Title:    firstNonempty(title, "Terminal"),
+		Title:    title,
 	}, c, "", "", resumeFrom)
 	if rpcErr != nil {
 		return record, rpcErr

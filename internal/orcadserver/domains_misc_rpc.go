@@ -1032,8 +1032,8 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 		recPath := filepath.Join(s.terminal.dir, handle+".json")
 		var rec terminalDiskRecord
 		if raw, err := os.ReadFile(recPath); err == nil && json.Unmarshal(raw, &rec) == nil {
-			rec.Title = p.Title
 			rec.CustomTitle = strings.TrimSpace(p.Title)
+			rec.Title = rec.CustomTitle
 			if b, mErr := json.Marshal(rec); mErr == nil {
 				_ = orcad.WritePrivateFileAtomic(recPath, b)
 			}

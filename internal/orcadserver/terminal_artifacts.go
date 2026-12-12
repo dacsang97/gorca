@@ -25,6 +25,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -666,16 +667,28 @@ func canonicalExistingRoot(dir string) string {
 	return filepath.Clean(dir)
 }
 
-func pathContainedWithinRoot(canonTarget, canonRoot string) (relSlash string, ok bool) {
+func pathContainedWithinRoot(canonTarget, canonRoot string, foldUnicode bool) (relSlash string, ok bool) {
 	rel, err := filepath.Rel(canonRoot, canonTarget)
-	if err != nil {
-		return "", false
-	}
-	if rel == "." {
-		return "", true
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", false
+	folded := false
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		if !foldUnicode || !filepath.IsAbs(canonTarget) || !filepath.IsAbs(canonRoot) {
+			return "", false
+		}
+		// Compare one root component at a time, without rewriting the target's suffix.
+		rel = strings.TrimPrefix(canonTarget, "/")
+		prefix := strings.TrimPrefix(canonRoot, "/")
+		for prefix != "" {
+			var rootPart, targetPart string
+			rootPart, prefix, _ = strings.Cut(prefix, "/")
+			targetPart, rel, _ = strings.Cut(rel, "/")
+			if norm.NFC.String(rootPart) != norm.NFC.String(targetPart) {
+				return "", false
+			}
+		}
+		if rel == "" {
+			rel = "."
+		}
+		folded = true
 	}
 	relSlash = filepath.ToSlash(rel)
 	if !fs.ValidPath(relSlash) {
@@ -687,8 +700,19 @@ func pathContainedWithinRoot(canonTarget, canonRoot string) (relSlash string, ok
 		return "", false
 	}
 	defer root.Close()
-	if _, err := root.Stat(filepath.FromSlash(relSlash)); err != nil {
+	rooted, err := root.Stat(rel)
+	if err != nil {
 		return "", false
+	}
+	if folded {
+		// A macOS host can mount filesystems that distinguish the two spellings.
+		target, err := os.Stat(canonTarget)
+		if err != nil || !os.SameFile(rooted, target) {
+			return "", false
+		}
+	}
+	if rel == "." {
+		return "", true
 	}
 	return relSlash, true
 }
@@ -741,7 +765,7 @@ func (c catalog) resolveAuthenticatedBaseCWD(
 			if st, sErr := os.Stat(canonCWD); sErr == nil && st.IsDir() {
 				for _, lr := range localRoots {
 					canonLR := canonicalExistingRoot(lr.Path)
-					if _, inside := pathContainedWithinRoot(canonCWD, canonLR); inside || workspace.PathsEqual(canonCWD, canonLR) {
+					if _, inside := pathContainedWithinRoot(canonCWD, canonLR, runtime.GOOS == "darwin"); inside {
 						return canonCWD
 					}
 				}
@@ -790,7 +814,11 @@ func (c catalog) dispatchResolveTerminalPath(
 	}
 
 	// Collect registered local execution-host worktrees & folderWorkspaces.
-	localRoots := []orcarpc.WorktreeInfo{tree}
+	var localRoots []orcarpc.WorktreeInfo
+	localTree := tree.HostKind == "" || tree.HostKind == "local"
+	if localTree {
+		localRoots = append(localRoots, tree)
+	}
 	if listed, lErr := c.listWorktrees(ctx, "", 0); lErr == nil {
 		for _, w := range listed.Worktrees {
 			if w.Path == "" {
@@ -826,13 +854,13 @@ func (c catalog) dispatchResolveTerminalPath(
 
 	// 1. Check containment inside the primary requested worktree:
 	canonTree := canonicalExistingRoot(tree.Path)
-	if relSlash, inside := pathContainedWithinRoot(canonTarget, canonTree); inside {
+	if relSlash, inside := pathContainedWithinRoot(canonTarget, canonTree, localTree && runtime.GOOS == "darwin"); inside {
 		ownerTree := tree
 		ownerRel := relSlash
 		// If directory & crossWorkspace, check whether canonTarget is the root of a nested registered workspace.
 		if st.IsDir() && p.CrossWorkspace && relSlash != "" {
 			for _, w := range localRoots {
-				if workspace.PathsEqual(canonicalExistingRoot(w.Path), canonTarget) {
+				if rel, inside := pathContainedWithinRoot(canonTarget, canonicalExistingRoot(w.Path), runtime.GOOS == "darwin"); inside && rel == "" {
 					ownerTree = w
 					ownerRel = ""
 					break
@@ -865,7 +893,7 @@ func (c catalog) dispatchResolveTerminalPath(
 		for i := range localRoots {
 			w := localRoots[i]
 			canonRoot := canonicalExistingRoot(w.Path)
-			if relSlash, inside := pathContainedWithinRoot(canonTarget, canonRoot); inside {
+			if relSlash, inside := pathContainedWithinRoot(canonTarget, canonRoot, runtime.GOOS == "darwin"); inside {
 				if len(canonRoot) > bestRootLen {
 					wCopy := w
 					bestTree = &wCopy

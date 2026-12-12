@@ -447,6 +447,7 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 	}
 
 	launchAg := normalizeAgentSlug(firstNonempty(p.LaunchAgent, classifyAgentFromArgs(p.Command, p.Command)))
+	title := strings.TrimSpace(p.Title)
 	record := orcarpc.TerminalInfo{
 		Handle:        handle,
 		PtyID:         handle,
@@ -454,7 +455,8 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 		LeafID:        firstNonempty(p.LeafID, p.TabID),
 		Cwd:           cwd,
 		WorktreeID:    worktreeID,
-		Title:         p.Title,
+		Title:         title,
+		CustomTitle:   title,
 		Shell:         recordedShell,
 		Command:       p.Command,
 		LaunchAgent:   launchAg,
@@ -521,6 +523,15 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 	t.cacheDiskRecord(handle, record)
 	if t.server != nil && t.server.agentHooks != nil && hookAuth != "" {
 		t.server.agentHooks.CommitChildBinding(handle, record.IncarnationID, record.PID, record.StartedAtMS, worktreeID, hookAuth, hookGen)
+	}
+	// An OSC title already in the spawn snapshot is display-only, not launch state.
+	if record.CustomTitle == "" {
+		var snapshot struct {
+			LastTitle string `json:"lastTitle"`
+		}
+		if json.Unmarshal(res.Snapshot, &snapshot) == nil {
+			record.Title = strings.TrimSpace(snapshot.LastTitle)
+		}
 	}
 	return record, nil
 }
@@ -672,8 +683,10 @@ func (t *terminals) record(session ptyhost.Session) (orcarpc.TerminalInfo, bool)
 	if session.CWD != nil && *session.CWD != "" {
 		record.Cwd = *session.CWD
 	}
-	if strings.TrimSpace(session.LastTitle) != "" {
-		record.Title = strings.TrimSpace(session.LastTitle)
+	if record.CustomTitle != "" {
+		record.Title = record.CustomTitle
+	} else if title := strings.TrimSpace(session.LastTitle); title != "" {
+		record.Title = title
 	}
 	if record.TabID == "" {
 		record.TabID = record.Handle

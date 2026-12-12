@@ -591,6 +591,138 @@ func TestMobileNewTabLaunchesAgentInWorkspace(t *testing.T) {
 	}
 }
 
+func TestTerminalCreateTitlesSurviveOSCAndRemainRenamable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix peer credentials")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, root := newTestParityServer(t)
+	s.catalog.server = s
+	host := newFakeLivePTYHarness()
+	const earlyOSC = "Early shell title"
+	const laterOSC = "Later shell title"
+	ptyClient, _ := newTerminalProtocolFixture(t, ctx, host, earlyOSC)
+	s.terminal = &terminals{server: s, dir: filepath.Join(root, "terminals"), host: ptyClient, listSessionsOverride: host.list}
+
+	call := func(method string, params any, dst any) {
+		t.Helper()
+		out, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: method, Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatalf("%s: %v", method, rpcErr)
+		}
+		if dst != nil {
+			if err := json.Unmarshal(mustJSON(out), dst); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	call("repo.add", map[string]string{"path": t.TempDir(), "kind": "folder"}, nil)
+	var listed worktreeList
+	call("worktree.list", nil, &listed)
+	if len(listed.Worktrees) != 1 {
+		t.Fatalf("expected one fixture workspace: %+v", listed)
+	}
+	wt := listed.Worktrees[0].ID
+	workspaceParam := "id:" + wt
+	var direct struct{ Terminal orcarpc.TerminalInfo }
+	call("terminal.create", map[string]string{"worktree": workspaceParam, "title": " Direct title "}, &direct)
+	if direct.Terminal.Title != "Direct title" {
+		t.Fatalf("direct create title: %+v", direct.Terminal)
+	}
+	var outer, split, inferred struct{ Tab orcarpc.SessionTabItem }
+	call("session.tabs.createTerminal", map[string]string{"worktree": workspaceParam, "title": " Outer title "}, &outer)
+	call("session.tabs.createTerminal", map[string]string{
+		"worktree": workspaceParam, "afterTabId": outer.Tab.ID, "afterLeafId": outer.Tab.LeafID,
+		"splitDirection": "horizontal", "title": " Split title ",
+	}, &split)
+	call("session.tabs.createTerminal", map[string]string{
+		"worktree": workspaceParam, "afterTabId": outer.Tab.ID, "afterLeafId": split.Tab.LeafID,
+		"splitDirection": "horizontal", "title": "   ",
+	}, &inferred)
+	if outer.Tab.Title != "Outer title" || split.Tab.Title != "Split title" || inferred.Tab.Title != earlyOSC || inferred.Tab.CustomTitle != "" {
+		t.Fatalf("unexpected create titles: outer=%+v split=%+v inferred=%+v", outer.Tab, split.Tab, inferred.Tab)
+	}
+	if record, ok := s.terminal.readTerminalTabRecord(inferred.Tab.Terminal); !ok || record.Title != "" || record.CustomTitle != "" {
+		t.Fatalf("OSC leaked into persisted record: %+v", record)
+	}
+	check := func(wantSplit, wantInferred string) {
+		t.Helper()
+		want := map[string]string{
+			direct.Terminal.Handle: "Direct title", outer.Tab.Terminal: "Outer title",
+			split.Tab.Terminal: wantSplit, inferred.Tab.Terminal: wantInferred,
+		}
+		var inventory struct{ Terminals []orcarpc.TerminalInfo }
+		call("terminal.list", map[string]string{"worktree": workspaceParam}, &inventory)
+		if len(inventory.Terminals) != len(want) {
+			t.Fatalf("unexpected terminal inventory: %+v", inventory)
+		}
+		for _, record := range inventory.Terminals {
+			if record.Title != want[record.Handle] {
+				t.Fatalf("unexpected record title: %+v", record)
+			}
+		}
+		rows := s.catalog.savedTabsSnapshot(wt).Tabs
+		if len(rows) != len(want) {
+			t.Fatalf("unexpected projected tabs: %+v", rows)
+		}
+		for _, row := range rows {
+			if row.Title != want[row.Terminal] {
+				t.Fatalf("unexpected projected title: %+v", row)
+			}
+			if row.ParentLayout != nil && row.ParentLayout.TitlesByLeafID[row.LeafID] != row.Title {
+				t.Fatalf("layout title disagrees with projected title: %+v", row)
+			}
+		}
+	}
+	check("Split title", earlyOSC)
+	inventory, err := host.list(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range inventory {
+		session.LastTitle = laterOSC
+		host.upsert(session)
+	}
+	call("terminal.rename", map[string]string{"terminal": split.Tab.Terminal, "title": " Renamed "}, nil)
+	check("Renamed", laterOSC)
+	call("terminal.setPaneTitle", map[string]string{"terminal": split.Tab.Terminal, "title": ""}, nil)
+	check(laterOSC, laterOSC)
+
+	// A legacy sleep journal stored an unclassified display title. Waking it
+	// must not pin that OSC title, while an explicitly saved title stays manual.
+	journal := &terminalSleepJournal{Panes: []sleepingTerminal{
+		{
+			OldHandle: "term_oldmanual", NewHandle: "term_newmanual", ManualTitle: "Manual wake",
+			Launch: orcarpc.TerminalCreateParams{Worktree: workspaceParam},
+		},
+		{
+			OldHandle: "term_oldosc", NewHandle: "term_newosc",
+			Launch: orcarpc.TerminalCreateParams{Worktree: workspaceParam, Title: "Stale OSC"},
+		},
+	}}
+	if err := s.terminal.writeSleepJournal(wt, journal); err != nil {
+		t.Fatal(err)
+	}
+	if rpcErr := s.wakeWorkspaceTerminals(ctx, wt); rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	var woke struct{ Terminals []orcarpc.TerminalInfo }
+	call("terminal.list", map[string]string{"worktree": workspaceParam}, &woke)
+	wantWoken := map[string]string{"term_newmanual": "Manual wake", "term_newosc": earlyOSC}
+	for _, record := range woke.Terminals {
+		if wantTitle, ok := wantWoken[record.Handle]; ok {
+			if record.Title != wantTitle {
+				t.Fatalf("unexpected title after waking: %+v", record)
+			}
+			delete(wantWoken, record.Handle)
+		}
+	}
+	if len(wantWoken) != 0 {
+		t.Fatalf("missing woken terminals: %v", wantWoken)
+	}
+}
+
 func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("PTY protocol fixture uses Unix peer credentials")
@@ -823,7 +955,7 @@ func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
 }
 
 // The fixture runs the terminal control protocol without owning live user PTYs.
-func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLivePTYHarness) (*ptyhost.Client, func(string)) {
+func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLivePTYHarness, startupTitle ...string) (*ptyhost.Client, func(string)) {
 	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "gorca-test-pty-")
 	if err != nil {
@@ -889,8 +1021,12 @@ func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLiv
 					case "createOrAttach":
 						handle := req.Payload.SessionID
 						incarnation := handle + "-fixture"
-						host.upsert(ptyhost.Session{SessionID: handle, IsAlive: true, IncarnationID: incarnation})
-						reply["payload"] = map[string]any{"isNew": true, "incarnationId": incarnation}
+						session := ptyhost.Session{SessionID: handle, IsAlive: true, IncarnationID: incarnation}
+						if len(startupTitle) != 0 {
+							session.LastTitle = startupTitle[0]
+						}
+						host.upsert(session)
+						reply["payload"] = map[string]any{"isNew": true, "incarnationId": incarnation, "snapshot": map[string]string{"lastTitle": session.LastTitle}}
 					case "getSnapshot":
 						reply["payload"] = map[string]any{"snapshot": map[string]int{"cols": 80, "rows": 24}}
 					case "write":
@@ -985,7 +1121,7 @@ func TestSnapshotRespawnsTerminalOrphanedByPreviousPTYHost(t *testing.T) {
 	hostStarted := int64(ptyClient.Identity().StartedAtMS)
 	for _, rec := range []orcarpc.TerminalInfo{
 		{Handle: "term_older", PtyID: "term_older", IncarnationID: "oldest", WorktreeID: wt, TabID: "orphaned", LeafID: "orphaned", StartedAtMS: hostStarted - 120_000},
-		{Handle: "term_orphaned", PtyID: "term_orphaned", IncarnationID: "previous", WorktreeID: wt, TabID: "orphaned", LeafID: "orphaned", StartedAtMS: hostStarted - 60_000},
+		{Handle: "term_orphaned", PtyID: "term_orphaned", IncarnationID: "previous", WorktreeID: wt, TabID: "orphaned", LeafID: "orphaned", StartedAtMS: hostStarted - 60_000, CustomTitle: "Keep this title"},
 		{Handle: "term_exiting", PtyID: "term_exiting", WorktreeID: wt, TabID: "exiting", LeafID: "exiting", StartedAtMS: hostStarted + 1},
 	} {
 		if err := orcad.WritePrivateFileAtomic(filepath.Join(s.terminal.dir, rec.Handle+".json"), mustJSON(rec)); err != nil {
@@ -1009,6 +1145,9 @@ func TestSnapshotRespawnsTerminalOrphanedByPreviousPTYHost(t *testing.T) {
 	}
 	if got := byID["orphaned"]; got.SavedOnly || got.Status != "ready" || got.Terminal == "" || got.Terminal == "term_orphaned" {
 		t.Fatalf("tab orphaned by a dead PTY host stayed dormant: %+v", got)
+	}
+	if got := byID["orphaned"]; got.Title != "Keep this title" || got.CustomTitle != "Keep this title" {
+		t.Fatalf("orphan restore lost the explicit title: %+v", got)
 	}
 	if got := byID["exiting"]; !got.SavedOnly || got.Terminal != "" {
 		t.Fatalf("tab whose PTY just exited on the current host was respawned: %+v", got)

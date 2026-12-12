@@ -25,12 +25,13 @@ type terminalDiskRecord struct {
 }
 
 type sleepingTerminal struct {
-	OldHandle string                       `json:"oldHandle"`
-	NewHandle string                       `json:"newHandle"`
-	PID       int                          `json:"pid"`
-	StartedMS int64                        `json:"startedMs"`
-	Launch    orcarpc.TerminalCreateParams `json:"launch"`
-	History   string                       `json:"history"`
+	OldHandle   string                       `json:"oldHandle"`
+	NewHandle   string                       `json:"newHandle"`
+	PID         int                          `json:"pid"`
+	StartedMS   int64                        `json:"startedMs"`
+	Launch      orcarpc.TerminalCreateParams `json:"launch"`
+	ManualTitle string                       `json:"manualTitle,omitempty"`
+	History     string                       `json:"history"`
 }
 
 type terminalSleepJournal struct {
@@ -233,8 +234,9 @@ func (s *runtimeServer) sleepResolvedTerminals(ctx context.Context, wt orcarpc.W
 			pane = sleepingTerminal{OldHandle: rec.Handle, NewHandle: "term_" + rand.Text()}
 		}
 		pane.PID, pane.StartedMS = int(*sess.PID), startedMS
+		pane.ManualTitle = rec.CustomTitle
 		pane.Launch = orcarpc.TerminalCreateParams{
-			Worktree: "id:" + wt.ID, Cwd: rec.Cwd, Shell: rec.Shell, Title: rec.Title,
+			Worktree: "id:" + wt.ID, Cwd: rec.Cwd, Shell: rec.Shell,
 			Cols: int(sess.Cols), Rows: int(sess.Rows), TabID: firstNonempty(rec.TabID, rec.Handle),
 			LeafID: firstNonempty(rec.LeafID, rec.TabID, rec.Handle),
 		}
@@ -356,6 +358,9 @@ func (s *runtimeServer) wakeWorkspaceTerminals(ctx context.Context, wtID string)
 		if sleepingProcessMayBeLive(pane) {
 			return rpcError("terminal_liveness_unavailable", "A previous terminal process has not stopped")
 		}
+		// Older journals stored the current display title in Launch.Title,
+		// which could be an OSC title rather than a user choice.
+		pane.Launch.Title = pane.ManualTitle
 		if _, rpcErr := t.createLocked(ctx, pane.Launch, s.catalog, pane.NewHandle, pane.History, nil); rpcErr != nil {
 			return rpcErr
 		}
