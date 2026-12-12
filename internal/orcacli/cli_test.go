@@ -227,6 +227,10 @@ func TestCLIRejectsBlankSelectorsAndConditions(t *testing.T) {
 		{"computer wait", []string{"window-id", "window-index"}},
 		{"computer type-text", []string{"element-index"}},
 		{"gmail draft", []string{"attach"}},
+		{"bot reply", []string{"choice"}},
+		{"bot tools add", []string{"name"}},
+		{"bot tools connect", []string{"finish"}},
+		{"webhooks calls", []string{"call"}},
 		{"agent launch", []string{"prompt"}},
 		{"orchestration worker-start", []string{"repo"}},
 		{"orchestration send", []string{"item", "run", "thread-id", "file"}},
@@ -257,7 +261,7 @@ func TestCLIRejectsBlankSelectorsAndConditions(t *testing.T) {
 	}
 }
 
-func TestCLIRejectsBlankRepeatedAttachments(t *testing.T) {
+func TestCLIRejectsBlankRepeatedValues(t *testing.T) {
 	specs := getCommandSpecs()
 	for _, tc := range []struct {
 		command string
@@ -265,6 +269,7 @@ func TestCLIRejectsBlankRepeatedAttachments(t *testing.T) {
 	}{
 		{"orchestration send", "--file"},
 		{"gmail draft", "--attach"},
+		{"bot reply", "--choice"},
 	} {
 		for _, values := range [][]string{{"a", ""}, {" \t", "b"}, {"a", " ", "b"}, {"a", "b"}} {
 			argv := strings.Fields(tc.command)

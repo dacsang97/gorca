@@ -522,6 +522,14 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		nonblankFlags = []string{"item", "run", "thread-id", "file"}
 	case "gmail draft":
 		nonblankFlags = []string{"attach"}
+	case "bot reply":
+		nonblankFlags = []string{"choice"}
+	case "bot tools add":
+		nonblankFlags = []string{"name"}
+	case "bot tools connect":
+		nonblankFlags = []string{"finish"}
+	case "webhooks calls":
+		nonblankFlags = []string{"call"}
 	case "orchestration task-create":
 		nonblankFlags = []string{"deps", "parent", "run"}
 	case "orchestration task-list":
