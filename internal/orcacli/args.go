@@ -515,7 +515,11 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 	case "agent launch":
 		nonblankFlags = []string{"prompt"}
 	case "orchestration worker-start":
-		nonblankFlags = []string{"repo", "base-branch"}
+		nonblankFlags = []string{"repo", "base-branch", "task", "deps", "run"}
+	case "repo add", "project setup-create", "project setup-existing-folder", "project setup-update":
+		nonblankFlags = []string{"kind"}
+	case "mcp exec", "mcp env", "mcp connect":
+		nonblankFlags = []string{"workspace"}
 	case "worktree create":
 		nonblankFlags = []string{"base-branch"}
 	case "orchestration ask":
