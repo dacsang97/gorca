@@ -515,7 +515,25 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 	case "agent launch":
 		nonblankFlags = []string{"prompt"}
 	case "orchestration worker-start":
-		nonblankFlags = []string{"repo"}
+		nonblankFlags = []string{"repo", "base-branch"}
+	case "worktree create":
+		nonblankFlags = []string{"base-branch"}
+	case "orchestration ask":
+		nonblankFlags = []string{"question"}
+	case "orchestration check":
+		nonblankFlags = []string{"run", "ack", "types", "terminal"}
+	case "calendar list", "calendar get":
+		nonblankFlags = []string{"calendar"}
+	case "bot item link":
+		nonblankFlags = []string{"ref"}
+	case "bot item add":
+		nonblankFlags = []string{"link"}
+	case "jira label add", "jira label set", "linear label add":
+		nonblankFlags = []string{"label"}
+	case "linear create":
+		nonblankFlags = []string{"label", "estimate"}
+	case "linear save-issue":
+		nonblankFlags = []string{"estimate"}
 	case "computer type-text":
 		nonblankFlags = append(nonblankFlags, "element-index")
 	case "orchestration send":

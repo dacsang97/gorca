@@ -232,7 +232,14 @@ func TestCLIRejectsBlankSelectorsAndConditions(t *testing.T) {
 		{"bot tools connect", []string{"finish"}},
 		{"webhooks calls", []string{"call"}},
 		{"agent launch", []string{"prompt"}},
-		{"orchestration worker-start", []string{"repo"}},
+		{"orchestration worker-start", []string{"repo", "base-branch"}},
+		{"worktree create", []string{"base-branch"}},
+		{"orchestration ask", []string{"question"}},
+		{"orchestration check", []string{"run", "ack", "types", "terminal"}},
+		{"calendar list", []string{"calendar"}},
+		{"calendar get", []string{"calendar"}},
+		{"linear create", []string{"estimate"}},
+		{"linear save-issue", []string{"estimate"}},
 		{"orchestration send", []string{"item", "run", "thread-id", "file"}},
 		{"orchestration task-create", []string{"deps", "parent", "run"}},
 		{"orchestration task-list", []string{"run", "status"}},
@@ -270,6 +277,12 @@ func TestCLIRejectsBlankRepeatedValues(t *testing.T) {
 		{"orchestration send", "--file"},
 		{"gmail draft", "--attach"},
 		{"bot reply", "--choice"},
+		{"bot item link", "--ref"},
+		{"bot item add", "--link"},
+		{"jira label add", "--label"},
+		{"jira label set", "--label"},
+		{"linear label add", "--label"},
+		{"linear create", "--label"},
 	} {
 		for _, values := range [][]string{{"a", ""}, {" \t", "b"}, {"a", " ", "b"}, {"a", "b"}} {
 			argv := strings.Fields(tc.command)
