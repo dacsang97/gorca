@@ -542,6 +542,8 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		nonblankFlags = []string{"attach"}
 	case "bot reply":
 		nonblankFlags = []string{"choice"}
+	case "skills install", "skills update":
+		nonblankFlags = []string{"skill"}
 	case "bot tools add":
 		nonblankFlags = []string{"name"}
 	case "bot tools connect":
