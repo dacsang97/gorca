@@ -283,6 +283,9 @@ func TestPtyBridgeV1DetachedWorkerSurvivalVTAndRetirement(t *testing.T) {
 	if !client2.Identity().SameInstance(workerIdentity) {
 		t.Fatalf("expected reconnected client to attach to surviving worker %+v, got %+v", workerIdentity, client2.Identity())
 	}
+	if client1.StaleBuild() || !client2.StaleBuild() {
+		t.Fatalf("StaleBuild = %v for the fresh worker and %v for the busy older one; want false, true", client1.StaleBuild(), client2.StaleBuild())
+	}
 
 	if err := client2.Write(ctx, "term_bridge_1", "hello-vt\r\n"); err != nil {
 		t.Fatalf("Write: %v", err)
@@ -342,11 +345,67 @@ func TestPtyBridgeV1DetachedWorkerSurvivalVTAndRetirement(t *testing.T) {
 	if upgraded.Identity().SameInstance(workerIdentity) || upgraded.Identity().EntryPath != updatedBridgeBin {
 		t.Fatalf("did not replace idle worker with updated helper: %+v", upgraded.Identity())
 	}
+	if upgraded.StaleBuild() {
+		t.Fatal("a worker started on the current build must not be reported stale")
+	}
 
 	ep, _ := hostEndpoint(stateDir)
 	outcome, err := CoordinateDaemonRetirement(ctx, protocolVersion, ep, filepath.Join(stateDir, "host.token"), filepath.Join(stateDir, "host.pid"))
 	if err != nil || outcome != RetirementRetiredIdle {
 		t.Fatalf("CoordinateDaemonRetirement = (%q, %v), want (%q, nil)", outcome, err, RetirementRetiredIdle)
+	}
+}
+
+func TestForceRetireHostReplacesABusyOlderWorker(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper uses POSIX sh; Windows exercises real PE helper in Windows CI")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	base := makeShortPtyTestDir(t)
+	stateDir := filepath.Join(base, "state")
+	binDir := filepath.Join(base, "bin")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldBridge := writeMockBridgeWrapper(t, binDir)
+	selfExe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GORCA_PTY_WORKER_SELF_EXEC", "1")
+
+	old, err := StartWithWorkerExec(ctx, selfExe, oldBridge, stateDir)
+	if err != nil {
+		t.Fatalf("StartWithWorkerExec: %v", err)
+	}
+	if _, err := old.CreateOrAttach(ctx, CreateRequest{SessionID: "term_live", CWD: base, Cols: 80, Rows: 24}); err != nil {
+		t.Fatalf("CreateOrAttach: %v", err)
+	}
+	oldIdentity := old.Identity()
+	_ = old.Close()
+
+	outcome, err := ForceRetireHost(ctx, stateDir)
+	if err != nil || outcome != RetirementRetiredIdle {
+		t.Fatalf("ForceRetireHost = (%q, %v), want (%q, nil)", outcome, err, RetirementRetiredIdle)
+	}
+
+	newDir := filepath.Join(base, "updated")
+	if err := os.Mkdir(newDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := StartManagedWithWorkerExec(ctx, selfExe, writeMockBridgeWrapper(t, newDir), stateDir)
+	if err != nil {
+		t.Fatalf("start after forced retirement: %v", err)
+	}
+	defer fresh.Close()
+	if fresh.Identity().SameInstance(oldIdentity) || fresh.StaleBuild() {
+		t.Fatalf("expected a fresh current worker, got %+v (stale %v)", fresh.Identity(), fresh.StaleBuild())
+	}
+	listed, err := fresh.ListSessions(ctx)
+	if err != nil || len(listed.Sessions) != 0 {
+		t.Fatalf("terminals of the retired worker survived: %+v, %v", listed, err)
 	}
 }
 

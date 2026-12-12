@@ -18,6 +18,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/macosperm"
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 	"github.com/dacsang97/gorca/internal/orcahelpers"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
@@ -466,7 +467,10 @@ func main() {
 				}
 				helpers.image = bundle.RuntimeImageSHA256
 				helpersChanged := old != nil && !runtimeUsesHelpers(old, candidate)
-				shouldStop := helpersChanged || runtimeImagePending(old, helpers.image)
+				// Restarting the terminal host stops Orcad, retires its host
+				// with the terminals on it, and starts both on this build.
+				retireHost := action == "restart-terminal-host" && old != nil
+				shouldStop := helpersChanged || runtimeImagePending(old, helpers.image) || retireHost
 				if old != nil && !shouldStop && (previous != nil || !localOpen) {
 					return nil
 				}
@@ -519,7 +523,7 @@ func main() {
 							}
 						}()
 					}
-					isForce := action == "force-restart"
+					isForce := action == "force-restart" || retireHost
 					if err := requestRuntimeUpdateRestart(ctx, old, isForce); err != nil {
 						if !isForce {
 							return err
@@ -541,6 +545,13 @@ func main() {
 						if shutErr := sup.ShutdownRuntime(ctx); shutErr != nil {
 							return shutErr
 						}
+					}
+				}
+				var retireErr error
+				if retireHost {
+					if _, err := ptyhost.ForceRetireHost(ctx, filepath.Join(goProfile, "native-pty")); err != nil {
+						// Orcad still starts and keeps the older host; the notice stays.
+						retireErr = fmt.Errorf("retire terminal host: %w", err)
 					}
 				}
 				expectedImage := helpers.image
@@ -624,7 +635,7 @@ func main() {
 				status.Connected = true
 				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
 				subscribeRuntime(client)
-				return updateErr
+				return errors.Join(retireErr, updateErr)
 			})
 		}
 	}

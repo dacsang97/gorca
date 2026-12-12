@@ -55,6 +55,7 @@ func (h *desktopHelpers) refresh() {
 		h.status.CorePID = meta.PID
 		h.status.CoreOutdated = runtimeImagePending(meta, h.image)
 	}
+	h.status.TerminalHostStale = meta != nil && meta.StalePTYHost
 	if err == nil {
 		h.status.Installed = set.Version
 		h.status.HelpersOutdated = meta != nil && !runtimeUsesHelpers(meta, set)
@@ -139,7 +140,7 @@ func (h *desktopHelpers) run(parent context.Context, action string, restart func
 		} else if restartErr != nil {
 			err = nil // Keep auto-restart non-intrusive on startup; pill remains visible.
 		}
-	case "restart", "force-restart":
+	case "restart", "force-restart", "restart-terminal-host":
 		err = restart(ctx)
 	default:
 		err = errors.New("unknown helper action")

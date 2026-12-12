@@ -100,6 +100,9 @@ type RuntimeMetadata struct {
 	// kept so its terminals survive; it takes over once those terminals close.
 	PendingHelperPTY   string `json:"pendingHelperPty,omitempty"`
 	RuntimeImageSHA256 string `json:"runtimeImageSha256,omitempty"`
+	// StalePTYHost reports a terminal host from an older build kept for its
+	// live terminals: terminal fixes since then apply once it restarts.
+	StalePTYHost bool `json:"stalePtyHost,omitempty"`
 }
 
 // FindTransport returns the first transport matching any of the requested kinds.

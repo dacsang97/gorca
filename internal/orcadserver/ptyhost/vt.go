@@ -272,6 +272,8 @@ type vtState struct {
 	bracketedPaste  bool
 	mouseTracking   int
 	mouseEncoding   int
+	altScroll       int8 // mode 1007 as last set: 0 untouched, 1 set, -1 reset
+	focusEvents     bool
 	atPrompt        bool
 	promptRow       int
 	kittyStack      []uint
@@ -1104,6 +1106,8 @@ func (v *vtState) feedEscapeByte(b byte) {
 			v.bracketedPaste = false
 			v.mouseTracking = 0
 			v.mouseEncoding = 0
+			v.altScroll = 0
+			v.focusEvents = false
 			v.kittyStack = nil
 			v.primary = newVTGrid(v.cols, v.rows)
 			v.alt = newVTGrid(v.cols, v.rows)
@@ -1337,6 +1341,13 @@ func (v *vtState) handleCSI(params string, final byte) {
 				v.mouseEncoding = 0
 				if enable {
 					v.mouseEncoding = mode
+				}
+			case 1004:
+				v.focusEvents = enable
+			case 1007:
+				v.altScroll = -1
+				if enable {
+					v.altScroll = 1
 				}
 			}
 		}
@@ -1837,6 +1848,17 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 	}
 	if v.mouseEncoding != 0 {
 		out.RehydrateSequences += fmt.Sprintf("\x1b[?%dh", v.mouseEncoding)
+	}
+	// Alternate scroll is on by default in the client: a program that turned
+	// it off (Codex) would otherwise read the wheel as arrow keys.
+	switch v.altScroll {
+	case 1:
+		out.RehydrateSequences += "\x1b[?1007h"
+	case -1:
+		out.RehydrateSequences += "\x1b[?1007l"
+	}
+	if v.focusEvents {
+		out.RehydrateSequences += "\x1b[?1004h"
 	}
 	if modes.KittyKeyboardFlags != nil && *modes.KittyKeyboardFlags > 0 {
 		out.RehydrateSequences += fmt.Sprintf("\x1b[>%du", *modes.KittyKeyboardFlags)

@@ -375,6 +375,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		},
 	}
 	meta.RuntimeImageSHA256 = orcad.RuntimeImageDigest(root, opts.OrcadBinary)
+	meta.StalePTYHost = ptyClient.StaleBuild()
 	if daemonHealth != nil && opts.HelperGeneration != "" {
 		meta.HelperPTY = daemonHealth.EntryPath
 		wantPty := ptyBinary

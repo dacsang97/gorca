@@ -94,6 +94,7 @@ func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, man
 		}
 		outcome, err := CoordinateDaemonRetirement(ctx, client.wireVersion, endpoint, tokenPath, pidPath)
 		if err != nil || outcome == RetirementDeferredBusy {
+			client.staleBuild = true
 			return client, nil
 		}
 		_ = client.Close()
@@ -237,6 +238,21 @@ func managedDaemonMatchesCurrentBuild(ident Identity, binaryPath, desiredWorker 
 		}
 	}
 	return true
+}
+
+// ForceRetireHost retires the terminal host published in dir even while it
+// owns live terminals, closing them. The caller stops every client of the
+// host first; the next Start launches the current build.
+func ForceRetireHost(ctx context.Context, dir string) (RetirementOutcome, error) {
+	stateDir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve PTY host state directory: %w", err)
+	}
+	endpoint, err := hostEndpoint(stateDir)
+	if err != nil {
+		return "", err
+	}
+	return ForceRetireDaemon(ctx, protocolVersion, endpoint, filepath.Join(stateDir, "host.token"), filepath.Join(stateDir, "host.pid"))
 }
 
 func resolveWorkerExecutable(explicitWorker, ptyBinaryPath string) (string, error) {
