@@ -50,6 +50,21 @@ func TestAutomationSchedulePresetsAndRRULE(t *testing.T) {
 	}
 }
 
+func TestAutomationScheduleEmptyWeeklyDays(t *testing.T) {
+	anchor := time.Date(2026, time.January, 12, 10, 0, 0, 0, time.UTC).UnixMilli()
+	for _, days := range []string{"MO,,FR", ",MO,FR", "MO,FR,"} {
+		rule := "FREQ=WEEKLY;BYDAY=" + days
+		if _, err := ValidateAutomationScheduleInput(rule, anchor); err == nil {
+			t.Errorf("accepted new rule %q", rule)
+		}
+		next, err := NextAutomationOccurrenceAfter(rule, anchor, anchor, "UTC")
+		want := time.Date(2026, time.January, 16, 9, 0, 0, 0, time.UTC).UnixMilli()
+		if err != nil || next != want {
+			t.Errorf("stored rule %q: next = %d, err = %v; want %d", rule, next, err, want)
+		}
+	}
+}
+
 func TestAutomationScheduleCronValidationAndReachability(t *testing.T) {
 	anchor := time.Date(2026, time.January, 15, 10, 0, 0, 0, time.UTC).UnixMilli()
 

@@ -276,6 +276,8 @@ func parseAutomationRRule(rrule string) (ParsedSchedule, error) {
 		for _, d := range strings.Split(rawDays, ",") {
 			if d != "" {
 				byDay = append(byDay, d)
+			} else if freq == "WEEKLY" && ignoredPart == "" {
+				ignoredPart = "BYDAY=" + rawDays
 			}
 		}
 	}
