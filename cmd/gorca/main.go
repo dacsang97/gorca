@@ -37,6 +37,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// desktopUpdateCheckInterval is how often the running app checks for a new
+// desktop release. The updater's default of a day meant a window left open
+// only checked once, soon after launch, and missed releases that shipped
+// later that day, so the update notice rarely appeared.
+const desktopUpdateCheckInterval = time.Hour
+
 func main() {
 	// Fast-path macOS TCC permission probe / floating drag-to-grant guide.
 	if len(os.Args) == 3 && os.Args[1] == "--permission-probe" {
@@ -64,7 +70,7 @@ func main() {
 	if !mygo.App.RequestSingleInstanceLock() {
 		return
 	}
-	mygo.Use(updaternative.Plugin)
+	mygo.Use(updaternative.New(updater.Options{Interval: desktopUpdateCheckInterval}))
 
 	var (
 		winMu sync.Mutex
@@ -760,6 +766,9 @@ func main() {
 			}
 		}
 		updater.OnChange(func() { app.SetAppUpdateVersion(updater.AvailableVersion()) })
+		// With automatic downloads on, a background check installs the
+		// release without a window: the notice then offers the relaunch.
+		updater.OnInstalled(func() { app.SetAppUpdateInstalled(updater.AvailableVersion()) })
 		app.SetAppUpdateVersion(updater.AvailableVersion())
 		app.ApplyThemeSource()
 		titleStyle := mygo.TitleBarDefault

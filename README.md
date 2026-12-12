@@ -40,6 +40,7 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 Open **Settings** with the sidebar gear, the **Open Settings** command, **GOrca → Settings…** on macOS, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
 
 Use **Settings → Updates** to manage **GOrca desktop** and **Runtime Helpers** separately. On macOS, **GOrca → Check for Updates…** checks the desktop app only.
+GOrca checks for a new desktop release soon after launch and then every hour while it runs. When one is found, a notice appears in the bottom right corner of the main window. If automatic downloads are on, the update installs in the background and the notice offers **Restart** to finish it.
 Desktop updates restart only the GOrca window. Local terminal and agent sessions keep running (on macOS Orcad runs as its own launchd job, so quitting the app for an update cannot take it down), and agents on a paired Orca host are not restarted. The local daemon picks up its new build the next time it starts.
 When a signed delta is available for the installed desktop version, GOrca downloads the patch instead of the full update. If the patch cannot be applied or verified, GOrca downloads the full signed update.
 
