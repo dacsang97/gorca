@@ -1,6 +1,7 @@
 package orcadserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,8 +37,8 @@ func (c catalog) publishTabLayout(ctx context.Context, raw json.RawMessage) (any
 	if json.Unmarshal(raw, &p) != nil || p.Worktree == "" || len(p.TabGroups) == 0 || p.TabGroupLayout == nil {
 		return nil, rpcError("invalid_argument", "worktree, tabGroups and tabGroupLayout are required")
 	}
-	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
-	snap := c.savedTabsSnapshot(wt)
+	snap := c.selectedTabsSnapshot(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+	wt := snap.Worktree
 	available := make(map[string]string, len(snap.Tabs))
 	for _, item := range snap.Tabs {
 		member := sessionTabGroupMember(item)
@@ -115,8 +116,7 @@ func (c catalog) dispatchTabsCtx(ctx context.Context, req localrpc.Request) (any
 		if len(req.Params) == 0 || json.Unmarshal(req.Params, &params) != nil || params.Worktree == "" {
 			return nil, rpcError("invalid_argument", "An explicit worktree ID is required")
 		}
-		wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(params.Worktree, "id:"))
-		return c.savedTabsSnapshot(wt), nil
+		return c.selectedTabsSnapshot(ctx, strings.TrimPrefix(params.Worktree, "id:")), nil
 
 	case "session.tabs.listAll":
 		if len(req.Params) != 0 {
@@ -125,17 +125,7 @@ func (c catalog) dispatchTabsCtx(ctx context.Context, req localrpc.Request) (any
 				return nil, rpcError("invalid_argument", "session.tabs.listAll takes no parameters")
 			}
 		}
-		keys := c.savedTabWorktrees()
-		var preloaded *ptyhost.ListResult
-		if c.server != nil && c.server.terminal.hasLiveHost() {
-			if sessions, err := c.server.terminal.listSessions(ctx); err == nil {
-				preloaded = &sessions
-			}
-		}
-		snapshots := make([]orcarpc.SessionTabsSnapshot, 0, len(keys))
-		for _, key := range keys {
-			snapshots = append(snapshots, c.savedTabsSnapshotWithLive(key, preloaded))
-		}
+		_, snapshots := c.allTabSnapshots(ctx, "")
 		return map[string]any{"snapshots": snapshots}, nil
 
 	case "gorca.sessionTabs.publishLayout":
@@ -165,7 +155,11 @@ func (c catalog) dispatchTabsCtx(ctx context.Context, req localrpc.Request) (any
 }
 
 func (c catalog) canonicalSavedWorktreeKey(selector string) string {
-	for _, existing := range c.savedTabWorktrees() {
+	return canonicalTabKey(selector, c.savedTabWorktrees())
+}
+
+func canonicalTabKey(selector string, keys []string) string {
+	for _, existing := range keys {
 		if workspace.WorktreeIDsEqual(existing, selector) {
 			return existing
 		}
@@ -173,8 +167,40 @@ func (c catalog) canonicalSavedWorktreeKey(selector string) string {
 	return selector
 }
 
+type liveTabTerminal struct {
+	rec     orcarpc.TerminalInfo
+	session *ptyhost.Session
+	det     *detectedTerminalAgent
+}
+
+// A nil inventory means the host is unavailable. A successful empty inventory
+// allows saved panes to materialize, so never conflate it with a failed read.
+func (c catalog) liveTabTerminals(ctx context.Context, preloaded *ptyhost.ListResult) []liveTabTerminal {
+	if c.server == nil || !c.server.terminal.hasLiveHost() {
+		return nil
+	}
+	if preloaded == nil {
+		list, err := c.server.terminal.listSessions(ctx)
+		if err != nil {
+			return nil
+		}
+		preloaded = &list
+	}
+	live := make([]liveTabTerminal, 0, len(preloaded.Sessions))
+	for i := range preloaded.Sessions {
+		session := &preloaded.Sessions[i]
+		if rec, ok := c.server.terminal.liveRecord(*session); ok && rec.WorktreeID != "" {
+			live = append(live, liveTabTerminal{rec: rec, session: session})
+		}
+	}
+	return live
+}
+
 func (c catalog) savedTabWorktrees() []string {
-	ws := c.currentWorkspace()
+	return c.tabWorktreeKeys(c.currentWorkspace(), c.liveTabTerminals(context.Background(), nil))
+}
+
+func (c catalog) tabWorktreeKeys(ws profile.Workspace, live []liveTabTerminal) []string {
 	keys := make(map[string]struct{})
 	collectSessionKeys := func(session profile.WorkspaceSession) {
 		addMapKeys(keys, session.SavedTerminalTabs)
@@ -190,18 +216,10 @@ func (c catalog) savedTabWorktrees() []string {
 	if localHostSess, ok := ws.WorkspaceSessionsByHostID["local"]; ok {
 		collectSessionKeys(localHostSess)
 	}
+	for i := range live {
+		keys[live[i].rec.WorktreeID] = struct{}{}
+	}
 	if c.server != nil {
-		if c.server.terminal.hasLiveHost() {
-			if sessions, err := c.server.terminal.listSessions(context.Background()); err == nil {
-				for _, sess := range sessions.Sessions {
-					if sess.IsAlive {
-						if rec, ok := c.server.terminal.record(sess); ok && rec.WorktreeID != "" {
-							keys[rec.WorktreeID] = struct{}{}
-						}
-					}
-				}
-			}
-		}
 		if c.server.agentSessions != nil {
 			c.server.agentSessions.mu.Lock()
 			for _, session := range c.server.agentSessions.sessions {
@@ -331,12 +349,76 @@ func (c catalog) savedTabsSnapshot(worktree string) orcarpc.SessionTabsSnapshot 
 	return c.savedTabsSnapshotWithLive(worktree, nil)
 }
 
+type tabInventory struct {
+	version int
+	session profile.WorkspaceSession
+	live    []liveTabTerminal
+	keys    []string
+}
+
+// Capture the version before reading the workspace or waiting on the PTY.
+// A concurrent focus change must not relabel an older inventory as newer.
+func (c catalog) readTabInventory(ctx context.Context, preloaded *ptyhost.ListResult, needKeys bool) tabInventory {
+	inv := tabInventory{version: 1}
+	if c.server != nil {
+		inv.version = max(1, int(c.server.tabSnapVersion.Load()))
+	}
+	ws := c.currentWorkspace()
+	inv.session = mergeLocalWorkspaceSession(ws)
+	inv.live = c.liveTabTerminals(ctx, preloaded)
+	if needKeys {
+		inv.keys = c.tabWorktreeKeys(ws, inv.live)
+	}
+	return inv
+}
+
 func (c catalog) savedTabsSnapshotWithLive(worktree string, preloaded *ptyhost.ListResult) orcarpc.SessionTabsSnapshot {
 	if c.server != nil {
 		c.server.tabLifecycleMu.RLock()
 		defer c.server.tabLifecycleMu.RUnlock()
 	}
-	session := mergeLocalWorkspaceSession(c.currentWorkspace())
+	inv := c.readTabInventory(context.Background(), preloaded, false)
+	return c.projectTabs(worktree, &inv)
+}
+
+func (c catalog) selectedTabsSnapshot(ctx context.Context, selector string) orcarpc.SessionTabsSnapshot {
+	if c.server != nil {
+		c.server.tabLifecycleMu.RLock()
+		defer c.server.tabLifecycleMu.RUnlock()
+	}
+	inv := c.readTabInventory(ctx, nil, true)
+	return c.projectTabs(canonicalTabKey(selector, inv.keys), &inv)
+}
+
+// Build both the changed worktree and the complete inventory from one PTY
+// listing. Don't publish a stale pre-close record under a post-close version.
+func (c catalog) allTabSnapshots(ctx context.Context, changed string) (orcarpc.SessionTabsSnapshot, []orcarpc.SessionTabsSnapshot) {
+	if c.server != nil {
+		c.server.tabLifecycleMu.RLock()
+		defer c.server.tabLifecycleMu.RUnlock()
+	}
+	inv := c.readTabInventory(ctx, nil, true)
+	var snap orcarpc.SessionTabsSnapshot
+	snapshots := make([]orcarpc.SessionTabsSnapshot, 0, len(inv.keys))
+	for _, key := range inv.keys {
+		if changed != "" && workspace.WorktreeIDsEqual(key, changed) {
+			snap = c.projectTabs(changed, &inv)
+			snapshots = append(snapshots, snap)
+		} else {
+			snapshots = append(snapshots, c.projectTabs(key, &inv))
+		}
+	}
+	if changed != "" && snap.Worktree == "" {
+		// A closed last standalone terminal removes its inventory key. Keep
+		// the explicit empty snapshot and its retirement proof in the update.
+		snap = c.projectTabs(changed, &inv)
+		snapshots = append(snapshots, snap)
+	}
+	return snap, snapshots
+}
+
+func (c catalog) projectTabs(worktree string, inv *tabInventory) orcarpc.SessionTabsSnapshot {
+	session := &inv.session
 	unified := lookupSliceByWorktree(session.SavedUnifiedTabs, worktree)
 	openFiles := lookupSliceByWorktree(session.OpenFilesByWorktree, worktree)
 	files := make(map[string]profile.SessionOpenFile, len(openFiles))
@@ -460,14 +542,10 @@ func (c catalog) savedTabsSnapshotWithLive(worktree string, preloaded *ptyhost.L
 	}
 
 	epoch := "saved"
-	snapVer := 1
 	if c.server != nil {
 		epoch = "gorca:" + c.server.id
-		if v := int(c.server.tabSnapVersion.Load()); v > 0 {
-			snapVer = v
-		}
 	}
-	items, groups, activeGroup, activeTab, activeType = c.attachLiveSurfacesToSnapshot(worktree, items, groups, activeGroup, activeTab, activeType, paneLayouts, preloaded)
+	items, groups, activeGroup, activeTab, activeType = c.attachLiveSurfacesToSnapshot(worktree, items, groups, activeGroup, activeTab, activeType, paneLayouts, inv.live)
 
 	if c.server != nil {
 		allItems := make(map[string]orcarpc.SessionTabItem, len(items))
@@ -525,7 +603,7 @@ func (c catalog) savedTabsSnapshotWithLive(worktree string, preloaded *ptyhost.L
 	return orcarpc.SessionTabsSnapshot{
 		// Orca clients join snapshots to workspaces by exact bare worktree id
 		// (`<repoId>::<path>`); the `id:` prefix is selector-only syntax.
-		Worktree: strings.TrimPrefix(worktree, "id:"), PublicationEpoch: epoch, SnapshotVersion: snapVer,
+		Worktree: strings.TrimPrefix(worktree, "id:"), PublicationEpoch: epoch, SnapshotVersion: inv.version,
 		ActiveGroupID: activeGroup, ActiveTabID: activeTab, ActiveTabType: activeType,
 		TabGroups: groups, TabGroupLayout: layout, Tabs: items,
 		RetiredTerminalSurfaces: retired, TerminalsSleeping: sleeping,
@@ -538,42 +616,21 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 	groups []orcarpc.SessionTabGroup,
 	activeGroup, activeTab, activeType string,
 	paneLayouts map[string]profile.SessionTerminalLayout,
-	preloaded *ptyhost.ListResult,
+	live []liveTabTerminal,
 ) ([]orcarpc.SessionTabItem, []orcarpc.SessionTabGroup, string, string, string) {
 	if c.server == nil && len(paneLayouts) == 0 {
 		return items, groups, activeGroup, activeTab, activeType
 	}
 
-	type liveTermWithAgent struct {
-		rec orcarpc.TerminalInfo
-		det *detectedTerminalAgent
-	}
-	var liveTerms []liveTermWithAgent
-	liveInventoryKnown := false
-	if c.server != nil && c.server.terminal.hasLiveHost() {
-		var sessions ptyhost.ListResult
-		var err error
-		if preloaded != nil {
-			sessions = *preloaded
-		} else {
-			sessions, err = c.server.terminal.listSessions(context.Background())
-		}
-		if err == nil {
-			liveInventoryKnown = true
-			for _, sess := range sessions.Sessions {
-				if !sess.IsAlive {
-					continue
-				}
-				if rec, ok := c.server.terminal.record(sess); ok && workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) {
-					liveTerms = append(liveTerms, liveTermWithAgent{
-						rec: rec,
-						det: resolveLiveTerminalAgentForServer(c.server, sess, rec),
-					})
-				}
-			}
+	var liveTerms []*liveTabTerminal
+	for i := range live {
+		lt := &live[i]
+		if workspace.WorktreeIDsEqual(lt.rec.WorktreeID, worktree) {
+			lt.det = resolveLiveTerminalAgentForServer(c.server, *lt.session, lt.rec)
+			liveTerms = append(liveTerms, lt)
 		}
 	}
-	materialize := liveInventoryKnown && c.currentStore() != nil && c.server.terminal != nil && c.server.terminal.host != nil
+	materialize := live != nil && c.currentStore() != nil && c.server.terminal.host != nil
 	if materialize {
 		sleeping, err := c.server.terminal.hasSleepingWorkspace(worktree)
 		materialize = err == nil && !sleeping
@@ -582,28 +639,27 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 	matchedHandles := make(map[string]bool, len(liveTerms))
 	var priorBindings map[string]bool
 	var lostBindings map[[2]string][]orcarpc.TerminalInfo
-	materializePane := func(parent, leaf, title, binding string) *liveTermWithAgent {
+	materializePane := func(parent, leaf, title, binding string) *liveTabTerminal {
 		if materialize && priorBindings == nil {
 			priorBindings, lostBindings = c.server.terminal.priorTerminalTabBindings(worktree)
 			materialize = priorBindings != nil
 		}
 		if materialize && !priorBindings[binding] {
 			if spawned, rpcErr := c.materializeSavedTerminal(context.Background(), worktree, parent, leaf, title, lostBindings[[2]string{parent, leaf}]); rpcErr == nil && spawned.Handle != "" {
-				return &liveTermWithAgent{rec: spawned}
+				return &liveTabTerminal{rec: spawned}
 			}
 		}
 		return nil
 	}
-	findLive := func(matches func(orcarpc.TerminalInfo) bool) *liveTermWithAgent {
-		for j := range liveTerms {
-			lt := &liveTerms[j]
+	findLive := func(matches func(orcarpc.TerminalInfo) bool) *liveTabTerminal {
+		for _, lt := range liveTerms {
 			if !matchedHandles[lt.rec.Handle] && matches(lt.rec) {
 				return lt
 			}
 		}
 		return nil
 	}
-	bind := func(item *orcarpc.SessionTabItem, matched *liveTermWithAgent) {
+	bind := func(item *orcarpc.SessionTabItem, matched *liveTabTerminal) {
 		rec := matched.rec
 		matchedHandles[rec.Handle] = true
 		item.ParentTabID, item.LeafID = terminalTabIdentity(rec)
@@ -1071,8 +1127,13 @@ func (s *runtimeServer) registerSessionTabSubscriber(conn *paired.Connection, re
 }
 
 func (s *runtimeServer) broadcastSessionTabsUpdated(worktree string) int {
+	ver, _ := s.publishSessionTabs(worktree, false)
+	return ver
+}
+
+func (s *runtimeServer) publishSessionTabs(worktree string, needReply bool) (int, orcarpc.SessionTabsSnapshot) {
 	if s == nil {
-		return 1
+		return 1, orcarpc.SessionTabsSnapshot{}
 	}
 	ver := int(s.tabSnapVersion.Add(1))
 	s.tabSubsMu.Lock()
@@ -1080,10 +1141,19 @@ func (s *runtimeServer) broadcastSessionTabsUpdated(worktree string) int {
 	copy(subs, s.tabSubs)
 	s.tabSubsMu.Unlock()
 	if len(subs) == 0 {
-		return ver
+		if needReply {
+			return ver, s.catalog.savedTabsSnapshot(worktree)
+		}
+		return ver, orcarpc.SessionTabsSnapshot{}
 	}
 
-	snap := s.catalog.savedTabsSnapshot(worktree)
+	var snap orcarpc.SessionTabsSnapshot
+	var snapshots []orcarpc.SessionTabsSnapshot
+	if slices.ContainsFunc(subs, func(sub *sessionTabSubscriber) bool { return sub.all }) {
+		snap, snapshots = s.catalog.allTabSnapshots(context.Background(), worktree)
+	} else {
+		snap = s.catalog.savedTabsSnapshot(worktree)
+	}
 	var snapMap map[string]any
 	if rawSnap, err := json.Marshal(snap); err == nil {
 		_ = json.Unmarshal(rawSnap, &snapMap)
@@ -1093,7 +1163,6 @@ func (s *runtimeServer) broadcastSessionTabsUpdated(worktree string) int {
 	}
 	snapMap["type"] = "updated"
 	snapMap["snapshot"] = snap
-	var snapshots []orcarpc.SessionTabsSnapshot
 
 	for _, sub := range subs {
 		if sub.sendOverride == nil && (sub.conn == nil || sub.conn.Context().Err() != nil) {
@@ -1107,30 +1176,6 @@ func (s *runtimeServer) broadcastSessionTabsUpdated(worktree string) int {
 			_ = sub.conn.SendText(sub.conn.Context(), b)
 		}
 		if sub.all {
-			if snapshots == nil {
-				var preloaded *ptyhost.ListResult
-				if s.terminal.hasLiveHost() {
-					if sessions, err := s.terminal.listSessions(context.Background()); err == nil {
-						preloaded = &sessions
-					}
-				}
-				keys := s.catalog.savedTabWorktrees()
-				snapshots = make([]orcarpc.SessionTabsSnapshot, 0, len(keys)+1)
-				found := false
-				for _, key := range keys {
-					if workspace.WorktreeIDsEqual(key, worktree) {
-						snapshots = append(snapshots, snap)
-						found = true
-					} else {
-						snapshots = append(snapshots, s.catalog.savedTabsSnapshotWithLive(key, preloaded))
-					}
-				}
-				// Closing a last standalone terminal can remove the worktree's inventory key.
-				// Still publish its explicit empty snapshot, not just an omitted worktree.
-				if !found {
-					snapshots = append(snapshots, snap)
-				}
-			}
 			frame := make(map[string]any, len(snapMap)+1)
 			for k, v := range snapMap {
 				frame[k] = v
@@ -1165,7 +1210,7 @@ func (s *runtimeServer) broadcastSessionTabsUpdated(worktree string) int {
 			deliver(b)
 		}
 	}
-	return ver
+	return ver, snap
 }
 
 func savedTabItem(
@@ -1388,10 +1433,9 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" || p.TabID == "" {
 		return nil, rpcError("invalid_argument", "worktree and tabId are required")
 	}
-	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
-
 	// Ignore late activate calls for a tab that was already closed concurrently.
-	curSnap := c.savedTabsSnapshot(wt)
+	curSnap := c.selectedTabsSnapshot(ctx, strings.TrimPrefix(p.Worktree, "id:"))
+	wt := curSnap.Worktree
 	// A desktop mounts each mirrored leaf with caller-only activation. Do not
 	// persist host focus or send a whole new inventory for each attachment.
 	if p.Navigation == "caller" || (p.Navigation == "" && p.NotifyClients != nil && !*p.NotifyClients) {
@@ -1431,13 +1475,17 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 			sess["tabGroups"], _ = json.Marshal(groups)
 		}
 		encoded, mErr := json.Marshal(sess)
+		if mErr == nil && bytes.Equal(encoded, cur["workspaceSession"]) {
+			return nil, nil
+		}
 		return map[string]json.RawMessage{"workspaceSession": encoded}, mErr
 	})
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
 	if c.server != nil {
-		c.server.broadcastSessionTabsUpdated(wt)
+		_, snap := c.server.publishSessionTabs(wt, true)
+		return snap, nil
 	}
 	return c.savedTabsSnapshot(wt), nil
 }

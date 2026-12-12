@@ -3,11 +3,13 @@ package shell
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
+	"github.com/dacsang97/gorca/internal/ui/splittree"
 )
 
 func TestMachineCatalogRefreshPreservesOfflineSpacesAndActiveOwnership(t *testing.T) {
@@ -58,7 +60,7 @@ func TestMachineCatalogRefreshPreservesOfflineSpacesAndActiveOwnership(t *testin
 		t.Fatalf("a successful retry should make the peer available: %q", got)
 	}
 	var machineID, spaceID string
-	app.OnActivateMachine = func(machine, space string, _ *state.Project, _ func()) { machineID, spaceID = machine, space }
+	app.OnActivateMachine = func(request MachineActivation) { machineID, spaceID = request.MachineID, request.SpaceID }
 	app.selectMachineSpace("studio", machines[1].Spaces[0])
 	if machineID != "studio" || spaceID != "space" {
 		t.Fatalf("Space activation targeted the wrong machine: %q %q", machineID, spaceID)
@@ -66,23 +68,39 @@ func TestMachineCatalogRefreshPreservesOfflineSpacesAndActiveOwnership(t *testin
 }
 
 func TestRemoteAgentOpensOnlyAfterItsMachineIsSelected(t *testing.T) {
-	app := NewApp(state.NewStore(nil), nil, "")
-	var after func()
-	app.OnActivateMachine = func(machine, space string, _ *state.Project, done func()) {
-		if machine != "studio" || space != "studio-space" {
-			t.Fatalf("agent targeted the wrong machine or space: %q %q", machine, space)
-		}
-		after = done
+	app := NewApp(state.NewStore(nil), nil, filepath.Join(t.TempDir(), "layout.json"))
+	layout := splittree.NewDefaultLayout()
+	layout.SwitchWorkspace("studio-space")
+	layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabTerminal, TerminalHandle: "previous"}, nil)
+	if err := layout.SaveAtomic(machineLayoutPath(app.BaseLayoutPath, "studio")); err != nil {
+		t.Fatal(err)
 	}
-	handle := ""
-	app.SetTerminalAdapter(TerminalAdapter{Attach: func(_ context.Context, h, _ string) { handle = h }})
+	var request MachineActivation
+	app.OnActivateMachine = func(r MachineActivation) { request = r }
+	var attached []string
+	app.SetTerminalAdapter(TerminalAdapter{Attach: func(_ context.Context, h, _ string) { attached = append(attached, h) }})
 	app.jumpToAgent(&state.AgentItem{MachineID: "studio", WorktreeID: "studio-space", TerminalHandle: "remote-handle"})
-	if after == nil || handle != "" {
-		t.Fatalf("agent attached before the machine was ready: %q", handle)
+	if request.MachineID != "studio" || request.SpaceID != "studio-space" || len(attached) != 0 {
+		t.Fatalf("agent routed incorrectly or attached before validation: %+v %v", request, attached)
 	}
-	app.Layout.SwitchWorkspace("studio-space")
-	after()
-	if handle != "remote-handle" {
-		t.Fatalf("machine switch did not open the selected agent: %q", handle)
+	app.SetMachineClient(nil, request, &orcarpc.WorktreeInfo{ID: "studio-space"})
+	if len(attached) != 1 || attached[0] != "remote-handle" {
+		t.Fatalf("wrong terminal selection after restore: %v", attached)
+	}
+	if app.Store.Snapshot().ActiveWorktreeID != "studio-space" || app.Explorer.CurrentWorktreeID() != "studio-space" {
+		t.Fatal("restored layout skipped workspace activation")
+	}
+	app.FlushLayoutSaves()
+}
+
+func TestActiveAgentJumpCancelsPendingRemoteSwitch(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	var pending string
+	app.OnActivateMachine = func(r MachineActivation) { pending = r.MachineID }
+	app.OnCancelMachineSwitch = func() { pending = "" }
+	app.jumpToAgent(&state.AgentItem{MachineID: "studio", TerminalHandle: "remote"})
+	app.jumpToAgent(&state.AgentItem{TerminalHandle: "local"})
+	if handle, _ := app.activeTabIdentity(); pending != "" || handle != "local" {
+		t.Fatalf("latest click must keep local terminal selected, pending=%q selected=%q", pending, handle)
 	}
 }

@@ -18,6 +18,7 @@ func TestRemoteAgentSidebarTitleConsistentBeforeAndAfterClick(t *testing.T) {
 	layoutPath := filepath.Join(tmp, "gorca-layout.json")
 	store := state.NewStore(nil)
 	app := NewApp(store, nil, layoutPath)
+	t.Cleanup(app.FlushLayoutSaves)
 
 	// Persist a custom title on remote machine "rem-custom" BEFORE ever clicking into it.
 	customRemoteLayoutPath := machineLayoutPath(layoutPath, "rem-custom")
@@ -160,7 +161,7 @@ func TestRemoteAgentSidebarTitleConsistentBeforeAndAfterClick(t *testing.T) {
 	}
 
 	// 3. SWITCH BACK to primary machine (""): titles on "rem-1" must remain identical!
-	app.SetMachineClient(nil, "", nil, nil)
+	app.SetMachineClient(nil, MachineActivation{}, nil)
 	app.mu.Lock()
 	app.client = &orcarpc.Client{}
 	app.mu.Unlock()

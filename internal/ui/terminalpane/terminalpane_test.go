@@ -282,6 +282,7 @@ func TestOrcadTermConnResizeWaitsForInProgressRead(t *testing.T) {
 			conn := NewOrcadTermConn(nil, 1, func(cols, rows int) { grid = [2]int{cols, rows} }, nil)
 			defer conn.Close()
 			conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotStart, Payload: []byte(`{"cols":80,"rows":24}`)})
+			conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd})
 			conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpOutput, Payload: []byte("old-grid")})
 			var buf [256]byte
 			n, err := conn.Read(buf[:])
@@ -368,7 +369,7 @@ func TestResubscribeDiscardsIncompleteReplayBeforeNextSnapshot(t *testing.T) {
 	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: orcarpc.MultiplexResubscribing})
 	conn.mu.Lock()
 	pending := len(conn.buf) - conn.rpos
-	replaying, replayReady, unacked := conn.replaying, conn.replayReady, conn.unackedBytes
+	replaying, replayReady, unacked := conn.replaying, conn.replayBytes != 0, conn.unackedBytes
 	conn.mu.Unlock()
 	if pending != 0 || replaying || replayReady || unacked != 0 {
 		t.Fatalf("old stream bytes survived resubscribe: pending=%d replaying=%v ready=%v unacked=%d", pending, replaying, replayReady, unacked)

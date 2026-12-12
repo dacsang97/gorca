@@ -2,6 +2,7 @@ package terminalpane
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"slices"
 	"testing"
@@ -13,6 +14,71 @@ import (
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
 )
+
+func TestMachineSwitchResumesOnlyOriginalTransport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, b := new(orcarpc.Client), new(orcarpc.Client)
+		m := NewManager(a, ManagerCallbacks{})
+		defer m.CloseAll()
+		const handle = "same-handle"
+		visible := map[string]bool{handle: true}
+		peerA, peerB := new(fakeMuxSender), new(fakeMuxSender)
+		first := &PaneSession{Handle: handle, Conn: NewOrcadTermConn(peerA, 1, nil, nil)}
+		m.sessions[handle] = first
+		m.SetVisibleHandles(visible)
+		m.SwitchClient(b)
+		synctest.Wait()
+		if m.Get(handle) != nil || !slices.Equal(peerA.pauses, []bool{true}) || peerA.unsubscribed {
+			t.Fatalf("outgoing session not parked separately: %+v", peerA)
+		}
+
+		second := &PaneSession{Handle: handle, Conn: NewOrcadTermConn(peerB, 1, nil, nil)}
+		m.sessions[handle] = second
+		m.SetVisibleHandles(visible)
+		m.SwitchClient(a)
+		m.SetVisibleHandles(visible)
+		synctest.Wait()
+		if m.Get(handle) != first || !slices.Equal(peerA.pauses, []bool{true, false}) || peerA.snapshots != 0 {
+			t.Fatalf("warm return reloaded the pane: %+v", peerA)
+		}
+		m.ForgetClient(a)
+		m.ForgetClient(b)
+		if peerA.unsubscribed || !peerB.unsubscribed {
+			t.Fatal("expiry must only unsubscribe an inactive transport")
+		}
+		m.SwitchClient(b)
+		if m.Get(handle) != nil {
+			t.Fatal("expired transport reused")
+		}
+		m.DetachAll()
+		if !peerA.unsubscribed {
+			t.Fatal("parked pane leaked after detach")
+		}
+	})
+}
+
+func TestMachineSwitchSharesPaneBudget(t *testing.T) {
+	a, b := new(orcarpc.Client), new(orcarpc.Client)
+	m := NewManager(a, ManagerCallbacks{})
+	defer m.CloseAll()
+	for i := range maxAttachedTerminals {
+		h := fmt.Sprint(i)
+		pane := &PaneSession{Handle: h, Conn: NewOrcadTermConn(nil, 1, nil, nil)}
+		pane.lastUsedNano.Store(int64(i))
+		m.sessions[h] = pane
+	}
+	m.SwitchClient(b)
+	current := &PaneSession{Handle: "0", Conn: NewOrcadTermConn(nil, 1, nil, nil)}
+	m.sessions["0"] = current
+	m.SetVisibleHandles(map[string]bool{"0": true})
+	if m.Get("0") != current {
+		t.Fatal("visible pane evicted instead of parked namesake")
+	}
+	m.SwitchClient(a)
+	if m.Get("0") != nil || m.Get("1") == nil {
+		t.Fatal("least recently used parked pane not evicted")
+	}
+}
 
 func TestWarmTerminalSwitchWhileAgentWrites(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -141,6 +207,9 @@ func TestReplacementSnapshotDoesNotExposePartialFrames(t *testing.T) {
 		}
 		send(orcarpc.OpSnapshotStart, `{"cols":80,"rows":24}`)
 		send(orcarpc.OpSnapshotChunk, "previous screen")
+		if grid != 80 || len(writes) != 0 {
+			t.Fatal("initial grid should be sized immediately without painting incomplete content")
+		}
 		send(orcarpc.OpSnapshotEnd, "")
 		send(orcarpc.OpSnapshotStart, `{"cols":100,"rows":24,"unavailable":"no-serializable-buffer"}`)
 		send(orcarpc.OpSnapshotEnd, "")
@@ -152,18 +221,12 @@ func TestReplacementSnapshotDoesNotExposePartialFrames(t *testing.T) {
 		}
 		send(orcarpc.OpSnapshotEnd, "")
 		send(orcarpc.OpOutput, " live")
-		if grid != 100 || len(writes) < 5 || string(writes[len(writes)-1]) != " live" {
+		if grid != 100 || len(writes) != 3 || string(writes[2]) != " live" {
 			t.Fatalf("replacement and live update out of order: grid=%d writes=%d", grid, len(writes))
 		}
-		var replacement []byte
-		for _, write := range writes[1 : len(writes)-1] {
-			replacement = append(replacement, write...)
-		}
-		want := append(bytes.Clone(snapshotResetNoRelease), synchronizedOutputBegin...)
-		want = append(want, "\x1b[3J\x1b]133;A;redraw=1\a\x1b]133;C\a"...)
-		want = append(want, bytes.Repeat([]byte("x"), 64<<10)...)
+		replacement := writes[1]
+		want := append(bytes.Clone(snapshotResetPrefix), bytes.Repeat([]byte("x"), 64<<10)...)
 		want = append(want, "complete screen"...)
-		want = append(want, synchronizedOutputEnd...)
 		if !bytes.Equal(replacement, want) {
 			t.Fatalf("held replacement bytes mismatch: got %d want %d", len(replacement), len(want))
 		}

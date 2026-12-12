@@ -1595,13 +1595,14 @@ type vtSnapshotPayload struct {
 }
 
 type vtMeta struct {
-	CWD         string
-	LastTitle   string
-	AgentStatus string
-	AltScreen   bool
-	AtPrompt    bool
-	CurRow      int
-	CurCol      int
+	OutputSequence uint64
+	CWD            string
+	LastTitle      string
+	AgentStatus    string
+	AltScreen      bool
+	AtPrompt       bool
+	CurRow         int
+	CurCol         int
 }
 
 // meta returns O(1) VT metadata without rendering scrollback or grid ANSI.
@@ -1610,13 +1611,14 @@ func (v *vtState) meta() vtMeta {
 	defer v.mu.Unlock()
 	g := v.activeGrid()
 	return vtMeta{
-		CWD:         v.cwd,
-		LastTitle:   v.lastTitle,
-		AgentStatus: v.lastAgentStatus,
-		AltScreen:   v.altScreen,
-		AtPrompt:    v.atPrompt,
-		CurRow:      g.curRow,
-		CurCol:      g.curCol,
+		OutputSequence: v.seq,
+		CWD:            v.cwd,
+		LastTitle:      v.lastTitle,
+		AgentStatus:    v.lastAgentStatus,
+		AltScreen:      v.altScreen,
+		AtPrompt:       v.atPrompt,
+		CurRow:         g.curRow,
+		CurCol:         g.curCol,
 	}
 }
 

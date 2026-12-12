@@ -128,10 +128,10 @@ func TestShellOpenAutomationSessionCrossMachineHandoffAndPostHydrationFocus(t *t
 
 	var activatedMachine, activatedSpace string
 	var afterHook func()
-	app.OnActivateMachine = func(machineID, spaceID string, _ *state.Project, after func()) {
-		activatedMachine = machineID
-		activatedSpace = spaceID
-		afterHook = after
+	app.OnActivateMachine = func(request MachineActivation) {
+		activatedMachine = request.MachineID
+		activatedSpace = request.SpaceID
+		afterHook = request.After
 	}
 
 	var attachedTermHandle string

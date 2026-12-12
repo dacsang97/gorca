@@ -8,7 +8,40 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
+	"github.com/dacsang97/gorca/internal/ui/splittree"
 )
+
+func TestRapidMachineReturnKeepsLatestLayoutPerHost(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, filepath.Join(t.TempDir(), "layout.json"))
+	t.Cleanup(app.FlushLayoutSaves)
+	selectTab := func(handle string) {
+		app.Layout.Lock()
+		defer app.Layout.Unlock()
+		app.Layout.SwitchWorkspace("shared-space")
+		app.Layout.OpenOrFocusTab(splittree.Tab{Kind: splittree.TabTerminal, TerminalHandle: handle}, nil)
+	}
+	switchTo := func(machine string) {
+		app.client = &orcarpc.Client{}
+		app.SetMachineClient(nil, MachineActivation{MachineID: machine}, nil)
+	}
+	selectTab("first")
+	switchTo("studio")
+	selectTab("remote")
+	switchTo("")
+	if got, _ := app.activeTabIdentity(); got != "first" {
+		t.Fatalf("quick return lost the outgoing tab: %q", got)
+	}
+	selectTab("latest")
+	switchTo("studio")
+	if got, _ := app.activeTabIdentity(); got != "remote" {
+		t.Fatalf("another machine's layout leaked into this one: %q", got)
+	}
+	app.FlushLayoutSaves()
+	switchTo("")
+	if got, _ := app.activeTabIdentity(); got != "latest" {
+		t.Fatalf("an older save replaced the last selection: %q", got)
+	}
+}
 
 // Opening another machine keeps its last known projects and agents in view
 // until its own refresh lands, instead of an empty sidebar, and does not
@@ -16,6 +49,7 @@ import (
 func TestMachineSwitchKeepsDestinationCatalogUntilRefresh(t *testing.T) {
 	store := state.NewStore(nil)
 	app := NewApp(store, nil, filepath.Join(t.TempDir(), "gorca-layout.json"))
+	t.Cleanup(app.FlushLayoutSaves)
 	app.LoadMachineCatalog = func(context.Context, string) (sidebar.MachineCatalog, error) {
 		return sidebar.MachineCatalog{}, nil
 	}
@@ -41,7 +75,7 @@ func TestMachineSwitchKeepsDestinationCatalogUntilRefresh(t *testing.T) {
 	}
 	app.mu.Unlock()
 
-	app.SetMachineClient(nil, "studio", nil, nil)
+	app.SetMachineClient(nil, MachineActivation{MachineID: "studio"}, nil)
 	app.mu.Lock()
 	app.client = &orcarpc.Client{}
 	app.mu.Unlock()

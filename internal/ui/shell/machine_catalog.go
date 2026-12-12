@@ -388,9 +388,20 @@ func stampAgentTreeTitles(roots []*state.AgentItem, titles map[string]string) {
 	walk(roots)
 }
 
+// MachineActivation carries one sidebar selection through destination validation.
+// An agent must be selected before the restored workspace attaches its tabs.
+type MachineActivation struct {
+	MachineID string
+	SpaceID   string
+	Project   *state.Project
+	Agent     *state.AgentItem
+	After     func()
+}
+
 // SetMachineClient installs the new client and its own layout on the UI thread.
 // A pending Space selection is resolved on the destination before this method runs.
-func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.WorktreeInfo, project *state.Project) {
+func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, target *orcarpc.WorktreeInfo) {
+	id := request.MachineID
 	previous := a.Store.Drain()
 	var outgoingTitles map[string]string
 	a.mu.RLock()
@@ -439,13 +450,16 @@ func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.Wor
 	a.activeMachineID = id
 	// The destination's last known catalog is what the sidebar showed for it
 	// a moment ago; keep showing it until the new client's refresh replaces it.
-	seed := a.machineCatalogs[id]
+	seed, known := a.machineCatalogs[id]
 	a.mu.Unlock()
 	if oldID != id {
 		a.settings.ResetMachineHostSettings()
 		a.replaceClient(nil)
+		a.Layout.Lock()
+		width, split, collapsed := a.Layout.SidebarWidth, a.Layout.SidebarSplitY, a.Layout.SidebarCollapsed
+		a.Layout.Unlock()
 		if a.LayoutPath != "" && oldClient != nil {
-			_ = a.Layout.SaveAtomic(a.LayoutPath)
+			a.saveOutgoingLayout()
 		}
 		if a.BrowserManager != nil && a.BrowserManager.CloseAll != nil {
 			a.BrowserManager.CloseAll()
@@ -454,15 +468,21 @@ func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.Wor
 		if id == "" {
 			a.LayoutPath = profileScopedLayoutPath(a.LayoutPath, a.Migration.ActiveProfileID)
 		}
-		layout, err := splittree.LoadLayout(a.LayoutPath)
-		if err != nil || layout == nil {
-			layout = splittree.NewDefaultLayout()
+		var layout *splittree.Layout
+		a.persistMu.Lock()
+		if write := a.layoutWrites[a.LayoutPath]; write != nil {
+			layout = write.layout
 		}
-		if a.Layout != nil {
-			layout.SidebarWidth = a.Layout.SidebarWidth
-			layout.SidebarSplitY = a.Layout.SidebarSplitY
-			layout.SidebarCollapsed = a.Layout.SidebarCollapsed
+		a.persistMu.Unlock()
+		if layout == nil {
+			layout, _ = splittree.LoadLayout(a.LayoutPath)
+			if layout == nil {
+				layout = splittree.NewDefaultLayout()
+			}
 		}
+		layout.Lock()
+		layout.SidebarWidth, layout.SidebarSplitY, layout.SidebarCollapsed = width, split, collapsed
+		layout.Unlock()
 		a.Layout = layout
 		a.Browsers = make(map[string]*browserpane.State)
 		a.mu.Lock()
@@ -486,13 +506,22 @@ func (a *App) SetMachineClient(c *orcarpc.Client, id string, target *orcarpc.Wor
 	}
 	a.replaceClient(c)
 	if target != nil {
-		a.activateWorktreeInfo(sidebarSpace(*target, ""))
+		a.activateWorktreeTarget(sidebarSpace(*target, ""), request.Agent, true)
+	} else if request.Agent != nil {
+		a.openAgentContent(request.Agent)
 	}
-	if project != nil {
-		a.Sidebar.OpenNewSpace(*project)
+	if request.Project != nil {
+		a.Sidebar.OpenNewSpace(*request.Project)
 	}
 	a.Store.Drain()
-	a.requestMachineCatalogRefresh()
+	if request.After != nil {
+		request.After()
+	}
+	// The outgoing live catalog was captured above. Probing all inactive
+	// machines after every click would immediately reconnect to that host.
+	if !known || oldClient == nil {
+		a.requestMachineCatalogRefresh()
+	}
 	a.InvalidateViews()
 	a.refreshClientViews(c)
 }
@@ -502,9 +531,10 @@ func (a *App) selectMachineSpace(id string, space state.Worktree) {
 	active := id == a.activeMachineID && a.client != nil
 	a.mu.RUnlock()
 	if active {
+		a.cancelMachineSwitch()
 		a.activateWorktreeInfo(space)
 	} else if a.OnActivateMachine != nil {
-		a.OnActivateMachine(id, space.ID, nil, nil)
+		a.OnActivateMachine(MachineActivation{MachineID: id, SpaceID: space.ID})
 	}
 }
 
@@ -513,9 +543,16 @@ func (a *App) openMachineProject(id string, project state.Project) {
 	active := id == a.activeMachineID && a.client != nil
 	a.mu.RUnlock()
 	if active {
+		a.cancelMachineSwitch()
 		a.Sidebar.OpenNewSpace(project)
 	} else if a.OnActivateMachine != nil {
-		a.OnActivateMachine(id, "", &project, nil)
+		a.OnActivateMachine(MachineActivation{MachineID: id, Project: &project})
+	}
+}
+
+func (a *App) cancelMachineSwitch() {
+	if a.OnCancelMachineSwitch != nil {
+		a.OnCancelMachineSwitch()
 	}
 }
 
@@ -525,15 +562,16 @@ func (a *App) jumpToAgent(ag *state.AgentItem) {
 	a.mu.RUnlock()
 	if !active {
 		if a.OnActivateMachine != nil {
-			a.OnActivateMachine(ag.MachineID, ag.WorktreeID, nil, func() { a.openAgentContent(ag) })
+			a.OnActivateMachine(MachineActivation{MachineID: ag.MachineID, SpaceID: ag.WorktreeID, Agent: ag})
 		}
 		return
 	}
+	a.cancelMachineSwitch()
 	a.openAgentContent(ag)
 }
 
 func (a *App) openAgentContent(ag *state.AgentItem) {
-	a.activateWorktreeTarget(a.worktreeInfo(ag.WorktreeID), ag)
+	a.activateWorktreeTarget(a.worktreeInfo(ag.WorktreeID), ag, false)
 }
 
 // Queue host navigation under the layout lock so an old host publication

@@ -1,7 +1,6 @@
 package ptyhost
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"io"
@@ -26,9 +25,8 @@ func TestRetireIdleOnlyTrustsPairedExpectedOwnerAndAcknowledgement(t *testing.T)
 			defer stream.Close()
 			defer streamPeer.Close()
 			client := &Client{
-				control:  control,
+				control:  newControlLane(control),
 				stream:   stream,
-				reader:   bufio.NewScanner(control),
 				identity: Identity{PID: 42, StartedAtMS: 10, LaunchNonce: tc.nonce},
 			}
 			done := make(chan string, 1)
@@ -79,7 +77,7 @@ func TestRetireIdleRequiresPairedClient(t *testing.T) {
 	control, peer := net.Pipe()
 	defer control.Close()
 	defer peer.Close()
-	client := &Client{control: control, identity: Identity{PID: 42, StartedAtMS: 10, LaunchNonce: "expected"}}
+	client := &Client{control: newControlLane(control), identity: Identity{PID: 42, StartedAtMS: 10, LaunchNonce: "expected"}}
 	if retired, err := RetireIdle(context.Background(), client, client.identity); retired || err == nil {
 		t.Fatalf("RetireIdle without stream = %t, %v; want false, error", retired, err)
 	}

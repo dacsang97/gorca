@@ -71,7 +71,10 @@ func RetireIdle(ctx context.Context, client *Client, expected Identity) (bool, e
 }
 
 func (c *Client) RetireIdle(ctx context.Context, expected Identity) (bool, error) {
-	if c.control == nil || c.stream == nil || expected.PID <= 0 || expected.LaunchNonce == "" {
+	c.control.mu.Lock()
+	hasControl := c.control.conn != nil || c.endpoint != ""
+	c.control.mu.Unlock()
+	if !hasControl || c.stream == nil || expected.PID <= 0 || expected.LaunchNonce == "" {
 		return false, errors.New("PTY retirement requires an authenticated paired client and endpoint identity")
 	}
 	if !c.identity.SameInstance(expected) {

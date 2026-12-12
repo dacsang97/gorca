@@ -62,18 +62,38 @@ type RPCError struct {
 
 func (e *RPCError) Error() string { return fmt.Sprintf("PTY %s: %s", e.Method, e.Message) }
 
-// Client owns the paired control and stream connections to a PTY daemon.
-// Calls are serialized because the native host uses ordered NDJSON replies.
+// Each control socket has ordered NDJSON replies. The gate covers the entire
+// request and recovery; mu lets Close interrupt I/O without waiting for it.
+type controlLane struct {
+	gate   chan struct{}
+	mu     sync.Mutex
+	conn   net.Conn
+	reader *bufio.Scanner
+	reqSeq uint64
+}
+
+func newControlLane(conn net.Conn) controlLane {
+	var reader *bufio.Scanner
+	if conn != nil {
+		reader = controlScanner(conn)
+	}
+	return controlLane{gate: make(chan struct{}, 1), conn: conn, reader: reader}
+}
+
+// Client owns a stream and two control lanes to the same authenticated worker.
+// Open the input socket on first use; inventory-only clients never need it.
 type Client struct {
-	control     net.Conn
+	control     controlLane
+	input       controlLane
 	stream      net.Conn
-	reader      *bufio.Scanner
 	clientID    string
 	identity    Identity
 	wireVersion int
 
-	callMu      sync.Mutex
-	reqSeq      atomic.Uint64
+	endpoint string
+	token    string
+	peer     orcad.PeerExpectation
+
 	closed      atomic.Bool
 	done        chan struct{}
 	events      chan StreamFrame
@@ -169,12 +189,10 @@ func DialOptions(ctx context.Context, endpoint, token string, wireVersion int, s
 		return nil, errors.New("PTY control and stream endpoints have different daemon identities")
 	}
 
-	scanner := bufio.NewScanner(control)
-	scanner.Buffer(make([]byte, 4096), maxFrameBytes)
 	c := &Client{
-		control: control, stream: stream, reader: scanner, clientID: clientID, identity: identity,
-		wireVersion: wireVersion,
-		done:        make(chan struct{}), events: make(chan StreamFrame, 512),
+		control: newControlLane(control), input: newControlLane(nil), stream: stream, clientID: clientID, identity: identity,
+		endpoint: endpoint, token: token, peer: streamPeer, wireVersion: wireVersion,
+		done: make(chan struct{}), events: make(chan StreamFrame, 512),
 	}
 	if acceptedFraming == binaryFraming || acceptedFraming == binaryFramingV2 {
 		go c.readStream()
@@ -197,6 +215,62 @@ func (c *Client) StreamError() error {
 	return c.streamErr
 }
 
+func controlScanner(conn net.Conn) *bufio.Scanner {
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 4096), maxFrameBytes)
+	return scanner
+}
+
+// A lost reply leaves the outcome unknown: reconnect only for the next request.
+func (c *Client) controlConn(ctx context.Context, lane *controlLane) (net.Conn, error) {
+	lane.mu.Lock()
+	conn := lane.conn
+	lane.mu.Unlock()
+	if conn != nil {
+		return conn, nil
+	}
+	conn, err := dialEndpoint(ctx, c.endpoint, c.peer)
+	if err != nil {
+		return nil, fmt.Errorf("redial PTY control endpoint: %w", err)
+	}
+	lane.mu.Lock()
+	if c.closed.Load() {
+		lane.mu.Unlock()
+		_ = conn.Close()
+		return nil, net.ErrClosed
+	}
+	lane.conn = conn
+	lane.mu.Unlock()
+
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	id, _, err := exchangeHello(ctx, conn, c.wireVersion, c.token, c.clientID, "control", "")
+	if !stop() {
+		_ = lane.close()
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		_ = lane.close()
+		return nil, fmt.Errorf("reauthenticate PTY control endpoint: %w", err)
+	}
+	if !id.SameInstance(c.identity) {
+		_ = lane.close()
+		return nil, errors.New("PTY control endpoint no longer matches the stream daemon")
+	}
+	lane.reader = controlScanner(conn)
+	return conn, nil
+}
+
+func (lane *controlLane) close() error {
+	lane.mu.Lock()
+	conn := lane.conn
+	lane.conn = nil
+	lane.mu.Unlock()
+	if conn != nil {
+		return conn.Close()
+	}
+	return nil
+}
+
 // defaultCallTimeout bounds a PTY call whose context has no deadline.
 var defaultCallTimeout = 30 * time.Second
 
@@ -211,39 +285,69 @@ func (c *Client) Call(ctx context.Context, method string, payload, out any) erro
 	// Every PTY method is a short request/reply. Bound callers that pass no
 	// deadline (debounced broadcasts run on a background context): a worker
 	// that stops reading would otherwise block the write forever while this
-	// call holds callMu and the caller holds the terminals lock, hanging all of
+	// call holds its lane and the caller holds the terminals lock, hanging all of
 	// orcad's RPCs.
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, defaultCallTimeout)
 		defer cancel()
 	}
-	c.callMu.Lock()
-	defer c.callMu.Unlock()
+	// A large snapshot or inventory must not queue keystrokes behind its
+	// serialization, transfer and decoding. All input still shares one FIFO.
+	lane := &c.control
+	if method == "write" {
+		lane = &c.input
+	}
+	select {
+	case lane.gate <- struct{}{}:
+		defer func() { <-lane.gate }()
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.done:
+		return net.ErrClosed
+	}
 	if c.closed.Load() {
 		return net.ErrClosed
 	}
-
-	if err := setContextDeadline(c.control, ctx); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = c.control.SetDeadline(time.Now()) })
+	conn, err := c.controlConn(ctx, lane)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := setContextDeadline(conn, ctx); err != nil {
+		_ = lane.close()
+		return err
+	}
+	matched := false
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Now()) })
 	defer func() {
-		stop()
-		_ = c.control.SetDeadline(time.Time{})
+		// Scanner cannot resume after an I/O error. A partial write, late
+		// reply or racing cancellation also makes this socket unsafe to reuse.
+		if !stop() || !matched || lane.reader.Err() != nil {
+			_ = lane.close()
+			lane.reader = nil
+			return
+		}
+		_ = conn.SetDeadline(time.Time{})
 	}()
 
-	id := fmt.Sprintf("go-%d", c.reqSeq.Add(1))
+	lane.reqSeq++
+	id := fmt.Sprintf("go-%d", lane.reqSeq)
 	request := struct {
 		ID      string `json:"id"`
 		Type    string `json:"type"`
 		Payload any    `json:"payload,omitempty"`
 	}{id, method, payload}
-	if err := json.NewEncoder(c.control).Encode(request); err != nil {
+	if err := json.NewEncoder(conn).Encode(request); err != nil {
 		return contextOrIOError(ctx, fmt.Errorf("write PTY %s request: %w", method, err))
 	}
-	if !c.reader.Scan() {
-		if err := c.reader.Err(); err != nil {
+	if !lane.reader.Scan() {
+		if err := lane.reader.Err(); err != nil {
 			return contextOrIOError(ctx, fmt.Errorf("read PTY %s response: %w", method, err))
 		}
 		return contextOrIOError(ctx, io.ErrUnexpectedEOF)
@@ -254,12 +358,13 @@ func (c *Client) Call(ctx context.Context, method string, payload, out any) erro
 		Payload json.RawMessage `json:"payload"`
 		Error   string          `json:"error"`
 	}
-	if err := json.Unmarshal(c.reader.Bytes(), &response); err != nil {
+	if err := json.Unmarshal(lane.reader.Bytes(), &response); err != nil {
 		return fmt.Errorf("decode PTY %s response: %w", method, err)
 	}
 	if response.ID != id {
 		return fmt.Errorf("PTY %s response id mismatch: got %q, want %q", method, response.ID, id)
 	}
+	matched = true
 	if !response.OK {
 		return &RPCError{Method: method, Message: response.Error}
 	}
@@ -271,15 +376,14 @@ func (c *Client) Call(ctx context.Context, method string, payload, out any) erro
 	return nil
 }
 
-// Close terminates both connections and closes Events after the reader exits.
+// Close terminates all sockets and closes Events after the reader exits.
 func (c *Client) Close() error {
 	if !c.closed.CompareAndSwap(false, true) {
 		return nil
 	}
 	close(c.done)
 	streamErr := c.stream.Close()
-	controlErr := c.control.Close()
-	return errors.Join(controlErr, streamErr)
+	return errors.Join(c.control.close(), c.input.close(), streamErr)
 }
 
 func (c *Client) drainTextStream() {

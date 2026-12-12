@@ -74,9 +74,10 @@ type App struct {
 	// than the active one; the caller closes it.
 	ConnectMachine func(context.Context, string) (*orcarpc.Client, error)
 	// PreferencesPath holds this app's theme and font size (see appPreferences).
-	PreferencesPath   string
-	prefsLoaded       atomic.Bool
-	OnActivateMachine func(machineID, spaceID string, project *state.Project, after func())
+	PreferencesPath       string
+	prefsLoaded           atomic.Bool
+	OnActivateMachine     func(MachineActivation)
+	OnCancelMachineSwitch func()
 
 	mu                 sync.RWMutex
 	agentRefreshMu     sync.Mutex
@@ -116,6 +117,7 @@ type App struct {
 	tabSelectionSending  *hostTabSelection
 	restoringTabs        map[string]*hostTabSelection
 	tabSelectionRunning  bool
+	tabSelectionCancel   context.CancelFunc
 	agentEventRefresh    struct {
 		running bool
 		pending *orcarpc.Client
@@ -123,9 +125,11 @@ type App struct {
 
 	persistMu          sync.Mutex
 	persistTimer       *time.Timer
+	layoutWrites       map[string]*layoutWrite
 	refreshInitMu      sync.Mutex
 	refreshInitRunning bool
 	refreshInitPending bool
+	refreshInitCancel  context.CancelFunc
 
 	chatCancels       map[string]context.CancelFunc
 	availStreamMu     sync.Mutex
@@ -251,6 +255,9 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 	a.sessionTabTitles = nil
 	a.sleepingWorkspaces = nil
 	a.tabSelection, a.tabSelectionQueued, a.tabSnapshotRevisions = nil, nil, nil
+	if a.tabSelectionCancel != nil {
+		a.tabSelectionCancel()
+	}
 	clear(a.restoringTabs)
 	clear(a.wakingTabs)
 	for id, cancel := range a.chatCancels {
@@ -260,6 +267,11 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 	// Reads tied to the previous client cannot populate these tabs.
 	clear(a.docLoads)
 	a.Migration = &MigrationModalState{ActiveProfileID: a.Migration.ActiveProfileID}
+	a.refreshInitMu.Lock()
+	if a.refreshInitCancel != nil {
+		a.refreshInitCancel()
+	}
+	a.refreshInitMu.Unlock()
 	a.client = c
 	wtID := a.gitData.WorktreeID
 	a.resetGitDataLocked(wtID)
@@ -314,12 +326,79 @@ func (a *App) persistLayoutAsync() {
 	if a.persistTimer != nil {
 		a.persistTimer.Stop()
 	}
-	a.persistTimer = time.AfterFunc(250*time.Millisecond, func() {
+	var timer *time.Timer
+	timer = time.AfterFunc(250*time.Millisecond, func() {
 		a.persistMu.Lock()
-		a.persistTimer = nil
-		a.persistMu.Unlock()
-		_ = layout.SaveAtomic(path)
+		defer a.persistMu.Unlock()
+		if a.persistTimer == timer {
+			a.persistTimer = nil
+			a.queueLayoutWriteLocked(layout, path)
+		}
 	})
+	a.persistTimer = timer
+	a.persistMu.Unlock()
+}
+
+type layoutWrite struct {
+	layout *splittree.Layout
+	again  bool
+	done   chan struct{}
+}
+
+// SaveAtomic syncs the file to disk. Serialize those writes per path off the
+// UI thread, retaining the latest layout for a return before the rename.
+func (a *App) queueLayoutWriteLocked(layout *splittree.Layout, path string) {
+	if pending := a.layoutWrites[path]; pending != nil {
+		pending.layout, pending.again = layout, true
+		return
+	}
+	if a.layoutWrites == nil {
+		a.layoutWrites = make(map[string]*layoutWrite)
+	}
+	write := &layoutWrite{layout: layout, done: make(chan struct{})}
+	a.layoutWrites[path] = write
+	go func() {
+		for {
+			_ = layout.SaveAtomic(path)
+			a.persistMu.Lock()
+			if !write.again {
+				delete(a.layoutWrites, path)
+				close(write.done)
+				a.persistMu.Unlock()
+				return
+			}
+			layout, write.again = write.layout, false
+			a.persistMu.Unlock()
+		}
+	}()
+}
+
+func (a *App) saveOutgoingLayout() {
+	a.persistMu.Lock()
+	defer a.persistMu.Unlock()
+	if a.persistTimer != nil {
+		a.persistTimer.Stop()
+		a.persistTimer = nil
+	}
+	a.queueLayoutWriteLocked(a.Layout, a.LayoutPath)
+}
+
+// FlushLayoutSaves waits for outgoing machine writes before the desktop exits.
+func (a *App) FlushLayoutSaves() {
+	a.persistMu.Lock()
+	if a.persistTimer != nil {
+		a.persistTimer.Stop()
+		a.persistTimer = nil
+		a.queueLayoutWriteLocked(a.Layout, a.LayoutPath)
+	}
+	for len(a.layoutWrites) > 0 {
+		for _, write := range a.layoutWrites {
+			a.persistMu.Unlock()
+			<-write.done
+			a.persistMu.Lock()
+			break
+		}
+	}
 	a.persistMu.Unlock()
 }
 
@@ -900,7 +979,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnRenameMachine:      a.renameMachine,
 		OnConnectMachine: func(id string) {
 			if a.OnActivateMachine != nil {
-				a.OnActivateMachine(id, "", nil, nil)
+				a.OnActivateMachine(MachineActivation{MachineID: id})
 			}
 		},
 		OnCreateSpace: func(repoID, name, baseBranch string, gitWorktree bool) {

@@ -777,7 +777,7 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	dim := orcarpc.ViewportSize{Cols: 80, Rows: 24}
 	for _, session := range records.Sessions {
 		if session.SessionID == p.Terminal {
-			_, found = t.record(session)
+			_, found = t.liveRecord(session)
 			if session.Cols > 0 && session.Rows > 0 {
 				dim = orcarpc.ViewportSize{Cols: int(session.Cols), Rows: int(session.Rows)}
 			}
@@ -818,7 +818,7 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	} else if !leaseOnly && m.server.streamTokens != nil {
 		m.server.streamTokens.notePtyGeometry(p.Terminal, dim.Cols, dim.Rows)
 	}
-	if _, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{SessionID: p.Terminal, AttachOnly: true, Cols: uint16(dim.Cols), Rows: uint16(dim.Rows)}); err != nil {
+	if err := t.attachStream(ctx, p.Terminal, dim); err != nil {
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: ptyFailure(err), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return c.SendText(ctx, b)
 	}
@@ -930,14 +930,7 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	var anchorSeq uint64
 	resumed := false
 	if p.Resume != nil && p.Resume.StreamToken != "" && !resizedOnSub && m.server.streamTokens != nil {
-		var currentPtySeq uint64
-		if rawSnap, sErr := t.host.Snapshot(ctx, p.Terminal, 0); sErr == nil {
-			var snapSeq struct {
-				Seq uint64 `json:"outputSequence"`
-			}
-			_ = json.Unmarshal(rawSnap, &snapSeq)
-			currentPtySeq = snapSeq.Seq
-		}
+		currentPtySeq := t.snapshotMetadata(ctx, p.Terminal).Seq
 		if claimedChunks, claimedAnchor, ok := m.server.streamTokens.claimResume(
 			p.Resume.StreamToken,
 			principal.DeviceID,
@@ -1656,14 +1649,7 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 		if err := s.terminal.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
 			return nil, ptyFailure(err), true
 		}
-		var seq uint64
-		if rawSnap, sErr := s.terminal.host.Snapshot(ctx, p.Terminal, 0); sErr == nil {
-			var snapSeq struct {
-				Seq uint64 `json:"outputSequence"`
-			}
-			_ = json.Unmarshal(rawSnap, &snapSeq)
-			seq = snapSeq.Seq
-		}
+		seq := s.terminal.snapshotMetadata(ctx, p.Terminal).Seq
 		if s.mux != nil {
 			if callerMobile {
 				activeMob, activeMobID := s.mux.hasActiveMobileStream(p.Terminal)
@@ -1707,13 +1693,7 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 			} else if s.mux != nil && mode == "desktop" {
 				s.mux.reclaimForDesktop(ctx, p.Terminal)
 			}
-			if rawSnap, sErr := s.terminal.host.Snapshot(ctx, p.Terminal, 0); sErr == nil {
-				var snapSeq struct {
-					Seq uint64 `json:"outputSequence"`
-				}
-				_ = json.Unmarshal(rawSnap, &snapSeq)
-				seq = snapSeq.Seq
-			}
+			seq = s.terminal.snapshotMetadata(ctx, p.Terminal).Seq
 		}
 		return map[string]any{"mode": mode, "displayMode": mode, "seq": seq}, nil, true
 
@@ -1961,11 +1941,7 @@ func (m *multiplex) handleStreamingControlRPC(ctx context.Context, c *paired.Con
 			defer initial.Unlock()
 			_ = c.SendText(c.Context(), b)
 		})
-		keys := m.server.catalog.savedTabWorktrees()
-		snaps := make([]orcarpc.SessionTabsSnapshot, 0, len(keys))
-		for _, k := range keys {
-			snaps = append(snaps, m.server.catalog.savedTabsSnapshot(k))
-		}
+		_, snaps := m.server.catalog.allTabSnapshots(ctx, "")
 		readyJSON, _ := json.Marshal(map[string]any{
 			"type":           "snapshots",
 			"subscriptionId": subID,

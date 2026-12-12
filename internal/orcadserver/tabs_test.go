@@ -292,6 +292,60 @@ func TestDesktopAttachSelectsFourPanesWithoutChangingHostFocus(t *testing.T) {
 	}
 }
 
+func TestHostActivationPublishesConsistentLiveTabsWithoutRewritingFocus(t *testing.T) {
+	s, host, _, wt := newTestAgentHookEnv(t)
+	registerSimulatedPTY(t, s, host, "term_one", "inc_one", "one", wt, "", 0)
+	registerSimulatedPTY(t, s, host, "term_two", "inc_two", "two", "other", "", 0)
+	reads := 0
+	s.terminal.listSessionsOverride = func(ctx context.Context) ([]ptyhost.Session, error) {
+		reads++
+		sessions, err := host.list(ctx)
+		for i := range sessions {
+			sessions[i].AgentStatus = `{"agentType":"omp","state":"working"}`
+			if reads%2 == 0 {
+				sessions[i].AgentStatus = `{"agentType":"omp","state":"done"}`
+			}
+		}
+		return sessions, err
+	}
+	var update struct {
+		Snapshot  orcarpc.SessionTabsSnapshot   `json:"snapshot"`
+		Snapshots []orcarpc.SessionTabsSnapshot `json:"snapshots"`
+	}
+	s.tabSubs = []*sessionTabSubscriber{{all: true, sendOverride: func(b []byte) {
+		var frame orcarpc.Response
+		if json.Unmarshal(b, &frame) != nil || json.Unmarshal(frame.Result, &update) != nil {
+			t.Fatal("invalid tabs update")
+		}
+	}}}
+	activate := func() {
+		t.Helper()
+		reads = 0
+		out, rpcErr := s.catalog.dispatchTabsCtx(t.Context(), localrpc.Request{
+			Method: "session.tabs.activate",
+			Params: mustJSON(map[string]any{"worktree": "id:" + wt, "tabId": "one", "navigation": "host"}),
+		})
+		if rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+		snap := out.(orcarpc.SessionTabsSnapshot)
+		if reads != 2 || snap.ActiveTabID != "one" || update.Snapshot.Worktree != wt || len(update.Snapshots) != 2 {
+			t.Fatalf("expected one validation and one shared publication read; reads=%d reply=%+v update=%+v", reads, snap, update)
+		}
+		for _, row := range append(update.Snapshots, update.Snapshot, snap) {
+			if row.SnapshotVersion != snap.SnapshotVersion || len(row.Tabs) != 1 || row.Tabs[0].AgentStatus == nil || row.Tabs[0].AgentStatus.State != "done" {
+				t.Fatalf("mismatched PTY generation in activation: %+v", row)
+			}
+		}
+	}
+	activate()
+	revision := s.catalog.currentWorkspace().Revision
+	activate()
+	if s.catalog.currentWorkspace().Revision != revision {
+		t.Fatal("reactivating the same host tab rewrote the profile")
+	}
+}
+
 func TestActivateStructuredChatAcceptsCanonicalAlias(t *testing.T) {
 	s, _, _, wt := newTestAgentHookEnv(t)
 	s.agentSessions = &agentSessionManager{sessions: map[string]*persistedAgentSession{
@@ -999,7 +1053,9 @@ func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLiv
 	identity := ptyhost.Identity{PID: os.Getpid(), StartedAtMS: float64(started), LaunchNonce: "terminal-test-fixture"}
 	stream := make(chan net.Conn, 1)
 	go func() {
-		for range 2 {
+		// Input opens its own control socket on first write. Accept it and
+		// any replacement control sockets until cleanup closes the listener.
+		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return

@@ -583,7 +583,7 @@ func (a *App) removeSavedMachine(id string) {
 		if a.OnActivateMachine == nil {
 			return
 		}
-		a.OnActivateMachine("", "", nil, func() { a.removeInactiveMachine(id) })
+		a.OnActivateMachine(MachineActivation{After: func() { a.removeInactiveMachine(id) }})
 		return
 	}
 	a.removeInactiveMachine(id)
