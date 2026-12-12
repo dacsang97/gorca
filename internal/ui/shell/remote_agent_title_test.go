@@ -217,3 +217,39 @@ func TestLocalHookTitlesUpdateOpenAntigravityTerminalTabs(t *testing.T) {
 		t.Fatalf("expected Invalidate() to be called when tab title updated")
 	}
 }
+
+func TestTerminalSnapshotReplacesPreviousAgentTitle(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("wt")
+	const handle = "term_shared"
+	apply := func(agent, oscTitle string) {
+		t.Helper()
+		app.applySessionTabsSnapshot("wt", &orcarpc.SessionTabsSnapshot{
+			Worktree: "wt",
+			Tabs: []orcarpc.SessionTabItem{{
+				ID: "tab", Type: "terminal", Status: "ready", Terminal: handle, Title: oscTitle,
+				AgentStatus: &orcarpc.SessionTabAgentStatus{AgentType: agent, State: "done"},
+			}},
+		}, nil)
+	}
+	check := func(agent, title string) {
+		t.Helper()
+		if tab := app.Layout.Root.Tabs[0]; tab.Agent != agent || tab.Title != title {
+			t.Fatalf("terminal displays %q / %q, want %q / %q", tab.Agent, tab.Title, agent, title)
+		}
+		sb := app.sidebarCallbacks(state.Snapshot{}, theme.Dark)
+		if got := sb.TerminalTitle(handle); got != title {
+			t.Fatalf("Agent sidebar title = %q, want %q", got, title)
+		}
+	}
+
+	app.setLocalHookTitles(map[string]string{handle: "Original task"})
+	apply("codex", "Codex")
+	check("codex", "Original task")
+	app.setLocalHookTitles(nil)
+	apply("claude", "✳ Review the migration")
+	check("claude", "Review the migration")
+	app.setLocalHookTitles(map[string]string{handle: "Check the migration plan"})
+	apply("claude", "Claude Code")
+	check("claude", "Check the migration plan")
+}

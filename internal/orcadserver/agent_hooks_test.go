@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -544,6 +545,80 @@ func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
 	if statusByHandle["term_pane1"] != "working" || statusByHandle["term_pane2"] != "done" {
 		t.Fatalf("expected isolated hook statuses working/done, got %+v", statusByHandle)
 	}
+}
+
+func TestTerminalAgentHandoff(t *testing.T) {
+	s, ptys, _, wtID := newTestAgentHookEnv(t)
+	ctx := t.Context()
+	if _, err := s.agentHooks.SetEnabled(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	const handle = "term_handoff"
+	shellPID := uint32(os.Getpid())
+	auth := registerSimulatedPTY(t, s, ptys, handle, "inc_handoff", "tab_handoff", wtID, t.TempDir(), shellPID)
+	send := func(provider, kind, session, turn, title string) {
+		t.Helper()
+		ev := agenthooks.EventRequest{
+			Version: 1, Provider: provider, Kind: kind, SessionID: session, TurnID: turn, TitleSource: title,
+		}
+		if code := s.agentHooks.IngestEvent(ctx, auth, ev); code != http.StatusOK {
+			t.Fatalf("%s %s hook: HTTP %d", provider, kind, code)
+		}
+	}
+	check := func(agent, state, title string) {
+		t.Helper()
+		snap := s.catalog.savedTabsSnapshot(wtID)
+		for _, tab := range snap.Tabs {
+			if tab.Terminal != handle {
+				continue
+			}
+			if st := tab.AgentStatus; (agent == "" && st != nil) ||
+				(agent != "" && (st == nil || st.AgentType != agent || st.State != state)) {
+				t.Fatalf("agent status = %+v, want %q %q", st, agent, state)
+			}
+			if got := s.agentHooks.LocalTitles(ctx)[handle]; got != title {
+				t.Fatalf("local title = %q, want %q", got, title)
+			}
+			return
+		}
+		t.Fatal("terminal missing from snapshot")
+	}
+	send("codex", agenthooks.KindPromptStart, "codex-session", "codex-turn", "Original task")
+	check("codex", "working", "Original task")
+
+	sess, _ := ptys.list(ctx)
+	pane := sess[0]
+	pane.FgPgid = int32(shellPID)
+	pane.LastTitle = "Codex working"
+	pane.AgentStatus = `{"agentType":"codex","state":"working"}`
+	ptys.upsert(pane)
+	check("", "", "") // Codex didn't send SessionEnd or a usable process ID.
+
+	pane.LastTitle = "✳ Review the migration"
+	if runtime.GOOS == "darwin" {
+		// A new foreground process can take over before Claude's hooks report.
+		cmd := exec.CommandContext(ctx, "/bin/sleep", "30")
+		cmd.Args[0] = "claude"
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		})
+		pane.FgPgid = int32(cmd.Process.Pid)
+		ptys.upsert(pane)
+		check("claude", "done", "") // Neither the previous hook nor its OSC may win.
+	}
+
+	pane.FgPgid, pane.AgentStatus = 0, ""
+	ptys.upsert(pane)
+	send("claude", agenthooks.KindSessionStart, "claude-session", "", "")
+	check("claude", "done", "")
+	send("claude", agenthooks.KindPromptStart, "claude-session", "claude-turn", "Review the migration")
+	check("claude", "working", "Review the migration")
+	send("claude", agenthooks.KindTurnEnd, "claude-session", "claude-turn", "")
+	check("claude", "done", "Review the migration")
 }
 
 func TestAgentHookAuthRejectionReplayOrderingRestartAndDisable(t *testing.T) {

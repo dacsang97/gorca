@@ -897,7 +897,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 	}
 
 	// Session retirement and foreground session replacement check.
-	sessionSwitched := newPiVisit
+	providerSwitched := b.AgentType != "" && b.AgentType != ev.Provider
+	sessionSwitched := newPiVisit || providerSwitched
 	if sessID != "" {
 		if slices.Contains(b.RetiredSessionIDs, sessID) && !(newPiVisit && ev.Kind == agenthooks.KindSessionStart) {
 			return false, false, ""
@@ -905,8 +906,6 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		if b.ActiveSessionID != "" && b.ActiveSessionID != sessID {
 			sessionSwitched = true
 		}
-	} else if b.AgentType != "" && b.AgentType != ev.Provider {
-		sessionSwitched = true
 	}
 
 	if !sessionSwitched {
@@ -967,6 +966,10 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		}
 		if newPiVisit {
 			b.RetiredSessionIDs = slices.DeleteFunc(slices.Clone(b.RetiredSessionIDs), func(id string) bool { return id == sessID })
+		}
+		if providerSwitched {
+			b.AgentPID, b.AgentPIDStartMS = 0, 0
+			b.FirstDerivedTitle = ""
 		}
 		b.PiSessionEpoch, b.PiSessionPID = 0, 0
 		b.ActiveSessionID = sessID
@@ -1240,14 +1243,11 @@ func appendBoundedStrings(slice []string, item string, maxLen int) []string {
 	return filtered
 }
 
-// LookupStatus returns the normalized hook status for a live PTY session without any
-// prompt or derived title fields. Returns nil when hooks are disabled, unbound, or retired.
-func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalAgent {
-	if m == nil || !sess.IsAlive {
+// liveStatusBindingLocked validates the live owner shared by status and local titles.
+func (m *agentHookManager) liveStatusBindingLocked(sess ptyhost.Session) *paneHookBinding {
+	if !sess.IsAlive {
 		return nil
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	if !m.enabled {
 		return nil
 	}
@@ -1279,6 +1279,33 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 			b.AgentPID = 0
 			return nil
 		}
+	}
+	if sess.FgPgid > 0 {
+		if uint32(sess.FgPgid) == derefUint32(sess.PID) {
+			if m.server != nil && m.server.terminal != nil {
+				if rec, ok := m.server.terminal.loadDiskRecord(sess.SessionID); ok && terminalAtShellPrompt(sess, rec) {
+					return nil
+				}
+			}
+		} else if int(sess.FgPgid) != b.AgentPID {
+			if fg := detectForegroundProcessAgent(derefUint32(sess.PID), sess.FgPgid); fg != "" && !agentMatchesProcess(b.AgentType, fg) {
+				return nil
+			}
+		}
+	}
+	return b
+}
+
+// LookupStatus returns the active hook status without any prompt or derived title.
+func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalAgent {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b := m.liveStatusBindingLocked(sess)
+	if b == nil {
+		return nil
 	}
 	state, toolName, startedAt := b.State, b.ToolName, b.StateStartedAtMS
 	if doneAt := b.antigravityProgramDoneAt(sess.AgentStatus, time.Now().UnixMilli()); doneAt > 0 {
@@ -1406,25 +1433,18 @@ func (m *agentHookManager) LocalProjection(ctx context.Context) (titles, assista
 	if err != nil {
 		return titles, assistantMessages
 	}
-	liveInc := make(map[string]string, len(sessions))
-	for _, s := range sessions {
-		if s.IsAlive {
-			liveInc[s.SessionID] = s.IncarnationID
-		}
-	}
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for handle, b := range m.byHandle {
-		inc, alive := liveInc[handle]
-		if !alive || (inc != "" && b.IncarnationID != inc) {
+	for _, sess := range sessions {
+		b := m.liveStatusBindingLocked(sess)
+		if b == nil {
 			continue
 		}
 		if b.FirstDerivedTitle != "" {
-			titles[handle] = b.FirstDerivedTitle
+			titles[sess.SessionID] = b.FirstDerivedTitle
 		}
-		if b.Active && b.LastAssistantMessage != "" {
-			assistantMessages[handle] = b.LastAssistantMessage
+		if b.LastAssistantMessage != "" {
+			assistantMessages[sess.SessionID] = b.LastAssistantMessage
 		}
 	}
 	return titles, assistantMessages

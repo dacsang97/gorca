@@ -201,17 +201,40 @@ func detectChildProcessAgent(shellPID uint32) string {
 	return found
 }
 
+// A job-control shell hands the terminal to the foreground job's process group.
+// Unlike the descendant fallback, this doesn't mistake a background agent for that job.
+func detectForegroundProcessAgent(shellPID uint32, fgPgid int32) string {
+	if fgPgid <= 0 || uint32(fgPgid) == shellPID {
+		return ""
+	}
+	if fg, ok := readSingleProcess(int(fgPgid)); ok {
+		return classifyAgentFromArgs(fg.comm, fg.args)
+	}
+	// Platforms without a single-process probe can still identify a foreground
+	// group leader that is a direct child of the shell.
+	for _, child := range readCachedProcessChildren()[shellPID] {
+		if child.pid == uint32(fgPgid) {
+			return classifyAgentFromArgs(child.comm, child.args)
+		}
+	}
+	return ""
+}
+
+func agentMatchesProcess(agent, process string) bool {
+	return agent == process || (agent == "omp" && process == "pi")
+}
+
+func terminalAtShellPrompt(sess ptyhost.Session, rec orcarpc.TerminalInfo) bool {
+	return sess.FgPgid > 0 && uint32(sess.FgPgid) == derefUint32(sess.PID) && rec.Command == ""
+}
+
 // Busy-spinner frames in a terminal title: braille (most agents) or the quarter
 // circles ◐◓◑◒ that Claude Code 2.1.228+ cycles while a turn runs. Missing the
 // quarter circles reads every running Claude turn as at rest whenever hooks are not
 // reporting for the pane.
 func detectSessionProcessAgent(shellPID uint32, fgPgid int32) string {
-	if fgPgid > 0 && uint32(fgPgid) != shellPID {
-		if fg, ok := readSingleProcess(int(fgPgid)); ok {
-			if ag := classifyAgentFromArgs(fg.comm, fg.args); ag != "" {
-				return ag
-			}
-		}
+	if ag := detectForegroundProcessAgent(shellPID, fgPgid); ag != "" {
+		return ag
 	}
 	if childAg := detectChildProcessAgent(shellPID); childAg != "" {
 		return childAg
@@ -272,6 +295,12 @@ func resolveLiveTerminalAgentForServer(s *runtimeServer, sess ptyhost.Session, r
 }
 
 func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarpc.TerminalInfo, probeScreen bool) *detectedTerminalAgent {
+	// An interactive shell that regained the foreground overrides retained agent
+	// output, including hooks that did not report a PID or a session end.
+	if terminalAtShellPrompt(sess, rec) {
+		return nil
+	}
+
 	// 1. Authenticated managed hook binding for this exact live PTY incarnation (highest authority).
 	// Shared projections carry normalized status only (never managed prompt or derived title).
 	if s != nil && s.agentHooks != nil {
@@ -304,6 +333,8 @@ func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarp
 				} else {
 					ag = normalizeAgentSlug(firstNonempty(rec.LaunchAgent, rec.AgentIdentity))
 				}
+			} else if fg := detectForegroundProcessAgent(derefUint32(sess.PID), sess.FgPgid); fg != "" && !agentMatchesProcess(ag, fg) {
+				ag = "" // An explicit OSC status from the previous job does not own this one.
 			}
 			if ag != "" {
 				return &detectedTerminalAgent{
@@ -318,14 +349,7 @@ func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarp
 	}
 
 	// 3. Live OS child process running inside the PTY shell.
-	// Fast path: when fgPgid equals the interactive root shell PID, the user is back at the shell prompt.
-	// Skip process-table scanning and clear any stale spinner title from a crashed/killed agent.
-	shellPID := derefUint32(sess.PID)
-	if sess.FgPgid > 0 && shellPID > 0 && uint32(sess.FgPgid) == shellPID && rec.Command == "" {
-		return nil
-	}
-
-	procAg := detectSessionProcessAgent(shellPID, sess.FgPgid)
+	procAg := detectSessionProcessAgent(derefUint32(sess.PID), sess.FgPgid)
 	foregroundAntigravity := procAg == "antigravity"
 	title := firstNonempty(sess.LastTitle, rec.Title)
 	titleAg, titleStatus := detectAgentTitle(title)

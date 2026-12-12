@@ -106,11 +106,11 @@ func (a *App) setLocalHookTitles(titles map[string]string) {
 	for _, pane := range a.Layout.AllWorkspacePanes() {
 		for i := range pane.Tabs {
 			tab := &pane.Tabs[i]
-			if tab.Kind != splittree.TabTerminal || tab.TerminalHandle == "" || tab.CustomTitle != "" || tab.GeneratedTitle != "" {
+			if tab.Kind != splittree.TabTerminal || tab.TerminalHandle == "" || tab.CustomTitle != "" {
 				continue
 			}
 			localTitle := copied[tab.TerminalHandle]
-			if localTitle == "" {
+			if localTitle == "" || localTitle == tab.GeneratedTitle {
 				continue
 			}
 			tab.GeneratedTitle = localTitle
