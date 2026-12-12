@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.15.2](https://github.com/dacsang97/gorca/compare/v0.15.1...v0.15.2) (2026-12-12)
+
+
+### Bug Fixes
+
+* keep terminal titles, automation schedules and UTF-8 edits intact ([#133](https://github.com/dacsang97/gorca/issues/133)) ([753d964](https://github.com/dacsang97/gorca/commit/753d9644c86b3c31383f8d4071a3c2351fffea80))
+
+
+### Performance Improvements
+
+* **terminal:** smooth switching and compress retained output ([#134](https://github.com/dacsang97/gorca/issues/134)) ([803fc70](https://github.com/dacsang97/gorca/commit/803fc70ba0415846339bb2c408e9e593236680fa))
+
 ## [0.15.1](https://github.com/dacsang97/gorca/compare/v0.15.0...v0.15.1) (2026-12-12)
 
 
