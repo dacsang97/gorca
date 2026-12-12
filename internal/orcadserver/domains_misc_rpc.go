@@ -654,61 +654,89 @@ func (s *runtimeServer) dispatchSSHDomain(ctx context.Context, req localrpc.Requ
 
 // ---------- Session Tabs Extras, Terminal Scrollback & Markdown ----------
 
+type hostWindowsShellSettings struct {
+	DefaultShell   string
+	PowerShellImpl string
+}
+
+func (s *runtimeServer) readHostWindowsShellSettings(ctx context.Context) hostWindowsShellSettings {
+	var out hostWindowsShellSettings
+	if s == nil {
+		return out
+	}
+	store := s.catalog.currentStore()
+	if store == nil {
+		return out
+	}
+	raw, err := store.ReadRawDomain(ctx, "settings")
+	if err != nil || len(raw) == 0 {
+		return out
+	}
+	var cfg struct {
+		TerminalWindowsShell                    string `json:"terminalWindowsShell"`
+		TerminalWindowsPowerShellImplementation string `json:"terminalWindowsPowerShellImplementation"`
+	}
+	if json.Unmarshal(raw, &cfg) == nil {
+		out.DefaultShell = strings.TrimSpace(cfg.TerminalWindowsShell)
+		out.PowerShellImpl = strings.TrimSpace(cfg.TerminalWindowsPowerShellImplementation)
+	}
+	return out
+}
+
 func detectHostShellChoices() ([]map[string]any, string) {
 	var shells []map[string]any
 	defaultID := ""
 	if runtime.GOOS == "windows" {
-		if p, err := exec.LookPath("pwsh.exe"); err == nil {
-			shells = append(shells, map[string]any{"id": "pwsh", "label": "PowerShell 7", "path": p})
-			defaultID = "pwsh"
+		wslAvail, wslPath := orcad.DetectWSLAvailability(context.Background())
+		_, choices, def := orcad.BuildWindowsTerminalShellChoices(orcad.WindowsShellChoicesInput{
+			PwshPath:          orcad.ResolvePwshPath(),
+			PowerShellPath:    orcad.ResolveWindowsPowerShellPath(),
+			CmdPath:           orcad.ResolveWindowsCmdPath(),
+			GitBashPath:       orcad.ResolveGitBashPath(),
+			WSLPath:           wslPath,
+			WSLAvailable:      wslAvail,
+			IncludeHostShells: true,
+			IncludeWSLShell:   true,
+		})
+		for _, ch := range choices {
+			shells = append(shells, map[string]any{
+				"id":        ch.ID,
+				"shell":     ch.Shell,
+				"label":     ch.Label,
+				"path":      ch.Path,
+				"isDefault": ch.IsDefault,
+			})
 		}
-		if p, err := exec.LookPath("powershell.exe"); err == nil {
-			shells = append(shells, map[string]any{"id": "powershell", "label": "Windows PowerShell", "path": p})
-			if defaultID == "" {
-				defaultID = "powershell"
-			}
+		return shells, def
+	}
+	for _, cand := range []struct{ id, label, bin string }{
+		{"zsh", "Zsh", "/bin/zsh"},
+		{"bash", "Bash", "/bin/bash"},
+		{"sh", "POSIX sh", "/bin/sh"},
+	} {
+		if st, err := os.Stat(cand.bin); err == nil && !st.IsDir() {
+			shells = append(shells, map[string]any{"id": cand.id, "shell": cand.bin, "label": cand.label, "path": cand.bin})
 		}
-		if p, err := exec.LookPath("cmd.exe"); err == nil {
-			shells = append(shells, map[string]any{"id": "cmd", "label": "Command Prompt", "path": p})
-			if defaultID == "" {
-				defaultID = "cmd"
-			}
+	}
+	if p, err := exec.LookPath("fish"); err == nil && !hasShellPath(shells, p) {
+		shells = append(shells, map[string]any{"id": "fish", "shell": p, "label": "Fish", "path": p})
+	}
+	// Default to what a new terminal actually runs (the account login shell on macOS).
+	def := resolveTerminalShell("")
+	for _, s := range shells {
+		if s["path"] == def {
+			defaultID = s["id"].(string)
+			s["isDefault"] = true
 		}
-		for _, gb := range []string{`C:\Program Files\Git\bin\bash.exe`, `C:\Program Files (x86)\Git\bin\bash.exe`} {
-			if st, err := os.Stat(gb); err == nil && !st.IsDir() {
-				shells = append(shells, map[string]any{"id": "git-bash", "label": "Git Bash", "path": gb})
-				break
-			}
+	}
+	if defaultID == "" {
+		base := filepath.Base(def)
+		id := base
+		for i := 2; hasShellID(shells, id); i++ {
+			id = base + "-" + strconv.Itoa(i)
 		}
-	} else {
-		for _, cand := range []struct{ id, label, bin string }{
-			{"zsh", "Zsh", "/bin/zsh"},
-			{"bash", "Bash", "/bin/bash"},
-			{"sh", "POSIX sh", "/bin/sh"},
-		} {
-			if st, err := os.Stat(cand.bin); err == nil && !st.IsDir() {
-				shells = append(shells, map[string]any{"id": cand.id, "label": cand.label, "path": cand.bin})
-			}
-		}
-		if p, err := exec.LookPath("fish"); err == nil && !hasShellPath(shells, p) {
-			shells = append(shells, map[string]any{"id": "fish", "label": "Fish", "path": p})
-		}
-		// Default to what a new terminal actually runs (the account login shell on macOS).
-		def := resolveTerminalShell("")
-		for _, s := range shells {
-			if s["path"] == def {
-				defaultID = s["id"].(string)
-			}
-		}
-		if defaultID == "" {
-			base := filepath.Base(def)
-			id := base
-			for i := 2; hasShellID(shells, id); i++ {
-				id = base + "-" + strconv.Itoa(i)
-			}
-			shells = append(shells, map[string]any{"id": id, "label": base + " (" + def + ")", "path": def})
-			defaultID = id
-		}
+		shells = append(shells, map[string]any{"id": id, "shell": def, "label": base + " (" + def + ")", "path": def, "isDefault": true})
+		defaultID = id
 	}
 	return shells, defaultID
 }
@@ -721,11 +749,94 @@ func hasShellID(shells []map[string]any, id string) bool {
 	return slices.ContainsFunc(shells, func(s map[string]any) bool { return s["id"] == id })
 }
 
+func (s *runtimeServer) terminalShellChoicesResult(ctx context.Context, rawParams json.RawMessage) map[string]any {
+	var p struct {
+		Worktree string `json:"worktree"`
+	}
+	if len(rawParams) > 0 {
+		_ = json.Unmarshal(rawParams, &p)
+	}
+	platform := statusPlatformName()
+	if runtime.GOOS != "windows" {
+		choices, def := detectHostShellChoices()
+		// Orca's mobile contract returns an empty `shells` array off Windows so paired clients
+		// keep their single Terminal action, while `choices` exposes detected host shells.
+		return map[string]any{
+			"shells":           []string{},
+			"choices":          choices,
+			"defaultShell":     def,
+			"hostPlatform":     platform,
+			"pwshAvailable":    orcad.ResolvePwshPath() != "",
+			"gitBashAvailable": false,
+			"wslAvailable":     false,
+			"wslDistros":       []string{},
+		}
+	}
+
+	includeHostShells := true
+	includeWSLShell := true
+	if wtSel := strings.TrimSpace(p.Worktree); wtSel != "" {
+		if wt, rpcErr := s.catalog.resolveWorktree(ctx, wtSel); rpcErr == nil {
+			if strings.EqualFold(wt.HostKind, "ssh") {
+				return map[string]any{
+					"shells":           []string{},
+					"choices":          []orcad.TerminalShellChoice{},
+					"defaultShell":     "",
+					"hostPlatform":     platform,
+					"pwshAvailable":    false,
+					"gitBashAvailable": false,
+					"wslAvailable":     false,
+					"wslDistros":       []string{},
+				}
+			}
+			if _, _, isWSLPath := orcad.ParseWSLUNCPath(wt.Path); isWSLPath || strings.EqualFold(wt.HostKind, "wsl") {
+				includeHostShells = false
+				includeWSLShell = true
+			}
+		}
+	}
+
+	cfg := s.readHostWindowsShellSettings(ctx)
+	pwshPath := orcad.ResolvePwshPath()
+	psPath := orcad.ResolveWindowsPowerShellPath()
+	cmdPath := orcad.ResolveWindowsCmdPath()
+	gitBashPath := orcad.ResolveGitBashPath()
+	wslAvail, wslPath := orcad.DetectWSLAvailability(ctx)
+	wslDistros := []string{}
+	if wslAvail {
+		if ds := orcad.ListWSLDistros(ctx); len(ds) > 0 {
+			wslDistros = ds
+		}
+	}
+
+	shells, choices, def := orcad.BuildWindowsTerminalShellChoices(orcad.WindowsShellChoicesInput{
+		DefaultShell:      cfg.DefaultShell,
+		PowerShellImpl:    cfg.PowerShellImpl,
+		PwshPath:          pwshPath,
+		PowerShellPath:    psPath,
+		CmdPath:           cmdPath,
+		GitBashPath:       gitBashPath,
+		WSLPath:           wslPath,
+		WSLAvailable:      wslAvail,
+		IncludeHostShells: includeHostShells,
+		IncludeWSLShell:   includeWSLShell,
+	})
+	return map[string]any{
+		"shells":           shells,
+		"choices":          choices,
+		"defaultShell":     def,
+		"hostPlatform":     platform,
+		"pwshAvailable":    pwshPath != "",
+		"gitBashAvailable": gitBashPath != "",
+		"wslAvailable":     wslAvail,
+		"wslDistros":       wslDistros,
+	}
+}
+
 func (s *runtimeServer) dispatchSessionExtras(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
 	case "session.tabs.terminalShellChoices":
-		shells, def := detectHostShellChoices()
-		return map[string]any{"shells": shells, "choices": shells, "defaultShell": def}, nil, true
+		return s.terminalShellChoicesResult(ctx, req.Params), nil, true
 
 	case "session.readTerminalScrollback":
 		var p struct {
@@ -2093,11 +2204,24 @@ func (s *runtimeServer) dispatchPreflightDomain(ctx context.Context, req localrp
 			"gh":  map[string]bool{"installed": ghErr == nil, "authenticated": authenticated},
 		}, nil, true
 	case "preflight.detectRemoteWindowsTerminalCapabilities":
+		pwshAvail := orcad.ResolvePwshPath() != ""
+		gitBashAvail := orcad.ResolveGitBashPath() != ""
+		wslAvail, _ := orcad.DetectWSLAvailability(ctx)
+		wslDistros := []string{}
+		if wslAvail {
+			if ds := orcad.ListWSLDistros(ctx); len(ds) > 0 {
+				wslDistros = ds
+			}
+		}
 		return map[string]any{
-			"isWindows":     runtime.GOOS == "windows",
-			"conpty":        runtime.GOOS == "windows",
-			"utf8CodePage":  true,
-			"pwshAvailable": func() bool { _, e := exec.LookPath("pwsh.exe"); return e == nil }(),
+			"isWindows":        runtime.GOOS == "windows",
+			"conpty":           runtime.GOOS == "windows",
+			"utf8CodePage":     true,
+			"hostPlatform":     statusPlatformName(),
+			"pwshAvailable":    pwshAvail,
+			"gitBashAvailable": gitBashAvail,
+			"wslAvailable":     wslAvail,
+			"wslDistros":       wslDistros,
 		}, nil, true
 	case "preflight.agentModels":
 		var p struct {
@@ -2124,26 +2248,26 @@ func (s *runtimeServer) dispatchHostDomain(ctx context.Context, req localrpc.Req
 	case "host.platform":
 		return map[string]any{"platform": statusPlatformName(), "arch": runtime.GOARCH}, nil, true
 	case "host.pwsh.isAvailable":
-		bin := "pwsh"
-		if runtime.GOOS == "windows" {
-			bin = "pwsh.exe"
-		}
-		p, err := exec.LookPath(bin)
-		return map[string]any{"available": err == nil, "path": p}, nil, true
+		p := orcad.ResolvePwshPath()
+		return map[string]any{"available": p != "", "path": p}, nil, true
 	case "host.gitBash.isAvailable":
 		if runtime.GOOS != "windows" {
 			return map[string]any{"available": false, "path": nil}, nil, true
 		}
-		for _, gb := range []string{`C:\Program Files\Git\bin\bash.exe`, `C:\Program Files (x86)\Git\bin\bash.exe`} {
-			if st, err := os.Stat(gb); err == nil && !st.IsDir() {
-				return map[string]any{"available": true, "path": gb}, nil, true
-			}
+		if gb := orcad.ResolveGitBashPath(); gb != "" {
+			return map[string]any{"available": true, "path": gb}, nil, true
 		}
 		return map[string]any{"available": false, "path": nil}, nil, true
 	case "host.wsl.isAvailable":
-		return map[string]any{"available": false}, nil, true
+		avail, _ := orcad.DetectWSLAvailability(ctx)
+		return map[string]any{"available": avail}, nil, true
 	case "host.wsl.listDistros":
-		return map[string]any{"distros": []any{}}, nil, true
+		distros := orcad.ListWSLDistros(ctx)
+		items := make([]orcarpc.WSLDistro, 0, len(distros))
+		for _, name := range distros {
+			items = append(items, orcarpc.WSLDistro{Name: name, State: "available"})
+		}
+		return map[string]any{"distros": items}, nil, true
 	case "host.peerDesktops":
 		return map[string]any{"desktops": []any{}}, nil, true
 	case "host.declareClient", "host.declareAccount":

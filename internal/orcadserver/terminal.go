@@ -314,6 +314,7 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreateParams, cat catalog, handle, history string, resumeFrom *ptyhost.ResumeSource) (orcarpc.TerminalInfo, *orcarpc.RPCError) {
 	var empty orcarpc.TerminalInfo
 	cwd, worktreeID := p.Cwd, strings.TrimPrefix(p.Worktree, "id:")
+	worktreeHostKind := ""
 	if strings.HasPrefix(p.Worktree, "path:") {
 		cwd = strings.TrimPrefix(p.Worktree, "path:")
 		worktreeID = ""
@@ -326,6 +327,7 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 			return empty, rpcErr
 		}
 		worktreeID = w.ID
+		worktreeHostKind = w.HostKind
 		if handle == "" {
 			if sleeping, err := t.hasSleepingWorkspace(worktreeID); err != nil {
 				return empty, rpcError("runtime_error", "Could not read workspace sleep state")
@@ -355,7 +357,37 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 	}
 	// Resolved per create so `chsh` applies to the next terminal; the disk record keeps
 	// only the caller's override so wake/restore re-resolve too.
-	shell := resolveTerminalShell(p.Shell)
+	var winShellCfg hostWindowsShellSettings
+	if runtime.GOOS == "windows" && t.server != nil {
+		winShellCfg = t.server.readHostWindowsShellSettings(ctx)
+	}
+	reqShell := strings.TrimSpace(p.Shell)
+	if reqShell != "" && strings.EqualFold(worktreeHostKind, "ssh") {
+		return empty, rpcError("invalid_argument", "This workspace runs over SSH, so shell "+reqShell+" cannot be applied. Omit shell.")
+	}
+	if runtime.GOOS == "windows" {
+		if reqShell != "" {
+			if canon, ok := orcad.CanonicalizeWindowsShellOverride(reqShell); ok {
+				reqShell = canon
+			}
+			if _, _, isWSLPath := orcad.ParseWSLUNCPath(cwd); isWSLPath && !orcad.IsWSLShellName(reqShell) {
+				return empty, rpcError("invalid_argument", "This terminal runs inside WSL, so shell "+reqShell+" cannot be applied. Use wsl.exe or omit shell.")
+			}
+		} else if winShellCfg.DefaultShell != "" {
+			if canon, ok := orcad.CanonicalizeWindowsShellOverride(winShellCfg.DefaultShell); ok {
+				if orcad.IsWindowsGitBashShell(canon) && orcad.ResolveGitBashPath() == "" {
+					reqShell = orcad.WindowsShellPowerShell
+				} else {
+					reqShell = canon
+				}
+			}
+		}
+	}
+	shell := resolveTerminalShell(reqShell)
+	recordedShell := p.Shell
+	if runtime.GOOS == "windows" && reqShell != "" {
+		recordedShell = reqShell
+	}
 	var envMap map[string]string
 	var envToDelete []string
 	var hookAuth, hookDiscovery, hookHelper string
@@ -423,7 +455,7 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 		Cwd:           cwd,
 		WorktreeID:    worktreeID,
 		Title:         p.Title,
-		Shell:         p.Shell,
+		Shell:         recordedShell,
 		Command:       p.Command,
 		LaunchAgent:   launchAg,
 		AgentIdentity: launchAg,
@@ -437,18 +469,26 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 	}
 	t.cacheDiskRecord(handle, record)
 
+	var wslDistro string
+	if runtime.GOOS == "windows" {
+		if distro, _, ok := orcad.ParseWSLUNCPath(cwd); ok {
+			wslDistro = distro
+		}
+	}
 	res, err := t.host.CreateOrAttach(ctx, ptyhost.CreateRequest{
-		SessionID:     handle,
-		CWD:           cwd,
-		Cols:          uint16(cols),
-		Rows:          uint16(rows),
-		ShellOverride: shell,
-		Command:       p.Command,
-		LaunchAgent:   launchAg,
-		Env:           envMap,
-		EnvToDelete:   envToDelete,
-		HistorySeed:   history,
-		ResumeFrom:    resumeFrom,
+		SessionID:                               handle,
+		CWD:                                     cwd,
+		Cols:                                    uint16(cols),
+		Rows:                                    uint16(rows),
+		ShellOverride:                           shell,
+		TerminalWindowsWSLDistro:                wslDistro,
+		TerminalWindowsPowerShellImplementation: winShellCfg.PowerShellImpl,
+		Command:                                 p.Command,
+		LaunchAgent:                             launchAg,
+		Env:                                     envMap,
+		EnvToDelete:                             envToDelete,
+		HistorySeed:                             history,
+		ResumeFrom:                              resumeFrom,
 	})
 	if err != nil {
 		if t.server != nil {

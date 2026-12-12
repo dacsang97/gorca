@@ -25,6 +25,7 @@ type StatusResult struct {
 	AppVersion                        string               `json:"appVersion,omitempty"`
 	Version                           string               `json:"version,omitempty"`
 	HostPlatform                      string               `json:"hostPlatform,omitempty"`
+	TerminalWindowsShell              string               `json:"terminalWindowsShell,omitempty"`
 	MachineName                       string               `json:"machineName,omitempty"`
 	UserDataDir                       string               `json:"userDataPath,omitempty"`
 	DeviceScope                       string               `json:"deviceScope,omitempty"`

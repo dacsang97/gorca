@@ -520,6 +520,10 @@ func (a *App) splitPane(paneID string, axis splittree.Axis, wtID string) {
 }
 
 func (a *App) createTerminalTabAsync(paneID, wtID string) {
+	a.createTerminalTabWithShellAsync(paneID, wtID, "", "")
+}
+
+func (a *App) createTerminalTabWithShellAsync(paneID, wtID, groupID, shell string) {
 	if a.migrationRequired() {
 		return
 	}
@@ -533,13 +537,13 @@ func (a *App) createTerminalTabAsync(paneID, wtID string) {
 			wtID = a.Store.Snapshot().ActiveWorktreeID
 		}
 		if wtID != "" {
-			if _, err := cl.SessionTabsCreateTerminal(context.Background(), wtID, ""); err == nil {
+			if _, err := cl.SessionTabsCreateTerminalWithShell(context.Background(), wtID, groupID, shell); err == nil {
 				if a.syncWorktreeSessionTabs(context.Background(), cl, wtID) {
 					return
 				}
 			}
 		}
-		params := orcarpc.TerminalCreateParams{}
+		params := orcarpc.TerminalCreateParams{Shell: shell}
 		if wtID != "" {
 			params.Worktree = wtID
 		} else if cl.Local != nil {
@@ -612,6 +616,9 @@ func (a *App) HandleClientEvent(raw json.RawMessage) {
 	}
 	switch ev.Type {
 	case "settingsChanged", "workspaceMetadataSet", "agentOrchestrationChanged":
+		a.mu.Lock()
+		a.shellInventory = nil
+		a.mu.Unlock()
 		go a.RefreshInitialData(context.Background())
 	case "reposChanged", "worktreesChanged":
 		a.requestActiveCatalogRefresh()
