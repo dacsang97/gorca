@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.1](https://github.com/dacsang97/gorca/compare/v0.15.0...v0.15.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **updates:** check for desktop releases hourly and offer restart once installed ([#131](https://github.com/dacsang97/gorca/issues/131)) ([b5e4b2f](https://github.com/dacsang97/gorca/commit/b5e4b2ffeb39cbefb1b33691ccf2d1c94b27507c))
+
 ## [0.15.0](https://github.com/dacsang97/gorca/compare/v0.14.4...v0.15.0) (2026-12-12)
 
 
