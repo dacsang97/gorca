@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode"
@@ -184,6 +185,11 @@ type rgLineMatch struct {
 	Text    string
 }
 
+// --crlf lets $ match before CRLF, but rejects an explicit CR and changes \z
+// and negated multiline matching. Only odd runs of backslashes start an escape.
+var rgCRLFIncompatibleRegex = regexp.MustCompile(`(?i)\r|\(\s*\?[[:word:][:space:]]*-[[:word:][:space:]]*m|` +
+	`(?:^|[^\\])(?:\\\\)*\\(?:[rz]|[xu]\s*\{[[:space:]0]*d\s*\}|(?:x\s*0|u(?:\s*0){3}|u(?:\s*0){7})\s*d)`)
+
 // searchWorkspaceContentRG runs hardened `rg --json` inside treePath, re-verifying every matched
 // path against os.OpenRoot and converting byte offsets to 1-based UTF-8 rune columns.
 func searchWorkspaceContentRG(
@@ -201,6 +207,8 @@ func searchWorkspaceContentRG(
 	args := append(baseRGArgs(false), "--json")
 	if !useRegex {
 		args = append(args, "--fixed-strings")
+	} else if strings.Contains(query, "$") && !rgCRLFIncompatibleRegex.MatchString(query) {
+		args = append(args, "--crlf")
 	}
 	if wholeWord {
 		args = append(args, "--word-regexp")
