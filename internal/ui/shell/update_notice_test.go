@@ -144,3 +144,33 @@ func TestUpdateNoticeSitsInTheBottomRightCornerAndCloses(t *testing.T) {
 		t.Fatalf("closing the first notice left %v", tester.Texts())
 	}
 }
+
+func TestUpdateNoticeOffersRestartOnceTheDesktopUpdateIsInstalled(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	relaunched := 0
+	prev := relaunchProcess
+	relaunchProcess = func() { relaunched++ }
+	t.Cleanup(func() { relaunchProcess = prev })
+
+	app.updates.appVersion = "0.16.0"
+	if got := app.updateNotices(); len(got) != 1 || got[0].ID != "app:0.16.0" || got[0].Action != "Update" {
+		t.Fatalf("a found release offers the update, got %+v", got)
+	}
+
+	// Automatic downloads installed it in the background.
+	app.updates.appInstalled = "0.16.0"
+	got := app.updateNotices()
+	if len(got) != 1 || got[0].ID != "app-ready:0.16.0" || got[0].Action != "Restart" {
+		t.Fatalf("an installed release offers the relaunch, got %+v", got)
+	}
+	got[0].run()
+	if relaunched != 1 {
+		t.Fatalf("restart relaunched %d times, want 1", relaunched)
+	}
+
+	// A newer release found later is offered again, not as ready.
+	app.updates.appVersion = "0.17.0"
+	if got := app.updateNotices(); got[0].ID != "app:0.17.0" {
+		t.Fatalf("a newer release after install = %+v", got[0])
+	}
+}

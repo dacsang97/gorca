@@ -27,7 +27,10 @@ type updateNotice struct {
 // UI thread.
 type updateNoticeState struct {
 	appVersion string
-	dismissed  map[string]bool
+	// appInstalled is the desktop release already downloaded and installed
+	// in the background, which runs once GOrca relaunches.
+	appInstalled string
+	dismissed    map[string]bool
 	// helperRunning is set while a helper action started from the pill runs,
 	// so the pill shows its progress and failure but stays quiet for checks
 	// that run in the background.
@@ -43,10 +46,27 @@ func (a *App) SetAppUpdateVersion(version string) {
 	})
 }
 
+// SetAppUpdateInstalled records that the updater installed version in the
+// background, so the notice offers the relaunch that applies it.
+func (a *App) SetAppUpdateInstalled(version string) {
+	mygo.RunOnMain(func() {
+		a.updates.appInstalled = version
+		a.InvalidateViews()
+	})
+}
+
 // updateNotices lists what the pill offers, desktop app first.
 func (a *App) updateNotices() []updateNotice {
 	var out []updateNotice
-	if v := a.updates.appVersion; v != "" {
+	if v := a.updates.appVersion; v != "" && v == a.updates.appInstalled {
+		out = append(out, updateNotice{
+			ID:     "app-ready:" + v,
+			Text:   "GOrca " + v + " is ready",
+			Action: "Restart",
+			Hint:   "Restart GOrca to finish updating to " + v + ". Terminals and agents keep running.",
+			run:    a.relaunchApp,
+		})
+	} else if v != "" {
 		out = append(out, updateNotice{
 			ID:     "app:" + v,
 			Text:   "GOrca " + v + " is available",
@@ -137,6 +157,12 @@ func (a *App) helperUpdateNotice(st settings.HelperStatus) (updateNotice, bool) 
 
 // openAppUpdate opens the desktop updater, which installs the release found.
 func (a *App) openAppUpdate() { updater.CheckForUpdates() }
+
+// relaunchApp restarts GOrca into the release installed in the background.
+// Tests replace it.
+var relaunchProcess = func() { mygo.App.Relaunch() }
+
+func (a *App) relaunchApp() { relaunchProcess() }
 
 func (a *App) openUpdatesSettings() {
 	a.showSettingsWindow(func() { a.settings.ActiveTab = settings.TabUpdates })
