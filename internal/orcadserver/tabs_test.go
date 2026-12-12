@@ -1053,7 +1053,9 @@ func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLiv
 	identity := ptyhost.Identity{PID: os.Getpid(), StartedAtMS: float64(started), LaunchNonce: "terminal-test-fixture"}
 	stream := make(chan net.Conn, 1)
 	go func() {
-		for range 2 {
+		// Input opens its own control socket on first write. Accept it and
+		// any replacement control sockets until cleanup closes the listener.
+		for {
 			conn, err := listener.Accept()
 			if err != nil {
 				return

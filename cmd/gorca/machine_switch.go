@@ -15,8 +15,10 @@ import (
 
 // Keep only the two most recently used destinations, long enough for a quick
 // round trip between this computer and a pair of remote desktops.
-const parkedRuntimeLimit = 2
-const parkedRuntimeLifetime = time.Minute
+const (
+	parkedRuntimeLimit    = 2
+	parkedRuntimeLifetime = time.Minute
+)
 
 type remoteBinding struct {
 	endpoint, device, hostKey string
