@@ -53,6 +53,63 @@ func TestRuntimeImageSurvivesBundleReplacement(t *testing.T) {
 	}
 }
 
+func TestStagedRuntimeRestartActivatesConPTYAssets(t *testing.T) {
+	profile := t.TempDir()
+	src := t.TempDir()
+	write := func(path, contents string) string {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		d, err := fileSHA256Hex(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	runtimeDigest := write(filepath.Join(src, "orcad.exe"), "runtime")
+	dllDigest := write(filepath.Join(src, "conpty.dll"), "dll")
+	ocDigest := write(filepath.Join(src, "OpenConsole.exe"), "openconsole")
+	staged, err := stageRuntimeImage(profile, filepath.Join(src, "orcad.exe"), runtimeDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stageConPTYAssets(profile, src, runtimeDigest, dllDigest, ocDigest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := activateRuntimeImage(profile, staged, runtimeDigest); err != nil {
+		t.Fatal(err)
+	}
+	current := filepath.Join(profile, runtimeImageDir, runtimeImageCurrentDir, "conpty")
+	if _, err := os.Stat(current); !os.IsNotExist(err) {
+		t.Fatalf("ConPTY assets present before activation: %v", err)
+	}
+
+	// A restart from the staged digest must publish the assets beside current/orcad.
+	if err := activateStagedConPTYAssets(profile, runtimeDigest); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"conpty.dll": dllDigest, "OpenConsole.exe": ocDigest} {
+		if got, err := fileSHA256Hex(filepath.Join(current, name)); err != nil || got != want {
+			t.Fatalf("%s = %q (%v), want %q", name, got, err, want)
+		}
+	}
+
+	// A generation staged before the digest file existed still activates.
+	if err := os.Remove(filepath.Join(profile, runtimeImageDir, runtimeDigest, conptyDigestFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(current); err != nil {
+		t.Fatal(err)
+	}
+	if err := activateStagedConPTYAssets(profile, runtimeDigest); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := fileSHA256Hex(filepath.Join(current, "conpty.dll")); err != nil || got != dllDigest {
+		t.Fatalf("legacy generation conpty.dll = %q (%v)", got, err)
+	}
+}
+
 func TestActivateRuntimeImageKeepsStablePathAcrossUpdates(t *testing.T) {
 	profile := t.TempDir()
 	source := filepath.Join(t.TempDir(), "orcad")
