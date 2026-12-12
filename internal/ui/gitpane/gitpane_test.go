@@ -10,6 +10,37 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 )
 
+func TestGitDiffSaveKeepsModifiedSideBOM(t *testing.T) {
+	const bom = "\ufeff"
+	for _, prefix := range []string{"", bom} {
+		st := NewDiffReviewState("wt", "local", "file.txt", false, &orcarpc.GitDiffResult{
+			OriginalContent: bom + "old",
+			ModifiedContent: prefix + "new",
+		}, nil)
+		if st.Diff.Old.Line(0) != "old" || st.Diff.New.Line(0) != "new" {
+			t.Fatal("BOM must not occupy an editor column on either diff side")
+		}
+
+		var saved []string
+		tester := ui.NewTester(func(c *ui.Context) {
+			RenderDiffReview(c, st, DiffCallbacks{
+				Palette:       theme.Dark,
+				OnSaveNewSide: func(_, _, content string) { saved = append(saved, content) },
+			})
+		}, 900, 600)
+		for _, text := range []string{"edited first line", ""} {
+			st.Diff.New.Set(text)
+			tester.Frame()
+			if err := tester.Click("Save New"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if want := []string{prefix + "edited first line", ""}; !slices.Equal(saved, want) {
+			t.Fatalf("save payloads = %q, want %q", saved, want)
+		}
+	}
+}
+
 func TestGitDiffReviewTextBinaryAndInlineComments(t *testing.T) {
 	res := &orcarpc.GitDiffResult{
 		Kind:            "text",

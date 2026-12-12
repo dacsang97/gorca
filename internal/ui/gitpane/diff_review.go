@@ -27,9 +27,10 @@ type DiffReviewState struct {
 	SizeBytes             int64
 	Notice                string
 
-	Diff        editor.DiffState
-	Comments    []ReviewComment
-	commentByID map[string]ReviewComment
+	Diff           editor.DiffState
+	Comments       []ReviewComment
+	commentByID    map[string]ReviewComment
+	modifiedHasBOM bool
 
 	DraftOpen  bool
 	DraftSide  editor.DiffSide
@@ -62,8 +63,11 @@ func (d *DiffReviewState) ApplyDiffResult(res *orcarpc.GitDiffResult) {
 		return
 	}
 	d.IsBinary = false
-	oldBuf := editor.NewBuffer(res.OriginalContent)
-	newBuf := editor.NewBuffer(res.ModifiedContent)
+	original, _ := strings.CutPrefix(res.OriginalContent, "\ufeff")
+	modified, hasBOM := strings.CutPrefix(res.ModifiedContent, "\ufeff")
+	d.modifiedHasBOM = hasBOM
+	oldBuf := editor.NewBuffer(original)
+	newBuf := editor.NewBuffer(modified)
 	if lang := editor.LanguageFor(d.FilePath); lang != nil {
 		oldBuf.SetLanguage(lang)
 		newBuf.SetLanguage(lang)
@@ -150,7 +154,11 @@ func RenderDiffReview(c *ui.Context, d *DiffReviewState, cb DiffCallbacks) {
 					Variant: uikit.BtnDefault,
 					Size:    theme.SizeSM,
 				}).Clicked() && cb.OnSaveNewSide != nil {
-					cb.OnSaveNewSide(d.WorktreeID, d.FilePath, d.Diff.New.String())
+					content := d.Diff.New.String()
+					if d.modifiedHasBOM && content != "" {
+						content = "\ufeff" + content
+					}
+					cb.OnSaveNewSide(d.WorktreeID, d.FilePath, content)
 				}
 			}
 			if !d.Staged && cb.OnStageFile != nil {

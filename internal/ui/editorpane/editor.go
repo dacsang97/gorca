@@ -2,6 +2,7 @@ package editorpane
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -25,6 +26,7 @@ type DocState struct {
 	SizeBytes    int64
 	ConflictOpen bool
 	LoadError    string
+	hasUTF8BOM   bool
 
 	// ReadOnly marks a file read through a terminal grant (outside every
 	// workspace): it shows and copies but has no Save.
@@ -50,6 +52,7 @@ func NewDocState(worktreeID, filePath, content, hash string, mtimeMs int64, isBi
 		MarkdownPreview: IsMarkdownPath(filePath),
 	}
 	if !doc.IsBinary {
+		content, doc.hasUTF8BOM = strings.CutPrefix(content, "\ufeff")
 		buf := editor.NewBuffer(content)
 		if lang := editor.LanguageFor(filePath); lang != nil {
 			buf.SetLanguage(lang)
@@ -73,6 +76,15 @@ func (d *DocState) Dirty() bool {
 		return false
 	}
 	return d.State.Buffer.Version() != d.SavedVersion
+}
+
+// FileText returns the on-disk text, keeping the loaded BOM out of caret positions and edits.
+func (d *DocState) FileText() string {
+	text := d.State.Buffer.String()
+	if d.hasUTF8BOM && text != "" {
+		return "\ufeff" + text
+	}
+	return text
 }
 
 func (d *DocState) MarkSaved(newHash string, newMtimeMs int64) {

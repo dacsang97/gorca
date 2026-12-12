@@ -7,6 +7,25 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestEditorDocPreservesBOMOnFirstLineEdit(t *testing.T) {
+	const bom = "\ufeff"
+	for _, prefix := range []string{"", bom} {
+		doc := NewDocState("wt", "file.txt", prefix+"first\nsecond", "hash", 1, false, 12+int64(len(prefix)))
+		if got := doc.State.Buffer.Line(0); got != "first" {
+			t.Fatalf("editable first line = %q", got)
+		}
+		doc.GoTo(0, 0)
+		doc.State.Insert("new ")
+		if got, want := doc.FileText(), prefix+"new first\nsecond"; got != want {
+			t.Fatalf("edited file text = %q, want %q", got, want)
+		}
+		doc.State.Buffer.Set("")
+		if got := doc.FileText(); got != "" {
+			t.Fatalf("empty file text = %q", got)
+		}
+	}
+}
+
 func TestEditorDocDirtyGoToAndBinaryGuard(t *testing.T) {
 	doc := NewDocState("wt-1", "main.go", "package main\n\nfunc main() {}\n", "h1", 100, false, 30)
 	if doc.Dirty() {
