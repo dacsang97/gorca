@@ -50,6 +50,9 @@ func NewNativePTYBackend(onData func(ptyID uint32, fgPgid int32, data []byte), o
 	}
 }
 
+// SupportsKittyGraphics reports true on Unix PTYs, which pass APC sequences through verbatim.
+func SupportsKittyGraphics() bool { return true }
+
 func (b *NativePTYBackend) Done() <-chan struct{} { return b.done }
 
 func (b *NativePTYBackend) Spawn(_ context.Context, req BridgeSpawnRequest) (BridgeSpawnResponse, error) {

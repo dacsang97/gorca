@@ -523,7 +523,11 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		},
 		OnDrop: sess.dropAttachmentPaths,
 		OnKey: func(mods ui.Modifiers, key ui.Key) bool {
-			if mods == ui.Ctrl && key == ui.KeyV && sess.pasteClipboardAttachment() {
+			// On Windows, Ctrl+V is the default ActionPaste keybind (which invokes
+			// OnPaste with preferText=true so text+image clipboards paste text
+			// instead of uploading an image). Non-Windows platforms use Ctrl+V
+			// specifically to paste clipboard image/file attachments into agent TUIs.
+			if runtime.GOOS != "windows" && mods == ui.Ctrl && key == ui.KeyV && sess.pasteClipboardAttachment() {
 				return true
 			}
 			return m.handleTerminalKey(sess.Term, mods, key)

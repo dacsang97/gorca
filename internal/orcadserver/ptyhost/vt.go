@@ -1949,6 +1949,10 @@ func answerUnattachedQueries(chunk []byte) [][]byte {
 				if bytes.Equal(params, []byte("5")) {
 					replies = append(replies, []byte("\x1b[0n"))
 				}
+			case 'u':
+				if bytes.Equal(params, []byte("?")) {
+					replies = append(replies, []byte("\x1b[?0u"))
+				}
 			}
 			if chunk[j] == 0x1b {
 				i = j - 1 // This ESC starts a new sequence.

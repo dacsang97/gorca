@@ -141,12 +141,15 @@ func (c *OrcadTermConn) SetOnMobileStateChanged(fn func()) {
 type MobileOverlayState struct {
 	MobileFit        bool
 	RemoteDesktopFit bool
+	RemoteViewport   bool
 	MobileDriving    bool
 	DriverClientID   string
 	MobileCols       int
 	MobileRows       int
 	DesktopCols      int
 	DesktopRows      int
+	LastCols         int
+	LastRows         int
 }
 
 func (c *OrcadTermConn) MobileState() MobileOverlayState {
@@ -155,12 +158,15 @@ func (c *OrcadTermConn) MobileState() MobileOverlayState {
 	return MobileOverlayState{
 		MobileFit:        c.mobileFit,
 		RemoteDesktopFit: c.desktopFitMode == "remote-desktop-fit",
+		RemoteViewport:   c.remoteViewport,
 		MobileDriving:    c.mobileDriverID != "",
 		DriverClientID:   c.mobileDriverID,
 		MobileCols:       c.mobileCols,
 		MobileRows:       c.mobileRows,
 		DesktopCols:      c.desktopCols,
 		DesktopRows:      c.desktopRows,
+		LastCols:         c.lastCols,
+		LastRows:         c.lastRows,
 	}
 }
 
@@ -173,6 +179,7 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 		return
 	}
 	changed := false
+	refitLocal := false
 	ownershipKnown := c.seenViewportFit && c.seenViewportDriver
 	switch ev.Type {
 	case orcarpc.MultiplexResubscribing:
@@ -201,9 +208,13 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 		}
 	case "fit-override-changed":
 		c.seenViewportFit = true
-		if c.remoteViewport && ev.Mode != c.desktopFitMode {
+		prevMode := c.desktopFitMode
+		if ev.Mode != c.desktopFitMode {
 			c.desktopFitMode = ev.Mode
 			changed = true
+		}
+		if !c.remoteViewport && prevMode == "remote-desktop-fit" && ev.Mode == "desktop-fit" && c.desktopWindowActive && c.desktopCols > 0 && c.desktopRows > 0 && (c.desktopCols != c.lastCols || c.desktopRows != c.lastRows) {
+			refitLocal = true
 		}
 		nextFit := ev.Mode == "mobile-fit"
 		if c.mobileFit != nextFit {
@@ -245,6 +256,9 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 	}
 	if syncViewport {
 		c.syncPairedViewport()
+	}
+	if refitLocal {
+		go c.resizeLocalViewport(0, 0)
 	}
 }
 
@@ -373,9 +387,9 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 				c.mobileCols, c.mobileRows = r.Cols, r.Rows
 			}
 			notify := c.onMobileState
-			isMob := c.mobileFit || c.mobileDriverID != ""
+			shouldNotify := c.mobileFit || c.mobileDriverID != "" || c.remoteViewport || c.desktopFitMode == "remote-desktop-fit"
 			c.mu.Unlock()
-			if isMob && notify != nil {
+			if shouldNotify && notify != nil {
 				notify()
 			}
 		}
@@ -786,14 +800,12 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 		return 0, nil
 	}
 	c.lastInteractionNano.Store(time.Now().UnixNano())
-	if c.remoteViewport {
-		c.mu.Lock()
-		claim := c.claimOnNextWrite
-		c.claimOnNextWrite = false
-		c.mu.Unlock()
-		if claim {
-			c.claimActiveDesktop()
-		}
+	c.mu.Lock()
+	claim := c.claimOnNextWrite
+	c.claimOnNextWrite = false
+	c.mu.Unlock()
+	if claim {
+		c.claimActiveDesktop()
 	}
 	cp := make([]byte, len(p))
 	copy(cp, p)
@@ -843,10 +855,21 @@ func (c *OrcadTermConn) resizeLocalViewport(cols, rows int) {
 	c.viewportMu.Lock()
 	defer c.viewportMu.Unlock()
 	c.mu.Lock()
-	if cols > 0 && rows > 0 {
+	measured := cols > 0 && rows > 0
+	var measuredChanged bool
+	if measured {
+		measuredChanged = cols != c.desktopCols || rows != c.desktopRows
 		c.desktopCols, c.desktopRows = cols, rows
 	} else {
 		cols, rows = c.desktopCols, c.desktopRows
+	}
+	if c.desktopFitMode == "remote-desktop-fit" {
+		notify := c.onMobileState
+		c.mu.Unlock()
+		if measuredChanged && notify != nil {
+			notify()
+		}
+		return
 	}
 	if c.closed || c.resubscribing || c.mobileFit || c.mobileDriverID != "" ||
 		c.resizeTimer != nil || cols == 0 || rows == 0 || c.sender == nil {

@@ -106,6 +106,10 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 				}
 			}
 		}
+		if bundle.ConPTYDir != "" && bundle.ConPTYDLLSHA256 != "" && bundle.OpenConsoleSHA256 != "" {
+			_ = stageConPTYAssets(dir, bundle.ConPTYDir, bundle.RuntimeImageSHA256, bundle.ConPTYDLLSHA256, bundle.OpenConsoleSHA256)
+			_ = activateConPTYAssets(dir, bundle.ConPTYDir, bundle.ConPTYDLLSHA256, bundle.OpenConsoleSHA256)
+		}
 		bundle.OrcadBinary, bundle.OrcaCLIBinary = image, cliImage
 	}
 	logPath := filepath.Join(dir, "orcad-go.log")

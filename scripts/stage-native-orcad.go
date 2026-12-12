@@ -5,18 +5,50 @@
 package main
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 )
+
+const (
+	conptyNuGetVersion = "1.25.261109001"
+	conptyNuGetURL     = "https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/" + conptyNuGetVersion + "/microsoft.windows.console.conpty." + conptyNuGetVersion + ".nupkg"
+	conptyNuGetSHA256  = "3d77f535df848e44225c2a8912ac844fecb23f3057732b639f3034b587496f09"
+)
+
+var conptyArchAssets = map[string]struct {
+	dllEntry      string
+	dllSHA256     string
+	consoleEntry  string
+	consoleSHA256 string
+}{
+	"amd64": {
+		dllEntry:      "runtimes/win-x64/native/conpty.dll",
+		dllSHA256:     "e971856f89748dc3b458125e9afdd79b5e9574a7c937676116d3cbbd3b71f492",
+		consoleEntry:  "build/native/runtimes/x64/OpenConsole.exe",
+		consoleSHA256: "b17e48b07ef153b420f0a6e178bacd31fb4c3390e21ae746586213fc0719a775",
+	},
+	"arm64": {
+		dllEntry:      "runtimes/win-arm64/native/conpty.dll",
+		dllSHA256:     "3608cef830a1c4fbbf3981594ad3f64ebe2df6db98fe43a48a4ca7d2875d8959",
+		consoleEntry:  "build/native/runtimes/arm64/OpenConsole.exe",
+		consoleSHA256: "c04334f450b5731930b63a28ac4da8a058367242dbcf2fb9b323ea25e5a23252",
+	},
+}
 
 func main() {
 	hostTarget := runtime.GOOS + "-" + runtime.GOARCH
@@ -93,15 +125,25 @@ func main() {
 	if err != nil {
 		fatalf("hash %s: %v", cliBinary, err)
 	}
+	files := map[string]string{
+		binary:    binaryDigest,
+		cliBinary: cliDigest,
+		"NOTICE":  fmt.Sprintf("%x", sha256.Sum256(notice)),
+	}
+	if goos == "windows" {
+		if conptyFiles, err := stageWindowsConPTY(destOrcad, goarch); err != nil {
+			fatalf("stage Windows ConPTY: %v", err)
+		} else {
+			for rel, digest := range conptyFiles {
+				files[rel] = digest
+			}
+		}
+	}
 	manifest := orcad.NativeOrcadManifest{
 		SchemaVersion: 1,
 		Target:        *target,
 		Version:       orcad.GoCandidateVersion,
-		Files: map[string]string{
-			binary:    binaryDigest,
-			cliBinary: cliDigest,
-			"NOTICE":  fmt.Sprintf("%x", sha256.Sum256(notice)),
-		},
+		Files:         files,
 	}
 	data, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -116,6 +158,111 @@ func main() {
 		}
 	}
 	fmt.Printf("Staged Go orcad for %s at %s\n", *target, destOrcad)
+}
+
+func stageWindowsConPTY(destOrcad, goarch string) (map[string]string, error) {
+	spec, ok := conptyArchAssets[goarch]
+	if !ok {
+		return nil, fmt.Errorf("unsupported Windows arch %q for ConPTY", goarch)
+	}
+	raw, err := loadConPTYNupkg()
+	if err != nil {
+		return nil, err
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return nil, fmt.Errorf("open ConPTY nupkg: %w", err)
+	}
+	conptyDir := filepath.Join(destOrcad, "conpty")
+	if err := os.MkdirAll(conptyDir, 0o755); err != nil {
+		return nil, err
+	}
+	extract := func(zipName, dstName, wantSHA string) (string, error) {
+		for _, f := range zr.File {
+			if !strings.EqualFold(f.Name, zipName) {
+				continue
+			}
+			rc, err := f.Open()
+			if err != nil {
+				return "", err
+			}
+			data, readErr := io.ReadAll(rc)
+			_ = rc.Close()
+			if readErr != nil {
+				return "", readErr
+			}
+			got := sha256.Sum256(data)
+			gotHex := hex.EncodeToString(got[:])
+			if !strings.EqualFold(gotHex, wantSHA) {
+				return "", fmt.Errorf("%s SHA-256 mismatch: got %s, want %s", zipName, gotHex, wantSHA)
+			}
+			dst := filepath.Join(conptyDir, dstName)
+			if err := os.WriteFile(dst, data, 0o755); err != nil {
+				return "", err
+			}
+			sigHex, err := orcad.SignatureInvariantDigestHex(dst)
+			if err != nil {
+				return "", err
+			}
+			return sigHex, nil
+		}
+		return "", fmt.Errorf("%s not found in ConPTY nupkg", zipName)
+	}
+	dllDigest, err := extract(spec.dllEntry, "conpty.dll", spec.dllSHA256)
+	if err != nil {
+		return nil, err
+	}
+	consoleDigest, err := extract(spec.consoleEntry, "OpenConsole.exe", spec.consoleSHA256)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		"conpty/conpty.dll":      dllDigest,
+		"conpty/OpenConsole.exe": consoleDigest,
+	}, nil
+}
+
+func loadConPTYNupkg() ([]byte, error) {
+	if explicit := strings.TrimSpace(os.Getenv("GORCA_CONPTY_NUPKG")); explicit != "" {
+		raw, err := os.ReadFile(explicit)
+		if err != nil {
+			return nil, err
+		}
+		if got := sha256.Sum256(raw); !strings.EqualFold(hex.EncodeToString(got[:]), conptyNuGetSHA256) {
+			return nil, fmt.Errorf("GORCA_CONPTY_NUPKG SHA-256 mismatch: got %x, want %s", got, conptyNuGetSHA256)
+		}
+		return raw, nil
+	}
+	var cachePath string
+	if cacheBase, err := os.UserCacheDir(); err == nil && cacheBase != "" {
+		cachePath = filepath.Join(cacheBase, "gorca-build", "microsoft.windows.console.conpty."+conptyNuGetVersion+".nupkg")
+		if raw, err := os.ReadFile(cachePath); err == nil {
+			if got := sha256.Sum256(raw); strings.EqualFold(hex.EncodeToString(got[:]), conptyNuGetSHA256) {
+				return raw, nil
+			}
+		}
+	}
+	client := &http.Client{Timeout: 60 * time.Second}
+	resp, err := client.Get(conptyNuGetURL)
+	if err != nil {
+		return nil, fmt.Errorf("download ConPTY nupkg: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("download ConPTY nupkg: HTTP %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read ConPTY nupkg: %w", err)
+	}
+	if got := sha256.Sum256(raw); !strings.EqualFold(hex.EncodeToString(got[:]), conptyNuGetSHA256) {
+		return nil, fmt.Errorf("downloaded ConPTY nupkg SHA-256 mismatch: got %x, want %s", got, conptyNuGetSHA256)
+	}
+	if cachePath != "" {
+		_ = os.MkdirAll(filepath.Dir(cachePath), 0o755)
+		_ = os.WriteFile(cachePath, raw, 0o644)
+	}
+	return raw, nil
 }
 
 func fatalf(format string, args ...any) {

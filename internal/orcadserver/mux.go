@@ -168,6 +168,7 @@ type multiplex struct {
 	metaDebouncers   map[string]*time.Timer
 	mobileFitMu      sync.Mutex
 	mobileFits       map[string]*mobileFitEntry
+	desktopOwners    map[string]desktopViewportOwner
 	autoRestoreFitMS *int64
 }
 
@@ -181,6 +182,10 @@ func (m *multiplex) ensureConnectionStreamMap(c *paired.Connection) {
 	context.AfterFunc(c.Context(), func() {
 		var orphanHandles []string
 		var closedMobileHandles []string
+		var closedDesktop []struct {
+			handle   string
+			streamID uint32
+		}
 		var tokensToRelease []string
 		m.mu.Lock()
 		closed := m.streams[c]
@@ -193,6 +198,11 @@ func (m *multiplex) ensureConnectionStreamMap(c *paired.Connection) {
 			}
 			if s.isMobile {
 				closedMobileHandles = append(closedMobileHandles, s.handle)
+			} else if s.subReqID == "" {
+				closedDesktop = append(closedDesktop, struct {
+					handle   string
+					streamID uint32
+				}{handle: s.handle, streamID: s.id})
 			}
 			if !m.hasActiveSubscribersLocked(s.handle) {
 				orphanHandles = append(orphanHandles, s.handle)
@@ -206,6 +216,13 @@ func (m *multiplex) ensureConnectionStreamMap(c *paired.Connection) {
 		m.mu.Unlock()
 		for _, mh := range closedMobileHandles {
 			m.onMobileStreamClosed(mh)
+		}
+		if len(closedDesktop) > 0 {
+			relCtx, relCancel := context.WithTimeout(context.Background(), time.Second)
+			for _, d := range closedDesktop {
+				m.releaseDesktopOwner(relCtx, d.handle, c, d.streamID)
+			}
+			relCancel()
 		}
 		if m.server.streamTokens != nil {
 			for _, tok := range tokensToRelease {
@@ -310,6 +327,8 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 		}
 		if wasMobile {
 			m.onMobileStreamClosed(s.handle)
+		} else if s.subReqID == "" {
+			m.releaseDesktopOwner(ctx, s.handle, c, s.id)
 		}
 		if shouldDetach {
 			_ = m.server.terminal.host.Detach(ctx, s.handle)
@@ -364,10 +383,29 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 		if m.isMobileFitHeld(s.handle) {
 			return nil
 		}
+		if frame.Opcode == orcarpc.OpResize {
+			if owner, ok := m.activeDesktopOwner(s.handle); ok && (owner.conn != c || owner.streamID != s.id) {
+				// Another active desktop window owns this PTY's size; keep its geometry
+				// and notify this passive viewer so it can show a Fit action.
+				m.emitDesktopFitToStream(ctx, c, s, "remote-desktop-fit", owner.cols, owner.rows)
+				return nil
+			}
+		}
 		if err := m.server.terminal.host.Resize(ctx, s.handle, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
 			return streamNotice(ctx, c, s.id, "Could not resize native terminal")
 		}
+		m.setDesktopOwner(s.handle, desktopViewportOwner{
+			conn:     c,
+			streamID: s.id,
+			cols:     dim.Cols,
+			rows:     dim.Rows,
+		})
 		m.notifyTerminalResized(ctx, s.handle, dim.Cols, dim.Rows, "apply-layout")
+		m.broadcastMobileStateToDesktop(ctx, s.handle, mobileFitEntry{
+			Held: false,
+			Cols: dim.Cols,
+			Rows: dim.Rows,
+		}, "desktop")
 		return nil
 	case orcarpc.OpSnapshotRequest:
 		rows := defaultSnapshotScrollbackRows
@@ -406,6 +444,9 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 			return err
 		}
 		s.setOutputPaused(p.Paused)
+		if p.Paused && !s.isMobile && s.subReqID == "" {
+			m.releaseDesktopOwner(ctx, s.handle, c, s.id)
+		}
 	}
 	return nil
 }

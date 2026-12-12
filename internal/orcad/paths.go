@@ -285,6 +285,7 @@ type NativeOrcadBundle struct {
 	Dir                string
 	OrcadBinary        string
 	OrcaCLIBinary      string
+	ConPTYDir          string
 	PtyHostBinary      string
 	WatcherBinary      string
 	WebClientRoot      string
@@ -292,6 +293,8 @@ type NativeOrcadBundle struct {
 	Bundled            bool
 	RuntimeImageSHA256 string
 	CLIImageSHA256     string
+	ConPTYDLLSHA256    string
+	OpenConsoleSHA256  string
 }
 
 // VerifyNativeOrcadBundle validates a staged `orcad/` (or `orcad-go/`) directory fail-closed:
@@ -380,6 +383,8 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targ
 	var parsedManifest *NativeOrcadManifest
 	var orcadSHA256 string
 	var cliSHA256 string
+	var conptyDLLSHA256 string
+	var openConsoleSHA256 string
 	if manErr != nil {
 		if requireManifest || !errors.Is(manErr, os.ErrNotExist) {
 			return NativeOrcadBundle{}, fmt.Errorf("orcad: read %s: %w", NativeManifestFileName, manErr)
@@ -415,8 +420,10 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targ
 			wantTrim := strings.TrimSpace(wantSHA)
 			isOrcadBin := relSlash == reqBins[0]
 			isCLIBin := len(reqBins) >= 2 && relSlash == reqBins[1]
+			isConPTYDLL := targetOS == "windows" && relSlash == "conpty/conpty.dll"
+			isOpenConsole := targetOS == "windows" && relSlash == "conpty/OpenConsole.exe"
 			sigMatches := strings.EqualFold(gotSigSHA, wantTrim)
-			if isOrcadBin || isCLIBin || !sigMatches {
+			if isOrcadBin || isCLIBin || isConPTYDLL || isOpenConsole || !sigMatches {
 				sum := sha256.Sum256(data)
 				rawSHA := hex.EncodeToString(sum[:])
 				if isOrcadBin {
@@ -425,12 +432,27 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targ
 				if isCLIBin {
 					cliSHA256 = rawSHA
 				}
+				if isConPTYDLL {
+					conptyDLLSHA256 = rawSHA
+				}
+				if isOpenConsole {
+					openConsoleSHA256 = rawSHA
+				}
 				if !sigMatches && !strings.EqualFold(rawSHA, wantTrim) {
 					return NativeOrcadBundle{}, fmt.Errorf("orcad: SHA-256 mismatch for %s (got %s, want %s)", relSlash, gotSigSHA, wantTrim)
 				}
 			}
 		}
 		parsedManifest = &man
+	}
+
+	conptyDir := ""
+	if targetOS == "windows" {
+		if _, _, dllErr := LstatRegularNoSymlink(absDir, "conpty/conpty.dll"); dllErr == nil {
+			if _, _, ocErr := LstatRegularNoSymlink(absDir, "conpty/OpenConsole.exe"); ocErr == nil {
+				conptyDir = filepath.Join(absDir, "conpty")
+			}
+		}
 	}
 
 	if runtimeOnly {
@@ -443,9 +465,12 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targ
 			Dir:                absDir,
 			OrcadBinary:        orcadBin,
 			OrcaCLIBinary:      cliBin,
+			ConPTYDir:          conptyDir,
 			Bundled:            true,
 			RuntimeImageSHA256: orcadSHA256,
 			CLIImageSHA256:     cliSHA256,
+			ConPTYDLLSHA256:    conptyDLLSHA256,
+			OpenConsoleSHA256:  openConsoleSHA256,
 		}, nil
 	}
 	webRoot := ""
@@ -466,12 +491,15 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targ
 		Dir:                absDir,
 		OrcadBinary:        filepath.Join(absDir, "orcad"+ext),
 		OrcaCLIBinary:      filepath.Join(absDir, "orca"+ext),
+		ConPTYDir:          conptyDir,
 		PtyHostBinary:      filepath.Join(absDir, "orca-terminal-host"+ext),
 		WatcherBinary:      filepath.Join(absDir, "orca-sidecar"+ext),
 		WebClientRoot:      webRoot,
 		Bundled:            manErr == nil,
 		RuntimeImageSHA256: orcadSHA256,
 		CLIImageSHA256:     cliSHA256,
+		ConPTYDLLSHA256:    conptyDLLSHA256,
+		OpenConsoleSHA256:  openConsoleSHA256,
 	}, nil
 }
 

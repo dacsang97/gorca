@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,14 +166,27 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 	}
 	mux := NewTerminalMultiplexer(ws, clientID)
 
+	var caps []string
+	var initialStatus *StatusResult
+	statusCtx, cancelStatus := context.WithTimeout(ctx, 5*time.Second)
+	var status StatusResult
+	if err := ws.Call(statusCtx, "status.get", map[string]any{}, &status); err == nil {
+		caps = slices.Clone(status.Capabilities)
+		stCopy := status
+		initialStatus = &stCopy
+	}
+	cancelStatus()
+
 	return &Client{
-		Local:       local,
-		WS:          ws,
-		Mux:         mux,
-		RuntimeID:   meta.RuntimeID,
-		UserDataDir: opts.RuntimeInfo.UserDataDir,
-		DeviceID:    cred.DeviceID,
-		WSEndpoint:  wsEndpoint,
+		Local:         local,
+		WS:            ws,
+		Mux:           mux,
+		RuntimeID:     meta.RuntimeID,
+		UserDataDir:   opts.RuntimeInfo.UserDataDir,
+		DeviceID:      cred.DeviceID,
+		WSEndpoint:    wsEndpoint,
+		Capabilities:  caps,
+		InitialStatus: initialStatus,
 	}, nil
 }
 

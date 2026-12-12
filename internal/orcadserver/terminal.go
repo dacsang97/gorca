@@ -426,23 +426,27 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 	}
 	// Send graphics defaults with the create request: a detached PTY worker
 	// can outlive the runtime binary that originally started it.
-	for _, pair := range [][2]string{{"PI_FORCE_IMAGE_PROTOCOL", "kitty"}, {"PI_KITTY_PLACEHOLDERS", "1"}} {
-		key, fallback := pair[0], pair[1]
-		_, explicit := envMap[key]
-		if !explicit && runtime.GOOS == "windows" {
-			for name := range envMap {
-				if strings.EqualFold(name, key) {
-					explicit = true
-					break
+	// Skip forcing Kitty graphics on Windows inbox ConPTY (kernel32.dll), which
+	// strips ESC _ and prints APC payloads like "Ga=d,d=A,q=2" as visible text.
+	if ptyhost.SupportsKittyGraphics() {
+		for _, pair := range [][2]string{{"PI_FORCE_IMAGE_PROTOCOL", "kitty"}, {"PI_KITTY_PLACEHOLDERS", "1"}} {
+			key, fallback := pair[0], pair[1]
+			_, explicit := envMap[key]
+			if !explicit && runtime.GOOS == "windows" {
+				for name := range envMap {
+					if strings.EqualFold(name, key) {
+						explicit = true
+						break
+					}
 				}
 			}
-		}
-		if !explicit {
-			value, inherited := os.LookupEnv(key)
-			if !inherited {
-				value = fallback
+			if !explicit {
+				value, inherited := os.LookupEnv(key)
+				if !inherited {
+					value = fallback
+				}
+				envMap[key] = value
 			}
-			envMap[key] = value
 		}
 	}
 

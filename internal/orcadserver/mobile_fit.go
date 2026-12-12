@@ -17,6 +17,13 @@ type mobileFitEntry struct {
 	RestoreGen     uint64
 }
 
+type desktopViewportOwner struct {
+	conn     *paired.Connection
+	streamID uint32
+	cols     int
+	rows     int
+}
+
 type desktopMuxTarget struct {
 	conn     *paired.Connection
 	muxReqID string
@@ -298,7 +305,106 @@ func (m *multiplex) clearTerminalMobileState(handle string) {
 	}
 	m.mobileFitMu.Lock()
 	delete(m.mobileFits, handle)
+	delete(m.desktopOwners, handle)
 	m.mobileFitMu.Unlock()
+}
+
+func (m *multiplex) isDesktopOwnerAlive(owner desktopViewportOwner, handle string) bool {
+	if m == nil || owner.conn == nil || owner.streamID == 0 || owner.conn.Context().Err() != nil {
+		return false
+	}
+	m.mu.Lock()
+	var st *terminalStream
+	if connStreams := m.streams[owner.conn]; connStreams != nil {
+		st = connStreams[owner.streamID]
+	}
+	m.mu.Unlock()
+	if st == nil || st.handle != handle || st.isMobile || st.subReqID != "" {
+		return false
+	}
+	st.mu.Lock()
+	paused := st.paused
+	st.mu.Unlock()
+	return !paused
+}
+
+func (m *multiplex) activeDesktopOwner(handle string) (desktopViewportOwner, bool) {
+	if m == nil || handle == "" {
+		return desktopViewportOwner{}, false
+	}
+	m.mobileFitMu.Lock()
+	owner, ok := m.desktopOwners[handle]
+	m.mobileFitMu.Unlock()
+	if !ok {
+		return desktopViewportOwner{}, false
+	}
+	if !m.isDesktopOwnerAlive(owner, handle) {
+		m.mobileFitMu.Lock()
+		if cur, exists := m.desktopOwners[handle]; exists && cur == owner {
+			delete(m.desktopOwners, handle)
+		}
+		m.mobileFitMu.Unlock()
+		return desktopViewportOwner{}, false
+	}
+	return owner, true
+}
+
+func (m *multiplex) setDesktopOwner(handle string, owner desktopViewportOwner) {
+	if m == nil || handle == "" || owner.conn == nil || owner.streamID == 0 {
+		return
+	}
+	m.mobileFitMu.Lock()
+	if m.desktopOwners == nil {
+		m.desktopOwners = make(map[string]desktopViewportOwner)
+	}
+	m.desktopOwners[handle] = owner
+	m.mobileFitMu.Unlock()
+}
+
+func (m *multiplex) releaseDesktopOwner(ctx context.Context, handle string, conn *paired.Connection, streamID uint32) {
+	if m == nil || handle == "" || conn == nil || streamID == 0 {
+		return
+	}
+	m.mobileFitMu.Lock()
+	owner, ok := m.desktopOwners[handle]
+	if !ok || owner.conn != conn || owner.streamID != streamID {
+		m.mobileFitMu.Unlock()
+		return
+	}
+	delete(m.desktopOwners, handle)
+	held := m.mobileFits != nil && m.mobileFits[handle] != nil && m.mobileFits[handle].Held
+	m.mobileFitMu.Unlock()
+	if !held {
+		cols, rows := m.currentPtySize(ctx, handle)
+		m.broadcastMobileStateToDesktop(ctx, handle, mobileFitEntry{Held: false, Cols: cols, Rows: rows}, "idle")
+	}
+}
+
+func (m *multiplex) emitDesktopFitToStream(ctx context.Context, c *paired.Connection, s *terminalStream, mode string, cols, rows int) {
+	if m == nil || c == nil || s == nil || s.isMobile || s.subReqID != "" {
+		return
+	}
+	m.mu.Lock()
+	reqID := m.muxReqIDs[c]
+	m.mu.Unlock()
+	if reqID == "" {
+		return
+	}
+	fitJSON, _ := json.Marshal(map[string]any{
+		"type":     "fit-override-changed",
+		"streamId": s.id,
+		"mode":     mode,
+		"cols":     cols,
+		"rows":     rows,
+	})
+	fitEnv, _ := json.Marshal(orcarpc.Response{
+		ID:        reqID,
+		OK:        true,
+		Streaming: true,
+		Result:    fitJSON,
+		Meta:      &orcarpc.EnvelopeMeta{RuntimeID: m.server.id},
+	})
+	_ = c.SendText(ctx, fitEnv)
 }
 
 func (m *multiplex) emitInitialMobileStateToStream(ctx context.Context, c *paired.Connection, s *terminalStream, defaultCols, defaultRows int) {
@@ -324,7 +430,13 @@ func (m *multiplex) emitInitialMobileStateToStream(ctx context.Context, c *paire
 		snap.Cols, snap.Rows = defaultCols, defaultRows
 	}
 
-	m.sendMobileStateEvents(ctx, desktopMuxTarget{conn: c, muxReqID: reqID, streamID: s.id}, snap, "idle")
+	var owner *desktopViewportOwner
+	if !snap.Held {
+		if o, ok := m.activeDesktopOwner(s.handle); ok {
+			owner = &o
+		}
+	}
+	m.sendMobileStateEvents(ctx, desktopMuxTarget{conn: c, muxReqID: reqID, streamID: s.id}, snap, owner, "idle")
 }
 
 func (m *multiplex) broadcastMobileStateToDesktop(ctx context.Context, handle string, snap mobileFitEntry, fallbackDriverKind string) {
@@ -353,25 +465,37 @@ func (m *multiplex) broadcastMobileStateToDesktop(ctx context.Context, handle st
 	}
 	m.mu.Unlock()
 
+	var owner *desktopViewportOwner
+	if !snap.Held {
+		if o, ok := m.activeDesktopOwner(handle); ok {
+			owner = &o
+		}
+	}
 	for _, t := range targets {
-		m.sendMobileStateEvents(ctx, t, snap, fallbackDriverKind)
+		m.sendMobileStateEvents(ctx, t, snap, owner, fallbackDriverKind)
 	}
 }
 
-func (m *multiplex) sendMobileStateEvents(ctx context.Context, target desktopMuxTarget, snap mobileFitEntry, fallbackDriverKind string) {
+func (m *multiplex) sendMobileStateEvents(ctx context.Context, target desktopMuxTarget, snap mobileFitEntry, owner *desktopViewportOwner, fallbackDriverKind string) {
 	if target.conn == nil || target.muxReqID == "" {
 		return
 	}
 	mode := "desktop-fit"
+	cols, rows := snap.Cols, snap.Rows
 	if snap.Held {
 		mode = "mobile-fit"
+	} else if owner != nil && (owner.conn != target.conn || owner.streamID != target.streamID) {
+		mode = "remote-desktop-fit"
+		if owner.cols > 0 && owner.rows > 0 {
+			cols, rows = owner.cols, owner.rows
+		}
 	}
 	fitJSON, _ := json.Marshal(map[string]any{
 		"type":     "fit-override-changed",
 		"streamId": target.streamID,
 		"mode":     mode,
-		"cols":     snap.Cols,
-		"rows":     snap.Rows,
+		"cols":     cols,
+		"rows":     rows,
 	})
 	fitEnv, _ := json.Marshal(orcarpc.Response{
 		ID:        target.muxReqID,
