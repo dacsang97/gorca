@@ -98,6 +98,7 @@ type App struct {
 	sessionTabTitles   map[string]sessionTabTitleEntry
 	inactiveTabTitles  map[string]map[string]string
 	agentInventory     map[string]agentInventory
+	shellInventory     map[string]shellChoiceInventory
 	settingsWindow     atomic.Pointer[mygo.Window]
 
 	gitData         gitpane.PanelData
@@ -235,6 +236,7 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 		return
 	}
 	a.agentInventory = nil
+	a.shellInventory = nil
 	a.localHookTitles = nil
 	a.localHookMessages = nil
 	a.sessionTabTitles = nil

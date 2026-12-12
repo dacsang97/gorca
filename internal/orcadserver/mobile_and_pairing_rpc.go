@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -1188,14 +1189,30 @@ func (s *runtimeServer) buildRuntimeStatus(principal *paired.Principal, rawParam
 		appVer = PairedCompatAppVersion
 	}
 
+	var termWinShell string
+	if runtime.GOOS == "windows" {
+		cfg := s.readHostWindowsShellSettings(context.Background())
+		termWinShell = cfg.DefaultShell
+		if canon, ok := orcad.CanonicalizeWindowsShellOverride(termWinShell); ok {
+			termWinShell = canon
+		}
+		if orcad.IsWindowsGitBashShell(termWinShell) && orcad.ResolveGitBashPath() == "" {
+			termWinShell = orcad.WindowsShellPowerShell
+		}
+		if termWinShell == "" {
+			termWinShell = orcad.WindowsShellPowerShell
+		}
+	}
+
 	res := orcarpc.StatusResult{
-		RuntimeID:      s.id,
-		PID:            os.Getpid(),
-		AppVersion:     appVer,
-		Version:        appVer,
-		HostPlatform:   platform,
-		MachineName:    machine,
-		HostDescriptor: desc,
+		RuntimeID:            s.id,
+		PID:                  os.Getpid(),
+		AppVersion:           appVer,
+		Version:              appVer,
+		HostPlatform:         platform,
+		TerminalWindowsShell: termWinShell,
+		MachineName:          machine,
+		HostDescriptor:       desc,
 		RemoteUpdateSupport: &orcarpc.RemoteUpdateSupport{
 			InstallMode: "unsupported-headless-serve",
 			Automatic:   false,

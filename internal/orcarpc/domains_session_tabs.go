@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 )
 
 type SessionTabGroup struct {
@@ -274,13 +275,115 @@ func (c *Client) SessionTabsClosePane(ctx context.Context, worktreeID, tabID, le
 	return c.Call(ctx, "session.tabs.close", params, nil)
 }
 
+const (
+	SessionTabsCreateTerminalShellCapability  = "session-tabs.create-terminal-shell.v1"
+	SessionTabsTerminalShellChoicesCapability = "session-tabs.terminal-shell-choices.v1"
+)
+
+// TerminalShellChoice describes one selectable terminal shell option returned by the host.
+type TerminalShellChoice struct {
+	ID        string `json:"id"`
+	Shell     string `json:"shell"`
+	Label     string `json:"label"`
+	Path      string `json:"path,omitempty"`
+	IsDefault bool   `json:"isDefault,omitempty"`
+}
+
+// TerminalShellChoicesResult mirrors Orca's session.tabs.terminalShellChoices response
+// (canonical `shells` array for mobile/desktop parity plus optional rich `choices` metadata).
+type TerminalShellChoicesResult struct {
+	Shells           []string              `json:"shells"`
+	Choices          []TerminalShellChoice `json:"choices,omitempty"`
+	DefaultShell     string                `json:"defaultShell,omitempty"`
+	HostPlatform     string                `json:"hostPlatform,omitempty"`
+	PwshAvailable    bool                  `json:"pwshAvailable,omitempty"`
+	GitBashAvailable bool                  `json:"gitBashAvailable,omitempty"`
+	WSLAvailable     bool                  `json:"wslAvailable,omitempty"`
+	WSLDistros       []string              `json:"wslDistros,omitempty"`
+}
+
+// MenuChoices returns rich choices aligned with the host's selectable `shells` list.
+// When talking to an upstream Orca host that only returns `shells: ["powershell.exe", ...]`,
+// choices are synthesized with Orca's standard labels and launch targets.
+func (r *TerminalShellChoicesResult) MenuChoices() []TerminalShellChoice {
+	if r == nil || len(r.Shells) == 0 {
+		return nil
+	}
+	byID := make(map[string]TerminalShellChoice, len(r.Choices))
+	for _, ch := range r.Choices {
+		if ch.ID != "" {
+			byID[strings.ToLower(ch.ID)] = ch
+		}
+	}
+	out := make([]TerminalShellChoice, 0, len(r.Shells))
+	for i, sh := range r.Shells {
+		sh = strings.TrimSpace(sh)
+		if sh == "" {
+			continue
+		}
+		if ch, ok := byID[strings.ToLower(sh)]; ok {
+			if ch.Shell == "" {
+				ch.Shell = sh
+			}
+			if ch.Label == "" {
+				ch.Label = defaultWindowsShellLabel(sh)
+			}
+			ch.IsDefault = i == 0
+			out = append(out, ch)
+			continue
+		}
+		out = append(out, TerminalShellChoice{
+			ID:        sh,
+			Shell:     sh,
+			Label:     defaultWindowsShellLabel(sh),
+			IsDefault: i == 0,
+		})
+	}
+	return out
+}
+
+func defaultWindowsShellLabel(shell string) string {
+	switch strings.ToLower(strings.TrimSpace(shell)) {
+	case "powershell.exe", "powershell":
+		return "PowerShell"
+	case "pwsh.exe", "pwsh":
+		return "PowerShell 7"
+	case "cmd.exe", "cmd":
+		return "CMD Prompt"
+	case "git-bash":
+		return "Git Bash"
+	case "wsl.exe", "wsl":
+		return "WSL"
+	default:
+		return shell
+	}
+}
+
+// SessionTabsTerminalShellChoices queries the workspace execution host for selectable terminal shells.
+func (c *Client) SessionTabsTerminalShellChoices(ctx context.Context, worktreeID string) (*TerminalShellChoicesResult, error) {
+	params := map[string]any{}
+	if wt := strings.TrimSpace(worktreeID); wt != "" {
+		params["worktree"] = WorktreeSelector(wt)
+	}
+	var res TerminalShellChoicesResult
+	if err := c.Call(ctx, "session.tabs.terminalShellChoices", params, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
 func (c *Client) SessionTabsCreateTerminal(ctx context.Context, worktreeID string, targetGroupID string) (*SessionTabItem, error) {
-	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, "", "", "")
+	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, "", "", "", "")
+}
+
+// SessionTabsCreateTerminalWithShell opens a terminal tab using an explicit host shell selection.
+func (c *Client) SessionTabsCreateTerminalWithShell(ctx context.Context, worktreeID, targetGroupID, shell string) (*SessionTabItem, error) {
+	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, "", shell, "", "")
 }
 
 // SessionTabsCreateAgent opens a terminal tab for an installed agent on the workspace host.
 func (c *Client) SessionTabsCreateAgent(ctx context.Context, worktreeID, targetGroupID, agentID string) (*SessionTabItem, error) {
-	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, agentID, "", "")
+	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, agentID, "", "", "")
 }
 
 // SessionTabsResumeAutomationRun focuses the run's live terminal tab if still alive,
@@ -310,7 +413,7 @@ func (c *Client) SessionTabsResumeAutomationRun(ctx context.Context, worktreeID,
 
 // SessionTabsSplitTerminal starts a terminal beside the group containing sourceTabID.
 func (c *Client) SessionTabsSplitTerminal(ctx context.Context, worktreeID, sourceTabID, direction string) error {
-	_, err := c.sessionTabsCreateTerminal(ctx, worktreeID, sourceTabID, "", direction, "")
+	_, err := c.sessionTabsCreateTerminal(ctx, worktreeID, sourceTabID, "", "", direction, "")
 	return err
 }
 
@@ -328,11 +431,11 @@ func (c *Client) SessionTabsSplitPane(ctx context.Context, worktreeID, parentTab
 	if !slices.Contains(status.Capabilities, TerminalInTabSplitCapability) {
 		return errors.New("the connected runtime does not support splitting inside a terminal tab")
 	}
-	_, err = c.sessionTabsCreateTerminal(ctx, worktreeID, parentTabID, "", direction, leafID)
+	_, err = c.sessionTabsCreateTerminal(ctx, worktreeID, parentTabID, "", "", direction, leafID)
 	return err
 }
 
-func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targetGroupID, agentID, splitDirection, afterLeafID string) (*SessionTabItem, error) {
+func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targetGroupID, agentID, shell, splitDirection, afterLeafID string) (*SessionTabItem, error) {
 	params := map[string]any{
 		"worktree": WorktreeSelector(worktreeID),
 		"activate": true,
@@ -349,6 +452,9 @@ func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targ
 	}
 	if agentID != "" {
 		params["agent"] = agentID
+	}
+	if strings.TrimSpace(shell) != "" {
+		params["shell"] = strings.TrimSpace(shell)
 	}
 	var res struct {
 		Tab *SessionTabItem `json:"tab"`

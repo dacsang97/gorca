@@ -761,6 +761,9 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 
 		file, args := resolveShellCommand(req)
 		envPairs := buildBridgeEnvPairs(req.Env, req.EnvToDelete)
+		if runtime.GOOS == "windows" && orcad.IsGitForWindowsBashPath(file) && !hasEnvKeyCaseInsensitive(envPairs, "CHERE_INVOKING") {
+			envPairs = append(envPairs, [2]string{"CHERE_INVOKING", "1"})
+		}
 		resuming := false
 		if sess.resume != nil {
 			envPairs = append(envPairs, [2]string{resumeTokenEnv, sess.resume.token})
@@ -1125,10 +1128,19 @@ func (w *daemonWorker) killFenced(ctx context.Context, sessionID, incarnationID 
 	}
 }
 
+func hasEnvKeyCaseInsensitive(pairs [][2]string, key string) bool {
+	for _, kv := range pairs {
+		if strings.EqualFold(kv[0], key) {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveShellCommand(req CreateRequest) (string, []string) {
 	shell := strings.TrimSpace(req.ShellOverride)
 	if runtime.GOOS == "windows" {
-		if req.TerminalWindowsWSLDistro != "" && shell == "" {
+		if req.TerminalWindowsWSLDistro != "" && (shell == "" || orcad.IsWSLShellName(shell)) {
 			if wslPath, err := exec.LookPath("wsl.exe"); err == nil {
 				args := []string{"-d", req.TerminalWindowsWSLDistro}
 				if req.Command != "" {
@@ -1137,34 +1149,94 @@ func resolveShellCommand(req CreateRequest) (string, []string) {
 				return wslPath, args
 			}
 		}
-		if shell == "" {
-			if strings.EqualFold(req.TerminalWindowsPowerShellImplementation, "pwsh") {
-				if p, err := exec.LookPath("pwsh.exe"); err == nil {
-					shell = p
-				}
+		if canon, ok := orcad.CanonicalizeWindowsShellOverride(shell); ok {
+			shell = canon
+		}
+		switch {
+		case shell == "":
+			if p := orcad.ResolveWindowsPowerShellLaunch(
+				orcad.WindowsShellPowerShell,
+				req.TerminalWindowsPowerShellImplementation,
+				orcad.ResolvePwshPath(),
+				orcad.ResolveWindowsPowerShellPath(),
+			); p != "" {
+				shell = p
+			} else if p := orcad.ResolveWindowsCmdPath(); p != "" {
+				shell = p
+			} else {
+				shell = "cmd.exe"
 			}
-			if shell == "" {
-				if p, err := exec.LookPath("powershell.exe"); err == nil {
-					shell = p
-				} else if cs := strings.TrimSpace(os.Getenv("COMSPEC")); cs != "" {
-					shell = cs
-				} else {
-					shell = "cmd.exe"
-				}
+		case orcad.IsWindowsGitBashShell(shell) || strings.EqualFold(shell, "bash.exe") || strings.EqualFold(shell, "bash"):
+			if gb := orcad.ResolveGitBashPath(); gb != "" {
+				shell = gb
+			} else if p := orcad.ResolveWindowsPowerShellLaunch(
+				orcad.WindowsShellPowerShell,
+				req.TerminalWindowsPowerShellImplementation,
+				orcad.ResolvePwshPath(),
+				orcad.ResolveWindowsPowerShellPath(),
+			); p != "" {
+				shell = p
+			} else {
+				shell = "powershell.exe"
+			}
+		case strings.EqualFold(shell, orcad.WindowsShellPowerShell):
+			if p := orcad.ResolveWindowsPowerShellLaunch(
+				orcad.WindowsShellPowerShell,
+				req.TerminalWindowsPowerShellImplementation,
+				orcad.ResolvePwshPath(),
+				orcad.ResolveWindowsPowerShellPath(),
+			); p != "" {
+				shell = p
+			}
+		case strings.EqualFold(shell, orcad.WindowsShellPwsh):
+			if p := orcad.ResolveWindowsPowerShellLaunch(
+				orcad.WindowsShellPwsh,
+				orcad.WindowsShellPwsh,
+				orcad.ResolvePwshPath(),
+				orcad.ResolveWindowsPowerShellPath(),
+			); p != "" {
+				shell = p
+			}
+		case strings.EqualFold(shell, orcad.WindowsShellCmd):
+			if p := orcad.ResolveWindowsCmdPath(); p != "" {
+				shell = p
+			}
+		case orcad.IsWSLShellName(shell):
+			if wslPath, err := exec.LookPath("wsl.exe"); err == nil {
+				shell = wslPath
 			}
 		}
 		if len(req.TerminalShellArgs) > 0 {
 			return shell, req.TerminalShellArgs
 		}
 		base := strings.ToLower(filepath.Base(shell))
+		if orcad.IsGitForWindowsBashPath(shell) || base == "bash.exe" || base == "bash" {
+			if req.Command != "" {
+				return shell, []string{"-lc", req.Command}
+			}
+			return shell, []string{"--login", "-i"}
+		}
+		if base == "wsl.exe" || base == "wsl" {
+			var args []string
+			if req.TerminalWindowsWSLDistro != "" {
+				args = append(args, "-d", req.TerminalWindowsWSLDistro)
+			}
+			if req.Command != "" {
+				args = append(args, "--", "sh", "-lc", req.Command)
+			}
+			return shell, args
+		}
 		if strings.Contains(base, "pwsh") || strings.Contains(base, "powershell") {
 			if req.Command != "" {
 				return shell, []string{"-NoLogo", "-Command", req.Command}
 			}
 			return shell, []string{"-NoLogo"}
 		}
-		if strings.Contains(base, "cmd") && req.Command != "" {
-			return shell, []string{"/C", req.Command}
+		if strings.Contains(base, "cmd") {
+			if req.Command != "" {
+				return shell, []string{"/C", req.Command}
+			}
+			return shell, []string{"/K", "chcp 65001 > nul"}
 		}
 		return shell, nil
 	}

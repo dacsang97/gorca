@@ -49,7 +49,9 @@ func ResolvePTYStartupShell(explicitShell string) (string, AgentStartupShell) {
 			return "cmd.exe", StartupShellCmd
 		}
 		base := strings.ToLower(filepath.Base(sh))
-		if strings.HasPrefix(sh, "/") || base == "sh" || base == "bash" || base == "zsh" || base == "dash" || base == "ksh" {
+		if strings.HasPrefix(sh, "/") ||
+			base == "sh" || base == "bash" || base == "bash.exe" || base == "git-bash" ||
+			base == "wsl" || base == "wsl.exe" || base == "zsh" || base == "dash" || base == "ksh" {
 			return sh, StartupShellPosix
 		}
 		if strings.Contains(base, "pwsh") || strings.Contains(base, "powershell") {

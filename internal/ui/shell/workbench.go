@@ -401,9 +401,7 @@ func menuItemWithIcon(m *ui.Menu, label string, icon *ui.SVG) *ui.MenuItem {
 
 func (a *App) buildNewTabMenu(m *ui.Menu, pane *splittree.Node, worktreeID string, zoomed, multiPane bool) {
 	paneID := pane.PaneID
-	if menuItemWithIcon(m, "Terminal", icons.Terminal).Shortcut(ui.Cmd, ui.KeyT).Chosen() {
-		a.createTerminalTabAsync(paneID, worktreeID)
-	}
+	a.buildTerminalShellMenuItems(m, pane, worktreeID)
 	if menuItemWithIcon(m, "Browser", icons.Globe).Chosen() {
 		a.createBrowserTabAsync(paneID, worktreeID)
 	}
