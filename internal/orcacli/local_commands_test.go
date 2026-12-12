@@ -39,6 +39,27 @@ func TestSkillsGetServesBundledGuide(t *testing.T) {
 	}
 }
 
+func TestSkillsInstallAndUpdateRejectBlankSkillEntries(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
+	for _, command := range []string{"install", "update"} {
+		t.Run(command, func(t *testing.T) {
+			for _, flags := range [][]string{
+				{"--skill", ""},
+				{"--skill", "orchestration", "--skill", " \t", "--skill", "orca-cli"},
+			} {
+				var out, errOut bytes.Buffer
+				argv := append([]string{"skills", command, "--dry-run"}, flags...)
+				code := Run(context.Background(), argv, dir, nil, &out, &errOut)
+				if code != 1 || !strings.Contains(errOut.String(), "--skill must not be empty") {
+					t.Fatalf("%q: expected blank --skill error, got exit %d: %s%s", argv, code, out.String(), errOut.String())
+				}
+			}
+		})
+	}
+}
+
 func TestInlineFileFlagsRejectBlankFileWithoutRejectingInlineClear(t *testing.T) {
 	dir := t.TempDir()
 	body := filepath.Join(dir, "body.md")

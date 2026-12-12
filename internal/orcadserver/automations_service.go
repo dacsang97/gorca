@@ -305,7 +305,7 @@ func (svc *AutomationService) getOrCreateLane(automationID string) *automationLa
 }
 
 // TickOnce evaluates all enabled automations on the active profile against `clock.Now()`,
-// folding missed runs outside grace, deduplicating `(automationId, scheduledFor)`, advancing `nextRunAt`,
+// folding missed runs outside grace, deduplicating scheduled occurrences, advancing `nextRunAt`,
 // and dispatching due runs on each automation's serialized lane.
 func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, sem chan struct{}) {
 	if ctx.Err() != nil {
@@ -364,7 +364,7 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 			continue
 		}
 
-		// Check `(automationId, scheduledFor)` deduplication across stored runs (including folded occurrences).
+		// Only scheduled history, including folded skips, can satisfy a scheduled slot.
 		if hasRecordedOccurrence(runs, auto.ID, latestOcc) {
 			// Advance stale `nextRunAt` only if we are NOT on a pristine post-cutover DB without a live run to launch.
 			if auto.NextRunAt <= latestOcc && !pristineCutover {
@@ -489,7 +489,7 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 
 func hasRecordedOccurrence(runs []AutomationRun, automationID string, scheduledFor int64) bool {
 	for _, r := range runs {
-		if r.AutomationID != automationID {
+		if r.AutomationID != automationID || r.Trigger != "scheduled" {
 			continue
 		}
 		if r.ScheduledFor == scheduledFor {

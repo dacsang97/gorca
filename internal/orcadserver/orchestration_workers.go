@@ -250,7 +250,8 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	if agent == "" {
 		return nil, rpcError("invalid_argument", "--agent is required (for example --agent claude)")
 	}
-	title := firstNonempty(strings.TrimSpace(p.TaskTitle), strings.TrimSpace(p.DisplayName), taskTitleFromSpec(spec))
+	explicitTitle := firstNonempty(strings.TrimSpace(p.TaskTitle), strings.TrimSpace(p.DisplayName))
+	title := firstNonempty(explicitTitle, taskTitleFromSpec(spec))
 
 	// Validate the launch before creating anything.
 	if _, _, _, rpcErr := workerLaunchCommand(agent, p.Model, nil); rpcErr != nil {
@@ -289,10 +290,16 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 		return nil, rpcErr
 	}
 	falseVal := false
-	out, rpcErr := s.catalog.mutateCreateTerminalTab(ctx, mustJSON(map[string]any{
-		"worktree": "id:" + wt.ID, "title": orcarpc.AgentCLIName(agent) + " · " + title,
-		"agent": agent, "command": command, "shell": shell, "env": env, "activate": &falseVal,
-	}))
+	label := orcarpc.AgentCLIName(agent) + " · " + title
+	params := map[string]any{
+		"worktree": "id:" + wt.ID, "agent": agent, "command": command, "shell": shell, "env": env, "activate": &falseVal,
+	}
+	fallbackTitle := label
+	if explicitTitle != "" {
+		params["title"] = label
+		fallbackTitle = ""
+	}
+	out, rpcErr := s.catalog.createTerminalTabWithFallbackTitle(ctx, mustJSON(params), fallbackTitle)
 	if rpcErr != nil {
 		h.mu.Lock()
 		if t := h.taskLocked(taskID); t != nil {

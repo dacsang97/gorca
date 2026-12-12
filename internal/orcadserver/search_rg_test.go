@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -77,6 +78,55 @@ func TestHardenedRipgrepAdversarialAndUTF8Columns(t *testing.T) {
 		if matches[0].Column != 12 {
 			t.Fatalf("expected 1-based UTF-8 rune column 12, got %d", matches[0].Column)
 		}
+	}
+}
+
+func TestRipgrepRegexCRLFLineAnchors(t *testing.T) {
+	if _, ok := rgAvailable(); !ok {
+		t.Skip("rg is unavailable")
+	}
+
+	dir := t.TempDir()
+	for _, f := range []struct{ name, text string }{
+		{"unix.txt", "TODO\ntodo\n"},
+		{"win.txt", "TODO\r\ntodo\r\n"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, f.name), []byte(f.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	both := []rgLineMatch{
+		{RelPath: "unix.txt", Line: 1, Column: 1, Text: "TODO"},
+		{RelPath: "win.txt", Line: 1, Column: 1, Text: "TODO"},
+	}
+	for _, tc := range []struct {
+		name       string
+		query      string
+		ignoreCase bool
+		want       []rgLineMatch
+	}{
+		{name: "line anchor", query: `TODO$`, want: both},
+		{name: "negated case folding", query: `(?-i:TODO)$`, ignoreCase: true, want: both},
+		{name: "non-CR escape", query: `TOD\x4f$`, want: both},
+		{name: "escaped backslash", query: `\\x0d|TODO$`, want: both},
+		{name: "carriage return", query: `TODO\r$`, want: both[1:]},
+		{name: "hex carriage return", query: `TODO\x{0D}$`, want: both[1:]},
+		{name: "end of input", query: `TODO\z|never$`, want: both[:1]},
+		{name: "negated multiline", query: `(?-m:TODO$)`, want: both[:1]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			matches, truncated, ok := searchWorkspaceContentRG(context.Background(), dir, root, tc.query, true, false, !tc.ignoreCase, 10)
+			slices.SortFunc(matches, func(a, b rgLineMatch) int { return strings.Compare(a.RelPath, b.RelPath) })
+			if !ok || truncated || !slices.Equal(matches, tc.want) {
+				t.Fatalf("query %q: got (%+v, truncated=%v, ok=%v), want %+v", tc.query, matches, truncated, ok, tc.want)
+			}
+		})
 	}
 }
 

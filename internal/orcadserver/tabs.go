@@ -634,17 +634,20 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 			saved := paneLayouts[item.ID]
 			if leaves := terminalPaneLeaves(saved.Root); len(leaves) > 0 {
 				start := len(projected)
-				for _, leaf := range leaves {
+				for i, leaf := range leaves {
 					row := item
+					if i > 0 {
+						row.CustomTitle = ""
+					}
 					row.ParentTabID, row.LeafID = item.ID, leaf
 					row.ID = terminalPaneRowID(item.ID, leaf)
-					row.Title = firstNonempty(saved.TitlesByLeafID[leaf], item.Title)
+					row.Title = firstNonempty(row.CustomTitle, saved.TitlesByLeafID[leaf], item.Title)
 					matched := findLive(func(rec orcarpc.TerminalInfo) bool {
 						parent, boundLeaf := terminalTabIdentity(rec)
 						return parent == item.ID && boundLeaf == leaf
 					})
 					if matched == nil {
-						matched = materializePane(item.ID, leaf, row.Title, item.ID+"::"+leaf)
+						matched = materializePane(item.ID, leaf, row.CustomTitle, item.ID+"::"+leaf)
 					}
 					if matched != nil {
 						bind(&row, matched)
@@ -667,7 +670,7 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 			})
 			// A snapshot racing an owned PTY's exit must not start another process.
 			if matched == nil {
-				matched = materializePane(item.ID, item.ID, item.Title, item.ID)
+				matched = materializePane(item.ID, item.ID, item.CustomTitle, item.ID)
 			}
 			if matched != nil {
 				bind(&item, matched)
@@ -730,6 +733,7 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 			Type:          "terminal",
 			ID:            tabID,
 			Title:         firstNonempty(rec.Title, "Terminal"),
+			CustomTitle:   rec.CustomTitle,
 			ParentTabID:   parentID,
 			LeafID:        leafID,
 			PtyID:         firstNonempty(rec.PtyID, rec.Handle),
@@ -840,7 +844,7 @@ func (c catalog) spawnTabTerminal(
 		Worktree:    "id:" + strings.TrimPrefix(worktree, "id:"),
 		Cwd:         cwdOverride,
 		Shell:       shellOverride,
-		Title:       firstNonempty(title, "Terminal"),
+		Title:       title,
 		Command:     command,
 		LaunchAgent: launchAgent,
 		TabID:       tabID,
@@ -1908,6 +1912,10 @@ func persistClosedSessionTabs(ctx context.Context, store *profile.Store, wt stri
 }
 
 func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
+	return c.createTerminalTabWithFallbackTitle(ctx, rawParams, "")
+}
+
+func (c catalog) createTerminalTabWithFallbackTitle(ctx context.Context, rawParams json.RawMessage, fallbackTitle string) (any, *orcarpc.RPCError) {
 	store := c.currentStore()
 	if store == nil {
 		return nil, rpcError("migration_required", "Complete profile migration before creating tabs")
@@ -1946,6 +1954,7 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 
 	reqAgent := strings.TrimSpace(firstNonempty(p.LaunchAgent, p.Agent))
 	cmdStr := strings.TrimSpace(p.Command)
+	explicitTitle := strings.TrimSpace(p.Title)
 	resumeRunID := strings.TrimSpace(p.ResumeAutomationRunID)
 	var resumeAuto *Automation
 	if resumeRunID != "" {
@@ -1966,7 +1975,9 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		}
 		p.Shell = resolvedShell
 		p.Cwd = resolvedCwd
-		p.Title = resolvedTitle
+		if explicitTitle == "" {
+			fallbackTitle = resolvedTitle
+		}
 		p.Env = resolvedEnv
 		resumeAuto = matchedAuto
 	}
@@ -1978,18 +1989,17 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	if cmdStr == "" && reqAgent != "" {
 		cmdStr, p.Shell, p.Env = detectedAgentCommand(reqAgent, p.Shell, p.Env)
 	}
-	title := strings.TrimSpace(p.Title)
-	if title == "" {
+	if fallbackTitle == "" {
 		if reqAgent != "" {
-			title = strings.ToUpper(reqAgent[:1]) + reqAgent[1:]
+			fallbackTitle = strings.ToUpper(reqAgent[:1]) + reqAgent[1:]
 		} else {
-			title = "Terminal"
+			fallbackTitle = "Terminal"
 		}
 	}
 	if p.AfterLeafID != "" {
 		item, rpcErr := c.createTerminalPaneSplit(ctx, store, wt, p.AfterTabID, p.AfterLeafID, p.SplitDirection, orcarpc.TerminalCreateParams{
-			LeafID: tabID, Title: title, Shell: p.Shell, Command: cmdStr, LaunchAgent: reqAgent, Cwd: p.Cwd, Env: p.Env,
-		}, makeActive)
+			LeafID: tabID, Title: explicitTitle, Shell: p.Shell, Command: cmdStr, LaunchAgent: reqAgent, Cwd: p.Cwd, Env: p.Env,
+		}, fallbackTitle, makeActive)
 		if rpcErr != nil {
 			return nil, rpcErr
 		}
@@ -2002,7 +2012,7 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	var spawned orcarpc.TerminalInfo
 	if c.server != nil && c.server.terminal != nil && c.server.terminal.host != nil {
 		var ptyErr *orcarpc.RPCError
-		spawned, ptyErr = c.spawnTabTerminal(ctx, wt, tabID, tabID, title, p.Shell, cmdStr, reqAgent, p.Cwd, p.Env)
+		spawned, ptyErr = c.spawnTabTerminal(ctx, wt, tabID, tabID, explicitTitle, p.Shell, cmdStr, reqAgent, p.Cwd, p.Env)
 		if ptyErr != nil {
 			return nil, ptyErr
 		}
@@ -2011,6 +2021,10 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 		}
 	}
 
+	var savedCustom *string
+	if spawned.Handle == "" && explicitTitle != "" {
+		savedCustom = &explicitTitle
+	}
 	_, err := store.MutateDomains(ctx, []string{"workspaceSession", "workspaceSessionsByHostId"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		sess := parseRawSessionMap(cur["workspaceSession"])
 		hydrateWorktreeFromLocalHostSession(sess, cur["workspaceSessionsByHostId"], wt)
@@ -2030,9 +2044,10 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 			terms = make(map[string][]profile.SessionTerminalTab)
 		}
 		terms[wt] = append(terms[wt], profile.SessionTerminalTab{
-			ID:         entityID,
-			WorktreeID: wt,
-			Title:      title,
+			ID:          entityID,
+			WorktreeID:  wt,
+			Title:       fallbackTitle,
+			CustomTitle: savedCustom,
 		})
 		sess["tabsByWorktree"], _ = json.Marshal(terms)
 
@@ -2047,7 +2062,8 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 			GroupID:     groupID,
 			WorktreeID:  wt,
 			ContentType: "terminal",
-			Label:       title,
+			Label:       fallbackTitle,
+			CustomLabel: savedCustom,
 			SortOrder:   float64(len(unified[wt])),
 			CreatedAt:   nowMS,
 		})
@@ -2083,7 +2099,8 @@ func (c catalog) mutateCreateTerminalTab(ctx context.Context, rawParams json.Raw
 	tabItem := orcarpc.SessionTabItem{
 		Type:        "terminal",
 		ID:          tabID,
-		Title:       title,
+		Title:       firstNonempty(explicitTitle, spawned.Title, fallbackTitle),
+		CustomTitle: explicitTitle,
 		LaunchAgent: normalizeAgentSlug(reqAgent),
 		IsActive:    makeActive,
 	}

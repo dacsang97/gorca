@@ -347,7 +347,7 @@ func (a *App) saveEditorDoc(doc *editorpane.DocState, force bool) {
 	if force {
 		expSig = ""
 	}
-	res, err := cl.FilesWriteIfUnchanged(context.Background(), doc.WorktreeID, doc.FilePath, doc.State.Buffer.String(), expSig, 0)
+	res, err := cl.FilesWriteIfUnchanged(context.Background(), doc.WorktreeID, doc.FilePath, doc.FileText(), expSig, 0)
 	if err != nil {
 		a.PostToast("Save failed: " + err.Error())
 		return

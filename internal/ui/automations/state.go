@@ -89,6 +89,7 @@ type EditorDraft struct {
 	Weekday                string
 	CustomSchedule         string // 5-field cron or RRULE
 	Timezone               string
+	originalTimezone       string
 	MissedRunGraceMinutes  string
 	PrecheckCommand        string
 	PrecheckTimeoutSeconds string
@@ -849,6 +850,7 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 		keepStr = strconv.Itoa(*a.KeepCleanWorkspaces)
 	}
 	preset, hhmm, interval, weekday, custom := inferDraftScheduleFromRRule(a.RRule)
+	tz := firstNonEmptyStr(a.Timezone, defaultIANATimezone())
 	advOpen := strings.TrimSpace(model) != "" ||
 		strings.TrimSpace(a.ExtraAgentArgs) != "" ||
 		strings.TrimSpace(precheckCmd) != ""
@@ -877,7 +879,8 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 		IntervalHours:          interval,
 		Weekday:                weekday,
 		CustomSchedule:         custom,
-		Timezone:               firstNonEmptyStr(a.Timezone, defaultIANATimezone()),
+		Timezone:               tz,
+		originalTimezone:       tz,
 		MissedRunGraceMinutes:  graceStr,
 		PrecheckCommand:        precheckCmd,
 		PrecheckTimeoutSeconds: precheckTimeout,

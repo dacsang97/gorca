@@ -198,7 +198,7 @@ func (s *runtimeServer) closeOwnedTerminal(ctx context.Context, principal *paire
 	return map[string]any{"close": map[string]any{"handle": rec.Handle, "closed": true}}, nil
 }
 
-func (c catalog) createTerminalPaneSplit(ctx context.Context, store *profile.Store, wt, sourceTab, sourceLeaf, direction string, launch orcarpc.TerminalCreateParams, activate bool) (orcarpc.SessionTabItem, *orcarpc.RPCError) {
+func (c catalog) createTerminalPaneSplit(ctx context.Context, store *profile.Store, wt, sourceTab, sourceLeaf, direction string, launch orcarpc.TerminalCreateParams, fallbackTitle string, activate bool) (orcarpc.SessionTabItem, *orcarpc.RPCError) {
 	if c.server == nil || c.server.terminal == nil || c.server.terminal.host == nil {
 		return orcarpc.SessionTabItem{}, rpcError("terminal_liveness_unavailable", "Native terminal host is not available")
 	}
@@ -286,10 +286,7 @@ func (c catalog) createTerminalPaneSplit(ctx context.Context, store *profile.Sto
 		if parentLayout.TitlesByLeafID == nil {
 			parentLayout.TitlesByLeafID = make(map[string]string)
 		}
-		if parentLayout.TitlesByLeafID[leaf] == "" && source.Title != "" {
-			parentLayout.TitlesByLeafID[leaf] = source.Title
-		}
-		parentLayout.TitlesByLeafID[launch.LeafID] = launch.Title
+		parentLayout.TitlesByLeafID[launch.LeafID] = fallbackTitle
 		layouts[parent] = encodeTerminalPaneLayout(raw, parentLayout)
 		sess[terminalLayoutsField], _ = json.Marshal(layouts)
 
@@ -301,7 +298,7 @@ func (c catalog) createTerminalPaneSplit(ctx context.Context, store *profile.Sto
 				terms = make(map[string][]profile.SessionTerminalTab)
 			}
 			if !slices.ContainsFunc(lookupSliceByWorktree(terms, wt), func(tab profile.SessionTerminalTab) bool { return tab.ID == parent }) {
-				terms[wt] = append(terms[wt], profile.SessionTerminalTab{ID: parent, WorktreeID: wt, Title: firstNonempty(source.Title, "Terminal")})
+				terms[wt] = append(terms[wt], profile.SessionTerminalTab{ID: parent, WorktreeID: wt, Title: "Terminal"})
 				sess["tabsByWorktree"], _ = json.Marshal(terms)
 			}
 		}
@@ -319,7 +316,7 @@ func (c catalog) createTerminalPaneSplit(ctx context.Context, store *profile.Sto
 		_ = c.closeTabTerminal(cleanup, spawned)
 		return orcarpc.SessionTabItem{}, rpcError("runtime_error", err.Error())
 	}
-	item := terminalPaneItem(spawned, launch.Title)
+	item := terminalPaneItem(spawned, fallbackTitle)
 	item.IsActive = activate
 	return item, nil
 }
@@ -357,7 +354,7 @@ func keepTerminalPaneParentInGroup(sess map[string]json.RawMessage, wt, parent, 
 func terminalPaneItem(rec orcarpc.TerminalInfo, title string) orcarpc.SessionTabItem {
 	parent, leaf := terminalTabIdentity(rec)
 	return orcarpc.SessionTabItem{
-		Type: "terminal", ID: terminalPaneRowID(parent, leaf), Title: firstNonempty(rec.Title, title, "Terminal"),
+		Type: "terminal", ID: terminalPaneRowID(parent, leaf), Title: firstNonempty(rec.Title, title, "Terminal"), CustomTitle: rec.CustomTitle,
 		ParentTabID: parent, LeafID: leaf, PtyID: firstNonempty(rec.PtyID, rec.Handle), IncarnationID: rec.IncarnationID,
 		Terminal: rec.Handle, Status: "ready", LaunchAgent: rec.LaunchAgent,
 	}
@@ -366,13 +363,14 @@ func terminalPaneItem(rec orcarpc.TerminalInfo, title string) orcarpc.SessionTab
 func snapshotTerminalPaneLayout(saved profile.SessionTerminalLayout, rows []orcarpc.SessionTabItem) *orcarpc.TerminalParentLayout {
 	layout := &orcarpc.TerminalParentLayout{
 		Root: saved.Root, ActiveLeafID: saved.ActiveLeafID, ExpandedLeafID: saved.ExpandedLeafID,
-		TitlesByLeafID: saved.TitlesByLeafID,
+		TitlesByLeafID: make(map[string]string, len(rows)),
 	}
 	if !slices.ContainsFunc(rows, func(tab orcarpc.SessionTabItem) bool { return tab.LeafID == layout.ActiveLeafID }) {
 		layout.ActiveLeafID = rows[0].LeafID
 	}
 	for i := range rows {
 		tab := &rows[i]
+		layout.TitlesByLeafID[tab.LeafID] = tab.Title
 		if tab.PtyID == "" {
 			continue
 		}

@@ -450,7 +450,6 @@ func (svc *AutomationService) executeDetachedPTYRun(
 		createRaw, _ := json.Marshal(map[string]any{
 			"worktree":    "id:" + wt.ID,
 			"cwd":         wt.Path,
-			"title":       firstNonempty(run.Title, auto.Name),
 			"command":     plan.Command,
 			"shell":       plan.Shell,
 			"launchAgent": normAgent,
@@ -460,7 +459,7 @@ func (svc *AutomationService) executeDetachedPTYRun(
 		})
 		// An argv prompt can finish before terminal tab creation returns.
 		dispatchedAt = time.Now().UnixMilli()
-		createdOut, rpcErr := svc.s.catalog.mutateCreateTerminalTab(ctx, createRaw)
+		createdOut, rpcErr := svc.s.catalog.createTerminalTabWithFallbackTitle(ctx, createRaw, firstNonempty(run.Title, auto.Name))
 		if rpcErr != nil {
 			return run, errors.New(rpcErr.Message)
 		}

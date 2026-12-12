@@ -23,6 +23,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"golang.org/x/text/unicode/norm"
 )
 
 func findLiveTestPtyHost(t *testing.T) string {
@@ -377,6 +378,85 @@ func TestMobileFileOpenAndDiffCallerNavigationAndInventory(t *testing.T) {
 	rawParams, _ := json.Marshal(map[string]any{"worktree": "id:folder::" + wtA.Path, "relativePath": "src/app.ts"})
 	if _, rpcErr, handled := headlessCat.dispatchFilesExtra(ctx, nil, localrpc.Request{Method: "files.open", Params: rawParams}); !handled || rpcErr == nil || rpcErr.Code != "renderer_unavailable" {
 		t.Fatalf("expected renderer_unavailable when store is nil, got handled=%v err=%+v", handled, rpcErr)
+	}
+}
+
+func TestResolveTerminalPathMacWorkspaceUnicodePrefix(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("only macOS local workspaces fold Unicode path spellings")
+	}
+	parent := t.TempDir()
+	root := filepath.Join(parent, "Caf\u00e9")
+	alias := filepath.Join(parent, "Cafe\u0301")
+	suffix := "re\u0301sume\u0301.md"
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, suffix), []byte("workspace file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(alias, suffix)); os.IsNotExist(err) {
+		t.Skip("test filesystem distinguishes NFC and NFD paths")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(parent, "outside.md")
+	if err := os.WriteFile(outside, []byte("not a workspace file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	s, _ := newTestParityServer(t)
+	s.catalog.server = s
+	ctx := t.Context()
+	call := func(method string, params any) any {
+		t.Helper()
+		out, rpcErr := s.dispatchLocal(ctx, localrpc.Request{ID: method, Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatalf("%s: %v", method, rpcErr)
+		}
+		return out
+	}
+	call("repo.add", map[string]string{"path": root, "kind": "folder"})
+	var listed worktreeList
+	if err := json.Unmarshal(mustJSON(call("worktree.list", nil)), &listed); err != nil || len(listed.Worktrees) != 1 {
+		t.Fatalf("expected one registered workspace, got %+v (%v)", listed, err)
+	}
+	wt := listed.Worktrees[0]
+	canonRoot := canonicalExistingRoot(wt.Path)
+	other := filepath.Join(filepath.Dir(canonRoot), norm.NFD.String(filepath.Base(canonRoot)))
+	if other == canonRoot {
+		other = filepath.Join(filepath.Dir(canonRoot), norm.NFC.String(filepath.Base(canonRoot)))
+	}
+	target := filepath.Join(other, suffix)
+	res := call("files.resolveTerminalPath", map[string]string{
+		"worktree": "id:" + wt.ID,
+		"pathText": target + ":3:4",
+	}).(map[string]any)
+	open, _ := res["openTarget"].(map[string]any)
+	if res["exists"] != true || res["worktree"] != wt.ID || res["relativePath"] != suffix ||
+		open["kind"] != "worktree-file" || open["relativePath"] != suffix {
+		t.Fatalf("alternate Unicode root spelling did not resolve to workspace file: %+v", res)
+	}
+
+	if _, ok := pathContainedWithinRoot(target, canonRoot, false); ok {
+		t.Fatal("exact matching treated different Unicode spellings as equivalent")
+	}
+	wrongCase := filepath.Join(filepath.Dir(other), strings.ToLower(filepath.Base(other)), suffix)
+	if _, ok := pathContainedWithinRoot(wrongCase, canonRoot, true); ok {
+		t.Fatal("Unicode folding also folded case")
+	}
+	if _, ok := pathContainedWithinRoot(filepath.Join(other, "escape.md"), canonRoot, true); ok {
+		t.Fatal("folded containment allowed a symlink to escape the registered root")
+	}
+	sibling := other + "-sibling"
+	if err := os.Mkdir(sibling, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := pathContainedWithinRoot(sibling, canonRoot, true); ok {
+		t.Fatal("folded containment matched a partial root component")
 	}
 }
 
