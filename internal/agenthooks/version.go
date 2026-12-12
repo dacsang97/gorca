@@ -131,6 +131,10 @@ func executableExists(path string) bool {
 // ProbeCLIVersion runs `<binaryPath> --version` with a bounded timeout and isolated scratch
 // home for Codex, caching results per `(realPath, size, mtime)` for 2 minutes.
 func ProbeCLIVersion(provider, binaryPath string) string {
+	return probeCLIVersion(context.Background(), provider, binaryPath)
+}
+
+func probeCLIVersion(parent context.Context, provider, binaryPath string) string {
 	if binaryPath == "" {
 		return ""
 	}
@@ -151,7 +155,7 @@ func ProbeCLIVersion(provider, binaryPath string) string {
 	}
 	versionCacheMu.Unlock()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
 	defer cancel()
 
 	var scratchDir string
@@ -163,6 +167,8 @@ func ProbeCLIVersion(provider, binaryPath string) string {
 	}
 
 	cmd := exec.CommandContext(ctx, binaryPath, "--version")
+	// A CLI wrapper can leave a child holding the output pipe after cancellation.
+	cmd.WaitDelay = 250 * time.Millisecond
 	orcad.HideConsoleWindow(cmd)
 	env := os.Environ()
 	binDir := filepath.Dir(binaryPath)
@@ -173,6 +179,9 @@ func ProbeCLIVersion(provider, binaryPath string) string {
 	cmd.Env = env
 
 	out, _ := cmd.CombinedOutput()
+	if parent.Err() != nil {
+		return ""
+	}
 	ver := ParseProviderVersionOutput(provider, string(out))
 
 	versionCacheMu.Lock()
@@ -265,6 +274,10 @@ func CheckProviderVersionGate(provider, version string) (supported bool, minFloo
 }
 
 func inspectProviderPreflight(provider, homeDir, configPath string, enabled bool) (ProviderStatus, bool) {
+	return probeProviderPreflight(context.Background(), provider, homeDir, configPath, enabled)
+}
+
+func probeProviderPreflight(ctx context.Context, provider, homeDir, configPath string, enabled bool) (ProviderStatus, bool) {
 	st := ProviderStatus{
 		Provider:    provider,
 		DisplayName: ProviderDisplayName(provider),
@@ -277,7 +290,7 @@ func inspectProviderPreflight(provider, homeDir, configPath string, enabled bool
 		return st, false
 	}
 	st.BinaryPath = binPath
-	st.Version = ProbeCLIVersion(provider, binPath)
+	st.Version = probeCLIVersion(ctx, provider, binPath)
 	if ok, floor := CheckProviderVersionGate(provider, st.Version); !ok {
 		st.State = "unsupported"
 		st.Detail = fmt.Sprintf("%s %s is older than minimum supported %s.", st.DisplayName, st.Version, floor)

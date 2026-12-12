@@ -2,6 +2,7 @@ package agenthooks
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -151,10 +152,30 @@ func (s *Suite) InstallAll() ([]ProviderStatus, error) {
 	if err != nil {
 		return nil, err
 	}
-	var errs []error
+	err = s.repair(context.Background(), home, goos)
+	return s.InspectAll(true), err
+}
 
+// Repair refreshes adapter files without collecting UI status. Orcad cancels
+// startup repair on shutdown so provider version checks cannot delay a restart.
+func (s *Suite) Repair(ctx context.Context) error {
+	home, goos, err := s.resolveEnv()
+	if err != nil {
+		return err
+	}
+	return s.repair(ctx, home, goos)
+}
+
+func (s *Suite) repair(ctx context.Context, home, goos string) error {
+	var errs []error
 	for _, p := range SupportedProviders {
-		pre, eligible := inspectProviderPreflight(p, home, "", true)
+		if ctx.Err() != nil {
+			break
+		}
+		pre, eligible := probeProviderPreflight(ctx, p, home, "", true)
+		if ctx.Err() != nil {
+			break
+		}
 		if !eligible {
 			continue
 		}
@@ -174,7 +195,7 @@ func (s *Suite) InstallAll() ([]ProviderStatus, error) {
 		}
 	}
 
-	return s.InspectAll(true), errors.Join(errs...)
+	return errors.Join(append(errs, ctx.Err())...)
 }
 
 // RemoveAll unregisters only GOrca-owned entries and artifacts across all providers.

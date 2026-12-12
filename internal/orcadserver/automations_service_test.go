@@ -466,8 +466,51 @@ func TestAutomationWorkspaceNewPerRunCollisionAndFailClosedOrcaYAMLTrust(t *test
 		run.Status = "completed"
 		return run, nil
 	}
-	srv.automations.StartWithClock(ctx, time.Now, time.Hour, 0)
+	// Subscribe before dispatch so even a fast completion wakes the reader.
+	// Keep the scheduler settled out of this manual-run test.
+	events := make(chan json.RawMessage, clientEventQueueSize)
+	srv.clientEvents = map[string]*clientEventSubscriber{"setup": {events: events}}
+	srv.automations.StartWithClock(ctx, time.Now, time.Hour, time.Hour)
 	defer srv.automations.Quiesce()
+
+	runAndWait := func(auto Automation) AutomationRun {
+		t.Helper()
+		out, rpcErr := srv.dispatch(ctx, nil, localrpc.Request{
+			ID: "run", Method: "automation.runNow", Params: mustJSON(map[string]string{"id": auto.ID}),
+		})
+		if rpcErr != nil {
+			t.Fatalf("runNow %s: %+v", auto.Name, rpcErr)
+		}
+		run := out.(map[string]any)["run"].(AutomationRun)
+		// Git checkout and a cold PowerShell launch can outlast a short
+		// polling window. Never inspect the marker or queue another run early.
+		timeout := time.NewTimer(time.Minute)
+		defer timeout.Stop()
+		for !IsFinalAutomationRunStatus(run.Status) {
+			select {
+			case _, ok := <-events:
+				if !ok {
+					t.Fatal("setup event stream closed")
+				}
+			case <-timeout.C:
+				t.Fatalf("timed out waiting for %s (%s): %s", auto.Name, run.ID, run.Status)
+			}
+			_, runs, err := loadAutomationSnapshotFromStore(ctx, srv.catalog.currentStore())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range runs {
+				if r.ID == run.ID {
+					run = r
+					break
+				}
+			}
+		}
+		if run.Status != "completed" {
+			t.Fatalf("%s did not complete: %s", auto.Name, mustJSON(run))
+		}
+		return run
+	}
 
 	// 1. Fail-closed test: `setupDecision: "run"` with EMPTY `setupTrustHash` MUST NOT execute `orca.yaml`!
 	untrustedParams, _ := json.Marshal(map[string]any{
@@ -486,25 +529,7 @@ func TestAutomationWorkspaceNewPerRunCollisionAndFailClosedOrcaYAMLTrust(t *test
 	}
 	uAuto := uOut.(map[string]any)["automation"].(Automation)
 
-	runReq, _ := json.Marshal(map[string]string{"id": uAuto.ID})
-	if _, rpcErr := srv.dispatch(ctx, nil, localrpc.Request{ID: "r1", Method: "automation.runNow", Params: runReq}); rpcErr != nil {
-		t.Fatalf("runNow untrusted: %+v", rpcErr)
-	}
-
-	// Wait for run completion
-	var finishedUntrusted AutomationRun
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		_, runs, _ := loadAutomationSnapshotFromStore(ctx, srv.catalog.currentStore())
-		if len(runs) > 0 && runs[0].Status == "completed" {
-			finishedUntrusted = runs[0]
-			break
-		}
-		time.Sleep(30 * time.Millisecond)
-	}
-	if finishedUntrusted.Status != "completed" {
-		t.Fatalf("untrusted run did not complete: %+v", finishedUntrusted)
-	}
+	finishedUntrusted := runAndWait(uAuto)
 	if finishedUntrusted.SetupSkippedReason != "setup-changed" || finishedUntrusted.SetupSkippedContent == nil || finishedUntrusted.SetupSkippedContent.TrustHash != approvedHash {
 		t.Fatalf("expected fail-closed setupSkippedReason=\"setup-changed\" with hash %s, got %+v", approvedHash, finishedUntrusted)
 	}
@@ -512,7 +537,7 @@ func TestAutomationWorkspaceNewPerRunCollisionAndFailClosedOrcaYAMLTrust(t *test
 		t.Fatal("FAIL-CLOSED VIOLATION: orca.yaml setup script executed without approved setupTrustHash!")
 	}
 
-	// 2. Approved `setupTrustHash` + two rapid runs in the same second -> both create unique `-r<runNumber>` worktrees with `createdBaseOid` and run setup!
+	// 2. Each approved run must execute setup in a distinct worktree.
 	trustedParams, _ := json.Marshal(map[string]any{
 		"name":           "Trusted Setup",
 		"prompt":         "Audit",
@@ -531,23 +556,9 @@ func TestAutomationWorkspaceNewPerRunCollisionAndFailClosedOrcaYAMLTrust(t *test
 	tAuto := tOut.(map[string]any)["automation"].(Automation)
 
 	for runIdx := 1; runIdx <= 2; runIdx++ {
-		rr, _ := json.Marshal(map[string]string{"id": tAuto.ID})
-		if _, rpcErr := srv.dispatch(ctx, nil, localrpc.Request{ID: "rt", Method: "automation.runNow", Params: rr}); rpcErr != nil {
-			t.Fatalf("runNow #%d: %+v", runIdx, rpcErr)
-		}
-		waitUntil := time.Now().Add(5 * time.Second)
-		for time.Now().Before(waitUntil) {
-			_, runs, _ := loadAutomationSnapshotFromStore(ctx, srv.catalog.currentStore())
-			doneCount := 0
-			for _, r := range runs {
-				if r.AutomationID == tAuto.ID && r.Status == "completed" {
-					doneCount++
-				}
-			}
-			if doneCount >= runIdx {
-				break
-			}
-			time.Sleep(30 * time.Millisecond)
+		run := runAndWait(tAuto)
+		if run.RunNumber != runIdx || run.SetupSkippedReason != "" {
+			t.Fatalf("expected trusted setup #%d, got %s", runIdx, mustJSON(run))
 		}
 	}
 
