@@ -128,6 +128,9 @@ type agentHookManager struct {
 	// Optional override for focused unit tests without a live ptyhost child.
 	listLiveSessions liveSessionLookupFunc
 
+	adapterMu      sync.Mutex
+	repairAdapters func(context.Context) error
+
 	installAdapters func() ([]agenthooks.ProviderStatus, error)
 	removeAdapters  func() ([]agenthooks.ProviderStatus, error)
 	inspectAdapters func(enabled bool) []agenthooks.ProviderStatus
@@ -135,6 +138,8 @@ type agentHookManager struct {
 	mu              sync.Mutex
 	enabled         bool
 	receiverHealthy bool
+	repairCancel    context.CancelFunc
+	repairDone      <-chan struct{}
 	generation      uint64
 	byHandle        map[string]*paneHookBinding
 }
@@ -148,6 +153,7 @@ func newAgentHookManager(s *runtimeServer, root string) *agentHookManager {
 		dir:             dir,
 		bindingsDir:     filepath.Join(dir, "bindings"),
 		configPath:      filepath.Join(dir, "config.json"),
+		repairAdapters:  suite.Repair,
 		installAdapters: suite.InstallAll,
 		removeAdapters:  suite.RemoveAll,
 		inspectAdapters: suite.InspectAll,
@@ -225,7 +231,6 @@ func (m *agentHookManager) Start(ctx context.Context) {
 	m.httpServer = srv
 	m.startedAtMS = time.Now().UnixMilli()
 	m.receiverHealthy = true
-	enabled := m.enabled
 	m.mu.Unlock()
 
 	if err := m.publishDiscovery(discURL); err != nil {
@@ -238,16 +243,38 @@ func (m *agentHookManager) Start(ctx context.Context) {
 	}
 
 	m.recoverBindings(ctx)
-	if enabled && m.installAdapters != nil {
-		_, _ = m.installAdapters()
-	}
-
 	go func() {
 		_ = srv.Serve(ln)
 	}()
+	m.startAdapterRepair(ctx)
 	go func() {
 		<-ctx.Done()
 		m.Close()
+	}()
+}
+
+// Restored bindings can receive events immediately; probing third-party CLIs
+// and repairing their files must not hold daemon readiness.
+func (m *agentHookManager) startAdapterRepair(ctx context.Context) {
+	if !m.adapterMu.TryLock() {
+		return // An explicit settings change already owns adapter setup.
+	}
+	m.mu.Lock()
+	if !m.enabled {
+		m.mu.Unlock()
+		m.adapterMu.Unlock()
+		return
+	}
+	repairCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	m.repairCancel, m.repairDone = cancel, done
+	m.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		defer cancel()
+		defer m.adapterMu.Unlock()
+		_ = m.repairAdapters(repairCtx)
 	}()
 }
 
@@ -258,16 +285,23 @@ func (m *agentHookManager) Close() {
 	m.mu.Lock()
 	srv := m.httpServer
 	ln := m.ln
+	cancel, done := m.repairCancel, m.repairDone
 	m.httpServer = nil
 	m.ln = nil
 	m.receiverHealthy = false
 	m.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	if srv != nil {
 		_ = srv.Close()
 	}
 	if ln != nil {
 		_ = ln.Close()
+	}
+	if done != nil {
+		<-done
 	}
 	m.removeDiscoveryIfOwned()
 }
@@ -1458,6 +1492,15 @@ func (m *agentHookManager) SetEnabled(ctx context.Context, enabled bool) (agenth
 	if m == nil {
 		return agenthooks.SetupStatus{}, errors.New("agent hooks unavailable")
 	}
+	// Give an explicit setting change precedence over background repair.
+	m.mu.Lock()
+	cancel := m.repairCancel
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	m.adapterMu.Lock()
+	defer m.adapterMu.Unlock()
 
 	var affectedWTs []string
 	m.mu.Lock()
