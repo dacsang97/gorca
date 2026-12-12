@@ -79,6 +79,32 @@ func TestDetectAgentTitleMatchesOrcaTitleRules(t *testing.T) {
 	}
 }
 
+func TestAgentPresenceTracksEveryPaneInEachWorktree(t *testing.T) {
+	s := &runtimeServer{terminal: &terminals{}}
+	var sessions []ptyhost.Session
+	for _, rec := range []orcarpc.TerminalInfo{
+		{Handle: "term_a", WorktreeID: "one"},
+		{Handle: "term_b", WorktreeID: "two"},
+		{Handle: "term_c", WorktreeID: "one"},
+	} {
+		s.terminal.cacheDiskRecord(rec.Handle, rec)
+		sessions = append(sessions, ptyhost.Session{SessionID: rec.Handle, IsAlive: true, LastTitle: "shell"})
+	}
+	before := s.agentPresenceSignatures(sessions)
+	for _, i := range []int{0, 2} {
+		sessions[i].LastTitle = "claude - action required"
+		after := s.agentPresenceSignatures(sessions)
+		if after["one"].String() == before["one"].String() || after["two"].String() != before["two"].String() {
+			t.Fatalf("changing %s must change only its worktree's presence", sessions[i].SessionID)
+		}
+		sessions[i].LastTitle = "shell"
+	}
+	sessions[1].IsAlive = false
+	if got := s.agentPresenceSignatures(sessions); got["two"] != nil || got["one"].String() != before["one"].String() {
+		t.Fatal("closing the last pane must remove only its own worktree")
+	}
+}
+
 func TestResolveLiveTerminalAgentTitleStates(t *testing.T) {
 	longAgo := time.Now().Add(-time.Hour).UnixMilli()
 	resolve := func(title, launch string) *detectedTerminalAgent {

@@ -537,35 +537,7 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 				continue
 			}
 			s.agentHooks.pollCodexRosters(sessions.Sessions, codexRosters)
-			sigByWT := make(map[string]strings.Builder)
-			seenWT := make(map[string]bool)
-			for _, sess := range sessions.Sessions {
-				if !sess.IsAlive {
-					continue
-				}
-				rec, ok := s.terminal.record(sess)
-				if !ok || rec.WorktreeID == "" {
-					continue
-				}
-				det := resolveLiveTerminalAgentForServer(s, sess, rec)
-				agType, agState, agTool := "", "", ""
-				if det != nil {
-					agType, agState, agTool = det.AgentType, agentProcessStatus(det), det.ToolName
-				}
-				b := sigByWT[rec.WorktreeID]
-				b.WriteString(rec.Handle)
-				b.WriteByte('|')
-				b.WriteString(rec.Title)
-				b.WriteByte('|')
-				b.WriteString(agType)
-				b.WriteByte('|')
-				b.WriteString(agState)
-				b.WriteByte('|')
-				b.WriteString(agTool)
-				b.WriteByte(';')
-				sigByWT[rec.WorktreeID] = b
-				seenWT[rec.WorktreeID] = true
-			}
+			sigByWT := s.agentPresenceSignatures(sessions.Sessions)
 			rowsChanged := false
 			for wt, b := range sigByWT {
 				sig := b.String()
@@ -576,7 +548,7 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 				}
 			}
 			for wt := range lastSigByWT {
-				if !seenWT[wt] {
+				if sigByWT[wt] == nil {
 					delete(lastSigByWT, wt)
 					s.broadcastSessionTabsUpdated(wt)
 					rowsChanged = true
@@ -588,6 +560,38 @@ func (s *runtimeServer) startAgentPresenceWatcher(ctx context.Context) {
 			}
 		}
 	}()
+}
+
+func (s *runtimeServer) agentPresenceSignatures(sessions []ptyhost.Session) map[string]*strings.Builder {
+	// A non-empty Builder contains a self-pointer and must never be copied.
+	signatures := make(map[string]*strings.Builder)
+	for _, sess := range sessions {
+		rec, ok := s.terminal.record(sess)
+		if !ok || rec.WorktreeID == "" {
+			continue
+		}
+		b := signatures[rec.WorktreeID]
+		if b == nil {
+			b = new(strings.Builder)
+			signatures[rec.WorktreeID] = b
+		}
+		det := resolveLiveTerminalAgentForServer(s, sess, rec)
+		agType, agState, agTool := "", "", ""
+		if det != nil {
+			agType, agState, agTool = det.AgentType, agentProcessStatus(det), det.ToolName
+		}
+		b.WriteString(rec.Handle)
+		b.WriteByte('|')
+		b.WriteString(rec.Title)
+		b.WriteByte('|')
+		b.WriteString(agType)
+		b.WriteByte('|')
+		b.WriteString(agState)
+		b.WriteByte('|')
+		b.WriteString(agTool)
+		b.WriteByte(';')
+	}
+	return signatures
 }
 
 // resolvePaneForegroundAgentPID resolves a hook-reported process ID to the long-lived
