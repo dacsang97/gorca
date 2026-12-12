@@ -87,7 +87,7 @@ func (s *PaneSession) TriggerRestoreAll() {
 type ManagerCallbacks struct {
 	OnAppShortcut  func(mods ui.Modifiers, key ui.Key) bool
 	OnOpenSafeURL  func(safeURL string)
-	OnOpenFilePath func(worktreeID, rawLink string)
+	OnOpenFilePath func(worktreeID, terminalHandle, rawLink string)
 	OnToast        func(msg string)
 	OnTitleChanged func(handle, title string)
 	OnInvalidate   func()
@@ -443,7 +443,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 				OpenSafeURL: m.cb.OnOpenSafeURL,
 				OpenFilePath: func(rawPath string) {
 					if m.cb.OnOpenFilePath != nil {
-						m.cb.OnOpenFilePath(worktreeID, rawPath)
+						m.cb.OnOpenFilePath(worktreeID, handle, rawPath)
 					}
 				},
 				OnRejectedLink: func(bad, reason string) {

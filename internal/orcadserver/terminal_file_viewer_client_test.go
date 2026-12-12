@@ -26,7 +26,7 @@ func TestLocalClientPreviewsOutsideAndWorkspaceImages(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := lc.FilesResolveTerminalPath(ctx, wtA.ID, "file://"+filepath.ToSlash(shot))
+	res, err := lc.FilesResolveTerminalPath(ctx, wtA.ID, "", "file://"+filepath.ToSlash(shot))
 	if err != nil || res == nil || !res.Exists {
 		t.Fatalf("resolve outside file URL: %v %+v", err, res)
 	}

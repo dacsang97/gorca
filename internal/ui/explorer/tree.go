@@ -28,12 +28,7 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 	p := cb.Palette
 	view := t.view()
 	wtID := view.worktreeID
-	if t.renderedScope != view.scope {
-		t.outline = ui.OutlineState[treeItem]{}
-		t.selected = -1
-		t.action = treeAction{}
-		t.renderedScope = view.scope
-	}
+	t.syncOutline(view.scope)
 
 	rootMenu := func(m *ui.Menu) { t.pathMenu(c, m, view, treeItem{}, cb) }
 	panel := ui.Column(c).Fill().Background(p.BgPanel)
@@ -208,6 +203,16 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 				}
 			}
 		}).Fill().MinHeight(0).Padding(4, 5)
+		if t.revealFolder != "" {
+			target := treeItem{path: t.revealFolder, kind: folderItem}
+			for i := range o.Rows() {
+				if o.Item(i) == target {
+					o.List.ScrollTo(i, ui.Center)
+					t.revealFolder = ""
+					break
+				}
+			}
+		}
 	})
 
 	t.renderPathDialog(c, wtID, cb)

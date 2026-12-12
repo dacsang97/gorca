@@ -137,7 +137,7 @@ func (a *App) openOutsideFile(cl *orcarpc.Client, wtID, absPath, grantID string,
 // reopenOutsideFile reloads a restored or retried outside-workspace tab. Grants
 // expire, so the path is resolved again for a fresh one.
 func (a *App) reopenOutsideFile(cl *orcarpc.Client, wtID, absPath string, line, col int) {
-	res, err := cl.FilesResolveTerminalPath(context.Background(), wtID, absPath)
+	res, err := cl.FilesResolveTerminalPath(context.Background(), wtID, "", absPath)
 	if err != nil || res == nil || !res.Exists || res.IsDirectory || res.OpenTarget == nil || res.OpenTarget.GrantID == "" {
 		msg := "File is no longer available"
 		if err != nil {

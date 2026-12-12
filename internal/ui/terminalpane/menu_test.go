@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,6 +64,53 @@ func TestTerminalRightClickAndSelection(t *testing.T) {
 	tt.Release(4.5*x, 7)
 	if got := tt.Clipboard(); got != "hell" {
 		t.Fatalf("selection clipboard = %q, want hell", got)
+	}
+}
+
+func TestTerminalHoverAndClickLinks(t *testing.T) {
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	var urls, paths []string
+	term, err := terminal.New(terminal.Options{Conn: conn, OpenLink: func(link string) bool {
+		return HandleOpenLink(link, LinkCallbacks{
+			OpenSafeURL:  func(url string) { urls = append(urls, url) },
+			OpenFilePath: func(path string) { paths = append(paths, path) },
+		})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+
+	const url, folder = "https://example.org/docs", "./ref/orca"
+	term.Feed([]byte(url + " " + folder))
+	sess := &PaneSession{Term: term}
+	tt := ui.NewTester(func(c *ui.Context) { Render(c, sess, theme.Dark) }, 400, 200)
+	tt.Frame()
+	cols, _ := term.Size()
+	cell := float32(400) / float32(cols)
+	for _, tc := range []struct {
+		link string
+		col  int
+		path bool
+	}{
+		{url, 2, false},
+		{folder, len(url) + 3, true},
+	} {
+		x := (float32(tc.col) + 0.5) * cell
+		tt.Move(x, 7)
+		tt.HoldModifiers(ui.Cmd)
+		if got, isPath, _ := term.HoveredLink(); got != tc.link || isPath != tc.path || tt.Cursor() != ui.CursorPointer {
+			t.Fatalf("hover at %q: link=%q path=%t cursor=%v", tc.link, got, isPath, tt.Cursor())
+		}
+		tt.ClickAtWith(ui.Cmd, x, 7)
+		tt.HoldModifiers(0)
+	}
+	if !slices.Equal(urls, []string{url}) || !slices.Equal(paths, []string{folder}) {
+		t.Fatalf("opened urls=%q paths=%q", urls, paths)
 	}
 }
 
