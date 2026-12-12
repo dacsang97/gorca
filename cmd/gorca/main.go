@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/macosperm"
@@ -200,6 +199,7 @@ func main() {
 
 	layoutPath := filepath.Join(gorcaDataDir, "gorca-layout.json")
 	app := shell.NewApp(store, sup, layoutPath)
+	var cache runtimeCache
 	app.Invalidate = invalidate
 	app.ListRemoteServers = func(ctx context.Context) ([]orcarpc.SavedRemoteSummary, error) {
 		root, err := resolveRemoteCatalogRoot(goProfile)
@@ -229,7 +229,7 @@ func main() {
 				}
 			}
 		} else {
-			cl, _, err = connectSavedRemote(ctx, sup, goProfile, id, orcarpc.ConnectOptions{}, false)
+			cl, _, err = connectSavedRemote(ctx, sup, goProfile, id, orcarpc.ConnectOptions{}, nil)
 		}
 		if err != nil {
 			return sidebar.MachineCatalog{}, err
@@ -241,9 +241,9 @@ func main() {
 		var cl *orcarpc.Client
 		var err error
 		if id == "" {
-			cl, _, err = connectRuntime(ctx, sup, goProfile, "", orcarpc.ConnectOptions{CredentialDir: gorcaDataDir, Logger: log.Printf})
+			cl, _, err = connectRuntime(ctx, sup, goProfile, "", orcarpc.ConnectOptions{CredentialDir: gorcaDataDir, Logger: log.Printf}, nil)
 		} else {
-			cl, _, err = connectSavedRemote(ctx, sup, goProfile, id, orcarpc.ConnectOptions{}, false)
+			cl, _, err = connectSavedRemote(ctx, sup, goProfile, id, orcarpc.ConnectOptions{}, nil)
 		}
 		return cl, err
 	}
@@ -276,7 +276,11 @@ func main() {
 		if err != nil {
 			return err
 		}
-		return orcarpc.RemoveSavedRemote(root, id)
+		if err := orcarpc.RemoveSavedRemote(root, id); err != nil {
+			return err
+		}
+		cache.drop(id, nil)
+		return nil
 	}
 	app.LocalMachineAccess = func(ctx context.Context, revokeID string) ([]orcarpc.SanitizedPairedDevice, error) {
 		info, err := sup.Start(ctx)
@@ -366,6 +370,7 @@ func main() {
 		OnToast:        app.PostToast,
 		OnInvalidate:   invalidate,
 	})
+	cache.forget = termMgr.ForgetClient
 	app.SetTerminalAdapter(shell.TerminalAdapter{
 		Render: func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool) {
 			sess, _, errMsg := termMgr.Status(handle)
@@ -403,37 +408,42 @@ func main() {
 
 	rootCtx, rootCancel := context.WithCancel(context.Background())
 	go app.WatchAgents(rootCtx)
-	subscribeRuntime := func(client *orcarpc.Client) {
-		if evCh, err := client.SubscribeClientEvents(rootCtx); err == nil {
-			go func() {
-				for raw := range evCh {
-					if app.Client() != client {
-						return
-					}
-					app.HandleClientEvent(raw)
-				}
-			}()
+	// WS subscriptions live for the transport, not a visit. Drain events
+	// while parked without applying them or resubscribing on each return.
+	subscribeRuntime := func(r *desktopRuntime) {
+		ctx, stop := context.WithCancel(rootCtx)
+		r.stopEvents = stop
+		active := func() bool {
+			owner := r.owner.Load()
+			return owner != nil && app.Client() == owner
 		}
-		if dockCh, err := client.OrchestrationWorkerDockSubscribe(rootCtx, "default"); err == nil {
-			go func() {
-				for range dockCh {
-					if app.Client() != client {
-						return
+		go func() {
+			if evCh, err := r.client.SubscribeClientEvents(ctx); err == nil {
+				go func() {
+					for raw := range evCh {
+						if active() {
+							app.HandleClientEvent(raw)
+						}
 					}
-					go app.RefreshInitialData(rootCtx)
-				}
-			}()
-		}
-		if tabCh, err := client.SessionTabsSubscribeAll(rootCtx); err == nil && tabCh != nil {
-			go func() {
+				}()
+			}
+			if dockCh, err := r.client.OrchestrationWorkerDockSubscribe(ctx, "default"); err == nil {
+				go func() {
+					for range dockCh {
+						if active() {
+							go app.RefreshInitialData(rootCtx)
+						}
+					}
+				}()
+			}
+			if tabCh, err := r.client.SessionTabsSubscribeAll(ctx); err == nil && tabCh != nil {
 				for raw := range tabCh {
-					if app.Client() != client {
-						return
+					if active() {
+						app.HandleSessionTabsEvent(raw)
 					}
-					app.HandleSessionTabsEvent(raw)
 				}
-			}()
-		}
+			}
+		}()
 	}
 	var helpers *desktopHelpers
 	var helperAction func(string)
@@ -540,6 +550,7 @@ func main() {
 						}
 					}
 					accepted = true
+					cache.drop("", nil)
 					if previous != nil {
 						_ = previous.Close()
 					}
@@ -640,21 +651,28 @@ func main() {
 				app.SetClient(client)
 				status.Connected = true
 				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
-				subscribeRuntime(client)
+				restarted := &desktopRuntime{client: client}
+				restarted.owner.Store(client)
+				subscribeRuntime(restarted)
 				return errors.Join(retireErr, updateErr)
 			})
 		}
 	}
 	// Requests originate on the UI thread. Only the latest successfully
 	// validated destination may take ownership of the workbench.
-	var switchGeneration uint64
-	var cancelSwitch context.CancelFunc
-	clientOptions := func() (orcarpc.ConnectOptions, func(*orcarpc.Client)) {
-		var owner atomic.Pointer[orcarpc.Client]
+	var current *desktopRuntime
+	openRuntime := func(ctx context.Context, id string) (*desktopRuntime, error) {
+		r := &desktopRuntime{machineID: strings.TrimPrefix(id, "id:")}
 		connectionChanged := func(connected bool, err error) {
+			if !connected {
+				cache.disconnected(r)
+			}
+			cl := r.owner.Load()
+			if cl == nil {
+				return
+			}
 			mygo.RunOnMain(func() {
-				cl := owner.Load()
-				if cl == nil || app.Client() != cl {
+				if app.Client() != cl {
 					return
 				}
 				rt := store.Drain().Runtime
@@ -668,33 +686,60 @@ func main() {
 				}
 			})
 		}
-		return orcarpc.ConnectOptions{
+		opts := orcarpc.ConnectOptions{
 			CredentialDir: gorcaDataDir, Logger: log.Printf,
 			OnConnected:    func() { connectionChanged(true, nil) },
 			OnDisconnected: func(err error) { connectionChanged(false, err) },
-		}, owner.Store
-	}
-	app.OnActivateMachine = func(targetID, spaceID string, project *state.Project, after func()) {
-		if cancelSwitch != nil {
-			cancelSwitch()
 		}
-		switchGeneration++
-		generation := switchGeneration
+		var err error
+		r.client, r.status, err = connectRuntime(ctx, sup, goProfile, id, opts, &r.binding)
+		return r, err
+	}
+	type machineSwitch struct {
+		request shell.MachineActivation
+		cancel  context.CancelFunc
+	}
+	var pending *machineSwitch
+	app.OnCancelMachineSwitch = func() {
+		if pending != nil {
+			pending.cancel()
+			pending = nil
+			app.SetMachineSwitchPending("", false)
+		}
+	}
+	app.OnActivateMachine = func(request shell.MachineActivation) {
+		targetID, spaceID, project := request.MachineID, request.SpaceID, request.Project
+		if pending != nil {
+			// More clicks in the same destination only change the final tab.
+			if pending.request.Agent != nil && request.Agent != nil && pending.request.MachineID == targetID && pending.request.SpaceID == spaceID {
+				pending.request = request
+				return
+			}
+			pending.cancel()
+		}
 		swCtx, cancel := context.WithTimeout(rootCtx, 30*time.Second)
-		cancelSwitch = cancel
+		switching := &machineSwitch{request: request, cancel: cancel}
+		pending = switching
 		app.SetMachineSwitchPending(targetID, true)
 		go func() {
-			opts, bindEvents := clientOptions()
-			nextClient, nextStatus, err := connectRuntime(swCtx, sup, goProfile, targetID, opts)
+			next := cache.take(targetID)
+			if next != nil && !next.canResume(swCtx, sup, goProfile) {
+				cache.discard(next)
+				next = nil
+			}
+			var err error
+			if next == nil {
+				next, err = openRuntime(swCtx, targetID)
+			}
 			var target *orcarpc.WorktreeInfo
 			if err == nil && spaceID != "" {
-				target, err = nextClient.WorktreeShow(swCtx, spaceID)
+				target, err = next.client.WorktreeShow(swCtx, spaceID)
 				if err == nil && (target == nil || target.ID == "" || target.ArchivedFlag()) {
 					err = errors.New("Space is no longer available on that machine")
 				}
 			}
 			if err == nil && project != nil {
-				repos, listErr := nextClient.RepoList(swCtx)
+				repos, listErr := next.client.RepoList(swCtx)
 				if listErr != nil {
 					err = listErr
 				} else {
@@ -714,36 +759,50 @@ func main() {
 			}
 			mygo.RunOnMain(func() {
 				defer cancel()
-				if generation == switchGeneration {
+				latest := pending == switching
+				if latest {
+					pending = nil
 					app.SetMachineSwitchPending("", false)
 				}
-				if generation != switchGeneration || err != nil || swCtx.Err() != nil {
-					if nextClient != nil {
-						go nextClient.Close()
+				if err == nil {
+					err = swCtx.Err()
+				}
+				if err == nil && next.interrupted.Load() {
+					err = errors.New("machine disconnected during switch")
+				}
+				if !latest || err != nil {
+					if next.client != nil {
+						cache.discard(next)
 					}
-					if generation == switchGeneration {
-						if err == nil {
-							err = swCtx.Err()
-						}
+					if latest {
 						app.PostToast("Could not open machine: " + err.Error())
 					}
 					return
 				}
-				cancelSwitch = nil
 				prev := app.Client()
-				termMgr.RebindClient(nextClient)
+				termMgr.SwitchClient(next.client)
+				if current != nil {
+					owner := current.owner.Swap(nil)
+					if owner == prev && current.machineID != targetID {
+						cache.park(current)
+					} else {
+						cache.discard(current)
+					}
+				}
+				if prev != nil && (current == nil || prev.WS != current.client.WS) {
+					// An out-of-band runtime restart replaced the workbench client.
+					cache.discard(&desktopRuntime{client: prev})
+				}
+				current = next
 				app.SetSettingsRemote(targetID)
-				nextStatus.Connected = true
-				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: nextStatus})
-				app.SetMachineClient(nextClient, targetID, target, project)
-				if after != nil {
-					after()
+				next.status.Connected = true
+				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: next.status})
+				request := switching.request
+				request.Project = project
+				app.SetMachineClient(next.activate(), request, target)
+				if next.stopEvents == nil {
+					subscribeRuntime(next)
 				}
-				bindEvents(nextClient)
-				if prev != nil {
-					go prev.Close()
-				}
-				go subscribeRuntime(nextClient)
 				if helpers != nil && helpers.mu.TryLock() {
 					go func() {
 						defer helpers.mu.Unlock()
@@ -754,7 +813,7 @@ func main() {
 		}()
 	}
 	app.OnSwitchRemote = func(id string) {
-		app.OnActivateMachine(strings.TrimPrefix(id, "id:"), "", nil, nil)
+		app.OnActivateMachine(shell.MachineActivation{MachineID: strings.TrimPrefix(id, "id:")})
 	}
 
 	mygo.App.WhenReady(func() {
@@ -881,8 +940,8 @@ func main() {
 				}
 			}
 
-			opts, bindEvents := clientOptions()
-			client, status, err := connectRuntime(bootCtx, sup, goProfile, remoteID, opts)
+			startup, err := openRuntime(bootCtx, remoteID)
+			status := startup.status
 			if err != nil {
 				log.Printf("gorca: runtime connection failed: %v", err)
 				status.LastError = err.Error()
@@ -904,13 +963,13 @@ func main() {
 			}
 
 			mygo.RunOnMain(func() {
-				termMgr.SetClient(client)
+				current = startup
+				termMgr.SetClient(startup.client)
 				status.Connected = true
 				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
-				app.SetMachineClient(client, strings.TrimPrefix(remoteID, "id:"), nil, nil)
-				bindEvents(client)
+				app.SetMachineClient(startup.activate(), shell.MachineActivation{MachineID: startup.machineID}, nil)
 				go app.WatchMachineCatalogs(rootCtx)
-				go subscribeRuntime(client)
+				subscribeRuntime(startup)
 			})
 
 			if helpers != nil && helpers.mu.TryLock() {
@@ -927,6 +986,8 @@ func main() {
 	mygo.App.OnWillQuit(func(_ *mygo.QuitEvent) {
 		browserMgr.Shutdown()
 		rootCancel()
+		cache.clear()
+		app.FlushLayoutSaves()
 		if app.BrowserManager != nil && app.BrowserManager.CloseAll != nil {
 			app.BrowserManager.CloseAll()
 		}

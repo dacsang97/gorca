@@ -27,7 +27,17 @@ func localLANAddress() (string, error) {
 	return "", errors.New("no private LAN address available")
 }
 
-func connectSavedRemote(ctx context.Context, sup *orcad.Supervisor, goProfile, remoteID string, opts orcarpc.ConnectOptions, restoreForwards bool) (*orcarpc.Client, state.RuntimeStatus, error) {
+func savedForwards(root string) []byte {
+	if !orcad.HasCommittedMigration(root) {
+		return nil
+	}
+	raw, _ := orcad.ReadMirroredPairedPortForwards(root)
+	return raw
+}
+
+// Only a workbench connection requests a binding and restores saved forwards.
+// Background catalog probes never open listeners.
+func connectSavedRemote(ctx context.Context, sup *orcad.Supervisor, goProfile, remoteID string, opts orcarpc.ConnectOptions, binding *remoteBinding) (*orcarpc.Client, state.RuntimeStatus, error) {
 	var status state.RuntimeStatus
 	status.BindMode = "paired"
 	catalogRoot, err := resolveRemoteCatalogRoot(goProfile)
@@ -38,31 +48,34 @@ func connectSavedRemote(ctx context.Context, sup *orcad.Supervisor, goProfile, r
 	if err != nil {
 		return nil, status, err
 	}
-	resolved, rErr := catalog.Resolve(remoteID)
-	if rErr == nil {
-		opts.RemoteHTTPClient = orcarpc.TailnetHTTPClient(resolved.URL, catalogRoot, func(ctx context.Context) (*orcad.RuntimeMetadata, error) {
-			info, err := sup.Start(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return info.Metadata, nil
-		})
-		resolved.HTTPClient = opts.RemoteHTTPClient
+	resolved, err := catalog.Resolve(remoteID)
+	if err != nil {
+		return nil, status, err
 	}
+	opts.RemoteHTTPClient = orcarpc.TailnetHTTPClient(resolved.URL, catalogRoot, func(ctx context.Context) (*orcad.RuntimeMetadata, error) {
+		info, err := sup.Start(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return info.Metadata, nil
+	})
+	resolved.HTTPClient = opts.RemoteHTTPClient
 	for _, remote := range catalog.Summaries() {
 		if remote.ID == strings.TrimPrefix(remoteID, "id:") {
 			status.BindHost = remote.Host
 			break
 		}
 	}
-	client, err := catalog.Connect(ctx, remoteID, opts)
+	client, err := catalog.ConnectResolved(ctx, resolved, opts)
 	if err != nil {
 		// Never silently fall back to local runtime when a saved Remote Orca Server fails!
 		return nil, status, err
 	}
 	status.RuntimeID = client.RuntimeID
-	if restoreForwards && rErr == nil && orcad.HasCommittedMigration(catalogRoot) {
-		if rawPF, dErr := orcad.ReadMirroredPairedPortForwards(catalogRoot); dErr == nil && len(rawPF) > 0 {
+	if binding != nil {
+		rawPF := savedForwards(catalogRoot)
+		*binding = bindingFor(resolved, rawPF)
+		if len(rawPF) > 0 {
 			if pfSess, pfErr := orcarpc.RestoreSavedPortForwards(ctx, resolved, client.Capabilities, rawPF); pfErr == nil {
 				client.PortForwards = pfSess
 			}
@@ -71,9 +84,9 @@ func connectSavedRemote(ctx context.Context, sup *orcad.Supervisor, goProfile, r
 	return client, status, nil
 }
 
-func connectRuntime(ctx context.Context, sup *orcad.Supervisor, goProfile, remoteID string, opts orcarpc.ConnectOptions) (*orcarpc.Client, state.RuntimeStatus, error) {
+func connectRuntime(ctx context.Context, sup *orcad.Supervisor, goProfile, remoteID string, opts orcarpc.ConnectOptions, binding *remoteBinding) (*orcarpc.Client, state.RuntimeStatus, error) {
 	if remoteID != "" {
-		return connectSavedRemote(ctx, sup, goProfile, remoteID, opts, true)
+		return connectSavedRemote(ctx, sup, goProfile, remoteID, opts, binding)
 	}
 	var status state.RuntimeStatus
 	info, err := sup.Start(ctx)

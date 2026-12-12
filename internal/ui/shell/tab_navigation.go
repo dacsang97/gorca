@@ -95,17 +95,19 @@ func (a *App) sendQueuedHostTabSelections() {
 				break
 			}
 		}
-		a.mu.Unlock()
-
 		limit := 5 * time.Second
 		if selection.wakeKey != "" {
 			limit = 15 * time.Second
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		a.tabSelectionCancel = cancel
+		a.mu.Unlock()
+
 		err := sendHostTabSelection(ctx, selection)
 		cancel()
 
 		a.mu.Lock()
+		a.tabSelectionCancel = nil
 		a.tabSelectionSending = nil
 		sameClient := a.client == selection.client
 		latest := a.tabSelection == selection

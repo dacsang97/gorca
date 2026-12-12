@@ -131,21 +131,22 @@ func (a *App) RefreshInitialData(ctx context.Context) {
 		return
 	}
 	a.refreshInitRunning = true
-	a.refreshInitMu.Unlock()
 	for {
 		// One stalled host call must not hold every later refresh, a machine
 		// switch's included, behind it.
 		roundCtx, cancel := context.WithTimeout(ctx, refreshInitialDataTimeout)
+		a.refreshInitCancel = cancel
+		a.refreshInitMu.Unlock()
 		_ = a.refreshInitialDataWithWorktrees(roundCtx)
 		cancel()
 		a.refreshInitMu.Lock()
+		a.refreshInitCancel = nil
 		if !a.refreshInitPending {
 			a.refreshInitRunning = false
 			a.refreshInitMu.Unlock()
 			return
 		}
 		a.refreshInitPending = false
-		a.refreshInitMu.Unlock()
 	}
 }
 
@@ -278,12 +279,12 @@ func (a *App) activateWorktreeInfo(wt state.Worktree) {
 	if wt.ID == "" {
 		return
 	}
-	a.activateWorktreeTarget(wt, nil)
+	a.activateWorktreeTarget(wt, nil, false)
 }
 
 // Explicit workspace activation also refreshes the current workspace (e.g. on
 // reconnect). An agent jump only needs that work when crossing workspaces.
-func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem) {
+func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem, machineSwitch bool) {
 	cl := a.Client()
 	a.Layout.Lock()
 	switched := wt.ID != "" && !workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wt.ID)
@@ -296,13 +297,15 @@ func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem) 
 	if agent != nil {
 		if agent.TerminalHandle != "" || agent.SessionID != "" {
 			selected = a.selectAgentTabLocked(agent)
-		} else if !switched {
+		} else if !switched && !machineSwitch {
 			a.Layout.Unlock()
 			return
 		}
 	}
 	var attachTabs []splittree.Tab
-	activate := switched || agent == nil
+	// A restored layout may already name the destination, but the newly
+	// installed machine still needs its workspace panels and Store selection.
+	activate := switched || agent == nil || (machineSwitch && wt.ID != "")
 	if activate && a.TermManager != nil && a.TermManager.Attach != nil && cl != nil {
 		a.Layout.ForEachPane(func(pane *splittree.Node) {
 			if pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
@@ -345,14 +348,17 @@ func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem) 
 			return
 		}
 		_ = cl.WorktreeActivate(context.Background(), wtID)
-		if a.Client() != cl {
+		if a.Client() != cl || a.Explorer.CurrentWorktreeID() != wtID {
 			return
 		}
-		a.hydrateWorktreeTerminals(context.Background(), cl, wtID)
-		if a.Client() != cl {
-			return
+		// The machine's initial sync already reads every space. A live agent
+		// was attached above; don't race it with a second inventory restore.
+		if !machineSwitch || selected.Kind == "" {
+			a.hydrateWorktreeTerminals(context.Background(), cl, wtID)
 		}
-		a.loadExplorerDir(wtID, "", false)
+		if a.Client() == cl && a.Explorer.CurrentWorktreeID() == wtID {
+			a.loadExplorerDir(wtID, "", false)
+		}
 	}()
 }
 
@@ -361,7 +367,7 @@ func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem) 
 // and immediately attaches live active terminal tabs.
 func (a *App) reconcileRestoredTerminals(ctx context.Context, cl *orcarpc.Client) {
 	terms, err := cl.TerminalList(ctx, "")
-	if err != nil {
+	if err != nil || ctx.Err() != nil || a.Client() != cl {
 		return
 	}
 	liveByHandle := make(map[string]orcarpc.TerminalInfo, len(terms))
@@ -442,11 +448,11 @@ func cleanBranchRef(b string) string {
 // hydrateWorktreeTerminals checks for already-running live PTYs in the selected worktree
 // and focuses or attaches one cleanly when switching spaces or opening the workbench.
 func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, wtID string) {
-	if a.syncWorktreeSessionTabs(ctx, cl, wtID) {
+	if a.syncWorktreeSessionTabs(ctx, cl, wtID) || a.Client() != cl {
 		return
 	}
 	terms, err := cl.TerminalList(ctx, wtID)
-	if err != nil || len(terms) == 0 {
+	if err != nil || len(terms) == 0 || a.Client() != cl {
 		return
 	}
 	// If user already switched to another Space while TerminalList was in flight, do not mutate it.

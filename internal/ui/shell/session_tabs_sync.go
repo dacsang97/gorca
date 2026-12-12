@@ -161,7 +161,15 @@ func (a *App) currentLocalHookTitles() map[string]string {
 // (or Orca Desktop) and populates every Space's tabs & split pane tree.
 func (a *App) syncAllWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client) {
 	snaps, err := cl.SessionTabsListAll(ctx)
-	if err != nil || a.Client() != cl {
+	if ctx.Err() != nil || a.Client() != cl {
+		return
+	}
+	if err != nil {
+		// Older paired hosts may only support the per-space inventory. Agent
+		// switches otherwise rely on this pass for the other tabs in the space.
+		if wt := a.Store.Snapshot().ActiveWorktreeID; wt != "" {
+			a.syncWorktreeSessionTabs(ctx, cl, wt)
+		}
 		return
 	}
 	hasTabs := false

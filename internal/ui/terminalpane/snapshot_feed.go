@@ -10,22 +10,15 @@ const snapshotParseChunkBytes = 64 * 1024
 var (
 	synchronizedOutputBegin = []byte("\x1b[?2026h")
 	synchronizedOutputEnd   = []byte("\x1b[?2026l")
-	snapshotResetPrefix     = []byte("\x18\x1b\\\x1b[?2026l\x1bc")
-	snapshotResetNoRelease  = []byte("\x18\x1b\\\x1bc")
+	snapshotResetPrefix     = []byte("\x18\x1b\\\x1b[?2026l\x1bc\x1b[3J\x1b]133;A;redraw=1\a\x1b]133;C\a")
 )
 
-// feedRenderedSnapshotHeld parses a renderer-generated replacement snapshot in
-// bounded writes while synchronized output hides every intermediate state.
-//
-// A single megabyte-sized Feed is atomic, but it holds the terminal mutex for
-// the whole native parse and starves the UI thread. Chunking alone would expose
-// the reset/scrollback/screen intermediate states. Renderer snapshots release
-// mode 2026 only as a synthetic prelude (they never need to preserve a program
-// hold), so this helper removes those release bytes, re-establishes the hold
-// after the client's full reset, and releases once at the end. Raw exact-byte
-// replays must not use this helper: their 2026 sequences are application state.
+// A full reset (RIS) cancels the renderer's hold. A hold *after* RIS
+// captures a blank grid, so keep reset and replacement in one VT write.
+// Only a fresh grid can be built incrementally under a synthetic hold;
+// strip the renderer's synthetic release, never application output.
 func feedRenderedSnapshotHeld(feed func([]byte), replay []byte) {
-	if len(replay) <= snapshotParseChunkBytes {
+	if len(replay) <= snapshotParseChunkBytes || bytes.HasPrefix(replay, snapshotResetPrefix) {
 		feed(replay)
 		return
 	}
@@ -41,12 +34,6 @@ func feedRenderedSnapshotHeld(feed func([]byte), replay []byte) {
 		}
 	}
 
-	if bytes.HasPrefix(replay, snapshotResetPrefix) {
-		// RIS can clear synchronized-output mode in the middle of the synthetic
-		// reset prelude, so the hold starts only after that reset completes.
-		feed(snapshotResetNoRelease)
-		replay = replay[len(snapshotResetPrefix):]
-	}
 	feed(synchronizedOutputBegin)
 
 	for len(replay) > 0 {

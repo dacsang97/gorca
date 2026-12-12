@@ -39,9 +39,10 @@ type pendingInput struct {
 }
 
 type pendingResize struct {
-	offset int
-	cols   int
-	rows   int
+	offset  int
+	cols    int
+	rows    int
+	initial bool
 }
 
 // OrcadTermConn bridges Orca's `terminal.multiplex` binary stream to MyGo's
@@ -81,7 +82,7 @@ type OrcadTermConn struct {
 	resizeTimer         *time.Timer
 	seenFirstSnap       bool
 	replaying           bool
-	replayReady         bool
+	replayBytes         int // excludes live output already queued after SnapshotEnd
 	snapshotRawReplay   bool
 	feedSnapshot        func([]byte)
 	onResize            func(cols, rows int)
@@ -186,7 +187,7 @@ func (c *OrcadTermConn) HandleMultiplexEvent(ev orcarpc.MultiplexStreamEvent) {
 		c.pendingResizes = c.pendingResizes[:0]
 		c.pendingClockSignal = false
 		c.replaying = false
-		c.replayReady = false
+		c.replayBytes = 0
 		c.pausedOutputDropped = false
 		c.unackedBytes = 0
 		// Queued resizes update lastCols/lastRows before the reader applies
@@ -258,8 +259,9 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		if json.Unmarshal(frame.Payload, &sp) == nil && sp.Unavailable == "" {
 			c.mu.Lock()
 			c.pausedOutputDropped = false
-			c.replaying = c.seenFirstSnap
-			c.replayReady = false
+			replacing := c.seenFirstSnap
+			c.replaying = true
+			c.replayBytes = 0
 			c.snapshotRawReplay = sp.RawReplay
 			c.seenFirstSnap = true
 			c.viewportReady = false
@@ -269,10 +271,9 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 			c.rpos = 0
 			c.buf = c.buf[:0]
 			c.pendingClockSignal = false
-			if c.replaying {
+			if replacing {
 				// Cancel incomplete escapes, reset the VT and clear scrollback.
-				// Never expose the reset separately from the replacement screen.
-				c.buf = append(c.buf, "\x18\x1b\\\x1b[?2026l\x1bc\x1b[3J\x1b]133;A;redraw=1\a\x1b]133;C\a"...)
+				c.buf = append(c.buf, snapshotResetPrefix...)
 			}
 			needsResize := len(c.pendingResizes) != 0 || c.lastCols != sp.Cols || c.lastRows != sp.Rows
 			c.pendingResizes = c.pendingResizes[:0]
@@ -285,8 +286,10 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 					c.requestedCols, c.requestedRows = 0, 0
 				}
 				if needsResize && c.onResize != nil {
-					c.pendingResizes = append(c.pendingResizes, pendingResize{cols: sp.Cols, rows: sp.Rows})
-					if !c.replaying {
+					// Size a fresh grid immediately. Only replacement grids
+					// have a previous frame to protect until SnapshotEnd.
+					c.pendingResizes = append(c.pendingResizes, pendingResize{cols: sp.Cols, rows: sp.Rows, initial: !replacing})
+					if !replacing {
 						c.cond.Signal()
 					}
 				}
@@ -311,7 +314,7 @@ func (c *OrcadTermConn) HandleFrame(frame orcarpc.TerminalStreamFrame) {
 		c.mu.Lock()
 		if c.replaying {
 			c.replaying = false
-			c.replayReady = true
+			c.replayBytes = len(c.buf) - c.rpos
 			c.cond.Signal()
 		}
 		c.viewportReady = true
@@ -569,6 +572,7 @@ func (c *OrcadTermConn) appendOutputWithSignal(data []byte, signalNow bool) {
 	if unreadLen+len(data) > maxConnBufferBytes {
 		// Drop oldest unread bytes to stay strictly bounded at 4 MiB.
 		overflow := (unreadLen + len(data)) - maxConnBufferBytes
+		c.replayBytes = max(0, c.replayBytes-overflow)
 		if overflow >= unreadLen {
 			c.buf = c.buf[:0]
 			c.rpos = 0
@@ -595,7 +599,7 @@ func (c *OrcadTermConn) appendOutputWithSignal(data []byte, signalNow bool) {
 	// Oversized snapshots must still drain within the connection's byte cap.
 	if c.replaying && unreadLen >= pauseHighWatermark {
 		c.replaying = false
-		c.replayReady = true
+		c.replayBytes = unreadLen
 	}
 	// Hidden panes never signal their reader immediately, so every deferred
 	// batch—including instant-echo output—must wake the clock while the brief
@@ -681,7 +685,14 @@ func (c *OrcadTermConn) markInputSent(seq uint64) {
 func (c *OrcadTermConn) Read(p []byte) (int, error) {
 	for {
 		c.mu.Lock()
-		for !c.closed && (c.replaying || (len(c.buf) == c.rpos && len(c.pendingResizes) == 0)) {
+		for !c.closed {
+			if c.replaying {
+				if len(c.pendingResizes) > 0 && c.pendingResizes[0].initial {
+					break
+				}
+			} else if len(c.buf) != c.rpos || len(c.pendingResizes) > 0 {
+				break
+			}
 			c.cond.Wait()
 		}
 		if len(c.pendingResizes) > 0 && c.pendingResizes[0].offset == 0 {
@@ -710,13 +721,16 @@ func (c *OrcadTermConn) Read(p []byte) (int, error) {
 		if len(c.pendingResizes) > 0 && c.pendingResizes[0].offset > 0 && c.pendingResizes[0].offset < limit {
 			limit = c.pendingResizes[0].offset
 		}
-		// MyGo reads 64 KiB at a time and redraws after each read. Feed a
-		// larger replacement in one VT write, on this same ordered reader.
+		// Never let the snapshot parser consume a live synchronized-output
+		// frame queued behind it, even if both fit in the same read.
+		if c.replayBytes > 0 && c.feedSnapshot != nil {
+			limit = min(limit, c.replayBytes)
+		}
 		var replay []byte
 		var rawReplay bool
 		n := limit
-		if c.replayReady && limit > len(p) && c.feedSnapshot != nil {
-			replay = c.buf[c.rpos : c.rpos+limit]
+		if c.replayBytes > 0 && limit > len(p) && c.feedSnapshot != nil {
+			replay = c.buf[c.rpos : c.rpos+limit : c.rpos+limit]
 			rawReplay = c.snapshotRawReplay
 			c.buf = c.buf[c.rpos+limit:]
 			c.rpos = 0
@@ -724,7 +738,7 @@ func (c *OrcadTermConn) Read(p []byte) (int, error) {
 			n = copy(p, c.buf[c.rpos:c.rpos+limit])
 			c.rpos += n
 		}
-		c.replayReady = false
+		c.replayBytes = 0
 		if c.rpos >= len(c.buf) {
 			c.buf = c.buf[:0]
 			c.rpos = 0

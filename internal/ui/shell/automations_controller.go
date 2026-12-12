@@ -501,9 +501,9 @@ func (a *App) openAutomationRunSession(machineID string, auto orcarpc.Automation
 
 	if !active {
 		if a.OnActivateMachine != nil {
-			a.OnActivateMachine(machineID, wsID, nil, func() {
+			a.OnActivateMachine(MachineActivation{MachineID: machineID, SpaceID: wsID, After: func() {
 				a.tryFulfillPendingAutomationFocus(wsID)
-			})
+			}})
 		}
 		return
 	}

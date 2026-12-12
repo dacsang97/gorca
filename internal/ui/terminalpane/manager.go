@@ -101,7 +101,8 @@ type Manager struct {
 	lastFontApply  time.Time
 	fontTimer      *time.Timer
 	sessions       map[string]*PaneSession
-	attaching      map[string]bool
+	parked         map[*orcarpc.Client]map[string]*PaneSession
+	attaching      map[string]*PaneSession
 	errors         map[string]string
 	lastSizes      map[string][2]int
 	visibleHandles map[string]bool
@@ -117,7 +118,8 @@ func NewManager(client *orcarpc.Client, cb ManagerCallbacks) *Manager {
 		cb:             cb,
 		fontSize:       theme.DefaultCodeFontSize,
 		sessions:       make(map[string]*PaneSession),
-		attaching:      make(map[string]bool),
+		parked:         make(map[*orcarpc.Client]map[string]*PaneSession),
+		attaching:      make(map[string]*PaneSession),
 		errors:         make(map[string]string),
 		lastSizes:      make(map[string][2]int),
 		visibleHandles: make(map[string]bool),
@@ -222,12 +224,7 @@ func (m *Manager) SetFontSize(size int) {
 	}
 	if now.Sub(m.lastFontApply) >= coalesceWindow {
 		m.lastFontApply = now
-		live := make([]*terminal.Terminal, 0, len(m.sessions))
-		for _, s := range m.sessions {
-			if s != nil && s.Term != nil {
-				live = append(live, s.Term)
-			}
-		}
+		live := m.liveTerminalsLocked()
 		m.mu.Unlock()
 		for _, t := range live {
 			t.SetFont(terminalFont(size))
@@ -239,12 +236,7 @@ func (m *Manager) SetFontSize(size int) {
 		m.fontTimer = nil
 		m.lastFontApply = time.Now()
 		curSize := m.fontSize
-		live := make([]*terminal.Terminal, 0, len(m.sessions))
-		for _, s := range m.sessions {
-			if s != nil && s.Term != nil {
-				live = append(live, s.Term)
-			}
-		}
+		live := m.liveTerminalsLocked()
 		m.mu.Unlock()
 		for _, t := range live {
 			t.SetFont(terminalFont(curSize))
@@ -254,6 +246,22 @@ func (m *Manager) SetFontSize(size int) {
 		}
 	})
 	m.mu.Unlock()
+}
+
+func (m *Manager) liveTerminalsLocked() []*terminal.Terminal {
+	live := make([]*terminal.Terminal, 0, len(m.sessions))
+	add := func(sessions map[string]*PaneSession) {
+		for _, s := range sessions {
+			if s != nil && s.Term != nil {
+				live = append(live, s.Term)
+			}
+		}
+	}
+	add(m.sessions)
+	for _, sessions := range m.parked {
+		add(sessions)
+	}
+	return live
 }
 
 func (m *Manager) SetClient(client *orcarpc.Client) {
@@ -272,8 +280,56 @@ func (m *Manager) RebindClient(client *orcarpc.Client) {
 	clear(m.attaching)
 	clear(m.errors)
 	m.mu.Unlock()
+	go closeSessions(sessions)
+}
+
+// SwitchClient keeps the old machine's emulators only for the lifetime of
+// that exact transport. Handles and even runtime IDs may recur after restart.
+func (m *Manager) SwitchClient(next *orcarpc.Client) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if next == m.client {
+		return
+	}
+	if m.client != nil && len(m.sessions) != 0 {
+		for _, s := range m.sessions {
+			s.Conn.setDesktopActive(false, false)
+			s.Conn.setVisibility(false, false)
+		}
+		m.parked[m.client] = m.sessions
+	}
+	m.client = next
+	m.sessions = m.parked[next]
+	delete(m.parked, next)
+	if m.sessions == nil {
+		m.sessions = make(map[string]*PaneSession)
+	}
+	clear(m.attaching)
+	clear(m.errors)
+	clear(m.lastSizes)
+	clear(m.visibleHandles)
+}
+
+// ForgetClient releases a parked transport without disturbing a later selection.
+func (m *Manager) ForgetClient(client *orcarpc.Client) {
+	m.mu.Lock()
+	sessions := m.parked[client]
+	delete(m.parked, client)
+	m.mu.Unlock()
+	closeSessions(sessions)
+}
+
+func closeSessions(sessions map[string]*PaneSession) {
 	for _, s := range sessions {
+		s.close()
+	}
+}
+
+func (s *PaneSession) close() {
+	if s.Conn != nil {
 		_ = s.Conn.Close()
+	}
+	if s.Term != nil {
 		_ = s.Term.Close()
 	}
 }
@@ -288,7 +344,7 @@ func (m *Manager) Get(handle string) *PaneSession {
 func (m *Manager) Status(handle string) (*PaneSession, bool, string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.sessions[handle], m.attaching[handle], m.errors[handle]
+	return m.sessions[handle], m.attaching[handle] != nil, m.errors[handle]
 }
 
 // ClearError resets a failed attach state so the user can retry.
@@ -305,18 +361,19 @@ func (m *Manager) EnsureAttachedAsync(ctx context.Context, handle, worktreeID st
 		return
 	}
 	m.mu.Lock()
-	if _, ok := m.sessions[handle]; ok || m.attaching[handle] {
+	if _, ok := m.sessions[handle]; ok || m.attaching[handle] != nil {
 		m.mu.Unlock()
 		return
 	}
-	m.attaching[handle] = true
+	sess := &PaneSession{Handle: handle, WorktreeID: worktreeID}
+	m.attaching[handle] = sess
 	delete(m.errors, handle)
 	client := m.client
 	m.mu.Unlock()
 
 	go func() {
-		_, err := m.attachLockedClaimed(ctx, client, handle, worktreeID)
-		if onDone != nil {
+		_, err := m.attachLockedClaimed(ctx, client, sess)
+		if onDone != nil && !errors.Is(err, errAttachSuperseded) {
 			onDone(err)
 		}
 	}()
@@ -329,19 +386,23 @@ func (m *Manager) EnsureAttached(ctx context.Context, handle, worktreeID string)
 		m.mu.Unlock()
 		return existing, nil
 	}
-	if m.attaching[handle] {
+	if m.attaching[handle] != nil {
 		m.mu.Unlock()
 		return nil, nil
 	}
-	m.attaching[handle] = true
+	sess := &PaneSession{Handle: handle, WorktreeID: worktreeID}
+	m.attaching[handle] = sess
 	delete(m.errors, handle)
 	client := m.client
 	m.mu.Unlock()
 
-	return m.attachLockedClaimed(ctx, client, handle, worktreeID)
+	return m.attachLockedClaimed(ctx, client, sess)
 }
 
-func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Client, handle, worktreeID string) (*PaneSession, error) {
+var errAttachSuperseded = errors.New("terminal attachment superseded")
+
+func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Client, sess *PaneSession) (*PaneSession, error) {
+	handle, worktreeID := sess.Handle, sess.WorktreeID
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
@@ -350,9 +411,9 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 
 	fail := func(err error) (*PaneSession, error) {
 		m.mu.Lock()
-		if client != m.client {
+		if client != m.client || m.attaching[handle] != sess {
 			m.mu.Unlock()
-			return nil, err
+			return nil, errAttachSuperseded
 		}
 		delete(m.attaching, handle)
 		if err != nil {
@@ -366,6 +427,11 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		return fail(fmt.Errorf("orcad client not connected"))
 	}
 
+	active := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.client == client && (m.attaching[handle] == sess || m.sessions[handle] == sess)
+	}
 	var termRef *terminal.Terminal
 	var termMu sync.Mutex
 
@@ -375,7 +441,9 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		func(cols, rows int) {
 			if cols > 0 && rows > 0 {
 				m.mu.Lock()
-				m.lastSizes[handle] = [2]int{cols, rows}
+				if m.client == client && (m.attaching[handle] == sess || m.sessions[handle] == sess) {
+					m.lastSizes[handle] = [2]int{cols, rows}
+				}
 				m.mu.Unlock()
 			}
 			termMu.Lock()
@@ -386,7 +454,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 			}
 		},
 		func(title string) {
-			if m.cb.OnTitleChanged != nil {
+			if m.cb.OnTitleChanged != nil && active() {
 				m.cb.OnTitleChanged(handle, title)
 			}
 		},
@@ -395,12 +463,8 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 	conn.EnableOutputClock(m.clockWake)
 
 	now := time.Now()
-	sess := &PaneSession{
-		Handle:          handle,
-		WorktreeID:      worktreeID,
-		Conn:            conn,
-		mobileHoldCount: m.MobileHoldCount,
-	}
+	sess.Conn = conn
+	sess.mobileHoldCount = m.MobileHoldCount
 	sess.lastUsedNano.Store(now.UnixNano())
 	sess.attachments.notify = m.cb.OnToast
 	if client.Local == nil {
@@ -413,7 +477,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		m.restoreAllFitsAsync(context.Background())
 	}
 	conn.SetOnMobileStateChanged(func() {
-		if m.cb.OnInvalidate != nil {
+		if m.cb.OnInvalidate != nil && active() {
 			m.cb.OnInvalidate()
 		}
 	})
@@ -493,11 +557,10 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 	conn.SetStreamID(streamID)
 
 	m.mu.Lock()
-	if client != m.client {
+	if client != m.client || m.attaching[handle] != sess {
 		m.mu.Unlock()
-		_ = conn.Close()
-		_ = t.Close()
-		return nil, errors.New("Orcad connection changed during terminal attach")
+		sess.close()
+		return nil, errAttachSuperseded
 	}
 	delete(m.attaching, handle)
 	delete(m.errors, handle)
@@ -507,12 +570,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 	evict := m.evictLRULocked()
 	m.mu.Unlock()
 	for _, old := range evict {
-		if old.Conn != nil {
-			_ = old.Conn.Close()
-		}
-		if old.Term != nil {
-			_ = old.Term.Close()
-		}
+		go old.close()
 	}
 	log.Printf("gorca/term: attached handle=%s worktree=%s streamID=%d", handle, worktreeID, streamID)
 	return sess, nil
@@ -570,41 +628,46 @@ func (m *Manager) SetVisibleHandles(visible map[string]bool) {
 	m.mu.Unlock()
 
 	for _, old := range evict {
-		if old.Conn != nil {
-			_ = old.Conn.Close()
-		}
-		if old.Term != nil {
-			_ = old.Term.Close()
-		}
+		go old.close()
 	}
 }
 
 func (m *Manager) evictLRULocked() []*PaneSession {
-	if len(m.sessions) <= maxAttachedTerminals {
+	total := len(m.sessions)
+	for _, sessions := range m.parked {
+		total += len(sessions)
+	}
+	if total <= maxAttachedTerminals {
 		return nil
 	}
 	type candidate struct {
-		handle string
-		sess   *PaneSession
-		used   int64
+		sessions map[string]*PaneSession
+		handle   string
+		sess     *PaneSession
+		used     int64
 	}
 	var cands []candidate
-	for h, s := range m.sessions {
-		if m.visibleHandles[h] {
-			continue
+	add := func(sessions map[string]*PaneSession, visible map[string]bool) {
+		for h, s := range sessions {
+			if !visible[h] {
+				cands = append(cands, candidate{sessions, h, s, s.lastUsedNano.Load()})
+			}
 		}
-		cands = append(cands, candidate{handle: h, sess: s, used: s.lastUsedNano.Load()})
+	}
+	add(m.sessions, m.visibleHandles)
+	for _, sessions := range m.parked {
+		add(sessions, nil)
 	}
 	sort.Slice(cands, func(i, j int) bool {
 		return cands[i].used < cands[j].used
 	})
-	need := len(m.sessions) - maxAttachedTerminals
+	need := total - maxAttachedTerminals
 	if need > len(cands) {
 		need = len(cands)
 	}
 	var evicted []*PaneSession
 	for i := 0; i < need; i++ {
-		delete(m.sessions, cands[i].handle)
+		delete(cands[i].sessions, cands[i].handle)
 		evicted = append(evicted, cands[i].sess)
 	}
 	return evicted
@@ -618,17 +681,12 @@ func (m *Manager) DetachAll() {
 	clear(m.attaching)
 	clear(m.errors)
 	clear(m.visibleHandles)
+	parked := m.parked
+	m.parked = make(map[*orcarpc.Client]map[string]*PaneSession)
 	m.mu.Unlock()
-	for _, s := range sessions {
-		if s == nil {
-			continue
-		}
-		if s.Conn != nil {
-			_ = s.Conn.Close()
-		}
-		if s.Term != nil {
-			_ = s.Term.Close()
-		}
+	closeSessions(sessions)
+	for _, old := range parked {
+		closeSessions(old)
 	}
 }
 
@@ -640,14 +698,8 @@ func (m *Manager) Detach(handle string) {
 	delete(m.attaching, handle)
 	delete(m.errors, handle)
 	m.mu.Unlock()
-	if !ok || sess == nil {
-		return
-	}
-	if sess.Conn != nil {
-		_ = sess.Conn.Close()
-	}
-	if sess.Term != nil {
-		_ = sess.Term.Close()
+	if ok && sess != nil {
+		sess.close()
 	}
 }
 
