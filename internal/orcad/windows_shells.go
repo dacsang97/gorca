@@ -2,6 +2,7 @@ package orcad
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -561,14 +562,14 @@ func ParseWSLDistros(raw []byte) []string {
 }
 
 var wslProbeCache struct {
-	mu                 sync.Mutex
-	known              bool
-	permanent          bool
-	available          bool
-	checked            time.Time
-	distros            []string
-	distrosChecked     time.Time
-	wslExePath         string
+	mu             sync.Mutex
+	known          bool
+	permanent      bool
+	available      bool
+	checked        time.Time
+	distros        []string
+	distrosChecked time.Time
+	wslExePath     string
 }
 
 func runHiddenCommand(ctx context.Context, name string, args ...string) ([]byte, int, error) {
@@ -580,7 +581,8 @@ func runHiddenCommand(ctx context.Context, name string, args ...string) ([]byte,
 	if err == nil {
 		return out, 0, nil
 	}
-	if exitErr, ok := err.(*exec.ExitError); ok {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
 		return out, exitErr.ExitCode(), err
 	}
 	return out, -1, err

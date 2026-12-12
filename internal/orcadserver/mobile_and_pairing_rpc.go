@@ -1212,7 +1212,7 @@ func (s *runtimeServer) buildRuntimeStatus(principal *paired.Principal, rawParam
 		HostPlatform:         platform,
 		TerminalWindowsShell: termWinShell,
 		MachineName:          machine,
-		HostDescriptor: desc,
+		HostDescriptor:       desc,
 		RemoteUpdateSupport: &orcarpc.RemoteUpdateSupport{
 			InstallMode: "unsupported-headless-serve",
 			Automatic:   false,
