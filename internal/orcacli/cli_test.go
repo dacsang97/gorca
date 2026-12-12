@@ -18,6 +18,11 @@ func TestRejectExplicitlyEmptyCLIInputs(t *testing.T) {
 		value   string
 		method  string
 	}{
+		{[]string{"terminal", "create"}, "command", "echo hello", "terminal.create"},
+		{[]string{"terminal", "create"}, "shell", "powershell", "terminal.create"},
+		{[]string{"terminal", "create"}, "worktree", "workspace-1", "terminal.create"},
+		{[]string{"terminal", "split"}, "command", "echo hello", "terminal.split"},
+		{[]string{"open-url", "--url", "https://example.com"}, "worktree", "workspace-1", "browser.openUrl"},
 		{[]string{"terminal", "send", "--enter"}, "text", "echo hello", "terminal.send"},
 		{[]string{"browser", "tab", "close"}, "index", "1", "browser.tabClose"},
 		{[]string{"jira", "assignee", "clear", "ORCA-1"}, "site", "example.atlassian.net", "jira.assigneeClear"},
@@ -205,6 +210,82 @@ func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 		}, ".", nil)
 		if botLinkErr == nil || botLinkErr.Code != "invalid_argument" {
 			t.Fatalf("expected term_ handle rejection in bot items link, got %v", botLinkErr)
+		}
+	}
+}
+
+func TestCLIRejectsBlankSelectorsAndConditions(t *testing.T) {
+	specs := getCommandSpecs()
+	for _, tc := range []struct {
+		command string
+		flags   []string
+	}{
+		{"get", []string{"element", "selector"}},
+		{"snapshot", []string{"selector"}},
+		{"wait", []string{"selector", "text", "url", "load", "fn", "state"}},
+		{"computer click", []string{"window-id", "window-index"}},
+		{"computer wait", []string{"window-id", "window-index"}},
+		{"computer type-text", []string{"element-index"}},
+		{"gmail draft", []string{"attach"}},
+		{"bot reply", []string{"choice"}},
+		{"bot tools add", []string{"name"}},
+		{"bot tools connect", []string{"finish"}},
+		{"webhooks calls", []string{"call"}},
+		{"agent launch", []string{"prompt"}},
+		{"orchestration worker-start", []string{"repo"}},
+		{"orchestration send", []string{"item", "run", "thread-id", "file"}},
+		{"orchestration task-create", []string{"deps", "parent", "run"}},
+		{"orchestration task-list", []string{"run", "status"}},
+		{"orchestration task-update", []string{"id", "run"}},
+		{"calendar create", []string{"title", "start", "end", "duration", "tz"}},
+		{"calendar update", []string{"title", "start", "end", "duration", "tz"}},
+	} {
+		command := strings.Fields(tc.command)
+		if err := ValidateCommandAndFlags(specs, ParseArgs(command, specs)); err != nil {
+			t.Errorf("%s without flags: %v", tc.command, err)
+		}
+		for _, flag := range tc.flags {
+			arg := "--" + flag
+			for _, args := range [][]string{{arg}, {arg, ""}, {arg + "="}, {arg, " \t "}} {
+				argv := append(append([]string(nil), command...), args...)
+				err := ValidateCommandAndFlags(specs, ParseArgs(argv, specs))
+				if err == nil || err.Code != "invalid_argument" || !strings.Contains(err.Message, arg) {
+					t.Errorf("%q: expected an error naming %s, got %v", argv, arg, err)
+				}
+			}
+			argv := append(append([]string(nil), command...), arg, "value")
+			if err := ValidateCommandAndFlags(specs, ParseArgs(argv, specs)); err != nil {
+				t.Errorf("%q: %v", argv, err)
+			}
+		}
+	}
+}
+
+func TestCLIRejectsBlankRepeatedValues(t *testing.T) {
+	specs := getCommandSpecs()
+	for _, tc := range []struct {
+		command string
+		flag    string
+	}{
+		{"orchestration send", "--file"},
+		{"gmail draft", "--attach"},
+		{"bot reply", "--choice"},
+	} {
+		for _, values := range [][]string{{"a", ""}, {" \t", "b"}, {"a", " ", "b"}, {"a", "b"}} {
+			argv := strings.Fields(tc.command)
+			invalid := false
+			for _, value := range values {
+				argv = append(argv, tc.flag, value)
+				invalid = invalid || strings.TrimSpace(value) == ""
+			}
+			err := ValidateCommandAndFlags(specs, ParseArgs(argv, specs))
+			if invalid {
+				if err == nil || err.Code != "invalid_argument" || !strings.Contains(err.Message, tc.flag) {
+					t.Errorf("%q: expected invalid_argument for %s, got %v", argv, tc.flag, err)
+				}
+			} else if err != nil {
+				t.Errorf("%q: %v", argv, err)
+			}
 		}
 	}
 }

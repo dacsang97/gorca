@@ -800,6 +800,25 @@ func firstNonEmptyStr(vals ...string) string {
 
 // mapCLICommandToRPC maps every normalized CLI command path in `CommandSpecs` to its exact RPC method and payload.
 func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Reader) (string, any, any, *CLIError) {
+	parts := parsed.CommandPath
+	var selectors []string
+	switch key {
+	case "terminal create":
+		selectors = []string{"command", "shell", "worktree"}
+	case "terminal split":
+		selectors = []string{"command"}
+	case "open-url", "terminal list", "terminal stop":
+		selectors = []string{"worktree"}
+	default:
+		if len(parts) > 0 && (parts[0] == "browser" || isTopLevelBrowserVerb(parts[0])) {
+			selectors = []string{"worktree", "page"}
+		}
+	}
+	for _, flag := range selectors {
+		if value, ok := parsed.StringFlag(flag); ok && strings.TrimSpace(value) == "" {
+			return "", nil, nil, newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
+		}
+	}
 	p := flagsToCamelParams(parsed, cwd, stdin)
 
 	// Explicit high-traffic domain mappings
@@ -1066,14 +1085,19 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "automation.list", p, nil, nil
 	case "automations show":
 		return "automation.show", p, nil, nil
-	case "automations create":
-		for _, flag := range []string{"runs-in", "results-to"} {
-			if value, present := p[kebabToCamel(flag)]; present && value == "" {
+	case "automations create", "automations edit", "automations update":
+		flags := []string{"workspace", "repo", "timezone"}
+		if key == "automations create" {
+			flags = append(flags, "runs-in", "results-to")
+		}
+		for _, flag := range flags {
+			if value, present := p[kebabToCamel(flag)].(string); present && strings.TrimSpace(value) == "" {
 				return "", nil, nil, newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
 			}
 		}
-		return "automation.create", p, nil, nil
-	case "automations edit", "automations update":
+		if key == "automations create" {
+			return "automation.create", p, nil, nil
+		}
 		return "automation.update", p, nil, nil
 	case "automations remove", "automations delete", "automations rm":
 		return "automation.delete", p, nil, nil
@@ -1112,7 +1136,6 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	}
 
 	// Structured prefix families (`orchestration`, `browser`, `bot`, `webhooks`, `artifacts`, `account`, `auth`, `speech`, `linear`, `jira`, `github`, `gitlab`, `serve`, `vm`)
-	parts := parsed.CommandPath
 	if len(parts) >= 2 {
 		var selectors []string
 		switch parts[0] {

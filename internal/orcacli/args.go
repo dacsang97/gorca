@@ -497,6 +497,49 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		return newCLIError("invalid_argument", fmt.Sprintf("Pass %s either positionally or as a flag, not both.", strings.Join(prefixed, ", ")), nil)
 	}
 
+	var nonblankFlags []string
+	if spec.BrowserPageTarget && len(spec.Path) == 1 {
+		switch spec.Path[0] {
+		case "get":
+			nonblankFlags = []string{"element", "selector"}
+		case "snapshot":
+			nonblankFlags = []string{"selector"}
+		case "wait":
+			nonblankFlags = []string{"selector", "text", "url", "load", "fn", "state"}
+		}
+	}
+	if len(spec.Path) >= 2 && spec.Path[0] == "computer" {
+		nonblankFlags = []string{"window-id", "window-index"}
+	}
+	switch strings.Join(spec.Path, " ") {
+	case "agent launch":
+		nonblankFlags = []string{"prompt"}
+	case "orchestration worker-start":
+		nonblankFlags = []string{"repo"}
+	case "computer type-text":
+		nonblankFlags = append(nonblankFlags, "element-index")
+	case "orchestration send":
+		nonblankFlags = []string{"item", "run", "thread-id", "file"}
+	case "gmail draft":
+		nonblankFlags = []string{"attach"}
+	case "bot reply":
+		nonblankFlags = []string{"choice"}
+	case "bot tools add":
+		nonblankFlags = []string{"name"}
+	case "bot tools connect":
+		nonblankFlags = []string{"finish"}
+	case "webhooks calls":
+		nonblankFlags = []string{"call"}
+	case "orchestration task-create":
+		nonblankFlags = []string{"deps", "parent", "run"}
+	case "orchestration task-list":
+		nonblankFlags = []string{"run", "status"}
+	case "orchestration task-update":
+		nonblankFlags = []string{"id", "run"}
+	case "calendar create", "calendar update":
+		nonblankFlags = []string{"title", "start", "end", "duration", "tz"}
+	}
+
 	repeatable := make(map[string]bool, len(cliRepeatableStringFlags)+len(spec.RepeatableFlags))
 	for k := range cliRepeatableStringFlags {
 		repeatable[k] = true
@@ -524,6 +567,18 @@ func ValidateCommandAndFlags(specs []CommandSpec, parsed ParsedArgs) *CLIError {
 		isSpecBool := slices.Contains(spec.BooleanFlags, flag) || (cliBooleanFlags[flag] && !slices.Contains(spec.ValueFlags, flag) && !cliGlobalValueFlags[flag])
 		if !isGlobal && isSpecBool && parsed.AssignedFlags[flag] {
 			return newCLIError("invalid_argument", fmt.Sprintf("--%s does not take a value.", flag), nil)
+		}
+		if slices.Contains(nonblankFlags, flag) {
+			if val.IsBool || strings.TrimSpace(val.Str) == "" {
+				return newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
+			}
+			if repeatable[flag] {
+				for value := range strings.SplitSeq(val.Str, RepeatedFlagSeparator) {
+					if strings.TrimSpace(value) == "" {
+						return newCLIError("invalid_argument", "--"+flag+" must not be empty", nil)
+					}
+				}
+			}
 		}
 		if cliNumericFlags[flag] && !val.IsBool && strings.TrimSpace(val.Str) == "" {
 			return newCLIError("invalid_argument", fmt.Sprintf("Flag --%s requires a numeric value.", flag), nil)

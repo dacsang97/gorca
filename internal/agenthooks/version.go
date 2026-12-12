@@ -24,9 +24,10 @@ const (
 )
 
 var (
-	semverRe        = regexp.MustCompile(`\b(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\b`)
-	claudeVersionRe = regexp.MustCompile(`(?i)\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)[ \t]+\(Claude Code\)`)
-	ompSlashVerRe   = regexp.MustCompile(`(?i)\bomp/v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b`)
+	semverRe        = regexp.MustCompile(`^(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+	versionTokenRe  = regexp.MustCompile(`\b\d+\.\d+\.\d+[0-9A-Za-z.+-]*`)
+	claudeVersionRe = regexp.MustCompile(`(?i)\b(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)[ \t]+\(Claude Code\)`)
+	ompSlashVerRe   = regexp.MustCompile(`(?i)\bomp/v?(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)`)
 )
 
 type semverTuple struct {
@@ -186,23 +187,24 @@ func ProbeCLIVersion(provider, binaryPath string) string {
 
 // ParseProviderVersionOutput extracts the SemVer string from `<cli> --version` output.
 func ParseProviderVersionOutput(provider, output string) string {
-	trimmed := strings.TrimSpace(output)
-	if trimmed == "" {
-		return ""
-	}
-	if provider == ProviderClaude {
-		if m := claudeVersionRe.FindStringSubmatch(trimmed); len(m) >= 2 {
-			return m[1]
+	var candidate string
+	switch provider {
+	case ProviderClaude:
+		if m := claudeVersionRe.FindStringSubmatch(output); m != nil {
+			candidate = m[1]
 		}
-		return ""
-	}
-	if provider == ProviderOmp {
-		if m := ompSlashVerRe.FindStringSubmatch(trimmed); len(m) >= 2 {
-			return m[1]
+	case ProviderOmp:
+		if m := ompSlashVerRe.FindStringSubmatch(output); m != nil {
+			candidate = m[1]
+		} else {
+			candidate = versionTokenRe.FindString(output)
 		}
+	default:
+		candidate = versionTokenRe.FindString(output)
 	}
-	if m := semverRe.FindString(trimmed); m != "" {
-		return m
+	candidate = strings.TrimRight(candidate, ".")
+	if semverRe.MatchString(candidate) {
+		return candidate
 	}
 	return ""
 }

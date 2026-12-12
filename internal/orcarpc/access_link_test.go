@@ -156,3 +156,24 @@ func TestRemoteAccessLinkRejectsBadInputAndWrongPin(t *testing.T) {
 		t.Fatal("invalid URL accepted")
 	}
 }
+
+func TestRemoteAccessLinkExplainsInvalidInputWithoutEchoingIt(t *testing.T) {
+	const marker = "private-example"
+	code := base64.RawURLEncoding.EncodeToString([]byte(`{"v":99,"deviceToken":"private-example"}`))
+	for _, tc := range []struct{ input, hint string }{
+		{" \t ", "Enter an Orca access link"},
+		{`"orca://pair?code=` + marker + `"`, "Remove surrounding quotes or extra text"},
+		{"Copied: orca://pair?code=" + marker, "Remove surrounding quotes or extra text"},
+		{"orca://pair", "missing its pairing code"},
+		{"orca://pair?code=" + marker + "%0A" + marker, "single unbroken line"},
+		{marker + "!", "Copy the full link"},
+		{accessLink(t, "ws://localhost", marker, "key", "mobile"), "mobile-only access"},
+		{"orca://pair?code=" + code, "unsupported version"},
+		{accessLink(t, "ws://localhost", marker, "invalid-key", "runtime"), "Generate a new link"},
+	} {
+		_, err := orcarpc.RemoteAccessLinkEndpoint(tc.input)
+		if err == nil || !strings.Contains(err.Error(), tc.hint) || strings.Contains(err.Error(), marker) {
+			t.Errorf("expected a redacted diagnostic containing %q, got %v", tc.hint, err)
+		}
+	}
+}
