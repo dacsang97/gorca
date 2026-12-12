@@ -276,11 +276,11 @@ func TestPairedTerminalShowsFitChipAndClaimsOnTypingWhenGridSmallerEvenUnderDesk
 		Render(c, sess, theme.Dark)
 	}, 640, 420)
 	tt.SetWindowActive(false)
-	// Drain initial passive resize so desktopCols/desktopRows are measured (>40x12).
-	select {
-	case <-p.frames:
-	case <-time.After(time.Second):
-		t.Fatal("expected initial passive measurement")
+	// The frame measures desktopCols/desktopRows (>40x12); whether that
+	// measurement was also sent depends on window activation timing.
+	tt.Frame()
+	for len(p.frames) > 0 {
+		<-p.frames
 	}
 	// Grid differs from PTY (40x12), so "Fit this window" chip must be clickable.
 	tt.SetWindowActive(true)

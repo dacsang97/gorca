@@ -16,6 +16,7 @@ const (
 	runtimeImageDir        = "runtime-images"
 	runtimeImageCurrentDir = "current"
 	companionCLIDigestFile = "orca.sha256"
+	conptyDigestFile       = "conpty.sha256"
 )
 
 func (s *Supervisor) managesRuntimeImages() bool {
@@ -275,7 +276,45 @@ func stageConPTYAssets(profile, sourceDir, runtimeDigest, dllDigest, openConsole
 	if info, err := os.Lstat(genDir); err != nil || !info.IsDir() {
 		return fmt.Errorf("runtime generation directory unavailable: %s", genDir)
 	}
-	return syncConPTYDir(sourceDir, filepath.Join(genDir, "conpty"), dllDigest, openConsoleDigest)
+	if err := syncConPTYDir(sourceDir, filepath.Join(genDir, "conpty"), dllDigest, openConsoleDigest); err != nil {
+		return err
+	}
+	return WritePrivateFileAtomic(filepath.Join(genDir, conptyDigestFile), []byte(dllDigest+"\n"+openConsoleDigest+"\n"))
+}
+
+// activateStagedConPTYAssets publishes the ConPTY assets staged with a runtime
+// generation next to current/orcad. Restarts that launch a staged digest skip
+// the packaged bundle, so without this the runtime falls back to the inbox
+// kernel32 ConPTY, which drops Kitty keyboard, OSC 5522 paste and OSC 7 ST.
+func activateStagedConPTYAssets(profile, runtimeDigest string) error {
+	if !validRuntimeImageDigest(runtimeDigest) {
+		return errors.New("orcad: invalid runtime image digest")
+	}
+	genDir := filepath.Join(profile, runtimeImageDir, runtimeDigest)
+	sourceDir := filepath.Join(genDir, "conpty")
+	if info, err := os.Lstat(sourceDir); err != nil || !info.IsDir() {
+		return nil // a generation packaged without ConPTY assets
+	}
+	var dllDigest, openConsoleDigest string
+	if raw, err := os.ReadFile(filepath.Join(genDir, conptyDigestFile)); err == nil {
+		fields := strings.Fields(string(raw))
+		if len(fields) != 2 {
+			return errors.New("orcad: invalid ConPTY digest file")
+		}
+		dllDigest, openConsoleDigest = fields[0], fields[1]
+	} else if errors.Is(err, os.ErrNotExist) {
+		// Generations staged before the digest file existed: their assets were
+		// copied with digest verification into this owner-only directory.
+		if dllDigest, err = fileSHA256Hex(filepath.Join(sourceDir, "conpty.dll")); err != nil {
+			return err
+		}
+		if openConsoleDigest, err = fileSHA256Hex(filepath.Join(sourceDir, "OpenConsole.exe")); err != nil {
+			return err
+		}
+	} else {
+		return err
+	}
+	return activateConPTYAssets(profile, sourceDir, dllDigest, openConsoleDigest)
 }
 
 func activateConPTYAssets(profile, sourceDir, dllDigest, openConsoleDigest string) error {

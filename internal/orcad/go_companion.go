@@ -36,6 +36,7 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		}
 		if stable, actErr := activateRuntimeImage(dir, image, previousImage); actErr == nil {
 			image = stable
+			_ = activateStagedConPTYAssets(dir, previousImage)
 		}
 		cliImage := image
 		if stagedCLI, cliDigest, cErr := verifiedCompanionCLIImage(dir, previousImage); cErr == nil {
