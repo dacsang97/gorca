@@ -319,7 +319,7 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 		previous.Root, previous.FocusedPaneID = a.Layout.Root, a.Layout.FocusedPaneID
 	}
 	retainLocalOnlyTabs(root, previous.Root, previous.FocusedPaneID)
-	restoreCustomTabTitles(root, oldTabs)
+	restoreCustomTabTitles(root, oldTabs, localTitles)
 	next := splittree.Layout{Root: root}
 	// A newly added group can take focus; a refresh of existing groups
 	// must not override the desktop's pane selection.

@@ -124,7 +124,7 @@ func titleFromAgentPrompt(prompt string) string {
 	return orcarpc.PromptDerivedTitle(prompt)
 }
 
-func restoreCustomTabTitles(root *splittree.Node, old []splittree.Tab) {
+func restoreCustomTabTitles(root *splittree.Node, old []splittree.Tab, localTitles map[string]string) {
 	type savedMeta struct{ custom, generated, shell, agent string }
 	var metaByID map[string]savedMeta
 	for _, tab := range old {
@@ -148,7 +148,8 @@ func restoreCustomTabTitles(root *splittree.Node, old []splittree.Tab) {
 			m := metaByID[tab.ID]
 			if m.custom != "" {
 				tab.Title, tab.CustomTitle = m.custom, m.custom
-			} else if m.generated != "" && tab.CustomTitle == "" && tab.GeneratedTitle == "" && tab.Agent == m.agent {
+			} else if m.generated != "" && tab.CustomTitle == "" && tab.Agent == m.agent && localTitles[tab.TerminalHandle] == "" {
+				// Keep the first prompt across follow-up snapshots for this agent.
 				tab.Title, tab.GeneratedTitle = m.generated, m.generated
 			}
 			if tab.Shell == "" && m.shell != "" {
