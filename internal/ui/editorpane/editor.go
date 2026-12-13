@@ -61,7 +61,11 @@ func NewDocState(worktreeID, filePath, content, hash string, mtimeMs int64, isBi
 			// Starlark is a Python dialect; use the existing Python lexer.
 			languagePath = "starlark.py"
 		}
-		if lang := editor.LanguageFor(languagePath); lang != nil {
+		lang := editor.LanguageForText(languagePath, content)
+		if lang == nil && hasUVShebang(content) {
+			lang = editor.LanguageFor("script.py")
+		}
+		if lang != nil {
 			buf.SetLanguage(lang)
 		}
 		doc.State = editor.State{
@@ -70,6 +74,27 @@ func NewDocState(worktreeID, filePath, content, hash string, mtimeMs int64, isBi
 		doc.SavedVersion = buf.Version()
 	}
 	return doc
+}
+
+func hasUVShebang(content string) bool {
+	line, _, _ := strings.Cut(content, "\n")
+	line, ok := strings.CutPrefix(line, "#!")
+	if !ok {
+		return false
+	}
+	args := strings.Fields(line)
+	if len(args) == 0 {
+		return false
+	}
+	if filepath.Base(args[0]) != "env" {
+		return filepath.Base(args[0]) == "uv"
+	}
+	for _, arg := range args[1:] {
+		if !strings.HasPrefix(arg, "-") && !strings.Contains(arg, "=") {
+			return filepath.Base(arg) == "uv"
+		}
+	}
+	return false
 }
 
 // SetReadOnly makes the doc view-only (no editing, no Save).

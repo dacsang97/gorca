@@ -30,6 +30,29 @@ func TestStarlarkDocumentsUsePythonHighlighting(t *testing.T) {
 	}
 }
 
+func TestScriptShebangHighlighting(t *testing.T) {
+	for _, tc := range []struct{ path, line, lexer string }{
+		{"bin/tool", "#!/usr/bin/env -S uv run --with sh --script", "script.py"},
+		{"bin/tool", "#!/opt/bin/uv run --script", "script.py"},
+		{"bin/tool", "#!/usr/bin/env Rscript", "script.r"},
+		{"bin/tool", "#!/usr/bin/env python3", "script.py"},
+		{"bin/tool", "#!/usr/bin/env unknown uv", ""},
+		{"script.sh", "#!/usr/bin/env -S uv run --script", "script.sh"},
+	} {
+		t.Run(tc.path+"/"+tc.line, func(t *testing.T) {
+			content := tc.line + "\n"
+			doc := NewDocState("wt", tc.path, content, "", 0, false, int64(len(content)))
+			want := editor.LanguageFor(tc.lexer)
+			if tc.lexer != "" && want == nil {
+				t.Fatalf("missing lexer for %s", tc.lexer)
+			}
+			if got := doc.State.Buffer.Language(); got != want {
+				t.Fatalf("lexer = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func testPNG(t *testing.T, w, h int) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
