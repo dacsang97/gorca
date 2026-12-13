@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.15.6](https://github.com/dacsang97/gorca/compare/v0.15.5...v0.15.6) (2026-12-13)
+
+
+### Bug Fixes
+
+* **automations,agent:** match Unicode workspace names and reject Claude resets ([#141](https://github.com/dacsang97/gorca/issues/141)) ([bb6d044](https://github.com/dacsang97/gorca/commit/bb6d044c206a88e761c280c2bee277c50e1875cc))
+* **cli, git:** report no-op tab closes and diff literal paths ([#146](https://github.com/dacsang97/gorca/issues/146)) ([b2db5e3](https://github.com/dacsang97/gorca/commit/b2db5e30e47e3f4af4e523a5591583e74e31a706))
+* **orcad:** serve Orca AgentSessionHistoryPage wire contract for mobile chats ([#148](https://github.com/dacsang97/gorca/issues/148)) ([ac8be24](https://github.com/dacsang97/gorca/commit/ac8be24e6177558b880311b51cc9d19116463d0b))
+* **terminal:** prevent Git Bash from flashing on empty Backspace ([#147](https://github.com/dacsang97/gorca/issues/147)) ([47f9b61](https://github.com/dacsang97/gorca/commit/47f9b618ea6a86b6a4e439d08e8e2117b291edf4))
+
 ## [0.15.5](https://github.com/dacsang97/gorca/compare/v0.15.4...v0.15.5) (2026-12-12)
 
 
