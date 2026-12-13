@@ -28,6 +28,8 @@ type fakeLivePTYHarness struct {
 	mu       sync.Mutex
 	sessions map[string]ptyhost.Session
 	onWrite  func(string, string)
+	// onResize returns the output the program writes for the new grid.
+	onResize func(handle string, cols, rows int) []byte
 }
 
 func newFakeLivePTYHarness() *fakeLivePTYHarness {

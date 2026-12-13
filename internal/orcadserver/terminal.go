@@ -260,12 +260,19 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 				if p.Cols <= 0 || p.Cols > 1000 || p.Rows <= 0 || p.Rows > 500 {
 					return nil, rpcError("invalid_argument", "Invalid terminal dimensions")
 				}
+				var mux *multiplex
+				if t.server != nil {
+					mux = t.server.mux
+				}
+				release := mux.holdOutput(session.SessionID)
 				if err := t.host.Resize(ctx, session.SessionID, uint16(p.Cols), uint16(p.Rows)); err != nil {
+					release()
 					return nil, ptyFailure(err)
 				}
-				if t.server != nil && t.server.mux != nil {
-					go t.server.mux.notifyTerminalResized(context.Background(), session.SessionID, p.Cols, p.Rows, "terminal-resize")
-				}
+				go func() {
+					defer release()
+					mux.notifyTerminalResized(context.Background(), session.SessionID, p.Cols, p.Rows, "terminal-resize")
+				}()
 				return map[string]any{"resized": true, "cols": p.Cols, "rows": p.Rows}, nil
 			case "terminal.read":
 				return t.readTerminalSnapshot(ctx, record, p.Screen, p.ScrollbackRows)

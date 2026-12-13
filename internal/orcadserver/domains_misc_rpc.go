@@ -1185,9 +1185,11 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 			}
 		}
 		if targetHandle != "" && targetHandle != "*" && rf.Viewport != nil && validViewport(*rf.Viewport) && s.terminal != nil && s.terminal.host != nil {
+			release := s.mux.holdOutput(targetHandle)
 			if s.terminal.host.Resize(ctx, targetHandle, uint16(rf.Viewport.Cols), uint16(rf.Viewport.Rows)) == nil && s.mux != nil {
 				s.mux.notifyTerminalResized(ctx, targetHandle, rf.Viewport.Cols, rf.Viewport.Rows, "restore-fit")
 			}
+			release()
 		}
 		return map[string]any{"ok": true, "restored": restored}, nil, true
 
