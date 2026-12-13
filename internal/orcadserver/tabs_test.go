@@ -628,6 +628,8 @@ func TestMobileNewTabLaunchesAgentInWorkspace(t *testing.T) {
 		extra  map[string]any
 	}{
 		{agent: "omp", method: "agent.launchReplay", extra: map[string]any{"operationId": "mobile-omp"}},
+		// An unpicked phone launch follows the host's default surface, a terminal unless set to chat.
+		{agent: "claude", method: "agent.launchReplay", extra: map[string]any{"operationId": "mobile-claude"}},
 		{agent: "codex", method: "agent.launch", extra: map[string]any{"nativeChatDefault": false}},
 		{agent: "antigravity", method: "agent.launchReplay", extra: map[string]any{"operationId": "mobile-antigravity"}},
 	} {

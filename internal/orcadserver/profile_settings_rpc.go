@@ -345,29 +345,30 @@ func (c catalog) dispatchSettings(ctx context.Context, req localrpc.Request) (an
 	store := c.currentStore()
 	switch req.Method {
 	case "settings.get":
+		var raw []byte
 		if store != nil {
-			raw, err := store.ReadRawDomain(ctx, "settings")
+			var err error
+			raw, err = store.ReadRawDomain(ctx, "settings")
 			if err != nil {
 				return nil, rpcError("runtime_error", err.Error())
 			}
-			var generic any
-			if len(raw) > 0 {
-				_ = json.Unmarshal(raw, &generic)
-			}
-			redacted := redactSensitiveRPCValue(generic)
-			if redacted == nil {
-				redacted = map[string]any{}
-			}
-			return map[string]any{"settings": redacted}, nil
+		} else if c.imported.PublicSettings != nil {
+			raw, _ = json.Marshal(c.imported.PublicSettings)
 		}
-		if c.imported.PublicSettings != nil {
-			var generic any
-			if b, err := json.Marshal(c.imported.PublicSettings); err == nil {
-				_ = json.Unmarshal(b, &generic)
-			}
-			return map[string]any{"settings": redactSensitiveRPCValue(generic)}, nil
+		var generic any
+		var fields map[string]json.RawMessage
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &generic)
+			_ = json.Unmarshal(raw, &fields)
 		}
-		return map[string]any{"settings": map[string]any{}}, nil
+		settings, ok := redactSensitiveRPCValue(generic).(map[string]any)
+		if !ok {
+			settings = map[string]any{}
+		}
+		// Orca hosts publish their Chat or CLI choice; without it a phone cannot offer the switch
+		// and leaves every launch's surface to agent.launch.
+		settings["nativeChatDefaults"] = hostNativeChatDefaults(fields)
+		return map[string]any{"settings": settings}, nil
 
 	case "settings.update":
 		if store == nil {
