@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -300,7 +301,71 @@ func (m *multiplex) ensureConnectionStreamMap(c *paired.Connection) {
 	})
 }
 
+// dispatch runs on the connection's read loop: no later frame from this client, including
+// terminal input, is read until it returns. Slow frames are reported as dispatch stalls.
 func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg paired.Message) error {
+	started := time.Now()
+	err := m.dispatchFrame(ctx, c, msg)
+	if d := time.Since(started); paired.StallDispatch.Stalled(d) {
+		c.ObserveStall(paired.StallDispatch, d, m.pairedFrameLabel(c, msg))
+	}
+	return err
+}
+
+// pairedFrameLabel names a frame by RPC method or terminal opcode and handle, never by payload.
+func (m *multiplex) pairedFrameLabel(c *paired.Connection, msg paired.Message) string {
+	if msg.Kind == paired.MessageText {
+		var req struct {
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(msg.Payload, &req) == nil && req.Method != "" {
+			return req.Method
+		}
+		return "text"
+	}
+	if len(msg.Payload) > 0 {
+		switch msg.Payload[0] {
+		case orcarpc.PortForwardMagicByte:
+			return "port-forward"
+		case orcarpc.BrowserScreencastMagicByte:
+			return "browser-screencast"
+		}
+	}
+	frame, err := orcarpc.DecodeTerminalStreamFrame(msg.Payload)
+	if err != nil {
+		return "binary"
+	}
+	var op string
+	switch frame.Opcode {
+	case orcarpc.OpInput:
+		op = "input"
+	case orcarpc.OpResize:
+		op = "resize"
+	case orcarpc.OpClaimViewport:
+		op = "claim-viewport"
+	case orcarpc.OpSubscribe:
+		return "terminal subscribe"
+	case orcarpc.OpUnsubscribe:
+		op = "unsubscribe"
+	case orcarpc.OpSnapshotRequest:
+		op = "snapshot-request"
+	case orcarpc.OpAck:
+		op = "ack"
+	case orcarpc.OpSetOutputPaused:
+		op = "set-output-paused"
+	default:
+		op = "op-" + strconv.Itoa(int(frame.Opcode))
+	}
+	m.mu.Lock()
+	s := m.streams[c][frame.StreamID]
+	m.mu.Unlock()
+	if s == nil {
+		return "terminal " + op
+	}
+	return "terminal " + op + " " + s.handle
+}
+
+func (m *multiplex) dispatchFrame(ctx context.Context, c *paired.Connection, msg paired.Message) error {
 	if msg.Kind == paired.MessageText {
 		var req localrpc.Request
 		valid := json.Unmarshal(msg.Payload, &req) == nil && req.ID != "" && req.Method != ""
@@ -414,7 +479,10 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 			m.server.inputGate.observe(s.handle, frame.Payload)
 		}
 		if !backgroundReply || terminal.backgroundReplies.take(s.handle) {
-			if err := terminal.host.Write(ctx, s.handle, string(frame.Payload)); err != nil {
+			writeStarted := time.Now()
+			err := terminal.host.Write(ctx, s.handle, string(frame.Payload))
+			c.ObserveStall(paired.StallPTYWrite, time.Since(writeStarted), s.handle)
+			if err != nil {
 				return sendTerm(ctx, c, orcarpc.OpInputAck, s.id, prev, []byte{1})
 			}
 		}
@@ -1429,12 +1497,14 @@ func (m *multiplex) publishStream(ctx context.Context, c *paired.Connection, s *
 				break
 			}
 			s.mu.Unlock()
+			waitStarted := time.Now()
 			select {
 			case <-ctx.Done():
 				return
 			case <-s.resyncWake:
 			case <-s.creditWake:
 			}
+			c.ObserveStall(paired.StallOutputCredit, time.Since(waitStarted), s.handle)
 		}
 	}
 }

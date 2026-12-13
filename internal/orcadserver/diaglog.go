@@ -1,6 +1,7 @@
 package orcadserver
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -33,6 +34,47 @@ func shouldLogMethodSuccess(method string) bool {
 		return true
 	}
 	return false
+}
+
+// watchProcessStalls logs `process_stall` when Orcad's own timer fires late: the computer was
+// too busy to run Orcad (CPU starvation, paging), so every client lagged, not one network path.
+func (s *runtimeServer) watchProcessStalls(ctx context.Context) {
+	const every = 250 * time.Millisecond
+	stalls := orcarpc.NewStallLog(func(kind string, sum orcarpc.StallSummary) {
+		s.logDiag("process_stall", map[string]any{
+			"kind":     kind,
+			"count":    sum.Count,
+			"maxMs":    sum.Max.Milliseconds(),
+			"totalMs":  sum.Total.Milliseconds(),
+			"windowMs": sum.Window.Milliseconds(),
+		})
+	})
+	defer stalls.Flush(true)
+	timer := time.NewTimer(every)
+	defer timer.Stop()
+	for {
+		armed := time.Now()
+		timer.Reset(every)
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		if late := time.Since(armed) - every; late >= 200*time.Millisecond {
+			stalls.Observe("timer_late", late, "")
+		} else {
+			stalls.Flush(false)
+		}
+	}
+}
+
+// rpcWaitsByDesign reports methods that hold their reply on purpose (streams and waits), so
+// their duration says nothing about lag.
+func rpcWaitsByDesign(method string) bool {
+	if baselineRPCCatalog[method].Stream {
+		return true
+	}
+	return strings.HasSuffix(strings.ToLower(method), "wait")
 }
 
 func truncateRedactedJSON(raw []byte, limit int) string {

@@ -16,6 +16,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -72,6 +73,7 @@ type outboundMessage struct {
 	payload      []byte
 	compressible bool
 	result       chan error
+	queuedAt     time.Time
 }
 
 // Connection is an authenticated E2EE v2 (or legacy v1) WebSocket connection.
@@ -87,6 +89,13 @@ type Connection struct {
 	once          sync.Once
 	mu            sync.RWMutex
 	principal     Principal
+
+	// Diagnostics; diag and stalls are nil when the server has no DiagFunc.
+	diag     DiagFunc
+	stalls   *orcarpc.StallLog
+	source   string
+	bytesIn  atomic.Int64
+	bytesOut atomic.Int64
 }
 
 // Context is canceled when the peer disconnects, is revoked, or the connection is closed.
@@ -139,6 +148,9 @@ func (c *Connection) send(ctx context.Context, kind MessageKind, payload []byte,
 	}
 	result := errChPool.Get().(chan error)
 	message := outboundMessage{kind: kind, payload: buf, compressible: compressible, result: result}
+	if c.stalls != nil {
+		message.queuedAt = time.Now()
+	}
 	targetCh := c.writes
 	if highPriority && c.controlWrites != nil {
 		targetCh = c.controlWrites
@@ -188,6 +200,7 @@ func (c *Connection) runWriter() {
 	)
 	for {
 		var message outboundMessage
+		queue := "control"
 		select {
 		case <-c.ctx.Done():
 			return
@@ -198,6 +211,12 @@ func (c *Connection) runWriter() {
 				return
 			case message = <-c.controlWrites:
 			case message = <-c.writes:
+				queue = "bulk"
+			}
+		}
+		if c.stalls != nil {
+			if wait := time.Since(message.queuedAt); StallSendQueue.Stalled(wait) {
+				c.ObserveStall(StallSendQueue, wait, fmt.Sprintf("%s %dB", queue, len(message.payload)))
 			}
 		}
 		var (
@@ -242,7 +261,12 @@ func (c *Connection) runWriter() {
 		if cap(sealScratch) > maxRetainedScratchBytes {
 			sealScratch = nil
 		}
+		writeStarted := time.Now()
 		err := c.conn.Write(c.ctx, messageType, frame)
+		if d := time.Since(writeStarted); c.stalls != nil && StallWrite.Stalled(d) {
+			c.ObserveStall(StallWrite, d, fmt.Sprintf("%s %dB", queue, len(frame)))
+		}
+		c.bytesOut.Add(int64(len(frame)))
 		message.result <- err
 		if err != nil {
 			return
@@ -259,17 +283,22 @@ func (c *Connection) runHeartbeat() {
 		case <-c.ctx.Done():
 			return
 		case <-ticker.C:
+			c.stalls.Flush(false)
 			pingCtx, cancel := context.WithTimeout(c.ctx, 12*time.Second)
+			started := time.Now()
 			err := c.conn.Ping(pingCtx)
 			cancel()
 			if err != nil {
 				missed++
+				// A failed ping is reported however quickly it failed.
+				c.stalls.Observe(string(StallPing), time.Since(started), fmt.Sprintf("missed %d: %v", missed, err))
 				if missed >= 3 {
 					c.close()
 					return
 				}
 			} else {
 				missed = 0
+				c.ObserveStall(StallPing, time.Since(started), "")
 			}
 		}
 	}
@@ -298,6 +327,9 @@ type ServerOptions struct {
 	Registry    *DeviceRegistry
 	SourceGuard *SourceAdmissionGuard
 	Dispatch    StreamDispatch
+	// Diag receives `paired_connection` open/close lines and rate-limited `paired_stall`
+	// summaries. Optional.
+	Diag DiagFunc
 }
 
 // NewWithRegistry serves Orca E2EE v2 (AES-256-GCM + XSalsa20-Poly1305) and Legacy v1 WebSockets
@@ -344,7 +376,7 @@ func NewWithRegistry(opts ServerOptions) http.Handler {
 		}
 		conn.SetReadLimit(readLimit)
 		auth := &registryAuthenticator{registry: opts.Registry, sourceClass: sourceClass, sourceGuard: opts.SourceGuard}
-		serveConnection(r.Context(), conn, activeKey, auth, opts.Registry, opts.Dispatch)
+		serveConnection(r.Context(), conn, activeKey, auth, opts.Registry, opts.Dispatch, connPeer{addr: r.RemoteAddr, source: sourceClass, diag: opts.Diag})
 	})
 }
 
@@ -394,7 +426,7 @@ func NewStreaming(
 		}
 		conn.SetReadLimit(readLimit)
 		auth := &callbackAuthenticator{fn: authenticate}
-		serveConnection(r.Context(), conn, key, auth, nil, dispatch)
+		serveConnection(r.Context(), conn, key, auth, nil, dispatch, connPeer{})
 	})
 }
 
@@ -467,6 +499,7 @@ func serveConnection(
 	auth connectionAuthenticator,
 	registry *DeviceRegistry,
 	dispatch StreamDispatch,
+	peer connPeer,
 ) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -495,6 +528,11 @@ func serveConnection(
 		writes:        make(chan outboundMessage, outboundQueueSize),
 		done:          make(chan struct{}),
 		principal:     principal,
+		source:        peer.source,
+	}
+	if peer.diag != nil {
+		connection.diag = peer.diag
+		connection.stalls = orcarpc.NewStallLog(connection.reportStall)
 	}
 	if registry != nil {
 		if !registry.RegisterConnection(principal, connection) {
@@ -508,12 +546,27 @@ func serveConnection(
 	go connection.runHeartbeat()
 	defer connection.close()
 
+	opened := time.Now()
+	connection.logLifecycle("open", map[string]any{"remote": peer.addr})
+	closeReason := "server shutdown"
+	defer func() {
+		connection.stalls.Flush(true)
+		connection.logLifecycle("close", map[string]any{
+			"reason":     closeReason,
+			"durationMs": time.Since(opened).Milliseconds(),
+			"bytesIn":    connection.bytesIn.Load(),
+			"bytesOut":   connection.bytesOut.Load(),
+		})
+	}()
+
 	var openScratch []byte
 	for {
 		messageType, frame, err := conn.Read(connectionCtx)
 		if err != nil {
+			closeReason = err.Error()
 			return
 		}
+		connection.bytesIn.Add(int64(len(frame)))
 		var message Message
 		switch messageType {
 		case websocket.MessageText:
@@ -528,6 +581,7 @@ func serveConnection(
 			if err == nil && !session.legacyV1 {
 				if kind, inflated, isCompressed, cErr := orcarpc.InflateCompressedFrame(message.Payload); isCompressed {
 					if cErr != nil {
+						closeReason = "invalid compressed frame"
 						closeProtocol(conn, "Invalid compressed frame")
 						return
 					}
@@ -543,21 +597,25 @@ func serveConnection(
 			err = errors.New("paired: unsupported WebSocket message type")
 		}
 		if err != nil {
+			closeReason = "invalid encrypted message"
 			closeProtocol(conn, "Invalid encrypted message")
 			return
 		}
 		if isAuthEnvelope(message.Payload) {
+			closeReason = "invalid e2ee_auth"
 			closeProtocol(conn, "Invalid e2ee_auth")
 			return
 		}
 		// Per-frame revalidation against DeviceRegistry BEFORE dispatching text or binary!
 		curPrincipal := connection.Principal()
 		if !auth.revalidate(curPrincipal) {
+			closeReason = "unauthorized"
 			closeProtocol(conn, "Unauthorized")
 			return
 		}
 		frameCtx := context.WithValue(connectionCtx, principalContextKey{}, curPrincipal)
 		if err := dispatch(frameCtx, connection, message); err != nil {
+			closeReason = "dispatch failed: " + err.Error()
 			_ = conn.Close(websocket.StatusInternalError, "Dispatch failed")
 			return
 		}
