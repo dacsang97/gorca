@@ -108,6 +108,65 @@ func TestSettledLocalSelectionReleasesToRepeatedHostLeaf(t *testing.T) {
 	}
 }
 
+// Switching between a two-pane terminal tab and a one-pane tab must reshape the
+// panes in the click's frame and keep the hidden leaf's terminal attached.
+func TestSplitAndSingleTabSwitchKeepsTerminalsAndReshapesAtOnce(t *testing.T) {
+	parent := &orcarpc.TerminalParentLayout{ActiveLeafID: "left", Root: &orcarpc.TerminalLayoutNode{
+		Type: "split", Direction: "horizontal",
+		First:  &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "left"},
+		Second: &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "right"},
+	}}
+	snapshot := func(version int, active string) *orcarpc.SessionTabsSnapshot {
+		return &orcarpc.SessionTabsSnapshot{
+			PublicationEpoch: "host", SnapshotVersion: version, ActiveTabID: active, ActiveGroupID: "main",
+			TabGroups: []orcarpc.SessionTabGroup{{ID: "main", ActiveTabID: active, TabOrder: []string{"split", "single"}}},
+			Tabs: []orcarpc.SessionTabItem{
+				{Type: "terminal", ID: "split", Title: "Left", Status: "ready", Terminal: "h-left", ParentTabID: "split", LeafID: "left", ParentLayout: parent},
+				{Type: "terminal", ID: "split::right", Title: "Right", Status: "ready", Terminal: "h-right", ParentTabID: "split", LeafID: "right", ParentLayout: parent},
+				{Type: "terminal", ID: "single", Title: "Single", Status: "ready", Terminal: "h-single"},
+			},
+		}
+	}
+	app := NewApp(state.NewStore(nil), nil, "")
+	var detached []string
+	app.SetTerminalAdapter(TerminalAdapter{Detach: func(handle string) { detached = append(detached, handle) }})
+	app.Layout.SwitchWorkspace("wt")
+	app.applySessionTabsSnapshot("wt", snapshot(1, "split"), nil)
+	if !app.Layout.Root.IsSplit {
+		t.Fatal("active split tab did not show both panes")
+	}
+	app.applySessionTabsSnapshot("wt", snapshot(2, "single"), nil)
+	if app.Layout.Root.IsSplit || len(detached) != 0 {
+		t.Fatalf("switching to the single tab: split=%v detached=%v", app.Layout.Root.IsSplit, detached)
+	}
+
+	click := func(handle string) {
+		t.Helper()
+		pane := app.Layout.FindPane(app.Layout.FocusedPaneID)
+		for _, tab := range pane.Tabs {
+			if tab.TerminalHandle == handle {
+				app.selectWorkspaceTab(pane.PaneID, tab.ID)
+				return
+			}
+		}
+		t.Fatalf("no tab for %s in focused pane %+v", handle, pane.Tabs)
+	}
+	click("h-left")
+	if !app.Layout.Root.IsSplit {
+		t.Fatal("clicking the split tab waited for the host to show its panes")
+	}
+	if handle, _ := app.activeTabIdentity(); handle != "h-left" {
+		t.Fatalf("focused terminal after clicking the split tab = %q", handle)
+	}
+	click("h-single")
+	if app.Layout.Root.IsSplit {
+		t.Fatal("clicking the single tab left it inside the split's pane")
+	}
+	if handle, _ := app.activeTabIdentity(); handle != "h-single" || len(detached) != 0 {
+		t.Fatalf("after clicking the single tab: focused=%q detached=%v", handle, detached)
+	}
+}
+
 func TestTerminalParentLayoutPreservesFourLeaves(t *testing.T) {
 	leaf := func(id string) *orcarpc.TerminalLayoutNode {
 		return &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: id}
