@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.15.7](https://github.com/dacsang97/gorca/compare/v0.15.6...v0.15.7) (2026-12-13)
+
+
+### Bug Fixes
+
+* **desktop:** switch between split and single terminal tabs without reattaching ([#153](https://github.com/dacsang97/gorca/issues/153)) ([2bb910e](https://github.com/dacsang97/gorca/commit/2bb910ead720641dfb5ac5b4a376e9e14c184661))
+* **files:** preserve literal backslashes in POSIX workspace paths ([#150](https://github.com/dacsang97/gorca/issues/150)) ([da7dab7](https://github.com/dacsang97/gorca/commit/da7dab7844c0e011f720250e3248f8a66fa9adea))
+* **orcad:** follow host chat default for mobile launches and complete model rows ([#152](https://github.com/dacsang97/gorca/issues/152)) ([7026dac](https://github.com/dacsang97/gorca/commit/7026dac8aa7a7e69c44b7331f071450393e5f9de))
+
 ## [0.15.6](https://github.com/dacsang97/gorca/compare/v0.15.5...v0.15.6) (2026-12-13)
 
 
