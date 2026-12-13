@@ -77,6 +77,36 @@ func TestGitStatusReportsRenameSeparateStagingAndUntracked(t *testing.T) {
 	}
 }
 
+func TestGitStatusDoesNotReadEnclosingRepositoryForFolderProject(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(t.Context(), "git", "init", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(root, "outside.txt"), []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(root, "project")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := runtimeServer{catalog: catalog{repos: []orcarpc.RepoInfo{{ID: "folder", Path: folder, Kind: "folder"}}}}
+	p, err := json.Marshal(map[string]any{"worktree": "id:folder::" + folder, "includeIgnored": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{Method: "git.status", Params: p})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	status := result.(workspaceGitStatus)
+	if status.Entries == nil || len(status.Entries) != 0 || status.ReadError == "" || status.Head != "" {
+		t.Fatalf("expected an unavailable Git status with no entries, got %+v", status)
+	}
+}
+
 func TestGitStatusLimitsUntrackedRowsAndHandlesUnmergedRecord(t *testing.T) {
 	var s workspaceGitStatus
 	input := "u UU N... 100644 100644 100644 100644 one two three file with spaces\x00" + strings.Repeat("? untracked\x00", gitStatusLimit)

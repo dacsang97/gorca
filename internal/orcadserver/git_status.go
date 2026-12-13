@@ -77,9 +77,15 @@ func (c catalog) dispatchGitStatus(ctx context.Context, req localrpc.Request) (a
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
-	for _, r := range c.repos {
+	for _, r := range c.currentRepos() {
 		if r.ID == w.RepoID && r.Kind == "folder" {
-			return nil, rpcError("runtime_error", "Workspace is not a Git worktree")
+			return workspaceGitStatus{
+				GitStatusResult: orcarpc.GitStatusResult{
+					Entries:   []orcarpc.GitStatusEntry{},
+					ReadError: "Workspace is not a Git worktree",
+				},
+				ConflictOperation: "unknown",
+			}, nil
 		}
 	}
 	return readWorkspaceGitStatus(ctx, w.Path, p.IncludeIgnored), nil
