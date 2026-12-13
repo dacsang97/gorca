@@ -809,10 +809,12 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 	if !leaseOnly && p.Viewport != nil && validViewport(orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}) {
 		if p.Viewport.Cols != dim.Cols || p.Viewport.Rows != dim.Rows {
 			dim = orcarpc.ViewportSize{Cols: p.Viewport.Cols, Rows: p.Viewport.Rows}
+			release := m.holdOutput(p.Terminal)
 			_ = t.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows))
-			if m.server.streamTokens != nil {
-				m.server.streamTokens.notePtyGeometry(p.Terminal, dim.Cols, dim.Rows)
-			}
+			// Viewers already on this PTY take the new grid ahead of its redraw.
+			// This stream starts from a snapshot taken at it.
+			m.notifyTerminalResized(ctx, p.Terminal, dim.Cols, dim.Rows, "apply-layout")
+			release()
 			resizedOnSub = true
 		}
 	} else if !leaseOnly && m.server.streamTokens != nil {
@@ -1054,7 +1056,7 @@ func (m *multiplex) handleTerminalSubscribeRPC(ctx context.Context, c *paired.Co
 		m.markMobileViewport(streamCtx, p.Terminal, mobileID, dim.Cols, dim.Rows, true)
 	}
 	if resizedOnSub {
-		m.notifyTerminalResized(streamCtx, p.Terminal, dim.Cols, dim.Rows, "apply-layout")
+		m.notifyStreamsResized(streamCtx, p.Terminal, s, dim.Cols, dim.Rows, "apply-layout")
 	}
 	go m.publishStream(streamCtx, c, s)
 	return nil
@@ -1646,7 +1648,9 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 		if !callerMobile && s.mux != nil && s.mux.isMobileFitHeld(p.Terminal) {
 			return map[string]any{"ok": true, "updated": false, "applied": false}, nil, true
 		}
+		release := s.mux.holdOutput(p.Terminal)
 		if err := s.terminal.host.Resize(ctx, p.Terminal, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
+			release()
 			return nil, ptyFailure(err), true
 		}
 		seq := s.terminal.snapshotMetadata(ctx, p.Terminal).Seq
@@ -1658,6 +1662,7 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 			}
 			s.mux.notifyTerminalResized(ctx, p.Terminal, dim.Cols, dim.Rows, "apply-layout")
 		}
+		release()
 		return map[string]any{"ok": true, "updated": true, "applied": true, "seq": seq}, nil, true
 
 	case "terminal.setDisplayMode":
@@ -1679,6 +1684,7 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 			}
 			callerMobile := isMobileCaller(principal, clientType)
 			if p.Viewport != nil && validViewport(*p.Viewport) {
+				release := s.mux.holdOutput(p.Terminal)
 				_ = s.terminal.host.Resize(ctx, p.Terminal, uint16(p.Viewport.Cols), uint16(p.Viewport.Rows))
 				if s.mux != nil {
 					if callerMobile && mode != "desktop" {
@@ -1690,6 +1696,7 @@ func (s *runtimeServer) dispatchPairedSelfAndMobileExtras(ctx context.Context, p
 					}
 					s.mux.notifyTerminalResized(ctx, p.Terminal, p.Viewport.Cols, p.Viewport.Rows, "apply-layout")
 				}
+				release()
 			} else if s.mux != nil && mode == "desktop" {
 				s.mux.reclaimForDesktop(ctx, p.Terminal)
 			}

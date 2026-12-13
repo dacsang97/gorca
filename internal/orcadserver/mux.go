@@ -28,6 +28,7 @@ const (
 	pausedCatchupBlockBytes         = 64 * 1024
 	initialOutputCreditBytes        = 256 * 1024
 	maxOutputCreditBytes            = 4 * 1024 * 1024
+	maxHeldOutputFrames             = 512 // a viewer's pending queue
 )
 
 type terminalStream struct {
@@ -170,6 +171,66 @@ type multiplex struct {
 	mobileFits       map[string]*mobileFitEntry
 	desktopOwners    map[string]desktopViewportOwner
 	autoRestoreFitMS *int64
+	held             map[string]*heldOutput // guarded by mu
+}
+
+// heldOutput is a PTY's output routed while one of its resizes is in flight.
+type heldOutput struct {
+	holds    int
+	frames   []ptyhost.StreamFrame
+	overflow bool
+}
+
+// holdOutput queues handle's PTY output until release. A viewer switches grids
+// at the OpResized boundary in its stream, but the program redraws as soon as
+// the host applies the new size, before the host replies. Hold from before
+// the resize until its boundary is queued. Bytes read before the resize but
+// routed during it follow the boundary too: viewers parse them on the new
+// grid, as a local emulator does when it resizes first.
+func (m *multiplex) holdOutput(handle string) (release func()) {
+	if m == nil {
+		return func() {}
+	}
+	m.mu.Lock()
+	h := m.held[handle]
+	if h == nil {
+		h = &heldOutput{}
+		if m.held == nil {
+			m.held = make(map[string]*heldOutput)
+		}
+		m.held[handle] = h
+	}
+	h.holds++
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if h.holds--; h.holds > 0 {
+			return
+		}
+		delete(m.held, handle)
+		for _, frame := range h.frames {
+			m.deliverFrameLocked(frame)
+		}
+		if h.overflow {
+			for _, streams := range m.streams {
+				for _, s := range streams {
+					if s.handle == handle && !s.leaseOnly {
+						s.requestResync()
+					}
+				}
+			}
+		}
+	}
+}
+
+// requestResync replaces the stream's lost output with a snapshot.
+func (s *terminalStream) requestResync() {
+	s.resync.Store(true)
+	select {
+	case s.resyncWake <- struct{}{}:
+	default:
+	}
 }
 
 func (m *multiplex) ensureConnectionStreamMap(c *paired.Connection) {
@@ -371,11 +432,14 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 			return streamNotice(ctx, c, s.id, "Invalid viewport dimensions")
 		}
 		if s.isMobile {
+			release := m.holdOutput(s.handle)
 			if err := m.server.terminal.host.Resize(ctx, s.handle, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
+				release()
 				return streamNotice(ctx, c, s.id, "Could not resize native terminal")
 			}
 			m.markMobileViewport(ctx, s.handle, s.mobileClientID, dim.Cols, dim.Rows, true)
 			m.notifyTerminalResized(ctx, s.handle, dim.Cols, dim.Rows, "apply-layout")
+			release()
 			return nil
 		}
 		// A desktop viewport claim can follow focus or layout automatically.
@@ -391,7 +455,9 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 				return nil
 			}
 		}
+		release := m.holdOutput(s.handle)
 		if err := m.server.terminal.host.Resize(ctx, s.handle, uint16(dim.Cols), uint16(dim.Rows)); err != nil {
+			release()
 			return streamNotice(ctx, c, s.id, "Could not resize native terminal")
 		}
 		m.setDesktopOwner(s.handle, desktopViewportOwner{
@@ -401,6 +467,7 @@ func (m *multiplex) dispatch(ctx context.Context, c *paired.Connection, msg pair
 			rows:     dim.Rows,
 		})
 		m.notifyTerminalResized(ctx, s.handle, dim.Cols, dim.Rows, "apply-layout")
+		release()
 		m.broadcastMobileStateToDesktop(ctx, s.handle, mobileFitEntry{
 			Held: false,
 			Cols: dim.Cols,
@@ -938,6 +1005,12 @@ func (t *terminals) snapshotMetadata(ctx context.Context, handle string) termina
 }
 
 func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, cols, rows int, reason string) {
+	m.notifyStreamsResized(ctx, handle, nil, cols, rows, reason)
+}
+
+// notifyStreamsResized tells handle's live viewers about its PTY grid; only,
+// when set, limits the notice to that viewer.
+func (m *multiplex) notifyStreamsResized(ctx context.Context, handle string, only *terminalStream, cols, rows int, reason string) {
 	if m == nil || m.server == nil || m.server.terminal == nil || handle == "" {
 		return
 	}
@@ -948,7 +1021,7 @@ func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, co
 	m.mu.Lock()
 	for _, connStreams := range m.streams {
 		for _, st := range connStreams {
-			if st.handle == handle && st.conn != nil && st.conn.Context().Err() == nil {
+			if st.handle == handle && (only == nil || st == only) && st.conn != nil && st.conn.Context().Err() == nil {
 				targets = append(targets, st)
 			}
 		}
@@ -985,7 +1058,8 @@ func (m *multiplex) notifyTerminalResized(ctx context.Context, handle string, co
 			}
 		}
 		// Enqueue OpResized in FIFO order with StreamDataFrame output so OpResized never overtakes
-		// pre-resize PTY output still queued in st.pending.
+		// pre-resize PTY output still queued in st.pending. Callers hold the PTY's output
+		// (holdOutput) across the resize, so its redraw for the new grid queues behind this.
 		resizedFrame := ptyhost.StreamFrame{
 			Kind: ptyhost.StreamEventFrame,
 			Event: ptyhost.StreamEvent{
@@ -1122,6 +1196,18 @@ func (m *multiplex) routeTerminalFrame(frame ptyhost.StreamFrame) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if h := m.held[frame.Event.SessionID]; h != nil {
+		if frame.Kind != ptyhost.StreamDataFrame || len(h.frames) < maxHeldOutputFrames {
+			h.frames = append(h.frames, frame)
+		} else {
+			h.overflow = true
+		}
+		return
+	}
+	m.deliverFrameLocked(frame)
+}
+
+func (m *multiplex) deliverFrameLocked(frame ptyhost.StreamFrame) {
 	for _, streams := range m.streams {
 		for _, s := range streams {
 			if s.handle != frame.Event.SessionID {
@@ -1150,11 +1236,7 @@ func (m *multiplex) routeTerminalFrame(frame ptyhost.StreamFrame) {
 			case s.pending <- frame:
 			default:
 				// Backpressure recovery: coalesce overflow into an atomic resync snapshot instead of killing the stream.
-				s.resync.Store(true)
-				select {
-				case s.resyncWake <- struct{}{}:
-				default:
-				}
+				s.requestResync()
 			}
 		}
 	}

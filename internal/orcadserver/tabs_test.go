@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1034,26 +1035,25 @@ func TestPairedTerminalPaneSplitKeepsOuterTab(t *testing.T) {
 // The fixture runs the terminal control protocol without owning live user PTYs.
 func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLivePTYHarness, startupTitle ...string) (*ptyhost.Client, func(string)) {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "gorca-test-pty-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	path := filepath.Join(dir, "pty.sock")
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	listener, path := listenTerminalProtocolFixture(t)
 	t.Cleanup(func() { _ = listener.Close() })
-	if err := os.Chmod(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	started, ok := orcad.ProcessStartTimeMS(os.Getpid())
 	if !ok {
 		t.Fatal("cannot identify PTY protocol fixture process")
 	}
 	identity := ptyhost.Identity{PID: os.Getpid(), StartedAtMS: float64(started), LaunchNonce: "terminal-test-fixture"}
 	stream := make(chan net.Conn, 1)
+	var (
+		streamMu   sync.Mutex
+		liveStream net.Conn
+		outputSeq  uint64
+	)
+	emit := func(frame []byte) error {
+		streamMu.Lock()
+		defer streamMu.Unlock()
+		_, err := liveStream.Write(frame)
+		return err
+	}
 	go func() {
 		// Input opens its own control socket on first write. Accept it and
 		// any replacement control sockets until cleanup closes the listener.
@@ -1077,6 +1077,9 @@ func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLiv
 					return
 				}
 				if hello.StreamFraming != "" {
+					streamMu.Lock()
+					liveStream = conn
+					streamMu.Unlock()
 					stream <- conn
 					<-ctx.Done()
 					return
@@ -1088,6 +1091,8 @@ func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLiv
 						Payload struct {
 							SessionID string `json:"sessionId"`
 							Data      string `json:"data"`
+							Cols      int    `json:"cols"`
+							Rows      int    `json:"rows"`
 						} `json:"payload"`
 					}
 					if err := dec.Decode(&req); err != nil {
@@ -1114,6 +1119,22 @@ func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLiv
 						} else {
 							host.onWrite(req.Payload.SessionID, req.Payload.Data)
 						}
+					case "resize":
+						if host.onResize == nil {
+							reply["ok"], reply["error"] = false, "unexpected resize"
+						} else if out := host.onResize(req.Payload.SessionID, req.Payload.Cols, req.Payload.Rows); len(out) != 0 {
+							// The program's redraw can reach the stream before the resize reply.
+							streamMu.Lock()
+							outputSeq++
+							seq := outputSeq
+							streamMu.Unlock()
+							meta := mustJSON(ptyhost.StreamEvent{Type: "event", Event: "data", SessionID: req.Payload.SessionID, Payload: mustJSON(map[string]uint64{"seq": seq})})
+							frame := binary.BigEndian.AppendUint32([]byte{byte(ptyhost.StreamDataFrame)}, uint32(2+len(meta)+len(out)))
+							frame = binary.BigEndian.AppendUint16(frame, uint16(len(meta)))
+							if err := emit(append(append(frame, meta...), out...)); err != nil {
+								reply["ok"], reply["error"] = false, err.Error()
+							}
+						}
 					default:
 						reply["ok"], reply["error"] = false, "unexpected PTY fixture request: "+req.Type
 					}
@@ -1129,12 +1150,12 @@ func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLiv
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
-	exitStream := <-stream
+	<-stream
 	return client, func(handle string) {
 		t.Helper()
 		body := mustJSON(ptyhost.StreamEvent{Type: "event", Event: "exit", SessionID: handle, Payload: json.RawMessage(`{"exitCode":0}`)})
 		frame := binary.BigEndian.AppendUint32([]byte{byte(ptyhost.StreamEventFrame)}, uint32(len(body)))
-		if _, err := exitStream.Write(append(frame, body...)); err != nil {
+		if err := emit(append(frame, body...)); err != nil {
 			t.Fatal(err)
 		}
 	}
