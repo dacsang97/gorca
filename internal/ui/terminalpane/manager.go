@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/linkguard"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/transfer"
@@ -83,8 +84,9 @@ func (s *PaneSession) TriggerRestoreAll() {
 }
 
 type ManagerCallbacks struct {
-	OnAppShortcut  func(mods ui.Modifiers, key ui.Key) bool
-	OnOpenSafeURL  func(safeURL string)
+	OnAppShortcut func(mods ui.Modifiers, key ui.Key) bool
+	// OnOpenURL opens a vetted http(s) link from worktreeID's terminal.
+	OnOpenURL      func(worktreeID, safeURL string)
 	OnOpenFilePath func(worktreeID, terminalHandle, rawLink string)
 	OnToast        func(msg string)
 	OnTitleChanged func(handle, title string)
@@ -504,8 +506,12 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 			sess.SearchInfo = s
 		},
 		OpenLink: func(link string) bool {
-			return HandleOpenLink(link, LinkCallbacks{
-				OpenSafeURL: m.cb.OnOpenSafeURL,
+			return linkguard.Open(link, linkguard.Callbacks{
+				OpenSafeURL: func(safeURL string) {
+					if m.cb.OnOpenURL != nil {
+						m.cb.OnOpenURL(worktreeID, safeURL)
+					}
+				},
 				OpenFilePath: func(rawPath string) {
 					if m.cb.OnOpenFilePath != nil {
 						m.cb.OnOpenFilePath(worktreeID, handle, rawPath)

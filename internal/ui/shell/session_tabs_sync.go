@@ -455,9 +455,7 @@ func (a *App) applySessionTabsLocked(wtID, storeKey string, snap *orcarpc.Sessio
 			bKey := browserStateKey(ot)
 			if bKey != "" && !keptBrowsers[bKey] && !closedBrowsers[bKey] {
 				closedBrowsers[bKey] = true
-				if a.BrowserManager != nil && a.BrowserManager.Close != nil {
-					a.BrowserManager.Close(bKey)
-				}
+				a.closeBrowserWebViews(ot)
 			}
 		}
 	}

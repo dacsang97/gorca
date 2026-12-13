@@ -31,6 +31,9 @@ type Client struct {
 	WS           *WSClient
 	Mux          *TerminalMultiplexer
 	PortForwards *PortForwardSession
+	// Loopback forwards a paired server's localhost ports here on demand;
+	// nil for this computer's own runtime.
+	Loopback *LoopbackForwards
 
 	RuntimeID     string
 	UserDataDir   string
@@ -196,6 +199,9 @@ func (c *Client) Close() error {
 	}
 	if c.PortForwards != nil {
 		_ = c.PortForwards.Close()
+	}
+	if c.Loopback != nil {
+		_ = c.Loopback.Close()
 	}
 	if c.Mux != nil {
 		c.Mux.Close()

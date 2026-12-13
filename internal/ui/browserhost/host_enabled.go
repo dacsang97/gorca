@@ -54,12 +54,17 @@ type managedPage struct {
 	loadReady chan struct{}
 	loadOnce  sync.Once
 
-	mu        sync.Mutex
-	url       string
+	mu  sync.Mutex
+	url string // what the page shows, following its own navigations
+	// requested is the URL last asked of the page. The pane asks every frame,
+	// so comparing against url would pull the page back from each link it follows.
+	requested string
 	title     string
 	viewportW int
 	viewportH int
 	capture   captureSpec
+
+	chrome pageChrome
 }
 
 func (mp *managedPage) wake() {
@@ -92,6 +97,7 @@ type Manager struct {
 	hostSessionID string
 	pushClient    *orcarpc.LocalClient
 	bridgeCancel  context.CancelFunc
+	hooks         shell.BrowserHooks
 
 	OnFramePushed func(push orcarpc.BrowserHostFramePush, rawImage []byte)
 	OnPageChanged func(state orcarpc.BrowserHostPageState)
@@ -255,6 +261,7 @@ func (m *Manager) ensureManagedPage(
 		shouldNav := strings.TrimSpace(rawURL) != "" && safeURL != prevURL
 		if shouldNav {
 			existing.url = safeURL
+			existing.requested = safeURL
 		}
 		existing.mu.Unlock()
 
@@ -278,6 +285,8 @@ func (m *Manager) ensureManagedPage(
 		Page: mygo.PageOptions{
 			Untrusted:            true,
 			BackgroundThrottling: mygo.ThrottlingOff,
+			// F12 and Inspect open the page's inspector, as in Orca.
+			DevTools: mygo.DevToolsEnabled,
 		},
 	})
 	if err != nil || wv == nil {
@@ -307,6 +316,7 @@ func (m *Manager) ensureManagedPage(
 		wakeCh:      make(chan struct{}, 1),
 		loadReady:   make(chan struct{}),
 		url:         safeURL,
+		requested:   safeURL,
 		viewportW:   initW,
 		viewportH:   initH,
 	}
@@ -319,7 +329,19 @@ func (m *Manager) ensureManagedPage(
 		offWillNav := pg.OnWillNavigate(func(e *mygo.NavigateEvent) {
 			if _, ok := browserpane.SafeBrowserURL(e.URL); !ok {
 				e.PreventDefault()
+				if e.UserInitiated && externalAppURL(e.URL) {
+					m.askExternalApp(mp, e.URL)
+				}
+				return
 			}
+			m.mu.Lock()
+			route := m.hooks.RouteNavigation
+			m.mu.Unlock()
+			if route != nil && route(mp.pageID, e.URL) {
+				e.PreventDefault()
+				return
+			}
+			mp.clearLoadError()
 		})
 		// Prevent embedded page title changes from clobbering the host GOrca window title.
 		offTitle := pg.OnPageTitleUpdated(func(e *mygo.TitleEvent) {
@@ -329,6 +351,7 @@ func (m *Manager) ensureManagedPage(
 			mp.mu.Unlock()
 			mp.wake()
 			m.notifyPageChanged(mp)
+			m.triggerInvalidate()
 		})
 		offDidNav := pg.OnDidNavigate(func(navURL string) {
 			if safe, ok := browserpane.SafeBrowserURL(navURL); ok {
@@ -336,30 +359,36 @@ func (m *Manager) ensureManagedPage(
 				mp.url = safe
 				mp.mu.Unlock()
 			}
+			// A new document has none of the last one's matches.
+			mp.chrome.mu.Lock()
+			mp.chrome.findSeq++
+			mp.chrome.find = browserpane.FindResult{}
+			mp.chrome.mu.Unlock()
 			mp.wake()
 			m.notifyPageChanged(mp)
+			m.triggerInvalidate()
 		})
 		offFinish := pg.OnDidFinishLoad(func() {
+			// A challenge answered on the way (sign-in) can fail a load the page then finishes.
+			mp.clearLoadError()
 			mp.markLoaded()
 			mp.wake()
 			m.notifyPageChanged(mp)
+			m.triggerInvalidate()
 		})
-		offFail := pg.OnDidFailLoad(func(_ *mygo.LoadError) {
-			mp.markLoaded()
-			mp.wake()
-			m.notifyPageChanged(mp)
-		})
-		pg.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
-			if safe, ok := browserpane.SafeBrowserURL(req.URL); ok {
-				mp.mu.Lock()
-				mp.url = safe
-				mp.mu.Unlock()
-				_ = pg.LoadURL(safe)
-				mp.wake()
+		offFail := pg.OnDidFailLoad(func(e *mygo.LoadError) {
+			if e != nil {
+				mp.chrome.mu.Lock()
+				mp.chrome.loadErr = &browserpane.LoadFailure{URL: e.URL, Code: e.Code, Description: loadFailureText(e.Code, e.Description)}
+				mp.chrome.mu.Unlock()
 			}
-			return nil
+			mp.markLoaded()
+			mp.wake()
+			m.notifyPageChanged(mp)
+			m.triggerInvalidate()
 		})
 		mp.offFns = append(mp.offFns, offWillNav, offTitle, offDidNav, offFinish, offFail)
+		mp.offFns = append(mp.offFns, m.installChrome(mp, pg)...)
 	}
 
 	m.mu.Lock()
@@ -430,12 +459,15 @@ func (m *Manager) Adapter() shell.BrowserAdapter {
 				mp = created
 			} else {
 				mp.mu.Lock()
-				prevURL := mp.url
-				if prevURL != safeURL {
+				// A pane that follows the page asks for what it already shows.
+				changed := mp.requested != safeURL && mp.url != safeURL
+				mp.requested = safeURL
+				if changed {
 					mp.url = safeURL
 				}
 				mp.mu.Unlock()
-				if prevURL != safeURL {
+				if changed {
+					mp.clearLoadError()
 					if pg := mp.wv.Page(); pg != nil {
 						_ = pg.LoadURL(safeURL)
 					}
@@ -459,8 +491,9 @@ func (m *Manager) Adapter() shell.BrowserAdapter {
 				return
 			}
 			mp.mu.Lock()
-			mp.url = safeURL
+			mp.url, mp.requested = safeURL, safeURL
 			mp.mu.Unlock()
+			mp.clearLoadError()
 			if pg := mp.wv.Page(); pg != nil {
 				_ = pg.LoadURL(safeURL)
 			}
@@ -469,6 +502,10 @@ func (m *Manager) Adapter() shell.BrowserAdapter {
 		Close: func(key string) {
 			m.closePageByKey(key, false)
 		},
+		Live:     m.live,
+		Command:  m.command,
+		Answer:   m.answer,
+		SetHooks: m.setHooks,
 		CloseAll: func() {
 			// CloseAll runs when switching the desktop UI to view a remote server; keep local orcad-hosted pages alive!
 			m.mu.Lock()

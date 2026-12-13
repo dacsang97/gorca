@@ -28,6 +28,26 @@ type BrowserAdapter struct {
 	Navigate         func(key, url string)
 	Close            func(key string)
 	CloseAll         func()
+	// Live reports what the page of key shows; Command and Answer act on
+	// it. Main thread.
+	Live    func(key string) (browserpane.Live, bool)
+	Command func(key string, cmd browserpane.Command)
+	Answer  func(key string, ans browserpane.PromptAnswer)
+	// SetHooks gives the pages the desktop's handlers.
+	SetHooks func(BrowserHooks)
+}
+
+// BrowserHooks handle what a page opens outside itself. Main thread.
+type BrowserHooks struct {
+	// OpenPage opens url in a new page of the Browser tab showing the page
+	// of key, reporting false when no desktop tab shows it.
+	OpenPage func(key, url string) bool
+	// OpenExternal opens an http(s) URL in the system browser.
+	OpenExternal func(url string)
+	// RouteNavigation takes over a link the page of key follows, reporting
+	// true when it loads the link itself: a paired server's localhost,
+	// which this computer reaches only through a forward.
+	RouteNavigation func(key, url string) bool
 }
 
 // MigrationModalState manages multi-root selection, preview inspection, live Orca blocker prompts,
@@ -57,6 +77,15 @@ type MigrationModalState struct {
 
 func (a *App) SetBrowserAdapter(adapter BrowserAdapter) {
 	a.BrowserManager = &adapter
+	if adapter.SetHooks != nil {
+		adapter.SetHooks(BrowserHooks{
+			OpenPage: a.openBrowserPopup,
+			OpenExternal: func(url string) {
+				a.OpenExternalURL(a.displayBrowserURL(url))
+			},
+			RouteNavigation: a.routeBrowserNavigation,
+		})
+	}
 }
 
 func browserStateKey(tab splittree.Tab) string {
@@ -109,12 +138,13 @@ func (a *App) loadBrowserDocument(cl *orcarpc.Client, key string, st *browserpan
 	}()
 }
 
-func (a *App) createBrowserTabAsync(paneID, worktreeID string) {
+// createBrowserTabAsync opens initialURL in a new Browser tab of paneID, or of
+// the focused pane when paneID is empty.
+func (a *App) createBrowserTabAsync(paneID, worktreeID, initialURL string) {
 	if worktreeID == "" {
 		a.PostToast("Open or select a workspace first")
 		return
 	}
-	initialURL := "https://example.com"
 	finish := func(created *orcarpc.SessionTabItem) {
 		remoteID := ""
 		wsID := ""
@@ -135,9 +165,18 @@ func (a *App) createBrowserTabAsync(paneID, worktreeID string) {
 			ActivePageID:       pageID,
 		}
 		a.Layout.Lock()
-		if pane := a.Layout.FindPane(paneID); pane != nil {
+		pane := a.Layout.FindPane(paneID)
+		if pane == nil && paneID == "" {
+			if pane = a.Layout.FindPane(a.Layout.FocusedPaneID); pane == nil {
+				if panes := a.Layout.AllWorkspacePanes(); len(panes) > 0 {
+					pane = panes[0]
+				}
+			}
+		}
+		if pane != nil {
 			pane.Tabs = append(pane.Tabs, tab)
 			pane.ActiveTab = len(pane.Tabs) - 1
+			a.Layout.FocusedPaneID = pane.PaneID
 		}
 		a.Layout.Unlock()
 		a.ensureBrowserTabState(tab)

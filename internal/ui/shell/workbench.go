@@ -6,7 +6,6 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
-	"github.com/dacsang97/gorca/internal/ui/browserpane"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
@@ -248,54 +247,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 				c.SetTheme(p.UITheme())
 
 			case splittree.TabBrowser:
-				bState := a.ensureBrowserTabState(tab)
-				bKey := browserStateKey(tab)
-				browserpane.Render(c, bState, browserpane.Callbacks{
-					Palette: p,
-					OnNavigate: func(nextURL string) {
-						leaf.Tabs[leaf.ActiveTab].URL = nextURL
-						leaf.Tabs[leaf.ActiveTab].DocFilePath = ""
-						if a.BrowserManager != nil && a.BrowserManager.Navigate != nil {
-							a.BrowserManager.Navigate(bKey, nextURL)
-						}
-						if tab.RemoteTabID != "" && tab.WorktreeID != "" {
-							go func(wtID, tabID, u, activePg string) {
-								if cl := a.Client(); cl != nil {
-									_ = cl.SessionTabsUpdateBrowser(context.Background(), wtID, tabID, u, "", activePg)
-								}
-							}(tab.WorktreeID, tab.RemoteTabID, nextURL, bState.ActivePageID)
-						}
-						a.persistLayoutAsync()
-					},
-					OnRetryDocument: func() {
-						a.loadBrowserDocument(a.Client(), bKey, bState, true)
-					},
-					OnSelectPage: func(pg splittree.BrowserPage) {
-						leaf.Tabs[leaf.ActiveTab].ActivePageID = pg.ID
-						leaf.Tabs[leaf.ActiveTab].URL = pg.URL
-						leaf.Tabs[leaf.ActiveTab].DocFilePath = pg.DocFilePath
-						if pg.DocFilePath != "" {
-							a.ensureBrowserTabState(leaf.Tabs[leaf.ActiveTab])
-						} else if pg.URL != "" && a.BrowserManager != nil && a.BrowserManager.Navigate != nil {
-							a.BrowserManager.Navigate(bKey, pg.URL)
-						}
-						if tab.RemoteTabID != "" && tab.WorktreeID != "" {
-							go func(wtID, tabID, u, pageID string) {
-								if cl := a.Client(); cl != nil {
-									_ = cl.SessionTabsUpdateBrowser(context.Background(), wtID, tabID, u, "", pageID)
-								}
-							}(tab.WorktreeID, tab.RemoteTabID, pg.URL, pg.ID)
-						}
-						a.persistLayoutAsync()
-					},
-					OnOpenExternal: a.OpenSafeURL,
-					RenderWebView: func(c *ui.Context, key, url string) bool {
-						if a.BrowserManager != nil && a.BrowserManager.Render != nil {
-							return a.BrowserManager.Render(c, key, url)
-						}
-						return false
-					},
-				})
+				a.renderBrowserTab(c, leaf, tab, p)
 			}
 		},
 	})
@@ -405,7 +357,7 @@ func (a *App) buildNewTabMenu(m *ui.Menu, pane *splittree.Node, worktreeID strin
 	paneID := pane.PaneID
 	a.buildTerminalShellMenuItems(m, pane, worktreeID)
 	if menuItemWithIcon(m, "Browser", icons.Globe).Chosen() {
-		a.createBrowserTabAsync(paneID, worktreeID)
+		a.createBrowserTabAsync(paneID, worktreeID, "https://example.com")
 	}
 	if menuItemWithIcon(m, "Agent Chat", icons.Sparkles).Chosen() {
 		a.createChatTabAsync(paneID, worktreeID)

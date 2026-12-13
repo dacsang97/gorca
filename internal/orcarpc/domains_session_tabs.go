@@ -517,6 +517,25 @@ func (c *Client) SessionTabsUpdateBrowser(ctx context.Context, worktreeID, tabID
 	return c.Call(ctx, "session.tabs.updateBrowser", params, nil)
 }
 
+// BrowserTabPage is one page of a Browser tab, as SessionTabsSetBrowserPages
+// saves it; URL is empty for a page showing a workspace document.
+type BrowserTabPage struct {
+	ID    string `json:"id"`
+	URL   string `json:"url"`
+	Title string `json:"title,omitempty"`
+}
+
+// SessionTabsSetBrowserPages saves a Browser tab's whole page list and its
+// active page on the host.
+func (c *Client) SessionTabsSetBrowserPages(ctx context.Context, worktreeID, tabID, activePageID string, pages []BrowserTabPage) error {
+	return c.Call(ctx, "session.tabs.updateBrowser", map[string]any{
+		"worktree":     WorktreeSelector(worktreeID),
+		"tabId":        tabID,
+		"activePageId": activePageID,
+		"pages":        pages,
+	}, nil)
+}
+
 func (c *Client) SessionTabsSubscribeAll(ctx context.Context) (<-chan json.RawMessage, error) {
 	if c.WS != nil && c.WS.IsConnected() {
 		return c.WS.Subscribe(ctx, "session.tabs.subscribeAll", map[string]any{})

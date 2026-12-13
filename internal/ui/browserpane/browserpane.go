@@ -1,6 +1,7 @@
 package browserpane
 
 import (
+	"slices"
 	"strings"
 	"sync"
 
@@ -19,11 +20,22 @@ type State struct {
 	BrowserWorkspaceID string
 	ActivePageID       string
 	Pages              []splittree.BrowserPage
-	CurrentURL         string
-	AddressInput       string
-	Title              string
-	History            []string
-	HistoryIdx         int
+	// CurrentURL is the active page's URL: what the user asked for, then
+	// where the page went (Live).
+	CurrentURL   string
+	AddressInput string
+	Title        string
+
+	// liveURL is the page URL last followed, so a pane only follows a page
+	// that moved, not one still on its way to what the user asked for.
+	liveURL   string
+	findOpen  bool
+	findQuery string
+	focusFind bool
+	focusAddr bool
+	promptID  uint64
+	authUser  string
+	authPass  string
 
 	documentMu      sync.Mutex
 	document        documentState
@@ -48,12 +60,19 @@ type documentState struct {
 }
 
 type Callbacks struct {
-	Palette         theme.Palette
+	Palette theme.Palette
+	// OnNavigate loads a URL the user entered in the active page.
 	OnNavigate      func(url string)
 	OnSelectPage    func(page splittree.BrowserPage)
+	OnClosePage     func(page splittree.BrowserPage)
 	OnRetryDocument func()
 	OnOpenExternal  func(url string)
 	RenderWebView   func(c *ui.Context, key, url string) bool
+	// Live reports what the active page shows; OnCommand and OnAnswer act
+	// on it, by the key RenderWebView was given.
+	Live      func(key string) (Live, bool)
+	OnCommand func(key string, cmd Command)
+	OnAnswer  func(key string, ans PromptAnswer)
 }
 
 // IsSafeBrowserURL reports whether raw is safe to load in an embedded Gorca WebView (`http://`, `https://`, or `about:blank`).
@@ -102,7 +121,7 @@ func NewFromTab(tab splittree.Tab) *State {
 			docFP = pages[0].DocFilePath
 		}
 	}
-	st := &State{
+	return &State{
 		StateKey:           firstNonEmptyStr(tab.BrowserWorkspaceID, tab.RemoteTabID, tab.ID),
 		TabID:              tab.RemoteTabID,
 		WorktreeID:         tab.WorktreeID,
@@ -114,11 +133,20 @@ func NewFromTab(tab splittree.Tab) *State {
 		Title:              tab.Title,
 		document:           documentState{pageID: activePageID, path: docFP},
 	}
-	if u != "" {
-		st.History = []string{u}
-		st.HistoryIdx = 0
+}
+
+// PageKey names the active page's WebView: its page ID, which the runtime
+// streaming it to a phone also uses, or the tab's key for a tab without pages.
+func (s *State) PageKey() string {
+	return PageKey(s.StateKey, s.ActivePageID)
+}
+
+// PageKey names the WebView of a Browser tab's page.
+func PageKey(stateKey, pageID string) string {
+	if pageID != "" {
+		return pageID
 	}
-	return st
+	return stateKey
 }
 
 func (s *State) setDocumentPage(pageID, path string) {
@@ -178,55 +206,92 @@ func (s *State) selectPage(page splittree.BrowserPage) splittree.BrowserPage {
 	s.ActivePageID = page.ID
 	s.CurrentURL = page.URL
 	s.AddressInput = page.URL
+	s.liveURL = ""
+	s.findOpen = false
 	return page
 }
 
+// Navigate points the active page at what the user entered, returning the
+// URL to load, or "" for input that names none.
 func (s *State) Navigate(rawURL string) string {
 	u := normalizeInputURL(rawURL)
 	if u == "" {
 		return ""
 	}
-	s.CurrentURL = u
-	s.AddressInput = u
+	s.setURL(u)
 	s.setDocumentPage(s.ActivePageID, "")
-	if s.HistoryIdx >= 0 && s.HistoryIdx < len(s.History)-1 {
-		s.History = s.History[:s.HistoryIdx+1]
+	return u
+}
+
+func (s *State) setURL(u string) {
+	if s.AddressInput == s.CurrentURL {
+		s.AddressInput = u
 	}
-	if len(s.History) == 0 || s.History[len(s.History)-1] != u {
-		s.History = append(s.History, u)
-		s.HistoryIdx = len(s.History) - 1
-	}
+	s.CurrentURL = u
 	for i := range s.Pages {
 		if s.Pages[i].ID == s.ActivePageID || (s.ActivePageID == "" && i == 0) {
 			s.Pages[i].URL = u
 			break
 		}
 	}
-	return u
 }
 
-func (s *State) Back() (string, bool) {
-	if s.HistoryIdx <= 0 || len(s.History) == 0 {
-		return "", false
+// FollowLive moves the pane to where its page went by itself (a link, a
+// redirect, history) and takes the page's title. It reports what changed,
+// for the tab to save. displayURL is the page's URL as the user knows it.
+func (s *State) FollowLive(displayURL, title string) (urlChanged, titleChanged bool) {
+	if u, ok := SafeBrowserURL(displayURL); ok && u != s.liveURL {
+		s.liveURL = u
+		if u != s.CurrentURL && u != "about:blank" {
+			s.setURL(u)
+			urlChanged = true
+		}
 	}
-	s.HistoryIdx--
-	u := s.History[s.HistoryIdx]
-	s.CurrentURL = u
-	s.AddressInput = u
-	s.setDocumentPage(s.ActivePageID, "")
-	return u, true
+	if title = strings.TrimSpace(title); title != "" && title != s.Title {
+		s.Title = title
+		for i := range s.Pages {
+			if s.Pages[i].ID == s.ActivePageID || (s.ActivePageID == "" && i == 0) {
+				s.Pages[i].Title = title
+				break
+			}
+		}
+		titleChanged = true
+	}
+	return urlChanged, titleChanged
 }
 
-func (s *State) Forward() (string, bool) {
-	if s.HistoryIdx+1 >= len(s.History) {
-		return "", false
+// AddPage opens a page after the active one and makes it active.
+func (s *State) AddPage(page splittree.BrowserPage) {
+	if len(s.Pages) == 0 {
+		// A tab without pages has one: the one it shows.
+		s.Pages = append(s.Pages, splittree.BrowserPage{ID: s.ActivePageID, URL: s.CurrentURL, Title: s.Title})
 	}
-	s.HistoryIdx++
-	u := s.History[s.HistoryIdx]
-	s.CurrentURL = u
-	s.AddressInput = u
-	s.setDocumentPage(s.ActivePageID, "")
-	return u, true
+	at := len(s.Pages)
+	if i := slices.IndexFunc(s.Pages, func(p splittree.BrowserPage) bool { return p.ID == s.ActivePageID }); i >= 0 {
+		at = i + 1
+	}
+	s.Pages = slices.Insert(s.Pages, at, page)
+	s.selectPage(page)
+}
+
+// RemovePage closes a page, the active one passing to its neighbour. It
+// reports false for a tab's last page, which closes with its tab.
+func (s *State) RemovePage(id string) (next splittree.BrowserPage, ok bool) {
+	i := slices.IndexFunc(s.Pages, func(p splittree.BrowserPage) bool { return p.ID == id })
+	if i < 0 || len(s.Pages) < 2 {
+		return splittree.BrowserPage{}, false
+	}
+	s.Pages = slices.Delete(s.Pages, i, i+1)
+	if s.ActivePageID != id {
+		for _, p := range s.Pages {
+			if p.ID == s.ActivePageID {
+				return p, true
+			}
+		}
+	}
+	next = s.Pages[min(i, len(s.Pages)-1)]
+	s.selectPage(next)
+	return next, true
 }
 
 func normalizeInputURL(raw string) string {
@@ -263,73 +328,55 @@ func Render(c *ui.Context, st *State, cb Callbacks) {
 		return
 	}
 
-	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		if len(st.Pages) > 1 {
-			ui.Row(c).FillWidth().Height(30).PaddingX(10).Gap(5).AlignItems(ui.Center).Background(p.BgPanel).Children(func() {
-				for _, pg := range st.Pages {
-					page := pg
-					active := page.ID == st.ActivePageID
-					lbl := page.Title
-					if lbl == "" {
-						lbl = page.URL
-					}
-					if lbl == "" {
-						lbl = page.DocFilePath
-					}
-					variant := uikit.BtnGhost
-					if active {
-						variant = uikit.BtnFilled
-					}
-					if uikit.Button(c.Key("page-"+page.ID), lbl, p, uikit.ButtonProps{
-						Variant: variant,
-						Size:    theme.SizeSM,
-					}).Clicked() {
-						page = st.selectPage(page)
-						if cb.OnSelectPage != nil {
-							cb.OnSelectPage(page)
-						}
-					}
-				}
-			})
-			theme.HDivider(c, p.BorderSubtle)
+	doc := st.selectedDocument()
+	key := st.PageKey()
+	var live Live
+	hasLive := false
+	if doc.path == "" && st.CurrentURL != "" && cb.Live != nil {
+		live, hasLive = cb.Live(key)
+	}
+	command := func(cmd Command) {
+		if hasLive && cb.OnCommand != nil {
+			cb.OnCommand(key, cmd)
 		}
+	}
+	navigate := func(url string) {
+		doc = documentState{}
+		if cb.OnNavigate != nil {
+			cb.OnNavigate(url)
+		}
+	}
 
-		doc := st.selectedDocument()
-		navigate := func(url string) {
-			doc = documentState{}
-			if cb.OnNavigate != nil {
-				cb.OnNavigate(url)
-			}
+	pane := ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
+		if len(st.Pages) > 1 {
+			renderPageStrip(c, st, cb)
 		}
 
 		ui.Row(c).FillWidth().Height(theme.ToolbarH).PaddingX(10).Gap(5).AlignItems(ui.Center).Background(p.BgPanel).Children(func() {
 			if uikit.ActionIcon(c, icons.ArrowLeft, p, uikit.ActionIconProps{
-				BoxSize:   theme.ControlXS,
-				GlyphSize: 13.5,
-				Title:     "Back",
-				Disabled:  st.HistoryIdx <= 0,
+				BoxSize: theme.ControlXS, GlyphSize: 13.5, Title: "Back", Disabled: !live.CanGoBack,
 			}).Clicked() {
-				if u, ok := st.Back(); ok {
-					navigate(u)
-				}
+				command(Command{Kind: CmdBack})
 			}
 			if uikit.ActionIcon(c, icons.ArrowRight, p, uikit.ActionIconProps{
-				BoxSize:   theme.ControlXS,
-				GlyphSize: 13.5,
-				Title:     "Forward",
-				Disabled:  st.HistoryIdx+1 >= len(st.History),
+				BoxSize: theme.ControlXS, GlyphSize: 13.5, Title: "Forward", Disabled: !live.CanGoForward,
 			}).Clicked() {
-				if u, ok := st.Forward(); ok {
-					navigate(u)
-				}
+				command(Command{Kind: CmdForward})
 			}
-			if uikit.ActionIcon(c, icons.Refresh, p, uikit.ActionIconProps{
-				BoxSize:   theme.ControlXS,
-				GlyphSize: 13.5,
-				Title:     "Reload",
-				Disabled:  st.CurrentURL == "" || doc.path != "",
+			if live.Loading {
+				if uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
+					BoxSize: theme.ControlXS, GlyphSize: 13.5, Title: "Stop",
+				}).Clicked() {
+					command(Command{Kind: CmdStop})
+				}
+			} else if uikit.ActionIcon(c, icons.Refresh, p, uikit.ActionIconProps{
+				BoxSize: theme.ControlXS, GlyphSize: 13.5, Title: "Reload", Disabled: st.CurrentURL == "" || doc.path != "",
 			}).Clicked() {
-				navigate(st.CurrentURL)
+				if hasLive {
+					command(Command{Kind: CmdReload})
+				} else {
+					navigate(st.CurrentURL)
+				}
 			}
 
 			inp := uikit.Input(c, &st.AddressInput, p, uikit.InputProps{
@@ -341,6 +388,10 @@ func Render(c *ui.Context, st *State, cb Callbacks) {
 				Clearable:   true,
 				Grow:        true,
 			})
+			if st.focusAddr {
+				st.focusAddr = false
+				inp.Focus()
+			}
 			goClicked := uikit.Button(c, "Go", p, uikit.ButtonProps{
 				Variant: uikit.BtnDefault,
 				Size:    theme.SizeSM,
@@ -351,73 +402,165 @@ func Render(c *ui.Context, st *State, cb Callbacks) {
 				}
 			}
 
+			if hasLive && live.Zoom > 0 && (live.Zoom < 0.999 || live.Zoom > 1.001) {
+				if uikit.Button(c, zoomLabel(live.Zoom), p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
+					command(Command{Kind: CmdZoomReset})
+				}
+			}
+			if hasLive && uikit.ActionIcon(c, icons.Hammer, p, uikit.ActionIconProps{
+				BoxSize: theme.ControlXS, GlyphSize: 13.5, Title: "Developer Tools",
+			}).Clicked() {
+				command(Command{Kind: CmdDevTools})
+			}
 			if st.CurrentURL != "" && cb.OnOpenExternal != nil {
 				if uikit.ActionIcon(c, icons.ExternalLink, p, uikit.ActionIconProps{
-					BoxSize:   theme.ControlXS,
-					GlyphSize: 13.5,
-					Title:     "Open in system browser",
+					BoxSize: theme.ControlXS, GlyphSize: 13.5, Title: "Open in system browser",
 				}).Clicked() {
 					cb.OnOpenExternal(st.CurrentURL)
 				}
 			}
 		})
-		theme.HDivider(c, p.BorderSubtle)
+		if live.Loading {
+			ui.Box(c).FillWidth().Height(2).Background(p.Accent)
+		} else {
+			theme.HDivider(c, p.BorderSubtle)
+		}
 
 		if doc.path != "" {
-			ui.Scroll(c).Fill().Padding(20).Children(func() {
-				ui.Column(c).FillWidth().Gap(10).Children(func() {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						ui.Image(c, icons.FileSVG(doc.path, p.IsDark)).Size(14, 14).Shrink(0)
-						ui.Text(c, "Workspace Document · "+doc.path).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
-					})
-					switch doc.phase {
-					case documentPending:
-						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							uikit.Spinner(c, 12, p.TextMuted)
-							ui.Text(c, "Loading workspace document…").FontSize(theme.FontSM).TextColor(p.TextSecondary)
-						})
-					case documentReady:
-						if doc.content == "" {
-							ui.Text(c, "This document is empty.").FontSize(theme.FontSM).TextColor(p.TextSecondary)
-						} else {
-							ui.Text(c, doc.content).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
-						}
-					case documentFailed:
-						ui.Text(c, "Could not load document: "+doc.err.Error()).FontSize(theme.FontSM).TextColor(p.Danger).Wrap()
-						if cb.OnRetryDocument != nil {
-							ui.Row(c).Children(func() {
-								if uikit.Button(c, "Retry", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeMD}).Clicked() {
-									cb.OnRetryDocument()
-								}
-							})
-						}
-					case documentIdle:
-						ui.Text(c, "Workspace document is unavailable.").FontSize(theme.FontSM).TextColor(p.TextSecondary)
-					}
-				})
-			})
+			renderDocument(c, doc, cb)
 			return
 		}
-
-		if st.CurrentURL != "" && cb.RenderWebView != nil {
-			key := firstNonEmptyStr(st.StateKey, st.BrowserWorkspaceID, st.TabID, st.CurrentURL)
-			if cb.RenderWebView(c, key, st.CurrentURL) {
-				return
-			}
+		if hasLive && st.findOpen {
+			renderFindBar(c, st, live, command, p)
+		}
+		if hasLive && live.Prompt != nil {
+			renderPrompt(c, st, key, *live.Prompt, cb)
 		}
 
-		if st.CurrentURL != "" {
-			var openFn func()
-			actionLbl := ""
-			if cb.OnOpenExternal != nil {
-				actionLbl = "Open in System Browser"
-				u := st.CurrentURL
-				openFn = func() { cb.OnOpenExternal(u) }
+		ui.Column(c).FillWidth().Grow(1).MinHeight(0).Children(func() {
+			switch {
+			case hasLive && live.LoadError != nil:
+				f := live.LoadError
+				uikit.EmptyState(c, icons.TriangleAlert, "This page couldn't load", firstNonEmptyStr(f.Description, f.URL), "Retry", p, func() {
+					command(Command{Kind: CmdReload})
+				})
+			case st.CurrentURL != "" && cb.RenderWebView != nil && cb.RenderWebView(c, key, st.CurrentURL):
+			case st.CurrentURL != "":
+				var openFn func()
+				actionLbl := ""
+				if cb.OnOpenExternal != nil {
+					actionLbl = "Open in System Browser"
+					u := st.CurrentURL
+					openFn = func() { cb.OnOpenExternal(u) }
+				}
+				uikit.EmptyState(c, icons.Globe, firstNonEmptyStr(st.Title, "Restored Browser Tab"), st.CurrentURL, actionLbl, p, openFn)
+			default:
+				uikit.EmptyState(c, icons.Globe, "Browser ready", "Enter an http:// or https:// URL above to preview inside this workspace.", "", p, nil)
 			}
-			uikit.EmptyState(c, icons.Globe, firstNonEmptyStr(st.Title, "Restored Browser Tab"), st.CurrentURL, actionLbl, p, openFn)
-		} else {
-			uikit.EmptyState(c, icons.Globe, "Browser ready", "Enter an http:// or https:// URL above to preview inside this workspace.", "", p, nil)
+		})
+
+		if hasLive && len(live.Downloads) > 0 {
+			renderDownloads(c, live.Downloads, command, p)
 		}
+	})
+
+	// The page leaves these keys to the pane when it does not use them.
+	if pane.Shortcut(ui.Cmd, ui.KeyL) {
+		st.focusAddr = true
+		c.Invalidate()
+	}
+	if !hasLive {
+		return
+	}
+	if pane.Shortcut(ui.Cmd, ui.KeyR) || pane.Shortcut(0, ui.KeyF5) {
+		command(Command{Kind: CmdReload})
+	}
+	if pane.Shortcut(ui.Cmd, ui.KeyF) {
+		st.findOpen, st.focusFind = true, true
+		c.Invalidate()
+	}
+	if pane.Shortcut(ui.Cmd, ui.KeyEqual) || pane.Shortcut(ui.Cmd|ui.Shift, ui.KeyEqual) {
+		command(Command{Kind: CmdZoomIn})
+	}
+	if pane.Shortcut(ui.Cmd, ui.KeyMinus) {
+		command(Command{Kind: CmdZoomOut})
+	}
+	if pane.Shortcut(ui.Cmd, ui.Key0) {
+		command(Command{Kind: CmdZoomReset})
+	}
+	if pane.Shortcut(0, ui.KeyF12) {
+		command(Command{Kind: CmdDevTools})
+	}
+	if pane.Shortcut(ui.Alt, ui.KeyLeft) || pane.Shortcut(0, ui.KeyBack) {
+		command(Command{Kind: CmdBack})
+	}
+	if pane.Shortcut(ui.Alt, ui.KeyRight) || pane.Shortcut(0, ui.KeyForward) {
+		command(Command{Kind: CmdForward})
+	}
+}
+
+func renderPageStrip(c *ui.Context, st *State, cb Callbacks) {
+	p := cb.Palette
+	ui.Row(c).FillWidth().Height(30).PaddingX(10).Gap(5).AlignItems(ui.Center).Background(p.BgPanel).Children(func() {
+		for _, pg := range st.Pages {
+			page := pg
+			active := page.ID == st.ActivePageID
+			lbl := firstNonEmptyStr(page.Title, page.URL, page.DocFilePath)
+			variant := uikit.BtnGhost
+			if active {
+				variant = uikit.BtnFilled
+			}
+			ui.Row(c.Key("page-" + page.ID)).Gap(1).AlignItems(ui.Center).MaxWidth(220).Children(func() {
+				if uikit.Button(c, lbl, p, uikit.ButtonProps{Variant: variant, Size: theme.SizeSM}).Clicked() && !active {
+					page = st.selectPage(page)
+					if cb.OnSelectPage != nil {
+						cb.OnSelectPage(page)
+					}
+				}
+				if cb.OnClosePage != nil && uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
+					BoxSize: 18, GlyphSize: 11, Title: "Close Page",
+				}).Clicked() {
+					cb.OnClosePage(page)
+				}
+			})
+		}
+	})
+	theme.HDivider(c, p.BorderSubtle)
+}
+
+func renderDocument(c *ui.Context, doc documentState, cb Callbacks) {
+	p := cb.Palette
+	ui.Scroll(c).Fill().Padding(20).Children(func() {
+		ui.Column(c).FillWidth().Gap(10).Children(func() {
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Image(c, icons.FileSVG(doc.path, p.IsDark)).Size(14, 14).Shrink(0)
+				ui.Text(c, "Workspace Document · "+doc.path).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
+			})
+			switch doc.phase {
+			case documentPending:
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					uikit.Spinner(c, 12, p.TextMuted)
+					ui.Text(c, "Loading workspace document…").FontSize(theme.FontSM).TextColor(p.TextSecondary)
+				})
+			case documentReady:
+				if doc.content == "" {
+					ui.Text(c, "This document is empty.").FontSize(theme.FontSM).TextColor(p.TextSecondary)
+				} else {
+					ui.Text(c, doc.content).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
+				}
+			case documentFailed:
+				ui.Text(c, "Could not load document: "+doc.err.Error()).FontSize(theme.FontSM).TextColor(p.Danger).Wrap()
+				if cb.OnRetryDocument != nil {
+					ui.Row(c).Children(func() {
+						if uikit.Button(c, "Retry", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeMD}).Clicked() {
+							cb.OnRetryDocument()
+						}
+					})
+				}
+			case documentIdle:
+				ui.Text(c, "Workspace document is unavailable.").FontSize(theme.FontSM).TextColor(p.TextSecondary)
+			}
+		})
 	})
 }
 

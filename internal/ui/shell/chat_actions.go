@@ -80,6 +80,8 @@ func (a *App) ensureChatSession(tab splittree.Tab, fence int) {
 	sess := a.Chats[tab.SessionID]
 	if sess == nil {
 		sess = chatpane.NewSessionState(tab.SessionID, tab.WorktreeID, tab.Agent)
+		wtID := tab.WorktreeID
+		sess.MDOpts.OnLink = func(link string) { a.openChatLink(wtID, link) }
 		if fence > 0 {
 			sess.Fence = fence
 		}
