@@ -13,6 +13,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/egoist/mygo/ui"
+	"golang.org/x/text/unicode/norm"
 )
 
 type MachineInfo struct {
@@ -493,7 +494,7 @@ func (s *State) RowRuns(row HostAutomationRow) []orcarpc.AutomationRunItem {
 }
 
 func (s *State) FilteredRows() []HostAutomationRow {
-	terms := strings.Fields(strings.ToLower(strings.TrimSpace(s.SearchQuery)))
+	terms := strings.Fields(norm.NFC.String(strings.ToLower(s.SearchQuery)))
 	out := make([]HostAutomationRow, 0, len(s.Rows))
 	for _, r := range s.Rows {
 		if s.FilterMachine != "" && s.FilterMachine != "__all__" {
@@ -524,14 +525,23 @@ func (s *State) FilteredRows() []HostAutomationRow {
 			}
 		}
 		if len(terms) > 0 {
-			hay := strings.ToLower(strings.Join([]string{
+			workspaceID, workspaceName := "", ""
+			if r.Automation.WorkspaceID != nil {
+				workspaceID = *r.Automation.WorkspaceID
+			}
+			if r.LatestRun != nil && r.LatestRun.WorkspaceDisplayName != nil {
+				workspaceName = *r.LatestRun.WorkspaceDisplayName
+			}
+			hay := norm.NFC.String(strings.ToLower(strings.Join([]string{
 				r.Automation.Name,
 				r.MachineName,
 				r.Automation.AgentID,
 				AgentDisplayName(r.Automation.AgentID),
 				r.Automation.Prompt,
 				r.Automation.RRule,
-			}, "\x00"))
+				workspaceID,
+				workspaceName,
+			}, "\x00")))
 			matched := true
 			for _, t := range terms {
 				if !strings.Contains(hay, t) {

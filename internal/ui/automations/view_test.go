@@ -10,6 +10,22 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestAutomationsSearchMatchesComposedWorkspace(t *testing.T) {
+	id := "repo::/code/Mu\u0308nchen"
+	name := "Révision"
+	s := NewState()
+	s.Rows = []HostAutomationRow{{
+		Automation: orcarpc.AutomationItem{ID: "matched", Name: "Daily", WorkspaceID: &id},
+		LatestRun:  &orcarpc.AutomationRunItem{WorkspaceDisplayName: &name},
+	}, {Automation: orcarpc.AutomationItem{ID: "unrelated", Name: "Daily"}}}
+	for _, query := range []string{"daily MÜNCHEN", "Re\u0301vision"} {
+		s.SearchQuery = query
+		if got := s.FilteredRows(); len(got) != 1 || got[0].Automation.ID != "matched" {
+			t.Fatalf("search %q returned %+v", query, got)
+		}
+	}
+}
+
 func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 	s := NewState()
 

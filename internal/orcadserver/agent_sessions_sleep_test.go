@@ -15,6 +15,33 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 )
 
+func TestClaudeResetPromptDoesNotStartTurn(t *testing.T) {
+	m := newAgentSessionManager(&runtimeServer{root: t.TempDir()})
+	rec := &persistedAgentSession{SessionID: "chat", Agent: "claude", Status: "idle"}
+	m.sessions[rec.SessionID] = rec
+	for _, text := range []string{"/clear", " /reset\targs", "/new\nchat"} {
+		params, err := json.Marshal(map[string]string{"sessionId": rec.SessionID, "text": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := localrpc.Request{Method: "agent.send", Params: params}
+		if _, rpcErr, handled := m.dispatch(t.Context(), nil, req); !handled || rpcErr == nil || rpcErr.Code != "invalid_argument" {
+			t.Fatalf("%q: handled=%t err=%v", text, handled, rpcErr)
+		}
+		if rec.Status != "idle" || rec.AwaitingTurnEnd || len(rec.Items) != 0 {
+			t.Fatalf("%q changed the chat: %+v", text, rec)
+		}
+	}
+	for _, text := range []string{"/Clear", "/cleanup", "Explain /clear"} {
+		if err := rejectClaudeResetPrompt("claude", text); err != nil {
+			t.Fatalf("ordinary prompt %q rejected: %v", text, err)
+		}
+	}
+	if err := rejectClaudeResetPrompt("codex", "/clear"); err != nil {
+		t.Fatalf("non-Claude prompt rejected: %v", err)
+	}
+}
+
 func TestAgentSessionSleepWorkspaceWire(t *testing.T) {
 	m := newAgentSessionManager(&runtimeServer{root: t.TempDir()})
 	req := localrpc.Request{Method: "agentSession.sleepWorkspace", Params: json.RawMessage(`{"workspaceId":"empty"}`)}
