@@ -514,7 +514,24 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		ReportCLIError(stdout, stderr, callErr, jsonOut, parsed.CommandPath, fullFlag)
 		return CLIExitCode(callErr, parsed.CommandPath)
 	}
-	writeCLISuccess(stdout, "local-1", rtID, rawRes, jsonOut)
+	return writeCLIResult(stdout, rpcMethod, rtID, rawRes, jsonOut)
+}
+
+func writeCLIResult(stdout io.Writer, method, runtimeID string, result json.RawMessage, jsonOut bool) int {
+	if method == "browser.tabClose" {
+		var reply struct {
+			Closed *bool `json:"closed"`
+		}
+		if json.Unmarshal(result, &reply) == nil && reply.Closed != nil && !*reply.Closed {
+			if jsonOut {
+				writeCLISuccess(stdout, "local-1", runtimeID, result, true)
+			} else {
+				fmt.Fprintln(stdout, "No tab closed: Orca found no browser tab to close.")
+			}
+			return 1
+		}
+	}
+	writeCLISuccess(stdout, "local-1", runtimeID, result, jsonOut)
 	return 0
 }
 

@@ -12,6 +12,40 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 )
 
+func TestGitDiffPreservesPOSIXBackslashes(t *testing.T) {
+	if filepath.Separator == '\\' {
+		t.Skip("Windows cannot store literal backslashes in file names")
+	}
+	srv, repo := setupAutomationTestServer(t, "absent")
+	const tracked = `docs\guide.txt`
+	const untracked = `docs\draft.txt`
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(tracked, "original\n")
+	cmd := exec.Command("git", "add", "--", tracked)
+	cmd.Dir = repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, out)
+	}
+	write(tracked, "edited\n")
+	write(untracked, "draft\n")
+	for _, tc := range []struct{ file, original, modified string }{
+		{tracked, "original\n", "edited\n"},
+		{untracked, "", "draft\n"},
+	} {
+		params, _ := json.Marshal(map[string]string{"worktree": "repo-1::" + repo, "filePath": tc.file})
+		out, rpcErr, handled := srv.catalog.dispatchGitExtra(t.Context(), nil, localrpc.Request{Method: "git.diff", Params: params})
+		got, ok := out.(map[string]any)
+		if !handled || rpcErr != nil || !ok || got["originalContent"] != tc.original || got["modifiedContent"] != tc.modified {
+			t.Fatalf("%s: got %v, error %v", tc.file, out, rpcErr)
+		}
+	}
+}
+
 func TestGitFileActionsUseLiteralPaths(t *testing.T) {
 	for _, mode := range []string{"default", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"} {
 		t.Run(mode, func(t *testing.T) {
