@@ -458,6 +458,9 @@ func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 				env[agenthooks.EnvHookHelper] = p.HookHelperPath
 			}
 		}
+		if runtime.GOOS == "windows" && p.Command == "" && p.UserDataRoot != "" {
+			setGitBashReadlineDefaults(p.UserDataRoot, p.ShellOverride, env)
+		}
 		// Keep zsh login/interactive shells restoring ORCA_CLI_BIN_DIR even when /etc/zprofile runs path_helper.
 		// Callers pass the resolved terminal shell, not the inherited $SHELL.
 		if runtime.GOOS != "windows" && p.Command == "" && p.UserDataRoot != "" {
@@ -477,6 +480,49 @@ func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 		}
 	}
 	return env, toDelete
+}
+
+// Git for Windows enables a full-screen visual bell in /etc/inputrc. Keep its
+// bindings, but don't invert the pane on Backspace at an empty Bash prompt.
+func setGitBashReadlineDefaults(root, shell string, env map[string]string) {
+	canon, _ := orcad.CanonicalizeWindowsShellOverride(shell)
+	if canon == orcad.WindowsShellGitBash || canon == "bash.exe" {
+		shell = orcad.ResolveGitBashPath()
+	}
+	if !orcad.IsGitForWindowsBashPath(shell) || os.Getenv("INPUTRC") != "" {
+		return
+	}
+
+	// Readline normally prefers the user's file over /etc/inputrc.
+	home, profile := os.Getenv("HOME"), os.Getenv("USERPROFILE")
+	for key, value := range env {
+		switch {
+		case strings.EqualFold(key, "INPUTRC"):
+			return
+		case strings.EqualFold(key, "HOME"):
+			home = value
+		case strings.EqualFold(key, "USERPROFILE"):
+			profile = value
+		}
+	}
+	if home == "" {
+		home = profile
+	}
+	if !filepath.IsAbs(home) {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(home, ".inputrc")); !errors.Is(err, os.ErrNotExist) {
+		return
+	}
+
+	const defaults = "$include /etc/inputrc\n$if Bash\nset bell-style none\n$endif\n"
+	path := filepath.Join(root, "cli", "git-bash.inputrc")
+	if cur, err := os.ReadFile(path); err != nil || string(cur) != defaults {
+		if err := orcad.WritePrivateFileAtomic(path, []byte(defaults)); err != nil {
+			return // A read-only profile must not prevent shell startup.
+		}
+	}
+	env["INPUTRC"] = filepath.ToSlash(path)
 }
 
 func resolveInheritedPath(overrides map[string]string) (string, string) {
