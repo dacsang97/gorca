@@ -2973,7 +2973,7 @@ func (c catalog) mutateOpenFileTab(ctx context.Context, rawParams json.RawMessag
 	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" {
 		return nil, rpcError("invalid_argument", "worktree and relativePath are required")
 	}
-	rel := strings.ReplaceAll(p.RelativePath, `\`, `/`)
+	rel := filepath.ToSlash(p.RelativePath)
 	if !fs.ValidPath(rel) || rel == "." || (len(rel) >= 2 && rel[1] == ':') {
 		return nil, rpcError("invalid_argument", "invalid_relative_path")
 	}

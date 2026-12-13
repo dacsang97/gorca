@@ -268,7 +268,7 @@ func writeClipboardAttachment(data []byte, suffix string) (string, error) {
 // ---------- Extended Files Domain ----------
 
 func normalizeSafeRelPath(raw string, allowDot bool) (string, bool) {
-	return validateRelativePath(strings.ReplaceAll(strings.TrimSpace(raw), `\`, `/`), allowDot)
+	return validateRelativePath(filepath.ToSlash(strings.TrimSpace(raw)), allowDot)
 }
 
 // Git paths preserve literal backslashes on POSIX; only Windows treats them as separators.

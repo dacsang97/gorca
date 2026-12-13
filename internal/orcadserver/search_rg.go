@@ -62,7 +62,7 @@ func baseRGArgs(includeIgnored bool) []string {
 // verifyContainedRegularFile re-verifies a relative path emitted by rg/git against os.OpenRoot
 // so symlinks or escaping paths are strictly rejected.
 func verifyContainedRegularFile(root *os.Root, rel string) (string, bool) {
-	rel = strings.TrimPrefix(strings.ReplaceAll(rel, `\`, `/`), "./")
+	rel = strings.TrimPrefix(filepath.ToSlash(rel), "./")
 	if rel == "" || rel == "." || !fs.ValidPath(rel) {
 		return "", false
 	}
@@ -262,7 +262,7 @@ func searchWorkspaceContentRG(
 		if json.Unmarshal(line, &env) != nil || env.Type != "match" {
 			continue
 		}
-		rawRel := strings.TrimPrefix(strings.ReplaceAll(env.Data.Path.Text, `\`, `/`), "./")
+		rawRel := strings.TrimPrefix(filepath.ToSlash(env.Data.Path.Text), "./")
 		valid, seen := verifiedPaths[rawRel]
 		if !seen {
 			_, valid = verifyContainedRegularFile(root, rawRel)
