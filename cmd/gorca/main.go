@@ -364,7 +364,7 @@ func main() {
 
 	termMgr := terminalpane.NewManager(nil, terminalpane.ManagerCallbacks{
 		OnAppShortcut:  app.HandleAppShortcut,
-		OnOpenSafeURL:  openExternalHTTP,
+		OnOpenURL:      app.OpenAgentURL,
 		OnOpenFilePath: app.OpenTerminalFileLink,
 		OnTitleChanged: app.UpdateTerminalTitle,
 		OnToast:        app.PostToast,

@@ -136,12 +136,9 @@ func (a *App) releaseTabContent(tab splittree.Tab) {
 		a.TermManager.Detach(tab.TerminalHandle)
 	}
 	if tab.Kind == splittree.TabBrowser {
-		key := browserStateKey(tab)
-		if a.BrowserManager != nil && a.BrowserManager.Close != nil {
-			a.BrowserManager.Close(key)
-		}
+		a.closeBrowserWebViews(tab)
 		a.mu.Lock()
-		delete(a.Browsers, key)
+		delete(a.Browsers, browserStateKey(tab))
 		a.mu.Unlock()
 	}
 	if tab.Kind == splittree.TabEditor && tab.FilePath != "" {

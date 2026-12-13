@@ -1,4 +1,5 @@
-package terminalpane
+// Package linkguard decides what a link in agent output may open.
+package linkguard
 
 import (
 	"net/url"
@@ -6,24 +7,24 @@ import (
 	"strings"
 )
 
-type LinkCallbacks struct {
+type Callbacks struct {
 	OpenSafeURL    func(safeURL string)
 	OpenFilePath   func(rawPath string)
 	OnRejectedLink func(link, reason string)
 }
 
-// HandleOpenLink implements fail-closed OSC 8 / terminal link handling.
+// Open implements fail-closed OSC 8 / terminal and chat link handling.
 //
 // Security requirement (Red Team Finding 10):
 // MyGo's plugins/terminal/view.go:642-647 falls through to v.services.OpenURL(link)
-// whenever Options.OpenLink returns false. Therefore HandleOpenLink MUST ALWAYS
+// whenever Options.OpenLink returns false. Therefore Open MUST ALWAYS
 // return true (consuming every link), opening ONLY validated http/https URLs
 // (with no userinfo credentials or control characters) or workspace file paths,
 // and rejecting remote file://, smb://, ms-msdt:, ssh://, javascript:, etc.
 // A file:// URL naming this machine (no host, localhost, or this hostname) is
 // reduced to its absolute path and routed through the same file-path opener,
 // as Orca does for agent output such as screenshot paths.
-func HandleOpenLink(rawLink string, cb LinkCallbacks) bool {
+func Open(rawLink string, cb Callbacks) bool {
 	link := strings.TrimSpace(rawLink)
 	if link == "" {
 		return true

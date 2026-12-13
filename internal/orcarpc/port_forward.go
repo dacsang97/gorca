@@ -313,23 +313,36 @@ func OpenPortForwardSession(ctx context.Context, env ResolvedRemoteEnvironment, 
 	}()
 
 	for _, spec := range specs {
-		ln, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(spec.LocalPort))
-		if err != nil {
-			// If preferred localPort is occupied, relocate to an ephemeral loopback port rather than failing whole restore.
-			ln, err = net.Listen("tcp4", "127.0.0.1:0")
-			if err != nil {
-				_ = pfs.Close()
-				return nil, err
-			}
+		if _, err := pfs.listen(spec); err != nil {
+			_ = pfs.Close()
+			return nil, err
 		}
-		boundPort := ln.Addr().(*net.TCPAddr).Port
-		pfs.mu.Lock()
-		pfs.listeners = append(pfs.listeners, ln)
-		pfs.active = append(pfs.active, ActivePortForward{Spec: spec, BoundLocalPort: boundPort})
-		pfs.mu.Unlock()
-		go pfs.acceptLoop(ln, spec)
 	}
 	return pfs, nil
+}
+
+// listen binds spec on this computer's loopback and returns the bound port. A
+// LocalPort of 0, or one already taken, binds an ephemeral port instead.
+func (p *PortForwardSession) listen(spec PortForwardSpec) (int, error) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(spec.LocalPort))
+	if err != nil {
+		ln, err = net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			return 0, err
+		}
+	}
+	boundPort := ln.Addr().(*net.TCPAddr).Port
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		_ = ln.Close()
+		return 0, errors.New("portforward: session closed")
+	}
+	p.listeners = append(p.listeners, ln)
+	p.active = append(p.active, ActivePortForward{Spec: spec, BoundLocalPort: boundPort})
+	p.mu.Unlock()
+	go p.acceptLoop(ln, spec)
+	return boundPort, nil
 }
 
 func (p *PortForwardSession) ActiveForwards() []ActivePortForward {

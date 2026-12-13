@@ -22,6 +22,14 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("GORCA_WEBVIEW_CHROME_CHILD") == "1" {
+		if err := runBrowserChromeOnMainThread(); err != nil {
+			fmt.Fprintf(os.Stderr, "WEBVIEW_CHROME_FAIL: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stdout, "WEBVIEW_CHROME_OK")
+		os.Exit(0)
+	}
 	if os.Getenv("GORCA_WEBVIEW_SPIKE_CHILD") == "1" {
 		if err := runEmbeddedWebViewSpikeOnMainThread(); err != nil {
 			fmt.Fprintf(os.Stderr, "WEBVIEW_SPIKE_FAIL: %v\n", err)

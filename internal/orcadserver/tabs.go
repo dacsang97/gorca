@@ -2493,9 +2493,29 @@ func (c catalog) mutateUpdateBrowserTab(ctx context.Context, rawParams json.RawM
 		URL          string `json:"url"`
 		Title        string `json:"title"`
 		ActivePageID string `json:"activePageId"`
+		// Pages, when sent, is the tab's whole page list in order: a
+		// desktop opened a pop-up as a page, or closed one.
+		Pages *[]struct {
+			ID    string `json:"id"`
+			URL   string `json:"url"`
+			Title string `json:"title"`
+		} `json:"pages"`
 	}
 	if json.Unmarshal(rawParams, &p) != nil || p.Worktree == "" || p.TabID == "" || (p.URL != "" && !isAllowedBrowserTabURL(p.URL)) {
 		return nil, rpcError("invalid_argument", "worktree, tabId, and safe http/https/about:blank url are required")
+	}
+	if p.Pages != nil {
+		seen := make(map[string]bool, len(*p.Pages))
+		for _, pg := range *p.Pages {
+			// A page showing a workspace document has no URL; it keeps its document.
+			if pg.ID == "" || seen[pg.ID] || (pg.URL != "" && !isAllowedBrowserTabURL(pg.URL)) {
+				return nil, rpcError("invalid_argument", "pages need distinct ids and safe http/https/about:blank urls")
+			}
+			seen[pg.ID] = true
+		}
+		if len(*p.Pages) == 0 || (p.ActivePageID != "" && !seen[p.ActivePageID]) {
+			return nil, rpcError("invalid_argument", "pages must hold the active page")
+		}
 	}
 	wt := c.canonicalSavedWorktreeKey(strings.TrimPrefix(p.Worktree, "id:"))
 
@@ -2531,6 +2551,13 @@ func (c catalog) mutateUpdateBrowserTab(ctx context.Context, rawParams json.RawM
 						ap := p.ActivePageID
 						browsers[wt][i].ActivePageID = &ap
 					}
+					if p.Pages != nil {
+						ids := make([]string, len(*p.Pages))
+						for j, pg := range *p.Pages {
+							ids[j] = pg.ID
+						}
+						browsers[wt][i].PageIDs = ids
+					}
 					if browsers[wt][i].ActivePageID != nil {
 						activePage = *browsers[wt][i].ActivePageID
 					}
@@ -2548,7 +2575,29 @@ func (c catalog) mutateUpdateBrowserTab(ctx context.Context, rawParams json.RawM
 
 		var pages map[string][]profile.SessionBrowserPage
 		_ = json.Unmarshal(sess["browserPagesByWorkspace"], &pages)
-		if pages != nil && len(pages[entityID]) > 0 {
+		if p.Pages != nil {
+			if pages == nil {
+				pages = make(map[string][]profile.SessionBrowserPage)
+			}
+			prev := make(map[string]profile.SessionBrowserPage, len(pages[entityID]))
+			for _, old := range pages[entityID] {
+				prev[old.ID] = old
+			}
+			next := make([]profile.SessionBrowserPage, 0, len(*p.Pages))
+			for _, pg := range *p.Pages {
+				saved := prev[pg.ID]
+				saved.ID, saved.WorkspaceID, saved.WorktreeID = pg.ID, entityID, wt
+				if pg.URL != "" {
+					saved.URL = pg.URL
+				}
+				if pg.Title != "" {
+					saved.Title = pg.Title
+				}
+				next = append(next, saved)
+			}
+			pages[entityID] = next
+			sess["browserPagesByWorkspace"], _ = json.Marshal(pages)
+		} else if pages != nil && len(pages[entityID]) > 0 {
 			for i := range pages[entityID] {
 				if (activePage != "" && pages[entityID][i].ID == activePage) || (activePage == "" && i == 0) {
 					if p.URL != "" {

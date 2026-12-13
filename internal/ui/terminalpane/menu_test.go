@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/linkguard"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/plugins/terminal"
 	"github.com/egoist/mygo/ui"
@@ -75,7 +76,7 @@ func TestTerminalHoverAndClickLinks(t *testing.T) {
 	defer peer.Close()
 	var urls, paths []string
 	term, err := terminal.New(terminal.Options{Conn: conn, OpenLink: func(link string) bool {
-		return HandleOpenLink(link, LinkCallbacks{
+		return linkguard.Open(link, linkguard.Callbacks{
 			OpenSafeURL:  func(url string) { urls = append(urls, url) },
 			OpenFilePath: func(path string) { paths = append(paths, path) },
 		})

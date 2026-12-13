@@ -414,5 +414,6 @@ func (c SavedRemoteCatalog) ConnectResolved(ctx context.Context, resolved Resolv
 		WSEndpoint:    resolved.URL,
 		Capabilities:  slices.Clone(status.Capabilities),
 		InitialStatus: &stCopy,
+		Loopback:      newLoopbackForwards(resolved, status.Capabilities),
 	}, nil
 }
