@@ -6,10 +6,62 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestWatchRejectsFilesystemRootsBeforeStartingBackend(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "missing-watcher")
+	root := filepath.VolumeName(dir) + string(filepath.Separator)
+	roots := []string{root, root + "worktree" + string(filepath.Separator) + ".."}
+	if runtime.GOOS == "windows" {
+		roots = append(roots, `C:/`, `\\server\share`, `\\server\share\`, `\\?\C:\`, `\\?\UNC\server\share`)
+	}
+	alias := filepath.Join(dir, "root-alias")
+	if err := os.Symlink(root, alias); err == nil {
+		roots = append(roots, alias)
+	} else if runtime.GOOS != "windows" {
+		t.Fatal(err)
+	}
+	shared := NewSharedSidecar(binary)
+	t.Cleanup(func() { _ = shared.Close() })
+	for _, root := range roots {
+		t.Run(root, func(t *testing.T) {
+			if _, err := shared.Subscribe(t.Context(), root, Filter{}); !errors.Is(err, ErrFilesystemRoot) {
+				t.Fatalf("shared Subscribe(%q): got %v, want filesystem root rejection", root, err)
+			}
+			if _, err := Open(t.Context(), binary, root, Filter{}); !errors.Is(err, ErrFilesystemRoot) {
+				t.Fatalf("Open(%q): got %v, want filesystem root rejection", root, err)
+			}
+		})
+	}
+}
+
+func TestNativeWatchClosesWhenContextIsCanceled(t *testing.T) {
+	shared := NewSharedSidecar(NativeWatcherSentinel)
+	t.Cleanup(func() { _ = shared.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	sub, err := shared.Subscribe(ctx, t.TempDir(), Filter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+	select {
+	case batch, ok := <-sub.Batches():
+		if ok {
+			t.Fatalf("received %v instead of a closed watch stream", batch)
+		}
+	case <-timer.C:
+		t.Fatal("watch stream stayed open after cancellation")
+	}
+}
 
 func TestPureGoNativeWatcherFilterOverflowAndClose(t *testing.T) {
 	workspace := t.TempDir()

@@ -1,6 +1,8 @@
 package watcher
 
 import (
+	"errors"
+	"fmt"
 	"path"
 	"path/filepath"
 	"strings"
@@ -8,6 +10,40 @@ import (
 
 // NativeWatcherSentinel selects the in-process pure-Go file watcher explicitly.
 const NativeWatcherSentinel = "native"
+
+// ErrFilesystemRoot indicates that a watch would cover an entire filesystem.
+var ErrFilesystemRoot = errors.New("refusing recursive watch on filesystem root")
+
+func validateWatchRoot(path string) error {
+	abs := filepath.Clean(path)
+	if !filepath.IsAbs(abs) {
+		var err error
+		abs, err = filepath.Abs(abs)
+		if err != nil {
+			return err
+		}
+	}
+	if isFilesystemRoot(abs) {
+		return fmt.Errorf("%w: %s", ErrFilesystemRoot, abs)
+	}
+	// Use the original path so symlinks are resolved before any ".." after them.
+	// This catches aliases such as a directory symlink or junction to a drive root.
+	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != abs {
+		if !filepath.IsAbs(resolved) {
+			resolved, err = filepath.Abs(resolved)
+		}
+		if err == nil && isFilesystemRoot(resolved) {
+			return fmt.Errorf("%w: %s", ErrFilesystemRoot, resolved)
+		}
+	}
+	return nil
+}
+
+func isFilesystemRoot(abs string) bool {
+	rest := abs[len(filepath.VolumeName(abs)):]
+	// UNC share roots can have no trailing separator.
+	return rest == "" || rest == string(filepath.Separator)
+}
 
 type compiledFilter struct {
 	root        string
@@ -26,7 +62,7 @@ func compileFilter(root string, f Filter) compiledFilter {
 		ignoreNames: make(map[string]struct{}, len(f.Ignore)),
 		ignorePaths: make([]string, 0, len(f.IgnorePaths)),
 		ignoreGlobs: append([]string(nil), f.IgnoreGlobs...),
-		includeMode: f.Mode == "include",
+		includeMode: f.Mode == "include" || f.Mode == "shallow",
 		includeSet:  make([]string, 0, len(f.Include)),
 		dirMeta:     f.IncludeDirectoryMetadata,
 		maxBatch:    f.MaxEventsPerBatch,

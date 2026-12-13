@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,10 +30,13 @@ var defaultWatcherIgnoreDirs = []string{
 	".dart_tool",
 	".gradle",
 	".turbo",
+	".pytest_cache",
+	".codegraph",
 }
 
 var shallowGitMetadataInclude = []string{
 	"HEAD",
+	"refs",
 	"packed-refs",
 	"index",
 	"config",
@@ -172,7 +176,7 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 		return c.SendText(ctx, msg)
 	}
 	if s.watches == nil {
-		return send(ctx, nil, false, rpcError("runtime_error", "Rust file watcher is not configured"))
+		return send(ctx, nil, false, rpcError("runtime_error", "File watcher is not configured"))
 	}
 	w := s.watches
 	if req.Method == "files.unwatch" {
@@ -240,7 +244,11 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 		native, err := shared.Subscribe(watchCtx, watchRoot, wsFilter)
 		if err != nil {
 			if watchCtx.Err() == nil {
-				_ = send(watchCtx, nil, false, rpcError("runtime_error", "Could not start Rust file watcher"))
+				failure := rpcError("runtime_error", "Could not start file watcher")
+				if errors.Is(err, watcher.ErrFilesystemRoot) {
+					failure = rpcError("invalid_argument", "Cannot recursively watch a filesystem root")
+				}
+				_ = send(watchCtx, nil, false, failure)
 			}
 			return
 		}
@@ -252,13 +260,8 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 		}()
 
 		mergedBatches := make(chan []watcher.Event, 128)
-		var subWG sync.WaitGroup
 
-		forwardSub := func(sub *watcher.Subscription) {
-			defer subWG.Done()
-			if sub == nil {
-				return
-			}
+		forwardSub := func(sub *watcher.Subscription, primary bool) {
 			defer sub.Close()
 			for batch := range sub.Batches() {
 				bumpGitWatchGeneration()
@@ -268,10 +271,17 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 					return
 				}
 			}
+			if primary {
+				// End the RPC after all workspace batches, even if the
+				// auxiliary Git metadata watchers are still running.
+				select {
+				case mergedBatches <- nil:
+				case <-watchCtx.Done():
+				}
+			}
 		}
 
-		subWG.Add(1)
-		go forwardSub(native)
+		go forwardSub(native, true)
 
 		gitFilter := watcher.Filter{
 			Mode:                     "shallow",
@@ -281,15 +291,9 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 		}
 		for _, gitDir := range resolveGitWatchDirs(watchRoot) {
 			if gitSub, gErr := shared.Subscribe(watchCtx, gitDir, gitFilter); gErr == nil {
-				subWG.Add(1)
-				go forwardSub(gitSub)
+				go forwardSub(gitSub, false)
 			}
 		}
-
-		go func() {
-			subWG.Wait()
-			close(mergedBatches)
-		}()
 
 		if send(watchCtx, map[string]string{"type": "ready", "subscriptionId": id}, true, nil) != nil {
 			cancel()
@@ -300,8 +304,8 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 			select {
 			case <-watchCtx.Done():
 				return
-			case batch, ok := <-mergedBatches:
-				if !ok {
+			case batch := <-mergedBatches:
+				if batch == nil {
 					return
 				}
 				wireEvents := make([]fsWatchEvent, 0, len(batch))

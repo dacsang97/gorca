@@ -3,14 +3,20 @@
 package watcher
 
 import (
-	"io/fs"
+	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
-const nativePollInterval = 120 * time.Millisecond
+const (
+	nativePollInterval = 120 * time.Millisecond
+	nativeCrawlTimeout = time.Minute
+	nativeReadDirBatch = 256
+)
 
 type entryMeta struct {
 	modNano int64
@@ -18,7 +24,7 @@ type entryMeta struct {
 	isDir   bool
 }
 
-func startNativeSubscription(sub *Subscription) error {
+func startNativeSubscription(ctx context.Context, sub *Subscription) error {
 	info, err := os.Stat(sub.path)
 	if err != nil {
 		return &SidecarError{Op: "subscribe", Message: err.Error()}
@@ -27,10 +33,14 @@ func startNativeSubscription(sub *Subscription) error {
 		return &SidecarError{Op: "subscribe", Message: "watch path is not a directory"}
 	}
 	cf := compileFilter(sub.path, sub.filter)
-	prev := snapshotTree(cf)
+	prev, err := snapshotTree(ctx, sub.done, cf)
+	if err != nil {
+		return fmt.Errorf("initialize watcher snapshot: %w", err)
+	}
 
 	go func() {
 		defer close(sub.batches)
+		defer sub.Close()
 		ticker := time.NewTicker(nativePollInterval)
 		defer ticker.Stop()
 		for {
@@ -38,7 +48,15 @@ func startNativeSubscription(sub *Subscription) error {
 			case <-sub.done:
 				return
 			case <-ticker.C:
-				curr := snapshotTree(cf)
+				curr, err := snapshotTree(ctx, sub.done, cf)
+				if err != nil {
+					// A partial tree is not a baseline. Signal lost precision and stop
+					// instead of reporting false deletes or repeatedly timing out.
+					if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+						deliverNativeBatch(sub, []Event{{Kind: EventOverflow, Path: sub.path}})
+					}
+					return
+				}
 				batch := diffTrees(cf, prev, curr)
 				prev = curr
 				if len(batch) > 0 {
@@ -68,43 +86,84 @@ func (cf compiledFilter) shouldDescend(rel string) bool {
 	return false
 }
 
-func snapshotTree(cf compiledFilter) map[string]entryMeta {
+func snapshotTree(ctx context.Context, done <-chan struct{}, cf compiledFilter) (map[string]entryMeta, error) {
+	ctx, cancel := context.WithTimeout(ctx, nativeCrawlTimeout)
+	defer cancel()
+	check := func() error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-done:
+			return context.Canceled
+		default:
+			return nil
+		}
+	}
+
+	if err := check(); err != nil {
+		return nil, err
+	}
+	// Like WalkDir, don't follow a root that has been replaced by a symlink.
+	if info, err := os.Lstat(cf.root); err != nil || !info.IsDir() {
+		return nil, check()
+	}
+
 	out := make(map[string]entryMeta)
-	_ = filepath.WalkDir(cf.root, func(p string, d fs.DirEntry, err error) error {
+	dirs := []string{cf.root}
+	crawlDir := func(dir string) error {
+		file, err := os.Open(dir)
 		if err != nil {
 			return nil
 		}
-		rel := cf.relSlash(p)
-		if rel == "" {
-			return nil
-		}
-		if d.IsDir() {
-			if !cf.shouldDescend(rel) {
-				return filepath.SkipDir
+		defer file.Close()
+
+		// WalkDir loads and sorts an entire directory before visiting its
+		// entries. Read in chunks so large directories also honor the deadline.
+		for {
+			if err := check(); err != nil {
+				return err
 			}
-			if cf.allowEvent(rel) {
-				info, iErr := d.Info()
-				if iErr == nil {
-					out[p] = entryMeta{modNano: info.ModTime().UnixNano(), isDir: true}
+			entries, readErr := file.ReadDir(nativeReadDirBatch)
+			for _, d := range entries {
+				if err := check(); err != nil {
+					return err
+				}
+				p := filepath.Join(dir, d.Name())
+				rel := cf.relSlash(p)
+				isDir := d.IsDir()
+				if isDir {
+					if !cf.shouldDescend(rel) {
+						continue
+					}
+					dirs = append(dirs, p)
+				}
+				if cf.allowEvent(rel) {
+					if info, err := d.Info(); err == nil {
+						out[p] = entryMeta{modNano: info.ModTime().UnixNano(), size: info.Size(), isDir: isDir}
+					}
 				}
 			}
-			return nil
+			if readErr != nil {
+				return nil
+			}
 		}
-		if !cf.allowEvent(rel) {
-			return nil
+	}
+	for len(dirs) > 0 {
+		if err := check(); err != nil {
+			return nil, err
 		}
-		info, iErr := d.Info()
-		if iErr != nil {
-			return nil
+		i := len(dirs) - 1
+		dir := dirs[i]
+		dirs[i] = ""
+		dirs = dirs[:i]
+		if err := crawlDir(dir); err != nil {
+			return nil, err
 		}
-		out[p] = entryMeta{
-			modNano: info.ModTime().UnixNano(),
-			size:    info.Size(),
-			isDir:   false,
-		}
-		return nil
-	})
-	return out
+	}
+	if err := check(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func diffTrees(cf compiledFilter, prev, curr map[string]entryMeta) []Event {

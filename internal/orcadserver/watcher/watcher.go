@@ -140,6 +140,9 @@ func Open(ctx context.Context, binary, path string, filter Filter) (*Watcher, er
 	if filter.MaxEventsPerBatch < 0 {
 		return nil, errors.New("watcher max events per batch cannot be negative")
 	}
+	if err := validateWatchRoot(path); err != nil {
+		return nil, err
+	}
 
 	cmd := exec.Command(binary, "watch")
 	orcad.HideConsoleWindow(cmd)

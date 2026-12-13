@@ -13,19 +13,29 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/watcher"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 func TestNativeFileWatchRPC(t *testing.T) {
+	testFileWatchRPC(t, watcher.NativeWatcherSentinel)
+}
+
+func TestRustFileWatchRPC(t *testing.T) {
 	binary := os.Getenv("GORCA_TEST_RUST_WATCHER_BIN")
 	if binary == "" {
 		t.Skip("set GORCA_TEST_RUST_WATCHER_BIN to the actual Orca Rust watcher")
 	}
+	testFileWatchRPC(t, binary)
+}
+
+func testFileWatchRPC(t *testing.T, binary string) {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, ".git", "refs", "heads"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
@@ -34,6 +44,7 @@ func TestNativeFileWatchRPC(t *testing.T) {
 	}
 	tok := rand.Text()
 	server := &runtimeServer{id: "watch-test", catalog: catalog{repos: []orcarpc.RepoInfo{{ID: "watch", Path: dir, Kind: "folder"}}}, watches: &fileWatches{binary: binary, active: make(map[string]watchLease)}}
+	t.Cleanup(func() { _ = server.watches.Close() })
 	mux := &multiplex{server: server}
 	listener := httptest.NewServer(paired.NewStreaming(key, func(c string) bool { return c == tok }, mux.dispatch))
 	defer listener.Close()
@@ -69,7 +80,7 @@ func TestNativeFileWatchRPC(t *testing.T) {
 			}
 			return ev
 		case <-ctx.Done():
-			t.Fatal("timed out waiting for Rust watch event")
+			t.Fatal("timed out waiting for file watch event")
 		}
 		return item{}
 	}
@@ -78,7 +89,12 @@ func TestNativeFileWatchRPC(t *testing.T) {
 		t.Fatalf("unexpected lifecycle: %+v → %+v", starting, ready)
 	}
 	want := map[string]bool{}
-	for _, file := range []string{"new.txt", ".git/HEAD"} {
+	files := []string{"new.txt", ".git/HEAD"}
+	if binary == watcher.NativeWatcherSentinel {
+		// Loose refs can change without a HEAD or packed-refs write.
+		files = append(files, ".git/refs/heads/main")
+	}
+	for _, file := range files {
 		path := filepath.Join(dir, file)
 		if err := os.WriteFile(path, []byte("watch"), 0o600); err != nil {
 			t.Fatal(err)

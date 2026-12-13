@@ -44,6 +44,57 @@ func TestBrowserTabCloseResult(t *testing.T) {
 	}
 }
 
+func TestBrowserProfileDeleteCLI(t *testing.T) {
+	specs := getCommandSpecs()
+	command := []string{"tab", "profile", "delete"}
+	if _, _, _, err := mapCLICommandToRPC(strings.Join(command, " "), ParseArgs(command, specs), ".", nil); err == nil || !strings.Contains(err.Error(), "Missing required --profile") {
+		t.Fatalf("missing profile: got %v", err)
+	}
+
+	t.Setenv("ORCA_WORKTREE_ID", "unrelated-worktree")
+	for _, tc := range []struct {
+		name, profile, body string
+		code                int
+	}{
+		{"refused", "default", `{"deleted":false,"profileId":"default"}`, 1},
+		{"deleted", "isolated", `{"deleted":true,"profileId":"isolated"}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed := ParseArgs(append([]string{"tab", "profile", "delete"}, "--profile", tc.profile), specs)
+			method, params, _, err := mapCLICommandToRPC(strings.Join(parsed.CommandPath, " "), parsed, ".", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, marshalErr := json.Marshal(params)
+			if method != "browser.profileDelete" || marshalErr != nil || string(encoded) != `{"profileId":"`+tc.profile+`"}` {
+				t.Fatalf("unexpected request: %s %s (%v)", method, encoded, marshalErr)
+			}
+
+			for _, jsonOut := range []bool{false, true} {
+				var out bytes.Buffer
+				if got := writeCLIResult(&out, method, "rt", json.RawMessage(tc.body), jsonOut); got != tc.code {
+					t.Fatalf("json=%t: exit = %d, want %d", jsonOut, got, tc.code)
+				}
+				result := out.Bytes()
+				if jsonOut {
+					var envelope struct {
+						OK     bool            `json:"ok"`
+						Result json.RawMessage `json:"result"`
+					}
+					if err := json.Unmarshal(result, &envelope); err != nil || !envelope.OK {
+						t.Fatalf("invalid success envelope: %s (%v)", result, err)
+					}
+					result = envelope.Result
+				}
+				var compact bytes.Buffer
+				if err := json.Compact(&compact, result); err != nil || compact.String() != tc.body {
+					t.Fatalf("json=%t: unexpected result: %s (%v)", jsonOut, result, err)
+				}
+			}
+		})
+	}
+}
+
 func TestRejectExplicitlyEmptyCLIInputs(t *testing.T) {
 	specs := getCommandSpecs()
 	for _, tc := range []struct {
@@ -116,7 +167,11 @@ func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 			t.Fatalf("empty help output for %v", spec.Path)
 		}
 
-		parsed := NormalizeCommandPositionals(specs, ParseArgs(spec.Path, specs))
+		command := spec.Path
+		if strings.Join(command, " ") == "tab profile delete" {
+			command = append(append([]string(nil), command...), "--profile", "test-profile")
+		}
+		parsed := NormalizeCommandPositionals(specs, ParseArgs(command, specs))
 		if vErr := ValidateCommandAndFlags(specs, parsed); vErr != nil {
 			t.Fatalf("ValidateCommandAndFlags failed for %v: %v", spec.Path, vErr)
 		}
