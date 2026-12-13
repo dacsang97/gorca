@@ -518,21 +518,29 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 }
 
 func writeCLIResult(stdout io.Writer, method, runtimeID string, result json.RawMessage, jsonOut bool) int {
-	if method == "browser.tabClose" {
+	code := 0
+	switch method {
+	case "browser.tabClose":
 		var reply struct {
 			Closed *bool `json:"closed"`
 		}
 		if json.Unmarshal(result, &reply) == nil && reply.Closed != nil && !*reply.Closed {
-			if jsonOut {
-				writeCLISuccess(stdout, "local-1", runtimeID, result, true)
-			} else {
+			if !jsonOut {
 				fmt.Fprintln(stdout, "No tab closed: Orca found no browser tab to close.")
+				return 1
 			}
-			return 1
+			code = 1
+		}
+	case "browser.profileDelete":
+		var reply struct {
+			Deleted bool `json:"deleted"`
+		}
+		if json.Unmarshal(result, &reply) != nil || !reply.Deleted {
+			code = 1
 		}
 	}
 	writeCLISuccess(stdout, "local-1", runtimeID, result, jsonOut)
-	return 0
+	return code
 }
 
 func runStatusCommand(ctx context.Context, userDataPath string, parsed ParsedArgs, jsonOut bool, stdout, stderr io.Writer) int {
@@ -844,6 +852,12 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "desktop.openWindowInBackground", map[string]any{}, nil, nil
 	case "open-url":
 		return "browser.openUrl", p, nil, nil
+	case "tab profile delete":
+		profileID := firstFlagOr(parsed, "profile", "")
+		if strings.TrimSpace(profileID) == "" {
+			return "", nil, nil, newCLIError("invalid_argument", "Missing required --profile", nil)
+		}
+		return "browser.profileDelete", map[string]any{"profileId": profileID}, nil, nil
 	case "pair":
 		scope := "runtime"
 		if parsed.BoolFlag("mobile") {

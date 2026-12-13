@@ -41,6 +41,18 @@ func (s *Subscription) Close() error {
 	return nil
 }
 
+func (s *Subscription) closeOnContext(ctx context.Context) {
+	if done := ctx.Done(); done != nil {
+		go func() {
+			select {
+			case <-done:
+				_ = s.Close()
+			case <-s.done:
+			}
+		}()
+	}
+}
+
 type pendingSub struct {
 	ch       chan error
 	canceled atomic.Bool
@@ -139,6 +151,11 @@ func (s *SharedSidecar) Subscribe(ctx context.Context, path string, filter Filte
 	if filter.MaxEventsPerBatch < 0 {
 		return nil, errors.New("watcher max events per batch cannot be negative")
 	}
+	// The native backends can recurse even in shallow mode (within the
+	// requested includes), so it is not a safe exemption for volume roots.
+	if err := validateWatchRoot(path); err != nil {
+		return nil, err
+	}
 
 	if s.isNative() {
 		id := s.nextID.Add(1)
@@ -157,11 +174,12 @@ func (s *SharedSidecar) Subscribe(ctx context.Context, path string, filter Filte
 		}
 		s.subs[id] = sub
 		s.mu.Unlock()
-		if err := startNativeSubscription(sub); err != nil {
+		if err := startNativeSubscription(ctx, sub); err != nil {
 			_ = sub.Close()
 			close(sub.batches)
 			return nil, err
 		}
+		sub.closeOnContext(ctx)
 		return sub, nil
 	}
 
@@ -206,15 +224,7 @@ func (s *SharedSidecar) Subscribe(ctx context.Context, path string, filter Filte
 			s.mu.Unlock()
 			return nil, err
 		}
-		if done := ctx.Done(); done != nil {
-			go func() {
-				select {
-				case <-done:
-					_ = sub.Close()
-				case <-sub.done:
-				}
-			}()
-		}
+		sub.closeOnContext(ctx)
 		return sub, nil
 	case <-ctx.Done():
 		// Never send cancel-subscribe on the shared sidecar; mark canceled so the reader

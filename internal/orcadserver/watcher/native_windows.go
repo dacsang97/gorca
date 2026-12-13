@@ -3,6 +3,7 @@
 package watcher
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -16,7 +17,10 @@ import (
 
 const winCoalesceWindow = 50 * time.Millisecond
 
-func startNativeSubscription(sub *Subscription) error {
+func startNativeSubscription(ctx context.Context, sub *Subscription) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	info, err := os.Stat(sub.path)
 	if err != nil {
 		return &SidecarError{Op: "subscribe", Message: err.Error()}
