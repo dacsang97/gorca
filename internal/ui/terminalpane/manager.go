@@ -462,6 +462,7 @@ func (m *Manager) attachLockedClaimed(ctx context.Context, client *orcarpc.Clien
 		},
 	)
 	conn.remoteViewport = client.Local == nil
+	conn.handle = handle
 	conn.EnableOutputClock(m.clockWake)
 
 	now := time.Now()

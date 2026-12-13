@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -38,25 +39,36 @@ type procSnapshotEntry struct {
 	args string
 }
 
+// procSnapshot is one capture of the process table.
+type procSnapshot struct {
+	// byPP lists processes under their live parent.
+	byPP map[uint32][]procSnapshotEntry
+	// consoleOrphans lists, by console host PID and oldest first, Windows processes whose
+	// parent exited while they stay attached to that console. A Git Bash (MSYS) shell runs
+	// a script command such as npm's `codex` shim in a fresh process and lets the forked
+	// one exit, so the agent it starts is reachable from the shell only through its console.
+	consoleOrphans map[uint32][]procSnapshotEntry
+}
+
 var (
 	procCacheMu   sync.Mutex
 	procCacheAt   time.Time
-	procCacheByPP map[uint32][]procSnapshotEntry
+	procCacheSnap procSnapshot
 )
 
-func readCachedProcessChildren() map[uint32][]procSnapshotEntry {
+func readCachedProcessSnapshot() procSnapshot {
 	procCacheMu.Lock()
 	defer procCacheMu.Unlock()
-	if time.Since(procCacheAt) < procCacheTTL && procCacheByPP != nil {
-		return procCacheByPP
+	if time.Since(procCacheAt) < procCacheTTL && procCacheSnap.byPP != nil {
+		return procCacheSnap
 	}
-	byPP, err := readProcessSnapshot()
+	snap, err := readProcessSnapshot()
 	if err != nil {
-		return procCacheByPP
+		return procCacheSnap
 	}
-	procCacheByPP = byPP
+	procCacheSnap = snap
 	procCacheAt = time.Now()
-	return byPP
+	return snap
 }
 
 func classifyAgentBinaryToken(tok string) string {
@@ -168,8 +180,8 @@ func detectChildProcessAgent(shellPID uint32) string {
 	if shellPID == 0 {
 		return ""
 	}
-	byPP := readCachedProcessChildren()
-	if len(byPP) == 0 {
+	snap := readCachedProcessSnapshot()
+	if len(snap.byPP) == 0 {
 		return ""
 	}
 	queue := []uint32{shellPID}
@@ -179,16 +191,27 @@ func detectChildProcessAgent(shellPID uint32) string {
 	for len(queue) > 0 && len(visited) < 64 {
 		cur := queue[0]
 		queue = queue[1:]
-		for _, child := range byPP[cur] {
+		children := snap.byPP[cur]
+		if cur == shellPID && len(snap.consoleOrphans) > 0 {
+			// Orphans in the shell's console rank after its live children.
+			if orphans := snap.consoleOrphans[processConsoleHost(shellPID)]; len(orphans) > 0 {
+				children = append(children[:len(children):len(children)], orphans...)
+			}
+		}
+		for _, child := range children {
 			if visited[child.pid] {
 				continue
 			}
 			visited[child.pid] = true
-			args := child.args
-			if args == "" {
-				args = readProcessArgs(int(child.pid))
+			ag := classifyAgentBinaryToken(child.comm)
+			if ag == "" {
+				args := child.args
+				if args == "" {
+					args = readProcessArgs(int(child.pid))
+				}
+				ag = classifyAgentFromArgs(child.comm, args)
 			}
-			if ag := classifyAgentFromArgs(child.comm, args); ag != "" {
+			if ag != "" {
 				if found == "" {
 					found = ag
 				} else if found == "pi" && ag == "omp" {
@@ -212,7 +235,7 @@ func detectForegroundProcessAgent(shellPID uint32, fgPgid int32) string {
 	}
 	// Platforms without a single-process probe can still identify a foreground
 	// group leader that is a direct child of the shell.
-	for _, child := range readCachedProcessChildren()[shellPID] {
+	for _, child := range readCachedProcessSnapshot().byPP[shellPID] {
 		if child.pid == uint32(fgPgid) {
 			return classifyAgentFromArgs(child.comm, child.args)
 		}
@@ -602,8 +625,10 @@ func resolvePaneForegroundAgentPID(paneRootPID uint32, reportedPID int) (int, in
 		return 0, 0
 	}
 	targetPID := reportedPID
-	if paneRootPID > 0 && uint32(reportedPID) != paneRootPID {
-		if byPP := readCachedProcessChildren(); len(byPP) > 0 {
+	// Windows panes can root at a launcher (Git Bash's bin/bash.exe runs usr/bin/bash.exe), whose
+	// direct child is a shell that outlives the agent, so the reported PID is kept there.
+	if paneRootPID > 0 && uint32(reportedPID) != paneRootPID && runtime.GOOS != "windows" {
+		if byPP := readCachedProcessSnapshot().byPP; len(byPP) > 0 {
 			parentOf := make(map[uint32]uint32, len(byPP)*2)
 			for pp, kids := range byPP {
 				for _, k := range kids {

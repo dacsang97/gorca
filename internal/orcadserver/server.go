@@ -401,6 +401,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		appliedSeq: make(map[string]uint64),
 	}
 	s.mux = mux
+	go s.watchProcessStalls(ctx)
 	s.ensureMobileRelay().start(ctx)
 	if terminal != nil {
 		go mux.routeEvents()
@@ -412,6 +413,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		Registry:    registry,
 		SourceGuard: sourceGuard,
 		Dispatch:    mux.dispatch,
+		Diag:        s.logDiag,
 	})
 	var rootHandler http.Handler = wsHandler
 	if strings.TrimSpace(opts.WebClientRoot) != "" {
@@ -785,8 +787,15 @@ func (s *runtimeServer) servePairedAsync(ctx context.Context, c *paired.Connecti
 	}
 	select {
 	case sem <- struct{}{}:
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	default:
+		// Every RPC slot is busy: the read loop, and the client's typing behind it, waits here.
+		waitStarted := time.Now()
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		c.ObserveStall(paired.StallRPCQueue, time.Since(waitStarted), fmt.Sprintf("%d RPCs in flight", cap(sem)))
 	}
 	go func() {
 		defer func() { <-sem }()
@@ -833,7 +842,11 @@ func (s *runtimeServer) servePaired(ctx context.Context, c *paired.Connection, p
 
 	started := time.Now()
 	out, rpcErr := s.dispatch(ctx, &principal, req)
-	s.logRPCOutcome("paired", &principal, req.Method, req.Params, rpcErr, time.Since(started))
+	elapsed := time.Since(started)
+	s.logRPCOutcome("paired", &principal, req.Method, req.Params, rpcErr, elapsed)
+	if paired.StallRPC.Stalled(elapsed) && !rpcWaitsByDesign(req.Method) {
+		c.ObserveStall(paired.StallRPC, elapsed, req.Method)
+	}
 	res.Error = rpcErr
 	if rpcErr == nil {
 		var err error

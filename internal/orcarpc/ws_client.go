@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,8 @@ const (
 	wsReconnectMinWait   = 250 * time.Millisecond
 	wsReconnectMaxWait   = 5 * time.Second
 	wsCustomSetupTimeout = 15 * time.Second
+	// wsStallThreshold is how long a frame may wait for, or spend in, a write before it is logged.
+	wsStallThreshold = 200 * time.Millisecond
 )
 
 type WSClientConfig struct {
@@ -49,6 +52,7 @@ type wsWriteItem struct {
 	binary   []byte
 	errCh    chan error
 	callCtx  context.Context // unary calls only; checked before sealing
+	queuedAt time.Time       // set when stalls are logged
 }
 
 type wsPendingCall struct {
@@ -85,27 +89,43 @@ type WSClient struct {
 	subs          map[string]*wsStreamSub
 	binaryHandler func([]byte)
 	connEpoch     uint64
+	connectedAt   time.Time
 
 	reqSeq        atomic.Uint64
 	legacyCipher  atomic.Bool
 	lastRuntimeID atomic.Value // string
+
+	// stalls logs slow heartbeats, calls and writes through cfg.Logger; nil without a Logger.
+	stalls *StallLog
 }
 
 func NewWSClient(cfg WSClientConfig) *WSClient {
 	if len(cfg.ClientCapabilities) == 0 {
 		cfg.ClientCapabilities = WebRuntimeClientCapabilities
 	}
+	logStalls := cfg.Logger != nil
 	if cfg.Logger == nil {
 		cfg.Logger = func(string, ...any) {}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &WSClient{
+	c := &WSClient{
 		cfg:     cfg,
 		ctx:     ctx,
 		cancel:  cancel,
 		pending: make(map[string]*wsPendingCall),
 		subs:    make(map[string]*wsStreamSub),
 	}
+	if logStalls {
+		host := cfg.Endpoint
+		if u, err := url.Parse(cfg.Endpoint); err == nil && u.Host != "" {
+			host = u.Host
+		}
+		c.stalls = NewStallLog(func(kind string, s StallSummary) {
+			c.cfg.Logger("orcarpc/ws: stall kind=%s endpoint=%s count=%d maxMs=%d totalMs=%d windowMs=%d detail=%q",
+				kind, host, s.Count, s.Max.Milliseconds(), s.Total.Milliseconds(), s.Window.Milliseconds(), s.Detail)
+		})
+	}
+	return c
 }
 
 func (c *WSClient) SetBinaryHandler(fn func([]byte)) {
@@ -323,6 +343,7 @@ func (c *WSClient) startConnection(conn *websocket.Conn, sess *ClientE2EEV2Sessi
 	c.writeCh = writeCh
 	c.writeDone = connCtx.Done()
 	c.connected = true
+	c.connectedAt = time.Now()
 	c.connEpoch++
 	epoch := c.connEpoch
 	c.wg.Add(3)
@@ -345,12 +366,19 @@ func (c *WSClient) startConnection(conn *websocket.Conn, sess *ClientE2EEV2Sessi
 			case <-connCtx.Done():
 				return
 			case <-ticker.C:
+				c.stalls.Flush(false)
 				pctx, cancel := context.WithTimeout(connCtx, 5*time.Second)
+				started := time.Now()
 				err := conn.Ping(pctx)
 				cancel()
+				rtt := time.Since(started)
 				if err != nil {
+					c.cfg.Logger("orcarpc/ws: heartbeat failed after %dms: %v; reconnecting", rtt.Milliseconds(), err)
 					_ = conn.CloseNow()
 					return
+				}
+				if rtt >= time.Second {
+					c.stalls.Observe("ping", rtt, "")
 				}
 			}
 		}
@@ -384,7 +412,14 @@ func (c *WSClient) writerLoop(ctx context.Context, conn *websocket.Conn, sess *C
 			if item.callCtx != nil && item.callCtx.Err() != nil {
 				continue
 			}
+			if c.stalls != nil {
+				if wait := time.Since(item.queuedAt); wait >= wsStallThreshold {
+					c.stalls.Observe("send_queue", wait, fmt.Sprintf("%d queued", len(writeCh)))
+				}
+			}
 			var err error
+			writeStarted := time.Now()
+			var size int
 			if item.isBinary {
 				var sealed []byte
 				sealed, sealScratch, err = sess.SealBinaryInto(sealDst, sealScratch, item.binary)
@@ -392,14 +427,19 @@ func (c *WSClient) writerLoop(ctx context.Context, conn *websocket.Conn, sess *C
 					if cap(sealed) > cap(sealDst) {
 						sealDst = sealed
 					}
+					size = len(sealed)
 					err = conn.Write(ctx, websocket.MessageBinary, sealed)
 				}
 			} else {
 				var sealed string
 				sealed, err = sess.SealText(item.text)
 				if err == nil {
+					size = len(sealed)
 					err = conn.Write(ctx, websocket.MessageText, []byte(sealed))
 				}
+			}
+			if d := time.Since(writeStarted); c.stalls != nil && d >= wsStallThreshold {
+				c.stalls.Observe("write", d, fmt.Sprintf("%dB", size))
 			}
 			if item.errCh != nil {
 				item.errCh <- err
@@ -460,7 +500,11 @@ func (c *WSClient) readerLoop(ctx context.Context, conn *websocket.Conn, sess *C
 	}
 
 	_ = conn.CloseNow()
+	c.stalls.Flush(true)
 	c.mu.Lock()
+	if c.ctx.Err() == nil && c.connEpoch == epoch {
+		c.cfg.Logger("orcarpc/ws: connection lost after %s: %v", time.Since(c.connectedAt).Round(time.Second), readErr)
+	}
 	if c.connEpoch == epoch {
 		c.connected = false
 		c.conn = nil
@@ -535,7 +579,8 @@ func (c *WSClient) reauthorize(cause error) bool {
 func (c *WSClient) reconnectLoop() {
 	wait := wsReconnectMinWait
 	reauthorized := false
-	for {
+	outageStarted := time.Now()
+	for attempt := 1; ; attempt++ {
 		select {
 		case <-c.ctx.Done():
 			return
@@ -548,6 +593,7 @@ func (c *WSClient) reconnectLoop() {
 		err := c.dialAndStart(dctx)
 		cancel()
 		if err == nil {
+			c.cfg.Logger("orcarpc/ws: reconnected after %s (%d attempts)", time.Since(outageStarted).Round(time.Millisecond), attempt)
 			c.replaySubscriptions()
 			return
 		}
@@ -650,6 +696,9 @@ func (c *WSClient) enqueueWrite(ctx context.Context, item wsWriteItem) (<-chan s
 	if !connected || ch == nil {
 		return nil, errors.New("orcarpc/ws: not connected")
 	}
+	if c.stalls != nil {
+		item.queuedAt = time.Now()
+	}
 	select {
 	case ch <- item:
 		return done, nil
@@ -688,6 +737,7 @@ func (c *WSClient) Call(ctx context.Context, method string, params any, out any)
 	if err != nil {
 		return fmt.Errorf("orcarpc/ws: marshal %s: %w", method, err)
 	}
+	started := time.Now()
 
 	p := &wsPendingCall{ch: make(chan Response, 1)}
 	c.mu.Lock()
@@ -728,6 +778,10 @@ func (c *WSClient) Call(ctx context.Context, method string, params any, out any)
 	case resp, ok := <-p.ch:
 		if !ok {
 			return errors.New("orcarpc/ws: client closed")
+		}
+		// Methods ending in "wait" hold their reply on purpose.
+		if d := time.Since(started); c.stalls != nil && d >= time.Second && !strings.HasSuffix(strings.ToLower(method), "wait") {
+			c.stalls.Observe("call", d, method)
 		}
 		if resp.Meta != nil && resp.Meta.RuntimeID != "" {
 			c.lastRuntimeID.Store(resp.Meta.RuntimeID)

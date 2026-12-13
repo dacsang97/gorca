@@ -3,7 +3,9 @@ package terminalpane
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +21,8 @@ const (
 	ackCoalesceThreshold  = 32 * 1024 // flush OpAck at 1/8th of 256 KiB window or buffer drain
 	echoBypassWindow      = 200 * time.Millisecond
 	resizeDragThrottle    = 65 * time.Millisecond
+	// inputAckStall is the keystroke-to-InputAck round trip logged as typing lag.
+	inputAckStall = 300 * time.Millisecond
 )
 
 // MultiplexSender abstracts the subset of orcarpc.TerminalMultiplexer needed by OrcadTermConn.
@@ -33,9 +37,10 @@ type MultiplexSender interface {
 }
 
 type pendingInput struct {
-	seq  uint64
-	data []byte
-	sent bool
+	seq      uint64
+	data     []byte
+	sent     bool
+	queuedAt int64 // UnixNano of the keystroke
 }
 
 type pendingResize struct {
@@ -110,6 +115,10 @@ type OrcadTermConn struct {
 	mobileRows          int
 	mobileDriverID      string
 	writeUnavailable    bool
+
+	// handle labels diagnostics; set before the connection is published.
+	handle string
+	stalls *orcarpc.StallLog
 }
 
 func NewOrcadTermConn(sender MultiplexSender, streamID uint32, onResize func(cols, rows int), onTitle func(string)) *OrcadTermConn {
@@ -120,6 +129,10 @@ func NewOrcadTermConn(sender MultiplexSender, streamID uint32, onResize func(col
 	}
 	c.streamID.Store(streamID)
 	c.cond = sync.NewCond(&c.mu)
+	c.stalls = orcarpc.NewStallLog(func(kind string, s orcarpc.StallSummary) {
+		log.Printf("gorca/term: stall kind=%s handle=%s streamID=%d count=%d maxMs=%d totalMs=%d windowMs=%d detail=%q",
+			kind, c.handle, c.streamID.Load(), s.Count, s.Max.Milliseconds(), s.Total.Milliseconds(), s.Window.Milliseconds(), s.Detail)
+	})
 	return c
 }
 
@@ -638,20 +651,30 @@ func (c *OrcadTermConn) appendOutputWithSignal(data []byte, signalNow bool) {
 }
 
 func (c *OrcadTermConn) handleInputAck(appliedSeq uint64, kind orcarpc.InputAckKind) {
+	now := time.Now().UnixNano()
+	var slowest time.Duration
 	c.mu.Lock()
 	c.writeUnavailable = false
 	keep := c.pendingInputs[:0]
 	for _, p := range c.pendingInputs {
 		if p.seq > appliedSeq {
 			keep = append(keep, p)
+		} else if rtt := time.Duration(now - p.queuedAt); rtt > slowest {
+			slowest = rtt
 		}
 	}
 	c.pendingInputs = keep
+	unacked := len(c.pendingInputs)
 	var toResend []pendingInput
 	if kind == orcarpc.InputAckResend && len(c.pendingInputs) > 0 {
 		toResend = append([]pendingInput(nil), c.pendingInputs...)
 	}
 	c.mu.Unlock()
+	if slowest >= inputAckStall {
+		c.stalls.Observe("input_ack", slowest, fmt.Sprintf("%d still unacked", unacked))
+	} else {
+		c.stalls.Flush(false)
+	}
 
 	if c.sender != nil {
 		sid := c.streamID.Load()
@@ -799,7 +822,8 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	c.lastInteractionNano.Store(time.Now().UnixNano())
+	now := time.Now().UnixNano()
+	c.lastInteractionNano.Store(now)
 	c.mu.Lock()
 	claim := c.claimOnNextWrite
 	c.claimOnNextWrite = false
@@ -825,7 +849,7 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 	if len(c.pendingInputs) >= maxPendingInputChunks {
 		c.pendingInputs = c.pendingInputs[1:]
 	}
-	c.pendingInputs = append(c.pendingInputs, pendingInput{seq: seq, data: cp})
+	c.pendingInputs = append(c.pendingInputs, pendingInput{seq: seq, data: cp, queuedAt: now})
 	c.mu.Unlock()
 
 	if c.sender != nil {
@@ -939,6 +963,7 @@ func (c *OrcadTermConn) Close() error {
 	}
 	c.cond.Broadcast()
 	c.mu.Unlock()
+	c.stalls.Flush(true)
 
 	if c.sender != nil {
 		if sid := c.streamID.Load(); sid != 0 {

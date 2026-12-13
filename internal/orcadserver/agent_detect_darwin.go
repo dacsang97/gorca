@@ -16,10 +16,10 @@ const procCacheTTL = 1200 * time.Millisecond
 
 // readProcessSnapshot reads all non-zombie processes owned by the current UID via
 // unix.SysctlKinfoProcSlice("kern.proc.all"), eliminating periodic /bin/ps spawns on macOS.
-func readProcessSnapshot() (map[uint32][]procSnapshotEntry, error) {
+func readProcessSnapshot() (procSnapshot, error) {
 	kprocs, err := unix.SysctlKinfoProcSlice("kern.proc.all")
 	if err != nil {
-		return nil, err
+		return procSnapshot{}, err
 	}
 	uid := uint32(os.Getuid())
 	byPP := make(map[uint32][]procSnapshotEntry, 128)
@@ -44,8 +44,11 @@ func readProcessSnapshot() (map[uint32][]procSnapshotEntry, error) {
 			comm: comm,
 		})
 	}
-	return byPP, nil
+	return procSnapshot{byPP: byPP}, nil
 }
+
+// processConsoleHost is Windows-only; Unix PTYs reach every job through the process tree.
+func processConsoleHost(uint32) uint32 { return 0 }
 
 // readSingleProcess inspects a single PID directly via kern.proc.pid + argc-bounded KERN_PROCARGS2.
 func readSingleProcess(pid int) (procSnapshotEntry, bool) {
