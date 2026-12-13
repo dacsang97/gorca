@@ -60,7 +60,7 @@ func (c catalog) dispatchFileReadOrList(ctx context.Context, req localrpc.Reques
 	if rawPath == "" && params.AltPath != "" {
 		rawPath = params.AltPath
 	}
-	path := strings.ReplaceAll(rawPath, `\`, `/`)
+	path := filepath.ToSlash(rawPath)
 	if directory && path == "" {
 		path = "."
 	}
@@ -117,7 +117,7 @@ func (c catalog) dispatchFileWrite(ctx context.Context, req localrpc.Request) (a
 	if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
 		return nil, rpcError("invalid_argument", "Invalid file write arguments")
 	}
-	rel := strings.ReplaceAll(p.RelativePath, `\`, `/`)
+	rel := filepath.ToSlash(p.RelativePath)
 	if !fs.ValidPath(rel) || rel == "." || (len(rel) >= 2 && rel[1] == ':') {
 		return nil, rpcError("invalid_argument", "invalid_relative_path")
 	}
@@ -188,7 +188,7 @@ func (c catalog) dispatchFileCreate(ctx context.Context, req localrpc.Request, i
 	if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" {
 		return nil, rpcError("invalid_argument", "Invalid create arguments")
 	}
-	rel := strings.ReplaceAll(p.RelativePath, `\`, `/`)
+	rel := filepath.ToSlash(p.RelativePath)
 	if !fs.ValidPath(rel) || rel == "." || (len(rel) >= 2 && rel[1] == ':') {
 		return nil, rpcError("invalid_argument", "invalid_relative_path")
 	}

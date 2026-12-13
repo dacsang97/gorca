@@ -279,15 +279,32 @@ func TestMobileFileOpenAndDiffCallerNavigationAndInventory(t *testing.T) {
 	}
 
 	// 1. Default (`navigation: "caller"`) `files.open` on code, markdown, and image files.
-	for _, tc := range []struct {
+	type fileCase struct {
 		rel         string
 		wantKind    string
 		wantTabType string
-	}{
+	}
+	cases := []fileCase{
 		{rel: "src/app.ts", wantKind: "text", wantTabType: "file"},
 		{rel: "README.md", wantKind: "markdown", wantTabType: "markdown"},
 		{rel: "src/assets/logo.png", wantKind: "image", wantTabType: "file"},
-	} {
+	}
+	if runtime.GOOS != "windows" {
+		const name = `report\draft.md`
+		if err := os.WriteFile(filepath.Join(wtA.Path, name), []byte("# Draft\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var reply struct {
+			Content string `json:"content"`
+		}
+		if err := wsMob.Call(ctx, "files.read", map[string]any{
+			"worktree": "id:" + wtA.ID, "relativePath": name,
+		}, &reply); err != nil || reply.Content != "# Draft\n" {
+			t.Fatalf("files.read(%q) = %q, %v", name, reply.Content, err)
+		}
+		cases = append(cases, fileCase{rel: name, wantKind: "markdown", wantTabType: "markdown"})
+	}
+	for _, tc := range cases {
 		var openReply struct {
 			Worktree     string `json:"worktree"`
 			RelativePath string `json:"relativePath"`
