@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.16.0](https://github.com/dacsang97/gorca/compare/v0.15.7...v0.16.0) (2026-12-13)
+
+
+### Features
+
+* **browser:** open remote localhost links in a forwarded Browser tab and bring the Browser tab to Orca parity ([#165](https://github.com/dacsang97/gorca/issues/165)) ([78bc86f](https://github.com/dacsang97/gorca/commit/78bc86fd9015896f96992654a6cb784afb1fd510))
+* **sidebar:** close an agent from its row in the Agents list ([#155](https://github.com/dacsang97/gorca/issues/155)) ([4ff6691](https://github.com/dacsang97/gorca/commit/4ff669147b20a80e7124422b4a981773a8bf38ff))
+
+
+### Bug Fixes
+
+* **agents:** detect Windows terminal agents from processes and log paired-connection lag ([#166](https://github.com/dacsang97/gorca/issues/166)) ([60ce851](https://github.com/dacsang97/gorca/commit/60ce8513b925e5ef1247c0bb9898699a1b12f3f2))
+* **deps:** bump golang.org/x/crypto from 0.59.0 to 0.61.0 ([#160](https://github.com/dacsang97/gorca/issues/160)) ([d02f150](https://github.com/dacsang97/gorca/commit/d02f150a6828cb9008259d2869ad469b34a59f3a))
+* **deps:** bump golang.org/x/image from 0.46.0 to 0.49.0 ([#159](https://github.com/dacsang97/gorca/issues/159)) ([4ec2f25](https://github.com/dacsang97/gorca/commit/4ec2f25a7966924a727a7b4a619848fded9fbfc7))
+* **deps:** bump golang.org/x/sys from 0.50.0 to 0.51.0 ([#158](https://github.com/dacsang97/gorca/issues/158)) ([4d5a070](https://github.com/dacsang97/gorca/commit/4d5a070d0378b84849cabc6c25ff21cc9f17f5e4))
+* **deps:** bump golang.org/x/text from 0.44.0 to 0.45.0 ([#161](https://github.com/dacsang97/gorca/issues/161)) ([1fbe8a7](https://github.com/dacsang97/gorca/commit/1fbe8a7b080d9d2dfa8924fb123deac577e3ef4d))
+* **deps:** bump the go-patches group across 1 directory with 3 updates ([#157](https://github.com/dacsang97/gorca/issues/157)) ([7b87083](https://github.com/dacsang97/gorca/commit/7b87083a369f3c686bfa1e9a17ecf4ab6166460f))
+* **orcad:** queue a terminal's resize boundary ahead of its redraw ([#154](https://github.com/dacsang97/gorca/issues/154)) ([5a48c7a](https://github.com/dacsang97/gorca/commit/5a48c7a68d936d79dbe61479c377feb3ccc2de66))
+* **rpc:** keep WebSocket heartbeats from blocking terminal commands ([#164](https://github.com/dacsang97/gorca/issues/164)) ([e78a081](https://github.com/dacsang97/gorca/commit/e78a081500d74f28e08e9a173e30e30914c2e91c))
+* **runtime:** port Orca watcher, terminal, and CLI corrections ([#163](https://github.com/dacsang97/gorca/issues/163)) ([39c9745](https://github.com/dacsang97/gorca/commit/39c9745ad684432bddf0d5eaecb556120d66ddb7))
+
 ## [0.15.7](https://github.com/dacsang97/gorca/compare/v0.15.6...v0.15.7) (2026-12-13)
 
 
