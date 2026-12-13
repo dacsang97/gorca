@@ -48,6 +48,7 @@ type wsWriteItem struct {
 	text     string
 	binary   []byte
 	errCh    chan error
+	callCtx  context.Context // unary calls only; checked before sealing
 }
 
 type wsPendingCall struct {
@@ -304,6 +305,10 @@ func (c *WSClient) dialAndStart(ctx context.Context) error {
 		return errors.New("orcarpc/ws: transcriptHashB64 mismatch in e2ee_authenticated")
 	}
 
+	return c.startConnection(conn, sess, wsHeartbeatPeriod)
+}
+
+func (c *WSClient) startConnection(conn *websocket.Conn, sess *ClientE2EEV2Session, heartbeatPeriod time.Duration) error {
 	writeCh := make(chan wsWriteItem, wsWriteQueueSize)
 	connCtx, connCancel := context.WithCancel(c.ctx)
 
@@ -320,7 +325,7 @@ func (c *WSClient) dialAndStart(ctx context.Context) error {
 	c.connected = true
 	c.connEpoch++
 	epoch := c.connEpoch
-	c.wg.Add(2)
+	c.wg.Add(3)
 	c.mu.Unlock()
 
 	// Single serialized writer goroutine: guarantees monotonic E2EE v2 counter across text & binary!
@@ -329,7 +334,29 @@ func (c *WSClient) dialAndStart(ctx context.Context) error {
 		c.writerLoop(connCtx, conn, sess, writeCh)
 	}()
 
-	// Reader + heartbeat + auto-reconnect supervisor goroutine.
+	// Ping waits for a pong. Control frames don't use the E2EE counter, so
+	// keep that wait off the single writer shared by RPCs and terminal input.
+	go func() {
+		defer c.wg.Done()
+		ticker := time.NewTicker(heartbeatPeriod)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-connCtx.Done():
+				return
+			case <-ticker.C:
+				pctx, cancel := context.WithTimeout(connCtx, 5*time.Second)
+				err := conn.Ping(pctx)
+				cancel()
+				if err != nil {
+					_ = conn.CloseNow()
+					return
+				}
+			}
+		}
+	}()
+
+	// Reader + auto-reconnect supervisor goroutine.
 	go func() {
 		defer c.wg.Done()
 		defer connCancel()
@@ -343,8 +370,6 @@ func (c *WSClient) dialAndStart(ctx context.Context) error {
 }
 
 func (c *WSClient) writerLoop(ctx context.Context, conn *websocket.Conn, sess *ClientE2EEV2Session, writeCh <-chan wsWriteItem) {
-	pingTicker := time.NewTicker(wsHeartbeatPeriod)
-	defer pingTicker.Stop()
 	var (
 		sealDst     []byte
 		sealScratch []byte
@@ -353,15 +378,12 @@ func (c *WSClient) writerLoop(ctx context.Context, conn *websocket.Conn, sess *C
 		select {
 		case <-ctx.Done():
 			return
-		case <-pingTicker.C:
-			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			err := conn.Ping(pctx)
-			cancel()
-			if err != nil {
-				_ = conn.CloseNow()
-				return
-			}
 		case item := <-writeCh:
+			// Don't execute an expired action after the queue drains. Once
+			// sealed, the frame must be sent to preserve counter ordering.
+			if item.callCtx != nil && item.callCtx.Err() != nil {
+				continue
+			}
 			var err error
 			if item.isBinary {
 				var sealed []byte
@@ -677,7 +699,7 @@ func (c *WSClient) Call(ctx context.Context, method string, params any, out any)
 	c.mu.Unlock()
 
 	errCh := make(chan error, 1)
-	writeDone, err := c.enqueueWrite(ctx, wsWriteItem{text: string(b), errCh: errCh})
+	writeDone, err := c.enqueueWrite(ctx, wsWriteItem{text: string(b), errCh: errCh, callCtx: ctx})
 	if err != nil {
 		c.mu.Lock()
 		delete(c.pending, id)

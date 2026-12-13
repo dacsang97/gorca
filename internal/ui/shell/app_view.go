@@ -2,7 +2,9 @@ package shell
 
 import (
 	"context"
+	"log"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -302,6 +304,12 @@ func (a *App) Client() *orcarpc.Client {
 }
 
 func (a *App) PostToast(msg string) {
+	if strings.Contains(msg, context.DeadlineExceeded.Error()) {
+		// Toast text can contain credentials, file paths or command output.
+		if _, file, line, ok := runtime.Caller(1); ok {
+			log.Printf("gorca: context deadline exceeded (toast at %s:%d)", filepath.Base(file), line)
+		}
+	}
 	a.mu.Lock()
 	a.pendingToasts = append(a.pendingToasts, msg)
 	a.mu.Unlock()
