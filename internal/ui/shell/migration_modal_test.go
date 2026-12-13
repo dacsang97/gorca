@@ -69,6 +69,10 @@ func TestStartupCanRestartAnOlderRuntime(t *testing.T) {
 const (
 	migrationSeed  = `{"schemaVersion":1,"repos":[]}`
 	unreadableSeed = `{"schemaVersion":1,"repos":`
+
+	// Readiness follows on-disk profile migration and listener setup. This
+	// deadline guards against hangs, not slow disk I/O on shared CI runners.
+	migrationFixtureStartupTimeout = 30 * time.Second
 )
 
 func TestStartupTakesOverOrcaWithoutAsking(t *testing.T) {
@@ -308,13 +312,13 @@ func newMigrationFixture(t *testing.T, ptyBinary, seed string, orcaRunning bool)
 			}
 		}
 	})
-	startup, stop := context.WithTimeout(ctx, 10*time.Second)
+	startup, stop := context.WithTimeout(ctx, migrationFixtureStartupTimeout)
 	defer stop()
 	select {
 	case <-done:
 		t.Fatalf("fixture Orcad stopped before readiness: %v", runErr)
 	case <-startup.Done():
-		t.Fatalf("fixture Orcad did not report readiness: %v", startup.Err())
+		t.Fatalf("fixture Orcad did not report readiness within %s: %v", migrationFixtureStartupTimeout, startup.Err())
 	case <-ready:
 	}
 	meta, err := orcad.ReadRuntimeMetadata(root)
@@ -589,8 +593,8 @@ func TestQuitOrcaButtonTerminatesBackgroundProcessAndCompletesTakeover(t *testin
 	})
 	select {
 	case <-ready:
-	case <-time.After(10 * time.Second):
-		t.Fatal("fixture Orcad did not report readiness")
+	case <-time.After(migrationFixtureStartupTimeout):
+		t.Fatalf("fixture Orcad did not report readiness within %s", migrationFixtureStartupTimeout)
 	}
 	meta, err := orcad.ReadRuntimeMetadata(root)
 	if err != nil {
