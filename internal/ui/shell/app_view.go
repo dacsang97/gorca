@@ -112,6 +112,7 @@ type App struct {
 	}
 	tabEventRefresh      map[tabEventRefreshKey]bool // in flight; value marks a trailing refresh
 	tabSnapshotRevisions map[string]tabSnapshotRevision
+	hostTabSnapshots     map[string]hostTabSnapshot // last host publication per workspace, before local projection
 	tabSelection         *hostTabSelection
 	tabSelectionQueued   *hostTabSelection
 	tabSelectionSending  *hostTabSelection
@@ -255,6 +256,7 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 	a.sessionTabTitles = nil
 	a.sleepingWorkspaces = nil
 	a.tabSelection, a.tabSelectionQueued, a.tabSnapshotRevisions = nil, nil, nil
+	a.hostTabSnapshots = nil
 	if a.tabSelectionCancel != nil {
 		a.tabSelectionCancel()
 	}

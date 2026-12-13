@@ -418,8 +418,11 @@ func (a *App) selectWorkspaceTab(paneID, tabID string) {
 			a.queueHostTabSelection(tab, "")
 		}
 		a.Layout.Unlock()
+		// A host tab's panes come from the host's layout; reshape them now
+		// rather than when the host confirms. That also activates the tabs.
+		shown := !wake && tab.RemoteTabID != "" && a.showHostTabLocally(tab)
 		a.syncActiveAgentKey()
-		if !wake {
+		if !wake && !shown {
 			a.activateTabContentAsync(tab)
 		}
 		return
