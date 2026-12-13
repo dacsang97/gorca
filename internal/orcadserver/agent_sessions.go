@@ -3943,17 +3943,61 @@ func extractSendBodyTextAndPaths(raw json.RawMessage) (string, []string) {
 	return strings.Join(textParts, "\n"), paths
 }
 
+// defaultModelEfforts are the reasoning levels both CLIs accept (`--effort` and
+// `model_reasoning_effort`).
+var defaultModelEfforts = []map[string]string{
+	{"value": "low", "label": "Low"},
+	{"value": "medium", "label": "Medium"},
+	{"value": "high", "label": "High"},
+}
+
+// defaultModelsForAgent answers Orca AgentSessionModelOption rows; phones spread each row's
+// required `efforts` list, so a row without it crashes the chat's model menu.
 func defaultModelsForAgent(agent string) []map[string]any {
 	if agent == "codex" {
 		return []map[string]any{
-			{"id": "gpt-5.3-codex", "label": "GPT-5.3 Codex", "default": true},
-			{"id": "o4-mini", "label": "o4-mini"},
+			{"id": "gpt-5.3-codex", "label": "GPT-5.3 Codex", "isDefault": true, "efforts": defaultModelEfforts},
+			{"id": "o4-mini", "label": "o4-mini", "isDefault": false, "efforts": defaultModelEfforts},
 		}
 	}
 	return []map[string]any{
-		{"id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6", "default": true},
-		{"id": "claude-opus-4-6", "label": "Claude Opus 4.6"},
+		{"id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6", "isDefault": true, "efforts": defaultModelEfforts},
+		{"id": "claude-opus-4-6", "label": "Claude Opus 4.6", "isDefault": false, "efforts": defaultModelEfforts},
 	}
+}
+
+// nativeChatDefaults is Orca's NativeChatDefaultSettings: this host's Chat or CLI choice for new
+// agents, published in settings.get so a paired phone's New Tab switch starts agents the same way.
+type nativeChatDefaults struct {
+	AgentDefaultSurface string          `json:"agentDefaultSurface"`
+	NativeChatProviders map[string]bool `json:"nativeChatProviders"`
+}
+
+// hostNativeChatDefaults reads the host settings; anything but an explicit "chat" surface is the
+// terminal, matching Orca's default.
+func hostNativeChatDefaults(settings map[string]json.RawMessage) nativeChatDefaults {
+	out := nativeChatDefaults{AgentDefaultSurface: "terminal", NativeChatProviders: map[string]bool{}}
+	var surface string
+	if json.Unmarshal(settings["agentDefaultSurface"], &surface) == nil && surface == "chat" {
+		out.AgentDefaultSurface = "chat"
+	}
+	var providers map[string]any
+	if json.Unmarshal(settings["nativeChatProviders"], &providers) == nil {
+		for agent, choice := range providers {
+			if on, ok := choice.(bool); ok {
+				out.NativeChatProviders[agent] = on
+			}
+		}
+	}
+	return out
+}
+
+// prefersChat applies an explicit per-agent choice over the default surface.
+func (d nativeChatDefaults) prefersChat(agent string) bool {
+	if on, ok := d.NativeChatProviders[agent]; ok {
+		return on
+	}
+	return d.AgentDefaultSurface == "chat"
 }
 
 // ---------- Structured Session Attachments (`agentSessionAttachment.*`) ----------
@@ -4417,8 +4461,14 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 			}
 		}
 
+		// A phone sends nativeChatDefault only once its user picks Chat or CLI; an unpicked launch
+		// starts each agent the way this host's own setting does, like an Orca host.
+		nativeChat := intent.NativeChatDefault != nil && *intent.NativeChatDefault
+		if intent.NativeChatDefault == nil && surface == "" && m.server != nil {
+			nativeChat = hostNativeChatDefaults(m.server.readSettingsMap(ctx)).prefersChat(ag)
+		}
 		wantTerminal := surface == "terminal" ||
-			(surface == "" && intent.NativeChatDefault != nil && !*intent.NativeChatDefault) ||
+			(surface != "chat" && !nativeChat) ||
 			(ag != "claude" && ag != "codex")
 
 		if wantTerminal && m.server != nil {
