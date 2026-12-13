@@ -325,6 +325,7 @@ type agentRenderItem struct {
 	Streaming      bool            `json:"streaming,omitempty"`
 	ToolName       string          `json:"toolName,omitempty"`
 	ToolStatus     string          `json:"toolStatus,omitempty"`
+	ToolInput      string          `json:"toolInput,omitempty"`
 	ToolOutput     string          `json:"toolOutput,omitempty"`
 	DiffFilePath   string          `json:"diffFilePath,omitempty"`
 	DiffOld        string          `json:"diffOld,omitempty"`
@@ -1061,24 +1062,246 @@ func (m *agentSessionManager) statusSummariesLocked() []map[string]any {
 	return out
 }
 
+// ---------- Orca Structured Chat History Wire Contract ----------
+
+// Window limits mirroring Orca's agent-session history contract: the chat-open
+// window, the default explicit read window, and the paging ceiling.
+const (
+	journalHistoryInitialLimit = 75
+	journalHistoryDefaultLimit = 40
+	journalHistoryMaxLimit     = 200
+)
+
+// journalBoundedPayload builds an Orca AgentJournalBoundedPayload wire form.
+func journalBoundedPayload(head string) map[string]any {
+	digest := sha256.Sum256([]byte(head))
+	return map[string]any{
+		"head":       head,
+		"byteLength": len(head),
+		"digest":     hex.EncodeToString(digest[:]),
+		"truncated":  false,
+	}
+}
+
+// journalToolInputValue parses a stored tool input JSON document; unparsable or
+// absent inputs render as an empty call, never a malformed row.
+func journalToolInputValue(raw string) any {
+	var value any
+	if json.Unmarshal([]byte(raw), &value) == nil {
+		return value
+	}
+	return map[string]any{}
+}
+
+// journalPromptResolution maps a stored approval/question answer onto an Orca
+// resolution wire form: pending while the prompt is still open, cancelled when
+// the turn ended without an answer, resolved with the chosen option otherwise.
+func journalPromptResolution(rec *persistedAgentSession, it *agentRenderItem) map[string]any {
+	if pp := rec.PendingPrompts[it.ID]; pp != nil && !pp.Resolved {
+		return map[string]any{"state": "pending", "selectedOptionId": nil, "resolvedBy": nil, "resolvedAt": nil}
+	}
+	switch answer := it.Resolution; answer {
+	case "", "cancelled":
+		return map[string]any{"state": "cancelled", "selectedOptionId": nil, "resolvedBy": nil, "resolvedAt": nil}
+	default:
+		return map[string]any{"state": "resolved", "selectedOptionId": answer, "resolvedBy": nil, "resolvedAt": rec.UpdatedAt}
+	}
+}
+
+// journalQuestionsWire parses Claude AskUserQuestion payloads into Orca
+// AgentJournalQuestion wire forms, so a phone renders structured questions.
+func journalQuestionsWire(itemID string, raw json.RawMessage) []any {
+	var questions []struct {
+		Question    string `json:"question"`
+		Header      string `json:"header"`
+		MultiSelect bool   `json:"multiSelect"`
+		Options     []struct {
+			Label       string `json:"label"`
+			Description string `json:"description"`
+		} `json:"options"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &questions) != nil {
+		return []any{}
+	}
+	out := make([]any, 0, len(questions))
+	for i, q := range questions {
+		options := make([]any, 0, len(q.Options))
+		for _, o := range q.Options {
+			options = append(options, map[string]any{"id": o.Label, "label": o.Label, "description": o.Description})
+		}
+		entry := map[string]any{
+			"id":          fmt.Sprintf("%s:%d", itemID, i),
+			"question":    q.Question,
+			"multiSelect": q.MultiSelect,
+			"options":     options,
+		}
+		if q.Header != "" {
+			entry["header"] = q.Header
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// journalWireBody maps one render item onto an Orca AgentJournalItemBody wire
+// form that paired mobile clients project into transcript rows.
+func journalWireBody(rec *persistedAgentSession, it *agentRenderItem) map[string]any {
+	switch it.Kind {
+	case "user":
+		return map[string]any{"kind": "message", "role": "user", "blocks": []any{map[string]any{"type": "text", "text": it.Text}}}
+	case "assistant":
+		body := map[string]any{"kind": "message", "role": "assistant", "blocks": []any{map[string]any{"type": "text", "text": it.Text}}}
+		if it.Streaming {
+			body["state"] = "running"
+		}
+		return body
+	case "reasoning":
+		return map[string]any{"kind": "message", "role": "reasoning", "blocks": []any{map[string]any{"type": "text", "text": it.Text}}}
+	case "tool":
+		state := firstNonempty(it.ToolStatus, "completed")
+		if state != "running" && state != "failed" {
+			state = "completed"
+		}
+		inputRaw := it.ToolInput
+		if inputRaw == "" && state == "running" {
+			// Legacy rows kept the tool input in ToolOutput until its result replaced it.
+			inputRaw = it.ToolOutput
+		}
+		body := map[string]any{
+			"kind":  "tool-call",
+			"name":  firstNonempty(it.ToolName, "tool"),
+			"input": journalToolInputValue(inputRaw),
+			"state": state,
+		}
+		if state != "running" && it.ToolOutput != "" {
+			body["output"] = journalBoundedPayload(it.ToolOutput)
+		}
+		return body
+	case "approval", "question":
+		options := make([]any, 0, len(it.Options))
+		for _, option := range it.Options {
+			options = append(options, map[string]any{"id": option, "label": option})
+		}
+		body := map[string]any{
+			"kind":       it.Kind,
+			"options":    options,
+			"resolution": journalPromptResolution(rec, it),
+		}
+		if it.Kind == "approval" {
+			body["title"] = it.Title
+			body["detail"] = nil
+			if it.ToolName != "" {
+				body["toolName"] = it.ToolName
+			}
+		} else {
+			body["question"] = it.Title
+			body["questions"] = journalQuestionsWire(it.ID, it.Questions)
+		}
+		return body
+	default:
+		return map[string]any{"kind": "status", "text": strings.TrimSpace(firstNonempty(it.Title, it.Text))}
+	}
+}
+
+// journalWireItem builds an Orca AgentJournalRenderItem wire form; `sequence`
+// is the row's stable 1-based position in the session's item list.
+func journalWireItem(rec *persistedAgentSession, it *agentRenderItem, sequence int) map[string]any {
+	return map[string]any{
+		"itemId":     it.ID,
+		"revision":   it.Revision,
+		"observedAt": rec.UpdatedAt,
+		"sequence":   sequence,
+		"body":       journalWireBody(rec, it),
+	}
+}
+
+// agentSessionHistoryPageLocked answers an Orca AgentSessionHistoryPage over a
+// window of the session items. Item sequences are their stable 1-based
+// positions, so `before` windows page without gaps and an unset limit carries
+// the default read window, exactly like the Orca journal contract.
+func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string, cursor *journalCursor, limit int) map[string]any {
+	total := len(rec.Items)
+	if limit <= 0 {
+		limit = journalHistoryDefaultLimit
+	}
+	limit = min(limit, journalHistoryMaxLimit)
+	start, end := 0, total
+	hasOlder, hasNewer := false, false
+	switch direction {
+	case "before":
+		bound := total
+		if cursor != nil {
+			bound = min(max(cursor.Sequence-1, 0), total)
+		}
+		start = max(bound-limit, 0)
+		end = bound
+		hasOlder = start > 0
+		hasNewer = cursor != nil && end < total
+	case "after":
+		bound := 0
+		if cursor != nil {
+			bound = min(max(cursor.Sequence, 0), total)
+		}
+		start = bound
+		end = min(start+limit, total)
+		hasOlder = start > 0
+		hasNewer = end < total
+	default:
+		direction = "tail"
+		start = max(total-limit, 0)
+		end = total
+		hasOlder = start > 0
+	}
+	items := make([]any, 0, end-start)
+	for i := start; i < end; i++ {
+		items = append(items, journalWireItem(rec, rec.Items[i], i+1))
+	}
+	var oldest, newest any
+	if len(items) > 0 {
+		oldest = journalCursor{Epoch: rec.Epoch, Sequence: start + 1}
+		newest = journalCursor{Epoch: rec.Epoch, Sequence: end}
+	}
+	// An empty page keeps the request cursor; otherwise the next same-direction
+	// request continues from the oldest returned row.
+	nextCursor := journalCursor{Epoch: rec.Epoch, Sequence: start + 1}
+	if len(items) == 0 && cursor != nil {
+		nextCursor = *cursor
+	}
+	return map[string]any{
+		"sessionId":      rec.SessionID,
+		"epoch":          rec.Epoch,
+		"fence":          rec.Fence,
+		"direction":      direction,
+		"items":          items,
+		"removedItemIds": []string{},
+		"submissions":    []any{},
+		"window": map[string]any{
+			"oldest":     oldest,
+			"newest":     newest,
+			"nextCursor": nextCursor,
+		},
+		"liveCursor": journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence},
+		"hasOlder":   hasOlder,
+		"hasNewer":   hasNewer,
+	}
+}
+
 func (m *agentSessionManager) snapshotEventLocked(rec *persistedAgentSession) map[string]any {
 	items := make([]*agentRenderItem, 0, len(rec.Items))
 	for _, it := range rec.Items {
 		cp := *it
 		items = append(items, &cp)
 	}
-	cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
+	// The chat-open window bounds the journal rows a phone must project;
+	// older rows page in through `agentSession.history` on scroll.
+	page := agentSessionHistoryPageLocked(rec, "tail", nil, journalHistoryInitialLimit)
 	return map[string]any{
 		"type":      "snapshot",
 		"sessionId": rec.SessionID,
 		"fence":     rec.Fence,
 		"status":    rec.Status,
 		"items":     items,
-		"page": map[string]any{
-			"cursor":   cur,
-			"items":    items,
-			"hasOlder": false,
-		},
+		"page":      page,
 	}
 }
 
@@ -1423,8 +1646,12 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 
 	case "agentSession.history":
 		var p struct {
-			SessionID string `json:"sessionId"`
-			Worktree  string `json:"worktree"`
+			SessionID    string         `json:"sessionId"`
+			Worktree     string         `json:"worktree"`
+			Direction    string         `json:"direction"`
+			Cursor       *journalCursor `json:"cursor"`
+			Limit        int            `json:"limit"`
+			FromSequence int            `json:"fromSequence"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		if p.SessionID == "" {
@@ -1452,9 +1679,22 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
-		snap := m.snapshotEventLocked(rec)
+		legacyItems := make([]*agentRenderItem, 0, len(rec.Items))
+		for _, it := range rec.Items {
+			cp := *it
+			legacyItems = append(legacyItems, &cp)
+		}
+		// An out-of-epoch cursor cannot page this journal; answer with Orca's reset
+		// shape so a phone reloads from the current tail page.
+		if p.Cursor != nil && p.Cursor.Epoch != "" && p.Cursor.Epoch != rec.Epoch {
+			page := agentSessionHistoryPageLocked(rec, "tail", nil, journalHistoryInitialLimit)
+			fence := rec.Fence
+			m.mu.Unlock()
+			return map[string]any{"ok": false, "reset": "epoch_changed", "page": page, "fence": fence}, nil, true
+		}
+		page := agentSessionHistoryPageLocked(rec, p.Direction, p.Cursor, p.Limit)
 		m.mu.Unlock()
-		return map[string]any{"ok": true, "page": snap["page"], "items": snap["items"]}, nil, true
+		return map[string]any{"ok": true, "page": page, "items": legacyItems}, nil, true
 
 	case "agentSession.item":
 		var p struct {
@@ -1569,13 +1809,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		}
 		cur := journalCursor{Epoch: existing.Epoch, Sequence: existing.Sequence}
 		val := map[string]any{
-			"sessionId": sid,
-			"fence":     existing.Fence,
-			"page": map[string]any{
-				"cursor":   cur,
-				"items":    existing.Items,
-				"hasOlder": false,
-			},
+			"sessionId":                   sid,
+			"fence":                       existing.Fence,
+			"page":                        agentSessionHistoryPageLocked(existing, "tail", nil, 0),
 			"unconfirmedClientMessageIds": []string{},
 		}
 		recordReceiptLocked(existing, p.Envelope, callerKey, val)
@@ -3018,6 +3254,7 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 						Kind:         "tool",
 						ToolName:     firstNonempty(block.Name, "tool"),
 						ToolStatus:   "running",
+						ToolInput:    string(block.Input),
 						ToolOutput:   string(block.Input),
 						DiffFilePath: diffPath,
 						DiffOld:      diffOld,
