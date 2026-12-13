@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
@@ -75,6 +76,59 @@ func (a *App) closePaneTab(paneID string, index int) {
 		a.closeRemoteTabsAsync(removed)
 		a.persistLayoutAsync()
 	}
+}
+
+// closeAgent closes the terminal or chat tab an agent runs in. In a split tab
+// it closes only the agent's pane.
+func (a *App) closeAgent(ag *state.AgentItem) {
+	if ag == nil || ag.TerminalHandle == "" && ag.SessionID == "" {
+		return
+	}
+	if a.isActiveMachine(ag.MachineID) && a.closeAgentTab(ag.TerminalHandle, ag.SessionID) ||
+		ag.TerminalHandle == "" && ag.WorktreeID == "" {
+		return
+	}
+	// The agent's tab is not open here: another machine, or another Space.
+	machineID, wtID, handle, sessionID := ag.MachineID, ag.WorktreeID, ag.TerminalHandle, ag.SessionID
+	go a.changeMachineCatalog(machineID, "Could not close agent", func(ctx context.Context, c *orcarpc.Client) error {
+		switch {
+		case wtID == "" && handle != "":
+			return c.TerminalClose(ctx, handle)
+		case handle != "":
+			return c.SessionTabsClosePane(ctx, wtID, "", "", handle)
+		default:
+			return c.SessionTabsClosePane(ctx, wtID, sessionID, "", "")
+		}
+	})
+}
+
+// closeAgentTab closes the open tab showing an agent's terminal or chat.
+func (a *App) closeAgentTab(handle, sessionID string) bool {
+	a.Layout.Lock()
+	var (
+		removed splittree.Tab
+		closed  bool
+	)
+	for _, pane := range a.Layout.AllPanes() {
+		for i, tab := range pane.Tabs {
+			if handle != "" && tab.Kind == splittree.TabTerminal && tab.TerminalHandle == handle ||
+				handle == "" && tab.Kind == splittree.TabChat && tab.SessionID == sessionID {
+				removed, closed = a.Layout.CloseTab(pane.PaneID, i)
+				break
+			}
+		}
+		if closed {
+			break
+		}
+	}
+	a.Layout.Unlock()
+	if !closed {
+		return false
+	}
+	a.releaseTabContent(removed)
+	a.closeRemoteTabsAsync(removed)
+	a.persistLayoutAsync()
+	return true
 }
 
 func (a *App) releaseTabContent(tab splittree.Tab) {

@@ -1022,6 +1022,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		},
 		OnJumpToAgent:        a.jumpToAgent,
 		OnSetAgentUnread:     a.setAgentUnread,
+		OnCloseAgent:         a.closeAgent,
 		ActiveTerminalHandle: activeTermHandle,
 		ActiveSessionID:      activeSessionID,
 		OnToggleCollapse: func() {

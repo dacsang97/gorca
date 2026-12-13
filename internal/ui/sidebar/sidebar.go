@@ -139,6 +139,7 @@ type Callbacks struct {
 	OnSetProjectColor func(machineID, repoID, color string)
 	OnJumpToAgent     func(agent *state.AgentItem)
 	OnSetAgentUnread  func(agent *state.AgentItem, unread bool)
+	OnCloseAgent      func(agent *state.AgentItem) // closes the agent's own tab on its machine
 	OnToggleCollapse  func()
 	OnSplitChanged    func()
 	OnOpenPairing     func()
