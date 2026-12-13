@@ -9,7 +9,26 @@ import (
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
+
+func TestStarlarkDocumentsUsePythonHighlighting(t *testing.T) {
+	python := editor.LanguageFor("main.py")
+	if python == nil {
+		t.Fatal("Python lexer unavailable")
+	}
+	for _, name := range []string{"BUILD.bazel", "MODULE.bazel", "WORKSPACE.bazel", "rules.bzl", "script.STAR"} {
+		t.Run(name, func(t *testing.T) {
+			doc := NewDocState("wt", name, "def rule(): pass", "", 0, false, 16)
+			if got := doc.State.Buffer.Language(); got != python {
+				t.Fatalf("%s did not get the Python lexer: %v", name, got)
+			}
+		})
+	}
+	if got := NewDocState("wt", "bin/workspace", "#!/bin/sh", "", 0, false, 9).State.Buffer.Language(); got == python {
+		t.Fatal("extensionless workspace script got the Python lexer")
+	}
+}
 
 func testPNG(t *testing.T, w, h int) []byte {
 	t.Helper()

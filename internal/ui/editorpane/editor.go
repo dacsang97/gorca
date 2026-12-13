@@ -2,6 +2,7 @@ package editorpane
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -54,7 +55,13 @@ func NewDocState(worktreeID, filePath, content, hash string, mtimeMs int64, isBi
 	if !doc.IsBinary {
 		content, doc.hasUTF8BOM = strings.CutPrefix(content, "\ufeff")
 		buf := editor.NewBuffer(content)
-		if lang := editor.LanguageFor(filePath); lang != nil {
+		languagePath := filePath
+		switch strings.ToLower(filepath.Ext(filePath)) {
+		case ".bazel", ".bzl", ".star":
+			// Starlark is a Python dialect; use the existing Python lexer.
+			languagePath = "starlark.py"
+		}
+		if lang := editor.LanguageFor(languagePath); lang != nil {
 			buf.SetLanguage(lang)
 		}
 		doc.State = editor.State{
