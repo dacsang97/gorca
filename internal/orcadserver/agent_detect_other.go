@@ -1,11 +1,10 @@
-//go:build !darwin
+//go:build !darwin && !windows
 
 package orcadserver
 
 import (
 	"context"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -15,17 +14,14 @@ import (
 
 const procCacheTTL = 2500 * time.Millisecond
 
-func readProcessSnapshot() (map[uint32][]procSnapshotEntry, error) {
-	if runtime.GOOS == "windows" {
-		return nil, nil
-	}
+func readProcessSnapshot() (procSnapshot, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ps", "-eo", "pid=,ppid=,comm=,args=")
 	orcad.HideConsoleWindow(cmd)
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, err
+		return procSnapshot{}, err
 	}
 	byPP := make(map[uint32][]procSnapshotEntry, 128)
 	for _, rawLine := range strings.Split(string(out), "\n") {
@@ -54,8 +50,11 @@ func readProcessSnapshot() (map[uint32][]procSnapshotEntry, error) {
 			args: args,
 		})
 	}
-	return byPP, nil
+	return procSnapshot{byPP: byPP}, nil
 }
+
+// processConsoleHost is Windows-only; Unix PTYs reach every job through the process tree.
+func processConsoleHost(uint32) uint32 { return 0 }
 
 func readSingleProcess(_ int) (procSnapshotEntry, bool) {
 	return procSnapshotEntry{}, false
