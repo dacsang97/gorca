@@ -1225,7 +1225,7 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 		limit = journalHistoryDefaultLimit
 	}
 	limit = min(limit, journalHistoryMaxLimit)
-	start, end := 0, total
+	var start, end int
 	hasOlder, hasNewer := false, false
 	switch direction {
 	case "before":
