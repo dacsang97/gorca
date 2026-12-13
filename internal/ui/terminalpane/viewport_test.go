@@ -279,6 +279,16 @@ func TestPairedTerminalShowsFitChipAndClaimsOnTypingWhenGridSmallerEvenUnderDesk
 	// The frame measures desktopCols/desktopRows (>40x12); whether that
 	// measurement was also sent depends on window activation timing.
 	tt.Frame()
+	// The terminal tells Conn its measured grid from a goroutine; the chip
+	// reads it, so wait for it before looking for the chip.
+	measured := time.After(time.Second)
+	for conn.MobileState().DesktopCols == 0 {
+		select {
+		case <-measured:
+			t.Fatal("measured grid did not reach the connection")
+		case <-time.After(time.Millisecond):
+		}
+	}
 	for len(p.frames) > 0 {
 		<-p.frames
 	}
