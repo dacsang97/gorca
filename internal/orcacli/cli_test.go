@@ -10,6 +10,25 @@ import (
 	"testing"
 )
 
+func TestWorktreeHelpExplainsCreateAndRemovalOptions(t *testing.T) {
+	for command, want := range map[string][]string{
+		"create": {"--repo <selector>", "--base-branch <ref>"},
+		"rm":     {"--worktree <selector>", "--force Remove even if", "--delete-branch Also attempt to delete the local branch, even if it is unmerged"},
+	} {
+		t.Run(command, func(t *testing.T) {
+			var out bytes.Buffer
+			if code := PrintHelp(&out, effectiveCommandSpecs(), []string{"worktree", command}); code != 0 {
+				t.Fatalf("help exited %d", code)
+			}
+			for _, text := range want {
+				if !strings.Contains(out.String(), text) {
+					t.Errorf("help missing %q", text)
+				}
+			}
+		})
+	}
+}
+
 func TestBrowserTabCloseResult(t *testing.T) {
 	for _, tc := range []struct {
 		body string
