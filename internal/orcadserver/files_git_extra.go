@@ -268,7 +268,11 @@ func writeClipboardAttachment(data []byte, suffix string) (string, error) {
 // ---------- Extended Files Domain ----------
 
 func normalizeSafeRelPath(raw string, allowDot bool) (string, bool) {
-	rel := strings.ReplaceAll(strings.TrimSpace(raw), `\`, `/`)
+	return validateRelativePath(strings.ReplaceAll(strings.TrimSpace(raw), `\`, `/`), allowDot)
+}
+
+// Git paths preserve literal backslashes on POSIX; only Windows treats them as separators.
+func validateRelativePath(rel string, allowDot bool) (string, bool) {
 	rel = strings.TrimPrefix(rel, "./")
 	if rel == "" {
 		if allowDot {
@@ -1437,13 +1441,13 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 		if json.Unmarshal(req.Params, &p) != nil || p.Worktree == "" || p.FilePath == "" {
 			return nil, rpcError("invalid_argument", "worktree and filePath are required"), true
 		}
-		rel, ok := normalizeSafeRelPath(p.FilePath, false)
+		rel, ok := validateRelativePath(filepath.ToSlash(p.FilePath), false)
 		if !ok {
 			return nil, rpcError("invalid_argument", "invalid_relative_path"), true
 		}
 		oldRel := rel
 		if p.OldPath != "" {
-			if cleanOld, okOld := normalizeSafeRelPath(p.OldPath, false); okOld {
+			if cleanOld, okOld := validateRelativePath(filepath.ToSlash(p.OldPath), false); okOld {
 				oldRel = cleanOld
 			}
 		}

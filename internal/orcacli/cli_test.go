@@ -10,6 +10,40 @@ import (
 	"testing"
 )
 
+func TestBrowserTabCloseResult(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		code int
+	}{
+		{`{"closed":false}`, 1},
+		{`{"closed":true}`, 0},
+		{`{"ok":true}`, 0},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			for _, jsonOut := range []bool{false, true} {
+				var out bytes.Buffer
+				if got := writeCLIResult(&out, "browser.tabClose", "rt", json.RawMessage(tc.body), jsonOut); got != tc.code {
+					t.Fatalf("exit = %d, want %d", got, tc.code)
+				}
+				if jsonOut {
+					var envelope struct {
+						Result json.RawMessage `json:"result"`
+					}
+					var compact bytes.Buffer
+					if err := json.Unmarshal(out.Bytes(), &envelope); err != nil {
+						t.Fatalf("invalid JSON envelope: %v", err)
+					}
+					if err := json.Compact(&compact, envelope.Result); err != nil || compact.String() != tc.body {
+						t.Fatalf("unexpected JSON envelope: %s (%v)", out.String(), err)
+					}
+				} else if strings.Contains(out.String(), "No tab closed:") != (tc.code == 1) {
+					t.Fatalf("unexpected output: %s", out.String())
+				}
+			}
+		})
+	}
+}
+
 func TestRejectExplicitlyEmptyCLIInputs(t *testing.T) {
 	specs := getCommandSpecs()
 	for _, tc := range []struct {

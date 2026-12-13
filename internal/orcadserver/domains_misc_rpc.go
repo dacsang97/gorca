@@ -2528,9 +2528,11 @@ func (s *runtimeServer) dispatchBrowserDomain(ctx context.Context, principal *pa
 		if p.Worktree != "" && p.TabID != "" {
 			raw, _ := json.Marshal(map[string]any{"worktree": p.Worktree, "tabId": p.TabID})
 			out, rpcErr := s.catalog.dispatchTabsCtx(ctx, localrpc.Request{Method: "session.tabs.close", Params: raw})
-			return out, rpcErr, true
+			if out != nil || rpcErr != nil {
+				return out, rpcErr, true
+			}
 		}
-		return map[string]any{"ok": true}, nil, true
+		return map[string]any{"closed": false}, nil, true
 
 	case "browser.tabAnnotations", "browser.tabProfileShow", "browser.clientPage.initializationAction":
 		return map[string]any{"annotations": []any{}, "profile": "default", "action": nil}, nil, true
