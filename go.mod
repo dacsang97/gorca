@@ -13,7 +13,7 @@ require (
 	github.com/egoist/mygo v0.11.2-0.20261202094545-1812c2aed2e2
 	github.com/pierrec/lz4/v4 v4.1.35
 	golang.org/x/crypto v0.59.0
-	golang.org/x/image v0.46.0
+	golang.org/x/image v0.49.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.45.0
