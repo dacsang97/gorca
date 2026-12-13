@@ -1,12 +1,19 @@
 package orcadserver
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
 )
 
 // stubLoginShell points the resolver at a fake account shell and a fake /etc/shells.
@@ -121,6 +128,65 @@ func TestBuildChildProcessEnvZshWrapperUsesResolvedShell(t *testing.T) {
 	env, _ = BuildChildProcessEnv(ChildEnvParams{UserDataRoot: root, TerminalHandle: "term_y", ShellOverride: "/bin/bash"})
 	if _, ok := env["ZDOTDIR"]; ok {
 		t.Fatalf("bash terminal got zsh wrapper: %q", env["ZDOTDIR"])
+	}
+}
+
+func TestGitBashEmptyBackspace(t *testing.T) {
+	bash := orcad.ResolveGitBashPath()
+	if bash == "" {
+		t.Skip("requires Git for Windows")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("INPUTRC", "")
+	env, _ := BuildChildProcessEnv(ChildEnvParams{
+		UserDataRoot: filepath.Join(home, "test profile"), ShellOverride: "git-bash",
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bash, "--noprofile", "--norc", "-i")
+	cmd.Dir = home
+	cmd.Env = append(os.Environ(), "HISTFILE=/dev/null", "TERM="+env["TERM"], "INPUTRC="+env["INPUTRC"])
+	// Two empty Backspaces, then correct "exxit" to "exit".
+	cmd.Stdin = strings.NewReader("\x7f\x7fbind -v\nexx\x7fit 0\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !bytes.Contains(out, []byte("set bell-style none")) || bytes.Contains(out, []byte("\x1b[?5h")) {
+		t.Fatalf("Backspace flashed the screen or failed to edit the command: %v, %q", err, out)
+	}
+}
+
+func TestGitBashReadlineOverrides(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-specific Readline defaults")
+	}
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("INPUTRC", "")
+	const bash = `C:\Program Files\Git\bin\bash.exe`
+	for _, p := range []ChildEnvParams{
+		{ShellOverride: "powershell.exe"},
+		{ShellOverride: "wsl.exe"},
+		{ShellOverride: bash, Command: "echo hi"},
+		{ShellOverride: bash, StructuredSession: true},
+		{ShellOverride: bash, ExtraEnv: map[string]string{"Inputrc": "custom"}},
+	} {
+		p.UserDataRoot = root
+		env, _ := BuildChildProcessEnv(p)
+		if _, ok := env["INPUTRC"]; ok {
+			t.Fatalf("unexpected Readline override for %+v", p)
+		}
+	}
+	p := ChildEnvParams{UserDataRoot: root, ShellOverride: bash}
+	t.Setenv("INPUTRC", "inherited")
+	if env, _ := BuildChildProcessEnv(p); env["INPUTRC"] != "" {
+		t.Fatal("overrode inherited INPUTRC")
+	}
+	t.Setenv("INPUTRC", "")
+	if err := os.WriteFile(filepath.Join(root, ".inputrc"), []byte("set bell-style audible\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if env, _ := BuildChildProcessEnv(p); env["INPUTRC"] != "" {
+		t.Fatal("bypassed ~/.inputrc")
 	}
 }
 
