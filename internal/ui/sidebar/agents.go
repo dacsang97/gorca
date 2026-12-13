@@ -372,6 +372,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			pinAllowed := row.depth == 0
 			pinned := s.pinnedAgents[key]
 			active := isAgentActive(a, activeMachineID, cb)
+			closable := cb.OnCloseAgent != nil && agentClosable(row)
 			isUnread := a.Unread || (row.hasKids && !row.expanded && a.RolledUnread)
 			actionClicked := false
 			sub := a.WorktreeName
@@ -546,6 +547,12 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 								uikit.AgentStatus(c, a.RolledUrgency, true, p)
 							}
 						})
+						if closable && hovered && uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
+							BoxSize: 20, GlyphSize: 11, Title: "Close " + title, Tooltip: "Close agent",
+						}).Clicked() {
+							actionClicked = true
+							cb.OnCloseAgent(a)
+						}
 					})
 				})
 
@@ -571,6 +578,14 @@ func isAgentActive(a *state.AgentItem, activeMachineID string, cb Callbacks) boo
 		return true
 	}
 	return false
+}
+
+// agentClosable reports whether a row's close button has a tab to close: the
+// agent's terminal, or its chat in a known Space. Sub-agents run inside their
+// parent's terminal, so closing one would close the parent.
+func agentClosable(row flatAgentRow) bool {
+	a := row.agent
+	return row.depth == 0 && (a.TerminalHandle != "" || a.SessionID != "" && a.WorktreeID != "")
 }
 
 func cleanAgentTitle(s string) string {

@@ -465,6 +465,52 @@ func TestCompactAgentPinStaysInTrailingColumn(t *testing.T) {
 	}
 }
 
+func TestAgentRowCloseButtonClosesOnlyOwnTab(t *testing.T) {
+	s := NewState()
+	parent := &state.AgentItem{ID: "p", Name: "Lead agent", TerminalHandle: "term_1", RolledUrgency: state.UrgencyWorking}
+	child := &state.AgentItem{ID: "c", ParentID: "p", Name: "Helper", TerminalHandle: "term_1", RolledUrgency: state.UrgencyWorking}
+	parent.Children = []*state.AgentItem{child}
+	loose := &state.AgentItem{ID: "l", Name: "Loose chat", SessionID: "sess_1", RolledUrgency: state.UrgencyIdle}
+	s.ShowIdleAgents = true
+	snap := state.Snapshot{Agents: []*state.AgentItem{parent, loose}}
+	var jumped, closed string
+	tester := ui.NewTester(func(c *ui.Context) {
+		renderAgentsSection(c, s, snap, Callbacks{
+			Palette:       theme.Light,
+			OnJumpToAgent: func(a *state.AgentItem) { jumped = a.ID },
+			OnCloseAgent:  func(a *state.AgentItem) { closed = a.ID },
+		})
+	}, 280, 360)
+	hover := func(title string) {
+		t.Helper()
+		box, ok := tester.Find(title)
+		if !ok {
+			t.Fatalf("missing agent row %q: %v", title, tester.Texts())
+		}
+		tester.Move(box.X+box.W/2, box.Y+box.H/2)
+		tester.Frame()
+	}
+	tester.Frame()
+	if _, ok := tester.Find("Close Lead agent"); ok {
+		t.Fatal("close button must wait for hover")
+	}
+	hover("Helper")
+	if _, ok := tester.Find("Close Helper"); ok {
+		t.Fatal("a sub-agent shares its parent's terminal and must not offer close")
+	}
+	hover("Loose chat")
+	if _, ok := tester.Find("Close Loose chat"); ok {
+		t.Fatal("a chat outside any Space has no tab to close")
+	}
+	hover("Lead agent")
+	if err := tester.Click("Close Lead agent"); err != nil {
+		t.Fatal(err)
+	}
+	if closed != "p" || jumped != "" {
+		t.Fatalf("close must close the agent without opening it: closed=%q jumped=%q", closed, jumped)
+	}
+}
+
 func TestAgentRowActiveAndUnreadBellToggle(t *testing.T) {
 	s := NewState()
 	a1 := &state.AgentItem{ID: "a1", Name: "Finished unread", TerminalHandle: "term_1", Urgency: state.UrgencyDone, RolledUrgency: state.UrgencyDone, Unread: true, RolledUnread: true}
