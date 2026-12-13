@@ -2309,7 +2309,7 @@ func readGitNameStatusEntries(ctx context.Context, cwd, fromRev, toRev string) [
 
 // ---------- Worktree Create/Remove, FolderWorkspaces, Projects & Ports ----------
 
-var branchSlugUnsafe = regexp.MustCompile(`[^a-zA-Z0-9._/-]+`)
+var branchSlugUnsafe = regexp.MustCompile(`[^\p{L}\p{M}\p{N}._/-]+`)
 
 func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	store := c.currentStore()
@@ -2352,11 +2352,19 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			id, _ := orcad.NewUUIDv4()
 			rawName = "wt-" + id[:8]
 		}
-		branch := strings.Trim(branchSlugUnsafe.ReplaceAllString(strings.TrimSpace(rawName), "-"), "-/")
-		if branch == "" || strings.HasPrefix(branch, "-") {
+		name := strings.Trim(branchSlugUnsafe.ReplaceAllString(strings.TrimSpace(rawName), "-"), "-/")
+		if name == "" || strings.HasPrefix(name, "-") {
 			return nil, rpcError("invalid_argument", "Invalid worktree branch name"), true
 		}
-		dirSlug := strings.ReplaceAll(branch, "/", "-")
+		dirSlug := strings.ReplaceAll(name, "/", "-")
+		// Git reserves .lock at the end of any ref component, not in directory names.
+		components := strings.Split(name, "/")
+		for i, component := range components {
+			if stem, ok := strings.CutSuffix(component, ".lock"); ok {
+				components[i] = strings.TrimSuffix(stem, "-") + "-lock"
+			}
+		}
+		branch := strings.Join(components, "/")
 		wtPath := filepath.Join(filepath.Dir(repo.Path), filepath.Base(repo.Path)+"-"+dirSlug)
 		if _, statErr := os.Stat(wtPath); statErr == nil {
 			return nil, rpcError("worktree_create_collision", "Target worktree directory already exists: "+wtPath), true
