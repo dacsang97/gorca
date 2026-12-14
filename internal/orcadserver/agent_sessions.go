@@ -29,6 +29,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"golang.org/x/text/unicode/norm"
 )
 
 // ---------- Detached Persistent Provider Relay Worker (`--agent-relay-worker <dir>`) ----------
@@ -4593,7 +4594,7 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 			Agent string `json:"agent"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		needle := strings.ToLower(strings.TrimSpace(p.Query))
+		needle := norm.NFC.String(strings.ToLower(strings.TrimSpace(p.Query)))
 		m.mu.Lock()
 		all := m.statusSummariesLocked()
 		m.mu.Unlock()
@@ -4604,7 +4605,7 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 			if p.Agent != "" && ag != p.Agent {
 				continue
 			}
-			if needle != "" && !strings.Contains(strings.ToLower(title), needle) && !strings.Contains(strings.ToLower(ag), needle) {
+			if needle != "" && !strings.Contains(strings.ToLower(ag), needle) && !strings.Contains(norm.NFC.String(strings.ToLower(title)), needle) {
 				continue
 			}
 			out = append(out, s)
