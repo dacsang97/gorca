@@ -62,6 +62,16 @@ var inheritedIdentityExactVars = []string{
 	agenthooks.EnvOmpOwnerPID,
 }
 
+// Delete host integration credentials from the inherited environment, not from explicit overrides.
+var hostCredentialEnvKeys = []string{
+	"ORCA_AZURE_DEVOPS_TOKEN",
+	"ORCA_AZURE_DEVOPS_PAT",
+	"ORCA_AZURE_DEVOPS_ACCESS_TOKEN",
+	"ORCA_GITEA_TOKEN",
+	"ORCA_BITBUCKET_ACCESS_TOKEN",
+	"ORCA_BITBUCKET_API_TOKEN",
+}
+
 var inheritedIdentityPrefixes = []string{
 	"ORCA_SCRUB_SAFE_",
 	"ORCA_AGENT_HOOK_",
@@ -379,7 +389,7 @@ type ChildEnvParams struct {
 // fence variables are stamped cleanly.
 func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 	env := make(map[string]string, len(p.ExtraEnv)+12)
-	toDelete := slices.Clone(inheritedIdentityExactVars)
+	toDelete := slices.Concat(inheritedIdentityExactVars, hostCredentialEnvKeys)
 	for k, v := range p.ExtraEnv {
 		if isInheritedOrcaIdentityKey(k) {
 			continue
