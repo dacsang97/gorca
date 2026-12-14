@@ -102,6 +102,22 @@ func TestPairedMobileNotificationDelivery(t *testing.T) {
 	phone, phoneID := connect("mobile")
 	other, otherID := connect("mobile")
 	desktop, _ := connect("runtime")
+	for _, change := range []struct {
+		id    string
+		muted bool
+	}{{"first", true}, {"second", true}, {"first", false}} {
+		var result struct {
+			UI struct {
+				Mutes map[string]bool `json:"notificationsMutedByWorktree"`
+			} `json:"ui"`
+		}
+		call(phone, "ui.setWorkspaceNotificationMuted", map[string]any{
+			"worktreeId": change.id, "muted": change.muted,
+		}, &result)
+		if result.UI.Mutes[change.id] != change.muted || !change.muted && !result.UI.Mutes["second"] {
+			t.Fatalf("mute toggle for %q changed the wrong state: %+v", change.id, result.UI.Mutes)
+		}
+	}
 	register := func(c *orcarpc.WSClient, deviceID string, filter map[string]bool, token string) {
 		t.Helper()
 		var result struct {

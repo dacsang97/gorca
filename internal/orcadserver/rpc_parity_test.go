@@ -151,7 +151,7 @@ func TestAll1220ShippedRPCMethodsHaveDeterministicHandlersAndPermissions(t *test
 				t.Fatalf("%s method %s rejected paired runtime caller: %v", spec.Permission, method, err)
 			}
 		}
-		if spec.MobileAllow {
+		if spec.MobileAllow || method == "ui.setWorkspaceNotificationMuted" {
 			if err := authorizeCallerForMethod(&mobilePrincipal, method); err != nil {
 				t.Fatalf("mobileAllow=true method %s rejected mobile caller: %v", method, err)
 			}
