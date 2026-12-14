@@ -281,6 +281,9 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 	if err := resolveCurrentWorktreeParam(ctx, tr, key, params, cwd); err != nil {
 		return err
 	}
+	if (key == "file open" || key == "file diff") && !tr.isRemote {
+		return prepareLocalFilePath(ctx, tr, params, effectiveCWD(cwd))
+	}
 	if strings.HasPrefix(key, "orchestration ") && !tr.isRemote {
 		if h := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_HANDLE")); h != "" {
 			params["callerTerminal"] = h
@@ -289,6 +292,46 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 			params["callerWorktree"] = wt
 		}
 	}
+	return nil
+}
+
+func prepareLocalFilePath(ctx context.Context, tr *cliTransport, params map[string]any, cwd string) *CLIError {
+	path, _ := params["path"].(string)
+	first, _, _ := strings.Cut(filepath.ToSlash(path), "/")
+	if first != "." && first != ".." {
+		return nil
+	}
+	selector, _ := params["worktree"].(string)
+	if selector == "" {
+		return nil // The runtime reports the missing selector.
+	}
+	raw, _, rpcErr := tr.callFn(ctx, "worktree.show", map[string]any{"worktree": selector})
+	if rpcErr != nil {
+		return rpcErr
+	}
+	var result struct {
+		Worktree orcarpc.WorktreeInfo `json:"worktree"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil || result.Worktree.Path == "" {
+		return newCLIError("runtime_error", "The runtime did not return a workspace path.", nil)
+	}
+	root := result.Worktree.Path
+	rel, err := filepath.Rel(root, filepath.Join(cwd, path))
+	inside := func(rel string, err error) bool {
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	if !inside(rel, err) {
+		// The workspace and the shell can spell the same root differently via symlinks.
+		realRoot, rootErr := filepath.EvalSymlinks(root)
+		realCWD, cwdErr := filepath.EvalSymlinks(cwd)
+		if rootErr == nil && cwdErr == nil {
+			rel, err = filepath.Rel(realRoot, filepath.Join(realCWD, path))
+		}
+	}
+	if !inside(rel, err) || rel == "." {
+		return newCLIError("invalid_argument", "File path must name a file inside the selected workspace.", nil)
+	}
+	params["path"] = filepath.ToSlash(rel)
 	return nil
 }
 

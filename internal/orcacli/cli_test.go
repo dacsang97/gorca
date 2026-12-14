@@ -10,6 +10,51 @@ import (
 	"testing"
 )
 
+func TestFileCommandsResolveCWDPaths(t *testing.T) {
+	root := t.TempDir()
+	cwd := filepath.Join(root, "sub")
+	for _, tc := range []struct {
+		command, method, input, want string
+		remote, invalid              bool
+	}{
+		{command: "open", method: "files.open", input: "../notes.md", want: "notes.md"},
+		{command: "diff", method: "files.openDiff", input: "../notes.md", want: "notes.md"},
+		{command: "open", method: "files.open", input: "./notes.md", want: "sub/notes.md"},
+		{command: "open", method: "files.open", input: "notes.md", want: "notes.md"},
+		{command: "open", method: "files.open", input: "../../outside.md", invalid: true},
+		{command: "open", method: "files.open", input: "..", invalid: true},
+		{command: "diff", method: "files.openDiff", input: "../notes.md", want: "../notes.md", remote: true},
+	} {
+		t.Run(tc.command+"/"+tc.input, func(t *testing.T) {
+			key := "file " + tc.command
+			specs := effectiveCommandSpecs()
+			parsed := NormalizeCommandPositionals(specs, ParseArgs([]string{"file", tc.command, "--worktree", "id:wt", tc.input}, specs))
+			method, params, _, err := mapCLICommandToRPC(key, parsed, cwd, strings.NewReader(""))
+			if err != nil || method != tc.method {
+				t.Fatalf("mapped to %q, error %v", method, err)
+			}
+			tr := &cliTransport{isRemote: tc.remote, callFn: func(_ context.Context, method string, params any) (json.RawMessage, string, *CLIError) {
+				if tc.remote || tc.input == "notes.md" || method != "worktree.show" || params.(map[string]any)["worktree"] != "id:wt" {
+					t.Fatalf("unexpected RPC %s: %v", method, params)
+				}
+				raw, marshalErr := json.Marshal(map[string]any{"worktree": map[string]string{"path": root}})
+				if marshalErr != nil {
+					t.Fatal(marshalErr)
+				}
+				return raw, "", nil
+			}}
+			p := params.(map[string]any)
+			if err := prepareRuntimeParams(context.Background(), tr, key, p, cwd); tc.invalid {
+				if err == nil || err.Code != "invalid_argument" {
+					t.Fatalf("expected invalid_argument, got %v", err)
+				}
+			} else if err != nil || p["path"] != tc.want {
+				t.Fatalf("path = %q, error = %v; want %q", p["path"], err, tc.want)
+			}
+		})
+	}
+}
+
 func TestWorktreeHelpExplainsCreateAndRemovalOptions(t *testing.T) {
 	for command, want := range map[string][]string{
 		"create": {"--repo <selector>", "--base-branch <ref>"},

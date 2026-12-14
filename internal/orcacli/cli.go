@@ -967,6 +967,8 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "files.delete", p, nil, nil
 	case "file open":
 		return "files.open", p, nil, nil
+	case "file diff":
+		return "files.openDiff", p, nil, nil
 	case "search":
 		return "files.search", p, nil, nil
 	case "ports list", "ports scan":
