@@ -227,12 +227,14 @@ func (s *runtimeServer) orchestrationPass(ctx context.Context) {
 
 // deliverMail tries to tell mailbox about its pending mail now; the delivery
 // loop retries what it cannot.
-func (s *runtimeServer) deliverMail(ctx context.Context, mailbox string) string {
+func (s *runtimeServer) deliverMail(ctx context.Context, mailbox string, views map[string]terminalView) string {
 	if !strings.HasPrefix(mailbox, "term_") {
 		return "queued"
 	}
-	views, ok := s.liveTerminals(ctx)
-	if !ok || !s.deliverMailbox(ctx, mailbox, views) {
+	if views == nil {
+		views, _ = s.liveTerminals(ctx)
+	}
+	if views == nil || !s.deliverMailbox(ctx, mailbox, views) {
 		s.orchestration.kickDelivery()
 		return "queued"
 	}

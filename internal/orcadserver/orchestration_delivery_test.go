@@ -110,7 +110,7 @@ func TestSuperviseWorkersEscalatesStopsOnce(t *testing.T) {
 	}
 	h.state.Tasks = []*orchTask{{ID: "task_shell", Status: "in_progress"}}
 	h.workerLocked("dsp_shell").TaskID = "task_shell"
-	if _, _, rpcErr := h.recordMessageLocked("orchestration.send", orchSendParams{Type: "worker_done", Body: "ok", DispatchID: "dsp_shell", CallerTerminal: "term_shell"}, 9); rpcErr != nil {
+	if _, _, rpcErr := h.recordMessageLocked("orchestration.send", orchSendParams{Type: "worker_done", Body: "ok", DispatchID: "dsp_shell", CallerTerminal: "term_shell"}, 9, nil); rpcErr != nil {
 		t.Fatalf("late worker_done: %v", rpcErr)
 	}
 }

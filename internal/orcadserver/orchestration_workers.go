@@ -343,9 +343,13 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 	if json.Unmarshal(raw, &p) != nil {
 		return nil, rpcError("invalid_argument", "Invalid message parameters")
 	}
+	var live map[string]terminalView
+	if method == "orchestration.reply" {
+		live, _ = s.liveTerminals(ctx)
+	}
 	h := s.orchestration
 	h.mu.Lock()
-	msg, settle, rpcErr := h.recordMessageLocked(method, p, time.Now().UnixMilli())
+	msg, settle, rpcErr := h.recordMessageLocked(method, p, time.Now().UnixMilli(), live)
 	if rpcErr == nil {
 		h.saveLocked()
 	}
@@ -355,7 +359,7 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 	}
 
 	receipt := map[string]any{"messageId": msg.ID, "message": msg, "to": msg.To}
-	receipt["delivery"] = s.deliverMail(ctx, msg.To)
+	receipt["delivery"] = s.deliverMail(ctx, msg.To, live)
 	if msg.Type == "question" {
 		receipt["next"] = "End your turn now; Orca wakes you with the answer."
 	}
@@ -395,7 +399,7 @@ type orchSendParams struct {
 
 // recordMessageLocked routes and stores one message. For worker_done it also
 // settles the Dispatch and its Task and returns the settled worker.
-func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, now int64) (orchMessage, *orchWorker, *orcarpc.RPCError) {
+func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, now int64, live map[string]terminalView) (orchMessage, *orchWorker, *orcarpc.RPCError) {
 	from := firstNonempty(strings.TrimSpace(p.From), strings.TrimSpace(p.CallerTerminal), coordinatorMailbox)
 	body := strings.TrimSpace(firstNonempty(p.Body, p.Message, p.Question))
 	typ := strings.TrimSpace(p.Type)
@@ -420,6 +424,13 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 			return orchMessage{}, nil, rpcError("not_found", "Message not found: "+firstNonempty(p.ID, p.ReplyTo))
 		}
 		to, replyTo = orig.From, orig.ID
+		if w := h.workerLocked(orig.DispatchID); w != nil &&
+			(to == w.TerminalHandle || to == "dispatch:"+w.DispatchID) {
+			_, reachable := live[w.TerminalHandle]
+			if w.Status != "running" && !reachable && (live != nil || w.Status == "closed") {
+				return orchMessage{}, nil, rpcError("dispatch_inactive", "Dispatch "+w.DispatchID+" is "+w.Status+"; start new work with worker-start")
+			}
+		}
 	case strings.HasPrefix(p.To, "dispatch:"):
 		w := h.workerLocked(p.To)
 		if w == nil {
@@ -461,6 +472,12 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		cp := *w
 		settled = &cp
 		p.TaskID, p.DispatchID, p.Outcome = w.TaskID, w.DispatchID, outcome
+	}
+
+	if p.DispatchID == "" {
+		if w := h.senderWorkerLocked("", from); w != nil {
+			p.DispatchID = w.DispatchID
+		}
 	}
 
 	msg := &orchMessage{
