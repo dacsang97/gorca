@@ -129,6 +129,14 @@ func fuzzyScorePath(path string, q []rune) (float64, bool) {
 		return 0, true
 	}
 	p := []rune(norm.NFC.String(path))
+	name := p
+	for i := len(p) - 1; i >= 0; i-- {
+		if p[i] == '/' || p[i] == '\\' {
+			name = p[i+1:]
+			break
+		}
+	}
+	bonus := filenamePrefixBonus(name, q)
 
 	qi := 0
 	lastMatch := -1
@@ -164,11 +172,60 @@ func fuzzyScorePath(path string, q []rune) (float64, bool) {
 			break
 		}
 	}
-	if qi < len(q) {
+	if qi < len(q) && bonus == 0 {
 		return 0, false
 	}
 	score -= 0.02 * float64(len(p))
-	return score, true
+	return score + bonus, true
+}
+
+func filenamePrefixBonus(name, query []rune) float64 {
+	if len(name) > 0 && name[0] == '.' && query[0] != '.' {
+		name = name[1:]
+	}
+	equivalent := false
+	hasText := false
+	for _, r := range query {
+		if filenameSeparator(r) {
+			equivalent = true
+		} else {
+			hasText = true
+		}
+	}
+	if !hasText {
+		return 0
+	}
+	end := 0
+	for _, r := range query {
+		if equivalent {
+			if filenameSeparator(r) {
+				continue
+			}
+			for end < len(name) && filenameSeparator(name[end]) {
+				end++
+			}
+		}
+		if end == len(name) || unicode.ToLower(name[end]) != r {
+			return 0
+		}
+		end++
+	}
+	if end == len(name) {
+		return 100
+	}
+	for i := len(name) - 1; i >= end; i-- {
+		if name[i] == '.' {
+			if i == end {
+				return 100
+			}
+			break
+		}
+	}
+	return 50
+}
+
+func filenameSeparator(r rune) bool {
+	return r == '-' || r == '_' || r == ' '
 }
 
 func isPathBoundary(prev, cur rune) bool {

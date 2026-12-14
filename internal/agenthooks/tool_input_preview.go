@@ -18,7 +18,7 @@ var toolInputKeysByTool = map[string][]string{
 	"Edit":                       {"file_path", "filePath", "path"},
 	"Execute":                    {"command"},
 	"MultiEdit":                  {"file_path", "filePath", "path"},
-	"NotebookEdit":               {"file_path", "filePath", "path"},
+	"NotebookEdit":               {"notebook_path", "file_path", "filePath", "path"},
 	"Bash":                       {"command"},
 	"Glob":                       {"pattern"},
 	"Grep":                       {"pattern"},

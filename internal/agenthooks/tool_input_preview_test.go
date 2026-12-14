@@ -14,6 +14,8 @@ func TestDeriveToolInputPreviewFollowsOrcaKeys(t *testing.T) {
 		{"string input is its own preview", "Bash", "  ls -la  ", "ls -la"},
 		{"first listed key wins", "Read", map[string]any{"path": "b.go", "file_path": "a.go"}, "a.go"},
 		{"blank keys are skipped", "run_command", map[string]any{"CommandLine": "  ", "command": "make"}, "make"},
+		{"notebook path takes precedence", "NotebookEdit", map[string]any{"notebook_path": "analysis.ipynb", "file_path": "old.ipynb"}, "analysis.ipynb"},
+		{"notebook path falls back", "NotebookEdit", map[string]any{"notebook_path": " ", "file_path": "old.ipynb"}, "old.ipynb"},
 		{"unknown tool has no preview", "Mystery", map[string]any{"command": "x"}, ""},
 		{"no tool name has no preview", "", map[string]any{"command": "x"}, ""},
 		{"lines fold to one", "Bash", map[string]any{"command": "go test \\\r\n\r\n  ./..."}, "go test \\   ./..."},
