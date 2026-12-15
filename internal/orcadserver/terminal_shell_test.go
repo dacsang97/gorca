@@ -131,6 +131,49 @@ func TestBuildChildProcessEnvZshWrapperUsesResolvedShell(t *testing.T) {
 	}
 }
 
+func TestZshWrapperBindsUnmappedAltArrowsAfterUserConfig(t *testing.T) {
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("requires zsh")
+	}
+
+	root, home := t.TempDir(), t.TempDir()
+	if err := preparePosixZshStartupWrapper(root); err != nil {
+		t.Fatal(err)
+	}
+	const zshrc = `bindkey -v
+bindkey -M viins $'\e[1;3C' end-of-line
+bindkey -s -M vicmd $'\e[1;3D' 'custom'
+`
+	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte(zshrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, zsh, "-di", "-c", `
+for hook in "${precmd_functions[@]}"; do "$hook"; done
+for keymap in emacs main vicmd; do bindkey -M "$keymap" $'\e[1;3C'; done
+for keymap in emacs viins vicmd; do bindkey -M "$keymap" $'\e[1;3D'; done
+`)
+	cmd.Env = append(os.Environ(), "HOME="+home,
+		"ORCA_ORIGINAL_ZDOTDIR="+home, "ZDOTDIR="+filepath.Join(root, "cli", "zsh-wrapper"))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("zsh startup: %v\n%s", err, out)
+	}
+	const want = `"^[[1;3C" emacs-forward-word
+"^[[1;3C" end-of-line
+"^[[1;3C" emacs-forward-word
+"^[[1;3D" backward-word
+"^[[1;3D" backward-word
+"^[[1;3D" "custom"
+`
+	if !bytes.HasSuffix(out, []byte(want)) {
+		t.Fatalf("zsh binding output = %q; want suffix %q", out, want)
+	}
+}
+
 func TestGitBashEmptyBackspace(t *testing.T) {
 	bash := orcad.ResolveGitBashPath()
 	if bash == "" {
