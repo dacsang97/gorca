@@ -323,11 +323,28 @@ __gorca_mark_prompt() {
 __gorca_command_start() {
   builtin printf '\e]133;C\a'
 }
+__gorca_install_zle_keys() {
+  # The terminal sends xterm's modified arrows. Bind them in ZLE rather
+  # than translating terminal input: full-screen apps may need the raw chord.
+  local keymap left=$'\e[1;3D' right=$'\e[1;3C'
+  for keymap in emacs viins vicmd main; do
+    if [[ $(builtin bindkey -M "$keymap" "$left" 2>/dev/null) == *' undefined-key' ]]; then
+      builtin bindkey -M "$keymap" "$left" backward-word
+    fi
+    if [[ $(builtin bindkey -M "$keymap" "$right" 2>/dev/null) == *' undefined-key' ]]; then
+      # Stop at the end of the next word so autosuggestions take the word,
+      # not just the leading space (Zsh's forward-word can stop there).
+      builtin bindkey -M "$keymap" "$right" emacs-forward-word
+    fi
+  done
+}
 __gorca_install_prompt_marks() {
   builtin emulate -L zsh
   [[ -o interactive ]] || return
   builtin autoload -Uz add-zsh-hook
   add-zsh-hook -d precmd __gorca_install_prompt_marks
+  __gorca_install_zle_keys
+  builtin unfunction __gorca_install_zle_keys
   add-zsh-hook precmd __gorca_mark_prompt
   add-zsh-hook preexec __gorca_command_start
   __gorca_mark_prompt
