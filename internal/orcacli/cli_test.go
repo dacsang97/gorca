@@ -367,6 +367,23 @@ func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 	}
 }
 
+func TestCookieSetRejectsAssignedSwitches(t *testing.T) {
+	specs := getCommandSpecs()
+	for _, flag := range []string{"secure", "httpOnly"} {
+		bare := "--" + flag
+		args := []string{"cookie", "set", "--name", "session", "--value", "value"}
+		if err := ValidateCommandAndFlags(specs, ParseArgs(append(args, bare), specs)); err != nil {
+			t.Fatalf("%s should be accepted: %v", bare, err)
+		}
+		for _, suffix := range [][]string{{bare + "=false"}, {bare + "=false", bare}} {
+			err := ValidateCommandAndFlags(specs, ParseArgs(append(args, suffix...), specs))
+			if err == nil || err.Message != bare+" does not take a value." {
+				t.Fatalf("%v: expected boolean assignment rejection, got %v", suffix, err)
+			}
+		}
+	}
+}
+
 func TestCLIRejectsBlankSelectorsAndConditions(t *testing.T) {
 	specs := getCommandSpecs()
 	for _, tc := range []struct {
