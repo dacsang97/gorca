@@ -1405,9 +1405,19 @@ func (m *agentSessionManager) handleStreamingRPC(ctx context.Context, c *paired.
 				m.mu.Unlock()
 			})
 		}
+		agents := m.registeredAgentsList()
+		for _, agent := range agents {
+			if agent["available"] == true {
+				agent["state"] = "available"
+				agent["chatProgram"] = "available"
+			} else {
+				agent["state"] = "unknown"
+				agent["chatProgram"] = "missing"
+			}
+		}
 		payload, _ := json.Marshal(map[string]any{
 			"type":   "availability",
-			"agents": m.registeredAgentsList(),
+			"agents": agents,
 		})
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: payload, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return true, c.SendText(ctx, b)
