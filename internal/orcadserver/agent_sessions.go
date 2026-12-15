@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
@@ -977,7 +978,11 @@ func relaySleepExitVerified(relayDir string, worker relayWorkerMeta) bool {
 func (m *agentSessionManager) resolveAgentBinary(agent string) (string, bool) {
 	upper := strings.ToUpper(agent)
 	if envOverride := strings.TrimSpace(os.Getenv("GORCA_" + upper + "_BIN")); envOverride != "" {
-		if st, err := os.Stat(envOverride); err == nil && !st.IsDir() {
+		if filepath.IsAbs(envOverride) {
+			if resolved := agenthooks.ResolveAbsoluteBinaryOverride(envOverride); resolved != "" {
+				return resolved, true
+			}
+		} else if st, err := os.Stat(envOverride); err == nil && !st.IsDir() {
 			return envOverride, true
 		}
 	}
