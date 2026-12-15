@@ -46,6 +46,25 @@ func TestReadLastUserPromptFromAntigravityTranscript(t *testing.T) {
 	}
 }
 
+func TestReadTranscriptRejectsSymlinkLeaf(t *testing.T) {
+	path := writeTranscript(t, `{"source":"USER","type":"REQUEST","content":"hello"}`)
+	dir := t.TempDir()
+	leaf := filepath.Join(dir, "leaf.jsonl")
+	if err := os.Symlink(path, leaf); err != nil {
+		t.Skipf("file symlink unavailable: %v", err)
+	}
+	if got := ReadLastUserPromptFromTranscript(leaf); got != "" {
+		t.Fatalf("symlinked transcript returned %q", got)
+	}
+	parent := filepath.Join(dir, "parent")
+	if err := os.Symlink(filepath.Dir(path), parent); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	if got := ReadLastUserPromptFromTranscript(filepath.Join(parent, filepath.Base(path))); got != "hello" {
+		t.Fatalf("transcript under symlinked directory returned %q", got)
+	}
+}
+
 func TestReadLastAssistantFromTranscriptFormats(t *testing.T) {
 	cases := []struct {
 		name string
