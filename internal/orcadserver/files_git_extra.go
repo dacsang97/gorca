@@ -1324,6 +1324,9 @@ func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Req
 // checkout (node_modules included) and can take minutes on a large one.
 const worktreeRemoveTimeout = 15 * time.Minute
 
+// Git can report an autostash reapply conflict on stderr while exiting successfully.
+var autoStashReapplyConflict = regexp.MustCompile(`(?i)applying autostash resulted in conflicts|local changes are stashed, however applying them\s+resulted in conflicts|could not apply autostash`)
+
 func runGitCommand(ctx context.Context, cwd string, timeout time.Duration, args ...string) ([]byte, []byte, error) {
 	gCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -2168,7 +2171,11 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 		if err != nil {
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
 		}
-		return map[string]any{"ok": true, "stdout": string(stdout), "stderr": string(stderr)}, nil, true
+		result := map[string]any{"ok": true, "stdout": string(stdout), "stderr": string(stderr)}
+		if req.Method == "git.pull" || req.Method == "git.fastForward" {
+			result["autostashConflict"] = autoStashReapplyConflict.Match(stderr)
+		}
+		return result, nil, true
 
 	case "git.checkIgnored":
 		var p struct {

@@ -495,8 +495,12 @@ func (c *Client) GitPush(ctx context.Context, worktreeID string) error {
 	return c.Call(ctx, "git.push", map[string]any{"worktree": WorktreeSelector(worktreeID)}, nil)
 }
 
-func (c *Client) GitPull(ctx context.Context, worktreeID string) error {
-	return c.Call(ctx, "git.pull", map[string]any{"worktree": WorktreeSelector(worktreeID)}, nil)
+func (c *Client) GitPull(ctx context.Context, worktreeID string) (bool, error) {
+	var res struct {
+		AutostashConflict bool `json:"autostashConflict"`
+	}
+	err := c.Call(ctx, "git.pull", map[string]any{"worktree": WorktreeSelector(worktreeID)}, &res)
+	return res.AutostashConflict, err
 }
 
 func (c *Client) GitGenerateCommitMessage(ctx context.Context, worktreeID string) (string, error) {
