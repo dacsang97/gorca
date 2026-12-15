@@ -79,7 +79,7 @@ func ProbeProcessAlive(pid int) (alive bool, unverifiable bool) {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
 		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-			return true, true
+			return probeAccessDeniedPID(uint32(pid), windows.Process32Next)
 		}
 		return false, false
 	}
@@ -92,6 +92,31 @@ func ProbeProcessAlive(pid int) (alive bool, unverifiable bool) {
 		return false, false
 	}
 	return true, false
+}
+
+// Access denied is inconclusive unless a complete process snapshot omits the PID.
+func probeAccessDeniedPID(pid uint32, next func(windows.Handle, *windows.ProcessEntry32) error) (bool, bool) {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return true, true
+	}
+	defer windows.CloseHandle(snap)
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	if windows.Process32First(snap, &entry) != nil {
+		return true, true
+	}
+	for {
+		if entry.ProcessID == pid {
+			return true, true
+		}
+		switch err := next(snap, &entry); {
+		case errors.Is(err, windows.ERROR_NO_MORE_FILES):
+			return false, false
+		case err != nil:
+			return true, true
+		}
+	}
 }
 
 // CurrentUserSIDString returns the current process token user SID string (e.g. S-1-5-21-...).
