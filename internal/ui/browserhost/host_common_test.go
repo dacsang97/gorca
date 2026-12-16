@@ -10,7 +10,53 @@ import (
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
+
+func TestBackgroundWebViewDoesNotCoverDesktopProjectSwitcher(t *testing.T) {
+	// Tester models the native hit region without opening a native window.
+	wv := &mygo.WebView{}
+	renderPage := func(c *ui.Context) { renderBackgroundWebView(c, "mobile-page", wv, 390, 680) }
+	// Without a foreground hit covering the corner (e.g. during a window
+	// transition), the capture-only page must still stay out of the project area.
+	bare := ui.NewTester(renderPage, 800, 720)
+	if bare.WebViewAt(120, 100) != nil {
+		t.Error("background WebView takes native clicks in the project sidebar area")
+	}
+
+	var changedProject bool
+	tt := ui.NewTester(func(c *ui.Context) {
+		renderPage(c)
+		ui.Row(c).Fill().Background(ui.RGB(15, 23, 42)).Children(func() {
+			ui.Column(c).Width(250).Children(func() {
+				if ui.Button(c, "Project B").Clicked() {
+					changedProject = true
+				}
+			})
+			if changedProject {
+				ui.Text(c, "Project B workspace")
+			}
+		})
+	}, 800, 720)
+	project, ok := tt.Find("Project B")
+	if !ok {
+		t.Fatal("desktop project button is missing")
+	}
+	x, y := project.X+project.W/2, project.Y+project.H/2
+	if _, _, _, a := tt.Image().At(int(x), int(y)).RGBA(); a != 0xffff {
+		t.Error("background WebView punched a visible hole over the desktop project button")
+	}
+	if tt.WebViewAt(x, y) != nil {
+		t.Error("background WebView takes native clicks over the desktop project button")
+	}
+	if err := tt.Click("Project B"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Project B workspace") {
+		t.Fatal("clicking the project button did not switch the workspace")
+	}
+}
 
 func TestDOMScriptBuildersAndViewportParser(t *testing.T) {
 	m := parseDOMViewportMetrics(`{"scrollX":12,"scrollY":340,"innerWidth":640,"innerHeight":480,"dpr":2,"title":"Demo","href":"http://127.0.0.1:3000"}`)
