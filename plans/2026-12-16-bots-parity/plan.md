@@ -158,6 +158,8 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 - It never trusts `ORCA_AGENT_SESSION_ID` or cwd. A missing or unknown token means "not a bot".
 - Test: a client that forges `ORCA_AGENT_SESSION_ID` with no token, or with another session's id, is not treated as the bot.
 
+**Permission mode at launch.** Every bot chat start re-checks the bot's `permissionMode` against the allowlist (`default`, `acceptEdits`, `plan`) and falls back to `default` for anything else, so a record edited outside GOrca cannot launch with bypass.
+
 **Unattended turns** (review #5).
 - Each bot chat runs with the bot's `permissionMode`.
 - When a turn hits an approval request (`respondToApproval` pending) and no person is watching (a mail, automation or event turn, or the owner away), orcad does three things: notifies per `notifications.needsPermission`; starts an approval timeout (default 10 min, a setting); and when it expires, denies the request, cancels the turn, and marks it **could not finish** with reason `permission_timeout`.
