@@ -316,6 +316,15 @@ func TestBotsOrcaImportNeverWritesOrcaAndCopiesOnlySafeFiles(t *testing.T) {
 		"credentials/slack.json":    `{"token":"xoxb"}`,
 		"memory/api-token.md":       "tok\n",
 		"skills/triage/key.pem":     "-----BEGIN-----\n",
+		"skills/triage/id_rsa":      "x\n",
+		"skills/triage/.npmrc":      "//registry:_authToken=x\n",
+		"skills/triage/.netrc":      "machine x\n",
+		"skills/triage/.pypirc":     "[pypi]\n",
+		"skills/triage/cert.p12":    "x",
+		"skills/triage/kubeconfig":  "apiVersion: v1\n",
+		"skills/triage/notes.md":    "use ghp_abcdefghijklmnopqrstuvwxyz0123 here\n",
+		"memory/aws.md":             "key AKIAABCDEFGHIJKLMNOP\n",
+		"memory/pk.md":              "-----BEGIN OPENSSH PRIVATE KEY-----\n",
 	}
 	for rel, data := range files {
 		p := filepath.Join(orcaHome, filepath.FromSlash(rel))
@@ -417,7 +426,13 @@ func TestBotsOrcaImportNeverWritesOrcaAndCopiesOnlySafeFiles(t *testing.T) {
 		}
 		return s
 	}(), ",")
-	for _, w := range []string{"memory/linked-dir (link)", "memory/linked.md (link)", "tools.json", "bot.json"} {
+	for _, w := range []string{
+		"memory/linked-dir (link)", "memory/linked.md (link)", "tools.json", "bot.json",
+		"skills/triage/id_rsa", "skills/triage/.npmrc", "skills/triage/.netrc", "skills/triage/.pypirc",
+		"skills/triage/cert.p12", "skills/triage/kubeconfig",
+		"skills/triage/notes.md (looks like it holds a secret)", "memory/aws.md (looks like it holds a secret)",
+		"memory/pk.md (looks like it holds a secret)",
+	} {
 		if !strings.Contains(skipped, w) {
 			t.Fatalf("skipped %q does not list %q", skipped, w)
 		}
@@ -512,7 +527,7 @@ func TestBotHomeRefusesOutsideRootAndSymlinks(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(home, "AGENTS.md")); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHomeFile(home, "AGENTS.md", []byte("new"), false); !errors.Is(err, errBotHomeSymlink) {
+	if err := writeHomeFile(root, home, "AGENTS.md", []byte("new"), false); !errors.Is(err, errBotHomeSymlink) {
 		t.Fatalf("write through link: %v", err)
 	}
 	if data, _ := os.ReadFile(target); string(data) != "keep" {
@@ -521,7 +536,7 @@ func TestBotHomeRefusesOutsideRootAndSymlinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(home, "memory")); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeHomeFile(home, "memory/x.md", []byte("x"), false); !errors.Is(err, errBotHomeSymlink) {
+	if err := writeHomeFile(root, home, "memory/x.md", []byte("x"), false); !errors.Is(err, errBotHomeSymlink) {
 		t.Fatalf("write into linked folder: %v", err)
 	}
 }
@@ -559,5 +574,181 @@ func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
 		if _, read := botsMobileReadStubs[m]; read {
 			t.Errorf("%s is both a read and a write stub", m)
 		}
+	}
+}
+
+func TestBotsGOrcaBotLosingItsFolderWorkspaceIsNotImported(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	ctx := context.Background()
+	bot := e.mustCall(t, "bots.create", map[string]any{"name": "Keeper"})["bot"].(map[string]any)
+	id := bot["id"].(string)
+	// Give it a chat id, as P2 will, then remove its folder workspace the way any folder goes.
+	if err := e.srv.mutateBotDomains(ctx, func(d *botDomains) error {
+		_, b := findBot(d.Bots, id)
+		b["chatSessionId"] = "sess_keep"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, rpcErr, _ := e.srv.catalog.removeFolderWorkspaceByID(ctx, bot["folderWorkspaceId"].(string)); rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	got := e.mustCall(t, "bots.list", nil)["bots"].([]any)[0].(map[string]any)
+	if got["status"] != "home_missing" || got["paused"] != false || got["chatSessionId"] != "sess_keep" || got["importedFolder"] != nil {
+		t.Fatalf("GOrca bot without its folder workspace: %v", got)
+	}
+	e.wantErr(t, "bots.chat.open", map[string]any{"botId": id}, "bot_home_missing")
+	out := e.mustCall(t, "bots.home.restore", map[string]any{"botId": id})
+	if out["restored"] != "existing" {
+		t.Fatalf("restore: %v", out)
+	}
+	got = e.mustCall(t, "bots.list", nil)["bots"].([]any)[0].(map[string]any)
+	if got["status"] != nil || got["chatSessionId"] != "sess_keep" {
+		t.Fatalf("after restore: %v", got)
+	}
+}
+
+func TestBotsPermissionModeAndAgentAllowlists(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	for _, mode := range []string{"bypassPermissions", "yolo", "full-access", "dontAsk", "anything"} {
+		e.wantErr(t, "bots.create", map[string]any{"name": "M " + mode, "permissionMode": mode}, "invalid_argument")
+	}
+	b := e.mustCall(t, "bots.create", map[string]any{"name": "Planner", "permissionMode": "plan"})["bot"].(map[string]any)
+	id := b["id"].(string)
+	for _, mode := range []string{"default", "acceptEdits", "plan"} {
+		e.mustCall(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": mode}})
+	}
+	e.wantErr(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "bypassPermissions"}}, "invalid_argument")
+	e.wantErr(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"agent": "gemini"}}, "invalid_argument")
+}
+
+func TestBotsConcurrentCreatesWithOneName(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	errs := make(chan *orcarpc.RPCError, 4)
+	for i := 0; i < 4; i++ {
+		go func() {
+			raw, _ := json.Marshal(map[string]any{"name": "Twin"})
+			_, rpcErr, _ := e.srv.dispatchBotsDomain(context.Background(), localrpc.Request{Method: "bots.create", Params: raw})
+			errs <- rpcErr
+		}()
+	}
+	ok, taken := 0, 0
+	for i := 0; i < 4; i++ {
+		switch err := <-errs; {
+		case err == nil:
+			ok++
+		case err.Code == "bot_name_taken":
+			taken++
+		default:
+			t.Fatalf("unexpected error %+v", err)
+		}
+	}
+	if ok != 1 || taken != 3 {
+		t.Fatalf("ok=%d taken=%d", ok, taken)
+	}
+	entries, _ := os.ReadDir(func() string { r, _ := e.srv.botsRoot(); return r }())
+	if len(entries) != 1 {
+		t.Fatalf("want one home folder, got %d", len(entries))
+	}
+}
+
+func TestBotsUnknownMethodsNeverAnswerOK(t *testing.T) {
+	e := setupBotsTestServer(t, nil, nil)
+	e.wantErr(t, "bots.somethingNew", nil, "bots_disabled")
+	e2 := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	e2.wantErr(t, "bots.somethingNew", nil, "not_supported_yet")
+}
+
+func TestBotsDeleteNeedsItsOwnBotJSON(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	b := e.mustCall(t, "bots.create", map[string]any{"name": "Owned"})["bot"].(map[string]any)
+	root, _ := e.srv.botsRoot()
+	home := filepath.Join(root, b["folder"].(string))
+	if err := os.Remove(filepath.Join(home, "bot.json")); err != nil {
+		t.Fatal(err)
+	}
+	e.wantErr(t, "bots.delete", map[string]any{"botId": b["id"], "deleteFolder": true}, "bot_folder_not_owned")
+	if _, err := os.Stat(home); err != nil {
+		t.Fatalf("home removed without its bot.json: %v", err)
+	}
+	if n := len(e.mustCall(t, "bots.list", nil)["bots"].([]any)); n != 1 {
+		t.Fatalf("record removed after a refused delete: %d", n)
+	}
+}
+
+func TestBotHomeWritesStayInsideTheHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink fixtures need a Unix filesystem")
+	}
+	root := filepath.Join(t.TempDir(), "bots")
+	home := filepath.Join(root, "h")
+	if err := os.MkdirAll(filepath.Join(home, "skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(home, "skills", "x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHomeFile(root, home, "skills/x/SKILL.md", []byte("x"), false); !errors.Is(err, errBotHomeSymlink) {
+		t.Fatalf("write into a linked skill folder: %v", err)
+	}
+	// Even past the link checks, the home's os.Root refuses a path that leaves it.
+	r, err := openBotHomeRoot(root, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if f, err := r.OpenFile("skills/x/evil.md", os.O_WRONLY|os.O_CREATE, 0o600); err == nil {
+		_ = f.Close()
+		t.Fatal("os.Root let a write leave the home")
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("something was written outside: %v", entries)
+	}
+	// Leftover temp files from an interrupted write are cleared.
+	_ = os.MkdirAll(filepath.Join(home, "memory"), 0o700)
+	for _, p := range []string{filepath.Join(home, ".gorca-bot-old"), filepath.Join(home, "memory", ".gorca-bot-old")} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeBotHome(root, home, botRecord{"id": "b", "name": "B"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(home, ".gorca-bot-old"), filepath.Join(home, "memory", ".gorca-bot-old")} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Fatalf("temp file %s left behind", p)
+		}
+	}
+	// Reads stop at their limit.
+	big := make([]byte, 2048)
+	_ = os.WriteFile(filepath.Join(home, "big.md"), big, 0o600)
+	if _, err := readRootFile(r, "big.md", 1024); err == nil {
+		t.Fatal("oversize read accepted")
+	}
+}
+
+func TestOrcaFoldersRefuseAgentsAndTerminals(t *testing.T) {
+	e := setupBotsTestServer(t, nil, nil)
+	orcaBot := filepath.Join(e.srv.orcaHomeOverride, "bots", "old")
+	if err := os.MkdirAll(orcaBot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A session whose extra folder is Orca's is refused, like one running in Orca's folder.
+	e.srv.agentSessions = newAgentSessionManager(e.srv)
+	m := e.srv.agentSessions
+	m.mu.Lock()
+	m.sessions["sess_adddir"] = &persistedAgentSession{
+		SessionID: "sess_adddir", Agent: "claude", WorktreePath: t.TempDir(), AddDirs: []string{orcaBot},
+		Status: "idle", Fence: 1, Epoch: "ep_x", DetailByItemID: map[string]string{}, PendingPrompts: map[string]*pendingPromptState{}, Receipts: map[string]operationReceipt{},
+	}
+	m.mu.Unlock()
+	body, _ := json.Marshal("hi")
+	if _, rpcErr := m.submitTurn(context.Background(), "sess_adddir", body, ""); rpcErr == nil || rpcErr.Code != "session_read_only_imported" {
+		t.Fatalf("addDir under Orca: %+v", rpcErr)
+	}
+	tm := &terminals{server: e.srv}
+	if _, rpcErr := tm.createLocked(context.Background(), orcarpc.TerminalCreateParams{Cwd: orcaBot}, e.srv.catalog, "", "", nil); rpcErr == nil || rpcErr.Code != "folder_read_only_imported" {
+		t.Fatalf("terminal in an Orca bot home: %+v", rpcErr)
 	}
 }

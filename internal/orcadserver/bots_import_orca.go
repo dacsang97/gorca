@@ -6,10 +6,12 @@ package orcadserver
 // copies a few of its files read-only. Nothing here ever writes under an Orca folder.
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -114,7 +116,8 @@ func botImportSkip(rel string, isDir bool) bool {
 	base := strings.ToLower(path.Base(rel))
 	if isDir {
 		switch base {
-		case "credentials", "devices", "identity", "sessions", "vault", "mcp-tokens", "logs", "sandboxes", ".git", "node_modules":
+		case "credentials", "devices", "identity", "sessions", "vault", "mcp-tokens", "logs", "sandboxes",
+			".git", "node_modules", ".ssh", ".aws", ".kube", ".gnupg", ".docker":
 			return true
 		}
 		return false
@@ -123,13 +126,34 @@ func botImportSkip(rel string, isDir bool) bool {
 	case "bot.json", "AGENTS.md", "CLAUDE.md", "tools.json":
 		return true
 	}
-	if strings.HasPrefix(base, ".env") || base == "auth.json" || strings.HasPrefix(base, "auth-profiles") ||
-		strings.HasSuffix(base, ".pem") || strings.HasSuffix(base, ".key") || strings.HasSuffix(base, ".enc") ||
-		strings.Contains(base, "secret") || strings.Contains(base, "token") || strings.Contains(base, "credential") ||
-		strings.Contains(base, "keychain") || strings.Contains(base, "vault") {
+	switch base {
+	case "auth.json", ".npmrc", ".netrc", ".pypirc", ".pgpass", "kubeconfig", "known_hosts", "authorized_keys":
 		return true
 	}
+	for _, suffix := range []string{".pem", ".key", ".enc", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".ppk"} {
+		if strings.HasSuffix(base, suffix) {
+			return true
+		}
+	}
+	for _, prefix := range []string{".env", "auth-profiles", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_"} {
+		if strings.HasPrefix(base, prefix) {
+			return true
+		}
+	}
+	for _, word := range []string{"secret", "token", "credential", "keychain", "vault", "password", "kubeconfig"} {
+		if strings.Contains(base, word) {
+			return true
+		}
+	}
 	return false
+}
+
+// botImportSecretText matches key material and well-known token shapes inside a file.
+var botImportSecretText = regexp.MustCompile(`sk-[A-Za-z0-9_\-]{16,}|sk-ant-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY`)
+
+// botImportHasSecret reports whether a file's content looks like it holds a secret.
+func botImportHasSecret(data []byte) bool {
+	return botImportSecretText.Match(data)
 }
 
 // botImportAllowed lists what an import copies: the soul, memory notes and skills.
@@ -151,8 +175,9 @@ type botImportResult struct {
 	Skipped []string
 }
 
-// readOrcaBotHome reads an Orca bot home read-only. It never follows a symlink (a linked home is
-// refused, linked entries are skipped and reported) and keeps only allowed, non-secret files.
+// readOrcaBotHome reads an Orca bot home read-only, through an os.Root so nothing it opens can
+// leave the home even if a folder is swapped for a link while it walks. A linked home is refused,
+// linked entries are skipped and reported, and only allowed files without secrets are kept.
 func readOrcaBotHome(src string) (botImportResult, error) {
 	res := botImportResult{Files: map[string][]byte{}}
 	st, err := os.Lstat(src)
@@ -162,50 +187,70 @@ func readOrcaBotHome(src string) (botImportResult, error) {
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
 		return res, errBotHomeSymlink
 	}
+	r, err := os.OpenRoot(src)
+	if err != nil {
+		return res, err
+	}
+	defer r.Close()
 	var total int64
-	err = filepath.WalkDir(src, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
+	err = fs.WalkDir(r.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || p == "." {
 			return nil
 		}
-		rel, rErr := filepath.Rel(src, p)
-		if rErr != nil || rel == "." {
-			return nil
-		}
+		rel := filepath.FromSlash(p)
 		if d.Type()&fs.ModeSymlink != 0 {
-			res.Skipped = append(res.Skipped, filepath.ToSlash(rel)+" (link)")
+			res.Skipped = append(res.Skipped, p+" (link)")
 			return nil
 		}
 		if d.IsDir() {
+			// Enter only a real folder, the same one listed (not one swapped for a link since).
 			if botImportSkip(rel, true) {
+				return fs.SkipDir
+			}
+			if lst, lErr := r.Lstat(rel); lErr != nil || lst.Mode()&os.ModeSymlink != 0 || !lst.IsDir() {
+				res.Skipped = append(res.Skipped, p+" (link)")
 				return fs.SkipDir
 			}
 			return nil
 		}
 		if !d.Type().IsRegular() || botImportSkip(rel, false) || !botImportAllowed(rel) {
-			res.Skipped = append(res.Skipped, filepath.ToSlash(rel))
+			res.Skipped = append(res.Skipped, p)
 			return nil
 		}
 		if len(res.Files) >= botImportMaxFiles {
-			res.Skipped = append(res.Skipped, filepath.ToSlash(rel)+" (too many files)")
+			res.Skipped = append(res.Skipped, p+" (too many files)")
 			return nil
 		}
-		data, readErr := readFileNoFollow(p, botImportMaxFileBytes)
-		if readErr != nil || total+int64(len(data)) > botImportMaxTotalBytes {
-			res.Skipped = append(res.Skipped, filepath.ToSlash(rel)+" (unreadable or too large)")
+		data, readErr := readRootFile(r, rel, botImportMaxFileBytes)
+		switch {
+		case errors.Is(readErr, errBotHomeSymlink):
+			res.Skipped = append(res.Skipped, p+" (link)")
+			return nil
+		case readErr != nil || total+int64(len(data)) > botImportMaxTotalBytes:
+			res.Skipped = append(res.Skipped, p+" (unreadable or too large)")
+			return nil
+		case botImportHasSecret(data):
+			res.Skipped = append(res.Skipped, p+" (looks like it holds a secret)")
 			return nil
 		}
 		total += int64(len(data))
-		res.Files[filepath.ToSlash(rel)] = data
+		res.Files[p] = data
 		return nil
 	})
 	return res, err
 }
 
-// sessionFolderIsOrcas reports whether a session runs in a folder Orca owns: its own path, or the
-// folder workspace its worktree id names (Orca's bot homes come over as folder workspaces).
-func (s *runtimeServer) sessionFolderIsOrcas(worktreePath, worktreeID string) bool {
+// sessionFolderIsOrcas reports whether a session runs in a folder Orca owns: its own path, any
+// extra folder it may read or write (addDirs), or the folder workspace its worktree id names
+// (Orca's bot homes come over as folder workspaces).
+func (s *runtimeServer) sessionFolderIsOrcas(worktreePath, worktreeID string, addDirs []string) bool {
 	if s.pathUnderOrca(worktreePath) {
 		return true
+	}
+	for _, d := range addDirs {
+		if s.pathUnderOrca(d) {
+			return true
+		}
 	}
 	id := strings.TrimPrefix(strings.TrimSpace(worktreeID), "folder:")
 	if id == "" {
@@ -221,4 +266,10 @@ func (s *runtimeServer) sessionFolderIsOrcas(worktreePath, worktreeID string) bo
 		}
 	}
 	return false
+}
+
+// pathUnderOrcaBots reports whether p is inside Orca's bots folder (~/.orca/bots).
+func (s *runtimeServer) pathUnderOrcaBots(p string) bool {
+	root := s.orcaBotsRoot()
+	return root != "" && strings.TrimSpace(p) != "" && (samePath(root, p) || pathWithinRoot(root, p))
 }

@@ -120,7 +120,7 @@ var botsMobileWriteStubs = map[string]bool{
 // botsBuiltWrites are the writes P1 implements; they too need the switch on.
 var botsBuiltWrites = map[string]bool{
 	"bots.create": true, "bots.update": true, "bots.delete": true,
-	"bots.import.orca": true, "bots.chat.open": true,
+	"bots.import.orca": true, "bots.chat.open": true, "bots.home.restore": true,
 }
 
 func errBotsDisabled() *orcarpc.RPCError {
@@ -196,12 +196,18 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 	case "bots.import.orca":
 		out, err := s.botsImportOrca(ctx, req.Params)
 		return wrapBots(out, err)
+	case "bots.home.restore":
+		out, err := s.botsHomeRestore(ctx, req.Params)
+		return wrapBots(out, err)
 	case "bots.chat.open":
 		out, err := s.botsChatOpen(ctx, req.Params)
 		return wrapBots(out, err)
 	}
-	// Anything else keeps the answer it always had, so no other mobile screen breaks.
-	return map[string]any{"ok": true, "connected": false, "state": "disconnected"}, nil, true
+	// Anything else is not built: never answer ok for a method that did nothing.
+	if !enabled {
+		return nil, errBotsDisabled(), true
+	}
+	return nil, errNotSupportedYet(m), true
 }
 
 func wrapBots(out any, err error) (any, *orcarpc.RPCError, bool) {
@@ -228,10 +234,11 @@ func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, 
 	if err != nil {
 		return nil, err
 	}
-	ws := s.catalog.currentStore().Workspace()
+	// A cheap look first, so a list with nothing to normalize never writes.
+	folders := foldersOfWorkspace(s.catalog.currentStore().Workspace())
 	needs := false
 	for _, b := range bots {
-		if _, ok := botHomeFromWorkspace(ws, b, root); !ok && normalizeImportedBot(cloneBot(b)) {
+		if botNeedsImportNormalization(folders, b, root) && normalizeImportedBot(cloneBot(b)) {
 			needs = true
 		}
 	}
@@ -240,8 +247,9 @@ func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, 
 	}
 	var out []botRecord
 	err = s.mutateBotDomains(ctx, func(d *botDomains) error {
+		inTx := foldersOfDomains(d)
 		for _, b := range d.Bots {
-			if _, ok := botHomeFromWorkspace(ws, b, root); !ok {
+			if botNeedsImportNormalization(inTx, b, root) {
 				normalizeImportedBot(b)
 			}
 		}
@@ -249,6 +257,16 @@ func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, 
 		return nil
 	})
 	return out, err
+}
+
+// botHomeStatus is "home_missing" for a GOrca bot whose home folder workspace is gone, else "".
+func botHomeStatus(folders []botFolder, b botRecord, botsRoot string) string {
+	if botMadeByGOrca(b) {
+		if _, ok := botHomeIn(folders, b, botsRoot); !ok {
+			return "home_missing"
+		}
+	}
+	return ""
 }
 
 func cloneBot(b botRecord) botRecord {
@@ -266,8 +284,14 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 	if err != nil {
 		return nil, botsRPCError(err), true
 	}
+	root, _ := s.botsRoot()
+	folders := foldersOfWorkspace(s.catalog.currentStore().Workspace())
 	out := make([]any, len(bots))
 	for i, b := range bots {
+		if st := botHomeStatus(folders, b, root); st != "" {
+			b = cloneBot(b)
+			b["status"] = st
+		}
 		out[i] = redactSensitiveRPCValue(b)
 	}
 	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true}, nil, true
@@ -292,9 +316,11 @@ func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orc
 		}
 		if botString(b, "status") == botStatusImported {
 			entry["status"] = botStatusImported
+		} else if st := botHomeStatus(foldersOfWorkspace(ws), b, root); st != "" {
+			entry["status"] = st
 		}
 		if home, ok := botHomeFromWorkspace(ws, b, root); ok {
-			if soul, err := readFileNoFollow(filepath.Join(home, "SOUL.md"), 1<<20); err == nil {
+			if soul, err := readHomeFile(root, home, "SOUL.md", 1<<20); err == nil {
 				if sp := soulSpecialty(string(soul)); sp != "" {
 					entry["specialty"] = sp
 				}
@@ -357,8 +383,12 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		"notifications": map[string]any{"needsPermission": true, "taskComplete": true, "couldNotFinish": true},
 		"members":       []any{}, "slack": nil, "linear": nil, "github": nil,
 		"chatSessionId": nil, "firstRun": true, "createdAt": now, "updatedAt": now,
+		botHomeOriginKey: "gorca",
 	}
 	if pm := strings.TrimSpace(p.PermissionMode); pm != "" {
+		if !validBotPermissionMode(pm) {
+			return nil, botErr("invalid_argument", "Bots run in default, acceptEdits or plan permission mode")
+		}
 		b["permissionMode"] = pm
 	}
 	if len(p.Avatar) > 0 && string(p.Avatar) != "null" {
@@ -481,6 +511,10 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			if a, _ := v.(string); !isBotAgent(a) {
 				return nil, botErr("invalid_argument", fmt.Sprintf("Bots run on %s in GOrca", strings.Join(botAgents, " or ")))
 			}
+		case "permissionMode":
+			if pm, _ := v.(string); v != nil && !validBotPermissionMode(pm) {
+				return nil, botErr("invalid_argument", "Bots run in default, acceptEdits or plan permission mode")
+			}
 		case "paused":
 			if on, _ := v.(bool); !on && botString(cur, "status") == botStatusImported {
 				return nil, botErr("bot_imported_needs_home", "Import this bot's files from Orca before resuming it")
@@ -497,11 +531,8 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
-	if home, ok := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), next, root); ok {
-		if err := writeBotHome(root, home, next, nil); err != nil {
-			return nil, err
-		}
-	}
+	// The record first: it is what every later read goes by. The home's generated files follow it
+	// and are rewritten from the record on the next write if this one fails.
 	err = s.mutateBotDomains(ctx, func(d *botDomains) error {
 		i, _ := findBot(d.Bots, id)
 		if i < 0 {
@@ -515,6 +546,11 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	})
 	if err != nil {
 		return nil, err
+	}
+	if home, ok := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), next, root); ok {
+		if err := writeBotHome(root, home, next, nil); err != nil {
+			return nil, err
+		}
 	}
 	return map[string]any{"bot": redactSensitiveRPCValue(next)}, nil
 }
@@ -550,11 +586,8 @@ func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (an
 	}
 	home, hasHome := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), b, root)
 	if p.DeleteFolder && hasHome {
-		// Only a home under the profile's bots root, owned by this bot; never an Orca folder.
-		if err := assertBotOwnsHome(root, home, id); err != nil {
-			return nil, err
-		}
-		if err := os.RemoveAll(home); err != nil {
+		// Refuse before changing anything when the folder is not this bot's to remove.
+		if err := checkBotHomeRemovable(root, home, id); err != nil {
 			return nil, err
 		}
 	}
@@ -571,6 +604,13 @@ func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (an
 	})
 	if err != nil {
 		return nil, err
+	}
+	// The record is gone first, so a failed removal leaves a stray folder, never a bot without one.
+	if p.DeleteFolder && hasHome {
+		if err := removeBotHome(root, home, id); err != nil {
+			return map[string]any{"deleted": true, "folderRemoved": false}, nil
+		}
+		return map[string]any{"deleted": true, "folderRemoved": true}, nil
 	}
 	return map[string]any{"deleted": true}, nil
 }
@@ -609,6 +649,13 @@ func (s *runtimeServer) botsChatOpen(ctx context.Context, raw json.RawMessage) (
 	}
 	if botString(b, "status") == botStatusImported {
 		return nil, botErr("bot_imported_needs_home", "This bot came from Orca. Import its files first (bots.import.orca).")
+	}
+	root, err := s.botsRoot()
+	if err != nil {
+		return nil, err
+	}
+	if botHomeStatus(foldersOfWorkspace(s.catalog.currentStore().Workspace()), b, root) != "" {
+		return nil, botErr("bot_home_missing", "This bot's home folder workspace is gone. Restore it with bots.home.restore.")
 	}
 	return nil, botErr("not_supported_yet", "Bot chats are not supported in GOrca yet.")
 }
@@ -654,6 +701,7 @@ func (s *runtimeServer) botsImportOrca(ctx context.Context, raw json.RawMessage)
 	}
 	next := cloneBot(cur)
 	delete(next, "status")
+	next[botHomeOriginKey] = "gorca"
 	next["paused"] = true
 	next["updatedAt"] = nowMillis()
 	if !isBotAgent(botString(next, "agent")) {
@@ -672,4 +720,101 @@ func (s *runtimeServer) botsImportOrca(ctx context.Context, raw json.RawMessage)
 	}
 	sort.Strings(copied)
 	return map[string]any{"bot": redactSensitiveRPCValue(next), "copied": copied, "skipped": skipped}, nil
+}
+
+func checkBotHomeRemovable(botsRoot, home, botID string) error {
+	r, err := openBotHomeRoot(botsRoot, home)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return assertRootOwnedBy(r, botID, true)
+}
+
+// removeBotHome deletes a home only when it sits directly in the bots root, is not a link, and
+// its bot.json exists and names this bot. The removal goes through the bots root's os.Root.
+func removeBotHome(botsRoot, home, botID string) error {
+	r, err := openBotHomeRoot(botsRoot, home)
+	if err != nil {
+		return err
+	}
+	ownErr := assertRootOwnedBy(r, botID, true)
+	_ = r.Close()
+	if ownErr != nil {
+		return ownErr
+	}
+	br, err := os.OpenRoot(botsRoot)
+	if err != nil {
+		return err
+	}
+	defer br.Close()
+	return rootErr(br.RemoveAll(filepath.Base(home)))
+}
+
+// botPermissionModes are the modes a bot may run in for now; bypassing permissions waits for the
+// phase that runs bots unattended and its owner's decision.
+var botPermissionModes = map[string]bool{"default": true, "acceptEdits": true, "plan": true}
+
+func validBotPermissionMode(mode string) bool { return botPermissionModes[mode] }
+
+// botsHomeRestore gives a GOrca bot whose folder workspace is gone its home back: the folder
+// <bots root>/<folder> when it is still there and this bot's, else a new home. Nothing else on
+// the record changes (its chats and ids stay).
+func (s *runtimeServer) botsHomeRestore(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p botIDParams
+	_ = json.Unmarshal(raw, &p)
+	id := firstNonempty(p.BotID, p.ID)
+	if id == "" {
+		return nil, botErr("invalid_argument", "Missing bot id")
+	}
+	s.botsMu.Lock()
+	defer s.botsMu.Unlock()
+	bots, err := s.normalizedBotsLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, cur := findBot(bots, id)
+	if cur == nil {
+		return nil, botErr("not_found", "Bot not found")
+	}
+	root, err := s.botsRoot()
+	if err != nil {
+		return nil, err
+	}
+	if botHomeStatus(foldersOfWorkspace(s.catalog.currentStore().Workspace()), cur, root) == "" {
+		return nil, botErr("invalid_argument", "This bot's home is not missing")
+	}
+	next := cloneBot(cur)
+	next["updatedAt"] = nowMillis()
+	folder := botString(cur, "folder")
+	home := filepath.Join(root, folder)
+	if folder != "" && folder == botFolderSlug(folder) && checkBotHomeRemovable(root, home, id) == nil {
+		fwID := newBotID()
+		next["folderWorkspaceId"] = fwID
+		if err := writeBotHome(root, home, next, nil); err != nil {
+			return nil, err
+		}
+		err = s.mutateBotDomains(ctx, func(d *botDomains) error {
+			groupID := ensureBotsProjectGroup(d, root)
+			d.FolderWorkspaces = append(d.FolderWorkspaces, map[string]any{
+				"id": fwID, "name": next["name"], "folderPath": home, "projectGroupId": groupID,
+				"addedAt": nowMillis(), "isArchived": false, "isPinned": false, "sortOrder": 0,
+				"executionHostId": "local", "createdBy": "bot",
+			})
+			i, _ := findBot(d.Bots, id)
+			if i < 0 {
+				return botErr("not_found", "Bot not found")
+			}
+			d.Bots[i] = next
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"bot": redactSensitiveRPCValue(next), "restored": "existing"}, nil
+	}
+	if err := s.homeAndSaveBotLocked(ctx, root, next, nil, false); err != nil {
+		return nil, err
+	}
+	return map[string]any{"bot": redactSensitiveRPCValue(next), "restored": "new"}, nil
 }

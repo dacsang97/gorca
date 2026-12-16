@@ -352,6 +352,10 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 	if st, err := os.Stat(cwd); err != nil || !st.IsDir() || !filepath.IsAbs(cwd) {
 		return empty, rpcError("invalid_argument", "Terminal cwd is not an accessible local directory")
 	}
+	// An Orca bot home imported with the profile stays Orca's: no shell (or agent) runs in it.
+	if t.server != nil && t.server.pathUnderOrcaBots(cwd) {
+		return empty, rpcError("folder_read_only_imported", "This folder is an Orca bot's home; GOrca does not run terminals in it.")
+	}
 	cols, rows := p.Cols, p.Rows
 	if cols <= 0 || cols > 1000 {
 		cols = 80

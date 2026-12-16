@@ -2401,11 +2401,12 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	// starts an agent there.
 	m.mu.Lock()
 	var importedPath, importedWtID string
+	var importedAddDirs []string
 	if r := m.sessions[sessionID]; r != nil {
-		importedPath, importedWtID = r.WorktreePath, r.WorktreeID
+		importedPath, importedWtID, importedAddDirs = r.WorktreePath, r.WorktreeID, slices.Clone(r.AddDirs)
 	}
 	m.mu.Unlock()
-	if m.server != nil && m.server.sessionFolderIsOrcas(importedPath, importedWtID) {
+	if m.server != nil && m.server.sessionFolderIsOrcas(importedPath, importedWtID, importedAddDirs) {
 		return nil, rpcError("session_read_only_imported", "This chat came from Orca and its folder belongs to Orca; GOrca keeps it as history only.")
 	}
 

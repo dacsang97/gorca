@@ -277,19 +277,58 @@ func removeFolderWorkspace(d *botDomains, id string) {
 	d.FolderWorkspaces = kept
 }
 
-// botHomeFromWorkspace is the bot's home folder, when its folder workspace resolves under botsRoot.
-func botHomeFromWorkspace(ws profile.Workspace, b botRecord, botsRoot string) (string, bool) {
+// botFolder is one folder workspace: its id and path.
+type botFolder struct{ ID, Path string }
+
+func foldersOfWorkspace(ws profile.Workspace) []botFolder {
+	out := make([]botFolder, 0, len(ws.FolderWorkspaces))
+	for _, fw := range ws.FolderWorkspaces {
+		out = append(out, botFolder{ID: fw.ID, Path: fw.FolderPath})
+	}
+	return out
+}
+
+func foldersOfDomains(d *botDomains) []botFolder {
+	out := make([]botFolder, 0, len(d.FolderWorkspaces))
+	for _, fw := range d.FolderWorkspaces {
+		p, _ := fw["folderPath"].(string)
+		out = append(out, botFolder{ID: fmt.Sprint(fw["id"]), Path: p})
+	}
+	return out
+}
+
+// botHomeIn is the bot's home folder, when its folder workspace sits directly in botsRoot.
+func botHomeIn(folders []botFolder, b botRecord, botsRoot string) (string, bool) {
 	fwID := botString(b, "folderWorkspaceId")
 	if fwID == "" {
 		return "", false
 	}
-	for _, fw := range ws.FolderWorkspaces {
+	for _, fw := range folders {
 		if fw.ID == fwID {
-			if pathWithinRoot(botsRoot, fw.FolderPath) {
-				return fw.FolderPath, true
+			if pathWithinRoot(botsRoot, fw.Path) && filepath.Clean(filepath.Dir(fw.Path)) == filepath.Clean(botsRoot) {
+				return fw.Path, true
 			}
 			return "", false
 		}
 	}
 	return "", false
+}
+
+func botHomeFromWorkspace(ws profile.Workspace, b botRecord, botsRoot string) (string, bool) {
+	return botHomeIn(foldersOfWorkspace(ws), b, botsRoot)
+}
+
+// botMadeByGOrca: GOrca stamps homeOrigin on every bot it creates or imports. Only records
+// without it (Orca's, or an older GOrca stub's) are ever normalized to imported.
+const botHomeOriginKey = "homeOrigin"
+
+func botMadeByGOrca(b botRecord) bool { return botString(b, botHomeOriginKey) == "gorca" }
+
+// botNeedsImportNormalization: no GOrca marker and no home under the bots root.
+func botNeedsImportNormalization(folders []botFolder, b botRecord, botsRoot string) bool {
+	if botMadeByGOrca(b) {
+		return false
+	}
+	_, ok := botHomeIn(folders, b, botsRoot)
+	return !ok
 }

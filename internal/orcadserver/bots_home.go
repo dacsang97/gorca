@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,148 +68,199 @@ func pathWithinRoot(root, p string) bool {
 	return true
 }
 
-// assertBotOwnsHome refuses a home outside the bots root, a home that is (or passes through) a
-// symlink, and a home whose bot.json names another bot.
+// openBotHomeRoot opens a bot's home as an os.Root reached through the bots root. The home must
+// be a direct child of botsRoot and not a link; every later open, mkdir and rename goes through
+// the Root, so a folder swapped for a link meanwhile can never send a write outside the home.
+func openBotHomeRoot(botsRoot, home string) (*os.Root, error) {
+	if filepath.Clean(filepath.Dir(home)) != filepath.Clean(botsRoot) {
+		return nil, errBotHomeOutsideRoot
+	}
+	if st, err := os.Lstat(botsRoot); err != nil {
+		return nil, err
+	} else if st.Mode()&os.ModeSymlink != 0 {
+		return nil, errBotHomeSymlink
+	}
+	br, err := os.OpenRoot(botsRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer br.Close()
+	name := filepath.Base(home)
+	st, err := br.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return nil, errBotHomeSymlink
+	}
+	hr, err := br.OpenRoot(name)
+	if err != nil {
+		return nil, rootErr(err)
+	}
+	return hr, nil
+}
+
+// rootErr maps os.Root's refusal to leave the root onto the link error callers check.
+func rootErr(err error) error {
+	if err != nil && strings.Contains(err.Error(), "escapes") {
+		return errBotHomeSymlink
+	}
+	return err
+}
+
+// assertBotOwnsHome refuses a home outside the bots root (or not directly in it), a linked home,
+// and a home whose bot.json names another bot.
 func assertBotOwnsHome(botsRoot, home, botID string) error {
-	if !pathWithinRoot(botsRoot, home) {
-		return errBotHomeOutsideRoot
-	}
-	// Every component from the root down must be a real directory, not a link.
-	rel, _ := filepath.Rel(resolvePathLoose(botsRoot), resolvePathLoose(filepath.Dir(home)))
-	cur := botsRoot
-	if rel != "." {
-		for _, part := range strings.Split(rel, string(filepath.Separator)) {
-			cur = filepath.Join(cur, part)
-			if st, err := os.Lstat(cur); err == nil && st.Mode()&os.ModeSymlink != 0 {
-				return errBotHomeSymlink
-			}
+	r, err := openBotHomeRoot(botsRoot, home)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil // a home not made yet is this bot's
 		}
+		return err
 	}
-	if st, err := os.Lstat(home); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
-			return errBotHomeSymlink
-		}
-	}
-	raw, err := readFileNoFollow(filepath.Join(home, "bot.json"), 1<<20)
+	defer r.Close()
+	return assertRootOwnedBy(r, botID, false)
+}
+
+// assertRootOwnedBy checks bot.json; required means it must exist and name botID.
+func assertRootOwnedBy(r *os.Root, botID string, required bool) error {
+	raw, err := readRootFile(r, "bot.json", 1<<20)
 	if err != nil {
 		if errors.Is(err, errBotHomeSymlink) {
 			return err
 		}
-		return nil // missing: a new or partly removed home is this bot's
+		if required {
+			return errBotFolderNotOwned
+		}
+		return nil
 	}
 	var rec struct {
 		ID string `json:"id"`
 	}
-	if json.Unmarshal(raw, &rec) == nil && rec.ID != "" && rec.ID != botID {
+	if json.Unmarshal(raw, &rec) != nil || (rec.ID == "" && required) || (rec.ID != "" && rec.ID != botID) {
 		return errBotFolderNotOwned
 	}
 	return nil
 }
 
-// readFileNoFollow reads a regular file, refusing a symlink, up to max bytes.
-func readFileNoFollow(path string, max int64) ([]byte, error) {
-	st, err := os.Lstat(path)
+// readRootFile reads a regular file inside r, refusing a link, up to max bytes.
+func readRootFile(r *os.Root, rel string, max int64) ([]byte, error) {
+	st, err := r.Lstat(rel)
 	if err != nil {
-		return nil, err
+		return nil, rootErr(err)
 	}
 	if st.Mode()&os.ModeSymlink != 0 {
 		return nil, errBotHomeSymlink
 	}
 	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, fmt.Errorf("%s is not a regular file", rel)
 	}
-	if st.Size() > max {
-		return nil, fmt.Errorf("%s is too large", path)
+	f, err := r.Open(rel)
+	if err != nil {
+		return nil, rootErr(err)
 	}
-	f, err := openNoFollow(path)
+	defer f.Close()
+	if fst, err := f.Stat(); err != nil || !fst.Mode().IsRegular() || !os.SameFile(st, fst) {
+		return nil, errBotHomeSymlink
+	}
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	buf := make([]byte, st.Size())
-	n, err := f.Read(buf)
-	if err != nil && n != len(buf) && st.Size() > 0 {
-		return nil, err
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("%s is too large", rel)
 	}
-	return buf[:n], nil
+	return data, nil
 }
 
-// writeHomeFile writes a file inside home (already checked by assertBotOwnsHome) through a temp
-// file and rename, so a symlink planted at the target is replaced, never followed.
+// readHomeFile reads one file of a bot's home through its Root.
+func readHomeFile(botsRoot, home, rel string, max int64) ([]byte, error) {
+	r, err := openBotHomeRoot(botsRoot, home)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return readRootFile(r, rel, max)
+}
+
+const botTempPrefix = ".gorca-bot-"
+
+// writeRootFile writes rel inside r through a temp file and a rename, both inside the Root.
+// Every existing level and the target are checked for links first; the Root refuses any path
+// that would leave the home even if a level is swapped for a link after that check.
 // exclusive leaves an existing file untouched.
-func writeHomeFile(home, rel string, data []byte, exclusive bool) error {
-	target := filepath.Join(home, rel)
-	// Lexical check here; each level is then checked for links on the way down (mkdirAllNoFollow)
-	// and the target itself below, so a link is refused rather than resolved.
-	if r, err := filepath.Rel(home, target); err != nil || r == "." || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+func writeRootFile(r *os.Root, rel string, data []byte, exclusive bool) error {
+	rel = filepath.Clean(rel)
+	if rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return errBotHomeOutsideRoot
 	}
-	dir := filepath.Dir(target)
-	if err := mkdirAllNoFollow(home, dir); err != nil {
-		return err
+	dir := filepath.Dir(rel)
+	if dir != "." {
+		cur := ""
+		for _, part := range strings.Split(dir, string(filepath.Separator)) {
+			cur = filepath.Join(cur, part)
+			if st, err := r.Lstat(cur); err == nil && (st.Mode()&os.ModeSymlink != 0 || !st.IsDir()) {
+				return errBotHomeSymlink
+			}
+		}
+		if err := r.MkdirAll(dir, 0o700); err != nil {
+			return rootErr(err)
+		}
 	}
-	if st, err := os.Lstat(target); err == nil {
+	if st, err := r.Lstat(rel); err == nil {
 		if st.Mode()&os.ModeSymlink != 0 {
 			return errBotHomeSymlink
 		}
 		if exclusive {
 			return nil
 		}
-		if st.Mode().IsRegular() {
-			if cur, rErr := readFileNoFollow(target, int64(len(data))+1); rErr == nil && string(cur) == string(data) {
-				return nil
-			}
+		if cur, rErr := readRootFile(r, rel, int64(len(data))+1); rErr == nil && string(cur) == string(data) {
+			return nil
 		}
 	}
-	tmp, err := os.CreateTemp(dir, ".gorca-bot-*")
+	tmp := filepath.Join(dir, botTempPrefix+hexHexRandom(8))
+	f, err := r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return rootErr(err)
+	}
+	_, wErr := f.Write(data)
+	cErr := f.Close()
+	if wErr == nil {
+		wErr = cErr
+	}
+	if wErr == nil {
+		wErr = rootErr(r.Rename(tmp, rel))
+	}
+	if wErr != nil {
+		_ = r.Remove(tmp)
+	}
+	return wErr
+}
+
+// writeHomeFile opens the home's Root and writes one file in it.
+func writeHomeFile(botsRoot, home, rel string, data []byte, exclusive bool) error {
+	r, err := openBotHomeRoot(botsRoot, home)
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, target); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	defer r.Close()
+	return writeRootFile(r, rel, data, exclusive)
 }
 
-// mkdirAllNoFollow creates dir (inside home) one level at a time, refusing any symlinked level.
-func mkdirAllNoFollow(home, dir string) error {
-	rel, err := filepath.Rel(home, dir)
-	if err != nil || strings.HasPrefix(rel, "..") {
-		return errBotHomeOutsideRoot
-	}
-	cur := home
-	if rel == "." {
-		return nil
-	}
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
-		cur = filepath.Join(cur, part)
-		st, err := os.Lstat(cur)
-		switch {
-		case err == nil && st.Mode()&os.ModeSymlink != 0:
-			return errBotHomeSymlink
-		case err == nil && !st.IsDir():
-			return fmt.Errorf("%s is not a directory", cur)
-		case err == nil:
-		case os.IsNotExist(err):
-			if mErr := os.Mkdir(cur, 0o700); mErr != nil && !os.IsExist(mErr) {
-				return mErr
-			}
-		default:
-			return err
+// removeTempFiles drops temp files an interrupted write left in the home. Links are not followed.
+func removeTempFiles(r *os.Root) {
+	_ = fs.WalkDir(r.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
 		}
-	}
-	return nil
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if !d.IsDir() && strings.HasPrefix(d.Name(), botTempPrefix) {
+			_ = r.Remove(filepath.FromSlash(p))
+		}
+		return nil
+	})
 }
 
 // generatedBotHomeFiles are Orca-owned and rewritten whenever they differ.
@@ -247,29 +300,35 @@ func generatedBotHomeFiles(b botRecord) map[string][]byte {
 // writeBotHome seeds SOUL.md and MEMORY.md once and rewrites the generated files. seeded overrides
 // the starter content (an import); its keys are home-relative paths.
 func writeBotHome(botsRoot, home string, b botRecord, seeded map[string][]byte) error {
-	if err := assertBotOwnsHome(botsRoot, home, botString(b, "id")); err != nil {
+	r, err := openBotHomeRoot(botsRoot, home)
+	if err != nil {
 		return err
 	}
-	if err := mkdirAllNoFollow(home, filepath.Join(home, "memory")); err != nil {
+	defer r.Close()
+	if err := assertRootOwnedBy(r, botString(b, "id"), false); err != nil {
 		return err
+	}
+	removeTempFiles(r)
+	if err := r.MkdirAll("memory", 0o700); err != nil {
+		return rootErr(err)
 	}
 	if _, ok := seeded["SOUL.md"]; !ok {
-		if err := writeHomeFile(home, "SOUL.md", []byte(starterSoul(botString(b, "name"))), true); err != nil {
+		if err := writeRootFile(r, "SOUL.md", []byte(starterSoul(botString(b, "name"))), true); err != nil {
 			return err
 		}
 	}
 	if _, ok := seeded["MEMORY.md"]; !ok {
-		if err := writeHomeFile(home, "MEMORY.md", []byte(botMemorySeed), true); err != nil {
+		if err := writeRootFile(r, "MEMORY.md", []byte(botMemorySeed), true); err != nil {
 			return err
 		}
 	}
 	for rel, data := range seeded {
-		if err := writeHomeFile(home, filepath.FromSlash(rel), data, true); err != nil {
+		if err := writeRootFile(r, filepath.FromSlash(rel), data, true); err != nil {
 			return err
 		}
 	}
 	for rel, data := range generatedBotHomeFiles(b) {
-		if err := writeHomeFile(home, rel, data, false); err != nil {
+		if err := writeRootFile(r, rel, data, false); err != nil {
 			return err
 		}
 	}
