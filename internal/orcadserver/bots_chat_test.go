@@ -393,8 +393,8 @@ func TestBotQuietMarker(t *testing.T) {
 func TestBotPreambleNamesOnlyRealCommands(t *testing.T) {
 	specs := orcacli.CommandSpecs()
 	text := strings.Join([]string{
-		buildBotPreamble("Bot", "claude", "# Bot", "- a fact"),
-		buildBotRulesUpdate("Bot", "codex"),
+		buildBotPreamble("Bot", "bot_1", "claude", "# Bot", "- a fact"),
+		buildBotRulesUpdate("Bot", "bot_1", "codex"),
 		botFirstRunRules,
 	}, "\n")
 	cmds := regexp.MustCompile("`orca ([^`]+)`").FindAllStringSubmatch(text, -1)

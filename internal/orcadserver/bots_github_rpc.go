@@ -9,6 +9,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -152,7 +154,7 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 		b.WriteString("  contains=\"<text>\"  only when the text contains this (any case)\n")
 		b.WriteString("  from=<@login,...>  only these people; from=me on github.pr_opened: pull requests your owner opens\n")
 		b.WriteString("  except=<@login,...>  never these people\n")
-		b.WriteString("  Who: GitHub's own reports (CI, conflicts, merges, closes, runs) always count. Someone's comment, review or issue starts a run only if they are on your Who can ask list or have write access to the repository; your owner's own actions never do (you act as them through gh). Anyone else's does nothing unless your owner turned on tell-owner mode, which wakes you to report it, notify only.\n")
+		b.WriteString("  Who: GitHub's own reports (CI, conflicts, merges, closes, runs) always count. Someone's comment, review or issue starts a run only if they are on your Who can ask list or have write access to the repository; your owner's own actions don't (you act as them through gh), except on a pull request you watch. Anyone else's does nothing (in tell-owner mode, Orca leaves your owner a note; you are not woken). On a pull request you watch, your owner's own review or comment does wake you, unless it carries your marker or came while that watch's run was under way.\n")
 		b.WriteString("  To follow one pull request's next step, use `orca automations watch-pr <owner/repo#n> --bot <you> --prompt '...'` instead of writing these rules by hand.\n")
 	}
 	if p.Source == "" {
@@ -201,10 +203,56 @@ func checkBotGithubSettings(key string, v any) error {
 			if m == nil || strings.TrimSpace(id) == "" || len(id) > 200 {
 				return botErr("invalid_argument", "Each member has an id")
 			}
-			if src, _ := m["source"].(string); src == "github" && !ghLoginText.MatchString(strings.TrimPrefix(strings.ToLower(id), "@")) {
-				return botErr("invalid_argument", "A GitHub member's id is their login")
+			if src, _ := m["source"].(string); src == "github" && !githubNumericID.MatchString(id) {
+				return botErr("invalid_argument", "A GitHub member's id is their numeric GitHub user id")
 			}
 		}
 	}
 	return nil
+}
+
+var githubNumericID = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+
+// resolveGithubMembers turns each GitHub member given by login into GitHub's numeric user id (what
+// events are matched by), with the login as its name; a bot account ([bot], or type Bot) is refused.
+func (s *runtimeServer) resolveGithubMembers(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
+	var list []map[string]any
+	if json.Unmarshal(raw, &list) != nil {
+		return raw, nil // checked as is later
+	}
+	for _, m := range list {
+		if src, _ := m["source"].(string); src != "github" {
+			continue
+		}
+		id, _ := m["id"].(string)
+		id = strings.TrimPrefix(strings.TrimSpace(id), "@")
+		login := id
+		if githubNumericID.MatchString(id) {
+			login = ""
+		} else if !ghLoginText.MatchString(strings.TrimSuffix(strings.ToLower(id), "[bot]")) {
+			return nil, botErr("invalid_argument", fmt.Sprintf("%q is not a GitHub login", id))
+		}
+		if strings.HasSuffix(strings.ToLower(id), "[bot]") {
+			return nil, botErr("invalid_argument", id+" is a bot account; Who can ask lists people")
+		}
+		path := "users/" + login
+		if login == "" {
+			path = "user/" + id
+		}
+		r, err := s.ghCall(ctx, ghRequest{Path: path})
+		var u struct {
+			Login string `json:"login"`
+			ID    int64  `json:"id"`
+			Type  string `json:"type"`
+		}
+		if err != nil || !ghJSON(r, &u) || u.ID <= 0 {
+			return nil, botErr("github_unavailable", fmt.Sprintf("Orca couldn't look up GitHub user %s through gh", id))
+		}
+		if strings.EqualFold(u.Type, "Bot") || strings.HasSuffix(strings.ToLower(u.Login), "[bot]") {
+			return nil, botErr("invalid_argument", u.Login+" is a bot account; Who can ask lists people")
+		}
+		m["id"] = strconv.FormatInt(u.ID, 10)
+		m["name"] = u.Login
+	}
+	return json.Marshal(list)
 }

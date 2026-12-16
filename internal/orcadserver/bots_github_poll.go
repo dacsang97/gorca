@@ -41,6 +41,7 @@ type ghEvent struct {
 	Repo       string
 	Subject    string // owner/repo#n, when it is on one
 	Actor      string // GitHub login, lower case; "" for GitHub's own reports
+	ActorID    string // GitHub's numeric user id: what Who can ask matches
 	URL        string
 	Title      string
 	Text       string
@@ -175,7 +176,11 @@ func (s *runtimeServer) pollGithubOnce(ctx context.Context, now time.Time) {
 	if login, _ := s.githubLogin(ctx); login == "" {
 		return // gh is signed out: nothing can be read
 	}
-	for _, t := range githubTargets(rules) {
+	targets := githubTargets(rules)
+	g.mu.Lock()
+	sort.SliceStable(targets, func(i, j int) bool { return g.nextPoll[targets[i].key].Before(g.nextPoll[targets[j].key]) })
+	g.mu.Unlock()
+	for _, t := range targets {
 		g.mu.Lock()
 		due := !now.Before(g.nextPoll[t.key])
 		g.mu.Unlock()
@@ -278,26 +283,41 @@ const ghSubjectQuery = `query($owner: String!, $name: String!, $number: Int!) {
     issueOrPullRequest(number: $number) {
       __typename
       ... on PullRequest {
-        number title url state isDraft mergeable headRefOid author { login }
+        number title url state isDraft mergeable headRefOid author { login ... on User { databaseId } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 50) { nodes {
           __typename
           ... on CheckRun { name status conclusion }
           ... on StatusContext { context state }
         } } } } } }
-        reviews(last: 20) { nodes { databaseId author { login } state body submittedAt url } }
-        comments(last: 20) { nodes { databaseId author { login } body createdAt url } }
-        reviewThreads(last: 20) { nodes { comments(last: 5) { nodes { databaseId author { login } body createdAt url } } } }
+        reviews(last: 20) { nodes { databaseId author { login ... on User { databaseId } } state body submittedAt url } }
+        comments(last: 20) { nodes { databaseId author { login ... on User { databaseId } } body createdAt url } }
+        reviewThreads(last: 20) { nodes { comments(last: 5) { nodes { databaseId author { login ... on User { databaseId } } body createdAt url } } } }
       }
       ... on Issue {
         number title url state
-        comments(last: 20) { nodes { databaseId author { login } body createdAt url } }
+        comments(last: 20) { nodes { databaseId author { login ... on User { databaseId } } body createdAt url } }
       }
     }
   }
 }`
 
 type ghAuthor struct {
-	Login string `json:"login"`
+	Login      string `json:"login"`
+	ID         int64  `json:"id"`         // REST
+	DatabaseID int64  `json:"databaseId"` // GraphQL
+}
+
+func (a *ghAuthor) numericID() string {
+	if a == nil {
+		return ""
+	}
+	if a.ID > 0 {
+		return strconv.FormatInt(a.ID, 10)
+	}
+	if a.DatabaseID > 0 {
+		return strconv.FormatInt(a.DatabaseID, 10)
+	}
+	return ""
 }
 
 type ghCommentNode struct {
@@ -308,13 +328,6 @@ type ghCommentNode struct {
 	SubmittedAt string    `json:"submittedAt"`
 	State       string    `json:"state"`
 	URL         string    `json:"url"`
-}
-
-func (n ghCommentNode) login() string {
-	if n.Author == nil {
-		return ""
-	}
-	return ghLogin(n.Author.Login)
 }
 
 type ghSubjectReply struct {
@@ -383,9 +396,12 @@ func (s *runtimeServer) pollGithubSubject(ctx context.Context, t ghTarget, now t
 	row := s.ghPollState(ctx, t.key, now)
 	base := ghEvent{Repo: repo, Subject: t.subject, URL: it.URL, Title: it.Title, OccurredAt: now.UnixMilli()}
 	var out []ghEvent
-	ev := func(kind, key, actor, text, url string, at int64) {
+	ev := func(kind, key string, who *ghAuthor, text, url string, at int64) {
 		e := base
-		e.Kind, e.Key, e.Actor, e.Text = kind, key, actor, text
+		e.Kind, e.Key, e.Text = kind, key, text
+		if who != nil {
+			e.Actor, e.ActorID = ghLogin(who.Login), who.numericID()
+		}
 		if url != "" {
 			e.URL = url
 		}
@@ -398,7 +414,7 @@ func (s *runtimeServer) pollGithubSubject(ctx context.Context, t ghTarget, now t
 	since := row.Since
 	for _, c := range it.Comments.Nodes {
 		if ghTime(c.CreatedAt) >= since {
-			ev("comment", fmt.Sprintf("c:%d", c.DatabaseID), c.login(), c.Body, c.URL, ghTime(c.CreatedAt))
+			ev("comment", fmt.Sprintf("c:%d", c.DatabaseID), c.Author, c.Body, c.URL, ghTime(c.CreatedAt))
 		}
 	}
 	if it.Typename == "PullRequest" {
@@ -406,19 +422,19 @@ func (s *runtimeServer) pollGithubSubject(ctx context.Context, t ghTarget, now t
 		prevDraft, hadDraft := row.State["draft"].(bool)
 		head := it.HeadRefOid
 		if prevHead != "" && head != "" && !strings.EqualFold(prevHead, head) {
-			ev("pr_pushed", "push:"+head, "", "New commits were pushed; the head is now "+head+".", "", 0)
+			ev("pr_pushed", "push:"+head, nil, "New commits were pushed; the head is now "+head+".", "", 0)
 		}
 		if hadDraft && prevDraft && !it.IsDraft && it.State == "OPEN" {
-			ev("pr_ready", "ready:"+head, "", "The pull request was marked ready for review.", "", 0)
+			ev("pr_ready", "ready:"+head, nil, "The pull request was marked ready for review.", "", 0)
 		}
 		switch it.State {
 		case "MERGED":
-			ev("pr_merged", "merged", "", "The pull request was merged.", "", 0)
+			ev("pr_merged", "merged", nil, "The pull request was merged.", "", 0)
 		case "CLOSED":
-			ev("pr_closed", "closed", "", "The pull request was closed without merging.", "", 0)
+			ev("pr_closed", "closed", nil, "The pull request was closed without merging.", "", 0)
 		}
 		if it.State == "OPEN" && it.Mergeable == "CONFLICTING" {
-			ev("pr_conflicted", "conflict:"+head, "", "The pull request has merge conflicts with its base branch.", "", 0)
+			ev("pr_conflicted", "conflict:"+head, nil, "The pull request has merge conflicts with its base branch.", "", 0)
 		}
 		if n := it.Commits.Nodes; len(n) > 0 && n[0].Commit.Rollup != nil && strings.EqualFold(n[0].Commit.Oid, head) {
 			roll := n[0].Commit.Rollup
@@ -433,29 +449,29 @@ func (s *runtimeServer) pollGithubSubject(ctx context.Context, t ghTarget, now t
 			}
 			switch roll.State {
 			case "SUCCESS":
-				ev("ci_passed", "ci_passed:"+head, "", "Every check on "+head+" passed.", "", 0)
-				ev("ci_finished", "ci_finished:"+head, "", "result=passed: every check on "+head+" finished and passed.", "", 0)
+				ev("ci_passed", "ci_passed:"+head, nil, "Every check on "+head+" passed.", "", 0)
+				ev("ci_finished", "ci_finished:"+head, nil, "result=passed: every check on "+head+" finished and passed.", "", 0)
 			case "FAILURE", "ERROR":
 				text := "result=failed on " + head + ": " + strings.Join(failing, "; ")
-				ev("ci_failed", "ci_failed:"+head, "", text, "", 0)
-				ev("ci_finished", "ci_finished:"+head, "", text, "", 0)
+				ev("ci_failed", "ci_failed:"+head, nil, text, "", 0)
+				ev("ci_finished", "ci_finished:"+head, nil, text, "", 0)
 			}
 		}
 		for _, rv := range it.Reviews.Nodes {
 			if ghTime(rv.SubmittedAt) >= since && rv.State != "PENDING" {
-				ev("review", fmt.Sprintf("review:%d", rv.DatabaseID), rv.login(), strings.TrimSpace(strings.ToLower(strings.ReplaceAll(rv.State, "_", " "))+": "+rv.Body), rv.URL, ghTime(rv.SubmittedAt))
+				ev("review", fmt.Sprintf("review:%d", rv.DatabaseID), rv.Author, strings.TrimSpace(strings.ToLower(strings.ReplaceAll(rv.State, "_", " "))+": "+rv.Body), rv.URL, ghTime(rv.SubmittedAt))
 			}
 		}
 		for _, th := range it.ReviewThreads.Nodes {
 			for _, c := range th.Comments.Nodes {
 				if ghTime(c.CreatedAt) >= since {
-					ev("review_comment", fmt.Sprintf("rc:%d", c.DatabaseID), c.login(), c.Body, c.URL, ghTime(c.CreatedAt))
+					ev("review_comment", fmt.Sprintf("rc:%d", c.DatabaseID), c.Author, c.Body, c.URL, ghTime(c.CreatedAt))
 				}
 			}
 		}
 		row.State["head"], row.State["draft"] = head, it.IsDraft
 	} else if it.State == "CLOSED" {
-		ev("issue_closed", "issue_closed", "", "The issue was closed.", "", 0)
+		ev("issue_closed", "issue_closed", nil, "The issue was closed.", "", 0)
 	}
 	s.saveGhPollState(ctx, t.key, row, now)
 	return out, nil
@@ -520,14 +536,14 @@ func (s *runtimeServer) pollGithubRepo(ctx context.Context, t ghTarget, now time
 		}
 		if changed {
 			for _, it := range items {
-				author := ""
+				author, authorID := "", it.User.numericID()
 				if it.User != nil {
 					author = ghLogin(it.User.Login)
 				}
 				base := ghEvent{Repo: repo, Subject: subj(it.Number), URL: it.HTMLURL, Title: it.Title}
 				if at := ghTime(it.CreatedAt); at >= row.Since {
 					e := base
-					e.Kind, e.Key, e.Actor, e.Text, e.OccurredAt = "issue_opened", fmt.Sprintf("opened:%d", it.Number), author, it.Title+"\n\n"+it.Body, at
+					e.Kind, e.Key, e.Actor, e.ActorID, e.Text, e.OccurredAt = "issue_opened", fmt.Sprintf("opened:%d", it.Number), author, authorID, it.Title+"\n\n"+it.Body, at
 					if it.PullRequest != nil {
 						e.Kind, e.Key = "pr_opened", fmt.Sprintf("propened:%d", it.Number)
 					}
@@ -543,7 +559,7 @@ func (s *runtimeServer) pollGithubRepo(ctx context.Context, t ghTarget, now time
 						e.Kind, e.Key, e.Text = "pr_closed", fmt.Sprintf("closed:%d", it.Number), "The pull request was closed without merging."
 					default:
 						e.Kind, e.Key, e.Text = "issue_closed", fmt.Sprintf("issue_closed:%d:%d", it.Number, at), "The issue was closed."
-						e.Actor = s.githubIssueCloser(ctx, repo, it.Number)
+						e.Actor, e.ActorID = s.githubIssueCloser(ctx, repo, it.Number)
 					}
 					out = append(out, e)
 				}
@@ -578,7 +594,7 @@ func (s *runtimeServer) pollGithubRepo(ctx context.Context, t ghTarget, now time
 				}
 				e := ghEvent{Kind: it.Event, Key: fmt.Sprintf("ev:%d", it.ID), Repo: repo, Subject: subj(it.Issue.Number), URL: it.Issue.HTMLURL, Title: it.Issue.Title, OccurredAt: at}
 				if it.Actor != nil {
-					e.Actor = ghLogin(it.Actor.Login)
+					e.Actor, e.ActorID = ghLogin(it.Actor.Login), it.Actor.numericID()
 				}
 				if it.Event == "labeled" && it.Label != nil {
 					e.Label, e.Text = it.Label.Name, "Labeled "+it.Label.Name+": "+it.Issue.Title
@@ -615,7 +631,7 @@ func (s *runtimeServer) pollGithubRepo(ctx context.Context, t ghTarget, now time
 				n, _ := strconv.Atoi(m[1])
 				e := ghEvent{Kind: "comment", Key: fmt.Sprintf("c:%d", it.ID), Repo: repo, Subject: subj(n), URL: it.HTMLURL, Text: it.Body, OccurredAt: at}
 				if it.User != nil {
-					e.Actor = ghLogin(it.User.Login)
+					e.Actor, e.ActorID = ghLogin(it.User.Login), it.User.numericID()
 				}
 				out = append(out, e)
 			}
@@ -660,16 +676,16 @@ func (s *runtimeServer) pollGithubRepo(ctx context.Context, t ghTarget, now time
 	return out, nil
 }
 
-// githubIssueCloser is who closed an issue ("" when GitHub won't say).
-func (s *runtimeServer) githubIssueCloser(ctx context.Context, repo string, n int) string {
+// githubIssueCloser is who closed an issue, login and id ("" when GitHub won't say).
+func (s *runtimeServer) githubIssueCloser(ctx context.Context, repo string, n int) (string, string) {
 	r, err := s.ghCall(ctx, ghRequest{Path: fmt.Sprintf("repos/%s/issues/%d", repo, n)})
 	var it struct {
 		ClosedBy *ghAuthor `json:"closed_by"`
 	}
 	if err != nil || !ghJSON(r, &it) || it.ClosedBy == nil {
-		return ""
+		return "", ""
 	}
-	return ghLogin(it.ClosedBy.Login)
+	return ghLogin(it.ClosedBy.Login), it.ClosedBy.numericID()
 }
 
 // ---------- the owner's notifications ----------
@@ -746,7 +762,7 @@ func (s *runtimeServer) pollGithubNotifications(ctx context.Context, now time.Ti
 					HTMLURL string    `json:"html_url"`
 				}
 				if ghJSON(rr, &c) && c.User != nil {
-					e.Actor = ghLogin(c.User.Login)
+					e.Actor, e.ActorID = ghLogin(c.User.Login), c.User.numericID()
 					if kind == "mentioned" {
 						e.Text, e.URL = c.Body, firstNonempty(c.HTMLURL, e.URL)
 					}

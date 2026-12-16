@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
 )
 
 // Not someone asking: GitHub's report about the pull request, or a run.
@@ -98,17 +100,19 @@ func githubRuleMatches(t githubTrigger, ev ghEvent) bool {
 	return true
 }
 
-// githubBotMember: login is on the bot's Who can ask list as a GitHub person.
-func githubBotMember(b botRecord, login string) bool {
+// githubBotMember: the event's author is on the bot's Who can ask list, by GitHub's numeric user
+// id only (a login can be renamed or taken over; a display name is anyone's to pick).
+func githubBotMember(b botRecord, actorID string) bool {
+	if actorID == "" {
+		return false
+	}
 	members, _ := b["members"].([]any)
 	for _, raw := range members {
 		m, _ := raw.(map[string]any)
 		if src, _ := m["source"].(string); src != "github" {
 			continue
 		}
-		id, _ := m["id"].(string)
-		name, _ := m["name"].(string)
-		if strings.EqualFold(strings.TrimPrefix(id, "@"), login) || strings.EqualFold(strings.TrimPrefix(name, "@"), login) {
+		if id, _ := m["id"].(string); id == actorID {
 			return true
 		}
 	}
@@ -122,7 +126,7 @@ func (s *runtimeServer) githubAsker(ctx context.Context, b botRecord, ev ghEvent
 		return "other"
 	case ev.Actor == owner:
 		return "owner"
-	case githubBotMember(b, ev.Actor):
+	case githubBotMember(b, ev.ActorID):
 		return "member"
 	case s.githubMayAsk(ctx, ev.Repo, ev.Actor):
 		return "collaborator"
@@ -160,18 +164,27 @@ func (s *runtimeServer) fireGithubEvent(ctx context.Context, rules []ghRule, ev 
 		if !githubNoAskerEvents[ev.Kind] {
 			switch {
 			case asker == "owner":
-				if !(r.trig.FromOwner && ev.Kind == "pr_opened") {
-					continue // the bot's own work, done as the owner
+				// The owner's own GitHub actions are the bot's too (it acts as them through gh),
+				// so they start nothing, with two exceptions: from=me on pr_opened, and the owner
+				// reviewing or commenting on a pull request the bot watches (Orca's watch wakes
+				// for them), unless the bot wrote it (its marker) or the watch's chat is at work
+				// on that pull request right now.
+				ownerOnWatch := r.auto.WatchPR != "" && strings.EqualFold(ev.Subject, r.auto.WatchPR) &&
+					(ev.Kind == "review" || ev.Kind == "review_comment" || ev.Kind == "comment") &&
+					!strings.Contains(ev.Text, botMarkerPrefix) && !s.watchRunAtWork(ctx, r, ev)
+				if !(r.trig.FromOwner && ev.Kind == "pr_opened") && !ownerOnWatch {
+					continue
 				}
 			case len(r.trig.From) > 0 && !containsFold(r.trig.From, ev.Actor):
 				continue
 			case containsFold(r.trig.ExceptFrom, ev.Actor):
 				continue
 			case asker == "other":
-				if mode, _ := b["githubOutsiders"].(string); mode != githubOutsidersTellOwner {
-					continue
+				// Never a turn: with tell-owner on, a note in the Home Chat (who, where; no body).
+				if mode, _ := b["githubOutsiders"].(string); mode == githubOutsidersTellOwner {
+					s.noteGithubOutsider(ctx, r.botID, ev)
 				}
-				notifyOnly = true
+				continue
 			}
 			if r.trig.FromOwner && len(r.trig.From) == 0 && asker != "owner" {
 				continue // from=me alone: only the owner's
@@ -182,6 +195,92 @@ func (s *runtimeServer) fireGithubEvent(ctx context.Context, rules []ghRule, ev 
 		}
 		s.startGithubRun(ctx, r, ev, asker, notifyOnly)
 	}
+}
+
+// botMarkerPrefix starts the marker a bot (and its workers) put in what they write on GitHub as
+// the owner: <!-- orca-bot:<botId> -->. The owner's events carrying it are the bot's own.
+const botMarkerPrefix = "<!-- orca-bot:"
+
+// watchRunAtWork: one of this bot's watch runs on the same pull request was under way when the
+// event happened (its own comments, written as the owner, must not wake it again).
+func (s *runtimeServer) watchRunAtWork(ctx context.Context, r ghRule, ev ghEvent) bool {
+	store := s.catalog.currentStore()
+	if store == nil {
+		return false
+	}
+	autos, runs, err := loadAutomationSnapshotFromStore(ctx, store)
+	if err != nil {
+		return true // can't tell: the safe side is not to wake
+	}
+	watches := map[string]bool{}
+	for _, a := range autos {
+		if t := a.botTarget(); t != nil && t.BotID == r.botID && strings.EqualFold(a.WatchPR, r.auto.WatchPR) {
+			watches[a.ID] = true
+		}
+	}
+	for _, run := range runs {
+		if !watches[run.AutomationID] || run.StartedAt == nil || *run.StartedAt > ev.OccurredAt {
+			continue
+		}
+		if !IsFinalAutomationRunStatus(run.Status) {
+			return true
+		}
+		if run.OutputSnapshot != nil && run.OutputSnapshot.CapturedAt >= ev.OccurredAt {
+			return true
+		}
+	}
+	return false
+}
+
+// noteGithubOutsider leaves Orca's fixed note in the bot's Home Chat that someone who may not ask
+// it did something on GitHub: their login and the link, never their words. At most once per
+// person and repository an hour; it starts no turn and counts toward no cap.
+func (s *runtimeServer) noteGithubOutsider(ctx context.Context, botID string, ev ghEvent) {
+	key := fmt.Sprintf("%s|%s|%d", ev.Actor, strings.ToLower(ev.Repo), time.UnixMilli(ev.OccurredAt).Unix()/3600)
+	took := false
+	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO bot_event_seen(automation_id, rule_id, event_key, seen_at) VALUES(?, 'tell_owner', ?, ?)`,
+			botID, key, time.Now().UnixMilli())
+		if err == nil {
+			n, _ := res.RowsAffected()
+			took = n == 1
+		}
+		return err
+	})
+	if !took {
+		return
+	}
+	home, _, err := s.ensureBotHomeChat(ctx, botID)
+	if err != nil {
+		return
+	}
+	where := firstNonempty(ev.Subject, ev.Repo)
+	text := fmt.Sprintf("[Orca] @%s, who may not ask this bot, did something on GitHub (github.%s on %s): %s. Nothing was started; add them to Who can ask if they should.", ev.Actor, ev.Kind, where, firstNonempty(ev.URL, "https://github.com/"+ev.Repo))
+	s.postOrcaNoteItem(home, text)
+}
+
+// postOrcaNoteItem shows Orca's note in a chat: the person sees it; it is never a turn or its answer.
+func (s *runtimeServer) postOrcaNoteItem(sid, text string) {
+	m := s.agentSessions
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	rec := m.sessions[sid]
+	if rec == nil {
+		m.mu.Unlock()
+		return
+	}
+	u, _ := orcad.NewUUIDv4()
+	item := &agentRenderItem{ID: "orcanote_" + strings.ReplaceAll(u, "-", "")[:16], Kind: "assistant", Role: "assistant", Title: "Orca", Text: text, BotReply: true}
+	rec.Items = append(rec.Items, item)
+	rec.Sequence++
+	rec.UpdatedAt = time.Now().UnixMilli()
+	fence := rec.Fence
+	cp := *item
+	m.saveSessionLocked(rec)
+	m.mu.Unlock()
+	m.broadcastSessionEvent(sid, map[string]any{"type": "item", "sessionId": sid, "fence": fence, "item": &cp})
 }
 
 // claimGithubEvent records that the rule took the event; false when it already had.

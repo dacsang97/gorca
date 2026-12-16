@@ -272,7 +272,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 		return botTurnPreface{isBot: true, botGone: true}
 	}
 	name := botString(b, "name")
-	hash := botRulesHash(name, agent)
+	hash := botRulesHash(name, st.BotID, agent)
 	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx)}
 	if m.relayRoot != "" && isValidSafeIdentifier(sessionID) {
 		if st, err := os.Stat(filepath.Join(m.relayRoot, sessionID, "stderr.log")); err == nil {
@@ -312,10 +312,10 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 				memory = string(data)
 			}
 		}
-		parts = append(parts, buildBotPreamble(name, agent, soul, memory))
+		parts = append(parts, buildBotPreamble(name, st.BotID, agent, soul, memory))
 		p.sentPreamble = true
 	} else if st.RulesHash != hash {
-		parts = append(parts, buildBotRulesUpdate(name, agent))
+		parts = append(parts, buildBotRulesUpdate(name, st.BotID, agent))
 	}
 	if len(skipped) > 0 {
 		parts = append(parts, "[Orca: these skills in skills/ were not loaded: "+strings.Join(skipped, ", ")+". A skill loads only when its SKILL.md front matter has nothing but a name and a description (no allowed-tools, hooks, model, context or other keys), its folder name is plain, and the skills stay within 100 and 10 MB.]")

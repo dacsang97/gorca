@@ -536,6 +536,14 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			break
 		}
 	}
+	if m, ok := p.Updates["members"]; ok {
+		// GitHub people by their numeric id (looked up through gh before any lock is taken).
+		resolved, err := s.resolveGithubMembers(ctx, m)
+		if err != nil {
+			return nil, err
+		}
+		p.Updates["members"] = resolved
+	}
 	// Runs after botsMu is released: automation edits take the automations lock, which is never
 	// taken under botsMu.
 	var afterUnlock func()
