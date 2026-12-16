@@ -1239,8 +1239,8 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 			// As in Orca: a reply goes to the place that woke the bot, an Orca chat or a connector's.
 			return "connector.reply", p, nil, nil
 		}
-		if len(parts) == 3 && parts[1] == "work" {
-			return "bots.work." + kebabToCamel(parts[2]), p, nil, nil
+		if len(parts) == 3 && (parts[1] == "work" || parts[1] == "memory") {
+			return "bots." + parts[1] + "." + kebabToCamel(parts[2]), p, nil, nil
 		}
 		if len(parts) == 3 && parts[1] == "item" {
 			return "bots.items." + kebabToCamel(parts[2]), p, nil, nil

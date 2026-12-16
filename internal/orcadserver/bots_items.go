@@ -972,6 +972,7 @@ func (s *runtimeServer) itemsClose(ctx context.Context, raw json.RawMessage, sta
 	if err != nil {
 		return nil, err
 	}
+	s.journalItemClosed(ctx, uid)
 	return s.itemShowView(ctx, uid, false, 0)
 }
 
@@ -1146,6 +1147,7 @@ func (s *runtimeServer) ownerItemsStatus(ctx context.Context, raw json.RawMessag
 		return nil, botErr("invalid_argument", "Unknown status "+p.Status)
 	}
 	var uid string
+	changed := false
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
 		it, err := loadItemTx(ctx, tx, p.ref())
 		if err != nil {
@@ -1155,6 +1157,7 @@ func (s *runtimeServer) ownerItemsStatus(ctx context.Context, raw json.RawMessag
 		if it.Status == status {
 			return nil
 		}
+		changed = true
 		if _, err := addItemEventTx(ctx, tx, &it, "status", itemActor{Kind: "owner", Via: via}, map[string]any{"from": it.Status, "to": status}, true); err != nil {
 			return err
 		}
@@ -1174,6 +1177,9 @@ func (s *runtimeServer) ownerItemsStatus(ctx context.Context, raw json.RawMessag
 		return nil, err
 	}
 	s.deliverOwedItemMail(ctx)
+	if changed && (status == "done" || status == "canceled") {
+		s.journalItemClosed(ctx, uid)
+	}
 	return s.itemShowView(ctx, uid, false, 0)
 }
 

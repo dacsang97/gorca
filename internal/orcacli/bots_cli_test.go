@@ -34,3 +34,12 @@ func TestBotReplyCarriesTheChatsToolToken(t *testing.T) {
 		t.Error("worktree.ps gets a tool token")
 	}
 }
+
+func TestBotMemoryForgetMapsToItsMethod(t *testing.T) {
+	specs := effectiveCommandSpecs()
+	p := NormalizeCommandPositionals(specs, ParseArgs([]string{"bot", "memory", "forget", "--fact", "staging deploy"}, specs))
+	m, params, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
+	if err != nil || m != "bots.memory.forget" || params.(map[string]any)["fact"] != "staging deploy" {
+		t.Fatalf("bot memory forget: %q %+v %v", m, params, err)
+	}
+}

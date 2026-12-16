@@ -258,6 +258,13 @@ func (s *runtimeServer) startBotItemsSweep(ctx context.Context) {
 			passCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 			s.sweepBotItems(passCtx)
 			cancel()
+			// Tidy-ups run apart from the sweep (one may take minutes), one tick at a time.
+			if s.tidyTicking.CompareAndSwap(false, true) {
+				go func() {
+					defer s.tidyTicking.Store(false)
+					s.tickTidyUps(ctx, time.Now())
+				}()
+			}
 		}
 	}()
 }

@@ -543,6 +543,8 @@ func (s *runtimeServer) botTurnEnded(sessionID string, r agentTurnCompletionRece
 	if len(mailIDs) > 0 {
 		s.settleBotMail(sessionID, mailIDs, final, r.ReplyText, lostContext)
 	}
+	// MEMORY.md: what the turn added is recorded as this chat's; what it dropped goes back.
+	s.reconcileBotMemory(context.Background(), botID, sessionID)
 	if final == "could_not_finish" && s.botNotifies(sessionID, "couldNotFinish") {
 		m.emitStructuredAgentNotification(worktreeID, sessionID, "error")
 	}

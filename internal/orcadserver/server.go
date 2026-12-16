@@ -115,6 +115,9 @@ type runtimeServer struct {
 	github       *githubState     // GitHub through gh (bots P7), under metaMu
 	webhookState *webhookState    // local webhooks (bots P8), under metaMu
 	groupRuntime *botGroupRuntime // bot group rooms (bots P10), under metaMu
+	memoryState  *botMemoryState  // bots' memory locks (P11), under metaMu
+	tidyUpRuns   *tidyUpRunning   // tidy-ups under way (P11), under metaMu
+	tidyTicking  atomic.Bool      // the tidy-up tick is running
 
 	fileSavesMu sync.Mutex
 	fileSaves   map[string]*stagedFileSave

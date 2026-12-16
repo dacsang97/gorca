@@ -44,8 +44,6 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 	"bots.chats.search":         emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
 	"bots.chats.unseen":         emptyReadStub(map[string]any{"unseen": map[string]any{}}),
 	"bots.activity":             emptyReadStub(map[string]any{"activity": []any{}}),
-	"bots.memory.history":       emptyReadStub(map[string]any{"rows": []any{}}),
-	"bots.tidyUp.get":           emptyReadStub(map[string]any{"tidyUp": nil}),
 	"bots.tools.list":           emptyReadStub(map[string]any{"servers": []any{}, "hostMcpServers": false}),
 	"bots.import.sources":       emptyReadStub(map[string]any{"sources": []any{}}),
 	"bots.slack.state":          emptyReadStub(map[string]any{"connected": false}),
@@ -74,10 +72,9 @@ var botsMobileNotFoundReads = map[string]bool{
 // botsMobileWriteStubs: write methods Orca Mobile calls that later phases build. Never {"ok":true}.
 var botsMobileWriteStubs = map[string]bool{
 	"bots.sendRunAgain": true, "bots.kickoff.retry": true,
-	"bots.items.owner.mark": true,
-	"bots.memory.edit":      true, "bots.memory.forget": true, "bots.memory.undo": true,
-	"bots.tidyUp.now": true, "bots.tidyUp.undo": true, "bots.lookAround.lookNow": true,
-	"bots.suggestions.start": true, "bots.suggestions.dismiss": true,
+	"bots.items.owner.mark":   true,
+	"bots.lookAround.lookNow": true,
+	"bots.suggestions.start":  true, "bots.suggestions.dismiss": true,
 	"bots.upNext.seen": true, "bots.upNext.unseen": true,
 	"bots.tools.add": true, "bots.tools.remove": true, "bots.tools.connect": true,
 	"bots.takeOver": true, "bots.offer.answer": true, "bots.connect.start": true,
@@ -237,6 +234,36 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 			return nil, errBotsDisabled(), true
 		}
 		out, err := s.dispatchBotGroups(ctx, req)
+		return wrapBots(out, err)
+	case "bots.memory.forget", "bots.memory.edit", "bots.memory.history", "bots.memory.undo",
+		"bots.tidyUp.get", "bots.tidyUp.now", "bots.tidyUp.undo":
+		if !enabled {
+			if m == "bots.memory.history" {
+				return map[string]any{"rows": []any{}}, nil, true
+			}
+			if m == "bots.tidyUp.get" {
+				return map[string]any{"tidyUp": nil}, nil, true
+			}
+			return nil, errBotsDisabled(), true
+		}
+		var out any
+		var err error
+		switch m {
+		case "bots.memory.forget":
+			out, err = s.botsMemoryForget(ctx, req.Params)
+		case "bots.memory.edit":
+			out, err = s.botsMemoryEdit(ctx, req.Params)
+		case "bots.memory.history":
+			out, err = s.botsMemoryHistory(ctx, req.Params)
+		case "bots.memory.undo":
+			out, err = s.botsMemoryUndo(ctx, req.Params)
+		case "bots.tidyUp.get":
+			out, err = s.botsTidyUpGet(ctx, req.Params)
+		case "bots.tidyUp.now":
+			out, err = s.botsTidyUpNow(ctx, req.Params)
+		case "bots.tidyUp.undo":
+			out, err = s.botsTidyUpUndo(ctx, req.Params)
+		}
 		return wrapBots(out, err)
 	case "bots.connectors":
 		if !enabled {
@@ -509,12 +536,12 @@ type botUpdateParams struct {
 var botUpdatableFields = map[string]bool{
 	"name": true, "agent": true, "avatar": true, "avatarColor": true, "avatarOutfit": true,
 	"paused": true, "permissionMode": true, "notifications": true, "itemsStale": true,
-	"members": true, "githubOutsiders": true,
+	"members": true, "githubOutsiders": true, "tidyUp": true,
 }
 
 // botOwnerOnlyFields: who may ask the bot, and what an outsider's GitHub event does, are its
 // owner's to set, never an agent's (a bot could otherwise let anyone steer it).
-var botOwnerOnlyFields = map[string]bool{"members": true, "githubOutsiders": true}
+var botOwnerOnlyFields = map[string]bool{"members": true, "githubOutsiders": true, "tidyUp": true}
 
 func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botUpdateParams
@@ -595,6 +622,25 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		case "members", "githubOutsiders":
 			if err := checkBotGithubSettings(k, v); err != nil {
 				return nil, err
+			}
+		case "tidyUp":
+			if err := checkTidyUpSetting(v); err != nil {
+				return nil, err
+			}
+			// Turning it on, or moving its time, stamps when: only slots from then on run.
+			if m, ok := v.(map[string]any); ok {
+				prev := tidyUpSettingOf(cur)
+				now := float64(nowMillis())
+				if on, _ := m["on"].(bool); on && !prev.On {
+					m["since"] = now
+				} else if prev.Since > 0 {
+					m["since"] = float64(prev.Since)
+				}
+				if at, _ := m["at"].(string); at != "" && at != prev.At {
+					m["atSince"] = now
+				} else if prev.AtSince > 0 {
+					m["atSince"] = float64(prev.AtSince)
+				}
 			}
 		case "paused":
 			if on, _ := v.(bool); !on && botString(cur, "status") == botStatusImported {
