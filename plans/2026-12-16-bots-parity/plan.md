@@ -353,6 +353,7 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 ### P9: Native UI (UI only)
 - A Bots section in the sidebar, a bot tab on `chatpane` with a chat switcher, an Items panel with Needs-you answers, and settings (name, agent, permission mode, approval timeout, notifications, items stale, open SOUL and MEMORY).
 - It only calls RPC that P1–P8 already ship. It adds **no new runtime logic**.
+- **Owner edits to SOUL and MEMORY go through the record (from the P11 review, 2026-12-17).** The open SOUL/MEMORY button must not let a saved edit bypass the record. Saving MEMORY.md from the editor goes through `bots.memory.edit` (or `forget` for a removed line), or orcad updates its recorded copy and adds an `owner` history row when the owner saves. Otherwise the next turn end puts back lines the owner deleted.
 
 ### P10: Group chat (RPC and runtime; review #3)
 - Tables `bot_groups` and `bot_group_messages` (+operations, pending).
