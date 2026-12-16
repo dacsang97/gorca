@@ -389,7 +389,8 @@ type ChildEnvParams struct {
 // fence variables are stamped cleanly.
 func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 	env := make(map[string]string, len(p.ExtraEnv)+12)
-	toDelete := slices.Concat(inheritedIdentityExactVars, hostCredentialEnvKeys)
+	// Fig/Amazon Q wrapper markers belong to the parent terminal, not a fresh pane.
+	toDelete := slices.Concat(inheritedIdentityExactVars, hostCredentialEnvKeys, []string{"Q_TERM", "Q_TERM_TMUX", "QTERM_SESSION_ID"})
 	for k, v := range p.ExtraEnv {
 		if isInheritedOrcaIdentityKey(k) {
 			continue

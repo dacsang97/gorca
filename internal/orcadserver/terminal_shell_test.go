@@ -209,6 +209,23 @@ func TestChildEnvironmentKeepsHostCredentialsPrivate(t *testing.T) {
 	}
 }
 
+func TestFreshTerminalDoesNotInheritFigtermSession(t *testing.T) {
+	t.Setenv("Q_TERM", "parent")
+	t.Setenv("Q_TERM_TMUX", "parent")
+	t.Setenv("QTERM_SESSION_ID", "parent")
+
+	overrides, toDelete := BuildChildProcessEnv(ChildEnvParams{ExtraEnv: map[string]string{"Q_TERM": "explicit"}})
+	env := buildMergedExecEnv(overrides, toDelete)
+	if !slices.Contains(env, "Q_TERM=explicit") {
+		t.Fatal("child environment lost the explicit Figterm override")
+	}
+	for _, entry := range env {
+		if entry == "Q_TERM=parent" || strings.HasPrefix(entry, "Q_TERM_TMUX=") || strings.HasPrefix(entry, "QTERM_SESSION_ID=") {
+			t.Fatalf("fresh terminal inherited Figterm session marker %q", entry)
+		}
+	}
+}
+
 func TestTerminalChildColorEnvironment(t *testing.T) {
 	t.Setenv("COLORTERM", "24bit")
 	t.Run("interactive PTY from a dumb launcher", func(t *testing.T) {

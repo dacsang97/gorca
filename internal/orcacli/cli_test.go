@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 func TestFileCommandsResolveCWDPaths(t *testing.T) {
@@ -50,6 +52,43 @@ func TestFileCommandsResolveCWDPaths(t *testing.T) {
 				}
 			} else if err != nil || p["path"] != tc.want {
 				t.Fatalf("path = %q, error = %v; want %q", p["path"], err, tc.want)
+			}
+		})
+	}
+}
+
+func TestTerminalCLIResultHandleRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, rpcCode, wantError string
+	}{
+		{name: "valid", body: `{"terminal":{"handle":"term_1"}}`},
+		{name: "missing", body: `{"terminal":{}}`, wantError: "invalid_runtime_response"},
+		{name: "blank", body: `{"terminal":{"handle":"  "}}`, wantError: "invalid_runtime_response"},
+		{name: "wrong type", body: `{"terminal":{"handle":12}}`, wantError: "invalid_runtime_response"},
+		{name: "stale", rpcCode: "terminal_not_found", wantError: "terminal_not_found"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			key := "create"
+			var rpcErr *CLIError
+			if tc.rpcCode != "" {
+				key = "send"
+				rpcErr = rpcErrToCLIError(&orcarpc.RPCError{Code: tc.rpcCode, Message: "Terminal not found"}, "rt")
+			}
+			code := finishCLIResult(&out, &stderr, []string{"terminal", key}, "terminal."+key, "rt", json.RawMessage(tc.body), rpcErr, true, false)
+			var resp orcarpc.Response
+			if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+				t.Fatalf("invalid output: %s (%v)", out.String(), err)
+			}
+			if tc.wantError == "" {
+				if code != 0 || !resp.OK || !strings.Contains(string(resp.Result), "term_1") {
+					t.Fatalf("valid terminal handle lost (exit %d): %s", code, out.String())
+				}
+				return
+			}
+			if code == 0 || resp.OK || resp.Error == nil || resp.Error.Code != tc.wantError ||
+				!strings.Contains(resp.Error.Message, "terminal list") || !strings.Contains(resp.Error.Message, "same host") {
+				t.Fatalf("missing actionable terminal error (exit %d): %s", code, out.String())
 			}
 		})
 	}

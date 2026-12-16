@@ -1012,21 +1012,40 @@ func CandidateAdvertisedHostWithTailscale(explicitAddress, bindHost string, dete
 	if ts := detectTailscale(); ts != "" {
 		return ts
 	}
-	ifaces, err := net.Interfaces()
-	if err == nil {
-		for _, iface := range ifaces {
-			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+	ifaces, _ := net.Interfaces()
+	return candidatePairingLANHost(ifaces, (*net.Interface).Addrs)
+}
+
+func candidatePairingLANHost(ifaces []net.Interface, interfaceAddrs func(*net.Interface) ([]net.Addr, error)) string {
+	var vpn net.IP
+	for i := range ifaces {
+		iface := &ifaces[i]
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		name := iface.Name
+		if end := strings.IndexAny(name, " \t-"); end >= 0 {
+			name = name[:end]
+		}
+		isSSLCon := strings.EqualFold(name, "SSLCon")
+		addrs, _ := interfaceAddrs(iface)
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok {
 				continue
 			}
-			addrs, _ := iface.Addrs()
-			for _, a := range addrs {
-				if ipNet, ok := a.(*net.IPNet); ok && ipNet.IP != nil {
-					if v4 := ipNet.IP.To4(); v4 != nil && v4.IsPrivate() {
-						return v4.String()
-					}
+			if v4 := ipNet.IP.To4(); v4 != nil && v4.IsPrivate() {
+				if !isSSLCon {
+					return v4.String()
+				}
+				if vpn == nil {
+					vpn = v4
 				}
 			}
 		}
+	}
+	if vpn != nil {
+		return vpn.String()
 	}
 	return "127.0.0.1"
 }
