@@ -241,7 +241,7 @@ func TestBotMailAddressing(t *testing.T) {
 	if rec := e.session(sid); rec.Title != "Side job" || rec.Bot.Home {
 		t.Fatalf("new chat: %q home=%v", rec.Title, rec.Bot.Home)
 	}
-	if _, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Beta", "item": "3", "type": "status", "body": "x"}); rpcErr == nil || rpcErr.Code != "not_supported_yet" {
+	if _, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Beta", "item": "3", "type": "status", "body": "x"}); rpcErr == nil || rpcErr.Code != "not_found" {
 		t.Fatalf("--item: %+v", rpcErr)
 	}
 	if _, rpcErr := e.sendMail(t, map[string]any{"to": "bot:Nobody", "type": "status", "body": "x"}); rpcErr == nil || rpcErr.Code != "not_found" {

@@ -1,0 +1,126 @@
+package orcadserver
+
+// bots.db: a bot's Items (what it does for its owner and what it needs from them), their links
+// (workers, pull requests, URLs, files, automations) and their events. Item mail owed to a bot is
+// an event row marked mail='owed', written in the same transaction as the change that owes it;
+// delivery turns it into one orchestration message with a fixed id, so a restart never sends it
+// twice (bots_items_mail.go).
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+)
+
+var botItemsMigrations = []string{
+	// 1: items, links, events.
+	`CREATE TABLE items (
+		uid TEXT PRIMARY KEY,
+		number INTEGER NOT NULL UNIQUE,
+		owner_bot_id TEXT NOT NULL,
+		chat_id TEXT NOT NULL,
+		source TEXT NOT NULL,
+		made_by TEXT,
+		title TEXT NOT NULL,
+		description TEXT,
+		done_means TEXT,
+		status TEXT NOT NULL CHECK(status IN ('planned','working','waiting','needs_you','done','canceled')),
+		question_event INTEGER,
+		close_note TEXT,
+		version INTEGER NOT NULL,
+		last_event_id INTEGER NOT NULL,
+		last_activity_at INTEGER NOT NULL,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL,
+		closed_at INTEGER,
+		snoozed_until INTEGER,
+		wait_event INTEGER,
+		opened_at INTEGER
+	);
+	CREATE INDEX idx_items_owner_open ON items(owner_bot_id, status, last_activity_at DESC);
+	CREATE INDEX idx_items_waiting ON items(wait_event, uid) WHERE status = 'waiting';
+	CREATE TABLE item_links (
+		item_uid TEXT NOT NULL,
+		kind TEXT NOT NULL CHECK(kind IN ('dispatch','pr','url','file','automation')),
+		ref TEXT NOT NULL,
+		added_event INTEGER NOT NULL,
+		PRIMARY KEY (item_uid, kind, ref)
+	);
+	CREATE INDEX idx_item_links_ref ON item_links(kind, ref);
+	CREATE TABLE item_events (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		item_uid TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		actor TEXT NOT NULL,
+		body TEXT NOT NULL DEFAULT '{}',
+		at INTEGER NOT NULL,
+		mail TEXT NOT NULL DEFAULT 'none' CHECK(mail IN ('none','owed','sent'))
+	);
+	CREATE INDEX idx_item_events_item ON item_events(item_uid, id);
+	CREATE INDEX idx_item_events_mail_owed ON item_events(id) WHERE mail = 'owed';`,
+}
+
+// botItemsDB is the active profile's bots.db, opened (and migrated) on first use. One writer
+// connection: every write is a short transaction, so serializing them costs nothing.
+func (s *runtimeServer) botItemsDB() (*sql.DB, error) {
+	root, err := s.botsRoot()
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(filepath.Dir(root), "bots.db")
+	s.itemsDBMu.Lock()
+	defer s.itemsDBMu.Unlock()
+	if s.itemsDB != nil && s.itemsDBPath == path {
+		return s.itemsDB, nil
+	}
+	if s.itemsDB != nil {
+		_ = s.itemsDB.Close()
+		s.itemsDB = nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", profile.SQLiteWriterURI(path))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := migrateBotItems(context.Background(), db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	s.itemsDB, s.itemsDBPath = db, path
+	return db, nil
+}
+
+func migrateBotItems(ctx context.Context, db *sql.DB) error {
+	var version int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return err
+	}
+	if version > len(botItemsMigrations) {
+		return fmt.Errorf("bots.db is from a newer GOrca (version %d)", version)
+	}
+	for i := version; i < len(botItemsMigrations); i++ {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, botItemsMigrations[i]); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("bots.db migration %d: %w", i+1, err)
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+	return nil
+}

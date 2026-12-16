@@ -44,7 +44,6 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 	"bots.chats.search":         emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
 	"bots.chats.unseen":         emptyReadStub(map[string]any{"unseen": map[string]any{}}),
 	"bots.activity":             emptyReadStub(map[string]any{"activity": []any{}}),
-	"bots.items.owner.list":     emptyReadStub(map[string]any{"items": []any{}}),
 	"bots.memory.history":       emptyReadStub(map[string]any{"rows": []any{}}),
 	"bots.tidyUp.get":           emptyReadStub(map[string]any{"tidyUp": nil}),
 	"bots.groups.list":          emptyReadStub(map[string]any{"groups": []any{}}),
@@ -70,18 +69,16 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 
 // botsMobileNotFoundReads read one named thing; with nothing built there is nothing to find.
 var botsMobileNotFoundReads = map[string]bool{
-	"bots.items.owner.show": true,
-	"bots.groups.read":      true,
-	"bots.tools.details":    true,
-	"bots.share.view":       true,
+	"bots.groups.read":   true,
+	"bots.tools.details": true,
+	"bots.share.view":    true,
 }
 
 // botsMobileWriteStubs: write methods Orca Mobile calls that later phases build. Never {"ok":true}.
 var botsMobileWriteStubs = map[string]bool{
 	"bots.sendRunAgain": true, "bots.kickoff.retry": true,
-	"bots.items.owner.comment": true, "bots.items.owner.status": true, "bots.items.owner.snooze": true,
-	"bots.items.owner.opened": true, "bots.items.owner.mark": true,
-	"bots.memory.edit": true, "bots.memory.forget": true, "bots.memory.undo": true,
+	"bots.items.owner.mark": true,
+	"bots.memory.edit":      true, "bots.memory.forget": true, "bots.memory.undo": true,
 	"bots.tidyUp.now": true, "bots.tidyUp.undo": true, "bots.lookAround.lookNow": true,
 	"bots.suggestions.start": true, "bots.suggestions.dismiss": true,
 	"bots.upNext.seen": true, "bots.upNext.unseen": true,
@@ -153,6 +150,16 @@ func botErr(code, msg string) error { return &botRPCErr{code: code, msg: msg} }
 func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	m := req.Method
 	enabled := s.botsEnabled(ctx)
+	if botItemMethods[m] {
+		if !enabled {
+			if m == "bots.items.owner.list" || m == "bots.items.list" {
+				return map[string]any{"items": []any{}, "nextCursor": nil}, nil, true
+			}
+			return nil, errBotsDisabled(), true
+		}
+		out, rpcErr, _ := s.dispatchBotItems(ctx, m, req.Params)
+		return out, rpcErr, true
+	}
 	if botsBuiltWrites[m] || botsMobileWriteStubs[m] {
 		if !enabled {
 			return nil, errBotsDisabled(), true

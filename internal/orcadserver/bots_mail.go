@@ -44,9 +44,6 @@ func (s *runtimeServer) sessionOfToolToken(token string) string {
 // the mail. callerMailbox is the sender's own chat, which may not mail itself.
 func (s *runtimeServer) resolveBotMailRecipient(ctx context.Context, to, chat, item, subject, callerMailbox string) (string, string, *orcarpc.RPCError) {
 	want := strings.TrimSpace(strings.TrimPrefix(to, "bot:"))
-	if strings.TrimSpace(item) != "" {
-		return "", "", rpcError("not_supported_yet", "--item mail arrives with bot Items; send without --item for now")
-	}
 	if want == "" {
 		return "", "", rpcError("invalid_argument", "Name a bot: --to bot:<name>")
 	}
@@ -325,6 +322,8 @@ func botMailTurnText(msgs []orchMessage, cli string) string {
 			fmt.Fprintf(&b, "Answer it with `%s orchestration reply --id %s --body-file <file>` (write the answer to a file first).\n", cli, msg.ID)
 		case "worker_done":
 			b.WriteString("A worker you started finished; its report is above.\n")
+		case "item":
+			fmt.Fprintf(&b, "This is about your item %d. Answer on the item: `%s bot item comment %d --text '...'`, or change it with `%s bot item set %d`.\n", msg.ItemNumber, cli, msg.ItemNumber, cli, msg.ItemNumber)
 		default:
 			b.WriteString("No reply is needed.\n")
 		}
@@ -506,7 +505,7 @@ func (s *runtimeServer) prepareBotMail(ctx context.Context, method string, p *or
 	}
 	if !toBot || method != "orchestration.send" {
 		if strings.TrimSpace(p.Item) != "" {
-			return rpcError("not_supported_yet", "--item arrives with bot Items")
+			return rpcError("invalid_argument", "--item goes with --to bot:<name>")
 		}
 		return nil
 	}
@@ -536,10 +535,30 @@ func (s *runtimeServer) prepareBotMail(ctx context.Context, method string, p *or
 			return rpcErr
 		}
 	}
-	mailbox, botID, rpcErr := s.resolveBotMailRecipient(ctx, to, p.Chat, p.Item, p.Subject, callerMailbox)
+	item := strings.TrimSpace(p.Item)
+	chat := p.Chat
+	var itemNumber int64
+	if item != "" {
+		// --item: the chat that owns the bot's item takes the mail (or its Home Chat once closed).
+		botID := s.botIDByName(ctx, strings.TrimPrefix(to, "bot:"))
+		it, err := s.botItemRoute(ctx, botID, item)
+		if err != nil {
+			return botsRPCError(err)
+		}
+		chat, itemNumber = it.ChatID, it.Number
+		if typ == "status" {
+			// A status on an item is recorded there, not delivered.
+			if err := s.recordItemStatusMail(ctx, it, from, p.Subject, firstNonempty(p.Body, p.Message)); err != nil {
+				return botsRPCError(err)
+			}
+			p.ItemRecorded = true
+		}
+	}
+	mailbox, botID, rpcErr := s.resolveBotMailRecipient(ctx, to, chat, "", p.Subject, callerMailbox)
 	if rpcErr != nil {
 		return rpcErr
 	}
+	p.ItemNumber = itemNumber
 	p.To, p.BotID, p.SenderVerified = mailbox, botID, verified
 	p.SenderTrusted = callerMailbox != "" || s.isBotsWorkerTerminal(p.VerifiedTerminal, botID)
 	return nil
@@ -690,4 +709,17 @@ func (s *runtimeServer) prepareBotReply(p *orchSendParams, callerMailbox string)
 	p.From, p.BotID, p.SenderVerified = from, botID, verified
 	p.SenderTrusted = callerMailbox != "" || s.isBotsWorkerTerminal(p.VerifiedTerminal, botID)
 	return nil
+}
+
+func (s *runtimeServer) botIDByName(ctx context.Context, want string) string {
+	bots, err := s.normalizedBots(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, b := range bots {
+		if botString(b, "id") == want || strings.EqualFold(botString(b, "name"), want) {
+			return botString(b, "id")
+		}
+	}
+	return ""
 }

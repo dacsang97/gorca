@@ -6,6 +6,7 @@ import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -71,6 +72,11 @@ type runtimeServer struct {
 	termTokenKey []byte
 	// terminalLiveForTest stands in for the PTY host's live check in tests.
 	terminalLiveForTest func(handle string) bool
+	// itemsDB: the active profile's bots.db (bots_items_db.go).
+	itemsMu     sync.Mutex // serializes item writes; taken alone (bots_items.go)
+	itemsDBMu   sync.Mutex
+	itemsDB     *sql.DB
+	itemsDBPath string
 
 	identMu     sync.RWMutex
 	identity    *paired.HostIdentity
@@ -424,6 +430,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		go mux.routeEvents()
 		s.startAgentPresenceWatcher(ctx)
 		s.startOrchestrationDelivery(ctx)
+		s.startBotItemsSweep(ctx)
 	}
 	wsHandler := paired.NewWithRegistry(paired.ServerOptions{
 		KeyFunc:     s.currentE2EEKey,

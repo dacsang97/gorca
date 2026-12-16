@@ -1,0 +1,259 @@
+package orcadserver
+
+// Item mail and upkeep. An owner's change to an item (a comment, an answer, a status, a handoff)
+// and Orca's own check-backs owe the item's bot mail: an item_events row marked mail='owed',
+// written in the same transaction as the change. deliverOwedItemMail turns each owed event into
+// one orchestration message whose id is fixed by the event (msg_item_<event id>), marks the event
+// sent, and delivers it as bot mail. A restart at any point sends it at most once: the message is
+// created only if it does not exist yet, and delivery itself skips ids the chat already has.
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+type owedItemEvent struct {
+	ID                     int64
+	Kind, Actor, Body      string
+	ItemUID, BotID, ChatID string
+	Number                 int64
+	Title                  string
+}
+
+// deliverOwedItemMail sends every owed item event to its bot's chat (as recorded on the item).
+func (s *runtimeServer) deliverOwedItemMail(ctx context.Context) {
+	h := s.orchestration
+	if h == nil {
+		return
+	}
+	db, err := s.botItemsDB()
+	if err != nil {
+		return
+	}
+	s.itemsMu.Lock()
+	rows, err := db.QueryContext(ctx, `SELECT e.id, e.kind, e.actor, e.body, i.uid, i.owner_bot_id, i.chat_id, i.number, i.title
+		FROM item_events e JOIN items i ON i.uid = e.item_uid WHERE e.mail = 'owed' ORDER BY e.id LIMIT 200`)
+	var owed []owedItemEvent
+	if err == nil {
+		for rows.Next() {
+			var e owedItemEvent
+			if rows.Scan(&e.ID, &e.Kind, &e.Actor, &e.Body, &e.ItemUID, &e.BotID, &e.ChatID, &e.Number, &e.Title) == nil {
+				owed = append(owed, e)
+			}
+		}
+		_ = rows.Close()
+	}
+	s.itemsMu.Unlock()
+	if len(owed) == 0 {
+		return
+	}
+	// 1. One message per event, id fixed by the event: created only if it is not there yet.
+	mailboxes := map[string]bool{}
+	h.mu.Lock()
+	for _, e := range owed {
+		id := fmt.Sprintf("msg_item_%d", e.ID)
+		if h.messageLocked(id) != nil {
+			continue
+		}
+		subject, body := itemMailText(e)
+		h.state.Messages = append(h.state.Messages, &orchMessage{
+			ID: id, From: itemMailSender(e.Actor), To: sessionMailbox(e.ChatID), Type: "item",
+			Subject: subject, Body: body, BotID: e.BotID, ItemNumber: e.Number,
+			SenderVerified: true, CreatedAt: time.Now().UnixMilli(),
+		})
+		mailboxes[sessionMailbox(e.ChatID)] = true
+	}
+	h.saveLocked()
+	h.mu.Unlock()
+	// 2. Only now is the event sent.
+	s.itemsMu.Lock()
+	for _, e := range owed {
+		_, _ = db.ExecContext(ctx, `UPDATE item_events SET mail = 'sent' WHERE id = ? AND mail = 'owed'`, e.ID)
+		mailboxes[sessionMailbox(e.ChatID)] = true
+	}
+	s.itemsMu.Unlock()
+	// 3. Delivery, as any bot mail.
+	for mb := range mailboxes {
+		s.deliverMail(ctx, mb)
+	}
+}
+
+func itemMailSender(actor string) string {
+	var a itemActor
+	_ = json.Unmarshal([]byte(actor), &a)
+	if a.Kind == "orca" {
+		return "orca"
+	}
+	return "owner"
+}
+
+// itemMailText says what changed on the item, for the bot that owns it.
+func itemMailText(e owedItemEvent) (string, string) {
+	var b struct {
+		Text   string `json:"text"`
+		From   string `json:"from"`
+		To     string `json:"to"`
+		Answer *struct {
+			Ask    int    `json:"ask"`
+			Option string `json:"option"`
+		} `json:"answer"`
+		StatusTo string `json:"statusTo"`
+	}
+	_ = json.Unmarshal([]byte(e.Body), &b)
+	subject := fmt.Sprintf("Item %d: %s", e.Number, e.Title)
+	var parts []string
+	switch e.Kind {
+	case "commented":
+		if itemMailSender(e.Actor) == "orca" {
+			parts = append(parts, b.Text)
+			break
+		}
+		if b.Answer != nil {
+			parts = append(parts, fmt.Sprintf("Your owner answered question %d: %s", b.Answer.Ask+1, b.Answer.Option))
+		}
+		if strings.TrimSpace(b.Text) != "" {
+			parts = append(parts, "Your owner commented:\n"+b.Text)
+		}
+		if b.StatusTo != "" {
+			parts = append(parts, "The item is back to "+b.StatusTo+".")
+		}
+	case "status":
+		parts = append(parts, fmt.Sprintf("Your owner moved it from %s to %s.", b.From, b.To))
+	case "reassigned":
+		parts = append(parts, "Your owner handed this item to you.")
+	default:
+		parts = append(parts, "The item changed ("+e.Kind+").")
+	}
+	return subject, strings.Join(parts, "\n\n")
+}
+
+// ---------- check-backs ----------
+
+// sweepBotItems adds a check-back to each item that has waited itemCheckBackAge with nothing set
+// to wake its bot (no automation linked) and no check-back since, then delivers owed mail.
+func (s *runtimeServer) sweepBotItems(ctx context.Context) {
+	db, err := s.botItemsDB()
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-itemCheckBackAge).UnixMilli()
+	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT `+itemColumns+` FROM items i WHERE status = 'waiting'
+			AND NOT EXISTS (SELECT 1 FROM item_links l WHERE l.item_uid = i.uid AND l.kind = 'automation')
+			AND (SELECT at FROM item_events WHERE id = i.wait_event) < ?
+			AND NOT EXISTS (SELECT 1 FROM item_events c WHERE c.item_uid = i.uid AND c.id > i.wait_event AND c.kind = 'commented'
+				AND json_extract(c.actor, '$.why') = 'check_back')`, cutoff)
+		if err != nil {
+			return err
+		}
+		var due []botItem
+		for rows.Next() {
+			if it, err := scanItem(rows); err == nil {
+				due = append(due, it)
+			}
+		}
+		_ = rows.Close()
+		for i := range due {
+			text := fmt.Sprintf("Orca: item %d has waited %d days with nothing set to wake you. Check what it waits on, and either pick it up, set a wait, or close it.", due[i].Number, int(itemCheckBackAge.Hours()/24))
+			if _, err := addItemEventTx(ctx, tx, &due[i], "commented", itemActor{Kind: "orca", Why: "check_back"}, map[string]any{"text": text}, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	_ = db
+	s.deliverOwedItemMail(ctx)
+}
+
+// startBotItemsSweep runs owed-mail delivery and check-backs every minute.
+func (s *runtimeServer) startBotItemsSweep(ctx context.Context) {
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			if !s.botsEnabled(ctx) {
+				continue
+			}
+			passCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			s.sweepBotItems(passCtx)
+			cancel()
+		}
+	}()
+}
+
+// ---------- orchestration with --item ----------
+
+// botItemRoute resolves --item for mail to bot:<name>: the item must be that bot's, and the mail
+// goes to the chat that owns it. A status is recorded on the item instead of mailed.
+func (s *runtimeServer) botItemRoute(ctx context.Context, botID, item string) (botItem, error) {
+	db, err := s.botItemsDB()
+	if err != nil {
+		return botItem{}, err
+	}
+	it, err := loadItemTx(ctx, db, item)
+	if err != nil {
+		return it, err
+	}
+	if it.OwnerBotID != botID {
+		return it, botErr("not_found", fmt.Sprintf("Item %s is not this bot's", item))
+	}
+	return it, nil
+}
+
+// recordItemStatusMail keeps a --type status --item note as a comment on the item: nothing wakes
+// the bot for it; it reads it with bot item show.
+func (s *runtimeServer) recordItemStatusMail(ctx context.Context, it botItem, from, subject, body string) error {
+	text := strings.TrimSpace(strings.Join([]string{subject, body}, "\n\n"))
+	return s.itemTx(ctx, func(tx *sql.Tx) error {
+		cur, err := loadItemTx(ctx, tx, it.UID)
+		if err != nil {
+			return err
+		}
+		_, err = addItemEventTx(ctx, tx, &cur, "commented", itemActor{Kind: "agent", From: from}, map[string]any{"text": text}, false)
+		return err
+	})
+}
+
+// linkWorkerToItem links a worker's dispatch to the item of the bot that started it and moves the
+// item to working.
+func (s *runtimeServer) linkWorkerToItem(ctx context.Context, botID, sid, item, dispatchID string) error {
+	return s.itemTx(ctx, func(tx *sql.Tx) error {
+		it, err := loadItemTx(ctx, tx, item)
+		if err != nil {
+			return err
+		}
+		if it.OwnerBotID != botID {
+			return botErr("forbidden", "Start workers only for your own items")
+		}
+		actor := itemActor{Kind: "bot", BotID: botID, SessionID: sid}
+		if err := addItemLinkTx(ctx, tx, &it, "dispatch", dispatchID, actor); err != nil {
+			return err
+		}
+		if it.Status == "planned" || it.Status == "waiting" {
+			if _, err := addItemEventTx(ctx, tx, &it, "status", actor, map[string]any{"from": it.Status, "to": "working", "why": "worker started"}, false); err != nil {
+				return err
+			}
+			if err := setItemStatusTx(ctx, tx, &it, "working"); err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE items SET wait_event = NULL WHERE uid = ?`, it.UID)
+		}
+		return err
+	})
+}
+
+// runGH runs the host's gh with the given arguments.
+func runGH(ctx context.Context, args ...string) (string, error) {
+	out, err := exec.CommandContext(ctx, "gh", args...).Output()
+	return string(out), err
+}

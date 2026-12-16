@@ -167,6 +167,12 @@ var fileBackedFlags = map[string]string{
 	"bodyFile":   "body",
 	"noteFile":   "note",
 	"promptFile": "prompt",
+	// bot item add/set/comment/cancel
+	"commentFile":     "comment",
+	"textFile":        "text",
+	"reasonFile":      "reason",
+	"descriptionFile": "description",
+	"doneMeansFile":   "doneMeans",
 }
 
 func inlineFileFlags(params map[string]any, cwd string) *CLIError {

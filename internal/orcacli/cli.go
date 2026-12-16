@@ -1227,6 +1227,9 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		case "bot chats open":
 			return "bots.chats.open", p, nil, nil
 		}
+		if len(parts) == 3 && parts[1] == "item" {
+			return "bots.items." + kebabToCamel(parts[2]), p, nil, nil
+		}
 		return "bots." + joinCamelTail(parts[1:]), p, nil, nil
 	}
 	if len(parts) >= 2 && parts[0] == "webhooks" {

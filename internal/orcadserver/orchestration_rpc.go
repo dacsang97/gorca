@@ -111,6 +111,8 @@ type orchMessage struct {
 	SenderVerified bool `json:"senderVerified,omitempty"`
 	// SenderTrusted: the bot's final answer may go back to it (bots_mail.go).
 	SenderTrusted bool `json:"senderTrusted,omitempty"`
+	// ItemNumber: mail about one of the bot's items (bots_items_mail.go).
+	ItemNumber int64 `json:"itemNumber,omitempty"`
 }
 
 type orchGate struct {
