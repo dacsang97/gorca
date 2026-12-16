@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
@@ -153,56 +152,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 
 			case splittree.TabChat:
 				sess := a.chatSession(tab.SessionID)
-				chatpane.Render(c, sess, chatpane.Callbacks{
-					Palette: p,
-					OnSend:  a.sendChatMessageAsync,
-					OnCancel: func(sessionID string) {
-						fence := a.chatFence(sessionID)
-						go func() {
-							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionCancel(context.Background(), sessionID, fence)
-							}
-						}()
-					},
-					OnSetOption: func(sessionID, key string, val any) {
-						fence := a.chatFence(sessionID)
-						valStr := fmt.Sprint(val)
-						go func() {
-							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionSetOption(context.Background(), sessionID, fence, key, valStr)
-							}
-						}()
-					},
-					OnFetchItem: func(sessionID, itemID string) {
-						go a.fetchChatItemDetail(sessionID, itemID)
-					},
-					OnRespondApprove: func(sessionID, reqID, decision string) {
-						fence := a.chatFence(sessionID)
-						go func() {
-							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionRespondToApproval(context.Background(), sessionID, fence, reqID, 1, decision)
-							}
-						}()
-					},
-					OnRespondAnswer: func(sessionID, reqID, ans string) {
-						fence := a.chatFence(sessionID)
-						go func() {
-							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionRespondToQuestion(context.Background(), sessionID, fence, reqID, 1, []orcarpc.QuestionAnswer{
-									{QuestionID: reqID, OptionIDs: []string{}, Other: ans},
-								})
-							}
-						}()
-					},
-					OnRewind: func(sessionID, turnID string) {
-						fence := a.chatFence(sessionID)
-						go func() {
-							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionRewind(context.Background(), sessionID, fence, turnID, "")
-							}
-						}()
-					},
-				})
+				chatpane.Render(c, sess, a.chatCallbacks(p))
 
 			case splittree.TabEditor:
 				a.mu.RLock()

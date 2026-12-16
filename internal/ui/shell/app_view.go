@@ -16,6 +16,7 @@ import (
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/automations"
+	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/browserpane"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
@@ -153,6 +154,8 @@ type App struct {
 
 	Sidebar                *sidebar.State
 	Automations            *automations.State
+	Bots                   *bots.State
+	botsMeta               botsMeta
 	activeSection          string
 	autoPollMu             sync.Mutex
 	autoPollCancel         context.CancelFunc
@@ -216,6 +219,7 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		BaseLayoutPath: layoutPath,
 		Sidebar:        sidebar.NewState(),
 		Automations:    automations.NewState(),
+		Bots:           bots.NewState(),
 		activeSection:  apprail.SectionWorkspaces,
 		Explorer:       explorer.NewTreeState(),
 		Search:         &explorer.SearchState{},
@@ -721,6 +725,8 @@ func (a *App) View(c *ui.Context) {
 				ActiveSection:        section,
 				SidebarCollapsed:     a.Layout.SidebarCollapsed,
 				AutomationsAttention: a.Automations != nil && a.Automations.HasAttention(),
+				ShowBots:             a.botsMeta.enabled.Load(),
+				BotsAttention:        a.botsAttention(),
 				PairedMobiles:        snap.Runtime.PairedMobiles,
 				Palette:              pal,
 				OnSelectWorkspaces: func() {
@@ -735,13 +741,19 @@ func (a *App) View(c *ui.Context) {
 					nextSec, _ := apprail.HandleAutomationsClick(a.Layout.SidebarCollapsed)
 					a.SetActiveSection(nextSec)
 				},
+				OnSelectBots: func() { a.SetActiveSection(apprail.SectionBots) },
 				OnOpenPairing:  a.openPairing,
 				OnOpenSettings: a.openSettingsWindow,
 			})
 		}
 
+		a.pollBotsMeta()
 		if section == apprail.SectionAutomations {
 			automations.Render(c, a.Automations, a.automationsCallbacks(snap, pal, railVisible))
+			return
+		}
+		if section == apprail.SectionBots {
+			bots.Render(c, a.Bots, a.botsCallbacks(pal, railVisible))
 			return
 		}
 
