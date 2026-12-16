@@ -683,6 +683,8 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 			return nil, rpcError("invalid_argument", "Automation prompt cannot be empty")
 		}
 		next.Prompt = *p.Prompt
+		// The words are now whoever wrote them last: this chat's, or the owner's.
+		next.MadeInChat = callerSID
 	}
 	if raw, ok := patchFields["precheck"]; ok {
 		pc, pcErr := parseAndNormalizePrecheck(raw, true, next.Precheck)
@@ -1022,14 +1024,19 @@ func (m *agentSessionManager) deliverBotRunTurn(ctx context.Context, sid, text, 
 			return nil
 		}
 	}
-	// An automation's turn counts toward the chat's unattended turns an hour, like mail.
-	if len(recentBotMailTurns(rec.Bot.MailTurnTimes, time.Now())) >= botMailTurnsPerHour {
+	// An automation's turn counts toward the chat's unattended turns an hour, like mail: once,
+	// when it starts (applyLocked); one still queued counts here against the cap.
+	queued := 0
+	for _, q := range rec.QueuedMessages {
+		if q.Automation {
+			queued++
+		}
+	}
+	if len(recentBotMailTurns(rec.Bot.MailTurnTimes, time.Now()))+queued >= botMailTurnsPerHour {
 		m.mu.Unlock()
 		return errBotChatCapped
 	}
 	if rec.Status == "running" || rec.AwaitingTurnEnd {
-		// Counted now, since it starts later as a queued turn.
-		rec.Bot.MailTurnTimes = append(recentBotMailTurns(rec.Bot.MailTurnTimes, time.Now()), time.Now().UnixMilli())
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{MessageID: msgID, Text: text, State: "waiting", Unattended: true, Automation: true})
 		rec.Sequence++
 		err := m.saveSessionLocked(rec)
@@ -1126,6 +1133,14 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 	}
 	msgID := botRunMessageID(run.ID)
 	m := s.agentSessions
+	// The chat is on the run before its message goes, so a restart in between follows that
+	// message (queued or started) instead of running it again.
+	wsID := "folder:" + botString(b, "folderWorkspaceId")
+	name := botString(b, "name")
+	run.SessionKind, run.ChatSessionID = "chat", &sid
+	run.WorkspaceID, run.WorkspaceDisplayName = &wsID, &name
+	run.TerminalSessionID, run.TerminalPaneKey, run.TerminalPtyID = nil, nil, nil
+	save(run)
 	if err := m.deliverBotRunTurn(runCtx, sid, botRunPrompt(auto, run, time.Now()), msgID); err != nil {
 		if errors.Is(err, errBotChatCapped) {
 			// Held: a wait tries again shortly; the owner hears the chat is capped.
@@ -1136,18 +1151,24 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 		fail(botsRPCError(err).Message)
 		return
 	}
-	go s.broadcastSessionTabsUpdated("folder:" + botString(b, "folderWorkspaceId"))
+	go s.broadcastSessionTabsUpdated(wsID)
 	now := time.Now().UnixMilli()
-	wsID := "folder:" + botString(b, "folderWorkspaceId")
-	name := botString(b, "name")
-	run.SessionKind, run.ChatSessionID = "chat", &sid
-	run.WorkspaceID, run.WorkspaceDisplayName = &wsID, &name
-	run.TerminalSessionID, run.TerminalPaneKey, run.TerminalPtyID = nil, nil, nil
 	run.Status, run.DispatchedAt, run.LaunchedAt = "dispatched", &now, &now
 	save(run)
 	clearTransition()
+	svc.finishBotRun(runCtx, store, profileID, auto, run, time.Duration(auto.EffectiveRunTimeoutMinutes())*time.Minute)
+}
 
-	execCtx, cancel := context.WithTimeout(runCtx, time.Duration(auto.EffectiveRunTimeoutMinutes())*time.Minute)
+// finishBotRun waits for a delivered run's turn to end, sends its result where its target says,
+// and saves how it ended.
+func (svc *AutomationService) finishBotRun(runCtx context.Context, store *profile.Store, profileID string, auto Automation, run AutomationRun, budget time.Duration) {
+	s := svc.s
+	t := auto.botTarget()
+	if t == nil || run.ChatSessionID == nil {
+		return
+	}
+	sid, msgID := *run.ChatSessionID, botRunMessageID(run.ID)
+	execCtx, cancel := context.WithTimeout(runCtx, budget)
 	defer cancel()
 	final, execErr := svc.awaitBotRunTurn(execCtx, store, profileID, sid, msgID, auto.AgentID, run)
 	if runCtx.Err() != nil {
@@ -1164,9 +1185,12 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 		final.Status, final.Error = "dispatch_failed", &msg
 	}
 	if final.Status == "completed" {
-		final = s.deliverBotRunResult(runCtx, auto, *t, final, b)
+		if b, bErr := s.resolveAutomationBot(runCtx, t.BotID); bErr == nil && botString(b, "id") == t.BotID {
+			final = s.deliverBotRunResult(runCtx, auto, *t, final, b)
+		}
 	}
-	save(final)
+	_ = svc.saveRunMutation(context.Background(), store, profileID, final)
+	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "run")
 	if final.Status == "dispatch_failed" && final.ErrorCode != "runCancelled" {
 		svc.notifyRunOutcome(auto, final)
 	}
@@ -1316,65 +1340,49 @@ func (s *runtimeServer) tellBotOwnerWaitDropped(ctx context.Context, auto Automa
 	go s.deliverMail(context.Background(), sessionMailbox(home))
 }
 
-// cancelBotRunMessage takes a run's message off its chat's queue, so a run marked interrupted
-// never starts later as well.
-func (m *agentSessionManager) cancelBotRunMessage(sid, msgID string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rec := m.sessions[sid]
-	if rec == nil {
-		return
-	}
-	kept := rec.QueuedMessages[:0]
-	for _, q := range rec.QueuedMessages {
-		if q.MessageID != msgID {
-			kept = append(kept, q)
-		}
-	}
-	if len(kept) != len(rec.QueuedMessages) {
-		rec.QueuedMessages = kept
-		rec.Sequence++
-		m.saveSessionLocked(rec)
-	}
-}
-
-// reconcileStrandedBotRun settles a bot run orcad's restart found under way: one still running
-// in its chat is followed again; one that hadn't started, or whose turn ended without a clean
-// answer, is marked interrupted (a wait keeps its one run). Reports whether it handled r.
+// reconcileStrandedBotRun settles a bot run orcad's restart found under way. Its message, queued
+// or started in its chat, is followed again to the end of its turn; one that never reached the
+// chat is marked interrupted (a wait keeps its one run and tries again).
 func (svc *AutomationService) reconcileStrandedBotRun(ctx context.Context, store *profile.Store, profileID string, auto Automation, r AutomationRun) {
 	m := svc.s.agentSessions
 	interrupt := func() {
-		if m != nil && r.ChatSessionID != nil {
-			m.cancelBotRunMessage(*r.ChatSessionID, botRunMessageID(r.ID))
-		}
 		msg := "Orca restarted while this run was under way."
 		r.Status, r.Error, r.ErrorCode = "dispatch_failed", &msg, botRunInterrupted
 		_ = svc.saveRunMutation(ctx, store, profileID, r)
 		svc.s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "run")
 	}
-	if r.Status != "dispatched" || m == nil || r.ChatSessionID == nil || *r.ChatSessionID == "" {
+	if m == nil || r.ChatSessionID == nil || *r.ChatSessionID == "" {
 		interrupt()
 		return
 	}
-	sid := *r.ChatSessionID
-	turnID := r.ChatTurnID
-	if turnID == "" {
-		turnID, _ = m.botRunTurnID(sid, botRunMessageID(r.ID))
-	}
-	if turnID == "" {
+	if _, gone := m.botRunTurnID(*r.ChatSessionID, botRunMessageID(r.ID)); gone {
 		interrupt()
 		return
 	}
-	r.ChatTurnID = turnID
-	settled, updated, _ := svc.inspectStructuredChatTurnState(m, sid, turnID, auto.AgentID, r)
-	if !settled {
-		svc.resumeRecoveredChatObserver(ctx, profileID, auto, r, sid, turnID, auto.AgentID)
+	if r.Status == "dispatching" {
+		now := time.Now().UnixMilli()
+		r.Status, r.DispatchedAt, r.LaunchedAt = "dispatched", &now, &now
+		_ = svc.saveRunMutation(ctx, store, profileID, r)
+	}
+	lane := svc.getOrCreateLane(auto.ID)
+	runCtx, runCancel := context.WithCancel(ctx)
+	lane.mu.Lock()
+	if lane.activeRunID != "" {
+		lane.mu.Unlock()
+		runCancel()
 		return
 	}
-	if updated.Status != "completed" {
-		interrupt()
-		return
-	}
-	_ = svc.saveRunMutation(ctx, store, profileID, updated)
-	svc.s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "run")
+	lane.activeRunID, lane.activeCancel = r.ID, runCancel
+	lane.mu.Unlock()
+	go func() {
+		defer func() {
+			runCancel()
+			lane.mu.Lock()
+			if lane.activeRunID == r.ID {
+				lane.activeRunID, lane.activeCancel = "", nil
+			}
+			lane.mu.Unlock()
+		}()
+		svc.finishBotRun(runCtx, store, profileID, auto, r, svc.remainingWatchdogDuration(auto, r))
+	}()
 }

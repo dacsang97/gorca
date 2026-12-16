@@ -113,8 +113,24 @@ func (svc *AutomationService) authorizeAutomationCall(ctx context.Context, princ
 	} else {
 		id := firstNonempty(rawString(f["id"]), rawString(f["automation"]), rawString(f["automationId"]))
 		store := svc.s.catalog.currentStore()
-		if id != "" && store != nil {
-			if autos, _, lErr := loadAutomationSnapshotFromStore(ctx, store); lErr == nil {
+		if store != nil {
+			autos, runs, lErr := loadAutomationSnapshotFromStore(ctx, store)
+			if lErr != nil {
+				return rpcError("runtime_error", lErr.Error())
+			}
+			if method == "automation.cancelRun" {
+				// The run says whose it is; an automation id that isn't the run's is refused.
+				runID := firstNonempty(rawString(f["runId"]), rawString(f["run"]))
+				for _, r := range runs {
+					if r.ID == runID {
+						if id != "" && id != r.AutomationID {
+							return rpcError("not_found", "That run is not this automation's")
+						}
+						id = r.AutomationID
+					}
+				}
+			}
+			if id != "" {
 				for _, a := range autos {
 					if a.ID == id && a.isBotAutomation() {
 						isBot = true

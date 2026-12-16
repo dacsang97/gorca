@@ -1573,6 +1573,16 @@ func (svc *AutomationService) handleCancelRun(ctx context.Context, principal *pa
 	}
 	autoID := strings.TrimSpace(firstNonempty(p.AutomationID, p.ID))
 	runID := strings.TrimSpace(firstNonempty(p.RunID, p.Run))
+	if autoID == "" && runID != "" {
+		// A run names its automation.
+		if _, runs, lErr := loadAutomationSnapshotFromStore(ctx, store); lErr == nil {
+			for _, r := range runs {
+				if r.ID == runID {
+					autoID = r.AutomationID
+				}
+			}
+		}
+	}
 	if autoID == "" || runID == "" {
 		return nil, rpcError("invalid_argument", "Both automationId and runId are required")
 	}

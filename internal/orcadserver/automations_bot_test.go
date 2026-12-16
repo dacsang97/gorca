@@ -617,67 +617,70 @@ func TestBotAutomationTurnHasOrcasPrefaceAndAFencedPrompt(t *testing.T) {
 	}
 }
 
-func TestBotWaitInterruptedByARestartIsKeptAndRetriedOnce(t *testing.T) {
+func (e *mailEnv) saveRun(t *testing.T, r AutomationRun) {
+	t.Helper()
+	store := e.srv.catalog.currentStore()
+	if err := mutateAutomationsInStore(context.Background(), store, store.ActiveProfileID(), true, true, func(a []Automation, r0 []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		return a, append([]AutomationRun{r}, r0...), false, true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBotRunCutOffByARestartIsFollowedOrRetried(t *testing.T) {
 	e := newMailEnv(t)
 	ctx := context.Background()
-	by := time.Now().Add(time.Hour)
-	id := e.mustAuto(t, "automation.create", map[string]any{
-		"name": "Remind", "prompt": "Remind me.",
-		"bot": map[string]any{"botId": e.alpha, "runsIn": "chat"}, "once": map[string]any{"by": by.UnixMilli()},
-	})["automation"].(map[string]any)["id"].(string)
 	svc := e.srv.ensureAutomations()
 	pid := e.srv.catalog.currentStore().ActiveProfileID()
-	// The run's message is queued behind a running turn when orcad stops.
-	e.m.mu.Lock()
-	e.m.sessions[e.alphaHome].AwaitingTurnEnd = true
-	e.m.mu.Unlock()
-	interruptOnce := func(at time.Time) {
-		t.Helper()
-		e.tickAt(t, at)
-		var r AutomationRun
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) && r.ID == "" {
-			for _, x := range runsOf(e, t, id) {
-				if x.Status == "dispatched" {
-					r = x
-				}
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		if r.ID == "" {
-			t.Fatalf("no dispatched run: %+v", runsOf(e, t, id))
-		}
-		waitFor(t, "a dispatched run", func() bool {
-			for _, x := range runsOf(e, t, id) {
-				if x.Status == "dispatched" {
-					r = x
-					return true
-				}
-			}
-			return false
-		})
-		svc.drainAllLanes() // orcad stops
-		svc.reconcileStrandedRuns(ctx, pid)
-		for _, x := range runsOf(e, t, id) {
-			if x.ID == r.ID && (x.Status != "dispatch_failed" || x.ErrorCode != botRunInterrupted) {
-				t.Fatalf("not marked interrupted: %+v", x)
-			}
-		}
-		if q := e.session(e.alphaHome).QueuedMessages; len(q) != 0 {
-			t.Fatalf("the interrupted run's message stayed queued: %+v", q)
-		}
+	by := time.Now().Add(time.Hour)
+	mk := func(name string) string {
+		return e.mustAuto(t, "automation.create", map[string]any{
+			"name": name, "prompt": name + " prompt.",
+			"bot": map[string]any{"botId": e.alpha, "runsIn": "chat"}, "once": map[string]any{"by": by.UnixMilli()},
+		})["automation"].(map[string]any)["id"].(string)
 	}
-	interruptOnce(by.Add(time.Minute))
-	if e.automation(t, id) == nil {
-		t.Fatal("an interrupted wait was removed as finished")
+
+	// 1. Its message was queued behind the owner's turn when orcad stopped: it is followed, not run again.
+	id := mk("Queued")
+	e.send(t, ctx, e.alphaHome, "owner is talking")
+	e.tickAt(t, by.Add(time.Minute))
+	e.waitRunStatus(t, id, "dispatched")
+	svc.drainAllLanes() // orcad stops
+	svc.reconcileStrandedRuns(ctx, pid)
+	if got := runsOf(e, t, id); len(got) != 1 || got[0].Status != "dispatched" {
+		t.Fatalf("a delivered run was not followed: %+v", got)
 	}
-	// Not again at once; once more after the retry delay.
+	e.claude(e.alphaHome, claudeInit, claudeResult("Hi owner.", "u1")) // the owner's turn ends; the run's starts
+	e.waitTurnIn(t, e.alphaHome, "Queued prompt.")
+	e.claude(e.alphaHome, claudeResult("Done.", "u2"))
+	e.waitRunStatus(t, id, "completed")
 	e.tickAt(t, by.Add(2*time.Minute))
-	if n := len(runsOf(e, t, id)); n != 1 {
-		t.Fatalf("retried at once: %d runs", n)
+	if e.automation(t, id) != nil {
+		t.Fatal("a finished wait was kept")
 	}
-	interruptOnce(by.Add(botWaitRetryAfter + 2*time.Minute))
-	e.tickAt(t, by.Add(2*botWaitRetryAfter+3*time.Minute))
+
+	// 2. One that never reached its chat is interrupted: kept, and tried again once after a pause.
+	id = mk("Lost")
+	at := by.Add(time.Minute).UnixMilli()
+	e.saveRun(t, AutomationRun{ID: "run-lost-1", AutomationID: id, Status: "dispatching", Trigger: "scheduled", SessionKind: "chat", ChatSessionID: &e.alphaHome, ScheduledFor: at, CreatedAt: at})
+	svc.reconcileStrandedRuns(ctx, pid)
+	if got := runsOf(e, t, id); len(got) != 1 || got[0].ErrorCode != botRunInterrupted {
+		t.Fatalf("not marked interrupted: %+v", got)
+	}
+	e.tickAt(t, by.Add(2*time.Minute))
+	if e.automation(t, id) == nil || len(runsOf(e, t, id)) != 1 {
+		t.Fatal("an interrupted wait was removed, or retried at once")
+	}
+	e.tickAt(t, by.Add(botWaitRetryAfter+2*time.Minute))
+	e.waitTurnIn(t, e.alphaHome, "Lost prompt.")
+
+	// 3. Interrupted twice: removed, and the Home Chat hears.
+	id = mk("Twice")
+	for i := 1; i <= 2; i++ {
+		msg := "restart"
+		e.saveRun(t, AutomationRun{ID: fmt.Sprintf("run-twice-%d", i), AutomationID: id, Status: "dispatch_failed", Error: &msg, ErrorCode: botRunInterrupted, Trigger: "scheduled", ScheduledFor: at, CreatedAt: at})
+	}
+	e.tickAt(t, by.Add(time.Hour))
 	if e.automation(t, id) != nil {
 		t.Fatal("a wait interrupted twice was kept")
 	}
@@ -691,6 +694,53 @@ func TestBotWaitInterruptedByARestartIsKeptAndRetriedOnce(t *testing.T) {
 	if !told {
 		t.Fatal("the owner's chat was not told the wait was removed")
 	}
+}
+
+func TestBotAutomationReviewFollowUps(t *testing.T) {
+	e := newMailEnv(t)
+	ctx := context.Background()
+	e.withBetaToken()
+	alpha := map[string]any{"callerToolToken": "tt_alpha"}
+	id := e.mustAuto(t, "automation.create", with(map[string]any{
+		"name": "A", "prompt": "Bot words.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "chat"},
+	}, alpha))["automation"].(map[string]any)["id"].(string)
+	// 1. Whoever writes the prompt last owns its words.
+	e.mustAuto(t, "automation.update", map[string]any{"id": id, "updates": map[string]any{"prompt": "Owner words."}})
+	if a := e.automation(t, id); a.MadeInChat != "" {
+		t.Fatalf("the owner's edit: %q", a.MadeInChat)
+	}
+	e.mustAuto(t, "automation.update", with(map[string]any{"id": id, "updates": map[string]any{"prompt": "Bot words again."}}, alpha))
+	if a := e.automation(t, id); a.MadeInChat != e.alphaHome {
+		t.Fatalf("the bot's edit: %q", a.MadeInChat)
+	}
+	// 3. A queued automation turn counts once, when it starts.
+	e.send(t, ctx, e.alphaHome, "owner is talking")
+	e.runNow(t, id)
+	e.waitRunStatus(t, id, "dispatched")
+	if n := len(e.session(e.alphaHome).Bot.MailTurnTimes); n != 0 {
+		t.Fatalf("counted while queued: %d", n)
+	}
+	e.claude(e.alphaHome, claudeInit, claudeResult("Hi.", "u1"))
+	e.waitTurnIn(t, e.alphaHome, "Bot words again.")
+	if n := len(e.session(e.alphaHome).Bot.MailTurnTimes); n != 1 {
+		t.Fatalf("counted %d times", n)
+	}
+	// 2. cancelRun by its run: the bot cancels its own; another bot's run is refused.
+	run := runsOf(e, t, id)[0]
+	betaID := e.mustAuto(t, "automation.create", map[string]any{
+		"name": "B", "prompt": "b", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+		"bot": map[string]any{"botId": e.beta},
+	})["automation"].(map[string]any)["id"].(string)
+	betaRun := AutomationRun{ID: "run-beta", AutomationID: betaID, Status: "dispatched", Trigger: "manual", CreatedAt: time.Now().UnixMilli()}
+	e.saveRun(t, betaRun)
+	if _, rpcErr := e.auto(t, "automation.cancelRun", with(map[string]any{"runId": "run-beta"}, alpha)); rpcErr == nil || rpcErr.Code != "forbidden" {
+		t.Fatalf("alpha cancels beta's run by its id: %v", rpcErr)
+	}
+	if _, rpcErr := e.auto(t, "automation.cancelRun", with(map[string]any{"automationId": id, "runId": "run-beta"}, alpha)); rpcErr == nil {
+		t.Fatal("alpha cancels beta's run under its own automation's id")
+	}
+	e.mustAuto(t, "automation.cancelRun", with(map[string]any{"runId": run.ID}, alpha))
 }
 
 func TestBotAutomationResultReachesACappedHomeChat(t *testing.T) {
