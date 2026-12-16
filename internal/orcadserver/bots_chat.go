@@ -879,7 +879,7 @@ func readSkillFiles(r *os.Root, dir string) map[string][]byte {
 // and no edits to the files that decide what the agent loads or may do in its home.
 func botClaudeSettings(home string) string {
 	var deny []string
-	for _, rel := range []string{".claude/**", ".agents/**", ".mcp.json", ".codex/**", ".gemini/**", "CLAUDE.md", "AGENTS.md", "bot.json"} {
+	for _, rel := range []string{".claude/**", ".agents/**", ".mcp.json", ".codex/**", ".gemini/**", "CLAUDE.md", "AGENTS.md", "bot.json", ".git/**", ".gitattributes"} {
 		abs := "/" + filepath.ToSlash(filepath.Join(home, filepath.FromSlash(rel)))
 		if !strings.HasPrefix(abs, "//") {
 			abs = "/" + abs

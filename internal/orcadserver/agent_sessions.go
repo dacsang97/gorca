@@ -2673,7 +2673,7 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 
 	args := relayAgentArgs(agent, modelOpt, effortOpt, permOpt, addDirs, provSessID, botSession, cwd)
 	if readOnly {
-		if args = lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, cwd); args == nil {
+		if args = lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, cwd, m.server.root); args == nil {
 			return fmt.Errorf("look around runs on claude bots for now")
 		}
 	}
@@ -2693,6 +2693,7 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 		AgentSessionID:    sessionID,
 		SpawnToken:        spawnTok,
 		ToolToken:         toolTok,
+		ExtraEnv:          spawnExtraEnv(readOnly, m, cwd),
 	})
 
 	specBytes, _ := json.Marshal(relayLaunchSpec{
@@ -4854,6 +4855,15 @@ func toolTokenEnv(rec *persistedAgentSession, sessionID, wtID string) map[string
 	}
 	if rec != nil && rec.Bot != nil && rec.Bot.LookAround {
 		env[readOnlyRunEnv] = "1"
+	}
+	return env
+}
+
+// spawnExtraEnv: a session's own variables; a look-around run also gets a fixed PATH (P12).
+func spawnExtraEnv(readOnly bool, m *agentSessionManager, home string) map[string]string {
+	env := map[string]string{}
+	if readOnly {
+		env["PATH"] = lookAroundPATH(m.lookAroundBins(), home)
 	}
 	return env
 }

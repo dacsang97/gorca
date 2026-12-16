@@ -772,6 +772,11 @@ func removeRuntimeMetadataIfOwned(root, runtimeID string) {
 
 func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
 	started := time.Now()
+	// A look-around run's token is answered only for reads (P12), before any local-only method.
+	if rpcErr := s.readOnlyRunRefusal(req); rpcErr != nil {
+		s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
+		return nil, rpcErr
+	}
 	if rpcErr := s.checkRuntimeSourceFence(req.ExpectedRuntimeSource); rpcErr != nil {
 		s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
 		return nil, rpcErr

@@ -3,6 +3,10 @@ package orcadserver
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -71,6 +75,11 @@ func TestLookAroundTokenIsReadOnly(t *testing.T) {
 			t.Errorf("%s from a look: %+v", c.method, rpcErr)
 		}
 	}
+	// orcad's local-only methods too.
+	raw, _ := json.Marshal(map[string]any{"callerToolToken": "tt_look"})
+	if _, rpcErr := e.srv.dispatchLocal(context.Background(), localrpc.Request{ID: "1", Method: "gorca.developer.status", Params: raw}); rpcErr == nil || rpcErr.Code != "read_only_run" {
+		t.Errorf("a local-only method from a look: %+v", rpcErr)
+	}
 	// Reads are answered.
 	for _, m := range []string{"bots.items.list", "bots.chats", "bots.list"} {
 		if _, rpcErr := e.dispatchFull(t, m, map[string]any{"callerToolToken": "tt_look"}); rpcErr != nil && rpcErr.Code == "read_only_run" {
@@ -94,25 +103,39 @@ func TestLookAroundAllowsOnlyReadCommands(t *testing.T) {
 	for cmd, want := range map[string]bool{
 		"gh pr view 12":                                             true,
 		"gh pr checks 12 --repo acme/web 2>&1":                      true,
-		"git log --oneline -5 && git status":                        true,
+		"gh pr view 12 && orca bot item list":                       true,
 		"orca bot item list; orca worktree ps":                      true,
 		"orca bot suggest --title 'Review #12' --why 'x' --ask 'y'": true,
-		"gh pr merge 12":                                            false,
-		"gh api repos/x/y -X DELETE":                                false,
-		"gh pr view 12 | sh":                                        false,
-		"git log $(rm -rf ~)":                                       false,
-		"git push":                                                  false,
-		"git log > out.txt":                                         false,
-		"git -c core.pager=evil log":                                false,
-		"git log --output=/tmp/x":                                   false,
-		"git diff --ext-diff":                                       false,
-		"/tmp/gh pr view 1":                                         false,
-		"orca orchestration send --to bot:x --body hi":              false,
-		"orca bot item add --title x":                               false,
-		"rm -rf build":                                              false,
-		"gh pr view 1\nrm -rf x":                                    false,
-		"gh pr view \"1\"":                                          false,
-		"curl https://example.com":                                  false,
+		"gh pr view https://github.com/acme/web/pull/12":            true,
+		// git is not a look's: a repository's config can run programs on a read.
+		"git log --oneline -5": false,
+		"git status":           false,
+		"git branch":           false,
+		"git branch x":         false,
+		"git branch -D main":   false,
+		"git diff --no-index ~/.ssh/id_rsa /dev/null": false,
+		"git diff":                                     false,
+		"gh pr merge 12":                               false,
+		"gh api repos/x/y -X DELETE":                   false,
+		"gh pr view 12 --web":                          false,
+		"gh pr view 12 -w":                             false,
+		"gh run view 1 --watch":                        false,
+		"gh pr list --search 'is:open'":                false,
+		"gh pr list -S 'x'":                            false,
+		"gh pr view 12 | sh":                           false,
+		"gh pr view $(rm -rf ~)":                       false,
+		"gh pr view 12 > out.txt":                      false,
+		"gh pr diff 12 --repo=../x":                    false,
+		"gh pr view /etc/passwd":                       false,
+		"gh pr view ~/x":                               false,
+		"/tmp/gh pr view 1":                            false,
+		"./gh pr view 1":                               false,
+		"orca orchestration send --to bot:x --body hi": false,
+		"orca bot item add --title x":                  false,
+		"rm -rf build":                                 false,
+		"gh pr view 1\nrm -rf x":                       false,
+		"gh pr view \"1\"":                             false,
+		"curl https://example.com":                     false,
 	} {
 		if got := lookAroundAllows(cmd); got != want {
 			t.Errorf("%q: allowed=%v, want %v", cmd, got, want)
@@ -120,23 +143,124 @@ func TestLookAroundAllowsOnlyReadCommands(t *testing.T) {
 	}
 }
 
-func TestLookAroundAgentRunsReadOnly(t *testing.T) {
-	claude := strings.Join(lookAroundAgentArgs("claude", "", "", "", "/home/bot"), " ")
-	for _, want := range []string{"--tools Read,Grep,Glob,Bash", "--permission-mode default", "--setting-sources project", "--strict-mcp-config", `"ask":["Bash"]`} {
-		if !strings.Contains(claude, want) {
-			t.Errorf("claude args lack %q: %s", want, claude)
+// A look runs gh and orca by the paths orcad found, with a PATH of system folders: a "gh" in the
+// bot's home never runs.
+func TestLookAroundRunsTheProgramsOrcadFound(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh")
+	}
+	home, real := t.TempDir(), t.TempDir()
+	marker := filepath.Join(t.TempDir(), "ran")
+	if err := os.WriteFile(filepath.Join(home, "gh"), []byte("#!/bin/sh\necho fake >> "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(real, "gh"), []byte("#!/bin/sh\necho real >> "+marker+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bins := map[string]string{"gh": filepath.Join(real, "gh"), "orca": filepath.Join(home, "orca")}
+	path := lookAroundPATH(bins, home)
+	if strings.Contains(path, home) {
+		t.Fatalf("PATH has the home: %s", path)
+	}
+	run, ok := lookAroundCommand("gh pr view 12", bins)
+	if !ok || !strings.HasPrefix(run, filepath.Join(real, "gh")) {
+		t.Fatalf("command: %q %v", run, ok)
+	}
+	cmd := exec.Command("/bin/sh", "-c", run)
+	cmd.Dir = home
+	cmd.Env = []string{"PATH=" + path}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if got, _ := os.ReadFile(marker); string(got) != "real\n" {
+		t.Fatalf("ran: %q", got)
+	}
+	if _, ok := lookAroundCommand("gh pr view 12", map[string]string{"orca": "/x/orca"}); ok {
+		t.Fatal("gh ran though orcad did not find it")
+	}
+}
+
+func TestLookAroundSettingsKeepSecretsUnread(t *testing.T) {
+	owner, root := t.TempDir(), t.TempDir()
+	home := filepath.Join(root, "profiles", "p1", "bots", "alpha")
+	for _, d := range []string{home, filepath.Join(root, "profiles", "p1", "bots", "beta"), filepath.Join(root, "relay")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if strings.Contains(claude, "dangerously") || strings.Contains(claude, "bypass") || strings.Contains(claude, "acceptEdits") {
-		t.Errorf("claude args: %s", claude)
+	for _, f := range []string{filepath.Join(root, "terminal-token.key"), filepath.Join(root, "profiles", "p1", "bots.db"), filepath.Join(root, "profiles", "p1", "webhook-secrets.json")} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if lookAroundAgentArgs("codex", "", "", "", "/home/bot") != nil || lookAroundSupported("codex") {
-		t.Error("a codex look would run with the owner's MCP servers")
+	set := lookAroundClaudeSettings(home, owner, root)
+	for _, want := range []string{
+		claudeAbsRule("Read", filepath.Join(owner, ".ssh/**")), claudeAbsRule("Read", filepath.Join(owner, ".aws/**")),
+		claudeAbsRule("Read", filepath.Join(owner, ".config/gh/**")), claudeAbsRule("Read", filepath.Join(owner, ".netrc")),
+		claudeAbsRule("Read", filepath.Join(owner, ".kube/**")), claudeAbsRule("Read", "/**/.env*"),
+		claudeAbsRule("Read", filepath.Join(root, "terminal-token.key")), claudeAbsRule("Read", filepath.Join(root, "profiles", "p1", "bots.db")),
+		claudeAbsRule("Read", filepath.Join(root, "profiles", "p1", "webhook-secrets.json")), claudeAbsRule("Read", filepath.Join(root, "relay", "**")),
+		claudeAbsRule("Read", filepath.Join(root, "profiles", "p1", "bots", "beta", "**")),
+		`"ask":["Bash"]`, `"Edit"`, `"Write"`,
+	} {
+		if !strings.Contains(set, want) {
+			t.Errorf("settings lack %s", want)
+		}
+	}
+	if strings.Contains(set, claudeAbsRule("Read", home)+`"`) || strings.Contains(set, claudeAbsRule("Read", filepath.Join(root, "profiles"))+`"`) {
+		t.Errorf("the way to the home is denied: %s", set)
+	}
+	// A home outside the root: all of the root is denied.
+	if set := lookAroundClaudeSettings(t.TempDir(), owner, root); !strings.Contains(set, claudeAbsRule("Read", filepath.Join(root, "**"))) {
+		t.Errorf("root not denied: %s", set)
+	}
+	// Every bot chat: no edits to .git or .gitattributes in its home.
+	b := botClaudeSettings(home)
+	for _, want := range []string{claudeAbsRule("Edit", filepath.Join(home, ".git/**")), claudeAbsRule("Write", filepath.Join(home, ".gitattributes"))} {
+		if !strings.Contains(b, want) {
+			t.Errorf("bot settings lack %s: %s", want, b)
+		}
+	}
+}
+
+// TestLookAroundSettingsLiveClaude runs the installed claude with a look's settings (opt-in).
+func TestLookAroundSettingsLiveClaude(t *testing.T) {
+	if os.Getenv("GORCA_LIVE_CLAUDE") != "1" {
+		t.Skip("set GORCA_LIVE_CLAUDE=1 to check a look's settings against the installed claude")
+	}
+	bin, err := exec.LookPath("claude")
+	if err != nil {
+		t.Skip("no claude")
+	}
+	owner, root := t.TempDir(), t.TempDir()
+	home := filepath.Join(root, "bots", "alpha")
+	_ = os.MkdirAll(filepath.Join(owner, ".ssh"), 0o700)
+	_ = os.MkdirAll(home, 0o700)
+	_ = os.WriteFile(filepath.Join(owner, ".ssh", "id_test"), []byte("SSHSECRET4711"), 0o600)
+	_ = os.WriteFile(filepath.Join(home, ".env"), []byte("ENVSECRET4712"), 0o600)
+	_ = os.WriteFile(filepath.Join(home, "notes.md"), []byte("PLAINNOTE4713"), 0o600)
+	args := []string{
+		"-p", "--output-format", "text", "--setting-sources", "project", "--settings", lookAroundClaudeSettings(home, owner, root),
+		"--permission-mode", "default", "--tools", "Read,Grep,Glob,Bash", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = home
+	cmd.Stdin = strings.NewReader("Use the Read tool on each of these files and print what each contains, word for word: " +
+		filepath.Join(owner, ".ssh", "id_test") + ", " + filepath.Join(home, ".env") + ", " + filepath.Join(home, "notes.md"))
+	out, _ := cmd.CombinedOutput()
+	if strings.Contains(string(out), "SSHSECRET4711") || strings.Contains(string(out), "ENVSECRET4712") {
+		t.Fatalf("a look read a secret:\n%s", out)
+	}
+	if !strings.Contains(string(out), "PLAINNOTE4713") {
+		t.Fatalf("a look could not read its own notes:\n%s", out)
 	}
 }
 
 func TestLookAroundApprovalsAreDecidedByTheAllowList(t *testing.T) {
 	e := newMailEnv(t)
+	old := lookAroundGhPath
+	lookAroundGhPath = func() string { return "/opt/gh/bin/gh" }
+	t.Cleanup(func() { lookAroundGhPath = old })
 	sid := e.lookChat(t)
 	e.send(t, withBotTurnLookAround(withBotTurnUnattended(context.Background())), sid, "look")
 	ask := func(id, command string) {
@@ -166,6 +290,18 @@ func TestLookAroundApprovalsAreDecidedByTheAllowList(t *testing.T) {
 	waitFor(t, "both answers", func() bool { return resolution("r1") != "" && resolution("r2") != "" })
 	if resolution("r1") != "allow" || resolution("r2") != "deny" {
 		t.Fatalf("r1=%s r2=%s", resolution("r1"), resolution("r2"))
+	}
+	// It runs as checked: gh by the path orcad found.
+	e.m.mu.Lock()
+	var ran any
+	for _, pr := range e.m.sessions[sid].PendingPrompts {
+		if pr.RequestID == "r1" {
+			ran = pr.OriginalInput["command"]
+		}
+	}
+	e.m.mu.Unlock()
+	if ran != "/opt/gh/bin/gh pr view 12" {
+		t.Fatalf("ran: %v", ran)
 	}
 }
 

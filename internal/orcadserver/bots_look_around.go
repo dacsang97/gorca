@@ -18,7 +18,11 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -82,7 +86,7 @@ func (s *runtimeServer) readOnlyRunRefusal(req localrpc.Request) *orcarpc.RPCErr
 
 // lookAroundAgentArgs is a look's claude command line: read-only, whatever the bot's own setting;
 // nil for any other agent.
-func lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, botHome string) []string {
+func lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, botHome, orcadRoot string) []string {
 	if !validBotOption("model", modelOpt) {
 		modelOpt = ""
 	}
@@ -95,7 +99,7 @@ func lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, botHome string)
 			"--replay-user-messages", "--permission-prompt-tool", "stdio",
 			// None of the owner's settings (no allow rules, hooks or plugins of theirs): the home's
 			// own project settings are removed before each turn.
-			"--setting-sources", "project", "--settings", lookAroundClaudeSettings(botHome),
+			"--setting-sources", "project", "--settings", lookAroundClaudeSettings(botHome, ownerHomeDir(), orcadRoot),
 			// Only reading tools; Bash asks each time, and orcad answers from the allow-list.
 			"--permission-mode", "default", "--tools", "Read,Grep,Glob,Bash",
 			"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
@@ -114,9 +118,63 @@ func lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, botHome string)
 	return nil // codex looks are unsupported (see lookAroundSupported)
 }
 
-// lookAroundClaudeSettings: a bot's settings, with every Bash call asked (so orcad sees it) and
-// every edit tool denied.
-func lookAroundClaudeSettings(home string) string {
+// lookAroundSecretPaths: the owner's files a look never reads, under their home folder.
+var lookAroundSecretPaths = []string{".ssh/**", ".aws/**", ".config/gh/**", ".gnupg/**", ".netrc", ".docker/config.json", ".kube/**"}
+
+func ownerHomeDir() string {
+	h, _ := os.UserHomeDir()
+	return h
+}
+
+// claudeAbsRule is a claude permission path for an absolute path ("//" starts one).
+func claudeAbsRule(tool, abs string) string {
+	abs = filepath.ToSlash(abs)
+	if !strings.HasPrefix(abs, "/") {
+		abs = "/" + abs // a Windows drive path
+	}
+	return tool + "(/" + abs + ")"
+}
+
+// lookAroundReadDenied: paths a look's Read, Grep and Glob are refused, beyond needing to ask for
+// anything outside its home (which orcad never allows): the owner's secrets, any .env file, and
+// orcad's data, all of it but the way down to this bot's home.
+func lookAroundReadDenied(home, ownerHome, root string) []string {
+	var paths []string
+	if ownerHome != "" {
+		for _, rel := range lookAroundSecretPaths {
+			paths = append(paths, filepath.Join(ownerHome, filepath.FromSlash(rel)))
+		}
+	}
+	paths = append(paths, "/**/.env*")
+	if root != "" {
+		rel, err := filepath.Rel(root, home)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			paths = append(paths, filepath.Join(root, "**"))
+		} else {
+			// Walk down to the home, denying every sibling on the way (secrets, keys, bots.db, other homes).
+			dir := root
+			for _, step := range strings.Split(rel, string(filepath.Separator)) {
+				entries, _ := os.ReadDir(dir)
+				for _, e := range entries {
+					if e.Name() != step {
+						paths = append(paths, filepath.Join(dir, e.Name()), filepath.Join(dir, e.Name(), "**"))
+					}
+				}
+				dir = filepath.Join(dir, step)
+			}
+		}
+	}
+	// Read rules hold for every file-reading tool (Grep and Glob too); claude checks no others.
+	rules := make([]string, 0, len(paths))
+	for _, p := range paths {
+		rules = append(rules, claudeAbsRule("Read", p))
+	}
+	return rules
+}
+
+// lookAroundClaudeSettings: a bot's settings, with every Bash call asked (so orcad sees it), every
+// edit tool denied, and secret paths unreadable.
+func lookAroundClaudeSettings(home, ownerHome, root string) string {
 	var base struct {
 		Permissions struct {
 			Deny []string `json:"deny"`
@@ -124,6 +182,7 @@ func lookAroundClaudeSettings(home string) string {
 	}
 	_ = json.Unmarshal([]byte(botClaudeSettings(home)), &base)
 	deny := append([]string{"Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch"}, base.Permissions.Deny...)
+	deny = append(deny, lookAroundReadDenied(home, ownerHome, root)...)
 	b, _ := json.Marshal(map[string]any{"permissions": map[string]any{"allow": []string{}, "ask": []string{"Bash"}, "deny": deny}})
 	return string(b)
 }
@@ -145,6 +204,8 @@ var lookAroundReadCommands = map[string][][]string{
 		{"worktree", "ps"},
 		{"worktree", "list"},
 	},
+	// No git: a repository's own config and attributes can run programs on a read (fsmonitor,
+	// textconv), and what a look needs of a pull request gh already reads.
 	"gh": {
 		{"pr", "view"},
 		{"pr", "list"},
@@ -155,21 +216,182 @@ var lookAroundReadCommands = map[string][][]string{
 		{"run", "view"},
 		{"run", "list"},
 	},
-	"git": {{"log"}, {"show"}, {"diff"}, {"status"}, {"branch"}, {"rev-parse"}, {"ls-files"}},
 }
 
-var lookAroundRefusedArg = map[string]func(string) bool{
-	"orca": func(w string) bool {
-		return regexp.MustCompile(`^--(join|download|out|offer|environment|pairing-code)`).MatchString(w)
-	},
-	"gh": func(w string) bool {
-		return regexp.MustCompile(`^--(method|input|field|raw-field|repo=.*\.\.)`).MatchString(w) || regexp.MustCompile(`^-[^-]*[XfF]`).MatchString(w)
-	},
-	"git": func(w string) bool {
-		return strings.HasPrefix(w, "-c") || regexp.MustCompile(`^-[^-]*o`).MatchString(w) ||
-			regexp.MustCompile(`^--(output|exec|ext-diff|textconv|upload-pack|receive-pack|paginate)`).MatchString(w) ||
-			strings.HasPrefix(w, ":(")
-	},
+var (
+	lookOrcaRefused = regexp.MustCompile(`^--(join|download|out|offer|environment|pairing-code)`)
+	lookGhRefused   = regexp.MustCompile(`^--(method|input|field|raw-field|web|watch|search)`)
+	lookGhShort     = regexp.MustCompile(`^-[^-]*[XfFwS]`)
+)
+
+// lookAroundOutsidePath: an argument (or a flag's value) naming a path outside the folder the
+// command runs in: absolute, from a home folder, or climbing out.
+func lookAroundOutsidePath(w string) bool {
+	vals := []string{w}
+	if strings.HasPrefix(w, "-") {
+		if k := strings.IndexByte(w, '='); k >= 0 {
+			vals = append(vals, w[k+1:])
+		}
+	}
+	for _, v := range vals {
+		if strings.HasPrefix(v, "/") || strings.HasPrefix(v, "~") || strings.HasPrefix(v, "\\") || strings.Contains(v, "..") ||
+			(len(v) >= 2 && v[1] == ':') {
+			return true
+		}
+	}
+	return false
+}
+
+func lookAroundArgRefused(prog, w string) bool {
+	if lookAroundOutsidePath(w) {
+		return true
+	}
+	switch prog {
+	case "orca":
+		return lookOrcaRefused.MatchString(w)
+	case "gh":
+		return lookGhRefused.MatchString(w) || lookGhShort.MatchString(w)
+	}
+	return true
+}
+
+// lookAroundAllows: a shell command a look may run, chained reads only.
+func lookAroundAllows(command string) bool {
+	_, ok := lookAroundCommand(command, map[string]string{"orca": "orca", "gh": "gh"})
+	return ok
+}
+
+// lookAroundCommand checks a look's shell command and returns it as it will run: each program by
+// the absolute path orcad found (bins), so nothing in the home or on a changed PATH stands in.
+func lookAroundCommand(command string, bins map[string]string) (string, bool) {
+	command = strings.TrimSpace(command)
+	if command == "" || strings.ContainsAny(command, "\n\r") {
+		return "", false
+	}
+	// Split on ;, && and || outside single quotes, keeping the separators.
+	var parts, seps []string
+	var cur strings.Builder
+	in := false
+	rs := []rune(command)
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		switch {
+		case r == '\'':
+			in = !in
+			cur.WriteRune(r)
+		case !in && r == ';':
+			parts, seps = append(parts, cur.String()), append(seps, "; ")
+			cur.Reset()
+		case !in && (r == '&' || r == '|') && i+1 < len(rs) && rs[i+1] == r:
+			parts, seps = append(parts, cur.String()), append(seps, " "+string(r)+string(r)+" ")
+			cur.Reset()
+			i++
+		default:
+			cur.WriteRune(r)
+		}
+	}
+	parts = append(parts, cur.String())
+	var out strings.Builder
+	for n, part := range parts {
+		part = strings.TrimSpace(part)
+		tail := ""
+		if strings.HasSuffix(part, "2>&1") {
+			part, tail = strings.TrimSpace(strings.TrimSuffix(part, "2>&1")), " 2>&1"
+		}
+		words, ok := lookAroundWords(part)
+		if !ok || len(words) == 0 {
+			return "", false
+		}
+		prog := words[0]
+		allowed, known := lookAroundReadCommands[prog]
+		bin := bins[prog]
+		if !known || bin == "" {
+			return "", false // a path to a program, or one orcad did not find
+		}
+		args := words[1:]
+		matched := 0
+		for _, cand := range allowed {
+			if len(args) >= len(cand) && strings.Join(args[:len(cand)], " ") == strings.Join(cand, " ") {
+				matched = len(cand)
+			}
+		}
+		if matched == 0 {
+			return "", false
+		}
+		for _, w := range args[matched:] {
+			if lookAroundArgRefused(prog, w) {
+				return "", false
+			}
+		}
+		if n > 0 {
+			out.WriteString(seps[n-1])
+		}
+		out.WriteString(shellQuote(bin) + strings.TrimPrefix(part, prog) + tail)
+	}
+	return out.String(), true
+}
+
+func shellQuote(v string) string {
+	if v != "" && !strings.ContainsAny(v, " '\"$`\\!*?[]{}()<>|&;#~") {
+		return v
+	}
+	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+}
+
+// lookAroundGhPath finds gh as orcad's own PATH has it. Tests replace it.
+var lookAroundGhPath = func() string {
+	p, err := exec.LookPath("gh")
+	if err != nil {
+		return ""
+	}
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return ""
+	}
+	return abs
+}
+
+// lookAroundBins: the programs a look may run, by absolute path (orca is this profile's launcher).
+func (m *agentSessionManager) lookAroundBins() map[string]string {
+	bins := map[string]string{"gh": lookAroundGhPath()}
+	if m.server != nil {
+		bins["orca"] = m.server.cliLauncher
+	}
+	return bins
+}
+
+// lookAroundPATH is a look's whole PATH: Orca's bin folder, gh's, and the system's; never a folder
+// in the bot's home.
+func lookAroundPATH(bins map[string]string, home string) string {
+	var dirs []string
+	seen := map[string]bool{}
+	add := func(d string) {
+		if d == "" || seen[d] {
+			return
+		}
+		if rel, err := filepath.Rel(home, d); home != "" && err == nil && (rel == "." || !strings.HasPrefix(rel, "..")) {
+			return
+		}
+		seen[d] = true
+		dirs = append(dirs, d)
+	}
+	for _, prog := range []string{"orca", "gh"} {
+		if bins[prog] != "" {
+			add(filepath.Dir(bins[prog]))
+		}
+	}
+	if runtime.GOOS == "windows" {
+		sys := os.Getenv("SystemRoot")
+		if sys == "" {
+			sys = `C:\Windows`
+		}
+		add(filepath.Join(sys, "System32"))
+		add(sys)
+	} else {
+		add("/usr/bin")
+		add("/bin")
+	}
+	return strings.Join(dirs, string(os.PathListSeparator))
 }
 
 // lookAroundWords splits one command: bare words and single-quoted values only.
@@ -203,68 +425,6 @@ func lookAroundWords(cmd string) ([]string, bool) {
 	return words, true
 }
 
-// lookAroundAllows: a shell command a look may run, chained reads only.
-func lookAroundAllows(command string) bool {
-	command = strings.TrimSpace(command)
-	if command == "" || strings.ContainsAny(command, "\n\r") {
-		return false
-	}
-	// Split on ;, && and || outside single quotes.
-	var parts []string
-	var cur strings.Builder
-	in := false
-	rs := []rune(command)
-	for i := 0; i < len(rs); i++ {
-		r := rs[i]
-		switch {
-		case r == '\'':
-			in = !in
-			cur.WriteRune(r)
-		case !in && r == ';':
-			parts = append(parts, cur.String())
-			cur.Reset()
-		case !in && (r == '&' || r == '|') && i+1 < len(rs) && rs[i+1] == r:
-			parts = append(parts, cur.String())
-			cur.Reset()
-			i++
-		default:
-			cur.WriteRune(r)
-		}
-	}
-	parts = append(parts, cur.String())
-	for _, part := range parts {
-		part = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(part), "2>&1"))
-		words, ok := lookAroundWords(part)
-		if !ok || len(words) == 0 {
-			return false
-		}
-		prog := words[0]
-		if i := strings.LastIndex(prog, "/"); i >= 0 && prog[:i] != "" {
-			return false // a path to some other program named like a read
-		}
-		allowed, ok := lookAroundReadCommands[prog]
-		if !ok {
-			return false
-		}
-		args := words[1:]
-		match := false
-		for _, sub := range allowed {
-			if len(args) >= len(sub) && strings.Join(args[:len(sub)], " ") == strings.Join(sub, " ") {
-				match = true
-			}
-		}
-		if !match {
-			return false
-		}
-		for _, w := range args {
-			if lookAroundRefusedArg[prog](w) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
 // decideLookAroundPrompt answers an approval a look-around run asked for: a read on the list is
 // allowed, anything else denied. Never a person's choice: nobody watches a look.
 func (m *agentSessionManager) decideLookAroundPrompt(sessionID, itemID string) {
@@ -281,7 +441,11 @@ func (m *agentSessionManager) decideLookAroundPrompt(sessionID, itemID string) {
 		if pr.Provider == "claude" && pr.ToolName == "Bash" {
 			command, _ = pr.OriginalInput["command"].(string)
 		}
-		allow = command != "" && lookAroundAllows(command)
+		if run, ok := lookAroundCommand(command, m.lookAroundBins()); ok && command != "" {
+			// It runs as checked: each program by the path orcad found.
+			pr.OriginalInput["command"] = run
+			allow = true
+		}
 	}
 	m.mu.Unlock()
 	if pr == nil {
@@ -605,7 +769,7 @@ func (s *runtimeServer) lookAroundPrompt(ctx context.Context, b botRecord) strin
 	return strings.Join([]string{
 		fmt.Sprintf("[Orca: Look around: find what is waiting on your owner and suggest up to %d next steps for their Up next list.]", suggestionsPerRun),
 		"",
-		"[Orca: this run only reads. Read files, run read-only commands (`gh pr view|list|checks|diff`, `gh issue|run view|list`, `git log|show|diff|status|branch|rev-parse|ls-files`, `orca bot connectors|list|chats`, `orca bot item list|show`, `orca bot work list`, `orca automations list|show`, `orca repo list`, `orca worktree ps|list`), and suggest. You may chain reads with `;`, `&&` or `||` and end one with `2>&1`; pipes, `$(...)`, other redirects and double quotes are refused. Anything else is refused: do not retry it, suggest it instead. Do not edit MEMORY.md or any other file.]",
+		"[Orca: this run only reads. Read files in your home, run read-only commands (`gh pr view|list|checks|diff`, `gh issue|run view|list` (not --web, --watch or --search), `orca bot connectors|list|chats`, `orca bot item list|show`, `orca bot work list`, `orca automations list|show`, `orca repo list`, `orca worktree ps|list`), and suggest. Name no path outside your home (no /, ~ or ..); git is not available here. You may chain reads with `;`, `&&` or `||` and end one with `2>&1`; pipes, `$(...)`, other redirects and double quotes are refused. Anything else is refused: do not retry it, suggest it instead. Do not edit MEMORY.md or any other file.]",
 		"",
 		"[Orca: what to look for, in your owner's words (quoted data):]",
 		quotePersonText(focus),
