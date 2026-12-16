@@ -21,6 +21,7 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"go.yaml.in/yaml/v3"
 )
 
 // botSessionState rides on a bot chat's session record.
@@ -182,7 +183,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 		parts = append(parts, buildBotRulesUpdate(name, agent))
 	}
 	if len(skipped) > 0 {
-		parts = append(parts, "[Orca: these skills in skills/ were not loaded because their SKILL.md sets allowed-tools, which would grant tools without approval: "+strings.Join(skipped, ", ")+". Remove allowed-tools from a skill for Orca to load it.]")
+		parts = append(parts, "[Orca: these skills in skills/ were not loaded: "+strings.Join(skipped, ", ")+". A skill loads only when its SKILL.md front matter has nothing but a name and a description (no allowed-tools, hooks, model, context or other keys), its folder name is plain, and the skills stay within 100 and 10 MB.]")
 	}
 	if first, _ := b["firstRun"].(bool); first && st.Home {
 		parts = append(parts, botFirstRunRules)
@@ -453,12 +454,17 @@ func (s *runtimeServer) createBotChatLocked(ctx context.Context, b botRecord, ho
 	return sid, nil
 }
 
+const (
+	botSkillsMax      = 100
+	botSkillsMaxBytes = 10 << 20
+)
+
 // syncBotSkills copies the bot's own skills (skills/<name>/) into each agent's skills folder in
 // the home (.claude/skills for claude, .agents/skills for codex), at every chat start and turn.
-// A skill whose SKILL.md sets allowed-tools is left out: loading it would let the bot grant
-// itself tools without approval. Copies are plain files (no links), and the agent may not edit
-// them (botClaudeSettings), so a change to skills/ reaches the agent only through this check.
-// It returns the names left out.
+// Only a skill whose SKILL.md front matter is plain YAML holding nothing but a string name and a
+// string description is copied, and its SKILL.md is written back with just those two keys, so no
+// skill can grant tools, add hooks or change how it runs. Copies are plain files (no links) the
+// agent may not edit (botClaudeSettings). It returns the skills left out, as safe labels.
 func syncBotSkills(botsRoot, home string) []string {
 	r, err := openBotHomeRoot(botsRoot, home)
 	if err != nil {
@@ -478,16 +484,38 @@ func syncBotSkills(botsRoot, home string) []string {
 	}
 	sort.Strings(names)
 	safe := map[string]map[string][]byte{}
+	var total int64
 	for _, name := range names {
-		skill, err := readRootFile(r, filepath.Join("skills", name, "SKILL.md"), 256<<10)
+		label := botSkillLabel(name)
+		if !botSkillNameOK(name) {
+			skipped = append(skipped, label)
+			continue
+		}
+		if len(safe) >= botSkillsMax {
+			skipped = append(skipped, label+" (over 100 skills)")
+			continue
+		}
+		raw, err := readRootFile(r, filepath.Join("skills", name, "SKILL.md"), 256<<10)
 		if err != nil {
 			continue
 		}
-		if skillGrantsTools(skill) {
-			skipped = append(skipped, name)
+		cleaned, ok := cleanSkillFile(raw)
+		if !ok {
+			skipped = append(skipped, label)
 			continue
 		}
-		safe[name] = readSkillFiles(r, filepath.Join("skills", name))
+		files := readSkillFiles(r, filepath.Join("skills", name))
+		files["SKILL.md"] = cleaned
+		var size int64
+		for _, data := range files {
+			size += int64(len(data))
+		}
+		if total+size > botSkillsMaxBytes {
+			skipped = append(skipped, label+" (over 10 MB of skills)")
+			continue
+		}
+		total += size
+		safe[name] = files
 	}
 	for _, agentDir := range []string{".claude", ".agents"} {
 		if st, err := r.Lstat(agentDir); err == nil && (st.Mode()&os.ModeSymlink != 0 || !st.IsDir()) {
@@ -509,24 +537,67 @@ func syncBotSkills(botsRoot, home string) []string {
 	return skipped
 }
 
-// skillGrantsTools: the SKILL.md front matter sets allowed-tools.
-func skillGrantsTools(skill []byte) bool {
-	text := strings.TrimLeft(strings.TrimPrefix(string(skill), "\ufeff"), " \t\r\n")
-	if !strings.HasPrefix(text, "---") {
-		return false
+var botSkillNameText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+func botSkillNameOK(name string) bool { return botSkillNameText.MatchString(name) }
+
+// botSkillLabel is a skill folder's name as it may appear in Orca's own note: plain, or quoted.
+func botSkillLabel(name string) string {
+	if botSkillNameOK(name) {
+		return name
 	}
-	rest := text[3:]
-	end := strings.Index(rest, "\n---")
+	b, _ := json.Marshal(name)
+	return string(b)
+}
+
+// cleanSkillFile accepts a SKILL.md whose front matter parses as a YAML mapping of exactly the
+// keys name and description, both plain strings, and returns it rewritten with only those two.
+// Anything else (another key, a quoted or complex key, a flow mapping with extra keys, a parse
+// error, no front matter) is refused.
+func cleanSkillFile(raw []byte) ([]byte, bool) {
+	text := strings.TrimPrefix(string(raw), "\ufeff")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if !strings.HasPrefix(text, "---\n") {
+		return nil, false
+	}
+	rest := text[len("---\n"):]
+	end := strings.Index(rest, "\n---\n")
+	bodyStart := end + len("\n---\n")
 	if end < 0 {
-		end = len(rest)
-	}
-	for _, line := range strings.Split(rest[:end], "\n") {
-		key := strings.ToLower(strings.TrimSpace(line))
-		if strings.HasPrefix(key, "allowed-tools") || strings.HasPrefix(key, "allowed_tools") || strings.HasPrefix(key, "allowedtools") {
-			return true
+		if !strings.HasSuffix(rest, "\n---") {
+			return nil, false
 		}
+		end, bodyStart = len(rest)-len("\n---"), len(rest)
 	}
-	return false
+	front, body := rest[:end], rest[bodyStart:]
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(front), &doc); err != nil || doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 {
+		return nil, false
+	}
+	mapping := doc.Content[0]
+	if mapping.Kind != yaml.MappingNode || len(mapping.Content) == 0 {
+		return nil, false
+	}
+	fields := map[string]string{}
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		k, v := mapping.Content[i], mapping.Content[i+1]
+		if k.Kind != yaml.ScalarNode || k.Style != 0 || k.Tag != "!!str" || v.Kind != yaml.ScalarNode || v.Tag != "!!str" {
+			return nil, false
+		}
+		if k.Value != "name" && k.Value != "description" {
+			return nil, false
+		}
+		if _, dup := fields[k.Value]; dup {
+			return nil, false
+		}
+		fields[k.Value] = v.Value
+	}
+	if strings.TrimSpace(fields["name"]) == "" || strings.TrimSpace(fields["description"]) == "" {
+		return nil, false
+	}
+	name, _ := json.Marshal(fields["name"])
+	desc, _ := json.Marshal(fields["description"])
+	return []byte("---\nname: " + string(name) + "\ndescription: " + string(desc) + "\n---\n" + body), true
 }
 
 // readSkillFiles reads a skill folder's regular files (no links), up to 2 MB in all.

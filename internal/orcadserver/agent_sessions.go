@@ -4744,7 +4744,8 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 	}
 	if botSession {
 		// A bot always asks before leaving its sandbox, and writes only in its workspace.
-		args = append(args, "-c", `approval_policy="on-request"`, "-c", `sandbox_mode="workspace-write"`)
+		args = append(args, "-c", `approval_policy="on-request"`, "-c", `sandbox_mode="workspace-write"`,
+			"-c", "sandbox_workspace_write.network_access=false", "-c", "sandbox_workspace_write.writable_roots=[]")
 		return append(args, "app-server")
 	}
 	switch permOpt {
