@@ -41,7 +41,7 @@ All of it runs locally in `orcad`. Orca Cloud is not required.
   - It is off by default.
   - While it is off, every write (`bots.create/update/delete`, chat, items and the rest) returns `bots_disabled`. Reads return empty lists.
   - P1 also stops `bots.create` from storing free-form JSON: it validates against `BotSchema` and drops unknown top-level keys from client input.
-  - The switch turns on at the end of P4.
+  - It stays off by default until P9 (bots UI) and the Orca Mobile check (decided 2026-12-16).
 - **Isolation:**
   - Bots root at `<profileRoot>/bots`; items, work, groups and watches in `<profileRoot>/bots.db` (modernc SQLite, WAL).
   - Unit and integration tests use `t.TempDir()` profiles and a **fake relay agent** (a Go test binary that speaks claude stream-json and codex app-server).
@@ -233,7 +233,7 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 
 ### P4: Items (review #7) — draft #175
 
-**As built:** as below. Owed item mail becomes one orchestration message with a fixed id (`msg_item_<event>`), created only if absent, then the event is marked sent, so a crash between steps never sends twice. Owner methods are refused from a bot's chat. `gorcaBotsEnabled` stays **off** pending the owner's decision (no UI yet, phone check open). P3 also gained terminal tokens (`ORCA_TERMINAL_TOKEN`, HMAC of the handle), so P5's "token for worker terminals" is already done.
+**As built:** as below. Owed item mail becomes one orchestration message with a fixed id (`msg_item_<event>`), created only if absent, then the event is marked sent, so a crash between steps never sends twice. Owner methods are refused from a bot's chat. **Decided (2026-12-16): `gorcaBotsEnabled` stays off by default until the bots UI (P9) lands and the Orca Mobile check passes;** the owner turns it on by hand until then. P3 also gained terminal tokens (`ORCA_TERMINAL_TOKEN`, HMAC of the handle), so P5's "token for worker terminals" is already done.
 
 **Storage.** `bots.db` with Orca's `items`, `item_links` and `item_events` tables (CHECK constraints and migrations copied).
 
@@ -253,7 +253,7 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 - Items go stale after `itemsStale` days.
 - `worker-start --item n` links the dispatch and sets the item to working.
 
-**Also in this phase.** Add the Items rules to the preamble and turn the `bots.enabled` guard on.
+**Also in this phase.** Add the Items rules to the preamble. (The switch stays off by default: see the decision above.)
 
 **Tests.** A table test for each status change, a version conflict, a Needs-you answer waking the bot, and a crash or restart that does not duplicate mail.
 
