@@ -396,3 +396,30 @@ func TestWebhookStrangersCannotSpendAHooksBudget(t *testing.T) {
 		t.Fatalf("a flood from everywhere: %+v", codes)
 	}
 }
+
+func TestWebhookLimiterKeepsItsOwnBucketsAndTheCardWarnsOffLoopback(t *testing.T) {
+	w := &webhookState{limiters: map[string]*webhookBucket{}, nonces: map[string]time.Time{}}
+	now := time.Now()
+	for i := 0; i < webhookAllBurst; i++ {
+		w.take("all", webhookAllPerMinute, webhookAllBurst, now)
+	}
+	w.take("hook:wh_A", webhookRatePerMinute, webhookBurst, now)
+	for i := 0; i <= 10001; i++ {
+		w.take(fmt.Sprintf("ip:10.%d.%d.%d", i/65536, (i/256)%256, i%256), webhookIPPerMinute, webhookIPBurst, now.Add(time.Hour))
+	}
+	if b := w.limiters["all"]; b == nil || b.tokens >= 1 {
+		t.Fatal("a flood of new addresses reset the listener's bucket")
+	}
+	if w.limiters["hook:wh_A"] == nil {
+		t.Fatal("a flood of new addresses dropped a hook's bucket")
+	}
+	if n := webhookListenerNote(webhookListenerConfig{Bind: "100.101.102.103:8787"}); !strings.Contains(n, "CGNAT") {
+		t.Fatalf("tailnet note: %q", n)
+	}
+	if n := webhookListenerNote(webhookListenerConfig{Bind: "0.0.0.0:8787", AllowOther: true}); !strings.Contains(n, "reverse proxy") {
+		t.Fatalf("other note: %q", n)
+	}
+	if webhookListenerNote(webhookListenerConfig{Bind: "127.0.0.1:1"}) != "" {
+		t.Fatal("a note for loopback")
+	}
+}

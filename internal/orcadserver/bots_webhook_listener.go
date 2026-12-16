@@ -275,7 +275,13 @@ func (w *webhookState) take(key string, perMinute, burst float64, now time.Time)
 	b := w.limiters[key]
 	if b == nil {
 		if len(w.limiters) > 10000 {
-			w.limiters = map[string]*webhookBucket{}
+			// Only source addresses whose bucket has refilled go: the listener's own and each
+			// hook's buckets stay, so a flood of new addresses can't reset them.
+			for k, old := range w.limiters {
+				if strings.HasPrefix(k, "ip:") && old.tokens+now.Sub(old.at).Minutes()*webhookIPPerMinute >= webhookIPBurst {
+					delete(w.limiters, k)
+				}
+			}
 		}
 		b = &webhookBucket{tokens: burst, at: now}
 		w.limiters[key] = b
@@ -580,5 +586,19 @@ func (s *runtimeServer) gcWebhookHooks(ctx context.Context) {
 		if _, _, ok := s.webhookAutomation(ctx, r); !ok && time.Since(time.UnixMilli(r.CreatedAt)) > time.Minute {
 			s.dropWebhookHook(ctx, r.HookID)
 		}
+	}
+}
+
+// webhookListenerNote is the card's word on where the listener binds: outside loopback, it belongs
+// behind a tailnet or a TLS reverse proxy, and 100.64.0.0/10 is carrier-grade NAT space as well as
+// Tailscale's, so it is safe only on the tailnet's own interface.
+func webhookListenerNote(c webhookListenerConfig) string {
+	switch {
+	case webhookBindLoopback(c.Bind):
+		return ""
+	case webhookBindTailnet(c.Bind):
+		return "The listener binds to " + c.Bind + ", a tailnet address: callers on your tailnet reach it. 100.64.0.0/10 is also carrier-grade NAT (CGNAT) space, so keep it on the tailnet's own interface; anywhere else, put it behind a TLS reverse proxy."
+	default:
+		return "The listener binds to " + c.Bind + ", outside loopback and any tailnet: anyone on that network can reach it. Prefer a tailnet, or a TLS reverse proxy in front of a loopback listener; never bind it on a network you don't trust."
 	}
 }

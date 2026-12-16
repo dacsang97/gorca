@@ -167,7 +167,7 @@ func (s *runtimeServer) webhookSummary(ctx context.Context, row webhookRow) map[
 		"url": url, "adapter": nil, "lastCall": lastCall, "host": "online", "automationName": auto.Name,
 		"deletesAutomation": ok && webhookOnlyStart(auto), "resultsTo": resultsTo, "filters": filters,
 		"pendingCalls": 0, "keyGeneration": sec.Generation, "previousKeyExpiresAt": prevUntil,
-		"listenerError": s.webhookListenError(),
+		"listenerError": s.webhookListenError(), "listenerNote": webhookListenerNote(s.webhookListenerConfig(ctx)),
 	}
 }
 
