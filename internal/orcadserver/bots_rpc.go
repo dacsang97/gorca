@@ -321,7 +321,7 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 			out, err = s.botsToolsSetHostMcpServers(ctx, req.Params)
 		}
 		return wrapBots(out, err)
-	case "bots.import.sources", "bots.import.plan", "bots.import.done":
+	case "bots.import.sources", "bots.import.plan", "bots.import.done", "bots.import.roots":
 		if !enabled {
 			if m == "bots.import.sources" {
 				return map[string]any{"sources": []any{}}, nil, true
@@ -337,6 +337,8 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 			out, err = s.botsImportPlan(req.Params)
 		case "bots.import.done":
 			out, err = s.botsImportDone(req.Params)
+		case "bots.import.roots":
+			out, err = s.botsImportRoots(ctx, req.Params)
 		}
 		return wrapBots(out, err)
 	case "bots.connectors":

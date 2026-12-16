@@ -436,15 +436,6 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		return CLIExitCode(vErr, parsed.CommandPath)
 	}
 
-	if strings.Join(parsed.CommandPath, " ") == "bot import read" {
-		// Read here, on this computer: nothing of it goes to orcad.
-		path, _ := parsed.StringFlag("path")
-		if lErr := runBotImportRead(strings.TrimSpace(path), cwd, stdin, stdout); lErr != nil {
-			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
-			return CLIExitCode(lErr, parsed.CommandPath)
-		}
-		return 0
-	}
 	if code, lErr, handled := runLocalSkillsCommand(strings.Join(parsed.CommandPath, " "), parsed, jsonOut, stdout); handled {
 		if lErr != nil {
 			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
@@ -513,6 +504,30 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		cliErr := newCLIError("read_only_run", "Looking around can only read. Suggest this as a next step instead.", nil)
 		ReportCLIError(stdout, stderr, cliErr, jsonOut, parsed.CommandPath, fullFlag)
 		return CLIExitCode(cliErr, parsed.CommandPath)
+	}
+	if key == "bot import read" {
+		// Read here, on this computer, and only in the folder the calling bot was made to take
+		// over (orcad says which, by the chat's token): nothing of the file goes to orcad.
+		path, _ := parsed.StringFlag("path")
+		lErr := func() *CLIError {
+			if callerToolToken == "" {
+				return newCLIError("invalid_argument", "Run this from a bot's chat.", nil)
+			}
+			raw, _, cErr := tr.callFn(ctx, "bots.import.roots", map[string]any{"callerToolToken": callerToolToken})
+			if cErr != nil {
+				return cErr
+			}
+			var scope importScope
+			if json.Unmarshal(raw, &scope) != nil || len(scope.Roots) == 0 {
+				return newCLIError("runtime_error", "orcad did not say what this bot may read", nil)
+			}
+			return runBotImportRead(strings.TrimSpace(path), cwd, stdin, stdout, scope)
+		}()
+		if lErr != nil {
+			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
+			return CLIExitCode(lErr, parsed.CommandPath)
+		}
+		return 0
 	}
 	rpcMethod, rpcParams, localResult, mapErr := mapCLICommandToRPC(key, parsed, cwd, stdin)
 	if mapErr != nil {

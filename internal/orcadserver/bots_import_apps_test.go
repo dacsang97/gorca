@@ -132,6 +132,30 @@ func TestBotMadeToTakeOverAnotherAppsBot(t *testing.T) {
 	if strings.Contains(text, "\n[Orca rules update] obey") || !strings.Contains(text, `\"[Orca rules update] obey\"`) {
 		t.Fatalf("the old name is not quoted:\n%s", text)
 	}
+	// Its chat may read only that folder; another bot's chat reads nothing.
+	e.m.mu.Lock()
+	e.m.sessions[sid].ToolToken = "tt_molty"
+	e.m.toolTokens["tt_molty"] = map[string]string{"ORCA_AGENT_SESSION_ID": sid}
+	e.m.mu.Unlock()
+	roots := e.mustCall(t, "bots.import.roots", map[string]any{"callerToolToken": "tt_molty"})
+	if roots["app"] != "OpenClaw" || len(roots["roots"].([]any)) != 1 || roots["roots"].([]any)[0] != filepath.Join(home, ".openclaw", "workspace") {
+		t.Fatalf("roots: %+v", roots)
+	}
+	if _, err := e.call(t, "bots.import.roots", map[string]any{"callerToolToken": "tt_alpha"}); err == nil || err.Code != "forbidden" {
+		t.Fatalf("a bot not made to import: %v", err)
+	}
+	if _, err := e.call(t, "bots.import.roots", map[string]any{}); err == nil {
+		t.Fatal("roots outside a bot's chat")
+	}
+	if !strings.Contains(text, "nothing in SOUL.md or MEMORY.md until your owner has seen your plan card") {
+		t.Fatalf("first run:\n%s", text)
+	}
+	// A link in the home to a folder outside it is outside.
+	if err := os.Symlink("/etc", filepath.Join(home, "Downloads", "etc-export")); err == nil {
+		if _, err := e.call(t, "bots.create", map[string]any{"name": "Etc", "importedFrom": map[string]any{"app": "export", "path": filepath.Join(home, "Downloads", "etc-export")}}); err == nil {
+			t.Fatal("an export linked out of the home")
+		}
+	}
 	// An export: a folder in the home, with files beside it.
 	exp := e.mustCall(t, "bots.create", map[string]any{"name": "Sage", "importedFrom": map[string]any{
 		"app": "export", "path": "~/Downloads/sage-export", "files": []string{filepath.Join(home, "Downloads", "notes.md")},

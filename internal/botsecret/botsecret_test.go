@@ -56,3 +56,50 @@ func TestImportReadRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactNetrcPasswordsAndSecretBlocks(t *testing.T) {
+	in := strings.Join([]string{
+		"machine api.example.com login bob password s3cretValue",
+		"PASSWORD hunter2",
+		"password reset needs an email", // a plain word after it: kept
+		"hook secret whsec_abcdefghij123",
+		"settings:",
+		"  name: molty",
+		"  api_key: |",
+		"    line-one-of-key",
+		"    line-two-of-key",
+		"  color: blue",
+		"secrets:",
+		"  github: abcdef",
+		"  slack: ghijkl",
+		"after: yes",
+		"[server]",
+		"port = 8080",
+		"[credentials.slack]",
+		"bot = \"xyz123\"",
+		"[other]",
+		"x = 1",
+	}, "\n")
+	out, _ := Redact(in)
+	for _, leak := range []string{"s3cretValue", "hunter2", "whsec_", "line-one", "line-two", "abcdef", "ghijkl", "xyz123"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("%q leaked:\n%s", leak, out)
+		}
+	}
+	for _, keep := range []string{"password reset needs an email", "name: molty", "color: blue", "after: yes", "port = 8080", "[other]", "x = 1"} {
+		if !strings.Contains(out, keep) {
+			t.Errorf("%q left out:\n%s", keep, out)
+		}
+	}
+}
+
+func TestMoreNeverReadFiles(t *testing.T) {
+	for _, p := range []string{"/h/.netrc", "/h/_netrc", "/h/.npmrc", "/h/.pypirc", "/h/.pgpass", "/h/.git-credentials", "/h/.docker/config.json", "/h/.kube/config", "/h/.config/gh/hosts.yml", "/h/.zsh_history", "/h/.bash_history"} {
+		if ImportReadRefusal(p) == "" {
+			t.Errorf("%s may be read", p)
+		}
+	}
+	if ImportReadRefusal("/h/.config/other/notes.md") != "" {
+		t.Error("an ordinary config file refused")
+	}
+}
