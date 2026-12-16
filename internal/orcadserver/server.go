@@ -446,6 +446,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		s.startWebhookListenerKeeper(ctx)
 		go s.reconcileBotGroupTurns(ctx)
 		go s.reconcileLookArounds(ctx)
+		go s.cleanBotToolRuns()
 	}
 	wsHandler := paired.NewWithRegistry(paired.ServerOptions{
 		KeyFunc:     s.currentE2EEKey,

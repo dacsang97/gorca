@@ -34,6 +34,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -595,20 +596,70 @@ func botToolFromConfig(raw json.RawMessage, name string) (botTool, map[string]st
 }
 
 // toolCommandRefusal: a command's program is a bare name (found on orcad's PATH) or an absolute
-// path outside the bot's home; never a relative path, which would depend on where it runs.
+// path; never a relative path, which would depend on where it runs. Where it really is (links
+// followed) must be outside the bot's home and outside the folders anyone can write to.
 func toolCommandRefusal(prog, home string) string {
-	switch {
-	case filepath.IsAbs(prog):
-		if home != "" {
-			if rel, err := filepath.Rel(home, prog); err == nil && !strings.HasPrefix(rel, "..") {
-				return "A tool's program can't be in the bot's home"
+	_, why := resolveToolProgram(prog, home)
+	return why
+}
+
+// resolveToolProgram is the program a command's tool runs, links followed, or why it may not run.
+func resolveToolProgram(prog, home string) (string, string) {
+	if !filepath.IsAbs(prog) && (strings.ContainsAny(prog, `/\`) || prog == "." || prog == "..") {
+		return "", "A tool's program is a bare name or an absolute path"
+	}
+	found := prog
+	if !filepath.IsAbs(prog) {
+		p, err := exec.LookPath(prog)
+		if err != nil {
+			return prog, "" // not here (yet): problems says so; it is checked again when it runs
+		}
+		if found, err = filepath.Abs(p); err != nil {
+			return "", "A tool's program could not be found"
+		}
+	}
+	real := found
+	if r, err := filepath.EvalSymlinks(found); err == nil {
+		real = r
+	}
+	under := func(dir string) bool {
+		if dir == "" {
+			return false
+		}
+		dirs := []string{dir}
+		if r, err := filepath.EvalSymlinks(dir); err == nil && r != dir {
+			dirs = append(dirs, r) // /tmp is /private/tmp on macOS: either way
+		}
+		for _, d := range dirs {
+			for _, p := range []string{found, real} {
+				if rel, err := filepath.Rel(d, p); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					return true
+				}
 			}
 		}
-		return ""
-	case strings.ContainsAny(prog, `/\`) || prog == "." || prog == "..":
-		return "A tool's program is a bare name or an absolute path"
+		return false
 	}
-	return ""
+	if under(home) {
+		return "", "A tool's program can't be in the bot's home"
+	}
+	for _, d := range worldWritableDirs() {
+		if under(d) {
+			return "", "A tool's program can't be in a folder anyone can write to (" + d + ")"
+		}
+	}
+	return real, ""
+}
+
+// worldWritableDirs: temp folders any program on this computer may put files in.
+func worldWritableDirs() []string {
+	dirs := []string{os.TempDir()}
+	if runtime.GOOS != "windows" {
+		dirs = append(dirs, "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp", "/dev/shm")
+	}
+	if v := os.Getenv("TMPDIR"); v != "" {
+		dirs = append(dirs, v)
+	}
+	return dirs
 }
 
 // toolPending: a command's tool from anywhere but the Orca app waits for the owner there.

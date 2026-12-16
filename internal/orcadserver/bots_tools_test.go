@@ -717,3 +717,52 @@ func TestBotStartsItsToolSignIn(t *testing.T) {
 		t.Fatal("no Home Chat note")
 	}
 }
+
+func TestToolProgramIsCheckedWhereItReallyIs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links")
+	}
+	// Folders outside every temp folder (temp folders are refused on their own).
+	mk := func() string {
+		d, err := os.MkdirTemp(".", "tooltest-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		abs, _ := filepath.Abs(d)
+		t.Cleanup(func() { os.RemoveAll(abs) })
+		return abs
+	}
+	home, bin := mk(), mk()
+	_ = os.WriteFile(filepath.Join(home, "srv"), []byte("#!/bin/sh\n"), 0o755)
+	if err := os.Symlink(filepath.Join(home, "srv"), filepath.Join(bin, "srv")); err != nil {
+		t.Fatal(err)
+	}
+	if _, why := resolveToolProgram(filepath.Join(bin, "srv"), home); !strings.Contains(why, "home") {
+		t.Fatalf("a link into the home: %q", why)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, why := resolveToolProgram("srv", home); !strings.Contains(why, "home") {
+		t.Fatalf("a bare name found in the home: %q", why)
+	}
+	tmpProg := filepath.Join(os.TempDir(), "srv-4711")
+	_ = os.WriteFile(tmpProg, []byte("#!/bin/sh\n"), 0o755)
+	t.Cleanup(func() { os.Remove(tmpProg) })
+	for _, p := range []string{tmpProg, "/tmp/srv", "/var/tmp/srv"} {
+		if _, why := resolveToolProgram(p, home); !strings.Contains(why, "anyone can write") {
+			t.Errorf("%s: %q", p, why)
+		}
+	}
+	if real, why := resolveToolProgram("sh", home); why != "" || !filepath.IsAbs(real) {
+		t.Fatalf("sh: %q %q", real, why)
+	}
+	// Old run folders go when orcad starts.
+	e := newMailEnv(t)
+	dir, err := e.srv.botToolRunDir(e.alpha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.srv.cleanBotToolRuns()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("an old run folder stayed: %v", err)
+	}
+}

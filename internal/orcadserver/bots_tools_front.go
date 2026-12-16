@@ -177,6 +177,25 @@ func (s *runtimeServer) botToolRunDir(botID string) (string, error) {
 	return os.MkdirTemp(base, "run-")
 }
 
+// cleanBotToolRuns removes run folders a crash left behind (orcad starting: none is in use).
+func (s *runtimeServer) cleanBotToolRuns() {
+	if s.root == "" {
+		return
+	}
+	profiles, _ := os.ReadDir(filepath.Join(s.root, "bot-tool-run"))
+	for _, p := range profiles {
+		bots, _ := os.ReadDir(filepath.Join(s.root, "bot-tool-run", p.Name()))
+		for _, b := range bots {
+			runs, _ := os.ReadDir(filepath.Join(s.root, "bot-tool-run", p.Name(), b.Name()))
+			for _, r := range runs {
+				if strings.HasPrefix(r.Name(), "run-") {
+					_ = os.RemoveAll(filepath.Join(s.root, "bot-tool-run", p.Name(), b.Name(), r.Name()))
+				}
+			}
+		}
+	}
+}
+
 // toolBaseEnv: what a command's tool gets of orcad's environment (no ORCA_* or anything else).
 func toolBaseEnv() []string {
 	keep := []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SHELL"}
@@ -216,7 +235,8 @@ func (s *runtimeServer) serveBotToolPipe(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	_, home, _, _ := s.botHomeOf(ctx, tk.botID)
-	if toolCommandRefusal(t.Command[0], home) != "" {
+	prog, why := resolveToolProgram(t.Command[0], home)
+	if why != "" || !filepath.IsAbs(prog) {
 		http.NotFound(w, r)
 		return
 	}
@@ -243,7 +263,8 @@ func (s *runtimeServer) serveBotToolPipe(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer os.RemoveAll(dir)
-	cmd := exec.Command(t.Command[0], t.Command[1:]...)
+	cmd := exec.Command(prog, t.Command[1:]...)
+	cmd.Args[0] = t.Command[0]
 	cmd.Dir = dir
 	cmd.Env = toolBaseEnv()
 	for k, v := range s.botToolSecrets(tk.botID)[t.Name].Env {
