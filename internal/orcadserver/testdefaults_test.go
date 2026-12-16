@@ -3,6 +3,9 @@ package orcadserver
 import (
 	"context"
 	"errors"
+	"runtime"
+	"testing"
+	"time"
 )
 
 // No test reaches a real gh: a call that no test's fake answers fails at once, instead of
@@ -10,5 +13,26 @@ import (
 func init() {
 	botWorkGH = func(context.Context, string, ...string) ([]byte, error) {
 		return nil, errors.New("gh is not run in tests: install a fake")
+	}
+}
+
+// botWorkWaitLimit bounds how long a test waits, as it ends, for the bot work it started.
+const botWorkWaitLimit = 10 * time.Second
+
+// waitBotWork waits for the server's background bot work to finish; past the limit the test fails
+// at once with every goroutine's stack, so a stuck one names itself instead of hanging the suite.
+func waitBotWork(t *testing.T, srv *runtimeServer) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		srv.botWork.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(botWorkWaitLimit):
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		t.Errorf("bot background work still running %v after the test:\n%s", botWorkWaitLimit, buf[:n])
 	}
 }

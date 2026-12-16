@@ -96,7 +96,7 @@ func setupBotsTestServer(t *testing.T, docs map[string]string, beforeOpen func(c
 	orcaHome := filepath.Join(t.TempDir(), ".orca")
 	srv.orcaHomeOverride = orcaHome
 	// Bot work still running (a turn's end, a timeout) finishes before the temp folders go.
-	t.Cleanup(srv.botWork.Wait)
+	t.Cleanup(func() { waitBotWork(t, srv) })
 	return &botsTestEnv{srv: srv, orcaHome: orcaHome, candRoot: candRoot}
 }
 
