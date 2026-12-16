@@ -1889,6 +1889,10 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			u, _ := orcad.NewUUIDv4()
 			msgID = "msg_" + u[:12]
 		}
+		if rec.Bot != nil && rec.Bot.Retired {
+			m.mu.Unlock()
+			return nil, rpcError("bot_chat_closed", "This bot chat is closed; it is kept as history only."), true
+		}
 		if (rec.Status == "running" || rec.AwaitingTurnEnd) && p.Delivery == "queue-if-active" {
 			rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 				MessageID: msgID,
@@ -2014,6 +2018,10 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 				return replay, nil, true
 			}
 			return refusal, nil, true
+		}
+		if rec.Bot != nil && p.Key == "permissionMode" && !validBotPermissionMode(p.Value) {
+			m.mu.Unlock()
+			return nil, rpcError("bot_permission_mode_not_allowed", "Bot chats run in default, acceptEdits or plan permission mode"), true
 		}
 		rec.Options[p.Key] = p.Value
 		rec.Sequence++
@@ -2438,6 +2446,10 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 		m.mu.Unlock()
 		return nil, err
 	}
+	if rec.Bot != nil && (rec.Bot.Retired || botPreface.botGone) {
+		m.mu.Unlock()
+		return nil, rpcError("bot_chat_closed", "This bot chat is closed (replaced by a new Home Chat, or its bot was deleted); it is kept as history only.")
+	}
 	if rec.AwaitingTurnEnd {
 		m.mu.Unlock()
 		return nil, rpcError("conflict", "The previous agent turn has not ended")
@@ -2487,6 +2499,13 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	modelOpt := rec.Options["model"]
 	effortOpt := rec.Options["effort"]
 	permOpt := rec.Options["permissionMode"]
+	if rec.Bot != nil {
+		// A bot chat's mode comes from its bot's record, re-checked; never from the session's options.
+		permOpt = botPreface.permissionMode
+		if !validBotPermissionMode(permOpt) {
+			permOpt = "default"
+		}
+	}
 	addDirs := slices.Clone(rec.AddDirs)
 	provSessID := rec.ProviderSessionID
 	fence := rec.Fence
@@ -2575,8 +2594,10 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 	}
 	spawnTok := "sp_" + hexHexRandom(12)
 	toolTok := "tt_" + hexHexRandom(12)
+	botSession := false
 	m.mu.Lock()
 	if rec := m.sessions[sessionID]; rec != nil {
+		botSession = rec.Bot != nil
 		if rec.ToolToken != "" {
 			delete(m.toolTokens, rec.ToolToken)
 		}
@@ -2591,50 +2612,7 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 	}
 	m.mu.Unlock()
 
-	var args []string
-	if agent == "claude" {
-		args = []string{
-			"--output-format", "stream-json",
-			"--verbose",
-			"--input-format", "stream-json",
-			"--replay-user-messages",
-			"--permission-prompt-tool", "stdio",
-		}
-		if modelOpt != "" {
-			args = append(args, "--model", modelOpt)
-		}
-		if effortOpt != "" {
-			args = append(args, "--effort", effortOpt)
-		}
-		if permOpt == "yolo" || permOpt == "bypassPermissions" || permOpt == "full-access" {
-			args = append(args, "--dangerously-skip-permissions")
-		} else if permOpt != "" && permOpt != "default" {
-			args = append(args, "--permission-mode", permOpt)
-		}
-		for _, ad := range addDirs {
-			if strings.TrimSpace(ad) != "" {
-				args = append(args, "--add-dir", strings.TrimSpace(ad))
-			}
-		}
-		if provSessID != "" {
-			args = append(args, "--resume", provSessID)
-		}
-	} else {
-		args = []string{}
-		if modelOpt != "" {
-			args = append(args, "-m", modelOpt)
-		}
-		if effortOpt != "" {
-			args = append(args, "-c", "model_reasoning_effort="+effortOpt)
-		}
-		switch permOpt {
-		case "yolo", "bypassPermissions", "full-access":
-			args = append(args, "--dangerously-bypass-approvals-and-sandbox")
-		case "auto":
-			args = append(args, "--full-auto")
-		}
-		args = append(args, "app-server")
-	}
+	args := relayAgentArgs(agent, modelOpt, effortOpt, permOpt, addDirs, provSessID, botSession)
 
 	instID := ""
 	if ident := m.server.currentIdentity(); ident != nil {
@@ -2993,6 +2971,12 @@ func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
 
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
+	if rec != nil && rec.ToolToken != "" {
+		// The agent process is gone: its tool token speaks for nobody now.
+		delete(m.toolTokens, rec.ToolToken)
+		rec.ToolToken = ""
+		changed = true
+	}
 	if rec != nil {
 		wasAwaiting := rec.AwaitingTurnEnd
 		if rec.AwaitingTurnEnd {
@@ -3568,6 +3552,9 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 		fence = rec.Fence
 		m.saveSessionLocked(rec)
 		m.mu.Unlock()
+		if notifyWorktree != "" && !m.botWantsDoneNotification(sessionID) {
+			notifyWorktree = ""
+		}
 		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "done")
 		if finalItem != nil {
 			m.broadcastSessionEvent(sessionID, map[string]any{
@@ -3909,6 +3896,9 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte,
 		fence = rec.Fence
 		m.saveSessionLocked(rec)
 		m.mu.Unlock()
+		if notifyWorktree != "" && !m.botWantsDoneNotification(sessionID) {
+			notifyWorktree = ""
+		}
 		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "done")
 		m.broadcastSessionEvent(sessionID, map[string]any{"type": "end", "sessionId": sessionID, "fence": fence})
 		m.broadcastStatusUpdate(sessionID)
@@ -4684,3 +4674,59 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 }
 
 var _ = slices.Clone[[]string]
+
+// relayAgentArgs is the agent CLI's command line for a structured session. A bot chat never runs
+// with permissions bypassed or a full-auto sandbox, whatever mode reaches here, and its claude
+// reads only the user's own settings (not the project settings a bot could write in its home).
+func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID string, botSession bool) []string {
+	if botSession && !validBotPermissionMode(permOpt) {
+		permOpt = "default"
+	}
+	var args []string
+	if agent == "claude" {
+		args = []string{
+			"--output-format", "stream-json",
+			"--verbose",
+			"--input-format", "stream-json",
+			"--replay-user-messages",
+			"--permission-prompt-tool", "stdio",
+		}
+		if botSession {
+			args = append(args, "--setting-sources", "user")
+		}
+		if modelOpt != "" {
+			args = append(args, "--model", modelOpt)
+		}
+		if effortOpt != "" {
+			args = append(args, "--effort", effortOpt)
+		}
+		if permOpt == "yolo" || permOpt == "bypassPermissions" || permOpt == "full-access" {
+			args = append(args, "--dangerously-skip-permissions")
+		} else if permOpt != "" && permOpt != "default" {
+			args = append(args, "--permission-mode", permOpt)
+		}
+		for _, ad := range addDirs {
+			if strings.TrimSpace(ad) != "" {
+				args = append(args, "--add-dir", strings.TrimSpace(ad))
+			}
+		}
+		if provSessID != "" {
+			args = append(args, "--resume", provSessID)
+		}
+		return args
+	}
+	args = []string{}
+	if modelOpt != "" {
+		args = append(args, "-m", modelOpt)
+	}
+	if effortOpt != "" {
+		args = append(args, "-c", "model_reasoning_effort="+effortOpt)
+	}
+	switch permOpt {
+	case "yolo", "bypassPermissions", "full-access":
+		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
+	case "auto":
+		args = append(args, "--full-auto")
+	}
+	return append(args, "app-server")
+}
