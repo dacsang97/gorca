@@ -234,7 +234,9 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 		msgs, exempt = reports, true
 	}
 	for _, msg := range msgs {
-		if msg.Type == "item" && strings.HasPrefix(msg.From, "owner") {
+		// Only an owner Orca knows (a paired device) restarts the loop cap. "owner (via local CLI)"
+		// is anything on this computer with no agent markers, which an agent could pass for.
+		if msg.Type == "item" && msg.From == "owner" {
 			rec.Bot.MailTurnTimes = nil // the owner is answering: the loop cap starts over
 		}
 	}

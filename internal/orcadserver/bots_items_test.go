@@ -424,10 +424,22 @@ func TestOwnerItemMailPassesTheLoopCapAndResetsIt(t *testing.T) {
 		e.m.sessions[e.alphaHome].Bot.MailTurnTimes = append(e.m.sessions[e.alphaHome].Bot.MailTurnTimes, now)
 	}
 	e.m.mu.Unlock()
+	// From this computer: the mail passes the cap, but the cap does not start over.
 	e.mustCall(t, "bots.items.owner.comment", map[string]any{"item": 1, "text": "please continue"})
 	waitFor(t, "owner item mail past the cap", func() bool { return e.mailTurnsAbout(e.alphaHome, 1) == 1 })
+	if n := len(e.session(e.alphaHome).Bot.MailTurnTimes); n != botMailTurnsPerHour+1 {
+		t.Fatalf("a local owner call touched the cap: %d", n)
+	}
+	e.claude(e.alphaHome, claudeInit, claudeResult("NO_REPLY", "d1"))
+	waitFor(t, "idle", func() bool { return !e.session(e.alphaHome).AwaitingTurnEnd })
+	// From a paired device it does.
+	raw, _ := json.Marshal(map[string]any{"item": 1, "text": "from the phone"})
+	if _, rpcErr, _ := e.srv.dispatchBotsDomain(withRPCPrincipal(context.Background(), &paired.Principal{Scope: "mobile"}), localrpc.Request{Method: "bots.items.owner.comment", Params: raw}); rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	waitFor(t, "paired owner item mail", func() bool { return e.mailTurnsAbout(e.alphaHome, 1) == 2 })
 	if n := len(e.session(e.alphaHome).Bot.MailTurnTimes); n != 1 {
-		t.Fatalf("the cap did not start over: %d", n)
+		t.Fatalf("the cap did not start over for a paired owner: %d", n)
 	}
 }
 
