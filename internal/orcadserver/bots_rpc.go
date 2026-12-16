@@ -517,6 +517,14 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	// Runs after botsMu is released: automation edits take the automations lock, which is never
+	// taken under botsMu.
+	var afterUnlock func()
+	defer func() {
+		if afterUnlock != nil {
+			afterUnlock()
+		}
+	}()
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
 	bots, err := s.normalizedBotsLocked(ctx)
@@ -592,6 +600,10 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	if paused, _ := next["paused"].(bool); !paused && s.orchestration != nil {
 		s.orchestration.kickDelivery() // mail held while the bot was paused goes now
 	}
+	if agent := botString(next, "agent"); agent != botString(cur, "agent") {
+		// The automations that follow the bot run on its new agent.
+		afterUnlock = func() { s.syncBotAutomationsAgent(context.WithoutCancel(ctx), id, agent) }
+	}
 	return map[string]any{"bot": redactSensitiveRPCValue(next)}, nil
 }
 
@@ -610,6 +622,12 @@ func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (an
 	if id == "" {
 		return nil, botErr("invalid_argument", "Missing bot id")
 	}
+	var afterUnlock func() // after botsMu is released, as in botsUpdate
+	defer func() {
+		if afterUnlock != nil {
+			afterUnlock()
+		}
+	}()
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
 	bots, err := s.normalizedBotsLocked(ctx)
@@ -645,6 +663,8 @@ func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (an
 	if err != nil {
 		return nil, err
 	}
+	// Its automations go with it.
+	afterUnlock = func() { s.removeBotAutomations(context.WithoutCancel(ctx), id) }
 	// The record is gone first, so a failed removal leaves a stray folder, never a bot without one.
 	if p.DeleteFolder && hasHome {
 		if err := removeBotHome(root, home, id); err != nil {

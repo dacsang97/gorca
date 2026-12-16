@@ -28,6 +28,7 @@ func botPreambleTools() []string {
 		"- What you are doing for your owner and what you need from them: `orca bot item list` (`--all` adds closed ones); one item: `orca bot item show <n>`.",
 		"- Code work your chats started, its workers and pull requests: `orca bot work list`. When your owner says to drop a chat's work, run `orca bot work forget` from that chat (the worker keeps running; the chat stops following it).",
 		"- To tell the person something before your turn ends (a long job is under way, a file to look at): `orca bot reply --text '...'` (`--file <absolute path>` attaches one). Your final message still goes as usual.",
+		"- Do something later or on a schedule: `orca automations trigger-options --bot <your name>` first, every time, then `orca automations create --bot <your name> --name '...' --prompt '...'` with `--trigger <schedule>` or `--once --by <ISO time>`. Yours: `orca automations list`; remove one with `orca automations remove <id>`.",
 		"- Ask another bot, or hand it a job: `orca orchestration send --to bot:<name> --type question|handoff --subject '...' --body-file <file>` (add `--chat new` for a chat of its own). Answer mail you got: `orca orchestration reply --id <message id> --body-file <file>`.",
 	}
 }
@@ -38,7 +39,10 @@ func botPreambleRules(agent string) []string {
 		"- Answer questions and small lookups yourself; don't start a worker for them.",
 		"- Mail (from another bot, a worker or an agent) arrives as its own turn. Answer a question or handoff with `orca orchestration reply`; the sender does not see your final message. When the mail only reports something and nobody here waits on an answer, make your whole final message only " + botQuietMarker + ".",
 		"- After starting workers for a request, reply in one line with what you started. Then end your turn.",
-		"- Promise a later update only if something will wake you to send it (a worker's report); otherwise finish now or say what's blocking.",
+		"- Promise a later update only if something will wake you to send it (a worker's report or a wait); otherwise finish now or say what's blocking.",
+		"- For anything later or recurring, use an automation, never your own scheduler or sleep (it stops when this turn ends). Confirm in plain words what will start it. If no schedule or time fits the request (GOrca has no event triggers yet), say so before building anything and offer the closest schedule. One request is one automation.",
+		"- \"Remind me at 3pm\" or \"in 10 minutes\" is a wait: one automation with `--once --by <ISO time>`; take the time from `date` and give the offset in effect at that time. It usually runs within about a minute of it, runs once, then is removed. `--once` without `--by` runs once after 7 days. A wait runs in the chat that made it (your Home Chat if made elsewhere, or if that chat is closed by then). Link a wait to the item it is for with `--item <n>`.",
+		"- When you create or change an automation, tell your owner where it runs (`--runs-in new`: a new chat each run; `chat`: your Home Chat; `chat:<id>`: that chat, and the run fails if it is closed) and where its results go (`--results-to chat`: your Home Chat; `none`: they stay in the run's chat). A recurring one runs in a new chat by default, or, made from a chat other than your Home Chat, in that chat.",
 		"- Keep MEMORY.md current: date each new line, put details in memory/<topic>.md, and never store secrets.",
 		"- Your home is for notes, not code, and memory/ holds only Markdown notes. Never clone or check out a repository, add a git worktree or install dependencies anywhere in your home: that belongs in a worker's workspace.",
 		"- Your own skills go in skills/<name>/SKILL.md in your home, never in .claude/skills or .agents/skills: Orca copies them there for every agent you can run on at the start of each turn. A skill loads only when its SKILL.md front matter holds just a name and a description.",

@@ -500,23 +500,8 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		return CLIExitCode(mapErr, parsed.CommandPath)
 	}
 	if params, ok := rpcParams.(map[string]any); ok {
-		// A bot's own commands are told which chat they come from by the session's tool token,
-		// which the runtime checks; ids a caller could name are never sent as proof.
-		botMethod := botCallerMethod(rpcMethod)
-		if botMethod || strings.HasPrefix(rpcMethod, "orchestration.") {
-			if botMethod {
-				delete(params, "callerSessionId")
-				// The owner's methods refuse any agent; this is what the CLI can see of one.
-				delete(params, "callerInAgentSession")
-				if callerToolToken != "" || os.Getenv("ORCA_AGENT_SESSION_ID") != "" || os.Getenv("ORCA_STRUCTURED_SESSION") != "" {
-					params["callerInAgentSession"] = true
-				}
-			}
-			delete(params, "callerToolToken")
-			if callerToolToken != "" {
-				params["callerToolToken"] = callerToolToken
-			}
-		}
+		inAgent := callerToolToken != "" || os.Getenv("ORCA_AGENT_SESSION_ID") != "" || os.Getenv("ORCA_STRUCTURED_SESSION") != ""
+		attachCallerIdentity(rpcMethod, params, callerToolToken, inAgent)
 		if pErr := prepareRuntimeParams(ctx, tr, key, params, cwd); pErr != nil {
 			ReportCLIError(stdout, stderr, pErr, jsonOut, parsed.CommandPath, fullFlag)
 			return CLIExitCode(pErr, parsed.CommandPath)
@@ -1384,6 +1369,32 @@ func mapBrowserCommand(sub []string) string {
 
 // botCallerMethod: a bot's own command, told which chat it comes from by the tool token
 // (connector.* is `bot reply` and its siblings).
+// attachCallerIdentity tells the runtime which chat a call comes from: a bot's own commands (and
+// automation.create/update, which a bot's chats may call for that bot) by the session's tool token,
+// which the runtime checks, and whether the CLI runs in an agent at all. Ids a caller could name
+// are never sent as proof.
+func attachCallerIdentity(rpcMethod string, params map[string]any, callerToolToken string, inAgent bool) {
+	botMethod := botCallerMethod(rpcMethod)
+	automation := rpcMethod == "automation.create" || rpcMethod == "automation.update"
+	if !botMethod && !automation && !strings.HasPrefix(rpcMethod, "orchestration.") {
+		return
+	}
+	if botMethod {
+		delete(params, "callerSessionId")
+	}
+	if botMethod || automation {
+		// The owner's methods refuse any agent; this is what the CLI can see of one.
+		delete(params, "callerInAgentSession")
+		if inAgent {
+			params["callerInAgentSession"] = true
+		}
+	}
+	delete(params, "callerToolToken")
+	if callerToolToken != "" {
+		params["callerToolToken"] = callerToolToken
+	}
+}
+
 func botCallerMethod(method string) bool {
 	return strings.HasPrefix(method, "bots.") || strings.HasPrefix(method, "connector.")
 }

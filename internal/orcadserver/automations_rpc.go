@@ -602,6 +602,10 @@ func (svc *AutomationService) handleCreate(ctx context.Context, principal *paire
 		delete(rawFields, "callerSessionId")
 	}
 
+	if rawJSONSet(rawFields["bot"]) {
+		return svc.handleBotCreate(ctx, principal, rawFields)
+	}
+
 	var p struct {
 		CreationKey           string                       `json:"creationKey"`
 		Name                  string                       `json:"name"`
@@ -646,7 +650,10 @@ func (svc *AutomationService) handleCreate(ctx context.Context, principal *paire
 	if (len(bytes.TrimSpace(p.Bot)) > 0 && string(bytes.TrimSpace(p.Bot)) != "null") ||
 		(len(bytes.TrimSpace(p.On)) > 0 && string(bytes.TrimSpace(p.On)) != "null" && string(bytes.TrimSpace(p.On)) != "[]") ||
 		(len(bytes.TrimSpace(p.Once)) > 0 && string(bytes.TrimSpace(p.Once)) != "null") {
-		return nil, rpcError("invalid_argument", "Bot, event-triggered (--on), and one-shot (--once) automations are not supported in GOrca; create a scheduled workspace automation instead.")
+		if rawJSONSet(p.Once) {
+			return nil, rpcError("invalid_argument", "--once needs --bot: a wait runs as a bot.")
+		}
+		return nil, rpcError("invalid_argument", "Event-triggered automations (--on) are not supported in GOrca yet; create a scheduled automation instead.")
 	}
 
 	if destErr := svc.assertDestination(ctx, p.Destination); destErr != nil {
@@ -954,10 +961,11 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 		return nil, rpcError("invalid_argument", "Malformed automation.update fields")
 	}
 
-	if (len(bytes.TrimSpace(patch.Bot)) > 0 && string(bytes.TrimSpace(patch.Bot)) != "null") ||
-		(len(bytes.TrimSpace(patch.On)) > 0 && string(bytes.TrimSpace(patch.On)) != "null" && string(bytes.TrimSpace(patch.On)) != "[]") ||
-		(len(bytes.TrimSpace(patch.Once)) > 0 && string(bytes.TrimSpace(patch.Once)) != "null") {
-		return nil, rpcError("invalid_argument", "Bot, event-triggered (--on), and one-shot (--once) automations are not supported in GOrca.")
+	if rawJSONSet(patch.Bot) || rawJSONSet(patch.Once) || svc.isBotAutomationID(ctx, id) {
+		return svc.handleBotUpdate(ctx, principal, topFields, id, patchFields)
+	}
+	if rawJSONEventsSet(patch.On) {
+		return nil, rpcError("invalid_argument", "Event-triggered automations (--on) are not supported in GOrca yet.")
 	}
 
 	svc.mu.Lock()

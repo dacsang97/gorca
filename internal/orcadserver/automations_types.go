@@ -94,6 +94,7 @@ type Automation struct {
 	Bot                       json.RawMessage              `json:"bot,omitempty"`
 	On                        json.RawMessage              `json:"on,omitempty"`
 	Once                      json.RawMessage              `json:"once,omitempty"`
+	MadeInChat                string                       `json:"madeInChat,omitempty"`
 	ProjectID                 string                       `json:"projectId"`
 	ExecutionTargetType       string                       `json:"executionTargetType"`
 	ExecutionTargetID         string                       `json:"executionTargetId"`
@@ -129,7 +130,7 @@ var knownAutomationJSONKeys = map[string]bool{
 	"id": true, "creationKey": true, "name": true, "prompt": true, "precheck": true,
 	"agentId": true, "surface": true, "launchSetup": true, "launchPreferences": true,
 	"agentArgs": true, "extraAgentArgs": true, "runContext": true, "sourceContext": true,
-	"bot": true, "on": true, "once": true, "projectId": true, "executionTargetType": true,
+	"bot": true, "on": true, "once": true, "madeInChat": true, "projectId": true, "executionTargetType": true,
 	"executionTargetId": true, "executionTargetGeneration": true, "schedulerOwner": true,
 	"workspaceMode": true, "workspaceId": true, "baseBranch": true, "setupDecision": true,
 	"setupTrustHash": true, "reuseSession": true, "timezone": true, "timezoneExplicit": true,

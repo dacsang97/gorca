@@ -1,0 +1,1175 @@
+package orcadserver
+
+// Bot automations (P6): an automation that runs as a bot, in one of its chats, on a schedule or
+// once (--once, with --by for a reminder or deadline). A run is an unattended turn in a new chat
+// in the bot's home, its Home Chat, or a chat it names; the turn is put in the chat the way P3's
+// mail is (submitted, or queued behind a running turn under the session's turn mutex). A wait is
+// removed by the scheduler once its one run has finished. Event triggers (--on) come with P7/P8.
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+const (
+	// Orca's EVENT_ONLY_SCHEDULE: a schedule that never comes, for an automation only a wait's
+	// deadline (or, later, an event) starts.
+	botEventOnlyRRule   = "FREQ=DAILY;BYHOUR=0;BYMINUTE=0"
+	botEventOnlyDTStart = int64(253370764800000) // 9999-01-01T00:00:00Z
+
+	botWaitExpiry      = 7 * 24 * time.Hour   // a wait with no --by runs once, then, after this
+	botWaitMaxDeadline = 360 * 24 * time.Hour // the furthest --by may be
+	// A wait whose run was skipped (its bot paused, say) tries again after this.
+	botWaitRetryAfter = 5 * time.Minute
+)
+
+// botAutomationsMax bounds one bot's automations, so a looping chat can't flood the scheduler.
+const botAutomationsMax = 50
+
+var errBotAutomationsFull = errors.New("bot automations full")
+
+// errBotPrecheck: a precheck is a shell command that runs outside the agent and its permission
+// mode, so only the owner sets one.
+func errBotPrecheck() *orcarpc.RPCError {
+	return rpcError("forbidden", "Only the owner sets a precheck on a bot's automation; a precheck runs a shell command outside your permission mode.")
+}
+
+// automationBotTarget is Orca's AutomationBotTarget. GOrca has no connectors yet, so resultsTo is
+// only "chat" or "none"; agentSetup (a run on its own agent) is not offered yet.
+type automationBotTarget struct {
+	BotID       string             `json:"botId"`
+	RunsIn      string             `json:"runsIn"`
+	Chat        *automationBotChat `json:"chat,omitempty"`
+	ResultsTo   string             `json:"resultsTo"`
+	LetBotReact *bool              `json:"letBotReact,omitempty"`
+}
+
+type automationBotChat struct {
+	SessionID  string `json:"sessionId"`
+	Title      string `json:"title,omitempty"`
+	HomeIfGone bool   `json:"homeIfGone,omitempty"`
+}
+
+type automationOnce struct {
+	By *int64 `json:"by,omitempty"`
+}
+
+func rawJSONSet(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return len(t) > 0 && string(t) != "null"
+}
+
+func rawJSONEventsSet(raw json.RawMessage) bool {
+	t := bytes.TrimSpace(raw)
+	return rawJSONSet(t) && string(t) != "[]"
+}
+
+// botTarget is the automation's bot target, or nil for a project automation (or one GOrca can't read).
+func (a Automation) botTarget() *automationBotTarget {
+	if !rawJSONSet(a.Bot) {
+		return nil
+	}
+	var t automationBotTarget
+	if json.Unmarshal(a.Bot, &t) != nil || t.BotID == "" {
+		return nil
+	}
+	return &t
+}
+
+func (a Automation) isBotAutomation() bool { return rawJSONSet(a.Bot) }
+
+// onceWait is the automation's wait, or nil when it is not one.
+func (a Automation) onceWait() *automationOnce {
+	if !rawJSONSet(a.Once) {
+		return nil
+	}
+	var o automationOnce
+	if json.Unmarshal(a.Once, &o) != nil {
+		return &automationOnce{}
+	}
+	return &o
+}
+
+// onceDueAt is when a wait runs: its deadline, or its expiry without one (Orca's onceDueAt).
+func (a Automation) onceDueAt() (int64, bool) {
+	o := a.onceWait()
+	if o == nil {
+		return 0, false
+	}
+	if o.By != nil {
+		return *o.By, true
+	}
+	return a.CreatedAt + botWaitExpiry.Milliseconds(), true
+}
+
+// parseBotTarget checks a bot target from a client. A results place GOrca can't post to (a thread,
+// a Slack channel, a Linear issue) is refused rather than dropped.
+func parseBotTarget(raw json.RawMessage) (automationBotTarget, *orcarpc.RPCError) {
+	var t automationBotTarget
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return t, rpcError("invalid_argument", "bot must be an object with botId, runsIn and resultsTo")
+	}
+	for k := range fields {
+		switch k {
+		case "botId", "runsIn", "chat", "resultsTo", "letBotReact", "home":
+		case "agentSetup":
+			if rawJSONSet(fields[k]) {
+				return t, rpcError("invalid_argument", "A bot automation runs on its bot's own agent in GOrca; --agent, --model and --effort are not supported yet.")
+			}
+		default:
+			return t, rpcError("invalid_argument", "Unknown bot target field "+k)
+		}
+	}
+	if rs := bytes.TrimSpace(fields["resultsTo"]); len(rs) > 0 && rs[0] != '"' && string(rs) != "null" {
+		return t, rpcError("invalid_argument", "--results-to channel:<channel> and linear:<issue> need a connector, which GOrca does not have yet; use chat or none.")
+	}
+	delete(fields, "home") // host-set only
+	delete(fields, "agentSetup")
+	clean, _ := json.Marshal(fields)
+	if json.Unmarshal(clean, &t) != nil {
+		return t, rpcError("invalid_argument", "Malformed bot target")
+	}
+	t.BotID = strings.TrimSpace(t.BotID)
+	if t.BotID == "" {
+		return t, rpcError("invalid_argument", "Missing bot")
+	}
+	switch t.RunsIn {
+	case "":
+		t.RunsIn = "new"
+	case "new", "chat":
+	default:
+		return t, rpcError("invalid_argument", "--runs-in must be new, chat or chat:<id>")
+	}
+	if t.Chat != nil {
+		t.Chat.SessionID = strings.TrimSpace(t.Chat.SessionID)
+		if t.RunsIn != "chat" || t.Chat.SessionID == "" || !isValidSafeIdentifier(t.Chat.SessionID) {
+			return t, rpcError("invalid_argument", "--runs-in chat:<id> names one of the bot's chats")
+		}
+	}
+	switch t.ResultsTo {
+	case "":
+		t.ResultsTo = "chat"
+	case "chat", "none":
+	case "thread":
+		return t, rpcError("invalid_argument", "--results-to thread needs a connector, which GOrca does not have yet; use chat or none.")
+	default:
+		return t, rpcError("invalid_argument", "--results-to must be chat or none")
+	}
+	return t, nil
+}
+
+func parseOnce(raw json.RawMessage, now int64) (*automationOnce, *orcarpc.RPCError) {
+	if !rawJSONSet(raw) {
+		return nil, nil
+	}
+	var o automationOnce
+	if json.Unmarshal(raw, &o) != nil {
+		return nil, rpcError("invalid_argument", "once must be an object, with by as a time in milliseconds")
+	}
+	if o.By != nil {
+		if *o.By <= now {
+			return nil, rpcError("invalid_argument", "--by must be a time in the future")
+		}
+		if *o.By > now+botWaitMaxDeadline.Milliseconds() {
+			return nil, rpcError("invalid_argument", "--by must be within 360 days")
+		}
+	}
+	return &o, nil
+}
+
+// botAutomationCaller is who asks for a bot automation: the owner (a paired device, or this
+// computer with no agent markers), or one of that bot's own chats, by its session tool token.
+// Any other agent is refused: a bot's runs act for it, unattended.
+func (s *runtimeServer) botAutomationCaller(fields map[string]json.RawMessage, botID string) (callerSession string, rpcErr *orcarpc.RPCError) {
+	var token string
+	var inAgent bool
+	_ = json.Unmarshal(fields["callerToolToken"], &token)
+	_ = json.Unmarshal(fields["callerInAgentSession"], &inAgent)
+	if strings.TrimSpace(token) == "" {
+		if inAgent {
+			return "", rpcError("forbidden", "Only the owner or the bot's own chats make or change its automations")
+		}
+		return "", nil
+	}
+	callerBot, sid := s.botOfCallerToken(token)
+	if callerBot == "" {
+		return "", rpcError("forbidden", "This chat's tool token is not a bot chat's")
+	}
+	if callerBot != botID {
+		return "", rpcError("forbidden", "A bot makes and changes only its own automations")
+	}
+	return sid, nil
+}
+
+// botChatOf: sid is one of botID's chats, and whether it is still open.
+func (s *runtimeServer) botChatOf(botID, sid string) (belongs, open bool) {
+	m := s.agentSessions
+	if m == nil || sid == "" {
+		return false, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.sessions[sid]
+	if rec == nil || rec.Bot == nil || rec.Bot.BotID != botID {
+		return false, false
+	}
+	return true, !rec.Bot.Retired
+}
+
+// resolveAutomationBot is the bot a target names, by id or name.
+func (s *runtimeServer) resolveAutomationBot(ctx context.Context, sel string) (botRecord, *orcarpc.RPCError) {
+	bots, err := s.normalizedBots(ctx)
+	if err != nil {
+		return nil, rpcError("runtime_error", err.Error())
+	}
+	for _, b := range bots {
+		if botString(b, "id") == sel {
+			return b, nil
+		}
+	}
+	for _, b := range bots {
+		if strings.EqualFold(botString(b, "name"), sel) {
+			return b, nil
+		}
+	}
+	return nil, rpcError("not_found", "No bot named "+sel)
+}
+
+func itemRefOf(raw json.RawMessage) string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return ""
+	}
+	return itemParams{Item: v}.ref()
+}
+
+// checkAutomationItem: --item names the bot's own open item.
+func (s *runtimeServer) checkAutomationItem(ctx context.Context, botID, ref string) error {
+	return s.itemTx(ctx, func(tx *sql.Tx) error {
+		it, err := loadItemTx(ctx, tx, ref)
+		if err != nil {
+			return err
+		}
+		if it.OwnerBotID != botID {
+			return botErr("forbidden", fmt.Sprintf("Item %d belongs to another bot; link the automation to one of yours.", it.Number))
+		}
+		if it.Status == "done" || it.Status == "canceled" {
+			return botErr("invalid_argument", fmt.Sprintf("Item %d is closed; reopen it first or leave out --item.", it.Number))
+		}
+		return nil
+	})
+}
+
+func (s *runtimeServer) linkAutomationItem(ctx context.Context, botID, sid, ref, automationID string) error {
+	return s.itemTx(ctx, func(tx *sql.Tx) error {
+		it, err := loadItemTx(ctx, tx, ref)
+		if err != nil {
+			return err
+		}
+		if it.OwnerBotID != botID {
+			return botErr("forbidden", "Link your own items")
+		}
+		return addItemLinkTx(ctx, tx, &it, "automation", automationID, itemActor{Kind: "bot", BotID: botID, SessionID: sid})
+	})
+}
+
+// botNotWithFields are a project automation's: a bot brings its own folder and chats.
+var botNotWithFields = map[string]string{
+	"repo": "--repo", "workspace": "--workspace", "workspaceId": "--workspace", "worktree": "--workspace",
+	"projectId": "--project", "runContext": "--project", "sourceContext": "--source-context",
+	"workspaceMode": "--workspace-mode", "baseBranch": "--base-branch", "reuseSession": "--reuse-session",
+	"setupDecision": "--setup", "setupTrustHash": "--setup", "provider": "--provider",
+	"surface": "--surface", "extraAgentArgs": "--extra-agent-args", "launchSetupPatch": "--model and --effort",
+	"launchPreferences": "--model and --effort", "keepCleanWorkspaces": "--keep-clean-workspaces",
+}
+
+func refuseProjectFields(fields map[string]json.RawMessage) *orcarpc.RPCError {
+	// Orca's clients send these for a bot too: its agent (the bot's, which runs it anyway) and
+	// workspaceMode "existing" (its home).
+	if raw, ok := fields["workspaceMode"]; ok && rawJSONSet(raw) {
+		var mode string
+		if json.Unmarshal(raw, &mode) != nil || (mode != "" && mode != "existing") {
+			return rpcError("invalid_argument", "--workspace-mode cannot be used with --bot")
+		}
+	}
+	for k, flag := range botNotWithFields {
+		if k == "workspaceMode" {
+			continue
+		}
+		if v, ok := fields[k]; ok && rawJSONSet(v) && string(bytes.TrimSpace(v)) != `""` && string(bytes.TrimSpace(v)) != "false" {
+			return rpcError("invalid_argument", flag+" cannot be used with --bot")
+		}
+	}
+	return nil
+}
+
+// handleBotCreate is automation.create for a bot target.
+func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *paired.Principal, fields map[string]json.RawMessage) (any, *orcarpc.RPCError) {
+	s := svc.s
+	store := s.catalog.currentStore()
+	if store == nil {
+		return nil, rpcError("migration_required", "Profile store is read-only until migration completes")
+	}
+	if !s.botsEnabled(ctx) {
+		return nil, errBotsDisabled()
+	}
+	if rawJSONEventsSet(fields["on"]) {
+		return nil, rpcError("invalid_argument", "Event-triggered automations (--on) are not supported in GOrca yet; use --trigger or --once --by.")
+	}
+	if err := refuseProjectFields(fields); err != nil {
+		return nil, err
+	}
+	target, tErr := parseBotTarget(fields["bot"])
+	if tErr != nil {
+		return nil, tErr
+	}
+	b, bErr := s.resolveAutomationBot(ctx, target.BotID)
+	if bErr != nil {
+		return nil, bErr
+	}
+	botID := botString(b, "id")
+	target.BotID = botID
+	callerSID := ""
+	if principal == nil {
+		sid, cErr := s.botAutomationCaller(fields, botID)
+		if cErr != nil {
+			return nil, cErr
+		}
+		callerSID = sid
+	}
+	nowMS := time.Now().UnixMilli()
+	once, oErr := parseOnce(fields["once"], nowMS)
+	if oErr != nil {
+		return nil, oErr
+	}
+	var runsInDefault bool
+	_ = json.Unmarshal(fields["runsInDefault"], &runsInDefault)
+	// Made from one of the bot's chats other than its Home Chat, a run whose place was not chosen
+	// goes to that chat, and to the Home Chat if that chat is closed by then.
+	if runsInDefault && callerSID != "" && target.Chat == nil && callerSID != botString(b, "chatSessionId") {
+		if belongs, open := s.botChatOf(botID, callerSID); belongs && open {
+			target.RunsIn = "chat"
+			target.Chat = &automationBotChat{SessionID: callerSID, HomeIfGone: true}
+		}
+	}
+	if target.Chat != nil && !target.Chat.HomeIfGone {
+		if belongs, open := s.botChatOf(botID, target.Chat.SessionID); !belongs {
+			return nil, rpcError("not_found", "No such chat for this bot; `orca bot chats` lists them")
+		} else if !open {
+			return nil, rpcError("invalid_argument", "That chat is closed; pick an open one from `orca bot chats`")
+		}
+	}
+	itemRef := ""
+	if rawJSONSet(fields["item"]) {
+		itemRef = itemRefOf(fields["item"])
+		if itemRef == "" {
+			return nil, rpcError("invalid_argument", "--item takes an item number")
+		}
+		if callerSID == "" {
+			return nil, rpcError("invalid_argument", "--item links the automation to an item of the calling bot; run it from the bot's chat")
+		}
+		if err := s.checkAutomationItem(ctx, botID, itemRef); err != nil {
+			return nil, botsRPCError(err)
+		}
+	}
+
+	var p struct {
+		CreationKey           string `json:"creationKey"`
+		Name                  string `json:"name"`
+		Prompt                string `json:"prompt"`
+		Timezone              string `json:"timezone"`
+		TimezoneExplicit      *bool  `json:"timezoneExplicit"`
+		RRule                 string `json:"rrule"`
+		Schedule              string `json:"schedule"`
+		DTStart               *int64 `json:"dtstart"`
+		Enabled               *bool  `json:"enabled"`
+		MissedRunGraceMinutes *int   `json:"missedRunGraceMinutes"`
+		RunTimeoutMinutes     *int   `json:"runTimeoutMinutes"`
+	}
+	raw, _ := json.Marshal(fields)
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, rpcError("invalid_argument", "Malformed automation.create parameters")
+	}
+	name := strings.TrimSpace(p.Name)
+	if name == "" {
+		return nil, rpcError("invalid_argument", "Missing automation name")
+	}
+	if strings.TrimSpace(p.Prompt) == "" {
+		return nil, rpcError("invalid_argument", "Missing automation prompt")
+	}
+	if callerSID != "" && rawJSONSet(fields["precheck"]) {
+		return nil, errBotPrecheck()
+	}
+	precheck, pcErr := parseAndNormalizePrecheck(fields["precheck"], fields["precheck"] != nil, nil)
+	if pcErr != nil {
+		return nil, pcErr
+	}
+	tz := strings.TrimSpace(p.Timezone)
+	if tz != "" && !IsKnownTimeZone(tz) {
+		return nil, rpcError("invalid_argument", fmt.Sprintf("Unknown time zone %q; use an IANA name like America/New_York.", tz))
+	}
+	if tz == "" {
+		tz = LocalIANATimezone()
+	}
+	rrule, dtstart := botEventOnlyRRule, botEventOnlyDTStart
+	var nextRunAt int64
+	rawSchedule := firstNonempty(p.RRule, p.Schedule)
+	if once != nil {
+		// A wait's only time is its deadline (or its expiry).
+		if p.DTStart != nil && *p.DTStart == botEventOnlyDTStart {
+			rawSchedule = ""
+		}
+		if rawSchedule != "" && rawSchedule != botEventOnlyRRule {
+			return nil, rpcError("invalid_argument", "A wait (--once) runs at --by, or after 7 days without it; drop --trigger.")
+		}
+		if once.By != nil {
+			nextRunAt = *once.By
+		} else {
+			nextRunAt = nowMS + botWaitExpiry.Milliseconds()
+		}
+	} else {
+		if rawSchedule == "" {
+			return nil, rpcError("invalid_argument", "Missing required --trigger (or --once --by for a reminder)")
+		}
+		dtstart = nowMS
+		if p.DTStart != nil && *p.DTStart > 0 {
+			dtstart = *p.DTStart
+		}
+		canon, sErr := ValidateAutomationScheduleInput(rawSchedule, dtstart)
+		if sErr != nil {
+			return nil, rpcError("invalid_argument", sErr.Error())
+		}
+		rrule = canon
+		n, nErr := NextAutomationOccurrenceAfter(rrule, dtstart, max(nowMS, dtstart-1), tz)
+		if nErr != nil {
+			return nil, rpcError("invalid_argument", nErr.Error())
+		}
+		nextRunAt = n
+	}
+	enabled := true
+	if p.Enabled != nil {
+		enabled = *p.Enabled
+	}
+	grace := DefaultAutomationMissedRunGraceMins
+	if p.MissedRunGraceMinutes != nil {
+		if *p.MissedRunGraceMinutes < 1 {
+			return nil, rpcError("invalid_argument", "missedRunGraceMinutes must be a positive integer")
+		}
+		grace = *p.MissedRunGraceMinutes
+	}
+	var runTimeout *int
+	if p.RunTimeoutMinutes != nil {
+		if *p.RunTimeoutMinutes < MinAutomationRunTimeoutMinutes || *p.RunTimeoutMinutes > MaxAutomationRunTimeoutMinutes {
+			return nil, rpcError("invalid_argument", fmt.Sprintf("runTimeoutMinutes must be between %d and %d.", MinAutomationRunTimeoutMinutes, MaxAutomationRunTimeoutMinutes))
+		}
+		v := *p.RunTimeoutMinutes
+		runTimeout = &v
+	}
+	botRaw, _ := json.Marshal(target)
+	created := Automation{
+		ID:                    newAutomationUUID(),
+		CreationKey:           strings.TrimSpace(p.CreationKey),
+		Name:                  name,
+		Prompt:                p.Prompt,
+		Precheck:              precheck,
+		AgentID:               botString(b, "agent"),
+		Bot:                   botRaw,
+		MadeInChat:            callerSID,
+		ExecutionTargetType:   "local",
+		ExecutionTargetID:     "local",
+		SchedulerOwner:        "remote_host_service",
+		WorkspaceMode:         "existing",
+		Timezone:              tz,
+		TimezoneExplicit:      p.TimezoneExplicit,
+		RRule:                 rrule,
+		DTStart:               dtstart,
+		Enabled:               enabled,
+		NextRunAt:             nextRunAt,
+		MissedRunPolicy:       "run_once_within_grace",
+		MissedRunGraceMinutes: grace,
+		RunTimeoutMinutes:     runTimeout,
+		CreatedAt:             nowMS,
+		UpdatedAt:             nowMS,
+	}
+	if once != nil {
+		created.Once, _ = json.Marshal(once)
+	}
+
+	svc.mu.Lock()
+	reused := false
+	err := mutateAutomationsInStore(ctx, store, store.ActiveProfileID(), true, false, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		if created.CreationKey != "" {
+			for _, ex := range autos {
+				if ex.CreationKey == created.CreationKey {
+					created, reused = ex, true
+					return autos, runs, false, false, nil
+				}
+			}
+		}
+		n := 0
+		for _, a := range autos {
+			if t := a.botTarget(); t != nil && t.BotID == botID {
+				n++
+			}
+		}
+		if n >= botAutomationsMax {
+			return nil, nil, false, false, errBotAutomationsFull
+		}
+		return append(autos, created), runs, true, false, nil
+	})
+	if errors.Is(err, errBotAutomationsFull) {
+		return nil, rpcError("limit_reached", fmt.Sprintf("A bot has at most %d automations; remove one first (`orca automations list`).", botAutomationsMax))
+	}
+	svc.mu.Unlock()
+	if err != nil {
+		return nil, rpcError("runtime_error", err.Error())
+	}
+	if itemRef != "" && !reused {
+		if err := s.linkAutomationItem(ctx, botID, callerSID, itemRef, created.ID); err != nil {
+			return nil, rpcError("invalid_argument", fmt.Sprintf("Created automation %s, but linking it to item %s failed: %s Link it with `orca bot item link %s automation:%s`.", created.ID, itemRef, botsRPCError(err).Message, itemRef, created.ID))
+		}
+	}
+	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "mutation")
+	return map[string]any{"automation": created}, nil
+}
+
+// handleBotUpdate is automation.update for a bot's automation: its words, schedule or wait, where
+// it runs and where results go. Its bot never changes; project fields are refused.
+func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *paired.Principal, fields map[string]json.RawMessage, id string, patchFields map[string]json.RawMessage) (any, *orcarpc.RPCError) {
+	s := svc.s
+	store := s.catalog.currentStore()
+	if store == nil {
+		return nil, rpcError("migration_required", "Profile store is read-only until migration completes")
+	}
+	if !s.botsEnabled(ctx) {
+		return nil, errBotsDisabled()
+	}
+	if rawJSONEventsSet(patchFields["on"]) {
+		return nil, rpcError("invalid_argument", "Event-triggered automations (--on) are not supported in GOrca yet.")
+	}
+	if err := refuseProjectFields(patchFields); err != nil {
+		return nil, err
+	}
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	autos, _, lErr := loadAutomationSnapshotFromStore(ctx, store)
+	if lErr != nil {
+		return nil, rpcError("runtime_error", lErr.Error())
+	}
+	var current *Automation
+	for i := range autos {
+		if autos[i].ID == id {
+			current = &autos[i]
+		}
+	}
+	if current == nil {
+		return nil, rpcError("not_found", "Automation not found")
+	}
+	curTarget := current.botTarget()
+	if curTarget == nil {
+		return nil, rpcError("invalid_argument", "--runs-in, --results-to and --once apply only to a bot's automation")
+	}
+	if principal == nil {
+		sid, cErr := s.botAutomationCaller(fields, curTarget.BotID)
+		if cErr != nil {
+			return nil, cErr
+		}
+		if _, touched := patchFields["precheck"]; touched && sid != "" {
+			return nil, errBotPrecheck()
+		}
+	}
+	next := current.Clone()
+	nowMS := time.Now().UnixMilli()
+	if raw, ok := patchFields["bot"]; ok && rawJSONSet(raw) {
+		t, tErr := parseBotTarget(raw)
+		if tErr != nil {
+			return nil, tErr
+		}
+		if t.BotID != curTarget.BotID {
+			if b, _ := s.resolveAutomationBot(ctx, t.BotID); b == nil || botString(b, "id") != curTarget.BotID {
+				return nil, rpcError("invalid_argument", "An automation's bot can't change; make a new automation for the other bot")
+			}
+			t.BotID = curTarget.BotID
+		}
+		if t.Chat != nil && !t.Chat.HomeIfGone {
+			if belongs, open := s.botChatOf(t.BotID, t.Chat.SessionID); !belongs || !open {
+				return nil, rpcError("invalid_argument", "That chat is not an open chat of this bot; `orca bot chats` lists them")
+			}
+		}
+		next.Bot, _ = json.Marshal(t)
+	}
+	var p struct {
+		Name                  *string `json:"name"`
+		Prompt                *string `json:"prompt"`
+		Timezone              *string `json:"timezone"`
+		RRule                 *string `json:"rrule"`
+		Schedule              *string `json:"schedule"`
+		Enabled               *bool   `json:"enabled"`
+		MissedRunGraceMinutes *int    `json:"missedRunGraceMinutes"`
+		RunTimeoutMinutes     *int    `json:"runTimeoutMinutes"`
+	}
+	raw, _ := json.Marshal(patchFields)
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, rpcError("invalid_argument", "Malformed automation.update fields")
+	}
+	if p.Name != nil {
+		if strings.TrimSpace(*p.Name) == "" {
+			return nil, rpcError("invalid_argument", "Automation name cannot be empty")
+		}
+		next.Name = strings.TrimSpace(*p.Name)
+	}
+	if p.Prompt != nil {
+		if strings.TrimSpace(*p.Prompt) == "" {
+			return nil, rpcError("invalid_argument", "Automation prompt cannot be empty")
+		}
+		next.Prompt = *p.Prompt
+	}
+	if raw, ok := patchFields["precheck"]; ok {
+		pc, pcErr := parseAndNormalizePrecheck(raw, true, next.Precheck)
+		if pcErr != nil {
+			return nil, pcErr
+		}
+		next.Precheck = pc
+	}
+	if p.Timezone != nil {
+		tz := strings.TrimSpace(*p.Timezone)
+		if tz == "" || !IsKnownTimeZone(tz) {
+			return nil, rpcError("invalid_argument", fmt.Sprintf("Unknown time zone %q; use an IANA name like America/New_York.", tz))
+		}
+		next.Timezone = tz
+	}
+	if raw, ok := patchFields["once"]; ok {
+		if rawJSONSet(raw) {
+			o, oErr := parseOnce(raw, nowMS)
+			if oErr != nil {
+				return nil, oErr
+			}
+			next.Once, _ = json.Marshal(o)
+			// A wait's clock starts when it is made into one.
+			if current.onceWait() == nil {
+				next.CreatedAt = nowMS
+			}
+			next.RRule, next.DTStart = botEventOnlyRRule, botEventOnlyDTStart
+		} else if current.onceWait() != nil {
+			return nil, rpcError("invalid_argument", "A wait stays a wait; remove it and make a scheduled automation instead")
+		}
+	}
+	if sched := p.RRule; sched != nil || p.Schedule != nil {
+		if next.onceWait() != nil {
+			return nil, rpcError("invalid_argument", "A wait (--once) runs at --by, or after 7 days without it; it takes no --trigger.")
+		}
+		rawSched := ""
+		if sched != nil {
+			rawSched = *sched
+		} else {
+			rawSched = *p.Schedule
+		}
+		canon, sErr := ValidateAutomationScheduleInput(rawSched, next.DTStart)
+		if sErr != nil {
+			return nil, rpcError("invalid_argument", sErr.Error())
+		}
+		next.RRule = canon
+	}
+	if due, ok := next.onceDueAt(); ok {
+		next.NextRunAt = due
+	} else if IsRunnableAutomationSchedule(next.RRule, next.DTStart) {
+		if n, nErr := NextAutomationOccurrenceAfter(next.RRule, next.DTStart, nowMS, next.Timezone); nErr == nil {
+			next.NextRunAt = n
+		}
+	}
+	if p.Enabled != nil {
+		next.Enabled = *p.Enabled
+	}
+	if p.MissedRunGraceMinutes != nil {
+		if *p.MissedRunGraceMinutes < 1 {
+			return nil, rpcError("invalid_argument", "missedRunGraceMinutes must be a positive integer")
+		}
+		next.MissedRunGraceMinutes = *p.MissedRunGraceMinutes
+	}
+	if p.RunTimeoutMinutes != nil {
+		if *p.RunTimeoutMinutes < MinAutomationRunTimeoutMinutes || *p.RunTimeoutMinutes > MaxAutomationRunTimeoutMinutes {
+			return nil, rpcError("invalid_argument", fmt.Sprintf("runTimeoutMinutes must be between %d and %d.", MinAutomationRunTimeoutMinutes, MaxAutomationRunTimeoutMinutes))
+		}
+		v := *p.RunTimeoutMinutes
+		next.RunTimeoutMinutes = &v
+	}
+	next.UpdatedAt = nowMS
+	if err := mutateAutomationsInStore(ctx, store, store.ActiveProfileID(), true, false, func(cur []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		for i := range cur {
+			if cur[i].ID == id {
+				cur[i] = next
+				return cur, runs, true, false, nil
+			}
+		}
+		return nil, nil, false, false, errors.New("automation not found")
+	}); err != nil {
+		return nil, rpcError("runtime_error", err.Error())
+	}
+	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "mutation")
+	return map[string]any{"automation": next, "ok": true}, nil
+}
+
+// ---------- lifecycle ----------
+
+// removeBotAutomations deletes a deleted bot's automations and their runs.
+func (s *runtimeServer) removeBotAutomations(ctx context.Context, botID string) {
+	s.editBotAutomations(ctx, botID, func(a *Automation) bool { return false })
+}
+
+// syncBotAutomationsAgent: the automations that follow a bot run on its new agent.
+func (s *runtimeServer) syncBotAutomationsAgent(ctx context.Context, botID, agent string) {
+	s.editBotAutomations(ctx, botID, func(a *Automation) bool {
+		a.AgentID = agent
+		return true
+	})
+}
+
+// editBotAutomations applies keep to each of botID's automations; false removes it.
+func (s *runtimeServer) editBotAutomations(ctx context.Context, botID string, keep func(*Automation) bool) {
+	store := s.catalog.currentStore()
+	svc := s.ensureAutomations()
+	if store == nil || svc == nil {
+		return
+	}
+	var removed []string
+	svc.mu.Lock()
+	err := mutateAutomationsInStore(ctx, store, store.ActiveProfileID(), true, true, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		changed := false
+		out := autos[:0:0]
+		for _, a := range autos {
+			if t := a.botTarget(); t != nil && t.BotID == botID {
+				changed = true
+				if !keep(&a) {
+					removed = append(removed, a.ID)
+					continue
+				}
+				a.UpdatedAt = time.Now().UnixMilli()
+			}
+			out = append(out, a)
+		}
+		if len(removed) > 0 {
+			gone := map[string]bool{}
+			for _, id := range removed {
+				gone[id] = true
+			}
+			kept := runs[:0:0]
+			for _, r := range runs {
+				if !gone[r.AutomationID] {
+					kept = append(kept, r)
+				}
+			}
+			runs = kept
+		}
+		return out, runs, changed, len(removed) > 0, nil
+	})
+	svc.mu.Unlock()
+	if err != nil {
+		s.logDiag("bot_automations_edit_failed", map[string]any{"botId": botID, "error": err.Error()})
+		return
+	}
+	for _, id := range removed {
+		svc.cancelAutomationLane(id)
+	}
+	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "mutation")
+}
+
+// ---------- scheduling a wait ----------
+
+// tickBotWait decides a wait's turn on a scheduler tick: removed once its one run has finished,
+// left alone while that run is under way, and due at its deadline or expiry. It returns the run
+// to dispatch, if any.
+func (svc *AutomationService) tickBotWait(ctx context.Context, store *profile.Store, profileID string, auto Automation, runs []AutomationRun, nowMS int64) *AutomationRun {
+	var mine []AutomationRun
+	for _, r := range runs {
+		if r.AutomationID == auto.ID && r.Trigger != "manual" {
+			mine = append(mine, r)
+		}
+	}
+	lastSkip := int64(0)
+	for _, r := range mine {
+		if !IsFinalAutomationRunStatus(r.Status) {
+			return nil // its run is under way
+		}
+		if !IsSkippedAutomationRunStatus(r.Status) {
+			svc.removeFinishedWait(ctx, store, profileID, auto.ID)
+			return nil
+		}
+		lastSkip = max(lastSkip, r.CreatedAt)
+	}
+	due, _ := auto.onceDueAt()
+	if nowMS < due || (lastSkip > 0 && nowMS-lastSkip < botWaitRetryAfter.Milliseconds()) {
+		return nil
+	}
+	lane := svc.getOrCreateLane(auto.ID)
+	lane.mu.Lock()
+	if lane.activeRunID != "" || lane.pendingSched != 0 {
+		lane.mu.Unlock()
+		return nil
+	}
+	lane.pendingSched = due
+	lane.mu.Unlock()
+	var created *AutomationRun
+	err := mutateAutomationsInStore(ctx, store, profileID, true, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		for _, r := range curRuns {
+			if r.AutomationID == auto.ID && r.Trigger != "manual" && !IsSkippedAutomationRunStatus(r.Status) {
+				return curAutos, curRuns, false, false, nil
+			}
+		}
+		n := nextAutomationRunNumber(curRuns, auto.ID)
+		r := AutomationRun{
+			ID: newAutomationUUID(), AutomationID: auto.ID, Title: fmt.Sprintf("%s #%d", auto.Name, n),
+			ScheduledFor: due, Status: "pending", Trigger: "scheduled", SessionKind: "chat",
+			CreatedAt: nowMS, RunNumber: n,
+		}
+		for i := range curAutos {
+			if curAutos[i].ID == auto.ID {
+				curAutos[i].LastRunAt = &nowMS
+			}
+		}
+		created = &r
+		return curAutos, append([]AutomationRun{r}, curRuns...), true, true, nil
+	})
+	if err != nil || created == nil {
+		lane.mu.Lock()
+		if lane.pendingSched == due {
+			lane.pendingSched = 0
+		}
+		lane.mu.Unlock()
+		return nil
+	}
+	return created
+}
+
+func (svc *AutomationService) removeFinishedWait(ctx context.Context, store *profile.Store, profileID, id string) {
+	_ = mutateAutomationsInStore(ctx, store, profileID, true, false, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+		out := autos[:0:0]
+		for _, a := range autos {
+			if a.ID != id {
+				out = append(out, a)
+			}
+		}
+		return out, runs, len(out) != len(autos), false, nil
+	})
+	svc.s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "mutation")
+}
+
+// ---------- a run ----------
+
+// botRunPrompt is the run's message: the prompt, and for a wait, which of its ends came.
+func botRunPrompt(auto Automation, run AutomationRun) string {
+	o := auto.onceWait()
+	if o == nil || run.Trigger == "manual" {
+		return auto.Prompt
+	}
+	due, _ := auto.onceDueAt()
+	at := time.UnixMilli(due).UTC().Format(time.RFC3339)
+	line := fmt.Sprintf("[Orca: it is %s, the time you were asked to act at. This is the only run.]", at)
+	if o.By == nil {
+		line = fmt.Sprintf("[Orca: nothing you were waiting for came within 7 days (expired %s). This is the wait's only run — wait again, move the item, or close it.]", at)
+	}
+	return auto.Prompt + "\n\n" + line
+}
+
+// botRunChat is the chat a run goes to, opening a new one or the Home Chat as its target says.
+// A chat a person chose that is closed fails the run; one Orca chose falls back to the Home Chat.
+func (s *runtimeServer) botRunChat(ctx context.Context, b botRecord, t automationBotTarget, title string) (string, error) {
+	botID := botString(b, "id")
+	if t.RunsIn == "new" {
+		s.botsMu.Lock()
+		defer s.botsMu.Unlock()
+		cur, err := s.botForChatLocked(ctx, botID)
+		if err != nil {
+			return "", err
+		}
+		return s.createBotChatLocked(ctx, cur, false, "", firstNonempty(title, "Automation"))
+	}
+	if t.Chat != nil {
+		if _, open := s.botChatOf(botID, t.Chat.SessionID); open {
+			return t.Chat.SessionID, nil
+		}
+		if !t.Chat.HomeIfGone {
+			return "", botErr("bot_chat_closed", "The chat this automation runs in is closed; edit it with --runs-in, or remove it.")
+		}
+	}
+	sid, _, err := s.ensureBotHomeChat(ctx, botID)
+	return sid, err
+}
+
+// deliverBotRunTurn puts the run's message in the chat as an unattended turn, or queues it behind
+// the turn running there; the check and the submit happen under the session's turn mutex.
+func (m *agentSessionManager) deliverBotRunTurn(ctx context.Context, sid, text, msgID string) error {
+	turnMu := m.sessionTurnMutex(sid)
+	turnMu.Lock()
+	defer turnMu.Unlock()
+	m.mu.Lock()
+	rec := m.sessions[sid]
+	if rec == nil || rec.Bot == nil || rec.Bot.Retired {
+		m.mu.Unlock()
+		return botErr("bot_chat_closed", "The bot chat is closed")
+	}
+	for _, it := range rec.Items {
+		if it.ID == msgID {
+			m.mu.Unlock()
+			return nil // already delivered
+		}
+	}
+	for _, q := range rec.QueuedMessages {
+		if q.MessageID == msgID {
+			m.mu.Unlock()
+			return nil
+		}
+	}
+	if rec.Status == "running" || rec.AwaitingTurnEnd {
+		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{MessageID: msgID, Text: text, State: "waiting", Unattended: true})
+		rec.Sequence++
+		err := m.saveSessionLocked(rec)
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+	body, _ := json.Marshal(text)
+	if _, rpcErr := m.submitTurnHeld(withBotTurnUnattended(ctx), sid, body, msgID); rpcErr != nil {
+		return botErr(rpcErr.Code, rpcErr.Message)
+	}
+	return nil
+}
+
+// botRunTurnID is the turn that carries msgID, once it started. gone: the message is neither
+// queued nor in the chat (the chat was reset or closed before it ran).
+func (m *agentSessionManager) botRunTurnID(sid, msgID string) (turnID string, gone bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.sessions[sid]
+	if rec == nil {
+		return "", true
+	}
+	for _, it := range rec.Items {
+		if it.ID == msgID && it.Kind == "user" {
+			return it.TurnID, false
+		}
+	}
+	for _, q := range rec.QueuedMessages {
+		if q.MessageID == msgID {
+			return "", false
+		}
+	}
+	if rec.queuedDispatches > 0 {
+		return "", false // taken off the queue, about to start
+	}
+	return "", true
+}
+
+func botRunMessageID(runID string) string {
+	id := "auto_" + strings.ReplaceAll(runID, "-", "")
+	if len(id) > 40 {
+		id = id[:40]
+	}
+	return id
+}
+
+// executeBotRun runs a bot automation's run: the bot's chat takes the prompt as an unattended
+// turn, and the run ends with that turn. Results to the Chat from a run in its own conversation
+// go to the bot's Home Chat as Orca mail.
+func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profile.Store, profileID string, auto Automation, run AutomationRun, clearTransition func()) {
+	s := svc.s
+	sel := AutomationListItemSelector{Kind: "self"}
+	save := func(r AutomationRun) {
+		_ = svc.saveRunMutation(context.Background(), store, profileID, r)
+		s.emitAutomationsChanged(toChangeSelector(sel), "run")
+	}
+	skip := func(msg string) {
+		run.Status, run.Error = "skipped_unavailable", &msg
+		_ = svc.foldOrSaveCompletedSkip(runCtx, store, profileID, run)
+		s.emitAutomationsChanged(toChangeSelector(sel), "run")
+	}
+	fail := func(msg string) {
+		run.Status, run.Error = "dispatch_failed", &msg
+		save(run)
+		svc.notifyRunOutcome(auto, run)
+	}
+	t := auto.botTarget()
+	if t == nil {
+		fail("This automation's bot target can't be read.")
+		return
+	}
+	if !s.botsEnabled(runCtx) {
+		skip("Bots are off.")
+		return
+	}
+	b, bErr := s.resolveAutomationBot(runCtx, t.BotID)
+	if bErr != nil || botString(b, "id") != t.BotID {
+		fail("The bot this automation runs as is gone.")
+		return
+	}
+	if paused, _ := b["paused"].(bool); paused {
+		skip(botString(b, "name") + " is paused.")
+		return
+	}
+	sid, err := s.botRunChat(runCtx, b, *t, run.Title)
+	if err != nil {
+		fail(botsRPCError(err).Message)
+		return
+	}
+	msgID := botRunMessageID(run.ID)
+	m := s.agentSessions
+	if err := m.deliverBotRunTurn(runCtx, sid, botRunPrompt(auto, run), msgID); err != nil {
+		fail(botsRPCError(err).Message)
+		return
+	}
+	go s.broadcastSessionTabsUpdated("folder:" + botString(b, "folderWorkspaceId"))
+	now := time.Now().UnixMilli()
+	wsID := "folder:" + botString(b, "folderWorkspaceId")
+	name := botString(b, "name")
+	run.SessionKind, run.ChatSessionID = "chat", &sid
+	run.WorkspaceID, run.WorkspaceDisplayName = &wsID, &name
+	run.TerminalSessionID, run.TerminalPaneKey, run.TerminalPtyID = nil, nil, nil
+	run.Status, run.DispatchedAt, run.LaunchedAt = "dispatched", &now, &now
+	save(run)
+	clearTransition()
+
+	execCtx, cancel := context.WithTimeout(runCtx, time.Duration(auto.EffectiveRunTimeoutMinutes())*time.Minute)
+	defer cancel()
+	final, execErr := svc.awaitBotRunTurn(execCtx, store, profileID, sid, msgID, auto.AgentID, run)
+	if errors.Is(execCtx.Err(), context.DeadlineExceeded) && runCtx.Err() == nil {
+		msg := fmt.Sprintf("Automation run timed out after %dm.", auto.EffectiveRunTimeoutMinutes())
+		final.Status, final.Error, final.ErrorCode = "dispatch_failed", &msg, "runTimedOut"
+	} else if execErr != nil && !IsFinalAutomationRunStatus(final.Status) {
+		if runCtx.Err() != nil {
+			return // cancelled: cancelRun wrote its outcome
+		}
+		msg := execErr.Error()
+		final.Status, final.Error = "dispatch_failed", &msg
+	}
+	if final.Status == "completed" {
+		final = s.deliverBotRunResult(runCtx, auto, *t, final, b)
+	}
+	save(final)
+	if final.Status == "dispatch_failed" && final.ErrorCode != "runCancelled" {
+		svc.notifyRunOutcome(auto, final)
+	}
+}
+
+// awaitBotRunTurn waits for the run's message to start a turn, then for that turn to end.
+func (svc *AutomationService) awaitBotRunTurn(ctx context.Context, store *profile.Store, profileID, sid, msgID, agent string, run AutomationRun) (AutomationRun, error) {
+	m := svc.s.agentSessions
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		turnID, gone := m.botRunTurnID(sid, msgID)
+		if gone {
+			msg := "The run's message never reached the chat (it was reset or closed first)."
+			run.Status, run.Error = "dispatch_failed", &msg
+			return run, errors.New(msg)
+		}
+		if turnID != "" {
+			run.ChatTurnID = turnID
+			_ = svc.saveRunMutation(ctx, store, profileID, run)
+			return svc.awaitStructuredChatTurn(ctx, sid, turnID, agent, run)
+		}
+		select {
+		case <-ctx.Done():
+			return run, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// deliverBotRunResult sends a finished run's answer where its target says. A quiet answer
+// (NO_REPLY) goes nowhere; a run already in the Home Chat, or with results to none, needs nothing.
+func (s *runtimeServer) deliverBotRunResult(ctx context.Context, auto Automation, t automationBotTarget, run AutomationRun, b botRecord) AutomationRun {
+	reply := ""
+	if run.OutputSnapshot != nil {
+		reply = strings.TrimSpace(run.OutputSnapshot.Content)
+	}
+	if isQuietBotReply(reply) {
+		run.OutputSnapshot = nil
+		return run
+	}
+	if t.ResultsTo != "chat" || t.RunsIn != "new" {
+		return run
+	}
+	if reply == "" {
+		msg := "The run ended without an answer, so nothing was sent to the bot's Chat."
+		run.Status, run.Error = "dispatch_failed", &msg
+		return run
+	}
+	home, _, err := s.ensureBotHomeChat(ctx, botString(b, "id"))
+	h := s.orchestration
+	if err != nil || h == nil {
+		msg := "The run finished, but its result could not be sent to the bot's Chat."
+		run.Status, run.Error = "dispatch_failed", &msg
+		return run
+	}
+	id := "msg_autores_" + strings.ReplaceAll(run.ID, "-", "")
+	h.mu.Lock()
+	if h.messageLocked(id) == nil {
+		h.state.Messages = append(h.state.Messages, &orchMessage{
+			ID: id, From: "orca", To: sessionMailbox(home), Type: "automation_result",
+			Subject: fmt.Sprintf("Automation %q finished (%s)", auto.Name, run.Title), Body: reply,
+			BotID: botString(b, "id"), SenderVerified: true, CreatedAt: time.Now().UnixMilli(),
+		})
+	}
+	saveErr := h.saveLockedErr()
+	h.mu.Unlock()
+	if saveErr != nil {
+		msg := "The run finished, but its result could not be saved for the bot's Chat."
+		run.Status, run.Error = "dispatch_failed", &msg
+		return run
+	}
+	go s.deliverMail(context.Background(), sessionMailbox(home))
+	return run
+}
+
+// botAutomationHome is the bot's home folder, where its runs' prechecks run.
+func (s *runtimeServer) botAutomationHome(ctx context.Context, botID string) (string, error) {
+	root, err := s.botsRoot()
+	if err != nil {
+		return "", err
+	}
+	bots, err := s.normalizedBots(ctx)
+	if err != nil {
+		return "", err
+	}
+	_, b := findBot(bots, botID)
+	if b == nil {
+		return "", errors.New("The bot this automation runs as is gone.")
+	}
+	store := s.catalog.currentStore()
+	if store == nil {
+		return "", errors.New("The profile is not open.")
+	}
+	home, ok := botHomeFromWorkspace(store.Workspace(), b, root)
+	if !ok {
+		return "", errors.New("The bot's home folder workspace is gone.")
+	}
+	return home, nil
+}
+
+// isBotAutomationID: the saved automation id runs as a bot.
+func (svc *AutomationService) isBotAutomationID(ctx context.Context, id string) bool {
+	store := svc.s.catalog.currentStore()
+	if store == nil {
+		return false
+	}
+	autos, _, err := loadAutomationSnapshotFromStore(ctx, store)
+	if err != nil {
+		return false
+	}
+	for _, a := range autos {
+		if a.ID == id {
+			return a.isBotAutomation()
+		}
+	}
+	return false
+}
