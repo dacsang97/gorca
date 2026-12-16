@@ -575,10 +575,10 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 		}
 		return append(autos, created), runs, true, false, nil
 	})
+	svc.mu.Unlock()
 	if errors.Is(err, errBotAutomationsFull) {
 		return nil, rpcError("limit_reached", fmt.Sprintf("A bot has at most %d automations; remove one first (`orca automations list`).", botAutomationsMax))
 	}
-	svc.mu.Unlock()
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}

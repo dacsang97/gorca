@@ -384,6 +384,20 @@ func TestBotAutomationCallersAndRefusals(t *testing.T) {
 	if _, rpcErr := e.auto(t, "automation.create", base(nil)); rpcErr == nil || rpcErr.Code != "limit_reached" {
 		t.Fatalf("over the cap: %v", rpcErr)
 	}
+	// The refusal released the automations lock: another bot's create still goes through.
+	done := make(chan *orcarpc.RPCError, 1)
+	go func() {
+		_, err := e.auto(t, "automation.create", base(map[string]any{"bot": map[string]any{"botId": e.beta}}))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("after the cap: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the cap refusal left the automations lock held")
+	}
 	// With bots off, none is made.
 	if _, err := e.srv.catalog.currentStore().MutateDomains(context.Background(), []string{"settings"}, func(map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		return map[string]json.RawMessage{"settings": json.RawMessage(`{"gorcaBotsEnabled":false}`)}, nil
