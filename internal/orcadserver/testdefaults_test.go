@@ -14,6 +14,9 @@ func init() {
 	botWorkGH = func(context.Context, string, ...string) ([]byte, error) {
 		return nil, errors.New("gh is not run in tests: install a fake")
 	}
+	ghAPI = func(context.Context, string, ghRequest) (ghReply, error) {
+		return ghReply{}, errors.New("gh is not run in tests: install a fake")
+	}
 }
 
 // botWorkWaitLimit bounds how long a test waits, as it ends, for the bot work it started.
