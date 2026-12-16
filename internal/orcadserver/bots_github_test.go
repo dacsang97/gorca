@@ -2,6 +2,7 @@ package orcadserver
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -394,10 +395,34 @@ func TestGithubOwnerWakesTheirWatchedPullRequest(t *testing.T) {
 		t.Fatalf("the bot's marked comment woke its watch: %d", n)
 	}
 	mu.Lock()
-	state.comments = append(state.comments, comment(43, "owner1", "Also bump the version", time.Now().Add(2*time.Second)))
+	// (Written well after the bot's last turn: within 2 minutes of it would count as the bot's.)
+	state.comments = append(state.comments, comment(43, "owner1", "Also bump the version", time.Now().Add(3*time.Minute)))
 	mu.Unlock()
 	e.srv.pollGithubOnce(ctx, t0.Add(8*time.Minute))
 	waitFor(t, "the owner's comment to wake the watch", func() bool { return len(eventRuns(e, t, w2)) == 1 })
+	// While a worker the bot follows is live on that pull request, the owner's comment is the bot's.
+	if e.srv.botWorkerOnPR(ctx, e.alpha, "o/r#5") {
+		t.Fatal("a worker counted before there was one")
+	}
+	if err := e.srv.recordBotWorkStarting(ctx, e.alpha, e.alphaHome, "ctx_fix"); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.markBotWorkRunning(ctx, "ctx_fix", "")
+	e.addWorker("ctx_fix", "running", "")
+	_ = e.srv.itemTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE bot_work SET pr_url = 'https://github.com/o/r/pull/5' WHERE dispatch_id = 'ctx_fix'`)
+		return err
+	})
+	if !e.srv.botWorkerOnPR(ctx, e.alpha, "o/r#5") || e.srv.botWorkerOnPR(ctx, e.alpha, "o/r#6") {
+		t.Fatal("the bot's live worker on the pull request was not seen")
+	}
+	// Any of the bot's chats in a turn then (give or take 2 minutes) counts too.
+	if !e.srv.botChatInTurnAt(e.alpha, time.Now().UnixMilli()) {
+		t.Fatal("the watch's own turn under way was not seen")
+	}
+	if e.srv.botChatInTurnAt(e.alpha, time.Now().Add(-time.Hour).UnixMilli()) {
+		t.Fatal("a turn counted for an hour before it")
+	}
 }
 
 func TestGithubSecondaryRateLimitStopsPolling(t *testing.T) {

@@ -609,9 +609,14 @@ func TestMailSavedForATurnThatNeverStartedGoesAgain(t *testing.T) {
 	st.TurnMail = map[string][]string{"turn_x": {"msg_done"}}
 	e.m.saveSessionLocked(e.m.sessions[e.betaHome])
 	e.m.mu.Unlock()
+	// What the load itself decides, without the delivery it kicks off racing the read under load:
+	// the hub is away while the chat loads.
+	hub := e.srv.orchestration
+	e.srv.orchestration = nil
 	replaceSessionManager(t, e.srv)
 	e.m = e.srv.agentSessions
 	got := e.session(e.betaHome).Bot
+	e.srv.orchestration = hub
 	if len(got.DeliveredMail) != 1 || got.DeliveredMail[0] != "msg_done" || len(got.PendingMailTurn) != 0 {
 		t.Fatalf("after load: delivered=%v pending=%v", got.DeliveredMail, got.PendingMailTurn)
 	}

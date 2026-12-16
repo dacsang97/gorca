@@ -218,7 +218,11 @@ func (s *runtimeServer) pollGithubOnce(ctx context.Context, now time.Time) {
 	}
 	// Forget what was seen long ago.
 	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM bot_event_seen WHERE seen_at < ?`, now.Add(-ghSeenKeep).UnixMilli())
+		if _, err := tx.ExecContext(ctx, `DELETE FROM bot_event_seen WHERE seen_at < ?`, now.Add(-ghSeenKeep).UnixMilli()); err != nil {
+			return err
+		}
+		// A tell-owner note's key is its hour: kept only a little past it.
+		_, err := tx.ExecContext(ctx, `DELETE FROM bot_event_seen WHERE rule_id = 'tell_owner' AND seen_at < ?`, now.Add(-2*time.Hour).UnixMilli())
 		return err
 	})
 }

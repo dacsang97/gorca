@@ -171,7 +171,7 @@ func (s *runtimeServer) fireGithubEvent(ctx context.Context, rules []ghRule, ev 
 				// on that pull request right now.
 				ownerOnWatch := r.auto.WatchPR != "" && strings.EqualFold(ev.Subject, r.auto.WatchPR) &&
 					(ev.Kind == "review" || ev.Kind == "review_comment" || ev.Kind == "comment") &&
-					!strings.Contains(ev.Text, botMarkerPrefix) && !s.watchRunAtWork(ctx, r, ev)
+					!strings.Contains(ev.Text, botMarkerPrefix) && !s.botAtWorkWhen(ctx, r, ev)
 				if !(r.trig.FromOwner && ev.Kind == "pr_opened") && !ownerOnWatch {
 					continue
 				}
@@ -201,6 +201,69 @@ func (s *runtimeServer) fireGithubEvent(ctx context.Context, rules []ghRule, ev 
 // the owner: <!-- orca-bot:<botId> -->. The owner's events carrying it are the bot's own.
 const botMarkerPrefix = "<!-- orca-bot:"
 
+// botClockSkew widens "when it happened" against GitHub's clock and the poll's lag.
+const botClockSkew = 2 * time.Minute
+
+// botAtWorkWhen: the owner's event is taken for the bot's own (it acts as the owner through gh)
+// when, as it happened, any of the bot's chats was in a turn, a worker the bot follows was live on
+// that pull request, or one of the bot's watch runs on it was under way.
+func (s *runtimeServer) botAtWorkWhen(ctx context.Context, r ghRule, ev ghEvent) bool {
+	if s.botChatInTurnAt(r.botID, ev.OccurredAt) || s.botWorkerOnPR(ctx, r.botID, r.auto.WatchPR) {
+		return true
+	}
+	return s.watchRunAtWork(ctx, r, ev)
+}
+
+// botChatInTurnAt: one of the bot's chats was in a turn at that time (give or take the skew).
+func (s *runtimeServer) botChatInTurnAt(botID string, at int64) bool {
+	m := s.agentSessions
+	if m == nil {
+		return false
+	}
+	skew := botClockSkew.Milliseconds()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, rec := range m.sessions {
+		if rec.Bot == nil || rec.Bot.BotID != botID || rec.Bot.TurnStartedAt == 0 || rec.Bot.TurnStartedAt > at+skew {
+			continue
+		}
+		if rec.AwaitingTurnEnd {
+			return true
+		}
+		ended := int64(0)
+		for _, rc := range rec.TurnReceipts {
+			ended = max(ended, rc.FinishedAt)
+		}
+		if ended >= at-skew {
+			return true
+		}
+	}
+	return false
+}
+
+// botWorkerOnPR: a worker one of the bot's chats started is live, and its work's pull request is pr.
+func (s *runtimeServer) botWorkerOnPR(ctx context.Context, botID, pr string) bool {
+	rows, err := s.queryBotWork(ctx, `bot_id = ? AND closed_at IS NULL AND pr_url IS NOT NULL`, botID)
+	if err != nil {
+		return true // can't tell: the safe side is not to wake
+	}
+	for _, r := range rows {
+		if !strings.EqualFold(githubSubjectOf(r.PRURL.String), pr) {
+			continue
+		}
+		if h := s.orchestration; h != nil {
+			h.mu.Lock()
+			w := h.workerLocked(r.DispatchID)
+			live := w != nil && workerStillLive(w.Status)
+			h.mu.Unlock()
+			if live {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // watchRunAtWork: one of this bot's watch runs on the same pull request was under way when the
 // event happened (its own comments, written as the owner, must not wake it again).
 func (s *runtimeServer) watchRunAtWork(ctx context.Context, r ghRule, ev ghEvent) bool {
@@ -219,13 +282,14 @@ func (s *runtimeServer) watchRunAtWork(ctx context.Context, r ghRule, ev ghEvent
 		}
 	}
 	for _, run := range runs {
-		if !watches[run.AutomationID] || run.StartedAt == nil || *run.StartedAt > ev.OccurredAt {
+		skew := botClockSkew.Milliseconds()
+		if !watches[run.AutomationID] || run.StartedAt == nil || *run.StartedAt > ev.OccurredAt+skew {
 			continue
 		}
 		if !IsFinalAutomationRunStatus(run.Status) {
 			return true
 		}
-		if run.OutputSnapshot != nil && run.OutputSnapshot.CapturedAt >= ev.OccurredAt {
+		if run.OutputSnapshot != nil && run.OutputSnapshot.CapturedAt >= ev.OccurredAt-skew {
 			return true
 		}
 	}
