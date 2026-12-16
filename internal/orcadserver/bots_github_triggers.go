@@ -155,7 +155,7 @@ func parseGithubOnSpec(spec string) (githubTrigger, *orcarpc.RPCError) {
 	}
 	source, event, _ := strings.Cut(head, ".")
 	if source != "github" {
-		if source == "slack" || source == "linear" || source == "webhook" || source == "gmail" || source == "calendar" {
+		if source == "slack" || source == "linear" || source == "gmail" || source == "calendar" {
 			return t, onInvalid(fmt.Sprintf("%s events need a connector GOrca does not have; only github.* events start automations here.", source))
 		}
 		return t, onInvalid(fmt.Sprintf("Unknown event %q. Run `orca automations trigger-options` for the events each source has.", head))
@@ -214,7 +214,7 @@ func normalizeLogins(list []string, what string, allowMe bool) (logins []string,
 // checkGithubTrigger normalizes a rule and checks a local poller can hear it; it sets its id.
 func checkGithubTrigger(t *githubTrigger) *orcarpc.RPCError {
 	if t.Source != "github" {
-		return onInvalid("Only github.* events start automations in GOrca; Slack, Linear, Google and webhooks need connectors it does not have.")
+		return onInvalid("Only github.* and webhook.call events start automations in GOrca; Slack, Linear and Google need connectors it does not have.")
 	}
 	known := false
 	for _, k := range githubEventKinds {
@@ -321,41 +321,71 @@ func slicesCompact(v []string) []string {
 }
 
 // parseAutomationOn reads an automation's rules: Orca's trigger objects (Orca's clients), or --on
-// spec strings (GOrca's CLI). Each is checked, normalized and given its id.
-func parseAutomationOn(raw json.RawMessage) ([]githubTrigger, *orcarpc.RPCError) {
+// spec strings (GOrca's CLI). GitHub rules are checked, normalized and given their ids; at most
+// one webhook rule (its hook is made when the automation is saved).
+func parseAutomationOn(raw json.RawMessage) (onRules, *orcarpc.RPCError) {
+	var out onRules
 	if !rawJSONEventsSet(raw) {
-		return nil, nil
+		return out, nil
 	}
 	var items []json.RawMessage
 	if json.Unmarshal(raw, &items) != nil {
 		var one string
 		if json.Unmarshal(raw, &one) != nil {
-			return nil, onInvalid("on is a list of event rules")
+			return out, onInvalid("on is a list of event rules")
 		}
 		items = []json.RawMessage{raw}
 	}
 	if len(items) > maxGithubTriggers {
-		return nil, onInvalid(fmt.Sprintf("An automation takes at most %d --on rules", maxGithubTriggers))
+		return out, onInvalid(fmt.Sprintf("An automation takes at most %d --on rules", maxGithubTriggers))
 	}
-	var out []githubTrigger
 	seen := map[string]bool{}
 	for _, it := range items {
-		var t githubTrigger
 		var spec string
-		if json.Unmarshal(it, &spec) == nil {
+		isSpec := json.Unmarshal(it, &spec) == nil
+		var head struct {
+			Source string `json:"source"`
+		}
+		if !isSpec && json.Unmarshal(it, &head) != nil {
+			return out, onInvalid("Malformed event rule")
+		}
+		if (isSpec && strings.HasPrefix(strings.TrimSpace(spec), "webhook.")) || (!isSpec && head.Source == "webhook") {
+			if out.webhook != nil {
+				return out, onInvalid("An automation takes one webhook.call rule")
+			}
+			var w webhookTrigger
+			if isSpec {
+				if strings.Fields(spec)[0] != "webhook.call" {
+					return out, onInvalid("A webhook rule is webhook.call")
+				}
+				var err *orcarpc.RPCError
+				if w, err = parseWebhookOnSpec(spec); err != nil {
+					return out, err
+				}
+			} else if json.Unmarshal(it, &w) != nil {
+				return out, onInvalid("Malformed webhook rule")
+			}
+			if err := checkWebhookTrigger(&w); err != nil {
+				return out, err
+			}
+			out.webhook = &w
+			continue
+		}
+		var t githubTrigger
+		if isSpec {
 			var err *orcarpc.RPCError
 			if t, err = parseGithubOnSpec(spec); err != nil {
-				return nil, err
+				return out, err
 			}
 		} else if json.Unmarshal(it, &t) != nil {
-			return nil, onInvalid("Malformed event rule")
+			return out, onInvalid("Malformed event rule")
 		}
 		if err := checkGithubTrigger(&t); err != nil {
-			return nil, err
+			return out, err
 		}
 		if !seen[t.ID] {
 			seen[t.ID] = true
-			out = append(out, t)
+			out.github = append(out.github, t)
 		}
 	}
 	return out, nil
@@ -366,7 +396,13 @@ func (a Automation) githubTriggers() []githubTrigger {
 	if !rawJSONEventsSet(a.On) {
 		return nil
 	}
+	var items []githubTrigger
+	_ = json.Unmarshal(a.On, &items)
 	var out []githubTrigger
-	_ = json.Unmarshal(a.On, &out)
+	for _, t := range items {
+		if t.Source == "github" {
+			out = append(out, t)
+		}
+	}
 	return out
 }

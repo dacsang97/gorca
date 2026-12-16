@@ -366,11 +366,6 @@ func (s *runtimeServer) claimGithubEvent(ctx context.Context, r ghRule, ev ghEve
 // startGithubRun saves the event's run and hands it to the automation's lane. A wait whose one
 // run is taken, or an automation with runs already waiting, takes no more.
 func (s *runtimeServer) startGithubRun(ctx context.Context, r ghRule, ev ghEvent, asker string, notifyOnly bool) {
-	svc := s.ensureAutomations()
-	store := s.catalog.currentStore()
-	if svc == nil || store == nil {
-		return
-	}
 	evt := githubRunEvent{
 		TriggerID: r.trig.ID, Source: "github", Event: ev.Kind, Key: ev.Key, Subject: ev.Subject,
 		OccurredAt: ev.OccurredAt, Actor: ev.Actor, FromOwner: asker == "owner", Place: ev.Repo,
@@ -380,6 +375,18 @@ func (s *runtimeServer) startGithubRun(ctx context.Context, r ghRule, ev ghEvent
 		evt.Text = evt.Text[:4096]
 	}
 	rawEvent, _ := json.Marshal(evt)
+	s.startEventRun(ctx, r.auto, rawEvent)
+}
+
+// startEventRun saves an event's run (its event on the run) and hands it to the automation's lane;
+// the run's id, or "" when the automation took none: it is gone or off, it is a wait whose one
+// run is taken, or runs are already waiting for its lane.
+func (s *runtimeServer) startEventRun(ctx context.Context, target Automation, rawEvent json.RawMessage) string {
+	svc := s.ensureAutomations()
+	store := s.catalog.currentStore()
+	if svc == nil || store == nil {
+		return ""
+	}
 	now := time.Now().UnixMilli()
 	var created *AutomationRun
 	var auto Automation
@@ -387,7 +394,7 @@ func (s *runtimeServer) startGithubRun(ctx context.Context, r ghRule, ev ghEvent
 	err := mutateAutomationsInStore(ctx, store, pid, true, true, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
 		found := false
 		for _, a := range autos {
-			if a.ID == r.auto.ID && a.Enabled {
+			if a.ID == target.ID && a.Enabled {
 				auto, found = a, true
 			}
 		}
@@ -425,10 +432,11 @@ func (s *runtimeServer) startGithubRun(ctx context.Context, r ghRule, ev ghEvent
 		return autos, append([]AutomationRun{run}, runs...), true, true, nil
 	})
 	if err != nil || created == nil {
-		return
+		return ""
 	}
 	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "run")
 	svc.enqueueLaneExecution(context.WithoutCancel(ctx), nil, pid, auto, *created)
+	return created.ID
 }
 
 // githubEventSection is the run's event: Orca's lines outside the fence (what, when, who, what

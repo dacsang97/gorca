@@ -191,3 +191,32 @@ func TestAutomationCallsCarryTheCallersTerminal(t *testing.T) {
 		t.Fatalf("a read: %+v %v", pm, err)
 	}
 }
+
+func TestWebhooksCommandsMapToOrcasMethods(t *testing.T) {
+	specs := effectiveCommandSpecs()
+	for _, c := range []struct {
+		argv   string
+		method string
+		want   map[string]any
+	}{
+		{"webhooks list --bot Alpha", "webhooks.list", map[string]any{"bot": "Alpha"}},
+		{"webhooks show --hook wh_AAAAAAAAAAAAAAAA", "webhooks.card", map[string]any{"hookId": "wh_AAAAAAAAAAAAAAAA"}},
+		{"webhooks calls --hook wh_AAAAAAAAAAAAAAAA", "webhooks.calls", map[string]any{"hookId": "wh_AAAAAAAAAAAAAAAA"}},
+		{"webhooks calls --hook wh_AAAAAAAAAAAAAAAA --call call_BBBBBBBBBBBBBBBBBBBB", "webhooks.call", map[string]any{"callId": "call_BBBBBBBBBBBBBBBBBBBB"}},
+	} {
+		p := NormalizeCommandPositionals(specs, ParseArgs(strings.Fields(c.argv), specs))
+		m, params, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
+		if err != nil || m != c.method {
+			t.Fatalf("%s: %q %v", c.argv, m, err)
+		}
+		pm := params.(map[string]any)
+		for k, v := range c.want {
+			if pm[k] != v {
+				t.Errorf("%s: %s = %v", c.argv, k, pm[k])
+			}
+		}
+	}
+	if !botCallerMethod("webhooks.list") {
+		t.Fatal("webhooks calls don't carry the chat's tool token")
+	}
+}

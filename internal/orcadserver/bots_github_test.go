@@ -146,7 +146,7 @@ func TestGithubOnRulesParseAndCheck(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", spec, err)
 		}
-		return out[0]
+		return out.github[0]
 	}
 	if tr := ok(`github.comment in=o/r from=@Dana,sam contains="please fix"`); tr.In[0] != "o/r" || tr.From[0] != "dana" || tr.TextContains != "please fix" || !strings.HasPrefix(tr.ID, "on-") {
 		t.Fatalf("comment: %+v", tr)

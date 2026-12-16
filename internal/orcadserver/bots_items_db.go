@@ -121,6 +121,34 @@ var botItemsMigrations = []string{
 		updated_at INTEGER NOT NULL,
 		PRIMARY KEY (bot_id, pr)
 	);`,
+	// 6: local webhooks (P8): hooks (their secrets live in a private file, not here), their recent
+	// calls, and refused, over-budget and replayed requests counted per minute.
+	`CREATE TABLE IF NOT EXISTS webhooks (
+		hook_id TEXT PRIMARY KEY,
+		bot_id TEXT NOT NULL,
+		automation_id TEXT NOT NULL,
+		created_at INTEGER NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS idx_webhooks_bot ON webhooks(bot_id);
+	CREATE TABLE IF NOT EXISTS webhook_calls (
+		call_id TEXT PRIMARY KEY,
+		hook_id TEXT NOT NULL,
+		received_at INTEGER NOT NULL,
+		state TEXT NOT NULL,
+		sample INTEGER NOT NULL DEFAULT 0,
+		run_id TEXT,
+		reason TEXT,
+		body BLOB,
+		signature_valid INTEGER NOT NULL DEFAULT 0
+	);
+	CREATE INDEX IF NOT EXISTS idx_webhook_calls_hook ON webhook_calls(hook_id, received_at DESC);
+	CREATE TABLE IF NOT EXISTS webhook_refusals (
+		hook_id TEXT NOT NULL,
+		minute INTEGER NOT NULL,
+		kind TEXT NOT NULL,
+		count INTEGER NOT NULL,
+		PRIMARY KEY (hook_id, minute, kind)
+	);`,
 }
 
 // botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite

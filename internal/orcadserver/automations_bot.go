@@ -468,10 +468,10 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	rrule, dtstart := botEventOnlyRRule, botEventOnlyDTStart
 	var nextRunAt int64
 	rawSchedule := firstNonempty(p.RRule, p.Schedule)
-	if p.DTStart != nil && *p.DTStart == botEventOnlyDTStart && (once != nil || len(on) > 0) {
+	if p.DTStart != nil && *p.DTStart == botEventOnlyDTStart && (once != nil || !on.empty()) {
 		rawSchedule = ""
 	}
-	if len(on) > 0 && once == nil {
+	if !on.empty() && once == nil {
 		// Each event starts a run; no schedule beside them.
 		if rawSchedule != "" && rawSchedule != botEventOnlyRRule {
 			return nil, rpcError("invalid_argument", "--on starts a run on each event, so drop --trigger; for a schedule as well, create a second automation with --trigger.")
@@ -558,8 +558,12 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	if once != nil {
 		created.Once, _ = json.Marshal(once)
 	}
-	if len(on) > 0 {
-		created.On, _ = json.Marshal(on)
+	if on.webhook != nil {
+		// A new hook: Orca's rule id is wh-<hookId>.
+		on.webhook.ID, on.webhook.Rev = webhookRulePrefix+"wh_"+randomAlnum(16), 1
+	}
+	if !on.empty() {
+		created.On = on.marshal()
 		if !rawJSONSet(created.Once) {
 			created.NextRunAt = 0 // events only
 		}
@@ -595,6 +599,11 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
+	if w := created.webhookTrigger(); w != nil && !reused {
+		if err := s.saveWebhookHook(ctx, w.hookID(), botID, created.ID); err != nil {
+			return nil, rpcError("runtime_error", "Saved the automation, but its webhook could not be made: "+err.Error())
+		}
+	}
 	if itemRef != "" && !reused {
 		if err := s.linkAutomationItem(ctx, botID, callerSID, itemRef, created.ID); err != nil {
 			return nil, rpcError("invalid_argument", fmt.Sprintf("Created automation %s, but linking it to item %s failed: %s Link it with `orca bot item link %s automation:%s`.", created.ID, itemRef, botsRPCError(err).Message, itemRef, created.ID))
@@ -615,7 +624,7 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 	if !s.botsEnabled(ctx) {
 		return nil, errBotsDisabled()
 	}
-	var newOn []githubTrigger
+	var newOn onRules
 	_, onTouched := patchFields["on"]
 	if onTouched {
 		var onErr *orcarpc.RPCError
@@ -756,7 +765,7 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 		next.RRule = canon
 	}
 	if onTouched {
-		if len(newOn) == 0 {
+		if newOn.empty() {
 			if next.onceWait() == nil && (p.RRule == nil && p.Schedule == nil) && next.RRule == botEventOnlyRRule {
 				return nil, rpcError("invalid_argument", "Removing its last --on leaves it nothing to start it; give a --trigger, or remove the automation.")
 			}
@@ -765,7 +774,15 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 			if next.onceWait() == nil && next.RRule != botEventOnlyRRule && p.RRule == nil && p.Schedule == nil {
 				return nil, rpcError("invalid_argument", "--on starts a run on each event, so it can't join a schedule; create a second automation with --on.")
 			}
-			next.On, _ = json.Marshal(newOn)
+			if newOn.webhook != nil {
+				// The same hook (and URL) across edits; its rule's rev goes up.
+				if cur := current.webhookTrigger(); cur != nil {
+					newOn.webhook.ID, newOn.webhook.Rev = cur.ID, cur.Rev+1
+				} else {
+					newOn.webhook.ID, newOn.webhook.Rev = webhookRulePrefix+"wh_"+randomAlnum(16), 1
+				}
+			}
+			next.On = newOn.marshal()
 		}
 	}
 	if due, ok := next.onceDueAt(); ok {
@@ -804,6 +821,14 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 		return nil, rpcError("runtime_error", err.Error())
 	}
 	s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "mutation")
+	if w := next.webhookTrigger(); w != nil {
+		if err := s.saveWebhookHook(ctx, w.hookID(), curTarget.BotID, next.ID); err != nil {
+			return nil, rpcError("runtime_error", "Saved the automation, but its webhook could not be made: "+err.Error())
+		}
+	}
+	if cur := current.webhookTrigger(); cur != nil && (next.webhookTrigger() == nil || next.webhookTrigger().hookID() != cur.hookID()) {
+		s.dropWebhookHook(ctx, cur.hookID())
+	}
 	return map[string]any{"automation": next, "ok": true}, nil
 }
 
@@ -978,11 +1003,12 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Orca: automation %s (%s) ran at %s", q(auto.Name), made, now.UTC().Format(time.RFC3339))
 	ev := run.githubEvent()
+	hook := run.webhookEvent()
 	switch o := auto.onceWait(); {
 	case run.Trigger == "manual":
 		b.WriteString(", started by hand")
-	case ev != nil:
-		b.WriteString(", started by the GitHub event below")
+	case ev != nil || hook != nil:
+		b.WriteString(", started by the event below")
 		if o != nil {
 			b.WriteString(". This is the wait's only run")
 		}
@@ -1003,6 +1029,11 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
 	if ev != nil {
 		b.WriteString("\n\n")
 		b.WriteString(githubEventSection(*ev))
+	}
+	if hook != nil {
+		at, _ := hook["occurredAt"].(float64)
+		b.WriteString("\n\n")
+		b.WriteString(webhookEventSection(hook, int64(at)))
 	}
 	return b.String()
 }
@@ -1430,4 +1461,17 @@ func (svc *AutomationService) reconcileStrandedBotRun(ctx context.Context, store
 		}()
 		svc.finishBotRun(runCtx, store, profileID, auto, r, svc.remainingWatchdogDuration(auto, r))
 	}()
+}
+
+// webhookEvent is the webhook call a run started from, as saved on the run.
+func (r AutomationRun) webhookEvent() map[string]any {
+	raw, ok := r.ExtraFields["event"]
+	if !ok {
+		return nil
+	}
+	var e map[string]any
+	if json.Unmarshal(raw, &e) != nil || e["source"] != "webhook" {
+		return nil
+	}
+	return e
 }

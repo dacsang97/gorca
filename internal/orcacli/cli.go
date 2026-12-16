@@ -1144,6 +1144,24 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "automation.cancelRun", p, nil, nil
 	case "automations trigger-options":
 		return "automation.triggerOptions", p, nil, nil
+	case "webhooks list":
+		return "webhooks.list", p, nil, nil
+	case "webhooks show":
+		return "webhooks.card", webhookCLIParams(p), nil, nil
+	case "webhooks calls":
+		wp := webhookCLIParams(p)
+		if id, _ := wp["callId"].(string); strings.TrimSpace(id) != "" {
+			return "webhooks.call", wp, nil, nil
+		}
+		return "webhooks.calls", wp, nil, nil
+	case "webhooks check":
+		wp := webhookCLIParams(p)
+		if on, ok := wp["on"].([]any); ok && len(on) == 1 {
+			wp["on"] = on[0]
+		} else if on, ok := wp["on"].([]string); ok && len(on) == 1 {
+			wp["on"] = on[0]
+		}
+		return "webhooks.check", wp, nil, nil
 	case "automations watch-pr":
 		return "automation.watchPr", p, nil, nil
 	case "mcp list":
@@ -1402,7 +1420,7 @@ var automationStateMethods = map[string]bool{
 }
 
 func botCallerMethod(method string) bool {
-	return strings.HasPrefix(method, "bots.") || strings.HasPrefix(method, "connector.")
+	return strings.HasPrefix(method, "bots.") || strings.HasPrefix(method, "connector.") || strings.HasPrefix(method, "webhooks.")
 }
 
 func joinCamelTail(parts []string) string {
@@ -1419,4 +1437,17 @@ func joinCamelTail(parts []string) string {
 		}
 	}
 	return sb.String()
+}
+
+// webhookCLIParams names a hook and call the way webhooks.* take them.
+func webhookCLIParams(p map[string]any) map[string]any {
+	if v, ok := p["hook"]; ok {
+		p["hookId"] = v
+		delete(p, "hook")
+	}
+	if v, ok := p["call"]; ok {
+		p["callId"] = v
+		delete(p, "call")
+	}
+	return p
 }

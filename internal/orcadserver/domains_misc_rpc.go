@@ -204,7 +204,7 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "bots":
 		return s.dispatchBotsDomain(withRPCPrincipal(ctx, principal), req)
 	case "webhooks":
-		return s.dispatchWebhooksDomain(ctx, req)
+		return s.dispatchWebhooksDomain(withRPCPrincipal(ctx, principal), req)
 	case "accounts", "orcaAccount", "google", "speech", "connector", "pairedServerAsks", "linkPreview":
 		if botWorkMethods[req.Method] {
 			// A bot's reply: it lives with the bots domain (bots_work.go).
@@ -3363,17 +3363,6 @@ func (s *runtimeServer) dispatchArtifactsDomain(ctx context.Context, req localrp
 		return map[string]any{"url": nil}, nil, true
 	case "artifacts.publish", "artifacts.share":
 		return nil, rpcError("cloud_unavailable", "Artifact cloud publishing requires an active Orca cloud session"), true
-	default:
-		return map[string]any{"ok": true}, nil, true
-	}
-}
-
-func (s *runtimeServer) dispatchWebhooksDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
-	switch req.Method {
-	case "webhooks.list", "webhooks.calls":
-		return map[string]any{"webhooks": []any{}, "calls": []any{}}, nil, true
-	case "webhooks.check":
-		return map[string]any{"ok": true, "reachable": false}, nil, true
 	default:
 		return map[string]any{"ok": true}, nil, true
 	}
