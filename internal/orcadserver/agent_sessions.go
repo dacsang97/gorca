@@ -374,9 +374,11 @@ type queuedUserMessage struct {
 	MailIDs    []string `json:"mailIds,omitempty"`
 	// Automation: a bot automation's run (its text is Orca's, already fenced).
 	Automation bool `json:"automation,omitempty"`
-	// Group: a group member's turn (its text is Orca's, the room fenced).
-	Group   bool `json:"group,omitempty"`
-	session *persistedAgentSession
+	// Group: a group member's turn (its text is Orca's, the room fenced); GroupHandoff: a bot's
+	// hand-off started it.
+	Group        bool `json:"group,omitempty"`
+	GroupHandoff bool `json:"groupHandoff,omitempty"`
+	session      *persistedAgentSession
 }
 
 type agentTurnCompletionReceipt struct {
@@ -2487,7 +2489,7 @@ func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID stri
 		// A quiet background turn's relay is stopping: this turn waits for it in the queue.
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 			MessageID: msgID, Text: text, Paths: paths, State: "waiting",
-			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx),
+			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx),
 		})
 		rec.Sequence++
 		m.saveSessionLocked(rec)
@@ -3018,6 +3020,9 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 		}
 		if q.Group {
 			ctx = withBotTurnGroup(ctx)
+		}
+		if q.GroupHandoff {
+			ctx = withBotTurnGroupHandoff(ctx)
 		}
 		if _, rpcErr := m.submitTurn(ctx, sessionID, body, q.MessageID); rpcErr != nil && len(q.MailIDs) > 0 && m.server != nil {
 			m.server.botMailNotDelivered(sessionID, q.MailIDs)

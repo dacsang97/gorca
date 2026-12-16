@@ -82,6 +82,18 @@ func botTurnGroup(ctx context.Context) bool {
 	return v
 }
 
+type botGroupHandoffKey struct{}
+
+// withBotTurnGroupHandoff marks a group turn a bot's hand-off started: no person is behind it.
+func withBotTurnGroupHandoff(ctx context.Context) context.Context {
+	return context.WithValue(ctx, botGroupHandoffKey{}, true)
+}
+
+func botTurnGroupHandoff(ctx context.Context) bool {
+	v, _ := ctx.Value(botGroupHandoffKey{}).(bool)
+	return v
+}
+
 type botAutomationTurnKey struct{}
 
 // withBotTurnAutomation marks a turn as an automation's run: its text is Orca's preface with the
@@ -198,7 +210,9 @@ type botTurnPreface struct {
 	// automationTurn: an automation's run, Orca's own text with the prompt fenced; it goes as it is.
 	automationTurn bool
 	// groupTurn: a group member's turn, Orca's own text with the room fenced; it goes as it is.
+	// groupHandoff: a bot handed it the turn (no person behind it).
 	groupTurn    bool
+	groupHandoff bool
 	stderrOffset int64
 	text         string
 	rulesHash    string
@@ -258,8 +272,11 @@ func (p botTurnPreface) applyLocked(rec *persistedAgentSession, turnID string, u
 		st.PendingMailTurn = nil // the ids now belong to this turn (TurnMail)
 		st.MailTurnTimes = append(recentBotMailTurns(st.MailTurnTimes, time.Now()), time.Now().UnixMilli())
 	}
-	if p.automationTurn {
+	if p.automationTurn || (p.groupTurn && p.groupHandoff) {
 		st.MailTurnTimes = append(recentBotMailTurns(st.MailTurnTimes, time.Now()), time.Now().UnixMilli())
+	}
+	if p.groupTurn && !p.groupHandoff {
+		st.MailTurnTimes = nil // the owner posted: a person is here
 	}
 	st.StderrOffset = p.stderrOffset
 	st.TurnStartedAt = time.Now().UnixMilli()
@@ -290,7 +307,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	name := botString(b, "name")
 	hash := botRulesHash(name, st.BotID, agent)
-	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx)}
+	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx)}
 	if m.relayRoot != "" && isValidSafeIdentifier(sessionID) {
 		if st, err := os.Stat(filepath.Join(m.relayRoot, sessionID, "stderr.log")); err == nil {
 			p.stderrOffset = st.Size()
