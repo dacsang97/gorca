@@ -11,8 +11,28 @@ import (
 	"math"
 	"strings"
 
+	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/draw"
 )
+
+func renderBackgroundWebView(c *ui.Context, pageID string, wv ui.NativeWebView, width, height float32) {
+	// Keep the native view laid out at the capture size. MyGo unmounts fully
+	// clipped views, so park it in a nonempty, transparent clip behind the chrome.
+	ui.Box(c).
+		Key("gorca-bg-wv-"+pageID).
+		Absolute().
+		Right(0).
+		Bottom(0).
+		Size(1, 1).
+		ZIndex(-1).
+		Opacity(0).
+		Clip().
+		IgnoreInput(true).
+		AccessHidden(true).
+		Children(func() {
+			ui.WebView(c, wv).Absolute().Left(0).Top(0).Size(width, height)
+		})
+}
 
 func clampInt(v, lo, hi int) int {
 	if v < lo {

@@ -526,8 +526,8 @@ func (m *Manager) Adapter() shell.BrowserAdapter {
 	}
 }
 
-// RenderBackground places any live hosted/streamed WebView not currently shown in a visible desktop split pane
-// at `(0, 0)` with exact `(viewportW, viewportH)` DIPs **under** GOrca's opaque root chrome (`IgnoreInput` + `AccessHidden`).
+// RenderBackground keeps hosted/streamed WebViews that aren't visible in a
+// desktop pane mounted at their capture size, behind the opaque desktop chrome.
 func (m *Manager) RenderBackground(c *ui.Context, visibleKeys map[string]bool) {
 	m.mu.Lock()
 	if len(m.pages) == 0 {
@@ -559,32 +559,12 @@ func (m *Manager) RenderBackground(c *ui.Context, visibleKeys map[string]bool) {
 	sort.Slice(candidates, func(i, j int) bool {
 		return candidates[i].pageID < candidates[j].pageID
 	})
-	winW, winH := c.Size()
 	for _, mp := range candidates {
 		mp.mu.Lock()
 		vw := float32(max(minViewportWidth, mp.viewportW))
 		vh := float32(max(minViewportHeight, mp.viewportH))
 		mp.mu.Unlock()
-		sx, sy := float32(1), float32(1)
-		if winW > 64 && vw > winW {
-			sx = winW / vw
-		}
-		if winH > 64 && vh > winH {
-			sy = winH / vh
-		}
-		wv := mp.wv
-		ui.Box(c).
-			Key("gorca-bg-wv-"+mp.pageID).
-			Absolute().
-			Left(0).
-			Top(0).
-			Size(vw, vh).
-			Scale(sx, sy).
-			IgnoreInput(true).
-			AccessHidden(true).
-			Children(func() {
-				ui.WebView(c, wv).Grow(1)
-			})
+		renderBackgroundWebView(c, mp.pageID, mp.wv, vw, vh)
 	}
 }
 
