@@ -146,3 +146,38 @@ func TestABotChatReachesOrcadWithItsToolToken(t *testing.T) {
 		t.Fatalf("orca bot chats from the bot's chat:\n%s", got)
 	}
 }
+
+// openHome makes a bot and opens its Home Chat (no turn).
+func (r *e2eRuntime) openHome(t *testing.T, name string) string {
+	t.Helper()
+	var made struct {
+		Bot map[string]any `json:"bot"`
+	}
+	r.call(t, "bots.create", map[string]any{"name": name}, &made)
+	var opened struct {
+		SessionID string `json:"sessionId"`
+	}
+	r.call(t, "bots.chat.open", map[string]any{"botId": made.Bot["id"]}, &opened)
+	return opened.SessionID
+}
+
+// Mail from a bot's real chat (the orca CLI, its own token) reaches another bot's chat as a turn
+// whose sender Orca verified as that chat.
+func TestBotMailFromARealChatIsVerified(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	t.Setenv("E2E_OUT", out)
+	// The first turn (Alpha's) sends mail; the next (Beta's mail turn) records what it got.
+	r := startE2ERuntime(t, `  if [ ! -e "$E2E_OUT.sent" ]; then
+    : > "$E2E_OUT.sent"
+    "$ORCA_CLI_COMMAND" orchestration send --to bot:Beta --type status --subject 'Hello' --body 'from alpha' > "$E2E_OUT.send" 2>&1
+  else
+    printf '%s' "$line" > "$E2E_OUT.mail.tmp"; mv "$E2E_OUT.mail.tmp" "$E2E_OUT.mail"
+  fi`)
+	r.openHome(t, "Beta")
+	alpha := r.homeChatTurn(t, "Alpha")
+	mail := waitFile(t, out+".mail")
+	if !strings.Contains(mail, "from alpha") || !strings.Contains(mail, "From (verified by Orca)") || !strings.Contains(mail, sessionMailbox(alpha)) {
+		send, _ := os.ReadFile(out + ".send")
+		t.Fatalf("Beta's mail turn:\n%s\nsend:\n%s", mail, send)
+	}
+}
