@@ -37,7 +37,7 @@ func newBotChatEnv(t *testing.T) *botChatEnv {
 	fakeAgentBinary(t, "codex")
 	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
 	env := &botChatEnv{botsTestEnv: e}
-	e.srv.agentSessions = newAgentSessionManager(e.srv)
+	replaceSessionManager(t, e.srv)
 	env.m = e.srv.agentSessions
 	env.m.relaySendForTest = func(_ context.Context, sid, agent, _, cwd, _, _, _, perm string, _ []string, _, _, text string, _ []string) error {
 		env.mu.Lock()
@@ -362,7 +362,7 @@ func TestBotChatsSurviveARestartAndLaunchChecks(t *testing.T) {
 
 	// A new session manager (orcad restart) loads the chat and keeps watching its turns.
 	botTurnObservers.Delete(sid)
-	e.srv.agentSessions = newAgentSessionManager(e.srv)
+	replaceSessionManager(t, e.srv)
 	e.m = e.srv.agentSessions
 	if rec := e.m.sessions[sid]; rec == nil || rec.Bot == nil || !rec.Bot.Home {
 		t.Fatal("bot chat not reloaded")
@@ -530,7 +530,7 @@ func TestBotApprovalTimeoutSurvivesARestart(t *testing.T) {
 	turn := e.send(t, withBotTurnUnattended(context.Background()), sid, "from mail")
 	e.claude(sid, claudeInit, `{"type":"control_request","request_id":"r9","session_id":"prov-1","request":{"subtype":"can_use_tool","tool_name":"Bash","tool_use_id":"t9","input":{}}}`)
 	botApprovalTimeout = 50 * time.Millisecond
-	e.srv.agentSessions = newAgentSessionManager(e.srv)
+	replaceSessionManager(t, e.srv)
 	e.m = e.srv.agentSessions
 	e.m.relaySendForTest = func(context.Context, string, string, string, string, string, string, string, string, []string, string, string, string, []string) error {
 		return nil
@@ -744,7 +744,7 @@ func TestBotDeadRelayTokenDroppedAtLoad(t *testing.T) {
 	e.m.toolTokens["tt_dead"] = map[string]string{"ORCA_AGENT_SESSION_ID": sid}
 	e.m.saveSessionLocked(e.m.sessions[sid])
 	e.m.mu.Unlock()
-	e.srv.agentSessions = newAgentSessionManager(e.srv) // no relay ever ran for it
+	replaceSessionManager(t, e.srv) // no relay ever ran for it
 	if b, _ := e.srv.botOfCallerToken("tt_dead"); b != "" {
 		t.Fatal("a dead relay's token still speaks for the bot")
 	}
@@ -895,4 +895,18 @@ func TestRelayWithADeadPidIsNotAlive(t *testing.T) {
 	if m.relayMayBeAlive("sess_dead") {
 		t.Fatal("a relay whose pid exited counts as alive")
 	}
+}
+
+// replaceSessionManager stands in for an orcad restart: the old manager is closed (its timers
+// stopped, its saves flushed) before a new one loads the same sessions; the new one closes with
+// the test.
+func replaceSessionManager(t *testing.T, srv *runtimeServer) *agentSessionManager {
+	t.Helper()
+	if srv.agentSessions != nil {
+		srv.agentSessions.Close()
+	}
+	m := newAgentSessionManager(srv)
+	srv.agentSessions = m
+	t.Cleanup(m.Close)
+	return m
 }

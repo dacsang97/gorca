@@ -56,8 +56,13 @@ type runtimeServer struct {
 	updateCommitted bool
 
 	// botsMu serializes bot record and home changes; orcaHomeOverride stands in for ~/.orca in tests.
+	// Lock order: a session's turn mutex, then botsMu (a turn's preface takes botsMu while submitTurn
+	// holds the turn mutex). Never call submitTurn, or anything that takes a turn mutex, while
+	// holding botsMu.
 	botsMu           sync.Mutex
 	orcaHomeOverride string
+	// botWork counts bot work running off the request path (turn ends, approval timeouts).
+	botWork sync.WaitGroup
 
 	identMu     sync.RWMutex
 	identity    *paired.HostIdentity

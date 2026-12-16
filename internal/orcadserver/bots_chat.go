@@ -216,14 +216,18 @@ func (m *agentSessionManager) onBotPromptOpened(sessionID, itemID string) {
 		return
 	}
 	turnID := rec.ActiveTurnID
+	m.startBotApprovalTimerLocked(sessionID, turnID, itemID)
 	m.mu.Unlock()
-	time.AfterFunc(botApprovalTimeout, func() { m.botApprovalTimedOut(sessionID, turnID, itemID) })
 }
 
 // botApprovalTimedOut ends an unattended turn still waiting on the same approval: the turn is
 // cancelled (its open prompts with it) and recorded as could not finish.
 func (m *agentSessionManager) botApprovalTimedOut(sessionID, turnID, itemID string) {
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return
+	}
 	rec := m.sessions[sessionID]
 	if rec == nil || rec.Bot == nil || rec.ActiveTurnID != turnID || !rec.AwaitingTurnEnd {
 		m.mu.Unlock()
@@ -266,17 +270,33 @@ func setBotOutcomeLocked(st *botSessionState, turnID, outcome string) {
 
 // ---------- turn ends ----------
 
-var botTurnObservers sync.Map // session id -> func(agentTurnCompletionReceipt)
+var botTurnObservers sync.Map // session id -> *runtimeServer
 
 // notifyBotTurnEnded runs off the session lock: recordTurnReceiptLocked calls it with m.mu held.
 func notifyBotTurnEnded(sessionID string, receipt agentTurnCompletionReceipt) {
-	if f, ok := botTurnObservers.Load(sessionID); ok {
-		go f.(func(agentTurnCompletionReceipt))(receipt)
+	if v, ok := botTurnObservers.Load(sessionID); ok {
+		s := v.(*runtimeServer)
+		s.botWork.Add(1)
+		go func() {
+			defer s.botWork.Done()
+			s.botTurnEnded(sessionID, receipt)
+		}()
 	}
 }
 
 func (s *runtimeServer) observeBotSession(sessionID string) {
-	botTurnObservers.Store(sessionID, func(r agentTurnCompletionReceipt) { s.botTurnEnded(sessionID, r) })
+	botTurnObservers.Store(sessionID, s)
+}
+
+// startBotApprovalTimerLocked arms an approval timeout. Callers hold m.mu.
+func (m *agentSessionManager) startBotApprovalTimerLocked(sessionID, turnID, itemID string) {
+	m.botApprovalTimers = append(m.botApprovalTimers, time.AfterFunc(botApprovalTimeout, func() {
+		if m.server != nil {
+			m.server.botWork.Add(1)
+			defer m.server.botWork.Done()
+		}
+		m.botApprovalTimedOut(sessionID, turnID, itemID)
+	}))
 }
 
 // observeBotSessions picks up the bot chats a restart loaded.
@@ -1016,7 +1036,7 @@ func (m *agentSessionManager) rearmBotApprovalTimeoutsLocked(rec *persistedAgent
 	for itemID, pp := range rec.PendingPrompts {
 		if pp != nil && !pp.Resolved {
 			id := itemID
-			time.AfterFunc(botApprovalTimeout, func() { m.botApprovalTimedOut(sid, turnID, id) })
+			m.startBotApprovalTimerLocked(sid, turnID, id)
 		}
 	}
 }

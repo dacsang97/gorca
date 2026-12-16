@@ -95,6 +95,8 @@ func setupBotsTestServer(t *testing.T, docs map[string]string, beforeOpen func(c
 	srv.catalog.server = srv
 	orcaHome := filepath.Join(t.TempDir(), ".orca")
 	srv.orcaHomeOverride = orcaHome
+	// Bot work still running (a turn's end, a timeout) finishes before the temp folders go.
+	t.Cleanup(srv.botWork.Wait)
 	return &botsTestEnv{srv: srv, orcaHome: orcaHome, candRoot: candRoot}
 }
 
@@ -401,7 +403,7 @@ func TestBotsOrcaImportNeverWritesOrcaAndCopiesOnlySafeFiles(t *testing.T) {
 	e.wantErr(t, "bots.update", map[string]any{"botId": "orca-bot-1", "updates": map[string]any{"paused": false}}, "bot_imported_needs_home")
 
 	// The imported Orca session is history only.
-	e.srv.agentSessions = newAgentSessionManager(e.srv)
+	replaceSessionManager(t, e.srv)
 	if e.srv.agentSessions.sessions["orca-chat-1"] == nil {
 		t.Fatal("imported session not loaded")
 	}
@@ -739,7 +741,7 @@ func TestOrcaFoldersRefuseAgentsAndTerminals(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A session whose extra folder is Orca's is refused, like one running in Orca's folder.
-	e.srv.agentSessions = newAgentSessionManager(e.srv)
+	replaceSessionManager(t, e.srv)
 	m := e.srv.agentSessions
 	m.mu.Lock()
 	m.sessions["sess_adddir"] = &persistedAgentSession{

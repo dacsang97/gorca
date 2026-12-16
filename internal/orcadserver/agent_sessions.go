@@ -450,6 +450,8 @@ type agentSessionManager struct {
 	availSubs   map[*paired.Connection][]string
 	uploads     map[string]*attachmentUploadState
 	toolTokens  map[string]map[string]string
+	// botApprovalTimers: approval timeouts of unattended bot turns; Close stops them (guarded by mu).
+	botApprovalTimers []*time.Timer
 	// relaySendForTest stands in for the provider relay in tests: it gets each turn as the agent
 	// would. Nil in production.
 	relaySendForTest func(ctx context.Context, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID, msgID, text string, paths []string) error
@@ -466,6 +468,10 @@ func (m *agentSessionManager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.closed = true
+	for _, tm := range m.botApprovalTimers {
+		tm.Stop()
+	}
+	m.botApprovalTimers = nil
 	for id, tm := range m.dirtyTimers {
 		if tm != nil {
 			tm.Stop()
