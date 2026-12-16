@@ -10,6 +10,7 @@ package orcadserver
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -40,6 +41,74 @@ type botSessionState struct {
 	UnattendedTurn string `json:"unattendedTurn,omitempty"`
 	// Outcomes by turn: answered, quiet, cancelled, could_not_finish[:reason].
 	Outcomes map[string]string `json:"outcomes,omitempty"`
+	// TurnMail: the orchestration messages each turn was delivered to answer.
+	TurnMail map[string][]string `json:"turnMail,omitempty"`
+	// DeliveredMail: message ids already put into a turn (or queued for one), saved before the
+	// turn reaches the agent, so a retry after a crash never delivers one twice.
+	DeliveredMail []string `json:"deliveredMail,omitempty"`
+}
+
+const botDeliveredMailKept = 512
+
+type botMailKey struct{}
+
+// withBotTurnMail marks a turn as delivering these orchestration messages.
+func withBotTurnMail(ctx context.Context, ids []string) context.Context {
+	return context.WithValue(ctx, botMailKey{}, append([]string(nil), ids...))
+}
+
+func botTurnMail(ctx context.Context) []string {
+	ids, _ := ctx.Value(botMailKey{}).([]string)
+	return ids
+}
+
+func setBotTurnMailLocked(st *botSessionState, turnID string, ids []string) {
+	if st.TurnMail == nil {
+		st.TurnMail = map[string][]string{}
+	}
+	if len(st.TurnMail) >= botOutcomesKept {
+		keys := make([]string, 0, len(st.TurnMail))
+		for k := range st.TurnMail {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		delete(st.TurnMail, keys[0])
+	}
+	st.TurnMail[turnID] = append([]string(nil), ids...)
+}
+
+func botMailDelivered(st *botSessionState, id string) bool {
+	for _, d := range st.DeliveredMail {
+		if d == id {
+			return true
+		}
+	}
+	return false
+}
+
+func rememberBotMailLocked(st *botSessionState, ids []string) {
+	st.DeliveredMail = append(st.DeliveredMail, ids...)
+	if over := len(st.DeliveredMail) - botDeliveredMailKept; over > 0 {
+		st.DeliveredMail = append([]string(nil), st.DeliveredMail[over:]...)
+	}
+}
+
+// forgetBotMailLocked takes ids back when their turn never reached the agent, so they go again.
+func forgetBotMailLocked(st *botSessionState, ids []string) {
+	if len(ids) == 0 {
+		return
+	}
+	drop := map[string]bool{}
+	for _, id := range ids {
+		drop[id] = true
+	}
+	kept := st.DeliveredMail[:0]
+	for _, d := range st.DeliveredMail {
+		if !drop[d] {
+			kept = append(kept, d)
+		}
+	}
+	st.DeliveredMail = kept
 }
 
 const botOutcomesKept = 64
@@ -70,10 +139,12 @@ type botTurnPreface struct {
 	botGone        bool
 	unavailable    bool
 	permissionMode string
-	text           string
-	rulesHash      string
-	sentPreamble   bool
-	firstRun       bool
+	// mailTurn: the turn's text is Orca's mail block, already quoted; it goes as it is.
+	mailTurn     bool
+	text         string
+	rulesHash    string
+	sentPreamble bool
+	firstRun     bool
 }
 
 // botPersonLabel heads the person's words in a bot chat turn. Orca's own notes come only before it.
@@ -97,6 +168,9 @@ func (p botTurnPreface) wrap(text string) string {
 		return text
 	}
 	quoted := botPersonLabel + "\n" + quotePersonText(text)
+	if p.mailTurn {
+		quoted = text
+	}
 	if p.text == "" {
 		return quoted
 	}
@@ -147,7 +221,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	name := botString(b, "name")
 	hash := botRulesHash(name, agent)
-	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b)}
+	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0}
 	root, rErr := s.botsRoot()
 	home, hasHome := "", false
 	if rErr == nil {
@@ -357,10 +431,21 @@ func (s *runtimeServer) botTurnEnded(sessionID string, r agentTurnCompletionRece
 	}
 	botID := rec.Bot.BotID
 	worktreeID := rec.WorktreeID
+	mailIDs := rec.Bot.TurnMail[r.TurnID]
+	delete(rec.Bot.TurnMail, r.TurnID)
+	lostContext := r.Status == "failed" && rec.Agent == "claude" && m.claudeLostConversation(sessionID)
+	if lostContext {
+		// claude could not resume its conversation: the next turn starts a new one, with the preamble.
+		rec.ProviderSessionID, rec.Bot.NeedsPreamble = "", true
+		forgetBotMailLocked(rec.Bot, mailIDs)
+	}
 	m.saveSessionLocked(rec)
 	m.mu.Unlock()
 	if endFirstRun {
 		s.endBotFirstRun(botID)
+	}
+	if len(mailIDs) > 0 {
+		s.settleBotMail(sessionID, mailIDs, final, r.ReplyText, lostContext)
 	}
 	if final == "could_not_finish" && s.botNotifies(sessionID, "couldNotFinish") {
 		m.emitStructuredAgentNotification(worktreeID, sessionID, "error")
@@ -1079,4 +1164,57 @@ func removeStaleSkillTemps(r *os.Root, agentDir string) {
 			_ = r.RemoveAll(filepath.Join(agentDir, ent.Name()))
 		}
 	}
+}
+
+// claudeLostConversation reports whether claude refused to resume this session's conversation.
+func (m *agentSessionManager) claudeLostConversation(sessionID string) bool {
+	if m.relayRoot == "" || !isValidSafeIdentifier(sessionID) {
+		return false
+	}
+	f, err := os.Open(filepath.Join(m.relayRoot, sessionID, "stderr.log"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	const tail = 8 << 10
+	if st.Size() > tail {
+		_, _ = f.Seek(st.Size()-tail, io.SeekStart)
+	}
+	data, _ := io.ReadAll(io.LimitReader(f, tail))
+	return strings.Contains(string(data), "No conversation found")
+}
+
+// beginBotBackgroundTurn opens a turn on an idle bot chat when claude reports that background work
+// it started has finished; claude then answers in that turn, which ends like any other. Nobody
+// watches it, so its approvals time out.
+func (m *agentSessionManager) beginBotBackgroundTurn(sessionID string) {
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	if rec == nil || rec.Bot == nil || rec.Bot.Retired || rec.AwaitingTurnEnd || rec.Agent != "claude" {
+		m.mu.Unlock()
+		return
+	}
+	u, _ := orcad.NewUUIDv4()
+	turnID := "turn_" + u[:12]
+	asst := &agentRenderItem{ID: "asst_" + u[:12], TurnID: turnID, Kind: "assistant", Role: "assistant", Streaming: true}
+	rec.Items = append(rec.Items, asst)
+	rec.ActiveTurnID = turnID
+	rec.ActiveAssistantID = asst.ID
+	rec.Status = "running"
+	rec.AwaitingTurnEnd = true
+	rec.LastTurnError = ""
+	rec.LastTurnExitCode = 0
+	rec.Bot.UnattendedTurn = turnID
+	rec.Sequence++
+	rec.UpdatedAt = time.Now().UnixMilli()
+	fence := rec.Fence
+	cp := *asst
+	m.saveSessionLocked(rec)
+	m.mu.Unlock()
+	m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": &cp})
+	m.broadcastStatusUpdate(sessionID)
 }

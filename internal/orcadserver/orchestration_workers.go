@@ -168,23 +168,24 @@ func workerWorktreeName(name, title string) string {
 }
 
 type workerStartParams struct {
-	Spec           string `json:"spec"`
-	Prompt         string `json:"prompt"`
-	TaskTitle      string `json:"taskTitle"`
-	DisplayName    string `json:"displayName"`
-	Task           string `json:"task"`
-	TaskID         string `json:"taskId"`
-	Run            string `json:"run"`
-	Worktree       string `json:"worktree"`
-	Repo           string `json:"repo"`
-	Name           string `json:"name"`
-	BaseBranch     string `json:"baseBranch"`
-	Agent          string `json:"agent"`
-	Model          string `json:"model"`
-	KeepOpen       bool   `json:"keepOpen"`
-	CallerTerminal string `json:"callerTerminal"`
-	CallerWorktree string `json:"callerWorktree"`
-	On             string `json:"on"`
+	Spec            string `json:"spec"`
+	Prompt          string `json:"prompt"`
+	TaskTitle       string `json:"taskTitle"`
+	DisplayName     string `json:"displayName"`
+	Task            string `json:"task"`
+	TaskID          string `json:"taskId"`
+	Run             string `json:"run"`
+	Worktree        string `json:"worktree"`
+	Repo            string `json:"repo"`
+	Name            string `json:"name"`
+	BaseBranch      string `json:"baseBranch"`
+	Agent           string `json:"agent"`
+	Model           string `json:"model"`
+	KeepOpen        bool   `json:"keepOpen"`
+	CallerTerminal  string `json:"callerTerminal"`
+	CallerWorktree  string `json:"callerWorktree"`
+	On              string `json:"on"`
+	CallerToolToken string `json:"callerToolToken"`
 }
 
 // resolveWorkerWorktree picks the workspace a worker runs in, creating a Git
@@ -265,6 +266,10 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	now := time.Now().UnixMilli()
 	workerID, dispatchID := newOrchID("wrk"), newOrchID("dsp")
 	coordinator := strings.TrimSpace(p.CallerTerminal)
+	if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
+		// Started from a bot's chat: the worker's reports wake that chat.
+		coordinator = sessionMailbox(sid)
+	}
 
 	h.mu.Lock()
 	runID := firstNonempty(p.Run, h.state.CurrentRunID)
@@ -343,6 +348,21 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 	if json.Unmarshal(raw, &p) != nil {
 		return nil, rpcError("invalid_argument", "Invalid message parameters")
 	}
+	// A structured session (a bot's chat) is known by its tool token: it sends as its own mailbox.
+	callerMailbox := ""
+	if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
+		callerMailbox = sessionMailbox(sid)
+		p.From = callerMailbox
+	}
+	if strings.HasPrefix(strings.TrimSpace(p.To), "bot:") && method == "orchestration.send" {
+		mailbox, botID, rpcErr := s.resolveBotMailRecipient(ctx, p.To, p.Chat, p.Item, p.Subject, callerMailbox)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		p.To, p.BotID = mailbox, botID
+	} else if strings.TrimSpace(p.Item) != "" {
+		return nil, rpcError("not_supported_yet", "--item arrives with bot Items")
+	}
 	h := s.orchestration
 	h.mu.Lock()
 	msg, settle, rpcErr := h.recordMessageLocked(method, p, time.Now().UnixMilli())
@@ -391,6 +411,12 @@ type orchSendParams struct {
 	ReportPath     string `json:"reportPath"`
 	Interrupt      bool   `json:"interrupt"`
 	CallerTerminal string `json:"callerTerminal"`
+	// Bot mail: --chat new|<id>|home and --item (with Items); the caller's tool token proves which
+	// chat sends it. BotID is set by the runtime once bot:<name> resolves.
+	Chat            string `json:"chat"`
+	Item            string `json:"item"`
+	CallerToolToken string `json:"callerToolToken"`
+	BotID           string `json:"-"`
 }
 
 // recordMessageLocked routes and stores one message. For worker_done it also
@@ -467,6 +493,10 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		ID: newOrchID("msg"), RunID: h.state.CurrentRunID, From: from, To: to, Type: typ,
 		Subject: p.Subject, Body: body, ReplyTo: replyTo, TaskID: p.TaskID, DispatchID: p.DispatchID,
 		Outcome: p.Outcome, ReportPath: p.ReportPath, FilesModified: p.FilesModified, Interrupt: p.Interrupt, CreatedAt: now,
+		BotID: p.BotID,
+	}
+	if msg.BotID == "" && strings.HasPrefix(to, botMailboxPrefix) {
+		msg.BotID = h.botOfMailboxLocked(to)
 	}
 	h.state.Messages = append(h.state.Messages, msg)
 	return *msg, settled, nil
@@ -510,15 +540,19 @@ func (s *runtimeServer) closeWorkerLater(w orchWorker) {
 func (s *runtimeServer) orchestrationCheck(method string, raw json.RawMessage) (any, *orcarpc.RPCError) {
 	h := s.orchestration
 	var p struct {
-		Terminal       string `json:"terminal"`
-		For            string `json:"for"`
-		To             string `json:"to"`
-		Peek           bool   `json:"peek"`
-		All            bool   `json:"all"`
-		Limit          int    `json:"limit"`
-		CallerTerminal string `json:"callerTerminal"`
+		Terminal        string `json:"terminal"`
+		For             string `json:"for"`
+		To              string `json:"to"`
+		Peek            bool   `json:"peek"`
+		All             bool   `json:"all"`
+		Limit           int    `json:"limit"`
+		CallerTerminal  string `json:"callerTerminal"`
+		CallerToolToken string `json:"callerToolToken"`
 	}
 	_ = json.Unmarshal(raw, &p)
+	if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
+		p.CallerTerminal = sessionMailbox(sid)
+	}
 	mailbox := firstNonempty(strings.TrimSpace(p.Terminal), strings.TrimSpace(p.For), strings.TrimSpace(p.To), strings.TrimSpace(p.CallerTerminal), coordinatorMailbox)
 	h.mu.Lock()
 	defer h.mu.Unlock()

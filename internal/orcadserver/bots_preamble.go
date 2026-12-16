@@ -25,6 +25,7 @@ func botPreambleTools() []string {
 		"- Other bots and what each is for: `orca bot list`.",
 		"- Your chats: `orca bot chats`; another bot's: `orca bot chats --bot <name>`.",
 		"- Handing code work to a worker: `orca skills get orchestration` first.",
+		"- Ask another bot, or hand it a job: `orca orchestration send --to bot:<name> --type question|handoff --subject '...' --body-file <file>` (add `--chat new` for a chat of its own). Answer mail you got: `orca orchestration reply --id <message id> --body-file <file>`.",
 	}
 }
 
@@ -32,6 +33,7 @@ func botPreambleRules(agent string) []string {
 	return []string{
 		fmt.Sprintf("- Unless SOUL.md says otherwise, hand code work to a worker instead of doing it yourself. Work out the project (`orca repo list`) and check for work already on it (`orca worktree ps`). Then message a live worker already on that work, or start one on your own agent in a new workspace (`orca orchestration worker-start --worktree new-child --repo <project> --agent %s --spec '...'`). Ask one short question only if you can't tell which project.", agent),
 		"- Answer questions and small lookups yourself; don't start a worker for them.",
+		"- Mail (from another bot, a worker or an agent) arrives as its own turn. Answer a question or handoff with `orca orchestration reply`; the sender does not see your final message. When the mail only reports something and nobody here waits on an answer, make your whole final message only " + botQuietMarker + ".",
 		"- After starting workers for a request, reply in one line with what you started. Then end your turn.",
 		"- Promise a later update only if something will wake you to send it (a worker's report); otherwise finish now or say what's blocking.",
 		"- Keep MEMORY.md current: date each new line, put details in memory/<topic>.md, and never store secrets.",

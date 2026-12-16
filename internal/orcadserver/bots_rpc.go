@@ -78,7 +78,7 @@ var botsMobileNotFoundReads = map[string]bool{
 
 // botsMobileWriteStubs: write methods Orca Mobile calls that later phases build. Never {"ok":true}.
 var botsMobileWriteStubs = map[string]bool{
-	"bots.request.outcome": true, "bots.sendRunAgain": true, "bots.kickoff.retry": true,
+	"bots.sendRunAgain": true, "bots.kickoff.retry": true,
 	"bots.items.owner.comment": true, "bots.items.owner.status": true, "bots.items.owner.snooze": true,
 	"bots.items.owner.opened": true, "bots.items.owner.mark": true,
 	"bots.memory.edit": true, "bots.memory.forget": true, "bots.memory.undo": true,
@@ -209,6 +209,12 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		return wrapBots(out, err)
 	case "bots.chats.open":
 		out, err := s.botsChatsOpen(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.request.outcome":
+		if !enabled {
+			return nil, errBotsDisabled(), true
+		}
+		out, err := s.botsRequestOutcome(req.Params)
 		return wrapBots(out, err)
 	case "bots.chats":
 		if !enabled {
@@ -565,6 +571,9 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		if err := writeBotHome(root, home, next, nil); err != nil {
 			return nil, err
 		}
+	}
+	if paused, _ := next["paused"].(bool); !paused && s.orchestration != nil {
+		s.orchestration.kickDelivery() // mail held while the bot was paused goes now
 	}
 	return map[string]any{"bot": redactSensitiveRPCValue(next)}, nil
 }

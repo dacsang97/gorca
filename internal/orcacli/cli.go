@@ -502,8 +502,10 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	if params, ok := rpcParams.(map[string]any); ok {
 		// A bot's own commands are told which chat they come from by the session's tool token,
 		// which the runtime checks; ids a caller could name are never sent as proof.
-		if strings.HasPrefix(rpcMethod, "bots.") {
-			delete(params, "callerSessionId")
+		if strings.HasPrefix(rpcMethod, "bots.") || strings.HasPrefix(rpcMethod, "orchestration.") {
+			if strings.HasPrefix(rpcMethod, "bots.") {
+				delete(params, "callerSessionId")
+			}
 			delete(params, "callerToolToken")
 			if callerToolToken != "" {
 				params["callerToolToken"] = callerToolToken

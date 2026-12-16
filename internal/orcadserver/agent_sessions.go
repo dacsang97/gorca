@@ -367,7 +367,10 @@ type queuedUserMessage struct {
 	Text      string   `json:"text"`
 	Paths     []string `json:"paths,omitempty"`
 	State     string   `json:"state"`
-	session   *persistedAgentSession
+	// A bot's mail waiting for its chat's turn: nobody watches it, and its turn answers MailIDs.
+	Unattended bool     `json:"unattended,omitempty"`
+	MailIDs    []string `json:"mailIds,omitempty"`
+	session    *persistedAgentSession
 }
 
 type agentTurnCompletionReceipt struct {
@@ -2420,7 +2423,12 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	turnMu := m.sessionTurnMutex(sessionID)
 	turnMu.Lock()
 	defer turnMu.Unlock()
+	return m.submitTurnHeld(ctx, sessionID, rawBody, msgID)
+}
 
+// submitTurnHeld is submitTurn for a caller that already holds the session's turn mutex (bot mail
+// delivery checks the session and submits in one critical section).
+func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string) (map[string]any, *orcarpc.RPCError) {
 	// A session whose folder is Orca's (an imported Orca bot chat) is history only: GOrca never
 	// starts an agent there.
 	m.mu.Lock()
@@ -2506,6 +2514,9 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	rec.UpdatedAt = time.Now().UnixMilli()
 	if rec.Bot != nil {
 		botPreface.applyLocked(rec, turnID, botTurnUnattended(ctx))
+		if ids := botTurnMail(ctx); len(ids) > 0 {
+			setBotTurnMailLocked(rec.Bot, turnID, ids)
+		}
 	}
 	agent := rec.Agent
 	cwd := rec.WorktreePath
@@ -2539,6 +2550,14 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 		if r := m.sessions[sessionID]; r != nil {
 			if r.Bot != nil && botPreface.sentPreamble {
 				r.Bot.RulesHash = "" // the agent never got it; the next turn sends it again
+			}
+			if r.Bot != nil && strings.Contains(err.Error(), "thread/resume") {
+				// Codex no longer has this thread: start a fresh one, with the preamble again.
+				r.CodexThreadID, r.ProviderSessionID, r.Bot.NeedsPreamble = "", "", true
+			}
+			if r.Bot != nil {
+				forgetBotMailLocked(r.Bot, botTurnMail(ctx))
+				delete(r.Bot.TurnMail, turnID)
 			}
 			r.Status = "error"
 			r.AwaitingTurnEnd = false
@@ -2961,7 +2980,16 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 			"text":        q.Text,
 			"attachments": atts,
 		})
-		_, _ = m.submitTurn(context.Background(), sessionID, body, q.MessageID)
+		ctx := context.Background()
+		if q.Unattended {
+			ctx = withBotTurnUnattended(ctx)
+		}
+		if len(q.MailIDs) > 0 {
+			ctx = withBotTurnMail(ctx, q.MailIDs)
+		}
+		if _, rpcErr := m.submitTurn(ctx, sessionID, body, q.MessageID); rpcErr != nil && len(q.MailIDs) > 0 && m.server != nil {
+			m.server.botMailNotDelivered(sessionID, q.MailIDs)
+		}
 	}()
 }
 
@@ -3184,6 +3212,10 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 	case "system":
 		if base.Subtype == "compact_boundary" {
 			m.markBotNeedsPreamble(sessionID)
+		}
+		if base.Subtype == "task_notification" && live {
+			// Background work finished after its turn: claude starts a turn of its own to report it.
+			m.beginBotBackgroundTurn(sessionID)
 		}
 		if base.SessionID != "" {
 			m.mu.Lock()

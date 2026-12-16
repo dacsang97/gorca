@@ -102,6 +102,11 @@ type orchMessage struct {
 	Woken     bool  `json:"woken,omitempty"`
 	Interrupt bool  `json:"interrupt,omitempty"`
 	CreatedAt int64 `json:"createdAt"`
+	// BotID: mail to a bot's chat. BotOutcome: how the bot's turn for it ended (bots_mail.go);
+	// BotRetried: it was delivered again once after the chat lost its conversation.
+	BotID      string `json:"botId,omitempty"`
+	BotOutcome string `json:"botOutcome,omitempty"`
+	BotRetried bool   `json:"botRetried,omitempty"`
 }
 
 type orchGate struct {
