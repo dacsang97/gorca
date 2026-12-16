@@ -929,6 +929,10 @@ func (s *runtimeServer) resolveRelayExecutable() (string, error) {
 }
 
 func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, pid int, daemonHealth *orcad.TerminalDaemonHealth, opts RunOptions) error {
+	// The endpoints as they are now, read under metaMu: a rebind may change them meanwhile.
+	s.metaMu.Lock()
+	endpointNow, boundNow, advNow := s.endpoint, s.boundEndpoint, s.advEndpoint
+	s.metaMu.Unlock()
 	var pairingURL string
 	if !opts.NoPairing && (opts.RecipeJSON || opts.MobilePairing || opts.GrantDesktopControl || opts.HumanReadiness) {
 		scope := "runtime"
@@ -939,7 +943,7 @@ func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, p
 		if s.dynListener != nil && s.dynListener.BindHost() == "127.0.0.1" && !opts.MobilePairing {
 			reach = "this-computer"
 		}
-		endpoint, embedded := s.advEndpoint, false
+		endpoint, embedded := advNow, false
 		if reach == "network" && s.pairingAddress == "" {
 			if st := s.tailnet.status(ctx); st.Endpoint != "" {
 				endpoint, embedded = st.Endpoint, true
@@ -968,16 +972,16 @@ func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, p
 			"type":               "orca_recipe_ready",
 			"schemaVersion":      1,
 			"runtimeId":          s.id,
-			"endpoint":           s.endpoint,
-			"boundEndpoint":      s.boundEndpoint,
-			"advertisedEndpoint": s.advEndpoint,
+			"endpoint":           endpointNow,
+			"boundEndpoint":      boundNow,
+			"advertisedEndpoint": advNow,
 			"projectRoot":        opts.ProjectRoot,
 			"pairingUrl":         pairingURL,
 		}
 		return json.NewEncoder(w).Encode(payload)
 	}
 	if opts.HumanReadiness {
-		_, err := fmt.Fprintf(w, "Orca server ready (%s) at %s\n", BuildVersion, s.advEndpoint)
+		_, err := fmt.Fprintf(w, "Orca server ready (%s) at %s\n", BuildVersion, advNow)
 		if err == nil && pairingURL != "" {
 			_, err = fmt.Fprintf(w, "Pairing URL: %s\n", pairingURL)
 		}
@@ -987,9 +991,9 @@ func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, p
 		Type:               "orca_server_ready",
 		SchemaVersion:      1,
 		RuntimeID:          s.id,
-		Endpoint:           s.endpoint,
-		BoundEndpoint:      s.boundEndpoint,
-		AdvertisedEndpoint: s.advEndpoint,
+		Endpoint:           endpointNow,
+		BoundEndpoint:      boundNow,
+		AdvertisedEndpoint: advNow,
 		Health: &orcad.OrcadHealth{
 			PID:            pid,
 			BuildVersion:   BuildVersion,
