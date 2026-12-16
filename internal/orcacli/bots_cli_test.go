@@ -70,3 +70,27 @@ func TestReadOnlyRunCommandsAreReads(t *testing.T) {
 		}
 	}
 }
+
+func TestBotToolsCommandsMapToTheirMethods(t *testing.T) {
+	specs := effectiveCommandSpecs()
+	for argv, want := range map[string]string{
+		"bot tools":                      "bots.tools.list",
+		"bot tools add https://mcp.x.io": "bots.tools.add",
+		"bot tools rm notion":            "bots.tools.remove",
+		"bot tools connect notion":       "bots.tools.connect",
+	} {
+		p := NormalizeCommandPositionals(specs, ParseArgs(strings.Fields(argv), specs))
+		if m, _, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader("")); err != nil || m != want {
+			t.Errorf("%s -> %q (%v), want %q", argv, m, err, want)
+		}
+	}
+	p := NormalizeCommandPositionals(specs, ParseArgs([]string{"bot", "tools", "add", "npx -y @notionhq/notion-mcp-server", "--name", "notion"}, specs))
+	if _, params, _, _ := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader("")); params.(map[string]any)["source"] != "npx -y @notionhq/notion-mcp-server" || params.(map[string]any)["name"] != "notion" {
+		t.Errorf("add params: %+v", params)
+	}
+	p = NormalizeCommandPositionals(specs, ParseArgs([]string{"bot", "tools", "connect", "notion", "--finish", "http://127.0.0.1:5/callback?code=x&state=y"}, specs))
+	m, params, _, _ := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
+	if got := params.(map[string]any); m != "bots.tools.finishSignIn" || got["address"] != "http://127.0.0.1:5/callback?code=x&state=y" || got["name"] != "notion" {
+		t.Errorf("finish: %s %+v", m, params)
+	}
+}

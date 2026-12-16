@@ -39,6 +39,8 @@ type botSessionState struct {
 	FirstRunTurn string `json:"firstRunTurn,omitempty"`
 	// LookAround: a look-around run's chat (P12): it runs read-only, and its tool token too.
 	LookAround bool `json:"lookAround,omitempty"`
+	// ToolsHash: the bot's tools as its live agent started with them (P13); another means restart.
+	ToolsHash string `json:"toolsHash,omitempty"`
 	// GroupID, GroupThreadID: a group member chat, serving that room (P10).
 	GroupID       string `json:"groupId,omitempty"`
 	GroupThreadID string `json:"groupThreadId,omitempty"`

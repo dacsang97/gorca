@@ -577,6 +577,9 @@ func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
 		"bots.memory.forget", "bots.memory.edit", "bots.memory.history", "bots.memory.undo", "bots.tidyUp.get", "bots.tidyUp.now", "bots.tidyUp.undo",
 		"bots.activity", "bots.suggest", "bots.suggestions.start", "bots.suggestions.dismiss", "bots.upNext.seen", "bots.upNext.unseen",
 		"bots.lookAround.lookNow", "bots.lookAround.set",
+		"bots.tools.list", "bots.tools.problems", "bots.tools.cancelProblems", "bots.tools.add", "bots.tools.update",
+		"bots.tools.remove", "bots.tools.details", "bots.tools.context", "bots.tools.connect", "bots.tools.finishSignIn",
+		"bots.tools.signInStatus", "bots.tools.setHostMcpServers",
 	} {
 		built[m] = true
 	}

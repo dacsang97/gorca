@@ -1252,6 +1252,19 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		case "bot reply":
 			// As in Orca: a reply goes to the place that woke the bot, an Orca chat or a connector's.
 			return "connector.reply", p, nil, nil
+		case "bot tools":
+			return "bots.tools.list", p, nil, nil
+		case "bot tools add":
+			return "bots.tools.add", p, nil, nil
+		case "bot tools rm":
+			return "bots.tools.remove", p, nil, nil
+		case "bot tools connect":
+			if finish, ok := p["finish"].(string); ok && strings.TrimSpace(finish) != "" {
+				delete(p, "finish")
+				p["address"] = finish
+				return "bots.tools.finishSignIn", p, nil, nil
+			}
+			return "bots.tools.connect", p, nil, nil
 		case "bot look-around set":
 			for _, k := range []string{"on", "off", "everyDay", "weekdaysOnly"} {
 				switch v := p[k].(type) {

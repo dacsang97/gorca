@@ -2642,9 +2642,14 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 			return errors.New("provider relay is still shutting down")
 		} else if cErr == nil && st.Alive {
 			_ = localCli.Close()
-			return m.writeTurnInputToRelay(ctx, sessionID, relayDir, agent, msgID, text, paths)
+			if !m.botToolsStale(ctx, sessionID, agent, relayDir) {
+				return m.writeTurnInputToRelay(ctx, sessionID, relayDir, agent, msgID, text, paths)
+			}
+			// Its tools changed since this agent started: start it again (P13), between turns.
+			m.stopIdleRelay(ctx, sessionID, relayDir)
+		} else {
+			_ = localCli.Close()
 		}
-		_ = localCli.Close()
 	}
 
 	// Clean previous finished relay dir & reset applied counts for the new relay run!
@@ -2672,6 +2677,20 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 	m.mu.Unlock()
 
 	args := relayAgentArgs(agent, modelOpt, effortOpt, permOpt, addDirs, provSessID, botSession, cwd)
+	if botSession && !readOnly && m.server != nil {
+		// The bot's own tools (P13), and whether its owner's reach it.
+		extra, hash, tErr := m.server.botToolsLaunch(ctx, botIDOf(rec), agent, relayDir, true)
+		if tErr != nil {
+			return fmt.Errorf("the bot's tools could not be set up: %w", tErr)
+		}
+		args = withLaunchExtra(agent, args, extra)
+		m.mu.Lock()
+		if r := m.sessions[sessionID]; r != nil && r.Bot != nil {
+			r.Bot.ToolsHash = hash
+			m.saveSessionLocked(r)
+		}
+		m.mu.Unlock()
+	}
 	if readOnly {
 		if args = lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, cwd, m.server.root); args == nil {
 			return fmt.Errorf("look around runs on claude bots for now")
@@ -4869,4 +4888,62 @@ func spawnExtraEnv(readOnly bool, m *agentSessionManager, home string) map[strin
 		env["GIT_CEILING_DIRECTORIES"] = home
 	}
 	return env
+}
+
+func botIDOf(rec *persistedAgentSession) string {
+	if rec == nil || rec.Bot == nil {
+		return ""
+	}
+	return rec.Bot.BotID
+}
+
+// botToolsStale: a bot chat whose live agent started with other tools than the bot has now.
+func (m *agentSessionManager) botToolsStale(ctx context.Context, sessionID, agent, relayDir string) bool {
+	if m.server == nil {
+		return false
+	}
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	if rec == nil || rec.Bot == nil || rec.Bot.LookAround {
+		m.mu.Unlock()
+		return false
+	}
+	botID, applied := rec.Bot.BotID, rec.Bot.ToolsHash
+	m.mu.Unlock()
+	_, hash, err := m.server.botToolsLaunch(ctx, botID, agent, relayDir, false)
+	return err == nil && hash != applied
+}
+
+// stopIdleRelay ends a session's live relay between turns: its tailer first (so the exit ends no
+// turn), then the relay and its agent, waiting for them to go.
+func (m *agentSessionManager) stopIdleRelay(ctx context.Context, sessionID, relayDir string) {
+	m.mu.Lock()
+	if cancel := m.watchers[sessionID]; cancel != nil {
+		cancel()
+		delete(m.watchers, sessionID)
+	}
+	m.mu.Unlock()
+	var wm relayWorkerMeta
+	if raw, err := os.ReadFile(filepath.Join(relayDir, "relay-meta.json")); err == nil {
+		_ = json.Unmarshal(raw, &wm)
+	}
+	killRelayAndChild(ctx, relayDir)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		relayAlive := wm.RelayPID > 0 && orcad.IsSameLiveProcess(wm.RelayPID, wm.RelayStartedAt)
+		childAlive := wm.ChildPID > 0 && orcad.IsSameLiveProcess(wm.ChildPID, wm.ChildStartedAt)
+		if !relayAlive && !childAlive {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+// withLaunchExtra adds args to an agent's command line: codex takes its -c options before its
+// app-server subcommand.
+func withLaunchExtra(agent string, args, extra []string) []string {
+	if agent == "codex" && len(args) > 0 && args[len(args)-1] == "app-server" {
+		return append(append(args[:len(args)-1:len(args)-1], extra...), "app-server")
+	}
+	return append(args, extra...)
 }

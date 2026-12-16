@@ -43,7 +43,6 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 	"bots.chats.own":            emptyReadStub(map[string]any{"chats": []any{}}),
 	"bots.chats.search":         emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
 	"bots.chats.unseen":         emptyReadStub(map[string]any{"unseen": map[string]any{}}),
-	"bots.tools.list":           emptyReadStub(map[string]any{"servers": []any{}, "hostMcpServers": false}),
 	"bots.import.sources":       emptyReadStub(map[string]any{"sources": []any{}}),
 	"bots.slack.state":          emptyReadStub(map[string]any{"connected": false}),
 	"bots.github.state":         emptyReadStub(map[string]any{"connected": false, "installations": []any{}}),
@@ -58,22 +57,19 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 	"bots.github.users":         emptyReadStub(map[string]any{"users": []any{}}),
 	"bots.linear.members":       emptyReadStub(map[string]any{"members": []any{}}),
 	"bots.slack.members":        emptyReadStub(map[string]any{"members": []any{}}),
-	"bots.tools.problems":       emptyReadStub(map[string]any{"problems": []any{}}),
 	"bots.skillProjects.scan":   emptyReadStub(map[string]any{"projects": []any{}}),
 }
 
 // botsMobileNotFoundReads read one named thing; with nothing built there is nothing to find.
 var botsMobileNotFoundReads = map[string]bool{
-	"bots.tools.details": true,
-	"bots.share.view":    true,
+	"bots.share.view": true,
 }
 
 // botsMobileWriteStubs: write methods Orca Mobile calls that later phases build. Never {"ok":true}.
 var botsMobileWriteStubs = map[string]bool{
 	"bots.sendRunAgain": true, "bots.kickoff.retry": true,
 	"bots.items.owner.mark": true,
-	"bots.tools.add":        true, "bots.tools.remove": true, "bots.tools.connect": true,
-	"bots.takeOver": true, "bots.offer.answer": true, "bots.connect.start": true,
+	"bots.takeOver":         true, "bots.offer.answer": true, "bots.connect.start": true,
 	"bots.access.decide": true, "bots.access.redeem": true, "bots.avatar.upload": true,
 	"bots.offer.reserve": true, "bots.offer.create": true, "bots.offer.abandon": true,
 	"bots.offer.settle": true,
@@ -93,10 +89,8 @@ var botsMobileWriteStubs = map[string]bool{
 	"bots.share.prepare": true, "bots.share.publish": true, "bots.share.review": true, "bots.share.stop": true,
 	"bots.slack.adoptApp": true, "bots.slack.forgetGrant": true, "bots.slack.handOff": true,
 	"bots.slack.remove": true, "bots.slack.saveGrant": true, "bots.slack.setPostAs": true, "bots.slack.setUpApp": true,
-	"bots.tools.cancelProblems": true, "bots.tools.context": true, "bots.tools.finishSignIn": true,
-	"bots.tools.setHostMcpServers": true, "bots.tools.signIn.cancel": true, "bots.tools.signIn.finish": true,
-	"bots.tools.signIn.start": true, "bots.tools.signIn.wait": true, "bots.tools.signInStatus": true,
-	"bots.tools.update": true,
+	"bots.tools.signIn.cancel": true, "bots.tools.signIn.finish": true,
+	"bots.tools.signIn.start": true, "bots.tools.signIn.wait": true,
 }
 
 // botsBuiltWrites are the writes P1 implements; they too need the switch on.
@@ -291,6 +285,41 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 			out, err = s.botsLookNow(ctx, req.Params)
 		case "bots.lookAround.set":
 			out, err = s.botsLookAroundSet(ctx, req.Params)
+		}
+		return wrapBots(out, err)
+	case "bots.tools.list", "bots.tools.problems", "bots.tools.cancelProblems", "bots.tools.add", "bots.tools.update",
+		"bots.tools.remove", "bots.tools.details", "bots.tools.context", "bots.tools.connect", "bots.tools.finishSignIn",
+		"bots.tools.signInStatus", "bots.tools.setHostMcpServers":
+		if !enabled {
+			return nil, errBotsDisabled(), true
+		}
+		var out any
+		var err error
+		switch m {
+		case "bots.tools.list":
+			out, err = s.botsToolsList(ctx, req.Params)
+		case "bots.tools.problems":
+			out, err = s.botsToolsProblems(ctx, req.Params)
+		case "bots.tools.cancelProblems":
+			out = map[string]any{"cancelled": true}
+		case "bots.tools.add":
+			out, err = s.botsToolsAdd(ctx, req.Params)
+		case "bots.tools.update":
+			out, err = s.botsToolsUpdate(ctx, req.Params)
+		case "bots.tools.remove":
+			out, err = s.botsToolsRemove(ctx, req.Params)
+		case "bots.tools.details":
+			out, err = s.botsToolsDetails(ctx, req.Params)
+		case "bots.tools.context":
+			out, err = s.botsToolsContext(ctx, req.Params)
+		case "bots.tools.connect":
+			out, err = s.botsToolsConnect(ctx, req.Params)
+		case "bots.tools.finishSignIn":
+			out, err = s.botsToolsFinishSignIn(ctx, req.Params)
+		case "bots.tools.signInStatus":
+			out, err = s.botsToolsSignInStatus(ctx, req.Params)
+		case "bots.tools.setHostMcpServers":
+			out, err = s.botsToolsSetHostMcpServers(ctx, req.Params)
 		}
 		return wrapBots(out, err)
 	case "bots.connectors":
@@ -781,7 +810,12 @@ func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (an
 		return nil, err
 	}
 	// Its automations go with it.
-	afterUnlock = func() { s.removeBotAutomations(context.WithoutCancel(ctx), id) }
+	afterUnlock = func() {
+		s.removeBotAutomations(context.WithoutCancel(ctx), id)
+		// Its tools and their sign-ins too.
+		s.dropBotTools(context.WithoutCancel(ctx), id)
+		s.botToolsState().cancelFlows(id, "")
+	}
 	// The record is gone first, so a failed removal leaves a stray folder, never a bot without one.
 	if p.DeleteFolder && hasHome {
 		if err := removeBotHome(root, home, id); err != nil {

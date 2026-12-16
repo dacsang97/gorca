@@ -190,6 +190,18 @@ var botItemsMigrations = []string{
 		last_slot INTEGER NOT NULL DEFAULT 0,
 		error TEXT
 	);`,
+	// 9: bot tools (P13): a bot's own MCP servers. Their credentials are never here (a private file).
+	`CREATE TABLE IF NOT EXISTS bot_tools (
+		bot_id TEXT NOT NULL,
+		name TEXT NOT NULL,
+		kind TEXT NOT NULL CHECK(kind IN ('http','stdio')),
+		url TEXT,
+		command TEXT,
+		needs_sign_in INTEGER NOT NULL DEFAULT 0,
+		version INTEGER NOT NULL DEFAULT 1,
+		added_at INTEGER NOT NULL,
+		PRIMARY KEY (bot_id, name)
+	);`,
 }
 
 // botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite

@@ -118,6 +118,8 @@ type runtimeServer struct {
 	memoryState  *botMemoryState  // bots' memory locks (P11), under metaMu
 	tidyUpRuns   *tidyUpRunning   // tidy-ups under way (P11), under metaMu
 	tidyTicking  atomic.Bool      // the tidy-up tick is running
+	botToolsOnce sync.Once
+	botToolsSt   *botToolsState // bot tools (P13): the loopback front and sign-ins
 
 	fileSavesMu sync.Mutex
 	fileSaves   map[string]*stagedFileSave
