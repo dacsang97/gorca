@@ -337,6 +337,8 @@ type agentRenderItem struct {
 	Options        []string        `json:"options,omitempty"`
 	Questions      json.RawMessage `json:"questions,omitempty"`
 	Resolution     string          `json:"resolution,omitempty"`
+	// BotReply: posted by `bot reply` mid-turn; shown like the agent's text, never the turn's answer.
+	BotReply bool `json:"botReply,omitempty"`
 }
 
 type pendingPromptState struct {
@@ -3140,7 +3142,7 @@ func latestAssistantTurnTextLocked(rec *persistedAgentSession, turnID string) st
 	}
 	for i := len(rec.Items) - 1; i >= 0; i-- {
 		it := rec.Items[i]
-		if it != nil && it.Kind == "assistant" && (turnID == "" || it.TurnID == turnID) {
+		if it != nil && it.Kind == "assistant" && !it.BotReply && (turnID == "" || it.TurnID == turnID) {
 			return it.Text
 		}
 	}

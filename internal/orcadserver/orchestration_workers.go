@@ -389,6 +389,11 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 		p.From = callerMailbox
 	}
 	p.VerifiedTerminal = s.verifiedTerminal(ctx, p.CallerTerminal, p.CallerTerminalToken)
+	if callerMailbox != "" && strings.HasPrefix(strings.TrimSpace(p.To), "dispatch:") {
+		if rpcErr := s.botMayMessageWorker(strings.TrimPrefix(callerMailbox, botMailboxPrefix), strings.TrimSpace(p.To)); rpcErr != nil {
+			return nil, rpcErr
+		}
+	}
 	if rpcErr := s.prepareBotMail(ctx, method, &p, callerMailbox); rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -729,4 +734,31 @@ func (s *runtimeServer) launchCreatedWorktreeAgent(ctx context.Context, raw json
 	}
 	item, _ := out.(map[string]any)["tab"].(orcarpc.SessionTabItem)
 	return map[string]any{"agent": agent, "terminal": item.Terminal, "tabId": item.ID}, nil
+}
+
+// botMayMessageWorker: a bot's chat messages a worker only if one of that bot's chats started it
+// (the worker reports to it), so one bot can't steer another's workers.
+func (s *runtimeServer) botMayMessageWorker(callerSession, to string) *orcarpc.RPCError {
+	callerBot := s.botOfChat(callerSession)
+	if callerBot == "" {
+		return nil // not a bot's chat
+	}
+	h := s.orchestration
+	h.mu.Lock()
+	coordinator := ""
+	if w := h.workerLocked(to); w != nil {
+		coordinator = w.CoordinatorTerminal
+	}
+	h.mu.Unlock()
+	if coordinator == "" {
+		return nil // no such dispatch: the send reports it
+	}
+	owner := ""
+	if sid, ok := strings.CutPrefix(coordinator, botMailboxPrefix); ok {
+		owner = s.botOfChat(sid)
+	}
+	if owner != callerBot {
+		return rpcError("forbidden", "A bot messages only workers its own chats started")
+	}
+	return nil
 }

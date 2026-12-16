@@ -13,6 +13,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -24,19 +27,55 @@ import (
 const (
 	botWorkStartingGrace = time.Minute
 	botWorkGHPerList     = 5
+	// botWorkPRRecheck: a lookup that found no pull request is not asked again for this long.
+	botWorkPRRecheck = 10 * time.Minute
+	// Closed rows stay listed for botWorkShowClosed and are deleted after botWorkKeepClosed.
+	botWorkShowClosed = 7 * 24 * time.Hour
+	botWorkKeepClosed = 30 * 24 * time.Hour
 )
 
-var botPRURLText = regexp.MustCompile(`https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`)
+var (
+	// botPRURLText finds a PR link in a worker's report; botPRURLExact is what may be saved.
+	botPRURLText  = regexp.MustCompile(`https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+`)
+	botPRURLExact = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/[0-9]+$`)
+	botBranchName = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+)
+
+// setBotWorkStarting marks a worker start as in progress here, so the sweep never settles it.
+func (s *runtimeServer) setBotWorkStarting(dispatchID string, on bool) {
+	s.botWorkMu.Lock()
+	defer s.botWorkMu.Unlock()
+	if s.botWorkStarts == nil {
+		s.botWorkStarts = map[string]bool{}
+	}
+	if on {
+		s.botWorkStarts[dispatchID] = true
+	} else {
+		delete(s.botWorkStarts, dispatchID)
+	}
+}
+
+func (s *runtimeServer) botWorkStartInProgress(dispatchID string) bool {
+	s.botWorkMu.Lock()
+	defer s.botWorkMu.Unlock()
+	return s.botWorkStarts[dispatchID]
+}
 
 func (s *runtimeServer) recordBotWorkStarting(ctx context.Context, botID, chatID, dispatchID string) error {
-	return s.itemTx(ctx, func(tx *sql.Tx) error {
+	s.setBotWorkStarting(dispatchID, true)
+	err := s.itemTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO bot_work(dispatch_id, bot_id, chat_id, status, created_at) VALUES(?,?,?,'starting',?)`,
 			dispatchID, botID, chatID, time.Now().UnixMilli())
 		return err
 	})
+	if err != nil {
+		s.setBotWorkStarting(dispatchID, false)
+	}
+	return err
 }
 
 func (s *runtimeServer) markBotWorkRunning(ctx context.Context, dispatchID, taskID string) {
+	defer s.setBotWorkStarting(dispatchID, false)
 	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `UPDATE bot_work SET status = 'running', task_id = ? WHERE dispatch_id = ? AND status = 'starting'`, taskID, dispatchID)
 		return err
@@ -44,6 +83,7 @@ func (s *runtimeServer) markBotWorkRunning(ctx context.Context, dispatchID, task
 }
 
 func (s *runtimeServer) closeBotWork(ctx context.Context, dispatchID, reason string) {
+	defer s.setBotWorkStarting(dispatchID, false)
 	if _, err := s.botItemsDB(); err != nil {
 		return
 	}
@@ -54,27 +94,31 @@ func (s *runtimeServer) closeBotWork(ctx context.Context, dispatchID, reason str
 	})
 }
 
-// reconcileBotWork settles rows a crash left starting: running when the dispatch exists, else closed.
+// reconcileBotWork, from the items sweep: a row a crash left starting becomes running when its
+// dispatch exists, else closed (start_failed); a start still in progress here is left alone. A
+// row whose worker finished is closed (finished, its PR kept), one whose worker left Orca's
+// state too (gone). Rows closed long ago are deleted.
 func (s *runtimeServer) reconcileBotWork(ctx context.Context) {
 	db, err := s.botItemsDB()
 	if err != nil || s.orchestration == nil {
 		return
 	}
 	cutoff := time.Now().Add(-botWorkStartingGrace).UnixMilli()
-	rows, err := db.QueryContext(ctx, `SELECT dispatch_id FROM bot_work WHERE status = 'starting' AND created_at < ?`, cutoff)
-	if err != nil {
-		return
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
+	var starting []string
+	if rows, err := db.QueryContext(ctx, `SELECT dispatch_id FROM bot_work WHERE status = 'starting' AND created_at < ?`, cutoff); err == nil {
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				starting = append(starting, id)
+			}
 		}
+		_ = rows.Close()
 	}
-	_ = rows.Close()
-	for _, id := range ids {
-		h := s.orchestration
+	h := s.orchestration
+	for _, id := range starting {
+		if s.botWorkStartInProgress(id) {
+			continue
+		}
 		h.mu.Lock()
 		w := h.workerLocked(id)
 		taskID := ""
@@ -88,30 +132,47 @@ func (s *runtimeServer) reconcileBotWork(ctx context.Context) {
 			s.closeBotWork(ctx, id, "start_failed")
 		}
 	}
+	running, _ := s.queryBotWork(ctx, `status = 'running'`)
+	for _, r := range running {
+		h.mu.Lock()
+		w := h.workerLocked(r.DispatchID)
+		status := ""
+		if w != nil {
+			status = w.Status
+		}
+		h.mu.Unlock()
+		switch {
+		case w == nil:
+			s.closeBotWork(ctx, r.DispatchID, "gone")
+		case !workerStillLive(status):
+			// Its own report may name the PR; no gh here.
+			none := 0
+			s.botWorkPR(ctx, r, &none)
+			s.closeBotWork(ctx, r.DispatchID, "finished")
+		}
+	}
+	old := time.Now().Add(-botWorkKeepClosed).UnixMilli()
+	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM bot_work WHERE closed_at IS NOT NULL AND closed_at < ?`, old)
+		return err
+	})
 }
 
 type botWorkRow struct {
 	DispatchID, BotID, ChatID, Status string
-	TaskID, PRURL                     sql.NullString
+	TaskID, PRURL, CloseReason        sql.NullString
+	PRCheckedAt, ClosedAt             sql.NullInt64
 	CreatedAt                         int64
 }
 
-func (s *runtimeServer) openBotWork(ctx context.Context, botID, chatID string) ([]botWorkRow, error) {
+const botWorkColumns = `dispatch_id, bot_id, chat_id, status, task_id, pr_url, close_reason, pr_checked_at, closed_at, created_at`
+
+func (s *runtimeServer) queryBotWork(ctx context.Context, where string, args ...any) ([]botWorkRow, error) {
 	db, err := s.botItemsDB()
 	if err != nil {
 		return nil, err
 	}
-	q := `SELECT dispatch_id, bot_id, chat_id, status, task_id, pr_url, created_at FROM bot_work WHERE closed_at IS NULL`
-	var args []any
-	if botID != "" {
-		q += ` AND bot_id = ?`
-		args = append(args, botID)
-	}
-	if chatID != "" {
-		q += ` AND chat_id = ?`
-		args = append(args, chatID)
-	}
-	rows, err := db.QueryContext(ctx, q+` ORDER BY created_at DESC LIMIT 200`, args...)
+	rows, err := db.QueryContext(ctx, `SELECT `+botWorkColumns+` FROM bot_work WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -119,57 +180,245 @@ func (s *runtimeServer) openBotWork(ctx context.Context, botID, chatID string) (
 	var out []botWorkRow
 	for rows.Next() {
 		var r botWorkRow
-		if rows.Scan(&r.DispatchID, &r.BotID, &r.ChatID, &r.Status, &r.TaskID, &r.PRURL, &r.CreatedAt) == nil {
+		if rows.Scan(&r.DispatchID, &r.BotID, &r.ChatID, &r.Status, &r.TaskID, &r.PRURL, &r.CloseReason, &r.PRCheckedAt, &r.ClosedAt, &r.CreatedAt) == nil {
 			out = append(out, r)
 		}
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
-// botWorkPR finds the pull request a worker opened: the first PR link in its own reports, else
-// the PR of its workspace's branch (gh), remembered on the row once found.
+// openBotWork is the live work of a bot or a chat (either may be empty).
+func (s *runtimeServer) openBotWork(ctx context.Context, botID, chatID string) ([]botWorkRow, error) {
+	where := `closed_at IS NULL`
+	var args []any
+	if botID != "" {
+		where += ` AND bot_id = ?`
+		args = append(args, botID)
+	}
+	if chatID != "" {
+		where += ` AND chat_id = ?`
+		args = append(args, chatID)
+	}
+	return s.queryBotWork(ctx, where+` ORDER BY created_at DESC LIMIT 200`, args...)
+}
+
+// botWorkListQuery: a bot's live work, then what closed in the last week; each half has its index.
+const botWorkListQuery = `SELECT ` + botWorkColumns + ` FROM (
+	SELECT * FROM (SELECT * FROM bot_work WHERE bot_id = ?1 AND closed_at IS NULL ORDER BY created_at DESC LIMIT 200)
+	UNION ALL
+	SELECT * FROM (SELECT * FROM bot_work WHERE bot_id = ?1 AND closed_at IS NOT NULL AND closed_at >= ?2 ORDER BY closed_at DESC LIMIT 50))`
+
+func (s *runtimeServer) listBotWork(ctx context.Context, botID string) ([]botWorkRow, error) {
+	db, err := s.botItemsDB()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, botWorkListQuery, botID, time.Now().Add(-botWorkShowClosed).UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []botWorkRow
+	for rows.Next() {
+		var r botWorkRow
+		if rows.Scan(&r.DispatchID, &r.BotID, &r.ChatID, &r.Status, &r.TaskID, &r.PRURL, &r.CloseReason, &r.PRCheckedAt, &r.ClosedAt, &r.CreatedAt) == nil {
+			out = append(out, r)
+		}
+	}
+	return out, rows.Err()
+}
+
+// botWorkPR finds the pull request a worker opened, and remembers it on the row: a link in the
+// worker's own report (from its terminal, worker_done or status) on its workspace's repository,
+// else the open (or since-closed) PR of its workspace's branch. No git runs: the branch and the
+// repository are read from the workspace's git files, and gh runs from a neutral folder.
 func (s *runtimeServer) botWorkPR(ctx context.Context, r botWorkRow, ghBudget *int) string {
-	if r.PRURL.Valid && r.PRURL.String != "" {
+	if r.PRURL.Valid && botPRURLExact.MatchString(r.PRURL.String) {
 		return r.PRURL.String
 	}
 	h := s.orchestration
-	var found, branchDir string
-	h.mu.Lock()
-	for i := len(h.state.Messages) - 1; i >= 0 && found == ""; i-- {
-		if m := h.state.Messages[i]; m.DispatchID == r.DispatchID {
-			found = botPRURLText.FindString(m.Body)
-		}
+	if h == nil {
+		return ""
 	}
-	if w := h.workerLocked(r.DispatchID); w != nil && found == "" {
-		branchDir = w.WorktreeID
+	var reported, worktreeID string
+	var workerCreated int64
+	h.mu.Lock()
+	if w := h.workerLocked(r.DispatchID); w != nil {
+		worktreeID, workerCreated = w.WorktreeID, w.CreatedAt
+		from := map[string]bool{"dispatch:" + w.DispatchID: true}
+		if w.TerminalHandle != "" {
+			from[w.TerminalHandle] = true
+		}
+		for i := len(h.state.Messages) - 1; i >= 0; i-- {
+			m := h.state.Messages[i]
+			if m.DispatchID != r.DispatchID || !from[m.From] || (m.Type != "worker_done" && m.Type != "status") {
+				continue
+			}
+			if link := botPRURLText.FindString(m.Body); link != "" {
+				reported = link
+				break
+			}
+		}
 	}
 	h.mu.Unlock()
-	if found == "" && branchDir != "" && *ghBudget > 0 {
+	if worktreeID == "" {
+		return ""
+	}
+	wt, rpcErr := s.catalog.resolveWorktree(ctx, worktreeID)
+	if rpcErr != nil || wt.Path == "" {
+		return ""
+	}
+	branch, repo := gitBranchAndGitHubRepo(wt.Path)
+	if repo == "" {
+		return ""
+	}
+	found := ""
+	if m := botPRURLExact.FindStringSubmatch(reported); m != nil && strings.EqualFold(m[1]+"/"+m[2], repo) {
+		found = reported
+	}
+	now := time.Now().UnixMilli()
+	asked := false
+	if found == "" && branch != "" && *ghBudget > 0 &&
+		(!r.PRCheckedAt.Valid || now-r.PRCheckedAt.Int64 >= botWorkPRRecheck.Milliseconds()) {
 		*ghBudget--
-		if wt, rpcErr := s.catalog.resolveWorktree(ctx, branchDir); rpcErr == nil && wt.Path != "" {
-			found = botWorkBranchPR(ctx, wt.Path)
+		asked = true
+		if url := botWorkBranchPR(ctx, repo, branch, workerCreated); botPRURLExact.MatchString(url) {
+			found = url
 		}
 	}
-	if found != "" {
+	if found != "" || asked {
 		_ = s.itemTx(ctx, func(tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, `UPDATE bot_work SET pr_url = ? WHERE dispatch_id = ?`, found, r.DispatchID)
+			if found != "" {
+				_, err := tx.ExecContext(ctx, `UPDATE bot_work SET pr_url = ?, pr_checked_at = ? WHERE dispatch_id = ?`, found, now, r.DispatchID)
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `UPDATE bot_work SET pr_checked_at = ? WHERE dispatch_id = ?`, now, r.DispatchID)
 			return err
 		})
 	}
 	return found
 }
 
-// botWorkBranchPR is the PR of the branch checked out in dir; tests replace it.
-var botWorkBranchPR = func(ctx context.Context, dir string) string {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	cmd := ghCommand(ctx, "pr", "view", "--json", "url", "--jq", ".url")
-	cmd.Dir = dir
-	out, err := cmd.Output()
+// botWorkBranchPR is the PR of repo's branch: one still open, or one closed or merged since the
+// worker started. Tests replace it, or botWorkGH under it.
+var botWorkBranchPR = func(ctx context.Context, repo, branch string, since int64) string {
+	out, err := botWorkGH(ctx, "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
+		"--json", "url,state,closedAt", "--limit", "5")
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	var prs []struct {
+		URL      string `json:"url"`
+		State    string `json:"state"`
+		ClosedAt string `json:"closedAt"`
+	}
+	if json.Unmarshal(out, &prs) != nil {
+		return ""
+	}
+	for _, pr := range prs {
+		if strings.EqualFold(pr.State, "open") {
+			return pr.URL
+		}
+		if t, err := time.Parse(time.RFC3339, pr.ClosedAt); err == nil && t.UnixMilli() >= since {
+			return pr.URL
+		}
+	}
+	return ""
+}
+
+// botWorkGH runs gh from a neutral folder, never a worker's workspace (whose git config a worker
+// controls).
+var botWorkGH = func(ctx context.Context, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd := ghCommand(ctx, args...)
+	cmd.Dir = os.TempDir()
+	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GIT_CONFIG_NOSYSTEM=1")
+	return cmd.Output()
+}
+
+// gitBranchAndGitHubRepo reads a workspace's checked-out branch and its origin's owner/repo from
+// its git files, without running git. Either is "" when it can't be read or is not safe to pass on.
+func gitBranchAndGitHubRepo(dir string) (string, string) {
+	gitDir := filepath.Join(dir, ".git")
+	st, err := os.Lstat(gitDir)
+	if err != nil {
+		return "", ""
+	}
+	if st.Mode().IsRegular() {
+		data, err := readSmallFile(gitDir)
+		line := strings.TrimSpace(string(data))
+		if err != nil || !strings.HasPrefix(line, "gitdir:") {
+			return "", ""
+		}
+		gitDir = strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+		if !filepath.IsAbs(gitDir) {
+			gitDir = filepath.Join(dir, gitDir)
+		}
+	} else if !st.IsDir() {
+		return "", ""
+	}
+	branch := ""
+	if data, err := readSmallFile(filepath.Join(gitDir, "HEAD")); err == nil {
+		if ref, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "ref: refs/heads/"); ok && safeBranchName(ref) {
+			branch = ref
+		}
+	}
+	common := gitDir
+	if data, err := readSmallFile(filepath.Join(gitDir, "commondir")); err == nil {
+		c := strings.TrimSpace(string(data))
+		if !filepath.IsAbs(c) {
+			c = filepath.Join(gitDir, c)
+		}
+		common = c
+	}
+	repo := ""
+	if data, err := readSmallFile(filepath.Join(common, "config")); err == nil {
+		repo = githubRepoOfRemote(gitConfigOriginURL(string(data)))
+	}
+	return branch, repo
+}
+
+func safeBranchName(b string) bool {
+	return botBranchName.MatchString(b) && !strings.HasPrefix(b, "-") && !strings.Contains(b, "..")
+}
+
+func readSmallFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, 64<<10))
+}
+
+// gitConfigOriginURL is remote "origin"'s url in a git config file.
+func gitConfigOriginURL(config string) string {
+	in := false
+	for _, line := range strings.Split(config, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "[") {
+			in = strings.EqualFold(strings.Join(strings.Fields(t), " "), `[remote "origin"]`)
+			continue
+		}
+		if !in {
+			continue
+		}
+		if k, v, ok := strings.Cut(t, "="); ok && strings.EqualFold(strings.TrimSpace(k), "url") {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+var githubRemote = regexp.MustCompile(`^(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$`)
+
+func githubRepoOfRemote(url string) string {
+	m := githubRemote.FindStringSubmatch(url)
+	if m == nil || strings.HasPrefix(m[1], "-") || strings.HasPrefix(m[2], "-") {
+		return ""
+	}
+	return m[1] + "/" + m[2]
 }
 
 func (s *runtimeServer) botWorkView(ctx context.Context, r botWorkRow, ghBudget *int) map[string]any {
@@ -187,19 +436,34 @@ func (s *runtimeServer) botWorkView(ctx context.Context, r botWorkRow, ghBudget 
 		"taskId": r.TaskID.String, "worktreeId": worktreeID, "createdAt": r.CreatedAt,
 		"ageMs": time.Now().UnixMilli() - r.CreatedAt, "pr": nil,
 	}
+	if r.ClosedAt.Valid {
+		v["closedAt"], v["closeReason"] = r.ClosedAt.Int64, r.CloseReason.String
+	}
 	if pr := s.botWorkPR(ctx, r, ghBudget); pr != "" {
 		v["pr"] = pr
 	}
 	return v
 }
 
-// botsWorkList answers bots.work.list: the calling bot's live work, or a named bot's for its owner.
+// botsWorkList answers bots.work.list: from a bot's chat, that bot's own work only; the owner
+// (no tool token) names any bot. Work closed in the last week is listed after the live.
 func (s *runtimeServer) botsWorkList(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		CallerToolToken string `json:"callerToolToken"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	callerBot, _ := s.botOfCallerToken(p.CallerToolToken)
+	if p.CallerToolToken != "" && callerBot == "" {
+		return nil, botErr("forbidden", "This chat's token is not a bot's")
+	}
 	b, _, err := s.botTarget(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.openBotWork(ctx, botString(b, "id"), "")
+	if callerBot != "" && botString(b, "id") != callerBot {
+		return nil, botErr("forbidden", "A bot lists only its own work")
+	}
+	rows, err := s.listBotWork(ctx, botString(b, "id"))
 	if err != nil {
 		return nil, err
 	}
@@ -297,6 +561,14 @@ func (s *runtimeServer) botsReply(ctx context.Context, raw json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
+	if len(files) > 0 {
+		roots := s.botReplyRoots(ctx, botID)
+		for _, f := range files {
+			if !pathUnderAny(f, roots) {
+				return nil, botErr("forbidden", "--file must be in your home or in a workspace of a worker you follow: "+f)
+			}
+		}
+	}
 	text := strings.TrimSpace(p.Text)
 	if text == "" && len(files) == 0 {
 		return nil, botErr("invalid_argument", "--text or --file is required")
@@ -315,7 +587,7 @@ func (s *runtimeServer) botsReply(ctx context.Context, raw json.RawMessage) (any
 		m.mu.Unlock()
 		return nil, botErr("not_found", "Chat not found")
 	}
-	item := &agentRenderItem{ID: "reply_" + u[:12], TurnID: rec.ActiveTurnID, Kind: "assistant", Role: "assistant", Text: text}
+	item := &agentRenderItem{ID: "reply_" + u[:12], TurnID: rec.ActiveTurnID, Kind: "assistant", Role: "assistant", Text: text, BotReply: true}
 	rec.Items = append(rec.Items, item)
 	rec.Sequence++
 	rec.UpdatedAt = time.Now().UnixMilli()
@@ -325,6 +597,57 @@ func (s *runtimeServer) botsReply(ctx context.Context, raw json.RawMessage) (any
 	m.mu.Unlock()
 	m.broadcastSessionEvent(sid, map[string]any{"type": "item", "sessionId": sid, "fence": fence, "item": &cp})
 	return map[string]any{"posted": true, "chatId": sid, "itemId": cp.ID, "files": files}, nil
+}
+
+// botReplyRoots are the folders a bot may attach files from: its home, and the workspaces of
+// workers its chats started (live, or closed within the week).
+func (s *runtimeServer) botReplyRoots(ctx context.Context, botID string) []string {
+	var roots []string
+	if bots, err := s.readBots(ctx); err == nil {
+		if _, b := findBot(bots, botID); b != nil {
+			if root, err := s.botsRoot(); err == nil {
+				if home, ok := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), b, root); ok {
+					roots = append(roots, home)
+				}
+			}
+		}
+	}
+	rows, _ := s.listBotWork(ctx, botID)
+	for _, r := range rows {
+		wtID := ""
+		if h := s.orchestration; h != nil {
+			h.mu.Lock()
+			if w := h.workerLocked(r.DispatchID); w != nil {
+				wtID = w.WorktreeID
+			}
+			h.mu.Unlock()
+		}
+		if wtID == "" {
+			continue
+		}
+		if wt, rpcErr := s.catalog.resolveWorktree(ctx, wtID); rpcErr == nil && wt.Path != "" {
+			roots = append(roots, wt.Path)
+		}
+	}
+	return roots
+}
+
+// pathUnderAny: p, with links resolved, is inside one of roots (also resolved).
+func pathUnderAny(p string, roots []string) bool {
+	real, err := filepath.EvalSymlinks(p)
+	if err != nil {
+		return false
+	}
+	for _, root := range roots {
+		r, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		if rel, err := filepath.Rel(r, real); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------- dispatch ----------

@@ -70,8 +70,8 @@ var botItemsMigrations = []string{
 	INSERT OR IGNORE INTO meta(key, value) VALUES ('db_uid', lower(hex(randomblob(8))));
 	DROP INDEX IF EXISTS idx_items_owner_open;
 	CREATE INDEX IF NOT EXISTS idx_items_owner_number ON items(owner_bot_id, number DESC);`,
-	// 3: bot_work, which worker serves which chat (bots_work.go).
-	`CREATE TABLE bot_work (
+	// 3: bot_work, which worker serves which chat (bots_work.go). Safe to run again.
+	`CREATE TABLE IF NOT EXISTS bot_work (
 		dispatch_id TEXT PRIMARY KEY,
 		bot_id TEXT NOT NULL,
 		chat_id TEXT NOT NULL,
@@ -79,12 +79,15 @@ var botItemsMigrations = []string{
 		item_uid TEXT,
 		status TEXT NOT NULL CHECK(status IN ('starting','running','closed')),
 		pr_url TEXT,
+		pr_checked_at INTEGER,
 		created_at INTEGER NOT NULL,
 		closed_at INTEGER,
 		close_reason TEXT
 	);
-	CREATE INDEX idx_bot_work_open_bot ON bot_work(bot_id, created_at DESC) WHERE closed_at IS NULL;
-	CREATE INDEX idx_bot_work_open_chat ON bot_work(chat_id) WHERE closed_at IS NULL;`,
+	CREATE INDEX IF NOT EXISTS idx_bot_work_open_bot ON bot_work(bot_id, created_at DESC) WHERE closed_at IS NULL;
+	CREATE INDEX IF NOT EXISTS idx_bot_work_open_chat ON bot_work(chat_id) WHERE closed_at IS NULL;
+	CREATE INDEX IF NOT EXISTS idx_bot_work_starting ON bot_work(created_at) WHERE status = 'starting';
+	CREATE INDEX IF NOT EXISTS idx_bot_work_closed ON bot_work(bot_id, closed_at DESC) WHERE closed_at IS NOT NULL;`,
 }
 
 // botItemsDB is the active profile's bots.db, opened (and migrated) on first use. One writer
