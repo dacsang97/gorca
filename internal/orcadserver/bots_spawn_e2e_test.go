@@ -201,3 +201,30 @@ func TestAnItemAddedFromARealBotChatIsTheBots(t *testing.T) {
 		t.Fatalf("items: %+v\nCLI said:\n%s", items.Items, got)
 	}
 }
+
+// A bot automation's run, started by the real automation service in a new chat, reaches orcad as
+// that bot's chat (its own token).
+func TestABotAutomationRunIsTheBotsChat(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	t.Setenv("E2E_OUT", out)
+	r := startE2ERuntime(t, `  case "$line" in *'Write the digest.'*)
+    { printf 'token=%s\n' "${ORCA_AGENT_SESSION_TOOL_TOKEN:+set}"; "$ORCA_CLI_COMMAND" bot chats --json 2>&1; } > "$E2E_OUT.tmp"; mv "$E2E_OUT.tmp" "$E2E_OUT" ;;
+  esac`)
+	var made struct {
+		Bot map[string]any `json:"bot"`
+	}
+	r.call(t, "bots.create", map[string]any{"name": "Alpha"}, &made)
+	r.call(t, "bots.chat.open", map[string]any{"botId": made.Bot["id"]}, nil)
+	var auto struct {
+		Automation map[string]any `json:"automation"`
+	}
+	r.call(t, "automation.create", map[string]any{
+		"name": "Digest", "prompt": "Write the digest.", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+		"bot": map[string]any{"botId": made.Bot["id"], "runsIn": "new", "resultsTo": "none"},
+	}, &auto)
+	r.call(t, "automation.runNow", map[string]any{"id": auto.Automation["id"]}, nil)
+	got := waitFile(t, out)
+	if !strings.Contains(got, "token=set") || !strings.Contains(got, "Alpha") || strings.Contains(got, "Name a bot") {
+		t.Fatalf("the run's chat:\n%s", got)
+	}
+}
