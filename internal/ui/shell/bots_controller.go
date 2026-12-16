@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"errors"
+	"log"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -59,6 +60,9 @@ func (a *App) botsCall(timeout time.Duration, method string, params any, out any
 // the owner), at most once a minute, off the UI thread.
 func (a *App) pollBotsMeta() {
 	m := &a.botsMeta
+	if a.Client() == nil {
+		return // not connected yet: ask once it is
+	}
 	if time.Since(time.UnixMilli(m.lastPoll.Load())) < botsMetaEvery || !m.polling.CompareAndSwap(false, true) {
 		return
 	}
@@ -80,6 +84,7 @@ func (a *App) refreshBots(showLoading bool) {
 	}
 	err := a.botsCall(botsCallTimeout, "bots.list", map[string]any{}, &list)
 	if err != nil {
+		log.Printf("gorca: bots: %v", err)
 		a.postUI(func() {
 			a.Bots.Loading = false
 			if errors.Is(err, errBotsNotHere) {
