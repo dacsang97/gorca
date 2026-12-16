@@ -374,6 +374,15 @@ func TestBotItemCaps(t *testing.T) {
 		_, _ = e.call(t, "bots.items.comment", map[string]any{"id": "2", "text": "x", "callerToolToken": "tt_alpha"})
 	}
 	e.wantErr(t, "bots.items.comment", map[string]any{"id": "2", "text": "one too many", "callerToolToken": "tt_alpha"}, "item_full")
+	e.wantErr(t, "bots.items.set", map[string]any{"id": "2", "status": "working", "callerToolToken": "tt_alpha"}, "item_full")
+	// The cap is on the bot adding more: the owner still comments and moves it, and it can still end.
+	e.mustCall(t, "bots.items.owner.comment", map[string]any{"item": 2, "text": "owner past the cap"})
+	e.mustCall(t, "bots.items.owner.status", map[string]any{"item": 2, "status": "planned"})
+	e.mustCall(t, "bots.items.done", map[string]any{"id": "2", "callerToolToken": "tt_alpha"})
+	for i := 0; i < 5; i++ {
+		_, _ = e.call(t, "bots.items.comment", map[string]any{"id": "1", "text": "x", "callerToolToken": "tt_alpha"})
+	}
+	e.mustCall(t, "bots.items.cancel", map[string]any{"id": "1", "note": "too long", "callerToolToken": "tt_alpha"})
 	oldPage := itemEventsPage
 	itemEventsPage = 2
 	t.Cleanup(func() { itemEventsPage = oldPage })
@@ -506,4 +515,115 @@ func TestItemListUsesItsIndex(t *testing.T) {
 	if joined := strings.Join(plan, " | "); strings.Contains(joined, "TEMP B-TREE") || !strings.Contains(joined, "idx_items_owner_number") {
 		t.Fatalf("list plan: %s", joined)
 	}
+}
+
+func TestCheckBackSweepGoesOnPastAFailingItem(t *testing.T) {
+	e := newMailEnv(t)
+	db, _ := e.srv.botItemsDB()
+	old := time.Now().Add(-4 * 24 * time.Hour).UnixMilli()
+	for _, n := range []string{"1", "2"} {
+		e.mustCall(t, "bots.items.add", map[string]any{"title": "Wait " + n, "callerToolToken": "tt_alpha"})
+		e.mustCall(t, "bots.items.set", map[string]any{"id": n, "status": "waiting", "note": "x", "callerToolToken": "tt_alpha"})
+		if _, err := db.Exec(`UPDATE item_events SET at = ? WHERE id = (SELECT wait_event FROM items WHERE number = ?)`, old, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var first string
+	_ = db.QueryRow(`SELECT uid FROM items WHERE number = 1`).Scan(&first)
+	checkBackHookForTest = func(uid string) error {
+		if uid == first {
+			return errors.New("boom")
+		}
+		return nil
+	}
+	t.Cleanup(func() { checkBackHookForTest = nil })
+	e.srv.sweepBotItems(context.Background())
+	byItem := map[int]int{}
+	rows, err := db.Query(`SELECT i.number, COUNT(*) FROM item_events c JOIN items i ON i.uid = c.item_uid
+		WHERE json_extract(c.actor, '$.why') = 'check_back' GROUP BY i.number`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var n, c int
+		_ = rows.Scan(&n, &c)
+		byItem[n] = c
+	}
+	_ = rows.Close()
+	if byItem[1] != 0 || byItem[2] != 1 {
+		t.Fatalf("check-backs by item: %v", byItem)
+	}
+	// The failed one is not marked done: the next sweep gives it its check-back.
+	checkBackHookForTest = nil
+	e.srv.sweepBotItems(context.Background())
+	var n int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM item_events WHERE json_extract(actor, '$.why') = 'check_back'`).Scan(&n)
+	if n != 2 {
+		t.Fatalf("%d check-backs after the retry", n)
+	}
+}
+
+func TestBotsDBMigrationTwoOverAVersionOneFile(t *testing.T) {
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "bots.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	ctx := context.Background()
+	// A file left by the first P4 build: migration 1 only.
+	if _, err := db.Exec(botItemsMigrations[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateBotItems(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	uid := botItemsDBUID(ctx, db)
+	if uid == "" {
+		t.Fatal("no db_uid after migration 2")
+	}
+	// Run again over a file that already has it: nothing fails, the name is kept.
+	if _, err := db.Exec(botItemsMigrations[1]); err != nil {
+		t.Fatalf("migration 2 again: %v", err)
+	}
+	if again := botItemsDBUID(ctx, db); again != uid {
+		t.Fatalf("db_uid changed: %s -> %s", uid, again)
+	}
+	var idx string
+	_ = db.QueryRow(`SELECT group_concat(name) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'items'`).Scan(&idx)
+	if strings.Contains(idx, "idx_items_owner_open") || !strings.Contains(idx, "idx_items_owner_number") {
+		t.Fatalf("items indexes: %s", idx)
+	}
+}
+
+func TestOwedItemMailWaitsWhenTheDBHasNoName(t *testing.T) {
+	e := newMailEnv(t)
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "No name", "callerToolToken": "tt_alpha"})
+	db, _ := e.srv.botItemsDB()
+	if _, err := db.Exec(`DELETE FROM meta`); err != nil {
+		t.Fatal(err)
+	}
+	e.mustCall(t, "bots.items.owner.comment", map[string]any{"item": 1, "text": "hold"})
+	e.srv.deliverOwedItemMail(context.Background())
+	if n := e.owedCount(t); n == 0 {
+		t.Fatal("events were marked sent with no db_uid")
+	}
+	h := e.srv.orchestration
+	h.mu.Lock()
+	for _, m := range h.state.Messages {
+		if strings.HasPrefix(m.ID, "msg_item_") {
+			h.mu.Unlock()
+			t.Fatalf("item mail made with no db_uid: %s", m.ID)
+		}
+	}
+	h.mu.Unlock()
+	if _, err := db.Exec(`INSERT INTO meta(key, value) VALUES('db_uid', 'abcd')`); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.deliverOwedItemMail(context.Background())
+	waitFor(t, "mail once the name is back", func() bool { return e.mailTurnsAbout(e.alphaHome, 1) == 1 })
 }

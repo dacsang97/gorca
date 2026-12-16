@@ -42,7 +42,7 @@ var botItemsMigrations = []string{
 		wait_event INTEGER,
 		opened_at INTEGER
 	);
-	CREATE INDEX idx_items_owner_number ON items(owner_bot_id, number DESC);
+	CREATE INDEX idx_items_owner_open ON items(owner_bot_id, status, last_activity_at DESC);
 	CREATE INDEX idx_items_waiting ON items(wait_event, uid) WHERE status = 'waiting';
 	CREATE TABLE item_links (
 		item_uid TEXT NOT NULL,
@@ -62,10 +62,14 @@ var botItemsMigrations = []string{
 		mail TEXT NOT NULL DEFAULT 'none' CHECK(mail IN ('none','owed','sent'))
 	);
 	CREATE INDEX idx_item_events_item ON item_events(item_uid, id);
-	CREATE INDEX idx_item_events_mail_owed ON item_events(id) WHERE mail = 'owed';
-	-- db_uid names this file, so ids made from its row ids never collide with another bots.db's.
-	CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-	INSERT INTO meta(key, value) VALUES ('db_uid', lower(hex(randomblob(8))));`,
+	CREATE INDEX idx_item_events_mail_owed ON item_events(id) WHERE mail = 'owed';`,
+	// 2: db_uid, and the owner's list index by number. Safe to run again over a file that has
+	// some of it already.
+	`-- db_uid names this file, so ids made from its row ids never collide with another bots.db's.
+	CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+	INSERT OR IGNORE INTO meta(key, value) VALUES ('db_uid', lower(hex(randomblob(8))));
+	DROP INDEX IF EXISTS idx_items_owner_open;
+	CREATE INDEX IF NOT EXISTS idx_items_owner_number ON items(owner_bot_id, number DESC);`,
 }
 
 // botItemsDB is the active profile's bots.db, opened (and migrated) on first use. One writer
@@ -135,13 +139,12 @@ func migrateBotItems(ctx context.Context, db *sql.DB) error {
 	}
 }
 
-// botItemsDBUID names the active bots.db (meta.db_uid).
-func (s *runtimeServer) botItemsDBUID(ctx context.Context) string {
-	db, err := s.botItemsDB()
-	if err != nil {
+// botItemsDBUID names a bots.db (meta.db_uid). Callers pass the handle they read from, so the
+// name always belongs to that file; "" means it could not be read.
+func botItemsDBUID(ctx context.Context, db *sql.DB) string {
+	var uid string
+	if err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'db_uid'`).Scan(&uid); err != nil {
 		return ""
 	}
-	var uid string
-	_ = db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'db_uid'`).Scan(&uid)
 	return uid
 }

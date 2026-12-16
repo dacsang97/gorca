@@ -142,10 +142,16 @@ func loadItemTx(ctx context.Context, q interface {
 // addItemEventTx records an event and bumps the item's version and activity. owed marks it as
 // item mail the item's bot has not had yet.
 func addItemEventTx(ctx context.Context, tx *sql.Tx, it *botItem, kind string, actor itemActor, body any, owed bool) (int64, error) {
-	var n int
-	_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM item_events WHERE item_uid = ?`, it.UID).Scan(&n)
-	if n >= itemEventsMax {
-		return 0, botErr("item_full", fmt.Sprintf("Item %d has %d events; close it and start a new one", it.Number, itemEventsMax))
+	// The cap only stops a bot (or an agent writing to it) piling more onto a full item. Closing it,
+	// the owner's events and Orca's own check-backs always go through, so a full item can still end.
+	if itemEventCapped(kind, actor) {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM item_events WHERE item_uid = ?`, it.UID).Scan(&n); err != nil {
+			return 0, err
+		}
+		if n >= itemEventsMax {
+			return 0, botErr("item_full", fmt.Sprintf("Item %d has %d events; close it and start a new one", it.Number, itemEventsMax))
+		}
 	}
 	a, _ := json.Marshal(actor)
 	b, _ := json.Marshal(body)
@@ -166,6 +172,18 @@ func addItemEventTx(ctx context.Context, tx *sql.Tx, it *botItem, kind string, a
 	_, err = tx.ExecContext(ctx, `UPDATE items SET version = ?, last_event_id = ?, last_activity_at = ?, updated_at = ? WHERE uid = ?`,
 		it.Version, id, now, now, it.UID)
 	return id, err
+}
+
+// itemEventCapped reports whether itemEventsMax applies to this event.
+func itemEventCapped(kind string, actor itemActor) bool {
+	if kind == "closed" {
+		return false
+	}
+	switch actor.Kind {
+	case "owner", "orca":
+		return false
+	}
+	return true
 }
 
 func setItemStatusTx(ctx context.Context, tx *sql.Tx, it *botItem, status string) error {

@@ -52,7 +52,13 @@ func (s *runtimeServer) deliverOwedItemMail(ctx context.Context) {
 	if len(owed) == 0 {
 		return
 	}
-	dbUID := s.botItemsDBUID(ctx)
+	// Read from the same handle as the events: ids must name the file the events came from. With no
+	// name the events stay owed and the next pass tries again.
+	dbUID := botItemsDBUID(ctx, db)
+	if dbUID == "" {
+		s.logDiag("bot_item_mail_no_db_uid", map[string]any{"owed": len(owed)})
+		return
+	}
 	// A closed item, or one whose chat is gone, tells the bot's Home Chat.
 	for i := range owed {
 		e := &owed[i]
@@ -200,8 +206,10 @@ func (s *runtimeServer) sweepBotItems(ctx context.Context) {
 		_ = rows.Close()
 		for i := range due {
 			text := fmt.Sprintf("Orca: item %d has waited %d days with nothing set to wake you. Check what it waits on, and either pick it up, set a wait, or close it.", due[i].Number, int(itemCheckBackAge.Hours()/24))
-			if _, err := addItemEventTx(ctx, tx, &due[i], "commented", itemActor{Kind: "orca", Why: "check_back"}, map[string]any{"text": text}, true); err != nil {
-				return err
+			// One item failing must not undo or hold up the others' check-backs.
+			if err := addCheckBackTx(ctx, tx, &due[i], text); err != nil {
+				s.logDiag("bot_item_check_back_failed", map[string]any{"item": due[i].Number, "error": err.Error()})
+				continue
 			}
 		}
 		return nil
@@ -209,6 +217,28 @@ func (s *runtimeServer) sweepBotItems(ctx context.Context) {
 	_ = db
 	s.deliverOwedItemMail(ctx)
 }
+
+// addCheckBackTx adds one check-back inside a savepoint, so a failure leaves the rest of the sweep's
+// transaction as it was.
+func addCheckBackTx(ctx context.Context, tx *sql.Tx, it *botItem, text string) error {
+	if _, err := tx.ExecContext(ctx, `SAVEPOINT check_back`); err != nil {
+		return err
+	}
+	_, err := addItemEventTx(ctx, tx, it, "commented", itemActor{Kind: "orca", Why: "check_back"}, map[string]any{"text": text}, true)
+	if err == nil && checkBackHookForTest != nil {
+		err = checkBackHookForTest(it.UID)
+	}
+	if err != nil {
+		_, _ = tx.ExecContext(ctx, `ROLLBACK TO check_back`)
+		_, _ = tx.ExecContext(ctx, `RELEASE check_back`)
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `RELEASE check_back`)
+	return err
+}
+
+// checkBackHookForTest, when set, can fail one item's check-back after it is written.
+var checkBackHookForTest func(itemUID string) error
 
 // startBotItemsSweep runs owed-mail delivery and check-backs every minute.
 func (s *runtimeServer) startBotItemsSweep(ctx context.Context) {
