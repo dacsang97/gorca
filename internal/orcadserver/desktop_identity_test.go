@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -326,5 +327,61 @@ func TestCommandToolsFromTheDesktopAskTheOwner(t *testing.T) {
 	*answerP = errNoOwnerCheck
 	if _, err := e.local(t, app, "bots.tools.update", map[string]any{"botId": e.alpha, "name": "fetch", "config": map[string]any{"command": "uvx", "args": []string{"other"}}}); err == nil || err.Code != "confirm_unavailable" || !strings.Contains(err.Message, "login password") {
 		t.Fatalf("no owner check: %+v", err)
+	}
+}
+
+// A desktop bundle whose code or resources were changed after signing (a library swapped in) is no
+// desktop, though its main executable is the same file.
+func TestATamperedDesktopBundleIsNoDesktop(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/codesign"); err != nil {
+		t.Skip("codesign")
+	}
+	old := verifyBundle
+	verifyBundle = realVerifyBundle
+	t.Cleanup(func() { verifyBundle = old })
+	root, err := os.MkdirTemp("/Volumes/external/orca/.gotmp", "bundle")
+	if err != nil {
+		root = t.TempDir()
+	} else {
+		t.Cleanup(func() { os.RemoveAll(root) })
+	}
+	app := filepath.Join(root, "GOrca.app")
+	exe := filepath.Join(app, "Contents", "MacOS", "GOrca")
+	lib := filepath.Join(app, "Contents", "Resources", "libghostty-vt.dylib")
+	orcadPath := filepath.Join(app, "Contents", "Resources", "orcad")
+	for _, d := range []string{filepath.Dir(exe), filepath.Dir(lib)} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	self, _ := os.ReadFile("/usr/bin/true")
+	_ = os.WriteFile(exe, self, 0o755)
+	_ = os.WriteFile(lib, []byte("library v1"), 0o644)
+	_ = os.WriteFile(orcadPath, []byte("orcad"), 0o755)
+	_ = os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>GOrca</string><key>CFBundleIdentifier</key><string>io.gnas.gorca.test</string></dict></plist>`), 0o644)
+	if out, err := exec.Command("/usr/bin/codesign", "--force", "-s", "-", app).CombinedOutput(); err != nil {
+		t.Skipf("codesign: %v %s", err, out)
+	}
+	real, _ := filepath.EvalSymlinks(exe)
+	if got := desktopCandidates(orcadPath); len(got) != 1 || got[0] != real {
+		t.Fatalf("a signed bundle: %q", got)
+	}
+	_ = os.WriteFile(lib, []byte("library v2: someone else's code"), 0o644)
+	if got := desktopCandidates(orcadPath); len(got) != 0 {
+		t.Fatalf("a tampered bundle: %q", got)
+	}
+	e := newMailEnv(t)
+	e.srv.desktopBinaries = []string{real}
+	if e.srv.isDesktopPeer(peerCtx(t, real)) {
+		t.Fatal("the desktop of a tampered bundle passed")
+	}
+}
+
+func TestRootOwnedMeansTheWholeWayDown(t *testing.T) {
+	if !ownedByRoot("/usr/bin/true") {
+		t.Fatal("/usr/bin/true is root's")
+	}
+	mine := filepath.Join(t.TempDir(), "GOrca")
+	_ = os.WriteFile(mine, []byte("x"), 0o755)
+	if ownedByRoot(mine) {
+		t.Fatal("a file of the user's passed as root's")
 	}
 }

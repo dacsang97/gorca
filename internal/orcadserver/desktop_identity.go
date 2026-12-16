@@ -104,6 +104,9 @@ func desktopCandidates(orcadPath string) []string {
 				return
 			}
 		}
+		if !bundleIntact(real) {
+			return
+		}
 		if expectedDesktopDigest != "" {
 			if d, err := orcad.SignatureInvariantDigestHex(real); err != nil || d != expectedDesktopDigest {
 				return
@@ -142,7 +145,8 @@ func (s *runtimeServer) isDesktopPeer(ctx context.Context) bool {
 	}
 	for _, path := range s.desktopBinaries {
 		if id, err := orcad.FileIDOf(path); err == nil && id == peer.ID {
-			return desktopCodeCheck(path) == nil
+			// The whole bundle too: code it may load from there is the desktop's as well.
+			return bundleIntact(path) && desktopCodeCheck(path) == nil
 		}
 	}
 	return false

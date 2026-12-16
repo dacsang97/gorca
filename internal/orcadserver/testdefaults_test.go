@@ -21,6 +21,7 @@ func init() {
 	// GOrca there for the test server's desktop: a test that needs them installs its own.
 	ownerDialog = func(context.Context, string, string, string) error { return errNoOwnerDialog }
 	fixedDesktopPaths = func() []string { return nil }
+	verifyBundle = func(string) bool { return true } // a test's fake bundle is not signed
 }
 
 // botWorkWaitLimit bounds how long a test waits, as it ends, for the bot work it started.
