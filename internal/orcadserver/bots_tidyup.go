@@ -131,12 +131,19 @@ type tidyUpFiledInfo struct {
 	Count int    `json:"count"`
 }
 
+// tidyUpFiled is a block a tidy-up appended to a home file, so its undo can take it out again.
+type tidyUpFiled struct {
+	Rel   string `json:"rel"`
+	Block string `json:"block"`
+}
+
 type tidyUpState struct {
-	LastRunAt int64          `json:"lastRunAt"`
-	Last      *tidyUpSummary `json:"last"`
-	Error     *string        `json:"error"`
-	Failures  int            `json:"failures"`
-	TurnedOff *string        `json:"turnedOff"`
+	Filed     map[string][]tidyUpFiled `json:"filed,omitempty"` // by history row
+	LastRunAt int64                    `json:"lastRunAt"`
+	Last      *tidyUpSummary           `json:"last"`
+	Error     *string                  `json:"error"`
+	Failures  int                      `json:"failures"`
+	TurnedOff *string                  `json:"turnedOff"`
 }
 
 func (s *runtimeServer) tidyUpStatePath(botID string) string {
@@ -200,7 +207,8 @@ var tidyUpAgentRun = func(ctx context.Context, s *runtimeServer, agent, prompt s
 	ctx, cancel := context.WithTimeout(ctx, tidyUpRunTimeout)
 	defer cancel()
 	// --tools "": no built-in tool at all; no MCP config is loaded either.
-	cmd := exec.CommandContext(ctx, bin, "-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`)
+	// --setting-sources project, in an empty folder: none of the owner's settings, hooks or plugins.
+	cmd := exec.CommandContext(ctx, bin, tidyUpClaudeArgs()...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(prompt)
 	var out bytes.Buffer
@@ -212,6 +220,15 @@ var tidyUpAgentRun = func(ctx context.Context, s *runtimeServer, agent, prompt s
 }
 
 var errTidyUpUnsupported = errors.New("Tidy-up runs on claude bots for now")
+
+// tidyUpClaudeArgs: a print run with no tools, no MCP servers and no settings but the (empty)
+// folder's own.
+func tidyUpClaudeArgs() []string {
+	return []string{
+		"-p", "--output-format", "text", "--tools", "", "--setting-sources", "project",
+		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`,
+	}
+}
 
 type limitedBuffer struct {
 	buf *bytes.Buffer
@@ -267,6 +284,10 @@ func tidyUpPrompt(lines []string, topics []string, archiveTail string) string {
 func tidyUpKeep(line string) bool {
 	return strings.HasPrefix(strings.TrimSpace(line), "#") || !tidyUpDated.MatchString(line) || tidyUpOwnerWords.MatchString(line)
 }
+
+// tidyUpStays: no op moves the line: the owner's, or one that looks like a secret (never copied
+// out to archive or topic files; the owner forgets it).
+func tidyUpStays(line string) bool { return tidyUpKeep(line) || memorySecretLooking(line) }
 
 type tidyUpOp struct {
 	Op     string   `json:"op"`
@@ -333,7 +354,7 @@ func planTidyUp(lines []string, ops []tidyUpOp) tidyUpPlan {
 			hasKeep := false
 			for _, r := range op.Lines {
 				i, ok := ref(r)
-				if !ok || gone[i] != "" || (i != keep && tidyUpKeep(lines[i])) {
+				if !ok || gone[i] != "" || (i != keep && tidyUpStays(lines[i])) {
 					valid = false
 					break
 				}
@@ -358,7 +379,7 @@ func planTidyUp(lines []string, ops []tidyUpOp) tidyUpPlan {
 			plan.merged += len(drop)
 		case "retire":
 			i, ok := ref(op.Line)
-			if !ok || gone[i] != "" || tidyUpKeep(lines[i]) {
+			if !ok || gone[i] != "" || tidyUpStays(lines[i]) {
 				skip(op, "the line is missing, the owner's, or already handled")
 				continue
 			}
@@ -378,7 +399,7 @@ func planTidyUp(lines []string, ops []tidyUpOp) tidyUpPlan {
 			valid := len(op.Lines) > 0
 			for _, r := range op.Lines {
 				i, ok := ref(r)
-				if !ok || gone[i] != "" || tidyUpKeep(lines[i]) {
+				if !ok || gone[i] != "" || tidyUpStays(lines[i]) {
 					valid = false
 					break
 				}
@@ -481,22 +502,29 @@ func (s *runtimeServer) runTidyUp(ctx context.Context, botID string) error {
 	}
 	var plan tidyUpPlan
 	var rowID string
+	var filed []tidyUpFiled
 	_, rowID, err = s.editBotMemory(ctx, botID, botMemoryAuthor{Kind: "tidy-up"}, func(cur []string) ([]string, error) {
 		// The file as it is now: ops naming lines that changed since the prompt are skipped.
 		plan = planTidyUp(cur, ops)
 		if len(plan.archive) == 0 && len(plan.topics) == 0 {
 			return nil, nil
 		}
-		day := started.Format("2006-01-02")
+		stamp := started.Format("2006-01-02 15:04:05")
 		if len(plan.archive) > 0 {
-			if err := appendHomeLines(root, home, filepath.Join("memory", "archive.md"), "# Archive", "## Tidy-up "+day, plan.archive); err != nil {
+			rel := filepath.Join("memory", "archive.md")
+			block, err := appendHomeLines(root, home, rel, "# Archive", "## Tidy-up "+stamp, plan.archive)
+			if err != nil {
 				return nil, err
 			}
+			filed = append(filed, tidyUpFiled{Rel: rel, Block: block})
 		}
 		for topic, ls := range plan.topics {
-			if err := appendHomeLines(root, home, filepath.Join("memory", topic+".md"), "# "+topic, "## From MEMORY.md, "+day, ls); err != nil {
+			rel := filepath.Join("memory", topic+".md")
+			block, err := appendHomeLines(root, home, rel, "# "+topic, "## From MEMORY.md, "+stamp, ls)
+			if err != nil {
 				return nil, err
 			}
+			filed = append(filed, tidyUpFiled{Rel: rel, Block: block})
 		}
 		return plan.keep, nil
 	})
@@ -509,6 +537,16 @@ func (s *runtimeServer) runTidyUp(ctx context.Context, botID string) error {
 	}
 	if rowID != "" {
 		sum.RowID = &rowID
+		if st.Filed == nil {
+			st.Filed = map[string][]tidyUpFiled{}
+		}
+		st.Filed[rowID] = filed
+		for k := range st.Filed {
+			if len(st.Filed) <= 20 || k == rowID {
+				continue
+			}
+			delete(st.Filed, k) // only recent tidy-ups are undone
+		}
 	}
 	st.Error, st.Failures = nil, 0
 	changes := plan.merged + plan.moved
@@ -522,11 +560,12 @@ func (s *runtimeServer) runTidyUp(ctx context.Context, botID string) error {
 	return nil
 }
 
-// appendHomeLines adds lines under a dated heading to a file in the home (made with its title).
-func appendHomeLines(root, home, rel, title, heading string, lines []string) error {
+// appendHomeLines adds lines under a dated heading to a file in the home (made with its title);
+// it returns the block it added.
+func appendHomeLines(root, home, rel, title, heading string, lines []string) (string, error) {
 	cur, err := readHomeFile(root, home, rel, 4<<20)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return "", err
 	}
 	text := string(cur)
 	if text == "" {
@@ -535,8 +574,40 @@ func appendHomeLines(root, home, rel, title, heading string, lines []string) err
 	if !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
-	text += "\n" + heading + "\n\n" + strings.Join(lines, "\n") + "\n"
-	return writeHomeFile(root, home, rel, []byte(text), false)
+	block := "\n" + heading + "\n\n" + strings.Join(lines, "\n") + "\n"
+	return block, writeHomeFile(root, home, rel, []byte(text+block), false)
+}
+
+// takeOutFiled removes the blocks an undone tidy-up added to archive and topic files; one changed
+// since gets a line saying the tidy-up was undone instead.
+func (s *runtimeServer) takeOutFiled(ctx context.Context, botID, rowID string) {
+	st := s.tidyUpState(botID)
+	blocks := st.Filed[rowID]
+	if len(blocks) == 0 {
+		return
+	}
+	root, home, _, err := s.botHomeOf(ctx, botID)
+	if err != nil {
+		return
+	}
+	l := s.botMemoryLock(botID)
+	l.Lock()
+	for _, f := range blocks {
+		cur, err := readHomeFile(root, home, f.Rel, 4<<20)
+		if err != nil {
+			continue
+		}
+		text := string(cur)
+		if i := strings.LastIndex(text, f.Block); i >= 0 {
+			text = text[:i] + text[i+len(f.Block):]
+		} else {
+			text += "\n(" + time.Now().Format("2006-01-02") + ": a tidy-up that filed lines here was undone; they are back in MEMORY.md)\n"
+		}
+		_ = writeHomeFile(root, home, f.Rel, []byte(text), false)
+	}
+	l.Unlock()
+	delete(st.Filed, rowID)
+	s.saveTidyUpState(botID, st)
 }
 
 // tickTidyUps starts each bot's tidy-up whose time came (once per night, or per week), while the
@@ -662,5 +733,6 @@ func (s *runtimeServer) botsTidyUpUndo(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
+	s.takeOutFiled(ctx, botID, rowID)
 	return map[string]any{"rowId": id}, nil
 }

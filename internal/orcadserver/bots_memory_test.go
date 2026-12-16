@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -94,6 +95,10 @@ func TestMemoryForgetEditHistoryAndUndo(t *testing.T) {
 	if _, err := e.call(t, "bots.memory.forget", map[string]any{"botId": e.alpha, "fact": "VPN", "callerToolToken": "tt_beta"}); err == nil || err.Code != "forbidden" {
 		t.Fatalf("another bot's forget: %v", err)
 	}
+	// The owner's line is theirs: the bot can't forget it.
+	if _, err := e.call(t, "bots.memory.forget", map[string]any{"fact": "Always run tests", "callerToolToken": "tt_alpha"}); err == nil || err.Code != "owners_line" {
+		t.Fatalf("a bot forgot its owner's line: %v", err)
+	}
 	out := e.mustCall(t, "bots.memory.forget", map[string]any{"fact": "staging deploy", "callerToolToken": "tt_alpha"})
 	if !strings.Contains(out["forgot"].(string), "needs VPN") {
 		t.Fatalf("forget: %+v", out)
@@ -178,7 +183,8 @@ func TestTidyUpAppliesCheckedOpsAndCanBeUndone(t *testing.T) {
 		"- 2026-12-02: Deploy notes: run migrations first.\n" + // L5
 		"- 2026-12-03: Deploy notes: then warm the cache.\n" + // L6
 		"- Always ask before merging.\n" + // L7 (owner's)
-		"- 2026-12-04: Fact four.\n- 2026-12-05: Fact five.\n- 2026-12-06: Fact six.\n- 2026-12-07: Fact seven.\n"
+		"- 2026-12-04: Fact four.\n- 2026-12-05: Fact five.\n- 2026-12-06: Fact six.\n- 2026-12-07: Fact seven.\n" +
+		"- 2026-12-08: deploy token ghp_abcdefghijklmnopqrstuvwxyz0123456789\n" // L12: looks like a secret
 	e.seedMemory(t, start)
 	lines := memoryLines(start)
 	ref := func(n int) string { return fmt.Sprintf("L%d#%s", n, shortHash(lines[n-1])) }
@@ -193,8 +199,9 @@ func TestTidyUpAppliesCheckedOpsAndCanBeUndone(t *testing.T) {
 			{"op": "retire", "line": ref(7), "reason": "stale"},               // the owner's: skipped
 			{"op": "retire", "line": "L8#0000", "reason": "stale"},            // a stale ref: skipped
 			{"op": "demote", "lines": []string{ref(8)}, "topic": "../../etc"}, // a bad topic: skipped
+			{"op": "retire", "line": ref(12)},                                 // a secret-looking line stays
 			{"op": "retire", "line": ref(9)},
-			{"op": "retire", "line": ref(10)}, // L9 fits; L10 is over the 30% limit (3 of 11)
+			{"op": "retire", "line": ref(10)}, // L9 fits; L10 is over the 30% limit (3 of 12)
 		}
 		b, _ := json.Marshal(ops)
 		return "Here you go:\n" + string(b), nil
@@ -225,7 +232,10 @@ func TestTidyUpAppliesCheckedOpsAndCanBeUndone(t *testing.T) {
 	}
 	view := e.mustCall(t, "bots.tidyUp.get", map[string]any{"botId": e.alpha})["tidyUp"].(map[string]any)
 	last := view["last"].(map[string]any)
-	if last["merged"].(float64) != 1 || last["moved"].(float64) != 4 || len(last["skipped"].([]any)) < 4 {
+	if strings.Contains(e.homeFile(t, e.alpha, "memory/archive.md"), "ghp_") || !strings.Contains(string(got), "ghp_") {
+		t.Fatal("a secret-looking line was filed away")
+	}
+	if last["merged"].(float64) != 1 || last["moved"].(float64) != 4 || len(last["skipped"].([]any)) < 5 {
 		t.Fatalf("summary: %+v", last)
 	}
 	note := false
@@ -242,6 +252,13 @@ func TestTidyUpAppliesCheckedOpsAndCanBeUndone(t *testing.T) {
 		if !strings.Contains(string(got), back) {
 			t.Errorf("undo left out %q:\n%s", back, got)
 		}
+	}
+	// The blocks it filed go too.
+	if a := e.homeFile(t, e.alpha, "memory/archive.md"); strings.Contains(a, "PR #412") {
+		t.Fatalf("archive after undo:\n%s", a)
+	}
+	if d := e.homeFile(t, e.alpha, "memory/deploy.md"); strings.Contains(d, "run migrations") {
+		t.Fatalf("topic after undo:\n%s", d)
 	}
 	if v := e.mustCall(t, "bots.tidyUp.get", map[string]any{"botId": e.alpha})["tidyUp"].(map[string]any)["last"].(map[string]any); v["undone"] != true {
 		t.Fatalf("undone: %+v", v)
@@ -289,5 +306,64 @@ func TestTidyUpRunsOncePerNightInItsWindow(t *testing.T) {
 	}
 	if st := e.srv.tidyUpState(e.beta); st.LastRunAt != 0 {
 		t.Fatal("a bot with tidy-up off ran")
+	}
+}
+
+func TestTwoChatsEndingTogetherRestoreOnce(t *testing.T) {
+	e := newMailEnv(t)
+	ctx := context.Background()
+	e.seedMemory(t, memoryStart)
+	other, err := e.srv.newBotMailChat(ctx, e.alpha, "Side")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Chat A added Y; chat B dropped X (not through forget). Both turns end at once.
+	if err := os.WriteFile(e.memoryFile(t, e.alpha), []byte("# Memory\n\n- 2026-12-01: Owner prefers short answers.\n- Always run tests before a release.\n- 2026-12-17: Y is new.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for _, sid := range []string{e.alphaHome, other} {
+		wg.Add(1)
+		go func(sid string) {
+			defer wg.Done()
+			e.srv.reconcileBotMemory(ctx, e.alpha, sid)
+		}(sid)
+	}
+	wg.Wait()
+	got, _ := os.ReadFile(e.memoryFile(t, e.alpha))
+	if strings.Count(string(got), "needs VPN") != 1 || strings.Count(string(got), "Y is new") != 1 {
+		t.Fatalf("MEMORY.md:\n%s", got)
+	}
+	kept := 0
+	for _, r := range e.srv.memoryHistory(e.alpha) {
+		if r.By.Kind == "kept" {
+			kept++
+		}
+	}
+	if kept != 1 {
+		t.Fatalf("%d kept rows: %+v", kept, e.srv.memoryHistory(e.alpha))
+	}
+}
+
+// TestTidyUpClaudeFlagsAreAccepted runs the installed claude once (opt-in: it spends a little usage).
+func TestTidyUpClaudeFlagsAreAccepted(t *testing.T) {
+	args := tidyUpClaudeArgs()
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--tools  --setting-sources project") {
+		t.Fatalf("args: %q", args)
+	}
+	if os.Getenv("GORCA_LIVE_CLAUDE") != "1" {
+		t.Skip("set GORCA_LIVE_CLAUDE=1 to check the tidy-up flags against the installed claude")
+	}
+	bin, err := exec.LookPath("claude")
+	if err != nil {
+		t.Skip("no claude")
+	}
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = t.TempDir()
+	cmd.Stdin = strings.NewReader("Reply with only []")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "[]") {
+		t.Fatalf("claude %q: %v\n%s", args, err, out)
 	}
 }

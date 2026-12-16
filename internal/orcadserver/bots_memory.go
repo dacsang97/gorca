@@ -171,7 +171,11 @@ func putBack(lines []string, back []botMemoryLine) []string {
 	return out
 }
 
-var secretLooking = regexp.MustCompile(`(?i)(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY|whsec_[0-9a-f]{20,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,})`)
+// memorySecretLooking: a line that looks like it holds a secret (the bot import's patterns, plus
+// webhook secrets): never kept in history, never moved by a tidy-up.
+func memorySecretLooking(line string) bool {
+	return botImportSecretText.MatchString(line) || strings.Contains(line, "whsec_")
+}
 
 // redacted is a change as history keeps it: a secret-looking line is never written there.
 func redacted(ch botMemoryChange) (botMemoryChange, bool) {
@@ -180,10 +184,10 @@ func redacted(ch botMemoryChange) (botMemoryChange, bool) {
 		out := make([]botMemoryLine, len(ls))
 		for i, l := range ls {
 			out[i] = l
-			if secretLooking.MatchString(l.Line) {
+			if memorySecretLooking(l.Line) {
 				out[i].Line, ok = "[redacted: it looked like a secret]", false
 			}
-			if l.After != nil && secretLooking.MatchString(*l.After) {
+			if l.After != nil && memorySecretLooking(*l.After) {
 				r := "[redacted]"
 				out[i].After = &r
 			}
@@ -432,6 +436,10 @@ func (s *runtimeServer) botsMemoryForget(ctx context.Context, raw json.RawMessag
 			return nil, botErr("ambiguous", fmt.Sprintf("%d lines of MEMORY.md hold those words; give more of the one to forget", len(m)))
 		}
 		gone = lines[m[0]]
+		if by.Kind == "bot" && tidyUpKeep(gone) {
+			// The owner's line (their standing words, undated, a heading): theirs to take out.
+			return nil, botErr("owners_line", "This is your owner's line; ask them to change it")
+		}
 		return append(append([]string(nil), lines[:m[0]]...), lines[m[0]+1:]...), nil
 	})
 	if err != nil {
@@ -531,10 +539,12 @@ func (s *runtimeServer) botsMemoryUndo(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
-	id, err := s.undoMemoryRow(ctx, botID, firstNonempty(p.ID, p.RowID))
+	rowID := firstNonempty(p.ID, p.RowID)
+	id, err := s.undoMemoryRow(ctx, botID, rowID)
 	if err != nil {
 		return nil, err
 	}
+	s.takeOutFiled(ctx, botID, rowID) // a tidy-up's: the blocks it filed go too
 	return map[string]any{"rowId": id}, nil
 }
 
