@@ -372,6 +372,8 @@ type queuedUserMessage struct {
 	// A bot's mail waiting for its chat's turn: nobody watches it, and its turn answers MailIDs.
 	Unattended bool     `json:"unattended,omitempty"`
 	MailIDs    []string `json:"mailIds,omitempty"`
+	// Automation: a bot automation's run (its text is Orca's, already fenced).
+	Automation bool `json:"automation,omitempty"`
 	session    *persistedAgentSession
 }
 
@@ -2483,7 +2485,7 @@ func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID stri
 		// A quiet background turn's relay is stopping: this turn waits for it in the queue.
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 			MessageID: msgID, Text: text, Paths: paths, State: "waiting",
-			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx),
+			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx),
 		})
 		rec.Sequence++
 		m.saveSessionLocked(rec)
@@ -3004,6 +3006,9 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 		}
 		if len(q.MailIDs) > 0 {
 			ctx = withBotTurnMail(ctx, q.MailIDs)
+		}
+		if q.Automation {
+			ctx = withBotTurnAutomation(ctx)
 		}
 		if _, rpcErr := m.submitTurn(ctx, sessionID, body, q.MessageID); rpcErr != nil && len(q.MailIDs) > 0 && m.server != nil {
 			m.server.botMailNotDelivered(sessionID, q.MailIDs)

@@ -1370,12 +1370,12 @@ func mapBrowserCommand(sub []string) string {
 // botCallerMethod: a bot's own command, told which chat it comes from by the tool token
 // (connector.* is `bot reply` and its siblings).
 // attachCallerIdentity tells the runtime which chat a call comes from: a bot's own commands (and
-// automation.create/update, which a bot's chats may call for that bot) by the session's tool token,
+// every automation call that changes or runs one) by the session's tool token,
 // which the runtime checks, and whether the CLI runs in an agent at all. Ids a caller could name
 // are never sent as proof.
 func attachCallerIdentity(rpcMethod string, params map[string]any, callerToolToken string, inAgent bool) {
 	botMethod := botCallerMethod(rpcMethod)
-	automation := rpcMethod == "automation.create" || rpcMethod == "automation.update"
+	automation := automationStateMethods[rpcMethod]
 	if !botMethod && !automation && !strings.HasPrefix(rpcMethod, "orchestration.") {
 		return
 	}
@@ -1393,6 +1393,12 @@ func attachCallerIdentity(rpcMethod string, params map[string]any, callerToolTok
 	if callerToolToken != "" {
 		params["callerToolToken"] = callerToolToken
 	}
+}
+
+// automationStateMethods change or run an automation: the runtime checks who asks.
+var automationStateMethods = map[string]bool{
+	"automation.create": true, "automation.update": true, "automation.delete": true,
+	"automation.runNow": true, "automation.cancelRun": true,
 }
 
 func botCallerMethod(method string) bool {

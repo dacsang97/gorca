@@ -67,6 +67,19 @@ type botMailKey struct{}
 
 type botMailExemptKey struct{}
 
+type botAutomationTurnKey struct{}
+
+// withBotTurnAutomation marks a turn as an automation's run: its text is Orca's preface with the
+// prompt already fenced, so it goes as it is, and it counts toward the chat's unattended cap.
+func withBotTurnAutomation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, botAutomationTurnKey{}, true)
+}
+
+func botTurnAutomation(ctx context.Context) bool {
+	v, _ := ctx.Value(botAutomationTurnKey{}).(bool)
+	return v
+}
+
 // withBotTurnMailExempt marks a mail turn carrying only verified worker reports: the loop cap
 // does not hold it.
 func withBotTurnMailExempt(ctx context.Context) context.Context {
@@ -166,12 +179,14 @@ type botTurnPreface struct {
 	unavailable    bool
 	permissionMode string
 	// mailTurn: the turn's text is Orca's mail block, already quoted; it goes as it is.
-	mailTurn     bool
-	stderrOffset int64
-	text         string
-	rulesHash    string
-	sentPreamble bool
-	firstRun     bool
+	mailTurn bool
+	// automationTurn: an automation's run, Orca's own text with the prompt fenced; it goes as it is.
+	automationTurn bool
+	stderrOffset   int64
+	text           string
+	rulesHash      string
+	sentPreamble   bool
+	firstRun       bool
 }
 
 // botPersonLabel heads the person's words in a bot chat turn. Orca's own notes come only before it.
@@ -195,7 +210,7 @@ func (p botTurnPreface) wrap(text string) string {
 		return text
 	}
 	quoted := botPersonLabel + "\n" + quotePersonText(text)
-	if p.mailTurn {
+	if p.mailTurn || p.automationTurn {
 		quoted = text
 	}
 	if p.text == "" {
@@ -224,6 +239,9 @@ func (p botTurnPreface) applyLocked(rec *persistedAgentSession, turnID string, u
 	}
 	if p.mailTurn {
 		st.PendingMailTurn = nil // the ids now belong to this turn (TurnMail)
+		st.MailTurnTimes = append(recentBotMailTurns(st.MailTurnTimes, time.Now()), time.Now().UnixMilli())
+	}
+	if p.automationTurn {
 		st.MailTurnTimes = append(recentBotMailTurns(st.MailTurnTimes, time.Now()), time.Now().UnixMilli())
 	}
 	st.StderrOffset = p.stderrOffset
@@ -255,7 +273,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	name := botString(b, "name")
 	hash := botRulesHash(name, agent)
-	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0}
+	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx)}
 	if m.relayRoot != "" && isValidSafeIdentifier(sessionID) {
 		if st, err := os.Stat(filepath.Join(m.relayRoot, sessionID, "stderr.log")); err == nil {
 			p.stderrOffset = st.Size()

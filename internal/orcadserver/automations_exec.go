@@ -73,6 +73,10 @@ func (svc *AutomationService) reconcileStrandedRuns(ctx context.Context, profile
 			continue
 		}
 		auto, hasAuto := autoByID[r.AutomationID]
+		if hasAuto && auto.isBotAutomation() {
+			svc.reconcileStrandedBotRun(ctx, store, profileID, auto, r)
+			continue
+		}
 		normAgent := "claude"
 		if hasAuto {
 			if na, nErr := NormalizeAutomationAgentID(auto.AgentID); nErr == nil {

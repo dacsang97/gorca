@@ -284,7 +284,23 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 		return err
 	}
 	if strings.HasPrefix(key, "automations ") {
-		return prepareAutomationsRuntimeParams(ctx, tr, key, params, cwd)
+		if err := prepareAutomationsRuntimeParams(ctx, tr, key, params, cwd); err != nil {
+			return err
+		}
+		// Who asks, for a call that changes or runs an automation: a worker's terminal is told
+		// apart from the owner's shell by its terminal token.
+		switch key {
+		case "automations create", "automations edit", "automations update", "automations remove", "automations run", "automations cancel-run":
+			if tr == nil || !tr.isRemote {
+				if h := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_HANDLE")); h != "" {
+					params["callerTerminal"] = h
+					if tok := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_TOKEN")); tok != "" {
+						params["callerTerminalToken"] = tok
+					}
+				}
+			}
+		}
+		return nil
 	}
 	if err := resolveCurrentWorktreeParam(ctx, tr, key, params, cwd); err != nil {
 		return err

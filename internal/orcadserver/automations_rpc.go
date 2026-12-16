@@ -233,6 +233,11 @@ func (svc *AutomationService) DispatchRPC(ctx context.Context, principal *paired
 			principal = &pCtx
 		}
 	}
+	if automationCallerMethods[req.Method] {
+		if err := svc.authorizeAutomationCall(ctx, principal, req.Method, req.Params); err != nil {
+			return nil, err, true
+		}
+	}
 	switch req.Method {
 	case "automation.list":
 		res, err := svc.handleList(ctx, req.Params)

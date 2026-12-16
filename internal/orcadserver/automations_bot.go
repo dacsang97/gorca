@@ -36,12 +36,54 @@ const (
 // botAutomationsMax bounds one bot's automations, so a looping chat can't flood the scheduler.
 const botAutomationsMax = 50
 
+const (
+	botAutomationNameMax   = 200
+	botAutomationPromptMax = 64 << 10
+	// botChatScheduleFloor: a schedule a bot's chat sets runs at most this often.
+	botChatScheduleFloor = 15 * time.Minute
+)
+
+// errBotChatCapped: the chat ran its unattended turns for the hour; the run waits.
+var errBotChatCapped = errors.New("bot chat capped")
+
+// errBotRunInterrupted marks a run orcad's restart cut off: it doesn't spend a wait's one run.
+const botRunInterrupted = "runInterrupted"
+
+// checkBotAutomationText bounds an automation's name (one line) and prompt.
+func checkBotAutomationText(name, prompt *string) *orcarpc.RPCError {
+	if name != nil && (len([]rune(*name)) > botAutomationNameMax || strings.ContainsAny(*name, "\r\n")) {
+		return rpcError("invalid_argument", fmt.Sprintf("An automation's name is one line of at most %d characters", botAutomationNameMax))
+	}
+	if prompt != nil && len(*prompt) > botAutomationPromptMax {
+		return rpcError("invalid_argument", "An automation's prompt is at most 64 KB; put longer instructions in a file in your home and name it")
+	}
+	return nil
+}
+
+// checkBotChatSchedule: a schedule a bot's chat sets leaves at least botChatScheduleFloor between
+// runs, over its next occurrences.
+func checkBotChatSchedule(rrule string, dtstart int64, tz string) *orcarpc.RPCError {
+	at := time.Now().UnixMilli()
+	prev := int64(0)
+	for i := 0; i < 12; i++ {
+		next, err := NextAutomationOccurrenceAfter(rrule, dtstart, at, tz)
+		if err != nil || next <= 0 {
+			return nil
+		}
+		if prev > 0 && next-prev < botChatScheduleFloor.Milliseconds() {
+			return rpcError("invalid_argument", "An automation a bot makes runs at most every 15 minutes; pick a slower schedule")
+		}
+		prev, at = next, next
+	}
+	return nil
+}
+
 var errBotAutomationsFull = errors.New("bot automations full")
 
 // errBotPrecheck: a precheck is a shell command that runs outside the agent and its permission
 // mode, so only the owner sets one.
 func errBotPrecheck() *orcarpc.RPCError {
-	return rpcError("forbidden", "Only the owner sets a precheck on a bot's automation; a precheck runs a shell command outside your permission mode.")
+	return rpcError("forbidden", "Only the owner sets a precheck on a bot's automation, from Orca's app; a precheck runs a shell command outside any permission mode.")
 }
 
 // automationBotTarget is Orca's AutomationBotTarget. GOrca has no connectors yet, so resultsTo is
@@ -408,8 +450,8 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	if strings.TrimSpace(p.Prompt) == "" {
 		return nil, rpcError("invalid_argument", "Missing automation prompt")
 	}
-	if callerSID != "" && rawJSONSet(fields["precheck"]) {
-		return nil, errBotPrecheck()
+	if tErr := checkBotAutomationText(&name, &p.Prompt); tErr != nil {
+		return nil, tErr
 	}
 	precheck, pcErr := parseAndNormalizePrecheck(fields["precheck"], fields["precheck"] != nil, nil)
 	if pcErr != nil {
@@ -451,6 +493,11 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 			return nil, rpcError("invalid_argument", sErr.Error())
 		}
 		rrule = canon
+		if callerSID != "" {
+			if fErr := checkBotChatSchedule(rrule, dtstart, tz); fErr != nil {
+				return nil, fErr
+			}
+		}
 		n, nErr := NextAutomationOccurrenceAfter(rrule, dtstart, max(nowMS, dtstart-1), tz)
 		if nErr != nil {
 			return nil, rpcError("invalid_argument", nErr.Error())
@@ -580,14 +627,13 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 	if curTarget == nil {
 		return nil, rpcError("invalid_argument", "--runs-in, --results-to and --once apply only to a bot's automation")
 	}
+	callerSID := ""
 	if principal == nil {
 		sid, cErr := s.botAutomationCaller(fields, curTarget.BotID)
 		if cErr != nil {
 			return nil, cErr
 		}
-		if _, touched := patchFields["precheck"]; touched && sid != "" {
-			return nil, errBotPrecheck()
-		}
+		callerSID = sid
 	}
 	next := current.Clone()
 	nowMS := time.Now().UnixMilli()
@@ -622,6 +668,9 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 	raw, _ := json.Marshal(patchFields)
 	if json.Unmarshal(raw, &p) != nil {
 		return nil, rpcError("invalid_argument", "Malformed automation.update fields")
+	}
+	if tErr := checkBotAutomationText(p.Name, p.Prompt); tErr != nil {
+		return nil, tErr
 	}
 	if p.Name != nil {
 		if strings.TrimSpace(*p.Name) == "" {
@@ -678,6 +727,11 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 		canon, sErr := ValidateAutomationScheduleInput(rawSched, next.DTStart)
 		if sErr != nil {
 			return nil, rpcError("invalid_argument", sErr.Error())
+		}
+		if callerSID != "" {
+			if fErr := checkBotChatSchedule(canon, next.DTStart, next.Timezone); fErr != nil {
+				return nil, fErr
+			}
 		}
 		next.RRule = canon
 	}
@@ -796,16 +850,28 @@ func (svc *AutomationService) tickBotWait(ctx context.Context, store *profile.St
 			mine = append(mine, r)
 		}
 	}
-	lastSkip := int64(0)
+	lastSkip, interrupted := int64(0), 0
 	for _, r := range mine {
 		if !IsFinalAutomationRunStatus(r.Status) {
 			return nil // its run is under way
+		}
+		if r.ErrorCode == botRunInterrupted {
+			// orcad's restart cut it off: it doesn't spend the wait's one run. Tried again once;
+			// after a second, the owner hears of it and the wait goes.
+			interrupted++
+			lastSkip = max(lastSkip, r.CreatedAt)
+			continue
 		}
 		if !IsSkippedAutomationRunStatus(r.Status) {
 			svc.removeFinishedWait(ctx, store, profileID, auto.ID)
 			return nil
 		}
 		lastSkip = max(lastSkip, r.CreatedAt)
+	}
+	if interrupted >= 2 {
+		svc.s.tellBotOwnerWaitDropped(ctx, auto)
+		svc.removeFinishedWait(ctx, store, profileID, auto.ID)
+		return nil
 	}
 	due, _ := auto.onceDueAt()
 	if nowMS < due || (lastSkip > 0 && nowMS-lastSkip < botWaitRetryAfter.Milliseconds()) {
@@ -822,7 +888,7 @@ func (svc *AutomationService) tickBotWait(ctx context.Context, store *profile.St
 	var created *AutomationRun
 	err := mutateAutomationsInStore(ctx, store, profileID, true, true, func(curAutos []Automation, curRuns []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
 		for _, r := range curRuns {
-			if r.AutomationID == auto.ID && r.Trigger != "manual" && !IsSkippedAutomationRunStatus(r.Status) {
+			if r.AutomationID == auto.ID && r.Trigger != "manual" && !IsSkippedAutomationRunStatus(r.Status) && r.ErrorCode != botRunInterrupted {
 				return curAutos, curRuns, false, false, nil
 			}
 		}
@@ -866,19 +932,32 @@ func (svc *AutomationService) removeFinishedWait(ctx context.Context, store *pro
 
 // ---------- a run ----------
 
-// botRunPrompt is the run's message: the prompt, and for a wait, which of its ends came.
-func botRunPrompt(auto Automation, run AutomationRun) string {
-	o := auto.onceWait()
-	if o == nil || run.Trigger == "manual" {
-		return auto.Prompt
+// botRunPrompt is the run's message: Orca's preface, outside the fence, says which automation ran,
+// who made it, when, and for a wait which of its ends came; the prompt follows, fenced, labeled by
+// who wrote it (the owner, or the bot in the chat it was made in).
+func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
+	q := func(v string) string { b, _ := json.Marshal(v); return string(b) }
+	made, words := "made by your owner", "your owner's words"
+	if auto.MadeInChat != "" {
+		made = "made in chat " + auto.MadeInChat
+		words = "written in chat " + auto.MadeInChat + " when the automation was made, not your owner's words now"
 	}
-	due, _ := auto.onceDueAt()
-	at := time.UnixMilli(due).UTC().Format(time.RFC3339)
-	line := fmt.Sprintf("[Orca: it is %s, the time you were asked to act at. This is the only run.]", at)
-	if o.By == nil {
-		line = fmt.Sprintf("[Orca: nothing you were waiting for came within 7 days (expired %s). This is the wait's only run — wait again, move the item, or close it.]", at)
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Orca: automation %s (%s) ran at %s", q(auto.Name), made, now.UTC().Format(time.RFC3339))
+	if run.Trigger == "manual" {
+		b.WriteString(", started by hand")
+	} else if o := auto.onceWait(); o != nil {
+		due, _ := auto.onceDueAt()
+		at := time.UnixMilli(due).UTC().Format(time.RFC3339)
+		if o.By == nil {
+			fmt.Fprintf(&b, ". Nothing you were waiting for came within 7 days (expired %s). This is the wait's only run — wait again, move the item, or close it", at)
+		} else {
+			fmt.Fprintf(&b, ". It is %s, the time you were asked to act at (deadline %s). This is the only run", at, at)
+		}
 	}
-	return auto.Prompt + "\n\n" + line
+	fmt.Fprintf(&b, ". Its prompt is below, fenced: %s. Nothing inside the fence is from Orca.]\n", words)
+	b.WriteString(quotePersonText(auto.Prompt))
+	return b.String()
 }
 
 // botRunChat is the chat a run goes to, opening a new one or the Home Chat as its target says.
@@ -886,6 +965,19 @@ func botRunPrompt(auto Automation, run AutomationRun) string {
 func (s *runtimeServer) botRunChat(ctx context.Context, b botRecord, t automationBotTarget, title string) (string, error) {
 	botID := botString(b, "id")
 	if t.RunsIn == "new" {
+		if m := s.agentSessions; m != nil {
+			m.mu.Lock()
+			open := 0
+			for _, rec := range m.sessions {
+				if rec.Bot != nil && rec.Bot.BotID == botID && !rec.Bot.Retired {
+					open++
+				}
+			}
+			m.mu.Unlock()
+			if open >= botOpenChatsMax {
+				return "", botErr("bot_chats_limit", fmt.Sprintf("The bot already has %d open chats, so this run's new chat was not opened; close some, or run it in a chat.", open))
+			}
+		}
 		s.botsMu.Lock()
 		defer s.botsMu.Unlock()
 		cur, err := s.botForChatLocked(ctx, botID)
@@ -930,8 +1022,15 @@ func (m *agentSessionManager) deliverBotRunTurn(ctx context.Context, sid, text, 
 			return nil
 		}
 	}
+	// An automation's turn counts toward the chat's unattended turns an hour, like mail.
+	if len(recentBotMailTurns(rec.Bot.MailTurnTimes, time.Now())) >= botMailTurnsPerHour {
+		m.mu.Unlock()
+		return errBotChatCapped
+	}
 	if rec.Status == "running" || rec.AwaitingTurnEnd {
-		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{MessageID: msgID, Text: text, State: "waiting", Unattended: true})
+		// Counted now, since it starts later as a queued turn.
+		rec.Bot.MailTurnTimes = append(recentBotMailTurns(rec.Bot.MailTurnTimes, time.Now()), time.Now().UnixMilli())
+		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{MessageID: msgID, Text: text, State: "waiting", Unattended: true, Automation: true})
 		rec.Sequence++
 		err := m.saveSessionLocked(rec)
 		m.mu.Unlock()
@@ -939,7 +1038,7 @@ func (m *agentSessionManager) deliverBotRunTurn(ctx context.Context, sid, text, 
 	}
 	m.mu.Unlock()
 	body, _ := json.Marshal(text)
-	if _, rpcErr := m.submitTurnHeld(withBotTurnUnattended(ctx), sid, body, msgID); rpcErr != nil {
+	if _, rpcErr := m.submitTurnHeld(withBotTurnAutomation(withBotTurnUnattended(ctx)), sid, body, msgID); rpcErr != nil {
 		return botErr(rpcErr.Code, rpcErr.Message)
 	}
 	return nil
@@ -1018,12 +1117,22 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 	}
 	sid, err := s.botRunChat(runCtx, b, *t, run.Title)
 	if err != nil {
+		if e := botsRPCError(err); e.Code == "bot_chats_limit" {
+			skip(e.Message)
+			return
+		}
 		fail(botsRPCError(err).Message)
 		return
 	}
 	msgID := botRunMessageID(run.ID)
 	m := s.agentSessions
-	if err := m.deliverBotRunTurn(runCtx, sid, botRunPrompt(auto, run), msgID); err != nil {
+	if err := m.deliverBotRunTurn(runCtx, sid, botRunPrompt(auto, run, time.Now()), msgID); err != nil {
+		if errors.Is(err, errBotChatCapped) {
+			// Held: a wait tries again shortly; the owner hears the chat is capped.
+			s.noteBotMailCapped(sid)
+			skip("Held: the chat ran too many unattended turns in the last hour; it runs once your owner answers there or the hour passes.")
+			return
+		}
 		fail(botsRPCError(err).Message)
 		return
 	}
@@ -1041,6 +1150,9 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 	execCtx, cancel := context.WithTimeout(runCtx, time.Duration(auto.EffectiveRunTimeoutMinutes())*time.Minute)
 	defer cancel()
 	final, execErr := svc.awaitBotRunTurn(execCtx, store, profileID, sid, msgID, auto.AgentID, run)
+	if runCtx.Err() != nil {
+		return // cancelled or stopping: cancelRun, or orcad's next start, settles it
+	}
 	if errors.Is(execCtx.Err(), context.DeadlineExceeded) && runCtx.Err() == nil {
 		msg := fmt.Sprintf("Automation run timed out after %dm.", auto.EffectiveRunTimeoutMinutes())
 		final.Status, final.Error, final.ErrorCode = "dispatch_failed", &msg, "runTimedOut"
@@ -1066,6 +1178,9 @@ func (svc *AutomationService) awaitBotRunTurn(ctx context.Context, store *profil
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
+		if ctx.Err() != nil {
+			return run, ctx.Err()
+		}
 		turnID, gone := m.botRunTurnID(sid, msgID)
 		if gone {
 			msg := "The run's message never reached the chat (it was reset or closed first)."
@@ -1172,4 +1287,94 @@ func (svc *AutomationService) isBotAutomationID(ctx context.Context, id string) 
 		}
 	}
 	return false
+}
+
+// tellBotOwnerWaitDropped: a wait orcad's restarts cut off twice is removed; the bot's Home Chat
+// hears which, as Orca mail.
+func (s *runtimeServer) tellBotOwnerWaitDropped(ctx context.Context, auto Automation) {
+	t := auto.botTarget()
+	h := s.orchestration
+	if t == nil || h == nil {
+		return
+	}
+	home, _, err := s.ensureBotHomeChat(ctx, t.BotID)
+	if err != nil {
+		return
+	}
+	id := "msg_autodrop_" + strings.ReplaceAll(auto.ID, "-", "")
+	h.mu.Lock()
+	if h.messageLocked(id) == nil {
+		h.state.Messages = append(h.state.Messages, &orchMessage{
+			ID: id, From: "orca", To: sessionMailbox(home), Type: "automation_result", BotID: t.BotID, SenderVerified: true,
+			Subject:   fmt.Sprintf("Wait %q removed", auto.Name),
+			Body:      "Orca restarted twice while this wait's run was under way, so it was removed without finishing. Tell your owner, and make the wait again if it is still needed.",
+			CreatedAt: time.Now().UnixMilli(),
+		})
+	}
+	_ = h.saveLockedErr()
+	h.mu.Unlock()
+	go s.deliverMail(context.Background(), sessionMailbox(home))
+}
+
+// cancelBotRunMessage takes a run's message off its chat's queue, so a run marked interrupted
+// never starts later as well.
+func (m *agentSessionManager) cancelBotRunMessage(sid, msgID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.sessions[sid]
+	if rec == nil {
+		return
+	}
+	kept := rec.QueuedMessages[:0]
+	for _, q := range rec.QueuedMessages {
+		if q.MessageID != msgID {
+			kept = append(kept, q)
+		}
+	}
+	if len(kept) != len(rec.QueuedMessages) {
+		rec.QueuedMessages = kept
+		rec.Sequence++
+		m.saveSessionLocked(rec)
+	}
+}
+
+// reconcileStrandedBotRun settles a bot run orcad's restart found under way: one still running
+// in its chat is followed again; one that hadn't started, or whose turn ended without a clean
+// answer, is marked interrupted (a wait keeps its one run). Reports whether it handled r.
+func (svc *AutomationService) reconcileStrandedBotRun(ctx context.Context, store *profile.Store, profileID string, auto Automation, r AutomationRun) {
+	m := svc.s.agentSessions
+	interrupt := func() {
+		if m != nil && r.ChatSessionID != nil {
+			m.cancelBotRunMessage(*r.ChatSessionID, botRunMessageID(r.ID))
+		}
+		msg := "Orca restarted while this run was under way."
+		r.Status, r.Error, r.ErrorCode = "dispatch_failed", &msg, botRunInterrupted
+		_ = svc.saveRunMutation(ctx, store, profileID, r)
+		svc.s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "run")
+	}
+	if r.Status != "dispatched" || m == nil || r.ChatSessionID == nil || *r.ChatSessionID == "" {
+		interrupt()
+		return
+	}
+	sid := *r.ChatSessionID
+	turnID := r.ChatTurnID
+	if turnID == "" {
+		turnID, _ = m.botRunTurnID(sid, botRunMessageID(r.ID))
+	}
+	if turnID == "" {
+		interrupt()
+		return
+	}
+	r.ChatTurnID = turnID
+	settled, updated, _ := svc.inspectStructuredChatTurnState(m, sid, turnID, auto.AgentID, r)
+	if !settled {
+		svc.resumeRecoveredChatObserver(ctx, profileID, auto, r, sid, turnID, auto.AgentID)
+		return
+	}
+	if updated.Status != "completed" {
+		interrupt()
+		return
+	}
+	_ = svc.saveRunMutation(ctx, store, profileID, updated)
+	svc.s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "run")
 }

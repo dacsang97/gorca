@@ -223,7 +223,8 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 		reports := msgs[:0:0]
 		for _, msg := range msgs {
 			// A verified worker's report, and item mail from the owner or Orca, still go.
-			if (msg.Type == "worker_done" && msg.SenderTrusted) || msg.Type == "item" {
+			// An automation's result is Orca's report of a run the bot already took a turn for.
+			if (msg.Type == "worker_done" && msg.SenderTrusted) || msg.Type == "item" || msg.Type == "automation_result" {
 				reports = append(reports, msg)
 			}
 		}

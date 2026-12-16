@@ -117,7 +117,7 @@ func TestAutomationTriggerOptionsSaysWhatStartsARun(t *testing.T) {
 }
 
 func TestAutomationCreateAndUpdateCarryTheCallersChat(t *testing.T) {
-	for _, m := range []string{"automation.create", "automation.update"} {
+	for _, m := range []string{"automation.create", "automation.update", "automation.delete", "automation.runNow", "automation.cancelRun"} {
 		p := map[string]any{"callerToolToken": "forged", "callerInAgentSession": false, "callerSessionId": "sess_x"}
 		attachCallerIdentity(m, p, "tt_real", true)
 		if p["callerToolToken"] != "tt_real" || p["callerInAgentSession"] != true || p["callerSessionId"] != "sess_x" {
@@ -133,5 +133,28 @@ func TestAutomationCreateAndUpdateCarryTheCallersChat(t *testing.T) {
 	attachCallerIdentity("automation.list", p, "tt_real", true)
 	if p["callerToolToken"] != "forged" {
 		t.Fatalf("other methods are left alone: %+v", p)
+	}
+}
+
+func TestAutomationCallsCarryTheCallersTerminal(t *testing.T) {
+	t.Setenv("ORCA_TERMINAL_HANDLE", "term_w1")
+	t.Setenv("ORCA_TERMINAL_TOKEN", "tok_w1")
+	for _, argv := range [][]string{
+		{"automations", "remove", "a1"},
+		{"automations", "run", "a1"},
+		{"automations", "cancel-run", "a1", "--run", "r1"},
+		{"automations", "edit", "a1", "--name", "y"},
+	} {
+		pm, err := prepareAutomation(t, nil, argv...)
+		if err != nil {
+			t.Fatalf("%v: %v", argv, err)
+		}
+		if pm["callerTerminal"] != "term_w1" || pm["callerTerminalToken"] != "tok_w1" {
+			t.Fatalf("%v: %+v", argv, pm)
+		}
+	}
+	pm, err := prepareAutomation(t, nil, "automations", "list")
+	if err != nil || pm["callerTerminal"] != nil {
+		t.Fatalf("a read: %+v %v", pm, err)
 	}
 }
