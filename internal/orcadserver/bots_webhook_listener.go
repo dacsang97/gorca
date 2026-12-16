@@ -10,8 +10,10 @@ package orcadserver
 //     ±5 minutes, never seen before (hook + signature are remembered 10 minutes; a replay is 409),
 //     compared with hmac.Equal; on a loopback listener whose owner allows plain keys, X-Orca-Key
 //     with the secret instead (compared in constant time). Anything else is 401.
-// The listener binds to loopback unless the owner sets another address, and a listener outside
-// loopback refuses plain keys: that is checked when the setting is saved, and again here.
+// The listener binds to loopback unless the owner sets another address from Orca's app: a tailnet
+// address (100.64.0.0/10, fd7a:115c:a1e0::/48), or any other only with a separate confirmation.
+// Outside loopback it refuses plain keys (checked when the setting is saved, and again here) and
+// takes at most 64 connections at once. It never sends CORS headers: no browser page may call it.
 
 import (
 	"context"
@@ -28,6 +30,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/net/netutil"
 )
 
 const (
@@ -36,38 +40,68 @@ const (
 	webhookSkew            = 5 * time.Minute
 	webhookNonceKeep       = 10 * time.Minute
 	webhookNoncesMax       = 20000
-	webhookRatePerMinute   = 30
+	webhookRatePerMinute   = 30 // one hook's authenticated calls
 	webhookBurst           = 10
+	webhookIPPerMinute     = 60 // one source address, before anything else is read
+	webhookIPBurst         = 20
+	webhookAllPerMinute    = 300 // every request the listener gets, unknown hooks included
+	webhookAllBurst        = 100
+	webhookConnsMax        = 64
 	webhookSignatureHeader = "X-Orca-Signature"
 	webhookKeyHeader       = "X-Orca-Key"
 )
 
 // webhookListenerConfig is the owner's listener setting.
 type webhookListenerConfig struct {
-	Bind      string `json:"bind"`      // host:port; loopback by default
+	Bind      string `json:"bind"`      // IP:port; loopback by default
 	PlainKeys bool   `json:"plainKeys"` // X-Orca-Key accepted (loopback only)
+	// AllowOther: the owner confirmed an address that is neither loopback nor a tailnet's.
+	AllowOther bool `json:"allowOtherAddress,omitempty"`
+}
+
+var (
+	tailnetV4 = mustCIDR("100.64.0.0/10")
+	tailnetV6 = mustCIDR("fd7a:115c:a1e0::/48")
+)
+
+func mustCIDR(c string) *net.IPNet {
+	_, n, err := net.ParseCIDR(c)
+	if err != nil {
+		panic(err)
+	}
+	return n
+}
+
+func bindIP(bind string) net.IP {
+	host, _, err := net.SplitHostPort(bind)
+	if err != nil {
+		return nil
+	}
+	return net.ParseIP(host) // an IP only: a name ("localhost") could resolve anywhere
 }
 
 func webhookBindLoopback(bind string) bool {
-	host, _, err := net.SplitHostPort(bind)
-	if err != nil {
-		return false
-	}
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
+	ip := bindIP(bind)
 	return ip != nil && ip.IsLoopback()
 }
 
-// checkWebhookListenerConfig: a host:port, and plain keys only on loopback.
+func webhookBindTailnet(bind string) bool {
+	ip := bindIP(bind)
+	return ip != nil && (tailnetV4.Contains(ip) || tailnetV6.Contains(ip))
+}
+
+// checkWebhookListenerConfig: an IP and port; loopback or a tailnet address, or another only with
+// its own confirmation; plain keys only on loopback.
 func checkWebhookListenerConfig(c webhookListenerConfig) error {
-	host, port, err := net.SplitHostPort(c.Bind)
-	if err != nil || (host != "localhost" && net.ParseIP(host) == nil) {
-		return botErr("invalid_argument", "bind is an IP address and port, such as 127.0.0.1:8787")
+	_, port, err := net.SplitHostPort(c.Bind)
+	if err != nil || bindIP(c.Bind) == nil {
+		return botErr("invalid_argument", "bind is an IP address and port, such as 127.0.0.1:8787 (not a host name)")
 	}
 	if p, err := strconv.Atoi(port); err != nil || p < 0 || p > 65535 {
 		return botErr("invalid_argument", "bind's port is 0-65535")
+	}
+	if !webhookBindLoopback(c.Bind) && !webhookBindTailnet(c.Bind) && !c.AllowOther {
+		return botErr("confirmation_required", "Only loopback or a tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48) is taken without confirmation. Any other address, 0.0.0.0 included, exposes the listener to that network: on a network you don't trust, use a tailnet or a TLS reverse proxy instead; to bind there anyway, confirm it (allowOtherAddress).")
 	}
 	if c.PlainKeys && !webhookBindLoopback(c.Bind) {
 		return botErr("invalid_argument", "A webhook listener outside loopback takes signed calls only (X-Orca-Signature); turn plain keys off to bind there.")
@@ -147,10 +181,16 @@ func (s *runtimeServer) ensureWebhookListener(ctx context.Context) {
 	}
 	ln, err := net.Listen("tcp", c.Bind)
 	if err != nil {
+		// Shown on the card and by webhooks.listener: the owner hears, not only the log.
+		w.listenErr = fmt.Sprintf("The webhook listener could not start on %s: %v. Pick another port in the listener setting.", c.Bind, err)
 		s.logDiag("webhook_listener_failed", map[string]any{"bind": c.Bind, "error": err.Error()})
 		return
 	}
+	w.listenErr = ""
 	loopback := webhookBindLoopback(c.Bind)
+	if !loopback {
+		ln = netutil.LimitListener(ln, webhookConnsMax)
+	}
 	srv := &http.Server{
 		Handler:           s.webhookHandler(loopback && c.PlainKeys),
 		ReadHeaderTimeout: 10 * time.Second,
@@ -225,17 +265,22 @@ type webhookBucket struct {
 }
 
 func (w *webhookState) allow(hookID string, now time.Time) bool {
-	w.lmu.Lock()
-	defer w.lmu.Unlock()
-	b := w.limiters[hookID]
+	return w.take("hook:"+hookID, webhookRatePerMinute, webhookBurst, now)
+}
+
+// take spends a token from key's bucket (per minute, burst); false when it is empty.
+func (w *webhookState) take(key string, perMinute, burst float64, now time.Time) bool {
+	w.rmu.Lock()
+	defer w.rmu.Unlock()
+	b := w.limiters[key]
 	if b == nil {
 		if len(w.limiters) > 10000 {
 			w.limiters = map[string]*webhookBucket{}
 		}
-		b = &webhookBucket{tokens: webhookBurst, at: now}
-		w.limiters[hookID] = b
+		b = &webhookBucket{tokens: burst, at: now}
+		w.limiters[key] = b
 	}
-	b.tokens = min(webhookBurst, b.tokens+now.Sub(b.at).Minutes()*webhookRatePerMinute)
+	b.tokens = min(burst, b.tokens+now.Sub(b.at).Minutes()*perMinute)
 	b.at = now
 	if b.tokens < 1 {
 		return false
@@ -246,8 +291,8 @@ func (w *webhookState) allow(hookID string, now time.Time) bool {
 
 // seen records a signature; true when it was already seen (a replay).
 func (w *webhookState) seen(key string, now time.Time) bool {
-	w.lmu.Lock()
-	defer w.lmu.Unlock()
+	w.rmu.Lock()
+	defer w.rmu.Unlock()
 	if at, ok := w.nonces[key]; ok && now.Sub(at) < webhookNonceKeep {
 		return true
 	}
@@ -270,8 +315,14 @@ func webhookSignatureOK(header string, body []byte, secrets []string, now time.T
 		k, v, _ := strings.Cut(strings.TrimSpace(part), "=")
 		switch k {
 		case "t":
+			if ts != "" {
+				return "", false // one t= only
+			}
 			ts = v
 		case "v1":
+			if sig != "" {
+				return "", false // one v1= only
+			}
 			sig = v
 		}
 	}
@@ -294,7 +345,8 @@ func webhookSignatureOK(header string, body []byte, secrets []string, now time.T
 		mac.Write([]byte(ts + "."))
 		mac.Write(body)
 		if hmac.Equal(got, mac.Sum(nil)) {
-			return sig, true
+			// The replay key is the MAC itself, so another spelling of it (upper case) is the same call.
+			return hex.EncodeToString(got), true
 		}
 	}
 	return "", false
@@ -339,6 +391,16 @@ func (s *runtimeServer) webhookHandler(plainKeys bool) http.Handler {
 			return
 		}
 		ctx := r.Context()
+		now := time.Now()
+		// Cheap limits first, before any lookup or read: every request the listener gets, then its
+		// source address. A hook's own budget is spent only once a call proves itself.
+		host, _, _ := net.SplitHostPort(r.RemoteAddr)
+		w := s.webhooks()
+		if !w.take("all", webhookAllPerMinute, webhookAllBurst, now) || !w.take("ip:"+host, webhookIPPerMinute, webhookIPBurst, now) {
+			rw.Header().Set("Retry-After", "2")
+			webhookReply(rw, http.StatusTooManyRequests, "Too many calls")
+			return
+		}
 		row, err := s.webhookRowOf(ctx, hookID)
 		if err != nil {
 			webhookReply(rw, http.StatusNotFound, "not found")
@@ -347,13 +409,6 @@ func (s *runtimeServer) webhookHandler(plainKeys bool) http.Handler {
 		if r.URL.RawQuery != "" {
 			s.countWebhookRefusal(ctx, hookID, "refused")
 			webhookReply(rw, http.StatusBadRequest, "No query string: send the key or signature in a header")
-			return
-		}
-		now := time.Now()
-		if !s.webhooks().allow(hookID, now) {
-			s.countWebhookRefusal(ctx, hookID, "over_budget")
-			rw.Header().Set("Retry-After", "2")
-			webhookReply(rw, http.StatusTooManyRequests, "Too many calls")
 			return
 		}
 		body, err := io.ReadAll(http.MaxBytesReader(rw, r.Body, webhookBodyMax))
@@ -384,7 +439,7 @@ func (s *runtimeServer) webhookHandler(plainKeys bool) http.Handler {
 				webhookReply(rw, http.StatusUnauthorized, "Bad or expired signature")
 				return
 			}
-			if s.webhooks().seen(hookID+"|"+sig, now) {
+			if w.seen(hookID+"|"+sig, now) {
 				s.countWebhookRefusal(ctx, hookID, "duplicate")
 				webhookReply(rw, http.StatusConflict, "This signed call was already received")
 				return
@@ -403,6 +458,12 @@ func (s *runtimeServer) webhookHandler(plainKeys bool) http.Handler {
 		} else {
 			s.countWebhookRefusal(ctx, hookID, "refused")
 			webhookReply(rw, http.StatusUnauthorized, "Sign the call with "+webhookSignatureHeader)
+			return
+		}
+		if !w.allow(hookID, now) {
+			s.countWebhookRefusal(ctx, hookID, "over_budget")
+			rw.Header().Set("Retry-After", "2")
+			webhookReply(rw, http.StatusTooManyRequests, "Too many calls")
 			return
 		}
 		callID, state, rpcErr := s.takeWebhookCall(context.WithoutCancel(ctx), row, body, signed, false)

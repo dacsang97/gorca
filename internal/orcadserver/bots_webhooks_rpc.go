@@ -19,19 +19,20 @@ import (
 )
 
 type webhookParams struct {
-	HookID          string          `json:"hookId"`
-	CallID          string          `json:"callId"`
-	BotID           string          `json:"botId"`
-	Bot             string          `json:"bot"`
-	Paused          *bool           `json:"paused"`
-	StopNow         bool            `json:"stopNow"`
-	Secret          string          `json:"secret"`
-	Generate        bool            `json:"generate"`
-	Filters         json.RawMessage `json:"filters"`
-	On              string          `json:"on"`
-	Bind            string          `json:"bind"`
-	PlainKeys       *bool           `json:"plainKeys"`
-	CallerToolToken string          `json:"callerToolToken"`
+	HookID            string          `json:"hookId"`
+	CallID            string          `json:"callId"`
+	BotID             string          `json:"botId"`
+	Bot               string          `json:"bot"`
+	Paused            *bool           `json:"paused"`
+	StopNow           bool            `json:"stopNow"`
+	Secret            string          `json:"secret"`
+	Generate          bool            `json:"generate"`
+	Filters           json.RawMessage `json:"filters"`
+	On                string          `json:"on"`
+	Bind              string          `json:"bind"`
+	PlainKeys         *bool           `json:"plainKeys"`
+	AllowOtherAddress *bool           `json:"allowOtherAddress"`
+	CallerToolToken   string          `json:"callerToolToken"`
 }
 
 func (s *runtimeServer) dispatchWebhooksDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
@@ -78,6 +79,15 @@ func (s *runtimeServer) dispatchWebhooksDomain(ctx context.Context, req localrpc
 	}
 	return wrapBots(out, err)
 }
+
+// errWebhookAppOnly: seeing or setting a key, and moving the listener, are done in Orca's app
+// (a paired device), never from a shell an agent could reach.
+func errWebhookAppOnly() error {
+	return botErr("forbidden", "Only the owner, in Orca's app, sees or sets a webhook's key or moves the webhook listener")
+}
+
+// webhookAppCall: the call comes from Orca's app.
+func webhookAppCall(ctx context.Context) bool { return rpcPrincipalOf(ctx) != nil }
 
 // webhookAccess is the hook a call names, when the caller may use it: the owner, or (unless
 // ownerOnly) the hook's bot's own chat.
@@ -157,6 +167,7 @@ func (s *runtimeServer) webhookSummary(ctx context.Context, row webhookRow) map[
 		"url": url, "adapter": nil, "lastCall": lastCall, "host": "online", "automationName": auto.Name,
 		"deletesAutomation": ok && webhookOnlyStart(auto), "resultsTo": resultsTo, "filters": filters,
 		"pendingCalls": 0, "keyGeneration": sec.Generation, "previousKeyExpiresAt": prevUntil,
+		"listenerError": s.webhookListenError(),
 	}
 }
 
@@ -463,6 +474,9 @@ func (s *runtimeServer) webhookRotate(ctx context.Context, raw json.RawMessage, 
 
 // webhookSetSecret sets a pasted secret, or generates one and shows it this once.
 func (s *runtimeServer) webhookSetSecret(ctx context.Context, raw json.RawMessage, p webhookParams) (any, error) {
+	if !webhookAppCall(ctx) {
+		return nil, errWebhookAppOnly()
+	}
 	row, err := s.webhookAccess(ctx, raw, p, true)
 	if err != nil {
 		return nil, err
@@ -492,6 +506,9 @@ func (s *runtimeServer) webhookSetSecret(ctx context.Context, raw json.RawMessag
 
 // webhookReveal is the key and URL, on the owner's click only.
 func (s *runtimeServer) webhookReveal(ctx context.Context, raw json.RawMessage, p webhookParams) (any, error) {
+	if !webhookAppCall(ctx) {
+		return nil, errWebhookAppOnly()
+	}
 	row, err := s.webhookAccess(ctx, raw, p, true)
 	if err != nil {
 		return nil, err
@@ -509,7 +526,13 @@ func (s *runtimeServer) webhookListenerRPC(ctx context.Context, raw json.RawMess
 		return nil, err
 	}
 	c := s.webhookListenerConfig(ctx)
-	if p.Bind != "" || p.PlainKeys != nil {
+	if p.Bind != "" || p.PlainKeys != nil || p.AllowOtherAddress != nil {
+		if !webhookAppCall(ctx) {
+			return nil, errWebhookAppOnly()
+		}
+		if p.AllowOtherAddress != nil {
+			c.AllowOther = *p.AllowOtherAddress
+		}
 		if p.Bind != "" {
 			c.Bind = p.Bind
 		}
@@ -524,12 +547,24 @@ func (s *runtimeServer) webhookListenerRPC(ctx context.Context, raw json.RawMess
 		}
 		s.ensureWebhookListener(ctx)
 	}
-	running := ""
+	running, why := "", ""
 	w := s.webhooks()
 	w.lmu.Lock()
 	if w.server != nil {
 		running = w.server.baseURL()
 	}
+	why = w.listenErr
 	w.lmu.Unlock()
-	return map[string]any{"bind": c.Bind, "plainKeys": c.PlainKeys, "loopback": webhookBindLoopback(c.Bind), "url": running}, nil
+	return map[string]any{
+		"bind": c.Bind, "plainKeys": c.PlainKeys, "loopback": webhookBindLoopback(c.Bind),
+		"tailnet": webhookBindTailnet(c.Bind), "allowOtherAddress": c.AllowOther, "url": running, "error": why,
+	}, nil
+}
+
+// webhookListenError is why the listener is not up, for the card ("" when it is, or nothing tried).
+func (s *runtimeServer) webhookListenError() string {
+	w := s.webhooks()
+	w.lmu.Lock()
+	defer w.lmu.Unlock()
+	return w.listenErr
 }

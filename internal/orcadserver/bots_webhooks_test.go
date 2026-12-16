@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -79,6 +82,7 @@ func TestWebhookCallsAreCheckedBeforeTheyStartARun(t *testing.T) {
 		t.Fatalf("key on loopback: %d", r)
 	}
 
+	e.resetWebhookLimits()
 	refused := []struct {
 		name string
 		url  string
@@ -104,10 +108,7 @@ func TestWebhookCallsAreCheckedBeforeTheyStartARun(t *testing.T) {
 	}
 	// A replayed signature (same body, same signature) is refused. (The burst so far used up the
 	// hook's budget; the rate limit has its own test.)
-	w := e.srv.webhooks()
-	w.lmu.Lock()
-	w.limiters = map[string]*webhookBucket{}
-	w.lmu.Unlock()
+	e.resetWebhookLimits()
 	again := []byte(`{"action":"deployed","service":"web","version":"2"}`)
 	sig := webhookSign(sec.Secret, again, time.Now())
 	if r := post(t, url, again, webhookSignatureHeader, sig); r != http.StatusAccepted {
@@ -115,6 +116,19 @@ func TestWebhookCallsAreCheckedBeforeTheyStartARun(t *testing.T) {
 	}
 	if r := post(t, url, again, webhookSignatureHeader, sig); r != http.StatusConflict {
 		t.Fatalf("replay: %d", r)
+	}
+	// The same MAC spelled in upper case is the same call; a header with two t= or v1= is refused.
+	ts, mac, _ := strings.Cut(sig, ",v1=")
+	if r := post(t, url, again, webhookSignatureHeader, ts+",v1="+strings.ToUpper(mac)); r != http.StatusConflict {
+		t.Fatalf("an upper-case replay: %d", r)
+	}
+	fresh := []byte(`{"action":"deployed","service":"db"}`)
+	good := webhookSign(sec.Secret, fresh, time.Now())
+	if r := post(t, url, fresh, webhookSignatureHeader, good+",t=1"); r != http.StatusUnauthorized {
+		t.Fatalf("two t=: %d", r)
+	}
+	if r := post(t, url, fresh, webhookSignatureHeader, good+",v1=00"); r != http.StatusUnauthorized {
+		t.Fatalf("two v1=: %d", r)
 	}
 	if r, err := http.Get(url); err != nil || r.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("GET: %v %v", r, err)
@@ -161,6 +175,13 @@ func TestWebhookBurstIsRateLimited(t *testing.T) {
 	}
 }
 
+func (e *mailEnv) resetWebhookLimits() {
+	w := e.srv.webhooks()
+	w.rmu.Lock()
+	w.limiters = map[string]*webhookBucket{}
+	w.rmu.Unlock()
+}
+
 func (e *mailEnv) mustCallWebhooks(t *testing.T, method string, params map[string]any) map[string]any {
 	t.Helper()
 	out, err := e.callWebhooks(t, method, params)
@@ -172,8 +193,14 @@ func (e *mailEnv) mustCallWebhooks(t *testing.T, method string, params map[strin
 
 func (e *mailEnv) callWebhooks(t *testing.T, method string, params map[string]any) (map[string]any, *rpcErrorT) {
 	t.Helper()
+	return e.callWebhooksAs(t, nil, method, params)
+}
+
+// callWebhooksAs calls as Orca's app when app is set.
+func (e *mailEnv) callWebhooksAs(t *testing.T, app *paired.Principal, method string, params map[string]any) (map[string]any, *rpcErrorT) {
+	t.Helper()
 	raw, _ := jsonMarshal(params)
-	out, rpcErr, _ := e.srv.dispatchWebhooksDomain(context.Background(), reqOf(method, raw))
+	out, rpcErr, _ := e.srv.dispatchWebhooksDomain(withRPCPrincipal(context.Background(), app), reqOf(method, raw))
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -202,11 +229,21 @@ func TestWebhookKeysAreTheOwnersAndTheListenerStaysOnLoopback(t *testing.T) {
 	if _, err := e.callWebhooks(t, "webhooks.card", map[string]any{"hookId": hook, "callerToolToken": "tt_beta"}); err == nil || err.Code != "forbidden" {
 		t.Fatalf("another bot read the hook: %v", err)
 	}
-	// The owner reveals; rotation keeps the old key a while unless stopped now.
-	if got := e.mustCallWebhooks(t, "webhooks.reveal", map[string]any{"hookId": hook}); got["key"] != sec.Secret {
-		t.Fatalf("reveal: %+v", got)
+	// Seeing or setting a key is for Orca's app only; the owner's shell can't either.
+	app := &paired.Principal{DeviceID: "phone", Scope: "runtime"}
+	for _, m := range []string{"webhooks.reveal", "webhooks.secret"} {
+		if _, err := e.callWebhooks(t, m, map[string]any{"hookId": hook, "generate": true}); err == nil || err.Code != "forbidden" {
+			t.Errorf("%s from the owner's shell: %v", m, err)
+		}
 	}
-	e.mustCallWebhooks(t, "webhooks.rotate", map[string]any{"hookId": hook, "operationId": "op1"})
+	if got, err := e.callWebhooksAs(t, app, "webhooks.reveal", map[string]any{"hookId": hook}); err != nil || got["key"] != sec.Secret {
+		t.Fatalf("reveal from the app: %+v %v", got, err)
+	}
+	// Rotation is the owner's anywhere, and prints no key; it keeps the old one a while unless stopped now.
+	rot := e.mustCallWebhooks(t, "webhooks.rotate", map[string]any{"hookId": hook, "operationId": "op1"})
+	if b, _ := jsonMarshal(rot); strings.Contains(string(b), "whsec_") {
+		t.Fatalf("rotate printed a key: %s", b)
+	}
 	now, _ := e.srv.webhookSecret(hook)
 	if now.Secret == sec.Secret || now.Previous != sec.Secret || now.Generation != 2 {
 		t.Fatalf("rotate: %+v", now)
@@ -215,15 +252,33 @@ func TestWebhookKeysAreTheOwnersAndTheListenerStaysOnLoopback(t *testing.T) {
 	if got, _ := e.srv.webhookSecret(hook); got.Previous != "" {
 		t.Fatalf("stopNow kept the old key: %+v", got)
 	}
-	// The listener: a bind outside loopback takes signatures only, checked when it is set.
-	if _, err := e.callWebhooks(t, "webhooks.listener", map[string]any{"bind": "0.0.0.0:18787"}); err == nil {
-		t.Fatal("a LAN bind with plain keys")
+	// The listener moves only from the app: loopback, a tailnet address, or another confirmed; plain
+	// keys only on loopback.
+	if _, err := e.callWebhooks(t, "webhooks.listener", map[string]any{"bind": "127.0.0.1:18787"}); err == nil {
+		t.Fatal("the shell moved the listener")
 	}
 	if _, err := e.callWebhooks(t, "webhooks.listener", map[string]any{"bind": "0.0.0.0:18787", "plainKeys": false, "callerToolToken": "tt_alpha"}); err == nil {
 		t.Fatal("a bot moved the listener")
 	}
-	if err := checkWebhookListenerConfig(webhookListenerConfig{Bind: "192.168.1.5:8787", PlainKeys: false}); err != nil {
-		t.Fatalf("a signed-only LAN bind: %v", err)
+	for _, c := range []struct {
+		cfg webhookListenerConfig
+		ok  bool
+	}{
+		{webhookListenerConfig{Bind: "0.0.0.0:8787", PlainKeys: true, AllowOther: true}, false}, // plain keys on a LAN
+		{webhookListenerConfig{Bind: "0.0.0.0:8787"}, false},                                    // not confirmed
+		{webhookListenerConfig{Bind: "192.168.1.5:8787"}, false},
+		{webhookListenerConfig{Bind: "localhost:8787", PlainKeys: true}, false}, // a name, not an IP
+		{webhookListenerConfig{Bind: "100.101.102.103:8787"}, true},             // tailnet
+		{webhookListenerConfig{Bind: "[fd7a:115c:a1e0::5]:8787"}, true},
+		{webhookListenerConfig{Bind: "192.168.1.5:8787", AllowOther: true}, true},
+		{webhookListenerConfig{Bind: "[::1]:8787", PlainKeys: true}, true},
+	} {
+		if err := checkWebhookListenerConfig(c.cfg); (err == nil) != c.ok {
+			t.Errorf("%+v: %v", c.cfg, err)
+		}
+	}
+	if _, err := e.callWebhooksAs(t, app, "webhooks.listener", map[string]any{"bind": "0.0.0.0:18787", "plainKeys": false}); err == nil || err.Code != "confirmation_required" {
+		t.Fatalf("an unconfirmed 0.0.0.0 from the app: %v", err)
 	}
 	// The default listener: loopback, and the port it got is kept.
 	e.srv.ensureWebhookListener(context.Background())
@@ -234,6 +289,28 @@ func TestWebhookKeysAreTheOwnersAndTheListenerStaysOnLoopback(t *testing.T) {
 	}
 	if c := e.srv.webhookListenerConfig(context.Background()); strings.HasSuffix(c.Bind, ":0") {
 		t.Fatalf("the picked port was not kept: %+v", c)
+	}
+	// A port taken after a restart: the owner sees why on the card and the listener.
+	taken, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer taken.Close()
+	w0 := e.srv.webhooks()
+	w0.lmu.Lock()
+	if w0.server != nil {
+		_ = w0.server.srv.Close()
+		w0.server = nil
+	}
+	w0.lmu.Unlock()
+	_ = e.srv.saveWebhookListenerConfig(context.Background(), webhookListenerConfig{Bind: taken.Addr().String(), PlainKeys: true})
+	e.srv.ensureWebhookListener(context.Background())
+	if c := e.mustCallWebhooks(t, "webhooks.card", map[string]any{"hookId": hook}); c["state"] != "pending" || !strings.Contains(c["listenerError"].(string), "could not start") {
+		t.Fatalf("a taken port: %+v", c)
+	}
+	if l := e.mustCallWebhooks(t, "webhooks.listener", map[string]any{}); !strings.Contains(l["error"].(string), "could not start") {
+		t.Fatalf("listener: %+v", l)
+	}
+	// The secrets file is the profile's own.
+	if p := e.srv.webhookSecretsPath(); !strings.Contains(p, e.srv.catalog.currentStore().ActiveProfileID()) {
+		t.Fatalf("secrets file %s is not per profile", p)
 	}
 	// Deleting the hook deletes the automation nothing else starts.
 	out := e.mustCallWebhooks(t, "webhooks.delete", map[string]any{"hookId": hook, "callerToolToken": "tt_alpha"})
@@ -265,4 +342,57 @@ func asMap(v any) map[string]any {
 	var m map[string]any
 	_ = json.Unmarshal(b, &m)
 	return m
+}
+
+func TestWebhookStrangersCannotSpendAHooksBudget(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	_, hook := e.webhookHook(t, `webhook.call contains=never-matches`)
+	sec, _ := e.srv.webhookSecret(hook)
+	h := e.srv.webhookHandler(true)
+	call := func(ip string, hdr ...string) int {
+		body := []byte(`{"x":1}`)
+		req := httptest.NewRequest(http.MethodPost, "/hooks/"+hook, bytes.NewReader(body))
+		req.RemoteAddr = ip + ":5000"
+		for i := 0; i+1 < len(hdr); i += 2 {
+			req.Header.Set(hdr[i], hdr[i+1])
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	// Forty bad signatures from many addresses: refused, and the hook's own budget untouched.
+	for i := 0; i < 40; i++ {
+		if c := call(fmt.Sprintf("10.0.0.%d", i), webhookSignatureHeader, "t=1,v1=00"); c != http.StatusUnauthorized {
+			t.Fatalf("bad call %d: %d", i, c)
+		}
+	}
+	for i := 0; i < webhookBurst; i++ {
+		b := []byte(`{"x":1}`)
+		req := httptest.NewRequest(http.MethodPost, "/hooks/"+hook, bytes.NewReader(b))
+		req.RemoteAddr = "127.0.0.1:5000"
+		req.Header.Set(webhookSignatureHeader, webhookSign(sec.Secret, b, time.Now().Add(time.Duration(i)*time.Second)))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("the hook's caller after the flood, call %d: %d", i, rec.Code)
+		}
+	}
+	// One address is held back on its own; the listener as a whole too.
+	e.resetWebhookLimits()
+	codes := map[int]int{}
+	for i := 0; i < webhookIPBurst+5; i++ {
+		codes[call("10.9.9.9", webhookSignatureHeader, "t=1,v1=00")]++
+	}
+	if codes[http.StatusTooManyRequests] != 5 {
+		t.Fatalf("one address's flood: %+v", codes)
+	}
+	e.resetWebhookLimits()
+	codes = map[int]int{}
+	for i := 0; i < webhookAllBurst+10; i++ {
+		codes[call(fmt.Sprintf("10.1.%d.%d", i/250, i%250))]++
+	}
+	if codes[http.StatusTooManyRequests] != 10 {
+		t.Fatalf("a flood from everywhere: %+v", codes)
+	}
 }

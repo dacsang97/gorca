@@ -234,11 +234,16 @@ type webhookState struct {
 	secrets map[string]webhookSecretEntry // loaded lazily from the private file
 	loaded  bool
 
-	// The listener (bots_webhook_listener.go).
-	lmu      sync.Mutex
-	server   *webhookServer
+	// The listener's life (bots_webhook_listener.go): lmu guards only these.
+	lmu       sync.Mutex
+	server    *webhookServer
+	listenErr string // why the listener could not start, for the card and the owner
+
+	// Rate limits and replays, under their own lock so calls never wait on the listener's life.
+	rmu      sync.Mutex
 	limiters map[string]*webhookBucket
 	nonces   map[string]time.Time
+	path     string // the secrets file loaded (one per profile)
 }
 
 func (s *runtimeServer) webhooks() *webhookState {
@@ -250,17 +255,22 @@ func (s *runtimeServer) webhooks() *webhookState {
 	return s.webhookState
 }
 
+// webhookSecretsPath is the active profile's secrets file: hooks live in its bots.db, so their
+// keys go with it (another profile's hooks never see them).
 func (s *runtimeServer) webhookSecretsPath() string {
-	if s.root == "" {
+	store := s.catalog.currentStore()
+	if s.root == "" || store == nil || store.ActiveProfileID() == "" {
 		return ""
 	}
-	return filepath.Join(s.root, "bots-webhook-secrets.json")
+	pid := regexp.MustCompile(`[^A-Za-z0-9_-]`).ReplaceAllString(store.ActiveProfileID(), "_")
+	return filepath.Join(s.root, "bots-webhook-secrets-"+pid+".json")
 }
 
 func (w *webhookState) loadLocked(path string) {
-	if w.loaded {
+	if w.loaded && w.path == path {
 		return
 	}
+	w.path = path
 	w.secrets = map[string]webhookSecretEntry{}
 	if data, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(data, &w.secrets)
@@ -271,9 +281,13 @@ func (w *webhookState) loadLocked(path string) {
 // webhookSecret is the hook's current secret and, while its overlap lasts, the one it replaced.
 func (s *runtimeServer) webhookSecret(hookID string) (webhookSecretEntry, bool) {
 	w := s.webhooks()
+	path := s.webhookSecretsPath()
+	if path == "" {
+		return webhookSecretEntry{}, false
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.loadLocked(s.webhookSecretsPath())
+	w.loadLocked(path)
 	e, ok := w.secrets[hookID]
 	return e, ok
 }
@@ -288,13 +302,22 @@ func (s *runtimeServer) editWebhookSecret(hookID string, fn func(e *webhookSecre
 	defer w.mu.Unlock()
 	w.loadLocked(path)
 	e, ok := w.secrets[hookID]
-	if !fn(&e, ok) {
-		delete(w.secrets, hookID)
-	} else {
-		w.secrets[hookID] = e
+	next := make(map[string]webhookSecretEntry, len(w.secrets)+1)
+	for k, v := range w.secrets {
+		next[k] = v
 	}
-	data, _ := json.Marshal(w.secrets)
-	return orcad.WritePrivateFileAtomic(path, data)
+	if !fn(&e, ok) {
+		delete(next, hookID)
+	} else {
+		next[hookID] = e
+	}
+	// On disk first: a key nobody could read back after a restart never goes live.
+	data, _ := json.Marshal(next)
+	if err := orcad.WritePrivateFileAtomic(path, data); err != nil {
+		return err
+	}
+	w.secrets = next
+	return nil
 }
 
 // ---------- hooks ----------
