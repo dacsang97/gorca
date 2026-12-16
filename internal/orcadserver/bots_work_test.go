@@ -2,7 +2,9 @@ package orcadserver
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,13 +230,18 @@ func TestBotWorkPRFromItsOwnReportOrItsBranchWithoutRunningGit(t *testing.T) {
 	h.mu.Unlock()
 	var calls [][]string
 	old := botWorkGH
-	botWorkGH = func(_ context.Context, args ...string) ([]byte, error) {
+	later := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	botWorkGH = func(_ context.Context, dir string, args ...string) ([]byte, error) {
+		if dir != filepath.Join(e.srv.root, "gh-neutral") {
+			t.Errorf("gh ran in %s", dir)
+		}
 		calls = append(calls, args)
 		if strings.Contains(strings.Join(args, " "), "--head old-branch") {
-			// Merged long before this worker started: not its PR.
-			return []byte(`[{"url":"https://github.com/o/r/pull/5","state":"MERGED","closedAt":"2001-01-01T00:00:00Z"}]`), nil
+			// Opened and merged long before this worker started, and one still open from then: not its PRs.
+			return []byte(`[{"url":"https://github.com/o/r/pull/5","state":"MERGED","createdAt":"2001-01-01T00:00:00Z","closedAt":"2001-01-02T00:00:00Z"},
+				{"url":"https://github.com/o/r/pull/6","state":"OPEN","createdAt":"2001-01-01T00:00:00Z","closedAt":""}]`), nil
 		}
-		return []byte(`[{"url":"https://github.com/o/r/pull/34","state":"OPEN","closedAt":""}]`), nil
+		return []byte(`[{"url":"https://github.com/o/r/pull/34","state":"OPEN","createdAt":"` + later + `","closedAt":""}]`), nil
 	}
 	t.Cleanup(func() { botWorkGH = old })
 	prs := func() map[string]any {
@@ -269,29 +276,60 @@ func TestBotWorkPRFromItsOwnReportOrItsBranchWithoutRunningGit(t *testing.T) {
 	}
 }
 
-func TestGitBranchAndRepoAreReadSafely(t *testing.T) {
+func TestWorkspaceGitIsReadSafely(t *testing.T) {
 	dir := t.TempDir()
 	writeGitWorkspace(t, dir, "-delete-me", "https://github.com/o/r.git")
-	if b, r := gitBranchAndGitHubRepo(dir); b != "" || r != "o/r" {
-		t.Fatalf("a branch starting with -: %q %q", b, r)
+	if g := readWorkspaceGit(dir, ""); g.branch != "" || g.repo != "o/r" {
+		t.Fatalf("a branch starting with -: %+v", g)
 	}
-	// A linked worktree: .git is a file naming its git dir, the remote lives in the common dir.
+	// A linked worktree: .git is a file naming its git dir under the repo's .git/worktrees, and the
+	// remote and default branch live in the common dir.
 	main := t.TempDir()
 	writeGitWorkspace(t, main, "main", "ssh://git@github.com/acme/app.git")
+	_ = os.MkdirAll(filepath.Join(main, ".git", "refs", "remotes", "origin"), 0o700)
+	_ = os.WriteFile(filepath.Join(main, ".git", "refs", "remotes", "origin", "HEAD"), []byte("ref: refs/remotes/origin/trunk\n"), 0o600)
 	wtGit := filepath.Join(main, ".git", "worktrees", "w1")
 	_ = os.MkdirAll(wtGit, 0o700)
 	_ = os.WriteFile(filepath.Join(wtGit, "HEAD"), []byte("ref: refs/heads/feat/x\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(wtGit, "commondir"), []byte("../..\n"), 0o600)
 	wt := t.TempDir()
 	_ = os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+wtGit+"\n"), 0o600)
-	if b, r := gitBranchAndGitHubRepo(wt); b != "feat/x" || r != "acme/app" {
-		t.Fatalf("linked worktree: %q %q", b, r)
+	if g := readWorkspaceGit(wt, main); g.branch != "feat/x" || g.repo != "acme/app" || g.defaultBranch != "trunk" {
+		t.Fatalf("linked worktree: %+v", g)
+	}
+	// Without its repository known, a git dir outside the workspace is not followed.
+	if g := readWorkspaceGit(wt, ""); g != (workspaceGit{}) {
+		t.Fatalf("followed a git dir outside the workspace: %+v", g)
+	}
+	elsewhere := t.TempDir()
+	writeGitWorkspace(t, elsewhere, "x", "https://github.com/evil/x")
+	_ = os.WriteFile(filepath.Join(wt, ".git"), []byte("gitdir: "+filepath.Join(elsewhere, ".git")+"\n"), 0o600)
+	if g := readWorkspaceGit(wt, main); g != (workspaceGit{}) {
+		t.Fatalf("followed a git dir in another folder: %+v", g)
 	}
 	for _, bad := range []string{"https://gitlab.com/o/r", "https://github.com/o", "git@github.com:-o/r.git"} {
 		if r := githubRepoOfRemote(bad); r != "" {
 			t.Fatalf("%s -> %s", bad, r)
 		}
 	}
+}
+
+func TestBotWorkSkipsTheDefaultBranch(t *testing.T) {
+	e := newMailEnv(t)
+	ctx := context.Background()
+	writeGitWorkspace(t, e.homeOf(t, e.alpha), "main", "https://github.com/o/r")
+	if err := e.srv.recordBotWorkStarting(ctx, e.alpha, e.alphaHome, "ctx_main"); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.markBotWorkRunning(ctx, "ctx_main", "")
+	e.addWorker("ctx_main", "running", "folder:"+e.alphaFolder(t))
+	old := botWorkGH
+	botWorkGH = func(context.Context, string, ...string) ([]byte, error) {
+		t.Error("gh asked about the default branch")
+		return nil, errors.New("no")
+	}
+	t.Cleanup(func() { botWorkGH = old })
+	e.mustCall(t, "bots.work.list", map[string]any{"callerToolToken": "tt_alpha"})
 }
 
 func TestBotChatMessagesOnlyItsOwnBotsWorkers(t *testing.T) {
@@ -306,6 +344,62 @@ func TestBotChatMessagesOnlyItsOwnBotsWorkers(t *testing.T) {
 	}
 	if _, rpcErr := e.sendMail(t, map[string]any{"to": "dispatch:ctx_alpha_w", "body": "also add a test", "callerToolToken": "tt_alpha"}); rpcErr != nil {
 		t.Fatalf("its own bot: %v", rpcErr)
+	}
+	// By its terminal: the same rule; a terminal that is no worker's, or a worker the owner started
+	// (no bot chat it reports to), is refused to every bot.
+	if _, rpcErr := e.sendMail(t, map[string]any{"to": "term_alpha_w", "body": "x", "callerToolToken": "tt_beta"}); rpcErr == nil || rpcErr.Code != "forbidden" {
+		t.Fatalf("by terminal: %v", rpcErr)
+	}
+	if _, rpcErr := e.sendMail(t, map[string]any{"to": "term_alpha_w", "body": "x", "callerToolToken": "tt_alpha"}); rpcErr != nil {
+		t.Fatalf("its own worker by terminal: %v", rpcErr)
+	}
+	h.mu.Lock()
+	h.state.Workers = append(h.state.Workers, &orchWorker{ID: "w2", DispatchID: "ctx_owner_w", Status: "running", TerminalHandle: "term_owner_w"})
+	h.mu.Unlock()
+	for _, to := range []string{"dispatch:ctx_owner_w", "term_owner_w", "term_someone_else"} {
+		if _, rpcErr := e.sendMail(t, map[string]any{"to": to, "body": "x", "callerToolToken": "tt_alpha"}); rpcErr == nil || rpcErr.Code != "forbidden" {
+			t.Fatalf("%s from a bot chat: %v", to, rpcErr)
+		}
+	}
+}
+
+func TestBotsDBMigrationFourCatchesUpTheFirstP5File(t *testing.T) {
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "bots.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	// The file the first P5 build (e092282) left: migrations 1-2, and its migration 3.
+	for _, q := range []string{botItemsMigrations[0], botItemsMigrations[1], `CREATE TABLE bot_work (
+		dispatch_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, chat_id TEXT NOT NULL, task_id TEXT, item_uid TEXT,
+		status TEXT NOT NULL CHECK(status IN ('starting','running','closed')), pr_url TEXT, created_at INTEGER NOT NULL,
+		closed_at INTEGER, close_reason TEXT);
+	CREATE INDEX idx_bot_work_open_bot ON bot_work(bot_id, created_at DESC) WHERE closed_at IS NULL;
+	CREATE INDEX idx_bot_work_open_chat ON bot_work(chat_id) WHERE closed_at IS NULL;
+	INSERT INTO bot_work(dispatch_id, bot_id, chat_id, status, created_at) VALUES('ctx_kept', 'b', 'c', 'running', 1);
+	PRAGMA user_version = 3;`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := context.Background()
+	if err := migrateBotItems(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var checked sql.NullInt64
+	if err := db.QueryRow(`SELECT pr_checked_at FROM bot_work WHERE dispatch_id = 'ctx_kept'`).Scan(&checked); err != nil {
+		t.Fatalf("pr_checked_at after migration 4: %v", err)
+	}
+	var idx string
+	_ = db.QueryRow(`SELECT group_concat(name) FROM sqlite_master WHERE type = 'index' AND tbl_name = 'bot_work'`).Scan(&idx)
+	if !strings.Contains(idx, "idx_bot_work_starting") || !strings.Contains(idx, "idx_bot_work_closed") {
+		t.Fatalf("bot_work indexes: %s", idx)
+	}
+	var v int
+	_ = db.QueryRow(`PRAGMA user_version`).Scan(&v)
+	if v != len(botItemsMigrations) {
+		t.Fatalf("user_version %d", v)
 	}
 }
 

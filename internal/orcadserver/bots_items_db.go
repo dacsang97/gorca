@@ -88,6 +88,41 @@ var botItemsMigrations = []string{
 	CREATE INDEX IF NOT EXISTS idx_bot_work_open_chat ON bot_work(chat_id) WHERE closed_at IS NULL;
 	CREATE INDEX IF NOT EXISTS idx_bot_work_starting ON bot_work(created_at) WHERE status = 'starting';
 	CREATE INDEX IF NOT EXISTS idx_bot_work_closed ON bot_work(bot_id, closed_at DESC) WHERE closed_at IS NOT NULL;`,
+	// 4: a bots.db made by the first P5 build (migration 3 without pr_checked_at and its last two
+	// indexes) catches up; botItemsGoSteps adds the column.
+	`CREATE INDEX IF NOT EXISTS idx_bot_work_starting ON bot_work(created_at) WHERE status = 'starting';
+	CREATE INDEX IF NOT EXISTS idx_bot_work_closed ON bot_work(bot_id, closed_at DESC) WHERE closed_at IS NOT NULL;`,
+}
+
+// botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite
+// can't say conditionally (ADD COLUMN only when missing).
+var botItemsGoSteps = map[int]func(ctx context.Context, tx *sql.Tx) error{
+	3: func(ctx context.Context, tx *sql.Tx) error {
+		has, err := sqliteHasColumn(ctx, tx, "bot_work", "pr_checked_at")
+		if err != nil || has {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `ALTER TABLE bot_work ADD COLUMN pr_checked_at INTEGER`)
+		return err
+	},
+}
+
+func sqliteHasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // botItemsDB is the active profile's bots.db, opened (and migrated) on first use. One writer
@@ -142,6 +177,12 @@ func migrateBotItems(ctx context.Context, db *sql.DB) error {
 		}
 		if version == len(botItemsMigrations) {
 			return tx.Rollback()
+		}
+		if step := botItemsGoSteps[version]; step != nil {
+			if err := step(ctx, tx); err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("bots.db migration %d: %w", version+1, err)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, botItemsMigrations[version]); err != nil {
 			_ = tx.Rollback()

@@ -389,7 +389,7 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 		p.From = callerMailbox
 	}
 	p.VerifiedTerminal = s.verifiedTerminal(ctx, p.CallerTerminal, p.CallerTerminalToken)
-	if callerMailbox != "" && strings.HasPrefix(strings.TrimSpace(p.To), "dispatch:") {
+	if to := strings.TrimSpace(p.To); callerMailbox != "" && (strings.HasPrefix(to, "dispatch:") || strings.HasPrefix(to, "term_")) {
 		if rpcErr := s.botMayMessageWorker(strings.TrimPrefix(callerMailbox, botMailboxPrefix), strings.TrimSpace(p.To)); rpcErr != nil {
 			return nil, rpcErr
 		}
@@ -736,8 +736,9 @@ func (s *runtimeServer) launchCreatedWorktreeAgent(ctx context.Context, raw json
 	return map[string]any{"agent": agent, "terminal": item.Terminal, "tabId": item.ID}, nil
 }
 
-// botMayMessageWorker: a bot's chat messages a worker only if one of that bot's chats started it
-// (the worker reports to it), so one bot can't steer another's workers.
+// botMayMessageWorker: a bot's chat messages a worker, by dispatch or by its terminal, only if one
+// of that bot's chats started it (the worker reports to it), so one bot can't steer another's
+// workers, or a worker the owner started. A terminal that is no worker's is refused too.
 func (s *runtimeServer) botMayMessageWorker(callerSession, to string) *orcarpc.RPCError {
 	callerBot := s.botOfChat(callerSession)
 	if callerBot == "" {
@@ -745,13 +746,17 @@ func (s *runtimeServer) botMayMessageWorker(callerSession, to string) *orcarpc.R
 	}
 	h := s.orchestration
 	h.mu.Lock()
+	w := h.workerLocked(to)
 	coordinator := ""
-	if w := h.workerLocked(to); w != nil {
+	if w != nil {
 		coordinator = w.CoordinatorTerminal
 	}
 	h.mu.Unlock()
-	if coordinator == "" {
-		return nil // no such dispatch: the send reports it
+	if w == nil {
+		if strings.HasPrefix(to, "dispatch:") {
+			return nil // no such dispatch: the send reports it
+		}
+		return rpcError("forbidden", "A bot messages workers, not other terminals")
 	}
 	owner := ""
 	if sid, ok := strings.CutPrefix(coordinator, botMailboxPrefix); ok {

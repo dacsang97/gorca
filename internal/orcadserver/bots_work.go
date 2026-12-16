@@ -12,6 +12,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -132,7 +133,7 @@ func (s *runtimeServer) reconcileBotWork(ctx context.Context) {
 			s.closeBotWork(ctx, id, "start_failed")
 		}
 	}
-	running, _ := s.queryBotWork(ctx, `status = 'running'`)
+	running, _ := s.queryBotWork(ctx, `status = 'running' AND closed_at IS NULL`)
 	for _, r := range running {
 		h.mu.Lock()
 		w := h.workerLocked(r.DispatchID)
@@ -206,7 +207,8 @@ func (s *runtimeServer) openBotWork(ctx context.Context, botID, chatID string) (
 const botWorkListQuery = `SELECT ` + botWorkColumns + ` FROM (
 	SELECT * FROM (SELECT * FROM bot_work WHERE bot_id = ?1 AND closed_at IS NULL ORDER BY created_at DESC LIMIT 200)
 	UNION ALL
-	SELECT * FROM (SELECT * FROM bot_work WHERE bot_id = ?1 AND closed_at IS NOT NULL AND closed_at >= ?2 ORDER BY closed_at DESC LIMIT 50))`
+	SELECT * FROM (SELECT * FROM bot_work WHERE bot_id = ?1 AND closed_at IS NOT NULL AND closed_at >= ?2 ORDER BY closed_at DESC LIMIT 50))
+	ORDER BY closed_at IS NOT NULL, created_at DESC`
 
 func (s *runtimeServer) listBotWork(ctx context.Context, botID string) ([]botWorkRow, error) {
 	db, err := s.botItemsDB()
@@ -268,9 +270,20 @@ func (s *runtimeServer) botWorkPR(ctx context.Context, r botWorkRow, ghBudget *i
 	if rpcErr != nil || wt.Path == "" {
 		return ""
 	}
-	branch, repo := gitBranchAndGitHubRepo(wt.Path)
+	repoDir := ""
+	for _, rp := range s.catalog.currentRepos() {
+		if rp.ID == wt.RepoID {
+			repoDir = rp.Path
+		}
+	}
+	g := readWorkspaceGit(wt.Path, repoDir)
+	repo, branch := g.repo, g.branch
 	if repo == "" {
 		return ""
+	}
+	// The default branch's PRs are anyone's, not this worker's.
+	if branch == g.defaultBranch || branch == "main" || branch == "master" {
+		branch = ""
 	}
 	found := ""
 	if m := botPRURLExact.FindStringSubmatch(reported); m != nil && strings.EqualFold(m[1]+"/"+m[2], repo) {
@@ -282,7 +295,7 @@ func (s *runtimeServer) botWorkPR(ctx context.Context, r botWorkRow, ghBudget *i
 		(!r.PRCheckedAt.Valid || now-r.PRCheckedAt.Int64 >= botWorkPRRecheck.Milliseconds()) {
 		*ghBudget--
 		asked = true
-		if url := botWorkBranchPR(ctx, repo, branch, workerCreated); botPRURLExact.MatchString(url) {
+		if url := botWorkBranchPR(ctx, s.ghNeutralDir(), repo, branch, workerCreated); botPRURLExact.MatchString(url) {
 			found = url
 		}
 	}
@@ -299,69 +312,113 @@ func (s *runtimeServer) botWorkPR(ctx context.Context, r botWorkRow, ghBudget *i
 	return found
 }
 
-// botWorkBranchPR is the PR of repo's branch: one still open, or one closed or merged since the
-// worker started. Tests replace it, or botWorkGH under it.
-var botWorkBranchPR = func(ctx context.Context, repo, branch string, since int64) string {
-	out, err := botWorkGH(ctx, "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
-		"--json", "url,state,closedAt", "--limit", "5")
+// botWorkBranchPR is the PR of repo's branch made for this worker: opened after it started, still
+// open or closed since. Tests replace it, or botWorkGH under it.
+var botWorkBranchPR = func(ctx context.Context, neutralDir, repo, branch string, since int64) string {
+	out, err := botWorkGH(ctx, neutralDir, "pr", "list", "--repo", repo, "--head", branch, "--state", "all",
+		"--json", "url,state,createdAt,closedAt", "--limit", "5")
 	if err != nil {
 		return ""
 	}
 	var prs []struct {
-		URL      string `json:"url"`
-		State    string `json:"state"`
-		ClosedAt string `json:"closedAt"`
+		URL       string `json:"url"`
+		State     string `json:"state"`
+		CreatedAt string `json:"createdAt"`
+		ClosedAt  string `json:"closedAt"`
 	}
 	if json.Unmarshal(out, &prs) != nil {
 		return ""
 	}
-	for _, pr := range prs {
-		if strings.EqualFold(pr.State, "open") {
-			return pr.URL
+	at := func(v string) int64 {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return 0
 		}
-		if t, err := time.Parse(time.RFC3339, pr.ClosedAt); err == nil && t.UnixMilli() >= since {
+		return t.UnixMilli()
+	}
+	for _, pr := range prs {
+		if at(pr.CreatedAt) < since {
+			continue // older than the worker: someone else's
+		}
+		if strings.EqualFold(pr.State, "open") || at(pr.ClosedAt) >= since {
 			return pr.URL
 		}
 	}
 	return ""
 }
 
-// botWorkGH runs gh from a neutral folder, never a worker's workspace (whose git config a worker
-// controls).
-var botWorkGH = func(ctx context.Context, args ...string) ([]byte, error) {
+// botWorkGH runs gh, with a timeout, from dir: a folder of Orca's own, never a worker's workspace
+// (whose git config a worker controls).
+var botWorkGH = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	if dir == "" {
+		return nil, errors.New("no neutral folder for gh")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	cmd := ghCommand(ctx, args...)
-	cmd.Dir = os.TempDir()
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GIT_CONFIG_NOSYSTEM=1")
 	return cmd.Output()
 }
 
-// gitBranchAndGitHubRepo reads a workspace's checked-out branch and its origin's owner/repo from
-// its git files, without running git. Either is "" when it can't be read or is not safe to pass on.
-func gitBranchAndGitHubRepo(dir string) (string, string) {
-	gitDir := filepath.Join(dir, ".git")
-	st, err := os.Lstat(gitDir)
-	if err != nil {
-		return "", ""
+// ghNeutralDir is an empty folder of orcad's own (0700) that gh runs in.
+func (s *runtimeServer) ghNeutralDir() string {
+	if s.root == "" {
+		return ""
 	}
-	if st.Mode().IsRegular() {
-		data, err := readSmallFile(gitDir)
+	dir := filepath.Join(s.root, "gh-neutral")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	return dir
+}
+
+// workspaceGit is what a workspace's git files say, read without running git: the checked-out
+// branch, the default branch (origin/HEAD), and origin's GitHub owner/repo. Any of them is ""
+// when it can't be read or is not safe to pass on.
+type workspaceGit struct{ branch, defaultBranch, repo string }
+
+// readWorkspaceGit reads dir's git files. A linked worktree's .git file must name a git dir inside
+// dir or under repoDir/.git/worktrees, and its commondir must be dir/.git or repoDir/.git; every
+// file read must be a regular file (never a link, FIFO or device), so a worker can't point Orca
+// at something else or make it wait.
+func readWorkspaceGit(dir, repoDir string) workspaceGit {
+	var out workspaceGit
+	dotGit := filepath.Join(dir, ".git")
+	st, err := os.Lstat(dotGit)
+	if err != nil {
+		return out
+	}
+	gitDir := dotGit
+	allowedCommon := []string{dotGit}
+	if repoDir != "" {
+		allowedCommon = append(allowedCommon, filepath.Join(repoDir, ".git"))
+	}
+	switch {
+	case st.Mode().IsRegular():
+		data, err := readSmallFile(dotGit)
 		line := strings.TrimSpace(string(data))
 		if err != nil || !strings.HasPrefix(line, "gitdir:") {
-			return "", ""
+			return out
 		}
 		gitDir = strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
 		if !filepath.IsAbs(gitDir) {
 			gitDir = filepath.Join(dir, gitDir)
 		}
-	} else if !st.IsDir() {
-		return "", ""
+		gitDir = filepath.Clean(gitDir)
+		okDir := pathWithin(dir, gitDir)
+		if repoDir != "" && pathWithin(filepath.Join(repoDir, ".git", "worktrees"), gitDir) {
+			okDir = true
+		}
+		if !okDir {
+			return out
+		}
+	case !st.IsDir():
+		return out
 	}
-	branch := ""
 	if data, err := readSmallFile(filepath.Join(gitDir, "HEAD")); err == nil {
 		if ref, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "ref: refs/heads/"); ok && safeBranchName(ref) {
-			branch = ref
+			out.branch = ref
 		}
 	}
 	common := gitDir
@@ -370,21 +427,42 @@ func gitBranchAndGitHubRepo(dir string) (string, string) {
 		if !filepath.IsAbs(c) {
 			c = filepath.Join(gitDir, c)
 		}
-		common = c
+		common = filepath.Clean(c)
 	}
-	repo := ""
+	inAllowed := false
+	for _, a := range allowedCommon {
+		if filepath.Clean(a) == common || common == gitDir {
+			inAllowed = true
+		}
+	}
+	if !inAllowed {
+		return out
+	}
+	if data, err := readSmallFile(filepath.Join(common, "refs", "remotes", "origin", "HEAD")); err == nil {
+		if ref, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "ref: refs/remotes/origin/"); ok && safeBranchName(ref) {
+			out.defaultBranch = ref
+		}
+	}
 	if data, err := readSmallFile(filepath.Join(common, "config")); err == nil {
-		repo = githubRepoOfRemote(gitConfigOriginURL(string(data)))
+		out.repo = githubRepoOfRemote(gitConfigOriginURL(string(data)))
 	}
-	return branch, repo
+	return out
+}
+
+// pathWithin: p is root or inside it (both cleaned, no links resolved).
+func pathWithin(root, p string) bool {
+	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(p))
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 func safeBranchName(b string) bool {
 	return botBranchName.MatchString(b) && !strings.HasPrefix(b, "-") && !strings.Contains(b, "..")
 }
 
+// readSmallFile reads at most 64 KB of a regular file; anything else (a link, a FIFO) is refused
+// without blocking.
 func readSmallFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := openRegularNoFollow(path)
 	if err != nil {
 		return nil, err
 	}
