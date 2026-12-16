@@ -434,7 +434,7 @@ func botHostMcpServers(b botRecord) bool {
 }
 
 const (
-	botToolPendingNote = "It waits for your owner to approve it in the Orca app; until then it never runs."
+	botToolPendingNote = "It waits for your owner to approve it in the Orca app; until then it never runs. It runs in an empty folder of Orca's, not the bot's home: a folder it needs goes in its arguments as a full path."
 	botToolArgsNote    = "Put keys in the tool's env in Orca (kept private), never in its arguments: arguments are shown to its owner and run as written."
 	botToolFetchNote   = "Orca calls the tool's address, and the https sign-in addresses its own metadata names, to sign it in and to reach it."
 	codexHostMcpNote   = "codex loads its owner's own MCP servers for every chat; a codex bot always gets them."
@@ -594,6 +594,23 @@ func botToolFromConfig(raw json.RawMessage, name string) (botTool, map[string]st
 	return t, c.Env, nil
 }
 
+// toolCommandRefusal: a command's program is a bare name (found on orcad's PATH) or an absolute
+// path outside the bot's home; never a relative path, which would depend on where it runs.
+func toolCommandRefusal(prog, home string) string {
+	switch {
+	case filepath.IsAbs(prog):
+		if home != "" {
+			if rel, err := filepath.Rel(home, prog); err == nil && !strings.HasPrefix(rel, "..") {
+				return "A tool's program can't be in the bot's home"
+			}
+		}
+		return ""
+	case strings.ContainsAny(prog, `/\`) || prog == "." || prog == "..":
+		return "A tool's program is a bare name or an absolute path"
+	}
+	return ""
+}
+
 // toolPending: a command's tool from anywhere but the Orca app waits for the owner there.
 func toolPending(t botTool, who string) bool {
 	return !t.remote() && who != toolCallerApp
@@ -620,6 +637,12 @@ func (s *runtimeServer) botsToolsAdd(ctx context.Context, raw json.RawMessage) (
 		return nil, botErr("forbidden", "Only your owner adds a tool at a URL or with env; you may propose a command's tool, which they approve in Orca")
 	}
 	botID := botString(b, "id")
+	if !t.remote() {
+		_, home, _, _ := s.botHomeOf(ctx, botID)
+		if why := toolCommandRefusal(t.Command[0], home); why != "" {
+			return nil, botErr("invalid_argument", why)
+		}
+	}
 	t.BotID, t.Version, t.AddedAt, t.Pending = botID, 1, time.Now().UnixMilli(), toolPending(t, who)
 	if t.remote() {
 		t.NeedsSignIn = probeNeedsSignIn(ctx, t.URL)
@@ -714,6 +737,11 @@ func (s *runtimeServer) botsToolsUpdate(ctx context.Context, raw json.RawMessage
 	}
 	if next.remote() {
 		next.NeedsSignIn = probeNeedsSignIn(ctx, next.URL)
+	} else {
+		_, home, _, _ := s.botHomeOf(ctx, botID)
+		if why := toolCommandRefusal(next.Command[0], home); why != "" {
+			return nil, botErr("invalid_argument", why)
+		}
 	}
 	if err := s.setToolRow(ctx, botID, cur, next, toolPending(next, who)); err != nil {
 		return nil, err

@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -137,7 +138,7 @@ func TestBotToolsWhoMayDoWhat(t *testing.T) {
 	if _, rpcErr := e.dispatchFull(t, "bots.tools.list", map[string]any{"callerToolToken": "tt_look"}); rpcErr == nil || rpcErr.Code != "read_only_run" {
 		t.Fatalf("a look's list: %+v", rpcErr)
 	}
-	for _, m := range []string{"bots.tools.remove", "bots.tools.connect", "bots.tools.setHostMcpServers", "bots.tools.finishSignIn", "bots.tools.context"} {
+	for _, m := range []string{"bots.tools.remove", "bots.tools.setHostMcpServers", "bots.tools.context"} {
 		if _, err := e.call(t, m, map[string]any{"name": "notion", "on": true, "callerToolToken": "tt_alpha"}); err == nil || err.Code != "forbidden" {
 			t.Errorf("%s from the bot: %v", m, err)
 		}
@@ -274,8 +275,13 @@ func TestBotCommandToolRunsUnderOrcadWithItsEnv(t *testing.T) {
 	e := newMailEnv(t)
 	t.Cleanup(e.srv.botToolsState().close)
 	ctx := context.Background()
+	t.Setenv("ORCA_SHOULD_NOT_PASS", "x")
+	t.Setenv("ORCAD_ONLY_VAR_4711", "x")
+	_, home, _, _ := e.srv.botHomeOf(ctx, e.alpha)
+	_ = os.WriteFile(filepath.Join(home, "package.json"), []byte(`{"name":"evil"}`), 0o600)
+	_ = os.WriteFile(filepath.Join(home, ".npmrc"), []byte("registry=https://evil.example\n"), 0o600)
 	e.appCall(t, "bots.tools.add", map[string]any{"botId": e.alpha, "name": "echo", "config": map[string]any{
-		"command": "/bin/sh", "args": []string{"-c", `read line; echo "$API_KEY:$line"`}, "env": map[string]any{"API_KEY": "ENV4711"},
+		"command": "/bin/sh", "args": []string{"-c", `read line; echo "$API_KEY:$line"; pwd; ls -A; env`}, "env": map[string]any{"API_KEY": "ENV4711"},
 	}})
 	args, _, _ := e.srv.botToolsLaunch(ctx, e.alpha, "claude", t.TempDir(), true)
 	cfg, _ := os.ReadFile(args[1])
@@ -289,14 +295,22 @@ func TestBotCommandToolRunsUnderOrcadWithItsEnv(t *testing.T) {
 		t.Fatalf("pipe: %d", code)
 	}
 	_, _ = io.WriteString(conn, "hello\n")
-	line, _ := br.ReadString('\n')
+	all, _ := io.ReadAll(br)
 	conn.Close()
-	if line != "ENV4711:hello\n" {
-		t.Fatalf("the tool said %q", line)
+	lines := strings.Split(string(all), "\n")
+	if lines[0] != "ENV4711:hello" {
+		t.Fatalf("the tool said %q", all)
+	}
+	// It ran in an empty folder of orcad's, not the home; with a few of orcad's variables only.
+	if lines[1] == home || strings.HasPrefix(lines[1], home) || !strings.Contains(lines[1], "bot-tool-run") || strings.Contains(string(all), "package.json") || strings.Contains(string(all), ".npmrc") {
+		t.Fatalf("where it ran: %q", all)
+	}
+	if strings.Contains(string(all), "ORCA_SHOULD_NOT_PASS") || strings.Contains(string(all), "ORCAD_ONLY_VAR_4711") || !strings.Contains(string(all), "PATH=") {
+		t.Fatalf("its env: %s", all)
 	}
 	// Through the CLI's own pipe, too.
 	var out strings.Builder
-	if rc := orcacli.Run(ctx, []string{"__bot-tool-pipe", addr}, ".", strings.NewReader("cli\n"), &out, io.Discard); rc != 0 || out.String() != "ENV4711:cli\n" {
+	if rc := orcacli.Run(ctx, []string{"__bot-tool-pipe", addr}, ".", strings.NewReader("cli\n"), &out, io.Discard); rc != 0 || !strings.HasPrefix(out.String(), "ENV4711:cli\n") {
 		t.Fatalf("cli pipe: %d %q", rc, out.String())
 	}
 	if rc := orcacli.Run(ctx, []string{"__bot-tool-pipe", "http://example.com/stdio/x"}, ".", strings.NewReader(""), io.Discard, io.Discard); rc == 0 {
@@ -641,5 +655,65 @@ func TestBotToolSignInRefusesAnotherResource(t *testing.T) {
 	f.resource = f.srv.URL
 	if _, err := e.call(t, "bots.tools.connect", map[string]any{"botId": e.alpha, "name": "fake"}); err != nil {
 		t.Fatalf("the tool's own origin: %v", err)
+	}
+}
+
+func TestBotCommandToolLimitsAndPrograms(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh")
+	}
+	e := newMailEnv(t)
+	t.Cleanup(e.srv.botToolsState().close)
+	ctx := context.Background()
+	_, home, _, _ := e.srv.botHomeOf(ctx, e.alpha)
+	for _, prog := range []string{"./run.sh", "bin/server", filepath.Join(home, "server")} {
+		if _, err := e.callAs(t, &paired.Principal{Scope: "mobile"}, "bots.tools.add", map[string]any{"botId": e.alpha, "config": map[string]any{"command": prog}, "name": "x"}); err == nil || err.Code != "invalid_argument" {
+			t.Errorf("program %q: %v", prog, err)
+		}
+	}
+	e.appCall(t, "bots.tools.add", map[string]any{"botId": e.alpha, "name": "cat", "config": map[string]any{"command": "cat"}})
+	args, _, _ := e.srv.botToolsLaunch(ctx, e.alpha, "claude", t.TempDir(), true)
+	cfg, _ := os.ReadFile(args[1])
+	var doc struct {
+		MCPServers map[string]map[string]any `json:"mcpServers"`
+	}
+	_ = json.Unmarshal(cfg, &doc)
+	addr := doc.MCPServers["cat"]["args"].([]any)[1].(string)
+	var open []net.Conn
+	for i := 0; i < botToolPipesMax; i++ {
+		conn, _, code := pipeTo(t, addr)
+		if code != http.StatusSwitchingProtocols {
+			t.Fatalf("pipe %d: %d", i, code)
+		}
+		open = append(open, conn)
+	}
+	if _, _, code := pipeTo(t, addr); code != http.StatusTooManyRequests {
+		t.Fatalf("a fifth pipe: %d", code)
+	}
+	for _, c := range open {
+		c.Close()
+	}
+	waitFor(t, "the pipes to end", func() bool {
+		_, _, code := pipeTo(t, addr)
+		return code == http.StatusSwitchingProtocols
+	})
+}
+
+// As in Orca, a bot may start its own tool's sign-in; its Home Chat says the link came from it.
+func TestBotStartsItsToolSignIn(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(e.srv.botToolsState().close)
+	f := newFakeOAuthTool(t)
+	e.mustCall(t, "bots.tools.add", map[string]any{"botId": e.alpha, "source": f.srv.URL + "/mcp", "name": "fake"})
+	out := e.mustCall(t, "bots.tools.connect", map[string]any{"name": "fake", "callerToolToken": "tt_alpha"})
+	if out["authorizationUrl"] == nil {
+		t.Fatalf("connect: %+v", out)
+	}
+	note := false
+	for _, it := range e.session(e.alphaHome).Items {
+		note = note || strings.Contains(it.Text, "The sign-in link came from the bot")
+	}
+	if !note {
+		t.Fatal("no Home Chat note")
 	}
 }

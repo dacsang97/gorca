@@ -23,14 +23,18 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
 )
 
 const (
+	botToolPipesMax     = 4
 	botToolPipeProtocol = "orca-stdio"
 	botToolBodyMax      = 8 << 20
 	botToolMetaMax      = 1 << 20
@@ -49,6 +53,7 @@ type botToolsState struct {
 	client     *http.Client
 	refreshing map[string]*sync.Mutex // botID\x00name -> one refresh at a time for that tool
 	pipes      map[*exec.Cmd]bool     // commands' tools running for an agent, ended with the front
+	pipeCount  map[string]int         // botID\x00name -> pipes running
 }
 
 type botToolKey struct{ botID, name string }
@@ -65,7 +70,7 @@ type botToolFlow struct {
 func (s *runtimeServer) botToolsState() *botToolsState {
 	s.botToolsOnce.Do(func() {
 		s.botToolsSt = &botToolsState{
-			keys: map[string]botToolKey{}, keyOf: map[string]string{}, flows: map[string]*botToolFlow{}, refreshing: map[string]*sync.Mutex{}, pipes: map[*exec.Cmd]bool{},
+			keys: map[string]botToolKey{}, keyOf: map[string]string{}, flows: map[string]*botToolFlow{}, refreshing: map[string]*sync.Mutex{}, pipes: map[*exec.Cmd]bool{}, pipeCount: map[string]int{},
 			client: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		}
 	})
@@ -159,6 +164,34 @@ func (st *botToolsState) close() {
 	}
 }
 
+// botToolRunDir is a fresh empty private folder of orcad's for one run of a bot's command tool.
+func (s *runtimeServer) botToolRunDir(botID string) (string, error) {
+	store := s.catalog.currentStore()
+	if s.root == "" || store == nil {
+		return "", errors.New("no orcad folder")
+	}
+	base := filepath.Join(s.root, "bot-tool-run", safeFileID(store.ActiveProfileID()), safeFileID(botID))
+	if err := orcad.EnsurePrivateDir(base); err != nil {
+		return "", err
+	}
+	return os.MkdirTemp(base, "run-")
+}
+
+// toolBaseEnv: what a command's tool gets of orcad's environment (no ORCA_* or anything else).
+func toolBaseEnv() []string {
+	keep := []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SHELL"}
+	if runtime.GOOS == "windows" {
+		keep = append(keep, "SystemRoot", "SystemDrive", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PATHEXT", "ComSpec", "USERNAME", "ProgramFiles", "ProgramData")
+	}
+	var env []string
+	for _, k := range keep {
+		if v, ok := os.LookupEnv(k); ok {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
 // serveBotToolPipe runs a command's tool for the agent that holds its key: orcad starts it, in the
 // bot's home, with its env from the private file, and the connection becomes its stdin and stdout.
 func (s *runtimeServer) serveBotToolPipe(w http.ResponseWriter, r *http.Request) {
@@ -182,11 +215,37 @@ func (s *runtimeServer) serveBotToolPipe(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "no pipe", http.StatusInternalServerError)
 		return
 	}
-	cmd := exec.Command(t.Command[0], t.Command[1:]...)
-	if _, home, _, hErr := s.botHomeOf(ctx, tk.botID); hErr == nil {
-		cmd.Dir = home
+	_, home, _, _ := s.botHomeOf(ctx, tk.botID)
+	if toolCommandRefusal(t.Command[0], home) != "" {
+		http.NotFound(w, r)
+		return
 	}
-	cmd.Env = os.Environ()
+	// At most a few at once per tool: an agent that opens pipes in a loop gets no more.
+	id := tk.botID + "\x00" + tk.name
+	st.mu.Lock()
+	if st.pipeCount[id] >= botToolPipesMax {
+		st.mu.Unlock()
+		http.Error(w, "too many", http.StatusTooManyRequests)
+		return
+	}
+	st.pipeCount[id]++
+	st.mu.Unlock()
+	defer func() {
+		st.mu.Lock()
+		st.pipeCount[id]--
+		st.mu.Unlock()
+	}()
+	// It runs in an empty folder of orcad's own (never the bot's home, whose package.json or
+	// .npmrc would change what it runs), with only a few of orcad's variables and its own env.
+	dir, err := s.botToolRunDir(tk.botID)
+	if err != nil {
+		http.Error(w, "no pipe", http.StatusInternalServerError)
+		return
+	}
+	defer os.RemoveAll(dir)
+	cmd := exec.Command(t.Command[0], t.Command[1:]...)
+	cmd.Dir = dir
+	cmd.Env = toolBaseEnv()
 	for k, v := range s.botToolSecrets(tk.botID)[t.Name].Env {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
@@ -534,7 +593,7 @@ func sameSchemeSafe(raw string) bool {
 func (s *runtimeServer) botsToolsConnect(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, false)
+	b, who, err := s.toolsBotFor(ctx, raw, p, true)
 	if err != nil {
 		return nil, err
 	}
@@ -546,6 +605,7 @@ func (s *runtimeServer) botsToolsConnect(ctx context.Context, raw json.RawMessag
 	if !t.remote() {
 		return nil, botErr("invalid_argument", "Only a tool at a URL signs in; a command's tool gets what it needs from its own setup")
 	}
+	byBot := who == toolCallerBot
 	st := s.botToolsState()
 	front, err := st.ensureFront(s)
 	if err != nil {
@@ -619,7 +679,14 @@ func (s *runtimeServer) botsToolsConnect(ctx context.Context, raw json.RawMessag
 	if strings.Contains(authEP, "?") {
 		sep = "&"
 	}
-	return map[string]any{"authorizationUrl": authEP + sep + q.Encode(), "flowId": f.id}, nil
+	authURL := authEP + sep + q.Encode()
+	if byBot {
+		// As in Orca, a bot may start its tool's sign-in; its owner sees where the link came from.
+		if home := botString(b, "chatSessionId"); home != "" {
+			s.postOrcaNoteItem(home, fmt.Sprintf("%s started a sign-in for its tool %q at %s. The sign-in link came from the bot: open it only if you meant this tool to sign in.", botString(b, "name"), t.Name, t.shortDetail()))
+		}
+	}
+	return map[string]any{"authorizationUrl": authURL, "flowId": f.id}, nil
 }
 
 // finishBotToolFlow ends the sign-in a state names, with the code the browser brought back.
@@ -692,7 +759,7 @@ func (s *runtimeServer) serveBotToolCallback(w http.ResponseWriter, r *http.Requ
 func (s *runtimeServer) botsToolsFinishSignIn(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, false)
+	b, _, err := s.toolsBotFor(ctx, raw, p, true)
 	if err != nil {
 		return nil, err
 	}
