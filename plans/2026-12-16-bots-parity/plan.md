@@ -88,7 +88,7 @@ The core is P1–P8: about **23.5 base days plus 10.5 padding, so about 34 days*
 - Name rules: at most 64 characters, no control characters, unique case-insensitively. The default name is "New bot", then "New bot 2", and so on.
 - All writes go through one serialized controller.
 
-**Already imported Orca records.** Profile import already copies the `bots` domain (`profile/import.go:735`, `scrubMachineBoundSafeStorageBlobsTx`) and old sessions (`importLegacySQLiteSessions`). On load, a record counts as **imported from Orca** when its home does not resolve under `<profileRoot>/bots`. That means its `folderWorkspaceId` names no folder workspace whose path is under the bots root (Orca's homes are under `~/.orca/bots`), or it has no such workspace at all. Detection uses the path, not a marker, so a bot made earlier by GOrca's old `bots.create` stub (no home) is treated the same way: it has no home, so it cannot run, and it needs one created. Such records are **normalized**:
+**Already imported Orca records.** Profile import already copies the `bots` domain (`profile/import.go:735`, `scrubMachineBoundSafeStorageBlobsTx`) and old sessions (`importLegacySQLiteSessions`). GOrca stamps `homeOrigin: "gorca"` on every bot it creates or imports. On load, a record counts as **imported from Orca** only when it has **no such marker and** its home does not sit directly in `<profileRoot>/bots` (its `folderWorkspaceId` names no folder workspace there). So an Orca record or an older GOrca stub record (no marker, no home) is normalized. A marked GOrca bot that lost its folder workspace is **not** normalized: it reports `status: home_missing`, keeps `chatSessionId` and its other ids, and `bots.home.restore` re-adds `<root>/<folder>` (when its `bot.json` is this bot's) or makes a new home. Such records are **normalized**:
 - `status: imported`, `paused: true`;
 - `chatSessionId`, `chatStartedAt` and `chatAgent` cleared, along with every Orca session or dispatch id in the record (`handedPairedWorkspaces`, `cancelledWaits`, `acceptedOffers`, `homePermissionFollowed` keys);
 - `folderWorkspaceId` cleared;
@@ -102,6 +102,8 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 - Path: `<profileRoot>/bots/<slug>`, a folder workspace in a hidden "Bots" project group.
 - Generated files, rewritten when they change: `AGENTS.md`, `CLAUDE.md`, `bot.json`.
 - Seeded once: `SOUL.md`, `MEMORY.md`, `memory/`.
+
+**Home I/O through `os.Root`** (security review of #172): every write, mkdir, rename and read in a home goes through an `os.Root` opened from the bots root, and the home must be a direct child of it, so a folder swapped for a link between a check and a write cannot escape. Import walks the Orca home through its own `os.Root` too. `permissionMode` allows only `default`, `acceptEdits` and `plan` until the owner decides on bypass. Unknown `bots.*` methods refuse (`bots_disabled` or `not_supported_yet`). Terminals do not start in `~/.orca/bots/**`, and sessions whose `addDirs` reach an Orca folder are refused like their cwd.
 
 **`assertBotOwnsHome`, hardened.** Before any write it:
 - resolves the path with `filepath.EvalSymlinks`;
