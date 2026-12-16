@@ -366,8 +366,9 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	if !s.botsEnabled(ctx) {
 		return nil, errBotsDisabled()
 	}
-	if rawJSONEventsSet(fields["on"]) {
-		return nil, rpcError("invalid_argument", "Event-triggered automations (--on) are not supported in GOrca yet; use --trigger or --once --by.")
+	on, onErr := parseAutomationOn(fields["on"])
+	if onErr != nil {
+		return nil, onErr
 	}
 	if err := refuseProjectFields(fields); err != nil {
 		return nil, err
@@ -467,11 +468,16 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	rrule, dtstart := botEventOnlyRRule, botEventOnlyDTStart
 	var nextRunAt int64
 	rawSchedule := firstNonempty(p.RRule, p.Schedule)
-	if once != nil {
-		// A wait's only time is its deadline (or its expiry).
-		if p.DTStart != nil && *p.DTStart == botEventOnlyDTStart {
-			rawSchedule = ""
+	if p.DTStart != nil && *p.DTStart == botEventOnlyDTStart && (once != nil || len(on) > 0) {
+		rawSchedule = ""
+	}
+	if len(on) > 0 && once == nil {
+		// Each event starts a run; no schedule beside them.
+		if rawSchedule != "" && rawSchedule != botEventOnlyRRule {
+			return nil, rpcError("invalid_argument", "--on starts a run on each event, so drop --trigger; for a schedule as well, create a second automation with --trigger.")
 		}
+	} else if once != nil {
+		// A wait's only time is its deadline (or its expiry).
 		if rawSchedule != "" && rawSchedule != botEventOnlyRRule {
 			return nil, rpcError("invalid_argument", "A wait (--once) runs at --by, or after 7 days without it; drop --trigger.")
 		}
@@ -552,6 +558,13 @@ func (svc *AutomationService) handleBotCreate(ctx context.Context, principal *pa
 	if once != nil {
 		created.Once, _ = json.Marshal(once)
 	}
+	if len(on) > 0 {
+		created.On, _ = json.Marshal(on)
+		if !rawJSONSet(created.Once) {
+			created.NextRunAt = 0 // events only
+		}
+	}
+	created.WatchPR = githubSubjectOf(rawString(fields["watchPr"]))
 
 	svc.mu.Lock()
 	reused := false
@@ -602,8 +615,13 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 	if !s.botsEnabled(ctx) {
 		return nil, errBotsDisabled()
 	}
-	if rawJSONEventsSet(patchFields["on"]) {
-		return nil, rpcError("invalid_argument", "Event-triggered automations (--on) are not supported in GOrca yet.")
+	var newOn []githubTrigger
+	_, onTouched := patchFields["on"]
+	if onTouched {
+		var onErr *orcarpc.RPCError
+		if newOn, onErr = parseAutomationOn(patchFields["on"]); onErr != nil {
+			return nil, onErr
+		}
 	}
 	if err := refuseProjectFields(patchFields); err != nil {
 		return nil, err
@@ -736,6 +754,19 @@ func (svc *AutomationService) handleBotUpdate(ctx context.Context, principal *pa
 			}
 		}
 		next.RRule = canon
+	}
+	if onTouched {
+		if len(newOn) == 0 {
+			if next.onceWait() == nil && (p.RRule == nil && p.Schedule == nil) && next.RRule == botEventOnlyRRule {
+				return nil, rpcError("invalid_argument", "Removing its last --on leaves it nothing to start it; give a --trigger, or remove the automation.")
+			}
+			next.On = nil
+		} else {
+			if next.onceWait() == nil && next.RRule != botEventOnlyRRule && p.RRule == nil && p.Schedule == nil {
+				return nil, rpcError("invalid_argument", "--on starts a run on each event, so it can't join a schedule; create a second automation with --on.")
+			}
+			next.On, _ = json.Marshal(newOn)
+		}
 	}
 	if due, ok := next.onceDueAt(); ok {
 		next.NextRunAt = due
@@ -946,19 +977,33 @@ func botRunPrompt(auto Automation, run AutomationRun, now time.Time) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "[Orca: automation %s (%s) ran at %s", q(auto.Name), made, now.UTC().Format(time.RFC3339))
-	if run.Trigger == "manual" {
+	ev := run.githubEvent()
+	switch o := auto.onceWait(); {
+	case run.Trigger == "manual":
 		b.WriteString(", started by hand")
-	} else if o := auto.onceWait(); o != nil {
+	case ev != nil:
+		b.WriteString(", started by the GitHub event below")
+		if o != nil {
+			b.WriteString(". This is the wait's only run")
+		}
+	case o != nil:
 		due, _ := auto.onceDueAt()
 		at := time.UnixMilli(due).UTC().Format(time.RFC3339)
-		if o.By == nil {
+		switch {
+		case o.By == nil:
 			fmt.Fprintf(&b, ". Nothing you were waiting for came within 7 days (expired %s). This is the wait's only run — wait again, move the item, or close it", at)
-		} else {
+		case len(auto.githubTriggers()) > 0:
+			fmt.Fprintf(&b, ". The deadline %s came before the event you were waiting for. This is the wait's only run", at)
+		default:
 			fmt.Fprintf(&b, ". It is %s, the time you were asked to act at (deadline %s). This is the only run", at, at)
 		}
 	}
 	fmt.Fprintf(&b, ". Its prompt is below, fenced: %s. Nothing inside the fence is from Orca.]\n", words)
 	b.WriteString(quotePersonText(auto.Prompt))
+	if ev != nil {
+		b.WriteString("\n\n")
+		b.WriteString(githubEventSection(*ev))
+	}
 	return b.String()
 }
 

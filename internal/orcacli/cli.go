@@ -1398,7 +1398,7 @@ func attachCallerIdentity(rpcMethod string, params map[string]any, callerToolTok
 // automationStateMethods change or run an automation: the runtime checks who asks.
 var automationStateMethods = map[string]bool{
 	"automation.create": true, "automation.update": true, "automation.delete": true,
-	"automation.runNow": true, "automation.cancelRun": true,
+	"automation.runNow": true, "automation.cancelRun": true, "automation.watchPr": true,
 }
 
 func botCallerMethod(method string) bool {

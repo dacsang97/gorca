@@ -233,6 +233,12 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		}
 		out, err := s.botsRequestOutcome(req.Params)
 		return wrapBots(out, err)
+	case "bots.connectors":
+		if !enabled {
+			return nil, errBotsDisabled(), true
+		}
+		out, err := s.botsConnectors(ctx, req.Params)
+		return wrapBots(out, err)
 	case "bots.chats":
 		if !enabled {
 			return map[string]any{"bot": "", "chats": []any{}}, nil, true
@@ -498,7 +504,12 @@ type botUpdateParams struct {
 var botUpdatableFields = map[string]bool{
 	"name": true, "agent": true, "avatar": true, "avatarColor": true, "avatarOutfit": true,
 	"paused": true, "permissionMode": true, "notifications": true, "itemsStale": true,
+	"members": true, "githubOutsiders": true,
 }
+
+// botOwnerOnlyFields: who may ask the bot, and what an outsider's GitHub event does, are its
+// owner's to set, never an agent's (a bot could otherwise let anyone steer it).
+var botOwnerOnlyFields = map[string]bool{"members": true, "githubOutsiders": true}
 
 func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botUpdateParams
@@ -517,6 +528,14 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	for _, k := range keys {
+		if botOwnerOnlyFields[k] {
+			if _, err := s.itemOwnerCall(ctx, raw); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
 	// Runs after botsMu is released: automation edits take the automations lock, which is never
 	// taken under botsMu.
 	var afterUnlock func()
@@ -559,6 +578,10 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		case "permissionMode":
 			if pm, _ := v.(string); v != nil && !validBotPermissionMode(pm) {
 				return nil, botErr("invalid_argument", "Bots run in default, acceptEdits or plan permission mode")
+			}
+		case "members", "githubOutsiders":
+			if err := checkBotGithubSettings(k, v); err != nil {
+				return nil, err
 			}
 		case "paused":
 			if on, _ := v.(bool); !on && botString(cur, "status") == botStatusImported {

@@ -33,7 +33,7 @@ func (c automationCaller) localOwner() bool {
 
 var automationCallerMethods = map[string]bool{
 	"automation.create": true, "automation.update": true, "automation.delete": true,
-	"automation.runNow": true, "automation.cancelRun": true,
+	"automation.runNow": true, "automation.cancelRun": true, "automation.watchPr": true,
 }
 
 func rawString(raw json.RawMessage) string {
@@ -100,7 +100,12 @@ func (svc *AutomationService) authorizeAutomationCall(ctx context.Context, princ
 		_ = json.Unmarshal(f["updates"], &patch)
 	}
 	isBot, botID := false, ""
-	if method == "automation.create" {
+	if method == "automation.watchPr" {
+		isBot, botID = true, rawString(f["bot"])
+		if b, _ := svc.s.resolveAutomationBot(ctx, botID); b != nil {
+			botID = botString(b, "id")
+		}
+	} else if method == "automation.create" {
 		if rawJSONSet(f["bot"]) {
 			isBot = true
 			if t, tErr := parseBotTarget(f["bot"]); tErr == nil {

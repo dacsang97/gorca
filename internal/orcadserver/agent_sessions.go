@@ -2534,6 +2534,10 @@ func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID stri
 	rec.UpdatedAt = time.Now().UnixMilli()
 	if rec.Bot != nil {
 		botPreface.applyLocked(rec, turnID, botTurnUnattended(ctx))
+		if !botTurnUnattended(ctx) && m.server != nil {
+			// The owner is here: the bot's pull request watches start their counts over.
+			go m.server.resumeBotPRWatches(context.Background(), rec.Bot.BotID)
+		}
 		if ids := botTurnMail(ctx); len(ids) > 0 {
 			setBotTurnMailLocked(rec.Bot, turnID, ids)
 		}

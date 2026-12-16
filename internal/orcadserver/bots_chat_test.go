@@ -419,7 +419,7 @@ func TestBotPreambleNamesOnlyRealCommands(t *testing.T) {
 			t.Errorf("preamble names `orca %s`, which GOrca's CLI does not have", c[1])
 		}
 	}
-	for _, later := range []string{"watch-pr", "--results-to thread", "bot connectors", "orca slack", "orca linear", "webhooks", "look-around", "memory forget", "bot tools"} {
+	for _, later := range []string{"--results-to thread", "--offer", "orca slack", "orca linear", "webhooks", "look-around", "memory forget", "bot tools"} {
 		if strings.Contains(text, later) {
 			t.Errorf("preamble mentions %q before GOrca supports it", later)
 		}

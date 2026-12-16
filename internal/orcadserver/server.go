@@ -112,6 +112,7 @@ type runtimeServer struct {
 
 	metaMu      sync.Mutex
 	runtimeMeta orcad.RuntimeMetadata
+	github      *githubState // GitHub through gh (bots P7), under metaMu
 
 	fileSavesMu sync.Mutex
 	fileSaves   map[string]*stagedFileSave
@@ -434,6 +435,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		s.startAgentPresenceWatcher(ctx)
 		s.startOrchestrationDelivery(ctx)
 		s.startBotItemsSweep(ctx)
+		s.startGithubPoller(ctx)
 	}
 	wsHandler := paired.NewWithRegistry(paired.ServerOptions{
 		KeyFunc:     s.currentE2EEKey,

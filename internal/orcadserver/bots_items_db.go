@@ -92,6 +92,35 @@ var botItemsMigrations = []string{
 	// indexes) catches up; botItemsGoSteps adds the column.
 	`CREATE INDEX IF NOT EXISTS idx_bot_work_starting ON bot_work(created_at) WHERE status = 'starting';
 	CREATE INDEX IF NOT EXISTS idx_bot_work_closed ON bot_work(bot_id, closed_at DESC) WHERE closed_at IS NOT NULL;`,
+	// 5: GitHub events through gh (P7): each poll's cursor and ETag, the events a rule already
+	// took (once per event, or per commit), and the pull request watches' limits.
+	`CREATE TABLE IF NOT EXISTS gh_poll_state (
+		key TEXT PRIMARY KEY,
+		etag TEXT,
+		last_modified TEXT,
+		since INTEGER NOT NULL,
+		state TEXT,
+		updated_at INTEGER NOT NULL
+	);
+	CREATE TABLE IF NOT EXISTS bot_event_seen (
+		automation_id TEXT NOT NULL,
+		rule_id TEXT NOT NULL,
+		event_key TEXT NOT NULL,
+		seen_at INTEGER NOT NULL,
+		PRIMARY KEY (automation_id, rule_id, event_key)
+	);
+	CREATE INDEX IF NOT EXISTS idx_bot_event_seen_at ON bot_event_seen(seen_at);
+	CREATE TABLE IF NOT EXISTS bot_pr_watch (
+		bot_id TEXT NOT NULL,
+		pr TEXT NOT NULL,
+		ci_cycles INTEGER NOT NULL DEFAULT 0,
+		comment_wakes INTEGER NOT NULL DEFAULT 0,
+		head_sha TEXT,
+		human_at INTEGER NOT NULL,
+		paused_reason TEXT,
+		updated_at INTEGER NOT NULL,
+		PRIMARY KEY (bot_id, pr)
+	);`,
 }
 
 // botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite

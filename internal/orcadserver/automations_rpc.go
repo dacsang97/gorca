@@ -260,6 +260,12 @@ func (svc *AutomationService) DispatchRPC(ctx context.Context, principal *paired
 	case "automation.runs":
 		res, err := svc.handleRuns(ctx, principal, req.Params)
 		return res, err, true
+	case "automation.watchPr":
+		res, err := svc.handleWatchPR(ctx, principal, req.Params)
+		return res, err, true
+	case "automation.triggerOptions":
+		res, err := svc.handleTriggerOptions(ctx, req.Params)
+		return res, err, true
 	case "automation.cancelRun":
 		if principal != nil && principal.Scope == "mobile" {
 			return nil, rpcError("permission_denied", "automation.cancelRun is not permitted for mobile scope"), true
@@ -658,7 +664,7 @@ func (svc *AutomationService) handleCreate(ctx context.Context, principal *paire
 		if rawJSONSet(p.Once) {
 			return nil, rpcError("invalid_argument", "--once needs --bot: a wait runs as a bot.")
 		}
-		return nil, rpcError("invalid_argument", "Event-triggered automations (--on) are not supported in GOrca yet; create a scheduled automation instead.")
+		return nil, rpcError("invalid_argument", "--on needs --bot: only a bot's automation starts on GitHub events.")
 	}
 
 	if destErr := svc.assertDestination(ctx, p.Destination); destErr != nil {
@@ -970,7 +976,7 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 		return svc.handleBotUpdate(ctx, principal, topFields, id, patchFields)
 	}
 	if rawJSONEventsSet(patch.On) {
-		return nil, rpcError("invalid_argument", "Event-triggered automations (--on) are not supported in GOrca yet.")
+		return nil, rpcError("invalid_argument", "--on needs --bot: only a bot's automation starts on GitHub events.")
 	}
 
 	svc.mu.Lock()
