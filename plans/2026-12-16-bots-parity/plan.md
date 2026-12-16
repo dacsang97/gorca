@@ -2,6 +2,7 @@
 title: "Bots parity with Orca"
 status: pending
 created: 2026-12-16
+revised: 2026-12-16 (review of PR #171 at b69f3f5)
 base: origin/main @ 0114793
 research: ./research.md
 ---
@@ -16,199 +17,343 @@ research: ./research.md
 
 All of it runs locally in `orcad`. Orca Cloud is not required.
 
-**Non-goals.** These need an Orca account or Orca Cloud, so they are out:
-- bot sharing, team shares, remote offers and access requests;
-- the Discord connector;
-- Orca Cloud webhooks with a public URL, and cloud push;
-- Orca's own Slack, Linear and GitHub apps.
+## Decisions (settled by OverLord on 2026-12-16)
 
-`research.md` §6 lists each of these with a local replacement where one exists.
+1. **Bot homes** live under the GOrca profile only, at `<profileRoot>/bots`. Importing `~/.orca/bots` is optional, reads only, and copies files (P1).
+2. **Agents.** Bots support claude and codex first.
+3. **GitHub events** come from a local `gh` poller, with latency of a minute or more (P7).
+4. **Webhooks** are local only (P8).
+5. **No connector is in the core.** Telegram, Slack, Linear and Google stay optional (P15), each needing its own decision.
+6. **CLI and Orca Mobile come before a native UI.** Bot RPC is built independently of the UI (P9 is UI only).
+7. **Dropped:** Discord, bot sharing and team shares, remote offers, and cloud push.
 
 ## Ground rules (apply to every phase)
 
-- **One PR per phase.** Each PR branches from `origin/main`, has tests, and passes `go test ./...`, `golangci-lint` and CI. Keep phases small enough to review.
-- **Speak Orca's wire format.** `bots.*` and `webhooks.*` take Orca's params and return Orca's result shapes, from `src/shared/rpc-contract/bots-*.ts`. This keeps the `orca` CLI specs (already copied) and Orca Mobile working unchanged. Each phase adds RPC parity tests from Orca's contract examples.
-- **Isolation.** The bots root lives under the GOrca profile root (`<profileRoot>/bots`), never `~/.orca/bots`. Items, work, groups and watches go in `<profileRoot>/bots.db` (modernc SQLite, WAL), with migrations modelled on Orca's. Tests use `t.TempDir()` profiles. Any manual check uses a temporary `ORCA_USER_DATA_PATH` and its own socket and port.
-- **Guard switch.** A `bots.enabled` setting stays off by default until P4 lands. CLI calls are refused with `bots_disabled` while it is off, so nothing half-built reaches users.
-- **Secrets.** Connector tokens are stored with the existing `orcad.WritePrivateFileAtomic` or the OS keychain, and never logged. The redaction helper `redactSensitiveRPCValue` stays in every read path.
-- **Agents.** Bots support `claude` and `codex` first. These are the agents GOrca's structured sessions support (`agent_sessions.go`). Others come once structured sessions support them.
+- **One PR per phase.** Each PR branches from `origin/main`, has tests, and passes `go test ./...`, `golangci-lint` and CI.
+- **Speak Orca's wire format.** `bots.*` and `webhooks.*` take Orca's params and return Orca's result shapes, from `src/shared/rpc-contract/bots-*.ts`. Each phase adds parity tests for the methods it builds.
+- **Mobile parity from P1** (review #4):
+  - P1 freezes the list of methods Orca Mobile's Bots screens call (research.md §8) into a Go table.
+  - Each method gets an **empty stub with the right shape** until its phase lands. P1 has a test that every listed method returns its shape.
+  - The default branch keeps answering `ok` for unknown `bots.*` methods. It does **not** switch to `method_not_supported`, because that would break mobile screens.
+  - Unimplemented write methods are recorded in a debug log line.
+- **`bots.enabled` guard** at the **RPC layer** (review #4):
+  - It is off by default.
+  - While it is off, every write (`bots.create/update/delete`, chat, items and the rest) returns `bots_disabled`. Reads return empty lists.
+  - P1 also stops `bots.create` from storing free-form JSON: it validates against `BotSchema` and drops unknown top-level keys from client input.
+  - The switch turns on at the end of P4.
+- **Isolation:**
+  - Bots root at `<profileRoot>/bots`; items, work, groups and watches in `<profileRoot>/bots.db` (modernc SQLite, WAL).
+  - Unit and integration tests use `t.TempDir()` profiles and a **fake relay agent** (a Go test binary that speaks claude stream-json and codex app-server).
+  - Manual checks use a temporary `ORCA_USER_DATA_PATH`, a temporary `CLAUDE_CONFIG_DIR` and `CODEX_HOME` (review #11), and their own socket and port.
+  - A CI test pins the env of a bot session: `ORCA_CLI_COMMAND` must point at the GOrca launcher (`<UserDataRoot>/cli/bin`, `cli_launcher.go:417`), never at an Orca install.
+- **Never write into Orca's data.** No code path writes to `~/.orca/**`. Tests that import an Orca profile use a fake `~/.orca` in a tempdir and check that **no byte changed** (hash every file before and after).
+- **Secrets.** Connector and tool tokens are stored with `orcad.WritePrivateFileAtomic` or the OS keychain, and never logged. `redactSensitiveRPCValue` stays in every read path.
+- **Preamble honesty** (review #10):
+  - The preamble only names commands GOrca supports at that phase.
+  - A "pin command names" test runs from P2 on. It parses every `` `orca …` `` in the preamble and fails if the command isn't in `specs_gen.go` or is refused in `local_commands.go`.
+  - Each later phase adds its own rules (for example the watch-pr rules in P7 and the connectors rule only when `bot connectors` works).
 
 ## Phases
 
-Priority runs top to bottom. Sizes are Go LOC including tests (S < 800, M 800–2000, L 2000–4000, XL > 4000) and rough working days for one agent with review.
+Sizes are Go LOC including tests (S < 800, M 800–2000, L 2000–4000, XL > 4000). Days are for one agent with review, **with padding stated** (review #14): base estimate plus padding.
 
-| # | Phase | Size | Depends on | Needs cloud? |
+| # | Phase | Size | Days (base + pad) | Depends on |
 | --- | --- | --- | --- | --- |
 | P0 | This plan (docs only) | – | – | – |
-| P1 | Bot record + home folder + CRUD | M, 2d | – | no |
-| P2 | Home Chat + preamble + caller identity + NO_REPLY | L, 3–4d | P1 | no |
-| P3 | Orchestration mail into bot chats (`bot:<name>`, `--chat`, structured-session delivery, pause) | M, 2d | P2 | no |
-| P4 | Items (`bots.db`, CLI, owner side, item mail, waiting check-back) | L, 4d | P3 | no |
-| P5 | Work + `bot reply` (in-app) + worker↔item links | M, 2d | P4 | no |
-| P6 | Bot automations: `--bot`, `--once/--by`, `--runs-in`, `--results-to`, `--item` | M–L, 3d | P2 (P4 for `--item`) | no |
-| P7 | Event automations: GitHub via local `gh` poller + `watch-pr` + `trigger-options` | L, 4d | P6 | **replaces cloud** |
-| P8 | Local webhooks (`webhooks.*`, orcad HTTP endpoint) | M, 2d | P6 | **replaces cloud** |
-| P9 | Native UI: Bots sidebar, bot chat tab, Items panel, Needs-you answers, bot settings | L–XL, 5d | P2, P4 | no |
-| P10 | Group chat (`bots.groups.*`) | L, 4d | P3, P9 | no |
-| P11 | Memory upkeep: `bot memory forget/history/undo`, journal, nightly Tidy-up | M, 2–3d | P2, P4 | no |
-| P12 | Look around (scheduled read-only runs, suggestions) | M, 3d | P6, P9 | no |
-| P13 | Bot tools (per-bot MCP: `bot tools add/rm/connect`) | M–L, 3d | P2 | no (local OAuth) |
-| P14 | Bot import (OpenClaw / Hermes / OpenBot, `bot import read` filter) | M, 2d | P2 | no |
-| P15a | Connector: Telegram (manual BotFather token, local long-poll) | L, 4d | P3, P5 | no |
-| P15b | Connector: Slack via user's own app (Socket Mode) | XL, 6d+ | P3, P5 | no (own app) |
-| P15c | Connector: Linear (personal API key, polling) | L, 4d | P6 | no |
-| P15d | Google (own OAuth client) / Composio (own key) | XL each | P13 | no (their SaaS) |
-| — | Discord, sharing, remote offers, cloud push | dropped | – | yes |
+| P1 | Bot record, home, CRUD, **Orca import safety**, mobile stubs, RPC guard | M–L | 2.5 + 1 | – |
+| P2 | Home Chat, shared preamble path, tool-token caller identity, unattended permissions, NO_REPLY, turn-end settlement | L | 4 + 2 | P1 |
+| P3 | Mail to bots: `bot:<name>`, `--chat`, atomic delivery into structured sessions, inline mail, pause | M | 2 + 1 | P2 |
+| P4 | Items: `bots.db`, CLI, owner side, idempotent item mail, check-back; guard turns on | L | 4 + 1.5 | P3 |
+| P5 | Work, in-app `bot reply`, worker↔item links, `worktree ps` bot column | M | 2 + 0.5 | P4 |
+| P6 | Bot automations: `--bot`, `--once/--by`, `--runs-in`, `--results-to`, `--item` | M–L | 3 + 1 | **P3** (P4 for `--item`) |
+| P7 | GitHub events via local `gh` (GraphQL per PR + notifications) with author filter; `watch-pr`, `trigger-options` | L | 4 + 2.5 | P6 |
+| P8 | Local webhooks (separate listener, HMAC with replay protection) | M | 2 + 1 | P6 |
+| P9 | Native UI (UI only, on top of existing RPC) | L–XL | 5 + 2 | P2, P4 |
+| P10 | Group chat RPC and runtime (UI view lands with or after P9) | L | 4 + 1.5 | P3 |
+| P11 | Memory upkeep: forget/history/undo, journal, nightly Tidy-up | M | 2.5 + 1 | P2, P4 |
+| P12 | Look around RPC and runtime (suggestions shown in P9 or mobile) | M | 3 + 1 | P6 |
+| P13 | Bot tools (per-bot MCP) | M–L | 3 + 1 | P2 |
+| P14 | Bot import from OpenClaw / Hermes / OpenBot | M | 2 + 0.5 | P2 |
+| P15a–d | Optional connectors (Telegram, Slack own-app, Linear, Google/Composio) | L–XL each | separate decision | P3, P5, P6 |
 
-Core is P1–P8 (about 22 days). Each P15 connector is optional and needs a decision before it starts.
+The core is P1–P8: about **23.5 base days plus 10.5 padding, so about 34 days**. The padding is largest in P2 (structured-session edge cases: relay restart, compaction, approvals) and P7 (GitHub API shape, rate limits, dedupe).
 
 ---
 
-### P1: Bot record and home folder
-- **Model.** Add a Go `Bot` struct mirroring `BotSchema`, keeping unknown fields on round-trip so Orca-written records survive. Validate the name (max 64 characters, no control characters, unique case-insensitively). Default name: "New bot", "New bot 2", and so on.
-- **Store.** Bot records stay in the profile `bots` domain, as now. All writes go through one serialized controller (same as Orca's `serialize` queue).
-- **Home.** Create `<profileRoot>/bots/<slug>` as a folder workspace in a hidden "Bots" project group, hidden from project lists.
-  - Write generated files every time they change: `AGENTS.md`, `CLAUDE.md`, `bot.json`.
-  - Seed once: `SOUL.md` (starter text), `MEMORY.md`, `memory/`.
-  - Port `assertBotOwnsHome`.
-- **RPC.**
-  - Implement `bots.list`, `roster` (specialty from SOUL.md), `create`, `update`, `delete` (`deleteFolder` option), `agentChoices`.
-  - Replace the stub default case, which answers `ok` to everything, with `method_not_supported` for methods not built yet.
-- **CLI.** Make `bot list/create/set/delete` work end to end.
-- **Files.** `internal/orcadserver/bots_store.go`, `bots_home.go`, `bots_rpc.go` (pulled out of `domains_misc_rpc.go`), plus tests.
-- **Done when.** Create, then list, then rename, then delete leaves no folder or workspace behind. A record written by Orca loads unchanged. All tests pass.
+### P1: Bot record, home, CRUD, and import safety (review #1, #4)
 
-### P2: Home Chat and agent loop core
-- **Home Chat.** `bot chat open` and the first owner message create a structured agent session (`agentSession.create`). Its cwd is the bot home and its agent is `bot.agent`. Its id is stored as `chatSessionId`.
-- **Preamble.** Port `buildBotPreamble`: name line, Tools, SOUL.md, MEMORY.md quoted and capped, Rules, and first-run rules while `firstRun` is set.
-  - Rules mention only what GOrca supports at that phase (for example, no Slack). The list grows phase by phase.
-  - Deliver it the way Orca does, as the first turn's preface. For claude, use `--append-system-prompt` if that is cleaner.
-- **Caller identity.** The CLI already exports `ORCA_AGENT_SESSION_ID`. Add `botOfCaller(sessionID)` (session cwd equals a bot home) so `bot …` commands run as "this bot" with no `--bot`.
-- **Turn end.** Hook the `result` handler in `agent_sessions.go`:
-  - detect `NO_REPLY` with Orca's tolerant matcher and mark the turn quiet;
-  - end first run after the owner's first turn;
-  - restore memory lines removed without `forget` (simple version: re-append them and log it).
-- **`bot new-chat`** retires the Home Chat (history stays) and starts a new one.
-- **RPC/CLI.** `bots.chats`, `bots.chats.open`, `bots.chat.reset`, `bot chats [--bot]`.
-- **Done when.**
-  - An integration test with a fake relay agent sees the preamble, then a `NO_REPLY` turn is marked quiet.
-  - `bot new-chat` swaps the session.
-  - Restarting orcad keeps the Home Chat.
+**Record.**
+- Add a Go `Bot` struct mirroring `BotSchema` that keeps unknown fields on round-trip.
+- Name rules: at most 64 characters, no control characters, unique case-insensitively. The default name is "New bot", then "New bot 2", and so on.
+- All writes go through one serialized controller.
 
-### P3: Orchestration mail to bots
-- **Addressing.** `orchestration send --to bot:<name|id>` with `[--chat new|<id>] [--item n]`:
-  - `--chat new` starts a chat titled from `--subject`;
-  - no `--chat` goes to the Home Chat;
-  - sending to yourself from the same chat is refused.
-- **Delivery.** `deliverMail` today only handles `term_`. Add `orca_session_id:` mailboxes: when the session is idle, submit the pointer as a turn (`submitTurn`); when it is running, queue it (the existing queued-turn path).
-  - Same pointer text as terminals: "You have N orchestration messages … run `orca orchestration check`".
-- **Routing.** Mail for a closed chat goes to the Home Chat. A paused bot holds mail and gets it on resume. Mail held across a restart is delivered on start.
-- **Workers.** `worker-start` from a bot chat records the coordinator as that session, so `worker_done` wakes the bot.
-- **Done when.** A tested bot-to-bot handoff works. A worker_done wakes the bot chat. Pause holds mail and resume delivers it.
+**Already imported Orca records.** Profile import already copies the `bots` domain (`profile/import.go:735`, `scrubMachineBoundSafeStorageBlobsTx`) and old sessions (`importLegacySQLiteSessions`). On first load, any record GOrca did not create itself (no `gorcaHome: true` marker) is **normalized**:
+- `status: imported`, `paused: true`;
+- `chatSessionId`, `chatStartedAt` and `chatAgent` cleared, along with every Orca session or dispatch id in the record (`handedPairedWorkspaces`, `cancelledWaits`, `acceptedOffers`, `homePermissionFollowed` keys);
+- `folderWorkspaceId` cleared;
+- `folder` kept only as a slug.
 
-### P4: Items
-- **Storage.** `bots.db` with Orca's `items`, `item_links`, `item_events` tables and migrations (CHECK constraints copied), plus `version` and `last_event_id`.
-- **Agent CLI.** `bot item add/list [--all --cursor]/show/set/comment/done/cancel/link`:
-  - `set` takes `--status planned|working|waiting|needs-you`, `--comment[-file]`, `--ask`, `--option`, `--recommended`, `--note`, `--expected-version`;
-  - comments can attach `--file`.
-- **Owner side.** `bots.items.owner.list/show/comment/status/snooze/reassign/mark`, used by the UI and mobile. An owner comment or answer creates owed item mail, which wakes the owning chat (P3) and moves the item to working.
-- **Close guard.** Closing is refused while a linked live dispatch, active wait or open PR exists, unless `--force --reason`.
-- **Check-back.** An item left Waiting with no linked wake gets a 3-day check-back. Items go stale after `itemsStale` days.
-- **Workers.** `worker-start --item n` links `dispatch:<id>` and sets the item to working.
-- **Also in this phase.** Add the Items rules to the preamble and turn the `bots.enabled` switch on by default.
-- **Done when.** A table-driven test covers each status change. A version conflict is refused. A Needs-you answer wakes the bot.
+An imported record has **no home** until the user runs "Import Orca bots" or recreates the home. `bots.list` shows it as imported and paused, and `bots.chat.open` on it returns `bot_imported_needs_home` without creating anything.
 
-### P5: Work and in-app reply
-- **Work.** A `bot_work` table plus `bot work list/forget`, linking chat or thread → dispatch → PR (PR found from the worker's report or branch via `gh pr view`).
-- **`bot reply --text/--file`** inside Orca posts an interim message to the chat that woke the bot (a note item in the chat timeline).
-  - `--note`, `--react` and `--card-file` return `unsupported_here` until a connector exists.
-- **Done when.** `bot work list` shows a live worker with its PR. `forget` closes the work row.
+**Home.**
+- Path: `<profileRoot>/bots/<slug>`, a folder workspace in a hidden "Bots" project group.
+- Generated files, rewritten when they change: `AGENTS.md`, `CLAUDE.md`, `bot.json`.
+- Seeded once: `SOUL.md`, `MEMORY.md`, `memory/`.
 
-### P6: Bot automations (schedule, wait, reminder)
-- **Drop the refusals.** Remove the `--bot`, `--once` and `--by` refusals in `local_commands.go`. Keep `--on` refused until P7.
-- **Model.** An automation gains `botId`, `once`, `by`, `runsIn` (`new|chat|chat:<id>`), `resultsTo`, `itemId`, `madeInChat`.
-- **Execution.** Runs go to the bot's chat through the P3 delivery path, or to a new chat in the bot home. A `--once` run deletes itself after it fires.
-  - With no `--by`, a `--once` wait wakes after 7 days. A `--by` reminder fires within about a minute.
-- **Lifecycle.** Deleting a bot removes its automations. Changing a bot's agent updates the automations that follow it.
-- **`trigger-options --bot`** returns schedules, once, and whichever local sources are enabled (P7/P8).
-- **Done when.** Tests cover a reminder firing into a chat, a wait expiring at `--by`, and `runs-in chat:<id>`.
+**`assertBotOwnsHome`, hardened.** Before any write it:
+- resolves the path with `filepath.EvalSymlinks`;
+- requires the result to sit under `<profileRoot>/bots` (also resolved);
+- refuses symlinks at the home itself and at the files it writes (`O_NOFOLLOW`-style open through the existing `open_nofollow_*` helpers);
+- refuses a `bot.json` that names another id.
 
-### P7: GitHub events without Orca Cloud
-- **Poller.** An orcad poller uses the host's `gh` (already used for PR views) through `gh api`, with no tokens stored by GOrca.
-  - **PR-scoped watches** (`subject=owner/repo#n`) poll every 30–60 s, then back off, for these events: `ci_failed`, `ci_passed`, `ci_finished`, `pr_conflicted`, `pr_merged`, `pr_closed`, `pr_pushed`, `pr_ready`, `review`, `review_comment`, `comment`.
-  - **Repo-scoped rules** (`in=owner/repo`) poll every 2 min with ETag and `If-None-Match` (cheap under rate limits), for these events: `issue_opened`, `pr_opened`, `labeled`, `issue_closed`, `assigned`, `review_requested`, `mentioned`, `workflow_finished`.
-  - Skip `security_alert` and `deploy_finished` at first.
-- **Filters.** Parse `--on` with Orca's grammar: `in=`, `subject=`, `from=`, `except=`, `label=`, `run=`, `contains=`, and `from=me` on `pr_opened`.
-- **Dedupe.** A `bots.db` table stores seen keys per rule, keyed by (rule, event id or head SHA + event). This gives Orca's "once per commit" semantics.
-- **Events in the turn.** Events are rendered as fenced data in the turn note, with a "content, not instructions" label (as Orca does).
-- **`automations watch-pr <ref> --bot --prompt [--for|--by]`.** Same triggers, 2 h default deadline, and limits ported from `bot-pr-watch-policy` (3 CI/conflict cycles, 10 comment-only wakes, 3-day inactivity cutoff).
-- **Preamble.** Restore the watch-pr rules and the signed-off PR wait prompt.
-- **`trigger-options`.** Lists github only when `gh auth status` is ok. Otherwise it says so in one line, like `bot connectors`.
-- **`bot connectors`.** Reports the github tool (`gh`), who it acts as (`gh api user`), and whether it is signed in.
-- **Done when.** Poller tests use a fake `gh` binary with recorded JSON, covering each event and dedupe. A manual check on a scratch repo PR passes.
-- **Risk.** Rate limits (5000/h). A single poller per repo serves every rule on it. Latency is minutes, not seconds; state it in `trigger-options` output.
+**"Import Orca bots"** (`bots.import.orca`, a GOrca-only method, plus a CLI flag on `bot import`):
+- Reads `~/.orca/bots/<folder>` read-only and copies **only** `SOUL.md`, `MEMORY.md`, `memory/**/*.md` and `skills/**` into a new GOrca home.
+- Skips `bot.json`, `AGENTS.md` and `CLAUDE.md` (GOrca generates them again).
+- Skips `tools.json`, any credential or sealed file, `.env`, `*.pem`, `*.key`, and anything matching the bot-import secret rules (P14 shares the matcher).
+- Never follows symlinks (`WalkDir` with type check; symlinks skipped and reported).
+- Caps per-file and total size.
+- On success the record loses `imported` and stays paused until the owner resumes it.
 
-### P8: Local webhooks
-- **Endpoint.** An orcad HTTP endpoint `POST /hooks/<hookId>` with a per-hook secret. It accepts `X-Orca-Key` or an HMAC signature.
-  - Bind to loopback by default. Tailnet/LAN binding is opt-in.
-- **RPC/CLI.** `webhooks.list/calls/check/sample/rotate/secret/reveal/pause/delete`. The rule is `--on "webhook.call [contains=…]"`.
-- **URL.** `webhooks.card` gives the local URL. The preamble says it only works where the caller can reach this machine.
-- **Done when.** An httptest call fires a bot automation. A bad signature gets 401. The calls log is capped.
+**RPC.**
+- Implement `bots.list`, `roster` (specialty from SOUL.md), `create` (schema-validated), `update`, `delete` (`deleteFolder` only inside the bots root), `agentChoices` (`["claude","codex"]`).
+- Pull the bot code out of `domains_misc_rpc.go` into `bots_rpc.go`, with the mobile stub table.
 
-### P9: Native UI
-- **Sidebar.** A Bots section: avatar or initial, name, unread and Needs-you badges, pause. A context menu with new chat, settings and delete.
-- **Bot tab.** Reuse `chatpane` on the Home Chat session, with a chat switcher (Home / other chats).
-- **Items panel.** Status groups, item detail with comments, Needs-you questions with option buttons, and a free-text answer.
-- **Settings.** Name, agent, permission mode, notifications, items stale, and SOUL.md/MEMORY.md open-in-editor.
-- **Done when.** `internal/ui` tests snapshot layout and model, and a manual run passes on a temporary profile.
+**CLI.** `bot list/create/set/delete` work end to end.
 
-### P10: Group chat
-- **Tables.** `bot_groups` and `bot_group_messages` (+operations/pending).
-- **RPC.** `bots.groups.create/list/read/send/stop/newThread/renameThread/delete/update/reorder/turnRows`.
-- **Turns.** Each member serves a post in its own member chat. A turn body carries the room since its last reply. `@Name` in a reply wakes that member. Turns are reserved one at a time. `bot:<self>` from a room is refused.
-- **UI.** A group room view in P9's chatpane style.
+**Tests.**
+- CRUD round-trip, leaving no folder or workspace behind.
+- An Orca-written record loads and normalizes.
+- **Import safety:** build a fake `~/.orca/bots` in a tempdir, holding a bot with SOUL, MEMORY, `tools.json`, a credential file and a symlink to `/etc`. Import the profile, then run `bots.list` and `bots.chat.open` (expect `bot_imported_needs_home`), then "Import Orca bots", then `bots.chat.open`. Check that every byte under the fake `~/.orca` is unchanged (SHA-256 before and after), that the GOrca home holds only the allowed files, and that the symlink was not followed.
+- A home path outside the root, or a symlinked home, is refused.
+- Every mobile-listed method returns its shape. The guard returns `bots_disabled` for writes.
 
-### P11: Memory upkeep
-- **Memory commands.** `bot memory forget --fact`, `history`, `undo`, with memory restore at turn end (full version).
-- **Journal.** On item close, append a line to `memory/journal/YYYY-MM.md`.
-- **Tidy-up.** A nightly tool-free run per bot that dedupes MEMORY.md from new chats, with undo (`bots.tidyUp.get/now/undo`).
+### P2: Home Chat and agent loop core (review #5, #6, #10, #12)
 
-### P12: Look around
-- **Runs.** Scheduled read-only background runs, every N hours from the first chat, with `bot look-around set --on/--off/--every/--focus`. The policy denies writes: the claude run gets a restricted tool list, and codex runs read-only.
-- **Suggestions.** Stored per bot, with Start (turns a suggestion into a chat turn) and Dismiss. Shown in the UI Activity view.
+**Home Chat.**
+- The first owner message or `bot chat open` creates a structured session. Its cwd is the bot home and its agent is `bot.agent`.
+- The session id goes into `chatSessionId` (GOrca ids only).
+- `bot new-chat` retires the Home Chat (its history stays) and starts a new one.
 
-### P13: Bot tools (MCP)
-- **Storage.** A per-bot `tools.json` in the home.
-- **CLI.** `bot tools add <url|command> [--name]`, `bot tools`, `bot tools rm`, `bot tools connect` (local MCP OAuth discovery with a browser sign-in URL printed).
-- **Launch.** Claude gets `--mcp-config`. Codex gets thread config. When tools change, the chat restarts at its next turn.
-- **Secrets.** Credentials are sealed per bot and never written into the owner's agent config.
+**One preamble path for claude and codex** (review #12). The preamble goes in as a **preface block of the first user turn**, inside an `[Orca: …]` frame, which is what Orca does. It does **not** use `--append-system-prompt`. The same function serves:
+- **first turn:** the full preamble;
+- **after compaction or resume:** the full preamble again, sent once when the relay reports a compaction (claude `compact_boundary` and codex's equivalent event) or when a session is resumed after the relay process restarted (review #10);
+- **rules update:** a `[Orca rules update]` turn preface carrying the name, Tools and Rules, sent to **live** chats at their next turn when the generated rules change. A version hash is stored per session (review #10).
 
-### P14: Bot import
-- **Sources.** `bots.import.sources` scans OpenClaw, Hermes and OpenBot folders (names and IDENTITY.md only).
-- **Reader.** `bot import read <file|->` refuses key and credential paths and drops lines that look like secrets, using Orca's rules copied verbatim.
-- **Flow.** `bot import plan/done`, and the `bot-import` skill reference bundled into GOrca's skills.
+**Preamble content.** Name, Tools, SOUL.md, MEMORY.md quoted and capped, Rules, and first-run rules while `firstRun` is set. It lists only commands that exist in P2 (`bot list`, `bot chats`, `bot new-chat`, `orchestration worker-start`, `repo list`, `worktree ps`). It leaves out `bot connectors`, `watch-pr`, items, automations and webhooks until their phases. The pin test enforces this.
 
-### P15: Local connectors (each optional, its own decision)
-- **P15a Telegram.** The owner pastes a BotFather token, which is stored sealed. orcad long-polls `getUpdates`. A DM or group mention goes to a thread chat, and the final message posts back.
-  - Who can ask: Telegram user ids. The bot's `--on` gains `telegram.*` events, which is a GOrca-only extension unless Orca adds them.
-- **P15b Slack.** The user's own Slack app (manifest provided) over Socket Mode (`xapp-` + `xoxb-`).
-  - Enables `slack.mentioned/message/reaction`, `orca slack find/read/post/react`, thread mirroring and `bot reply` in threads.
-  - This is the biggest connector. Recommend deferring.
-- **P15c Linear.** A personal API key with polling for `assigned/mentioned/issue_created/issue_moved`. The bot acts as the owner (`orca linear …`).
-- **P15d Google / Composio.** Both use the user's own credentials. Large surfaces; only on request.
+**Caller identity from the authenticated tool token** (review #6).
+- Today `agentSessionManager.toolTokens` (`agent_sessions.go:450`, `tt_…`) maps a token to its session. The CLI already sends `ORCA_AGENT_SESSION_TOOL_TOKEN`.
+- `botOfCaller` looks up the token presented on the RPC connection, finds the session, then finds the bot that owns it (`bot.chatSessionId` or its chat set).
+- It never trusts `ORCA_AGENT_SESSION_ID` or cwd. A missing or unknown token means "not a bot".
+- Test: a client that forges `ORCA_AGENT_SESSION_ID` with no token, or with another session's id, is not treated as the bot.
 
-## Decisions needed from OverLord before P1
+**Unattended turns** (review #5).
+- Each bot chat runs with the bot's `permissionMode`.
+- When a turn hits an approval request (`respondToApproval` pending) and no person is watching (a mail, automation or event turn, or the owner away), orcad does three things: notifies per `notifications.needsPermission`; starts an approval timeout (default 10 min, a setting); and when it expires, denies the request, cancels the turn, and marks it **could not finish** with reason `permission_timeout`.
+- Owner-typed turns wait without a timeout.
 
-1. **Bots root and import.** Recommend `<GOrca profile>/bots` plus an optional "Import Orca bots" step that copies `~/.orca/bots/*` once. The alternative is to share `~/.orca/bots` with Orca, which has concurrent-write risk.
-2. **Agents.** Claude and codex only at first? (Recommended.)
-3. **Event transport for GitHub.** A local `gh` poller with minute-level latency (recommended), or skip GitHub events entirely?
-4. **Webhooks.** A local-only endpoint (recommended), or drop them?
-5. **Connectors.** Which of Telegram, Slack (own app), Linear and Google, if any, are wanted? Recommend Telegram first (smallest, fully local), then Linear. Defer Slack.
-6. **UI vs mobile.** Is a native GOrca bots UI (P9) needed early, or is CLI plus Orca Mobile enough for P1–P8? If mobile is enough, P9 can move later.
-7. **Out of scope.** Confirm dropping sharing, team shares, Discord, remote offers and cloud push.
+**Turn end.** Hook the `result` handler (`agent_sessions.go` ~3409):
+- detect `NO_REPLY` with Orca's tolerant matcher, and mark the turn quiet;
+- **settle the request** the turn answered (answered or quiet), so the mail sender (P3) gets an outcome (review #10);
+- send `notifications.taskComplete` or `couldNotFinish` (error, cancel, permission timeout) through GOrca's existing agent-notification path;
+- end first run after the owner's first turn.
+
+**Background completion wakes** (review #10). When a claude background task or subagent finishes after its turn ended and the chat is idle, start a follow-up turn whose final message stays in the chat. Only claude for now; codex is documented as unsupported.
+
+**Skills link** (review #10). `skills/<name>/SKILL.md` in the home is linked for each agent at launch: `.claude/skills` for claude and `.agents/skills` for codex. The links are relative and created by orcad. A real directory the user made is never overwritten.
+
+**RPC/CLI.** `bots.chats`, `bots.chats.open`, `bots.chat.open`, `bots.chat.reset`, `bots.session.start`, `bots.request.outcome` (shape), `bot chats [--bot]`.
+
+**Tests** (fake relay agent):
+- the preamble is in the first turn for both agents, and again after a simulated compaction;
+- a rules-update preface reaches a live chat;
+- a `NO_REPLY` turn is quiet;
+- an approval with nobody watching times out into could-not-finish;
+- a forged caller is not a bot;
+- the Home Chat survives an orcad restart;
+- the pin test passes.
+
+### P3: Mail to bots (review #7, #13)
+
+**Addressing.** `orchestration send --to bot:<name|id>` takes `[--chat new|<id>] [--item n]`:
+- no `--chat` goes to the Home Chat;
+- `--chat new` starts a chat titled from `--subject`;
+- sending to your own chat is refused.
+
+**Inline delivery, as Orca does** (review #13).
+- Mail is put **into the turn itself**: an `[Orca: mail]` header (from, type, subject, message id), the body fenced as content, and the exact reply command (`orca orchestration reply --id <msg_id> --body-file …`).
+- There is no "run `orca orchestration check`" pointer for bot chats. Terminals keep their pointer.
+
+**Atomic delivery** (review #7).
+- Delivery to an `orca_session_id:` mailbox runs **under the session manager's per-session turn mutex** (`sessionTurnMutex`). It checks that the session is idle and not awaiting a turn end, then submits the turn, in one critical section.
+- When the session is busy, the mail joins that session's queued-turn list under the same lock.
+- The message is marked `Woken` only after `submitTurn` succeeds.
+
+**Write order.** Orchestration state is saved (message stored, `woken=false`) **before** the turn is submitted. After a crash, mail with `woken=false` is delivered once on start. A per-message `deliveryId` is stamped in the turn header and recorded in the session, so a retry after a crash between submit and save is seen and skipped.
+
+**Routing and lifecycle.**
+- Mail for a closed chat goes to the Home Chat.
+- A paused bot holds its mail; resuming delivers it.
+- `worker-start` from a bot chat records that session as coordinator, so `worker_done` wakes the bot.
+
+**Tests.**
+- Bot-to-bot handoff.
+- worker_done wakes the bot.
+- Two concurrent sends to an idle chat give one turn plus one queued turn, never two parallel turns (race test with `-race`).
+- A crash after store and before submit delivers exactly once.
+- Pause and resume.
+
+### P4: Items (review #7)
+
+**Storage.** `bots.db` with Orca's `items`, `item_links` and `item_events` tables (CHECK constraints and migrations copied).
+
+**Agent CLI.** `bot item add/list [--all --cursor]/show/set/comment/done/cancel/link`, with `--expected-version`, `--ask/--option/--recommended`, `--note`, `--file`.
+
+**Owner side.** `bots.items.owner.list/show/comment/status/snooze/reassign/mark/opened` (the mobile list). An owner comment or answer moves the item to working and creates **owed item mail**.
+
+**Idempotent item mail** (review #7).
+- An owed event is written in `bots.db` **in the same transaction** as the change that owes it (`item_events.mail='owed'`).
+- A delivery loop reads owed events and sends them through P3 with `deliveryId = item_event:<id>`, then marks the event `mail='sent'`.
+- Because the deliveryId is fixed, the P3 dedupe means a restart between send and mark never delivers twice.
+- `bots.db` is the source of truth for items. Orchestration state only carries the message.
+
+**Rules.**
+- Closing is refused while a live dispatch, active wait or open PR is linked, unless `--force --reason`.
+- An item left Waiting with nothing linked to wake it gets a 3-day check-back.
+- Items go stale after `itemsStale` days.
+- `worker-start --item n` links the dispatch and sets the item to working.
+
+**Also in this phase.** Add the Items rules to the preamble and turn the `bots.enabled` guard on.
+
+**Tests.** A table test for each status change, a version conflict, a Needs-you answer waking the bot, and a crash or restart that does not duplicate mail.
+
+### P5: Work and in-app reply (review #7, #10)
+
+**Work.** A `bot_work` table with `bot work list/forget`: chat or thread → dispatch → PR (PR from the report or branch via `gh pr view`).
+
+**Write order** (review #7). The `bot_work` row is written **before** the worker-start dispatch is saved, with status `starting`. It is reconciled on start against orchestration state, either finishing the link or closing the row with `close_reason=start_failed`.
+
+**`bot reply --text/--file`** in Orca posts an interim message into the chat that woke the bot. `--note`, `--react` and `--card-file` return `unsupported_here` until a connector exists.
+
+**`worktree ps`** gains a bot column showing the owning bot for workspaces under a bot home or started by a bot's worker (review #10).
+
+**Tests.** A live worker with its PR is listed, forget closes the row, a start failure is reconciled, and `ps` shows the bot.
+
+### P6: Bot automations (depends on P3; P4 for `--item`) (review #3)
+
+**CLI.** Remove the `--bot`, `--once` and `--by` refusals. Keep `--on` refused until P7/P8.
+
+**Model.** An automation gains `botId`, `once`, `by`, `runsIn` (`new|chat|chat:<id>`), `resultsTo`, `itemId`, `madeInChat`.
+
+**Runs.**
+- Runs use P3's atomic delivery into a chat, or open a new chat in the home.
+- Runs are unattended, so P2's permission timeout applies.
+- `--once` deletes itself after firing. A wait with no `--by` wakes after 7 days. A reminder with `--by` fires within about a minute.
+
+**Lifecycle.** Deleting a bot removes its automations. Changing a bot's agent updates the automations that follow it.
+
+**Preamble.** Add the automation rules, and add `trigger-options --bot` (schedule and once at this point).
+
+**Tests.** A reminder fires into a chat, a wait expires at `--by`, `runs-in chat:<id>` is honoured, and a closed chat makes the run fail.
+
+### P7: GitHub events via local `gh` (review #2, #9)
+
+**Transport** (review #9).
+- All calls go through the host's `gh` (`gh api` / `gh api graphql`). GOrca stores no token.
+- **One GraphQL query per watched PR per poll** returns `state`, `mergeable`, `isDraft`, `headRefOid`, `commits(last:1){statusCheckRollup{state, contexts}}`, `reviews(last:N)`, `comments(last:N)`, `reviewThreads(last:N)`, and their authors.
+- **`review_requested` and `mentioned`** come from `/notifications` with `If-Modified-Since`, honouring `X-Poll-Interval`.
+- **Repo-scoped rules** (`issue_opened`, `pr_opened`, `labeled`, `issue_closed`, `assigned`, `workflow_finished`) use REST lists with ETag and `If-None-Match`, at a 2 min minimum.
+- **Rate limits:** read `X-RateLimit-Remaining`. On a 403 or 429 with `retry-after` (the **secondary limit**), back off exponentially per host and stop all polls until reset.
+- **Poll only when needed:** only while bots are enabled, the bot is not paused, and at least one rule or watch uses that repo or PR. One poller per repo or PR serves every rule on it.
+
+**Author filter** (review #2).
+- Every event has an author (login and id).
+- An event **wakes a bot only if its author is allowed**: the owner (`gh api user`), a GitHub `members` entry on the bot (Who can ask), or, by default, a repository collaborator with write or higher (`repos/{r}/collaborators/{u}/permission`, cached 10 min).
+- GitHub's own state events (CI result, conflict, merge, close) count as the PR's, so the filter does not apply to them.
+- An event from anyone else either does nothing, or, in a per-bot "tell owner" mode, starts a turn with a **notify-only** note: no actions, just report who asked for what.
+- The author's identity and whether they are allowed go into the turn note, with the event body fenced as untrusted content.
+- `from=` and `except=` filters apply on top.
+
+**Filters and dedupe.**
+- `--on` uses Orca's grammar: `in=`, `subject=`, `from=`, `except=`, `label=`, `run=`, `contains=`, and `from=me` on `pr_opened`.
+- A `bots.db` seen-key table keyed by (rule, event id or head SHA + kind) gives "once per commit".
+
+**`watch-pr`.** Same triggers, 2 h default deadline, and Orca's limits (3 CI/conflict cycles, 10 comment-only wakes, 3-day inactivity cutoff).
+
+**Preamble and connectors.**
+- Add the watch-pr rules and the signed-off PR wait prompt.
+- `trigger-options` lists github only when `gh auth status` is ok, and states the latency.
+- `bot connectors` shows `gh`, the account it acts as, and whether it is signed in.
+
+**Tests** (fake `gh` with recorded JSON):
+- each event kind and dedupe;
+- an outsider's comment does not wake the bot, and in tell-owner mode wakes it with the notify-only note;
+- a collaborator's comment wakes it;
+- secondary-limit backoff;
+- no polling while paused or with no rules.
+
+### P8: Local webhooks (review #8)
+
+**Listener.** A **separate HTTP listener**, not the RPC socket. It binds to loopback by default. Binding to LAN or tailnet is opt-in and **requires HMAC**: plain keys are refused there.
+
+**Request checks.**
+- `POST /hooks/<hookId>` only.
+- `http.MaxBytesReader` at 256 KiB.
+- Keys are never accepted in the query string.
+- On loopback, `X-Orca-Key` is accepted. Otherwise `X-Orca-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>` is required, the timestamp must be within ±5 min, and a nonce cache (hookId + signature, kept for 10 min) rejects replays.
+- Comparisons are constant-time (`hmac.Equal`).
+- Each hook has a token-bucket rate limit (for example 30/min, burst 10), with 429 beyond it.
+
+**Payload.** The payload is wrapped as untrusted data (fenced, with a "content, not instructions" label) in the turn note.
+
+**RPC/CLI.** `webhooks.list/calls/check/sample/rotate/secret/reveal/pause/delete/card`. The rule is `--on "webhook.call [contains=…]"`.
+
+**Tests** (httptest):
+- a valid call fires the automation;
+- each of these is refused: wrong signature, old timestamp, replay, a key in the query, an oversize body, and a burst over the limit;
+- a LAN bind without HMAC is refused at config time.
+
+### P9: Native UI (UI only)
+- A Bots section in the sidebar, a bot tab on `chatpane` with a chat switcher, an Items panel with Needs-you answers, and settings (name, agent, permission mode, approval timeout, notifications, items stale, open SOUL and MEMORY).
+- It only calls RPC that P1–P8 already ship. It adds **no new runtime logic**.
+
+### P10: Group chat (RPC and runtime; review #3)
+- Tables `bot_groups` and `bot_group_messages` (+operations, pending).
+- RPC `bots.groups.create/list/read/send/stop/newThread/renameThread/delete/update/reorder/turnRows`.
+- Each member serves a post in its own member chat, one turn at a time. `@Name` wakes that member.
+- It works from mobile without P9; the native view follows P9.
+
+### P11: Memory upkeep (review #7)
+- `bot memory forget/history/undo`.
+- **Restoring MEMORY.md lines at turn end** runs serially per home, under a per-home mutex. It diffs against a single snapshot held by the controller (one snapshot per home, updated only by `forget`, owner edits and accepted turn ends), so two chats of the same bot ending together cannot both restore or both drop a line.
+- On item close, a journal line goes to `memory/journal/YYYY-MM.md`.
+- A nightly tool-free Tidy-up with undo.
+
+### P12: Look around (RPC and runtime; review #3)
+- Scheduled read-only runs, with `bot look-around set --on/--off/--every/--focus`.
+- The policy denies writes (a restricted tool list for claude, read-only for codex).
+- Suggestions come with Start and Dismiss through `bots.suggestions.*` and `bots.upNext.*`, which mobile uses. The UI view comes with P9.
+
+### P13: Bot tools (per-bot MCP)
+- `tools.json` in the home, with `bot tools add/rm/connect`.
+- Local MCP OAuth with credentials sealed per bot.
+- Passed at launch through the P2 launch path (claude `--mcp-config`, codex thread config). A chat restarts at its next turn when its tools change.
+
+### P14: Bot import (OpenClaw / Hermes / OpenBot)
+- `bots.import.sources`, a filtered `bot import read`, and `bot import plan/done`.
+- It shares P1's secret and symlink matcher, and bundles the `bot-import` reference.
+
+### P15: Optional connectors (each its own decision, not in the core)
+- **Telegram:** manual BotFather token, local long-poll.
+- **Slack:** your own app over Socket Mode. The largest; deferred.
+- **Linear:** personal key and polling.
+- **Google / Composio:** your own credentials.
+
+Each one reuses P7's author-filter model ("Who can ask" members) before it can wake a bot.
 
 ## Risks
-- **Size.** Orca has about 110k LOC for this. Scope creep is the main risk. Every phase ports behaviour plus tests, not Orca's internal edge-case machinery. Anything beyond the phase list is a new decision.
-- **Structured sessions.** Bots depend fully on `agent_sessions.go`. Bugs there (relay restart, queued turns) become bot bugs. P2 adds tests on that path first.
-- **Prompt drift.** The preamble copies Orca's signed-off copy. Keep it in one Go file with a test that pins the command names the CLI really supports, so the rules never name a command GOrca refuses.
-- **Mobile parity.** Orca Mobile may call `bots.*` methods we return as `method_not_supported`. Check with a mobile client after P4.
+- **Size.** Orca has about 110k LOC for this feature. Port behaviour and tests, not Orca's internal machinery. Anything outside this list needs a new decision.
+- **Structured sessions.** Bots depend fully on `agent_sessions.go`. P2 hardens that path first: compaction, resume and approvals, with fake-relay tests. This is why P2 has the most padding.
+- **Prompt drift.** The pin test runs from P2 on. Signed-off Orca copy lives in one Go file.
+- **Mobile.** The method list in research.md §8 is a string match against Orca's `mobile/` source and may include a few i18n keys with the same names. P1 checks it against a live mobile client before freezing the stub table.
+- **GitHub API.** P7 depends on `gh` behaviour and GraphQL fields. Recorded fixtures pin it, and fixtures are refreshed when `gh` changes.

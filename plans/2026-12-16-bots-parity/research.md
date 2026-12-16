@@ -108,6 +108,9 @@ At turn end (`bot-turn-ended.ts`), Orca settles the request (answered, or quiet 
 
 ## 7. GOrca today (scout)
 
+- **Orca profile import already brings bots over**: `profile/import.go:735` (`scrubMachineBoundSafeStorageBlobsTx`) copies the `bots` domain, after scrubbing machine-bound blobs. Old sessions come in through `importLegacySQLiteSessions` (`agent_sessions.go:636`). So an imported bot record can carry Orca's `chatSessionId`, `folderWorkspaceId` and a `folder` that points at `~/.orca/bots/<slug>`. Plan P1 normalizes these records to imported and paused, and never writes to Orca's home.
+- **Session tool tokens**: `agentSessionManager.toolTokens` (`agent_sessions.go:450`) maps a `tt_…` token to its session, and sessions get `ORCA_AGENT_SESSION_TOOL_TOKEN`. That token, not the env session id or cwd, is the trusted way to tell which session is calling.
+- **CLI launcher**: `cli_launcher.go:417` sets `ORCA_CLI_COMMAND` to the GOrca launcher for sessions. `orcacli/args.go:460` reads it.
 - **Store**: `internal/orcadserver/profile/store.go` is the SQLite profile store with raw JSON domains (`ReadRawDomain` and `MutateDomains`). There is a `bots` domain already. `modernc.org/sqlite` (pure Go, `CGO_ENABLED=0`) is available for a separate `bots.db`.
 - **Bots RPC**: `domains_misc_rpc.go:3355-3428` (`dispatchBotsDomain`). `bots.list`, `roster`, `create` and `delete` save free-form JSON. The rest return empty stubs, and the default case answers `ok` (silently). `dispatchWebhooksDomain` is stubbed. Routing is at `domains_misc_rpc.go:204`.
 - **CLI**: `internal/orcacli/specs_gen.go` has every `bot …` command spec (copied from Orca), including `bot chats`, `bot item *`, `bot work`, `bot tools`, `bot import`, `bot google-setup`, and `bot composio`. `local_commands.go:338-381` refuses `automations trigger-options`, `watch-pr`, `--bot`, `--on` and `--once`.
@@ -124,7 +127,18 @@ At turn end (`bot-turn-ended.ts`), Orca settles the request (answered, or quiet 
 2. Events: GitHub through the local `gh` poller and webhooks through a local endpoint cover most of what bots wake on. Slack, Linear and Telegram are optional local-credential connectors. Discord, sharing and cloud push are out.
 3. Keep the profile, bots root and `bots.db` separate from Orca's `~/.orca/bots`, so GOrca and Orca never write into the same bot home.
 
-## Unresolved questions
-- Should GOrca import an existing Orca bot (copy `~/.orca/bots/<folder>` into the GOrca bots root) during profile migration, or only on demand?
-- Which agents do bots support at first: only claude and codex (the ones with structured sessions in GOrca)? Orca's list is longer.
-- How much RPC shape parity is needed for Orca Mobile's Bots screens? This needs a check against the mobile client.
+## 8. Orca Mobile: bots methods its screens call
+
+This is a string match of `bots.*` method names in `stablyai/orca/mobile` against the runtime's RPC method list, done on 2026-12-16. A few may be i18n keys with the same names, so P1 checks the list against a live client.
+
+`bots.list, roster, agentChoices, create, update, delete, avatar.read, avatar.upload, chat.open, chat.reset, chatTree, chats, chats.open, chats.own, chats.search, session.start, request.outcome, sendRunAgain, kickoff.retry, activity, items.owner.list, items.owner.show, items.owner.comment, items.owner.status, items.owner.snooze, items.owner.opened, memory.edit, memory.forget, memory.history, memory.undo, tidyUp.get, tidyUp.now, tidyUp.undo, lookAround.lookNow, suggestions.start, suggestions.dismiss, upNext.seen, upNext.unseen, groups.create, groups.list, groups.read, groups.send, groups.stop, groups.newThread, groups.update, groups.delete, groups.reorder, groups.turnRows, tools.list, tools.add, tools.remove, tools.connect, tools.details, import.sources, takeOver, offer.answer, composio.apps, connect.start, slack.state, github.state, linear.state, access.list, access.decide, access.redeem, share.status, share.view`
+
+Methods for dropped features (`access.*`, `share.*`, `offer.answer`, `connect.start`, `*.state`, `composio.apps`) keep **empty stubs of the right shape** for good, so mobile screens show "not connected" or "none" instead of an error.
+
+## Decisions (settled 2026-12-16, replacing the earlier open questions)
+- Bot homes live only under the GOrca profile (`<profileRoot>/bots`). Importing `~/.orca/bots` is optional, reads only, and copies files. Generated files and tools/credentials are not copied, and symlinks are not followed.
+- Bots support claude and codex first.
+- GitHub events come from a local `gh` poller. Webhooks are local only.
+- No connectors in the core.
+- CLI and Orca Mobile come before a native UI. RPC does not wait on UI.
+- Dropped: Discord, sharing and team shares, remote offers, cloud push.
