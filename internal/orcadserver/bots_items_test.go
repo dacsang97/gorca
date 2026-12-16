@@ -4,12 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 )
 
 func (e *mailEnv) withBetaToken() {
@@ -92,7 +97,7 @@ func TestBotItemLifecycleAndOwnerAnswer(t *testing.T) {
 	}
 	waitFor(t, "item mail", func() bool { return e.mailTurnsAbout(e.alphaHome, 1) == 1 })
 	text := e.sendsTo(e.alphaHome)[len(e.sendsTo(e.alphaHome))-1].text
-	if !strings.Contains(text, "Your owner answered question 1: Rewrite") || !strings.Contains(text, "Rewrite it.") || !strings.Contains(text, "orca bot item comment 1") {
+	if !strings.Contains(text, "answered question 1: Rewrite") || !strings.Contains(text, "Rewrite it.") || !strings.Contains(text, "orca bot item comment 1") {
 		t.Fatalf("item mail:\n%s", text)
 	}
 	if n := e.owedCount(t); n != 0 {
@@ -222,15 +227,15 @@ func TestWaitingItemGetsACheckBackOnce(t *testing.T) {
 	if checks != 1 {
 		t.Fatalf("%d check-backs", checks)
 	}
-	// An item with an automation linked is not checked on.
-	e.mustCall(t, "bots.items.add", map[string]any{"title": "Has a wait", "callerToolToken": "tt_alpha"})
+	// A link to an automation that does not exist (or is off) wakes nothing: it is checked on too.
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "Has a stale wait", "callerToolToken": "tt_alpha"})
 	e.mustCall(t, "bots.items.set", map[string]any{"id": "2", "status": "waiting", "note": "deploy", "callerToolToken": "tt_alpha"})
-	e.mustCall(t, "bots.items.link", map[string]any{"id": "2", "ref": []any{"automation:auto_1"}, "callerToolToken": "tt_alpha"})
+	e.mustCall(t, "bots.items.link", map[string]any{"id": "2", "ref": []any{"automation:auto_gone"}, "callerToolToken": "tt_alpha"})
 	_, _ = db.Exec(`UPDATE item_events SET at = ? WHERE id = (SELECT wait_event FROM items WHERE number = 2)`, old)
 	e.srv.sweepBotItems(context.Background())
 	_ = db.QueryRow(`SELECT COUNT(*) FROM item_events WHERE json_extract(actor, '$.why') = 'check_back'`).Scan(&checks)
-	if checks != 1 {
-		t.Fatal("an item with a wait got a check-back")
+	if checks != 2 {
+		t.Fatalf("a wait on a missing automation was trusted: %d check-backs", checks)
 	}
 }
 
@@ -322,5 +327,183 @@ func TestBotItemListPages(t *testing.T) {
 	second := e.mustCall(t, "bots.items.list", map[string]any{"limit": 2, "cursor": 4, "callerToolToken": "tt_alpha"})
 	if got := second["items"].([]any); len(got) != 2 || got[0].(map[string]any)["number"] != float64(3) {
 		t.Fatalf("second page: %v", second)
+	}
+}
+
+func TestBotItemOwnerMethodsRefuseAgentsAndWorkers(t *testing.T) {
+	e := newMailEnv(t)
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "Ask", "callerToolToken": "tt_alpha"})
+	e.wantErr(t, "bots.items.owner.comment", map[string]any{"item": 1, "text": "x", "callerInAgentSession": true}, "forbidden")
+	h := e.srv.orchestration
+	h.mu.Lock()
+	h.state.Workers = append(h.state.Workers, &orchWorker{ID: "wq", DispatchID: "ctx_wq", Status: "running", TerminalHandle: "term_wq"})
+	h.mu.Unlock()
+	e.wantErr(t, "bots.items.owner.comment", map[string]any{"item": 1, "text": "x", "callerTerminal": "term_wq", "callerTerminalToken": e.srv.terminalToken("term_wq")}, "forbidden")
+	// From this computer's socket the owner is labeled as such, not verified.
+	e.mustCall(t, "bots.items.owner.comment", map[string]any{"item": 1, "text": "local note"})
+	waitFor(t, "mail", func() bool { return e.mailTurnsAbout(e.alphaHome, 1) == 1 })
+	if got := e.sendsTo(e.alphaHome)[0].text; !strings.Contains(got, "From (not verified): \"owner (via local CLI)\"") || !strings.Contains(got, "Your owner (via the local CLI) commented") {
+		t.Fatalf("local owner mail:\n%s", got)
+	}
+	// From a paired device the owner is verified.
+	raw, _ := json.Marshal(map[string]any{"item": 1, "text": "from my phone"})
+	if _, rpcErr, _ := e.srv.dispatchBotsDomain(withRPCPrincipal(context.Background(), &paired.Principal{Scope: "mobile"}), localrpc.Request{Method: "bots.items.owner.comment", Params: raw}); rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	evs := e.itemEvents(t, "1")
+	if last := evs[len(evs)-1]; last.Actor.Via != "app" {
+		t.Fatalf("paired-device owner: %+v", last.Actor)
+	}
+}
+
+func TestBotItemCaps(t *testing.T) {
+	e := newMailEnv(t)
+	oldOpen, oldEvents, oldLinks := itemOpenMax, itemEventsMax, itemLinksMax
+	itemOpenMax, itemEventsMax, itemLinksMax = 2, 5, 3
+	t.Cleanup(func() { itemOpenMax, itemEventsMax, itemLinksMax = oldOpen, oldEvents, oldLinks })
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "a", "callerToolToken": "tt_alpha"})
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "b", "callerToolToken": "tt_alpha"})
+	e.wantErr(t, "bots.items.add", map[string]any{"title": "c", "callerToolToken": "tt_alpha"}, "items_limit")
+	many := []any{}
+	for i := 0; i < itemLinksPerCall+1; i++ {
+		many = append(many, fmt.Sprintf("https://example.com/%d", i))
+	}
+	e.wantErr(t, "bots.items.link", map[string]any{"id": "1", "ref": many, "callerToolToken": "tt_alpha"}, "invalid_argument")
+	e.wantErr(t, "bots.items.link", map[string]any{"id": "1", "ref": many[:4], "callerToolToken": "tt_alpha"}, "item_full")
+	for i := 0; i < 5; i++ {
+		_, _ = e.call(t, "bots.items.comment", map[string]any{"id": "2", "text": "x", "callerToolToken": "tt_alpha"})
+	}
+	e.wantErr(t, "bots.items.comment", map[string]any{"id": "2", "text": "one too many", "callerToolToken": "tt_alpha"}, "item_full")
+	oldPage := itemEventsPage
+	itemEventsPage = 2
+	t.Cleanup(func() { itemEventsPage = oldPage })
+	show := itemOf(e.mustCall(t, "bots.items.owner.show", map[string]any{"item": 2}))
+	if len(show["events"].([]any)) != 2 || show["nextEventsAfter"] == nil {
+		t.Fatalf("events page: %v", show)
+	}
+}
+
+func TestBotItemCloseChecksTheItemDidNotChange(t *testing.T) {
+	e := newMailEnv(t)
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "Race", "link": []any{"https://github.com/o/r/pull/1"}, "callerToolToken": "tt_alpha"})
+	old := itemPROpen
+	itemPROpen = func(ctx context.Context, _ string) string {
+		// Someone comments while the PR is being checked, with no item lock held.
+		e.mustCall(t, "bots.items.owner.comment", map[string]any{"item": 1, "text": "wait"})
+		return "merged"
+	}
+	t.Cleanup(func() { itemPROpen = old })
+	e.wantErr(t, "bots.items.done", map[string]any{"id": "1", "callerToolToken": "tt_alpha"}, "item_version_changed")
+	// A worker that is still starting holds it open too.
+	itemPROpen = func(context.Context, string) string { return "merged" }
+	h := e.srv.orchestration
+	h.mu.Lock()
+	h.state.Workers = append(h.state.Workers, &orchWorker{ID: "ws", DispatchID: "ctx_ws", Status: "starting", TerminalHandle: "term_ws"})
+	h.mu.Unlock()
+	if err := e.srv.linkWorkerToItem(context.Background(), e.alpha, e.alphaHome, "1", "ctx_ws"); err != nil {
+		t.Fatal(err)
+	}
+	e.wantErr(t, "bots.items.done", map[string]any{"id": "1", "callerToolToken": "tt_alpha"}, "item_has_live_work")
+}
+
+func TestOwnerItemMailPassesTheLoopCapAndResetsIt(t *testing.T) {
+	e := newMailEnv(t)
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "Capped", "callerToolToken": "tt_alpha"})
+	e.m.mu.Lock()
+	now := time.Now().UnixMilli()
+	for i := 0; i < botMailTurnsPerHour; i++ {
+		e.m.sessions[e.alphaHome].Bot.MailTurnTimes = append(e.m.sessions[e.alphaHome].Bot.MailTurnTimes, now)
+	}
+	e.m.mu.Unlock()
+	e.mustCall(t, "bots.items.owner.comment", map[string]any{"item": 1, "text": "please continue"})
+	waitFor(t, "owner item mail past the cap", func() bool { return e.mailTurnsAbout(e.alphaHome, 1) == 1 })
+	if n := len(e.session(e.alphaHome).Bot.MailTurnTimes); n != 1 {
+		t.Fatalf("the cap did not start over: %d", n)
+	}
+}
+
+func TestOwnerSetsWaitingAndAnswersOnlyTheCurrentQuestions(t *testing.T) {
+	e := newMailEnv(t)
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "Q", "callerToolToken": "tt_alpha"})
+	e.mustCall(t, "bots.items.owner.status", map[string]any{"item": 1, "status": "waiting"})
+	db, _ := e.srv.botItemsDB()
+	var wait sql.NullInt64
+	_ = db.QueryRow(`SELECT wait_event FROM items WHERE number = 1`).Scan(&wait)
+	if !wait.Valid {
+		t.Fatal("owner's waiting has no wait event; the check-back could not find it")
+	}
+	e.wantErr(t, "bots.items.owner.comment", map[string]any{"item": 1, "answer": map[string]any{"ask": 0, "option": "x"}}, "item_questions_changed")
+	asked := itemOf(e.mustCall(t, "bots.items.set", map[string]any{"id": "1", "ask": "A or B?", "option": []any{"A", "B"}, "callerToolToken": "tt_alpha"}))
+	qe := asked["questionEvent"]
+	e.wantErr(t, "bots.items.owner.comment", map[string]any{"item": 1, "answer": map[string]any{"ask": 0, "option": "A"}, "questionEvent": 999999}, "item_questions_changed")
+	e.wantErr(t, "bots.items.owner.comment", map[string]any{"item": 1, "text": "x", "expectedVersion": 1}, "item_version_changed")
+	e.mustCall(t, "bots.items.owner.comment", map[string]any{"item": 1, "answer": map[string]any{"ask": 0, "option": "A"}, "questionEvent": qe})
+}
+
+func TestOwedItemMailConcurrentDeliveryAndSaveFailure(t *testing.T) {
+	e := newMailEnv(t)
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "Twice", "callerToolToken": "tt_alpha"})
+	// A save that fails leaves the event owed and sends nothing.
+	e.srv.orchestration.saveHookForTest = func() error { return errors.New("disk full") }
+	e.mustCall(t, "bots.items.owner.comment", map[string]any{"item": 1, "text": "hello"})
+	if n := e.owedCount(t); n != 1 || e.mailTurnsAbout(e.alphaHome, 1) != 0 {
+		t.Fatalf("after a failed save: owed=%d turns=%d", n, e.mailTurnsAbout(e.alphaHome, 1))
+	}
+	e.srv.orchestration.saveHookForTest = nil
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); e.srv.deliverOwedItemMail(context.Background()) }()
+	}
+	wg.Wait()
+	waitFor(t, "mail", func() bool { return e.mailTurnsAbout(e.alphaHome, 1) == 1 })
+	if n := e.owedCount(t); n != 0 {
+		t.Fatalf("owed after delivery: %d", n)
+	}
+}
+
+func TestItemMailIDsDifferAcrossBotsDBAndGoHomeWhenTheChatIsGone(t *testing.T) {
+	e := newMailEnv(t)
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "First db", "callerToolToken": "tt_alpha"})
+	e.mustCall(t, "bots.items.owner.comment", map[string]any{"item": 1, "text": "one"})
+	waitFor(t, "mail", func() bool { return e.mailTurnsAbout(e.alphaHome, 1) == 1 })
+	e.claude(e.alphaHome, claudeInit, claudeResult("NO_REPLY", "d1"))
+	waitFor(t, "idle", func() bool { return !e.session(e.alphaHome).AwaitingTurnEnd })
+	// bots.db made again: its event ids start over, its mail must not be taken for the old.
+	root, _ := e.srv.botsRoot()
+	e.srv.itemsDBMu.Lock()
+	_ = e.srv.itemsDB.Close()
+	e.srv.itemsDB = nil
+	e.srv.itemsDBMu.Unlock()
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(filepath.Join(filepath.Dir(root), "bots.db"+suffix))
+	}
+	// The item's chat is now closed: the mail goes to the Home Chat that replaced it.
+	next := e.mustCall(t, "bots.chat.reset", map[string]any{"botId": e.alpha})["sessionId"].(string)
+	e.mustCall(t, "bots.items.add", map[string]any{"title": "Second db", "callerToolToken": "tt_alpha"})
+	e.mustCall(t, "bots.items.owner.comment", map[string]any{"item": 1, "text": "two"})
+	waitFor(t, "mail from the new bots.db", func() bool { return e.mailTurnsAbout(next, 1) == 1 })
+}
+
+func TestItemListUsesItsIndex(t *testing.T) {
+	e := newMailEnv(t)
+	db, err := e.srv.botItemsDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(`EXPLAIN QUERY PLAN SELECT `+itemColumns+` FROM items WHERE owner_bot_id = ? AND status NOT IN ('done','canceled') ORDER BY number DESC LIMIT ?`, "b", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		_ = rows.Scan(&id, &parent, &unused, &detail)
+		plan = append(plan, detail)
+	}
+	if joined := strings.Join(plan, " | "); strings.Contains(joined, "TEMP B-TREE") || !strings.Contains(joined, "idx_items_owner_number") {
+		t.Fatalf("list plan: %s", joined)
 	}
 }

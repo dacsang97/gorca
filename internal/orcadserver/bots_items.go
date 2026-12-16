@@ -26,6 +26,15 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+// Caps; variables so tests can lower them.
+var (
+	itemOpenMax      = 500  // open items per bot
+	itemEventsMax    = 1000 // events per item
+	itemLinksPerCall = 20
+	itemLinksMax     = 100 // links per item
+	itemEventsPage   = 100
+)
+
 const (
 	itemTitleMax     = 200
 	itemTextMax      = 64 << 10
@@ -71,6 +80,8 @@ type itemActor struct {
 	SessionID string `json:"sessionId,omitempty"`
 	From      string `json:"from,omitempty"`
 	Why       string `json:"why,omitempty"`
+	// Via: how the owner reached Orca ("app" for a paired device, "local" for this computer).
+	Via string `json:"via,omitempty"`
 }
 
 type itemAsk struct {
@@ -89,8 +100,8 @@ type itemEventRow struct {
 
 // ---------- transactions ----------
 
-// itemTx runs fn in one write transaction under itemsMu. It returns whether any owed mail was
-// written, so the caller can deliver it after the commit.
+// itemTx runs fn in one write transaction under itemsMu. bots.db has a single connection, so fn
+// must use tx only: a db.* call inside it would wait for the connection the transaction holds.
 func (s *runtimeServer) itemTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	db, err := s.botItemsDB()
 	if err != nil {
@@ -131,6 +142,11 @@ func loadItemTx(ctx context.Context, q interface {
 // addItemEventTx records an event and bumps the item's version and activity. owed marks it as
 // item mail the item's bot has not had yet.
 func addItemEventTx(ctx context.Context, tx *sql.Tx, it *botItem, kind string, actor itemActor, body any, owed bool) (int64, error) {
+	var n int
+	_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM item_events WHERE item_uid = ?`, it.UID).Scan(&n)
+	if n >= itemEventsMax {
+		return 0, botErr("item_full", fmt.Sprintf("Item %d has %d events; close it and start a new one", it.Number, itemEventsMax))
+	}
 	a, _ := json.Marshal(actor)
 	b, _ := json.Marshal(body)
 	mail := "none"
@@ -203,6 +219,7 @@ func (s *runtimeServer) itemView(ctx context.Context, q interface {
 			}
 			if json.Unmarshal([]byte(body), &b) == nil && len(b.Asks) > 0 {
 				v["questions"] = b.Asks
+				v["questionEvent"] = it.QuestionEvent.Int64
 			}
 		}
 	}
@@ -216,10 +233,12 @@ func (s *runtimeServer) itemView(ctx context.Context, q interface {
 			v["waitingOn"] = b.Note
 		}
 	}
-	v["stale"] = s.itemStale(ctx, it)
+	if withEvents {
+		v["stale"] = itemIsStale(it, s.itemStaleDays(ctx))
+	}
 	if withEvents {
 		events := []itemEventRow{}
-		if rows, err := q.QueryContext(ctx, `SELECT id, kind, actor, body, at FROM item_events WHERE item_uid = ? AND id > ? ORDER BY id`, it.UID, after); err == nil {
+		if rows, err := q.QueryContext(ctx, `SELECT id, kind, actor, body, at FROM item_events WHERE item_uid = ? AND id > ? ORDER BY id LIMIT ?`, it.UID, after, itemEventsPage+1); err == nil {
 			for rows.Next() {
 				var e itemEventRow
 				var actor, body string
@@ -231,30 +250,75 @@ func (s *runtimeServer) itemView(ctx context.Context, q interface {
 			}
 			_ = rows.Close()
 		}
+		v["nextEventsAfter"] = nil
+		if len(events) > itemEventsPage {
+			events = events[:itemEventsPage]
+			v["nextEventsAfter"] = events[len(events)-1].ID
+		}
 		v["events"] = events
 	}
 	return v
 }
 
-// itemStale: a planned item untouched for the bot's itemsStale days (default 7, "never" off).
-func (s *runtimeServer) itemStale(ctx context.Context, it botItem) bool {
-	if it.Status != "planned" {
-		return false
+// itemStaleDays reads each bot's itemsStale once (default 7, "never" = -1).
+func (s *runtimeServer) itemStaleDays(ctx context.Context) map[string]int {
+	out := map[string]int{}
+	bots, err := s.readBots(ctx)
+	if err != nil {
+		return out
 	}
-	days := 7
-	if bots, err := s.readBots(ctx); err == nil {
-		if _, b := findBot(bots, it.OwnerBotID); b != nil {
-			switch v := b["itemsStale"].(type) {
-			case float64:
-				days = int(v)
-			case string:
-				if v == "never" {
-					return false
-				}
+	for _, b := range bots {
+		days := 7
+		switch v := b["itemsStale"].(type) {
+		case float64:
+			days = int(v)
+		case string:
+			if v == "never" {
+				days = -1
 			}
 		}
+		out[botString(b, "id")] = days
 	}
-	return time.Since(time.UnixMilli(it.LastActivityAt)) > time.Duration(days)*24*time.Hour
+	return out
+}
+
+// itemIsStale: a planned item untouched for its bot's itemsStale days.
+func itemIsStale(it botItem, days map[string]int) bool {
+	d, ok := days[it.OwnerBotID]
+	if !ok {
+		d = 7
+	}
+	if it.Status != "planned" || d < 0 {
+		return false
+	}
+	return time.Since(time.UnixMilli(it.LastActivityAt)) > time.Duration(d)*24*time.Hour
+}
+
+// itemLinksFor reads the links of a page of items in one query.
+func itemLinksFor(ctx context.Context, db *sql.DB, items []botItem) map[string][]any {
+	out := map[string][]any{}
+	if len(items) == 0 {
+		return out
+	}
+	args := make([]any, 0, len(items))
+	marks := make([]string, 0, len(items))
+	for _, it := range items {
+		args = append(args, it.UID)
+		marks = append(marks, "?")
+		out[it.UID] = []any{}
+	}
+	rows, err := db.QueryContext(ctx, `SELECT item_uid, kind, ref FROM item_links WHERE item_uid IN (`+strings.Join(marks, ",")+`) ORDER BY added_event`, args...)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uid, kind, ref string
+		if rows.Scan(&uid, &kind, &ref) == nil {
+			out[uid] = append(out[uid], map[string]any{"kind": kind, "ref": ref})
+		}
+	}
+	return out
 }
 
 // ---------- who is calling ----------
@@ -272,16 +336,36 @@ func (s *runtimeServer) itemCallerBot(raw json.RawMessage) (string, string, erro
 	return botID, sid, nil
 }
 
-// itemOwnerCall refuses owner methods from a bot's chat: a bot never answers its own questions.
-func itemOwnerCall(raw json.RawMessage) error {
+// itemOwnerCall refuses owner methods from a bot's chat, from any agent session, and from a
+// worker's terminal: a bot never answers its own questions. It returns how the owner reached
+// Orca: "app" for a paired device (Orca knows who that is), "local" for this computer's socket,
+// where the owner is only "not a bot or worker Orca can see" (a sure owner identity comes with
+// the bots UI phase).
+func (s *runtimeServer) itemOwnerCall(ctx context.Context, raw json.RawMessage) (string, error) {
 	var p struct {
-		CallerToolToken string `json:"callerToolToken"`
+		CallerToolToken      string `json:"callerToolToken"`
+		CallerInAgentSession bool   `json:"callerInAgentSession"`
+		CallerTerminal       string `json:"callerTerminal"`
+		CallerTerminalToken  string `json:"callerTerminalToken"`
 	}
 	_ = json.Unmarshal(raw, &p)
-	if strings.TrimSpace(p.CallerToolToken) != "" {
-		return botErr("forbidden", "Only the owner may do this")
+	if strings.TrimSpace(p.CallerToolToken) != "" || p.CallerInAgentSession {
+		return "", botErr("forbidden", "Only the owner may do this, not an agent")
 	}
-	return nil
+	if term := s.verifiedTerminal(ctx, p.CallerTerminal, p.CallerTerminalToken); term != "" && s.orchestration != nil {
+		h := s.orchestration
+		h.mu.Lock()
+		w := h.workerLocked(term)
+		isWorker := w != nil && w.TerminalHandle == term
+		h.mu.Unlock()
+		if isWorker {
+			return "", botErr("forbidden", "Only the owner may do this, not a worker")
+		}
+	}
+	if rpcPrincipalOf(ctx) != nil {
+		return "app", nil
+	}
+	return "local", nil
 }
 
 // ---------- parsing ----------
@@ -394,6 +478,11 @@ func addItemLinkTx(ctx context.Context, tx *sql.Tx, it *botItem, kind, ref strin
 	if n > 0 {
 		return nil
 	}
+	var total int
+	_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM item_links WHERE item_uid = ?`, it.UID).Scan(&total)
+	if total >= itemLinksMax {
+		return botErr("item_full", fmt.Sprintf("Item %d already has %d links", it.Number, itemLinksMax))
+	}
 	id, err := addItemEventTx(ctx, tx, it, "linked", actor, map[string]any{"kind": kind, "ref": ref}, false)
 	if err != nil {
 		return err
@@ -434,6 +523,9 @@ func (s *runtimeServer) itemsAdd(ctx context.Context, raw json.RawMessage) (any,
 		}
 		chat = c
 	}
+	if len(stringList(p.Link)) > itemLinksPerCall {
+		return nil, botErr("invalid_argument", fmt.Sprintf("At most %d links at once", itemLinksPerCall))
+	}
 	var links [][2]string
 	for _, ref := range stringList(p.Link) {
 		kind, r, err := parseItemLink(ref)
@@ -445,6 +537,11 @@ func (s *runtimeServer) itemsAdd(ctx context.Context, raw json.RawMessage) (any,
 	actor := itemActor{Kind: "bot", BotID: botID, SessionID: sid}
 	var it botItem
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
+		var open int
+		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM items WHERE owner_bot_id = ? AND status NOT IN ('done','canceled')`, botID).Scan(&open)
+		if open >= itemOpenMax {
+			return botErr("items_limit", fmt.Sprintf("This bot has %d open items; close some first", itemOpenMax))
+		}
 		var next int64
 		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(number), 0) + 1 FROM items`).Scan(&next); err != nil {
 			return err
@@ -537,8 +634,13 @@ func (s *runtimeServer) itemsList(ctx context.Context, botID, chat string, p ite
 		out["nextCursor"] = items[len(items)-1].Number
 	}
 	views := make([]any, 0, len(items))
+	staleDays := s.itemStaleDays(ctx)
+	links := itemLinksFor(ctx, db, items)
 	for _, it := range items {
-		views = append(views, s.itemView(ctx, db, it, false, 0))
+		v := s.itemView(ctx, db, it, false, 0)
+		v["links"] = links[it.UID]
+		v["stale"] = itemIsStale(it, staleDays)
+		views = append(views, v)
 	}
 	out["items"] = views
 	return out, nil
@@ -602,7 +704,8 @@ func (s *runtimeServer) itemsSet(ctx context.Context, raw json.RawMessage) (any,
 			return botErr("item_version_changed", fmt.Sprintf("Item %d changed (now version %d); read it again with bot item show", it.Number, it.Version))
 		}
 		uid = it.UID
-		for col, v := range map[string]string{"title": p.Title, "description": p.Description, "done_means": p.DoneMeans} {
+		for _, f := range [][2]string{{"title", p.Title}, {"description", p.Description}, {"done_means", p.DoneMeans}} {
+			col, v := f[0], f[1]
 			if v == "" {
 				continue
 			}
@@ -758,10 +861,15 @@ var itemPROpen = func(ctx context.Context, prURL string) string {
 	return strings.ToLower(strings.TrimSpace(out))
 }
 
-// closeGuardTx refuses to close an item with live work linked: a running worker or an open pull
-// request (a state it cannot read does not block).
-func (s *runtimeServer) closeGuardTx(ctx context.Context, tx *sql.Tx, it botItem) error {
-	rows, err := tx.QueryContext(ctx, `SELECT kind, ref FROM item_links WHERE item_uid = ? AND kind IN ('dispatch','pr')`, it.UID)
+// closeGuard refuses to close an item with live work linked: a running worker or an open pull
+// request (a state it cannot read does not block). It reads the links in a short query and
+// checks workers and pull requests with no lock held.
+func (s *runtimeServer) closeGuard(ctx context.Context, it botItem) error {
+	db, err := s.botItemsDB()
+	if err != nil {
+		return err
+	}
+	rows, err := db.QueryContext(ctx, `SELECT kind, ref FROM item_links WHERE item_uid = ? AND kind IN ('dispatch','pr')`, it.UID)
 	if err != nil {
 		return err
 	}
@@ -779,7 +887,7 @@ func (s *runtimeServer) closeGuardTx(ctx context.Context, tx *sql.Tx, it botItem
 			if h := s.orchestration; h != nil {
 				h.mu.Lock()
 				w := h.workerLocked(l[1])
-				running := w != nil && w.Status == "running"
+				running := w != nil && workerStillLive(w.Status)
 				h.mu.Unlock()
 				if running {
 					return botErr("item_has_live_work", fmt.Sprintf("Worker dispatch:%s is still running on item %d; wait for its report", l[1], it.Number))
@@ -808,20 +916,32 @@ func (s *runtimeServer) itemsClose(ctx context.Context, raw json.RawMessage, sta
 	if err := checkItemText("note", note, itemTextMax); err != nil {
 		return nil, err
 	}
+	// Read, check the linked work with no lock held, then close only if the item did not change.
+	db, err := s.botItemsDB()
+	if err != nil {
+		return nil, err
+	}
+	seen, err := loadItemTx(ctx, db, p.ref())
+	if err != nil {
+		return nil, err
+	}
+	if seen.OwnerBotID != botID {
+		return nil, botErr("forbidden", "You close your own items")
+	}
+	if seen.Status == "done" || seen.Status == "canceled" {
+		return nil, botErr("item_closed", "This item is already closed")
+	}
+	if err := s.closeGuard(ctx, seen); err != nil {
+		return nil, err
+	}
 	var uid string
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
-		it, err := loadItemTx(ctx, tx, p.ref())
+		it, err := loadItemTx(ctx, tx, seen.UID)
 		if err != nil {
 			return err
 		}
-		if it.OwnerBotID != botID {
-			return botErr("forbidden", "You close your own items")
-		}
-		if it.Status == "done" || it.Status == "canceled" {
-			return botErr("item_closed", "This item is already closed")
-		}
-		if err := s.closeGuardTx(ctx, tx, it); err != nil {
-			return err
+		if it.Version != seen.Version {
+			return botErr("item_version_changed", fmt.Sprintf("Item %d changed while it was being closed; read it again", it.Number))
 		}
 		uid = it.UID
 		if _, err := addItemEventTx(ctx, tx, &it, "closed", itemActor{Kind: "bot", BotID: botID, SessionID: sid}, map[string]any{"status": status, "note": note}, false); err != nil {
@@ -847,6 +967,9 @@ func (s *runtimeServer) itemsLink(ctx context.Context, raw json.RawMessage) (any
 	refs := stringList(p.Ref)
 	if len(refs) == 0 {
 		return nil, botErr("invalid_argument", "Name at least one link")
+	}
+	if len(refs) > itemLinksPerCall {
+		return nil, botErr("invalid_argument", fmt.Sprintf("At most %d links at once", itemLinksPerCall))
 	}
 	var links [][2]string
 	for _, r := range refs {
@@ -894,9 +1017,11 @@ type ownerItemParams struct {
 		Ask    int    `json:"ask"`
 		Option string `json:"option"`
 	} `json:"answer"`
-	Until any    `json:"until"`
-	To    string `json:"to"`
-	Limit int    `json:"limit"`
+	Until           any    `json:"until"`
+	To              string `json:"to"`
+	Limit           int    `json:"limit"`
+	ExpectedVersion any    `json:"expectedVersion"`
+	QuestionEvent   any    `json:"questionEvent"`
 }
 
 func (p ownerItemParams) ref() string {
@@ -904,9 +1029,11 @@ func (p ownerItemParams) ref() string {
 }
 
 func (s *runtimeServer) ownerItemsList(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := itemOwnerCall(raw); err != nil {
+	via, err := s.itemOwnerCall(ctx, raw)
+	if err != nil {
 		return nil, err
 	}
+	_ = via
 	var p ownerItemParams
 	_ = json.Unmarshal(raw, &p)
 	if p.BotID == "" {
@@ -920,9 +1047,11 @@ func (s *runtimeServer) ownerItemsList(ctx context.Context, raw json.RawMessage)
 }
 
 func (s *runtimeServer) ownerItemsShow(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := itemOwnerCall(raw); err != nil {
+	via, err := s.itemOwnerCall(ctx, raw)
+	if err != nil {
 		return nil, err
 	}
+	_ = via
 	var p ownerItemParams
 	_ = json.Unmarshal(raw, &p)
 	return s.itemShowView(ctx, p.ref(), true, 0)
@@ -931,9 +1060,11 @@ func (s *runtimeServer) ownerItemsShow(ctx context.Context, raw json.RawMessage)
 // ownerItemsComment: the owner's comment or answer. It owes the bot item mail, and an item that
 // asked or waited moves back to working.
 func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := itemOwnerCall(raw); err != nil {
+	via, err := s.itemOwnerCall(ctx, raw)
+	if err != nil {
 		return nil, err
 	}
+	_ = via
 	var p ownerItemParams
 	_ = json.Unmarshal(raw, &p)
 	if strings.TrimSpace(p.Text) == "" && p.Answer == nil {
@@ -943,12 +1074,24 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 		return nil, err
 	}
 	var uid string
-	err := s.itemTx(ctx, func(tx *sql.Tx) error {
+	err = s.itemTx(ctx, func(tx *sql.Tx) error {
 		it, err := loadItemTx(ctx, tx, p.ref())
 		if err != nil {
 			return err
 		}
 		uid = it.UID
+		if want, ok := intValue64(p.ExpectedVersion); ok && want != it.Version {
+			return botErr("item_version_changed", fmt.Sprintf("Item %d changed; read it again", it.Number))
+		}
+		if p.Answer != nil {
+			// An answer is to the questions on the item now: a newer set replaces what was answered.
+			if q, ok := intValue64(p.QuestionEvent); ok && (!it.QuestionEvent.Valid || it.QuestionEvent.Int64 != q) {
+				return botErr("item_questions_changed", "The bot asked something new; read the item again")
+			}
+			if it.Status != "needs_you" || !it.QuestionEvent.Valid {
+				return botErr("item_questions_changed", "This item has no open question")
+			}
+		}
 		body := map[string]any{"text": p.Text}
 		if p.Answer != nil {
 			body["answer"] = map[string]any{"ask": p.Answer.Ask, "option": p.Answer.Option}
@@ -962,7 +1105,7 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 				return err
 			}
 		}
-		_, err = addItemEventTx(ctx, tx, &it, "commented", itemActor{Kind: "owner"}, body, true)
+		_, err = addItemEventTx(ctx, tx, &it, "commented", itemActor{Kind: "owner", Via: via}, body, true)
 		return err
 	})
 	if err != nil {
@@ -973,9 +1116,11 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 }
 
 func (s *runtimeServer) ownerItemsStatus(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := itemOwnerCall(raw); err != nil {
+	via, err := s.itemOwnerCall(ctx, raw)
+	if err != nil {
 		return nil, err
 	}
+	_ = via
 	var p ownerItemParams
 	_ = json.Unmarshal(raw, &p)
 	status := itemStatuses[p.Status]
@@ -983,7 +1128,7 @@ func (s *runtimeServer) ownerItemsStatus(ctx context.Context, raw json.RawMessag
 		return nil, botErr("invalid_argument", "Unknown status "+p.Status)
 	}
 	var uid string
-	err := s.itemTx(ctx, func(tx *sql.Tx) error {
+	err = s.itemTx(ctx, func(tx *sql.Tx) error {
 		it, err := loadItemTx(ctx, tx, p.ref())
 		if err != nil {
 			return err
@@ -992,14 +1137,19 @@ func (s *runtimeServer) ownerItemsStatus(ctx context.Context, raw json.RawMessag
 		if it.Status == status {
 			return nil
 		}
-		if _, err := addItemEventTx(ctx, tx, &it, "status", itemActor{Kind: "owner"}, map[string]any{"from": it.Status, "to": status}, true); err != nil {
+		if _, err := addItemEventTx(ctx, tx, &it, "status", itemActor{Kind: "owner", Via: via}, map[string]any{"from": it.Status, "to": status}, true); err != nil {
 			return err
 		}
+		ev := it.LastEventID
 		closed := sql.NullInt64{}
 		if status == "done" || status == "canceled" {
 			closed = sql.NullInt64{Int64: time.Now().UnixMilli(), Valid: true}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE items SET status = ?, closed_at = ?, question_event = NULL, wait_event = NULL WHERE uid = ?`, status, closed, it.UID)
+		waitEvent := sql.NullInt64{}
+		if status == "waiting" {
+			waitEvent = sql.NullInt64{Int64: ev, Valid: true} // so the check-back can find it
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE items SET status = ?, closed_at = ?, question_event = NULL, wait_event = ? WHERE uid = ?`, status, closed, waitEvent, it.UID)
 		return err
 	})
 	if err != nil {
@@ -1010,9 +1160,11 @@ func (s *runtimeServer) ownerItemsStatus(ctx context.Context, raw json.RawMessag
 }
 
 func (s *runtimeServer) ownerItemsSnooze(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := itemOwnerCall(raw); err != nil {
+	via, err := s.itemOwnerCall(ctx, raw)
+	if err != nil {
 		return nil, err
 	}
+	_ = via
 	var p ownerItemParams
 	_ = json.Unmarshal(raw, &p)
 	until := sql.NullInt64{}
@@ -1020,7 +1172,7 @@ func (s *runtimeServer) ownerItemsSnooze(ctx context.Context, raw json.RawMessag
 		until = sql.NullInt64{Int64: n, Valid: true}
 	}
 	var uid string
-	err := s.itemTx(ctx, func(tx *sql.Tx) error {
+	err = s.itemTx(ctx, func(tx *sql.Tx) error {
 		it, err := loadItemTx(ctx, tx, p.ref())
 		if err != nil {
 			return err
@@ -1036,13 +1188,15 @@ func (s *runtimeServer) ownerItemsSnooze(ctx context.Context, raw json.RawMessag
 }
 
 func (s *runtimeServer) ownerItemsOpened(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := itemOwnerCall(raw); err != nil {
+	via, err := s.itemOwnerCall(ctx, raw)
+	if err != nil {
 		return nil, err
 	}
+	_ = via
 	var p ownerItemParams
 	_ = json.Unmarshal(raw, &p)
 	var uid string
-	err := s.itemTx(ctx, func(tx *sql.Tx) error {
+	err = s.itemTx(ctx, func(tx *sql.Tx) error {
 		it, err := loadItemTx(ctx, tx, p.ref())
 		if err != nil {
 			return err
@@ -1059,14 +1213,16 @@ func (s *runtimeServer) ownerItemsOpened(ctx context.Context, raw json.RawMessag
 
 // ownerItemsReassign hands an item to another bot: its Home Chat owns it from now, and is told.
 func (s *runtimeServer) ownerItemsReassign(ctx context.Context, raw json.RawMessage) (any, error) {
-	if err := itemOwnerCall(raw); err != nil {
+	via, err := s.itemOwnerCall(ctx, raw)
+	if err != nil {
 		return nil, err
 	}
+	_ = via
 	var p ownerItemParams
 	_ = json.Unmarshal(raw, &p)
-	to := firstNonempty(p.To, p.BotID)
+	to := s.botIDByName(ctx, firstNonempty(p.To, p.BotID))
 	if to == "" {
-		return nil, botErr("invalid_argument", "Name the bot to hand it to")
+		return nil, botErr("not_found", "Name an existing bot to hand it to")
 	}
 	home, _, err := s.ensureBotHomeChat(ctx, to)
 	if err != nil {
@@ -1084,7 +1240,7 @@ func (s *runtimeServer) ownerItemsReassign(ctx context.Context, raw json.RawMess
 			return err
 		}
 		it.OwnerBotID, it.ChatID = to, home
-		_, err = addItemEventTx(ctx, tx, &it, "reassigned", itemActor{Kind: "owner"}, map[string]any{"from": from, "to": to}, true)
+		_, err = addItemEventTx(ctx, tx, &it, "reassigned", itemActor{Kind: "owner", Via: via}, map[string]any{"from": from, "to": to}, true)
 		return err
 	})
 	if err != nil {
@@ -1166,3 +1322,12 @@ var botItemMethods = func() map[string]bool {
 	}
 	return m
 }()
+
+// workerStillLive: any worker state but a finished one (starting, running, blocked...) holds an item open.
+func workerStillLive(status string) bool {
+	switch status {
+	case "done", "exited", "closed", "abandoned", "failed", "stopped", "released":
+		return false
+	}
+	return true
+}

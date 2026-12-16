@@ -222,7 +222,8 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 	if len(recentBotMailTurns(rec.Bot.MailTurnTimes, time.Now())) >= botMailTurnsPerHour {
 		reports := msgs[:0:0]
 		for _, msg := range msgs {
-			if msg.Type == "worker_done" && msg.SenderTrusted {
+			// A verified worker's report, and item mail from the owner or Orca, still go.
+			if (msg.Type == "worker_done" && msg.SenderTrusted) || msg.Type == "item" {
 				reports = append(reports, msg)
 			}
 		}
@@ -231,6 +232,11 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 			return "", errBotMailCapped
 		}
 		msgs, exempt = reports, true
+	}
+	for _, msg := range msgs {
+		if msg.Type == "item" && strings.HasPrefix(msg.From, "owner") {
+			rec.Bot.MailTurnTimes = nil // the owner is answering: the loop cap starts over
+		}
 	}
 	fresh := make([]orchMessage, 0, len(msgs))
 	for _, msg := range msgs {

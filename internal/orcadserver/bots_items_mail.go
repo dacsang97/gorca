@@ -22,7 +22,7 @@ type owedItemEvent struct {
 	Kind, Actor, Body      string
 	ItemUID, BotID, ChatID string
 	Number                 int64
-	Title                  string
+	Title, Status          string
 }
 
 // deliverOwedItemMail sends every owed item event to its bot's chat (as recorded on the item).
@@ -36,13 +36,13 @@ func (s *runtimeServer) deliverOwedItemMail(ctx context.Context) {
 		return
 	}
 	s.itemsMu.Lock()
-	rows, err := db.QueryContext(ctx, `SELECT e.id, e.kind, e.actor, e.body, i.uid, i.owner_bot_id, i.chat_id, i.number, i.title
+	rows, err := db.QueryContext(ctx, `SELECT e.id, e.kind, e.actor, e.body, i.uid, i.owner_bot_id, i.chat_id, i.number, i.title, i.status
 		FROM item_events e JOIN items i ON i.uid = e.item_uid WHERE e.mail = 'owed' ORDER BY e.id LIMIT 200`)
 	var owed []owedItemEvent
 	if err == nil {
 		for rows.Next() {
 			var e owedItemEvent
-			if rows.Scan(&e.ID, &e.Kind, &e.Actor, &e.Body, &e.ItemUID, &e.BotID, &e.ChatID, &e.Number, &e.Title) == nil {
+			if rows.Scan(&e.ID, &e.Kind, &e.Actor, &e.Body, &e.ItemUID, &e.BotID, &e.ChatID, &e.Number, &e.Title, &e.Status) == nil {
 				owed = append(owed, e)
 			}
 		}
@@ -52,24 +52,44 @@ func (s *runtimeServer) deliverOwedItemMail(ctx context.Context) {
 	if len(owed) == 0 {
 		return
 	}
+	dbUID := s.botItemsDBUID(ctx)
+	// A closed item, or one whose chat is gone, tells the bot's Home Chat.
+	for i := range owed {
+		e := &owed[i]
+		closed := e.Status == "done" || e.Status == "canceled"
+		live := s.agentSessions != nil && s.agentSessions.botChatLive(e.ChatID)
+		if closed || !live {
+			if home, _, err := s.ensureBotHomeChat(ctx, e.BotID); err == nil {
+				e.ChatID = home
+			}
+		}
+	}
 	// 1. One message per event, id fixed by the event: created only if it is not there yet.
 	mailboxes := map[string]bool{}
 	h.mu.Lock()
 	for _, e := range owed {
-		id := fmt.Sprintf("msg_item_%d", e.ID)
+		id := fmt.Sprintf("msg_item_%s_%d", dbUID, e.ID)
 		if h.messageLocked(id) != nil {
 			continue
 		}
 		subject, body := itemMailText(e)
+		var actor itemActor
+		_ = json.Unmarshal([]byte(e.Actor), &actor)
 		h.state.Messages = append(h.state.Messages, &orchMessage{
 			ID: id, From: itemMailSender(e.Actor), To: sessionMailbox(e.ChatID), Type: "item",
 			Subject: subject, Body: body, BotID: e.BotID, ItemNumber: e.Number,
-			SenderVerified: true, CreatedAt: time.Now().UnixMilli(),
+			// Verified only for Orca's own notes and an owner on a paired device.
+			SenderVerified: actor.Kind == "orca" || actor.Via == "app", CreatedAt: time.Now().UnixMilli(),
 		})
 		mailboxes[sessionMailbox(e.ChatID)] = true
 	}
-	h.saveLocked()
+	saveErr := h.saveLockedErr()
 	h.mu.Unlock()
+	if saveErr != nil {
+		// The messages are not on disk: the events stay owed and go again on the next pass.
+		s.logDiag("bot_item_mail_save_failed", map[string]any{"error": saveErr.Error()})
+		return
+	}
 	// 2. Only now is the event sent.
 	s.itemsMu.Lock()
 	for _, e := range owed {
@@ -86,10 +106,13 @@ func (s *runtimeServer) deliverOwedItemMail(ctx context.Context) {
 func itemMailSender(actor string) string {
 	var a itemActor
 	_ = json.Unmarshal([]byte(actor), &a)
-	if a.Kind == "orca" {
+	switch {
+	case a.Kind == "orca":
 		return "orca"
+	case a.Via == "app":
+		return "owner"
 	}
-	return "owner"
+	return "owner (via local CLI)"
 }
 
 // itemMailText says what changed on the item, for the bot that owns it.
@@ -113,11 +136,15 @@ func itemMailText(e owedItemEvent) (string, string) {
 			parts = append(parts, b.Text)
 			break
 		}
+		who := "Your owner"
+		if itemMailSender(e.Actor) != "owner" {
+			who = "Your owner (via the local CLI)"
+		}
 		if b.Answer != nil {
-			parts = append(parts, fmt.Sprintf("Your owner answered question %d: %s", b.Answer.Ask+1, b.Answer.Option))
+			parts = append(parts, fmt.Sprintf("%s answered question %d: %s", who, b.Answer.Ask+1, b.Answer.Option))
 		}
 		if strings.TrimSpace(b.Text) != "" {
-			parts = append(parts, "Your owner commented:\n"+b.Text)
+			parts = append(parts, who+" commented:\n"+b.Text)
 		}
 		if b.StatusTo != "" {
 			parts = append(parts, "The item is back to "+b.StatusTo+".")
@@ -142,12 +169,25 @@ func (s *runtimeServer) sweepBotItems(ctx context.Context) {
 		return
 	}
 	cutoff := time.Now().Add(-itemCheckBackAge).UnixMilli()
+	// Only an automation that still exists and is on counts as something that will wake the bot.
+	liveIDs := []string{}
+	if store := s.catalog.currentStore(); store != nil {
+		if autos, _, err := loadAutomationSnapshotFromStore(ctx, store); err == nil {
+			for _, a := range autos {
+				if a.Enabled {
+					liveIDs = append(liveIDs, a.ID)
+				}
+			}
+		}
+	}
+	liveJSON, _ := json.Marshal(liveIDs)
+	liveAutos := string(liveJSON)
 	_ = s.itemTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT `+itemColumns+` FROM items i WHERE status = 'waiting'
-			AND NOT EXISTS (SELECT 1 FROM item_links l WHERE l.item_uid = i.uid AND l.kind = 'automation')
+			AND NOT EXISTS (SELECT 1 FROM item_links l WHERE l.item_uid = i.uid AND l.kind = 'automation' AND l.ref IN (SELECT value FROM json_each(?)))
 			AND (SELECT at FROM item_events WHERE id = i.wait_event) < ?
 			AND NOT EXISTS (SELECT 1 FROM item_events c WHERE c.item_uid = i.uid AND c.id > i.wait_event AND c.kind = 'commented'
-				AND json_extract(c.actor, '$.why') = 'check_back')`, cutoff)
+				AND json_extract(c.actor, '$.why') = 'check_back')`, liveAutos, cutoff)
 		if err != nil {
 			return err
 		}

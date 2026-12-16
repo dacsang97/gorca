@@ -505,6 +505,11 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		if strings.HasPrefix(rpcMethod, "bots.") || strings.HasPrefix(rpcMethod, "orchestration.") {
 			if strings.HasPrefix(rpcMethod, "bots.") {
 				delete(params, "callerSessionId")
+				// The owner's methods refuse any agent; this is what the CLI can see of one.
+				delete(params, "callerInAgentSession")
+				if callerToolToken != "" || os.Getenv("ORCA_AGENT_SESSION_ID") != "" || os.Getenv("ORCA_STRUCTURED_SESSION") != "" {
+					params["callerInAgentSession"] = true
+				}
 			}
 			delete(params, "callerToolToken")
 			if callerToolToken != "" {

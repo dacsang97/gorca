@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 )
@@ -41,7 +42,7 @@ var botItemsMigrations = []string{
 		wait_event INTEGER,
 		opened_at INTEGER
 	);
-	CREATE INDEX idx_items_owner_open ON items(owner_bot_id, status, last_activity_at DESC);
+	CREATE INDEX idx_items_owner_number ON items(owner_bot_id, number DESC);
 	CREATE INDEX idx_items_waiting ON items(wait_event, uid) WHERE status = 'waiting';
 	CREATE TABLE item_links (
 		item_uid TEXT NOT NULL,
@@ -61,7 +62,10 @@ var botItemsMigrations = []string{
 		mail TEXT NOT NULL DEFAULT 'none' CHECK(mail IN ('none','owed','sent'))
 	);
 	CREATE INDEX idx_item_events_item ON item_events(item_uid, id);
-	CREATE INDEX idx_item_events_mail_owed ON item_events(id) WHERE mail = 'owed';`,
+	CREATE INDEX idx_item_events_mail_owed ON item_events(id) WHERE mail = 'owed';
+	-- db_uid names this file, so ids made from its row ids never collide with another bots.db's.
+	CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+	INSERT INTO meta(key, value) VALUES ('db_uid', lower(hex(randomblob(8))));`,
 }
 
 // botItemsDB is the active profile's bots.db, opened (and migrated) on first use. One writer
@@ -77,14 +81,16 @@ func (s *runtimeServer) botItemsDB() (*sql.DB, error) {
 	if s.itemsDB != nil && s.itemsDBPath == path {
 		return s.itemsDB, nil
 	}
-	if s.itemsDB != nil {
-		_ = s.itemsDB.Close()
+	if old := s.itemsDB; old != nil {
+		// Another profile's file: close it a little later, so a call still using it finishes.
+		time.AfterFunc(30*time.Second, func() { _ = old.Close() })
 		s.itemsDB = nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", profile.SQLiteWriterURI(path))
+	// BEGIN IMMEDIATE: a write transaction takes the write lock at its start.
+	db, err := sql.Open("sqlite", profile.SQLiteWriterURI(path)+"&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
@@ -98,23 +104,28 @@ func (s *runtimeServer) botItemsDB() (*sql.DB, error) {
 }
 
 func migrateBotItems(ctx context.Context, db *sql.DB) error {
-	var version int
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
-		return err
-	}
-	if version > len(botItemsMigrations) {
-		return fmt.Errorf("bots.db is from a newer GOrca (version %d)", version)
-	}
-	for i := version; i < len(botItemsMigrations); i++ {
+	for {
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, botItemsMigrations[i]); err != nil {
+		var version int
+		if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 			_ = tx.Rollback()
-			return fmt.Errorf("bots.db migration %d: %w", i+1, err)
+			return err
 		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
+		if version > len(botItemsMigrations) {
+			_ = tx.Rollback()
+			return fmt.Errorf("bots.db is from a newer GOrca (version %d)", version)
+		}
+		if version == len(botItemsMigrations) {
+			return tx.Rollback()
+		}
+		if _, err := tx.ExecContext(ctx, botItemsMigrations[version]); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("bots.db migration %d: %w", version+1, err)
+		}
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, version+1)); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
@@ -122,5 +133,15 @@ func migrateBotItems(ctx context.Context, db *sql.DB) error {
 			return err
 		}
 	}
-	return nil
+}
+
+// botItemsDBUID names the active bots.db (meta.db_uid).
+func (s *runtimeServer) botItemsDBUID(ctx context.Context) string {
+	db, err := s.botItemsDB()
+	if err != nil {
+		return ""
+	}
+	var uid string
+	_ = db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'db_uid'`).Scan(&uid)
+	return uid
 }

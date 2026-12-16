@@ -202,7 +202,7 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "artifacts":
 		return s.dispatchArtifactsDomain(ctx, req)
 	case "bots":
-		return s.dispatchBotsDomain(ctx, req)
+		return s.dispatchBotsDomain(withRPCPrincipal(ctx, principal), req)
 	case "webhooks":
 		return s.dispatchWebhooksDomain(ctx, req)
 	case "accounts", "orcaAccount", "google", "speech", "connector", "pairedServerAsks", "linkPreview":

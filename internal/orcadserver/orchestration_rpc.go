@@ -153,6 +153,8 @@ type orchestrationHub struct {
 	kick      chan struct{}
 	// agentMisses counts passes a running worker's agent went unseen (guarded by mu).
 	agentMisses map[string]int
+	// saveHookForTest makes a save fail in tests.
+	saveHookForTest func() error
 }
 
 func newOrchestrationHub(root string) *orchestrationHub {
@@ -211,15 +213,30 @@ func (h *orchestrationHub) importLegacyOrchestrationSQLite(root string) {
 }
 
 func (h *orchestrationHub) saveLocked() {
-	if h.path == "" {
-		return
-	}
-	if b, err := json.Marshal(h.state); err == nil {
-		_ = orcad.WritePrivateFileAtomic(h.path, b)
-		if h.initialized && h.root != "" {
-			profile.RecordPostCutoverMutation(h.root, "workspace_mutated")
+	_ = h.saveLockedErr()
+}
+
+// saveLockedErr saves the hub and says whether it reached the disk.
+func (h *orchestrationHub) saveLockedErr() error {
+	if h.saveHookForTest != nil {
+		if err := h.saveHookForTest(); err != nil {
+			return err
 		}
 	}
+	if h.path == "" {
+		return nil
+	}
+	b, err := json.Marshal(h.state)
+	if err != nil {
+		return err
+	}
+	if err := orcad.WritePrivateFileAtomic(h.path, b); err != nil {
+		return err
+	}
+	if h.initialized && h.root != "" {
+		profile.RecordPostCutoverMutation(h.root, "workspace_mutated")
+	}
+	return nil
 }
 
 func (h *orchestrationHub) dockSnapshotLocked(party string) map[string]any {
