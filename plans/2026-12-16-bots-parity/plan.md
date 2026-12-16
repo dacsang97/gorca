@@ -64,7 +64,7 @@ Sizes are Go LOC including tests (S < 800, M 800–2000, L 2000–4000, XL > 400
 | P1 | Bot record, home, CRUD, **Orca import safety**, mobile stubs, RPC guard | M–L | 2.5 + 1 | – |
 | P2 | Home Chat, shared preamble path, tool-token caller identity, unattended permissions, NO_REPLY, turn-end settlement | L | 4 + 2 | P1 |
 | P3 | Mail to bots: `bot:<name>`, `--chat`, atomic delivery into structured sessions, inline mail, pause | M | 2 + 1 | P2 |
-| P4 | Items: `bots.db`, CLI, owner side, idempotent item mail, check-back; guard turns on | L | 4 + 1.5 | P3 |
+| P4 | Items: `bots.db`, CLI, owner side, idempotent item mail, check-back (bots stay off by default) | L | 4 + 1.5 | P3 |
 | P5 | Work, in-app `bot reply`, worker↔item links, `worktree ps` bot column | M | 2 + 0.5 | P4 |
 | P6 | Bot automations: `--bot`, `--once/--by`, `--runs-in`, `--results-to`, `--item` | M–L | 3 + 1 | **P3** (P4 for `--item`) |
 | P7 | GitHub events via local `gh` (GraphQL per PR + notifications) with author filter; `watch-pr`, `trigger-options` | L | 4 + 2.5 | P6 |
@@ -233,7 +233,7 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 
 ### P4: Items (review #7) — draft #175
 
-**As built:** as below. Owed item mail becomes one orchestration message with a fixed id (`msg_item_<event>`), created only if absent, then the event is marked sent, so a crash between steps never sends twice. Owner methods are refused from a bot's chat. **Decided (2026-12-16): `gorcaBotsEnabled` stays off by default until the bots UI (P9) lands and the Orca Mobile check passes;** the owner turns it on by hand until then. P3 also gained terminal tokens (`ORCA_TERMINAL_TOKEN`, HMAC of the handle), so P5's "token for worker terminals" is already done.
+**As built:** as below. Owed item mail becomes one orchestration message with a fixed id (`msg_item_<event>`), created only if absent, then the event is marked sent, so a crash between steps never sends twice. Owner methods are refused from a bot's chat. **Decided (2026-12-16): `gorcaBotsEnabled` stays off by default until the bots UI (P9) lands and the Orca Mobile check passes;** the owner turns it on by hand until then. Owner methods refuse bot chats, agent sessions and worker terminals; a positively identified owner (beyond a paired device) is work for the bots UI phase (P9). P3 also gained terminal tokens (`ORCA_TERMINAL_TOKEN`, HMAC of the handle), so P5's "token for worker terminals" is already done.
 
 **Storage.** `bots.db` with Orca's `items`, `item_links` and `item_events` tables (CHECK constraints and migrations copied).
 
