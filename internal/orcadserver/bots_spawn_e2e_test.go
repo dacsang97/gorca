@@ -1,0 +1,148 @@
+package orcadserver
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+// buildOrcaCLI builds the real orca CLI once per test binary run.
+func buildOrcaCLI(t *testing.T) string {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "orca")
+	cmd := exec.Command("go", "build", "-o", out, "../../cmd/orca")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build orca: %v\n%s", err, b)
+	}
+	return out
+}
+
+// e2eRuntime is a real orcad (local socket, relay, the real spawn path) on a fresh profile, with
+// bots on and a fake claude that runs the given shell body for each turn.
+type e2eRuntime struct {
+	root  string
+	local *orcarpc.LocalClient
+	cl    *orcarpc.Client
+}
+
+func startE2ERuntime(t *testing.T, claudeTurn string) *e2eRuntime {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell fake agent")
+	}
+	cli := buildOrcaCLI(t)
+	claude := filepath.Join(t.TempDir(), "claude")
+	// A stream-json claude: on each user line, it runs the turn's commands (with only the
+	// environment orcad gave it), then answers and ends the turn.
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"prov-e2e\"}'\n" +
+		"while IFS= read -r line; do\n" +
+		"  case \"$line\" in *'\"type\":\"user\"'*) ;; *) continue ;; esac\n" +
+		claudeTurn + "\n" +
+		"  printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"prov-e2e\",\"result\":\"done\",\"uuid\":\"u1\"}'\n" +
+		"done\n"
+	if err := os.WriteFile(claude, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GORCA_CLAUDE_BIN", claude)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("ORCA_USER_DATA_PATH", t.TempDir())
+	root := filepath.Join(t.TempDir(), "candidate")
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan orcad.Readiness, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- RunWithOptions(ctx, root, "", "", "", readyWriter(ready), RunOptions{
+			InitEmptyDevProfile: true, PinnedBind: "127.0.0.1", RefusePublic: true, OrcaCLIBinary: cli,
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	select {
+	case <-ready:
+	case <-time.After(20 * time.Second):
+		t.Fatal("orcad did not become ready")
+	}
+	meta, err := orcad.ReadRuntimeMetadata(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := orcarpc.NewLocalClientFromMetadata(meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &e2eRuntime{root: root, local: local, cl: &orcarpc.Client{Local: local}}
+	r.call(t, "settings.update", map[string]any{"gorcaBotsEnabled": true}, nil)
+	return r
+}
+
+func (r *e2eRuntime) call(t *testing.T, method string, params any, out any) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := r.local.Call(ctx, method, params, out); err != nil {
+		t.Fatalf("%s: %v", method, err)
+	}
+}
+
+// homeChatTurn makes a bot, opens its Home Chat and sends one turn through the real relay.
+func (r *e2eRuntime) homeChatTurn(t *testing.T, name string) string {
+	t.Helper()
+	var made struct {
+		Bot map[string]any `json:"bot"`
+	}
+	r.call(t, "bots.create", map[string]any{"name": name}, &made)
+	var opened struct {
+		SessionID string `json:"sessionId"`
+	}
+	r.call(t, "bots.chat.open", map[string]any{"botId": made.Bot["id"]}, &opened)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := r.cl.AgentSessionSend(ctx, opened.SessionID, 1, "go", nil); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	return opened.SessionID
+}
+
+func waitFile(t *testing.T, path string) string {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(path); err == nil && len(b) > 0 {
+			time.Sleep(100 * time.Millisecond)
+			b, _ = os.ReadFile(path)
+			return string(b)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("%s never written", path)
+	return ""
+}
+
+// A bot's Home Chat, run through the real spawn (relay, agent process, its environment), reaches
+// orcad with its own tool token: `orca bot chats` from inside names that bot, with no --bot.
+func TestABotChatReachesOrcadWithItsToolToken(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	t.Setenv("E2E_OUT", out)
+	r := startE2ERuntime(t,
+		`  { printf 'token=%s\n' "${ORCA_AGENT_SESSION_TOOL_TOKEN:+set}"; "$ORCA_CLI_COMMAND" bot chats --json 2>&1; } > "$E2E_OUT.tmp"; mv "$E2E_OUT.tmp" "$E2E_OUT"`)
+	r.homeChatTurn(t, "Alpha")
+	got := waitFile(t, out)
+	if !strings.Contains(got, "token=set") {
+		t.Fatalf("the agent had no tool token:\n%s", got)
+	}
+	if !strings.Contains(got, `"bot"`) || strings.Contains(got, "Name a bot") || strings.Contains(got, "error") {
+		t.Fatalf("orca bot chats from the bot's chat:\n%s", got)
+	}
+}

@@ -2642,9 +2642,7 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 		StructuredSession: true,
 		AgentSessionID:    sessionID,
 		SpawnToken:        spawnTok,
-		ExtraEnv: map[string]string{
-			"ORCA_AGENT_SESSION_TOOL_TOKEN": toolTok,
-		},
+		ToolToken:         toolTok,
 	})
 
 	specBytes, _ := json.Marshal(relayLaunchSpec{
