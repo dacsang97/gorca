@@ -112,8 +112,9 @@ type runtimeServer struct {
 
 	metaMu       sync.Mutex
 	runtimeMeta  orcad.RuntimeMetadata
-	github       *githubState  // GitHub through gh (bots P7), under metaMu
-	webhookState *webhookState // local webhooks (bots P8), under metaMu
+	github       *githubState     // GitHub through gh (bots P7), under metaMu
+	webhookState *webhookState    // local webhooks (bots P8), under metaMu
+	groupRuntime *botGroupRuntime // bot group rooms (bots P10), under metaMu
 
 	fileSavesMu sync.Mutex
 	fileSaves   map[string]*stagedFileSave
@@ -438,6 +439,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		s.startBotItemsSweep(ctx)
 		s.startGithubPoller(ctx)
 		s.startWebhookListenerKeeper(ctx)
+		go s.reconcileBotGroupTurns(ctx)
 	}
 	wsHandler := paired.NewWithRegistry(paired.ServerOptions{
 		KeyFunc:     s.currentE2EEKey,

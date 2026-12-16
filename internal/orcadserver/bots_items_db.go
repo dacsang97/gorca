@@ -149,6 +149,22 @@ var botItemsMigrations = []string{
 		count INTEGER NOT NULL,
 		PRIMARY KEY (hook_id, minute, kind)
 	);`,
+	// 7: bot group chat (P10): groups (Orca's BotGroup record) and their rooms' messages.
+	`CREATE TABLE IF NOT EXISTS bot_groups (
+		id TEXT PRIMARY KEY,
+		record TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		sidebar_order INTEGER
+	);
+	CREATE TABLE IF NOT EXISTS bot_group_messages (
+		id TEXT PRIMARY KEY,
+		group_id TEXT NOT NULL,
+		thread_id TEXT NOT NULL DEFAULT '',
+		sequence INTEGER NOT NULL,
+		record TEXT NOT NULL,
+		created_at INTEGER NOT NULL
+	);
+	CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_group_messages_room ON bot_group_messages(group_id, thread_id, sequence);`,
 }
 
 // botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite

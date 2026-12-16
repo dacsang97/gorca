@@ -570,6 +570,9 @@ func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
 	for m := range botItemMethods {
 		built[m] = true
 	}
+	for m := range botGroupMethods {
+		built[m] = true
+	}
 	for m, meta := range baselineRPCCatalog {
 		if !strings.HasPrefix(m, "bots.") || !meta.MobileAllow {
 			continue

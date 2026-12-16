@@ -37,6 +37,9 @@ type botSessionState struct {
 	NeedsPreamble bool `json:"needsPreamble,omitempty"`
 	// FirstRunTurn: the owner's turn whose end ends the bot's first run.
 	FirstRunTurn string `json:"firstRunTurn,omitempty"`
+	// GroupID, GroupThreadID: a group member chat, serving that room (P10).
+	GroupID       string `json:"groupId,omitempty"`
+	GroupThreadID string `json:"groupThreadId,omitempty"`
 	// UnattendedTurn: the running turn nobody is watching (mail, automations); its approvals time out.
 	UnattendedTurn string `json:"unattendedTurn,omitempty"`
 	// Outcomes by turn: answered, quiet, cancelled, could_not_finish[:reason].
@@ -66,6 +69,18 @@ const botDeliveredMailKept = 512
 type botMailKey struct{}
 
 type botMailExemptKey struct{}
+
+type botGroupTurnKey struct{}
+
+// withBotTurnGroup marks a group member's turn: Orca's note with the room fenced; it goes as it is.
+func withBotTurnGroup(ctx context.Context) context.Context {
+	return context.WithValue(ctx, botGroupTurnKey{}, true)
+}
+
+func botTurnGroup(ctx context.Context) bool {
+	v, _ := ctx.Value(botGroupTurnKey{}).(bool)
+	return v
+}
 
 type botAutomationTurnKey struct{}
 
@@ -182,11 +197,13 @@ type botTurnPreface struct {
 	mailTurn bool
 	// automationTurn: an automation's run, Orca's own text with the prompt fenced; it goes as it is.
 	automationTurn bool
-	stderrOffset   int64
-	text           string
-	rulesHash      string
-	sentPreamble   bool
-	firstRun       bool
+	// groupTurn: a group member's turn, Orca's own text with the room fenced; it goes as it is.
+	groupTurn    bool
+	stderrOffset int64
+	text         string
+	rulesHash    string
+	sentPreamble bool
+	firstRun     bool
 }
 
 // botPersonLabel heads the person's words in a bot chat turn. Orca's own notes come only before it.
@@ -210,7 +227,7 @@ func (p botTurnPreface) wrap(text string) string {
 		return text
 	}
 	quoted := botPersonLabel + "\n" + quotePersonText(text)
-	if p.mailTurn || p.automationTurn {
+	if p.mailTurn || p.automationTurn || p.groupTurn {
 		quoted = text
 	}
 	if p.text == "" {
@@ -273,7 +290,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	name := botString(b, "name")
 	hash := botRulesHash(name, st.BotID, agent)
-	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx)}
+	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx)}
 	if m.relayRoot != "" && isValidSafeIdentifier(sessionID) {
 		if st, err := os.Stat(filepath.Join(m.relayRoot, sessionID, "stderr.log")); err == nil {
 			p.stderrOffset = st.Size()

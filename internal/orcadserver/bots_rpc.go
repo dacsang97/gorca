@@ -46,8 +46,6 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 	"bots.activity":             emptyReadStub(map[string]any{"activity": []any{}}),
 	"bots.memory.history":       emptyReadStub(map[string]any{"rows": []any{}}),
 	"bots.tidyUp.get":           emptyReadStub(map[string]any{"tidyUp": nil}),
-	"bots.groups.list":          emptyReadStub(map[string]any{"groups": []any{}}),
-	"bots.groups.turnRows":      emptyReadStub(map[string]any{"items": []any{}}),
 	"bots.tools.list":           emptyReadStub(map[string]any{"servers": []any{}, "hostMcpServers": false}),
 	"bots.import.sources":       emptyReadStub(map[string]any{"sources": []any{}}),
 	"bots.slack.state":          emptyReadStub(map[string]any{"connected": false}),
@@ -69,7 +67,6 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 
 // botsMobileNotFoundReads read one named thing; with nothing built there is nothing to find.
 var botsMobileNotFoundReads = map[string]bool{
-	"bots.groups.read":   true,
 	"bots.tools.details": true,
 	"bots.share.view":    true,
 }
@@ -82,17 +79,14 @@ var botsMobileWriteStubs = map[string]bool{
 	"bots.tidyUp.now": true, "bots.tidyUp.undo": true, "bots.lookAround.lookNow": true,
 	"bots.suggestions.start": true, "bots.suggestions.dismiss": true,
 	"bots.upNext.seen": true, "bots.upNext.unseen": true,
-	"bots.groups.create": true, "bots.groups.send": true, "bots.groups.stop": true,
-	"bots.groups.newThread": true, "bots.groups.update": true, "bots.groups.delete": true,
-	"bots.groups.reorder": true,
-	"bots.tools.add":      true, "bots.tools.remove": true, "bots.tools.connect": true,
+	"bots.tools.add": true, "bots.tools.remove": true, "bots.tools.connect": true,
 	"bots.takeOver": true, "bots.offer.answer": true, "bots.connect.start": true,
 	"bots.access.decide": true, "bots.access.redeem": true, "bots.avatar.upload": true,
 	"bots.offer.reserve": true, "bots.offer.create": true, "bots.offer.abandon": true,
 	"bots.offer.settle": true,
 	// Mobile-allowed methods of connectors and features GOrca has not built (or dropped): sign-ins,
 	// setup and status reads with no honest empty answer refuse too.
-	"bots.chats.seen": true, "bots.groups.renameThread": true, "bots.lookAround.set": true,
+	"bots.chats.seen": true, "bots.lookAround.set": true,
 	"bots.connect.cancel": true, "bots.connect.redeem": true, "bots.connect.wait": true,
 	"bots.composio.add": true, "bots.composio.app": true, "bots.composio.cancelConnect": true,
 	"bots.composio.checkLimit": true, "bots.composio.connect": true, "bots.composio.declineKey": true,
@@ -232,6 +226,17 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 			return nil, errBotsDisabled(), true
 		}
 		out, err := s.botsRequestOutcome(req.Params)
+		return wrapBots(out, err)
+	case "bots.groups.create", "bots.groups.list", "bots.groups.read", "bots.groups.send", "bots.groups.stop",
+		"bots.groups.newThread", "bots.groups.renameThread", "bots.groups.delete", "bots.groups.update",
+		"bots.groups.reorder", "bots.groups.turnRows":
+		if !enabled {
+			if m == "bots.groups.list" {
+				return map[string]any{"groups": []any{}}, nil, true
+			}
+			return nil, errBotsDisabled(), true
+		}
+		out, err := s.dispatchBotGroups(ctx, req)
 		return wrapBots(out, err)
 	case "bots.connectors":
 		if !enabled {

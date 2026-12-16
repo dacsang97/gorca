@@ -33,6 +33,7 @@ func waitBotWork(t *testing.T, srv *runtimeServer) {
 	if svc != nil {
 		svc.drainAllLanes()
 	}
+	srv.stopGroupRooms() // group turns a test started stop with it too
 	done := make(chan struct{})
 	go func() {
 		srv.botWork.Wait()
