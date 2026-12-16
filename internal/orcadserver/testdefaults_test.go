@@ -23,6 +23,13 @@ const botWorkWaitLimit = 10 * time.Second
 // at once with every goroutine's stack, so a stuck one names itself instead of hanging the suite.
 func waitBotWork(t *testing.T, srv *runtimeServer) {
 	t.Helper()
+	// Automation runs a test started stop with it (a run waits up to an hour for its turn).
+	srv.metaMu.Lock()
+	svc := srv.automations
+	srv.metaMu.Unlock()
+	if svc != nil {
+		svc.drainAllLanes()
+	}
 	done := make(chan struct{})
 	go func() {
 		srv.botWork.Wait()
