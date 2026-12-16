@@ -298,13 +298,18 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 - **Rate limits:** read `X-RateLimit-Remaining`. On a 403 or 429 with `retry-after` (the **secondary limit**), back off exponentially per host and stop all polls until reset.
 - **Poll only when needed:** only while bots are enabled, the bot is not paused, and at least one rule or watch uses that repo or PR. One poller per repo or PR serves every rule on it.
 
-**Author filter** (review #2).
-- Every event has an author (login and id).
-- An event **wakes a bot only if its author is allowed**: the owner (`gh api user`), a GitHub `members` entry on the bot (Who can ask), or, by default, a repository collaborator with write or higher (`repos/{r}/collaborators/{u}/permission`, cached 10 min). If that call returns 403, 404 or any error, the author counts as **not allowed**. Negative results are cached too (10 min), so a failing lookup is not retried on every event.
-- GitHub's own state events (CI result, conflict, merge, close) count as the PR's, so the filter does not apply to them.
-- An event from anyone else either does nothing, or, in a per-bot "tell owner" mode, starts a turn with a **notify-only** note: no actions, just report who asked for what.
-- The author's identity and whether they are allowed go into the turn note, with the event body fenced as untrusted content.
-- `from=` and `except=` filters apply on top.
+**Author filter** (review #2; decided in #178).
+- Every event has an author: login and GitHub's numeric user id.
+- GitHub's own state events (CI result, conflict, merge, close, a push, ready for review, a workflow run) count as the PR's, so the filter does not apply to them.
+- **The owner's own events** (`gh api user`): the bot acts as the owner through `gh`, so they are taken for the bot's own and start nothing, with two exceptions:
+  - `from=me` on `github.pr_opened`;
+  - on a pull request the bot watches (`watch-pr`), the owner's review, review comment or comment wakes the watch, as in Orca. It does not when it carries the bot's marker `<!-- orca-bot:<botId> -->` (the preamble has the bot, and its workers through their spec, end everything they write through `gh` with it, a review's body and inline comments included), or when, as it happened (±2 min), any of the bot's chats was in a turn, a worker the bot follows was live on that pull request, or one of that watch's runs was under way. The 10 comment-only wake limit still applies.
+  - Repository-level rules (`in=`) never take the owner's events.
+- **Allowed:** a GitHub `members` entry on the bot (Who can ask), **matched by numeric user id only** (the owner adds a login, Orca looks it up through `gh` and stores its id; bot accounts are refused); or a repository collaborator with write or higher (`repos/{r}/collaborators/{u}/permission`, cached 10 min). If that call returns 403, 404 or any error, the author counts as **not allowed**. Negative results are cached too (10 min), so a failing lookup is not retried on every event.
+- **Anyone else** starts nothing. In the bot's "tell owner" mode (`githubOutsiders: tell_owner`, owner-only like `members`), Orca leaves a **fixed note** in the Home Chat: the login, the event and its link, never the body. Notes are coalesced to one per person per repository per hour; it is not a turn and counts toward no cap.
+- The author's identity and whether they may ask go into the turn note, with the event body fenced as untrusted content.
+- `from=` and `except=` filters apply on top. `from=` only narrows; it never lets in someone who isn't otherwise allowed.
+- Later improvement: a `gh` shim that records the bot's own GitHub actions by id, in place of the marker.
 
 **Filters and dedupe.**
 - `--on` uses Orca's grammar: `in=`, `subject=`, `from=`, `except=`, `label=`, `run=`, `contains=`, and `from=me` on `pr_opened`.
