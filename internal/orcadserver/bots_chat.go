@@ -37,6 +37,8 @@ type botSessionState struct {
 	NeedsPreamble bool `json:"needsPreamble,omitempty"`
 	// FirstRunTurn: the owner's turn whose end ends the bot's first run.
 	FirstRunTurn string `json:"firstRunTurn,omitempty"`
+	// LookAround: a look-around run's chat (P12): it runs read-only, and its tool token too.
+	LookAround bool `json:"lookAround,omitempty"`
 	// GroupID, GroupThreadID: a group member chat, serving that room (P10).
 	GroupID       string `json:"groupId,omitempty"`
 	GroupThreadID string `json:"groupThreadId,omitempty"`
@@ -91,6 +93,19 @@ func withBotTurnGroupHandoff(ctx context.Context) context.Context {
 
 func botTurnGroupHandoff(ctx context.Context) bool {
 	v, _ := ctx.Value(botGroupHandoffKey{}).(bool)
+	return v
+}
+
+type botLookAroundTurnKey struct{}
+
+// withBotTurnLookAround marks a look-around run's turn: Orca's prompt with the owner's focus
+// fenced; it goes as it is. The run's chat is its own and ends with it, so no cap holds it.
+func withBotTurnLookAround(ctx context.Context) context.Context {
+	return context.WithValue(ctx, botLookAroundTurnKey{}, true)
+}
+
+func botTurnLookAround(ctx context.Context) bool {
+	v, _ := ctx.Value(botLookAroundTurnKey{}).(bool)
 	return v
 }
 
@@ -213,11 +228,13 @@ type botTurnPreface struct {
 	// groupHandoff: a bot handed it the turn (no person behind it).
 	groupTurn    bool
 	groupHandoff bool
-	stderrOffset int64
-	text         string
-	rulesHash    string
-	sentPreamble bool
-	firstRun     bool
+	// lookAroundTurn: a look-around run's prompt, Orca's own with the focus fenced; as it is.
+	lookAroundTurn bool
+	stderrOffset   int64
+	text           string
+	rulesHash      string
+	sentPreamble   bool
+	firstRun       bool
 }
 
 // botPersonLabel heads the person's words in a bot chat turn. Orca's own notes come only before it.
@@ -241,7 +258,7 @@ func (p botTurnPreface) wrap(text string) string {
 		return text
 	}
 	quoted := botPersonLabel + "\n" + quotePersonText(text)
-	if p.mailTurn || p.automationTurn || p.groupTurn {
+	if p.mailTurn || p.automationTurn || p.groupTurn || p.lookAroundTurn {
 		quoted = text
 	}
 	if p.text == "" {
@@ -307,7 +324,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	name := botString(b, "name")
 	hash := botRulesHash(name, st.BotID, agent)
-	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx)}
+	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx)}
 	if m.relayRoot != "" && isValidSafeIdentifier(sessionID) {
 		if st, err := os.Stat(filepath.Join(m.relayRoot, sessionID, "stderr.log")); err == nil {
 			p.stderrOffset = st.Size()
@@ -385,8 +402,13 @@ func (m *agentSessionManager) onBotPromptOpened(sessionID, itemID string) {
 		return
 	}
 	turnID := rec.ActiveTurnID
+	look := rec.Bot.LookAround
 	m.startBotApprovalTimerLocked(sessionID, turnID, itemID)
 	m.mu.Unlock()
+	if look {
+		// Nobody watches a look: orcad answers from the read allow-list at once.
+		m.decideLookAroundPrompt(sessionID, itemID)
+	}
 }
 
 // botApprovalTimedOut ends an unattended turn still waiting on the same approval: the turn is

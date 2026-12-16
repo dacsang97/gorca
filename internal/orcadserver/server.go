@@ -443,6 +443,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		s.startGithubPoller(ctx)
 		s.startWebhookListenerKeeper(ctx)
 		go s.reconcileBotGroupTurns(ctx)
+		go s.reconcileLookArounds(ctx)
 	}
 	wsHandler := paired.NewWithRegistry(paired.ServerOptions{
 		KeyFunc:     s.currentE2EEKey,
@@ -985,6 +986,10 @@ func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, p
 }
 
 func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError) {
+	// A look-around run's token is answered only for reads (P12), whatever the method.
+	if rpcErr := s.readOnlyRunRefusal(req); rpcErr != nil {
+		return nil, rpcErr
+	}
 	if req.Method == "status.get" {
 		return s.buildRuntimeStatus(principal, req.Params), nil
 	}

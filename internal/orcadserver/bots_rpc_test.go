@@ -573,7 +573,11 @@ func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
 	for m := range botGroupMethods {
 		built[m] = true
 	}
-	for _, m := range []string{"bots.memory.forget", "bots.memory.edit", "bots.memory.history", "bots.memory.undo", "bots.tidyUp.get", "bots.tidyUp.now", "bots.tidyUp.undo"} {
+	for _, m := range []string{
+		"bots.memory.forget", "bots.memory.edit", "bots.memory.history", "bots.memory.undo", "bots.tidyUp.get", "bots.tidyUp.now", "bots.tidyUp.undo",
+		"bots.activity", "bots.suggest", "bots.suggestions.start", "bots.suggestions.dismiss", "bots.upNext.seen", "bots.upNext.unseen",
+		"bots.lookAround.lookNow", "bots.lookAround.set",
+	} {
 		built[m] = true
 	}
 	for m, meta := range baselineRPCCatalog {

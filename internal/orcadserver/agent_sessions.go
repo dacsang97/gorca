@@ -378,7 +378,9 @@ type queuedUserMessage struct {
 	// hand-off started it.
 	Group        bool `json:"group,omitempty"`
 	GroupHandoff bool `json:"groupHandoff,omitempty"`
-	session      *persistedAgentSession
+	// LookAround: a look-around run's prompt (P12).
+	LookAround bool `json:"lookAround,omitempty"`
+	session    *persistedAgentSession
 }
 
 type agentTurnCompletionReceipt struct {
@@ -645,10 +647,7 @@ func (m *agentSessionManager) loadPersistedSessions() {
 			}
 			m.sessions[rec.SessionID] = &rec
 			if rec.ToolToken != "" {
-				m.toolTokens[rec.ToolToken] = map[string]string{
-					"ORCA_AGENT_SESSION_ID": rec.SessionID,
-					"ORCA_WORKSPACE_ID":     rec.WorktreeID,
-				}
+				m.toolTokens[rec.ToolToken] = toolTokenEnv(&rec, rec.SessionID, rec.WorktreeID)
 			}
 		}
 	}
@@ -2489,7 +2488,7 @@ func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID stri
 		// A quiet background turn's relay is stopping: this turn waits for it in the queue.
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 			MessageID: msgID, Text: text, Paths: paths, State: "waiting",
-			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx),
+			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx),
 		})
 		rec.Sequence++
 		m.saveSessionLocked(rec)
@@ -2655,10 +2654,12 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 	}
 	spawnTok := "sp_" + hexHexRandom(12)
 	toolTok := "tt_" + hexHexRandom(12)
-	botSession := false
+	botSession, readOnly := false, false
 	m.mu.Lock()
-	if rec := m.sessions[sessionID]; rec != nil {
+	rec := m.sessions[sessionID]
+	if rec != nil {
 		botSession = rec.Bot != nil
+		readOnly = rec.Bot != nil && rec.Bot.LookAround
 		if rec.ToolToken != "" {
 			delete(m.toolTokens, rec.ToolToken)
 		}
@@ -2667,13 +2668,15 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 		rec.AppliedRelayBytes = 0
 		m.saveSessionLocked(rec)
 	}
-	m.toolTokens[toolTok] = map[string]string{
-		"ORCA_AGENT_SESSION_ID": sessionID,
-		"ORCA_WORKSPACE_ID":     wtID,
-	}
+	m.toolTokens[toolTok] = toolTokenEnv(rec, sessionID, wtID)
 	m.mu.Unlock()
 
 	args := relayAgentArgs(agent, modelOpt, effortOpt, permOpt, addDirs, provSessID, botSession, cwd)
+	if readOnly {
+		if args = lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, cwd); args == nil {
+			return fmt.Errorf("look around runs on claude bots for now")
+		}
+	}
 
 	instID := ""
 	if ident := m.server.currentIdentity(); ident != nil {
@@ -3023,6 +3026,9 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 		}
 		if q.GroupHandoff {
 			ctx = withBotTurnGroupHandoff(ctx)
+		}
+		if q.LookAround {
+			ctx = withBotTurnLookAround(ctx)
 		}
 		if _, rpcErr := m.submitTurn(ctx, sessionID, body, q.MessageID); rpcErr != nil && len(q.MailIDs) > 0 && m.server != nil {
 			m.server.botMailNotDelivered(sessionID, q.MailIDs)
@@ -4837,4 +4843,17 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 		args = append(args, "--full-auto")
 	}
 	return append(args, "app-server")
+}
+
+// toolTokenEnv is what a session's tool token stands for. A look-around run's token is read-only:
+// orcad answers it only for reads (P12).
+func toolTokenEnv(rec *persistedAgentSession, sessionID, wtID string) map[string]string {
+	env := map[string]string{
+		"ORCA_AGENT_SESSION_ID": sessionID,
+		"ORCA_WORKSPACE_ID":     wtID,
+	}
+	if rec != nil && rec.Bot != nil && rec.Bot.LookAround {
+		env[readOnlyRunEnv] = "1"
+	}
+	return env
 }

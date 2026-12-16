@@ -43,3 +43,30 @@ func TestBotMemoryForgetMapsToItsMethod(t *testing.T) {
 		t.Fatalf("bot memory forget: %q %+v %v", m, params, err)
 	}
 }
+
+func TestBotLookAroundCommandsMapToTheirMethods(t *testing.T) {
+	specs := effectiveCommandSpecs()
+	p := NormalizeCommandPositionals(specs, ParseArgs([]string{"bot", "look-around", "set", "--on", "--every", "twice-daily", "--every-day", "--focus", "PRs"}, specs))
+	m, params, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
+	got, _ := params.(map[string]any)
+	if err != nil || m != "bots.lookAround.set" || got["on"] != true || got["everyDay"] != true || got["every"] != "twice-daily" || got["focus"] != "PRs" {
+		t.Fatalf("bot look-around set: %q %+v %v", m, params, err)
+	}
+	p = NormalizeCommandPositionals(specs, ParseArgs([]string{"bot", "suggest", "--title", "Review #12", "--why", "w", "--ask", "a"}, specs))
+	if m, _, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader("")); err != nil || m != "bots.suggest" {
+		t.Fatalf("bot suggest: %q %v", m, err)
+	}
+}
+
+func TestReadOnlyRunCommandsAreReads(t *testing.T) {
+	for _, key := range []string{"bot suggest", "bot item list", "worktree ps", "automations list"} {
+		if !readOnlyRunCommands[key] {
+			t.Errorf("%s is refused to a look", key)
+		}
+	}
+	for _, key := range []string{"orchestration send", "orchestration worker-start", "bot item add", "bot reply", "automations create", "bot look-around set", "bot memory forget", "terminal send", "skills install"} {
+		if readOnlyRunCommands[key] {
+			t.Errorf("%s is allowed to a look", key)
+		}
+	}
+}

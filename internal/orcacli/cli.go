@@ -494,14 +494,28 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		}
 	}
 
+	// A look-around run (its token says so) only reads: anything else is refused here, and the
+	// runtime refuses it again by the token, which every call then carries.
+	readOnlyRun := callerToolToken != "" && os.Getenv(readOnlyRunEnv) == "1"
+	if readOnlyRun && !readOnlyRunCommands[key] {
+		cliErr := newCLIError("read_only_run", "Looking around can only read. Suggest this as a next step instead.", nil)
+		ReportCLIError(stdout, stderr, cliErr, jsonOut, parsed.CommandPath, fullFlag)
+		return CLIExitCode(cliErr, parsed.CommandPath)
+	}
 	rpcMethod, rpcParams, localResult, mapErr := mapCLICommandToRPC(key, parsed, cwd, stdin)
 	if mapErr != nil {
 		ReportCLIError(stdout, stderr, mapErr, jsonOut, parsed.CommandPath, fullFlag)
 		return CLIExitCode(mapErr, parsed.CommandPath)
 	}
+	if readOnlyRun && rpcParams == nil {
+		rpcParams = map[string]any{}
+	}
 	if params, ok := rpcParams.(map[string]any); ok {
 		inAgent := callerToolToken != "" || os.Getenv("ORCA_AGENT_SESSION_ID") != "" || os.Getenv("ORCA_STRUCTURED_SESSION") != ""
 		attachCallerIdentity(rpcMethod, params, callerToolToken, inAgent)
+		if readOnlyRun {
+			params["callerToolToken"] = callerToolToken
+		}
 		if pErr := prepareRuntimeParams(ctx, tr, key, params, cwd); pErr != nil {
 			ReportCLIError(stdout, stderr, pErr, jsonOut, parsed.CommandPath, fullFlag)
 			return CLIExitCode(pErr, parsed.CommandPath)
@@ -1238,6 +1252,18 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		case "bot reply":
 			// As in Orca: a reply goes to the place that woke the bot, an Orca chat or a connector's.
 			return "connector.reply", p, nil, nil
+		case "bot look-around set":
+			for _, k := range []string{"on", "off", "everyDay", "weekdaysOnly"} {
+				switch v := p[k].(type) {
+				case string:
+					b, err := strconv.ParseBool(v)
+					if err != nil {
+						return "", nil, nil, newCLIError("invalid_argument", "--"+camelToKebab(k)+" takes no value", nil)
+					}
+					p[k] = b
+				}
+			}
+			return "bots.lookAround.set", p, nil, nil
 		}
 		if len(parts) == 3 && (parts[1] == "work" || parts[1] == "memory") {
 			return "bots." + parts[1] + "." + kebabToCamel(parts[2]), p, nil, nil
@@ -1411,6 +1437,17 @@ func attachCallerIdentity(rpcMethod string, params map[string]any, callerToolTok
 	if callerToolToken != "" {
 		params["callerToolToken"] = callerToolToken
 	}
+}
+
+// readOnlyRunEnv is set by the runtime on a look-around run's token: the run only reads.
+const readOnlyRunEnv = "ORCA_SESSION_READ_ONLY"
+
+// readOnlyRunCommands: what a look-around run may run (Orca's bot-look-around-policy; the
+// runtime holds the same line by method).
+var readOnlyRunCommands = map[string]bool{
+	"bot connectors": true, "bot list": true, "bot chats": true, "bot item list": true, "bot item show": true,
+	"bot work list": true, "bot suggest": true, "automations list": true, "automations show": true,
+	"repo list": true, "worktree ps": true, "worktree list": true, "worktree show": true,
 }
 
 // automationStateMethods change or run an automation: the runtime checks who asks.

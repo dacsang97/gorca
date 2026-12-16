@@ -265,6 +265,10 @@ func (s *runtimeServer) startBotItemsSweep(ctx context.Context) {
 					s.tickTidyUps(ctx, time.Now())
 				}()
 			}
+			// Looks start here and run in the background (one at a time per bot).
+			lookCtx, cancelLook := context.WithTimeout(ctx, 20*time.Second)
+			s.tickLookArounds(lookCtx, time.Now())
+			cancelLook()
 		}
 	}()
 }

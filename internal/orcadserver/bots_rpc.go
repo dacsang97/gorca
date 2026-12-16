@@ -43,7 +43,6 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 	"bots.chats.own":            emptyReadStub(map[string]any{"chats": []any{}}),
 	"bots.chats.search":         emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
 	"bots.chats.unseen":         emptyReadStub(map[string]any{"unseen": map[string]any{}}),
-	"bots.activity":             emptyReadStub(map[string]any{"activity": []any{}}),
 	"bots.tools.list":           emptyReadStub(map[string]any{"servers": []any{}, "hostMcpServers": false}),
 	"bots.import.sources":       emptyReadStub(map[string]any{"sources": []any{}}),
 	"bots.slack.state":          emptyReadStub(map[string]any{"connected": false}),
@@ -72,18 +71,15 @@ var botsMobileNotFoundReads = map[string]bool{
 // botsMobileWriteStubs: write methods Orca Mobile calls that later phases build. Never {"ok":true}.
 var botsMobileWriteStubs = map[string]bool{
 	"bots.sendRunAgain": true, "bots.kickoff.retry": true,
-	"bots.items.owner.mark":   true,
-	"bots.lookAround.lookNow": true,
-	"bots.suggestions.start":  true, "bots.suggestions.dismiss": true,
-	"bots.upNext.seen": true, "bots.upNext.unseen": true,
-	"bots.tools.add": true, "bots.tools.remove": true, "bots.tools.connect": true,
+	"bots.items.owner.mark": true,
+	"bots.tools.add":        true, "bots.tools.remove": true, "bots.tools.connect": true,
 	"bots.takeOver": true, "bots.offer.answer": true, "bots.connect.start": true,
 	"bots.access.decide": true, "bots.access.redeem": true, "bots.avatar.upload": true,
 	"bots.offer.reserve": true, "bots.offer.create": true, "bots.offer.abandon": true,
 	"bots.offer.settle": true,
 	// Mobile-allowed methods of connectors and features GOrca has not built (or dropped): sign-ins,
 	// setup and status reads with no honest empty answer refuse too.
-	"bots.chats.seen": true, "bots.lookAround.set": true,
+	"bots.chats.seen":     true,
 	"bots.connect.cancel": true, "bots.connect.redeem": true, "bots.connect.wait": true,
 	"bots.composio.add": true, "bots.composio.app": true, "bots.composio.cancelConnect": true,
 	"bots.composio.checkLimit": true, "bots.composio.connect": true, "bots.composio.declineKey": true,
@@ -263,6 +259,38 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 			out, err = s.botsTidyUpNow(ctx, req.Params)
 		case "bots.tidyUp.undo":
 			out, err = s.botsTidyUpUndo(ctx, req.Params)
+		}
+		return wrapBots(out, err)
+	case "bots.activity", "bots.suggest", "bots.suggestions.start", "bots.suggestions.dismiss",
+		"bots.upNext.seen", "bots.upNext.unseen", "bots.lookAround.lookNow", "bots.lookAround.set":
+		if !enabled {
+			switch m {
+			case "bots.activity":
+				return map[string]any{"workers": []any{}, "inProgress": []any{}, "completed": []any{}, "automations": []any{}, "waits": []any{}}, nil, true
+			case "bots.upNext.unseen":
+				return map[string]any{"unseen": map[string]any{}}, nil, true
+			}
+			return nil, errBotsDisabled(), true
+		}
+		var out any
+		var err error
+		switch m {
+		case "bots.activity":
+			out, err = s.botsActivity(ctx, req.Params)
+		case "bots.suggest":
+			out, err = s.botsSuggest(ctx, req.Params)
+		case "bots.suggestions.start":
+			out, err = s.botsSuggestionAct(ctx, req.Params, "started")
+		case "bots.suggestions.dismiss":
+			out, err = s.botsSuggestionAct(ctx, req.Params, "dismissed")
+		case "bots.upNext.seen":
+			out, err = s.botsUpNextSeen(ctx, req.Params)
+		case "bots.upNext.unseen":
+			out, err = s.botsUpNextUnseen(ctx, req.Params)
+		case "bots.lookAround.lookNow":
+			out, err = s.botsLookNow(ctx, req.Params)
+		case "bots.lookAround.set":
+			out, err = s.botsLookAroundSet(ctx, req.Params)
 		}
 		return wrapBots(out, err)
 	case "bots.connectors":
@@ -536,12 +564,12 @@ type botUpdateParams struct {
 var botUpdatableFields = map[string]bool{
 	"name": true, "agent": true, "avatar": true, "avatarColor": true, "avatarOutfit": true,
 	"paused": true, "permissionMode": true, "notifications": true, "itemsStale": true,
-	"members": true, "githubOutsiders": true, "tidyUp": true,
+	"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true,
 }
 
 // botOwnerOnlyFields: who may ask the bot, and what an outsider's GitHub event does, are its
 // owner's to set, never an agent's (a bot could otherwise let anyone steer it).
-var botOwnerOnlyFields = map[string]bool{"members": true, "githubOutsiders": true, "tidyUp": true}
+var botOwnerOnlyFields = map[string]bool{"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true}
 
 func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botUpdateParams
@@ -623,6 +651,13 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			if err := checkBotGithubSettings(k, v); err != nil {
 				return nil, err
 			}
+		case "lookAround":
+			set, err := checkLookAroundSetting(v, lookAroundSettingOf(cur))
+			if err != nil {
+				return nil, err
+			}
+			next[k] = set
+			continue
 		case "tidyUp":
 			if err := checkTidyUpSetting(v); err != nil {
 				return nil, err

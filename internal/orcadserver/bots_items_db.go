@@ -165,6 +165,31 @@ var botItemsMigrations = []string{
 		created_at INTEGER NOT NULL
 	);
 	CREATE UNIQUE INDEX IF NOT EXISTS idx_bot_group_messages_room ON bot_group_messages(group_id, thread_id, sequence);`,
+	// 8: look around (P12): suggestions for Up next, and each bot's look state.
+	`CREATE TABLE IF NOT EXISTS bot_suggestions (
+		id TEXT PRIMARY KEY,
+		bot_id TEXT NOT NULL,
+		title TEXT NOT NULL,
+		why TEXT NOT NULL,
+		ask TEXT NOT NULL,
+		link TEXT,
+		source TEXT,
+		created_at INTEGER NOT NULL,
+		state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','started','dismissed')),
+		run_session TEXT,
+		acted_at INTEGER
+	);
+	CREATE INDEX IF NOT EXISTS idx_bot_suggestions_bot ON bot_suggestions(bot_id, state, created_at DESC);
+	CREATE TABLE IF NOT EXISTS bot_look_state (
+		bot_id TEXT PRIMARY KEY,
+		last_looked_at INTEGER,
+		took_ms INTEGER,
+		running_session TEXT,
+		last_session TEXT,
+		seen_at INTEGER NOT NULL DEFAULT 0,
+		last_slot INTEGER NOT NULL DEFAULT 0,
+		error TEXT
+	);`,
 }
 
 // botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite
