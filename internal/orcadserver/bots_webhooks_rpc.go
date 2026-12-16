@@ -83,7 +83,7 @@ func (s *runtimeServer) dispatchWebhooksDomain(ctx context.Context, req localrpc
 // errWebhookAppOnly: seeing or setting a key, and moving the listener, are done in Orca's app
 // (a paired device), never from a shell an agent could reach.
 func errWebhookAppOnly() error {
-	return botErr("forbidden", "Only the owner, in Orca's app, sees or sets a webhook's key or moves the webhook listener")
+	return botErr("forbidden", "Only the owner sees or sets a webhook's key or moves the webhook listener. "+appOnlyGuidance)
 }
 
 // webhookAppCall: the call comes from Orca's app.

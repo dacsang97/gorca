@@ -112,7 +112,6 @@ func main() {
 	watcherBinary := fs.String("file-watcher", os.Getenv("GORCA_RUST_WATCHER_BIN"), "verified Rust file watcher executable")
 	cliBinary := fs.String("orca-cli", os.Getenv("GORCA_ORCA_CLI_BIN"), "explicit pure-Go orca CLI executable")
 	helperGeneration := fs.String("helper-generation", "", "managed Orca helper installation identifier")
-	desktopBinary := fs.String("desktop-binary", "", "the GOrca desktop executable that launched this orcad (its app identity)")
 	source := fs.String("import-orca", "", "Orca profile root for one-time migration (ignored once candidate migration is committed)")
 	allowDeferred := fs.Bool("allow-deferred-import", false, "start RPC server in migration-pending mode if source Orca is busy or ambiguous")
 	parallelDev := fs.Bool("parallel-dev-snapshot", os.Getenv("GORCA_PARALLEL_DEV_SNAPSHOT") == "1", "read source snapshot without exclusive maintenance fence (dev only)")
@@ -446,7 +445,6 @@ func main() {
 		WebClientRoot:       *webClientRoot,
 		OrcaCLIBinary:       *cliBinary,
 		OrcadBinary:         selfExe,
-		DesktopBinary:       *desktopBinary,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "orcad: %v\n", err)

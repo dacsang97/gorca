@@ -776,7 +776,7 @@ func (s *runtimeServer) botsToolsUpdate(ctx context.Context, raw json.RawMessage
 				names = append(names, k)
 			}
 			sort.Strings(names)
-			detail := "Let " + botString(b, "name") + " run this tool (" + cur.Name + "):\n\n" + strings.Join(cur.Command, " ")
+			detail := "Let " + botString(b, "name") + " run this tool (" + cur.Name + "):\n\n" + shellJoin(cur.Command)
 			if len(names) > 0 {
 				detail += "\n\nwith env: " + strings.Join(names, ", ")
 			}

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -43,8 +44,8 @@ func TestServerKnowsTheConnectingProgram(t *testing.T) {
 	_, _ = bufio.NewReader(conn).ReadString('\n')
 	p := <-seen
 	self, _ := os.Executable()
-	selfInfo, _ := os.Stat(self)
-	if p == nil || !os.SameFile(p.File, selfInfo) {
+	selfID, _ := orcad.FileIDOf(self)
+	if p == nil || p.ID != selfID {
 		t.Fatalf("peer: %+v", p)
 	}
 }

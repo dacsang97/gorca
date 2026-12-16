@@ -3,26 +3,25 @@ package localrpc
 import (
 	"context"
 	"net"
-	"os"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 )
 
 // Peer is the program on the other end of a local connection, as the kernel told it at accept.
 type Peer struct {
-	Path string
-	File os.FileInfo
+	Path string       // for messages only
+	ID   orcad.FileID // the running image, as the kernel has it
 }
 
 type peerKey struct{}
 
 // peerOfConn reads the peer once; a connection whose peer can't be read has none.
 var peerOfConn = func(conn net.Conn) *Peer {
-	path, info, err := orcad.LocalPeerExecutable(conn)
+	path, id, err := orcad.LocalPeerExecutable(conn)
 	if err != nil {
 		return nil
 	}
-	return &Peer{Path: path, File: info}
+	return &Peer{Path: path, ID: id}
 }
 
 func withPeer(ctx context.Context, p *Peer) context.Context {

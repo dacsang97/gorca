@@ -1247,9 +1247,6 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		if scope == "" {
 			scope = "mobile"
 		}
-		if rpcErr := s.pairingOfferRefusal(ctx, scope); rpcErr != nil {
-			return nil, rpcErr
-		}
 		reach := p.Reach
 		if reach == "" {
 			if p.Address == "127.0.0.1" {
@@ -1257,6 +1254,10 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 			} else {
 				reach = "network"
 			}
+		}
+		ownerApp, rpcErr := s.pairingOfferConsent(ctx, scope, reach)
+		if rpcErr != nil {
+			return nil, rpcErr
 		}
 		if p.EmbeddedTailnetOnly && reach != "network" {
 			return nil, rpcError("invalid_argument", "Embedded Tailscale requires network reach")
@@ -1423,6 +1424,7 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 			Reach:               reach,
 			EmbeddedTailnet:     tailnetEndpoint != "",
 			GrantDesktopControl: grantDC,
+			OwnerApp:            ownerApp,
 			Rotate:              rotate,
 		}, offerEndpoint, pubB64, desc)
 		if err != nil {

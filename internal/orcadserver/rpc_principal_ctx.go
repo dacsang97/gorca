@@ -29,7 +29,7 @@ func rpcPrincipalOf(ctx context.Context) *paired.Principal {
 	return nil
 }
 
-// appGrade: a paired phone.
+// appGrade: a paired phone, or a device whose pairing the owner confirmed (grant "owner-app").
 func appGrade(p *paired.Principal) bool {
-	return p != nil && p.Scope == "mobile"
+	return p != nil && (p.Scope == "mobile" || p.HasGrant("owner-app"))
 }

@@ -83,7 +83,7 @@ var errBotAutomationsFull = errors.New("bot automations full")
 // errBotPrecheck: a precheck is a shell command that runs outside the agent and its permission
 // mode, so only the owner sets one.
 func errBotPrecheck() *orcarpc.RPCError {
-	return rpcError("forbidden", "Only the owner sets a precheck on a bot's automation, from Orca's app; a precheck runs a shell command outside any permission mode.")
+	return rpcError("forbidden", "A precheck runs a shell command outside any permission mode. "+appOnlyGuidance)
 }
 
 // automationBotTarget is Orca's AutomationBotTarget. GOrca has no connectors yet, so resultsTo is

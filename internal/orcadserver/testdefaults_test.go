@@ -17,6 +17,10 @@ func init() {
 	ghAPI = func(context.Context, string, ghRequest) (ghReply, error) {
 		return ghReply{}, errors.New("gh is not run in tests: install a fake")
 	}
+	// No test shows orcad's confirmation on the machine running the suite, or takes an installed
+	// GOrca there for the test server's desktop: a test that needs them installs its own.
+	ownerDialog = func(context.Context, string, string) error { return errNoOwnerDialog }
+	fixedDesktopPaths = func() []string { return nil }
 }
 
 // botWorkWaitLimit bounds how long a test waits, as it ends, for the bot work it started.

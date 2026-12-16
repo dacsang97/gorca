@@ -171,13 +171,8 @@ func main() {
 	}
 
 	store := state.NewStore(invalidate)
-	desktopBinary, _ := os.Executable()
-	if real, err := filepath.EvalSymlinks(desktopBinary); err == nil {
-		desktopBinary = real
-	}
 	sup := orcad.NewSupervisor(orcad.SupervisorOptions{
 		UserDataDir:           goProfile,
-		DesktopBinary:         desktopBinary,
 		AttachOnly:            nsDev || (explicitDevProfile && !isPackaged && goCompanion == "" && os.Getenv("GORCA_ORCAD_BIN") == ""),
 		GoCompanion:           goCompanion,
 		RequireSignedManifest: isPackaged,

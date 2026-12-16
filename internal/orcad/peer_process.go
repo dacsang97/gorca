@@ -1,38 +1,29 @@
 package orcad
 
-import (
-	"errors"
-	"net"
-	"os"
-	"time"
-)
+import "net"
 
-// LocalPeerExecutable is the executable file of the process on the other end of an accepted
-// local socket or named pipe, read once, at accept: the kernel's view of the peer (an audit token
-// or credentials, never anything the peer sends), then that process's image path. The peer must
-// have started before the accept and stayed the same process while its path was read, so a pid
-// reused in between is not taken for it.
-func LocalPeerExecutable(conn net.Conn) (string, os.FileInfo, error) {
-	accepted := time.Now().UnixMilli()
-	pid, err := localPeerPID(conn)
-	if err != nil {
-		return "", nil, err
-	}
-	before, ok := ProcessStartTimeMS(pid)
-	if !ok || before > accepted+1000 {
-		return "", nil, errors.New("the peer process is gone or newer than its connection")
-	}
-	path, err := processImagePath(pid)
-	if err != nil {
-		return "", nil, err
-	}
-	after, ok := ProcessStartTimeMS(pid)
-	if !ok || after != before {
-		return "", nil, errors.New("the peer process changed while it was read")
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return "", nil, err
-	}
-	return path, info, nil
+// FileID names a file by device and file number: what a running program's image really is,
+// whatever path now leads there.
+type FileID struct {
+	Dev uint64
+	Ino uint64
+}
+
+// LocalPeerExecutable is the program on the other end of an accepted local socket or named pipe,
+// read once, at accept, from the kernel: never from anything the peer sends, and never through a
+// path that could now lead elsewhere.
+//   - macOS: the peer's audit token (pid and its id version), then the file the kernel has mapped
+//     as its main image (PROC_PIDREGIONPATHINFO); the id version must hold before and after.
+//   - Linux: SO_PEERCRED, then /proc/<pid>/exe stat'ed (the running image's inode), with the
+//     peer's pidfd (SO_PEERPIDFD) still alive after; without one, its start time before accept.
+//   - Windows: the pipe client's process, held open (its pid can't be reused meanwhile), started
+//     before accept; its image path then (an in-use image can be renamed on Windows: see
+//     desktop_identity.go).
+func LocalPeerExecutable(conn net.Conn) (path string, id FileID, err error) {
+	return localPeerExecutable(conn)
+}
+
+// FileIDOf is the device and file number of the file at path.
+func FileIDOf(path string) (FileID, error) {
+	return fileIDOf(path)
 }
