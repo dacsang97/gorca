@@ -190,6 +190,13 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 
 **Second review round (#173):** the bot's skills are copied, not linked, into each agent's skills folder at every turn, and a skill that sets `allowed-tools` is left out. Claude bot chats start with `--settings` (no allow rules of their own; Edit/Write denied on `.claude`, `.agents`, `.mcp.json`, `.codex`, `.gemini`, `CLAUDE.md`, `AGENTS.md`, `bot.json` in the home) and an explicit `--permission-mode`. Codex bot chats always run `approval_policy="on-request"` and `sandbox_mode="workspace-write"`. Bot chat options are limited to model, effort and an allowed mode. Known limit: claude merges settings across sources, so whether the owner's own allow rules in `~/.claude` still apply needs checking against a real claude; and a shell command the owner allows can still write files the deny rules cover. Both are reasons the token is not an owner boundary.
 
+**Third review round (#173):** skill front matter is an allowlist: it must parse as YAML holding only a string `name` and `description`, and `SKILL.md` is written back with just those keys (anything else leaves the skill out); at most 100 skills and 10 MB are loaded. Codex bot chats also run with `sandbox_workspace_write.network_access=false` and `writable_roots=[]`; if a bot needs network it will come from its record, never the owner's codex config.
+
+**Open limits, for the owner's guide:**
+- Claude merges permission arrays across settings sources. Whether the owner's own allow rules in `~/.claude/settings.json` still apply to a bot chat could not be checked: under a temporary `CLAUDE_CONFIG_DIR` claude reports "Not logged in", so a separate config folder per bot would also need its own login. Until checked with a real login, treat the owner's user-level allow rules as applying to every claude bot.
+- Codex has no deny rules by path: inside a turn a codex bot can write `.agents/skills`, `AGENTS.md` and `.codex/` in its home. Orca cleans and rewrites them at the start of every turn, so a change lasts at most until the next turn.
+- Tool-token identity stops one bot from posing as another; it is not a boundary between a bot and its owner (same OS user).
+
 **Moved from P2 to P3:** the wake when a background task finishes (claude `task_notification` while idle), settling the mail request a turn answered, and resending the preamble after a failed resume.
 
 ### P3: Mail to bots (review #7, #13)
