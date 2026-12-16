@@ -502,8 +502,9 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	if params, ok := rpcParams.(map[string]any); ok {
 		// A bot's own commands are told which chat they come from by the session's tool token,
 		// which the runtime checks; ids a caller could name are never sent as proof.
-		if strings.HasPrefix(rpcMethod, "bots.") || strings.HasPrefix(rpcMethod, "orchestration.") {
-			if strings.HasPrefix(rpcMethod, "bots.") {
+		botMethod := botCallerMethod(rpcMethod)
+		if botMethod || strings.HasPrefix(rpcMethod, "orchestration.") {
+			if botMethod {
 				delete(params, "callerSessionId")
 				// The owner's methods refuse any agent; this is what the CLI can see of one.
 				delete(params, "callerInAgentSession")
@@ -1231,6 +1232,12 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 			return "bots.chat.reset", p, nil, nil
 		case "bot chats open":
 			return "bots.chats.open", p, nil, nil
+		case "bot reply":
+			// As in Orca: a reply goes to the place that woke the bot, an Orca chat or a connector's.
+			return "connector.reply", p, nil, nil
+		}
+		if len(parts) == 3 && parts[1] == "work" {
+			return "bots.work." + kebabToCamel(parts[2]), p, nil, nil
 		}
 		if len(parts) == 3 && parts[1] == "item" {
 			return "bots.items." + kebabToCamel(parts[2]), p, nil, nil
@@ -1373,6 +1380,12 @@ func mapBrowserCommand(sub []string) string {
 	default:
 		return "browser." + joinCamelTail(sub)
 	}
+}
+
+// botCallerMethod: a bot's own command, told which chat it comes from by the tool token
+// (connector.* is `bot reply` and its siblings).
+func botCallerMethod(method string) bool {
+	return strings.HasPrefix(method, "bots.") || strings.HasPrefix(method, "connector.")
 }
 
 func joinCamelTail(parts []string) string {

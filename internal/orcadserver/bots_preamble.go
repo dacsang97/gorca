@@ -26,6 +26,8 @@ func botPreambleTools() []string {
 		"- Your chats: `orca bot chats`; another bot's: `orca bot chats --bot <name>`.",
 		"- Handing code work to a worker: `orca skills get orchestration` first.",
 		"- What you are doing for your owner and what you need from them: `orca bot item list` (`--all` adds closed ones); one item: `orca bot item show <n>`.",
+		"- Code work your chats started, its workers and pull requests: `orca bot work list`. When your owner says to drop a chat's work, run `orca bot work forget` from that chat (the worker keeps running; the chat stops following it).",
+		"- To tell the person something before your turn ends (a long job is under way, a file to look at): `orca bot reply --text '...'` (`--file <absolute path>` attaches one). Your final message still goes as usual.",
 		"- Ask another bot, or hand it a job: `orca orchestration send --to bot:<name> --type question|handoff --subject '...' --body-file <file>` (add `--chat new` for a chat of its own). Answer mail you got: `orca orchestration reply --id <message id> --body-file <file>`.",
 	}
 }

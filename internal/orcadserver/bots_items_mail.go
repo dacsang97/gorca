@@ -174,6 +174,7 @@ func (s *runtimeServer) sweepBotItems(ctx context.Context) {
 	if err != nil {
 		return
 	}
+	s.reconcileBotWork(ctx)
 	cutoff := time.Now().Add(-itemCheckBackAge).UnixMilli()
 	// Only an automation that still exists and is on counts as something that will wake the bot.
 	liveIDs := []string{}
@@ -326,4 +327,9 @@ func (s *runtimeServer) linkWorkerToItem(ctx context.Context, botID, sid, item, 
 func runGH(ctx context.Context, args ...string) (string, error) {
 	out, err := exec.CommandContext(ctx, "gh", args...).Output()
 	return string(out), err
+}
+
+// ghCommand is the host's gh with the given arguments, for callers that set its folder.
+func ghCommand(ctx context.Context, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, "gh", args...)
 }

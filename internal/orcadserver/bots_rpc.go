@@ -160,6 +160,16 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		out, rpcErr, _ := s.dispatchBotItems(ctx, m, req.Params)
 		return out, rpcErr, true
 	}
+	if botWorkMethods[m] {
+		if !enabled {
+			if m == "bots.work.list" {
+				return map[string]any{"bot": nil, "work": []any{}}, nil, true
+			}
+			return nil, errBotsDisabled(), true
+		}
+		out, rpcErr, _ := s.dispatchBotWork(ctx, m, req.Params)
+		return out, rpcErr, true
+	}
 	if botsBuiltWrites[m] || botsMobileWriteStubs[m] {
 		if !enabled {
 			return nil, errBotsDisabled(), true

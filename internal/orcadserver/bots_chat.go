@@ -306,6 +306,10 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 		parts = append(parts, botFirstRunRules)
 		p.firstRun = true
 	}
+	// Every turn: where this chat's code work is, so a follow-up goes to that worker.
+	if note := s.botWorkNote(ctx, sessionID); note != "" {
+		parts = append(parts, note)
+	}
 	p.text = strings.Join(parts, "\n\n")
 	return p
 }

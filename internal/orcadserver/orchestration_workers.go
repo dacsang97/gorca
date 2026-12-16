@@ -282,6 +282,19 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 			return nil, botsRPCError(err)
 		}
 	}
+	// From a bot's chat, the work row is written first (starting), before the dispatch exists,
+	// and closed if the start fails; a crash in between is reconciled (bots_work.go).
+	workStarted := false
+	if workBot := s.botOfChat(callerSession); workBot != "" {
+		if err := s.recordBotWorkStarting(ctx, workBot, callerSession, dispatchID); err != nil {
+			return nil, botsRPCError(err)
+		}
+		defer func() {
+			if !workStarted {
+				s.closeBotWork(context.Background(), dispatchID, "start_failed")
+			}
+		}()
+	}
 
 	h.mu.Lock()
 	runID := firstNonempty(p.Run, h.state.CurrentRunID)
@@ -350,6 +363,8 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	if coordinator == "" {
 		receipt["note"] = "This shell is not a GOrca terminal, so nothing can wake you: read results with `orca orchestration check`."
 	}
+	workStarted = true
+	s.markBotWorkRunning(ctx, dispatchID, taskID)
 	if itemBot != "" {
 		if err := s.linkWorkerToItem(ctx, itemBot, callerSession, strings.TrimSpace(p.Item), dispatchID); err != nil {
 			receipt["itemWarning"] = "The worker started, but linking it to the item failed: " + err.Error()

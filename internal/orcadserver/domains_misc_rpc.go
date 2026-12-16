@@ -206,6 +206,10 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "webhooks":
 		return s.dispatchWebhooksDomain(ctx, req)
 	case "accounts", "orcaAccount", "google", "speech", "connector", "pairedServerAsks", "linkPreview":
+		if botWorkMethods[req.Method] {
+			// A bot's reply: it lives with the bots domain (bots_work.go).
+			return s.dispatchBotsDomain(withRPCPrincipal(ctx, principal), req)
+		}
 		return s.dispatchAccountsAndConnectors(ctx, req)
 	case "github", "gitlab", "bitbucket", "hostedReview", "linear", "jira":
 		return s.dispatchSCMAndTrackers(ctx, req)
@@ -1307,6 +1311,12 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 		}
 	}
 
+	botsByWT := s.worktreeBots(ctx)
+	parentOf := make(map[string]string, len(allWTs))
+	for _, wt := range allWTs {
+		parentOf[wt.ID] = wt.ParentWorktreeID
+	}
+
 	termsByWT := make(map[string][]orcarpc.TerminalInfo)
 	type agentRow struct {
 		wtID string
@@ -1597,6 +1607,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 			Preview:                "",
 			Status:                 status,
 			Agents:                 agents,
+			Bot:                    worktreeBotOf(botsByWT, parentOf, wt.ID),
 		})
 	}
 	return map[string]any{
