@@ -103,6 +103,11 @@ func normalizeImportedBot(b botRecord) bool {
 			changed = true
 		}
 	}
+	// A marker on a record that pointed elsewhere was not GOrca's; it goes with the rest.
+	if _, ok := b[botHomeOriginKey]; ok {
+		delete(b, botHomeOriginKey)
+		changed = true
+	}
 	if pm, ok := b["permissionMode"]; ok {
 		if s, _ := pm.(string); !validBotPermissionMode(s) {
 			delete(b, "permissionMode")

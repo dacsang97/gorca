@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -325,22 +324,26 @@ const botHomeOriginKey = "homeOrigin"
 
 func botMadeByGOrca(b botRecord) bool { return botString(b, botHomeOriginKey) == "gorca" }
 
-// botMarkerTrusted: the homeOrigin marker counts only when the record also points into the bots
-// root, through its folder workspace or a real folder <root>/<folder>. A marker copied onto a
-// record that points elsewhere is ignored.
+// botMarkerTrusted: Orca never writes homeOrigin, so a marked record is GOrca's unless it points
+// somewhere else: a folder workspace that is not directly in the bots root, or a folder name that
+// is not a plain slug. A marked record that points nowhere (its workspace and folder both gone) is
+// still GOrca's, and reports home_missing.
 func botMarkerTrusted(folders []botFolder, b botRecord, botsRoot string) bool {
 	if !botMadeByGOrca(b) {
 		return false
 	}
-	if _, ok := botHomeIn(folders, b, botsRoot); ok {
-		return true
-	}
-	folder := botString(b, "folder")
-	if folder == "" || folder != botFolderSlug(folder) {
+	if folder := botString(b, "folder"); folder != "" && folder != botFolderSlug(folder) {
 		return false
 	}
-	st, err := os.Lstat(filepath.Join(botsRoot, folder))
-	return err == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0
+	if fwID := botString(b, "folderWorkspaceId"); fwID != "" {
+		for _, fw := range folders {
+			if fw.ID == fwID {
+				_, inRoot := botHomeIn(folders, b, botsRoot)
+				return inRoot
+			}
+		}
+	}
+	return true
 }
 
 // botNeedsImportNormalization: no trusted GOrca marker and no home under the bots root.

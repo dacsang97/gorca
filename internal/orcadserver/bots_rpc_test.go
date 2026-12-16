@@ -792,12 +792,43 @@ func TestBotImportSecretScanHasWordBoundaries(t *testing.T) {
 
 func TestBotsMarkerPointingOutsideTheRootIsNotTrusted(t *testing.T) {
 	recs, _ := json.Marshal([]any{
-		map[string]any{"id": "copied", "name": "Copied", "folder": "ghost", "homeOrigin": "gorca", "agent": "claude", "paused": false},
+		map[string]any{"id": "copied", "name": "Copied", "folder": "x", "folderWorkspaceId": "fw-out", "homeOrigin": "gorca", "agent": "claude", "paused": false},
+		map[string]any{"id": "odd", "name": "Odd", "folder": "../escape", "homeOrigin": "gorca", "agent": "claude", "paused": false},
+	})
+	fws, _ := json.Marshal([]any{map[string]any{"id": "fw-out", "name": "x", "folderPath": filepath.Join(t.TempDir(), ".orca", "bots", "x")}})
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn, "bots": string(recs), "folderWorkspaces": string(fws)}, nil)
+	for _, raw := range e.mustCall(t, "bots.list", nil)["bots"].([]any) {
+		b := raw.(map[string]any)
+		if b["status"] != "imported" || b["paused"] != true {
+			t.Fatalf("a marked record pointing outside the bots root must be imported: %v", b)
+		}
+	}
+}
+
+func TestBotsMarkedBotWithNoHomeLeftIsHomeMissing(t *testing.T) {
+	// GOrca's own record whose folder workspace and folder are both gone.
+	recs, _ := json.Marshal([]any{
+		map[string]any{
+			"id": "mine", "name": "Mine", "folder": "mine", "folderWorkspaceId": "fw-gone", "homeOrigin": "gorca",
+			"agent": "claude", "paused": false, "chatSessionId": "sess_keep",
+		},
 	})
 	e := setupBotsTestServer(t, map[string]string{"settings": botsOn, "bots": string(recs)}, nil)
 	b := e.mustCall(t, "bots.list", nil)["bots"].([]any)[0].(map[string]any)
-	if b["status"] != "imported" || b["paused"] != true {
-		t.Fatalf("a marker without a home in the bots root must not count: %v", b)
+	if b["status"] != "home_missing" || b["paused"] != false || b["chatSessionId"] != "sess_keep" || b["importedFolder"] != nil {
+		t.Fatalf("marked bot with nothing left: %v", b)
+	}
+	out := e.mustCall(t, "bots.home.restore", map[string]any{"botId": "mine"})
+	if out["restored"] != "new" {
+		t.Fatalf("restore: %v", out)
+	}
+	b = e.mustCall(t, "bots.list", nil)["bots"].([]any)[0].(map[string]any)
+	if b["status"] != nil || b["chatSessionId"] != "sess_keep" {
+		t.Fatalf("after restore: %v", b)
+	}
+	root, _ := e.srv.botsRoot()
+	if _, err := os.Stat(filepath.Join(root, b["folder"].(string), "SOUL.md")); err != nil {
+		t.Fatalf("new home not written: %v", err)
 	}
 }
 
