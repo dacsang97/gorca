@@ -186,6 +186,10 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 - the Home Chat survives an orcad restart;
 - the pin test passes.
 
+**Done in #173 beyond the list above:** the person's words go fenced under a label after Orca's preface, with `[Orca` lines escaped; bot launch arguments never bypass permissions, and claude bot chats use `--setting-sources user`; agent config a bot writes in its home is removed before each launch; tool tokens are revoked when the agent exits; approval timeouts are re-armed after a restart. Tool-token identity stops one bot from posing as another; it is not a boundary between a bot and its owner (same OS user), which needs credentials bound to the process tree in a later phase. Changing a bot's agent keeps its current Home Chat; `orca bot new-chat` starts one on the new agent.
+
+**Moved from P2 to P3:** the wake when a background task finishes (claude `task_notification` while idle), settling the mail request a turn answered, and resending the preamble after a failed resume.
+
 ### P3: Mail to bots (review #7, #13)
 
 **Addressing.** `orchestration send --to bot:<name|id>` takes `[--chat new|<id>] [--item n]`:
