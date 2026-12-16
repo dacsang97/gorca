@@ -467,8 +467,10 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	defer tr.close()
 
 	// Trade ORCA_AGENT_SESSION_TOOL_TOKEN fail-closed when running local tool calls from a structured agent session!
+	callerToolToken := ""
 	if !tr.isRemote {
 		if toolTok := strings.TrimSpace(os.Getenv("ORCA_AGENT_SESSION_TOOL_TOKEN")); toolTok != "" {
+			callerToolToken = toolTok
 			for _, idVar := range []string{"ORCA_AGENT_SESSION_ID", "ORCA_WORKSPACE_ID", "ORCA_WORKTREE_ID", "ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY"} {
 				_ = os.Unsetenv(idVar)
 			}
@@ -498,6 +500,15 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		return CLIExitCode(mapErr, parsed.CommandPath)
 	}
 	if params, ok := rpcParams.(map[string]any); ok {
+		// A bot's own commands are told which chat they come from by the session's tool token,
+		// which the runtime checks; ids a caller could name are never sent as proof.
+		if strings.HasPrefix(rpcMethod, "bots.") {
+			delete(params, "callerSessionId")
+			delete(params, "callerToolToken")
+			if callerToolToken != "" {
+				params["callerToolToken"] = callerToolToken
+			}
+		}
 		if pErr := prepareRuntimeParams(ctx, tr, key, params, cwd); pErr != nil {
 			ReportCLIError(stdout, stderr, pErr, jsonOut, parsed.CommandPath, fullFlag)
 			return CLIExitCode(pErr, parsed.CommandPath)
@@ -1207,6 +1218,12 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 					return "", nil, nil, newCLIError("invalid_argument", "bot items link links structured chat sessions, not terminal handles. Use `orca orchestration worker start --terminal <handle> --item <n>` instead.", nil)
 				}
 			}
+		}
+		switch key {
+		case "bot new-chat":
+			return "bots.chat.reset", p, nil, nil
+		case "bot chats open":
+			return "bots.chats.open", p, nil, nil
 		}
 		return "bots." + joinCamelTail(parts[1:]), p, nil, nil
 	}

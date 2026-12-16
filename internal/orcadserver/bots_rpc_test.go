@@ -464,7 +464,9 @@ func TestBotsOrcaImportNeverWritesOrcaAndCopiesOnlySafeFiles(t *testing.T) {
 	if string(soul) != files["SOUL.md"] || string(agents) == files["AGENTS.md"] {
 		t.Fatalf("soul copied=%q, AGENTS.md regenerated=%v", soul, string(agents) != files["AGENTS.md"])
 	}
-	e.wantErr(t, "bots.chat.open", map[string]any{"botId": "orca-bot-1"}, "not_supported_yet")
+	if out := e.mustCall(t, "bots.chat.open", map[string]any{"botId": "orca-bot-1"}); out["sessionId"] == "" {
+		t.Fatalf("chat.open after import: %v", out)
+	}
 	e.mustCall(t, "bots.update", map[string]any{"botId": "orca-bot-1", "updates": map[string]any{"paused": false}})
 
 	// Deleting with its folder removes the GOrca home only.
@@ -559,7 +561,7 @@ func TestBotSessionCLIPointsAtGOrcaLauncher(t *testing.T) {
 // Every bots.* method the catalog lets a phone call has an answer: built, an empty read, a
 // not-found read or a refusing write. None falls through to the old {"ok":true} default.
 func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
-	built := map[string]bool{"bots.list": true, "bots.roster": true, "bots.agentChoices": true}
+	built := map[string]bool{"bots.list": true, "bots.roster": true, "bots.agentChoices": true, "bots.chats": true}
 	for m := range botsBuiltWrites {
 		built[m] = true
 	}

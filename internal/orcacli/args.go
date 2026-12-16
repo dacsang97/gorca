@@ -817,3 +817,7 @@ func jsonMarshalIndentNoEscape(v any) ([]byte, error) {
 	}
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
+
+// CommandSpecs is the CLI's command table, for checks outside this package (the bot preamble's
+// pin test names only commands this CLI has).
+func CommandSpecs() []CommandSpec { return getCommandSpecs() }

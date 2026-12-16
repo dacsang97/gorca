@@ -1,0 +1,690 @@
+package orcadserver
+
+// A bot's chats are structured agent sessions in its home folder. Its Home Chat is the ongoing
+// one its owner talks to; others start with bots.session.start. Each turn of a bot chat carries
+// Orca's preface ahead of the person's words (bots_preamble.go): the full preamble on a chat's
+// first turn and again once its context was compacted or lost, a rules update when the rules
+// changed, and first-run rules while the bot is new. Which bot a CLI call comes from is decided
+// only from the session tool token the call carries, never from an id the caller names.
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+)
+
+// botSessionState rides on a bot chat's session record.
+type botSessionState struct {
+	BotID string `json:"botId"`
+	// Home: the bot's ongoing Home Chat. Retired: a Home Chat bot new-chat replaced; history only.
+	Home    bool `json:"home,omitempty"`
+	Retired bool `json:"retired,omitempty"`
+	// RulesHash names the Tools and Rules this chat was last told; empty until its first turn.
+	RulesHash string `json:"rulesHash,omitempty"`
+	// NeedsPreamble: the agent's context was compacted; the next turn carries the preamble again.
+	NeedsPreamble bool `json:"needsPreamble,omitempty"`
+	// FirstRunTurn: the owner's turn whose end ends the bot's first run.
+	FirstRunTurn string `json:"firstRunTurn,omitempty"`
+	// UnattendedTurn: the running turn nobody is watching (mail, automations); its approvals time out.
+	UnattendedTurn string `json:"unattendedTurn,omitempty"`
+	// Outcomes by turn: answered, quiet, cancelled, could_not_finish[:reason].
+	Outcomes map[string]string `json:"outcomes,omitempty"`
+}
+
+const botOutcomesKept = 64
+
+// ---------- unattended turns ----------
+
+type botUnattendedKey struct{}
+
+// withBotTurnUnattended marks a turn submitted with ctx as one nobody is watching.
+func withBotTurnUnattended(ctx context.Context) context.Context {
+	return context.WithValue(ctx, botUnattendedKey{}, true)
+}
+
+func botTurnUnattended(ctx context.Context) bool {
+	v, _ := ctx.Value(botUnattendedKey{}).(bool)
+	return v
+}
+
+// botApprovalTimeout is how long an unattended turn may wait on an approval before Orca denies
+// it and the turn ends as could not finish.
+var botApprovalTimeout = 10 * time.Minute
+
+// ---------- the turn preface ----------
+
+type botTurnPreface struct {
+	text         string
+	rulesHash    string
+	sentPreamble bool
+	firstRun     bool
+}
+
+// wrap puts the preface ahead of the person's words for the agent; the timeline keeps only theirs.
+func (p botTurnPreface) wrap(text string) string {
+	if p.text == "" {
+		return text
+	}
+	return p.text + "\n\n---\n\n" + text
+}
+
+// applyLocked records on the session what this turn told the agent. Callers hold m.mu.
+func (p botTurnPreface) applyLocked(rec *persistedAgentSession, turnID string, unattended bool) {
+	st := rec.Bot
+	if p.rulesHash != "" {
+		st.RulesHash = p.rulesHash
+	}
+	if p.sentPreamble {
+		st.NeedsPreamble = false
+	}
+	if p.firstRun && !unattended && st.Home && st.FirstRunTurn == "" {
+		st.FirstRunTurn = turnID
+	}
+	if unattended {
+		st.UnattendedTurn = turnID
+	} else {
+		st.UnattendedTurn = ""
+	}
+}
+
+// botPrefaceForSession builds the preface for the next turn of a bot chat; empty for any other
+// session, or for a bot that no longer exists.
+func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessionManager, sessionID string) botTurnPreface {
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	if rec == nil || rec.Bot == nil {
+		m.mu.Unlock()
+		return botTurnPreface{}
+	}
+	st := *rec.Bot
+	agent := rec.Agent
+	hasContext := rec.ProviderSessionID != "" || rec.CodexThreadID != ""
+	m.mu.Unlock()
+
+	bots, err := s.readBots(ctx)
+	if err != nil {
+		return botTurnPreface{}
+	}
+	_, b := findBot(bots, st.BotID)
+	if b == nil {
+		return botTurnPreface{}
+	}
+	name := botString(b, "name")
+	hash := botRulesHash(name, agent)
+	p := botTurnPreface{rulesHash: hash}
+	var parts []string
+	if st.RulesHash == "" || st.NeedsPreamble || !hasContext {
+		var soul, memory string
+		if root, rErr := s.botsRoot(); rErr == nil {
+			if home, ok := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), b, root); ok {
+				if data, e := readHomeFile(root, home, "SOUL.md", 1<<20); e == nil {
+					soul = string(data)
+				}
+				if data, e := readHomeFile(root, home, "MEMORY.md", 1<<20); e == nil {
+					memory = string(data)
+				}
+			}
+		}
+		parts = append(parts, buildBotPreamble(name, agent, soul, memory))
+		p.sentPreamble = true
+	} else if st.RulesHash != hash {
+		parts = append(parts, buildBotRulesUpdate(name, agent))
+	}
+	if first, _ := b["firstRun"].(bool); first && st.Home {
+		parts = append(parts, botFirstRunRules)
+		p.firstRun = true
+	}
+	p.text = strings.Join(parts, "\n\n")
+	return p
+}
+
+func (m *agentSessionManager) markBotNeedsPreamble(sessionID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rec := m.sessions[sessionID]; rec != nil && rec.Bot != nil && !rec.Bot.NeedsPreamble {
+		rec.Bot.NeedsPreamble = true
+		m.saveSessionLocked(rec)
+	}
+}
+
+// ---------- approvals on unattended turns ----------
+
+func (m *agentSessionManager) onBotPromptOpened(sessionID, itemID string) {
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	if rec == nil || rec.Bot == nil || rec.Bot.UnattendedTurn == "" || rec.Bot.UnattendedTurn != rec.ActiveTurnID {
+		m.mu.Unlock()
+		return
+	}
+	turnID := rec.ActiveTurnID
+	m.mu.Unlock()
+	time.AfterFunc(botApprovalTimeout, func() { m.botApprovalTimedOut(sessionID, turnID, itemID) })
+}
+
+// botApprovalTimedOut ends an unattended turn still waiting on the same approval: the turn is
+// cancelled (its open prompts with it) and recorded as could not finish.
+func (m *agentSessionManager) botApprovalTimedOut(sessionID, turnID, itemID string) {
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	if rec == nil || rec.Bot == nil || rec.ActiveTurnID != turnID || !rec.AwaitingTurnEnd {
+		m.mu.Unlock()
+		return
+	}
+	if pp := rec.PendingPrompts[itemID]; pp == nil || pp.Resolved {
+		m.mu.Unlock()
+		return
+	}
+	setBotOutcomeLocked(rec.Bot, turnID, "could_not_finish:permission_timeout")
+	m.saveSessionLocked(rec)
+	worktreeID := rec.WorktreeID
+	m.mu.Unlock()
+	params, _ := json.Marshal(map[string]any{"envelope": map[string]any{
+		"sessionId": sessionID, "clientOperationId": "bot_approval_timeout_" + itemID,
+	}})
+	_, _, _ = m.dispatch(context.Background(), nil, localrpc.Request{Method: "agentSession.cancel", Params: params})
+	if m.server != nil && m.server.botNotifies(sessionID, "couldNotFinish") {
+		m.emitStructuredAgentNotification(worktreeID, sessionID, "error")
+	}
+}
+
+func setBotOutcomeLocked(st *botSessionState, turnID, outcome string) {
+	if st.Outcomes == nil {
+		st.Outcomes = map[string]string{}
+	}
+	if _, set := st.Outcomes[turnID]; set {
+		return
+	}
+	if len(st.Outcomes) >= botOutcomesKept {
+		keys := make([]string, 0, len(st.Outcomes))
+		for k := range st.Outcomes {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys) // turn ids are random; any one makes room
+		delete(st.Outcomes, keys[0])
+	}
+	st.Outcomes[turnID] = outcome
+}
+
+// ---------- turn ends ----------
+
+var botTurnObservers sync.Map // session id -> func(agentTurnCompletionReceipt)
+
+// notifyBotTurnEnded runs off the session lock: recordTurnReceiptLocked calls it with m.mu held.
+func notifyBotTurnEnded(sessionID string, receipt agentTurnCompletionReceipt) {
+	if f, ok := botTurnObservers.Load(sessionID); ok {
+		go f.(func(agentTurnCompletionReceipt))(receipt)
+	}
+}
+
+func (s *runtimeServer) observeBotSession(sessionID string) {
+	botTurnObservers.Store(sessionID, func(r agentTurnCompletionReceipt) { s.botTurnEnded(sessionID, r) })
+}
+
+// observeBotSessions picks up the bot chats a restart loaded.
+func (m *agentSessionManager) observeBotSessions() {
+	if m.server == nil {
+		return
+	}
+	m.mu.Lock()
+	var ids []string
+	for id, rec := range m.sessions {
+		if rec.Bot != nil {
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	for _, id := range ids {
+		m.server.observeBotSession(id)
+	}
+}
+
+// botTurnEnded records how a bot chat's turn ended and ends first run after the owner's first
+// Home Chat turn.
+func (s *runtimeServer) botTurnEnded(sessionID string, r agentTurnCompletionReceipt) {
+	m := s.agentSessions
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	if rec == nil || rec.Bot == nil {
+		m.mu.Unlock()
+		return
+	}
+	outcome := "could_not_finish"
+	switch r.Status {
+	case "completed":
+		outcome = "answered"
+		if isQuietBotReply(r.ReplyText) {
+			outcome = "quiet"
+		}
+	case "cancelled":
+		outcome = "cancelled"
+	}
+	setBotOutcomeLocked(rec.Bot, r.TurnID, outcome)
+	final := rec.Bot.Outcomes[r.TurnID]
+	endFirstRun := rec.Bot.FirstRunTurn == r.TurnID && r.Status == "completed"
+	if rec.Bot.FirstRunTurn == r.TurnID {
+		rec.Bot.FirstRunTurn = ""
+	}
+	if rec.Bot.UnattendedTurn == r.TurnID {
+		rec.Bot.UnattendedTurn = ""
+	}
+	botID := rec.Bot.BotID
+	worktreeID := rec.WorktreeID
+	m.saveSessionLocked(rec)
+	m.mu.Unlock()
+	if endFirstRun {
+		s.endBotFirstRun(botID)
+	}
+	if final == "could_not_finish" && s.botNotifies(sessionID, "couldNotFinish") {
+		m.emitStructuredAgentNotification(worktreeID, sessionID, "error")
+	}
+}
+
+func (s *runtimeServer) endBotFirstRun(botID string) {
+	s.botsMu.Lock()
+	defer s.botsMu.Unlock()
+	_ = s.mutateBotDomains(context.Background(), func(d *botDomains) error {
+		if _, b := findBot(d.Bots, botID); b != nil {
+			delete(b, "firstRun")
+		}
+		return nil
+	})
+}
+
+// botNotifies reports whether the bot that owns a chat wants the named notification.
+func (s *runtimeServer) botNotifies(sessionID, kind string) bool {
+	m := s.agentSessions
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	var botID string
+	if rec != nil && rec.Bot != nil {
+		botID = rec.Bot.BotID
+	}
+	m.mu.Unlock()
+	if botID == "" {
+		return false
+	}
+	bots, err := s.readBots(context.Background())
+	if err != nil {
+		return false
+	}
+	_, b := findBot(bots, botID)
+	if n, ok := b["notifications"].(map[string]any); ok {
+		on, _ := n[kind].(bool)
+		return on
+	}
+	return false
+}
+
+// ---------- making and finding chats ----------
+
+// botLaunchPermissionMode re-checks the record's mode at every chat start.
+func botLaunchPermissionMode(b botRecord) string {
+	if pm := botString(b, "permissionMode"); validBotPermissionMode(pm) {
+		return pm
+	}
+	return "default"
+}
+
+// createBotChatLocked makes a chat for b in its home. Callers hold s.botsMu.
+func (s *runtimeServer) createBotChatLocked(ctx context.Context, b botRecord, home bool, agent, title string) (string, error) {
+	m := s.agentSessions
+	if m == nil {
+		return "", botErr("runtime_unavailable", "Agent sessions are not running")
+	}
+	root, err := s.botsRoot()
+	if err != nil {
+		return "", err
+	}
+	homePath, ok := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), b, root)
+	if !ok {
+		return "", botErr("bot_home_missing", "This bot's home folder workspace is gone. Restore it with bots.home.restore.")
+	}
+	id := botString(b, "id")
+	if err := assertBotOwnsHome(root, homePath, id); err != nil {
+		return "", err
+	}
+	ensureBotSkillLinks(root, homePath)
+	if agent == "" {
+		agent = botString(b, "agent")
+	}
+	if !isBotAgent(agent) {
+		agent = botAgents[0]
+	}
+	wtID := botString(b, "folderWorkspaceId")
+	if w, rpcErr := s.catalog.resolveWorktree(ctx, "folder:"+wtID); rpcErr == nil {
+		wtID = w.ID
+	}
+	u, _ := orcad.NewUUIDv4()
+	sid := "sess_" + strings.ReplaceAll(u, "-", "")
+	ep, _ := orcad.NewUUIDv4()
+	now := time.Now().UnixMilli()
+	if title == "" {
+		title = botString(b, "name")
+	}
+	rec := &persistedAgentSession{
+		SessionID: sid, WorktreeID: wtID, WorktreePath: homePath, Agent: agent, Title: title,
+		Status: "idle", Fence: 1, Epoch: "ep_" + ep[:12], Sequence: 1,
+		Options:        map[string]string{"permissionMode": botLaunchPermissionMode(b)},
+		Items:          []*agentRenderItem{},
+		DetailByItemID: map[string]string{}, PendingPrompts: map[string]*pendingPromptState{},
+		Receipts: map[string]operationReceipt{}, CreatedAt: now, UpdatedAt: now,
+		Bot: &botSessionState{BotID: id, Home: home},
+	}
+	m.mu.Lock()
+	m.sessions[sid] = rec
+	saveErr := m.saveSessionLocked(rec)
+	m.mu.Unlock()
+	if saveErr != nil {
+		m.mu.Lock()
+		delete(m.sessions, sid)
+		m.mu.Unlock()
+		return "", saveErr
+	}
+	s.observeBotSession(sid)
+	m.broadcastStatusUpdate(sid)
+	return sid, nil
+}
+
+// ensureBotSkillLinks points each agent's skills folder in the home at its skills/, so one copy
+// serves claude (.claude/skills) and codex (.agents/skills). A real folder the owner made is left.
+func ensureBotSkillLinks(botsRoot, home string) {
+	r, err := openBotHomeRoot(botsRoot, home)
+	if err != nil {
+		return
+	}
+	defer r.Close()
+	_ = r.MkdirAll("skills", 0o700)
+	for _, dir := range []string{".claude", ".agents"} {
+		link := filepath.Join(dir, "skills")
+		if _, err := r.Lstat(link); err == nil {
+			continue
+		}
+		if r.MkdirAll(dir, 0o700) == nil {
+			_ = r.Symlink(filepath.Join("..", "skills"), link)
+		}
+	}
+}
+
+func (m *agentSessionManager) botChatLive(sessionID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.sessions[sessionID]
+	return rec != nil && rec.Bot != nil && !rec.Bot.Retired
+}
+
+// botForChatLocked checks a bot may have a chat now. Callers hold s.botsMu.
+func (s *runtimeServer) botForChatLocked(ctx context.Context, id string) (botRecord, error) {
+	bots, err := s.normalizedBotsLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, b := findBot(bots, id)
+	if b == nil {
+		return nil, botErr("not_found", "Bot not found")
+	}
+	if botString(b, "status") == botStatusImported {
+		return nil, botErr("bot_imported_needs_home", "This bot came from Orca. Import its files first (bots.import.orca).")
+	}
+	root, err := s.botsRoot()
+	if err != nil {
+		return nil, err
+	}
+	if botHomeStatus(foldersOfWorkspace(s.catalog.currentStore().Workspace()), b, root) != "" {
+		return nil, botErr("bot_home_missing", "This bot's home folder workspace is gone. Restore it with bots.home.restore.")
+	}
+	return b, nil
+}
+
+// saveBotHomeChatLocked records a new Home Chat on the bot. Callers hold s.botsMu.
+func (s *runtimeServer) saveBotHomeChatLocked(ctx context.Context, botID, sid, agent string) error {
+	return s.mutateBotDomains(ctx, func(d *botDomains) error {
+		_, b := findBot(d.Bots, botID)
+		if b == nil {
+			return botErr("not_found", "Bot not found")
+		}
+		b["chatSessionId"] = sid
+		b["chatStartedAt"] = nowMillis()
+		b["chatAgent"] = agent
+		b["updatedAt"] = nowMillis()
+		return nil
+	})
+}
+
+// ensureBotHomeChat is the bot's Home Chat, made on first use.
+func (s *runtimeServer) ensureBotHomeChat(ctx context.Context, botID string) (string, bool, error) {
+	s.botsMu.Lock()
+	defer s.botsMu.Unlock()
+	b, err := s.botForChatLocked(ctx, botID)
+	if err != nil {
+		return "", false, err
+	}
+	if cur := botString(b, "chatSessionId"); cur != "" && s.agentSessions != nil && s.agentSessions.botChatLive(cur) {
+		return cur, false, nil
+	}
+	sid, err := s.createBotChatLocked(ctx, b, true, "", "")
+	if err != nil {
+		return "", false, err
+	}
+	if err := s.saveBotHomeChatLocked(ctx, botID, sid, botString(b, "agent")); err != nil {
+		return "", false, err
+	}
+	return sid, true, nil
+}
+
+// ---------- caller identity ----------
+
+// botOfCallerToken is the bot chat a CLI call came from, by the session tool token the CLI sends
+// (callerToolToken). The token is the only proof: an id a caller names is never trusted.
+func (s *runtimeServer) botOfCallerToken(token string) (botID, sessionID string) {
+	m := s.agentSessions
+	token = strings.TrimSpace(token)
+	if m == nil || token == "" {
+		return "", ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	env := m.toolTokens[token]
+	sid := env["ORCA_AGENT_SESSION_ID"]
+	rec := m.sessions[sid]
+	if rec == nil || rec.Bot == nil || rec.ToolToken != token {
+		return "", ""
+	}
+	return rec.Bot.BotID, sid
+}
+
+type botTargetParams struct {
+	BotID           string `json:"botId"`
+	Bot             string `json:"bot"`
+	CallerToolToken string `json:"callerToolToken"`
+}
+
+// botTarget is the bot a call names (botId, or bot by id or name), else the calling bot.
+func (s *runtimeServer) botTarget(ctx context.Context, raw json.RawMessage) (botRecord, string, error) {
+	var p botTargetParams
+	_ = json.Unmarshal(raw, &p)
+	callerBot, callerSession := s.botOfCallerToken(p.CallerToolToken)
+	want := firstNonempty(p.BotID, p.Bot, callerBot)
+	if want == "" {
+		return nil, "", botErr("invalid_argument", "Name a bot with --bot, or run this from a bot's chat")
+	}
+	bots, err := s.normalizedBots(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	for _, b := range bots {
+		if botString(b, "id") == want || strings.EqualFold(botString(b, "name"), want) {
+			if botString(b, "id") != callerBot {
+				callerSession = ""
+			}
+			return b, callerSession, nil
+		}
+	}
+	return nil, "", botErr("not_found", "Bot not found: "+want)
+}
+
+// ---------- RPC ----------
+
+func (s *runtimeServer) botsChatOpenHome(ctx context.Context, raw json.RawMessage) (any, error) {
+	b, err := s.botByParams(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	sid, created, err := s.ensureBotHomeChat(ctx, botString(b, "id"))
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"sessionId": sid, "botId": b["id"], "created": created}, nil
+}
+
+// botsChatReset retires the Home Chat (its history stays) and starts a new one. From a bot's own
+// chat it is allowed only from that bot's Home Chat.
+func (s *runtimeServer) botsChatReset(ctx context.Context, raw json.RawMessage) (any, error) {
+	b, callerSession, err := s.botTarget(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	var p botTargetParams
+	_ = json.Unmarshal(raw, &p)
+	botID := botString(b, "id")
+	s.botsMu.Lock()
+	defer s.botsMu.Unlock()
+	cur, err := s.botForChatLocked(ctx, botID)
+	if err != nil {
+		return nil, err
+	}
+	old := botString(cur, "chatSessionId")
+	if strings.TrimSpace(p.CallerToolToken) != "" && callerSession != old {
+		return nil, botErr("bot_new_chat_not_home", "Start a new Home Chat only from the bot's Home Chat")
+	}
+	sid, err := s.createBotChatLocked(ctx, cur, true, "", "")
+	if err != nil {
+		return nil, err
+	}
+	if err := s.saveBotHomeChatLocked(ctx, botID, sid, botString(cur, "agent")); err != nil {
+		return nil, err
+	}
+	if m := s.agentSessions; m != nil && old != "" {
+		m.mu.Lock()
+		if rec := m.sessions[old]; rec != nil && rec.Bot != nil {
+			rec.Bot.Home = false
+			rec.Bot.Retired = true
+			m.saveSessionLocked(rec)
+		}
+		m.mu.Unlock()
+	}
+	return map[string]any{"sessionId": sid, "previousSessionId": old, "botId": botID}, nil
+}
+
+func (s *runtimeServer) botsSessionStart(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotID string `json:"botId"`
+		Agent string `json:"agent"`
+		Title string `json:"title"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	if p.BotID == "" {
+		return nil, botErr("invalid_argument", "Missing bot id")
+	}
+	if p.Agent != "" && !isBotAgent(p.Agent) {
+		return nil, botErr("invalid_argument", "Bots run on claude or codex in GOrca")
+	}
+	s.botsMu.Lock()
+	defer s.botsMu.Unlock()
+	b, err := s.botForChatLocked(ctx, p.BotID)
+	if err != nil {
+		return nil, err
+	}
+	sid, err := s.createBotChatLocked(ctx, b, false, p.Agent, p.Title)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"sessionId": sid, "botId": p.BotID}, nil
+}
+
+func lastItemText(rec *persistedAgentSession, kind string) string {
+	for i := len(rec.Items) - 1; i >= 0; i-- {
+		if it := rec.Items[i]; it != nil && it.Kind == kind && strings.TrimSpace(it.Text) != "" {
+			text := strings.TrimSpace(it.Text)
+			if r := []rune(text); len(r) > 280 {
+				text = string(r[:280]) + "…"
+			}
+			return text
+		}
+	}
+	return ""
+}
+
+func (s *runtimeServer) botsChats(ctx context.Context, raw json.RawMessage) (any, error) {
+	b, callerSession, err := s.botTarget(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	var p struct {
+		All bool `json:"all"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	id := botString(b, "id")
+	chats := []map[string]any{}
+	if m := s.agentSessions; m != nil {
+		m.mu.Lock()
+		for sid, rec := range m.sessions {
+			if rec.Bot == nil || rec.Bot.BotID != id || (rec.Bot.Retired && !p.All) {
+				continue
+			}
+			answer := lastItemText(rec, "assistant")
+			if isQuietBotReply(answer) {
+				answer = ""
+			}
+			chats = append(chats, map[string]any{
+				"id": sid, "title": rec.Title, "agent": rec.Agent, "home": rec.Bot.Home,
+				"closed": rec.Bot.Retired, "status": rec.Status, "asking": sid == callerSession,
+				"lastAsk": lastItemText(rec, "user"), "lastAnswer": answer,
+				"createdAt": rec.CreatedAt, "updatedAt": rec.UpdatedAt,
+			})
+		}
+		m.mu.Unlock()
+	}
+	sort.Slice(chats, func(i, j int) bool {
+		return chats[i]["updatedAt"].(int64) > chats[j]["updatedAt"].(int64)
+	})
+	return map[string]any{"bot": b["name"], "chats": chats}, nil
+}
+
+func (s *runtimeServer) botsChatsOpen(ctx context.Context, raw json.RawMessage) (any, error) {
+	b, _, err := s.botTarget(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	var p struct {
+		ChatID string `json:"chatId"`
+		Chat   string `json:"chat"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	chat := firstNonempty(p.ChatID, p.Chat)
+	if chat == "" {
+		return nil, botErr("invalid_argument", "Missing chat id")
+	}
+	if m := s.agentSessions; m != nil {
+		m.mu.Lock()
+		rec := m.sessions[chat]
+		belongs := rec != nil && rec.Bot != nil && rec.Bot.BotID == botString(b, "id")
+		m.mu.Unlock()
+		if belongs {
+			return map[string]any{"sessionId": chat, "botId": b["id"]}, nil
+		}
+	}
+	return nil, botErr("not_found", "No such chat for this bot")
+}

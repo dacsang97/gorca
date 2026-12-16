@@ -39,7 +39,6 @@ func emptyReadStub(shape map[string]any) func() map[string]any {
 // botsMobileReadStubs: read methods Orca Mobile calls, with their empty results until each lands.
 // List from research.md §9; P1's phone check confirms it.
 var botsMobileReadStubs = map[string]func() map[string]any{
-	"bots.chats":                emptyReadStub(map[string]any{"bot": "", "chats": []any{}}),
 	"bots.chatTree":             emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
 	"bots.chats.own":            emptyReadStub(map[string]any{"chats": []any{}}),
 	"bots.chats.search":         emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
@@ -79,7 +78,6 @@ var botsMobileNotFoundReads = map[string]bool{
 
 // botsMobileWriteStubs: write methods Orca Mobile calls that later phases build. Never {"ok":true}.
 var botsMobileWriteStubs = map[string]bool{
-	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
 	"bots.request.outcome": true, "bots.sendRunAgain": true, "bots.kickoff.retry": true,
 	"bots.items.owner.comment": true, "bots.items.owner.status": true, "bots.items.owner.snooze": true,
 	"bots.items.owner.opened": true, "bots.items.owner.mark": true,
@@ -121,6 +119,7 @@ var botsMobileWriteStubs = map[string]bool{
 var botsBuiltWrites = map[string]bool{
 	"bots.create": true, "bots.update": true, "bots.delete": true,
 	"bots.import.orca": true, "bots.chat.open": true, "bots.home.restore": true,
+	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
 }
 
 func errBotsDisabled() *orcarpc.RPCError {
@@ -200,7 +199,22 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		out, err := s.botsHomeRestore(ctx, req.Params)
 		return wrapBots(out, err)
 	case "bots.chat.open":
-		out, err := s.botsChatOpen(ctx, req.Params)
+		out, err := s.botsChatOpenHome(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.chat.reset":
+		out, err := s.botsChatReset(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.session.start":
+		out, err := s.botsSessionStart(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.chats.open":
+		out, err := s.botsChatsOpen(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.chats":
+		if !enabled {
+			return map[string]any{"bot": "", "chats": []any{}}, nil, true
+		}
+		out, err := s.botsChats(ctx, req.Params)
 		return wrapBots(out, err)
 	}
 	// Anything else is not built: never answer ok for a method that did nothing.
@@ -640,24 +654,6 @@ func (s *runtimeServer) botByParams(ctx context.Context, raw json.RawMessage) (b
 		}
 	}
 	return nil, botErr("not_found", "Bot not found")
-}
-
-func (s *runtimeServer) botsChatOpen(ctx context.Context, raw json.RawMessage) (any, error) {
-	b, err := s.botByParams(ctx, raw)
-	if err != nil {
-		return nil, err
-	}
-	if botString(b, "status") == botStatusImported {
-		return nil, botErr("bot_imported_needs_home", "This bot came from Orca. Import its files first (bots.import.orca).")
-	}
-	root, err := s.botsRoot()
-	if err != nil {
-		return nil, err
-	}
-	if botHomeStatus(foldersOfWorkspace(s.catalog.currentStore().Workspace()), b, root) != "" {
-		return nil, botErr("bot_home_missing", "This bot's home folder workspace is gone. Restore it with bots.home.restore.")
-	}
-	return nil, botErr("not_supported_yet", "Bot chats are not supported in GOrca yet.")
 }
 
 // botsImportOrca copies an imported bot's soul, memory and skills from its Orca home into a new

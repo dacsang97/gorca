@@ -414,6 +414,8 @@ type persistedAgentSession struct {
 	CreatedAt         int64                                 `json:"createdAt"`
 	UpdatedAt         int64                                 `json:"updatedAt"`
 	AwaitingTurnEnd   bool                                  `json:"awaitingTurnEnd,omitempty"`
+	// Bot is set on a bot's chats (bots_chat.go); nil on every other session.
+	Bot *botSessionState `json:"bot,omitempty"`
 
 	queuedDispatches int // Protected by agentSessionManager.mu; includes queue handoffs waiting for the turn lock.
 }
@@ -439,18 +441,21 @@ type agentSessionManager struct {
 	relayRoot     string
 	attachmentDir string
 
-	mu            sync.Mutex
-	sessions      map[string]*persistedAgentSession
-	turnLocks     map[string]*sync.Mutex
-	watchers      map[string]context.CancelFunc
-	sessionSubs   map[*paired.Connection][]*sessionStreamSub
-	statusSubs    map[*paired.Connection][]string
-	availSubs     map[*paired.Connection][]string
-	uploads       map[string]*attachmentUploadState
-	toolTokens    map[string]map[string]string
-	dirtySessions map[string]bool
-	dirtyTimers   map[string]*time.Timer
-	closed        bool
+	mu          sync.Mutex
+	sessions    map[string]*persistedAgentSession
+	turnLocks   map[string]*sync.Mutex
+	watchers    map[string]context.CancelFunc
+	sessionSubs map[*paired.Connection][]*sessionStreamSub
+	statusSubs  map[*paired.Connection][]string
+	availSubs   map[*paired.Connection][]string
+	uploads     map[string]*attachmentUploadState
+	toolTokens  map[string]map[string]string
+	// relaySendForTest stands in for the provider relay in tests: it gets each turn as the agent
+	// would. Nil in production.
+	relaySendForTest func(ctx context.Context, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID, msgID, text string, paths []string) error
+	dirtySessions    map[string]bool
+	dirtyTimers      map[string]*time.Timer
+	closed           bool
 }
 
 // Close cancels all debounced persistence timers and synchronously flushes any dirty sessions to disk.
@@ -570,6 +575,7 @@ func newAgentSessionManager(s *runtimeServer) *agentSessionManager {
 	}
 	m.loadPersistedSessions()
 	m.importLegacySQLiteSessions()
+	m.observeBotSessions()
 	return m
 }
 
@@ -2409,6 +2415,12 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	if m.server != nil && m.server.sessionFolderIsOrcas(importedPath, importedWtID, importedAddDirs) {
 		return nil, rpcError("session_read_only_imported", "This chat came from Orca and its folder belongs to Orca; GOrca keeps it as history only.")
 	}
+	// A bot chat's turn carries Orca's preface (preamble, rules update, first-run rules) ahead of
+	// the person's words; the timeline shows only their words.
+	var botPreface botTurnPreface
+	if m.server != nil {
+		botPreface = m.server.botPrefaceForSession(ctx, m, sessionID)
+	}
 
 	text, paths := extractSendBodyTextAndPaths(rawBody)
 	if msgID == "" {
@@ -2466,6 +2478,9 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	rec.AwaitingTurnEnd = true
 	rec.Sequence++
 	rec.UpdatedAt = time.Now().UnixMilli()
+	if rec.Bot != nil {
+		botPreface.applyLocked(rec, turnID, botTurnUnattended(ctx))
+	}
 	agent := rec.Agent
 	cwd := rec.WorktreePath
 	wtID := rec.WorktreeID
@@ -2482,9 +2497,16 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": asstItem})
 	m.broadcastStatusUpdate(sessionID)
 
-	if err := m.spawnAndSendTurnViaRelay(ctx, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt, addDirs, provSessID, msgID, text, paths); err != nil {
+	send := m.spawnAndSendTurnViaRelay
+	if m.relaySendForTest != nil {
+		send = m.relaySendForTest
+	}
+	if err := send(ctx, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt, addDirs, provSessID, msgID, botPreface.wrap(text), paths); err != nil {
 		m.mu.Lock()
 		if r := m.sessions[sessionID]; r != nil {
+			if r.Bot != nil && botPreface.sentPreamble {
+				r.Bot.RulesHash = "" // the agent never got it; the next turn sends it again
+			}
 			r.Status = "error"
 			r.AwaitingTurnEnd = false
 			r.LastTurnError = "Provider launch error: " + err.Error()
@@ -3102,6 +3124,9 @@ func recordTurnReceiptLocked(rec *persistedAgentSession, receipt agentTurnComple
 		}
 	}
 	rec.TurnReceipts[receipt.TurnID] = receipt
+	if rec.Bot != nil {
+		notifyBotTurnEnded(rec.SessionID, receipt)
+	}
 }
 
 func (m *agentSessionManager) emitStructuredAgentNotification(worktreeID, sessionID, state string) {
@@ -3161,6 +3186,9 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 
 	switch base.Type {
 	case "system":
+		if base.Subtype == "compact_boundary" {
+			m.markBotNeedsPreamble(sessionID)
+		}
 		if base.SessionID != "" {
 			m.mu.Lock()
 			if rec := m.sessions[sessionID]; rec != nil {
@@ -3411,6 +3439,7 @@ func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte
 		m.mu.Unlock()
 		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "waiting")
 		if emitted != nil {
+			m.onBotPromptOpened(sessionID, emitted.ID)
 			m.broadcastSessionEvent(sessionID, map[string]any{
 				"type":      "item",
 				"sessionId": sessionID,
@@ -3655,6 +3684,8 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte,
 	}
 
 	switch msg.Method {
+	case "thread/compacted":
+		m.markBotNeedsPreamble(sessionID)
 	case "item/agentMessage/delta":
 		var p struct {
 			Delta string `json:"delta"`
@@ -3744,6 +3775,7 @@ func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte,
 		m.mu.Unlock()
 		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "waiting")
 		if emitted != nil {
+			m.onBotPromptOpened(sessionID, emitted.ID)
 			m.broadcastSessionEvent(sessionID, map[string]any{
 				"type":      "item",
 				"sessionId": sessionID,
