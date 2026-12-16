@@ -432,6 +432,11 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 		}
 		envMap["ORCA_TERMINAL_HANDLE"] = handle
 	}
+	if t.server != nil {
+		if tok := t.server.terminalToken(handle); tok != "" {
+			envMap[terminalTokenEnv] = tok
+		}
+	}
 	if _, explicit := p.Env["SHELL"]; shell != "" && !explicit {
 		envMap["SHELL"] = shell
 	}

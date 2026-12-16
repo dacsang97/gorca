@@ -46,11 +46,32 @@ type botSessionState struct {
 	// DeliveredMail: message ids already put into a turn (or queued for one), saved before the
 	// turn reaches the agent, so a retry after a crash never delivers one twice.
 	DeliveredMail []string `json:"deliveredMail,omitempty"`
+	// PendingMailTurn: ids saved for a mail turn about to start; they move to TurnMail when it does.
+	PendingMailTurn []string `json:"pendingMailTurn,omitempty"`
+	// MailTurnTimes: when recent mail turns started, cleared by a person's turn (loop cap).
+	MailTurnTimes  []int64 `json:"mailTurnTimes,omitempty"`
+	MailCapNotedAt int64   `json:"mailCapNotedAt,omitempty"`
+	// StderrOffset: the relay's stderr.log size when the current turn was sent; only what the
+	// agent wrote after it says how this turn went.
+	StderrOffset int64 `json:"stderrOffset,omitempty"`
 }
 
 const botDeliveredMailKept = 512
 
 type botMailKey struct{}
+
+type botMailExemptKey struct{}
+
+// withBotTurnMailExempt marks a mail turn carrying only verified worker reports: the loop cap
+// does not hold it.
+func withBotTurnMailExempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, botMailExemptKey{}, true)
+}
+
+func botTurnMailExempt(ctx context.Context) bool {
+	v, _ := ctx.Value(botMailExemptKey{}).(bool)
+	return v
+}
 
 // withBotTurnMail marks a turn as delivering these orchestration messages.
 func withBotTurnMail(ctx context.Context, ids []string) context.Context {
@@ -102,7 +123,7 @@ func forgetBotMailLocked(st *botSessionState, ids []string) {
 	for _, id := range ids {
 		drop[id] = true
 	}
-	kept := st.DeliveredMail[:0]
+	kept := make([]string, 0, len(st.DeliveredMail)) // a new slice: copies taken under the lock stay intact
 	for _, d := range st.DeliveredMail {
 		if !drop[d] {
 			kept = append(kept, d)
@@ -141,6 +162,7 @@ type botTurnPreface struct {
 	permissionMode string
 	// mailTurn: the turn's text is Orca's mail block, already quoted; it goes as it is.
 	mailTurn     bool
+	stderrOffset int64
 	text         string
 	rulesHash    string
 	sentPreamble bool
@@ -193,7 +215,13 @@ func (p botTurnPreface) applyLocked(rec *persistedAgentSession, turnID string, u
 		st.UnattendedTurn = turnID
 	} else {
 		st.UnattendedTurn = ""
+		st.MailTurnTimes = nil // a person is here: the loop cap starts over
 	}
+	if p.mailTurn {
+		st.PendingMailTurn = nil // the ids now belong to this turn (TurnMail)
+		st.MailTurnTimes = append(recentBotMailTurns(st.MailTurnTimes, time.Now()), time.Now().UnixMilli())
+	}
+	st.StderrOffset = p.stderrOffset
 }
 
 // botPrefaceForSession builds the preface for the next turn of a bot chat; empty for any other
@@ -222,6 +250,11 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	name := botString(b, "name")
 	hash := botRulesHash(name, agent)
 	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0}
+	if m.relayRoot != "" && isValidSafeIdentifier(sessionID) {
+		if st, err := os.Stat(filepath.Join(m.relayRoot, sessionID, "stderr.log")); err == nil {
+			p.stderrOffset = st.Size()
+		}
+	}
 	root, rErr := s.botsRoot()
 	home, hasHome := "", false
 	if rErr == nil {
@@ -384,6 +417,7 @@ func (m *agentSessionManager) observeBotSessions() {
 		if rec.Bot != nil {
 			ids = append(ids, id)
 			m.rearmBotApprovalTimeoutsLocked(rec)
+			m.reconcileBotMailLocked(rec)
 			if rec.ToolToken != "" && !m.relayMayBeAlive(id) {
 				delete(m.toolTokens, rec.ToolToken)
 				rec.ToolToken = ""
@@ -433,7 +467,7 @@ func (s *runtimeServer) botTurnEnded(sessionID string, r agentTurnCompletionRece
 	worktreeID := rec.WorktreeID
 	mailIDs := rec.Bot.TurnMail[r.TurnID]
 	delete(rec.Bot.TurnMail, r.TurnID)
-	lostContext := r.Status == "failed" && rec.Agent == "claude" && m.claudeLostConversation(sessionID)
+	lostContext := r.Status == "failed" && rec.Agent == "claude" && m.claudeLostConversation(sessionID, rec.Bot.StderrOffset)
 	if lostContext {
 		// claude could not resume its conversation: the next turn starts a new one, with the preamble.
 		rec.ProviderSessionID, rec.Bot.NeedsPreamble = "", true
@@ -1167,7 +1201,7 @@ func removeStaleSkillTemps(r *os.Root, agentDir string) {
 }
 
 // claudeLostConversation reports whether claude refused to resume this session's conversation.
-func (m *agentSessionManager) claudeLostConversation(sessionID string) bool {
+func (m *agentSessionManager) claudeLostConversation(sessionID string, offset int64) bool {
 	if m.relayRoot == "" || !isValidSafeIdentifier(sessionID) {
 		return false
 	}
@@ -1180,10 +1214,15 @@ func (m *agentSessionManager) claudeLostConversation(sessionID string) bool {
 	if err != nil {
 		return false
 	}
-	const tail = 8 << 10
-	if st.Size() > tail {
-		_, _ = f.Seek(st.Size()-tail, io.SeekStart)
+	// Only what this turn wrote: a new relay starts a new file (smaller than the offset).
+	if offset > st.Size() {
+		offset = 0
 	}
+	const tail = 8 << 10
+	if st.Size()-offset > tail {
+		offset = st.Size() - tail
+	}
+	_, _ = f.Seek(offset, io.SeekStart)
 	data, _ := io.ReadAll(io.LimitReader(f, tail))
 	return strings.Contains(string(data), "No conversation found")
 }
@@ -1214,7 +1253,102 @@ func (m *agentSessionManager) beginBotBackgroundTurn(sessionID string) {
 	fence := rec.Fence
 	cp := *asst
 	m.saveSessionLocked(rec)
+	m.startBotWatchdogLocked(sessionID, turnID)
 	m.mu.Unlock()
 	m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": &cp})
 	m.broadcastStatusUpdate(sessionID)
+}
+
+// botBackgroundQuietAfter ends a turn claude opened on its own (background work finished) when it
+// shows nothing for this long, so a chat is never left running for good.
+var botBackgroundQuietAfter = 30 * time.Minute
+
+// startBotWatchdogLocked arms the quiet check for a background turn. Callers hold m.mu.
+func (m *agentSessionManager) startBotWatchdogLocked(sessionID, turnID string) {
+	m.botApprovalTimers = append(m.botApprovalTimers, time.AfterFunc(botBackgroundQuietAfter, func() {
+		if m.server != nil {
+			m.server.botWork.Add(1)
+			defer m.server.botWork.Done()
+		}
+		m.botBackgroundTurnQuiet(sessionID, turnID)
+	}))
+}
+
+func (m *agentSessionManager) botBackgroundTurnQuiet(sessionID, turnID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.sessions[sessionID]
+	if m.closed || rec == nil || rec.ActiveTurnID != turnID || !rec.AwaitingTurnEnd {
+		return
+	}
+	if quiet := time.Since(time.UnixMilli(rec.UpdatedAt)); quiet < botBackgroundQuietAfter {
+		m.startBotWatchdogLocked(sessionID, turnID) // it moved meanwhile: look again later
+		return
+	}
+	rec.AwaitingTurnEnd = false
+	rec.Status = "idle"
+	rec.LastTurnError = "The background turn went quiet"
+	for _, it := range rec.Items {
+		it.Streaming = false
+	}
+	recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
+		TurnID: turnID, Status: "failed", Error: rec.LastTurnError,
+		ReplyText: latestAssistantTurnTextLocked(rec, turnID), FinishedAt: time.Now().UnixMilli(),
+	})
+	rec.Sequence++
+	rec.UpdatedAt = time.Now().UnixMilli()
+	var next *queuedUserMessage
+	if len(rec.QueuedMessages) > 0 {
+		q := rec.QueuedMessages[0]
+		rec.QueuedMessages = rec.QueuedMessages[1:]
+		rec.queuedDispatches++
+		q.session = rec
+		next = &q
+	}
+	m.saveSessionLocked(rec)
+	// Stop the relay, so a late result of the quiet turn can never end the next one.
+	relayDir := filepath.Join(m.relayRoot, sessionID)
+	if m.server != nil {
+		m.server.botWork.Add(1)
+	}
+	go func() {
+		if m.server != nil {
+			defer m.server.botWork.Done()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = sendRelayStdinOrKill(ctx, relayDir, "", true)
+		if next != nil {
+			m.dispatchNextQueuedTurnAsync(sessionID, *next)
+		}
+	}()
+}
+
+// reconcileBotMailLocked gives back mail ids saved for a turn that never started (orcad stopped
+// between saving them and starting the turn), so delivery sends them again. Callers hold m.mu.
+func (m *agentSessionManager) reconcileBotMailLocked(rec *persistedAgentSession) {
+	st := rec.Bot
+	if st == nil || len(st.PendingMailTurn) == 0 {
+		return
+	}
+	started := map[string]bool{}
+	for _, ids := range st.TurnMail {
+		for _, id := range ids {
+			started[id] = true
+		}
+	}
+	for _, q := range rec.QueuedMessages {
+		for _, id := range q.MailIDs {
+			started[id] = true
+		}
+	}
+	var back []string
+	for _, id := range st.PendingMailTurn {
+		if !started[id] {
+			back = append(back, id)
+		}
+	}
+	forgetBotMailLocked(st, back)
+	st.PendingMailTurn = nil
+	m.saveSessionLocked(rec)
 }

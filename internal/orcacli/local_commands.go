@@ -284,6 +284,9 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 	if strings.HasPrefix(key, "orchestration ") && !tr.isRemote {
 		if h := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_HANDLE")); h != "" {
 			params["callerTerminal"] = h
+			if tok := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_TOKEN")); tok != "" {
+				params["callerTerminalToken"] = tok
+			}
 		}
 		if wt := strings.TrimSpace(os.Getenv("ORCA_WORKTREE_ID")); wt != "" {
 			params["callerWorktree"] = wt

@@ -63,6 +63,12 @@ type runtimeServer struct {
 	orcaHomeOverride string
 	// botWork counts bot work running off the request path (turn ends, approval timeouts).
 	botWork sync.WaitGroup
+	// botNewChats: when each sender last opened a bot chat with --chat new (rate limit).
+	botsRateMu  sync.Mutex
+	botNewChats map[string][]time.Time
+	// termTokenKey signs terminal tokens (terminal_token.go).
+	termTokenMu  sync.Mutex
+	termTokenKey []byte
 
 	identMu     sync.RWMutex
 	identity    *paired.HostIdentity

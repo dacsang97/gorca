@@ -107,6 +107,8 @@ type orchMessage struct {
 	BotID      string `json:"botId,omitempty"`
 	BotOutcome string `json:"botOutcome,omitempty"`
 	BotRetried bool   `json:"botRetried,omitempty"`
+	// SenderVerified: Orca established the sender (a tool token or the worker's own terminal).
+	SenderVerified bool `json:"senderVerified,omitempty"`
 }
 
 type orchGate struct {

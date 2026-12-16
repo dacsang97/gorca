@@ -354,14 +354,9 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 		callerMailbox = sessionMailbox(sid)
 		p.From = callerMailbox
 	}
-	if strings.HasPrefix(strings.TrimSpace(p.To), "bot:") && method == "orchestration.send" {
-		mailbox, botID, rpcErr := s.resolveBotMailRecipient(ctx, p.To, p.Chat, p.Item, p.Subject, callerMailbox)
-		if rpcErr != nil {
-			return nil, rpcErr
-		}
-		p.To, p.BotID = mailbox, botID
-	} else if strings.TrimSpace(p.Item) != "" {
-		return nil, rpcError("not_supported_yet", "--item arrives with bot Items")
+	p.VerifiedTerminal = s.verifiedTerminal(p.CallerTerminal, p.CallerTerminalToken)
+	if rpcErr := s.prepareBotMail(ctx, method, &p, callerMailbox); rpcErr != nil {
+		return nil, rpcErr
 	}
 	h := s.orchestration
 	h.mu.Lock()
@@ -374,6 +369,18 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 		return nil, rpcErr
 	}
 
+	if strings.HasPrefix(msg.To, botMailboxPrefix) && msg.BotID == "" {
+		// Mail into a bot's chat (a reply, a worker's report) is delivered as a turn.
+		if botID := s.botOfChat(strings.TrimPrefix(msg.To, botMailboxPrefix)); botID != "" {
+			h.mu.Lock()
+			if cur := h.messageLocked(msg.ID); cur != nil {
+				cur.BotID = botID
+			}
+			h.saveLocked()
+			h.mu.Unlock()
+			msg.BotID = botID
+		}
+	}
 	receipt := map[string]any{"messageId": msg.ID, "message": msg, "to": msg.To}
 	receipt["delivery"] = s.deliverMail(ctx, msg.To)
 	if msg.Type == "question" {
@@ -416,7 +423,14 @@ type orchSendParams struct {
 	Chat            string `json:"chat"`
 	Item            string `json:"item"`
 	CallerToolToken string `json:"callerToolToken"`
-	BotID           string `json:"-"`
+	// CallerTerminalToken proves CallerTerminal (terminal_token.go); VerifiedTerminal is set
+	// by the runtime only when it does.
+	CallerTerminalToken string `json:"callerTerminalToken"`
+	VerifiedTerminal    string `json:"-"`
+	BotID               string `json:"-"`
+	// SenderVerified: Orca, not the caller, established who sent it (a tool token, or the
+	// terminal of a worker this bot started).
+	SenderVerified bool `json:"-"`
 }
 
 // recordMessageLocked routes and stores one message. For worker_done it also
@@ -476,6 +490,14 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		case w.Status != "running" && w.Status != "exited": // A late report still settles its Task.
 			return orchMessage{}, nil, rpcError("already_reported", "Dispatch "+w.DispatchID+" already finished ("+w.Status+")")
 		}
+		if strings.HasPrefix(to, botMailboxPrefix) {
+			// A report into a bot's chat must come from that worker's own terminal, proven by its
+			// terminal token; a handle or --from naming it proves nothing. Checked before anything changes.
+			if p.VerifiedTerminal == "" || p.VerifiedTerminal != w.TerminalHandle {
+				return orchMessage{}, nil, rpcError("forbidden", "worker_done to a bot must come from the worker's own terminal")
+			}
+			from, p.SenderVerified = p.VerifiedTerminal, true
+		}
 		outcome := firstNonempty(strings.TrimSpace(p.Outcome), "succeeded")
 		if outcome != "succeeded" && outcome != "failed" {
 			return orchMessage{}, nil, rpcError("invalid_argument", "--outcome must be succeeded or failed")
@@ -493,7 +515,7 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		ID: newOrchID("msg"), RunID: h.state.CurrentRunID, From: from, To: to, Type: typ,
 		Subject: p.Subject, Body: body, ReplyTo: replyTo, TaskID: p.TaskID, DispatchID: p.DispatchID,
 		Outcome: p.Outcome, ReportPath: p.ReportPath, FilesModified: p.FilesModified, Interrupt: p.Interrupt, CreatedAt: now,
-		BotID: p.BotID,
+		BotID: p.BotID, SenderVerified: p.SenderVerified,
 	}
 	if msg.BotID == "" && strings.HasPrefix(to, botMailboxPrefix) {
 		msg.BotID = h.botOfMailboxLocked(to)
@@ -551,7 +573,14 @@ func (s *runtimeServer) orchestrationCheck(method string, raw json.RawMessage) (
 	}
 	_ = json.Unmarshal(raw, &p)
 	if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
-		p.CallerTerminal = sessionMailbox(sid)
+		own := sessionMailbox(sid)
+		// A bot chat reads only its own mail.
+		for _, asked := range []string{p.Terminal, p.For, p.To} {
+			if a := strings.TrimSpace(asked); a != "" && a != own {
+				return nil, rpcError("forbidden", "A bot chat reads only its own mail")
+			}
+		}
+		p.Terminal, p.For, p.To, p.CallerTerminal = "", "", "", own
 	}
 	mailbox := firstNonempty(strings.TrimSpace(p.Terminal), strings.TrimSpace(p.For), strings.TrimSpace(p.To), strings.TrimSpace(p.CallerTerminal), coordinatorMailbox)
 	h.mu.Lock()

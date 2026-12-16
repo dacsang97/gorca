@@ -24,6 +24,7 @@ const (
 
 var inheritedIdentityExactVars = []string{
 	"ORCA_TERMINAL_HANDLE",
+	"ORCA_TERMINAL_TOKEN",
 	"ORCA_PANE_KEY",
 	"ORCA_TAB_ID",
 	"ORCA_WORKTREE_ID",

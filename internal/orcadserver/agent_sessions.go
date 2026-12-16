@@ -2464,6 +2464,11 @@ func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID stri
 		m.mu.Unlock()
 		return nil, err
 	}
+	if rec.Bot != nil && len(botTurnMail(ctx)) > 0 && !botTurnMailExempt(ctx) && len(recentBotMailTurns(rec.Bot.MailTurnTimes, time.Now())) >= botMailTurnsPerHour {
+		// A queued mail turn reaching the loop cap waits like any other mail (checked under the turn mutex).
+		m.mu.Unlock()
+		return nil, rpcError("bot_mail_turns_capped", "This chat ran too many mail turns in the last hour without a person")
+	}
 	if rec.Bot != nil && botPreface.unavailable {
 		m.mu.Unlock()
 		return nil, rpcError("bot_unavailable", "The bot's record could not be read; try again.")
