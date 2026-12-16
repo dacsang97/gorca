@@ -740,3 +740,42 @@ func TestAnOldRelayExitDoesNotEndANewerTurn(t *testing.T) {
 		t.Fatalf("an old relay's exit ended the newer turn: %s", rec.Status)
 	}
 }
+
+func TestTurnSentWhileAQuietRelayStopsWaitsForIt(t *testing.T) {
+	e := newMailEnv(t)
+	oldQuiet, oldGrace := botBackgroundQuietAfter, botStopGrace
+	botBackgroundQuietAfter, botStopGrace = 50*time.Millisecond, time.Hour
+	t.Cleanup(func() { botBackgroundQuietAfter, botStopGrace = oldQuiet, oldGrace })
+	turn := e.send(t, context.Background(), e.betaHome, "start")
+	e.claude(e.betaHome, claudeInit, claudeResult("started", "s1"))
+	e.waitOutcome(t, e.betaHome, turn)
+	// A relay that still runs: spool, no exit, its pid alive.
+	dir := filepath.Join(e.m.relayRoot, e.betaHome)
+	_ = os.MkdirAll(dir, 0o700)
+	_ = os.WriteFile(filepath.Join(dir, "stdout.ndjson"), nil, 0o600)
+	meta, _ := json.Marshal(relayWorkerMeta{SessionID: e.betaHome, RelayPID: os.Getpid()})
+	_ = os.WriteFile(filepath.Join(dir, "relay-meta.json"), meta, 0o600)
+	e.claude(e.betaHome, `{"type":"system","subtype":"task_notification","session_id":"prov-1"}`)
+	bg := e.session(e.betaHome).ActiveTurnID
+	waitFor(t, "stopping", func() bool { return e.session(e.betaHome).Bot.Stopping })
+	// Sent while it stops: queued, not refused, and nothing reaches the agent yet.
+	before := len(e.sendsTo(e.betaHome))
+	body, _ := json.Marshal("after the quiet one")
+	out, rpcErr := e.m.submitTurn(context.Background(), e.betaHome, body, "")
+	if rpcErr != nil || out["queued"] == nil || len(e.sendsTo(e.betaHome)) != before {
+		t.Fatalf("turn during stopping: %v %+v", out, rpcErr)
+	}
+	// The relay exits: the quiet turn ends first, then the queued one runs and answers.
+	exit, _ := json.Marshal(relayExitRecord{ExitCode: 137, FinishedAt: time.Now().UnixMilli()})
+	_ = os.WriteFile(filepath.Join(dir, "exit.json"), exit, 0o600)
+	e.m.finalizeExitedRelay(e.betaHome)
+	if got := e.waitOutcome(t, e.betaHome, bg); got != "could_not_finish" {
+		t.Fatalf("quiet turn: %s", got)
+	}
+	waitFor(t, "the queued turn", func() bool { return len(e.sendsTo(e.betaHome)) == before+1 })
+	next := e.session(e.betaHome).ActiveTurnID
+	e.claude(e.betaHome, claudeResult("Here.", "s2"))
+	if got := e.waitOutcome(t, e.betaHome, next); got != "answered" {
+		t.Fatalf("the queued turn: %s", got)
+	}
+}

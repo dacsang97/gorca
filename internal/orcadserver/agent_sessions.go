@@ -2477,6 +2477,17 @@ func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID stri
 		m.mu.Unlock()
 		return nil, rpcError("bot_chat_closed", "This bot chat is closed (replaced by a new Home Chat, or its bot was deleted); it is kept as history only.")
 	}
+	if rec.Bot != nil && rec.Bot.Stopping {
+		// A quiet background turn's relay is stopping: this turn waits for it in the queue.
+		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
+			MessageID: msgID, Text: text, Paths: paths, State: "waiting",
+			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx),
+		})
+		rec.Sequence++
+		m.saveSessionLocked(rec)
+		m.mu.Unlock()
+		return map[string]any{"clientMessageId": msgID, "queued": map[string]any{"messageId": msgID, "position": len(rec.QueuedMessages), "state": "waiting"}}, nil
+	}
 	if rec.AwaitingTurnEnd {
 		m.mu.Unlock()
 		return nil, rpcError("conflict", "The previous agent turn has not ended")
@@ -3020,6 +3031,10 @@ func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
 		// An earlier relay's exit, seen after a newer turn started on a new one: it ends nothing.
 		m.mu.Unlock()
 		return
+	}
+	if rec != nil && rec.Bot != nil && rec.Bot.Stopping {
+		rec.Bot.Stopping = false // the stopped relay exited: its turn ends below, then the queue
+		changed = true
 	}
 	if rec != nil && rec.ToolToken != "" {
 		// The agent process is gone: its tool token speaks for nobody now.

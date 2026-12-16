@@ -57,6 +57,8 @@ type botSessionState struct {
 	// TurnStartedAt: when the current turn was sent; a relay exit recorded before it belongs to
 	// an earlier relay and must not end this turn.
 	TurnStartedAt int64 `json:"turnStartedAt,omitempty"`
+	// Stopping: the watchdog is stopping a quiet background turn's relay; new turns queue meanwhile.
+	Stopping bool `json:"stopping,omitempty"`
 }
 
 const botDeliveredMailKept = 512
@@ -1257,7 +1259,7 @@ func (m *agentSessionManager) beginBotBackgroundTurn(sessionID string) {
 	fence := rec.Fence
 	cp := *asst
 	m.saveSessionLocked(rec)
-	m.startBotWatchdogLocked(sessionID, turnID)
+	m.startBotWatchdogLocked(sessionID, turnID, botBackgroundQuietAfter)
 	m.mu.Unlock()
 	m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": &cp})
 	m.broadcastStatusUpdate(sessionID)
@@ -1267,9 +1269,13 @@ func (m *agentSessionManager) beginBotBackgroundTurn(sessionID string) {
 // shows nothing for this long, so a chat is never left running for good.
 var botBackgroundQuietAfter = 30 * time.Minute
 
+// botStopGrace is how long a quiet background turn's relay gets to stop before the watchdog ends
+// the turn itself.
+var botStopGrace = time.Minute
+
 // startBotWatchdogLocked arms the quiet check for a background turn. Callers hold m.mu.
-func (m *agentSessionManager) startBotWatchdogLocked(sessionID, turnID string) {
-	m.botApprovalTimers = append(m.botApprovalTimers, time.AfterFunc(botBackgroundQuietAfter, func() {
+func (m *agentSessionManager) startBotWatchdogLocked(sessionID, turnID string, after time.Duration) {
+	m.botApprovalTimers = append(m.botApprovalTimers, time.AfterFunc(after, func() {
 		if m.server != nil {
 			m.server.botWork.Add(1)
 			defer m.server.botWork.Done()
@@ -1278,17 +1284,46 @@ func (m *agentSessionManager) startBotWatchdogLocked(sessionID, turnID string) {
 	}))
 }
 
+// botBackgroundTurnQuiet ends a background turn that went quiet. With its relay alive it only
+// marks the chat stopping and stops the relay: the relay's exit (finalizeExitedRelay) records the
+// turn and starts the queue, and turns sent meanwhile wait in the queue. With no relay left, or one
+// that did not stop within botStopGrace, it ends the turn itself.
 func (m *agentSessionManager) botBackgroundTurnQuiet(sessionID, turnID string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	rec := m.sessions[sessionID]
-	if m.closed || rec == nil || rec.ActiveTurnID != turnID || !rec.AwaitingTurnEnd {
+	if m.closed || rec == nil || rec.Bot == nil || rec.ActiveTurnID != turnID || !rec.AwaitingTurnEnd {
+		m.mu.Unlock()
 		return
 	}
-	if quiet := time.Since(time.UnixMilli(rec.UpdatedAt)); quiet < botBackgroundQuietAfter {
-		m.startBotWatchdogLocked(sessionID, turnID) // it moved meanwhile: look again later
+	if !rec.Bot.Stopping {
+		if quiet := time.Since(time.UnixMilli(rec.UpdatedAt)); quiet < botBackgroundQuietAfter {
+			m.startBotWatchdogLocked(sessionID, turnID, botBackgroundQuietAfter) // it moved meanwhile
+			m.mu.Unlock()
+			return
+		}
+	}
+	relayDir := filepath.Join(m.relayRoot, sessionID)
+	if !rec.Bot.Stopping && m.relayMayBeAlive(sessionID) {
+		rec.Bot.Stopping = true
+		rec.LastTurnError = "The background turn went quiet"
+		m.saveSessionLocked(rec)
+		m.startBotWatchdogLocked(sessionID, turnID, botStopGrace)
+		m.mu.Unlock()
+		if m.server != nil {
+			m.server.botWork.Add(1)
+		}
+		go func() {
+			if m.server != nil {
+				defer m.server.botWork.Done()
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = sendRelayStdinOrKill(ctx, relayDir, "", true)
+		}()
 		return
 	}
+	// No relay left to exit, or it did not stop in time: end the turn and start the queue here.
+	rec.Bot.Stopping = false
 	rec.AwaitingTurnEnd = false
 	rec.Status = "idle"
 	rec.LastTurnError = "The background turn went quiet"
@@ -1301,10 +1336,8 @@ func (m *agentSessionManager) botBackgroundTurnQuiet(sessionID, turnID string) {
 	})
 	rec.Sequence++
 	rec.UpdatedAt = time.Now().UnixMilli()
-	relayGone := !m.relayMayBeAlive(sessionID)
 	var next *queuedUserMessage
-	if relayGone && len(rec.QueuedMessages) > 0 {
-		// No relay left to exit (and so no finalize to start the queue): start it here.
+	if len(rec.QueuedMessages) > 0 {
 		q := rec.QueuedMessages[0]
 		rec.QueuedMessages = rec.QueuedMessages[1:]
 		rec.queuedDispatches++
@@ -1312,25 +1345,10 @@ func (m *agentSessionManager) botBackgroundTurnQuiet(sessionID, turnID string) {
 		next = &q
 	}
 	m.saveSessionLocked(rec)
-	// Stop a live relay, so a late result of the quiet turn can never end the next one; its exit
-	// (finalizeExitedRelay) then starts the next queued turn as usual.
-	relayDir := filepath.Join(m.relayRoot, sessionID)
-	if m.server != nil {
-		m.server.botWork.Add(1)
+	m.mu.Unlock()
+	if next != nil {
+		m.dispatchNextQueuedTurnAsync(sessionID, *next)
 	}
-	go func() {
-		if m.server != nil {
-			defer m.server.botWork.Done()
-		}
-		if !relayGone {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			_ = sendRelayStdinOrKill(ctx, relayDir, "", true)
-		}
-		if next != nil {
-			m.dispatchNextQueuedTurnAsync(sessionID, *next)
-		}
-	}()
 }
 
 // reconcileBotMailLocked gives back mail ids saved for a turn that never started (orcad stopped
