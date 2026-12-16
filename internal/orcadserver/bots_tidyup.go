@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -200,10 +201,12 @@ var tidyUpAgentRun = func(ctx context.Context, s *runtimeServer, agent, prompt s
 	if bin == "" {
 		return "", errors.New("claude was not found on this computer")
 	}
-	dir := filepath.Join(s.root, "tidy-up-run")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	// A fresh private folder outside $HOME, so no CLAUDE.md in a parent folder reaches the run.
+	dir, err := os.MkdirTemp(tidyUpTempBase(), "orca-tidy-up-")
+	if err != nil {
 		return "", err
 	}
+	defer os.RemoveAll(dir)
 	ctx, cancel := context.WithTimeout(ctx, tidyUpRunTimeout)
 	defer cancel()
 	// --tools "": no built-in tool at all; no MCP config is loaded either.
@@ -217,6 +220,20 @@ var tidyUpAgentRun = func(ctx context.Context, s *runtimeServer, agent, prompt s
 		return "", fmt.Errorf("the tidy-up run failed: %w", err)
 	}
 	return out.String(), nil
+}
+
+// tidyUpTempBase is the temp folder, or /tmp when that one sits inside $HOME (Windows keeps its
+// temp folder in the profile; there it stays).
+func tidyUpTempBase() string {
+	base := os.TempDir()
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" || runtime.GOOS == "windows" {
+		return base
+	}
+	if rel, err := filepath.Rel(home, base); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "/tmp"
+	}
+	return base
 }
 
 var errTidyUpUnsupported = errors.New("Tidy-up runs on claude bots for now")

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -365,5 +366,17 @@ func TestTidyUpClaudeFlagsAreAccepted(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "[]") {
 		t.Fatalf("claude %q: %v\n%s", args, err, out)
+	}
+}
+
+func TestTidyUpRunsOutsideHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", filepath.Join(home, "tmp"))
+	if runtime.GOOS == "windows" {
+		t.Skip("the temp folder stays in the profile on Windows")
+	}
+	if base := tidyUpTempBase(); strings.HasPrefix(base, home) {
+		t.Fatalf("tidy-up runs under $HOME: %s", base)
 	}
 }
