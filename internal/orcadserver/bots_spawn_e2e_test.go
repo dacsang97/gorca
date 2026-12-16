@@ -181,3 +181,23 @@ func TestBotMailFromARealChatIsVerified(t *testing.T) {
 		t.Fatalf("Beta's mail turn:\n%s\nsend:\n%s", mail, send)
 	}
 }
+
+// An item added from a bot's real chat (the orca CLI, its own token) is that bot's.
+func TestAnItemAddedFromARealBotChatIsTheBots(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	t.Setenv("E2E_OUT", out)
+	r := startE2ERuntime(t, `  "$ORCA_CLI_COMMAND" bot item add --title 'Ship 1.2' --done-means 'on the store' --json > "$E2E_OUT.tmp" 2>&1; mv "$E2E_OUT.tmp" "$E2E_OUT"`)
+	sid := r.homeChatTurn(t, "Alpha")
+	got := waitFile(t, out)
+	var bots struct {
+		Bots []map[string]any `json:"bots"`
+	}
+	r.call(t, "bots.list", map[string]any{}, &bots)
+	var items struct {
+		Items []map[string]any `json:"items"`
+	}
+	r.call(t, "bots.items.owner.list", map[string]any{"botId": bots.Bots[0]["id"]}, &items)
+	if len(items.Items) != 1 || items.Items[0]["title"] != "Ship 1.2" || items.Items[0]["chatId"] != sid {
+		t.Fatalf("items: %+v\nCLI said:\n%s", items.Items, got)
+	}
+}
