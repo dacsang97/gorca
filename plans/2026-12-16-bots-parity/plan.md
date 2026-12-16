@@ -259,6 +259,8 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 
 ### P5: Work and in-app reply (review #7, #10)
 
+**As built (#176):** as below. `bot reply` calls `connector.reply`, the method Orca's CLI uses, and the other `connector.*` actions return `unsupported_here` instead of a fake ok. `bot_work` is bots.db migration 3. The sweep reconciles rows left `starting`. Each turn of a chat with live workers names them. `gh` runs at most five times per list and a found PR is cached. `worktree ps` gains a `bot` field.
+
 **Work.** A `bot_work` table with `bot work list/forget`: chat or thread → dispatch → PR (PR from the report or branch via `gh pr view`).
 
 **Write order** (review #7). The `bot_work` row is written **before** the worker-start dispatch is saved, with status `starting`. It is reconciled on start against orchestration state, either finishing the link or closing the row with `close_reason=start_failed`.
