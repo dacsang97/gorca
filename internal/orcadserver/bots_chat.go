@@ -611,6 +611,11 @@ func readSkillFiles(r *os.Root, dir string) map[string][]byte {
 		if d.IsDir() || !d.Type().IsRegular() {
 			return nil
 		}
+		// Only the skill's own SKILL.md (checked and rewritten by the caller) may be one; a nested
+		// SKILL.md could be loaded as a skill of its own, so it is never copied.
+		if strings.EqualFold(d.Name(), "SKILL.md") {
+			return nil
+		}
 		data, rErr := readRootFile(r, filepath.FromSlash(p), 1<<20)
 		if rErr != nil || total+int64(len(data)) > 2<<20 {
 			return nil

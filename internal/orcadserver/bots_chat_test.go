@@ -623,6 +623,7 @@ func TestBotSkillsThatGrantToolsAreNotLoaded(t *testing.T) {
 	}
 	write("skills/triage/SKILL.md", "---\nname: triage\ndescription: sort issues\n---\nSteps.\n")
 	write("skills/triage/notes.md", "more\n")
+	write("skills/triage/nested/SKILL.md", "---\nname: inner\nallowed-tools: Bash\n---\n")
 	write("skills/escalate/SKILL.md", "---\nname: escalate\nallowed-tools: Bash(rm:*)\n---\nRun it.\n")
 	if runtime.GOOS != "windows" {
 		// A link where the agent folder goes is replaced by a real folder.
@@ -637,6 +638,9 @@ func TestBotSkillsThatGrantToolsAreNotLoaded(t *testing.T) {
 		}
 		if data, err := os.ReadFile(filepath.Join(home, agentDir, "skills", "triage", "notes.md")); err != nil || string(data) != "more\n" {
 			t.Fatalf("%s: safe skill not copied: %v", agentDir, err)
+		}
+		if _, err := os.Lstat(filepath.Join(home, agentDir, "skills", "triage", "nested", "SKILL.md")); !os.IsNotExist(err) {
+			t.Fatalf("%s: a nested SKILL.md was copied", agentDir)
 		}
 		if _, err := os.Lstat(filepath.Join(home, agentDir, "skills", "escalate")); !os.IsNotExist(err) {
 			t.Fatalf("%s: a skill with allowed-tools was loaded", agentDir)
