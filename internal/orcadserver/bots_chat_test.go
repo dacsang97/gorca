@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -812,5 +813,86 @@ func TestBotSkillNamesAndCaps(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Join(home, ".claude", "skills"))
 	if len(entries) != botSkillsMax {
 		t.Fatalf("loaded %d skills", len(entries))
+	}
+}
+
+func TestBotHomeWritesEachTurnAreSerialized(t *testing.T) {
+	e := newBotChatEnv(t)
+	bot := e.mustCall(t, "bots.create", map[string]any{"name": "Busy"})["bot"].(map[string]any)
+	id := bot["id"].(string)
+	root, _ := e.srv.botsRoot()
+	home := filepath.Join(root, "busy")
+	for _, name := range []string{"one", "two", "three"} {
+		p := filepath.Join(home, "skills", name, "SKILL.md")
+		_ = os.MkdirAll(filepath.Dir(p), 0o700)
+		if err := os.WriteFile(p, []byte("---\nname: "+name+"\ndescription: d\n---\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chats := []string{
+		e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"].(string),
+		e.mustCall(t, "bots.session.start", map[string]any{"botId": id})["sessionId"].(string),
+		e.mustCall(t, "bots.session.start", map[string]any{"botId": id})["sessionId"].(string),
+	}
+	var wg sync.WaitGroup
+	for i, sid := range chats {
+		wg.Add(2)
+		go func(sid string) {
+			defer wg.Done()
+			body, _ := json.Marshal("go")
+			if _, rpcErr := e.m.submitTurn(context.Background(), sid, body, ""); rpcErr != nil {
+				t.Errorf("turn: %+v", rpcErr)
+			}
+		}(sid)
+		go func(i int) {
+			defer wg.Done()
+			raw, _ := json.Marshal(map[string]any{"botId": id, "updates": map[string]any{"avatar": fmt.Sprintf("a%d", i)}})
+			_, _, _ = e.srv.dispatchBotsDomain(context.Background(), localrpc.Request{Method: "bots.update", Params: raw})
+		}(i)
+	}
+	wg.Wait()
+	for _, agentDir := range []string{".claude", ".agents"} {
+		entries, err := os.ReadDir(filepath.Join(home, agentDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ent := range entries {
+			if strings.HasPrefix(ent.Name(), botTempPrefix) {
+				t.Fatalf("%s: temp folder %s left", agentDir, ent.Name())
+			}
+		}
+		for _, name := range []string{"one", "two", "three"} {
+			if _, err := os.Stat(filepath.Join(home, agentDir, "skills", name, "SKILL.md")); err != nil {
+				t.Fatalf("%s: skill %s missing after concurrent turns: %v", agentDir, name, err)
+			}
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(home, "bot.json")); err != nil || !strings.Contains(string(data), `"name": "Busy"`) {
+		t.Fatalf("bot.json after concurrent writes: %v %s", err, data)
+	}
+}
+
+func TestRelayWithADeadPidIsNotAlive(t *testing.T) {
+	m := newAgentSessionManager(&runtimeServer{root: t.TempDir()})
+	dir := filepath.Join(m.relayRoot, "sess_dead")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "stdout.ndjson"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !m.relayMayBeAlive("sess_dead") {
+		t.Fatal("a relay with a spool and no meta should count as maybe alive")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := json.Marshal(relayWorkerMeta{SessionID: "sess_dead", RelayPID: cmd.Process.Pid})
+	if err := os.WriteFile(filepath.Join(dir, "relay-meta.json"), meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if m.relayMayBeAlive("sess_dead") {
+		t.Fatal("a relay whose pid exited counts as alive")
 	}
 }

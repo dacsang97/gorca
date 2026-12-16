@@ -155,9 +155,13 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	var skipped []string
 	if hasHome {
+		// Under the bots lock, shared with every other write to a bot's home (updates, other chats'
+		// turns), so a cleanup never removes another writer's temp file mid-write.
+		s.botsMu.Lock()
 		scrubBotHomeAgentConfig(root, home)
 		_ = writeBotHome(root, home, b, nil) // generated AGENTS.md, CLAUDE.md, bot.json as Orca wrote them
 		skipped = syncBotSkills(root, home)
+		s.botsMu.Unlock()
 		if len(skipped) > 0 {
 			s.logDiag("bot_skills_left_out", map[string]any{"botId": st.BotID, "skills": skipped})
 		}
@@ -521,18 +525,36 @@ func syncBotSkills(botsRoot, home string) []string {
 		if st, err := r.Lstat(agentDir); err == nil && (st.Mode()&os.ModeSymlink != 0 || !st.IsDir()) {
 			_ = r.RemoveAll(agentDir) // a link or file where the folder goes: make it a folder again
 		}
+		// Build the new folder beside the old one, then swap them, so the agent never sees half.
 		dst := filepath.Join(agentDir, "skills")
-		if err := r.RemoveAll(dst); err != nil {
-			continue
-		}
-		if err := r.MkdirAll(dst, 0o700); err != nil {
+		tmp := filepath.Join(agentDir, botTempPrefix+"skills-"+hexHexRandom(6))
+		if err := r.MkdirAll(tmp, 0o700); err != nil {
 			continue
 		}
 		for name, files := range safe {
 			for rel, data := range files {
-				_ = writeRootFile(r, filepath.Join(dst, name, rel), data, false)
+				_ = writeRootFile(r, filepath.Join(tmp, name, rel), data, false)
 			}
 		}
+		old := ""
+		if _, err := r.Lstat(dst); err == nil {
+			old = filepath.Join(agentDir, botTempPrefix+"old-"+hexHexRandom(6))
+			if err := r.Rename(dst, old); err != nil {
+				_ = r.RemoveAll(tmp)
+				continue
+			}
+		}
+		if err := r.Rename(tmp, dst); err != nil {
+			_ = r.RemoveAll(tmp)
+			if old != "" {
+				_ = r.Rename(old, dst)
+			}
+			continue
+		}
+		if old != "" {
+			_ = r.RemoveAll(old)
+		}
+		removeStaleSkillTemps(r, agentDir)
 	}
 	return skipped
 }
@@ -1009,6 +1031,32 @@ func (m *agentSessionManager) relayMayBeAlive(sessionID string) bool {
 	if _, err := os.Stat(filepath.Join(dir, "exit.json")); err == nil {
 		return false
 	}
-	_, err := os.Stat(filepath.Join(dir, "stdout.ndjson"))
-	return err == nil
+	if _, err := os.Stat(filepath.Join(dir, "stdout.ndjson")); err != nil {
+		return false
+	}
+	// The relay records its own pid: a dead one cannot be running the agent.
+	if raw, err := os.ReadFile(filepath.Join(dir, "relay-meta.json")); err == nil {
+		var meta relayWorkerMeta
+		if json.Unmarshal(raw, &meta) == nil && meta.RelayPID > 0 {
+			if alive, unverifiable := orcad.ProbeProcessAlive(meta.RelayPID); !alive && !unverifiable {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// removeStaleSkillTemps drops skill folders an interrupted swap left in an agent folder.
+func removeStaleSkillTemps(r *os.Root, agentDir string) {
+	f, err := r.Open(agentDir)
+	if err != nil {
+		return
+	}
+	entries, _ := f.ReadDir(-1)
+	_ = f.Close()
+	for _, ent := range entries {
+		if strings.HasPrefix(ent.Name(), botTempPrefix) {
+			_ = r.RemoveAll(filepath.Join(agentDir, ent.Name()))
+		}
+	}
 }
