@@ -975,9 +975,19 @@ func relaySleepExitVerified(relayDir string, worker relayWorkerMeta) bool {
 		!orcad.IsSameLiveProcess(worker.ChildPID, worker.ChildStartedAt)
 }
 
+// Both home prefixes are accepted in saved overrides, regardless of host OS.
+func expandAgentBinaryHome(path string) string {
+	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
+
 func (m *agentSessionManager) resolveAgentBinary(agent string) (string, bool) {
 	upper := strings.ToUpper(agent)
-	if envOverride := strings.TrimSpace(os.Getenv("GORCA_" + upper + "_BIN")); envOverride != "" {
+	if envOverride := expandAgentBinaryHome(strings.TrimSpace(os.Getenv("GORCA_" + upper + "_BIN"))); envOverride != "" {
 		if filepath.IsAbs(envOverride) {
 			if resolved := agenthooks.ResolveAbsoluteBinaryOverride(envOverride); resolved != "" {
 				return resolved, true
@@ -993,7 +1003,7 @@ func (m *agentSessionManager) resolveAgentBinary(agent string) (string, bool) {
 			if json.Unmarshal(raw, &settings) == nil {
 				var cmdMap map[string]string
 				if json.Unmarshal(settings["agentCommandByAgent"], &cmdMap) == nil {
-					if custom := strings.TrimSpace(cmdMap[agent]); custom != "" {
+					if custom := expandAgentBinaryHome(strings.TrimSpace(cmdMap[agent])); custom != "" {
 						if lp, lErr := exec.LookPath(custom); lErr == nil {
 							return lp, true
 						}
