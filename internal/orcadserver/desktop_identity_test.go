@@ -36,8 +36,8 @@ func (e *mailEnv) withDesktop(t *testing.T) (string, *[]string, *error) {
 	answer := new(error)
 	*answer = errOwnerDeclined
 	old := ownerDialog
-	ownerDialog = func(_ context.Context, title, detail string) error {
-		*asked = append(*asked, title+": "+detail)
+	ownerDialog = func(_ context.Context, title, summary, detail string) error {
+		*asked = append(*asked, title+": "+summary+" | "+detail)
 		return *answer
 	}
 	t.Cleanup(func() { ownerDialog = old })
@@ -58,47 +58,67 @@ func (e *mailEnv) local(t *testing.T, ctx context.Context, method string, params
 }
 
 func TestTheDesktopIsFoundWhereOrcadRuns(t *testing.T) {
-	mk := func(p string) string {
+	mk := func(p, body string) string {
 		_ = os.MkdirAll(filepath.Dir(p), 0o700)
-		_ = os.WriteFile(p, []byte("x"), 0o700)
+		_ = os.WriteFile(p, []byte(body), 0o700)
 		real, _ := filepath.EvalSymlinks(p)
 		return real
 	}
-	old := fixedDesktopPaths
-	fixed := mk(filepath.Join(t.TempDir(), "Applications", "GOrca.app", "Contents", "MacOS", "GOrca"))
-	fixedDesktopPaths = func() []string { return []string{fixed} }
-	t.Cleanup(func() { fixedDesktopPaths = old })
+	installed := mk(filepath.Join(t.TempDir(), "Applications", "GOrca.app", "Contents", "MacOS", "GOrca"), "desktop")
+	oldFixed, oldRoot, oldDigest := fixedDesktopPaths, fileOwnedByRoot, expectedDesktopDigest
+	fixedDesktopPaths = func() []string { return []string{installed} }
+	fileOwnedByRoot = func(string) bool { return false }
+	t.Cleanup(func() { fixedDesktopPaths, fileOwnedByRoot, expectedDesktopDigest = oldFixed, oldRoot, oldDigest })
 	root := t.TempDir()
-	// In its app bundle: the bundle's desktop (and the installed one).
-	orcad := mk(filepath.Join(root, "GOrca.app", "Contents", "Resources", "orcad"))
-	bundled := mk(filepath.Join(root, "GOrca.app", "Contents", "MacOS", "GOrca"))
-	if got := desktopCandidates(orcad); len(got) != 2 || !contains(got, bundled) || !contains(got, fixed) {
+	// In its app bundle: the bundle's desktop. The installed one is not taken on its word.
+	orcadPath := mk(filepath.Join(root, "GOrca.app", "Contents", "Resources", "orcad"), "orcad")
+	bundled := mk(filepath.Join(root, "GOrca.app", "Contents", "MacOS", "GOrca"), "desktop")
+	if got := desktopCandidates(orcadPath); len(got) != 1 || got[0] != bundled {
 		t.Fatalf("bundle: %q", got)
 	}
-	// A packaged orcad runs from the profile's runtime image: only the installed desktop counts,
-	// whatever sits beside it.
-	img := mk(filepath.Join(root, "profile", "runtime-images", "current", "orcad"))
-	mk(filepath.Join(root, "profile", "runtime-images", "current", "GOrca"))
-	if got := desktopCandidates(img); len(got) != 1 || got[0] != fixed {
-		t.Fatalf("runtime image: %q", got)
-	}
-	// A development orcad: the desktop beside it. A shell put there under the desktop's name is
-	// not taken for it.
-	dev := mk(filepath.Join(root, "dev", "orcad"))
-	devDesk := mk(filepath.Join(root, "dev", "gorca"))
-	if got := desktopCandidates(dev); !contains(got, devDesk) {
-		t.Fatalf("dev: %q", got)
-	}
-	shellDir := filepath.Join(root, "shell")
-	sh := mk(filepath.Join(shellDir, "orcad"))
-	_ = os.Symlink("/bin/sh", filepath.Join(shellDir, "GOrca"))
-	if got := desktopCandidates(sh); contains(got, "/bin/sh") || len(got) != 1 {
-		t.Fatalf("a shell taken for the desktop: %q", got)
-	}
-	// None found: headless.
-	fixedDesktopPaths = func() []string { return nil }
+	// A packaged orcad runs from the profile's runtime image: the installed desktop only when it
+	// is the one recorded as having made the image (or root's).
+	img := mk(filepath.Join(root, "profile", "runtime-images", "current", "orcad"), "orcad")
+	mk(filepath.Join(root, "profile", "runtime-images", "current", "GOrca"), "desktop") // never beside it
 	if got := desktopCandidates(img); len(got) != 0 {
-		t.Fatalf("headless: %q", got)
+		t.Fatalf("runtime image with no record: %q", got)
+	}
+	id, _ := orcad.FileIDOf(installed)
+	rec, _ := json.Marshal(map[string]any{"dev": id.Dev, "ino": id.Ino})
+	_ = os.WriteFile(filepath.Join(filepath.Dir(img), orcad.DesktopSourceFile), rec, 0o600)
+	if got := desktopCandidates(img); len(got) != 1 || got[0] != installed {
+		t.Fatalf("runtime image with its record: %q", got)
+	}
+	_ = os.Remove(filepath.Join(filepath.Dir(img), orcad.DesktopSourceFile))
+	fileOwnedByRoot = func(p string) bool { return p == installed }
+	if got := desktopCandidates(img); len(got) != 1 {
+		t.Fatalf("a root-owned installed desktop: %q", got)
+	}
+	fileOwnedByRoot = func(string) bool { return false }
+	// A development orcad: the desktop beside it (development builds only).
+	dev := mk(filepath.Join(root, "dev", "orcad"), "orcad")
+	devDesk := mk(filepath.Join(root, "dev", "gorca"), "desktop")
+	if got := desktopCandidates(dev); !contains(got, devDesk) != !devBuild {
+		t.Fatalf("dev: %q (devBuild %v)", got, devBuild)
+	}
+	// A shell put where the desktop goes, under its name: by link it is refused by name; as a
+	// renamed copy, a release (which knows its desktop's digest) refuses it.
+	shellDir := filepath.Join(root, "shell")
+	sh := mk(filepath.Join(shellDir, "orcad"), "orcad")
+	_ = os.Symlink("/bin/sh", filepath.Join(shellDir, "GOrca"))
+	if got := desktopCandidates(sh); contains(got, "/bin/sh") {
+		t.Fatalf("a linked shell taken for the desktop: %q", got)
+	}
+	zsh, _ := os.ReadFile("/bin/zsh")
+	fake := mk(filepath.Join(root, "fake", "GOrca.app", "Contents", "MacOS", "GOrca"), string(zsh))
+	fakeOrcad := mk(filepath.Join(root, "fake", "GOrca.app", "Contents", "Resources", "orcad"), "orcad")
+	realDigest, _ := orcad.SignatureInvariantDigestHex(bundled)
+	expectedDesktopDigest = realDigest
+	if got := desktopCandidates(fakeOrcad); contains(got, fake) {
+		t.Fatalf("a renamed zsh taken for the release's desktop: %q", got)
+	}
+	if got := desktopCandidates(orcadPath); len(got) != 1 || got[0] != bundled {
+		t.Fatalf("the release's own desktop: %q", got)
 	}
 }
 
@@ -164,7 +184,7 @@ func TestSensitiveActionsFromTheDesktopAskTheOwner(t *testing.T) {
 	if _, err := e.local(t, app, "bots.tools.update", map[string]any{"botId": e.alpha, "name": "fetch", "approve": true}); err == nil || err.Code != "not_confirmed" {
 		t.Fatalf("approved without a yes: %+v", err)
 	}
-	if last := (*askedP)[len((*askedP))-1]; !containsAll(last, "approve a tool", "uvx mcp-server-fetch --flag") {
+	if last := (*askedP)[len((*askedP))-1]; !containsAll(last, "run a tool", "uvx mcp-server-fetch --flag") {
 		t.Fatalf("(*askedP): %q", last)
 	}
 	*answerP = nil
@@ -222,11 +242,11 @@ func TestPairingAsksTheOwnerAndMakesAnApp(t *testing.T) {
 	cli := peerCtx(t, os.Args[0])
 	// Headless (no desktop): the terminal pairs; orcad asks when it can show a dialog.
 	old := ownerDialog
-	ownerDialog = func(context.Context, string, string) error { return errNoOwnerDialog }
+	ownerDialog = func(context.Context, string, string, string) error { return errNoOwnerDialog }
 	if app, err := e.srv.pairingOfferConsent(cli, "mobile", "network"); err != nil || !app {
 		t.Fatalf("headless with no screen: %v %+v", app, err)
 	}
-	ownerDialog = func(context.Context, string, string) error { return errOwnerDeclined }
+	ownerDialog = func(context.Context, string, string, string) error { return errOwnerDeclined }
 	if _, err := e.srv.pairingOfferConsent(cli, "mobile", "network"); err == nil {
 		t.Fatal("a headless pairing the owner declined")
 	}
@@ -260,18 +280,51 @@ func TestPairingAsksTheOwnerAndMakesAnApp(t *testing.T) {
 func TestOwnerDialogShowsWhatHides(t *testing.T) {
 	var shown string
 	old := ownerDialog
-	ownerDialog = func(_ context.Context, _, detail string) error { shown = detail; return nil }
+	ownerDialog = func(_ context.Context, _, summary, detail string) error { shown = summary + " | " + detail; return nil }
 	t.Cleanup(func() { ownerDialog = old })
-	if err := askOwner(context.Background(), "t", "run safe\u202e evil\u200b x"); err != nil {
+	if err := askOwner(context.Background(), "t", "s", "run safe\u202e evil\u200b x"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(shown, `\u202E`) || !strings.Contains(shown, `\u200B`) || strings.ContainsRune(shown, 0x202e) {
 		t.Fatalf("shown: %q", shown)
 	}
-	if err := askOwner(context.Background(), "t", strings.Repeat("x", ownerDetailMax+1)); !errors.Is(err, errDetailTooLarge) {
+	if err := askOwner(context.Background(), "t", "s", strings.Repeat("x", ownerDetailMax+1)); !errors.Is(err, errDetailTooLarge) {
 		t.Fatalf("a long detail: %v", err)
 	}
 	if got := shellJoin([]string{"npx", "-y", "a b", "it's"}); got != `npx -y 'a b' 'it'\''s'` {
 		t.Fatalf("shellJoin: %s", got)
+	}
+}
+
+// From the desktop, a command tool that would run at once is confirmed with its command as typed
+// and its env names; a Mac that can't check the owner refuses.
+func TestCommandToolsFromTheDesktopAskTheOwner(t *testing.T) {
+	e := newMailEnv(t)
+	desktop, askedP, answerP := e.withDesktop(t)
+	app := peerCtx(t, desktop)
+	add := map[string]any{"botId": e.alpha, "name": "fetch", "config": map[string]any{"command": "uvx", "args": []string{"mcp-server-fetch", "a b"}, "env": map[string]any{"API_KEY": "SECRETVALUE"}}}
+	if _, err := e.local(t, app, "bots.tools.add", add); err == nil || err.Code != "not_confirmed" {
+		t.Fatalf("added without a yes: %+v", err)
+	}
+	last := (*askedP)[len(*askedP)-1]
+	if !strings.Contains(last, `uvx mcp-server-fetch 'a b'`) || !strings.Contains(last, "with env: API_KEY") || strings.Contains(last, "SECRETVALUE") || !strings.Contains(last, "run tool fetch: uvx") {
+		t.Fatalf("asked: %q", last)
+	}
+	if tools, _ := e.srv.botTools(context.Background(), e.alpha); len(tools) != 0 {
+		t.Fatalf("a declined tool was kept: %+v", tools)
+	}
+	*answerP = nil
+	if out, err := e.local(t, app, "bots.tools.add", add); err != nil || out["tool"].(map[string]any)["pending"] != nil {
+		t.Fatalf("with a yes: %+v %+v", out, err)
+	}
+	// Changing it asks again.
+	*answerP = errOwnerDeclined
+	if _, err := e.local(t, app, "bots.tools.update", map[string]any{"botId": e.alpha, "name": "fetch", "config": map[string]any{"command": "uvx", "args": []string{"other"}}}); err == nil || err.Code != "not_confirmed" {
+		t.Fatalf("changed without a yes: %+v", err)
+	}
+	// No way to check it is the owner: refused, said as such.
+	*answerP = errNoOwnerCheck
+	if _, err := e.local(t, app, "bots.tools.update", map[string]any{"botId": e.alpha, "name": "fetch", "config": map[string]any{"command": "uvx", "args": []string{"other"}}}); err == nil || err.Code != "confirm_unavailable" || !strings.Contains(err.Message, "login password") {
+		t.Fatalf("no owner check: %+v", err)
 	}
 }

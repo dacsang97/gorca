@@ -19,7 +19,7 @@ func init() {
 	}
 	// No test shows orcad's confirmation on the machine running the suite, or takes an installed
 	// GOrca there for the test server's desktop: a test that needs them installs its own.
-	ownerDialog = func(context.Context, string, string) error { return errNoOwnerDialog }
+	ownerDialog = func(context.Context, string, string, string) error { return errNoOwnerDialog }
 	fixedDesktopPaths = func() []string { return nil }
 }
 

@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -28,13 +29,15 @@ const (
 
 var (
 	errNoOwnerDialog  = errors.New("Orca could not show its confirmation on this computer (no screen session); do this on your paired phone")
+	errNoOwnerCheck   = errors.New("this Mac can't check it is you (Touch ID or a login password): set a login password, or do this on your paired phone")
 	errOwnerDeclined  = errors.New("you did not confirm this")
 	errDetailTooLarge = errors.New("this is too long to confirm here; do it on your paired phone, or make it shorter")
 )
 
-// ownerDialog shows orcad's own confirmation; nil when the owner allowed it, errOwnerDeclined
-// when they did not, errNoOwnerDialog when it could not be shown. Tests replace it.
-var ownerDialog = func(ctx context.Context, title, detail string) error {
+// ownerDialog shows orcad's own confirmation (detail in full), then has macOS check it is the
+// owner (summary as the reason it gives); nil when the owner allowed it, errOwnerDeclined when they
+// did not, errNoOwnerDialog or errNoOwnerCheck when it could not ask. Tests replace it.
+var ownerDialog = func(ctx context.Context, title, summary, detail string) error {
 	if runtime.GOOS != "darwin" {
 		return errNoOwnerDialog
 	}
@@ -52,26 +55,29 @@ var ownerDialog = func(ctx context.Context, title, detail string) error {
 	if !strings.Contains(string(out), "button returned:Allow") || strings.Contains(string(out), "gave up:true") {
 		return errOwnerDeclined
 	}
-	return ownerPresence(ctx, title)
+	return ownerPresence(ctx, summary)
 }
 
 // ownerPresence asks macOS to check it is the owner (Touch ID or their login password,
 // LAPolicyDeviceOwnerAuthentication) through LocalAuthentication, from a JavaScript-for-Automation
-// script (no helper to build). A Mac where that policy can't be evaluated keeps the dialog's
-// answer alone.
-var ownerPresence = func(ctx context.Context, title string) error {
+// script (no helper to build), giving reason as the one line macOS shows. A Mac where that policy
+// can't be evaluated refuses: the dialog alone is not enough.
+var ownerPresence = func(ctx context.Context, reason string) error {
 	script := `ObjC.import('LocalAuthentication'); ObjC.import('Foundation');
 var c = $.LAContext.alloc.init; var e = Ref();
 if (!c.canEvaluatePolicyError(2, e)) { 'unavailable' } else {
   var done = false, ok = false;
-  c.evaluatePolicyLocalizedReasonReply(2, ` + jsString(title) + `, function (r, err) { ok = r; done = true; });
+  c.evaluatePolicyLocalizedReasonReply(2, ` + jsString(reason) + `, function (r, err) { ok = r; done = true; });
   var until = $.NSDate.dateWithTimeIntervalSinceNow(120);
   while (!done && $.NSDate.date.compare(until) < 0) { $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1)); }
   ok ? 'ok' : 'no' }`
 	out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script).CombinedOutput()
 	switch strings.TrimSpace(string(out)) {
-	case "ok", "unavailable":
+	case "ok":
 		return nil
+	case "unavailable":
+		log.Printf("orcad: owner confirmation refused: LocalAuthentication can't check the owner on this Mac")
+		return errNoOwnerCheck
 	case "no":
 		return errOwnerDeclined
 	}
@@ -81,12 +87,17 @@ if (!c.canEvaluatePolicyError(2, e)) { 'unavailable' } else {
 	return errOwnerDeclined
 }
 
-// askOwner shows a checked detail in orcad's own confirmation.
-func askOwner(ctx context.Context, title, detail string) error {
+// askOwner shows a checked detail in orcad's own confirmation; summary is one short line of it
+// (what, and its name: a tool and its program, a hook id, an address, "pair a phone").
+func askOwner(ctx context.Context, title, summary, detail string) error {
 	if len([]rune(detail)) > ownerDetailMax {
 		return errDetailTooLarge
 	}
-	return ownerDialog(ctx, title, "Orca asks you to confirm:\n\n"+visibleText(detail))
+	summary = visibleText(strings.ReplaceAll(summary, "\n", " "))
+	if r := []rune(summary); len(r) > 120 {
+		summary = string(r[:120]) + "…"
+	}
+	return ownerDialog(ctx, title, "Orca: "+summary, "Orca asks you to confirm:\n\n"+visibleText(detail))
 }
 
 // visibleText shows what could hide in text: direction overrides, zero-width and other invisible
@@ -130,14 +141,14 @@ func jsString(v string) string {
 
 // confirmOwnerAction: the owner confirms an action from where they asked. p is the caller's app
 // principal (a paired device, or the desktop).
-func (s *runtimeServer) confirmOwnerAction(ctx context.Context, p *paired.Principal, title, detail string) error {
+func (s *runtimeServer) confirmOwnerAction(ctx context.Context, p *paired.Principal, title, summary, detail string) error {
 	if p == nil {
 		return botErr("forbidden", appOnlyGuidance)
 	}
 	if p.Scope != desktopPrincipal.Scope {
 		return nil // a paired phone, or a device the owner confirmed: the owner is there
 	}
-	return ownerAskError(askOwner(ctx, title, detail))
+	return ownerAskError(askOwner(ctx, title, summary, detail))
 }
 
 // ownerAskError is what the caller is told of orcad's confirmation.

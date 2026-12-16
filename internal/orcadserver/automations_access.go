@@ -167,7 +167,7 @@ func (svc *AutomationService) authorizeAutomationCall(ctx context.Context, princ
 				}
 				_ = json.Unmarshal(pc, &pre)
 				detail := "Set this precheck on a bot's automation. It runs as you, outside any agent's permission mode:\n\n" + pre.Command
-				if err := svc.s.confirmOwnerAction(ctx, appPrincipal(ctx, principal), "Orca: set a precheck", detail); err != nil {
+				if err := svc.s.confirmOwnerAction(ctx, appPrincipal(ctx, principal), "Orca: set a precheck", "set a precheck: "+pre.Command, detail); err != nil {
 					return botsRPCError(err)
 				}
 			}

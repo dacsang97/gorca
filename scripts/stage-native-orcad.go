@@ -96,7 +96,7 @@ func main() {
 	}
 	binaryPath := filepath.Join(destOrcad, binary)
 	cliBinaryPath := filepath.Join(destOrcad, cliBinary)
-	const dietTags = "ts_omit_aws,ts_omit_bird,ts_omit_capture,ts_omit_completion,ts_omit_dbus,ts_omit_drive,ts_omit_kube,ts_omit_ssh,ts_omit_synology,ts_omit_tap,ts_omit_wakeonlan,ts_omit_webclient"
+	const dietTags = "gorcarelease,ts_omit_aws,ts_omit_bird,ts_omit_capture,ts_omit_completion,ts_omit_dbus,ts_omit_drive,ts_omit_kube,ts_omit_ssh,ts_omit_synology,ts_omit_tap,ts_omit_wakeonlan,ts_omit_webclient"
 	// The Windows CLI needs the console subsystem. The supervisor detaches the daemon.
 	cmd := exec.Command("go", "build", "-trimpath", "-tags="+dietTags, "-ldflags=-s -w", "-o", binaryPath, "./cmd/orcad")
 	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOFLAGS=")

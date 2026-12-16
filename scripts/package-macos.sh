@@ -37,6 +37,17 @@ for candidate in \
     break
   fi
 done
+if [[ "$SIGN_ID" == "-" ]]; then
+  # An ad-hoc build still runs with the hardened runtime: no DYLD_* injection, no task_for_pid by
+  # another program of the user's (orcad knows the desktop as the owner's app by its file).
+  APP_DIR="$(cd "$APP_BUNDLE_ORCAD/../../.." && pwd -P)"
+  echo "==> Re-signing $APP_DIR ad-hoc with the hardened runtime"
+  codesign --force -s - -o runtime --entitlements entitlements/helper.plist "$APP_DIR/Contents/Resources/orcad/orcad"
+  codesign --force -s - -o runtime --entitlements entitlements/helper.plist "$APP_DIR/Contents/Resources/orcad/orca"
+  find "$APP_DIR/Contents" -name '*.dylib' -exec codesign --force -s - {} \;
+  codesign --force -s - -o runtime --entitlements entitlements/app-adhoc.plist "$APP_DIR"
+  codesign --verify --strict "$APP_DIR"
+fi
 echo "==> Verifying post-codesign GOrca.app bundle manifest & OS signatures at $APP_BUNDLE_ORCAD"
 GOFLAGS="" go run ./scripts/verify-packaged-bundle.go -bundle-dir "$APP_BUNDLE_ORCAD"
 ls -la "$TARGET_DIST"

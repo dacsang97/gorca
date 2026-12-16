@@ -111,6 +111,10 @@ func localPeerExecutable(conn net.Conn) (string, FileID, error) {
 		return "", FileID{}, err
 	}
 	path := imagePath(pid)
+	// The image mapped and the file its path names are one (the main executable, read as one).
+	if pathID, err := fileIDOf(path); err != nil || pathID != id {
+		return "", FileID{}, errors.New("the peer's image is not the file at its path")
+	}
 	if v, err := idVersion(pid); err != nil || v != want {
 		return "", FileID{}, errors.New("the peer process changed while it was read")
 	}

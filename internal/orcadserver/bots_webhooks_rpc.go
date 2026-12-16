@@ -481,7 +481,7 @@ func (s *runtimeServer) webhookSetSecret(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	if err := s.confirmOwnerAction(ctx, rpcPrincipalOf(ctx), "Orca: set a webhook key", "Set a new key for webhook "+row.HookID+"."); err != nil {
+	if err := s.confirmOwnerAction(ctx, rpcPrincipalOf(ctx), "Orca: set a webhook key", "set the key of webhook "+row.HookID, "Set a new key for webhook "+row.HookID+"."); err != nil {
 		return nil, err
 	}
 	secret := strings.TrimSpace(p.Secret)
@@ -520,7 +520,7 @@ func (s *runtimeServer) webhookReveal(ctx context.Context, raw json.RawMessage, 
 	if !ok {
 		return nil, botErr("webhook_not_found", "No such webhook")
 	}
-	if err := s.confirmOwnerAction(ctx, rpcPrincipalOf(ctx), "Orca: show a webhook key", "Show the key of webhook "+row.HookID+"."); err != nil {
+	if err := s.confirmOwnerAction(ctx, rpcPrincipalOf(ctx), "Orca: show a webhook key", "show the key of webhook "+row.HookID, "Show the key of webhook "+row.HookID+"."); err != nil {
 		return nil, err
 	}
 	return map[string]any{"key": sec.Secret, "url": s.webhookURL(row.HookID)}, nil
@@ -549,7 +549,7 @@ func (s *runtimeServer) webhookListenerRPC(ctx context.Context, raw json.RawMess
 			return nil, err
 		}
 		if !webhookBindLoopback(c.Bind) {
-			if err := s.confirmOwnerAction(ctx, rpcPrincipalOf(ctx), "Orca: open the webhook listener", "Let the webhook listener take calls at "+c.Bind+", beyond this computer."); err != nil {
+			if err := s.confirmOwnerAction(ctx, rpcPrincipalOf(ctx), "Orca: open the webhook listener", "webhook listener at "+c.Bind, "Let the webhook listener take calls at "+c.Bind+", beyond this computer."); err != nil {
 				return nil, err
 			}
 		}

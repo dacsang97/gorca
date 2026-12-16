@@ -65,6 +65,10 @@ func TestLocalPeerIsTheRunningImageNotWhatItsPathNowHolds(t *testing.T) {
 	}
 	defer conn.Close()
 	running, _ := FileIDOf(peerBin)
+	// Before the swap the peer is its own image.
+	if _, id, err := LocalPeerExecutable(conn); err != nil || id != running {
+		t.Fatalf("before the swap: %+v %v", id, err)
+	}
 	// The peer's path now leads to the desktop's file (a hard link put in its place).
 	if err := os.Remove(peerBin); err != nil {
 		t.Fatal(err)
@@ -74,14 +78,13 @@ func TestLocalPeerIsTheRunningImageNotWhatItsPathNowHolds(t *testing.T) {
 	}
 	time.Sleep(20 * time.Millisecond)
 	_, id, err := LocalPeerExecutable(conn)
-	if err != nil {
-		t.Fatal(err)
-	}
 	want, _ := FileIDOf(desktop)
-	if id == want {
+	if err == nil && id == want {
 		t.Fatal("a peer whose path was swapped for the desktop's file passed as the desktop")
 	}
-	if id != running {
+	if err == nil && id != running {
 		t.Fatalf("peer %+v is not the image it runs (%+v)", id, running)
 	}
+	// macOS refuses outright (the image and the file at its path differ); Linux reads the image.
+	t.Logf("swapped peer: id %+v err %v", id, err)
 }

@@ -52,42 +52,71 @@ var fixedDesktopPaths = func() []string {
 	return nil
 }
 
+// expectedDesktopDigest is the signature-independent digest of the desktop shipped in the same
+// release (set at build time: -ldflags -X ...expectedDesktopDigest=). Set, no other file is taken
+// for the desktop.
+var expectedDesktopDigest string
+
+// fileOwnedByRoot: an installed file only an administrator could have put there (Unix).
+var fileOwnedByRoot = func(path string) bool { return ownedByRoot(path) }
+
 // desktopCandidates are the executables that may be the GOrca desktop for an orcad running from
-// orcadPath, never anything orcad is told: the app bundle orcad sits in (Contents/Resources ->
-// Contents/MacOS/GOrca), the install folder above orcad-payload, a desktop beside a development
-// orcad, and the fixed install locations. A packaged orcad runs from its runtime image in the
-// profile, so there only the fixed locations count. None found: a headless orcad.
+// orcadPath, never anything orcad is told:
+//   - the app bundle orcad sits in (Contents/Resources -> Contents/MacOS/GOrca), or the install
+//     folder above orcad-payload;
+//   - a desktop beside a development orcad (development builds only);
+//   - an installed desktop (fixed locations), only when it is the one that made the runtime image
+//     orcad runs from (its device and file number, recorded then) or a file only root could put
+//     there.
+//
+// With expectedDesktopDigest set (a release), each must also be the release's own desktop. None
+// found: a headless orcad.
 func desktopCandidates(orcadPath string) []string {
-	var cands []string
 	if real, err := filepath.EvalSymlinks(orcadPath); err == nil {
 		orcadPath = real
 	}
 	dir := filepath.Dir(orcadPath)
+	var direct []string
 	switch {
 	case filepath.Base(dir) == "Resources" && filepath.Base(filepath.Dir(dir)) == "Contents":
-		cands = append(cands, filepath.Join(filepath.Dir(dir), "MacOS", "GOrca"))
+		direct = append(direct, filepath.Join(filepath.Dir(dir), "MacOS", "GOrca"))
 	case filepath.Base(dir) == "orcad-payload":
-		cands = append(cands, filepath.Join(filepath.Dir(dir), "gorca.exe"), filepath.Join(filepath.Dir(dir), "GOrca.exe"))
-	case filepath.Base(filepath.Dir(dir)) == "runtime-images":
-		// the profile's runtime image: only the fixed locations
-	default:
+		direct = append(direct, filepath.Join(filepath.Dir(dir), "gorca.exe"), filepath.Join(filepath.Dir(dir), "GOrca.exe"))
+	case devBuild && filepath.Base(filepath.Dir(dir)) != "runtime-images":
 		for name := range desktopNames {
-			cands = append(cands, filepath.Join(dir, name))
+			direct = append(direct, filepath.Join(dir, name))
 		}
 	}
-	cands = append(cands, fixedDesktopPaths()...)
+	source, hasSource := orcad.ReadDesktopSource(orcadPath)
 	var out []string
 	seen := map[string]bool{}
-	for _, c := range cands {
+	add := func(c string, installed bool) {
 		real, err := filepath.EvalSymlinks(c)
 		if err != nil || seen[real] || !desktopNames[filepath.Base(real)] {
-			continue
+			return
 		}
 		if fi, err := os.Stat(real); err != nil || !fi.Mode().IsRegular() {
-			continue
+			return
+		}
+		if installed {
+			id, err := orcad.FileIDOf(real)
+			if err != nil || !((hasSource && id == source) || fileOwnedByRoot(real)) {
+				return
+			}
+		}
+		if expectedDesktopDigest != "" {
+			if d, err := orcad.SignatureInvariantDigestHex(real); err != nil || d != expectedDesktopDigest {
+				return
+			}
 		}
 		seen[real] = true
 		out = append(out, real)
+	}
+	for _, c := range direct {
+		add(c, false)
+	}
+	for _, c := range fixedDesktopPaths() {
+		add(c, true)
 	}
 	sort.Strings(out)
 	return out
@@ -141,7 +170,7 @@ func (s *runtimeServer) pairingOfferConsent(ctx context.Context, scope, reach st
 		what = "another computer"
 	}
 	detail := "Pair " + what + " with Orca on this computer. Once paired, it acts as you in Orca: it can see webhook keys, approve tools and change your bots."
-	switch err := askOwner(ctx, "Orca: pair a new device", detail); {
+	switch err := askOwner(ctx, "Orca: pair a new device", "pair "+what, detail); {
 	case err == nil:
 		return true, nil
 	case errors.Is(err, errNoOwnerDialog) && !s.hasDesktop():

@@ -693,6 +693,9 @@ func (s *runtimeServer) botsToolsAdd(ctx context.Context, raw json.RawMessage) (
 		if why := toolCommandRefusal(t.Command[0], home); why != "" {
 			return nil, botErr("invalid_argument", why)
 		}
+		if err := s.confirmCommandTool(ctx, who, b, t, env); err != nil {
+			return nil, err
+		}
 	}
 	t.BotID, t.Version, t.AddedAt, t.Pending = botID, 1, time.Now().UnixMilli(), toolPending(t, who)
 	if t.remote() {
@@ -771,16 +774,7 @@ func (s *runtimeServer) botsToolsUpdate(ctx context.Context, raw json.RawMessage
 			return nil, botErr("forbidden", "Your owner approves a tool in the Orca app")
 		}
 		if !cur.remote() {
-			names := []string{}
-			for k := range s.botToolSecrets(botID)[cur.Name].Env {
-				names = append(names, k)
-			}
-			sort.Strings(names)
-			detail := "Let " + botString(b, "name") + " run this tool (" + cur.Name + "):\n\n" + shellJoin(cur.Command)
-			if len(names) > 0 {
-				detail += "\n\nwith env: " + strings.Join(names, ", ")
-			}
-			if err := s.confirmOwnerAction(ctx, rpcPrincipalOf(ctx), "Orca: approve a tool", detail); err != nil {
+			if err := s.confirmCommandTool(ctx, who, b, cur, s.botToolSecrets(botID)[cur.Name].Env); err != nil {
 				return nil, err
 			}
 		}
@@ -806,6 +800,13 @@ func (s *runtimeServer) botsToolsUpdate(ctx context.Context, raw json.RawMessage
 		_, home, _, _ := s.botHomeOf(ctx, botID)
 		if why := toolCommandRefusal(next.Command[0], home); why != "" {
 			return nil, botErr("invalid_argument", why)
+		}
+		envNow := env
+		if envNow == nil {
+			envNow = s.botToolSecrets(botID)[cur.Name].Env
+		}
+		if err := s.confirmCommandTool(ctx, who, b, next, envNow); err != nil {
+			return nil, err
 		}
 	}
 	if err := s.setToolRow(ctx, botID, cur, next, toolPending(next, who)); err != nil {
@@ -1088,4 +1089,23 @@ func readBoundedFile(path string, max int64) ([]byte, error) {
 		return nil, errors.New("file too large")
 	}
 	return data, nil
+}
+
+// confirmCommandTool: a command's tool that would run at once (added, changed or approved in the
+// Orca app) is confirmed by the owner there; from the desktop, in orcad's own dialog with the
+// command as typed and its env names. From anywhere else it stays pending, so nothing is asked.
+func (s *runtimeServer) confirmCommandTool(ctx context.Context, who string, b botRecord, t botTool, env map[string]string) error {
+	if who != toolCallerApp || t.remote() {
+		return nil
+	}
+	names := make([]string, 0, len(env))
+	for k := range env {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	detail := "Let " + botString(b, "name") + " run this tool (" + t.Name + "):\n\n" + shellJoin(t.Command)
+	if len(names) > 0 {
+		detail += "\n\nwith env: " + strings.Join(names, ", ")
+	}
+	return s.confirmOwnerAction(ctx, rpcPrincipalOf(ctx), "Orca: run a tool", "run tool "+t.Name+": "+filepath.Base(t.Command[0]), detail)
 }
