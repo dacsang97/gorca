@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -324,9 +325,27 @@ const botHomeOriginKey = "homeOrigin"
 
 func botMadeByGOrca(b botRecord) bool { return botString(b, botHomeOriginKey) == "gorca" }
 
-// botNeedsImportNormalization: no GOrca marker and no home under the bots root.
+// botMarkerTrusted: the homeOrigin marker counts only when the record also points into the bots
+// root, through its folder workspace or a real folder <root>/<folder>. A marker copied onto a
+// record that points elsewhere is ignored.
+func botMarkerTrusted(folders []botFolder, b botRecord, botsRoot string) bool {
+	if !botMadeByGOrca(b) {
+		return false
+	}
+	if _, ok := botHomeIn(folders, b, botsRoot); ok {
+		return true
+	}
+	folder := botString(b, "folder")
+	if folder == "" || folder != botFolderSlug(folder) {
+		return false
+	}
+	st, err := os.Lstat(filepath.Join(botsRoot, folder))
+	return err == nil && st.IsDir() && st.Mode()&os.ModeSymlink == 0
+}
+
+// botNeedsImportNormalization: no trusted GOrca marker and no home under the bots root.
 func botNeedsImportNormalization(folders []botFolder, b botRecord, botsRoot string) bool {
-	if botMadeByGOrca(b) {
+	if botMarkerTrusted(folders, b, botsRoot) {
 		return false
 	}
 	_, ok := botHomeIn(folders, b, botsRoot)

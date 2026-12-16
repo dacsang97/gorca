@@ -261,7 +261,7 @@ func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, 
 
 // botHomeStatus is "home_missing" for a GOrca bot whose home folder workspace is gone, else "".
 func botHomeStatus(folders []botFolder, b botRecord, botsRoot string) string {
-	if botMadeByGOrca(b) {
+	if botMarkerTrusted(folders, b, botsRoot) {
 		if _, ok := botHomeIn(folders, b, botsRoot); !ok {
 			return "home_missing"
 		}

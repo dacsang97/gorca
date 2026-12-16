@@ -325,6 +325,7 @@ func TestBotsOrcaImportNeverWritesOrcaAndCopiesOnlySafeFiles(t *testing.T) {
 		"skills/triage/notes.md":    "use ghp_abcdefghijklmnopqrstuvwxyz0123 here\n",
 		"memory/aws.md":             "key AKIAABCDEFGHIJKLMNOP\n",
 		"memory/pk.md":              "-----BEGIN OPENSSH PRIVATE KEY-----\n",
+		"memory/kebab.md":           "uses task-management-skill and risk-assessment-checklist\n",
 	}
 	for rel, data := range files {
 		p := filepath.Join(orcaHome, filepath.FromSlash(rel))
@@ -354,6 +355,7 @@ func TestBotsOrcaImportNeverWritesOrcaAndCopiesOnlySafeFiles(t *testing.T) {
 		"chatSessionId": "orca-chat-1", "chatAgent": "claude",
 		"handedPairedWorkspaces": []any{map[string]any{"environmentId": "e", "worktreeId": "w"}},
 		"futureOrcaField":        "kept",
+		"permissionMode":         "bypassPermissions",
 		"createdAt":              1, "updatedAt": 1,
 	}
 	botsJSON, _ := json.Marshal([]any{orcaBot})
@@ -390,7 +392,7 @@ func TestBotsOrcaImportNeverWritesOrcaAndCopiesOnlySafeFiles(t *testing.T) {
 	if b["status"] != "imported" || b["paused"] != true || b["importedFolder"] != "old-helper" || b["futureOrcaField"] != "kept" {
 		t.Fatalf("imported bot not normalized: %v", b)
 	}
-	for _, k := range []string{"chatSessionId", "chatAgent", "handedPairedWorkspaces", "folderWorkspaceId"} {
+	for _, k := range []string{"chatSessionId", "chatAgent", "handedPairedWorkspaces", "folderWorkspaceId", "permissionMode"} {
 		if _, ok := b[k]; ok {
 			t.Fatalf("imported bot still has %s: %v", k, b)
 		}
@@ -415,7 +417,7 @@ func TestBotsOrcaImportNeverWritesOrcaAndCopiesOnlySafeFiles(t *testing.T) {
 		copied = append(copied, c.(string))
 	}
 	sort.Strings(copied)
-	want := []string{"MEMORY.md", "SOUL.md", "memory/journal/2026-12.md", "memory/notes.md", "skills/triage/SKILL.md"}
+	want := []string{"MEMORY.md", "SOUL.md", "memory/journal/2026-12.md", "memory/kebab.md", "memory/notes.md", "skills/triage/SKILL.md"}
 	if strings.Join(copied, ",") != strings.Join(want, ",") {
 		t.Fatalf("copied %v, want %v", copied, want)
 	}
@@ -446,7 +448,7 @@ func TestBotsOrcaImportNeverWritesOrcaAndCopiesOnlySafeFiles(t *testing.T) {
 	got := snapshotTree(t, home)
 	allowed := map[string]bool{
 		".": true, "SOUL.md": true, "MEMORY.md": true, "AGENTS.md": true, "CLAUDE.md": true, "bot.json": true,
-		"memory": true, "memory/journal": true, "memory/journal/2026-12.md": true, "memory/notes.md": true,
+		"memory": true, "memory/journal": true, "memory/journal/2026-12.md": true, "memory/notes.md": true, "memory/kebab.md": true,
 		"skills": true, "skills/triage": true, "skills/triage/SKILL.md": true,
 	}
 	for rel, v := range got {
@@ -750,5 +752,103 @@ func TestOrcaFoldersRefuseAgentsAndTerminals(t *testing.T) {
 	tm := &terminals{server: e.srv}
 	if _, rpcErr := tm.createLocked(context.Background(), orcarpc.TerminalCreateParams{Cwd: orcaBot}, e.srv.catalog, "", "", nil); rpcErr == nil || rpcErr.Code != "folder_read_only_imported" {
 		t.Fatalf("terminal in an Orca bot home: %+v", rpcErr)
+	}
+}
+
+func TestBotImportSecretScanHasWordBoundaries(t *testing.T) {
+	clean := []string{
+		"uses task-management-skill and risk-assessment-checklist",
+		"the desk-organizer-tool-kit-v2 plan",
+		"a box-xoxo-greeting and an inbox-xoxp-like word",
+		"set the password field in the form",
+		"KAKIAABCDEFGHIJKLMNOPQ is not a key",
+		"see the docs at sk-learn and my_sk_live_example",
+	}
+	for _, s := range clean {
+		if botImportHasSecret([]byte(s)) {
+			t.Errorf("false positive: %q", s)
+		}
+	}
+	secret := []string{
+		"key: sk-proj-abcdefghijklmnopqrstuvwxyz012345",
+		"sk-ant-api03-abcdefghijklmnopqrstuvwx",
+		"STRIPE=sk_live_abcdefghijklmnopqrst",
+		"rk_live_abcdefghijklmnopqrst",
+		"token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+		"xoxb-123456789012-abcdefghij",
+		"xapp-1-A0123456789-abcdefghij",
+		"AKIAABCDEFGHIJKLMNOP",
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
+		"password=hunter2222",
+		"API_KEY: abcdef123456",
+		"-----BEGIN RSA PRIVATE KEY-----",
+	}
+	for _, s := range secret {
+		if !botImportHasSecret([]byte(s)) {
+			t.Errorf("missed secret: %q", s)
+		}
+	}
+}
+
+func TestBotsMarkerPointingOutsideTheRootIsNotTrusted(t *testing.T) {
+	recs, _ := json.Marshal([]any{
+		map[string]any{"id": "copied", "name": "Copied", "folder": "ghost", "homeOrigin": "gorca", "agent": "claude", "paused": false},
+	})
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn, "bots": string(recs)}, nil)
+	b := e.mustCall(t, "bots.list", nil)["bots"].([]any)[0].(map[string]any)
+	if b["status"] != "imported" || b["paused"] != true {
+		t.Fatalf("a marker without a home in the bots root must not count: %v", b)
+	}
+}
+
+func TestRootErrMapsEscapes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink fixtures need a Unix filesystem")
+	}
+	dir := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "out")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "f"), filepath.Join(dir, "lnk")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for _, name := range []string{"out/new.md", "lnk"} {
+		_, err := r.OpenFile(name, os.O_WRONLY|os.O_CREATE, 0o600)
+		if err == nil {
+			t.Fatalf("%s: os.Root allowed an escape", name)
+		}
+		if !errors.Is(rootErr(err), errBotHomeSymlink) {
+			t.Fatalf("%s: rootErr(%v) does not map to the link error on this Go", name, err)
+		}
+	}
+	if err := r.MkdirAll("out/deeper", 0o700); err == nil || !errors.Is(rootErr(err), errBotHomeSymlink) {
+		t.Fatalf("MkdirAll through a link: %v", err)
+	}
+}
+
+func TestRemoveTempFilesLeavesSkillsAlone(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "bots")
+	home := filepath.Join(root, "h")
+	keep := filepath.Join(home, "skills", "a", ".gorca-bot-mine")
+	if err := os.MkdirAll(filepath.Dir(keep), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBotHome(root, home, botRecord{"id": "b", "name": "B"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("a file under skills/ was removed: %v", err)
 	}
 }

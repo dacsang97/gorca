@@ -103,6 +103,12 @@ func normalizeImportedBot(b botRecord) bool {
 			changed = true
 		}
 	}
+	if pm, ok := b["permissionMode"]; ok {
+		if s, _ := pm.(string); !validBotPermissionMode(s) {
+			delete(b, "permissionMode")
+			changed = true
+		}
+	}
 	if f := botString(b, "folder"); f != "" && f != botFolderSlug(f) {
 		b["folder"] = botFolderSlug(f)
 		changed = true
@@ -148,8 +154,22 @@ func botImportSkip(rel string, isDir bool) bool {
 	return false
 }
 
-// botImportSecretText matches key material and well-known token shapes inside a file.
-var botImportSecretText = regexp.MustCompile(`sk-[A-Za-z0-9_\-]{16,}|sk-ant-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[abprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY`)
+// botImportSecretText matches key material and well-known token shapes inside a file. Each
+// shape needs a non-word character (or the start) before it, so kebab-case words that happen to
+// contain "sk-" or "xox" ("task-management-skill") are not secrets.
+var botImportSecretText = regexp.MustCompile(strings.Join([]string{
+	`(?:^|[^A-Za-z0-9_-])sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}`,
+	`(?:^|[^A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`,
+	`(?:^|[^A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{30,}`,
+	`(?:^|[^A-Za-z0-9_])github_pat_[A-Za-z0-9_]{30,}`,
+	`(?:^|[^A-Za-z0-9_-])xox[abprs]-[A-Za-z0-9-]{10,}`,
+	`(?:^|[^A-Za-z0-9_-])xapp-[0-9]-[A-Za-z0-9-]{10,}`,
+	`(?:^|[^A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?:[^A-Za-z0-9]|$)`,
+	`(?:^|[^A-Za-z0-9_])AIza[0-9A-Za-z_\-]{35}`,
+	`(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`,
+	`(?im)(?:^|[^A-Za-z0-9_])(?:password|passwd|api[_-]?key|secret[_-]?key)\s*[:=]\s*\S{6,}`,
+	`-----BEGIN [A-Z ]*PRIVATE KEY`,
+}, "|"))
 
 // botImportHasSecret reports whether a file's content looks like it holds a secret.
 func botImportHasSecret(data []byte) bool {

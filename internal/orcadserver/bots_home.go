@@ -9,10 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 )
@@ -101,8 +101,20 @@ func openBotHomeRoot(botsRoot, home string) (*os.Root, error) {
 }
 
 // rootErr maps os.Root's refusal to leave the root onto the link error callers check.
+// os.Root reports a path that would leave the root with an unexported error ("path escapes from
+// parent"), and a refused final link with ELOOP; TestRootErrMapsEscapes pins both for this Go.
 func rootErr(err error) error {
-	if err != nil && strings.Contains(err.Error(), "escapes") {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, syscall.ELOOP) {
+		return errBotHomeSymlink
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) && pathErr.Err != nil && pathErr.Err.Error() == "path escapes from parent" {
+		return errBotHomeSymlink
+	}
+	if strings.Contains(err.Error(), "path escapes from parent") { // fallback for wrapped forms
 		return errBotHomeSymlink
 	}
 	return err
@@ -247,20 +259,22 @@ func writeHomeFile(botsRoot, home, rel string, data []byte, exclusive bool) erro
 	return writeRootFile(r, rel, data, exclusive)
 }
 
-// removeTempFiles drops temp files an interrupted write left in the home. Links are not followed.
+// removeTempFiles drops temp files an interrupted write left where writeRootFile makes them: the
+// home's top folder and memory/. Nothing else is walked.
 func removeTempFiles(r *os.Root) {
-	_ = fs.WalkDir(r.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+	for _, dir := range []string{".", "memory"} {
+		f, err := r.Open(dir)
 		if err != nil {
-			return nil
+			continue
 		}
-		if d.Type()&fs.ModeSymlink != 0 {
-			return nil
+		entries, _ := f.ReadDir(-1)
+		_ = f.Close()
+		for _, ent := range entries {
+			if ent.Type().IsRegular() && strings.HasPrefix(ent.Name(), botTempPrefix) {
+				_ = r.Remove(filepath.Join(dir, ent.Name()))
+			}
 		}
-		if !d.IsDir() && strings.HasPrefix(d.Name(), botTempPrefix) {
-			_ = r.Remove(filepath.FromSlash(p))
-		}
-		return nil
-	})
+	}
 }
 
 // generatedBotHomeFiles are Orca-owned and rewritten whenever they differ.
