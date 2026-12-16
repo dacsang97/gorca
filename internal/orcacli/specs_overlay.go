@@ -45,6 +45,10 @@ var effectiveCommandSpecs = sync.OnceValue(func() []CommandSpec {
 				cp.Aliases = appendAliasIfMissing(cp.Aliases, []string{"automations", "rm"})
 			}
 		}
+		// GOrca has no bots UI yet: the owner makes a bot to take over another app's from here (P14).
+		if slices.Equal(cp.Path, []string{"bot", "create"}) {
+			cp.AllowedFlags = appendUniqueSortedStrings(cp.AllowedFlags, "import", "import-agent", "import-path")
+		}
 		out[i] = cp
 	}
 	return out

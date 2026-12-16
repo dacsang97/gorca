@@ -1,6 +1,8 @@
 package orcacli
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -92,5 +94,72 @@ func TestBotToolsCommandsMapToTheirMethods(t *testing.T) {
 	m, params, _, _ := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
 	if got := params.(map[string]any); m != "bots.tools.finishSignIn" || got["address"] != "http://127.0.0.1:5/callback?code=x&state=y" || got["name"] != "notion" {
 		t.Errorf("finish: %s %+v", m, params)
+	}
+}
+
+func TestBotImportReadLeavesSecretsOut(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) string {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		_ = os.MkdirAll(filepath.Dir(p), 0o700)
+		_ = os.WriteFile(p, []byte(body), 0o600)
+		return p
+	}
+	soul := write("ws/SOUL.md", "Be kind.\napiKey: abcdefgh12345\nhttps://mcp.example.com/sse?token=abc123\n")
+	write("ws/.env", "X=1")
+	write("ws/credentials/a.md", "x")
+	write("ws/memory/day.md", "notes")
+	write("openclaw.json", `{"botToken":"x"}`)
+	if err := os.Symlink(filepath.Join(dir, "openclaw.json"), filepath.Join(dir, "ws", "innocent.md")); err != nil {
+		t.Fatal(err)
+	}
+	run := func(path string, stdin string) (string, *CLIError) {
+		var out strings.Builder
+		err := runBotImportRead(path, dir, strings.NewReader(stdin), &out)
+		return out.String(), err
+	}
+	out, err := run(soul, "")
+	if err != nil || !strings.Contains(out, "Be kind.") || strings.Contains(out, "abcdefgh12345") || strings.Contains(out, "abc123") || !strings.Contains(out, "2 lines left out") {
+		t.Fatalf("soul: %v\n%s", err, out)
+	}
+	for _, p := range []string{"ws/.env", "ws/credentials/a.md", "openclaw.json", "ws/innocent.md"} {
+		if _, err := run(p, ""); err == nil {
+			t.Errorf("%s was read", p)
+		}
+	}
+	listing, err := run("ws", "")
+	if err != nil || !strings.Contains(listing, ".env  (never read") || !strings.Contains(listing, "credentials/  (never read") || !strings.Contains(listing, "memory/\n") {
+		t.Fatalf("listing: %v\n%s", err, listing)
+	}
+	if out, err := run("-", "name: Molty\ntoken: hunter2hunter2\n"); err != nil || strings.Contains(out, "hunter2") || !strings.Contains(out, "Molty") {
+		t.Fatalf("stdin: %v %s", err, out)
+	}
+	write("bin.dat", "a\x00b")
+	if _, err := run("bin.dat", ""); err == nil {
+		t.Fatal("a binary file was read")
+	}
+}
+
+func TestBotImportCommandsMapToTheirMethods(t *testing.T) {
+	specs := effectiveCommandSpecs()
+	p := NormalizeCommandPositionals(specs, ParseArgs([]string{"bot", "create", "--import", "openclaw", "--import-agent", "main"}, specs))
+	if vErr := ValidateCommandAndFlags(specs, p); vErr != nil {
+		t.Fatalf("flags: %+v", vErr)
+	}
+	m, params, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
+	from, _ := params.(map[string]any)["importedFrom"].(map[string]any)
+	if err != nil || m != "bots.create" || from["app"] != "openclaw" || from["agent"] != "main" {
+		t.Fatalf("create: %s %+v %v", m, params, err)
+	}
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "plan.json"), []byte(`{"app":"OpenClaw","name":"Molty","items":[]}`), 0o600)
+	p = NormalizeCommandPositionals(specs, ParseArgs([]string{"bot", "import", "plan", "--file", "plan.json"}, specs))
+	m, params, _, err = mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, dir, strings.NewReader(""))
+	if plan, _ := params.(map[string]any)["plan"].(map[string]any); err != nil || m != "bots.import.plan" || plan["name"] != "Molty" || params.(map[string]any)["file"] != nil {
+		t.Fatalf("plan: %s %+v %v", m, params, err)
+	}
+	p = NormalizeCommandPositionals(specs, ParseArgs([]string{"bot", "import", "sources"}, specs))
+	if m, _, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader("")); err != nil || m != "bots.import.sources" {
+		t.Fatalf("sources: %s %v", m, err)
 	}
 }

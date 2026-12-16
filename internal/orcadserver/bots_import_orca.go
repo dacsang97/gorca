@@ -11,9 +11,10 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/dacsang97/gorca/internal/botsecret"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 )
@@ -159,22 +160,8 @@ func botImportSkip(rel string, isDir bool) bool {
 	return false
 }
 
-// botImportSecretText matches key material and well-known token shapes inside a file. Each
-// shape needs a non-word character (or the start) before it, so kebab-case words that happen to
-// contain "sk-" or "xox" ("task-management-skill") are not secrets.
-var botImportSecretText = regexp.MustCompile(strings.Join([]string{
-	`(?:^|[^A-Za-z0-9_-])sk-(?:ant-|proj-)?[A-Za-z0-9_\-]{20,}`,
-	`(?:^|[^A-Za-z0-9_])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`,
-	`(?:^|[^A-Za-z0-9_])gh[pousr]_[A-Za-z0-9]{30,}`,
-	`(?:^|[^A-Za-z0-9_])github_pat_[A-Za-z0-9_]{30,}`,
-	`(?:^|[^A-Za-z0-9_-])xox[abprs]-[A-Za-z0-9-]{10,}`,
-	`(?:^|[^A-Za-z0-9_-])xapp-[0-9]-[A-Za-z0-9-]{10,}`,
-	`(?:^|[^A-Za-z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?:[^A-Za-z0-9]|$)`,
-	`(?:^|[^A-Za-z0-9_])AIza[0-9A-Za-z_\-]{35}`,
-	`(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`,
-	`(?im)(?:^|[^A-Za-z0-9_])(?:password|passwd|api[_-]?key|secret[_-]?key)\s*[:=]\s*\S{6,}`,
-	`-----BEGIN [A-Z ]*PRIVATE KEY`,
-}, "|"))
+// botImportSecretText matches key material and well-known token shapes (the shared patterns).
+var botImportSecretText = botsecret.Shape
 
 // botImportHasSecret reports whether a file's content looks like it holds a secret.
 func botImportHasSecret(data []byte) bool {

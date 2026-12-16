@@ -436,6 +436,15 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		return CLIExitCode(vErr, parsed.CommandPath)
 	}
 
+	if strings.Join(parsed.CommandPath, " ") == "bot import read" {
+		// Read here, on this computer: nothing of it goes to orcad.
+		path, _ := parsed.StringFlag("path")
+		if lErr := runBotImportRead(strings.TrimSpace(path), cwd, stdin, stdout); lErr != nil {
+			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
+			return CLIExitCode(lErr, parsed.CommandPath)
+		}
+		return 0
+	}
 	if code, lErr, handled := runLocalSkillsCommand(strings.Join(parsed.CommandPath, " "), parsed, jsonOut, stdout); handled {
 		if lErr != nil {
 			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
@@ -1255,6 +1264,34 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		case "bot reply":
 			// As in Orca: a reply goes to the place that woke the bot, an Orca chat or a connector's.
 			return "connector.reply", p, nil, nil
+		case "bot create":
+			if app, ok := p["import"].(string); ok {
+				from := map[string]any{"app": app}
+				if v, ok := p["importPath"].(string); ok {
+					from["path"] = v
+				}
+				if v, ok := p["importAgent"].(string); ok {
+					from["agent"] = v
+				}
+				delete(p, "import")
+				delete(p, "importPath")
+				delete(p, "importAgent")
+				p["importedFrom"] = from
+			}
+			return "bots.create", p, nil, nil
+		case "bot import sources":
+			return "bots.import.sources", p, nil, nil
+		case "bot import plan", "bot import done":
+			field := strings.TrimPrefix(key, "bot import ")
+			if file := firstFlagOr(parsed, "file", ""); file != "" {
+				card, cErr := readImportCardFile(file, cwd)
+				if cErr != nil {
+					return "", nil, nil, cErr
+				}
+				p[field] = card
+			}
+			delete(p, "file") // without one, orcad says what the card needs
+			return "bots.import." + field, p, nil, nil
 		case "bot tools":
 			return "bots.tools.list", p, nil, nil
 		case "bot tools add":

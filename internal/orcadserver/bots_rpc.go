@@ -43,7 +43,6 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 	"bots.chats.own":            emptyReadStub(map[string]any{"chats": []any{}}),
 	"bots.chats.search":         emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
 	"bots.chats.unseen":         emptyReadStub(map[string]any{"unseen": map[string]any{}}),
-	"bots.import.sources":       emptyReadStub(map[string]any{"sources": []any{}}),
 	"bots.slack.state":          emptyReadStub(map[string]any{"connected": false}),
 	"bots.github.state":         emptyReadStub(map[string]any{"connected": false, "installations": []any{}}),
 	"bots.linear.state":         emptyReadStub(map[string]any{"connected": false, "workspaces": []any{}}),
@@ -322,6 +321,24 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 			out, err = s.botsToolsSetHostMcpServers(ctx, req.Params)
 		}
 		return wrapBots(out, err)
+	case "bots.import.sources", "bots.import.plan", "bots.import.done":
+		if !enabled {
+			if m == "bots.import.sources" {
+				return map[string]any{"sources": []any{}}, nil, true
+			}
+			return nil, errBotsDisabled(), true
+		}
+		var out any
+		var err error
+		switch m {
+		case "bots.import.sources":
+			out, err = s.botsImportSources(ctx)
+		case "bots.import.plan":
+			out, err = s.botsImportPlan(req.Params)
+		case "bots.import.done":
+			out, err = s.botsImportDone(req.Params)
+		}
+		return wrapBots(out, err)
 	case "bots.connectors":
 		if !enabled {
 			return nil, errBotsDisabled(), true
@@ -473,6 +490,7 @@ type botCreateParams struct {
 	Avatar         json.RawMessage `json:"avatar"`
 	AvatarColor    json.RawMessage `json:"avatarColor"`
 	Offer          json.RawMessage `json:"offer"`
+	ImportedFrom   json.RawMessage `json:"importedFrom"`
 }
 
 func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -482,6 +500,22 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 	}
 	if len(p.Offer) > 0 && string(p.Offer) != "false" && string(p.Offer) != "null" {
 		return nil, botErr("not_supported_yet", "Bot offers are not supported in GOrca yet")
+	}
+	// A bot made to take over another app's bot (P14): the owner's, and only from a folder the
+	// sources found (checked before the bots lock: it reads the bots).
+	var from map[string]any
+	if len(p.ImportedFrom) > 0 && string(p.ImportedFrom) != "null" {
+		if _, err := s.itemOwnerCall(ctx, raw); err != nil {
+			return nil, err
+		}
+		f, err := s.checkImportFrom(ctx, p.ImportedFrom)
+		if err != nil {
+			return nil, err
+		}
+		from = f
+		if strings.TrimSpace(p.Name) == "" {
+			p.Name, _ = f["name"].(string)
+		}
 	}
 	name, err := validateBotName(p.Name)
 	if err != nil {
@@ -516,6 +550,9 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		"members":       []any{}, "slack": nil, "linear": nil, "github": nil,
 		"chatSessionId": nil, "firstRun": true, "createdAt": now, "updatedAt": now,
 		botHomeOriginKey: "gorca",
+	}
+	if from != nil {
+		b["importedFrom"] = from
 	}
 	if pm := strings.TrimSpace(p.PermissionMode); pm != "" {
 		if !validBotPermissionMode(pm) {

@@ -375,6 +375,9 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	if first, _ := b["firstRun"].(bool); first && st.Home {
 		parts = append(parts, botFirstRunRules)
+		if kick := botImportKickoff(b); kick != "" {
+			parts = append(parts, kick)
+		}
 		p.firstRun = true
 	}
 	// Every turn: where this chat's code work is, so a follow-up goes to that worker.
