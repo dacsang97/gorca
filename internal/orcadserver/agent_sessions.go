@@ -2023,6 +2023,10 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("bot_permission_mode_not_allowed", "Bot chats run in default, acceptEdits or plan permission mode"), true
 		}
+		if rec.Bot != nil && !validBotOption(p.Key, p.Value) {
+			m.mu.Unlock()
+			return nil, rpcError("bot_option_not_allowed", "Bot chats take only model, effort (low, medium, high, xhigh) and an allowed permission mode"), true
+		}
 		rec.Options[p.Key] = p.Value
 		rec.Sequence++
 		rec.UpdatedAt = now
@@ -2446,6 +2450,10 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 		m.mu.Unlock()
 		return nil, err
 	}
+	if rec.Bot != nil && botPreface.unavailable {
+		m.mu.Unlock()
+		return nil, rpcError("bot_unavailable", "The bot's record could not be read; try again.")
+	}
 	if rec.Bot != nil && (rec.Bot.Retired || botPreface.botGone) {
 		m.mu.Unlock()
 		return nil, rpcError("bot_chat_closed", "This bot chat is closed (replaced by a new Home Chat, or its bot was deleted); it is kept as history only.")
@@ -2612,7 +2620,7 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 	}
 	m.mu.Unlock()
 
-	args := relayAgentArgs(agent, modelOpt, effortOpt, permOpt, addDirs, provSessID, botSession)
+	args := relayAgentArgs(agent, modelOpt, effortOpt, permOpt, addDirs, provSessID, botSession, cwd)
 
 	instID := ""
 	if ident := m.server.currentIdentity(); ident != nil {
@@ -4678,9 +4686,17 @@ var _ = slices.Clone[[]string]
 // relayAgentArgs is the agent CLI's command line for a structured session. A bot chat never runs
 // with permissions bypassed or a full-auto sandbox, whatever mode reaches here, and its claude
 // reads only the user's own settings (not the project settings a bot could write in its home).
-func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID string, botSession bool) []string {
-	if botSession && !validBotPermissionMode(permOpt) {
-		permOpt = "default"
+func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID string, botSession bool, botHome string) []string {
+	if botSession {
+		if !validBotPermissionMode(permOpt) {
+			permOpt = "default"
+		}
+		if !validBotOption("model", modelOpt) {
+			modelOpt = ""
+		}
+		if !validBotOption("effort", effortOpt) {
+			effortOpt = ""
+		}
 	}
 	var args []string
 	if agent == "claude" {
@@ -4692,7 +4708,9 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 			"--permission-prompt-tool", "stdio",
 		}
 		if botSession {
-			args = append(args, "--setting-sources", "user")
+			// Only the user's own settings, an explicit mode (never the owner's defaultMode), no
+			// allow rules of the bot's own, and no edits to what the agent loads in its home.
+			args = append(args, "--setting-sources", "user", "--settings", botClaudeSettings(botHome), "--permission-mode", permOpt)
 		}
 		if modelOpt != "" {
 			args = append(args, "--model", modelOpt)
@@ -4700,7 +4718,9 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 		if effortOpt != "" {
 			args = append(args, "--effort", effortOpt)
 		}
-		if permOpt == "yolo" || permOpt == "bypassPermissions" || permOpt == "full-access" {
+		if botSession {
+			// set above
+		} else if permOpt == "yolo" || permOpt == "bypassPermissions" || permOpt == "full-access" {
 			args = append(args, "--dangerously-skip-permissions")
 		} else if permOpt != "" && permOpt != "default" {
 			args = append(args, "--permission-mode", permOpt)
@@ -4721,6 +4741,11 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 	}
 	if effortOpt != "" {
 		args = append(args, "-c", "model_reasoning_effort="+effortOpt)
+	}
+	if botSession {
+		// A bot always asks before leaving its sandbox, and writes only in its workspace.
+		args = append(args, "-c", `approval_policy="on-request"`, "-c", `sandbox_mode="workspace-write"`)
+		return append(args, "app-server")
 	}
 	switch permOpt {
 	case "yolo", "bypassPermissions", "full-access":

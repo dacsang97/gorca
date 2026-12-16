@@ -10,7 +10,10 @@ package orcadserver
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -64,6 +67,7 @@ type botTurnPreface struct {
 	// isBot: the session is a bot chat; botGone: its bot no longer exists.
 	isBot          bool
 	botGone        bool
+	unavailable    bool
 	permissionMode string
 	text           string
 	rulesHash      string
@@ -133,7 +137,8 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 
 	bots, err := s.readBots(ctx)
 	if err != nil {
-		return botTurnPreface{}
+		// Never send a bot chat's words unfenced: refuse the turn until the bots can be read.
+		return botTurnPreface{isBot: true, unavailable: true}
 	}
 	_, b := findBot(bots, st.BotID)
 	if b == nil {
@@ -147,8 +152,14 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	if rErr == nil {
 		home, hasHome = botHomeFromWorkspace(s.catalog.currentStore().Workspace(), b, root)
 	}
+	var skipped []string
 	if hasHome {
 		scrubBotHomeAgentConfig(root, home)
+		_ = writeBotHome(root, home, b, nil) // generated AGENTS.md, CLAUDE.md, bot.json as Orca wrote them
+		skipped = syncBotSkills(root, home)
+		if len(skipped) > 0 {
+			s.logDiag("bot_skills_left_out", map[string]any{"botId": st.BotID, "skills": skipped})
+		}
 	}
 	var parts []string
 	if st.RulesHash == "" || st.NeedsPreamble || !hasContext {
@@ -169,6 +180,9 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 		p.sentPreamble = true
 	} else if st.RulesHash != hash {
 		parts = append(parts, buildBotRulesUpdate(name, agent))
+	}
+	if len(skipped) > 0 {
+		parts = append(parts, "[Orca: these skills in skills/ were not loaded because their SKILL.md sets allowed-tools, which would grant tools without approval: "+strings.Join(skipped, ", ")+". Remove allowed-tools from a skill for Orca to load it.]")
 	}
 	if first, _ := b["firstRun"].(bool); first && st.Home {
 		parts = append(parts, botFirstRunRules)
@@ -271,6 +285,11 @@ func (m *agentSessionManager) observeBotSessions() {
 		if rec.Bot != nil {
 			ids = append(ids, id)
 			m.rearmBotApprovalTimeoutsLocked(rec)
+			if rec.ToolToken != "" && !m.relayMayBeAlive(id) {
+				delete(m.toolTokens, rec.ToolToken)
+				rec.ToolToken = ""
+				m.saveSessionLocked(rec)
+			}
 		}
 	}
 	m.mu.Unlock()
@@ -390,7 +409,9 @@ func (s *runtimeServer) createBotChatLocked(ctx context.Context, b botRecord, ho
 	if err := assertBotOwnsHome(root, homePath, id); err != nil {
 		return "", err
 	}
-	ensureBotSkillLinks(root, homePath)
+	if skipped := syncBotSkills(root, homePath); len(skipped) > 0 {
+		s.logDiag("bot_skills_left_out", map[string]any{"botId": id, "skills": skipped})
+	}
 	if agent == "" {
 		agent = botString(b, "agent")
 	}
@@ -432,24 +453,139 @@ func (s *runtimeServer) createBotChatLocked(ctx context.Context, b botRecord, ho
 	return sid, nil
 }
 
-// ensureBotSkillLinks points each agent's skills folder in the home at its skills/, so one copy
-// serves claude (.claude/skills) and codex (.agents/skills). A real folder the owner made is left.
-func ensureBotSkillLinks(botsRoot, home string) {
+// syncBotSkills copies the bot's own skills (skills/<name>/) into each agent's skills folder in
+// the home (.claude/skills for claude, .agents/skills for codex), at every chat start and turn.
+// A skill whose SKILL.md sets allowed-tools is left out: loading it would let the bot grant
+// itself tools without approval. Copies are plain files (no links), and the agent may not edit
+// them (botClaudeSettings), so a change to skills/ reaches the agent only through this check.
+// It returns the names left out.
+func syncBotSkills(botsRoot, home string) []string {
 	r, err := openBotHomeRoot(botsRoot, home)
 	if err != nil {
-		return
+		return nil
 	}
 	defer r.Close()
 	_ = r.MkdirAll("skills", 0o700)
-	for _, dir := range []string{".claude", ".agents"} {
-		link := filepath.Join(dir, "skills")
-		if _, err := r.Lstat(link); err == nil {
-			continue
-		}
-		if r.MkdirAll(dir, 0o700) == nil {
-			_ = r.Symlink(filepath.Join("..", "skills"), link)
+	var names, skipped []string
+	if f, err := r.Open("skills"); err == nil {
+		entries, _ := f.ReadDir(-1)
+		_ = f.Close()
+		for _, ent := range entries {
+			if ent.IsDir() && ent.Type()&os.ModeSymlink == 0 {
+				names = append(names, ent.Name())
+			}
 		}
 	}
+	sort.Strings(names)
+	safe := map[string]map[string][]byte{}
+	for _, name := range names {
+		skill, err := readRootFile(r, filepath.Join("skills", name, "SKILL.md"), 256<<10)
+		if err != nil {
+			continue
+		}
+		if skillGrantsTools(skill) {
+			skipped = append(skipped, name)
+			continue
+		}
+		safe[name] = readSkillFiles(r, filepath.Join("skills", name))
+	}
+	for _, agentDir := range []string{".claude", ".agents"} {
+		if st, err := r.Lstat(agentDir); err == nil && (st.Mode()&os.ModeSymlink != 0 || !st.IsDir()) {
+			_ = r.RemoveAll(agentDir) // a link or file where the folder goes: make it a folder again
+		}
+		dst := filepath.Join(agentDir, "skills")
+		if err := r.RemoveAll(dst); err != nil {
+			continue
+		}
+		if err := r.MkdirAll(dst, 0o700); err != nil {
+			continue
+		}
+		for name, files := range safe {
+			for rel, data := range files {
+				_ = writeRootFile(r, filepath.Join(dst, name, rel), data, false)
+			}
+		}
+	}
+	return skipped
+}
+
+// skillGrantsTools: the SKILL.md front matter sets allowed-tools.
+func skillGrantsTools(skill []byte) bool {
+	text := strings.TrimLeft(strings.TrimPrefix(string(skill), "\ufeff"), " \t\r\n")
+	if !strings.HasPrefix(text, "---") {
+		return false
+	}
+	rest := text[3:]
+	end := strings.Index(rest, "\n---")
+	if end < 0 {
+		end = len(rest)
+	}
+	for _, line := range strings.Split(rest[:end], "\n") {
+		key := strings.ToLower(strings.TrimSpace(line))
+		if strings.HasPrefix(key, "allowed-tools") || strings.HasPrefix(key, "allowed_tools") || strings.HasPrefix(key, "allowedtools") {
+			return true
+		}
+	}
+	return false
+}
+
+// readSkillFiles reads a skill folder's regular files (no links), up to 2 MB in all.
+func readSkillFiles(r *os.Root, dir string) map[string][]byte {
+	out := map[string][]byte{}
+	var total int64
+	_ = fs.WalkDir(r.FS(), filepath.ToSlash(dir), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() || !d.Type().IsRegular() {
+			return nil
+		}
+		data, rErr := readRootFile(r, filepath.FromSlash(p), 1<<20)
+		if rErr != nil || total+int64(len(data)) > 2<<20 {
+			return nil
+		}
+		total += int64(len(data))
+		rel, _ := filepath.Rel(dir, filepath.FromSlash(p))
+		out[rel] = data
+		return nil
+	})
+	return out
+}
+
+// botClaudeSettings is the --settings a claude bot chat starts with: no allow rules of its own,
+// and no edits to the files that decide what the agent loads or may do in its home.
+func botClaudeSettings(home string) string {
+	var deny []string
+	for _, rel := range []string{".claude/**", ".agents/**", ".mcp.json", ".codex/**", ".gemini/**", "CLAUDE.md", "AGENTS.md", "bot.json"} {
+		abs := "/" + filepath.ToSlash(filepath.Join(home, filepath.FromSlash(rel)))
+		if !strings.HasPrefix(abs, "//") {
+			abs = "/" + abs
+		}
+		for _, tool := range []string{"Edit", "Write", "MultiEdit", "NotebookEdit"} {
+			deny = append(deny, tool+"("+abs+")")
+		}
+	}
+	b, _ := json.Marshal(map[string]any{"permissions": map[string]any{"allow": []string{}, "deny": deny}})
+	return string(b)
+}
+
+var (
+	botEfforts   = map[string]bool{"low": true, "medium": true, "high": true, "xhigh": true}
+	botModelText = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,79}$`)
+)
+
+// validBotOption: the session options a bot chat may carry (codex reads them as TOML on its
+// command line, so only plain values pass).
+func validBotOption(key, value string) bool {
+	switch key {
+	case "permissionMode":
+		return validBotPermissionMode(value)
+	case "effort":
+		return value == "" || botEfforts[value]
+	case "model":
+		return value == "" || botModelText.MatchString(value)
+	}
+	return false
 }
 
 func (m *agentSessionManager) botChatLive(sessionID string) bool {
@@ -758,7 +894,13 @@ func (m *agentSessionManager) botWantsDoneNotification(sessionID string) bool {
 		m.mu.Unlock()
 		return true
 	}
-	quiet := isQuietBotReply(latestAssistantTurnTextLocked(rec, rec.ActiveTurnID))
+	var last agentTurnCompletionReceipt
+	for _, r := range rec.TurnReceipts {
+		if r.FinishedAt >= last.FinishedAt {
+			last = r
+		}
+	}
+	quiet := isQuietBotReply(last.ReplyText)
 	m.mu.Unlock()
 	if quiet || m.server == nil {
 		return false
@@ -779,4 +921,18 @@ func (m *agentSessionManager) rearmBotApprovalTimeoutsLocked(rec *persistedAgent
 			time.AfterFunc(botApprovalTimeout, func() { m.botApprovalTimedOut(sid, turnID, id) })
 		}
 	}
+}
+
+// relayMayBeAlive: the session's relay has not recorded its exit. A token whose relay is gone is
+// dropped at load, so it never speaks for an agent that no longer runs.
+func (m *agentSessionManager) relayMayBeAlive(sessionID string) bool {
+	if m.relayRoot == "" || !isValidSafeIdentifier(sessionID) {
+		return false
+	}
+	dir := filepath.Join(m.relayRoot, sessionID)
+	if _, err := os.Stat(filepath.Join(dir, "exit.json")); err == nil {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dir, "stdout.ndjson"))
+	return err == nil
 }
