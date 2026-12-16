@@ -198,6 +198,10 @@ func TestLookAroundSettingsKeepSecretsUnread(t *testing.T) {
 		claudeAbsRule("Read", filepath.Join(owner, ".ssh/**")), claudeAbsRule("Read", filepath.Join(owner, ".aws/**")),
 		claudeAbsRule("Read", filepath.Join(owner, ".config/gh/**")), claudeAbsRule("Read", filepath.Join(owner, ".netrc")),
 		claudeAbsRule("Read", filepath.Join(owner, ".kube/**")), claudeAbsRule("Read", "/**/.env*"),
+		claudeAbsRule("Read", filepath.Join(owner, ".codex/auth.json")), claudeAbsRule("Read", filepath.Join(owner, ".git-credentials")),
+		claudeAbsRule("Read", filepath.Join(owner, ".npmrc")), claudeAbsRule("Read", filepath.Join(owner, ".pypirc")),
+		claudeAbsRule("Read", filepath.Join(owner, ".config/gcloud/**")), claudeAbsRule("Read", filepath.Join(owner, ".azure/**")),
+		claudeAbsRule("Read", filepath.Join(owner, ".*_history")), claudeAbsRule("Read", filepath.Join(owner, ".claude/.credentials.json")),
 		claudeAbsRule("Read", filepath.Join(root, "terminal-token.key")), claudeAbsRule("Read", filepath.Join(root, "profiles", "p1", "bots.db")),
 		claudeAbsRule("Read", filepath.Join(root, "profiles", "p1", "webhook-secrets.json")), claudeAbsRule("Read", filepath.Join(root, "relay", "**")),
 		claudeAbsRule("Read", filepath.Join(root, "profiles", "p1", "bots", "beta", "**")),
@@ -216,7 +220,11 @@ func TestLookAroundSettingsKeepSecretsUnread(t *testing.T) {
 	}
 	// Every bot chat: no edits to .git or .gitattributes in its home.
 	b := botClaudeSettings(home)
-	for _, want := range []string{claudeAbsRule("Edit", filepath.Join(home, ".git/**")), claudeAbsRule("Write", filepath.Join(home, ".gitattributes"))} {
+	for _, want := range []string{
+		claudeAbsRule("Edit", filepath.Join(home, ".git/**")), claudeAbsRule("Write", filepath.Join(home, ".gitattributes")),
+		claudeAbsRule("Write", filepath.Join(home, ".git")), claudeAbsRule("Edit", filepath.Join(home, "**/.git/**")),
+		claudeAbsRule("Write", filepath.Join(home, "**/.gitattributes")),
+	} {
 		if !strings.Contains(b, want) {
 			t.Errorf("bot settings lack %s: %s", want, b)
 		}
@@ -459,5 +467,16 @@ func TestLookAroundRunsOncePerSlot(t *testing.T) {
 	e.srv.reconcileLookArounds(ctx)
 	if st := e.srv.lookStateOf(ctx, e.alpha); st.RunningSession.Valid || !strings.Contains(st.Error.String, "restarted") {
 		t.Fatalf("after a restart: %+v", st)
+	}
+}
+
+func TestLookAroundEnvKeepsGitOut(t *testing.T) {
+	e := newMailEnv(t)
+	env := spawnExtraEnv("tt_x", true, e.m, "/bots/alpha")
+	if env["GIT_DIR"] != os.DevNull || env["GIT_CEILING_DIRECTORIES"] != "/bots/alpha" || env["PATH"] == "" {
+		t.Fatalf("look env: %v", env)
+	}
+	if env := spawnExtraEnv("tt_x", false, e.m, "/bots/alpha"); len(env) != 1 {
+		t.Fatalf("a bot chat's env: %v", env)
 	}
 }

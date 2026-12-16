@@ -119,7 +119,11 @@ func lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, botHome, orcadR
 }
 
 // lookAroundSecretPaths: the owner's files a look never reads, under their home folder.
-var lookAroundSecretPaths = []string{".ssh/**", ".aws/**", ".config/gh/**", ".gnupg/**", ".netrc", ".docker/config.json", ".kube/**"}
+var lookAroundSecretPaths = []string{
+	".ssh/**", ".aws/**", ".config/gh/**", ".gnupg/**", ".netrc", ".docker/config.json", ".kube/**",
+	".codex/auth.json", ".git-credentials", ".npmrc", ".pypirc", ".config/gcloud/**", ".azure/**", ".*_history",
+	".claude/.credentials.json",
+}
 
 func ownerHomeDir() string {
 	h, _ := os.UserHomeDir()

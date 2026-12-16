@@ -4864,6 +4864,9 @@ func spawnExtraEnv(readOnly bool, m *agentSessionManager, home string) map[strin
 	env := map[string]string{}
 	if readOnly {
 		env["PATH"] = lookAroundPATH(m.lookAroundBins(), home)
+		// git is not a look's; should anything start it, it finds no repository.
+		env["GIT_DIR"] = os.DevNull
+		env["GIT_CEILING_DIRECTORIES"] = home
 	}
 	return env
 }
