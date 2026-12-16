@@ -199,7 +199,9 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 
 **Moved from P2 to P3:** the wake when a background task finishes (claude `task_notification` while idle), settling the mail request a turn answered, and resending the preamble after a failed resume.
 
-### P3: Mail to bots (review #7, #13)
+### P3: Mail to bots (review #7, #13) — draft #174
+
+**As built:** as below, plus the three items moved from P2. Ids are kept on the session record (`DeliveredMail`), saved synchronously before submit. A question or handoff answered only in the chat goes back to the sender; a turn that could not finish tells the sender. A structured session sends as `orca_session_id:<id>`, proven by its tool token, so the workers it starts report to it.
 
 **Addressing.** `orchestration send --to bot:<name|id>` takes `[--chat new|<id>] [--item n]`:
 - no `--chat` goes to the Home Chat;
