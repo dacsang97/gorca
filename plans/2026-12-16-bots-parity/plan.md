@@ -36,7 +36,7 @@ All of it runs locally in `orcad`. Orca Cloud is not required.
   - **Read** methods (list, show, read, state, history, …) get an **empty result with the right shape** until their phase lands.
   - **Write** methods in the table that are not built yet (`groups.send`, `memory.forget/edit`, `tools.add`, `suggestions.start`, …) return an RPC **error** `not_supported_yet` (Orca's error envelope, so mobile shows its failure copy). They never return `{"ok":true}`, which would pretend a write happened.
   - P1 has a test that every listed read method returns its shape and every listed write method returns `not_supported_yet`.
-  - Unknown `bots.*` methods outside the table keep today's default (`ok`) so nothing else on mobile breaks. A debug log line records them.
+  - Unknown `bots.*` methods outside the tables refuse too (`bots_disabled` while off, else `not_supported_yet`), never `ok`; a test checks every mobile-allowed `bots.*` method in the RPC catalog is in a table.
 - **`bots.enabled` guard** at the **RPC layer** (review #4):
   - It is off by default.
   - While it is off, every write (`bots.create/update/delete`, chat, items and the rest) returns `bots_disabled`. Reads return empty lists.
