@@ -472,11 +472,11 @@ func TestLookAroundRunsOncePerSlot(t *testing.T) {
 
 func TestLookAroundEnvKeepsGitOut(t *testing.T) {
 	e := newMailEnv(t)
-	env := spawnExtraEnv("tt_x", true, e.m, "/bots/alpha")
+	env := spawnExtraEnv(true, e.m, "/bots/alpha")
 	if env["GIT_DIR"] != os.DevNull || env["GIT_CEILING_DIRECTORIES"] != "/bots/alpha" || env["PATH"] == "" {
 		t.Fatalf("look env: %v", env)
 	}
-	if env := spawnExtraEnv("tt_x", false, e.m, "/bots/alpha"); len(env) != 1 {
+	if env := spawnExtraEnv(false, e.m, "/bots/alpha"); len(env) != 0 {
 		t.Fatalf("a bot chat's env: %v", env)
 	}
 }

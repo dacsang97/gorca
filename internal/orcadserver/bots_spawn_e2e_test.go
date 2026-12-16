@@ -228,3 +228,50 @@ func TestABotAutomationRunIsTheBotsChat(t *testing.T) {
 		t.Fatalf("the run's chat:\n%s", got)
 	}
 }
+
+// A real look-around run: its agent gets the read-only token and the fixed PATH; through the real
+// orca CLI a suggestion goes in, a write is refused.
+func TestARealLookAroundRunReadsAndSuggestsOnly(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "out")
+	t.Setenv("E2E_OUT", out)
+	r := startE2ERuntime(t, `  case "$line" in *'Look around'*)
+    { printf 'path=%s\n' "$PATH"
+      "$ORCA_CLI_COMMAND" bot suggest --title 'Review acme/web#12' --why 'It waits on you.' --ask 'Please review it' 2>&1
+      printf '%s\n' '--- write:'
+      "$ORCA_CLI_COMMAND" bot item add --title 'nope' 2>&1
+    } > "$E2E_OUT.tmp"; mv "$E2E_OUT.tmp" "$E2E_OUT" ;;
+  esac`)
+	var made struct {
+		Bot map[string]any `json:"bot"`
+	}
+	r.call(t, "bots.create", map[string]any{"name": "Alpha"}, &made)
+	id := made.Bot["id"]
+	r.call(t, "bots.lookAround.set", map[string]any{"botId": id, "on": true}, nil)
+	var look map[string]any
+	r.call(t, "bots.lookAround.lookNow", map[string]any{"botId": id}, &look)
+	got := waitFile(t, out)
+	if !strings.Contains(got, "read_only_run") && !strings.Contains(got, "can only read") {
+		t.Fatalf("a write from a look was not refused:\n%s", got)
+	}
+	var items struct {
+		Items []map[string]any `json:"items"`
+	}
+	r.call(t, "bots.items.owner.list", map[string]any{"botId": id}, &items)
+	if len(items.Items) != 0 {
+		t.Fatalf("a look added an item: %+v", items.Items)
+	}
+	var activity struct {
+		UpNext struct {
+			Items []map[string]any `json:"items"`
+		} `json:"upNext"`
+	}
+	r.call(t, "bots.activity", map[string]any{"botId": id}, &activity)
+	if len(activity.UpNext.Items) != 1 || activity.UpNext.Items[0]["title"] != "Review acme/web#12" {
+		t.Fatalf("Up next: %+v\nthe look said:\n%s", activity.UpNext.Items, got)
+	}
+	for _, dir := range strings.Split(strings.SplitN(strings.SplitN(got, "path=", 2)[1], "\n", 2)[0], ":") {
+		if strings.Contains(dir, "/bots/") {
+			t.Fatalf("a look's PATH holds a folder in a bot's home: %s", dir)
+		}
+	}
+}
