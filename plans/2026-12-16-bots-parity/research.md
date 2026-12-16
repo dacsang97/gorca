@@ -127,9 +127,9 @@ At turn end (`bot-turn-ended.ts`), Orca settles the request (answered, or quiet 
 2. Events: GitHub through the local `gh` poller and webhooks through a local endpoint cover most of what bots wake on. Slack, Linear and Telegram are optional local-credential connectors. Discord, sharing and cloud push are out.
 3. Keep the profile, bots root and `bots.db` separate from Orca's `~/.orca/bots`, so GOrca and Orca never write into the same bot home.
 
-## 8. Orca Mobile: bots methods its screens call
+## 9. Orca Mobile: bots methods its screens call
 
-This is a string match of `bots.*` method names in `stablyai/orca/mobile` against the runtime's RPC method list, done on 2026-12-16. A few may be i18n keys with the same names, so P1 checks the list against a live client.
+This is a string match of `bots.*` method names in `stablyai/orca/mobile` against the runtime's RPC method list, done on 2026-12-16. A few may be i18n keys with the same names, so P1 verifies the list against a paired phone as part of its done-means (plan.md, P1 "Mobile check").
 
 `bots.list, roster, agentChoices, create, update, delete, avatar.read, avatar.upload, chat.open, chat.reset, chatTree, chats, chats.open, chats.own, chats.search, session.start, request.outcome, sendRunAgain, kickoff.retry, activity, items.owner.list, items.owner.show, items.owner.comment, items.owner.status, items.owner.snooze, items.owner.opened, memory.edit, memory.forget, memory.history, memory.undo, tidyUp.get, tidyUp.now, tidyUp.undo, lookAround.lookNow, suggestions.start, suggestions.dismiss, upNext.seen, upNext.unseen, groups.create, groups.list, groups.read, groups.send, groups.stop, groups.newThread, groups.update, groups.delete, groups.reorder, groups.turnRows, tools.list, tools.add, tools.remove, tools.connect, tools.details, import.sources, takeOver, offer.answer, composio.apps, connect.start, slack.state, github.state, linear.state, access.list, access.decide, access.redeem, share.status, share.view`
 

@@ -32,10 +32,11 @@ All of it runs locally in `orcad`. Orca Cloud is not required.
 - **One PR per phase.** Each PR branches from `origin/main`, has tests, and passes `go test ./...`, `golangci-lint` and CI.
 - **Speak Orca's wire format.** `bots.*` and `webhooks.*` take Orca's params and return Orca's result shapes, from `src/shared/rpc-contract/bots-*.ts`. Each phase adds parity tests for the methods it builds.
 - **Mobile parity from P1** (review #4):
-  - P1 freezes the list of methods Orca Mobile's Bots screens call (research.md §8) into a Go table.
-  - Each method gets an **empty stub with the right shape** until its phase lands. P1 has a test that every listed method returns its shape.
-  - The default branch keeps answering `ok` for unknown `bots.*` methods. It does **not** switch to `method_not_supported`, because that would break mobile screens.
-  - Unimplemented write methods are recorded in a debug log line.
+  - P1 freezes the list of methods Orca Mobile's Bots screens call (research.md §9) into a Go table.
+  - **Read** methods (list, show, read, state, history, …) get an **empty result with the right shape** until their phase lands.
+  - **Write** methods in the table that are not built yet (`groups.send`, `memory.forget/edit`, `tools.add`, `suggestions.start`, …) return an RPC **error** `not_supported_yet` (Orca's error envelope, so mobile shows its failure copy). They never return `{"ok":true}`, which would pretend a write happened.
+  - P1 has a test that every listed read method returns its shape and every listed write method returns `not_supported_yet`.
+  - Unknown `bots.*` methods outside the table keep today's default (`ok`) so nothing else on mobile breaks. A debug log line records them.
 - **`bots.enabled` guard** at the **RPC layer** (review #4):
   - It is off by default.
   - While it is off, every write (`bots.create/update/delete`, chat, items and the rest) returns `bots_disabled`. Reads return empty lists.
@@ -87,13 +88,15 @@ The core is P1–P8: about **23.5 base days plus 10.5 padding, so about 34 days*
 - Name rules: at most 64 characters, no control characters, unique case-insensitively. The default name is "New bot", then "New bot 2", and so on.
 - All writes go through one serialized controller.
 
-**Already imported Orca records.** Profile import already copies the `bots` domain (`profile/import.go:735`, `scrubMachineBoundSafeStorageBlobsTx`) and old sessions (`importLegacySQLiteSessions`). On first load, any record GOrca did not create itself (no `gorcaHome: true` marker) is **normalized**:
+**Already imported Orca records.** Profile import already copies the `bots` domain (`profile/import.go:735`, `scrubMachineBoundSafeStorageBlobsTx`) and old sessions (`importLegacySQLiteSessions`). On load, a record counts as **imported from Orca** when its home does not resolve under `<profileRoot>/bots`. That means its `folderWorkspaceId` names no folder workspace whose path is under the bots root (Orca's homes are under `~/.orca/bots`), or it has no such workspace at all. Detection uses the path, not a marker, so a bot made earlier by GOrca's old `bots.create` stub (no home) is treated the same way: it has no home, so it cannot run, and it needs one created. Such records are **normalized**:
 - `status: imported`, `paused: true`;
 - `chatSessionId`, `chatStartedAt` and `chatAgent` cleared, along with every Orca session or dispatch id in the record (`handedPairedWorkspaces`, `cancelledWaits`, `acceptedOffers`, `homePermissionFollowed` keys);
 - `folderWorkspaceId` cleared;
 - `folder` kept only as a slug.
 
 An imported record has **no home** until the user runs "Import Orca bots" or recreates the home. `bots.list` shows it as imported and paused, and `bots.chat.open` on it returns `bot_imported_needs_home` without creating anything.
+
+**Imported sessions.** Sessions that came in through `importLegacySQLiteSessions` with a cwd under `~/.orca/**` (any Orca bots root or Orca data path) are **history only**. `agentSession.send`, resume and relay respawn refuse them with `session_read_only_imported`, and `history`/`item` still work. The refusal sits in `agentSessionManager`, so it covers every caller, not only bots.
 
 **Home.**
 - Path: `<profileRoot>/bots/<slug>`, a folder workspace in a hidden "Bots" project group.
@@ -123,9 +126,15 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 **Tests.**
 - CRUD round-trip, leaving no folder or workspace behind.
 - An Orca-written record loads and normalizes.
-- **Import safety:** build a fake `~/.orca/bots` in a tempdir, holding a bot with SOUL, MEMORY, `tools.json`, a credential file and a symlink to `/etc`. Import the profile, then run `bots.list` and `bots.chat.open` (expect `bot_imported_needs_home`), then "Import Orca bots", then `bots.chat.open`. Check that every byte under the fake `~/.orca` is unchanged (SHA-256 before and after), that the GOrca home holds only the allowed files, and that the symlink was not followed.
+- **Import safety:** build a fake `~/.orca/bots` in a tempdir, holding a bot with SOUL, MEMORY, `tools.json`, a credential file and a symlink to `/etc`, plus an imported session whose cwd is under the fake `~/.orca`. Import the profile, then run `bots.list` and `bots.chat.open` (expect `bot_imported_needs_home`). Send to the imported session (expect `session_read_only_imported`). Then run "Import Orca bots", then `bots.chat.open`. Check that every byte under the fake `~/.orca` is unchanged (SHA-256 before and after), that the GOrca home holds only the allowed files, and that the symlink was not followed.
 - A home path outside the root, or a symlinked home, is refused.
-- Every mobile-listed method returns its shape. The guard returns `bots_disabled` for writes.
+- Every mobile-listed read method returns its shape, and every unbuilt write method returns `not_supported_yet`. The guard returns `bots_disabled` for writes.
+
+**Mobile check (done-means for P1).**
+- With a P1 build on a temporary profile, pair Orca Mobile and open its Bots screens (list, a bot, items, chats, settings).
+- Capture each `bots.*`/`webhooks.*` method the phone calls from orcad's RPC debug log.
+- **Done when:** every method the phone called is in the stub table, no screen shows a raw error except where a write returns `not_supported_yet`, and research.md §9 is updated with the observed list (and anything removed that the phone never called).
+- This needs the owner's phone to pair with the temporary profile. The P1 PR states exactly what to tap and records the result; nobody else operates the phone.
 
 ### P2: Home Chat and agent loop core (review #5, #6, #10, #12)
 
@@ -189,7 +198,7 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 - When the session is busy, the mail joins that session's queued-turn list under the same lock.
 - The message is marked `Woken` only after `submitTurn` succeeds.
 
-**Write order.** Orchestration state is saved (message stored, `woken=false`) **before** the turn is submitted. After a crash, mail with `woken=false` is delivered once on start. A per-message `deliveryId` is stamped in the turn header and recorded in the session, so a retry after a crash between submit and save is seen and skipped.
+**Write order.** Orchestration state is saved (message stored, `woken=false`) **before** the turn is submitted. After a crash, mail with `woken=false` is delivered once on start. A per-message `deliveryId` is stamped in the turn header. It is recorded **synchronously** before the turn goes to the relay, in one of two places. Either it goes on the session record through `saveSessionLocked` (`agent_sessions.go:714`) under the same lock as the submit, not through the debounced `dirtySessions` save. Or it goes in a `bots.db` `deliveries` table, committed before submit. A retry after a crash between submit and the orchestration save then finds the id and skips the turn.
 
 **Routing and lifecycle.**
 - Mail for a closed chat goes to the Home Chat.
@@ -268,7 +277,7 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 
 **Author filter** (review #2).
 - Every event has an author (login and id).
-- An event **wakes a bot only if its author is allowed**: the owner (`gh api user`), a GitHub `members` entry on the bot (Who can ask), or, by default, a repository collaborator with write or higher (`repos/{r}/collaborators/{u}/permission`, cached 10 min).
+- An event **wakes a bot only if its author is allowed**: the owner (`gh api user`), a GitHub `members` entry on the bot (Who can ask), or, by default, a repository collaborator with write or higher (`repos/{r}/collaborators/{u}/permission`, cached 10 min). If that call returns 403, 404 or any error, the author counts as **not allowed**. Negative results are cached too (10 min), so a failing lookup is not retried on every event.
 - GitHub's own state events (CI result, conflict, merge, close) count as the PR's, so the filter does not apply to them.
 - An event from anyone else either does nothing, or, in a per-bot "tell owner" mode, starts a turn with a **notify-only** note: no actions, just report who asked for what.
 - The author's identity and whether they are allowed go into the turn note, with the event body fenced as untrusted content.
@@ -332,6 +341,7 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 ### P12: Look around (RPC and runtime; review #3)
 - Scheduled read-only runs, with `bot look-around set --on/--off/--every/--focus`.
 - The policy denies writes (a restricted tool list for claude, read-only for codex).
+- The run's session tool token is minted **read-only**. orcad refuses every write RPC from that token (bots, items, orchestration send and worker-start, automations, worktree and terminal writes, files) with `read_only_run`, using an allowlist of read methods. Test: a look-around token calling `bots.items.add` or `orchestration.send` is refused.
 - Suggestions come with Start and Dismiss through `bots.suggestions.*` and `bots.upNext.*`, which mobile uses. The UI view comes with P9.
 
 ### P13: Bot tools (per-bot MCP)
@@ -355,5 +365,5 @@ Each one reuses P7's author-filter model ("Who can ask" members) before it can w
 - **Size.** Orca has about 110k LOC for this feature. Port behaviour and tests, not Orca's internal machinery. Anything outside this list needs a new decision.
 - **Structured sessions.** Bots depend fully on `agent_sessions.go`. P2 hardens that path first: compaction, resume and approvals, with fake-relay tests. This is why P2 has the most padding.
 - **Prompt drift.** The pin test runs from P2 on. Signed-off Orca copy lives in one Go file.
-- **Mobile.** The method list in research.md §8 is a string match against Orca's `mobile/` source and may include a few i18n keys with the same names. P1 checks it against a live mobile client before freezing the stub table.
+- **Mobile.** The method list in research.md §9 is a string match against Orca's `mobile/` source and may include a few i18n keys with the same names. P1's done-means includes the live-phone check above.
 - **GitHub API.** P7 depends on `gh` behaviour and GraphQL fields. Recorded fixtures pin it, and fixtures are refreshed when `gh` changes.
