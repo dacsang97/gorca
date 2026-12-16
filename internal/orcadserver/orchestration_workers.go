@@ -354,7 +354,7 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 		callerMailbox = sessionMailbox(sid)
 		p.From = callerMailbox
 	}
-	p.VerifiedTerminal = s.verifiedTerminal(p.CallerTerminal, p.CallerTerminalToken)
+	p.VerifiedTerminal = s.verifiedTerminal(ctx, p.CallerTerminal, p.CallerTerminalToken)
 	if rpcErr := s.prepareBotMail(ctx, method, &p, callerMailbox); rpcErr != nil {
 		return nil, rpcErr
 	}
@@ -431,6 +431,9 @@ type orchSendParams struct {
 	// SenderVerified: Orca, not the caller, established who sent it (a tool token, or the
 	// terminal of a worker this bot started).
 	SenderVerified bool `json:"-"`
+	// SenderTrusted: a sender the bot's final answer may go back to (a chat proven by its tool
+	// token, or a worker this bot started, proven by its terminal token).
+	SenderTrusted bool `json:"-"`
 }
 
 // recordMessageLocked routes and stores one message. For worker_done it also
@@ -496,7 +499,7 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 			if p.VerifiedTerminal == "" || p.VerifiedTerminal != w.TerminalHandle {
 				return orchMessage{}, nil, rpcError("forbidden", "worker_done to a bot must come from the worker's own terminal")
 			}
-			from, p.SenderVerified = p.VerifiedTerminal, true
+			from, p.SenderVerified, p.SenderTrusted = p.VerifiedTerminal, true, true
 		}
 		outcome := firstNonempty(strings.TrimSpace(p.Outcome), "succeeded")
 		if outcome != "succeeded" && outcome != "failed" {
@@ -515,7 +518,7 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		ID: newOrchID("msg"), RunID: h.state.CurrentRunID, From: from, To: to, Type: typ,
 		Subject: p.Subject, Body: body, ReplyTo: replyTo, TaskID: p.TaskID, DispatchID: p.DispatchID,
 		Outcome: p.Outcome, ReportPath: p.ReportPath, FilesModified: p.FilesModified, Interrupt: p.Interrupt, CreatedAt: now,
-		BotID: p.BotID, SenderVerified: p.SenderVerified,
+		BotID: p.BotID, SenderVerified: p.SenderVerified, SenderTrusted: p.SenderTrusted,
 	}
 	if msg.BotID == "" && strings.HasPrefix(to, botMailboxPrefix) {
 		msg.BotID = h.botOfMailboxLocked(to)

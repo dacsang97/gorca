@@ -54,6 +54,9 @@ type botSessionState struct {
 	// StderrOffset: the relay's stderr.log size when the current turn was sent; only what the
 	// agent wrote after it says how this turn went.
 	StderrOffset int64 `json:"stderrOffset,omitempty"`
+	// TurnStartedAt: when the current turn was sent; a relay exit recorded before it belongs to
+	// an earlier relay and must not end this turn.
+	TurnStartedAt int64 `json:"turnStartedAt,omitempty"`
 }
 
 const botDeliveredMailKept = 512
@@ -222,6 +225,7 @@ func (p botTurnPreface) applyLocked(rec *persistedAgentSession, turnID string, u
 		st.MailTurnTimes = append(recentBotMailTurns(st.MailTurnTimes, time.Now()), time.Now().UnixMilli())
 	}
 	st.StderrOffset = p.stderrOffset
+	st.TurnStartedAt = time.Now().UnixMilli()
 }
 
 // botPrefaceForSession builds the preface for the next turn of a bot chat; empty for any other
@@ -1297,8 +1301,10 @@ func (m *agentSessionManager) botBackgroundTurnQuiet(sessionID, turnID string) {
 	})
 	rec.Sequence++
 	rec.UpdatedAt = time.Now().UnixMilli()
+	relayGone := !m.relayMayBeAlive(sessionID)
 	var next *queuedUserMessage
-	if len(rec.QueuedMessages) > 0 {
+	if relayGone && len(rec.QueuedMessages) > 0 {
+		// No relay left to exit (and so no finalize to start the queue): start it here.
 		q := rec.QueuedMessages[0]
 		rec.QueuedMessages = rec.QueuedMessages[1:]
 		rec.queuedDispatches++
@@ -1306,7 +1312,8 @@ func (m *agentSessionManager) botBackgroundTurnQuiet(sessionID, turnID string) {
 		next = &q
 	}
 	m.saveSessionLocked(rec)
-	// Stop the relay, so a late result of the quiet turn can never end the next one.
+	// Stop a live relay, so a late result of the quiet turn can never end the next one; its exit
+	// (finalizeExitedRelay) then starts the next queued turn as usual.
 	relayDir := filepath.Join(m.relayRoot, sessionID)
 	if m.server != nil {
 		m.server.botWork.Add(1)
@@ -1315,9 +1322,11 @@ func (m *agentSessionManager) botBackgroundTurnQuiet(sessionID, turnID string) {
 		if m.server != nil {
 			defer m.server.botWork.Done()
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = sendRelayStdinOrKill(ctx, relayDir, "", true)
+		if !relayGone {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = sendRelayStdinOrKill(ctx, relayDir, "", true)
+		}
 		if next != nil {
 			m.dispatchNextQueuedTurnAsync(sessionID, *next)
 		}

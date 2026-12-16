@@ -26,6 +26,7 @@ func newMailEnv(t *testing.T) *mailEnv {
 	t.Helper()
 	e := newBotChatEnv(t)
 	e.srv.orchestration = newOrchestrationHub(t.TempDir())
+	e.srv.terminalLiveForTest = func(handle string) bool { return !strings.Contains(handle, "dead") }
 	me := &mailEnv{botChatEnv: e}
 	me.alpha = e.mustCall(t, "bots.create", map[string]any{"name": "Alpha"})["bot"].(map[string]any)["id"].(string)
 	me.beta = e.mustCall(t, "bots.create", map[string]any{"name": "Beta"})["bot"].(map[string]any)["id"].(string)
@@ -441,13 +442,33 @@ func TestBotAnswerGoesOnlyToAVerifiedSender(t *testing.T) {
 	if told := reply(id); told == nil || told.Type != "status" || strings.Contains(told.Body, "deploy key") {
 		t.Fatalf("an unverified sender got the bot's words: %+v", told)
 	}
-	// A terminal that proves itself gets the answer.
-	out, _ = e.sendMail(t, map[string]any{"to": "bot:Beta", "type": "question", "subject": "Build?", "body": "green?", "callerTerminal": "term_real", "callerTerminalToken": e.srv.terminalToken("term_real")})
+	// A terminal that proves itself but is not this bot's worker: verified, still only a status.
+	out, _ = e.sendMail(t, map[string]any{"to": "bot:Beta", "type": "question", "subject": "Build?", "body": "green?", "callerTerminal": "term_other", "callerTerminalToken": e.srv.terminalToken("term_other")})
 	id2 := out["messageId"].(string)
+	if m := e.msg(id2); !m.SenderVerified || m.SenderTrusted {
+		t.Fatalf("other terminal: %+v", m)
+	}
 	e.claude(e.betaHome, claudeResult("Green.", "v2"))
 	waitFor(t, "settle", func() bool { return e.msg(id2).BotOutcome != "" })
-	if told := reply(id2); told == nil || told.Type != "answer" || told.To != "term_real" || told.Body != "Green." {
-		t.Fatalf("a verified terminal did not get the answer: %+v", told)
+	if told := reply(id2); told == nil || told.Type != "status" || strings.Contains(told.Body, "Green") {
+		t.Fatalf("a terminal that is not this bot's worker got the answer: %+v", told)
+	}
+	// A worker this bot started gets the answer.
+	h := e.srv.orchestration
+	h.mu.Lock()
+	h.state.Workers = append(h.state.Workers, &orchWorker{ID: "w2", DispatchID: "ctx_w2", Status: "running", TerminalHandle: "term_w2", CoordinatorTerminal: sessionMailbox(e.betaHome)})
+	h.mu.Unlock()
+	out, _ = e.sendMail(t, map[string]any{"to": "bot:Beta", "type": "question", "subject": "Which branch?", "body": "?", "callerTerminal": "term_w2", "callerTerminalToken": e.srv.terminalToken("term_w2")})
+	id3 := out["messageId"].(string)
+	e.claude(e.betaHome, claudeResult("Use main.", "v3"))
+	waitFor(t, "settle", func() bool { return e.msg(id3).BotOutcome != "" })
+	if told := reply(id3); told == nil || told.Type != "answer" || told.To != "term_w2" || told.Body != "Use main." {
+		t.Fatalf("the bot's own worker did not get the answer: %+v", told)
+	}
+	// A dead terminal's token proves nothing.
+	out, _ = e.sendMail(t, map[string]any{"to": "bot:Beta", "type": "status", "body": "x", "callerTerminal": "term_dead", "callerTerminalToken": e.srv.terminalToken("term_dead")})
+	if m := e.msg(out["messageId"].(string)); m.SenderVerified || m.From != coordinatorMailbox {
+		t.Fatalf("dead terminal: %+v", m)
 	}
 }
 
@@ -598,20 +619,32 @@ func TestMailSavedForATurnThatNeverStartedGoesAgain(t *testing.T) {
 
 func TestTerminalTokens(t *testing.T) {
 	e := newMailEnv(t)
+	ctx := context.Background()
 	tok := e.srv.terminalToken("term_a")
-	if tok == "" || e.srv.verifiedTerminal("term_a", tok) != "term_a" {
+	if tok == "" || e.srv.verifiedTerminal(ctx, "term_a", tok) != "term_a" {
 		t.Fatal("a terminal's own token is refused")
 	}
-	if e.srv.verifiedTerminal("term_b", tok) != "" || e.srv.verifiedTerminal("term_a", "tm_forged") != "" || e.srv.verifiedTerminal("term_a", "") != "" {
+	if e.srv.verifiedTerminal(ctx, "term_b", tok) != "" || e.srv.verifiedTerminal(ctx, "term_a", "tm_forged") != "" || e.srv.verifiedTerminal(ctx, "term_a", "") != "" {
 		t.Fatal("a token proved the wrong terminal")
 	}
+	if e.srv.verifiedTerminal(ctx, "term_dead", e.srv.terminalToken("term_dead")) != "" {
+		t.Fatal("a terminal that is not running proved itself")
+	}
 	// The secret survives a restart: a new server on the same root accepts the same token.
-	again := &runtimeServer{root: e.srv.root}
-	if again.verifiedTerminal("term_a", tok) != "term_a" {
+	again := &runtimeServer{root: e.srv.root, terminalLiveForTest: func(string) bool { return true }}
+	if again.verifiedTerminal(ctx, "term_a", tok) != "term_a" {
 		t.Fatal("terminal tokens did not survive a restart")
 	}
-	if st, err := os.Stat(filepath.Join(e.srv.root, "terminal-token.key")); err != nil || st.Mode().Perm()&0o077 != 0 {
+	// With no PTY host to ask, nothing counts as running.
+	if (&runtimeServer{root: e.srv.root}).verifiedTerminal(ctx, "term_a", tok) != "" {
+		t.Fatal("a token was accepted without a live check")
+	}
+	keyPath := filepath.Join(e.srv.root, "terminal-token.key")
+	if st, err := os.Stat(keyPath); err != nil || st.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("token key file: %v %v", err, st)
+	}
+	if strings.HasPrefix(keyPath, filepath.Join(e.srv.root, "profiles")+string(filepath.Separator)) {
+		t.Fatal("the token key sits inside a profile, which profile export or import could copy")
 	}
 }
 
@@ -686,4 +719,24 @@ func TestQuietBackgroundTurnHandsOverToTheQueue(t *testing.T) {
 		s := e.sendsTo(e.betaHome)
 		return len(s) == 2 && strings.Contains(s[1].text, "waiting behind the quiet turn")
 	})
+	mailTurn := e.session(e.betaHome).ActiveTurnID
+	e.claude(e.betaHome, claudeResult("Got it.", "h2"))
+	if got := e.waitOutcome(t, e.betaHome, mailTurn); got != "answered" {
+		t.Fatalf("the mail turn after the quiet one: %s", got)
+	}
+}
+
+func TestAnOldRelayExitDoesNotEndANewerTurn(t *testing.T) {
+	e := newMailEnv(t)
+	dir := filepath.Join(e.m.relayRoot, e.betaHome)
+	_ = os.MkdirAll(dir, 0o700)
+	old, _ := json.Marshal(relayExitRecord{ExitCode: 1, FinishedAt: time.Now().Add(-time.Minute).UnixMilli()})
+	if err := os.WriteFile(filepath.Join(dir, "exit.json"), old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.send(t, context.Background(), e.betaHome, "new turn")
+	e.m.finalizeExitedRelay(e.betaHome)
+	if rec := e.session(e.betaHome); !rec.AwaitingTurnEnd || rec.Status != "running" {
+		t.Fatalf("an old relay's exit ended the newer turn: %s", rec.Status)
+	}
 }

@@ -225,7 +225,7 @@ func (m *agentSessionManager) deliverBotMailTurn(ctx context.Context, sid string
 	if len(recentBotMailTurns(rec.Bot.MailTurnTimes, time.Now())) >= botMailTurnsPerHour {
 		reports := msgs[:0:0]
 		for _, msg := range msgs {
-			if msg.Type == "worker_done" && msg.SenderVerified {
+			if msg.Type == "worker_done" && msg.SenderTrusted {
 				reports = append(reports, msg)
 			}
 		}
@@ -329,7 +329,7 @@ func botMailTurnText(msgs []orchMessage, cli string) string {
 			b.WriteString("No reply is needed.\n")
 		}
 	}
-	b.WriteString("\n[Orca: answer with `" + cli + " orchestration reply`. If you don't, your final message goes as the answer to a sender Orca verified (a chat or terminal that proved who it is); an unverified sender only hears that you answered in your own chat. If nobody waits on an answer, make your whole final message only " + botQuietMarker + ".]")
+	b.WriteString("\n[Orca: answer with `" + cli + " orchestration reply`. If you don't, your final message goes as the answer only to another bot's chat or a worker you started (Orca checks both); an unverified sender only hears that you answered in your own chat. If nobody waits on an answer, make your whole final message only " + botQuietMarker + ".]")
 	return b.String()
 }
 
@@ -396,9 +396,9 @@ func (s *runtimeServer) settleBotMail(sid string, ids []string, outcome, replyTe
 		case outcome == "answered" && (msg.Type == "question" || msg.Type == "handoff") && !h.hasReplyLocked(msg.ID, bot) && strings.TrimSpace(replyText) != "":
 			reply := &orchMessage{
 				ID: newOrchID("msg"), RunID: msg.RunID, From: bot, To: msg.From, Type: "answer",
-				Subject: "Re: " + subject, Body: replyText, ReplyTo: msg.ID, CreatedAt: now, SenderVerified: true,
+				Subject: "Re: " + subject, Body: replyText, ReplyTo: msg.ID, CreatedAt: now, SenderVerified: true, SenderTrusted: true,
 			}
-			if !msg.SenderVerified {
+			if !msg.SenderTrusted {
 				// Orca does not know who sent it: the bot's words stay in its chat.
 				reply.Type, reply.Body = "status", "The bot answered your message in its own chat; it did not reply to you."
 			}
@@ -541,7 +541,25 @@ func (s *runtimeServer) prepareBotMail(ctx context.Context, method string, p *or
 		return rpcErr
 	}
 	p.To, p.BotID, p.SenderVerified = mailbox, botID, verified
+	p.SenderTrusted = callerMailbox != "" || s.isBotsWorkerTerminal(p.VerifiedTerminal, botID)
 	return nil
+}
+
+// isBotsWorkerTerminal: a verified terminal is the terminal of a worker one of this bot's chats
+// started.
+func (s *runtimeServer) isBotsWorkerTerminal(handle, botID string) bool {
+	if handle == "" || botID == "" || s.orchestration == nil {
+		return false
+	}
+	h := s.orchestration
+	h.mu.Lock()
+	w := h.workerLocked(handle)
+	coord := ""
+	if w != nil && w.TerminalHandle == handle {
+		coord = w.CoordinatorTerminal
+	}
+	h.mu.Unlock()
+	return strings.HasPrefix(coord, botMailboxPrefix) && s.botOfChat(strings.TrimPrefix(coord, botMailboxPrefix)) == botID
 }
 
 // botOfChat is the bot a structured session belongs to, or "".
@@ -670,5 +688,6 @@ func (s *runtimeServer) prepareBotReply(p *orchSendParams, callerMailbox string)
 		from, verified = coordinatorMailbox, false
 	}
 	p.From, p.BotID, p.SenderVerified = from, botID, verified
+	p.SenderTrusted = callerMailbox != "" || s.isBotsWorkerTerminal(p.VerifiedTerminal, botID)
 	return nil
 }

@@ -3016,6 +3016,11 @@ func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
 
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
+	if rec != nil && rec.Bot != nil && hasExitFile && exitRec.FinishedAt > 0 && exitRec.FinishedAt < rec.Bot.TurnStartedAt {
+		// An earlier relay's exit, seen after a newer turn started on a new one: it ends nothing.
+		m.mu.Unlock()
+		return
+	}
 	if rec != nil && rec.ToolToken != "" {
 		// The agent process is gone: its tool token speaks for nobody now.
 		delete(m.toolTokens, rec.ToolToken)

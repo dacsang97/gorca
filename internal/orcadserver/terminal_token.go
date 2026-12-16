@@ -6,6 +6,7 @@ package orcadserver
 // as the caller only with its token. ORCA_TERMINAL_HANDLE alone is just a claim.
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -57,8 +58,10 @@ func (s *runtimeServer) terminalToken(handle string) string {
 	return "tm_" + hex.EncodeToString(mac.Sum(nil))
 }
 
-// verifiedTerminal is the caller's terminal handle when its token proves it, else "".
-func (s *runtimeServer) verifiedTerminal(handle, token string) string {
+// verifiedTerminal is the caller's terminal handle when its token proves it and the terminal is
+// running now, else "". (A handle is reused only by the same terminal waking up; the env, and so
+// the token, is fixed before its process exists, so the incarnation id cannot be part of it.)
+func (s *runtimeServer) verifiedTerminal(ctx context.Context, handle, token string) string {
 	handle, token = strings.TrimSpace(handle), strings.TrimSpace(token)
 	if handle == "" || token == "" {
 		return ""
@@ -67,5 +70,20 @@ func (s *runtimeServer) verifiedTerminal(handle, token string) string {
 	if want == "" || !hmac.Equal([]byte(want), []byte(token)) {
 		return ""
 	}
+	if !s.terminalIsLive(ctx, handle) {
+		return ""
+	}
 	return handle
+}
+
+// terminalIsLive: the terminal is running in the PTY host now. Tests may stand in for it.
+func (s *runtimeServer) terminalIsLive(ctx context.Context, handle string) bool {
+	if s.terminalLiveForTest != nil {
+		return s.terminalLiveForTest(handle)
+	}
+	if s.terminal == nil {
+		return false
+	}
+	_, rpcErr := s.terminal.lookupLiveRecord(ctx, handle)
+	return rpcErr == nil
 }

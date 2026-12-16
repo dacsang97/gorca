@@ -69,6 +69,8 @@ type runtimeServer struct {
 	// termTokenKey signs terminal tokens (terminal_token.go).
 	termTokenMu  sync.Mutex
 	termTokenKey []byte
+	// terminalLiveForTest stands in for the PTY host's live check in tests.
+	terminalLiveForTest func(handle string) bool
 
 	identMu     sync.RWMutex
 	identity    *paired.HostIdentity
