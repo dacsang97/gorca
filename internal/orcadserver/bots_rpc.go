@@ -1,0 +1,675 @@
+package orcadserver
+
+// bots.* RPC. Built methods speak Orca's shapes (src/shared/rpc-contract/bots-*.ts). The methods
+// Orca Mobile's Bots screens call but GOrca does not build yet keep a stub: read methods answer an
+// empty result of the right shape, write methods refuse with not_supported_yet. The
+// gorcaBotsEnabled setting (off by default) gates every write with bots_disabled.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+func emptyReadStub(shape map[string]any) func() map[string]any {
+	return func() map[string]any {
+		out := make(map[string]any, len(shape))
+		for k, v := range shape {
+			switch v.(type) {
+			case []any:
+				out[k] = []any{}
+			case map[string]any:
+				out[k] = map[string]any{}
+			default:
+				out[k] = v
+			}
+		}
+		return out
+	}
+}
+
+// botsMobileReadStubs: read methods Orca Mobile calls, with their empty results until each lands.
+// List from research.md §9; P1's phone check confirms it.
+var botsMobileReadStubs = map[string]func() map[string]any{
+	"bots.chats":                emptyReadStub(map[string]any{"bot": "", "chats": []any{}}),
+	"bots.chatTree":             emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
+	"bots.chats.own":            emptyReadStub(map[string]any{"chats": []any{}}),
+	"bots.chats.search":         emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
+	"bots.chats.unseen":         emptyReadStub(map[string]any{"unseen": map[string]any{}}),
+	"bots.activity":             emptyReadStub(map[string]any{"activity": []any{}}),
+	"bots.items.owner.list":     emptyReadStub(map[string]any{"items": []any{}}),
+	"bots.memory.history":       emptyReadStub(map[string]any{"rows": []any{}}),
+	"bots.tidyUp.get":           emptyReadStub(map[string]any{"tidyUp": nil}),
+	"bots.groups.list":          emptyReadStub(map[string]any{"groups": []any{}}),
+	"bots.groups.turnRows":      emptyReadStub(map[string]any{"items": []any{}}),
+	"bots.tools.list":           emptyReadStub(map[string]any{"servers": []any{}, "hostMcpServers": false}),
+	"bots.import.sources":       emptyReadStub(map[string]any{"sources": []any{}}),
+	"bots.slack.state":          emptyReadStub(map[string]any{"connected": false}),
+	"bots.github.state":         emptyReadStub(map[string]any{"connected": false, "installations": []any{}}),
+	"bots.linear.state":         emptyReadStub(map[string]any{"connected": false, "workspaces": []any{}}),
+	"bots.access.list":          emptyReadStub(map[string]any{"ok": true, "value": []any{}}),
+	"bots.share.status":         emptyReadStub(map[string]any{"shares": []any{}}),
+	"bots.composio.apps":        emptyReadStub(map[string]any{"apps": []any{}}),
+	"bots.avatar.read":          emptyReadStub(map[string]any{"png": nil}),
+	"bots.offer.lookup":         emptyReadStub(map[string]any{"offer": nil}),
+	"bots.offer.reservation":    emptyReadStub(map[string]any{"reservation": nil}),
+	"bots.composio.connections": emptyReadStub(map[string]any{"connections": []any{}}),
+	"bots.github.users":         emptyReadStub(map[string]any{"users": []any{}}),
+	"bots.linear.members":       emptyReadStub(map[string]any{"members": []any{}}),
+	"bots.slack.members":        emptyReadStub(map[string]any{"members": []any{}}),
+	"bots.tools.problems":       emptyReadStub(map[string]any{"problems": []any{}}),
+	"bots.skillProjects.scan":   emptyReadStub(map[string]any{"projects": []any{}}),
+}
+
+// botsMobileNotFoundReads read one named thing; with nothing built there is nothing to find.
+var botsMobileNotFoundReads = map[string]bool{
+	"bots.items.owner.show": true,
+	"bots.groups.read":      true,
+	"bots.tools.details":    true,
+	"bots.share.view":       true,
+}
+
+// botsMobileWriteStubs: write methods Orca Mobile calls that later phases build. Never {"ok":true}.
+var botsMobileWriteStubs = map[string]bool{
+	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
+	"bots.request.outcome": true, "bots.sendRunAgain": true, "bots.kickoff.retry": true,
+	"bots.items.owner.comment": true, "bots.items.owner.status": true, "bots.items.owner.snooze": true,
+	"bots.items.owner.opened": true, "bots.items.owner.mark": true,
+	"bots.memory.edit": true, "bots.memory.forget": true, "bots.memory.undo": true,
+	"bots.tidyUp.now": true, "bots.tidyUp.undo": true, "bots.lookAround.lookNow": true,
+	"bots.suggestions.start": true, "bots.suggestions.dismiss": true,
+	"bots.upNext.seen": true, "bots.upNext.unseen": true,
+	"bots.groups.create": true, "bots.groups.send": true, "bots.groups.stop": true,
+	"bots.groups.newThread": true, "bots.groups.update": true, "bots.groups.delete": true,
+	"bots.groups.reorder": true,
+	"bots.tools.add":      true, "bots.tools.remove": true, "bots.tools.connect": true,
+	"bots.takeOver": true, "bots.offer.answer": true, "bots.connect.start": true,
+	"bots.access.decide": true, "bots.access.redeem": true, "bots.avatar.upload": true,
+	"bots.offer.reserve": true, "bots.offer.create": true, "bots.offer.abandon": true,
+	"bots.offer.settle": true,
+	// Mobile-allowed methods of connectors and features GOrca has not built (or dropped): sign-ins,
+	// setup and status reads with no honest empty answer refuse too.
+	"bots.chats.seen": true, "bots.groups.renameThread": true, "bots.lookAround.set": true,
+	"bots.connect.cancel": true, "bots.connect.redeem": true, "bots.connect.wait": true,
+	"bots.composio.add": true, "bots.composio.app": true, "bots.composio.cancelConnect": true,
+	"bots.composio.checkLimit": true, "bots.composio.connect": true, "bots.composio.declineKey": true,
+	"bots.composio.disconnect": true, "bots.composio.eventsByHand": true, "bots.composio.eventsStatus": true,
+	"bots.composio.key": true, "bots.composio.remove": true, "bots.composio.removeKey": true,
+	"bots.composio.setKey": true, "bots.composio.setUpEvents": true, "bots.composio.startSetup": true,
+	"bots.composio.status":      true,
+	"bots.github.setDefaultBot": true, "bots.github.unlink": true,
+	"bots.linear.setDefaultBot": true, "bots.linear.unlink": true,
+	"bots.googleSetup.answer": true, "bots.googleSetup.read": true, "bots.googleSetup.start": true,
+	"bots.share.prepare": true, "bots.share.publish": true, "bots.share.review": true, "bots.share.stop": true,
+	"bots.slack.adoptApp": true, "bots.slack.forgetGrant": true, "bots.slack.handOff": true,
+	"bots.slack.remove": true, "bots.slack.saveGrant": true, "bots.slack.setPostAs": true, "bots.slack.setUpApp": true,
+	"bots.tools.cancelProblems": true, "bots.tools.context": true, "bots.tools.finishSignIn": true,
+	"bots.tools.setHostMcpServers": true, "bots.tools.signIn.cancel": true, "bots.tools.signIn.finish": true,
+	"bots.tools.signIn.start": true, "bots.tools.signIn.wait": true, "bots.tools.signInStatus": true,
+	"bots.tools.update": true,
+}
+
+// botsBuiltWrites are the writes P1 implements; they too need the switch on.
+var botsBuiltWrites = map[string]bool{
+	"bots.create": true, "bots.update": true, "bots.delete": true,
+	"bots.import.orca": true, "bots.chat.open": true,
+}
+
+func errBotsDisabled() *orcarpc.RPCError {
+	return rpcError("bots_disabled", "Bots are off in GOrca. Turn them on with the gorcaBotsEnabled setting.")
+}
+
+func errNotSupportedYet(method string) *orcarpc.RPCError {
+	return rpcError("not_supported_yet", method+" is not supported in GOrca yet.")
+}
+
+func botsRPCError(err error) *orcarpc.RPCError {
+	switch {
+	case errors.Is(err, errBotsStoreUnavailable):
+		return rpcError("migration_required", "Complete profile migration before using bots")
+	case errors.Is(err, errBotHomeOutsideRoot), errors.Is(err, errBotHomeSymlink), errors.Is(err, errBotFolderNotOwned):
+		return rpcError(err.Error(), "The bot's home folder is not one GOrca may write")
+	}
+	var rpcErr *botRPCErr
+	if errors.As(err, &rpcErr) {
+		return rpcError(rpcErr.code, rpcErr.msg)
+	}
+	return rpcError("runtime_error", err.Error())
+}
+
+type botRPCErr struct{ code, msg string }
+
+func (e *botRPCErr) Error() string { return e.code + ": " + e.msg }
+
+func botErr(code, msg string) error { return &botRPCErr{code: code, msg: msg} }
+
+func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
+	m := req.Method
+	enabled := s.botsEnabled(ctx)
+	if botsBuiltWrites[m] || botsMobileWriteStubs[m] {
+		if !enabled {
+			return nil, errBotsDisabled(), true
+		}
+		if botsMobileWriteStubs[m] {
+			return nil, errNotSupportedYet(m), true
+		}
+	}
+	if stub, ok := botsMobileReadStubs[m]; ok {
+		return stub(), nil, true
+	}
+	if botsMobileNotFoundReads[m] {
+		return nil, rpcError("not_found", "Not found"), true
+	}
+	switch m {
+	case "bots.list":
+		return s.botsList(ctx, enabled)
+	case "bots.roster":
+		return s.botsRoster(ctx, enabled)
+	case "bots.agentChoices":
+		choices := make([]map[string]any, 0, len(botAgents))
+		for _, a := range botAgents {
+			choices = append(choices, map[string]any{"agent": a})
+		}
+		return map[string]any{
+			"agents":        append([]string(nil), botAgents...),
+			"defaultAgent":  botAgents[0],
+			"newChatAgents": choices,
+			"unavailable":   map[string]any{},
+		}, nil, true
+	case "bots.create":
+		out, err := s.botsCreate(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.update":
+		out, err := s.botsUpdate(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.delete":
+		out, err := s.botsDelete(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.import.orca":
+		out, err := s.botsImportOrca(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.chat.open":
+		out, err := s.botsChatOpen(ctx, req.Params)
+		return wrapBots(out, err)
+	}
+	// Anything else keeps the answer it always had, so no other mobile screen breaks.
+	return map[string]any{"ok": true, "connected": false, "state": "disconnected"}, nil, true
+}
+
+func wrapBots(out any, err error) (any, *orcarpc.RPCError, bool) {
+	if err != nil {
+		return nil, botsRPCError(err), true
+	}
+	return out, nil, true
+}
+
+// normalizedBots reads the bots and, under s.botsMu, persists the imported-bot normalization for
+// any record whose home is not under the profile's bots root.
+func (s *runtimeServer) normalizedBots(ctx context.Context) ([]botRecord, error) {
+	s.botsMu.Lock()
+	defer s.botsMu.Unlock()
+	return s.normalizedBotsLocked(ctx)
+}
+
+func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, error) {
+	bots, err := s.readBots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	root, err := s.botsRoot()
+	if err != nil {
+		return nil, err
+	}
+	ws := s.catalog.currentStore().Workspace()
+	needs := false
+	for _, b := range bots {
+		if _, ok := botHomeFromWorkspace(ws, b, root); !ok && normalizeImportedBot(cloneBot(b)) {
+			needs = true
+		}
+	}
+	if !needs {
+		return bots, nil
+	}
+	var out []botRecord
+	err = s.mutateBotDomains(ctx, func(d *botDomains) error {
+		for _, b := range d.Bots {
+			if _, ok := botHomeFromWorkspace(ws, b, root); !ok {
+				normalizeImportedBot(b)
+			}
+		}
+		out = d.Bots
+		return nil
+	})
+	return out, err
+}
+
+func cloneBot(b botRecord) botRecord {
+	raw, _ := json.Marshal(b)
+	var c botRecord
+	_ = json.Unmarshal(raw, &c)
+	return c
+}
+
+func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcarpc.RPCError, bool) {
+	if !enabled {
+		return map[string]any{"bots": []any{}, "roster": []any{}, "botsEnabled": false, "hideBotCreatedWorkspaces": true}, nil, true
+	}
+	bots, err := s.normalizedBots(ctx)
+	if err != nil {
+		return nil, botsRPCError(err), true
+	}
+	out := make([]any, len(bots))
+	for i, b := range bots {
+		out[i] = redactSensitiveRPCValue(b)
+	}
+	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true}, nil, true
+}
+
+func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orcarpc.RPCError, bool) {
+	if !enabled {
+		return map[string]any{"bots": []any{}}, nil, true
+	}
+	bots, err := s.normalizedBots(ctx)
+	if err != nil {
+		return nil, botsRPCError(err), true
+	}
+	root, _ := s.botsRoot()
+	ws := s.catalog.currentStore().Workspace()
+	out := make([]any, 0, len(bots))
+	for _, b := range bots {
+		paused, _ := b["paused"].(bool)
+		entry := map[string]any{
+			"id": b["id"], "name": b["name"], "agent": b["agent"], "paused": paused,
+			"linked": []any{}, "specialty": nil,
+		}
+		if botString(b, "status") == botStatusImported {
+			entry["status"] = botStatusImported
+		}
+		if home, ok := botHomeFromWorkspace(ws, b, root); ok {
+			if soul, err := readFileNoFollow(filepath.Join(home, "SOUL.md"), 1<<20); err == nil {
+				if sp := soulSpecialty(string(soul)); sp != "" {
+					entry["specialty"] = sp
+				}
+			}
+		}
+		out = append(out, entry)
+	}
+	return map[string]any{"bots": out}, nil, true
+}
+
+// ---------- create / update / delete ----------
+
+type botCreateParams struct {
+	Name           string          `json:"name"`
+	Agent          string          `json:"agent"`
+	Purpose        string          `json:"purpose"`
+	PermissionMode string          `json:"permissionMode"`
+	Avatar         json.RawMessage `json:"avatar"`
+	AvatarColor    json.RawMessage `json:"avatarColor"`
+	Offer          json.RawMessage `json:"offer"`
+}
+
+func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p botCreateParams
+	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
+		return nil, botErr("invalid_argument", "Invalid bot payload")
+	}
+	if len(p.Offer) > 0 && string(p.Offer) != "false" && string(p.Offer) != "null" {
+		return nil, botErr("not_supported_yet", "Bot offers are not supported in GOrca yet")
+	}
+	name, err := validateBotName(p.Name)
+	if err != nil {
+		return nil, botErr("invalid_argument", err.Error())
+	}
+	agent := strings.TrimSpace(p.Agent)
+	if agent == "" {
+		agent = botAgents[0]
+	}
+	if !isBotAgent(agent) {
+		return nil, botErr("invalid_argument", fmt.Sprintf("Bots run on %s in GOrca", strings.Join(botAgents, " or ")))
+	}
+	s.botsMu.Lock()
+	defer s.botsMu.Unlock()
+	bots, err := s.normalizedBotsLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	name = freeBotName(name, bots)
+	if botNameTaken(bots, name, "") {
+		return nil, botErr("bot_name_taken", "Another bot is already named "+name)
+	}
+	root, err := s.botsRoot()
+	if err != nil {
+		return nil, err
+	}
+	now := nowMillis()
+	b := botRecord{
+		"id": newBotID(), "name": name, "hostId": "local", "agent": agent,
+		"avatar": nil, "paused": false,
+		"notifications": map[string]any{"needsPermission": true, "taskComplete": true, "couldNotFinish": true},
+		"members":       []any{}, "slack": nil, "linear": nil, "github": nil,
+		"chatSessionId": nil, "firstRun": true, "createdAt": now, "updatedAt": now,
+	}
+	if pm := strings.TrimSpace(p.PermissionMode); pm != "" {
+		b["permissionMode"] = pm
+	}
+	if len(p.Avatar) > 0 && string(p.Avatar) != "null" {
+		var a any
+		if json.Unmarshal(p.Avatar, &a) == nil {
+			b["avatar"] = a
+		}
+	}
+	if len(p.AvatarColor) > 0 && string(p.AvatarColor) != "null" {
+		var c any
+		if json.Unmarshal(p.AvatarColor, &c) == nil {
+			b["avatarColor"] = c
+		}
+	}
+	var seeded map[string][]byte
+	if strings.TrimSpace(p.Purpose) != "" {
+		seeded = map[string][]byte{"SOUL.md": []byte(purposeSoul(name, p.Purpose))}
+	}
+	if err := s.homeAndSaveBotLocked(ctx, root, b, seeded, true); err != nil {
+		return nil, err
+	}
+	return map[string]any{"bot": redactSensitiveRPCValue(b)}, nil
+}
+
+// homeAndSaveBotLocked makes b a new home (removed again if saving fails) and saves the record,
+// its folder workspace and the Bots group in one store write. appendRecord adds b; otherwise the
+// record with b's id is replaced.
+func (s *runtimeServer) homeAndSaveBotLocked(ctx context.Context, root string, b botRecord, seeded map[string][]byte, appendRecord bool) error {
+	folder, home, err := reserveBotHome(root, botString(b, "name"))
+	if err != nil {
+		return err
+	}
+	b["folder"] = folder
+	fwID := newBotID()
+	b["folderWorkspaceId"] = fwID
+	if err := writeBotHome(root, home, b, seeded); err != nil {
+		_ = os.RemoveAll(home)
+		return err
+	}
+	err = s.mutateBotDomains(ctx, func(d *botDomains) error {
+		groupID := ensureBotsProjectGroup(d, root)
+		d.FolderWorkspaces = append(d.FolderWorkspaces, map[string]any{
+			"id": fwID, "name": b["name"], "folderPath": home, "projectGroupId": groupID,
+			"addedAt": nowMillis(), "isArchived": false, "isPinned": false, "sortOrder": 0,
+			"executionHostId": "local", "createdBy": "bot",
+		})
+		if appendRecord {
+			d.Bots = append(d.Bots, b)
+			return nil
+		}
+		i, _ := findBot(d.Bots, botString(b, "id"))
+		if i < 0 {
+			return botErr("not_found", "Bot not found")
+		}
+		d.Bots[i] = b
+		return nil
+	})
+	if err != nil {
+		_ = os.RemoveAll(home)
+	}
+	return err
+}
+
+type botUpdateParams struct {
+	BotID   string                     `json:"botId"`
+	ID      string                     `json:"id"`
+	Updates map[string]json.RawMessage `json:"updates"`
+}
+
+var botUpdatableFields = map[string]bool{
+	"name": true, "agent": true, "avatar": true, "avatarColor": true, "avatarOutfit": true,
+	"paused": true, "permissionMode": true, "notifications": true, "itemsStale": true,
+}
+
+func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p botUpdateParams
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, botErr("invalid_argument", "Invalid bot update")
+	}
+	id := firstNonempty(p.BotID, p.ID)
+	if id == "" {
+		return nil, botErr("invalid_argument", "Missing bot id")
+	}
+	keys := make([]string, 0, len(p.Updates))
+	for k := range p.Updates {
+		if !botUpdatableFields[k] {
+			return nil, botErr("invalid_argument", "Bots cannot change "+k+" here")
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	s.botsMu.Lock()
+	defer s.botsMu.Unlock()
+	bots, err := s.normalizedBotsLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, cur := findBot(bots, id)
+	if cur == nil {
+		return nil, botErr("not_found", "Bot not found")
+	}
+	next := cloneBot(cur)
+	for _, k := range keys {
+		var v any
+		if json.Unmarshal(p.Updates[k], &v) != nil {
+			return nil, botErr("invalid_argument", "Invalid value for "+k)
+		}
+		switch k {
+		case "name":
+			name, _ := v.(string)
+			name, nErr := validateBotName(name)
+			if nErr != nil || name == "" {
+				return nil, botErr("invalid_argument", "Missing or invalid bot name")
+			}
+			if botNameTaken(bots, name, id) {
+				return nil, botErr("bot_name_taken", "Another bot is already named "+name)
+			}
+			v = name
+		case "agent":
+			if a, _ := v.(string); !isBotAgent(a) {
+				return nil, botErr("invalid_argument", fmt.Sprintf("Bots run on %s in GOrca", strings.Join(botAgents, " or ")))
+			}
+		case "paused":
+			if on, _ := v.(bool); !on && botString(cur, "status") == botStatusImported {
+				return nil, botErr("bot_imported_needs_home", "Import this bot's files from Orca before resuming it")
+			}
+		}
+		if v == nil {
+			delete(next, k)
+		} else {
+			next[k] = v
+		}
+	}
+	next["updatedAt"] = nowMillis()
+	root, err := s.botsRoot()
+	if err != nil {
+		return nil, err
+	}
+	if home, ok := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), next, root); ok {
+		if err := writeBotHome(root, home, next, nil); err != nil {
+			return nil, err
+		}
+	}
+	err = s.mutateBotDomains(ctx, func(d *botDomains) error {
+		i, _ := findBot(d.Bots, id)
+		if i < 0 {
+			return botErr("not_found", "Bot not found")
+		}
+		d.Bots[i] = next
+		if fw := folderWorkspaceByID(d, botString(next, "folderWorkspaceId")); fw != nil {
+			fw["name"] = next["name"]
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"bot": redactSensitiveRPCValue(next)}, nil
+}
+
+type botDeleteParams struct {
+	BotID        string `json:"botId"`
+	ID           string `json:"id"`
+	DeleteFolder bool   `json:"deleteFolder"`
+}
+
+func (s *runtimeServer) botsDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p botDeleteParams
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, botErr("invalid_argument", "Invalid bot delete")
+	}
+	id := firstNonempty(p.BotID, p.ID)
+	if id == "" {
+		return nil, botErr("invalid_argument", "Missing bot id")
+	}
+	s.botsMu.Lock()
+	defer s.botsMu.Unlock()
+	bots, err := s.normalizedBotsLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, b := findBot(bots, id)
+	if b == nil {
+		return nil, botErr("not_found", "Bot not found")
+	}
+	root, err := s.botsRoot()
+	if err != nil {
+		return nil, err
+	}
+	home, hasHome := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), b, root)
+	if p.DeleteFolder && hasHome {
+		// Only a home under the profile's bots root, owned by this bot; never an Orca folder.
+		if err := assertBotOwnsHome(root, home, id); err != nil {
+			return nil, err
+		}
+		if err := os.RemoveAll(home); err != nil {
+			return nil, err
+		}
+	}
+	err = s.mutateBotDomains(ctx, func(d *botDomains) error {
+		i, cur := findBot(d.Bots, id)
+		if i < 0 {
+			return nil
+		}
+		if hasHome {
+			removeFolderWorkspace(d, botString(cur, "folderWorkspaceId"))
+		}
+		d.Bots = append(d.Bots[:i], d.Bots[i+1:]...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"deleted": true}, nil
+}
+
+// ---------- chat open (P1: imported bots only) and Orca import ----------
+
+type botIDParams struct {
+	BotID string `json:"botId"`
+	ID    string `json:"id"`
+	Bot   string `json:"bot"`
+}
+
+func (s *runtimeServer) botByParams(ctx context.Context, raw json.RawMessage) (botRecord, error) {
+	var p botIDParams
+	_ = json.Unmarshal(raw, &p)
+	bots, err := s.normalizedBots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	want := firstNonempty(p.BotID, p.ID, p.Bot)
+	if want == "" {
+		return nil, botErr("invalid_argument", "Missing bot id")
+	}
+	for _, b := range bots {
+		if botString(b, "id") == want || strings.EqualFold(botString(b, "name"), want) {
+			return b, nil
+		}
+	}
+	return nil, botErr("not_found", "Bot not found")
+}
+
+func (s *runtimeServer) botsChatOpen(ctx context.Context, raw json.RawMessage) (any, error) {
+	b, err := s.botByParams(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	if botString(b, "status") == botStatusImported {
+		return nil, botErr("bot_imported_needs_home", "This bot came from Orca. Import its files first (bots.import.orca).")
+	}
+	return nil, botErr("not_supported_yet", "Bot chats are not supported in GOrca yet.")
+}
+
+// botsImportOrca copies an imported bot's soul, memory and skills from its Orca home into a new
+// GOrca home. It only reads under Orca's folder. The bot stays paused until its owner resumes it.
+func (s *runtimeServer) botsImportOrca(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p botIDParams
+	_ = json.Unmarshal(raw, &p)
+	id := firstNonempty(p.BotID, p.ID)
+	if id == "" {
+		return nil, botErr("invalid_argument", "Missing bot id")
+	}
+	s.botsMu.Lock()
+	defer s.botsMu.Unlock()
+	bots, err := s.normalizedBotsLocked(ctx)
+	if err != nil {
+		return nil, err
+	}
+	_, cur := findBot(bots, id)
+	if cur == nil {
+		return nil, botErr("not_found", "Bot not found")
+	}
+	if botString(cur, "status") != botStatusImported {
+		return nil, botErr("invalid_argument", "This bot already has a GOrca home")
+	}
+	folder := botString(cur, "importedFolder")
+	orcaRoot := s.orcaBotsRoot()
+	if folder == "" || orcaRoot == "" || folder != botFolderSlug(folder) {
+		return nil, botErr("not_found", "No Orca home is known for this bot")
+	}
+	src := filepath.Join(orcaRoot, folder)
+	got, err := readOrcaBotHome(src)
+	if err != nil {
+		if errors.Is(err, errBotHomeSymlink) {
+			return nil, botErr("bot_home_symlink", "The bot's Orca home is a link; GOrca does not follow it")
+		}
+		return nil, botErr("not_found", "The bot's Orca home could not be read")
+	}
+	root, err := s.botsRoot()
+	if err != nil {
+		return nil, err
+	}
+	next := cloneBot(cur)
+	delete(next, "status")
+	next["paused"] = true
+	next["updatedAt"] = nowMillis()
+	if !isBotAgent(botString(next, "agent")) {
+		next["agent"] = botAgents[0]
+	}
+	if err := s.homeAndSaveBotLocked(ctx, root, next, got.Files, false); err != nil {
+		return nil, err
+	}
+	skipped := got.Skipped
+	if skipped == nil {
+		skipped = []string{}
+	}
+	copied := make([]string, 0, len(got.Files))
+	for k := range got.Files {
+		copied = append(copied, k)
+	}
+	sort.Strings(copied)
+	return map[string]any{"bot": redactSensitiveRPCValue(next), "copied": copied, "skipped": skipped}, nil
+}

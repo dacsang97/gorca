@@ -1,0 +1,295 @@
+package orcadserver
+
+// Bots: the record list in the profile `bots` domain (Orca's format: an array of bot records),
+// each bot homed in <profile>/bots/<folder>, a folder workspace in a "Bots" project group.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+)
+
+// botsEnabledSettingKey is GOrca's own switch, off until bots can run end to end. Orca's
+// `botsEnabled` (on by default there) is not reused, so an imported Orca profile does not turn
+// half-built bots on.
+const botsEnabledSettingKey = "gorcaBotsEnabled"
+
+const (
+	botNameMaxLength  = 64
+	unnamedBotName    = "New bot"
+	botsGroupName     = "Bots"
+	botStatusImported = "imported"
+)
+
+// botAgents are the agents a GOrca bot can run on: the ones GOrca's structured sessions support.
+var botAgents = []string{"claude", "codex"}
+
+type botRecord = map[string]any
+
+type botDomains struct {
+	Bots             []botRecord
+	FolderWorkspaces []map[string]any
+	ProjectGroups    []map[string]any
+}
+
+var errBotsStoreUnavailable = errors.New("profile store is not ready")
+
+func botString(b botRecord, key string) string {
+	if s, ok := b[key].(string); ok {
+		return s
+	}
+	return ""
+}
+
+func decodeBotList(raw json.RawMessage) []botRecord {
+	if len(raw) == 0 {
+		return nil
+	}
+	var list []botRecord
+	if json.Unmarshal(raw, &list) == nil {
+		return list
+	}
+	// Earlier GOrca builds saved {"bots":[...]}.
+	var wrapped struct {
+		Bots []botRecord `json:"bots"`
+	}
+	if json.Unmarshal(raw, &wrapped) == nil {
+		return wrapped.Bots
+	}
+	return nil
+}
+
+func decodeRecordList(raw json.RawMessage) []map[string]any {
+	var list []map[string]any
+	_ = json.Unmarshal(raw, &list)
+	return list
+}
+
+// botsRoot is <profileRoot>/bots for the active profile. Never Orca's ~/.orca/bots.
+func (s *runtimeServer) botsRoot() (string, error) {
+	store := s.catalog.currentStore()
+	if store == nil {
+		return "", errBotsStoreUnavailable
+	}
+	id := store.ActiveProfileID()
+	if id == "" || !isValidSafeIdentifier(id) {
+		return "", errBotsStoreUnavailable
+	}
+	return filepath.Join(store.Root(), "profiles", id, "bots"), nil
+}
+
+func (s *runtimeServer) botsEnabled(ctx context.Context) bool {
+	store := s.catalog.currentStore()
+	if store == nil {
+		return false
+	}
+	raw, err := store.ReadRawDomain(ctx, "settings")
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	var settings map[string]json.RawMessage
+	if json.Unmarshal(raw, &settings) != nil {
+		return false
+	}
+	var on bool
+	_ = json.Unmarshal(settings[botsEnabledSettingKey], &on)
+	return on
+}
+
+func (s *runtimeServer) readBots(ctx context.Context) ([]botRecord, error) {
+	store := s.catalog.currentStore()
+	if store == nil {
+		return nil, errBotsStoreUnavailable
+	}
+	raw, err := store.ReadRawDomain(ctx, "bots")
+	if err != nil {
+		return nil, err
+	}
+	return decodeBotList(raw), nil
+}
+
+// mutateBotDomains reads the bots, folder workspaces and project groups, lets fn change them and
+// writes the three back in one store transaction. Callers hold s.botsMu.
+func (s *runtimeServer) mutateBotDomains(ctx context.Context, fn func(d *botDomains) error) error {
+	store := s.catalog.currentStore()
+	if store == nil {
+		return errBotsStoreUnavailable
+	}
+	_, err := store.MutateDomains(ctx, []string{"bots", "folderWorkspaces", "projectGroups"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		d := &botDomains{
+			Bots:             decodeBotList(cur["bots"]),
+			FolderWorkspaces: decodeRecordList(cur["folderWorkspaces"]),
+			ProjectGroups:    decodeRecordList(cur["projectGroups"]),
+		}
+		if err := fn(d); err != nil {
+			return nil, err
+		}
+		out := map[string]json.RawMessage{}
+		for k, v := range map[string]any{"bots": d.Bots, "folderWorkspaces": d.FolderWorkspaces, "projectGroups": d.ProjectGroups} {
+			if rv, ok := v.([]botRecord); ok && rv == nil {
+				v = []botRecord{}
+			}
+			if rv, ok := v.([]map[string]any); ok && rv == nil {
+				v = []map[string]any{}
+			}
+			b, mErr := json.Marshal(v)
+			if mErr != nil {
+				return nil, mErr
+			}
+			out[k] = b
+		}
+		return out, nil
+	})
+	return err
+}
+
+// ---------- names and folders ----------
+
+var botFolderUnsafe = regexp.MustCompile(`[^a-z0-9]+`)
+
+// botFolderSlug is Orca's folder shape: lowercase words joined by single dashes.
+func botFolderSlug(name string) string {
+	slug := strings.Trim(botFolderUnsafe.ReplaceAllString(strings.ToLower(name), "-"), "-")
+	if len(slug) > 48 {
+		slug = strings.Trim(slug[:48], "-")
+	}
+	if slug == "" {
+		slug = "bot"
+	}
+	return slug
+}
+
+func validateBotName(name string) (string, error) {
+	name = strings.TrimSpace(name)
+	if len([]rune(name)) > botNameMaxLength {
+		return "", fmt.Errorf("Bot names are at most %d characters", botNameMaxLength)
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return "", errors.New("Bot names cannot contain control characters")
+		}
+	}
+	return name, nil
+}
+
+// freeBotName is the requested name, or "New bot", "New bot 2"… when none was given.
+func freeBotName(requested string, bots []botRecord) string {
+	if strings.TrimSpace(requested) != "" {
+		return strings.TrimSpace(requested)
+	}
+	used := map[string]bool{}
+	for _, b := range bots {
+		used[strings.ToLower(botString(b, "name"))] = true
+	}
+	name := unnamedBotName
+	for n := 2; used[strings.ToLower(name)]; n++ {
+		name = fmt.Sprintf("%s %d", unnamedBotName, n)
+	}
+	return name
+}
+
+func botNameTaken(bots []botRecord, name, exceptID string) bool {
+	for _, b := range bots {
+		if botString(b, "id") != exceptID && strings.EqualFold(botString(b, "name"), name) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBotAgent(agent string) bool {
+	for _, a := range botAgents {
+		if a == agent {
+			return true
+		}
+	}
+	return false
+}
+
+func findBot(bots []botRecord, id string) (int, botRecord) {
+	for i, b := range bots {
+		if botString(b, "id") == id {
+			return i, b
+		}
+	}
+	return -1, nil
+}
+
+func newBotID() string {
+	u, _ := orcad.NewUUIDv4()
+	return u
+}
+
+func nowMillis() int64 { return time.Now().UnixMilli() }
+
+// ---------- the Bots project group and folder workspaces ----------
+
+func ensureBotsProjectGroup(d *botDomains, botsRoot string) string {
+	for _, g := range d.ProjectGroups {
+		if p, ok := g["parentPath"].(string); ok && samePath(p, botsRoot) {
+			return fmt.Sprint(g["id"])
+		}
+	}
+	u, _ := orcad.NewUUIDv4()
+	id := "pg_" + strings.ReplaceAll(u, "-", "")[:12]
+	now := nowMillis()
+	d.ProjectGroups = append(d.ProjectGroups, map[string]any{
+		"id":          id,
+		"name":        botsGroupName,
+		"parentPath":  botsRoot,
+		"createdFrom": "bots",
+		"isCollapsed": true,
+		"tabOrder":    0,
+		"createdAt":   now,
+		"updatedAt":   now,
+	})
+	return id
+}
+
+func folderWorkspaceByID(d *botDomains, id string) map[string]any {
+	if id == "" {
+		return nil
+	}
+	for _, fw := range d.FolderWorkspaces {
+		if fmt.Sprint(fw["id"]) == id {
+			return fw
+		}
+	}
+	return nil
+}
+
+func removeFolderWorkspace(d *botDomains, id string) {
+	kept := d.FolderWorkspaces[:0]
+	for _, fw := range d.FolderWorkspaces {
+		if fmt.Sprint(fw["id"]) != id {
+			kept = append(kept, fw)
+		}
+	}
+	d.FolderWorkspaces = kept
+}
+
+// botHomeFromWorkspace is the bot's home folder, when its folder workspace resolves under botsRoot.
+func botHomeFromWorkspace(ws profile.Workspace, b botRecord, botsRoot string) (string, bool) {
+	fwID := botString(b, "folderWorkspaceId")
+	if fwID == "" {
+		return "", false
+	}
+	for _, fw := range ws.FolderWorkspaces {
+		if fw.ID == fwID {
+			if pathWithinRoot(botsRoot, fw.FolderPath) {
+				return fw.FolderPath, true
+			}
+			return "", false
+		}
+	}
+	return "", false
+}

@@ -1,0 +1,563 @@
+package orcadserver
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+)
+
+type botsTestEnv struct {
+	srv      *runtimeServer
+	orcaHome string // stands in for ~/.orca
+	candRoot string
+}
+
+// setupBotsTestServer imports a fake Orca profile whose documents are docs (domain -> JSON) into a
+// temp GOrca profile. Nothing outside t.TempDir() is read or written.
+func setupBotsTestServer(t *testing.T, docs map[string]string, beforeOpen func(candRoot string)) *botsTestEnv {
+	t.Helper()
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("ORCA_USER_DATA_PATH", t.TempDir())
+	srcRoot := t.TempDir()
+	candRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(srcRoot, "profiles", "local-default"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	idx := `{"schemaVersion":1,"activeProfileId":"local-default","profiles":[{"id":"local-default","name":"Default","kind":"local","createdAt":1700000000000,"updatedAt":1700000000000,"lastOpenedAt":1700000000000,"avatar":{"kind":"initials","initials":"DE","color":"neutral"}}]}`
+	if err := os.WriteFile(filepath.Join(srcRoot, "orca-profile-index.json"), []byte(idx), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(srcRoot, "profiles", "local-default", "profile-state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`PRAGMA journal_mode=WAL;`,
+		`PRAGMA user_version=3;`,
+		`CREATE TABLE profile_state_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);`,
+		`CREATE TABLE profile_state_documents (domain TEXT PRIMARY KEY NOT NULL, payload TEXT NOT NULL, domain_version INTEGER NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, content_hash TEXT NOT NULL);`,
+		`CREATE TABLE profile_state_automation_runs_meta (domain TEXT PRIMARY KEY NOT NULL, presence TEXT NOT NULL, domain_version INTEGER NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, content_hash TEXT NOT NULL);`,
+		`CREATE TABLE profile_state_automation_runs (run_id TEXT PRIMARY KEY NOT NULL, ordinal INTEGER NOT NULL, payload TEXT NOT NULL, content_hash TEXT NOT NULL, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL);`,
+		`INSERT INTO profile_state_meta(key, value) VALUES ('profile_id', 'local-default'), ('revision', '3');`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := map[string]string{
+		"repos": `[]`, "projects": `[]`, "projectHostSetups": `[]`, "projectGroups": `[]`,
+		"folderWorkspaces": `[]`, "worktreeMeta": `{}`, "workspaceSession": `{}`,
+		"workspaceSessionsByHostId": `{}`, "remoteLayoutSnapshots": `{}`,
+		"settings": `{"theme":"dark"}`,
+	}
+	for k, v := range docs {
+		all[k] = v
+	}
+	for k, v := range all {
+		sum := sha256.Sum256([]byte(v))
+		if _, err := db.Exec(`INSERT INTO profile_state_documents(domain,payload,domain_version,revision,updated_at,content_hash) VALUES(?,?,1,3,1700000000000,?)`, k, v, hex.EncodeToString(sum[:])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emptyHash := sha256.Sum256([]byte("[]"))
+	if _, err := db.Exec(`INSERT INTO profile_state_automation_runs_meta(domain,presence,domain_version,revision,updated_at,content_hash) VALUES('automationRuns','absent',1,3,1700000000000,?)`, hex.EncodeToString(emptyHash[:])); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
+	_ = db.Close()
+	if _, err := profile.ImportFromOrcaSource(context.Background(), profile.ImportOptions{SourceRoot: srcRoot, CandidateRoot: candRoot}); err != nil {
+		t.Fatalf("ImportFromOrcaSource: %v", err)
+	}
+	if beforeOpen != nil {
+		beforeOpen(candRoot)
+	}
+	cat, err := openCandidateCatalog(context.Background(), candRoot, "", RunOptions{})
+	if err != nil {
+		t.Fatalf("openCandidateCatalog: %v", err)
+	}
+	t.Cleanup(func() { _ = cat.Close() })
+	srv := &runtimeServer{id: "rt-bots", root: candRoot, catalog: cat}
+	srv.catalog.server = srv
+	orcaHome := filepath.Join(t.TempDir(), ".orca")
+	srv.orcaHomeOverride = orcaHome
+	return &botsTestEnv{srv: srv, orcaHome: orcaHome, candRoot: candRoot}
+}
+
+func (e *botsTestEnv) call(t *testing.T, method string, params any) (map[string]any, *orcarpc.RPCError) {
+	t.Helper()
+	raw, _ := json.Marshal(params)
+	out, rpcErr, handled := e.srv.dispatchBotsDomain(context.Background(), localrpc.Request{ID: "1", Method: method, Params: raw})
+	if !handled {
+		t.Fatalf("%s not handled", method)
+	}
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	b, _ := json.Marshal(out)
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatalf("%s: result is not an object: %s", method, b)
+	}
+	return m, nil
+}
+
+func (e *botsTestEnv) mustCall(t *testing.T, method string, params any) map[string]any {
+	t.Helper()
+	out, rpcErr := e.call(t, method, params)
+	if rpcErr != nil {
+		t.Fatalf("%s: %s %s", method, rpcErr.Code, rpcErr.Message)
+	}
+	return out
+}
+
+func (e *botsTestEnv) wantErr(t *testing.T, method string, params any, code string) {
+	t.Helper()
+	_, rpcErr := e.call(t, method, params)
+	if rpcErr == nil || rpcErr.Code != code {
+		t.Fatalf("%s: want error %s, got %+v", method, code, rpcErr)
+	}
+}
+
+const botsOn = `{"theme":"dark","gorcaBotsEnabled":true}`
+
+func TestBotsGuardOffRefusesWritesAndAnswersEmptyReads(t *testing.T) {
+	e := setupBotsTestServer(t, nil, nil)
+	list := e.mustCall(t, "bots.list", nil)
+	if list["botsEnabled"] != false || len(list["bots"].([]any)) != 0 {
+		t.Fatalf("bots.list with bots off: %v", list)
+	}
+	for _, m := range []string{"bots.create", "bots.update", "bots.delete", "bots.import.orca", "bots.chat.open", "bots.groups.send", "bots.memory.forget"} {
+		e.wantErr(t, m, map[string]any{"name": "x", "botId": "x"}, "bots_disabled")
+	}
+	if out := e.mustCall(t, "bots.groups.list", nil); len(out["groups"].([]any)) != 0 {
+		t.Fatalf("groups.list: %v", out)
+	}
+	// Orca's own botsEnabled does not turn GOrca's bots on.
+	e2 := setupBotsTestServer(t, map[string]string{"settings": `{"botsEnabled":true}`}, nil)
+	e2.wantErr(t, "bots.create", map[string]any{"name": "x"}, "bots_disabled")
+}
+
+func TestBotsMobileStubShapes(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	for m, stub := range botsMobileReadStubs {
+		want := stub()
+		got := e.mustCall(t, m, map[string]any{"botId": "b"})
+		for k, v := range want {
+			gv, ok := got[k]
+			if !ok {
+				t.Fatalf("%s: missing key %q in %v", m, k, got)
+			}
+			switch v.(type) {
+			case []any:
+				if _, ok := gv.([]any); !ok {
+					t.Fatalf("%s.%s: want array, got %T", m, k, gv)
+				}
+			case map[string]any:
+				if _, ok := gv.(map[string]any); !ok {
+					t.Fatalf("%s.%s: want object, got %T", m, k, gv)
+				}
+			}
+		}
+		if _, ok := got["ok"]; ok && m != "bots.access.list" {
+			t.Fatalf("%s: a read stub must not answer ok", m)
+		}
+	}
+	for m := range botsMobileWriteStubs {
+		e.wantErr(t, m, map[string]any{"botId": "b"}, "not_supported_yet")
+	}
+	for m := range botsMobileNotFoundReads {
+		e.wantErr(t, m, map[string]any{"botId": "b"}, "not_found")
+	}
+	choices := e.mustCall(t, "bots.agentChoices", nil)
+	if got := choices["agents"].([]any); len(got) != 2 || got[0] != "claude" || got[1] != "codex" {
+		t.Fatalf("agentChoices: %v", choices)
+	}
+}
+
+func TestBotsCreateUpdateDelete(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	root, err := e.srv.botsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(root, e.candRoot) {
+		t.Fatalf("bots root %s is not under the GOrca profile %s", root, e.candRoot)
+	}
+	created := e.mustCall(t, "bots.create", map[string]any{"name": "Helper", "purpose": "Reviews pull requests.", "extra": "dropped"})
+	bot := created["bot"].(map[string]any)
+	id := bot["id"].(string)
+	if bot["agent"] != "claude" || bot["paused"] != false || bot["extra"] != nil || bot["folder"] != "helper" {
+		t.Fatalf("created bot: %v", bot)
+	}
+	home := filepath.Join(root, "helper")
+	for _, f := range []string{"SOUL.md", "MEMORY.md", "AGENTS.md", "CLAUDE.md", "bot.json", "memory"} {
+		if _, err := os.Lstat(filepath.Join(home, f)); err != nil {
+			t.Fatalf("home is missing %s: %v", f, err)
+		}
+	}
+	ws := e.srv.catalog.currentStore().Workspace()
+	var fwPath, groupID string
+	for _, fw := range ws.FolderWorkspaces {
+		if fw.ID == bot["folderWorkspaceId"] {
+			fwPath, groupID = fw.FolderPath, fw.ProjectGroupID
+		}
+	}
+	if !samePath(fwPath, home) || groupID == "" {
+		t.Fatalf("folder workspace: path=%q group=%q", fwPath, groupID)
+	}
+	roster := e.mustCall(t, "bots.roster", nil)["bots"].([]any)
+	if len(roster) != 1 || roster[0].(map[string]any)["specialty"] != "Reviews pull requests." {
+		t.Fatalf("roster: %v", roster)
+	}
+	unnamed := e.mustCall(t, "bots.create", map[string]any{})["bot"].(map[string]any)
+	if unnamed["name"] != "New bot" {
+		t.Fatalf("unnamed bot: %v", unnamed["name"])
+	}
+	e.wantErr(t, "bots.create", map[string]any{"name": "helper"}, "bot_name_taken")
+	e.wantErr(t, "bots.create", map[string]any{"name": "G", "agent": "gemini"}, "invalid_argument")
+	e.wantErr(t, "bots.create", map[string]any{"name": "bad\x07name"}, "invalid_argument")
+	e.wantErr(t, "bots.create", map[string]any{"name": strings.Repeat("a", 65)}, "invalid_argument")
+
+	upd := e.mustCall(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"name": "Reviewer", "agent": "codex"}})
+	if upd["bot"].(map[string]any)["name"] != "Reviewer" {
+		t.Fatalf("update: %v", upd)
+	}
+	meta, _ := os.ReadFile(filepath.Join(home, "bot.json"))
+	if !strings.Contains(string(meta), `"Reviewer"`) || !strings.Contains(string(meta), `"codex"`) {
+		t.Fatalf("bot.json not rewritten: %s", meta)
+	}
+	e.wantErr(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"folder": "x"}}, "invalid_argument")
+	e.wantErr(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"name": "New bot"}}, "bot_name_taken")
+
+	if out := e.mustCall(t, "bots.delete", map[string]any{"botId": id, "deleteFolder": true}); out["deleted"] != true {
+		t.Fatalf("delete: %v", out)
+	}
+	if _, err := os.Lstat(home); !os.IsNotExist(err) {
+		t.Fatalf("home still there after delete: %v", err)
+	}
+	for _, fw := range e.srv.catalog.currentStore().Workspace().FolderWorkspaces {
+		if fw.ID == bot["folderWorkspaceId"] {
+			t.Fatal("folder workspace left behind")
+		}
+	}
+	if n := len(e.mustCall(t, "bots.list", nil)["bots"].([]any)); n != 1 {
+		t.Fatalf("want 1 bot left, got %d", n)
+	}
+}
+
+// snapshotTree records every entry under root: file hashes, link targets and modes.
+func snapshotTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			target, _ := os.Readlink(p)
+			out[rel] = "link:" + target
+		case info.IsDir():
+			out[rel] = "dir:" + info.Mode().String()
+		default:
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(data)
+			out[rel] = info.Mode().String() + ":" + info.ModTime().String() + ":" + hex.EncodeToString(sum[:])
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestBotsOrcaImportNeverWritesOrcaAndCopiesOnlySafeFiles(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink fixtures need a Unix filesystem")
+	}
+	// The Orca side: a bot home under the fake ~/.orca/bots with secrets, generated files and links.
+	fakeOrca := filepath.Join(t.TempDir(), ".orca")
+	orcaHome := filepath.Join(fakeOrca, "bots", "old-helper")
+	files := map[string]string{
+		"SOUL.md":                   "# Old Helper\n\nTriages issues.\n",
+		"MEMORY.md":                 "# Memory\n\n- 2026-01-01 owner likes short replies\n",
+		"memory/notes.md":           "notes\n",
+		"memory/journal/2026-12.md": "- closed #1\n",
+		"skills/triage/SKILL.md":    "# triage\n",
+		"tools.json":                `{"servers":[{"url":"https://x"}]}`,
+		"bot.json":                  `{"id":"orca-bot-1"}`,
+		"AGENTS.md":                 "orca generated\n",
+		"CLAUDE.md":                 "@AGENTS.md\n",
+		".env":                      "SECRET=1\n",
+		"credentials/slack.json":    `{"token":"xoxb"}`,
+		"memory/api-token.md":       "tok\n",
+		"skills/triage/key.pem":     "-----BEGIN-----\n",
+	}
+	for rel, data := range files {
+		p := filepath.Join(orcaHome, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.md"), []byte("outside\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(orcaHome, "memory", "linked-dir")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret.md"), filepath.Join(orcaHome, "memory", "linked.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	orcaBot := map[string]any{
+		"id": "orca-bot-1", "name": "Old Helper", "hostId": "local", "folder": "old-helper",
+		"folderWorkspaceId": "fw-orca", "agent": "claude", "avatar": nil, "paused": false,
+		"notifications": map[string]any{"needsPermission": true, "taskComplete": true, "couldNotFinish": true},
+		"members":       []any{}, "slack": nil, "linear": nil, "github": nil,
+		"chatSessionId": "orca-chat-1", "chatAgent": "claude",
+		"handedPairedWorkspaces": []any{map[string]any{"environmentId": "e", "worktreeId": "w"}},
+		"futureOrcaField":        "kept",
+		"createdAt":              1, "updatedAt": 1,
+	}
+	botsJSON, _ := json.Marshal([]any{orcaBot})
+	fwJSON, _ := json.Marshal([]any{map[string]any{"id": "fw-orca", "name": "Old Helper", "folderPath": orcaHome, "projectGroupId": "pg-orca"}})
+	docs := map[string]string{"settings": botsOn, "bots": string(botsJSON), "folderWorkspaces": string(fwJSON)}
+
+	// An Orca chat session imported with the profile, in the bot's Orca home.
+	writeImportedSession := func(candRoot string) {
+		db, err := sql.Open("sqlite", filepath.Join(candRoot, "agent-session-domain.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		rec := `{"agent":"claude","title":"Old chat","location":{"workspaceId":"fw-orca"}}`
+		for _, q := range []string{
+			`CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL)`,
+			`INSERT INTO agent_session_records VALUES ('orca-chat-1', '` + rec + `')`,
+		} {
+			if _, err := db.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	e := setupBotsTestServer(t, docs, writeImportedSession)
+	e.srv.orcaHomeOverride = fakeOrca
+	before := snapshotTree(t, fakeOrca)
+
+	// The imported record is imported and paused, with Orca's ids gone and its other fields kept.
+	list := e.mustCall(t, "bots.list", nil)["bots"].([]any)
+	if len(list) != 1 {
+		t.Fatalf("bots.list: %v", list)
+	}
+	b := list[0].(map[string]any)
+	if b["status"] != "imported" || b["paused"] != true || b["importedFolder"] != "old-helper" || b["futureOrcaField"] != "kept" {
+		t.Fatalf("imported bot not normalized: %v", b)
+	}
+	for _, k := range []string{"chatSessionId", "chatAgent", "handedPairedWorkspaces", "folderWorkspaceId"} {
+		if _, ok := b[k]; ok {
+			t.Fatalf("imported bot still has %s: %v", k, b)
+		}
+	}
+	e.wantErr(t, "bots.chat.open", map[string]any{"botId": "orca-bot-1"}, "bot_imported_needs_home")
+	e.wantErr(t, "bots.update", map[string]any{"botId": "orca-bot-1", "updates": map[string]any{"paused": false}}, "bot_imported_needs_home")
+
+	// The imported Orca session is history only.
+	e.srv.agentSessions = newAgentSessionManager(e.srv)
+	if e.srv.agentSessions.sessions["orca-chat-1"] == nil {
+		t.Fatal("imported session not loaded")
+	}
+	body, _ := json.Marshal("hello")
+	if _, rpcErr := e.srv.agentSessions.submitTurn(context.Background(), "orca-chat-1", body, ""); rpcErr == nil || rpcErr.Code != "session_read_only_imported" {
+		t.Fatalf("send to an imported Orca session: %+v", rpcErr)
+	}
+
+	// Import Orca bots: copy only the soul, memory notes and skills.
+	out := e.mustCall(t, "bots.import.orca", map[string]any{"botId": "orca-bot-1"})
+	var copied []string
+	for _, c := range out["copied"].([]any) {
+		copied = append(copied, c.(string))
+	}
+	sort.Strings(copied)
+	want := []string{"MEMORY.md", "SOUL.md", "memory/journal/2026-12.md", "memory/notes.md", "skills/triage/SKILL.md"}
+	if strings.Join(copied, ",") != strings.Join(want, ",") {
+		t.Fatalf("copied %v, want %v", copied, want)
+	}
+	skipped := strings.Join(func() []string {
+		var s []string
+		for _, x := range out["skipped"].([]any) {
+			s = append(s, x.(string))
+		}
+		return s
+	}(), ",")
+	for _, w := range []string{"memory/linked-dir (link)", "memory/linked.md (link)", "tools.json", "bot.json"} {
+		if !strings.Contains(skipped, w) {
+			t.Fatalf("skipped %q does not list %q", skipped, w)
+		}
+	}
+	nb := out["bot"].(map[string]any)
+	if nb["paused"] != true || nb["status"] != nil {
+		t.Fatalf("imported bot after import: %v", nb)
+	}
+	root, _ := e.srv.botsRoot()
+	home := filepath.Join(root, nb["folder"].(string))
+	got := snapshotTree(t, home)
+	allowed := map[string]bool{
+		".": true, "SOUL.md": true, "MEMORY.md": true, "AGENTS.md": true, "CLAUDE.md": true, "bot.json": true,
+		"memory": true, "memory/journal": true, "memory/journal/2026-12.md": true, "memory/notes.md": true,
+		"skills": true, "skills/triage": true, "skills/triage/SKILL.md": true,
+	}
+	for rel, v := range got {
+		if !allowed[filepath.ToSlash(rel)] {
+			t.Fatalf("GOrca home has unexpected %s", rel)
+		}
+		if strings.HasPrefix(v, "link:") {
+			t.Fatalf("GOrca home has a link %s", rel)
+		}
+	}
+	soul, _ := os.ReadFile(filepath.Join(home, "SOUL.md"))
+	agents, _ := os.ReadFile(filepath.Join(home, "AGENTS.md"))
+	if string(soul) != files["SOUL.md"] || string(agents) == files["AGENTS.md"] {
+		t.Fatalf("soul copied=%q, AGENTS.md regenerated=%v", soul, string(agents) != files["AGENTS.md"])
+	}
+	e.wantErr(t, "bots.chat.open", map[string]any{"botId": "orca-bot-1"}, "not_supported_yet")
+	e.mustCall(t, "bots.update", map[string]any{"botId": "orca-bot-1", "updates": map[string]any{"paused": false}})
+
+	// Deleting with its folder removes the GOrca home only.
+	e.mustCall(t, "bots.delete", map[string]any{"botId": "orca-bot-1", "deleteFolder": true})
+
+	after := snapshotTree(t, fakeOrca)
+	if len(before) != len(after) {
+		t.Fatalf("Orca tree changed: %d entries before, %d after", len(before), len(after))
+	}
+	for k, v := range before {
+		if after[k] != v {
+			t.Fatalf("Orca tree changed at %s: %q -> %q", k, v, after[k])
+		}
+	}
+}
+
+func TestBotsOldGOrcaStubRecordIsTreatedAsImported(t *testing.T) {
+	// Earlier GOrca builds saved {"bots":[...]} with free-form records and no home.
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn, "bots": `{"bots":[{"id":"bot_abc","name":"Stub"}]}`}, nil)
+	b := e.mustCall(t, "bots.list", nil)["bots"].([]any)[0].(map[string]any)
+	if b["status"] != "imported" || b["paused"] != true {
+		t.Fatalf("stub record: %v", b)
+	}
+	e.wantErr(t, "bots.import.orca", map[string]any{"botId": "bot_abc"}, "not_found")
+}
+
+func TestBotHomeRefusesOutsideRootAndSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink fixtures need a Unix filesystem")
+	}
+	root := filepath.Join(t.TempDir(), "bots")
+	if err := os.MkdirAll(filepath.Join(root, "ok"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := assertBotOwnsHome(root, filepath.Join(root, "ok"), "b1"); err != nil {
+		t.Fatalf("plain home refused: %v", err)
+	}
+	if err := assertBotOwnsHome(root, t.TempDir(), "b1"); !errors.Is(err, errBotHomeOutsideRoot) {
+		t.Fatalf("outside home: %v", err)
+	}
+	if err := assertBotOwnsHome(root, root, "b1"); !errors.Is(err, errBotHomeOutsideRoot) {
+		t.Fatalf("the root itself: %v", err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := assertBotOwnsHome(root, filepath.Join(root, "linked"), "b1"); err == nil {
+		t.Fatal("symlinked home accepted")
+	}
+	if err := os.WriteFile(filepath.Join(root, "ok", "bot.json"), []byte(`{"id":"other"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := assertBotOwnsHome(root, filepath.Join(root, "ok"), "b1"); !errors.Is(err, errBotFolderNotOwned) {
+		t.Fatalf("another bot's home: %v", err)
+	}
+	// A planted link at a generated file is replaced, never written through.
+	home := filepath.Join(root, "ok2")
+	_ = os.MkdirAll(home, 0o700)
+	target := filepath.Join(outside, "victim")
+	_ = os.WriteFile(target, []byte("keep"), 0o600)
+	if err := os.Symlink(target, filepath.Join(home, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHomeFile(home, "AGENTS.md", []byte("new"), false); !errors.Is(err, errBotHomeSymlink) {
+		t.Fatalf("write through link: %v", err)
+	}
+	if data, _ := os.ReadFile(target); string(data) != "keep" {
+		t.Fatalf("link target changed: %q", data)
+	}
+	if err := os.Symlink(outside, filepath.Join(home, "memory")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHomeFile(home, "memory/x.md", []byte("x"), false); !errors.Is(err, errBotHomeSymlink) {
+		t.Fatalf("write into linked folder: %v", err)
+	}
+}
+
+func TestBotSessionCLIPointsAtGOrcaLauncher(t *testing.T) {
+	// Bot chats are agent sessions; the CLI their shell runs must be GOrca's launcher.
+	launcher := filepath.Join(t.TempDir(), "cli", "bin", "orca")
+	env, _ := BuildChildProcessEnv(ChildEnvParams{
+		StructuredSession: true,
+		LauncherPath:      launcher,
+		ExtraEnv:          map[string]string{"ORCA_CLI_COMMAND": "/Applications/Orca.app/Contents/Resources/bin/orca"},
+	})
+	if env["ORCA_CLI_COMMAND"] != launcher {
+		t.Fatalf("ORCA_CLI_COMMAND = %q, want %q", env["ORCA_CLI_COMMAND"], launcher)
+	}
+}
+
+// Every bots.* method the catalog lets a phone call has an answer: built, an empty read, a
+// not-found read or a refusing write. None falls through to the old {"ok":true} default.
+func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
+	built := map[string]bool{"bots.list": true, "bots.roster": true, "bots.agentChoices": true}
+	for m := range botsBuiltWrites {
+		built[m] = true
+	}
+	for m, meta := range baselineRPCCatalog {
+		if !strings.HasPrefix(m, "bots.") || !meta.MobileAllow {
+			continue
+		}
+		_, read := botsMobileReadStubs[m]
+		if !read && !botsMobileWriteStubs[m] && !botsMobileNotFoundReads[m] && !built[m] {
+			t.Errorf("mobile-allowed %s has no stub", m)
+		}
+	}
+	for m := range botsMobileWriteStubs {
+		if _, read := botsMobileReadStubs[m]; read {
+			t.Errorf("%s is both a read and a write stub", m)
+		}
+	}
+}

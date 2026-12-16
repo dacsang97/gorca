@@ -2397,6 +2397,18 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 	turnMu.Lock()
 	defer turnMu.Unlock()
 
+	// A session whose folder is Orca's (an imported Orca bot chat) is history only: GOrca never
+	// starts an agent there.
+	m.mu.Lock()
+	var importedPath, importedWtID string
+	if r := m.sessions[sessionID]; r != nil {
+		importedPath, importedWtID = r.WorktreePath, r.WorktreeID
+	}
+	m.mu.Unlock()
+	if m.server != nil && m.server.sessionFolderIsOrcas(importedPath, importedWtID) {
+		return nil, rpcError("session_read_only_imported", "This chat came from Orca and its folder belongs to Orca; GOrca keeps it as history only.")
+	}
+
 	text, paths := extractSendBodyTextAndPaths(rawBody)
 	if msgID == "" {
 		u, _ := orcad.NewUUIDv4()

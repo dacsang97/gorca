@@ -55,6 +55,10 @@ type runtimeServer struct {
 	updateStop      chan struct{}
 	updateCommitted bool
 
+	// botsMu serializes bot record and home changes; orcaHomeOverride stands in for ~/.orca in tests.
+	botsMu           sync.Mutex
+	orcaHomeOverride string
+
 	identMu     sync.RWMutex
 	identity    *paired.HostIdentity
 	registry    *paired.DeviceRegistry
