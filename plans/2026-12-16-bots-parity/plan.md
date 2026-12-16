@@ -231,7 +231,9 @@ An imported record has **no home** until the user runs "Import Orca bots" or rec
 - A crash after store and before submit delivers exactly once.
 - Pause and resume.
 
-### P4: Items (review #7)
+### P4: Items (review #7) — draft #175
+
+**As built:** as below. Owed item mail becomes one orchestration message with a fixed id (`msg_item_<event>`), created only if absent, then the event is marked sent, so a crash between steps never sends twice. Owner methods are refused from a bot's chat. `gorcaBotsEnabled` stays **off** pending the owner's decision (no UI yet, phone check open). P3 also gained terminal tokens (`ORCA_TERMINAL_TOKEN`, HMAC of the handle), so P5's "token for worker terminals" is already done.
 
 **Storage.** `bots.db` with Orca's `items`, `item_links` and `item_events` tables (CHECK constraints and migrations copied).
 
