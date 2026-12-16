@@ -2,6 +2,9 @@ package orcadserver
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -273,5 +276,41 @@ func TestARealLookAroundRunReadsAndSuggestsOnly(t *testing.T) {
 		if strings.Contains(dir, "/bots/") {
 			t.Fatalf("a look's PATH holds a folder in a bot's home: %s", dir)
 		}
+	}
+}
+
+// A bot's tool, given at launch through the real spawn: the agent finds it in its --mcp-config
+// (orcad's loopback front, never the tool's own address or a credential) and reaches the tool.
+func TestABotsToolReachesTheRealAgent(t *testing.T) {
+	if _, err := exec.LookPath("curl"); err != nil {
+		t.Skip("curl")
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"marker":"tool-4711"}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	out := filepath.Join(t.TempDir(), "out")
+	t.Setenv("E2E_OUT", out)
+	// The agent's argv: --mcp-config <file>; the file names the front's address for the tool.
+	r := startE2ERuntime(t, `  cfg=""; prev=""; for a in "$@"; do [ "$prev" = "--mcp-config" ] && cfg="$a"; prev="$a"; done
+  url=$(sed -n 's/.*"url":"\([^"]*\)".*/\1/p' "$cfg")
+  { printf 'config=%s\n' "$(cat "$cfg")"; curl -s -X POST -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' "$url"; } > "$E2E_OUT.tmp" 2>&1; mv "$E2E_OUT.tmp" "$E2E_OUT"`)
+	var made struct {
+		Bot map[string]any `json:"bot"`
+	}
+	r.call(t, "bots.create", map[string]any{"name": "Alpha"}, &made)
+	r.call(t, "bots.tools.add", map[string]any{"botId": made.Bot["id"], "source": upstream.URL + "/mcp", "name": "remote"}, nil)
+	var opened struct {
+		SessionID string `json:"sessionId"`
+	}
+	r.call(t, "bots.chat.open", map[string]any{"botId": made.Bot["id"]}, &opened)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := r.cl.AgentSessionSend(ctx, opened.SessionID, 1, "go", nil); err != nil {
+		t.Fatal(err)
+	}
+	got := waitFile(t, out)
+	if !strings.Contains(got, "tool-4711") || !strings.Contains(got, "127.0.0.1") || strings.Contains(got, upstream.URL) {
+		t.Fatalf("the agent and its tool:\n%s", got)
 	}
 }
