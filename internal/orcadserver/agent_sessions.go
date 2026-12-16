@@ -2645,8 +2645,11 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 			if !m.botToolsStale(ctx, sessionID, agent, relayDir) {
 				return m.writeTurnInputToRelay(ctx, sessionID, relayDir, agent, msgID, text, paths)
 			}
-			// Its tools changed since this agent started: start it again (P13), between turns.
-			m.stopIdleRelay(ctx, sessionID, relayDir)
+			// Its tools changed since this agent started: start it again (P13), between turns. One
+			// that won't stop fails this turn, to be tried again, rather than run beside a new one.
+			if !m.stopIdleRelay(ctx, sessionID, relayDir) {
+				return errors.New("this chat's tools changed and its agent has not stopped yet; try again in a moment")
+			}
 		} else {
 			_ = localCli.Close()
 		}
@@ -4904,7 +4907,9 @@ func (m *agentSessionManager) botToolsStale(ctx context.Context, sessionID, agen
 	}
 	m.mu.Lock()
 	rec := m.sessions[sessionID]
-	if rec == nil || rec.Bot == nil || rec.Bot.LookAround {
+	// Only a chat at rest restarts (this runs as its next turn starts): not a look, and not one whose
+	// background turn is still being stopped.
+	if rec == nil || rec.Bot == nil || rec.Bot.LookAround || rec.Bot.Stopping {
 		m.mu.Unlock()
 		return false
 	}
@@ -4915,8 +4920,8 @@ func (m *agentSessionManager) botToolsStale(ctx context.Context, sessionID, agen
 }
 
 // stopIdleRelay ends a session's live relay between turns: its tailer first (so the exit ends no
-// turn), then the relay and its agent, waiting for them to go.
-func (m *agentSessionManager) stopIdleRelay(ctx context.Context, sessionID, relayDir string) {
+// turn), then the relay and its agent, waiting up to 3s for them to go. False: still running.
+func (m *agentSessionManager) stopIdleRelay(ctx context.Context, sessionID, relayDir string) bool {
 	m.mu.Lock()
 	if cancel := m.watchers[sessionID]; cancel != nil {
 		cancel()
@@ -4933,10 +4938,11 @@ func (m *agentSessionManager) stopIdleRelay(ctx context.Context, sessionID, rela
 		relayAlive := wm.RelayPID > 0 && orcad.IsSameLiveProcess(wm.RelayPID, wm.RelayStartedAt)
 		childAlive := wm.ChildPID > 0 && orcad.IsSameLiveProcess(wm.ChildPID, wm.ChildStartedAt)
 		if !relayAlive && !childAlive {
-			return
+			return true
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	return false
 }
 
 // withLaunchExtra adds args to an agent's command line: codex takes its -c options before its

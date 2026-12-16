@@ -21,6 +21,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
 	"regexp"
 	"runtime"
 	"strings"
@@ -29,22 +31,24 @@ import (
 )
 
 const (
-	botToolBodyMax     = 8 << 20
-	botToolMetaMax     = 1 << 20
-	botToolFlowTTL     = 15 * time.Minute
-	botToolRefreshSkew = time.Minute
+	botToolPipeProtocol = "orca-stdio"
+	botToolBodyMax      = 8 << 20
+	botToolMetaMax      = 1 << 20
+	botToolFlowTTL      = 15 * time.Minute
+	botToolRefreshSkew  = time.Minute
 )
 
 type botToolsState struct {
-	mu        sync.Mutex
-	secretsMu sync.Mutex
-	front     string // http://127.0.0.1:<port>, once listening
-	srv       *http.Server
-	keys      map[string]botToolKey // key -> tool
-	keyOf     map[string]string     // botID\x00name -> key
-	flows     map[string]*botToolFlow
-	client    *http.Client
-	refreshMu sync.Mutex
+	mu         sync.Mutex
+	secretsMu  sync.Mutex
+	front      string // http://127.0.0.1:<port>, once listening
+	srv        *http.Server
+	keys       map[string]botToolKey // key -> tool
+	keyOf      map[string]string     // botID\x00name -> key
+	flows      map[string]*botToolFlow
+	client     *http.Client
+	refreshing map[string]*sync.Mutex // botID\x00name -> one refresh at a time for that tool
+	pipes      map[*exec.Cmd]bool     // commands' tools running for an agent, ended with the front
 }
 
 type botToolKey struct{ botID, name string }
@@ -61,7 +65,7 @@ type botToolFlow struct {
 func (s *runtimeServer) botToolsState() *botToolsState {
 	s.botToolsOnce.Do(func() {
 		s.botToolsSt = &botToolsState{
-			keys: map[string]botToolKey{}, keyOf: map[string]string{}, flows: map[string]*botToolFlow{},
+			keys: map[string]botToolKey{}, keyOf: map[string]string{}, flows: map[string]*botToolFlow{}, refreshing: map[string]*sync.Mutex{}, pipes: map[*exec.Cmd]bool{},
 			client: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		}
 	})
@@ -118,6 +122,7 @@ func (st *botToolsState) ensureFront(s *runtimeServer) (string, error) {
 	st.front = "http://" + ln.Addr().String()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp/", func(w http.ResponseWriter, r *http.Request) { s.serveBotToolFront(w, r) })
+	mux.HandleFunc("/stdio/", func(w http.ResponseWriter, r *http.Request) { s.serveBotToolPipe(w, r) })
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) { s.serveBotToolCallback(w, r) })
 	host := ln.Addr().String()
 	st.srv = &http.Server{
@@ -130,6 +135,7 @@ func (st *botToolsState) ensureFront(s *runtimeServer) (string, error) {
 			mux.ServeHTTP(w, r)
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 	go func() { _ = st.srv.Serve(ln) }()
 	return st.front, nil
@@ -138,10 +144,91 @@ func (st *botToolsState) ensureFront(s *runtimeServer) (string, error) {
 func (st *botToolsState) close() {
 	st.mu.Lock()
 	srv := st.srv
+	var running []*exec.Cmd
+	for c := range st.pipes {
+		running = append(running, c)
+	}
 	st.mu.Unlock()
 	if srv != nil {
 		_ = srv.Close()
 	}
+	for _, c := range running {
+		if c.Process != nil {
+			_ = c.Process.Kill()
+		}
+	}
+}
+
+// serveBotToolPipe runs a command's tool for the agent that holds its key: orcad starts it, in the
+// bot's home, with its env from the private file, and the connection becomes its stdin and stdout.
+func (s *runtimeServer) serveBotToolPipe(w http.ResponseWriter, r *http.Request) {
+	st := s.botToolsState()
+	key := strings.TrimPrefix(r.URL.Path, "/stdio/")
+	st.mu.Lock()
+	tk, ok := st.keys[key]
+	st.mu.Unlock()
+	if !ok || !strings.EqualFold(r.Header.Get("Upgrade"), botToolPipeProtocol) {
+		http.NotFound(w, r)
+		return
+	}
+	ctx := context.WithoutCancel(r.Context())
+	t, err := s.botTool(ctx, tk.botID, tk.name)
+	if err != nil || t.remote() || t.Pending || len(t.Command) == 0 {
+		http.NotFound(w, r)
+		return
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "no pipe", http.StatusInternalServerError)
+		return
+	}
+	cmd := exec.Command(t.Command[0], t.Command[1:]...)
+	if _, home, _, hErr := s.botHomeOf(ctx, tk.botID); hErr == nil {
+		cmd.Dir = home
+	}
+	cmd.Env = os.Environ()
+	for k, v := range s.botToolSecrets(tk.botID)[t.Name].Env {
+		cmd.Env = append(cmd.Env, k+"="+v)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		http.Error(w, "no pipe", http.StatusInternalServerError)
+		return
+	}
+	conn, buf, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: "+botToolPipeProtocol+"\r\nConnection: Upgrade\r\n\r\n"); err != nil {
+		return
+	}
+	cmd.Stdout = conn
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		return
+	}
+	st.mu.Lock()
+	st.pipes[cmd] = true
+	st.mu.Unlock()
+	defer func() {
+		st.mu.Lock()
+		delete(st.pipes, cmd)
+		st.mu.Unlock()
+	}()
+	exited := make(chan struct{})
+	go func() {
+		// The agent's side ends: the tool's stdin closes, and it gets a moment to finish.
+		_, _ = io.Copy(stdin, buf)
+		_ = stdin.Close()
+		select {
+		case <-exited:
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+		}
+	}()
+	_ = cmd.Wait()
+	close(exited)
 }
 
 // ---------- the front ----------
@@ -199,10 +286,10 @@ func (s *runtimeServer) serveBotToolFront(w http.ResponseWriter, r *http.Request
 		// No timeout here: an MCP response may stream for as long as the call runs.
 		return http.DefaultTransport.RoundTrip(req)
 	}
-	token, _ := s.botToolAccessToken(ctx, tk.botID, t, false)
+	token, _ := s.botToolAccessToken(ctx, tk.botID, t, "")
 	resp, err := send(token)
 	if err == nil && resp.StatusCode == http.StatusUnauthorized && token != "" {
-		if fresh, rErr := s.botToolAccessToken(ctx, tk.botID, t, true); rErr == nil && fresh != "" && fresh != token {
+		if fresh, rErr := s.botToolAccessToken(ctx, tk.botID, t, token); rErr == nil && fresh != "" && fresh != token {
 			resp.Body.Close()
 			resp, err = send(fresh)
 		}
@@ -244,17 +331,34 @@ func (s *runtimeServer) serveBotToolFront(w http.ResponseWriter, r *http.Request
 	}
 }
 
-// botToolAccessToken is the tool's current access token, refreshed when it has run out (or force).
-func (s *runtimeServer) botToolAccessToken(ctx context.Context, botID string, t botTool, force bool) (string, error) {
+// botToolAccessToken is the tool's current access token. A token still good is read without a lock;
+// one run out, or the one a tool just refused (stale), is refreshed once for that tool while
+// other tools (and other bots) go on.
+func (s *runtimeServer) botToolAccessToken(ctx context.Context, botID string, t botTool, stale string) (string, error) {
 	st := s.botToolsState()
-	st.refreshMu.Lock()
-	defer st.refreshMu.Unlock()
-	sec, ok := s.botToolSecrets(botID)[t.Name]
-	if !ok || sec.AccessToken == "" {
-		return "", nil
+	needs := func(sec botToolSecret) bool {
+		if stale != "" {
+			return sec.AccessToken == stale
+		}
+		return sec.ExpiresAt != 0 && time.Now().Add(botToolRefreshSkew).UnixMilli() >= sec.ExpiresAt
 	}
-	fresh := sec.ExpiresAt == 0 || time.Now().Add(botToolRefreshSkew).UnixMilli() < sec.ExpiresAt
-	if (fresh && !force) || sec.RefreshToken == "" || sec.TokenEndpoint == "" {
+	sec := s.botToolSecrets(botID)[t.Name]
+	if sec.AccessToken == "" || !needs(sec) || sec.RefreshToken == "" || sec.TokenEndpoint == "" {
+		return sec.AccessToken, nil
+	}
+	id := botID + "\x00" + t.Name
+	st.mu.Lock()
+	mu := st.refreshing[id]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		st.refreshing[id] = mu
+	}
+	st.mu.Unlock()
+	mu.Lock()
+	defer mu.Unlock()
+	// Whoever held the lock may have refreshed it already.
+	sec = s.botToolSecrets(botID)[t.Name]
+	if sec.AccessToken == "" || !needs(sec) || sec.RefreshToken == "" || sec.TokenEndpoint == "" {
 		return sec.AccessToken, nil
 	}
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {sec.RefreshToken}, "client_id": {sec.ClientID}}
@@ -391,7 +495,15 @@ func (st *botToolsState) discoverOAuth(ctx context.Context, toolURL string) (map
 	if len(prm.AuthorizationServers) > 0 {
 		issuer = strings.TrimSuffix(prm.AuthorizationServers[0], "/")
 	}
-	resource := firstNonempty(prm.Resource, toolURL)
+	resource := toolURL
+	if prm.Resource != "" {
+		// The resource a tool names must be the tool itself: its origin, and its path or above.
+		ru, err := url.Parse(prm.Resource)
+		if err != nil || ru.Scheme != u.Scheme || ru.Host != u.Host || !strings.HasPrefix(u.Path+"/", strings.TrimSuffix(ru.Path, "/")+"/") {
+			return nil, "", errors.New("the tool's metadata names another resource than the tool")
+		}
+		resource = prm.Resource
+	}
 	iu, err := url.Parse(issuer)
 	if err != nil || !sameSchemeSafe(issuer) {
 		return nil, "", errors.New("the tool names an authorization server that can't be used")
@@ -422,7 +534,7 @@ func sameSchemeSafe(raw string) bool {
 func (s *runtimeServer) botsToolsConnect(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, true)
+	b, _, err := s.toolsBotFor(ctx, raw, p, false)
 	if err != nil {
 		return nil, err
 	}
@@ -526,6 +638,9 @@ func (s *runtimeServer) finishBotToolFlow(ctx context.Context, state, code, oaut
 	if f != nil && want != nil && (f.botID != want.botID || f.name != want.name) {
 		f = nil
 	}
+	if f != nil {
+		f.status = "exchanging" // a second answer (the callback and a paste at once) finds it taken
+	}
 	st.mu.Unlock()
 	if f == nil {
 		return nil, botErr("not_found", "That address isn't from a sign-in still waiting; run `orca bot tools connect` again")
@@ -577,7 +692,7 @@ func (s *runtimeServer) serveBotToolCallback(w http.ResponseWriter, r *http.Requ
 func (s *runtimeServer) botsToolsFinishSignIn(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, true)
+	b, _, err := s.toolsBotFor(ctx, raw, p, false)
 	if err != nil {
 		return nil, err
 	}
@@ -595,7 +710,7 @@ func (s *runtimeServer) botsToolsFinishSignIn(ctx context.Context, raw json.RawM
 func (s *runtimeServer) botsToolsSignInStatus(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, false)
+	b, _, err := s.toolsBotFor(ctx, raw, p, true)
 	if err != nil {
 		return nil, err
 	}

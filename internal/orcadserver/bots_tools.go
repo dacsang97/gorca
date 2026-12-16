@@ -1,12 +1,18 @@
 package orcadserver
 
 // Bot tools (P13): a bot's own MCP servers, beside (or instead of) the ones its owner's agent has.
-//   - Only the owner adds, changes, removes or signs one in; the bot's own chat may list them.
+//   - Only the owner adds a tool at a URL, signs one in or removes one. A command's tool added or
+//     changed from anywhere but the Orca app (the owner's terminal, or the bot proposing it from
+//     its chat) waits as pending and never runs until the owner approves it in the app.
+//   - The bot's own chat may list its tools, seeing only each one's program or host.
 //   - The list lives in bots.db (bot_tools); a tool's credentials live in a private file of
 //     orcad's, outside the bot's home, and no RPC answer, launch argument or file the agent can
 //     reach ever carries them.
 //   - A remote (http) tool reaches the agent through orcad's loopback front
 //     (bots_tools_front.go): the agent gets a local address, the front adds the bot's sign-in.
+//   - A command's tool runs under orcad, not the agent: the agent's config names `orca
+//     __bot-tool-pipe <front address>`, which pipes to the tool orcad starts with its env (kept
+//     with the credentials), so no env value is ever in the agent's config or environment.
 //   - They are given at launch (claude --mcp-config, a private file; codex -c mcp_servers.*). A
 //     chat whose tools changed starts its agent again at its next turn (botToolsHash).
 //   - hostMcpServers (owner only, off by default, as in Orca): whether the owner's own MCP servers
@@ -51,6 +57,7 @@ type botTool struct {
 	URL         string   `json:"url,omitempty"`
 	Command     []string `json:"command,omitempty"`
 	NeedsSignIn bool     `json:"-"`
+	Pending     bool     `json:"pending,omitempty"`
 	Version     int      `json:"version"`
 	AddedAt     int64    `json:"addedAt"`
 }
@@ -219,7 +226,7 @@ func (s *runtimeServer) botTools(ctx context.Context, botID string) ([]botTool, 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.QueryContext(ctx, `SELECT name, kind, COALESCE(url, ''), COALESCE(command, ''), needs_sign_in, version, added_at FROM bot_tools WHERE bot_id = ? ORDER BY name`, botID)
+	rows, err := db.QueryContext(ctx, `SELECT name, kind, COALESCE(url, ''), COALESCE(command, ''), needs_sign_in, pending, version, added_at FROM bot_tools WHERE bot_id = ? ORDER BY name`, botID)
 	if err != nil {
 		return nil, err
 	}
@@ -228,11 +235,11 @@ func (s *runtimeServer) botTools(ctx context.Context, botID string) ([]botTool, 
 	for rows.Next() {
 		var t botTool
 		var cmd string
-		var needs int
-		if err := rows.Scan(&t.Name, &t.Kind, &t.URL, &cmd, &needs, &t.Version, &t.AddedAt); err != nil {
+		var needs, pending int
+		if err := rows.Scan(&t.Name, &t.Kind, &t.URL, &cmd, &needs, &pending, &t.Version, &t.AddedAt); err != nil {
 			return nil, err
 		}
-		t.BotID, t.NeedsSignIn = botID, needs == 1
+		t.BotID, t.NeedsSignIn, t.Pending = botID, needs == 1, pending == 1
 		if cmd != "" {
 			_ = json.Unmarshal([]byte(cmd), &t.Command)
 		}
@@ -254,16 +261,25 @@ func (s *runtimeServer) botTool(ctx context.Context, botID, name string) (botToo
 	return botTool{}, botErr("not_found", fmt.Sprintf("This bot has no tool named %q", name))
 }
 
-// botToolSecret is what signs a remote tool in. It never leaves orcad.
+func commandJSON(argv []string) any {
+	if len(argv) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(argv)
+	return string(b)
+}
+
+// botToolSecret is what signs a remote tool in, or a command's tool's env. It never leaves orcad.
 type botToolSecret struct {
-	ClientID      string `json:"clientId,omitempty"`
-	ClientSecret  string `json:"clientSecret,omitempty"`
-	TokenEndpoint string `json:"tokenEndpoint,omitempty"`
-	Resource      string `json:"resource,omitempty"`
-	AccessToken   string `json:"accessToken,omitempty"`
-	RefreshToken  string `json:"refreshToken,omitempty"`
-	ExpiresAt     int64  `json:"expiresAt,omitempty"`
-	SignedInAt    int64  `json:"signedInAt,omitempty"`
+	ClientID      string            `json:"clientId,omitempty"`
+	ClientSecret  string            `json:"clientSecret,omitempty"`
+	TokenEndpoint string            `json:"tokenEndpoint,omitempty"`
+	Resource      string            `json:"resource,omitempty"`
+	AccessToken   string            `json:"accessToken,omitempty"`
+	RefreshToken  string            `json:"refreshToken,omitempty"`
+	ExpiresAt     int64             `json:"expiresAt,omitempty"`
+	SignedInAt    int64             `json:"signedInAt,omitempty"`
+	Env           map[string]string `json:"env,omitempty"`
 }
 
 // botToolSecretsPath: one private file per bot, under orcad's root and the active profile.
@@ -341,49 +357,62 @@ type botToolParams struct {
 	Source          string          `json:"source"`
 	Version         int             `json:"version"`
 	Config          json.RawMessage `json:"config"`
+	Approve         bool            `json:"approve"`
 	On              *bool           `json:"on"`
 	Enabled         *bool           `json:"enabled"`
 	Address         string          `json:"address"`
 	CallerToolToken string          `json:"callerToolToken"`
 }
 
-// toolsBotFor is the bot a tools call is about: the owner names it; the bot's own chat (never a
-// look) may only read its own. owner says whether the owner asks.
-func (s *runtimeServer) toolsBotFor(ctx context.Context, raw json.RawMessage, p botToolParams, ownerOnly bool) (botRecord, bool, error) {
+// Who asks a tools call: the owner in the Orca app (a paired principal), the owner's terminal, or
+// the bot's own chat.
+const (
+	toolCallerApp   = "app"
+	toolCallerLocal = "local"
+	toolCallerBot   = "bot"
+)
+
+// toolsBotFor is the bot a tools call is about, and who asks. botMay lets the bot's own chat (never
+// a look) ask; another bot's chat never does.
+func (s *runtimeServer) toolsBotFor(ctx context.Context, raw json.RawMessage, p botToolParams, botMay bool) (botRecord, string, error) {
 	if strings.TrimSpace(p.CallerToolToken) != "" {
-		if ownerOnly {
-			return nil, false, botErr("forbidden", "Only your owner changes your tools, in Orca or with `orca bot tools` from their terminal")
+		if !botMay {
+			return nil, "", botErr("forbidden", "Only your owner does this, in Orca or with `orca bot tools` from their terminal")
 		}
 		id, sid := s.botOfCallerToken(p.CallerToolToken)
 		if id == "" {
-			return nil, false, botErr("forbidden", "This chat's tool token is not a bot chat's")
+			return nil, "", botErr("forbidden", "This chat's tool token is not a bot chat's")
 		}
 		if s.isLookAroundChat(sid) {
-			return nil, false, botErr("read_only_run", lookAroundRefusal)
+			return nil, "", botErr("read_only_run", lookAroundRefusal)
 		}
 		if want := firstNonempty(p.BotID, p.Bot); want != "" {
 			if b, _ := s.resolveAutomationBot(ctx, want); b == nil || botString(b, "id") != id {
-				return nil, false, botErr("forbidden", "A bot sees only its own tools")
+				return nil, "", botErr("forbidden", "A bot sees only its own tools")
 			}
 		}
 		b, bErr := s.resolveAutomationBot(ctx, id)
 		if bErr != nil {
-			return nil, false, botErr(bErr.Code, bErr.Message)
+			return nil, "", botErr(bErr.Code, bErr.Message)
 		}
-		return b, false, nil
+		return b, toolCallerBot, nil
 	}
-	if _, err := s.itemOwnerCall(ctx, raw); err != nil {
-		return nil, false, err
+	who, err := s.itemOwnerCall(ctx, raw)
+	if err != nil {
+		return nil, "", err
 	}
 	sel := firstNonempty(p.BotID, p.Bot)
 	if sel == "" {
-		return nil, false, botErr("invalid_argument", "Name the bot with --bot, or run this from the bot's chat")
+		return nil, "", botErr("invalid_argument", "Name the bot with --bot, or run this from the bot's chat")
 	}
 	b, bErr := s.resolveAutomationBot(ctx, sel)
 	if bErr != nil {
-		return nil, false, botErr(bErr.Code, bErr.Message)
+		return nil, "", botErr(bErr.Code, bErr.Message)
 	}
-	return b, true, nil
+	if who == "app" {
+		return b, toolCallerApp, nil
+	}
+	return b, toolCallerLocal, nil
 }
 
 func (s *runtimeServer) isLookAroundChat(sid string) bool {
@@ -404,22 +433,58 @@ func botHostMcpServers(b botRecord) bool {
 	return on
 }
 
-// toolView is a tool as an answer shows it: never its credentials.
-func (s *runtimeServer) toolView(t botTool, secrets map[string]botToolSecret) map[string]any {
-	v := map[string]any{"name": t.Name, "detail": t.detail(), "remote": t.remote(), "kind": t.Kind, "version": t.Version, "addedAt": t.AddedAt}
+const (
+	botToolPendingNote = "It waits for your owner to approve it in the Orca app; until then it never runs."
+	botToolArgsNote    = "Put keys in the tool's env in Orca (kept private), never in its arguments: arguments are shown to its owner and run as written."
+	botToolFetchNote   = "Orca calls the tool's address, and the https sign-in addresses its own metadata names, to sign it in and to reach it."
+	codexHostMcpNote   = "codex loads its owner's own MCP servers for every chat; a codex bot always gets them."
+)
+
+// toolView is a tool as an answer shows it: never its credentials or env values. The bot's own
+// chat sees only its program or host.
+func (s *runtimeServer) toolView(t botTool, secrets map[string]botToolSecret, who string) map[string]any {
+	detail := t.detail()
+	if who == toolCallerBot {
+		detail = t.shortDetail()
+	}
+	v := map[string]any{"name": t.Name, "detail": detail, "remote": t.remote(), "kind": t.Kind, "version": t.Version, "addedAt": t.AddedAt}
+	if t.Pending {
+		v["pending"] = true
+	}
+	sec := secrets[t.Name]
 	if t.remote() {
-		sec, ok := secrets[t.Name]
-		signedIn := ok && sec.AccessToken != ""
+		signedIn := sec.AccessToken != ""
 		v["signIn"] = t.NeedsSignIn || signedIn
 		v["signedIn"] = signedIn
+	} else if who != toolCallerBot && len(sec.Env) > 0 {
+		names := make([]string, 0, len(sec.Env))
+		for k := range sec.Env {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		v["env"] = names
 	}
 	return v
+}
+
+// shortDetail: a command's program, or a URL's host; never its arguments or query.
+func (t botTool) shortDetail() string {
+	if t.remote() {
+		if u, err := url.Parse(t.URL); err == nil {
+			return u.Host
+		}
+		return ""
+	}
+	if len(t.Command) == 0 {
+		return ""
+	}
+	return filepath.Base(t.Command[0])
 }
 
 func (s *runtimeServer) botsToolsList(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, false)
+	b, who, err := s.toolsBotFor(ctx, raw, p, true)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +496,7 @@ func (s *runtimeServer) botsToolsList(ctx context.Context, raw json.RawMessage) 
 	secrets := s.botToolSecrets(botID)
 	own := make([]map[string]any, 0, len(tools))
 	for _, t := range tools {
-		own = append(own, s.toolView(t, secrets))
+		own = append(own, s.toolView(t, secrets, who))
 	}
 	host := botHostMcpServers(b) || agent == "codex"
 	inherited := []map[string]any{}
@@ -440,9 +505,9 @@ func (s *runtimeServer) botsToolsList(ctx context.Context, raw json.RawMessage) 
 			inherited = append(inherited, map[string]any{"name": n})
 		}
 	}
-	out := map[string]any{"own": own, "inherited": inherited, "agent": agent, "hostMcpServers": host}
-	if probs, err := s.botsToolsProblems(ctx, raw); err == nil {
-		out["problems"] = probs.(map[string]any)["problems"] // what `orca bot tools` prints beside each
+	out := map[string]any{"own": own, "inherited": inherited, "agent": agent, "hostMcpServers": host, "problems": s.toolProblems(tools, secrets)}
+	if agent == "codex" {
+		out["hostMcpNote"] = codexHostMcpNote
 	}
 	return out, nil
 }
@@ -479,28 +544,86 @@ var ownerMcpServerNames = func(agent string) []string {
 	return names
 }
 
+// toolConfig is Orca's tool config ({url} or {command, args}), with a command's env.
+type toolConfig struct {
+	Name    string            `json:"name"`
+	URL     string            `json:"url"`
+	Command string            `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env"`
+}
+
+var toolEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+
+// botToolFromConfig reads a tool config; env is returned apart (it goes to the private file).
+func botToolFromConfig(raw json.RawMessage, name string) (botTool, map[string]string, error) {
+	var c toolConfig
+	if json.Unmarshal(raw, &c) != nil {
+		return botTool{}, nil, botErr("invalid_argument", "A tool's config is {url} or {command, args, env}")
+	}
+	name = firstNonempty(name, c.Name)
+	if c.URL != "" {
+		if len(c.Env) > 0 {
+			return botTool{}, nil, botErr("invalid_argument", "Only a command's tool has env")
+		}
+		t, err := parseBotToolSource(c.URL, name)
+		return t, nil, err
+	}
+	if c.Command == "" {
+		return botTool{}, nil, botErr("invalid_argument", "A tool's config is {url} or {command, args, env}")
+	}
+	argv := append([]string{c.Command}, c.Args...)
+	t, err := parseBotToolSource("x", firstNonempty(name, toolNameFromCommand(argv)))
+	if err != nil {
+		return botTool{}, nil, err
+	}
+	for _, w := range argv {
+		if strings.ContainsAny(w, "\n\r\x00") || len(w) > botToolSourceMax {
+			return botTool{}, nil, botErr("invalid_argument", "A tool's command is plain words")
+		}
+	}
+	if len(c.Env) > 32 {
+		return botTool{}, nil, botErr("invalid_argument", "A tool has at most 32 env values")
+	}
+	for k, v := range c.Env {
+		if !toolEnvName.MatchString(k) || strings.ContainsAny(v, "\x00") || len(v) > 8192 {
+			return botTool{}, nil, botErr("invalid_argument", "An env name is letters, digits and _; a value is at most 8192 characters")
+		}
+	}
+	t.Command = argv
+	return t, c.Env, nil
+}
+
+// toolPending: a command's tool from anywhere but the Orca app waits for the owner there.
+func toolPending(t botTool, who string) bool {
+	return !t.remote() && who != toolCallerApp
+}
+
 func (s *runtimeServer) botsToolsAdd(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, true)
+	b, who, err := s.toolsBotFor(ctx, raw, p, true)
 	if err != nil {
 		return nil, err
 	}
 	var t botTool
+	var env map[string]string
 	if len(p.Config) > 0 && string(p.Config) != "null" {
-		t, err = botToolFromConfig(p.Config, p.Name)
+		t, env, err = botToolFromConfig(p.Config, p.Name)
 	} else {
 		t, err = parseBotToolSource(p.Source, p.Name)
 	}
 	if err != nil {
 		return nil, err
 	}
+	if who == toolCallerBot && (t.remote() || len(env) > 0) {
+		return nil, botErr("forbidden", "Only your owner adds a tool at a URL or with env; you may propose a command's tool, which they approve in Orca")
+	}
 	botID := botString(b, "id")
-	t.BotID, t.Version, t.AddedAt = botID, 1, time.Now().UnixMilli()
+	t.BotID, t.Version, t.AddedAt, t.Pending = botID, 1, time.Now().UnixMilli(), toolPending(t, who)
 	if t.remote() {
 		t.NeedsSignIn = probeNeedsSignIn(ctx, t.URL)
 	}
-	cmd, _ := json.Marshal(t.Command)
 	err = s.itemTx(ctx, func(tx *sql.Tx) error {
 		var n int
 		_ = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM bot_tools WHERE bot_id = ?`, botID).Scan(&n)
@@ -512,14 +635,30 @@ func (s *runtimeServer) botsToolsAdd(ctx context.Context, raw json.RawMessage) (
 		if taken > 0 {
 			return botErr("already_exists", fmt.Sprintf("This bot already has a tool named %q; name this one with --name", t.Name))
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO bot_tools(bot_id, name, kind, url, command, needs_sign_in, version, added_at) VALUES(?, ?, ?, ?, ?, ?, 1, ?)`,
-			botID, t.Name, t.Kind, nullIfEmpty(t.URL), nullIfEmpty(map[bool]string{true: string(cmd)}[len(t.Command) > 0]), boolInt(t.NeedsSignIn), t.AddedAt)
+		_, err := tx.ExecContext(ctx, `INSERT INTO bot_tools(bot_id, name, kind, url, command, needs_sign_in, pending, version, added_at) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+			botID, t.Name, t.Kind, nullIfEmpty(t.URL), commandJSON(t.Command), boolInt(t.NeedsSignIn), boolInt(t.Pending), t.AddedAt)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"tool": s.toolView(t, nil)}, nil
+	if len(env) > 0 {
+		if err := s.editToolSecrets(botID, t.Name, func(cur botToolSecret, _ bool) *botToolSecret { cur.Env = env; return &cur }); err != nil {
+			return nil, err
+		}
+	}
+	out := map[string]any{"tool": s.toolView(t, s.botToolSecrets(botID), who)}
+	var notes []string
+	if t.Pending {
+		notes = append(notes, botToolPendingNote)
+	}
+	if t.remote() {
+		notes = append(notes, botToolFetchNote)
+	} else {
+		notes = append(notes, botToolArgsNote)
+	}
+	out["note"] = strings.Join(notes, " ")
+	return out, nil
 }
 
 func nullIfEmpty(v string) any {
@@ -536,41 +675,12 @@ func boolInt(v bool) int {
 	return 0
 }
 
-// botToolFromConfig reads Orca's tool config ({url} or {command, args}).
-func botToolFromConfig(raw json.RawMessage, name string) (botTool, error) {
-	var c struct {
-		Name    string   `json:"name"`
-		URL     string   `json:"url"`
-		Command string   `json:"command"`
-		Args    []string `json:"args"`
-	}
-	if json.Unmarshal(raw, &c) != nil {
-		return botTool{}, botErr("invalid_argument", "A tool's config is {url} or {command, args}")
-	}
-	name = firstNonempty(name, c.Name)
-	if c.URL != "" {
-		return parseBotToolSource(c.URL, name)
-	}
-	if c.Command == "" {
-		return botTool{}, botErr("invalid_argument", "A tool's config is {url} or {command, args}")
-	}
-	t, err := parseBotToolSource("x", firstNonempty(name, toolNameFromCommand(append([]string{c.Command}, c.Args...))))
-	if err != nil {
-		return botTool{}, err
-	}
-	for _, w := range append([]string{c.Command}, c.Args...) {
-		if strings.ContainsAny(w, "\n\r\x00") || len(w) > botToolSourceMax {
-			return botTool{}, botErr("invalid_argument", "A tool's command is plain words")
-		}
-	}
-	t.Command = append([]string{c.Command}, c.Args...)
-	return t, nil
-}
-
+// botsToolsUpdate changes a tool's config, or (approve, from the Orca app only) lets a pending
+// command's tool run.
 func (s *runtimeServer) botsToolsUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, true)
+	b, who, err := s.toolsBotFor(ctx, raw, p, true)
 	if err != nil {
 		return nil, err
 	}
@@ -582,20 +692,52 @@ func (s *runtimeServer) botsToolsUpdate(ctx context.Context, raw json.RawMessage
 	if p.Version != 0 && p.Version != cur.Version {
 		return nil, botErr("conflict", "This tool changed since you read it; read it again")
 	}
-	next, err := botToolFromConfig(p.Config, cur.Name)
+	if p.Approve {
+		if who != toolCallerApp {
+			return nil, botErr("forbidden", "Your owner approves a tool in the Orca app")
+		}
+		if err := s.setToolRow(ctx, botID, cur, cur, false); err != nil {
+			return nil, err
+		}
+		t, _ := s.botTool(ctx, botID, cur.Name)
+		return map[string]any{"tool": s.toolView(t, s.botToolSecrets(botID), who)}, nil
+	}
+	next, env, err := botToolFromConfig(p.Config, cur.Name)
 	if err != nil {
 		return nil, err
 	}
 	if next.Name != cur.Name {
 		return nil, botErr("invalid_argument", "A tool keeps its name; remove it and add it again to rename it")
 	}
+	if who == toolCallerBot && (cur.remote() || next.remote() || env != nil) {
+		return nil, botErr("forbidden", "Only your owner changes a tool at a URL or a tool's env; you may propose a change to a command's tool")
+	}
 	if next.remote() {
 		next.NeedsSignIn = probeNeedsSignIn(ctx, next.URL)
 	}
-	cmd, _ := json.Marshal(next.Command)
-	err = s.itemTx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE bot_tools SET kind = ?, url = ?, command = ?, needs_sign_in = ?, version = version + 1 WHERE bot_id = ? AND name = ? AND version = ?`,
-			next.Kind, nullIfEmpty(next.URL), nullIfEmpty(map[bool]string{true: string(cmd)}[len(next.Command) > 0]), boolInt(next.NeedsSignIn), botID, cur.Name, cur.Version)
+	if err := s.setToolRow(ctx, botID, cur, next, toolPending(next, who)); err != nil {
+		return nil, err
+	}
+	if next.URL != cur.URL || next.remote() != cur.remote() {
+		// A sign-in belongs to the server it was made for; env to the command it was set for.
+		_ = s.editToolSecrets(botID, cur.Name, func(botToolSecret, bool) *botToolSecret { return nil })
+	}
+	if env != nil {
+		_ = s.editToolSecrets(botID, cur.Name, func(c botToolSecret, _ bool) *botToolSecret { c.Env = env; return &c })
+	}
+	t, _ := s.botTool(ctx, botID, cur.Name)
+	out := map[string]any{"tool": s.toolView(t, s.botToolSecrets(botID), who)}
+	if t.Pending {
+		out["note"] = botToolPendingNote
+	}
+	return out, nil
+}
+
+// setToolRow writes a tool's next config if it is still at cur's version.
+func (s *runtimeServer) setToolRow(ctx context.Context, botID string, cur, next botTool, pending bool) error {
+	return s.itemTx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE bot_tools SET kind = ?, url = ?, command = ?, needs_sign_in = ?, pending = ?, version = version + 1 WHERE bot_id = ? AND name = ? AND version = ?`,
+			next.Kind, nullIfEmpty(next.URL), commandJSON(next.Command), boolInt(next.NeedsSignIn), boolInt(pending), botID, cur.Name, cur.Version)
 		if err != nil {
 			return err
 		}
@@ -604,21 +746,12 @@ func (s *runtimeServer) botsToolsUpdate(ctx context.Context, raw json.RawMessage
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	if next.URL != cur.URL {
-		// A sign-in belongs to the server it was made for.
-		_ = s.editToolSecrets(botID, cur.Name, func(botToolSecret, bool) *botToolSecret { return nil })
-	}
-	t, _ := s.botTool(ctx, botID, cur.Name)
-	return map[string]any{"tool": s.toolView(t, s.botToolSecrets(botID))}, nil
 }
 
 func (s *runtimeServer) botsToolsRemove(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, true)
+	b, _, err := s.toolsBotFor(ctx, raw, p, false)
 	if err != nil {
 		return nil, err
 	}
@@ -640,7 +773,7 @@ func (s *runtimeServer) botsToolsRemove(ctx context.Context, raw json.RawMessage
 func (s *runtimeServer) botsToolsDetails(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, false)
+	b, who, err := s.toolsBotFor(ctx, raw, p, true)
 	if err != nil {
 		return nil, err
 	}
@@ -648,21 +781,40 @@ func (s *runtimeServer) botsToolsDetails(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	v := s.toolView(t, s.botToolSecrets(botString(b, "id")))
-	if t.remote() {
-		v["url"] = t.URL
-	} else {
-		v["command"] = t.Command[0]
-		v["args"] = append([]string{}, t.Command[1:]...)
+	v := s.toolView(t, s.botToolSecrets(botString(b, "id")), who)
+	if who != toolCallerBot {
+		if t.remote() {
+			v["url"] = t.URL
+		} else {
+			v["command"] = t.Command[0]
+			v["args"] = append([]string{}, t.Command[1:]...)
+		}
 	}
 	return map[string]any{"tool": v}, nil
 }
 
-// botsToolsProblems: what keeps a tool from working (a sign-in it needs, a command not found).
+// toolProblems: what keeps each tool from working (approval, a sign-in, a command not found).
+func (s *runtimeServer) toolProblems(tools []botTool, secrets map[string]botToolSecret) map[string]any {
+	problems := map[string]any{}
+	for _, t := range tools {
+		switch {
+		case t.Pending:
+			problems[t.Name] = map[string]any{"kind": "pending", "detail": "waiting for your owner to approve it in the Orca app"}
+		case t.remote() && t.NeedsSignIn && secrets[t.Name].AccessToken == "":
+			problems[t.Name] = map[string]any{"kind": "sign-in"}
+		case !t.remote():
+			if _, err := exec.LookPath(t.Command[0]); err != nil {
+				problems[t.Name] = map[string]any{"kind": "start", "detail": filepath.Base(t.Command[0]) + " was not found on this computer"}
+			}
+		}
+	}
+	return problems
+}
+
 func (s *runtimeServer) botsToolsProblems(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, false)
+	b, _, err := s.toolsBotFor(ctx, raw, p, true)
 	if err != nil {
 		return nil, err
 	}
@@ -671,25 +823,13 @@ func (s *runtimeServer) botsToolsProblems(ctx context.Context, raw json.RawMessa
 	if err != nil {
 		return nil, err
 	}
-	secrets := s.botToolSecrets(botID)
-	problems := map[string]any{}
-	for _, t := range tools {
-		switch {
-		case t.remote() && t.NeedsSignIn && secrets[t.Name].AccessToken == "":
-			problems[t.Name] = map[string]any{"kind": "sign-in"}
-		case !t.remote():
-			if _, err := exec.LookPath(t.Command[0]); err != nil {
-				problems[t.Name] = map[string]any{"kind": "start", "detail": t.Command[0] + " was not found on this computer"}
-			}
-		}
-	}
-	return map[string]any{"problems": problems}, nil
+	return map[string]any{"problems": s.toolProblems(tools, s.botToolSecrets(botID))}, nil
 }
 
 func (s *runtimeServer) botsToolsContext(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, true)
+	b, _, err := s.toolsBotFor(ctx, raw, p, false)
 	if err != nil {
 		return nil, err
 	}
@@ -704,7 +844,7 @@ func (s *runtimeServer) botsToolsContext(ctx context.Context, raw json.RawMessag
 func (s *runtimeServer) botsToolsSetHostMcpServers(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botToolParams
 	_ = json.Unmarshal(raw, &p)
-	b, _, err := s.toolsBotFor(ctx, raw, p, true)
+	b, _, err := s.toolsBotFor(ctx, raw, p, false)
 	if err != nil {
 		return nil, err
 	}
@@ -729,13 +869,18 @@ func (s *runtimeServer) botsToolsSetHostMcpServers(ctx context.Context, raw json
 	}); err != nil {
 		return nil, err
 	}
-	return map[string]any{"hostMcpServers": *on}, nil
+	out := map[string]any{"hostMcpServers": *on}
+	if botString(b, "agent") == "codex" {
+		out["note"] = codexHostMcpNote
+	}
+	return out, nil
 }
 
 // ---------- launch ----------
 
 // botToolsLaunch is what a bot chat's agent gets of its tools: extra launch args (a claude config
 // file written in the chat's private relay folder) and a hash that changes whenever they do.
+// Pending tools are left out. Every entry is a front address: a remote tool's, or a command's pipe.
 func (s *runtimeServer) botToolsLaunch(ctx context.Context, botID, agent, relayDir string, write bool) ([]string, string, error) {
 	bots, err := s.normalizedBots(ctx)
 	if err != nil {
@@ -751,21 +896,35 @@ func (s *runtimeServer) botToolsLaunch(ctx context.Context, botID, agent, relayD
 	}
 	host := botHostMcpServers(b)
 	servers := map[string]any{}
+	st := s.botToolsState()
 	var front string
 	for _, t := range tools {
-		if t.remote() {
-			if front == "" {
-				if front, err = s.botToolsState().ensureFront(s); err != nil {
-					return nil, "", err
-				}
+		if t.Pending {
+			continue
+		}
+		if front == "" {
+			if front, err = st.ensureFront(s); err != nil {
+				return nil, "", err
 			}
-			servers[t.Name] = map[string]any{"type": "http", "url": front + "/mcp/" + s.botToolsState().keyFor(botID, t.Name)}
+		}
+		key := st.keyFor(botID, t.Name)
+		if t.remote() {
+			servers[t.Name] = map[string]any{"type": "http", "url": front + "/mcp/" + key}
 		} else {
-			servers[t.Name] = map[string]any{"type": "stdio", "command": t.Command[0], "args": append([]string{}, t.Command[1:]...)}
+			servers[t.Name] = map[string]any{"type": "stdio", "command": s.botToolPipeCommand(), "args": []string{"__bot-tool-pipe", front + "/stdio/" + key}}
 		}
 	}
 	cfg, _ := json.Marshal(map[string]any{"mcpServers": servers})
-	sum := sha256.Sum256([]byte(agent + "\x00" + strconv.FormatBool(host) + "\x00" + string(cfg)))
+	// The hash covers every command and env too, so a change restarts the chat's agent.
+	sig := agent + "\x00" + strconv.FormatBool(host) + "\x00" + string(cfg)
+	secrets := s.botToolSecrets(botID)
+	for _, t := range tools {
+		if !t.Pending && !t.remote() {
+			envJSON, _ := json.Marshal(secrets[t.Name].Env)
+			sig += "\x00" + t.Name + "\x00" + strings.Join(t.Command, "\x01") + "\x00" + string(envJSON)
+		}
+	}
+	sum := sha256.Sum256([]byte(sig))
 	hash := hex.EncodeToString(sum[:8])
 	var args []string
 	switch agent {
@@ -783,6 +942,8 @@ func (s *runtimeServer) botToolsLaunch(ctx context.Context, botID, agent, relayD
 			args = append(args, "--strict-mcp-config")
 		}
 	case "codex":
+		// codex has no config file of its own to point at; its -c values hold only front addresses
+		// and orca's own path, never a sign-in or env value.
 		names := make([]string, 0, len(servers))
 		for n := range servers {
 			names = append(names, n)
@@ -803,6 +964,14 @@ func (s *runtimeServer) botToolsLaunch(ctx context.Context, botID, agent, relayD
 		}
 	}
 	return args, hash, nil
+}
+
+// botToolPipeCommand is the orca the agent runs to reach a command's tool.
+func (s *runtimeServer) botToolPipeCommand() string {
+	if s.cliLauncher != "" {
+		return s.cliLauncher
+	}
+	return "orca"
 }
 
 // tomlString is a TOML basic string (JSON's escapes are TOML's).

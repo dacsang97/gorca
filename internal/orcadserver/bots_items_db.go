@@ -198,6 +198,7 @@ var botItemsMigrations = []string{
 		url TEXT,
 		command TEXT,
 		needs_sign_in INTEGER NOT NULL DEFAULT 0,
+		pending INTEGER NOT NULL DEFAULT 0,
 		version INTEGER NOT NULL DEFAULT 1,
 		added_at INTEGER NOT NULL,
 		PRIMARY KEY (bot_id, name)
