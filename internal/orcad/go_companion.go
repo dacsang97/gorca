@@ -139,6 +139,9 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 	if bundle.HelperGeneration != "" {
 		args = append(args, "--helper-generation", bundle.HelperGeneration)
 	}
+	if s.opts.DesktopBinary != "" {
+		args = append(args, "--desktop-binary", s.opts.DesktopBinary)
+	}
 	// In BindModeAuto (with no explicit IP), let `orcad`'s `OpenHostListener` + `SourceAdmissionGuard`
 	// (`runtime-network-source-policy.json`) + `WidenToNetwork()` manage loopback vs LAN/Tailscale seamlessly!
 	bindHost := "127.0.0.1"

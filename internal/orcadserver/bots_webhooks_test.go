@@ -230,7 +230,7 @@ func TestWebhookKeysAreTheOwnersAndTheListenerStaysOnLoopback(t *testing.T) {
 		t.Fatalf("another bot read the hook: %v", err)
 	}
 	// Seeing or setting a key is for Orca's app only; the owner's shell can't either.
-	app := &paired.Principal{DeviceID: "phone", Scope: "runtime"}
+	app := &paired.Principal{DeviceID: "phone", Scope: "mobile"}
 	for _, m := range []string{"webhooks.reveal", "webhooks.secret"} {
 		if _, err := e.callWebhooks(t, m, map[string]any{"hookId": hook, "generate": true}); err == nil || err.Code != "forbidden" {
 			t.Errorf("%s from the owner's shell: %v", m, err)

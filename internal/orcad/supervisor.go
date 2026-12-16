@@ -89,6 +89,7 @@ type SupervisorOptions struct {
 	UserDataDir           string
 	AttachOnly            bool
 	GoCompanion           string // optional explicit path to native Go `orcad` binary
+	DesktopBinary         string // this GOrca desktop's own executable: orcad knows its app by it
 	RequireSignedManifest bool   // true in packaged MyGo builds (`gorca-native-manifest.json` required)
 	ResourceDirs          []string
 	BindMode              BindMode

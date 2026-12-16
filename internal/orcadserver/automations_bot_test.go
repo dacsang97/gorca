@@ -367,7 +367,7 @@ func TestBotAutomationCallersAndRefusals(t *testing.T) {
 			t.Fatalf("a precheck from %v (only Orca's app sets one on a bot's automation): %v", who, rpcErr)
 		}
 	}
-	app := &paired.Principal{DeviceID: "phone", Scope: "runtime"}
+	app := &paired.Principal{DeviceID: "phone", Scope: "mobile"}
 	if _, rpcErr := e.autoAs(t, app, "automation.update", map[string]any{"id": id, "updates": map[string]any{"precheck": map[string]any{"command": "true", "timeoutSeconds": 5}}}); rpcErr != nil {
 		t.Fatalf("a precheck from Orca's app: %v", rpcErr)
 	}
@@ -527,7 +527,7 @@ func TestAutomationCallsAreCheckedForWhoAsks(t *testing.T) {
 	e.srv.ensureAutomations().drainAllLanes()
 	e.mustAuto(t, "automation.delete", with(map[string]any{"id": own}, alpha))
 	e.mustAuto(t, "automation.delete", map[string]any{"id": betaAuto})
-	if _, rpcErr := e.autoAs(t, &paired.Principal{DeviceID: "phone", Scope: "runtime"}, "automation.delete", map[string]any{"id": "proj1"}); rpcErr != nil {
+	if _, rpcErr := e.autoAs(t, &paired.Principal{DeviceID: "phone", Scope: "mobile"}, "automation.delete", map[string]any{"id": "proj1"}); rpcErr != nil {
 		t.Fatalf("the owner's app: %v", rpcErr)
 	}
 }

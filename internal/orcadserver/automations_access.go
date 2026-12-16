@@ -43,7 +43,7 @@ func rawString(raw json.RawMessage) string {
 }
 
 func (s *runtimeServer) automationCallerOf(ctx context.Context, principal *paired.Principal, f map[string]json.RawMessage) (automationCaller, *orcarpc.RPCError) {
-	if principal != nil {
+	if appGrade(principal) || fromDesktopApp(ctx) {
 		return automationCaller{app: true}, nil
 	}
 	var c automationCaller
@@ -158,6 +158,18 @@ func (svc *AutomationService) authorizeAutomationCall(ctx context.Context, princ
 		if pc, ok := patch["precheck"]; ok && rawJSONSet(pc) {
 			if isBot && !c.app {
 				return errBotPrecheck()
+			}
+			if isBot {
+				// Orca's app (and on the desktop, orcad's own dialog) confirms the command itself.
+				var pre struct {
+					Command        string `json:"command"`
+					TimeoutSeconds int    `json:"timeoutSeconds"`
+				}
+				_ = json.Unmarshal(pc, &pre)
+				detail := "Set this precheck on a bot's automation. It runs as you, outside any agent's permission mode:\n\n" + pre.Command
+				if err := svc.s.confirmOwnerAction(ctx, appPrincipal(ctx, principal), "Orca: set a precheck", detail); err != nil {
+					return botsRPCError(err)
+				}
 			}
 			if !isBot && (c.botID != "" || c.worker || c.agent) {
 				return rpcError("forbidden", "Only the owner sets a precheck; a precheck runs a shell command outside any agent's permission mode.")

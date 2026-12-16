@@ -14,7 +14,22 @@ func withRPCPrincipal(ctx context.Context, p *paired.Principal) context.Context 
 	return context.WithValue(ctx, rpcPrincipalKey{}, p)
 }
 
+// rpcPrincipalOf is the owner's app behind a call, or nil: a paired phone, or the GOrca desktop
+// known at accept (desktop_identity.go). A "runtime" credential is neither: the desktop's own
+// WebSocket credential sits in a file any program of the user's can read, and a local caller can
+// mint one, so it never counts as the owner's app.
 func rpcPrincipalOf(ctx context.Context) *paired.Principal {
 	p, _ := ctx.Value(rpcPrincipalKey{}).(*paired.Principal)
-	return p
+	if appGrade(p) {
+		return p
+	}
+	if fromDesktopApp(ctx) {
+		return desktopPrincipal
+	}
+	return nil
+}
+
+// appGrade: a paired phone.
+func appGrade(p *paired.Principal) bool {
+	return p != nil && p.Scope == "mobile"
 }

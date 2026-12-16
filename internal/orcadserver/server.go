@@ -110,16 +110,17 @@ type runtimeServer struct {
 	mux                   *multiplex
 	watches               *fileWatches
 
-	metaMu       sync.Mutex
-	runtimeMeta  orcad.RuntimeMetadata
-	github       *githubState     // GitHub through gh (bots P7), under metaMu
-	webhookState *webhookState    // local webhooks (bots P8), under metaMu
-	groupRuntime *botGroupRuntime // bot group rooms (bots P10), under metaMu
-	memoryState  *botMemoryState  // bots' memory locks (P11), under metaMu
-	tidyUpRuns   *tidyUpRunning   // tidy-ups under way (P11), under metaMu
-	tidyTicking  atomic.Bool      // the tidy-up tick is running
-	botToolsOnce sync.Once
-	botToolsSt   *botToolsState // bot tools (P13): the loopback front and sign-ins
+	metaMu        sync.Mutex
+	runtimeMeta   orcad.RuntimeMetadata
+	github        *githubState     // GitHub through gh (bots P7), under metaMu
+	webhookState  *webhookState    // local webhooks (bots P8), under metaMu
+	groupRuntime  *botGroupRuntime // bot group rooms (bots P10), under metaMu
+	memoryState   *botMemoryState  // bots' memory locks (P11), under metaMu
+	tidyUpRuns    *tidyUpRunning   // tidy-ups under way (P11), under metaMu
+	tidyTicking   atomic.Bool      // the tidy-up tick is running
+	desktopBinary string           // the GOrca desktop's executable (desktop_identity.go)
+	botToolsOnce  sync.Once
+	botToolsSt    *botToolsState // bot tools (P13): the loopback front and sign-ins
 
 	fileSavesMu sync.Mutex
 	fileSaves   map[string]*stagedFileSave
@@ -181,6 +182,9 @@ type RunOptions struct {
 	OrcaCLIBinary       string
 	OrcadBinary         string
 	HelperGeneration    string
+	// DesktopBinary is the GOrca desktop that launched this orcad: a local connection from that
+	// very file is the owner's app (desktop_identity.go).
+	DesktopBinary string
 	// NSDev marks the shared `ns dev` profile; it picks the development MCP port.
 	NSDev bool
 }
@@ -341,6 +345,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		catalog:        workspaces,
 		terminal:       terminal,
 	}
+	s.initDesktopBinary(opts.DesktopBinary)
 	s.updateStop = make(chan struct{})
 	if terminal != nil {
 		terminal.server = s
@@ -779,6 +784,9 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 	if rpcErr := s.readOnlyRunRefusal(req); rpcErr != nil {
 		s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
 		return nil, rpcErr
+	}
+	if s.isDesktopPeer(ctx) {
+		ctx = withDesktopApp(ctx)
 	}
 	if rpcErr := s.checkRuntimeSourceFence(req.ExpectedRuntimeSource); rpcErr != nil {
 		s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))

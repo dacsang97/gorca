@@ -1247,6 +1247,9 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 		if scope == "" {
 			scope = "mobile"
 		}
+		if rpcErr := s.pairingOfferRefusal(ctx, scope); rpcErr != nil {
+			return nil, rpcErr
+		}
 		reach := p.Reach
 		if reach == "" {
 			if p.Address == "127.0.0.1" {

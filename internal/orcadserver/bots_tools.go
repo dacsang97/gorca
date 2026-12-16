@@ -770,6 +770,20 @@ func (s *runtimeServer) botsToolsUpdate(ctx context.Context, raw json.RawMessage
 		if who != toolCallerApp {
 			return nil, botErr("forbidden", "Your owner approves a tool in the Orca app")
 		}
+		if !cur.remote() {
+			names := []string{}
+			for k := range s.botToolSecrets(botID)[cur.Name].Env {
+				names = append(names, k)
+			}
+			sort.Strings(names)
+			detail := "Let " + botString(b, "name") + " run this tool (" + cur.Name + "):\n\n" + strings.Join(cur.Command, " ")
+			if len(names) > 0 {
+				detail += "\n\nwith env: " + strings.Join(names, ", ")
+			}
+			if err := s.confirmOwnerAction(ctx, rpcPrincipalOf(ctx), "Orca: approve a tool", detail); err != nil {
+				return nil, err
+			}
+		}
 		if err := s.setToolRow(ctx, botID, cur, cur, false); err != nil {
 			return nil, err
 		}
