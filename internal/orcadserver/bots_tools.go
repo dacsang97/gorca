@@ -40,6 +40,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/botsecret"
 	"github.com/dacsang97/gorca/internal/orcad"
 )
 
@@ -281,6 +282,7 @@ type botToolSecret struct {
 	ExpiresAt     int64             `json:"expiresAt,omitempty"`
 	SignedInAt    int64             `json:"signedInAt,omitempty"`
 	Env           map[string]string `json:"env,omitempty"`
+	Headers       map[string]string `json:"headers,omitempty"` // web MCP headers, sealed at rest
 }
 
 // botToolSecretsPath: one private file per bot, under orcad's root and the active profile.
@@ -302,7 +304,7 @@ func (s *runtimeServer) botToolSecrets(botID string) map[string]botToolSecret {
 func (s *runtimeServer) readToolSecretsLocked(botID string) map[string]botToolSecret {
 	out := map[string]botToolSecret{}
 	if p := s.botToolSecretsPath(botID); p != "" {
-		if data, err := os.ReadFile(p); err == nil {
+		if data, err := botsecret.OpenFile(p); err == nil {
 			_ = json.Unmarshal(data, &out)
 		}
 	}
@@ -335,7 +337,7 @@ func (s *runtimeServer) editToolSecrets(botID, name string, fn func(cur botToolS
 		return err
 	}
 	b, _ := json.Marshal(all)
-	return orcad.WritePrivateFileAtomic(p, b)
+	return botsecret.SealFile(p, b)
 }
 
 // dropBotTools forgets every tool of a deleted bot, and its credentials.
@@ -556,48 +558,64 @@ type toolConfig struct {
 	Command string            `json:"command"`
 	Args    []string          `json:"args"`
 	Env     map[string]string `json:"env"`
+	Headers map[string]string `json:"headers"`
 }
 
 var toolEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
 
 // botToolFromConfig reads a tool config; env is returned apart (it goes to the private file).
-func botToolFromConfig(raw json.RawMessage, name string) (botTool, map[string]string, error) {
+func botToolFromConfig(raw json.RawMessage, name string) (botTool, map[string]string, map[string]string, error) {
 	var c toolConfig
 	if json.Unmarshal(raw, &c) != nil {
-		return botTool{}, nil, botErr("invalid_argument", "A tool's config is {url} or {command, args, env}")
+		return botTool{}, nil, nil, botErr("invalid_argument", "A tool's config is {url} or {command, args, env}")
+	}
+	if len(c.Headers) > 32 {
+		return botTool{}, nil, nil, botErr("invalid_argument", "A tool has at most 32 headers")
+	}
+	for k, v := range c.Headers {
+		if !botToolHeaderName(k) || strings.ContainsAny(v, "\r\n\x00") || len(v) > 8192 {
+			return botTool{}, nil, nil, botErr("invalid_argument", "A header name or value is not valid")
+		}
 	}
 	name = firstNonempty(name, c.Name)
 	if c.URL != "" {
 		if len(c.Env) > 0 {
-			return botTool{}, nil, botErr("invalid_argument", "Only a command's tool has env")
+			return botTool{}, nil, nil, botErr("invalid_argument", "Only a command's tool has env")
 		}
 		t, err := parseBotToolSource(c.URL, name)
-		return t, nil, err
+		return t, nil, c.Headers, err
 	}
 	if c.Command == "" {
-		return botTool{}, nil, botErr("invalid_argument", "A tool's config is {url} or {command, args, env}")
+		return botTool{}, nil, nil, botErr("invalid_argument", "A tool's config is {url} or {command, args, env}")
+	}
+	if len(c.Headers) > 0 {
+		return botTool{}, nil, nil, botErr("invalid_argument", "Only a URL tool has headers")
 	}
 	argv := append([]string{c.Command}, c.Args...)
 	t, err := parseBotToolSource("x", firstNonempty(name, toolNameFromCommand(argv)))
 	if err != nil {
-		return botTool{}, nil, err
+		return botTool{}, nil, nil, err
 	}
 	for _, w := range argv {
 		if strings.ContainsAny(w, "\n\r\x00") || len(w) > botToolSourceMax {
-			return botTool{}, nil, botErr("invalid_argument", "A tool's command is plain words")
+			return botTool{}, nil, nil, botErr("invalid_argument", "A tool's command is plain words")
 		}
 	}
 	if len(c.Env) > 32 {
-		return botTool{}, nil, botErr("invalid_argument", "A tool has at most 32 env values")
+		return botTool{}, nil, nil, botErr("invalid_argument", "A tool has at most 32 env values")
 	}
 	for k, v := range c.Env {
 		if !toolEnvName.MatchString(k) || strings.ContainsAny(v, "\x00") || len(v) > 8192 {
-			return botTool{}, nil, botErr("invalid_argument", "An env name is letters, digits and _; a value is at most 8192 characters")
+			return botTool{}, nil, nil, botErr("invalid_argument", "An env name is letters, digits and _; a value is at most 8192 characters")
 		}
 	}
 	t.Command = argv
-	return t, c.Env, nil
+	return t, c.Env, nil, nil
 }
+
+var botToolHeaderNameRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+
+func botToolHeaderName(k string) bool { return botToolHeaderNameRe.MatchString(k) }
 
 // toolCommandRefusal: a command's program is a bare name (found on orcad's PATH) or an absolute
 // path; never a relative path, which would depend on where it runs. Where it really is (links
@@ -679,9 +697,9 @@ func (s *runtimeServer) botsToolsAdd(ctx context.Context, raw json.RawMessage) (
 		return nil, err
 	}
 	var t botTool
-	var env map[string]string
+	var env, headers map[string]string
 	if len(p.Config) > 0 && string(p.Config) != "null" {
-		t, env, err = botToolFromConfig(p.Config, p.Name)
+		t, env, headers, err = botToolFromConfig(p.Config, p.Name)
 	} else {
 		t, err = parseBotToolSource(p.Source, p.Name)
 	}
@@ -725,6 +743,11 @@ func (s *runtimeServer) botsToolsAdd(ctx context.Context, raw json.RawMessage) (
 	}
 	if len(env) > 0 {
 		if err := s.editToolSecrets(botID, t.Name, func(cur botToolSecret, _ bool) *botToolSecret { cur.Env = env; return &cur }); err != nil {
+			return nil, err
+		}
+	}
+	if len(headers) > 0 {
+		if err := s.editToolSecrets(botID, t.Name, func(cur botToolSecret, _ bool) *botToolSecret { cur.Headers = headers; return &cur }); err != nil {
 			return nil, err
 		}
 	}
@@ -788,7 +811,7 @@ func (s *runtimeServer) botsToolsUpdate(ctx context.Context, raw json.RawMessage
 		t, _ := s.botTool(ctx, botID, cur.Name)
 		return map[string]any{"tool": s.toolView(t, s.botToolSecrets(botID), who)}, nil
 	}
-	next, env, err := botToolFromConfig(p.Config, cur.Name)
+	next, env, headers, err := botToolFromConfig(p.Config, cur.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -822,6 +845,9 @@ func (s *runtimeServer) botsToolsUpdate(ctx context.Context, raw json.RawMessage
 	}
 	if env != nil {
 		_ = s.editToolSecrets(botID, cur.Name, func(c botToolSecret, _ bool) *botToolSecret { c.Env = env; return &c })
+	}
+	if headers != nil {
+		_ = s.editToolSecrets(botID, cur.Name, func(c botToolSecret, _ bool) *botToolSecret { c.Headers = headers; return &c })
 	}
 	t, _ := s.botTool(ctx, botID, cur.Name)
 	out := map[string]any{"tool": s.toolView(t, s.botToolSecrets(botID), who)}

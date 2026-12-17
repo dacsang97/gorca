@@ -120,7 +120,8 @@ type runtimeServer struct {
 	tidyTicking     atomic.Bool      // the tidy-up tick is running
 	desktopBinaries []string         // the GOrca desktop's possible executables (desktop_identity.go)
 	botToolsOnce    sync.Once
-	botToolsSt      *botToolsState // bot tools (P13): the loopback front and sign-ins
+	botToolsSt      *botToolsState    // bot tools (P13): the loopback front and sign-ins
+	botConnectors   *connectorManager // local-first bot connectors (P3), under metaMu
 
 	fileSavesMu sync.Mutex
 	fileSaves   map[string]*stagedFileSave
@@ -445,6 +446,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		s.startOrchestrationDelivery(ctx)
 		s.startBotItemsSweep(ctx)
 		s.startGithubPoller(ctx)
+		s.startBotConnectorKeeper(ctx)
 		s.startWebhookListenerKeeper(ctx)
 		go s.reconcileBotGroupTurns(ctx)
 		go s.reconcileLookArounds(ctx)

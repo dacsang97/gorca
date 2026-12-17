@@ -43,6 +43,12 @@ type Callbacks struct {
 	OnItemsStale   func(bot Bot, days string)
 	OnOpenFile     func(bot Bot, file string)
 	OnCloseFile    func()
+
+	// Connectors tab callbacks (phase 3). Writes fire only from clicks, never on render.
+	OnConnectorAddOpen func(bot Bot, open bool)
+	OnConnectorCall    func(bot Bot, method string, params map[string]any)
+	OnConnectorToggle  func(bot Bot, kind string, on bool)
+	OnConnectorRemove  func(bot Bot, kind string)
 }
 
 const listWidth = float32(248)
@@ -176,7 +182,7 @@ func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks
 		case TabAutomations:
 			renderPlaceholder(c, "Automations", "Automations that run for "+b.Name+" will show here.", p)
 		case TabConnectors:
-			renderPlaceholder(c, "Connectors", "Slack, Telegram, GitHub, Linear, webhooks and other connectors for "+b.Name+" will show here.", p)
+			renderConnectorsTab(c, s, b, p, cb)
 		case TabApprovals:
 			renderApprovals(c, s, b, p, cb)
 		case TabSettings:

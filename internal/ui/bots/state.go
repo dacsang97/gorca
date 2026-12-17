@@ -203,6 +203,20 @@ type Automation struct {
 	Precheck string
 }
 
+// ConnectorEntry is one connector row on a bot's Connectors tab: what it is, its status, and
+// the "How to ask" line that tells people how to reach the bot through it.
+type ConnectorEntry struct {
+	Kind      string
+	Title     string
+	Instance  string
+	Place     string
+	State     string
+	Detail    string
+	LastError string
+	HowToAsk  string
+	On        bool
+}
+
 // Detail is what the selected bot's page shows, loaded from orcad.
 type Detail struct {
 	Items       []Item
@@ -211,6 +225,7 @@ type Detail struct {
 	Hooks       []Hook
 	Listener    Listener
 	Automations []Automation
+	Connectors  []ConnectorEntry
 	Loaded      map[string]bool // tab name -> per-bot data for that tab was loaded
 }
 
@@ -253,10 +268,14 @@ type State struct {
 	ListenerDraft  string
 	PrecheckDrafts map[string]string // automation id -> command
 	Editing        string            // "SOUL.md" or "MEMORY.md" while its editor is open
+
+	// Connectors tab (phase 3): add-dialog state and per-service draft inputs (never secrets shown).
+	AddConnectorOpen bool
+	ConnectorDrafts  map[string]string
 }
 
 func NewState() *State {
-	return &State{IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
+	return &State{IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}, ConnectorDrafts: map[string]string{}}
 }
 
 func (s *State) Selected() *Bot {
@@ -384,6 +403,9 @@ func (s *State) Apply(r Refresh) bool {
 		}
 		if nd := r.Details[b.ID]; nd != nil {
 			d.Items, d.Tools, d.HostMcpNote, d.Hooks = nd.Items, nd.Tools, nd.HostMcpNote, nd.Hooks
+			if len(nd.Connectors) > 0 {
+				d.Connectors = nd.Connectors
+			}
 			for k, v := range nd.Loaded {
 				d.Loaded[k] = v
 			}

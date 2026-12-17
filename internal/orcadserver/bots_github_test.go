@@ -164,7 +164,7 @@ func TestGithubOnRulesParseAndCheck(t *testing.T) {
 		t.Fatal("the same rule got two ids")
 	}
 	for _, bad := range []string{
-		`slack.mentioned in=C1`, `github.ci_failed in=o/r`, `github.comment from=me in=o/r`,
+		`nope.mentioned in=C1`, `github.ci_failed in=o/r`, `github.comment from=me in=o/r`,
 		`github.comment in=o/r label=bug`, `github.deploy_finished in=o/r`, `github.comment`,
 		`github.comment subject=o/r#5 in=x/y`, `github.comment in=o/r contains="open`, `github.nope in=o/r`,
 		`github.ci_passed subject=o/r#5 from=@dana`, `github.issue_opened in=../etc`,

@@ -183,6 +183,7 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 		d.Hooks = hooks.Hooks
 		d.MarkTabLoaded(bots.TabApprovals)
 	}
+	a.loadConnectorsTab(b, d)
 	return d
 }
 
@@ -192,7 +193,17 @@ func (a *App) loadChatsTab(b bots.Bot, d *bots.Detail) {}
 
 func (a *App) loadAutomationsTab(b bots.Bot, d *bots.Detail) {}
 
-func (a *App) loadConnectorsTab(b bots.Bot, d *bots.Detail) {}
+func (a *App) loadConnectorsTab(b bots.Bot, d *bots.Detail) {
+	if d.TabLoaded(bots.TabConnectors) {
+		return
+	}
+	var raw map[string]any
+	if a.botsCall(botsCallTimeout, "bots.connectors", map[string]any{"botId": b.ID}, &raw) != nil {
+		return
+	}
+	d.Connectors = bots.ParseConnectorEntries(raw, b)
+	d.MarkTabLoaded(bots.TabConnectors)
+}
 
 // loadBotsShared reads the automations (sorted by bot) and the webhook listener: two calls, however
 // many bots there are.
@@ -257,6 +268,11 @@ func (a *App) botsAttention() bool {
 
 // botsDo runs an owner action off the UI thread, then reloads bot's page (every bot's when bot is
 // empty); a failure is a toast.
+// botsCallAsync runs one owner RPC off the UI thread, toasts failures, and reloads the bot's page.
+func (a *App) botsCallAsync(what, bot, busyKey string, timeout time.Duration, method string, params any) {
+	a.botsDo(what, bot, busyKey, timeout, method, params, nil)
+}
+
 func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method string, params any, after func(out map[string]any)) {
 	go func() {
 		var out map[string]any
@@ -375,6 +391,33 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			a.Bots.Editing = ""
 			a.botsMeta.editorDoc = nil
 			a.InvalidateViews()
+		},
+		OnConnectorAddOpen: func(b bots.Bot, open bool) {
+			a.postUI(func() { a.Bots.AddConnectorOpen = open; a.InvalidateViews() })
+		},
+		OnConnectorCall: func(b bots.Bot, method string, params map[string]any) {
+			switch method {
+			case "connectors.setup":
+				kind, _ := params["kind"].(string)
+				a.postUI(func() {
+					if a.Bots.ConnectorDrafts == nil {
+						a.Bots.ConnectorDrafts = map[string]string{}
+					}
+					a.Bots.ConnectorDrafts["open:"+kind] = "1"
+					a.InvalidateViews()
+				})
+			case "connectors.try":
+				how, _ := params["howToAsk"].(string)
+				a.PostToast("Try it: " + how)
+			default:
+				a.botsCallAsync("Connector", b.ID, "", botsCallTimeout, method, params)
+			}
+		},
+		OnConnectorToggle: func(b bots.Bot, kind string, on bool) {
+			a.botsCallAsync("Connector", b.ID, "", botsCallTimeout, "bots.connector.setEnabled", map[string]any{"botId": b.ID, "kind": kind, "enabled": on})
+		},
+		OnConnectorRemove: func(b bots.Bot, kind string) {
+			a.botsCallAsync("Removing connector", b.ID, "", botsCallTimeout, "bots.connector.remove", map[string]any{"botId": b.ID, "kind": kind})
 		},
 	}
 }
