@@ -953,7 +953,7 @@ func (s *runtimeServer) openSuggestions(ctx context.Context, botID string) []sug
 	if err != nil {
 		return out
 	}
-	rows, err := db.QueryContext(ctx, `SELECT id, title, why, ask, COALESCE(link, ''), COALESCE(source, ''), created_at FROM bot_suggestions WHERE bot_id = ? AND state = 'open' ORDER BY created_at DESC`, botID)
+	rows, err := db.QueryContext(ctx, `SELECT id, title, why, ask, COALESCE(link, ''), COALESCE(source, ''), created_at FROM bot_suggestions WHERE bot_id = ? AND state = 'open' ORDER BY created_at DESC, rowid DESC`, botID)
 	if err != nil {
 		return out
 	}
