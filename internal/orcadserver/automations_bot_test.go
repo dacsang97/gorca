@@ -706,11 +706,30 @@ func TestBotRunCutOffByARestartIsFollowedOrRetried(t *testing.T) {
 		t.Fatalf("the busy-lane case was not the one hit: %+v", got[0].Error)
 	}
 	e.m.mu.Lock()
-	e.m.sessions[e.alphaHome].QueuedMessages = nil
+	for _, q := range e.m.sessions[e.alphaHome].QueuedMessages {
+		if q.MessageID == botRunMessageID("run-busy-1") {
+			t.Errorf("the interrupted run's message is still queued in its chat")
+		}
+	}
 	e.m.mu.Unlock()
 	lane.mu.Lock()
 	lane.activeRunID = ""
 	lane.mu.Unlock()
+	// The wait's retry runs the prompt: once (the chat first ends the turn "Lost" started).
+	e.claude(e.alphaHome, claudeResult("Done.", "u3"))
+	e.tickAt(t, by.Add(botWaitRetryAfter+5*time.Minute))
+	e.waitTurnIn(t, e.alphaHome, "Busy prompt.")
+	e.m.mu.Lock()
+	n := 0
+	for _, it := range e.m.sessions[e.alphaHome].Items {
+		if it.Kind == "user" && strings.Contains(it.Text, "Busy prompt.") {
+			n++
+		}
+	}
+	e.m.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("the busy run's prompt reached its chat %d times", n)
+	}
 
 	// 3. Interrupted twice: removed, and the Home Chat hears.
 	id = mk("Twice")

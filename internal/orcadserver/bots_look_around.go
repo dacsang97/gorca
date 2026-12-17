@@ -59,8 +59,9 @@ var lookAroundEvery = map[string][]int{
 //
 // Limit: the refusal rests on the run's tool token, which the run's own tools send. A look-around
 // run that calls the local socket directly without a token is not told apart from any other
-// process of the same user: the socket peer is known by its executable, not as a run's
-// descendant. Same user, so no boundary orcad can draw.
+// process of the same user: orcad reads the peer PID at accept but does not use it to derive
+// ancestry, and process-tree derivation is also defeated by double-fork/setsid, so it is not a
+// boundary (same-user limit).
 var readOnlyRunMethods = map[string]bool{
 	"status.get": true, "agentSession.toolCaller": true,
 	"bots.list": true, "bots.roster": true, "bots.chats": true, "bots.connectors": true,

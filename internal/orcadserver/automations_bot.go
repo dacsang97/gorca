@@ -1152,6 +1152,26 @@ func (m *agentSessionManager) botRunTurnID(sid, msgID string) (turnID string, go
 	return "", true
 }
 
+// dropQueuedBotRun takes a run's message back off its chat's queue; false when it is no longer
+// queued (it is a turn, or about to start).
+func (m *agentSessionManager) dropQueuedBotRun(sid, msgID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec := m.sessions[sid]
+	if rec == nil {
+		return false
+	}
+	for i, q := range rec.QueuedMessages {
+		if q.MessageID == msgID {
+			rec.QueuedMessages = append(rec.QueuedMessages[:i:i], rec.QueuedMessages[i+1:]...)
+			rec.Sequence++
+			_ = m.saveSessionLocked(rec)
+			return true
+		}
+	}
+	return false
+}
+
 func botRunMessageID(runID string) string {
 	id := "auto_" + strings.ReplaceAll(runID, "-", "")
 	if len(id) > 40 {
@@ -1446,19 +1466,28 @@ func (svc *AutomationService) reconcileStrandedBotRun(ctx context.Context, store
 	lane := svc.getOrCreateLane(auto.ID)
 	runCtx, runCancel := context.WithCancel(ctx)
 	lane.mu.Lock()
-	if lane.activeRunID != "" {
-		lane.mu.Unlock()
-		runCancel()
-		// Another run holds the automation's lane: this one cannot be followed now; interrupt it
-		// (a wait is tried again) rather than leave it pending or dispatched forever.
-		interrupt("Orca restarted, and another run of this automation was already under way.")
-		return
+	holdsLane := lane.activeRunID == ""
+	if holdsLane {
+		lane.activeRunID, lane.activeCancel = r.ID, runCancel
 	}
-	lane.activeRunID, lane.activeCancel = r.ID, runCancel
 	lane.mu.Unlock()
+	if !holdsLane {
+		// Another run holds the automation's lane. This run's message is dropped from the chat's
+		// queue and the run interrupted (a wait is tried again): the prompt then runs once, in the
+		// retry. A message already a turn (or about to be) cannot be taken back; the run follows it
+		// without the lane, so the prompt neither runs twice nor is left unwatched.
+		if m.dropQueuedBotRun(*r.ChatSessionID, botRunMessageID(r.ID)) {
+			runCancel()
+			interrupt("Orca restarted, and another run of this automation was already under way.")
+			return
+		}
+	}
 	go func() {
 		defer func() {
 			runCancel()
+			if !holdsLane {
+				return
+			}
 			lane.mu.Lock()
 			if lane.activeRunID == r.ID {
 				lane.activeRunID, lane.activeCancel = "", nil
