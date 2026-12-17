@@ -44,6 +44,12 @@ type botsMeta struct {
 	seq       atomic.Uint64 // numbers each reload in the order started
 	memOrig   string        // MEMORY.md as loaded, to tell what the owner changed
 	editorDoc *editorpane.DocState
+	roster    atomic.Value // botMentionRoster: bots.roster targets for @bot mentions
+}
+
+// botMentionRoster is the bots.roster answer kept for the composer's @bot mention picker.
+type botMentionRoster struct {
+	targets []chatpane.BotMentionTarget
 }
 
 func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
@@ -127,6 +133,11 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		return
 	}
 	a.botsMeta.enabled.Store(list.BotsEnabled)
+	if list.BotsEnabled {
+		a.loadBotMentionRoster()
+	} else {
+		a.botsMeta.roster.Store(botMentionRoster{})
+	}
 	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop}
 	if list.BotsEnabled {
 		r.AgentChoices = a.loadAgentChoices()
@@ -228,12 +239,31 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 		d.MarkTabLoaded(bots.TabApprovals)
 	}
 	a.loadConnectorsTab(b, d)
+	a.loadChatsTab(b, d)
 	return d
 }
 
 // Per-tab loaders filled by later phases (Chats: phase 5, Automations: phase 7, Connectors:
 // phase 3). They are idempotent through Detail.Loaded so a refresh only loads what is missing.
-func (a *App) loadChatsTab(b bots.Bot, d *bots.Detail) {}
+func (a *App) loadChatsTab(b bots.Bot, d *bots.Detail) {
+	if d.TabLoaded(bots.TabChats) {
+		return
+	}
+	var tree map[string]any
+	if a.botsCall(botsCallTimeout, "bots.chatTree", map[string]any{"botId": b.ID}, &tree) != nil {
+		return
+	}
+	d.ChatTree = bots.ParseChatTree(tree)
+	var rows map[string]any
+	if a.botsCall(botsCallTimeout, "bots.chats.own", map[string]any{"botIds": []string{b.ID}}, &rows) == nil {
+		d.ChatRows = bots.ParseChatRows(rows)
+	}
+	var unseen map[string]any
+	if a.botsCall(botsCallTimeout, "bots.chats.unseen", map[string]any{}, &unseen) == nil {
+		d.Unseen = bots.ParseUnseen(unseen)
+	}
+	d.MarkTabLoaded(bots.TabChats)
+}
 
 func (a *App) loadAutomationsTab(b bots.Bot, d *bots.Detail) {}
 
@@ -876,4 +906,106 @@ func (a *App) botsSectionEntered() {
 // botsSectionLeft: what was shown once is not kept when the owner goes elsewhere.
 func (a *App) botsSectionLeft() {
 	a.Bots.ClearKeys()
+}
+
+// ---------- @bot mentions ----------
+
+// loadBotMentionRoster reads bots.roster for the composer's @bot mention picker; pushed bots are
+// filtered out when offered (a paused bot cannot be asked).
+func (a *App) loadBotMentionRoster() {
+	if a.Client() == nil || a.Client().Local == nil {
+		return
+	}
+	var out struct {
+		Bots []struct {
+			ID     string `json:"id"`
+			Name   string `json:"name"`
+			Paused bool   `json:"paused"`
+		} `json:"bots"`
+	}
+	if err := a.botsCall(botsCallTimeout, "bots.roster", map[string]any{}, &out); err != nil {
+		return
+	}
+	targets := make([]chatpane.BotMentionTarget, 0, len(out.Bots))
+	for _, b := range out.Bots {
+		if b.ID == "" {
+			continue
+		}
+		targets = append(targets, chatpane.BotMentionTarget{ID: b.ID, Name: firstNonemptyUI(b.Name, b.ID), Paused: b.Paused})
+	}
+	a.botsMeta.roster.Store(botMentionRoster{targets: targets})
+}
+
+func firstNonemptyUI(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// botMentionTargets is the chatpane mention provider: no targets while bots are off, and only
+// unpaused bots from the bots.roster answer (falling back to the loaded bot list until it lands).
+func (a *App) botMentionTargets() []chatpane.BotMentionTarget {
+	if !a.botsMeta.enabled.Load() {
+		return nil
+	}
+	var list []chatpane.BotMentionTarget
+	if v := a.botsMeta.roster.Load(); v != nil {
+		list = v.(botMentionRoster).targets
+	}
+	if len(list) == 0 {
+		for _, b := range a.Bots.Bots {
+			list = append(list, chatpane.BotMentionTarget{ID: b.ID, Name: b.Name, Paused: b.Paused})
+		}
+	}
+	out := make([]chatpane.BotMentionTarget, 0, len(list))
+	for _, t := range list {
+		if t.ID != "" && !t.Paused {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// mentionBot refuses a disabled or paused bot on the UI thread, then opens/creates its bot chat and
+// sends the message text (the composer's remaining draft) there.
+func (a *App) mentionBot(botID, text string) {
+	if !a.botsMeta.enabled.Load() {
+		a.PostToast("Bots are off. Turn them on with the gorcaBotsEnabled setting.")
+		return
+	}
+	for _, b := range a.Bots.Bots {
+		if b.ID == botID {
+			if b.Paused {
+				a.PostToast(b.Name + " is paused; resume it before asking.")
+				return
+			}
+			break
+		}
+	}
+	go func() {
+		var out struct {
+			SessionID string `json:"sessionId"`
+		}
+		if err := a.botsCall(botsCallTimeout, "bots.chat.open", map[string]any{"botId": botID}, &out); err != nil {
+			a.PostToast("Opening the bot's chat failed: " + err.Error())
+			return
+		}
+		if out.SessionID != "" && strings.TrimSpace(text) != "" {
+			if cl := a.Client(); cl != nil {
+				if err := cl.AgentSessionSend(context.Background(), out.SessionID, 1, text, nil); err != nil {
+					a.PostToast("Sending to the bot failed: " + err.Error())
+				}
+			}
+		}
+		a.postUI(func() {
+			a.Bots.SelectedID, a.Bots.Tab = botID, bots.TabChat
+			if b := a.Bots.Selected(); b != nil {
+				a.Bots.NameDraft, a.Bots.NameDraftFor = b.Name, b.ID
+			}
+			a.InvalidateViews()
+		})
+	}()
 }

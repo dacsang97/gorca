@@ -1308,6 +1308,24 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 			return "bots.chat.reset", p, nil, nil
 		case "bot chats open":
 			return "bots.chats.open", p, nil, nil
+		case "bot chat-tree", "bot chats-tree", "bot chats tree":
+			return "bots.chatTree", p, nil, nil
+		case "bot chats own":
+			return "bots.chats.own", p, nil, nil
+		case "bot chats search":
+			return "bots.chats.search", p, nil, nil
+		case "bot chats unseen":
+			return "bots.chats.unseen", p, nil, nil
+		case "bot chats seen":
+			return "bots.chats.seen", p, nil, nil
+		case "bot kickoff retry", "bot retry-kickoff":
+			return "bots.kickoff.retry", p, nil, nil
+		case "bot send-run-again", "bot run send-again":
+			return "bots.sendRunAgain", p, nil, nil
+		case "bot take-over", "bot takeover", "bot hand-over":
+			return "bots.takeOver", p, nil, nil
+		case "bot item owner mark", "bot items owner mark", "bot item mark", "bot items mark":
+			return "bots.items.owner.mark", p, nil, nil
 		case "bot reply":
 			// As in Orca: a reply goes to the place that woke the bot, an Orca chat or a connector's.
 			return "connector.reply", p, nil, nil

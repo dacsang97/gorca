@@ -504,7 +504,7 @@ func (s *runtimeServer) serveGroupPost(ctx context.Context, groupID, threadID, m
 			continue
 		}
 		taken[cur.mem.BotID]++
-		reply := s.runGroupTurn(ctx, q, g, threadID, messageID, cur.mem, cur.handedBy, names, bots)
+		reply := s.runGroupTurn(ctx, q, g, threadID, messageID, cur.mem, cur.handedBy, post.FollowUps, names, bots)
 		if reply == "" {
 			continue
 		}
@@ -606,7 +606,7 @@ func groupTurnText(g botGroup, threadTitle, botName string, memberNames []string
 
 // runGroupTurn serves one member's turn for a post and returns its reply ("" for none). handedBy
 // is the bot that handed it the post ("" when it answers the owner's post).
-func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, g botGroup, threadID, messageID string, mem botGroupMember, handedBy string, names map[string]string, bots []botRecord) string {
+func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, g botGroup, threadID, messageID string, mem botGroupMember, handedBy, followUps string, names map[string]string, bots []botRecord) string {
 	m := s.agentSessions
 	if m == nil {
 		return ""
@@ -666,7 +666,7 @@ func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, 
 	}
 	text := groupTurnText(g, title, names[mem.BotID], memberNames, names[handedBy], groupContextFor(msgs, mem))
 	started := time.Now()
-	if err := m.deliverGroupTurn(ctx, mem.SessionID, text, msgID, handedBy != ""); err != nil {
+	if err := m.deliverGroupTurn(ctx, mem.SessionID, text, msgID, handedBy != "", followUps); err != nil {
 		if errors.Is(err, errBotChatCapped) {
 			s.noteBotMailCapped(mem.SessionID)
 			return fail("Held: the member's chat ran too many hand-off turns in the last hour without its owner.")
@@ -717,7 +717,7 @@ func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, 
 // deliverGroupTurn puts a member's turn in its chat, or queues it behind the turn running there.
 // A hand-off turn (a bot asking) counts toward the chat's unattended turns an hour and is held at
 // the cap; the turn for the owner's post is a person's: it starts the count over.
-func (m *agentSessionManager) deliverGroupTurn(ctx context.Context, sid, text, msgID string, handoff bool) error {
+func (m *agentSessionManager) deliverGroupTurn(ctx context.Context, sid, text, msgID string, handoff bool, followUps string) error {
 	turnMu := m.sessionTurnMutex(sid)
 	turnMu.Lock()
 	defer turnMu.Unlock()
@@ -740,6 +740,40 @@ func (m *agentSessionManager) deliverGroupTurn(ctx context.Context, sid, text, m
 		}
 	}
 	if rec.Status == "running" || rec.AwaitingTurnEnd {
+		// A person's post answering a busy member joins its running turn unless "Queue follow-ups
+		// while a bot works" is on (or the post itself says queue, or the relay is stopping or
+		// cannot take mid-turn input); a bot's hand-off always waits behind the turn. The setting
+		// is the same global bot setting; a post's own followUps overrides it as in Orca.
+		queue := true
+		switch followUps {
+		case "queue":
+			queue = true
+		case "steer":
+			queue = false
+		default:
+			if m.server != nil && !m.server.botQueueFollowUps(ctx) {
+				queue = false
+			}
+		}
+		if !handoff && !queue && !rec.Bot.Stopping && rec.ActiveTurnID != "" && m.canSteerBotTurn(sid) {
+			turnID := rec.ActiveTurnID
+			item := &agentRenderItem{ID: msgID, TurnID: turnID, Kind: "user", Role: "user", Text: text}
+			rec.Items = append(rec.Items, item)
+			rec.Sequence++
+			rec.UpdatedAt = time.Now().UnixMilli()
+			agent := rec.Agent
+			err := m.saveSessionLocked(rec)
+			fence := rec.Fence
+			m.mu.Unlock()
+			if err != nil {
+				return err
+			}
+			if err := m.writeSteerToRelay(ctx, sid, agent, msgID, text); err != nil {
+				return botErr("runtime_error", err.Error())
+			}
+			m.broadcastSessionEvent(sid, map[string]any{"type": "item", "sessionId": sid, "fence": fence, "item": item})
+			return nil
+		}
 		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{MessageID: msgID, Text: text, State: "waiting", Unattended: true, Group: true, GroupHandoff: handoff})
 		rec.Sequence++
 		err := m.saveSessionLocked(rec)

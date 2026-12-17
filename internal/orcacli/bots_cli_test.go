@@ -186,3 +186,37 @@ func TestBotImportCommandsMapToTheirMethods(t *testing.T) {
 		t.Fatalf("sources: %s %v", m, err)
 	}
 }
+
+func TestNewBotChatControlCommandsMapToRealMethods(t *testing.T) {
+	cases := map[string]string{
+		"bot chat-tree":        "bots.chatTree",
+		"bot chats tree":       "bots.chatTree",
+		"bot chats own":        "bots.chats.own",
+		"bot chats search":     "bots.chats.search",
+		"bot chats unseen":     "bots.chats.unseen",
+		"bot chats seen":       "bots.chats.seen",
+		"bot kickoff retry":    "bots.kickoff.retry",
+		"bot send-run-again":   "bots.sendRunAgain",
+		"bot take-over":        "bots.takeOver",
+		"bot item owner mark":  "bots.items.owner.mark",
+		"bot items owner mark": "bots.items.owner.mark",
+	}
+	for argv, want := range cases {
+		parsed := ParsedArgs{CommandPath: strings.Fields(argv), Flags: map[string]FlagValue{}}
+		method, _, _, err := mapCLICommandToRPC(argv, parsed, ".", strings.NewReader(""))
+		if err != nil || method != want {
+			t.Errorf("%s -> %q (%v), want %q", argv, method, err, want)
+		}
+	}
+	// Existing mappings stay intact.
+	for argv, want := range map[string]string{
+		"bot chats":      "bots.chats",
+		"bot chats open": "bots.chats.open",
+		"bot new-chat":   "bots.chat.reset",
+	} {
+		parsed := ParsedArgs{CommandPath: strings.Fields(argv), Flags: map[string]FlagValue{}}
+		if method, _, _, err := mapCLICommandToRPC(argv, parsed, ".", strings.NewReader("")); err != nil || method != want {
+			t.Errorf("%s -> %q (%v), want %q", argv, method, err, want)
+		}
+	}
+}

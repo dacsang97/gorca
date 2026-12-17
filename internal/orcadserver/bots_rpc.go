@@ -40,10 +40,6 @@ func emptyReadStub(shape map[string]any) func() map[string]any {
 // botsMobileReadStubs: read methods Orca Mobile calls, with their empty results until each lands.
 // List from research.md §9; P1's phone check confirms it.
 var botsMobileReadStubs = map[string]func() map[string]any{
-	"bots.chatTree":             emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
-	"bots.chats.own":            emptyReadStub(map[string]any{"chats": []any{}}),
-	"bots.chats.search":         emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
-	"bots.chats.unseen":         emptyReadStub(map[string]any{"unseen": map[string]any{}}),
 	"bots.access.list":          emptyReadStub(map[string]any{"ok": true, "value": []any{}}),
 	"bots.share.status":         emptyReadStub(map[string]any{"shares": []any{}}),
 	"bots.offer.lookup":         emptyReadStub(map[string]any{"offer": nil}),
@@ -60,15 +56,11 @@ var botsMobileNotFoundReads = map[string]bool{
 
 // botsMobileWriteStubs: write methods Orca Mobile calls that later phases build. Never {"ok":true}.
 var botsMobileWriteStubs = map[string]bool{
-	"bots.sendRunAgain": true, "bots.kickoff.retry": true,
-	"bots.items.owner.mark": true,
-	"bots.takeOver":         true, "bots.offer.answer": true, "bots.access.decide": true, "bots.access.redeem": true,
+	"bots.offer.answer": true, "bots.access.decide": true, "bots.access.redeem": true,
 	"bots.offer.reserve": true, "bots.offer.create": true, "bots.offer.abandon": true,
 	"bots.offer.settle": true,
 	// Mobile-allowed methods of connectors and features GOrca has not built (or dropped): sign-ins,
 	// setup and status reads with no honest empty answer refuse too.
-	"bots.chats.seen": true,
-
 	"bots.share.prepare": true, "bots.share.publish": true, "bots.share.review": true, "bots.share.stop": true,
 }
 
@@ -78,6 +70,8 @@ var botsBuiltWrites = map[string]bool{
 	"bots.import.orca": true, "bots.chat.open": true, "bots.home.restore": true,
 	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
 	"bots.avatar.upload": true,
+	"bots.sendRunAgain":  true, "bots.kickoff.retry": true, "bots.takeOver": true,
+	"bots.chats.seen": true,
 }
 
 func errBotsDisabled() *orcarpc.RPCError {
@@ -354,6 +348,42 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		}
 		out, err := s.botsChats(ctx, req.Params)
 		return wrapBots(out, err)
+	case "bots.chatTree":
+		if !enabled {
+			return map[string]any{"chats": []any{}, "workspaceChats": map[string]any{}, "people": []any{}}, nil, true
+		}
+		out, err := s.botsChatTree(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.chats.own":
+		if !enabled {
+			return map[string]any{"chats": map[string]any{}, "othersWork": map[string]any{}}, nil, true
+		}
+		out, err := s.botsChatsOwn(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.chats.search":
+		if !enabled {
+			return map[string]any{"chats": []any{}, "matches": []any{}, "more": 0}, nil, true
+		}
+		out, err := s.botsChatsSearch(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.chats.unseen":
+		if !enabled {
+			return map[string]any{"unseen": map[string]any{}}, nil, true
+		}
+		out, err := s.botsChatsUnseen(ctx)
+		return wrapBots(out, err)
+	case "bots.chats.seen":
+		out, err := s.botsChatsSeen(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.sendRunAgain":
+		out, err := s.botsSendRunAgain(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.kickoff.retry":
+		out, err := s.botsKickoffRetry(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.takeOver":
+		out, err := s.botsTakeOver(ctx, req.Params)
+		return wrapBots(out, err)
 	}
 	// Anything else is not built: never answer ok for a method that did nothing.
 	if !enabled {
@@ -512,6 +542,9 @@ type botCreateParams struct {
 	Agent          string          `json:"agent"`
 	Purpose        string          `json:"purpose"`
 	PermissionMode string          `json:"permissionMode"`
+	Model          string          `json:"model"`
+	Effort         string          `json:"effort"`
+	Launch         json.RawMessage `json:"launch"`
 	Avatar         json.RawMessage `json:"avatar"`
 	AvatarColor    json.RawMessage `json:"avatarColor"`
 	Offer          json.RawMessage `json:"offer"`
@@ -587,6 +620,19 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 			return nil, botErr("invalid_argument", "Permission mode "+pm+" is not available for bot agent "+agent)
 		}
 		b["permissionMode"] = pm
+	}
+	model, effort, launch, optErr := botLaunchOptionsFromParams(agent, strings.TrimSpace(p.Model), strings.TrimSpace(p.Effort), p.Launch)
+	if optErr != nil {
+		return nil, optErr
+	}
+	if model != "" {
+		b["model"] = model
+	}
+	if effort != "" {
+		b["effort"] = effort
+	}
+	if launch != nil {
+		b["launch"] = launch
 	}
 	if len(p.Avatar) > 0 && string(p.Avatar) != "null" {
 		var a any
@@ -723,7 +769,7 @@ var botUpdatableFields = map[string]bool{
 	"name": true, "agent": true, "avatar": true, "avatarColor": true, "avatarOutfit": true,
 	"paused": true, "permissionMode": true, "notifications": true, "itemsStale": true,
 	"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true,
-	"purpose": true,
+	"purpose": true, "model": true, "effort": true, "launch": true, "cancelledWait": true,
 }
 
 // botOwnerOnlyFields: who may ask the bot, and what an outsider's GitHub event does, are its
@@ -811,6 +857,55 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 					return nil, botErr("invalid_argument", "Bots run in "+botPermissionModesText()+" permission mode for their agent")
 				}
 			}
+		case "cancelledWait":
+			// Host-set: a wait cancelled while still waiting is folded into the never-trimmed
+			// cancelledWaits list (Orca's withBotCancelledWait) so its chat card says so after a reload.
+			if v == nil {
+				continue
+			}
+			entry, ok := v.(map[string]any)
+			if !ok {
+				return nil, botErr("invalid_argument", "cancelledWait must be an object with automationId and at")
+			}
+			aid, _ := entry["automationId"].(string)
+			at, okAt := entry["at"].(float64)
+			if aid == "" || len(aid) > 512 || !okAt || at <= 0 {
+				return nil, botErr("invalid_argument", "cancelledWait must be an object with automationId and at")
+			}
+			next["cancelledWait"] = v
+			continue
+		case "model", "effort":
+			if v != nil {
+				sval, ok := v.(string)
+				if !ok || !validBotOption(botString(next, "agent"), k, sval) {
+					return nil, botErr("invalid_argument", "Invalid "+k+" for bot agent "+botString(next, "agent"))
+				}
+			}
+		case "launch":
+			if v != nil {
+				raw, _ := json.Marshal(v)
+				lm, le, cleaned, err := botLaunchOptionsFromParams(botString(next, "agent"), "", "", raw)
+				if err != nil {
+					return nil, err
+				}
+				v = cleaned
+				// Keep the record's effective defaults in step with its launch object; an explicit
+				// model/effort in this same update (or one set earlier) wins over the launch seed.
+				if _, explicit := p.Updates["model"]; !explicit {
+					if lm != "" {
+						next["model"] = lm
+					} else {
+						delete(next, "model")
+					}
+				}
+				if _, explicit := p.Updates["effort"]; !explicit {
+					if le != "" {
+						next["effort"] = le
+					} else {
+						delete(next, "effort")
+					}
+				}
+			}
 		case "itemsStale":
 			// A positive whole number of days, or "never"; null clears it (the default week).
 			switch d := v.(type) {
@@ -884,6 +979,42 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	}
 	if !validBotPermissionModeFor(botString(next, "agent"), pm) {
 		return nil, botErr("invalid_argument", "Permission mode "+pm+" is not available for bot agent "+botString(next, "agent"))
+	}
+	if _, ok := next["model"]; ok {
+		if mv, _ := next["model"].(string); mv == "" {
+			delete(next, "model")
+		} else if !validBotOption(botString(next, "agent"), "model", mv) {
+			return nil, botErr("invalid_argument", "Invalid model for bot agent "+botString(next, "agent"))
+		}
+	}
+	if _, ok := next["effort"]; ok {
+		if ev, _ := next["effort"].(string); ev == "" {
+			delete(next, "effort")
+		} else if !validBotOption(botString(next, "agent"), "effort", ev) {
+			return nil, botErr("invalid_argument", "Invalid effort for bot agent "+botString(next, "agent"))
+		}
+	}
+	if cw, ok := next["cancelledWait"]; ok {
+		delete(next, "cancelledWait")
+		if entry, ok := cw.(map[string]any); ok {
+			aid, _ := entry["automationId"].(string)
+			at, _ := entry["at"].(float64)
+			if aid != "" && at > 0 {
+				var list []any
+				if prev, ok := cur["cancelledWaits"].([]any); ok {
+					list = append(list, prev...)
+				}
+				kept := make([]any, 0, len(list)+1)
+				for _, old := range list {
+					if em, ok := old.(map[string]any); ok && em["automationId"] == aid {
+						continue
+					}
+					kept = append(kept, old)
+				}
+				kept = append(kept, map[string]any{"automationId": aid, "at": at})
+				next["cancelledWaits"] = kept
+			}
+		}
 	}
 	next["updatedAt"] = nowMillis()
 	root, err := s.botsRoot()

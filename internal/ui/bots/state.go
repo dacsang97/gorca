@@ -112,12 +112,13 @@ type Bot struct {
 	LookAroundOn   bool
 	LookAroundAt   string
 	HostMcp        bool
-	ItemsStale     string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
-	WorkspaceID    string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
-	Avatar         string // mascot:<id>, upload:<version>, an emoji or ""
-	Status         string // "home_missing" when its folder workspace is gone
-	Specialty      string // its purpose, read from SOUL.md
-	HomePath       string // absolute home folder on this computer, when it exists
+	ItemsStale     string          // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
+	WorkspaceID    string          // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
+	Avatar         string          // mascot:<id>, upload:<version>, an emoji or ""
+	Status         string          // "home_missing" when its folder workspace is gone
+	Specialty      string          // its purpose, read from SOUL.md
+	HomePath       string          // absolute home folder on this computer, when it exists
+	CancelledWaits []CancelledWait // waits cancelled while still waiting (bot-cancelled-waits)
 }
 
 // BotFromRecord reads one bots.list record.
@@ -158,6 +159,7 @@ func BotFromRecord(r map[string]any) Bot {
 		b.LookAroundOn, _ = l["on"].(bool)
 		b.LookAroundAt, _ = l["every"].(string)
 	}
+	b.CancelledWaits = ParseCancelledWaits(r["cancelledWaits"])
 	return b
 }
 
@@ -233,7 +235,11 @@ type Detail struct {
 	Listener    Listener
 	Automations []Automation
 	Connectors  []ConnectorEntry
-	Loaded      map[string]bool // tab name -> per-bot data for that tab was loaded
+	// Chats tab (phase 5): the chat tree, own side chats and unseen counts loaded by loadChatsTab.
+	ChatTree ChatTree
+	ChatRows ChatRows
+	Unseen   Unseen
+	Loaded   map[string]bool // tab name -> per-bot data for that tab was loaded
 }
 
 func tabKey(tab int) string {
@@ -665,6 +671,9 @@ func (s *State) Apply(r Refresh) bool {
 			d.Items, d.Tools, d.HostMcpNote, d.Hooks = nd.Items, nd.Tools, nd.HostMcpNote, nd.Hooks
 			if len(nd.Connectors) > 0 {
 				d.Connectors = nd.Connectors
+			}
+			if nd.TabLoaded(TabChats) || len(nd.ChatTree.Chats) > 0 || len(nd.ChatRows) > 0 || len(nd.Unseen) > 0 {
+				d.ChatTree, d.ChatRows, d.Unseen = nd.ChatTree, nd.ChatRows, nd.Unseen
 			}
 			for k, v := range nd.Loaded {
 				d.Loaded[k] = v

@@ -1299,7 +1299,7 @@ func (svc *AutomationService) handleDelete(ctx context.Context, principal *paire
 	svc.mu.Lock()
 	defer svc.mu.Unlock()
 
-	autos, _, err := loadAutomationSnapshotFromStore(ctx, store)
+	autos, runs, err := loadAutomationSnapshotFromStore(ctx, store)
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
 	}
@@ -1341,6 +1341,20 @@ func (svc *AutomationService) handleDelete(ctx context.Context, principal *paire
 		return nil, rpcError("runtime_error", err.Error())
 	}
 
+	// A wait deleted while it still waited is remembered on its bot, so its chat card says
+	// Cancelled after a reload (a wait whose run was already claimed ended by that run instead).
+	if target.onceWait() != nil {
+		claimed := false
+		for _, r := range runs {
+			if r.AutomationID == id && r.Trigger != "manual" && !IsSkippedAutomationRunStatus(r.Status) {
+				claimed = true
+				break
+			}
+		}
+		if !claimed {
+			svc.s.recordBotWaitCancelled(ctx, *target)
+		}
+	}
 	svc.s.emitAutomationsChanged(toChangeSelector(sel), "mutation")
 	return map[string]any{"removed": true, "deleted": true, "id": id, "ok": true}, nil
 }

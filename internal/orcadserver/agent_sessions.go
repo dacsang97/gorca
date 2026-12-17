@@ -470,9 +470,12 @@ type agentSessionManager struct {
 	// relaySendForTest stands in for the provider relay in tests: it gets each turn as the agent
 	// would. Nil in production.
 	relaySendForTest func(ctx context.Context, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID, msgID, text string, paths []string) error
-	dirtySessions    map[string]bool
-	dirtyTimers      map[string]*time.Timer
-	closed           bool
+	// relaySteerForTest stands in for a running provider's steer input in tests: it gets the
+	// follow-up exactly as the agent's mid-turn input would. Nil in production.
+	relaySteerForTest func(ctx context.Context, sessionID, agent, msgID, text string) error
+	dirtySessions     map[string]bool
+	dirtyTimers       map[string]*time.Timer
+	closed            bool
 }
 
 // Close cancels all debounced persistence timers and synchronously flushes any dirty sessions to disk.
@@ -1904,6 +1907,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		if len(bodyRaw) == 0 && firstNonempty(p.Text, p.Prompt) != "" {
 			bodyRaw, _ = json.Marshal(firstNonempty(p.Text, p.Prompt))
 		}
+		queueFollowUps := m.server != nil && m.server.botQueueFollowUps(ctx)
 		m.mu.Lock()
 		rec := m.sessions[p.Envelope.SessionID]
 		if rec == nil {
@@ -1935,7 +1939,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("bot_chat_closed", "This bot chat is closed; it is kept as history only."), true
 		}
-		if (rec.Status == "running" || rec.AwaitingTurnEnd) && p.Delivery == "queue-if-active" {
+		if (rec.Status == "running" || rec.AwaitingTurnEnd) && (p.Delivery == "queue-if-active" || (rec.Bot != nil && queueFollowUps)) {
 			rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 				MessageID: msgID,
 				Text:      text,
@@ -2477,6 +2481,7 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 // submitTurnHeld is submitTurn for a caller that already holds the session's turn mutex (bot mail
 // delivery checks the session and submits in one critical section).
 func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string) (map[string]any, *orcarpc.RPCError) {
+	queueFollowUps := m.server != nil && m.server.botQueueFollowUps(ctx)
 	// A session whose folder is Orca's (an imported Orca bot chat) is history only: GOrca never
 	// starts an agent there.
 	m.mu.Lock()
@@ -2537,6 +2542,46 @@ func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID stri
 		return map[string]any{"clientMessageId": msgID, "queued": map[string]any{"messageId": msgID, "position": len(rec.QueuedMessages), "state": "waiting"}}, nil
 	}
 	if rec.AwaitingTurnEnd {
+		if rec.Bot != nil {
+			// A person's follow-up to a busy bot joins its running turn by default (steer); with
+			// "Queue follow-ups while a bot works" on, or when the turn's relay cannot take mid-turn
+			// input, the message waits in order behind it. A follow-up that arrives while a quiet
+			// background turn's relay is stopping also waits; it drains when that turn ends.
+			if !queueFollowUps && !rec.Bot.Stopping && rec.ActiveTurnID != "" && m.canSteerBotTurn(sessionID) {
+				turnID := rec.ActiveTurnID
+				steerText := botPreface.wrapFollowUp(text)
+				item := &agentRenderItem{ID: msgID, TurnID: turnID, Kind: "user", Role: "user", Text: text}
+				rec.Items = append(rec.Items, item)
+				rec.Sequence++
+				rec.UpdatedAt = time.Now().UnixMilli()
+				agent := rec.Agent
+				m.saveSessionLocked(rec)
+				fence := rec.Fence
+				m.mu.Unlock()
+				if err := m.writeSteerToRelay(ctx, sessionID, agent, msgID, steerText); err != nil {
+					return nil, rpcError("runtime_error", "Could not steer the running turn: "+err.Error())
+				}
+				m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": item})
+				return map[string]any{
+					"clientMessageId": msgID,
+					"submission": map[string]any{
+						"messageId": msgID,
+						"turnId":    turnID,
+						"steered":   true,
+					},
+				}, nil
+			}
+			rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
+				MessageID: msgID, Text: text, Paths: paths, State: "waiting",
+				Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx),
+				Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx),
+			})
+			rec.Sequence++
+			m.saveSessionLocked(rec)
+			pos := len(rec.QueuedMessages)
+			m.mu.Unlock()
+			return map[string]any{"clientMessageId": msgID, "queued": map[string]any{"messageId": msgID, "position": pos, "state": "waiting"}}, nil
+		}
 		m.mu.Unlock()
 		return nil, rpcError("conflict", "The previous agent turn has not ended")
 	}
