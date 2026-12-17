@@ -747,7 +747,7 @@ func (a *App) View(c *ui.Context) {
 			})
 		}
 
-		a.pollBotsMeta()
+		a.pollBotsMeta(section == apprail.SectionBots)
 		if section == apprail.SectionAutomations {
 			automations.Render(c, a.Automations, a.automationsCallbacks(snap, pal, railVisible))
 			return

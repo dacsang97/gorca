@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -429,7 +430,7 @@ func cloneBot(b botRecord) botRecord {
 
 func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcarpc.RPCError, bool) {
 	if !enabled {
-		return map[string]any{"bots": []any{}, "roster": []any{}, "botsEnabled": false, "hideBotCreatedWorkspaces": true}, nil, true
+		return map[string]any{"bots": []any{}, "roster": []any{}, "botsEnabled": false, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop()}, nil, true
 	}
 	bots, err := s.normalizedBots(ctx)
 	if err != nil {
@@ -445,7 +446,7 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 		}
 		out[i] = redactSensitiveRPCValue(b)
 	}
-	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true}, nil, true
+	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop()}, nil, true
 }
 
 func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orcarpc.RPCError, bool) {
@@ -714,6 +715,21 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		case "permissionMode":
 			if pm, _ := v.(string); v != nil && !validBotPermissionMode(pm) {
 				return nil, botErr("invalid_argument", "Bots run in default, acceptEdits or plan permission mode")
+			}
+		case "itemsStale":
+			// A positive whole number of days, or "never"; null clears it (the default week).
+			switch d := v.(type) {
+			case nil:
+			case string:
+				if d != "never" {
+					return nil, botErr("invalid_argument", `itemsStale is a number of days or "never"`)
+				}
+			case float64:
+				if d < 1 || d != math.Trunc(d) || d > 36500 {
+					return nil, botErr("invalid_argument", `itemsStale is a number of days or "never"`)
+				}
+			default:
+				return nil, botErr("invalid_argument", `itemsStale is a number of days or "never"`)
 			}
 		case "members", "githubOutsiders":
 			if err := checkBotGithubSettings(k, v); err != nil {

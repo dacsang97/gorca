@@ -62,6 +62,9 @@ func (a *App) SetActiveSection(section string) {
 	a.activeSection = section
 	a.mu.Unlock()
 
+	if prev == apprail.SectionBots && section != apprail.SectionBots {
+		a.botsSectionLeft()
+	}
 	if section == apprail.SectionBots && prev != apprail.SectionBots {
 		a.botsSectionEntered()
 	}

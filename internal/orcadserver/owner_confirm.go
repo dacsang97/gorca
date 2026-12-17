@@ -50,6 +50,7 @@ var ownerDialog = func(ctx context.Context, title, summary, detail string) error
 		if strings.Contains(string(out), "-128") || strings.Contains(string(out), "User canceled") {
 			return errOwnerDeclined
 		}
+		log.Printf("orcad: owner confirmation could not be shown: %v: %s", err, strings.TrimSpace(string(out)))
 		return errNoOwnerDialog
 	}
 	if !strings.Contains(string(out), "button returned:Allow") || strings.Contains(string(out), "gave up:true") {
@@ -82,16 +83,27 @@ if (!c.canEvaluatePolicyError(2, e)) { 'unavailable' } else {
 		return errOwnerDeclined
 	}
 	if err != nil {
+		log.Printf("orcad: owner check could not run: %v: %s", err, strings.TrimSpace(string(out)))
 		return errNoOwnerDialog
 	}
+	log.Printf("orcad: owner check gave no answer: %s", strings.TrimSpace(string(out)))
 	return errOwnerDeclined
 }
+
+var ownerAskSlot = make(chan struct{}, 1)
 
 // askOwner shows a checked detail in orcad's own confirmation; summary is one short line of it
 // (what, and its name: a tool and its program, a hook id, an address, "pair a phone").
 func askOwner(ctx context.Context, title, summary, detail string) error {
 	if len([]rune(detail)) > ownerDetailMax {
 		return errDetailTooLarge
+	}
+	// One confirmation at a time: concurrent requests wait their turn rather than stack dialogs.
+	select {
+	case ownerAskSlot <- struct{}{}:
+		defer func() { <-ownerAskSlot }()
+	case <-ctx.Done():
+		return fmt.Errorf("waiting to ask you: %w", ctx.Err())
 	}
 	summary = visibleText(strings.ReplaceAll(summary, "\n", " "))
 	if r := []rune(summary); len(r) > 120 {
@@ -143,6 +155,9 @@ func jsString(v string) string {
 // principal (a paired device, or the desktop).
 func (s *runtimeServer) confirmOwnerAction(ctx context.Context, p *paired.Principal, title, summary, detail string) error {
 	if p == nil {
+		if !s.hasDesktop() {
+			return botErr("forbidden", appOnlyNoDesktop)
+		}
 		return botErr("forbidden", appOnlyGuidance)
 	}
 	if p.Scope != desktopPrincipal.Scope {
@@ -166,7 +181,11 @@ func ownerAskError(err error) error {
 }
 
 // appOnlyGuidance: what a caller that is not the owner's app is told.
-const appOnlyGuidance = "Only the owner does this, in the GOrca app on this computer or Orca on a paired phone. A connection paired before GOrca checked this is not enough: pair again from the GOrca app (it asks you to confirm)."
+const appOnlyGuidance = "Only the owner does this: in the GOrca app installed on this computer, or on a paired phone. A connection paired before GOrca checked this is not enough: pair again from the GOrca app (it asks you to confirm)."
+
+// appOnlyNoDesktop: the same, where orcad knows no GOrca desktop here (an app run from a disk
+// image or another folder, or Linux): only a paired phone does it.
+const appOnlyNoDesktop = "Only the owner does this, and this computer's GOrca app is not one Orca recognises (install it in Applications from the release), so do it on your paired phone."
 
 // appPrincipal is the caller's app principal: a paired device's, or the desktop's.
 func appPrincipal(ctx context.Context, given *paired.Principal) *paired.Principal {

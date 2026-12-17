@@ -7,10 +7,16 @@ package orcadserver
 //     the kernel (localrpc.PeerOf: device and file number, not a path), is a desktop candidate.
 //     A copy is another file; a path swapped after the program started changes nothing.
 //   - Its requests then carry the app principal (scope "desktop"), as a paired phone's do.
-//   - This is an identity layer, not a boundary against code running as the same user: such code
-//     could change the app on disk or drive it. Developer ID signing with hardened runtime and a
-//     signature check of the peer (desktopCodeCheck) are separate release work; Linux has no
-//     same-user boundary at all, so its sensitive actions go through a paired phone.
+//   - What makes a file the release's desktop is expectedDesktopDigest, the signature-independent
+//     digest of its main executable, embedded in orcad when the release is packaged (the desktop is
+//     built first). A release orcad without one accepts no desktop (fail closed). Without it (a
+//     development build), the desktop is recognised by location only, and an ad-hoc signed bundle
+//     passing codesign (bundleIntact) is an integrity check, not a boundary: a same-user program can
+//     write a runtime-image desktop-source.json and a fake signed bundle and be taken for the
+//     desktop. Even with the digest this is an identity layer, not a boundary against code running
+//     as the same user (it could drive the real app); Developer ID signing and a signature check of
+//     the peer (desktopCodeCheck) are separate release work, and Linux has no same-user boundary at
+//     all, so its sensitive actions go through a paired phone.
 
 import (
 	"context"
@@ -53,8 +59,9 @@ var fixedDesktopPaths = func() []string {
 }
 
 // expectedDesktopDigest is the signature-independent digest of the desktop shipped in the same
-// release (set at build time: -ldflags -X ...expectedDesktopDigest=). Set, no other file is taken
-// for the desktop.
+// release (set at build time: -ldflags -X ...expectedDesktopDigest=, by scripts/stage-native-orcad.go
+// from the built desktop). Set, no other file is taken for the desktop; empty in a release build,
+// no file is.
 var expectedDesktopDigest string
 
 // fileOwnedByRoot: an installed file only an administrator could have put there (Unix).
@@ -107,7 +114,11 @@ func desktopCandidates(orcadPath string) []string {
 		if !bundleIntact(real) {
 			return
 		}
-		if expectedDesktopDigest != "" {
+		switch {
+		case expectedDesktopDigest == "" && !devBuild:
+			// A release that does not know its desktop's digest accepts no desktop (fail closed).
+			return
+		case expectedDesktopDigest != "":
 			if d, err := orcad.SignatureInvariantDigestHex(real); err != nil || d != expectedDesktopDigest {
 				return
 			}

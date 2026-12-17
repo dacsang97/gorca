@@ -10,7 +10,15 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// KeyShownFor is how long a webhook key stays on screen.
+const KeyShownFor = 45 * time.Second
+
+// NoDesktopNote is what the Approvals tab says when orcad does not know this GOrca as the owner's
+// app (one run from a disk image or another folder, or Linux).
+const NoDesktopNote = "Orca does not recognise this GOrca app as yours (install it in Applications from the release), so it will not run these here. Approve tools, set prechecks, see or change webhook keys and move the listener on your paired phone."
 
 // Tabs of a bot's page.
 const (
@@ -149,6 +157,9 @@ type State struct {
 	Busy        map[string]bool
 	Revealed    map[string]string // hook id -> key shown this once
 	NewKeys     map[string]string // hook id -> generated key shown this once
+	KeysShownAt time.Time         // when the newest of those was shown
+	HasDesktop  bool              // orcad knows this GOrca as the owner's app (else: the phone does these)
+	Applied     uint64            // the newest refresh taken in, so an older one never overwrites it
 
 	NameDraft      string
 	NameDraftFor   string
@@ -158,7 +169,7 @@ type State struct {
 }
 
 func NewState() *State {
-	return &State{Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
+	return &State{HasDesktop: true, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
 }
 
 func (s *State) Selected() *Bot {
@@ -218,4 +229,74 @@ func (s *State) PendingTools(id string) int {
 func DecodeInto(v any, out any) {
 	b, _ := json.Marshal(v)
 	_ = json.Unmarshal(b, out)
+}
+
+// ShowKey keeps a revealed (or, with fresh, a newly generated) webhook key on screen.
+func (s *State) ShowKey(hookID, key string, fresh bool, now time.Time) {
+	if fresh {
+		s.NewKeys[hookID] = key
+		delete(s.Revealed, hookID)
+	} else {
+		s.Revealed[hookID] = key
+	}
+	s.KeysShownAt = now
+}
+
+// ClearKeys takes every shown key off the screen.
+func (s *State) ClearKeys() {
+	if len(s.Revealed) > 0 {
+		s.Revealed = map[string]string{}
+	}
+	if len(s.NewKeys) > 0 {
+		s.NewKeys = map[string]string{}
+	}
+}
+
+// ExpireKeys clears the keys once they have been shown for KeyShownFor; true when it did.
+func (s *State) ExpireKeys(now time.Time) bool {
+	if len(s.Revealed)+len(s.NewKeys) == 0 || now.Sub(s.KeysShownAt) < KeyShownFor {
+		return false
+	}
+	s.ClearKeys()
+	return true
+}
+
+// Refresh is what one reload of orcad's answers brings. Details holds only the bots whose own
+// pages (items, tools, webhooks) were reloaded; Automations and Listener are read once for all.
+type Refresh struct {
+	Seq         uint64
+	HasDesktop  bool
+	Bots        []Bot
+	Details     map[string]*Detail
+	Automations map[string][]Automation // by bot; nil when not read
+	Listener    *Listener
+}
+
+// Apply takes a reload in unless a newer one already was; true when it did.
+func (s *State) Apply(r Refresh) bool {
+	if r.Seq <= s.Applied {
+		return false
+	}
+	s.Applied = r.Seq
+	s.HasDesktop = r.HasDesktop
+	s.SetBots(r.Bots)
+	next := make(map[string]*Detail, len(r.Bots))
+	for _, b := range r.Bots {
+		d := &Detail{}
+		if old := s.Details[b.ID]; old != nil {
+			*d = *old
+		}
+		if nd := r.Details[b.ID]; nd != nil {
+			d.Items, d.Tools, d.HostMcpNote, d.Hooks = nd.Items, nd.Tools, nd.HostMcpNote, nd.Hooks
+		}
+		if r.Automations != nil {
+			d.Automations = r.Automations[b.ID]
+		}
+		if r.Listener != nil {
+			d.Listener = *r.Listener
+		}
+		next[b.ID] = d
+	}
+	s.Details = next
+	return true
 }

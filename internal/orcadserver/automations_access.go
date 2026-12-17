@@ -159,20 +159,25 @@ func (svc *AutomationService) authorizeAutomationCall(ctx context.Context, princ
 			if isBot && !c.app {
 				return errBotPrecheck()
 			}
-			if isBot {
-				// Orca's app (and on the desktop, orcad's own dialog) confirms the command itself.
+			if !isBot && (c.botID != "" || c.worker || c.agent) {
+				return rpcError("forbidden", "Only the owner sets a precheck; a precheck runs a shell command outside any agent's permission mode.")
+			}
+			if c.app {
+				// Whoever the owner's app is, a precheck is a shell command that runs as them: on a
+				// paired phone that is the confirmation, on the desktop orcad's own dialog asks.
 				var pre struct {
 					Command        string `json:"command"`
 					TimeoutSeconds int    `json:"timeoutSeconds"`
 				}
 				_ = json.Unmarshal(pc, &pre)
-				detail := "Set this precheck on a bot's automation. It runs as you, outside any agent's permission mode:\n\n" + pre.Command
+				what := "an automation"
+				if isBot {
+					what = "a bot's automation"
+				}
+				detail := "Set this precheck on " + what + ". It runs as you, outside any agent's permission mode:\n\n" + pre.Command
 				if err := svc.s.confirmOwnerAction(ctx, appPrincipal(ctx, principal), "Orca: set a precheck", "set a precheck: "+pre.Command, detail); err != nil {
 					return botsRPCError(err)
 				}
-			}
-			if !isBot && (c.botID != "" || c.worker || c.agent) {
-				return rpcError("forbidden", "Only the owner sets a precheck; a precheck runs a shell command outside any agent's permission mode.")
 			}
 		}
 	}

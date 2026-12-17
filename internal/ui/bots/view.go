@@ -264,7 +264,11 @@ func renderItems(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) 
 
 func renderApprovals(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	d := s.Detail(b.ID)
+	noDesktop := !s.HasDesktop // orcad does not know this GOrca as the owner's app: it would refuse each of these
 	page(c, func() {
+		if noDesktop {
+			uikit.SectionGroup(c, "Use your paired phone", NoDesktopNote, p, func() {})
+		}
 		uikit.SectionGroup(c, "Tools", "A command's tool the bot proposed, or one added from a terminal, runs only once you approve it here. On macOS, Orca asks you to confirm the command it will run.", p, func() {
 			if len(d.Tools) == 0 {
 				uikit.SettingRow(c, "No tools of its own", "Add one with `orca bot tools add <url|command> --bot "+b.Name+"`.", nil, p, nil)
@@ -281,7 +285,7 @@ func renderApprovals(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 				uikit.SettingRow(c, t.Name, detail, icons.Sparkles, p, func() {
 					if t.Pending {
 						key := "approve-" + b.ID + "-" + t.Name
-						if uikit.Button(c.Key(key), "Approve", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Loading: s.Busy[key]}).Clicked() && cb.OnApproveTool != nil {
+						if uikit.Button(c.Key(key), "Approve", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Loading: s.Busy[key], Disabled: noDesktop}).Clicked() && cb.OnApproveTool != nil {
 							s.Busy[key] = true
 							cb.OnApproveTool(b, t)
 						}
@@ -314,7 +318,7 @@ func renderApprovals(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 					})
 					s.PrecheckDrafts[a.ID] = draft
 					key := "precheck-set-" + a.ID
-					if uikit.Button(c.Key(key), "Set", p, uikit.ButtonProps{Size: theme.SizeSM, Loading: s.Busy[key], Disabled: draft == a.Precheck}).Clicked() && cb.OnSetPrecheck != nil {
+					if uikit.Button(c.Key(key), "Set", p, uikit.ButtonProps{Size: theme.SizeSM, Loading: s.Busy[key], Disabled: draft == a.Precheck || noDesktop}).Clicked() && cb.OnSetPrecheck != nil {
 						s.Busy[key] = true
 						cb.OnSetPrecheck(b, a, draft)
 					}
@@ -340,11 +344,11 @@ func renderApprovals(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 					detail += " · new key: " + k
 				}
 				uikit.SettingRow(c, title, detail, nil, p, func() {
-					if uikit.Button(c.Key("reveal-"+h.HookID), "Show key", p, uikit.ButtonProps{Size: theme.SizeSM, Loading: s.Busy["reveal-"+h.HookID]}).Clicked() && cb.OnRevealKey != nil {
+					if uikit.Button(c.Key("reveal-"+h.HookID), "Show key", p, uikit.ButtonProps{Size: theme.SizeSM, Loading: s.Busy["reveal-"+h.HookID], Disabled: noDesktop}).Clicked() && cb.OnRevealKey != nil {
 						s.Busy["reveal-"+h.HookID] = true
 						cb.OnRevealKey(b, h)
 					}
-					if uikit.Button(c.Key("newkey-"+h.HookID), "New key", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Loading: s.Busy["newkey-"+h.HookID]}).Clicked() && cb.OnNewKey != nil {
+					if uikit.Button(c.Key("newkey-"+h.HookID), "New key", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Loading: s.Busy["newkey-"+h.HookID], Disabled: noDesktop}).Clicked() && cb.OnNewKey != nil {
 						s.Busy["newkey-"+h.HookID] = true
 						cb.OnNewKey(b, h)
 					}
@@ -362,7 +366,7 @@ func renderApprovals(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 				ui.Box(c).Width(200).Children(func() {
 					uikit.Input(c.Key("listener-bind"), &s.ListenerDraft, p, uikit.InputProps{Placeholder: "127.0.0.1:8787", Label: "Listener address"})
 				})
-				if uikit.Button(c.Key("listener-set"), "Move", p, uikit.ButtonProps{Size: theme.SizeSM, Loading: s.Busy["listener"], Disabled: s.ListenerDraft == l.Bind}).Clicked() && cb.OnSetListener != nil {
+				if uikit.Button(c.Key("listener-set"), "Move", p, uikit.ButtonProps{Size: theme.SizeSM, Loading: s.Busy["listener"], Disabled: s.ListenerDraft == l.Bind || noDesktop}).Clicked() && cb.OnSetListener != nil {
 					s.Busy["listener"] = true
 					cb.OnSetListener(s.ListenerDraft)
 				}

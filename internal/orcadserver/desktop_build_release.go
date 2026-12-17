@@ -2,4 +2,5 @@
 
 package orcadserver
 
-const devBuild = false
+// devBuild is a variable only so tests can exercise both builds; nothing else sets it.
+var devBuild = false

@@ -9,7 +9,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
@@ -67,10 +70,13 @@ func TestTheDesktopIsFoundWhereOrcadRuns(t *testing.T) {
 		return real
 	}
 	installed := mk(filepath.Join(t.TempDir(), "Applications", "GOrca.app", "Contents", "MacOS", "GOrca"), "desktop")
-	oldFixed, oldRoot, oldDigest := fixedDesktopPaths, fileOwnedByRoot, expectedDesktopDigest
+	oldFixed, oldRoot, oldDigest, oldDev := fixedDesktopPaths, fileOwnedByRoot, expectedDesktopDigest, devBuild
 	fixedDesktopPaths = func() []string { return []string{installed} }
 	fileOwnedByRoot = func(string) bool { return false }
-	t.Cleanup(func() { fixedDesktopPaths, fileOwnedByRoot, expectedDesktopDigest = oldFixed, oldRoot, oldDigest })
+	expectedDesktopDigest, devBuild = "", true // a development build, where location alone is enough
+	t.Cleanup(func() {
+		fixedDesktopPaths, fileOwnedByRoot, expectedDesktopDigest, devBuild = oldFixed, oldRoot, oldDigest, oldDev
+	})
 	root := t.TempDir()
 	// In its app bundle: the bundle's desktop. The installed one is not taken on its word.
 	orcadPath := mk(filepath.Join(root, "GOrca.app", "Contents", "Resources", "orcad"), "orcad")
@@ -100,9 +106,14 @@ func TestTheDesktopIsFoundWhereOrcadRuns(t *testing.T) {
 	// A development orcad: the desktop beside it (development builds only).
 	dev := mk(filepath.Join(root, "dev", "orcad"), "orcad")
 	devDesk := mk(filepath.Join(root, "dev", "gorca"), "desktop")
-	if got := desktopCandidates(dev); !contains(got, devDesk) != !devBuild {
-		t.Fatalf("dev: %q (devBuild %v)", got, devBuild)
+	if got := desktopCandidates(dev); !contains(got, devDesk) {
+		t.Fatalf("dev: %q", got)
 	}
+	devBuild = false
+	if got := desktopCandidates(dev); contains(got, devDesk) {
+		t.Fatalf("a release took the desktop beside it: %q", got)
+	}
+	devBuild = true
 	// A shell put where the desktop goes, under its name: by link it is refused by name; as a
 	// renamed copy, a release (which knows its desktop's digest) refuses it.
 	shellDir := filepath.Join(root, "shell")
@@ -340,12 +351,7 @@ func TestATamperedDesktopBundleIsNoDesktop(t *testing.T) {
 	old := verifyBundle
 	verifyBundle = realVerifyBundle
 	t.Cleanup(func() { verifyBundle = old })
-	root, err := os.MkdirTemp("/Volumes/external/orca/.gotmp", "bundle")
-	if err != nil {
-		root = t.TempDir()
-	} else {
-		t.Cleanup(func() { os.RemoveAll(root) })
-	}
+	root := t.TempDir()
 	app := filepath.Join(root, "GOrca.app")
 	exe := filepath.Join(app, "Contents", "MacOS", "GOrca")
 	lib := filepath.Join(app, "Contents", "Resources", "libghostty-vt.dylib")
@@ -362,6 +368,9 @@ func TestATamperedDesktopBundleIsNoDesktop(t *testing.T) {
 		t.Skipf("codesign: %v %s", err, out)
 	}
 	real, _ := filepath.EvalSymlinks(exe)
+	oldDigest := expectedDesktopDigest
+	t.Cleanup(func() { expectedDesktopDigest = oldDigest })
+	expectedDesktopDigest, _ = orcad.SignatureInvariantDigestHex(real) // a release knows its desktop
 	if got := desktopCandidates(orcadPath); len(got) != 1 || got[0] != real {
 		t.Fatalf("a signed bundle: %q", got)
 	}
@@ -387,5 +396,145 @@ func TestRootOwnedMeansTheWholeWayDown(t *testing.T) {
 	_ = os.WriteFile(mine, []byte("x"), 0o755)
 	if ownedByRoot(mine) {
 		t.Fatal("a file of the user's passed as root's")
+	}
+}
+
+// A release matches its desktop by the digest embedded at build: the right file is taken, a
+// different one is not, and with no digest embedded no desktop is accepted at all.
+func TestAReleaseTakesOnlyTheDesktopWhoseDigestItHolds(t *testing.T) {
+	oldDigest, oldDev := expectedDesktopDigest, devBuild
+	devBuild = false
+	t.Cleanup(func() { expectedDesktopDigest, devBuild = oldDigest, oldDev })
+	root := t.TempDir()
+	mk := func(p, body string) string {
+		_ = os.MkdirAll(filepath.Dir(p), 0o700)
+		_ = os.WriteFile(p, []byte(body), 0o700)
+		real, _ := filepath.EvalSymlinks(p)
+		return real
+	}
+	orcadPath := mk(filepath.Join(root, "GOrca.app", "Contents", "Resources", "orcad"), "orcad")
+	desktop := mk(filepath.Join(root, "GOrca.app", "Contents", "MacOS", "GOrca"), "the release desktop")
+	digest, err := orcad.SignatureInvariantDigestHex(desktop)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedDesktopDigest = ""
+	if got := desktopCandidates(orcadPath); len(got) != 0 {
+		t.Fatalf("a release with no digest took %q", got)
+	}
+	expectedDesktopDigest = digest
+	if got := desktopCandidates(orcadPath); len(got) != 1 || got[0] != desktop {
+		t.Fatalf("matching digest: %q", got)
+	}
+	expectedDesktopDigest = strings.Repeat("0", 64)
+	if got := desktopCandidates(orcadPath); len(got) != 0 {
+		t.Fatalf("different digest: %q", got)
+	}
+}
+
+// Setting the modification times back (touch -r) does not hide a replaced file from the bundle
+// check: the stamp holds what no program can reset.
+func TestTheBundleStampSurvivesNoTouch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("inode change time")
+	}
+	app := filepath.Join(t.TempDir(), "GOrca.app")
+	lib := filepath.Join(app, "Contents", "Resources", "lib.dylib")
+	_ = os.MkdirAll(filepath.Dir(lib), 0o755)
+	_ = os.WriteFile(lib, []byte("library v1"), 0o644)
+	fi, _ := os.Stat(lib)
+	before := bundleStamp(app)
+	time.Sleep(20 * time.Millisecond)
+	_ = os.WriteFile(lib, []byte("library v2"), 0o644) // same size
+	_ = os.Chtimes(lib, fi.ModTime(), fi.ModTime())
+	if bundleStamp(app) == before {
+		t.Fatal("a same-size edit with the old modification time left the stamp unchanged")
+	}
+}
+
+// A precheck is a shell command that runs as the owner: from the desktop it asks the owner
+// whether it is set on a bot's automation or on a plain project automation.
+func TestAPrecheckFromTheDesktopAsksOnAnyAutomation(t *testing.T) {
+	e := newMailEnv(t)
+	desktop, askedP, _ := e.withDesktop(t)
+	app := peerCtx(t, desktop)
+	_, err := e.local(t, app, "automation.create", map[string]any{
+		"name": "Plain", "prompt": "p", "trigger": "every-hour",
+		"precheck": map[string]any{"command": "curl -s https://example.org", "timeoutSeconds": 5},
+	})
+	if err == nil || err.Code != "not_confirmed" {
+		t.Fatalf("a project automation's precheck without a yes: %+v", err)
+	}
+	if len(*askedP) != 1 || !containsAll((*askedP)[0], "set a precheck", "curl -s https://example.org") {
+		t.Fatalf("asked: %q", *askedP)
+	}
+}
+
+// Requests that reach for a confirmation together are asked one at a time.
+func TestOwnerConfirmationsDoNotStack(t *testing.T) {
+	var live, peak int32
+	old := ownerDialog
+	ownerDialog = func(context.Context, string, string, string) error {
+		n := atomic.AddInt32(&live, 1)
+		for {
+			p := atomic.LoadInt32(&peak)
+			if n <= p || atomic.CompareAndSwapInt32(&peak, p, n) {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+		atomic.AddInt32(&live, -1)
+		return nil
+	}
+	t.Cleanup(func() { ownerDialog = old })
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := askOwner(context.Background(), "t", "s", "d"); err != nil {
+				t.Errorf("askOwner: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if peak != 1 {
+		t.Fatalf("%d confirmations at once", peak)
+	}
+	// A request that gives up while waiting for its turn is not asked at all.
+	ownerAskSlot <- struct{}{}
+	defer func() { <-ownerAskSlot }()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := askOwner(ctx, "t", "s", "d"); err == nil {
+		t.Fatal("asked after giving up")
+	}
+}
+
+// Where orcad knows no desktop, bots.list says so, and a refusal does not send the owner to an
+// app on this computer.
+func TestTheUIKnowsWhenThisComputerHasNoRecognisedDesktop(t *testing.T) {
+	e := newMailEnv(t)
+	if out := e.mustCall(t, "bots.list", nil); out["hasDesktop"] != false {
+		t.Fatalf("no desktop: %v", out["hasDesktop"])
+	}
+	if got := e.srv.confirmOwnerAction(context.Background(), nil, "t", "s", "d"); got == nil || !strings.Contains(got.Error(), "paired phone") || strings.Contains(got.Error(), "on this computer") {
+		t.Fatalf("refusal: %v", got)
+	}
+	e.withDesktop(t)
+	if out := e.mustCall(t, "bots.list", nil); out["hasDesktop"] != true {
+		t.Fatalf("a desktop: %v", out["hasDesktop"])
+	}
+}
+
+func TestItemsStaleTakesDaysOrNever(t *testing.T) {
+	e := newMailEnv(t)
+	for _, v := range []any{14, "never", float64(1)} {
+		e.mustCall(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"itemsStale": v}})
+	}
+	for _, v := range []any{0, -3, 2.5, "soon", true, "7", map[string]any{}, 1e9} {
+		if _, rpcErr := e.local(t, context.Background(), "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"itemsStale": v}}); rpcErr == nil {
+			t.Fatalf("itemsStale %v accepted", v)
+		}
 	}
 }

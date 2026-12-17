@@ -28,6 +28,7 @@ const (
 	botsCallTimeout    = 20 * time.Second
 	botsConfirmTimeout = 3 * time.Minute // orcad may be waiting on its own confirmation dialog
 	botsMetaEvery      = time.Minute
+	botsMetaOffScreen  = 5 * time.Minute
 )
 
 type botsMeta struct {
@@ -35,6 +36,7 @@ type botsMeta struct {
 	lastPoll  atomic.Int64
 	polling   atomic.Bool
 	opening   atomic.Bool
+	seq       atomic.Uint64 // numbers each reload in the order started
 	memOrig   string // MEMORY.md as loaded, to tell what the owner changed
 	editorDoc *editorpane.DocState
 }
@@ -58,34 +60,56 @@ func (a *App) botsCall(timeout time.Duration, method string, params any, out any
 }
 
 // pollBotsMeta keeps the rail's Bots entry current (shown when bots are on; a dot when one needs
-// the owner), at most once a minute, off the UI thread.
-func (a *App) pollBotsMeta() {
+// the owner), off the UI thread. On the Bots screen it reloads everything once a minute; off it,
+// only the bot list, and rarely: the dot then shows what was last loaded. A client with no local
+// connection has nothing to poll.
+func (a *App) pollBotsMeta(onScreen bool) {
 	m := &a.botsMeta
 	if a.Client() == nil {
 		return // not connected yet: ask once it is
 	}
-	if time.Since(time.UnixMilli(m.lastPoll.Load())) < botsMetaEvery || !m.polling.CompareAndSwap(false, true) {
+	if _, err := a.botsLocal(); err != nil {
+		return // bots are managed on the computer orcad runs on
+	}
+	every := botsMetaOffScreen
+	if onScreen {
+		every = botsMetaEvery
+	}
+	if time.Since(time.UnixMilli(m.lastPoll.Load())) < every || !m.polling.CompareAndSwap(false, true) {
 		return
 	}
 	m.lastPoll.Store(time.Now().UnixMilli())
 	go func() {
 		defer m.polling.Store(false)
-		a.refreshBots(false)
+		if onScreen {
+			a.refreshBots(false, "")
+		} else {
+			a.refreshBotsList()
+		}
 	}()
 }
 
-// refreshBots reloads the bots and every bot's page data.
-func (a *App) refreshBots(showLoading bool) {
+// refreshBots reloads the bots and the bots' page data: every bot's, or only bot only's.
+func (a *App) refreshBots(showLoading bool, only string) { a.reloadBots(showLoading, only, true) }
+
+// refreshBotsList reloads the bot list alone.
+func (a *App) refreshBotsList() { a.reloadBots(false, "", false) }
+
+func (a *App) reloadBots(showLoading bool, only string, pages bool) {
+	seq := a.botsMeta.seq.Add(1) // taken in the order started: an older answer never overwrites a newer one
 	if showLoading {
 		a.postUI(func() { a.Bots.Loading = true; a.InvalidateViews() })
 	}
 	var list struct {
 		Bots        []map[string]any `json:"bots"`
 		BotsEnabled bool             `json:"botsEnabled"`
+		HasDesktop  *bool            `json:"hasDesktop"`
 	}
 	err := a.botsCall(botsCallTimeout, "bots.list", map[string]any{}, &list)
 	if err != nil {
-		log.Printf("gorca: bots: %v", err)
+		if !errors.Is(err, errBotsNotHere) {
+			log.Printf("gorca: bots: %v", err)
+		}
 		a.postUI(func() {
 			a.Bots.Loading = false
 			if errors.Is(err, errBotsNotHere) {
@@ -98,26 +122,32 @@ func (a *App) refreshBots(showLoading bool) {
 		return
 	}
 	a.botsMeta.enabled.Store(list.BotsEnabled)
-	var parsed []bots.Bot
-	for _, r := range list.Bots {
-		parsed = append(parsed, bots.BotFromRecord(r))
+	r := bots.Refresh{Seq: seq, HasDesktop: list.HasDesktop == nil || *list.HasDesktop}
+	for _, rec := range list.Bots {
+		r.Bots = append(r.Bots, bots.BotFromRecord(rec))
 	}
-	details := map[string]*bots.Detail{}
-	for _, b := range parsed {
-		details[b.ID] = a.loadBotDetail(b)
+	if pages && len(r.Bots) > 0 {
+		r.Details = map[string]*bots.Detail{}
+		for _, b := range r.Bots {
+			if only == "" || only == b.ID {
+				r.Details[b.ID] = a.loadBotPage(b)
+			}
+		}
+		// What is the same for every bot is read once, not once per bot.
+		r.Automations, r.Listener = a.loadBotsShared()
 	}
 	a.postUI(func() {
 		a.Bots.Loading, a.Bots.Err, a.Bots.Unavailable = false, "", ""
 		if !list.BotsEnabled {
 			a.Bots.Unavailable = "Bots are off. Turn them on with the gorcaBotsEnabled setting."
 		}
-		a.Bots.SetBots(parsed)
-		a.Bots.Details = details
+		a.Bots.Apply(r)
 		a.InvalidateViews()
 	})
 }
 
-func (a *App) loadBotDetail(b bots.Bot) *bots.Detail {
+// loadBotPage reads what one bot's page holds that is its own.
+func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 	d := &bots.Detail{}
 	var items struct {
 		Items []bots.Item `json:"items"`
@@ -138,26 +168,56 @@ func (a *App) loadBotDetail(b bots.Bot) *bots.Detail {
 	if a.botsCall(botsCallTimeout, "webhooks.list", map[string]any{"botId": b.ID}, &hooks) == nil {
 		d.Hooks = hooks.Hooks
 	}
-	_ = a.botsCall(botsCallTimeout, "webhooks.listener", map[string]any{}, &d.Listener)
+	return d
+}
+
+// loadBotsShared reads the automations (sorted by bot) and the webhook listener: two calls, however
+// many bots there are.
+func (a *App) loadBotsShared() (map[string][]bots.Automation, *bots.Listener) {
+	var listener *bots.Listener
+	var l bots.Listener
+	if a.botsCall(botsCallTimeout, "webhooks.listener", map[string]any{}, &l) == nil {
+		listener = &l
+	}
 	var autos struct {
 		Automations []map[string]any `json:"automations"`
 	}
-	if a.botsCall(botsCallTimeout, "automation.list", map[string]any{}, &autos) == nil {
-		for _, au := range autos.Automations {
-			bot, _ := au["bot"].(map[string]any)
-			if bot == nil || bot["botId"] != b.ID {
-				continue
-			}
-			id, _ := au["id"].(string)
-			name, _ := au["name"].(string)
-			pre := ""
-			if pc, ok := au["precheck"].(map[string]any); ok {
-				pre, _ = pc["command"].(string)
-			}
-			d.Automations = append(d.Automations, bots.Automation{ID: id, Name: name, Precheck: pre})
-		}
+	if a.botsCall(botsCallTimeout, "automation.list", map[string]any{}, &autos) != nil {
+		return nil, listener
 	}
-	return d
+	return botsAutomationsOf(autos.Automations), listener
+}
+
+// botsAutomationsOf groups automation.list's records by the bot they belong to.
+func botsAutomationsOf(records []map[string]any) map[string][]bots.Automation {
+	out := map[string][]bots.Automation{}
+	for _, au := range records {
+		bot, _ := au["bot"].(map[string]any)
+		id, _ := bot["botId"].(string)
+		if id == "" {
+			continue
+		}
+		aid, _ := au["id"].(string)
+		name, _ := au["name"].(string)
+		pre := ""
+		if pc, ok := au["precheck"].(map[string]any); ok {
+			pre, _ = pc["command"].(string)
+		}
+		out[id] = append(out[id], bots.Automation{ID: aid, Name: name, Precheck: pre})
+	}
+	return out
+}
+
+// showBotKey keeps a webhook key on screen for bots.KeyShownFor, then takes it off.
+func (a *App) showBotKey(hookID, key string, fresh bool) {
+	a.Bots.ShowKey(hookID, key, fresh, time.Now())
+	time.AfterFunc(bots.KeyShownFor+time.Second, func() {
+		a.postUI(func() {
+			if a.Bots.ExpireKeys(time.Now()) {
+				a.InvalidateViews()
+			}
+		})
+	})
 }
 
 func (a *App) botsAttention() bool {
@@ -172,8 +232,9 @@ func (a *App) botsAttention() bool {
 	return false
 }
 
-// botsDo runs an owner action off the UI thread, then reloads; a failure is a toast.
-func (a *App) botsDo(what string, busyKey string, timeout time.Duration, method string, params any, after func(out map[string]any)) {
+// botsDo runs an owner action off the UI thread, then reloads bot's page (every bot's when bot is
+// empty); a failure is a toast.
+func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method string, params any, after func(out map[string]any)) {
 	go func() {
 		var out map[string]any
 		err := a.botsCall(timeout, method, params, &out)
@@ -189,27 +250,28 @@ func (a *App) botsDo(what string, busyKey string, timeout time.Duration, method 
 			a.InvalidateViews()
 		})
 		if err == nil {
-			a.refreshBots(false)
+			a.refreshBots(false, bot)
 		}
 	}()
 }
 
 func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks {
 	upd := func(b bots.Bot, updates map[string]any) {
-		a.botsDo("Saving "+b.Name, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
+		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
 	}
 	return bots.Callbacks{
 		Palette:     pal,
 		RailVisible: railVisible,
-		OnRefresh:   func() { go a.refreshBots(true) },
+		OnRefresh:   func() { go a.refreshBots(true, "") },
 		OnSelect: func(id string) {
+			a.Bots.ClearKeys()
 			a.Bots.SelectedID, a.Bots.Editing = id, ""
 			if b := a.Bots.Selected(); b != nil {
 				a.Bots.NameDraft, a.Bots.NameDraftFor = b.Name, b.ID
 			}
 			a.InvalidateViews()
 		},
-		OnTab: func(tab int) { a.Bots.Tab = tab; a.InvalidateViews() },
+		OnTab: func(tab int) { a.Bots.ClearKeys(); a.Bots.Tab = tab; a.InvalidateViews() },
 		RenderChat: func(c *ui.Context, b bots.Bot) {
 			a.renderBotChat(c, b, pal)
 		},
@@ -218,34 +280,33 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		},
 		OnAnswer: func(b bots.Bot, it bots.Item, ask int, option string) {
 			key := ""
-			a.botsDo("Answering", key, botsCallTimeout, "bots.items.owner.comment", map[string]any{
+			a.botsDo("Answering", b.ID, key, botsCallTimeout, "bots.items.owner.comment", map[string]any{
 				"botId": b.ID, "item": it.Number, "text": option,
 				"answer": map[string]any{"ask": ask, "option": option}, "questionEvent": it.QuestionEvent,
 			}, nil)
 		},
 		OnApproveTool: func(b bots.Bot, t bots.Tool) {
-			a.botsDo("Approving "+t.Name, "approve-"+b.ID+"-"+t.Name, botsConfirmTimeout, "bots.tools.update", map[string]any{"botId": b.ID, "name": t.Name, "approve": true}, nil)
+			a.botsDo("Approving "+t.Name, b.ID, "approve-"+b.ID+"-"+t.Name, botsConfirmTimeout, "bots.tools.update", map[string]any{"botId": b.ID, "name": t.Name, "approve": true}, nil)
 		},
 		OnRemoveTool: func(b bots.Bot, t bots.Tool) {
-			a.botsDo("Removing "+t.Name, "", botsCallTimeout, "bots.tools.remove", map[string]any{"botId": b.ID, "name": t.Name}, nil)
+			a.botsDo("Removing "+t.Name, b.ID, "", botsCallTimeout, "bots.tools.remove", map[string]any{"botId": b.ID, "name": t.Name}, nil)
 		},
 		OnRevealKey: func(b bots.Bot, h bots.Hook) {
-			a.botsDo("Showing the key", "reveal-"+h.HookID, botsConfirmTimeout, "webhooks.reveal", map[string]any{"hookId": h.HookID}, func(out map[string]any) {
+			a.botsDo("Showing the key", b.ID, "reveal-"+h.HookID, botsConfirmTimeout, "webhooks.reveal", map[string]any{"hookId": h.HookID}, func(out map[string]any) {
 				if k, _ := out["key"].(string); k != "" {
-					a.Bots.Revealed[h.HookID] = k
+					a.showBotKey(h.HookID, k, false)
 				}
 			})
 		},
 		OnNewKey: func(b bots.Bot, h bots.Hook) {
-			a.botsDo("Making a new key", "newkey-"+h.HookID, botsConfirmTimeout, "webhooks.secret", map[string]any{"hookId": h.HookID, "generate": true}, func(out map[string]any) {
+			a.botsDo("Making a new key", b.ID, "newkey-"+h.HookID, botsConfirmTimeout, "webhooks.secret", map[string]any{"hookId": h.HookID, "generate": true}, func(out map[string]any) {
 				if k, _ := out["secret"].(string); k != "" {
-					a.Bots.NewKeys[h.HookID] = k
-					delete(a.Bots.Revealed, h.HookID)
+					a.showBotKey(h.HookID, k, true)
 				}
 			})
 		},
 		OnSetListener: func(bind string) {
-			a.botsDo("Moving the listener", "listener", botsConfirmTimeout, "webhooks.listener", map[string]any{"bind": strings.TrimSpace(bind), "allowOtherAddress": true, "plainKeys": false}, func(map[string]any) {
+			a.botsDo("Moving the listener", "", "listener", botsConfirmTimeout, "webhooks.listener", map[string]any{"bind": strings.TrimSpace(bind), "allowOtherAddress": true, "plainKeys": false}, func(map[string]any) {
 				a.Bots.ListenerDraft = ""
 			})
 		},
@@ -254,12 +315,12 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			if strings.TrimSpace(command) != "" {
 				pre = map[string]any{"command": strings.TrimSpace(command), "timeoutSeconds": 30}
 			}
-			a.botsDo("Setting the precheck", "precheck-set-"+au.ID, botsConfirmTimeout, "automation.update", map[string]any{"id": au.ID, "updates": map[string]any{"precheck": pre}}, func(map[string]any) {
+			a.botsDo("Setting the precheck", b.ID, "precheck-set-"+au.ID, botsConfirmTimeout, "automation.update", map[string]any{"id": au.ID, "updates": map[string]any{"precheck": pre}}, func(map[string]any) {
 				delete(a.Bots.PrecheckDrafts, au.ID)
 			})
 		},
 		OnLookAround: func(b bots.Bot, on bool) {
-			a.botsDo("Look around", "", botsCallTimeout, "bots.lookAround.set", map[string]any{"botId": b.ID, "on": on, "off": !on}, nil)
+			a.botsDo("Look around", b.ID, "", botsCallTimeout, "bots.lookAround.set", map[string]any{"botId": b.ID, "on": on, "off": !on}, nil)
 		},
 		OnRename:      func(b bots.Bot, name string) { upd(b, map[string]any{"name": name}) },
 		OnSetAgent:    func(b bots.Bot, agent string) { upd(b, map[string]any{"agent": agent}) },
@@ -282,7 +343,7 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		},
 		OnTidyUp: func(b bots.Bot, on bool) { upd(b, map[string]any{"tidyUp": map[string]any{"on": on}}) },
 		OnHostMcp: func(b bots.Bot, on bool) {
-			a.botsDo("Saving "+b.Name, "", botsCallTimeout, "bots.tools.setHostMcpServers", map[string]any{"botId": b.ID, "on": on}, nil)
+			a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.tools.setHostMcpServers", map[string]any{"botId": b.ID, "on": on}, nil)
 		},
 		OnOpenFile: func(b bots.Bot, file string) { a.openBotFile(b, file) },
 		OnCloseFile: func() {
@@ -304,7 +365,7 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 					a.PostToast("Opening " + b.Name + "'s chat failed: " + err.Error())
 					return
 				}
-				a.refreshBots(false)
+				a.refreshBots(false, b.ID)
 			}()
 		}
 		ui.Column(c).Fill().Children(func() {})
@@ -406,5 +467,10 @@ func memoryLineChanges(old, next string) (removed, added []string) {
 }
 
 func (a *App) botsSectionEntered() {
-	go a.refreshBots(true)
+	go a.refreshBots(true, "")
+}
+
+// botsSectionLeft: what was shown once is not kept when the owner goes elsewhere.
+func (a *App) botsSectionLeft() {
+	a.Bots.ClearKeys()
 }

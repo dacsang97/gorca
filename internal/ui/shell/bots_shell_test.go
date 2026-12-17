@@ -11,6 +11,7 @@ import (
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/bots"
+	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -137,5 +138,51 @@ func TestItemsStaleReadsDaysNeverAndDefault(t *testing.T) {
 		if got := bots.BotFromRecord(r).ItemsStale; got != want {
 			t.Fatalf("itemsStale %v: %q, want %q", in, got, want)
 		}
+	}
+}
+
+// A webhook key shown once is gone when the owner leaves the screen, picks another bot or tab.
+func TestShownKeysGoWhenTheOwnerMovesOn(t *testing.T) {
+	for name, move := range map[string]func(*App){
+		"leaves Bots": func(a *App) { a.SetActiveSection(apprail.SectionWorkspaces) },
+		"other bot":   func(a *App) { a.botsCallbacks(theme.Palette{}, true).OnSelect("b2") },
+		"other tab":   func(a *App) { a.botsCallbacks(theme.Palette{}, true).OnTab(bots.TabItems) },
+	} {
+		app := sampleBotsApp(t)
+		app.Bots.ShowKey("wh_123", "secret", false, time.Now())
+		app.Bots.ShowKey("wh_123", "fresh", true, time.Now())
+		move(app)
+		if len(app.Bots.Revealed)+len(app.Bots.NewKeys) != 0 {
+			t.Fatalf("%s: a key is still shown", name)
+		}
+	}
+}
+
+func TestAutomationsAreGroupedByBot(t *testing.T) {
+	got := botsAutomationsOf([]map[string]any{
+		{"id": "a1", "name": "One", "bot": map[string]any{"botId": "b1"}, "precheck": map[string]any{"command": "true"}},
+		{"id": "a2", "name": "Two", "bot": map[string]any{"botId": "b2"}},
+		{"id": "a3", "name": "Plain"},
+		{"id": "a4", "name": "Three", "bot": map[string]any{"botId": "b1"}},
+	})
+	if len(got["b1"]) != 2 || got["b1"][0].Precheck != "true" || len(got["b2"]) != 1 || len(got) != 2 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// Where orcad does not know this GOrca as the owner's app, the Approvals tab says to use the paired
+// phone and does not offer buttons that would each be refused.
+func TestApprovalsPointToThePhoneWhenTheDesktopIsNotRecognised(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.Bots.Tab = bots.TabApprovals
+	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1280, 800)
+	tester.Frame()
+	if strings.Contains(strings.Join(tester.Texts(), "\n"), "paired phone") {
+		t.Fatal("the phone note shown to a recognised desktop")
+	}
+	app.Bots.HasDesktop = false
+	tester.Frame()
+	if !strings.Contains(strings.Join(tester.Texts(), "\n"), "paired phone") {
+		t.Fatal("no note about the phone")
 	}
 }
