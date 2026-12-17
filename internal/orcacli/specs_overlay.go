@@ -45,9 +45,11 @@ var effectiveCommandSpecs = sync.OnceValue(func() []CommandSpec {
 				cp.Aliases = appendAliasIfMissing(cp.Aliases, []string{"automations", "rm"})
 			}
 		}
-		// GOrca has no bots UI yet: the owner makes a bot to take over another app's from here (P14).
+		// Orca's bot create takes --model/--effort (GOrca's bots.create honours both), and GOrca's
+		// import/offer flows add the import flags and the --offer boolean.
 		if slices.Equal(cp.Path, []string{"bot", "create"}) {
-			cp.AllowedFlags = appendUniqueSortedStrings(cp.AllowedFlags, "import", "import-agent", "import-path")
+			cp.AllowedFlags = appendUniqueSortedStrings(cp.AllowedFlags, "import", "import-agent", "import-path", "model", "effort")
+			cp.BooleanFlags = appendUniqueStrings(cp.BooleanFlags, "offer")
 		}
 		out[i] = cp
 	}

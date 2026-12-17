@@ -592,6 +592,15 @@ func (s *runtimeServer) handleDiscordMessage(ctx context.Context, botID string, 
 	threadKey := "dc:" + place + ":" + firstNonempty(msg.ID, msg.ChannelID)
 	channelID := msg.ChannelID
 	token := sec.Token
+	event := "dm"
+	if msg.GuildID != "" && msg.ChannelType != 1 {
+		event = "mentioned"
+	}
+	s.emitConnectorEvent(ctx, connectorEvent{
+		BotID: botID, Source: connDiscord, Event: event,
+		Key:   "dc:" + place + ":" + firstNonempty(msg.ID, msg.ChannelID) + ":" + event,
+		Place: place, Person: name, PersonID: msg.Author.ID, Text: clean, At: time.Now().UnixMilli(),
+	})
 	s.acceptConnectorAsk(ctx, connectorAsk{
 		BotID: botID, Connector: connDiscord, PersonID: msg.Author.ID, PersonName: name,
 		BotName: botName, Place: place, ThreadKey: threadKey, Text: clean,

@@ -117,51 +117,143 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 		Source string `json:"source"`
 	}
 	_ = json.Unmarshal(raw, &p)
+	source := strings.ToLower(strings.TrimSpace(p.Source))
 	login, why := svc.s.githubLogin(ctx)
-	var b strings.Builder
-	if p.Source == "" {
-		b.WriteString("What can start an automation here:\n")
-		b.WriteString("  --trigger <hourly|daily|weekdays|weekly|cron|rrule>  a schedule (--time HH:MM, --day 0-6 for weekly, --timezone <IANA>); from your chat, at most every 15 minutes\n")
-		b.WriteString("  --once --by <ISO time>  a reminder or deadline: runs once at that time (usually within about a minute), then is removed\n")
-		b.WriteString("  --once  with no --by: runs once on its first event, or after 7 days, then is removed\n")
-	}
-	switch {
-	case p.Source != "" && p.Source != "github":
-		fmt.Fprintf(&b, "%s: none of these start automations in GOrca yet: it has no %s connector.\n", p.Source, p.Source)
-	case login == "":
-		fmt.Fprintf(&b, "github: none of these start a run here: %s.\n", why)
-	default:
-		fmt.Fprintf(&b, "github (polled with gh on this computer, signed in as @%s; a minute or more late: about 1 minute on one pull request, 2 on a repository):\n", login)
-		words := map[string]string{
-			"issue_opened": "an issue is opened (in=)", "pr_opened": "a pull request is opened (in=)",
-			"pr_pushed": "commits are pushed to the pull request (subject=)", "pr_merged": "a pull request is merged",
-			"pr_closed": "a pull request is closed without merging", "comment": "someone comments on an issue or pull request",
-			"review_comment": "someone comments in a review thread (subject=)", "review": "someone submits a review (subject=)",
-			"mentioned": "your owner is @mentioned (anywhere they take part, or in=)", "review_requested": "your owner's review is requested",
-			"assigned": "someone is assigned an issue or pull request (in=)", "ci_failed": "a check on the pull request's head fails (subject=)",
-			"ci_passed": "every check on the head passes (subject=)", "ci_finished": "every check on the head finishes, result=passed or result=failed (subject=)",
-			"pr_conflicted": "the pull request gets merge conflicts (subject=)", "pr_ready": "a draft is marked ready for review (subject=)",
-			"labeled": "an issue or pull request gets a label (in=, label=)", "issue_closed": "an issue is closed (in=)",
-			"workflow_finished": "a GitHub Actions run finishes (run=<run link>, or in=); its text ends with [conclusion=<result>]",
+	var botRec botRecord
+	if sel := strings.TrimSpace(p.Bot); sel != "" {
+		if b, _ := svc.s.resolveAutomationBot(ctx, sel); b != nil {
+			botRec = b
 		}
-		for _, e := range githubEventKinds {
-			if w, ok := words[e]; ok {
-				fmt.Fprintf(&b, "  github.%s  when %s\n", e, w)
+	}
+	enabled := map[string]bool{"slack": false, "linear": false, "gmail": false, "calendar": false, "telegram": false, "discord": false}
+	if botRec != nil {
+		for _, rawEntry := range svc.s.botConnectorEntries(ctx, botRec, login) {
+			m, _ := rawEntry.(map[string]any)
+			kind := mapString(m, "kind")
+			on, _ := m["on"].(bool)
+			state := mapString(m, "state")
+			if !on || state == "off" || state == "not_connected" || state == "created" {
+				continue
+			}
+			switch kind {
+			case connGoogle:
+				enabled["gmail"], enabled["calendar"] = true, true
+			case connSlack, connLinear, connTelegram, connDiscord:
+				enabled[kind] = true
 			}
 		}
-		b.WriteString("  in=<owner/repo,...>  only in these repositories\n")
-		b.WriteString("  subject=<owner/repo#n>  only this pull request or issue\n")
-		b.WriteString("  contains=\"<text>\"  only when the text contains this (any case)\n")
-		b.WriteString("  from=<@login,...>  only these people; from=me on github.pr_opened: pull requests your owner opens\n")
-		b.WriteString("  except=<@login,...>  never these people\n")
-		b.WriteString("  Who: GitHub's own reports (CI, conflicts, merges, closes, runs) always count. Someone's comment, review or issue starts a run only if they are on your Who can ask list or have write access to the repository; your owner's own actions don't (you act as them through gh), except on a pull request you watch. Anyone else's does nothing (in tell-owner mode, Orca leaves your owner a note; you are not woken). On a pull request you watch, your owner's own review or comment does wake you, unless it carries your marker or came while that watch's run was under way.\n")
-		b.WriteString("  To follow one pull request's next step, use `orca automations watch-pr <owner/repo#n> --bot <you> --prompt '...'` instead of writing these rules by hand.\n")
+	} else {
+		for k := range enabled {
+			enabled[k] = true
+		}
 	}
-	if p.Source == "" {
-		b.WriteString("Slack, Linear, Google and webhook events: none yet (no connectors in GOrca).\n")
-		b.WriteString("Where it runs: --runs-in new (a new chat each run), chat (the Home Chat) or chat:<id>. Results: --results-to chat (the bot's Chat) or none.")
+	var out strings.Builder
+	writeGithub := func() {
+		switch {
+		case login == "":
+			fmt.Fprintf(&out, "github: none of these start a run here: %s.\n", why)
+		default:
+			fmt.Fprintf(&out, "github (polled with gh on this computer, signed in as @%s; a minute or more late: about 1 minute on one pull request, 2 on a repository):\n", login)
+			words := map[string]string{
+				"issue_opened": "an issue is opened (in=)", "pr_opened": "a pull request is opened (in=)",
+				"pr_pushed": "commits are pushed to the pull request (subject=)", "pr_merged": "a pull request is merged",
+				"pr_closed": "a pull request is closed without merging", "comment": "someone comments on an issue or pull request",
+				"review_comment": "someone comments in a review thread (subject=)", "review": "someone submits a review (subject=)",
+				"mentioned": "your owner is @mentioned (anywhere they take part, or in=)", "review_requested": "your owner's review is requested",
+				"assigned": "someone is assigned an issue or pull request (in=)", "ci_failed": "a check on the pull request's head fails (subject=)",
+				"ci_passed": "every check on the head passes (subject=)", "ci_finished": "every check on the head finishes, result=passed or result=failed (subject=)",
+				"pr_conflicted": "the pull request gets merge conflicts (subject=)", "pr_ready": "a draft is marked ready for review (subject=)",
+				"labeled": "an issue or pull request gets a label (in=, label=)", "issue_closed": "an issue is closed (in=)",
+				"workflow_finished": "a GitHub Actions run finishes (run=<run link>, or in=); its text ends with [conclusion=<result>]",
+			}
+			for _, e := range githubEventKinds {
+				if w, ok := words[e]; ok {
+					fmt.Fprintf(&out, "  github.%s  when %s\n", e, w)
+				}
+			}
+			out.WriteString("  in=<owner/repo,...>  only in these repositories\n")
+			out.WriteString("  subject=<owner/repo#n>  only this pull request or issue\n")
+			out.WriteString("  contains=\"<text>\"  only when the text contains this (any case)\n")
+			out.WriteString("  from=<@login,...>  only these people; from=me on github.pr_opened: pull requests your owner opens\n")
+			out.WriteString("  except=<@login,...>  never these people\n")
+			out.WriteString("  Who: GitHub's own reports (CI, conflicts, merges, closes, runs) always count. Someone's comment, review or issue starts a run only if they are on your Who can ask list or have write access to the repository; your owner's own actions don't (you act as them through gh), except on a pull request you watch. Anyone else's does nothing (in tell-owner mode, Orca leaves your owner a note; you are not woken). On a pull request you watch, your owner's own review or comment does wake you, unless it carries your marker or came while that watch's run was under way.\n")
+			out.WriteString("  To follow one pull request's next step, use `orca automations watch-pr <owner/repo#n> --bot <you> --prompt '...'` instead of writing these rules by hand.\n")
+		}
 	}
-	return map[string]any{"content": strings.TrimRight(b.String(), "\n"), "github": map[string]any{"signedIn": login != "", "login": login}}, nil
+	writeConnector := func(src string) {
+		kinds := connectorEventKinds[src]
+		display := connectorDisplayName(src)
+		switch src {
+		case "gmail":
+			display = "Gmail"
+		case "calendar":
+			display = "Calendar"
+		}
+		fmt.Fprintf(&out, "%s (local connector on this computer):\n", display)
+		for _, k := range kinds {
+			fmt.Fprintf(&out, "  %s.%s\n", src, k)
+		}
+		switch src {
+		case "slack":
+			out.WriteString("  in=<channel-id>  only in these channels\n  contains=\"<text>\"  only when the message contains this\n")
+		case "linear":
+			out.WriteString("  in=<team|project>  only issues in these teams or projects\n  contains=\"<text>\"  only when the issue text contains this\n  label=<label>  only issues carrying this label\n  project=<name>  only issues in this project\n")
+		default:
+			out.WriteString("  contains=\"<text>\"  only when the event text contains this\n")
+		}
+	}
+	writeWebhook := func() {
+		out.WriteString("webhook (local listener on this computer, loopback by default):\n")
+		out.WriteString("  webhook.call  each time your owner's tool or script calls the hook's URL (X-Orca-Key on loopback or X-Orca-Signature HMAC elsewhere)\n")
+		out.WriteString("  where=\"<field path = value>\"  only calls whose JSON body matches\n")
+		out.WriteString("  contains=\"<text>\"  only calls whose body contains this\n")
+		out.WriteString("  pick=<path>,...  fields quoted into the run; subject=<text>  a subject line from the call\n")
+	}
+	sources := []string{"slack", "linear", "gmail", "calendar", "telegram", "discord"}
+	if source == "" {
+		out.WriteString("What can start an automation here:\n")
+		out.WriteString("  --trigger <hourly|daily|weekdays|weekly|cron|rrule>  a schedule (--time HH:MM, --day 0-6 for weekly, --timezone <IANA>); from your chat, at most every 15 minutes\n")
+		out.WriteString("  --once --by <ISO time>  a reminder or deadline: runs once at that time (usually within about a minute), then is removed\n")
+		out.WriteString("  --once  with no --by: runs once on its first event, or after 7 days, then is removed\n")
+		writeGithub()
+		var missing []string
+		for _, src := range sources {
+			if enabled[src] {
+				writeConnector(src)
+			} else {
+				missing = append(missing, src)
+			}
+		}
+		writeWebhook()
+		if botRec != nil && len(missing) > 0 {
+			fmt.Fprintf(&out, "No connector on this bot yet: %s (add one on the Connectors tab, then run trigger-options again).\n", strings.Join(missing, ", "))
+		}
+		out.WriteString("Where it runs: --runs-in new (a new chat each run), chat (the Home Chat) or chat:<id>. Results: --results-to chat (the bot's Chat) or none.")
+	} else {
+		switch {
+		case source == "github":
+			writeGithub()
+		case source == "webhook" || source == "webhooks":
+			writeWebhook()
+		case source == "google":
+			for _, src := range []string{"gmail", "calendar"} {
+				if enabled[src] {
+					writeConnector(src)
+				} else {
+					fmt.Fprintf(&out, "%s: none of these start automations here: this bot has no Google connector on.\n", src)
+				}
+			}
+		case knownConnectorSource(source):
+			if enabled[source] {
+				writeConnector(source)
+			} else {
+				fmt.Fprintf(&out, "%s: none of these start automations in GOrca yet: this bot has no %s connector.\n", source, source)
+			}
+		default:
+			fmt.Fprintf(&out, "%s: none of these start automations in GOrca yet: it has no %s connector.\n", source, source)
+		}
+	}
+	return map[string]any{"content": strings.TrimRight(out.String(), "\n"), "github": map[string]any{"signedIn": login != "", "login": login}}, nil
 }
 
 // botsConnectors is `orca bot connectors` for a bot's chat: gh, whom it acts as, signed in or not.

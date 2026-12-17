@@ -230,3 +230,46 @@ func TestBotCreateOfferOnPassesHostFlag(t *testing.T) {
 		t.Fatalf("bot create --offer --on: %q %+v %v", m, params, err)
 	}
 }
+
+func TestBotCreateAcceptsOrcaModelAndEffortFlags(t *testing.T) {
+	specs := effectiveCommandSpecs()
+	p := NormalizeCommandPositionals(specs, ParseArgs([]string{
+		"bot", "create", "--name", "Reviewer", "--agent", "claude", "--model", "sonnet", "--effort", "high",
+		"--purpose", "Reviews pull requests.", "--template", "pr-review",
+	}, specs))
+	if vErr := ValidateCommandAndFlags(specs, p); vErr != nil {
+		t.Fatalf("flags: %+v", vErr)
+	}
+	m, params, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
+	pm := params.(map[string]any)
+	if err != nil || m != "bots.create" || pm["model"] != "sonnet" || pm["effort"] != "high" || pm["template"] != "pr-review" {
+		t.Fatalf("create: %q %+v %v", m, params, err)
+	}
+}
+
+func TestBotItemAskFlagsAndReplyOptionsMapThrough(t *testing.T) {
+	specs := effectiveCommandSpecs()
+	p := NormalizeCommandPositionals(specs, ParseArgs([]string{
+		"bot", "item", "set", "3", "--expected-version", "2", "--status", "needs-you",
+		"--comment", "Tests pass.", "--ask", "Merge?", "--option", "Yes|go", "--option", "No|wait",
+		"--recommended", "1", "--multi",
+	}, specs))
+	if vErr := ValidateCommandAndFlags(specs, p); vErr != nil {
+		t.Fatalf("item set flags: %+v", vErr)
+	}
+	m, params, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
+	pm := params.(map[string]any)
+	if err := err; err != nil || m != "bots.items.set" || pm["id"] != "3" || pm["expectedVersion"] != "2" || pm["status"] != "needs-you" || pm["multi"] != true {
+		t.Fatalf("item set: %q %+v %v", m, params, err)
+	}
+	p = NormalizeCommandPositionals(specs, ParseArgs([]string{
+		"bot", "reply", "--text", "hi", "--note", "a.go:1:x", "--file", "report.txt", "--choice", "Yes", "--react", ":eyes:", "--leave-thread",
+	}, specs))
+	if vErr := ValidateCommandAndFlags(specs, p); vErr != nil {
+		t.Fatalf("reply flags: %+v", vErr)
+	}
+	m, _, _, err = mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
+	if err != nil || m != "connector.reply" {
+		t.Fatalf("reply: %q %v", m, err)
+	}
+}
