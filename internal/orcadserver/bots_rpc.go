@@ -41,8 +41,6 @@ func emptyReadStub(shape map[string]any) func() map[string]any {
 // List from research.md §9; P1's phone check confirms it.
 var botsMobileReadStubs = map[string]func() map[string]any{
 
-	"bots.composio.connections": emptyReadStub(map[string]any{"connections": []any{}}),
-
 	"bots.skillProjects.scan": emptyReadStub(map[string]any{"projects": []any{}}),
 }
 

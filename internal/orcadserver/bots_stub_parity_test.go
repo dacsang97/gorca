@@ -11,8 +11,6 @@ import "testing"
 var pendingBotsStubs = map[string]bool{
 	// botsMobileReadStubs
 
-	"bots.composio.connections": true,
-
 	"bots.skillProjects.scan": true,
 
 	// botsMobileWriteStubs
