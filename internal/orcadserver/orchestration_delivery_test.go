@@ -10,21 +10,21 @@ func TestInputGateHoldsForDraftsUntilSubmitted(t *testing.T) {
 	if g.hold("term_a") != 0 {
 		t.Fatal("an untouched terminal holds nothing")
 	}
-	g.observe("term_a", []byte("fix th"))
+	g.observe("term_a", "fix th")
 	if g.hold("term_a") <= humanQuiet {
 		t.Fatal("an unsent draft holds deliveries past the quiet pause")
 	}
-	g.observe("term_a", []byte("\x7f\x7f\x7f\x7f\x7f\x7f"))
+	g.observe("term_a", "\x7f\x7f\x7f\x7f\x7f\x7f")
 	if h := g.hold("term_a"); h == 0 || h > humanQuiet {
 		t.Fatalf("an erased draft holds only the quiet pause, got %v", h)
 	}
-	g.observe("term_a", []byte("go\r"))
-	g.observe("term_a", []byte("\x1b[A\x1bOB")) // arrows type no text
+	g.observe("term_a", "go\r")
+	g.observe("term_a", "\x1b[A\x1bOB") // arrows type no text
 	g.terms["term_a"].lastHuman = time.Now().Add(-humanQuiet)
 	if g.hold("term_a") != 0 {
 		t.Fatal("a submitted line and arrow keys leave no draft")
 	}
-	g.observe("term_a", []byte("é"))
+	g.observe("term_a", "é")
 	if g.terms["term_a"].draft != 1 {
 		t.Fatalf("a multi-byte character is one draft character, got %d", g.terms["term_a"].draft)
 	}
@@ -53,7 +53,7 @@ func TestCanTakeMailOnlyAtRestAndOffPrompts(t *testing.T) {
 			t.Errorf("%s: canTakeMail = %v, want %v", c.name, got, c.want)
 		}
 	}
-	s.inputGate.observe("term_a", []byte("half a thought"))
+	s.inputGate.observe("term_a", "half a thought")
 	if s.canTakeMail("term_a", at("idle"), true, true) {
 		t.Error("a person's draft holds even interrupting mail")
 	}

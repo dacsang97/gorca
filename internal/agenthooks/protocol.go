@@ -148,6 +148,7 @@ type EventRequest struct {
 	// LastAssistantMessage is the agent's final reply for a finished turn, normalized by
 	// NormalizeAssistantMessage. Like Orca, it is published with the turn's done status.
 	LastAssistantMessage string `json:"lastAssistantMessage,omitempty"`
+	Interrupted          bool   `json:"interrupted,omitempty"`
 	// ToolInput previews the arguments of the ToolName call (DeriveToolInputPreview). It only
 	// feeds the agent alert body ("Using Bash: npm test"), as Orca's agentToolInput does.
 	ToolInput string `json:"toolInput,omitempty"`

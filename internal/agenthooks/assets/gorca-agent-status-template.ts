@@ -248,7 +248,7 @@ export default function gorcaAgentStatusExtension(pi: {
   function publish(
     owner: ForegroundRecord,
     kind: string,
-    extra: { titleSource?: string; toolName?: string; toolInput?: string; lastAssistantMessage?: string; child?: ChildUpdate } = {}
+    extra: { titleSource?: string; toolName?: string; toolInput?: string; lastAssistantMessage?: string; interrupted?: boolean; child?: ChildUpdate } = {}
   ): void {
     const capturedSessionId = owner.sessionId
     const seq = extra.child ? undefined : ++owner.seq
@@ -285,7 +285,8 @@ export default function gorcaAgentStatusExtension(pi: {
               ...(extra.titleSource ? { titleSource: extra.titleSource } : {}),
               ...(extra.toolName ? { toolName: extra.toolName } : {}),
               ...(extra.toolInput ? { toolInput: extra.toolInput } : {}),
-              ...(extra.lastAssistantMessage ? { lastAssistantMessage: extra.lastAssistantMessage } : {})
+              ...(extra.lastAssistantMessage ? { lastAssistantMessage: extra.lastAssistantMessage } : {}),
+              ...(extra.interrupted ? { interrupted: true } : {})
             }),
             ...(controller ? { signal: controller.signal } : {})
           })
@@ -605,7 +606,13 @@ export default function gorcaAgentStatusExtension(pi: {
     owner.turnInFlight = false
     const lastAssistantMessage = owner.lastReply
     owner.lastReply = ''
-    publish(owner, 'turn_end', { lastAssistantMessage })
+    let reply: { stopReason?: unknown; errorMessage?: unknown } | undefined
+    for (const message of Array.isArray(event?.messages) ? event.messages : []) {
+      if (message?.role === 'assistant') reply = message
+    }
+    const interrupted = reply?.stopReason === 'aborted' ||
+      (reply?.stopReason === 'error' && /aborted/i.test(String(reply?.errorMessage ?? '')))
+    publish(owner, 'turn_end', { lastAssistantMessage, interrupted })
   })
 
   pi.on('session_shutdown', (event, ctx) => {

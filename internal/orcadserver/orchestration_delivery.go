@@ -41,14 +41,61 @@ type draftState struct {
 	lastHuman time.Time
 	draft     int  // characters typed since the last submit or clear
 	escape    bool // inside an escape sequence, which types no text
+	spawned   bool // client-use history is known only for PTYs spawned by this runtime
+	retiring  bool // retention has claimed this previously unused PTY
 }
 
 func newInputGate() *inputGate { return &inputGate{terms: map[string]*draftState{}} }
 
-// observe records keys a person sent to handle.
-func (g *inputGate) observe(handle string, payload []byte) {
-	if g == nil || len(payload) == 0 {
+func (g *inputGate) recordSpawn(handle string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	d := g.terms[handle]
+	if d == nil {
+		d = &draftState{}
+		g.terms[handle] = d
+	}
+	d.spawned = true
+}
+
+func (g *inputGate) forget(handle string) {
+	if g == nil {
 		return
+	}
+	g.mu.Lock()
+	delete(g.terms, handle)
+	g.mu.Unlock()
+}
+
+// claimUnused serializes retirement with the first client input. Adopted PTYs
+// have unknown use and must not be reclaimed.
+func (g *inputGate) claimUnused(handle string) bool {
+	if g == nil {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	d := g.terms[handle]
+	if d == nil || !d.spawned || !d.lastHuman.IsZero() || d.retiring {
+		return false
+	}
+	d.retiring = true
+	return true
+}
+
+func (g *inputGate) releaseRetirement(handle string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if d := g.terms[handle]; d != nil {
+		d.retiring = false
+	}
+}
+
+// observe records client input before writing it. Input that arrives after
+// retirement was claimed must not be acknowledged as delivered.
+func (g *inputGate) observe(handle, payload string) bool {
+	if g == nil || len(payload) == 0 {
+		return true
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -57,8 +104,12 @@ func (g *inputGate) observe(handle string, payload []byte) {
 		d = &draftState{}
 		g.terms[handle] = d
 	}
+	if d.retiring {
+		return false
+	}
 	d.lastHuman = time.Now()
-	for _, b := range payload {
+	for i := range len(payload) {
+		b := payload[i]
 		switch {
 		case d.escape:
 			// CSI/SS3 sequences end on a final byte; a bare ESC pair ends on its second byte.
@@ -77,6 +128,7 @@ func (g *inputGate) observe(handle string, payload []byte) {
 			d.draft++
 		}
 	}
+	return true
 }
 
 // hold is how long deliveries to handle must still wait for its person.

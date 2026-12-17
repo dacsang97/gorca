@@ -421,10 +421,11 @@ func encodeWorkerBinaryDataFrame(sessionID string, seq uint64, data []byte) []by
 	return buf
 }
 
-func encodeWorkerBinaryExitFrame(sessionID string, exitCode uint32, signal *uint32) []byte {
+func encodeWorkerBinaryExitFrame(sessionID string, exitCode uint32, signal *uint32, closed bool) []byte {
 	payloadJSON, _ := json.Marshal(map[string]any{
 		"exitCode": exitCode,
 		"signal":   signal,
+		"closed":   closed,
 	})
 	meta, _ := json.Marshal(StreamEvent{
 		Type:      "event",
@@ -526,14 +527,13 @@ func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
 	}
 	w.closeResume(sess)
 	now := time.Now()
-	w.pruneExitedSnapsLocked(now)
-	if w.exitedSnaps == nil {
-		w.exitedSnaps = make(map[string]exitedSnapshotEntry)
+	exitCode := int(evt.ExitCode)
+	cause := ExitCause{ExitCode: &exitCode}
+	if evt.Signal != nil {
+		signal := int(*evt.Signal)
+		cause.Signal = &signal
 	}
-	w.exitedSnaps[sess.sessionID] = exitedSnapshotEntry{
-		snap:      sess.vt.snapshot(2000, false),
-		expiresAt: now.Add(exitedSnapshotTTL),
-	}
+	w.rememberExitLocked(sess, now, cause)
 	delete(w.sessionsByPtyID, evt.PtyID)
 	if w.sessionsByHandle[sess.sessionID] == sess {
 		delete(w.sessionsByHandle, sess.sessionID)
@@ -544,7 +544,7 @@ func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
 	sess.exitSent = true
 	sess.mu.Unlock()
 	if !alreadySent {
-		w.broadcastFrameLocked(encodeWorkerBinaryExitFrame(sess.sessionID, evt.ExitCode, evt.Signal))
+		w.broadcastFrameLocked(encodeWorkerBinaryExitFrame(sess.sessionID, evt.ExitCode, evt.Signal, false))
 	}
 	if sess.exited != nil {
 		close(sess.exited)
@@ -878,6 +878,7 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 				IncarnationID:      s.incarnationID,
 				State:              "running",
 				ShellState:         "ready",
+				AtPrompt:           meta.AtPrompt,
 				IsAlive:            true,
 				TerminalHandle:     s.sessionID,
 				PID:                &pidCopy,
@@ -906,20 +907,8 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 		}
 		w.mu.Lock()
 		sess := w.sessionsByHandle[req.SessionID]
-		var tombstone *vtSnapshotPayload
-		if sess == nil && w.exitedSnaps != nil {
-			now := time.Now()
-			w.pruneExitedSnapsLocked(now)
-			if entry, ok := w.exitedSnaps[req.SessionID]; ok {
-				cp := entry.snap
-				tombstone = &cp
-			}
-		}
 		w.mu.Unlock()
 		if sess == nil {
-			if tombstone != nil {
-				return map[string]any{"snapshot": *tombstone}, nil
-			}
 			return nil, errors.New("terminal session not found")
 		}
 		if req.Data != "" {
@@ -1014,6 +1003,7 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 			return KillResult{Outcome: "already_gone"}, nil
 		}
 		w.closeResume(sess)
+		w.rememberExitLocked(sess, time.Now(), ExitCause{Closed: true})
 		delete(w.sessionsByHandle, req.SessionID)
 		delete(w.sessionsByPtyID, sess.ptyID)
 		w.mu.Unlock()
@@ -1028,7 +1018,7 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 		_ = w.bridge.Dispose(dispCtx, sess.ptyID)
 		cancel()
 		if !alreadySent {
-			w.broadcastFrame(encodeWorkerBinaryExitFrame(sess.sessionID, 0, nil))
+			w.broadcastFrame(encodeWorkerBinaryExitFrame(sess.sessionID, 0, nil, true))
 		}
 		return KillResult{Outcome: "killed"}, nil
 
@@ -1038,6 +1028,7 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 			ScrollbackRows    int    `json:"scrollbackRows"`
 			VisibleProjection bool   `json:"visibleProjection"`
 			MetadataOnly      bool   `json:"metadataOnly"`
+			CursorRadius      int    `json:"cursorRadius"`
 		}
 		if err := json.Unmarshal(rawPayload, &req); err != nil || req.SessionID == "" {
 			return nil, errors.New("sessionId is required")
@@ -1071,7 +1062,7 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 		if rows <= 0 && !req.VisibleProjection {
 			rows = 2000
 		}
-		snap := sess.vt.snapshot(rows, req.VisibleProjection)
+		snap := sess.vt.snapshotWithCursor(rows, req.VisibleProjection, req.CursorRadius)
 		return map[string]any{"snapshot": snap}, nil
 
 	case "shutdownIfIdle":
@@ -1091,6 +1082,16 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 	default:
 		return nil, fmt.Errorf("unsupported PTY method %q", method)
 	}
+}
+
+func (w *daemonWorker) rememberExitLocked(sess *workerSession, now time.Time, cause ExitCause) {
+	w.pruneExitedSnapsLocked(now)
+	if w.exitedSnaps == nil {
+		w.exitedSnaps = make(map[string]exitedSnapshotEntry)
+	}
+	snap := sess.vt.snapshot(2000, false)
+	snap.Exit = &cause
+	w.exitedSnaps[sess.sessionID] = exitedSnapshotEntry{snap: snap, expiresAt: now.Add(exitedSnapshotTTL)}
 }
 
 func (w *daemonWorker) killFenced(ctx context.Context, sessionID, incarnationID string, requireProtection bool) (KillResult, error) {

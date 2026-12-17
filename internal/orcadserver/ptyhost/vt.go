@@ -7,7 +7,10 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
 const (
@@ -208,6 +211,12 @@ type vtState struct {
 	cwd             string
 	lastTitle       string
 	lastAgentStatus string
+	lastOutputAtMS  int64
+	lastTitleAtMS   int64
+	lastStatusAtMS  int64
+	cursorHidden    bool
+	commandAtMS     int64
+	commandPainted  bool
 	statusQuery     bool
 	altScreen       bool
 	bracketedPaste  bool
@@ -793,6 +802,15 @@ func (v *vtState) feedWithResumeOutput(chunk []byte, report func(string)) (seq u
 			v.rawPrimary = append(v.rawPrimary, sanitized...)
 		}
 	}
+	if len(output) > 0 {
+		v.lastOutputAtMS = time.Now().UnixMilli()
+	}
+	if v.lastTitle != prevTitle {
+		v.lastTitleAtMS = v.lastOutputAtMS
+	}
+	if v.lastAgentStatus != prevStatus {
+		v.lastStatusAtMS = v.lastOutputAtMS
+	}
 	return v.seq, v.lastTitle != prevTitle, v.lastAgentStatus != prevStatus, v.lastTitle, v.lastAgentStatus, v.statusQuery, output, cursorReplies
 }
 
@@ -937,6 +955,9 @@ func (v *vtState) printGraphicRune(g *vtGrid, r rune) {
 }
 
 func (v *vtState) feedRune(r rune) {
+	if v.commandAtMS > 0 && !v.atPrompt && r > ' ' && r != 0x7f {
+		v.commandPainted = true
+	}
 	g := v.activeGrid()
 	switch r {
 	case 0x00, 0x07:
@@ -1052,6 +1073,7 @@ func (v *vtState) feedEscapeByte(b byte) {
 			v.curLinkID = 0
 			v.lastGraphicRune = 0
 			v.altScreen = false
+			v.cursorHidden = false
 			v.bracketedPaste = false
 			v.mouseTracking = 0
 			v.mouseEncoding = 0
@@ -1200,6 +1222,7 @@ func (v *vtState) handleCSI(params string, final byte) {
 	if intermediate != "" {
 		if intermediate == "!" && prefix == 0 && final == 'p' {
 			// DECSTR: soft terminal reset.
+			v.cursorHidden = false
 			v.curSGR = ""
 			v.curSGRID = 0
 			v.curPen = sgrPen{}
@@ -1261,6 +1284,8 @@ func (v *vtState) handleCSI(params string, final byte) {
 				if !enable {
 					ag.pendingWrap = false
 				}
+			case 25:
+				v.cursorHidden = !enable
 			case 47, 1047, 1049:
 				if enable && !v.altScreen {
 					// A PTY read can straddle the buffer switch. Replaying only
@@ -1555,7 +1580,11 @@ func (v *vtState) handleOSC(body string) {
 				v.promptRow = v.activeGrid().curRow
 			case 'B', 'I', 'N', 'P':
 				v.atPrompt = true
-			case 'C', 'D':
+			case 'C':
+				v.atPrompt = false
+				v.commandAtMS = time.Now().UnixMilli()
+				v.commandPainted = false
+			case 'D':
 				v.atPrompt = false
 			}
 		}
@@ -1574,11 +1603,13 @@ type vtModes struct {
 }
 
 type vtVisibleProjection struct {
-	Lines    []string `json:"lines"`
-	TailRows int      `json:"tailRows"`
+	Lines    []string                       `json:"lines"`
+	TailRows int                            `json:"tailRows"`
+	Cursor   *orcarpc.TerminalCursorContext `json:"cursor,omitempty"`
 }
 
 type vtSnapshotPayload struct {
+	Exit                  *ExitCause           `json:"exit,omitempty"`
 	Cols                  int                  `json:"cols"`
 	Rows                  int                  `json:"rows"`
 	CWD                   string               `json:"cwd,omitempty"`
@@ -1590,6 +1621,11 @@ type vtSnapshotPayload struct {
 	RehydrateSequences    string               `json:"rehydrateSequences,omitempty"`
 	FrameRestoreANSI      string               `json:"frameRestoreAnsi,omitempty"`
 	OutputSequence        uint64               `json:"outputSequence"`
+	OutputAtMS            int64                `json:"outputAtMs,omitempty"`
+	TitleAtMS             int64                `json:"titleAtMs,omitempty"`
+	StatusAtMS            int64                `json:"statusAtMs,omitempty"`
+	CommandAtMS           int64                `json:"commandAtMs,omitempty"`
+	CommandPainted        *bool                `json:"commandPainted,omitempty"`
 	Modes                 vtModes              `json:"modes"`
 	VisibleProjection     *vtVisibleProjection `json:"visibleProjection,omitempty"`
 }
@@ -1623,6 +1659,10 @@ func (v *vtState) meta() vtMeta {
 }
 
 func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPayload {
+	return v.snapshotWithCursor(scrollbackRows, includeVisible, 0)
+}
+
+func (v *vtState) snapshotWithCursor(scrollbackRows int, includeVisible bool, cursorRadius int) vtSnapshotPayload {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
@@ -1640,6 +1680,9 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 		LastTitle:      v.lastTitle,
 		AgentStatus:    v.lastAgentStatus,
 		OutputSequence: v.seq,
+		OutputAtMS:     v.lastOutputAtMS,
+		TitleAtMS:      v.lastTitleAtMS,
+		StatusAtMS:     v.lastStatusAtMS,
 		Modes:          modes,
 	}
 
@@ -1652,6 +1695,16 @@ func (v *vtState) snapshot(scrollbackRows int, includeVisible bool) vtSnapshotPa
 		out.VisibleProjection = &vtVisibleProjection{
 			Lines:    lines,
 			TailRows: g.rows,
+		}
+		if cursorRadius > 0 {
+			out.VisibleProjection.Cursor = v.cursorContext(g, min(cursorRadius, 500))
+			if v.commandAtMS > 0 {
+				painted := v.commandPainted
+				out.CommandAtMS = v.commandAtMS
+				out.CommandPainted = &painted
+			}
+			// Readiness consumes the native grid, not ANSI replay or scrollback.
+			return out
 		}
 	}
 
