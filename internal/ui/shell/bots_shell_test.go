@@ -57,6 +57,63 @@ func sampleBotsApp(t *testing.T) *App {
 	return app
 }
 
+// samplePhase6App is the phase 6 fixture: bots with a chat tree (Home, side chats, a worker,
+// cancelled waits and a failed run) ready to exercise the sidebar, Home, Chats, workers/activity,
+// groups and hand-to-bot surfaces without any orcad.
+func samplePhase6App(t *testing.T) *App {
+	t.Helper()
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.botsMeta.enabled.Store(true)
+	app.botsMeta.lastPoll.Store(time.Now().UnixMilli())
+	app.activeSection = apprail.SectionBots
+	alpha := bots.Bot{
+		ID: "b1", Name: "Alpha", Agent: "claude", ChatSessionID: "sess_home",
+		WorkspaceID: "folder:ws1", HostID: "local",
+		HomePath: "/tmp/bots/alpha", Specialty: "Keeps releases moving",
+	}
+	beta := bots.Bot{ID: "b2", Name: "Beta", Agent: "codex", Paused: true, HostID: "local"}
+	app.Bots.SetBots([]bots.Bot{alpha, beta})
+	app.Bots.SelectedID = "b1"
+	app.Bots.Details = map[string]*bots.Detail{
+		"b1": {
+			Loaded: map[string]bool{},
+			ChatTree: bots.ChatTree{
+				Chats: []bots.ChatTreeChat{
+					{
+						ChatID: "sess_home", Title: "Home Chat", Origin: "home", Live: "idle",
+						Preview: "Ready when you are", LastActiveAt: 50,
+						Run: map[string]any{"runId": "run_1", "status": "failed"},
+						Running: []bots.ChatTreeWorker{{
+							Key: "worker:1", Title: "Fix the flaky test", State: "running",
+							WorktreeID: "wt_worker", Branch: "fix/flaky", Agent: "claude",
+						}},
+					},
+					{
+						ChatID: "sess_side", Title: "Release notes", Origin: "side", Live: "replying",
+						Preview: "Checking changelog", LastActiveAt: 40, Unseen: true,
+					},
+					{
+						ChatID: "sess_old", Title: "Old chat", Origin: "side", Live: "idle",
+						Preview: "Done long ago", LastActiveAt: 10, Closed: true,
+					},
+					{
+						ChatID: "sess_4", Title: "Fourth chat", Origin: "side", Live: "idle",
+						Preview: "fourth", LastActiveAt: 8,
+					},
+					{
+						ChatID: "sess_5", Title: "Fifth chat", Origin: "side", Live: "idle",
+						Preview: "fifth", LastActiveAt: 4,
+					},
+				},
+				WorkspaceChats: map[string]string{},
+				CancelledWaits: []bots.CancelledWait{{AutomationID: "auto_wait", At: 100}},
+			},
+		},
+		"b2": {Loaded: map[string]bool{}},
+	}
+	return app
+}
+
 func snapshot(t *testing.T, tester *ui.Tester, name string) {
 	dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR")
 	if dir == "" {

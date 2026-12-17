@@ -11,11 +11,38 @@ import (
 
 // chatCallbacks are a chat pane's actions, shared by workbench tabs and the Bots area.
 func (a *App) chatCallbacks(p theme.Palette) chatpane.Callbacks {
+	var onHandToBot func(sessionID, worktreeID string)
+	if a.botsMeta.enabled.Load() && a.Bots != nil {
+		onHandToBot = func(sessionID, worktreeID string) {
+			source := worktreeID
+			if source == "" {
+				if s := a.chatSession(sessionID); s != nil {
+					source = s.WorktreeID
+				}
+			}
+			if source == "" {
+				source = a.Store.Snapshot().ActiveWorktreeID
+			}
+			bot := a.Bots.Selected()
+			if bot == nil && len(a.Bots.Bots) > 0 {
+				bot = &a.Bots.Bots[0]
+			}
+			if bot == nil {
+				a.PostToast("Create a bot first, then hand this chat to it.")
+				return
+			}
+			a.postUI(func() {
+				a.Bots.OpenHandToBot(*bot, source)
+				a.InvalidateViews()
+			})
+		}
+	}
 	return chatpane.Callbacks{
 		Palette:      p,
 		OnSend:       a.sendChatMessageAsync,
 		BotMentions:  a.botMentionTargets,
 		OnMentionBot: func(_ string, botID, text string) { a.mentionBot(botID, text) },
+		OnHandToBot:  onHandToBot,
 		OnCancel: func(sessionID string) {
 			fence := a.chatFence(sessionID)
 			go func() {

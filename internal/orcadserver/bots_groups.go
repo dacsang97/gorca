@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	botGroupMembersMax     = 32
+	botGroupMembersMax     = 200
 	botGroupTextMax        = 100_000
 	botGroupContextMax     = 24_000
 	botGroupReplyKept      = 16_000
@@ -293,16 +293,36 @@ func (s *runtimeServer) checkGroupBots(ctx context.Context, ids []string) ([]str
 		return nil, err
 	}
 	seen := map[string]bool{}
+	seenNames := map[string]bool{}
+	local := false
 	var out []string
 	for _, id := range ids {
 		_, b := findBot(bots, id)
 		if b == nil {
 			return nil, botErr("not_found", "No such bot: "+id)
 		}
-		if !seen[id] {
-			seen[id] = true
-			out = append(out, id)
+		if seen[id] {
+			continue
 		}
+		seen[id] = true
+		name := strings.ToLower(strings.TrimSpace(botString(b, "name")))
+		if name != "" {
+			if seenNames[name] {
+				return nil, botErr("invalid_argument", "Group members need different names")
+			}
+			seenNames[name] = true
+		}
+		host := botString(b, "hostId")
+		if host == "" || host == "local" {
+			local = true
+		}
+		out = append(out, id)
+	}
+	if !local {
+		return nil, botErr("invalid_argument", "A group needs at least one bot on this computer")
+	}
+	if len(out) == 0 {
+		return nil, botErr("invalid_argument", "A group needs at least one bot")
 	}
 	return out, nil
 }
