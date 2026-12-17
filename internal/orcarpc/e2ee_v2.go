@@ -39,6 +39,8 @@ const (
 	frameVersionV2  = 2
 )
 
+var errE2EEHostKeyMismatch = errors.New("remote runtime identity does not match the pinned host key; if the server was reinitialized or replaced, verify its identity and re-pair using a new code from that server")
+
 type E2EEPayloadKind uint8
 
 const (
@@ -265,7 +267,7 @@ func (s *ClientE2EEV2Session) CompleteHandshake(ready E2EEV2Ready, expectedDeskt
 		return fmt.Errorf("e2ee: invalid desktopPublicKeyB64: %w", err)
 	}
 	if len(expectedDesktopPub) == 32 && subtle.ConstantTimeCompare(desktopPubBytes, expectedDesktopPub) != 1 {
-		return errors.New("e2ee: desktop public key mismatch against pinned key")
+		return errE2EEHostKeyMismatch
 	}
 	desktopNonceBytes, err := decodeExactBase64(ready.DesktopNonceB64, 32)
 	if err != nil {

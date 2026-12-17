@@ -386,6 +386,9 @@ func (c SavedRemoteCatalog) ConnectResolved(ctx context.Context, resolved Resolv
 	})
 	if err := ws.Connect(ctx); err != nil {
 		ws.Close()
+		if errors.Is(err, errE2EEHostKeyMismatch) {
+			return nil, errE2EEHostKeyMismatch
+		}
 		if opts.RemoteHTTPClient != nil && orcad.DetectTailscaleIPv4() == "" {
 			return nil, errors.New("Could not connect to the saved Orca server through embedded Tailscale; check the node's status, tailnet access, and pairing")
 		}

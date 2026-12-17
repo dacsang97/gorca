@@ -89,6 +89,8 @@ func TestSavedRemoteUsesOriginalCredentialAndPinnedHost(t *testing.T) {
 	if client, err := wrongPin.Connect(ctx, "lab", orcarpc.ConnectOptions{}); err == nil {
 		client.Close()
 		t.Fatal("accepted an incorrect remote public key")
+	} else if !strings.Contains(err.Error(), "pinned host key") || !strings.Contains(err.Error(), "re-pair") {
+		t.Fatalf("host key rejection should explain how to recover: %v", err)
 	}
 }
 
