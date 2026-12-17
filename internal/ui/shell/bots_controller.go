@@ -112,9 +112,10 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		a.postUI(func() { a.Bots.Loading = true; a.InvalidateViews() })
 	}
 	var list struct {
-		Bots        []map[string]any `json:"bots"`
-		BotsEnabled bool             `json:"botsEnabled"`
-		IsDesktop   *bool            `json:"isDesktop"`
+		Bots           []map[string]any `json:"bots"`
+		BotsEnabled    bool             `json:"botsEnabled"`
+		IsDesktop      *bool            `json:"isDesktop"`
+		GlobalSettings any              `json:"globalSettings"`
 	}
 	err := a.botsCall(botsCallTimeout, "bots.list", map[string]any{}, &list)
 	if err != nil {
@@ -138,7 +139,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	} else {
 		a.botsMeta.roster.Store(botMentionRoster{})
 	}
-	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop}
+	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop, GlobalSettings: bots.ParseGlobalSettings(list.GlobalSettings)}
 	if list.BotsEnabled {
 		r.AgentChoices = a.loadAgentChoices()
 		r.Templates = a.loadTemplates()
@@ -157,6 +158,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		}
 		// What is the same for every bot is read once, not once per bot.
 		r.Automations, r.Listener = a.loadBotsShared()
+		r.Unseen = a.loadUpNextUnseen()
 	}
 	avatars := a.loadBotAvatars(r.Bots)
 	a.postUI(func() {
@@ -227,11 +229,21 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 		d.MarkTabLoaded(bots.TabItems)
 	}
 	var tools struct {
-		Own         []bots.Tool `json:"own"`
-		HostMcpNote string      `json:"hostMcpNote"`
+		Own         []bots.Tool    `json:"own"`
+		HostMcpNote string         `json:"hostMcpNote"`
+		Problems    map[string]any `json:"problems"`
+		Inherited   []struct {
+			Name string `json:"name"`
+		} `json:"inherited"`
 	}
 	if a.botsCall(botsCallTimeout, "bots.tools.list", map[string]any{"botId": b.ID}, &tools) == nil {
 		d.Tools, d.HostMcpNote = tools.Own, tools.HostMcpNote
+		d.ToolProblems = bots.ParseToolProblems(tools.Problems)
+		for _, in := range tools.Inherited {
+			if in.Name != "" {
+				d.InheritedTools = append(d.InheritedTools, in.Name)
+			}
+		}
 	}
 	var hooks struct {
 		Hooks []bots.Hook `json:"hooks"`
@@ -246,6 +258,7 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 		d.Offers = bots.OffersFrom(offersOut)
 	}
 	a.loadChatsTab(b, d)
+	a.loadBotsPageExtras(b, d)
 	return d
 }
 
@@ -329,13 +342,7 @@ func botsAutomationsOf(records []map[string]any) map[string][]bots.Automation {
 		if id == "" {
 			continue
 		}
-		aid, _ := au["id"].(string)
-		name, _ := au["name"].(string)
-		pre := ""
-		if pc, ok := au["precheck"].(map[string]any); ok {
-			pre, _ = pc["command"].(string)
-		}
-		out[id] = append(out[id], bots.Automation{ID: aid, Name: name, Precheck: pre})
+		out[id] = append(out[id], bots.ParseAutomationRecord(au))
 	}
 	return out
 }
@@ -617,6 +624,7 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		},
 	}
 	a.wireBotsPhase6Callbacks(&cb)
+	a.wireBotsPhase7Callbacks(&cb)
 	return cb
 }
 

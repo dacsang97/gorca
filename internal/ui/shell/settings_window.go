@@ -14,6 +14,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/orcaskills"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo"
@@ -125,6 +126,21 @@ func (a *App) settingsView(c *ui.Context) {
 	// Settings manages this computer: it is given this computer's runtime
 	// whichever machine's workspace is open.
 	a.settings.ActiveConnected = snap.Runtime.Connected
+	if a.Bots != nil {
+		a.settings.BotsEnabled = a.botsMeta.enabled.Load()
+		if gs := a.Bots.GlobalSettings; gs != nil {
+			a.settings.BotsFollowUps = gs.FollowUps
+			a.settings.BotsDefaultPermission = gs.DefaultPermission
+			a.settings.BotsDefaultLookAround = gs.DefaultLookAround
+			a.settings.BotsDefaultTidyUp = gs.DefaultTidyUp
+			a.settings.BotsHostMcp = gs.HostMcp
+		}
+		links := make([]settings.BotLink, 0, len(a.Bots.Bots))
+		for _, b := range a.Bots.Bots {
+			links = append(links, settings.BotLink{ID: b.ID, Name: b.Name, Agent: b.Agent, Paused: b.Paused})
+		}
+		a.settings.Bots = links
+	}
 	settings.Render(c, a.settings, a.localRuntimeStatus(snap), p, settings.Callbacks{
 		OnChangeTheme: func(mode theme.Mode) {
 			a.setThemeMode(mode)
@@ -185,6 +201,28 @@ func (a *App) settingsView(c *ui.Context) {
 		},
 		OnConfigureDeveloper: a.configureDeveloper,
 		OnCopyText:           a.copyDeveloperText,
+		OnSetBotsEnabled:     func(on bool) { a.setBotsGlobalSetting("gorcaBotsEnabled", on) },
+		OnSetBotsFollowUps: func(queue bool) {
+			v := "steer"
+			if queue {
+				v = "queue"
+			}
+			a.setBotsGlobalSetting("botFollowUps", v)
+		},
+		OnSetBotsDefaultPermission: func(mode string) { a.setBotsGlobalSetting("gorcaBotsDefaultPermission", mode) },
+		OnSetBotsDefaultLookAround: func(on bool) { a.setBotsGlobalSetting("gorcaBotsDefaultLookAround", on) },
+		OnSetBotsDefaultTidyUp:     func(on bool) { a.setBotsGlobalSetting("gorcaBotsDefaultTidyUp", on) },
+		OnSetBotsHostMcp:           func(on bool) { a.setBotsGlobalSetting("gorcaBotsHostMcp", on) },
+		OnOpenBotSettings:          a.openBotSettingsFromSettings,
+		RenderSharedLinks: func(c *ui.Context, p theme.Palette) {
+			if a.Bots == nil {
+				return
+			}
+			for _, b := range a.Bots.Bots {
+				b := b
+				bots.RenderSharedLinksSection(c, a.Bots, b, p, a.botsCallbacks(p, false))
+			}
+		},
 		OnDismissSafeStg: func() {
 			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
 		},

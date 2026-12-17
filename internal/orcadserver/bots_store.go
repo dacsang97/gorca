@@ -437,3 +437,43 @@ func botNeedsImportNormalization(folders []botFolder, b botRecord, botsRoot stri
 	_, ok := botHomeIn(folders, b, botsRoot)
 	return !ok
 }
+
+// botGlobalSettings reads Settings -> Bots choices from the profile's settings domain. All keys
+// are GOrca's own (gorca prefix or botFollowUps) and absent keys keep the defaults.
+func (s *runtimeServer) botGlobalSettings(ctx context.Context) map[string]any {
+	out := map[string]any{
+		"followUps":         false,
+		"defaultPermission": "default",
+		"defaultLookAround": false,
+		"defaultTidyUp":     true,
+		"hostMcp":           false,
+	}
+	store := s.catalog.currentStore()
+	if store == nil {
+		return out
+	}
+	raw, err := store.ReadRawDomain(ctx, "settings")
+	if err != nil || len(raw) == 0 {
+		return out
+	}
+	var settings map[string]any
+	if json.Unmarshal(raw, &settings) != nil {
+		return out
+	}
+	if v, _ := settings["botFollowUps"].(string); v == "queue" {
+		out["followUps"] = true
+	}
+	if v, _ := settings["gorcaBotsDefaultPermission"].(string); v != "" {
+		out["defaultPermission"] = v
+	}
+	if v, ok := settings["gorcaBotsDefaultLookAround"].(bool); ok {
+		out["defaultLookAround"] = v
+	}
+	if v, ok := settings["gorcaBotsDefaultTidyUp"].(bool); ok {
+		out["defaultTidyUp"] = v
+	}
+	if v, ok := settings["gorcaBotsHostMcp"].(bool); ok {
+		out["hostMcp"] = v
+	}
+	return out
+}

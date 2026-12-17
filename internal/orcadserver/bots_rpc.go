@@ -39,10 +39,7 @@ func emptyReadStub(shape map[string]any) func() map[string]any {
 
 // botsMobileReadStubs: read methods Orca Mobile calls, with their empty results until each lands.
 // List from research.md §9; P1's phone check confirms it.
-var botsMobileReadStubs = map[string]func() map[string]any{
-
-	"bots.skillProjects.scan": emptyReadStub(map[string]any{"projects": []any{}}),
-}
+var botsMobileReadStubs = map[string]func() map[string]any{}
 
 // botsMobileNotFoundReads read one named thing; with nothing built there is nothing to find.
 var botsMobileNotFoundReads = map[string]bool{}
@@ -175,6 +172,12 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		return wrapBots(out, err)
 	case "bots.templates.list":
 		return s.botsTemplatesList(), nil, true
+	case "bots.skillProjects.scan":
+		if !enabled {
+			return map[string]any{"projects": []any{}}, nil, true
+		}
+		out, err := s.botsSkillProjectsScan(ctx, req.Params)
+		return wrapBots(out, err)
 	case "bots.templates.suggest":
 		out, err := s.botsTemplatesSuggest(req.Params)
 		return wrapBots(out, err)
@@ -562,7 +565,7 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 		}
 		out[i] = redactSensitiveRPCValue(b)
 	}
-	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": s.isDesktopPeer(ctx)}, nil, true
+	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": s.isDesktopPeer(ctx), "globalSettings": s.botGlobalSettings(ctx)}, nil, true
 }
 
 func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orcarpc.RPCError, bool) {
@@ -721,6 +724,18 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 	}
 	if from != nil {
 		b["importedFrom"] = from
+	}
+	// Global defaults chosen in Settings -> Bots seed a new bot's record.
+	if gs := s.botGlobalSettings(ctx); gs != nil {
+		if on, ok := gs["defaultLookAround"].(bool); ok && on {
+			b["lookAround"] = map[string]any{"on": true, "every": lookAroundDefaultEvery, "weekdaysOnly": true}
+		}
+		if on, ok := gs["defaultTidyUp"].(bool); ok {
+			b["tidyUp"] = map[string]any{"on": on}
+		}
+		if on, ok := gs["hostMcp"].(bool); ok && on {
+			b["hostMcpServers"] = true
+		}
 	}
 	if pm := strings.TrimSpace(p.PermissionMode); pm != "" {
 		if !validBotPermissionModeFor(agent, pm) {
@@ -888,6 +903,7 @@ var botUpdatableFields = map[string]bool{
 	"paused": true, "permissionMode": true, "notifications": true, "itemsStale": true,
 	"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true,
 	"purpose": true, "model": true, "effort": true, "launch": true, "cancelledWait": true,
+	"memoryAutoUnfold": true,
 }
 
 // botOwnerOnlyFields: who may ask the bot, and what an outsider's GitHub event does, are its

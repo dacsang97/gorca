@@ -3,7 +3,6 @@ package bots
 import (
 	"fmt"
 	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -113,6 +112,42 @@ type Callbacks struct {
 	OnOpenURL          func(url string)
 	OnHandToBot        func(bot Bot, goal string, newChat bool, source string)
 	OnHandToBotOpen    func(bot Bot, source string)
+
+	// Phase 7: items, automations, memory, skills, look-around, tools, per-bot settings.
+	OnItemAnswerFree    func(bot Bot, item Item, ask int, text string)
+	OnItemComment       func(bot Bot, item Item, text string)
+	OnItemStatus        func(bot Bot, item Item, status string)
+	OnItemSnooze        func(bot Bot, item Item, untilMS int64)
+	OnItemReassign      func(bot Bot, item Item, toBotID string)
+	OnItemLink          func(bot Bot, item Item, ref string)
+	OnItemOpenLink      func(bot Bot, item Item, link ItemLink)
+	OnOpenAutomation    func(bot Bot, automationID string)
+	OnAutomationToggle  func(bot Bot, auto Automation, enabled bool)
+	OnAutomationRuns    func(bot Bot, auto Automation)
+	OnSetTidyUp         func(bot Bot, on bool, every, at string)
+	OnTidyUpNow         func(bot Bot)
+	OnTidyUpUndo        func(bot Bot, rowID string)
+	OnMemoryHistory     func(bot Bot)
+	OnMemoryEdit        func(bot Bot, fact, text string)
+	OnMemoryForget      func(bot Bot, fact string)
+	OnMemoryUndo        func(bot Bot, rowID string)
+	OnMemoryAutoUnfold  func(bot Bot, on bool)
+	OnLoadSkillScan     func(bot Bot)
+	OnLookAroundUpdate  func(bot Bot, changes map[string]any)
+	OnLookNow           func(bot Bot)
+	OnSuggestionStart   func(bot Bot, sug Suggestion)
+	OnSuggestionDismiss func(bot Bot, sug Suggestion)
+	OnUpNextSeen        func(bot Bot)
+	OnLoadHomeFile      func(bot Bot, file string)
+	OnSaveHomeFile      func(bot Bot, file, text string)
+	OnToolAdd           func(bot Bot, source, name string)
+	OnToolAddConfig     func(bot Bot, name string, config map[string]any)
+	OnToolDetails       func(bot Bot, tool Tool)
+	OnToolEdit          func(bot Bot, tool Tool, config map[string]any)
+	OnToolConnect       func(bot Bot, tool Tool)
+	OnToolFinishSignIn  func(bot Bot, tool Tool, address string)
+	OnToolSignInStatus  func(bot Bot, tool Tool)
+	OnSetModel          func(bot Bot, model, effort string)
 }
 
 const listWidth = float32(248)
@@ -245,7 +280,7 @@ func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks
 		case TabItems:
 			renderItems(c, s, b, p, cb)
 		case TabAutomations:
-			renderPlaceholder(c, "Automations", "Automations that run for "+b.Name+" will show here.", p)
+			renderAutomationsTab(c, s, b, p, cb)
 		case TabConnectors:
 			renderConnectorsTab(c, s, b, p, cb)
 		case TabApprovals:
@@ -276,68 +311,7 @@ func renderEditorBar(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 
 func page(c *ui.Context, body func()) {
 	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).FillWidth().Padding(16, 20).Gap(18).MaxWidth(860).Children(body)
-	})
-}
-
-// ---------- items ----------
-
-func statusTone(st string) uikit.Tone {
-	switch st {
-	case "needs_you":
-		return uikit.ToneWarning
-	case "done":
-		return uikit.ToneSuccess
-	case "waiting":
-		return uikit.ToneInfo
-	case "canceled":
-		return uikit.ToneNeutral
-	}
-	return uikit.ToneAccent
-}
-
-func renderItems(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	items := s.Detail(b.ID).Items
-	if len(items) == 0 {
-		uikit.EmptyState(c, icons.CircleCheck, "No open items", "What "+b.Name+" is doing for you, and what it needs from you, shows here.", "", p, nil)
-		return
-	}
-	page(c, func() {
-		for _, it := range items {
-			it := it
-			ui.Column(c).FillWidth().Padding(12, 14).Gap(8).Radius(theme.RadiusMD).Background(p.BgSurface).Border(1, p.BorderSubtle).Children(func() {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, fmt.Sprintf("#%d", it.Number)).FontSize(theme.FontSM).TextColor(p.TextMuted).Shrink(0)
-					ui.Text(c, it.Title).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).Wrap().Grow(1).MinWidth(0)
-					uikit.StatusBadge(c, strings.ReplaceAll(it.Status, "_", " "), statusTone(it.Status), p)
-				})
-				if it.DoneMeans != "" {
-					ui.Text(c, "Done means: "+it.DoneMeans).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
-				}
-				if it.Status != "needs_you" {
-					return
-				}
-				for qi, q := range it.Questions {
-					qi, q := qi, q
-					ui.Text(c, q.Text).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
-					ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
-						for oi, opt := range q.Options {
-							label := opt
-							variant := uikit.BtnDefault
-							if q.Recommended == oi+1 {
-								label += " (recommended)"
-								variant = uikit.BtnPrimary
-							}
-							key := fmt.Sprintf("answer-%s-%d-%d-%d", b.ID, it.Number, qi, oi)
-							if uikit.Button(c.Key(key), label, p, uikit.ButtonProps{Variant: variant, Size: theme.SizeSM, Loading: s.Busy[key]}).Clicked() && cb.OnAnswer != nil {
-								s.Busy[key] = true
-								cb.OnAnswer(b, it, qi, opt)
-							}
-						}
-					})
-				}
-			})
-		}
+		ui.Column(c).FillWidth().Padding(0, 20).Gap(10).MaxWidth(860).Children(body)
 	})
 }
 
@@ -473,143 +447,4 @@ func lookAroundDetail(b Bot) string {
 		return "Every 4 hours on weekdays"
 	}
 	return strings.ReplaceAll(b.LookAroundAt, "-", " ")
-}
-
-// ---------- settings ----------
-
-var staleDays = []string{"3", "7", "14", "30", "never"}
-
-func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	page(c, func() {
-		uikit.SectionGroup(c, "Bot", "", p, func() {
-			uikit.SettingRow(c, "Name", "", nil, p, func() {
-				ui.Box(c).Width(220).Children(func() {
-					uikit.Input(c.Key("bot-name"), &s.NameDraft, p, uikit.InputProps{Label: "Bot name"})
-				})
-				if uikit.Button(c.Key("bot-rename"), "Rename", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: strings.TrimSpace(s.NameDraft) == "" || s.NameDraft == b.Name}).Clicked() && cb.OnRename != nil {
-					cb.OnRename(b, strings.TrimSpace(s.NameDraft))
-				}
-			})
-			uikit.SettingRow(c, "Purpose", b.Specialty, nil, p, func() {
-				ui.Box(c).Width(280).Children(func() {
-					uikit.Input(c.Key("bot-purpose"), &s.PurposeDraft, p, uikit.InputProps{Label: "Purpose", Placeholder: "Who it is and what it does"})
-				})
-				if uikit.Button(c.Key("bot-purpose-save"), "Save purpose", p, uikit.ButtonProps{
-					Size: theme.SizeSM, Disabled: strings.TrimSpace(s.PurposeDraft) == b.Specialty,
-				}).Clicked() && cb.OnSetPurpose != nil {
-					cb.OnSetPurpose(b, strings.TrimSpace(s.PurposeDraft))
-				}
-			})
-			uikit.SettingRow(c, "Picture", "Upload a PNG, JPEG or WebP picture (up to 2 MB); GOrca crops it square.", nil, p, func() {
-				renderBotAvatar(c, s, b, 32, p)
-				if uikit.Button(c.Key("bot-avatar-upload"), "Upload picture", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() && cb.OnUploadAvatar != nil {
-					cb.OnUploadAvatar(b)
-				}
-			})
-			// Choices come from bots.agentChoices in state. A stored value the choices do not
-			// offer stays selected read-only; only a click on another option writes it.
-			agentOpts := s.AgentOptions(b)
-			agentValues := append([]string(nil), agentOpts...)
-			agentLabels := append([]string(nil), agentOpts...)
-			agentIdx := slices.Index(agentValues, b.Agent)
-			if agentIdx < 0 {
-				label := b.Agent
-				if label == "" {
-					label = "(none)"
-				}
-				agentLabels = append(agentLabels, label+" (not offered)")
-				agentValues = append(agentValues, b.Agent)
-				agentIdx = len(agentValues) - 1
-			}
-			if len(agentValues) > 0 {
-				pickedAgent := agentIdx
-				uikit.SettingRow(c, "Agent", "The agent "+b.Name+" runs on. Its chats start again with the new one.", nil, p, func() {
-					uikit.Segmented(c.Key("bot-agent"), &pickedAgent, agentLabels, p, uikit.SegmentedProps{Size: theme.SizeSM})
-				})
-				if pickedAgent != agentIdx && pickedAgent >= 0 && pickedAgent < len(agentValues) && cb.OnSetAgent != nil {
-					cb.OnSetAgent(b, agentValues[pickedAgent])
-				}
-			}
-			modeOpts := s.PermissionModesFor(b.Agent)
-			modeValues := append([]string(nil), modeOpts...)
-			modeLabels := append([]string(nil), modeOpts...)
-			storedMode := b.PermissionMode
-			if storedMode == "" {
-				storedMode = "default"
-			}
-			modeIdx := slices.Index(modeValues, storedMode)
-			if modeIdx < 0 {
-				modeLabels = append(modeLabels, storedMode+" (not offered)")
-				modeValues = append(modeValues, storedMode)
-				modeIdx = len(modeValues) - 1
-			}
-			pickedMode := modeIdx
-			uikit.SettingRow(c, "Permission mode", "How much it may do without asking you. Default asks before every tool call.", nil, p, func() {
-				uikit.Segmented(c.Key("bot-perm"), &pickedMode, modeLabels, p, uikit.SegmentedProps{Size: theme.SizeSM})
-			})
-			if pickedMode != modeIdx && pickedMode >= 0 && pickedMode < len(modeValues) && cb.OnSetPermMode != nil {
-				cb.OnSetPermMode(b, modeValues[pickedMode])
-			}
-			paused := b.Paused
-			uikit.SettingRow(c, "Paused", "A paused bot takes no mail, automation or event.", nil, p, func() {
-				if uikit.Switch(c.Key("bot-paused"), &paused, p, uikit.SwitchProps{Label: "Paused"}) && cb.OnPause != nil {
-					cb.OnPause(b, paused)
-				}
-			})
-		})
-		uikit.SectionGroup(c, "Items", "", p, func() {
-			stale := slices.Index(staleDays, b.ItemsStale)
-			if stale < 0 {
-				stale = 0
-			}
-			uikit.SettingRow(c, "Stale after (days)", "A planned item nobody touched for this long is marked stale.", nil, p, func() {
-				uikit.Segmented(c.Key("items-stale"), &stale, staleDays, p, uikit.SegmentedProps{Size: theme.SizeSM})
-			})
-			if slices.Contains(staleDays, b.ItemsStale) && staleDays[stale] != b.ItemsStale && cb.OnItemsStale != nil {
-				cb.OnItemsStale(b, staleDays[stale])
-			}
-		})
-		uikit.SectionGroup(c, "Notifications", "", p, func() {
-			for _, n := range []struct{ key, title string }{
-				{"needsPermission", "When it needs your permission"},
-				{"taskComplete", "When it finishes"},
-				{"couldNotFinish", "When it could not finish"},
-			} {
-				n := n
-				on := b.Notifications[n.key]
-				uikit.SettingRow(c, n.title, "", nil, p, func() {
-					if uikit.Switch(c.Key("notif-"+n.key), &on, p, uikit.SwitchProps{Label: n.title}) && cb.OnNotification != nil {
-						cb.OnNotification(b, n.key, on)
-					}
-				})
-			}
-		})
-		uikit.SectionGroup(c, "Memory", "SOUL.md is who it is; MEMORY.md what it keeps. Saving MEMORY.md records each line you add or remove in its history.", p, func() {
-			tidy := b.TidyUpOn
-			uikit.SettingRow(c, "Nightly tidy-up", "Moves old or detailed lines out of MEMORY.md (you can undo it).", nil, p, func() {
-				if uikit.Switch(c.Key("tidyup-"+b.ID), &tidy, p, uikit.SwitchProps{Label: "Nightly tidy-up"}) && cb.OnTidyUp != nil {
-					cb.OnTidyUp(b, tidy)
-				}
-			})
-			uikit.SettingRow(c, "Soul and memory", "", nil, p, func() {
-				for _, f := range []string{"SOUL.md", "MEMORY.md"} {
-					f := f
-					if uikit.Button(c.Key("open-"+f), "Open "+f, p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() && cb.OnOpenFile != nil {
-						cb.OnOpenFile(b, f)
-					}
-				}
-			})
-		})
-		uikit.SectionGroup(c, "Tools", "", p, func() {
-			host := b.HostMcp
-			uikit.SettingRow(c, "Your own MCP servers", "Whether the MCP servers in your own agent setup reach "+b.Name+" too.", nil, p, func() {
-				if uikit.Switch(c.Key("hostmcp-"+b.ID), &host, p, uikit.SwitchProps{Label: "Your own MCP servers"}) && cb.OnHostMcp != nil {
-					cb.OnHostMcp(b, host)
-				}
-			})
-		})
-		RenderWhoCanAskSection(c, s, b, p, cb)
-		RenderSharedLinksSection(c, s, b, p, cb)
-		renderBotHomeActions(c, s, b, p, cb)
-	})
 }

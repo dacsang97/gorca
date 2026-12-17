@@ -141,6 +141,11 @@ func renderRunCards(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 					}
 					ui.Text(c, detail).FontSize(theme.FontXS).TextColor(p.TextMuted)
 				})
+				if autoID := RunField(ch, "automationId"); autoID != "" {
+					if uikit.Button(c.Key("run-open-auto-"+b.ID+"-"+ch.ChatID), "Open automation", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() && cb.OnOpenAutomation != nil {
+						cb.OnOpenAutomation(b, autoID)
+					}
+				}
 				if failed {
 					key := "send-again-" + b.ID + "-" + ch.ChatID
 					busy := s.Phase6().SendAgainID == ch.ChatID

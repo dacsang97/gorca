@@ -100,29 +100,38 @@ func (s *State) PermissionModesFor(agent string) []string {
 }
 
 type Bot struct {
-	ID             string
-	Name           string
-	Agent          string
-	ChatSessionID  string
-	PermissionMode string
-	Paused         bool
-	FirstRun       bool
-	Notifications  map[string]bool
-	TidyUpOn       bool
-	LookAroundOn   bool
-	LookAroundAt   string
-	HostMcp        bool
-	ItemsStale     string          // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
-	WorkspaceID    string          // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
-	Avatar         string          // mascot:<id>, upload:<version>, an emoji or ""
-	Status         string          // "home_missing" when its folder workspace is gone
-	Specialty      string          // its purpose, read from SOUL.md
-	HomePath       string          // absolute home folder on this computer, when it exists
-	Members        []BotMember     // Who can ask, from the bot record's members
-	CancelledWaits []CancelledWait // waits cancelled while still waiting (bot-cancelled-waits)
-	HostID         string          // "local" until paired hosts land (phase 8)
-	UsageStop      *UsageStop      // set when its agent hit its usage limit
-	TurnedOff      string          // a home line when failed looks/tidy-ups turn themselves off
+	ID                     string
+	Name                   string
+	Agent                  string
+	ChatSessionID          string
+	PermissionMode         string
+	Paused                 bool
+	FirstRun               bool
+	Notifications          map[string]bool
+	TidyUpOn               bool
+	LookAroundOn           bool
+	LookAroundAt           string
+	HostMcp                bool
+	ItemsStale             string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
+	Model                  string
+	Effort                 string
+	TidyUpEvery            string // "night" or "week"
+	TidyUpAt               string // local HH:MM, default "03:00"
+	LookAroundEvery        string
+	LookAroundWeekdaysOnly bool
+	LookAroundFocus        string
+	MemoryAutoUnfold       bool
+	SkillProjects          []string
+	WorkspaceID            string          // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
+	Avatar                 string          // mascot:<id>, upload:<version>, an emoji or ""
+	Status                 string          // "home_missing" when its folder workspace is gone
+	Specialty              string          // its purpose, read from SOUL.md
+	HomePath               string          // absolute home folder on this computer, when it exists
+	Members                []BotMember     // Who can ask, from the bot record's members
+	CancelledWaits         []CancelledWait // waits cancelled while still waiting (bot-cancelled-waits)
+	HostID                 string          // "local" until paired hosts land (phase 8)
+	UsageStop              *UsageStop      // set when its agent hit its usage limit
+	TurnedOff              string          // a home line when failed looks/tidy-ups turn themselves off
 }
 
 // BotFromRecord reads one bots.list record.
@@ -164,6 +173,35 @@ func BotFromRecord(r map[string]any) Bot {
 		b.LookAroundOn, _ = l["on"].(bool)
 		b.LookAroundAt, _ = l["every"].(string)
 	}
+	b.Model, _ = r["model"].(string)
+	b.Effort, _ = r["effort"].(string)
+	b.TidyUpEvery, b.TidyUpAt = "night", "03:00"
+	if t, ok := r["tidyUp"].(map[string]any); ok {
+		if v, _ := t["every"].(string); v == "week" {
+			b.TidyUpEvery = v
+		}
+		if v, _ := t["at"].(string); v != "" {
+			b.TidyUpAt = v
+		}
+	}
+	b.LookAroundEvery, b.LookAroundWeekdaysOnly = "every-4h", true
+	if l, ok := r["lookAround"].(map[string]any); ok {
+		if v, _ := l["every"].(string); v != "" {
+			b.LookAroundEvery = v
+		}
+		if v, ok := l["weekdaysOnly"].(bool); ok {
+			b.LookAroundWeekdaysOnly = v
+		}
+		b.LookAroundFocus, _ = l["focus"].(string)
+	}
+	b.MemoryAutoUnfold, _ = r["memoryAutoUnfold"].(bool)
+	if list, ok := r["skillProjects"].([]any); ok {
+		for _, v := range list {
+			if id, ok := v.(string); ok && id != "" {
+				b.SkillProjects = append(b.SkillProjects, id)
+			}
+		}
+	}
 	b.CancelledWaits = ParseCancelledWaits(r["cancelledWaits"])
 	b.HostID = str("hostId")
 	if b.HostID == "" {
@@ -183,6 +221,7 @@ type Question struct {
 }
 
 type Item struct {
+	UID           string     `json:"uid"`
 	Number        int        `json:"number"`
 	Title         string     `json:"title"`
 	Status        string     `json:"status"`
@@ -191,6 +230,10 @@ type Item struct {
 	Questions     []Question `json:"questions"`
 	QuestionEvent int64      `json:"questionEvent"`
 	Stale         bool       `json:"stale"`
+	WaitingOn     string     `json:"waitingOn"`
+	Version       int64      `json:"version"`
+	SnoozedUntil  int64      `json:"snoozedUntil"`
+	Links         []ItemLink `json:"links"`
 }
 
 type Tool struct {
@@ -202,6 +245,8 @@ type Tool struct {
 	SignIn   bool     `json:"signIn"`
 	SignedIn bool     `json:"signedIn"`
 	Env      []string `json:"env"`
+	Version  int      `json:"version"`
+	AddedAt  int64    `json:"addedAt"`
 }
 
 type Hook struct {
@@ -218,11 +263,22 @@ type Listener struct {
 	Error     string `json:"error"`
 }
 
-// Automation is one of the bot's automations, as its precheck card shows it.
+// Automation is one of the bot's automations, as its precheck card and Automations tab show it.
 type Automation struct {
-	ID       string
-	Name     string
-	Precheck string
+	ID        string
+	Name      string
+	Precheck  string
+	Prompt    string
+	BotID     string
+	Enabled   bool
+	RRule     string
+	DTStart   int64
+	NextRunAt int64
+	LastRunAt int64
+	RunsIn    string
+	ResultsTo string
+	OnceBy    int64
+	IsBot     bool
 }
 
 // ConnectorEntry is one connector row on a bot's Connectors tab: what it is, its status, and
@@ -258,6 +314,21 @@ type Detail struct {
 	ChatRows ChatRows
 	Unseen   Unseen
 	Loaded   map[string]bool // tab name -> per-bot data for that tab was loaded
+
+	// Phase 7: automation runs, memory history, tidy-up view, skills, look-around Up next,
+	// tool details/problems/sign-in state and loaded SOUL.md/MEMORY.md home files.
+	AutomationRuns map[string][]AutomationRun
+	MemoryHistory  []MemoryRow
+	TidyUp         *TidyUpView
+	Skills         *SkillScan
+	UpNext         *UpNext
+	UpNextUnseen   int
+	ToolDetails    map[string]ToolDetails
+	ToolProblems   map[string]ToolProblem
+	SignInStatus   map[string]SignInStatus
+	InheritedTools []string
+	HomeFiles      map[string]*HomeFile
+	HomeBufs       map[string]*ui.TextBuffer
 }
 
 func tabKey(tab int) string {
@@ -344,6 +415,29 @@ type State struct {
 
 	// Phase 6 (sidebar, chats tree, groups, workers/activity, hand-to-bot); kept in its own file.
 	P6 *Phase6State
+
+	// Phase 7: focus/drafts for items, automations, memory, tools and per-bot settings.
+	GlobalSettings    *GlobalSettings
+	FocusAutomationID string
+	AutomationsAll    bool
+	MemoryTab         string // "facts" or "history"
+	MemoryAddDraft    string
+	ItemAnswerDraft   map[string]string
+	ItemCommentDraft  map[string]string
+	ItemLinkDraft     map[string]string
+	ToolsAddOpen      bool
+	ToolDraftSource   string
+	ToolDraftName     string
+	ToolPasteDraft    string
+	ToolErr           string
+	ToolEditName      string
+	ToolEditSource    string
+	ToolDetailsFor    string
+	ToolFinishDraft   map[string]string
+	ModelDraft        string
+	ModelDraftFor     string
+	FocusDraft        string
+	FocusDraftFor     string
 }
 
 // NewBotDraft is what the New bot dialog has filled in when Create is clicked.
@@ -671,6 +765,9 @@ type Refresh struct {
 	AgentChoices   *AgentChoices // shared; nil when not read
 	Details        map[string]*Detail
 	Automations    map[string][]Automation // by bot; nil when not read
+	Unseen         map[string]int          // bot id -> Up next unseen count; nil when not read
+	GlobalSettings *GlobalSettings
+	HomeFiles      map[string]map[string]string // bot id -> file -> disk text (read-only load)
 	Listener       *Listener
 	Templates      []BotTemplateGroup // shared template catalog; nil when not read
 	AccessRequests []AccessRequest    // nil when not read
@@ -689,6 +786,9 @@ func (s *State) Apply(r Refresh) bool {
 	}
 	if r.Templates != nil {
 		s.Templates, s.TemplatesErr = r.Templates, ""
+	}
+	if r.GlobalSettings != nil {
+		s.GlobalSettings = r.GlobalSettings
 	}
 	if r.AccessRequests != nil {
 		s.AccessRequests = r.AccessRequests
@@ -728,6 +828,14 @@ func (s *State) Apply(r Refresh) bool {
 		}
 		if r.Listener != nil {
 			d.Listener = *r.Listener
+		}
+		if r.Unseen != nil {
+			d.UpNextUnseen = r.Unseen[b.ID]
+		}
+		if files, ok := r.HomeFiles[b.ID]; ok {
+			for file, text := range files {
+				d.SetHomeFile(file, text)
+			}
 		}
 		next[b.ID] = d
 	}
