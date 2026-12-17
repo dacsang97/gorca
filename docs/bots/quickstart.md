@@ -36,9 +36,10 @@ Each bot has a name, a purpose, a memory, and automations, and lives in a folder
    cropped square when saved).
 3. In **Purpose** (*Who it is and what it does*), describe its job in a sentence. This is optional;
    you can also tell it in its first chat.
-4. Check the line that says where it runs: which computer, agent, model and reasoning option. The
-   agent picker comes from the choices this GOrca runtime offers; the permission mode picker lists
-   the modes that agent supports (see [Security](security.md#permissions)).
+4. Check the line that says where it runs: which computer and agent. The agent picker comes from
+   the choices this GOrca runtime offers; the permission mode picker lists the modes that agent
+   supports (see [Security](security.md#permissions)). Model and reasoning effort can be set in the
+   bot's **Settings** tab after it is created.
 5. Select **Create**. Nothing is created until you do — the home folder is made only when you
    confirm.
 

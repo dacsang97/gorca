@@ -671,6 +671,16 @@ func (s *runtimeServer) handleTelegramMessage(ctx context.Context, botID string,
 		threadKey += ":" + root
 	}
 	token := sec.Token
+	event := "mentioned"
+	if !isGroup {
+		event = "dm"
+	}
+	s.emitConnectorEvent(ctx, connectorEvent{
+		BotID: botID, Source: connTelegram, Event: event,
+		Key:   "tg:" + chatID + ":" + firstNonempty(telegramIDString(msg["message_id"]), threadID) + ":" + event,
+		Place: firstNonempty(chatType, "telegram") + ":" + chatID, Person: rec.name, PersonID: userID,
+		Text: strings.TrimSpace(textNoMention), At: time.Now().UnixMilli(),
+	})
 	s.acceptConnectorAsk(ctx, connectorAsk{
 		BotID: botID, Connector: connTelegram, PersonID: userID, PersonName: rec.name,
 		BotName: "", Place: firstNonempty(chatType, "telegram") + ":" + chatID, ThreadKey: threadKey,

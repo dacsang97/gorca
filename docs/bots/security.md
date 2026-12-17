@@ -148,8 +148,10 @@ never start one (the bot works as you through `gh`), except `from=me` on `github
 To narrow a rule, ask the bot to limit where it listens or use `from=`/`except=`. Pause any rule you
 don't need.
 
-Webhooks are separate too. Anyone who has a webhook's URL can start its automation, unless you add
-a signing secret. Keep the URL private.
+Webhooks are separate too. Every hook has a signing secret: callers sign the body with
+`X-Orca-Signature` (or, on a loopback listener that allows plain keys, send `X-Orca-Key` with the
+secret); the URL alone is refused. Keep the URL and secret private, and rotate or delete the hook
+if either leaks.
 
 > **Add only people you'd trust at your keyboard.** If a team needs a bot, consider a separate bot
 > for the team. It gets its own permission, Google switch and tools, though it still runs on its

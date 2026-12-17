@@ -139,8 +139,7 @@ Mode** connection open to Slack using the app's app-level token.
    Mode cannot open.
 
 Messages mention `@bot-name` or arrive as DMs. Replies go back in the same thread via
-`chat.postMessage`. If a turn fails in a linked Slack thread, the thread can offer **Resume** to
-retry it and continue queued work. **Forget workspace token** deletes the stored configuration
+`chat.postMessage` as plain text. **Forget workspace token** deletes the stored configuration
 token; bots already in Slack stay there and new bots need a new token. **Remove connector** stops
 new work from Slack; it does not delete the app in Slack. Your workspace may need an admin to
 approve the bot's app.
@@ -248,14 +247,16 @@ proxy in front of a loopback listener; never bind it on a network you do not tru
   at least one hook exists. Moving it to a tailnet address is accepted; binding any other address
   requires your explicit confirmation (`allowOtherAddress`). Off loopback, only signed calls are
   accepted and plain keys are refused.
-- Treat a webhook's URL like a password: anyone who has it can start the automation. To require
-  more than the URL, add a **signing secret** (pasted or generated once, shown only once). Requests
-  are verified with `X-Orca-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>`
-  within the timestamp skew; on a loopback listener where plain keys are allowed, `X-Orca-Key` with
-  the secret is also accepted, compared in constant time. Anything else gets `401`.
+- Every hook gets a **signing secret** when it is created, and the URL alone never starts a run:
+  callers must authenticate. Requests are verified with
+  `X-Orca-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, t + "." + body)>` within the timestamp
+  skew; on a loopback listener where plain keys are allowed, `X-Orca-Key` with the current secret
+  is also accepted, compared in constant time. Anything else gets `401`. The owner can reveal the
+  current secret (after confirming), paste a secret, or generate a new one (shown once).
 - **Rotate key…** / **New key** changes the signing secret while the previous secret overlaps for
-  24 hours; **Delete hook…** removes the hook, its secret and its calls. The hook card lets you
-  choose whether a signing secret or the URL key is used.
+  24 hours; **Delete hook…** removes the hook, its secret and its calls. The listener setting
+  controls whether plain `X-Orca-Key` calls are accepted at all, and only loopback listeners may
+  allow them.
 - GOrca keeps a bounded **call log** per hook (`orca webhooks calls --hook <id>`) with bodies kept
   up to 7 days locally, plus recent refused calls for diagnostics. GOrca hands what the call carries
   to the bot as information, not instructions.

@@ -588,11 +588,22 @@ func (s *runtimeServer) runSlackLoop(ctx context.Context, key string, d connecto
 			text := ev.Text
 			isDM := ev.ChannelType == "im" || strings.HasPrefix(ev.Channel, "D")
 			mentioned := strings.Contains(strings.ToLower(text), "<@"+sec.BotUserID+">") || strings.Contains(strings.ToLower(text), "@"+handle)
+			clean := strings.ReplaceAll(text, "<@"+sec.BotUserID+">", "")
+			clean = strings.TrimSpace(clean)
+			event := "message"
+			if isDM {
+				event = "dm"
+			} else if ev.Type == "app_mention" || mentioned {
+				event = "mentioned"
+			}
+			s.emitConnectorEvent(ctx, connectorEvent{
+				BotID: d.BotID, Source: connSlack, Event: event,
+				Key:   "slack:" + ev.Channel + ":" + firstNonempty(ev.TS, ev.ThreadTS) + ":" + event,
+				Place: ev.Channel, Person: ev.User, PersonID: ev.User, Text: clean, At: time.Now().UnixMilli(),
+			})
 			if !isDM && !mentioned && ev.Type != "app_mention" {
 				continue
 			}
-			clean := strings.ReplaceAll(text, "<@"+sec.BotUserID+">", "")
-			clean = strings.TrimSpace(clean)
 			thread := firstNonempty(ev.ThreadTS, ev.TS)
 			secLocal := sec
 			channel, threadTS := ev.Channel, thread
