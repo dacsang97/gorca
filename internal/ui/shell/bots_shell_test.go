@@ -180,7 +180,7 @@ func TestApprovalsPointToThePhoneWhenTheDesktopIsNotRecognised(t *testing.T) {
 	if strings.Contains(strings.Join(tester.Texts(), "\n"), "paired phone") {
 		t.Fatal("the phone note shown to a recognised desktop")
 	}
-	app.Bots.HasDesktop = false
+	app.Bots.IsDesktop = false
 	tester.Frame()
 	if !strings.Contains(strings.Join(tester.Texts(), "\n"), "paired phone") {
 		t.Fatal("no note about the phone")

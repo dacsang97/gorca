@@ -169,7 +169,7 @@ type State struct {
 }
 
 func NewState() *State {
-	return &State{HasDesktop: true, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
+	return &State{IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
 }
 
 func (s *State) Selected() *Bot {
@@ -239,26 +239,27 @@ func (s *State) ShowKey(hookID, key string, fresh bool, now time.Time) {
 	} else {
 		s.Revealed[hookID] = key
 	}
-	s.KeysShownAt = now
+	s.KeysShownAt[hookID] = now
 }
 
 // ClearKeys takes every shown key off the screen.
 func (s *State) ClearKeys() {
-	if len(s.Revealed) > 0 {
-		s.Revealed = map[string]string{}
-	}
-	if len(s.NewKeys) > 0 {
-		s.NewKeys = map[string]string{}
-	}
+	s.Revealed, s.NewKeys, s.KeysShownAt = map[string]string{}, map[string]string{}, map[string]time.Time{}
 }
 
-// ExpireKeys clears the keys once they have been shown for KeyShownFor; true when it did.
+// ExpireKeys takes off each key that has been shown for KeyShownFor, by its own time (a newer key
+// does not extend an older one); true when it removed any.
 func (s *State) ExpireKeys(now time.Time) bool {
-	if len(s.Revealed)+len(s.NewKeys) == 0 || now.Sub(s.KeysShownAt) < KeyShownFor {
-		return false
+	gone := false
+	for id, at := range s.KeysShownAt {
+		if now.Sub(at) >= KeyShownFor {
+			delete(s.Revealed, id)
+			delete(s.NewKeys, id)
+			delete(s.KeysShownAt, id)
+			gone = true
+		}
 	}
-	s.ClearKeys()
-	return true
+	return gone
 }
 
 // Refresh is what one reload of orcad's answers brings. Details holds only the bots whose own
@@ -278,7 +279,7 @@ func (s *State) Apply(r Refresh) bool {
 		return false
 	}
 	s.Applied = r.Seq
-	s.HasDesktop = r.HasDesktop
+	s.IsDesktop = r.IsDesktop
 	s.SetBots(r.Bots)
 	next := make(map[string]*Detail, len(r.Bots))
 	for _, b := range r.Bots {

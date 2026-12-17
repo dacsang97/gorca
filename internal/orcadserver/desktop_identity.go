@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"sync"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
@@ -63,6 +64,55 @@ var fixedDesktopPaths = func() []string {
 // from the built desktop). Set, no other file is taken for the desktop; empty in a release build,
 // no file is.
 var expectedDesktopDigest string
+
+type digestStamp struct {
+	expected string
+	ino      uint64
+	ctime    int64
+	size     int64
+}
+
+var (
+	digestMu    sync.Mutex
+	digestCache = map[string]map[digestStamp]bool{}
+)
+
+// desktopDigestHolds: with a release's expectedDesktopDigest, the file at path still has that
+// digest. Hashed again only when the file changes (inode, size or inode-change time), and a file
+// that changes while it is being hashed does not hold.
+func desktopDigestHolds(path string) bool {
+	expected := expectedDesktopDigest
+	if expected == "" {
+		return true
+	}
+	stamp := func() (digestStamp, bool) {
+		fi, err := os.Stat(path)
+		if err != nil {
+			return digestStamp{}, false
+		}
+		ino, ct := changeStamp(fi)
+		return digestStamp{expected, ino, ct, fi.Size()}, true
+	}
+	before, ok := stamp()
+	if !ok {
+		return false
+	}
+	digestMu.Lock()
+	held, seen := digestCache[path][before]
+	digestMu.Unlock()
+	if seen {
+		return held
+	}
+	d, err := orcad.SignatureInvariantDigestHex(path)
+	if after, ok := stamp(); err != nil || !ok || after != before {
+		return false
+	}
+	held = d == expected
+	digestMu.Lock()
+	digestCache[path] = map[digestStamp]bool{before: held} // one entry per path: the current file
+	digestMu.Unlock()
+	return held
+}
 
 // fileOwnedByRoot: an installed file only an administrator could have put there (Unix).
 var fileOwnedByRoot = func(path string) bool { return ownedByRoot(path) }
@@ -156,8 +206,10 @@ func (s *runtimeServer) isDesktopPeer(ctx context.Context) bool {
 	}
 	for _, path := range s.desktopBinaries {
 		if id, err := orcad.FileIDOf(path); err == nil && id == peer.ID {
-			// The whole bundle too: code it may load from there is the desktop's as well.
-			return bundleIntact(path) && desktopCodeCheck(path) == nil
+			// The file the peer runs is the one at the path now: it must still be the release's
+			// desktop (the path may have been replaced since orcad started), and the whole bundle
+			// too: code it may load from there is the desktop's as well.
+			return desktopDigestHolds(path) && bundleIntact(path) && desktopCodeCheck(path) == nil
 		}
 	}
 	return false

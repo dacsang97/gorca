@@ -122,7 +122,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		return
 	}
 	a.botsMeta.enabled.Store(list.BotsEnabled)
-	r := bots.Refresh{Seq: seq, HasDesktop: list.HasDesktop == nil || *list.HasDesktop}
+	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop}
 	for _, rec := range list.Bots {
 		r.Bots = append(r.Bots, bots.BotFromRecord(rec))
 	}
@@ -306,6 +306,8 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			})
 		},
 		OnSetListener: func(bind string) {
+			// allowOtherAddress only says the owner may ask for a non-loopback bind: orcad still
+			// confirms such a bind itself (its own dialog) before it moves the listener.
 			a.botsDo("Moving the listener", "", "listener", botsConfirmTimeout, "webhooks.listener", map[string]any{"bind": strings.TrimSpace(bind), "allowOtherAddress": true, "plainKeys": false}, func(map[string]any) {
 				a.Bots.ListenerDraft = ""
 			})

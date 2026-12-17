@@ -264,7 +264,7 @@ func renderItems(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) 
 
 func renderApprovals(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	d := s.Detail(b.ID)
-	noDesktop := !s.HasDesktop // orcad does not know this GOrca as the owner's app: it would refuse each of these
+	noDesktop := !s.IsDesktop // orcad does not know this GOrca as the owner's app: it would refuse each of these
 	page(c, func() {
 		if noDesktop {
 			uikit.SectionGroup(c, "Use your paired phone", NoDesktopNote, p, func() {})

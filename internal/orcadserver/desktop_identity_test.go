@@ -525,6 +525,14 @@ func TestTheUIKnowsWhenThisComputerHasNoRecognisedDesktop(t *testing.T) {
 	if out := e.mustCall(t, "bots.list", nil); out["hasDesktop"] != true {
 		t.Fatalf("a desktop: %v", out["hasDesktop"])
 	}
+	// hasDesktop is the machine; isDesktop is whether this caller is it.
+	desktop := e.srv.desktopBinaries[0]
+	if out, err := e.local(t, peerCtx(t, desktop), "bots.list", nil); err != nil || out["isDesktop"] != true {
+		t.Fatalf("the desktop's own call: %v %v", out["isDesktop"], err)
+	}
+	if out, err := e.local(t, peerCtx(t, os.Args[0]), "bots.list", nil); err != nil || out["isDesktop"] != false || out["hasDesktop"] != true {
+		t.Fatalf("another program's call: %v %v", out, err)
+	}
 }
 
 func TestItemsStaleTakesDaysOrNever(t *testing.T) {
@@ -536,5 +544,31 @@ func TestItemsStaleTakesDaysOrNever(t *testing.T) {
 		if _, rpcErr := e.local(t, context.Background(), "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"itemsStale": v}}); rpcErr == nil {
 			t.Fatalf("itemsStale %v accepted", v)
 		}
+	}
+}
+
+// A release checks the file the peer runs, not only the one found at start: a program put at the
+// desktop's path after orcad started is not the desktop.
+func TestAReplacedDesktopFileIsNoLongerTheDesktop(t *testing.T) {
+	oldDigest, oldDev := expectedDesktopDigest, devBuild
+	devBuild = false
+	t.Cleanup(func() { expectedDesktopDigest, devBuild = oldDigest, oldDev })
+	e := newMailEnv(t)
+	path := filepath.Join(t.TempDir(), "GOrca")
+	_ = os.WriteFile(path, []byte("the release desktop"), 0o700)
+	real, _ := filepath.EvalSymlinks(path)
+	expectedDesktopDigest, _ = orcad.SignatureInvariantDigestHex(real)
+	e.srv.desktopBinaries = []string{real}
+	if !e.srv.isDesktopPeer(peerCtx(t, real)) {
+		t.Fatal("the release's desktop is not the desktop")
+	}
+	if !e.srv.isDesktopPeer(peerCtx(t, real)) { // answered from what it hashed before
+		t.Fatal("not the desktop the second time")
+	}
+	// Another program takes the path (a new file), and runs.
+	_ = os.Remove(real)
+	_ = os.WriteFile(real, []byte("another program"), 0o700)
+	if e.srv.isDesktopPeer(peerCtx(t, real)) {
+		t.Fatal("a program put at the desktop's path was taken for the desktop")
 	}
 }
