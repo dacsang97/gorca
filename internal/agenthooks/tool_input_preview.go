@@ -18,7 +18,7 @@ var toolInputKeysByTool = map[string][]string{
 	"Edit":                       {"file_path", "filePath", "path"},
 	"Execute":                    {"command"},
 	"MultiEdit":                  {"file_path", "filePath", "path"},
-	"NotebookEdit":               {"file_path", "filePath", "path"},
+	"NotebookEdit":               {"notebook_path", "file_path", "filePath", "path"},
 	"Bash":                       {"command"},
 	"Glob":                       {"pattern"},
 	"Grep":                       {"pattern"},
@@ -67,6 +67,9 @@ var toolInputKeysByTool = map[string][]string{
 	"browser_type":               {"text", "target", "selector"},
 	"session_search":             {"query"},
 	"skill_manage":               {"action", "name", "file_path"},
+	"Skill":                      {"skill"},
+	"skill":                      {"skill"},
+	"activate_skill":             {"name"},
 	"delegate_task":              {"task", "prompt", "description"},
 	"view_file":                  {"AbsolutePath", "path", "file_path"},
 	"replace_file_content":       {"TargetFile", "path", "file_path"},
@@ -112,7 +115,28 @@ func DeriveToolInputPreview(toolName string, input any) string {
 	if !ok || toolName == "" {
 		return ""
 	}
-	return previewFromKeys(record, toolInputKeysByTool[toolName])
+	preview := previewFromKeys(record, toolInputKeysByTool[toolName])
+	if preview != "" || toolName != "apply_patch" {
+		return preview
+	}
+	command, _ := record["command"].(string)
+	envelope := strings.TrimSpace(command)
+	if !strings.HasPrefix(envelope, "*** Begin Patch") {
+		return ""
+	}
+	body, _, complete := strings.Cut(envelope, "*** End Patch")
+	if !complete {
+		return ""
+	}
+	for line := range strings.SplitSeq(body, "\n") {
+		if header, path, ok := strings.Cut(line, " File:"); ok {
+			switch header {
+			case "*** Add", "*** Update", "*** Delete":
+				return NormalizeToolInputPreview(path)
+			}
+		}
+	}
+	return ""
 }
 
 // DeriveFallbackToolInputPreview previews a call from common argument names when the tool

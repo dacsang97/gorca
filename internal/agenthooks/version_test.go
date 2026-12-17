@@ -1,6 +1,36 @@
 package agenthooks
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func TestResolveProviderBinaryAbsoluteOverride(t *testing.T) {
+	shim := filepath.Join(t.TempDir(), "claude")
+	t.Setenv("GORCA_CLAUDE_BIN", shim)
+	if got := ResolveProviderBinary(ProviderClaude, ""); got != "" {
+		t.Fatalf("missing override resolved to %q", got)
+	}
+	if err := os.WriteFile(shim, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := ResolveProviderBinary(ProviderClaude, ""); got != shim {
+		t.Fatalf("literal override resolved to %q, want %q", got, shim)
+	}
+	if runtime.GOOS == "windows" {
+		t.Setenv("PATHEXT", ".CMD;.EXE")
+		for _, extension := range []string{".cmd", ".exe"} {
+			if err := os.WriteFile(shim+extension, nil, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := ResolveProviderBinary(ProviderClaude, ""); got != shim+".cmd" {
+			t.Fatalf("PATHEXT override resolved to %q, want %q", got, shim+".cmd")
+		}
+	}
+}
 
 func TestParseProviderVersionOutput(t *testing.T) {
 	for _, tc := range []struct{ provider, output, want string }{

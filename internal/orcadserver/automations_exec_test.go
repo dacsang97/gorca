@@ -203,6 +203,13 @@ func TestAutomationExecDefaultSurfaceTerminalAndAgyPostSpawnHooks(t *testing.T) 
 				return
 			}
 			time.Sleep(350 * time.Millisecond)
+			sessions, _ := ptyHarness.list(ctx)
+			for _, sess := range sessions {
+				if sess.SessionID == handle {
+					sess.AgentStatus = `{"state":"done"}`
+					ptyHarness.upsert(sess)
+				}
+			}
 			s.agentHooks.mu.Lock()
 			if b := s.agentHooks.byHandle[handle]; b != nil {
 				b.State = "done"
@@ -489,6 +496,8 @@ func TestAutomationExecSpoofedOSC9999ReuseRejectedVsAuthenticatedHookReuse(t *te
 					b.StateStartedAtMS = time.Now().UnixMilli()
 					b.LastTurnEndedAtMS = b.StateStartedAtMS
 					s.agentHooks.mu.Unlock()
+					sess.AgentStatus = `{"state":"done"}`
+					ptyHarness.upsert(sess)
 					return
 				}
 				s.agentHooks.mu.Unlock()
@@ -855,6 +864,19 @@ func TestAutomationExecPTYSessionStartDoneDoesNotFinishRun(t *testing.T) {
 		time.Sleep(400 * time.Millisecond)
 		e.setHook(handle, func(b *paneHookBinding) {
 			b.State = "done"
+			b.StateStartedAtMS = time.Now().UnixMilli()
+		})
+		// A transient done without a turn receipt must not complete the run.
+		time.Sleep(400 * time.Millisecond)
+		sessions, _ := e.pty.list(e.ctx)
+		for _, sess := range sessions {
+			if sess.SessionID == handle {
+				sess.AgentStatus = `{"state":"done"}`
+				e.pty.upsert(sess)
+			}
+		}
+		e.setHook(handle, func(b *paneHookBinding) {
+			b.State = "done"
 			b.LastAssistantMessage = reply
 			b.StateStartedAtMS = time.Now().UnixMilli()
 			b.LastTurnEndedAtMS = b.StateStartedAtMS
@@ -867,6 +889,24 @@ func TestAutomationExecPTYSessionStartDoneDoesNotFinishRun(t *testing.T) {
 	}
 	if settled.OutputSnapshot == nil || settled.OutputSnapshot.Content != reply {
 		t.Fatalf("expected the finished turn's reply as output, got: %+v", settled.OutputSnapshot)
+	}
+}
+
+func TestAutomationExecPTYHeldTurnNeedsCurrentReceiptAndGrace(t *testing.T) {
+	const sent, ended = int64(1000), int64(2000)
+	agent := &detectedTerminalAgent{State: "done", TurnEndedAtMS: ended}
+	if automationHeldDone(agent, nil, sent, ended+29_999) {
+		t.Fatal("unknown terminal state settled before the 30-second grace")
+	}
+	if !automationHeldDone(agent, nil, sent, ended+30_000) {
+		t.Fatal("fresh done receipt did not settle after the grace")
+	}
+	if automationHeldDone(agent, nil, ended+1, ended+30_000) {
+		t.Fatal("a stale done receipt settled a later run")
+	}
+	agent.State = "waiting"
+	if automationHeldDone(agent, nil, sent, ended+30_000) {
+		t.Fatal("a done receipt must not settle a pane waiting for its owner")
 	}
 }
 
@@ -927,6 +967,34 @@ func TestAutomationExecPTYAgentExitMidTurnInterruptsRun(t *testing.T) {
 	}
 }
 
+func TestAutomationExecPTYInterruptedReceiptOverridesCleanExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("PTY protocol fixture uses Unix domain socket")
+	}
+	e := newPTYHookRunEnv(t, "omp")
+	go func() {
+		handle := e.startSessionWhenBound("omp")
+		if handle == "" {
+			return
+		}
+		time.Sleep(300 * time.Millisecond)
+		e.startTurn(handle)
+		time.Sleep(400 * time.Millisecond)
+		e.setHook(handle, func(b *paneHookBinding) {
+			b.State = "done"
+			b.LastTurnEndedAtMS = time.Now().UnixMilli()
+			b.LastTurnInterrupted = true
+		})
+		e.s.automations.RecordPTYExitCode(handle, 0)
+		e.pty.remove(handle)
+	}()
+
+	settled := e.dispatch(t, "omp", "run_omp_interrupted_receipt")
+	if settled.Status != "dispatch_failed" || settled.ErrorCode != "runInterrupted" {
+		t.Fatalf("aborted turn with exit 0: status=%q error=%q", settled.Status, settled.ErrorCode)
+	}
+}
+
 // A turn that ended before the terminal closed still completes the run.
 func TestAutomationExecPTYTerminalClosedAfterTurnEndCompletesRun(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -949,6 +1017,7 @@ func TestAutomationExecPTYTerminalClosedAfterTurnEndCompletesRun(t *testing.T) {
 			b.Children = []paneHookChild{{State: "working", Since: b.LastTurnEndedAtMS - 100}}
 		})
 		time.Sleep(400 * time.Millisecond)
+		e.s.automations.RecordPTYExitCode(handle, 0)
 		e.pty.remove(handle)
 	}()
 

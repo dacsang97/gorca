@@ -73,7 +73,8 @@ func permissionForMethod(method string) methodPermission {
 }
 
 func isMobileAllowedMethod(method string) bool {
-	if method == "rpc.readStagedReply" {
+	switch method {
+	case "agentSession.subscribeAvailability", "rpc.readStagedReply", "ui.setWorkspaceNotificationMuted":
 		return true
 	}
 	if meta, ok := baselineRPCCatalog[method]; ok {

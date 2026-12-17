@@ -422,7 +422,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 			return fmt.Errorf("%w: open web-client-root: %v", ErrConfiguration, wErr)
 		}
 		defer webRootHandle.Close()
-		staticFS := http.FileServer(http.FS(webRootHandle.FS()))
+		staticFS := gzipWebClient(http.FileServer(http.FS(webRootHandle.FS())))
 		rootHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 				wsHandler.ServeHTTP(w, r)

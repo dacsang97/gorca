@@ -75,7 +75,7 @@ fs.writeFileSync(` + mustJSONQuote(outPath) + `, JSON.stringify(captured))
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Dir = dir
 	// HOME stays as is: a version-manager node shim would fetch a runtime into a fresh HOME.
-	cmd.Env = append(os.Environ(), "NODE_NO_WARNINGS=1")
+	cmd.Env = append(os.Environ(), "NODE_NO_WARNINGS=1", "GORCA_OMP_STATUS_OWNED=", "ORCA_PI_STATUS_OWNED=")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("node driver failed: %v\n%s", err, out)
 	}
@@ -130,7 +130,7 @@ omp.emit('tool_approval_requested', { toolName: 'bash', reason: 'Delete the buil
 omp.emit('tool_approval_resolved', { toolName: 'bash', approved: true }, ompCtx)
 omp.emit('message_end', { message: { role: 'assistant', content: 'Removed build/.' } }, ompCtx)
 omp.emit('agent_end', { willContinue: true }, ompCtx)
-omp.emit('agent_end', {}, ompCtx)
+omp.emit('agent_end', { messages: [{ role: 'assistant', stopReason: 'aborted' }] }, ompCtx)
 `)
 	type step struct{ provider, kind, tool, input, reply string }
 	want := []step{
@@ -154,6 +154,9 @@ omp.emit('agent_end', {}, ompCtx)
 		if ev.Provider != w.provider || ev.Kind != w.kind || ev.ToolName != w.tool || ev.ToolInput != w.input || ev.LastAssistantMessage != w.reply {
 			t.Fatalf("event %d = %+v, want %+v", i, ev, w)
 		}
+	}
+	if !events[len(events)-1].Interrupted || events[4].Interrupted {
+		t.Fatal("the hook must distinguish an aborted OMP turn from a completed Pi turn")
 	}
 	// The daemon applies Orca's reply normalization to what the extension sends.
 	if got := NormalizeAssistantMessage(events[4].LastAssistantMessage); got != "All 42 tests pass.\n\nNothing else to do." {

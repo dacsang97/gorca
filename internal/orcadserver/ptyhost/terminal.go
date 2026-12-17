@@ -54,6 +54,7 @@ type Session struct {
 	IncarnationID      string            `json:"incarnationId"`
 	State              string            `json:"state"`
 	ShellState         string            `json:"shellState"`
+	AtPrompt           bool              `json:"atPrompt,omitempty"`
 	IsAlive            bool              `json:"isAlive"`
 	TerminalHandle     string            `json:"terminalHandle,omitempty"`
 	PaneKey            string            `json:"paneKey,omitempty"`
@@ -72,6 +73,13 @@ type ListResult struct {
 	Sessions      []Session `json:"sessions"`
 	LiveRelays    int       `json:"liveRelays"`
 	RunningRelays int       `json:"runningRelays"`
+}
+
+// ExitCause is explicit PTY exit evidence, never inferred from an absent session.
+type ExitCause struct {
+	ExitCode *int `json:"exitCode"`
+	Signal   *int `json:"signal"`
+	Closed   bool `json:"closed,omitempty"`
 }
 
 type KillResult struct {

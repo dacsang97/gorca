@@ -198,12 +198,17 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 				OnPull: func(wtID string) {
 					go func() {
 						if cl := a.Client(); cl != nil {
-							if err := cl.GitPull(context.Background(), wtID); err != nil {
+							conflict, err := cl.GitPull(context.Background(), wtID)
+							if err != nil {
 								a.PostToast("Pull failed: " + err.Error())
+								return
+							}
+							if conflict {
+								a.PostToast("Pulled, but local edits conflicted and are saved in the stash")
 							} else {
 								a.PostToast("Pulled successfully")
-								a.refreshGitStatus(wtID)
 							}
+							a.refreshGitStatus(wtID)
 						}
 					}()
 				},

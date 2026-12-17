@@ -59,40 +59,48 @@ func TestOrchestrationMailRoutesBetweenCoordinatorAndWorker(t *testing.T) {
 	}}
 
 	// A worker's question reaches the terminal that started it.
-	ask, _, rpcErr := h.recordMessageLocked("orchestration.ask", orchSendParams{Question: "Which branch?", CallerTerminal: "term_worker"}, 1)
+	ask, _, rpcErr := h.recordMessageLocked("orchestration.ask", orchSendParams{Question: "Which branch?", CallerTerminal: "term_worker"}, 1, nil)
 	if rpcErr != nil || ask.To != "term_coord" || ask.Type != "question" {
 		t.Fatalf("ask = %+v, %v", ask, rpcErr)
 	}
 	// The reply goes back to the asking terminal.
-	reply, _, rpcErr := h.recordMessageLocked("orchestration.reply", orchSendParams{ID: ask.ID, Body: "main", CallerTerminal: "term_coord"}, 2)
+	reply, _, rpcErr := h.recordMessageLocked("orchestration.reply", orchSendParams{ID: ask.ID, Body: "main", CallerTerminal: "term_coord"}, 2, nil)
 	if rpcErr != nil || reply.To != "term_worker" || reply.ReplyTo != ask.ID {
 		t.Fatalf("reply = %+v, %v", reply, rpcErr)
 	}
 	// The coordinator can address the Dispatch rather than the terminal.
-	nudge, _, rpcErr := h.recordMessageLocked("orchestration.send", orchSendParams{To: "dispatch:dsp_a", Body: "status?", CallerTerminal: "term_coord"}, 3)
+	nudge, _, rpcErr := h.recordMessageLocked("orchestration.send", orchSendParams{To: "dispatch:dsp_a", Body: "status?", CallerTerminal: "term_coord"}, 3, nil)
 	if rpcErr != nil || nudge.To != "term_worker" {
 		t.Fatalf("send to dispatch = %+v, %v", nudge, rpcErr)
 	}
 
 	// worker_done names another Dispatch: refused.
-	if _, _, rpcErr := h.recordMessageLocked("orchestration.send", orchSendParams{Type: "worker_done", DispatchID: "dsp_other", CallerTerminal: "term_worker"}, 4); rpcErr == nil {
+	if _, _, rpcErr := h.recordMessageLocked("orchestration.send", orchSendParams{Type: "worker_done", DispatchID: "dsp_other", CallerTerminal: "term_worker"}, 4, nil); rpcErr == nil {
 		t.Fatal("worker_done for an unknown Dispatch must be refused")
 	}
 	done, settled, rpcErr := h.recordMessageLocked("orchestration.send", orchSendParams{
 		Type: "worker_done", Body: "Did it.", DispatchID: "dsp_a", Outcome: "succeeded", CallerTerminal: "term_worker",
-	}, 5)
+	}, 5, nil)
 	if rpcErr != nil || settled == nil || done.To != "term_coord" || done.TaskID != "task_a" {
 		t.Fatalf("worker_done = %+v, %+v, %v", done, settled, rpcErr)
 	}
 	if task := h.taskLocked("task_a"); task.Status != "completed" || task.Result != "Did it." {
 		t.Fatalf("task not settled: %+v", task)
 	}
-	if _, _, rpcErr := h.recordMessageLocked("orchestration.send", orchSendParams{Type: "worker_done", DispatchID: "dsp_a", CallerTerminal: "term_worker"}, 6); rpcErr == nil || rpcErr.Code != "already_reported" {
+	if _, _, rpcErr := h.recordMessageLocked("orchestration.send", orchSendParams{Type: "worker_done", DispatchID: "dsp_a", CallerTerminal: "term_worker"}, 6, nil); rpcErr == nil || rpcErr.Code != "already_reported" {
 		t.Fatalf("second worker_done must be refused: %v", rpcErr)
 	}
 
 	// Outside a dispatched worker, a send needs a recipient.
-	if _, _, rpcErr := h.recordMessageLocked("orchestration.send", orchSendParams{Body: "hi", CallerTerminal: "term_other"}, 7); rpcErr == nil {
+	if _, _, rpcErr := h.recordMessageLocked("orchestration.send", orchSendParams{Body: "hi", CallerTerminal: "term_other"}, 7, nil); rpcErr == nil {
 		t.Fatal("send without --to outside a worker must be refused")
+	}
+
+	p := orchSendParams{ID: ask.ID, Body: "main", CallerTerminal: "term_coord"}
+	if _, _, rpcErr := h.recordMessageLocked("orchestration.reply", p, 8, map[string]terminalView{"term_worker": {}}); rpcErr != nil {
+		t.Fatalf("finished worker with a live terminal must accept replies: %v", rpcErr)
+	}
+	if _, _, rpcErr := h.recordMessageLocked("orchestration.reply", p, 9, map[string]terminalView{}); rpcErr == nil || rpcErr.Code != "dispatch_inactive" {
+		t.Fatalf("reply to unreachable finished worker = %v, want dispatch_inactive", rpcErr)
 	}
 }

@@ -77,7 +77,7 @@ func TestCodexAndClaudeFixtureNormalization(t *testing.T) {
 		"session_id": "01965a00-1111-7000-8000-000000000001",
 		"turn_id": "turn_abc"
 	}`), "rt_live", 4242)
-	if codexInterrupt == nil || codexInterrupt.Kind != KindTurnEnd {
+	if codexInterrupt == nil || codexInterrupt.Kind != KindTurnEnd || !codexInterrupt.Interrupted {
 		t.Fatalf("expected Codex Interrupt -> turn_end, got %+v", codexInterrupt)
 	}
 

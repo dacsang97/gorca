@@ -1324,6 +1324,9 @@ func (c catalog) dispatchFileContentSearch(ctx context.Context, req localrpc.Req
 // checkout (node_modules included) and can take minutes on a large one.
 const worktreeRemoveTimeout = 15 * time.Minute
 
+// Git can report an autostash reapply conflict on stderr while exiting successfully.
+var autoStashReapplyConflict = regexp.MustCompile(`(?i)applying autostash resulted in conflicts|local changes are stashed, however applying them\s+resulted in conflicts|could not apply autostash`)
+
 func runGitCommand(ctx context.Context, cwd string, timeout time.Duration, args ...string) ([]byte, []byte, error) {
 	gCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -2168,7 +2171,11 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 		if err != nil {
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
 		}
-		return map[string]any{"ok": true, "stdout": string(stdout), "stderr": string(stderr)}, nil, true
+		result := map[string]any{"ok": true, "stdout": string(stdout), "stderr": string(stderr)}
+		if req.Method == "git.pull" || req.Method == "git.fastForward" {
+			result["autostashConflict"] = autoStashReapplyConflict.Match(stderr)
+		}
+		return result, nil, true
 
 	case "git.checkIgnored":
 		var p struct {
@@ -2309,7 +2316,7 @@ func readGitNameStatusEntries(ctx context.Context, cwd, fromRev, toRev string) [
 
 // ---------- Worktree Create/Remove, FolderWorkspaces, Projects & Ports ----------
 
-var branchSlugUnsafe = regexp.MustCompile(`[^a-zA-Z0-9._/-]+`)
+var branchSlugUnsafe = regexp.MustCompile(`[^\p{L}\p{M}\p{N}._/-]+`)
 
 func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	store := c.currentStore()
@@ -2352,11 +2359,19 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			id, _ := orcad.NewUUIDv4()
 			rawName = "wt-" + id[:8]
 		}
-		branch := strings.Trim(branchSlugUnsafe.ReplaceAllString(strings.TrimSpace(rawName), "-"), "-/")
-		if branch == "" || strings.HasPrefix(branch, "-") {
+		name := strings.Trim(branchSlugUnsafe.ReplaceAllString(strings.TrimSpace(rawName), "-"), "-/")
+		if name == "" || strings.HasPrefix(name, "-") {
 			return nil, rpcError("invalid_argument", "Invalid worktree branch name"), true
 		}
-		dirSlug := strings.ReplaceAll(branch, "/", "-")
+		dirSlug := strings.ReplaceAll(name, "/", "-")
+		// Git reserves .lock at the end of any ref component, not in directory names.
+		components := strings.Split(name, "/")
+		for i, component := range components {
+			if stem, ok := strings.CutSuffix(component, ".lock"); ok {
+				components[i] = strings.TrimSuffix(stem, "-") + "-lock"
+			}
+		}
+		branch := strings.Join(components, "/")
 		wtPath := filepath.Join(filepath.Dir(repo.Path), filepath.Base(repo.Path)+"-"+dirSlug)
 		if _, statErr := os.Stat(wtPath); statErr == nil {
 			return nil, rpcError("worktree_create_collision", "Target worktree directory already exists: "+wtPath), true

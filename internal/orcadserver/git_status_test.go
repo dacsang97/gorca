@@ -13,6 +13,64 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+func TestGitPullReportsAutostashConflict(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git not installed")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("LC_ALL", "C")
+	upstream, local := filepath.Join(root, "upstream"), filepath.Join(root, "local")
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		args = append([]string{"-C", dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + filepath.Join(root, "unused-hooks")}, args...)
+		out, err := exec.CommandContext(t.Context(), "git", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	write := func(dir, contents string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte(contents+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git(root, "init", "-b", "main", upstream)
+	write(upstream, "original")
+	git(upstream, "add", ".")
+	git(upstream, "commit", "-m", "initial")
+	git(root, "clone", upstream, local)
+	git(local, "config", "pull.rebase", "false")
+	git(local, "config", "merge.autostash", "true")
+
+	s := runtimeServer{catalog: catalog{repos: []orcarpc.RepoInfo{{ID: "fixture", Path: local}}}}
+	p, _ := json.Marshal(map[string]any{"worktree": "id:fixture::" + filepath.ToSlash(local)})
+	pull := func(wantConflict bool) {
+		t.Helper()
+		result, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{Method: "git.pull", Params: p})
+		if rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+		if got := result.(map[string]any)["autostashConflict"]; got != wantConflict {
+			t.Fatalf("autostashConflict = %v, want %v; result: %v", got, wantConflict, result)
+		}
+	}
+	pull(false)
+	write(upstream, "remote edit")
+	git(upstream, "commit", "-am", "remote edit")
+	write(local, "local edit")
+	pull(true)
+	if git(local, "rev-parse", "HEAD") != git(upstream, "rev-parse", "HEAD") {
+		t.Fatal("pull did not advance HEAD")
+	}
+	if got := git(local, "show", "stash@{0}:file.txt"); got != "local edit\n" {
+		t.Fatalf("stashed file = %q", got)
+	}
+}
+
 func TestGitStatusReportsRenameSeparateStagingAndUntracked(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("Git not installed")
@@ -74,6 +132,36 @@ func TestGitStatusReportsRenameSeparateStagingAndUntracked(t *testing.T) {
 	git("checkout", "--detach")
 	if detached := readWorkspaceGitStatus(t.Context(), dir, false); detached.Branch != "" || detached.Head != status.Head || detached.ReadError != "" {
 		t.Fatalf("detached HEAD reported as a branch: %+v", detached)
+	}
+}
+
+func TestGitStatusDoesNotReadEnclosingRepositoryForFolderProject(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(t.Context(), "git", "init", root).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(root, "outside.txt"), []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(root, "project")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s := runtimeServer{catalog: catalog{repos: []orcarpc.RepoInfo{{ID: "folder", Path: folder, Kind: "folder"}}}}
+	p, err := json.Marshal(map[string]any{"worktree": "id:folder::" + folder, "includeIgnored": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{Method: "git.status", Params: p})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	status := result.(workspaceGitStatus)
+	if status.Entries == nil || len(status.Entries) != 0 || status.ReadError == "" || status.Head != "" {
+		t.Fatalf("expected an unavailable Git status with no entries, got %+v", status)
 	}
 }
 

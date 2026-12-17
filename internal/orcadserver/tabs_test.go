@@ -1112,7 +1112,15 @@ func newTerminalProtocolFixture(t *testing.T, ctx context.Context, host *fakeLiv
 						host.upsert(session)
 						reply["payload"] = map[string]any{"isNew": true, "incarnationId": incarnation, "snapshot": map[string]string{"lastTitle": session.LastTitle}}
 					case "getSnapshot":
-						reply["payload"] = map[string]any{"snapshot": map[string]int{"cols": 80, "rows": 24}}
+						snapshot := map[string]any{"cols": 80, "rows": 24}
+						host.mu.Lock()
+						sess := host.sessions[req.Payload.SessionID]
+						host.mu.Unlock()
+						if sess.AgentStatus != "" {
+							snapshot["agentStatus"] = sess.AgentStatus
+							snapshot["statusAtMs"] = time.Now().UnixMilli()
+						}
+						reply["payload"] = map[string]any{"snapshot": snapshot}
 					case "write":
 						if host.onWrite == nil {
 							reply["ok"], reply["error"] = false, "unexpected write"

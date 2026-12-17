@@ -233,6 +233,42 @@ func TestGitBashReadlineOverrides(t *testing.T) {
 	}
 }
 
+func TestChildEnvironmentKeepsHostCredentialsPrivate(t *testing.T) {
+	t.Setenv("ORCA_GITEA_TOKEN", "host-gitea")
+	t.Setenv("ORCA_BITBUCKET_API_TOKEN", "host-bitbucket")
+	t.Setenv("USER_CUSTOM_VAR", "keep")
+
+	overrides, toDelete := BuildChildProcessEnv(ChildEnvParams{
+		ExtraEnv: map[string]string{"ORCA_GITEA_TOKEN": "explicit-gitea"},
+	})
+	env := buildMergedExecEnv(overrides, toDelete)
+	if !slices.Contains(env, "ORCA_GITEA_TOKEN=explicit-gitea") || !slices.Contains(env, "USER_CUSTOM_VAR=keep") {
+		t.Fatal("child environment lost an explicit override or an unrelated variable")
+	}
+	for _, entry := range env {
+		if entry == "ORCA_GITEA_TOKEN=host-gitea" || strings.HasPrefix(entry, "ORCA_BITBUCKET_API_TOKEN=") {
+			t.Fatal("child environment leaked an inherited host integration credential")
+		}
+	}
+}
+
+func TestFreshTerminalDoesNotInheritFigtermSession(t *testing.T) {
+	t.Setenv("Q_TERM", "parent")
+	t.Setenv("Q_TERM_TMUX", "parent")
+	t.Setenv("QTERM_SESSION_ID", "parent")
+
+	overrides, toDelete := BuildChildProcessEnv(ChildEnvParams{ExtraEnv: map[string]string{"Q_TERM": "explicit"}})
+	env := buildMergedExecEnv(overrides, toDelete)
+	if !slices.Contains(env, "Q_TERM=explicit") {
+		t.Fatal("child environment lost the explicit Figterm override")
+	}
+	for _, entry := range env {
+		if entry == "Q_TERM=parent" || strings.HasPrefix(entry, "Q_TERM_TMUX=") || strings.HasPrefix(entry, "QTERM_SESSION_ID=") {
+			t.Fatalf("fresh terminal inherited Figterm session marker %q", entry)
+		}
+	}
+}
+
 func TestTerminalChildColorEnvironment(t *testing.T) {
 	t.Setenv("COLORTERM", "24bit")
 	t.Run("interactive PTY from a dumb launcher", func(t *testing.T) {

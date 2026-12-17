@@ -14,13 +14,16 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/tuiidle"
 )
 
 const (
-	automationPromptEnvVar   = "GORCA_AUTOMATION_PROMPT"
-	automationExecPathEnvVar = "GORCA_AUTOMATION_AGENT_EXEC"
-	tuiPromptStartupWaitMax  = 6 * time.Second
-	tuiPromptSubmitDelay     = 200 * time.Millisecond
+	automationPromptEnvVar    = "GORCA_AUTOMATION_PROMPT"
+	automationExecPathEnvVar  = "GORCA_AUTOMATION_AGENT_EXEC"
+	tuiPromptStartupWaitMax   = 6 * time.Second
+	tuiPromptSubmitDelay      = 200 * time.Millisecond
+	automationAgentStartGrace = 2 * time.Minute
+	automationObserveLimit    = 6 * time.Hour
 )
 
 type ptyLaunchPlan struct {
@@ -588,10 +591,23 @@ func (svc *AutomationService) observePTYRunCompletion(
 	defer ticker.Stop()
 
 	sawWorkingAfterDispatch := false
-	waitingAlerted := false
-	// hookTurnOpen is true while hooks report a turn begun after dispatch that has not ended.
-	// If the agent or its terminal goes away then, the run was interrupted, not finished.
-	hookTurnOpen := false
+	sawHook := false
+	watchDeadline := time.Now().Add(automationObserveLimit)
+	command := terminalAgentExecutable(normAgent)
+	var missingSince time.Time
+	var screenAt time.Time
+	var screen visibleTerminalSnapshot
+	var probedTurn int64
+	var reportedRuleError bool
+	// Keep the latest observed open turn to distinguish a mid-turn exit from
+	// a receipt that arrives between the last poll and process exit.
+	var hookTurnOpenSince int64
+	latestTurnInterrupted := false
+	latestReply := ""
+	var incarnation string
+	if record, ok := t.loadDiskRecord(handle); ok {
+		incarnation = record.IncarnationID
+	}
 	lastHookSessionID := svc.lookupPTYProviderSessionID(handle, normAgent)
 	defer func() {
 		svc.attachProviderSessionID(&outRun, normAgent, firstNonempty(svc.lookupPTYProviderSessionID(handle, normAgent), lastHookSessionID))
@@ -605,6 +621,10 @@ func (svc *AutomationService) observePTYRunCompletion(
 			}
 			return run, ctx.Err()
 		case <-ticker.C:
+		}
+		now := time.Now()
+		if !now.Before(watchDeadline) {
+			return svc.failObservedAutomation(ctx, run, handle, "watchTimedOut", "GOrca stopped watching this run after 6h without a completion signal.")
 		}
 		if sid := svc.lookupPTYProviderSessionID(handle, normAgent); sid != "" {
 			lastHookSessionID = sid
@@ -624,126 +644,175 @@ func (svc *AutomationService) observePTYRunCompletion(
 
 		// Case A: PTY process exited!
 		if foundSess == nil || !foundSess.IsAlive {
+			exitCode, hasExit := svc.readPTYExitCode(ctx, handle)
+			// The PTY inventory can change before the matching exit frame is delivered.
+			if !hasExit {
+				if missingSince.IsZero() {
+					missingSince = now
+				}
+				if now.Sub(missingSince) < time.Second {
+					continue
+				}
+			}
 			if snap := svc.capturePTYSnapshot(context.Background(), handle); snap != nil {
 				run.OutputSnapshot = snap
 			}
-			if hookTurnOpen {
+			if reply, interrupted, endedAt := svc.s.agentHooks.automationTurnReceipt(handle, incarnation, dispatchedAtMS); endedAt != 0 {
+				latestReply, latestTurnInterrupted = reply, interrupted
+				if endedAt >= hookTurnOpenSince {
+					hookTurnOpenSince = 0
+				}
+			}
+			if hookTurnOpenSince != 0 || latestTurnInterrupted {
 				return svc.markPTYRunInterrupted(run, handle)
 			}
-			if exitCode, hasExit := svc.lookupPTYExitCode(handle); hasExit && exitCode != 0 {
+			if !hasExit {
+				return svc.markPTYRunInterrupted(run, handle)
+			}
+			if exitCode < 0 {
+				return svc.markPTYRunInterrupted(run, handle)
+			}
+			if exitCode != 0 {
 				errMsg := fmt.Sprintf("Agent terminal exited with code %d.", exitCode)
 				run.Status = "dispatch_failed"
 				run.Error = &errMsg
 				return run, errors.New(errMsg)
+			}
+			if strings.TrimSpace(latestReply) != "" {
+				run.OutputSnapshot = &AutomationRunOutputSnapshot{Format: "plain_text", Content: latestReply, CapturedAt: now.UnixMilli()}
 			}
 			run.Status = "completed"
 			run.Error = nil
 			return run, nil
 		}
 
-		// Case B: Authenticated Managed Agent Hook lifecycle!
-		if svc.s.agentHooks != nil {
-			if hooked := svc.s.agentHooks.LookupStatus(*foundSess); hooked != nil {
-				switch hooked.State {
-				case "working", "waiting", "blocked":
-					hookTurnOpen = hooked.TurnEndedAtMS < dispatchedAtMS || hooked.TurnEndedAtMS < hooked.StateStartedAtMS
-				}
-				switch hooked.State {
-				case "working":
-					sawWorkingAfterDispatch = true
-					waitingAlerted = false
-				case "waiting", "blocked":
-					sawWorkingAfterDispatch = true
-					if !waitingAlerted {
-						waitingAlerted = true
-						svc.emitAutomationWaitingAlert(auto, run, wt.ID, paneKey, normAgent, hooked.ToolName)
-					}
-				case "done":
-					// session_start also reports "done" before the agent has run the prompt,
-					// so only a turn seen working or a turn_end after dispatch finishes the run.
-					if sawWorkingAfterDispatch || hooked.TurnEndedAtMS >= dispatchedAtMS {
-						capturedAt := time.Now().UnixMilli()
-						if strings.TrimSpace(hooked.LastAssistantMessage) != "" {
-							run.OutputSnapshot = &AutomationRunOutputSnapshot{
-								Format:     "plain_text",
-								Content:    hooked.LastAssistantMessage,
-								CapturedAt: capturedAt,
-								Truncated:  false,
-							}
-						} else if snap := svc.capturePTYSnapshot(ctx, handle); snap != nil {
-							run.OutputSnapshot = snap
-						}
-						run.Status = "completed"
-						run.Error = nil
-						return run, nil
-					}
-				case "idle":
-					if sawWorkingAfterDispatch && hooked.StateStartedAtMS > dispatchedAtMS {
-						if strings.TrimSpace(hooked.LastAssistantMessage) != "" {
-							run.OutputSnapshot = &AutomationRunOutputSnapshot{
-								Format:     "plain_text",
-								Content:    hooked.LastAssistantMessage,
-								CapturedAt: time.Now().UnixMilli(),
-								Truncated:  false,
-							}
-						} else if snap := svc.capturePTYSnapshot(ctx, handle); snap != nil {
-							run.OutputSnapshot = snap
-						}
-						run.Status = "completed"
-						run.Error = nil
-						return run, nil
-					}
-				}
-				continue
+		incarnation = foundSess.IncarnationID
+		missingSince = time.Time{}
+		hooked := svc.s.agentHooks.LookupStatus(*foundSess)
+		freshTurn := hooked != nil && hooked.TurnEndedAtMS >= dispatchedAtMS && hooked.TurnEndedAtMS != 0
+		frameChanged := (screen.LastTitle != "" && screen.LastTitle != foundSess.LastTitle) ||
+			(screen.AgentStatus != "" && screen.AgentStatus != foundSess.AgentStatus)
+		if now.Sub(screenAt) >= time.Second || frameChanged || (freshTurn && hooked.TurnEndedAtMS != probedTurn) {
+			screenAt = now
+			if freshTurn {
+				probedTurn = hooked.TurnEndedAtMS
 			}
+			probeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+			next, err := t.readVisibleSnapshot(probeCtx, handle, terminalIdleCursorRadius)
+			cancel()
+			screen = next
+			if err != nil {
+				screen = visibleTerminalSnapshot{}
+			}
+			// Hook state can advance while the viewport RPC is in flight.
+			hooked = svc.s.agentHooks.LookupStatus(*foundSess)
+			freshTurn = hooked != nil && hooked.TurnEndedAtMS >= dispatchedAtMS && hooked.TurnEndedAtMS != 0
+			now = time.Now()
 		}
 
-		// Case C: Hookless TUI fallback (`titleTurnTracker` working -> done edge + child-process exit back to shell)
-		rec, hasRec := t.record(*foundSess)
-		if hasRec {
-			det := resolveLiveTerminalAgentForServer(svc.s, *foundSess, rec)
-			if det != nil {
-				switch det.State {
-				case "working":
-					sawWorkingAfterDispatch = true
-					waitingAlerted = false
-				case "waiting", "blocked":
-					sawWorkingAfterDispatch = true
-					if !waitingAlerted {
-						waitingAlerted = true
-						svc.emitAutomationWaitingAlert(auto, run, wt.ID, paneKey, normAgent, det.ToolName)
-					}
-				case "done":
-					if sawWorkingAfterDispatch {
-						if snap := svc.capturePTYSnapshot(ctx, handle); snap != nil {
-							run.OutputSnapshot = snap
-						}
-						run.Status = "completed"
-						run.Error = nil
-						return run, nil
-					}
+		in := terminalIdleInput(*foundSess, screen, normAgent, now.UnixMilli())
+		in.Hook = terminalIdleHook(hooked, dispatchedAtMS, now.UnixMilli(), in.Lines)
+		if hooked != nil {
+			sawHook = true
+			if freshTurn {
+				latestReply, latestTurnInterrupted = hooked.LastAssistantMessage, hooked.TurnInterrupted
+			}
+			switch hooked.State {
+			case "working", "waiting", "blocked":
+				if !freshTurn || hooked.TurnEndedAtMS < hooked.StateStartedAtMS {
+					hookTurnOpenSince = max(dispatchedAtMS, hooked.StateStartedAtMS)
+				} else {
+					hookTurnOpenSince = 0
 				}
-			} else if sawWorkingAfterDispatch {
-				// Foreground agent exited back to interactive shell prompt!
-				if snap := svc.capturePTYSnapshot(ctx, handle); snap != nil {
-					run.OutputSnapshot = snap
-				}
-				if hookTurnOpen {
-					return svc.markPTYRunInterrupted(run, handle)
-				}
-				run.Status = "completed"
-				run.Error = nil
-				return run, nil
 			}
 		}
+		verdict, err := tuiidle.Evaluate(in)
+		if err != nil {
+			if !reportedRuleError {
+				svc.s.logDiag("automation_tui_idle_error", map[string]any{"runId": run.ID, "error": err.Error()})
+				reportedRuleError = true
+			}
+			continue
+		}
+		switch verdict.Kind {
+		case "blocked":
+			return svc.failBlockedAutomation(ctx, auto, run, wt.ID, handle, paneKey, normAgent, verdict.Reason)
+		case "working":
+			sawWorkingAfterDispatch = true
+		}
+		if hooked != nil && hooked.State == "working" {
+			sawWorkingAfterDispatch = true
+		}
+
+		// As in Orca's watcher, a fresh settled hook can finish a pane whose
+		// screen never settles, but only after the held-done window.
+		heldDone := automationHeldDone(hooked, in.Hook, dispatchedAtMS, now.UnixMilli())
+		if freshTurn && (verdict.Ready() || heldDone) {
+			if latestTurnInterrupted {
+				run.OutputSnapshot = svc.capturePTYSnapshot(ctx, handle)
+				return svc.markPTYRunInterrupted(run, handle)
+			}
+			if strings.TrimSpace(latestReply) != "" {
+				run.OutputSnapshot = &AutomationRunOutputSnapshot{Format: "plain_text", Content: latestReply, CapturedAt: now.UnixMilli()}
+			} else {
+				run.OutputSnapshot = svc.capturePTYSnapshot(ctx, handle)
+			}
+			run.Status, run.Error = "completed", nil
+			return run, nil
+		}
+
+		if !sawHook && !sawWorkingAfterDispatch && now.Sub(screenAt) < 200*time.Millisecond && len(in.Lines) != 0 {
+			in.Commands = []string{normAgent, command}
+			if line, err := tuiidle.MissingCommand(in); err == nil && line != "" {
+				return svc.failObservedAutomation(ctx, run, handle, "agentCommandMissing", fmt.Sprintf("Automation agent did not start; this host could not run its command (%s).", line))
+			}
+		}
+		startGraceElapsed := now.UnixMilli()-dispatchedAtMS >= automationAgentStartGrace.Milliseconds()
+		if !sawHook && verdict.Ready() && !in.ShellForeground && (sawWorkingAfterDispatch || startGraceElapsed) {
+			run.OutputSnapshot = svc.capturePTYSnapshot(ctx, handle)
+			run.Status, run.Error = "completed", nil
+			return run, nil
+		}
+		if hooked == nil && sawWorkingAfterDispatch {
+			rec, hasRec := t.record(*foundSess)
+			if in.ShellForeground || (hasRec && sawHook && resolveLiveTerminalAgentForServer(svc.s, *foundSess, rec) == nil) {
+				run.OutputSnapshot = svc.capturePTYSnapshot(ctx, handle)
+				return svc.markPTYRunInterrupted(run, handle)
+			}
+		}
+		if !sawWorkingAfterDispatch && !sawHook && startGraceElapsed {
+			return svc.failObservedAutomation(ctx, run, handle, "agentNeverStarted", "Automation agent never started after the prompt was submitted.")
+		}
 	}
+}
+
+func automationHeldDone(agent *detectedTerminalAgent, hook *tuiidle.Hook, sentAt, now int64) bool {
+	return agent != nil && agent.TurnEndedAtMS != 0 && agent.TurnEndedAtMS >= sentAt &&
+		(agent.State == "done" || agent.State == "idle" || (hook != nil && hook.BackgroundHold)) &&
+		now-agent.TurnEndedAtMS >= (30*time.Second).Milliseconds()
+}
+
+func (svc *AutomationService) failObservedAutomation(ctx context.Context, run AutomationRun, handle, code, message string) (AutomationRun, error) {
+	run.Status = "dispatch_failed"
+	run.ErrorCode = code
+	run.Error = &message
+	run.OutputSnapshot = svc.capturePTYSnapshot(ctx, handle)
+	return run, errors.New(message)
+}
+
+func (svc *AutomationService) failBlockedAutomation(ctx context.Context, auto Automation, run AutomationRun, worktreeID, handle, paneKey, agent, reason string) (AutomationRun, error) {
+	svc.emitAutomationWaitingAlert(auto, run, worktreeID, paneKey, agent, reason)
+	if reason == "agent-hooks-review-prompt" {
+		return svc.failObservedAutomation(ctx, run, handle, "hooksReviewBlocked", "The agent is waiting for someone to review new or changed hooks (\"Hooks need review\"). Open this run and trust them, or remove them. Scheduled runs keep going and succeed once nothing needs review.")
+	}
+	return svc.failObservedAutomation(ctx, run, handle, "", fmt.Sprintf("Automation agent is blocked: %s.", reason))
 }
 
 // markPTYRunInterrupted fails a run whose agent or terminal went away in the middle of a turn.
 // The caller has already stored the terminal's last screen as the run's output.
 func (svc *AutomationService) markPTYRunInterrupted(run AutomationRun, handle string) (AutomationRun, error) {
 	errMsg := "The agent stopped before finishing its turn."
-	if exitCode, hasExit := svc.lookupPTYExitCode(handle); hasExit && exitCode != 0 {
+	if exitCode, hasExit := svc.lookupPTYExitCode(handle); hasExit && exitCode > 0 {
 		errMsg = fmt.Sprintf("The agent stopped before finishing its turn (terminal exited with code %d).", exitCode)
 	}
 	run.Status = "dispatch_failed"
@@ -797,13 +866,50 @@ func (svc *AutomationService) RecordPTYExitFromFrame(sessionID string, payload j
 	if svc == nil || sessionID == "" || len(payload) == 0 {
 		return
 	}
-	var p struct {
-		ExitCode *int `json:"exitCode"`
+	var cause ptyhost.ExitCause
+	if json.Unmarshal(payload, &cause) == nil {
+		if code, ok := automationPTYExitCode(&cause); ok {
+			svc.RecordPTYExitCode(sessionID, code)
+		}
 	}
-	if json.Unmarshal(payload, &p) != nil || p.ExitCode == nil {
-		return
+}
+
+func automationPTYExitCode(cause *ptyhost.ExitCause) (int, bool) {
+	switch {
+	case cause == nil:
+		return 0, false
+	case cause.Closed:
+		return -1, true
+	case cause.Signal != nil && *cause.Signal > 0:
+		return -*cause.Signal, true
+	case cause.ExitCode != nil:
+		return *cause.ExitCode, true
+	default:
+		return 0, false
 	}
-	svc.RecordPTYExitCode(sessionID, *p.ExitCode)
+}
+
+func (svc *AutomationService) readPTYExitCode(ctx context.Context, handle string) (int, bool) {
+	if code, ok := svc.lookupPTYExitCode(handle); ok {
+		return code, true
+	}
+	t := svc.s.terminal
+	if t == nil || t.host == nil {
+		return 0, false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	raw, err := t.host.Snapshot(probeCtx, handle, 1)
+	if err != nil {
+		return 0, false
+	}
+	var snap struct {
+		Exit *ptyhost.ExitCause `json:"exit"`
+	}
+	if json.Unmarshal(raw, &snap) != nil {
+		return 0, false
+	}
+	return automationPTYExitCode(snap.Exit)
 }
 
 func (svc *AutomationService) RecordPTYExitCode(sessionID string, code int) {

@@ -223,6 +223,17 @@ func (svc *AutomationService) sweepFinishedAutomationTerminals(
 				continue
 			}
 
+			sess, alive := liveSessions[handle]
+			if !alive || r.Status != "completed" || svc.runPaneHoldsLiveWork(sess) {
+				keptPanes++
+				continue
+			}
+			// Claim before closing so a new client input cannot start work
+			// between the unused check and the PTY kill.
+			if !svc.s.inputGate.claimUnused(handle) {
+				keptPanes++
+				continue
+			}
 			runMutated := false
 			normAg, _ := NormalizeAutomationAgentID(auto.AgentID)
 			if sid := svc.lookupPTYProviderSessionID(handle, normAg); sid != "" && (r.Usage == nil || r.Usage.ProviderSessionID == nil || *r.Usage.ProviderSessionID == "") {
@@ -239,8 +250,17 @@ func (svc *AutomationService) sweepFinishedAutomationTerminals(
 				_ = svc.saveRunMutation(ctx, store, profileID, r)
 			}
 
-			svc.closeRunTerminalTab(ctx, r, handle, paneKey)
-			clearedRunIDs[r.ID] = true
+			if (svc.s.mux != nil && svc.s.mux.HasActiveUnpausedViewer(handle)) || svc.runPaneHoldsLiveWork(sess) {
+				svc.s.inputGate.releaseRetirement(handle)
+				keptPanes++
+				continue
+			}
+			if svc.closeRunTerminalTab(ctx, r, handle, paneKey) {
+				clearedRunIDs[r.ID] = true
+				svc.s.logDiag("automation_terminal_retired", map[string]any{"runId": r.ID, "terminal": handle})
+			} else {
+				svc.s.inputGate.releaseRetirement(handle)
+			}
 		}
 	}
 
@@ -261,7 +281,17 @@ func (svc *AutomationService) sweepFinishedAutomationTerminals(
 	}
 }
 
-func (svc *AutomationService) closeRunTerminalTab(ctx context.Context, run AutomationRun, handle, paneKey string) {
+func (svc *AutomationService) runPaneHoldsLiveWork(sess ptyhost.Session) bool {
+	agent := svc.s.agentHooks.LookupStatus(sess)
+	if agent == nil {
+		if rec, ok := svc.s.terminal.record(sess); ok {
+			agent = resolveLiveTerminalAgentForServer(svc.s, sess, rec)
+		}
+	}
+	return agent != nil && agent.State != "done" && agent.State != "idle"
+}
+
+func (svc *AutomationService) closeRunTerminalTab(ctx context.Context, run AutomationRun, handle, paneKey string) bool {
 	tabID := ""
 	leafID := ""
 	if parts := strings.SplitN(paneKey, ":", 2); len(parts) == 2 {
@@ -279,17 +309,17 @@ func (svc *AutomationService) closeRunTerminalTab(ctx context.Context, run Autom
 			Method: "session.tabs.close",
 			Params: closeTabRaw,
 		}); rpcErr == nil {
-			return
+			return true
 		}
+		return false
 	}
 	closeRaw, _ := json.Marshal(map[string]string{"terminal": handle})
-	if _, rpcErr := svc.s.closeOwnedTerminal(ctx, nil, localrpc.Request{
+	_, rpcErr := svc.s.closeOwnedTerminal(ctx, nil, localrpc.Request{
 		ID:     "auto-retire-pty-" + run.ID,
 		Method: "terminal.close",
 		Params: closeRaw,
-	}); rpcErr != nil && svc.s.terminal != nil && svc.s.terminal.host != nil {
-		_ = svc.s.terminal.host.Kill(ctx, handle)
-	}
+	})
+	return rpcErr == nil
 }
 
 // pruneCleanAutomationWorktrees enforces the Hardened 6-Gate Clean `new_per_run` Worktree Auto-Pruner.

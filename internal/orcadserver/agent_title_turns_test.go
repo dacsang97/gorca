@@ -49,6 +49,24 @@ func TestHooklessAgentRestsIdleUntilATurnEnds(t *testing.T) {
 	expect("agent title returns at rest", "✳ Third task", "done")
 }
 
+func TestTerminalRenameDoesNotSupplyAgentEvidence(t *testing.T) {
+	s := &runtimeServer{}
+	sess := ptyhost.Session{SessionID: "term_renamed", IsAlive: true, LastTitle: "✳ Claude Code"}
+	rec := orcarpc.TerminalInfo{Title: "bash", CustomTitle: "bash"}
+	if det := resolveLiveTerminalAgentForServer(s, sess, rec); det == nil || det.AgentType != "claude" {
+		t.Fatalf("live PTY title lost after rename: %+v", det)
+	}
+
+	rec.Title, rec.CustomTitle = sess.LastTitle, sess.LastTitle
+	sess.LastTitle = ""
+	for _, status := range []string{"", `{"state":"working"}`} {
+		sess.AgentStatus = status
+		if det := resolveLiveTerminalAgentForServer(s, sess, rec); det != nil {
+			t.Fatalf("custom title supplied agent identity with OSC %q: %+v", status, det)
+		}
+	}
+}
+
 // Title changes from the PTY host's meta events arm completion even when nobody polls the
 // pane while the turn runs.
 func TestTitleTurnTrackerFollowsMetaFrames(t *testing.T) {

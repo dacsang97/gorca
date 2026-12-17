@@ -3,7 +3,6 @@ package agenthooks
 import (
 	"bytes"
 	"encoding/json"
-	"os"
 	"strings"
 	"unicode/utf8"
 )
@@ -37,7 +36,7 @@ func readLastTranscriptText(transcriptPath string, extract func(line string) str
 // at the first line extract accepts. Errors, a shrinking file, and an exhausted budget all
 // count as "not found".
 func scanFileLinesBackward(path string, chunkBytes, maxScanBytes int64, extract func(line string) string) string {
-	f, err := os.Open(path)
+	f, err := openTranscript(path)
 	if err != nil {
 		return ""
 	}
