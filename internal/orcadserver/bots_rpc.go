@@ -9,13 +9,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
