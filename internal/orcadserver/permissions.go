@@ -32,10 +32,21 @@ var runtimePairedStandardPerms = map[methodPermission]bool{
 	permDeviceSelf:    true,
 }
 
-// extensionPermissionTable covers Gorca-specific RPC methods.
+// extensionPermissionTable covers Gorca-specific RPC methods: names the pinned Orca reference
+// catalog (tests/e2e/testdata/orcad-reference.json / catalog_methods_gen.go) does not know.
+// A GOrca-only bots.* method is registered here with its permission (and in isMobileAllowedMethod
+// when phones may call it); dispatchBotsDomain must handle every bots.* entry. Tested by
+// TestEveryExtensionBotsMethodIsDispatched.
 var extensionPermissionTable = map[string]methodPermission{
 	"rpc.readStagedReply":   permPublic,
 	"files.renameNoClobber": permWorkspace,
+
+	// GOrca-only bots RPCs (implemented in bots_rpc.go and the bots domain dispatchers).
+	"bots.home.restore":         permWorkspace,
+	"bots.import.orca":          permWorkspace,
+	"bots.import.roots":         permWorkspace,
+	"bots.groups.turnRows":      permWorkspace,
+	"bots.items.owner.reassign": permWorkspace,
 
 	// `orca debug` reads logs and runtime state of this computer. Paired
 	// desktops may call it while Developer Mode is on; phones never may.
@@ -72,6 +83,9 @@ func permissionForMethod(method string) methodPermission {
 	return permWorkspace
 }
 
+// isMobileAllowedMethod is the explicit mobile allowlist for methods outside the pinned Orca
+// catalog. Catalogued methods use their MobileAllow bit; GOrca-only bots.* methods that phones may
+// call (registered in extensionPermissionTable) must be listed in the switch below.
 func isMobileAllowedMethod(method string) bool {
 	switch method {
 	case "agentSession.subscribeAvailability", "rpc.readStagedReply", "ui.setWorkspaceNotificationMuted":

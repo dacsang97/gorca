@@ -618,9 +618,10 @@ func (s *runtimeServer) botNotifies(sessionID, kind string) bool {
 
 // ---------- making and finding chats ----------
 
-// botLaunchPermissionMode re-checks the record's mode at every chat start.
+// botLaunchPermissionMode re-checks the record's mode at every chat start (against the bot's
+// agent: a mode the agent does not offer never launches).
 func botLaunchPermissionMode(b botRecord) string {
-	if pm := botString(b, "permissionMode"); validBotPermissionMode(pm) {
+	if pm := botString(b, "permissionMode"); validBotPermissionModeFor(botString(b, "agent"), pm) {
 		return pm
 	}
 	return "default"
@@ -903,11 +904,11 @@ var (
 )
 
 // validBotOption: the session options a bot chat may carry (codex reads them as TOML on its
-// command line, so only plain values pass).
-func validBotOption(key, value string) bool {
+// command line, so only plain values pass). Permission modes are per agent.
+func validBotOption(agent, key, value string) bool {
 	switch key {
 	case "permissionMode":
-		return validBotPermissionMode(value)
+		return validBotPermissionModeFor(agent, value)
 	case "effort":
 		return value == "" || botEfforts[value]
 	case "model":

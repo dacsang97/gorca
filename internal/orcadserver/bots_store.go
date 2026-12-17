@@ -33,6 +33,51 @@ const (
 // botAgents are the agents a GOrca bot can run on: the ones GOrca's structured sessions support.
 var botAgents = []string{"claude", "codex", "omp"}
 
+// botPermissionModesByAgent is the one table of permission modes each bot agent offers.
+// The first entry is the default (Ask for approval). fullAccess stays off omp: an omp bot always
+// asks for every tool call (agent_sessions_omp.go), and codex bot chats keep their workspace
+// sandbox until that launch path grows a full-access mode.
+var botPermissionModesByAgent = map[string][]string{
+	"claude": {"default", "acceptEdits", "plan", "fullAccess"},
+	"codex":  {"default", "acceptEdits", "plan"},
+	"omp":    {"default", "acceptEdits", "plan"},
+}
+
+// botPermissionModesFor returns a copy of the modes agent offers, or nil for an unknown agent.
+func botPermissionModesFor(agent string) []string {
+	modes, ok := botPermissionModesByAgent[agent]
+	if !ok {
+		return nil
+	}
+	return append([]string(nil), modes...)
+}
+
+// validBotPermissionModeFor reports whether agent offers mode for a bot.
+func validBotPermissionModeFor(agent, mode string) bool {
+	for _, m := range botPermissionModesByAgent[agent] {
+		if m == mode {
+			return true
+		}
+	}
+	return false
+}
+
+// botPermissionModesText is "default, acceptEdits, plan" for error messages, listing every mode
+// any bot agent may use.
+func botPermissionModesText() string {
+	seen := map[string]bool{}
+	var all []string
+	for _, agent := range botAgents {
+		for _, m := range botPermissionModesByAgent[agent] {
+			if !seen[m] {
+				seen[m] = true
+				all = append(all, m)
+			}
+		}
+	}
+	return strings.Join(all[:len(all)-1], ", ") + " or " + all[len(all)-1]
+}
+
 type botRecord = map[string]any
 
 type botDomains struct {

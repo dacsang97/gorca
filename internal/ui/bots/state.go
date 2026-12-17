@@ -20,15 +20,82 @@ const KeyShownFor = 45 * time.Second
 // app (one run from a disk image or another folder, or Linux).
 const NoDesktopNote = "Orca does not recognise this GOrca app as yours (install it in Applications from the release), so it will not run these here. Approve tools, set prechecks, see or change webhook keys and move the listener on your paired phone."
 
-// Tabs of a bot's page.
+// Tabs of a bot's page. Chats, Automations and Connectors are placeholders in phase 1; later
+// phases fill their loaders and views.
 const (
 	TabChat = iota
+	TabChats
 	TabItems
+	TabAutomations
+	TabConnectors
 	TabApprovals
 	TabSettings
 )
 
-var TabNames = []string{"Chat", "Items", "Approvals", "Settings"}
+var TabNames = []string{"Chat", "Chats", "Items", "Automations", "Connectors", "Approvals", "Settings"}
+
+// AgentChoices is what orcad's bots.agentChoices says about choosing an agent and permission mode:
+// the agents a bot may run on, the default agent, and each agent's offered permission modes.
+type AgentChoices struct {
+	Agents          []string
+	DefaultAgent    string
+	PermissionModes map[string][]string
+}
+
+// AgentChoicesFrom reads bots.agentChoices's answer; nil when it names no agents (or did not
+// load), so the UI keeps the stored agent and mode visible instead of guessing.
+func AgentChoicesFrom(v any) *AgentChoices {
+	var raw struct {
+		Agents          []string            `json:"agents"`
+		DefaultAgent    string              `json:"defaultAgent"`
+		PermissionModes map[string][]string `json:"permissionModes"`
+	}
+	DecodeInto(v, &raw)
+	if len(raw.Agents) == 0 {
+		return nil
+	}
+	c := &AgentChoices{
+		Agents:          append([]string(nil), raw.Agents...),
+		DefaultAgent:    raw.DefaultAgent,
+		PermissionModes: make(map[string][]string, len(raw.Agents)),
+	}
+	if c.DefaultAgent == "" {
+		c.DefaultAgent = c.Agents[0]
+	}
+	for _, agent := range c.Agents {
+		modes := raw.PermissionModes[agent]
+		if len(modes) == 0 {
+			modes = []string{"default"}
+		}
+		c.PermissionModes[agent] = append([]string(nil), modes...)
+	}
+	return c
+}
+
+// AgentOptions is the agents a bot may run on; before choices load, the bot's stored agent is the
+// only option (read-only). A new slice is returned for the caller to extend.
+func (s *State) AgentOptions(b Bot) []string {
+	if s.AgentChoices != nil && len(s.AgentChoices.Agents) > 0 {
+		return append([]string(nil), s.AgentChoices.Agents...)
+	}
+	if b.Agent != "" {
+		return []string{b.Agent}
+	}
+	return nil
+}
+
+// PermissionModesFor is the modes agent offers; nil when choices have not loaded or do not name
+// the agent (the caller keeps the stored mode visible).
+func (s *State) PermissionModesFor(agent string) []string {
+	if s.AgentChoices == nil {
+		return nil
+	}
+	modes := s.AgentChoices.PermissionModes[agent]
+	if len(modes) == 0 {
+		return nil
+	}
+	return append([]string(nil), modes...)
+}
 
 type Bot struct {
 	ID             string
@@ -144,22 +211,42 @@ type Detail struct {
 	Hooks       []Hook
 	Listener    Listener
 	Automations []Automation
+	Loaded      map[string]bool // tab name -> per-bot data for that tab was loaded
+}
+
+func tabKey(tab int) string {
+	if tab >= 0 && tab < len(TabNames) {
+		return TabNames[tab]
+	}
+	return strconv.Itoa(tab)
+}
+
+// TabLoaded reports whether tab's per-bot data was loaded.
+func (d *Detail) TabLoaded(tab int) bool { return d.Loaded[tabKey(tab)] }
+
+// MarkTabLoaded records that tab's per-bot data was loaded.
+func (d *Detail) MarkTabLoaded(tab int) {
+	if d.Loaded == nil {
+		d.Loaded = map[string]bool{}
+	}
+	d.Loaded[tabKey(tab)] = true
 }
 
 type State struct {
-	Bots        []Bot
-	SelectedID  string
-	Tab         int
-	Details     map[string]*Detail
-	Loading     bool
-	Err         string
-	Unavailable string // why this machine's bots can't be managed from here
-	Busy        map[string]bool
-	Revealed    map[string]string    // hook id -> key shown this once
-	NewKeys     map[string]string    // hook id -> generated key shown this once
-	KeysShownAt map[string]time.Time // hook id -> when its key was shown
-	IsDesktop   bool                 // orcad knows this GOrca as the owner's app (else: the phone does these)
-	Applied     uint64               // the newest refresh taken in, so an older one never overwrites it
+	Bots         []Bot
+	AgentChoices *AgentChoices // agents, default agent and per-agent permission modes
+	SelectedID   string
+	Tab          int
+	Details      map[string]*Detail
+	Loading      bool
+	Err          string
+	Unavailable  string // why this machine's bots can't be managed from here
+	Busy         map[string]bool
+	Revealed     map[string]string    // hook id -> key shown this once
+	NewKeys      map[string]string    // hook id -> generated key shown this once
+	KeysShownAt  map[string]time.Time // hook id -> when its key was shown
+	IsDesktop    bool                 // orcad knows this GOrca as the owner's app (else: the phone does these)
+	Applied      uint64               // the newest refresh taken in, so an older one never overwrites it
 
 	NameDraft      string
 	NameDraftFor   string
@@ -265,12 +352,13 @@ func (s *State) ExpireKeys(now time.Time) bool {
 // Refresh is what one reload of orcad's answers brings. Details holds only the bots whose own
 // pages (items, tools, webhooks) were reloaded; Automations and Listener are read once for all.
 type Refresh struct {
-	Seq         uint64
-	IsDesktop   bool
-	Bots        []Bot
-	Details     map[string]*Detail
-	Automations map[string][]Automation // by bot; nil when not read
-	Listener    *Listener
+	Seq          uint64
+	IsDesktop    bool
+	Bots         []Bot
+	AgentChoices *AgentChoices // shared; nil when not read
+	Details      map[string]*Detail
+	Automations  map[string][]Automation // by bot; nil when not read
+	Listener     *Listener
 }
 
 // Apply takes a reload in unless a newer one already was; true when it did.
@@ -280,15 +368,25 @@ func (s *State) Apply(r Refresh) bool {
 	}
 	s.Applied = r.Seq
 	s.IsDesktop = r.IsDesktop
+	if r.AgentChoices != nil {
+		s.AgentChoices = r.AgentChoices
+	}
 	s.SetBots(r.Bots)
 	next := make(map[string]*Detail, len(r.Bots))
 	for _, b := range r.Bots {
-		d := &Detail{}
+		d := &Detail{Loaded: map[string]bool{}}
 		if old := s.Details[b.ID]; old != nil {
 			*d = *old
+			d.Loaded = map[string]bool{}
+			for k, v := range old.Loaded {
+				d.Loaded[k] = v
+			}
 		}
 		if nd := r.Details[b.ID]; nd != nil {
 			d.Items, d.Tools, d.HostMcpNote, d.Hooks = nd.Items, nd.Tools, nd.HostMcpNote, nd.Hooks
+			for k, v := range nd.Loaded {
+				d.Loaded[k] = v
+			}
 		}
 		if r.Automations != nil {
 			d.Automations = r.Automations[b.ID]

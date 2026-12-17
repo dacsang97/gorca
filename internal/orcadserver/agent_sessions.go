@@ -2063,11 +2063,11 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			}
 			return refusal, nil, true
 		}
-		if rec.Bot != nil && p.Key == "permissionMode" && !validBotPermissionMode(p.Value) {
+		if rec.Bot != nil && p.Key == "permissionMode" && !validBotPermissionModeFor(rec.Agent, p.Value) {
 			m.mu.Unlock()
-			return nil, rpcError("bot_permission_mode_not_allowed", "Bot chats run in default, acceptEdits or plan permission mode"), true
+			return nil, rpcError("bot_permission_mode_not_allowed", "Bot chats run in "+botPermissionModesText()+" permission mode for their agent"), true
 		}
-		if rec.Bot != nil && !validBotOption(p.Key, p.Value) {
+		if rec.Bot != nil && !validBotOption(rec.Agent, p.Key, p.Value) {
 			m.mu.Unlock()
 			return nil, rpcError("bot_option_not_allowed", "Bot chats take only model, effort (low, medium, high, xhigh) and an allowed permission mode"), true
 		}
@@ -2595,7 +2595,7 @@ func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID stri
 	if rec.Bot != nil {
 		// A bot chat's mode comes from its bot's record, re-checked; never from the session's options.
 		permOpt = botPreface.permissionMode
-		if !validBotPermissionMode(permOpt) {
+		if !validBotPermissionModeFor(agent, permOpt) {
 			permOpt = "default"
 		}
 	}
@@ -4853,13 +4853,13 @@ var _ = slices.Clone[[]string]
 // reads only the user's own settings (not the project settings a bot could write in its home).
 func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID string, botSession bool, botHome string) []string {
 	if botSession {
-		if !validBotPermissionMode(permOpt) {
+		if !validBotPermissionModeFor(agent, permOpt) {
 			permOpt = "default"
 		}
-		if !validBotOption("model", modelOpt) {
+		if !validBotOption(agent, "model", modelOpt) {
 			modelOpt = ""
 		}
-		if !validBotOption("effort", effortOpt) {
+		if !validBotOption(agent, "effort", effortOpt) {
 			effortOpt = ""
 		}
 	}
@@ -4878,7 +4878,11 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 		if botSession {
 			// Only the user's own settings, an explicit mode (never the owner's defaultMode), no
 			// allow rules of the bot's own, and no edits to what the agent loads in its home.
-			args = append(args, "--setting-sources", "user", "--settings", botClaudeSettings(botHome), "--permission-mode", permOpt)
+			mode := permOpt
+			if mode == "fullAccess" {
+				mode = "bypassPermissions" // claude's own name for full access
+			}
+			args = append(args, "--setting-sources", "user", "--settings", botClaudeSettings(botHome), "--permission-mode", mode)
 		}
 		if modelOpt != "" {
 			args = append(args, "--model", modelOpt)

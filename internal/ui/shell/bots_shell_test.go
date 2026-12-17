@@ -29,6 +29,15 @@ func sampleBotsApp(t *testing.T) *App {
 		"tidyUp":        map[string]any{"on": true}, "lookAround": map[string]any{"on": true, "every": "twice-daily"},
 	})
 	beta := bots.BotFromRecord(map[string]any{"id": "b2", "name": "Beta", "agent": "codex", "paused": true})
+	app.Bots.AgentChoices = &bots.AgentChoices{
+		Agents:       []string{"claude", "codex", "omp"},
+		DefaultAgent: "claude",
+		PermissionModes: map[string][]string{
+			"claude": {"default", "acceptEdits", "plan", "fullAccess"},
+			"codex":  {"default", "acceptEdits", "plan"},
+			"omp":    {"default", "acceptEdits", "plan"},
+		},
+	}
 	app.Bots.SetBots([]bots.Bot{alpha, beta})
 	app.Bots.Details = map[string]*bots.Detail{
 		"b1": {
@@ -167,6 +176,142 @@ func TestAutomationsAreGroupedByBot(t *testing.T) {
 	})
 	if len(got["b1"]) != 2 || got["b1"][0].Precheck != "true" || len(got["b2"]) != 1 || len(got) != 2 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// renderBotSettings renders one bot's Settings page with recording callbacks.
+func renderBotSettings(t *testing.T, b bots.Bot, choices *bots.AgentChoices) (*bots.State, *[]string, *[]string, *ui.Tester) {
+	t.Helper()
+	s := bots.NewState()
+	s.AgentChoices = choices
+	s.SetBots([]bots.Bot{b})
+	s.SelectedID = b.ID
+	s.Tab = bots.TabSettings
+	var agentCalls, modeCalls []string
+	cb := bots.Callbacks{
+		Palette:       theme.Dark,
+		OnSetAgent:    func(_ bots.Bot, agent string) { agentCalls = append(agentCalls, agent) },
+		OnSetPermMode: func(_ bots.Bot, mode string) { modeCalls = append(modeCalls, mode) },
+	}
+	tester := ui.NewTester(func(c *ui.Context) { bots.Render(c, s, cb) }, 1280, 800)
+	return s, &agentCalls, &modeCalls, tester
+}
+
+func sampleAgentChoices() *bots.AgentChoices {
+	return &bots.AgentChoices{
+		Agents:       []string{"claude", "codex", "omp"},
+		DefaultAgent: "claude",
+		PermissionModes: map[string][]string{
+			"claude": {"default", "acceptEdits", "plan", "fullAccess"},
+			"codex":  {"default", "acceptEdits", "plan"},
+			"omp":    {"default", "acceptEdits", "plan"},
+		},
+	}
+}
+
+// (a) Opening Settings for an omp bot neither rewrites it nor fires OnSetAgent.
+func TestBotsSettingsDoNotRewriteAnOmpBot(t *testing.T) {
+	b := bots.Bot{ID: "b1", Name: "Ops", Agent: "omp", PermissionMode: "default", ItemsStale: "7"}
+	s, agentCalls, modeCalls, tester := renderBotSettings(t, b, sampleAgentChoices())
+	tester.Frame()
+	tester.Frame()
+	if len(*agentCalls) != 0 || len(*modeCalls) != 0 {
+		t.Fatalf("render fired writes: agents=%v modes=%v", *agentCalls, *modeCalls)
+	}
+	if s.Bots[0].Agent != "omp" {
+		t.Fatalf("omp bot became %q", s.Bots[0].Agent)
+	}
+	if texts := strings.Join(tester.Texts(), "\n"); !strings.Contains(texts, "omp") {
+		t.Fatalf("omp option not drawn:\n%s", texts)
+	}
+}
+
+// And the shell's own Settings screen leaves an omp bot as omp after frames.
+func TestBotsShellOmpSettingsStayOmp(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.Bots.SetBots([]bots.Bot{{ID: "b3", Name: "Gamma", Agent: "omp", PermissionMode: "default", ItemsStale: "7"}})
+	app.Bots.SelectedID = "b3"
+	app.Bots.Tab = bots.TabSettings
+	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1280, 800)
+	tester.Frame()
+	tester.Frame()
+	if got := app.Bots.Selected().Agent; got != "omp" {
+		t.Fatalf("shell rewrote omp to %q", got)
+	}
+	if texts := strings.Join(tester.Texts(), "\n"); !strings.Contains(texts, "omp") {
+		t.Fatalf("omp not shown:\n%s", texts)
+	}
+}
+
+// (b) Changing agent fires OnSetAgent only on a click of the new agent.
+func TestBotsSettingsAgentChangeFiresOnlyOnClick(t *testing.T) {
+	b := bots.Bot{ID: "b1", Name: "Ops", Agent: "omp", PermissionMode: "default", ItemsStale: "7"}
+	_, agentCalls, modeCalls, tester := renderBotSettings(t, b, sampleAgentChoices())
+	tester.Frame()
+	if len(*agentCalls) != 0 {
+		t.Fatalf("agent changed during render: %v", *agentCalls)
+	}
+	if err := tester.Click("claude"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if len(*agentCalls) != 1 || (*agentCalls)[0] != "claude" {
+		t.Fatalf("after clicking claude: agents=%v", *agentCalls)
+	}
+	if len(*modeCalls) != 0 {
+		t.Fatalf("agent click touched permission mode: %v", *modeCalls)
+	}
+	// The callback did not update the bot (the shell reloads it): no repeat write on redraw.
+	tester.Frame()
+	if len(*agentCalls) != 1 {
+		t.Fatalf("redraw fired again: %v", *agentCalls)
+	}
+}
+
+// (c) A stored permission mode the choices do not offer is shown read-only and not rewritten.
+func TestBotsSettingsUnknownPermissionModeIsNotRewritten(t *testing.T) {
+	b := bots.Bot{ID: "b1", Name: "Odd", Agent: "claude", PermissionMode: "customMode", ItemsStale: "7"}
+	s, agentCalls, modeCalls, tester := renderBotSettings(t, b, sampleAgentChoices())
+	tester.Frame()
+	tester.Frame()
+	if len(*modeCalls) != 0 || len(*agentCalls) != 0 {
+		t.Fatalf("render fired writes: modes=%v agents=%v", *modeCalls, *agentCalls)
+	}
+	if s.Bots[0].PermissionMode != "customMode" {
+		t.Fatalf("unknown mode became %q", s.Bots[0].PermissionMode)
+	}
+	if texts := strings.Join(tester.Texts(), "\n"); !strings.Contains(texts, "customMode (not offered)") {
+		t.Fatalf("unknown mode not shown read-only:\n%s", texts)
+	}
+	// An explicit click on an offered mode does change it.
+	if err := tester.Click("plan"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if len(*modeCalls) != 1 || (*modeCalls)[0] != "plan" {
+		t.Fatalf("after clicking plan: modes=%v", *modeCalls)
+	}
+}
+
+// A mode that is offered for the bot's agent is written only when clicked, and fullAccess is
+// offered for claude only.
+func TestBotsSettingsPermissionModesFollowAgentChoices(t *testing.T) {
+	b := bots.Bot{ID: "b1", Name: "Claude bot", Agent: "claude", PermissionMode: "default", ItemsStale: "7"}
+	_, _, modeCalls, tester := renderBotSettings(t, b, sampleAgentChoices())
+	tester.Frame()
+	all := strings.Join(tester.Texts(), "\n")
+	if !strings.Contains(all, "fullAccess") {
+		t.Fatalf("claude fullAccess missing:\n%s", all)
+	}
+	if len(*modeCalls) != 0 {
+		t.Fatalf("render fired mode write: %v", *modeCalls)
+	}
+	b.Agent = "omp"
+	_, _, ompModeCalls, ompTester := renderBotSettings(t, b, sampleAgentChoices())
+	ompTester.Frame()
+	ompAll := strings.Join(ompTester.Texts(), "\n")
+	if strings.Contains(ompAll, "fullAccess") || len(*ompModeCalls) != 0 {
+		t.Fatalf("omp offered fullAccess or wrote: %v\n%s", *ompModeCalls, ompAll)
 	}
 }
 

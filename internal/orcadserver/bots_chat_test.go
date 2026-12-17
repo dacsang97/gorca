@@ -462,6 +462,22 @@ func TestBotChatPermissionModeNeverBypasses(t *testing.T) {
 	}
 }
 
+func TestBotFullAccessIsOnlyWhereTheAgentOffersIt(t *testing.T) {
+	claude := strings.Join(relayAgentArgs("claude", "", "", "fullAccess", nil, "", true, "/home/bot"), " ")
+	if !strings.Contains(claude, "--permission-mode bypassPermissions") || strings.Contains(claude, "--dangerously-skip-permissions") {
+		t.Fatalf("claude fullAccess args: %s", claude)
+	}
+	for _, agent := range []string{"codex", "omp"} {
+		args := strings.Join(relayAgentArgs(agent, "", "", "fullAccess", nil, "", true, "/home/bot"), " ")
+		if strings.Contains(args, "dangerously") || strings.Contains(args, "bypassPermissions") || strings.Contains(args, "--full-auto") {
+			t.Fatalf("%s fullAccess must fall back to asking: %s", agent, args)
+		}
+	}
+	if !validBotPermissionModeFor("claude", "fullAccess") || validBotPermissionModeFor("codex", "fullAccess") || validBotPermissionModeFor("omp", "fullAccess") {
+		t.Fatal("fullAccess support map is wrong")
+	}
+}
+
 func TestBotClosedChatsTakeNoTurns(t *testing.T) {
 	e := newBotChatEnv(t)
 	bot := e.mustCall(t, "bots.create", map[string]any{"name": "Closer"})["bot"].(map[string]any)

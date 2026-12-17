@@ -93,10 +93,10 @@ func (s *runtimeServer) readOnlyRunRefusal(req localrpc.Request) *orcarpc.RPCErr
 // lookAroundAgentArgs is a look's claude command line: read-only, whatever the bot's own setting;
 // nil for any other agent.
 func lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, botHome, orcadRoot string) []string {
-	if !validBotOption("model", modelOpt) {
+	if !validBotOption(agent, "model", modelOpt) {
 		modelOpt = ""
 	}
-	if !validBotOption("effort", effortOpt) {
+	if !validBotOption(agent, "effort", effortOpt) {
 		effortOpt = ""
 	}
 	if agent == "claude" {

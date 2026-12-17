@@ -110,7 +110,11 @@ func normalizeImportedBot(b botRecord) bool {
 		changed = true
 	}
 	if pm, ok := b["permissionMode"]; ok {
-		if s, _ := pm.(string); !validBotPermissionMode(s) {
+		agent := botString(b, "agent")
+		if !isBotAgent(agent) {
+			agent = botAgents[0]
+		}
+		if s, _ := pm.(string); !validBotPermissionModeFor(agent, s) {
 			delete(b, "permissionMode")
 			changed = true
 		}

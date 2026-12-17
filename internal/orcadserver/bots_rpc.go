@@ -172,14 +172,17 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		return s.botsRoster(ctx, enabled)
 	case "bots.agentChoices":
 		choices := make([]map[string]any, 0, len(botAgents))
+		permissionModes := make(map[string]any, len(botAgents))
 		for _, a := range botAgents {
 			choices = append(choices, map[string]any{"agent": a})
+			permissionModes[a] = botPermissionModesFor(a)
 		}
 		return map[string]any{
-			"agents":        append([]string(nil), botAgents...),
-			"defaultAgent":  botAgents[0],
-			"newChatAgents": choices,
-			"unavailable":   map[string]any{},
+			"agents":          append([]string(nil), botAgents...),
+			"defaultAgent":    botAgents[0],
+			"newChatAgents":   choices,
+			"permissionModes": permissionModes,
+			"unavailable":     map[string]any{},
 		}, nil, true
 	case "bots.create":
 		out, err := s.botsCreate(ctx, req.Params)
@@ -577,8 +580,8 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		b["importedFrom"] = from
 	}
 	if pm := strings.TrimSpace(p.PermissionMode); pm != "" {
-		if !validBotPermissionMode(pm) {
-			return nil, botErr("invalid_argument", "Bots run in default, acceptEdits or plan permission mode")
+		if !validBotPermissionModeFor(agent, pm) {
+			return nil, botErr("invalid_argument", "Permission mode "+pm+" is not available for bot agent "+agent)
 		}
 		b["permissionMode"] = pm
 	}
@@ -796,8 +799,12 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 				return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
 			}
 		case "permissionMode":
-			if pm, _ := v.(string); v != nil && !validBotPermissionMode(pm) {
-				return nil, botErr("invalid_argument", "Bots run in default, acceptEdits or plan permission mode")
+			if pm, _ := v.(string); v != nil {
+				// The effective agent may be the one this same update sets (agent sorts before
+				// permissionMode); the combined check after the loop catches the other order.
+				if !validBotPermissionModeFor(botString(next, "agent"), pm) {
+					return nil, botErr("invalid_argument", "Bots run in "+botPermissionModesText()+" permission mode for their agent")
+				}
 			}
 		case "itemsStale":
 			// A positive whole number of days, or "never"; null clears it (the default week).
@@ -854,6 +861,13 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		} else {
 			next[k] = v
 		}
+	}
+	pm := botString(next, "permissionMode")
+	if pm == "" {
+		pm = "default"
+	}
+	if !validBotPermissionModeFor(botString(next, "agent"), pm) {
+		return nil, botErr("invalid_argument", "Permission mode "+pm+" is not available for bot agent "+botString(next, "agent"))
 	}
 	next["updatedAt"] = nowMillis()
 	root, err := s.botsRoot()
@@ -1081,12 +1095,6 @@ func removeBotHome(botsRoot, home, botID string) error {
 	defer br.Close()
 	return rootErr(br.RemoveAll(filepath.Base(home)))
 }
-
-// botPermissionModes are the modes a bot may run in for now; bypassing permissions waits for the
-// phase that runs bots unattended and its owner's decision.
-var botPermissionModes = map[string]bool{"default": true, "acceptEdits": true, "plan": true}
-
-func validBotPermissionMode(mode string) bool { return botPermissionModes[mode] }
 
 // botsHomeRestore gives a GOrca bot whose folder workspace is gone its home back: the folder
 // <bots root>/<folder> when it is still there and this bot's, else a new home. Nothing else on

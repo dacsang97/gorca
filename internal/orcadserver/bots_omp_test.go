@@ -42,7 +42,7 @@ func TestOmpBotArgsKeepToTheBotPermissionModes(t *testing.T) {
 		}
 	}
 	// Whatever mode reaches a bot chat, it never runs without asking.
-	for _, mode := range []string{"bypassPermissions", "yolo", "full-access", "auto", ""} {
+	for _, mode := range []string{"bypassPermissions", "yolo", "full-access", "fullAccess", "auto", ""} {
 		if got := join(relayAgentArgs("omp", "", "", mode, nil, "", true, "/home")); got != def {
 			t.Errorf("mode %q: %s", mode, got)
 		}

@@ -169,14 +169,24 @@ func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks
 			if cb.RenderChat != nil {
 				cb.RenderChat(c, b)
 			}
+		case TabChats:
+			renderPlaceholder(c, "Chats", "Past chats and search for "+b.Name+" will show here.", p)
 		case TabItems:
 			renderItems(c, s, b, p, cb)
+		case TabAutomations:
+			renderPlaceholder(c, "Automations", "Automations that run for "+b.Name+" will show here.", p)
+		case TabConnectors:
+			renderPlaceholder(c, "Connectors", "Slack, Telegram, GitHub, Linear, webhooks and other connectors for "+b.Name+" will show here.", p)
 		case TabApprovals:
 			renderApprovals(c, s, b, p, cb)
 		case TabSettings:
 			renderSettings(c, s, b, p, cb)
 		}
 	})
+}
+
+func renderPlaceholder(c *ui.Context, title, note string, p theme.Palette) {
+	uikit.EmptyState(c, icons.Bot, title, note, "", p, nil)
 }
 
 func renderEditorBar(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
@@ -396,20 +406,7 @@ func lookAroundDetail(b Bot) string {
 
 // ---------- settings ----------
 
-var (
-	agents    = []string{"claude", "codex"}
-	permModes = []string{"default", "acceptEdits", "plan"}
-	staleDays = []string{"3", "7", "14", "30", "never"}
-)
-
-func indexOf(list []string, v string) int {
-	for i, x := range list {
-		if x == v {
-			return i
-		}
-	}
-	return 0
-}
+var staleDays = []string{"3", "7", "14", "30", "never"}
 
 func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	page(c, func() {
@@ -422,19 +419,49 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 					cb.OnRename(b, strings.TrimSpace(s.NameDraft))
 				}
 			})
-			agent := indexOf(agents, b.Agent)
-			uikit.SettingRow(c, "Agent", "The agent "+b.Name+" runs on. Its chats start again with the new one.", nil, p, func() {
-				uikit.Segmented(c.Key("bot-agent"), &agent, agents, p, uikit.SegmentedProps{Size: theme.SizeSM})
-			})
-			if agents[agent] != b.Agent && cb.OnSetAgent != nil {
-				cb.OnSetAgent(b, agents[agent])
+			// Choices come from bots.agentChoices in state. A stored value the choices do not
+			// offer stays selected read-only; only a click on another option writes it.
+			agentOpts := s.AgentOptions(b)
+			agentValues := append([]string(nil), agentOpts...)
+			agentLabels := append([]string(nil), agentOpts...)
+			agentIdx := slices.Index(agentValues, b.Agent)
+			if agentIdx < 0 {
+				label := b.Agent
+				if label == "" {
+					label = "(none)"
+				}
+				agentLabels = append(agentLabels, label+" (not offered)")
+				agentValues = append(agentValues, b.Agent)
+				agentIdx = len(agentValues) - 1
 			}
-			mode := indexOf(permModes, b.PermissionMode)
-			uikit.SettingRow(c, "Permission mode", "How much it may do without asking you. Never bypass.", nil, p, func() {
-				uikit.Segmented(c.Key("bot-perm"), &mode, permModes, p, uikit.SegmentedProps{Size: theme.SizeSM})
+			if len(agentValues) > 0 {
+				pickedAgent := agentIdx
+				uikit.SettingRow(c, "Agent", "The agent "+b.Name+" runs on. Its chats start again with the new one.", nil, p, func() {
+					uikit.Segmented(c.Key("bot-agent"), &pickedAgent, agentLabels, p, uikit.SegmentedProps{Size: theme.SizeSM})
+				})
+				if pickedAgent != agentIdx && pickedAgent >= 0 && pickedAgent < len(agentValues) && cb.OnSetAgent != nil {
+					cb.OnSetAgent(b, agentValues[pickedAgent])
+				}
+			}
+			modeOpts := s.PermissionModesFor(b.Agent)
+			modeValues := append([]string(nil), modeOpts...)
+			modeLabels := append([]string(nil), modeOpts...)
+			storedMode := b.PermissionMode
+			if storedMode == "" {
+				storedMode = "default"
+			}
+			modeIdx := slices.Index(modeValues, storedMode)
+			if modeIdx < 0 {
+				modeLabels = append(modeLabels, storedMode+" (not offered)")
+				modeValues = append(modeValues, storedMode)
+				modeIdx = len(modeValues) - 1
+			}
+			pickedMode := modeIdx
+			uikit.SettingRow(c, "Permission mode", "How much it may do without asking you. Default asks before every tool call.", nil, p, func() {
+				uikit.Segmented(c.Key("bot-perm"), &pickedMode, modeLabels, p, uikit.SegmentedProps{Size: theme.SizeSM})
 			})
-			if permModes[mode] != b.PermissionMode && cb.OnSetPermMode != nil {
-				cb.OnSetPermMode(b, permModes[mode])
+			if pickedMode != modeIdx && pickedMode >= 0 && pickedMode < len(modeValues) && cb.OnSetPermMode != nil {
+				cb.OnSetPermMode(b, modeValues[pickedMode])
 			}
 			paused := b.Paused
 			uikit.SettingRow(c, "Paused", "A paused bot takes no mail, automation or event.", nil, p, func() {
@@ -444,7 +471,10 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 			})
 		})
 		uikit.SectionGroup(c, "Items", "", p, func() {
-			stale := indexOf(staleDays, b.ItemsStale)
+			stale := slices.Index(staleDays, b.ItemsStale)
+			if stale < 0 {
+				stale = 0
+			}
 			uikit.SettingRow(c, "Stale after (days)", "A planned item nobody touched for this long is marked stale.", nil, p, func() {
 				uikit.Segmented(c.Key("items-stale"), &stale, staleDays, p, uikit.SegmentedProps{Size: theme.SizeSM})
 			})

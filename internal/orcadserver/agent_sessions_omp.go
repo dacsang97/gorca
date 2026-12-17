@@ -48,10 +48,10 @@ func ompBotArgs(modelOpt, effortOpt, permOpt string, addDirs []string) []string 
 		"--mode", "rpc", "--no-tools", "--tools", strings.Join(tools, ","),
 		"--approval-mode", "always-ask", "--no-rules", "--no-skills", "--no-context-files",
 	}
-	if validBotOption("model", modelOpt) && modelOpt != "" {
+	if validBotOption("omp", "model", modelOpt) && modelOpt != "" {
 		args = append(args, "--model="+modelOpt)
 	}
-	if validBotOption("effort", effortOpt) && effortOpt != "" {
+	if validBotOption("omp", "effort", effortOpt) && effortOpt != "" {
 		args = append(args, "--thinking="+effortOpt)
 	}
 	for _, ad := range addDirs {

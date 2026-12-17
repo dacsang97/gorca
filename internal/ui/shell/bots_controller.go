@@ -123,6 +123,9 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	}
 	a.botsMeta.enabled.Store(list.BotsEnabled)
 	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop}
+	if list.BotsEnabled {
+		r.AgentChoices = a.loadAgentChoices()
+	}
 	for _, rec := range list.Bots {
 		r.Bots = append(r.Bots, bots.BotFromRecord(rec))
 	}
@@ -146,14 +149,25 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	})
 }
 
+// loadAgentChoices reads bots.agentChoices once per refresh: the agents, default agent and each
+// agent's offered permission modes.
+func (a *App) loadAgentChoices() *bots.AgentChoices {
+	var out map[string]any
+	if a.botsCall(botsCallTimeout, "bots.agentChoices", map[string]any{}, &out) != nil {
+		return nil
+	}
+	return bots.AgentChoicesFrom(out)
+}
+
 // loadBotPage reads what one bot's page holds that is its own.
 func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
-	d := &bots.Detail{}
+	d := &bots.Detail{Loaded: map[string]bool{}}
 	var items struct {
 		Items []bots.Item `json:"items"`
 	}
 	if a.botsCall(botsCallTimeout, "bots.items.owner.list", map[string]any{"botId": b.ID}, &items) == nil {
 		d.Items = items.Items
+		d.MarkTabLoaded(bots.TabItems)
 	}
 	var tools struct {
 		Own         []bots.Tool `json:"own"`
@@ -167,9 +181,18 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 	}
 	if a.botsCall(botsCallTimeout, "webhooks.list", map[string]any{"botId": b.ID}, &hooks) == nil {
 		d.Hooks = hooks.Hooks
+		d.MarkTabLoaded(bots.TabApprovals)
 	}
 	return d
 }
+
+// Per-tab loaders filled by later phases (Chats: phase 5, Automations: phase 7, Connectors:
+// phase 3). They are idempotent through Detail.Loaded so a refresh only loads what is missing.
+func (a *App) loadChatsTab(b bots.Bot, d *bots.Detail) {}
+
+func (a *App) loadAutomationsTab(b bots.Bot, d *bots.Detail) {}
+
+func (a *App) loadConnectorsTab(b bots.Bot, d *bots.Detail) {}
 
 // loadBotsShared reads the automations (sorted by bot) and the webhook listener: two calls, however
 // many bots there are.

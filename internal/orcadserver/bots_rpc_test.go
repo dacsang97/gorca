@@ -209,6 +209,98 @@ func TestBotsMobileStubShapes(t *testing.T) {
 	}
 }
 
+func TestBotsAgentChoicesIncludePermissionModesPerAgent(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	choices := e.mustCall(t, "bots.agentChoices", nil)
+	if choices["defaultAgent"] != "claude" {
+		t.Fatalf("defaultAgent: %v", choices["defaultAgent"])
+	}
+	byAgent, ok := choices["permissionModes"].(map[string]any)
+	if !ok {
+		t.Fatalf("permissionModes missing or not an object: %v", choices)
+	}
+	want := map[string][]string{
+		"claude": {"default", "acceptEdits", "plan", "fullAccess"},
+		"codex":  {"default", "acceptEdits", "plan"},
+		"omp":    {"default", "acceptEdits", "plan"},
+	}
+	for agent, wantModes := range want {
+		got := anyStrings(byAgent[agent])
+		if strings.Join(got, ",") != strings.Join(wantModes, ",") {
+			t.Errorf("%s permissionModes = %v, want %v", agent, got, wantModes)
+		}
+	}
+	// Existing shape stays: newChatAgents is an array of {agent} objects.
+	chatAgents, ok := choices["newChatAgents"].([]any)
+	if !ok || len(chatAgents) != 3 {
+		t.Fatalf("newChatAgents: %v", choices["newChatAgents"])
+	}
+	if a, _ := chatAgents[2].(map[string]any); a["agent"] != "omp" {
+		t.Fatalf("newChatAgents[2]: %v", chatAgents[2])
+	}
+}
+
+func TestBotsPermissionModesPerAgent(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	for _, agent := range []string{"claude", "codex", "omp"} {
+		for _, mode := range []string{"default", "acceptEdits", "plan"} {
+			out := e.mustCall(t, "bots.create", map[string]any{"name": agent + "-" + mode, "agent": agent, "permissionMode": mode})
+			bot := out["bot"].(map[string]any)
+			if bot["agent"] != agent || bot["permissionMode"] != mode {
+				t.Fatalf("created %s/%s: %v", agent, mode, bot)
+			}
+		}
+	}
+	b := e.mustCall(t, "bots.create", map[string]any{"name": "Full", "agent": "claude", "permissionMode": "fullAccess"})["bot"].(map[string]any)
+	id := b["id"].(string)
+	if b["permissionMode"] != "fullAccess" {
+		t.Fatalf("claude fullAccess: %v", b)
+	}
+	for _, agent := range []string{"codex", "omp"} {
+		e.wantErr(t, "bots.create", map[string]any{"name": "No " + agent, "agent": agent, "permissionMode": "fullAccess"}, "invalid_argument")
+	}
+	// Switching from an agent that offers fullAccess to one that does not needs an explicit mode.
+	e.wantErr(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"agent": "omp"}}, "invalid_argument")
+	e.mustCall(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"agent": "omp", "permissionMode": "default"}})
+	e.wantErr(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"permissionMode": "fullAccess"}}, "invalid_argument")
+	for _, tc := range []struct {
+		agent, mode string
+		ok          bool
+	}{
+		{"claude", "fullAccess", true},
+		{"codex", "fullAccess", false},
+		{"omp", "fullAccess", false},
+		{"omp", "default", true},
+		{"unknown", "default", false},
+	} {
+		if got := validBotPermissionModeFor(tc.agent, tc.mode); got != tc.ok {
+			t.Errorf("validBotPermissionModeFor(%q, %q) = %v, want %v", tc.agent, tc.mode, got, tc.ok)
+		}
+		if got := validBotOption(tc.agent, "permissionMode", tc.mode); got != tc.ok {
+			t.Errorf("validBotOption(%q, permissionMode, %q) = %v, want %v", tc.agent, tc.mode, got, tc.ok)
+		}
+	}
+}
+
+func TestEveryExtensionBotsMethodIsDispatched(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	for method, want := range extensionPermissionTable {
+		if got := permissionForMethod(method); got != want {
+			t.Errorf("permissionForMethod(%q) = %q, want %q", method, got, want)
+		}
+		if !strings.HasPrefix(method, "bots.") {
+			continue
+		}
+		_, rpcErr, handled := e.srv.dispatchBotsDomain(context.Background(), localrpc.Request{Method: method, Params: json.RawMessage(`{}`)})
+		if !handled {
+			t.Errorf("extension method %s is not dispatched by dispatchBotsDomain", method)
+		}
+		if rpcErr != nil && rpcErr.Code == "not_supported_yet" {
+			t.Errorf("extension method %s falls through to not_supported_yet", method)
+		}
+	}
+}
+
 func TestBotsCreateUpdateDelete(t *testing.T) {
 	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
 	root, err := e.srv.botsRoot()
