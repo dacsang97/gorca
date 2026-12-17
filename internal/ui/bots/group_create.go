@@ -57,18 +57,32 @@ func renderGroupMembersModal(c *ui.Context, s *State, p theme.Palette, cb Callba
 		uikit.Input(c.Key("group-name"), &p6.GroupCreate.Name, p, uikit.InputProps{
 			Label: "Name", Placeholder: "Name your group",
 		})
-		ui.Text(c, fmt.Sprintf("Members · %d picked", len(p6.GroupCreate.BotIDs))).FontSize(theme.FontSM).
+		ui.Text(c, fmt.Sprintf("Members · %d picked", len(p6.GroupCreate.BotIDs)+len(p6.GroupCreate.RemoteBots))).FontSize(theme.FontSM).
 			FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
 		if len(s.Bots) == 0 {
 			ui.Text(c, "No bots to add yet. Create a bot first.").FontSize(theme.FontSM).TextColor(p.TextMuted)
 		}
 		for _, b := range s.Bots {
 			b := b
+			hostID := b.HostID
+			if hostID == "" {
+				hostID = "local"
+			}
+			isRemote := hostID != "local"
 			selected := false
-			for _, id := range p6.GroupCreate.BotIDs {
-				if id == b.ID {
-					selected = true
-					break
+			if isRemote {
+				for _, m := range p6.GroupCreate.RemoteBots {
+					if m.EnvironmentID == hostID && m.BotID == b.ID {
+						selected = true
+						break
+					}
+				}
+			} else {
+				for _, id := range p6.GroupCreate.BotIDs {
+					if id == b.ID {
+						selected = true
+						break
+					}
 				}
 			}
 			label := "Select " + b.Name
@@ -79,7 +93,26 @@ func renderGroupMembersModal(c *ui.Context, s *State, p theme.Palette, cb Callba
 				Variant: btnVar(selected), Size: theme.SizeSM,
 			})
 			if rowBtn.Clicked() {
-				if selected {
+				if isRemote {
+					if selected {
+						kept := p6.GroupCreate.RemoteBots[:0]
+						for _, m := range p6.GroupCreate.RemoteBots {
+							if !(m.EnvironmentID == hostID && m.BotID == b.ID) {
+								kept = append(kept, m)
+							}
+						}
+						p6.GroupCreate.RemoteBots = kept
+					} else {
+						computer := s.HostLabel(hostID)
+						if computer == "this computer" || computer == "" {
+							computer = hostID
+						}
+						p6.GroupCreate.RemoteBots = append(p6.GroupCreate.RemoteBots, BotGroupRemoteMember{
+							EnvironmentID: hostID, BotID: b.ID, ChatSessionID: b.ChatSessionID,
+							Name: b.Name, Agent: b.Agent, Computer: computer,
+						})
+					}
+				} else if selected {
 					kept := p6.GroupCreate.BotIDs[:0]
 					for _, id := range p6.GroupCreate.BotIDs {
 						if id != b.ID {
@@ -99,6 +132,9 @@ func renderGroupMembersModal(c *ui.Context, s *State, p theme.Palette, cb Callba
 					host := b.HostID
 					if host == "" {
 						host = "local"
+					}
+					if host != "local" {
+						host = s.HostLabel(host)
 					}
 					detail := host
 					if b.Specialty != "" {
@@ -123,7 +159,9 @@ func renderGroupMembersModal(c *ui.Context, s *State, p theme.Palette, cb Callba
 		draft := p6.GroupCreate
 		p6.GroupCreateBusy = true
 		if editing && existing != nil {
-			if cb.OnSaveGroupMembers != nil {
+			if cb.OnSaveGroupMembersRemote != nil {
+				cb.OnSaveGroupMembersRemote(*existing, strings.TrimSpace(draft.Name), draft.BotIDs, draft.RemoteBots)
+			} else if cb.OnSaveGroupMembers != nil {
 				cb.OnSaveGroupMembers(*existing, strings.TrimSpace(draft.Name), draft.BotIDs)
 			}
 			p6.GroupMembersOpen = false

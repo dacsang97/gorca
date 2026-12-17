@@ -78,6 +78,7 @@ type Phase6State struct {
 	GroupMembersOpen     bool
 	GroupRenameThreadID  string
 	GroupRenameDraft     string
+	GroupReadOnly        bool   // paired window/phone reading a group with remote members: cannot post
 	GroupItemsScope      string // "group" | "all"
 	GroupItems           []Item
 	GroupItemsLoaded     bool
@@ -557,20 +558,57 @@ type BotGroupLatest struct {
 	At         int64  `json:"at"`
 }
 
+// BotGroupRemoteMember is one member bot on a paired computer, matching Orca's BotGroupRemoteMember.
+type BotGroupRemoteMember struct {
+	EnvironmentID string  `json:"environmentId"`
+	BotID         string  `json:"botId"`
+	ChatSessionID string  `json:"chatSessionId,omitempty"`
+	Computer      string  `json:"computer,omitempty"`
+	JoinedAfter   int     `json:"joinedAfter,omitempty"`
+	Name          string  `json:"name"`
+	Avatar        *string `json:"avatar,omitempty"`
+	Agent         string  `json:"agent,omitempty"`
+}
+
+// BotGroupRemoteAnswer is the answer (or notice) a remote member gave under a post.
+type BotGroupRemoteAnswer struct {
+	Kind      string `json:"kind"` // answer | notice
+	Text      string `json:"text,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+// BotGroupRemoteAsk is one post's question to a remote member and where it stands.
+type BotGroupRemoteAsk struct {
+	EnvironmentID string                `json:"environmentId"`
+	BotID         string                `json:"botId"`
+	ChatSessionID string                `json:"chatSessionId,omitempty"`
+	Computer      string                `json:"computer,omitempty"`
+	Name          string                `json:"name"`
+	Avatar        *string               `json:"avatar,omitempty"`
+	Agent         string                `json:"agent,omitempty"`
+	RequestID     string                `json:"requestId"`
+	State         string                `json:"state"`
+	Error         string                `json:"error,omitempty"`
+	Held          bool                  `json:"held,omitempty"`
+	Stopped       bool                  `json:"stopped,omitempty"`
+	Reply         *BotGroupRemoteAnswer `json:"reply,omitempty"`
+}
+
 // BotGroup is one group room, matching bots.groups.list/read records.
 type BotGroup struct {
-	ID              string            `json:"id"`
-	Name            string            `json:"name"`
-	HostID          string            `json:"hostId"`
-	Revision        int               `json:"revision"`
-	Folder          string            `json:"folder"`
-	FolderWorkspace string            `json:"folderWorkspaceId"`
-	CreatedAt       int64             `json:"createdAt"`
-	Members         []BotGroupMember  `json:"members"`
-	Threads         []BotGroupThread  `json:"threads,omitempty"`
-	ReplyMode       BotGroupReplyMode `json:"replyMode"`
-	SidebarOrder    *int              `json:"sidebarOrder,omitempty"`
-	Latest          *BotGroupLatest   `json:"latest,omitempty"`
+	ID              string                 `json:"id"`
+	Name            string                 `json:"name"`
+	HostID          string                 `json:"hostId"`
+	Revision        int                    `json:"revision"`
+	Folder          string                 `json:"folder"`
+	FolderWorkspace string                 `json:"folderWorkspaceId"`
+	CreatedAt       int64                  `json:"createdAt"`
+	Members         []BotGroupMember       `json:"members"`
+	RemoteMembers   []BotGroupRemoteMember `json:"remoteMembers,omitempty"`
+	Threads         []BotGroupThread       `json:"threads,omitempty"`
+	ReplyMode       BotGroupReplyMode      `json:"replyMode"`
+	SidebarOrder    *int                   `json:"sidebarOrder,omitempty"`
+	Latest          *BotGroupLatest        `json:"latest,omitempty"`
 }
 
 // HostLabel is the group's host line: local until Phase 8 adds paired hosts.
@@ -617,6 +655,11 @@ type BotGroupMessage struct {
 	Mentioned  bool           `json:"mentioned,omitempty"`
 	Turns      []BotGroupTurn `json:"turns"`
 	ServeState string         `json:"serveState,omitempty"`
+	// Phase 8: remote questions/answers, images, automation post focus.
+	RemoteAsks      []BotGroupRemoteAsk `json:"remoteAsks,omitempty"`
+	Images          []string            `json:"images,omitempty"`
+	ResponderBotIDs []string            `json:"responderBotIds,omitempty"`
+	AutomationRunID string              `json:"automationRunId,omitempty"`
 }
 
 // GroupRoomState is the loaded transcript and local view state of one room.
@@ -699,10 +742,11 @@ func ParseTurnRows(v any) []string {
 
 // GroupDraft is what the New group dialog has filled in.
 type GroupDraft struct {
-	Name    string   `json:"name"`
-	BotIDs  []string `json:"botIds"`
-	Query   string
-	Capture bool // tests may inject text directly
+	Name       string                 `json:"name"`
+	BotIDs     []string               `json:"botIds"` // bots on this computer
+	RemoteBots []BotGroupRemoteMember `json:"remoteBots,omitempty"`
+	Query      string
+	Capture    bool // tests may inject text directly
 }
 
 // GroupCreateError validates the New group dialog: a name of 1..64 chars, 1..200 bot ids, no
@@ -716,10 +760,13 @@ func (s *State) GroupCreateError(d GroupDraft) string {
 	if len([]rune(name)) > GroupNameMax {
 		return "Group names are at most 64 characters."
 	}
+	if len(d.BotIDs) == 0 && len(d.RemoteBots) > 0 {
+		return "This group needs at least one bot on this computer."
+	}
 	if len(d.BotIDs) == 0 {
 		return "Pick at least one bot for the group."
 	}
-	if len(d.BotIDs) > GroupMembersMax {
+	if len(d.BotIDs)+len(d.RemoteBots) > GroupMembersMax {
 		return "A group has at most 200 bots."
 	}
 	seenIDs := map[string]bool{}
@@ -751,6 +798,21 @@ func (s *State) GroupCreateError(d GroupDraft) string {
 	}
 	if !local {
 		return "This group needs at least one bot on this computer."
+	}
+	// Remote members share the name space with local members so @mentions stay unambiguous.
+	seenRemote := map[string]bool{}
+	for _, m := range d.RemoteBots {
+		key := strings.ToLower(strings.TrimSpace(m.Name))
+		if key == "" {
+			return "Pick bots from the list."
+		}
+		if seenNames[key] || seenRemote[key] {
+			return "Group members need different names."
+		}
+		seenRemote[key] = true
+		if m.EnvironmentID == "" || m.BotID == "" {
+			return "Pick bots from the list."
+		}
 	}
 	return ""
 }
@@ -850,8 +912,16 @@ func (g BotGroup) GroupRoomLabel(threadID string) string {
 // GroupMentionNames lists the room's member names in mention order ("@Name").
 func (s *State) GroupMentionNames(g BotGroup, threadID string) []string {
 	var out []string
+	seen := map[string]bool{}
 	for _, mem := range g.GroupThreadMembers(threadID) {
-		if name := s.GroupBotName(mem.BotID); name != "" {
+		if name := s.GroupBotName(mem.BotID); name != "" && !seen[strings.ToLower(name)] {
+			seen[strings.ToLower(name)] = true
+			out = append(out, name)
+		}
+	}
+	for _, m := range g.RemoteMembers {
+		if name := strings.TrimSpace(m.Name); name != "" && !seen[strings.ToLower(name)] {
+			seen[strings.ToLower(name)] = true
 			out = append(out, name)
 		}
 	}

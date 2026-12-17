@@ -85,7 +85,8 @@ func renderNewBotFields(c *ui.Context, s *State, p theme.Palette, cb Callbacks) 
 		}
 	}
 
-	// Runs on line
+	// Computer picker and Runs on line (local stays "this computer").
+	renderNewBotComputerPicker(c, s, p)
 	agent := s.NewBot.Agent
 	if agent == "" {
 		agent = "the default agent"
@@ -94,8 +95,12 @@ func renderNewBotFields(c *ui.Context, s *State, p theme.Palette, cb Callbacks) 
 	if perm == "" {
 		perm = "default"
 	}
-	ui.Text(c, fmt.Sprintf("Runs on this computer · %s · %s", agent, permLabel(perm))).
-		FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
+	hostLabel := s.NewBotHostLabel()
+	if hostLabel == "" {
+		hostLabel = "this computer"
+	}
+	runsOn := fmt.Sprintf("Runs on %s · %s · %s", hostLabel, agent, permLabel(perm))
+	ui.Text(c, runsOn).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 
 	// Agent picker
 	agentOpts := s.AgentOptions(Bot{Agent: s.NewBot.Agent})

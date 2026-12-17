@@ -220,3 +220,13 @@ func TestNewBotChatControlCommandsMapToRealMethods(t *testing.T) {
 		}
 	}
 }
+
+func TestBotCreateOfferOnPassesHostFlag(t *testing.T) {
+	specs := effectiveCommandSpecs()
+	p := NormalizeCommandPositionals(specs, ParseArgs([]string{"bot", "create", "--offer", "--name", "Helper", "--purpose", "Helps.", "--on", "studio"}, specs))
+	m, params, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
+	got, _ := params.(map[string]any)
+	if err != nil || m != "bots.createOffer" || got["on"] != "studio" || got["name"] != "Helper" {
+		t.Fatalf("bot create --offer --on: %q %+v %v", m, params, err)
+	}
+}

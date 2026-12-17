@@ -1285,6 +1285,7 @@ func (r *DeviceRegistry) ListSanitizedDevices() []orcarpc.SanitizedPairedDevice 
 			Scope:      d.Scope,
 			PairedAt:   d.PairedAt,
 			LastSeenAt: seenPtr,
+			Grants:     slices.Clone(d.Grants),
 		})
 	}
 	return out
@@ -1422,4 +1423,44 @@ func appendJSONArrayFile(path string, entry any) {
 			_ = orcad.WritePrivateFileAtomic(path, encoded)
 		}
 	}
+}
+
+// SetDeviceGrant adds or removes a grant from a paired device and persists the registry.
+// Active connections for that device are updated in place so the switch takes effect at once.
+func (r *DeviceRegistry) SetDeviceGrant(deviceID, grant string, on bool) ([]string, error) {
+	target, grant := strings.TrimSpace(deviceID), strings.TrimSpace(grant)
+	if target == "" || grant == "" {
+		return nil, errors.New("deviceId and grant are required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reloadIfChangedLocked()
+	if r.doubtful {
+		return nil, errors.New("paired: refusing to modify doubtful or corrupted device registry")
+	}
+	for i := range r.devices {
+		d := &r.devices[i]
+		if d.DeviceID != target || d.Ephemeral {
+			continue
+		}
+		grants := make([]string, 0, len(d.Grants)+1)
+		for _, g := range d.Grants {
+			if g == grant {
+				continue
+			}
+			grants = append(grants, g)
+		}
+		if on {
+			grants = append(grants, grant)
+		}
+		d.Grants = clipStrings(grants)
+		if err := r.saveLocked(); err != nil {
+			return nil, err
+		}
+		for conn := range r.conns[target] {
+			conn.SetGrants(slices.Clone(d.Grants))
+		}
+		return slices.Clone(d.Grants), nil
+	}
+	return nil, errors.New("paired device not found")
 }

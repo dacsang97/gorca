@@ -48,11 +48,14 @@ func renderGroupHeader(c *ui.Context, s *State, g BotGroup, p theme.Palette, cb 
 			renderGroupFaces(c, s, g, 30, p)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
 				ui.Text(c, g.Name).FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
-				names := make([]string, 0, len(g.Members))
+				names := make([]string, 0, len(g.Members)+len(g.RemoteMembers))
 				for _, m := range s.GroupMemberBots(g) {
 					names = append(names, m.Name)
 				}
-				line := "local"
+				for _, m := range g.RemoteMembers {
+					names = append(names, m.Name+" ("+m.Computer+")")
+				}
+				line := g.HostLabel()
 				if len(names) > 0 {
 					line += " · Members: " + strings.Join(names, ", ")
 				}
@@ -76,6 +79,7 @@ func renderGroupHeader(c *ui.Context, s *State, g BotGroup, p theme.Palette, cb 
 			}
 		})
 		renderGroupMemberRows(c, s, g, p)
+		RenderRemoteMemberRows(c, s, g, p)
 	})
 }
 
@@ -338,6 +342,12 @@ func renderGroupRoom(c *ui.Context, s *State, g BotGroup, p theme.Palette, cb Ca
 			})
 		})
 		// Composer: mention buttons, input, Post.
+		readOnly := s.GroupPostingDisabled(g)
+		if readOnly {
+			ui.Row(c).FillWidth().Shrink(0).Padding(4, 12).Children(func() {
+				ui.Text(c, GroupComposerNote(g)).FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+			})
+		}
 		ui.Column(c).FillWidth().Shrink(0).Padding(4, 12, 10, 12).Gap(6).Children(func() {
 			ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
 				ui.Text(c, "Mention").FontSize(theme.FontXS).TextColor(p.TextMuted)
@@ -354,7 +364,7 @@ func renderGroupRoom(c *ui.Context, s *State, g BotGroup, p theme.Palette, cb Ca
 						Label: "Message the group, @ to mention a bot", Placeholder: "Message the group, @ to mention a bot",
 					})
 				})
-				if uikit.Button(c.Key("group-post"), "Post", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM}).Clicked() {
+				if uikit.Button(c.Key("group-post"), "Post", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Disabled: readOnly}).Clicked() && !readOnly {
 					if text := strings.TrimSpace(room.Composer); text != "" && cb.OnSendGroupPost != nil {
 						cb.OnSendGroupPost(g.ID, threadID, text)
 					}
@@ -414,6 +424,11 @@ func renderGroupMessage(c *ui.Context, s *State, g BotGroup, room *GroupRoomStat
 			ui.Text(c, fmt.Sprintf("#%d", m.Sequence)).FontSize(theme.FontXS).TextColor(p.TextMuted)
 		})
 		ui.Text(c, m.Text).FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
+		if len(m.Images) > 0 {
+			ui.Text(c, fmt.Sprintf("%d image(s) — not sent to remote members", len(m.Images))).
+				FontSize(theme.FontXS).TextColor(p.TextMuted)
+		}
+		RenderRemoteAsks(c, s, g, m, p)
 		if len(m.Turns) > 0 {
 			ui.Column(c).FillWidth().Padding(0, 8).Gap(4).Children(func() {
 				for _, t := range m.Turns {
@@ -487,7 +502,7 @@ func (s *State) OpenGroupCreate() {
 func (s *State) OpenGroupManage(g BotGroup) {
 	p := s.Phase6()
 	p.GroupMembersOpen = true
-	p.GroupCreate = GroupDraft{Name: g.Name}
+	p.GroupCreate = GroupDraft{Name: g.Name, RemoteBots: append([]BotGroupRemoteMember(nil), g.RemoteMembers...)}
 	for _, m := range g.Members {
 		p.GroupCreate.BotIDs = append(p.GroupCreate.BotIDs, m.BotID)
 	}

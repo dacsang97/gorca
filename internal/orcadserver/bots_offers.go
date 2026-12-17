@@ -151,6 +151,19 @@ func (s *runtimeServer) botsCreateOffer(ctx context.Context, raw json.RawMessage
 	if vErr != nil || name == "" {
 		return nil, botErr("invalid_argument", "A new bot offer needs a name")
 	}
+	// Orca's `--on <saved server>`: the offered bot would live on that paired computer.
+	if rawOn, ok := params["on"]; ok {
+		delete(params, "on")
+		on, _ := rawOn.(string)
+		if strings.TrimSpace(on) == "" {
+			return nil, botErr("invalid_argument", "--on must name a paired computer")
+		}
+		hostID, hErr := s.resolveBotCreateHost(ctx, on)
+		if hErr != nil {
+			return nil, hErr
+		}
+		params["hostId"] = hostID
+	}
 	bots, err := s.readBots(ctx)
 	if err != nil {
 		return nil, err

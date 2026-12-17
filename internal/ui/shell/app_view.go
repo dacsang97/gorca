@@ -92,6 +92,7 @@ type App struct {
 	machineOrder       []string
 	machineCatalogs    map[string]sidebar.MachineCatalog
 	machineNames       map[string]string // user-given machine labels, by machine ID
+	botHostByID        map[string]string // bot id -> host id ("local" or paired machine id)
 	machineRefresh     chan struct{}
 	pendingToasts      []string
 	updates            updateNoticeState

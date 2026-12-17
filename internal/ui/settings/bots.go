@@ -63,6 +63,7 @@ func botsPage(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 			}
 		})
 	})
+	botComputersAndAccessSections(c, s, p, cb)
 	if cb.RenderSharedLinks != nil {
 		cb.RenderSharedLinks(c, p)
 	}

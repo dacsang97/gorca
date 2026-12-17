@@ -130,6 +130,8 @@ func TestAll1220ShippedRPCMethodsHaveDeterministicHandlersAndPermissions(t *test
 
 	runtimeNoGrants := paired.Principal{DeviceID: "dev_rt", Scope: "runtime"}
 	runtimeDesktop := paired.Principal{DeviceID: "dev_dc", Scope: "runtime", Grants: []string{"desktop-control"}}
+	// Phase 8: bots.* is door-gated for paired desktops by the host access switch grant.
+	runtimeBotsHost := paired.Principal{DeviceID: "dev_bots", Scope: "runtime", Grants: []string{BotHostAccessGrant}}
 	mobilePrincipal := paired.Principal{DeviceID: "dev_mob", Scope: "mobile"}
 
 	for method, spec := range baselineRPCCatalog {
@@ -147,7 +149,14 @@ func TestAll1220ShippedRPCMethodsHaveDeterministicHandlersAndPermissions(t *test
 				t.Fatalf("desktop-control method %s rejected granted runtime caller: %v", method, err)
 			}
 		case "host-admin", "workspace":
-			if err := authorizeCallerForMethod(&runtimeNoGrants, method); err != nil {
+			if strings.HasPrefix(method, "bots.") {
+				if err := authorizeCallerForMethod(&runtimeNoGrants, method); err == nil {
+					t.Fatalf("bots method %s unexpectedly allowed ungranted paired runtime caller", method)
+				}
+				if err := authorizeCallerForMethod(&runtimeBotsHost, method); err != nil {
+					t.Fatalf("bots method %s rejected granted paired runtime caller: %v", method, err)
+				}
+			} else if err := authorizeCallerForMethod(&runtimeNoGrants, method); err != nil {
 				t.Fatalf("%s method %s rejected paired runtime caller: %v", spec.Permission, method, err)
 			}
 		}

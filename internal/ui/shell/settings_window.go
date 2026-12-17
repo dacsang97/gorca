@@ -22,6 +22,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// botsHostAccessGrant is the paired-device grant backing Settings -> Bots host access switches.
+const botsHostAccessGrant = "bots-host-access"
+
 // InstallMacMenu adds Settings and app updates to the standard macOS application menu.
 func (a *App) InstallMacMenu() {
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
@@ -141,6 +144,21 @@ func (a *App) settingsView(c *ui.Context) {
 		}
 		a.settings.Bots = links
 	}
+	var hostAccess []settings.BotHostAccess
+	for _, dev := range a.settings.InboundDevices {
+		if dev.Scope != "runtime" || dev.DeviceID == "" || dev.DeviceID == "gorca-local" {
+			continue
+		}
+		allowed := false
+		for _, grant := range dev.Grants {
+			if grant == botsHostAccessGrant {
+				allowed = true
+				break
+			}
+		}
+		hostAccess = append(hostAccess, settings.BotHostAccess{DeviceID: dev.DeviceID, Name: dev.Name, Allowed: allowed})
+	}
+	a.settings.BotHostAccess = hostAccess
 	settings.Render(c, a.settings, a.localRuntimeStatus(snap), p, settings.Callbacks{
 		OnChangeTheme: func(mode theme.Mode) {
 			a.setThemeMode(mode)
@@ -214,6 +232,29 @@ func (a *App) settingsView(c *ui.Context) {
 		OnSetBotsDefaultTidyUp:     func(on bool) { a.setBotsGlobalSetting("gorcaBotsDefaultTidyUp", on) },
 		OnSetBotsHostMcp:           func(on bool) { a.setBotsGlobalSetting("gorcaBotsHostMcp", on) },
 		OnOpenBotSettings:          a.openBotSettingsFromSettings,
+		OnSetBotsHostAccess: func(deviceID string, allowed bool) {
+			go func() {
+				var out map[string]any
+				err := a.botsCallForHost("local", botsCallTimeout, "pairing.setBotsHostAccess", map[string]any{"deviceId": deviceID, "allowed": allowed}, &out)
+				a.postUI(func() {
+					if err != nil {
+						a.PostToast("Saving bot access failed: " + err.Error())
+					}
+				})
+				a.updateInboundMachineAccess("")
+				if w := a.settingsWindow.Load(); w != nil {
+					w.Update(w.Close)
+				}
+			}()
+		},
+		RenderComputers: func(c *ui.Context, p theme.Palette) {
+			if a.Bots != nil {
+				bots.RenderComputersSection(c, a.Bots, p, bots.Callbacks{
+					Palette:         p,
+					OnReconnectHost: func(hostID string) { go a.reconnectBotHost(hostID) },
+				})
+			}
+		},
 		RenderSharedLinks: func(c *ui.Context, p theme.Palette) {
 			if a.Bots == nil {
 				return

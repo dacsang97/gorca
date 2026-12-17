@@ -1438,6 +1438,25 @@ func (s *runtimeServer) dispatchOwnerPairing(ctx context.Context, req localrpc.R
 	case "pairing.listDevices":
 		return orcarpc.ListDevicesResult{Devices: s.registry.ListSanitizedDevices()}, nil
 
+	case "pairing.setBotsHostAccess":
+		// The host access switch: lets (or stops) one paired desktop manage bots on this computer.
+		var p struct {
+			DeviceID string `json:"deviceId"`
+			Allowed  *bool  `json:"allowed"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || strings.TrimSpace(p.DeviceID) == "" || p.Allowed == nil {
+			return nil, rpcError("invalid_argument", "deviceId and allowed are required")
+		}
+		if s.registry == nil {
+			return nil, rpcError("runtime_error", "Pairing registry is unavailable")
+		}
+		grants, err := s.registry.SetDeviceGrant(p.DeviceID, BotHostAccessGrant, *p.Allowed)
+		if err != nil {
+			return nil, rpcError("not_found", err.Error())
+		}
+		profile.RecordPostCutoverMutation(s.root, "grants_updated")
+		return map[string]any{"ok": true, "deviceId": p.DeviceID, "allowed": *p.Allowed, "grants": grants}, nil
+
 	case "pairing.revokeDevice":
 		var p struct {
 			DeviceID string `json:"deviceId"`

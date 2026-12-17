@@ -484,11 +484,12 @@ type CreatePairingOfferResult struct {
 
 // SanitizedPairedDevice mirrors `PairingDeviceSummary` in `pairing-device-admin-contract.ts` (tokens stripped server-side).
 type SanitizedPairedDevice struct {
-	DeviceID   string `json:"deviceId"`
-	Name       string `json:"name"`
-	Scope      string `json:"scope"`
-	PairedAt   int64  `json:"pairedAt"`
-	LastSeenAt *int64 `json:"lastSeenAt"`
+	DeviceID   string   `json:"deviceId"`
+	Name       string   `json:"name"`
+	Scope      string   `json:"scope"`
+	PairedAt   int64    `json:"pairedAt"`
+	LastSeenAt *int64   `json:"lastSeenAt"`
+	Grants     []string `json:"grants,omitempty"`
 }
 
 func (d *SanitizedPairedDevice) UnmarshalJSON(raw []byte) error {

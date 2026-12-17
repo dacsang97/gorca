@@ -416,6 +416,10 @@ type State struct {
 	// Phase 6 (sidebar, chats tree, groups, workers/activity, hand-to-bot); kept in its own file.
 	P6 *Phase6State
 
+	// Phase 8: paired hosts, host status and held asks (phase 8).
+	Hosts      []HostOption
+	HostStatus map[string]HostStatus
+
 	// Phase 7: focus/drafts for items, automations, memory, tools and per-bot settings.
 	GlobalSettings    *GlobalSettings
 	FocusAutomationID string
@@ -443,6 +447,7 @@ type State struct {
 // NewBotDraft is what the New bot dialog has filled in when Create is clicked.
 type NewBotDraft struct {
 	Name           string
+	HostID         string // "local" (default) or a paired host id
 	Purpose        string
 	Agent          string
 	PermissionMode string
@@ -593,7 +598,7 @@ func (s *State) OpenNewBot() {
 			perm = modes[0]
 		}
 	}
-	s.NewBot = NewBotDraft{Agent: agent, PermissionMode: perm}
+	s.NewBot = NewBotDraft{HostID: "local", Agent: agent, PermissionMode: perm}
 	s.NewBotErr, s.NewBotBusy, s.NewBotAvatar = "", false, nil
 	s.NewBotOpen = true
 	s.TemplateQuery, s.Suggested = "", nil
@@ -772,6 +777,8 @@ type Refresh struct {
 	Templates      []BotTemplateGroup // shared template catalog; nil when not read
 	AccessRequests []AccessRequest    // nil when not read
 	Shares         []OwnedShare       // nil when not read
+	Hosts          []HostOption       // configured computers; nil when not read
+	HostStatus     map[string]HostStatus
 }
 
 // Apply takes a reload in unless a newer one already was; true when it did.
@@ -792,6 +799,12 @@ func (s *State) Apply(r Refresh) bool {
 	}
 	if r.AccessRequests != nil {
 		s.AccessRequests = r.AccessRequests
+	}
+	if r.Hosts != nil {
+		s.Hosts = r.Hosts
+	}
+	if r.HostStatus != nil {
+		s.HostStatus = r.HostStatus
 	}
 	s.SetBots(r.Bots)
 	next := make(map[string]*Detail, len(r.Bots))
