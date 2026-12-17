@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.16.1](https://github.com/dacsang97/gorca/compare/v0.16.0...v0.16.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **browser:** keep mobile WebViews out of desktop chrome ([#170](https://github.com/dacsang97/gorca/issues/170)) ([0114793](https://github.com/dacsang97/gorca/commit/0114793e9381e78bd877b075a51da0b31c373b7f))
+* **terminal:** bind Alt arrows in Zsh ([#168](https://github.com/dacsang97/gorca/issues/168)) ([15d6fdb](https://github.com/dacsang97/gorca/commit/15d6fdbf41a4cf702113cf33b12183abdb5abf6f))
+* **worktree:** preserve Unicode names and report folder Git status ([#167](https://github.com/dacsang97/gorca/issues/167)) ([e776519](https://github.com/dacsang97/gorca/commit/e77651943f4dcfe1bcb1340b8a0e4377bfe59194))
+
 ## [0.16.0](https://github.com/dacsang97/gorca/compare/v0.15.7...v0.16.0) (2026-12-13)
 
 
