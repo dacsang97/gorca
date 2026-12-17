@@ -122,6 +122,8 @@ type runtimeServer struct {
 	botToolsOnce    sync.Once
 	botToolsSt      *botToolsState    // bot tools (P13): the loopback front and sign-ins
 	botConnectors   *connectorManager // local-first bot connectors (P3), under metaMu
+	// botsHostHooks are test seams for paired-host bot routing, capability handshakes and peer asks.
+	botsHostHooks *botsHostHooks
 
 	fileSavesMu sync.Mutex
 	fileSaves   map[string]*stagedFileSave
@@ -808,7 +810,7 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out = map[string]any{"stopping": true}
 	case "gorca.update.restartIfIdle":
 		out, rpcErr = s.restartIfIdle(ctx)
-	case "pairing.createOffer", "pairing.listDevices", "pairing.revokeDevice", "pairing.getDirectEndpoints", "pairing.getEndpoints", "profile.rollbackCutover":
+	case "pairing.createOffer", "pairing.listDevices", "pairing.revokeDevice", "pairing.setBotsHostAccess", "pairing.getDirectEndpoints", "pairing.getEndpoints", "profile.rollbackCutover":
 		out, rpcErr = s.dispatchOwnerPairing(ctx, req)
 	case "gorca.agentHooks.localTitles", "gorca.agentHooks.getStatus", "gorca.agentHooks.setEnabled":
 		out, rpcErr = s.dispatchOwnerAgentHooks(ctx, req)

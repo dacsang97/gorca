@@ -23,9 +23,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The Bots area (P9) talks to orcad over the local socket only: there orcad knows the desktop by
-// the file it runs from, and so takes it as the owner's app. A machine reached over the network
-// has no such connection; its bots are managed on that computer or from a paired phone.
+// The Bots area talks to this computer's orcad over the local socket (there orcad knows the
+// desktop by the file it runs from, and so takes it as the owner's app), and to paired computers
+// through the existing machine clients: every bots.* call routes through botsCallForHost to the
+// machine that owns the bot. Bots created on a paired host are managed remotely when the host's
+// bot access switch allows it; paired windows and phones stay read-only in groups with remote
+// members.
 
 var errBotsNotHere = errors.New("Bots on another computer are managed on that computer, or from your paired phone.")
 
@@ -52,6 +55,7 @@ type botMentionRoster struct {
 	targets []chatpane.BotMentionTarget
 }
 
+// botsLocal is this computer's local owner-socket client (used for hostId "local").
 func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
 	cl := a.Client()
 	if cl == nil || cl.Local == nil {
@@ -60,14 +64,10 @@ func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
 	return cl.Local, nil
 }
 
+// botsCall routes one bots RPC: to the bot's paired host when botId/hostId names one seen in the
+// last bots list, else to this computer's local owner socket (the existing behavior).
 func (a *App) botsCall(timeout time.Duration, method string, params any, out any) error {
-	local, err := a.botsLocal()
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	return local.Call(ctx, method, params, out)
+	return a.botsCallForHost(a.botHostForParams("", params), timeout, method, params, out)
 }
 
 // pollBotsMeta keeps the rail's Bots entry current (shown when bots are on; a dot when one needs
@@ -117,7 +117,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		IsDesktop      *bool            `json:"isDesktop"`
 		GlobalSettings any              `json:"globalSettings"`
 	}
-	err := a.botsCall(botsCallTimeout, "bots.list", map[string]any{}, &list)
+	err := a.botsCallForHost("local", botsCallTimeout, "bots.list", map[string]any{}, &list)
 	if err != nil {
 		if !errors.Is(err, errBotsNotHere) {
 			log.Printf("gorca: bots: %v", err)
@@ -146,9 +146,10 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		r.AccessRequests = a.loadAccessRequests()
 		r.Shares = a.loadShares()
 	}
-	for _, rec := range list.Bots {
-		r.Bots = append(r.Bots, bots.BotFromRecord(rec))
-	}
+	// Bots across this computer and every paired host, stamped with the host that listed them.
+	listBots, hosts, hostStatus := a.loadBotHostViews(list.Bots)
+	r.Bots, r.Hosts, r.HostStatus = listBots, hosts, hostStatus
+	a.setBotHostsMap(r.Bots)
 	if pages && len(r.Bots) > 0 {
 		r.Details = map[string]*bots.Detail{}
 		for _, b := range r.Bots {
@@ -379,9 +380,10 @@ func (a *App) botsCallAsync(what, bot, busyKey string, timeout time.Duration, me
 }
 
 func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method string, params any, after func(out map[string]any)) {
+	host := a.botHostForParams(bot, params)
 	go func() {
 		var out map[string]any
-		err := a.botsCall(timeout, method, params, &out)
+		err := a.botsCallForHost(host, timeout, method, params, &out)
 		a.postUI(func() {
 			if busyKey != "" {
 				delete(a.Bots.Busy, busyKey)
@@ -498,7 +500,8 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			a.botsMeta.editorDoc = nil
 			a.InvalidateViews()
 		},
-		OnNewBot: func() { a.openNewBot() },
+		OnReconnectHost: func(hostID string) { go a.reconnectBotHost(hostID) },
+		OnNewBot:        func() { a.openNewBot() },
 		OnCreateBot: func(draft bots.NewBotDraft) {
 			a.createBotFromDraft(draft)
 		},
@@ -832,6 +835,10 @@ func (a *App) pickNewBotAvatar() {
 }
 
 func (a *App) createBotFromDraft(draft bots.NewBotDraft) {
+	host := strings.TrimSpace(draft.HostID)
+	if host == "" {
+		host = "local"
+	}
 	go func() {
 		payload := map[string]any{
 			"name":           strings.TrimSpace(draft.Name),
@@ -847,20 +854,33 @@ func (a *App) createBotFromDraft(draft bots.NewBotDraft) {
 		if draft.TemplateID != "" {
 			payload["templateId"] = draft.TemplateID
 		}
+		// The bot is created on the computer the owner picked (this server owns it as "local").
 		var out map[string]any
-		if err := a.botsCall(botsCallTimeout, "bots.create", payload, &out); err != nil {
+		if err := a.botsCallForHost(host, botsCallTimeout, "bots.create", payload, &out); err != nil {
+			msg := err.Error()
+			if strings.Contains(strings.ToLower(msg), "unknown method") || strings.Contains(strings.ToLower(msg), "method_not_found") {
+				msg = "Update the paired computer to add its bots."
+			}
 			a.postUI(func() {
 				a.Bots.NewBotBusy = false
-				a.Bots.NewBotErr = err.Error()
+				a.Bots.NewBotErr = msg
 				a.InvalidateViews()
 			})
 			return
 		}
 		bot, _ := out["bot"].(map[string]any)
 		id, _ := bot["id"].(string)
+		if id != "" && host != "local" {
+			a.mu.Lock()
+			if a.botHostByID == nil {
+				a.botHostByID = map[string]string{}
+			}
+			a.botHostByID[id] = host
+			a.mu.Unlock()
+		}
 		if draft.AvatarBase64 != "" && id != "" {
 			var up map[string]any
-			if err := a.botsCall(botsCallTimeout, "bots.avatar.upload", map[string]any{"botId": id, "png": draft.AvatarBase64}, &up); err != nil {
+			if err := a.botsCallForHost(host, botsCallTimeout, "bots.avatar.upload", map[string]any{"botId": id, "png": draft.AvatarBase64}, &up); err != nil {
 				a.PostToast("Bot created, but its picture could not be uploaded: " + err.Error())
 			}
 		}

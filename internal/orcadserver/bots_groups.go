@@ -57,19 +57,20 @@ type botGroupReplyMode struct {
 }
 
 type botGroup struct {
-	ID               string            `json:"id"`
-	Name             string            `json:"name"`
-	HostID           string            `json:"hostId"`
-	Revision         int               `json:"revision"`
-	Folder           string            `json:"folder"`
-	FolderWorkspace  string            `json:"folderWorkspaceId"`
-	CreatedAt        int64             `json:"createdAt"`
-	Members          []botGroupMember  `json:"members"`
-	FormerSessionIDs []string          `json:"formerSessionIds,omitempty"`
-	Threads          []botGroupThread  `json:"threads,omitempty"`
-	ReplyMode        botGroupReplyMode `json:"replyMode"`
-	SidebarOrder     *int              `json:"sidebarOrder,omitempty"`
-	Latest           *botGroupLatest   `json:"latest,omitempty"`
+	ID               string                 `json:"id"`
+	Name             string                 `json:"name"`
+	HostID           string                 `json:"hostId"`
+	Revision         int                    `json:"revision"`
+	Folder           string                 `json:"folder"`
+	FolderWorkspace  string                 `json:"folderWorkspaceId"`
+	CreatedAt        int64                  `json:"createdAt"`
+	Members          []botGroupMember       `json:"members"`
+	RemoteMembers    []botGroupRemoteMember `json:"remoteMembers,omitempty"`
+	FormerSessionIDs []string               `json:"formerSessionIds,omitempty"`
+	Threads          []botGroupThread       `json:"threads,omitempty"`
+	ReplyMode        botGroupReplyMode      `json:"replyMode"`
+	SidebarOrder     *int                   `json:"sidebarOrder,omitempty"`
+	Latest           *botGroupLatest        `json:"latest,omitempty"`
 }
 
 type botGroupLatest struct {
@@ -116,6 +117,12 @@ type botGroupMessage struct {
 	Turns     []botGroupTurn `json:"turns"`
 	// GOrca: where serving the post stands (pending, serving, done, stopped, interrupted).
 	ServeState string `json:"serveState,omitempty"`
+	// Phase 8: questions to remote group members and their answers; an automation run's post pins
+	// its first responder so the bot that made the automation serves it.
+	RemoteAsks      []botGroupRemoteAsk `json:"remoteAsks,omitempty"`
+	Images          []string            `json:"images,omitempty"`
+	ResponderBotIDs []string            `json:"responderBotIds,omitempty"`
+	AutomationRunID string              `json:"automationRunId,omitempty"`
 }
 
 // ---------- store ----------
@@ -502,11 +509,28 @@ func (s *runtimeServer) serveGroupPost(ctx context.Context, groupID, threadID, m
 	type next struct {
 		mem      botGroupMember
 		handedBy string
+		autoRun  string
 	}
 	var queue []next
-	for _, mem := range firstResponders(g, members, post.Text, names) {
+	responders := firstResponders(g, members, post.Text, names)
+	if len(post.ResponderBotIDs) > 0 {
+		responders = nil
+		for _, id := range post.ResponderBotIDs {
+			for _, mem := range members {
+				if mem.BotID == id {
+					responders = append(responders, mem)
+					break
+				}
+			}
+		}
+	}
+	for i, mem := range responders {
 		if taken[mem.BotID] == 0 {
-			queue = append(queue, next{mem: mem})
+			n := next{mem: mem}
+			if i == 0 && post.AutomationRunID != "" {
+				n.autoRun = post.AutomationRunID
+			}
+			queue = append(queue, n)
 		}
 	}
 	handoffs := 0
@@ -524,7 +548,11 @@ func (s *runtimeServer) serveGroupPost(ctx context.Context, groupID, threadID, m
 			continue
 		}
 		taken[cur.mem.BotID]++
-		reply := s.runGroupTurn(ctx, q, g, threadID, messageID, cur.mem, cur.handedBy, post.FollowUps, names, bots)
+		fixedMsgID := ""
+		if cur.autoRun != "" {
+			fixedMsgID = botRunMessageID(cur.autoRun)
+		}
+		reply := s.runGroupTurn(ctx, q, g, threadID, messageID, cur.mem, cur.handedBy, post.FollowUps, names, bots, fixedMsgID)
 		if reply == "" {
 			continue
 		}
@@ -626,7 +654,7 @@ func groupTurnText(g botGroup, threadTitle, botName string, memberNames []string
 
 // runGroupTurn serves one member's turn for a post and returns its reply ("" for none). handedBy
 // is the bot that handed it the post ("" when it answers the owner's post).
-func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, g botGroup, threadID, messageID string, mem botGroupMember, handedBy, followUps string, names map[string]string, bots []botRecord) string {
+func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, g botGroup, threadID, messageID string, mem botGroupMember, handedBy, followUps string, names map[string]string, bots []botRecord, fixedMsgID string) string {
 	m := s.agentSessions
 	if m == nil {
 		return ""
@@ -635,6 +663,9 @@ func (s *runtimeServer) runGroupTurn(ctx context.Context, q *botGroupRoomQueue, 
 	u, _ := orcad.NewUUIDv4()
 	op := "grp_" + strings.ReplaceAll(u, "-", "")[:20]
 	msgID := "grp_" + strings.ReplaceAll(u, "-", "")[:24]
+	if fixedMsgID != "" {
+		msgID = fixedMsgID
+	}
 	turn := botGroupTurn{OperationID: op, BotID: mem.BotID, BotName: names[mem.BotID], Agent: botString(b, "agent"), SessionID: mem.SessionID, State: "running", ChatMessageID: msgID, HandedBy: handedBy}
 	setTurn := func(edit func(*botGroupTurn)) {
 		_, _ = s.editGroupMessage(context.WithoutCancel(ctx), messageID, func(msg *botGroupMessage) {
@@ -859,21 +890,22 @@ func (s *runtimeServer) awaitGroupTurn(ctx context.Context, sid, msgID string) (
 // ---------- RPC ----------
 
 type botGroupParams struct {
-	GroupID        string             `json:"groupId"`
-	ThreadID       string             `json:"threadId"`
-	Name           *string            `json:"name"`
-	BotIDs         []string           `json:"botIds"`
-	Revision       int                `json:"revision"`
-	ReplyMode      *botGroupReplyMode `json:"replyMode"`
-	SidebarOrder   *int               `json:"sidebarOrder"`
-	MessageID      string             `json:"messageId"`
-	FollowUps      string             `json:"followUps"`
-	Text           string             `json:"text"`
-	Images         []string           `json:"images"`
-	BotID          string             `json:"botId"`
-	Title          *string            `json:"title"`
-	BeforeSequence int                `json:"beforeSequence"`
-	OperationID    string             `json:"operationId"`
+	GroupID        string                 `json:"groupId"`
+	ThreadID       string                 `json:"threadId"`
+	Name           *string                `json:"name"`
+	BotIDs         []string               `json:"botIds"`
+	RemoteBots     []botGroupRemoteMember `json:"remoteBots"`
+	Revision       int                    `json:"revision"`
+	ReplyMode      *botGroupReplyMode     `json:"replyMode"`
+	SidebarOrder   *int                   `json:"sidebarOrder"`
+	MessageID      string                 `json:"messageId"`
+	FollowUps      string                 `json:"followUps"`
+	Text           string                 `json:"text"`
+	Images         []string               `json:"images"`
+	BotID          string                 `json:"botId"`
+	Title          *string                `json:"title"`
+	BeforeSequence int                    `json:"beforeSequence"`
+	OperationID    string                 `json:"operationId"`
 }
 
 var botGroupMethods = map[string]bool{
@@ -919,6 +951,9 @@ func (s *runtimeServer) dispatchBotGroups(ctx context.Context, req localrpc.Requ
 }
 
 func (s *runtimeServer) groupCreate(ctx context.Context, p botGroupParams) (any, error) {
+	if p.RemoteBots != nil && !botCallerIsLocalWindow(ctx) {
+		return nil, errGroupRemoteLocalOnly
+	}
 	name := ""
 	if p.Name != nil {
 		name = *p.Name
@@ -931,10 +966,15 @@ func (s *runtimeServer) groupCreate(ctx context.Context, p botGroupParams) (any,
 	if err != nil {
 		return nil, err
 	}
+	remoteMembers, err := s.resolveGroupRemoteBots(ctx, ids, p.RemoteBots, nil, 0)
+	if err != nil {
+		return nil, err
+	}
 	u, _ := orcad.NewUUIDv4()
 	g := botGroup{
 		ID: "grp_" + strings.ReplaceAll(u, "-", "")[:20], Name: name, HostID: "local", Revision: 1,
 		CreatedAt: time.Now().UnixMilli(), ReplyMode: botGroupReplyMode{Kind: "mentions"},
+		RemoteMembers: remoteMembers,
 	}
 	if len(ids) == 1 {
 		g.ReplyMode = botGroupReplyMode{Kind: "bot", BotID: ids[0]}
@@ -1011,6 +1051,9 @@ func (s *runtimeServer) groupSend(ctx context.Context, p botGroupParams) (any, e
 	if len(p.Images) > 0 {
 		return nil, botErr("invalid_argument", "Group posts take text only in GOrca for now")
 	}
+	if g, err := s.loadBotGroup(ctx, p.GroupID); err == nil && len(g.RemoteMembers) > 0 && !botCallerIsHostDesktop(ctx) {
+		return nil, errGroupPostFromHost
+	}
 	if text == "" {
 		return nil, botErr("invalid_argument", "Message text or image is required.")
 	}
@@ -1021,6 +1064,7 @@ func (s *runtimeServer) groupSend(ctx context.Context, p botGroupParams) (any, e
 		return nil, botErr("invalid_argument", "messageId is a UUID")
 	}
 	var saved botGroupMessage
+	var remoteBodies map[string]string
 	fresh := false
 	err := s.itemTx(ctx, func(tx *sql.Tx) error {
 		var rec string
@@ -1053,10 +1097,13 @@ func (s *runtimeServer) groupSend(ctx context.Context, p botGroupParams) (any, e
 		}
 		var seq int
 		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence), 0) FROM bot_group_messages WHERE group_id = ? AND thread_id = ?`, p.GroupID, p.ThreadID).Scan(&seq)
+		remoteAsks, bodies := newRemoteAsksFor(g, text, len(p.Images))
+		remoteBodies = bodies
 		saved = botGroupMessage{
 			ID: p.MessageID, GroupID: p.GroupID, ThreadID: p.ThreadID, Sequence: seq + 1,
 			Author: botGroupAuthor{Kind: "owner"}, Text: text, FollowUps: p.FollowUps,
 			CreatedAt: time.Now().UnixMilli(), Turns: []botGroupTurn{}, ServeState: "pending",
+			RemoteAsks: remoteAsks,
 		}
 		// A thread is named by its first post until someone names it.
 		if p.ThreadID != "" && seq == 0 {
@@ -1077,6 +1124,9 @@ func (s *runtimeServer) groupSend(ctx context.Context, p botGroupParams) (any, e
 	}
 	if fresh {
 		s.enqueueGroupPost(saved.GroupID, saved.ThreadID, saved.ID)
+		if len(remoteBodies) > 0 {
+			go s.deliverBotGroupRemoteAsks(context.Background(), saved.GroupID, saved.ID, remoteBodies)
+		}
 	}
 	return map[string]any{"message": saved}, nil
 }
@@ -1092,6 +1142,9 @@ func (s *runtimeServer) groupStop(ctx context.Context, p botGroupParams) (any, e
 	}
 	if _, _, err := g.roomMembers(p.ThreadID); err != nil {
 		return nil, err
+	}
+	if len(g.RemoteMembers) > 0 && !botCallerIsHostDesktop(ctx) {
+		return nil, errGroupPostFromHost
 	}
 	q := s.botGroupRT().room(roomKey(g.ID, p.ThreadID))
 	returned := 0
@@ -1135,10 +1188,12 @@ func (s *runtimeServer) groupStop(ctx context.Context, p botGroupParams) (any, e
 			}
 		}
 	}
+	// Remote members cannot be stopped from here: unanswered asks are only marked stopped.
+	remoteStopped := s.markRemoteAsksStopped(ctx, g.ID, p.ThreadID, p.BotID)
 	if cancel != nil {
 		cancel()
 	}
-	return map[string]any{"stopped": true, "turns": stoppedTurns, "returnedPosts": returned}, nil
+	return map[string]any{"stopped": true, "turns": stoppedTurns, "returnedPosts": returned, "remoteStopped": remoteStopped}, nil
 }
 
 // dropQueuedMessage takes a message off a chat's queue; true when it was there.
@@ -1209,6 +1264,9 @@ func (s *runtimeServer) groupNewThread(ctx context.Context, p botGroupParams) (a
 	if err != nil {
 		return nil, err
 	}
+	if len(g.RemoteMembers) > 0 && !botCallerIsHostDesktop(ctx) {
+		return nil, errGroupPostFromHost
+	}
 	u, _ := orcad.NewUUIDv4()
 	th := botGroupThread{ID: "thr_" + strings.ReplaceAll(u, "-", "")[:20], CreatedAt: time.Now().UnixMilli()}
 	for _, mem := range g.Members {
@@ -1235,6 +1293,9 @@ func (s *runtimeServer) groupNewThread(ctx context.Context, p botGroupParams) (a
 }
 
 func (s *runtimeServer) groupRenameThread(ctx context.Context, p botGroupParams) (any, error) {
+	if cur, err := s.loadBotGroup(ctx, p.GroupID); err == nil && len(cur.RemoteMembers) > 0 && !botCallerIsHostDesktop(ctx) {
+		return nil, errGroupPostFromHost
+	}
 	title := ""
 	if p.Title != nil {
 		title = truncateUTF8(strings.Join(strings.Fields(*p.Title), " "), botGroupThreadTitleMax)
@@ -1260,12 +1321,18 @@ func (s *runtimeServer) groupRenameThread(ctx context.Context, p botGroupParams)
 // groupUpdate renames the group, changes its bots (new members get chats in every room; a
 // member that leaves keeps its history, read only) or its reply mode.
 func (s *runtimeServer) groupUpdate(ctx context.Context, p botGroupParams) (any, error) {
+	if p.RemoteBots != nil && !botCallerIsLocalWindow(ctx) {
+		return nil, errGroupRemoteLocalOnly
+	}
 	if p.Revision <= 0 {
 		return nil, botErr("invalid_argument", "Missing revision")
 	}
 	cur, err := s.loadBotGroup(ctx, p.GroupID)
 	if err != nil {
 		return nil, err
+	}
+	if len(cur.RemoteMembers) > 0 && !botCallerIsHostDesktop(ctx) {
+		return nil, errGroupPostFromHost
 	}
 	if cur.Revision != p.Revision {
 		return nil, botErr("group_revision_changed", "The group changed; read it again")
@@ -1275,6 +1342,19 @@ func (s *runtimeServer) groupUpdate(ctx context.Context, p botGroupParams) (any,
 		if ids, err = s.checkGroupBots(ctx, p.BotIDs); err != nil {
 			return nil, err
 		}
+	}
+	localIDs := ids
+	if localIDs == nil {
+		for _, mem := range cur.Members {
+			localIDs = append(localIDs, mem.BotID)
+		}
+	}
+	remoteMembers, err := s.resolveGroupRemoteBots(ctx, localIDs, p.RemoteBots, cur.RemoteMembers, s.newestGroupSequence(ctx, cur.ID))
+	if err != nil {
+		return nil, err
+	}
+	if len(localIDs)+len(remoteMembers) > botGroupMembersMax {
+		return nil, botErr("invalid_argument", fmt.Sprintf("A group has at most %d members", botGroupMembersMax))
 	}
 	// New members' chats first, outside the record's transaction.
 	added := map[string][]botGroupMember{} // room -> members to add
@@ -1333,6 +1413,9 @@ func (s *runtimeServer) groupUpdate(ctx context.Context, p botGroupParams) (any,
 				botIDs = append(botIDs, mem.BotID)
 			}
 		}
+		if p.RemoteBots != nil {
+			g.RemoteMembers = remoteMembers
+		}
 		if p.ReplyMode != nil {
 			g.ReplyMode = *p.ReplyMode
 		}
@@ -1364,6 +1447,9 @@ func threadIDs(g botGroup) []string {
 }
 
 func (s *runtimeServer) groupReorder(ctx context.Context, p botGroupParams) (any, error) {
+	if cur, err := s.loadBotGroup(ctx, p.GroupID); err == nil && len(cur.RemoteMembers) > 0 && !botCallerIsHostDesktop(ctx) {
+		return nil, errGroupPostFromHost
+	}
 	if p.SidebarOrder == nil || *p.SidebarOrder < 0 {
 		return nil, botErr("invalid_argument", "Missing sidebarOrder")
 	}
@@ -1388,6 +1474,9 @@ func (s *runtimeServer) groupDelete(ctx context.Context, p botGroupParams) (any,
 	g, err := s.loadBotGroup(ctx, p.GroupID)
 	if err != nil {
 		return nil, err
+	}
+	if len(g.RemoteMembers) > 0 && !botCallerIsHostDesktop(ctx) {
+		return nil, errGroupPostFromHost
 	}
 	for _, room := range append([]string{""}, threadIDs(g)...) {
 		_, _ = s.groupStop(ctx, botGroupParams{GroupID: g.ID, ThreadID: room})

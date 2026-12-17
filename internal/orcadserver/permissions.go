@@ -53,6 +53,11 @@ var extensionPermissionTable = map[string]methodPermission{
 	"bots.shared.phoneProvision": permWorkspace,
 	"bots.shared.phoneAccept":    permWorkspace,
 	"bots.shared.phoneDecline":   permWorkspace,
+	// Phase 8: paired hosts, remote groups and held asks.
+	"bots.host.info":            permWorkspace,
+	"bots.remote.ask":           permWorkspace,
+	"bots.heldAsks":             permWorkspace,
+	"pairing.setBotsHostAccess": permPairingAdmin,
 
 	// Connector methods outside the pinned catalog (bots.telegram/discord/lark/google-local).
 	"bots.connector.setEnabled":            permWorkspace,
@@ -156,6 +161,11 @@ func authorizeCallerForMethod(principal *paired.Principal, method string) *orcar
 			return rpcError("forbidden", fmt.Sprintf("Method '%s' is not available to a phone connected through a paired desktop", method))
 		}
 		return nil
+	}
+	// Bots live on a paired computer only when its owner turned on bot access for that peer.
+	// Every bots.* method is gated for paired desktops; default deny without the grant.
+	if principal.Scope != "desktop" && strings.HasPrefix(method, "bots.") && !principal.HasGrant(BotHostAccessGrant) {
+		return rpcError("forbidden", fmt.Sprintf("Method '%s' needs the '%s' permission, which this paired computer was not granted when it paired.", method, BotHostAccessGrant))
 	}
 	if perm == permPublic {
 		return nil

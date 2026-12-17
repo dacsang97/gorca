@@ -95,6 +95,20 @@ func botErr(code, msg string) error { return &botRPCErr{code: code, msg: msg} }
 
 func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	m := req.Method
+	switch m {
+	case "bots.host.info":
+		out, err := s.botsHostInfoRPC(ctx)
+		return wrapBots(out, err)
+	case "bots.remote.ask":
+		out, err := s.botsRemoteAskRPC(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.heldAsks":
+		if !botCallerIsHostDesktop(ctx) {
+			return nil, rpcError("forbidden", "Held asks are visible from the computer hosting the group."), true
+		}
+		out, err := s.botsHeldAsksRPC(ctx, req.Params)
+		return wrapBots(out, err)
+	}
 	enabled := s.botsEnabled(ctx)
 	if botItemMethods[m] {
 		if !enabled {
@@ -558,6 +572,8 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 		if st := botHomeStatus(folders, b, root); st != "" {
 			b["status"] = st
 		}
+		// Records made before paired hosts existed read as local.
+		b["hostId"] = botHostOf(b)
 		// What the bot is for comes from its SOUL.md, as in Orca.
 		b["specialty"] = botSpecialty(ws, b, root)
 		if home, ok := botHomeFromWorkspace(ws, b, root); ok {
@@ -583,7 +599,7 @@ func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orc
 		paused, _ := b["paused"].(bool)
 		entry := map[string]any{
 			"id": b["id"], "name": b["name"], "agent": b["agent"], "paused": paused,
-			"linked": []any{}, "specialty": nil,
+			"linked": []any{}, "specialty": nil, "hostId": botHostOf(b),
 		}
 		if botString(b, "status") == botStatusImported {
 			entry["status"] = botStatusImported
@@ -603,6 +619,7 @@ func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orc
 
 type botCreateParams struct {
 	Name           string          `json:"name"`
+	HostID         string          `json:"hostId"`
 	Agent          string          `json:"agent"`
 	Purpose        string          `json:"purpose"`
 	PermissionMode string          `json:"permissionMode"`
@@ -667,7 +684,16 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 				p.Agent = v
 			}
 		}
+		if strings.TrimSpace(p.HostID) == "" {
+			if v, _ := proposal["hostId"].(string); v != "" {
+				p.HostID = v
+			}
+		}
 		fromOfferBotID, fromOfferID = fo.BotID, fo.OfferID
+	}
+	hostID, hostErr := s.resolveBotCreateHost(ctx, p.HostID)
+	if hostErr != nil {
+		return nil, hostErr
 	}
 	// A bot made to take over another app's bot (P14): the owner's, and only from a folder the
 	// sources found (checked before the bots lock: it reads the bots).
@@ -715,7 +741,7 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 	}
 	now := nowMillis()
 	b := botRecord{
-		"id": newBotID(), "name": name, "hostId": "local", "agent": agent,
+		"id": newBotID(), "name": name, "hostId": hostID, "agent": agent,
 		"avatar": nil, "paused": false,
 		"notifications": map[string]any{"needsPermission": true, "taskComplete": true, "couldNotFinish": true},
 		"members":       []any{}, "slack": nil, "linear": nil, "github": nil,
@@ -899,7 +925,7 @@ type botUpdateParams struct {
 }
 
 var botUpdatableFields = map[string]bool{
-	"name": true, "agent": true, "avatar": true, "avatarColor": true, "avatarOutfit": true,
+	"name": true, "agent": true, "hostId": true, "avatar": true, "avatarColor": true, "avatarOutfit": true,
 	"paused": true, "permissionMode": true, "notifications": true, "itemsStale": true,
 	"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true,
 	"purpose": true, "model": true, "effort": true, "launch": true, "cancelledWait": true,
@@ -969,6 +995,13 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			return nil, botErr("invalid_argument", "Invalid value for "+k)
 		}
 		switch k {
+		case "hostId":
+			// A bot stays on the computer it runs on; moving is not supported (matches Orca).
+			if normalizeBotHostID(botAnyString(v)) != botHostOf(cur) {
+				return nil, botErr("invalid_argument", "A bot stays on the computer that runs it")
+			}
+			next["hostId"] = botHostOf(cur)
+			continue
 		case "name":
 			name, _ := v.(string)
 			name, nErr := validateBotName(name)
@@ -1454,4 +1487,10 @@ func (s *runtimeServer) botsHomeRestore(ctx context.Context, raw json.RawMessage
 		return nil, err
 	}
 	return map[string]any{"bot": redactSensitiveRPCValue(next), "restored": "new"}, nil
+}
+
+// botAnyString reads a JSON string value from an already-decoded update field, else "".
+func botAnyString(v any) string {
+	s, _ := v.(string)
+	return s
 }

@@ -117,6 +117,13 @@ func (c *Connection) SetClientCapabilities(caps []string) {
 	c.mu.Unlock()
 }
 
+// SetGrants updates the connection's granted permissions when the owner flips a host access switch.
+func (c *Connection) SetGrants(grants []string) {
+	c.mu.Lock()
+	c.principal.Grants = clipStrings(grants)
+	c.mu.Unlock()
+}
+
 // SendText sends one encrypted text frame (automatically gzipping into a `0x7a` binary frame when negotiated & beneficial).
 func (c *Connection) SendText(ctx context.Context, payload []byte) error {
 	return c.send(ctx, MessageText, payload, true, false, true)

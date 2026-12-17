@@ -126,6 +126,7 @@ type State struct {
 	BotsDefaultTidyUp     bool
 	BotsHostMcp           bool
 	Bots                  []BotLink
+	BotHostAccess         []BotHostAccess
 }
 
 // BotLink is one bot row in Settings -> Bots, linking to that bot's own settings page.
@@ -192,6 +193,9 @@ type Callbacks struct {
 	OnOpenBotSettings          func(botID string)
 	// RenderSharedLinks draws the shared-links manager (the bots package's exported renderer).
 	RenderSharedLinks func(c *ui.Context, p theme.Palette)
+	// RenderComputers draws the Computers picker/status (the bots package's exported renderer).
+	RenderComputers     func(c *ui.Context, p theme.Palette)
+	OnSetBotsHostAccess func(deviceID string, allowed bool)
 }
 
 func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {

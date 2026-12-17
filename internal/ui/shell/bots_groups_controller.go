@@ -24,6 +24,21 @@ func botsUUID() string {
 	return fmt.Sprintf("%s-%s-%s-%s-%s", hex.EncodeToString(b[0:4]), hex.EncodeToString(b[4:6]), hex.EncodeToString(b[6:8]), hex.EncodeToString(b[8:10]), hex.EncodeToString(b[10:16]))
 }
 
+func groupRemoteBotsPayload(list []bots.BotGroupRemoteMember) []any {
+	out := make([]any, 0, len(list))
+	for _, m := range list {
+		entry := map[string]any{
+			"environmentId": m.EnvironmentID, "botId": m.BotID, "chatSessionId": m.ChatSessionID,
+			"computer": m.Computer, "name": m.Name, "agent": m.Agent,
+		}
+		if m.Avatar != nil {
+			entry["avatar"] = *m.Avatar
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
 func (a *App) wireBotsPhase6Callbacks(cb *bots.Callbacks) {
 	p6 := func() *bots.Phase6State { return a.Bots.Phase6() }
 	refresh := func(botID string) { a.refreshBots(false, botID) }
@@ -307,11 +322,15 @@ func (a *App) wireBotsPhase6Callbacks(cb *bots.Callbacks) {
 		p := p6()
 		p.GroupCreateBusy = true
 		ids := append([]string(nil), draft.BotIDs...)
+		params := map[string]any{
+			"name": strings.TrimSpace(draft.Name), "botIds": ids,
+		}
+		if len(draft.RemoteBots) > 0 {
+			params["remoteBots"] = groupRemoteBotsPayload(draft.RemoteBots)
+		}
 		go func() {
 			var out map[string]any
-			err := a.botsCall(botsCallTimeout, "bots.groups.create", map[string]any{
-				"name": strings.TrimSpace(draft.Name), "botIds": ids,
-			}, &out)
+			err := a.botsCall(botsCallTimeout, "bots.groups.create", params, &out)
 			a.postUI(func() {
 				p := p6()
 				p.GroupCreateBusy = false
@@ -332,13 +351,17 @@ func (a *App) wireBotsPhase6Callbacks(cb *bots.Callbacks) {
 			})
 		}()
 	}
-	cb.OnSaveGroupMembers = func(group bots.BotGroup, name string, botIDs []string) {
+	saveMembers := func(group bots.BotGroup, name string, botIDs []string, remote []bots.BotGroupRemoteMember, withRemote bool) {
 		ids := append([]string(nil), botIDs...)
+		params := map[string]any{
+			"groupId": group.ID, "revision": group.Revision, "name": strings.TrimSpace(name), "botIds": ids,
+		}
+		if withRemote {
+			params["remoteBots"] = groupRemoteBotsPayload(remote)
+		}
 		go func() {
 			var out map[string]any
-			err := a.botsCall(botsCallTimeout, "bots.groups.update", map[string]any{
-				"groupId": group.ID, "revision": group.Revision, "name": strings.TrimSpace(name), "botIds": ids,
-			}, &out)
+			err := a.botsCall(botsCallTimeout, "bots.groups.update", params, &out)
 			a.postUI(func() {
 				p := p6()
 				p.GroupCreateBusy = false
@@ -355,6 +378,12 @@ func (a *App) wireBotsPhase6Callbacks(cb *bots.Callbacks) {
 				a.InvalidateViews()
 			})
 		}()
+	}
+	cb.OnSaveGroupMembers = func(group bots.BotGroup, name string, botIDs []string) {
+		saveMembers(group, name, botIDs, nil, false)
+	}
+	cb.OnSaveGroupMembersRemote = func(group bots.BotGroup, name string, botIDs []string, remote []bots.BotGroupRemoteMember) {
+		saveMembers(group, name, botIDs, remote, true)
 	}
 	cb.OnSelectGroup = func(groupID, threadID string) {
 		p := p6()

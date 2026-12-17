@@ -1198,6 +1198,20 @@ func (svc *AutomationService) executeBotRun(runCtx context.Context, store *profi
 		skip(botString(b, "name") + " is paused.")
 		return
 	}
+	if t.RunsIn == "chat" && t.Chat != nil {
+		if g, threadID, member, found, left, seatErr := s.botGroupRoomSeat(runCtx, t.BotID, t.Chat.SessionID); found {
+			if seatErr != nil {
+				fail(seatErr.Error())
+				return
+			}
+			if left {
+				fail(botLeftGroupRoomMsg(botString(b, "name")))
+				return
+			}
+			svc.executeBotGroupRun(runCtx, store, profileID, auto, run, b, g, threadID, member, clearTransition)
+			return
+		}
+	}
 	sid, err := s.botRunChat(runCtx, b, *t, run.Title)
 	if err != nil {
 		if e := botsRPCError(err); e.Code == "bot_chats_limit" {

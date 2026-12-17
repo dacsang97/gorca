@@ -222,6 +222,21 @@ var botItemsMigrations = []string{
 	);`,
 	// 11: access grants/requests, local shares, and offers (phase 4, bots_state_db.go).
 	botsPhase4Migration,
+	// 12: held asks for paired computers (phase 8): asks for an offline host's bot, TTL <= 1 day.
+	`CREATE TABLE IF NOT EXISTS bot_held_asks (
+		request_id TEXT PRIMARY KEY,
+		host_id TEXT NOT NULL,
+		bot_id TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		payload TEXT NOT NULL,
+		state TEXT NOT NULL CHECK(state IN ('held','delivered','failed','expired')),
+		attempts INTEGER NOT NULL DEFAULT 0,
+		error TEXT,
+		created_at INTEGER NOT NULL,
+		expires_at INTEGER NOT NULL,
+		delivered_at INTEGER
+	);
+	CREATE INDEX IF NOT EXISTS idx_bot_held_asks_host ON bot_held_asks(host_id, state, created_at);`,
 }
 
 // botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite
