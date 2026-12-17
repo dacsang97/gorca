@@ -475,12 +475,13 @@ func (m *multiplex) dispatchFrame(ctx context.Context, c *paired.Connection, msg
 		}
 		terminal := m.server.terminal
 		backgroundReply := osc11Reply.Match(frame.Payload)
-		if !backgroundReply {
-			m.server.inputGate.observe(s.handle, frame.Payload)
-		}
 		if !backgroundReply || terminal.backgroundReplies.take(s.handle) {
+			input := string(frame.Payload)
+			if !backgroundReply && !m.server.inputGate.observe(s.handle, input) {
+				return sendTerm(ctx, c, orcarpc.OpInputAck, s.id, prev, []byte{1})
+			}
 			writeStarted := time.Now()
-			err := terminal.host.Write(ctx, s.handle, string(frame.Payload))
+			err := terminal.host.Write(ctx, s.handle, input)
 			c.ObserveStall(paired.StallPTYWrite, time.Since(writeStarted), s.handle)
 			if err != nil {
 				return sendTerm(ctx, c, orcarpc.OpInputAck, s.id, prev, []byte{1})
@@ -1245,6 +1246,7 @@ func (m *multiplex) markOverflowResync(sessionID string) {
 
 func (m *multiplex) routeTerminalExit(frame ptyhost.StreamFrame) {
 	handle := frame.Event.SessionID
+	m.server.inputGate.forget(handle)
 	worktree, err := m.server.applySessionTerminalExit(handle)
 	if err != nil {
 		m.server.logDiag("session_tab_exit_failed", map[string]any{"terminal": handle, "error": err.Error()})

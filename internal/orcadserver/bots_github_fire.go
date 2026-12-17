@@ -591,5 +591,5 @@ func (s *runtimeServer) postOrcaNoteToHome(ctx context.Context, botID, id, subje
 	}
 	_ = h.saveLockedErr()
 	h.mu.Unlock()
-	go s.deliverMail(context.Background(), sessionMailbox(home))
+	go s.deliverMail(context.Background(), sessionMailbox(home), nil)
 }

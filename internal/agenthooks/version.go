@@ -69,11 +69,8 @@ func ProviderDisplayName(provider string) string {
 // search path rules as Gorca's `+` menu launcher (`GORCA_<ID>_BIN`, `PATH`, common user dirs).
 func ResolveProviderBinary(provider, homeDir string) string {
 	envOverride := "GORCA_" + strings.ToUpper(provider) + "_BIN"
-	if p := strings.TrimSpace(os.Getenv(envOverride)); p != "" && filepath.IsAbs(p) {
-		if executableExists(p) {
-			return p
-		}
-		return ""
+	if p := strings.TrimSpace(os.Getenv(envOverride)); filepath.IsAbs(p) {
+		return ResolveAbsoluteBinaryOverride(p)
 	}
 	binName := providerBinaryName(provider)
 	if p, err := exec.LookPath(binName); err == nil && executableExists(p) {
@@ -115,6 +112,20 @@ func providerBinaryName(provider string) string {
 		return "agy"
 	}
 	return provider
+}
+
+// ResolveAbsoluteBinaryOverride prefers Windows PATHEXT matches over a literal
+// extensionless path, which may be a POSIX shim alongside a Windows launcher.
+func ResolveAbsoluteBinaryOverride(path string) string {
+	if runtime.GOOS == "windows" {
+		if resolved, err := exec.LookPath(path); err == nil {
+			return resolved
+		}
+	}
+	if executableExists(path) {
+		return path
+	}
+	return ""
 }
 
 func executableExists(path string) bool {

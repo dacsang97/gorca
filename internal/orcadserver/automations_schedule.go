@@ -13,7 +13,8 @@ import (
 const (
 	AutomationCronExpressionMaxBytes = 2048
 	automationCronScanDays           = 9 * 366
-	automationCronScanMinutes        = automationCronScanDays * 24 * 60
+	automationMinutesPerDay          = 24 * 60
+	automationCronScanMinutes        = automationCronScanDays * automationMinutesPerDay
 	automationMinuteMS               = int64(60 * 1000)
 	automationDayMS                  = int64(24 * 60 * 60 * 1000)
 )
@@ -615,7 +616,7 @@ func floorToMinuteMS(tsMS int64) int64 {
 	return ((tsMS - automationMinuteMS + 1) / automationMinuteMS) * automationMinuteMS
 }
 
-func cronWallDateMatches(rule ParsedSchedule, w scheduleWallFields) bool {
+func cronWallDateMatches(rule *ParsedSchedule, w scheduleWallFields) bool {
 	if w.month < 1 || w.month > 12 || !rule.Months[w.month] {
 		return false
 	}
@@ -627,9 +628,42 @@ func cronWallDateMatches(rule ParsedSchedule, w scheduleWallFields) bool {
 	return domMatch && dowMatch
 }
 
-func cronInstantMatches(rule ParsedSchedule, tsMS int64, loc *time.Location) bool {
-	w := wallFieldsAt(tsMS, loc)
-	return cronWallDateMatches(rule, w) && rule.Hours[w.hour] && rule.Minutes[w.minute]
+// A UTC day can touch either neighboring local date, even across a clock change.
+func cronCouldMatchUTCDay(rule *ParsedSchedule, candidateMS int64) bool {
+	for _, delta := range [...]int64{0, -automationDayMS, automationDayMS} {
+		day := time.UnixMilli(candidateMS + delta).UTC()
+		_, month, date := day.Date()
+		if cronWallDateMatches(rule, scheduleWallFields{
+			month: int(month), day: date, weekday: int(day.Weekday()),
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+func scanCronMinutes(rule *ParsedSchedule, candidateMS, dtstartMS int64, direction int64, loc *time.Location) (int64, bool) {
+	step := direction * automationMinuteMS
+	var boundaryOffset int64
+	if direction < 0 {
+		boundaryOffset = automationMinuteMS // Start at the last minute of the UTC day.
+	}
+	for remaining := automationCronScanMinutes; remaining > 0 && candidateMS >= dtstartMS; {
+		if (candidateMS+boundaryOffset)%automationDayMS == 0 && !cronCouldMatchUTCDay(rule, candidateMS) {
+			candidateMS += direction * automationDayMS
+			remaining -= automationMinutesPerDay
+			continue
+		}
+		// Keep absolute-minute scans on possible dates so neither pass of
+		// a repeated local hour is lost.
+		w := wallFieldsAt(candidateMS, loc)
+		if rule.Minutes[w.minute] && rule.Hours[w.hour] && cronWallDateMatches(rule, w) {
+			return candidateMS, true
+		}
+		candidateMS += step
+		remaining--
+	}
+	return 0, false
 }
 
 // CronHasPossibleOccurrence scans `9 * 366` calendar days to reject impossible dates (such as `0 0 31 2 *`)
@@ -641,7 +675,7 @@ func CronHasPossibleOccurrence(rule ParsedSchedule, anchorMS int64, loc *time.Lo
 	y, m, d, _ := startOfWallDay(anchorMS, loc)
 	for i := 0; i < automationCronScanDays; i++ {
 		dayStart := resolveWallInstant(y, m, d, 0, 0, loc)
-		if cronWallDateMatches(rule, wallFieldsAt(dayStart, loc)) {
+		if cronWallDateMatches(&rule, wallFieldsAt(dayStart, loc)) {
 			return true
 		}
 		y, m, d = addCalendarDays(y, m, d, 1)
@@ -667,7 +701,7 @@ func candidateTimesOnDay(rule ParsedSchedule, y, m, d int, loc *time.Location) [
 		return nil
 	}
 	dayStart := resolveWallInstant(y, m, d, 0, 0, loc)
-	if !cronWallDateMatches(rule, wallFieldsAt(dayStart, loc)) {
+	if !cronWallDateMatches(&rule, wallFieldsAt(dayStart, loc)) {
 		return nil
 	}
 	out := make([]int64, 0, len(rule.HourValues)*len(rule.MinuteValues))
@@ -720,11 +754,8 @@ func NextAutomationOccurrenceAfter(rrule string, dtstartMS, afterMS int64, timez
 		if cand <= afterMS || cand < dtstartMS {
 			cand += automationMinuteMS
 		}
-		for i := 0; i < automationCronScanMinutes; i++ {
-			if cronInstantMatches(rule, cand, loc) {
-				return cand, nil
-			}
-			cand += automationMinuteMS
+		if next, ok := scanCronMinutes(&rule, cand, dtstartMS, 1, loc); ok {
+			return next, nil
 		}
 		return 0, errors.New("Unable to compute next automation run.")
 	}
@@ -769,14 +800,7 @@ func LatestAutomationOccurrenceAtOrBefore(rrule string, dtstartMS, nowMS int64, 
 	loc := ResolveScheduleLocation(timezone)
 
 	if rule.Kind == "cron" && !rule.FixedTime {
-		cand := floorToMinuteMS(nowMS)
-		for i := 0; i < automationCronScanMinutes && cand >= dtstartMS; i++ {
-			if cronInstantMatches(rule, cand, loc) {
-				return cand, true
-			}
-			cand -= automationMinuteMS
-		}
-		return 0, false
+		return scanCronMinutes(&rule, floorToMinuteMS(nowMS), dtstartMS, -1, loc)
 	}
 	if rule.Kind == "rrule" && rule.Freq == "HOURLY" {
 		cand := floorToMinuteMS(nowMS)

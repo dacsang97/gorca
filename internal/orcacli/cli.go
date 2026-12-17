@@ -555,11 +555,41 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	}
 
 	rawRes, rtID, callErr := tr.callFn(ctx, rpcMethod, rpcParams)
-	if callErr != nil {
-		ReportCLIError(stdout, stderr, callErr, jsonOut, parsed.CommandPath, fullFlag)
-		return CLIExitCode(callErr, parsed.CommandPath)
+	return finishCLIResult(stdout, stderr, parsed.CommandPath, rpcMethod, rtID, rawRes, callErr, jsonOut, fullFlag)
+}
+
+func finishCLIResult(stdout, stderr io.Writer, path []string, rpcMethod, runtimeID string, result json.RawMessage, callErr *CLIError, jsonOut, fullFlag bool) int {
+	if callErr == nil && rpcMethod == "terminal.create" {
+		var reply struct {
+			Terminal struct {
+				Handle string `json:"handle"`
+			} `json:"terminal"`
+		}
+		if json.Unmarshal(result, &reply) != nil || strings.TrimSpace(reply.Terminal.Handle) == "" {
+			callErr = newCLIError("invalid_runtime_response", "The host returned no usable terminal handle. The terminal may already exist. Run `"+InvokedCLICommandName()+" terminal list` on the same host (using the same environment or pairing options) before retrying.", nil)
+		}
 	}
-	return writeCLIResult(stdout, rpcMethod, rtID, rawRes, jsonOut)
+	if callErr != nil && len(path) > 0 && path[0] == "terminal" {
+		switch callErr.Code {
+		case "terminal_not_found", "terminal_handle_stale", "terminal_split_source_not_found":
+			hint := " Run `" + InvokedCLICommandName() + " terminal list` on the same host (using the same environment or pairing options) to see current handles."
+			updated := *callErr
+			updated.Message += hint
+			if updated.Response != nil && updated.Response.Error != nil {
+				response := *updated.Response
+				rpcErr := *response.Error
+				rpcErr.Message += hint
+				response.Error = &rpcErr
+				updated.Response = &response
+			}
+			callErr = &updated
+		}
+	}
+	if callErr != nil {
+		ReportCLIError(stdout, stderr, callErr, jsonOut, path, fullFlag)
+		return CLIExitCode(callErr, path)
+	}
+	return writeCLIResult(stdout, rpcMethod, runtimeID, result, jsonOut)
 }
 
 func writeCLIResult(stdout io.Writer, method, runtimeID string, result json.RawMessage, jsonOut bool) int {
@@ -1012,6 +1042,8 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "files.delete", p, nil, nil
 	case "file open":
 		return "files.open", p, nil, nil
+	case "file diff":
+		return "files.openDiff", p, nil, nil
 	case "search":
 		return "files.search", p, nil, nil
 	case "ports list", "ports scan":

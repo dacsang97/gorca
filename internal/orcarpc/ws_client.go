@@ -567,10 +567,10 @@ func isPermanentAuthError(err error) bool {
 		return false
 	}
 	msg := err.Error()
-	return strings.Contains(msg, "device_revoked") ||
+	return errors.Is(err, errE2EEHostKeyMismatch) ||
+		strings.Contains(msg, "device_revoked") ||
 		strings.Contains(msg, "unauthorized") ||
-		strings.Contains(msg, "bad_proof") ||
-		strings.Contains(msg, "desktop public key mismatch")
+		strings.Contains(msg, "bad_proof")
 }
 
 // credentials returns the device token and pinned desktop key used for the next handshake.

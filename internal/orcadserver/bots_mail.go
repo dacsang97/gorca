@@ -429,7 +429,7 @@ func (s *runtimeServer) settleBotMail(sid string, ids []string, outcome, replyTe
 				h.mu.Unlock()
 			}
 		}
-		s.deliverMail(context.Background(), mb)
+		s.deliverMail(context.Background(), mb, nil)
 	}
 }
 

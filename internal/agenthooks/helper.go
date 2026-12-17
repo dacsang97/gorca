@@ -207,6 +207,7 @@ func NormalizeCodexPayload(raw []byte, targetRuntimeID string, agentPID int) *Ev
 		ToolName:            toolName,
 		AgentPID:            agentPID,
 		CodexTranscriptPath: transcriptPath,
+		Interrupted:         eventName == "Interrupt",
 	}
 	switch eventName {
 	case "PreToolUse", "PermissionRequest", "PostToolUse":

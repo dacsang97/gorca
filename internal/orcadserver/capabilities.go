@@ -177,6 +177,7 @@ var ServerAdvertisedCapabilities = []string{
 	"agent-session.model-catalog.saved-only.v1",
 	"agent-session.model-catalog.relist.v1",
 	"agent-session.structured.availability.v1",
+	"agent-session.availability.phone.v1",
 	"agent-session.structured.regenerate-name.v1",
 	"agent-session.structured.rename.v1",
 	"agent-session.rename.phone.v1",

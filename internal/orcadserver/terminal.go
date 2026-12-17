@@ -48,6 +48,9 @@ func (t *terminals) evictDiskRecord(handle string) {
 	t.diskCacheMu.Lock()
 	delete(t.diskCache, handle)
 	t.diskCacheMu.Unlock()
+	if t.server != nil {
+		t.server.inputGate.forget(handle)
+	}
 }
 
 func (t *terminals) loadDiskRecord(handle string) (orcarpc.TerminalInfo, bool) {
@@ -227,8 +230,8 @@ func (t *terminals) dispatch(ctx context.Context, principal *paired.Principal, r
 					combinedPayload = ""
 					bytesWritten = 0
 				}
-				if p.InputSequence != nil && !isQueryReply && t.server != nil {
-					t.server.inputGate.observe(session.SessionID, []byte(combinedPayload)) // Mobile typing.
+				if !isQueryReply && t.server != nil && !t.server.inputGate.observe(session.SessionID, combinedPayload) {
+					return nil, rpcError("terminal_not_found", "The automation terminal is closing")
 				}
 				if combinedPayload != "" {
 					if err := t.host.Write(ctx, session.SessionID, combinedPayload); err != nil {
@@ -528,6 +531,9 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 		}
 		return empty, ptyFailure(err)
 	}
+	if res.IsNew && t.server != nil && t.server.inputGate != nil {
+		t.server.inputGate.recordSpawn(handle)
+	}
 	record.IncarnationID = res.IncarnationID
 	record.PID = res.PID
 	record.PIDStartIdentity = res.PIDStartIdentity
@@ -557,22 +563,38 @@ func (t *terminals) createLocked(ctx context.Context, p orcarpc.TerminalCreatePa
 }
 
 type visibleTerminalSnapshot struct {
-	Cols              int    `json:"cols"`
-	Rows              int    `json:"rows"`
-	OutputSequence    uint64 `json:"outputSequence"`
+	Cols           int    `json:"cols"`
+	Rows           int    `json:"rows"`
+	LastTitle      string `json:"lastTitle"`
+	AgentStatus    string `json:"agentStatus"`
+	OutputSequence uint64 `json:"outputSequence"`
+	OutputAtMS     int64  `json:"outputAtMs"`
+	TitleAtMS      int64  `json:"titleAtMs"`
+	StatusAtMS     int64  `json:"statusAtMs"`
+	CommandAtMS    int64  `json:"commandAtMs"`
+	CommandPainted *bool  `json:"commandPainted"`
+	Modes          struct {
+		AlternateScreen bool `json:"alternateScreen"`
+	} `json:"modes"`
 	VisibleProjection struct {
-		Lines []string `json:"lines"`
+		Lines  []string                       `json:"lines"`
+		Cursor *orcarpc.TerminalCursorContext `json:"cursor"`
 	} `json:"visibleProjection"`
 }
 
 func (t *terminals) visibleSnapshot(ctx context.Context, sessionID string) (visibleTerminalSnapshot, error) {
+	return t.readVisibleSnapshot(ctx, sessionID, 0)
+}
+
+func (t *terminals) readVisibleSnapshot(ctx context.Context, sessionID string, radius int) (visibleTerminalSnapshot, error) {
 	var result struct {
 		Snapshot visibleTerminalSnapshot `json:"snapshot"`
 	}
 	err := t.host.Call(ctx, "getSnapshot", struct {
 		SessionID         string `json:"sessionId"`
 		VisibleProjection bool   `json:"visibleProjection"`
-	}{sessionID, true}, &result)
+		CursorRadius      int    `json:"cursorRadius,omitempty"`
+	}{sessionID, true, radius}, &result)
 	return result.Snapshot, err
 }
 
@@ -641,9 +663,15 @@ func (t *terminals) waitTerminal(ctx context.Context, handle, condition string, 
 	}
 	if timeoutMS <= 0 || timeoutMS > 300_000 {
 		timeoutMS = 15_000
+		if condition == "tui-idle" {
+			timeoutMS = 300_000
+		}
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMS)*time.Millisecond)
 	defer cancel()
+	if condition == "tui-idle" {
+		return t.waitTUIIdle(waitCtx, handle)
+	}
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	for {

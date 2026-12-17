@@ -90,10 +90,13 @@ func TestGitProjectSharedSpaceAndOptionalWorktree(t *testing.T) {
 		t.Fatalf("shared space altered the Git worktree catalog: %+v", shared)
 	}
 	linked := call("worktree.create", orcarpc.WorktreeCreateParams{
-		Repo: repoSelector, Name: "linked-space", BaseBranch: "base",
+		Repo: repoSelector, Name: "ფუნქცია.lock/機能.lock", BaseBranch: "base",
 	}).(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
-	if workspace.PathsEqual(linked.Path, dir) || linked.Branch != "linked-space" || git("rev-parse", linked.Branch) != git("rev-parse", "base") {
-		t.Fatalf("optional Git worktree did not use the specified base: %+v", linked)
+	if linked.Branch != "ფუნქცია-lock/機能-lock" || git("rev-parse", linked.Branch) != git("rev-parse", "base") {
+		t.Fatalf("Git worktree did not preserve Unicode, normalize .lock components, or use the specified base: %+v", linked)
+	}
+	if got := filepath.Base(linked.Path); got != "project-ფუნქცია.lock-機能.lock" {
+		t.Fatalf("Git worktree directory was unexpectedly rewritten: %q", got)
 	}
 	_, _, instance, _ := workspace.SplitWorktreeID(linked.ID)
 	if instance != "" {

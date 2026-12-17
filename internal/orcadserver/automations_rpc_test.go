@@ -129,9 +129,10 @@ func setupAutomationTestServer(t *testing.T, runsPresence string) (*runtimeServe
 	t.Cleanup(func() { _ = cat.Close() })
 
 	srv := &runtimeServer{
-		id:      "rt-test",
-		root:    candRoot,
-		catalog: cat,
+		id:        "rt-test",
+		root:      candRoot,
+		catalog:   cat,
+		inputGate: newInputGate(),
 	}
 	srv.catalog.server = srv
 	srv.automations = newAutomationService(srv)

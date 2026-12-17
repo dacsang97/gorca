@@ -21,6 +21,22 @@ import (
 	"golang.org/x/crypto/nacl/secretbox"
 )
 
+func TestPairingOfferPrefersLANOverSSLCon(t *testing.T) {
+	ifaces := []net.Interface{
+		{Index: 1, Name: "sslcon VPN", Flags: net.FlagUp},
+		{Index: 2, Name: "Ethernet", Flags: net.FlagUp},
+	}
+	addrs := func(iface *net.Interface) ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.IPv4(192, 168, 1, byte(iface.Index)), Mask: net.CIDRMask(24, 32)}}, nil
+	}
+	if host := candidatePairingLANHost(ifaces, addrs); host != "192.168.1.2" {
+		t.Fatalf("pairing advertised %s instead of Ethernet", host)
+	}
+	if host := candidatePairingLANHost(ifaces[:1], addrs); host != "192.168.1.1" {
+		t.Fatalf("pairing advertised %s instead of the only private interface", host)
+	}
+}
+
 func TestE2EEV2XSalsaOmittedCiphersAndRelayContext(t *testing.T) {
 	root := t.TempDir()
 	ident, err := LoadOrCreateHostIdentity(root)

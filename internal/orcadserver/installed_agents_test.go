@@ -14,6 +14,31 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 )
 
+func TestChatAgentOverrideExpandsHome(t *testing.T) {
+	home := t.TempDir()
+	if runtime.GOOS == "windows" {
+		t.Setenv("USERPROFILE", home)
+	} else {
+		t.Setenv("HOME", home)
+	}
+	dir := filepath.Join(home, "bin")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "custom claude.exe")
+	if err := os.WriteFile(path, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	m := &agentSessionManager{server: &runtimeServer{}}
+	for _, override := range []string{"~/bin/custom claude.exe", `~\bin/custom claude.exe`} {
+		t.Setenv("GORCA_CLAUDE_BIN", override)
+		if got, ok := m.resolveAgentBinary("claude"); !ok || got != path {
+			t.Errorf("resolveAgentBinary with %q = (%q, %v), want (%q, true)", override, got, ok, path)
+		}
+	}
+}
+
 func TestInstalledAgentRunsDetectedExecutableWithSpaces(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("exercise the POSIX desktop launcher")

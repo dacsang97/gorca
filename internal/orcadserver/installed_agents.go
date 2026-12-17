@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -27,7 +28,7 @@ func terminalAgentExecutable(id string) string {
 		return ""
 	}
 	if override := strings.TrimSpace(os.Getenv("GORCA_" + strings.ToUpper(id) + "_BIN")); filepath.IsAbs(override) {
-		if path := look(override); path != "" {
+		if path := agenthooks.ResolveAbsoluteBinaryOverride(override); path != "" {
 			return path
 		}
 	}

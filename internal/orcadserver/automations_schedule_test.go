@@ -95,6 +95,55 @@ func TestAutomationScheduleCronValidationAndReachability(t *testing.T) {
 	}
 }
 
+func TestAutomationScheduleSparseCronAcrossUTCDayBoundaries(t *testing.T) {
+	start := time.Date(2096, time.March, 2, 0, 0, 0, 0, time.UTC).UnixMilli()
+	end := time.Date(2108, time.February, 27, 0, 0, 0, 0, time.UTC).UnixMilli()
+	for _, tt := range []struct {
+		name, zone, cron string
+		first, last      time.Time
+	}{
+		{
+			name:  "local date ahead of UTC",
+			zone:  "Asia/Tokyo",
+			cron:  "*/30 0 29 2 *",
+			first: time.Date(2104, time.February, 28, 15, 0, 0, 0, time.UTC),
+			last:  time.Date(2104, time.February, 28, 15, 30, 0, 0, time.UTC),
+		},
+		{
+			name:  "local date behind UTC",
+			zone:  "America/Phoenix",
+			cron:  "*/30 23 29 2 *",
+			first: time.Date(2104, time.March, 1, 6, 0, 0, 0, time.UTC),
+			last:  time.Date(2104, time.March, 1, 6, 30, 0, 0, time.UTC),
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			next, err := NextAutomationOccurrenceAfter(tt.cron, start, start, tt.zone)
+			if err != nil || next != tt.first.UnixMilli() {
+				t.Fatalf("next = %v, %v; want %v", time.UnixMilli(next).UTC(), err, tt.first)
+			}
+			latest, ok := LatestAutomationOccurrenceAtOrBefore(tt.cron, start, end, tt.zone)
+			if !ok || latest != tt.last.UnixMilli() {
+				t.Fatalf("latest = %v, %v; want %v", time.UnixMilli(latest).UTC(), ok, tt.last)
+			}
+		})
+	}
+}
+
+func TestAutomationScheduleCronRetainsRepeatedHour(t *testing.T) {
+	const cron, zone = "*/30 1 1 11 *", "America/New_York"
+	first := time.Date(2026, time.November, 1, 5, 30, 0, 0, time.UTC).UnixMilli()
+	second := time.Date(2026, time.November, 1, 6, 0, 0, 0, time.UTC).UnixMilli()
+	next, err := NextAutomationOccurrenceAfter(cron, first, first, zone)
+	if err != nil || next != second {
+		t.Fatalf("next = %v, %v; want second pass at %v", time.UnixMilli(next).UTC(), err, time.UnixMilli(second).UTC())
+	}
+	latest, ok := LatestAutomationOccurrenceAtOrBefore(cron, first, second, zone)
+	if !ok || latest != second {
+		t.Fatalf("latest = %v, %v; want second pass at %v", time.UnixMilli(latest).UTC(), ok, time.UnixMilli(second).UTC())
+	}
+}
+
 func TestAutomationScheduleVixieDaySemanticsAndDST(t *testing.T) {
 	// Vixie OR semantics when BOTH day-of-month and day-of-week are restricted (neither starts with `*`):
 	// `0 9 15 * MON` fires on the 15th OR any Monday.

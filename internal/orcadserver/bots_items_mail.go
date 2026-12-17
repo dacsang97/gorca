@@ -105,7 +105,7 @@ func (s *runtimeServer) deliverOwedItemMail(ctx context.Context) {
 	s.itemsMu.Unlock()
 	// 3. Delivery, as any bot mail.
 	for mb := range mailboxes {
-		s.deliverMail(ctx, mb)
+		s.deliverMail(ctx, mb, nil)
 	}
 }
 

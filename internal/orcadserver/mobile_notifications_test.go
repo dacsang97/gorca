@@ -59,6 +59,49 @@ func (g *recordingMobilePushGateway) Delete(_ context.Context, id string) error 
 	return nil
 }
 
+func TestPairedMobileAgentAvailability(t *testing.T) {
+	ctx, _, phone, _, _, _, _, _ := startPairedMobileServerFixture(t)
+	var status struct{ Capabilities []string }
+	if err := phone.Call(ctx, "runtime.status", nil, &status); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(status.Capabilities, "agent-session.availability.phone.v1") {
+		t.Fatal("paired phone was not offered agent availability")
+	}
+	feed, err := phone.Subscribe(ctx, "agentSession.subscribeAvailability", map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case raw := <-feed:
+		var frame struct {
+			Type   string
+			Agents []struct {
+				Agent       string
+				Available   bool
+				State       string
+				ChatProgram string
+			}
+		}
+		if err := json.Unmarshal(raw, &frame); err != nil || frame.Type != "availability" {
+			t.Fatalf("invalid availability frame: %s (%v)", raw, err)
+		}
+		for _, row := range frame.Agents {
+			if row.Agent != "claude" {
+				continue
+			}
+			if row.Available && (row.State != "available" || row.ChatProgram != "available") ||
+				!row.Available && (row.State != "unknown" || row.ChatProgram != "missing") {
+				t.Fatalf("Claude row disagrees with host availability: %+v", row)
+			}
+			return
+		}
+		t.Fatal("availability frame omitted Claude")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+}
+
 func TestPairedMobileNotificationDelivery(t *testing.T) {
 	t.Setenv("ORCA_MOBILE_PUSH_MODE", "full")
 	s, _ := newTestParityServer(t)
@@ -102,6 +145,22 @@ func TestPairedMobileNotificationDelivery(t *testing.T) {
 	phone, phoneID := connect("mobile")
 	other, otherID := connect("mobile")
 	desktop, _ := connect("runtime")
+	for _, change := range []struct {
+		id    string
+		muted bool
+	}{{"first", true}, {"second", true}, {"first", false}} {
+		var result struct {
+			UI struct {
+				Mutes map[string]bool `json:"notificationsMutedByWorktree"`
+			} `json:"ui"`
+		}
+		call(phone, "ui.setWorkspaceNotificationMuted", map[string]any{
+			"worktreeId": change.id, "muted": change.muted,
+		}, &result)
+		if result.UI.Mutes[change.id] != change.muted || !change.muted && !result.UI.Mutes["second"] {
+			t.Fatalf("mute toggle for %q changed the wrong state: %+v", change.id, result.UI.Mutes)
+		}
+	}
 	register := func(c *orcarpc.WSClient, deviceID string, filter map[string]bool, token string) {
 		t.Helper()
 		var result struct {

@@ -335,6 +335,18 @@ func TestPtyBridgeV1DetachedWorkerSurvivalVTAndRetirement(t *testing.T) {
 	if err := client2.Kill(ctx, "term_bridge_1"); err != nil {
 		t.Fatalf("Kill: %v", err)
 	}
+	var closedSnap struct {
+		Snapshot vtSnapshotPayload `json:"snapshot"`
+	}
+	if err := client2.Call(ctx, "getSnapshot", map[string]any{"sessionId": "term_bridge_1"}, &closedSnap); err != nil {
+		t.Fatalf("read exit evidence: %v", err)
+	}
+	if cause := closedSnap.Snapshot.Exit; cause == nil || !cause.Closed || cause.ExitCode != nil {
+		t.Fatalf("explicitly closed PTY must not record a successful exit: %+v", cause)
+	}
+	if err := client2.Write(ctx, "term_bridge_1", "must not be accepted"); err == nil {
+		t.Fatal("reading a retained exit snapshot must not make the PTY writable")
+	}
 	_ = client2.Close()
 
 	upgraded, err := StartManagedWithWorkerExec(ctx, selfExe, updatedBridgeBin, stateDir)

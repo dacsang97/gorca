@@ -8,6 +8,8 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -47,6 +49,23 @@ func TestE2EEV2GoldenRoundtrip(t *testing.T) {
 		},
 		Context: hello.Context,
 	}
+
+	t.Run("different pinned host", func(t *testing.T) {
+		pin := *sPub
+		pin[0] ^= 1
+		err := sess.CompleteHandshake(ready, pin[:])
+		if !errors.Is(err, errE2EEHostKeyMismatch) || !isPermanentAuthError(fmt.Errorf("connect: %w", err)) {
+			t.Fatalf("different host key must require reauthorization, got %v", err)
+		}
+	})
+	t.Run("unexpected frame", func(t *testing.T) {
+		unexpected := ready
+		unexpected.Type = "e2ee_authenticated"
+		err := sess.CompleteHandshake(unexpected, sPub[:])
+		if err == nil || isPermanentAuthError(err) {
+			t.Fatalf("unexpected frame must fail without triggering reauthorization, got %v", err)
+		}
+	})
 	if err := sess.CompleteHandshake(ready, sPub[:]); err != nil {
 		t.Fatal(err)
 	}

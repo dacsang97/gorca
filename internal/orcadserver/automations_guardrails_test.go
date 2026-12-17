@@ -346,6 +346,10 @@ func TestAutomationRetentionKeepsResumedTerminals(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.terminal = &terminals{server: s, host: client, dir: termDir, listSessionsOverride: host.list, inputSessions: s.inputSessions}
+	s.agentHooks = newAgentHookManager(s, s.root)
+	s.agentHooks.listLiveSessions = host.list
+	s.agentHooks.enabled = true
+	s.agentHooks.receiverHealthy = true
 
 	worktrees, rpcErr := s.catalog.worktreeList(ctx, nil)
 	if rpcErr != nil {
@@ -366,7 +370,27 @@ func TestAutomationRetentionKeepsResumedTerminals(t *testing.T) {
 		}
 		return tab
 	}
-	live, untouched := open(""), open("")
+	live, untouched, used, adopted, working := open(""), open(""), open(""), open(""), open("")
+	pid := os.Getpid()
+	started, _ := orcad.ProcessStartTimeMS(pid)
+	s.agentHooks.mu.Lock()
+	if binding := s.agentHooks.byHandle[working.Terminal]; binding != nil {
+		binding.Active = true
+		binding.AgentType = "omp"
+		binding.AgentPID = pid
+		binding.AgentPIDStartMS = started
+		binding.State = "working"
+	}
+	s.agentHooks.mu.Unlock()
+	// Adopted PTYs are live but their client-use history is unknown after restart.
+	s.inputGate.forget(adopted.Terminal)
+	host.onWrite = func(string, string) {}
+	if _, rpcErr := s.terminal.dispatch(ctx, nil, localrpc.Request{
+		Method: "terminal.send",
+		Params: mustJSON(map[string]any{"terminal": used.Terminal, "text": "continue the review", "enter": true}),
+	}, s.catalog); rpcErr != nil {
+		t.Fatalf("send follow-up: %v", rpcErr)
+	}
 	now := time.Now()
 	old := now.Add(-time.Hour).UnixMilli()
 	automation := Automation{ID: "resume-test", Name: "Resume Test", AgentID: "omp", WorkspaceMode: "existing", WorkspaceID: &wt.ID}
@@ -381,7 +405,8 @@ func TestAutomationRetentionKeepsResumedTerminals(t *testing.T) {
 	store := s.catalog.currentStore()
 	err := mutateAutomationsInStore(ctx, store, store.ActiveProfileID(), true, true, func(_ []Automation, _ []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
 		return []Automation{automation}, []AutomationRun{
-			newRun("live", live), newRun("live-alias", live), newRun("pruned", orcarpc.SessionTabItem{}), newRun("untouched", untouched),
+			newRun("live", live), newRun("live-alias", live), newRun("pruned", orcarpc.SessionTabItem{}),
+			newRun("untouched", untouched), newRun("used", used), newRun("adopted", adopted), newRun("working", working),
 		}, true, true, nil
 	})
 	if err != nil {
@@ -404,7 +429,10 @@ func TestAutomationRetentionKeepsResumedTerminals(t *testing.T) {
 		alive[session.SessionID] = session.IsAlive
 	}
 	if alive[untouched.Terminal] {
-		t.Fatal("retention should still close a finished automation terminal the user did not resume")
+		t.Fatal("retention should still close a finished unused automation terminal")
+	}
+	if !alive[used.Terminal] || !alive[adopted.Terminal] || !alive[working.Terminal] {
+		t.Fatalf("retention closed a protected terminal: used=%v adopted=%v working=%v", alive[used.Terminal], alive[adopted.Terminal], alive[working.Terminal])
 	}
 	for _, resumed := range []struct{ runID, handle string }{{"live-alias", live.Terminal}, {"pruned", pruned.Terminal}} {
 		if !alive[resumed.handle] {

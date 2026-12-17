@@ -24,7 +24,8 @@ type detectedTerminalAgent struct {
 	ToolName         string
 	StateStartedAtMS int64
 	// TurnEndedAtMS is when hooks last reported a finished turn; 0 when none was reported.
-	TurnEndedAtMS int64
+	TurnEndedAtMS   int64
+	TurnInterrupted bool
 	// WorkingMode is "monitoring" when a working agent only waits on background tasks.
 	WorkingMode string
 	// LastAssistantMessage is the reply that ended the agent's last turn, when hooks reported it.
@@ -332,6 +333,12 @@ func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarp
 		}
 	}
 
+	// Only the PTY title can identify an agent after a user rename.
+	title := sess.LastTitle
+	if title == "" && rec.CustomTitle == "" {
+		title = rec.Title
+	}
+
 	// 2. Best-effort OSC status (7501 or 9999). Untrusted terminal output can supply display
 	// state, but never hook identity, lifecycle events, or prompt-derived titles.
 	if strings.TrimSpace(sess.AgentStatus) != "" {
@@ -346,7 +353,7 @@ func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarp
 			if ag == "" || ag == "unknown" {
 				if procAg := detectSessionProcessAgent(derefUint32(sess.PID), sess.FgPgid); procAg != "" {
 					ag = procAg
-				} else if titleAg, _ := detectAgentFromTitle(firstNonempty(sess.LastTitle, rec.Title)); titleAg != "" {
+				} else if titleAg, _ := detectAgentFromTitle(title); titleAg != "" {
 					launchAg := normalizeAgentSlug(firstNonempty(rec.LaunchAgent, rec.AgentIdentity))
 					if titleAg == "pi" && launchAg == "omp" {
 						ag = "omp"
@@ -374,7 +381,6 @@ func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarp
 	// 3. Live OS child process running inside the PTY shell.
 	procAg := detectSessionProcessAgent(derefUint32(sess.PID), sess.FgPgid)
 	foregroundAntigravity := procAg == "antigravity"
-	title := firstNonempty(sess.LastTitle, rec.Title)
 	titleAg, titleStatus := detectAgentTitle(title)
 	// Hookless agents at rest are idle unless their title was seen finishing a turn.
 	rowState := func() string {

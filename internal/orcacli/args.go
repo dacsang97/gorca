@@ -125,6 +125,7 @@ var cliBooleanFlags = map[string]bool{
 	"full":                      true,
 	"full-tree":                 true,
 	"help":                      true,
+	"httpOnly":                  true,
 	"if-changed":                true,
 	"inject":                    true,
 	"include-archived":          true,
@@ -161,6 +162,7 @@ var cliBooleanFlags = map[string]bool{
 	"rotate":                    true,
 	"run-hooks":                 true,
 	"run-setup":                 true,
+	"secure":                    true,
 	"show-profile":              true,
 	"staged":                    true,
 	"supervise":                 true,
@@ -655,9 +657,42 @@ func printCommandHelp(w io.Writer, cmdName string, spec CommandSpec) {
 	if len(allowed) > 0 {
 		fmt.Fprintln(w, "\nOptions:")
 		for _, f := range allowed {
-			fmt.Fprintf(w, "  --%s\n", f)
+			if description := worktreeOptionHelp(spec.Path, f); description != "" {
+				fmt.Fprintf(w, "  --%s %s\n", f, description)
+			} else {
+				fmt.Fprintf(w, "  --%s\n", f)
+			}
 		}
 	}
+}
+
+func worktreeOptionHelp(path []string, flag string) string {
+	if len(path) != 2 || path[0] != "worktree" {
+		return ""
+	}
+	switch path[1] {
+	case "create":
+		switch flag {
+		case "repo":
+			return "<selector> Repository in which to create the worktree"
+		case "name":
+			return "<name> Name for the new worktree"
+		case "branch":
+			return "<branch> Branch name for the new worktree"
+		case "base-branch":
+			return "<ref> Git ref from which to create the branch"
+		}
+	case "rm":
+		switch flag {
+		case "worktree":
+			return "<selector> Worktree to remove; current and active are refused"
+		case "force":
+			return "Remove even if the worktree contains local changes"
+		case "delete-branch":
+			return "Also attempt to delete the local branch, even if it is unmerged"
+		}
+	}
+	return ""
 }
 
 func printGroupHelp(w io.Writer, cmdName string, specs []CommandSpec, groupPath []string) {

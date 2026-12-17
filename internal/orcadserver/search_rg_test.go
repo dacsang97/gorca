@@ -27,6 +27,23 @@ func TestFuzzyScorePathRanking(t *testing.T) {
 	}
 }
 
+func TestFuzzyScorePathFilenamePrefix(t *testing.T) {
+	for _, tc := range []struct{ query, first, second string }{
+		{"repository", "repo/lib/repository.py", "test_repository.py"},
+		{"repo", "lib/repo.go", "repository.go"},
+		{"my-file", "lib/my_file.go", "test-my-file.go"},
+		{"env", "lib/.env", "env_setup.go"},
+		{"-", "hello-world.go", "longer_name.go"},
+	} {
+		query := fuzzyPathQuery(tc.query)
+		first, ok := fuzzyScorePath(tc.first, query)
+		second, secondOK := fuzzyScorePath(tc.second, query)
+		if !ok || (tc.query != "-" && !secondOK) || (secondOK && first <= second) {
+			t.Errorf("%q: expected %q (%v, %f) before %q (%v, %f)", tc.query, tc.first, ok, first, tc.second, secondOK, second)
+		}
+	}
+}
+
 func TestFuzzyScorePathCanonicalUnicode(t *testing.T) {
 	for _, path := range []string{"docs/Café.md", "docs/Cafe\u0301.md"} {
 		for _, query := range []string{"CAFÉ", "CAFE\u0301"} {

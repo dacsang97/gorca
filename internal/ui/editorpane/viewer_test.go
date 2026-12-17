@@ -9,7 +9,49 @@ import (
 
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 )
+
+func TestStarlarkDocumentsUsePythonHighlighting(t *testing.T) {
+	python := editor.LanguageFor("main.py")
+	if python == nil {
+		t.Fatal("Python lexer unavailable")
+	}
+	for _, name := range []string{"BUILD.bazel", "MODULE.bazel", "WORKSPACE.bazel", "rules.bzl", "script.STAR"} {
+		t.Run(name, func(t *testing.T) {
+			doc := NewDocState("wt", name, "def rule(): pass", "", 0, false, 16)
+			if got := doc.State.Buffer.Language(); got != python {
+				t.Fatalf("%s did not get the Python lexer: %v", name, got)
+			}
+		})
+	}
+	if got := NewDocState("wt", "bin/workspace", "#!/bin/sh", "", 0, false, 9).State.Buffer.Language(); got == python {
+		t.Fatal("extensionless workspace script got the Python lexer")
+	}
+}
+
+func TestScriptShebangHighlighting(t *testing.T) {
+	for _, tc := range []struct{ path, line, lexer string }{
+		{"bin/tool", "#!/usr/bin/env -S uv run --with sh --script", "script.py"},
+		{"bin/tool", "#!/opt/bin/uv run --script", "script.py"},
+		{"bin/tool", "#!/usr/bin/env Rscript", "script.r"},
+		{"bin/tool", "#!/usr/bin/env python3", "script.py"},
+		{"bin/tool", "#!/usr/bin/env unknown uv", ""},
+		{"script.sh", "#!/usr/bin/env -S uv run --script", "script.sh"},
+	} {
+		t.Run(tc.path+"/"+tc.line, func(t *testing.T) {
+			content := tc.line + "\n"
+			doc := NewDocState("wt", tc.path, content, "", 0, false, int64(len(content)))
+			want := editor.LanguageFor(tc.lexer)
+			if tc.lexer != "" && want == nil {
+				t.Fatalf("missing lexer for %s", tc.lexer)
+			}
+			if got := doc.State.Buffer.Language(); got != want {
+				t.Fatalf("lexer = %v, want %v", got, want)
+			}
+		})
+	}
+}
 
 func testPNG(t *testing.T, w, h int) []byte {
 	t.Helper()

@@ -100,7 +100,8 @@ type persistedPaneHookBinding struct {
 	TurnToolInput string `json:"turnToolInput,omitempty"`
 	// LastTurnEndedAtMS is when a turn_end last finished a turn. Session start also reports
 	// "done", so callers that wait for a finished turn must check this, not the state.
-	LastTurnEndedAtMS int64 `json:"lastTurnEndedAtMs,omitempty"`
+	LastTurnEndedAtMS   int64 `json:"lastTurnEndedAtMs,omitempty"`
+	LastTurnInterrupted bool  `json:"lastTurnInterrupted,omitempty"`
 }
 
 type paneHookBinding struct {
@@ -1027,6 +1028,8 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.AntigravityCommands = nil
 		b.WorkingMode = ""
 		b.LastAssistantMessage = ""
+		b.LastTurnEndedAtMS = 0
+		b.LastTurnInterrupted = false
 		b.TurnToolName = ""
 		b.TurnToolInput = ""
 	} else if sessID != "" && b.ActiveSessionID == "" {
@@ -1180,6 +1183,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		}
 		b.State = "done"
 		b.LastTurnEndedAtMS = nowMS
+		b.LastTurnInterrupted = ev.Interrupted
 		b.CurrentTurnEnded = true
 		b.BlockedByApproval = false
 		b.ToolName = ""
@@ -1187,9 +1191,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		// Only a fully idle Stop is terminal, so helpers and commands are forgotten here.
 		b.AntigravityCommands = nil
 		b.resetAntigravityHelpers()
-		if msg := agenthooks.NormalizeAssistantMessage(ev.LastAssistantMessage); msg != "" {
-			b.LastAssistantMessage = msg
-		}
+		b.LastAssistantMessage = agenthooks.NormalizeAssistantMessage(ev.LastAssistantMessage)
 	case agenthooks.KindSessionEnd:
 		b.Active = false
 		b.State = ""
@@ -1330,6 +1332,22 @@ func (m *agentHookManager) liveStatusBindingLocked(sess ptyhost.Session) *paneHo
 	return b
 }
 
+// automationTurnReceipt can read a finished turn after its process has exited.
+// Retired bindings from another incarnation must not count as this run's result.
+func (m *agentHookManager) automationTurnReceipt(handle, incarnation string, sentAt int64) (reply string, interrupted bool, endedAt int64) {
+	if m == nil || incarnation == "" {
+		return "", false, 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	b := m.byHandle[handle]
+	if b == nil || b.Generation != m.generation || b.IncarnationID != incarnation ||
+		b.LastTurnEndedAtMS == 0 || b.LastTurnEndedAtMS < sentAt {
+		return "", false, 0
+	}
+	return b.LastAssistantMessage, b.LastTurnInterrupted, b.LastTurnEndedAtMS
+}
+
 // LookupStatus returns the active hook status without any prompt or derived title.
 func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalAgent {
 	if m == nil {
@@ -1362,6 +1380,7 @@ func (m *agentHookManager) LookupStatus(sess ptyhost.Session) *detectedTerminalA
 		ToolName:         toolName,
 		StateStartedAtMS: startedAt,
 		TurnEndedAtMS:    b.LastTurnEndedAtMS,
+		TurnInterrupted:  b.LastTurnInterrupted,
 		WorkingMode:      b.WorkingMode,
 		Children:         b.Children,
 		// Orca publishes the finished turn's reply with its status; the prompt stays private.

@@ -23,12 +23,14 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"golang.org/x/text/unicode/norm"
 )
 
 // ---------- Detached Persistent Provider Relay Worker (`--agent-relay-worker <dir>`) ----------
@@ -995,10 +997,24 @@ func relaySleepExitVerified(relayDir string, worker relayWorkerMeta) bool {
 		!orcad.IsSameLiveProcess(worker.ChildPID, worker.ChildStartedAt)
 }
 
+// Both home prefixes are accepted in saved overrides, regardless of host OS.
+func expandAgentBinaryHome(path string) string {
+	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, path[2:])
+		}
+	}
+	return path
+}
+
 func (m *agentSessionManager) resolveAgentBinary(agent string) (string, bool) {
 	upper := strings.ToUpper(agent)
-	if envOverride := strings.TrimSpace(os.Getenv("GORCA_" + upper + "_BIN")); envOverride != "" {
-		if st, err := os.Stat(envOverride); err == nil && !st.IsDir() {
+	if envOverride := expandAgentBinaryHome(strings.TrimSpace(os.Getenv("GORCA_" + upper + "_BIN"))); envOverride != "" {
+		if filepath.IsAbs(envOverride) {
+			if resolved := agenthooks.ResolveAbsoluteBinaryOverride(envOverride); resolved != "" {
+				return resolved, true
+			}
+		} else if st, err := os.Stat(envOverride); err == nil && !st.IsDir() {
 			return envOverride, true
 		}
 	}
@@ -1009,7 +1025,7 @@ func (m *agentSessionManager) resolveAgentBinary(agent string) (string, bool) {
 			if json.Unmarshal(raw, &settings) == nil {
 				var cmdMap map[string]string
 				if json.Unmarshal(settings["agentCommandByAgent"], &cmdMap) == nil {
-					if custom := strings.TrimSpace(cmdMap[agent]); custom != "" {
+					if custom := expandAgentBinaryHome(strings.TrimSpace(cmdMap[agent])); custom != "" {
 						if lp, lErr := exec.LookPath(custom); lErr == nil {
 							return lp, true
 						}
@@ -1421,9 +1437,19 @@ func (m *agentSessionManager) handleStreamingRPC(ctx context.Context, c *paired.
 				m.mu.Unlock()
 			})
 		}
+		agents := m.registeredAgentsList()
+		for _, agent := range agents {
+			if agent["available"] == true {
+				agent["state"] = "available"
+				agent["chatProgram"] = "available"
+			} else {
+				agent["state"] = "unknown"
+				agent["chatProgram"] = "missing"
+			}
+		}
 		payload, _ := json.Marshal(map[string]any{
 			"type":   "availability",
-			"agents": m.registeredAgentsList(),
+			"agents": agents,
 		})
 		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: payload, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return true, c.SendText(ctx, b)
@@ -4775,7 +4801,7 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 			Agent string `json:"agent"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		needle := strings.ToLower(strings.TrimSpace(p.Query))
+		needle := norm.NFC.String(strings.ToLower(strings.TrimSpace(p.Query)))
 		m.mu.Lock()
 		all := m.statusSummariesLocked()
 		m.mu.Unlock()
@@ -4786,7 +4812,7 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 			if p.Agent != "" && ag != p.Agent {
 				continue
 			}
-			if needle != "" && !strings.Contains(strings.ToLower(title), needle) && !strings.Contains(strings.ToLower(ag), needle) {
+			if needle != "" && !strings.Contains(strings.ToLower(ag), needle) && !strings.Contains(norm.NFC.String(strings.ToLower(title)), needle) {
 				continue
 			}
 			out = append(out, s)
