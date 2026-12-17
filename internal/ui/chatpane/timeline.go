@@ -35,6 +35,8 @@ type Callbacks struct {
 	// bot's chat and carries the remaining message text.
 	BotMentions  func() []BotMentionTarget
 	OnMentionBot func(sessionID, botID, text string)
+	// OnHandToBot, when bots are enabled, offers handing this chat's workspace over to a bot.
+	OnHandToBot func(sessionID, worktreeID string)
 }
 
 // Render displays the full Structured Agent Chat pane: header, virtualized ui.List timeline

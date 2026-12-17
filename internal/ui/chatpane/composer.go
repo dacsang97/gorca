@@ -147,6 +147,13 @@ func renderComposer(c *ui.Context, s *SessionState, cb Callbacks) {
 					}
 				}
 				ui.Box(c).FillWidth()
+				if cb.OnHandToBot != nil {
+					if uikit.Button(c.Key("chat-hand-to-bot"), "Hand to bot…", p, uikit.ButtonProps{
+						Variant: uikit.BtnGhost, Size: theme.SizeSM,
+					}).Clicked() {
+						cb.OnHandToBot(s.SessionID, s.WorktreeID)
+					}
+				}
 				if s.Running {
 					if uikit.Button(c, "Cancel", p, uikit.ButtonProps{
 						Variant: uikit.BtnDefault,

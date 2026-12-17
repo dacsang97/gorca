@@ -120,6 +120,9 @@ type Bot struct {
 	HomePath       string          // absolute home folder on this computer, when it exists
 	Members        []BotMember     // Who can ask, from the bot record's members
 	CancelledWaits []CancelledWait // waits cancelled while still waiting (bot-cancelled-waits)
+	HostID         string          // "local" until paired hosts land (phase 8)
+	UsageStop      *UsageStop      // set when its agent hit its usage limit
+	TurnedOff      string          // a home line when failed looks/tidy-ups turn themselves off
 }
 
 // BotFromRecord reads one bots.list record.
@@ -162,6 +165,14 @@ func BotFromRecord(r map[string]any) Bot {
 		b.LookAroundAt, _ = l["every"].(string)
 	}
 	b.CancelledWaits = ParseCancelledWaits(r["cancelledWaits"])
+	b.HostID = str("hostId")
+	if b.HostID == "" {
+		b.HostID = "local"
+	}
+	b.UsageStop = ParseUsageStop(r["usageLimit"])
+	if v, ok := r["turnedOff"].(string); ok {
+		b.TurnedOff = v
+	}
 	return b
 }
 
@@ -330,6 +341,9 @@ type State struct {
 	MemberDraftSrc  string
 	ShareErr        string
 	OfferErr        string
+
+	// Phase 6 (sidebar, chats tree, groups, workers/activity, hand-to-bot); kept in its own file.
+	P6 *Phase6State
 }
 
 // NewBotDraft is what the New bot dialog has filled in when Create is clicked.
@@ -429,7 +443,7 @@ type ImportResult struct {
 }
 
 func NewState() *State {
-	return &State{IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}, Avatars: map[string]ui.ImageSource{}, ConnectorDrafts: map[string]string{}}
+	return &State{IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}, Avatars: map[string]ui.ImageSource{}, ConnectorDrafts: map[string]string{}, P6: NewPhase6State()}
 }
 
 func (s *State) Selected() *Bot {

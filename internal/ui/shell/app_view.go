@@ -789,6 +789,11 @@ func (a *App) View(c *ui.Context) {
 	}
 
 	a.renderAddPathModal(c, pal)
+	if a.Bots != nil && a.botsMeta.enabled.Load() && a.currentSection() != apprail.SectionBots {
+		if p6 := a.Bots.Phase6(); p6.HandOpen {
+			bots.RenderHandToBotModal(c, a.Bots, pal, a.botsCallbacks(pal, true))
+		}
+	}
 	a.renderMigrationModal(c, pal)
 	a.renderUpdateNotices(c, pal)
 	a.renderTerminalRename(c, pal)
@@ -971,7 +976,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 	activeMachineID := a.activeMachineID
 	a.mu.RUnlock()
 	activeTermHandle, activeSessionID := a.activeTabIdentity()
-	return sidebar.Callbacks{
+	cbs := sidebar.Callbacks{
 		Palette: p,
 		TerminalTitle: func(handle string) string {
 			return resolveActiveHandle(handle, "")
@@ -1073,6 +1078,12 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 			a.saveAppPreferences()
 		},
 	}
+	if a.Bots != nil {
+		cbs.BotsEnabled = a.botsMeta.enabled.Load()
+		cbs.Bots = a.Bots
+		cbs.BotsCallbacks = a.botsCallbacks(p, false)
+	}
+	return cbs
 }
 
 func (a *App) renderAddPathModal(c *ui.Context, p theme.Palette) {

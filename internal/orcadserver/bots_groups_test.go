@@ -302,3 +302,30 @@ func TestGroupStopTouchesOnlyThisRoomsTurns(t *testing.T) {
 		return len(msgs) == 2 && msgs[1].ServeState == "done"
 	})
 }
+
+// Group membership validation: unknown bots are refused, duplicate ids collapse to one member,
+// and the limit is 200 (Orca's group member cap).
+func TestGroupCreateValidatesMembers(t *testing.T) {
+	e := newMailEnv(t)
+	t.Cleanup(func() { e.settle() })
+	if _, rpcErr := e.call(t, "bots.groups.create", map[string]any{"name": "Empty", "botIds": []any{}}); rpcErr == nil || rpcErr.Code != "invalid_argument" {
+		t.Fatalf("an empty group was accepted: %v", rpcErr)
+	}
+	if _, rpcErr := e.call(t, "bots.groups.create", map[string]any{"name": "Ghost", "botIds": []any{"missing"}}); rpcErr == nil || rpcErr.Code != "not_found" {
+		t.Fatalf("an unknown bot was accepted: %v", rpcErr)
+	}
+	// The same bot twice is one seat.
+	g := e.mustCall(t, "bots.groups.create", map[string]any{"name": "Dup id", "botIds": []any{e.alpha, e.alpha}})["group"].(map[string]any)
+	if members := g["members"].([]any); len(members) != 1 {
+		t.Fatalf("duplicate id seats: %+v", members)
+	}
+	e.mustCall(t, "bots.groups.delete", map[string]any{"groupId": g["id"].(string)})
+	// More than 200 ids is refused before any bot is created.
+	tooMany := make([]any, botGroupMembersMax+1)
+	for i := range tooMany {
+		tooMany[i] = e.alpha
+	}
+	if _, rpcErr := e.call(t, "bots.groups.create", map[string]any{"name": "Too many", "botIds": tooMany}); rpcErr == nil || rpcErr.Code != "invalid_argument" || !strings.Contains(rpcErr.Message, "200") {
+		t.Fatalf("over the 200 member cap: %v", rpcErr)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -169,6 +170,11 @@ type Callbacks struct {
 	RailVisible bool
 	// OnHideAutomationsChanged persists changes to `HideAutomationWorkspaces`.
 	OnHideAutomationsChanged func(hide bool)
+	// Bots section (phase 6). Zero values keep the sidebar exactly as before: nothing is drawn
+	// unless BotsEnabled is set and a bots.State is supplied.
+	BotsEnabled   bool
+	Bots          *bots.State
+	BotsCallbacks bots.Callbacks
 }
 
 // Render builds GOrca's Herdr × Lobe left chrome sidebar:
@@ -226,6 +232,14 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 
 		// 2. Search field (filters projects, spaces and agents) + Command Palette
 		renderSearchRow(c, s, p, cb)
+
+		// 2b. Bots section, when bots are enabled: New menu, bot rows with chat tree, groups.
+		if cb.BotsEnabled && cb.Bots != nil {
+			ui.Scroll(c).FillWidth().MaxHeight(210).Shrink(0).Children(func() {
+				bots.RenderSidebarSection(c, cb.Bots, cb.BotsCallbacks)
+			})
+			theme.HDivider(c, p.BorderSubtle)
+		}
 
 		// 3. Vertically split Spaces & Agents lists
 		c.Key("gorca-sidebar-split")

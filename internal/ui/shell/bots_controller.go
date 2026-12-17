@@ -396,10 +396,10 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 	upd := func(b bots.Bot, updates map[string]any) {
 		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
 	}
-	return bots.Callbacks{
+	cb := bots.Callbacks{
 		Palette:     pal,
 		RailVisible: railVisible,
-		OnRefresh:   func() { go a.refreshBots(true, "") },
+		OnRefresh:   func() { go a.refreshBots(true, ""); a.reloadBotGroups() },
 		OnSelect: func(id string) {
 			a.Bots.ClearKeys()
 			a.Bots.SelectedID, a.Bots.Editing = id, ""
@@ -616,6 +616,8 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 				func(msg string) { a.Bots.OfferErr = msg }, nil)
 		},
 	}
+	a.wireBotsPhase6Callbacks(&cb)
+	return cb
 }
 
 func membersJSON(members []bots.BotMember) []any {
@@ -1092,7 +1094,10 @@ func memoryLineChanges(old, next string) (removed, added []string) {
 }
 
 func (a *App) botsSectionEntered() {
-	go a.refreshBots(true, "")
+	go func() {
+		a.reloadBotGroups()
+		a.refreshBots(true, "")
+	}()
 }
 
 // botsSectionLeft: what was shown once is not kept when the owner goes elsewhere.

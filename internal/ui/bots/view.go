@@ -77,6 +77,42 @@ type Callbacks struct {
 	OnStopShare           func(bot Bot, shareID string)
 	OnAcceptOffer         func(bot Bot, offer BotOffer)
 	OnDismissOffer        func(bot Bot, offer BotOffer)
+
+	// Phase 6: sidebar/tree, chats, home retry, workers/activity, groups, hand-to-bot.
+	OnNewGroup         func()
+	OnOpenBotChat      func(bot Bot, chat ChatTreeChat)
+	OnNewChat          func(bot Bot)
+	OnOpenWorker       func(bot Bot, chat ChatTreeChat, worker ChatTreeWorker)
+	OnCycleBot         func(delta int)
+	OnOpenGroup        func(group BotGroup, threadID string)
+	OnKickoffRetry     func(bot Bot)
+	OnSendRunAgain     func(bot Bot, chat ChatTreeChat, runID string)
+	OnSearchChats      func(bot Bot, query, person string)
+	OnMarkChatSeen     func(bot Bot, chatIDs []string)
+	OnRenameChat       func(bot Bot, chat ChatTreeChat, title string)
+	OnDeleteChat       func(bot Bot, chat ChatTreeChat)
+	OnStopChat         func(bot Bot, chat ChatTreeChat)
+	OnSteerChat        func(bot Bot, chat ChatTreeChat, text string)
+	OnResetChat        func(bot Bot)
+	OnOpenWorktree     func(worktreeID string)
+	OnLoadGroups       func()
+	OnReadGroup        func(groupID, threadID string)
+	OnCreateGroup      func(draft GroupDraft)
+	OnSelectGroup      func(groupID, threadID string)
+	OnSendGroupPost    func(groupID, threadID, text string)
+	OnStopGroup        func(groupID, threadID, botID string)
+	OnNewThread        func(groupID string)
+	OnRenameThread     func(groupID, threadID, title string)
+	OnReorderGroup     func(groupID string, sidebarOrder int)
+	OnUpdateReplyMode  func(groupID string, revision int, mode BotGroupReplyMode)
+	OnDeleteGroup      func(group BotGroup)
+	OnSaveGroupMembers func(group BotGroup, name string, botIDs []string)
+	OnGroupTurnRows    func(groupID, threadID, operationID string)
+	OnLoadGroupItems   func(groupID string)
+	OnLoadActivity     func(bot Bot)
+	OnOpenURL          func(url string)
+	OnHandToBot        func(bot Bot, goal string, newChat bool, source string)
+	OnHandToBotOpen    func(bot Bot, source string)
 }
 
 const listWidth = float32(248)
@@ -105,6 +141,10 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 			renderList(c, s, p, cb)
 			theme.VDivider(c, p.BorderSubtle)
 			ui.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
+				if p6 := s.Phase6(); p6.GroupOpen && s.SelectedGroup() != nil {
+					renderGroupPage(c, s, *s.SelectedGroup(), p, cb)
+					return
+				}
 				if b := s.Selected(); b != nil {
 					renderBotPage(c, s, *b, p, cb)
 				}
@@ -116,6 +156,8 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 	renderImportModal(c, s, p, cb)
 	renderDeleteConfirmModal(c, s, p, cb)
 	RenderAccessRequestModal(c, s, p, cb)
+	RenderGroupModals(c, s, p, cb)
+	RenderHandToBotModal(c, s, p, cb)
 }
 
 func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
@@ -137,6 +179,16 @@ func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 			if uikit.Button(c.Key("bots-import"), "Import", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() && cb.OnImport != nil {
 				cb.OnImport()
 			}
+			if uikit.Button(c.Key("bots-new-group"), "New group", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
+				s.OpenGroupCreate()
+			}
+			if uikit.Button(c.Key("bots-hand-to-bot"), "Hand to bot…", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() && cb.OnHandToBotOpen != nil && len(s.Bots) > 0 {
+				b := s.Bots[0]
+				if sel := s.Selected(); sel != nil {
+					b = *sel
+				}
+				cb.OnHandToBotOpen(b, "")
+			}
 			if uikit.Button(c.Key("bots-new"), "New bot", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM}).Clicked() && cb.OnNewBot != nil {
 				cb.OnNewBot()
 			}
@@ -148,44 +200,12 @@ func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 }
 
 func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	ui.Scroll(c).Width(listWidth).FillHeight().Shrink(0).Children(func() {
-		ui.Column(c).FillWidth().Padding(8).Gap(2).Children(func() {
-			for _, b := range s.Bots {
-				b := b
-				row := ui.ButtonBase(c.Key("bot-row-"+b.ID)).FillWidth().Padding(8, 10).Radius(theme.RadiusSM).
-					Label(b.Name).Cursor(ui.CursorPointer)
-				if b.ID == s.SelectedID {
-					row.Background(p.BgActive)
-				} else if row.Hovered() {
-					row.Background(p.FillTertiary)
-				}
-				row.Children(func() {
-					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-						renderBotAvatar(c, s, b, 28, p)
-						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-							ui.Text(c, b.Name).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).
-								SingleLine().MinWidth(0).Ellipsis("…")
-							sub := b.Agent
-							if b.Paused {
-								sub += " · paused"
-							}
-							ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
-						})
-						if n := s.NeedsYou(b.ID) + s.PendingTools(b.ID); n > 0 {
-							uikit.Tag(c, fmt.Sprint(n), p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true, Tabular: true})
-						}
-					})
-				})
-				if row.Clicked() && cb.OnSelect != nil {
-					cb.OnSelect(b.ID)
-				}
-			}
-		})
-	})
+	renderBotsTreeList(c, s, p, cb, listWidth, false)
 }
 
 func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	ui.Row(c).FillWidth().Padding(12, 16).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
+		renderBotAvatar(c, s, b, 24, p)
 		ui.Text(c, b.Name).FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
 		if b.Paused {
 			uikit.StatusBadge(c, "Paused", uikit.ToneWarning, p)
@@ -219,11 +239,9 @@ func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks
 					RenderOfferCards(c, s, b, p, cb)
 				})
 			}
-			if cb.RenderChat != nil {
-				cb.RenderChat(c, b)
-			}
+			renderBotHome(c, s, b, p, cb)
 		case TabChats:
-			renderPlaceholder(c, "Chats", "Past chats and search for "+b.Name+" will show here.", p)
+			renderChatsTab(c, s, b, p, cb)
 		case TabItems:
 			renderItems(c, s, b, p, cb)
 		case TabAutomations:
