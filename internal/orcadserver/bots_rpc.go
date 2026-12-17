@@ -48,10 +48,9 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 	"bots.access.list":  emptyReadStub(map[string]any{"ok": true, "value": []any{}}),
 	"bots.share.status": emptyReadStub(map[string]any{"shares": []any{}}),
 
-	"bots.avatar.read":          emptyReadStub(map[string]any{"png": nil}),
-	"bots.offer.lookup":         emptyReadStub(map[string]any{"offer": nil}),
-	"bots.offer.reservation":    emptyReadStub(map[string]any{"reservation": nil}),
-	"bots.composio.connections": emptyReadStub(map[string]any{"connections": []any{}}),
+	"bots.avatar.read":       emptyReadStub(map[string]any{"png": nil}),
+	"bots.offer.lookup":      emptyReadStub(map[string]any{"offer": nil}),
+	"bots.offer.reservation": emptyReadStub(map[string]any{"reservation": nil}),
 
 	"bots.skillProjects.scan": emptyReadStub(map[string]any{"projects": []any{}}),
 }

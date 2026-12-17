@@ -18,10 +18,9 @@ var pendingBotsStubs = map[string]bool{
 	"bots.access.list":  true,
 	"bots.share.status": true,
 
-	"bots.avatar.read":          true,
-	"bots.offer.lookup":         true,
-	"bots.offer.reservation":    true,
-	"bots.composio.connections": true,
+	"bots.avatar.read":       true,
+	"bots.offer.lookup":      true,
+	"bots.offer.reservation": true,
 
 	"bots.skillProjects.scan": true,
 
