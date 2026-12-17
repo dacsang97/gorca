@@ -572,3 +572,64 @@ func TestAReplacedDesktopFileIsNoLongerTheDesktop(t *testing.T) {
 		t.Fatal("a program put at the desktop's path was taken for the desktop")
 	}
 }
+
+// A program that flips the desktop's path between its own file and the real desktop (a hard link
+// and an atomic rename) is never taken for the desktop: the file the peer runs is the one opened
+// and hashed, not whatever the path leads to at that moment.
+func TestAPathFlippedBetweenFilesNeverMakesAFakeTheDesktop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hard link and rename over an open file")
+	}
+	oldDigest, oldDev := expectedDesktopDigest, devBuild
+	devBuild = false
+	t.Cleanup(func() { expectedDesktopDigest, devBuild = oldDigest, oldDev })
+	e := newMailEnv(t)
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real-GOrca")
+	fake := filepath.Join(dir, "fake-GOrca")
+	path := filepath.Join(dir, "GOrca")
+	_ = os.WriteFile(real, []byte("the release desktop"), 0o700)
+	_ = os.WriteFile(fake, []byte("another program"), 0o700)
+	expectedDesktopDigest, _ = orcad.SignatureInvariantDigestHex(real)
+	if err := os.Link(real, path); err != nil {
+		t.Skip(err)
+	}
+	e.srv.desktopBinaries = []string{path}
+	fakeCtx, realCtx := peerCtx(t, fake), peerCtx(t, real)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tmp := filepath.Join(dir, "tmp")
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			src := real
+			if i%2 == 1 {
+				src = fake
+			}
+			_ = os.Remove(tmp)
+			if os.Link(src, tmp) == nil {
+				_ = os.Rename(tmp, path)
+			}
+		}
+	}()
+	realSeen := false
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		if e.srv.isDesktopPeer(fakeCtx) {
+			close(stop)
+			<-done
+			t.Fatal("a program flipping the desktop's path was taken for the desktop")
+		}
+		realSeen = e.srv.isDesktopPeer(realCtx) || realSeen
+	}
+	close(stop)
+	<-done
+	if !realSeen {
+		t.Log("the real desktop was never seen at its path during the flips (allowed)")
+	}
+}

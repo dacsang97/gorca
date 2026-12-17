@@ -1,6 +1,11 @@
 package orcad
 
-import "net"
+import (
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+)
 
 // FileID names a file by device and file number: what a running program's image really is,
 // whatever path now leads there.
@@ -26,4 +31,28 @@ func LocalPeerExecutable(conn net.Conn) (path string, id FileID, err error) {
 // FileIDOf is the device and file number of the file at path.
 func FileIDOf(path string) (FileID, error) {
 	return fileIDOf(path)
+}
+
+// OpenRegular opens the regular file at path once (a link is refused) and returns it with its
+// stat and its identity taken from that open file, so a path flipped to another file afterwards
+// changes nothing about what is read or identified.
+func OpenRegular(path string) (*os.File, os.FileInfo, FileID, error) {
+	f, fi, err := openRegularNoFollow(path)
+	if err != nil {
+		return nil, nil, FileID{}, err
+	}
+	id, err := fileIDOfOpen(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, FileID{}, err
+	}
+	return f, fi, id, nil
+}
+
+// SignatureInvariantDigestOfFile is SignatureInvariantDigestHex of an already opened file.
+func SignatureInvariantDigestOfFile(f *os.File, size int64) (string, error) {
+	if size > maxHashedBinarySize {
+		return "", fmt.Errorf("orcad: %s exceeds maximum supported size", filepath.Base(f.Name()))
+	}
+	return signatureInvariantReaderAtDigestHex(f, size)
 }

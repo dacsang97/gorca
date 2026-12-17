@@ -67,50 +67,63 @@ var expectedDesktopDigest string
 
 type digestStamp struct {
 	expected string
-	ino      uint64
+	id       orcad.FileID
 	ctime    int64
 	size     int64
 }
 
 var (
 	digestMu    sync.Mutex
-	digestCache = map[string]map[digestStamp]bool{}
+	digestCache = map[digestStamp]bool{}
 )
 
-// desktopDigestHolds: with a release's expectedDesktopDigest, the file at path still has that
-// digest. Hashed again only when the file changes (inode, size or inode-change time), and a file
-// that changes while it is being hashed does not hold.
-func desktopDigestHolds(path string) bool {
+// desktopDigestHolds: the file at path, opened once, is the file the peer runs (id), and, with a
+// release's expectedDesktopDigest, has that digest. Identity, size, change time and the hashing
+// all come from the one opened file, never from the path again, so a path flipped between files
+// (a hard link and an atomic rename) changes nothing. Hashed again only when that file changes,
+// and a file that changes while hashed does not hold. Windows has no inode-change time here
+// (changeStamp falls back to the modification time), so nothing is cached there.
+func desktopDigestHolds(path string, id orcad.FileID) bool {
+	f, fi, opened, err := orcad.OpenRegular(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if opened != id {
+		return false
+	}
 	expected := expectedDesktopDigest
 	if expected == "" {
 		return true
 	}
-	stamp := func() (digestStamp, bool) {
-		fi, err := os.Stat(path)
-		if err != nil {
-			return digestStamp{}, false
+	_, ct := changeStamp(fi)
+	stamp := digestStamp{expected, opened, ct, fi.Size()}
+	cacheable := runtime.GOOS != "windows"
+	if cacheable {
+		digestMu.Lock()
+		held, seen := digestCache[stamp]
+		digestMu.Unlock()
+		if seen {
+			return held
 		}
-		ino, ct := changeStamp(fi)
-		return digestStamp{expected, ino, ct, fi.Size()}, true
 	}
-	before, ok := stamp()
-	if !ok {
+	d, err := orcad.SignatureInvariantDigestOfFile(f, fi.Size())
+	after, aerr := f.Stat()
+	if err != nil || aerr != nil {
 		return false
 	}
-	digestMu.Lock()
-	held, seen := digestCache[path][before]
-	digestMu.Unlock()
-	if seen {
-		return held
-	}
-	d, err := orcad.SignatureInvariantDigestHex(path)
-	if after, ok := stamp(); err != nil || !ok || after != before {
+	if _, ct2 := changeStamp(after); ct2 != ct || after.Size() != fi.Size() {
 		return false
 	}
-	held = d == expected
-	digestMu.Lock()
-	digestCache[path] = map[digestStamp]bool{before: held} // one entry per path: the current file
-	digestMu.Unlock()
+	held := d == expected
+	if cacheable {
+		digestMu.Lock()
+		if len(digestCache) > 64 {
+			digestCache = map[digestStamp]bool{}
+		}
+		digestCache[stamp] = held
+		digestMu.Unlock()
+	}
 	return held
 }
 
@@ -205,11 +218,11 @@ func (s *runtimeServer) isDesktopPeer(ctx context.Context) bool {
 		return false
 	}
 	for _, path := range s.desktopBinaries {
-		if id, err := orcad.FileIDOf(path); err == nil && id == peer.ID {
-			// The file the peer runs is the one at the path now: it must still be the release's
-			// desktop (the path may have been replaced since orcad started), and the whole bundle
-			// too: code it may load from there is the desktop's as well.
-			return desktopDigestHolds(path) && bundleIntact(path) && desktopCodeCheck(path) == nil
+		// The file the peer runs is the one at the path (opened once, below), still the release's
+		// desktop (the path may have been replaced since orcad started), and its whole bundle
+		// holds: code it may load from there is the desktop's as well.
+		if desktopDigestHolds(path, peer.ID) {
+			return bundleIntact(path) && desktopCodeCheck(path) == nil
 		}
 	}
 	return false
