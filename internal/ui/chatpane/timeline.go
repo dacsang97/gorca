@@ -12,6 +12,14 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
+// BotMentionTarget is one bot the composer's @ mention picker can offer: the bot's id and name,
+// and whether it is paused (a paused bot is not offered).
+type BotMentionTarget struct {
+	ID     string
+	Name   string
+	Paused bool
+}
+
 type Callbacks struct {
 	Palette          theme.Palette
 	OnSend           func(sessionID, text string, attachments []PendingAttachment)
@@ -22,6 +30,11 @@ type Callbacks struct {
 	OnRespondAnswer  func(sessionID, requestID, answer string)
 	OnJumpSubAgent   func(subAgentID string)
 	OnRewind         func(sessionID, turnID string)
+	// BotMentions supplies the bots a typed @name can mention (from bots.roster; empty when bots
+	// are off or none are unpaused). OnMentionBot runs when one is picked: it opens or creates the
+	// bot's chat and carries the remaining message text.
+	BotMentions  func() []BotMentionTarget
+	OnMentionBot func(sessionID, botID, text string)
 }
 
 // Render displays the full Structured Agent Chat pane: header, virtualized ui.List timeline

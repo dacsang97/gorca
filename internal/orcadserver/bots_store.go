@@ -135,6 +135,29 @@ func (s *runtimeServer) botsRoot() (string, error) {
 	return filepath.Join(store.Root(), "profiles", id, "bots"), nil
 }
 
+// botFollowUpsSettingKey is Orca's global bot follow-up preference in the profile settings domain:
+// "steer" (the default, absent) joins a busy bot's running turn; "queue" waits for it to end.
+const botFollowUpsSettingKey = "botFollowUps"
+
+// botQueueFollowUps reports whether the "Queue follow-ups while a bot works" setting is on.
+func (s *runtimeServer) botQueueFollowUps(ctx context.Context) bool {
+	store := s.catalog.currentStore()
+	if store == nil {
+		return false
+	}
+	raw, err := store.ReadRawDomain(ctx, "settings")
+	if err != nil || len(raw) == 0 {
+		return false
+	}
+	var settings map[string]json.RawMessage
+	if json.Unmarshal(raw, &settings) != nil {
+		return false
+	}
+	var mode string
+	_ = json.Unmarshal(settings[botFollowUpsSettingKey], &mode)
+	return mode == "queue"
+}
+
 func (s *runtimeServer) botsEnabled(ctx context.Context) bool {
 	store := s.catalog.currentStore()
 	if store == nil {

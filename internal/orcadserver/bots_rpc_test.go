@@ -678,6 +678,7 @@ func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
 		"bots.list": true, "bots.roster": true, "bots.agentChoices": true, "bots.chats": true,
 		"bots.request.outcome": true, "bots.avatar.read": true,
 		"bots.access.list": true, "bots.share.status": true, "bots.share.view": true,
+		"bots.chatTree": true, "bots.chats.own": true, "bots.chats.search": true, "bots.chats.unseen": true,
 	}
 	for m := range botsBuiltWrites {
 		built[m] = true

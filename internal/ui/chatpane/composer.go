@@ -52,6 +52,51 @@ func renderComposer(c *ui.Context, s *SessionState, cb Callbacks) {
 				})
 			}
 
+			// @bot mention picker: while the draft ends with an @word, offer the unpaused bots whose
+			// name matches; picking one opens/creates that bot's chat with the rest of the message.
+			if cb.BotMentions != nil {
+				if start, query, ok := botMentionQuery(s.Composer.String()); ok {
+					targets := cb.BotMentions()
+					shown := 0
+					for _, t := range targets {
+						if t.ID == "" || t.Paused {
+							continue
+						}
+						if query != "" && !botMentionMatches(t.Name, query) {
+							continue
+						}
+						shown++
+					}
+					if shown > 0 {
+						ui.Column(c).FillWidth().Gap(2).Padding(2, 0).Children(func() {
+							ui.Text(c, "Mention a bot").FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted)
+							for _, t := range targets {
+								if t.ID == "" || t.Paused {
+									continue
+								}
+								if query != "" && !botMentionMatches(t.Name, query) {
+									continue
+								}
+								target := t
+								btn := ui.ButtonBase(c.Key("mention-" + target.ID)).FillWidth().Height(26).PaddingX(8).
+									Radius(theme.RadiusSM).Label(target.Name).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+								if btn.Hovered() || btn.Focused() {
+									btn.Background(p.FillTertiary)
+								}
+								if btn.Clicked() {
+									draft := s.Composer.String()
+									rest := strings.TrimSpace(draft[:start])
+									s.Composer.Set("")
+									if cb.OnMentionBot != nil {
+										cb.OnMentionBot(s.SessionID, target.ID, rest)
+									}
+								}
+							}
+						})
+					}
+				}
+			}
+
 			ta := uikit.TextAreaBuffer(c, s.Composer, p, uikit.TextAreaProps{
 				Variant:     uikit.FieldBorderless,
 				Placeholder: "Ask the agent…",
@@ -141,4 +186,38 @@ func renderComposer(c *ui.Context, s *SessionState, cb Callbacks) {
 			card.Border(1, p.BorderFocus).Shadow(0, 0, 0, 2, p.AccentSoft)
 		}
 	})
+}
+
+// botMentionQuery finds the active @name at the end of a draft: the last '@' at the start of the
+// text or after whitespace, with no whitespace after it. Returns the '@' index and lowercased query.
+func botMentionQuery(text string) (start int, query string, ok bool) {
+	if text == "" {
+		return 0, "", false
+	}
+	i := strings.LastIndexByte(text, '@')
+	if i < 0 {
+		return 0, "", false
+	}
+	if i > 0 {
+		prev := text[i-1]
+		if prev != ' ' && prev != '\n' && prev != '\t' {
+			return 0, "", false
+		}
+	}
+	tail := text[i+1:]
+	if strings.ContainsAny(tail, " \t\r\n") {
+		return 0, "", false
+	}
+	return i, strings.ToLower(tail), true
+}
+
+func botMentionMatches(name, query string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	if strings.Contains(n, query) {
+		return true
+	}
+	squash := func(s string) string {
+		return strings.NewReplacer(" ", "", "-", "", "_", "").Replace(s)
+	}
+	return strings.Contains(squash(n), squash(query))
 }

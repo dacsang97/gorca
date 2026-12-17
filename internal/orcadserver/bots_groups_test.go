@@ -276,6 +276,8 @@ func TestGroupPostCutOffByARestartIsServedAgainOnResend(t *testing.T) {
 func TestGroupStopTouchesOnlyThisRoomsTurns(t *testing.T) {
 	e := newMailEnv(t)
 	t.Cleanup(func() { e.settle() })
+	// The room's turns queue behind a busy member with "Queue follow-ups while a bot works" on.
+	setBotFollowUpsSetting(t, e.botsTestEnv, "queue")
 	ctx := context.Background()
 	g := e.group(t, "Room", e.alpha, e.beta)
 	alpha, beta := memberSession(g, e.alpha), memberSession(g, e.beta)

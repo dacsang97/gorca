@@ -1326,6 +1326,8 @@ func (s *runtimeServer) dispatchBotItems(ctx context.Context, method string, raw
 		out, err = s.ownerItemsOpened(ctx, raw)
 	case "bots.items.owner.reassign":
 		out, err = s.ownerItemsReassign(ctx, raw)
+	case "bots.items.owner.mark":
+		out, err = s.ownerItemsMark(ctx, raw)
 	default:
 		return nil, nil, false
 	}
@@ -1340,7 +1342,7 @@ var botItemMethods = func() map[string]bool {
 	m := map[string]bool{}
 	for _, k := range []string{
 		"add", "list", "show", "set", "comment", "done", "cancel", "link",
-		"owner.list", "owner.show", "owner.comment", "owner.status", "owner.snooze", "owner.opened", "owner.reassign",
+		"owner.list", "owner.show", "owner.comment", "owner.status", "owner.snooze", "owner.opened", "owner.reassign", "owner.mark",
 	} {
 		m["bots.items."+k] = true
 	}

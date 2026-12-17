@@ -66,6 +66,10 @@ type botSessionState struct {
 	TurnStartedAt int64 `json:"turnStartedAt,omitempty"`
 	// Stopping: the watchdog is stopping a quiet background turn's relay; new turns queue meanwhile.
 	Stopping bool `json:"stopping,omitempty"`
+	// Unseen: a chat the bot started on its own (a thread/run) its owner has not opened yet.
+	Unseen bool `json:"unseen,omitempty"`
+	// ResentRuns: automation runs already sent again in this chat (once ever); run id -> at.
+	ResentRuns map[string]int64 `json:"resentRuns,omitempty"`
 }
 
 const botDeliveredMailKept = 512
@@ -237,6 +241,8 @@ type botTurnPreface struct {
 	rulesHash      string
 	sentPreamble   bool
 	firstRun       bool
+	// kickoffTurn: Orca's own new-bot kickoff (not a person's words); goes as it is.
+	kickoffTurn bool
 }
 
 // botPersonLabel heads the person's words in a bot chat turn. Orca's own notes come only before it.
@@ -260,13 +266,25 @@ func (p botTurnPreface) wrap(text string) string {
 		return text
 	}
 	quoted := botPersonLabel + "\n" + quotePersonText(text)
-	if p.mailTurn || p.automationTurn || p.groupTurn || p.lookAroundTurn {
+	if p.mailTurn || p.automationTurn || p.groupTurn || p.lookAroundTurn || p.kickoffTurn {
 		quoted = text
 	}
 	if p.text == "" {
 		return quoted
 	}
 	return p.text + "\n\n---\n\n" + quoted
+}
+
+// wrapFollowUp places a person's follow-up in a running bot turn: no preamble, just the label and
+// fence, so words sent mid-turn can never pass for Orca's own notes (a fake rules update).
+func (p botTurnPreface) wrapFollowUp(text string) string {
+	if !p.isBot {
+		return text
+	}
+	if p.mailTurn || p.automationTurn || p.groupTurn || p.lookAroundTurn || p.kickoffTurn {
+		return text
+	}
+	return botPersonLabel + "\n" + quotePersonText(text)
 }
 
 // applyLocked records on the session what this turn told the agent. Callers hold m.mu.
@@ -313,6 +331,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	st := *rec.Bot
 	agent := rec.Agent
 	hasContext := rec.ProviderSessionID != "" || rec.CodexThreadID != ""
+	chatPerm := rec.Options["permissionMode"]
 	m.mu.Unlock()
 
 	bots, err := s.readBots(ctx)
@@ -326,7 +345,11 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	name := botString(b, "name")
 	hash := botRulesHash(name, st.BotID, agent)
-	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx)}
+	permMode := botLaunchPermissionMode(b)
+	if validBotPermissionModeFor(agent, chatPerm) {
+		permMode = chatPerm // a new chat's own mode keeps it; the record's mode is the default
+	}
+	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: permMode, mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx), kickoffTurn: botTurnKickoff(ctx)}
 	if m.relayRoot != "" && isValidSafeIdentifier(sessionID) {
 		if st, err := os.Stat(filepath.Join(m.relayRoot, sessionID, "stderr.log")); err == nil {
 			p.stderrOffset = st.Size()
@@ -545,6 +568,11 @@ func (s *runtimeServer) botTurnEnded(sessionID string, r agentTurnCompletionRece
 	}
 	setBotOutcomeLocked(rec.Bot, r.TurnID, outcome)
 	final := rec.Bot.Outcomes[r.TurnID]
+	// A thread the bot started on its own (a mail/automation/connector side chat) is new until its
+	// owner opens it (bots.chats.seen); the owner's Home Chat is never new.
+	if rec.Bot.UnattendedTurn == r.TurnID && !rec.Bot.Home && !rec.Bot.Retired && rec.Bot.GroupID == "" {
+		rec.Bot.Unseen = true
+	}
 	endFirstRun := rec.Bot.FirstRunTurn == r.TurnID && r.Status == "completed"
 	if rec.Bot.FirstRunTurn == r.TurnID {
 		rec.Bot.FirstRunTurn = ""
@@ -627,6 +655,42 @@ func botLaunchPermissionMode(b botRecord) string {
 	return "default"
 }
 
+// botRecordLaunchOption reads one launch seed option from the bot record: a top-level field as
+// GOrca stores it, else Orca's `launch` object (model, options.effort).
+func botRecordLaunchOption(b botRecord, key string) string {
+	if v := botString(b, key); v != "" {
+		return v
+	}
+	launch, _ := b["launch"].(map[string]any)
+	if launch == nil {
+		return ""
+	}
+	if key == "model" {
+		s, _ := launch["model"].(string)
+		return s
+	}
+	if opts, ok := launch["options"].(map[string]any); ok {
+		s, _ := opts[key].(string)
+		return s
+	}
+	if opts, ok := launch["options"].(map[string]string); ok {
+		return opts[key]
+	}
+	return ""
+}
+
+// botDefaultChatOptions is what a new chat of b starts on: its permission mode and the model and
+// effort its record names, each checked for the agent (a value the agent refuses never launches).
+func botDefaultChatOptions(b botRecord, agent string) map[string]string {
+	opts := map[string]string{"permissionMode": botLaunchPermissionMode(b)}
+	for _, key := range []string{"model", "effort"} {
+		if v := botRecordLaunchOption(b, key); v != "" && validBotOption(agent, key, v) {
+			opts[key] = v
+		}
+	}
+	return opts
+}
+
 // createBotChatLocked makes a chat for b in its home. Callers hold s.botsMu.
 func (s *runtimeServer) createBotChatLocked(ctx context.Context, b botRecord, home bool, agent, title string) (string, error) {
 	m := s.agentSessions
@@ -668,7 +732,7 @@ func (s *runtimeServer) createBotChatLocked(ctx context.Context, b botRecord, ho
 	rec := &persistedAgentSession{
 		SessionID: sid, WorktreeID: wtID, WorktreePath: homePath, Agent: agent, Title: title,
 		Status: "idle", Fence: 1, Epoch: "ep_" + ep[:12], Sequence: 1,
-		Options:        map[string]string{"permissionMode": botLaunchPermissionMode(b)},
+		Options:        botDefaultChatOptions(b, agent),
 		Items:          []*agentRenderItem{},
 		DetailByItemID: map[string]string{}, PendingPrompts: map[string]*pendingPromptState{},
 		Receipts: map[string]operationReceipt{}, CreatedAt: now, UpdatedAt: now,
@@ -1091,18 +1155,48 @@ func (s *runtimeServer) botsChatReset(ctx context.Context, raw json.RawMessage) 
 	return map[string]any{"sessionId": sid, "previousSessionId": old, "botId": botID}, nil
 }
 
+// botsSessionStart makes a side chat. Its launch options (agent, model, effort, permission mode)
+// are checked before anything is created: an invalid value is refused, never written back to the
+// bot record; options left out come from the record (and a record value the agent refuses falls
+// back to the safe default rather than launching with it).
 func (s *runtimeServer) botsSessionStart(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p struct {
-		BotID string `json:"botId"`
-		Agent string `json:"agent"`
-		Title string `json:"title"`
+		BotID          string            `json:"botId"`
+		Agent          string            `json:"agent"`
+		Title          string            `json:"title"`
+		Model          string            `json:"model"`
+		Effort         string            `json:"effort"`
+		PermissionMode string            `json:"permissionMode"`
+		Options        map[string]string `json:"options"`
 	}
-	_ = json.Unmarshal(raw, &p)
+	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
+		return nil, botErr("invalid_argument", "Invalid new chat parameters")
+	}
 	if p.BotID == "" {
 		return nil, botErr("invalid_argument", "Missing bot id")
 	}
 	if p.Agent != "" && !isBotAgent(p.Agent) {
 		return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
+	}
+	// Nested options are the same launch options under their Orca names; refuse unknown keys so a
+	// typo cannot silently start a chat on defaults.
+	for k, v := range p.Options {
+		switch k {
+		case "model":
+			if p.Model == "" {
+				p.Model = v
+			}
+		case "effort":
+			if p.Effort == "" {
+				p.Effort = v
+			}
+		case "permissionMode":
+			if p.PermissionMode == "" {
+				p.PermissionMode = v
+			}
+		default:
+			return nil, botErr("invalid_argument", "Unknown new chat option: "+k)
+		}
 	}
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
@@ -1110,11 +1204,45 @@ func (s *runtimeServer) botsSessionStart(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	effectiveAgent := p.Agent
+	if effectiveAgent == "" {
+		effectiveAgent = botString(b, "agent")
+	}
+	if !isBotAgent(effectiveAgent) {
+		return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
+	}
+	if p.PermissionMode != "" && !validBotPermissionModeFor(effectiveAgent, p.PermissionMode) {
+		return nil, botErr("invalid_argument", "Permission mode "+p.PermissionMode+" is not available for bot agent "+effectiveAgent)
+	}
+	if p.Model != "" && !validBotOption(effectiveAgent, "model", p.Model) {
+		return nil, botErr("invalid_argument", "Invalid model for bot agent "+effectiveAgent)
+	}
+	if p.Effort != "" && !validBotOption(effectiveAgent, "effort", p.Effort) {
+		return nil, botErr("invalid_argument", "Invalid effort "+p.Effort+" for bot agent "+effectiveAgent)
+	}
 	sid, err := s.createBotChatLocked(ctx, b, false, p.Agent, p.Title)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"sessionId": sid, "botId": p.BotID}, nil
+	opts := botDefaultChatOptions(b, effectiveAgent)
+	if p.Model != "" {
+		opts["model"] = p.Model
+	}
+	if p.Effort != "" {
+		opts["effort"] = p.Effort
+	}
+	if p.PermissionMode != "" {
+		opts["permissionMode"] = p.PermissionMode
+	}
+	if m := s.agentSessions; m != nil {
+		m.mu.Lock()
+		if rec := m.sessions[sid]; rec != nil {
+			rec.Options = opts
+			m.saveSessionLocked(rec)
+		}
+		m.mu.Unlock()
+	}
+	return map[string]any{"sessionId": sid, "botId": p.BotID, "agent": effectiveAgent, "options": opts}, nil
 }
 
 func lastItemText(rec *persistedAgentSession, kind string) string {
@@ -1190,6 +1318,458 @@ func (s *runtimeServer) botsChatsOpen(ctx context.Context, raw json.RawMessage) 
 		}
 	}
 	return nil, botErr("not_found", "No such chat for this bot")
+}
+
+// ---------- Chats tree, own chats, search, unseen/seen ----------
+
+// botChatTreeRow is one chat of a bot in Orca's BotChatTreeChat shape (mobile/src/bots/MobileBotChatTree.tsx
+// and src/shared/bots/bot-chat-tree-schema.ts). GOrca has no per-person sharing or terminal-only
+// automation runs: a chat is Home (origin home) or side, closed chats keep their history, and the
+// cancelled waits recorded on the bot ride along on every row so a wait card can say so after a reload.
+func (s *runtimeServer) botChatTreeRows(ctx context.Context, b botRecord, includeAll bool) ([]map[string]any, map[string]string) {
+	botID := botString(b, "id")
+	cancelled := botCancelledWaitsField(b)
+	// Workers under their chat, from bot_work (the same rows bots.work.list reads).
+	type workerAgg struct {
+		running  []map[string]any
+		finished []map[string]any
+		failed   int
+	}
+	workers := map[string]*workerAgg{}
+	workspaces := map[string]string{}
+	if rows, err := s.listBotWork(ctx, botID); err == nil {
+		for _, r := range rows {
+			agg := workers[r.ChatID]
+			if agg == nil {
+				agg = &workerAgg{}
+				workers[r.ChatID] = agg
+			}
+			title, worktreeID, agent, workerStatus := "", "", "", ""
+			if h := s.orchestration; h != nil {
+				h.mu.Lock()
+				if w := h.workerLocked(r.DispatchID); w != nil {
+					title, worktreeID, agent, workerStatus = workerTitleOf(w), w.WorktreeID, w.Agent, w.Status
+				}
+				h.mu.Unlock()
+			}
+			if title == "" {
+				title = "Worker"
+			}
+			row := map[string]any{
+				"key": "worker:" + r.DispatchID, "title": title, "state": "running",
+				"startedAt": r.CreatedAt, "dispatchId": r.DispatchID,
+			}
+			if worktreeID != "" {
+				row["worktreeId"] = worktreeID
+				workspaces[worktreeID] = r.ChatID
+			}
+			if agent != "" {
+				row["agent"] = agent
+			}
+			live := r.ClosedAt.Valid == false
+			if live && workerStatus != "" && !workerStillLive(workerStatus) {
+				live = false
+			}
+			if live {
+				row["state"] = "running"
+				if workerStatus == "blocked" || workerStatus == "waiting" {
+					row["state"] = "needs-you"
+				}
+				agg.running = append(agg.running, row)
+			} else {
+				failed := workerStatus == "failed" || workerStatus == "error" || (r.ClosedAt.Valid && r.CloseReason.String == "start_failed")
+				if failed {
+					row["state"] = "failed"
+					agg.failed++
+				} else {
+					row["state"] = "done"
+				}
+				at := r.CreatedAt
+				if r.ClosedAt.Valid {
+					at = r.ClosedAt.Int64
+				}
+				row["settledAt"] = at
+				agg.finished = append(agg.finished, row)
+			}
+		}
+	}
+	for _, agg := range workers {
+		sort.SliceStable(agg.finished, func(i, j int) bool {
+			return anyInt64(agg.finished[i]["settledAt"]) > anyInt64(agg.finished[j]["settledAt"])
+		})
+	}
+
+	chats := []map[string]any{}
+	if m := s.agentSessions; m != nil {
+		m.mu.Lock()
+		for sid, rec := range m.sessions {
+			if rec.Bot == nil || rec.Bot.BotID != botID || rec.Bot.GroupID != "" || (rec.Bot.Retired && !includeAll) {
+				continue
+			}
+			live := "idle"
+			if !rec.Bot.Retired && (rec.Status == "running" || rec.AwaitingTurnEnd) {
+				live = "replying"
+			}
+			if !rec.Bot.Retired {
+				for _, pp := range rec.PendingPrompts {
+					if pp != nil && !pp.Resolved {
+						live = "needs-you"
+						break
+					}
+				}
+			}
+			preview := lastItemText(rec, "assistant")
+			if isQuietBotReply(preview) || preview == "" {
+				preview = lastItemText(rec, "user")
+			}
+			origin := "side"
+			if rec.Bot.Home {
+				origin = "home"
+			}
+			row := map[string]any{
+				"chatId": sid, "title": rec.Title, "origin": origin, "live": live,
+				"lastActiveAt": rec.UpdatedAt, "unread": false, "closed": rec.Bot.Retired,
+				"unseen": rec.Bot.Unseen, "preview": preview,
+				"running": []any{}, "runningTotal": 0,
+				"finished": []any{}, "finishedTotal": 0, "failedTotal": 0,
+			}
+			if len(cancelled) > 0 {
+				row["cancelledWaits"] = cancelled
+			}
+			if agg := workers[sid]; agg != nil {
+				running := make([]any, 0, len(agg.running))
+				for _, w := range agg.running {
+					running = append(running, w)
+				}
+				finished := make([]any, 0, len(agg.finished))
+				for _, w := range agg.finished {
+					finished = append(finished, w)
+				}
+				row["running"], row["runningTotal"] = running, len(running)
+				row["finished"], row["finishedTotal"], row["failedTotal"] = finished, len(finished), agg.failed
+			}
+			chats = append(chats, row)
+		}
+		m.mu.Unlock()
+	}
+	chatRank := func(c map[string]any) int {
+		if c["origin"] == "home" && c["closed"] != true {
+			return 0
+		}
+		if c["closed"] == true {
+			return 4
+		}
+		if c["live"] == "needs-you" {
+			return 1
+		}
+		if c["live"] == "replying" {
+			return 2
+		}
+		return 3
+	}
+	sort.SliceStable(chats, func(i, j int) bool {
+		ri, rj := chatRank(chats[i]), chatRank(chats[j])
+		if ri != rj {
+			return ri < rj
+		}
+		return anyInt64(chats[i]["lastActiveAt"]) > anyInt64(chats[j]["lastActiveAt"])
+	})
+	return chats, workspaces
+}
+
+func workerTitleOf(w *orchWorker) string {
+	if w == nil {
+		return ""
+	}
+	for _, line := range strings.Split(w.Prompt, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			if r := []rune(t); len(r) > 80 {
+				return string(r[:80]) + "…"
+			}
+			return t
+		}
+	}
+	return ""
+}
+
+func anyInt64(v any) int64 {
+	switch n := v.(type) {
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case float64:
+		return int64(n)
+	case json.Number:
+		i, _ := n.Int64()
+		return i
+	}
+	return 0
+}
+
+// botsChatTree answers bots.chatTree: the bot's chats (Home first, then waiting/replying/newest,
+// closed last) with the workers each started, plus workspaceChats and the cancelled waits on the bot.
+// Params: {botId}; chatId/finishedAfter paging is accepted but GOrca returns its full tree (small).
+func (s *runtimeServer) botsChatTree(ctx context.Context, raw json.RawMessage) (any, error) {
+	b, err := s.botByParams(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	chats, workspaces := s.botChatTreeRows(ctx, b, true)
+	if chats == nil {
+		chats = []map[string]any{}
+	}
+	out := map[string]any{
+		"chats": chats, "workspaceChats": workspaces, "workspaceChatsByHost": map[string]any{},
+		"people": []any{},
+	}
+	if cw := botCancelledWaitsField(b); len(cw) > 0 {
+		out["cancelledWaits"] = cw
+	}
+	return out, nil
+}
+
+// botsChatsOwn answers bots.chats.own: each bot's own open side chats as {paneKey, title} rows for
+// the bot row's line, keyed by bot id. GOrca has no shared-bot "other people's work" yet, so
+// othersWork is empty. Params: {botIds?}; absent reads every bot.
+func (s *runtimeServer) botsChatsOwn(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotIDs []string `json:"botIds"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
+		return nil, botErr("invalid_argument", "Invalid bots.chats.own parameters")
+	}
+	if len(p.BotIDs) > 500 {
+		return nil, botErr("invalid_argument", "At most 500 bot ids")
+	}
+	bots, err := s.normalizedBots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	want := map[string]bool{}
+	for _, id := range p.BotIDs {
+		want[id] = true
+	}
+	byID := map[string]map[string]any{}
+	for _, b := range bots {
+		id := botString(b, "id")
+		if len(want) > 0 && !want[id] {
+			continue
+		}
+		byID[id] = b
+	}
+	chats := map[string][]map[string]any{}
+	if m := s.agentSessions; m != nil && len(byID) > 0 {
+		m.mu.Lock()
+		for sid, rec := range m.sessions {
+			if rec.Bot == nil || rec.Bot.Home || rec.Bot.Retired || rec.Bot.GroupID != "" {
+				continue
+			}
+			if byID[rec.Bot.BotID] == nil {
+				continue
+			}
+			title := rec.Title
+			if title == "" {
+				title = "New chat"
+			}
+			chats[rec.Bot.BotID] = append(chats[rec.Bot.BotID], map[string]any{"paneKey": "chat:" + sid, "title": title, "_updatedAt": rec.UpdatedAt})
+		}
+		m.mu.Unlock()
+	}
+	for id, rows := range chats {
+		sort.SliceStable(rows, func(i, j int) bool { return anyInt64(rows[i]["_updatedAt"]) > anyInt64(rows[j]["_updatedAt"]) })
+		for _, r := range rows {
+			delete(r, "_updatedAt")
+		}
+		chats[id] = rows
+	}
+	return map[string]any{"chats": chats, "othersWork": map[string]any{}}, nil
+}
+
+// botsChatsSearch answers bots.chats.search ({botId, query, limit?, person?}): chats whose title,
+// preview or conversation text matches, plus workers whose title matches. Chats come in tree order,
+// capped by limit (default 30, max 100), with the count past the cap in `more`; matches lists each
+// returned chat and the worker keys that hit when only workers did (matching Orca's BotChatSearchResult).
+func (s *runtimeServer) botsChatsSearch(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		BotID  string          `json:"botId"`
+		Query  string          `json:"query"`
+		Limit  int             `json:"limit"`
+		Person json.RawMessage `json:"person"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, botErr("invalid_argument", "Invalid chat search parameters")
+	}
+	if strings.TrimSpace(p.BotID) == "" {
+		return nil, botErr("invalid_argument", "Missing bot id")
+	}
+	query := strings.TrimSpace(p.Query)
+	if query == "" || len([]rune(query)) > 200 {
+		return nil, botErr("invalid_argument", "query must be 1 to 200 characters")
+	}
+	limit := p.Limit
+	if limit == 0 {
+		limit = 30
+	}
+	if limit < 1 || limit > 100 {
+		return nil, botErr("invalid_argument", "limit must be between 1 and 100")
+	}
+	// GOrca bots are not shared with teammates yet: a named person has no chats here.
+	if len(p.Person) > 0 && strings.TrimSpace(string(p.Person)) != "null" {
+		var person string
+		if json.Unmarshal(p.Person, &person) == nil && person != "" {
+			return map[string]any{"chats": []any{}, "matches": []any{}, "more": 0}, nil
+		}
+	}
+	b, err := s.botByParams(ctx, json.RawMessage(mustJSON(map[string]any{"botId": p.BotID})))
+	if err != nil {
+		return nil, err
+	}
+	chats, _ := s.botChatTreeRows(ctx, b, true)
+	needle := strings.ToLower(query)
+	hit := func(text string) bool { return text != "" && strings.Contains(strings.ToLower(text), needle) }
+	contentHit := map[string]bool{}
+	if m := s.agentSessions; m != nil {
+		m.mu.Lock()
+		for sid, rec := range m.sessions {
+			if rec.Bot == nil || rec.Bot.BotID != p.BotID {
+				continue
+			}
+			for _, it := range rec.Items {
+				if it != nil && (it.Kind == "user" || it.Kind == "assistant") && hit(it.Text) {
+					contentHit[sid] = true
+					break
+				}
+			}
+		}
+		m.mu.Unlock()
+	}
+	outChats := make([]any, 0, limit)
+	outMatches := make([]any, 0, limit)
+	more := 0
+	for _, c := range chats {
+		chatID, _ := c["chatId"].(string)
+		title, _ := c["title"].(string)
+		preview, _ := c["preview"].(string)
+		originLabel, _ := c["originLabel"].(string)
+		own := hit(title) || hit(preview) || hit(originLabel) || contentHit[chatID]
+		var workerKeys []string
+		for _, key := range []string{"running", "finished"} {
+			list, _ := c[key].([]any)
+			for _, w := range list {
+				wm, _ := w.(map[string]any)
+				wt, _ := wm["title"].(string)
+				if hit(wt) {
+					if wk, _ := wm["key"].(string); wk != "" {
+						workerKeys = append(workerKeys, wk)
+					}
+				}
+			}
+		}
+		if !own && len(workerKeys) == 0 {
+			continue
+		}
+		if len(outChats) >= limit {
+			more++
+			continue
+		}
+		outChats = append(outChats, c)
+		var matchKeys any
+		if len(workerKeys) > 0 {
+			matchKeys = workerKeys
+		}
+		outMatches = append(outMatches, map[string]any{"chatId": chatID, "workerKeys": matchKeys})
+	}
+	return map[string]any{"chats": outChats, "matches": outMatches, "more": more}, nil
+}
+
+// botsChatsUnseen answers bots.chats.unseen: how many new chats the bot started on its own per bot
+// (the same unseen flag bots.chatTree rows carry).
+func (s *runtimeServer) botsChatsUnseen(ctx context.Context) (any, error) {
+	out := map[string]any{}
+	bots, err := s.normalizedBots(ctx)
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]bool{}
+	for _, b := range bots {
+		known[botString(b, "id")] = true
+	}
+	counts := map[string]int{}
+	if m := s.agentSessions; m != nil {
+		m.mu.Lock()
+		for _, rec := range m.sessions {
+			if rec.Bot == nil || !rec.Bot.Unseen || rec.Bot.Retired || rec.Bot.GroupID != "" {
+				continue
+			}
+			if known[rec.Bot.BotID] {
+				counts[rec.Bot.BotID]++
+			}
+		}
+		m.mu.Unlock()
+	}
+	for id, n := range counts {
+		out[id] = n
+	}
+	return map[string]any{"unseen": out}, nil
+}
+
+// botsChatsSeen marks the named chat threads seen (Orca's bots.chats.seen): opening a bot chat
+// clears its unseen flag. Ids that are not bot chats are ignored, as Orca's mark does.
+func (s *runtimeServer) botsChatsSeen(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		SessionIDs []string `json:"sessionIds"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, botErr("invalid_argument", "Invalid bots.chats.seen parameters")
+	}
+	if len(p.SessionIDs) > 100 {
+		return nil, botErr("invalid_argument", "At most 100 session ids")
+	}
+	for _, id := range p.SessionIDs {
+		if strings.TrimSpace(id) == "" || len(id) > 200 {
+			return nil, botErr("invalid_argument", "Session ids must be 1 to 200 characters")
+		}
+	}
+	m := s.agentSessions
+	if m == nil {
+		return map[string]any{"ok": true}, nil
+	}
+	m.mu.Lock()
+	for _, id := range p.SessionIDs {
+		if rec := m.sessions[id]; rec != nil && rec.Bot != nil && rec.Bot.Unseen {
+			rec.Bot.Unseen = false
+			m.saveSessionLocked(rec)
+		}
+	}
+	m.mu.Unlock()
+	return map[string]any{"ok": true}, nil
+}
+
+// botCancelledWaitsField copies the bot record's cancelledWaits array (Orca's BotCancelledWait:
+// {automationId, at}); omitted when absent or malformed.
+func botCancelledWaitsField(b botRecord) []map[string]any {
+	raw, ok := b["cancelledWaits"].([]any)
+	if !ok {
+		if already, ok := b["cancelledWaits"].([]map[string]any); ok {
+			return already
+		}
+		return nil
+	}
+	out := make([]map[string]any, 0, len(raw))
+	for _, v := range raw {
+		entry, ok := v.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := entry["automationId"].(string)
+		at, _ := entry["at"].(float64)
+		if id == "" {
+			continue
+		}
+		out = append(out, map[string]any{"automationId": id, "at": int64(at)})
+	}
+	return out
 }
 
 const botSoulMaxBytes = 64 << 10

@@ -12,8 +12,10 @@ import (
 // chatCallbacks are a chat pane's actions, shared by workbench tabs and the Bots area.
 func (a *App) chatCallbacks(p theme.Palette) chatpane.Callbacks {
 	return chatpane.Callbacks{
-		Palette: p,
-		OnSend:  a.sendChatMessageAsync,
+		Palette:      p,
+		OnSend:       a.sendChatMessageAsync,
+		BotMentions:  a.botMentionTargets,
+		OnMentionBot: func(_ string, botID, text string) { a.mentionBot(botID, text) },
 		OnCancel: func(sessionID string) {
 			fence := a.chatFence(sessionID)
 			go func() {
