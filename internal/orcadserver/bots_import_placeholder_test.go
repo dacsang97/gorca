@@ -44,7 +44,7 @@ func TestImportStillDropsNearMissesOfRealKeys(t *testing.T) {
 		"ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxx1a2b3c4d5e6f", // a real tail after a filler run
 		"ghp_abcdefghijklmnopqrstuvwxyz0123456789",      // real-shaped
 		"sk-ant-api03-Zx9Qw8Er7Ty6Ui5Op4As3Df2Gh1Jk0Lq", // real-shaped
-		"sk_" + "live_abcdefghijklmnopqrstuvwx", // Stripe-shaped
+		"sk_" + "live_abcdefghijklmnopqrstuvwx",         // Stripe-shaped
 		"AKIAABCDEFGHIJKLMNOP",                          // real-shaped
 		"password=hunter2222",                           // a real value
 		"password: <password>\npassword=hunter2222",     // a made-up one does not excuse a real one
