@@ -2279,6 +2279,11 @@ func (m *agentSessionManager) resolvePromptResponse(
 		return mutationRefusal("agent_session_item_revision_stale", "Prompt revision mismatch", nil), nil, true
 	}
 
+	if prompt.Provider == "omp" && !ompOptionAllowed(optionID) {
+		// An approval is answered with one of its options; anything else is not an approval.
+		m.mu.Unlock()
+		return mutationRefusal("agent_session_operation_invalid", "Answer an approval with allow, allowForSession or deny", nil), nil, true
+	}
 	prompt.Resolved = true
 	prompt.Revision++
 	resolution := optionID
@@ -2312,13 +2317,13 @@ func (m *agentSessionManager) resolvePromptResponse(
 	// Relay response to the live provider child!
 	relayDir := filepath.Join(m.relayRoot, env.SessionID)
 	if promptCopy.Provider == "omp" {
-		var opts []string
-		if raw, ok := promptCopy.OriginalInput["options"].([]any); ok {
-			for _, o := range raw {
-				opts = append(opts, fmt.Sprint(o))
+		labels := map[string]string{}
+		if raw, ok := promptCopy.OriginalInput["labels"].(map[string]any); ok {
+			for k, v := range raw {
+				labels[k] = fmt.Sprint(v)
 			}
 		}
-		_ = sendRelayStdinOrKill(ctx, relayDir, ompPromptResolution(promptCopy.RequestID, opts, optionID), false)
+		_ = sendRelayStdinOrKill(ctx, relayDir, ompPromptResolution(promptCopy.RequestID, labels, optionID), false)
 	} else if promptCopy.Provider == "claude" {
 		var innerResp map[string]any
 		lowerOpt := strings.ToLower(optionID)
@@ -2705,7 +2710,7 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 		m.mu.Unlock()
 	}
 	if agent == "omp" {
-		extra, oErr := m.ompLaunchExtra(relayDir, permOpt, sessionID)
+		extra, oErr := m.ompLaunchExtra(relayDir, sessionID)
 		if oErr != nil {
 			return oErr
 		}

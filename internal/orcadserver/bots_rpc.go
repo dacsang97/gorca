@@ -410,13 +410,16 @@ func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, 
 	return out, err
 }
 
+// botSpecialtyReadMax is how much of SOUL.md a purpose is read from: a list reads every bot's.
+const botSpecialtyReadMax = 4 << 10
+
 // botSpecialty is a bot's purpose read from its home's SOUL.md, or nil.
 func botSpecialty(ws profile.Workspace, b botRecord, root string) any {
 	home, ok := botHomeFromWorkspace(ws, b, root)
 	if !ok {
 		return nil
 	}
-	soul, err := readHomeFile(root, home, "SOUL.md", 1<<20)
+	soul, err := readHomeFilePrefix(root, home, "SOUL.md", botSpecialtyReadMax)
 	if err != nil {
 		return nil
 	}
@@ -607,15 +610,12 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		imported = &got
 		seeded = got.Files
 		b["firstRun"] = false
-		if pm := readOrcaBotManifest(src).PermissionMode; botString(b, "permissionMode") == "" && validBotPermissionMode(pm) {
-			b["permissionMode"] = pm
-		}
 	}
 	if strings.TrimSpace(p.Purpose) != "" {
 		// Orca keeps what a bot is for as the first line of its SOUL.md.
 		soul := purposeSoul(name, p.Purpose)
 		if old := seeded["SOUL.md"]; len(old) > 0 {
-			soul += "\n" + string(old)
+			soul += "\n" + string(dropSoulHeading(old))
 		}
 		next := map[string][]byte{}
 		for k, v := range seeded {
@@ -638,9 +638,33 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		if skipped == nil {
 			skipped = []string{}
 		}
-		out["imported"] = map[string]any{"copied": copied, "skipped": skipped}
+		if pm := readOrcaBotManifest(botString(from, "path")).PermissionMode; pm != "" {
+			// A mode is the new bot's owner's to set (--permission-mode), never the old bot's.
+			skipped = append(skipped, "bot.json permissionMode (not copied; set one with --permission-mode)")
+		}
+		// Skill files beyond SKILL.md (scripts, data) come over as inert files; a skill loads only
+		// by its plain name and description, so none of them runs by itself.
+		skillFiles := []string{}
+		for _, c := range copied {
+			if strings.HasPrefix(c, "skills/") && !strings.HasSuffix(c, "/SKILL.md") {
+				skillFiles = append(skillFiles, c)
+			}
+		}
+		out["imported"] = map[string]any{"copied": copied, "skipped": skipped, "skillFiles": skillFiles}
 	}
 	return out, nil
+}
+
+// dropSoulHeading removes a soul's leading "# Name" line (the new soul brings its own).
+func dropSoulHeading(soul []byte) []byte {
+	s := string(soul)
+	if strings.HasPrefix(s, "# ") {
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			return []byte(strings.TrimLeft(s[i+1:], "\r\n"))
+		}
+		return nil
+	}
+	return soul
 }
 
 // homeAndSaveBotLocked makes b a new home (removed again if saving fails) and saves the record,

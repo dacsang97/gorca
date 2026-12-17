@@ -40,6 +40,7 @@ var orcaBotFolderFiles = map[string]string{
 	"credentials/key.txt":       "secret\n",
 	"memory/leak.md":            "key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\n",
 	"skills/triage/id_rsa":      "private\n",
+	"skills/triage/run.sh":      "echo hi\n",
 	"unrelated/other-thing.txt": "x\n",
 }
 
@@ -64,12 +65,13 @@ func TestOrcaBotFolderIsAnImportSource(t *testing.T) {
 		t.Fatalf("Orca source bots: %v", bots)
 	}
 
-	created := e.mustCall(t, "bots.create", map[string]any{"importedFrom": map[string]any{"app": "orca", "path": src}})["bot"].(map[string]any)
+	res := e.mustCall(t, "bots.create", map[string]any{"importedFrom": map[string]any{"app": "orca", "path": src}})
+	created := res["bot"].(map[string]any)
 	if created["name"] != "OverLord" || created["agent"] != "codex" || created["folder"] != "over-lord" {
 		t.Fatalf("created: %v", created)
 	}
 	if _, ok := created["permissionMode"]; ok {
-		t.Fatalf("a bypass mode came over from the source: %v", created["permissionMode"])
+		t.Fatalf("the old bot's mode came over: %v", created["permissionMode"])
 	}
 	if created["status"] == "imported" || created["paused"] != false {
 		t.Fatalf("an import from a folder is a normal GOrca bot: %v", created)
@@ -78,7 +80,7 @@ func TestOrcaBotFolderIsAnImportSource(t *testing.T) {
 	home := filepath.Join(root, "over-lord")
 	for rel, want := range map[string]string{
 		"SOUL.md": orcaBotFolderFiles["SOUL.md"], "MEMORY.md": orcaBotFolderFiles["MEMORY.md"],
-		"memory/notes.md": "notes\n", "skills/triage/SKILL.md": orcaBotFolderFiles["skills/triage/SKILL.md"],
+		"memory/notes.md": "notes\n", "skills/triage/run.sh": "echo hi\n", "skills/triage/SKILL.md": orcaBotFolderFiles["skills/triage/SKILL.md"],
 	} {
 		got, err := os.ReadFile(filepath.Join(home, filepath.FromSlash(rel)))
 		if err != nil || string(got) != want {
@@ -95,6 +97,9 @@ func TestOrcaBotFolderIsAnImportSource(t *testing.T) {
 	}
 	if after := snapshotTree(t, e.orcaHome); !reflect.DeepEqual(before, after) {
 		t.Fatal("the import wrote into the Orca folder")
+	}
+	if sf := anyStrings(res["imported"].(map[string]any)["skillFiles"]); len(sf) != 1 || sf[0] != "skills/triage/run.sh" {
+		t.Errorf("skill files not reported: %v", sf)
 	}
 	// The source now says which bot it became.
 	for _, s := range e.srv.importSources(context.Background()) {
@@ -209,5 +214,105 @@ func TestBotListCarriesPurposeFromSoul(t *testing.T) {
 	}
 	if got["Helper"] != "Reviews pull requests." || got["Blank"] != nil {
 		t.Fatalf("bots.list purposes: %v", got)
+	}
+}
+
+func TestOrcaImportNeverCopiesTheOldBotsPermissionMode(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	fakeOrcaBotFolder(t, e, "planner", map[string]string{"SOUL.md": "# Planner\n\nPlans.\n", "bot.json": `{"name":"Planner","permissionMode":"plan"}`})
+	out := e.mustCall(t, "bots.create", map[string]any{"importedFrom": map[string]any{"app": "orca", "agent": "planner"}})
+	if _, ok := out["bot"].(map[string]any)["permissionMode"]; ok {
+		t.Fatalf("copied: %v", out["bot"])
+	}
+	if !strings.Contains(strings.Join(anyStrings(out["imported"].(map[string]any)["skipped"]), "\n"), "permissionMode") {
+		t.Fatalf("not reported: %v", out["imported"])
+	}
+}
+
+func anyStrings(v any) []string {
+	var out []string
+	for _, x := range v.([]any) {
+		out = append(out, x.(string))
+	}
+	return out
+}
+
+func TestPurposeOnImportKeepsOneHeadingAndOneLine(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	fakeOrcaBotFolder(t, e, "over-lord", orcaBotFolderFiles)
+	e.mustCall(t, "bots.create", map[string]any{"name": "Boss", "purpose": "Leads\n  the   team " + strings.Repeat("x ", 100), "importedFrom": map[string]any{"app": "orca", "agent": "over-lord"}})
+	root, _ := e.srv.botsRoot()
+	soul, _ := os.ReadFile(filepath.Join(root, "boss", "SOUL.md"))
+	lines := strings.Split(string(soul), "\n")
+	if lines[0] != "# Boss" || strings.Count(string(soul), "\n# ") != 0 || strings.HasPrefix(lines[2], "Leads the team") == false || len([]rune(lines[2])) > botPurposeMax {
+		t.Fatalf("SOUL.md:\n%s", soul)
+	}
+	if !strings.Contains(string(soul), "Leads the platform team and splits the work.") {
+		t.Fatalf("old soul lost:\n%s", soul)
+	}
+}
+
+func TestOrcaImportAgentNamedLikeARuntimeIsNotGuessed(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	fakeOrcaBotFolder(t, e, "claude", map[string]string{"SOUL.md": "# Claude\n\nx\n"})
+	fakeOrcaBotFolder(t, e, "other", map[string]string{"SOUL.md": "# Other\n\nx\n"})
+	// A folder named like an agent: --import-agent alone is ambiguous, and so is another folder's path.
+	e.wantErr(t, "bots.create", map[string]any{"name": "A", "importedFrom": map[string]any{"app": "orca", "agent": "claude"}}, "invalid_argument")
+	e.wantErr(t, "bots.create", map[string]any{"name": "B", "importedFrom": map[string]any{"app": "orca", "path": filepath.Join(e.orcaHome, "bots", "other"), "agent": "claude"}}, "invalid_argument")
+	// Its own path settles it.
+	b := e.mustCall(t, "bots.create", map[string]any{"name": "C", "importedFrom": map[string]any{"app": "orca", "path": filepath.Join(e.orcaHome, "bots", "claude"), "agent": "claude"}})["bot"].(map[string]any)
+	if b["importedFrom"].(map[string]any)["agent"] != "claude" {
+		t.Fatalf("%v", b["importedFrom"])
+	}
+}
+
+func TestLinkedOrcaBotsFolderIsNoSource(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	real := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(real, "x"), 0o700)
+	_ = os.WriteFile(filepath.Join(real, "x", "SOUL.md"), []byte("# X\n\nx\n"), 0o600)
+	if err := os.MkdirAll(e.orcaHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(e.orcaHome, "bots")); err != nil {
+		t.Skip("no symlinks")
+	}
+	old := importHome
+	importHome = func() (string, error) { return filepath.Dir(e.orcaHome), nil }
+	t.Cleanup(func() { importHome = old })
+	for _, s := range e.srv.importSources(context.Background()) {
+		if s.App == "orca" {
+			t.Fatalf("a linked bots folder is a source: %+v", s)
+		}
+	}
+}
+
+func TestPurposeReadsOnlyTheStartOfSoul(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	b := e.mustCall(t, "bots.create", map[string]any{"name": "Big", "purpose": "Does big things."})["bot"].(map[string]any)
+	root, _ := e.srv.botsRoot()
+	f, err := os.OpenFile(filepath.Join(root, b["folder"].(string), "SOUL.md"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("\n" + strings.Repeat("filler line\n", 300<<10/12*3))
+	_ = f.Close()
+	got := e.mustCall(t, "bots.roster", nil)["bots"].([]any)[0].(map[string]any)["specialty"]
+	if got != "Does big things." {
+		t.Fatalf("roster purpose: %v", got)
+	}
+	if d, err := readHomeFilePrefix(root, filepath.Join(root, b["folder"].(string)), "SOUL.md", botSpecialtyReadMax); err != nil || len(d) != botSpecialtyReadMax {
+		t.Fatalf("prefix read: %d %v", len(d), err)
+	}
+}
+
+func TestPurposeSoulIsOneCappedLine(t *testing.T) {
+	got := purposeSoul("A", "Reviews\n\n  pull   requests. "+strings.Repeat("word ", 60))
+	line := strings.Split(got, "\n")[2]
+	if strings.Contains(line, "  ") || len([]rune(line)) > botPurposeMax || !strings.HasPrefix(line, "Reviews pull requests. word") || !strings.HasSuffix(line, "…") {
+		t.Fatalf("%q", got)
+	}
+	if strings.Count(got, "\n") != 3 {
+		t.Fatalf("lines: %q", got)
 	}
 }

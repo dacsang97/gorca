@@ -1,16 +1,20 @@
 package orcadserver
 
 // omp (oh-my-pi) as a structured bot agent. It runs as `omp --mode rpc`: one JSON object per
-// line on stdin and stdout. Unlike claude and codex it keeps no permission modes of its own, so
-// a bot's mode is built from three things that no project file in the bot's home can undo:
+// line on stdin and stdout. omp has no permission modes like claude's, so a bot's mode is built
+// from things no file in the bot's home can undo:
 //   - --no-tools --tools <list>: only omp's file and shell tools, no MCP servers, extensions,
-//     hooks or custom tools, so a bot cannot add one by writing a file;
-//   - --approval-mode: every write-capable tool asks the owner (acceptEdits lets file edits
-//     through and still asks for the shell);
-//   - a --config overlay that sets those tools to "ask" by name, because a project's own
-//     `tools.approval` (e.g. `bash: allow` in <home>/.omp/config.yml) otherwise wins over the
-//     mode.
-// plan mode takes the write-capable tools away altogether. A bot never gets yolo.
+//     hooks or custom tools, and --no-skills --no-context-files: nothing the bot wrote in SOUL.md,
+//     skills/ or AGENTS.md is loaded by omp itself (the soul reaches it as quoted turn text);
+//   - --approval-mode always-ask;
+//   - a --config overlay that sets every tool to "prompt" by name and puts a `match: "*"` prompt
+//     pattern first on bash, because a user or project `tools.approval` or bash pattern (e.g.
+//     `bash: allow` in <home>/.omp/config.yml) otherwise wins over the mode.
+// omp's read also takes URLs and internal schemes, and edit and write reach any path the owner
+// can, not just the bot's home, and omp has no path scoping for approvals (a path pattern on
+// read allowed everything in a test). So every tool call asks the owner, reads and fetches
+// included; acceptEdits is the same as default for an omp bot; plan mode takes the
+// write-capable tools away but its reads still ask. A bot never gets yolo or auto-approve.
 
 import (
 	"context"
@@ -23,62 +27,60 @@ import (
 	"github.com/dacsang97/gorca/internal/orcad"
 )
 
-// Every omp tool a bot may have; the first group only reads.
+// Every omp tool a bot may have; the first group only reads (and fetches: omp's read takes URLs
+// and internal schemes, and it asks for those too).
 var (
 	ompReadTools  = []string{"read", "grep", "find", "glob"}
 	ompWriteTools = []string{"edit", "write", "bash"}
 )
 
 // ompBotArgs is the omp command line of a bot chat (permOpt is already one of the bot modes).
+// Values are joined to their flag with "=" and checked, so none can become a flag of its own.
 func ompBotArgs(modelOpt, effortOpt, permOpt string, addDirs []string) []string {
-	tools := ompReadTools
-	approval := "always-ask"
-	switch permOpt {
-	case "acceptEdits":
-		tools = append(append([]string{}, ompReadTools...), ompWriteTools...)
-		approval = "write"
-	case "plan":
-	default:
-		tools = append(append([]string{}, ompReadTools...), ompWriteTools...)
+	tools := append([]string{}, ompReadTools...)
+	if permOpt != "plan" {
+		tools = append(tools, ompWriteTools...)
 	}
 	args := []string{
 		"--mode", "rpc", "--no-tools", "--tools", strings.Join(tools, ","),
-		"--approval-mode", approval, "--no-rules",
+		"--approval-mode", "always-ask", "--no-rules", "--no-skills", "--no-context-files",
 	}
-	if modelOpt != "" {
-		args = append(args, "--model", modelOpt)
+	if validBotOption("model", modelOpt) && modelOpt != "" {
+		args = append(args, "--model="+modelOpt)
 	}
-	if effortOpt != "" {
-		args = append(args, "--thinking", effortOpt)
+	if validBotOption("effort", effortOpt) && effortOpt != "" {
+		args = append(args, "--thinking="+effortOpt)
 	}
 	for _, ad := range addDirs {
-		if strings.TrimSpace(ad) != "" {
-			args = append(args, "--add-dir", strings.TrimSpace(ad))
+		if ad = strings.TrimSpace(ad); ad != "" {
+			args = append(args, "--add-dir="+ad)
 		}
 	}
 	return args
 }
 
-// ompApprovalOverlay is the --config overlay: the write-capable tools ask by name whatever a
-// project file in the bot's home says (acceptEdits lets edits and writes through).
-func ompApprovalOverlay(permOpt string) string {
+// ompApprovalOverlay is the --config overlay: every write-capable tool prompts by name whatever
+// a user or project file says, and bash's allow patterns are cleared.
+func ompApprovalOverlay() string {
 	var b strings.Builder
 	b.WriteString("tools:\n  approval:\n")
-	for _, t := range ompWriteTools {
-		rule := "ask"
-		if permOpt == "acceptEdits" && t != "bash" {
-			rule = "allow"
+	for _, t := range append(append([]string{}, ompReadTools...), ompWriteTools...) {
+		if t == "bash" {
+			// A pattern that allows a command is a tool policy that beats the mode, so a "*" pattern
+			// that prompts goes first.
+			b.WriteString("    bash:\n      default: prompt\n      patterns:\n        - match: \"*\"\n          approval: prompt\n")
+			continue
 		}
-		fmt.Fprintf(&b, "    %s: %s\n", t, rule)
+		fmt.Fprintf(&b, "    %s: prompt\n", t)
 	}
 	return b.String()
 }
 
 // ompLaunchExtra adds what needs the relay folder and the session: the overlay file, where omp
 // keeps this GOrca's bot sessions, and the id of the one it resumes (or starts under that id).
-func (m *agentSessionManager) ompLaunchExtra(relayDir, permOpt, sessionID string) ([]string, error) {
+func (m *agentSessionManager) ompLaunchExtra(relayDir, sessionID string) ([]string, error) {
 	overlay := filepath.Join(relayDir, "omp-config.yml")
-	if err := orcad.WritePrivateFileAtomic(overlay, []byte(ompApprovalOverlay(permOpt))); err != nil {
+	if err := orcad.WritePrivateFileAtomic(overlay, []byte(ompApprovalOverlay())); err != nil {
 		return nil, err
 	}
 	dir := filepath.Join(m.server.root, "omp-bot-sessions")
@@ -109,24 +111,63 @@ func ompPromptFrame(msgID, text string) string {
 	return string(b)
 }
 
-// ompPromptResolution is omp's answer to an approval it asked: its options are
-// [approve, approve for the session, deny], in that order.
-func ompPromptResolution(promptID string, options []string, optionID string) string {
-	pick := 0
-	switch strings.ToLower(optionID) {
-	case "allowforsession", "acceptforsession":
-		pick = 1
-	case "deny", "decline", "cancel":
-		pick = len(options) - 1
+// ompApprovalLabels maps what the owner can answer (allow, allowForSession, deny) to omp's own
+// option labels, by what each says; an option that is none of them is not offered.
+func ompApprovalLabels(options []string) map[string]string {
+	out := map[string]string{}
+	for _, o := range options {
+		l := strings.ToLower(strings.TrimSpace(o))
+		switch {
+		case l == "deny" || strings.HasPrefix(l, "deny "):
+			out["deny"] = o
+		case strings.HasPrefix(l, "approve") && strings.Contains(l, "for this session"):
+			out["allowForSession"] = o
+		case l == "approve" || strings.HasPrefix(l, "approve "):
+			out["allow"] = o
+		}
 	}
-	var frame map[string]any
-	if pick < 0 || pick >= len(options) {
-		frame = map[string]any{"type": "extension_ui_response", "id": promptID, "cancelled": true}
-	} else {
-		frame = map[string]any{"type": "extension_ui_response", "id": promptID, "value": options[pick]}
+	return out
+}
+
+// ompPromptResolution is omp's answer to an approval it asked. Only a plain allow (or
+// allowForSession, when omp offered it) approves; anything else is a deny, or a cancel when omp
+// offered no deny.
+func ompPromptResolution(promptID string, labels map[string]string, optionID string) string {
+	kind := "deny"
+	switch strings.ToLower(optionID) {
+	case "allow", "accept", "approve":
+		kind = "allow"
+	case "allowforsession", "acceptforsession":
+		kind = "allowForSession"
+	}
+	label := labels[kind]
+	if label == "" {
+		label = labels["deny"]
+	}
+	frame := map[string]any{"type": "extension_ui_response", "id": promptID, "cancelled": true}
+	if label != "" {
+		frame = map[string]any{"type": "extension_ui_response", "id": promptID, "value": label}
 	}
 	b, _ := json.Marshal(frame)
 	return string(b)
+}
+
+// ompTitleTool is the tool in an omp approval title ("Allow tool: bash\nCommand: ...").
+func ompTitleTool(title string) string {
+	first, _, _ := strings.Cut(title, "\n")
+	if _, tool, ok := strings.Cut(first, "Allow tool:"); ok {
+		return strings.TrimSpace(tool)
+	}
+	return "tool"
+}
+
+// ompOptionAllowed: the answers an omp approval takes.
+func ompOptionAllowed(optionID string) bool {
+	switch strings.ToLower(optionID) {
+	case "allow", "accept", "approve", "allowforsession", "acceptforsession", "deny", "decline", "cancel":
+		return true
+	}
+	return false
 }
 
 func ompText(content json.RawMessage) string {
@@ -306,6 +347,14 @@ func (m *agentSessionManager) applyOmpRelayLine(sessionID string, line []byte, l
 			}
 			return
 		}
+		labels := ompApprovalLabels(ev.Options)
+		if labels["allow"] == "" || labels["deny"] == "" {
+			if live {
+				cancel, _ := json.Marshal(map[string]any{"type": "extension_ui_response", "id": ev.ID, "cancelled": true})
+				_ = sendRelayStdinOrKill(context.Background(), filepath.Join(m.relayRoot, sessionID), string(cancel), false)
+			}
+			return
+		}
 		itemID := "prompt_" + ev.ID
 		var emitted *agentRenderItem
 		var fence int
@@ -316,18 +365,30 @@ func (m *agentSessionManager) applyOmpRelayLine(sessionID string, line []byte, l
 				notifyWorktree = rec.WorktreeID
 			}
 			fence = rec.Fence
-			item := &agentRenderItem{
-				ID: itemID, TurnID: rec.ActiveTurnID, Kind: "approval", Title: "Approve tool: " + ev.ToolName,
-				Text: ev.Title, ToolName: ev.ToolName, RequestID: ev.ID, Revision: 1,
-				Options: []string{"allow", "allowForSession", "deny"},
+			// omp's request names no tool: it is the one that started this call, else the title's.
+			toolName := ev.ToolName
+			for _, it := range rec.Items {
+				if toolName == "" && it.ID == ev.ToolCallID {
+					toolName = it.ToolName
+				}
 			}
-			opts := make([]any, len(ev.Options))
-			for i, o := range ev.Options {
-				opts[i] = o
+			if toolName == "" {
+				toolName = ompTitleTool(ev.Title)
+			}
+			offered := []string{"allow"}
+			stored := map[string]any{"allow": labels["allow"], "deny": labels["deny"]}
+			if labels["allowForSession"] != "" {
+				offered = append(offered, "allowForSession")
+				stored["allowForSession"] = labels["allowForSession"]
+			}
+			offered = append(offered, "deny")
+			item := &agentRenderItem{
+				ID: itemID, TurnID: rec.ActiveTurnID, Kind: "approval", Title: "Approve tool: " + toolName,
+				Text: ev.Title, ToolName: toolName, RequestID: ev.ID, Revision: 1, Options: offered,
 			}
 			rec.PendingPrompts[itemID] = &pendingPromptState{
-				ItemID: itemID, Kind: "approval", Provider: "omp", RequestID: ev.ID, ToolName: ev.ToolName,
-				ToolUseID: ev.ToolCallID, OriginalInput: map[string]any{"options": opts}, Revision: 1,
+				ItemID: itemID, Kind: "approval", Provider: "omp", RequestID: ev.ID, ToolName: toolName,
+				ToolUseID: ev.ToolCallID, OriginalInput: map[string]any{"labels": stored}, Revision: 1,
 			}
 			upsertSessionItem(rec, item)
 			rec.Sequence++

@@ -29,8 +29,22 @@ func starterSoul(name string) string {
 	return fmt.Sprintf("# %s\n\nDescribe %s here: what it is for, how it talks, and what it must never do.\n", name, name)
 }
 
+// purposeSoul is a new soul: the heading and one line of purpose (one line, cut like Orca's).
 func purposeSoul(name, purpose string) string {
-	return fmt.Sprintf("# %s\n\n%s\n", name, strings.TrimSpace(purpose))
+	return fmt.Sprintf("# %s\n\n%s\n", name, capPurpose(strings.Join(strings.Fields(purpose), " ")))
+}
+
+// capPurpose cuts a one-line purpose to botPurposeMax characters with an ellipsis.
+func capPurpose(p string) string {
+	r := []rune(p)
+	if len(r) <= botPurposeMax {
+		return p
+	}
+	cut := string(r[:botPurposeMax-1])
+	if i := strings.LastIndex(cut, " "); i > 60 {
+		cut = cut[:i]
+	}
+	return strings.TrimRight(cut, " ") + "…"
 }
 
 func samePath(a, b string) bool {
@@ -157,6 +171,11 @@ func assertRootOwnedBy(r *os.Root, botID string, required bool) error {
 
 // readRootFile reads a regular file inside r, refusing a link, up to max bytes.
 func readRootFile(r *os.Root, rel string, max int64) ([]byte, error) {
+	return readRootFileN(r, rel, max, false)
+}
+
+// readRootFileN is readRootFile; with prefix set a longer file is cut at max bytes, not refused.
+func readRootFileN(r *os.Root, rel string, max int64, prefix bool) ([]byte, error) {
 	st, err := r.Lstat(rel)
 	if err != nil {
 		return nil, rootErr(err)
@@ -180,9 +199,22 @@ func readRootFile(r *os.Root, rel string, max int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > max {
+		if prefix {
+			return data[:max], nil
+		}
 		return nil, fmt.Errorf("%s is too large", rel)
 	}
 	return data, nil
+}
+
+// readHomeFilePrefix reads up to max bytes from the start of one file of a bot's home.
+func readHomeFilePrefix(botsRoot, home, rel string, max int64) ([]byte, error) {
+	r, err := openBotHomeRoot(botsRoot, home)
+	if err != nil {
+		return nil, err
+	}
+	defer r.Close()
+	return readRootFileN(r, rel, max, true)
 }
 
 // readHomeFile reads one file of a bot's home through its Root.
@@ -388,15 +420,7 @@ func soulSpecialty(soul string) string {
 		if strings.HasPrefix(p, "Describe ") && strings.HasSuffix(p, "here: what it is for, how it talks, and what it must never do.") {
 			return ""
 		}
-		r := []rune(p)
-		if len(r) <= botPurposeMax {
-			return p
-		}
-		cut := string(r[:botPurposeMax-1])
-		if i := strings.LastIndex(cut, " "); i > 60 {
-			cut = cut[:i]
-		}
-		return strings.TrimRight(cut, " ") + "…"
+		return capPurpose(p)
 	}
 	return ""
 }

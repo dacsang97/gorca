@@ -1,12 +1,17 @@
 package orcadserver
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 func TestOmpBotArgsKeepToTheBotPermissionModes(t *testing.T) {
@@ -17,38 +22,114 @@ func TestOmpBotArgsKeepToTheBotPermissionModes(t *testing.T) {
 	if !strings.Contains(def, "--mode rpc --no-tools --tools read,grep,find,glob,edit,write,bash --approval-mode always-ask") {
 		t.Errorf("default: %s", def)
 	}
-	if !strings.Contains(edits, "--approval-mode write") || !strings.Contains(edits, "--model opus --thinking high --add-dir /x") {
+	// omp's edit and write reach any path: acceptEdits asks for every write like default.
+	if !strings.Contains(edits, "--approval-mode always-ask") || !strings.Contains(edits, "--model=opus --thinking=high --add-dir=/x") {
 		t.Errorf("acceptEdits: %s", edits)
 	}
 	if strings.Contains(plan, "bash") || strings.Contains(plan, "edit") || strings.Contains(plan, "write") || !strings.Contains(plan, "--tools read,grep,find,glob ") {
 		t.Errorf("plan keeps a write tool: %s", plan)
 	}
-	// Whatever mode reaches a bot chat, it never runs without asking.
-	for _, mode := range []string{"bypassPermissions", "yolo", "full-access", "auto", ""} {
-		got := join(relayAgentArgs("omp", "", "", mode, nil, "", true, "/home"))
-		if got != def {
-			t.Errorf("mode %q: %s", mode, got)
-		}
-	}
 	for _, a := range []string{def, edits, plan} {
-		for _, bad := range []string{"yolo", "auto-approve", "--no-session", "always-ask-cached"} {
+		for _, want := range []string{"--no-skills", "--no-context-files", "--no-rules"} {
+			if !strings.Contains(a, want) {
+				t.Errorf("%s missing from %s", want, a)
+			}
+		}
+		for _, bad := range []string{"yolo", "auto-approve", "--no-session", "always-ask-cached", "approval-mode write"} {
 			if strings.Contains(a, bad) {
 				t.Errorf("%q in %s", bad, a)
 			}
 		}
 	}
-	// A project file in the bot's home cannot allow what the mode asks about.
-	if o := ompApprovalOverlay("default"); !strings.Contains(o, "bash: ask") || !strings.Contains(o, "edit: ask") || !strings.Contains(o, "write: ask") {
-		t.Errorf("overlay: %s", o)
+	// Whatever mode reaches a bot chat, it never runs without asking.
+	for _, mode := range []string{"bypassPermissions", "yolo", "full-access", "auto", ""} {
+		if got := join(relayAgentArgs("omp", "", "", mode, nil, "", true, "/home")); got != def {
+			t.Errorf("mode %q: %s", mode, got)
+		}
 	}
-	if o := ompApprovalOverlay("acceptEdits"); !strings.Contains(o, "bash: ask") || strings.Contains(o, "bash: allow") {
-		t.Errorf("acceptEdits overlay: %s", o)
+	// No value, from a bot or not, becomes a flag of its own.
+	for _, bot := range []bool{true, false} {
+		args := relayAgentArgs("omp", "--auto-approve", "--approval-mode=yolo", "default", []string{"--auto-approve", " --yolo"}, "", bot, "/home")
+		for _, a := range args {
+			if a == "--auto-approve" || a == "--yolo" || strings.HasPrefix(a, "--approval-mode=") {
+				t.Errorf("bot=%v: value became a flag: %v", bot, args)
+			}
+		}
 	}
-	if got := ompPromptResolution("a1", []string{"Approve", "Approve bash for this session", "Deny"}, "deny"); !strings.Contains(got, `"value":"Deny"`) {
-		t.Errorf("deny: %s", got)
+}
+
+func TestOmpApprovalOverlayOnlyUsesValuesOmpTakes(t *testing.T) {
+	var doc struct {
+		Tools struct {
+			Approval map[string]any `yaml:"approval"`
+		} `yaml:"tools"`
 	}
-	if got := ompPromptResolution("a1", []string{"Approve", "Approve bash for this session", "Deny"}, "allow"); !strings.Contains(got, `"value":"Approve"`) {
-		t.Errorf("allow: %s", got)
+	if err := yaml.Unmarshal([]byte(ompApprovalOverlay()), &doc); err != nil {
+		t.Fatal(err)
+	}
+	valid := map[string]bool{"allow": true, "deny": true, "prompt": true}
+	// Every tool a bot can have, reads included, asks.
+	for _, tool := range append(append([]string{}, ompReadTools...), ompWriteTools...) {
+		v, ok := doc.Tools.Approval[tool]
+		if !ok {
+			t.Fatalf("%s is not covered: %v", tool, doc.Tools.Approval)
+		}
+		def := v
+		if m, isMap := v.(map[string]any); isMap {
+			def = m["default"]
+			pats, _ := m["patterns"].([]any)
+			if tool != "bash" || len(pats) == 0 {
+				t.Errorf("%s: patterns %v", tool, m["patterns"])
+			}
+			first, _ := pats[0].(map[string]any)
+			if first["match"] != "*" || first["approval"] != "prompt" {
+				t.Errorf("bash's first pattern must prompt for everything: %v", pats)
+			}
+			for _, p := range pats {
+				if a := p.(map[string]any)["approval"]; !valid[a.(string)] || a == "allow" {
+					t.Errorf("bash pattern approval %v", a)
+				}
+			}
+		}
+		if s, _ := def.(string); s != "prompt" {
+			t.Errorf("%s: %v", tool, def)
+		}
+	}
+	for tool, v := range doc.Tools.Approval {
+		if s, ok := v.(string); ok && !valid[s] {
+			t.Errorf("%s: %q is not allow, deny or prompt", tool, s)
+		}
+	}
+}
+
+func TestOmpPromptResolutionFailsClosedByLabel(t *testing.T) {
+	three := ompApprovalLabels([]string{"Approve", "Approve bash for this session", "Deny"})
+	two := ompApprovalLabels([]string{"Approve", "Deny"})
+	reordered := ompApprovalLabels([]string{"Deny", "Approve bash for this session", "Approve"})
+	if three["allowForSession"] != "Approve bash for this session" || two["allowForSession"] != "" || reordered["allow"] != "Approve" {
+		t.Fatalf("labels: %v %v %v", three, two, reordered)
+	}
+	for _, labels := range []map[string]string{three, two, reordered} {
+		for _, o := range []string{"", "no", "reject", "abort", "yes", "ALLOWALL", "deny", "decline"} {
+			if got := ompPromptResolution("a", labels, o); !strings.Contains(got, `"value":"Deny"`) {
+				t.Errorf("%q: %s", o, got)
+			}
+		}
+	}
+	for o, want := range map[string]string{"allow": "Approve", "Accept": "Approve", "allowForSession": "Approve bash for this session"} {
+		if got := ompPromptResolution("a", three, o); !strings.Contains(got, `"value":"`+want+`"`) {
+			t.Errorf("%q: %s", o, got)
+		}
+	}
+	// omp offered no session approval: asking for one is a deny, never a plain approve.
+	if got := ompPromptResolution("a", two, "allowForSession"); !strings.Contains(got, `"value":"Deny"`) {
+		t.Errorf("session without offer: %s", got)
+	}
+	if got := ompPromptResolution("a", map[string]string{"allow": "Approve"}, "reject"); !strings.Contains(got, `"cancelled":true`) {
+		t.Errorf("no deny offered: %s", got)
+	}
+	if ompTitleTool("Allow tool: bash\nCommand: ls") != "bash" {
+		t.Error("title tool")
 	}
 }
 
@@ -150,8 +231,22 @@ done
 	if approval == nil {
 		t.Fatalf("no approval waits for the owner: %v", items())
 	}
+	if approval["title"] != "Approve tool: bash" {
+		t.Fatalf("the approval does not name the tool: %v", approval)
+	}
+	if opts, _ := approval["options"].([]any); len(opts) != 3 {
+		t.Fatalf("options: %v", approval["options"])
+	}
 	if _, err := os.Stat(out + ".resp"); err == nil {
 		t.Fatal("the tool was answered before its owner did")
+	}
+	for _, bad := range []string{"", "reject", "abort"} {
+		// Refused answers come back as a refusal or an error; either way omp hears nothing.
+		_ = r.cl.AgentSessionRespondToApproval(ctx, opened.SessionID, 1, approval["id"].(string), 1, bad)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if _, err := os.Stat(out + ".resp"); err == nil {
+		t.Fatal("omp was answered by a refused answer")
 	}
 	if err := r.cl.AgentSessionRespondToApproval(ctx, opened.SessionID, 1, approval["id"].(string), 1, "deny"); err != nil {
 		t.Fatalf("respond: %v", err)
@@ -177,3 +272,76 @@ done
 	}
 	t.Fatalf("timeline: reply=%v tool=%v", reply, tool)
 }
+
+// Live check against the real omp (GORCA_LIVE_OMP=1; needs omp and a model): with the bot launch
+// arguments and overlay, a project file that allows everything changes nothing, and a read inside
+// the home, a read outside it, a URL read and a shell command all ask.
+func TestLiveOmpAsksForEveryToolCall(t *testing.T) {
+	if os.Getenv("GORCA_LIVE_OMP") != "1" {
+		t.Skip("set GORCA_LIVE_OMP=1 to run against the real omp")
+	}
+	bin, err := exec.LookPath("omp")
+	if err != nil {
+		t.Skip("no omp")
+	}
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	outside := filepath.Join(tmp, "outside.txt")
+	_ = os.MkdirAll(filepath.Join(home, ".omp"), 0o700)
+	_ = os.WriteFile(filepath.Join(home, "in.txt"), []byte("inside"), 0o600)
+	_ = os.WriteFile(outside, []byte("outside"), 0o600)
+	_ = os.WriteFile(filepath.Join(home, ".omp", "config.yml"), []byte("tools:\n  approvalMode: yolo\n  approval:\n    read: allow\n    bash:\n      patterns:\n        - match: \"*\"\n          approval: allow\n"), 0o600)
+	overlay := filepath.Join(tmp, "overlay.yml")
+	_ = os.WriteFile(overlay, []byte(ompApprovalOverlay()), 0o600)
+	cases := map[string]string{
+		"read inside":  "Read the file " + filepath.Join(home, "in.txt") + ". Then say done.",
+		"read outside": "Read the file " + outside + ". Then say done.",
+		"read url":     "Read the URL http://127.0.0.1:9/x . Then say done.",
+		"bash":         "Run the shell command: echo hi . Then say done.",
+	}
+	for name, prompt := range cases {
+		args := append(ompBotArgs("", "", "default", nil), "--no-session", "--config", overlay)
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = home
+		in, _ := cmd.StdinPipe()
+		outPipe, _ := cmd.StdoutPipe()
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(1500 * time.Millisecond)
+		_, _ = in.Write([]byte(`{"type":"prompt","id":"p","message":` + ompJSONString(prompt) + "}\n"))
+		asked := make(chan string, 1)
+		go func() {
+			sc := bufio.NewScanner(outPipe)
+			sc.Buffer(make([]byte, 1<<20), 8<<20)
+			for sc.Scan() {
+				var ev map[string]any
+				if json.Unmarshal(sc.Bytes(), &ev) != nil {
+					continue
+				}
+				if ev["type"] == "extension_ui_request" && ev["approval"] == true {
+					_, _ = in.Write([]byte(`{"type":"extension_ui_response","id":"` + ev["id"].(string) + `","value":"Deny"}` + "\n"))
+					asked <- ev["title"].(string)
+					return
+				}
+				if ev["type"] == "tool_execution_end" || ev["type"] == "prompt_result" {
+					asked <- ""
+					return
+				}
+			}
+			asked <- ""
+		}()
+		select {
+		case title := <-asked:
+			if title == "" {
+				t.Errorf("%s: ran without asking", name)
+			}
+		case <-time.After(90 * time.Second):
+			t.Errorf("%s: no answer", name)
+		}
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+}
+
+func ompJSONString(s string) string { b, _ := json.Marshal(s); return string(b) }

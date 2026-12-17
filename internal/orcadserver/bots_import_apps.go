@@ -244,8 +244,11 @@ func readOrcaBotManifest(dir string) orcaBotManifest {
 // SOUL.md or bot.json. The folder name is the bot's id here, as an agent id is in the other apps.
 func (s *runtimeServer) orcaSource(home string) *importSource {
 	root := s.orcaBotsRoot()
-	if root == "" || !isDir(root) {
+	if root == "" {
 		return nil
+	}
+	if st, err := os.Lstat(root); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return nil // a linked bots folder could lead anywhere
 	}
 	src := &importSource{App: botImportAppOrca, Home: tildePath(root, home), Bots: []importSourceBot{}}
 	for _, folder := range subdirs(root) {
@@ -338,13 +341,19 @@ func (s *runtimeServer) checkImportFrom(ctx context.Context, raw json.RawMessage
 		// the new bot runs on (claude, codex, omp).
 		runtime := ""
 		if f.App == botImportAppOrca && isBotAgent(f.Agent) {
-			named := false
+			named, selected := false, false
 			for _, src := range srcs {
 				for _, b := range src.Bots {
-					named = named || (src.App == f.App && b.Agent == f.Agent)
+					if src.App == f.App && b.Agent == f.Agent {
+						named = true
+						selected = selected || (path != "" && b.AbsolutePath == path)
+					}
 				}
 			}
-			if !named {
+			switch {
+			case named && !selected:
+				return nil, botErr("invalid_argument", fmt.Sprintf("An Orca bot folder is named %q, which is also an agent: give its --import-path to import it, or rename it to name the agent the new bot runs on", f.Agent))
+			case !named:
 				runtime, f.Agent = f.Agent, ""
 			}
 		}
