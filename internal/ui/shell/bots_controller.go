@@ -37,7 +37,7 @@ type botsMeta struct {
 	polling   atomic.Bool
 	opening   atomic.Bool
 	seq       atomic.Uint64 // numbers each reload in the order started
-	memOrig   string // MEMORY.md as loaded, to tell what the owner changed
+	memOrig   string        // MEMORY.md as loaded, to tell what the owner changed
 	editorDoc *editorpane.DocState
 }
 
