@@ -34,10 +34,17 @@ var botConnectorMethods = map[string]bool{
 	"google.disconnect": true, "google.bot.set": true, "google.bot.connected": true,
 	"google.signIn.start": true, "google.signIn.wait": true, "google.signIn.cancel": true, "google.finishSignIn": true,
 	"google.gmail.search": true, "google.gmail.read": true, "google.gmail.draft": true, "google.gmail.send": true,
-	"google.gmail.modify": true, "google.calendar.calendars": true, "google.calendar.list": true,
-	"google.calendar.create": true, "google.drive.list": true, "google.drive.read": true,
-	"google.drive.search": true, "google.docs.read": true, "google.docs.create": true, "google.docs.comment": true,
+	"google.gmail.modify": true, "google.gmail.attachment": true,
+	"google.calendar.calendars": true, "google.calendar.list": true,
+	"google.calendar.create": true, "google.calendar.get": true, "google.calendar.update": true,
+	"google.calendar.delete": true, "google.calendar.respond": true, "google.calendar.suggestTime": true,
+	"google.drive.list": true, "google.drive.read": true, "google.drive.search": true,
+	"google.drive.download": true, "google.drive.upload": true, "google.drive.mkdir": true,
+	"google.drive.move": true, "google.drive.share": true,
+	"google.docs.read": true, "google.docs.create": true, "google.docs.comment": true,
+	"google.docs.append": true, "google.docs.replace": true,
 	"google.sheets.read": true, "google.sheets.write": true, "google.sheets.append": true,
+	"google.sheets.create": true, "google.sheets.upsert": true,
 	"bots.composio.key": true, "bots.composio.setKey": true, "bots.composio.removeKey": true,
 	"bots.composio.declineKey": true, "bots.composio.status": true, "bots.composio.apps": true,
 	"bots.composio.app": true, "bots.composio.connections": true, "bots.composio.connect": true,
@@ -178,28 +185,52 @@ func (s *runtimeServer) dispatchBotConnectors(ctx context.Context, method string
 		out, err = s.googleGmailSend(ctx, raw)
 	case "google.gmail.modify":
 		out, err = s.googleGmailModify(ctx, raw)
+	case "google.gmail.attachment":
+		out, err = s.googleGmailAttachment(ctx, raw)
 	case "google.calendar.calendars":
 		out, err = s.googleCalendarCalendars(ctx, raw)
 	case "google.calendar.list":
 		out, err = s.googleCalendarList(ctx, raw)
 	case "google.calendar.create":
 		out, err = s.googleCalendarCreate(ctx, raw)
+	case "google.calendar.get":
+		out, err = s.googleCalendarGet(ctx, raw)
+	case "google.calendar.update":
+		out, err = s.googleCalendarUpdate(ctx, raw)
+	case "google.calendar.delete":
+		out, err = s.googleCalendarDelete(ctx, raw)
+	case "google.calendar.respond":
+		out, err = s.googleCalendarRespond(ctx, raw)
+	case "google.calendar.suggestTime":
+		out, err = s.googleCalendarSuggestTime(ctx, raw)
 	case "google.drive.list", "google.drive.search":
 		out, err = s.googleDriveList(ctx, raw)
-	case "google.drive.read":
+	case "google.drive.read", "google.drive.download":
 		out, err = s.googleDriveRead(ctx, raw)
+	case "google.drive.upload":
+		out, err = s.googleDriveUpload(ctx, raw)
+	case "google.drive.mkdir":
+		out, err = s.googleDriveMkdir(ctx, raw)
+	case "google.drive.move":
+		out, err = s.googleDriveMove(ctx, raw)
+	case "google.drive.share":
+		out, err = s.googleDriveShare(ctx, raw)
 	case "google.docs.read":
 		out, err = s.googleDocsRead(ctx, raw)
 	case "google.docs.create":
 		out, err = s.googleDocsCreate(ctx, raw)
 	case "google.docs.comment":
 		out, err = s.googleDocsComment(ctx, raw)
+	case "google.docs.append", "google.docs.replace":
+		out, err = s.googleDocsEdit(ctx, raw, method == "google.docs.append")
 	case "google.sheets.read":
 		out, err = s.googleSheetsRead(ctx, raw)
-	case "google.sheets.write":
+	case "google.sheets.write", "google.sheets.upsert":
 		out, err = s.googleSheetsWrite(ctx, raw)
 	case "google.sheets.append":
 		out, err = s.googleSheetsAppend(ctx, raw)
+	case "google.sheets.create":
+		out, err = s.googleSheetsCreate(ctx, raw)
 	case "bots.composio.key":
 		out, err = s.composioKeyRPC(ctx, raw)
 	case "bots.composio.setKey":

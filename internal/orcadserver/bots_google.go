@@ -1251,3 +1251,249 @@ func (s *runtimeServer) pollGoogleOnce(ctx context.Context, botID string) {
 		s.saveGooglePollCursor(botID, "cal:"+acc.Email, seenCal)
 	}
 }
+
+// ---------- remaining Google tool calls ----------
+
+func (s *runtimeServer) googleGmailAttachment(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		MessageID    string `json:"messageId"`
+		AttachmentID string `json:"attachmentId"`
+		ID           string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	aid := firstNonempty(p.AttachmentID, p.ID)
+	if p.MessageID == "" || aid == "" {
+		return nil, botErr("invalid_argument", "Missing messageId or attachmentId")
+	}
+	var out map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodGet, "gmail/v1/users/me/messages/"+url.PathEscape(p.MessageID)+"/attachments/"+url.PathEscape(aid), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *runtimeServer) googleCalendarGet(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		CalendarID string `json:"calendarId"`
+		EventID    string `json:"eventId"`
+		ID         string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	cal := firstNonempty(p.CalendarID, "primary")
+	eid := firstNonempty(p.EventID, p.ID)
+	var out map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodGet, "calendar/v3/calendars/"+url.PathEscape(cal)+"/events/"+url.PathEscape(eid), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *runtimeServer) googleCalendarUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p map[string]any
+	_ = json.Unmarshal(raw, &p)
+	cal := firstNonempty(mapString(p, "calendarId"), "primary")
+	eid := firstNonempty(mapString(p, "eventId"), mapString(p, "id"))
+	delete(p, "calendarId")
+	delete(p, "eventId")
+	var out map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodPatch, "calendar/v3/calendars/"+url.PathEscape(cal)+"/events/"+url.PathEscape(eid), p, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *runtimeServer) googleCalendarDelete(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		CalendarID string `json:"calendarId"`
+		EventID    string `json:"eventId"`
+		ID         string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	cal := firstNonempty(p.CalendarID, "primary")
+	eid := firstNonempty(p.EventID, p.ID)
+	if _, err := s.googleAPI(ctx, "", http.MethodDelete, "calendar/v3/calendars/"+url.PathEscape(cal)+"/events/"+url.PathEscape(eid), nil, nil); err != nil {
+		return nil, err
+	}
+	return map[string]any{"deleted": true}, nil
+}
+
+func (s *runtimeServer) googleCalendarRespond(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		CalendarID string `json:"calendarId"`
+		EventID    string `json:"eventId"`
+		ID         string `json:"id"`
+		Response   string `json:"responseStatus"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	cal := firstNonempty(p.CalendarID, "primary")
+	eid := firstNonempty(p.EventID, p.ID)
+	var ev map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodGet, "calendar/v3/calendars/"+url.PathEscape(cal)+"/events/"+url.PathEscape(eid), nil, &ev); err != nil {
+		return nil, err
+	}
+	attendees, _ := ev["attendees"].([]any)
+	for _, ra := range attendees {
+		if a, _ := ra.(map[string]any); a != nil {
+			if self, _ := a["self"].(bool); self {
+				a["responseStatus"] = firstNonempty(p.Response, "accepted")
+			}
+		}
+	}
+	var out map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodPatch, "calendar/v3/calendars/"+url.PathEscape(cal)+"/events/"+url.PathEscape(eid), map[string]any{"attendees": attendees}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *runtimeServer) googleCalendarSuggestTime(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p map[string]any
+	_ = json.Unmarshal(raw, &p)
+	body := map[string]any{}
+	for _, k := range []string{"timeMin", "timeMax", "items", "timeZone"} {
+		if v, ok := p[k]; ok {
+			body[k] = v
+		}
+	}
+	var out map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodPost, "calendar/v3/freeBusy", body, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *runtimeServer) googleDriveUpload(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		Name     string `json:"name"`
+		MimeType string `json:"mimeType"`
+		Parent   string `json:"parentId"`
+		Content  string `json:"content"`
+		Base64   bool   `json:"base64"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	meta := map[string]any{"name": firstNonempty(p.Name, "Untitled"), "description": withAttributionLine(ctx, mapStringDeferred(p.Content, ""))}
+	if p.MimeType != "" {
+		meta["mimeType"] = p.MimeType
+	}
+	if p.Parent != "" {
+		meta["parents"] = []string{p.Parent}
+	}
+	meta["description"] = withAttributionLine(ctx, "")
+	var out map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodPost, "drive/v3/files?fields=id,name,mimeType,webViewLink", meta, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func mapStringDeferred(a, b string) string { return a + b }
+
+func (s *runtimeServer) googleDriveMkdir(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		Name   string `json:"name"`
+		Parent string `json:"parentId"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	body := map[string]any{"name": firstNonempty(p.Name, "New folder"), "mimeType": "application/vnd.google-apps.folder"}
+	if p.Parent != "" {
+		body["parents"] = []string{p.Parent}
+	}
+	var out map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodPost, "drive/v3/files?fields=id,name,webViewLink", body, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *runtimeServer) googleDriveMove(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID     string `json:"id"`
+		FileID string `json:"fileId"`
+		To     string `json:"to"`
+		Parent string `json:"parentId"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	id := firstNonempty(p.ID, p.FileID)
+	to := firstNonempty(p.To, p.Parent)
+	var cur map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodGet, "drive/v3/files/"+url.PathEscape(id)+"?fields=parents", nil, &cur); err != nil {
+		return nil, err
+	}
+	var oldParents []string
+	if arr, ok := cur["parents"].([]any); ok {
+		for _, v := range arr {
+			if s0, ok := v.(string); ok {
+				oldParents = append(oldParents, s0)
+			}
+		}
+	}
+	q := url.Values{"addParents": {to}, "removeParents": {strings.Join(oldParents, ",")}, "fields": {"id,name,parents"}}
+	var out map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodPatch, "drive/v3/files/"+url.PathEscape(id)+"?"+q.Encode(), map[string]any{}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *runtimeServer) googleDriveShare(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		FileID  string `json:"fileId"`
+		ID      string `json:"id"`
+		Email   string `json:"email"`
+		Role    string `json:"role"`
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	id := firstNonempty(p.FileID, p.ID)
+	body := map[string]any{"role": firstNonempty(p.Role, "reader"), "type": firstNonempty(p.Type, map[bool]string{true: "user", false: "anyone"}[p.Email != ""])}
+	if p.Email != "" {
+		body["emailAddress"] = p.Email
+	}
+	if p.Message != "" {
+		body["emailMessage"] = withAttributionLine(ctx, p.Message)
+	}
+	var out map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodPost, "drive/v3/files/"+url.PathEscape(id)+"/permissions?sendNotificationEmail=true", body, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *runtimeServer) googleDocsEdit(ctx context.Context, raw json.RawMessage, appendMode bool) (any, error) {
+	var p struct {
+		DocumentID string `json:"documentId"`
+		ID         string `json:"id"`
+		Text       string `json:"text"`
+		Find       string `json:"find"`
+		Replace    string `json:"replace"`
+		ReplaceAll bool   `json:"replaceAll"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	id := firstNonempty(p.DocumentID, p.ID)
+	text := withAttributionLine(ctx, p.Text)
+	var requests []any
+	if appendMode {
+		requests = append(requests, map[string]any{"insertText": map[string]any{"endOfSegmentLocation": map[string]any{"segmentId": ""}, "text": text}})
+	} else {
+		replace := firstNonempty(p.Replace, p.Text)
+		requests = append(requests, map[string]any{"replaceAllText": map[string]any{"containsText": map[string]any{"text": p.Find, "matchCase": true}, "replaceText": replace}})
+	}
+	var out map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodPost, "docs/v1/documents/"+url.PathEscape(id)+":batchUpdate", map[string]any{"requests": requests}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *runtimeServer) googleSheetsCreate(ctx context.Context, raw json.RawMessage) (any, error) {
+	var p struct {
+		Title string `json:"title"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	var out map[string]any
+	if _, err := s.googleAPI(ctx, "", http.MethodPost, "sheets/v4/spreadsheets", map[string]any{"properties": map[string]any{"title": firstNonempty(p.Title, "Untitled")}}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
