@@ -69,6 +69,8 @@ func TestLookAroundTokenIsReadOnly(t *testing.T) {
 		{"terminal.send", map[string]any{"terminal": "term_1", "text": "rm -rf /"}},
 		{"files.write", map[string]any{"path": "/tmp/x", "content": "x"}},
 		{"worktree.create", map[string]any{"name": "x"}},
+		{"files.open", map[string]any{"path": "/tmp/x"}},
+		{"files.openDiff", map[string]any{"path": "/tmp/x"}},
 	} {
 		c.params["callerToolToken"] = "tt_look"
 		if _, rpcErr := e.dispatchFull(t, c.method, c.params); rpcErr == nil || rpcErr.Code != "read_only_run" {

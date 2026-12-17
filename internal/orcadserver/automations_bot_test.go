@@ -688,8 +688,33 @@ func TestBotRunCutOffByARestartIsFollowedOrRetried(t *testing.T) {
 	e.tickAt(t, by.Add(botWaitRetryAfter+2*time.Minute))
 	e.waitTurnIn(t, e.alphaHome, "Lost prompt.")
 
+	// 2b. One whose automation's lane is busy cannot be followed: interrupted, not left dispatched.
+	id = mk("Busy")
+	e.saveRun(t, AutomationRun{ID: "run-busy-1", AutomationID: id, Status: "dispatched", Trigger: "scheduled", SessionKind: "chat", ChatSessionID: &e.alphaHome, ScheduledFor: at, CreatedAt: at})
+	e.m.mu.Lock()
+	e.m.sessions[e.alphaHome].QueuedMessages = append(e.m.sessions[e.alphaHome].QueuedMessages, queuedUserMessage{MessageID: botRunMessageID("run-busy-1")})
+	e.m.mu.Unlock()
+	lane := svc.getOrCreateLane(id)
+	lane.mu.Lock()
+	lane.activeRunID = "run-other"
+	lane.mu.Unlock()
+	svc.reconcileStrandedRuns(ctx, pid)
+	if got := runsOf(e, t, id); len(got) != 1 || got[0].Status != "dispatch_failed" || got[0].ErrorCode != botRunInterrupted {
+		t.Fatalf("a run behind a busy lane was left: %+v", got)
+	}
+	if got := runsOf(e, t, id); got[0].Error == nil || !strings.Contains(*got[0].Error, "another run") {
+		t.Fatalf("the busy-lane case was not the one hit: %+v", got[0].Error)
+	}
+	e.m.mu.Lock()
+	e.m.sessions[e.alphaHome].QueuedMessages = nil
+	e.m.mu.Unlock()
+	lane.mu.Lock()
+	lane.activeRunID = ""
+	lane.mu.Unlock()
+
 	// 3. Interrupted twice: removed, and the Home Chat hears.
 	id = mk("Twice")
+	at = by.Add(time.Minute).UnixMilli()
 	for i := 1; i <= 2; i++ {
 		msg := "restart"
 		e.saveRun(t, AutomationRun{ID: fmt.Sprintf("run-twice-%d", i), AutomationID: id, Status: "dispatch_failed", Error: &msg, ErrorCode: botRunInterrupted, Trigger: "scheduled", ScheduledFor: at, CreatedAt: at})

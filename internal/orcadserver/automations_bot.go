@@ -1421,18 +1421,21 @@ func (s *runtimeServer) tellBotOwnerWaitDropped(ctx context.Context, auto Automa
 // chat is marked interrupted (a wait keeps its one run and tries again).
 func (svc *AutomationService) reconcileStrandedBotRun(ctx context.Context, store *profile.Store, profileID string, auto Automation, r AutomationRun) {
 	m := svc.s.agentSessions
-	interrupt := func() {
-		msg := "Orca restarted while this run was under way."
+	interrupt := func(msg string) {
 		r.Status, r.Error, r.ErrorCode = "dispatch_failed", &msg, botRunInterrupted
 		_ = svc.saveRunMutation(ctx, store, profileID, r)
 		svc.s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "run")
 	}
 	if m == nil || r.ChatSessionID == nil || *r.ChatSessionID == "" {
-		interrupt()
+		if r.Status == "pending" {
+			interrupt("Orca restarted before this run started.")
+		} else {
+			interrupt("Orca restarted before this run reached its chat.")
+		}
 		return
 	}
 	if _, gone := m.botRunTurnID(*r.ChatSessionID, botRunMessageID(r.ID)); gone {
-		interrupt()
+		interrupt("Orca restarted while this run was under way.")
 		return
 	}
 	if r.Status == "dispatching" {
@@ -1446,6 +1449,9 @@ func (svc *AutomationService) reconcileStrandedBotRun(ctx context.Context, store
 	if lane.activeRunID != "" {
 		lane.mu.Unlock()
 		runCancel()
+		// Another run holds the automation's lane: this one cannot be followed now; interrupt it
+		// (a wait is tried again) rather than leave it pending or dispatched forever.
+		interrupt("Orca restarted, and another run of this automation was already under way.")
 		return
 	}
 	lane.activeRunID, lane.activeCancel = r.ID, runCancel

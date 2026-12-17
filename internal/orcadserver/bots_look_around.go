@@ -54,7 +54,13 @@ var lookAroundEvery = map[string][]int{
 }
 
 // readOnlyRunMethods are what a look-around run's token is answered for: reads, and its one
-// write, a suggestion.
+// write, a suggestion. Anything else is refused, files.open and files.openDiff included (they
+// open tabs in the desktop; the CLI refuses them too).
+//
+// Limit: the refusal rests on the run's tool token, which the run's own tools send. A look-around
+// run that calls the local socket directly without a token is not told apart from any other
+// process of the same user: the socket peer is known by its executable, not as a run's
+// descendant. Same user, so no boundary orcad can draw.
 var readOnlyRunMethods = map[string]bool{
 	"status.get": true, "agentSession.toolCaller": true,
 	"bots.list": true, "bots.roster": true, "bots.chats": true, "bots.connectors": true,
