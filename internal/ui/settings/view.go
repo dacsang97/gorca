@@ -29,6 +29,7 @@ const (
 	TabUpdates
 	TabExperimental
 	TabDeveloper
+	TabBots
 )
 
 type HelperStatus struct {
@@ -116,6 +117,21 @@ type State struct {
 	NewSSHLabel string
 	NewSSHHost  string
 	NewSSHUser  string
+
+	// Settings -> Bots (phase 7): global switches, defaults, and links to each bot's settings.
+	BotsEnabled           bool
+	BotsFollowUps         bool
+	BotsDefaultPermission string
+	BotsDefaultLookAround bool
+	BotsDefaultTidyUp     bool
+	BotsHostMcp           bool
+	Bots                  []BotLink
+}
+
+// BotLink is one bot row in Settings -> Bots, linking to that bot's own settings page.
+type BotLink struct {
+	ID, Name, Agent string
+	Paused          bool
 }
 
 func NewState() *State {
@@ -165,6 +181,17 @@ type Callbacks struct {
 	OnConfigureDeveloper        func(orcarpc.DeveloperPatch)
 	// OnCopyText copies text and confirms with a toast naming what was copied.
 	OnCopyText func(what, text string)
+
+	// Settings -> Bots (phase 7).
+	OnSetBotsEnabled           func(on bool)
+	OnSetBotsFollowUps         func(queue bool)
+	OnSetBotsDefaultPermission func(mode string)
+	OnSetBotsDefaultLookAround func(on bool)
+	OnSetBotsDefaultTidyUp     func(on bool)
+	OnSetBotsHostMcp           func(on bool)
+	OnOpenBotSettings          func(botID string)
+	// RenderSharedLinks draws the shared-links manager (the bots package's exported renderer).
+	RenderSharedLinks func(c *ui.Context, p theme.Palette)
 }
 
 func profilesPage(c *ui.Context, p theme.Palette, cb Callbacks) {

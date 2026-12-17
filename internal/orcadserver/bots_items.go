@@ -475,6 +475,10 @@ func parseItemLink(ref string) (string, string, error) {
 		return "dispatch", strings.TrimPrefix(ref, "dispatch:"), nil
 	case strings.HasPrefix(ref, "automation:"):
 		return "automation", strings.TrimPrefix(ref, "automation:"), nil
+	case strings.HasPrefix(ref, "chat:"):
+		return "chat", strings.TrimPrefix(ref, "chat:"), nil
+	case strings.HasPrefix(ref, "worktree:"):
+		return "worktree", strings.TrimPrefix(ref, "worktree:"), nil
 	case prURLText.MatchString(ref):
 		return "pr", strings.TrimSuffix(ref, "/"), nil
 	case strings.HasPrefix(ref, "https://") || strings.HasPrefix(ref, "http://"):
@@ -977,12 +981,26 @@ func (s *runtimeServer) itemsClose(ctx context.Context, raw json.RawMessage, sta
 }
 
 func (s *runtimeServer) itemsLink(ctx context.Context, raw json.RawMessage) (any, error) {
-	botID, sid, err := s.itemCallerBot(raw)
-	if err != nil {
-		return nil, err
-	}
 	var p itemParams
 	_ = json.Unmarshal(raw, &p)
+	var tok struct {
+		CallerToolToken string `json:"callerToolToken"`
+	}
+	_ = json.Unmarshal(raw, &tok)
+	// A bot links through its chat's tool token; the owner may link any item without one.
+	botID, sid, ownerVia := "", "", ""
+	var err error
+	if strings.TrimSpace(tok.CallerToolToken) != "" {
+		botID, sid, err = s.itemCallerBot(raw)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		ownerVia, err = s.itemOwnerCall(ctx, raw)
+		if err != nil {
+			return nil, err
+		}
+	}
 	refs := stringList(p.Ref)
 	if len(refs) == 0 {
 		return nil, botErr("invalid_argument", "Name at least one link")
@@ -1004,12 +1022,16 @@ func (s *runtimeServer) itemsLink(ctx context.Context, raw json.RawMessage) (any
 		if err != nil {
 			return err
 		}
-		if it.OwnerBotID != botID {
-			return botErr("forbidden", "Link your own items")
+		actor := itemActor{Kind: "owner", Via: ownerVia}
+		if botID != "" {
+			if it.OwnerBotID != botID {
+				return botErr("forbidden", "Link your own items")
+			}
+			actor = itemActor{Kind: "bot", BotID: botID, SessionID: sid}
 		}
 		uid = it.UID
 		for _, l := range links {
-			if err := addItemLinkTx(ctx, tx, &it, l[0], l[1], itemActor{Kind: "bot", BotID: botID, SessionID: sid}); err != nil {
+			if err := addItemLinkTx(ctx, tx, &it, l[0], l[1], actor); err != nil {
 				return err
 			}
 		}

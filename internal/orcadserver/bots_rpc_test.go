@@ -699,6 +699,7 @@ func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
 		"bots.tools.list", "bots.tools.problems", "bots.tools.cancelProblems", "bots.tools.add", "bots.tools.update",
 		"bots.tools.remove", "bots.tools.details", "bots.tools.context", "bots.tools.connect", "bots.tools.finishSignIn",
 		"bots.tools.signInStatus", "bots.tools.setHostMcpServers", "bots.import.sources",
+		"bots.skillProjects.scan",
 	} {
 		built[m] = true
 	}

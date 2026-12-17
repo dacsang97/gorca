@@ -8,14 +8,7 @@ import "testing"
 // Phase 1 owns this constant. Later phases implementing a stub delete its name from here and
 // from the matching stub map in bots_rpc.go; TestPendingBotsStubsMatchTheStubMaps fails loudly
 // in either direction so the remaining stub surface stays visible.
-var pendingBotsStubs = map[string]bool{
-	// botsMobileReadStubs
-
-	"bots.skillProjects.scan": true,
-
-	// botsMobileWriteStubs
-
-}
+var pendingBotsStubs = map[string]bool{}
 
 func TestPendingBotsStubsMatchTheStubMaps(t *testing.T) {
 	actual := map[string]bool{}

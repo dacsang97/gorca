@@ -73,8 +73,12 @@ func renderActivityPanel(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 							}
 						})
 					})
-					if row.Clicked() && card.WorktreeID != "" && cb.OnOpenWorktree != nil {
-						cb.OnOpenWorktree(card.WorktreeID)
+					if row.Clicked() {
+						if sec.title == "Automations" && card.ID != "" && cb.OnOpenAutomation != nil {
+							cb.OnOpenAutomation(b, card.ID)
+						} else if card.WorktreeID != "" && cb.OnOpenWorktree != nil {
+							cb.OnOpenWorktree(card.WorktreeID)
+						}
 					}
 				}
 			})
