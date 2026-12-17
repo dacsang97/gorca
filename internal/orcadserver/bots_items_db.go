@@ -203,6 +203,23 @@ var botItemsMigrations = []string{
 		added_at INTEGER NOT NULL,
 		PRIMARY KEY (bot_id, name)
 	);`,
+	// 10: local-first connectors (P3): each connector thread's bot chat, and Google's OAuth
+	// tokens/cursors for mail and calendar polling (secrets live in connector-secrets).
+	`CREATE TABLE IF NOT EXISTS connector_threads (
+		bot_id TEXT NOT NULL,
+		thread_key TEXT NOT NULL,
+		session_id TEXT NOT NULL,
+		created_at INTEGER NOT NULL,
+		PRIMARY KEY (bot_id, thread_key)
+	);
+	CREATE TABLE IF NOT EXISTS connector_state (
+		bot_id TEXT NOT NULL,
+		connector TEXT NOT NULL,
+		key TEXT NOT NULL,
+		value TEXT NOT NULL,
+		updated_at INTEGER NOT NULL,
+		PRIMARY KEY (bot_id, connector, key)
+	);`,
 }
 
 // botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite

@@ -183,16 +183,20 @@ func checkWebhookTrigger(t *webhookTrigger) *orcarpc.RPCError {
 
 // onRules is an automation's --on rules: GitHub's, and at most one webhook.
 type onRules struct {
-	github  []githubTrigger
-	webhook *webhookTrigger
+	github    []githubTrigger
+	webhook   *webhookTrigger
+	connector []connectorTriggerRule
 }
 
-func (r onRules) empty() bool { return len(r.github) == 0 && r.webhook == nil }
+func (r onRules) empty() bool { return len(r.github) == 0 && r.webhook == nil && len(r.connector) == 0 }
 
 func (r onRules) marshal() json.RawMessage {
 	var all []any
 	for _, g := range r.github {
 		all = append(all, g)
+	}
+	for _, c := range r.connector {
+		all = append(all, c)
 	}
 	if r.webhook != nil {
 		all = append(all, *r.webhook)
@@ -415,8 +419,12 @@ func (s *runtimeServer) recordWebhookCall(ctx context.Context, c webhookCall) {
 			c.CallID, c.HookID, c.ReceivedAt, c.State, c.Sample, c.RunID, c.Reason, c.Body, c.SignatureValid); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `DELETE FROM webhook_calls WHERE hook_id = ? AND call_id NOT IN (SELECT call_id FROM webhook_calls WHERE hook_id = ? ORDER BY received_at DESC LIMIT ?)`,
-			c.HookID, c.HookID, webhookCallsKept)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM webhook_calls WHERE hook_id = ? AND call_id NOT IN (SELECT call_id FROM webhook_calls WHERE hook_id = ? ORDER BY received_at DESC LIMIT ?)`,
+			c.HookID, c.HookID, webhookCallsKept); err != nil {
+			return err
+		}
+		// Orca keeps webhook bodies 7 days; older calls leave bots.db.
+		_, err := tx.ExecContext(ctx, `DELETE FROM webhook_calls WHERE received_at < ?`, time.Now().Add(-7*24*time.Hour).UnixMilli())
 		return err
 	})
 }

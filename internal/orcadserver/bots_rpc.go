@@ -44,19 +44,13 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 	"bots.chats.own":            emptyReadStub(map[string]any{"chats": []any{}}),
 	"bots.chats.search":         emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
 	"bots.chats.unseen":         emptyReadStub(map[string]any{"unseen": map[string]any{}}),
-	"bots.slack.state":          emptyReadStub(map[string]any{"connected": false}),
-	"bots.github.state":         emptyReadStub(map[string]any{"connected": false, "installations": []any{}}),
-	"bots.linear.state":         emptyReadStub(map[string]any{"connected": false, "workspaces": []any{}}),
 	"bots.access.list":          emptyReadStub(map[string]any{"ok": true, "value": []any{}}),
 	"bots.share.status":         emptyReadStub(map[string]any{"shares": []any{}}),
-	"bots.composio.apps":        emptyReadStub(map[string]any{"apps": []any{}}),
 	"bots.offer.lookup":         emptyReadStub(map[string]any{"offer": nil}),
 	"bots.offer.reservation":    emptyReadStub(map[string]any{"reservation": nil}),
 	"bots.composio.connections": emptyReadStub(map[string]any{"connections": []any{}}),
-	"bots.github.users":         emptyReadStub(map[string]any{"users": []any{}}),
-	"bots.linear.members":       emptyReadStub(map[string]any{"members": []any{}}),
-	"bots.slack.members":        emptyReadStub(map[string]any{"members": []any{}}),
-	"bots.skillProjects.scan":   emptyReadStub(map[string]any{"projects": []any{}}),
+
+	"bots.skillProjects.scan": emptyReadStub(map[string]any{"projects": []any{}}),
 }
 
 // botsMobileNotFoundReads read one named thing; with nothing built there is nothing to find.
@@ -68,28 +62,14 @@ var botsMobileNotFoundReads = map[string]bool{
 var botsMobileWriteStubs = map[string]bool{
 	"bots.sendRunAgain": true, "bots.kickoff.retry": true,
 	"bots.items.owner.mark": true,
-	"bots.takeOver":         true, "bots.offer.answer": true, "bots.connect.start": true,
-	"bots.access.decide": true, "bots.access.redeem": true,
+	"bots.takeOver":         true, "bots.offer.answer": true, "bots.access.decide": true, "bots.access.redeem": true,
 	"bots.offer.reserve": true, "bots.offer.create": true, "bots.offer.abandon": true,
 	"bots.offer.settle": true,
 	// Mobile-allowed methods of connectors and features GOrca has not built (or dropped): sign-ins,
 	// setup and status reads with no honest empty answer refuse too.
-	"bots.chats.seen":     true,
-	"bots.connect.cancel": true, "bots.connect.redeem": true, "bots.connect.wait": true,
-	"bots.composio.add": true, "bots.composio.app": true, "bots.composio.cancelConnect": true,
-	"bots.composio.checkLimit": true, "bots.composio.connect": true, "bots.composio.declineKey": true,
-	"bots.composio.disconnect": true, "bots.composio.eventsByHand": true, "bots.composio.eventsStatus": true,
-	"bots.composio.key": true, "bots.composio.remove": true, "bots.composio.removeKey": true,
-	"bots.composio.setKey": true, "bots.composio.setUpEvents": true, "bots.composio.startSetup": true,
-	"bots.composio.status":      true,
-	"bots.github.setDefaultBot": true, "bots.github.unlink": true,
-	"bots.linear.setDefaultBot": true, "bots.linear.unlink": true,
-	"bots.googleSetup.answer": true, "bots.googleSetup.read": true, "bots.googleSetup.start": true,
+	"bots.chats.seen": true,
+
 	"bots.share.prepare": true, "bots.share.publish": true, "bots.share.review": true, "bots.share.stop": true,
-	"bots.slack.adoptApp": true, "bots.slack.forgetGrant": true, "bots.slack.handOff": true,
-	"bots.slack.remove": true, "bots.slack.saveGrant": true, "bots.slack.setPostAs": true, "bots.slack.setUpApp": true,
-	"bots.tools.signIn.cancel": true, "bots.tools.signIn.finish": true,
-	"bots.tools.signIn.start": true, "bots.tools.signIn.wait": true,
 }
 
 // botsBuiltWrites are the writes P1 implements; they too need the switch on.
@@ -150,6 +130,12 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		}
 		out, rpcErr, _ := s.dispatchBotWork(ctx, m, req.Params)
 		return out, rpcErr, true
+	}
+	if botConnectorMethods[m] {
+		if !enabled {
+			return nil, errBotsDisabled(), true
+		}
+		return s.dispatchBotConnectors(ctx, m, req.Params)
 	}
 	if botsBuiltWrites[m] || botsMobileWriteStubs[m] {
 		if !enabled {

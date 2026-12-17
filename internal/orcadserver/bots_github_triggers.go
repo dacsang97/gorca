@@ -349,6 +349,31 @@ func parseAutomationOn(raw json.RawMessage) (onRules, *orcarpc.RPCError) {
 		if !isSpec && json.Unmarshal(it, &head) != nil {
 			return out, onInvalid("Malformed event rule")
 		}
+		if !isSpec && head.Source != "" && head.Source != "github" && head.Source != "webhook" {
+			var c connectorTriggerRule
+			if json.Unmarshal(it, &c) != nil {
+				return out, onInvalid("Malformed event rule")
+			}
+			if err := checkConnectorTrigger(&c); err != nil {
+				return out, err
+			}
+			if !seen[c.ID] {
+				seen[c.ID] = true
+				out.connector = append(out.connector, c)
+			}
+			continue
+		}
+		if isSpec && !strings.HasPrefix(strings.TrimSpace(spec), "github.") && !strings.HasPrefix(strings.TrimSpace(spec), "webhook.") {
+			c, err := parseConnectorOnSpec(spec)
+			if err != nil {
+				return out, err
+			}
+			if !seen[c.ID] {
+				seen[c.ID] = true
+				out.connector = append(out.connector, c)
+			}
+			continue
+		}
 		if (isSpec && strings.HasPrefix(strings.TrimSpace(spec), "webhook.")) || (!isSpec && head.Source == "webhook") {
 			if out.webhook != nil {
 				return out, onInvalid("An automation takes one webhook.call rule")

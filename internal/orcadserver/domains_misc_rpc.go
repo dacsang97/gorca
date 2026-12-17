@@ -206,8 +206,8 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "webhooks":
 		return s.dispatchWebhooksDomain(withRPCPrincipal(ctx, principal), req)
 	case "accounts", "orcaAccount", "google", "speech", "connector", "pairedServerAsks", "linkPreview":
-		if botWorkMethods[req.Method] {
-			// A bot's reply: it lives with the bots domain (bots_work.go).
+		if botWorkMethods[req.Method] || botConnectorMethods[req.Method] {
+			// A bot's reply or a bot connector RPC (Google local OAuth/tools): bots domain.
 			return s.dispatchBotsDomain(withRPCPrincipal(ctx, principal), req)
 		}
 		return s.dispatchAccountsAndConnectors(ctx, req)

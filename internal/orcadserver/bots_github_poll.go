@@ -213,6 +213,9 @@ func (s *runtimeServer) pollGithubOnce(ctx context.Context, now time.Time) {
 			continue
 		}
 		for _, ev := range events {
+			if ev.Kind == "mentioned" {
+				s.routeGithubMention(ctx, ev)
+			}
 			s.fireGithubEvent(ctx, rules, ev)
 		}
 	}

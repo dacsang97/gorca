@@ -360,6 +360,10 @@ func (s *runtimeServer) serveBotToolFront(w http.ResponseWriter, r *http.Request
 		for _, h := range hopHeaders {
 			req.Header.Del(h)
 		}
+		// Sealed headers the owner saved on the tool are added here, never held by the agent.
+		for hk, hv := range s.botToolSecrets(tk.botID)[t.Name].Headers {
+			req.Header.Set(hk, hv)
+		}
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
 		}

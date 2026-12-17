@@ -180,8 +180,153 @@ func (s *runtimeServer) botsConnectors(ctx context.Context, raw json.RawMessage)
 		gh["gap"] = why
 		text = "github: gh is not usable on this computer (" + why + "). Tell your owner; never promise to watch GitHub until it is."
 	}
-	text += "\nslack, linear, google: not available in GOrca."
-	return map[string]any{"bot": botString(b, "name"), "services": []any{gh}, "workspaces": []any{}, "content": text}, nil
+	entries := s.botConnectorEntries(ctx, b, login)
+	text += "\nConnectors: " + connectorSummaryLine(entries) + ". Add one on the bot's Connectors tab."
+	available := []any{}
+	for _, kind := range connectorServices {
+		available = append(available, map[string]any{"kind": kind, "title": connectorDisplayName(kind)})
+	}
+	return map[string]any{"bot": botString(b, "name"), "services": []any{gh}, "connectors": entries, "available": available, "workspaces": []any{}, "content": text}, nil
+}
+
+// botConnectorEntries builds one bot's real connector list from its record and kept secrets.
+func (s *runtimeServer) botConnectorEntries(ctx context.Context, b botRecord, ghLogin string) []any {
+	id := botString(b, "id")
+	bname := botString(b, "name")
+	out := []any{}
+	off := connectorOffSet(b)
+	statusOf := func(kind, instance string) connectorStatus {
+		return s.connectors().statusOf(connectorLoopKey(id, kind, instance))
+	}
+	entry := func(kind, instance, place, state, detail, how string) map[string]any {
+		on := !off[kind]
+		if kind == connGoogle {
+			on, _ = b["google"].(bool)
+			if on {
+				state = "on"
+			}
+		}
+		if !on && state != "not_connected" {
+			state = "off"
+		}
+		e := map[string]any{"kind": kind, "title": connectorDisplayName(kind), "instance": instance, "place": place, "state": state, "on": on, "howToAsk": how}
+		if detail != "" {
+			e["detail"] = detail
+		}
+		return e
+	}
+	handle := botHandle(b)
+	slackHow := "Mention @" + strings.ReplaceAll(strings.ToLower(bname), " ", "-") + " in a channel, or send it a direct message"
+	for _, app := range botSlackLinks(b) {
+		team := mapString(app, "teamId")
+		var sec slackWorkspaceSecret
+		_, _ = s.loadConnectorSecret(slackBotsSecretName(id, team), &sec)
+		state := "created"
+		if sec.Installed {
+			state = "on"
+		}
+		st := statusOf(connSlack, team)
+		detail := "Socket Mode"
+		if st.PollState != "" {
+			detail += " · " + st.PollState
+		}
+		e := entry(connSlack, team, firstNonempty(mapString(app, "teamName"), team), state, detail, slackHow)
+		if st.LastError != "" {
+			e["lastError"] = st.LastError
+		}
+		out = append(out, e)
+	}
+	for _, ws := range botLinearLinks(b) {
+		wid := mapString(ws, "workspaceId")
+		st := statusOf(connLinear, wid)
+		e := entry(connLinear, wid, mapString(ws, "workspaceName"), "on", "Polling Linear every 30s", "Mention @Orca "+handle+" on an issue, or add the label bot:"+handle)
+		if st.LastError != "" {
+			e["lastError"] = st.LastError
+		}
+		out = append(out, e)
+	}
+	for _, tg := range botListOf(b, "telegramBots") {
+		tid := mapString(tg, "telegramBotId")
+		username := mapString(tg, "botUsername")
+		st := statusOf(connTelegram, tid)
+		state := "on"
+		if st.PollState == "auth_error" || st.PollState == "failed" {
+			state = "error"
+		}
+		detail := "Long polling"
+		if st.PollState != "" {
+			detail += " · " + st.PollState
+		}
+		e := entry(connTelegram, tid, "@"+strings.TrimPrefix(username, "@"), state, detail, "Send @"+strings.TrimPrefix(username, "@")+" a direct message, or add it to a group and mention it")
+		if st.LastError != "" {
+			e["lastError"] = st.LastError
+		}
+		out = append(out, e)
+	}
+	for _, dg := range botListOf(b, "discordServers") {
+		gid := mapString(dg, "guildId")
+		st := statusOf(connDiscord, gid)
+		e := entry(connDiscord, gid, mapString(dg, "guildName"), "on", "Gateway websocket", "Mention @"+bname+" in a channel, or send it a direct message")
+		if st.PollState != "" {
+			e["detail"] = "Gateway websocket · " + st.PollState
+		}
+		if st.LastError != "" {
+			e["lastError"] = st.LastError
+		}
+		out = append(out, e)
+	}
+	if b["github"] != nil {
+		st := statusOf(connGitHub, "github")
+		detail := "Events polled through gh"
+		if ghLogin != "" {
+			detail = "as @" + ghLogin + "; " + detail
+		}
+		e := entry(connGitHub, "github", firstNonempty(ghLogin, ""), "on", detail, "Mention @orca-bots "+handle+" on an issue or pull request")
+		if st.LastError != "" {
+			e["lastError"] = st.LastError
+		}
+		out = append(out, e)
+	}
+	if on, _ := b["google"].(bool); on {
+		var accounts googleAccountsFile
+		_, _ = s.loadConnectorSecret(googleAccountsSecretName, &accounts)
+		place := ""
+		if len(accounts.Accounts) > 0 {
+			place = firstNonempty(accounts.Default, accounts.Accounts[0].Email)
+		}
+		e := entry(connGoogle, "google", place, "on", "Polling mail and calendar about once a minute", "Not a place to ask; it can start automations on new mail and upcoming events")
+		out = append(out, e)
+	}
+	if on, _ := b["composioAdded"].(bool); on {
+		out = append(out, entry(connComposio, "composio", "", map[bool]string{true: "on", false: "error"}[s.composioStateKey() == "ok"], "Composio key "+s.composioStateKey(), "Ask the bot in chat to use one of your connected apps"))
+	}
+	// Webhooks: each hook is a connector instance for the card.
+	if db, err := s.botItemsDB(); err == nil {
+		rows, err := db.QueryContext(ctx, `SELECT hook_id, automation_id FROM webhooks WHERE bot_id = ? ORDER BY created_at`, id)
+		if err == nil {
+			for rows.Next() {
+				var hookID, autoID string
+				if rows.Scan(&hookID, &autoID) == nil {
+					out = append(out, entry(connWebhooks, hookID, hookID, "on", "Starts an automation when called; signing secret required", "Call the bot's webhook URL to start an automation"))
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+	return out
+}
+
+func connectorSummaryLine(entries []any) string {
+	if len(entries) == 0 {
+		return "none yet"
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if m, ok := e.(map[string]any); ok {
+			names = append(names, firstNonempty(mapString(m, "title"), mapString(m, "kind")))
+		}
+	}
+	return strings.Join(names, ", ")
 }
 
 // checkBotGithubSettings validates the owner-only GitHub settings on a bot: who may ask it

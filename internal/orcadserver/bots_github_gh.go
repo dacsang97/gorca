@@ -27,6 +27,8 @@ type ghRequest struct {
 	Headers map[string]string // If-None-Match, If-Modified-Since
 	Query   string            // GraphQL query
 	Vars    map[string]any    // GraphQL variables
+	Method  string            // POST/PATCH/PUT for writes; "" is GET
+	Fields  map[string]string // form fields for writes (gh api -f)
 }
 
 type ghReply struct {
@@ -45,8 +47,14 @@ var ghAPI = func(ctx context.Context, dir string, req ghRequest) (ghReply, error
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	args := []string{"api", "-i"}
+	if req.Method != "" && !strings.EqualFold(req.Method, "GET") {
+		args = append(args, "-X", req.Method)
+	}
 	for k, v := range req.Headers {
 		args = append(args, "-H", k+": "+v)
+	}
+	for k, v := range req.Fields {
+		args = append(args, "-f", k+"="+v)
 	}
 	if req.Path == "graphql" {
 		args = append(args, "graphql", "-f", "query="+req.Query)
