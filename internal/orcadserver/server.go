@@ -348,6 +348,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		terminal.server = s
 	}
 	s.catalog.server = s
+	registerBotAccessServer(s)
 	s.tabSnapVersion.Store(1)
 	s.portForwards = newPortForwardHub(s)
 	s.agentSessions = newAgentSessionManager(s)

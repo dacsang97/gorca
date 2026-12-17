@@ -93,6 +93,7 @@ func setupBotsTestServer(t *testing.T, docs map[string]string, beforeOpen func(c
 	t.Cleanup(func() { _ = cat.Close() })
 	srv := &runtimeServer{id: "rt-bots", root: candRoot, catalog: cat}
 	srv.catalog.server = srv
+	registerBotAccessServer(srv)
 	orcaHome := filepath.Join(t.TempDir(), ".orca")
 	srv.orcaHomeOverride = orcaHome
 	// bots.db is closed once the bot work is done: Windows can't delete a temp folder holding an open file.

@@ -112,12 +112,13 @@ type Bot struct {
 	LookAroundOn   bool
 	LookAroundAt   string
 	HostMcp        bool
-	ItemsStale     string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
-	WorkspaceID    string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
-	Avatar         string // mascot:<id>, upload:<version>, an emoji or ""
-	Status         string // "home_missing" when its folder workspace is gone
-	Specialty      string // its purpose, read from SOUL.md
-	HomePath       string // absolute home folder on this computer, when it exists
+	ItemsStale     string      // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
+	WorkspaceID    string      // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
+	Avatar         string      // mascot:<id>, upload:<version>, an emoji or ""
+	Status         string      // "home_missing" when its folder workspace is gone
+	Specialty      string      // its purpose, read from SOUL.md
+	HomePath       string      // absolute home folder on this computer, when it exists
+	Members        []BotMember // Who can ask, from the bot record's members
 }
 
 // BotFromRecord reads one bots.list record.
@@ -144,6 +145,7 @@ func BotFromRecord(r map[string]any) Bot {
 	if b.PermissionMode == "" {
 		b.PermissionMode = "default"
 	}
+	b.Members = MembersFromRecord(r["members"])
 	b.Notifications = map[string]bool{}
 	if n, ok := r["notifications"].(map[string]any); ok {
 		for k, v := range n {
@@ -219,6 +221,11 @@ type Detail struct {
 	Listener    Listener
 	Automations []Automation
 	Loaded      map[string]bool // tab name -> per-bot data for that tab was loaded
+
+	// Phase 4: local shares, the prepared share candidate, open offer cards.
+	Shares         []OwnedShare
+	ShareCandidate *ShareCandidate
+	Offers         []BotOffer
 }
 
 func tabKey(tab int) string {
@@ -287,6 +294,17 @@ type State struct {
 	PurposeDraft      string
 	PurposeDraftFor   string
 	Avatars           map[string]ui.ImageSource // bot id -> decoded avatar.png
+
+	// Phase 4: who-can-ask requests, drafts and share errors.
+	AccessRequests  []AccessRequest
+	AccessConfirmID string
+	AccessErr       string
+	AccessBusy      bool
+	MemberDraftID   string
+	MemberDraftName string
+	MemberDraftSrc  string
+	ShareErr        string
+	OfferErr        string
 }
 
 // NewBotDraft is what the New bot dialog has filled in when Create is clicked.
@@ -608,14 +626,16 @@ func (s *State) ExpireKeys(now time.Time) bool {
 // Refresh is what one reload of orcad's answers brings. Details holds only the bots whose own
 // pages (items, tools, webhooks) were reloaded; Automations and Listener are read once for all.
 type Refresh struct {
-	Seq          uint64
-	IsDesktop    bool
-	Bots         []Bot
-	AgentChoices *AgentChoices // shared; nil when not read
-	Details      map[string]*Detail
-	Automations  map[string][]Automation // by bot; nil when not read
-	Listener     *Listener
-	Templates    []BotTemplateGroup // shared template catalog; nil when not read
+	Seq            uint64
+	IsDesktop      bool
+	Bots           []Bot
+	AgentChoices   *AgentChoices // shared; nil when not read
+	Details        map[string]*Detail
+	Automations    map[string][]Automation // by bot; nil when not read
+	Listener       *Listener
+	Templates      []BotTemplateGroup // shared template catalog; nil when not read
+	AccessRequests []AccessRequest    // nil when not read
+	Shares         []OwnedShare       // nil when not read
 }
 
 // Apply takes a reload in unless a newer one already was; true when it did.
@@ -631,6 +651,9 @@ func (s *State) Apply(r Refresh) bool {
 	if r.Templates != nil {
 		s.Templates, s.TemplatesErr = r.Templates, ""
 	}
+	if r.AccessRequests != nil {
+		s.AccessRequests = r.AccessRequests
+	}
 	s.SetBots(r.Bots)
 	next := make(map[string]*Detail, len(r.Bots))
 	for _, b := range r.Bots {
@@ -644,9 +667,16 @@ func (s *State) Apply(r Refresh) bool {
 		}
 		if nd := r.Details[b.ID]; nd != nil {
 			d.Items, d.Tools, d.HostMcpNote, d.Hooks = nd.Items, nd.Tools, nd.HostMcpNote, nd.Hooks
+			d.Offers, d.ShareCandidate = nd.Offers, nd.ShareCandidate
+			if nd.Shares != nil {
+				d.Shares = nd.Shares
+			}
 			for k, v := range nd.Loaded {
 				d.Loaded[k] = v
 			}
+		}
+		if r.Shares != nil {
+			d.Shares = SharesForBot(r.Shares, b.ID)
 		}
 		if r.Automations != nil {
 			d.Automations = r.Automations[b.ID]

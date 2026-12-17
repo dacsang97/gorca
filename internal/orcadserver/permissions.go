@@ -42,12 +42,17 @@ var extensionPermissionTable = map[string]methodPermission{
 	"files.renameNoClobber": permWorkspace,
 
 	// GOrca-only bots RPCs (implemented in bots_rpc.go and the bots domain dispatchers).
-	"bots.home.restore":         permWorkspace,
-	"bots.import.orca":          permWorkspace,
-	"bots.import.roots":         permWorkspace,
-	"bots.groups.turnRows":      permWorkspace,
-	"bots.items.owner.reassign": permWorkspace,
-	"bots.templates.list":       permWorkspace,
+	"bots.home.restore":          permWorkspace,
+	"bots.import.orca":           permWorkspace,
+	"bots.import.roots":          permWorkspace,
+	"bots.groups.turnRows":       permWorkspace,
+	"bots.items.owner.reassign":  permWorkspace,
+	"bots.templates.list":        permWorkspace,
+	"bots.offer.list":            permWorkspace,
+	"bots.shared.phoneList":      permWorkspace,
+	"bots.shared.phoneProvision": permWorkspace,
+	"bots.shared.phoneAccept":    permWorkspace,
+	"bots.shared.phoneDecline":   permWorkspace,
 
 	// `orca debug` reads logs and runtime state of this computer. Paired
 	// desktops may call it while Developer Mode is on; phones never may.
@@ -90,6 +95,8 @@ func permissionForMethod(method string) methodPermission {
 func isMobileAllowedMethod(method string) bool {
 	switch method {
 	case "agentSession.subscribeAvailability", "rpc.readStagedReply", "ui.setWorkspaceNotificationMuted":
+		return true
+	case "bots.shared.phoneList", "bots.shared.phoneProvision", "bots.shared.phoneAccept", "bots.shared.phoneDecline":
 		return true
 	}
 	if meta, ok := baselineRPCCatalog[method]; ok {
