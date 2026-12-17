@@ -260,7 +260,9 @@ func TestTelegramConnectorTokenStatePrivacyAndLoopStop(t *testing.T) {
 	mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	key := connectorLoopKey(id, connTelegram, "12345")
-	e.srv.connectors().startLoop(key, ctx, func(lctx context.Context) { e.srv.runTelegramLoop(lctx, key, connectorDesired{BotID: id, Kind: connTelegram, Instance: "12345"}) })
+	e.srv.connectors().startLoop(key, ctx, func(lctx context.Context) {
+		e.srv.runTelegramLoop(lctx, key, connectorDesired{BotID: id, Kind: connTelegram, Instance: "12345"})
+	})
 	cancel()
 	e.srv.connectors().stopLoop(key)
 	if e.srv.connectors().loopRunning(key) {
