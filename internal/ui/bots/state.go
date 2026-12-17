@@ -8,6 +8,7 @@ package bots
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -34,16 +35,30 @@ type Bot struct {
 	LookAroundOn   bool
 	LookAroundAt   string
 	HostMcp        bool
-	FolderID       string
+	ItemsStale     string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
+	WorkspaceID    string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
 }
 
 // BotFromRecord reads one bots.list record.
 func BotFromRecord(r map[string]any) Bot {
 	str := func(k string) string { v, _ := r[k].(string); return v }
-	b := Bot{ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode"), FolderID: str("folderWorkspaceId")}
+	b := Bot{ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
+	if fw := str("folderWorkspaceId"); fw != "" {
+		b.WorkspaceID = fw
+		if !strings.HasPrefix(fw, "folder:") {
+			b.WorkspaceID = "folder:" + fw
+		}
+	}
 	b.Paused, _ = r["paused"].(bool)
 	b.FirstRun, _ = r["firstRun"].(bool)
 	b.HostMcp, _ = r["hostMcpServers"].(bool)
+	b.ItemsStale = "7"
+	switch v := r["itemsStale"].(type) {
+	case float64:
+		b.ItemsStale = strconv.Itoa(int(v))
+	case string:
+		b.ItemsStale = v
+	}
 	if b.PermissionMode == "" {
 		b.PermissionMode = "default"
 	}

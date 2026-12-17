@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -376,6 +377,9 @@ func TestATamperedDesktopBundleIsNoDesktop(t *testing.T) {
 }
 
 func TestRootOwnedMeansTheWholeWayDown(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no root-owned paths on Windows")
+	}
 	if !ownedByRoot("/usr/bin/true") {
 		t.Fatal("/usr/bin/true is root's")
 	}

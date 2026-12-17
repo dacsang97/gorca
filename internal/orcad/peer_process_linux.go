@@ -60,7 +60,7 @@ func localPeerExecutable(conn net.Conn) (string, FileID, error) {
 			return "", FileID{}, errors.New("the peer process changed while it was read")
 		}
 	}
-	return path, FileID{Dev: uint64(st.Dev), Ino: st.Ino}, nil
+	return path, FileID{Dev: st.Dev, Ino: st.Ino}, nil
 }
 
 func fileIDOf(path string) (FileID, error) {
@@ -68,5 +68,5 @@ func fileIDOf(path string) (FileID, error) {
 	if err := syscall.Stat(path, &st); err != nil {
 		return FileID{}, err
 	}
-	return FileID{Dev: uint64(st.Dev), Ino: st.Ino}, nil
+	return FileID{Dev: st.Dev, Ino: st.Ino}, nil
 }

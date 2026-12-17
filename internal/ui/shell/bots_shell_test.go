@@ -25,7 +25,7 @@ func sampleBotsApp(t *testing.T) *App {
 	alpha := bots.BotFromRecord(map[string]any{
 		"id": "b1", "name": "Alpha", "agent": "claude", "chatSessionId": "sess_alpha", "folderWorkspaceId": "ws1",
 		"notifications": map[string]any{"needsPermission": true, "taskComplete": true, "couldNotFinish": false},
-		"tidyUp": map[string]any{"on": true}, "lookAround": map[string]any{"on": true, "every": "twice-daily"},
+		"tidyUp":        map[string]any{"on": true}, "lookAround": map[string]any{"on": true, "every": "twice-daily"},
 	})
 	beta := bots.BotFromRecord(map[string]any{"id": "b2", "name": "Beta", "agent": "codex", "paused": true})
 	app.Bots.SetBots([]bots.Bot{alpha, beta})
@@ -113,5 +113,29 @@ func TestMemoryEditsBecomeForgetsAndAdds(t *testing.T) {
 	}
 	if r, a := memoryLineChanges(old, old); len(r)+len(a) != 0 {
 		t.Fatalf("no change: %q %q", r, a)
+	}
+}
+
+// The bot's home is a folder workspace; orcad names it "folder:<id>", and its chat, SOUL.md and
+// MEMORY.md are reached by that name.
+func TestABotsHomeIsItsFolderWorkspace(t *testing.T) {
+	if got := bots.BotFromRecord(map[string]any{"id": "b1", "folderWorkspaceId": "f123"}).WorkspaceID; got != "folder:f123" {
+		t.Fatalf("workspace %q", got)
+	}
+	if got := bots.BotFromRecord(map[string]any{"id": "b1"}).WorkspaceID; got != "" {
+		t.Fatalf("no home: %q", got)
+	}
+}
+
+// itemsStale is a number of days or "never"; a record without it means the default week.
+func TestItemsStaleReadsDaysNeverAndDefault(t *testing.T) {
+	for in, want := range map[any]string{float64(14): "14", "never": "never", nil: "7"} {
+		r := map[string]any{"id": "b1"}
+		if in != nil {
+			r["itemsStale"] = in
+		}
+		if got := bots.BotFromRecord(r).ItemsStale; got != want {
+			t.Fatalf("itemsStale %v: %q, want %q", in, got, want)
+		}
 	}
 }

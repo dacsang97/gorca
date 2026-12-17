@@ -97,6 +97,15 @@ func setupBotsTestServer(t *testing.T, docs map[string]string, beforeOpen func(c
 	srv.orcaHomeOverride = orcaHome
 	// Bot work still running (a turn's end, a timeout) finishes before the temp folders go.
 	t.Cleanup(func() { waitBotWork(t, srv) })
+	// Registered last, so it runs first-after-work: Windows cannot delete a bots.db still open.
+	t.Cleanup(func() {
+		srv.itemsDBMu.Lock()
+		defer srv.itemsDBMu.Unlock()
+		if srv.itemsDB != nil {
+			_ = srv.itemsDB.Close()
+			srv.itemsDB = nil
+		}
+	})
 	return &botsTestEnv{srv: srv, orcaHome: orcaHome, candRoot: candRoot}
 }
 

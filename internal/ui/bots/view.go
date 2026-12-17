@@ -3,6 +3,7 @@ package bots
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -39,6 +40,7 @@ type Callbacks struct {
 	OnTidyUp       func(bot Bot, on bool)
 	OnHostMcp      func(bot Bot, on bool)
 	OnPause        func(bot Bot, paused bool)
+	OnItemsStale   func(bot Bot, days string)
 	OnOpenFile     func(bot Bot, file string)
 	OnCloseFile    func()
 }
@@ -393,6 +395,7 @@ func lookAroundDetail(b Bot) string {
 var (
 	agents    = []string{"claude", "codex"}
 	permModes = []string{"default", "acceptEdits", "plan"}
+	staleDays = []string{"3", "7", "14", "30", "never"}
 )
 
 func indexOf(list []string, v string) int {
@@ -435,6 +438,15 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 					cb.OnPause(b, paused)
 				}
 			})
+		})
+		uikit.SectionGroup(c, "Items", "", p, func() {
+			stale := indexOf(staleDays, b.ItemsStale)
+			uikit.SettingRow(c, "Stale after (days)", "A planned item nobody touched for this long is marked stale.", nil, p, func() {
+				uikit.Segmented(c.Key("items-stale"), &stale, staleDays, p, uikit.SegmentedProps{Size: theme.SizeSM})
+			})
+			if slices.Contains(staleDays, b.ItemsStale) && staleDays[stale] != b.ItemsStale && cb.OnItemsStale != nil {
+				cb.OnItemsStale(b, staleDays[stale])
+			}
 		})
 		uikit.SectionGroup(c, "Notifications", "", p, func() {
 			for _, n := range []struct{ key, title string }{

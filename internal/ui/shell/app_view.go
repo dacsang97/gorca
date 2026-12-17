@@ -741,7 +741,7 @@ func (a *App) View(c *ui.Context) {
 					nextSec, _ := apprail.HandleAutomationsClick(a.Layout.SidebarCollapsed)
 					a.SetActiveSection(nextSec)
 				},
-				OnSelectBots: func() { a.SetActiveSection(apprail.SectionBots) },
+				OnSelectBots:   func() { a.SetActiveSection(apprail.SectionBots) },
 				OnOpenPairing:  a.openPairing,
 				OnOpenSettings: a.openSettingsWindow,
 			})

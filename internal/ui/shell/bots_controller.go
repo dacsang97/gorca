@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -260,10 +261,17 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		OnLookAround: func(b bots.Bot, on bool) {
 			a.botsDo("Look around", "", botsCallTimeout, "bots.lookAround.set", map[string]any{"botId": b.ID, "on": on, "off": !on}, nil)
 		},
-		OnRename:       func(b bots.Bot, name string) { upd(b, map[string]any{"name": name}) },
-		OnSetAgent:     func(b bots.Bot, agent string) { upd(b, map[string]any{"agent": agent}) },
-		OnSetPermMode:  func(b bots.Bot, mode string) { upd(b, map[string]any{"permissionMode": mode}) },
-		OnPause:        func(b bots.Bot, paused bool) { upd(b, map[string]any{"paused": paused}) },
+		OnRename:      func(b bots.Bot, name string) { upd(b, map[string]any{"name": name}) },
+		OnSetAgent:    func(b bots.Bot, agent string) { upd(b, map[string]any{"agent": agent}) },
+		OnSetPermMode: func(b bots.Bot, mode string) { upd(b, map[string]any{"permissionMode": mode}) },
+		OnPause:       func(b bots.Bot, paused bool) { upd(b, map[string]any{"paused": paused}) },
+		OnItemsStale: func(b bots.Bot, days string) {
+			var v any = days
+			if n, err := strconv.Atoi(days); err == nil {
+				v = n
+			}
+			upd(b, map[string]any{"itemsStale": v})
+		},
 		OnNotification: func(b bots.Bot, key string, on bool) {
 			n := map[string]any{}
 			for k, v := range b.Notifications {
@@ -302,10 +310,10 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 		ui.Column(c).Fill().Children(func() {})
 		return
 	}
-	a.ensureChatSession(splittree.Tab{SessionID: b.ChatSessionID, WorktreeID: b.FolderID, Agent: b.Agent}, 0)
+	a.ensureChatSession(splittree.Tab{SessionID: b.ChatSessionID, WorktreeID: b.WorkspaceID, Agent: b.Agent}, 0)
 	sess := a.chatSession(b.ChatSessionID)
 	if sess == nil {
-		sess = chatpane.NewSessionState(b.ChatSessionID, b.FolderID, b.Agent)
+		sess = chatpane.NewSessionState(b.ChatSessionID, b.WorkspaceID, b.Agent)
 	}
 	chatpane.Render(c, sess, a.chatCallbacks(pal))
 }
@@ -313,12 +321,12 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 // openBotFile loads SOUL.md or MEMORY.md from the bot's home (its folder workspace).
 func (a *App) openBotFile(b bots.Bot, file string) {
 	cl := a.Client()
-	if cl == nil || b.FolderID == "" {
+	if cl == nil || b.WorkspaceID == "" {
 		a.PostToast("This bot's home is not reachable from here")
 		return
 	}
 	go func() {
-		doc := a.loadWorkspaceDoc(cl, b.FolderID, file)
+		doc := a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
 		a.postUI(func() {
 			if doc == nil {
 				a.PostToast("Opening " + file + " failed")
@@ -400,4 +408,3 @@ func memoryLineChanges(old, next string) (removed, added []string) {
 func (a *App) botsSectionEntered() {
 	go a.refreshBots(true)
 }
-
