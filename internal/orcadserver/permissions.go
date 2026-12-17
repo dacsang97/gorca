@@ -47,6 +47,7 @@ var extensionPermissionTable = map[string]methodPermission{
 	"bots.import.roots":         permWorkspace,
 	"bots.groups.turnRows":      permWorkspace,
 	"bots.items.owner.reassign": permWorkspace,
+	"bots.templates.list":       permWorkspace,
 
 	// `orca debug` reads logs and runtime state of this computer. Paired
 	// desktops may call it while Developer Mode is on; phones never may.

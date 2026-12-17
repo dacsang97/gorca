@@ -9,6 +9,8 @@ Third-Party Notices & Attributions
 1. Orca (https://github.com/stablyai/orca)
    Copyright (c) 2026 Lovecast Inc.
    Licensed under the MIT License.
+   The built-in bot template catalog in internal/orcadserver/bots_templates.go is ported
+   from Orca's src/shared/bots/bot-template-catalog/*.ts.
 
 2. Herdr (https://github.com/herdrdev/herdr-app)
    Licensed under the Apache License, Version 2.0.

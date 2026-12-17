@@ -50,7 +50,6 @@ var botsMobileReadStubs = map[string]func() map[string]any{
 	"bots.access.list":          emptyReadStub(map[string]any{"ok": true, "value": []any{}}),
 	"bots.share.status":         emptyReadStub(map[string]any{"shares": []any{}}),
 	"bots.composio.apps":        emptyReadStub(map[string]any{"apps": []any{}}),
-	"bots.avatar.read":          emptyReadStub(map[string]any{"png": nil}),
 	"bots.offer.lookup":         emptyReadStub(map[string]any{"offer": nil}),
 	"bots.offer.reservation":    emptyReadStub(map[string]any{"reservation": nil}),
 	"bots.composio.connections": emptyReadStub(map[string]any{"connections": []any{}}),
@@ -70,7 +69,7 @@ var botsMobileWriteStubs = map[string]bool{
 	"bots.sendRunAgain": true, "bots.kickoff.retry": true,
 	"bots.items.owner.mark": true,
 	"bots.takeOver":         true, "bots.offer.answer": true, "bots.connect.start": true,
-	"bots.access.decide": true, "bots.access.redeem": true, "bots.avatar.upload": true,
+	"bots.access.decide": true, "bots.access.redeem": true,
 	"bots.offer.reserve": true, "bots.offer.create": true, "bots.offer.abandon": true,
 	"bots.offer.settle": true,
 	// Mobile-allowed methods of connectors and features GOrca has not built (or dropped): sign-ins,
@@ -98,6 +97,7 @@ var botsBuiltWrites = map[string]bool{
 	"bots.create": true, "bots.update": true, "bots.delete": true,
 	"bots.import.orca": true, "bots.chat.open": true, "bots.home.restore": true,
 	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
+	"bots.avatar.upload": true,
 }
 
 func errBotsDisabled() *orcarpc.RPCError {
@@ -198,6 +198,17 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		return wrapBots(out, err)
 	case "bots.home.restore":
 		out, err := s.botsHomeRestore(ctx, req.Params)
+		return wrapBots(out, err)
+	case "bots.templates.list":
+		return s.botsTemplatesList(), nil, true
+	case "bots.templates.suggest":
+		out, err := s.botsTemplatesSuggest(req.Params)
+		return wrapBots(out, err)
+	case "bots.avatar.read":
+		out, err := s.botsAvatarRead(req.Params)
+		return wrapBots(out, err)
+	case "bots.avatar.upload":
+		out, err := s.botsAvatarUpload(req.Params)
 		return wrapBots(out, err)
 	case "bots.chat.open":
 		out, err := s.botsChatOpenHome(ctx, req.Params)
@@ -469,6 +480,9 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 		}
 		// What the bot is for comes from its SOUL.md, as in Orca.
 		b["specialty"] = botSpecialty(ws, b, root)
+		if home, ok := botHomeFromWorkspace(ws, b, root); ok {
+			b["homePath"] = home
+		}
 		out[i] = redactSensitiveRPCValue(b)
 	}
 	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": s.isDesktopPeer(ctx)}, nil, true
@@ -497,6 +511,9 @@ func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orc
 			entry["status"] = st
 		}
 		entry["specialty"] = botSpecialty(ws, b, root)
+		if home, ok := botHomeFromWorkspace(ws, b, root); ok {
+			entry["homePath"] = home
+		}
 		out = append(out, entry)
 	}
 	return map[string]any{"bots": out}, nil, true
@@ -720,6 +737,7 @@ var botUpdatableFields = map[string]bool{
 	"name": true, "agent": true, "avatar": true, "avatarColor": true, "avatarOutfit": true,
 	"paused": true, "permissionMode": true, "notifications": true, "itemsStale": true,
 	"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true,
+	"purpose": true,
 }
 
 // botOwnerOnlyFields: who may ask the bot, and what an outsider's GitHub event does, are its
@@ -778,6 +796,7 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 		return nil, botErr("not_found", "Bot not found")
 	}
 	next := cloneBot(cur)
+	hasPurpose, clearPurpose, purposeText := false, false, ""
 	for _, k := range keys {
 		var v any
 		if json.Unmarshal(p.Updates[k], &v) != nil {
@@ -855,6 +874,17 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			if on, _ := v.(bool); !on && botString(cur, "status") == botStatusImported {
 				return nil, botErr("bot_imported_needs_home", "Import this bot's files from Orca before resuming it")
 			}
+		case "purpose":
+			// A bot's purpose is the first paragraph of its SOUL.md, not a record field.
+			if v == nil {
+				clearPurpose = true
+			} else if text, ok := v.(string); ok {
+				purposeText = text
+			} else {
+				return nil, botErr("invalid_argument", "Purpose must be text")
+			}
+			hasPurpose = true
+			continue
 		}
 		if v == nil {
 			delete(next, k)
@@ -873,6 +903,23 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 	root, err := s.botsRoot()
 	if err != nil {
 		return nil, err
+	}
+	if hasPurpose {
+		if home, ok := botHomeFromWorkspace(s.catalog.currentStore().Workspace(), cur, root); ok {
+			soul, readErr := readHomeFile(root, home, "SOUL.md", 1<<20)
+			if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+				return nil, readErr
+			}
+			name := botString(next, "name")
+			if clearPurpose {
+				soul = []byte(soulWithPurpose(string(soul), name, ""))
+			} else {
+				soul = []byte(soulWithPurpose(string(soul), name, purposeText))
+			}
+			if writeErr := writeHomeFile(root, home, "SOUL.md", soul, false); writeErr != nil {
+				return nil, writeErr
+			}
+		}
 	}
 	// The record first: it is what every later read goes by. The home's generated files follow it
 	// and are rewritten from the record on the next write if this one fails.

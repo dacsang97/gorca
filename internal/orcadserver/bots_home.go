@@ -408,6 +408,53 @@ func reserveBotHome(botsRoot, name string) (folder, home string, err error) {
 // botPurposeMax is how long a bot's purpose line is (Orca's own cut).
 const botPurposeMax = 120
 
+// isStarterPurpose reports whether a paragraph is the placeholder starterSoul writes.
+func isStarterPurpose(p string) bool {
+	return strings.HasPrefix(p, "Describe ") && strings.HasSuffix(p, "here: what it is for, how it talks, and what it must never do.")
+}
+
+// soulWithPurpose returns soul with its purpose paragraph set to purpose (one line, capped).
+// The heading and any other paragraphs stay as they were. An empty purpose removes the purpose
+// paragraph; a soul with no body left keeps its heading only.
+func soulWithPurpose(soul, name, purpose string) string {
+	norm := strings.TrimSpace(strings.ReplaceAll(soul, "\r\n", "\n"))
+	if norm == "" {
+		if strings.TrimSpace(purpose) == "" {
+			return starterSoul(name)
+		}
+		return purposeSoul(name, purpose)
+	}
+	var paras []string
+	for _, raw := range strings.Split(norm, "\n\n") {
+		if p := strings.TrimSpace(raw); p != "" {
+			paras = append(paras, p)
+		}
+	}
+	firstBody := -1
+	for i, p := range paras {
+		if !strings.HasPrefix(strings.TrimSpace(p), "#") {
+			firstBody = i
+			break
+		}
+	}
+	newPara := ""
+	if strings.TrimSpace(purpose) != "" {
+		newPara = capPurpose(strings.Join(strings.Fields(purpose), " "))
+	}
+	switch {
+	case firstBody >= 0 && newPara != "":
+		paras[firstBody] = newPara
+	case firstBody >= 0 && newPara == "":
+		paras = append(paras[:firstBody], paras[firstBody+1:]...)
+	case firstBody < 0 && newPara != "":
+		if len(paras) == 0 || !strings.HasPrefix(strings.TrimSpace(paras[0]), "#") {
+			paras = append([]string{"# " + name}, paras...)
+		}
+		paras = append(paras, newPara)
+	}
+	return strings.TrimRight(strings.Join(paras, "\n\n"), "\n") + "\n"
+}
+
 // soulSpecialty is a bot's purpose as Orca shows it: SOUL.md's first paragraph that is not a
 // heading or the starter line, on one line, cut at 120 characters with an ellipsis. A bot has
 // no purpose field of its own; `--purpose` is written into SOUL.md.
@@ -417,7 +464,7 @@ func soulSpecialty(soul string) string {
 		if p == "" || strings.HasPrefix(p, "#") {
 			continue
 		}
-		if strings.HasPrefix(p, "Describe ") && strings.HasSuffix(p, "here: what it is for, how it talks, and what it must never do.") {
+		if isStarterPurpose(p) {
 			return ""
 		}
 		return capPurpose(p)
