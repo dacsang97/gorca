@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // KeyShownFor is how long a webhook key stays on screen.
@@ -112,12 +114,17 @@ type Bot struct {
 	HostMcp        bool
 	ItemsStale     string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
 	WorkspaceID    string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
+	Avatar         string // mascot:<id>, upload:<version>, an emoji or ""
+	Status         string // "home_missing" when its folder workspace is gone
+	Specialty      string // its purpose, read from SOUL.md
+	HomePath       string // absolute home folder on this computer, when it exists
 }
 
 // BotFromRecord reads one bots.list record.
 func BotFromRecord(r map[string]any) Bot {
 	str := func(k string) string { v, _ := r[k].(string); return v }
-	b := Bot{ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
+	b := Bot{ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode"),
+		Avatar: str("avatar"), Status: str("status"), Specialty: str("specialty"), HomePath: str("homePath")}
 	if fw := str("folderWorkspaceId"); fw != "" {
 		b.WorkspaceID = fw
 		if !strings.HasPrefix(fw, "folder:") {
@@ -253,10 +260,133 @@ type State struct {
 	ListenerDraft  string
 	PrecheckDrafts map[string]string // automation id -> command
 	Editing        string            // "SOUL.md" or "MEMORY.md" while its editor is open
+
+	// Phase 2: New bot dialog, templates, avatar, import wizard, delete confirm.
+	NewBotOpen        bool
+	NewBot            NewBotDraft
+	NewBotErr         string
+	NewBotBusy        bool
+	NewBotAvatar      ui.ImageSource // decoded preview of the chosen picture
+	TemplateOpen      bool
+	Templates         []BotTemplateGroup
+	TemplatesErr      string
+	TemplateQuery     string
+	Suggested         []BotTemplate // flat ranked results from bots.templates.suggest
+	ImportOpen        bool
+	ImportStep        int // 0 sources, 1 plan, 2 done
+	ImportSources     []ImportSource
+	ImportErr         string
+	ImportBusy        bool
+	ImportPick        ImportPick
+	ImportName        string
+	ImportResult      ImportResult
+	DeleteConfirmOpen bool
+	DeleteTargetID    string
+	DeleteFolder      bool
+	DeleteBusy        bool
+	PurposeDraft      string
+	PurposeDraftFor   string
+	Avatars           map[string]ui.ImageSource // bot id -> decoded avatar.png
+}
+
+// NewBotDraft is what the New bot dialog has filled in when Create is clicked.
+type NewBotDraft struct {
+	Name           string
+	Purpose        string
+	Agent          string
+	PermissionMode string
+	TemplateID     string
+	Avatar         string // mascot:<id>, an emoji or ""
+	AvatarBase64   string // chosen picture, uploaded once the bot exists
+}
+
+// BotTemplate is one entry of bots.templates.list / suggest.
+type BotTemplate struct {
+	ID         string   `json:"id"`
+	Category   string   `json:"category"`
+	Name       string   `json:"name"`
+	Line       string   `json:"line"`
+	FirstChat  string   `json:"firstChat"`
+	Mascot     string   `json:"mascot"`
+	Watches    string   `json:"watches"`
+	Does       string   `json:"does"`
+	Reports    string   `json:"reports"`
+	Connectors []string `json:"connectors"`
+	Skills     []string `json:"skills"`
+	NeedsSetup string   `json:"needsSetup"`
+	Example    []string `json:"example"`
+}
+
+// BotTemplateGroup is one category of the template gallery.
+type BotTemplateGroup struct {
+	Category  string        `json:"category"`
+	Label     string        `json:"label"`
+	Templates []BotTemplate `json:"templates"`
+}
+
+// TemplateGroupsFrom reads bots.templates.list's answer.
+func TemplateGroupsFrom(v any) []BotTemplateGroup {
+	var raw struct {
+		Groups    []BotTemplateGroup `json:"groups"`
+		Templates []BotTemplate      `json:"templates"`
+	}
+	DecodeInto(v, &raw)
+	if len(raw.Groups) > 0 {
+		return raw.Groups
+	}
+	if len(raw.Templates) > 0 {
+		return []BotTemplateGroup{{Category: "all", Label: "All templates", Templates: raw.Templates}}
+	}
+	return nil
+}
+
+// TemplatesFrom reads a flat template list (bots.templates.suggest's answer).
+func TemplatesFrom(v any) []BotTemplate {
+	var raw struct {
+		Templates []BotTemplate `json:"templates"`
+	}
+	DecodeInto(v, &raw)
+	return raw.Templates
+}
+
+// ImportSource is one app's bots found on this computer (bots.import.sources).
+type ImportSource struct {
+	App  string            `json:"app"`
+	Home string            `json:"home"`
+	Bots []ImportSourceBot `json:"bots"`
+}
+
+// ImportSourceBot is one bot in an ImportSource.
+type ImportSourceBot struct {
+	Agent        string         `json:"agent"`
+	RuntimeAgent string         `json:"runtimeAgent"`
+	Name         string         `json:"name"`
+	Path         string         `json:"path"`
+	AbsolutePath string         `json:"absolutePath"`
+	ImportedAs   map[string]any `json:"importedAs"`
+}
+
+// ImportPick names the bot the import wizard will bring over.
+type ImportPick struct {
+	App        string
+	Path       string
+	Agent      string
+	Name       string
+	ImportedAs map[string]any
+}
+
+// ImportResult is what the import wizard's Done step shows.
+type ImportResult struct {
+	BotID      string
+	BotName    string
+	Copied     []string
+	Skipped    []string
+	SkillFiles []string
+	Message    string
 }
 
 func NewState() *State {
-	return &State{IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
+	return &State{IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}, Avatars: map[string]ui.ImageSource{}}
 }
 
 func (s *State) Selected() *Bot {
@@ -288,6 +418,132 @@ func (s *State) SetBots(list []Bot) {
 	if b := s.Selected(); b != nil && s.NameDraftFor != b.ID {
 		s.NameDraft, s.NameDraftFor = b.Name, b.ID
 	}
+	if b := s.Selected(); b != nil && s.PurposeDraftFor != b.ID {
+		s.PurposeDraft, s.PurposeDraftFor = b.Specialty, b.ID
+	}
+}
+
+// ---------- Phase 2: New bot, templates, avatar, import, delete ----------
+
+// NewBotNameMax matches orcad's botNameMaxLength.
+const NewBotNameMax = 64
+
+// OpenNewBot opens the New bot dialog with a fresh draft: the default agent from
+// bots.agentChoices and its first offered permission mode.
+func (s *State) OpenNewBot() {
+	agent, perm := "", "default"
+	if s.AgentChoices != nil {
+		if s.AgentChoices.DefaultAgent != "" {
+			agent = s.AgentChoices.DefaultAgent
+		} else if len(s.AgentChoices.Agents) > 0 {
+			agent = s.AgentChoices.Agents[0]
+		}
+		if modes := s.AgentChoices.PermissionModes[agent]; len(modes) > 0 {
+			perm = modes[0]
+		}
+	}
+	s.NewBot = NewBotDraft{Agent: agent, PermissionMode: perm}
+	s.NewBotErr, s.NewBotBusy, s.NewBotAvatar = "", false, nil
+	s.NewBotOpen = true
+	s.TemplateQuery, s.Suggested = "", nil
+}
+
+// ResetNewBot clears the draft once the bot was created or the dialog closed.
+func (s *State) ResetNewBot() {
+	s.NewBot = NewBotDraft{}
+	s.NewBotErr, s.NewBotBusy, s.NewBotAvatar = "", false, nil
+	s.TemplateOpen = false
+}
+
+// NewBotCanCreate reports whether the Create button may call bots.create: a non-empty name of at
+// most NewBotNameMax characters, and no create already in flight.
+func (s *State) NewBotCanCreate() bool {
+	name := strings.TrimSpace(s.NewBot.Name)
+	return name != "" && len([]rune(name)) <= NewBotNameMax && !s.NewBotBusy
+}
+
+// NewBotPermissionModes is the selected agent's offered modes, falling back to "default".
+func (s *State) NewBotPermissionModes() []string {
+	modes := s.PermissionModesFor(s.NewBot.Agent)
+	if len(modes) == 0 {
+		if s.NewBot.PermissionMode != "" {
+			return []string{s.NewBot.PermissionMode}
+		}
+		return []string{"default"}
+	}
+	return modes
+}
+
+// ApplyTemplate fills the draft from a template: its name when none was typed, its purpose line
+// and its mascot picture. Template schedules are not created (they start off).
+func (s *State) ApplyTemplate(tpl BotTemplate) {
+	s.NewBot.TemplateID = tpl.ID
+	if strings.TrimSpace(s.NewBot.Name) == "" {
+		s.NewBot.Name = tpl.Name
+	}
+	s.NewBot.Purpose = tpl.Line
+	if tpl.Mascot != "" {
+		s.NewBot.Avatar = "mascot:" + tpl.Mascot
+		s.NewBot.AvatarBase64 = ""
+		s.NewBotAvatar = nil
+	}
+	s.TemplateOpen = false
+}
+
+// OpenTemplates opens the template gallery.
+func (s *State) OpenTemplates() {
+	s.TemplateOpen = true
+	s.TemplateQuery, s.Suggested = "", nil
+}
+
+// SetTemplates replaces the loaded template catalog.
+func (s *State) SetTemplates(groups []BotTemplateGroup, errMsg string) {
+	s.Templates, s.TemplatesErr = groups, errMsg
+}
+
+// SetSuggested replaces the ranked suggest results.
+func (s *State) SetSuggested(tpls []BotTemplate) { s.Suggested = tpls }
+
+// OpenImport opens the import wizard at the sources step.
+func (s *State) OpenImport() {
+	s.ImportOpen, s.ImportStep = true, 0
+	s.ImportErr, s.ImportPick, s.ImportName, s.ImportResult = "", ImportPick{}, "", ImportResult{}
+}
+
+// SetImportSources fills the sources step and stops its loading state.
+func (s *State) SetImportSources(sources []ImportSource, errMsg string) {
+	s.ImportSources, s.ImportErr, s.ImportBusy = sources, errMsg, false
+}
+
+// PickImportSource moves the wizard from sources to the plan step for one found bot.
+func (s *State) PickImportSource(src ImportSource, b ImportSourceBot) {
+	s.ImportPick = ImportPick{App: src.App, Path: b.AbsolutePath, Agent: b.Agent, Name: b.Name, ImportedAs: b.ImportedAs}
+	s.ImportName = b.Name
+	s.ImportErr = ""
+	s.ImportStep = 1
+}
+
+// SetImportResult moves the wizard to the done step.
+func (s *State) SetImportResult(res ImportResult) {
+	s.ImportResult = res
+	s.ImportBusy, s.ImportErr = false, ""
+	s.ImportStep = 2
+}
+
+// SetBotAvatar decodes and remembers one bot's uploaded PNG for its row.
+func (s *State) SetBotAvatar(botID string, pngBytes []byte) {
+	if len(pngBytes) == 0 {
+		delete(s.Avatars, botID)
+		return
+	}
+	src, err := ui.DecodeImage(pngBytes)
+	if err != nil {
+		return
+	}
+	if s.Avatars == nil {
+		s.Avatars = map[string]ui.ImageSource{}
+	}
+	s.Avatars[botID] = src
 }
 
 // NeedsYou counts a bot's items waiting on the owner.
@@ -359,6 +615,7 @@ type Refresh struct {
 	Details      map[string]*Detail
 	Automations  map[string][]Automation // by bot; nil when not read
 	Listener     *Listener
+	Templates    []BotTemplateGroup // shared template catalog; nil when not read
 }
 
 // Apply takes a reload in unless a newer one already was; true when it did.
@@ -370,6 +627,9 @@ func (s *State) Apply(r Refresh) bool {
 	s.IsDesktop = r.IsDesktop
 	if r.AgentChoices != nil {
 		s.AgentChoices = r.AgentChoices
+	}
+	if r.Templates != nil {
+		s.Templates, s.TemplatesErr = r.Templates, ""
 	}
 	s.SetBots(r.Bots)
 	next := make(map[string]*Detail, len(r.Bots))

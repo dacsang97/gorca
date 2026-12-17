@@ -2,8 +2,12 @@ package shell
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"io"
 	"log"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -15,6 +19,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -125,6 +130,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop}
 	if list.BotsEnabled {
 		r.AgentChoices = a.loadAgentChoices()
+		r.Templates = a.loadTemplates()
 	}
 	for _, rec := range list.Bots {
 		r.Bots = append(r.Bots, bots.BotFromRecord(rec))
@@ -139,12 +145,16 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		// What is the same for every bot is read once, not once per bot.
 		r.Automations, r.Listener = a.loadBotsShared()
 	}
+	avatars := a.loadBotAvatars(r.Bots)
 	a.postUI(func() {
 		a.Bots.Loading, a.Bots.Err, a.Bots.Unavailable = false, "", ""
 		if !list.BotsEnabled {
 			a.Bots.Unavailable = "Bots are off. Turn them on with the gorcaBotsEnabled setting."
 		}
 		a.Bots.Apply(r)
+		for id, png := range avatars {
+			a.Bots.SetBotAvatar(id, png)
+		}
 		a.InvalidateViews()
 	})
 }
@@ -157,6 +167,40 @@ func (a *App) loadAgentChoices() *bots.AgentChoices {
 		return nil
 	}
 	return bots.AgentChoicesFrom(out)
+}
+
+// loadTemplates reads the built-in template catalog once per refresh.
+func (a *App) loadTemplates() []bots.BotTemplateGroup {
+	var out map[string]any
+	if a.botsCall(botsCallTimeout, "bots.templates.list", map[string]any{}, &out) != nil {
+		return nil
+	}
+	return bots.TemplateGroupsFrom(out)
+}
+
+// loadBotAvatars reads the uploaded picture of each bot that has one, off the UI thread.
+func (a *App) loadBotAvatars(list []bots.Bot) map[string][]byte {
+	var out map[string][]byte
+	for _, b := range list {
+		if !strings.HasPrefix(b.Avatar, "upload:") {
+			continue
+		}
+		var res struct {
+			PNG string `json:"png"`
+		}
+		if a.botsCall(botsCallTimeout, "bots.avatar.read", map[string]any{"botId": b.ID}, &res) != nil || res.PNG == "" {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(res.PNG)
+		if err != nil {
+			continue
+		}
+		if out == nil {
+			out = map[string][]byte{}
+		}
+		out[b.ID] = raw
+	}
+	return out
 }
 
 // loadBotPage reads what one bot's page holds that is its own.
@@ -291,6 +335,7 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			a.Bots.SelectedID, a.Bots.Editing = id, ""
 			if b := a.Bots.Selected(); b != nil {
 				a.Bots.NameDraft, a.Bots.NameDraftFor = b.Name, b.ID
+				a.Bots.PurposeDraft, a.Bots.PurposeDraftFor = b.Specialty, b.ID
 			}
 			a.InvalidateViews()
 		},
@@ -376,7 +421,297 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			a.botsMeta.editorDoc = nil
 			a.InvalidateViews()
 		},
+		OnNewBot: func() { a.openNewBot() },
+		OnCreateBot: func(draft bots.NewBotDraft) {
+			a.createBotFromDraft(draft)
+		},
+		OnPickNewBotAvatar: func() { a.pickNewBotAvatar() },
+		OnListTemplates:    func() { a.reloadTemplates() },
+		OnSuggestTemplate:  func(query string) { a.suggestTemplates(query) },
+		OnImport:           func() { a.openImport() },
+		OnImportSources:    func() { a.reloadImportSources() },
+		OnConfirmImport:    func(pick bots.ImportPick, name string) { a.importBotFromPick(pick, name) },
+		OnDeleteBot:        func(b bots.Bot, deleteFolder bool) { a.deleteBot(b, deleteFolder) },
+		OnRestoreHome: func(b bots.Bot) {
+			a.botsDo("Restoring "+b.Name+"'s home", b.ID, "", botsCallTimeout, "bots.home.restore", map[string]any{"botId": b.ID}, nil)
+		},
+		OnRevealHome: func(b bots.Bot) {
+			if b.HomePath != "" {
+				mygo.Shell.ShowItemInFolder(b.HomePath)
+			}
+		},
+		OnOpenHome: func(b bots.Bot) {
+			if b.HomePath != "" {
+				if err := mygo.Shell.OpenPath(b.HomePath); err != nil {
+					a.PostToast("Opening the bot's folder failed: " + err.Error())
+				}
+			}
+		},
+		OnUploadAvatar: func(b bots.Bot) { a.uploadBotAvatar(b) },
+		OnSetPurpose: func(b bots.Bot, purpose string) {
+			a.botsDo("Saving purpose", b.ID, "", botsCallTimeout, "bots.update", map[string]any{
+				"botId": b.ID, "updates": map[string]any{"purpose": purpose},
+			}, func(map[string]any) {
+				a.Bots.PurposeDraftFor = ""
+			})
+		},
 	}
+}
+
+// ---------- Phase 2: New bot, templates, avatar, import, delete ----------
+
+// openNewBot opens the New bot dialog and loads the template gallery if it is not loaded yet.
+func (a *App) openNewBot() {
+	a.postUI(func() {
+		a.Bots.OpenNewBot()
+		a.InvalidateViews()
+	})
+	a.reloadTemplates()
+}
+
+func (a *App) reloadTemplates() {
+	if a.Client() == nil || a.Client().Local == nil {
+		return
+	}
+	go func() {
+		groups := a.loadTemplates()
+		a.postUI(func() {
+			if groups != nil {
+				a.Bots.SetTemplates(groups, "")
+			} else if len(a.Bots.Templates) == 0 {
+				a.Bots.SetTemplates(nil, "Templates could not be loaded.")
+			}
+			a.InvalidateViews()
+		})
+	}()
+}
+
+func (a *App) suggestTemplates(query string) {
+	go func() {
+		var out map[string]any
+		err := a.botsCall(botsCallTimeout, "bots.templates.suggest", map[string]any{"query": query}, &out)
+		tpls := bots.TemplatesFrom(out)
+		a.postUI(func() {
+			if err != nil {
+				a.Bots.TemplatesErr = err.Error()
+			} else {
+				a.Bots.SetSuggested(tpls)
+			}
+			a.InvalidateViews()
+		})
+	}()
+}
+
+// pickImageFile asks for one picture and returns it as base64 and raw bytes. An empty string
+// means the owner cancelled the dialog.
+func pickImageFile(title string) (string, []byte, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:   title,
+		Filters: []mygo.FileFilter{{Name: "Images", Extensions: []string{"png", "jpg", "jpeg", "webp"}, MIMETypes: []string{"image/png", "image/jpeg", "image/webp"}}},
+	})
+	if err != nil {
+		return "", nil, err
+	}
+	if len(paths) == 0 {
+		return "", nil, nil
+	}
+	f, err := os.Open(paths[0])
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 2*1024*1024+1))
+	if err != nil {
+		return "", nil, err
+	}
+	if len(raw) > 2*1024*1024 {
+		return "", nil, errors.New("pictures are at most 2 MB")
+	}
+	return base64.StdEncoding.EncodeToString(raw), raw, nil
+}
+
+func (a *App) pickNewBotAvatar() {
+	go func() {
+		b64, raw, err := pickImageFile("Choose a bot picture")
+		if err != nil {
+			a.postUI(func() {
+				a.Bots.NewBotErr = "Picture: " + err.Error()
+				a.InvalidateViews()
+			})
+			return
+		}
+		if b64 == "" {
+			return
+		}
+		a.postUI(func() {
+			a.Bots.NewBot.AvatarBase64 = b64
+			a.Bots.NewBot.Avatar = ""
+			a.Bots.NewBotAvatar = nil
+			if src, decErr := ui.DecodeImage(raw); decErr == nil {
+				a.Bots.NewBotAvatar = src
+			}
+			a.Bots.NewBotErr = ""
+			a.InvalidateViews()
+		})
+	}()
+}
+
+func (a *App) createBotFromDraft(draft bots.NewBotDraft) {
+	go func() {
+		payload := map[string]any{
+			"name":           strings.TrimSpace(draft.Name),
+			"agent":          draft.Agent,
+			"permissionMode": draft.PermissionMode,
+		}
+		if p := strings.TrimSpace(draft.Purpose); p != "" {
+			payload["purpose"] = p
+		}
+		if draft.Avatar != "" {
+			payload["avatar"] = draft.Avatar
+		}
+		if draft.TemplateID != "" {
+			payload["templateId"] = draft.TemplateID
+		}
+		var out map[string]any
+		if err := a.botsCall(botsCallTimeout, "bots.create", payload, &out); err != nil {
+			a.postUI(func() {
+				a.Bots.NewBotBusy = false
+				a.Bots.NewBotErr = err.Error()
+				a.InvalidateViews()
+			})
+			return
+		}
+		bot, _ := out["bot"].(map[string]any)
+		id, _ := bot["id"].(string)
+		if draft.AvatarBase64 != "" && id != "" {
+			var up map[string]any
+			if err := a.botsCall(botsCallTimeout, "bots.avatar.upload", map[string]any{"botId": id, "png": draft.AvatarBase64}, &up); err != nil {
+				a.PostToast("Bot created, but its picture could not be uploaded: " + err.Error())
+			}
+		}
+		a.postUI(func() {
+			a.Bots.NewBotOpen = false
+			a.Bots.ResetNewBot()
+			if id != "" {
+				a.Bots.SelectedID = id
+			}
+			a.InvalidateViews()
+		})
+		a.refreshBots(false, "")
+	}()
+}
+
+func (a *App) openImport() {
+	a.postUI(func() {
+		a.Bots.OpenImport()
+		a.Bots.ImportBusy = true
+		a.InvalidateViews()
+	})
+	a.reloadImportSources()
+}
+
+func (a *App) reloadImportSources() {
+	go func() {
+		var out struct {
+			Sources []bots.ImportSource `json:"sources"`
+		}
+		err := a.botsCall(botsCallTimeout, "bots.import.sources", map[string]any{}, &out)
+		a.postUI(func() {
+			if err != nil {
+				a.Bots.SetImportSources(nil, err.Error())
+			} else {
+				a.Bots.SetImportSources(out.Sources, "")
+			}
+			a.InvalidateViews()
+		})
+	}()
+}
+
+func stringsFromAny(v any) []string {
+	list, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (a *App) importBotFromPick(pick bots.ImportPick, name string) {
+	go func() {
+		from := map[string]any{"app": pick.App, "path": pick.Path}
+		if pick.App != "orca" && pick.Agent != "" {
+			from["agent"] = pick.Agent
+		}
+		var out map[string]any
+		err := a.botsCall(botsCallTimeout, "bots.create", map[string]any{"name": name, "importedFrom": from}, &out)
+		if err != nil {
+			a.postUI(func() {
+				a.Bots.ImportBusy = false
+				a.Bots.ImportErr = err.Error()
+				a.InvalidateViews()
+			})
+			return
+		}
+		bot, _ := out["bot"].(map[string]any)
+		res := bots.ImportResult{BotID: fmt.Sprint(bot["id"]), BotName: fmt.Sprint(bot["name"])}
+		if imp, ok := out["imported"].(map[string]any); ok {
+			res.Copied = stringsFromAny(imp["copied"])
+			res.Skipped = stringsFromAny(imp["skipped"])
+			res.SkillFiles = stringsFromAny(imp["skillFiles"])
+		} else {
+			res.Message = fmt.Sprintf("%s was created. Its first chat brings its setup over and refuses key and login files.", res.BotName)
+		}
+		a.postUI(func() {
+			a.Bots.SetImportResult(res)
+			a.InvalidateViews()
+		})
+		a.refreshBots(false, "")
+	}()
+}
+
+func (a *App) deleteBot(b bots.Bot, deleteFolder bool) {
+	go func() {
+		var out map[string]any
+		err := a.botsCall(botsCallTimeout, "bots.delete", map[string]any{"botId": b.ID, "deleteFolder": deleteFolder}, &out)
+		a.postUI(func() {
+			if err != nil {
+				a.PostToast("Deleting " + b.Name + " failed: " + err.Error())
+			} else if removed, _ := out["folderRemoved"].(bool); deleteFolder && !removed {
+				a.PostToast("Bot deleted; its home folder could not be removed")
+			}
+			a.Bots.DeleteBusy = false
+			a.Bots.DeleteTargetID = ""
+			a.Bots.DeleteFolder = false
+			a.Bots.DeleteConfirmOpen = false
+			a.InvalidateViews()
+		})
+		if err == nil {
+			a.refreshBots(false, "")
+		}
+	}()
+}
+
+func (a *App) uploadBotAvatar(b bots.Bot) {
+	go func() {
+		b64, _, err := pickImageFile("Choose a picture for " + b.Name)
+		if err != nil || b64 == "" {
+			if err != nil {
+				a.PostToast("Choosing a picture failed: " + err.Error())
+			}
+			return
+		}
+		var out map[string]any
+		if err := a.botsCall(botsCallTimeout, "bots.avatar.upload", map[string]any{"botId": b.ID, "png": b64}, &out); err != nil {
+			a.PostToast("Uploading the picture failed: " + err.Error())
+			return
+		}
+		a.refreshBots(false, b.ID)
+	}()
 }
 
 // renderBotChat is the bot's Home Chat in the shell's chat pane, opened on first view.

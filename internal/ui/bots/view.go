@@ -43,6 +43,22 @@ type Callbacks struct {
 	OnItemsStale   func(bot Bot, days string)
 	OnOpenFile     func(bot Bot, file string)
 	OnCloseFile    func()
+
+	// Phase 2: New bot, templates, avatar, import wizard, delete confirm and home actions.
+	OnNewBot           func()
+	OnCreateBot        func(draft NewBotDraft)
+	OnPickNewBotAvatar func()
+	OnListTemplates    func()
+	OnSuggestTemplate  func(query string)
+	OnImport           func()
+	OnImportSources    func()
+	OnConfirmImport    func(pick ImportPick, name string)
+	OnDeleteBot        func(bot Bot, deleteFolder bool)
+	OnRestoreHome      func(bot Bot)
+	OnRevealHome       func(bot Bot)
+	OnOpenHome         func(bot Bot)
+	OnUploadAvatar     func(bot Bot)
+	OnSetPurpose       func(bot Bot, purpose string)
 }
 
 const listWidth = float32(248)
@@ -61,7 +77,11 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 				uikit.EmptyState(c, icons.LoaderCircle, "Loading bots…", "", "", p, nil)
 				return
 			case len(s.Bots) == 0:
-				uikit.EmptyState(c, icons.Bot, "No bots yet", "Make one with `orca bot create --name <name>`, or bring one over with `orca bot create --import openclaw|hermes|openbot`.", "Refresh", p, cb.OnRefresh)
+				var makeOne func()
+				if cb.OnNewBot != nil {
+					makeOne = cb.OnNewBot
+				}
+				uikit.EmptyState(c, icons.Bot, "No bots yet", "Create a bot and tell it what it is for, or bring one over from another app.", "New bot", p, makeOne)
 				return
 			}
 			renderList(c, s, p, cb)
@@ -73,6 +93,10 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 			})
 		})
 	})
+	renderNewBotModal(c, s, p, cb)
+	renderTemplatesModal(c, s, p, cb)
+	renderImportModal(c, s, p, cb)
+	renderDeleteConfirmModal(c, s, p, cb)
 }
 
 func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
@@ -90,6 +114,14 @@ func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 			ui.Text(c, s.Err).FontSize(theme.FontXS).TextColor(p.Danger).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
 		}
 		ui.Box(c).Grow(1)
+		if s.Unavailable == "" {
+			if uikit.Button(c.Key("bots-import"), "Import", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() && cb.OnImport != nil {
+				cb.OnImport()
+			}
+			if uikit.Button(c.Key("bots-new"), "New bot", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM}).Clicked() && cb.OnNewBot != nil {
+				cb.OnNewBot()
+			}
+		}
 		if uikit.Button(c.Key("bots-refresh"), "Refresh", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Loading: s.Loading}).Clicked() && cb.OnRefresh != nil {
 			cb.OnRefresh()
 		}
@@ -110,10 +142,7 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 				}
 				row.Children(func() {
 					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Row(c).Size(28, 28).Radius(theme.RadiusSM).Shrink(0).Background(p.FillTertiary).
-							Border(1, p.BorderSubtle).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-							icons.RenderAgentWithOpacity(c, b.Agent, 15, p.TextSecondary, 1)
-						})
+						renderBotAvatar(c, s, b, 28, p)
 						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 							ui.Text(c, b.Name).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).
 								SingleLine().MinWidth(0).Ellipsis("…")
@@ -419,6 +448,22 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 					cb.OnRename(b, strings.TrimSpace(s.NameDraft))
 				}
 			})
+			uikit.SettingRow(c, "Purpose", b.Specialty, nil, p, func() {
+				ui.Box(c).Width(280).Children(func() {
+					uikit.Input(c.Key("bot-purpose"), &s.PurposeDraft, p, uikit.InputProps{Label: "Purpose", Placeholder: "Who it is and what it does"})
+				})
+				if uikit.Button(c.Key("bot-purpose-save"), "Save purpose", p, uikit.ButtonProps{
+					Size: theme.SizeSM, Disabled: strings.TrimSpace(s.PurposeDraft) == b.Specialty,
+				}).Clicked() && cb.OnSetPurpose != nil {
+					cb.OnSetPurpose(b, strings.TrimSpace(s.PurposeDraft))
+				}
+			})
+			uikit.SettingRow(c, "Picture", "Upload a PNG, JPEG or WebP picture (up to 2 MB); GOrca crops it square.", nil, p, func() {
+				renderBotAvatar(c, s, b, 32, p)
+				if uikit.Button(c.Key("bot-avatar-upload"), "Upload picture", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() && cb.OnUploadAvatar != nil {
+					cb.OnUploadAvatar(b)
+				}
+			})
 			// Choices come from bots.agentChoices in state. A stored value the choices do not
 			// offer stays selected read-only; only a click on another option writes it.
 			agentOpts := s.AgentOptions(b)
@@ -521,5 +566,6 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 				}
 			})
 		})
+		renderBotHomeActions(c, s, b, p, cb)
 	})
 }
