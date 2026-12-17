@@ -105,3 +105,60 @@ func TestImportReadsPlaceholderFilesAndReportsRealSecretsByLine(t *testing.T) {
 		t.Fatalf("skipped: %s", got)
 	}
 }
+
+// Each of these held a real secret the relaxed filter once let through.
+func TestImportFilterFailsClosedOnSecretsNextToStandIns(t *testing.T) {
+	ghp := "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
+	akia := "AKIA" + "ABCDEFGHIJKLMNOP"
+	for _, s := range []string{
+		// 1. a real AWS key touching a made-up one
+		"AKIAIOSFODNN7EXAMPLE\n" + akia,
+		"AKIAXXXXXXXXXXXXXXXX\n" + akia,
+		"AKIAIOSFODNN7EXAMPLE " + akia,
+		",AKIAXXXXXXXXXXXXXXXX," + akia,
+		// 2. a value running into a real secret
+		"password=${VAR}," + ghp,
+		"password=<x>" + ghp,
+		"api_key: changeme," + ghp,
+		// 3. a wrapper character does not make a password a stand-in
+		"password: $ecretP4ss!",
+		"password: (Secret1)x",
+		"password: %Passw0rd1",
+		"password: [Pw12345]",
+		"password: {Pw12345}",
+		"password: <hunter2real>",
+		"password: {{hunter2real}}",
+		"password: $Hunter2real",
+		// 4. key-name words are not a marker
+		"password: MySecretPassword",
+		"api_key: tokenvaluesecretkey1",
+		"password: passwordpassword",
+		"password: your_Hunter2real",
+		// 5. code-looking values that are passwords
+		"password: correct.horse.battery",
+		"password: env.hunter2x",
+		"password: abc,def1234",
+		"password: Secret1(x",
+		"password: environment.hunter2",
+	} {
+		if !botImportHasSecret([]byte(s)) {
+			t.Errorf("a secret was kept: %q", s)
+		}
+	}
+	for _, s := range []string{
+		"password: your_password_here",
+		"password: <password>",
+		"api_key: <your-api-key>",
+		"password: {{ password }}",
+		"password: ${DB_PASSWORD},",
+		"password: $DB_PASSWORD",
+		"AKIAIOSFODNN7EXAMPLE\nAKIAXXXXXXXXXXXXXXXX\n",
+		`ApiKey = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")`,
+		"host, port, user, password = p.hostname, p.port, p.username, p.password",
+		"password = config.password",
+	} {
+		if botImportHasSecret([]byte(s)) {
+			t.Errorf("a stand-in dropped the file: %q", s)
+		}
+	}
+}

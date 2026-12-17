@@ -188,41 +188,73 @@ func ImportReadRefusal(path string) string {
 // placeholderPrefix is what a token shape starts with before its body (the part a key is made of).
 var placeholderPrefix = regexp.MustCompile(`^(?:sk-ant-api\d+-|sk-ant-|sk-proj-|sk-|sk_live_|sk_test_|rk_live_|rk_test_|github_pat_|gh[pousr]_|xox[abprs]-|xapp-\d-|AKIA|ASIA|AIza|whsec_|eyJ)`)
 
-// placeholderFiller is what a made-up key body is built from: runs of x, stars, dots, dashes,
-// zeros and underscores, and the words docs put there ("your_token_here", "example", "redacted").
+// A made-up value says so: it is filler (runs of x, stars, dots, dashes, zeros), or it carries one
+// of the words docs use for a stand-in ("your_token_here", "changeme", "REDACTED") and nothing
+// else but the words a key is named by. A word like "password" or "secret" alone is no marker:
+// "MySecretPassword" is a password.
 var (
-	placeholderWords = strings.NewReplacer(
+	placeholderMarkers = strings.NewReplacer(
 		"your", "", "example", "", "redacted", "", "placeholder", "", "changeme", "", "dummy", "",
-		"fake", "", "sample", "", "token", "", "secret", "", "password", "", "passwd", "", "here",
-		"", "none", "", "null", "", "empty", "", "required", "", "string", "", "value", "", "key", "", "api", "",
+		"fake", "", "sample", "", "here", "",
 	)
-	placeholderChars = strings.NewReplacer("x", "", "*", "", ".", "", "-", "", "_", "", "0", "", "•", "", "<", "", ">", "", "{", "", "}", "", "\"", "", "'", "", "`", "")
-	// A value that is code reading a setting, not the secret: an env reader ("Environment.
-	// GetEnvironmentVariable(...)", "os.environ[...]", "process.env.X"), or a plain chain of names
-	// ("p.password,", "config.api_key") with no digit in it.
-	codeValue    = regexp.MustCompile(`(?i)^(?:""|''|environment\.|os\.environ|os\.getenv|getenv\(|process\.env|system\.getenv|env\[|env\.)|^[A-Za-z_$]{1,3}[,;)}\]]|^[A-Za-z_$]+(?:\.[A-Za-z_$]+)+(?:[,;)}\]]|$)`)
+	placeholderMarker = regexp.MustCompile(`your|example|redacted|placeholder|changeme|dummy|fake|sample|here`)
+	keyNameWords      = strings.NewReplacer("token", "", "secret", "", "password", "", "passwd", "", "key", "", "api", "", "value", "", "id", "")
+	placeholderChars  = strings.NewReplacer("x", "", "*", "", ".", "", "-", "", "_", "", "0", "", "•", "", " ", "")
+
+	// A whole value that is a variable or a template slot: ${VAR}, $VAR (upper case), %VAR%, <name>,
+	// {{name}}. What is inside a <> or {{}} must itself be a stand-in ("<hunter2real>" is not).
+	envVarValue   = regexp.MustCompile(`^(?:\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}\s]*)?\}|\$[A-Z_][A-Z0-9_]*|%[A-Z_][A-Z0-9_]*%)$`)
+	wrappedValue  = regexp.MustCompile(`^(?:<([A-Za-z0-9_. -]+)>|\{\{\s*([A-Za-z0-9_. -]+?)\s*\}\})$`)
+	trailingPunct = regexp.MustCompile(`[,;.]+$`)
+
+	// A value that is code reading a setting, not the secret: an env reader call, a call or index
+	// on a dotted name, a settings object's field, an empty string literal, a minified closing.
+	codeValue = regexp.MustCompile(`^(?:""|''|` +
+		`Environment\.GetEnvironmentVariable\(|os\.environ(?:\.get)?[\[(]|os\.getenv\(|getenv\(|System\.getenv\(|ENV\[|env::var\(|process\.env\.[A-Z_][A-Z0-9_]*|env\.[A-Z_]+(?:[,;)}\]]|$)|` +
+		`[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+[(\[]|` +
+		`(?:config|cfg|settings|opts|options|self|this|args|params|p|c|s)(?:\.[A-Za-z_$][\w$]*)+(?:$|[,;)}\]])|` +
+		`[a-z]{1,2}\}[,;)])`)
 	keywordValue = regexp.MustCompile(`(?is)^[^A-Za-z0-9_]?(?:password|passwd|api[_-]?key|secret[_-]?key)\s*[:=]\s*(\S+)`)
 )
 
-// isPlaceholder reports whether body is made up: nothing but filler is left once the filler
-// characters and the usual placeholder words are taken out (at most two characters of noise stay
-// allowed, for a "1" or an "a" in "xxxx1"). A real key's body is random, so it never reduces so far.
-func isPlaceholder(body string) bool {
-	b := strings.ToLower(body)
-	if strings.HasPrefix(b, "$") || strings.HasPrefix(b, "%") || strings.HasPrefix(b, "<") || strings.HasPrefix(b, "{") || strings.HasPrefix(b, "[") || strings.HasPrefix(b, "(") {
-		return true // ${VAR}, $VAR, %VAR%, <token>, {{token}}, [token]
+// isStandIn reports whether b, lower-cased and without quotes, is a made-up value: only filler, or
+// an explicit marker word with nothing but filler and key-name words around it.
+func isStandIn(b string) bool {
+	b = strings.ToLower(strings.Trim(b, "\"'`"))
+	if len(placeholderChars.Replace(b)) <= 2 {
+		return true
 	}
-	rest := placeholderChars.Replace(placeholderWords.Replace(b))
-	return len(rest) <= 2
+	if !placeholderMarker.MatchString(b) {
+		return false
+	}
+	return len(placeholderChars.Replace(keyNameWords.Replace(placeholderMarkers.Replace(b)))) <= 2
 }
 
-// secretMatchIsPlaceholder: m, one match of Shape, is a made-up key. A private key block never is.
-func secretMatchIsPlaceholder(m string) bool {
+// valueIsStandIn: the value a secret word is given is a stand-in, a variable, a template slot or
+// code reading a setting, as a whole. The text after it is scanned on its own by FindSecret.
+func valueIsStandIn(v string) bool {
+	if codeValue.MatchString(v) {
+		return true
+	}
+	t := trailingPunct.ReplaceAllString(strings.Trim(v, "\"'`"), "")
+	if envVarValue.MatchString(t) {
+		return true
+	}
+	if m := wrappedValue.FindStringSubmatch(t); m != nil {
+		inner := strings.ToLower(m[1] + m[2])
+		// "<password>", "<your-api-key>": nothing but key-name words and stand-in markers.
+		return isStandIn(inner) || len(placeholderChars.Replace(keyNameWords.Replace(placeholderMarkers.Replace(inner)))) <= 2
+	}
+	return isStandIn(trailingPunct.ReplaceAllString(v, ""))
+}
+
+// tokenMatchIsStandIn: m, a token shape's match, is a made-up key. A private key block never is.
+func tokenMatchIsStandIn(m string) bool {
 	if strings.Contains(m, "-----BEGIN") {
 		return false
 	}
 	if kv := keywordValue.FindStringSubmatch(m); kv != nil {
-		return isPlaceholder(kv[1]) || codeValue.MatchString(kv[1])
+		return valueIsStandIn(kv[1])
 	}
 	t := strings.TrimLeft(m, " \t\r\n\"'`([{<=:,;")
 	t = strings.TrimRight(t, " \t\r\n")
@@ -237,22 +269,31 @@ func secretMatchIsPlaceholder(m string) bool {
 	if strings.HasPrefix(t, "eyJ") {
 		body = strings.NewReplacer(".", "").Replace(body)
 	}
-	return isPlaceholder(body)
+	// The AWS shape owns the character after the key; it is no part of the body.
+	if strings.HasPrefix(t, "AKIA") || strings.HasPrefix(t, "ASIA") {
+		body = strings.TrimRight(body, "\n\r\t -,;.:)]}'\"`")
+	}
+	return isStandIn(body)
 }
 
 // FindSecret returns the line (from 1) of the first thing in data that looks like a secret, or 0.
-// A made-up key (ghp_xxxxxxxx, sk-your-key-here, password: <password>, ${TOKEN}) is not one.
+// A made-up key (ghp_xxxxxxxx, sk-your-key-here, password: <password>, ${TOKEN}) is not one. After
+// a match that is let go the scan goes on one character in, so a real key that touches a made-up
+// one (the character a shape takes after it, or a value running into it) is still found.
 func FindSecret(data []byte) int {
-	for _, loc := range Shape.FindAllIndex(data, -1) {
-		m := string(data[loc[0]:loc[1]])
-		if secretMatchIsPlaceholder(m) {
-			continue
+	for off := 0; off < len(data); {
+		loc := Shape.FindIndex(data[off:])
+		if loc == nil {
+			return 0
 		}
-		start := loc[0]
-		if data[start] == '\n' && start+1 < len(data) {
-			start++ // the character before the key shape was the line break
+		start, end := off+loc[0], off+loc[1]
+		if !tokenMatchIsStandIn(string(data[start:end])) {
+			if data[start] == '\n' && start+1 < len(data) {
+				start++ // the character before the key shape was the line break
+			}
+			return 1 + strings.Count(string(data[:start]), "\n")
 		}
-		return 1 + strings.Count(string(data[:start]), "\n")
+		off = start + 1
 	}
 	return 0
 }
