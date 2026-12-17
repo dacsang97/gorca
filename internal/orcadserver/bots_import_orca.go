@@ -7,6 +7,7 @@ package orcadserver
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -20,7 +21,7 @@ import (
 )
 
 const (
-	botImportMaxFileBytes  = 1 << 20
+	botImportMaxFileBytes  = 2 << 20
 	botImportMaxTotalBytes = 20 << 20
 	botImportMaxFiles      = 2000
 )
@@ -163,9 +164,16 @@ func botImportSkip(rel string, isDir bool) bool {
 // botImportSecretText matches key material and well-known token shapes (the shared patterns).
 var botImportSecretText = botsecret.Shape
 
+// botImportSecretLine is the line (from 1) of the first thing in a file that looks like a secret,
+// or 0. A made-up key (ghp_xxxxxxxx, "your_token_here", ${TOKEN}) is not one; a real-looking one
+// still is, and the whole file is then left out.
+func botImportSecretLine(data []byte) int {
+	return botsecret.FindSecret(data)
+}
+
 // botImportHasSecret reports whether a file's content looks like it holds a secret.
 func botImportHasSecret(data []byte) bool {
-	return botImportSecretText.Match(data)
+	return botImportSecretLine(data) != 0
 }
 
 // botImportAllowed lists what an import copies: the soul, memory notes and skills.
@@ -241,8 +249,9 @@ func readOrcaBotHome(src string) (botImportResult, error) {
 		case readErr != nil || total+int64(len(data)) > botImportMaxTotalBytes:
 			res.Skipped = append(res.Skipped, p+" (unreadable or too large)")
 			return nil
-		case botImportHasSecret(data):
-			res.Skipped = append(res.Skipped, p+" (looks like it holds a secret)")
+		}
+		if line := botImportSecretLine(data); line != 0 {
+			res.Skipped = append(res.Skipped, fmt.Sprintf("%s: line %d looks like a secret", p, line))
 			return nil
 		}
 		total += int64(len(data))

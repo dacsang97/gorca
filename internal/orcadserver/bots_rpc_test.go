@@ -452,8 +452,7 @@ func TestBotsOrcaImportNeverWritesOrcaAndCopiesOnlySafeFiles(t *testing.T) {
 		"memory/linked-dir (link)", "memory/linked.md (link)", "tools.json", "bot.json",
 		"skills/triage/id_rsa", "skills/triage/.npmrc", "skills/triage/.netrc", "skills/triage/.pypirc",
 		"skills/triage/cert.p12", "skills/triage/kubeconfig",
-		"skills/triage/notes.md (looks like it holds a secret)", "memory/aws.md (looks like it holds a secret)",
-		"memory/pk.md (looks like it holds a secret)",
+		"skills/triage/notes.md: line ", "memory/aws.md: line ", "memory/pk.md: line ",
 	} {
 		if !strings.Contains(skipped, w) {
 			t.Fatalf("skipped %q does not list %q", skipped, w)
