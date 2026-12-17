@@ -195,7 +195,7 @@ func TestBotsMobileStubShapes(t *testing.T) {
 		e.wantErr(t, m, map[string]any{"botId": "b"}, "not_found")
 	}
 	choices := e.mustCall(t, "bots.agentChoices", nil)
-	if got := choices["agents"].([]any); len(got) != 2 || got[0] != "claude" || got[1] != "codex" {
+	if got := choices["agents"].([]any); len(got) != 3 || got[0] != "claude" || got[1] != "codex" || got[2] != "omp" {
 		t.Fatalf("agentChoices: %v", choices)
 	}
 }

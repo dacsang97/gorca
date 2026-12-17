@@ -31,7 +31,7 @@ const (
 )
 
 // botAgents are the agents a GOrca bot can run on: the ones GOrca's structured sessions support.
-var botAgents = []string{"claude", "codex"}
+var botAgents = []string{"claude", "codex", "omp"}
 
 type botRecord = map[string]any
 
@@ -154,10 +154,17 @@ func (s *runtimeServer) mutateBotDomains(ctx context.Context, fn func(d *botDoma
 
 // ---------- names and folders ----------
 
-var botFolderUnsafe = regexp.MustCompile(`[^a-z0-9]+`)
+var (
+	botFolderUnsafe = regexp.MustCompile(`[^a-z0-9]+`)
+	// Word boundaries inside a run of letters: "overLord", "v2Bot" and "HTTPServer".
+	botFolderLowerUpper = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+	botFolderAcronym    = regexp.MustCompile(`([A-Z]+)([A-Z][a-z])`)
+)
 
-// botFolderSlug is Orca's folder shape: lowercase words joined by single dashes.
+// botFolderSlug is Orca's folder shape: words (split at camelCase boundaries) lowercased and
+// joined by single dashes, so "OverLord" is "over-lord".
 func botFolderSlug(name string) string {
+	name = botFolderAcronym.ReplaceAllString(botFolderLowerUpper.ReplaceAllString(name, "$1-$2"), "$1-$2")
 	slug := strings.Trim(botFolderUnsafe.ReplaceAllString(strings.ToLower(name), "-"), "-")
 	if len(slug) > 48 {
 		slug = strings.Trim(slug[:48], "-")
@@ -204,6 +211,11 @@ func botNameTaken(bots []botRecord, name, exceptID string) bool {
 		}
 	}
 	return false
+}
+
+// botAgentsText is "claude, codex or omp".
+func botAgentsText() string {
+	return strings.Join(botAgents[:len(botAgents)-1], ", ") + " or " + botAgents[len(botAgents)-1]
 }
 
 func isBotAgent(agent string) bool {

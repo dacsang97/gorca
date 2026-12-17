@@ -439,6 +439,7 @@ const (
 	botToolArgsNote    = "Put keys in the tool's env in Orca (kept private), never in its arguments: arguments are shown to its owner and run as written."
 	botToolFetchNote   = "Orca calls the tool's address, and the https sign-in addresses its own metadata names, to sign it in and to reach it."
 	codexHostMcpNote   = "codex loads its owner's own MCP servers for every chat; a codex bot always gets them."
+	ompNoMcpNote       = "omp bots run with omp's own file and shell tools only (no MCP servers, owner's or the bot's own); that keeps what they may do under the bot's permission mode."
 )
 
 // toolView is a tool as an answer shows it: never its credentials or env values. The bot's own
@@ -499,7 +500,7 @@ func (s *runtimeServer) botsToolsList(ctx context.Context, raw json.RawMessage) 
 	for _, t := range tools {
 		own = append(own, s.toolView(t, secrets, who))
 	}
-	host := botHostMcpServers(b) || agent == "codex"
+	host := (botHostMcpServers(b) && agent != "omp") || agent == "codex"
 	inherited := []map[string]any{}
 	if host {
 		for _, n := range ownerMcpServerNames(agent) {
@@ -509,6 +510,9 @@ func (s *runtimeServer) botsToolsList(ctx context.Context, raw json.RawMessage) 
 	out := map[string]any{"own": own, "inherited": inherited, "agent": agent, "hostMcpServers": host, "problems": s.toolProblems(tools, secrets)}
 	if agent == "codex" {
 		out["hostMcpNote"] = codexHostMcpNote
+	}
+	if agent == "omp" {
+		out["hostMcpNote"] = ompNoMcpNote
 	}
 	return out, nil
 }
@@ -951,6 +955,9 @@ func (s *runtimeServer) botsToolsSetHostMcpServers(ctx context.Context, raw json
 	out := map[string]any{"hostMcpServers": *on}
 	if botString(b, "agent") == "codex" {
 		out["note"] = codexHostMcpNote
+	}
+	if botString(b, "agent") == "omp" {
+		out["note"] = ompNoMcpNote
 	}
 	return out, nil
 }

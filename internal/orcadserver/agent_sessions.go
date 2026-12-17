@@ -344,7 +344,7 @@ type agentRenderItem struct {
 type pendingPromptState struct {
 	ItemID        string          `json:"itemId"`
 	Kind          string          `json:"kind"`     // "approval" | "question"
-	Provider      string          `json:"provider"` // "claude" | "codex"
+	Provider      string          `json:"provider"` // "claude" | "codex" | "omp"
 	RequestID     string          `json:"requestId"`
 	CodexRPCID    json.RawMessage `json:"codexRpcId,omitempty"`
 	ToolName      string          `json:"toolName,omitempty"`
@@ -882,7 +882,7 @@ func (m *agentSessionManager) sleepWorkspaceSession(ctx context.Context, workspa
 	}
 	offset := rec.AppliedRelayBytes
 	hasToolToken := rec.ToolToken != ""
-	resumable := (rec.Agent == "claude" && rec.ProviderSessionID != "") ||
+	resumable := ((rec.Agent == "claude" || rec.Agent == "omp") && rec.ProviderSessionID != "") ||
 		(rec.Agent == "codex" && rec.CodexThreadID != "")
 	m.mu.Unlock()
 
@@ -2005,6 +2005,8 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 					"request":    map[string]any{"subtype": "interrupt"},
 				})
 				_ = sendRelayStdinOrKill(ctx, relayDir, string(ctrl), false)
+			} else if agent == "omp" {
+				_ = sendRelayStdinOrKill(ctx, relayDir, `{"type":"abort"}`, false)
 			} else if codexTurnID != "" {
 				interruptCodexTurn(ctx, relayDir, threadID, codexTurnID)
 			}
@@ -2309,7 +2311,15 @@ func (m *agentSessionManager) resolvePromptResponse(
 
 	// Relay response to the live provider child!
 	relayDir := filepath.Join(m.relayRoot, env.SessionID)
-	if promptCopy.Provider == "claude" {
+	if promptCopy.Provider == "omp" {
+		var opts []string
+		if raw, ok := promptCopy.OriginalInput["options"].([]any); ok {
+			for _, o := range raw {
+				opts = append(opts, fmt.Sprint(o))
+			}
+		}
+		_ = sendRelayStdinOrKill(ctx, relayDir, ompPromptResolution(promptCopy.RequestID, opts, optionID), false)
+	} else if promptCopy.Provider == "claude" {
 		var innerResp map[string]any
 		lowerOpt := strings.ToLower(optionID)
 		if promptCopy.Kind == "question" {
@@ -2694,6 +2704,13 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 		}
 		m.mu.Unlock()
 	}
+	if agent == "omp" {
+		extra, oErr := m.ompLaunchExtra(relayDir, permOpt, sessionID)
+		if oErr != nil {
+			return oErr
+		}
+		args = append(args, extra...)
+	}
 	if readOnly {
 		if args = lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, cwd, m.server.root); args == nil {
 			return fmt.Errorf("look around runs on claude bots for now")
@@ -2778,6 +2795,10 @@ func (m *agentSessionManager) writeTurnInputToRelay(ctx context.Context, session
 			"uuid":               msgID,
 		})
 		return sendRelayStdinOrKill(ctx, relayDir, string(userFrame), false)
+	}
+
+	if agent == "omp" {
+		return sendRelayStdinOrKill(ctx, relayDir, ompPromptFrame(msgID, fullPrompt), false)
 	}
 
 	// Each new app-server must attach its own thread before accepting turns.
@@ -2990,6 +3011,8 @@ func (m *agentSessionManager) drainRelaySpoolOnce(sessionID, spoolPath string, r
 			live := offset >= replayBytes
 			if agent == "claude" {
 				m.applyClaudeRelayLine(sessionID, trimmed, live)
+			} else if agent == "omp" {
+				m.applyOmpRelayLine(sessionID, trimmed, live)
 			} else {
 				m.applyCodexRelayLine(sessionID, trimmed, live)
 			}
@@ -4810,6 +4833,9 @@ func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string
 		}
 	}
 	var args []string
+	if agent == "omp" {
+		return ompBotArgs(modelOpt, effortOpt, permOpt, addDirs)
+	}
 	if agent == "claude" {
 		args = []string{
 			"--output-format", "stream-json",

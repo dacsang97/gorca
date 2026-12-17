@@ -373,7 +373,12 @@ func reserveBotHome(botsRoot, name string) (folder, home string, err error) {
 	return "", "", errors.New("no free bot folder name")
 }
 
-// soulSpecialty is SOUL.md's first paragraph that is not a heading or the starter line.
+// botPurposeMax is how long a bot's purpose line is (Orca's own cut).
+const botPurposeMax = 120
+
+// soulSpecialty is a bot's purpose as Orca shows it: SOUL.md's first paragraph that is not a
+// heading or the starter line, on one line, cut at 120 characters with an ellipsis. A bot has
+// no purpose field of its own; `--purpose` is written into SOUL.md.
 func soulSpecialty(soul string) string {
 	for _, para := range strings.Split(strings.ReplaceAll(soul, "\r\n", "\n"), "\n\n") {
 		p := strings.Join(strings.Fields(para), " ")
@@ -383,7 +388,15 @@ func soulSpecialty(soul string) string {
 		if strings.HasPrefix(p, "Describe ") && strings.HasSuffix(p, "here: what it is for, how it talks, and what it must never do.") {
 			return ""
 		}
-		return p
+		r := []rune(p)
+		if len(r) <= botPurposeMax {
+			return p
+		}
+		cut := string(r[:botPurposeMax-1])
+		if i := strings.LastIndex(cut, " "); i > 60 {
+			cut = cut[:i]
+		}
+		return strings.TrimRight(cut, " ") + "…"
 	}
 	return ""
 }

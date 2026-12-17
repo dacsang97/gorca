@@ -1280,7 +1280,15 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 			// As in Orca: a reply goes to the place that woke the bot, an Orca chat or a connector's.
 			return "connector.reply", p, nil, nil
 		case "bot create":
-			if app, ok := p["import"].(string); ok {
+			// --import <app> names where the old bot lives; a folder (--import-path) or --import-agent
+			// alone is an Orca bot's home.
+			app, hasApp := p["import"].(string)
+			_, hasPath := p["importPath"].(string)
+			_, hasAgent := p["importAgent"].(string)
+			if !hasApp && (hasPath || hasAgent) {
+				app, hasApp = "orca", true
+			}
+			if hasApp {
 				from := map[string]any{"app": app}
 				if v, ok := p["importPath"].(string); ok {
 					from["path"] = v
