@@ -16,8 +16,10 @@ import (
 	"time"
 )
 
-const orcaFixtureRevision = "37c811a2175df2c19589a8086fbd7bb2012c929b"
-const orcaFixtureDirectory = "src/main/runtime/__fixtures__"
+const (
+	orcaFixtureRevision  = "37c811a2175df2c19589a8086fbd7bb2012c929b"
+	orcaFixtureDirectory = "src/main/runtime/__fixtures__"
+)
 
 // TestOrcaFixtureParity evaluates original Orca captures in both V8 and the
 // embedded pure-Go runtime. ORCA_REF_DIR supplies Git objects and installed
@@ -118,7 +120,7 @@ func extractOrcaFixtures(t *testing.T, ctx context.Context, ref string) string {
 	reader := tar.NewReader(bytes.NewReader(data))
 	for {
 		entry, err := reader.Next()
-		if err == io.EOF {
+		if errors.Is(err, io.EOF) {
 			return dir
 		}
 		if err != nil {

@@ -43,8 +43,12 @@ func terminalIdleInput(sess ptyhost.Session, screen visibleTerminalSnapshot, age
 		}
 		if json.Unmarshal([]byte(raw), &osc) == nil && osc.State != "" {
 			age := evidenceAge(now, screen.StatusAtMS)
-			in.Osc = &tuiidle.OSC{State: osc.State, AgeMS: age, Boundary: osc.SessionBoundary,
-				ProgramAtRest: osc.State == "done" || osc.State == "idle"}
+			in.Osc = &tuiidle.OSC{
+				State:         osc.State,
+				AgeMS:         age,
+				Boundary:      osc.SessionBoundary,
+				ProgramAtRest: osc.State == "done" || osc.State == "idle",
+			}
 			if agent == "antigravity" && osc.State == "blocked" && osc.Kind == "auth" && age >= 0 {
 				in.Osc.SignInAgeMS = &age
 			}
