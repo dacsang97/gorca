@@ -4,6 +4,7 @@
 package botsecret
 
 import (
+	"bytes"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -203,8 +204,8 @@ var (
 
 	// A whole value that is a variable or a template slot: ${VAR}, $VAR (upper case), %VAR%, <name>,
 	// {{name}}. What is inside a <> or {{}} must itself be a stand-in ("<hunter2real>" is not).
-	envVarValue   = regexp.MustCompile(`^(?:\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}\s]*)?\}|\$[A-Z_][A-Z0-9_]*|%[A-Z_][A-Z0-9_]*%)$`)
-	wrappedValue  = regexp.MustCompile(`^(?:<([A-Za-z0-9_. -]+)>|\{\{\s*([A-Za-z0-9_. -]+?)\s*\}\})$`)
+	envVarValue   = regexp.MustCompile(`^(?:\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}\s]*)?\}|\$[A-Z_][A-Z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%)$`)
+	wrappedValue  = regexp.MustCompile(`^(?:<([A-Za-z0-9_. -]+)>|\{\{\s*([A-Za-z0-9_. -]+?)\s*\}\}|\[([A-Za-z_ -]+)\])$`)
 	trailingPunct = regexp.MustCompile(`[,;.]+$`)
 
 	// A value that is code reading a setting, not the secret: an env reader call, a call or index
@@ -241,7 +242,7 @@ func valueIsStandIn(v string) bool {
 		return true
 	}
 	if m := wrappedValue.FindStringSubmatch(t); m != nil {
-		inner := strings.ToLower(m[1] + m[2])
+		inner := strings.ToLower(m[1] + m[2] + m[3])
 		// "<password>", "<your-api-key>": nothing but key-name words and stand-in markers.
 		return isStandIn(inner) || len(placeholderChars.Replace(keyNameWords.Replace(placeholderMarkers.Replace(inner)))) <= 2
 	}
@@ -276,6 +277,40 @@ func tokenMatchIsStandIn(m string) bool {
 	return isStandIn(body)
 }
 
+// envReaderValue: a value that reads an environment variable. What stands after it on the line may
+// still hold the real secret, as a default ("os.getenv("PW", "hunter2real9")").
+var (
+	envReaderValue = regexp.MustCompile(`^(?:Environment\.GetEnvironmentVariable\(|os\.environ|os\.getenv|getenv\(|System\.getenv\(|ENV\[|env::var\(|process\.env\.)`)
+	quotedLiteral  = regexp.MustCompile(`["']([^"'\s]{8,})["']`)
+)
+
+// envDefaultHoldsSecret: the rest of the line after an env reader has a quoted literal of eight
+// or more characters that mixes letters and digits.
+func envDefaultHoldsSecret(data []byte, start int) bool {
+	end := start + 240
+	if nl := bytes.IndexByte(data[start:], '\n'); nl >= 0 && start+nl < end {
+		end = start + nl
+	}
+	if end > len(data) {
+		end = len(data)
+	}
+	for _, m := range quotedLiteral.FindAllSubmatch(data[start:end], -1) {
+		hasLetter, hasDigit := false, false
+		for _, c := range m[1] {
+			switch {
+			case c >= '0' && c <= '9':
+				hasDigit = true
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+				hasLetter = true
+			}
+		}
+		if hasLetter && hasDigit {
+			return true
+		}
+	}
+	return false
+}
+
 // FindSecret returns the line (from 1) of the first thing in data that looks like a secret, or 0.
 // A made-up key (ghp_xxxxxxxx, sk-your-key-here, password: <password>, ${TOKEN}) is not one. After
 // a match that is let go the scan goes on one character in, so a real key that touches a made-up
@@ -287,7 +322,9 @@ func FindSecret(data []byte) int {
 			return 0
 		}
 		start, end := off+loc[0], off+loc[1]
-		if !tokenMatchIsStandIn(string(data[start:end])) {
+		m := string(data[start:end])
+		kv := keywordValue.FindStringSubmatch(m)
+		if !tokenMatchIsStandIn(m) || (kv != nil && envReaderValue.MatchString(kv[1]) && envDefaultHoldsSecret(data, start)) {
 			if data[start] == '\n' && start+1 < len(data) {
 				start++ // the character before the key shape was the line break
 			}

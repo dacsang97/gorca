@@ -833,6 +833,43 @@ func TestBotAutomationResultReachesACappedHomeChat(t *testing.T) {
 	e.waitTurnIn(t, e.alphaHome, "Digest: quiet.")
 }
 
+// A run whose message is already a turn in the chat, behind a lane another run holds, is followed
+// as it is: not interrupted (the prompt ran), and the lane stays the other run's.
+func TestBotRunAlreadyRunBehindABusyLaneIsFollowedWithoutTheLane(t *testing.T) {
+	e := newMailEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	svc := e.srv.ensureAutomations()
+	pid := e.srv.catalog.currentStore().ActiveProfileID()
+	by := time.Now().Add(time.Hour)
+	id := e.mustAuto(t, "automation.create", map[string]any{
+		"name": "Ran", "prompt": "Ran prompt.",
+		"bot": map[string]any{"botId": e.alpha, "runsIn": "chat"}, "once": map[string]any{"by": by.UnixMilli()},
+	})["automation"].(map[string]any)["id"].(string)
+	at := by.Add(time.Minute).UnixMilli()
+	e.saveRun(t, AutomationRun{ID: "run-ran-1", AutomationID: id, Status: "dispatched", Trigger: "scheduled", SessionKind: "chat", ChatSessionID: &e.alphaHome, ScheduledFor: at, CreatedAt: at})
+	e.m.mu.Lock()
+	e.m.sessions[e.alphaHome].Items = append(e.m.sessions[e.alphaHome].Items, &agentRenderItem{ID: botRunMessageID("run-ran-1"), Kind: "user", TurnID: "turn-ran"})
+	e.m.mu.Unlock()
+	lane := svc.getOrCreateLane(id)
+	lane.mu.Lock()
+	lane.activeRunID = "run-other"
+	lane.mu.Unlock()
+	svc.reconcileStrandedRuns(ctx, pid)
+	got := runsOf(e, t, id)
+	if len(got) != 1 || got[0].Status != "dispatched" || got[0].ErrorCode == botRunInterrupted {
+		t.Fatalf("a run whose prompt already ran was interrupted: %+v", got)
+	}
+	cancel() // stops what it follows
+	time.Sleep(50 * time.Millisecond)
+	lane.mu.Lock()
+	holder := lane.activeRunID
+	lane.mu.Unlock()
+	if holder != "run-other" {
+		t.Fatalf("the lane went to %q", holder)
+	}
+}
+
 func runsOf(e *mailEnv, t *testing.T, id string) []AutomationRun {
 	_, runs := e.savedAutomations(t)
 	var out []AutomationRun

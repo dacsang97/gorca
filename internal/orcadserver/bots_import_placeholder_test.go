@@ -108,6 +108,17 @@ func TestImportReadsPlaceholderFilesAndReportsRealSecretsByLine(t *testing.T) {
 
 // Each of these held a real secret the relaxed filter once let through.
 func TestImportFilterFailsClosedOnSecretsNextToStandIns(t *testing.T) {
+	// Two AKIA keys in a row: a made-up one, then a real one.
+	for _, sep := range []string{"\n", " ", "\r\n", ", "} {
+		in := "AKIAIOSFODNN7EXAMPLE" + sep + "AKIA" + "ABCDEFGHIJKLMNOP"
+		want := 1
+		if strings.Contains(sep, "\n") {
+			want = 2
+		}
+		if got := botsecret.FindSecret([]byte(in)); got != want {
+			t.Errorf("two AKIA keys %q: line %d, want %d", in, got, want)
+		}
+	}
 	ghp := "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789"
 	akia := "AKIA" + "ABCDEFGHIJKLMNOP"
 	for _, s := range []string{
@@ -140,6 +151,17 @@ func TestImportFilterFailsClosedOnSecretsNextToStandIns(t *testing.T) {
 		"password: abc,def1234",
 		"password: Secret1(x",
 		"password: environment.hunter2",
+		"password: correct.horse.battery.staple",
+		"password: abc.def",
+		// near misses of a wrapper or a variable
+		"password: $uperS3cretPass!",
+		"password: (Tr0ub4dor&3)",
+		"password: %s3cr3tV4lue9",
+		"password: [Tr0ub4dor&3x]",
+		"password=$6$rounds$abcdefghijklmnopqrstuvwxyz0123456789",
+		// a real default after an env reader
+		`password = os.getenv("PW", "hunter2real9")`,
+		`api_key = os.environ.get("K") or "AbCdEf123456real"`,
 	} {
 		if !botImportHasSecret([]byte(s)) {
 			t.Errorf("a secret was kept: %q", s)
@@ -156,6 +178,9 @@ func TestImportFilterFailsClosedOnSecretsNextToStandIns(t *testing.T) {
 		`ApiKey = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY")`,
 		"host, port, user, password = p.hostname, p.port, p.username, p.password",
 		"password = config.password",
+		"password: [REDACTED]",
+		"password: %DB_PASSWORD%",
+		`password = os.getenv("DB_PASSWORD", "changeme")`,
 	} {
 		if botImportHasSecret([]byte(s)) {
 			t.Errorf("a stand-in dropped the file: %q", s)
