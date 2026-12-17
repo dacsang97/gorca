@@ -155,11 +155,11 @@ type State struct {
 	Err         string
 	Unavailable string // why this machine's bots can't be managed from here
 	Busy        map[string]bool
-	Revealed    map[string]string // hook id -> key shown this once
-	NewKeys     map[string]string // hook id -> generated key shown this once
-	KeysShownAt time.Time         // when the newest of those was shown
-	HasDesktop  bool              // orcad knows this GOrca as the owner's app (else: the phone does these)
-	Applied     uint64            // the newest refresh taken in, so an older one never overwrites it
+	Revealed    map[string]string    // hook id -> key shown this once
+	NewKeys     map[string]string    // hook id -> generated key shown this once
+	KeysShownAt map[string]time.Time // hook id -> when its key was shown
+	IsDesktop   bool                 // orcad knows this GOrca as the owner's app (else: the phone does these)
+	Applied     uint64               // the newest refresh taken in, so an older one never overwrites it
 
 	NameDraft      string
 	NameDraftFor   string
@@ -266,7 +266,7 @@ func (s *State) ExpireKeys(now time.Time) bool {
 // pages (items, tools, webhooks) were reloaded; Automations and Listener are read once for all.
 type Refresh struct {
 	Seq         uint64
-	HasDesktop  bool
+	IsDesktop   bool
 	Bots        []Bot
 	Details     map[string]*Detail
 	Automations map[string][]Automation // by bot; nil when not read

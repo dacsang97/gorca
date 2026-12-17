@@ -103,7 +103,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	var list struct {
 		Bots        []map[string]any `json:"bots"`
 		BotsEnabled bool             `json:"botsEnabled"`
-		HasDesktop  *bool            `json:"hasDesktop"`
+		IsDesktop   *bool            `json:"isDesktop"`
 	}
 	err := a.botsCall(botsCallTimeout, "bots.list", map[string]any{}, &list)
 	if err != nil {
