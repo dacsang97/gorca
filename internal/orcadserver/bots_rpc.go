@@ -40,36 +40,27 @@ func emptyReadStub(shape map[string]any) func() map[string]any {
 // botsMobileReadStubs: read methods Orca Mobile calls, with their empty results until each lands.
 // List from research.md §9; P1's phone check confirms it.
 var botsMobileReadStubs = map[string]func() map[string]any{
-	"bots.chatTree":             emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
-	"bots.chats.own":            emptyReadStub(map[string]any{"chats": []any{}}),
-	"bots.chats.search":         emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
-	"bots.chats.unseen":         emptyReadStub(map[string]any{"unseen": map[string]any{}}),
-	"bots.access.list":          emptyReadStub(map[string]any{"ok": true, "value": []any{}}),
-	"bots.share.status":         emptyReadStub(map[string]any{"shares": []any{}}),
-	"bots.offer.lookup":         emptyReadStub(map[string]any{"offer": nil}),
-	"bots.offer.reservation":    emptyReadStub(map[string]any{"reservation": nil}),
+	"bots.chatTree":     emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
+	"bots.chats.own":    emptyReadStub(map[string]any{"chats": []any{}}),
+	"bots.chats.search": emptyReadStub(map[string]any{"chats": []any{}, "people": []any{}}),
+	"bots.chats.unseen": emptyReadStub(map[string]any{"unseen": map[string]any{}}),
+
 	"bots.composio.connections": emptyReadStub(map[string]any{"connections": []any{}}),
 
 	"bots.skillProjects.scan": emptyReadStub(map[string]any{"projects": []any{}}),
 }
 
 // botsMobileNotFoundReads read one named thing; with nothing built there is nothing to find.
-var botsMobileNotFoundReads = map[string]bool{
-	"bots.share.view": true,
-}
+var botsMobileNotFoundReads = map[string]bool{}
 
 // botsMobileWriteStubs: write methods Orca Mobile calls that later phases build. Never {"ok":true}.
 var botsMobileWriteStubs = map[string]bool{
 	"bots.sendRunAgain": true, "bots.kickoff.retry": true,
 	"bots.items.owner.mark": true,
-	"bots.takeOver":         true, "bots.offer.answer": true, "bots.access.decide": true, "bots.access.redeem": true,
-	"bots.offer.reserve": true, "bots.offer.create": true, "bots.offer.abandon": true,
-	"bots.offer.settle": true,
+	"bots.takeOver":         true,
 	// Mobile-allowed methods of connectors and features GOrca has not built (or dropped): sign-ins,
 	// setup and status reads with no honest empty answer refuse too.
 	"bots.chats.seen": true,
-
-	"bots.share.prepare": true, "bots.share.publish": true, "bots.share.review": true, "bots.share.stop": true,
 }
 
 // botsBuiltWrites are the writes P1 implements; they too need the switch on.
@@ -78,6 +69,13 @@ var botsBuiltWrites = map[string]bool{
 	"bots.import.orca": true, "bots.chat.open": true, "bots.home.restore": true,
 	"bots.chat.reset": true, "bots.chats.open": true, "bots.session.start": true,
 	"bots.avatar.upload": true,
+	// Phase 4: real access, local share, offer and phone access writes.
+	"bots.access.decide": true, "bots.access.redeem": true,
+	"bots.share.prepare": true, "bots.share.publish": true, "bots.share.review": true, "bots.share.stop": true,
+	"bots.offer.answer": true, "bots.offer.reserve": true, "bots.offer.create": true,
+	"bots.offer.abandon": true, "bots.offer.settle": true,
+	"bots.createOffer": true, "bots.connector.offer": true,
+	"bots.shared.phoneProvision": true, "bots.shared.phoneAccept": true, "bots.shared.phoneDecline": true,
 }
 
 func errBotsDisabled() *orcarpc.RPCError {
@@ -342,6 +340,73 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 			out, err = s.botsImportRoots(ctx, req.Params)
 		}
 		return wrapBots(out, err)
+	case "bots.access.list", "bots.access.decide", "bots.access.redeem",
+		"bots.share.prepare", "bots.share.publish", "bots.share.review", "bots.share.status", "bots.share.stop", "bots.share.view",
+		"bots.offer.abandon", "bots.offer.answer", "bots.offer.create", "bots.offer.lookup",
+		"bots.offer.reservation", "bots.offer.reserve", "bots.offer.settle", "bots.offer.list",
+		"bots.createOffer", "bots.connector.offer",
+		"bots.shared.phoneList", "bots.shared.phoneProvision", "bots.shared.phoneAccept", "bots.shared.phoneDecline":
+		if !enabled && m != "bots.access.list" {
+			return nil, errBotsDisabled(), true
+		}
+		var out any
+		var err error
+		switch m {
+		case "bots.access.list":
+			out, err = s.botsAccessList(ctx)
+		case "bots.access.decide":
+			out, err = s.botsAccessDecide(ctx, req.Params)
+		case "bots.access.redeem":
+			out, err = s.botsAccessRedeem(ctx, req.Params)
+		case "bots.share.prepare":
+			out, err = s.botsSharePrepare(ctx, req.Params)
+		case "bots.share.publish":
+			out, err = s.botsSharePublish(ctx, req.Params)
+		case "bots.share.review":
+			out, err = s.botsShareReview(ctx, req.Params)
+		case "bots.share.status":
+			out, err = s.botsShareStatus(ctx, req.Params)
+		case "bots.share.stop":
+			out, err = s.botsShareStop(ctx, req.Params)
+		case "bots.share.view":
+			out, err = s.botsShareView(ctx, req.Params)
+		case "bots.offer.abandon":
+			out, err = s.botsOfferAbandon(ctx, req.Params)
+		case "bots.offer.answer":
+			out, err = s.botsOfferAnswer(ctx, req.Params)
+		case "bots.offer.create":
+			out, err = s.botsOfferCreate(ctx, req.Params)
+		case "bots.offer.lookup":
+			out, err = s.botsOfferLookup(ctx, req.Params)
+		case "bots.offer.reservation":
+			out, err = s.botsOfferReservation(ctx, req.Params)
+		case "bots.offer.reserve":
+			out, err = s.botsOfferReserve(ctx, req.Params)
+		case "bots.offer.settle":
+			out, err = s.botsOfferSettle(ctx, req.Params)
+		case "bots.offer.list":
+			out, err = s.botsOfferList(ctx, req.Params)
+		case "bots.createOffer":
+			out, err = s.botsCreateOffer(ctx, req.Params)
+		case "bots.connector.offer":
+			// Phase 4's bot-initiated offer carries the bot chat (callerSessionId/callerToolToken);
+			// Phase 3's owner/CLI Connect offer carries botId. Both record an offer without
+			// connecting anything.
+			if botOfferHasCaller(req.Params) {
+				out, err = s.botsConnectorOffer(ctx, req.Params)
+			} else {
+				out, err = s.connectorOffer(ctx, req.Params)
+			}
+		case "bots.shared.phoneList":
+			out, err = s.botsSharedPhoneList(ctx, req.Params)
+		case "bots.shared.phoneProvision":
+			out, err = s.botsSharedPhoneProvision(ctx, req.Params)
+		case "bots.shared.phoneAccept":
+			out, err = s.botsSharedPhoneAnswer(ctx, req.Params, true)
+		case "bots.shared.phoneDecline":
+			out, err = s.botsSharedPhoneAnswer(ctx, req.Params, false)
+		}
+		return wrapBots(out, err)
 	case "bots.connectors":
 		if !enabled {
 			return nil, errBotsDisabled(), true
@@ -515,6 +580,7 @@ type botCreateParams struct {
 	Avatar         json.RawMessage `json:"avatar"`
 	AvatarColor    json.RawMessage `json:"avatarColor"`
 	Offer          json.RawMessage `json:"offer"`
+	FromOffer      json.RawMessage `json:"fromOffer"`
 	ImportedFrom   json.RawMessage `json:"importedFrom"`
 }
 
@@ -523,8 +589,53 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 	if len(raw) > 0 && json.Unmarshal(raw, &p) != nil {
 		return nil, botErr("invalid_argument", "Invalid bot payload")
 	}
+	// New bots need the owner: an agent or bot may only propose one (bots.createOffer), never
+	// create it directly.
+	if _, err := s.itemOwnerCall(ctx, raw); err != nil {
+		return nil, err
+	}
 	if len(p.Offer) > 0 && string(p.Offer) != "false" && string(p.Offer) != "null" {
 		return nil, botErr("not_supported_yet", "Bot offers are not supported in GOrca yet")
+	}
+	// A Create bot card the owner confirmed: owner-only (a bot cannot create another bot), and the
+	// proposal fills in whatever the owner's client did not edit.
+	fromOfferBotID, fromOfferID := "", ""
+	if len(p.FromOffer) > 0 && string(p.FromOffer) != "null" && string(p.FromOffer) != "false" {
+		if _, err := s.itemOwnerCall(ctx, raw); err != nil {
+			return nil, err
+		}
+		var fo struct {
+			BotID   string `json:"botId"`
+			OfferID string `json:"offerId"`
+		}
+		if json.Unmarshal(p.FromOffer, &fo) != nil || strings.TrimSpace(fo.BotID) == "" || strings.TrimSpace(fo.OfferID) == "" {
+			return nil, botErr("invalid_argument", "fromOffer needs botId and offerId")
+		}
+		row, err := s.loadBotOffer(ctx, fo.BotID, fo.OfferID)
+		if err != nil {
+			return nil, err
+		}
+		if row.Kind != "create" || (row.Status != "offered" && row.Status != "reserved") {
+			return nil, botErr("not_found", "That bot offer is no longer open")
+		}
+		var proposal map[string]any
+		_ = json.Unmarshal([]byte(row.ProposalJSON), &proposal)
+		if strings.TrimSpace(p.Name) == "" {
+			if v, _ := proposal["name"].(string); v != "" {
+				p.Name = v
+			}
+		}
+		if strings.TrimSpace(p.Purpose) == "" {
+			if v, _ := proposal["purpose"].(string); v != "" {
+				p.Purpose = v
+			}
+		}
+		if strings.TrimSpace(p.Agent) == "" {
+			if v, _ := proposal["agent"].(string); v != "" {
+				p.Agent = v
+			}
+		}
+		fromOfferBotID, fromOfferID = fo.BotID, fo.OfferID
 	}
 	// A bot made to take over another app's bot (P14): the owner's, and only from a folder the
 	// sources found (checked before the bots lock: it reads the bots).
@@ -634,7 +745,18 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 	if err := s.homeAndSaveBotLocked(ctx, root, b, seeded, true); err != nil {
 		return nil, err
 	}
+	if fromOfferID != "" {
+		botID := botString(b, "id")
+		if db, dbErr := s.botItemsDB(); dbErr == nil {
+			resultJSON, _ := json.Marshal(map[string]any{"state": "created", "botId": botID})
+			_, _ = db.ExecContext(ctx, `UPDATE bot_offers SET status = 'created', result_json = ?, created_bot_id = ?, updated_at = ? WHERE offer_id = ? AND bot_id = ?`,
+				string(resultJSON), botID, nowMillis(), fromOfferID, fromOfferBotID)
+		}
+	}
 	out := map[string]any{"bot": redactSensitiveRPCValue(b)}
+	if fromOfferID != "" {
+		out["fromOffer"] = map[string]any{"botId": fromOfferBotID, "offerId": fromOfferID, "created": true}
+	}
 	if imported != nil {
 		copied := make([]string, 0, len(imported.Files))
 		for k := range imported.Files {

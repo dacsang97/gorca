@@ -1311,7 +1311,20 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		case "bot reply":
 			// As in Orca: a reply goes to the place that woke the bot, an Orca chat or a connector's.
 			return "connector.reply", p, nil, nil
+		case "bot connectors":
+			if source, ok := p["offer"].(string); ok && strings.TrimSpace(source) != "" {
+				delete(p, "offer")
+				p["source"] = source
+				return "bots.connector.offer", p, nil, nil
+			}
+			delete(p, "offer")
+			return "bots.connectors", p, nil, nil
 		case "bot create":
+			// --offer asks the owner to create a new bot via a card; nothing is created here.
+			if _, hasOffer := p["offer"]; hasOffer {
+				delete(p, "offer")
+				return "bots.createOffer", p, nil, nil
+			}
 			// --import <app> names where the old bot lives; a folder (--import-path) or --import-agent
 			// alone is an Orca bot's home.
 			app, hasApp := p["import"].(string)

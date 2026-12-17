@@ -196,6 +196,7 @@ func TestSlackConnectorGrantSetupStateMembers(t *testing.T) {
 
 func TestTelegramConnectorTokenStatePrivacyAndLoopStop(t *testing.T) {
 	var sends int
+	var lastReply string
 	var mu sync.Mutex
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
@@ -206,8 +207,11 @@ func TestTelegramConnectorTokenStatePrivacyAndLoopStop(t *testing.T) {
 		case "getWebhookInfo":
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"url": ""}})
 		case "sendMessage":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Lock()
 			sends++
+			lastReply, _ = body["text"].(string)
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": 1}})
 		case "getUpdates":
@@ -253,9 +257,10 @@ func TestTelegramConnectorTokenStatePrivacyAndLoopStop(t *testing.T) {
 		"chat":       map[string]any{"id": 42.0, "type": "private"},
 		"text":       "hello",
 	})
+	// The real gate refuses an outsider: no bot turn runs, only the owner note is replied.
 	mu.Lock()
-	if sends != 0 {
-		t.Fatalf("sent %d replies despite gate refusal", sends)
+	if sends != 1 || lastReply != botAccessOwnerNote {
+		t.Fatalf("gate refusal replied %d times with %q, want the owner note", sends, lastReply)
 	}
 	mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())

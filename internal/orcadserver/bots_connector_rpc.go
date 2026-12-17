@@ -55,7 +55,6 @@ var botConnectorMethods = map[string]bool{
 	"bots.tools.signIn.start":    true, "bots.tools.signIn.wait": true, "bots.tools.signIn.finish": true,
 	"bots.tools.signIn.cancel": true,
 	"bots.connect.start":       true, "bots.connect.wait": true, "bots.connect.cancel": true, "bots.connect.redeem": true,
-	"bots.connector.offer":      true,
 	"bots.connector.setEnabled": true, "bots.connector.remove": true,
 	"bots.lark.state": true, "bots.lark.startQr": true, "bots.lark.pollQr": true, "bots.lark.cancelQr": true,
 	"bots.lark.connectManual": true, "bots.lark.completePairing": true, "bots.lark.checkApproval": true,

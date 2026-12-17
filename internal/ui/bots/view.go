@@ -65,6 +65,18 @@ type Callbacks struct {
 	OnConnectorCall    func(bot Bot, method string, params map[string]any)
 	OnConnectorToggle  func(bot Bot, kind string, on bool)
 	OnConnectorRemove  func(bot Bot, kind string)
+
+	// Phase 4: who can ask, access requests, local share links and offer cards.
+	OnAddMember           func(bot Bot, member BotMember)
+	OnRemoveMember        func(bot Bot, member BotMember)
+	OnKeepOnlyMe          func(bot Bot)
+	OnDecideAccessRequest func(req AccessRequest, decision string)
+	OnPrepareShare        func(bot Bot)
+	OnPublishShare        func(bot Bot, candidateID, setupNote string)
+	OnUpdateShare         func(bot Bot, share OwnedShare)
+	OnStopShare           func(bot Bot, shareID string)
+	OnAcceptOffer         func(bot Bot, offer BotOffer)
+	OnDismissOffer        func(bot Bot, offer BotOffer)
 }
 
 const listWidth = float32(248)
@@ -103,6 +115,7 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 	renderTemplatesModal(c, s, p, cb)
 	renderImportModal(c, s, p, cb)
 	renderDeleteConfirmModal(c, s, p, cb)
+	RenderAccessRequestModal(c, s, p, cb)
 }
 
 func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
@@ -200,6 +213,11 @@ func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks
 				renderEditorBar(c, s, b, p, cb)
 				cb.RenderEditor(c, b, s.Editing)
 				return
+			}
+			if len(s.Detail(b.ID).Offers) > 0 {
+				ui.Column(c).FillWidth().Shrink(0).Padding(10, 16).Children(func() {
+					RenderOfferCards(c, s, b, p, cb)
+				})
 			}
 			if cb.RenderChat != nil {
 				cb.RenderChat(c, b)
@@ -572,6 +590,8 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 				}
 			})
 		})
+		RenderWhoCanAskSection(c, s, b, p, cb)
+		RenderSharedLinksSection(c, s, b, p, cb)
 		renderBotHomeActions(c, s, b, p, cb)
 	})
 }

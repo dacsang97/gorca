@@ -131,6 +131,8 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	if list.BotsEnabled {
 		r.AgentChoices = a.loadAgentChoices()
 		r.Templates = a.loadTemplates()
+		r.AccessRequests = a.loadAccessRequests()
+		r.Shares = a.loadShares()
 	}
 	for _, rec := range list.Bots {
 		r.Bots = append(r.Bots, bots.BotFromRecord(rec))
@@ -228,7 +230,29 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 		d.MarkTabLoaded(bots.TabApprovals)
 	}
 	a.loadConnectorsTab(b, d)
+	var offersOut map[string]any
+	if a.botsCall(botsCallTimeout, "bots.offer.list", map[string]any{"botId": b.ID}, &offersOut) == nil {
+		d.Offers = bots.OffersFrom(offersOut)
+	}
 	return d
+}
+
+// loadAccessRequests reads every bot's waiting Request access asks once per refresh.
+func (a *App) loadAccessRequests() []bots.AccessRequest {
+	var out map[string]any
+	if a.botsCall(botsCallTimeout, "bots.access.list", map[string]any{}, &out) != nil {
+		return []bots.AccessRequest{}
+	}
+	return bots.AccessRequestsFrom(out)
+}
+
+// loadShares reads the owner's live local share links once per refresh.
+func (a *App) loadShares() []bots.OwnedShare {
+	var out map[string]any
+	if a.botsCall(botsCallTimeout, "bots.share.status", map[string]any{}, &out) != nil {
+		return []bots.OwnedShare{}
+	}
+	return bots.SharesFrom(out)
 }
 
 // Per-tab loaders filled by later phases (Chats: phase 5, Automations: phase 7, Connectors:
@@ -498,7 +522,175 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		OnConnectorRemove: func(b bots.Bot, kind string) {
 			a.botsCallAsync("Removing connector", b.ID, "", botsCallTimeout, "bots.connector.remove", map[string]any{"botId": b.ID, "kind": kind})
 		},
+		OnAddMember: func(b bots.Bot, member bots.BotMember) {
+			members := membersJSON(append(append([]bots.BotMember{}, b.Members...), member))
+			a.botsDo("Adding "+member.ID, b.ID, "", botsCallTimeout, "bots.update", map[string]any{
+				"botId": b.ID, "updates": map[string]any{"members": members},
+			}, nil)
+		},
+		OnRemoveMember: func(b bots.Bot, member bots.BotMember) {
+			kept := make([]bots.BotMember, 0, len(b.Members))
+			for _, m := range b.Members {
+				if m.ID == member.ID && m.Source == member.Source && m.WorkspaceID == member.WorkspaceID {
+					continue
+				}
+				kept = append(kept, m)
+			}
+			a.botsDo("Removing "+member.ID, b.ID, "", botsCallTimeout, "bots.update", map[string]any{
+				"botId": b.ID, "updates": map[string]any{"members": membersJSON(kept)},
+			}, nil)
+		},
+		OnKeepOnlyMe: func(b bots.Bot) {
+			a.botsDo("Keeping only you", b.ID, "", botsCallTimeout, "bots.update", map[string]any{
+				"botId": b.ID, "updates": map[string]any{"members": []any{}},
+			}, nil)
+		},
+		OnDecideAccessRequest: func(req bots.AccessRequest, decision string) {
+			go func() {
+				var out map[string]any
+				err := a.botsCall(botsCallTimeout, "bots.access.decide", map[string]any{"requestId": req.RequestID, "decision": decision}, &out)
+				a.postUI(func() {
+					if err != nil {
+						a.Bots.AccessErr = err.Error()
+						a.PostToast("Answering the access request failed: " + err.Error())
+					} else if ok, _ := out["ok"].(bool); !ok {
+						code := fmt.Sprint(out["error"])
+						a.Bots.AccessErr = "This request was already answered or expired (" + code + ")."
+					} else {
+						a.Bots.AccessErr = ""
+						a.Bots.AccessConfirmID = ""
+					}
+					a.InvalidateViews()
+				})
+				if err == nil {
+					a.refreshBots(false, req.BotID)
+				}
+			}()
+		},
+		OnPrepareShare: func(b bots.Bot) { a.prepareShare(b) },
+		OnPublishShare: func(b bots.Bot, candidateID, setupNote string) {
+			a.publishShare(b, map[string]any{"botId": b.ID, "candidateId": candidateID, "setupNote": setupNote})
+		},
+		OnUpdateShare: func(b bots.Bot, sh bots.OwnedShare) { a.updateShare(b, sh) },
+		OnStopShare: func(b bots.Bot, shareID string) {
+			a.botsPhase4Action("Stopping sharing", b.ID, "bots.share.stop", map[string]any{"shareId": shareID, "botId": b.ID},
+				func(msg string) { a.Bots.ShareErr = msg }, nil)
+		},
+		OnAcceptOffer: func(b bots.Bot, offer bots.BotOffer) {
+			a.botsPhase4Action("Creating the bot", "", "bots.create", map[string]any{
+				"fromOffer": map[string]any{"botId": offer.BotID, "offerId": offer.OfferID},
+			}, func(msg string) { a.Bots.OfferErr = msg }, nil)
+		},
+		OnDismissOffer: func(b bots.Bot, offer bots.BotOffer) {
+			a.botsPhase4Action("Dismissing the offer", b.ID, "bots.offer.answer", map[string]any{"botId": offer.BotID, "text": "Dismiss"},
+				func(msg string) { a.Bots.OfferErr = msg }, nil)
+		},
 	}
+}
+
+func membersJSON(members []bots.BotMember) []any {
+	out := make([]any, 0, len(members))
+	for _, m := range members {
+		entry := map[string]any{"id": m.ID, "name": m.Name, "source": m.Source}
+		if m.WorkspaceID != "" {
+			entry["workspaceId"] = m.WorkspaceID
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// botsPhase4Action runs a phase-4 owner action off the UI thread, surfaces a failure in the
+// section that asked (falling back to a toast), and reloads the bot page on success.
+func (a *App) botsPhase4Action(what, botID, method string, params map[string]any, fail func(string), ok func(map[string]any)) {
+	go func() {
+		var out map[string]any
+		err := a.botsCall(botsCallTimeout, method, params, &out)
+		a.postUI(func() {
+			if err != nil {
+				if fail != nil {
+					fail(err.Error())
+				} else {
+					a.PostToast(what + " failed: " + err.Error())
+				}
+			} else if ok != nil {
+				ok(out)
+			}
+			a.InvalidateViews()
+		})
+		if err == nil {
+			a.refreshBots(false, botID)
+		}
+	}()
+}
+
+func (a *App) prepareShare(b bots.Bot) {
+	go func() {
+		var out map[string]any
+		err := a.botsCall(botsCallTimeout, "bots.share.prepare", map[string]any{"botId": b.ID}, &out)
+		a.postUI(func() {
+			if err != nil {
+				a.Bots.ShareErr = err.Error()
+			} else if cand := bots.ShareCandidateFrom(out); cand != nil {
+				a.Bots.ShareErr = ""
+				d := a.Bots.Details[b.ID]
+				if d == nil {
+					d = &bots.Detail{Loaded: map[string]bool{}}
+					if a.Bots.Details == nil {
+						a.Bots.Details = map[string]*bots.Detail{}
+					}
+					a.Bots.Details[b.ID] = d
+				}
+				d.ShareCandidate = cand
+			} else {
+				a.Bots.ShareErr = "The share preview could not be read."
+			}
+			a.InvalidateViews()
+		})
+	}()
+}
+
+func (a *App) publishShare(b bots.Bot, params map[string]any) {
+	go func() {
+		var out map[string]any
+		err := a.botsCall(botsCallTimeout, "bots.share.publish", params, &out)
+		a.postUI(func() {
+			if err != nil {
+				a.Bots.ShareErr = err.Error()
+			} else {
+				a.Bots.ShareErr = ""
+				if d := a.Bots.Details[b.ID]; d != nil {
+					d.ShareCandidate = nil
+				}
+			}
+			a.InvalidateViews()
+		})
+		if err == nil {
+			a.refreshBots(false, b.ID)
+		}
+	}()
+}
+
+// updateShare prepares a fresh candidate and updates the bot's existing link from the version it
+// showed the owner, never creating a second link.
+func (a *App) updateShare(b bots.Bot, sh bots.OwnedShare) {
+	go func() {
+		var prep map[string]any
+		if err := a.botsCall(botsCallTimeout, "bots.share.prepare", map[string]any{"botId": b.ID}, &prep); err != nil {
+			a.postUI(func() { a.Bots.ShareErr = err.Error(); a.InvalidateViews() })
+			return
+		}
+		cand := bots.ShareCandidateFrom(prep)
+		if cand == nil {
+			a.postUI(func() { a.Bots.ShareErr = "The share preview could not be read."; a.InvalidateViews() })
+			return
+		}
+		params := map[string]any{"botId": b.ID, "candidateId": cand.CandidateID, "setupNote": cand.Bot.SetupNote}
+		if sh.PinnedVersionID != "" {
+			params["link"] = map[string]any{"shareId": sh.ID, "expectedVersionId": sh.PinnedVersionID}
+		}
+		a.publishShare(b, params)
+	}()
 }
 
 // ---------- Phase 2: New bot, templates, avatar, import, delete ----------

@@ -10,38 +10,21 @@ import "testing"
 // in either direction so the remaining stub surface stays visible.
 var pendingBotsStubs = map[string]bool{
 	// botsMobileReadStubs
-	"bots.chatTree":             true,
-	"bots.chats.own":            true,
-	"bots.chats.search":         true,
-	"bots.chats.unseen":         true,
-	"bots.access.list":          true,
-	"bots.share.status":         true,
-	"bots.offer.lookup":         true,
-	"bots.offer.reservation":    true,
+	"bots.chatTree":     true,
+	"bots.chats.own":    true,
+	"bots.chats.search": true,
+	"bots.chats.unseen": true,
+
 	"bots.composio.connections": true,
 
 	"bots.skillProjects.scan": true,
-
-	// botsMobileNotFoundReads
-	"bots.share.view": true,
 
 	// botsMobileWriteStubs
 	"bots.sendRunAgain":     true,
 	"bots.kickoff.retry":    true,
 	"bots.items.owner.mark": true,
 	"bots.takeOver":         true,
-	"bots.offer.answer":     true,
-	"bots.access.decide":    true,
-	"bots.access.redeem":    true,
-	"bots.offer.reserve":    true,
-	"bots.offer.create":     true,
-	"bots.offer.abandon":    true,
-	"bots.offer.settle":     true,
 	"bots.chats.seen":       true,
-	"bots.share.prepare":    true,
-	"bots.share.publish":    true,
-	"bots.share.review":     true,
-	"bots.share.stop":       true,
 }
 
 func TestPendingBotsStubsMatchTheStubMaps(t *testing.T) {

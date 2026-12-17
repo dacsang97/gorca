@@ -220,6 +220,8 @@ var botItemsMigrations = []string{
 		updated_at INTEGER NOT NULL,
 		PRIMARY KEY (bot_id, connector, key)
 	);`,
+	// 11: access grants/requests, local shares, and offers (phase 4, bots_state_db.go).
+	botsPhase4Migration,
 }
 
 // botItemsGoSteps run with the migration of the same index, in its transaction, for what SQLite

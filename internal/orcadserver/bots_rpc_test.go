@@ -93,6 +93,7 @@ func setupBotsTestServer(t *testing.T, docs map[string]string, beforeOpen func(c
 	t.Cleanup(func() { _ = cat.Close() })
 	srv := &runtimeServer{id: "rt-bots", root: candRoot, catalog: cat}
 	srv.catalog.server = srv
+	registerBotAccessServer(srv)
 	orcaHome := filepath.Join(t.TempDir(), ".orca")
 	srv.orcaHomeOverride = orcaHome
 	// bots.db is closed once the bot work is done: Windows can't delete a temp folder holding an open file.
@@ -673,7 +674,11 @@ func TestBotSessionCLIPointsAtGOrcaLauncher(t *testing.T) {
 // Every bots.* method the catalog lets a phone call has an answer: built, an empty read, a
 // not-found read or a refusing write. None falls through to the old {"ok":true} default.
 func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
-	built := map[string]bool{"bots.list": true, "bots.roster": true, "bots.agentChoices": true, "bots.chats": true, "bots.request.outcome": true, "bots.avatar.read": true}
+	built := map[string]bool{
+		"bots.list": true, "bots.roster": true, "bots.agentChoices": true, "bots.chats": true,
+		"bots.request.outcome": true, "bots.avatar.read": true,
+		"bots.access.list": true, "bots.share.status": true, "bots.share.view": true,
+	}
 	for m := range botsBuiltWrites {
 		built[m] = true
 	}

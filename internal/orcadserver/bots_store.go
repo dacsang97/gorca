@@ -121,6 +121,9 @@ func decodeRecordList(raw json.RawMessage) []map[string]any {
 
 // botsRoot is <profileRoot>/bots for the active profile. Never Orca's ~/.orca/bots.
 func (s *runtimeServer) botsRoot() (string, error) {
+	if s != nil {
+		registerBotAccessServer(s)
+	}
 	store := s.catalog.currentStore()
 	if store == nil {
 		return "", errBotsStoreUnavailable
