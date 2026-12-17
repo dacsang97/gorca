@@ -937,7 +937,7 @@ func (s *runtimeServer) botsSuggest(ctx context.Context, raw json.RawMessage) (a
 			return err
 		}
 		// Up next keeps the newest open ones.
-		_, err := tx.ExecContext(ctx, `DELETE FROM bot_suggestions WHERE bot_id = ? AND state = 'open' AND id NOT IN (SELECT id FROM bot_suggestions WHERE bot_id = ? AND state = 'open' ORDER BY created_at DESC LIMIT ?)`,
+		_, err := tx.ExecContext(ctx, `DELETE FROM bot_suggestions WHERE bot_id = ? AND state = 'open' AND id NOT IN (SELECT id FROM bot_suggestions WHERE bot_id = ? AND state = 'open' ORDER BY created_at DESC, rowid DESC LIMIT ?)`,
 			botID, botID, lookAroundOpenKeptLimit)
 		return err
 	})

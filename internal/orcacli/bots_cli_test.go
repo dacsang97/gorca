@@ -163,6 +163,17 @@ func TestBotImportCommandsMapToTheirMethods(t *testing.T) {
 	if err != nil || m != "bots.create" || from["app"] != "openclaw" || from["agent"] != "main" {
 		t.Fatalf("create: %s %+v %v", m, params, err)
 	}
+	// A folder alone (no --import) is an Orca bot's home; --import-agent still travels with it.
+	p = NormalizeCommandPositionals(specs, ParseArgs([]string{"bot", "create", "--name", "Reviewer", "--agent", "omp", "--import-path", "/h/.orca/bots/reviewer", "--import-agent", "reviewer"}, specs))
+	if vErr := ValidateCommandAndFlags(specs, p); vErr != nil {
+		t.Fatalf("flags: %+v", vErr)
+	}
+	m, params, _, err = mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
+	pm, _ := params.(map[string]any)
+	from, _ = pm["importedFrom"].(map[string]any)
+	if err != nil || m != "bots.create" || from["app"] != "orca" || from["path"] != "/h/.orca/bots/reviewer" || from["agent"] != "reviewer" || pm["agent"] != "omp" || pm["importPath"] != nil || pm["importAgent"] != nil {
+		t.Fatalf("orca folder: %s %+v %v", m, params, err)
+	}
 	dir := t.TempDir()
 	_ = os.WriteFile(filepath.Join(dir, "plan.json"), []byte(`{"app":"OpenClaw","name":"Molty","items":[]}`), 0o600)
 	p = NormalizeCommandPositionals(specs, ParseArgs([]string{"bot", "import", "plan", "--file", "plan.json"}, specs))

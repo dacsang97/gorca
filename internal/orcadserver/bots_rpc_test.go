@@ -95,6 +95,15 @@ func setupBotsTestServer(t *testing.T, docs map[string]string, beforeOpen func(c
 	srv.catalog.server = srv
 	orcaHome := filepath.Join(t.TempDir(), ".orca")
 	srv.orcaHomeOverride = orcaHome
+	// bots.db is closed once the bot work is done: Windows can't delete a temp folder holding an open file.
+	t.Cleanup(func() {
+		srv.itemsDBMu.Lock()
+		defer srv.itemsDBMu.Unlock()
+		if srv.itemsDB != nil {
+			_ = srv.itemsDB.Close()
+			srv.itemsDB = nil
+		}
+	})
 	// Bot work still running (a turn's end, a timeout) finishes before the temp folders go.
 	t.Cleanup(func() { waitBotWork(t, srv) })
 	// Registered last, so it runs first-after-work: Windows cannot delete a bots.db still open.
@@ -195,7 +204,7 @@ func TestBotsMobileStubShapes(t *testing.T) {
 		e.wantErr(t, m, map[string]any{"botId": "b"}, "not_found")
 	}
 	choices := e.mustCall(t, "bots.agentChoices", nil)
-	if got := choices["agents"].([]any); len(got) != 2 || got[0] != "claude" || got[1] != "codex" {
+	if got := choices["agents"].([]any); len(got) != 3 || got[0] != "claude" || got[1] != "codex" || got[2] != "omp" {
 		t.Fatalf("agentChoices: %v", choices)
 	}
 }

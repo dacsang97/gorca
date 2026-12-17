@@ -26,10 +26,17 @@ import (
 
 const botImportSourcesMax = 24
 
-var botImportAppLabels = map[string]string{"openclaw": "OpenClaw", "hermes": "Hermes", "openbot": "OpenBot", "export": "another app"}
+var botImportAppLabels = map[string]string{"openclaw": "OpenClaw", "hermes": "Hermes", "openbot": "OpenBot", "export": "another app", botImportAppOrca: "Orca"}
+
+// botImportAppOrca is an Orca bot's home folder (~/.orca/bots/<folder>). Unlike the other apps it
+// is not taken over by the bot's first run: orcad copies its soul, memory and skills straight
+// away, read-only, through the same reader as `bots.import.orca`.
+const botImportAppOrca = "orca"
 
 type importSourceBot struct {
-	Agent        string         `json:"agent"`
+	Agent string `json:"agent"`
+	// RuntimeAgent is the agent an Orca bot ran on (its bot.json), when GOrca runs bots on it.
+	RuntimeAgent string         `json:"runtimeAgent,omitempty"`
 	Name         string         `json:"name"`
 	Path         string         `json:"path"`
 	AbsolutePath string         `json:"absolutePath"`
@@ -218,6 +225,57 @@ func openbotSource(home string) *importSource {
 	return src
 }
 
+// orcaBotManifest is the little of an Orca bot's bot.json an import looks at.
+type orcaBotManifest struct {
+	Name           string `json:"name"`
+	Agent          string `json:"agent"`
+	PermissionMode string `json:"permissionMode"`
+}
+
+func readOrcaBotManifest(dir string) orcaBotManifest {
+	var m orcaBotManifest
+	if data, err := readBoundedFile(filepath.Join(dir, "bot.json"), 1<<20); err == nil {
+		_ = json.Unmarshal(data, &m)
+	}
+	return m
+}
+
+// orcaSource lists the bot homes in Orca's bots folder: real folders (never links) holding a
+// SOUL.md or bot.json. The folder name is the bot's id here, as an agent id is in the other apps.
+func (s *runtimeServer) orcaSource(home string) *importSource {
+	root := s.orcaBotsRoot()
+	if root == "" {
+		return nil
+	}
+	if st, err := os.Lstat(root); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return nil // a linked bots folder could lead anywhere
+	}
+	src := &importSource{App: botImportAppOrca, Home: tildePath(root, home), Bots: []importSourceBot{}}
+	for _, folder := range subdirs(root) {
+		if len(src.Bots) >= botImportSourcesMax {
+			break
+		}
+		dir := filepath.Join(root, folder)
+		if st, err := os.Lstat(dir); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+			continue
+		}
+		if !exists(filepath.Join(dir, "SOUL.md")) && !exists(filepath.Join(dir, "bot.json")) {
+			continue
+		}
+		m := readOrcaBotManifest(dir)
+		name := strings.TrimSpace(m.Name)
+		if name == "" || len([]rune(name)) > 120 || strings.ContainsAny(name, "\n\r") || botsecret.LooksSecret(name) {
+			name = nameFromID(folder)
+		}
+		b := importSourceBot{Agent: folder, Name: name, Path: tildePath(dir, home), AbsolutePath: dir}
+		if isBotAgent(m.Agent) {
+			b.RuntimeAgent = m.Agent
+		}
+		src.Bots = append(src.Bots, b)
+	}
+	return src
+}
+
 // importSources: what OpenClaw, Hermes and OpenBot keep on this computer, each marked with the
 // bot already made from it.
 func (s *runtimeServer) importSources(ctx context.Context) []importSource {
@@ -227,7 +285,7 @@ func (s *runtimeServer) importSources(ctx context.Context) []importSource {
 	}
 	bots, _ := s.normalizedBots(ctx)
 	out := []importSource{}
-	for _, src := range []*importSource{openclawSource(home), hermesSource(home), openbotSource(home)} {
+	for _, src := range []*importSource{openclawSource(home), hermesSource(home), openbotSource(home), s.orcaSource(home)} {
 		if src == nil {
 			continue
 		}
@@ -263,7 +321,7 @@ type importFrom struct {
 func (s *runtimeServer) checkImportFrom(ctx context.Context, raw json.RawMessage) (map[string]any, error) {
 	var f importFrom
 	if json.Unmarshal(raw, &f) != nil || botImportAppLabels[f.App] == "" || (strings.TrimSpace(f.Path) == "" && (f.App == "export" || f.Agent == "")) {
-		return nil, botErr("invalid_argument", "importedFrom is {app: openclaw|hermes|openbot|export, path, agent?, files?}")
+		return nil, botErr("invalid_argument", "importedFrom is {app: openclaw|hermes|openbot|orca|export, path, agent?, files?}")
 	}
 	home, err := importHome()
 	if err != nil || home == "" {
@@ -278,13 +336,46 @@ func (s *runtimeServer) checkImportFrom(ctx context.Context, raw json.RawMessage
 	}
 	out := map[string]any{"app": f.App, "path": path}
 	if f.App != "export" {
-		for _, src := range s.importSources(ctx) {
+		srcs := s.importSources(ctx)
+		// For an Orca bot, import-agent names either the source bot (its folder) or the agent
+		// the new bot runs on (claude, codex, omp).
+		runtime := ""
+		if f.App == botImportAppOrca && isBotAgent(f.Agent) {
+			named, selected := false, false
+			for _, src := range srcs {
+				for _, b := range src.Bots {
+					if src.App == f.App && b.Agent == f.Agent {
+						named = true
+						selected = selected || (path != "" && b.AbsolutePath == path)
+					}
+				}
+			}
+			switch {
+			case named && !selected:
+				return nil, botErr("invalid_argument", fmt.Sprintf("An Orca bot folder is named %q, which is also an agent: give its --import-path to import it, or rename it to name the agent the new bot runs on", f.Agent))
+			case !named:
+				runtime, f.Agent = f.Agent, ""
+			}
+		}
+		if f.App == botImportAppOrca && path == "" && f.Agent == "" {
+			return nil, botErr("invalid_argument", "Name the Orca bot folder to import (--import-path)")
+		}
+		for _, src := range srcs {
 			if src.App != f.App {
 				continue
 			}
 			for _, b := range src.Bots {
 				if (path == "" || b.AbsolutePath == path) && (f.Agent == "" || f.Agent == b.Agent) {
 					out["agent"], out["name"], out["path"] = b.Agent, b.Name, b.AbsolutePath
+					if f.App == botImportAppOrca {
+						// The agent the new bot runs on: named by the owner, else the old bot's own.
+						if runtime == "" {
+							runtime = b.RuntimeAgent
+						}
+						if runtime != "" {
+							out["runtimeAgent"] = runtime
+						}
+					}
 					return out, nil
 				}
 			}
@@ -392,7 +483,7 @@ func (s *runtimeServer) botsImportRoots(ctx context.Context, raw json.RawMessage
 	}
 	_, b := findBot(bots, botID)
 	from, ok := b["importedFrom"].(map[string]any)
-	if b == nil || !ok {
+	if b == nil || !ok || from["app"] == botImportAppOrca {
 		return nil, botErr("forbidden", "You were not made to take over another app's bot, so there is nothing to read for an import")
 	}
 	path, _ := from["path"].(string)

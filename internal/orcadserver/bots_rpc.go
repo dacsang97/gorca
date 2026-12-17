@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
@@ -411,6 +411,25 @@ func (s *runtimeServer) normalizedBotsLocked(ctx context.Context) ([]botRecord, 
 	return out, err
 }
 
+// botSpecialtyReadMax is how much of SOUL.md a purpose is read from: a list reads every bot's.
+const botSpecialtyReadMax = 4 << 10
+
+// botSpecialty is a bot's purpose read from its home's SOUL.md, or nil.
+func botSpecialty(ws profile.Workspace, b botRecord, root string) any {
+	home, ok := botHomeFromWorkspace(ws, b, root)
+	if !ok {
+		return nil
+	}
+	soul, err := readHomeFilePrefix(root, home, "SOUL.md", botSpecialtyReadMax)
+	if err != nil {
+		return nil
+	}
+	if sp := soulSpecialty(string(soul)); sp != "" {
+		return sp
+	}
+	return nil
+}
+
 // botHomeStatus is "home_missing" for a GOrca bot whose home folder workspace is gone, else "".
 func botHomeStatus(folders []botFolder, b botRecord, botsRoot string) string {
 	if botMarkerTrusted(folders, b, botsRoot) {
@@ -437,13 +456,16 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 		return nil, botsRPCError(err), true
 	}
 	root, _ := s.botsRoot()
-	folders := foldersOfWorkspace(s.catalog.currentStore().Workspace())
+	ws := s.catalog.currentStore().Workspace()
+	folders := foldersOfWorkspace(ws)
 	out := make([]any, len(bots))
 	for i, b := range bots {
+		b = cloneBot(b)
 		if st := botHomeStatus(folders, b, root); st != "" {
-			b = cloneBot(b)
 			b["status"] = st
 		}
+		// What the bot is for comes from its SOUL.md, as in Orca.
+		b["specialty"] = botSpecialty(ws, b, root)
 		out[i] = redactSensitiveRPCValue(b)
 	}
 	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": s.isDesktopPeer(ctx)}, nil, true
@@ -471,13 +493,7 @@ func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orc
 		} else if st := botHomeStatus(foldersOfWorkspace(ws), b, root); st != "" {
 			entry["status"] = st
 		}
-		if home, ok := botHomeFromWorkspace(ws, b, root); ok {
-			if soul, err := readHomeFile(root, home, "SOUL.md", 1<<20); err == nil {
-				if sp := soulSpecialty(string(soul)); sp != "" {
-					entry["specialty"] = sp
-				}
-			}
-		}
+		entry["specialty"] = botSpecialty(ws, b, root)
 		out = append(out, entry)
 	}
 	return map[string]any{"bots": out}, nil, true
@@ -525,11 +541,14 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		return nil, botErr("invalid_argument", err.Error())
 	}
 	agent := strings.TrimSpace(p.Agent)
+	if agent == "" && from != nil {
+		agent, _ = from["runtimeAgent"].(string)
+	}
 	if agent == "" {
 		agent = botAgents[0]
 	}
 	if !isBotAgent(agent) {
-		return nil, botErr("invalid_argument", fmt.Sprintf("Bots run on %s in GOrca", strings.Join(botAgents, " or ")))
+		return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
 	}
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
@@ -576,13 +595,77 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		}
 	}
 	var seeded map[string][]byte
+	var imported *botImportResult
+	if from != nil && from["app"] == botImportAppOrca {
+		// An Orca bot's home is copied now, read-only: its soul, memory and skills (secrets left
+		// out), like importing an Orca profile's bot. Its settings do not come: a permission mode
+		// is the owner's to set here, and what the old bot's first run does is done already.
+		src, _ := from["path"].(string)
+		got, rErr := readOrcaBotHome(src)
+		if rErr != nil {
+			if errors.Is(rErr, errBotHomeSymlink) {
+				return nil, botErr("bot_home_symlink", "The Orca bot's home is a link; GOrca does not follow it")
+			}
+			return nil, botErr("not_found", "The Orca bot's home could not be read")
+		}
+		imported = &got
+		seeded = got.Files
+		b["firstRun"] = false
+	}
 	if strings.TrimSpace(p.Purpose) != "" {
-		seeded = map[string][]byte{"SOUL.md": []byte(purposeSoul(name, p.Purpose))}
+		// Orca keeps what a bot is for as the first line of its SOUL.md.
+		soul := purposeSoul(name, p.Purpose)
+		if old := seeded["SOUL.md"]; len(old) > 0 {
+			soul += "\n" + string(dropSoulHeading(old))
+		}
+		next := map[string][]byte{}
+		for k, v := range seeded {
+			next[k] = v
+		}
+		next["SOUL.md"] = []byte(soul)
+		seeded = next
 	}
 	if err := s.homeAndSaveBotLocked(ctx, root, b, seeded, true); err != nil {
 		return nil, err
 	}
-	return map[string]any{"bot": redactSensitiveRPCValue(b)}, nil
+	out := map[string]any{"bot": redactSensitiveRPCValue(b)}
+	if imported != nil {
+		copied := make([]string, 0, len(imported.Files))
+		for k := range imported.Files {
+			copied = append(copied, k)
+		}
+		sort.Strings(copied)
+		skipped := imported.Skipped
+		if skipped == nil {
+			skipped = []string{}
+		}
+		if pm := readOrcaBotManifest(botString(from, "path")).PermissionMode; pm != "" {
+			// A mode is the new bot's owner's to set (--permission-mode), never the old bot's.
+			skipped = append(skipped, "bot.json permissionMode (not copied; set one with --permission-mode)")
+		}
+		// Skill files beyond SKILL.md (scripts, data) come over as inert files; a skill loads only
+		// by its plain name and description, so none of them runs by itself.
+		skillFiles := []string{}
+		for _, c := range copied {
+			if strings.HasPrefix(c, "skills/") && !strings.HasSuffix(c, "/SKILL.md") {
+				skillFiles = append(skillFiles, c)
+			}
+		}
+		out["imported"] = map[string]any{"copied": copied, "skipped": skipped, "skillFiles": skillFiles}
+	}
+	return out, nil
+}
+
+// dropSoulHeading removes a soul's leading "# Name" line (the new soul brings its own).
+func dropSoulHeading(soul []byte) []byte {
+	s := string(soul)
+	if strings.HasPrefix(s, "# ") {
+		if i := strings.IndexByte(s, '\n'); i >= 0 {
+			return []byte(strings.TrimLeft(s[i+1:], "\r\n"))
+		}
+		return nil
+	}
+	return soul
 }
 
 // homeAndSaveBotLocked makes b a new home (removed again if saving fails) and saves the record,
@@ -710,7 +793,7 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			v = name
 		case "agent":
 			if a, _ := v.(string); !isBotAgent(a) {
-				return nil, botErr("invalid_argument", fmt.Sprintf("Bots run on %s in GOrca", strings.Join(botAgents, " or ")))
+				return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
 			}
 		case "permissionMode":
 			if pm, _ := v.(string); v != nil && !validBotPermissionMode(pm) {

@@ -1101,7 +1101,7 @@ func (s *runtimeServer) botsSessionStart(ctx context.Context, raw json.RawMessag
 		return nil, botErr("invalid_argument", "Missing bot id")
 	}
 	if p.Agent != "" && !isBotAgent(p.Agent) {
-		return nil, botErr("invalid_argument", "Bots run on claude or codex in GOrca")
+		return nil, botErr("invalid_argument", "Bots run on "+botAgentsText()+" in GOrca")
 	}
 	s.botsMu.Lock()
 	defer s.botsMu.Unlock()
@@ -1205,7 +1205,7 @@ func scrubBotHomeAgentConfig(botsRoot, home string) {
 	for _, name := range []string{
 		filepath.Join(".claude", "settings.json"), filepath.Join(".claude", "settings.local.json"),
 		filepath.Join(".claude", "hooks"), filepath.Join(".claude", "agents"), filepath.Join(".claude", "commands"),
-		".mcp.json", ".codex", ".gemini",
+		".mcp.json", ".codex", ".gemini", ".omp", ".cursor", ".pi", "opencode.json",
 	} {
 		if _, err := r.Lstat(name); err == nil {
 			_ = r.RemoveAll(name)
