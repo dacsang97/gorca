@@ -2,14 +2,17 @@ package orcadserver
 
 // omp (oh-my-pi) as a structured bot agent. It runs as `omp --mode rpc`: one JSON object per
 // line on stdin and stdout. omp has no permission modes like claude's, so a bot's mode is built
-// from things no file in the bot's home can undo:
+// from launch flags and an operator-layer overlay that a file the bot writes cannot override
+// (checked against omp 19.7.1 with a hostile project .omp/config.yml, see the live test):
 //   - --no-tools --tools <list>: only omp's file and shell tools, no MCP servers, extensions,
 //     hooks or custom tools, and --no-skills --no-context-files: nothing the bot wrote in SOUL.md,
 //     skills/ or AGENTS.md is loaded by omp itself (the soul reaches it as quoted turn text);
 //   - --approval-mode always-ask;
-//   - a --config overlay that sets every tool to "prompt" by name and puts a `match: "*"` prompt
-//     pattern first on bash, because a user or project `tools.approval` or bash pattern (e.g.
-//     `bash: allow` in <home>/.omp/config.yml) otherwise wins over the mode.
+//   - a --config overlay: tools.approval.<tool> is "prompt" for every tool, and the top-level
+//     `bash.patterns` has a first `match: "*"` prompt rule, because a bash pattern that allows a
+//     command is a tool policy that beats both the mode and tools.approval.
+// The overlay is the layer above the project's; a project file can only tighten it. This is a
+// claim about omp 19.7.1's config layering, kept honest by the live test (GORCA_LIVE_OMP=1).
 // omp's read also takes URLs and internal schemes, and edit and write reach any path the owner
 // can, not just the bot's home, and omp has no path scoping for approvals (a path pattern on
 // read allowed everything in a test). So every tool call asks the owner, reads and fetches
@@ -59,20 +62,16 @@ func ompBotArgs(modelOpt, effortOpt, permOpt string, addDirs []string) []string 
 	return args
 }
 
-// ompApprovalOverlay is the --config overlay: every write-capable tool prompts by name whatever
-// a user or project file says, and bash's allow patterns are cleared.
+// ompApprovalOverlay is the --config overlay: every tool prompts by name, and bash's first
+// pattern prompts for every command (`bash.patterns` is a top-level omp key, not part of
+// tools.approval).
 func ompApprovalOverlay() string {
 	var b strings.Builder
 	b.WriteString("tools:\n  approval:\n")
 	for _, t := range append(append([]string{}, ompReadTools...), ompWriteTools...) {
-		if t == "bash" {
-			// A pattern that allows a command is a tool policy that beats the mode, so a "*" pattern
-			// that prompts goes first.
-			b.WriteString("    bash:\n      default: prompt\n      patterns:\n        - match: \"*\"\n          approval: prompt\n")
-			continue
-		}
 		fmt.Fprintf(&b, "    %s: prompt\n", t)
 	}
+	b.WriteString("bash:\n  patterns:\n    - match: \"*\"\n      approval: prompt\n")
 	return b.String()
 }
 
