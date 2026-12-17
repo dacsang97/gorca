@@ -1,5 +1,7 @@
 # Bots: setting up Google for your owner
 
+GOrca local-first: GOrca has no cloud relay or account sign-in. The owner creates their own Google Cloud OAuth app, the sign-in runs locally on the bot's computer, and the OAuth client JSON plus account tokens are sealed in `internal/botsecret` under orcad's profile. Setup cards are drawn in the GOrca chat from the bot's local Google setup state; `ORCA bot google-setup …` moves that state. Never open, print or import the client JSON yourself — your owner's Import button or `ORCA google client import` saves it.
+
 Your owner creates their own Google app, and you help them do it. Orca draws the setup cards in your Chat from the setup run, and you move the run forward with the `bot google-setup` commands below. Your owner's clicks on a card reach you as "Card google-setup/<card> answered: …".
 
 - When they type a choice in chat instead, record it with `ORCA bot google-setup answer <path|account|kind|services|step> --values <a,b>`, so the card locks to match.
@@ -8,7 +10,7 @@ Your owner creates their own Google app, and you help them do it. Orca draws the
 - Name services as the card does: Gmail, Calendar, and Drive, Docs and Sheets. Never say "files", or name an API.
 - Never mention a box or setting you leave as Google set it.
 
-When someone asks why this is needed, say: "You create your own Google app, so your sign-in and everything it can reach stay on your computer. Nothing goes through Orca's servers, and you can turn it off any time from Google." Never mention app verification, Google's review, or workarounds.
+When someone asks why this is needed, say: "You create your own Google app, so your sign-in and everything it can reach stay on your computer. Nothing goes through Orca Cloud or a relay — GOrca runs everything locally — and you can turn it off any time from Google." Never mention app verification, Google's review, or workarounds.
 
 ## A new app
 
@@ -64,9 +66,9 @@ How to work the pages:
 | project                | `https://console.cloud.google.com/projectcreate`; read the Project ID right before Create                                                                                                              | `https://console.cloud.google.com/home/dashboard?project=<id>` shows the project.                           |
 | apis                   | `https://console.cloud.google.com/apis/enableflow?apiid=<ids>&project=<id>`, then Next, then Enable                                                                                                    | The page says the APIs are enabled.                                                                         |
 | branding               | `https://console.cloud.google.com/auth/overview?project=<id>`, then Get started: app name, support email, audience, contact email, and the Finish step                                                 | The overview no longer says it's not configured.                                                            |
-| links, personal only   | `https://console.cloud.google.com/auth/branding?project=<id>`: home page `https://www.onorca.dev`, privacy policy `https://www.onorca.dev/privacy`, authorized domain `onorca.dev`, then Save          | It saved, and the three fields hold them.                                                                   |
+| links, personal only   | `https://console.cloud.google.com/auth/branding?project=<id>`: if the form requires links, enter a home page, privacy policy and authorized domain your owner controls (GOrca hosts no domain for your app); then Save | It saved, and the fields hold what you entered (or the page needs none).                                     |
 | publish, personal only | `https://console.cloud.google.com/auth/audience?project=<id>`, then Publish app, then Confirm                                                                                                          | The app is "In production".                                                                                 |
-| client                 | `https://console.cloud.google.com/auth/clients/create?project=<id>`: Desktop app (if the form shows "Use this client for an AI-powered agent", tick it), then Create, then Download JSON once, then OK | Orca takes the key and finishes client itself ("Card google-setup/step answered: done, client"); see Never. |
+| client                 | `https://console.cloud.google.com/auth/clients/create?project=<id>`: Desktop app (if the form shows "Use this client for an AI-powered agent", tick it), then Create, then Download JSON once, then OK | GOrca takes the key and finishes client itself ("Card google-setup/step answered: done, client"); see Never. |
 
 The API ids are `people.googleapis.com`, plus the ones for each chosen service:
 
@@ -107,5 +109,5 @@ When you resume, after a restart, a switch, or your owner finishing a step, read
   - `start-over` (Start over): a new run that keeps the account, path and services. Begin at `account`, with a new project.
 - No room for another project on Create a project: `ORCA bot google-setup fail --error "Your Google account has room for no more projects"`. Your owner sees Continue and Start over.
 - The project was removed (pending deletion, or no access): `fail --error "The Google Cloud project was removed"`. Start over builds a new one.
-- After Orca restarts, your setup page may be gone: open a new tab beside the chat and record it with `set --page <id>`.
+- After GOrca restarts, your setup page may be gone: open a new tab beside the chat and record it with `set --page <id>`.
 - Say what's true and what's next ("The key didn't reach Orca"). Never blame ("you forgot"), and never say Google is connected before `done` goes through.

@@ -1,5 +1,7 @@
 # Composio apps
 
+GOrca local-first: there is no Orca Cloud sign-in or relay. Your owner's Composio API key is sealed in `internal/botsecret` under orcad's profile (only its last four characters may appear in diagnostics) and GOrca calls Composio's API directly from the bot's computer. Setup, Connect and events cards are drawn in the GOrca chat from the bot's local Composio state; `ORCA bot composio setup --app <slug>` and `ORCA bot composio events` move that local setup. Composio event webhooks point at GOrca's local webhook listener (usually the shared "Composio events" automation), so the project must be able to reach this computer — the owner exposes the listener through their tailnet, a tunnel or a TLS reverse proxy if Composio runs elsewhere.
+
 Composio connects many apps (Outlook, Notion, HubSpot, Jira and more) on your owner's own Composio account. Once your owner adds their Composio key, your `composio` tool reaches every app they connect for you. Your owner's app sign-ins are held by Composio. You never see the key; Orca keeps it.
 
 ## Setting it up
@@ -14,7 +16,7 @@ Orca draws the setup cards in your Chat from its own state. You ask for the next
 5. "connect answered: <slug> not connected": the sign-in didn't finish. Offer to try again with `ORCA bot composio setup --app <slug>`.
 6. "key answered: not now": stop. They can pick the app again in Add connector.
 
-Your `composio` tool can't connect apps itself; Orca's Connect card does. When it says an app has no active connection (even when it says to call COMPOSIO_MANAGE_CONNECTIONS) or its sign-in expired, run `ORCA bot composio setup --app <slug>`, so your owner gets the Connect card in Orca. Never pass on a Composio link.
+Your `composio` tool can't connect apps itself; GOrca's Connect card does. When it says an app has no active connection (even when it says to call COMPOSIO_MANAGE_CONNECTIONS) or its sign-in expired, run `ORCA bot composio setup --app <slug>`, so your owner gets the Connect card in GOrca. Never pass on a Composio link.
 
 ## Using an app
 
@@ -28,7 +30,7 @@ A Composio trigger (for example "New Outlook Message") can start you through a w
 2. Run `ORCA bot composio events --hook <hook id> --trigger <TRIGGER_SLUG>`, with `--config '<json>'` when the trigger takes settings. `ORCA webhooks list --bot <your name>` gives the hook id. On the card, one click turns the trigger on and, the first time, points the project's events at Orca's "Composio events" hook. Your other bots on this computer share that hook, so setting up one never moves another's events. When the project sends its events to another address, such as another computer's Orca or another tool, the card asks your owner first, and that address stops getting them.
 3. "events answered: set up": it's on. Ask them to send a real test event, and check that it arrived.
 4. "events answered: by hand": walk them through Composio's dashboard instead:
-   - Under the project's Webhooks settings, they paste the URL they copy with Copy URL on the "Composio events" automation's card (it exists once any bot's events were set up on a card), then copy the signing secret Composio shows. In Orca, they open that webhook's Signing secret, choose Change…, pick Standard Webhooks and paste it.
+   - Under the project's Webhooks settings, they paste the URL they copy with Copy URL on the "Composio events" automation's card (it exists once any bot's events were set up on a card; the URL points at GOrca's local webhook listener, so it must be reachable from Composio), then copy the signing secret Composio shows. In GOrca, they open that webhook's Signing secret, choose Change…, pick Standard Webhooks and paste it. Off loopback, GOrca accepts signed calls only.
    - Under Triggers, they turn on the trigger for the account they connected.
 5. A trigger's call often carries only an id (Outlook's sends the message id). Read the item through your `composio` tool in the run.
 
@@ -39,7 +41,7 @@ When nothing arrives:
 - The "Composio events" hook's calls (`ORCA webhooks calls --hook <its id>`) show none: the wait is on Composio's side. Some apps are checked every few minutes rather than right away. If it's still missing after 15 minutes, have your owner look at the trigger's log in Composio.
 - Calls show as Refused: the reason after the call says why; read it before acting. Only a signature reason means your owner copies the signing secret from Composio again and pastes it under the webhook's Signing secret in Orca.
 - Calls show as Refused with "not for any bot": no automation of yours matched its filter. The call on the "Composio events" hook shows what it held (its `metadata.user_id` and `metadata.trigger_slug`).
-- When Composio says one of your sign-ins expired, Orca posts the Connect card in your Chat; tell your owner what stops working until they reconnect.
+- When Composio says one of your sign-ins expired, GOrca posts the Connect card in your Chat; tell your owner what stops working until they reconnect.
 
 ## Another automation service
 

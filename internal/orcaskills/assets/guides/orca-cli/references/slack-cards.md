@@ -1,5 +1,7 @@
 # Slack cards
 
+GOrca local-first: Slack cards are posted through the bot's own Slack app, configured locally by its owner with a Slack App Configuration Token and Socket Mode (no Orca Cloud or relay). Send a card with `ORCA bot reply --card-file <path>` in the Slack thread that woke you, or where the local Slack connector exposes proactive posting; keep secrets and tokens out of card text.
+
 ## When to use
 
 Use a card in Slack only when a visual makes the message clearer than plain text. A chart can reveal a trend, a structured table can make exact values easier to compare, and a visual comparison can make meaningful differences easier to spot.
@@ -12,8 +14,8 @@ Use plain text for routine replies, short status updates, simple lists and brief
 
 Generate a fresh UUID for each card you send and use it in the filename `slack-card-UUID.json`. Replace `UUID` with the value you generated before saving one JSON object with your file-writing tool. Threads share the bot's folder, so choose a new UUID if the path already exists.
 
-- In the Slack thread that woke you, run `ORCA bot reply --card-file '<your unique card path>'` on its own. Give the takeaway in your final message or use `NO_REPLY` if the card answers everything.
-- To send proactively to a Slack DM, channel or thread, run `ORCA slack post '<place|@person>' --card-file '<your unique card path>'`. Optional text becomes the first text block and counts toward the card limits. Send the card immediately because `--at` supports text only.
+- In the Slack thread that woke you, run `ORCA bot reply --card-file '<your unique card path>'` on its own (GOrca posts it through the bot's local Slack app). Give the takeaway in your final message or use `NO_REPLY` if the card answers everything.
+- To send proactively to a Slack DM, channel or thread, use the local Slack connector's post command (`ORCA slack post '<place|@person>' --card-file '<your unique card path>'` where this CLI build exposes it). Optional text becomes the first text block and counts toward the card limits. Send the card immediately because `--at` supports text only.
 
 Validation reports up to 20 issues at a time. If it prints issues, shorten or downsample the data, keep the planned visuals, and retry with your draft. Remove your draft once the card posts.
 
