@@ -398,6 +398,23 @@ func TestMobileFileOpenAndDiffCallerNavigationAndInventory(t *testing.T) {
 	}
 }
 
+func TestTerminalFileURIRejectsNetworkPaths(t *testing.T) {
+	for _, input := range []string{
+		"file://server/share/file",
+		"file:////server/share/file",
+		"file:///%5Cserver%5Cshare",
+		"file://localhost/%5Cserver/share",
+		"file://localhost%2Fshare/file",
+	} {
+		if path, isURI, rejected := parseTerminalInputPath(input); path != "" || !isURI || !rejected {
+			t.Errorf("%s: got path %q, isURI %t, rejected %t", input, path, isURI, rejected)
+		}
+	}
+	if path, isURI, rejected := parseTerminalInputPath("file://localhost/tmp/example"); path != filepath.FromSlash("/tmp/example") || !isURI || rejected {
+		t.Errorf("local URI: got path %q, isURI %t, rejected %t", path, isURI, rejected)
+	}
+}
+
 func TestResolveTerminalPathMacWorkspaceUnicodePrefix(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("only macOS local workspaces fold Unicode path spellings")
