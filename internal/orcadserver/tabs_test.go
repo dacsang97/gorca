@@ -1226,6 +1226,19 @@ func TestSnapshotRespawnsTerminalOrphanedByPreviousPTYHost(t *testing.T) {
 		t.Fatalf("expected one fixture workspace, got %+v, %v", listed, err)
 	}
 	wt := listed.Worktrees[0].ID
+	first, rpcErr := s.catalog.materializeSavedTerminal(ctx, wt, "rebind", "leaf-1", "", nil)
+	if rpcErr != nil || first.Handle == "" {
+		t.Fatalf("materialize newly restored pane: %+v, %v", first, rpcErr)
+	}
+	repeated, rpcErr := s.catalog.materializeSavedTerminal(ctx, wt, "rebind", "leaf-1", "", nil)
+	if rpcErr != nil || repeated.Handle != first.Handle {
+		t.Fatalf("stale second snapshot got %+v, %v; want handle %q", repeated, rpcErr, first.Handle)
+	}
+	split, rpcErr := s.catalog.materializeSavedTerminal(ctx, wt, "rebind", "leaf-2", "", nil)
+	if rpcErr != nil || split.Handle == "" || split.Handle == first.Handle {
+		t.Fatalf("different split leaf must get its own handle: %+v, %v", split, rpcErr)
+	}
+
 	hostStarted := int64(ptyClient.Identity().StartedAtMS)
 	for _, rec := range []orcarpc.TerminalInfo{
 		{Handle: "term_older", PtyID: "term_older", IncarnationID: "oldest", WorktreeID: wt, TabID: "orphaned", LeafID: "orphaned", StartedAtMS: hostStarted - 120_000},

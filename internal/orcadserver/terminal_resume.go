@@ -11,8 +11,8 @@ import (
 )
 
 func (c catalog) materializeSavedTerminal(ctx context.Context, worktree, tab, leaf, title string, lost []orcarpc.TerminalInfo) (orcarpc.TerminalInfo, *orcarpc.RPCError) {
-	if len(lost) == 0 {
-		return c.spawnTabTerminal(ctx, worktree, tab, leaf, title, "", "", "", "", nil)
+	if c.server == nil || c.server.terminal == nil || c.server.terminal.host == nil {
+		return orcarpc.TerminalInfo{}, nil
 	}
 	t := c.server.terminal
 	t.mu.Lock()
