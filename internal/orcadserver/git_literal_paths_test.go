@@ -3,14 +3,53 @@ package orcadserver
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 )
+
+func TestGitCheckIgnoredLargeTree(t *testing.T) {
+	srv, repo := setupAutomationTestServer(t, "absent")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("ignored/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ignored := []string{"ignored/ leading space", "ignored/é.txt"}
+	if filepath.Separator != '\\' {
+		ignored = append(ignored, "ignored/trailing space ", "ignored/embedded\nnewline")
+	}
+	paths := make([]string, 4000, 4000+len(ignored))
+	for i := range paths {
+		paths[i] = fmt.Sprintf("src/%s/%04d.go", strings.Repeat("nested", 12), i)
+	}
+	paths = append(paths, ignored...)
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		want  []string
+	}{
+		{"large tree", paths, ignored},
+		{"no matches", []string{"src/main.go"}, nil},
+		{"no paths", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params, _ := json.Marshal(map[string]any{"worktree": "repo-1::" + repo, "paths": tc.paths})
+			out, rpcErr, handled := srv.catalog.dispatchGitExtra(t.Context(), nil, localrpc.Request{Method: "git.checkIgnored", Params: params})
+			if !handled || rpcErr != nil {
+				t.Fatalf("git.checkIgnored: handled=%v err=%v", handled, rpcErr)
+			}
+			got := out.(map[string]any)["ignoredPaths"].([]string)
+			if !slices.Equal(got, tc.want) || got == nil {
+				t.Fatalf("ignoredPaths = %q; want %q (non-null)", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestGitDiffPreservesPOSIXBackslashes(t *testing.T) {
 	if filepath.Separator == '\\' {
