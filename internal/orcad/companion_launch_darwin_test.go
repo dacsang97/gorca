@@ -40,6 +40,7 @@ func TestLaunchdCompanionIsNotOurChildAndReportsExitCode(t *testing.T) {
 	if proc.pid <= 0 {
 		t.Fatalf("launchd job reported no PID")
 	}
+	defer requestGracefulProcessStop(t.Context(), proc.pid, proc.startedAt, true)
 	if ppid, err := unix.SysctlKinfoProc("kern.proc.pid", proc.pid); err == nil && int(ppid.Eproc.Ppid) == os.Getpid() {
 		t.Fatal("orcad is still a child of the app")
 	}
@@ -53,7 +54,6 @@ func TestLaunchdCompanionIsNotOurChildAndReportsExitCode(t *testing.T) {
 			t.Fatalf("exit = %v; want code 7", err)
 		}
 	case <-time.After(10 * time.Second):
-		_ = proc.terminate()
 		t.Fatal("job exit was not observed")
 	}
 	logs, _ := os.ReadFile(logPath)

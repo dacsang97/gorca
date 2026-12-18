@@ -84,15 +84,8 @@ func launchdCompanion(cmd *exec.Cmd, stateDir, logPath string) (*companionProces
 		out, _ := exec.Command("launchctl", "print", target).Output()
 		if m := launchdPIDRe.FindSubmatch(out); m != nil {
 			pid, _ := strconv.Atoi(string(m[1]))
-			proc, err := os.FindProcess(pid)
-			if err != nil {
-				if cleanupErr := exec.Command("launchctl", "bootout", target).Run(); cleanupErr != nil {
-					return nil, fmt.Errorf("%w: launchd job cleanup: %v", ErrRuntimeExitUnconfirmed, cleanupErr)
-				}
-				return nil, err
-			}
 			startedAt, _ := ProcessStartTimeMS(pid)
-			return &companionProcess{pid: pid, startedAt: startedAt, exit: watchLaunchdExit(pid, startedAt, target), proc: proc}, nil
+			return &companionProcess{pid: pid, startedAt: startedAt, exit: watchLaunchdExit(pid, startedAt, target)}, nil
 		}
 		if m := launchdExitRe.FindSubmatch(out); m != nil {
 			// The job ran and exited before its PID could be observed.
