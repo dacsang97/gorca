@@ -51,7 +51,7 @@ type wsWriteItem struct {
 	text     string
 	binary   []byte
 	errCh    chan error
-	callCtx  context.Context // unary calls only; checked before sealing
+	callCtx  context.Context // checked before sealing
 	queuedAt time.Time       // set when stalls are logged
 }
 
@@ -64,7 +64,7 @@ type wsStreamSub struct {
 	method string
 	params any
 	events chan json.RawMessage
-	closed atomic.Bool
+	ctx    context.Context
 	cancel context.CancelFunc
 }
 
@@ -159,11 +159,8 @@ func (c *WSClient) Close() error {
 		close(p.ch)
 		delete(c.pending, id)
 	}
-	for id, s := range c.subs {
-		if s.closed.CompareAndSwap(false, true) {
-			close(s.events)
-		}
-		delete(c.subs, id)
+	for id := range c.subs {
+		c.removeSubscriptionLocked(id)
 	}
 	c.mu.Unlock()
 	if conn != nil {
@@ -616,7 +613,7 @@ func (c *WSClient) replaySubscriptions() {
 	c.mu.RLock()
 	subs := make([]*wsStreamSub, 0, len(c.subs))
 	for _, s := range c.subs {
-		if !s.closed.Load() {
+		if s.ctx.Err() == nil {
 			subs = append(subs, s)
 		}
 	}
@@ -629,7 +626,7 @@ func (c *WSClient) replaySubscriptions() {
 		}
 		b, err := json.Marshal(req)
 		if err == nil {
-			_, _ = c.enqueueWrite(c.ctx, wsWriteItem{text: string(b)})
+			_, _ = c.enqueueWrite(c.ctx, wsWriteItem{text: string(b), callCtx: s.ctx})
 		}
 	}
 }
@@ -652,29 +649,22 @@ func (c *WSClient) dispatchText(plaintext string) {
 	}
 	sub := c.subs[resp.ID]
 	th := c.cfg.TextHandler
-	c.mu.Unlock()
-
-	if sub != nil && !sub.closed.Load() {
+	if sub != nil {
 		if resp.OK && len(resp.Result) > 0 {
-			cp := make(json.RawMessage, len(resp.Result))
-			copy(cp, resp.Result)
 			select {
-			case sub.events <- cp:
+			case sub.events <- resp.Result:
 			default:
 				// Never block WS reader loop on a slow subscriber.
 			}
 		}
 		if !resp.Streaming && (!resp.OK || len(resp.Result) == 0 || isStreamEndResult(resp.Result)) {
 			// Stream terminated by server.
-			c.mu.Lock()
-			delete(c.subs, resp.ID)
-			c.mu.Unlock()
-			if sub.closed.CompareAndSwap(false, true) {
-				close(sub.events)
-			}
+			c.removeSubscriptionLocked(resp.ID)
 		}
+		c.mu.Unlock()
 		return
 	}
+	c.mu.Unlock()
 	if th != nil {
 		th(plaintext)
 	}
@@ -827,6 +817,14 @@ func (c *WSClient) Call(ctx context.Context, method string, params any, out any)
 	}
 }
 
+func (c *WSClient) removeSubscriptionLocked(id string) {
+	if sub := c.subs[id]; sub != nil {
+		delete(c.subs, id)
+		sub.cancel()
+		close(sub.events)
+	}
+}
+
 // Subscribe opens a streaming RPC over E2EE v2 WS and returns a channel of raw JSON events.
 // Subscriptions automatically replay after WS reconnects until ctx is canceled.
 func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-chan json.RawMessage, error) {
@@ -847,6 +845,7 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 		method: method,
 		params: params,
 		events: make(chan json.RawMessage, 256),
+		ctx:    subCtx,
 		cancel: cancel,
 	}
 
@@ -860,12 +859,11 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 	c.mu.Unlock()
 
 	errCh := make(chan error, 1)
-	writeDone, err := c.enqueueWrite(ctx, wsWriteItem{text: string(b), errCh: errCh})
+	writeDone, err := c.enqueueWrite(ctx, wsWriteItem{text: string(b), errCh: errCh, callCtx: subCtx})
 	if err != nil {
 		c.mu.Lock()
-		delete(c.subs, id)
+		c.removeSubscriptionLocked(id)
 		c.mu.Unlock()
-		cancel()
 		return nil, err
 	}
 	// A writer that stops before sending never reports back. The
@@ -879,20 +877,16 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 	}
 	if werr != nil {
 		c.mu.Lock()
-		delete(c.subs, id)
+		c.removeSubscriptionLocked(id)
 		c.mu.Unlock()
-		cancel()
 		return nil, fmt.Errorf("orcarpc/ws: send subscribe %s: %w", method, werr)
 	}
 
 	go func() {
 		<-subCtx.Done()
 		c.mu.Lock()
-		delete(c.subs, id)
+		c.removeSubscriptionLocked(id)
 		c.mu.Unlock()
-		if sub.closed.CompareAndSwap(false, true) {
-			close(sub.events)
-		}
 	}()
 
 	return sub.events, nil

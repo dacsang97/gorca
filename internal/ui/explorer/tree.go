@@ -85,6 +85,9 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 			return
 		}
 
+		if view.root.needsLoad() && cb.OnLoadDir != nil {
+			cb.OnLoadDir(wtID, "", false)
+		}
 		if len(view.root.entries) == 0 {
 			ui.Column(c).FillWidth().Padding(12).Gap(8).Children(func() {
 				dirMessage(c, view.root, p)
@@ -132,14 +135,15 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 				return nil
 			}
 			dir, _ := t.directory(view.scope, item.path)
+			open := o.Open.Has(item)
+			if open && dir.needsLoad() && cb.OnLoadDir != nil {
+				cb.OnLoadDir(wtID, item.path, false)
+			}
 			if len(dir.entries) != 0 {
 				return dir.entries
 			}
-			if !o.Open.Has(item) {
+			if !open {
 				return []treeItem{}
-			}
-			if !dir.loaded && !dir.loading && dir.err == "" && cb.OnLoadDir != nil {
-				cb.OnLoadDir(wtID, item.path, false)
 			}
 			return []treeItem{{path: item.path, kind: statusItem}}
 		}, func(item treeItem) {

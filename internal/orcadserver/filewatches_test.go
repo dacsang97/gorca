@@ -129,4 +129,56 @@ func testFileWatchRPC(t *testing.T, binary string) {
 	case <-ctx.Done():
 		t.Fatal("stream failed to end")
 	}
+
+	desktop := &orcarpc.Client{WS: client}
+	watchCtx, unwatch := context.WithCancel(ctx)
+	defer unwatch()
+	events := make(chan orcarpc.FileWatchEvent, 16)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		desktop.FilesWatch(watchCtx, "watch::"+dir, func(event orcarpc.FileWatchEvent) {
+			select {
+			case events <- event:
+			case <-watchCtx.Done():
+			}
+		})
+	}()
+	select {
+	case ready := <-events:
+		if ready.Type != "ready" || ready.WorktreePath != dir {
+			t.Fatalf("unexpected watch ready: %+v", ready)
+		}
+	case <-ctx.Done():
+		t.Fatal("desktop watch did not become ready")
+	}
+	newFile := filepath.Join(dir, "desktop.txt")
+	if err := os.WriteFile(newFile, []byte("desktop"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+desktopChanged:
+	for {
+		select {
+		case event := <-events:
+			for _, change := range event.Events {
+				if change.Path == newFile {
+					break desktopChanged
+				}
+			}
+		case <-ctx.Done():
+			t.Fatal("desktop watch did not deliver the new file")
+		}
+	}
+	unwatch()
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		t.Fatal("desktop watch did not stop")
+	}
+	server.watches.mu.Lock()
+	remaining := len(server.watches.active)
+	server.watches.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("desktop closed its watcher but left %d active leases on the server", remaining)
+	}
 }

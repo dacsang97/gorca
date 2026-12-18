@@ -1,6 +1,7 @@
 package explorer
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
@@ -49,6 +50,65 @@ func TestExplorerExpandsRetriesAndRefreshesNestedFolders(t *testing.T) {
 	}
 	if want := []string{"", "cmd", "cmd", "", "cmd"}; !reflect.DeepEqual(reads, want) {
 		t.Fatalf("directory reads %q, want %q", reads, want)
+	}
+}
+
+func TestExplorerRelistsOnWatchWithoutCollapsingFolders(t *testing.T) {
+	ts := NewTreeState()
+	ts.ResetForWorktree("wt", "work", `C:\work`)
+	listings := map[string][]orcarpc.DirEntry{
+		"":    {{Name: "cmd", IsDir: true}, {Name: "readme.md"}},
+		"cmd": {{Name: "old.go"}},
+	}
+	var reads []string
+	tester := ui.NewTester(func(c *ui.Context) {
+		RenderTree(c, ts, TreeCallbacks{
+			Palette: theme.Dark,
+			OnLoadDir: func(wt, p string, reload bool) {
+				ts.LoadDirectory(wt, p, reload, func() ([]orcarpc.DirEntry, error) {
+					reads = append(reads, p)
+					return listings[p], nil
+				}, nil)
+			},
+		})
+	}, 300, 600)
+	tester.Frame()
+	tester.Frame()
+	if err := tester.Click("cmd"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("old.go") {
+		t.Fatalf("expanded folder not shown: %v", tester.Texts())
+	}
+	reads = nil
+	listings["cmd"] = []orcarpc.DirEntry{{Name: "renamed.go"}}
+	ts.ApplyWatch(t.Context(), "wt", "", orcarpc.FileWatchEvent{Type: "changed", Events: []orcarpc.FileWatchChange{
+		{Kind: "delete", Path: `c:\work\cmd\old.go`},
+		{Kind: "create", Path: `c:\work\cmd\renamed.go`},
+	}})
+	tester.Frame()
+	tester.Frame()
+	if !tester.HasText("renamed.go") || tester.HasText("old.go") {
+		t.Fatalf("expanded folder still shows old listing: %v", tester.Texts())
+	}
+	if !reflect.DeepEqual(reads, []string{"cmd"}) {
+		t.Fatalf("nested rename should not relist the root: %q", reads)
+	}
+
+	listings[""] = []orcarpc.DirEntry{{Name: "cmd", IsDir: true}, {Name: "while-away.md"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ts.ApplyWatch(ctx, "wt", "", orcarpc.FileWatchEvent{Type: "ready"})
+	tester.Frame()
+	if tester.HasText("while-away.md") {
+		t.Fatal("a retired watch refreshed the current panel")
+	}
+	ts.ApplyWatch(t.Context(), "wt", "", orcarpc.FileWatchEvent{Type: "ready"})
+	tester.Frame()
+	tester.Frame()
+	if !tester.HasText("while-away.md") || !tester.HasText("renamed.go") || tester.HasText("readme.md") {
+		t.Fatalf("catch-up lost the expanded folder or missed a change: %v", tester.Texts())
 	}
 }
 
