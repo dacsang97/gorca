@@ -229,7 +229,10 @@ func main() {
 		if *cancelManagedStop {
 			_ = os.Remove(stopPath)
 		} else {
-			_ = orcad.CompleteManagedStop(context.Background(), *profileDir, 5*time.Second)
+			if err := orcad.CompleteManagedStop(context.Background(), *profileDir, 5*time.Second); err != nil {
+				fmt.Fprintf(os.Stderr, "orcad: managed stop: %v\n", err)
+				os.Exit(1)
+			}
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true})
 		return

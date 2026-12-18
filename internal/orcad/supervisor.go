@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -99,6 +98,70 @@ type SupervisorOptions struct {
 	Logger                func(format string, args ...any)
 }
 
+type runtimeUpdateKey struct{}
+
+type runtimeUpdateLease struct {
+	supervisor *Supervisor
+	gate       chan struct{}
+	active     bool
+}
+
+// BeginRuntimeUpdate reserves the start gate across a runtime update and rollback.
+// Starts using the returned context may run while the reservation is active.
+func (s *Supervisor) BeginRuntimeUpdate(ctx context.Context) (context.Context, func(), error) {
+	if !s.CanRestart() {
+		return nil, nil, errors.New("orcad: cannot update an attach-only runtime")
+	}
+	select {
+	case s.startGate <- struct{}{}:
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		<-s.startGate
+		return nil, nil, err
+	}
+	lease := &runtimeUpdateLease{supervisor: s, gate: make(chan struct{}, 1), active: true}
+	lease.gate <- struct{}{}
+	release := func() {
+		<-lease.gate
+		defer func() { lease.gate <- struct{}{} }()
+		if lease.active {
+			lease.active = false
+			<-s.startGate
+		}
+	}
+	return context.WithValue(ctx, runtimeUpdateKey{}, lease), release, nil
+}
+
+func (s *Supervisor) acquireStartGate(ctx context.Context) (func(), error) {
+	if lease, ok := ctx.Value(runtimeUpdateKey{}).(*runtimeUpdateLease); ok && lease.supervisor == s {
+		select {
+		case <-lease.gate:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if lease.active {
+			if err := ctx.Err(); err != nil {
+				lease.gate <- struct{}{}
+				return nil, err
+			}
+			return func() { lease.gate <- struct{}{} }, nil
+		}
+		lease.gate <- struct{}{}
+	}
+	select {
+	case s.startGate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-s.startGate
+			return nil, err
+		}
+		return func() { <-s.startGate }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // Supervisor attaches to an already-running native Go `orcad` or spawns a detached zero-Node Go `orcad` companion.
 type Supervisor struct {
 	opts      SupervisorOptions
@@ -106,6 +169,7 @@ type Supervisor struct {
 
 	mu       sync.Mutex
 	info     *RuntimeInfo
+	pending  *RuntimeMetadata // a launch canceled before it confirmed exit
 	exited   <-chan error
 	orcadBin string
 }
@@ -169,21 +233,21 @@ func (s *Supervisor) startWithImage(ctx context.Context, digest string) (*Runtim
 
 	// Wait for an in-flight launch before probing again. An unready runtime
 	// has no metadata yet, so parallel callers would each try to spawn it.
-	select {
-	case s.startGate <- struct{}{}:
-		defer func() { <-s.startGate }()
-	case <-ctx.Done():
+	release, err := s.acquireStartGate(ctx)
+	if err != nil {
 		if pid, _ := findLiveOrcadHolder(absDir); pid > 0 {
-			return nil, fmt.Errorf("%w: wait for ongoing runtime startup (owner PID %d): %w", ErrInstanceLockHeld, pid, ctx.Err())
+			return nil, fmt.Errorf("%w: wait for ongoing runtime startup (owner PID %d): %w", ErrInstanceLockHeld, pid, err)
 		}
-		return nil, ctx.Err()
-	}
-	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	defer release()
 	startupCtx, cancel := context.WithTimeout(ctx, s.opts.StartupTimeout)
 	defer cancel()
-	return s.startGoCompanion(startupCtx, absDir, digest)
+	info, err := s.startGoCompanion(startupCtx, absDir, digest)
+	if errors.Is(err, ErrInstanceLockHeld) {
+		return nil, fmt.Errorf("%w: %w", ErrRuntimeExitUnconfirmed, err)
+	}
+	return info, err
 }
 
 func (s *Supervisor) profilePath() (string, error) {
@@ -269,47 +333,152 @@ func (s *Supervisor) OrcadBinary() string {
 // ShutdownRuntime requests an explicit managed stop of the profile's Go `orcad` daemon (preserving detached live PTYs)
 // and waits for the incumbent `orcad` process to exit before returning.
 func (s *Supervisor) ShutdownRuntime(ctx context.Context) error {
+	release, err := s.acquireStartGate(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	dir, err := s.profilePath()
+	if err != nil {
+		return err
+	}
+	if err := CompleteManagedStop(ctx, dir, defaultStopTimeout); err != nil {
+		return err
+	}
 	s.mu.Lock()
-	info := s.info
-	orcadBin := s.orcadBin
 	s.info = nil
 	s.mu.Unlock()
+	return nil
+}
 
-	dir := strings.TrimSpace(s.opts.UserDataDir)
-	if info != nil && info.UserDataDir != "" {
-		dir = info.UserDataDir
-	}
-	if dir == "" {
+func isExactLiveRuntime(pid int, startedAt int64) bool {
+	actual, ok := ProcessStartTimeMS(pid)
+	return ok && startedAt > 0 && actual == startedAt
+}
+
+// UnconfirmedRuntime returns only a process launched by this supervisor.
+// It may still be starting and have neither an endpoint nor a runtime ID.
+func (s *Supervisor) UnconfirmedRuntime() *RuntimeMetadata {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pending == nil {
 		return nil
 	}
-	if orcadBin == "" {
-		if b, err := ResolveBundledNativeOrcad(false, s.opts.ResourceDirs...); err == nil {
-			orcadBin = b.OrcadBinary
+	if !isExactLiveRuntime(s.pending.PID, s.pending.StartedAt) {
+		s.pending = nil
+		return nil
+	}
+	target := *s.pending
+	return &target
+}
+
+// ForceStopRuntime stops only the specified runtime incarnation, preserving PTY
+// descendants. It never relies on a PID without its recorded start time.
+func (s *Supervisor) ForceStopRuntime(ctx context.Context, expected *RuntimeMetadata) error {
+	if !s.CanRestart() || expected == nil || expected.PID <= 1 || expected.PID == os.Getpid() || expected.StartedAt <= 0 {
+		return errors.New("orcad: force stop requires a verified runtime identity")
+	}
+	release, err := s.acquireStartGate(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if !isExactLiveRuntime(expected.PID, expected.StartedAt) {
+		if alive, _ := ProbeProcessAlive(expected.PID); alive {
+			return errors.New("orcad: runtime PID has a different or unverifiable identity")
+		}
+		return nil
+	}
+	dir, err := s.profilePath()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	info := s.info
+	pending := s.pending != nil && s.pending.PID == expected.PID && s.pending.StartedAt == expected.StartedAt
+	matches := info != nil && info.Metadata != nil && info.Metadata.PID == expected.PID &&
+		info.Metadata.RuntimeID == expected.RuntimeID && info.Metadata.StartedAt == expected.StartedAt
+	s.mu.Unlock()
+	if expected.RuntimeID == "" {
+		// A canceled launch can be stuck before creating even its lock.
+		// Never accept a bare PID/start tuple supplied by the caller.
+		matches = pending
+	} else if meta, err := ReadRuntimeMetadata(dir); err == nil && meta.PID == expected.PID {
+		if meta.RuntimeID != expected.RuntimeID || meta.StartedAt != expected.StartedAt {
+			return errors.New("orcad: runtime identity changed before force stop")
+		}
+		// For a cold start that never connected, verify the on-disk
+		// incumbent against the profile lock as well as its metadata.
+		if !matches {
+			holder, start := liveOrcadLockHolder(dir)
+			matches = holder == expected.PID && start == expected.StartedAt
 		}
 	}
-	if orcadBin != "" {
-		stopCtx, cancel := context.WithTimeout(ctx, defaultStopTimeout)
-		defer cancel()
-		cmd := exec.CommandContext(stopCtx, orcadBin, "-data-dir", dir, "--complete-managed-stop")
-		HideConsoleWindow(cmd)
-		if err := cmd.Run(); err == nil {
-			if holderPID, _ := findLiveOrcadHolder(dir); holderPID <= 0 {
-				return nil
+	if !matches {
+		return errors.New("orcad: cannot verify expected runtime for force stop")
+	}
+	if !isExactLiveRuntime(expected.PID, expected.StartedAt) {
+		return errors.New("orcad: runtime identity changed before force stop")
+	}
+	requestGracefulProcessStop(ctx, expected.PID, expected.StartedAt, true)
+	grace := time.NewTimer(500 * time.Millisecond)
+	defer grace.Stop()
+	deadline := time.NewTimer(defaultStopTimeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(40 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if !isExactLiveRuntime(expected.PID, expected.StartedAt) {
+			if alive, _ := ProbeProcessAlive(expected.PID); alive {
+				return errors.New("orcad: runtime identity became unverifiable during force stop")
 			}
+			s.mu.Lock()
+			if pending {
+				s.pending = nil
+			}
+			if s.info != nil && s.info.Metadata != nil && s.info.Metadata.PID == expected.PID && s.info.Metadata.StartedAt == expected.StartedAt {
+				s.info = nil
+			}
+			s.mu.Unlock()
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("%w: force stop pid %d", ErrRuntimeExitUnconfirmed, expected.PID)
+		case <-grace.C:
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if !isExactLiveRuntime(expected.PID, expected.StartedAt) {
+				continue
+			}
+			if !forceTerminateVerifiedProcess(expected.PID, expected.StartedAt) && isExactLiveRuntime(expected.PID, expected.StartedAt) {
+				return fmt.Errorf("orcad: failed to force stop runtime pid %d", expected.PID)
+			}
+		case <-ticker.C:
 		}
 	}
-	return CompleteManagedStop(ctx, dir, defaultStopTimeout)
+}
+
+func cloneRuntimeInfo(info *RuntimeInfo) *RuntimeInfo {
+	if info == nil {
+		return nil
+	}
+	cp := *info
+	if info.Metadata != nil {
+		meta := *info.Metadata
+		cp.Metadata = &meta
+	}
+	return &cp
 }
 
 // Info returns the current RuntimeInfo snapshot, or nil if not started.
 func (s *Supervisor) Info() *RuntimeInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.info == nil {
-		return nil
-	}
-	cp := *s.info
-	return &cp
+	return cloneRuntimeInfo(s.info)
 }
 
 // Exited returns a channel that receives once if the launched orcad process exits.

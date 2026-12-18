@@ -7,9 +7,10 @@ import (
 
 // companionProcess is a launched orcad, whichever way it was started.
 type companionProcess struct {
-	pid  int
-	exit <-chan error
-	proc *os.Process
+	pid       int
+	startedAt int64
+	exit      <-chan error
+	proc      *os.Process
 }
 
 func (p *companionProcess) terminate() error {
@@ -26,5 +27,6 @@ func startChildCompanion(cmd *exec.Cmd) (*companionProcess, error) {
 	}
 	exit := make(chan error, 1)
 	go func() { exit <- cmd.Wait() }()
-	return &companionProcess{pid: cmd.Process.Pid, exit: exit, proc: cmd.Process}, nil
+	startedAt, _ := ProcessStartTimeMS(cmd.Process.Pid)
+	return &companionProcess{pid: cmd.Process.Pid, startedAt: startedAt, exit: exit, proc: cmd.Process}, nil
 }

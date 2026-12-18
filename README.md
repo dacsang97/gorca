@@ -39,10 +39,10 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 
 Open **Settings** with the sidebar gear, the **Open Settings** command, **GOrca → Settings…** on macOS, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
 
-Use **Settings → Updates** to manage **GOrca desktop** and **Runtime Helpers** separately. On macOS, **GOrca → Check for Updates…** checks the desktop app only.
+Use **Settings → Updates** to manage **GOrca desktop** and **Orca Web Shell** separately. On macOS, **GOrca → Check for Updates…** checks the desktop app only.
 GOrca checks for a new desktop release soon after launch and then every hour while it runs. When one is found, a notice appears in the bottom right corner of the main window. If automatic downloads are on, the update installs in the background and the notice offers **Restart** to finish it.
-Desktop updates restart only the GOrca window. Local terminal and agent sessions keep running (on macOS Orcad runs as its own launchd job, so quitting the app for an update cannot take it down), and agents on a paired Orca host are not restarted. The local daemon picks up its new build the next time it starts.
-If the local runtime is still finishing a restart, GOrca waits for it instead of starting competing copies. If the initial connection fails, **Settings → Updates → Force restart local runtime** reconnects the local workspace and its terminal panes without reopening GOrca; a paired remote workspace stays connected to its own host.
+After a desktop update, GOrca automatically applies the new local Orcad build when it is safe to restart. Local terminals reconnect to the same shells. New terminals use the updated build immediately, and the previous terminal host exits when its last shell closes. Paired machines are not restarted.
+If the local runtime is still starting or restarting, GOrca waits instead of starting competing copies. Retry in **Settings → Updates** to reconnect the local workspace without reopening GOrca.
 When a signed delta is available for the installed desktop version, GOrca downloads the patch instead of the full update. If the patch cannot be applied or verified, GOrca downloads the full signed update.
 
 On Windows, if you manually configured a program-specific firewall rule for Orcad, it remains in place while that daemon is running. After Orcad switches to a new build, apply the rule to the new runtime executable if paired clients need inbound LAN access.
@@ -124,9 +124,9 @@ CGO_ENABLED=0 golangci-lint run
 
 ### Build Signed Installers
 
-The app embeds the Go `orcad` daemon and standalone `orca` CLI. Windows Setup attempts to install Rust terminal host, sidecar, and Mobile Web for the current user; on macOS, GOrca installs them on first open. If an offline install cannot download them, retry in **Settings → Updates → Runtime Helpers** after reconnecting.
+The app embeds the Go `orcad` daemon and standalone `orca` CLI. If an offline install cannot download the Orca Web Shell, retry in **Settings → Updates** after reconnecting.
 
-**Settings → Updates → Runtime Helpers** shows the next step: check, install, download, or restart the local runtime to apply a staged change. Repair is under **Show runtime helper details**. GOrca verifies downloaded assets before activation. Verified terminal sessions reconnect when Orcad restarts; an updated terminal helper takes over once the old sessions close. Until then, terminal fixes from the new build are not active, and **Settings → Updates** shows **Restart terminal host**, which closes every open terminal and starts the current host. A running agent turn, pending approval, or unverifiable terminal host can defer the restart. Desktop-only updates do not need to wait for the runtime to be idle.
+**Settings → Updates** shows the local update status. GOrca verifies downloads before activation and retries a deferred restart while an agent is busy, an approval is pending, or terminal sessions cannot be verified. If Orcad is stuck, **Force restart local runtime** targets only that local runtime, not its terminal workers. It can interrupt active agent turns and is never triggered automatically. Repair is under **Show Web Shell details**.
 
 ```bash
 # macOS Apple Silicon ≥ 13.5 (GOrca.app + .dmg)

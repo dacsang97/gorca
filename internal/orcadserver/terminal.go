@@ -581,7 +581,7 @@ func (t *terminals) readVisibleSnapshot(ctx context.Context, sessionID string, r
 	var result struct {
 		Snapshot visibleTerminalSnapshot `json:"snapshot"`
 	}
-	err := t.host.Call(ctx, "getSnapshot", struct {
+	err := t.host.ForSession(sessionID).Call(ctx, "getSnapshot", struct {
 		SessionID         string `json:"sessionId"`
 		VisibleProjection bool   `json:"visibleProjection"`
 		CursorRadius      int    `json:"cursorRadius,omitempty"`

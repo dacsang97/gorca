@@ -58,6 +58,14 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 	switch {
 	case !managed:
 		title, detail, action = "Managed externally", "This configuration does not manage the local Orca Web Shell.", ""
+	case st.Installed == "":
+		title, label, action, urgent = "Web Shell not installed", "Install Web Shell", "install", true
+		detail = "Install the Orca Web Shell bundle for mobile and remote web access."
+	case st.RestartFailed && !st.RestartRequired:
+		title, detail, label, action = "Runtime update failed", "Retry the update to reconnect to local Orcad.", "Retry local runtime update", "restart"
+		if !s.CanRestartHelpers {
+			detail, action = "Restart local Orcad manually to apply the update.", ""
+		}
 	case st.RestartRequired && st.CoreOutdated && !st.HelpersOutdated:
 		title, label, action = "Orcad restart required", "Restart local runtime to apply", "restart"
 		detail = "A newer Orcad build is ready. Active terminal sessions stay open and reconnect."
@@ -72,15 +80,6 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 			detail, action = "Restart local Orcad manually to apply the update.", ""
 		}
 		urgent = action != ""
-	case st.TerminalHostStale:
-		title, label, action = "Terminal host restart pending", "Restart terminal host", "restart-terminal-host"
-		detail = "Open terminals still run on a terminal host from an older build, so terminal fixes in this build are not active yet. Restarting it closes every open terminal; resume agent sessions afterwards."
-		if !s.CanRestartHelpers {
-			detail, action = "Close every terminal, then quit and reopen GOrca to apply terminal fixes.", ""
-		}
-	case st.Installed == "":
-		title, label, action, urgent = "Web Shell not installed", "Install Web Shell", "install", true
-		detail = "Install the Orca Web Shell bundle for mobile and remote web access."
 	case helperUpdateAvailable(st):
 		title, label, action, urgent = "Web Shell update available", "Download Web Shell update", "install", true
 		detail = "Download " + st.Available + " and apply automatically when Orcad is idle."
@@ -100,8 +99,6 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 			label = "Restarting local runtime…"
 		case "force-restart":
 			label = "Force restarting local runtime…"
-		case "restart-terminal-host":
-			label = "Restarting terminal host…"
 		default:
 			label = "Installing Web Shell…"
 		}
@@ -145,10 +142,6 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 			}
 		}
 		statusRow("Orcad core", coreDetail, coreBadge, coreTone)
-		if st.TerminalHostStale {
-			theme.HDivider(c, p.BorderSubtle)
-			statusRow("Terminal host", "Older build kept for open terminals", "Restart pending", uikit.ToneWarning)
-		}
 
 		if managed {
 			theme.HDivider(c, p.BorderSubtle)
@@ -175,17 +168,21 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 	if urgent {
 		variant = uikit.BtnPrimary
 	}
-	uikit.SectionGroup(c, "Orca Web Shell", "", p, func() {
+	section := "Orca Web Shell"
+	if st.Installed != "" && (st.RestartRequired || st.RestartFailed || action == "restart") {
+		section = "Local runtime"
+	}
+	uikit.SectionGroup(c, section, "", p, func() {
 		ui.Column(c).FillWidth().Padding(theme.Space3).Gap(theme.Space2).Children(func() {
 			ui.Text(c, title).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap()
 			ui.Text(c, detail).TextColor(p.TextSecondary).Wrap()
 			if st.BusyRefused && !st.Busy {
-				uikit.Alert(c, "Orcad is busy with an active agent turn", p, uikit.AlertProps{
+				uikit.Alert(c, "Waiting for a safe restart", p, uikit.AlertProps{
 					Tone:        uikit.ToneWarning,
-					Description: "Wait for the turn to finish and retry, or force restart below. Terminal sessions stay open and reconnect.",
+					Description: "GOrca will retry automatically. Finish active agent turns and pending approvals, and keep terminals connected.",
 				})
 			} else if st.Error != "" {
-				uikit.Alert(c, "Orca Web Shell action failed", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: st.Error})
+				uikit.Alert(c, "Local update failed", p, uikit.AlertProps{Tone: uikit.ToneDanger, Description: st.Error})
 			}
 			if st.Busy || action != "" {
 				button := uikit.Button(c.Key("helper-next"), label, p, uikit.ButtonProps{Variant: variant, Block: true, Disabled: st.Busy, Loading: st.Busy})
@@ -197,8 +194,8 @@ func updatesPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palett
 					cb.OnHelperAction(action)
 				}
 			}
-			if action == "restart" && (st.Error != "" || st.BusyRefused) && !st.Busy {
-				ui.Text(c, "Force restart stops Orcad even while it is busy. Terminal sessions stay open and reconnect; a running agent turn is interrupted.").TextColor(p.TextSecondary).Wrap()
+			if managed && st.Installed != "" && s.CanRestartHelpers && st.ForceTargetPID > 0 && !st.Busy {
+				ui.Text(c, fmt.Sprintf("Force restart stops local Orcad (PID %d) and can interrupt running agent turns. Terminal workers stay open.", st.ForceTargetPID)).TextColor(p.TextSecondary).Wrap()
 				if uikit.Button(c.Key("helper-force-restart"), "Force restart local runtime", p, uikit.ButtonProps{Variant: uikit.BtnDanger, Block: true}).Clicked() {
 					cb.OnHelperAction("force-restart")
 				}

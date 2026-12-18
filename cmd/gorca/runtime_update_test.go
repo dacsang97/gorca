@@ -2,14 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcahelpers"
-	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/settings"
-	"github.com/dacsang97/gorca/internal/ui/shell"
 )
 
 func TestRuntimeImagePendingDetectsLegacyAndMismatchedOrcad(t *testing.T) {
@@ -55,25 +55,66 @@ func TestRuntimeUsesHelpersAcceptsPendingNativePTY(t *testing.T) {
 	}
 }
 
-func TestAutoRestartDefersQuietlyWhenBusy(t *testing.T) {
-	app := shell.NewApp(state.NewStore(nil), nil, "")
+func TestAutoRestartDeferralAndFailure(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("HOME", config)
+	t.Setenv("APPDATA", config)
+	manager, err := orcahelpers.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := t.TempDir()
+	started, ok := orcad.ProcessStartTimeMS(os.Getpid())
+	if !ok {
+		t.Skip("process start time unavailable")
+	}
+	meta, err := json.Marshal(orcad.RuntimeMetadata{
+		RuntimeID: "test", PID: os.Getpid(), StartedAt: started, RuntimeImageSHA256: "old",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(orcad.RuntimeMetadataPath(profile), meta, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var shown settings.HelperStatus
 	h := &desktopHelpers{
-		app:    app,
-		status: settings.HelperStatus{Managed: true, CoreOutdated: true, RestartRequired: true},
+		publish: func(st settings.HelperStatus) { shown = st }, manager: manager,
+		profile: profile, image: "new", status: settings.HelperStatus{Managed: true},
 	}
-	called := false
-	// Bypass h.manager.Current() by calling run with nil manager only on paths that check err:
-	// instead, exercise the busy deferral branch directly with a real Manager pointing at a temp dir.
-	h.profile = t.TempDir()
-	h.manager = nil
-	if called {
-		t.Fatal("unreachable")
+	h.refresh()
+	h.run(t.Context(), "auto-restart", func(context.Context) error {
+		h.stopTarget = &orcad.RuntimeMetadata{PID: os.Getpid(), StartedAt: started, RuntimeID: "test"}
+		return errors.Join(errRuntimeUpdateBusy, errors.New("active turn"))
+	})
+	if !shown.BusyRefused || shown.Error != "" || shown.RestartFailed || !shown.RestartRequired {
+		t.Fatalf("busy update state = %+v", shown)
 	}
-
-	// Verify errRuntimeUpdateBusy unwrapping matches errors.Is.
-	wrapped := errors.Join(errRuntimeUpdateBusy, errors.New("agent turn active"))
-	if !errors.Is(wrapped, errRuntimeUpdateBusy) {
-		t.Fatal("expected wrapped busy error to match errRuntimeUpdateBusy")
+	h.run(t.Context(), "auto-restart", func(context.Context) error {
+		return errors.New("runtime did not stop")
+	})
+	if shown.BusyRefused || !shown.RestartFailed || shown.ForceTargetPID != os.Getpid() || shown.Error != "runtime did not stop" {
+		t.Fatalf("failed update state = %+v", shown)
 	}
-	_ = context.Background()
+	h.run(t.Context(), "force-restart", func(context.Context) error {
+		if !shown.Busy || shown.Operation != "force-restart" {
+			t.Fatalf("force action was not visible: %+v", shown)
+		}
+		return nil
+	})
+	if shown.BusyRefused || shown.RestartFailed || shown.Error != "" || shown.ForceTargetPID != 0 {
+		t.Fatalf("recovered update state = %+v", shown)
+	}
+	h.run(t.Context(), "force-restart", func(context.Context) error {
+		t.Fatal("a repeated force request would stop the recovered runtime")
+		return nil
+	})
+	h.stopTarget = &orcad.RuntimeMetadata{PID: os.Getpid(), StartedAt: started, RuntimeID: "failed"}
+	if target, err := h.restartIncumbent(true); err != nil || target.RuntimeID != "failed" {
+		t.Fatalf("force retargeted the published runtime: %+v, %v", target, err)
+	}
+	h.stopTarget.StartedAt -= 60_000
+	if _, err := h.restartIncumbent(true); err == nil {
+		t.Fatal("force selected a replacement after the failed runtime exited")
+	}
 }

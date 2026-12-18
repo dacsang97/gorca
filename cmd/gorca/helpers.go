@@ -15,11 +15,10 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/settings"
-	"github.com/dacsang97/gorca/internal/ui/shell"
 	"github.com/egoist/mygo"
 )
 
-var errRuntimeUpdateBusy = errors.New("Orcad has an active agent turn in progress")
+var errRuntimeUpdateBusy = errors.New("Orcad deferred the update")
 
 func helperGeneration(set orcahelpers.Set) string {
 	if set.WebRoot != "" {
@@ -32,9 +31,11 @@ type desktopHelpers struct {
 	manager *orcahelpers.Manager
 	profile string
 	image   string
-	app     *shell.App
+	publish func(settings.HelperStatus)
 	mu      sync.Mutex
 	status  settings.HelperStatus
+	// Pin the failed stop, not whichever daemon happens to publish next.
+	stopTarget *orcad.RuntimeMetadata
 }
 
 func (h *desktopHelpers) refresh() {
@@ -55,7 +56,6 @@ func (h *desktopHelpers) refresh() {
 		h.status.CorePID = meta.PID
 		h.status.CoreOutdated = runtimeImagePending(meta, h.image)
 	}
-	h.status.TerminalHostStale = meta != nil && meta.StalePTYHost
 	if err == nil {
 		h.status.Installed = set.Version
 		h.status.HelpersOutdated = meta != nil && !runtimeUsesHelpers(meta, set)
@@ -66,7 +66,11 @@ func (h *desktopHelpers) refresh() {
 	if !h.status.RestartRequired {
 		h.status.BusyRefused = false
 	}
-	h.app.SetHelperStatus(h.status)
+	h.status.ForceTargetPID = 0
+	if target := h.stopTarget; target != nil && (h.status.RestartFailed || h.status.BusyRefused) && orcad.IsSameLiveProcess(target.PID, target.StartedAt) {
+		h.status.ForceTargetPID = target.PID
+	}
+	h.publish(h.status)
 }
 
 func (h *desktopHelpers) startup(ctx context.Context) error {
@@ -84,24 +88,44 @@ func (h *desktopHelpers) complete(err error) {
 	h.status.Operation = ""
 	if errors.Is(err, errRuntimeUpdateBusy) {
 		h.status.BusyRefused = true
-		h.status.Error = err.Error()
 	} else if err != nil {
 		h.status.Error = err.Error()
 	} else {
 		h.status.BusyRefused = false
+		if !h.status.RestartFailed {
+			h.stopTarget = nil
+		}
 	}
 	h.refresh()
 }
 
+func (h *desktopHelpers) connectionFailed(sup *orcad.Supervisor, err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stopTarget = sup.UnconfirmedRuntime()
+	if h.stopTarget == nil {
+		h.stopTarget, _ = liveHelperRuntime(h.profile)
+	}
+	h.status.RestartFailed = true
+	h.complete(err)
+}
+
 func (h *desktopHelpers) run(parent context.Context, action string, restart func(context.Context) error) {
-	if !h.mu.TryLock() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if parent.Err() != nil || (action == "auto-restart" && !h.status.RestartRequired) {
 		return
 	}
-	defer h.mu.Unlock()
+	if action == "force-restart" && h.status.ForceTargetPID == 0 {
+		return // a queued click must not stop a replacement runtime
+	}
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
 	h.status.Busy, h.status.Error = true, ""
 	h.status.BusyRefused = false
+	if action == "restart" || action == "force-restart" || action == "auto-restart" {
+		h.status.RestartFailed = false
+	}
 	h.status.Operation = action
 	if action == "install" && h.status.Installed != "" {
 		switch {
@@ -111,7 +135,7 @@ func (h *desktopHelpers) run(parent context.Context, action string, restart func
 			h.status.Operation = "repair"
 		}
 	}
-	h.app.SetHelperStatus(h.status)
+	h.publish(h.status)
 	var err error
 	switch action {
 	case "check":
@@ -123,29 +147,37 @@ func (h *desktopHelpers) run(parent context.Context, action string, restart func
 			h.status.Available = set.Version
 			h.status.Installed = set.Version
 			h.status.Operation = "restart"
-			h.app.SetHelperStatus(h.status)
-			restartErr := restart(ctx)
-			if errors.Is(restartErr, errRuntimeUpdateBusy) {
-				// Download succeeded; defer restart cleanly until the active turn finishes.
-				h.status.BusyRefused = true
-			} else {
-				err = restartErr
-			}
+			h.publish(h.status)
+			err = restart(ctx)
+			h.status.RestartFailed = err != nil && !errors.Is(err, errRuntimeUpdateBusy)
 		}
-	case "auto-restart":
-		restartErr := restart(ctx)
-		if errors.Is(restartErr, errRuntimeUpdateBusy) {
-			// Quietly defer auto-apply when an agent turn is in progress.
-			h.status.BusyRefused = true
-		} else if restartErr != nil {
-			err = nil // Keep auto-restart non-intrusive on startup; pill remains visible.
-		}
-	case "restart", "force-restart", "restart-terminal-host":
+	case "auto-restart", "restart", "force-restart":
 		err = restart(ctx)
+		h.status.RestartFailed = err != nil && !errors.Is(err, errRuntimeUpdateBusy)
 	default:
 		err = errors.New("unknown helper action")
 	}
 	h.complete(err)
+}
+
+// retryDeferredUpdates retries only a genuine busy refusal, at a bounded rate.
+// Other failures remain available in Settings for an explicit retry or force.
+func (h *desktopHelpers) retryDeferredUpdates(ctx context.Context, restart func(string)) {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			h.mu.Lock()
+			retry := h.status.BusyRefused && h.status.RestartRequired && !h.status.Busy
+			h.mu.Unlock()
+			if retry {
+				restart("auto-restart")
+			}
+		}
+	}
 }
 
 // helperCheckInterval is how often a running GOrca looks for a newer helper
@@ -171,14 +203,16 @@ func (h *desktopHelpers) watchReleases(ctx context.Context, first time.Duration)
 }
 
 func (h *desktopHelpers) checkQuietly(parent context.Context) {
-	if !h.mu.TryLock() {
-		return
-	}
-	defer h.mu.Unlock()
+	// Check reads the release feed only. Never hold up a user-requested
+	// restart on a background HTTP request.
 	ctx, cancel := context.WithTimeout(parent, time.Minute)
 	defer cancel()
 	available, err := h.manager.Check(ctx)
-	if err != nil || available == "" || available == h.status.Available {
+	if err != nil || available == "" || !h.mu.TryLock() {
+		return
+	}
+	defer h.mu.Unlock()
+	if available == h.status.Available {
 		return
 	}
 	h.status.Available = available
@@ -197,6 +231,21 @@ func liveHelperRuntime(profile string) (*orcad.RuntimeMetadata, error) {
 		return nil, nil
 	}
 	return meta, nil
+}
+
+func (h *desktopHelpers) restartIncumbent(force bool) (*orcad.RuntimeMetadata, error) {
+	live, err := liveHelperRuntime(h.profile)
+	if !force || h.stopTarget == nil {
+		return live, err
+	}
+	target := h.stopTarget
+	if orcad.IsSameLiveProcess(target.PID, target.StartedAt) {
+		return target, nil // supervisor independently verifies it before signaling
+	}
+	if live != nil {
+		return nil, errors.New("Orcad was replaced after the failed restart; retry the update to reconnect")
+	}
+	return nil, err
 }
 
 func runtimeImagePending(meta *orcad.RuntimeMetadata, image string) bool {
@@ -226,14 +275,13 @@ func connectHelperRuntime(ctx context.Context, start func(context.Context) (*orc
 	var mismatch error
 	if !runtimeUsesHelpers(info.Metadata, set) || (image != "" && info.Metadata.RuntimeImageSHA256 != image) {
 		mismatch = errors.New("live Orcad does not match the requested runtime image and helpers")
-	} else {
-		opts.EnsureRuntime = func(ctx context.Context) (*orcad.RuntimeMetadata, error) {
-			info, err := startExpected(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return info.Metadata, nil
+	}
+	opts.EnsureRuntime = func(ctx context.Context) (*orcad.RuntimeMetadata, error) {
+		info, err := startExpected(ctx)
+		if err != nil {
+			return nil, err
 		}
+		return info.Metadata, nil
 	}
 	// A verified runtime is safe to reattach to even if it did not apply
 	// the update. Report that mismatch without requesting another restart.
@@ -251,13 +299,10 @@ func runtimeUsesHelpers(meta *orcad.RuntimeMetadata, set orcahelpers.Set) bool {
 	if meta.HelperGeneration != helperGeneration(set) {
 		return false
 	}
-	// Pure-Go native PTY mode (active or pending takeover while older busy
-	// terminals finish) no longer requires matching an external Rust PTY path.
+	// PendingHelperPTY is only published by legacy single-host runtimes.
 	if isNativePTYMarker(meta.HelperPTY) || isNativePTYMarker(meta.PendingHelperPTY) {
 		return true
 	}
-	// A busy older PTY host is kept so live terminals survive the update; the
-	// new host is already configured and takes over when they close.
 	return meta.HelperPTY == set.PtyHost || meta.PendingHelperPTY == set.PtyHost
 }
 
@@ -266,30 +311,22 @@ func isNativePTYMarker(v string) bool {
 }
 
 // requestRuntimeUpdateRestart asks Orcad to stop so a new build can start.
-// With force, a refusal falls back to orcad.control.stop, which every Orcad
-// accepts while busy; the detached PTY host keeps live terminals running
-// across it, but agent turns in progress inside Orcad are interrupted.
-func requestRuntimeUpdateRestart(ctx context.Context, meta *orcad.RuntimeMetadata, force bool) error {
+// Only the guarded RPC may stop a runtime automatically.
+func requestRuntimeUpdateRestart(ctx context.Context, meta *orcad.RuntimeMetadata) error {
 	client, err := orcarpc.NewLocalClientFromMetadata(meta)
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	requestCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	// Allow the admission drain (3s) and terminal inventory (2s) to both
+	// finish, including time to deliver the acknowledgement.
+	requestCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
 	defer cancel()
 	if err := client.Call(requestCtx, "gorca.update.restartIfIdle", nil, nil); err != nil {
 		var rpcErr *orcarpc.RPCError
 		if errors.As(err, &rpcErr) {
-			if rpcErr.Code == "update_busy" && !force {
+			if rpcErr.Code == "update_busy" {
 				return fmt.Errorf("%w: %s", errRuntimeUpdateBusy, rpcErr.Message)
-			}
-			if rpcErr.Code == "method_not_found" || (force && rpcErr.Code == "update_busy") {
-				stopCtx, cancelStop := context.WithTimeout(ctx, 5*time.Second)
-				defer cancelStop()
-				if stopErr := client.Call(stopCtx, "orcad.control.stop", nil, nil); stopErr != nil {
-					return fmt.Errorf("Orcad refused the update stop: %w", stopErr)
-				}
-				return nil
 			}
 		}
 		return fmt.Errorf("Orcad refused the update restart: %w", err)

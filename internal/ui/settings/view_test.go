@@ -312,6 +312,13 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	}
 	requireText("Web Shell not installed", "GOrca desktop")
 	clickAction("Install Web Shell", "install")
+	st.Helpers.RestartRequired, st.Helpers.RestartFailed = true, true
+	tester.Frame()
+	if tester.HasText("Force restart local runtime") {
+		t.Fatal("cannot restart before the Web Shell is available")
+	}
+	clickAction("Install Web Shell", "install")
+	st.Helpers.RestartRequired, st.Helpers.RestartFailed = false, false
 
 	st.Helpers.Installed = "v1.2.3"
 	tester.Frame()
@@ -342,14 +349,27 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	if tester.HasText("Force restart local runtime") {
 		t.Fatal("force restart must only be offered after a guarded restart fails")
 	}
-	st.Helpers.Error = "Orcad refused the update restart: orca rpc error [update_busy]"
+	st.Helpers.Error = "Orcad did not stop"
+	st.Helpers.RestartFailed = true
 	tester.Frame()
+	if tester.HasText("Force restart local runtime") {
+		t.Fatal("force restart exposed without a verified process")
+	}
+	st.Helpers.CorePID, st.Helpers.ForceTargetPID = 1442, 1442
+	tester.Frame()
+	saveSettingsSnapshot(t, "updates-runtime-recovery", tester)
 	clickAction("Force restart local runtime", "force-restart")
 	st.Helpers.Busy, st.Helpers.Operation = true, "force-restart"
 	tester.Frame()
 	requireDisabled("Force restarting local runtime…")
 
 	st.Helpers.Busy = false
+	st.Helpers.RestartRequired = false
+	st.Helpers.Error = "Runtime exit could not be confirmed"
+	tester.Frame()
+	requireText("Runtime update failed")
+	clickAction("Force restart local runtime", "force-restart")
+	st.Helpers.RestartRequired = true
 	st.Helpers.Error = "Could not verify terminal sessions"
 	st.CanRestartHelpers = false
 	tester.Frame()
@@ -357,7 +377,8 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	if tester.HasText("Restart local runtime to apply") {
 		t.Fatal("unmanaged restart must not be offered")
 	}
-	st.Helpers.RestartRequired, st.Helpers.Error = false, ""
+	st.Helpers.RestartRequired, st.Helpers.Error, st.Helpers.RestartFailed = false, "", false
+	st.Helpers.ForceTargetPID = 0
 	tester.Frame()
 	requireText("Up to date")
 	if tester.HasText("Repair Web Shell") {

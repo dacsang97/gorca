@@ -89,25 +89,39 @@ type KillResult struct {
 
 func (c *Client) CreateOrAttach(ctx context.Context, request CreateRequest) (CreateResult, error) {
 	var result CreateResult
-	err := c.Call(ctx, "createOrAttach", request, &result)
+	owner := c.ForSession(request.SessionID)
+	if owner != c {
+		// An exit can race the attach. Never spawn on a draining worker.
+		request.AttachOnly = true
+	}
+	err := owner.Call(ctx, "createOrAttach", request, &result)
 	return result, err
 }
 
 func (c *Client) ListSessions(ctx context.Context) (ListResult, error) {
 	var result ListResult
 	err := c.Call(ctx, "listSessions", struct{}{}, &result)
-	return result, err
+	if err != nil || c.draining == nil {
+		return result, err
+	}
+	for _, old := range c.draining.hosts {
+		if err := old.appendSessions(ctx, &result); err != nil {
+			// Partial inventory would make the desktop recreate live panes.
+			return ListResult{}, err
+		}
+	}
+	return result, nil
 }
 
 func (c *Client) Write(ctx context.Context, sessionID, data string) error {
-	return c.Call(ctx, "write", struct {
+	return c.ForSession(sessionID).Call(ctx, "write", struct {
 		SessionID string `json:"sessionId"`
 		Data      string `json:"data"`
 	}{sessionID, data}, nil)
 }
 
 func (c *Client) Resize(ctx context.Context, sessionID string, cols, rows uint16) error {
-	return c.Call(ctx, "resize", struct {
+	return c.ForSession(sessionID).Call(ctx, "resize", struct {
 		SessionID string `json:"sessionId"`
 		Cols      uint16 `json:"cols"`
 		Rows      uint16 `json:"rows"`
@@ -115,13 +129,13 @@ func (c *Client) Resize(ctx context.Context, sessionID string, cols, rows uint16
 }
 
 func (c *Client) Detach(ctx context.Context, sessionID string) error {
-	return c.Call(ctx, "detach", struct {
+	return c.ForSession(sessionID).Call(ctx, "detach", struct {
 		SessionID string `json:"sessionId"`
 	}{sessionID}, nil)
 }
 
 func (c *Client) Kill(ctx context.Context, sessionID string) error {
-	return c.Call(ctx, "kill", struct {
+	return c.ForSession(sessionID).Call(ctx, "kill", struct {
 		SessionID string `json:"sessionId"`
 	}{sessionID}, nil)
 }
@@ -145,6 +159,7 @@ func (c *Client) KillFenced(ctx context.Context, sessionID, incarnationID string
 		// Older Go workers silently ignored the guard flags on "kill".
 		method = "killFenced"
 	}
+	c = c.ForSession(sessionID)
 	err := c.Call(ctx, method, request, &result)
 	var rpcErr *RPCError
 	if method == "killFenced" && errors.As(err, &rpcErr) && rpcErr.Message == "Unsupported daemon request: killFenced" {
@@ -171,7 +186,7 @@ func (c *Client) Snapshot(ctx context.Context, sessionID string, scrollbackRows 
 	var result struct {
 		Snapshot json.RawMessage `json:"snapshot"`
 	}
-	err := c.Call(ctx, "getSnapshot", struct {
+	err := c.ForSession(sessionID).Call(ctx, "getSnapshot", struct {
 		SessionID      string `json:"sessionId"`
 		ScrollbackRows int    `json:"scrollbackRows,omitempty"`
 	}{sessionID, scrollbackRows}, &result)
