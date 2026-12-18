@@ -403,8 +403,12 @@ type State struct {
 	DeleteBusy         bool
 	PurposeDraft       string
 	SettingsMascotOpen bool
-	PurposeDraftFor    string
-	Avatars            map[string]ui.ImageSource // bot id -> decoded avatar.png
+	// SettingsPanelClosed hides the persistent Settings panel (open by default); PanelSection is the
+	// drilled-in section key, "" for the overview.
+	SettingsPanelClosed bool
+	PanelSection        string
+	PurposeDraftFor     string
+	Avatars             map[string]ui.ImageSource // bot id -> decoded avatar.png
 
 	// Connectors tab (phase 3): add-dialog state and per-service draft inputs (never secrets shown).
 	AddConnectorOpen bool

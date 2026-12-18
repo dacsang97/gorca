@@ -181,13 +181,24 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 			}
 			renderList(c, s, p, cb)
 			theme.VDivider(c, p.BorderSubtle)
-			ui.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
+			winW, _ := c.Size()
+			ui.Row(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
+				panelBot := s.Selected()
 				if p6 := s.Phase6(); p6.GroupOpen && s.SelectedGroup() != nil {
-					renderGroupPage(c, s, *s.SelectedGroup(), p, cb)
-					return
+					panelBot = nil
 				}
-				if b := s.Selected(); b != nil {
-					renderBotPage(c, s, *b, p, cb)
+				ui.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
+					if p6 := s.Phase6(); p6.GroupOpen && s.SelectedGroup() != nil {
+						renderGroupPage(c, s, *s.SelectedGroup(), p, cb)
+						return
+					}
+					if b := s.Selected(); b != nil {
+						renderBotPage(c, s, *b, p, cb)
+					}
+				})
+				if panelBot != nil && s.SettingsPanelVisible(winW) {
+					theme.VDivider(c, p.BorderSubtle)
+					renderSettingsPanel(c, s, *panelBot, p, cb)
 				}
 			})
 		})
@@ -264,6 +275,29 @@ func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks
 		uikit.Segmented(c.Key("bot-tabs"), &tab, labels, p, uikit.SegmentedProps{Size: theme.SizeSM})
 		if tab != s.Tab && cb.OnTab != nil {
 			cb.OnTab(tab)
+		}
+		// Settings panel toggle (Orca's top-right button). Narrow windows have no room for the
+		// panel beside the chat, so there it opens the full Settings tab instead.
+		winW, _ := c.Size()
+		narrow := winW < settingsPanelMinWindow
+		tip := "Hide settings panel"
+		if s.SettingsPanelClosed || narrow || s.Tab == TabSettings {
+			tip = "Show settings panel"
+		}
+		if narrow {
+			tip = "Open settings"
+		}
+		if uikit.ActionIcon(c.Key("bot-settings-panel-toggle"), icons.PanelRight, p, uikit.ActionIconProps{
+			BoxSize: 28, GlyphSize: 15, Title: tip, Tooltip: tip, Active: s.SettingsPanelVisible(winW),
+		}).Clicked() {
+			switch {
+			case narrow:
+				if cb.OnTab != nil {
+					cb.OnTab(TabSettings)
+				}
+			default:
+				s.SettingsPanelClosed = !s.SettingsPanelClosed
+			}
 		}
 	})
 	if normalizeHostID(b.HostID) != "local" {

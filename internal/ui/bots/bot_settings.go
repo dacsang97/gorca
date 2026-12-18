@@ -101,115 +101,138 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 				})
 			}
 		})
-		uikit.SectionGroup(c, "Agent", "", p, func() {
-			// Agent choices come from bots.agentChoices. A stored value the choices do not offer
-			// stays selected read-only; only a click on another option writes it.
-			agentOpts := s.AgentOptions(b)
-			agentValues := append([]string(nil), agentOpts...)
-			agentLabels := append([]string(nil), agentOpts...)
-			agentIdx := slices.Index(agentValues, b.Agent)
-			if agentIdx < 0 {
-				label := b.Agent
-				if label == "" {
-					label = "(none)"
-				}
-				agentLabels = append(agentLabels, label+" (not offered)")
-				agentValues = append(agentValues, b.Agent)
-				agentIdx = len(agentValues) - 1
-			}
-			if len(agentValues) > 0 {
-				pickedAgent := agentIdx
-				uikit.SettingRow(c, "Agent", "The agent "+b.Name+" runs on. Its chats start again with the new one.", nil, p, func() {
-					uikit.Segmented(c.Key("bot-agent"), &pickedAgent, agentLabels, p, uikit.SegmentedProps{Size: theme.SizeSM})
-				})
-				if pickedAgent != agentIdx && pickedAgent >= 0 && pickedAgent < len(agentValues) && cb.OnSetAgent != nil {
-					cb.OnSetAgent(b, agentValues[pickedAgent])
-				}
-			}
-			// Model and effort: typed explicitly, saved only on click; an unknown stored value is
-			// shown as-is and never rewritten while rendering.
-			if s.ModelDraftFor != b.ID {
-				s.ModelDraft, s.ModelDraftFor = b.Model, b.ID
-			}
-			modelDetail := "The model " + b.Name + " runs on; leave empty for the agent's default."
-			if b.Model != "" {
-				modelDetail = "Stored model: " + b.Model + ". Leave empty for the agent's default."
-			}
-			uikit.SettingRow(c, "Model", modelDetail, nil, p, func() {
-				ui.Box(c).Width(220).Children(func() {
-					uikit.Input(c.Key("bot-model"), &s.ModelDraft, p, uikit.InputProps{Label: "Model", Placeholder: "Default model"})
-				})
-				if uikit.Button(c.Key("bot-model-save"), "Save model", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: strings.TrimSpace(s.ModelDraft) == b.Model}).Clicked() && cb.OnSetModel != nil {
-					cb.OnSetModel(b, strings.TrimSpace(s.ModelDraft), b.Effort)
-				}
-			})
-		})
-		uikit.SectionGroup(c, "Permissions", "", p, func() {
-			modeOpts := s.PermissionModesFor(b.Agent)
-			modeValues := append([]string(nil), modeOpts...)
-			modeLabels := append([]string(nil), modeOpts...)
-			storedMode := b.PermissionMode
-			if storedMode == "" {
-				storedMode = "default"
-			}
-			modeIdx := slices.Index(modeValues, storedMode)
-			if modeIdx < 0 {
-				modeLabels = append(modeLabels, storedMode+" (not offered)")
-				modeValues = append(modeValues, storedMode)
-				modeIdx = len(modeValues) - 1
-			}
-			pickedMode := modeIdx
-			uikit.SettingRow(c, "Permission mode", "How much it may do without asking you. Default asks before every tool call.", nil, p, func() {
-				uikit.Segmented(c.Key("bot-perm"), &pickedMode, modeLabels, p, uikit.SegmentedProps{Size: theme.SizeSM})
-			})
-			if pickedMode != modeIdx && pickedMode >= 0 && pickedMode < len(modeValues) && cb.OnSetPermMode != nil {
-				cb.OnSetPermMode(b, modeValues[pickedMode])
-			}
-			paused := b.Paused
-			uikit.SettingRow(c, "Active", "Paused bots take no mail, automation or event.", nil, p, func() {
-				if uikit.Switch(c.Key("bot-paused"), &paused, p, uikit.SwitchProps{Label: "Toggle paused"}) && cb.OnPause != nil {
-					cb.OnPause(b, paused)
-				}
-			})
-		})
-		uikit.SectionGroup(c, "Computer", "", p, func() {
-			hostLabel := "This computer"
-			if b.HostID != "" && b.HostID != "local" {
-				hostLabel = b.HostID
-			}
-			detail := "The computer this bot's home folder and agents run on."
-			if b.HostID == "" || b.HostID == "local" {
-				detail = "This computer. Its home folder and agents run here."
-			}
-			uikit.SettingRow(c, "Computer", detail, icons.Laptop, p, func() {
-				uikit.Tag(c, hostLabel, p, uikit.TagProps{Tone: uikit.ToneNeutral})
-			})
-		})
-
+		renderAgentSection(c, s, b, p, cb)
+		renderPermissionsSection(c, s, b, p, cb)
+		renderComputerSection(c, s, b, p, cb)
 		renderNotificationsSection(c, s, b, p, cb)
+		renderItemsSection(c, s, b, p, cb)
+		renderSettingsTail(c, s, b, p, cb)
+	})
+}
 
-		uikit.SectionGroup(c, "Items", "", p, func() {
-			stale := slices.Index(staleDays, b.ItemsStale)
-			if stale < 0 {
-				stale = 0
+// renderAgentSection is the Agent group: agent choice and model (also the panel's Agent view).
+func renderAgentSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+	uikit.SectionGroup(c, "Agent", "", p, func() {
+		// Agent choices come from bots.agentChoices. A stored value the choices do not offer
+		// stays selected read-only; only a click on another option writes it.
+		agentOpts := s.AgentOptions(b)
+		agentValues := append([]string(nil), agentOpts...)
+		agentLabels := append([]string(nil), agentOpts...)
+		agentIdx := slices.Index(agentValues, b.Agent)
+		if agentIdx < 0 {
+			label := b.Agent
+			if label == "" {
+				label = "(none)"
 			}
-			uikit.SettingRow(c, "Stale after (days)", "A planned item nobody touched for this long is marked stale.", nil, p, func() {
-				uikit.Segmented(c.Key("items-stale"), &stale, staleDays, p, uikit.SegmentedProps{Size: theme.SizeSM})
+			agentLabels = append(agentLabels, label+" (not offered)")
+			agentValues = append(agentValues, b.Agent)
+			agentIdx = len(agentValues) - 1
+		}
+		if len(agentValues) > 0 {
+			pickedAgent := agentIdx
+			uikit.SettingRow(c, "Agent", "The agent "+b.Name+" runs on. Its chats start again with the new one.", nil, p, func() {
+				uikit.Segmented(c.Key("bot-agent"), &pickedAgent, agentLabels, p, uikit.SegmentedProps{Size: theme.SizeSM})
 			})
-			if slices.Contains(staleDays, b.ItemsStale) && staleDays[stale] != b.ItemsStale && cb.OnItemsStale != nil {
-				cb.OnItemsStale(b, staleDays[stale])
+			if pickedAgent != agentIdx && pickedAgent >= 0 && pickedAgent < len(agentValues) && cb.OnSetAgent != nil {
+				cb.OnSetAgent(b, agentValues[pickedAgent])
+			}
+		}
+		// Model and effort: typed explicitly, saved only on click; an unknown stored value is
+		// shown as-is and never rewritten while rendering.
+		if s.ModelDraftFor != b.ID {
+			s.ModelDraft, s.ModelDraftFor = b.Model, b.ID
+		}
+		modelDetail := "The model " + b.Name + " runs on; leave empty for the agent's default."
+		if b.Model != "" {
+			modelDetail = "Stored model: " + b.Model + ". Leave empty for the agent's default."
+		}
+		uikit.SettingRow(c, "Model", modelDetail, nil, p, func() {
+			ui.Box(c).Width(220).Children(func() {
+				uikit.Input(c.Key("bot-model"), &s.ModelDraft, p, uikit.InputProps{Label: "Model", Placeholder: "Default model"})
+			})
+			if uikit.Button(c.Key("bot-model-save"), "Save model", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: strings.TrimSpace(s.ModelDraft) == b.Model}).Clicked() && cb.OnSetModel != nil {
+				cb.OnSetModel(b, strings.TrimSpace(s.ModelDraft), b.Effort)
 			}
 		})
-
-		renderSoulMemorySections(c, s, b, p, cb)
-		renderToolsSection(c, s, b, p, cb)
-		renderSkillsSection(c, s, b, p, cb)
-		renderSettingsConnectorsSection(c, s, b, p, cb)
-		renderLookAroundSection(c, s, b, p, cb)
-		RenderWhoCanAskSection(c, s, b, p, cb)
-		RenderSharedLinksSection(c, s, b, p, cb)
-		renderBotHomeActions(c, s, b, p, cb)
 	})
+}
+
+// renderPermissionsSection is the Permissions group: permission mode and the Active switch.
+func renderPermissionsSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+	uikit.SectionGroup(c, "Permissions", "", p, func() {
+		modeOpts := s.PermissionModesFor(b.Agent)
+		modeValues := append([]string(nil), modeOpts...)
+		modeLabels := append([]string(nil), modeOpts...)
+		storedMode := b.PermissionMode
+		if storedMode == "" {
+			storedMode = "default"
+		}
+		modeIdx := slices.Index(modeValues, storedMode)
+		if modeIdx < 0 {
+			modeLabels = append(modeLabels, storedMode+" (not offered)")
+			modeValues = append(modeValues, storedMode)
+			modeIdx = len(modeValues) - 1
+		}
+		pickedMode := modeIdx
+		uikit.SettingRow(c, "Permission mode", "How much it may do without asking you. Default asks before every tool call.", nil, p, func() {
+			uikit.Segmented(c.Key("bot-perm"), &pickedMode, modeLabels, p, uikit.SegmentedProps{Size: theme.SizeSM})
+		})
+		if pickedMode != modeIdx && pickedMode >= 0 && pickedMode < len(modeValues) && cb.OnSetPermMode != nil {
+			cb.OnSetPermMode(b, modeValues[pickedMode])
+		}
+		paused := b.Paused
+		uikit.SettingRow(c, "Active", "Paused bots take no mail, automation or event.", nil, p, func() {
+			if uikit.Switch(c.Key("bot-paused"), &paused, p, uikit.SwitchProps{Label: "Toggle paused"}) && cb.OnPause != nil {
+				cb.OnPause(b, paused)
+			}
+		})
+	})
+}
+
+// renderComputerSection is the Computer group.
+func renderComputerSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+	uikit.SectionGroup(c, "Computer", "", p, func() {
+		hostLabel := "This computer"
+		if b.HostID != "" && b.HostID != "local" {
+			hostLabel = b.HostID
+		}
+		detail := "The computer this bot's home folder and agents run on."
+		if b.HostID == "" || b.HostID == "local" {
+			detail = "This computer. Its home folder and agents run here."
+		}
+		uikit.SettingRow(c, "Computer", detail, icons.Laptop, p, func() {
+			uikit.Tag(c, hostLabel, p, uikit.TagProps{Tone: uikit.ToneNeutral})
+		})
+	})
+}
+
+// renderItemsSection is the Items group (stale-after days).
+func renderItemsSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+	uikit.SectionGroup(c, "Items", "", p, func() {
+		stale := slices.Index(staleDays, b.ItemsStale)
+		if stale < 0 {
+			stale = 0
+		}
+		uikit.SettingRow(c, "Stale after (days)", "A planned item nobody touched for this long is marked stale.", nil, p, func() {
+			uikit.Segmented(c.Key("items-stale"), &stale, staleDays, p, uikit.SegmentedProps{Size: theme.SizeSM})
+		})
+		if slices.Contains(staleDays, b.ItemsStale) && staleDays[stale] != b.ItemsStale && cb.OnItemsStale != nil {
+			cb.OnItemsStale(b, staleDays[stale])
+		}
+	})
+}
+
+// renderSettingsTail is the rest of the Settings tab: memory, tools, skills, connectors, look
+// around, who can ask, shared links and home actions.
+func renderSettingsTail(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+	renderSoulMemorySections(c, s, b, p, cb)
+	renderToolsSection(c, s, b, p, cb)
+	renderSkillsSection(c, s, b, p, cb)
+	renderSettingsConnectorsSection(c, s, b, p, cb)
+	renderLookAroundSection(c, s, b, p, cb)
+	RenderWhoCanAskSection(c, s, b, p, cb)
+	RenderSharedLinksSection(c, s, b, p, cb)
+	renderBotHomeActions(c, s, b, p, cb)
 }
 
 // renderSettingsConnectorsSection reuses the Phase 3 connector card renderer inside Settings so a
