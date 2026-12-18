@@ -54,6 +54,7 @@ func main() {
 	hostTarget := runtime.GOOS + "-" + runtime.GOARCH
 	target := flag.String("target", hostTarget, "Target platform as GOOS-GOARCH")
 	outDir := flag.String("out-dir", "", "Output platform resource dir (defaults to ./resources/<target>)")
+	desktopDigest := flag.String("desktop-digest", "", "Signature-invariant digest of the built GOrca desktop (scripts/desktop-digest.go); embedded in orcad, which then accepts only that desktop as the owner's app")
 	flag.Parse()
 
 	goos, goarch, ok := strings.Cut(*target, "-")
@@ -96,9 +97,16 @@ func main() {
 	}
 	binaryPath := filepath.Join(destOrcad, binary)
 	cliBinaryPath := filepath.Join(destOrcad, cliBinary)
-	const dietTags = "ts_omit_aws,ts_omit_bird,ts_omit_capture,ts_omit_completion,ts_omit_dbus,ts_omit_drive,ts_omit_kube,ts_omit_ssh,ts_omit_synology,ts_omit_tap,ts_omit_wakeonlan,ts_omit_webclient"
+	const dietTags = "gorcarelease,ts_omit_aws,ts_omit_bird,ts_omit_capture,ts_omit_completion,ts_omit_dbus,ts_omit_drive,ts_omit_kube,ts_omit_ssh,ts_omit_synology,ts_omit_tap,ts_omit_wakeonlan,ts_omit_webclient"
 	// The Windows CLI needs the console subsystem. The supervisor detaches the daemon.
-	cmd := exec.Command("go", "build", "-trimpath", "-tags="+dietTags, "-ldflags=-s -w", "-o", binaryPath, "./cmd/orcad")
+	ldflags := "-s -w"
+	if d := strings.ToLower(strings.TrimSpace(*desktopDigest)); d != "" {
+		if raw, err := hex.DecodeString(d); err != nil || len(raw) != sha256.Size {
+			fatalf("-desktop-digest %q is not a SHA-256 hex digest", d)
+		}
+		ldflags += " -X github.com/dacsang97/gorca/internal/orcadserver.expectedDesktopDigest=" + d
+	}
+	cmd := exec.Command("go", "build", "-trimpath", "-tags="+dietTags, "-ldflags="+ldflags, "-o", binaryPath, "./cmd/orcad")
 	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOFLAGS=")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		fatalf("build orcad: %v\n%s", err, out)

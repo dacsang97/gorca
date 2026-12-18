@@ -99,6 +99,9 @@ func ServeWithTailnet(ctx context.Context, listener net.Listener, runtimeID, tok
 
 func serveConn(ctx context.Context, conn net.Conn, runtimeID, token string, dispatch Dispatch, dial func(context.Context, string) (net.Conn, error), tailnetSlots chan struct{}) {
 	defer conn.Close()
+	// Who is on the other end, read once from the kernel at accept and kept for this connection:
+	// never looked up again, never changed while it is open.
+	ctx = withPeer(ctx, peerOfConn(conn))
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })

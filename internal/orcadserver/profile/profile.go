@@ -1082,3 +1082,7 @@ func payloadSlice[T any](rows []T, payload func(T) json.RawMessage) []json.RawMe
 	}
 	return out
 }
+
+// SQLiteWriterURI is the writer connection URI the profile store uses (WAL, busy timeout), for
+// other GOrca databases kept beside a profile (bots.db).
+func SQLiteWriterURI(dbPath string) string { return sqliteWriterURI(dbPath) }

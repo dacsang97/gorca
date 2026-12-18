@@ -245,7 +245,9 @@ func (h *orchestrationHub) pendingMailLocked(now time.Time) map[string][]*orchMe
 	out := map[string][]*orchMessage{}
 	cutoff := now.Add(-pendingMailTTL).UnixMilli()
 	for _, m := range h.state.Messages {
-		if m.Read || m.Woken || !strings.HasPrefix(m.To, "term_") || m.CreatedAt < cutoff {
+		// Bot mail never expires (a paused bot keeps it); other session mailboxes wait for check.
+		toBot := strings.HasPrefix(m.To, botMailboxPrefix) && m.BotID != ""
+		if m.Read || m.Woken || !(strings.HasPrefix(m.To, "term_") || toBot) || (!toBot && m.CreatedAt < cutoff) {
 			continue
 		}
 		out[m.To] = append(out[m.To], m)
@@ -254,6 +256,20 @@ func (h *orchestrationHub) pendingMailLocked(now time.Time) map[string][]*orchMe
 }
 
 func (s *runtimeServer) orchestrationPass(ctx context.Context) {
+	// Bot chats take their mail as turns; they need no terminal view.
+	h := s.orchestration
+	h.mu.Lock()
+	var sessionBoxes []string
+	for mailbox := range h.pendingMailLocked(time.Now()) {
+		if strings.HasPrefix(mailbox, botMailboxPrefix) {
+			sessionBoxes = append(sessionBoxes, mailbox)
+		}
+	}
+	h.mu.Unlock()
+	sort.Strings(sessionBoxes)
+	for _, mailbox := range sessionBoxes {
+		s.deliverSessionMail(ctx, mailbox)
+	}
 	views, ok := s.liveTerminals(ctx)
 	if !ok {
 		return
@@ -264,11 +280,12 @@ func (s *runtimeServer) orchestrationPass(ctx context.Context) {
 			Type string `json:"type"`
 		}{Type: "agentOrchestrationChanged"})
 	}
-	h := s.orchestration
 	h.mu.Lock()
 	mailboxes := make([]string, 0)
 	for mailbox := range h.pendingMailLocked(time.Now()) {
-		mailboxes = append(mailboxes, mailbox)
+		if strings.HasPrefix(mailbox, "term_") {
+			mailboxes = append(mailboxes, mailbox)
+		}
 	}
 	h.mu.Unlock()
 	sort.Strings(mailboxes)
@@ -280,6 +297,9 @@ func (s *runtimeServer) orchestrationPass(ctx context.Context) {
 // deliverMail tries to tell mailbox about its pending mail now; the delivery
 // loop retries what it cannot.
 func (s *runtimeServer) deliverMail(ctx context.Context, mailbox string, views map[string]terminalView) string {
+	if strings.HasPrefix(mailbox, botMailboxPrefix) {
+		return s.deliverSessionMail(ctx, mailbox)
+	}
 	if !strings.HasPrefix(mailbox, "term_") {
 		return "queued"
 	}

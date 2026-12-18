@@ -1,0 +1,222 @@
+package orcacli
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+// prepareAutomation maps argv like the CLI does and returns the RPC params, or the CLI's error.
+func prepareAutomation(t *testing.T, tr *cliTransport, argv ...string) (map[string]any, *CLIError) {
+	t.Helper()
+	specs := effectiveCommandSpecs()
+	p := NormalizeCommandPositionals(specs, ParseArgs(argv, specs))
+	if vErr := ValidateCommandAndFlags(specs, p); vErr != nil {
+		return nil, vErr
+	}
+	key := strings.Join(p.CommandPath, " ")
+	_, rp, _, err := mapCLICommandToRPC(key, p, ".", strings.NewReader(""))
+	if err != nil {
+		return nil, err
+	}
+	pm := rp.(map[string]any)
+	if tr == nil {
+		tr = &cliTransport{}
+	}
+	if pErr := prepareRuntimeParams(context.Background(), tr, key, pm, "."); pErr != nil {
+		return nil, pErr
+	}
+	return pm, nil
+}
+
+func TestBotAutomationFlagsBecomeOrcasTarget(t *testing.T) {
+	by := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	pm, err := prepareAutomation(t, nil, "automations", "create", "--bot", "Alpha", "--name", "Call", "--prompt", "Call Nora", "--once", "--by", by, "--item", "4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(pm)
+	bot := pm["bot"].(map[string]any)
+	once := pm["once"].(map[string]any)
+	if bot["botId"] != "Alpha" || bot["runsIn"] != "chat" || bot["resultsTo"] != "chat" || pm["runsInDefault"] != true || once["by"] == nil || pm["item"] != "4" {
+		t.Fatalf("a reminder: %s", b)
+	}
+	if _, ok := pm["rrule"]; ok {
+		t.Fatalf("a wait has no schedule: %s", b)
+	}
+	if _, ok := pm["agentId"]; ok {
+		t.Fatalf("a bot's automation runs on the bot's agent: %s", b)
+	}
+
+	pm, err = prepareAutomation(t, nil, "automations", "create", "--bot", "Alpha", "--name", "Daily", "--prompt", "x", "--trigger", "daily", "--runs-in", "chat:sess_1", "--results-to", "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bot = pm["bot"].(map[string]any)
+	chat, _ := bot["chat"].(map[string]any)
+	if bot["runsIn"] != "chat" || chat["sessionId"] != "sess_1" || bot["resultsTo"] != "none" || pm["rrule"] == nil || pm["runsInDefault"] != nil {
+		t.Fatalf("a named chat: %+v", pm)
+	}
+
+	for _, bad := range [][]string{
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--repo", "r"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--provider", "claude"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--agent", "codex"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--results-to", "thread"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--results-to", "channel:C1"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--trigger", "daily", "--runs-in", "somewhere"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--once", "--by", by, "--trigger", "daily"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--by", by},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--once", "--by", "tomorrow"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--once", "--by", "2001-01-01T00:00:00Z"},
+		{"--bot", "A", "--name", "x", "--prompt", "x", "--on", "github.pr_merged in=o/r", "--trigger", "daily"},
+		{"--name", "x", "--prompt", "x", "--provider", "claude", "--on", "github.pr_merged in=o/r"},
+		{"--name", "x", "--prompt", "x", "--provider", "claude", "--trigger", "daily", "--once"},
+	} {
+		if _, err := prepareAutomation(t, nil, append([]string{"automations", "create"}, bad...)...); err == nil {
+			t.Errorf("accepted %v", bad)
+		}
+	}
+}
+
+func TestBotAutomationEditSendsTheWholeTarget(t *testing.T) {
+	var asked []string
+	tr := &cliTransport{callFn: func(_ context.Context, method string, params any) (json.RawMessage, string, *CLIError) {
+		asked = append(asked, method)
+		return json.RawMessage(`{"automation":{"id":"a1","bot":{"botId":"b1","runsIn":"new","resultsTo":"chat"}}}`), "", nil
+	}}
+	pm, err := prepareAutomation(t, tr, "automations", "edit", "a1", "--results-to", "none")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates := pm["updates"].(map[string]any)
+	bot := updates["bot"].(map[string]any)
+	if pm["id"] != "a1" || bot["botId"] != "b1" || bot["runsIn"] != "new" || bot["resultsTo"] != "none" || len(asked) != 1 || asked[0] != "automation.show" {
+		t.Fatalf("edit: %+v (asked %v)", pm, asked)
+	}
+	if _, err := prepareAutomation(t, tr, "automations", "edit", "a1", "--name", "y"); err != nil {
+		t.Fatalf("a plain edit: %v", err)
+	}
+}
+
+func TestBotAutomationOnRulesAndWatchPR(t *testing.T) {
+	pm, err := prepareAutomation(t, nil, "automations", "create", "--bot", "Alpha", "--name", "CI", "--prompt", "x",
+		"--on", "github.ci_failed subject=o/r#5", "--on", `github.comment subject=o/r#5 contains="fix it"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, _ := pm["on"].([]string)
+	if len(on) != 2 || on[1] != `github.comment subject=o/r#5 contains="fix it"` || pm["rrule"] != nil {
+		t.Fatalf("--on: %+v", pm)
+	}
+	if bot := pm["bot"].(map[string]any); bot["runsIn"] != "new" {
+		t.Fatalf("recurring events run in a new chat by default: %+v", bot)
+	}
+	by := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	pm, err = prepareAutomation(t, nil, "automations", "watch-pr", "o/r#5", "--bot", "Alpha", "--by", by, "--runs-in", "chat:sess_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pm["pr"] != "o/r#5" || pm["bot"] != "Alpha" || pm["by"] == nil || pm["runsIn"] != "chat" || pm["chat"] == nil {
+		t.Fatalf("watch-pr: %+v", pm)
+	}
+	pm, err = prepareAutomation(t, nil, "automations", "watch-pr", "o/r#5", "--bot", "Alpha", "--for", "1h30m")
+	if err != nil || pm["forMs"] != int64(90*60*1000) {
+		t.Fatalf("--for: %+v %v", pm, err)
+	}
+	for _, bad := range [][]string{
+		{"o/r#5"},
+		{"o/r#5", "--bot", "A", "--for", "soon"},
+		{"o/r#5", "--bot", "A", "--for", "1h", "--by", by},
+		{"o/r#5", "--bot", "A", "--agent", "codex"},
+	} {
+		if _, err := prepareAutomation(t, nil, append([]string{"automations", "watch-pr"}, bad...)...); err == nil {
+			t.Errorf("accepted watch-pr %v", bad)
+		}
+	}
+	specs := effectiveCommandSpecs()
+	for argv, want := range map[string]string{
+		"automations trigger-options --bot Alpha": "automation.triggerOptions",
+		"automations watch-pr o/r#5 --bot Alpha":  "automation.watchPr",
+		"bot connectors":                          "bots.connectors",
+	} {
+		p := NormalizeCommandPositionals(specs, ParseArgs(strings.Fields(argv), specs))
+		if m, _, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader("")); err != nil || m != want {
+			t.Errorf("%s maps to %q (%v), want %q", argv, m, err, want)
+		}
+	}
+}
+
+func TestAutomationCreateAndUpdateCarryTheCallersChat(t *testing.T) {
+	for _, m := range []string{"automation.create", "automation.update", "automation.delete", "automation.runNow", "automation.cancelRun", "automation.watchPr"} {
+		p := map[string]any{"callerToolToken": "forged", "callerInAgentSession": false, "callerSessionId": "sess_x"}
+		attachCallerIdentity(m, p, "tt_real", true)
+		if p["callerToolToken"] != "tt_real" || p["callerInAgentSession"] != true || p["callerSessionId"] != "sess_x" {
+			t.Fatalf("%s: %+v", m, p)
+		}
+		p = map[string]any{"callerToolToken": "forged", "callerInAgentSession": true}
+		attachCallerIdentity(m, p, "", false)
+		if _, ok := p["callerToolToken"]; ok || p["callerInAgentSession"] != nil {
+			t.Fatalf("%s from the owner's shell keeps a named token: %+v", m, p)
+		}
+	}
+	p := map[string]any{"callerToolToken": "forged"}
+	attachCallerIdentity("automation.list", p, "tt_real", true)
+	if p["callerToolToken"] != "forged" {
+		t.Fatalf("other methods are left alone: %+v", p)
+	}
+}
+
+func TestAutomationCallsCarryTheCallersTerminal(t *testing.T) {
+	t.Setenv("ORCA_TERMINAL_HANDLE", "term_w1")
+	t.Setenv("ORCA_TERMINAL_TOKEN", "tok_w1")
+	for _, argv := range [][]string{
+		{"automations", "remove", "a1"},
+		{"automations", "run", "a1"},
+		{"automations", "cancel-run", "a1", "--run", "r1"},
+		{"automations", "edit", "a1", "--name", "y"},
+	} {
+		pm, err := prepareAutomation(t, nil, argv...)
+		if err != nil {
+			t.Fatalf("%v: %v", argv, err)
+		}
+		if pm["callerTerminal"] != "term_w1" || pm["callerTerminalToken"] != "tok_w1" {
+			t.Fatalf("%v: %+v", argv, pm)
+		}
+	}
+	pm, err := prepareAutomation(t, nil, "automations", "list")
+	if err != nil || pm["callerTerminal"] != nil {
+		t.Fatalf("a read: %+v %v", pm, err)
+	}
+}
+
+func TestWebhooksCommandsMapToOrcasMethods(t *testing.T) {
+	specs := effectiveCommandSpecs()
+	for _, c := range []struct {
+		argv   string
+		method string
+		want   map[string]any
+	}{
+		{"webhooks list --bot Alpha", "webhooks.list", map[string]any{"bot": "Alpha"}},
+		{"webhooks show --hook wh_AAAAAAAAAAAAAAAA", "webhooks.card", map[string]any{"hookId": "wh_AAAAAAAAAAAAAAAA"}},
+		{"webhooks calls --hook wh_AAAAAAAAAAAAAAAA", "webhooks.calls", map[string]any{"hookId": "wh_AAAAAAAAAAAAAAAA"}},
+		{"webhooks calls --hook wh_AAAAAAAAAAAAAAAA --call call_BBBBBBBBBBBBBBBBBBBB", "webhooks.call", map[string]any{"callId": "call_BBBBBBBBBBBBBBBBBBBB"}},
+	} {
+		p := NormalizeCommandPositionals(specs, ParseArgs(strings.Fields(c.argv), specs))
+		m, params, _, err := mapCLICommandToRPC(strings.Join(p.CommandPath, " "), p, ".", strings.NewReader(""))
+		if err != nil || m != c.method {
+			t.Fatalf("%s: %q %v", c.argv, m, err)
+		}
+		pm := params.(map[string]any)
+		for k, v := range c.want {
+			if pm[k] != v {
+				t.Errorf("%s: %s = %v", c.argv, k, pm[k])
+			}
+		}
+	}
+	if !botCallerMethod("webhooks.list") {
+		t.Fatal("webhooks calls don't carry the chat's tool token")
+	}
+}

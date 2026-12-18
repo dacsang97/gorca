@@ -14,16 +14,20 @@ const (
 	RailWidth          = float32(40)
 	SectionWorkspaces  = "workspaces"
 	SectionAutomations = "automations"
+	SectionBots        = "bots"
 )
 
 type Props struct {
 	ActiveSection        string
 	SidebarCollapsed     bool
 	AutomationsAttention bool
+	ShowBots             bool // bots are on (gorcaBotsEnabled)
+	BotsAttention        bool // a bot needs the owner (a question, a tool to approve)
 	PairedMobiles        int
 	Palette              theme.Palette
 	OnSelectWorkspaces   func()
 	OnSelectAutomations  func()
+	OnSelectBots         func()
 	OnOpenPairing        func()
 	OnOpenSettings       func()
 }
@@ -101,6 +105,24 @@ func Render(c *ui.Context, props Props) {
 					}
 					if uikit.ActionIcon(c.Key("rail-automations"), icons.CalendarClock, p, autoProps).Clicked() && props.OnSelectAutomations != nil {
 						props.OnSelectAutomations()
+					}
+
+					if props.ShowBots {
+						botProps := uikit.ActionIconProps{
+							BoxSize:      theme.ControlMD,
+							GlyphSize:    15,
+							Title:        "Bots",
+							Tooltip:      "Bots",
+							TooltipRight: true,
+							Active:       active == SectionBots,
+						}
+						if props.BotsAttention {
+							botProps.Dot = p.Warning
+							botProps.Tooltip = "Bots · A bot needs you"
+						}
+						if uikit.ActionIcon(c.Key("rail-bots"), icons.Bot, p, botProps).Clicked() && props.OnSelectBots != nil {
+							props.OnSelectBots()
+						}
 					}
 				})
 

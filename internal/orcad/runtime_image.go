@@ -3,6 +3,7 @@ package orcad
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -383,4 +384,38 @@ func copyRuntimeImage(source, target, digest string) error {
 		copyErr = out.Sync()
 	}
 	return errors.Join(copyErr, out.Close())
+}
+
+// DesktopSourceFile, beside a runtime image, records the GOrca desktop that made it (device and
+// file number): orcad takes an installed desktop for its app only when it is that one.
+const DesktopSourceFile = "desktop-source.json"
+
+// recordDesktopSource writes which desktop (this process) activated the image at image.
+func recordDesktopSource(image string) {
+	self, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if real, err := filepath.EvalSymlinks(self); err == nil {
+		self = real
+	}
+	id, err := FileIDOf(self)
+	if err != nil {
+		return
+	}
+	b, _ := json.Marshal(map[string]any{"path": self, "dev": id.Dev, "ino": id.Ino})
+	_ = WritePrivateFileAtomic(filepath.Join(filepath.Dir(image), DesktopSourceFile), b)
+}
+
+// ReadDesktopSource is the desktop recorded beside the runtime image orcadPath runs from.
+func ReadDesktopSource(orcadPath string) (FileID, bool) {
+	var rec struct {
+		Dev uint64 `json:"dev"`
+		Ino uint64 `json:"ino"`
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(orcadPath), DesktopSourceFile))
+	if err != nil || json.Unmarshal(data, &rec) != nil || rec.Ino == 0 {
+		return FileID{}, false
+	}
+	return FileID{Dev: rec.Dev, Ino: rec.Ino}, true
 }

@@ -355,6 +355,17 @@ func (svc *AutomationService) TickOnce(ctx context.Context, clock *AwakeClock, s
 		if sel.Kind != "self" {
 			continue
 		}
+		if auto.onceWait() != nil {
+			// A wait runs once, at its deadline or expiry, and goes once that run has finished.
+			if !auto.isBotAutomation() || pristineCutover {
+				continue
+			}
+			if r := svc.tickBotWait(ctx, store, originProfileID, auto, runs, nowMS); r != nil {
+				svc.s.emitAutomationsChanged(toChangeSelector(sel), "run")
+				toDispatch = append(toDispatch, dueDispatch{auto: auto, run: *r})
+			}
+			continue
+		}
 		if !IsRunnableAutomationSchedule(auto.RRule, auto.DTStart) {
 			continue
 		}
@@ -684,6 +695,12 @@ func (svc *AutomationService) executeSingleRunInLane(
 		return
 	}
 
+	// A bot's run is a turn in one of its chats: no workspace to provision.
+	if auto.isBotAutomation() {
+		svc.executeBotRun(runCtx, store, profileID, auto, run, clearTransition)
+		return
+	}
+
 	// Step 2: Provision `existing` or `new_per_run` workspace (+ fail-closed `orca.yaml` `setupTrustHash` check)
 	prov, failStatus, provErr := svc.ProvisionAutomationWorkspace(runCtx, profileID, auto, run)
 	if runCtx.Err() != nil {
@@ -761,6 +778,9 @@ func (svc *AutomationService) executeSingleRunInLane(
 }
 
 func (svc *AutomationService) resolvePrecheckDirectory(ctx context.Context, auto Automation) (string, error) {
+	if t := auto.botTarget(); t != nil {
+		return svc.s.botAutomationHome(ctx, t.BotID)
+	}
 	if auto.WorkspaceMode == "existing" && auto.WorkspaceID != nil && *auto.WorkspaceID != "" {
 		wt, rpcErr := svc.s.catalog.resolveWorktree(ctx, *auto.WorkspaceID)
 		if rpcErr != nil {

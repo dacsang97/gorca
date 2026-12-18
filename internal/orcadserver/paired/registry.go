@@ -127,8 +127,11 @@ type CreateOfferRequest struct {
 	Reach               string // "this-computer" | "network"
 	EmbeddedTailnet     bool
 	GrantDesktopControl bool
-	Rotate              bool
-	CreatedByDeviceID   string
+	// OwnerApp: the owner confirmed this pairing in Orca's own dialog (or on a headless server's
+	// terminal); the device it makes is the owner's app (grant "owner-app").
+	OwnerApp          bool
+	Rotate            bool
+	CreatedByDeviceID string
 }
 
 const diskCheckInterval = time.Second
@@ -1126,6 +1129,9 @@ func (r *DeviceRegistry) CreateOffer(
 	var grants []string
 	if scope == "runtime" && req.GrantDesktopControl {
 		grants = []string{"desktop-control"}
+	}
+	if req.OwnerApp {
+		grants = append(grants, "owner-app")
 	}
 
 	r.mu.Lock()

@@ -233,6 +233,11 @@ func (svc *AutomationService) DispatchRPC(ctx context.Context, principal *paired
 			principal = &pCtx
 		}
 	}
+	if automationCallerMethods[req.Method] {
+		if err := svc.authorizeAutomationCall(ctx, principal, req.Method, req.Params); err != nil {
+			return nil, err, true
+		}
+	}
 	switch req.Method {
 	case "automation.list":
 		res, err := svc.handleList(ctx, req.Params)
@@ -254,6 +259,12 @@ func (svc *AutomationService) DispatchRPC(ctx context.Context, principal *paired
 		return res, err, true
 	case "automation.runs":
 		res, err := svc.handleRuns(ctx, principal, req.Params)
+		return res, err, true
+	case "automation.watchPr":
+		res, err := svc.handleWatchPR(ctx, principal, req.Params)
+		return res, err, true
+	case "automation.triggerOptions":
+		res, err := svc.handleTriggerOptions(ctx, req.Params)
 		return res, err, true
 	case "automation.cancelRun":
 		if principal != nil && principal.Scope == "mobile" {
@@ -602,6 +613,10 @@ func (svc *AutomationService) handleCreate(ctx context.Context, principal *paire
 		delete(rawFields, "callerSessionId")
 	}
 
+	if rawJSONSet(rawFields["bot"]) {
+		return svc.handleBotCreate(ctx, principal, rawFields)
+	}
+
 	var p struct {
 		CreationKey           string                       `json:"creationKey"`
 		Name                  string                       `json:"name"`
@@ -646,7 +661,10 @@ func (svc *AutomationService) handleCreate(ctx context.Context, principal *paire
 	if (len(bytes.TrimSpace(p.Bot)) > 0 && string(bytes.TrimSpace(p.Bot)) != "null") ||
 		(len(bytes.TrimSpace(p.On)) > 0 && string(bytes.TrimSpace(p.On)) != "null" && string(bytes.TrimSpace(p.On)) != "[]") ||
 		(len(bytes.TrimSpace(p.Once)) > 0 && string(bytes.TrimSpace(p.Once)) != "null") {
-		return nil, rpcError("invalid_argument", "Bot, event-triggered (--on), and one-shot (--once) automations are not supported in GOrca; create a scheduled workspace automation instead.")
+		if rawJSONSet(p.Once) {
+			return nil, rpcError("invalid_argument", "--once needs --bot: a wait runs as a bot.")
+		}
+		return nil, rpcError("invalid_argument", "--on needs --bot: only a bot's automation starts on GitHub events.")
 	}
 
 	if destErr := svc.assertDestination(ctx, p.Destination); destErr != nil {
@@ -954,10 +972,11 @@ func (svc *AutomationService) handleUpdate(ctx context.Context, principal *paire
 		return nil, rpcError("invalid_argument", "Malformed automation.update fields")
 	}
 
-	if (len(bytes.TrimSpace(patch.Bot)) > 0 && string(bytes.TrimSpace(patch.Bot)) != "null") ||
-		(len(bytes.TrimSpace(patch.On)) > 0 && string(bytes.TrimSpace(patch.On)) != "null" && string(bytes.TrimSpace(patch.On)) != "[]") ||
-		(len(bytes.TrimSpace(patch.Once)) > 0 && string(bytes.TrimSpace(patch.Once)) != "null") {
-		return nil, rpcError("invalid_argument", "Bot, event-triggered (--on), and one-shot (--once) automations are not supported in GOrca.")
+	if rawJSONSet(patch.Bot) || rawJSONSet(patch.Once) || svc.isBotAutomationID(ctx, id) {
+		return svc.handleBotUpdate(ctx, principal, topFields, id, patchFields)
+	}
+	if rawJSONEventsSet(patch.On) {
+		return nil, rpcError("invalid_argument", "--on needs --bot: only a bot's automation starts on GitHub events.")
 	}
 
 	svc.mu.Lock()
@@ -1560,6 +1579,16 @@ func (svc *AutomationService) handleCancelRun(ctx context.Context, principal *pa
 	}
 	autoID := strings.TrimSpace(firstNonempty(p.AutomationID, p.ID))
 	runID := strings.TrimSpace(firstNonempty(p.RunID, p.Run))
+	if autoID == "" && runID != "" {
+		// A run names its automation.
+		if _, runs, lErr := loadAutomationSnapshotFromStore(ctx, store); lErr == nil {
+			for _, r := range runs {
+				if r.ID == runID {
+					autoID = r.AutomationID
+				}
+			}
+		}
+	}
 	if autoID == "" || runID == "" {
 		return nil, rpcError("invalid_argument", "Both automationId and runId are required")
 	}

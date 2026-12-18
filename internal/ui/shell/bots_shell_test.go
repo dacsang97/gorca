@@ -1,0 +1,188 @@
+package shell
+
+import (
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/apprail"
+	"github.com/dacsang97/gorca/internal/ui/bots"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+// sampleBotsApp is the Bots area with one bot that needs its owner: a question on an item, a
+// command tool to approve, a webhook and an automation with a precheck.
+func sampleBotsApp(t *testing.T) *App {
+	t.Helper()
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.botsMeta.enabled.Store(true)
+	app.botsMeta.lastPoll.Store(time.Now().UnixMilli()) // no orcad here: never poll
+	app.activeSection = apprail.SectionBots
+	alpha := bots.BotFromRecord(map[string]any{
+		"id": "b1", "name": "Alpha", "agent": "claude", "chatSessionId": "sess_alpha", "folderWorkspaceId": "ws1",
+		"notifications": map[string]any{"needsPermission": true, "taskComplete": true, "couldNotFinish": false},
+		"tidyUp":        map[string]any{"on": true}, "lookAround": map[string]any{"on": true, "every": "twice-daily"},
+	})
+	beta := bots.BotFromRecord(map[string]any{"id": "b2", "name": "Beta", "agent": "codex", "paused": true})
+	app.Bots.SetBots([]bots.Bot{alpha, beta})
+	app.Bots.Details = map[string]*bots.Detail{
+		"b1": {
+			Items: []bots.Item{
+				{Number: 1, Title: "Ship 1.2", Status: "needs_you", DoneMeans: "1.2 is on the store", Questions: []bots.Question{{Text: "Retry or rewrite?", Options: []string{"Retry", "Rewrite"}, Recommended: 2}}},
+				{Number: 2, Title: "Watch the release checks", Status: "waiting"},
+			},
+			Tools: []bots.Tool{
+				{Name: "fetch", Detail: "uvx mcp-server-fetch", Kind: "stdio", Pending: true, Env: []string{"API_KEY"}},
+				{Name: "notion", Detail: "mcp.notion.com/mcp", Kind: "http", Remote: true, SignIn: true, SignedIn: true},
+			},
+			Hooks:       []bots.Hook{{HookID: "wh_123", State: "live", AutomationName: "Deploys"}},
+			Listener:    bots.Listener{Bind: "127.0.0.1:8787", PlainKeys: true},
+			Automations: []bots.Automation{{ID: "a1", Name: "Morning brief", Precheck: "test -f ~/ready"}},
+		},
+	}
+	return app
+}
+
+func snapshot(t *testing.T, tester *ui.Tester, name string) {
+	dir := os.Getenv("GORCA_RENDER_SNAPSHOT_DIR")
+	if dir == "" {
+		return
+	}
+	f, err := os.Create(filepath.Join(dir, name+".png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	_ = png.Encode(f, tester.Image())
+}
+
+func TestBotsAreaShowsWhatABotNeeds(t *testing.T) {
+	app := sampleBotsApp(t)
+	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1280, 800)
+	tester.Frame()
+	has := func(texts ...string) {
+		t.Helper()
+		all := strings.Join(tester.Texts(), "\n")
+		for _, want := range texts {
+			if !strings.Contains(all, want) {
+				t.Fatalf("%q not drawn:\n%s", want, all)
+			}
+		}
+	}
+	has("Bots", "Alpha", "Beta", "claude", "codex · paused", "Items (1)", "Approvals (1)")
+	snapshot(t, tester, "bots-chat")
+
+	for _, step := range []struct {
+		tab   int
+		name  string
+		texts []string
+	}{
+		{bots.TabItems, "bots-items", []string{"Ship 1.2", "needs you", "Retry or rewrite?", "Rewrite (recommended)", "Done means: 1.2 is on the store", "Watch the release checks"}},
+		{bots.TabApprovals, "bots-approvals", []string{"fetch", "uvx mcp-server-fetch · env: API_KEY", "Approve", "Prechecks", "Morning brief", "Show key", "New key", "Listener", "Look around"}},
+		{bots.TabSettings, "bots-settings", []string{"Name", "Agent", "Permission mode", "Paused", "When it could not finish", "Nightly tidy-up", "Open SOUL.md", "Open MEMORY.md", "Your own MCP servers"}},
+	} {
+		app.Bots.Tab = step.tab
+		tester.Frame()
+		has(step.texts...)
+		snapshot(t, tester, step.name)
+	}
+	// The other bot's page.
+	if err := tester.Click("Beta"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if app.Bots.SelectedID != "b2" {
+		t.Fatalf("selected %q", app.Bots.SelectedID)
+	}
+	has("Paused")
+}
+
+func TestMemoryEditsBecomeForgetsAndAdds(t *testing.T) {
+	old := "# Memory\n\n- 2026-12-01: Owner prefers short answers.\n- Always run tests.\n- 2026-12-02: VPN for staging.\n"
+	next := "# Memory\n\n- 2026-12-01: Owner prefers short, plain answers.\n- Always run tests.\n- 2026-12-17: Release day is Thursday.\n"
+	removed, added := memoryLineChanges(old, next)
+	if strings.Join(removed, "|") != "2026-12-01: Owner prefers short answers.|2026-12-02: VPN for staging." && strings.Join(removed, "|") != "2026-12-02: VPN for staging.|2026-12-01: Owner prefers short answers." {
+		t.Fatalf("removed: %q", removed)
+	}
+	if len(added) != 2 {
+		t.Fatalf("added: %q", added)
+	}
+	if r, a := memoryLineChanges(old, old); len(r)+len(a) != 0 {
+		t.Fatalf("no change: %q %q", r, a)
+	}
+}
+
+// The bot's home is a folder workspace; orcad names it "folder:<id>", and its chat, SOUL.md and
+// MEMORY.md are reached by that name.
+func TestABotsHomeIsItsFolderWorkspace(t *testing.T) {
+	if got := bots.BotFromRecord(map[string]any{"id": "b1", "folderWorkspaceId": "f123"}).WorkspaceID; got != "folder:f123" {
+		t.Fatalf("workspace %q", got)
+	}
+	if got := bots.BotFromRecord(map[string]any{"id": "b1"}).WorkspaceID; got != "" {
+		t.Fatalf("no home: %q", got)
+	}
+}
+
+// itemsStale is a number of days or "never"; a record without it means the default week.
+func TestItemsStaleReadsDaysNeverAndDefault(t *testing.T) {
+	for in, want := range map[any]string{float64(14): "14", "never": "never", nil: "7"} {
+		r := map[string]any{"id": "b1"}
+		if in != nil {
+			r["itemsStale"] = in
+		}
+		if got := bots.BotFromRecord(r).ItemsStale; got != want {
+			t.Fatalf("itemsStale %v: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A webhook key shown once is gone when the owner leaves the screen, picks another bot or tab.
+func TestShownKeysGoWhenTheOwnerMovesOn(t *testing.T) {
+	for name, move := range map[string]func(*App){
+		"leaves Bots": func(a *App) { a.SetActiveSection(apprail.SectionWorkspaces) },
+		"other bot":   func(a *App) { a.botsCallbacks(theme.Palette{}, true).OnSelect("b2") },
+		"other tab":   func(a *App) { a.botsCallbacks(theme.Palette{}, true).OnTab(bots.TabItems) },
+	} {
+		app := sampleBotsApp(t)
+		app.Bots.ShowKey("wh_123", "secret", false, time.Now())
+		app.Bots.ShowKey("wh_123", "fresh", true, time.Now())
+		move(app)
+		if len(app.Bots.Revealed)+len(app.Bots.NewKeys) != 0 {
+			t.Fatalf("%s: a key is still shown", name)
+		}
+	}
+}
+
+func TestAutomationsAreGroupedByBot(t *testing.T) {
+	got := botsAutomationsOf([]map[string]any{
+		{"id": "a1", "name": "One", "bot": map[string]any{"botId": "b1"}, "precheck": map[string]any{"command": "true"}},
+		{"id": "a2", "name": "Two", "bot": map[string]any{"botId": "b2"}},
+		{"id": "a3", "name": "Plain"},
+		{"id": "a4", "name": "Three", "bot": map[string]any{"botId": "b1"}},
+	})
+	if len(got["b1"]) != 2 || got["b1"][0].Precheck != "true" || len(got["b2"]) != 1 || len(got) != 2 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// Where orcad does not know this GOrca as the owner's app, the Approvals tab says to use the paired
+// phone and does not offer buttons that would each be refused.
+func TestApprovalsPointToThePhoneWhenTheDesktopIsNotRecognised(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.Bots.Tab = bots.TabApprovals
+	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1280, 800)
+	tester.Frame()
+	if strings.Contains(strings.Join(tester.Texts(), "\n"), "paired phone") {
+		t.Fatal("the phone note shown to a recognised desktop")
+	}
+	app.Bots.IsDesktop = false
+	tester.Frame()
+	if !strings.Contains(strings.Join(tester.Texts(), "\n"), "paired phone") {
+		t.Fatal("no note about the phone")
+	}
+}

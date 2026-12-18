@@ -66,6 +66,31 @@ type wsStreamSub struct {
 	events chan json.RawMessage
 	closed atomic.Bool
 	cancel context.CancelFunc
+	mu     sync.Mutex // held to send on or close events: a send never meets the close
+}
+
+// send delivers one event without blocking; false when the stream is closed.
+func (s *wsStreamSub) send(cp json.RawMessage) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() {
+		return false
+	}
+	select {
+	case s.events <- cp:
+	default:
+		// Never block WS reader loop on a slow subscriber.
+	}
+	return true
+}
+
+// closeEvents closes the events channel once.
+func (s *wsStreamSub) closeEvents() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.CompareAndSwap(false, true) {
+		close(s.events)
+	}
 }
 
 // WSClient implements Orca's single-mode E2EE v2 (aes-256-gcm) WebSocket transport.
@@ -160,9 +185,7 @@ func (c *WSClient) Close() error {
 		delete(c.pending, id)
 	}
 	for id, s := range c.subs {
-		if s.closed.CompareAndSwap(false, true) {
-			close(s.events)
-		}
+		s.closeEvents()
 		delete(c.subs, id)
 	}
 	c.mu.Unlock()
@@ -658,20 +681,14 @@ func (c *WSClient) dispatchText(plaintext string) {
 		if resp.OK && len(resp.Result) > 0 {
 			cp := make(json.RawMessage, len(resp.Result))
 			copy(cp, resp.Result)
-			select {
-			case sub.events <- cp:
-			default:
-				// Never block WS reader loop on a slow subscriber.
-			}
+			sub.send(cp)
 		}
 		if !resp.Streaming && (!resp.OK || len(resp.Result) == 0 || isStreamEndResult(resp.Result)) {
 			// Stream terminated by server.
 			c.mu.Lock()
 			delete(c.subs, resp.ID)
 			c.mu.Unlock()
-			if sub.closed.CompareAndSwap(false, true) {
-				close(sub.events)
-			}
+			sub.closeEvents()
 		}
 		return
 	}
@@ -890,9 +907,7 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 		c.mu.Lock()
 		delete(c.subs, id)
 		c.mu.Unlock()
-		if sub.closed.CompareAndSwap(false, true) {
-			close(sub.events)
-		}
+		sub.closeEvents()
 	}()
 
 	return sub.events, nil

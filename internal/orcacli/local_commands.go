@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -167,6 +168,12 @@ var fileBackedFlags = map[string]string{
 	"bodyFile":   "body",
 	"noteFile":   "note",
 	"promptFile": "prompt",
+	// bot item add/set/comment/cancel
+	"commentFile":     "comment",
+	"textFile":        "text",
+	"reasonFile":      "reason",
+	"descriptionFile": "description",
+	"doneMeansFile":   "doneMeans",
 }
 
 func inlineFileFlags(params map[string]any, cwd string) *CLIError {
@@ -276,7 +283,23 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 		return err
 	}
 	if strings.HasPrefix(key, "automations ") {
-		return prepareAutomationsRuntimeParams(ctx, tr, key, params, cwd)
+		if err := prepareAutomationsRuntimeParams(ctx, tr, key, params, cwd); err != nil {
+			return err
+		}
+		// Who asks, for a call that changes or runs an automation: a worker's terminal is told
+		// apart from the owner's shell by its terminal token.
+		switch key {
+		case "automations create", "automations edit", "automations update", "automations remove", "automations run", "automations cancel-run", "automations watch-pr":
+			if tr == nil || !tr.isRemote {
+				if h := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_HANDLE")); h != "" {
+					params["callerTerminal"] = h
+					if tok := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_TOKEN")); tok != "" {
+						params["callerTerminalToken"] = tok
+					}
+				}
+			}
+		}
+		return nil
 	}
 	if err := resolveCurrentWorktreeParam(ctx, tr, key, params, cwd); err != nil {
 		return err
@@ -284,9 +307,12 @@ func prepareRuntimeParams(ctx context.Context, tr *cliTransport, key string, par
 	if (key == "file open" || key == "file diff") && !tr.isRemote {
 		return prepareLocalFilePath(ctx, tr, params, effectiveCWD(cwd))
 	}
-	if strings.HasPrefix(key, "orchestration ") && !tr.isRemote {
+	if (strings.HasPrefix(key, "orchestration ") || strings.HasPrefix(key, "bot ")) && !tr.isRemote {
 		if h := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_HANDLE")); h != "" {
 			params["callerTerminal"] = h
+			if tok := strings.TrimSpace(os.Getenv("ORCA_TERMINAL_TOKEN")); tok != "" {
+				params["callerTerminalToken"] = tok
+			}
 		}
 		if wt := strings.TrimSpace(os.Getenv("ORCA_WORKTREE_ID")); wt != "" {
 			params["callerWorktree"] = wt
@@ -381,9 +407,9 @@ func resolveCurrentOrActiveSelector(ctx context.Context, tr *cliTransport, cwd s
 func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key string, params map[string]any, cwd string) *CLIError {
 	switch key {
 	case "automations trigger-options":
-		return newCLIError("unsupported", "`orca automations trigger-options` lists bot event triggers, which are not supported in GOrca. Create a scheduled workspace automation with `--trigger` instead.", nil)
+		return nil
 	case "automations watch-pr":
-		return newCLIError("unsupported", "`orca automations watch-pr` requires bot event waits, which are not supported in GOrca.", nil)
+		return prepareWatchPRParams(params)
 	case "automations show", "automations remove", "automations run":
 		id, _ := params["id"].(string)
 		if strings.TrimSpace(id) == "" {
@@ -420,14 +446,24 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 		}
 	}
 
-	if _, hasBot := params["bot"]; hasBot {
-		return newCLIError("invalid_argument", "Bot automations (--bot) are not supported in GOrca; use --provider <agent> for a workspace automation.", nil)
+	// --on (repeatable): rules the runtime parses and checks; a bot's automation only.
+	onSpecs := cliStringList(params["on"])
+	delete(params, "on")
+	_, hasTrigger := params["trigger"]
+	_, hasSchedule := params["schedule"]
+	if len(onSpecs) > 0 && (hasTrigger || hasSchedule) {
+		return newCLIError("invalid_argument", "--on starts a run on each event, so drop --trigger; for a schedule as well, create a second automation with --trigger.", nil)
 	}
-	if _, hasOn := params["on"]; hasOn {
-		return newCLIError("invalid_argument", "Event-triggered automations (--on) are not supported in GOrca; use --trigger <preset|cron|rrule>.", nil)
+	isBot, isWait, bErr := prepareBotAutomationFlags(ctx, tr, isCreate, params)
+	if bErr != nil {
+		return bErr
 	}
-	if _, hasOnce := params["once"]; hasOnce {
-		return newCLIError("invalid_argument", "One-shot event waits (--once) are not supported in GOrca.", nil)
+	if len(onSpecs) > 0 {
+		if isCreate && !isBot {
+			return newCLIError("invalid_argument", "--on needs --bot: only a bot's automation starts on events.", nil)
+		}
+		params["on"] = onSpecs
+		isWait = isWait || isCreate // events start it: no schedule needed
 	}
 
 	// Enabled / Disabled boolean pair
@@ -589,9 +625,11 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 		if hasTime || hasDay {
 			return newCLIError("invalid_argument", "--time and --day require --trigger or --schedule.", nil)
 		}
-		if isCreate {
+		if isCreate && !isWait {
 			return newCLIError("invalid_argument", "Missing required flag --trigger <preset|cron|rrule>.", nil)
 		}
+	} else if isWait {
+		return newCLIError("invalid_argument", "A wait (--once) runs at --by, or after 7 days without it; drop --trigger.", nil)
 	} else {
 		rrule, cErr := translateCLIScheduleTrigger(rawTrig, hasTime, timeStr, hasDay, dayStr)
 		if cErr != nil {
@@ -628,6 +666,9 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 			return newCLIError("invalid_argument", "Missing required flag --prompt <text>.", nil)
 		}
 		ag, _ := params["agentId"].(string)
+		if isBot {
+			return nil // the bot brings its own agent and folder
+		}
 		if strings.TrimSpace(ag) == "" {
 			return newCLIError("invalid_argument", "Missing required flag --provider <agent>.", nil)
 		}
@@ -652,8 +693,13 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 		// Wrap edit fields into `{ id, updates }` matching Orca's `automation.update` wire contract!
 		id, _ := params["id"].(string)
 		updates := make(map[string]any, len(params))
+		caller := map[string]any{}
 		for k, v := range params {
 			if k == "id" {
+				continue
+			}
+			if k == "callerToolToken" || k == "callerInAgentSession" {
+				caller[k] = v // who asks, not a change
 				continue
 			}
 			updates[k] = v
@@ -661,6 +707,9 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 		clear(params)
 		params["id"] = strings.TrimSpace(id)
 		params["updates"] = updates
+		for k, v := range caller {
+			params[k] = v
+		}
 	}
 	return nil
 }
@@ -721,4 +770,232 @@ func translateCLIScheduleTrigger(raw string, hasTime bool, timeStr string, hasDa
 	default:
 		return raw, nil
 	}
+}
+
+// botAutomationNotWithFlags are a project automation's: a bot brings its own folder and session.
+var botAutomationNotWithFlags = []struct{ key, flag string }{
+	{"repo", "repo"},
+	{"workspace", "workspace"},
+	{"project", "project"},
+	{"host", "host"},
+	{"projectHostSetup", "project-host-setup"},
+	{"sourceContext", "source-context"},
+	{"workspaceMode", "workspace-mode"},
+	{"baseBranch", "base-branch"},
+	{"reuseSession", "reuse-session"},
+	{"freshSession", "fresh-session"},
+	{"setup", "setup"},
+	{"surface", "surface"},
+	{"keepCleanWorkspaces", "keep-clean-workspaces"},
+	{"permissionMode", "permission-mode"},
+}
+
+// prepareBotAutomationFlags turns --bot, --once/--by, --runs-in, --results-to and --item into
+// Orca's automation.create/update fields (bot, once, runsInDefault, item). isBot: the automation
+// runs as a bot; isWait: it is a wait, which takes no schedule.
+func prepareBotAutomationFlags(ctx context.Context, tr *cliTransport, isCreate bool, params map[string]any) (isBot, isWait bool, cErr *CLIError) {
+	_, hasOnce := params["once"]
+	byRaw, hasBy := params["by"].(string)
+	_, hasRunsIn := params["runsIn"]
+	_, hasResultsTo := params["resultsTo"]
+	delete(params, "by")
+	if hasBy && !hasOnce {
+		return false, false, newCLIError("invalid_argument", "--by needs --once", nil)
+	}
+	var once map[string]any
+	if hasOnce {
+		once = map[string]any{}
+		if hasBy {
+			raw := strings.TrimSpace(byRaw)
+			t, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				return false, false, newCLIError("invalid_argument", "--by must be a date and time, such as 2026-11-06T17:00:00-05:00", nil)
+			}
+			if !t.After(time.Now()) {
+				return false, false, newCLIError("invalid_argument", "--by must be a time in the future", nil)
+			}
+			once["by"] = t.UnixMilli()
+		}
+	}
+	delete(params, "once")
+	sel, _ := params["bot"].(string)
+	sel = strings.TrimSpace(sel)
+	delete(params, "bot")
+	if !isCreate {
+		if sel != "" {
+			return false, false, newCLIError("invalid_argument", "An automation's bot can't change; make a new automation for the other bot.", nil)
+		}
+		if !hasRunsIn && !hasResultsTo && once == nil {
+			return false, false, nil
+		}
+	} else if sel == "" {
+		if hasRunsIn || hasResultsTo || once != nil || params["item"] != nil {
+			return false, false, newCLIError("invalid_argument", "--runs-in, --results-to, --once and --item need --bot", nil)
+		}
+		return false, false, nil
+	}
+	for _, f := range botAutomationNotWithFlags {
+		if _, ok := params[f.key]; ok {
+			return false, false, newCLIError("invalid_argument", "--"+f.flag+" cannot be used with --bot", nil)
+		}
+	}
+	if _, ok := params["provider"]; ok {
+		return false, false, newCLIError("invalid_argument", "--provider cannot be used with --bot; a bot's automation runs on the bot's agent.", nil)
+	}
+	if _, ok := params["extraAgentArgs"]; ok {
+		return false, false, newCLIError("invalid_argument", "A bot's runs are chats and take no agent arguments.", nil)
+	}
+	for _, k := range []string{"agent", "model", "effort"} {
+		if _, ok := params[k]; ok {
+			return false, false, newCLIError("invalid_argument", "A bot's automation runs on the bot's own agent in GOrca; --agent, --model and --effort are not supported yet.", nil)
+		}
+	}
+	target := map[string]any{}
+	if !isCreate && (hasRunsIn || hasResultsTo) {
+		// An edit sends the whole target: the saved one with these changes.
+		id, _ := params["id"].(string)
+		if tr == nil || tr.callFn == nil {
+			return false, false, newCLIError("runtime_unavailable", "Orca is not running.", nil)
+		}
+		raw, _, sErr := tr.callFn(ctx, "automation.show", map[string]any{"id": strings.TrimSpace(id)})
+		if sErr != nil {
+			return false, false, sErr
+		}
+		var shown struct {
+			Automation struct {
+				Bot map[string]any `json:"bot"`
+			} `json:"automation"`
+		}
+		if json.Unmarshal(raw, &shown) != nil || shown.Automation.Bot == nil {
+			return false, false, newCLIError("invalid_argument", "--runs-in, --results-to and --once apply only to a bot's automation", nil)
+		}
+		target = shown.Automation.Bot
+	}
+	if sel != "" {
+		target["botId"] = sel
+	}
+	if hasRunsIn {
+		raw, _ := params["runsIn"].(string)
+		raw = strings.TrimSpace(raw)
+		delete(target, "chat")
+		switch {
+		case raw == "new" || raw == "chat":
+			target["runsIn"] = raw
+		case strings.HasPrefix(raw, "chat:") && strings.TrimSpace(strings.TrimPrefix(raw, "chat:")) != "":
+			target["runsIn"] = "chat"
+			target["chat"] = map[string]any{"sessionId": strings.TrimSpace(strings.TrimPrefix(raw, "chat:"))}
+		default:
+			return false, false, newCLIError("invalid_argument", "--runs-in must be new, chat or chat:<id>", nil)
+		}
+	} else if isCreate {
+		// A wait answers whoever asked, so it runs in a chat; the host moves one made from another of
+		// the bot's chats to that chat.
+		target["runsIn"] = map[bool]string{true: "chat", false: "new"}[once != nil]
+		params["runsInDefault"] = true
+	}
+	delete(params, "runsIn")
+	if hasResultsTo {
+		raw, _ := params["resultsTo"].(string)
+		switch raw = strings.TrimSpace(raw); {
+		case raw == "chat" || raw == "none":
+			target["resultsTo"] = raw
+		case raw == "thread" || strings.HasPrefix(raw, "channel:") || strings.HasPrefix(raw, "linear:"):
+			return false, false, newCLIError("invalid_argument", "--results-to "+raw+" needs a connector, which GOrca does not have yet; use chat or none.", nil)
+		default:
+			return false, false, newCLIError("invalid_argument", "--results-to must be chat or none", nil)
+		}
+	} else if isCreate {
+		target["resultsTo"] = "chat"
+	}
+	delete(params, "resultsTo")
+	if isCreate || hasRunsIn || hasResultsTo {
+		params["bot"] = target
+	}
+	if once != nil {
+		params["once"] = once
+	}
+	return true, once != nil, nil
+}
+
+// cliStringList is a flag's values: one, or each of a repeated flag.
+func cliStringList(v any) []string {
+	var out []string
+	switch v := v.(type) {
+	case string:
+		if strings.TrimSpace(v) != "" {
+			out = append(out, v)
+		}
+	case []string:
+		for _, x := range v {
+			if strings.TrimSpace(x) != "" {
+				out = append(out, x)
+			}
+		}
+	case []any:
+		for _, x := range v {
+			if s, ok := x.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+var watchForText = regexp.MustCompile(`^(?:(\d+)h)?(?:(\d+)m)?$`)
+
+// prepareWatchPRParams turns `automations watch-pr <owner/repo#n> --bot <you>` into
+// automation.watchPr's fields; the runtime builds the wait it stands for.
+func prepareWatchPRParams(params map[string]any) *CLIError {
+	pr, _ := params["pr"].(string)
+	if strings.TrimSpace(pr) == "" {
+		return newCLIError("invalid_argument", "watch-pr takes one pull request: owner/repo#123 or its link", nil)
+	}
+	if bot, _ := params["bot"].(string); strings.TrimSpace(bot) == "" {
+		return newCLIError("invalid_argument", "watch-pr needs --bot <name>", nil)
+	}
+	for _, k := range []string{"agent", "model", "effort"} {
+		if _, ok := params[k]; ok {
+			return newCLIError("invalid_argument", "A watch runs on the bot's own agent in GOrca; --agent, --model and --effort are not supported yet.", nil)
+		}
+	}
+	byRaw, hasBy := params["by"].(string)
+	forRaw, hasFor := params["for"].(string)
+	delete(params, "for")
+	if hasBy && hasFor {
+		return newCLIError("invalid_argument", "Use --by or --for, not both", nil)
+	}
+	if hasBy {
+		t, err := time.Parse(time.RFC3339, strings.TrimSpace(byRaw))
+		if err != nil || !t.After(time.Now()) {
+			return newCLIError("invalid_argument", "--by must be a future date and time, such as 2026-11-06T17:00:00-05:00", nil)
+		}
+		params["by"] = t.UnixMilli()
+	}
+	if hasFor {
+		m := watchForText.FindStringSubmatch(strings.ToLower(strings.TrimSpace(forRaw)))
+		h, mins := 0, 0
+		if m != nil {
+			h, _ = strconv.Atoi(m[1])
+			mins, _ = strconv.Atoi(m[2])
+		}
+		ms := int64((h*60 + mins) * 60 * 1000)
+		if m == nil || ms <= 0 || ms > 360*24*3600*1000 {
+			return newCLIError("invalid_argument", "--for takes a length like 45m, 2h or 1h30m", nil)
+		}
+		params["forMs"] = ms
+	}
+	if raw, ok := params["runsIn"].(string); ok {
+		switch raw = strings.TrimSpace(raw); {
+		case raw == "new" || raw == "chat":
+		case strings.HasPrefix(raw, "chat:") && strings.TrimSpace(strings.TrimPrefix(raw, "chat:")) != "":
+			params["runsIn"] = "chat"
+			params["chat"] = map[string]any{"sessionId": strings.TrimSpace(strings.TrimPrefix(raw, "chat:"))}
+		default:
+			return newCLIError("invalid_argument", "--runs-in must be new, chat or chat:<id>", nil)
+		}
+	}
+	if raw, ok := params["resultsTo"].(string); ok && raw != "chat" && raw != "none" {
+		return newCLIError("invalid_argument", "--results-to must be chat or none", nil)
+	}
+	return nil
 }
