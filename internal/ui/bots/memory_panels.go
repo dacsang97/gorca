@@ -30,8 +30,9 @@ func renderHomeFilePanel(c *ui.Context, s *State, b Bot, file, title, caption st
 	h := d.HomeFile(file)
 	uikit.SectionGroup(c, title, caption, p, func() {
 		ui.Column(c).FillWidth().Padding(12, 14).Gap(8).Background(p.BgSurface).Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, file).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).Grow(1).MinWidth(0)
+			ui.Row(c).FillWidth().Gap(8).Wrap().AlignItems(ui.Center).Children(func() {
+				ui.Text(c, file).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine().Shrink(0)
+				ui.Box(c).Grow(1)
 				if !h.Loaded {
 					if uikit.Button(c.Key("home-load-"+b.ID+"-"+file), "Load "+file, p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() && cb.OnLoadHomeFile != nil {
 						cb.OnLoadHomeFile(b, file)
