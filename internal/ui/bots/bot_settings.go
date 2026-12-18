@@ -180,11 +180,11 @@ func renderPermissionsSection(c *ui.Context, s *State, b Bot, p theme.Palette, c
 		if pickedMode != modeIdx && pickedMode >= 0 && pickedMode < len(modeValues) && cb.OnSetPermMode != nil {
 			cb.OnSetPermMode(b, modeValues[pickedMode])
 		}
-		paused := b.Paused
-		uikit.SettingRow(c, "Active", "Paused bots take no mail, automation or event.", nil, p, func() {
-			if uikit.Switch(c.Key("bot-paused"), &paused, p, uikit.SwitchProps{Label: "Toggle paused"}) && cb.OnPause != nil {
-				cb.OnPause(b, paused)
-			}
+			active := !b.Paused
+			uikit.SettingRow(c, "Active", "Paused bots take no mail, automation or event.", nil, p, func() {
+				if uikit.Switch(c.Key("bot-paused"), &active, p, uikit.SwitchProps{Label: "Toggle paused"}) && cb.OnPause != nil {
+					cb.OnPause(b, !active)
+				}
 		})
 	})
 }
