@@ -431,17 +431,35 @@ func TestMobileFileAndBrowserScreencastLifecycleIdempotencyAndDesktopQuit(t *tes
 	}, nil); err != nil {
 		t.Fatalf("browser.mouseClick: %v", err)
 	}
-	var wheelRes struct {
-		Positioned bool `json:"positioned"`
-	}
-	if err := wsMobA.Call(ctx, "browser.mouseWheel", map[string]any{
-		"worktree": "id:" + wtA.ID,
-		"page":     provPageID,
-		"x":        200,
-		"y":        300,
-		"deltaY":   240,
-	}, &wheelRes); err != nil || !wheelRes.Positioned {
-		t.Fatalf("browser.mouseWheel: %+v err=%v", wheelRes, err)
+	for _, swipe := range []struct {
+		params map[string]any
+		dx, dy float64
+	}{
+		{map[string]any{"dx": 0, "dy": 240}, 0, 240},
+		{map[string]any{"dx": 32, "dy": -120}, 32, -120},
+		{map[string]any{"deltaY": 80}, 0, 80},
+	} {
+		swipe.params["worktree"] = "id:" + wtA.ID
+		swipe.params["page"] = provPageID
+		swipe.params["x"], swipe.params["y"] = 200, 300
+		var wheelRes struct {
+			Positioned bool `json:"positioned"`
+		}
+		if err := wsMobA.Call(ctx, "browser.mouseWheel", swipe.params, &wheelRes); err != nil || !wheelRes.Positioned {
+			t.Fatalf("browser.mouseWheel: %+v err=%v", wheelRes, err)
+		}
+		var wheel orcarpc.BrowserHostCommand
+		bh.commandsMu.Lock()
+		for _, cmd := range slices.Backward(bh.commands) {
+			if cmd.Kind == "mouseWheel" && cmd.PageID == provPageID {
+				wheel = cmd
+				break
+			}
+		}
+		bh.commandsMu.Unlock()
+		if wheel.X != 200 || wheel.Y != 300 || wheel.DeltaX != swipe.dx || wheel.DeltaY != swipe.dy {
+			t.Fatalf("browser.mouseWheel %v delivered (%v,%v) at (%v,%v)", swipe.params, wheel.DeltaX, wheel.DeltaY, wheel.X, wheel.Y)
+		}
 	}
 	var gotoRes struct {
 		URL string `json:"url"`
