@@ -35,14 +35,15 @@ func sidebarSpace(w orcarpc.WorktreeInfo, repoName string) state.Worktree {
 }
 
 // ReadMachineCatalog intentionally never fetches tabs, attaches terminals or restores port forwards.
-func ReadMachineCatalog(ctx context.Context, cl *orcarpc.Client, machineID string) (sidebar.MachineCatalog, error) {
+// Publish usable spaces immediately; worktree.ps can be expensive on busy hosts.
+func ReadMachineCatalog(ctx context.Context, cl *orcarpc.Client, machineID string, publish func(sidebar.MachineCatalog)) error {
 	repos, err := cl.RepoList(ctx)
 	if err != nil {
-		return sidebar.MachineCatalog{}, err
+		return err
 	}
 	spaces, err := cl.WorktreeList(ctx)
 	if err != nil {
-		return sidebar.MachineCatalog{}, err
+		return err
 	}
 	result := sidebar.MachineCatalog{Projects: make([]state.Project, 0, len(repos)), Spaces: make([]state.Worktree, 0, len(spaces))}
 	names := make(map[string]string, len(repos))
@@ -53,11 +54,14 @@ func ReadMachineCatalog(ctx context.Context, cl *orcarpc.Client, machineID strin
 	for _, space := range spaces {
 		result.Spaces = append(result.Spaces, sidebarSpace(space, names[space.RepoID]))
 	}
-	// An agent query failure must not hide reachable projects.
+	publish(result)
+	// A failed agent query leaves the previous agent list intact. A successful
+	// empty list, in contrast, must clear agents that have since stopped.
 	if agents, err := readMachineAgents(ctx, cl, machineID); err == nil {
 		result.Agents = state.BuildAgentTree(agents)
+		publish(result)
 	}
-	return result, nil
+	return nil
 }
 
 func readMachineAgents(ctx context.Context, cl *orcarpc.Client, machineID string) ([]state.AgentItem, error) {
@@ -149,16 +153,21 @@ func (a *App) machineCatalogsForSidebar(snap state.Snapshot) []sidebar.MachineCa
 }
 
 func (a *App) WatchMachineCatalogs(ctx context.Context) {
+	// A successful connection wakes us on its first active catalog. With no
+	// connection, let the user reach a saved machine even if local boot failed.
+	if a.Client() == nil {
+		a.requestMachineCatalogRefresh()
+	}
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
-		a.refreshMachineCatalogs(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		case <-a.machineRefresh:
 		}
+		a.refreshMachineCatalogs(ctx)
 	}
 }
 
@@ -216,33 +225,7 @@ func (a *App) refreshMachineCatalogs(ctx context.Context) {
 				if skip {
 					continue
 				}
-				probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				catalog, err := a.LoadMachineCatalog(probeCtx, id)
-				cancel()
-				if ctx.Err() != nil {
-					return
-				}
-				persistedTitles := a.loadPersistedMachineTabTitles(id)
-				a.mu.Lock()
-				if persistedTitles != nil {
-					if a.inactiveTabTitles == nil {
-						a.inactiveTabTitles = make(map[string]map[string]string)
-					}
-					a.inactiveTabTitles[id] = persistedTitles
-				}
-				m := a.machineCatalogs[id]
-				if err == nil {
-					m.Projects, m.Spaces, m.Status = catalog.Projects, catalog.Spaces, ""
-					if catalog.Agents != nil {
-						stampAgentTreeTitles(catalog.Agents, persistedTitles)
-						m.Agents = catalog.Agents
-					}
-				} else {
-					m.Status = "Offline"
-				}
-				a.machineCatalogs[id] = m
-				a.mu.Unlock()
-				a.InvalidateViews()
+				a.probeMachine(ctx, id)
 			}
 		})
 	}
@@ -257,6 +240,46 @@ func (a *App) refreshMachineCatalogs(ctx context.Context) {
 	}
 	close(jobs)
 	workers.Wait()
+}
+
+func (a *App) probeMachine(ctx context.Context, id string) {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	publish := func(catalog sidebar.MachineCatalog) {
+		if ctx.Err() != nil {
+			return
+		}
+		var titles map[string]string
+		if len(catalog.Agents) != 0 {
+			titles = a.loadPersistedMachineTabTitles(id)
+			stampAgentTreeTitles(catalog.Agents, titles)
+		}
+		a.mu.Lock()
+		m, ok := a.machineCatalogs[id]
+		if !ok || (a.client != nil && id == a.activeMachineID) {
+			a.mu.Unlock()
+			return
+		}
+		m.Status = catalog.Status
+		if m.Status == "" {
+			m.Projects, m.Spaces = catalog.Projects, catalog.Spaces
+			if catalog.Agents != nil {
+				m.Agents = catalog.Agents
+			}
+			if titles != nil {
+				if a.inactiveTabTitles == nil {
+					a.inactiveTabTitles = make(map[string]map[string]string)
+				}
+				a.inactiveTabTitles[id] = titles
+			}
+		}
+		a.machineCatalogs[id] = m
+		a.mu.Unlock()
+		a.InvalidateViews()
+	}
+	if err := a.LoadMachineCatalog(probeCtx, id, publish); err != nil {
+		publish(sidebar.MachineCatalog{Status: "Offline"})
+	}
 }
 
 func (a *App) machineProbeStatus(id string) string {
@@ -504,6 +527,11 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 		a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet})
 		a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: flattenAgentTree(seed.Agents), Cached: true})
 	}
+	// Seed the selection before the first worktree event. Otherwise the
+	// store selects row one while the saved terminal is still reconnecting.
+	if oldClient == nil && target == nil && request.Agent == nil && a.Layout.ActiveWorkspaceID != "" {
+		a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet, WorktreeID: a.Layout.ActiveWorkspaceID})
+	}
 	a.replaceClient(c)
 	if target != nil {
 		a.activateWorktreeTarget(sidebarSpace(*target, ""), request.Agent, true)
@@ -519,7 +547,7 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 	}
 	// The outgoing live catalog was captured above. Probing all inactive
 	// machines after every click would immediately reconnect to that host.
-	if !known || oldClient == nil {
+	if !known && oldClient != nil {
 		a.requestMachineCatalogRefresh()
 	}
 	a.InvalidateViews()

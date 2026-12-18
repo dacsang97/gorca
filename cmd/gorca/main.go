@@ -17,7 +17,6 @@ import (
 
 	"github.com/dacsang97/gorca/internal/macosperm"
 	"github.com/dacsang97/gorca/internal/orcad"
-	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
 	"github.com/dacsang97/gorca/internal/orcahelpers"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
@@ -128,7 +127,7 @@ func main() {
 					err = errors.New("active helper generation changed during restart")
 				}
 			} else {
-				set, err = manager.Ensure(ctx)
+				set, err = manager.ForDesktopLaunch(ctx)
 			}
 			if err != nil {
 				return orcad.NativeOrcadBundle{}, err
@@ -212,7 +211,7 @@ func main() {
 		}
 		return catalog.Summaries(), nil
 	}
-	app.LoadMachineCatalog = func(ctx context.Context, id string) (sidebar.MachineCatalog, error) {
+	app.LoadMachineCatalog = func(ctx context.Context, id string, publish func(sidebar.MachineCatalog)) error {
 		var cl *orcarpc.Client
 		var err error
 		if id == "" {
@@ -232,10 +231,10 @@ func main() {
 			cl, _, err = connectSavedRemote(ctx, sup, goProfile, id, orcarpc.ConnectOptions{}, nil)
 		}
 		if err != nil {
-			return sidebar.MachineCatalog{}, err
+			return err
 		}
 		defer cl.Close()
-		return shell.ReadMachineCatalog(ctx, cl, id)
+		return shell.ReadMachineCatalog(ctx, cl, id, publish)
 	}
 	app.ConnectMachine = func(ctx context.Context, id string) (*orcarpc.Client, error) {
 		var cl *orcarpc.Client
@@ -458,13 +457,48 @@ func main() {
 	}
 	var helpers *desktopHelpers
 	var helperAction func(string)
+	connectionOptions := func(r *desktopRuntime) orcarpc.ConnectOptions {
+		connectionChanged := func(connected bool, err error) {
+			if !connected {
+				cache.disconnected(r)
+			}
+			cl := r.owner.Load()
+			if cl == nil {
+				return
+			}
+			mygo.RunOnMain(func() {
+				if app.Client() != cl {
+					return
+				}
+				rt := store.Drain().Runtime
+				rt.Connected, rt.LastError = connected, ""
+				if err != nil {
+					rt.LastError = err.Error()
+				}
+				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: rt})
+				if connected {
+					go app.RefreshInitialData(rootCtx)
+				}
+			})
+		}
+		return orcarpc.ConnectOptions{
+			CredentialDir: gorcaDataDir, Logger: log.Printf,
+			OnConnected:    func() { connectionChanged(true, nil) },
+			OnDisconnected: func(err error) { connectionChanged(false, err) },
+		}
+	}
 	if manager != nil {
-		helpers = &desktopHelpers{manager: manager, profile: goProfile, image: packagedImage, app: app, status: settings.HelperStatus{Managed: true}}
+		helpers = &desktopHelpers{manager: manager, profile: goProfile, image: packagedImage, publish: app.SetHelperStatus, status: settings.HelperStatus{Managed: true}}
 		helperAction = func(action string) {
 			helpers.run(rootCtx, action, func(ctx context.Context) error {
 				if !sup.CanRestart() {
 					return nil // The development daemon applies the set on its next restart.
 				}
+				ctx, release, err := sup.BeginRuntimeUpdate(ctx)
+				if err != nil {
+					return err
+				}
+				defer release()
 				workspace := captureHelperWorkspaceRestart(app, remoteID)
 				localOpen := workspace.local
 				previous := workspace.previous
@@ -476,9 +510,13 @@ func main() {
 				if err != nil {
 					return fmt.Errorf("validate staged helpers: %w", err)
 				}
-				old, err := liveHelperRuntime(goProfile)
+				force := action == "force-restart" && helpers.stopTarget != nil
+				old, err := helpers.restartIncumbent(force)
 				if err != nil {
 					return err
+				}
+				if old == nil && !localOpen {
+					return nil // keep the staged set for the next local startup
 				}
 				bundle, err := orcad.VerifyPackagedOrcad(filepath.Dir(goCompanion))
 				if err != nil {
@@ -486,11 +524,9 @@ func main() {
 				}
 				helpers.image = bundle.RuntimeImageSHA256
 				helpersChanged := old != nil && !runtimeUsesHelpers(old, candidate)
-				// Restarting the terminal host stops Orcad, retires its host
-				// with the terminals on it, and starts both on this build.
-				retireHost := action == "restart-terminal-host" && old != nil
-				shouldStop := helpersChanged || runtimeImagePending(old, helpers.image) || retireHost
-				if old != nil && !shouldStop && (previous != nil || !localOpen) {
+				shouldStop := old != nil && (helpersChanged || runtimeImagePending(old, helpers.image) || force)
+				active := store.Snapshot().Runtime
+				if old != nil && !shouldStop && (!localOpen || (previous != nil && active.Connected && active.RuntimeID == old.RuntimeID && active.PID == old.PID)) {
 					return nil
 				}
 				fallback := candidate
@@ -525,54 +561,21 @@ func main() {
 					if hostChanged() {
 						return errors.New("active host changed before restarting Orcad")
 					}
-					accepted := false
-					if previous != nil {
-						// Do not let socket-recovery traffic launch an untracked
-						// candidate while this restart owns the startup attempt.
-						previous.Local.SetEnsureRuntime(nil)
-						defer func() {
-							if !accepted && app.Client() == previous && orcad.IsSameLiveProcess(old.PID, old.StartedAt) {
-								previous.Local.SetEnsureRuntime(func(ctx context.Context) (*orcad.RuntimeMetadata, error) {
-									info, err := sup.Start(ctx)
-									if err != nil {
-										return nil, err
-									}
-									return info.Metadata, nil
-								})
-							}
-						}()
-					}
-					isForce := action == "force-restart" || retireHost
-					if err := requestRuntimeUpdateRestart(ctx, old, isForce); err != nil {
-						if !isForce {
+					helpers.stopTarget = old
+					if force {
+						if err := sup.ForceStopRuntime(ctx, old); err != nil {
+							return fmt.Errorf("force stop Orcad: %w", err)
+						}
+					} else {
+						if err := requestRuntimeUpdateRestart(ctx, old); err != nil {
 							return err
 						}
-						log.Printf("gorca: force-restart RPC failed (%v); falling back to supervisor shutdown", err)
-						if shutErr := sup.ShutdownRuntime(ctx); shutErr != nil {
-							return fmt.Errorf("force stop Orcad: %w", shutErr)
+						if err := awaitRuntimeUpdateExit(ctx, old); err != nil {
+							return err
 						}
 					}
-					accepted = true
+					helpers.stopTarget = nil
 					cache.drop("", nil)
-					if previous != nil {
-						_ = previous.Close()
-					}
-					if err := awaitRuntimeUpdateExit(ctx, old); err != nil {
-						if !isForce {
-							return err
-						}
-						log.Printf("gorca: force-restart exit wait timed out; retiring via supervisor")
-						if shutErr := sup.ShutdownRuntime(ctx); shutErr != nil {
-							return shutErr
-						}
-					}
-				}
-				var retireErr error
-				if retireHost {
-					if _, err := ptyhost.ForceRetireHost(ctx, filepath.Join(goProfile, "native-pty")); err != nil {
-						// Orcad still starts and keeps the older host; the notice stays.
-						retireErr = fmt.Errorf("retire terminal host: %w", err)
-					}
 				}
 				expectedImage := helpers.image
 				if old != nil && !shouldStop && old.RuntimeImageSHA256 == "" {
@@ -584,8 +587,8 @@ func main() {
 						return sup.StartRuntimeImage(ctx, expectedImage)
 					}
 				}
-				opts := orcarpc.ConnectOptions{CredentialDir: gorcaDataDir, Logger: log.Printf}
-				client, status, err := connectHelperRuntime(ctx, startCandidate, candidate, expectedImage, opts)
+				restarted := &desktopRuntime{}
+				client, status, err := connectHelperRuntime(ctx, startCandidate, candidate, expectedImage, connectionOptions(restarted))
 				var updateErr error
 				if client != nil {
 					updateErr, err = err, nil
@@ -615,7 +618,7 @@ func main() {
 							}
 						}
 						startErr := err
-						client, status, err = connectHelperRuntime(rootCtx, start, fallback, rollbackImage, opts)
+						client, status, err = connectHelperRuntime(ctx, start, fallback, rollbackImage, connectionOptions(restarted))
 						switch {
 						case client != nil && err != nil:
 							updateErr = errors.Join(startErr, err)
@@ -630,6 +633,10 @@ func main() {
 					}
 				}
 				if err != nil {
+					helpers.stopTarget = sup.UnconfirmedRuntime()
+					if info := sup.Info(); helpers.stopTarget == nil && info != nil && info.PID == status.PID {
+						helpers.stopTarget = info.Metadata
+					}
 					if !localOpen || hostChanged() {
 						return err
 					}
@@ -648,16 +655,16 @@ func main() {
 						current.owner.Store(nil)
 						cache.discard(current)
 					}
-					if previous != nil && !shouldStop {
+					if previous != nil && (current == nil || current.client != previous) {
 						_ = previous.Close()
 					}
-					restarted := &desktopRuntime{client: client}
+					restarted.client, restarted.status = client, status
 					restarted.owner.Store(client)
 					current = restarted
 					startLocalBrowserBridge()
 					subscribeRuntime(restarted)
 				})
-				return errors.Join(retireErr, updateErr, handoffErr)
+				return errors.Join(updateErr, handoffErr)
 			})
 		}
 	}
@@ -665,34 +672,7 @@ func main() {
 	// validated destination may take ownership of the workbench.
 	openRuntime := func(ctx context.Context, id string) (*desktopRuntime, error) {
 		r := &desktopRuntime{machineID: strings.TrimPrefix(id, "id:")}
-		connectionChanged := func(connected bool, err error) {
-			if !connected {
-				cache.disconnected(r)
-			}
-			cl := r.owner.Load()
-			if cl == nil {
-				return
-			}
-			mygo.RunOnMain(func() {
-				if app.Client() != cl {
-					return
-				}
-				rt := store.Drain().Runtime
-				rt.Connected, rt.LastError = connected, ""
-				if err != nil {
-					rt.LastError = err.Error()
-				}
-				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: rt})
-				if connected {
-					go app.RefreshInitialData(rootCtx)
-				}
-			})
-		}
-		opts := orcarpc.ConnectOptions{
-			CredentialDir: gorcaDataDir, Logger: log.Printf,
-			OnConnected:    func() { connectionChanged(true, nil) },
-			OnDisconnected: func(err error) { connectionChanged(false, err) },
-		}
+		opts := connectionOptions(r)
 		var err error
 		r.client, r.status, err = connectRuntime(ctx, sup, goProfile, id, opts, &r.binding)
 		return r, err
@@ -820,10 +800,11 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		if helpers != nil {
-			app.SetHelperStatus(settings.HelperStatus{Managed: true})
+			app.SetHelperStatus(settings.HelperStatus{Managed: true, Busy: !nsDev})
 			app.SetHelperManager(sup.CanRestart(), helperAction)
 			if !nsDev {
 				go helpers.watchReleases(rootCtx, time.Minute)
+				go helpers.retryDeferredUpdates(rootCtx, helperAction)
 			}
 		}
 		updater.OnChange(func() { app.SetAppUpdateVersion(updater.AvailableVersion()) })
@@ -919,33 +900,34 @@ func main() {
 		w.OnRestore(func() { termMgr.SetWindowVisible(true) })
 
 		app.SetSettingsRemote(strings.TrimPrefix(remoteID, "id:"))
+		// A first install can take a full download timeout. Start the native
+		// workspace first, then apply any new Web Shell via the guarded update
+		// path. An explicitly selected remote does not need a local workspace.
+		provisionWebShell := func() {
+			ctx, cancel := context.WithTimeout(rootCtx, 2*time.Minute)
+			defer cancel()
+			if err := helpers.startup(ctx); err != nil {
+				log.Printf("gorca: Web Shell unavailable: %v", err)
+				return
+			}
+			if sup.CanRestart() {
+				helperAction("auto-restart")
+			}
+		}
 		if helpers != nil && !nsDev && remoteID != "" {
-			go func() {
-				ctx, cancel := context.WithTimeout(rootCtx, 2*time.Minute)
-				defer cancel()
-				_ = helpers.startup(ctx) // The local download must not gate a remote connection.
-			}()
+			go provisionWebShell()
 		}
 		// Launch or attach to zero-Electron orcad off the main UI goroutine (< 500 ms UI cold start).
 		go func() {
 			bootCtx, cancel := context.WithTimeout(rootCtx, 5*time.Minute)
 			defer cancel()
-			if helpers != nil && !nsDev && remoteID == "" {
-				if err := helpers.startup(bootCtx); err != nil {
-					meta, metaErr := orcad.ReadRuntimeMetadata(goProfile)
-					if metaErr != nil || !orcad.IsSameLiveProcess(meta.PID, meta.StartedAt) {
-						store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: state.RuntimeStatus{LastError: err.Error()}})
-						app.PostToast("Runtime helpers could not be installed. Retry in Settings → Runtime.")
-						go app.WatchMachineCatalogs(rootCtx)
-						return
-					}
-				}
-			}
-
 			startup, err := openRuntime(bootCtx, remoteID)
 			status := startup.status
 			if err != nil {
 				log.Printf("gorca: runtime connection failed: %v", err)
+				if helpers != nil && remoteID == "" && sup.CanRestart() {
+					helpers.connectionFailed(sup, err)
+				}
 				status.LastError = err.Error()
 				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
 				app.PostToast("Runtime connection failed: " + err.Error())
@@ -956,28 +938,22 @@ func main() {
 			mygo.RunOnMain(func() {
 				if app.Client() != nil {
 					_ = startup.client.Close()
-					return
+				} else {
+					if remoteID == "" {
+						startLocalBrowserBridge()
+					}
+					current = startup
+					termMgr.SetClient(startup.client)
+					status.Connected = true
+					store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
+					app.SetMachineClient(startup.activate(), shell.MachineActivation{MachineID: startup.machineID}, nil)
+					subscribeRuntime(startup)
 				}
-				if remoteID == "" {
-					startLocalBrowserBridge()
-				}
-				current = startup
-				termMgr.SetClient(startup.client)
-				status.Connected = true
-				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
-				app.SetMachineClient(startup.activate(), shell.MachineActivation{MachineID: startup.machineID}, nil)
 				go app.WatchMachineCatalogs(rootCtx)
-				subscribeRuntime(startup)
-			})
-
-			if helpers != nil && helpers.mu.TryLock() {
-				helpers.refresh()
-				autoApply := helpers.status.CoreOutdated && sup.CanRestart() && helperAction != nil
-				helpers.mu.Unlock()
-				if autoApply {
-					go helperAction("auto-restart")
+				if remoteID == "" && helpers != nil && !nsDev {
+					go provisionWebShell()
 				}
-			}
+			})
 		}()
 	})
 

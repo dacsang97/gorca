@@ -69,7 +69,3 @@ func ValidateUnixSocketPath(socketPath string) error {
 	}
 	return nil
 }
-
-func signalTerminate(p *os.Process) error {
-	return p.Signal(syscall.SIGTERM)
-}

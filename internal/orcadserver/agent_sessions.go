@@ -2668,7 +2668,9 @@ func (m *agentSessionManager) spawnAndSendTurnViaRelay(
 	if err := relayCmd.Start(); err != nil {
 		return err
 	}
-	_ = relayCmd.Process.Release()
+	// Detaching the relay lets it survive an update, but while we are its
+	// parent we must still reap it when the provider exits.
+	go func() { _ = relayCmd.Wait() }()
 
 	// Wait up to 5s for the relay worker's local socket/pipe to come online.
 	deadline := time.Now().Add(5 * time.Second)

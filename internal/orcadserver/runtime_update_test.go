@@ -66,6 +66,35 @@ func TestRuntimeUpdateDefersAnInFlightRequestAndReleasesFailedReply(t *testing.T
 	s.updateAdmission.RUnlock()
 }
 
+func TestRuntimeUpdateWaitsForTurnAndApproval(t *testing.T) {
+	rec := &persistedAgentSession{Status: "running"}
+	s := &runtimeServer{
+		updateStop:    make(chan struct{}),
+		agentSessions: &agentSessionManager{sessions: map[string]*persistedAgentSession{"live": rec}},
+	}
+	assertBusy := func() {
+		t.Helper()
+		if _, err := s.restartIfIdle(t.Context()); err == nil || err.Code != "update_busy" {
+			t.Fatalf("unsettled agent work did not defer the update: %v", err)
+		}
+	}
+	assertBusy()
+	rec.Status = "idle"
+	rec.PendingPrompts = map[string]*pendingPromptState{"input": {}}
+	assertBusy()
+	rec.PendingPrompts["input"].Resolved = true
+	reply, err := s.restartIfIdle(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply.(localrpc.AfterReply).Finish(true)
+	select {
+	case <-s.updateStop:
+	default:
+		t.Fatal("restart stayed blocked after the approval was resolved")
+	}
+}
+
 func TestRuntimeUpdateAcknowledgedBeforeIdleShutdown(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "candidate")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

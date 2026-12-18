@@ -97,13 +97,9 @@ type RuntimeMetadata struct {
 	StartedAt        int64              `json:"startedAt"`
 	HelperGeneration string             `json:"helperGeneration,omitempty"`
 	HelperPTY        string             `json:"helperPty,omitempty"`
-	// PendingHelperPTY is the configured PTY host when a busy older host was
-	// kept so its terminals survive; it takes over once those terminals close.
+	// Older, single-host runtimes published the staged PTY here while busy.
 	PendingHelperPTY   string `json:"pendingHelperPty,omitempty"`
 	RuntimeImageSHA256 string `json:"runtimeImageSha256,omitempty"`
-	// StalePTYHost reports a terminal host from an older build kept for its
-	// live terminals: terminal fixes since then apply once it restarts.
-	StalePTYHost bool `json:"stalePtyHost,omitempty"`
 }
 
 // FindTransport returns the first transport matching any of the requested kinds.

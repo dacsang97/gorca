@@ -38,6 +38,9 @@ func launchCompanion(cmd *exec.Cmd, stateDir, logPath string, logf func(string, 
 	if err == nil {
 		return p, nil
 	}
+	if errors.Is(err, ErrRuntimeExitUnconfirmed) {
+		return nil, err
+	}
 	if logf != nil {
 		logf("orcad: launchd start unavailable, starting a detached child: %v", err)
 	}
@@ -66,29 +69,36 @@ func launchdCompanion(cmd *exec.Cmd, stateDir, logPath string) (*companionProces
 	}
 	// launchd keeps the job definition in memory once it is loaded.
 	defer os.Remove(plistPath)
+	target := domain + "/" + label
 	if out, err := exec.Command("launchctl", "bootstrap", domain, plistPath).CombinedOutput(); err != nil {
+		// A failed bootstrap may still have registered the uniquely named job.
+		if exec.Command("launchctl", "print", target).Run() == nil {
+			if cleanupErr := exec.Command("launchctl", "bootout", target).Run(); cleanupErr != nil {
+				return nil, fmt.Errorf("%w: launchd bootstrap cleanup: %v", ErrRuntimeExitUnconfirmed, cleanupErr)
+			}
+		}
 		return nil, fmt.Errorf("launchctl bootstrap: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	target := domain + "/" + label
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		out, _ := exec.Command("launchctl", "print", target).Output()
 		if m := launchdPIDRe.FindSubmatch(out); m != nil {
 			pid, _ := strconv.Atoi(string(m[1]))
-			proc, err := os.FindProcess(pid)
-			if err != nil {
-				return nil, err
-			}
-			return &companionProcess{pid: pid, exit: watchLaunchdExit(pid, target), proc: proc}, nil
+			startedAt, _ := ProcessStartTimeMS(pid)
+			return &companionProcess{pid: pid, startedAt: startedAt, exit: watchLaunchdExit(pid, startedAt, target)}, nil
 		}
 		if m := launchdExitRe.FindSubmatch(out); m != nil {
 			// The job ran and exited before its PID could be observed.
 			code, _ := strconv.Atoi(string(m[1]))
 			exit := make(chan error, 1)
 			exit <- exitResult(code)
+			_ = exec.Command("launchctl", "bootout", target).Run()
 			return &companionProcess{exit: exit}, nil
 		}
 		if time.Now().After(deadline) {
+			if err := exec.Command("launchctl", "bootout", target).Run(); err != nil {
+				return nil, fmt.Errorf("%w: launchd job cleanup: %v", ErrRuntimeExitUnconfirmed, err)
+			}
 			return nil, errors.New("launchd did not start orcad")
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -103,11 +113,15 @@ func exitResult(code int) error {
 }
 
 // watchLaunchdExit reports the job's exit; orcad is launchd's child, not ours.
-func watchLaunchdExit(pid int, target string) <-chan error {
+func watchLaunchdExit(pid int, startedAt int64, target string) <-chan error {
 	exit := make(chan error, 1)
 	go func() {
 		for {
-			if err := unix.Kill(pid, 0); err != nil && !errors.Is(err, unix.EPERM) {
+			if startedAt > 0 {
+				if !IsSameLiveProcess(pid, startedAt) {
+					break
+				}
+			} else if err := unix.Kill(pid, 0); err != nil && !errors.Is(err, unix.EPERM) {
 				break
 			}
 			time.Sleep(200 * time.Millisecond)
@@ -119,6 +133,7 @@ func watchLaunchdExit(pid int, target string) <-chan error {
 		if m := launchdExitRe.FindSubmatch(out); m != nil {
 			code, _ = strconv.Atoi(string(m[1]))
 		}
+		_ = exec.CommandContext(ctx, "launchctl", "bootout", target).Run()
 		exit <- exitResult(code)
 	}()
 	return exit

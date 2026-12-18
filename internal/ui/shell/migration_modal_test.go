@@ -70,9 +70,8 @@ const (
 	migrationSeed  = `{"schemaVersion":1,"repos":[]}`
 	unreadableSeed = `{"schemaVersion":1,"repos":`
 
-	// Readiness follows on-disk profile migration and listener setup. This
-	// deadline guards against hangs, not slow disk I/O on shared CI runners.
-	migrationFixtureStartupTimeout = 30 * time.Second
+	// Cold import and opening the committed SQLite store are separate stages.
+	migrationFixtureStageTimeout = 30 * time.Second
 )
 
 func TestStartupTakesOverOrcaWithoutAsking(t *testing.T) {
@@ -312,15 +311,7 @@ func newMigrationFixture(t *testing.T, ptyBinary, seed string, orcaRunning bool)
 			}
 		}
 	})
-	startup, stop := context.WithTimeout(ctx, migrationFixtureStartupTimeout)
-	defer stop()
-	select {
-	case <-done:
-		t.Fatalf("fixture Orcad stopped before readiness: %v", runErr)
-	case <-startup.Done():
-		t.Fatalf("fixture Orcad did not report readiness within %s: %v", migrationFixtureStartupTimeout, startup.Err())
-	case <-ready:
-	}
+	waitMigrationReady(t, root, ready, done)
 	meta, err := orcad.ReadRuntimeMetadata(root)
 	if err != nil {
 		t.Fatal(err)
@@ -340,6 +331,31 @@ func newMigrationFixture(t *testing.T, ptyBinary, seed string, orcaRunning bool)
 		return !m.Required || (!m.Loading && m.Preview != nil)
 	})
 	return app, client, root, lease
+}
+
+func waitMigrationReady(t *testing.T, root string, ready migrationReadyWriter, done <-chan struct{}) {
+	t.Helper()
+	timer := time.NewTimer(migrationFixtureStageTimeout)
+	defer timer.Stop()
+	committed := false
+	for {
+		select {
+		case <-ready:
+			return
+		case <-done:
+			t.Fatal("fixture Orcad stopped before readiness")
+		case <-t.Context().Done():
+			t.Fatal(t.Context().Err())
+		case <-timer.C:
+			// On cold Windows runners import can consume most of the first
+			// interval. Grant one more only if the profile was actually committed.
+			if committed || !profile.HasCommittedMigration(root) {
+				t.Fatalf("fixture Orcad stalled before readiness (profile committed: %t)", committed)
+			}
+			committed = true
+			timer.Reset(migrationFixtureStageTimeout)
+		}
+	}
 }
 
 // RunWithOptions writes a readiness record once the listeners are running.
@@ -591,11 +607,7 @@ func TestQuitOrcaButtonTerminatesBackgroundProcessAndCompletesTakeover(t *testin
 		cancel()
 		<-done
 	})
-	select {
-	case <-ready:
-	case <-time.After(migrationFixtureStartupTimeout):
-		t.Fatalf("fixture Orcad did not report readiness within %s", migrationFixtureStartupTimeout)
-	}
+	waitMigrationReady(t, root, ready, done)
 	meta, err := orcad.ReadRuntimeMetadata(root)
 	if err != nil {
 		t.Fatal(err)

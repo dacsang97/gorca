@@ -702,7 +702,7 @@ func hasConnPrefix(key string, c *paired.Connection) bool {
 // The stream needs an authoritative snapshot *after* it starts queueing
 // output. Don't render another 2,000 rows while checking the passive attach.
 func (t *terminals) attachStream(ctx context.Context, handle string, dim orcarpc.ViewportSize) error {
-	return t.host.Call(ctx, "createOrAttach", struct {
+	return t.host.ForSession(handle).Call(ctx, "createOrAttach", struct {
 		ptyhost.CreateRequest
 		SkipSnapshot bool `json:"skipSnapshot"`
 	}{
@@ -1063,7 +1063,7 @@ func (t *terminals) snapshotMetadata(ctx context.Context, handle string) termina
 	var reply struct {
 		Snapshot terminalSnapshotMetadata `json:"snapshot"`
 	}
-	err := t.host.Call(ctx, "getSnapshot", struct {
+	err := t.host.ForSession(handle).Call(ctx, "getSnapshot", struct {
 		SessionID    string `json:"sessionId"`
 		MetadataOnly bool   `json:"metadataOnly"`
 	}{handle, true}, &reply)

@@ -946,12 +946,6 @@ func (t *terminals) priorTerminalTabBindings(worktree string) (map[string]bool, 
 	if err != nil {
 		return nil, nil
 	}
-	// A shell started before the current PTY host belonged to a host that is gone;
-	// its exit event can never arrive, so its record cannot be a racing exit.
-	var hostStartedMS int64
-	if t.host != nil {
-		hostStartedMS = int64(t.host.Identity().StartedAtMS)
-	}
 	bound := make(map[string]bool)
 	lost := make(map[[2]string][]orcarpc.TerminalInfo)
 	for _, entry := range entries {
@@ -961,6 +955,12 @@ func (t *terminals) priorTerminalTabBindings(worktree string) (map[string]bool, 
 		rec, ok := t.readTerminalTabRecord(strings.TrimSuffix(entry.Name(), ".json"))
 		if ok && workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) {
 			parent, leaf := terminalTabIdentity(rec)
+			// Compare with this shell's owner, not a newly launched worker.
+			// A racing exit from a draining host must not respawn the pane.
+			var hostStartedMS int64
+			if t.host != nil {
+				hostStartedMS = int64(t.host.ForSession(rec.Handle).Identity().StartedAtMS)
+			}
 			if hostStartedMS > 0 && rec.StartedAtMS > 0 && rec.StartedAtMS < hostStartedMS {
 				key := [2]string{parent, leaf}
 				lost[key] = append(lost[key], rec)

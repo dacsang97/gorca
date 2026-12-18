@@ -75,8 +75,10 @@ func (a *App) updateNotices() []updateNotice {
 			run:    a.openAppUpdate,
 		})
 	}
-	if n, ok := a.helperUpdateNotice(a.settings.Helpers); ok {
-		out = append(out, n)
+	if len(out) == 0 || a.updates.dismissed[out[0].ID] {
+		if n, ok := a.helperUpdateNotice(a.settings.Helpers); ok {
+			out = append(out, n)
+		}
 	}
 	visible := out[:0]
 	for _, n := range out {
@@ -115,34 +117,8 @@ func (a *App) helperUpdateNotice(st settings.HelperStatus) (updateNotice, bool) 
 			a.updates.helperRunning = false
 			a.openUpdatesSettings()
 		}}, true
-	case st.RestartRequired && a.settings.CanRestartHelpers:
-		if st.CoreOutdated && !st.HelpersOutdated {
-			id := "core-restart:" + st.CoreVersion
-			return updateNotice{
-				ID:     id,
-				Text:   "Orcad update is ready",
-				Action: "Restart",
-				Hint:   "Restart the local Orcad daemon to apply the updated build. Terminal sessions stay open and reconnect.",
-				run:    start("restart"),
-			}, true
-		}
-		return updateNotice{
-			ID:     "helpers-restart:" + st.Installed,
-			Text:   "Orca Web Shell " + st.Installed + " is ready",
-			Action: "Restart",
-			Hint:   "Restart the local runtime to apply the Orca Web Shell update. Verified terminal sessions reconnect afterwards.",
-			run:    start("restart"),
-		}, true
-	case st.TerminalHostStale && a.settings.CanRestartHelpers:
-		// Restarting the host closes every terminal, so the notice only
-		// points to Settings, where the user chooses when to do it.
-		return updateNotice{
-			ID:     "terminal-host-stale:" + st.CoreVersion,
-			Text:   "Terminal fixes need a terminal host restart",
-			Action: "Details",
-			Hint:   "Open terminals still run on an older terminal host. Restarting it closes them.",
-			run:    a.openUpdatesSettings,
-		}, true
+	case st.RestartRequired:
+		return updateNotice{}, false
 	case st.UpdateAvailable():
 		return updateNotice{
 			ID:     "helpers:" + st.Available,

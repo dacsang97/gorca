@@ -34,6 +34,7 @@ type Identity struct {
 	EntryPath       string  `json:"entryPath,omitempty"`
 	AppVersion      string  `json:"appVersion,omitempty"`
 	SpawnerExecPath string  `json:"spawnerExecPath,omitempty"`
+	WorkerModTimeNS int64   `json:"workerModTimeNs,omitempty"`
 }
 
 // SameInstance compares the immutable instance tuple (PID, StartedAtMS, LaunchNonce),
@@ -360,7 +361,11 @@ func checkPidRecordStillAlive(rec Identity, startedInt int64) (alive bool, unver
 		return false, false
 	}
 	if startedInt > 0 {
-		return orcad.IsSameLiveProcess(rec.PID, startedInt), false
+		actual, ok := orcad.ProcessStartTimeMS(rec.PID)
+		if !ok {
+			return true, true
+		}
+		return orcad.StartTimesWithinTolerance(actual, startedInt), false
 	}
 	return true, false
 }

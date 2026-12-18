@@ -155,6 +155,9 @@ func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
 		AppVersion:      orcad.GoCandidateVersion,
 		SpawnerExecPath: selfExe,
 	}
+	if info, err := os.Stat(selfExe); err == nil {
+		ident.WorkerModTimeNS = info.ModTime().UnixNano()
+	}
 	identRaw, _ := json.Marshal(ident)
 	if err := orcad.WritePrivateFileAtomic(pidPath, identRaw); err != nil {
 		_ = os.Remove(tokenPath)
@@ -178,7 +181,8 @@ func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
 		streams:          make(map[*streamSubscriber]struct{}),
 		stopCh:           make(chan struct{}),
 	}
-	w.resume = newResumeWorker(absDir)
+	// All generations share the profile's opt-in and one-shot resume records.
+	w.resume = newResumeWorker(workerRoot(absDir))
 	if w.resume != nil {
 		defer w.resume.dir.Close()
 	}
@@ -193,28 +197,21 @@ func RunDaemonWorker(stateDir, ptyBinary, launchNonce string) int {
 		return 1
 	}
 	w.bridge = bridge
-
+	// Accept unblocks during shutdown. Join the cleanup before main exits
+	// instead of racing it to os.Exit and leaving stale pid/token records.
+	defer w.shutdown()
 	go func() {
 		select {
 		case <-bridge.Done():
 			w.shutdown()
 		case <-w.stopCh:
 		}
-		_ = ln.Close()
 	}()
 	go w.runLifecycleJanitor()
 
 	for {
 		conn, acceptErr := ln.Accept()
 		if acceptErr != nil {
-			select {
-			case <-w.stopCh:
-				return 0
-			default:
-			}
-			if w.isRetiring() {
-				return 0
-			}
 			return 0
 		}
 		go w.serveConn(ctx, conn)
@@ -252,19 +249,10 @@ func (w *daemonWorker) hasLiveSessionsOrTombstones() bool {
 	return false
 }
 
-func (w *daemonWorker) pidRecordOwnedOrPresent() (present bool, owned bool) {
+func (w *daemonWorker) ownsPIDRecord() bool {
 	raw, err := os.ReadFile(w.pidPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return false, false
-		}
-		return true, true
-	}
 	var rec Identity
-	if json.Unmarshal(raw, &rec) != nil {
-		return true, true
-	}
-	return true, rec.LaunchNonce == "" || rec.LaunchNonce == w.identity.LaunchNonce
+	return err == nil && json.Unmarshal(raw, &rec) == nil && rec.SameInstance(w.identity)
 }
 
 // runLifecycleJanitor prevents orphaned detached `--pty-daemon-worker` and `orca-terminal-host`
@@ -295,17 +283,17 @@ func (w *daemonWorker) runLifecycleJanitor() {
 				w.lastActiveMS.Store(time.Now().UnixMilli())
 				continue
 			}
-			pidPresent, pidOwned := w.pidRecordOwnedOrPresent()
-			if !pidPresent || !pidOwned {
-				w.shutdown()
-				return
-			}
-			if time.Duration(time.Now().UnixMilli()-w.lastActiveMS.Load())*time.Millisecond >= workerUnattachedIdleTTL {
+			if !w.ownsPIDRecord() || time.Since(time.UnixMilli(w.lastActiveMS.Load())) >= workerUnattachedIdleTTL {
 				w.mu.Lock()
-				w.retiring = true
+				idle := w.activeConns.Load() == 0 && len(w.sessionsByHandle) == 0 && len(w.exitedSnaps) == 0
+				if idle {
+					w.retiring = true
+				}
 				w.mu.Unlock()
-				w.shutdown()
-				return
+				if idle {
+					w.shutdown()
+					return
+				}
 			}
 		}
 	}
@@ -314,11 +302,13 @@ func (w *daemonWorker) runLifecycleJanitor() {
 func (w *daemonWorker) shutdown() {
 	w.stopOnce.Do(func() {
 		close(w.stopCh)
+		if w.ownsPIDRecord() {
+			_ = os.Remove(w.tokenPath)
+			_ = os.Remove(w.pidPath)
+		}
 		if w.cleanupLn != nil {
 			w.cleanupLn()
 		}
-		_ = os.Remove(w.tokenPath)
-		_ = os.Remove(w.pidPath)
 		if w.bridge != nil {
 			shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = w.bridge.Shutdown(shutCtx)
@@ -533,6 +523,11 @@ func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
 		signal := int(*evt.Signal)
 		cause.Signal = &signal
 	}
+	// A requested close is not a successful agent exit, even if the shell
+	// handles SIGHUP and returns zero before the fenced wait completes.
+	if sess.exited != nil {
+		cause = ExitCause{Closed: true}
+	}
 	w.rememberExitLocked(sess, now, cause)
 	delete(w.sessionsByPtyID, evt.PtyID)
 	if w.sessionsByHandle[sess.sessionID] == sess {
@@ -544,7 +539,7 @@ func (w *daemonWorker) onPtyEvent(evt BridgeEvent) {
 	sess.exitSent = true
 	sess.mu.Unlock()
 	if !alreadySent {
-		w.broadcastFrameLocked(encodeWorkerBinaryExitFrame(sess.sessionID, evt.ExitCode, evt.Signal, false))
+		w.broadcastFrameLocked(encodeWorkerBinaryExitFrame(sess.sessionID, evt.ExitCode, evt.Signal, cause.Closed))
 	}
 	if sess.exited != nil {
 		close(sess.exited)
@@ -582,7 +577,13 @@ func (w *daemonWorker) serveConn(ctx context.Context, conn net.Conn) {
 		_ = json.NewEncoder(conn).Encode(map[string]any{"type": "hello", "ok": false, "error": "Unauthorized"})
 		return
 	}
+	w.mu.Lock()
+	if w.retiring {
+		w.mu.Unlock()
+		return
+	}
 	w.activeConns.Add(1)
+	w.mu.Unlock()
 	w.lastActiveMS.Store(time.Now().UnixMilli())
 	defer func() {
 		w.activeConns.Add(-1)
@@ -681,11 +682,14 @@ func (w *daemonWorker) serveConn(ctx context.Context, conn net.Conn) {
 				"payload": payload,
 			}
 		}
-		if err := json.NewEncoder(conn).Encode(resp); err != nil {
+		err := json.NewEncoder(conn).Encode(resp)
+		if req.Type == "shutdownIfIdle" && w.isRetiring() {
+			// Even a lost acknowledgement must not strand a worker that has
+			// already stopped accepting sessions.
+			w.shutdown()
 			return
 		}
-		if req.Type == "shutdownIfIdle" && w.isRetiring() {
-			go w.shutdown()
+		if err != nil {
 			return
 		}
 	}
@@ -1002,6 +1006,13 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 			w.mu.Unlock()
 			return KillResult{Outcome: "already_gone"}, nil
 		}
+		if _, native := w.bridge.(*NativePTYBackend); native {
+			// Do not let the idle reaper exit before the native child has
+			// actually been reaped, even on an ordinary terminal.close.
+			incarnation := sess.incarnationID
+			w.mu.Unlock()
+			return w.killFenced(ctx, req.SessionID, incarnation, false)
+		}
 		w.closeResume(sess)
 		w.rememberExitLocked(sess, time.Now(), ExitCause{Closed: true})
 		delete(w.sessionsByHandle, req.SessionID)
@@ -1131,6 +1142,11 @@ func (w *daemonWorker) killFenced(ctx context.Context, sessionID, incarnationID 
 	dispCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if err := w.bridge.Dispose(dispCtx, sess.ptyID); err != nil {
+		w.mu.Lock()
+		if sess.exited == exited && w.sessionsByPtyID[sess.ptyID] == sess {
+			sess.exited = nil
+		}
+		w.mu.Unlock()
 		return KillResult{}, fmt.Errorf("dispose PTY session: %w", err)
 	}
 	select {

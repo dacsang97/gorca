@@ -25,7 +25,7 @@ var pages = [...]page{
 	TabRuntime:      {"Runtime", "Check the Orca connection and configure networking.", "server process diagnostics profile path tailscale tailnet network lan loopback bind listening hostname permissions accessibility screen recording tcc macos privacy", icons.Server},
 	TabProfiles:     {"Profiles", "Switch GOrca profiles or preview an import from Orca.", "account workspace credentials migration re-import", icons.Layers},
 	TabDeveloper:    {"Developer", "Debugging tools for GOrca and the coding agents that fix it.", "developer mode debug debugging gorca-debug skill orca debug logs log agent claude codex remote paired", icons.Hammer},
-	TabUpdates:      {"Updates", "Manage the GOrca desktop app, Orcad core, and Orca Web Shell.", "check for updates upgrade release version app software orca web shell runtime helpers install download repair restart", icons.Refresh},
+	TabUpdates:      {"Updates", "Updates on this computer keep your terminal sessions open.", "check for updates upgrade release version app desktop software orcad core orca web shell runtime helpers install download repair restart", icons.Refresh},
 	TabExperimental: {"Experimental", "Opt in to features that are still being tested.", "osc 7577 program resume terminal recovery restart pi", icons.Sparkles},
 }
 
@@ -57,6 +57,9 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 				ui.Box(c).Height(max(titleBarH-theme.Space4, theme.Space4)).FillWidth().Shrink(0).DragWindow()
 			}
 			pg := pages[s.ActiveTab]
+			if s.ActiveTab != TabUpdates {
+				s.ConfirmForcePID = 0
+			}
 			ui.Scroll(c.Key(pg.title)).Grow(1).MinHeight(0).FillWidth().Children(func() {
 				ui.Column(c).FillWidth().MaxWidth(settingsColumnWidth).Padding(theme.Space5, theme.Space6, theme.Space7, theme.Space6).Gap(theme.Space5).Children(func() {
 					ui.Column(c).FillWidth().Gap(theme.Space1).Children(func() {
@@ -182,6 +185,12 @@ func settingsNavItem(c *ui.Context, pg page, active bool, tab Tab, rt state.Runt
 		ui.Icon(c, pg.icon).Size(15, 15).Shrink(0).TextColor(iconColor)
 		ui.Text(c, pg.title).Grow(1).MinWidth(0).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(textColor).SingleLine()
 		switch {
+		case tab == TabUpdates && (helpers.RestartFailed || helpers.Error != ""):
+			button.Description("Local update needs attention")
+			ui.Box(c).Size(theme.Space2, theme.Space2).Radius(theme.RadiusPill).Shrink(0).Background(p.Danger)
+		case tab == TabUpdates && s.DesktopRelease != "":
+			button.Description("Desktop update available")
+			ui.Box(c).Size(theme.Space2, theme.Space2).Radius(theme.RadiusPill).Shrink(0).Background(p.Accent)
 		case tab == TabUpdates && helpers.RestartRequired:
 			button.Description("Local runtime restart required")
 			ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Background(p.Accent)

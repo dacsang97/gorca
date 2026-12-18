@@ -36,8 +36,8 @@ func StartWithWorkerExec(ctx context.Context, workerExe, binary, dir string) (*C
 	return startWithWorkerExec(ctx, workerExe, binary, dir, false)
 }
 
-// StartManagedWithWorkerExec adopts a new helper only if the existing worker
-// can retire without closing a live terminal.
+// StartManagedWithWorkerExec adopts surviving sessions and directs all new
+// sessions to a worker from this build. The caller owns the profile lock.
 func StartManagedWithWorkerExec(ctx context.Context, workerExe, binary, dir string) (*Client, error) {
 	return startWithWorkerExec(ctx, workerExe, binary, dir, true)
 }
@@ -68,12 +68,6 @@ func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, man
 		return nil, fmt.Errorf("PTY host state directory must not be accessible by group or other users: %s", stateDir)
 	}
 
-	endpoint, err := hostEndpoint(stateDir)
-	if err != nil {
-		return nil, err
-	}
-	tokenPath := filepath.Join(stateDir, "host.token")
-	pidPath := filepath.Join(stateDir, "host.pid")
 	binaryPath := NativePTYBinarySentinel
 	if !isNative {
 		var absErr error
@@ -82,23 +76,25 @@ func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, man
 			return nil, fmt.Errorf("resolve PTY host binary: %w", absErr)
 		}
 	}
-	var desiredWorker string
 	if managed {
-		if rw, wErr := resolveWorkerExecutable(workerExe, binaryPath); wErr == nil {
-			desiredWorker = rw
-		}
+		return startManaged(ctx, workerExe, binaryPath, stateDir)
 	}
-	if client, ok := dialPublishedHost(ctx, endpoint, tokenPath, pidPath); ok {
-		if !managed || managedDaemonMatchesCurrentBuild(client.Identity(), binaryPath, desiredWorker) {
+	return startSingle(ctx, workerExe, binaryPath, stateDir, false)
+}
+
+func startSingle(ctx context.Context, workerExe, binaryPath, stateDir string, managed bool) (*Client, error) {
+	endpoint, err := hostEndpoint(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	tokenPath := filepath.Join(stateDir, "host.token")
+	pidPath := filepath.Join(stateDir, "host.pid")
+	if !managed {
+		if client, ok := dialPublishedHost(ctx, endpoint, tokenPath, pidPath); ok {
 			return client, nil
 		}
-		outcome, err := CoordinateDaemonRetirement(ctx, client.wireVersion, endpoint, tokenPath, pidPath)
-		if err != nil || outcome == RetirementDeferredBusy {
-			client.staleBuild = true
-			return client, nil
-		}
-		_ = client.Close()
 	}
+	isNative := binaryPath == NativePTYBinarySentinel
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -174,7 +170,7 @@ func startWithWorkerExec(ctx context.Context, workerExe, binary, dir string, man
 		select {
 		case err := <-exited:
 			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) && exitErr.ExitCode() == daemonExitOccupied {
+			if !managed && errors.As(err, &exitErr) && exitErr.ExitCode() == daemonExitOccupied {
 				if client, ok := dialPublishedHost(waitCtx, endpoint, tokenPath, pidPath); ok {
 					return client, nil
 				}
@@ -232,27 +228,17 @@ func managedDaemonMatchesCurrentBuild(ident Identity, binaryPath, desiredWorker 
 	if ident.SpawnerExecPath != "" && !sameExecutablePath(ident.SpawnerExecPath, desiredWorker) {
 		return false
 	}
-	if st, err := os.Stat(desiredWorker); err == nil && ident.StartedAtMS > 0 {
-		if st.ModTime().UnixMilli() > int64(math.Round(ident.StartedAtMS))+1000 {
+	if st, err := os.Stat(desiredWorker); err == nil {
+		// Packaged updates replace the file at the same stable path, even
+		// during the first second of the worker's life.
+		if ident.WorkerModTimeNS != 0 {
+			return st.ModTime().UnixNano() == ident.WorkerModTimeNS
+		}
+		if ident.StartedAtMS > 0 && st.ModTime().UnixMilli() > int64(math.Round(ident.StartedAtMS)) {
 			return false
 		}
 	}
 	return true
-}
-
-// ForceRetireHost retires the terminal host published in dir even while it
-// owns live terminals, closing them. The caller stops every client of the
-// host first; the next Start launches the current build.
-func ForceRetireHost(ctx context.Context, dir string) (RetirementOutcome, error) {
-	stateDir, err := filepath.Abs(dir)
-	if err != nil {
-		return "", fmt.Errorf("resolve PTY host state directory: %w", err)
-	}
-	endpoint, err := hostEndpoint(stateDir)
-	if err != nil {
-		return "", err
-	}
-	return ForceRetireDaemon(ctx, protocolVersion, endpoint, filepath.Join(stateDir, "host.token"), filepath.Join(stateDir, "host.pid"))
 }
 
 func resolveWorkerExecutable(explicitWorker, ptyBinaryPath string) (string, error) {
@@ -314,7 +300,14 @@ func dialPublishedHost(ctx context.Context, endpoint, tokenPath, pidPath string)
 	probeCtx, cancel := context.WithTimeout(ctx, hostProbeTimeout)
 	defer cancel()
 	client, err := dialHostWithFallback(probeCtx, endpoint, token, peer)
-	return client, err == nil
+	if err != nil {
+		return nil, false
+	}
+	if !rec.SameInstance(client.Identity()) {
+		_ = client.Close()
+		return nil, false
+	}
+	return client, true
 }
 
 func readHostToken(path string) (string, error) {

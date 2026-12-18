@@ -27,6 +27,14 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 	if info, err := s.awaitAvailableGoCompanion(ctx, dir); info != nil || err != nil {
 		return info, err
 	}
+	// Do not overwrite runtime-images/current or launch competing processes
+	// while the previous one is still starting, stuck, or shutting down.
+	if pending := s.UnconfirmedRuntime(); pending != nil {
+		return nil, fmt.Errorf("%w: canceled Orcad launch (PID %d)", ErrRuntimeExitUnconfirmed, pending.PID)
+	}
+	if pid, _ := findLiveOrcadHolder(dir); pid > 0 {
+		return nil, fmt.Errorf("%w: profile is still held by Orcad (PID %d)", ErrRuntimeExitUnconfirmed, pid)
+	}
 
 	var bundle NativeOrcadBundle
 	var err error
@@ -172,6 +180,10 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 	// so `os.Exit(0)` of the MyGo UI process NEVER causes `EPIPE`/`SIGPIPE` in the detached `orcad` daemon!
 	cmd.Stdout = logs
 	cmd.Stderr = logs
+	if err := ctx.Err(); err != nil {
+		_ = logs.Close()
+		return nil, err
+	}
 	proc, err := launchCompanion(cmd, dir, logPath, s.opts.Logger)
 	_ = logs.Close()
 	if err != nil {
@@ -229,7 +241,7 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		if hasReady {
 			expectedRuntimeID = readiness.RuntimeID
 		}
-		if info := s.probeGoCompanionWithIdentity(ctx, dir, proc.pid, expectedRuntimeID); info != nil {
+		if info := s.probeGoCompanionWithIdentity(ctx, dir, proc.pid, expectedRuntimeID); info != nil && ctx.Err() == nil {
 			if hasReady {
 				info.Readiness = &readiness
 			}
@@ -239,7 +251,7 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 				info.BindHost = ws.Endpoint
 			}
 			s.mu.Lock()
-			s.info = info
+			s.info = cloneRuntimeInfo(info)
 			s.exited = exit
 			s.orcadBin = bundle.OrcadBinary
 			s.mu.Unlock()
@@ -249,18 +261,34 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		case err := <-exit:
 			return s.companionStartupExit(ctx, dir, proc.pid, logPath, startOffset, err)
 		case <-ctx.Done():
-			if holderPID, _ := findLiveOrcadHolder(dir); holderPID == proc.pid {
-				return nil, fmt.Errorf("%w: PID %d owns the profile; see %s", ErrRuntimeExitUnconfirmed, proc.pid, logPath)
+			cause := ctx.Err()
+			if proc.startedAt > 0 {
+				// A slow startup may not own its lock or publish metadata yet.
+				// Keep watching this exact incarnation even after the caller
+				// times out, so a late startup receives the stop request.
+				go s.stopCanceledCompanionWhenOwned(dir, bundle.OrcadBinary, proc)
+				if isExactLiveRuntime(proc.pid, proc.startedAt) {
+					requestGracefulProcessStop(context.Background(), proc.pid, proc.startedAt, true)
+				}
 			}
-			_ = proc.terminate()
 			grace := time.NewTimer(defaultStopTimeout)
 			defer grace.Stop()
 			select {
 			case <-exit:
+				s.mu.Lock()
+				if s.info != nil && s.info.PID == proc.pid {
+					s.info = nil
+				}
+				s.mu.Unlock()
 			case <-grace.C:
-				return nil, fmt.Errorf("%w (PID %d); see %s", ErrRuntimeExitUnconfirmed, proc.pid, logPath)
+				if isExactLiveRuntime(proc.pid, proc.startedAt) {
+					s.mu.Lock()
+					s.pending = &RuntimeMetadata{PID: proc.pid, StartedAt: proc.startedAt}
+					s.mu.Unlock()
+				}
+				return nil, fmt.Errorf("%w (PID %d): %v; see %s", ErrRuntimeExitUnconfirmed, proc.pid, cause, logPath)
 			}
-			return nil, fmt.Errorf("orcad: wait for native Go orcad: %w; see %s", ctx.Err(), logPath)
+			return nil, fmt.Errorf("orcad: wait for native Go orcad: %w; see %s", cause, logPath)
 		case <-ticker.C:
 		}
 	}
@@ -336,6 +364,33 @@ func companionLogHasLockConflict(logPath string, startOffset int64) bool {
 	return false
 }
 
+func (s *Supervisor) stopCanceledCompanionWhenOwned(dir, binary string, proc *companionProcess) {
+	ticker := time.NewTicker(40 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.Now().Add(s.opts.StartupTimeout)
+	for time.Now().Before(deadline) && isExactLiveRuntime(proc.pid, proc.startedAt) {
+		holder, started := findLiveOrcadHolder(dir)
+		if holder == proc.pid && started == proc.startedAt {
+			target := &RuntimeMetadata{PID: proc.pid, StartedAt: proc.startedAt}
+			if meta, err := ReadRuntimeMetadata(dir); err == nil && meta.PID == proc.pid &&
+				meta.StartedAt == proc.startedAt {
+				target = meta
+				s.mu.Lock()
+				if s.info == nil || s.info.PID == proc.pid {
+					s.info = &RuntimeInfo{UserDataDir: dir, Metadata: meta, PID: meta.PID, Owned: true, Bundled: true}
+					s.exited = proc.exit
+					s.orcadBin = binary
+				}
+				s.mu.Unlock()
+			}
+			if _, err := writeTargetedStopRequest(dir, target); err == nil {
+				return
+			}
+		}
+		<-ticker.C
+	}
+}
+
 func scrubCompanionEnv(base []string) []string {
 	out := make([]string, 0, len(base))
 	for _, entry := range base {
@@ -407,7 +462,7 @@ func (s *Supervisor) probeGoCompanionWithIdentity(ctx context.Context, dir strin
 		Owned:       false,
 	}
 	s.mu.Lock()
-	s.info = info
+	s.info = cloneRuntimeInfo(info)
 	s.mu.Unlock()
 	return info
 }

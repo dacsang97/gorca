@@ -41,9 +41,8 @@ type HelperStatus struct {
 	CoreOutdated                   bool
 	HelpersOutdated                bool
 	BusyRefused                    bool
-	// TerminalHostStale: open terminals still run on an older terminal host,
-	// so terminal fixes apply only after it restarts.
-	TerminalHostStale bool
+	RestartFailed                  bool
+	ForceTargetPID                 int
 }
 
 type State struct {
@@ -66,6 +65,9 @@ type State struct {
 	focusMachineInput bool
 	focusHelperAction bool
 	helperDetails     bool
+	ConfirmForcePID   int
+	DesktopRelease    string
+	DesktopReady      bool
 	RemoteAddress     string
 	RemoteReach       string
 	RemoteBusy        bool
@@ -158,6 +160,7 @@ type Callbacks struct {
 	OnConfigureTailnet          func(orcarpc.TailnetSettingsPatch)
 	OnHelperAction              func(action string)
 	OnCheckAppUpdates           func()
+	OnRestartApp                func()
 	OnOpenMacPermissionsGuide   func()
 	OnRefreshMacPermissions     func()
 	OnCopyMacPermPath           func(path string)
