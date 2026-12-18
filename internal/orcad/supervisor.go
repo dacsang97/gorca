@@ -173,12 +173,17 @@ func (s *Supervisor) startWithImage(ctx context.Context, digest string) (*Runtim
 	case s.startGate <- struct{}{}:
 		defer func() { <-s.startGate }()
 	case <-ctx.Done():
+		if pid, _ := findLiveOrcadHolder(absDir); pid > 0 {
+			return nil, fmt.Errorf("%w: wait for ongoing runtime startup (owner PID %d): %w", ErrInstanceLockHeld, pid, ctx.Err())
+		}
 		return nil, ctx.Err()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return s.startGoCompanion(ctx, absDir, digest)
+	startupCtx, cancel := context.WithTimeout(ctx, s.opts.StartupTimeout)
+	defer cancel()
+	return s.startGoCompanion(startupCtx, absDir, digest)
 }
 
 func (s *Supervisor) profilePath() (string, error) {
@@ -202,6 +207,9 @@ func (s *Supervisor) awaitAttachedRuntime(ctx context.Context, dir string) (*Run
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("orcad: no verified Go runtime in candidate profile: %w", err)
+		}
 		if info := s.probeGoCompanion(ctx, dir, 0); info != nil {
 			return info, nil
 		}

@@ -445,6 +445,17 @@ func main() {
 			}
 		}()
 	}
+	var current *desktopRuntime
+	startLocalBrowserBridge := func() {
+		browserMgr.StartLocalBridge(rootCtx, func(dialCtx context.Context) (*orcarpc.LocalClient, error) {
+			if meta, err := orcad.ReadRuntimeMetadata(goProfile); err == nil && meta != nil && meta.RuntimeID != "" {
+				if client, err := orcarpc.NewLocalClientFromMetadata(meta); err == nil {
+					return client, nil
+				}
+			}
+			return orcarpc.ConnectLocal(dialCtx, goProfile)
+		})
+	}
 	var helpers *desktopHelpers
 	var helperAction func(string)
 	if manager != nil {
@@ -454,21 +465,13 @@ func main() {
 				if !sup.CanRestart() {
 					return nil // The development daemon applies the set on its next restart.
 				}
-				// previous is the open workspace's client when it is this
-				// computer's; another machine's workspace keeps its own
-				// connection and only this computer's runtime restarts.
-				previous := app.Client()
-				localOpen := previous != nil && previous.Local != nil && store.Snapshot().Runtime.BindMode != "paired"
+				workspace := captureHelperWorkspaceRestart(app, remoteID)
+				localOpen := workspace.local
+				previous := workspace.previous
 				if !localOpen {
 					previous = nil
 				}
-				hostChanged := func() bool {
-					if localOpen {
-						return app.Client() != previous
-					}
-					cl := app.Client()
-					return cl != nil && cl.Local != nil
-				}
+				hostChanged := workspace.changed
 				candidate, err := manager.Preflight(ctx, "")
 				if err != nil {
 					return fmt.Errorf("validate staged helpers: %w", err)
@@ -581,7 +584,8 @@ func main() {
 						return sup.StartRuntimeImage(ctx, expectedImage)
 					}
 				}
-				client, status, err := connectHelperRuntime(ctx, startCandidate, candidate, expectedImage, gorcaDataDir, log.Printf)
+				opts := orcarpc.ConnectOptions{CredentialDir: gorcaDataDir, Logger: log.Printf}
+				client, status, err := connectHelperRuntime(ctx, startCandidate, candidate, expectedImage, opts)
 				var updateErr error
 				if client != nil {
 					updateErr, err = err, nil
@@ -611,7 +615,7 @@ func main() {
 							}
 						}
 						startErr := err
-						client, status, err = connectHelperRuntime(rootCtx, start, fallback, rollbackImage, gorcaDataDir, log.Printf)
+						client, status, err = connectHelperRuntime(rootCtx, start, fallback, rollbackImage, opts)
 						switch {
 						case client != nil && err != nil:
 							updateErr = errors.Join(startErr, err)
@@ -633,34 +637,32 @@ func main() {
 					store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
 					return err
 				}
-				if !localOpen {
-					// Started and checked; the open workspace is another
-					// machine's, so it keeps its connection.
-					_ = client.Close()
-					app.RefreshMachineCatalogs()
-					return updateErr
-				}
-				if hostChanged() {
-					_ = client.Close()
-					return errors.New("active host changed while restarting Orcad")
-				}
-				if previous != nil && !shouldStop {
-					_ = previous.Close()
-				}
-				termMgr.RebindClient(client)
-				app.SetClient(client)
-				status.Connected = true
-				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
-				restarted := &desktopRuntime{client: client}
-				restarted.owner.Store(client)
-				subscribeRuntime(restarted)
-				return errors.Join(retireErr, updateErr)
+				var handoffErr error
+				mygo.RunOnMain(func() {
+					adopted, err := workspace.adopt(client, termMgr, status)
+					handoffErr = err
+					if !adopted {
+						return
+					}
+					if current != nil {
+						current.owner.Store(nil)
+						cache.discard(current)
+					}
+					if previous != nil && !shouldStop {
+						_ = previous.Close()
+					}
+					restarted := &desktopRuntime{client: client}
+					restarted.owner.Store(client)
+					current = restarted
+					startLocalBrowserBridge()
+					subscribeRuntime(restarted)
+				})
+				return errors.Join(retireErr, updateErr, handoffErr)
 			})
 		}
 	}
 	// Requests originate on the UI thread. Only the latest successfully
 	// validated destination may take ownership of the workbench.
-	var current *desktopRuntime
 	openRuntime := func(ctx context.Context, id string) (*desktopRuntime, error) {
 		r := &desktopRuntime{machineID: strings.TrimPrefix(id, "id:")}
 		connectionChanged := func(connected bool, err error) {
@@ -951,18 +953,14 @@ func main() {
 				return
 			}
 
-			if remoteID == "" {
-				browserMgr.StartLocalBridge(rootCtx, func(dialCtx context.Context) (*orcarpc.LocalClient, error) {
-					if meta, mErr := orcad.ReadRuntimeMetadata(goProfile); mErr == nil && meta != nil && meta.RuntimeID != "" {
-						if lc, cErr := orcarpc.NewLocalClientFromMetadata(meta); cErr == nil {
-							return lc, nil
-						}
-					}
-					return orcarpc.ConnectLocal(dialCtx, goProfile)
-				})
-			}
-
 			mygo.RunOnMain(func() {
+				if app.Client() != nil {
+					_ = startup.client.Close()
+					return
+				}
+				if remoteID == "" {
+					startLocalBrowserBridge()
+				}
 				current = startup
 				termMgr.SetClient(startup.client)
 				status.Connected = true

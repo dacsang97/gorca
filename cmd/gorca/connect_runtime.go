@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -89,7 +90,7 @@ func connectRuntime(ctx context.Context, sup *orcad.Supervisor, goProfile, remot
 		return connectSavedRemote(ctx, sup, goProfile, remoteID, opts, binding)
 	}
 	var status state.RuntimeStatus
-	info, err := sup.Start(ctx)
+	info, err := startLocalRuntime(ctx, sup.Start)
 	if err != nil {
 		return nil, status, err
 	}
@@ -114,4 +115,25 @@ func connectRuntime(ctx context.Context, sup *orcad.Supervisor, goProfile, remot
 	}
 	client, err := orcarpc.Connect(ctx, opts)
 	return client, status, err
+}
+
+// A live incumbent can outlast one startup probe while finishing an update.
+// Wait for that owner, not for arbitrary exit-78 configuration failures.
+func startLocalRuntime(ctx context.Context, start func(context.Context) (*orcad.RuntimeInfo, error)) (*orcad.RuntimeInfo, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		info, err := start(ctx)
+		if !errors.Is(err, orcad.ErrInstanceLockHeld) || ctx.Err() != nil {
+			return info, err
+		}
+		timer := time.NewTimer(200 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, errors.Join(err, ctx.Err())
+		case <-timer.C:
+		}
+	}
 }
