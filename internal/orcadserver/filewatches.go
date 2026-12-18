@@ -295,7 +295,7 @@ func (s *runtimeServer) dispatchWatch(ctx context.Context, c *paired.Connection,
 			}
 		}
 
-		if send(watchCtx, map[string]string{"type": "ready", "subscriptionId": id}, true, nil) != nil {
+		if send(watchCtx, map[string]string{"type": "ready", "subscriptionId": id, "worktreePath": watchRoot}, true, nil) != nil {
 			cancel()
 			return
 		}

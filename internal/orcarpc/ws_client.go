@@ -51,7 +51,7 @@ type wsWriteItem struct {
 	text     string
 	binary   []byte
 	errCh    chan error
-	callCtx  context.Context // unary calls only; checked before sealing
+	callCtx  context.Context // checked before sealing
 	queuedAt time.Time       // set when stalls are logged
 }
 
@@ -64,8 +64,7 @@ type wsStreamSub struct {
 	method string
 	params any
 	events chan json.RawMessage
-	closed atomic.Bool
-	cancel context.CancelFunc
+	ctx    context.Context
 }
 
 // WSClient implements Orca's single-mode E2EE v2 (aes-256-gcm) WebSocket transport.
@@ -160,9 +159,7 @@ func (c *WSClient) Close() error {
 		delete(c.pending, id)
 	}
 	for id, s := range c.subs {
-		if s.closed.CompareAndSwap(false, true) {
-			close(s.events)
-		}
+		close(s.events)
 		delete(c.subs, id)
 	}
 	c.mu.Unlock()
@@ -616,7 +613,7 @@ func (c *WSClient) replaySubscriptions() {
 	c.mu.RLock()
 	subs := make([]*wsStreamSub, 0, len(c.subs))
 	for _, s := range c.subs {
-		if !s.closed.Load() {
+		if s.ctx.Err() == nil {
 			subs = append(subs, s)
 		}
 	}
@@ -629,7 +626,7 @@ func (c *WSClient) replaySubscriptions() {
 		}
 		b, err := json.Marshal(req)
 		if err == nil {
-			_, _ = c.enqueueWrite(c.ctx, wsWriteItem{text: string(b)})
+			_, _ = c.enqueueWrite(c.ctx, wsWriteItem{text: string(b), callCtx: s.ctx})
 		}
 	}
 }
@@ -652,29 +649,23 @@ func (c *WSClient) dispatchText(plaintext string) {
 	}
 	sub := c.subs[resp.ID]
 	th := c.cfg.TextHandler
-	c.mu.Unlock()
-
-	if sub != nil && !sub.closed.Load() {
+	if sub != nil {
 		if resp.OK && len(resp.Result) > 0 {
-			cp := make(json.RawMessage, len(resp.Result))
-			copy(cp, resp.Result)
 			select {
-			case sub.events <- cp:
+			case sub.events <- resp.Result:
 			default:
 				// Never block WS reader loop on a slow subscriber.
 			}
 		}
 		if !resp.Streaming && (!resp.OK || len(resp.Result) == 0 || isStreamEndResult(resp.Result)) {
 			// Stream terminated by server.
-			c.mu.Lock()
 			delete(c.subs, resp.ID)
-			c.mu.Unlock()
-			if sub.closed.CompareAndSwap(false, true) {
-				close(sub.events)
-			}
+			close(sub.events)
 		}
+		c.mu.Unlock()
 		return
 	}
+	c.mu.Unlock()
 	if th != nil {
 		th(plaintext)
 	}
@@ -847,7 +838,7 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 		method: method,
 		params: params,
 		events: make(chan json.RawMessage, 256),
-		cancel: cancel,
+		ctx:    subCtx,
 	}
 
 	c.mu.Lock()
@@ -860,7 +851,7 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 	c.mu.Unlock()
 
 	errCh := make(chan error, 1)
-	writeDone, err := c.enqueueWrite(ctx, wsWriteItem{text: string(b), errCh: errCh})
+	writeDone, err := c.enqueueWrite(ctx, wsWriteItem{text: string(b), errCh: errCh, callCtx: subCtx})
 	if err != nil {
 		c.mu.Lock()
 		delete(c.subs, id)
@@ -888,11 +879,11 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 	go func() {
 		<-subCtx.Done()
 		c.mu.Lock()
-		delete(c.subs, id)
-		c.mu.Unlock()
-		if sub.closed.CompareAndSwap(false, true) {
+		if c.subs[id] == sub {
+			delete(c.subs, id)
 			close(sub.events)
 		}
+		c.mu.Unlock()
 	}()
 
 	return sub.events, nil

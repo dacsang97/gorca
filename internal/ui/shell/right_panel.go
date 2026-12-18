@@ -105,7 +105,16 @@ func (a *App) setRightPanelVisible(visible bool, worktreeID string) {
 }
 
 func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palette) {
-	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
+	panel := ui.Column(c).Fill().Background(p.BgPanel)
+	watch := ui.Local(panel, "files-watch", func() explorerWatch { return explorerWatch{} })
+	panel.OnUnmount(watch.stop)
+	var client *orcarpc.Client
+	var worktreeID string
+	if a.RightTab == RightTabFiles {
+		client, worktreeID = a.Client(), a.Explorer.CurrentWorktreeID()
+	}
+	watch.sync(a, client, worktreeID)
+	panel.Children(func() {
 		switch a.RightTab {
 		case RightTabFiles:
 			var activeFile string
@@ -115,12 +124,11 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 			}
 			if pane := a.Layout.FindPane(paneID); pane != nil && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
 				tab := pane.Tabs[pane.ActiveTab]
-				if tab.Kind == splittree.TabEditor && tab.WorktreeID == a.Explorer.CurrentWorktreeID() {
+				if tab.Kind == splittree.TabEditor && tab.WorktreeID == worktreeID {
 					activeFile = tab.FilePath
 				}
 			}
-			client := a.Client()
-			wt := snap.WorktreeByID[a.Explorer.CurrentWorktreeID()]
+			wt := snap.WorktreeByID[worktreeID]
 			var renamePath func(string, string, string)
 			if client != nil && (client.Local != nil || slices.Contains(client.Capabilities, orcarpc.FilesRenameNoClobberCapability)) {
 				renamePath = func(wtID, oldPath, newPath string) {
@@ -251,6 +259,42 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 			})
 		}
 	})
+}
+
+type explorerWatch struct {
+	client     *orcarpc.Client
+	worktreeID string
+	cancel     context.CancelFunc
+}
+
+func (w *explorerWatch) stop() {
+	if w.cancel != nil {
+		w.cancel()
+	}
+	*w = explorerWatch{}
+}
+
+func (w *explorerWatch) sync(a *App, client *orcarpc.Client, worktreeID string) {
+	if w.client == client && w.worktreeID == worktreeID {
+		return
+	}
+	w.stop()
+	if client == nil || worktreeID == "" {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	*w = explorerWatch{client: client, worktreeID: worktreeID, cancel: cancel}
+	go func() {
+		var root string
+		client.FilesWatch(ctx, worktreeID, func(event orcarpc.FileWatchEvent) {
+			if event.Type == "ready" {
+				root = event.WorktreePath
+			}
+			if a.Client() == client && a.Explorer.ApplyWatch(ctx, worktreeID, root, event) && a.Invalidate != nil {
+				a.Invalidate()
+			}
+		})
+	}()
 }
 
 func (a *App) loadExplorerDir(wtID, dirPath string, reload bool) {
