@@ -1,7 +1,9 @@
 package chatpane
 
 import (
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -37,6 +39,11 @@ type Callbacks struct {
 	OnMentionBot func(sessionID, botID, text string)
 	// OnHandToBot, when bots are enabled, offers handing this chat's workspace over to a bot.
 	OnHandToBot func(sessionID, worktreeID string)
+	// AssistantName, RenderAssistantAvatar and Placeholder style a bot's Home Chat: its name,
+	// mascot avatar in the header and turn rows, and Orca's composer placeholder.
+	AssistantName         string
+	Placeholder           string
+	RenderAssistantAvatar func(c *ui.Context, size float32)
 }
 
 // Render displays the full Structured Agent Chat pane: header, virtualized ui.List timeline
@@ -56,10 +63,17 @@ func Render(c *ui.Context, s *SessionState, cb Callbacks) {
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
 		uikit.Toolbar(c, p, func() {
 			agentLabel := s.AgentID
+			if cb.AssistantName != "" {
+				agentLabel = cb.AssistantName
+			}
 			if agentLabel == "" {
 				agentLabel = "Agent"
 			}
-			icons.RenderAgent(c, s.AgentID, 15, p.TextSecondary)
+			if cb.RenderAssistantAvatar != nil {
+				cb.RenderAssistantAvatar(c, 18)
+			} else {
+				icons.RenderAgent(c, s.AgentID, 15, p.TextSecondary)
+			}
 			ui.Text(c, agentLabel).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
 			if s.Model != "" {
 				uikit.Tag(c, s.Model, p, uikit.TagProps{Tone: uikit.ToneNeutral})
@@ -100,7 +114,7 @@ func renderChatItem(c *ui.Context, s *SessionState, item *ChatItem, cb Callbacks
 			})
 
 		case ItemAssistant:
-			ui.Column(c).FillWidth().PaddingY(4).Gap(6).Children(func() {
+			renderAssistantBody := func() {
 				if item.Streaming {
 					markdown.Stream(c, item.Text, &s.MDOpts).FillWidth()
 				} else {
@@ -117,7 +131,26 @@ func renderChatItem(c *ui.Context, s *SessionState, item *ChatItem, cb Callbacks
 						}
 					})
 				}
-			})
+			}
+			if cb.RenderAssistantAvatar != nil {
+				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
+					ui.Box(c).Shrink(0).PaddingTop(1).Children(func() {
+						cb.RenderAssistantAvatar(c, 22)
+					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							if cb.AssistantName != "" {
+								ui.Text(c, cb.AssistantName).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
+							}
+							ui.Text(c, assistantTurnStatus(item)).FontSize(theme.FontXS).TextColor(p.TextMuted).
+								FontFeatures("tnum").SingleLine()
+						})
+						renderAssistantBody()
+					})
+				})
+			} else {
+				ui.Column(c).FillWidth().PaddingY(4).Gap(6).Children(renderAssistantBody)
+			}
 
 		case ItemReasoning:
 			uikit.CollapsibleCard(c, "Reasoning", "", uikit.ToneNeutral, &item.Expanded, p, nil, func() {
@@ -205,6 +238,25 @@ func renderChatItem(c *ui.Context, s *SessionState, item *ChatItem, cb Callbacks
 			renderQuestionCard(c, s, item, cb)
 		}
 	})
+}
+
+// assistantTurnStatus is the quiet "Worked for 20s" line beside a bot's reply.
+func assistantTurnStatus(item *ChatItem) string {
+	if item.Streaming {
+		return "Working…"
+	}
+	if item.StartedAt.IsZero() {
+		return "Replied"
+	}
+	end := item.FinishedAt
+	if end.IsZero() {
+		end = time.Now()
+	}
+	seconds := int(end.Sub(item.StartedAt).Seconds())
+	if seconds < 0 {
+		seconds = 0
+	}
+	return fmt.Sprintf("Worked for %ds", seconds)
 }
 
 func toolStatusTone(status string) uikit.Tone {

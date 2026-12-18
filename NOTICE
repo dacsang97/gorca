@@ -10,7 +10,11 @@ Third-Party Notices & Attributions
    Copyright (c) 2026 Lovecast Inc.
    Licensed under the MIT License.
    The built-in bot template catalog in internal/orcadserver/bots_templates.go is ported
-   from Orca's src/shared/bots/bot-template-catalog/*.ts.
+   from Orca's src/shared/bots/bot-template-catalog/*.ts, the bot template skill files in
+   internal/orcadserver/bot_template_skills/ are ported from Orca's
+   src/main/bots/bot-template-skills/*.ts, and the bot mascot artwork in
+   internal/ui/bots/mascots/ is copied from Orca's mobile/assets/bot-mascots/*.webp
+   (originally rendered from src/shared/bot-mascots/*.svg).
 
 2. Herdr (https://github.com/herdrdev/herdr-app)
    Licensed under the Apache License, Version 2.0.

@@ -49,10 +49,12 @@ func renderBotHome(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks
 
 // renderHomeHeader is Home Chat's identity strip: picture, name, origin, and Resume.
 func renderHomeHeader(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	ui.Row(c).FillWidth().Shrink(0).Padding(6, 16).Gap(8).AlignItems(ui.Center).Background(p.BgChrome).Children(func() {
-		renderBotAvatar(c, s, b, 20, p)
-		ui.Text(c, b.Name).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine()
-		ui.Text(c, "Home Chat").FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
+	ui.Row(c).FillWidth().Shrink(0).Padding(8, 16).Gap(8).AlignItems(ui.Center).Background(p.BgChrome).Children(func() {
+		renderBotAvatar(c, s, b, 24, p)
+		ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, b.Name).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
+			uikit.Tag(c, "Home Chat", p, uikit.TagProps{Tone: uikit.ToneNeutral, Round: true})
+		})
 		ui.Box(c).Grow(1)
 		if b.Paused {
 			uikit.StatusBadge(c, "Paused", uikit.ToneWarning, p)

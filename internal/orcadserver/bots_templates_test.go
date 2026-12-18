@@ -105,6 +105,135 @@ func TestBotsTemplatesListAndSuggest(t *testing.T) {
 	e.wantErr(t, "bots.templates.suggest", map[string]any{"query": 5}, "invalid_argument")
 }
 
+// TestBotsTemplateCatalogExactParity pins each Orca catalog entry's category, mascot and part
+// counts, so drift from src/shared/bots/bot-template-catalog/*.ts fails loudly.
+func TestBotsTemplateCatalogExactParity(t *testing.T) {
+	type want struct {
+		category, mascot              string
+		connectors, schedules, events int
+		skills                        int
+	}
+	expected := []struct {
+		id string
+		w  want
+	}{
+		{"pr-review", want{"coding", "B1", 1, 0, 1, 1}},
+		{"bug-investigation", want{"coding", "H1", 2, 0, 1, 1}},
+		{"dependency-updates", want{"coding", "M1", 1, 1, 0, 1}},
+		{"unreviewed-work", want{"coding", "K2", 0, 1, 0, 0}},
+		{"workspace-cleanup", want{"coding", "J1", 1, 1, 0, 1}},
+		{"security-check", want{"coding", "N1", 1, 1, 1, 1}},
+		{"release", want{"releases", "D1", 1, 1, 0, 1}},
+		{"release-notes", want{"releases", "E1", 1, 0, 0, 1}},
+		{"ci-failures", want{"releases", "G1", 1, 1, 1, 1}},
+		{"deploy-watch", want{"releases", "I1", 1, 0, 1, 0}},
+		{"support", want{"support", "A1", 2, 1, 0, 1}},
+		{"feedback", want{"support", "F1", 2, 1, 0, 1}},
+		{"bug-intake", want{"support", "Q1", 2, 0, 1, 1}},
+		{"issue-triage", want{"support", "R3", 1, 0, 1, 1}},
+		{"briefing", want{"planning", "G1", 2, 1, 0, 1}},
+		{"docs-upkeep", want{"planning", "L2", 1, 1, 0, 0}},
+		{"spec-drafts", want{"planning", "T1", 2, 0, 0, 1}},
+		{"backlog-cleanup", want{"planning", "P3", 1, 1, 0, 1}},
+		{"incident-notes", want{"ops", "H2", 1, 0, 1, 1}},
+		{"oncall-handoff", want{"ops", "B1", 2, 1, 0, 1}},
+		{"followup", want{"personal", "E1", 2, 1, 0, 0}},
+		{"standup", want{"personal", "O1", 2, 1, 0, 1}},
+		{"email-digest", want{"personal", "I1", 1, 2, 0, 0}},
+		{"meeting-prep", want{"personal", "S2", 3, 0, 1, 0}},
+	}
+	catalog := botTemplates()
+	if len(catalog) != len(expected) {
+		t.Fatalf("catalog = %d entries, want %d", len(catalog), len(expected))
+	}
+	for i, exp := range expected {
+		got := catalog[i]
+		if got.ID != exp.id || got.Category != exp.w.category || got.Mascot != exp.w.mascot ||
+			len(got.Connectors) != exp.w.connectors || len(got.Schedules) != exp.w.schedules ||
+			len(got.Events) != exp.w.events || len(got.Skills) != exp.w.skills {
+			t.Fatalf("entry %d = %+v, want id=%s category=%s mascot=%s counts=%d/%d/%d/%d",
+				i, got, exp.id, exp.w.category, exp.w.mascot, exp.w.connectors, exp.w.schedules, exp.w.events, exp.w.skills)
+		}
+	}
+	// Every template skill has a ported SKILL.md file.
+	seenSkills := map[string]bool{}
+	for _, tpl := range catalog {
+		for _, sk := range tpl.Skills {
+			if seenSkills[sk] {
+				continue
+			}
+			seenSkills[sk] = true
+			if _, ok := botTemplateSkillText(sk); !ok {
+				t.Errorf("template skill %s has no embedded SKILL.md", sk)
+			}
+		}
+	}
+	if labels := []string{"Coding", "Releases & CI", "Support & triage", "Planning & docs", "Ops", "Personal assistant"}; len(botTemplateCategories) != len(labels) {
+		t.Fatalf("categories = %d", len(botTemplateCategories))
+	} else {
+		for i, label := range labels {
+			if botTemplateCategories[i].Label != label {
+				t.Errorf("category %d label = %q, want %q", i, botTemplateCategories[i].Label, label)
+			}
+		}
+	}
+}
+
+func TestBotsCreateFromTemplateWritesSkillsAndSoul(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	root, _ := e.srv.botsRoot()
+
+	// Full template package: kept skill file, soul seed, origin id.
+	bot := e.mustCall(t, "bots.create", map[string]any{
+		"name": "Reviewer", "agent": "claude",
+		"fromTemplate": map[string]any{"id": "pr-review", "skills": []any{"pr-review-checklist", "issue-triage"}},
+	})["bot"].(map[string]any)
+	if bot["templateId"] != "pr-review" {
+		t.Fatalf("templateId = %v", bot["templateId"])
+	}
+	home := filepath.Join(root, bot["folder"].(string))
+	raw, err := os.ReadFile(filepath.Join(home, "skills", "pr-review-checklist", "SKILL.md"))
+	if err != nil || !strings.Contains(string(raw), "name: pr-review-checklist") || !strings.Contains(string(raw), "Reviewing a pull request") {
+		t.Fatalf("template skill file: %v\n%s", err, raw)
+	}
+	if _, err := os.Stat(filepath.Join(home, "skills", "issue-triage")); !os.IsNotExist(err) {
+		t.Fatalf("skill outside the template was written: %v", err)
+	}
+	soul, err := os.ReadFile(filepath.Join(home, "SOUL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"# Reviewer",
+		"Reviews pull requests you’re asked to review and lists risky changes.",
+		"## How I work",
+		"- Watches: Pull requests waiting on your review, in the repos you pick",
+		"- Started from the Pull request review template.",
+		"I start by reading and reporting only.",
+	} {
+		if !strings.Contains(string(soul), want) {
+			t.Errorf("soul missing %q:\n%s", want, soul)
+		}
+	}
+
+	// An empty kept list writes none of the template skills.
+	empty := e.mustCall(t, "bots.create", map[string]any{
+		"name":         "EmptySkills",
+		"fromTemplate": map[string]any{"id": "security-check", "skills": []any{}},
+	})["bot"].(map[string]any)
+	emptyHome := filepath.Join(root, empty["folder"].(string))
+	if _, err := os.Stat(filepath.Join(emptyHome, "skills", "security-checklist")); !os.IsNotExist(err) {
+		t.Fatalf("skill written for an empty kept list: %v", err)
+	}
+
+	// Legacy templateId-only create writes all of the template's skills.
+	all := e.mustCall(t, "bots.create", map[string]any{"name": "Legacy", "templateId": "support"})["bot"].(map[string]any)
+	allHome := filepath.Join(root, all["folder"].(string))
+	if _, err := os.Stat(filepath.Join(allHome, "skills", "issue-triage", "SKILL.md")); err != nil {
+		t.Fatalf("legacy template skill missing: %v", err)
+	}
+}
+
 func TestBotsUpdatePurposeRewritesSoul(t *testing.T) {
 	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
 	bot := e.mustCall(t, "bots.create", map[string]any{"name": "Scout", "purpose": "Old purpose."})["bot"].(map[string]any)

@@ -853,6 +853,11 @@ func (a *App) createBotFromDraft(draft bots.NewBotDraft) {
 		}
 		if draft.TemplateID != "" {
 			payload["templateId"] = draft.TemplateID
+			ft := map[string]any{"id": draft.TemplateID}
+			if draft.Skills != nil {
+				ft["skills"] = draft.Skills
+			}
+			payload["fromTemplate"] = ft
 		}
 		// The bot is created on the computer the owner picked (this server owns it as "local").
 		var out map[string]any
@@ -1031,7 +1036,13 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	if sess == nil {
 		sess = chatpane.NewSessionState(b.ChatSessionID, b.WorkspaceID, b.Agent)
 	}
-	chatpane.Render(c, sess, a.chatCallbacks(pal))
+	cb := a.chatCallbacks(pal)
+	cb.AssistantName = b.Name
+	cb.Placeholder = "Ask anything, @ or /"
+	cb.RenderAssistantAvatar = func(ctx *ui.Context, size float32) {
+		bots.RenderBotAvatar(ctx, a.Bots, b, size, pal)
+	}
+	chatpane.Render(c, sess, cb)
 }
 
 // openBotFile loads SOUL.md or MEMORY.md from the bot's home (its folder workspace).

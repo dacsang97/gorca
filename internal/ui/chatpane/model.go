@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/egoist/mygo/ui"
@@ -47,6 +48,8 @@ type ChatItem struct {
 	Revision       int
 	Options        []string
 	Answered       bool
+	StartedAt      time.Time
+	FinishedAt     time.Time
 }
 
 type PendingAttachment struct {
@@ -111,9 +114,17 @@ func (s *SessionState) ApplyStreamEvent(raw json.RawMessage) {
 
 	switch env.Type {
 	case "snapshot":
+		now := time.Now()
 		s.Items = make([]*ChatItem, 0, len(env.Items))
 		for _, wi := range env.Items {
-			s.Items = append(s.Items, wi.toModel())
+			it := wi.toModel()
+			if it.Kind == ItemAssistant {
+				it.StartedAt = now
+				if !it.Streaming {
+					it.FinishedAt = now
+				}
+			}
+			s.Items = append(s.Items, it)
 		}
 		if env.Status == "running" || env.Status == "streaming" {
 			s.Running = true
@@ -125,8 +136,15 @@ func (s *SessionState) ApplyStreamEvent(raw json.RawMessage) {
 		s.Running = false
 	case "end":
 		s.Running = false
+		now := time.Now()
 		for _, it := range s.Items {
 			it.flushText()
+			if it.Kind == ItemAssistant {
+				if it.StartedAt.IsZero() {
+					it.StartedAt = now
+				}
+				it.FinishedAt = now
+			}
 			it.Streaming = false
 		}
 	case "batch":
@@ -137,7 +155,15 @@ func (s *SessionState) ApplyStreamEvent(raw json.RawMessage) {
 		s.mu.Lock()
 	case "item", "item_upsert":
 		if env.Item != nil {
-			s.upsertLocked(env.Item.toModel())
+			it := env.Item.toModel()
+			if it.Kind == ItemAssistant {
+				now := time.Now()
+				it.StartedAt = now
+				if !it.Streaming {
+					it.FinishedAt = now
+				}
+			}
+			s.upsertLocked(it)
 		}
 	case "delta", "text_append":
 		chunk := env.Delta
@@ -150,6 +176,9 @@ func (s *SessionState) ApplyStreamEvent(raw json.RawMessage) {
 		s.Running = true
 		for i := len(s.Items) - 1; i >= 0; i-- {
 			if (env.ItemID != "" && s.Items[i].ID == env.ItemID) || (env.ItemID == "" && s.Items[i].Kind == ItemAssistant) {
+				if s.Items[i].StartedAt.IsZero() {
+					s.Items[i].StartedAt = time.Now()
+				}
 				s.Items[i].appendDelta(chunk)
 				s.Items[i].Streaming = true
 				return
@@ -163,6 +192,7 @@ func (s *SessionState) ApplyStreamEvent(raw json.RawMessage) {
 			ID:        id,
 			Kind:      ItemAssistant,
 			Streaming: true,
+			StartedAt: time.Now(),
 		}
 		it.appendDelta(chunk)
 		s.Items = append(s.Items, it)

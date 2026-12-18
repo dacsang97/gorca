@@ -11,11 +11,37 @@ import (
 func sampleTemplates() []BotTemplateGroup {
 	return []BotTemplateGroup{
 		{Category: "coding", Label: "Coding", Templates: []BotTemplate{
-			{ID: "pr-review", Category: "coding", Name: "Pull request review", Line: "Reviews pull requests you’re asked to review and lists risky changes.", Mascot: "B1", Connectors: []string{"github"}},
+			{
+				ID: "pr-review", Category: "coding", Name: "Pull request review",
+				Line:      "Reviews pull requests you’re asked to review and lists risky changes.",
+				FirstChat: "Asks which repos to cover, then reviews open pull requests waiting on your review.",
+				Mascot:    "B1", Watches: "Pull requests waiting on your review",
+				Does: "Reviews each one and lists risky changes.", Reports: "Here, when a review is requested",
+				Connectors: []string{"github"},
+				Events: []BotTemplateEvent{{
+					ID: "review-requested", Name: "When you’re asked to review a pull request: review it and post here",
+					Source: "github", Event: "review_requested", Prompt: "Review it.",
+				}},
+				Skills: []string{"pr-review-checklist"},
+				Example: []string{
+					"#4121: the retry counter is never reset, so a second outage stops retries.",
+					"No test covers the new timeout path.",
+				},
+			},
 			{ID: "bug-investigation", Category: "coding", Name: "Bug investigation", Line: "Reproduces a reported bug and finds where it starts.", Mascot: "H1"},
 		}},
 		{Category: "releases", Label: "Releases & CI", Templates: []BotTemplate{
-			{ID: "release", Category: "releases", Name: "Release readiness", Line: "Tracks what’s blocking the next release.", Mascot: "D1", NeedsSetup: "Nothing extra to wire."},
+			{
+				ID: "release", Category: "releases", Name: "Release readiness",
+				Line: "Tracks what’s blocking the next release.", Mascot: "D1", NeedsSetup: "Nothing extra to wire.",
+				Connectors: []string{"github"},
+				Schedules: []BotTemplateSchedule{{
+					ID: "readiness-list", When: "Weekdays at 9 AM", What: "Readiness list",
+					RRule: "0 9 * * 1-5", Prompt: "Update the list.",
+				}},
+				Skills:  []string{"release-readiness"},
+				Example: []string{"1.5 is blocked by one failing check.", "Two pull requests need review."},
+			},
 		}},
 	}
 }
@@ -125,19 +151,241 @@ func TestTemplateGalleryListsEntriesAndPickingFillsDraft(t *testing.T) {
 			t.Fatalf("gallery missing %q:\n%s", want, texts)
 		}
 	}
+	// Clicking a row selects it and keeps the detail open; the Use pill or Use template applies.
 	if err := tester.Click("Pull request review"); err != nil {
 		t.Fatalf("Click(template): %v", err)
 	}
 	tester.Frame()
+	if !s.TemplateOpen || s.TemplateSelected != "pr-review" || s.NewBot.TemplateID != "" {
+		t.Fatalf("selection after row click: open=%v selected=%q draft=%+v", s.TemplateOpen, s.TemplateSelected, s.NewBot)
+	}
+	texts = textsOf(tester)
+	for _, want := range []string{
+		"Pull request review", "Coding · by Orca", "Use template…", "Pull request review in its chat",
+		"#4121: the retry counter is never reset, so a second outage stops retries.",
+		"What it does first", "Comes with", "pr-review-checklist",
+		"Read a diff for behaviour changes, missing tests and risky edits; cite each finding.",
+		"When you’re asked to review a pull request", "First chat", "GitHub", "Not connected",
+	} {
+		if !strings.Contains(texts, want) {
+			t.Fatalf("detail missing %q:\n%s", want, texts)
+		}
+	}
+	if err := tester.Click("Use template…"); err != nil {
+		t.Fatalf("Click(Use template…): %v", err)
+	}
+	tester.Frame()
 	if s.TemplateOpen {
-		t.Fatal("gallery stayed open after picking a template")
+		t.Fatal("gallery stayed open after Use template")
 	}
 	if s.NewBot.TemplateID != "pr-review" || s.NewBot.Purpose != "Reviews pull requests you’re asked to review and lists risky changes." ||
-		s.NewBot.Name != "Pull request review" || s.NewBot.Avatar != "mascot:B1" {
+		s.NewBot.Name != "Pull request review" || s.NewBot.Avatar != "mascot:B1" ||
+		s.NewBot.Watches != "Pull requests waiting on your review" || len(s.NewBot.Skills) != 1 || s.NewBot.Skills[0] != "pr-review-checklist" {
 		t.Fatalf("draft after template = %+v", s.NewBot)
+	}
+	if !s.NewBotOpen {
+		t.Fatal("New bot did not open after applying a template")
 	}
 	if !strings.Contains(textsOf(tester), "From template: Pull request review") {
 		t.Fatalf("dialog does not show the picked template:\n%s", textsOf(tester))
+	}
+}
+
+func TestTemplateGallerySearchCategoryUsePillAndNarrowInPlace(t *testing.T) {
+	s := phase2State()
+	s.OpenNewBot()
+	s.OpenTemplates()
+	cb := Callbacks{Palette: theme.Dark, OnNewBot: func() {}}
+	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, 1280, 900)
+	tester.Frame()
+	texts := textsOf(tester)
+	for _, want := range []string{"Bot templates", "From a link", "Blank bot", "Search templates", "All", "Coding", "Releases & CI", "Planning & docs"} {
+		if !strings.Contains(texts, want) {
+			t.Fatalf("dialog chrome missing %q:\n%s", want, texts)
+		}
+	}
+	// Category chip filters the list and selects the first visible template.
+	if err := tester.Click("Releases & CI"); err != nil {
+		t.Fatalf("Click(Releases & CI): %v", err)
+	}
+	tester.Frame()
+	if s.TemplateCategory != "releases" {
+		t.Fatalf("category = %q", s.TemplateCategory)
+	}
+	if strings.Contains(textsOf(tester), "Bug investigation") || !strings.Contains(textsOf(tester), "Release readiness") {
+		t.Fatalf("category filter did not narrow list:\n%s", textsOf(tester))
+	}
+	// The Use pill uses the selected row's name as its accessible label.
+	if err := tester.Click("Use Release readiness"); err != nil {
+		t.Fatalf("Click(Use Release readiness): %v", err)
+	}
+	tester.Frame()
+	if s.NewBot.TemplateID != "release" || s.NewBot.Avatar != "mascot:D1" {
+		t.Fatalf("draft after Use pill = %+v", s.NewBot)
+	}
+	// All + search: typing narrows to the matching template.
+	s.ResetNewBot()
+	s.OpenTemplates()
+	tester.Frame()
+	if err := tester.Click("All"); err != nil {
+		t.Fatalf("Click(All): %v", err)
+	}
+	tester.Frame()
+	if err := tester.Click("Search templates"); err != nil {
+		t.Fatalf("Click(Search templates): %v", err)
+	}
+	tester.Type("bug")
+	tester.Frame()
+	texts = textsOf(tester)
+	if !strings.Contains(texts, "Bug investigation") || strings.Contains(texts, "Release readiness") {
+		t.Fatalf("search did not filter:\n%s", texts)
+	}
+	// No match offers a blank bot carrying the query and Clear search.
+	s.TemplateQuery = "zzzz"
+	tester.Frame()
+	texts = textsOf(tester)
+	if !strings.Contains(texts, "No templates match “zzzz”") || !strings.Contains(texts, "Blank bot for “zzzz”") {
+		t.Fatalf("empty search state missing:\n%s", texts)
+	}
+	if err := tester.Click("Clear search"); err != nil {
+		t.Fatalf("Click(Clear search): %v", err)
+	}
+	tester.Frame()
+	if s.TemplateQuery != "" {
+		t.Fatalf("query after clear = %q", s.TemplateQuery)
+	}
+	// Narrow window: a row opens the detail in place, and All templates goes back.
+	narrow := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, 800, 700)
+	narrow.Frame()
+	s.OpenTemplates()
+	s.TemplateQuery = ""
+	narrow.Frame()
+	if err := narrow.Click("Pull request review"); err != nil {
+		t.Fatalf("Click(narrow template): %v", err)
+	}
+	narrow.Frame()
+	if !s.TemplateInPlace || !strings.Contains(textsOf(narrow), "Use template…") {
+		t.Fatalf("narrow detail did not open in place:\n%s", textsOf(narrow))
+	}
+	if err := narrow.Click("All templates"); err != nil {
+		t.Fatalf("Click(All templates): %v", err)
+	}
+	narrow.Frame()
+	if s.TemplateInPlace {
+		t.Fatal("All templates did not return to the list")
+	}
+}
+
+func TestTemplateFromLinkBlankBotAndMascotPicker(t *testing.T) {
+	s := phase2State()
+	s.OpenNewBot()
+	s.OpenTemplates()
+	cb := Callbacks{Palette: theme.Dark, OnNewBot: func() {}}
+	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, 1280, 900)
+	tester.Frame()
+
+	// From a link: a built-in template link applies locally.
+	if err := tester.Click("From a link"); err != nil {
+		t.Fatalf("Click(From a link): %v", err)
+	}
+	tester.Frame()
+	if !strings.Contains(textsOf(tester), "Back to templates") || !strings.Contains(textsOf(tester), "nothing is fetched") {
+		t.Fatalf("from-link panel missing:\n%s", textsOf(tester))
+	}
+	s.TemplateLinkDraft = "gorca://template/release"
+	tester.Frame()
+	if err := tester.Click("Open template"); err != nil {
+		t.Fatalf("Click(Open template): %v", err)
+	}
+	tester.Frame()
+	if s.TemplateOpen || !s.NewBotOpen || s.NewBot.TemplateID != "release" || s.NewBot.Name != "Release readiness" {
+		t.Fatalf("after template link: open=%v newbot=%+v", s.TemplateOpen, s.NewBot)
+	}
+
+	// A cloud share link is refused with an honest explanation and stays in the panel.
+	s.OpenTemplates()
+	tester.Frame()
+	if err := tester.Click("From a link"); err != nil {
+		t.Fatalf("Click(From a link): %v", err)
+	}
+	s.TemplateLinkDraft = "orca://bots/share/abc123"
+	tester.Frame()
+	if err := tester.Click("Open template"); err != nil {
+		t.Fatalf("Click(Open template): %v", err)
+	}
+	tester.Frame()
+	if !s.TemplateOpen || s.TemplateLinkErr == "" || !strings.Contains(textsOf(tester), "offline") {
+		t.Fatalf("cloud share link should be refused: err=%q texts=%s", s.TemplateLinkErr, textsOf(tester))
+	}
+	// A local bot config JSON prefills name, purpose and mascot.
+	s.TemplateLinkDraft = `{"name":"Config Bot","purpose":"Checks docs.","mascot":"H1"}`
+	tester.Frame()
+	if err := tester.Click("Open template"); err != nil {
+		t.Fatalf("Click(Open template) config: %v", err)
+	}
+	tester.Frame()
+	if s.TemplateOpen || s.NewBot.Name != "Config Bot" || s.NewBot.Purpose != "Checks docs." || s.NewBot.Avatar != "mascot:H1" || s.NewBot.TemplateID != "" {
+		t.Fatalf("draft after config = %+v", s.NewBot)
+	}
+
+	// Blank bot opens a fresh draft with the template cleared.
+	s.OpenTemplates()
+	tester.Frame()
+	if err := tester.Click("Blank bot"); err != nil {
+		t.Fatalf("Click(Blank bot): %v", err)
+	}
+	tester.Frame()
+	if s.TemplateOpen || !s.NewBotOpen || s.NewBot.TemplateID != "" || s.NewBot.Name != "" || s.NewBot.Purpose != "" {
+		t.Fatalf("blank bot draft = %+v open=%v", s.NewBot, s.TemplateOpen)
+	}
+
+	// New bot mascot grid picks preset mascot artwork.
+	if err := tester.Click("Mascots"); err != nil {
+		t.Fatalf("Click(Mascots): %v", err)
+	}
+	tester.Frame()
+	if !strings.Contains(textsOf(tester), "Choose a mascot") {
+		t.Fatalf("mascot picker missing:\n%s", textsOf(tester))
+	}
+	if err := tester.Click("Mascot H1"); err != nil {
+		t.Fatalf("Click(Mascot H1): %v", err)
+	}
+	tester.Frame()
+	if s.NewBot.Avatar != "mascot:H1" {
+		t.Fatalf("avatar after mascot pick = %q", s.NewBot.Avatar)
+	}
+}
+
+func TestMascotArtworkDecodesForEveryOrcaId(t *testing.T) {
+	if len(MascotIDs) != 20 {
+		t.Fatalf("mascot ids = %d, want 20", len(MascotIDs))
+	}
+	if len(PickableMascotIDs) != 19 {
+		t.Fatalf("pickable mascots = %d, want 19 (S2 retired)", len(PickableMascotIDs))
+	}
+	for _, id := range MascotIDs {
+		src := MascotImageSource(id)
+		if src == nil {
+			t.Fatalf("mascot %s did not decode", id)
+		}
+		if w, h := ui.ImageSize(src); w != 256 || h != 256 {
+			t.Fatalf("mascot %s size = %vx%v", id, w, h)
+		}
+	}
+	if got, ok := ParseMascotAvatar("mascot:B1"); !ok || got != "B1" {
+		t.Fatalf("parse mascot:B1 = %q %v", got, ok)
+	}
+	if _, ok := ParseMascotAvatar("mascot:NOPE"); ok {
+		t.Fatal("unknown mascot id parsed")
+	}
+	// A bot avatar with mascot artwork renders without falling back or erroring.
+	s := phase2State()
+	s.SetBots([]Bot{{ID: "b1", Name: "Reviewer", Agent: "claude", Avatar: "mascot:B1", PermissionMode: "default", ItemsStale: "7"}})
+	s.SelectedID = "b1"
+	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, Callbacks{Palette: theme.Dark}) }, 1000, 700)
+	tester.Frame()
+	if !tester.HasText("Reviewer") {
+		t.Fatalf("bot row missing:\n%s", textsOf(tester))
 	}
 }
 
@@ -241,7 +489,7 @@ func TestSettingsPurposePictureHomeActionsAndDeleteConfirm(t *testing.T) {
 			}{b.ID, deleteFolder})
 		},
 	}
-	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, 1100, 2600)
+	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, 1100, 3200)
 	tester.Frame()
 	texts := textsOf(tester)
 	for _, want := range []string{"Purpose", "Old purpose.", "Save purpose", "Picture", "Upload picture", "Reveal folder", "Open folder", "Delete bot…"} {
@@ -322,8 +570,11 @@ func TestTemplateFilterAndCount(t *testing.T) {
 	if matches := FilterTemplateGroups(groups, "bug"); len(matches) != 1 || matches[0].Templates[0].ID != "bug-investigation" {
 		t.Fatalf("filter bug = %+v", matches)
 	}
-	if matches := FilterTemplateGroups(groups, "github release"); len(matches) != 0 {
-		t.Fatalf("filter github release should miss: %+v", matches)
+	if matches := FilterTemplateGroups(groups, "github release"); len(matches) != 1 || matches[0].Templates[0].ID != "release" {
+		t.Fatalf("filter github release should match the connector: %+v", matches)
+	}
+	if matches := FilterTemplateGroups(groups, "github bug"); len(matches) != 0 {
+		t.Fatalf("filter github bug should miss: %+v", matches)
 	}
 	if matches := FilterTemplateGroups(groups, "release readiness"); len(matches) != 1 || matches[0].Templates[0].ID != "release" {
 		t.Fatalf("filter release readiness = %+v", matches)
