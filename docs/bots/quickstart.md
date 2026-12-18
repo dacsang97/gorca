@@ -51,6 +51,13 @@ start **turned off**; turn them on from the bot's **Automations** tab once you h
 repo or channel to use. A template's connector names are suggestions, not connections. Its skills are
 copied into the new bot's home folder; you can untick any of them before **Create**.
 
+On a wide window every bot page has a **Settings panel** on the right (toggle it with the panel
+button at the top right). It shows the bot's picture, name and share button, then grouped rows —
+Agent, Permissions (with **Active**), Computer and Project, Memory upkeep, Soul and memory, Access
+(Connectors, Who can ask, Tools, Skills, Sharing) and Notifications. Select a row to open that
+section in the panel, and **Back to settings** to return. The same controls are on the **Settings**
+tab, which is what the panel button opens on narrow windows.
+
 ### Where it runs
 
 A bot stays on the computer you pick. On a single-computer setup that is this computer (`hostId:
