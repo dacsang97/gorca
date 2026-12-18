@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.16.2](https://github.com/dacsang97/gorca/compare/v0.16.1...v0.16.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **browser:** restore swipe scrolling from Orca Mobile ([#191](https://github.com/dacsang97/gorca/issues/191)) ([9a7e19a](https://github.com/dacsang97/gorca/commit/9a7e19a914d0c36e916b5d1a1ec6a59e22192760))
+* **files:** refresh the sidebar from Orcad watch events ([#193](https://github.com/dacsang97/gorca/issues/193)) ([3fdb495](https://github.com/dacsang97/gorca/commit/3fdb495653eebe00cb113a8d32a94754c114ec26))
+* **pairing:** distinguish Tailscale from other CGNAT adapters ([#187](https://github.com/dacsang97/gorca/issues/187)) ([5d9bd97](https://github.com/dacsang97/gorca/commit/5d9bd97800614f1055054c6b7268ed33eca5bf63))
+* preserve remote Git ignore results and order recent sessions ([#195](https://github.com/dacsang97/gorca/issues/195)) ([5edf2cc](https://github.com/dacsang97/gorca/commit/5edf2cc4221d7b7ca30553786b576619ec6dbb10))
+* **runtime:** recover the local workspace after helper restart ([#192](https://github.com/dacsang97/gorca/issues/192)) ([1e5f18f](https://github.com/dacsang97/gorca/commit/1e5f18fe26c55df9533f96b69a2b2ff2a13833b2))
+* **runtime:** reuse saved terminal panes and honor OMP config ([#189](https://github.com/dacsang97/gorca/issues/189)) ([dfecf9a](https://github.com/dacsang97/gorca/commit/dfecf9a621d9a27a7d4cf398d9e23246e9923265))
+* **runtime:** upgrade Orcad without restarting terminals and stabilize sleep/wake CI ([#194](https://github.com/dacsang97/gorca/issues/194)) ([bf86c29](https://github.com/dacsang97/gorca/commit/bf86c295eb9bcd97cb508cd2ca1d9da3aa32e80e))
+* **terminal:** reject network paths in local file URIs ([#188](https://github.com/dacsang97/gorca/issues/188)) ([8805d4e](https://github.com/dacsang97/gorca/commit/8805d4e0b59b3ae54c75d10cc5527b10840151f6))
+* **worktree:** notify paired clients of externally changed listings ([#186](https://github.com/dacsang97/gorca/issues/186)) ([6ea6d5f](https://github.com/dacsang97/gorca/commit/6ea6d5f214556a4f55b6e741e71a7b5453d30c10))
+
 ## [0.16.1](https://github.com/dacsang97/gorca/compare/v0.16.0...v0.16.1) (2026-12-17)
 
 
