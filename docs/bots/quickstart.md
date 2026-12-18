@@ -31,9 +31,12 @@ Each bot has a name, a purpose, a memory, and automations, and lives in a folder
 
 1. In the sidebar's **Bots** section (or the Bots entry in the left app rail), select **+**
    (**New bot, group or import**), then **New bot**. To start from a template instead, pick
-   **Browse templates** and choose one of the built-in templates.
-2. Give it a **Name** and, optionally, a picture (**Choose picture**; PNG, JPEG or WebP, up to 2 MB,
-   cropped square when saved).
+   **Browse templates** to open the **Bot templates** dialog: search or filter by category, select a
+   template to see what it does and what it comes with, then **Use template…** (or double-click).
+   The dialog also has **Blank bot** and **From a link** (a template link or id, or a bot config).
+2. Give it a **Name** and, optionally, a picture: pick one of the mascots (**Mascots**) or upload
+   your own (**Choose picture**; PNG, JPEG or WebP, up to 2 MB, cropped square when saved). New bots
+   and templates use mascot avatars everywhere the bot appears.
 3. In **Purpose** (*Who it is and what it does*), describe its job in a sentence. This is optional;
    you can also tell it in its first chat.
 4. Check the line that says where it runs: which computer and agent. The agent picker comes from
@@ -45,7 +48,8 @@ Each bot has a name, a purpose, a memory, and automations, and lives in a folder
 
 Templates come with a purpose, and some with abilities, connectors and schedules. Their schedules
 start **turned off**; turn them on from the bot's **Automations** tab once you have told it which
-repo or channel to use. A template's connector names are suggestions, not connections.
+repo or channel to use. A template's connector names are suggestions, not connections. Its skills are
+copied into the new bot's home folder; you can untick any of them before **Create**.
 
 ### Where it runs
 
