@@ -1,6 +1,7 @@
 package orcad
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -23,8 +24,8 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 	if !filepath.IsAbs(dir) || s.opts.Probe == nil {
 		return nil, errors.New("orcad: native Go runtime requires an absolute profile directory and a runtime probe")
 	}
-	if info := s.probeGoCompanion(ctx, dir, 0); info != nil {
-		return info, nil
+	if info, err := s.awaitAvailableGoCompanion(ctx, dir); info != nil || err != nil {
+		return info, err
 	}
 
 	var bundle NativeOrcadBundle
@@ -77,6 +78,9 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 	}
 
 	freshDir := false
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if _, statErr := os.Lstat(dir); errors.Is(statErr, os.ErrNotExist) {
 		freshDir = true
 	}
@@ -112,6 +116,10 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 			_ = activateConPTYAssets(dir, bundle.ConPTYDir, bundle.ConPTYDLLSHA256, bundle.OpenConsoleSHA256)
 		}
 		bundle.OrcadBinary, bundle.OrcaCLIBinary = image, cliImage
+	}
+	// A different supervisor may have won the profile while helpers were staged.
+	if info, err := s.awaitAvailableGoCompanion(ctx, dir); info != nil || err != nil {
+		return info, err
 	}
 	logPath := filepath.Join(dir, "orcad-go.log")
 	logs, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -170,8 +178,8 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		return nil, fmt.Errorf("orcad: launch native Go orcad: %w", err)
 	}
 	exit := proc.exit
-	ctx, cancel := context.WithTimeout(ctx, s.opts.StartupTimeout)
-	defer cancel()
+	// startWithImage bounds lock acquisition, incumbent waiting and readiness with
+	// one deadline; do not reset the startup budget after spawning.
 
 	var (
 		readiness  Readiness
@@ -239,14 +247,10 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		}
 		select {
 		case err := <-exit:
-			var exitErr interface{ ExitCode() int }
-			if errors.As(err, &exitErr) && exitErr.ExitCode() == ExitCodeConfiguration {
-				return nil, &ConfigurationError{ExitCode: exitErr.ExitCode(), Stderr: "see " + logPath}
-			}
-			return nil, fmt.Errorf("orcad: native Go orcad exited before ready (%v); see %s", err, logPath)
+			return s.companionStartupExit(ctx, dir, proc.pid, logPath, startOffset, err)
 		case <-ctx.Done():
-			if meta, err := ReadRuntimeMetadata(dir); err == nil && meta.PID == proc.pid && IsSameLiveProcess(meta.PID, meta.StartedAt) {
-				return nil, fmt.Errorf("%w: PID %d published an endpoint; see %s", ErrRuntimeExitUnconfirmed, meta.PID, logPath)
+			if holderPID, _ := findLiveOrcadHolder(dir); holderPID == proc.pid {
+				return nil, fmt.Errorf("%w: PID %d owns the profile; see %s", ErrRuntimeExitUnconfirmed, proc.pid, logPath)
 			}
 			_ = proc.terminate()
 			grace := time.NewTimer(defaultStopTimeout)
@@ -260,6 +264,76 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		case <-ticker.C:
 		}
 	}
+}
+
+// awaitAvailableGoCompanion never treats an unresponsive live profile owner as
+// permission to launch a replacement. A nil result permits launch only once no
+// live owner remains; a responsive owner is attached without modifying its profile.
+func (s *Supervisor) awaitAvailableGoCompanion(ctx context.Context, dir string) (*RuntimeInfo, error) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	holderPID := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			if holderPID > 0 {
+				return nil, fmt.Errorf("%w: wait for live profile owner (PID %d): %w", ErrInstanceLockHeld, holderPID, err)
+			}
+			return nil, fmt.Errorf("orcad: wait for live profile owner: %w", err)
+		}
+		holderPID, _ = findLiveOrcadHolder(dir)
+		if info := s.probeGoCompanion(ctx, dir, holderPID); info != nil {
+			return info, nil
+		}
+		if holderPID <= 0 {
+			return nil, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: wait for live profile owner (PID %d): %w", ErrInstanceLockHeld, holderPID, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Supervisor) companionStartupExit(ctx context.Context, dir string, failedPID int, logPath string, startOffset int64, err error) (*RuntimeInfo, error) {
+	var exitErr interface{ ExitCode() int }
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != ExitCodeConfiguration {
+		return nil, fmt.Errorf("orcad: native Go orcad exited before ready (%v); see %s", err, logPath)
+	}
+	configErr := &ConfigurationError{ExitCode: exitErr.ExitCode(), Stderr: "see " + logPath}
+	// Exit 78 also covers real configuration failures. Only a fresh lock-conflict
+	// diagnostic and a different live owner justify waiting to attach a winner.
+	if !companionLogHasLockConflict(logPath, startOffset) {
+		return nil, configErr
+	}
+	if holderPID, _ := findLiveOrcadHolder(dir); holderPID <= 0 || holderPID == failedPID {
+		return nil, configErr
+	}
+	if info, waitErr := s.awaitAvailableGoCompanion(ctx, dir); info != nil {
+		return info, nil
+	} else if waitErr != nil {
+		return nil, errors.Join(configErr, waitErr)
+	}
+	return nil, configErr
+}
+
+func companionLogHasLockConflict(logPath string, startOffset int64) bool {
+	logs, err := os.Open(logPath)
+	if err != nil {
+		return false
+	}
+	defer logs.Close()
+	stat, err := logs.Stat()
+	if err != nil || startOffset < 0 || startOffset >= stat.Size() {
+		return false
+	}
+	lines := bufio.NewScanner(io.NewSectionReader(logs, startOffset, stat.Size()-startOffset))
+	for lines.Scan() {
+		if strings.Contains(lines.Text(), ErrInstanceLockHeld.Error()) {
+			return true
+		}
+	}
+	return false
 }
 
 func scrubCompanionEnv(base []string) []string {

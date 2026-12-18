@@ -203,7 +203,7 @@ func runtimeImagePending(meta *orcad.RuntimeMetadata, image string) bool {
 	return meta != nil && image != "" && meta.RuntimeImageSHA256 != image
 }
 
-func connectHelperRuntime(ctx context.Context, start func(context.Context) (*orcad.RuntimeInfo, error), set orcahelpers.Set, image, credentialDir string, logger func(string, ...any)) (*orcarpc.Client, state.RuntimeStatus, error) {
+func connectHelperRuntime(ctx context.Context, start func(context.Context) (*orcad.RuntimeInfo, error), set orcahelpers.Set, image string, opts orcarpc.ConnectOptions) (*orcarpc.Client, state.RuntimeStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	startExpected := func(ctx context.Context) (*orcad.RuntimeInfo, error) {
@@ -222,7 +222,7 @@ func connectHelperRuntime(ctx context.Context, start func(context.Context) (*orc
 		BindHost:    info.BindHost,
 		BindMode:    string(info.BindMode),
 	}
-	opts := orcarpc.ConnectOptions{RuntimeInfo: info, CredentialDir: credentialDir, Logger: logger}
+	opts.RuntimeInfo = info
 	var mismatch error
 	if !runtimeUsesHelpers(info.Metadata, set) || (image != "" && info.Metadata.RuntimeImageSHA256 != image) {
 		mismatch = errors.New("live Orcad does not match the requested runtime image and helpers")
