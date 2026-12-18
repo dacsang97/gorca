@@ -1,0 +1,270 @@
+package bots
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/ui"
+)
+
+// The persistent Settings panel on a bot's page (Orca's right-hand panel): a header card, then
+// compact rows grouped like Orca. A row shows the current value on the right; a row with a
+// chevron drills the panel into that section, reusing the same renderers as the Settings tab, so
+// every write still goes through the one existing callback. Toggles in the panel (Active and the
+// notifications) are explicit clicks, and nothing is written while rendering.
+
+const (
+	settingsPanelWidth = float32(320)
+	// settingsPanelMinWindow is the narrowest window that shows the panel beside the chat; below
+	// it the header button opens the full Settings tab instead.
+	settingsPanelMinWindow = float32(1180)
+)
+
+// SettingsPanelVisible reports whether the panel is drawn for the window width and tab. The
+// Settings tab is already the full view, so it never doubles up with the panel.
+func (s *State) SettingsPanelVisible(winW float32) bool {
+	return !s.SettingsPanelClosed && winW >= settingsPanelMinWindow && s.Tab != TabSettings
+}
+
+// panelSections names each drill-in view and the renderer it reuses.
+var panelSections = map[string]struct {
+	Title string
+	Draw  func(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks)
+}{
+	"agent":       {"Agent", renderAgentSection},
+	"permissions": {"Permissions", renderPermissionsSection},
+	"computer":    {"Computer", renderComputerSection},
+	"project":     {"Project", renderBotHomeActions},
+	"upkeep":      {"Memory upkeep", renderTidyUpSection},
+	"lookaround":  {"Look around", renderLookAroundSection},
+	"items":       {"Items", renderItemsSection},
+	"soul": {"Soul", func(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+		renderHomeFilePanel(c, s, b, "SOUL.md", "SOUL", "Who "+b.Name+" is. Saving records the change in its home.", p, cb)
+	}},
+	"memory": {"Memory", func(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+		renderMemoryPanel(c, s, b, p, cb)
+		unfold := b.MemoryAutoUnfold
+		uikit.SectionGroup(c, "Memory history display", "", p, func() {
+			uikit.SettingRow(c, "Auto-unfold changes", "Show new memory history changes expanded.", nil, p, func() {
+				if uikit.Switch(c.Key("panel-memory-autounfold-"+b.ID), &unfold, p, uikit.SwitchProps{Label: "Toggle auto-unfold"}) && cb.OnMemoryAutoUnfold != nil {
+					cb.OnMemoryAutoUnfold(b, unfold)
+				}
+			})
+		})
+	}},
+	"connectors": {"Connectors", renderSettingsConnectorsSection},
+	"whocanask":  {"Who can ask", RenderWhoCanAskSection},
+	"tools":      {"Tools", renderToolsSection},
+	"skills":     {"Skills", renderSkillsSection},
+	"sharing":    {"Sharing", RenderSharedLinksSection},
+}
+
+// renderSettingsPanel draws the panel for the selected bot, full height with its own scroll.
+func renderSettingsPanel(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+	ui.Column(c).Width(settingsPanelWidth).Shrink(0).FillHeight().MinHeight(0).Background(p.BgPanel).Children(func() {
+		if sec, ok := panelSections[s.PanelSection]; ok {
+			renderPanelDetail(c, s, b, sec.Title, sec.Draw, p, cb)
+			return
+		}
+		s.PanelSection = ""
+		ui.Scroll(c.Key("settings-panel-scroll")).Fill().Children(func() {
+			ui.Column(c).FillWidth().Padding(12).Gap(10).Children(func() {
+				renderPanelHeader(c, s, b, p, cb)
+				renderPanelGroups(c, s, b, p, cb)
+			})
+		})
+	})
+}
+
+func renderPanelHeader(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+	ui.Row(c).FillWidth().Padding(10, 12).Gap(10).AlignItems(ui.Center).Radius(theme.RadiusMD).
+		Background(p.FillTertiary).Border(1, p.BorderSubtle).Children(func() {
+		renderBotAvatar(c, s, b, 36, p)
+		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+			ui.Text(c, b.Name).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).
+				SingleLine().Ellipsis("…")
+			if b.Specialty != "" {
+				ui.Text(c, b.Specialty).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
+			}
+		})
+		if cb.OnPrepareShare != nil {
+			if uikit.ActionIcon(c.Key("panel-share-"+b.ID), icons.Share2, p, uikit.ActionIconProps{
+				BoxSize: 28, GlyphSize: 14, Title: "Share", Tooltip: "Share",
+			}).Clicked() {
+				cb.OnPrepareShare(b)
+			}
+		}
+	})
+}
+
+// renderPanelDetail is a drilled-in section: a back row, then the section's own renderer.
+func renderPanelDetail(c *ui.Context, s *State, b Bot, title string, draw func(*ui.Context, *State, Bot, theme.Palette, Callbacks), p theme.Palette, cb Callbacks) {
+	back := ui.ButtonBase(c.Key("panel-back")).FillWidth().Shrink(0).Padding(10, 12).Label("Back to settings").Cursor(ui.CursorPointer)
+	if back.Hovered() {
+		back.Background(p.FillTertiary)
+	}
+	back.Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icons.ChevronLeft).Size(14, 14).TextColor(p.TextSecondary).Shrink(0)
+			ui.Text(c, title).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
+		})
+	})
+	if back.Clicked() {
+		s.PanelSection = ""
+	}
+	theme.HDivider(c, p.BorderSubtle)
+	ui.Scroll(c.Key("settings-panel-detail")).Fill().Children(func() {
+		ui.Column(c).FillWidth().Padding(10).Gap(10).Children(func() {
+			draw(c, s, b, p, cb)
+		})
+	})
+}
+
+func renderPanelGroups(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+	d := s.Detail(b.ID)
+
+	panelGroup(c, "Agent", p, func() {
+		agent := b.Agent
+		if agent == "" {
+			agent = "none"
+		}
+		if b.Model != "" {
+			agent += " · " + b.Model
+		}
+		panelRow(c, s, "agent", icons.Bot, "Agent", agent, p)
+	})
+
+	panelGroup(c, "Permissions", p, func() {
+		mode := b.PermissionMode
+		if mode == "" {
+			mode = "default"
+		}
+		panelRow(c, s, "permissions", icons.Shield, "Permission mode", mode, p)
+		active := !b.Paused
+		panelToggleRow(c, "panel-active", "Active", &active, p, func(on bool) {
+			if cb.OnPause != nil {
+				cb.OnPause(b, !on)
+			}
+		})
+	})
+
+	panelGroup(c, "Computer", p, func() {
+		host := "This computer"
+		if b.HostID != "" && b.HostID != "local" {
+			host = b.HostID
+		}
+		panelRow(c, s, "computer", icons.Laptop, "Computer", host, p)
+		project := "Not bound"
+		if b.HomePath != "" {
+			project = filepath.Base(b.HomePath)
+		}
+		panelRow(c, s, "project", icons.FolderOpen, "Project", project, p)
+	})
+
+	panelGroup(c, "Schedule", p, func() {
+		upkeep := "Off"
+		if b.TidyUpOn {
+			every, at := b.TidyUpEvery, b.TidyUpAt
+			if every == "" {
+				every = "night"
+			}
+			if at == "" {
+				at = "03:00"
+			}
+			upkeep = strings.ToUpper(every[:1]) + every[1:] + " " + at
+		}
+		panelRow(c, s, "upkeep", icons.Moon, "Memory upkeep", upkeep, p)
+		look := "Off"
+		if b.LookAroundOn {
+			look = "On"
+		}
+		panelRow(c, s, "lookaround", icons.Eye, "Look around", look, p)
+		stale := b.ItemsStale
+		if stale == "" {
+			stale = "7"
+		}
+		if stale != "never" {
+			stale += " days"
+		}
+		panelRow(c, s, "items", icons.ListTodo, "Items stale after", stale, p)
+	})
+
+	panelGroup(c, "Soul and memory", p, func() {
+		panelRow(c, s, "soul", icons.Smile, "Soul", "SOUL.md", p)
+		panelRow(c, s, "memory", icons.Brain, "Memory", "MEMORY.md", p)
+	})
+
+	panelGroup(c, "Access", p, func() {
+		panelRow(c, s, "connectors", icons.Plug, "Connectors", countLabel(len(d.Connectors), "none"), p)
+		who := "Only you"
+		if n := len(b.Members); n > 0 {
+			who = countLabel(n, "")
+		}
+		panelRow(c, s, "whocanask", icons.Users, "Who can ask", who, p)
+		panelRow(c, s, "tools", icons.Wrench, "Tools", countLabel(len(d.Tools), "none"), p)
+		panelRow(c, s, "skills", icons.BookOpen, "Skills", "", p)
+		panelRow(c, s, "sharing", icons.Share2, "Sharing", "", p)
+	})
+
+	panelGroup(c, "Notifications", p, func() {
+		for _, n := range notificationToggles {
+			n := n
+			on := b.Notifications[n.Key]
+			panelToggleRow(c, "panel-notif-"+n.Key, n.Title, &on, p, func(v bool) {
+				if cb.OnNotification != nil {
+					cb.OnNotification(b, n.Key, v)
+				}
+			})
+		}
+	})
+}
+
+func countLabel(n int, none string) string {
+	if n == 0 {
+		return none
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+func panelGroup(c *ui.Context, title string, p theme.Palette, rows func()) {
+	ui.Column(c).FillWidth().Gap(4).Children(func() {
+		ui.Text(c, title).FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted).Padding(0, 4)
+		ui.Column(c).FillWidth().Radius(theme.RadiusMD).Background(p.BgSurface).Border(1, p.BorderSubtle).Clip().Children(rows)
+	})
+}
+
+// panelRow is a drill-in row: icon, label, current value, chevron.
+func panelRow(c *ui.Context, s *State, section string, icon *ui.SVG, label, value string, p theme.Palette) {
+	row := ui.ButtonBase(c.Key("panel-row-"+section)).FillWidth().Padding(9, 12).Label(label + " settings").Cursor(ui.CursorPointer)
+	if row.Hovered() || row.Focused() {
+		row.Background(p.FillTertiary)
+	}
+	row.Children(func() {
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icon).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
+			ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextPrimary).SingleLine().Shrink(0)
+			ui.Box(c).Grow(1)
+			if value != "" {
+				ui.Text(c, value).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
+			}
+			ui.Icon(c, icons.ChevronRight).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
+		})
+	})
+	if row.Clicked() {
+		s.PanelSection = section
+	}
+}
+
+// panelToggleRow is a label with a switch; set runs only when the switch is clicked.
+func panelToggleRow(c *ui.Context, key, label string, on *bool, p theme.Palette, set func(bool)) {
+	ui.Row(c).FillWidth().Padding(9, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextPrimary).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+		if uikit.Switch(c.Key(key), on, p, uikit.SwitchProps{Label: "Toggle " + label, Size: theme.SizeSM}) {
+			set(*on)
+		}
+	})
+}
