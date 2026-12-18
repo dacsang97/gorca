@@ -56,6 +56,29 @@ func TestAltScreen1049RestoresThePrimaryPen(t *testing.T) {
 	}
 }
 
+func TestVTEscapeIntermediates(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		row, col    int
+	}{
+		{"charset", "\x1b(Bx", 0, 1},
+		{"multiple intermediates", "\x1b$(Cx", 0, 1},
+		{"interrupting escape", "\x1b(\x1b[3;4Hx", 2, 4},
+		{"interrupting control", "a\x1b(\rx", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for split := 0; split <= len(tc.input); split++ {
+				v := newVTState(20, 4, "")
+				v.Feed([]byte(tc.input[:split]))
+				v.Feed([]byte(tc.input[split:]))
+				if g := v.primary; g.curRow != tc.row || g.curCol != tc.col {
+					t.Fatalf("split %d: cursor at %d,%d, want %d,%d", split, g.curRow, g.curCol, tc.row, tc.col)
+				}
+			}
+		})
+	}
+}
+
 func TestCSISWithParametersIsNotASave(t *testing.T) {
 	v := newVTState(20, 4, "")
 	v.Feed([]byte("\x1b[3;3H\x1b7\x1b[1;1H\x1b[1;10s\x1b8"))

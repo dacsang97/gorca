@@ -1010,6 +1010,10 @@ func (v *vtState) feedEscapeByte(b byte) {
 	}
 	switch v.escMode {
 	case 1: // Saw ESC
+		if b >= 0x20 && b <= 0x2f {
+			v.escMode = 7
+			return
+		}
 		if b == 0x1b {
 			v.escBuf = append(v.escBuf[:0], 0x1b)
 			return
@@ -1026,9 +1030,6 @@ func (v *vtState) feedEscapeByte(b byte) {
 			v.escMode = 3 // OSC
 		case 'P', '^', '_':
 			v.escMode = 5 // DCS / PM / APC
-		case '(', ')', '*', '+', '-', '.', '/', '#':
-			// 2-byte intermediate escape (e.g. ESC ( B); wait one more byte via mode 7.
-			v.escMode = 7
 		case '7':
 			v.lastGraphicRune = 0
 			v.saveCursor(v.activeGrid())
@@ -1088,9 +1089,21 @@ func (v *vtState) feedEscapeByte(b byte) {
 			v.escMode = 0
 			v.escBuf = v.escBuf[:0]
 		}
-	case 7: // Final byte of 3-byte charset escape
-		v.escMode = 0
+	case 7: // ESC intermediates (e.g. charset designation)
+		if b >= 0x20 && b <= 0x2f {
+			return
+		}
 		v.escBuf = v.escBuf[:0]
+		switch {
+		case b == 0x1b:
+			v.escMode = 1
+			v.escBuf = append(v.escBuf, b)
+		case b < 0x20:
+			v.escMode = 0
+			v.feedRune(rune(b))
+		default:
+			v.escMode = 0
+		}
 	case 2: // CSI
 		if b == 0x1b {
 			v.escMode = 1
