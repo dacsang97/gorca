@@ -1328,6 +1328,10 @@ const worktreeRemoveTimeout = 15 * time.Minute
 var autoStashReapplyConflict = regexp.MustCompile(`(?i)applying autostash resulted in conflicts|local changes are stashed, however applying them\s+resulted in conflicts|could not apply autostash`)
 
 func runGitCommand(ctx context.Context, cwd string, timeout time.Duration, args ...string) ([]byte, []byte, error) {
+	return runGitCommandWithInput(ctx, cwd, timeout, nil, args...)
+}
+
+func runGitCommandWithInput(ctx context.Context, cwd string, timeout time.Duration, input io.Reader, args ...string) ([]byte, []byte, error) {
 	gCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if !acquireGitSem(gCtx, gitGeneralSem) {
@@ -1344,6 +1348,7 @@ func runGitCommand(ctx context.Context, cwd string, timeout time.Duration, args 
 	}
 	orcad.HideConsoleWindow(cmd)
 	var stdout, stderr bytes.Buffer
+	cmd.Stdin = input
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
@@ -2191,11 +2196,22 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 		}
 		ignored := []string{}
 		if len(p.Paths) > 0 {
-			args := append([]string{"check-ignore", "--"}, p.Paths...)
-			out, _, _ := runGitCommand(ctx, w.Path, 5*time.Second, args...)
-			for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
-				if trimmed := strings.TrimSpace(line); trimmed != "" {
-					ignored = append(ignored, trimmed)
+			var input strings.Builder
+			for _, path := range p.Paths {
+				if path == "" || strings.IndexByte(path, 0) >= 0 {
+					return nil, rpcError("invalid_argument", "paths must be non-empty and cannot contain NUL"), true
+				}
+				input.WriteString(path)
+				input.WriteByte(0)
+			}
+			out, stderr, err := runGitCommandWithInput(ctx, w.Path, 15*time.Second, strings.NewReader(input.String()), "check-ignore", "-z", "--stdin")
+			var exitErr *exec.ExitError
+			if err != nil && (!errors.As(err, &exitErr) || exitErr.ExitCode() != 1) {
+				return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
+			}
+			for path := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+				if path != "" {
+					ignored = append(ignored, path)
 				}
 			}
 		}
