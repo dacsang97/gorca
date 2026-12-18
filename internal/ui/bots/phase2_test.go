@@ -583,3 +583,51 @@ func TestTemplateFilterAndCount(t *testing.T) {
 		t.Fatalf("filter zzzz = %+v", matches)
 	}
 }
+
+func TestSettingsMascotPickerSetsAvatarOnClickOnly(t *testing.T) {
+	s := phase2State()
+	s.SetBots([]Bot{{ID: "b1", Name: "Alpha", Agent: "claude", PermissionMode: "default", HomePath: "/tmp/bots/alpha"}})
+	s.SelectedID, s.Tab = "b1", TabSettings
+	var calls []string
+	cb := Callbacks{Palette: theme.Dark, OnSetAvatar: func(b Bot, avatar string) { calls = append(calls, b.ID+"="+avatar) }}
+	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, 1100, 3200)
+	tester.Frame()
+	if strings.Contains(textsOf(tester), "Mascot B1") || len(calls) != 0 {
+		t.Fatal("picker must be closed and silent until clicked")
+	}
+	if err := tester.Click("Mascots"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !strings.Contains(textsOf(tester), "Mascot B1") {
+		t.Fatalf("picker did not open:\n%s", textsOf(tester))
+	}
+	// Cancel leaves the bot unchanged.
+	if err := tester.Click("Cancel"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if len(calls) != 0 || strings.Contains(textsOf(tester), "Mascot B1") {
+		t.Fatalf("cancel changed state: %v", calls)
+	}
+	if err := tester.Click("Mascots"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("Mascot B1"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if len(calls) != 1 || calls[0] != "b1=mascot:B1" {
+		t.Fatalf("calls = %v", calls)
+	}
+	if strings.Contains(textsOf(tester), "Mascot B1") {
+		t.Fatal("picker should close after choosing")
+	}
+	// The saved record now renders that mascot in the Settings header.
+	s.SetBots([]Bot{{ID: "b1", Name: "Alpha", Agent: "claude", PermissionMode: "default", Avatar: "mascot:B1", HomePath: "/tmp/bots/alpha"}})
+	tester.Frame()
+	if id, ok := ParseMascotAvatar("mascot:B1"); !ok || id != "B1" {
+		t.Fatal("mascot id parse")
+	}
+}

@@ -60,7 +60,9 @@ type Callbacks struct {
 	OnRevealHome       func(bot Bot)
 	OnOpenHome         func(bot Bot)
 	OnUploadAvatar     func(bot Bot)
-	OnSetPurpose       func(bot Bot, purpose string)
+	// OnSetAvatar stores a built-in mascot as the bot's picture ("mascot:<id>").
+	OnSetAvatar  func(bot Bot, avatar string)
+	OnSetPurpose func(bot Bot, purpose string)
 
 	// Connectors tab callbacks (phase 3). Writes fire only from clicks, never on render.
 	OnConnectorAddOpen func(bot Bot, open bool)

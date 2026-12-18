@@ -372,38 +372,39 @@ type State struct {
 	Editing        string            // "SOUL.md" or "MEMORY.md" while its editor is open
 
 	// Phase 2: New bot dialog, templates, avatar, import wizard, delete confirm.
-	NewBotOpen        bool
-	NewBot            NewBotDraft
-	NewBotErr         string
-	NewBotBusy        bool
-	NewBotAvatar      ui.ImageSource // decoded preview of the chosen picture
-	NewBotMascotOpen  bool
-	TemplateOpen      bool
-	Templates         []BotTemplateGroup
-	TemplatesErr      string
-	TemplateQuery     string
-	TemplateCategory  string // "" means All
-	TemplateSelected  string // selected template id (remembered between opens)
-	TemplateInPlace   bool   // narrow layout: detail replaces the list
-	TemplateFromLink  bool
-	TemplateLinkDraft string
-	TemplateLinkErr   string
-	Suggested         []BotTemplate // flat ranked results from bots.templates.suggest
-	ImportOpen        bool
-	ImportStep        int // 0 sources, 1 plan, 2 done
-	ImportSources     []ImportSource
-	ImportErr         string
-	ImportBusy        bool
-	ImportPick        ImportPick
-	ImportName        string
-	ImportResult      ImportResult
-	DeleteConfirmOpen bool
-	DeleteTargetID    string
-	DeleteFolder      bool
-	DeleteBusy        bool
-	PurposeDraft      string
-	PurposeDraftFor   string
-	Avatars           map[string]ui.ImageSource // bot id -> decoded avatar.png
+	NewBotOpen         bool
+	NewBot             NewBotDraft
+	NewBotErr          string
+	NewBotBusy         bool
+	NewBotAvatar       ui.ImageSource // decoded preview of the chosen picture
+	NewBotMascotOpen   bool
+	TemplateOpen       bool
+	Templates          []BotTemplateGroup
+	TemplatesErr       string
+	TemplateQuery      string
+	TemplateCategory   string // "" means All
+	TemplateSelected   string // selected template id (remembered between opens)
+	TemplateInPlace    bool   // narrow layout: detail replaces the list
+	TemplateFromLink   bool
+	TemplateLinkDraft  string
+	TemplateLinkErr    string
+	Suggested          []BotTemplate // flat ranked results from bots.templates.suggest
+	ImportOpen         bool
+	ImportStep         int // 0 sources, 1 plan, 2 done
+	ImportSources      []ImportSource
+	ImportErr          string
+	ImportBusy         bool
+	ImportPick         ImportPick
+	ImportName         string
+	ImportResult       ImportResult
+	DeleteConfirmOpen  bool
+	DeleteTargetID     string
+	DeleteFolder       bool
+	DeleteBusy         bool
+	PurposeDraft       string
+	SettingsMascotOpen bool
+	PurposeDraftFor    string
+	Avatars            map[string]ui.ImageSource // bot id -> decoded avatar.png
 
 	// Connectors tab (phase 3): add-dialog state and per-service draft inputs (never secrets shown).
 	AddConnectorOpen bool
