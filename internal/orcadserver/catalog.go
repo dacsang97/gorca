@@ -398,7 +398,7 @@ func (c catalog) listWorktrees(ctx context.Context, repoSelector string, limit i
 			rows = append(rows, sharedFolderRows(repo, ws, activeWT)...)
 			continue
 		}
-		data, gitOK := runGitWorktreeListPorcelain(ctx, repo.Path)
+		data, gitOK, changed := runGitWorktreeListPorcelain(ctx, repo.Path)
 		if !gitOK {
 			if ctx.Err() != nil {
 				return worktreeList{}, rpcError("runtime_error", "Worktree scan canceled")
@@ -413,6 +413,9 @@ func (c catalog) listWorktrees(ctx context.Context, repoSelector string, limit i
 		}
 		rows = append(rows, parsedRows...)
 		rows = append(rows, sharedFolderRows(repo, ws, activeWT)...)
+		if changed && c.server != nil {
+			c.server.emitWorktreesChanged(repo.ID)
+		}
 	}
 
 	// Include top-level folderWorkspaces when listing all worktrees.
@@ -498,24 +501,47 @@ func invalidateWorktreeCache(repoPath string) {
 	wtPorcelainMu.Unlock()
 }
 
-func runGitWorktreeListPorcelain(ctx context.Context, repoPath string) ([]byte, bool) {
+func sameWorktreePaths(a, b []byte) bool {
+	nextPath := func(data *[]byte) []byte {
+		for len(*data) > 0 {
+			var field []byte
+			field, *data, _ = bytes.Cut(*data, []byte{0})
+			if path, ok := bytes.CutPrefix(field, []byte("worktree ")); ok {
+				return path
+			}
+		}
+		return nil
+	}
+	for {
+		left, right := nextPath(&a), nextPath(&b)
+		if !bytes.Equal(left, right) {
+			return false
+		}
+		if left == nil {
+			return true
+		}
+	}
+}
+
+func runGitWorktreeListPorcelain(ctx context.Context, repoPath string) ([]byte, bool, bool) {
 	cleanPath := filepath.Clean(repoPath)
 	headMT, wtMT := gitWorktreeCacheStamps(cleanPath)
 	curGen := gitWatchGen.Load()
 	now := time.Now()
 	wtPorcelainMu.Lock()
-	if entry, ok := wtPorcelainCache[cleanPath]; ok &&
+	entry, cached := wtPorcelainCache[cleanPath]
+	if cached &&
 		entry.watchGen == curGen &&
 		entry.headMtime == headMT &&
 		entry.wtMtime == wtMT &&
 		now.Before(entry.expiresAt) {
 		wtPorcelainMu.Unlock()
-		return entry.data, true
+		return entry.data, true, false
 	}
 	wtPorcelainMu.Unlock()
 
 	if !acquireGitSem(ctx, gitGeneralSem) {
-		return nil, false
+		return nil, false, false
 	}
 	defer func() { <-gitGeneralSem }()
 
@@ -532,12 +558,20 @@ func runGitWorktreeListPorcelain(ctx context.Context, repoPath string) ([]byte, 
 		orcad.HideConsoleWindow(gitCmd2)
 		plain, err2 := gitCmd2.Output()
 		if err2 != nil {
-			return nil, false
+			return nil, false, false
 		}
 		normalized := bytes.ReplaceAll(plain, []byte("\r\n"), []byte("\n"))
 		data = bytes.ReplaceAll(normalized, []byte("\n"), []byte{0})
 	}
 	wtPorcelainMu.Lock()
+	current, exists := wtPorcelainCache[cleanPath]
+	// A concurrent scan or explicit invalidation owns publication if it
+	// replaced the entry while Git was running.
+	if exists != cached || current.expiresAt != entry.expiresAt {
+		wtPorcelainMu.Unlock()
+		return data, true, false
+	}
+	changed := cached && !bytes.Equal(entry.data, data) && !sameWorktreePaths(entry.data, data)
 	if len(wtPorcelainCache) > 64 {
 		clear(wtPorcelainCache)
 	}
@@ -549,7 +583,7 @@ func runGitWorktreeListPorcelain(ctx context.Context, repoPath string) ([]byte, 
 		expiresAt: time.Now().Add(3 * time.Second),
 	}
 	wtPorcelainMu.Unlock()
-	return data, true
+	return data, true, changed
 }
 
 func (c catalog) resolveWorktree(ctx context.Context, selector string) (orcarpc.WorktreeInfo, *orcarpc.RPCError) {
