@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -225,22 +226,37 @@ func IsTailnetIPv4(ip net.IP) bool {
 	return v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127
 }
 
-// DetectTailscaleIPv4 inspects local network interfaces and returns the first
-// active Tailscale IPv4 address (100.64.0.0/10), or "" if Tailscale is not active.
+var tailscaleIPv6Prefix = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+
+// DetectTailscaleIPv4 returns the first CGNAT IPv4 address on an active
+// adapter identified as Tailscale, or "" if no such adapter is found.
 func DetectTailscaleIPv4() string {
-	return detectInterfaceIPv4(IsTailnetIPv4)
+	return detectInterfaceIPv4(tailscaleInterfaceIPv4)
+}
+
+func tailscaleInterfaceIPv4(name string, addrs []net.Addr) string {
+	if len(name) >= len("tailscale") && strings.EqualFold(name[:len("tailscale")], "tailscale") {
+		return firstInterfaceIPv4(addrs, IsTailnetIPv4)
+	}
+	// macOS Network Extensions share utun names. The Tailscale IPv6 prefix
+	// distinguishes them from other VPNs that also use CGNAT IPv4.
+	for _, addr := range addrs {
+		if ip, ok := netip.AddrFromSlice(interfaceIP(addr)); ok && tailscaleIPv6Prefix.Contains(ip) {
+			return firstInterfaceIPv4(addrs, IsTailnetIPv4)
+		}
+	}
+	return ""
 }
 
 // DetectPrivateLANIPv4 inspects local network interfaces and returns the first
 // active RFC1918 private LAN IPv4 address (10/8, 172.16/12, 192.168/16), or "".
 func DetectPrivateLANIPv4() string {
-	return detectInterfaceIPv4(func(ip net.IP) bool {
-		v4 := ip.To4()
-		return v4 != nil && v4.IsPrivate()
+	return detectInterfaceIPv4(func(_ string, addrs []net.Addr) string {
+		return firstInterfaceIPv4(addrs, net.IP.IsPrivate)
 	})
 }
 
-func detectInterfaceIPv4(match func(net.IP) bool) string {
+func detectInterfaceIPv4(selectIPv4 func(string, []net.Addr) string) string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""
@@ -253,20 +269,31 @@ func detectInterfaceIPv4(match func(net.IP) bool) string {
 		if err != nil {
 			continue
 		}
-		for _, addr := range addrs {
-			var ip net.IP
-			switch v := addr.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			}
-			if match(ip) {
-				return ip.To4().String()
-			}
+		if ip := selectIPv4(iface.Name, addrs); ip != "" {
+			return ip
 		}
 	}
 	return ""
+}
+
+func firstInterfaceIPv4(addrs []net.Addr, match func(net.IP) bool) string {
+	for _, addr := range addrs {
+		if ip := interfaceIP(addr).To4(); ip != nil && match(ip) {
+			return ip.String()
+		}
+	}
+	return ""
+}
+
+func interfaceIP(addr net.Addr) net.IP {
+	switch addr := addr.(type) {
+	case *net.IPNet:
+		return addr.IP
+	case *net.IPAddr:
+		return addr.IP
+	default:
+		return nil
+	}
 }
 
 const NativeManifestFileName = "gorca-native-manifest.json"
