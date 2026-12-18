@@ -631,6 +631,10 @@ func parseTerminalInputPath(raw string) (cleaned string, isFileURI bool, rejecte
 		if unesc, uErr := url.PathUnescape(p); uErr == nil {
 			p = unesc
 		}
+		// A local authority can still disguise a network path on Windows.
+		if len(p) >= 2 && (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\') {
+			return "", true, true
+		}
 		if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
 			p = p[1:]
 		}
