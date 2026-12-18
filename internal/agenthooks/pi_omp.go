@@ -19,10 +19,15 @@ func piAgentDir(provider, homeDir string) string {
 		if env := strings.TrimSpace(os.Getenv("OMP_CODING_AGENT_DIR")); env != "" && filepath.IsAbs(env) {
 			return env
 		}
-		return filepath.Join(homeDir, ".omp", "agent")
 	}
 	if env := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR")); env != "" && filepath.IsAbs(env) {
 		return env
+	}
+	if provider == ProviderOmp {
+		if configDir := os.Getenv("PI_CONFIG_DIR"); configDir != "" {
+			return filepath.Join(homeDir, configDir, "agent")
+		}
+		return filepath.Join(homeDir, ".omp", "agent")
 	}
 	return filepath.Join(homeDir, ".pi", "agent")
 }
