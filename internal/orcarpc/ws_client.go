@@ -65,6 +65,7 @@ type wsStreamSub struct {
 	params any
 	events chan json.RawMessage
 	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 // WSClient implements Orca's single-mode E2EE v2 (aes-256-gcm) WebSocket transport.
@@ -158,9 +159,8 @@ func (c *WSClient) Close() error {
 		close(p.ch)
 		delete(c.pending, id)
 	}
-	for id, s := range c.subs {
-		close(s.events)
-		delete(c.subs, id)
+	for id := range c.subs {
+		c.removeSubscriptionLocked(id)
 	}
 	c.mu.Unlock()
 	if conn != nil {
@@ -659,8 +659,7 @@ func (c *WSClient) dispatchText(plaintext string) {
 		}
 		if !resp.Streaming && (!resp.OK || len(resp.Result) == 0 || isStreamEndResult(resp.Result)) {
 			// Stream terminated by server.
-			delete(c.subs, resp.ID)
-			close(sub.events)
+			c.removeSubscriptionLocked(resp.ID)
 		}
 		c.mu.Unlock()
 		return
@@ -818,6 +817,14 @@ func (c *WSClient) Call(ctx context.Context, method string, params any, out any)
 	}
 }
 
+func (c *WSClient) removeSubscriptionLocked(id string) {
+	if sub := c.subs[id]; sub != nil {
+		delete(c.subs, id)
+		sub.cancel()
+		close(sub.events)
+	}
+}
+
 // Subscribe opens a streaming RPC over E2EE v2 WS and returns a channel of raw JSON events.
 // Subscriptions automatically replay after WS reconnects until ctx is canceled.
 func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-chan json.RawMessage, error) {
@@ -839,6 +846,7 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 		params: params,
 		events: make(chan json.RawMessage, 256),
 		ctx:    subCtx,
+		cancel: cancel,
 	}
 
 	c.mu.Lock()
@@ -854,9 +862,8 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 	writeDone, err := c.enqueueWrite(ctx, wsWriteItem{text: string(b), errCh: errCh, callCtx: subCtx})
 	if err != nil {
 		c.mu.Lock()
-		delete(c.subs, id)
+		c.removeSubscriptionLocked(id)
 		c.mu.Unlock()
-		cancel()
 		return nil, err
 	}
 	// A writer that stops before sending never reports back. The
@@ -870,19 +877,15 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 	}
 	if werr != nil {
 		c.mu.Lock()
-		delete(c.subs, id)
+		c.removeSubscriptionLocked(id)
 		c.mu.Unlock()
-		cancel()
 		return nil, fmt.Errorf("orcarpc/ws: send subscribe %s: %w", method, werr)
 	}
 
 	go func() {
 		<-subCtx.Done()
 		c.mu.Lock()
-		if c.subs[id] == sub {
-			delete(c.subs, id)
-			close(sub.events)
-		}
+		c.removeSubscriptionLocked(id)
 		c.mu.Unlock()
 	}()
 
