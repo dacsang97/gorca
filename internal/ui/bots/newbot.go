@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
@@ -37,19 +38,53 @@ func renderNewBotModal(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 }
 
 func renderNewBotFields(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	// Picture
+	// Picture: a preset Orca mascot carousel/grid or an uploaded image.
 	ui.Row(c).FillWidth().Gap(12).AlignItems(ui.Center).Children(func() {
 		renderNewBotAvatar(c, s, 48, p)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if uikit.Button(c.Key("newbot-pick-picture"), "Choose picture", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() && cb.OnPickNewBotAvatar != nil {
+			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
+				label := "Mascots"
+				if s.NewBotMascotOpen {
+					label = "Hide mascots"
+				}
+				if uikit.Button(c.Key("newbot-toggle-mascots"), label, p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).Clicked() {
+					s.NewBotMascotOpen = !s.NewBotMascotOpen
+				}
+				if uikit.Button(c.Key("newbot-pick-picture"), "Choose picture", p, uikit.ButtonProps{Variant: uikit.BtnDefault, Size: theme.SizeSM}).Clicked() && cb.OnPickNewBotAvatar != nil {
 					cb.OnPickNewBotAvatar()
 				}
 				ui.Text(c, newBotPictureNote(s.NewBot)).FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
 			})
-			ui.Text(c, "PNG, JPEG or WebP, up to 2 MB. Cropped square when saved.").FontSize(theme.FontXS).TextColor(p.TextMuted)
+			ui.Text(c, "Pick a mascot below, or upload a PNG, JPEG or WebP up to 2 MB (cropped square when saved).").FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
 		})
 	})
+	if s.NewBotMascotOpen {
+		ui.Column(c).FillWidth().Padding(8, 10).Radius(theme.RadiusMD).Background(p.BgSurface).
+			Border(1, p.BorderSubtle).Gap(6).Children(func() {
+			ui.Text(c, "Choose a mascot").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted)
+			ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
+				for _, id := range PickableMascotIDs {
+					id := id
+					selected := s.NewBot.Avatar == "mascot:"+id
+					btn := ui.ButtonBase(c.Key("newbot-mascot-"+id)).Size(36, 36).Radius(8).
+						Label("Mascot " + id).Cursor(ui.CursorPointer)
+					if selected {
+						btn.Border(2, p.Accent).Padding(2)
+					}
+					btn.Children(func() {
+						if !renderMascotTile(c, id, 32, 7, p) {
+							ui.Icon(c, icons.Bot).Size(18, 18).TextColor(p.TextMuted)
+						}
+					})
+					if btn.Clicked() {
+						s.NewBot.Avatar = "mascot:" + id
+						s.NewBot.AvatarBase64 = ""
+						s.NewBotAvatar = nil
+					}
+				}
+			})
+		})
+	}
 
 	// Name
 	uikit.Input(c.Key("newbot-name"), &s.NewBot.Name, p, uikit.InputProps{
@@ -82,6 +117,57 @@ func renderNewBotFields(c *ui.Context, s *State, p theme.Palette, cb Callbacks) 
 		ui.Text(c, tpl.Line).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
 		if tpl.NeedsSetup != "" {
 			ui.Text(c, "Needs setup: "+tpl.NeedsSetup).FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+		}
+		if len(tpl.Skills) > 0 || len(tpl.Schedules) > 0 || len(tpl.Events) > 0 || len(tpl.Connectors) > 0 {
+			ui.Column(c).FillWidth().Padding(8, 10).Radius(theme.RadiusMD).Background(p.BgSurface).
+				Border(1, p.BorderSubtle).Gap(5).Children(func() {
+				ui.Text(c, "Comes with").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted)
+				for _, sk := range tpl.Skills {
+					sk := sk
+					on := newBotSkillKept(s.NewBot, sk)
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							ui.Text(c, sk).FontSize(theme.FontSM).TextColor(p.TextPrimary).SingleLine()
+							if line := templateSkillLines[sk]; line != "" {
+								ui.Text(c, line).FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+							}
+						})
+						if uikit.Switch(c.Key("newbot-skill-"+sk), &on, p, uikit.SwitchProps{Label: "Keep " + sk}) {
+							setNewBotSkill(s, *tpl, sk, on)
+						}
+					})
+				}
+				for _, sc := range tpl.Schedules {
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, icons.Clock).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
+						ui.Text(c, sc.When+" · "+sc.What).FontSize(theme.FontXS).TextColor(p.TextSecondary).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+						ui.Text(c, "Off").FontSize(theme.FontXS).TextColor(p.TextMuted).Shrink(0)
+					})
+				}
+				for _, ev := range tpl.Events {
+					trigger, action := splitTemplateEvent(ev.Name)
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, icons.Zap).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
+						ui.Text(c, trigger).FontSize(theme.FontXS).TextColor(p.TextSecondary).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+						if action != "" {
+							ui.Text(c, action).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
+						}
+						ui.Text(c, "First chat").FontSize(theme.FontXS).TextColor(p.TextMuted).Shrink(0)
+					})
+				}
+				if len(tpl.Connectors) > 0 {
+					names := make([]string, 0, len(tpl.Connectors))
+					for _, kind := range tpl.Connectors {
+						names = append(names, connectorName(kind))
+					}
+					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, icons.Plug).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
+						ui.Text(c, strings.Join(names, ", ")).FontSize(theme.FontXS).TextColor(p.TextSecondary).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
+						ui.Text(c, "Set up in first chat").FontSize(theme.FontXS).TextColor(p.TextMuted).Shrink(0)
+					})
+				}
+				ui.Text(c, "Schedules start turned off. Automations and connectors are set up in its first chat.").FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+			})
 		}
 	}
 
@@ -169,11 +255,69 @@ func newBotPictureNote(d NewBotDraft) string {
 	case d.AvatarBase64 != "":
 		return "Picture ready — uploaded when you create the bot"
 	case strings.HasPrefix(d.Avatar, "mascot:"):
-		return "Picture: " + strings.TrimPrefix(d.Avatar, "mascot:")
+		id := strings.TrimPrefix(d.Avatar, "mascot:")
+		if idx := indexOfMascot(id); idx >= 0 {
+			return fmt.Sprintf("Mascot %d of %d", idx+1, len(PickableMascotIDs))
+		}
+		return "Mascot " + id
 	case d.Avatar != "":
 		return "Picture: " + d.Avatar
 	}
 	return "No picture yet"
+}
+
+func indexOfMascot(id string) int {
+	for i, m := range PickableMascotIDs {
+		if m == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func newBotSkillKept(d NewBotDraft, skill string) bool {
+	if d.Skills == nil {
+		return true
+	}
+	for _, sk := range d.Skills {
+		if sk == skill {
+			return true
+		}
+	}
+	return false
+}
+
+func setNewBotSkill(s *State, tpl BotTemplate, skill string, on bool) {
+	cur := s.NewBot.Skills
+	if cur == nil {
+		cur = append([]string{}, tpl.Skills...)
+	}
+	out := make([]string, 0, len(cur)+1)
+	for _, sk := range cur {
+		if sk != skill {
+			out = append(out, sk)
+		}
+	}
+	if on {
+		// Keep the template's order.
+		ordered := make([]string, 0, len(out)+1)
+		for _, sk := range tpl.Skills {
+			if sk == skill || containsString(out, sk) {
+				ordered = append(ordered, sk)
+			}
+		}
+		out = ordered
+	}
+	s.NewBot.Skills = out
+}
+
+func containsString(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }
 
 func permLabel(mode string) string {

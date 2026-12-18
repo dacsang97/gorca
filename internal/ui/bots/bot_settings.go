@@ -19,7 +19,32 @@ var staleDays = []string{"3", "7", "14", "30", "never"}
 // permission mode the choices do not offer stays visible read-only and is never written on render.
 func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	page(c, func() {
-		uikit.SectionGroup(c, "Bot", "", p, func() {
+		// Header card: mascot/uploaded picture, name, purpose and share action.
+		ui.Column(c).FillWidth().Padding(12, 14).Radius(theme.RadiusMD).Background(p.FillTertiary).
+			Border(1, p.BorderSubtle).Children(func() {
+			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+				renderBotAvatar(c, s, b, 36, p)
+				ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+					ui.Text(c, b.Name).FontSize(theme.FontBase + 1).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).
+						SingleLine().Ellipsis("…")
+					if b.Specialty != "" {
+						ui.Text(c, b.Specialty).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
+					}
+				})
+				if cb.OnPrepareShare != nil {
+					if uikit.ActionIcon(c.Key("settings-share-"+b.ID), icons.Share2, p, uikit.ActionIconProps{
+						BoxSize: 28, GlyphSize: 14, Title: "Share", Tooltip: "Share",
+					}).Clicked() {
+						cb.OnPrepareShare(b)
+					}
+				} else {
+					uikit.Button(c.Key("settings-share-"+b.ID), "Share", p, uikit.ButtonProps{
+						Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.Share2,
+					})
+				}
+			})
+		})
+		uikit.SectionGroup(c, "General", "", p, func() {
 			uikit.SettingRow(c, "Name", "", nil, p, func() {
 				ui.Box(c).Width(220).Children(func() {
 					uikit.Input(c.Key("bot-name"), &s.NameDraft, p, uikit.InputProps{Label: "Bot name"})
@@ -44,6 +69,8 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 					cb.OnUploadAvatar(b)
 				}
 			})
+		})
+		uikit.SectionGroup(c, "Agent", "", p, func() {
 			// Agent choices come from bots.agentChoices. A stored value the choices do not offer
 			// stays selected read-only; only a click on another option writes it.
 			agentOpts := s.AgentOptions(b)
@@ -85,6 +112,8 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 					cb.OnSetModel(b, strings.TrimSpace(s.ModelDraft), b.Effort)
 				}
 			})
+		})
+		uikit.SectionGroup(c, "Permissions", "", p, func() {
 			modeOpts := s.PermissionModesFor(b.Agent)
 			modeValues := append([]string(nil), modeOpts...)
 			modeLabels := append([]string(nil), modeOpts...)
@@ -106,10 +135,23 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 				cb.OnSetPermMode(b, modeValues[pickedMode])
 			}
 			paused := b.Paused
-			uikit.SettingRow(c, "Paused", "A paused bot takes no mail, automation or event.", nil, p, func() {
+			uikit.SettingRow(c, "Active", "Paused bots take no mail, automation or event.", nil, p, func() {
 				if uikit.Switch(c.Key("bot-paused"), &paused, p, uikit.SwitchProps{Label: "Toggle paused"}) && cb.OnPause != nil {
 					cb.OnPause(b, paused)
 				}
+			})
+		})
+		uikit.SectionGroup(c, "Computer", "", p, func() {
+			hostLabel := "This computer"
+			if b.HostID != "" && b.HostID != "local" {
+				hostLabel = b.HostID
+			}
+			detail := "The computer this bot's home folder and agents run on."
+			if b.HostID == "" || b.HostID == "local" {
+				detail = "This computer. Its home folder and agents run here."
+			}
+			uikit.SettingRow(c, "Computer", detail, icons.Laptop, p, func() {
+				uikit.Tag(c, hostLabel, p, uikit.TagProps{Tone: uikit.ToneNeutral})
 			})
 		})
 

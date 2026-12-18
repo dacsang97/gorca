@@ -3,6 +3,7 @@ package bots
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -178,16 +179,24 @@ func renderSidebarBotRow(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 	} else if row.Hovered() {
 		row.Background(p.FillTertiary)
 	}
+	preview, at := botLatestActivity(s, b)
 	row.Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			renderBotAvatar(c, s, b, 26, p)
+			renderBotAvatar(c, s, b, 30, p)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-				if p6.RenameBotID == b.ID {
-					uikit.Input(c.Key("bot-inline-rename-"+b.ID), &p6.RenameBotDraft, p, uikit.InputProps{Label: "Bot name"})
-				} else {
-					ui.Text(c, b.Name).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).
-						SingleLine().MinWidth(0).Ellipsis("…")
-				}
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					if p6.RenameBotID == b.ID {
+						ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+							uikit.Input(c.Key("bot-inline-rename-"+b.ID), &p6.RenameBotDraft, p, uikit.InputProps{Label: "Bot name"})
+						})
+					} else {
+						ui.Text(c, b.Name).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).
+							SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+					}
+					if age := shortTimeAgo(at); age != "" {
+						ui.Text(c, age).FontSize(theme.FontXS).TextColor(p.TextMuted).Shrink(0).FontFeatures("tnum").SingleLine()
+					}
+				})
 				sub := b.Agent
 				if b.Paused {
 					sub += " · paused"
@@ -195,7 +204,10 @@ func renderSidebarBotRow(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 				if b.HostID != "" && b.HostID != "local" {
 					sub += " · " + b.HostID
 				}
-				ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
+				if preview != "" && preview != b.Agent {
+					sub += " · " + preview
+				}
+				ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
 			})
 			if b.UsageStop != nil {
 				uikit.Tag(c, "Usage limit", p, uikit.TagProps{Tone: uikit.ToneWarning})
@@ -283,6 +295,58 @@ func renderSidebarBotRow(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 	renderBotChatTree(c, s, b, p, cb)
 }
 
+// botLatestActivity returns the newest chat preview and its timestamp, falling back to the bot's
+// purpose, so a sidebar row carries a one-line recent activity.
+func botLatestActivity(s *State, b Bot) (string, int64) {
+	var preview string
+	var at int64
+	for _, ch := range s.Detail(b.ID).ChatTree.Chats {
+		if ch.LastActiveAt > at {
+			at = ch.LastActiveAt
+			preview = ch.Preview
+			if preview == "" {
+				preview = ch.Title
+			}
+		}
+	}
+	if preview == "" {
+		preview = b.Specialty
+	}
+	return preview, at
+}
+
+// shortTimeAgo formats a last-active timestamp compactly for a sidebar row ("now", "5m", "3h", "2d").
+func shortTimeAgo(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	diff := time.Now().UnixMilli() - ms
+	if diff < 0 {
+		return "now"
+	}
+	switch {
+	case diff < int64(time.Minute/time.Millisecond):
+		return "now"
+	case diff < int64(time.Hour/time.Millisecond):
+		return fmt.Sprintf("%dm", diff/int64(time.Minute/time.Millisecond))
+	case diff < int64(24*time.Hour/time.Millisecond):
+		return fmt.Sprintf("%dh", diff/int64(time.Hour/time.Millisecond))
+	default:
+		return fmt.Sprintf("%dd", diff/int64(24*time.Hour/time.Millisecond))
+	}
+}
+
+func chatOriginIcon(ch ChatTreeChat) *ui.SVG {
+	switch ch.Origin {
+	case "automation":
+		return icons.Clock
+	case "connector", "slack", "telegram", "discord", "github", "linear":
+		return icons.Plug
+	default:
+		return icons.MessageSquare
+	}
+}
+
 // renderBotChatTree draws the bot's chats and the workers under each chat, then a New chat row.
 func renderBotChatTree(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	p6 := s.Phase6()
@@ -317,9 +381,13 @@ func renderBotChatTree(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callb
 			if row.Hovered() {
 				row.Background(p.FillTertiary)
 			}
+			if ch.Origin == "home" && b.ID == s.SelectedID {
+				row.Background(p.FillTertiary)
+			}
 			row.Children(func() {
 				ui.Column(c).FillWidth().Gap(1).Children(func() {
-					ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, chatOriginIcon(ch)).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
 						ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 						if ch.Unseen || ch.Unread {
 							uikit.Tag(c, "New", p, uikit.TagProps{Tone: uikit.ToneAccent, Round: true})
@@ -347,13 +415,14 @@ func renderBotChatTree(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callb
 				if wlabel == "" {
 					wlabel = "Worker"
 				}
-				wr := ui.ButtonBase(c.Key("bot-worker-"+b.ID+"-"+w.Key)).FillWidth().Padding(3, 10).Radius(theme.RadiusXS).
+				wr := ui.ButtonBase(c.Key("bot-worker-"+b.ID+"-"+w.Key)).FillWidth().Padding(3, 14, 3, 18).Radius(theme.RadiusXS).
 					Label(wlabel).Cursor(ui.CursorPointer)
 				if wr.Hovered() {
 					wr.Background(p.FillTertiary)
 				}
 				wr.Children(func() {
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).FillWidth().Gap(5).AlignItems(ui.Center).Children(func() {
+						ui.Icon(c, icons.Branch).Size(11, 11).TextColor(p.TextMuted).Shrink(0)
 						ui.Text(c, wlabel).FontSize(theme.FontXS + 0.5).TextColor(p.TextSecondary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 						wstate := w.State
 						if wstate == "" {

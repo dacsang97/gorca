@@ -377,10 +377,17 @@ type State struct {
 	NewBotErr         string
 	NewBotBusy        bool
 	NewBotAvatar      ui.ImageSource // decoded preview of the chosen picture
+	NewBotMascotOpen  bool
 	TemplateOpen      bool
 	Templates         []BotTemplateGroup
 	TemplatesErr      string
 	TemplateQuery     string
+	TemplateCategory  string // "" means All
+	TemplateSelected  string // selected template id (remembered between opens)
+	TemplateInPlace   bool   // narrow layout: detail replaces the list
+	TemplateFromLink  bool
+	TemplateLinkDraft string
+	TemplateLinkErr   string
 	Suggested         []BotTemplate // flat ranked results from bots.templates.suggest
 	ImportOpen        bool
 	ImportStep        int // 0 sources, 1 plan, 2 done
@@ -452,25 +459,49 @@ type NewBotDraft struct {
 	Agent          string
 	PermissionMode string
 	TemplateID     string
-	Avatar         string // mascot:<id>, an emoji or ""
-	AvatarBase64   string // chosen picture, uploaded once the bot exists
+	Watches        string
+	Does           string
+	Reports        string
+	Skills         []string // template skills the owner kept (empty when not from a template)
+	Avatar         string   // mascot:<id>, an emoji or ""
+	AvatarBase64   string   // chosen picture, uploaded once the bot exists
+}
+
+// BotTemplateSchedule is one schedule a template suggests, made turned off.
+type BotTemplateSchedule struct {
+	ID     string `json:"id"`
+	When   string `json:"when"`
+	What   string `json:"what"`
+	RRule  string `json:"rrule"`
+	Prompt string `json:"prompt"`
+}
+
+// BotTemplateEvent is an event automation a template offers in its first chat.
+type BotTemplateEvent struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	Event  string `json:"event"`
+	Prompt string `json:"prompt"`
 }
 
 // BotTemplate is one entry of bots.templates.list / suggest.
 type BotTemplate struct {
-	ID         string   `json:"id"`
-	Category   string   `json:"category"`
-	Name       string   `json:"name"`
-	Line       string   `json:"line"`
-	FirstChat  string   `json:"firstChat"`
-	Mascot     string   `json:"mascot"`
-	Watches    string   `json:"watches"`
-	Does       string   `json:"does"`
-	Reports    string   `json:"reports"`
-	Connectors []string `json:"connectors"`
-	Skills     []string `json:"skills"`
-	NeedsSetup string   `json:"needsSetup"`
-	Example    []string `json:"example"`
+	ID         string                `json:"id"`
+	Category   string                `json:"category"`
+	Name       string                `json:"name"`
+	Line       string                `json:"line"`
+	FirstChat  string                `json:"firstChat"`
+	Mascot     string                `json:"mascot"`
+	Watches    string                `json:"watches"`
+	Does       string                `json:"does"`
+	Reports    string                `json:"reports"`
+	Connectors []string              `json:"connectors"`
+	Schedules  []BotTemplateSchedule `json:"schedules"`
+	Events     []BotTemplateEvent    `json:"events"`
+	Skills     []string              `json:"skills"`
+	NeedsSetup string                `json:"needsSetup"`
+	Example    []string              `json:"example"`
 }
 
 // BotTemplateGroup is one category of the template gallery.
@@ -598,17 +629,23 @@ func (s *State) OpenNewBot() {
 			perm = modes[0]
 		}
 	}
-	s.NewBot = NewBotDraft{HostID: "local", Agent: agent, PermissionMode: perm}
+	s.NewBot = NewBotDraft{HostID: "local", Agent: agent, PermissionMode: perm, Avatar: "mascot:" + PickableMascotIDs[0]}
 	s.NewBotErr, s.NewBotBusy, s.NewBotAvatar = "", false, nil
+	s.NewBotMascotOpen = false
 	s.NewBotOpen = true
 	s.TemplateQuery, s.Suggested = "", nil
+	s.TemplateCategory, s.TemplateInPlace = "", false
+	s.TemplateFromLink, s.TemplateLinkDraft, s.TemplateLinkErr = false, "", ""
 }
 
 // ResetNewBot clears the draft once the bot was created or the dialog closed.
 func (s *State) ResetNewBot() {
 	s.NewBot = NewBotDraft{}
 	s.NewBotErr, s.NewBotBusy, s.NewBotAvatar = "", false, nil
+	s.NewBotMascotOpen = false
 	s.TemplateOpen = false
+	s.TemplateInPlace = false
+	s.TemplateFromLink, s.TemplateLinkDraft, s.TemplateLinkErr = false, "", ""
 }
 
 // NewBotCanCreate reports whether the Create button may call bots.create: a non-empty name of at
@@ -630,25 +667,66 @@ func (s *State) NewBotPermissionModes() []string {
 	return modes
 }
 
-// ApplyTemplate fills the draft from a template: its name when none was typed, its purpose line
-// and its mascot picture. Template schedules are not created (they start off).
+// ApplyTemplate fills the draft from a template: its free name when none was typed, its purpose
+// line, its abilities and its mascot picture. Template skills are kept by default so the backend
+// can write them into the new bot's home; schedules are not created (they start off).
 func (s *State) ApplyTemplate(tpl BotTemplate) {
+	s.ensureNewBotDraft()
 	s.NewBot.TemplateID = tpl.ID
 	if strings.TrimSpace(s.NewBot.Name) == "" {
-		s.NewBot.Name = tpl.Name
+		taken := make([]string, 0, len(s.Bots))
+		for _, b := range s.Bots {
+			taken = append(taken, b.Name)
+		}
+		s.NewBot.Name = FreeBotName(tpl.Name, taken)
 	}
 	s.NewBot.Purpose = tpl.Line
-	if tpl.Mascot != "" {
+	s.NewBot.Watches, s.NewBot.Does, s.NewBot.Reports = tpl.Watches, tpl.Does, tpl.Reports
+	s.NewBot.Skills = append([]string{}, tpl.Skills...)
+	if tpl.Mascot != "" && IsMascotID(tpl.Mascot) {
 		s.NewBot.Avatar = "mascot:" + tpl.Mascot
 		s.NewBot.AvatarBase64 = ""
 		s.NewBotAvatar = nil
 	}
+	s.NewBotOpen = true
+	s.NewBotMascotOpen = false
 	s.TemplateOpen = false
+	s.TemplateInPlace = false
+	s.TemplateFromLink, s.TemplateLinkErr = false, ""
+}
+
+// ensureNewBotDraft initialises the draft when a template is applied without opening New bot first.
+func (s *State) ensureNewBotDraft() {
+	if s.NewBot.HostID == "" && s.NewBot.Agent == "" && s.NewBot.Name == "" && s.NewBot.TemplateID == "" {
+		agent, perm := "", "default"
+		if s.AgentChoices != nil {
+			if s.AgentChoices.DefaultAgent != "" {
+				agent = s.AgentChoices.DefaultAgent
+			} else if len(s.AgentChoices.Agents) > 0 {
+				agent = s.AgentChoices.Agents[0]
+			}
+			if modes := s.AgentChoices.PermissionModes[agent]; len(modes) > 0 {
+				perm = modes[0]
+			}
+		}
+		s.NewBot = NewBotDraft{HostID: "local", Agent: agent, PermissionMode: perm, Avatar: "mascot:" + PickableMascotIDs[0]}
+		s.NewBotOpen = true
+	}
+}
+
+// BlankBotFromTemplates closes the template dialog and opens a fresh, empty New bot draft.
+func (s *State) BlankBotFromTemplates() {
+	s.OpenNewBot()
+	s.TemplateOpen = false
+	s.TemplateInPlace = false
+	s.TemplateFromLink = false
 }
 
 // OpenTemplates opens the template gallery.
 func (s *State) OpenTemplates() {
 	s.TemplateOpen = true
+	s.TemplateInPlace = false
+	s.TemplateFromLink, s.TemplateLinkErr = false, ""
 	s.TemplateQuery, s.Suggested = "", nil
 }
 

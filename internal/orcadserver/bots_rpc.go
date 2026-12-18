@@ -618,19 +618,24 @@ func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orc
 // ---------- create / update / delete ----------
 
 type botCreateParams struct {
-	Name           string          `json:"name"`
-	HostID         string          `json:"hostId"`
-	Agent          string          `json:"agent"`
-	Purpose        string          `json:"purpose"`
-	PermissionMode string          `json:"permissionMode"`
-	Model          string          `json:"model"`
-	Effort         string          `json:"effort"`
-	Launch         json.RawMessage `json:"launch"`
-	Avatar         json.RawMessage `json:"avatar"`
-	AvatarColor    json.RawMessage `json:"avatarColor"`
-	Offer          json.RawMessage `json:"offer"`
-	FromOffer      json.RawMessage `json:"fromOffer"`
-	ImportedFrom   json.RawMessage `json:"importedFrom"`
+	Name           string `json:"name"`
+	HostID         string `json:"hostId"`
+	Agent          string `json:"agent"`
+	Purpose        string `json:"purpose"`
+	PermissionMode string `json:"permissionMode"`
+	TemplateID     string `json:"templateId"`
+	FromTemplate   *struct {
+		ID     string   `json:"id"`
+		Skills []string `json:"skills"`
+	} `json:"fromTemplate"`
+	Model        string          `json:"model"`
+	Effort       string          `json:"effort"`
+	Launch       json.RawMessage `json:"launch"`
+	Avatar       json.RawMessage `json:"avatar"`
+	AvatarColor  json.RawMessage `json:"avatarColor"`
+	Offer        json.RawMessage `json:"offer"`
+	FromOffer    json.RawMessage `json:"fromOffer"`
+	ImportedFrom json.RawMessage `json:"importedFrom"`
 }
 
 func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -812,7 +817,39 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		seeded = got.Files
 		b["firstRun"] = false
 	}
-	if strings.TrimSpace(p.Purpose) != "" {
+	// Built-in template: its kept skills are written into skills/<name>/SKILL.md and its SOUL.md
+	// seed records its purpose, abilities and origin. Schedules start turned off (not created).
+	var template *BotTemplate
+	if p.FromTemplate != nil && strings.TrimSpace(p.FromTemplate.ID) != "" {
+		template = botTemplateByID(p.FromTemplate.ID)
+	} else if strings.TrimSpace(p.TemplateID) != "" {
+		template = botTemplateByID(p.TemplateID)
+	}
+	if template != nil {
+		b["templateId"] = template.ID
+		var kept []string
+		if p.FromTemplate != nil {
+			kept = p.FromTemplate.Skills
+		}
+		for _, sk := range botTemplateKeptSkills(*template, kept) {
+			if data, ok := botTemplateSkillText(sk); ok {
+				if seeded == nil {
+					seeded = map[string][]byte{}
+				}
+				seeded["skills/"+sk+"/SKILL.md"] = data
+			}
+		}
+		soul := botTemplateSoul(name, *template, p.Purpose)
+		if old := seeded["SOUL.md"]; len(old) > 0 {
+			soul += "\n" + string(dropSoulHeading(old))
+		}
+		next := map[string][]byte{}
+		for k, v := range seeded {
+			next[k] = v
+		}
+		next["SOUL.md"] = []byte(soul)
+		seeded = next
+	} else if strings.TrimSpace(p.Purpose) != "" {
 		// Orca keeps what a bot is for as the first line of its SOUL.md.
 		soul := purposeSoul(name, p.Purpose)
 		if old := seeded["SOUL.md"]; len(old) > 0 {

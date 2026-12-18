@@ -97,9 +97,13 @@ func renderComposer(c *ui.Context, s *SessionState, cb Callbacks) {
 				}
 			}
 
+			placeholder := cb.Placeholder
+			if placeholder == "" {
+				placeholder = "Ask the agent…"
+			}
 			ta := uikit.TextAreaBuffer(c, s.Composer, p, uikit.TextAreaProps{
 				Variant:     uikit.FieldBorderless,
-				Placeholder: "Ask the agent…",
+				Placeholder: placeholder,
 				Label:       "Chat prompt",
 				Height:      66,
 			})
@@ -113,6 +117,24 @@ func renderComposer(c *ui.Context, s *SessionState, cb Callbacks) {
 			hasText := strings.TrimSpace(s.Composer.String()) != ""
 
 			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+				if len(s.Available) == 0 && cb.AssistantName != "" {
+					agentModel := s.AgentID
+					if agentModel == "" {
+						agentModel = "Agent"
+					}
+					if s.Model != "" {
+						agentModel += " · " + s.Model
+					}
+					pill := ui.ButtonBase(c.Key("chat-agent-pill")).Height(24).PaddingX(8).Radius(theme.RadiusPill).
+						Label(agentModel).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+					pill.Background(p.FillTertiary).Border(1, p.BorderSubtle)
+					pill.Children(func() {
+						ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+							icons.RenderAgent(c, s.AgentID, 12, p.TextSecondary)
+							ui.Text(c, agentModel).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightMedium).TextColor(p.TextSecondary).SingleLine()
+						})
+					})
+				}
 				if len(s.Available) > 0 {
 					for _, ag := range s.Available {
 						if !ag.Available {

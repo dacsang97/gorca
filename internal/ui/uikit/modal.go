@@ -17,6 +17,10 @@ type ModalProps struct {
 	DangerOk   bool    // Styles primary button with BtnDanger
 	OkDisabled bool    // Disables primary button
 	NoFooter   bool    // Hides default Cancel/OK footer
+	// HeaderActions renders dialog-level actions before the close button (e.g. Bot templates).
+	HeaderActions func()
+	// Flush removes the default body padding so a dialog can draw full-bleed panes.
+	Flush bool
 	// FooterStart renders secondary actions (such as a reset) at the footer's
 	// leading edge, apart from Cancel and the primary action.
 	FooterStart func()
@@ -63,6 +67,9 @@ func Modal(c *ui.Context, open *bool, p theme.Palette, props ModalProps, content
 							ui.Text(c, props.Subtitle).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap().Pretty()
 						}
 					})
+					if props.HeaderActions != nil {
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(props.HeaderActions)
+					}
 					// Esc already closes every dialog; a key badge beside the
 					// close button only repeats what the X says.
 					if ActionIcon(c, icons.Close, p, ActionIconProps{
@@ -77,10 +84,20 @@ func Modal(c *ui.Context, open *bool, p theme.Palette, props ModalProps, content
 			}
 
 			if props.Height > 0 {
-				ui.Column(c).Fill().MinHeight(0).Padding(14, 18).Gap(10).Children(content)
+				body := ui.Column(c).Fill().MinHeight(0)
+				if props.Flush {
+					body.Children(content)
+				} else {
+					body.Padding(14, 18).Gap(10).Children(content)
+				}
 			} else {
-				ui.Scroll(c).Shrink(1).MinHeight(0).FillWidth().Children(func() {
-					ui.Column(c).FillWidth().Padding(16, 18).Gap(12).Children(content)
+				scroll := ui.Scroll(c).Shrink(1).MinHeight(0).FillWidth()
+				scroll.Children(func() {
+					col := ui.Column(c).FillWidth().Padding(16, 18).Gap(12)
+					if props.Flush {
+						col = ui.Column(c).FillWidth()
+					}
+					col.Children(content)
 				})
 			}
 
