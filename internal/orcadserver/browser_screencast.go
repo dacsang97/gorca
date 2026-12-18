@@ -1420,6 +1420,8 @@ func (h *browserHostHub) handlePageCommand(ctx context.Context, principal *paire
 		Height      int      `json:"height"`
 		X           float64  `json:"x"`
 		Y           float64  `json:"y"`
+		DX          *float64 `json:"dx"`
+		DY          *float64 `json:"dy"`
 		DeltaX      float64  `json:"deltaX"`
 		DeltaY      float64  `json:"deltaY"`
 		Radius      float64  `json:"radius"`
@@ -1437,6 +1439,15 @@ func (h *browserHostHub) handlePageCommand(ctx context.Context, principal *paire
 	}
 	if kind == "goto" && !isAllowedBrowserTabURL(p.URL) {
 		return nil, rpcError("invalid_argument", "Only http://, https://, and about:blank URLs are allowed"), true
+	}
+	if kind == "mouseWheel" {
+		// Orca Mobile sends dx/dy, including zero for a stationary axis.
+		if p.DX != nil {
+			p.DeltaX = *p.DX
+		}
+		if p.DY != nil {
+			p.DeltaY = *p.DY
+		}
 	}
 
 	cmd := orcarpc.BrowserHostCommand{
