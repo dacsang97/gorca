@@ -523,15 +523,16 @@ func (b *NativePTYBackend) pumpSession(sess *winPTYSession) {
 
 	sess.mu.Lock()
 	sess.exited = true
-	disposed := sess.disposed
 	b.closeSession(sess)
 	sess.mu.Unlock()
 
 	b.mu.Lock()
-	delete(b.sessions, sess.id)
+	if b.sessions[sess.id] == sess {
+		delete(b.sessions, sess.id)
+	}
 	b.mu.Unlock()
 
-	if !disposed && b.onEvent != nil {
+	if b.onEvent != nil {
 		b.onEvent(BridgeEvent{
 			Event:    "exit",
 			PtyID:    sess.id,
@@ -621,20 +622,25 @@ func (b *NativePTYBackend) Inspect(_ context.Context, ptyID uint32) (BridgeInspe
 func (b *NativePTYBackend) Dispose(_ context.Context, ptyID uint32) error {
 	b.mu.Lock()
 	sess := b.sessions[ptyID]
-	delete(b.sessions, ptyID)
 	b.mu.Unlock()
 	if sess == nil {
 		return nil
 	}
 	sess.mu.Lock()
-	if sess.disposed {
-		sess.mu.Unlock()
+	defer sess.mu.Unlock()
+	if sess.disposed || sess.exited {
 		return nil
 	}
-	sess.disposed = true
-	b.closeSession(sess)
-	sess.mu.Unlock()
-	return nil
+	// The pump owns the process handle until WaitForSingleObject completes.
+	// Closing it here invalidates the wait and can lose the final exit event.
+	var err error
+	if sess.job != 0 {
+		err = windows.TerminateJobObject(sess.job, 1)
+	} else {
+		err = windows.TerminateProcess(sess.proc, 1)
+	}
+	sess.disposed = err == nil
+	return err
 }
 
 func (b *NativePTYBackend) Shutdown(ctx context.Context) error {

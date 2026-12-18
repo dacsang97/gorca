@@ -108,6 +108,16 @@ jobs:
           GORCA_REQUIRE_TARGET_GATE: ${{ matrix.os == 'windows-latest' && '1' || '' }}
         run: go test -count=1 -tags=mygo_nowebview ./cmd/... ./internal/... ./tests/e2e/...
 
+      - name: Exercise native terminal sleep, restart and wake
+        if: runner.os == 'macOS'
+        env:
+          CGO_ENABLED: '0'
+          GORCA_TEST_RUST_PTY_BIN: native
+          GORCA_TEST_GO_ORCAD_BIN: ${{ runner.temp }}/orcad
+        run: |
+          go build -o "$GORCA_TEST_GO_ORCAD_BIN" ./cmd/orcad
+          go test -count=1 -tags=mygo_nowebview -run '^TestWorkspaceSleepWakeNative$' -v ./internal/orcadserver
+
       - name: Save Go cache for every branch and tag
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/go-cache

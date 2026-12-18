@@ -910,6 +910,44 @@ func TestAutomationExecPTYHeldTurnNeedsCurrentReceiptAndGrace(t *testing.T) {
 	}
 }
 
+// interruptWorkingTurn advances the fixture on inventory reads after dispatch.
+// A fixed delay can clear the hook before the observer ever sees it working.
+func (e *ptyHookRunEnv) interruptWorkingTurn(runID string, closeTerminal bool) {
+	e.s.terminal.listSessionsOverride = func(ctx context.Context) ([]ptyhost.Session, error) {
+		_, runs, err := loadAutomationSnapshotFromStore(ctx, e.s.catalog.currentStore())
+		if err != nil {
+			return nil, err
+		}
+		for _, run := range runs {
+			if run.ID != runID || run.Status != "dispatched" || run.TerminalPtyID == nil {
+				continue
+			}
+			handle := *run.TerminalPtyID
+			e.setHook(handle, func(b *paneHookBinding) {
+				switch {
+				case b.AgentType == "":
+					b.Active = true
+					b.AgentType = "omp"
+					b.AgentPID = os.Getpid()
+					b.AgentPIDStartMS, _ = orcad.ProcessStartTimeMS(b.AgentPID)
+					b.State = "working"
+					b.StateStartedAtMS = time.Now().UnixMilli()
+				case b.State == "working" && closeTerminal:
+					e.pty.remove(handle)
+				case b.State == "working":
+					// KindSessionEnd without a turn_end leaves the shell alive.
+					b.Active = false
+					b.State = ""
+					b.AgentPID = 0
+					b.AgentPIDStartMS = 0
+				}
+			})
+			break
+		}
+		return e.pty.list(ctx)
+	}
+}
+
 // Closing the agent's terminal in the middle of a turn interrupts the run: it must not
 // be reported as succeeded.
 func TestAutomationExecPTYTerminalClosedMidTurnInterruptsRun(t *testing.T) {
@@ -917,18 +955,9 @@ func TestAutomationExecPTYTerminalClosedMidTurnInterruptsRun(t *testing.T) {
 		t.Skip("PTY protocol fixture uses Unix domain socket")
 	}
 	e := newPTYHookRunEnv(t, "omp")
-	go func() {
-		handle := e.startSessionWhenBound("omp")
-		if handle == "" {
-			return
-		}
-		time.Sleep(300 * time.Millisecond)
-		e.startTurn(handle)
-		time.Sleep(400 * time.Millisecond)
-		e.pty.remove(handle)
-	}()
-
-	settled := e.dispatch(t, "omp", "run_omp_closed_mid_turn_1")
+	const runID = "run_omp_closed_mid_turn_1"
+	e.interruptWorkingTurn(runID, true)
+	settled := e.dispatch(t, "omp", runID)
 	if settled.Status != "dispatch_failed" || settled.ErrorCode != "runInterrupted" {
 		t.Fatalf("expected an interrupted run, got status=%q errorCode=%q", settled.Status, settled.ErrorCode)
 	}
@@ -944,26 +973,15 @@ func TestAutomationExecPTYAgentExitMidTurnInterruptsRun(t *testing.T) {
 		t.Skip("PTY protocol fixture uses Unix domain socket")
 	}
 	e := newPTYHookRunEnv(t, "omp")
-	go func() {
-		handle := e.startSessionWhenBound("omp")
-		if handle == "" {
-			return
-		}
-		time.Sleep(300 * time.Millisecond)
-		e.startTurn(handle)
-		time.Sleep(400 * time.Millisecond)
-		// What KindSessionEnd leaves behind when the agent exits without a turn_end.
-		e.setHook(handle, func(b *paneHookBinding) {
-			b.Active = false
-			b.State = ""
-			b.AgentPID = 0
-			b.AgentPIDStartMS = 0
-		})
-	}()
-
-	settled := e.dispatch(t, "omp", "run_omp_exit_mid_turn_1")
+	const runID = "run_omp_exit_mid_turn_1"
+	e.interruptWorkingTurn(runID, false)
+	settled := e.dispatch(t, "omp", runID)
 	if settled.Status != "dispatch_failed" || settled.ErrorCode != "runInterrupted" {
 		t.Fatalf("expected an interrupted run, got status=%q errorCode=%q", settled.Status, settled.ErrorCode)
+	}
+	sessions, err := e.pty.list(e.ctx)
+	if err != nil || len(sessions) != 1 || !sessions[0].IsAlive || settled.TerminalPtyID == nil || sessions[0].SessionID != *settled.TerminalPtyID {
+		t.Fatalf("agent exit must leave its original terminal alive: %+v, %v", sessions, err)
 	}
 }
 
