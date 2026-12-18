@@ -140,6 +140,33 @@ func TestUpdateNoticeSitsInTheBottomRightCornerAndCloses(t *testing.T) {
 	}
 }
 
+func TestSettingsUsesInstalledDesktopReleaseAfterNoticeDismissal(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.settings.ActiveTab = settings.TabUpdates
+	app.settings.Helpers = settings.HelperStatus{
+		Managed: true, CorePID: 1442, CoreVersion: "f40f434f", DesktopVersion: "0.16.0",
+		Installed: "1.2.3", Available: "1.2.3",
+	}
+	var helperAction string
+	app.settings.RunHelperAction = func(action string) { helperAction = action }
+	app.updates.appVersion = "0.16.1"
+	app.updates.dismissed = map[string]bool{"app-ready:0.16.1": true}
+	prev := relaunchProcess
+	defer func() { relaunchProcess = prev }()
+	restarts := 0
+	relaunchProcess = func() { restarts++ }
+	tester := ui.NewTester(app.settingsView, 700, 450)
+	tester.Frame()
+	if !tester.HasText("Update GOrca…") || tester.HasText("Restart GOrca") {
+		t.Fatalf("download should precede relaunch: %v", tester.Texts())
+	}
+	app.updates.appInstalled = "0.16.1"
+	tester.Frame()
+	if err := tester.Click("Restart GOrca"); err != nil || restarts != 1 || helperAction != "" {
+		t.Fatalf("desktop restart: %v, calls=%d, runtime action=%q", err, restarts, helperAction)
+	}
+}
+
 func TestUpdateNoticeOffersRestartOnceTheDesktopUpdateIsInstalled(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	relaunched := 0

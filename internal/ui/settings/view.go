@@ -65,6 +65,9 @@ type State struct {
 	focusMachineInput bool
 	focusHelperAction bool
 	helperDetails     bool
+	ConfirmForcePID   int
+	DesktopRelease    string
+	DesktopReady      bool
 	RemoteAddress     string
 	RemoteReach       string
 	RemoteBusy        bool
@@ -157,6 +160,7 @@ type Callbacks struct {
 	OnConfigureTailnet          func(orcarpc.TailnetSettingsPatch)
 	OnHelperAction              func(action string)
 	OnCheckAppUpdates           func()
+	OnRestartApp                func()
 	OnOpenMacPermissionsGuide   func()
 	OnRefreshMacPermissions     func()
 	OnCopyMacPermPath           func(path string)

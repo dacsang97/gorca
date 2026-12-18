@@ -90,6 +90,7 @@ func (a *App) showSettingsWindow(prepare func()) {
 		go a.watchTailnetSettings(tailnetCtx, w)
 		w.OnClosed(func() {
 			cancelTailnet()
+			a.settings.ConfirmForcePID = 0
 			a.settingsWindow.Store(nil)
 			if a.Invalidate != nil {
 				a.Invalidate()
@@ -125,6 +126,8 @@ func (a *App) settingsView(c *ui.Context) {
 	// Settings manages this computer: it is given this computer's runtime
 	// whichever machine's workspace is open.
 	a.settings.ActiveConnected = snap.Runtime.Connected
+	a.settings.DesktopRelease = a.updates.appVersion
+	a.settings.DesktopReady = a.updates.appVersion != "" && a.updates.appVersion == a.updates.appInstalled
 	settings.Render(c, a.settings, a.localRuntimeStatus(snap), p, settings.Callbacks{
 		OnChangeTheme: func(mode theme.Mode) {
 			a.setThemeMode(mode)
@@ -170,6 +173,7 @@ func (a *App) settingsView(c *ui.Context) {
 		OnConfigureTailnet:        a.configureTailnet,
 		OnHelperAction:            a.settings.RunHelperAction,
 		OnCheckAppUpdates:         updater.CheckForUpdates,
+		OnRestartApp:              a.relaunchApp,
 		OnOpenMacPermissionsGuide: a.openMacPermissionsGuide,
 		OnRefreshMacPermissions:   func() { go a.refreshMacPermissionsAsync() },
 		OnCopyMacPermPath: func(path string) {

@@ -39,7 +39,7 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 
 Open **Settings** with the sidebar gear, the **Open Settings** command, **GOrca → Settings…** on macOS, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
 
-Use **Settings → Updates** to manage **GOrca desktop** and **Orca Web Shell** separately. On macOS, **GOrca → Check for Updates…** checks the desktop app only.
+**Settings → Updates** shows the versions of GOrca desktop, Orcad core and Orca Web Shell on this computer. Use **Restart GOrca** to finish installing a downloaded desktop update, even if you dismissed its notice. On macOS, **GOrca → Check for Updates…** checks the desktop app only.
 GOrca checks for a new desktop release soon after launch and then every hour while it runs. When one is found, a notice appears in the bottom right corner of the main window. If automatic downloads are on, the update installs in the background and the notice offers **Restart** to finish it.
 After a desktop update, GOrca automatically applies the new local Orcad build when it is safe to restart. Local terminals reconnect to the same shells. New terminals use the updated build immediately, and the previous terminal host exits when its last shell closes. Paired machines are not restarted.
 If the local runtime is still starting or restarting, GOrca waits instead of starting competing copies. Retry in **Settings → Updates** to reconnect the local workspace without reopening GOrca.
@@ -126,7 +126,7 @@ CGO_ENABLED=0 golangci-lint run
 
 The app embeds the Go `orcad` daemon and standalone `orca` CLI. If an offline install cannot download the Orca Web Shell, retry in **Settings → Updates** after reconnecting.
 
-**Settings → Updates** shows the local update status. GOrca verifies downloads before activation and retries a deferred restart while an agent is busy, an approval is pending, or terminal sessions cannot be verified. If Orcad is stuck, **Force restart local runtime** targets only that local runtime, not its terminal workers. It can interrupt active agent turns and is never triggered automatically. Repair is under **Show Web Shell details**.
+GOrca verifies downloads before activation. If an agent is busy, an approval is pending, or terminal sessions cannot be verified, GOrca waits and retries the restart automatically. If Orcad is stuck, try **Retry restart** in **Settings → Updates** first. **Force restart…** asks you to confirm the local Orcad process ID. It can interrupt active agent turns but does not stop terminal workers. For Web Shell repairs, open **Version details → Repair Web Shell**.
 
 ```bash
 # macOS Apple Silicon ≥ 13.5 (GOrca.app + .dmg)
