@@ -528,6 +528,11 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			}
 		},
 		OnUploadAvatar: func(b bots.Bot) { a.uploadBotAvatar(b) },
+		OnSetAvatar: func(b bots.Bot, avatar string) {
+			a.botsDo("Saving picture", b.ID, "", botsCallTimeout, "bots.update", map[string]any{
+				"botId": b.ID, "updates": map[string]any{"avatar": avatar},
+			}, nil)
+		},
 		OnSetPurpose: func(b bots.Bot, purpose string) {
 			a.botsDo("Saving purpose", b.ID, "", botsCallTimeout, "bots.update", map[string]any{
 				"botId": b.ID, "updates": map[string]any{"purpose": purpose},

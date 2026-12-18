@@ -63,12 +63,43 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 					cb.OnSetPurpose(b, strings.TrimSpace(s.PurposeDraft))
 				}
 			})
-			uikit.SettingRow(c, "Picture", "Upload a PNG, JPEG or WebP picture (up to 2 MB); GOrca crops it square.", nil, p, func() {
+			uikit.SettingRow(c, "Picture", "Pick a mascot, or upload a PNG, JPEG or WebP picture (up to 2 MB); GOrca crops it square.", nil, p, func() {
 				renderBotAvatar(c, s, b, 32, p)
+				mascotLabel := "Mascots"
+				if s.SettingsMascotOpen {
+					mascotLabel = "Cancel"
+				}
+				if uikit.Button(c.Key("bot-avatar-mascots"), mascotLabel, p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
+					s.SettingsMascotOpen = !s.SettingsMascotOpen
+				}
 				if uikit.Button(c.Key("bot-avatar-upload"), "Upload picture", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() && cb.OnUploadAvatar != nil {
 					cb.OnUploadAvatar(b)
 				}
 			})
+			if s.SettingsMascotOpen {
+				ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Padding(4, 0).Children(func() {
+					for _, id := range PickableMascotIDs {
+						id := id
+						selected := b.Avatar == "mascot:"+id
+						btn := ui.ButtonBase(c.Key("bot-mascot-"+id)).Size(36, 36).Radius(8).
+							Label("Mascot " + id).Cursor(ui.CursorPointer)
+						if selected {
+							btn.Border(2, p.Accent).Padding(2)
+						}
+						btn.Children(func() {
+							if !renderMascotTile(c, id, 32, 7, p) {
+								ui.Icon(c, icons.Bot).Size(18, 18).TextColor(p.TextMuted)
+							}
+						})
+						if btn.Clicked() {
+							s.SettingsMascotOpen = false
+							if !selected && cb.OnSetAvatar != nil {
+								cb.OnSetAvatar(b, "mascot:"+id)
+							}
+						}
+					}
+				})
+			}
 		})
 		uikit.SectionGroup(c, "Agent", "", p, func() {
 			// Agent choices come from bots.agentChoices. A stored value the choices do not offer
