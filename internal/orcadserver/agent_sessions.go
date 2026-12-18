@@ -4638,6 +4638,10 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		if out == nil {
 			out = []map[string]any{}
 		}
+		// The summaries are ordered by session ID; retain that order for ties.
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i]["updatedAt"].(int64) > out[j]["updatedAt"].(int64)
+		})
 		return map[string]any{"sessions": out}, nil, true
 
 	case "aiVault.searchStatus":
