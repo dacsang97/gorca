@@ -24,7 +24,10 @@ func helperGeneration(set orcahelpers.Set) string {
 	if set.WebRoot != "" {
 		return filepath.Base(filepath.Dir(set.WebRoot))
 	}
-	return filepath.Base(filepath.Dir(set.PtyHost))
+	if set.PtyHost != "" {
+		return filepath.Base(filepath.Dir(set.PtyHost))
+	}
+	return ""
 }
 
 type desktopHelpers struct {
@@ -40,6 +43,10 @@ type desktopHelpers struct {
 
 func (h *desktopHelpers) refresh() {
 	set, err := h.manager.Current()
+	h.publishCurrent(set, err)
+}
+
+func (h *desktopHelpers) publishCurrent(set orcahelpers.Set, err error) {
 	h.status.Installed, h.status.RestartRequired = "", false
 	h.status.CoreOutdated, h.status.HelpersOutdated = false, false
 	h.status.CoreVersion, h.status.CorePID = "", 0
@@ -77,9 +84,15 @@ func (h *desktopHelpers) startup(ctx context.Context) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.status.Busy = true
-	h.refresh()
-	_, err := h.manager.Ensure(ctx)
-	h.complete(err)
+	h.publish(h.status)
+	// Ensure already verified the entire generation. Do not hash it again
+	// just to populate the status shown in Settings.
+	set, err := h.manager.Ensure(ctx)
+	h.status.Busy, h.status.Error = false, ""
+	if err != nil {
+		h.status.Error = err.Error()
+	}
+	h.publishCurrent(set, err)
 	return err
 }
 

@@ -190,15 +190,26 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 	if cl == nil {
 		return nil
 	}
-	a.refreshProfilesAndSettings(ctx, cl)
-	a.syncAllWorktreeSessionTabs(ctx, cl)
+	// Publish the active machine before tab restoration, terminal inventory
+	// or background probes. A slow session.tabs.listAll must not leave the
+	// sidebar empty. Even a failed local read should let saved peers load.
+	items := a.refreshActiveCatalog(ctx, cl)
 	if a.Client() != cl {
 		return nil
 	}
+	a.firstCatalog.Do(a.requestMachineCatalogRefresh)
+	a.refreshProfilesAndSettings(ctx, cl)
+	if a.Client() != cl || ctx.Err() != nil {
+		return nil
+	}
+	// Reattach the saved visible panes before asking for every workspace's
+	// tabs. A failed inventory is not evidence that a saved shell has exited.
 	a.reconcileRestoredTerminals(ctx, cl)
-
-	items := a.refreshActiveCatalog(ctx, cl)
-	if a.Client() != cl {
+	if a.Client() != cl || ctx.Err() != nil {
+		return nil
+	}
+	a.syncAllWorktreeSessionTabs(ctx, cl)
+	if a.Client() != cl || ctx.Err() != nil {
 		return nil
 	}
 	if items != nil {
@@ -366,6 +377,25 @@ func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem, 
 // live PTYs on orcad, clears dead handles so panes never hang on "Connecting to terminal stream…",
 // and immediately attaches live active terminal tabs.
 func (a *App) reconcileRestoredTerminals(ctx context.Context, cl *orcarpc.Client) {
+	// On a fresh profile there are no handles to validate. The full tab
+	// sync will fetch its own live inventory when the host returns tabs.
+	a.Layout.Lock()
+	hasHandles := false
+	for _, pane := range a.Layout.AllWorkspacePanes() {
+		for _, tab := range pane.Tabs {
+			if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+				hasHandles = true
+				break
+			}
+		}
+		if hasHandles {
+			break
+		}
+	}
+	a.Layout.Unlock()
+	if !hasHandles {
+		return
+	}
 	terms, err := cl.TerminalList(ctx, "")
 	if err != nil || ctx.Err() != nil || a.Client() != cl {
 		return

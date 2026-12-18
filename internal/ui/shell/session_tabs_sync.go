@@ -179,10 +179,11 @@ func (a *App) syncAllWorktreeSessionTabs(ctx context.Context, cl *orcarpc.Client
 			break
 		}
 	}
+	var allTerms []orcarpc.TerminalInfo
 	if hasTabs {
 		a.refreshLocalHookProjection(ctx, cl)
+		allTerms, _ = cl.TerminalList(ctx, "")
 	}
-	allTerms, _ := cl.TerminalList(ctx, "")
 	for i := range snaps {
 		if a.Client() != cl {
 			return

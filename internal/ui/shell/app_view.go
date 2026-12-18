@@ -70,7 +70,7 @@ type App struct {
 	SharedRemoteCatalog bool
 	CreateRemoteLink    func(context.Context, string, string, bool) (string, error)
 	LocalMachineAccess  func(context.Context, string) ([]orcarpc.SanitizedPairedDevice, error)
-	LoadMachineCatalog  func(context.Context, string) (sidebar.MachineCatalog, error)
+	LoadMachineCatalog  func(context.Context, string, func(sidebar.MachineCatalog)) error
 	// ConnectMachine opens a client of its own to machine id ("" is this
 	// computer, started if it is not running) for work on a machine other
 	// than the active one; the caller closes it.
@@ -92,6 +92,7 @@ type App struct {
 	machineCatalogs    map[string]sidebar.MachineCatalog
 	machineNames       map[string]string // user-given machine labels, by machine ID
 	machineRefresh     chan struct{}
+	firstCatalog       sync.Once
 	pendingToasts      []string
 	updates            updateNoticeState
 	wakingTabs         map[string]bool

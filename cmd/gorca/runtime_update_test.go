@@ -30,6 +30,21 @@ func TestRuntimeImagePendingDetectsLegacyAndMismatchedOrcad(t *testing.T) {
 	}
 }
 
+func TestNativeFirstLaunchNeedsRestartOnlyAfterWebShellInstallation(t *testing.T) {
+	meta := &orcad.RuntimeMetadata{HelperPTY: "native"}
+	if !runtimeUsesHelpers(meta, orcahelpers.Set{}) {
+		t.Fatal("native-only startup reported a spurious pending generation")
+	}
+	set := orcahelpers.Set{WebRoot: "/helpers/set-web/mobile-web"}
+	if runtimeUsesHelpers(meta, set) {
+		t.Fatal("newly provisioned Web Shell was not staged for guarded restart")
+	}
+	meta.HelperGeneration = "set-web"
+	if !runtimeUsesHelpers(meta, set) {
+		t.Fatal("activated Web Shell requested another restart")
+	}
+}
+
 func TestRuntimeUsesHelpersAcceptsPendingNativePTY(t *testing.T) {
 	set := orcahelpers.Set{
 		Version: "orcad-v1.4.302-gorca.2",

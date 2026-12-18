@@ -127,7 +127,7 @@ func main() {
 					err = errors.New("active helper generation changed during restart")
 				}
 			} else {
-				set, err = manager.Ensure(ctx)
+				set, err = manager.ForDesktopLaunch(ctx)
 			}
 			if err != nil {
 				return orcad.NativeOrcadBundle{}, err
@@ -211,7 +211,7 @@ func main() {
 		}
 		return catalog.Summaries(), nil
 	}
-	app.LoadMachineCatalog = func(ctx context.Context, id string) (sidebar.MachineCatalog, error) {
+	app.LoadMachineCatalog = func(ctx context.Context, id string, publish func(sidebar.MachineCatalog)) error {
 		var cl *orcarpc.Client
 		var err error
 		if id == "" {
@@ -231,10 +231,10 @@ func main() {
 			cl, _, err = connectSavedRemote(ctx, sup, goProfile, id, orcarpc.ConnectOptions{}, nil)
 		}
 		if err != nil {
-			return sidebar.MachineCatalog{}, err
+			return err
 		}
 		defer cl.Close()
-		return shell.ReadMachineCatalog(ctx, cl, id)
+		return shell.ReadMachineCatalog(ctx, cl, id, publish)
 	}
 	app.ConnectMachine = func(ctx context.Context, id string) (*orcarpc.Client, error) {
 		var cl *orcarpc.Client
@@ -800,7 +800,7 @@ func main() {
 
 	mygo.App.WhenReady(func() {
 		if helpers != nil {
-			app.SetHelperStatus(settings.HelperStatus{Managed: true})
+			app.SetHelperStatus(settings.HelperStatus{Managed: true, Busy: !nsDev})
 			app.SetHelperManager(sup.CanRestart(), helperAction)
 			if !nsDev {
 				go helpers.watchReleases(rootCtx, time.Minute)
@@ -900,32 +900,27 @@ func main() {
 		w.OnRestore(func() { termMgr.SetWindowVisible(true) })
 
 		app.SetSettingsRemote(strings.TrimPrefix(remoteID, "id:"))
+		// A first install can take a full download timeout. Start the native
+		// workspace first, then apply any new Web Shell via the guarded update
+		// path. An explicitly selected remote does not need a local workspace.
+		provisionWebShell := func() {
+			ctx, cancel := context.WithTimeout(rootCtx, 2*time.Minute)
+			defer cancel()
+			if err := helpers.startup(ctx); err != nil {
+				log.Printf("gorca: Web Shell unavailable: %v", err)
+				return
+			}
+			if sup.CanRestart() {
+				helperAction("auto-restart")
+			}
+		}
 		if helpers != nil && !nsDev && remoteID != "" {
-			go func() {
-				ctx, cancel := context.WithTimeout(rootCtx, 2*time.Minute)
-				defer cancel()
-				_ = helpers.startup(ctx) // The local download must not gate a remote connection.
-				if sup.CanRestart() {
-					helperAction("auto-restart")
-				}
-			}()
+			go provisionWebShell()
 		}
 		// Launch or attach to zero-Electron orcad off the main UI goroutine (< 500 ms UI cold start).
 		go func() {
 			bootCtx, cancel := context.WithTimeout(rootCtx, 5*time.Minute)
 			defer cancel()
-			if helpers != nil && !nsDev && remoteID == "" {
-				if err := helpers.startup(bootCtx); err != nil {
-					meta, metaErr := orcad.ReadRuntimeMetadata(goProfile)
-					if metaErr != nil || !orcad.IsSameLiveProcess(meta.PID, meta.StartedAt) {
-						store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: state.RuntimeStatus{LastError: err.Error()}})
-						app.PostToast("Runtime helpers could not be installed. Retry in Settings → Runtime.")
-						go app.WatchMachineCatalogs(rootCtx)
-						return
-					}
-				}
-			}
-
 			startup, err := openRuntime(bootCtx, remoteID)
 			status := startup.status
 			if err != nil {
@@ -943,20 +938,20 @@ func main() {
 			mygo.RunOnMain(func() {
 				if app.Client() != nil {
 					_ = startup.client.Close()
-					return
+				} else {
+					if remoteID == "" {
+						startLocalBrowserBridge()
+					}
+					current = startup
+					termMgr.SetClient(startup.client)
+					status.Connected = true
+					store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
+					app.SetMachineClient(startup.activate(), shell.MachineActivation{MachineID: startup.machineID}, nil)
+					subscribeRuntime(startup)
 				}
-				if remoteID == "" {
-					startLocalBrowserBridge()
-				}
-				current = startup
-				termMgr.SetClient(startup.client)
-				status.Connected = true
-				store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: status})
-				app.SetMachineClient(startup.activate(), shell.MachineActivation{MachineID: startup.machineID}, nil)
 				go app.WatchMachineCatalogs(rootCtx)
-				subscribeRuntime(startup)
-				if remoteID == "" && helpers != nil && sup.CanRestart() && helperAction != nil {
-					go helperAction("auto-restart")
+				if remoteID == "" && helpers != nil && !nsDev {
+					go provisionWebShell()
 				}
 			})
 		}()

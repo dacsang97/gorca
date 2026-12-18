@@ -23,9 +23,7 @@ func TestMachineNamesPersistAndRelabelSidebar(t *testing.T) {
 	next := NewApp(state.NewStore(nil), nil, "")
 	next.PreferencesPath = path
 	next.LoadAppPreferences()
-	next.LoadMachineCatalog = func(_ context.Context, _ string) (sidebar.MachineCatalog, error) {
-		return sidebar.MachineCatalog{}, nil
-	}
+	next.LoadMachineCatalog = func(context.Context, string, func(sidebar.MachineCatalog)) error { return nil }
 	next.machineOrder = []string{"", "studio"}
 	next.machineCatalogs = map[string]sidebar.MachineCatalog{
 		"":       {Name: "This computer"},

@@ -267,6 +267,22 @@ func (m *Manager) Check(ctx context.Context) (string, error) {
 	return r.Tag, nil
 }
 
+// ForDesktopLaunch never waits for the optional Web Shell download. Native
+// PTYs and file watching live in Orcad itself. Legacy deployments, however,
+// cannot start until their external executables have been verified.
+func (m *Manager) ForDesktopLaunch(ctx context.Context) (Set, error) {
+	if needLegacyRustHelpers() {
+		return m.Ensure(ctx)
+	}
+	set, err := m.Current()
+	if err != nil {
+		// Never pass an unverified path to Orcad. The desktop provisions
+		// missing or damaged assets separately after it has connected.
+		return Set{}, nil
+	}
+	return set, nil
+}
+
 func (m *Manager) Ensure(ctx context.Context) (Set, error) {
 	if set, err := m.Current(); err == nil {
 		return set, nil
