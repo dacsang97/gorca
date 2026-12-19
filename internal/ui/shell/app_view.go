@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"log"
 	"path/filepath"
 	"runtime"
@@ -110,8 +111,9 @@ type App struct {
 	gitData         gitpane.PanelData
 	gitStatusCancel context.CancelFunc
 
-	catalogRefreshMu    sync.Mutex
-	catalogEventRefresh struct {
+	catalogRefreshMu      sync.Mutex
+	workspaceActivationMu sync.Mutex
+	catalogEventRefresh   struct {
 		running bool
 		pending *orcarpc.Client
 	}
@@ -151,6 +153,8 @@ type App struct {
 	visibleTermBuf    map[string]bool
 	visibleBrowserBuf map[string]bool
 
+	projectDialog    *projectMembersDialog
+	discovery        projectDiscovery
 	AddPathModalOpen bool
 	AddPathInput     string
 	terminalRename   *terminalRenameState
@@ -695,8 +699,10 @@ func (a *App) commandPaletteItems(snap state.Snapshot) []command.Item {
 // tabs and panes in the center, and an independent activity sidebar on the right.
 func (a *App) View(c *ui.Context) {
 	snap := a.Store.Drain()
-	if cl := a.Client(); cl != a.searchClient || snap.ActiveWorktreeID != a.searchWorktreeID {
-		a.searchClient, a.searchWorktreeID = cl, snap.ActiveWorktreeID
+	a.syncExplorerWorkspaceScope(snap)
+	scopeWorktree, _ := a.explorerScopeFor(snap)
+	if cl := a.Client(); cl != a.searchClient || scopeWorktree.ID != a.searchWorktreeID {
+		a.searchClient, a.searchWorktreeID = cl, scopeWorktree.ID
 		a.Search.ResetResults()
 	}
 	// The sidebar and tab strip can change the active pane during this frame.
@@ -721,13 +727,35 @@ func (a *App) View(c *ui.Context) {
 		railVisible := a.settings == nil || a.settings.ShowAppRail
 		section := a.currentSection()
 		if railVisible {
+			showSidebar := func(activity bool) {
+				a.Sidebar.SetActivity(activity)
+				a.SetActiveSection(apprail.SectionWorkspaces)
+				if a.Layout.SidebarCollapsed {
+					a.Layout.SidebarCollapsed = false
+					a.persistLayoutAsync()
+				}
+			}
 			apprail.Render(c, apprail.Props{
 				ActiveSection:        section,
 				SidebarCollapsed:     a.Layout.SidebarCollapsed,
 				AutomationsAttention: a.Automations != nil && a.Automations.HasAttention(),
 				PairedMobiles:        snap.Runtime.PairedMobiles,
 				Palette:              pal,
+				ActivityActive:       a.Sidebar.Activity,
+				ActivityAttention:    sidebar.HasAttention(snap, a.machineCatalogsForSidebar(snap)),
+				OnSelectActivity: func() {
+					if a.Sidebar.Activity && section == apprail.SectionWorkspaces && !a.Layout.SidebarCollapsed {
+						a.Layout.SidebarCollapsed = true
+						a.persistLayoutAsync()
+						return
+					}
+					showSidebar(true)
+				},
 				OnSelectWorkspaces: func() {
+					if a.Sidebar.Activity {
+						showSidebar(false)
+						return
+					}
 					nextSec, nextCol := apprail.HandleWorkspacesClick(a.currentSection(), a.Layout.SidebarCollapsed)
 					if nextCol != a.Layout.SidebarCollapsed {
 						a.Layout.SidebarCollapsed = nextCol
@@ -781,16 +809,20 @@ func (a *App) View(c *ui.Context) {
 	}
 
 	a.renderAddPathModal(c, pal)
+	a.renderProjectMembers(c, pal)
 	a.renderMigrationModal(c, pal)
 	a.renderUpdateNotices(c, pal)
 	a.renderTerminalRename(c, pal)
 
 	explorer.RenderQuickOpenModal(c, a.Search, explorer.SearchCallbacks{
-		Palette:       pal,
-		WorktreeID:    snap.ActiveWorktreeID,
-		OnSearchPaths: a.searchPathsAsync,
+		Palette:        pal,
+		WorktreeID:     scopeWorktree.ID,
+		CanToggleScope: a.explorerCanToggleScope(snap),
+		ScopeIsActive:  a.Explorer.ActiveWorkspaceScope(),
+		OnToggleScope:  func() { a.toggleExplorerWorkspaceScope(snap) },
+		OnSearchPaths:  a.searchPathsAsync,
 		OnOpenFileAtLine: func(relPath string, line, col int) {
-			a.openSearchResult(snap.ActiveWorktreeID, relPath, line, col)
+			a.openSearchResult(scopeWorktree.ID, relPath, line, col)
 		},
 	})
 
@@ -983,7 +1015,10 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnOpenPalette: func() {
 			a.Palette.Open = true
 		},
-		OnBrowseProject: a.triggerBrowseProjectFolder,
+		OnBrowseProject:    a.triggerBrowseProjectFolder,
+		OnProjectAction:    a.projectAction,
+		OnWorkspaceAction:  a.workspaceAction,
+		ProjectDiscoveries: a.projectBadges(),
 		OnSelectWorktree: func(wtID string) {
 			a.activateWorktree(wtID)
 		},
@@ -996,9 +1031,11 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				a.OnActivateMachine(MachineActivation{MachineID: id})
 			}
 		},
-		OnCreateSpace: func(repoID, name, baseBranch string, gitWorktree bool) {
+		OnCreateSpace: func(repoID, name, baseBranch string, gitWorktree bool, finish func(error) bool) {
 			if cl := a.Client(); cl != nil {
-				go a.createSpace(cl, repoID, name, baseBranch, gitWorktree)
+				go a.createSpace(cl, repoID, name, baseBranch, gitWorktree, finish)
+			} else {
+				finish(errors.New("Connect to a machine before creating a workspace."))
 			}
 		},
 		OnArchiveWorktree: func(wtID string) {
@@ -1009,10 +1046,15 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				}
 			}()
 		},
+		OnUpdateWorkspace: func(machineID, wtID, field string, value any) {
+			go a.changeMachineCatalog(machineID, "Update workspace failed", func(ctx context.Context, c *orcarpc.Client) error {
+				return c.UpdateWorkspace(ctx, wtID, field, value)
+			})
+		},
 		OnRemoveWorktree: func(machineID, wtID string) {
 			// Git deletes the whole checkout, which can take minutes; say so
 			// now, since the row only leaves the sidebar once git is done.
-			a.PostToast("Removing… the sidebar updates when Git finishes deleting the folder.")
+			a.PostToast("Removing workspace…")
 			go a.changeMachineCatalogWithin(machineID, "Remove failed", worktreeRemoveWait, func(ctx context.Context, c *orcarpc.Client) error {
 				return c.WorktreeRemove(ctx, wtID, false)
 			})
@@ -1063,7 +1105,8 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				a.Invalidate()
 			}
 		},
-		RailVisible: a.settings == nil || a.settings.ShowAppRail,
+		RailVisible:          a.settings == nil || a.settings.ShowAppRail,
+		OnPreferencesChanged: a.saveAppPreferences,
 		OnHideAutomationsChanged: func(hide bool) {
 			if a.Sidebar != nil {
 				a.Sidebar.HideAutomationWorkspaces = hide

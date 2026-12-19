@@ -23,18 +23,28 @@ import (
 // ShouldRunAsCLI returns true when an executable was invoked as the `orca` / `orca-dev` / `orca-ide` CLI
 // or explicitly via `ORCA_CLI_MULTICALL=1`.
 func ShouldRunAsCLI(exePath string) bool {
-	if os.Getenv("ORCA_CLI_MULTICALL") == "1" {
+	if os.Getenv("GORCA_CLI_MULTICALL") == "1" || os.Getenv("ORCA_CLI_MULTICALL") == "1" {
 		return true
 	}
 	base := strings.ToLower(filepath.Base(exePath))
 	base = strings.TrimSuffix(base, ".exe")
-	return base == "orca" || base == "orca-dev" || base == "orca-ide"
+	return base == "gorca" || base == "gorca-dev" || base == "gorca-ide" || base == "orca" || base == "orca-dev" || base == "orca-ide"
 }
 
 const cliOneShotConnectTimeout = 6 * time.Second
 
-// Main runs the CLI against `os.Args[1:]`, `os.Stdout`, `os.Stderr` and returns the process exit code.
+// DevMain selects the isolated development profile.
+func DevMain() int {
+	_ = os.Setenv("GORCA_CLI_COMMAND", "gorca-dev")
+	return Main()
+}
+
 func Main() int {
+	for _, suffix := range []string{"CLI_CWD", "ENVIRONMENT", "PAIRING_CODE", "REMOTE_PAIRING", "RUNTIME_SOURCE_ID", "RUNTIME_SOURCE_PROFILE_PATH", "RUNTIME_SOURCE_INCARNATION", "TERMINAL_HANDLE", "WORKTREE_ID", "PANE_KEY", "AGENT_SESSION_ID", "AGENT_SESSION_TOOL_TOKEN"} {
+		if value, ok := os.LookupEnv("GORCA_" + suffix); ok {
+			_ = os.Setenv("ORCA_"+suffix, value)
+		}
+	}
 	argv := os.Args[1:]
 	if len(argv) >= 2 && (argv[0] == "--gorca-agent-hook" || argv[0] == "-gorca-agent-hook") {
 		return agenthooks.RunCLIHelper(argv[1], os.Stdin, os.Stdout)
@@ -61,7 +71,7 @@ func applySiblingLauncherConfig() {
 	if err != nil {
 		return
 	}
-	cfgPath := filepath.Join(filepath.Dir(exe), "orca-launcher.cfg")
+	cfgPath := filepath.Join(filepath.Dir(exe), "gorca-launcher.cfg")
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		return
@@ -69,7 +79,12 @@ func applySiblingLauncherConfig() {
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if val, ok := strings.CutPrefix(line, "user-data="); ok && strings.TrimSpace(val) != "" {
-			_ = os.Setenv("ORCA_USER_DATA_PATH", strings.TrimSpace(val))
+			key := "GORCA_PROFILE"
+			if strings.EqualFold(filepath.Base(exe), "gorca-dev.exe") {
+				key = "GORCA_DEV_PROFILE"
+			}
+			_ = os.Setenv(key, strings.TrimSpace(val))
+			_ = os.Setenv("GORCA_CLI_COMMAND", filepath.Base(exe))
 			_ = os.Unsetenv("ORCA_USER_DATA")
 			return
 		}
@@ -77,12 +92,10 @@ func applySiblingLauncherConfig() {
 }
 
 func resolveUserDataPath() (string, error) {
-	for _, k := range []string{"ORCA_USER_DATA_PATH", "ORCA_USER_DATA", "GORCA_GO_ORCAD_PROFILE"} {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			return filepath.Abs(v)
-		}
+	if InvokedCLICommandName() == "gorca-dev" {
+		return orcad.DevRuntimeProfile()
 	}
-	return orcad.ResolveUserDataDir()
+	return orcad.RuntimeProfile()
 }
 
 func isWindowsAbsolutePathLike(p string) bool {
@@ -397,11 +410,13 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 			return 1
 		}
 		if os.Getenv("ORCA_PANE_KEY") == "" && os.Getenv("ORCA_TERMINAL_HANDLE") == "" {
-			cliErr := newCLIError("invalid_environment", "orca claude-teams must be run inside an Orca terminal.", nil)
+			cliErr := newCLIError("invalid_environment", InvokedCLICommandName()+" claude-teams must be run inside an Orca terminal.", nil)
 			ReportCLIError(stdout, stderr, cliErr, false, []string{"claude-teams"}, false)
 			return 1
 		}
-		return 0
+		cliErr := newCLIError("unsupported_capability", "Claude Teams native pane launch is unavailable on this host.", nil)
+		ReportCLIError(stdout, stderr, cliErr, false, []string{"claude-teams"}, false)
+		return 1
 	}
 
 	specs := effectiveCommandSpecs()
@@ -433,6 +448,30 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		return CLIExitCode(vErr, parsed.CommandPath)
 	}
 
+	if strings.Join(parsed.CommandPath, " ") == "agent-context" {
+		return printAgentContext(stdout, jsonOut)
+	}
+	if strings.Join(parsed.CommandPath, " ") == "bot import read" {
+		if err := runBotImportRead(parsed, cwd, stdin, stdout); err != nil {
+			ReportCLIError(stdout, stderr, err, jsonOut, parsed.CommandPath, fullFlag)
+			return CLIExitCode(err, parsed.CommandPath)
+		}
+		return 0
+	}
+	if strings.Join(parsed.CommandPath, " ") == "automations trigger-options" && !parsed.HasFlag("bot") {
+		options, err := triggerOptions(firstFlagOr(parsed, "source", ""))
+		if err != nil {
+			ReportCLIError(stdout, stderr, err, jsonOut, parsed.CommandPath, fullFlag)
+			return CLIExitCode(err, parsed.CommandPath)
+		}
+		if jsonOut {
+			raw, _ := json.Marshal(options)
+			writeCLISuccess(stdout, "local", "local", raw, true)
+		} else {
+			fmt.Fprintln(stdout, options["guide"])
+		}
+		return 0
+	}
 	if code, lErr, handled := runLocalSkillsCommand(strings.Join(parsed.CommandPath, " "), parsed, jsonOut, stdout); handled {
 		if lErr != nil {
 			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
@@ -454,11 +493,41 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	}
 
 	key := strings.Join(parsed.CommandPath, " ")
+	if key == "agent hooks prepare-codex" || key == "agent hooks on" || key == "agent hooks off" {
+		if parsed.HasFlag("environment") || parsed.HasFlag("pairing-code") {
+			err := newCLIError("invalid_argument", "Change agent hooks on the local host.", nil)
+			ReportCLIError(stdout, stderr, err, jsonOut, parsed.CommandPath, fullFlag)
+			return CLIExitCode(err, parsed.CommandPath)
+		}
+		if key == "agent hooks prepare-codex" {
+			// Older wrappers call this on every launch. Only WSL needs preparation.
+			if distro := strings.TrimSpace(os.Getenv("WSL_DISTRO_NAME")); distro != "" {
+				if local, err := openCLITransport(ctx, userDataPath, parsed, true); err == nil {
+					defer local.close()
+					_, _, _ = local.callFn(ctx, "agentHooks.prepareCodexForWslPane", map[string]string{"codexHome": os.Getenv("CODEX_HOME"), "orcaCodexHome": os.Getenv("ORCA_CODEX_HOME"), "wslDistro": distro})
+				}
+			}
+			return 0
+		}
+	}
+	if isLocalEnvironmentCommand(key) {
+		if code, lErr, handled := runLocalEnvironmentCommand(ctx, key, parsed, userDataPath, jsonOut, stdout); handled {
+			if lErr != nil {
+				ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
+				return CLIExitCode(lErr, parsed.CommandPath)
+			}
+			return code
+		}
+	}
+	if vErr := validateEnvironmentCommand(key, parsed); vErr != nil {
+		ReportCLIError(stdout, stderr, vErr, jsonOut, parsed.CommandPath, fullFlag)
+		return CLIExitCode(vErr, parsed.CommandPath)
+	}
 	if key == "status" {
 		return runStatusCommand(ctx, userDataPath, parsed, jsonOut, stdout, stderr)
 	}
 
-	ignoreRemote := key == "open" || strings.HasPrefix(key, "serve") || strings.HasPrefix(key, "pair") || strings.HasPrefix(key, "environment") || strings.HasPrefix(key, "profile") || (strings.HasPrefix(key, "mcp ") && key != "mcp list")
+	ignoreRemote := key == "agent hooks on" || key == "agent hooks off" || key == "open" || key == "host list" || key == "host rm" || strings.HasPrefix(key, "serve") || strings.HasPrefix(key, "pair") || strings.HasPrefix(key, "environment") || strings.HasPrefix(key, "profile") || (strings.HasPrefix(key, "mcp ") && key != "mcp list")
 	tr, cErr := openCLITransport(ctx, userDataPath, parsed, ignoreRemote)
 	if cErr != nil {
 		ReportCLIError(stdout, stderr, cErr, jsonOut, parsed.CommandPath, fullFlag)
@@ -492,6 +561,18 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		}
 	}
 
+	if code, lErr, handled := runEnvironmentRuntimeCommand(ctx, tr, key, parsed, userDataPath, jsonOut, stdout); handled {
+		if lErr != nil {
+			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
+			return CLIExitCode(lErr, parsed.CommandPath)
+		}
+		return code
+	}
+
+	if handled, rpcMethod, rawResult, runtimeID, dispatchErr := dispatchRepoProjectWorkspaceCommand(ctx, tr, key, parsed, cwd); handled {
+		return finishCLIResult(stdout, stderr, parsed.CommandPath, rpcMethod, runtimeID, rawResult, dispatchErr, jsonOut, fullFlag)
+	}
+
 	rpcMethod, rpcParams, localResult, mapErr := mapCLICommandToRPC(key, parsed, cwd, stdin)
 	if mapErr != nil {
 		ReportCLIError(stdout, stderr, mapErr, jsonOut, parsed.CommandPath, fullFlag)
@@ -509,7 +590,7 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		return 0
 	}
 
-	rawRes, rtID, callErr := tr.callFn(ctx, rpcMethod, rpcParams)
+	rawRes, rtID, callErr := runtimeCommand(ctx, tr, key, rpcMethod, rpcParams, cwd, stdin)
 	return finishCLIResult(stdout, stderr, parsed.CommandPath, rpcMethod, rtID, rawRes, callErr, jsonOut, fullFlag)
 }
 
@@ -550,6 +631,14 @@ func finishCLIResult(stdout, stderr io.Writer, path []string, rpcMethod, runtime
 func writeCLIResult(stdout io.Writer, method, runtimeID string, result json.RawMessage, jsonOut bool) int {
 	code := 0
 	switch method {
+	case "agent.wait":
+		var reply struct{ Status string }
+		if json.Unmarshal(result, &reply) != nil || reply.Status != "done" {
+			code = 1
+			if reply.Status == "timed_out" {
+				code = 2
+			}
+		}
 	case "browser.tabClose":
 		var reply struct {
 			Closed *bool `json:"closed"`
@@ -567,6 +656,12 @@ func writeCLIResult(stdout io.Writer, method, runtimeID string, result json.RawM
 		}
 		if json.Unmarshal(result, &reply) != nil || !reply.Deleted {
 			code = 1
+		}
+	}
+	if !jsonOut {
+		if formatted, ok := formatRepoProjectWorkspaceResult(method, result); ok {
+			fmt.Fprintln(stdout, formatted)
+			return code
 		}
 	}
 	writeCLISuccess(stdout, "local-1", runtimeID, result, jsonOut)
@@ -815,8 +910,8 @@ func flagsToCamelParams(parsed ParsedArgs, cwd string, stdin io.Reader) map[stri
 			out["value"] = string(b)
 		}
 	}
-	isAutomationsCmd := len(parsed.CommandPath) > 0 && parsed.CommandPath[0] == "automations"
-	if !isAutomationsCmd {
+	defaultWorktreeCmd := len(parsed.CommandPath) > 0 && parsed.CommandPath[0] != "automations" && !isRepoProjectWorkspaceCommand(parsed.CommandPath)
+	if defaultWorktreeCmd {
 		if _, hasWT := out["worktree"]; !hasWT {
 			if envWT := strings.TrimSpace(os.Getenv("ORCA_WORKTREE_ID")); envWT != "" {
 				out["worktree"] = envWT
@@ -858,6 +953,26 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	parts := parsed.CommandPath
 	var selectors []string
 	switch key {
+	case "tab profile delete":
+		profileID := firstFlagOr(parsed, "profile", "")
+		if strings.TrimSpace(profileID) == "" {
+			return "", nil, nil, newCLIError("invalid_argument", "Missing required --profile", nil)
+		}
+		return "browser.profileDelete", map[string]any{"profileId": profileID}, nil, nil
+	case "browser tab close", "tab close":
+		selectors = []string{"page", "worktree", "index"}
+	case "terminal send":
+		if value, ok := parsed.StringFlag("text"); ok && value == "" {
+			return "", nil, nil, newCLIError("invalid_argument", "--text must not be empty", nil)
+		}
+	case "terminal close":
+		if parsed.BoolFlag("all") {
+			if parsed.HasFlag("terminal") || parsed.BoolFlag("tab") || strings.TrimSpace(firstFlagOr(parsed, "worktree", "")) == "" {
+				return "", nil, nil, newCLIError("invalid_argument", "--all requires --worktree and cannot be combined with --terminal or --tab", nil)
+			}
+		} else if parsed.HasFlag("worktree") {
+			return "", nil, nil, newCLIError("invalid_argument", "--worktree requires --all", nil)
+		}
 	case "terminal create":
 		selectors = []string{"command", "shell", "worktree"}
 	case "terminal split":
@@ -876,18 +991,40 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	}
 	p := flagsToCamelParams(parsed, cwd, stdin)
 
+	if method, ok := environmentRoute(key, parsed, p); ok {
+		return method, p, nil, nil
+	}
+	if method, ok := agentTerminalRoute(key, parsed, p); ok {
+		return method, p, nil, nil
+	}
+	if method, ok := pluginRoute(key, parsed, p); ok {
+		return method, p, nil, nil
+	}
+	if method, ok := browserRoute(key, parsed, p); ok {
+		return method, p, nil, nil
+	}
+
 	// Explicit high-traffic domain mappings
 	switch key {
 	case "open":
-		return "desktop.openWindowInBackground", map[string]any{}, nil, nil
+		if parsed.BoolFlag("new-window") {
+			return "", nil, nil, newCLIError("unsupported_capability", "GOrca supports the main window only.", nil)
+		}
+		for _, flag := range []string{"target", "project", "worktree", "bot", "host"} {
+			if parsed.HasFlag(flag) {
+				return "", nil, nil, newCLIError("invalid_argument", "Opening a specific project, workspace or bot requires --new-window.", nil)
+			}
+		}
+		return "window.list", map[string]any{"window": "main"}, nil, nil
 	case "open-url":
 		return "browser.openUrl", p, nil, nil
-	case "tab profile delete":
-		profileID := firstFlagOr(parsed, "profile", "")
-		if strings.TrimSpace(profileID) == "" {
-			return "", nil, nil, newCLIError("invalid_argument", "Missing required --profile", nil)
+	case "window list", "window focus":
+		return "window.list", p, nil, nil
+	case "pair mobile":
+		if host := firstFlagOr(parsed, "target-host", ""); host != "" {
+			return "desktop.openMobilePairing", map[string]any{"environmentId": host}, nil, nil
 		}
-		return "browser.profileDelete", map[string]any{"profileId": profileID}, nil, nil
+		return "desktop.openMobilePairing", map[string]any{}, nil, nil
 	case "pair":
 		scope := "runtime"
 		if parsed.BoolFlag("mobile") {
@@ -916,64 +1053,114 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 
 	// Repo / Project / Worktree / Workspace / Reference
 	case "repo list":
-		return "repo.list", p, nil, nil
+		return "repo.list", map[string]any{}, nil, nil
 	case "repo add":
-		if pathStr, ok := p["path"].(string); ok && !filepath.IsAbs(pathStr) {
-			if cwd == "" {
-				if wd, err := os.Getwd(); err == nil {
-					cwd = wd
-				} else {
-					cwd = "."
-				}
-			}
-			p["path"] = filepath.Join(cwd, pathStr)
+		pathStr, ok := parsed.StringFlag("path")
+		if !ok {
+			return "repo.add", map[string]any{}, nil, nil
 		}
-		return "repo.add", p, nil, nil
+		if pathStr == "." || pathStr == ".." || strings.HasPrefix(pathStr, "./") || strings.HasPrefix(pathStr, "../") {
+			pathStr = filepath.Join(effectiveCWD(cwd), pathStr)
+		} else if !filepath.IsAbs(pathStr) && !isWindowsAbsolutePathLike(pathStr) {
+			pathStr = filepath.Join(effectiveCWD(cwd), pathStr)
+		}
+		params := map[string]any{"path": filepath.Clean(pathStr)}
+		if kind, ok := parsed.StringFlag("kind"); ok {
+			if kind != "git" && kind != "folder" {
+				return "", nil, nil, newCLIError("invalid_argument", "--kind must be git or folder", nil)
+			}
+			params["kind"] = kind
+		}
+		return "repo.add", params, nil, nil
 	case "repo rm":
-		return "repo.rm", p, nil, nil
+		return "repo.rm", map[string]any{"repo": firstFlagOr(parsed, "repo", "")}, nil, nil
 	case "repo show":
-		return "repo.show", p, nil, nil
-	case "repo update":
-		return "repo.update", p, nil, nil
+		return "repo.show", map[string]any{"repo": firstFlagOr(parsed, "repo", "")}, nil, nil
+	case "repo hide", "repo unhide":
+		params := map[string]any{"repo": firstFlagOr(parsed, "repo", "")}
+		params["hidden"] = key == "repo hide"
+		if host, ok := parsed.StringFlag("host"); ok && strings.TrimSpace(host) != "" {
+			params["repoHostId"] = host
+		}
+		return "repo.setHidden", params, nil, nil
+	case "repo set":
+		return mapRepoSetParams(parsed)
+	case "repo set-base-ref":
+		params := map[string]any{"repo": firstFlagOr(parsed, "repo", ""), "ref": firstFlagOr(parsed, "ref", "")}
+		return "repo.setBaseRef", params, nil, nil
+	case "repo search-refs":
+		params := map[string]any{"repo": firstFlagOr(parsed, "repo", ""), "query": firstFlagOr(parsed, "query", "")}
+		if limit, ok := parsed.StringFlag("limit"); ok {
+			parsedLimit, convErr := strconv.Atoi(limit)
+			if convErr != nil || parsedLimit <= 0 {
+				return "", nil, nil, newCLIError("invalid_argument", "Invalid positive integer for --limit", nil)
+			}
+			params["limit"] = parsedLimit
+		}
+		return "repo.searchRefs", params, nil, nil
 	case "repo create":
 		return "repo.create", p, nil, nil
 	case "repo clone":
 		return "repo.clone", p, nil, nil
 	case "worktree list":
-		return "worktree.list", p, nil, nil
+		return worktreeListParams(parsed)
 	case "worktree show":
-		return "worktree.show", p, nil, nil
+		params := map[string]any{"worktree": firstFlagOr(parsed, "worktree", "")}
+		params["matchFolderWorkspaces"] = true
+		return "worktree.show", params, nil, nil
+	case "worktree current":
+		return "worktree.show", map[string]any{"worktree": "current", "matchFolderWorkspaces": true}, nil, nil
 	case "worktree create":
+		p["cliProvenanceRequest"] = map[string]any{}
 		return "worktree.create", p, nil, nil
 	case "worktree rm":
-		return "worktree.rm", p, nil, nil
+		params := map[string]any{"worktree": firstFlagOr(parsed, "worktree", "")}
+		if selector := params["worktree"].(string); selector == "current" || selector == "active" {
+			return "", nil, nil, newCLIError("invalid_argument", "worktree rm needs an explicit selector; `current` and `active` are refused.", nil)
+		}
+		for _, flag := range []string{"force", "delete-branch", "run-hooks", "allow-failed-archive-hook"} {
+			if parsed.BoolFlag(flag) {
+				params[kebabToCamel(flag)] = true
+			}
+		}
+		return "worktree.rm", params, nil, nil
 	case "worktree activate":
-		return "worktree.activate", p, nil, nil
+		params := map[string]any{"worktree": firstFlagOr(parsed, "worktree", "")}
+		params["navigation"] = "host"
+		return "worktree.activate", params, nil, nil
 	case "worktree archive":
 		return "worktree.archive", p, nil, nil
 	case "worktree restore":
 		return "worktree.restore", p, nil, nil
 	case "worktree set":
-		return "worktree.set", p, nil, nil
+		return mapWorktreeSetParams(parsed)
 	case "worktree ps":
-		return "worktree.ps", p, nil, nil
+		return "worktree.ps", map[string]any{}, nil, nil
 	case "worktree lineage":
 		return "worktree.lineageList", p, nil, nil
 	case "project list":
-		return "project.list", p, nil, nil
+		return "project.list", map[string]any{}, nil, nil
+	case "project setups":
+		return "projectHostSetup.list", map[string]any{}, nil, nil
 	case "project update":
 		return "project.update", p, nil, nil
-	case "workspace list":
-		return "folderWorkspace.list", p, nil, nil
-	case "workspace create":
-		return "folderWorkspace.create", p, nil, nil
-	case "workspace show":
-		return "folderWorkspace.show", p, nil, nil
-	case "workspace update":
-		return "folderWorkspace.update", p, nil, nil
-	case "workspace rm":
-		return "folderWorkspace.delete", p, nil, nil
-	case "reference list":
+	case "project setup-existing-folder":
+		return mapProjectSetupExistingFolder(parsed, cwd)
+	case "project setup-clone":
+		return mapProjectSetupClone(parsed, cwd)
+	case "project setup-create":
+		return mapProjectSetupCreate(parsed, cwd)
+	case "project setup-update":
+		return mapProjectSetupUpdate(parsed, cwd)
+	case "project setup-delete":
+		return mapProjectSetupDelete(parsed)
+	case "workspace cleanup preview":
+		return "workspaceCleanup.preview", nil, nil, nil
+	case "workspace cleanup run":
+		return "workspaceCleanup.runNow", map[string]any{"trigger": "cli"}, nil, nil
+	case "workspace cleanup report":
+		return "workspaceCleanup.report", nil, nil, nil
+	case "reference list", "reference add", "reference remove":
 		return "reference.list", p, nil, nil
 	case "reference find":
 		return "reference.find", p, nil, nil
@@ -995,6 +1182,8 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "files.copy", p, nil, nil
 	case "file rm":
 		return "files.delete", p, nil, nil
+	case "file open-changed":
+		return "worktree.show", p, nil, nil
 	case "file open":
 		return "files.open", p, nil, nil
 	case "file diff":
@@ -1007,66 +1196,9 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "workspacePorts.killHost", p, nil, nil
 
 	// Terminal & Terminal Daemon
-	case "terminal list":
-		return "terminal.list", p, nil, nil
-	case "terminal show":
-		if _, ok := p["terminal"]; !ok {
-			if id, hasID := p["id"]; hasID {
-				p["terminal"] = id
-			} else if envH := os.Getenv("ORCA_TERMINAL_HANDLE"); envH != "" {
-				p["terminal"] = envH
-			}
-		}
-		return "terminal.show", p, nil, nil
-	case "terminal create":
-		return "terminal.create", p, nil, nil
-	case "terminal split":
-		if _, ok := p["terminal"]; !ok {
-			if envH := os.Getenv("ORCA_TERMINAL_HANDLE"); envH != "" {
-				p["terminal"] = envH
-			}
-		}
-		return "terminal.split", p, nil, nil
-	case "terminal send":
-		if p["text"] == "" {
-			return "", nil, nil, newCLIError("invalid_argument", "--text must not be empty", nil)
-		}
-		if _, ok := p["terminal"]; !ok {
-			if id, hasID := p["id"]; hasID {
-				p["terminal"] = id
-			}
-		}
-		return "terminal.send", p, nil, nil
-	case "terminal read":
-		if _, ok := p["terminal"]; !ok {
-			if id, hasID := p["id"]; hasID {
-				p["terminal"] = id
-			} else if envH := os.Getenv("ORCA_TERMINAL_HANDLE"); envH != "" {
-				p["terminal"] = envH
-			}
-		}
-		return "terminal.read", p, nil, nil
-	case "terminal wait":
-		if _, ok := p["terminal"]; !ok {
-			if id, hasID := p["id"]; hasID {
-				p["terminal"] = id
-			}
-		}
-		return "terminal.wait", p, nil, nil
-	case "terminal close", "terminal kill":
-		if _, ok := p["terminal"]; !ok {
-			if id, hasID := p["id"]; hasID {
-				p["terminal"] = id
-			}
-		}
+	case "terminal kill":
+		setTerminalHandle(p, parsed)
 		return "terminal.close", p, nil, nil
-	case "terminal rename":
-		if _, ok := p["terminal"]; !ok {
-			if id, hasID := p["id"]; hasID {
-				p["terminal"] = id
-			}
-		}
-		return "terminal.rename", p, nil, nil
 	case "terminal resize":
 		if _, ok := p["terminal"]; !ok {
 			if id, hasID := p["id"]; hasID {
@@ -1087,31 +1219,16 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "terminalDaemon.limit", p, nil, nil
 
 	// Agent / Chat / Agent-Context / Orchestration
-	case "agent installed":
-		return "preflight.installedAgents", p, nil, nil
-	case "agent models":
-		if wt, ok := p["worktree"].(string); ok && wt != "" && p["worktreeId"] == nil {
-			p["worktreeId"] = strings.TrimPrefix(wt, "id:")
-		}
-		return "preflight.agentModels", p, nil, nil
+	case "agent hooks prepare-codex":
+		return "agentHooks.prepareCodexForWslPane", p, nil, nil
+	case "agent hooks on", "agent hooks off":
+		return "gorca.agentHooks.setEnabled", map[string]any{"enabled": key == "agent hooks on"}, nil, nil
 	case "agent hooks question":
 		return "agentHooks.question", p, nil, nil
 	case "agent hooks answer":
 		return "agentHooks.answer", p, nil, nil
 	case "agent hooks status":
 		return "agentHooks.statuses", p, nil, nil
-	case "agent list":
-		return "agent.list", p, nil, nil
-	case "agent show":
-		return "agent.show", p, nil, nil
-	case "agent launch":
-		return "agent.launch", p, nil, nil
-	case "agent send":
-		return "agent.send", p, nil, nil
-	case "agent read":
-		return "agent.read", p, nil, nil
-	case "agent wait":
-		return "agent.wait", p, nil, nil
 	case "chat list", "chat history":
 		return "agentSession.history", p, nil, nil
 	case "chat create":
@@ -1171,9 +1288,9 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	case "automations cancel-run":
 		return "automation.cancelRun", p, nil, nil
 	case "automations trigger-options":
-		return "automation.triggerOptions", p, nil, nil
+		return "bots.list", p, nil, nil
 	case "automations watch-pr":
-		return "automation.watchPr", p, nil, nil
+		return "bots.list", p, nil, nil
 	case "mcp list":
 		return "mcpServers.list", p, nil, nil
 	case "mcp add":
@@ -1215,6 +1332,22 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 			}
 		}
 	}
+	if key == "bot items link" {
+		for _, candidate := range []string{firstFlagOr(parsed, "session", ""), firstFlagOr(parsed, "terminal", ""), firstFlagOr(parsed, "id", "")} {
+			if strings.HasPrefix(strings.TrimSpace(candidate), "term_") {
+				return "", nil, nil, newCLIError("invalid_argument", "bot items link links structured chat sessions, not terminal handles. Use `"+InvokedCLICommandName()+" orchestration worker start --terminal <handle> --item <n>` instead.", nil)
+			}
+		}
+	}
+	if key == "bot import read" {
+		return "", nil, parsed, nil
+	}
+	if method, ok := connectorRoute(key, parsed, p); ok {
+		if method == "" {
+			return "", nil, nil, newCLIError("unsupported_capability", "Unavailable connector command: "+key, nil)
+		}
+		return method, p, nil, nil
+	}
 	if len(parts) >= 2 && parts[0] == "orchestration" {
 		return mapOrchestrationCommand(parts[1:], p), p, nil, nil
 	}
@@ -1233,32 +1366,46 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "browser.mouse" + strings.ToUpper(parts[1][:1]) + kebabToCamel(parts[1])[1:], p, nil, nil
 	}
 	if len(parts) >= 2 && parts[0] == "bot" {
-		if key == "bot items link" {
-			for _, candidate := range []string{firstFlagOr(parsed, "session", ""), firstFlagOr(parsed, "terminal", ""), firstFlagOr(parsed, "id", "")} {
-				if strings.HasPrefix(strings.TrimSpace(candidate), "term_") {
-					return "", nil, nil, newCLIError("invalid_argument", "bot items link links structured chat sessions, not terminal handles. Use `orca orchestration worker start --terminal <handle> --item <n>` instead.", nil)
-				}
-			}
-		}
 		return "bots." + joinCamelTail(parts[1:]), p, nil, nil
 	}
-	if len(parts) >= 2 && parts[0] == "webhooks" {
-		return "webhooks." + joinCamelTail(parts[1:]), p, nil, nil
+	switch key {
+	case "webhooks list":
+		return "webhooks.list", p, nil, nil
+	case "webhooks show", "webhooks calls", "webhooks check":
+		p["hookId"] = p["hook"]
+		delete(p, "hook")
+		method := "webhooks." + parts[1]
+		if key == "webhooks show" {
+			method = "webhooks.card"
+		}
+		if key == "webhooks calls" && parsed.HasFlag("call") {
+			method = "webhooks.call"
+			p["callId"] = p["call"]
+			delete(p, "call")
+		}
+		return method, p, nil, nil
+	case "emulator devices":
+		return "emulator.listDevices", p, nil, nil
+	case "computer wait":
+		if parsed.HasFlag("window-title") {
+			return "computer.listWindows", p, nil, nil
+		}
+		return "computer.getAppState", p, nil, nil
+	case "account list":
+		return "accounts.list", map[string]any{"refreshUsage": false, "refreshStaleUsage": parsed.BoolFlag("json")}, nil, nil
+	case "account add", "account select", "account rm":
+		return "accounts.list", p, nil, nil
+	case "auth status":
+		return "orcaAccount.status", nil, nil, nil
+	case "auth login":
+		return "orcaAccount.signIn.start", map[string]any{}, nil, nil
+	case "auth logout":
+		return "orcaAccount.signOut", map[string]any{}, nil, nil
+	case "speech openai-key status", "speech openai-key set", "speech openai-key clear":
+		return "speech.openAiKey." + parts[2], map[string]any{}, nil, nil
 	}
 	if len(parts) >= 2 && parts[0] == "artifacts" {
 		return "artifacts." + joinCamelTail(parts[1:]), p, nil, nil
-	}
-	if len(parts) >= 2 && (parts[0] == "account" || parts[0] == "auth") {
-		if parts[1] == "list" {
-			return "accounts.list", p, nil, nil
-		}
-		if parts[1] == "status" {
-			return "orcaAccount.status", p, nil, nil
-		}
-		return "accounts." + joinCamelTail(parts[1:]), p, nil, nil
-	}
-	if len(parts) >= 2 && parts[0] == "speech" {
-		return "speech." + strings.Join(parts[1:], "."), p, nil, nil
 	}
 	if len(parts) >= 2 && parts[0] == "plugin" {
 		return "plugins." + joinCamelTail(parts[1:]), p, nil, nil

@@ -327,6 +327,12 @@ func (c catalog) worktreeList(ctx context.Context, rawParams json.RawMessage) (a
 	if rpcErr != nil {
 		return nil, rpcErr
 	}
+	if c.server != nil && c.server.terminal != nil {
+		for i := range listed.Worktrees {
+			row := &listed.Worktrees[i]
+			row.Sleeping, _ = c.server.terminal.hasSleepingWorkspace(row.ID)
+		}
+	}
 	return listed, nil
 }
 
@@ -439,8 +445,8 @@ func (c catalog) listWorktrees(ctx context.Context, repoSelector string, limit i
 				IsMainWorktree: true,
 				IsArchived:     fw.IsArchived,
 				Archived:       fw.IsArchived,
-				IsPinned:       fw.IsPinned,
-				Active:         workspace.WorktreeIDsEqual(id, activeWT),
+				IsPinned:       fw.IsPinned, Comment: fw.Comment, WorkspaceStatus: fw.WorkspaceStatus, LastActivityAt: fw.LastActivityAt,
+				Active: workspace.WorktreeIDsEqual(id, activeWT),
 			})
 		}
 	}
@@ -762,6 +768,8 @@ func parseGitWorktrees(repo orcarpc.RepoInfo, data []byte, ws profile.Workspace,
 		case "worktree":
 			commit()
 			row.Path = string(value)
+		case "HEAD":
+			row.Head = string(value)
 		case "branch":
 			row.Branch = string(value)
 		case "bare":
@@ -828,6 +836,20 @@ func applyWorktreeMeta(row *orcarpc.WorktreeInfo, ws profile.Workspace) {
 			row.IsArchived = matched.IsArchived
 			row.Archived = matched.IsArchived
 			row.IsPinned = matched.IsPinned
+			row.Comment = matched.Comment
+			var origins struct {
+				CLI     *orcarpc.WorkspaceProvenance `json:"cliProvenance"`
+				Creator *orcarpc.WorkspaceProvenance `json:"creatorProvenance"`
+			}
+			if json.Unmarshal(matched.Payload, &origins) == nil {
+				row.CLIProvenance, row.CreatorProvenance = origins.CLI, origins.Creator
+			}
+			if matched.LastActivityAt != nil {
+				row.LastActivityAt = *matched.LastActivityAt
+			}
+			if matched.WorkspaceStatus != nil {
+				row.WorkspaceStatus = *matched.WorkspaceStatus
+			}
 			if matched.AutomationProvenance != nil && matched.AutomationProvenance.Kind == "created-by-automation" {
 				row.CreatedByAutomation = true
 				row.AutomationID = matched.AutomationProvenance.AutomationID
@@ -947,18 +969,30 @@ func (c catalog) repoRemove(ctx context.Context, rawParams json.RawMessage) (any
 		return nil, rpcError("invalid_argument", "repo ID is required")
 	}
 	wantID := strings.TrimPrefix(strings.TrimSpace(p.Repo), "id:")
+	changed := false
 	_, err := store.MutateDomains(ctx, []string{"repos"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		var list []map[string]json.RawMessage
 		if len(cur["repos"]) > 0 {
-			_ = json.Unmarshal(cur["repos"], &list)
+			if err := json.Unmarshal(cur["repos"], &list); err != nil {
+				return nil, err
+			}
 		}
 		kept := make([]map[string]json.RawMessage, 0, len(list))
 		for _, item := range list {
-			var id string
-			_ = json.Unmarshal(item["id"], &id)
+			id := rawRepoString(item, "id")
 			if id != wantID {
+				if rawRepoString(item, "projectGroupId") == wantID {
+					delete(item, "projectGroupId")
+					delete(item, "projectGroupOrder")
+					changed = true
+				}
 				kept = append(kept, item)
+			} else {
+				changed = true
 			}
+		}
+		if !changed {
+			return map[string]json.RawMessage{}, nil
 		}
 		encoded, mErr := json.Marshal(kept)
 		if mErr != nil {
@@ -968,6 +1002,9 @@ func (c catalog) repoRemove(ctx context.Context, rawParams json.RawMessage) (any
 	})
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error())
+	}
+	if changed {
+		c.noteWorkspaceMutated()
 	}
 	return map[string]any{"removed": true}, nil
 }
@@ -983,7 +1020,14 @@ func (c catalog) worktreeActivate(ctx context.Context, rawParams json.RawMessage
 	if json.Unmarshal(rawParams, &p) != nil || strings.TrimSpace(p.Worktree) == "" {
 		return nil, rpcError("invalid_argument", "worktree selector is required")
 	}
-	wtID := strings.TrimPrefix(strings.TrimSpace(p.Worktree), "id:")
+	if err := ctx.Err(); err != nil {
+		return nil, rpcError("runtime_error", "Worktree activation was canceled")
+	}
+	wt, rpcErr := c.resolveWorktree(ctx, strings.TrimPrefix(strings.TrimSpace(p.Worktree), "id:"))
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	wtID := wt.ID
 	if c.server != nil && c.server.terminal != nil && c.server.terminal.host != nil {
 		if rpcErr := c.server.wakeWorkspaceTerminals(ctx, wtID); rpcErr != nil {
 			return nil, rpcErr
@@ -1027,10 +1071,6 @@ func (c catalog) worktreeSetArchived(ctx context.Context, rawParams json.RawMess
 }
 
 func (c catalog) worktreeSetMeta(ctx context.Context, rawParams json.RawMessage) (any, *orcarpc.RPCError) {
-	store := c.currentStore()
-	if store == nil {
-		return nil, rpcError("migration_required", "Complete profile migration before updating worktree metadata")
-	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(rawParams, &fields) != nil {
 		return nil, rpcError("invalid_argument", "Invalid worktree.set parameters")
@@ -1042,10 +1082,24 @@ func (c catalog) worktreeSetMeta(ctx context.Context, rawParams json.RawMessage)
 		return nil, rpcError("invalid_argument", "worktree is required")
 	}
 
+	return c.patchWorkspace(ctx, wtID, fields, false)
+}
+
+func (c catalog) patchWorkspace(ctx context.Context, wtID string, fields map[string]json.RawMessage, creation bool) (any, *orcarpc.RPCError) {
+	store := c.currentStore()
+	if store == nil {
+		return nil, rpcError("migration_required", "Complete profile migration before updating worktree metadata")
+	}
+	var linkedItemsErr *orcarpc.RPCError
 	_, err := store.MutateDomains(ctx, []string{"worktreeMeta"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		metaMap := make(map[string]map[string]json.RawMessage)
 		if len(cur["worktreeMeta"]) > 0 {
-			_ = json.Unmarshal(cur["worktreeMeta"], &metaMap)
+			if err := json.Unmarshal(cur["worktreeMeta"], &metaMap); err != nil {
+				return nil, err
+			}
+			if metaMap == nil {
+				metaMap = make(map[string]map[string]json.RawMessage)
+			}
 		}
 		targetKey := wtID
 		for k := range metaMap {
@@ -1064,6 +1118,21 @@ func (c catalog) worktreeSetMeta(ctx context.Context, rawParams json.RawMessage)
 				"isPinned":    json.RawMessage(`false`),
 				"sortOrder":   json.RawMessage(`0`),
 			}
+		}
+		if creation {
+			entry["creatorProvenance"] = fields["creatorProvenance"]
+			delete(entry, "cliProvenance")
+			if cli := fields["cliProvenance"]; cli != nil {
+				entry["cliProvenance"] = cli
+			}
+		}
+		if _, hasLinkedItems := fields["linkedItems"]; hasLinkedItems || fields["linkedItemsBase"] != nil || fields["linkedItemsSelectionChanged"] != nil {
+			linkedItems, rpcErr := applyWorkspaceAttachmentMutation(entry, fields)
+			if rpcErr != nil {
+				linkedItemsErr = rpcErr
+				return nil, errors.New(rpcErr.Message)
+			}
+			entry["linkedItems"] = linkedItems
 		}
 		for _, allowed := range []string{"displayName", "comment", "isArchived", "isPinned", "isUnread", "workspaceStatus", "diffComments"} {
 			if v, ok := fields[allowed]; ok {
@@ -1088,7 +1157,13 @@ func (c catalog) worktreeSetMeta(ctx context.Context, rawParams json.RawMessage)
 		return map[string]json.RawMessage{"worktreeMeta": encoded}, nil
 	})
 	if err != nil {
+		if linkedItemsErr != nil {
+			return nil, linkedItemsErr
+		}
 		return nil, rpcError("runtime_error", err.Error())
+	}
+	if creation {
+		return nil, nil
 	}
 	// Orca answers with the updated worktree; "ok" stays for older GOrca clients.
 	out := map[string]any{"ok": true}

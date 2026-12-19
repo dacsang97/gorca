@@ -85,13 +85,19 @@ func TestFilterAgentsKeepsMatchingTrees(t *testing.T) {
 		{ID: "c", Name: "Coordinator", Children: []*state.AgentItem{helper}},
 		{ID: "o", Name: "Other", Provider: "codex"},
 	}
-	if got := newProjectFilter("web", false, false).filterAgents(roots); len(got) != 1 || got[0].ID != "c" || len(got[0].Children) != 1 {
+	s := NewState()
+	s.FilterAttention, s.FilterRunning = true, true
+	filtered := func(query string) []*state.AgentItem {
+		s.activityQuery = query
+		return s.activitySnapshot(state.Snapshot{}, Callbacks{Machines: []MachineCatalog{{Agents: roots}}}).Agents
+	}
+	if got := filtered("web"); len(got) != 1 || got[0].ID != "c" || len(got[0].Children) != 1 {
 		t.Fatalf("a matching helper must keep its coordinator tree: %+v", got)
 	}
-	if got := newProjectFilter("CODEX", false, false).filterAgents(roots); len(got) != 1 || got[0].ID != "o" {
+	if got := filtered("CODEX"); len(got) != 1 || got[0].ID != "o" {
 		t.Fatalf("provider must match case-insensitively: %+v", got)
 	}
-	if got := newProjectFilter("", true, true).filterAgents(roots); len(got) != 2 {
+	if got := filtered(""); len(got) != 2 {
 		t.Fatal("status toggles must not hide agents")
 	}
 }
@@ -146,13 +152,13 @@ func TestSidebarSearchFiltersProjectsAndAgentsAndOpensMatch(t *testing.T) {
 		})
 	}, 320, 720)
 	tester.Frame()
-	if err := tester.Click("Search projects, spaces and agents"); err != nil {
+	if err := tester.Click("Search projects and workspaces"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Type("web")
 	tester.Frame()
-	if !tester.HasText("web-ui") || tester.HasText("billing") || tester.HasText("Billing agent") || !tester.HasText("Web agent") {
-		t.Fatalf("search must narrow projects, spaces and agents: %v", tester.Texts())
+	if !tester.HasText("web-ui") || tester.HasText("billing") || tester.HasText("Billing agent") || tester.HasText("Web agent") {
+		t.Fatalf("Projects search must narrow workspaces and keep agents in Activity: %v", tester.Texts())
 	}
 	if !tester.HasText("1 / 4") {
 		t.Fatalf("header must show matched / total: %v", tester.Texts())
@@ -175,6 +181,24 @@ func TestSidebarSearchFiltersProjectsAndAgentsAndOpensMatch(t *testing.T) {
 	tester.Key(0, ui.KeyEscape)
 	if dismissed != 1 {
 		t.Fatal("Escape on an empty field must hand focus back to the workspace")
+	}
+	for _, label := range []string{"View activity", "Search activity"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+	}
+	tester.Type("web")
+	tester.Frame()
+	if !tester.HasText("Web agent") || tester.HasText("Billing agent") || tester.HasText("api-server") {
+		t.Fatalf("Activity search: %v", tester.Texts())
+	}
+	if err := tester.Click("Turn off activity view"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("billing") || s.activityQuery != "web" || s.FilterQuery != "" {
+		t.Fatalf("search state crossed views: %v", tester.Texts())
 	}
 }
 

@@ -38,8 +38,8 @@ func buildDistinctPackagedCompanionDir(
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	orcadName := "orcad" + ext
-	orcaName := "orca" + ext
+	orcadName := "gorcad" + ext
+	orcaName := "gorca" + ext
 	orcadPath = filepath.Join(dir, orcadName)
 	orcaPath = filepath.Join(dir, orcaName)
 
@@ -50,7 +50,7 @@ func buildDistinctPackagedCompanionDir(
 	const dietTags = "ts_omit_aws,ts_omit_bird,ts_omit_capture,ts_omit_completion,ts_omit_dbus,ts_omit_drive,ts_omit_kube,ts_omit_ssh,ts_omit_synology,ts_omit_tap,ts_omit_wakeonlan,ts_omit_webclient"
 
 	ldOrcad := fmt.Sprintf("-s -w -X github.com/dacsang97/gorca/internal/orcadserver.BuildVersion=%s", versionTag)
-	cmdOrcad := exec.Command("go", "build", "-trimpath", "-tags="+dietTags, "-ldflags="+ldOrcad, "-o", orcadPath, "./cmd/orcad")
+	cmdOrcad := exec.Command("go", "build", "-trimpath", "-tags="+dietTags, "-ldflags="+ldOrcad, "-o", orcadPath, "./cmd/gorcad")
 	cmdOrcad.Dir = repoRoot
 	cmdOrcad.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
 	orcad.HideConsoleWindow(cmdOrcad)
@@ -59,7 +59,7 @@ func buildDistinctPackagedCompanionDir(
 	}
 
 	ldOrca := fmt.Sprintf("-s -w -X github.com/dacsang97/gorca/internal/orcacli.CLIVersion=%s", versionTag)
-	cmdOrca := exec.Command("go", "build", "-trimpath", "-ldflags="+ldOrca, "-o", orcaPath, "./cmd/orca")
+	cmdOrca := exec.Command("go", "build", "-trimpath", "-ldflags="+ldOrca, "-o", orcaPath, "./cmd/gorca")
 	cmdOrca.Dir = repoRoot
 	cmdOrca.Env = append(os.Environ(), "CGO_ENABLED=0", "GOFLAGS=")
 	orcad.HideConsoleWindow(cmdOrca)
@@ -195,8 +195,8 @@ func TestPhase6SupervisorUpgradeRollbackMobileWebBuildCLIAndDesktopQuit(t *testi
 	t.Setenv("ORCA_USER_DATA_PATH", filepath.Join(base, "empty-orca"))
 
 	// Build two genuinely distinct verified packaged runtime + standalone CLI generations (`incumbent` vs `candidate`).
-	incDir := filepath.Join(base, "pkg-incumbent", "orcad")
-	candDir := filepath.Join(base, "pkg-candidate", "orcad")
+	incDir := filepath.Join(base, "pkg-incumbent", "gorcad")
+	candDir := filepath.Join(base, "pkg-candidate", "gorcad")
 	incOrcad, _, incRuntimeSHA, incCLISHA := buildDistinctPackagedCompanionDir(t, incDir, "0.2.1-incumbent")
 	candOrcad, _, candRuntimeSHA, candCLISHA := buildDistinctPackagedCompanionDir(t, candDir, "0.2.2-candidate")
 	if incRuntimeSHA == candRuntimeSHA || incCLISHA == candCLISHA {
@@ -290,7 +290,7 @@ func TestPhase6SupervisorUpgradeRollbackMobileWebBuildCLIAndDesktopQuit(t *testi
 	}
 	incPID := incInfo.Metadata.PID
 
-	launcherPath := filepath.Join(profileDir, "cli", "bin", "orca")
+	launcherPath := filepath.Join(profileDir, "cli", "gorca-bin", "gorca")
 	if runtime.GOOS == "windows" {
 		launcherPath += ".exe"
 	}

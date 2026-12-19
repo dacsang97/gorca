@@ -318,8 +318,8 @@ func (s *runtimeServer) deliverMailbox(ctx context.Context, mailbox string, view
 	if len(ids) > 1 {
 		noun = "messages"
 	}
-	text := fmt.Sprintf("You have %d orchestration %s (%s). Run `orca orchestration check --terminal %s`.",
-		len(ids), noun, strings.Join(ids, ", "), mailbox)
+	text := fmt.Sprintf("You have %d orchestration %s (%s). Run `%s orchestration check --terminal %s`.",
+		len(ids), noun, strings.Join(ids, ", "), s.cliCommandName(), mailbox)
 	if interrupt && view.agent.State == "working" {
 		if err := s.terminal.host.Write(ctx, mailbox, "\x1b"); err != nil {
 			return false

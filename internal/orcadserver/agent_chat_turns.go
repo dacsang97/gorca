@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -257,6 +259,12 @@ func rejectClaudeResetPrompt(agent, text string) *orcarpc.RPCError {
 // chat's agent. Once the turn is recorded a start failure ends that turn in
 // the timeline instead of failing the call.
 func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string) (map[string]any, *orcarpc.RPCError) {
+	return m.submitTurnWithReceipt(ctx, sessionID, rawBody, msgID, false)
+}
+
+// submitTurnWithReceipt is submitTurn; with trackSend the user's message
+// also keeps an admission record that `agent.wait` follows to this turn.
+func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string, trackSend bool) (map[string]any, *orcarpc.RPCError) {
 	if !isValidSafeIdentifier(sessionID) {
 		return nil, rpcError("invalid_argument", "Invalid sessionId")
 	}
@@ -307,8 +315,12 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 		m.mu.Unlock()
 		return nil, rpcError("not_found", "Session not found")
 	}
-	rec.Items = append(rec.Items,
-		&agentRenderItem{ID: msgID, TurnID: turnID, Kind: rowUser, Text: text, Images: paths, ObservedAt: now},
+	userItem := &agentRenderItem{ID: msgID, TurnID: turnID, Kind: rowUser, Text: text, Images: paths, ObservedAt: now}
+	if trackSend {
+		hash := sha256.Sum256([]byte(text))
+		userItem.SendReceipt = &agentChatAdmission{SessionID: sessionID, OperationID: msgID, Fingerprint: hex.EncodeToString(hash[:]), Epoch: rec.Epoch, Fence: rec.Fence}
+	}
+	rec.Items = append(rec.Items, userItem,
 		&agentRenderItem{ID: turnID, Kind: rowTurn, StartedAt: now, ObservedAt: now},
 	)
 	titleChanged := false
@@ -360,13 +372,18 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 		}
 	}
 
-	return map[string]any{
+	result := map[string]any{
 		"clientMessageId": msgID,
 		"submission": map[string]any{
 			"messageId": msgID,
 			"turnId":    turnID,
 		},
-	}, nil
+	}
+	if userItem.SendReceipt != nil {
+		result["status"] = "accepted"
+		result["receipt"] = map[string]any{"v": 1, "kind": "chat", "orcaSessionId": sessionID, "requestId": msgID, "delivery": "admitted_submitted", "chat": userItem.SendReceipt}
+	}
+	return result, nil
 }
 
 // startTurn writes the turn to the chat's running provider, or starts one.

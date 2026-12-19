@@ -147,6 +147,10 @@ func activateRuntimeImage(profile, stagedImage, digest string) (string, error) {
 
 func verifiedRuntimeImage(profile, digest, name string) (string, error) {
 	image, _, err := LstatRegularNoSymlink(profile, runtimeImageDir+"/"+digest+"/"+name)
+	// Pre-rename generations still carry the original name. The same pinned digest is mandatory.
+	if errors.Is(err, os.ErrNotExist) && (name == "gorcad" || name == "gorcad.exe") {
+		image, _, err = LstatRegularNoSymlink(profile, runtimeImageDir+"/"+digest+"/"+strings.TrimPrefix(name, "g"))
+	}
 	if err != nil {
 		return "", err
 	}
@@ -198,9 +202,9 @@ func stageRuntimeImage(profile, verifiedSource, digest string) (string, error) {
 
 func companionCLIName() string {
 	if runtime.GOOS == "windows" {
-		return "orca.exe"
+		return "gorca.exe"
 	}
-	return "orca"
+	return "gorca"
 }
 
 func verifiedCompanionCLIImage(profile, runtimeDigest string) (string, string, error) {
@@ -221,6 +225,9 @@ func verifiedCompanionCLIImage(profile, runtimeDigest string) (string, string, e
 	}
 	name := companionCLIName()
 	cliPath, _, err := LstatRegularNoSymlink(profile, runtimeImageDir+"/"+runtimeDigest+"/"+name)
+	if errors.Is(err, os.ErrNotExist) {
+		cliPath, _, err = LstatRegularNoSymlink(profile, runtimeImageDir+"/"+runtimeDigest+"/"+strings.TrimPrefix(name, "g"))
+	}
 	if err != nil {
 		return "", "", err
 	}

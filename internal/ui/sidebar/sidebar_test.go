@@ -73,7 +73,7 @@ func TestSidebarBrandClearsWindowAndSidebarControls(t *testing.T) {
 	tester.SetTitleBar(ui.TitleBar{Height: 46, Left: 72})
 	tester.Frame()
 	if runtime.GOOS == "darwin" {
-		for _, control := range []string{"Search projects, spaces and agents", "Command Palette"} {
+		for _, control := range []string{"Search projects and workspaces", "Command Palette"} {
 			if err := tester.Click(control); err != nil {
 				t.Fatal(err)
 			}
@@ -392,6 +392,10 @@ func TestAllMachinesShowsRemoteAgentsWhileLocalIsActive(t *testing.T) {
 		})
 	}, 320, 640)
 	tester.Frame()
+	if err := tester.Click("View activity"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
 	if !tester.HasText("Remote review") || tester.HasText("Stale agent") {
 		t.Fatalf("All machines should show reachable agents, even with no local agents: %v", tester.Texts())
 	}
@@ -571,6 +575,7 @@ func TestAgentRowActiveAndUnreadBellToggle(t *testing.T) {
 
 func TestSidebarWidthDoesNotExpandForLongAgentTitles(t *testing.T) {
 	s := NewState()
+	s.SetActivity(true)
 	sidebarWidth := float32(264)
 	splitY := float32(280)
 	snap := state.Snapshot{

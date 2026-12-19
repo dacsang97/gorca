@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Serialize catalog mutations within this process. Other writers are detected by
@@ -111,6 +112,13 @@ func RemoteAccessLinkEndpoint(link string) (string, error) {
 // status before atomically adding a private, Orca-compatible catalog record.
 // If supported by the host, a fresh device token replaces the shared ticket.
 func AddRemoteAccessLink(ctx context.Context, root, link string, opts ConnectOptions) (SavedRemoteSummary, error) {
+	return AddRemoteAccessLinkWithName(ctx, root, link, "", opts)
+}
+
+// AddRemoteAccessLinkWithName saves a verified runtime access link under an
+// explicit local name. An empty name preserves the runtime-reported name.
+func AddRemoteAccessLinkWithName(ctx context.Context, root, link, name string, opts ConnectOptions) (SavedRemoteSummary, error) {
+	explicitName := strings.TrimSpace(name) != ""
 	offer, pin, err := parseRemoteAccessLink(link)
 	if err != nil {
 		return SavedRemoteSummary{}, err
@@ -130,7 +138,8 @@ func AddRemoteAccessLink(ctx context.Context, root, link string, opts ConnectOpt
 	if err != nil {
 		return SavedRemoteSummary{}, err
 	}
-	if _, err := decodeSavedRemotes(registry, sidecar); err != nil {
+	catalog, err := decodeSavedRemotes(registry, sidecar)
+	if err != nil {
 		return SavedRemoteSummary{}, err
 	}
 	var doc map[string]json.RawMessage
@@ -206,9 +215,19 @@ func AddRemoteAccessLink(ctx context.Context, root, link string, opts ConnectOpt
 		offer.PairedDeviceID = status.PairedDeviceID
 	}
 	u, _ := url.Parse(offer.Endpoint)
-	name := strings.TrimSpace(status.MachineName)
+	name = strings.TrimSpace(name)
 	if name == "" {
-		name = u.Hostname()
+		name = strings.TrimSpace(status.MachineName)
+		if name == "" {
+			name = u.Hostname()
+		}
+	}
+	if explicitName {
+		for _, existing := range catalog.Summaries() {
+			if normalizeRemoteName(existing.Name) == normalizeRemoteName(name) {
+				return SavedRemoteSummary{}, errors.New("A saved Orca server already uses that name")
+			}
+		}
 	}
 	now := time.Now().UnixMilli()
 	endpoint := map[string]any{"id": endpointID, "kind": "websocket", "label": "WebSocket", "endpoint": offer.Endpoint, "deviceToken": offer.DeviceToken, "publicKeyB64": offer.PublicKeyB64}
@@ -291,4 +310,12 @@ func AddRemoteAccessLink(ctx context.Context, root, link string, opts ConnectOpt
 		}
 	}
 	return summary, nil
+}
+
+func normalizeRemoteName(name string) string {
+	name = strings.TrimSpace(name)
+	if len(name) >= 2 && (name[0] == '\'' || name[0] == '"') && name[len(name)-1] == name[0] {
+		name = name[1 : len(name)-1]
+	}
+	return norm.NFC.String(strings.ToLower(strings.TrimSpace(name)))
 }

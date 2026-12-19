@@ -102,6 +102,7 @@ func buildAntigravityScriptContent() string {
 		`  "${GORCA_AGENT_HOOK_HELPER}" --gorca-agent-hook ` + ProviderAntigravity + ` >/dev/null 2>&1 || true`,
 		`  exit 0`,
 		`fi`,
+		`ORCA_CLI_COMMAND="${GORCA_CLI_COMMAND:-${ORCA_CLI_COMMAND:-}}"`,
 		`if [ -n "${ORCA_CLI_COMMAND:-}" ] && [ -x "${ORCA_CLI_COMMAND}" ]; then`,
 		`  "${ORCA_CLI_COMMAND}" --gorca-agent-hook ` + ProviderAntigravity + ` >/dev/null 2>&1 || true`,
 		`  exit 0`,

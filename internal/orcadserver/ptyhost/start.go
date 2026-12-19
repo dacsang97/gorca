@@ -252,14 +252,14 @@ func resolveWorkerExecutable(explicitWorker, ptyBinaryPath string) (string, erro
 	}
 	if selfExe, err := os.Executable(); err == nil && selfExe != "" {
 		base := strings.ToLower(strings.TrimSuffix(filepath.Base(selfExe), ".exe"))
-		if base == "orcad" || os.Getenv("GORCA_PTY_WORKER_SELF_EXEC") == "1" {
+		if base == "gorcad" || base == "gorcad-dev" || base == "orcad" || os.Getenv("GORCA_PTY_WORKER_SELF_EXEC") == "1" {
 			candidates = append(candidates, selfExe)
 		}
 	}
-	if envBin := strings.TrimSpace(os.Getenv("GORCA_ORCAD_BIN")); envBin != "" {
+	if envBin := strings.TrimSpace(orcad.DaemonBinaryOverride()); envBin != "" {
 		candidates = append(candidates, envBin)
 	}
-	candidates = append(candidates, filepath.Join(filepath.Dir(ptyBinaryPath), "orcad"+ext))
+	candidates = append(candidates, filepath.Join(filepath.Dir(ptyBinaryPath), "gorcad"+ext))
 
 	for _, cand := range candidates {
 		if abs, err := filepath.Abs(cand); err == nil {

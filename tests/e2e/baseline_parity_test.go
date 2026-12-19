@@ -37,13 +37,13 @@ func resolveTestRuntimeBinaries(t *testing.T) (orcadBin, orcaBin, ptyBin, watche
 		if runtime.GOOS == "windows" {
 			ext = ".exe"
 		}
-		built := filepath.Join(makeShortTempDir(t, "gp5-cli-"), "orca"+ext)
-		cmd := exec.Command("go", "build", "-o", built, "./cmd/orca")
+		built := filepath.Join(makeShortTempDir(t, "gp5-cli-"), "gorca"+ext)
+		cmd := exec.Command("go", "build", "-o", built, "./cmd/gorca")
 		cmd.Dir = filepath.Join("..", "..")
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 		orcad.HideConsoleWindow(cmd)
 		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build cmd/orca: %v\n%s", err, string(out))
+			t.Fatalf("build cmd/gorca: %v\n%s", err, string(out))
 		}
 		orcaBin = built
 	}
@@ -234,7 +234,7 @@ func TestProfileCLILauncherDecoyPathZshAndWindowsRetiredRotation(t *testing.T) {
 		}
 	} else {
 		decoyScript := fmt.Sprintf("#!/bin/sh\necho invoked > %q\nexit 99\n", decoyMarker)
-		if err := os.WriteFile(filepath.Join(decoyDir, "orca"), []byte(decoyScript), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(decoyDir, "gorca"), []byte(decoyScript), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -298,12 +298,12 @@ func TestProfileCLILauncherDecoyPathZshAndWindowsRetiredRotation(t *testing.T) {
 	var shellLine string
 	if runtime.GOOS == "windows" {
 		shellLine = fmt.Sprintf(
-			"orca status --json | Out-File -Encoding utf8 '%s'; & $env:ORCA_CLI_COMMAND orchestration run create --title P5ShellRun --json | Out-File -Encoding utf8 '%s'; 'ok' | Out-File -Encoding ascii '%s'\r",
+			"gorca status --json | Out-File -Encoding utf8 '%s'; & $env:ORCA_CLI_COMMAND orchestration run create --title P5ShellRun --json | Out-File -Encoding utf8 '%s'; 'ok' | Out-File -Encoding ascii '%s'\r",
 			statusOutFile, cmdOutFile, doneFile,
 		)
 	} else {
 		shellLine = fmt.Sprintf(
-			"orca status --json > %q && \"$ORCA_CLI_COMMAND\" orchestration run create --title P5ShellRun --json > %q && echo ok > %q\r",
+			"gorca status --json > %q && \"$ORCA_CLI_COMMAND\" orchestration run create --title P5ShellRun --json > %q && echo ok > %q\r",
 			statusOutFile, cmdOutFile, doneFile,
 		)
 	}
@@ -374,7 +374,7 @@ func TestProfileCLILauncherDecoyPathZshAndWindowsRetiredRotation(t *testing.T) {
 		_ = os.MkdirAll(holdSrcDir, 0o755)
 		_ = os.WriteFile(filepath.Join(holdSrcDir, "go.mod"), []byte("module holdexe\n\ngo 1.23\n"), 0o644)
 		_ = os.WriteFile(filepath.Join(holdSrcDir, "main.go"), []byte("package main\nimport (\"fmt\"; \"os\")\nfunc main() { fmt.Println(\"mapped\"); var b [1]byte; _, _ = os.Stdin.Read(b[:]) }\n"), 0o644)
-		launcherExe := filepath.Join(candDir, "cli", "bin", "orca.exe")
+		launcherExe := filepath.Join(candDir, "cli", "gorca-bin", "gorca.exe")
 		bCmd := exec.CommandContext(ctx, "go", "build", "-o", launcherExe, ".")
 		bCmd.Dir = holdSrcDir
 		bCmd.Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -402,7 +402,7 @@ func TestProfileCLILauncherDecoyPathZshAndWindowsRetiredRotation(t *testing.T) {
 		if _, rotErr := orcadserver.PrepareProfileCLILauncher(candDir, orcaBin); rotErr != nil {
 			t.Fatalf("PrepareProfileCLILauncher locked rotation failed: %v", rotErr)
 		}
-		entries, _ := os.ReadDir(filepath.Join(candDir, "cli", "bin"))
+		entries, _ := os.ReadDir(filepath.Join(candDir, "cli", "gorca-bin"))
 		sawRetired := false
 		for _, ent := range entries {
 			if strings.HasSuffix(ent.Name(), ".retired") {

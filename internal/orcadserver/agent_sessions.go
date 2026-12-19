@@ -2384,57 +2384,13 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		return nil, nil, false
 	}
 	switch req.Method {
-	case "agent.list":
-		var p struct {
-			Worktree string `json:"worktree"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		wantWT := strings.TrimPrefix(p.Worktree, "id:")
-		m.mu.Lock()
-		all := m.statusSummariesLocked()
-		m.mu.Unlock()
-		var filtered []map[string]any
-		for _, s := range all {
-			wt, _ := s["worktreeId"].(string)
-			if wantWT == "" || wt == wantWT {
-				filtered = append(filtered, s)
-			}
-		}
-		if filtered == nil {
-			filtered = []map[string]any{}
-		}
-		return map[string]any{"agents": filtered}, nil, true
-
-	case "agent.show", "agent.read":
-		var p struct {
-			Agent     string `json:"agent"`
-			SessionID string `json:"sessionId"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		sid := firstNonempty(p.SessionID, p.Agent)
-		m.mu.Lock()
-		rec := m.sessions[sid]
-		if rec == nil {
-			m.mu.Unlock()
-			return nil, rpcError("not_found", "Agent session not found: "+sid), true
-		}
-		items := storedItemsLocked(rec)
-		status := rec.Status
-		title := rec.Title
-		ag := rec.Agent
-		m.mu.Unlock()
-		return map[string]any{
-			"agent": map[string]any{
-				"sessionId": sid,
-				"agent":     ag,
-				"title":     title,
-				"status":    status,
-				"items":     items,
-			},
-		}, nil, true
+	case "agent.list", "agent.show", "agent.read":
+		result, err := m.chatConversation(req)
+		return result, err, true
 
 	case "agent.send":
 		var p struct {
+			ID        string `json:"id"`
 			Agent     string `json:"agent"`
 			SessionID string `json:"sessionId"`
 			Text      string `json:"text"`
@@ -2443,20 +2399,34 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid agent.send parameters"), true
 		}
-		sid := firstNonempty(p.SessionID, p.Agent)
+		sid := firstNonempty(p.SessionID, p.ID, p.Agent)
 		msg := firstNonempty(p.Text, p.Prompt)
 		body, _ := json.Marshal(map[string]any{"text": msg})
-		out, rpcErr := m.submitTurn(ctx, sid, body, "")
+		id, err := orcad.NewUUIDv4()
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		out, rpcErr := m.submitTurnWithReceipt(ctx, sid, body, "orca_send_"+id, true)
 		return out, rpcErr, true
 
 	case "agent.wait":
 		var p struct {
 			Agent     string `json:"agent"`
 			SessionID string `json:"sessionId"`
+			RequestID string `json:"requestId"`
 			TimeoutMS int    `json:"timeoutMs"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		sid := firstNonempty(p.SessionID, p.Agent)
+		if p.RequestID != "" {
+			if p.TimeoutMS < 0 || p.TimeoutMS > 600000 {
+				return nil, rpcError("invalid_argument", "Invalid agent wait timeout"), true
+			}
+			if p.TimeoutMS == 0 {
+				p.TimeoutMS = 60000
+			}
+			return m.waitForAgentSend(ctx, p.RequestID, time.Duration(p.TimeoutMS)*time.Millisecond), nil, true
+		}
 		tm := p.TimeoutMS
 		if tm <= 0 || tm > 300_000 {
 			tm = 30_000

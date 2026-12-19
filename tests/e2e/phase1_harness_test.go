@@ -288,7 +288,7 @@ func TestPhase1BaselineAndABHarness(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	installedLauncher := filepath.Join(profileDir, "cli", "bin", "orca"+ext)
+	installedLauncher := filepath.Join(profileDir, "cli", "gorca-bin", "gorca"+ext)
 	launcherTarget, launcherTargetSHA := inspectInstalledCLILauncherTarget(installedLauncher)
 	t.Logf("ACTIVE_RUNTIME pid=%d runtimeImageSha256=%s launcherTarget=%s launcherTargetSha256=%s matchesStandaloneOrca=%v",
 		rtInfo.PID, rtInfo.Metadata.RuntimeImageSHA256, launcherTarget, launcherTargetSHA, launcherTargetSHA == orcaBundleSHA)
@@ -390,7 +390,7 @@ func TestPhase1BaselineAndABHarness(t *testing.T) {
 
 	const samples = 21
 	var cliResults []cliBenchSummary
-	// Arm A: Installed profile launcher (<profile>/cli/bin/orca)
+	// Arm A: Installed profile launcher (<profile>/cli/gorca-bin/gorca)
 	cliResults = append(cliResults,
 		runCLIBenchCase(t, "--version", "installed-launcher", installedLauncher, launcherTarget, launcherTargetSHA, []string{"--version"}, baseEnv, nil, samples),
 		runCLIBenchCase(t, "--help", "installed-launcher", installedLauncher, launcherTarget, launcherTargetSHA, []string{"--help"}, baseEnv, nil, samples),

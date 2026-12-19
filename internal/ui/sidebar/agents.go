@@ -49,6 +49,10 @@ func agentMachineKey(machineID, id string) string {
 }
 
 func buildAgentRows(roots []*state.AgentItem, collapsed, pinnedAgents map[string]bool, hostFilter string, showIdle bool, sortMode string) (rows []flatAgentRow, blockedCount, idleCount int) {
+	return groupAgentRows(roots, collapsed, pinnedAgents, hostFilter, showIdle, sortMode, nil)
+}
+
+func groupAgentRows(roots []*state.AgentItem, collapsed, pinnedAgents map[string]bool, hostFilter string, showIdle bool, sortMode string, projects map[string]state.Worktree) (rows []flatAgentRow, blockedCount, idleCount int) {
 	var filtered, pinned []*state.AgentItem
 	for _, a := range roots {
 		if hostFilter != "" && a.HostKind != "" && a.HostKind != hostFilter {
@@ -94,7 +98,11 @@ func buildAgentRows(roots []*state.AgentItem, collapsed, pinnedAgents map[string
 		appendTree(pinned, 0)
 	}
 
-	if sortMode == "grouped" {
+	if sortMode == "none" {
+		appendTree(filtered, 0)
+		return
+	}
+	if sortMode == "grouped" || sortMode == "agent" || sortMode == "project" {
 		type spaceGroup struct {
 			key    string
 			label  string
@@ -104,17 +112,10 @@ func buildAgentRows(roots []*state.AgentItem, collapsed, pinnedAgents map[string
 		bySpace := make(map[string]*spaceGroup)
 		var order []*spaceGroup
 		for _, a := range filtered {
-			k := a.WorktreeID
-			if k == "" {
-				k = a.WorktreeName
-			}
-			if k == "" {
-				k = "_other"
-			}
-			k = agentMachineKey(a.MachineID, k)
+			k, label := activityGroup(a, sortMode, projects)
 			g, ok := bySpace[k]
 			if !ok {
-				lbl := a.WorktreeName
+				lbl := label
 				if lbl == "" {
 					lbl = "Other"
 				}
@@ -193,16 +194,28 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 			break
 		}
 	}
-	byPriority := s.AgentSortMode != "grouped"
-	rows, blockedCount, idleCount := buildAgentRows(snap.Agents, s.CollapsedParents, s.pinnedAgents, snap.HostFilter, byPriority || s.ShowIdleAgents, s.AgentSortMode)
+	byPriority := s.AgentSortMode == "priority" || s.AgentSortMode == ""
+	var projects map[string]state.Worktree
+	if s.AgentSortMode == "project" {
+		projects = make(map[string]state.Worktree)
+		for _, m := range cb.Machines {
+			names := map[string]string{}
+			for _, p := range m.Projects {
+				names[p.ID] = p.Name
+			}
+			for _, wt := range m.Spaces {
+				if wt.RepoName == "" {
+					wt.RepoName = names[wt.RepoID]
+				}
+				projects[agentMachineKey(m.ID, wt.ID)] = wt
+			}
+		}
+	}
+	rows, _, _ := groupAgentRows(snap.Agents, s.CollapsedParents, s.pinnedAgents, snap.HostFilter, s.ShowIdleAgents, s.AgentSortMode, projects)
 	totalAgents := 0
-	unreadCount := 0
 	for _, r := range rows {
 		if !r.isHeader {
 			totalAgents++
-			if r.agent.Unread {
-				unreadCount++
-			}
 		}
 	}
 	if byPriority {
@@ -219,61 +232,27 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 		rows = visible
 	}
 
+	s.activityTargets = s.activityTargets[:0]
+	for _, r := range rows {
+		if !r.isHeader {
+			s.activityTargets = append(s.activityTargets, r.agent)
+		}
+	}
+	s.filterCursor = min(s.filterCursor, max(0, len(s.activityTargets)-1))
 	ui.Column(c).Fill().MinWidth(0).MinHeight(0).Clip().Background(p.BgSidebar).Children(func() {
-		theme.HDivider(c, p.BorderSubtle)
-		uikit.SectionHeader(c, "Agents", totalAgents, p, func() {
-			if !byPriority && blockedCount > 0 {
-				uikit.Tag(c, fmt.Sprintf("%d waiting", blockedCount), p, uikit.TagProps{
-					Tone:    uikit.ToneDanger,
-					Tabular: true,
-				})
-			} else if !byPriority && unreadCount > 0 {
-				uikit.Tag(c, fmt.Sprintf("%d unread", unreadCount), p, uikit.TagProps{
-					Tone:    uikit.ToneWarning,
-					Icon:    icons.BellFilled,
-					Tabular: true,
-				})
-			} else if !byPriority && idleCount > 0 {
-				chev := icons.ChevronDown
-				if !s.ShowIdleAgents {
-					chev = icons.ChevronRight
+		uikit.SectionHeader(c, "Activity", totalAgents, p, func() { renderOptions(c, s, snap, cb) })
+		if s.Activity && cb.RailVisible {
+			s.activityToolbar(c, cb)
+		}
+		if totalAgents == 0 && s.FilterActive() {
+			ui.Column(c).FillWidth().Padding(10).Gap(8).Children(func() {
+				ui.Text(c, "No activity matches the filters").FontSize(theme.FontSM).TextColor(p.TextMuted)
+				if uikit.Button(c, "Clear filter", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
+					s.resetFilters(cb)
 				}
-				idleBtn := ui.ButtonBase(c).Height(22).PaddingX(6).Radius(theme.RadiusXS).
-					AlignItems(ui.Center).Label(fmt.Sprintf("Toggle %d idle agents", idleCount)).
-					Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-				if idleBtn.Hovered() || idleBtn.Focused() {
-					idleBtn.Background(p.BgHover)
-				}
-				idleBtn.Children(func() {
-					ui.Row(c).Gap(3).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, fmt.Sprintf("Idle %d", idleCount)).FontSize(10.5).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
-						ui.Icon(c, chev).Size(10, 10).TextColor(p.TextMuted)
-					})
-				})
-				if idleBtn.Clicked() {
-					s.ShowIdleAgents = !s.ShowIdleAgents
-				}
-			}
-
-			sortIcon := icons.Clock
-			sortTip := "Sort agents: Priority (click for By space)"
-			if s.AgentSortMode == "grouped" {
-				sortIcon = icons.Layers
-				sortTip = "Sort agents: Grouped by space (click for Priority)"
-			}
-			if uikit.ActionIcon(c, sortIcon, p, uikit.ActionIconProps{
-				BoxSize:   22,
-				GlyphSize: 13,
-				Title:     sortTip,
-			}).Clicked() {
-				if s.AgentSortMode == "grouped" {
-					s.AgentSortMode = "priority"
-				} else {
-					s.AgentSortMode = "grouped"
-				}
-			}
-		})
-
+			})
+			return
+		}
 		if totalAgents == 0 {
 			ui.Column(c).Fill().PaddingX(8).PaddingY(10).Gap(4).Children(func() {
 				ui.Text(c, "No active agents").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextSecondary)
@@ -390,6 +369,9 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 				sub += summary
 			}
 			description := urgencySectionTitle(a.RolledUrgency)
+			if a.Status == "failed" || a.Status == "error" {
+				description = "Failed"
+			}
 			if a.Status == "monitoring" && a.RolledUrgency == state.UrgencyWorking {
 				// Orca's label for an agent kept open only by background tasks.
 				description = "Monitoring background tasks"
@@ -406,7 +388,10 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 				description += " · " + sub
 			}
 			rowHeight := float32(theme.ControlMD)
-			if row.depth > 0 {
+			if s.Detailed && sub != "" {
+				rowHeight = 46
+			}
+			if row.depth > 0 && !s.Detailed {
 				rowHeight = 26
 			}
 			ui.Row(c).FillWidth().PaddingLeft(indent).PaddingRight(5).PaddingY(1).Children(func() {
@@ -422,7 +407,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 					} else {
 						btn.Background(p.WarningSoft)
 					}
-				case hovered:
+				case hovered || s.filterFocused && len(s.activityTargets) > 0 && a == s.activityTargets[s.filterCursor]:
 					btn.Background(p.BgHover)
 				}
 
@@ -459,7 +444,15 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						}
 						icons.RenderAgent(c, a.Provider, iconSize, iconCol)
 
-						ui.Row(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Clip().Children(func() {
+						layout := ui.Row
+						if s.Detailed {
+							layout = ui.Column
+						}
+						textBlock := layout(c).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Clip()
+						if s.Detailed {
+							textBlock.AlignItems(ui.Start)
+						}
+						textBlock.Children(func() {
 							nameCol := p.TextPrimary
 							if !active && !isUnread && (a.RolledUrgency == state.UrgencyIdle || a.RolledUrgency == state.UrgencyDone) {
 								nameCol = p.TextSecondary
@@ -470,7 +463,12 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 								name.FontWeight(theme.WeightMedium)
 							}
 							if sub != "" {
-								name.MaxWidthPercent(72)
+								if !s.Detailed {
+									name.MaxWidthPercent(72)
+								} else {
+									ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().FillWidth().Ellipsis("…")
+									return
+								}
 								ui.Text(c, "· "+sub).FontSize(theme.FontXS).TextColor(p.TextMuted).
 									Grow(1).Basis(0).MinWidth(0).SingleLine().Ellipsis("…")
 							}
@@ -507,6 +505,8 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 						})
 						ui.Row(c).Size(18, 18).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 							switch {
+							case a.Status == "failed" || a.Status == "error":
+								ui.Icon(c, icons.Close).Size(13, 13).TextColor(p.Danger).Tooltip("Failed")
 							case isUnread:
 								bellBtn := ui.ButtonBase(c).Size(18, 18).Radius(theme.RadiusXS).
 									AlignItems(ui.Center).Justify(ui.Center).

@@ -83,6 +83,7 @@ func TestRemoteAgentSidebarTitleConsistentBeforeAndAfterClick(t *testing.T) {
 	}
 	app.mu.Unlock()
 
+	app.Sidebar.SetActivity(true)
 	renderSidebar := func(snap state.Snapshot) *ui.Tester {
 		return ui.NewTester(func(c *ui.Context) {
 			sidebar.Render(c, app.Sidebar, snap, &app.Layout.SidebarSplitY, false, app.sidebarCallbacks(snap, theme.Dark))

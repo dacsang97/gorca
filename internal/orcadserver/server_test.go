@@ -17,6 +17,27 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+func TestPrepareDevProfileBeforeLogging(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".gorca", "dev-orcad-profile")
+	root, err := PrepareDevProfile(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, orcad.OrcadLogFile), []byte("start\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := candidateRoot(path, ""); err != nil {
+		t.Fatalf("daemon rejected newly prepared profile: %v", err)
+	}
+	if _, err := PrepareDevProfile(path, ""); err != nil {
+		t.Fatalf("restart failed: %v", err)
+	}
+	if _, err := PrepareDevProfile(dir, ""); err == nil {
+		t.Fatal("accepted an unrelated directory")
+	}
+}
+
 func TestCandidateRejectsSourceAndUnrelatedDirectory(t *testing.T) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "original")
@@ -213,5 +234,29 @@ func TestLoopbackRuntimeDoesNotMintNetworkMobileQR(t *testing.T) {
 	desktop, err := owner.CreatePairingOffer(ctx, orcarpc.CreatePairingOfferParams{Scope: "runtime", Reach: "this-computer"})
 	if err != nil || !desktop.Available || desktop.Endpoint == nil || !strings.HasPrefix(*desktop.Endpoint, "ws://127.0.0.1:") {
 		t.Fatalf("desktop provisioning should still work on loopback: %v", err)
+	}
+}
+
+func TestDevProfileColdStartRecovery(t *testing.T) {
+	for _, name := range []string{"", orcad.DesktopLogFile, orcad.OrcadLogFile, "foreign.txt"} {
+		dir := t.TempDir()
+		if name != "" {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("preserve"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := PrepareDevProfile(dir, "")
+		if (err == nil) == (name == "foreign.txt") {
+			t.Fatalf("%q: unexpected result %v", name, err)
+		}
+		if name != "" {
+			raw, readErr := os.ReadFile(filepath.Join(dir, name))
+			if readErr != nil || string(raw) != "preserve" {
+				t.Fatalf("%q changed", name)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".gorca-go-orcad")); (err == nil) == (name == "foreign.txt") {
+			t.Fatalf("unexpected marker for %q", name)
+		}
 	}
 }

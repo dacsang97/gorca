@@ -2397,7 +2397,8 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			gitArgs = []string{"worktree", "add", wtPath, branch}
 		} else {
 			gitArgs = []string{"worktree", "add", "-b", branch, wtPath}
-			if strings.TrimSpace(p.BaseBranch) != "" {
+			p.BaseBranch = firstNonempty(strings.TrimSpace(p.BaseBranch), repo.WorktreeBaseRef)
+			if p.BaseBranch != "" {
 				if !isSafeGitRefOrArg(p.BaseBranch) {
 					return nil, rpcError("invalid_argument", "Invalid baseBranch"), true
 				}
@@ -2516,10 +2517,11 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			return nil, rpcError("migration_required", "Complete profile migration before updating repositories"), true
 		}
 		var p struct {
-			Repo    string                     `json:"repo"`
-			Hidden  *bool                      `json:"hidden"`
-			Ref     string                     `json:"ref"`
-			Updates map[string]json.RawMessage `json:"updates"`
+			Repo       string                     `json:"repo"`
+			RepoHostID string                     `json:"repoHostId"`
+			Hidden     *bool                      `json:"hidden"`
+			Ref        string                     `json:"ref"`
+			Updates    map[string]json.RawMessage `json:"updates"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil || p.Repo == "" {
 			return nil, rpcError("invalid_argument", "repo is required"), true
@@ -2528,19 +2530,54 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		if !ok {
 			return nil, rpcError("repo_not_found", "Repository not found"), true
 		}
+		hostID := firstNonempty(repo.ExecutionHostID, "local")
+		if p.RepoHostID != "" && p.RepoHostID != hostID {
+			return nil, rpcError("repo_not_found", "Repository not found on selected host"), true
+		}
+		if req.Method == "repo.setHidden" && p.Hidden == nil {
+			return nil, rpcError("invalid_argument", "hidden is required"), true
+		}
+		if req.Method != "repo.update" {
+			p.Updates = nil
+		} else {
+			if p.Updates == nil {
+				return nil, rpcError("invalid_argument", "updates are required"), true
+			}
+			for _, key := range []string{"id", "path", "addedAt", "connectionId", "executionHostId"} {
+				delete(p.Updates, key)
+			}
+			if raw, ok := p.Updates["externalWorktreeVisibility"]; ok && string(raw) != "null" && string(raw) != `"show"` && string(raw) != `"hide"` {
+				return nil, rpcError("invalid_argument", "Invalid external worktree visibility"), true
+			}
+		}
+		if req.Method == "repo.setBaseRef" {
+			p.Ref = strings.TrimSpace(p.Ref)
+			if !isSafeGitRefOrArg(p.Ref) || p.Ref == "" {
+				return nil, rpcError("invalid_argument", "Invalid base ref"), true
+			}
+		}
 		var updated map[string]json.RawMessage
 		_, err := store.MutateDomains(ctx, []string{"repos"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 			var list []map[string]json.RawMessage
-			_ = json.Unmarshal(cur["repos"], &list)
+			if err := json.Unmarshal(cur["repos"], &list); err != nil {
+				return nil, err
+			}
 			for i := range list {
 				var id string
 				_ = json.Unmarshal(list[i]["id"], &id)
 				if id == repo.ID {
-					if p.Hidden != nil {
-						list[i]["isHidden"], _ = json.Marshal(*p.Hidden)
+					if req.Method == "repo.setHidden" {
+						delete(list[i], "isHidden")
+						if *p.Hidden {
+							if len(list[i]["hiddenAt"]) == 0 || string(list[i]["hiddenAt"]) == "null" {
+								list[i]["hiddenAt"] = mustJSON(time.Now().UnixMilli())
+							}
+						} else {
+							delete(list[i], "hiddenAt")
+						}
 					}
-					if p.Ref != "" {
-						list[i]["baseBranch"], _ = json.Marshal(p.Ref)
+					if req.Method == "repo.setBaseRef" && p.Ref != "" {
+						list[i]["worktreeBaseRef"], _ = json.Marshal(p.Ref)
 					}
 					for k, v := range p.Updates {
 						list[i][k] = v
@@ -2555,7 +2592,10 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			return nil, rpcError("runtime_error", err.Error()), true
 		}
 		if updated == nil {
-			return map[string]any{"repo": repo}, nil, true
+			return nil, rpcError("repo_not_found", "Repository is no longer registered"), true
+		}
+		if req.Method == "repo.setHidden" {
+			return map[string]any{"repo": updated, "hostId": hostID, "hidden": *p.Hidden}, nil, true
 		}
 		return map[string]any{"repo": updated}, nil, true
 
@@ -2727,14 +2767,15 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		for _, p := range ws.Projects {
 			seenIDs[p.ID] = true
 			label := firstNonempty(p.DisplayName, p.ID)
-			projects = append(projects, map[string]any{
-				"id":            p.ID,
-				"kind":          firstNonempty(p.Kind, "git"),
-				"name":          label,
-				"displayName":   label,
-				"badgeColor":    p.BadgeColor,
-				"sourceRepoIds": p.SourceRepoIDs,
-			})
+			row := make(map[string]any)
+			_ = json.Unmarshal(p.Payload, &row)
+			row["id"] = p.ID
+			row["kind"] = firstNonempty(p.Kind, "git")
+			row["name"] = label
+			row["displayName"] = label
+			row["badgeColor"] = p.BadgeColor
+			row["sourceRepoIds"] = p.SourceRepoIDs
+			projects = append(projects, row)
 		}
 		for _, r := range repos {
 			if seenIDs[r.ID] {
@@ -2835,7 +2876,8 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 		return map[string]any{"setups": setups, "hostSetups": setups}, nil, true
 
 	case "workspaceCleanup.preview", "workspaceCleanup.report", "workspaceCleanup.runNow":
-		return map[string]any{"candidates": []any{}, "removed": []any{}, "status": "idle"}, nil, true
+		out, rpcErr := c.dispatchWorkspaceCleanup(ctx, req)
+		return out, rpcErr, true
 
 	case "workspacePorts.list", "workspacePorts.scanHost":
 		return map[string]any{"ports": []any{}}, nil, true

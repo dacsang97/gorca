@@ -55,7 +55,7 @@ func developerPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Pale
 		}
 		skill := st.DebugSkill
 		installed := skill != nil && skill.Installed
-		detail := "Installs the gorca-debug skill so coding agents read GOrca's logs and runtime state with orca debug, on this computer (" +
+		detail := "Installs the gorca-debug skill so coding agents read GOrca's logs and runtime state with gorca debug, on this computer (" +
 			buildLabel + " or the other build) or on a paired remote server whose Developer Mode is on. Read-only."
 		uikit.SettingRow(c, "gorca-debug skill", detail, nil, p, func() {
 			if s.DeveloperBusy {
@@ -93,7 +93,7 @@ func developerPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Pale
 
 	uikit.SectionGroup(c, "Remote Debugging", "", p, func() {
 		uikit.SettingRow(c, "Paired desktops can debug this computer",
-			"While Developer Mode is on, GOrca desktops paired with this computer can read its logs and runtime state with orca debug --environment. Phones cannot. Turn Developer Mode off to stop it.",
+			"While Developer Mode is on, GOrca desktops paired with this computer can read its logs and runtime state with gorca debug --environment. Phones cannot. Turn Developer Mode off to stop it.",
 			nil, p, nil)
 	})
 

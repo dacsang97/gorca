@@ -1,4 +1,4 @@
-package main
+package gorcadcmd
 
 import (
 	"context"
@@ -26,12 +26,15 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-func main() {
+func Main(development bool) {
 	signal.Ignore(syscall.SIGPIPE)
 	orcad.RaiseNofileLimit()
 
 	selfExe, _ := os.Executable()
-	if selfExe != "" && orcacli.ShouldRunAsCLI(selfExe) {
+	if selfExe != "" && !(len(os.Args) > 1 && os.Args[1] == "--ns-dev") && orcacli.ShouldRunAsCLI(selfExe) {
+		if development || os.Getenv("GORCA_CLI_COMMAND") == "gorca-dev" {
+			os.Exit(orcacli.DevMain())
+		}
 		os.Exit(orcacli.Main())
 	}
 
@@ -81,7 +84,7 @@ func main() {
 		if (arg == "--agent-relay-worker" || arg == "-agent-relay-worker") && i+1 < len(os.Args) {
 			orcadserver.ScrubInheritedOrcaEnv()
 			if err := orcadserver.RunAgentRelayWorker(os.Args[i+1]); err != nil {
-				fmt.Fprintf(os.Stderr, "orcad relay worker: %v\n", err)
+				fmt.Fprintf(os.Stderr, "gorcad relay worker: %v\n", err)
 				os.Exit(1)
 			}
 			return
@@ -89,28 +92,26 @@ func main() {
 		if dir, ok := strings.CutPrefix(arg, "--agent-relay-worker="); ok && dir != "" {
 			orcadserver.ScrubInheritedOrcaEnv()
 			if err := orcadserver.RunAgentRelayWorker(dir); err != nil {
-				fmt.Fprintf(os.Stderr, "orcad relay worker: %v\n", err)
+				fmt.Fprintf(os.Stderr, "gorcad relay worker: %v\n", err)
 				os.Exit(1)
 			}
 			return
 		}
 	}
 
-	defaultProfile := os.Getenv("GORCA_GO_ORCAD_PROFILE")
+	defaultProfile := orcad.ProfileOverride()
 	if defaultProfile == "" {
-		defaultProfile = os.Getenv("ORCA_USER_DATA_PATH")
-	}
-	if defaultProfile == "" {
-		defaultProfile = os.Getenv("ORCA_USER_DATA")
+		defaultProfile, _ = orcad.ProductionRuntimeProfile()
 	}
 
-	fs := flag.NewFlagSet("orcad", flag.ContinueOnError)
+	fs := flag.NewFlagSet("gorcad", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 
 	profileDir := fs.String("data-dir", defaultProfile, "separate private Gorca candidate profile")
 	ptyBinary := fs.String("pty-host", os.Getenv("GORCA_RUST_PTY_BIN"), "verified Rust terminal host executable")
 	watcherBinary := fs.String("file-watcher", os.Getenv("GORCA_RUST_WATCHER_BIN"), "verified Rust file watcher executable")
-	cliBinary := fs.String("orca-cli", os.Getenv("GORCA_ORCA_CLI_BIN"), "explicit pure-Go orca CLI executable")
+	cliBinary := fs.String("gorca-cli", orcad.CLIBinaryOverride(), "explicit GOrca CLI executable")
+	fs.StringVar(cliBinary, "orca-cli", *cliBinary, "legacy alias for --gorca-cli")
 	helperGeneration := fs.String("helper-generation", "", "managed Orca helper installation identifier")
 	source := fs.String("import-orca", "", "Orca profile root for one-time migration (ignored once candidate migration is committed)")
 	allowDeferred := fs.Bool("allow-deferred-import", false, "start RPC server in migration-pending mode if source Orca is busy or ambiguous")
@@ -118,7 +119,7 @@ func main() {
 	confirmCutover := fs.Bool("confirm-cutover", false, "hand off paired host identity & devices during migration with sealed rollback backup")
 	rollbackCutover := fs.Bool("rollback-cutover", false, "restore source Orca host identity & cloud sessions from sealed cutover rollback backup")
 	listRemotes := fs.Bool("list-remotes", false, "list saved server links without revealing credentials")
-	nsDev := fs.Bool("ns-dev", false, "run against the shared ns dev profile and staged native helpers")
+	nsDev := fs.Bool("ns-dev", development, "run against the shared ns dev profile and staged native helpers")
 
 	// All 24 upstream shipped `orcad` flags:
 	showHelp := fs.Bool("help", false, "print usage and exit")
@@ -149,7 +150,7 @@ func main() {
 	ensureWinFirewall := fs.Bool("ensure-windows-firewall", false, "ensure Private/Domain Windows Firewall rule for this orcad.exe and exit")
 
 	if !validateRawPortFlag(os.Args[1:]) {
-		fmt.Fprintln(os.Stderr, "orcad: --port expects an integer 0-65535")
+		fmt.Fprintln(os.Stderr, "gorcad: --port expects an integer 0-65535")
 		os.Exit(orcad.ExitCodeConfiguration)
 	}
 	if err := fs.Parse(os.Args[1:]); err != nil {
@@ -157,6 +158,21 @@ func main() {
 			os.Exit(0)
 		}
 		os.Exit(orcad.ExitCodeConfiguration)
+	}
+	if development && !*nsDev {
+		fmt.Fprintln(os.Stderr, "gorcad-dev requires dev mode")
+		os.Exit(orcad.ExitCodeConfiguration)
+	}
+	if *nsDev {
+		dir, err := orcad.DevRuntimeProfile()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(orcad.ExitCodeConfiguration)
+		}
+		for _, key := range []string{"GORCA_PROFILE", "GORCA_USER_DATA_PATH", "GORCA_USER_DATA", "GORCA_GO_ORCAD_PROFILE", "ORCA_USER_DATA_PATH", "ORCA_USER_DATA", "GORCA_ORCAD_BIN", "GORCA_ORCA_CLI_BIN", "GORCA_DAEMON_BIN", "GORCA_CLI_BIN"} {
+			_ = os.Unsetenv(key)
+		}
+		*profileDir = dir
 	}
 	var explicitBind, explicitAllowPublic, explicitRefusePublic bool
 	fs.Visit(func(f *flag.Flag) {
@@ -170,7 +186,7 @@ func main() {
 		}
 	})
 	if *port < 0 || *port > 65535 {
-		fmt.Fprintln(os.Stderr, "orcad: --port expects an integer 0-65535")
+		fmt.Fprintln(os.Stderr, "gorcad: --port expects an integer 0-65535")
 		os.Exit(orcad.ExitCodeConfiguration)
 	}
 	_ = *jsonOut
@@ -178,7 +194,7 @@ func main() {
 
 	if *showHelp || *showHelpShort {
 		fs.SetOutput(os.Stdout)
-		fmt.Fprintln(os.Stdout, "Usage: orcad [options]")
+		fmt.Fprintln(os.Stdout, "Usage: gorcad [options]")
 		fs.PrintDefaults()
 		return
 	}
@@ -202,13 +218,13 @@ func main() {
 		}
 		if *nativePreflight && *ptyBinary != "" && *ptyBinary != ptyhost.NativePTYBinarySentinel {
 			if st, err := os.Stat(*ptyBinary); err != nil || st.IsDir() {
-				fmt.Fprintf(os.Stderr, "orcad: native preflight pty-host missing: %s\n", *ptyBinary)
+				fmt.Fprintf(os.Stderr, "gorcad: native preflight pty-host missing: %s\n", *ptyBinary)
 				os.Exit(1)
 			}
 		}
 		if *profilePreflight && *profileDir != "" && profile.HasCommittedMigration(*profileDir) {
 			if _, err := profile.OpenCandidateStore(context.Background(), *profileDir); err != nil {
-				fmt.Fprintf(os.Stderr, "orcad: profile-state preflight failed: %v\n", err)
+				fmt.Fprintf(os.Stderr, "gorcad: profile-state preflight failed: %v\n", err)
 				os.Exit(1)
 			}
 		}
@@ -222,7 +238,7 @@ func main() {
 
 	if *completeManagedStop || *cancelManagedStop {
 		if *profileDir == "" {
-			fmt.Fprintln(os.Stderr, "orcad: -data-dir or ORCA_USER_DATA_PATH is required")
+			fmt.Fprintln(os.Stderr, "gorcad: -data-dir or GORCA_PROFILE is required")
 			os.Exit(orcad.ExitCodeConfiguration)
 		}
 		stopPath := orcad.StopRequestPath(*profileDir)
@@ -230,7 +246,7 @@ func main() {
 			_ = os.Remove(stopPath)
 		} else {
 			if err := orcad.CompleteManagedStop(context.Background(), *profileDir, 5*time.Second); err != nil {
-				fmt.Fprintf(os.Stderr, "orcad: managed stop: %v\n", err)
+				fmt.Fprintf(os.Stderr, "gorcad: managed stop: %v\n", err)
 				os.Exit(1)
 			}
 		}
@@ -240,12 +256,12 @@ func main() {
 
 	if *reclaimStaleLock {
 		if *profileDir == "" {
-			fmt.Fprintln(os.Stderr, "orcad: -data-dir or ORCA_USER_DATA_PATH is required")
+			fmt.Fprintln(os.Stderr, "gorcad: -data-dir or GORCA_PROFILE is required")
 			os.Exit(orcad.ExitCodeConfiguration)
 		}
 		lk, err := orcad.AcquireOrcadInstanceLock(*profileDir, orcadserver.BuildVersion)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gorcad: %v\n", err)
 			os.Exit(orcad.ExitCodeConfiguration)
 		}
 		_ = lk.Close()
@@ -255,7 +271,7 @@ func main() {
 
 	if *ensureWinFirewall {
 		if selfExe == "" {
-			fmt.Fprintln(os.Stderr, "orcad: could not resolve executable path for --ensure-windows-firewall")
+			fmt.Fprintln(os.Stderr, "gorcad: could not resolve executable path for --ensure-windows-firewall")
 			os.Exit(1)
 		}
 		fwPort := *port
@@ -264,7 +280,7 @@ func main() {
 		}
 		spec, fwErr := orcad.EnsureWindowsPrivateFirewallRule(context.Background(), selfExe, fwPort)
 		if fwErr != nil {
-			fmt.Fprintf(os.Stderr, "orcad: %v\n", fwErr)
+			fmt.Fprintf(os.Stderr, "gorcad: %v\n", fwErr)
 			os.Exit(1)
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "rule": spec})
@@ -273,11 +289,11 @@ func main() {
 
 	if *rollbackCutover {
 		if *profileDir == "" {
-			fmt.Fprintln(os.Stderr, "orcad: -data-dir is required for -rollback-cutover")
+			fmt.Fprintln(os.Stderr, "gorcad: -data-dir is required for -rollback-cutover")
 			os.Exit(orcad.ExitCodeConfiguration)
 		}
 		if err := profile.RollbackSourceCutover(context.Background(), *profileDir, *source); err != nil {
-			fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gorcad: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Println(`{"ok":true}`)
@@ -293,17 +309,17 @@ func main() {
 			var err error
 			src, err = orcad.ResolveUserDataDir()
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+				fmt.Fprintf(os.Stderr, "gorcad: %v\n", err)
 				os.Exit(orcad.ExitCodeConfiguration)
 			}
 		}
 		catalog, err := orcarpc.ReadSavedRemoteCatalog(src)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gorcad: %v\n", err)
 			os.Exit(1)
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(catalog.Summaries()); err != nil {
-			fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gorcad: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -311,31 +327,27 @@ func main() {
 
 	// Validate conflicting flags matching upstream `serve-option-validation.ts`.
 	if *allowPublic && *refusePublic {
-		fmt.Fprintln(os.Stderr, "orcad: --allow-public and --refuse-public are mutually exclusive")
+		fmt.Fprintln(os.Stderr, "gorcad: --allow-public and --refuse-public are mutually exclusive")
 		os.Exit(orcad.ExitCodeConfiguration)
 	}
 	if *noPairing && (*mobilePairing || *grantDesktop) {
-		fmt.Fprintln(os.Stderr, "orcad: --no-pairing cannot be combined with --mobile-pairing or --grant-desktop-control")
+		fmt.Fprintln(os.Stderr, "gorcad: --no-pairing cannot be combined with --mobile-pairing or --grant-desktop-control")
 		os.Exit(orcad.ExitCodeConfiguration)
 	}
 	if *recipeJSON && strings.TrimSpace(*projectRoot) == "" {
-		fmt.Fprintln(os.Stderr, "orcad: --recipe-json requires --project-root")
+		fmt.Fprintln(os.Stderr, "gorcad: --recipe-json requires --project-root")
 		os.Exit(orcad.ExitCodeConfiguration)
 	}
 	if *profileDir == "" && !*nsDev {
-		fmt.Fprintln(os.Stderr, "orcad: -data-dir or GORCA_GO_ORCAD_PROFILE is required")
+		fmt.Fprintln(os.Stderr, "gorcad: -data-dir or GORCA_PROFILE is required")
 		os.Exit(orcad.ExitCodeConfiguration)
 	}
 
 	var stopLogCopy func()
 	if *nsDev {
-		dir, err := orcad.DevRuntimeProfile()
+		dir, err := orcadserver.PrepareDevProfile(*profileDir, *source)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(orcad.ExitCodeConfiguration)
-		}
-		if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
-			fmt.Fprintf(os.Stderr, "orcad ns dev: create profile parent: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gorcad ns dev: %v\n", err)
 			os.Exit(orcad.ExitCodeConfiguration)
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -348,32 +360,22 @@ func main() {
 		cancelSetup()
 		if err != nil {
 			stop()
-			fmt.Fprintf(os.Stderr, "orcad ns dev: install Orca helpers: %v\n", err)
+			fmt.Fprintf(os.Stderr, "gorcad ns dev: install Orca helpers: %v\n", err)
 			os.Exit(orcad.ExitCodeConfiguration)
 		}
 		if retired, rErr := orcad.RetireDetachedOrcadIfPresent(ctx, dir); rErr != nil {
-			fmt.Fprintf(os.Stderr, "orcad ns dev: %v\n", rErr)
+			fmt.Fprintf(os.Stderr, "gorcad ns dev: %v\n", rErr)
 		} else if retired {
-			fmt.Fprintf(os.Stderr, "orcad ns dev: retired leftover detached orcad on %s\n", dir)
+			fmt.Fprintf(os.Stderr, "gorcad ns dev: retired leftover detached orcad on %s\n", dir)
 		}
 		stop()
 		*profileDir, *allowDeferred, *noPairing = dir, true, true
 		// Naspeed shows Orcad's output in its terminal; keep a copy in the
 		// profile so `orca debug` can read it like a packaged log.
 		if stopTee, tErr := orcad.TeeStderrToLog(filepath.Join(dir, orcad.OrcadLogFile)); tErr != nil {
-			fmt.Fprintf(os.Stderr, "orcad ns dev: keep log copy: %v\n", tErr)
+			fmt.Fprintf(os.Stderr, "gorcad ns dev: keep log copy: %v\n", tErr)
 		} else {
 			stopLogCopy = stopTee
-		}
-		cliExe := selfExe
-		if selfExe != "" {
-			siblingCLI := filepath.Join(filepath.Dir(selfExe), "orca")
-			if filepath.Ext(selfExe) == ".exe" {
-				siblingCLI += ".exe"
-			}
-			if st, sErr := os.Stat(siblingCLI); sErr == nil && st.Mode().IsRegular() {
-				cliExe = siblingCLI
-			}
 		}
 		ptyBin := ptyhost.NativePTYBinarySentinel
 		if os.Getenv("GORCA_LEGACY_PTY_BRIDGE") == "1" && helpers.PtyHost != "" {
@@ -383,7 +385,7 @@ func main() {
 		if os.Getenv("GORCA_LEGACY_WATCHER") == "1" && helpers.Sidecar != "" {
 			watchBin = helpers.Sidecar
 		}
-		*ptyBinary, *watcherBinary, *cliBinary = ptyBin, watchBin, cliExe
+		*ptyBinary, *watcherBinary, *cliBinary = ptyBin, watchBin, selfExe
 		if helpers.WebRoot != "" {
 			*helperGeneration = filepath.Base(filepath.Dir(helpers.WebRoot))
 		} else if helpers.PtyHost != "" {
@@ -450,7 +452,7 @@ func main() {
 		OrcadBinary:         selfExe,
 	})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "orcad: %v\n", err)
+		fmt.Fprintf(os.Stderr, "gorcad: %v\n", err)
 	}
 	if stopLogCopy != nil {
 		stopLogCopy() // flush before os.Exit skips deferred calls
