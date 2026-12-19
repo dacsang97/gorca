@@ -162,6 +162,7 @@ type App struct {
 	Automations            *automations.State
 	Bots                   *bots.State
 	botsMeta               botsMeta
+	rightBotLoadAt         map[string]time.Time // bot id -> when the right sidebar last asked for its page data (UI thread only)
 	activeSection          string
 	autoPollMu             sync.Mutex
 	autoPollCancel         context.CancelFunc

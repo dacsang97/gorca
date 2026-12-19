@@ -44,6 +44,39 @@ func (a *App) effectiveRightTab(snap state.Snapshot) RightPanelTab {
 	return a.RightTab
 }
 
+// rightBotRefreshEvery is how long a bot's data in the right sidebar is trusted; rightBotRetryAfter
+// is how soon a first read that has not arrived is asked for again.
+const (
+	rightBotRefreshEvery = 30 * time.Second
+	rightBotRetryAfter   = 5 * time.Second
+)
+
+// rightBotDataDue reports whether the right sidebar should read the bot's page data (chats, items,
+// tools, automations) now, and counts the ask. Off the Bots screen nothing else loads it: the
+// background poll reads only the bot list. It runs on the UI thread.
+func (a *App) rightBotDataDue(botID string, now time.Time) bool {
+	if a.rightBotLoadAt == nil {
+		a.rightBotLoadAt = map[string]time.Time{}
+	}
+	d := a.Bots.Detail(botID)
+	wait := rightBotRefreshEvery
+	if !d.TabLoaded(bots.TabChats) || !d.TabLoaded(bots.TabItems) {
+		wait = rightBotRetryAfter
+	}
+	if at, ok := a.rightBotLoadAt[botID]; ok && now.Sub(at) < wait {
+		return false
+	}
+	a.rightBotLoadAt[botID] = now
+	return true
+}
+
+// ensureRightBotData starts the read when it is due; the read itself is off the UI thread.
+func (a *App) ensureRightBotData(botID string) {
+	if a.rightBotDataDue(botID, time.Now()) {
+		go a.refreshBots(false, botID)
+	}
+}
+
 // rightTabsFor lists the sidebar tabs for the active workspace, bot tabs first as in Orca.
 func (a *App) rightTabsFor(snap state.Snapshot) []RightPanelTab {
 	tabs := []RightPanelTab{RightTabFiles, RightTabGit, RightTabSearch}
@@ -87,7 +120,7 @@ func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Pa
 		if button.Clicked() {
 			a.selectRightPanel(tab, snap.ActiveWorktreeID)
 			if b := a.activeHomeBot(snap); b != nil && isRightBotTab(tab) {
-				go a.refreshBots(false, b.ID) // the tab reads the bot's loaded page data
+				delete(a.rightBotLoadAt, b.ID) // the tab reads the bot's page data: read it again now
 			}
 		}
 	}
@@ -149,6 +182,7 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 			if b == nil {
 				return
 			}
+			a.ensureRightBotData(b.ID)
 			cb := a.botsCallbacks(p, false)
 			// Jumping to a page tab from here brings the Bots screen forward.
 			cb.OnTab = func(tab int) {

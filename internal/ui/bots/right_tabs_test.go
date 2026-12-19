@@ -76,3 +76,71 @@ func TestWhoCanAskFormFitsNarrowPaneAndOffersOnlyKeptConnectors(t *testing.T) {
 		}
 	}
 }
+
+func rightHomeTexts(t *testing.T, s *State, b Bot) string {
+	t.Helper()
+	tester := ui.NewTester(func(c *ui.Context) { RenderRightTab(c, s, b, RightHome, theme.Dark, Callbacks{Palette: theme.Dark}) }, 360, 700)
+	tester.Frame()
+	return textsOf(tester)
+}
+
+func TestRightHomeListsTheSidebarsChatsAndNeverClaimsNoneBeforeTheyLoad(t *testing.T) {
+	s := NewState()
+	s.SetBots([]Bot{{ID: "b1", Name: "Alpha", Agent: "claude", WorkspaceID: "folder:fw1"}})
+	b := s.Bots[0]
+
+	// Nothing read yet (the Bots page was never opened): not "No chats yet".
+	if text := rightHomeTexts(t, s, b); strings.Contains(text, "No chats yet") || strings.Contains(text, "Nothing waiting") || !strings.Contains(text, "Loading…") {
+		t.Fatalf("unread data must say it is loading:\n%s", text)
+	}
+
+	// The sidebar lists every chat in the tree, closed ones too; so does Home, with the same names.
+	d := &Detail{Loaded: map[string]bool{}}
+	d.ChatTree = ChatTree{Chats: []ChatTreeChat{
+		{ChatID: "h", Title: "Alpha", Origin: "home", Closed: true},
+		{ChatID: "s", Title: "Release thread", Origin: "side", Closed: true},
+	}}
+	d.MarkTabLoaded(TabChats)
+	d.MarkTabLoaded(TabItems)
+	s.Details["b1"] = d
+	text := rightHomeTexts(t, s, b)
+	for _, want := range []string{"Home Chat", "Release thread", "closed"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("Home lacks %q although the sidebar lists these chats:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "No chats yet") {
+		t.Fatalf("Home claims no chats:\n%s", text)
+	}
+
+	// Read, and truly empty.
+	e := &Detail{Loaded: map[string]bool{}}
+	e.MarkTabLoaded(TabChats)
+	e.MarkTabLoaded(TabItems)
+	s.Details["b1"] = e
+	if text := rightHomeTexts(t, s, b); !strings.Contains(text, "No chats yet") || !strings.Contains(text, "Nothing waiting") {
+		t.Fatalf("a bot with no chats should say so once read:\n%s", text)
+	}
+}
+
+func TestWhoCanAskParagraphsHaveRoomBetweenThem(t *testing.T) {
+	s := NewState()
+	s.SetBots([]Bot{{ID: "b1", Name: "Alpha", Agent: "claude"}})
+	b := s.Bots[0]
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Width(280).FillHeight().Children(func() { RenderWhoCanAskSection(c, s, b, theme.Dark, Callbacks{Palette: theme.Dark}) })
+	}, 300, 900)
+	tester.Frame()
+	order := []string{"Only you can ask Alpha.", "Anyone you add can use Alpha to work on this computer as you: run commands, open and change files, and use your connected accounts. They act as you on this computer.", "What Alpha can reach", "Add only people you’d trust at their keyboard."}
+	prev := float32(-1)
+	for _, text := range order {
+		r, ok := tester.Find(text)
+		if !ok {
+			t.Fatalf("missing paragraph %q:\n%s", text, textsOf(tester))
+		}
+		if prev >= 0 && r.Y-prev < 8 {
+			t.Fatalf("%q starts only %.1fpx under the previous block; paragraphs need at least 8px between them", text, r.Y-prev)
+		}
+		prev = r.Y + r.H
+	}
+}

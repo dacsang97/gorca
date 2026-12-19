@@ -58,14 +58,19 @@ func RenderRightTab(c *ui.Context, s *State, b Bot, tab RightTab, p theme.Palett
 }
 
 // renderRightHome is the bot's activity summary: what needs the owner, what it suggests next, its
-// recent chats and its automations. Nothing here writes while rendering.
+// recent chats and its automations. Nothing here writes while rendering. Until a section's data has
+// been read it says it is loading: an empty answer and a missing one must not look the same.
 func renderRightHome(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	d := s.Detail(b.ID)
+	itemsLoaded := d.TabLoaded(TabItems)
+	chatsLoaded := d.TabLoaded(TabChats) || len(d.ChatTree.Chats) > 0
 	ui.Scroll(c.Key("right-home")).Fill().Children(func() {
 		ui.Column(c).FillWidth().Padding(10).Gap(10).Children(func() {
 			uikit.SectionGroup(c, "Needs you", "", p, func() {
 				items, tools, unread := s.NeedsYou(b.ID), s.PendingTools(b.ID), s.ChatUnseenCount(b.ID)
-				if items+tools+unread == 0 {
+				if !itemsLoaded && items+tools+unread == 0 {
+					uikit.SettingRow(c, "Loading…", "", nil, p, nil)
+				} else if items+tools+unread == 0 {
 					uikit.SettingRow(c, "Nothing waiting", b.Name+" has nothing for you right now.", nil, p, nil)
 				}
 				if items > 0 {
@@ -94,16 +99,30 @@ func renderRightHome(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 				})
 			}
 			uikit.SectionGroup(c, "Recent chats", "", p, func() {
-				shown := 0
-				for _, ch := range d.ChatTree.Chats {
-					if ch.Closed || shown == 5 {
-						continue
-					}
-					shown++
-					uikit.SettingRow(c, ch.Title, joinChatRowText(ChatLiveLabel(ch), shortTimeAgo(ch.LastActiveAt)), nil, p, nil)
+				// The same chats the sidebar lists under the bot, in its order, closed ones included.
+				if !chatsLoaded {
+					uikit.SettingRow(c, "Loading…", "", nil, p, nil)
+					return
 				}
-				if shown == 0 {
+				chats := d.ChatTree.Chats
+				if len(chats) == 0 {
 					uikit.SettingRow(c, "No chats yet", "", nil, p, nil)
+					return
+				}
+				for i, ch := range chats {
+					if i == 5 {
+						uikit.SettingRow(c, fmt.Sprintf("%d more in Chats", len(chats)-5), "", nil, p, nil)
+						break
+					}
+					title := ch.Title
+					if title == "" || title == b.Name {
+						title = ChatOriginLabel(ch)
+					}
+					detail := joinChatRowText(ChatLiveLabel(ch), shortTimeAgo(ch.LastActiveAt))
+					if ch.Closed {
+						detail = joinChatRowText(detail, "closed")
+					}
+					uikit.SettingRow(c, title, detail, nil, p, nil)
 				}
 			})
 			uikit.SectionGroup(c, "Automations", "", p, func() {
