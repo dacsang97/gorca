@@ -91,6 +91,50 @@ func TestInstallStatusRemove(t *testing.T) {
 	}
 }
 
+func TestInstallCodeBuddySkills(t *testing.T) {
+	for _, mode := range []string{"custom", "relative", "unset"} {
+		t.Run(mode, func(t *testing.T) {
+			home := t.TempDir()
+			config := filepath.Join(home, ".codebuddy")
+			var override string
+			switch mode {
+			case "custom":
+				config = t.TempDir()
+				override = config
+			case "relative":
+				override = "relative-config"
+			}
+			if err := os.MkdirAll(config, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			env := Env{Home: home, Getenv: func(key string) string {
+				if key == "CODEBUDDY_CONFIG_DIR" {
+					return override
+				}
+				return ""
+			}}
+			if _, err := env.Install(nil); err != nil {
+				t.Fatal(err)
+			}
+			status := env.GetStatus([]string{"codebuddy"})
+			path := filepath.Join(config, "skills")
+			if len(status.Agents) != 1 || status.Agents[0].Path != path || !status.Agents[0].Installed {
+				t.Fatalf("CodeBuddy status = %+v, want skills installed in %s", status.Agents, path)
+			}
+			stub := filepath.Join(path, "orchestration", "SKILL.md")
+			if _, err := os.Stat(stub); err != nil {
+				t.Fatalf("CodeBuddy skill missing: %v", err)
+			}
+			if _, err := env.Remove(nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(stub); !os.IsNotExist(err) {
+				t.Fatalf("CodeBuddy skill still present after removal: %v", err)
+			}
+		})
+	}
+}
+
 func TestInstallLeavesForeignSkillAlone(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".agents", "skills", "orchestration")
