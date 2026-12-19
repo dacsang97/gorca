@@ -98,19 +98,21 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 		}
 		order, providers := modelgroup.Arrange(ids)
 		label := "Model"
+		glyph, colored := icons.Sparkles, false
 		switch {
 		case model != nil:
 			label = model.Label
 			if at := slices.Index(order, slices.Index(ids, model.ID)); at >= 0 && providers[at] != "" {
 				// Several providers can list a model of this name.
 				label += " · " + modelgroup.Label(providers[at])
+				glyph, colored = icons.ProviderSpec(providers[at])
 			}
 		case o.Current.Model != "":
 			label = o.Current.Model
 		case o.Current.ReportedModel != "":
 			label = o.Current.ReportedModel
 		}
-		optionMenu(c.Key("model"), &s.modelMenu, icons.Sparkles, label, "Model", 260, enabled, p, func(m ui.MenuParts) {
+		optionMenu(c.Key("model"), &s.modelMenu, glyph, colored, label, "Model", 260, enabled, p, func(m ui.MenuParts) {
 			caption := ""
 			if d := defaultModel(o.Models); d != nil {
 				caption = d.Label
@@ -153,7 +155,7 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 		case hasEffort(model.Efforts, model.DefaultEffort):
 			label = effortLabel(model.Efforts, model.DefaultEffort)
 		}
-		optionMenu(c.Key("effort"), &s.effortMenu, icons.ChatEffort, label, "Effort", 200, enabled, p, func(m ui.MenuParts) {
+		optionMenu(c.Key("effort"), &s.effortMenu, icons.ChatEffort, false, label, "Effort", 200, enabled, p, func(m ui.MenuParts) {
 			caption := ""
 			if hasEffort(model.Efforts, model.DefaultEffort) {
 				caption = effortLabel(model.Efforts, model.DefaultEffort)
@@ -174,7 +176,7 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 		if o.Current.PermissionMode != "" {
 			label = permissionLabel(o.Current.PermissionMode)
 		}
-		optionMenu(c.Key("mode"), &s.modeMenu, icons.Shield, label, "Permissions", 200, enabled, p, func(m ui.MenuParts) {
+		optionMenu(c.Key("mode"), &s.modeMenu, icons.Shield, false, label, "Permissions", 200, enabled, p, func(m ui.MenuParts) {
 			for _, mode := range o.PermissionModes {
 				if optionRow(c.Key(mode), m, permissionLabel(mode), "", samePermission(mode, o.Current.PermissionMode), p).Clicked() {
 					s.pick("permissionMode", mode, cb)
@@ -221,12 +223,13 @@ func hasEffort(efforts []orcarpc.ChatEffort, value string) bool {
 
 // optionMenu is one choice of the options bar: a quiet button showing the
 // value in force, which opens the menu build fills.
-func optionMenu(c *ui.Context, open *bool, glyph *ui.SVG, label, title string, width float32, enabled bool, p theme.Palette, build func(m ui.MenuParts)) {
+func optionMenu(c *ui.Context, open *bool, glyph *ui.SVG, colored bool, label, title string, width float32, enabled bool, p theme.Palette, build func(m ui.MenuParts)) {
 	m := ui.MenuBase(c, open)
 	uikit.StyleButton(c, m.Trigger, label, p, uikit.ButtonProps{
 		Variant:      uikit.BtnGhost,
 		Size:         theme.SizeSM,
 		Icon:         glyph,
+		IconColored:  colored,
 		TrailingIcon: icons.ChevronDown,
 		Label:        title + ": " + label,
 		Tooltip:      title,

@@ -19,9 +19,11 @@ const (
 
 // ButtonProps configures a GOrca Button primitive.
 type ButtonProps struct {
-	Variant      ButtonVariant
-	Size         theme.Size
-	Icon         *ui.SVG
+	Variant ButtonVariant
+	Size    theme.Size
+	Icon    *ui.SVG
+	// IconColored draws Icon with its own colors, as a brand mark needs.
+	IconColored  bool
 	TrailingIcon *ui.SVG
 	Hotkey       string
 	Label        string // Accessible label override (defaults to visible text)
@@ -124,6 +126,8 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 		row.Children(func() {
 			if props.Loading {
 				Spinner(c, iconSz, fg)
+			} else if props.Icon != nil && props.IconColored {
+				ui.Image(c, props.Icon).Size(iconSz, iconSz).Shrink(0)
 			} else if props.Icon != nil {
 				ui.Icon(c, props.Icon).Size(iconSz, iconSz).TextColor(fg).Shrink(0)
 			}

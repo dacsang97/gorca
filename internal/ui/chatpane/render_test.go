@@ -203,11 +203,11 @@ func TestRenderScenes(t *testing.T) {
 					many.Models = append(many.Models, orcarpc.ChatModel{ID: fmt.Sprintf("%s/model-%02d", provider, i), Label: fmt.Sprintf("Model %02d", i)})
 				}
 			}
-			many.Current.ReportedModel, many.Current.Model = "", "devin/model-29"
+			many.Current.ReportedModel, many.Current.Model = "", "anthropic/model-29"
 			menus.SetOptions(many)
 			tester.Key(0, ui.KeyEscape)
 			tester.Frame()
-			if err := tester.Click("Model: Model 29 · Devin"); err != nil {
+			if err := tester.Click("Model: Model 29 · Anthropic"); err != nil {
 				t.Fatal(err)
 			}
 			tester.Advance(300 * time.Millisecond)
