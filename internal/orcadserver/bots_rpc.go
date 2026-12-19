@@ -1155,6 +1155,11 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			if err := checkBotGithubSettings(k, v); err != nil {
 				return nil, err
 			}
+			if k == "members" {
+				if err := checkNewMemberSources(cur, v); err != nil {
+					return nil, err
+				}
+			}
 		case "lookAround":
 			set, err := checkLookAroundSetting(v, lookAroundSettingOf(cur))
 			if err != nil {

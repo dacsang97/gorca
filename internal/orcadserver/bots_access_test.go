@@ -120,10 +120,10 @@ func TestAccessGateOwnerGrantRequestDecideRedeem(t *testing.T) {
 	e.mustCall(t, "bots.update", map[string]any{
 		"botId": id,
 		"updates": map[string]any{"members": []any{
-			map[string]any{"id": "U_RECORD", "name": "Record Person", "source": "slack"},
+			map[string]any{"id": "U_RECORD", "name": "Record Person", "source": "discord"},
 		}},
 	})
-	if ok, _ := botInboundAllowed(ctx, id, "slack", "U_RECORD"); !ok {
+	if ok, _ := botInboundAllowed(ctx, id, "discord", "U_RECORD"); !ok {
 		t.Fatal("record member not allowed on its connector")
 	}
 	if ok, _ := botInboundAllowed(ctx, id, "github", "U_RECORD"); ok {

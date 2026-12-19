@@ -409,3 +409,33 @@ func (s *runtimeServer) resolveGithubMembers(ctx context.Context, raw json.RawMe
 	}
 	return json.Marshal(list)
 }
+
+// memberConnectors are the connectors a person can be added from; people already on a bot's list
+// from a connector GOrca no longer has stay on it until removed.
+var memberConnectors = map[string]bool{connDiscord: true, connGitHub: true}
+
+// checkNewMemberSources refuses a person added from a connector GOrca does not have. A member the
+// bot already lists is kept as is, whatever its source.
+func checkNewMemberSources(cur botRecord, v any) error {
+	list, _ := v.([]any)
+	have := map[string]bool{}
+	for _, raw := range anyList(cur["members"]) {
+		if m, ok := raw.(map[string]any); ok {
+			have[mapString(m, "source")+"\x00"+mapString(m, "id")] = true
+		}
+	}
+	for _, raw := range list {
+		m, _ := raw.(map[string]any)
+		src := strings.ToLower(strings.TrimSpace(mapString(m, "source")))
+		if have[mapString(m, "source")+"\x00"+mapString(m, "id")] || memberConnectors[src] {
+			continue
+		}
+		return botErr("invalid_argument", "People can be added from Discord or GitHub")
+	}
+	return nil
+}
+
+func anyList(v any) []any {
+	list, _ := v.([]any)
+	return list
+}
