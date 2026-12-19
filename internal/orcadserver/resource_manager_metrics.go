@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/ptyhost"
@@ -18,8 +17,10 @@ func (t *terminals) resourceSnapshot(ctx context.Context, sessions []ptyhost.Ses
 		if !sess.IsAlive {
 			continue
 		}
-		row := orcarpc.ResourcePTY{ID: sess.SessionID, Incarnation: sess.IncarnationID, PID: sess.PID,
-			Title: sess.LastTitle, Process: sess.ForegroundProcess, Cwd: sess.CWD}
+		row := orcarpc.ResourcePTY{
+			ID: sess.SessionID, Incarnation: sess.IncarnationID, PID: sess.PID,
+			Title: sess.LastTitle, Process: sess.ForegroundProcess, Cwd: sess.CWD,
+		}
 		rec, ok := t.liveRecord(sess)
 		if ok {
 			row.Title, row.WorktreeID = rec.Title, rec.WorktreeID
@@ -233,27 +234,6 @@ type resourceCounterSample struct {
 	processes resourceProcessTable
 	clock     uint64
 	cores     int
-}
-
-func sampleResourceCounters(ctx context.Context, read func() resourceCounterSample) resourceProcessTable {
-	first := read()
-	if first.cores <= 0 || len(first.processes) == 0 {
-		return first.processes
-	}
-	// CPU display is based on an interval, not averaged since launch. Leave
-	// enough time between reads for OS counters with coarse tick resolution.
-	timer := time.NewTimer(250 * time.Millisecond)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return first.processes
-	case <-timer.C:
-	}
-	last := read()
-	if last.processes == nil {
-		return first.processes
-	}
-	return resourceCounterDelta(first, last)
 }
 
 func resourceCounterDelta(first, last resourceCounterSample) resourceProcessTable {

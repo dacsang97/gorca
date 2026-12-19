@@ -111,5 +111,11 @@ func resourceTotalMemoryKiB() uint64 {
 	if unix.Sysinfo(&info) != nil {
 		return 0
 	}
-	return uint64(info.Totalram) * uint64(info.Unit) / 1024
+	return resourceSysinfoKiB(info.Totalram, info.Unit)
+}
+
+// sysinfo's RAM counter is 32 or 64 bits depending on the Linux architecture.
+// Widen before multiplying to preserve values above 4 GiB on 32-bit builds.
+func resourceSysinfoKiB[T uint32 | uint64](ram T, unit uint32) uint64 {
+	return uint64(ram) * uint64(unit) / 1024
 }

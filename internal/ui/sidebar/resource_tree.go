@@ -127,13 +127,17 @@ func (t *resourceTree) replace(data ResourceSnapshot) {
 		if row.Orphan {
 			t.orphans++
 		}
-		add(row.WorktreeID, &resourceGroup{key: "pty:" + row.ID, title: resourceTitle(*row), provider: row.Agent,
-			metric: makeResourceMetric(row.RSSKiB, row.CPUPercent), pty: row, ptyCount: 1})
+		add(row.WorktreeID, &resourceGroup{
+			key: "pty:" + row.ID, title: resourceTitle(*row), provider: row.Agent,
+			metric: makeResourceMetric(row.RSSKiB, row.CPUPercent), pty: row, ptyCount: 1,
+		})
 	}
 	for i := range data.Surfaces {
 		row := &data.Surfaces[i]
-		add(row.WorktreeID, &resourceGroup{key: "tab:" + row.WorktreeID + ":" + row.PaneID + ":" + row.TabID,
-			title: row.Title, provider: row.Provider, surface: row})
+		add(row.WorktreeID, &resourceGroup{
+			key:   "tab:" + row.WorktreeID + ":" + row.PaneID + ":" + row.TabID,
+			title: row.Title, provider: row.Provider, surface: row,
+		})
 	}
 	t.sort()
 	if len(t.collapsed) != 0 {

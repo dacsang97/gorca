@@ -68,8 +68,8 @@ func resourceTotalMemoryKiB() uint64 {
 	// page-file capacity. GlobalMemoryStatusEx requires its length upfront.
 	var status struct {
 		length, memoryLoad                        uint32
-		totalPhys, availPhys                       uint64
-		totalPageFile, availPageFile               uint64
+		totalPhys, availPhys                      uint64
+		totalPageFile, availPageFile              uint64
 		totalVirtual, availVirtual, availExtended uint64
 	}
 	status.length = uint32(unsafe.Sizeof(status))

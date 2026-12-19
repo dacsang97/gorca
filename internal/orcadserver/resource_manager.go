@@ -188,8 +188,10 @@ func (s *runtimeServer) dispatchResourceWorktrees(ctx context.Context, req local
 				return nil, rpcError("invalid_argument", "End this worktree's running terminals before removing it")
 			}
 		}
-		return s.dispatch(ctx, nil, localrpc.Request{Method: "worktree.rm",
-			Params: mustJSON(map[string]any{"worktree": orcarpc.WorktreeSelector(wt.ID), "force": false})})
+		return s.dispatch(ctx, nil, localrpc.Request{
+			Method: "worktree.rm",
+			Params: mustJSON(map[string]any{"worktree": orcarpc.WorktreeSelector(wt.ID), "force": false}),
+		})
 	}
 
 	list, rpcErr := c.listWorktrees(ctx, "", 0)
