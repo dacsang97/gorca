@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.3](https://github.com/dacsang97/gorca/compare/v0.16.2...v0.16.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **pairing:** save remote server before exchanging its ticket ([#196](https://github.com/dacsang97/gorca/issues/196)) ([ea1b098](https://github.com/dacsang97/gorca/commit/ea1b098a8afa38c63681324243ecc097b3a97efa))
+* **terminal:** preserve input order across WebSocket reconnects ([#198](https://github.com/dacsang97/gorca/issues/198)) ([04efce4](https://github.com/dacsang97/gorca/commit/04efce452da51b8b59a7cc452b0f848f048ce272))
+
 ## [0.16.2](https://github.com/dacsang97/gorca/compare/v0.16.1...v0.16.2) (2026-12-18)
 
 
