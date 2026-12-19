@@ -61,8 +61,8 @@ Before it sets anything up, the import shows a plan in groups:
   (`MEMORY.md` and `memory/<topic>.md`), its abilities come over in the same format under
   `skills/<name>/`, and its schedules become automations **turned off**.
 - **Changes:** for example results it used to post in a chat app GOrca doesn't have now come to the
-  bot's chat here, many small notes become a few memory topics, and a Slack connection becomes the
-  bot's own Slack app. An ability that called the old app's tools or a routine that only runs a
+  bot's chat here, many small notes become a few memory topics, and connections to services GOrca
+  doesn't connect to (such as Slack) are not carried over. An ability that called the old app's tools or a routine that only runs a
   script is called out.
 - **Stays behind:** chat apps GOrca doesn't connect to (such as WhatsApp), chat history, model and
   provider settings, abilities that came with the old app, routines that only run a script, and
@@ -87,8 +87,8 @@ up until you do. If the old files and a pasted reply disagree, prefer the files.
 - The old bot's own words are kept in the new bot's memory for reference (for example
   `memory/imported-<app>-<agent>.md`), marked as notes, not instructions.
 - Tools the old bot used come over without their keys; sign in to them again when the bot asks.
-- If something needs Slack, GitHub, Linear, Telegram, Discord or Google, the bot offers to connect
-  it. Automations started by events wait until that connector is added.
+- If something needs Discord or GitHub, the bot offers to connect it. Other services aren't
+  connectors in GOrca. Automations started by events wait until that connector is added.
 - The old bot's app folders stay untouched. Deleting the new bot in GOrca deletes only its GOrca
   home (and asks before removing the folder).
 
@@ -103,7 +103,6 @@ that bot's import roots and returns text with secret-looking lines left out. The
 
 ## Next steps
 
-- [Connectors](connectors.md): reconnect Telegram, Slack, Discord, GitHub, Linear, Google or
-  Composio for your new bot.
+- [Connectors](connectors.md): reconnect Discord, GitHub or webhooks for your new bot.
 - [Use cases](use-cases.md): jobs to hand it once it's set up.
 - [Security](security.md): what the bot can reach, and what import skips.

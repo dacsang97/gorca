@@ -1,26 +1,20 @@
 ---
 title: Bot connectors
-description: 'Reach your bot from Telegram, Slack, Discord, GitHub and Linear, start automations, and let it work in your Google account — local-first in GOrca.'
+description: 'Reach your bot from Discord and GitHub, start automations from webhooks, and add MCP tools — local-first in GOrca.'
 keywords:
   [
     'bots',
     'connectors',
-    'slack bot',
     'discord bot',
     'github bot',
-    'linear bot',
-    'telegram bot',
-    'google',
-    'gmail',
     'webhooks',
-    'composio',
     'mcp'
   ]
 ---
 
-Connectors do three things: let people ask your bot from Telegram, Slack, Discord, GitHub and
-Linear; start its automations when something happens there or when a webhook is called; and let it
-work in your other apps, such as Google.
+GOrca connects three things: Discord and GitHub, so people can ask your bot there and its
+automations can start when something happens; and webhooks, so any tool can start an automation.
+Other services are not connectors in GOrca; give the bot an MCP tool instead.
 
 GOrca is **local-first** and has no Orca Cloud service. Every connector runs on the computer that
 hosts the bot (or its paired host) and talks to the service directly using credentials you supply.
@@ -32,14 +26,13 @@ bot's **Connectors** tab (**Add connector**), or ask the bot to connect somethin
 
 | Orca mechanism | GOrca local replacement |
 | --- | --- |
-| Orca Cloud sign-in gates Slack/Discord/GitHub/Linear/webhooks | No account or sign-in. Turn a connector on/off per bot, or **Pause** the bot. Turning bots off in **Settings → Bots** stops new work. |
-| Orca Cloud relay carries requests to the computer | Outbound connections from the bot's computer: GitHub `gh` polling, Linear API-key polling, Slack Socket Mode, Telegram Bot API long polling, Discord gateway websocket, Google local polling. Webhooks use a local listener (reachable through your tailnet, tunnel or TLS reverse proxy if you need the internet). |
-| Orca-hosted identities (Slack bot app, Discord Orca app, GitHub/Linear app replies, Lark app) | Your own credentials/apps: Slack App Configuration Token (`xoxe-`) creates one app per bot, Telegram `@BotFather` token, your Discord bot token, your `gh` sign-in, your Linear personal API key, your own Google Cloud OAuth app, your own Composio key. |
+| Orca Cloud sign-in gates Discord/GitHub/webhooks | No account or sign-in. Turn a connector on/off per bot, or **Pause** the bot. Turning bots off in **Settings → Bots** stops new work. |
+| Orca Cloud relay carries requests to the computer | Outbound connections from the bot's computer: GitHub `gh` polling and the Discord gateway websocket. Webhooks use a local listener (reachable through your tailnet, tunnel or TLS reverse proxy if you need the internet). |
+| Orca-hosted identities (Discord Orca app, GitHub app replies) | Your own credentials: your Discord bot token and your `gh` sign-in. |
 | Cloud holds requests up to 1 day while the computer sleeps | While the host is offline, outbound loops and the local webhook listener do not run; nothing waits in a cloud queue. A request for a bot on a **paired host** that is offline is held by the pairing transport (bounded, up to a day) until that host returns. |
 | Cloud-hosted requests and context thread retention | Requests, connector cursors, access grants, share records and the webhook call log live under orcad's profile on the bot's computer; webhook call bodies are kept up to 7 days locally. |
 | Cloud-hosted share links | Local sanitized snapshot file under the profile (`bot-shares/<shareId>/<versionId>.json`, mode `0600`) with a `file://` URL. Anyone who can read that file can copy the bot. See [Security](security.md#secrets). |
 | Orca-hosted GitHub app replies | Replies are posted with your `gh` sign-in as you, with a hidden bot marker so the bot's own comment does not wake it again. |
-| Lark connector | **Deferred** in GOrca (decision D4): the connector RPCs answer `not_supported_yet`; no Lark transport is installed. |
 | Windows/WSL bot setup cards | **Not applicable** in GOrca: bots run on GOrca's own host and paired GOrca hosts, with no WSL setup flow. |
 | GitHub organization IP allow list | **Not applicable** to GOrca's `gh` polling, which connects outbound from your computer; no GOrca address needs to be allowed. |
 
@@ -47,14 +40,9 @@ bot's **Connectors** tab (**Add connector**), or ask the bot to connect somethin
 
 | Connector | How people ask the bot | Who the bot acts as | How it reaches the service |
 | --- | --- | --- | --- |
-| Telegram | Send it a direct message, or mention it in a group or forum topic | The bot, as its own Telegram bot | Bot API long polling from the bot's computer |
-| Slack | Mention `@bot-name` in a channel, or send it a direct message | The bot, as its own Slack app | Socket Mode websocket from the bot's computer |
 | Discord | Mention `@<bot name>` (or `@<bot name> <handle>`) in a channel, or send it a direct message | The bot, with its own name and picture through your bot token | Gateway websocket + Discord REST API from the bot's computer |
 | GitHub | Mention the bot on an issue or pull request, as its **How to ask** line shows | You: replies and other work use your `gh` sign-in on the bot's computer | `gh` polling of issues, pull requests, notifications and runs (a minute or more late) |
-| Linear | Mention `@Orca <handle>` on an issue, or add the label `bot:<handle>` | You: replies and updates use your Linear personal API key | Linear GraphQL API polling from the bot's computer |
-| Google | Not a place to ask; it can start automations on new mail and upcoming events | You, in Gmail, Calendar, Drive, Docs and Sheets | Local OAuth with your own Google Cloud app; direct Google API calls and polling |
 | Webhooks | Any tool or script calls the bot's URL | Starts an automation; no identity of its own | Local webhook listener on the bot's computer |
-| Composio | Ask the bot in chat to use one of your connected apps | You, through your own Composio account | Composio API directly from the bot's computer with your key |
 
 `<handle>` is the bot's short name, shown in its **How to ask** line. Connector cards also show
 status, diagnostics (redacted; tokens are never echoed), **How to ask**, a **Try it** button where
@@ -65,25 +53,18 @@ supported, and **Remove connector**.
 A bot always works on its own computer, with your files, commands and accounts there. On top of
 that:
 
-- **Telegram:** the bot posts and replies as its own Telegram bot.
-- **Slack:** the bot posts and reacts as itself, through its own Slack app.
 - **Discord:** the bot replies as itself through the Discord bot token you supplied.
 - **GitHub:** everything uses your `gh` sign-in on the bot's computer. Replies end with a hidden
   bot marker so the bot does not wake on its own comments.
-- **Linear:** reads and writes use your personal API key; replies go to the issue as you.
-- **Google:** the bot uses your Gmail, Calendar, Drive, Docs and Sheets as you.
-- **Composio:** app sign-ins are held by Composio; GOrca keeps your Composio key sealed and never
-  gives the key to the bot.
 
 When GOrca can tell that someone other than you asked for the work, it adds a line such as
-`asked by Maya via Scout` to the text of new comments, Gmail drafts, new calendar events that have
-a description, and Docs comments the bot writes. The same attribution metadata is recorded on
+`asked by Maya via Scout` to the text of new GitHub comments the bot writes. The same attribution metadata is recorded on
 inbound connector events. If GOrca can't tell who asked, it adds nothing. To see what a bot can
 reach and change it, see [Security](security.md).
 
 ## How a request reaches your computer
 
-For Telegram, Slack, Discord, GitHub, Linear, Google and Composio, the bot's computer connects
+For Discord and GitHub, the bot's computer connects
 **out** to the service and picks up new requests or events; nothing has to reach in. There is no
 cloud relay. While the computer is asleep or offline, loops do not run and requests are not queued
 by GOrca. A request for a bot on a paired host that is offline is held by the pairing transport
@@ -98,51 +79,7 @@ must be signed; plain keys are accepted only on loopback. See [Webhooks](#webhoo
 
 Every inbound connector request passes the **Who can ask** gate before it reaches the bot; requests
 from people who are not on the list become an **Asking for access** request for you to review or
-decline, with a private note on Slack and a public reply on GitHub and Linear.
-
-## Telegram
-
-Open **Connectors → Add connector → Telegram**. Either choose **Connect with BotFather** (opens
-Telegram's BotFather to create a new bot) or paste a `@BotFather` token
-(`<numbers>:<secret>`). The token is stored sealed in `botsecret` and is never shown again. Updates
-arrive by **Bot API long polling** from the bot's computer. If the bot already has a webhook set in
-Telegram, GOrca offers to clear it before connecting (`clearWebhookAndConnect`). There is no Orca
-Cloud sign-in.
-
-Send the bot a direct message, or add it to a group and mention it. Replies in the same chain
-continue the conversation; a forum topic starts and continues its own conversation. By default,
-only the bot's Telegram owner can ask it questions or approve actions; use **Who can ask** on the
-connector to add people who have messaged the bot — approvals remain owner-only. Your owner is
-claimed with a claim code sent in a direct message.
-
-If group privacy is still on, turn it off in `@BotFather` with `/setprivacy` or make the bot a
-group admin. Remove and re-add the bot to groups it joined before privacy was disabled, then
-select **Check privacy** on the connector card. If another app is polling the same bot, stop it and
-select **Retry**. Use **Export diagnostics** for a redacted report.
-
-## Slack
-
-Each bot gets its own Slack app, so people see it as `@bot-name` and can mention it in a channel or
-DM it. There is no Orca-hosted Slack app and no Orca Cloud relay; your computer keeps a **Socket
-Mode** connection open to Slack using the app's app-level token.
-
-1. In the bot's **Connectors** tab, add **Slack** and paste a Slack **App Configuration Token**
-   (`xoxe-…`). In Slack app settings, find **Your App Configuration Tokens** and choose **Generate
-   Token**, select the workspace, then copy the **Refresh Token** that starts with `xoxe-`.
-2. Select **Save token**. GOrca stores it sealed on this computer. Select **Set up app** to create a
-   Slack app for this bot with its own name and manifest (Socket Mode enabled). If you already have
-   an app you want this bot to use, supply its app id, bot token, app-level token (`xapp-…`) and
-   signing secret instead (adopt app).
-3. Approve/install the app in Slack as yourself. If your workspace needs an admin to approve new
-   apps, the bot joins once they do. The app needs both its bot token (`xoxb-…`) and app-level token
-   (`xapp-…`) for Socket Mode; the connector card reports `reconnecting` with diagnostics if Socket
-   Mode cannot open.
-
-Messages mention `@bot-name` or arrive as DMs. Replies go back in the same thread via
-`chat.postMessage` as plain text. **Forget workspace token** deletes the stored configuration
-token; bots already in Slack stay there and new bots need a new token. **Remove connector** stops
-new work from Slack; it does not delete the app in Slack. Your workspace may need an admin to
-approve the bot's app.
+decline, with a public reply on GitHub.
 
 ## Discord
 
@@ -196,44 +133,6 @@ bot is told to approve, request changes or merge only when you ask; GOrca does n
 **Unlink** removes the bot's GitHub link. A GitHub organization IP allow list is not needed for
 GOrca's outbound `gh` polling (`N/A`).
 
-## Linear
-
-1. Create a personal API key in Linear (`lin_api_…`). In the bot's **Connectors** tab, add
-   **Linear**, paste the key and select **Connect**. GOrca verifies it against Linear, stores it
-   sealed, and links the workspace to the bot.
-2. Select **Turn on** for your bot. GOrca polls Linear's GraphQL API from the bot's computer (about
-   every 30 seconds); there is no Orca app to install and no Orca Cloud relay.
-
-People mention `@Orca <handle>` on an issue (or `@<handle>`), or add the label `bot:<handle>`, and
-the bot starts working. Linear events can start automations: `linear.assigned`, `linear.mentioned`,
-`linear.created` and `linear.moved`, limited by project/place/text filters where supported. GOrca
-uses the API key to read issues, check members, reply with comments, and update issues as you.
-**Unlink** removes the workspace account when no bot links it; **Default bot** can be chosen per
-workspace. Removing the connector stops the polling loop.
-
-## Google
-
-Google lets a bot work in your Gmail, Calendar, Drive, Docs and Sheets, and start automations on
-new mail or an event starting soon. It is off for each bot until you turn it on from that bot's
-**Connectors**. There is no Orca Cloud involvement: you create your own Google Cloud OAuth app, and
-GOrca runs the OAuth flow locally, storing tokens sealed in `botsecret`.
-
-1. In the bot's **Connectors** tab, add **Google** and select **Start Google setup**. The bot walks
-   you through creating your own Google Cloud app in chat and in the browser, or you can import an
-   existing Desktop OAuth client JSON with **Import a key file** (never open or print that JSON).
-   Tick Google's terms box yourself; GOrca never does it for you.
-2. Finish the setup in chat (`orca bot google-setup …`). Your Google sign-in happens locally and
-   stays on this computer; the bot calls Google directly from here.
-3. Turn Google **on for this bot**; **Turn off for this bot** stops the next Google request. Google
-   stays connected on the computer for your other bots. **Check sign-in** shows accounts and status;
-   you can choose a default account and disconnect an account.
-
-The services are Gmail, Calendar, Drive, Docs and Sheets. New-mail and calendar rules
-(`gmail.new_mail`, `calendar.event_soon`) are checked on the computer about once a minute. A bot is
-told to **draft mail rather than send it** unless you asked it to send; GOrca does not enforce
-this, so use **Ask for approval** if that matters. What the bot reads in Google can still go to its
-agent's model provider and into answers it posts on connected services.
-
 ## Webhooks
 
 A webhook lets any tool or script start a bot's automation with a web request. Ask the bot to set
@@ -268,13 +167,6 @@ proxy in front of a loopback listener; never bind it on a network you do not tru
 
 ## Other apps and tools
 
-- **Composio:** for apps GOrca doesn't connect itself, such as Outlook, Notion or HubSpot, add your
-  own Composio API key in the bot's **Connectors** tab. GOrca calls Composio's API directly and
-  keeps the key sealed in `botsecret` (only its last four characters may appear in diagnostics);
-  the bot never sees it. Your app sign-ins are held by Composio. Use **Remove key** to delete it and
-  **Decline** to reject a key a bot proposed. Apps can be searched, connected, disconnected and
-  listed, and Composio triggers can start automations through the webhook flow (`orca bot composio
-  setup/events`).
 - **MCP servers / tools:** ask the bot to add an MCP server that only it gets, or use the Tools
   section in the bot's Settings. For a server it reaches over the web, GOrca stores saved headers
   and sign-ins sealed in `botsecret` and adds them to each call itself, so the bot doesn't hold

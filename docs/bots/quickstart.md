@@ -4,7 +4,7 @@ description: 'Create a bot in GOrca, give it a job, put it on a schedule, and de
 keywords: ['bots', 'gorca bots', 'ai teammate', 'bot quickstart']
 ---
 
-A bot takes jobs from its chat, from connected services (Telegram, Slack, Discord, GitHub, Linear),
+A bot takes jobs from its chat, from connected services (Discord, GitHub),
 from a schedule, or from a webhook. GOrca bots are **local-first**: the bot runs on a computer you
 choose (this one, or a computer paired with GOrca) using your own Claude Code, Codex or Oh My Pi
 sign-in, and keeps its home folder on that computer. There is no Orca Cloud account or relay —
@@ -20,8 +20,8 @@ Each bot has a name, a purpose, a memory, and automations, and lives in a folder
   **Codex** or **Oh My Pi** (`omp`). The bot's work counts against that agent's plan.
 - Bots turned on in GOrca. Bots are **off by default** in GOrca: open **Settings → Bots** and turn
   on **Enable bots**.
-- To reach the bot from Telegram, Slack, Discord, GitHub or Linear: add a connector to the bot and
-  supply your own token or app (see [Connectors](connectors.md)). Chat, schedules and Google work
+- To reach the bot from Discord or GitHub: add a connector to the bot and
+  supply your own token or sign-in (see [Connectors](connectors.md)). Chat and schedules work
   without any connector.
 
 > Turning bots off in **Settings → Bots** hides them and stops new messages, automation runs and
@@ -163,27 +163,19 @@ A bot's work stays in GOrca, so you can pick it up at any point:
 - **A worker's workspace:** select the worker under the bot in the sidebar (or in **Activity**).
   You get its worktree with the editor, terminal and browser, where the worker left off.
 - **A conversation from a connector:** it has its own chat under the bot, and the reply goes back
-  in the thread, issue or DM where it was asked. The Slack, GitHub, Linear and Telegram cards show
+  in the thread, issue or DM where it was asked. The Discord and GitHub cards show
   a **How to ask** line.
 - **Its pull requests:** review them like any other. They come from a worker's branch, not from your
   checkout.
 
-## Reach it from Telegram, Slack, Discord, GitHub or Linear
+## Reach it from Discord or GitHub
 
 Add a connector from the bot's **Connectors** tab. Then people ask it where they already work:
 
-- **Telegram:** send the bot a direct message, or add it to a group and mention it (forum topics
-  work too). Connected with a `@BotFather` token through Bot API long polling.
-- **Slack:** mention `@bot-name` in a channel, or send it a direct message. Each bot is its own
-  Slack app created from your workspace App Configuration Token; events arrive over Socket Mode.
 - **Discord:** mention `@<bot name>` (or `@<bot name> <handle>`) in a channel, or send it a direct
   message. Connected with your own Discord bot token over the gateway.
 - **GitHub:** mention the bot on an issue or pull request, as the bot's **How to ask** line shows
   (`@orca-bots <handle>` or `@<bot name>`). GOrca's local poller uses your `gh` sign-in.
-- **Linear:** mention `@Orca <handle>` on an issue, or add the label `bot:<handle>`. GOrca polls
-  Linear with your personal API key.
-- **Google:** not a place to ask; it lets the bot work in Gmail, Calendar, Drive, Docs and Sheets as
-  you, using your own Google Cloud app, and can start automations on new mail or upcoming events.
 
 See [Connectors](connectors.md) for setup steps, limits and the local-first transport adaptation
 table.
@@ -191,10 +183,10 @@ table.
 ## Decide who can ask
 
 By default, only you can ask your bot. To let teammates ask it from a connector, add them under
-**Who can ask** in the bot's Settings (person id plus connector, for example a Slack user id or a
+**Who can ask** in the bot's Settings (person id plus connector, for example a Discord user id or a
 GitHub numeric id). Their requests run on your access, on your bot's computer, so add only people
 you would trust at your keyboard. When someone who isn't on the list asks, the connector replies
-with a note to ask you — privately on Slack, publicly on GitHub and Linear — and the request waits
+with a note to ask you — publicly on GitHub — and the request waits
 for your decision under **Asking for access**.
 
 Before you add anyone, read [Security](security.md). Consider keeping the bot on **Ask for
@@ -228,7 +220,7 @@ out secret-looking lines, and you reconnect each service in GOrca. See [Import a
 ## Next steps
 
 - [Use cases](use-cases.md): jobs to hand a bot, step by step.
-- [Connectors](connectors.md): reach your bot from Telegram, Slack, Discord, GitHub and Linear, and
-  let it work in Google or other apps, with the local transport differences spelled out.
+- [Connectors](connectors.md): reach your bot from Discord and GitHub, and start automations from
+  webhooks, with the local transport differences spelled out.
 - [Import a bot](import.md): bring over a bot you already have in another app.
 - [Security](security.md): what a bot can reach, who can ask it, and where its data stays.

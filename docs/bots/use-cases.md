@@ -6,7 +6,7 @@ keywords:
     'bots',
     'use cases',
     'bot examples',
-    'slack bot',
+    'discord bot',
     'ci failures',
     'pull request review',
     'standup',
@@ -16,18 +16,18 @@ keywords:
 ---
 
 Each walk-through below is a job a bot can do today, built on a template or a connector GOrca
-supports. Every one follows the same shape: you ask (in Telegram, Slack, Discord, Linear, GitHub,
+supports. Every one follows the same shape: you ask (in Discord, GitHub,
 its chat or on a schedule), the bot works on your computer, it reports where you asked, and it
 waits for you where a person should decide.
 
-The examples use a demo bot called Scout, a demo repo `acme/web` and a Slack channel `#eng`. Swap in
+The examples use a demo bot called Scout, a demo repo `acme/web` and a Discord channel `#eng`. Swap in
 your own. GOrca is local-first: connectors use your own tokens and talk to services from the bot's
 computer, with no Orca Cloud sign-in or relay. See [Connectors](connectors.md).
 
 Jump to a job:
 
-- [Fix a bug someone reports in Slack](#fix-a-bug-someone-reports-in-slack)
-- [Triage new Linear issues](#triage-new-linear-issues)
+- [Fix a bug someone reports in Discord](#fix-a-bug-someone-reports-in-discord)
+- [Triage new GitHub issues](#triage-new-github-issues)
 - [Watch CI and fix a failing check](#watch-ci-and-fix-a-check)
 - [A weekday standup on a schedule](#a-weekday-standup-on-a-schedule)
 - [Review a pull request when you're asked](#review-a-pull-request-when-youre-asked)
@@ -46,38 +46,37 @@ Jump to a job:
 - A template's schedules start turned off. Turn them on from the bot's **Automations** tab once
   you've told it which repo or channel to use.
 
-## Fix a bug someone reports in Slack
+## Fix a bug someone reports in Discord
 
 **Start from:** the **Bug investigation** template, with GitHub connected (through `gh`), plus
-Slack so people can ask there.
+Discord so people can ask there.
 
 - **The ask.** In `#eng`, Maya writes: "@scout checkout breaks on Safari, can you look?"
-- **What the bot does.** Slack delivers the mention over your local Socket Mode connection. It
+- **What the bot does.** Discord delivers the mention over your local gateway connection. It
   starts a worker in a new git worktree that reproduces the bug and writes down the steps, then
   finds where it starts. It asks before it writes a fix. Once you agree, a worker fixes it, runs the
   tests and opens a pull request with your `gh` sign-in.
-- **What comes back.** A reply in the Slack thread: the cause, the test result and the pull
+- **What comes back.** A reply in the Discord thread: the cause, the test result and the pull
   request.
 - **Where you step in.** The "Start a fix?" question waits under **Needs you**. When the pull
   request is up, review it as you would any other. To look closer, open the worker from under the
   bot in GOrca's sidebar: you land in its worktree with the editor, terminal and browser. The same
   conversation stays under the bot's **Chats** tab.
 
-## Triage new Linear issues
+## Triage new GitHub issues
 
-**Start from:** a bot with Linear connected through your personal API key. There's no template for
-this one; describe it in chat.
+**Start from:** the **GitHub issue triage** template, with GitHub connected through `gh`.
 
-- **The ask.** In the bot's chat: "When a new issue is filed for the ENG team in Linear, check it
-  has steps to reproduce, look for duplicates, and suggest a label and an owner. Ask me before you
-  close anything."
-- **What the bot does.** It sets up an automation that starts on Linear's new-issue event. GOrca
-  polls Linear locally; for each new issue the bot reads the description, searches for likely
-  duplicates, and makes the changes you said it may make, as you.
-- **What comes back.** A short line per issue in the bot's chat: what it found and what it changed.
+- **The ask.** Set up by the template: when an issue is opened in the repos you pick. Add to it in
+  chat: "Ask me before you close anything."
+- **What the bot does.** GOrca's local `gh` poller reports each new issue (a minute or more late).
+  The bot checks the description has steps to reproduce, searches for likely duplicates, and
+  proposes labels and an owner.
+- **What comes back.** A short line per issue in the bot's chat: what it found and what it
+  proposes.
 - **Where you step in.** Anything you said it should ask about, such as closing a duplicate, waits
-  under **Needs you**. People can also hand it a single issue: mentioning `@Orca scout` on the
-  issue or adding the label `bot:scout` starts the bot there.
+  under **Needs you**. People can also hand it a single issue: mentioning `@orca-bots scout` on the
+  issue starts the bot there.
 
 ## Watch CI and fix a failing check
 
@@ -94,14 +93,14 @@ this one; describe it in chat.
 
 ## A weekday standup on a schedule
 
-**Start from:** the **Daily standup notes** template, with GitHub and Linear connected, plus Slack
+**Start from:** the **Daily standup notes** template, with GitHub connected, plus Discord
 if you want it posted there.
 
 - **The ask.** Set up by the template: weekdays at 9 AM. Turn the schedule on in the bot's
   **Automations** tab. To share it, add in chat: "Also post it in #standup."
 - **What the bot does.** It looks at your workspaces, pull requests and issues, and writes what you
   and your agents did yesterday and what's next.
-- **What comes back.** The notes in the bot's chat, and in `#standup` as the bot's own Slack app if
+- **What comes back.** The notes in the bot's chat, and in `#standup` through the bot's own Discord connection if
   you asked.
 - **Where you step in.** Correct anything it got wrong in chat. It keeps what it learns in its
   memory, so the next day's notes start from there.
@@ -127,7 +126,7 @@ A schedule runs only while the bot's computer is awake. See [Put it on a schedul
 
 **Start from:** the **Release notes** template, with GitHub connected.
 
-- **The ask.** In the bot's chat: "Draft the notes for 4.12." With Slack connected, you can ask in
+- **The ask.** In the bot's chat: "Draft the notes for 4.12." With Discord connected, you can ask in
   a channel instead: "@scout draft the notes for 4.12."
 - **What the bot does.** It reads the pull requests merged since the last release and writes notes
   for users in three groups: new, fixed and changed.
@@ -171,26 +170,24 @@ requests each deploy shipped. Any tool that can send a web request can start a b
 
 ## More templates
 
-GOrca ships 24 templates in six groups (Coding, Releases & CI, Support & triage, Planning & docs,
+GOrca ships 22 templates in six groups (Coding, Releases & CI, Support & triage, Planning & docs,
 Ops, Personal assistant). The ones above, plus:
 
 | Template | What it does | When it reports |
 | --- | --- | --- |
-| Bug report intake | Drafts a Linear issue with repro steps for each bug posted in a Slack channel, and files it once you approve | When a bug is reported |
+| Bug report intake | Drafts a GitHub issue with repro steps for each bug posted in a Discord channel, and files it once you approve | When a bug is reported |
 | GitHub issue triage | Proposes labels and duplicates, and lists missing details, for each new issue | When an issue is opened |
-| Support triage | Lists unanswered questions in the Slack channels you pick, and notes which already have a Linear issue | Weekdays, every 2 hours from 9 AM to 5 PM |
-| Feedback digest | Groups feedback from Slack into themes, with quotes and counts | Mondays at 9 AM |
+| Support triage | Lists unanswered questions in the Discord channels you pick, and notes which already have a GitHub issue | Weekdays, every 2 hours from 9 AM to 5 PM |
+| Feedback digest | Groups feedback from Discord into themes, with quotes and counts | Mondays at 9 AM |
 | Backlog cleanup | Lists stale issues, likely duplicates and issues with no owner | The 1st of each month at 9 AM |
 | Dependency updates | Lists outdated and vulnerable packages, most urgent first; one pull request per group once you agree | Mondays at 9 AM |
 | Security check | Checks merged changes for leaked secrets, injection, missing auth and unsafe defaults | Mondays at 9 AM, and when a pull request merges |
 | Release readiness | Keeps a short list of failing checks, pull requests waiting for review and open blockers | Weekday mornings |
 | Incident notes | Keeps a timeline in an incident channel, then drafts a blameless write-up | When someone posts in an incident channel |
 | On-call handoff | Summarizes the week's alerts and incidents, and lists open follow-ups | Fridays at 4 PM |
-| Replies you owe | Finds questions to you with no reply in Slack and Linear, and things you said you'd do | Daily at 4 PM |
-| Email digest | Lists emails that need a reply from you; never sends email | Weekdays at 9 AM and 2 PM |
-| Meeting prep | Lists the issues, pull requests and docs a meeting is about | 15 minutes before each meeting |
+| Replies you owe | Finds questions to you with no reply in Discord and GitHub, and things you said you'd do | Daily at 4 PM |
 | Project briefing | Writes what changed, what's blocked and what needs a decision | Fridays at 3 PM |
-| Spec drafting | Turns a Slack thread or doc into a one-page spec | When you ask |
+| Spec drafting | Turns a Discord thread or doc into a one-page spec | When you ask |
 | Unreviewed agent work | Lists finished agent work with no review or pull request yet | Weekdays at 9 AM |
 | Workspace cleanup | Lists done or abandoned workspaces; removes only the ones you pick | Fridays at 4 PM |
 
@@ -204,7 +201,7 @@ A good first ask names four things:
 1. **When:** a schedule ("every weekday at 9"), an event ("when a check fails in acme/web") or just
    "now".
 2. **What to do:** one job, in a sentence.
-3. **Where to report:** the bot's chat, a Slack channel, or the issue or pull request it was asked
+3. **Where to report:** the bot's chat, a Discord channel, or the issue or pull request it was asked
    on.
 4. **What needs you:** what it should ask about before it acts.
 
@@ -214,6 +211,5 @@ in #eng which ones don't. Don't comment on GitHub."
 ## Next steps
 
 - [Bots quickstart](quickstart.md): create a bot and give it its first job.
-- [Connectors](connectors.md): connect Telegram, Slack, Discord, GitHub, Linear, Google, Composio,
-  webhooks and MCP tools.
+- [Connectors](connectors.md): connect Discord, GitHub, webhooks and MCP tools.
 - [Security](security.md): what a bot can reach, and who can ask it.
