@@ -3,10 +3,13 @@ package shell
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/tabstrip"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 )
 
 // launcherHost is what the workspace host last said about its agents, kept
@@ -25,16 +28,21 @@ type agentInventory struct {
 	failed  bool
 }
 
-// chatAgentInventory is the agents the host can run a chat with.
+// chatAgentInventory is the agents the host knows how to run a chat with.
 type chatAgentInventory struct {
+	// agents are in the launcher's order; runnable marks, by id, those the
+	// host can start now.
+	agents   []orcarpc.RegisteredAgent
 	runnable map[string]bool
 	checked  time.Time
 	loading  bool
 }
 
-// modelCatalogEntry is one agent's models as the launcher shows them.
+// modelCatalogEntry is one agent's models: as the launcher shows them, and
+// as the host sent them, which a chat's picker reads.
 type modelCatalogEntry struct {
 	models  tabstrip.LauncherModels
+	chat    []orcarpc.ChatModel
 	checked time.Time
 	loading bool
 }
@@ -80,20 +88,24 @@ func (a *App) installedAgentInventory(worktreeID string) (*orcarpc.Client, agent
 	return cl, inventory
 }
 
-// chatAgents reports which agents the host can run a chat with, by id. A
-// host without chats answers with an error and offers none.
-func (a *App) chatAgents(cl *orcarpc.Client) map[string]bool {
+// chatInventory reads the agents cl's host knows how to run a chat with,
+// asking again once the last answer is a few seconds old. A host without
+// chats answers with an error and offers none.
+func (a *App) chatInventory(cl *orcarpc.Client) chatAgentInventory {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	inventory := a.launcher.chat
-	if a.client != cl || inventory.loading || time.Since(inventory.checked) < agentInventoryTTL {
-		return inventory.runnable
+	if cl == nil || a.client != cl || inventory.loading || time.Since(inventory.checked) < agentInventoryTTL {
+		return inventory
 	}
 	a.launcher.chat.loading = true
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		agents, _ := cl.AgentSessionAgents(ctx)
+		slices.SortStableFunc(agents, func(x, y orcarpc.RegisteredAgent) int {
+			return launcherAgentRank(x.Key()) - launcherAgentRank(y.Key())
+		})
 		runnable := make(map[string]bool, len(agents))
 		for _, agent := range agents {
 			if agent.Runnable() {
@@ -105,26 +117,31 @@ func (a *App) chatAgents(cl *orcarpc.Client) map[string]bool {
 			a.mu.Unlock()
 			return
 		}
-		a.launcher.chat = chatAgentInventory{runnable: runnable, checked: time.Now()}
+		a.launcher.chat = chatAgentInventory{agents: agents, runnable: runnable, checked: time.Now()}
 		a.mu.Unlock()
 		if a.Invalidate != nil {
 			a.Invalidate()
 		}
 	}()
-	return inventory.runnable
+	return inventory
 }
 
-// agentModels reads the models the host lists for agent, asking again once
+// chatAgents reports which agents the host can run a chat with, by id.
+func (a *App) chatAgents(cl *orcarpc.Client) map[string]bool {
+	return a.chatInventory(cl).runnable
+}
+
+// agentCatalog reads the models the host lists for agent, asking again once
 // the last answer is about a minute old.
-func (a *App) agentModels(cl *orcarpc.Client, agentID string) tabstrip.LauncherModels {
+func (a *App) agentCatalog(cl *orcarpc.Client, agentID string) modelCatalogEntry {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	entry, known := a.launcher.catalogs[agentID]
 	if !known {
-		entry.models.Status = tabstrip.ModelsLoading
+		entry.models.Status = uikit.ModelsLoading
 	}
-	if a.client != cl || entry.loading || time.Since(entry.checked) < modelCatalogTTL {
-		return entry.models
+	if cl == nil || a.client != cl || entry.loading || time.Since(entry.checked) < modelCatalogTTL {
+		return entry
 	}
 	if a.launcher.catalogs == nil {
 		a.launcher.catalogs = make(map[string]modelCatalogEntry)
@@ -132,7 +149,17 @@ func (a *App) agentModels(cl *orcarpc.Client, agentID string) tabstrip.LauncherM
 	entry.loading = true
 	a.launcher.catalogs[agentID] = entry
 	go a.loadAgentModels(cl, agentID)
-	return entry.models
+	return entry
+}
+
+func (a *App) agentModels(cl *orcarpc.Client, agentID string) tabstrip.LauncherModels {
+	return a.agentCatalog(cl, agentID).models
+}
+
+// chatAgentModels is agent's models for the picker of a chat on cl's host.
+func (a *App) chatAgentModels(cl *orcarpc.Client, agentID string) chatpane.AgentModels {
+	entry := a.agentCatalog(cl, agentID)
+	return chatpane.AgentModels{Status: entry.models.Status, Models: entry.chat}
 }
 
 // loadAgentModels fetches agent's models and, while the host is still asking
@@ -148,11 +175,11 @@ func (a *App) loadAgentModels(cl *orcarpc.Client, agentID string) {
 			a.mu.Unlock()
 			return
 		}
-		a.launcher.catalogs[agentID] = modelCatalogEntry{
-			models:  launcherModels(catalog, err),
-			checked: time.Now(),
-			loading: listing,
+		entry := modelCatalogEntry{models: launcherModels(catalog, err), checked: time.Now(), loading: listing}
+		if catalog != nil {
+			entry.chat = catalog.Models
 		}
+		a.launcher.catalogs[agentID] = entry
 		a.mu.Unlock()
 		if a.Invalidate != nil {
 			a.Invalidate()
@@ -171,7 +198,7 @@ func launcherModels(catalog *orcarpc.ChatModelCatalog, err error) tabstrip.Launc
 		if errors.As(err, &rpcErr) && rpcErr.Code == "method_not_found" {
 			return tabstrip.LauncherModels{}
 		}
-		return tabstrip.LauncherModels{Status: tabstrip.ModelsFailed}
+		return tabstrip.LauncherModels{Status: uikit.ModelsFailed}
 	}
 	out := tabstrip.LauncherModels{Models: make([]tabstrip.LauncherModel, 0, len(catalog.Models))}
 	for _, model := range catalog.Models {
@@ -190,11 +217,11 @@ func launcherModels(catalog *orcarpc.ChatModelCatalog, err error) tabstrip.Launc
 	}
 	switch {
 	case catalog.Unavailable != nil && catalog.Unavailable.Reason == "notSignedIn":
-		out.Status = tabstrip.ModelsSignedOut
+		out.Status = uikit.ModelsSignedOut
 	case catalog.Unavailable != nil && catalog.Unavailable.Reason == "cliMissing":
-		out.Status = tabstrip.ModelsCLIMissing
+		out.Status = uikit.ModelsCLIMissing
 	case catalog.ListingInProgress:
-		out.Status = tabstrip.ModelsLoading
+		out.Status = uikit.ModelsLoading
 	}
 	return out
 }

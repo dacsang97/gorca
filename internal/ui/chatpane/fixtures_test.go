@@ -6,9 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -35,6 +37,22 @@ func under(parent string) func(obj) {
 
 func revision(n int) func(obj) {
 	return func(it obj) { it["revision"] = n }
+}
+
+func observedAt(at time.Time) func(obj) {
+	return func(it obj) { it["observedAt"] = at.UnixMilli() }
+}
+
+// switched is the divider row where a chat changed agents.
+func switched(from, fromModel, to, toModel string) obj {
+	change := obj{"fromAgent": from, "toAgent": to}
+	if fromModel != "" {
+		change["fromModel"] = fromModel
+	}
+	if toModel != "" {
+		change["toModel"] = toModel
+	}
+	return obj{"kind": "status", "presentation": "harness-switched", "text": "Switched from " + from + " to " + to, "harnessSwitch": change}
 }
 
 func text(s string) []obj { return []obj{{"type": "text", "text": s}} }
@@ -120,8 +138,73 @@ func newChat(t *testing.T, frame json.RawMessage) *SessionState {
 	return s
 }
 
+// hostAgents are the chat agents of the test host: three it can run, the
+// chat's own among them, and one that is not installed.
+func hostAgents() []orcarpc.RegisteredAgent {
+	yes, no := true, false
+	gemini := orcarpc.RegisteredAgent{Agent: "gemini", Name: "Gemini", Available: &no}
+	gemini.Unavailable = &struct {
+		Reason  string `json:"reason"`
+		Message string `json:"message"`
+	}{Reason: "binary_not_found", Message: "Gemini wasn't found on this computer."}
+	return []orcarpc.RegisteredAgent{
+		{Agent: "claude", Name: "Claude", Available: &yes},
+		{Agent: "codex", Name: "Codex", Available: &yes},
+		{Agent: "opencode", Name: "OpenCode", Available: &yes},
+		gemini,
+	}
+}
+
+// hostModels is what the test host lists for the agents the chat does not
+// run. OpenCode lists the same models under two providers.
+func hostModels(agent string) AgentModels {
+	levels := []orcarpc.ChatEffort{{Value: "low", Label: "Low"}, {Value: "medium", Label: "Medium"}, {Value: "high", Label: "High"}, {Value: "xhigh", Label: "Extra high"}}
+	switch agent {
+	case "codex":
+		return AgentModels{Models: []orcarpc.ChatModel{
+			{ID: "gpt-5.2-codex", Label: "GPT-5.2 Codex", IsDefault: true, DefaultEffort: "medium", Efforts: levels, SupportsFastMode: true},
+			{ID: "gpt-5.2", Label: "GPT-5.2", DefaultEffort: "medium", Efforts: levels[:3]},
+			{ID: "gpt-5.1-codex-mini", Label: "GPT-5.1 Codex Mini"},
+		}}
+	case "opencode":
+		return AgentModels{Models: []orcarpc.ChatModel{
+			{ID: "anthropic/claude-fable-5", Label: "Claude Fable 5", IsDefault: true, DefaultEffort: "high", Efforts: levels},
+			{ID: "anthropic/claude-sonnet-4-5", Label: "Claude Sonnet 4.5"},
+			{ID: "devin/claude-fable-5", Label: "Claude Fable 5", Efforts: levels},
+			{ID: "devin/swe-1.5", Label: "SWE-1.5"},
+			{ID: "anthropic/claude-haiku-4-5", Label: "Claude Haiku 4.5"},
+			{ID: "devin/claude-sonnet-4-5", Label: "Claude Sonnet 4.5"},
+		}}
+	}
+	return AgentModels{Status: uikit.ModelsCLIMissing}
+}
+
+// onHost wires cb to the test host, which stages every pick it is asked
+// for and records it in picks.
+func onHost(cb *Callbacks, s **SessionState, picks *[]*orcarpc.ChatTarget) *Callbacks {
+	cb.Agents, cb.AgentModels = hostAgents, hostModels
+	cb.OnPickTarget = func(_ string, target *orcarpc.ChatTarget) {
+		if picks != nil {
+			*picks = append(*picks, target)
+		}
+		staged := target
+		if target != nil {
+			// The host answers with its own names for the agent and the model.
+			named := *target
+			named.Label = findAgent(hostAgents(), target.Agent).Label()
+			if m := findModel(hostModels(target.Agent).Models, target.Options["model"]); m != nil {
+				named.ModelLabel = m.Label
+			}
+			staged = &named
+		}
+		(*s).TargetPicked(staged, "")
+	}
+	return cb
+}
+
 func chatOptions() *orcarpc.ChatSessionOptions {
 	o := &orcarpc.ChatSessionOptions{
+		Agent: "claude",
 		Models: []orcarpc.ChatModel{
 			{
 				ID: "sonnet", Label: "Sonnet 4.5", IsDefault: true, DefaultEffort: "medium", SupportsFastMode: true,

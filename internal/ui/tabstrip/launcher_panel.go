@@ -1,10 +1,8 @@
 package tabstrip
 
 import (
-	"math"
 	"slices"
 
-	"github.com/dacsang97/gorca/internal/modelgroup"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -87,7 +85,7 @@ func renderSetupPanel(c *ui.Context, panel ui.Element, s *launcherState, l Launc
 			}
 		}
 		if note := setupModelsNote(st); note != "" {
-			setupStatus(c, note, st.models.Status == ModelsLoading, p)
+			setupStatus(c, note, st.models.Status == uikit.ModelsLoading, p)
 		}
 		efforts, fast := st.efforts(), st.offersFast()
 		if len(efforts) > 0 || fast {
@@ -201,33 +199,11 @@ func setupModelList(c *ui.Context, st setup, rows []modelRow, p theme.Palette) (
 	ui.Scroll(c).FillWidth().MaxHeight(modelListMaxH).Padding(4).Children(func() {
 		for i, row := range rows {
 			if row.group != "" && (i == 0 || rows[i-1].group != row.group) {
-				ui.Row(c.Key("provider:"+row.group)).Padding(6, 9, 2, 9).Gap(6).AlignItems(ui.Center).Children(func() {
-					icons.RenderProvider(c, row.group, 12, p.TextMuted)
-					ui.Text(c, modelgroup.Label(row.group)).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).SingleLine()
-				})
+				uikit.ProviderHeading(c.Key("provider:"+row.group), row.group, p)
 			}
-			item := ui.ButtonBase(c.Key("model:" + row.id)).Label(row.label).Role(ui.RoleMenuItemRadio).
-				Height(theme.ControlMD).PaddingX(9).Radius(theme.RadiusXS).Gap(8).
-				AlignItems(ui.Center).AlignSelf(ui.Stretch).FocusRing(false).
-				Cursor(ui.CursorPointer).Transition(theme.MenuItemTransition)
-			selected := row.id == d.model
-			item.Checked(selected)
-			switch {
-			case item.Pressed():
-				item.Background(p.FillSecondary)
-			case item.Hovered() || i == d.cursor:
-				item.Background(p.FillTertiary)
-			}
-			if i == d.cursor && d.reveal {
-				item.ScrollIntoView()
-			}
-			item.Children(func() {
-				ui.Text(c, row.label).FontSize(theme.FontSM + 0.5).TextColor(p.TextPrimary).SingleLine().Shrink(0)
-				ui.Text(c, row.detail).FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).
-					SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
-				if selected {
-					ui.Icon(c, icons.Check).Size(13, 13).TextColor(p.TextSecondary).Shrink(0)
-				}
+			item := uikit.ModelRow(c.Key("model:"+row.id), p, uikit.ModelRowProps{
+				Label: row.label, Detail: row.detail,
+				Checked: row.id == d.model, Highlighted: i == d.cursor, Reveal: d.reveal,
 			})
 			if item.Clicked() {
 				d.cursor = i
@@ -245,24 +221,7 @@ func setupModelsNote(st setup) string {
 	if !st.offersModels() {
 		return ""
 	}
-	name := st.agent.Name
-	switch st.models.Status {
-	case ModelsLoading:
-		if len(st.models.Models) == 0 {
-			return "Loading models…"
-		}
-	case ModelsSignedOut:
-		return "Sign in to " + name + " to load its models."
-	case ModelsCLIMissing:
-		return "Install " + name + " on this machine to load its models."
-	case ModelsFailed:
-		return "Could not load " + name + " models."
-	case ModelsReady:
-		if len(st.models.Models) == 0 {
-			return name + " lists no models. It starts on its own default."
-		}
-	}
-	return ""
+	return uikit.ModelsNote(st.models.Status, st.agent.Name, len(st.models.Models) > 0)
 }
 
 func setupStatus(c *ui.Context, text string, busy bool, p theme.Palette) {
@@ -278,55 +237,20 @@ func setupNote(c *ui.Context, text string, ink ui.Color, p theme.Palette) {
 	ui.Text(c, text).FontSize(theme.FontXS + 0.5).TextColor(ink).FillWidth().Wrap()
 }
 
-const (
-	effortThumb float32 = 14
-	effortH     float32 = 22
-)
-
 // setupEffort draws the effort slider: one stop per level, Default first.
 func setupEffort(c *ui.Context, d *agentDraft, stops []LauncherEffort, p theme.Palette) (slider ui.Element) {
-	last := len(stops) - 1
 	at := max(0, effortIndex(stops, d.effort))
-	set := func(i int) {
-		at = max(0, min(i, last))
-		d.effort = stops[at].Value
-	}
 	ui.Row(c).FillWidth().Height(theme.ControlSM).PaddingX(4).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "Effort").FontSize(theme.FontSM).TextColor(p.TextSecondary).SingleLine().Width(40).Shrink(0)
-		slider = ui.SliderBase(c, &d.effortPos, 0, float64(last)).Step(1).Label("Effort").FocusRing(false).
-			Grow(1).MinWidth(0).Height(effortH).PaddingX(effortThumb / 2).Cursor(ui.CursorPointer)
-		if slider.Changed() {
-			set(int(math.Round(d.effortPos)))
-		}
-		// The popover's own arrow keys close the panel, so the slider takes them here.
-		if slider.Shortcut(0, ui.KeyLeft) {
-			set(at - 1)
-		}
-		if slider.Shortcut(0, ui.KeyRight) {
-			set(at + 1)
-		}
-		d.effortPos = float64(at)
-		slider.Value(stops[at].Label)
-		focused := slider.Focused()
-		slider.Draw(func(painter *ui.Painter, r ui.Rect) {
-			x0, span, mid := r.X+effortThumb/2, r.W-effortThumb, r.Y+r.H/2
-			at := func(i int) float32 { return x0 + span*float32(i)/float32(last) }
-			painter.Fill(ui.Rect{X: x0, Y: mid - 1.5, W: span, H: 3}, p.FillSecondary, 1.5)
-			thumb := at(max(0, effortIndex(stops, d.effort)))
-			painter.Fill(ui.Rect{X: x0, Y: mid - 1.5, W: thumb - x0, H: 3}, p.TextSecondary, 1.5)
-			for i := range stops {
-				ink := p.TextMuted
-				if x := at(i); x <= thumb {
-					ink = p.TextSecondary
-				}
-				painter.Fill(ui.Rect{X: at(i) - 2, Y: mid - 2, W: 4, H: 4}, ink, 2)
-			}
-			if focused {
-				ring := effortThumb + 6
-				painter.Stroke(ui.Rect{X: thumb - ring/2, Y: mid - ring/2, W: ring, H: ring}, p.BorderFocus, ring/2, 1.5)
-			}
-			painter.Fill(ui.Rect{X: thumb - effortThumb/2, Y: mid - effortThumb/2, W: effortThumb, H: effortThumb}, p.Solid, effortThumb/2)
+		var moved int
+		slider, moved = uikit.StopSlider(c, &d.effortPos, p, uikit.StopSliderProps{
+			Label: "Effort", Stops: len(stops), At: at,
+			Name: func(stop int) string { return stops[stop].Label },
 		})
+		if moved >= 0 {
+			at = moved
+			d.effort = stops[at].Value
+		}
 		ui.Text(c, stops[at].Label).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
 			TextColor(p.TextPrimary).SingleLine().Width(52).Shrink(0).TextAlign(ui.End)
 	})

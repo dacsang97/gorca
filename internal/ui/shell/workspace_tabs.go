@@ -474,8 +474,12 @@ func (a *App) tabIconResolvers(snap state.Snapshot) (agent, shell func(splittree
 			return idx.providerByHandle[tab.TerminalHandle]
 		case splittree.TabChat:
 			if tab.SessionID != "" {
-				if sess := a.chatSession(tab.SessionID); sess != nil && sess.AgentID != "" {
-					return sess.AgentID
+				// The chat's own stream tells of a switch of agents before
+				// the host's tab inventory is read again.
+				if sess := a.chatSession(tab.SessionID); sess != nil {
+					if agent := sess.Agent(); agent != "" {
+						return agent
+					}
 				}
 				return idx.providerBySession[tab.SessionID]
 			}

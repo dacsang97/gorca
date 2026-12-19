@@ -11,6 +11,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -202,8 +203,8 @@ func TestLauncherRenders(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &launcherFixture{agents: standardAgents(), models: map[string]LauncherModels{
 				"claude":      {Models: claudeModels},
-				"codex":       {Status: ModelsLoading},
-				"antigravity": {Status: ModelsSignedOut},
+				"codex":       {Status: uikit.ModelsLoading},
+				"antigravity": {Status: uikit.ModelsSignedOut},
 				"pi":          {},
 			}}
 			// Stock Orca hosts start a terminal agent as it is; only a chat takes picks.
@@ -498,7 +499,7 @@ func TestLauncherSetupLaunchesOnPicksAndRemembersThem(t *testing.T) {
 		t.Fatal("no effort slider for Opus")
 	}
 	// Stops are Default, Low, Med, High, XHigh, Max: the fourth is High.
-	tester.ClickAt(slider.Bounds.X+effortThumb/2+(slider.Bounds.W-effortThumb)*3/5, slider.Bounds.Y+slider.Bounds.H/2)
+	tester.ClickAt(slider.Bounds.X+uikit.StopSliderThumb/2+(slider.Bounds.W-uikit.StopSliderThumb)*3/5, slider.Bounds.Y+slider.Bounds.H/2)
 	tester.Frame()
 	click(t, tester, "Fast")
 	click(t, tester, "Prompt")
@@ -791,7 +792,7 @@ func TestSetupEffortFollowsTheModel(t *testing.T) {
 	}
 
 	// Before the host has listed models, a remembered effort is kept.
-	waiting := setup{agent: st.agent, models: LauncherModels{Status: ModelsLoading}, draft: &agentDraft{model: "opus", effort: "high"}}
+	waiting := setup{agent: st.agent, models: LauncherModels{Status: uikit.ModelsLoading}, draft: &agentDraft{model: "opus", effort: "high"}}
 	waiting.settle()
 	if waiting.draft.effort != "high" {
 		t.Fatal("effort was dropped while the models were still loading")
@@ -851,7 +852,7 @@ func TestSetupPicksPerSurface(t *testing.T) {
 
 	// Picks remembered from before stay off a launch while the host has not
 	// listed models: the panel cannot show them yet.
-	unlisted := setup{agent: LauncherAgent{ID: "claude", Name: "Claude", Chat: true, Terminal: allPicks}, models: LauncherModels{Status: ModelsLoading}, draft: draft()}
+	unlisted := setup{agent: LauncherAgent{ID: "claude", Name: "Claude", Chat: true, Terminal: allPicks}, models: LauncherModels{Status: uikit.ModelsLoading}, draft: draft()}
 	if got, want := unlisted.chatPicks(), (LaunchPicks{Prompt: "ship it"}); got != want || unlisted.terminalPicks() != want || unlisted.draft.model != "opus" {
 		t.Errorf("before models are listed: chat %+v, terminal %+v, remembered model %q", got, unlisted.terminalPicks(), unlisted.draft.model)
 	}

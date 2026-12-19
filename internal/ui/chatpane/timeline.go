@@ -29,6 +29,16 @@ type Callbacks struct {
 	OnStop         func(sessionID string)
 	OnDeleteQueued func(sessionID, messageID string)
 	OnSetOption    func(sessionID, key, value string)
+	// Agents are the agents the chat's host knows how to run a chat with,
+	// in the order the picker lists them. It is read while the picker shows.
+	Agents func() []orcarpc.RegisteredAgent
+	// AgentModels is what the host lists for an agent the chat does not
+	// run. The picker first asks when it browses the agent.
+	AgentModels func(agent string) AgentModels
+	// OnPickTarget stages the agent the chat switches to with its next
+	// message, with its picks, and ends with TargetPicked. A nil target
+	// drops the staged pick.
+	OnPickTarget func(sessionID string, target *orcarpc.ChatTarget)
 	// OnLoadOlder reads the rows before OldestCursor and ends with OlderLoaded.
 	OnLoadOlder func(sessionID string)
 	// OnLoadRow reads a row whose output came shortened (RowLoaded).
@@ -155,7 +165,7 @@ func blank(it *orcarpc.ChatItem) bool {
 		}
 		return strings.TrimSpace(body.MessageText()) == "" && len(pictures(body.Blocks)) == 0
 	case "status":
-		return strings.TrimSpace(body.Text) == ""
+		return strings.TrimSpace(body.Text) == "" && !switchesAgent(body)
 	case "tool-call", "diff", "approval", "question":
 		return false
 	}
@@ -174,6 +184,7 @@ func Render(c *ui.Context, s *SessionState, cb Callbacks) {
 	s.sync(cb.Offline)
 
 	root := ui.Column(c).Fill().Background(p.BgPanel)
+	s.bounds = root.LayoutBounds()
 	if s.f.working && cb.OnStop != nil && root.Shortcut(0, ui.KeyEscape) {
 		cb.OnStop(s.SessionID)
 	}
@@ -292,8 +303,10 @@ func renderOlder(c *ui.Context, s *SessionState, atTop bool, cb Callbacks) {
 }
 
 func renderEmptyChat(c *ui.Context, s *SessionState, p theme.Palette) {
-	name := agentName(s)
-	if a := s.f.agent; a != nil && !a.Runnable() {
+	// The chat's first message goes to the agent it is about to switch to.
+	agent := s.nextAgent()
+	name := s.agentLabel(agent)
+	if a := s.f.next; a != nil && !a.Runnable() {
 		uikit.EmptyState(c, icons.TriangleAlert, name+" can't run on this host", unavailableReason(a), "", p, nil)
 		return
 	}
@@ -301,7 +314,7 @@ func renderEmptyChat(c *ui.Context, s *SessionState, p theme.Palette) {
 		ui.Column(c).MaxWidth(360).Gap(10).AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Size(44, 44).Radius(theme.RadiusLG).Background(p.FillTertiary).Border(1, p.BorderSubtle).
 				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				icons.RenderAgent(c, s.AgentID, 22, p.TextSecondary)
+				icons.RenderAgent(c, agent, 22, p.TextSecondary)
 			})
 			ui.Text(c, "Start a chat with "+name).FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).
 				TextColor(p.TextPrimary).TextAlign(ui.Center).Balance()
@@ -321,14 +334,12 @@ func endedReason(f *frame) string {
 	return advice
 }
 
-func agentName(s *SessionState) string {
-	if a := s.f.agent; a != nil {
-		return a.Label()
+// nextAgent is the agent the chat's next message goes to.
+func (s *SessionState) nextAgent() string {
+	if t := s.f.staged; t != nil {
+		return t.Agent
 	}
-	if s.AgentID == "" {
-		return "the agent"
-	}
-	return strings.ToUpper(s.AgentID[:1]) + s.AgentID[1:]
+	return s.f.agentID
 }
 
 func unavailableReason(a *orcarpc.RegisteredAgent) string {
@@ -362,9 +373,12 @@ func renderItem(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, c
 			renderDiff(c, s, it, false, cb)
 		})
 	case "status":
-		if body.Presentation == "plan-document" {
+		switch {
+		case body.Presentation == "plan-document":
 			renderPlan(c, s.derive(it).plan, p)
-		} else {
+		case switchesAgent(body):
+			renderSwitch(c, s, it, p)
+		default:
 			renderNotice(c, body.Tone, body.Text, p)
 		}
 	case "approval":
@@ -688,6 +702,47 @@ func renderNotice(c *ui.Context, tone, text string, p theme.Palette) {
 				txt.FontSize(theme.FontBase).TextColor(p.TextMuted)
 			}
 		})
+	})
+}
+
+// switchesAgent reports the status row that marks where the chat changed agents.
+func switchesAgent(body *orcarpc.ChatBody) bool {
+	return body.Presentation == "harness-switched" && body.HarnessSwitch != nil
+}
+
+// renderSwitch draws the divider where the chat changed agents: the agent
+// it left, faintly, then the one it runs since, and when.
+func renderSwitch(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, p theme.Palette) {
+	sw := it.Body.HarnessSwitch
+	side := func(agent, model string, ink ui.Color, weight int) {
+		if model == "" {
+			model = s.agentLabel(agent)
+		}
+		ui.Row(c).Gap(theme.Space1).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			icons.RenderAgent(c, agent, 12, ink)
+			ui.Text(c, model).FontSize(theme.FontSM).FontWeight(weight).TextColor(ink).SingleLine().
+				Shrink(1).MinWidth(0).Ellipsis("…")
+		})
+	}
+	hairline := func() {
+		ui.Box(c).Grow(1).Basis(0).MinWidth(theme.Space3).Height(1).Background(p.BorderSubtle)
+	}
+	label := "Switched from " + s.agentLabel(sw.FromAgent) + " to " + s.agentLabel(sw.ToAgent)
+	ui.Row(c).FillWidth().PaddingY(theme.Space2).Gap(theme.Space3).AlignItems(ui.Center).
+		Role(ui.RoleSeparator).Label(label).Children(func() {
+		hairline()
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(1).MinWidth(0).Children(func() {
+			side(sw.FromAgent, sw.FromModel, p.TextMuted, theme.WeightRegular)
+			ui.Icon(c, icons.ArrowRight).Size(12, 12).TextColor(p.TextMuted).Opacity(0.6).Shrink(0)
+			side(sw.ToAgent, sw.ToModel, p.TextPrimary, theme.WeightMedium)
+			if it.ObservedAt > 0 {
+				at := time.UnixMilli(it.ObservedAt).In(c.Now().Location())
+				ui.Text(c, "· "+messageTime(at, c.Now())).FontSize(theme.FontSM).FontFeatures("tnum").
+					TextColor(p.TextMuted).SingleLine().Shrink(0).
+					Tooltip(at.Format("Monday, January 2, 2006, 3:04:05 PM"))
+			}
+		})
+		hairline()
 	})
 }
 

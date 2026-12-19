@@ -647,37 +647,47 @@ func TestOptionsBarPicksAndShowsWhatIsInForce(t *testing.T) {
 	cb := &Callbacks{Palette: theme.Dark, OnSetOption: func(_, key, value string) { picks = append(picks, pick{key, value}) }}
 	tester := pane(s, cb, 900, 600)
 	tester.Frame()
-	choose := func(menu, item string) {
+	effort := func() string {
 		t.Helper()
-		if err := tester.Click(menu); err != nil {
-			t.Fatal(err)
+		slider, ok := tester.AccessByRole(ui.RoleSlider, "Effort")
+		if !ok {
+			t.Fatal("the picker has no effort slider")
 		}
-		tester.Advance(300 * time.Millisecond)
-		if err := tester.Click(item); err != nil {
-			t.Fatalf("%s: %v (%v)", menu, err, tester.Texts())
-		}
-		tester.Advance(300 * time.Millisecond)
+		return slider.Value
 	}
 	// No pick yet: the bar shows what the live conversation reports.
-	choose("Model: Sonnet 4.5", "Opus 4.1")
+	openPicker(t, tester, "Model: Sonnet 4.5")
+	if got := effort(); got != "Medium" {
+		t.Fatalf("Sonnet runs at %q, want its default", got)
+	}
+	clickRow(t, tester, "Opus 4.1")
 	// Opus has no Low effort, and takes no fast mode.
-	if _, ok := tester.Find("Fast"); ok {
-		t.Fatal("Fast shows for a model that does not take it")
+	if _, ok := tester.Find("Fast"); ok || effort() != "High" {
+		t.Fatalf("Opus: Fast shows=%v, effort %q", ok, effort())
 	}
-	choose("Effort: High", "Max")
-	choose("Permissions: Ask every time", "Full access")
-	choose("Model: Opus 4.1", "Default")
-	if err := tester.Click("Fast"); err != nil {
-		t.Fatal(err)
+	setEffort(t, tester, 2, 3)
+	tester.Key(0, ui.KeyEscape)
+	settle(tester)
+	if !tester.HasText("Max") {
+		t.Fatalf("the bar does not show the picked effort: %v", tester.Texts())
 	}
-	tester.Frame()
+	clickRow(t, tester, "Permissions: Ask every time")
+	clickRow(t, tester, "Full access")
+	openPicker(t, tester, "Model: Opus 4.1")
+	clickRow(t, tester, "Default")
+	clickRow(t, tester, "Fast")
 	want := []pick{{"model", "opus"}, {"effort", "max"}, {"permissionMode", "full-access"}, {"model", ""}, {"fastMode", "true"}}
 	if !slices.Equal(picks, want) {
 		t.Fatalf("picks = %v, want %v", picks, want)
 	}
 	// Back on Sonnet, the Max pick made for Opus no longer applies.
-	if _, ok := tester.Find("Effort: Medium"); !ok {
-		t.Fatalf("effort does not fall back to the model's default: %v", tester.Texts())
+	if got := effort(); got != "Medium" {
+		t.Fatalf("effort is %q, want it back on the model's default", got)
+	}
+	tester.Key(0, ui.KeyEscape)
+	settle(tester)
+	if !tester.HasText("Medium Fast") {
+		t.Fatalf("the bar does not show the effort and Fast in force: %v", tester.Texts())
 	}
 }
 

@@ -68,8 +68,12 @@ func renderComposerState(c *ui.Context, s *SessionState, cb Callbacks) {
 		strip(c, uikit.ToneWarning, false, "Not connected to the host. You can send again once it is back.", p, nil)
 	case f.link == linkLost:
 		strip(c, uikit.ToneNeutral, true, "Reconnecting to the chat…", p, nil)
-	case f.agent != nil && !f.agent.Runnable() && len(s.tl.rows) > 0:
-		strip(c, uikit.ToneWarning, false, unavailableReason(f.agent), p, nil)
+	case f.next != nil && !f.next.Runnable() && len(s.tl.rows) > 0:
+		strip(c, uikit.ToneWarning, false, unavailableReason(f.next), p, nil)
+	}
+	// The picker says it itself while it shows.
+	if f.targetErr != "" && !s.picker.open {
+		strip(c, uikit.ToneDanger, false, f.targetErr, p, s.clearTargetErr)
 	}
 	if f.notice != "" {
 		tone := uikit.ToneDanger
@@ -231,7 +235,12 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 			})
 		}
 
-		placeholder := "Ask anything"
+		// A chat without messages starts with the agent it is about to switch to.
+		agent := f.agentID
+		if len(s.tl.rows) == 0 {
+			agent = s.nextAgent()
+		}
+		placeholder := "Ask " + s.agentLabel(agent) + " anything"
 		if f.working {
 			placeholder = "Send a message to run after this turn…"
 		}
@@ -293,7 +302,7 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 		actions.Children(func() {
 			renderModeOptions(c, s, bar, cb)
 			ui.Box(c.Key("gap")).Grow(1)
-			renderModelOptions(c, s, bar, cb)
+			renderPicker(c, s, bar, cb)
 			// The filled circle is its own edge: it stands a little apart.
 			ui.Box(c.Key("apart")).Width(2)
 			renderPrimaryAction(c, s, cb)

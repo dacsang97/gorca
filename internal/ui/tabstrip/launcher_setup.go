@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/modelgroup"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -43,20 +44,9 @@ type LauncherModel struct {
 	SupportsFast bool
 }
 
-// ModelsStatus says how far the host is with listing an agent's models.
-type ModelsStatus int
-
-const (
-	ModelsReady ModelsStatus = iota
-	ModelsLoading
-	ModelsSignedOut
-	ModelsCLIMissing
-	ModelsFailed
-)
-
 // LauncherModels is what the host lists for one agent.
 type LauncherModels struct {
-	Status ModelsStatus
+	Status uikit.ModelsStatus
 	Models []LauncherModel
 }
 
@@ -131,18 +121,9 @@ func (s setup) rows() []modelRow {
 	if !s.offersModels() || len(s.models.Models) == 0 {
 		return nil
 	}
-	words := strings.Fields(strings.ToLower(s.draft.search))
-	matches := func(label, id string) bool {
-		text := strings.ToLower(label + " " + id)
-		for _, word := range words {
-			if !strings.Contains(text, word) {
-				return false
-			}
-		}
-		return true
-	}
+	search := uikit.NewModelSearch(s.draft.search)
 	var rows []modelRow
-	if matches("Default", "") {
+	if search.Matches("Default", "") {
 		row := modelRow{label: "Default", detail: "The agent picks"}
 		for _, m := range s.models.Models {
 			if m.IsDefault {
@@ -159,7 +140,7 @@ func (s setup) rows() []modelRow {
 	order, providers := modelgroup.Arrange(ids)
 	for at, i := range order {
 		m := s.models.Models[i]
-		if !matches(m.Label, m.ID) {
+		if !search.Matches(m.Label, m.ID) {
 			continue
 		}
 		row := modelRow{id: m.ID, label: modelLabel(m), detail: m.Description, group: providers[at]}
@@ -170,7 +151,7 @@ func (s setup) rows() []modelRow {
 		rows = append(rows, row)
 	}
 	// A pick the host no longer lists stays visible so it can be changed.
-	if picked := s.draft.model; picked != "" && s.model(picked) == nil && matches(picked, picked) {
+	if picked := s.draft.model; picked != "" && s.model(picked) == nil && search.Matches(picked, picked) {
 		rows = append(rows, modelRow{id: picked, label: picked, detail: "Not in the list"})
 	}
 	return rows

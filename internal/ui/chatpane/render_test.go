@@ -2,11 +2,9 @@ package chatpane
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
-	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -179,54 +177,64 @@ func TestRenderScenes(t *testing.T) {
 			tester.Frame()
 			savePNG(t, "chat-queue-error-"+pal.name, tester)
 
-			menus := newChat(t, snapshot(t, false, nil,
-				row("u1", 1, userMsg("Hello"), inTurn("turn-1")),
+			// A chat that came over from Codex, with the picker over it.
+			var picking *SessionState
+			host := onHost(&Callbacks{Palette: pal.p, Context: cb.Context}, &picking, nil)
+			came := tester.Now().Add(-3 * time.Minute)
+			picking = newChat(t, snapshot(t, false, nil,
+				row("u1", 1, userMsg("Hello"), inTurn("turn-1"), observedAt(came.Add(-time.Minute))),
 				row("turn-1", 2, obj{"kind": "turn", "turnId": "turn-1", "state": "completed", "outcome": "cancellation", "startedAt": 1000, "completedAt": 8000}),
-				row("a1", 3, assistantMsg("Hi! What should we build?", false), inTurn("turn-1")),
+				row("a1", 3, assistantMsg("Hi! What should we build?", false), inTurn("turn-1"), observedAt(came.Add(-time.Minute))),
+				row("sw", 4, switched("codex", "GPT-5.2 Codex", "claude", "Sonnet 4.5"), observedAt(came)),
+				row("u2", 5, userMsg("Pick up where Codex left off."), inTurn("turn-2"), observedAt(came)),
+				row("turn-2", 6, obj{"kind": "turn", "turnId": "turn-2", "state": "completed", "outcome": "success", "durationMs": 4000}),
+				row("a2", 7, assistantMsg("Reading the stream loop it was changing.", false), inTurn("turn-2"), observedAt(came)),
 			))
-			menus.SetOptions(chatOptions())
-			tester = pane(menus, cb, 900, 640)
+			picking.SetAgents(hostAgents())
+			picking.SetOptions(chatOptions())
+			tester = pane(picking, host, 900, 640)
 			tester.Frame()
-			if err := tester.Click("Model: Sonnet 4.5"); err != nil {
-				t.Fatal(err)
-			}
-			tester.Advance(300 * time.Millisecond)
-			tester.Frame()
-			savePNG(t, "chat-model-menu-"+pal.name, tester)
-			tester.Key(0, ui.KeyEscape)
-			tester.Frame()
-			if err := tester.Click("Effort: Medium"); err != nil {
-				t.Fatal(err)
-			}
-			tester.Advance(300 * time.Millisecond)
-			tester.Frame()
-			savePNG(t, "chat-effort-menu-"+pal.name, tester)
+			savePNG(t, "chat-switch-divider-"+pal.name, tester)
+			openPicker(t, tester, "Model: Sonnet 4.5")
+			savePNG(t, "chat-picker-"+pal.name, tester)
 
-			// An agent with a long list from several providers: the menu
-			// heads each provider and scrolls instead of filling the window.
-			many := chatOptions()
-			many.Models = nil
-			for i := range 30 {
-				for _, provider := range []string{"anthropic", "devin"} {
-					many.Models = append(many.Models, orcarpc.ChatModel{ID: fmt.Sprintf("%s/model-%02d", provider, i), Label: fmt.Sprintf("Model %02d", i)})
-				}
-			}
-			many.Current.ReportedModel, many.Current.Model = "", "anthropic/model-29"
-			menus.SetOptions(many)
+			// OpenCode lists the same models under two providers.
+			clickAgentTile(t, tester, "OpenCode")
+			savePNG(t, "chat-picker-providers-"+pal.name, tester)
+			clickAgentTile(t, tester, "Gemini")
+			savePNG(t, "chat-picker-unavailable-"+pal.name, tester)
+
+			tester.Type("claude son")
+			settle(tester)
+			savePNG(t, "chat-picker-search-"+pal.name, tester)
+			tester.Type("zzz")
+			settle(tester)
+			savePNG(t, "chat-picker-search-empty-"+pal.name, tester)
+
+			clickAgentTile(t, tester, "Codex")
+			clickModel(t, tester, "GPT-5.2")
+			savePNG(t, "chat-picker-staged-"+pal.name, tester)
+			picking.TargetPicked(nil, "Codex can't ask before it acts, so this chat stays on Claude while it asks for approval.")
+			settle(tester)
+			savePNG(t, "chat-picker-refused-"+pal.name, tester)
 			tester.Key(0, ui.KeyEscape)
-			tester.Frame()
-			if err := tester.Click("Model: Model 29"); err != nil {
-				t.Fatal(err)
+			settle(tester)
+			savePNG(t, "chat-picker-refused-closed-"+pal.name, tester)
+			if at, ok := tester.Find("Model: GPT-5.2"); ok {
+				tester.Move(at.X+at.W/2, at.Y+at.H/2)
+				tester.Advance(2 * time.Second)
+				tester.Frame()
+				savePNG(t, "chat-picker-trigger-tooltip-"+pal.name, tester)
+				tester.Move(0, 0)
 			}
-			tester.Advance(300 * time.Millisecond)
-			tester.Frame()
-			// It opens on the model in force, far down the list, inside the window.
-			title, _ := tester.Find("Model")
-			picked, ok := tester.Find("Model 29")
-			if !ok || title.Y < 640-optionMenuMaxH-120 || picked.Y < title.Y || picked.Y+picked.H > 640 {
-				t.Fatalf("long model menu: title=%+v picked=%+v (found=%v) texts=%v", title, picked, ok, tester.Texts())
-			}
-			savePNG(t, "chat-model-menu-long-"+pal.name, tester)
+
+			// A narrow split keeps the picker inside the pane.
+			picking.TargetPicked(nil, "")
+			tester.SetSize(380, 640)
+			settle(tester)
+			openPicker(t, tester, "Model: Sonnet 4.5")
+			clickAgentTile(t, tester, "OpenCode")
+			savePNG(t, "chat-picker-narrow-"+pal.name, tester)
 			tester.Key(0, ui.KeyEscape)
 			tester.Frame()
 

@@ -85,7 +85,9 @@ const (
 type SessionState struct {
 	SessionID  string
 	WorktreeID string
-	AgentID    string
+	// AgentID is the agent the chat was opened with. Agent tells the one
+	// it runs now.
+	AgentID string
 	// Fence is the host's token for writes to the chat. The stream keeps it
 	// current; goroutines read it with CurrentFence.
 	Fence int
@@ -98,15 +100,13 @@ type SessionState struct {
 	attachments []PendingAttachment
 	// expanded, drafts and derived keep what rows show by ItemID: the
 	// journal replaces a row's object every time the row changes.
-	expanded  map[string]bool
-	drafts    map[string]*questionDraft
-	derived   map[string]*rowDerived
-	modelMenu bool
-	// modelMenuShown is whether the model menu was open on the last frame:
-	// the frame it opens on scrolls to the model in force.
-	modelMenuShown bool
-	effortMenu     bool
-	modeMenu       bool
+	expanded map[string]bool
+	drafts   map[string]*questionDraft
+	derived  map[string]*rowDerived
+	picker   pickerState
+	modeMenu bool
+	// bounds is the pane's box on the last frame, which the picker stays in.
+	bounds ui.Rect
 	// caretToEnd asks the composer to put its caret after a message that
 	// was put back.
 	caretToEnd bool
@@ -140,10 +140,17 @@ type SessionState struct {
 	journal orcarpc.ChatJournal
 	// follower names the Follow call that owns the journal and the link;
 	// a call started later takes them from it.
-	follower     uint64
-	link         linkState
-	agent        *orcarpc.RegisteredAgent
-	options      *orcarpc.ChatSessionOptions
+	follower uint64
+	link     linkState
+	// agents are the host's chat agents. The slice is replaced, never
+	// changed, so a frame keeps reading the one it took.
+	agents  []orcarpc.RegisteredAgent
+	options *orcarpc.ChatSessionOptions
+	// staged is the agent the chat switches to with its next message, as
+	// the journal, the options or a pick last said.
+	staged *orcarpc.ChatTarget
+	// targetErr is why the host refused the last pick of another agent.
+	targetErr    string
 	sending      *draft
 	restore      *draft
 	notice       string
@@ -158,24 +165,35 @@ type SessionState struct {
 // frame is the shared state one build of the pane draws, copied out under
 // the lock.
 type frame struct {
-	version      uint64
-	built        bool
-	link         linkState
-	working      bool
-	hasOlder     bool
-	ended        bool
-	endReason    string
-	queued       []orcarpc.ChatQueuedMessage
-	agent        *orcarpc.RegisteredAgent
+	version   uint64
+	built     bool
+	link      linkState
+	working   bool
+	hasOlder  bool
+	ended     bool
+	endReason string
+	queued    []orcarpc.ChatQueuedMessage
+	agents    []orcarpc.RegisteredAgent
+	// agentID is the agent the chat runs, and agent what the host says of
+	// it. next is the agent the next message goes to: the staged one when
+	// a switch is staged.
+	agentID string
+	agent   *orcarpc.RegisteredAgent
+	next    *orcarpc.RegisteredAgent
+	// options are nil until the host told them for the agent the chat runs.
 	options      *orcarpc.ChatSessionOptions
+	staged       *orcarpc.ChatTarget
+	targetErr    string
 	sending      *draft
 	notice       string
 	loadingOlder bool
 	olderErr     string
 	work         map[string]rowWork
 	workVersion  uint64
-	// canSend says the host can take a message now.
-	canSend bool
+	// reachable says the host can take a change to the chat now, and
+	// canSend that it can take a message.
+	reachable bool
+	canSend   bool
 	// takesFiles says files dropped on the pane ride the next message.
 	takesFiles bool
 }
@@ -322,11 +340,17 @@ func (s *SessionState) applyFrame(me uint64, raw json.RawMessage) applied {
 	}
 	j := &s.journal
 	wasWorking, wasLive, version := j.Working, s.link == linkLive, j.Version
+	wasAgent, wasStaged := j.Agent, j.StagedTarget
 	if !j.Apply(raw) {
 		return applied{}
 	}
 	if j.Fence > 0 {
 		s.Fence = j.Fence
+	}
+	// Only a frame that told the staged switch replaces the one held: a
+	// pick's own answer may be ahead of the stream.
+	if j.Agent != "" && (j.Agent != wasAgent || j.StagedTarget != wasStaged) {
+		s.staged = j.StagedTarget
 	}
 	if j.Version != version {
 		s.link = linkLive
@@ -335,9 +359,11 @@ func (s *SessionState) applyFrame(me uint64, raw json.RawMessage) applied {
 		s.olderErr = ""
 	}
 	live := s.link == linkLive
+	// A chat that changed agents runs with the new agent's choices.
+	switched := wasAgent != "" && j.Agent != wasAgent
 	return applied{
 		fits:    true,
-		settled: !j.Ended && ((live && !wasLive) || (wasWorking && !j.Working)),
+		settled: !j.Ended && ((live && !wasLive) || (wasWorking && !j.Working) || switched),
 		ended:   j.Ended,
 	}
 }
@@ -370,22 +396,17 @@ func (s *SessionState) InOrder(work func()) {
 	}()
 }
 
-// SetAgents takes the host's agents and keeps this chat's.
+// SetAgents takes the agents the host can run a chat with.
 func (s *SessionState) SetAgents(agents []orcarpc.RegisteredAgent) {
-	for i := range agents {
-		if agents[i].Key() == s.AgentID {
-			agent := agents[i]
-			s.mu.Lock()
-			s.agent = &agent
-			s.mu.Unlock()
-			return
-		}
-	}
+	agents = slices.Clone(agents)
+	s.mu.Lock()
+	s.agents = agents
+	s.mu.Unlock()
 }
 
 // ApplyAvailabilityEvent reads a frame of `agentSession.subscribeAvailability`.
-// A frame that does not say whether the agent can run changes nothing: its
-// entry would hide what `agentSession.agents` told of the agent.
+// An entry that does not say whether its agent can run changes nothing: it
+// would hide what `agentSession.agents` told of the agent.
 func (s *SessionState) ApplyAvailabilityEvent(raw json.RawMessage) {
 	var frame struct {
 		Agents []orcarpc.RegisteredAgent `json:"agents"`
@@ -393,12 +414,48 @@ func (s *SessionState) ApplyAvailabilityEvent(raw json.RawMessage) {
 	if json.Unmarshal(raw, &frame) != nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var agents []orcarpc.RegisteredAgent
 	for i := range frame.Agents {
-		if frame.Agents[i].Key() == s.AgentID && frame.Agents[i].Available != nil {
-			s.SetAgents(frame.Agents[i : i+1])
-			return
+		told := &frame.Agents[i]
+		if told.Available == nil {
+			continue
+		}
+		if agents == nil {
+			agents = slices.Clone(s.agents)
+		}
+		at := slices.IndexFunc(agents, func(a orcarpc.RegisteredAgent) bool { return a.Key() == told.Key() })
+		if at < 0 {
+			agents = append(agents, *told)
+		} else {
+			agents[at] = *told
 		}
 	}
+	if agents != nil {
+		s.agents = agents
+	}
+}
+
+// Agent is the agent the chat runs now: the one it was opened with, until
+// the host tells of a switch.
+func (s *SessionState) Agent() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agentInForce()
+}
+
+// agentInForce reads the running agent off the stream, which tells of a
+// switch as it happens, before the options, which are read afterwards.
+// The caller holds mu.
+func (s *SessionState) agentInForce() string {
+	switch {
+	case s.journal.Agent != "":
+		return s.journal.Agent
+	case s.options != nil && s.options.Agent != "":
+		return s.options.Agent
+	}
+	return s.AgentID
 }
 
 // SetOptions takes the models and picks the host reports for the chat.
@@ -408,6 +465,22 @@ func (s *SessionState) SetOptions(o *orcarpc.ChatSessionOptions) {
 	}
 	s.mu.Lock()
 	s.options = o
+	// Options read before a switch the stream already told of are behind it.
+	if j := s.journal.Agent; o.Agent == "" || j == "" || o.Agent == j {
+		s.staged = o.Current.StagedTarget
+	}
+	s.mu.Unlock()
+}
+
+// TargetPicked ends a pick of the agent the chat switches to (OnPickTarget).
+// staged is the pick as the host keeps it, nil once it holds none. reason
+// says why the host refused, which leaves what was staged as it was.
+func (s *SessionState) TargetPicked(staged *orcarpc.ChatTarget, reason string) {
+	s.mu.Lock()
+	s.targetErr = reason
+	if reason == "" {
+		s.staged = staged
+	}
 	s.mu.Unlock()
 }
 
@@ -544,8 +617,15 @@ func (s *SessionState) sync(offline bool) {
 	f.ended = j.Ended
 	f.endReason = j.EndReason
 	f.queued = j.Queued
-	f.agent = s.agent
+	f.agents = s.agents
+	f.agentID = s.agentInForce()
 	f.options = s.options
+	if o := f.options; o != nil && o.Agent != "" && o.Agent != f.agentID {
+		// Read for the agent the chat ran before: the new one's are on their way.
+		f.options = nil
+	}
+	f.staged = s.staged
+	f.targetErr = s.targetErr
 	f.sending = s.sending
 	f.notice = s.notice
 	f.loadingOlder = s.loadingOlder
@@ -559,8 +639,14 @@ func (s *SessionState) sync(offline bool) {
 	}
 	s.mu.Unlock()
 
-	f.canSend = !offline && f.link == linkLive && !f.ended && (f.agent == nil || f.agent.Runnable())
-	f.takesFiles = f.canSend && f.agent != nil && f.agent.Capabilities.Attachments
+	f.agent = findAgent(f.agents, f.agentID)
+	f.next = f.agent
+	if f.staged != nil {
+		f.next = findAgent(f.agents, f.staged.Agent)
+	}
+	f.reachable = !offline && f.link == linkLive && !f.ended
+	f.canSend = f.reachable && (f.next == nil || f.next.Runnable())
+	f.takesFiles = f.canSend && f.next != nil && f.next.Capabilities.Attachments
 	if id := s.promptFocus; id != "" && rebuilt {
 		if it := s.tl.byID[id]; it == nil || promptState(&it.Body) != "pending" {
 			s.promptFocus, s.focusComposer = "", true
@@ -664,6 +750,45 @@ func (s *SessionState) clearNotice() {
 	s.notice = ""
 	s.mu.Unlock()
 	s.f.notice = ""
+}
+
+func (s *SessionState) clearTargetErr() {
+	s.mu.Lock()
+	s.targetErr = ""
+	s.mu.Unlock()
+	s.f.targetErr = ""
+}
+
+// findAgent is what the host says of the agent id, nil when it does not
+// list it.
+func findAgent(agents []orcarpc.RegisteredAgent, id string) *orcarpc.RegisteredAgent {
+	for i := range agents {
+		if agents[i].Key() == id {
+			return &agents[i]
+		}
+	}
+	return nil
+}
+
+// agentLabel names the agent id for reading.
+func (s *SessionState) agentLabel(id string) string {
+	if a := findAgent(s.f.agents, id); a != nil {
+		return a.Label()
+	}
+	if id == "" {
+		return "the agent"
+	}
+	return strings.ToUpper(id[:1]) + id[1:]
+}
+
+// pickTarget asks the host to stage the agent the chat switches to with
+// its next message, or with nil to drop the staged pick. The host's answer
+// comes with TargetPicked.
+func (s *SessionState) pickTarget(target *orcarpc.ChatTarget, cb Callbacks) {
+	s.clearTargetErr()
+	if cb.OnPickTarget != nil {
+		cb.OnPickTarget(s.SessionID, target)
+	}
 }
 
 // pick stores a choice of the options bar at once and sends it to the host,

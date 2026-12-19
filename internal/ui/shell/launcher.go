@@ -20,15 +20,17 @@ var launcherAgentOrder = []string{
 	"devin", "openclaw", "codebuddy", "jcode",
 }
 
+// launcherAgentRank is an agent's place in launcherAgentOrder.
+func launcherAgentRank(id string) int {
+	if i := slices.Index(launcherAgentOrder, id); i >= 0 {
+		return i
+	}
+	return len(launcherAgentOrder)
+}
+
 // launcherAgents puts the host's agents in the launcher's order and marks
 // those the host can also run a chat with, and those Settings opens as one.
 func launcherAgents(installed []orcarpc.InstalledAgent, chat map[string]bool, surfaces orcarpc.AgentSurfaces) []tabstrip.LauncherAgent {
-	rank := func(id string) int {
-		if i := slices.Index(launcherAgentOrder, id); i >= 0 {
-			return i
-		}
-		return len(launcherAgentOrder)
-	}
 	agents := make([]tabstrip.LauncherAgent, 0, len(installed))
 	for _, agent := range installed {
 		agents = append(agents, tabstrip.LauncherAgent{
@@ -44,7 +46,7 @@ func launcherAgents(installed []orcarpc.InstalledAgent, chat map[string]bool, su
 			DefaultChat: chat[agent.ID] && surfaces.PrefersChat(agent.ID),
 		})
 	}
-	slices.SortStableFunc(agents, func(x, y tabstrip.LauncherAgent) int { return rank(x.ID) - rank(y.ID) })
+	slices.SortStableFunc(agents, func(x, y tabstrip.LauncherAgent) int { return launcherAgentRank(x.ID) - launcherAgentRank(y.ID) })
 	return agents
 }
 

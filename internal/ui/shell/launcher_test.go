@@ -17,6 +17,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -185,7 +186,7 @@ func TestLauncherModelsReadsTheHostAnswer(t *testing.T) {
 		ID: "opus", Label: "Opus", Description: "Best for everyday, complex tasks", IsDefault: true, SupportsFast: true,
 		Efforts: []tabstrip.LauncherEffort{{Value: "low", Label: "Low"}, {Value: "xhigh", Label: "Extra high"}},
 	}
-	if got.Status != tabstrip.ModelsReady || len(got.Models) != 1 || got.Models[0].ID != want.ID || got.Models[0].Label != want.Label ||
+	if got.Status != uikit.ModelsReady || len(got.Models) != 1 || got.Models[0].ID != want.ID || got.Models[0].Label != want.Label ||
 		got.Models[0].Description != want.Description || !got.Models[0].IsDefault || !got.Models[0].SupportsFast ||
 		!slices.Equal(got.Models[0].Efforts, want.Efforts) {
 		t.Fatalf("listed models became %+v", got)
@@ -194,13 +195,13 @@ func TestLauncherModelsReadsTheHostAnswer(t *testing.T) {
 		name    string
 		catalog *orcarpc.ChatModelCatalog
 		err     error
-		want    tabstrip.ModelsStatus
+		want    uikit.ModelsStatus
 	}{
-		{"signed out", unavailable("notSignedIn"), nil, tabstrip.ModelsSignedOut},
-		{"no CLI", unavailable("cliMissing"), nil, tabstrip.ModelsCLIMissing},
-		{"still listing", &orcarpc.ChatModelCatalog{ListingInProgress: true}, nil, tabstrip.ModelsLoading},
-		{"call failed", nil, errors.New("connection lost"), tabstrip.ModelsFailed},
-		{"host without model lists", nil, &orcarpc.RPCError{Code: "method_not_found", Message: "Unknown method"}, tabstrip.ModelsReady},
+		{"signed out", unavailable("notSignedIn"), nil, uikit.ModelsSignedOut},
+		{"no CLI", unavailable("cliMissing"), nil, uikit.ModelsCLIMissing},
+		{"still listing", &orcarpc.ChatModelCatalog{ListingInProgress: true}, nil, uikit.ModelsLoading},
+		{"call failed", nil, errors.New("connection lost"), uikit.ModelsFailed},
+		{"host without model lists", nil, &orcarpc.RPCError{Code: "method_not_found", Message: "Unknown method"}, uikit.ModelsReady},
 	} {
 		if got := launcherModels(tc.catalog, tc.err); got.Status != tc.want || len(got.Models) != 0 {
 			t.Errorf("%s: %+v, want status %v and no models", tc.name, got, tc.want)

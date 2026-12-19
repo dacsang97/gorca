@@ -312,10 +312,18 @@ func (a *App) chatContext(snap state.Snapshot, worktreeID string) chatpane.Conte
 
 // renderChatTab draws a chat tab and wires its pane to the chat's host.
 func (a *App) renderChatTab(c *ui.Context, snap state.Snapshot, tab splittree.Tab, p theme.Palette) {
-	chatpane.Render(c, a.chatSession(tab.SessionID), chatpane.Callbacks{
+	chatpane.Render(c, a.chatSession(tab.SessionID), a.chatCallbacks(snap, tab.WorktreeID, p))
+}
+
+// chatCallbacks is what the pane of a chat in worktreeID asks of its host.
+func (a *App) chatCallbacks(snap state.Snapshot, worktreeID string, p theme.Palette) chatpane.Callbacks {
+	// Open tabs are the connected machine's: its agents and their models
+	// are the ones a chat can switch to.
+	host := a.Client()
+	return chatpane.Callbacks{
 		Palette: p,
-		Offline: a.Client() == nil,
-		Context: a.chatContext(snap, tab.WorktreeID),
+		Offline: host == nil,
+		Context: a.chatContext(snap, worktreeID),
 		OnSend: func(sessionID, messageID, text string, attachments []chatpane.PendingAttachment) {
 			// asked says the send request went out: from there on only the
 			// host knows whether it holds the message.
@@ -367,6 +375,29 @@ func (a *App) renderChatTab(c *ui.Context, snap state.Snapshot, tab splittree.Ta
 				return err
 			}, chatFailure("Could not change the setting"))
 		},
+		Agents: func() []orcarpc.RegisteredAgent { return a.chatInventory(host).agents },
+		AgentModels: func(agent string) chatpane.AgentModels {
+			return a.chatAgentModels(host, agent)
+		},
+		OnPickTarget: func(sessionID string, target *orcarpc.ChatTarget) {
+			var staged *orcarpc.ChatTarget
+			a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, sess *chatpane.SessionState, _ int) error {
+				var err error
+				staged, err = cl.AgentSessionSetTarget(ctx, sessionID, target)
+				// A pick of the chat's own agent changes its options, and a
+				// refused one leaves them: the host tells which it is.
+				if options, readErr := cl.AgentSessionOptions(ctx, sessionID); readErr == nil {
+					sess.SetOptions(options)
+				}
+				return err
+			}, func(sess *chatpane.SessionState, err error) {
+				reason := ""
+				if err != nil {
+					reason = chatReason(err)
+				}
+				sess.TargetPicked(staged, reason)
+			})
+		},
 		OnLoadOlder: func(sessionID string) {
 			var page *orcarpc.ChatPage
 			a.chatRead(sessionID, func(ctx context.Context, cl *orcarpc.Client, sess *chatpane.SessionState, _ int) (err error) {
@@ -411,5 +442,5 @@ func (a *App) renderChatTab(c *ui.Context, snap state.Snapshot, tab splittree.Ta
 				return cl.AgentSessionDismissPrompt(ctx, sessionID, fence, itemID, revision)
 			}, promptAnswered(itemID))
 		},
-	})
+	}
 }
