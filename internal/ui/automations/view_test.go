@@ -421,15 +421,19 @@ func TestAutomationsDrillDownNavigationTemplatesAndStudioPayload(t *testing.T) {
 			},
 		},
 	})
+	lastOccurrence := int64(30_000)
 	s.UpsertRuns("", "auto-drill-1", []orcarpc.AutomationRunItem{
 		{
-			ID:           "run-1",
-			AutomationID: "auto-drill-1",
-			RunNumber:    1,
-			Status:       "completed",
-			Trigger:      "manual",
-			WorkspaceID:  &wt,
-			CreatedAt:    15_000,
+			ID:               "run-1",
+			AutomationID:     "auto-drill-1",
+			RunNumber:        1,
+			Status:           "skipped",
+			Trigger:          "scheduled",
+			WorkspaceID:      &wt,
+			CreatedAt:        15_000,
+			ScheduledFor:     14_000,
+			OccurrenceCount:  3,
+			LastOccurrenceAt: &lastOccurrence,
 		},
 	})
 
@@ -460,6 +464,14 @@ func TestAutomationsDrillDownNavigationTemplatesAndStudioPayload(t *testing.T) {
 	}
 	if got := s.EffectivePageView(); got != "runs" || s.RunsAutoFilterKey != RowKey("", "auto-drill-1") {
 		t.Fatalf("expected Runs dashboard filtered to auto-drill-1, got view=%q filter=%q", got, s.RunsAutoFilterKey)
+	}
+
+	entries := s.FilteredRunEntries()
+	if len(entries) != 2 || entries[0].Run.ID != "run-1" {
+		t.Fatal("expected the folded run to appear first by its latest occurrence")
+	}
+	if !tester.HasText("3 times · " + FormatTimestampCompact(lastOccurrence)) {
+		t.Fatal("expected the folded row to show its count and latest occurrence")
 	}
 
 	// Click Run #2 row in Runs dashboard to drill into Run Details
