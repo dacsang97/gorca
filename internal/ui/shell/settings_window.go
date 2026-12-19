@@ -515,7 +515,7 @@ func (a *App) copyRemoteServerLink(address, reach string, rotate bool) {
 	a.settings.RemoteShareError = ""
 	go func() {
 		link, err := a.CreateRemoteLink(context.Background(), address, reach, rotate)
-		mygo.RunOnMain(func() {
+		a.postUI(func() {
 			a.settings.RemoteBusy = false
 			if err != nil {
 				a.settings.RemoteShareError = err.Error()
@@ -523,7 +523,6 @@ func (a *App) copyRemoteServerLink(address, reach string, rotate bool) {
 			} else {
 				a.CopyText(link)
 				a.settings.RemoteLinkCopied = true
-				a.PostToast("Copied runtime access link")
 				a.updateInboundMachineAccess("")
 			}
 			a.invalidateSettings()

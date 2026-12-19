@@ -630,10 +630,9 @@ func (t *terminals) readTerminalSnapshot(ctx context.Context, record orcarpc.Ter
 	plain := ansiEscapePattern.ReplaceAllString(combined, "")
 	plain = strings.ReplaceAll(plain, "\r\n", "\n")
 	plain = strings.ReplaceAll(plain, "\r", "\n")
-	rawLines := strings.Split(plain, "\n")
-	lines := make([]string, 0, len(rawLines))
-	for _, line := range rawLines {
-		lines = append(lines, strings.TrimRight(line, " "))
+	lines := strings.Split(plain, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, " ")
 	}
 	return map[string]any{
 		"terminal": map[string]any{

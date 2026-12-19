@@ -298,9 +298,63 @@ func (a *App) applySessionTabsSnapshot(wtID string, snap *orcarpc.SessionTabsSna
 	if a.hostTabSnapshots == nil {
 		a.hostTabSnapshots = make(map[string]hostTabSnapshot)
 	}
+	if previous := a.hostTabSnapshots[storeKey].snap; previous != nil {
+		a.retireHostEditorDocsLocked(wtID, previous.Tabs, hostSnap.Tabs)
+	}
 	a.hostTabSnapshots[storeKey] = hostTabSnapshot{snap: hostSnap, terms: terms}
 	a.mu.Unlock()
 	a.applySessionTabsLocked(wtID, storeKey, snap, terms, hostFocusChanged)
+}
+
+// Compare the full host snapshots, not the projected panes: selecting another
+// split can hide an editor leaf without closing it. The caller holds a.mu.
+func (a *App) retireHostEditorDocsLocked(wtID string, previous, next []orcarpc.SessionTabItem) {
+	if len(previous) == len(next) {
+		same := true
+		for i := range previous {
+			if hostEditorPath(previous[i]) != hostEditorPath(next[i]) {
+				same = false
+				break
+			}
+		}
+		if same {
+			return
+		}
+	}
+	var kept map[string]struct{}
+	for _, row := range previous {
+		path := hostEditorPath(row)
+		if path == "" {
+			continue
+		}
+		key := wtID + ":" + path
+		doc, loading := a.Docs[key], a.docLoads[key]
+		if (doc == nil && loading == nil) || doc.Dirty() {
+			continue
+		}
+		if kept == nil {
+			kept = make(map[string]struct{})
+			for _, nextRow := range next {
+				if p := hostEditorPath(nextRow); p != "" {
+					kept[p] = struct{}{}
+				}
+			}
+		}
+		if _, stillOpen := kept[path]; !stillOpen {
+			delete(a.Docs, key)
+			delete(a.docLoads, key)
+		}
+	}
+}
+
+func hostEditorPath(row orcarpc.SessionTabItem) string {
+	if (row.Type == "file" || row.Type == "markdown") && row.Mode != "diff" {
+		if row.RelativePath != "" {
+			return row.RelativePath
+		}
+		return row.FilePath
+	}
+	return ""
 }
 
 // showHostTabLocally lays out a picked host tab from the workspace's last host

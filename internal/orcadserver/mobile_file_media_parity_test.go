@@ -398,6 +398,54 @@ func TestMobileFileOpenAndDiffCallerNavigationAndInventory(t *testing.T) {
 	}
 }
 
+func TestResolveTerminalDiagnosticFilePaths(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"spec", "Photos(3)"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"spec/calc_spec.rb", "math.cpp"} {
+		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(file)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s, _ := newTestParityServer(t)
+	s.catalog.server = s
+	call := func(method string, params any) any {
+		t.Helper()
+		out, rpcErr := s.dispatchLocal(t.Context(), localrpc.Request{ID: method, Method: method, Params: mustJSON(params)})
+		if rpcErr != nil {
+			t.Fatalf("%s: %v", method, rpcErr)
+		}
+		return out
+	}
+	call("repo.add", map[string]string{"path": root, "kind": "folder"})
+	var listed worktreeList
+	if err := json.Unmarshal(mustJSON(call("worktree.list", nil)), &listed); err != nil || len(listed.Worktrees) != 1 {
+		t.Fatalf("expected one registered workspace, got %+v (%v)", listed, err)
+	}
+
+	for _, tc := range []struct {
+		raw, path string
+		directory bool
+	}{
+		{raw: "./spec/calc_spec.rb[1:3]", path: "spec/calc_spec.rb"},
+		{raw: "./spec/calc_spec.rb[1:1,1:4]", path: "spec/calc_spec.rb"},
+		{raw: "math.cpp(9)", path: "math.cpp"},
+		{raw: "./Photos(3)", path: "Photos(3)", directory: true},
+	} {
+		res := call("files.resolveTerminalPath", map[string]string{
+			"worktree": "id:" + listed.Worktrees[0].ID,
+			"pathText": tc.raw,
+		}).(map[string]any)
+		if res["exists"] != true || res["relativePath"] != tc.path || res["isDirectory"] != tc.directory {
+			t.Errorf("%q: got %+v; want path %q, directory %t", tc.raw, res, tc.path, tc.directory)
+		}
+	}
+}
+
 func TestTerminalFileURIRejectsNetworkPaths(t *testing.T) {
 	for _, input := range []string{
 		"file://server/share/file",

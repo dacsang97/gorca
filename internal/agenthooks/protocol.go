@@ -149,6 +149,8 @@ type EventRequest struct {
 	// NormalizeAssistantMessage. Like Orca, it is published with the turn's done status.
 	LastAssistantMessage string `json:"lastAssistantMessage,omitempty"`
 	Interrupted          bool   `json:"interrupted,omitempty"`
+	// TurnFailure is a hook diagnostic for completion alerts, not an assistant reply.
+	TurnFailure string `json:"turnFailure,omitempty"`
 	// ToolInput previews the arguments of the ToolName call (DeriveToolInputPreview). It only
 	// feeds the agent alert body ("Using Bash: npm test"), as Orca's agentToolInput does.
 	ToolInput string `json:"toolInput,omitempty"`

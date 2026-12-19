@@ -177,6 +177,30 @@ func TestNormalizeAssistantMessage(t *testing.T) {
 	}
 }
 
+func TestClaudeStopFailureCarriesFailureText(t *testing.T) {
+	transcript := writeTranscript(t, `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Earlier reply"}]}}`)
+	tests := []struct {
+		name   string
+		fields map[string]any
+		want   string
+	}{
+		{"assistant message", map[string]any{"last_assistant_message": "  Timed out.  ", "error_details": "details", "error": "type"}, "Timed out."},
+		{"details", map[string]any{"last_assistant_message": " ", "error_details": "Could not connect.\r\nTry again.", "error": "type"}, "Could not connect.\nTry again."},
+		{"error", map[string]any{"error": "rate_limit"}, "rate_limit"},
+		{"no transcript fallback", map[string]any{"error_details": map[string]any{"code": 429}}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.fields["hook_event_name"] = "StopFailure"
+			tt.fields["transcript_path"] = transcript
+			ev := NormalizeClaudePayload([]byte(jsonLine(t, tt.fields)), "", 0)
+			if ev == nil || ev.Kind != KindTurnEnd || ev.TurnFailure != tt.want || ev.LastAssistantMessage != "" {
+				t.Fatalf("Claude StopFailure: got %+v, want failure text %q", ev, tt.want)
+			}
+		})
+	}
+}
+
 // Claude and Codex report the final reply on Stop (Orca claude-tool-fields.ts:57-66,
 // codex-tool-fields.ts:34-39); Claude falls back to its transcript.
 func TestStopEventsCarryTheFinalReply(t *testing.T) {
