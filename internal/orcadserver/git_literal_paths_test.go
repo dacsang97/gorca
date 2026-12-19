@@ -85,6 +85,51 @@ func TestGitDiffPreservesPOSIXBackslashes(t *testing.T) {
 	}
 }
 
+func TestGitDiffStagedRenameWithoutOldPath(t *testing.T) {
+	srv, repo := setupAutomationTestServer(t, "absent")
+	const oldPath, newPath, addedPath = "[old name].txt", "[new name].txt", "added.txt"
+	original := strings.Repeat("keep this line in the renamed file\n", 10) + "old\n"
+	modified := strings.Repeat("keep this line in the renamed file\n", 10) + "new\n"
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	write(oldPath, original)
+	git("add", "--", oldPath)
+	git("commit", "-m", "add source")
+	git("mv", "--", oldPath, newPath)
+	write(newPath, modified)
+	write(addedPath, "unrelated addition\n")
+	git("add", "--", newPath, addedPath)
+	write(newPath, "unstaged edit\n")
+
+	for _, tc := range []struct{ path, before, after string }{
+		{newPath, original, modified},
+		{addedPath, "", "unrelated addition\n"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			params, _ := json.Marshal(map[string]any{
+				"worktree": "repo-1::" + repo, "filePath": tc.path, "staged": true,
+			})
+			out, rpcErr, handled := srv.catalog.dispatchGitExtra(t.Context(), nil, localrpc.Request{Method: "git.diff", Params: params})
+			got, ok := out.(map[string]any)
+			if !handled || rpcErr != nil || !ok || got["originalContent"] != tc.before || got["modifiedContent"] != tc.after {
+				t.Fatalf("git.diff %q = %v, error %v", tc.path, out, rpcErr)
+			}
+		})
+	}
+}
+
 func TestGitFileActionsUseLiteralPaths(t *testing.T) {
 	for _, mode := range []string{"default", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"} {
 		t.Run(mode, func(t *testing.T) {
