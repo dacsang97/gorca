@@ -370,9 +370,12 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			}
 			return false
 		},
-		Agent:    agent,
-		Shell:    shell,
-		NewMenu:  func(m *ui.Menu) { a.buildNewTabMenu(m, focused, snap.ActiveWorktreeID, zoomed, multiPane) },
+		Agent:          agent,
+		Shell:          shell,
+		ContinueInChat: a.continueInChatOffer(agent),
+		NewTab: func() tabstrip.Launcher {
+			return a.newTabLauncher(focused, snap.ActiveWorktreeID, zoomed, multiPane)
+		},
 		Trailing: trailing,
 		OnSelect: func(paneID string, idx int) {
 			if idx < 0 || idx >= len(leaf.Tabs) {
@@ -471,8 +474,12 @@ func (a *App) tabIconResolvers(snap state.Snapshot) (agent, shell func(splittree
 			return idx.providerByHandle[tab.TerminalHandle]
 		case splittree.TabChat:
 			if tab.SessionID != "" {
-				if sess := a.chatSession(tab.SessionID); sess != nil && sess.AgentID != "" {
-					return sess.AgentID
+				// The chat's own stream tells of a switch of agents before
+				// the host's tab inventory is read again.
+				if sess := a.chatSession(tab.SessionID); sess != nil {
+					if agent := sess.Agent(); agent != "" {
+						return agent
+					}
 				}
 				return idx.providerBySession[tab.SessionID]
 			}

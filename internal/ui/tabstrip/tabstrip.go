@@ -14,6 +14,12 @@ import (
 )
 
 type State struct {
+	view     stripView
+	launcher launcherState
+}
+
+// stripView is what the strip last showed; a change scrolls the active tab into view.
+type stripView struct {
 	paneID, tabID string
 	index         int
 	scrollID      uint64
@@ -24,7 +30,8 @@ type State struct {
 type Callbacks struct {
 	Palette theme.Palette
 	Zoomed  bool
-	NewMenu func(*ui.Menu)
+	// NewTab says what the + button's popover offers; it is read only while the popover shows.
+	NewTab func() Launcher
 	// Urgency reports a tab's live agent status. Without it the strip falls
 	// back to the status the tab was opened with.
 	Urgency func(splittree.Tab) state.Urgency
@@ -33,11 +40,14 @@ type Callbacks struct {
 	// Agent reports the coding agent provider active in a terminal or chat tab (e.g. "claude", "codex").
 	Agent func(splittree.Tab) string
 	// Shell reports the shell identifier for a non-agent terminal tab (e.g. "pwsh", "cmd", "wsl", "zsh").
-	Shell     func(splittree.Tab) string
-	Trailing  func()
-	OnSelect  func(paneID string, idx int)
-	OnClose   func(paneID string, idx int)
-	OnReorder func(paneID string, fromIdx, toIdx int)
+	Shell func(splittree.Tab) string
+	// ContinueInChat returns what hands a terminal tab's agent conversation to
+	// a chat, or nil for a tab that has no such hand-off.
+	ContinueInChat func(splittree.Tab) func()
+	Trailing       func()
+	OnSelect       func(paneID string, idx int)
+	OnClose        func(paneID string, idx int)
+	OnReorder      func(paneID string, fromIdx, toIdx int)
 }
 
 // Render draws the workspace header with a separate, softly rounded active tab.
@@ -61,13 +71,13 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						PaddingTop((theme.HeaderH - theme.TabH) / 2).
 						AlignItems(ui.Start).ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: theme.Space1, ThumbWidth: 2}).Gap(2)
 					windowWidth, _ := c.Size()
-					next := State{
+					next := stripView{
 						paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab,
 						scrollID: scroll.ID(), scrollWidth: scroll.LayoutBounds().W, windowWidth: windowWidth,
 					}
 					// The selected tab can be clipped when a sidebar takes some of the strip's width.
-					revealActive := *viewState != next
-					*viewState = next
+					revealActive := viewState.view != next
+					viewState.view = next
 					labels := labelsForTabs(leaf.Tabs)
 					tabShowsUnread := func(idx int) bool {
 						if idx < 0 || idx >= len(leaf.Tabs) || idx == leaf.ActiveTab || cb.Unread == nil {
@@ -89,6 +99,11 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 							label := labels[i]
 							tabRow := ui.Row(c.Key(tab.ID)).Height(theme.TabH).Shrink(0).Role(ui.RoleNone)
 							tabRow.PopoverMenu(func(menu *ui.Menu) {
+								if cb.ContinueInChat != nil {
+									if handOff := cb.ContinueInChat(tab); handOff != nil && menu.Item("Continue in chat").Chosen() {
+										handOff()
+									}
+								}
 								if menu.Item("Copy ID").Chosen() {
 									c.WriteClipboard(tab.CopyID())
 								}
@@ -215,14 +230,10 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 					})
 				})
 			} else {
-				*viewState = State{paneID: leaf.PaneID}
+				viewState.view = stripView{paneID: leaf.PaneID}
 			}
 
-			uikit.StyleActionIcon(c, ui.ButtonBase(c.Key("new-tab")), icons.Plus, p, uikit.ActionIconProps{
-				BoxSize:   theme.ControlSM,
-				GlyphSize: 15,
-				Title:     "New tab",
-			}).PopoverMenuButton(cb.NewMenu)
+			renderNewTab(c, &viewState.launcher, cb)
 
 			ui.Box(c).Grow(1).MinWidth(0).FillHeight().DragWindow()
 

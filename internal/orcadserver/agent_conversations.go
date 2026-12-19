@@ -23,7 +23,7 @@ func chatConversationRow(rec *persistedAgentSession) map[string]any {
 	var last any
 	for i := len(rec.Items) - 1; i >= 0; i-- {
 		item := rec.Items[i]
-		if item != nil && item.Role == "assistant" && item.Text != "" {
+		if item != nil && item.Kind == rowAssistant && item.ParentID == "" && item.Text != "" {
 			last = item.Text
 			break
 		}
@@ -72,7 +72,7 @@ func (m *agentSessionManager) chatConversation(req localrpc.Request) (any, *orca
 	}
 	row := chatConversationRow(rec)
 	if req.Method == "agent.show" {
-		row["items"] = m.snapshotEventLocked(rec)["items"]
+		row["items"] = storedItemsLocked(rec)
 		return map[string]any{"orcaSessionId": id, "kind": "chat", "places": []any{chatConversationRow(rec)}, "agent": row}, nil
 	}
 	if p.Limit == 0 {
@@ -88,14 +88,16 @@ func (m *agentSessionManager) chatConversation(req localrpc.Request) (any, *orca
 			continue
 		}
 		switch item.Kind {
-		case "user", "assistant", "message":
-			entries = append(entries, map[string]any{"kind": "message", "role": firstNonempty(item.Role, item.Kind), "text": item.Text})
-		case "tool":
+		case rowUser, rowAssistant:
+			entries = append(entries, map[string]any{"kind": "message", "role": item.Kind, "text": item.Text})
+		case rowTool:
 			entries = append(entries, map[string]any{"kind": "tool", "name": item.ToolName, "state": item.ToolStatus})
-		case "approval", "question":
-			entries = append(entries, map[string]any{"kind": item.Kind, "text": item.Text, "pending": item.Resolution == ""})
-		case "error":
-			entries = append(entries, map[string]any{"kind": "error", "text": item.Text})
+		case rowApproval, rowQuestion:
+			entries = append(entries, map[string]any{"kind": item.Kind, "text": firstNonempty(item.Text, item.Title), "pending": item.Resolution == ""})
+		case rowNotice:
+			if item.Tone == "error" {
+				entries = append(entries, map[string]any{"kind": "error", "text": item.Text})
+			}
 		}
 	}
 	return map[string]any{"orcaSessionId": id, "kind": "chat", "source": "chat", "agent": rec.Agent, "entries": entries, "limited": start > 0, "state": row["state"]}, nil

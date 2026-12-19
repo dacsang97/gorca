@@ -27,6 +27,7 @@ var pages = [...]page{
 	TabDeveloper:    {"Developer", "Debugging tools for GOrca and the coding agents that fix it.", "developer mode debug debugging gorca-debug skill orca debug logs log agent claude codex remote paired", icons.Hammer},
 	TabUpdates:      {"Updates", "Updates on this computer keep your terminal sessions open.", "check for updates upgrade release version app desktop software orcad core orca web shell runtime helpers install download repair restart", icons.Refresh},
 	TabExperimental: {"Experimental", "Opt in to features that are still being tested.", "osc 7577 program resume terminal recovery restart pi", icons.Sparkles},
+	TabAgents:       {"Agents", "Choose how agents open, and see which agent CLIs this computer has.", "agent cli detect detected installed install available refresh path default open as chat terminal surface claude code codex antigravity agy pi omp oh my pi opencode gemini copilot cursor aider amp docs", icons.Bot},
 }
 
 var navGroups = [...]struct {
@@ -35,7 +36,7 @@ var navGroups = [...]struct {
 }{
 	{"Connections", []Tab{TabRuntime, TabHosts}},
 	{"Workspace", []Tab{TabAppearance, TabKeybindings}},
-	{"Setup", []Tab{TabIntegrations, TabProfiles, TabUpdates, TabExperimental}},
+	{"Setup", []Tab{TabAgents, TabIntegrations, TabProfiles, TabUpdates, TabExperimental}},
 	{"Advanced", []Tab{TabDeveloper}},
 }
 
@@ -74,6 +75,8 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 					switch s.ActiveTab {
 					case TabAppearance:
 						appearancePage(c, s, p, cb.OnChangeTheme, cb.OnChangeFontSize, cb.OnChangeShowAppRail)
+					case TabAgents:
+						agentsPage(c, s, rt, p, cb)
 					case TabIntegrations:
 						integrationsPage(c, s, rt, p, cb)
 					case TabHosts:

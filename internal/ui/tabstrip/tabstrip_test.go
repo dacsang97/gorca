@@ -341,3 +341,42 @@ func TestNewTabFollowsLastTabUntilOverflowPinsItAtEnd(t *testing.T) {
 		t.Fatalf("expected New tab pinned right beside Trailing on overflow, got gap=%.1f (add=%+v trail=%+v)", gap, addN, trailN)
 	}
 }
+
+func TestTabContextMenuOffersContinueInChatForTheClickedTab(t *testing.T) {
+	leaf := &splittree.Node{
+		PaneID: "pane-1",
+		Tabs: []splittree.Tab{
+			{ID: "shell", Kind: splittree.TabTerminal, Title: "Plain shell", TerminalHandle: "term_shell"},
+			{ID: "agent", Kind: splittree.TabTerminal, Title: "Agent terminal", TerminalHandle: "term_agent", Agent: "claude"},
+		},
+	}
+	var st State
+	var handed []string
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, leaf, &st, Callbacks{
+			Palette: theme.Dark,
+			ContinueInChat: func(tab splittree.Tab) func() {
+				if tab.Agent == "" {
+					return nil
+				}
+				return func() { handed = append(handed, tab.TerminalHandle) }
+			},
+		})
+	}, 600, 150)
+	if err := tt.RightClick("Plain shell"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Continue in chat"); err == nil {
+		t.Fatal("a plain shell tab offered Continue in chat")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if err := tt.RightClick("Agent terminal"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Continue in chat"); err != nil {
+		t.Fatal(err)
+	}
+	if len(handed) != 1 || handed[0] != "term_agent" || leaf.ActiveTab != 0 {
+		t.Fatalf("handed off %v with tab %d active, want term_agent once and tab 0", handed, leaf.ActiveTab)
+	}
+}

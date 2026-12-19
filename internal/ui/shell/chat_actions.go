@@ -2,39 +2,80 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/workspace"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
+	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/ui"
 )
 
+// createChatTabAsync opens a chat with the first agent the host can run.
 func (a *App) createChatTabAsync(paneID, wtID string) {
-	cl := a.Client()
+	a.launchChatAsync(a.Client(), paneID, wtID, "", nil, "", nil)
+}
+
+// launchChatAsync creates a chat with agent on cl's host and opens its tab
+// in paneID. opts are the chat's picks ("model", "effort", "fastMode");
+// firstMessage, when set, is sent as the opening turn. An empty agent means
+// the first one the host can run. cl is the host the caller chose the
+// workspace and the picks on: a host the app has since switched away from
+// gets nothing. done, when not nil, hears whether the chat was created.
+func (a *App) launchChatAsync(cl *orcarpc.Client, paneID, wtID, agent string, opts map[string]string, firstMessage string, done func(error)) {
+	fail := func(reason string) {
+		a.PostToast(reason)
+		if done != nil {
+			done(errors.New(reason))
+		}
+	}
+	if cl == nil || a.Client() != cl {
+		fail("orcad is not connected yet")
+		return
+	}
 	if wtID == "" {
 		wtID = a.Store.Snapshot().ActiveWorktreeID
 	}
+	if wtID == "" {
+		fail("Open or select a project space first")
+		return
+	}
 	go func() {
-		if cl == nil {
-			a.PostToast("orcad is not connected yet")
-			return
-		}
-		if wtID == "" {
-			a.PostToast("Open or select a project space first")
-			return
-		}
-		agent := "claude"
-		if agents, err := cl.AgentSessionAgents(context.Background()); err == nil && len(agents) > 0 {
-			agent = agents[0].Key()
+		if agent == "" {
+			agents, err := cl.AgentSessionAgents(context.Background())
+			if err != nil {
+				fail("New chat failed: " + chatReason(err))
+				return
+			}
+			for _, candidate := range agents {
+				if candidate.Runnable() {
+					agent = candidate.Key()
+					break
+				}
+			}
+			if agent == "" {
+				fail("No chat agent is installed on this host")
+				return
+			}
 		}
 		res, err := cl.AgentSessionCreate(context.Background(), orcarpc.AgentSessionCreateParams{
-			WorktreeID: wtID,
-			Agent:      agent,
+			WorktreeID:   wtID,
+			Agent:        agent,
+			Options:      opts,
+			FirstMessage: firstMessage,
 		})
 		if err != nil {
-			a.PostToast("New chat failed: " + err.Error())
+			fail("New chat failed: " + chatReason(err))
 			return
+		}
+		if done != nil {
+			done(nil)
 		}
 		a.postUI(func() {
 			if a.Client() != cl {
@@ -67,8 +108,10 @@ func (a *App) chatSession(sessionID string) *chatpane.SessionState {
 }
 
 func (a *App) chatFence(sessionID string) int {
-	if sess := a.chatSession(sessionID); sess != nil && sess.Fence > 0 {
-		return sess.Fence
+	if sess := a.chatSession(sessionID); sess != nil {
+		if fence := sess.CurrentFence(); fence > 0 {
+			return fence
+		}
 	}
 	return 1
 }
@@ -130,64 +173,274 @@ func (a *App) ensureAvailabilityStream(cl *orcarpc.Client) {
 			for _, s := range chats {
 				s.ApplyAvailabilityEvent(ev)
 			}
-			if a.Invalidate != nil {
-				a.Invalidate()
-			}
+			a.redrawChat()
 		}
 	}()
 }
 
+func (a *App) redrawChat() {
+	if a.Invalidate != nil {
+		a.Invalidate()
+	}
+}
+
+// streamChatSession keeps a chat's pane current with its host until ctx
+// ends or the host ends the chat.
 func (a *App) streamChatSession(ctx context.Context, cl *orcarpc.Client, sess *chatpane.SessionState) {
 	if agents, err := cl.AgentSessionAgents(ctx); err == nil {
-		sess.Available = agents
+		sess.SetAgents(agents)
+		a.redrawChat()
 	}
 	if ctx.Err() != nil {
 		return
 	}
 	a.ensureAvailabilityStream(cl)
-	events, err := cl.AgentSessionSubscribe(ctx, sess.SessionID)
-	if err != nil {
-		return
-	}
-	for ev := range events {
-		sess.ApplyStreamEvent(ev)
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
-	}
-}
-
-func (a *App) sendChatMessageAsync(sessionID, text string, atts []chatpane.PendingAttachment) {
-	go func() {
-		cl := a.Client()
-		if cl == nil {
-			return
-		}
-		var attPaths []string
-		for _, att := range atts {
-			if p, err := cl.AgentSessionUploadAttachment(context.Background(), sessionID, att.Name, att.MimeType, att.Data); err == nil && p != "" {
-				attPaths = append(attPaths, p)
+	id := sess.SessionID
+	sess.Follow(ctx, chatpane.Stream{
+		Subscribe: func(ctx context.Context) (<-chan json.RawMessage, func(context.Context), error) {
+			frames, subscription, err := cl.AgentSessionSubscribe(ctx, id)
+			if err != nil {
+				return nil, nil, err
 			}
-		}
-		if err := cl.AgentSessionSend(context.Background(), sessionID, a.chatFence(sessionID), text, attPaths); err != nil {
-			a.PostToast("Chat send failed: " + err.Error())
-		}
-	}()
+			return frames, func(ctx context.Context) { _ = cl.AgentSessionUnsubscribe(ctx, id, subscription) }, nil
+		},
+		Changed: a.redrawChat,
+		Settled: func() {
+			go func() {
+				if options, err := cl.AgentSessionOptions(ctx, id); err == nil {
+					sess.SetOptions(options)
+					a.redrawChat()
+				}
+			}()
+		},
+	})
 }
 
-func (a *App) fetchChatItemDetail(sessionID, itemID string) {
-	cl := a.Client()
-	if cl == nil {
-		return
+// chatReason is why a chat request failed, in the host's words when it gave any.
+func chatReason(err error) string {
+	var refused *orcarpc.RPCError
+	if errors.As(err, &refused) && refused.Message != "" {
+		return refused.Message
 	}
-	raw, err := cl.AgentSessionItem(context.Background(), sessionID, itemID)
-	if err != nil {
-		return
+	return err.Error()
+}
+
+var errChatOffline = errors.New("not connected to the host")
+
+const (
+	// olderPage is how many earlier rows one read of a chat's history asks for.
+	olderPage = 100
+	// chatRequestTimeout frees the pane from a host that stopped answering;
+	// it leaves room for a message's attachments to upload.
+	chatRequestTimeout = 2 * time.Minute
+)
+
+type chatCall func(ctx context.Context, cl *orcarpc.Client, sess *chatpane.SessionState, fence int) error
+
+// chatRequest runs one request for a chat off the UI thread, hands its
+// outcome to done and redraws.
+func (a *App) chatRequest(sess *chatpane.SessionState, call chatCall, done func(sess *chatpane.SessionState, err error)) {
+	err := errChatOffline
+	if cl := a.Client(); cl != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), chatRequestTimeout)
+		err = call(ctx, cl, sess, a.chatFence(sess.SessionID))
+		cancel()
 	}
+	done(sess, err)
+	a.redrawChat()
+}
+
+// chatChange runs a request that changes the chat. A chat's changes reach
+// the host one after the other, in the order the user made them: a message
+// sent right after a model was picked runs on that model.
+func (a *App) chatChange(sessionID string, call chatCall, done func(sess *chatpane.SessionState, err error)) {
 	if sess := a.chatSession(sessionID); sess != nil {
-		sess.SetToolDetail(itemID, string(raw))
-		if a.Invalidate != nil {
-			a.Invalidate()
+		sess.InOrder(func() { a.chatRequest(sess, call, done) })
+	}
+}
+
+// chatRead runs a request that only reads the chat, beside any other.
+func (a *App) chatRead(sessionID string, call chatCall, done func(sess *chatpane.SessionState, err error)) {
+	if sess := a.chatSession(sessionID); sess != nil {
+		go a.chatRequest(sess, call, done)
+	}
+}
+
+// chatFailure reports a refused change above the chat's composer.
+func chatFailure(what string) func(*chatpane.SessionState, error) {
+	return func(sess *chatpane.SessionState, err error) {
+		if err != nil {
+			sess.Fail(what + ": " + chatReason(err))
 		}
+	}
+}
+
+// promptAnswered reports the outcome of an answer to an approval or a question.
+func promptAnswered(itemID string) func(*chatpane.SessionState, error) {
+	return func(sess *chatpane.SessionState, err error) {
+		reason := ""
+		if err != nil {
+			reason = "Could not send your answer: " + chatReason(err)
+		}
+		sess.PromptAnswered(itemID, reason)
+	}
+}
+
+// chatContext is where the chat of a workspace works, named as the sidebar
+// names its machine, project and workspace.
+func (a *App) chatContext(snap state.Snapshot, worktreeID string) chatpane.Context {
+	wt, ok := explorerWorktree(snap, worktreeID)
+	if !ok {
+		return chatpane.Context{}
+	}
+	ctx := chatpane.Context{FolderPath: wt.Path, Branch: wt.Branch}
+	// Open tabs are the connected machine's.
+	for _, m := range a.machineCatalogsForSidebar(snap) {
+		if m.Active {
+			ctx.Machine = m.Name
+			break
+		}
+	}
+	project, _ := explorerProject(snap, wt.RepoID)
+	ctx.Folder = sidebar.WorkspaceTitle(project, wt)
+	// A folder workspace goes by its project's name alone.
+	if name := sidebar.ProjectLabel(project); name != "" && name != ctx.Folder {
+		ctx.Folder = name + " / " + ctx.Folder
+	}
+	return ctx
+}
+
+// renderChatTab draws a chat tab and wires its pane to the chat's host.
+func (a *App) renderChatTab(c *ui.Context, snap state.Snapshot, tab splittree.Tab, p theme.Palette) {
+	chatpane.Render(c, a.chatSession(tab.SessionID), a.chatCallbacks(snap, tab.WorktreeID, p))
+}
+
+// chatCallbacks is what the pane of a chat in worktreeID asks of its host.
+func (a *App) chatCallbacks(snap state.Snapshot, worktreeID string, p theme.Palette) chatpane.Callbacks {
+	// Open tabs are the connected machine's: its agents and their models
+	// are the ones a chat can switch to.
+	host := a.Client()
+	return chatpane.Callbacks{
+		Palette: p,
+		Offline: host == nil,
+		Context: a.chatContext(snap, worktreeID),
+		OnSend: func(sessionID, messageID, text string, attachments []chatpane.PendingAttachment) {
+			// asked says the send request went out: from there on only the
+			// host knows whether it holds the message.
+			asked := false
+			a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
+				paths := make([]string, 0, len(attachments))
+				for _, att := range attachments {
+					data := att.Data
+					if data == nil {
+						var err error
+						if data, err = os.ReadFile(att.Path); err != nil {
+							return err
+						}
+					}
+					path, err := cl.AgentSessionUploadAttachment(ctx, sessionID, att.Name, att.MimeType, data)
+					if err != nil {
+						return err
+					}
+					paths = append(paths, path)
+				}
+				asked = true
+				_, err := cl.AgentSessionSend(ctx, sessionID, fence, messageID, text, paths)
+				return err
+			}, func(sess *chatpane.SessionState, err error) {
+				if asked {
+					sess.SendReplied(err)
+					return
+				}
+				sess.SendFailed("Message not sent: " + chatReason(err))
+			})
+		},
+		OnStop: func(sessionID string) {
+			a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
+				return cl.AgentSessionCancel(ctx, sessionID, fence)
+			}, chatFailure("Could not stop the agent"))
+		},
+		OnDeleteQueued: func(sessionID, messageID string) {
+			a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
+				return cl.AgentSessionDeleteQueued(ctx, sessionID, fence, messageID)
+			}, chatFailure("Could not remove the queued message"))
+		},
+		OnSetOption: func(sessionID, key, value string) {
+			a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, sess *chatpane.SessionState, fence int) error {
+				err := cl.AgentSessionSetOption(ctx, sessionID, fence, key, value)
+				// The host's answer replaces the pick the pane showed ahead of it.
+				if options, readErr := cl.AgentSessionOptions(ctx, sessionID); readErr == nil {
+					sess.SetOptions(options)
+				}
+				return err
+			}, chatFailure("Could not change the setting"))
+		},
+		Agents: func() []orcarpc.RegisteredAgent { return a.chatInventory(host).agents },
+		AgentModels: func(agent string) chatpane.AgentModels {
+			return a.chatAgentModels(host, agent)
+		},
+		OnPickTarget: func(sessionID string, target *orcarpc.ChatTarget) {
+			var staged *orcarpc.ChatTarget
+			a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, sess *chatpane.SessionState, _ int) error {
+				var err error
+				staged, err = cl.AgentSessionSetTarget(ctx, sessionID, target)
+				// A pick of the chat's own agent changes its options, and a
+				// refused one leaves them: the host tells which it is.
+				if options, readErr := cl.AgentSessionOptions(ctx, sessionID); readErr == nil {
+					sess.SetOptions(options)
+				}
+				return err
+			}, func(sess *chatpane.SessionState, err error) {
+				reason := ""
+				if err != nil {
+					reason = chatReason(err)
+				}
+				sess.TargetPicked(staged, reason)
+			})
+		},
+		OnLoadOlder: func(sessionID string) {
+			var page *orcarpc.ChatPage
+			a.chatRead(sessionID, func(ctx context.Context, cl *orcarpc.Client, sess *chatpane.SessionState, _ int) (err error) {
+				if cursor, ok := sess.OldestCursor(); ok {
+					page, err = cl.AgentSessionHistoryBefore(ctx, sessionID, cursor, olderPage)
+				}
+				return err
+			}, func(sess *chatpane.SessionState, err error) {
+				reason := ""
+				if err != nil {
+					reason = chatReason(err)
+				}
+				sess.OlderLoaded(page, reason)
+			})
+		},
+		OnLoadRow: func(sessionID, itemID string) {
+			var item *orcarpc.ChatItem
+			a.chatRead(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, _ int) error {
+				var err error
+				item, err = cl.AgentSessionItem(ctx, sessionID, itemID)
+				return err
+			}, func(sess *chatpane.SessionState, err error) {
+				if err != nil {
+					sess.RowLoaded(itemID, nil, chatReason(err))
+					return
+				}
+				sess.RowLoaded(itemID, item, "")
+			})
+		},
+		OnApprove: func(sessionID, itemID string, revision int, optionID string) {
+			a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
+				return cl.AgentSessionRespondToApproval(ctx, sessionID, fence, itemID, revision, optionID)
+			}, promptAnswered(itemID))
+		},
+		OnAnswer: func(sessionID, itemID string, revision int, answers []orcarpc.QuestionAnswer) {
+			a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
+				return cl.AgentSessionRespondToQuestion(ctx, sessionID, fence, itemID, revision, answers)
+			}, promptAnswered(itemID))
+		},
+		OnDismissPrompt: func(sessionID, itemID string, revision int) {
+			a.chatChange(sessionID, func(ctx context.Context, cl *orcarpc.Client, _ *chatpane.SessionState, fence int) error {
+				return cl.AgentSessionDismissPrompt(ctx, sessionID, fence, itemID, revision)
+			}, promptAnswered(itemID))
+		},
 	}
 }

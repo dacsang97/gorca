@@ -70,6 +70,11 @@ func Render(c *ui.Context, props Props) {
 				}
 
 				ui.Column(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+					// The brand mark heads the rail, the one strip every page shows.
+					if logo := icons.BrandLogo(); logo != nil {
+						// As large as the highlight of the buttons below it.
+						ui.Image(c, logo).Size(theme.ControlMD, theme.ControlMD).Shrink(0).Label("GOrca").DragWindow()
+					}
 					wsTip := "Workspaces"
 					if active == SectionWorkspaces && !props.ActivityActive {
 						if props.SidebarCollapsed {

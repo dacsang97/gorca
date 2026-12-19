@@ -9,7 +9,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
-	"github.com/egoist/mygo/ui"
+	"github.com/dacsang97/gorca/internal/ui/tabstrip"
 )
 
 type shellChoiceInventory struct {
@@ -31,50 +31,44 @@ func clientSupportsTerminalShellChoices(cl *orcarpc.Client) bool {
 	return false
 }
 
-func menuItemWithShellIcon(m *ui.Menu, label, id, shell string) *ui.MenuItem {
-	item := m.Item(label)
-	if id != "" {
-		item.ID(id)
-	}
-	item.Content(func(content ui.MenuItemContent) {
-		c := content.Context
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			icons.RenderShell(c, shell, 14, content.Text, 1)
-			ui.Text(c, label).TextColor(content.Text).SingleLine()
-		})
-	})
-	return item
-}
-
-func (a *App) buildTerminalShellMenuItems(m *ui.Menu, pane *splittree.Node, worktreeID string) {
+// terminalShellActions are the New Tab popover's terminal rows: one per shell
+// the host detected, else a single Terminal.
+func (a *App) terminalShellActions(pane *splittree.Node, worktreeID string) []tabstrip.LauncherAction {
 	paneID := pane.PaneID
 	cleanWT := strings.TrimPrefix(strings.TrimSpace(worktreeID), "id:")
 	_, inv := a.terminalShellChoicesInventory(cleanWT)
 	if len(inv.choices) == 0 {
-		if menuItemWithIcon(m, "Terminal", icons.Terminal).Shortcut(ui.Cmd, ui.KeyT).Chosen() {
-			a.createTerminalTabAsync(paneID, worktreeID)
-		}
-		return
+		return []tabstrip.LauncherAction{{
+			ID: "terminal", Label: "Terminal", Icon: icons.Terminal, Hotkey: "mod+t",
+			Run: func() { a.createTerminalTabAsync(paneID, worktreeID) },
+		}}
 	}
-	// Server-backed leaves encode the tab-group ID in the pane ID.
-	groupID := ""
-	if pane.ID == "leaf-"+pane.PaneID {
-		groupID = strings.TrimPrefix(pane.PaneID, "pane-")
-	}
+	groupID := paneGroupID(pane)
+	actions := make([]tabstrip.LauncherAction, 0, len(inv.choices))
 	for i, ch := range inv.choices {
-		label := "Terminal: " + ch.Label
 		shellTarget := ch.Shell
 		if shellTarget == "" {
 			shellTarget = ch.ID
 		}
-		item := menuItemWithShellIcon(m, label, "shell:"+cleanWT+":"+ch.ID, shellTarget)
+		action := tabstrip.LauncherAction{
+			ID: "shell:" + ch.ID, Label: "Terminal: " + ch.Label, Shell: shellTarget,
+			Run: func() { a.createTerminalTabWithShellAsync(paneID, worktreeID, groupID, shellTarget) },
+		}
 		if i == 0 {
-			item.Shortcut(ui.Cmd, ui.KeyT)
+			action.Hotkey = "mod+t"
 		}
-		if item.Chosen() {
-			a.createTerminalTabWithShellAsync(paneID, worktreeID, groupID, shellTarget)
-		}
+		actions = append(actions, action)
 	}
+	return actions
+}
+
+// paneGroupID is the host tab group a pane shows: server-backed leaves
+// encode it in the pane ID.
+func paneGroupID(pane *splittree.Node) string {
+	if pane.ID == "leaf-"+pane.PaneID {
+		return strings.TrimPrefix(pane.PaneID, "pane-")
+	}
+	return ""
 }
 
 // terminalShellChoicesInventory caches host-detected terminal shell choices per worktree

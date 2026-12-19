@@ -68,6 +68,9 @@ type wsStreamSub struct {
 	events chan json.RawMessage
 	ctx    context.Context
 	cancel context.CancelFunc
+	// lossless ends the stream when its reader falls a full buffer behind,
+	// where other streams skip the frame.
+	lossless bool
 }
 
 // WSClient implements Orca's single-mode E2EE v2 (aes-256-gcm) WebSocket transport.
@@ -657,6 +660,24 @@ func (c *WSClient) dispatchText(plaintext string) {
 			case sub.events <- resp.Result:
 			default:
 				// Never block WS reader loop on a slow subscriber.
+				if sub.lossless {
+					c.removeSubscriptionLocked(resp.ID)
+					c.mu.Unlock()
+					return
+				}
+			}
+		}
+		if !resp.OK && sub.lossless {
+			// Its reader must learn the stream was refused, not just lost.
+			reason := &RPCError{Code: "stream_failed", Message: "The host ended the stream"}
+			if resp.Error != nil {
+				reason = resp.Error
+			}
+			if end, err := json.Marshal(map[string]any{"type": "end", "error": reason}); err == nil {
+				select {
+				case sub.events <- end:
+				default:
+				}
 			}
 		}
 		if !resp.Streaming && (!resp.OK || len(resp.Result) == 0 || isStreamEndResult(resp.Result)) {
@@ -833,6 +854,28 @@ func (c *WSClient) removeSubscriptionLocked(id string) {
 // Subscribe opens a streaming RPC over E2EE v2 WS and returns a channel of raw JSON events.
 // Subscriptions automatically replay after WS reconnects until ctx is canceled.
 func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-chan json.RawMessage, error) {
+	sub, err := c.subscribe(ctx, method, params, false)
+	if err != nil {
+		return nil, err
+	}
+	return sub.events, nil
+}
+
+// SubscribeLossless is Subscribe for a stream whose frames build on one
+// another: a reader that falls a full buffer behind gets its channel closed
+// instead of a gap, and subscribes again for a fresh start. A host that
+// refuses or fails the stream ends it with a frame
+// `{"type":"end","error":{code,message}}`. id is the request id the host
+// knows the stream by.
+func (c *WSClient) SubscribeLossless(ctx context.Context, method string, params any) (id string, events <-chan json.RawMessage, err error) {
+	sub, err := c.subscribe(ctx, method, params, true)
+	if err != nil {
+		return "", nil, err
+	}
+	return sub.id, sub.events, nil
+}
+
+func (c *WSClient) subscribe(ctx context.Context, method string, params any, lossless bool) (*wsStreamSub, error) {
 	id := fmt.Sprintf("sub-%d", c.reqSeq.Add(1))
 	req := Request{
 		ID:     id,
@@ -846,12 +889,13 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 
 	subCtx, cancel := context.WithCancel(ctx)
 	sub := &wsStreamSub{
-		id:     id,
-		method: method,
-		params: params,
-		events: make(chan json.RawMessage, 256),
-		ctx:    subCtx,
-		cancel: cancel,
+		id:       id,
+		method:   method,
+		params:   params,
+		events:   make(chan json.RawMessage, 256),
+		ctx:      subCtx,
+		cancel:   cancel,
+		lossless: lossless,
 	}
 
 	c.mu.Lock()
@@ -894,7 +938,7 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 		c.mu.Unlock()
 	}()
 
-	return sub.events, nil
+	return sub, nil
 }
 
 // DecodeBase64Key32 validates and decodes a canonical 32-byte base64 key.

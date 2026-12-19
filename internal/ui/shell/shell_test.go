@@ -83,7 +83,7 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	if err := tester.Click("New tab"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("Browser"); err != nil {
+	if err := tester.Click("Browser"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -215,9 +215,11 @@ func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
 	if err := tester.Click("New tab"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("Agent Chat"); err != nil {
-		t.Fatal(err)
+	if !tester.HasText("Split Pane Right") {
+		t.Fatalf("the New tab launcher did not open: %v", tester.Texts())
 	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
 	if err := tester.Click("Toggle right sidebar"); err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +445,7 @@ func TestWorkbenchRendersSleepingTerminalsInsteadOfSeparateShells(t *testing.T) 
 	snap.TerminalsSleeping = false
 	snap.Tabs[0].SavedOnly = false
 	snap.Tabs[0].Terminal, snap.Tabs[0].PtyID = "term_restored", "term_restored"
-	app.TermManager = &TerminalAdapter{Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ func() bool) {
+	app.TermManager = &TerminalAdapter{Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ bool, _ func() bool) {
 		ui.Text(c, handle)
 	}}
 	app.applySessionTabsSnapshot("wt", &snap, nil)
@@ -460,7 +462,7 @@ func TestWorkbenchShowsPendingTerminalAndAttachesReadyHandle(t *testing.T) {
 	var attached []string
 	app.SetTerminalAdapter(TerminalAdapter{
 		Attach: func(_ context.Context, handle, _ string) { attached = append(attached, handle) },
-		Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ func() bool) {
+		Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ bool, _ func() bool) {
 			ui.Text(c, handle)
 		},
 	})

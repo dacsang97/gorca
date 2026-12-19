@@ -62,6 +62,7 @@ func TestAgentLaunchFollowsHostChatDefault(t *testing.T) {
 }
 
 // Phones spread every model row's `efforts`; a row without it crashes the chat model menu.
+// The list itself may be empty: some models take no effort level.
 func TestAgentSessionModelRowsCarryEfforts(t *testing.T) {
 	m, rec := newAgentSessionHistoryWireTestManager(t)
 	for _, req := range []localrpc.Request{
@@ -81,8 +82,7 @@ func TestAgentSessionModelRowsCarryEfforts(t *testing.T) {
 		}
 		defaults := 0
 		for _, row := range reply.Models {
-			efforts, ok := row["efforts"].([]any)
-			if !ok || len(efforts) == 0 {
+			if _, ok := row["efforts"].([]any); !ok {
 				t.Fatalf("%s row %v lacks efforts", req.Method, row["id"])
 			}
 			isDefault, ok := row["isDefault"].(bool)
@@ -93,8 +93,9 @@ func TestAgentSessionModelRowsCarryEfforts(t *testing.T) {
 				defaults++
 			}
 		}
-		if defaults != 1 {
-			t.Fatalf("%s: %d default models, want 1", req.Method, defaults)
+		// A list the CLI has not confirmed yet may name no default.
+		if defaults > 1 {
+			t.Fatalf("%s: %d default models, want at most 1", req.Method, defaults)
 		}
 	}
 }

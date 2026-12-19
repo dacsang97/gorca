@@ -1,78 +1,201 @@
+// Package chatpane draws an agent chat: the timeline of its journal rows,
+// the prompts the agent waits on, and the composer with its options.
 package chatpane
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-type ItemKind string
-
-const (
-	ItemUser      ItemKind = "user"
-	ItemAssistant ItemKind = "assistant"
-	ItemReasoning ItemKind = "reasoning"
-	ItemToolCall  ItemKind = "tool"
-	ItemSubAgent  ItemKind = "subagent"
-	ItemApproval  ItemKind = "approval"
-	ItemQuestion  ItemKind = "question"
-)
-
-type ChatItem struct {
-	ID             string
-	TurnID         string
-	Kind           ItemKind
-	Title          string
-	Text           string
-	textBuf        strings.Builder
-	textDirty      bool
-	Streaming      bool
-	Expanded       bool
-	DetailLoaded   bool
-	ToolName       string
-	ToolStatus     string
-	ToolOutput     string
-	DiffFilePath   string
-	DiffOld        string
-	DiffNew        string
-	DiffState      *editor.DiffState
-	SubAgentID     string
-	SubAgentStatus string
-	RequestID      string
-	Revision       int
-	Options        []string
-	Answered       bool
-}
-
+// PendingAttachment is a file waiting in the composer for the next send.
 type PendingAttachment struct {
 	Name     string
 	MimeType string
-	Data     []byte
+	// Data is the file's content. A dropped file names its Path instead and
+	// is read as it is sent.
+	Data []byte
+	Path string
 }
 
+// linkState is where the pane stands with its chat's stream.
+type linkState int
+
+const (
+	// linkOpening is before the first rows came.
+	linkOpening linkState = iota
+	linkLive
+	// linkLost is after the stream broke: the rows shown may be behind the
+	// host until it is read again.
+	linkLost
+)
+
+// draft is a message taken from the composer.
+type draft struct {
+	// id is the id the host knows the message by, once it took it.
+	id          string
+	text        string
+	attachments []PendingAttachment
+	// unconfirmed says the send got no answer: the host may hold the message.
+	unconfirmed bool
+}
+
+// unconfirmedDraft is a message put back in the composer without knowing
+// whether the host took it, and what the composer held right after.
+type unconfirmedDraft struct {
+	id string
+	// full is the composer's text with the message put back; rest is what
+	// it held besides the message.
+	full, rest string
+	// files of the total attachments, at the front, are the message's.
+	files, total int
+}
+
+// sendUnconfirmed is the notice over a message put back unconfirmed.
+const sendUnconfirmed = "Couldn't confirm this message was sent. Check the chat before sending it again."
+
+// rowWork is what is under way for one row: reading it whole, or answering
+// the prompt it holds.
+type rowWork struct {
+	loading bool
+	// loadedRev is the revision the whole row was last asked for at.
+	loadedRev int
+	loadErr   string
+	// answering is the option on its way to the host: an approval option's
+	// id, answerSubmit or answerDismiss.
+	answering string
+	answerErr string
+}
+
+const (
+	answerSubmit  = "\x00submit"
+	answerDismiss = "\x00dismiss"
+)
+
+// SessionState is one chat as its pane shows it. The UI thread draws it;
+// the goroutines that talk to the host report through its methods.
 type SessionState struct {
-	SessionID   string
-	WorktreeID  string
-	AgentID     string
-	Fence       int
-	Model       string
-	Mode        string
-	Running     bool
-	Items       []*ChatItem
-	QueuedMsgs  []string
-	Attachments []PendingAttachment
-	Available   []orcarpc.RegisteredAgent
+	SessionID  string
+	WorktreeID string
+	// AgentID is the agent the chat was opened with. Agent tells the one
+	// it runs now.
+	AgentID string
+	// Fence is the host's token for writes to the chat. The stream keeps it
+	// current; goroutines read it with CurrentFence.
+	Fence int
+	// MDOpts shows the Markdown of replies.
+	MDOpts markdown.Options
 
-	ListState ui.ListState
-	Composer  *ui.TextBuffer
-	MDOpts    markdown.Options
+	// Only the UI thread touches the fields down to mu.
+	list        ui.ListState
+	composer    *ui.TextBuffer
+	attachments []PendingAttachment
+	// expanded, drafts and derived keep what rows show by ItemID: the
+	// journal replaces a row's object every time the row changes.
+	expanded map[string]bool
+	drafts   map[string]*questionDraft
+	derived  map[string]*rowDerived
+	picker   pickerState
+	modeMenu bool
+	// bounds is the pane's box on the last frame, which the picker stays in.
+	bounds ui.Rect
+	// caretToEnd asks the composer to put its caret after a message that
+	// was put back.
+	caretToEnd bool
+	// primaryPresses is which press in a row the composer's round button
+	// last took: 2 for the second of a double click.
+	primaryPresses int
+	// copied is the message, or the part of the composer's context line,
+	// last copied, which says so until copiedUntil.
+	copied      string
+	copiedUntil time.Time
+	// focusFree says the keyboard focus is in the pane or nowhere, where
+	// an approval that appears may take it.
+	focusFree bool
+	// promptFocus is the open approval that holds the keyboard focus. Once
+	// it is answered, focusComposer hands the focus on to the composer
+	// rather than leave it nowhere.
+	promptFocus   string
+	focusComposer bool
+	// pending is the message waiting for the journal to say whether the
+	// host took it.
+	pending *unconfirmedDraft
+	tl      timeline
+	f       frame
 
-	mu sync.Mutex
+	// orderMu guards the requests InOrder runs one after the other.
+	orderMu  sync.Mutex
+	ordered  []func()
+	ordering bool
+
+	mu      sync.Mutex
+	journal orcarpc.ChatJournal
+	// follower names the Follow call that owns the journal and the link;
+	// a call started later takes them from it.
+	follower uint64
+	link     linkState
+	// agents are the host's chat agents. The slice is replaced, never
+	// changed, so a frame keeps reading the one it took.
+	agents  []orcarpc.RegisteredAgent
+	options *orcarpc.ChatSessionOptions
+	// staged is the agent the chat switches to with its next message, as
+	// the journal, the options or a pick last said.
+	staged *orcarpc.ChatTarget
+	// targetErr is why the host refused the last pick of another agent.
+	targetErr    string
+	sending      *draft
+	restore      *draft
+	notice       string
+	loadingOlder bool
+	// olderErr is why the last read of older rows failed; it holds further
+	// reads until the user asks again.
+	olderErr    string
+	work        map[string]rowWork
+	workVersion uint64
+}
+
+// frame is the shared state one build of the pane draws, copied out under
+// the lock.
+type frame struct {
+	version   uint64
+	built     bool
+	link      linkState
+	working   bool
+	hasOlder  bool
+	ended     bool
+	endReason string
+	queued    []orcarpc.ChatQueuedMessage
+	agents    []orcarpc.RegisteredAgent
+	// agentID is the agent the chat runs, and agent what the host says of
+	// it. next is the agent the next message goes to: the staged one when
+	// a switch is staged.
+	agentID string
+	agent   *orcarpc.RegisteredAgent
+	next    *orcarpc.RegisteredAgent
+	// options are nil until the host told them for the agent the chat runs.
+	options      *orcarpc.ChatSessionOptions
+	staged       *orcarpc.ChatTarget
+	targetErr    string
+	sending      *draft
+	notice       string
+	loadingOlder bool
+	olderErr     string
+	work         map[string]rowWork
+	workVersion  uint64
+	// reachable says the host can take a change to the chat now, and
+	// canSend that it can take a message.
+	reachable bool
+	canSend   bool
+	// takesFiles says files dropped on the pane ride the next message.
+	takesFiles bool
 }
 
 func NewSessionState(sessionID, worktreeID, agentID string) *SessionState {
@@ -80,205 +203,617 @@ func NewSessionState(sessionID, worktreeID, agentID string) *SessionState {
 		SessionID:  sessionID,
 		WorktreeID: worktreeID,
 		AgentID:    agentID,
-		Composer:   ui.NewTextBuffer(""),
+		composer:   ui.NewTextBuffer(""),
+		expanded:   make(map[string]bool),
+		drafts:     make(map[string]*questionDraft),
+		derived:    make(map[string]*rowDerived),
+		work:       make(map[string]rowWork),
 	}
-	s.ListState.FollowEnd = true
+	s.list.FollowEnd = true
 	return s
 }
 
-// ApplyStreamEvent reduces an `agentSession.subscribe` JSON event (`snapshot`, `batch`, `reset`, `end`, `delta`, `item`).
-func (s *SessionState) ApplyStreamEvent(raw json.RawMessage) {
-	var env struct {
-		Type   string            `json:"type"`
-		Fence  int               `json:"fence,omitempty"`
-		Events []json.RawMessage `json:"events,omitempty"`
-		Items  []wireChatItem    `json:"items,omitempty"`
-		Item   *wireChatItem     `json:"item,omitempty"`
-		ItemID string            `json:"itemId,omitempty"`
-		Delta  string            `json:"delta,omitempty"`
-		Text   string            `json:"text,omitempty"`
-		Status string            `json:"status,omitempty"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return
-	}
-
+// CurrentFence is the write token to send with the next mutation.
+func (s *SessionState) CurrentFence() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if env.Fence > 0 {
-		s.Fence = env.Fence
-	}
+	return s.Fence
+}
 
-	switch env.Type {
-	case "snapshot":
-		s.Items = make([]*ChatItem, 0, len(env.Items))
-		for _, wi := range env.Items {
-			s.Items = append(s.Items, wi.toModel())
+// Stream is how Follow reaches the chat on its host.
+type Stream struct {
+	// Subscribe opens the chat's journal stream. The channel closes when
+	// the stream ends, when the reader fell behind, and with ctx. stop
+	// ends the host's side of that one stream; Follow calls it for every
+	// stream it leaves, under a deadline of its own.
+	Subscribe func(ctx context.Context) (frames <-chan json.RawMessage, stop func(ctx context.Context), err error)
+	// Changed is called after every change there is to draw.
+	Changed func()
+	// Settled is called when the chat first shows and each time the agent
+	// stops working: the choices the chat runs with may have changed.
+	Settled func()
+
+	// retry is the first wait before subscribing again; zero is retryFirst.
+	retry time.Duration
+}
+
+const (
+	retryFirst = 300 * time.Millisecond
+	retryCap   = 5 * time.Second
+	// stopTimeout is how long the host gets to hear that a stream was left.
+	stopTimeout = 3 * time.Second
+)
+
+// Follow keeps the journal current until ctx ends, the host ends the chat,
+// or a later Follow takes the chat over. A frame that does not fit, or a
+// stream that closes early, makes it subscribe again for a new snapshot,
+// waiting longer each time it fails.
+func (s *SessionState) Follow(ctx context.Context, st Stream) {
+	s.mu.Lock()
+	s.follower++
+	me := s.follower
+	s.mu.Unlock()
+
+	first := st.retry
+	if first <= 0 {
+		first = retryFirst
+	}
+	wait := first
+	for ctx.Err() == nil {
+		subCtx, cancel := context.WithCancel(ctx)
+		frames, stop, err := st.Subscribe(subCtx)
+		read := false
+		if err == nil {
+			read = s.read(me, frames, st)
 		}
-		if env.Status == "running" || env.Status == "streaming" {
-			s.Running = true
-		} else if env.Status == "idle" || env.Status == "completed" {
-			s.Running = false
+		cancel()
+		if err == nil && stop != nil {
+			// Off this goroutine and off ctx, which may be done: a slow
+			// host holds up neither the next stream nor the caller.
+			go func() {
+				stopCtx, done := context.WithTimeout(context.Background(), stopTimeout)
+				defer done()
+				stop(stopCtx)
+			}()
 		}
-	case "reset":
-		s.Items = nil
-		s.Running = false
-	case "end":
-		s.Running = false
-		for _, it := range s.Items {
-			it.flushText()
-			it.Streaming = false
-		}
-	case "batch":
-		s.mu.Unlock()
-		for _, sub := range env.Events {
-			s.ApplyStreamEvent(sub)
-		}
-		s.mu.Lock()
-	case "item", "item_upsert":
-		if env.Item != nil {
-			s.upsertLocked(env.Item.toModel())
-		}
-	case "delta", "text_append":
-		chunk := env.Delta
-		if chunk == "" {
-			chunk = env.Text
-		}
-		if chunk == "" {
+		if !s.lose(me) || ctx.Err() != nil {
 			return
 		}
-		s.Running = true
-		for i := len(s.Items) - 1; i >= 0; i-- {
-			if (env.ItemID != "" && s.Items[i].ID == env.ItemID) || (env.ItemID == "" && s.Items[i].Kind == ItemAssistant) {
-				s.Items[i].appendDelta(chunk)
-				s.Items[i].Streaming = true
+		st.Changed()
+		if read {
+			wait = first
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, retryCap)
+	}
+}
+
+// lose marks the stream of follower me as broken: whoever follows the chat
+// next starts from a new snapshot. It reports false when there is nothing
+// to resume: the chat ended, or another follower has it.
+func (s *SessionState) lose(me uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.follower != me || s.journal.Ended {
+		return false
+	}
+	s.link = linkLost
+	return true
+}
+
+// read applies the frames of one subscription and reports whether any fit.
+func (s *SessionState) read(me uint64, frames <-chan json.RawMessage, st Stream) (read bool) {
+	for raw := range frames {
+		res := s.applyFrame(me, raw)
+		if !res.fits {
+			return read
+		}
+		read = true
+		st.Changed()
+		if res.settled && st.Settled != nil {
+			st.Settled()
+		}
+		if res.ended {
+			return read
+		}
+	}
+	return read
+}
+
+type applied struct {
+	fits    bool
+	settled bool
+	ended   bool
+}
+
+// applyFrame reads a frame for follower me. A follower another one took
+// the chat from reads nothing more: its frames are behind the new stream.
+func (s *SessionState) applyFrame(me uint64, raw json.RawMessage) applied {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.follower != me {
+		return applied{}
+	}
+	j := &s.journal
+	wasWorking, wasLive, version := j.Working, s.link == linkLive, j.Version
+	wasAgent, wasStaged := j.Agent, j.StagedTarget
+	if !j.Apply(raw) {
+		return applied{}
+	}
+	if j.Fence > 0 {
+		s.Fence = j.Fence
+	}
+	// Only a frame that told the staged switch replaces the one held: a
+	// pick's own answer may be ahead of the stream.
+	if j.Agent != "" && (j.Agent != wasAgent || j.StagedTarget != wasStaged) {
+		s.staged = j.StagedTarget
+	}
+	if j.Version != version {
+		s.link = linkLive
+	}
+	if !wasLive {
+		s.olderErr = ""
+	}
+	live := s.link == linkLive
+	// A chat that changed agents runs with the new agent's choices.
+	switched := wasAgent != "" && j.Agent != wasAgent
+	return applied{
+		fits:    true,
+		settled: !j.Ended && ((live && !wasLive) || (wasWorking && !j.Working) || switched),
+		ended:   j.Ended,
+	}
+}
+
+// InOrder runs work off the caller's goroutine, after the work given
+// before it has returned: the requests that change the chat reach the host
+// in the order the user made them.
+func (s *SessionState) InOrder(work func()) {
+	s.orderMu.Lock()
+	s.ordered = append(s.ordered, work)
+	if s.ordering {
+		s.orderMu.Unlock()
+		return
+	}
+	s.ordering = true
+	s.orderMu.Unlock()
+	go func() {
+		for {
+			s.orderMu.Lock()
+			if len(s.ordered) == 0 {
+				s.ordering = false
+				s.orderMu.Unlock()
 				return
 			}
+			next := s.ordered[0]
+			s.ordered = s.ordered[1:]
+			s.orderMu.Unlock()
+			next()
 		}
-		id := env.ItemID
-		if id == "" {
-			id = "assistant-stream"
-		}
-		it := &ChatItem{
-			ID:        id,
-			Kind:      ItemAssistant,
-			Streaming: true,
-		}
-		it.appendDelta(chunk)
-		s.Items = append(s.Items, it)
-	}
+	}()
 }
 
-func (it *ChatItem) appendDelta(chunk string) {
-	if !it.textDirty && it.Text != "" {
-		it.textBuf.Reset()
-		it.textBuf.WriteString(it.Text)
-	}
-	it.textBuf.WriteString(chunk)
-	it.textDirty = true
+// SetAgents takes the agents the host can run a chat with.
+func (s *SessionState) SetAgents(agents []orcarpc.RegisteredAgent) {
+	agents = slices.Clone(agents)
+	s.mu.Lock()
+	s.agents = agents
+	s.mu.Unlock()
 }
 
-func (it *ChatItem) flushText() {
-	if !it.textDirty {
-		return
-	}
-	it.Text = it.textBuf.String()
-	it.textDirty = false
-}
-
-// ApplyAvailabilityEvent reduces an `agentSession.subscribeAvailability` event.
+// ApplyAvailabilityEvent reads a frame of `agentSession.subscribeAvailability`.
+// An entry that does not say whether its agent can run changes nothing: it
+// would hide what `agentSession.agents` told of the agent.
 func (s *SessionState) ApplyAvailabilityEvent(raw json.RawMessage) {
-	var env struct {
+	var frame struct {
 		Agents []orcarpc.RegisteredAgent `json:"agents"`
 	}
-	if json.Unmarshal(raw, &env) == nil && len(env.Agents) > 0 {
+	if json.Unmarshal(raw, &frame) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var agents []orcarpc.RegisteredAgent
+	for i := range frame.Agents {
+		told := &frame.Agents[i]
+		if told.Available == nil {
+			continue
+		}
+		if agents == nil {
+			agents = slices.Clone(s.agents)
+		}
+		at := slices.IndexFunc(agents, func(a orcarpc.RegisteredAgent) bool { return a.Key() == told.Key() })
+		if at < 0 {
+			agents = append(agents, *told)
+		} else {
+			agents[at] = *told
+		}
+	}
+	if agents != nil {
+		s.agents = agents
+	}
+}
+
+// Agent is the agent the chat runs now: the one it was opened with, until
+// the host tells of a switch.
+func (s *SessionState) Agent() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agentInForce()
+}
+
+// agentInForce reads the running agent off the stream, which tells of a
+// switch as it happens, before the options, which are read afterwards.
+// The caller holds mu.
+func (s *SessionState) agentInForce() string {
+	switch {
+	case s.journal.Agent != "":
+		return s.journal.Agent
+	case s.options != nil && s.options.Agent != "":
+		return s.options.Agent
+	}
+	return s.AgentID
+}
+
+// SetOptions takes the models and picks the host reports for the chat.
+func (s *SessionState) SetOptions(o *orcarpc.ChatSessionOptions) {
+	if o == nil {
+		return
+	}
+	s.mu.Lock()
+	s.options = o
+	// Options read before a switch the stream already told of are behind it.
+	if j := s.journal.Agent; o.Agent == "" || j == "" || o.Agent == j {
+		s.staged = o.Current.StagedTarget
+	}
+	s.mu.Unlock()
+}
+
+// TargetPicked ends a pick of the agent the chat switches to (OnPickTarget).
+// staged is the pick as the host keeps it, nil once it holds none. reason
+// says why the host refused, which leaves what was staged as it was.
+func (s *SessionState) TargetPicked(staged *orcarpc.ChatTarget, reason string) {
+	s.mu.Lock()
+	s.targetErr = reason
+	if reason == "" {
+		s.staged = staged
+	}
+	s.mu.Unlock()
+}
+
+// Fail shows why the host refused a change, above the composer.
+func (s *SessionState) Fail(reason string) {
+	s.mu.Lock()
+	s.notice = reason
+	s.mu.Unlock()
+}
+
+// SendFailed says the message never reached the host: the next build puts
+// it back in the composer under reason.
+func (s *SessionState) SendFailed(reason string) {
+	s.mu.Lock()
+	s.restore, s.sending = s.sending, nil
+	s.notice = reason
+	s.mu.Unlock()
+}
+
+// SendReplied takes the outcome of the send request. The host's refusal
+// puts the message back as not sent. Any other failure, as a reply that
+// never came, puts it back unconfirmed: the journal tells whether the host
+// took it.
+func (s *SessionState) SendReplied(err error) {
+	var refused *orcarpc.RPCError
+	switch {
+	case err == nil:
 		s.mu.Lock()
-		s.Available = env.Agents
+		s.sending = nil
+		s.mu.Unlock()
+	case errors.As(err, &refused):
+		reason := refused.Message
+		if reason == "" {
+			reason = "the host refused it"
+		}
+		s.SendFailed("Message not sent: " + reason)
+	default:
+		s.mu.Lock()
+		if s.sending != nil {
+			s.sending.unconfirmed = true
+		}
+		s.restore, s.sending = s.sending, nil
+		s.notice = sendUnconfirmed
 		s.mu.Unlock()
 	}
 }
 
-func (s *SessionState) SetToolDetail(itemID, output string) {
+// OldestCursor is where rows older than those held are read before; it
+// reports false when there are none to read.
+func (s *SessionState) OldestCursor() (orcarpc.ChatCursor, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, it := range s.Items {
-		if it.ID == itemID {
-			it.ToolOutput = output
-			it.DetailLoaded = true
-			return
-		}
+	if !s.journal.HasOlder {
+		return orcarpc.ChatCursor{}, false
 	}
+	return s.journal.Oldest()
 }
 
-func (s *SessionState) SnapshotItems() []*ChatItem {
+// OlderLoaded ends the read OnLoadOlder asked for; page is nil when there
+// was nothing to read or the read failed with reason.
+func (s *SessionState) OlderLoaded(page *orcarpc.ChatPage, reason string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]*ChatItem, len(s.Items))
-	for i, it := range s.Items {
-		it.flushText()
-		out[i] = it
+	s.loadingOlder, s.olderErr = false, reason
+	if page != nil {
+		s.journal.MergeOlder(page)
 	}
-	return out
+	s.mu.Unlock()
 }
 
-func (s *SessionState) upsertLocked(item *ChatItem) {
-	for i, existing := range s.Items {
-		if existing.ID == item.ID {
-			item.Expanded = existing.Expanded
-			item.DiffState = existing.DiffState
-			s.Items[i] = item
-			return
+// RowLoaded ends a read of a whole row; item is nil when it failed with reason.
+func (s *SessionState) RowLoaded(itemID string, item *orcarpc.ChatItem, reason string) {
+	s.mu.Lock()
+	w := s.work[itemID]
+	w.loading, w.loadErr = false, reason
+	s.work[itemID] = w
+	s.workVersion++
+	if item != nil {
+		s.journal.ReplaceRow(item)
+	}
+	s.mu.Unlock()
+}
+
+// PromptAnswered ends an answer to an approval or a question; reason says
+// why the host refused it, empty when it took it.
+func (s *SessionState) PromptAnswered(itemID, reason string) {
+	s.mu.Lock()
+	w := s.work[itemID]
+	w.answering, w.answerErr = "", reason
+	s.work[itemID] = w
+	s.workVersion++
+	s.mu.Unlock()
+}
+
+func (s *SessionState) setWork(itemID string, change func(w *rowWork)) {
+	s.mu.Lock()
+	w := s.work[itemID]
+	change(&w)
+	s.work[itemID] = w
+	s.workVersion++
+	s.mu.Unlock()
+}
+
+// sync copies what the frame draws out of the shared state, rebuilds the
+// timeline when the journal changed, and puts back a message the host did
+// not take.
+func (s *SessionState) sync(offline bool) {
+	s.mu.Lock()
+	j := &s.journal
+	f := &s.f
+	rebuilt := !f.built || f.version != j.Version
+	if rebuilt {
+		s.tl = buildTimeline(j.Rows())
+		f.version, f.built = j.Version, true
+		s.forget()
+	}
+	restore := s.restore
+	s.restore = nil
+	// The journal answers what the send request did not: a row or a
+	// waiting entry under the message's id means the host took it.
+	took := func(id string) bool {
+		return s.tl.byID[id] != nil || slices.ContainsFunc(j.Queued, func(q orcarpc.ChatQueuedMessage) bool { return q.MessageID == id })
+	}
+	landed := s.pending != nil && rebuilt && took(s.pending.id)
+	if restore != nil && restore.unconfirmed && took(restore.id) {
+		restore, landed = nil, true
+	}
+	if landed && s.notice == sendUnconfirmed {
+		s.notice = ""
+	}
+	f.link = s.link
+	// A stream that broke may have missed the end of the turn.
+	f.working = j.Working && s.link == linkLive && !offline
+	f.hasOlder = j.HasOlder
+	f.ended = j.Ended
+	f.endReason = j.EndReason
+	f.queued = j.Queued
+	f.agents = s.agents
+	f.agentID = s.agentInForce()
+	f.options = s.options
+	if o := f.options; o != nil && o.Agent != "" && o.Agent != f.agentID {
+		// Read for the agent the chat ran before: the new one's are on their way.
+		f.options = nil
+	}
+	f.staged = s.staged
+	f.targetErr = s.targetErr
+	f.sending = s.sending
+	f.notice = s.notice
+	f.loadingOlder = s.loadingOlder
+	f.olderErr = s.olderErr
+	if f.work == nil || f.workVersion != s.workVersion {
+		f.work = make(map[string]rowWork, len(s.work))
+		for id, w := range s.work {
+			f.work[id] = w
+		}
+		f.workVersion = s.workVersion
+	}
+	s.mu.Unlock()
+
+	f.agent = findAgent(f.agents, f.agentID)
+	f.next = f.agent
+	if f.staged != nil {
+		f.next = findAgent(f.agents, f.staged.Agent)
+	}
+	f.reachable = !offline && f.link == linkLive && !f.ended
+	f.canSend = f.reachable && (f.next == nil || f.next.Runnable())
+	f.takesFiles = f.canSend && f.next != nil && f.next.Capabilities.Attachments
+	if id := s.promptFocus; id != "" && rebuilt {
+		if it := s.tl.byID[id]; it == nil || promptState(&it.Body) != "pending" {
+			s.promptFocus, s.focusComposer = "", true
 		}
 	}
-	s.Items = append(s.Items, item)
-}
-
-type wireChatItem struct {
-	ID             string   `json:"id"`
-	TurnID         string   `json:"turnId,omitempty"`
-	Kind           string   `json:"kind"`
-	Role           string   `json:"role,omitempty"`
-	Title          string   `json:"title,omitempty"`
-	Text           string   `json:"text,omitempty"`
-	Streaming      bool     `json:"streaming,omitempty"`
-	ToolName       string   `json:"toolName,omitempty"`
-	ToolStatus     string   `json:"toolStatus,omitempty"`
-	ToolOutput     string   `json:"toolOutput,omitempty"`
-	DiffFilePath   string   `json:"diffFilePath,omitempty"`
-	DiffOld        string   `json:"diffOld,omitempty"`
-	DiffNew        string   `json:"diffNew,omitempty"`
-	SubAgentID     string   `json:"subAgentId,omitempty"`
-	SubAgentStatus string   `json:"subAgentStatus,omitempty"`
-	RequestID      string   `json:"requestId,omitempty"`
-	Options        []string `json:"options,omitempty"`
-}
-
-func (w wireChatItem) toModel() *ChatItem {
-	k := ItemKind(w.Kind)
-	if k == "" {
-		switch w.Role {
-		case "user":
-			k = ItemUser
-		default:
-			k = ItemAssistant
+	if p := s.pending; p != nil && landed {
+		// Only the composer the message was put back into is taken back:
+		// one edited since belongs to the user.
+		if s.composer.String() == p.full && len(s.attachments) == p.total {
+			s.composer.Set(p.rest)
+			s.caretToEnd = true
+			s.attachments = s.attachments[p.files:]
+		}
+		s.pending = nil
+	}
+	if restore != nil {
+		text, rest := restore.text, ""
+		if typed := s.composer.String(); strings.TrimSpace(typed) != "" {
+			text, rest = text+"\n"+typed, typed
+		}
+		s.composer.Set(text)
+		s.caretToEnd = true
+		s.attachments = append(restore.attachments, s.attachments...)
+		s.pending = nil
+		if restore.unconfirmed {
+			s.pending = &unconfirmedDraft{
+				id: restore.id, full: text, rest: rest,
+				files: len(restore.attachments), total: len(s.attachments),
+			}
 		}
 	}
-	return &ChatItem{
-		ID:             w.ID,
-		TurnID:         w.TurnID,
-		Kind:           k,
-		Title:          w.Title,
-		Text:           w.Text,
-		Streaming:      w.Streaming,
-		ToolName:       w.ToolName,
-		ToolStatus:     w.ToolStatus,
-		ToolOutput:     w.ToolOutput,
-		DiffFilePath:   w.DiffFilePath,
-		DiffOld:        w.DiffOld,
-		DiffNew:        w.DiffNew,
-		SubAgentID:     w.SubAgentID,
-		SubAgentStatus: w.SubAgentStatus,
-		RequestID:      w.RequestID,
-		Options:        w.Options,
+}
+
+// forget drops what was kept for rows the journal no longer holds.
+func (s *SessionState) forget() {
+	for key := range s.expanded {
+		if s.tl.byID[foldRow(key)] == nil {
+			delete(s.expanded, key)
+		}
+	}
+	for id := range s.drafts {
+		if s.tl.byID[id] == nil {
+			delete(s.drafts, id)
+		}
+	}
+	for id := range s.derived {
+		if s.tl.byID[id] == nil {
+			delete(s.derived, id)
+		}
+	}
+}
+
+// open reports whether the fold of row id shows its content.
+func (s *SessionState) open(id string, byDefault bool) bool {
+	if v, ok := s.expanded[id]; ok {
+		return v
+	}
+	return byDefault
+}
+
+// toggle flips a fold. The list keeps its place, so that the line clicked
+// stays under the pointer in a chat that follows its end.
+func (s *SessionState) toggle(id string, byDefault bool) {
+	s.expanded[id] = !s.open(id, byDefault)
+	s.list.HoldPlace()
+}
+
+// drafting reports whether the composer holds a message.
+func (s *SessionState) drafting() bool {
+	return len(s.attachments) > 0 || strings.TrimSpace(s.composer.String()) != ""
+}
+
+// submit hands the composer's message to OnSend and reports whether it
+// did; the caller then clears the composer.
+func (s *SessionState) submit(text string, cb Callbacks) bool {
+	text = strings.TrimSpace(text)
+	if (text == "" && len(s.attachments) == 0) || !s.f.canSend || s.f.sending != nil || cb.OnSend == nil {
+		return false
+	}
+	d := &draft{id: orcarpc.NewChatMessageID(), text: text, attachments: s.attachments}
+	s.attachments, s.pending = nil, nil
+	s.mu.Lock()
+	s.sending, s.notice = d, ""
+	s.mu.Unlock()
+	s.f.sending, s.f.notice = d, ""
+	cb.OnSend(s.SessionID, d.id, d.text, d.attachments)
+	return true
+}
+
+// loadOlder asks for the rows before those held; OlderLoaded ends the read.
+func (s *SessionState) loadOlder(cb Callbacks) {
+	s.mu.Lock()
+	s.loadingOlder, s.olderErr = true, ""
+	s.mu.Unlock()
+	s.f.loadingOlder, s.f.olderErr = true, ""
+	cb.OnLoadOlder(s.SessionID)
+}
+
+func (s *SessionState) clearNotice() {
+	s.mu.Lock()
+	s.notice = ""
+	s.mu.Unlock()
+	s.f.notice = ""
+}
+
+func (s *SessionState) clearTargetErr() {
+	s.mu.Lock()
+	s.targetErr = ""
+	s.mu.Unlock()
+	s.f.targetErr = ""
+}
+
+// findAgent is what the host says of the agent id, nil when it does not
+// list it.
+func findAgent(agents []orcarpc.RegisteredAgent, id string) *orcarpc.RegisteredAgent {
+	for i := range agents {
+		if agents[i].Key() == id {
+			return &agents[i]
+		}
+	}
+	return nil
+}
+
+// agentLabel names the agent id for reading.
+func (s *SessionState) agentLabel(id string) string {
+	if a := findAgent(s.f.agents, id); a != nil {
+		return a.Label()
+	}
+	if id == "" {
+		return "the agent"
+	}
+	return strings.ToUpper(id[:1]) + id[1:]
+}
+
+// pickTarget asks the host to stage the agent the chat switches to with
+// its next message, or with nil to drop the staged pick. The host's answer
+// comes with TargetPicked.
+func (s *SessionState) pickTarget(target *orcarpc.ChatTarget, cb Callbacks) {
+	s.clearTargetErr()
+	if cb.OnPickTarget != nil {
+		cb.OnPickTarget(s.SessionID, target)
+	}
+}
+
+// pick stores a choice of the options bar at once and sends it to the host,
+// which answers with the choices in force.
+func (s *SessionState) pick(key, value string, cb Callbacks) {
+	s.mu.Lock()
+	if s.options != nil {
+		next := *s.options
+		switch key {
+		case "model":
+			next.Current.Model = value
+		case "effort":
+			next.Current.Effort = value
+		case "fastMode":
+			next.Current.FastMode = value == "true"
+		case "permissionMode":
+			next.Current.PermissionMode = value
+		}
+		s.options = &next
+		s.f.options = &next
+	}
+	s.notice = ""
+	s.mu.Unlock()
+	s.f.notice = ""
+	if cb.OnSetOption != nil {
+		cb.OnSetOption(s.SessionID, key, value)
 	}
 }

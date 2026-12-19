@@ -32,6 +32,9 @@ type RenderCallbacks struct {
 	OnChanged  func()
 	Agent      func(Tab) string
 	Shell      func(Tab) string
+	// ContinueInChat returns what hands a terminal tab's agent conversation to
+	// a chat, or nil for a tab that has no such hand-off.
+	ContinueInChat func(Tab) func()
 }
 
 // Render builds the recursive split-tree UI.
@@ -116,6 +119,11 @@ func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks, d
 		Fill().
 		Background(cb.Palette.BgPanel)
 	box.PopoverMenu(func(menu *ui.Menu) {
+		if i := leaf.ActiveTab; cb.ContinueInChat != nil && i >= 0 && i < len(leaf.Tabs) {
+			if handOff := cb.ContinueInChat(leaf.Tabs[i]); handOff != nil && menu.Item("Continue in chat").Chosen() {
+				handOff()
+			}
+		}
 		if menu.Item("Copy ID").Chosen() {
 			c.WriteClipboard(leaf.CopyID())
 		}
