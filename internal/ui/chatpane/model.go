@@ -110,6 +110,20 @@ type SessionState struct {
 	// caretToEnd asks the composer to put its caret after a message that
 	// was put back.
 	caretToEnd bool
+	// primaryPresses is which press in a row the composer's round button
+	// last took: 2 for the second of a double click.
+	primaryPresses int
+	// copied is the message last copied, which says so until copiedUntil.
+	copied      string
+	copiedUntil time.Time
+	// focusFree says the keyboard focus is in the pane or nowhere, where
+	// an approval that appears may take it.
+	focusFree bool
+	// promptFocus is the open approval that holds the keyboard focus. Once
+	// it is answered, focusComposer hands the focus on to the composer
+	// rather than leave it nowhere.
+	promptFocus   string
+	focusComposer bool
 	// pending is the message waiting for the journal to say whether the
 	// host took it.
 	pending *unconfirmedDraft
@@ -161,6 +175,8 @@ type frame struct {
 	workVersion  uint64
 	// canSend says the host can take a message now.
 	canSend bool
+	// takesFiles says files dropped on the pane ride the next message.
+	takesFiles bool
 }
 
 func NewSessionState(sessionID, worktreeID, agentID string) *SessionState {
@@ -543,6 +559,12 @@ func (s *SessionState) sync(offline bool) {
 	s.mu.Unlock()
 
 	f.canSend = !offline && f.link == linkLive && !f.ended && (f.agent == nil || f.agent.Runnable())
+	f.takesFiles = f.canSend && f.agent != nil && f.agent.Capabilities.Attachments
+	if id := s.promptFocus; id != "" && rebuilt {
+		if it := s.tl.byID[id]; it == nil || promptState(&it.Body) != "pending" {
+			s.promptFocus, s.focusComposer = "", true
+		}
+	}
 	if p := s.pending; p != nil && landed {
 		// Only the composer the message was put back into is taken back:
 		// one edited since belongs to the user.
@@ -603,6 +625,11 @@ func (s *SessionState) open(id string, byDefault bool) bool {
 func (s *SessionState) toggle(id string, byDefault bool) {
 	s.expanded[id] = !s.open(id, byDefault)
 	s.list.HoldPlace()
+}
+
+// drafting reports whether the composer holds a message.
+func (s *SessionState) drafting() bool {
+	return len(s.attachments) > 0 || strings.TrimSpace(s.composer.String()) != ""
 }
 
 // submit hands the composer's message to OnSend and reports whether it

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
-	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -164,23 +163,55 @@ func (s *SessionState) attach(files ...PendingAttachment) {
 	s.attachments = append(s.attachments, files[:min(room, len(files))]...)
 }
 
+// attachPaths adds the files at paths, as dropped on the pane or pasted.
+func (s *SessionState) attachPaths(paths []string) {
+	for _, path := range paths {
+		s.attach(PendingAttachment{Name: filepath.Base(path), Path: path})
+	}
+}
+
+// dropTransition fades the drop target in and out, as a popup does.
+var dropTransition = ui.ElementTransition{
+	Duration:     theme.PopupTransition.Duration,
+	Ease:         theme.PopupTransition.Ease,
+	ExitDuration: theme.PopupTransition.ExitDuration,
+	ExitEase:     theme.PopupTransition.ExitEase,
+	Colors:       true,
+	Enter:        &ui.Motion{},
+	Exit:         &ui.Motion{},
+}
+
+// renderDropTarget covers the pane while files are dragged over it, to
+// say that letting go attaches them.
+func renderDropTarget(c *ui.Context, p theme.Palette) {
+	ui.Column(c.Key("drop")).Absolute().Top(0).Right(0).Bottom(0).Left(0).Padding(theme.Space6).
+		AlignItems(ui.Center).Justify(ui.Center).Background(p.BgPanel.Alpha(0.8)).
+		PassThrough().Transition(dropTransition).Children(func() {
+		ui.Column(c).MaxWidth(360).Padding(theme.Space5, theme.Space7).Gap(theme.Space2).AlignItems(ui.Center).
+			Radius(theme.RadiusLG).Background(p.BgElevated).Border(1, p.BorderStrong).BorderStyle(ui.BorderDashed).
+			Children(func() {
+				ui.Row(c).Size(theme.ControlLG, theme.ControlLG).Radius(theme.RadiusPill).Background(p.FillSecondary).
+					AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					ui.Icon(c, icons.Paperclip).Size(16, 16).TextColor(p.TextPrimary)
+				})
+				ui.Text(c, "Drop to attach to this chat").FontSize(theme.FontBase).FontWeight(theme.WeightMedium).
+					TextColor(p.TextPrimary).TextAlign(ui.Center)
+				ui.Text(c, "Files are added to your message as paths the agent can read.").FontSize(theme.FontSM).
+					TextColor(p.TextMuted).TextAlign(ui.Center).Balance()
+			})
+	})
+}
+
 func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) {
 	p := cb.Palette
 	f := &s.f
-	takesFiles := f.canSend && f.agent != nil && f.agent.Capabilities.Attachments
 
 	// The notices and chips above come and go: keys keep the card and its
-	// field, with their focus and text, the same elements.
+	// field, with their focus and text, the same elements. Its edge stays
+	// as it is with the focus in it: the caret says where the keys go.
 	card := ui.Column(c.Key("composer")).FillWidth().Padding(10, 12, 8, 12).Gap(6).Radius(theme.RadiusXL).
-		Background(p.BgElevated).Transition(theme.FieldTransition)
+		Background(p.BgElevated)
 	p.Elevate(card, theme.ElevationCard)
-	if takesFiles {
-		for _, path := range card.DroppedFiles() {
-			s.attach(PendingAttachment{Name: filepath.Base(path), Path: path})
-		}
-	}
-
-	focused := false
 	card.Children(func() {
 		if len(s.attachments) > 0 {
 			ui.Row(c).FillWidth().Gap(6).Wrap().Children(func() {
@@ -197,7 +228,7 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) {
 			})
 		}
 
-		placeholder := "Ask " + agentName(s) + "…"
+		placeholder := "Ask anything"
 		if f.working {
 			placeholder = "Send a message to run after this turn…"
 		}
@@ -216,16 +247,14 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) {
 				}
 				return true
 			})
-		if takesFiles {
+		if f.takesFiles {
 			field.OnPaste(func(text string) bool {
 				if text != "" {
 					return false
 				}
 				data := svc.ReadClipboardData(transfer.FileList, transfer.PNG)
 				if files, _ := data.Files(); len(files) > 0 {
-					for _, path := range files {
-						s.attach(PendingAttachment{Name: filepath.Base(path), Path: path})
-					}
+					s.attachPaths(files)
 					return true
 				}
 				picture, err := data.Read(transfer.PNG)
@@ -244,44 +273,78 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) {
 			s.caretToEnd = false
 			field.SetTextSelection(math.MaxInt, math.MaxInt)
 		}
-		focused = field.Focused()
+		if s.focusComposer {
+			s.focusComposer = false
+			field.Focus()
+		}
 		if field.Changed() && f.notice != "" {
 			s.clearNotice()
 		}
 
-		ui.Row(c.Key("actions")).FillWidth().Gap(4).Children(func() {
-			renderOptions(c, s, cb)
+		actions := ui.Row(c.Key("actions")).FillWidth().Gap(4)
+		// The bar's width is the pane's to give, whatever it holds; before
+		// its first layout it is taken to have room.
+		w := actions.LayoutBounds().W
+		bar := optionBar{p: p, enabled: f.canSend, compact: w > 0 && w < compactBarWidth}
+		actions.Children(func() {
+			renderModeOptions(c, s, bar, cb)
 			ui.Box(c.Key("gap")).Grow(1)
-			empty := strings.TrimSpace(s.composer.String()) == "" && len(s.attachments) == 0
-			if f.working && empty {
-				if uikit.Button(c.Key("stop"), "Stop", p, uikit.ButtonProps{
-					Size:    theme.SizeSM,
-					Icon:    icons.StopSquare,
-					Hotkey:  "esc",
-					Tooltip: "Stop the agent",
-				}).Clicked() && cb.OnStop != nil {
-					cb.OnStop(s.SessionID)
-				}
-				return
-			}
-			if uikit.Button(c.Key("send"), "Send", p, uikit.ButtonProps{
-				Variant:  uikit.BtnPrimary,
-				Size:     theme.SizeSM,
-				Icon:     icons.ArrowUp,
-				Disabled: empty || !f.canSend,
-				Loading:  f.sending != nil,
-			}).Clicked() && s.submit(s.composer.String(), cb) {
-				s.composer.Set("")
-			}
+			renderModelOptions(c, s, bar, cb)
+			// The filled circle is its own edge: it stands a little apart.
+			ui.Box(c.Key("apart")).Width(2)
+			renderPrimaryAction(c, s, cb)
 		})
 	})
-	// The edge always takes its pixel, so showing it moves nothing.
-	switch {
-	case takesFiles && card.FileDragOver():
-		card.Border(1, p.Accent).Shadow(0, 0, 0, 2, p.AccentSoft)
-	case focused:
-		card.Border(1, p.BorderFocus).Shadow(0, 0, 0, 2, p.AccentSoft)
-	default:
-		card.Border(1, ui.RGBA(0, 0, 0, 0))
+}
+
+// renderPrimaryAction is the composer's round button: Send, or Stop while
+// the agent works and there is nothing to send.
+func renderPrimaryAction(c *ui.Context, s *SessionState, cb Callbacks) {
+	p := cb.Palette
+	f := &s.f
+	stops := f.working && !s.drafting()
+	props := uikit.ButtonProps{
+		Variant:  uikit.BtnPrimary,
+		Icon:     icons.ArrowUp,
+		Label:    "Send",
+		Tooltip:  "Send (Enter)",
+		Disabled: !s.drafting() || !f.canSend,
+		Loading:  f.sending != nil,
+	}
+	if stops {
+		props = uikit.ButtonProps{Variant: uikit.BtnFilled, Icon: icons.ChatStop, Label: "Stop", Tooltip: "Stop the agent (Esc)"}
+	}
+	// A press leaves the focus in the message being written.
+	action := uikit.Button(c.Key("primary"), "", p, props).
+		Width(theme.ControlMD).PaddingLeft(0).PaddingRight(0).Radius(theme.RadiusPill).Shrink(0).KeepFocus()
+	if stops {
+		action.KeyShortcuts(0, ui.KeyEscape)
+		// A step above the filled button's own fill, to read on the card.
+		if action.Hovered() || action.Focused() {
+			action.Background(p.Fill)
+		} else {
+			action.Background(p.FillSecondary)
+		}
+	}
+	action.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerDown {
+			s.primaryPresses = ev.Clicks
+		}
+	})
+	if !action.Clicked() {
+		return
+	}
+	presses := s.primaryPresses
+	s.primaryPresses = 0
+	if !stops {
+		if s.submit(s.composer.String(), cb) {
+			s.composer.Set("")
+		}
+		return
+	}
+	// The second press of a double click on Send lands on Stop: it must
+	// not stop the turn the first one started.
+	if cb.OnStop != nil && presses < 2 {
+		cb.OnStop(s.SessionID)
 	}
 }

@@ -2,6 +2,7 @@ package chatpane
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -63,10 +64,44 @@ func renderApproval(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, cb Cal
 
 	w := s.f.work[it.ItemID]
 	busy := w.answering != ""
-	ui.Column(c).FillWidth().PaddingY(6).Children(func() {
-		ui.Column(c).FillWidth().Padding(12, 14).Gap(10).Radius(theme.RadiusLG).
-			Background(p.BgSurface).Border(1, p.WarningBorder).Children(func() {
-			promptHeader(c, s, it, icons.ChatApproval, p.Warning, title, body.ToolName, busy, cb)
+	// The answer Enter gives is the first option that allows.
+	primary := slices.IndexFunc(body.Options, func(o orcarpc.ChatOption) bool {
+		return !strings.HasPrefix(o.Intent, "reject")
+	})
+	answer := func(o *orcarpc.ChatOption) {
+		if cb.OnApprove != nil {
+			s.beginAnswer(it.ItemID, o.ID)
+			cb.OnApprove(s.SessionID, it.ItemID, it.Revision, o.ID)
+		}
+	}
+	// The card takes the focus from a click on it without being a stop of
+	// Tab: Enter and Escape answer wherever in it the focus is.
+	card := ui.Column(c).FillWidth().PaddingY(4).Gap(rowGap).TabStop(false).FocusRing(false).Label(title)
+	switch within := card.FocusWithin(); {
+	case within:
+		s.promptFocus = it.ItemID
+	case s.promptFocus == it.ItemID:
+		s.promptFocus = ""
+	}
+	if !busy {
+		if primary >= 0 && card.Shortcut(0, ui.KeyEnter) {
+			answer(&body.Options[primary])
+		}
+		if card.Shortcut(0, ui.KeyEscape) {
+			s.dismissPrompt(it, cb)
+		}
+	}
+	card.Children(func() {
+		ui.Row(c).FillWidth().Gap(rowGap).AlignItems(ui.Start).Children(func() {
+			ui.Icon(c, icons.ChatApproval).Size(rowGlyph, rowGlyph).MarginTop(5).TextColor(p.TextMuted).Shrink(0)
+			ui.Text(c, title).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).LineHeight(1.5).
+				TextColor(p.TextPrimary).MaxLines(2).Grow(1).MinWidth(0).PaddingY(2)
+			dismissButton(c, s, it, busy, cb)
+		})
+		ui.Column(c).FillWidth().PaddingLeft(rowIndent).Gap(rowGap).Children(func() {
+			if body.ToolName != "" {
+				ui.Text(c, body.ToolName).Font("monospace").FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
+			}
 			if detail := strings.TrimSpace(body.Detail); detail != "" {
 				ui.Scroll(c).FillWidth().MaxHeight(220).Radius(theme.RadiusSM).
 					Background(p.FillQuaternary).Border(1, p.BorderSubtle).Children(func() {
@@ -74,24 +109,44 @@ func renderApproval(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, cb Cal
 						TextColor(p.TextSecondary).Padding(8, 10).Selectable()
 				})
 			}
-			ui.Row(c).FillWidth().Gap(8).Wrap().Children(func() {
-				primary := false
-				for _, o := range body.Options {
-					variant := uikit.BtnDefault
+			ui.Row(c).FillWidth().PaddingTop(2).Gap(rowGap).Wrap().Children(func() {
+				option := func(i int) {
+					o := &body.Options[i]
+					variant := uikit.BtnFilled
 					switch {
+					case i == primary:
+						variant = uikit.BtnPrimary
 					case strings.HasPrefix(o.Intent, "reject"):
 						variant = uikit.BtnGhost
-					case !primary:
-						variant, primary = uikit.BtnPrimary, true
 					}
-					if uikit.Button(c.Key(o.ID), o.Label, p, uikit.ButtonProps{
+					btn := uikit.Button(c.Key(o.ID), o.Label, p, uikit.ButtonProps{
 						Variant:  variant,
 						Size:     theme.SizeSM,
 						Disabled: busy && w.answering != o.ID,
 						Loading:  w.answering == o.ID,
-					}).Clicked() && cb.OnApprove != nil {
-						s.beginAnswer(it.ItemID, o.ID)
-						cb.OnApprove(s.SessionID, it.ItemID, it.Revision, o.ID)
+					})
+					if i == primary {
+						// Keys typed into a message being written must not
+						// press an answer.
+						if s.focusFree && !s.drafting() {
+							btn.AutoFocus()
+						}
+						// Given the focus rather than tabbed to, it gets no
+						// ring of its own to say that Enter presses it.
+						if btn.Focused() && !btn.FocusVisible() {
+							btn.Shadow(0, 0, 0, 2, p.AccentSoft)
+						}
+					}
+					if btn.Clicked() {
+						answer(o)
+					}
+				}
+				if primary >= 0 {
+					option(primary)
+				}
+				for i := range body.Options {
+					if i != primary {
+						option(i)
 					}
 				}
 			})
@@ -100,27 +155,22 @@ func renderApproval(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, cb Cal
 	})
 }
 
-// promptHeader is the title line of an open prompt, with its dismiss button.
-func promptHeader(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, glyph *ui.SVG, ink ui.Color, title, caption string, busy bool, cb Callbacks) {
-	p := cb.Palette
-	ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Start).Children(func() {
-		ui.Icon(c, glyph).Size(16, 16).MarginTop(2).TextColor(ink).Shrink(0)
-		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-			ui.Text(c, title).FontSize(theme.FontBase + 0.5).FontWeight(theme.WeightSemibold).LineHeight(1.35).
-				TextColor(p.TextPrimary).MaxLines(3)
-			if caption != "" {
-				ui.Text(c, caption).Font("monospace").FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).SingleLine()
-			}
-		})
-		if uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{
-			Size:     theme.SizeSM,
-			Title:    "Dismiss",
-			Disabled: busy,
-		}).Clicked() && cb.OnDismissPrompt != nil {
-			s.beginAnswer(it.ItemID, answerDismiss)
-			cb.OnDismissPrompt(s.SessionID, it.ItemID, it.Revision)
-		}
-	})
+// dismissButton closes an open prompt without an answer.
+func dismissButton(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, busy bool, cb Callbacks) {
+	if uikit.ActionIcon(c, icons.Close, cb.Palette, uikit.ActionIconProps{
+		Size:     theme.SizeSM,
+		Title:    "Dismiss",
+		Disabled: busy,
+	}).Clicked() {
+		s.dismissPrompt(it, cb)
+	}
+}
+
+func (s *SessionState) dismissPrompt(it *orcarpc.ChatItem, cb Callbacks) {
+	if cb.OnDismissPrompt != nil {
+		s.beginAnswer(it.ItemID, answerDismiss)
+		cb.OnDismissPrompt(s.SessionID, it.ItemID, it.Revision)
+	}
 }
 
 func promptError(c *ui.Context, reason string, p theme.Palette) {
@@ -132,10 +182,10 @@ func promptError(c *ui.Context, reason string, p theme.Palette) {
 // promptReceipt is the line a settled prompt leaves: what was asked and
 // what was chosen.
 func promptReceipt(c *ui.Context, glyph *ui.SVG, asked, chosen string, ink ui.Color, p theme.Palette) {
-	ui.Row(c).FillWidth().PaddingX(6).PaddingY(5).Gap(8).Children(func() {
-		ui.Icon(c, glyph).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-		ui.Text(c, asked).FontSize(theme.FontSM + 0.5).TextColor(p.TextMuted).SingleLine().Shrink(1).MinWidth(0)
-		ui.Text(c, chosen).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).TextColor(ink).
+	ui.Row(c).FillWidth().MinHeight(theme.ControlXS).PaddingY(1).Gap(rowGap).Children(func() {
+		ui.Icon(c, glyph).Size(rowGlyph, rowGlyph).TextColor(p.TextMuted).Shrink(0)
+		ui.Text(c, asked).FontSize(theme.FontBase).TextColor(p.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, chosen).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(ink).
 			SingleLine().Shrink(0)
 	})
 }
@@ -242,7 +292,12 @@ func renderQuestion(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, cb Cal
 	ui.Column(c).FillWidth().PaddingY(6).Children(func() {
 		ui.Column(c).FillWidth().Padding(12, 14).Gap(12).Radius(theme.RadiusLG).
 			Background(p.BgSurface).Border(1, p.InfoBorder).Children(func() {
-			promptHeader(c, s, it, icons.ChatQuestion, p.Info, title, "", busy, cb)
+			ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Start).Children(func() {
+				ui.Icon(c, icons.ChatQuestion).Size(16, 16).MarginTop(2).TextColor(p.Info).Shrink(0)
+				ui.Text(c, title).FontSize(theme.FontBase + 0.5).FontWeight(theme.WeightSemibold).LineHeight(1.35).
+					TextColor(p.TextPrimary).MaxLines(3).Grow(1).MinWidth(0)
+				dismissButton(c, s, it, busy, cb)
+			})
 			complete := true
 			for i := range questions {
 				q := &questions[i]
@@ -290,8 +345,8 @@ func renderQuestionPart(c *ui.Context, q *orcarpc.ChatQuestion, a *answerDraft, 
 		if q.MultiSelect && len(q.Options) > 0 {
 			ui.Text(c, "Choose any that apply").FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).SingleLine()
 		}
-		for _, o := range q.Options {
-			if choiceRow(c.Key(o.ID), o, slices.Contains(a.picked, o.ID), q.MultiSelect, busy, p).Clicked() {
+		for i, o := range q.Options {
+			if choiceTile(c.Key(o.ID), o, i, slices.Contains(a.picked, o.ID), busy, p).Clicked() {
 				a.choose(o.ID, q.MultiSelect)
 			}
 		}
@@ -317,43 +372,52 @@ func renderQuestionPart(c *ui.Context, q *orcarpc.ChatQuestion, a *answerDraft, 
 	})
 }
 
-// choiceRow is one offered answer: a radio row, or a check row when
-// several may be chosen.
-func choiceRow(c *ui.Context, o orcarpc.ChatOption, selected, multi, disabled bool, p theme.Palette) ui.Element {
-	row := ui.ButtonBase(c).FillWidth().MinHeight(34).Padding(7, 10).Radius(theme.RadiusMD).Justify(ui.Start).
+// choiceTile is the n-th offered answer: a tinted tile led by its letter,
+// which a check and a ring replace once it is chosen.
+func choiceTile(c *ui.Context, o orcarpc.ChatOption, n int, selected, disabled bool, p theme.Palette) ui.Element {
+	tile := ui.ButtonBase(c).FillWidth().Padding(theme.Space2, theme.Space3).Radius(theme.RadiusMD).Justify(ui.Start).
 		Label(o.Label).Checked(selected).Disabled(disabled).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-	fill, edge := ui.Transparent, p.BorderSubtle
 	switch {
 	case selected:
-		fill, edge = p.AccentSoft, p.Accent
-	case row.Hovered() || row.Focused():
-		fill, edge = p.FillTertiary, p.Border
+		// The ring is drawn inside, so that choosing moves nothing.
+		tile.Background(p.AccentSoft).InsetShadow(0, 0, 0, 1.5, p.Accent)
+	case tile.Hovered() || tile.Focused():
+		tile.Background(p.FillSecondary)
+	default:
+		tile.Background(p.FillTertiary)
 	}
-	row.Background(fill).Border(1, edge)
-	row.Children(func() {
-		ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Start).Children(func() {
-			radius := theme.RadiusPill
-			if multi {
-				radius = theme.RadiusXS
-			}
-			mark := ui.Row(c).Size(15, 15).MarginTop(2).Radius(radius).Shrink(0).
+	tile.Children(func() {
+		ui.Row(c).FillWidth().Gap(theme.Space2).AlignItems(ui.Start).Children(func() {
+			badge := ui.Row(c).Size(theme.ControlXS, theme.ControlXS).Radius(theme.RadiusSM).Shrink(0).
 				AlignItems(ui.Center).Justify(ui.Center)
 			if selected {
-				mark.Background(p.Accent).Children(func() {
-					ui.Icon(c, icons.Check).Size(10, 10).TextColor(p.BgPanel)
+				badge.Background(p.Accent).Children(func() {
+					ui.Icon(c, icons.Check).Size(13, 13).TextColor(p.BgPanel)
 				})
 			} else {
-				mark.Border(1.5, p.BorderStrong)
+				badge.Background(p.BgElevated).InsetShadow(0, 0, 0, 1, p.Border).Children(func() {
+					ui.Text(c, choiceLetter(n)).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
+						TextColor(p.TextSecondary).SingleLine()
+				})
 			}
-			ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-				ui.Text(c, o.Label).FontSize(theme.FontBase).LineHeight(1.35).TextColor(p.TextPrimary)
+			ui.Column(c).Grow(1).MinWidth(0).MinHeight(theme.ControlXS).Justify(ui.Center).Gap(1).Children(func() {
+				ui.Text(c, o.Label).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).LineHeight(1.35).
+					TextColor(p.TextPrimary)
 				if o.Description != "" {
 					ui.Text(c, o.Description).FontSize(theme.FontSM).LineHeight(1.35).TextColor(p.TextMuted)
 				}
 			})
 		})
 	})
-	return row
+	return tile
+}
+
+// choiceLetter marks the n-th answer: A to Z, then its number.
+func choiceLetter(n int) string {
+	if n < 26 {
+		return string(rune('A' + n))
+	}
+	return strconv.Itoa(n + 1)
 }
 
 // renderAnswers is what a settled question row leaves: each question with
@@ -367,8 +431,8 @@ func renderAnswers(c *ui.Context, questions []orcarpc.ChatQuestion, res *orcarpc
 		promptReceipt(c, icons.ChatQuestion, asked, "Dismissed", p.TextMuted, p)
 		return
 	}
-	ui.Row(c).FillWidth().PaddingX(6).PaddingY(5).Gap(8).AlignItems(ui.Start).Children(func() {
-		ui.Icon(c, icons.ChatQuestion).Size(13, 13).MarginTop(2).TextColor(p.TextMuted).Shrink(0)
+	ui.Row(c).FillWidth().PaddingY(4).Gap(rowGap).AlignItems(ui.Start).Children(func() {
+		ui.Icon(c, icons.ChatQuestion).Size(rowGlyph, rowGlyph).MarginTop(2).TextColor(p.TextMuted).Shrink(0)
 		ui.Column(c).Grow(1).MinWidth(0).Gap(6).Children(func() {
 			for i := range questions {
 				q := &questions[i]
@@ -377,8 +441,8 @@ func renderAnswers(c *ui.Context, questions []orcarpc.ChatQuestion, res *orcarpc
 					if asked == "" {
 						asked = q.Header
 					}
-					ui.Text(c, asked).FontSize(theme.FontSM + 0.5).TextColor(p.TextMuted)
-					ui.Text(c, answerText(q, res)).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).
+					ui.Text(c, asked).FontSize(theme.FontBase).TextColor(p.TextMuted)
+					ui.Text(c, answerText(q, res)).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).
 						TextColor(p.TextSecondary).Selectable()
 				})
 			}

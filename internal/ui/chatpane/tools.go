@@ -362,62 +362,67 @@ func renderTool(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, cb Callbac
 		state = "completed"
 	}
 	failed := state == "failed"
-	open := s.open(it.ItemID, false)
 	diffRows, files := s.toolDiffs(it)
+	kids := s.tl.children[it.ItemID]
+	// A row with nothing under it is a plain line, not a fold.
+	folds := len(files) > 0 || d.input != "" || len(kids) > 0 ||
+		(body.Output != nil && body.Output.Head != "") || (it.Shortened && cb.OnLoadRow != nil)
+	open := folds && s.open(it.ItemID, false)
 
 	verb := sum.verb(state)
 	label := verb
 	if sum.target != "" {
 		label += " " + sum.target
 	}
+	if failed {
+		// Only the glyph's color says so on screen.
+		label += ", failed"
+	}
 	ui.Column(c).FillWidth().PaddingY(1).Children(func() {
-		hdr := foldHeader(c, label, p)
-		hdr.Children(func() {
-			ui.Row(c).FillWidth().Gap(7).Children(func() {
-				ink := p.TextMuted
+		line, lit := rowLine(c, label, folds)
+		line.Children(func() {
+			ui.Row(c).FillWidth().Gap(rowGap).Children(func() {
+				glyphInk := p.TextMuted
 				if failed {
-					ink = p.Danger
+					glyphInk = p.Danger
 				}
 				if state == "running" {
-					uikit.Spinner(c, 13, p.TextMuted)
+					uikit.Spinner(c, rowGlyph, glyphInk)
 				} else {
-					ui.Icon(c, sum.icon()).Size(13, 13).TextColor(ink).Shrink(0)
+					ui.Icon(c, sum.icon()).Size(rowGlyph, rowGlyph).TextColor(glyphInk).Shrink(0)
 				}
 				// A shell call reads as its command alone.
 				if sum.kind != toolShell || sum.target == "" {
-					word := ui.Text(c, verb).FontSize(theme.FontSM + 0.5).SingleLine().Shrink(0).TextColor(p.TextSecondary)
-					if failed {
-						word.TextColor(p.Danger)
+					ui.Text(c, verb).FontSize(theme.FontBase).SingleLine().Shrink(0).
+						TextColor(rowInk(line, "verb", lit, p.TextMuted, p.TextSecondary))
+				}
+				if sum.target != "" {
+					target := ui.Text(c, sum.target).FontSize(theme.FontBase).SingleLine().Shrink(1).MinWidth(0).
+						TextColor(rowInk(line, "target", lit, p.TextSecondary, p.TextPrimary))
+					if sum.code() {
+						target.Font("monospace").FontSize(theme.FontSM)
 					}
-				}
-				target := ui.Text(c, sum.target).FontSize(theme.FontSM + 0.5).TextColor(p.TextMuted).
-					SingleLine().Grow(1).MinWidth(0)
-				if sum.code() {
-					target.Font("monospace").FontSize(theme.FontSM)
-				}
-				if sum.kind == toolShell {
-					target.TextColor(p.TextSecondary)
-				}
-				if sum.path() {
-					target.TruncateStart()
+					if sum.path() {
+						target.TruncateStart()
+					}
 				}
 				diffStat(c, files, p)
 				if code := body.ExitCode; code != nil && *code != 0 {
-					uikit.Tag(c, "exit "+strconv.Itoa(*code), p, uikit.TagProps{Tone: uikit.ToneDanger, Tabular: true})
-				} else if failed {
-					ui.Text(c, "Failed").FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightMedium).
-						TextColor(p.Danger).SingleLine().Shrink(0)
+					ui.Text(c, "exit "+strconv.Itoa(*code)).FontSize(theme.FontXS).FontFeatures("tnum").
+						TextColor(p.TextMuted).SingleLine().Shrink(0)
 				}
-				chevron(c, open, p)
+				if folds {
+					chevron(c, open, p)
+				}
 			})
 		})
-		if hdr.Clicked() {
+		if folds && line.Clicked() {
 			s.toggle(it.ItemID, false)
 		}
 		if !open {
 			return
 		}
-		ui.Column(c).FillWidth().PaddingLeft(26).PaddingRight(6).PaddingTop(4).PaddingBottom(8).Gap(8).Children(func() {
+		ui.Column(c).FillWidth().PaddingLeft(rowIndent).PaddingTop(4).PaddingBottom(8).Gap(8).Children(func() {
 			for _, row := range diffRows {
 				renderDiff(c.Key(row.ItemID), s, row, true, cb)
 			}
@@ -434,10 +439,10 @@ func renderTool(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, cb Callbac
 				}
 				codeBlock(c.Key("input"), title, d.input, p)
 			}
-			for _, kid := range s.tl.children[it.ItemID] {
+			for _, kid := range kids {
 				if kid.Body.Kind != "diff" {
 					ui.Column(c.Key(kid.ItemID)).FillWidth().Children(func() {
-						renderItem(c, s, kid, cb)
+						renderItem(c, s, kid, -1, cb)
 					})
 				}
 			}

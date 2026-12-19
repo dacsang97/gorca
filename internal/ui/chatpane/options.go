@@ -80,15 +80,79 @@ func samePermission(a, b string) bool {
 	return a != "" && b != "" && permissionLabel(a) == permissionLabel(b)
 }
 
-// renderOptions is the composer's bar of choices for the next turn: model,
-// effort, permissions and fast mode, each shown only where the chat has it.
-func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
+// optionBar is how the composer's bar of choices shows them.
+type optionBar struct {
+	p       theme.Palette
+	enabled bool
+	// compact shows each choice as its glyph alone, where the pane is too
+	// narrow for their words beside Send.
+	compact bool
+}
+
+// compactBarWidth is the bar's width under which its choices lose their words.
+const compactBarWidth = 440
+
+// renderModeOptions is the start of the composer's bar of choices for the
+// next turn, each shown only where the chat has it: permissions and fast
+// mode, which say how freely the turn runs.
+func renderModeOptions(c *ui.Context, s *SessionState, bar optionBar, cb Callbacks) {
 	o := s.f.options
 	if o == nil {
 		return
 	}
-	p := cb.Palette
-	enabled := s.f.canSend
+	p := bar.p
+
+	if len(o.PermissionModes) > 0 {
+		label := "Permissions"
+		if o.Current.PermissionMode != "" {
+			label = permissionLabel(o.Current.PermissionMode)
+		}
+		optionMenu(c.Key("mode"), &s.modeMenu, icons.Shield, false, label, "Permissions", 200, bar, func(m ui.MenuParts) {
+			for _, mode := range o.PermissionModes {
+				if optionRow(c.Key(mode), m, permissionLabel(mode), "", samePermission(mode, o.Current.PermissionMode), p).Clicked() {
+					s.pick("permissionMode", mode, cb)
+				}
+			}
+		})
+	}
+
+	fast := o.FastModeSupport.Supported
+	if model := modelInForce(o); model != nil {
+		fast = fast && model.SupportsFastMode
+	}
+	if fast {
+		on := o.Current.FastMode
+		text := "Fast"
+		if bar.compact {
+			text = ""
+		}
+		btn := uikit.Button(c.Key("fast"), text, p, uikit.ButtonProps{
+			Variant:  uikit.BtnGhost,
+			Size:     theme.SizeSM,
+			Icon:     icons.ChatFast,
+			Label:    "Fast",
+			Active:   on,
+			Disabled: !bar.enabled,
+			Tooltip:  "Fast mode: quicker replies",
+		}).Checked(on)
+		if btn.Clicked() {
+			value := "true"
+			if on {
+				value = "false"
+			}
+			s.pick("fastMode", value, cb)
+		}
+	}
+}
+
+// renderModelOptions is the end of the bar, beside Send: the model and its
+// effort, which say what runs the turn.
+func renderModelOptions(c *ui.Context, s *SessionState, bar optionBar, cb Callbacks) {
+	o := s.f.options
+	if o == nil {
+		return
+	}
+	p := bar.p
 	model := modelInForce(o)
 
 	if len(o.Models) > 0 {
@@ -111,7 +175,7 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 		case o.Current.ReportedModel != "":
 			label = o.Current.ReportedModel
 		}
-		optionMenu(c.Key("model"), &s.modelMenu, glyph, colored, label, "Model", 260, enabled, p, func(m ui.MenuParts) {
+		optionMenu(c.Key("model"), &s.modelMenu, glyph, colored, label, "Model", 260, bar, func(m ui.MenuParts) {
 			caption := ""
 			if d := defaultModel(o.Models); d != nil {
 				caption = d.Label
@@ -154,7 +218,7 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 		case hasEffort(model.Efforts, model.DefaultEffort):
 			label = effortLabel(model.Efforts, model.DefaultEffort)
 		}
-		optionMenu(c.Key("effort"), &s.effortMenu, icons.ChatEffort, false, label, "Effort", 200, enabled, p, func(m ui.MenuParts) {
+		optionMenu(c.Key("effort"), &s.effortMenu, icons.ChatEffort, false, label, "Effort", 200, bar, func(m ui.MenuParts) {
 			caption := ""
 			if hasEffort(model.Efforts, model.DefaultEffort) {
 				caption = effortLabel(model.Efforts, model.DefaultEffort)
@@ -168,43 +232,6 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 				}
 			}
 		})
-	}
-
-	if len(o.PermissionModes) > 0 {
-		label := "Permissions"
-		if o.Current.PermissionMode != "" {
-			label = permissionLabel(o.Current.PermissionMode)
-		}
-		optionMenu(c.Key("mode"), &s.modeMenu, icons.Shield, false, label, "Permissions", 200, enabled, p, func(m ui.MenuParts) {
-			for _, mode := range o.PermissionModes {
-				if optionRow(c.Key(mode), m, permissionLabel(mode), "", samePermission(mode, o.Current.PermissionMode), p).Clicked() {
-					s.pick("permissionMode", mode, cb)
-				}
-			}
-		})
-	}
-
-	fast := o.FastModeSupport.Supported
-	if model != nil {
-		fast = fast && model.SupportsFastMode
-	}
-	if fast {
-		on := o.Current.FastMode
-		btn := uikit.Button(c.Key("fast"), "Fast", p, uikit.ButtonProps{
-			Variant:  uikit.BtnGhost,
-			Size:     theme.SizeSM,
-			Icon:     icons.ChatFast,
-			Active:   on,
-			Disabled: !enabled,
-			Tooltip:  "Fast mode: quicker replies",
-		}).Checked(on)
-		if btn.Clicked() {
-			value := "true"
-			if on {
-				value = "false"
-			}
-			s.pick("fastMode", value, cb)
-		}
 	}
 }
 
@@ -222,9 +249,10 @@ func hasEffort(efforts []orcarpc.ChatEffort, value string) bool {
 
 // optionMenu is one choice of the options bar: a quiet button showing the
 // value in force, which opens the menu build fills.
-func optionMenu(c *ui.Context, open *bool, glyph *ui.SVG, colored bool, label, title string, width float32, enabled bool, p theme.Palette, build func(m ui.MenuParts)) {
+func optionMenu(c *ui.Context, open *bool, glyph *ui.SVG, colored bool, label, title string, width float32, bar optionBar, build func(m ui.MenuParts)) {
+	p := bar.p
 	m := ui.MenuBase(c, open)
-	uikit.StyleButton(c, m.Trigger, label, p, uikit.ButtonProps{
+	props := uikit.ButtonProps{
 		Variant:      uikit.BtnGhost,
 		Size:         theme.SizeSM,
 		Icon:         glyph,
@@ -233,8 +261,15 @@ func optionMenu(c *ui.Context, open *bool, glyph *ui.SVG, colored bool, label, t
 		Label:        title + ": " + label,
 		Tooltip:      title,
 		Active:       *open,
-		Disabled:     !enabled,
-	}).MaxWidth(220)
+		Disabled:     !bar.enabled,
+	}
+	text := label
+	if bar.compact {
+		// The glyph alone: the tooltip says what the words did.
+		text, props.TrailingIcon, props.Tooltip = "", nil, props.Label
+	}
+	// A long name gives way before Send leaves the bar.
+	uikit.StyleButton(c, m.Trigger, text, p, props).MaxWidth(220).Shrink(1).MinWidth(0)
 	m.Popup(func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, width, p)
 		ui.Text(c, title).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).

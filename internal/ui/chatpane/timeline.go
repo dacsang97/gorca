@@ -41,6 +41,29 @@ type Callbacks struct {
 // prose stays readable in a wide pane.
 const contentWidth = 820
 
+// The quiet rows share a column: a glyph, then text. What a row opens
+// starts under its text.
+const (
+	rowGlyph  float32 = 14
+	rowGap    float32 = 6
+	rowIndent         = rowGlyph + rowGap
+)
+
+const (
+	// listPadY is the room above the first row and below the last.
+	listPadY = 10
+	// jumpAfter is how far from its end the chat scrolls before it offers
+	// the way back.
+	jumpAfter = 48
+)
+
+// fadeAnim and turnAnim time what a row shows and hides and a chevron
+// turning, as the buttons time their colors.
+var (
+	fadeAnim = ui.Animation{Duration: theme.ButtonTransition.Duration, Ease: theme.ButtonTransition.Ease, NonMotion: true}
+	turnAnim = ui.Animation{Duration: theme.ButtonTransition.Duration, Ease: theme.ButtonTransition.Ease}
+)
+
 // timeline is the journal's rows as the pane draws them.
 type timeline struct {
 	// rows are the rows of the list, top to bottom.
@@ -50,6 +73,11 @@ type timeline struct {
 	byID     map[string]*orcarpc.ChatItem
 	// asking says an approval or a question waits for the user.
 	asking bool
+	// closes marks, by row, the reply that ends the agent's answer to a
+	// message: the one that takes the answer's actions.
+	closes []bool
+	// latest is the row of the reply no message came after, or -1.
+	latest int
 }
 
 // buildTimeline arranges journal rows for drawing: a row that came out of
@@ -96,6 +124,22 @@ func buildTimeline(rows []*orcarpc.ChatItem) timeline {
 		t.rows = append(t.rows, it)
 	}
 	flush()
+
+	t.closes, t.latest = make([]bool, len(t.rows)), -1
+	answered, last := false, true
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		body := &t.rows[i].Body
+		switch {
+		case body.Kind != "message":
+		case body.Role == "user":
+			answered, last = false, false
+		case body.Role == "assistant" && !answered && strings.TrimSpace(body.MessageText()) != "":
+			t.closes[i], answered = true, true
+			if last {
+				t.latest = i
+			}
+		}
+	}
 	return t
 }
 
@@ -131,9 +175,20 @@ func Render(c *ui.Context, s *SessionState, cb Callbacks) {
 	if s.f.working && cb.OnStop != nil && root.Shortcut(0, ui.KeyEscape) {
 		cb.OnStop(s.SessionID)
 	}
+	// A prompt takes the keys from this pane or from no one, never from
+	// another pane being typed in.
+	s.focusFree = root.FocusWithin() || !c.Root().FocusWithin()
+	dropping := false
+	if s.f.takesFiles {
+		s.attachPaths(root.DroppedFiles())
+		dropping = root.FileDragOver()
+	}
 	root.Children(func() {
 		renderTimeline(c, s, cb)
 		renderComposer(c, s, cb)
+		if dropping {
+			renderDropTarget(c, p)
+		}
 	})
 }
 
@@ -153,27 +208,50 @@ func renderTimeline(c *ui.Context, s *SessionState, cb Callbacks) {
 			return
 		}
 		s.list.Key = func(i int) any { return rows[i].ItemID }
+		nearEnd := false
 		ui.List(c, &s.list, len(rows), func(i int) {
 			// One centered column holds every row, so prose and cards share an edge.
 			ui.Row(c).FillWidth().PaddingX(16).Justify(ui.Center).Children(func() {
 				ui.Column(c).FillWidth().MaxWidth(contentWidth).Children(func() {
-					renderItem(c, s, rows[i], cb)
+					renderItem(c, s, rows[i], i, cb)
 				})
+				if i == len(rows)-1 {
+					// The list tells whether it shows its very end; a mark
+					// under its last row tells whether the end is near.
+					nearEnd = ui.Box(c).Absolute().Right(0).Bottom(0).Left(0).Height(1).
+						InViewMargin(0, 0, jumpAfter-listPadY, 0)
+				}
 			})
-		}).Fill().PaddingY(10)
+		}).Fill().PaddingY(listPadY)
 
 		first, last := s.list.Visible()
 		shown := last >= first
 		renderOlder(c, s, shown && first == 0, cb)
-		if shown && !s.list.AtEnd() {
-			jump := uikit.ActionIcon(c.Key("jump"), icons.ArrowDown, p, uikit.ActionIconProps{
-				Variant: uikit.IconOutlined,
-				Title:   "Jump to latest",
-			}).Absolute().Bottom(12).Right(20).Background(p.BgElevated)
-			p.Elevate(jump, theme.ElevationTooltip)
-			if jump.Clicked() {
-				s.list.ScrollToEnd()
-			}
+		renderJump(c, s, shown && !s.list.AtEnd() && !nearEnd, p)
+	})
+}
+
+// renderJump offers the way back to the end of a chat scrolled far from
+// it. The button stays built, so that it fades rather than pops.
+func renderJump(c *ui.Context, s *SessionState, far bool, p theme.Palette) {
+	ui.Row(c).Absolute().Right(0).Bottom(theme.Space3).Left(0).Justify(ui.Center).PassThrough().Children(func() {
+		jump := uikit.ActionIcon(c.Key("jump"), icons.ArrowDown, p, uikit.ActionIconProps{
+			Variant: uikit.IconOutlined,
+			BoxSize: theme.ControlMD,
+			Title:   "Jump to latest",
+		}).Radius(theme.RadiusPill).Background(p.BgElevated).IgnoreInput(!far)
+		p.Elevate(jump, theme.ElevationTooltip)
+		target := float32(0)
+		if far {
+			target = 1
+		}
+		if shown := jump.AnimateTo("shown", target, fadeAnim); shown > 0 {
+			jump.Opacity(shown)
+		} else {
+			jump.Invisible()
+		}
+		if jump.Clicked() {
+			s.list.ScrollToEnd()
 		}
 	})
 }
@@ -258,16 +336,18 @@ func unavailableReason(a *orcarpc.RegisteredAgent) string {
 	return a.Label() + " is not available on this host."
 }
 
-func renderItem(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, cb Callbacks) {
+// renderItem draws a row: row is its place in the list, -1 for a row
+// drawn inside another.
+func renderItem(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, cb Callbacks) {
 	p := cb.Palette
 	body := &it.Body
 	switch body.Kind {
 	case "message":
 		switch body.Role {
 		case "user":
-			renderUser(c, body, p)
+			renderUser(c, s, it, row, p)
 		case "assistant":
-			renderAssistant(c, s, it, p)
+			renderAssistant(c, s, it, row, p)
 		case "reasoning":
 			renderReasoning(c, s, it, p)
 		default:
@@ -310,9 +390,24 @@ func pictures(blocks []orcarpc.ChatBlock) []string {
 	return out
 }
 
-func renderUser(c *ui.Context, body *orcarpc.ChatBody, p theme.Palette) {
-	ui.Row(c).FillWidth().PaddingTop(14).PaddingBottom(6).Justify(ui.End).Children(func() {
-		ui.Column(c).MaxWidthPercent(86).Padding(9, 13).Gap(7).Radius(theme.RadiusLG).
+// A user's message that may be long, by its length or its lines, folds to
+// userFoldHeight once it is measured taller, fading out over userFoldFade.
+const (
+	userFoldBytes  = 600
+	userFoldLines  = 8
+	userFoldHeight = 176
+	userFoldFade   = 28
+)
+
+func renderUser(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, p theme.Palette) {
+	body := &it.Body
+	line := ui.Column(c).FillWidth().PaddingTop(14).Gap(2).AlignItems(ui.End)
+	if row < 0 {
+		line.PaddingBottom(6)
+	}
+	shown := row >= 0 && (line.Hovered() || line.FocusWithin())
+	line.Children(func() {
+		ui.Column(c).MaxWidthPercent(80).Padding(9, 13).Gap(7).Radius(theme.RadiusLG).
 			Background(p.FillTertiary).Border(1, p.BorderSubtle).Children(func() {
 			if pics := pictures(body.Blocks); len(pics) > 0 {
 				ui.Row(c).Gap(6).Wrap().Children(func() {
@@ -324,83 +419,232 @@ func renderUser(c *ui.Context, body *orcarpc.ChatBody, p theme.Palette) {
 				})
 			}
 			if text := body.MessageText(); text != "" {
-				ui.Text(c, text).FontSize(theme.FontMD).LineHeight(1.45).TextColor(p.TextPrimary).Selectable()
+				renderUserText(c, s, it, row, text, p)
 			}
 		})
-	})
-}
-
-func renderAssistant(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, p theme.Palette) {
-	body := &it.Body
-	live := body.State == "running" && s.f.working
-	ui.Column(c).FillWidth().PaddingY(6).Gap(8).Children(func() {
-		// Stream and View take the same place, so the parse carries on
-		// when the reply completes.
-		if live {
-			markdown.Stream(c, body.MessageText(), &s.MDOpts).FillWidth()
-			pulse(c, p)
-		} else {
-			markdown.View(c, body.MessageText(), &s.MDOpts).FillWidth()
+		if row >= 0 {
+			renderMessageActions(c, s, it, row, true, shown, p)
 		}
 	})
 }
 
-// pulse is the mark under a reply still being written.
-func pulse(c *ui.Context, p theme.Palette) {
-	dot := ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Background(p.TextMuted).Label("Writing")
-	if uikit.AnimationsActive() && !c.Preferences().ReduceMotion {
-		dot.Opacity(0.3 + 0.7*dot.Loop("chat-writing", 1100*time.Millisecond, ui.Bounce(ui.EaseInOut)))
+// renderUserText draws a user's words. A long message shows its start
+// over the button that shows the rest.
+func renderUserText(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, text string, p theme.Palette) {
+	words := func() ui.Element {
+		return ui.Text(c, text).FontSize(theme.FontMD).LineHeight(1.45).TextColor(p.TextPrimary).Shrink(0).Selectable()
+	}
+	if len(text) <= userFoldBytes && strings.Count(text, "\n") < userFoldLines {
+		words()
+		return
+	}
+	open := s.open(it.ItemID, false)
+	tall := true
+	clip := ui.Column(c)
+	clip.Children(func() {
+		// Laid out whole under the clip, the text tells by its height
+		// whether there is more of it. A message not yet laid out is taken
+		// to fold, as most this long do.
+		if h := words().LayoutBounds().H; h > 0 {
+			tall = h > userFoldHeight
+		}
+	})
+	if !tall {
+		return
+	}
+	label := "Show less"
+	if !open {
+		label = "Show full message"
+		clip.MaxHeight(userFoldHeight).Clip().MaskLinearGradient(ui.LinearGradient{Angle: 180, Stops: []ui.GradientStop{
+			{Color: p.TextPrimary, At: 0},
+			{Color: p.TextPrimary, At: 1 - float32(userFoldFade)/userFoldHeight},
+			{Color: ui.Transparent, At: 1},
+		}})
+	}
+	fold := uikit.Button(c, label, p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).AlignSelf(ui.End)
+	if fold.Clicked() {
+		s.toggle(it.ItemID, false)
+		if open && row >= 0 {
+			// Folded from its end, the message would leave the view.
+			s.list.ScrollIntoView(row)
+		}
 	}
 }
 
-// foldHeader is the one-line button that opens and closes a row's detail.
-func foldHeader(c *ui.Context, label string, p theme.Palette) ui.Element {
-	hdr := ui.ButtonBase(c).FillWidth().MinHeight(26).PaddingX(6).Radius(theme.RadiusSM).
-		Label(label).Cursor(ui.CursorPointer).Justify(ui.Start).Transition(theme.ButtonTransition)
-	if hdr.Hovered() || hdr.Focused() {
-		hdr.Background(p.FillTertiary)
-	}
-	return hdr
+func renderAssistant(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, p theme.Palette) {
+	body := &it.Body
+	// A reply the agent may still add to takes no actions yet.
+	acts := row >= 0 && s.tl.closes[row] && (row != s.tl.latest || !s.f.working)
+	line := ui.Column(c).FillWidth().PaddingY(6).Gap(8)
+	shown := acts && (row == s.tl.latest || line.Hovered() || line.FocusWithin())
+	line.Children(func() {
+		// Stream and View take the same place, so the parse carries on
+		// when the reply completes.
+		if body.State == "running" && s.f.working {
+			markdown.Stream(c, body.MessageText(), &s.MDOpts).FillWidth()
+		} else {
+			markdown.View(c, body.MessageText(), &s.MDOpts).FillWidth()
+		}
+		if acts {
+			renderMessageActions(c, s, it, row, false, shown, p)
+		}
+	})
 }
 
-func chevron(c *ui.Context, open bool, p theme.Palette) {
-	glyph := icons.ChevronRight
+// copiedFor is how long a copied message says so.
+const copiedFor = 1500 * time.Millisecond
+
+// renderMessageActions is the line under a message: copy it, bring it to
+// the top of the chat, and when it came. A line not shown keeps its room,
+// so that showing it moves nothing. mine puts it under a user's bubble.
+func renderMessageActions(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, row int, mine, shown bool, p theme.Palette) {
+	// The glyph of the outer button sits on the edge of the message.
+	const inset = -5
+	line := ui.Row(c).Height(theme.ControlXS).Gap(theme.Space1)
+	if mine {
+		line.MarginRight(inset)
+	} else {
+		line.MarginLeft(inset)
+	}
+	target := float32(0)
+	if shown {
+		target = 1
+	}
+	line.Opacity(line.AnimateTo("shown", target, fadeAnim))
+	line.Children(func() {
+		came := func() {
+			if it.ObservedAt <= 0 {
+				return
+			}
+			at := time.UnixMilli(it.ObservedAt).In(c.Now().Location())
+			ui.Text(c, messageTime(at, c.Now())).FontSize(theme.FontXS).FontFeatures("tnum").
+				TextColor(p.TextMuted).SingleLine().Shrink(0).Tooltip(at.Format("Monday, January 2, 2006, 3:04:05 PM"))
+		}
+		if mine {
+			came()
+		}
+		// A message of pictures alone has no words to copy.
+		if text := it.Body.MessageText(); text != "" {
+			glyph, title := icons.Copy, "Copy message"
+			if s.copied == it.ItemID && c.Now().Before(s.copiedUntil) {
+				glyph, title = icons.Check, "Copied"
+				c.After(s.copiedUntil.Sub(c.Now()))
+			}
+			if uikit.ActionIcon(c.Key("copy"), glyph, p, uikit.ActionIconProps{Size: theme.SizeSM, Title: title}).Clicked() {
+				id, until := it.ItemID, c.Now().Add(copiedFor)
+				c.WriteClipboardThen(text, func(err error) {
+					if err == nil {
+						s.copied, s.copiedUntil = id, until
+					}
+				})
+			}
+		}
+		if mine {
+			return
+		}
+		if uikit.ActionIcon(c.Key("top"), icons.ArrowUp, p, uikit.ActionIconProps{
+			Size: theme.SizeSM, Title: "Scroll this message to top",
+		}).Clicked() {
+			s.list.ScrollTo(row, ui.Start)
+		}
+		came()
+	})
+}
+
+// messageTime writes when a message came, as far as tells it from now: the
+// time today, "Yesterday" before it, the date further back.
+func messageTime(at, now time.Time) string {
+	clock := at.Format("3:04 PM")
+	y, m, d := now.Date()
+	today := time.Date(y, m, d, 0, 0, 0, 0, now.Location())
+	switch {
+	case !at.Before(today):
+		return clock
+	case !at.Before(today.AddDate(0, 0, -1)):
+		return "Yesterday " + clock
+	case at.Year() == y:
+		return at.Format("Jan 2, ") + clock
+	}
+	return at.Format("Jan 2, 2006, ") + clock
+}
+
+// rowLine is the one line of a quiet row, and whether it is lit: hovering
+// it brightens its text rather than filling it. One that folds is the
+// button showing and hiding what the row holds.
+func rowLine(c *ui.Context, label string, folds bool) (line ui.Element, lit bool) {
+	if !folds {
+		line = ui.Row(c).FillWidth().MinHeight(theme.ControlXS).Label(label)
+		return line, line.Hovered()
+	}
+	line = ui.ButtonBase(c).FillWidth().MinHeight(theme.ControlXS).Radius(theme.RadiusSM).
+		Label(label).Cursor(ui.CursorPointer).Justify(ui.Start)
+	return line, line.Hovered() || line.Focused()
+}
+
+// rowInk is the color of a row's text: rest, or lit while its line is.
+func rowInk(line ui.Element, key string, lit bool, rest, bright ui.Color) ui.Color {
+	if lit {
+		rest = bright
+	}
+	return line.AnimateColor(key, rest, fadeAnim)
+}
+
+// chevron marks a fold, turning down while it is open.
+func chevron(c *ui.Context, open bool, p theme.Palette) ui.Element {
+	mark := ui.Icon(c, icons.ChevronRight).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
+	turned := float32(0)
 	if open {
-		glyph = icons.ChevronDown
+		turned = 90
 	}
-	ui.Icon(c, glyph).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
+	return mark.Rotate(mark.AnimateTo("open", turned, turnAnim))
+}
+
+// reasoningMaxHeight bounds the thinking a row shows before it scrolls.
+const reasoningMaxHeight = 320
+
+// thoughtLabel heads a reasoning row with how long the thinking took,
+// where the row tells both its ends.
+func thoughtLabel(it *orcarpc.ChatItem) string {
+	body := &it.Body
+	if body.State != "completed" || it.ObservedAt <= 0 || body.CompletedAt < it.ObservedAt {
+		return "Thought"
+	}
+	took := time.Duration(body.CompletedAt-it.ObservedAt) * time.Millisecond
+	return "Thought for " + formatDuration(max(took, time.Second))
 }
 
 func renderReasoning(c *ui.Context, s *SessionState, it *orcarpc.ChatItem, p theme.Palette) {
 	body := &it.Body
 	live := body.State == "running" && s.f.working
-	label := "Thought"
-	if live {
-		label = "Thinking…"
+	label := "Thinking…"
+	if !live {
+		label = thoughtLabel(it)
 	}
 	text := strings.TrimSpace(body.MessageText())
 	open := text != "" && s.open(it.ItemID, false)
 	ui.Column(c).FillWidth().PaddingY(1).Children(func() {
-		hdr := foldHeader(c, label, p)
-		hdr.Children(func() {
-			ui.Row(c).FillWidth().Gap(7).Children(func() {
-				glyph := ui.Icon(c, icons.ChatThinking).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-				if live && uikit.AnimationsActive() && !c.Preferences().ReduceMotion {
-					glyph.Opacity(0.4 + 0.6*glyph.Loop("chat-thinking", 1400*time.Millisecond, ui.Bounce(ui.EaseInOut)))
-				}
-				ui.Text(c, label).FontSize(theme.FontSM + 0.5).TextColor(p.TextMuted).SingleLine()
+		line, lit := rowLine(c, label, text != "")
+		line.Children(func() {
+			ui.Row(c).FillWidth().Gap(rowGap).Children(func() {
+				ui.Icon(c, icons.ChatThinking).Size(rowGlyph, rowGlyph).TextColor(p.TextMuted).Shrink(0)
+				ui.Text(c, label).FontSize(theme.FontBase).FontFeatures("tnum").SingleLine().
+					TextColor(rowInk(line, "ink", lit, p.TextMuted, p.TextSecondary))
 				if text != "" {
-					chevron(c, open, p)
+					// The mark keeps its room, so that showing it moves nothing.
+					shown := float32(0)
+					if lit || open {
+						shown = 1
+					}
+					chevron(c, open, p).Opacity(line.AnimateTo("mark", shown, fadeAnim))
 				}
 			})
 		})
-		if hdr.Clicked() && text != "" {
+		if text != "" && line.Clicked() {
 			s.toggle(it.ItemID, false)
 		}
 		if open {
-			ui.Row(c).FillWidth().PaddingLeft(12).PaddingY(4).Gap(11).AlignItems(ui.Stretch).Children(func() {
-				ui.Box(c).Width(2).Shrink(0).Radius(1).Background(p.BorderSubtle)
-				ui.Column(c).Grow(1).MinWidth(0).Opacity(0.72).Children(func() {
+			ui.Scroll(c).FillWidth().MaxHeight(reasoningMaxHeight).MarginTop(theme.Space1).Children(func() {
+				ui.Column(c).FillWidth().PaddingLeft(rowIndent).Opacity(0.72).Children(func() {
 					if live {
 						markdown.Stream(c, text, &s.MDOpts).FillWidth()
 					} else {
@@ -431,15 +675,15 @@ func renderNotice(c *ui.Context, tone, text string, p theme.Palette) {
 		if edge.A > 0 {
 			row.Padding(8, 11).Radius(theme.RadiusMD).Background(fill).Border(1, edge)
 		} else {
-			row.PaddingX(6)
+			row.Gap(rowGap)
 		}
 		row.Children(func() {
-			ui.Icon(c, glyph).Size(14, 14).MarginTop(2).TextColor(ink).Shrink(0)
-			txt := ui.Text(c, text).FontSize(theme.FontSM + 0.5).LineHeight(1.45).Grow(1).MinWidth(0).Selectable()
+			ui.Icon(c, glyph).Size(rowGlyph, rowGlyph).MarginTop(2).TextColor(ink).Shrink(0)
+			txt := ui.Text(c, text).LineHeight(1.45).Grow(1).MinWidth(0).Selectable()
 			if edge.A > 0 {
-				txt.TextColor(p.TextPrimary)
+				txt.FontSize(theme.FontSM + 0.5).TextColor(p.TextPrimary)
 			} else {
-				txt.TextColor(p.TextMuted)
+				txt.FontSize(theme.FontBase).TextColor(p.TextMuted)
 			}
 		})
 	})
@@ -477,6 +721,7 @@ func parsePlan(doc string) []planTask {
 	return tasks
 }
 
+// renderPlan draws the agent's tasks as a list in the chat's own column.
 func renderPlan(c *ui.Context, tasks []planTask, p theme.Palette) {
 	done := 0
 	for _, t := range tasks {
@@ -484,38 +729,35 @@ func renderPlan(c *ui.Context, tasks []planTask, p theme.Palette) {
 			done++
 		}
 	}
-	ui.Column(c).FillWidth().PaddingY(5).Children(func() {
-		ui.Column(c).FillWidth().Padding(10, 12).Gap(7).Radius(theme.RadiusMD).
-			Background(p.BgSurface).Border(1, p.BorderSubtle).Children(func() {
-			ui.Row(c).FillWidth().Gap(7).Children(func() {
-				ui.Icon(c, icons.ChatPlan).Size(14, 14).TextColor(p.TextSecondary).Shrink(0)
-				ui.Text(c, "Plan").FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).
-					TextColor(p.TextPrimary).SingleLine().Grow(1)
-				ui.Text(c, fmt.Sprintf("%d/%d", done, len(tasks))).FontSize(theme.FontXS + 0.5).
-					FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
-			})
-			for i, t := range tasks {
-				ui.Row(c.Key(i)).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-					glyph, ink := icons.ChatTaskOpen, p.TextMuted
-					switch t.state {
-					case 'x':
-						glyph, ink = icons.CircleCheck, p.Success
-					case '~':
-						glyph, ink = icons.ChatTaskNow, p.Accent
-					}
-					ui.Icon(c, glyph).Size(14, 14).MarginTop(2).TextColor(ink).Shrink(0)
-					txt := ui.Text(c, t.text).FontSize(theme.FontBase).LineHeight(1.4).Grow(1).MinWidth(0)
-					switch t.state {
-					case 'x':
-						txt.TextColor(p.TextMuted).Strikethrough()
-					case '~':
-						txt.TextColor(p.TextPrimary).FontWeight(theme.WeightMedium)
-					default:
-						txt.TextColor(p.TextSecondary)
-					}
-				})
-			}
+	ui.Column(c).FillWidth().PaddingY(4).Gap(theme.Space1).Children(func() {
+		ui.Row(c).MinHeight(theme.ControlXS).Gap(rowGap).Children(func() {
+			ui.Icon(c, icons.ChatPlan).Size(rowGlyph, rowGlyph).TextColor(p.TextMuted).Shrink(0)
+			ui.Text(c, "Tasks").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
+				TextColor(p.TextSecondary).SingleLine()
+			ui.Text(c, fmt.Sprintf("%d/%d", done, len(tasks))).FontSize(theme.FontSM).
+				FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
 		})
+		for i, t := range tasks {
+			ui.Row(c.Key(i)).FillWidth().Gap(rowGap).AlignItems(ui.Start).Children(func() {
+				glyph, ink := icons.ChatTaskOpen, p.TextMuted
+				switch t.state {
+				case 'x':
+					glyph = icons.CircleCheck
+				case '~':
+					glyph, ink = icons.ChatTaskNow, p.TextPrimary
+				}
+				ui.Icon(c, glyph).Size(rowGlyph, rowGlyph).MarginTop(2).TextColor(ink).Shrink(0)
+				txt := ui.Text(c, t.text).FontSize(theme.FontBase).LineHeight(1.4).Grow(1).MinWidth(0)
+				switch t.state {
+				case 'x':
+					txt.TextColor(p.TextMuted).Strikethrough()
+				case '~':
+					txt.TextColor(p.TextPrimary).FontWeight(theme.WeightMedium)
+				default:
+					txt.TextColor(p.TextSecondary)
+				}
+			})
+		}
 	})
 }
 
@@ -543,48 +785,59 @@ func turnLength(body *orcarpc.ChatBody) (time.Duration, bool) {
 	return 0, false
 }
 
+// renderTurn is a turn's last line. A turn under way says what it waits
+// on, with how long it has run; a settled one says how it ended, faintly.
 func renderTurn(c *ui.Context, s *SessionState, body *orcarpc.ChatBody, p theme.Palette) {
-	glyph, ink, label := icons.Check, p.TextMuted, "Worked"
-	spinning := false
+	var glyph *ui.SVG
+	label, elapsed := "Worked", ""
+	live, spinning := false, false
 	length, timed := turnLength(body)
 	switch {
 	case body.State == "running" && s.f.working && s.tl.asking:
-		glyph, label = icons.Clock, "Waiting for your answer"
+		glyph, label, live = icons.Clock, "Waiting for your answer", true
 	case body.State == "running" && s.f.working:
-		spinning, label = true, "Working…"
+		label, live, spinning = "Working…", true, true
 		if body.StartedAt > 0 {
-			elapsed := max(c.Now().Sub(time.UnixMilli(body.StartedAt)), 0)
-			label += " " + formatDuration(elapsed)
+			ran := max(c.Now().Sub(time.UnixMilli(body.StartedAt)), 0)
+			elapsed = formatDuration(ran)
 			// Only a running turn in view keeps frames coming, one a second.
-			c.After(time.Second - elapsed%time.Second)
+			c.After(time.Second - ran%time.Second)
 		}
 	case body.State == "running" && s.f.link != linkLive:
-		glyph, label = icons.Clock, "Waiting for the connection…"
+		glyph, label, live = icons.Clock, "Waiting for the connection…", true
 	case body.State == "running":
 		// The host works on nothing, so this turn was cut short.
-		glyph, label = icons.StopSquare, "Interrupted"
+		label = "Interrupted"
 	case body.Outcome == "failure":
-		glyph, ink, label = icons.CircleX, p.Danger, "Failed"
+		label = "Failed"
 		if timed {
 			label += " after " + formatDuration(length)
 		}
 	case body.Outcome == "cancellation" || body.State == "interrupted":
-		glyph, label = icons.StopSquare, "Stopped"
+		label = "Interrupted"
 		if timed {
 			label += " after " + formatDuration(length)
 		}
 	case timed:
 		label += " for " + formatDuration(length)
 	}
-	ui.Row(c).FillWidth().PaddingX(6).PaddingTop(8).PaddingBottom(10).Gap(8).Children(func() {
-		if spinning {
-			uikit.Spinner(c, 13, p.UrgencyWorking)
-		} else {
-			ui.Icon(c, glyph).Size(13, 13).TextColor(ink).Shrink(0)
-		}
-		ui.Text(c, label).FontSize(theme.FontSM).FontFeatures("tnum").TextColor(ink).SingleLine().Shrink(0)
-		if body.State != "running" {
-			ui.Box(c).Height(1).Grow(1).Background(p.Split)
-		}
+	ui.Column(c).FillWidth().PaddingTop(theme.Space1).PaddingBottom(theme.Space2).Children(func() {
+		ui.Row(c).MinHeight(theme.ControlXS).Gap(rowGap).Children(func() {
+			switch {
+			case spinning:
+				uikit.Spinner(c, rowGlyph, p.UrgencyWorking)
+			case glyph != nil:
+				ui.Icon(c, glyph).Size(rowGlyph, rowGlyph).TextColor(p.TextMuted).Shrink(0)
+			}
+			ink := p.TextMuted
+			if live {
+				ink = p.TextPrimary
+			}
+			ui.Text(c, label).FontSize(theme.FontBase).FontFeatures("tnum").TextColor(ink).SingleLine().Shrink(0)
+			if elapsed != "" {
+				ui.Text(c, elapsed).FontSize(theme.FontBase).FontFeatures("tnum").TextColor(p.TextMuted).
+					SingleLine().Shrink(0)
+			}
+		})
 	})
 }

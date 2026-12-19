@@ -10,6 +10,7 @@ var (
 	ChatPlan     = lucideSVG(`<path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4 -4"/><path d="m3 7 2 2 4 -4"/>`)
 	ChatTaskOpen = lucideSVG(`<circle cx="12" cy="12" r="10"/>`)
 	ChatTaskNow  = lucideSVG(`<circle cx="12" cy="12" r="1"/><circle cx="12" cy="12" r="10"/>`)
+	ChatStop     = lucideSVG(`<rect width="14" height="14" x="5" y="5" rx="2" fill="currentColor"/>`)
 	ChatFast     = lucideSVG(`<path d="M15.914 4a1.5 1.5 0 0 0 -2.474 -1.561l-9 9A1.5 1.5 0 0 0 5.5 14h4.002a.5 .5 0 0 1 .471 .666L8.086 20a1.5 1.5 0 0 0 2.475 1.56l9 -9A1.5 1.5 0 0 0 18.5 10h-3.997a.5 .5 0 0 1 -.472 -.667z"/>`)
 	ChatPicture  = lucideSVG(`<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15 -3.086 -3.086a2 2 0 0 0 -2.828 0L6 21"/>`)
 	ChatEffort   = lucideSVG(`<path d="m12 14 4 -4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>`)

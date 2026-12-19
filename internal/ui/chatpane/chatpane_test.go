@@ -341,7 +341,7 @@ func TestApprovalButtonAnswersWithItsOption(t *testing.T) {
 	}
 }
 
-// Focusing the composer shows its ring without moving anything.
+// Focusing the composer moves nothing.
 func TestComposerFocusKeepsTheLayout(t *testing.T) {
 	s := newChat(t, snapshot(t, false, nil, row("u1", 1, userMsg("Go"))))
 	s.SetOptions(chatOptions())
@@ -428,7 +428,7 @@ func TestStopShowsOnlyWhileWorking(t *testing.T) {
 	if _, ok := tester.Find("Stop"); ok {
 		t.Fatal("Stop shows on a chat that works on nothing")
 	}
-	if !tester.HasText("Stopped after 4s") {
+	if !tester.HasText("Interrupted after 4s") {
 		t.Fatalf("stopped turn is not marked: %v", tester.Texts())
 	}
 	tester.Key(0, ui.KeyEscape)

@@ -91,7 +91,7 @@ func TestRenderScenes(t *testing.T) {
 			tester.Advance(3 * time.Second)
 			long.feed(batch(t, testEpoch, true, row("turn-2", 16, obj{"kind": "turn", "turnId": "turn-2", "state": "running", "startedAt": tester.Now().Add(-12 * time.Second).UnixMilli()}, revision(2))))
 			tester.Frame()
-			for _, want := range []string{"Working… 12s", "Worked for 1m 05s", "Thinking…", "Thought", "exit 1", "Plan", "1/3"} {
+			for _, want := range []string{"Working…", "12s", "Worked for 1m 05s", "Thinking…", "Thought for 1s", "exit 1", "Tasks", "1/3"} {
 				if !tester.HasText(want) {
 					t.Fatalf("conversation lacks %q: %v", want, tester.Texts())
 				}
@@ -101,6 +101,12 @@ func TestRenderScenes(t *testing.T) {
 			tester.SetSize(900, 720)
 			tester.Frame()
 			savePNG(t, "chat-conversation-window-"+pal.name, tester)
+
+			// A narrow split still shows every row whole.
+			tester.SetSize(380, 1900)
+			tester.Frame()
+			tester.Frame()
+			savePNG(t, "chat-conversation-narrow-"+pal.name, tester)
 
 			approval := newChat(t, snapshot(t, true, nil,
 				row("u1", 1, userMsg("Clean the build cache."), inTurn("turn-1")),
