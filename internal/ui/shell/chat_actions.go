@@ -11,14 +11,14 @@ import (
 )
 
 func (a *App) createChatTabAsync(paneID, wtID string) {
+	cl := a.Client()
+	if wtID == "" {
+		wtID = a.Store.Snapshot().ActiveWorktreeID
+	}
 	go func() {
-		cl := a.Client()
 		if cl == nil {
 			a.PostToast("orcad is not connected yet")
 			return
-		}
-		if wtID == "" {
-			wtID = a.Store.Snapshot().ActiveWorktreeID
 		}
 		if wtID == "" {
 			a.PostToast("Open or select a project space first")

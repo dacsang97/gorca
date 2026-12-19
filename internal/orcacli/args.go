@@ -148,6 +148,7 @@ var cliBooleanFlags = map[string]bool{
 	"parent-current":            true,
 	"provision":                 true,
 	"ready":                     true,
+	"read":                      true,
 	"recipe-json":               true,
 	"refuse-public":             true,
 	"reclaim-stale-lock":        true,

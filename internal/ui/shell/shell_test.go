@@ -589,6 +589,7 @@ func TestTerminalMenuRenamesAndClosesClickedTab(t *testing.T) {
 		{ID: "first", Provider: "omp", Name: "Stale first", TerminalHandle: "term_1"},
 		{ID: "second", Provider: "omp", Name: "Stale second", TerminalHandle: "term_2"},
 	}}
+	app.Sidebar.SetActivity(true)
 	agentsView := ui.NewTester(func(c *ui.Context) {
 		sidebar.Render(c, app.Sidebar, snap, &app.Layout.SidebarSplitY, false, app.sidebarCallbacks(snap, theme.Dark))
 	}, 260, 600)

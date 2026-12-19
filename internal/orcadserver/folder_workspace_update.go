@@ -13,14 +13,14 @@ import (
 )
 
 // folderWorkspaceUpdateFields are the folderWorkspace.update `updates` fields
-// that GOrca stores as given. folderPath and the linked-item fields
-// need validation and normalization GOrca does not have, so they are refused
-// rather than stored unchecked.
+// GOrca accepts. linkedItemsBase and linkedItemsSelectionChanged are mutation
+// hints and are never persisted.
 var folderWorkspaceUpdateFields = map[string]bool{
 	"name": true, "comment": true, "isArchived": true, "isUnread": true, "isPinned": true,
 	"sortOrder": true, "manualOrder": true, "workspaceStatus": true, "createdWithAgent": true,
 	"pendingFirstAgentMessageRename": true, "firstAgentMessageRenameError": true,
 	"lastActivityAt": true, "diffComments": true,
+	"linkedItems": true, "linkedItemsBase": true, "linkedItemsSelectionChanged": true,
 }
 
 var errFolderWorkspaceIDShared = errors.New("folder workspace id is shared")
@@ -61,6 +61,7 @@ func (c catalog) updateFolderWorkspace(ctx context.Context, store *profile.Store
 	}
 
 	var updated map[string]json.RawMessage
+	var linkedItemsErr *orcarpc.RPCError
 	_, err := store.MutateDomains(ctx, []string{"folderWorkspaces"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		var list []map[string]json.RawMessage
 		_ = json.Unmarshal(cur["folderWorkspaces"], &list)
@@ -76,7 +77,18 @@ func (c catalog) updateFolderWorkspace(ctx context.Context, store *profile.Store
 			return nil, fmt.Errorf("%w: %d folder workspaces", errFolderWorkspaceIDShared, len(matches))
 		}
 		for _, i := range matches {
+			if _, hasLinkedItems := p.Updates["linkedItems"]; hasLinkedItems || p.Updates["linkedItemsBase"] != nil || p.Updates["linkedItemsSelectionChanged"] != nil {
+				linkedItems, rpcErr := applyWorkspaceAttachmentMutation(list[i], p.Updates)
+				if rpcErr != nil {
+					linkedItemsErr = rpcErr
+					return nil, errors.New(rpcErr.Message)
+				}
+				list[i]["linkedItems"] = linkedItems
+			}
 			for k, v := range p.Updates {
+				if k == "linkedItems" || k == "linkedItemsBase" || k == "linkedItemsSelectionChanged" {
+					continue
+				}
 				list[i][k] = v
 			}
 			updated = list[i]
@@ -88,6 +100,9 @@ func (c catalog) updateFolderWorkspace(ctx context.Context, store *profile.Store
 		return nil, rpcError("selector_ambiguous", fmt.Sprintf("Folder workspace id %q belongs to more than one folder workspace, so no selector can name one of them. Nothing was changed. Remove one of these folder workspaces and add its folder again so it gets its own id.", id))
 	}
 	if err != nil {
+		if linkedItemsErr != nil {
+			return nil, linkedItemsErr
+		}
 		return nil, rpcError("runtime_error", err.Error())
 	}
 	if updated == nil {

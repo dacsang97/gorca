@@ -11,17 +11,22 @@ import (
 )
 
 type TreeCallbacks struct {
-	Palette        theme.Palette
-	CanReveal      bool
-	ActiveFile     string
-	OnLoadDir      func(worktreeID, dirPath string, reload bool)
-	OnOpenFile     func(worktreeID, filePath string)
-	OnBrowseFolder func()
-	OnCreateFile   func(worktreeID, relPath string)
-	OnCreateDir    func(worktreeID, relPath string)
-	OnDeletePath   func(worktreeID, relPath string)
-	OnRenamePath   func(worktreeID, oldPath, newPath string)
-	OnRevealPath   func(absolutePath string)
+	Palette           theme.Palette
+	CanReveal         bool
+	ActiveFile        string
+	ActiveFolder      string
+	CanToggleScope    bool
+	OnToggleScope     func()
+	OnLoadDir         func(worktreeID, dirPath string, reload bool)
+	OnOpenFile        func(worktreeID, filePath string)
+	OnBrowseFolder    func()
+	OnCreateFile      func(worktreeID, relPath string)
+	OnCreateDir       func(worktreeID, relPath string)
+	OnDeletePath      func(worktreeID, relPath string)
+	OnRenamePath      func(worktreeID, oldPath, newPath string)
+	OnRevealPath      func(absolutePath string)
+	CanAddAsWorkspace func(worktreeID, relPath string) bool
+	OnAddAsWorkspace  func(worktreeID, relPath string)
 }
 
 func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
@@ -67,6 +72,18 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 						if item.kind == folderItem && t.outline.Open.Has(item) {
 							cb.OnLoadDir(wtID, item.path, true)
 						}
+					}
+				}
+				if cb.CanToggleScope && cb.OnToggleScope != nil {
+					label := "Active"
+					tooltip := "Browse the active workspace"
+					if t.ActiveWorkspaceScope() {
+						label, tooltip = "Parent", "Browse the parent workspace"
+					}
+					if uikit.Button(c, label, p, uikit.ButtonProps{
+						Variant: uikit.BtnGhost, Size: theme.SizeSM, Tooltip: tooltip,
+					}).Clicked() {
+						cb.OnToggleScope()
 					}
 				}
 			}
@@ -172,6 +189,9 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 			base := path.Base(item.path)
 			row := ui.Row(c).FillWidth().MinWidth(0).Height(26).Padding(0, 7, 0, 4).
 				Gap(6).AlignItems(ui.Center).Tooltip(item.path)
+			if item.kind == folderItem && item.path == cb.ActiveFolder {
+				row.Background(p.FillSecondary)
+			}
 			row.ContextMenu(func(m *ui.Menu) {
 				t.pathMenu(c, m, view, item, cb)
 			})

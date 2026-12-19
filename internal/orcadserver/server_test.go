@@ -17,6 +17,27 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+func TestPrepareDevProfileBeforeLogging(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".gorca", "dev-orcad-profile")
+	root, err := PrepareDevProfile(path, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, orcad.OrcadLogFile), []byte("start\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := candidateRoot(path, ""); err != nil {
+		t.Fatalf("daemon rejected newly prepared profile: %v", err)
+	}
+	if _, err := PrepareDevProfile(path, ""); err != nil {
+		t.Fatalf("restart failed: %v", err)
+	}
+	if _, err := PrepareDevProfile(dir, ""); err == nil {
+		t.Fatal("accepted an unrelated directory")
+	}
+}
+
 func TestCandidateRejectsSourceAndUnrelatedDirectory(t *testing.T) {
 	dir := t.TempDir()
 	source := filepath.Join(dir, "original")

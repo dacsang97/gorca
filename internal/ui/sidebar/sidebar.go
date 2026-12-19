@@ -15,10 +15,19 @@ import (
 )
 
 type State struct {
+	Preferences
+	Activity                  bool
+	activityQuery             string
+	activityTargets           []*state.AgentItem
+	scopeExempt               *state.AgentItem
+	optionsOpen, statusOpen   bool
+	newWorkspaceMenu          bool
+	optionsPage, projectQuery string
+	focusPending              bool
+
 	ProjectsList ui.ListState
 	AgentsList   ui.ListState
 
-	AgentSortMode     string // "priority" (default) | "grouped"
 	CollapsedParents  map[string]bool
 	collapsedProjects map[string]bool
 	projectMenus      map[string]*bool // open state of each sidebar context menu
@@ -30,17 +39,13 @@ type State struct {
 	machineRename     uikit.MachineRename // machine a Rename Machine action is renaming
 	collapsedStatuses map[state.Urgency]bool
 	pinnedAgents      map[string]bool
-	ShowIdleAgents    bool
 
 	// MachineScope holds the keys of the machines the sidebar shows. Empty
 	// shows every machine; scopeOnline stands for every reachable one.
 	MachineScope []string
 	// FilterQuery narrows Projects by project, space, branch and path names.
 	FilterQuery string
-	// FilterAttention and FilterRunning keep only spaces whose agents need
-	// the user or are working.
-	FilterAttention bool
-	FilterRunning   bool
+
 	// HideAutomationWorkspaces hides spaces created by `new_per_run` automations unless active or needing attention.
 	HideAutomationWorkspaces bool
 
@@ -56,7 +61,12 @@ type State struct {
 	newSpaceProject state.Project
 	newSpaceName    string
 	newSpaceBase    string
-	newSpaceGit     bool
+	newSpaceMode    int
+	createPending   bool
+	createError     string
+	draftID         uint64
+	branchMenu      bool
+	baseBranches    []string
 
 	cachedRowsVer        uint64
 	cachedRowsHostFilter string
@@ -65,9 +75,8 @@ type State struct {
 
 func NewState() *State {
 	return &State{
-		AgentSortMode:    "priority",
+		Preferences:      Preferences{AgentSortMode: "priority", ShowIdleAgents: true},
 		CollapsedParents: make(map[string]bool),
-		ShowIdleAgents:   true,
 	}
 }
 
@@ -78,17 +87,63 @@ func (s *State) OpenNewSpace(project state.Project) {
 	s.newSpaceOpen = true
 }
 
-// FocusFilter moves the keyboard focus to the Projects filter field.
-func (s *State) FocusFilter() { s.filterField.Focus() }
+// FocusFilter reveals and focuses search in the current view.
+func (s *State) FocusFilter() {
+	if s.Activity {
+		s.HideSearch = false
+	}
+	s.focusPending = true
+	s.filterField.Focus()
+}
+
+func (s *State) SetActivity(on bool) {
+	s.Activity = on
+	s.newWorkspaceMenu = false
+	s.statusOpen = false
+	s.filterFocused = false
+	s.optionsOpen, s.scopeOpen = false, false
+	s.filterCursor = 0
+	s.filterTargets = nil
+	s.activityTargets = nil
+	s.scopeExempt = nil
+	s.lastQuery = ""
+}
+
+func (s *State) query() *string {
+	if s.Activity {
+		return &s.activityQuery
+	}
+	return &s.FilterQuery
+}
+
+func (s *State) scope() *[]string {
+	if s.Activity {
+		return &s.ActivityMachines
+	}
+	return &s.MachineScope
+}
 
 // FilterActive reports whether the text, status or machine scope narrows the
 // sidebar.
 func (s *State) FilterActive() bool {
-	return s.filter().active() || len(s.MachineScope) > 0
+	return *s.query() != "" || s.filterCount() > 0
 }
 
-// ClearFilter shows every project on every machine again.
+// ClearFilter resets the current view without changing the other view.
 func (s *State) ClearFilter() {
+	if s.Activity {
+		s.activityQuery = ""
+		s.ActivityMachines = nil
+		s.ActivityScope = Scope{}
+		s.UnreadOnly = false
+		s.ShowIdleAgents = true
+		s.Status = ""
+		s.filterCursor = 0
+		return
+	}
+	s.ProjectScope = Scope{}
+	s.HideAutomationWorkspaces = false
+	s.HideSleeping, s.IncludeSleepingMain, s.HideDefault, s.HideDetached = false, false, false, false
 	s.FilterQuery = ""
 	s.FilterAttention, s.FilterRunning = false, false
 	s.MachineScope = nil
@@ -106,7 +161,14 @@ func (s *State) SyncMachineScope(owner any, scope []string) {
 }
 
 func (s *State) filter() projectFilter {
-	return newProjectFilter(s.FilterQuery, s.FilterAttention, s.FilterRunning)
+	f := newProjectFilter(s.FilterQuery, s.FilterAttention, s.FilterRunning)
+	f.scope = s.ProjectScope
+	f.hideSleeping = s.HideSleeping
+	f.includeMain = s.IncludeSleepingMain
+	f.hideDefault = s.HideDefault
+	f.hideDetached = s.HideDetached
+	f.scope.HideAutomation = s.HideAutomationWorkspaces
+	return f
 }
 
 // CloseNewSpace discards the form when switching projects or execution hosts.
@@ -115,7 +177,12 @@ func (s *State) CloseNewSpace() {
 	s.newSpaceProject = state.Project{}
 	s.newSpaceName = ""
 	s.newSpaceBase = ""
-	s.newSpaceGit = false
+	s.newSpaceMode = 0
+	s.draftID++
+	s.createPending = false
+	s.createError = ""
+	s.baseBranches = nil
+	s.branchMenu = false
 }
 
 type Callbacks struct {
@@ -126,8 +193,9 @@ type Callbacks struct {
 	OnOpenPalette        func()
 	OnBrowseProject      func()
 	OnSelectWorktree     func(worktreeID string)
-	OnCreateSpace        func(repoID, name, baseBranch string, gitWorktree bool)
+	OnCreateSpace        func(repoID, name, baseBranch string, gitWorktree bool, finish func(error) bool)
 	OnArchiveWorktree    func(worktreeID string)
+	OnUpdateWorkspace    func(machineID, worktreeID, field string, value any)
 	// OnRemoveWorktree, OnRemoveProject and OnSetProjectColor act on the
 	// machine that holds the item (machineID "" is this computer), whichever
 	// machine is active.
@@ -162,7 +230,14 @@ type Callbacks struct {
 	Machines             []MachineCatalog
 	OnSelectMachineSpace func(machineID string, space state.Worktree)
 	OnOpenMachineProject func(machineID string, project state.Project)
-	OnConnectMachine     func(machineID string)
+	// OnProjectAction dispatches operations on a project or workspace group:
+	// add, create, clone, scan, manage, rename, or detach.
+	OnProjectAction func(machineID string, project state.Project, action string)
+	// OnWorkspaceAction opens a new terminal or agent for a workspace.
+	OnWorkspaceAction func(machineID string, worktree state.Worktree, action string)
+	// ProjectDiscoveries is the count of unseen repositories, keyed by project ID.
+	ProjectDiscoveries map[string]int
+	OnConnectMachine   func(machineID string)
 	// OnRenameMachine sets the label GOrca shows for a saved machine; ""
 	// restores the saved name.
 	OnRenameMachine func(machineID, label string)
@@ -177,14 +252,11 @@ type Callbacks struct {
 	RailVisible bool
 	// OnHideAutomationsChanged persists changes to `HideAutomationWorkspaces`.
 	OnHideAutomationsChanged func(hide bool)
+	OnPreferencesChanged     func()
 }
 
-// Render builds GOrca's Herdr × Lobe left chrome sidebar:
-//   - Unified 46px top window-drag bar (aligned 1:1 with workspace tabstrip)
-//   - "Search or run…  ⌘K" command trigger pill
-//   - Resizable vertical split: Spaces (with color-mark avatars) & Agents (by urgency or space)
-//   - Compact 36px footer: machine/runtime selector + Pair Mobile QR + Settings
-func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, collapsed bool, cb Callbacks) {
+// Render shows one full-height sidebar body. Older layouts retain their split position.
+func Render(c *ui.Context, s *State, snap state.Snapshot, _ *float32, collapsed bool, cb Callbacks) {
 	p := cb.Palette
 	if collapsed {
 		renderCollapsedRail(c, s, snap, p, cb)
@@ -194,17 +266,10 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 		uikit.MachineRenameDialog(c, &s.machineRename, cb.Palette, cb.OnRenameMachine)
 		return
 	}
-	filtered := cb
-	filteredAgents := snap
-	scoped := len(s.MachineScope) > 0 && len(cb.Machines) > 0
-	if scoped {
-		filtered.Machines = scopedMachines(s.MachineScope, cb.Machines)
+	if len(cb.Machines) == 0 {
+		_, name := machineSection(snap)
+		cb.Machines = []MachineCatalog{{Name: name, Active: true, Projects: snap.Projects, Spaces: snap.Worktrees, Agents: snap.Agents}}
 	}
-	if scoped || len(filtered.Machines) > 0 {
-		filteredAgents.Agents = mergeMachineAgents(filtered.Machines)
-	}
-	filteredAgents.Agents = s.filter().filterAgents(filteredAgents.Agents)
-
 	ui.Column(c).Fill().MinWidth(0).Clip().Background(p.BgSidebar).Children(func() {
 		leftPad := float32(8)
 		if runtime.GOOS == "darwin" {
@@ -232,20 +297,16 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 			}
 		})
 
-		// 2. Search field (filters projects, spaces and agents) + Command Palette
-		renderSearchRow(c, s, p, cb)
-
-		// 3. Vertically split Spaces & Agents lists
-		c.Key("gorca-sidebar-split")
-		sp := p.PaneSplit(c, ui.SplitVertical, splitY,
-			func() { renderProjectsSection(c, s, snap, filtered, scoped) },
-			func() { renderAgentsSection(c, s, filteredAgents, cb) },
-		).SplitLimits(ui.SplitLimits{FirstMin: 120, SecondMin: 110}).FillWidth().Grow(1).MinHeight(0).Clip()
-		if sp.Changed() && cb.OnSplitChanged != nil {
-			cb.OnSplitChanged()
+		if !s.Activity || !s.HideSearch {
+			renderSearchRow(c, s, p, cb)
 		}
-
-		// 4. Compact 36px footer
+		if s.Activity {
+			c.Key("activity")
+			renderAgentsSection(c, s, s.activitySnapshot(snap, cb), cb)
+		} else {
+			c.Key("projects")
+			renderProjectsSection(c, s, snap, cb, len(s.MachineScope) > 0)
+		}
 		theme.HDivider(c, p.BorderSubtle)
 		renderSidebarFooter(c, s, snap, p, cb)
 	})
@@ -257,78 +318,101 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 	uikit.MachineRenameDialog(c, &s.machineRename, cb.Palette, cb.OnRenameMachine)
 }
 
-func mergeMachineAgents(machines []MachineCatalog) []*state.AgentItem {
-	var roots []*state.AgentItem
-	combined := false
-	for _, machine := range machines {
-		if len(machine.Agents) == 0 || (!machine.Active && machine.Status != "") {
-			continue
-		}
-		if len(roots) == 0 {
-			roots = machine.Agents
-			continue
-		}
-		if !combined {
-			roots = append([]*state.AgentItem(nil), roots...)
-			combined = true
-		}
-		roots = append(roots, machine.Agents...)
+// SetBaseBranches ignores results for a project whose form has closed.
+func (s *State) SetBaseBranches(repoID string, branches []string) {
+	if s.newSpaceOpen && s.newSpaceProject.ID == repoID {
+		s.baseBranches = branches
 	}
-	if combined {
-		state.SortAgents(roots)
-	}
-	return roots
 }
 
 func renderNewSpaceDialog(c *ui.Context, s *State, cb Callbacks) {
 	p := cb.Palette
+	project := s.newSpaceProject
+	gitProject := project.Kind == "git"
 	name := strings.TrimSpace(s.newSpaceName)
-	gitProject := s.newSpaceProject.Kind == "git"
-	height := float32(214)
-	if gitProject {
-		height = 300
-		if s.newSpaceGit {
-			height = 376
-		}
+	submitted := false
+	okText := "Create workspace"
+	if s.createPending {
+		okText = "Creating…"
 	}
-	if uikit.Modal(c, &s.newSpaceOpen, p, uikit.ModalProps{
-		Title:      "New Space",
-		Subtitle:   "Create a separate session in this project.",
-		Width:      420,
-		Height:     height,
-		OkText:     "Create Space",
-		OkDisabled: name == "",
-		OnClose:    s.CloseNewSpace,
+	confirmed := uikit.Modal(c, &s.newSpaceOpen, p, uikit.ModalProps{
+		Title: "New workspace", Subtitle: projectLabel(project), Width: 460,
+		OkText: okText, OkDisabled: name == "" || s.createPending, OnClose: s.CloseNewSpace,
 	}, func() {
-		uikit.Field(c, "Name", "", "", p, func() {
-			uikit.Input(c, &s.newSpaceName, p, uikit.InputProps{
-				Label:       "Space name",
-				Placeholder: "My space",
-			})
-		})
+		if s.createPending {
+			ui.Text(c, "Creating "+name+"…").FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
+			return
+		}
+		if s.createError != "" {
+			ui.Text(c, s.createError).FontSize(theme.FontSM).TextColor(p.Danger).Wrap()
+		}
 		if gitProject {
-			uikit.Field(c, "Directory", "Spaces share the project folder by default.", "", p, func() {
-				uikit.Checkbox(c, &s.newSpaceGit, "Create a Git worktree instead", false, p)
-			})
-			if s.newSpaceGit {
-				uikit.Field(c, "Base branch (optional)", "Leave blank to use the current checkout.", "", p, func() {
-					uikit.Input(c, &s.newSpaceBase, p, uikit.InputProps{
-						Label:       "Base branch",
-						Placeholder: "main",
+			uikit.Segmented(c, &s.newSpaceMode, []string{"Shared folder", "Git worktree"}, p, uikit.SegmentedProps{Block: true})
+		}
+		isGit := gitProject && s.newSpaceMode == 1
+		hint := "Use the same files with separate tabs and terminals."
+		if project.Kind == "folder" {
+			hint = "This folder has no Git checkout. Workspaces share files and keep separate tabs and terminals."
+		}
+		if isGit {
+			hint = "Use a separate checkout. An existing local branch with this name will be reused."
+		}
+		uikit.Field(c, "Name", hint, "", p, func() {
+			input := uikit.Input(c, &s.newSpaceName, p, uikit.InputProps{Label: "Workspace name", Placeholder: "Workspace name"})
+			submitted = input.Submitted()
+		})
+		if isGit {
+			uikit.Field(c, "Base branch (optional)", "Leave blank to start a new branch from the current checkout.", "", p, func() {
+				ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+					ui.Column(c).Grow(1).MinWidth(0).Children(func() {
+						input := uikit.Input(c, &s.newSpaceBase, p, uikit.InputProps{Label: "Base branch", Placeholder: "HEAD"})
+						submitted = submitted || input.Submitted()
+					})
+					if len(s.baseBranches) == 0 {
+						return
+					}
+					btn := uikit.ActionIcon(c, icons.ChevronDown, p, uikit.ActionIconProps{Title: "Choose base branch", BoxSize: 26, GlyphSize: 14})
+					if btn.Clicked() {
+						s.branchMenu = !s.branchMenu
+					}
+					ui.PopoverBase(c, btn, &s.branchMenu, func(panel ui.Element) {
+						uikit.StyleMenuPopup(panel, 240, p)
+						panel.Children(func() {
+							ui.Scroll(c).FillWidth().MaxHeight(220).Children(func() {
+								for _, branch := range s.baseBranches {
+									if scopeRow(c, branch, branch, icons.Branch, branch == s.newSpaceBase, false, p) {
+										s.newSpaceBase = branch
+										s.branchMenu = false
+									}
+								}
+							})
+						})
 					})
 				})
-			}
+			})
 		}
-	}) {
-		repoID := s.newSpaceProject.ID
-		gitWorktree := gitProject && s.newSpaceGit
+	})
+	if (confirmed || submitted) && name != "" && s.newSpaceOpen && !s.createPending {
+		gitWorktree := gitProject && s.newSpaceMode == 1
 		base := ""
 		if gitWorktree {
 			base = strings.TrimSpace(s.newSpaceBase)
 		}
-		s.CloseNewSpace()
 		if cb.OnCreateSpace != nil {
-			cb.OnCreateSpace(repoID, name, base, gitWorktree)
+			draft := s.draftID
+			s.createPending, s.createError = true, ""
+			cb.OnCreateSpace(project.ID, name, base, gitWorktree, func(err error) bool {
+				if s.draftID != draft || !s.createPending {
+					return false
+				}
+				if err != nil {
+					s.createPending = false
+					s.createError = err.Error()
+				} else {
+					s.CloseNewSpace()
+				}
+				return true
+			})
 		}
 	}
 }

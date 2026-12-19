@@ -62,11 +62,19 @@ var extensionPermissionTable = map[string]methodPermission{
 	"desktop.keypress":      permDesktopControl,
 }
 
+func rpcMetadata(method string) (baselineRPCMeta, bool) {
+	if meta, ok := referenceRPCDelta[method]; ok {
+		return meta, true
+	}
+	meta, ok := baselineRPCCatalog[method]
+	return meta, ok
+}
+
 func permissionForMethod(method string) methodPermission {
 	if p, ok := extensionPermissionTable[method]; ok {
 		return p
 	}
-	if meta, ok := baselineRPCCatalog[method]; ok {
+	if meta, ok := rpcMetadata(method); ok {
 		return meta.Permission
 	}
 	return permWorkspace
@@ -77,7 +85,7 @@ func isMobileAllowedMethod(method string) bool {
 	case "agentSession.subscribeAvailability", "rpc.readStagedReply", "ui.setWorkspaceNotificationMuted":
 		return true
 	}
-	if meta, ok := baselineRPCCatalog[method]; ok {
+	if meta, ok := rpcMetadata(method); ok {
 		return meta.MobileAllow
 	}
 	return false

@@ -337,6 +337,10 @@ func TestSidebarAgentSwitchSelectsOnlyDestinationAcrossZoomAndSpaces(t *testing.
 		}
 		tester.Frame()
 	}
+	if tester.HasText("Target") {
+		t.Fatal("agent leaked into Projects")
+	}
+	click("Activity")
 	click("Target")
 	if app.Layout.ActiveWorkspaceID != wt || app.Layout.FocusedPaneID != left || app.Layout.ZoomedPaneID != "" {
 		t.Fatalf("jump did not reveal target pane: workspace=%s focus=%s zoom=%s", app.Layout.ActiveWorkspaceID, app.Layout.FocusedPaneID, app.Layout.ZoomedPaneID)

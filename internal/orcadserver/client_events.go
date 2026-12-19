@@ -13,9 +13,11 @@ import (
 const clientEventQueueSize = 64
 
 type clientEventSubscriber struct {
-	conn   *paired.Connection
-	reqID  string
-	events chan json.RawMessage
+	windowReplies map[string]chan bool
+	focused       bool
+	conn          *paired.Connection
+	reqID         string
+	events        chan json.RawMessage
 }
 
 type terminalSleepClientEvent struct {

@@ -1076,31 +1076,42 @@ func (s *runtimeServer) dispatchTerminalExtras(ctx context.Context, principal *p
 		return result, rpcErr, true
 
 	case "terminal.closeAll":
+		if strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(p.Worktree), "id:")) == "" || handle != "" {
+			return nil, rpcError("invalid_argument", "A worktree selector is required to close all terminals"), true
+		}
+		wt, resolveErr := s.catalog.resolveWorktree(ctx, p.Worktree)
+		if resolveErr != nil {
+			return nil, resolveErr, true
+		}
+		if wt.ID == "" {
+			return nil, rpcError("worktree_not_found", "Workspace not found"), true
+		}
+		if !s.terminal.hasLiveHost() {
+			return nil, rpcError("runtime_error", "Native terminal host is not configured"), true
+		}
+		list, err := s.terminal.host.ListSessions(ctx)
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
 		closed := 0
-		if s.terminal != nil {
-			s.terminal.mu.Lock()
-			defer s.terminal.mu.Unlock()
-		}
-		if s.terminal != nil && s.terminal.host != nil {
-			if list, err := s.terminal.host.ListSessions(ctx); err == nil {
-				wantWT := strings.TrimPrefix(p.Worktree, "id:")
-				for _, sess := range list.Sessions {
-					if !sess.IsAlive {
-						continue
-					}
-					if wantWT != "" {
-						if rec, ok := s.terminal.record(sess); !ok || rec.WorktreeID != wantWT {
-							continue
-						}
-					}
-					if s.terminal.host.Kill(ctx, sess.SessionID) == nil {
-						_ = os.Remove(filepath.Join(s.terminal.dir, sess.SessionID+".json"))
-						closed++
-					}
-				}
+		tabs := map[string]bool{}
+		for _, session := range list.Sessions {
+			if !session.IsAlive {
+				continue
 			}
+			rec, ok := s.terminal.record(session)
+			if !ok || rec.WorktreeID != wt.ID {
+				continue
+			}
+			tab, _ := terminalTabIdentity(rec)
+			_, closeErr := s.closeOwnedTerminal(ctx, principal, localrpc.Request{Method: "terminal.close", Params: mustJSON(map[string]string{"terminal": session.SessionID})})
+			if closeErr != nil {
+				return nil, closeErr, true
+			}
+			tabs[firstNonempty(tab, session.SessionID)] = true
+			closed++
 		}
-		return map[string]any{"ok": true, "closedCount": closed}, nil, true
+		return map[string]any{"ok": true, "closedCount": closed, "closed": len(tabs), "stopped": closed}, nil, true
 
 	case "terminal.resolvePane":
 		wantTab, wantLeaf, valid := strings.Cut(p.PaneKey, ":")
@@ -1291,7 +1302,7 @@ func (s *runtimeServer) dispatchAgentTeams(req localrpc.Request) (any, *orcarpc.
 	case "agentTeams.tmuxCompat":
 		return map[string]any{"available": true, "cliPath": s.cliLauncher}, nil, true
 	case "agentTeams.prepareLaunch":
-		return map[string]any{"ok": true, "env": map[string]string{}}, nil, true
+		return nil, rpcError("unsupported_capability", "Claude Teams native pane launch is unavailable on this host."), true
 	}
 	return nil, nil, false
 }
@@ -1587,13 +1598,13 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 			DisplayName:            firstNonempty(wt.DisplayName, wt.Name, wt.Branch, filepath.Base(wt.Path)),
 			IsArchived:             wt.ArchivedFlag(),
 			IsMainWorktree:         wt.IsMainWorktree,
-			HasHostSidebarActivity: status != "idle" || len(terms) > 0,
+			HasHostSidebarActivity: len(agents) > 0 || len(terms) > 0 || len(session.BrowserTabsByWorktree[wt.ID]) > 0,
 			ParentWorktreeID:       parentPtr,
 			ChildWorktreeIDs:       children,
-			WorkspaceStatus:        "",
+			WorkspaceStatus:        wt.WorkspaceStatus,
 			SortOrder:              idx,
 			Comment:                "",
-			IsPinned:               false,
+			IsPinned:               wt.IsPinned,
 			IsActive:               wt.Active,
 			Unread:                 false,
 			LiveTerminalCount:      len(terms),
@@ -1811,56 +1822,13 @@ func (s *runtimeServer) dispatchRepoRemaining(ctx context.Context, principal *pa
 }
 
 func (s *runtimeServer) dispatchProjectRemaining(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
-	store := s.catalog.currentStore()
+	if out, rpcErr, handled := s.dispatchProjectGroup(ctx, req); handled {
+		return out, rpcErr, true
+	}
 	switch req.Method {
-	case "projectGroup.create", "projectGroup.update", "projectGroup.delete":
-		if store != nil {
-			var p map[string]any
-			_ = json.Unmarshal(req.Params, &p)
-			_, _ = store.MutateDomains(ctx, []string{"projectGroups"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-				var list []map[string]any
-				_ = json.Unmarshal(cur["projectGroups"], &list)
-				switch req.Method {
-				case "projectGroup.create":
-					if p != nil {
-						if _, ok := p["id"]; !ok {
-							uid, _ := orcad.NewUUIDv4()
-							p["id"] = "pg_" + strings.ReplaceAll(uid, "-", "")[:12]
-						}
-						list = append(list, p)
-					}
-				case "projectGroup.update":
-					if p != nil {
-						tid := fmt.Sprint(p["id"])
-						for i := range list {
-							if fmt.Sprint(list[i]["id"]) == tid {
-								for k, v := range p {
-									list[i][k] = v
-								}
-							}
-						}
-					}
-				case "projectGroup.delete":
-					tid := fmt.Sprint(p["id"])
-					next := make([]map[string]any, 0, len(list))
-					for _, g := range list {
-						if fmt.Sprint(g["id"]) != tid {
-							next = append(next, g)
-						}
-					}
-					list = next
-				}
-				b, mErr := json.Marshal(list)
-				return map[string]json.RawMessage{"projectGroups": b}, mErr
-			})
-		}
-		return map[string]any{"ok": true}, nil, true
-	case "project.update", "projectGroup.updateMany", "projectGroup.moveProject", "projectGroup.importNested", "projectHostSetup.create", "projectHostSetup.update", "projectHostSetup.delete", "projectHostSetup.setupExistingFolder", "projectHostSetup.clone":
-		return map[string]any{"ok": true}, nil, true
-	case "projectGroup.checkHooks":
-		return map[string]any{"trusted": true, "hooks": []any{}}, nil, true
-	case "projectGroup.scanNested":
-		return map[string]any{"repos": []any{}}, nil, true
+	case "project.update", "projectHostSetup.create", "projectHostSetup.update", "projectHostSetup.delete", "projectHostSetup.setupExistingFolder", "projectHostSetup.clone":
+		out, rpcErr := s.dispatchProjectHostMutation(ctx, req)
+		return out, rpcErr, true
 	}
 	return nil, nil, false
 }
@@ -2130,13 +2098,14 @@ func (s *runtimeServer) dispatchGitRemaining(ctx context.Context, req localrpc.R
 	return nil, nil, false
 }
 
-func (s *runtimeServer) dispatchReferenceDomain(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
-	repos := s.catalog.currentRepos()
+func (s *runtimeServer) dispatchReferenceDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
 	case "reference.list":
-		return map[string]any{"references": repos, "repos": repos}, nil, true
+		out, rpcErr := s.referenceList(ctx, req.Params)
+		return out, rpcErr, true
 	case "reference.find":
-		return map[string]any{"matches": []any{}}, nil, true
+		out, rpcErr := s.referenceFind(ctx, req.Params)
+		return out, rpcErr, true
 	}
 	return nil, nil, false
 }
@@ -3426,18 +3395,18 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 	case "bots.offer.reserve", "bots.offer.create", "bots.offer.abandon", "bots.offer.settle", "bots.items.owner.mark":
 		return map[string]any{"ok": true}, nil, true
 	default:
-		return map[string]any{"ok": true, "connected": false, "state": "disconnected"}, nil, true
+		return nil, rpcError("integration_not_connected", "This bot operation requires a connected bot service"), true
 	}
 }
 
 func (s *runtimeServer) dispatchWebhooksDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
 	switch req.Method {
 	case "webhooks.list", "webhooks.calls":
-		return map[string]any{"webhooks": []any{}, "calls": []any{}}, nil, true
+		return map[string]any{"hooks": []any{}, "webhooks": []any{}, "calls": []any{}}, nil, true
 	case "webhooks.check":
-		return map[string]any{"ok": true, "reachable": false}, nil, true
+		return nil, rpcError("integration_not_connected", "Webhook service unavailable on this host"), true
 	default:
-		return map[string]any{"ok": true}, nil, true
+		return nil, rpcError("unsupported_capability", req.Method+" is unavailable on this host"), true
 	}
 }
 
@@ -3462,7 +3431,7 @@ func (s *runtimeServer) dispatchAccountsAndConnectors(_ context.Context, req loc
 	case "orcaAccount.signIn.start", "google.signIn.start", "accounts.beginClaudeSignIn", "accounts.hostSignInStart", "accounts.antigravityChatSignInStart":
 		return nil, rpcError("oauth_browser_unavailable", "Interactive OAuth sign-in is unavailable on headless runtime"), true
 	default:
-		return map[string]any{"ok": true}, nil, true
+		return nil, rpcError("unsupported_capability", req.Method+" is unavailable on this host"), true
 	}
 }
 
@@ -3531,6 +3500,6 @@ func (s *runtimeServer) dispatchSCMAndTrackers(ctx context.Context, req localrpc
 		if strings.HasSuffix(req.Method, ".connect") || strings.HasSuffix(req.Method, ".createIssue") || strings.HasSuffix(req.Method, ".mergePR") || strings.HasSuffix(req.Method, ".mergeMR") || strings.HasPrefix(req.Method, "hostedReview.create") {
 			return nil, rpcError("integration_not_connected", "External tracker/SCM account is not connected on this runtime"), true
 		}
-		return map[string]any{"ok": true}, nil, true
+		return nil, rpcError("unsupported_capability", req.Method+" is unavailable on this host"), true
 	}
 }

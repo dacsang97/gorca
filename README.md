@@ -49,7 +49,17 @@ When a signed delta is available for the installed desktop version, GOrca downlo
 
 On Windows, if you manually configured a program-specific firewall rule for Orcad, it remains in place while that daemon is running. After Orcad switches to a new build, apply the rule to the new runtime executable if paired clients need inbound LAN access.
 
-Type in the sidebar's **Search** field (**⌥⌘F** on macOS, **Ctrl+Alt+F** on Windows) to filter projects, spaces and agents by name, branch or folder; **↑/↓** and **Enter** open a match, and **Esc** clears the search, then returns to the workspace. The **⌘** button beside it opens the Command Palette (**⌘K**). The footer's machine filter works like Rex: click a machine to show only it, or tick its checkbox to show several; **Online machines** follows whichever machines are reachable, and **Needs attention** / **Agents running** narrow the list to spaces whose agents need you or are working. The machine choice is remembered per window.
+**Workspaces** opens the full-height **Projects** list. Use the bell **Activity** just below Workspaces to see agents, or use the bell in the sidebar header when the app rail is hidden. Select an agent to jump to its pane. Each view keeps its own search, host selection and project filters. Use **⌥⌘F** on macOS or **Ctrl+Alt+F** on Windows to search the current view, **↑/↓** and **Enter** to open a match, and **Esc** to clear the search. The **⌘** button opens the Command Palette.
+
+- Open a parent folder such as `naops` and choose which immediate Git repositories to add as workspaces. You can skip this step. Linked worktrees appear under their repository. GOrca leaves deeper folders such as `ref/orca` out of the scan.
+- To add another repository later, use **+ → Add Existing Workspace…** on the folder, or right-click a folder in **Files** and choose **Add as Workspace**. The **+** menu also lets you rescan, create a folder with optional Git initialization, or clone a repository. A badge indicates newly discovered repositories on the active machine. GOrca waits for your selection before adding them.
+- Use **… → Manage Workspaces…** on the parent to reorder or detach children. A grouped repository appears only under its parent. Detaching it returns it to the top level with its files and worktrees intact.
+- Select the parent to work from its directory, or select a child or worktree for its own tabs, terminals, agents and Git changes. **Files** and **Search** start at the parent so shared files stay accessible. In **Files**, choose **Active** to browse the selected checkout and **Parent** to return.
+- Hover over a Git project and click **+** to create a workspace. **Shared folder** keeps tabs and terminals separate while sharing files. In Git repositories, choose **Git worktree** for an isolated checkout and select or type a base branch. Leave the base blank to start from HEAD.
+- Right-click a workspace to pin it, change its status, rename it or copy its path. Archive a secondary workspace to hide it without removing its files. Use the project’s **…** menu in the project grouping to restore it. Expand a parent workspace to see its children.
+- **Workspace options** lets you group by project, status or PR, sort workspaces and hide sleeping, default-branch, detached HEAD, automation-created, CLI-created or other-client workspaces. **Except default branch** keeps the main checkout visible when hiding sleeping workspaces. **Needs attention** and **Agents running** can be combined.
+- **Activity options** filters by unread activity, status, project, host and workspace origin. Group agents by status, project, worktree or agent, or use a flat list. Toggle child agents, idle agents, compact mode and search independently. The selected agent stays visible when its host or project is filtered out.
+- In either view, click a machine in the footer menu to show just that machine, tick checkboxes for several, or choose **Online machines**. **Reset filters** affects the current view only. Older hosts may omit workspace origin information.
 
 The activity button beside the machine filter opens **Resource Manager** for this computer. **Resources** separates GOrca's processes from projects and spaces and shows CPU and memory where available. Click a terminal, browser, or chat row to jump to its open tab or split pane. **PTYs** lists running terminals; **Cleanup** can end standalone terminals or remove merged or archived Git worktrees without forcing Git. The **More actions** menu can restart the local daemon without stopping its PTYs, or end all running local terminal sessions after confirmation. Neither action targets paired machines.
 
@@ -57,7 +67,7 @@ To rename a remote machine, right-click its header in the sidebar and choose **R
 
 Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, or to split the pane. The menu also suggests installed agent CLIs detected on the workspace runtime host; select one to launch its terminal interface. Switch profiles in **Settings → Profiles**.
 
-The left sidebar holds projects, spaces, and agents. Open the right sidebar from the right end of the tab bar, and hide it from the right corner of its own header. Use **Files**, **Changes**, and **Search** in that header to switch tools, or drag the divider to resize the sidebar.
+Open the right sidebar from the right end of the tab bar, and hide it from the right corner of its own header. Use **Files**, **Changes**, and **Search** in that header to switch tools, or drag the divider to resize the sidebar.
 
 On macOS, **⌘ Backspace** clears the terminal input line. The terminal includes Nerd Font prompt symbols; no separate font installation is needed. When GOrca is paired to an Orca desktop host, selecting a synced tab also selects it on that host.
 
@@ -71,6 +81,12 @@ On macOS and Linux, go to **Settings → Experimental → Program Resume (OSC 75
 
 Enable this only for profiles where you trust the programs you run locally: a program that registers a resume command can cause it to run later under your account. Resume is off by default and does not apply to elevated sessions, Windows, or paired remote hosts.
 
+### CLI compatibility
+
+Run `orca agent-context --json` for the public command schema, even when the desktop is closed. This describes the reference CLI. Individual operations still depend on the connected host and its providers. Project setup and cloning currently run on the local host. Profile exports and rollback, local plugin authoring and the MCP bridge are unavailable in this build.
+
+To check the generated CLI and RPC metadata against a trusted Orca checkout with its dependencies installed, run `bun scripts/sync-orca-contract.mjs ../ref/orca --check`. Omit `--check` to regenerate after reviewing upstream changes. The pinned migration fixture remains separate.
+
 ### Run in Development
 
 With [Naspeed](https://github.com/dacsang97/naspeed), run:
@@ -80,6 +96,8 @@ ns dev
 ```
 
 MyGo reloads only the desktop UI. Naspeed rebuilds `orcad` when its Go sources change and replaces the daemon after a successful build. A daemon replacement briefly disconnects paired phones as well as the desktop; `go tool mygo dev` on its own does not rebuild `orcad`. Both development commands use `~/.gorca/dev-orcad-profile` by default; set `GORCA_GO_ORCAD_PROFILE` before `ns dev` to choose a different profile.
+
+On macOS, `ns dev` builds the local `orca` and `orcad` resources for MyGo signing when either is missing. The first launch can take longer while Go builds them.
 
 On macOS ARM64 and Windows x64, `ns dev` uses the same per-user helper installation as packaged GOrca. It downloads a verified helper set if missing; an existing installation works offline.
 

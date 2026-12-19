@@ -42,7 +42,10 @@ func (d directory) needsLoad() bool {
 // TreeState owns the directory cache. Outline state is confined to the UI thread.
 type TreeState struct {
 	mu                      sync.RWMutex
+	client                  *orcarpc.Client
 	worktreeID, label, path string
+	activeFolder            string
+	activeWorkspaceScope    bool
 	scope, revision         uint64
 	nextRequest             uint64
 	dirs                    map[string]directory
@@ -63,10 +66,66 @@ func (t *TreeState) CurrentWorktreeID() string {
 	return t.worktreeID
 }
 
+func (t *TreeState) ActiveFolder() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.activeFolder
+}
+
+func (t *TreeState) ActiveWorkspaceScope() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.activeWorkspaceScope
+}
+
+func (t *TreeState) SetActiveWorkspaceScope(active bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.activeWorkspaceScope == active {
+		return false
+	}
+	t.activeWorkspaceScope = active
+	return true
+}
+
+// ConfigureWorkspaceScope changes the file root without disturbing a parent
+// tree when a sibling child workspace becomes active. Client identity fences
+// same-ID worktrees on different hosts.
+func (t *TreeState) ConfigureWorkspaceScope(client *orcarpc.Client, wtID, label, rootPath, activeFolder string) bool {
+	if activeFolder == "." {
+		activeFolder = ""
+	}
+	t.mu.Lock()
+	changed := t.client != client || t.worktreeID != wtID || t.path != rootPath
+	folderChanged := t.activeFolder != activeFolder
+	if changed {
+		t.client, t.worktreeID, t.label, t.path = client, wtID, label, rootPath
+		t.scope++
+		t.revision++
+		t.dirs = make(map[string]directory)
+		t.gitMarks = nil
+	} else if t.label != label {
+		t.label = label
+	}
+	t.activeFolder = activeFolder
+	scope := t.scope
+	t.mu.Unlock()
+
+	if changed {
+		t.syncOutline(scope)
+	}
+	if (changed || folderChanged) && activeFolder != "" {
+		t.RevealDirectory(wtID, activeFolder)
+	}
+	return changed
+}
+
 func (t *TreeState) ResetForWorktree(wtID, label, rootPath string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.client = nil
 	t.worktreeID, t.label, t.path = wtID, label, rootPath
+	t.activeFolder = ""
 	t.scope++
 	t.revision++
 	t.dirs = make(map[string]directory)

@@ -165,6 +165,47 @@ func TestRemoteAccessLinkRejectsBadInputAndWrongPin(t *testing.T) {
 	}
 }
 
+func TestAddRemoteAccessLinkUsesExplicitName(t *testing.T) {
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	server := httptest.NewServer(paired.New(key, func(value string) bool { return value == "ticket" }, func(_ context.Context, request []byte) ([]byte, error) {
+		var req orcarpc.Request
+		if err := json.Unmarshal(request, &req); err != nil {
+			return nil, err
+		}
+		if req.Method != "status.get" {
+			t.Errorf("unexpected RPC %q", req.Method)
+		}
+		return json.Marshal(orcarpc.Response{
+			ID:     req.ID,
+			OK:     true,
+			Result: json.RawMessage(`{"runtimeId":"remote","machineName":"Lab","deviceScope":"runtime"}`),
+		})
+	}))
+	defer server.Close()
+	link := accessLink(t, "ws"+strings.TrimPrefix(server.URL, "http"), "ticket", base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()), "runtime")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	summary, err := orcarpc.AddRemoteAccessLinkWithName(ctx, root, link, "Build Box", orcarpc.ConnectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Name != "Build Box" {
+		t.Fatalf("summary name = %q, want explicit name", summary.Name)
+	}
+	catalog, err := orcarpc.ReadSavedRemoteCatalog(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summaries := catalog.Summaries(); len(summaries) != 1 || summaries[0].Name != "Build Box" {
+		t.Fatalf("saved summaries = %+v, want custom name", summaries)
+	}
+}
+
 func TestRemoteAccessLinkExplainsInvalidInputWithoutEchoingIt(t *testing.T) {
 	const marker = "private-example"
 	code := base64.RawURLEncoding.EncodeToString([]byte(`{"v":99,"deviceToken":"private-example"}`))

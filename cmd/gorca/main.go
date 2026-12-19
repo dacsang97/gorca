@@ -419,7 +419,9 @@ func main() {
 		go func() {
 			if evCh, err := r.client.SubscribeClientEvents(ctx); err == nil {
 				go func() {
+					var subscription string
 					for raw := range evCh {
+						desktopEvent(ctx, r.client, raw, &subscription, func() *mygo.Window { winMu.Lock(); defer winMu.Unlock(); return win }, app.OpenMobilePairing, active)
 						if active() {
 							app.HandleClientEvent(raw)
 						}

@@ -54,36 +54,64 @@ func MaxUrgency(a, b Urgency) Urgency {
 }
 
 type Project struct {
-	ID            string
-	Name          string
-	Path          string
-	Kind          string // "folder" | "git"
-	HostKind      string // "local" | "ssh" | "wsl"
-	HostLabel     string
-	BadgeColor    string // Orca repo badgeColor (#rrggbb); empty or neutral means auto
-	WorktreeIDs   []string
-	RolledUrgency Urgency
-	RolledUnread  bool
+	Hidden            bool
+	ProjectGroupID    string
+	ProjectGroupOrder int
+	ID                string
+	Name              string
+	Path              string
+	Kind              string // "folder" | "git"
+	HostKind          string // "local" | "ssh" | "wsl"
+	HostLabel         string
+	BadgeColor        string // Orca repo badgeColor (#rrggbb); empty or neutral means auto
+	WorktreeIDs       []string
+	RolledUrgency     Urgency
+	RolledUnread      bool
+}
+
+// WorkspaceActivity is present only after a successful worktree.ps report.
+type WorkspaceActivity struct {
+	Sleeping        bool
+	LastOutputAt    int64
+	Status, PRState string
+	Urgency         Urgency
+	Unread          bool
+}
+
+func (w *Worktree) ApplyActivity(a WorkspaceActivity) {
+	w.Sleeping = a.Sleeping
+	w.LastActivityAt = max(w.LastActivityAt, a.LastOutputAt)
+	if a.Status != "" {
+		w.WorkspaceStatus = a.Status
+	}
+	w.PRState = a.PRState
+	w.RolledUrgency = MaxUrgency(w.RolledUrgency, a.Urgency)
+	w.RolledUnread = w.RolledUnread || a.Unread
 }
 
 type Worktree struct {
-	ID                  string
-	RepoID              string
-	RepoName            string
-	Name                string
-	Branch              string
-	Path                string
-	HostKind            string // "local" | "ssh" | "wsl"
-	HostLabel           string
-	ParentWorktreeID    string
-	IsMain              bool
-	Archived            bool
-	Active              bool
-	CreatedByAutomation bool
-	AutomationID        string
-	IsPinned            bool
-	RolledUrgency       Urgency
-	RolledUnread        bool
+	Comment                                       string
+	PRState                                       string
+	Detached, Sleeping, CreatedByCLI, OtherClient bool
+	LastActivityAt                                int64
+	WorkspaceStatus                               string
+	ID                                            string
+	RepoID                                        string
+	RepoName                                      string
+	Name                                          string
+	Branch                                        string
+	Path                                          string
+	HostKind                                      string // "local" | "ssh" | "wsl"
+	HostLabel                                     string
+	ParentWorktreeID                              string
+	IsMain                                        bool
+	Archived                                      bool
+	Active                                        bool
+	CreatedByAutomation                           bool
+	AutomationID                                  string
+	IsPinned                                      bool
+	RolledUrgency                                 Urgency
+	RolledUnread                                  bool
 }
 
 type AgentItem struct {

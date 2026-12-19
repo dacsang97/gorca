@@ -241,6 +241,22 @@ func (l *Layout) SwitchWorkspace(worktreeID string) {
 	l.Validate()
 }
 
+// LeaveWorkspace parks the current panes when the last visible workspace
+// disappears. Restoring an archived workspace can recover the same layout.
+func (l *Layout) LeaveWorkspace() {
+	if l.ActiveWorkspaceID == "" {
+		return
+	}
+	if l.Workspaces == nil {
+		l.Workspaces = make(map[string]*WorkspaceLayout)
+	}
+	l.Workspaces[l.ActiveWorkspaceID] = &WorkspaceLayout{Root: l.Root, FocusedPaneID: l.FocusedPaneID, ZoomedPaneID: l.ZoomedPaneID, RightPanelVisible: l.RightPanelVisible, RightPanelSplit: l.RightPanelSplit}
+	l.ActiveWorkspaceID = ""
+	l.Root = l.newEmptyRoot()
+	l.FocusedPaneID = l.Root.PaneID
+	l.ZoomedPaneID = ""
+}
+
 // AllWorkspacePanes returns every leaf pane across all persisted Space workbenches plus the active root.
 func (l *Layout) AllWorkspacePanes() []*Node {
 	seen := make(map[*Node]bool)

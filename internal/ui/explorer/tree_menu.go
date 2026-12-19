@@ -61,6 +61,12 @@ func (t *TreeState) pathMenu(c *ui.Context, m *ui.Menu, view treeView, item tree
 	if m.Item("Delete").Danger().Disabled(!canMutate || cb.OnDeletePath == nil).Chosen() {
 		t.action = treeAction{open: true, kind: "Delete", item: item.path}
 	}
+	if item.kind == folderItem && cb.CanAddAsWorkspace != nil && cb.OnAddAsWorkspace != nil && cb.CanAddAsWorkspace(view.worktreeID, item.path) {
+		m.Separator()
+		if m.Item("Add as Workspace").Chosen() {
+			cb.OnAddAsWorkspace(view.worktreeID, item.path)
+		}
+	}
 }
 
 func (t *TreeState) renderPathDialog(c *ui.Context, wtID string, cb TreeCallbacks) {
@@ -124,6 +130,10 @@ func isUnambiguousRPCPath(rel string) bool {
 	return rel == strings.TrimSpace(rel) && !strings.ContainsRune(rel, '\\')
 }
 
+// IsUnambiguousRPCPath reports whether an RPC-relative path keeps its meaning
+// through host-side normalization.
+func IsUnambiguousRPCPath(rel string) bool { return isUnambiguousRPCPath(rel) }
+
 func (a treeAction) targetPath() string {
 	name := strings.TrimSpace(a.input)
 	if a.workspacePath {
@@ -147,6 +157,9 @@ func workspacePath(root, rel string) string {
 	}
 	return strings.TrimRight(root, "/") + "/" + rel
 }
+
+// WorkspacePath returns an absolute path using the workspace host's path separators.
+func WorkspacePath(root, rel string) string { return workspacePath(root, rel) }
 
 func revealLabel() string {
 	switch runtime.GOOS {

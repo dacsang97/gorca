@@ -170,6 +170,11 @@ func (c *Client) WorktreePS(ctx context.Context, worktreeID string) ([]WorktreeP
 	if err != nil {
 		return nil, err
 	}
+	return WorkspaceProcesses(summaries, worktreeID), nil
+}
+
+// WorkspaceProcesses projects an existing worktree.ps response without another host call.
+func WorkspaceProcesses(summaries []WorktreePSSummary, worktreeID string) []WorktreeProcess {
 	out := make([]WorktreeProcess, 0, len(summaries))
 	for _, wt := range summaries {
 		if worktreeID != "" && wt.WorktreeID != worktreeID {
@@ -231,7 +236,7 @@ func (c *Client) WorktreePS(ctx context.Context, worktreeID string) ([]WorktreeP
 			})
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (c *Client) OrchestrationWorkerDockSubscribe(ctx context.Context, party string) (<-chan json.RawMessage, error) {
