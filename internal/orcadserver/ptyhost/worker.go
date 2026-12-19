@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -56,6 +57,21 @@ type workerSession struct {
 	spawned  bool
 	alive    bool
 	exitSent bool
+}
+
+// SGR motion with no buttons held (35 plus any Shift, Alt and Ctrl bits).
+// Match only complete reports so text, bracketed pastes and clicks pass through.
+var sgrHover = regexp.MustCompile(`^(?:\x1b\[<(?:35|39|43|47|51|55|59|63);[0-9]+;[0-9]+M)+$`)
+
+func (v *vtState) staleMouseMotion(data string) bool {
+	if !strings.HasPrefix(data, "\x1b[<") || !sgrHover.MatchString(data) {
+		return false
+	}
+	// A remote client can still be sending motion while the application's
+	// mouse reset is travelling back to it. The shell would echo those bytes.
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.mouseTracking != 1003
 }
 
 type daemonWorker struct {
@@ -915,7 +931,7 @@ func (w *daemonWorker) handleControl(ctx context.Context, method string, rawPayl
 		if sess == nil {
 			return nil, errors.New("terminal session not found")
 		}
-		if req.Data != "" {
+		if req.Data != "" && !sess.vt.staleMouseMotion(req.Data) {
 			if err := w.bridge.Write(sess.ptyID, []byte(req.Data)); err != nil {
 				return nil, err
 			}

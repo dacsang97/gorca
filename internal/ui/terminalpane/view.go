@@ -2,6 +2,7 @@ package terminalpane
 
 import (
 	"fmt"
+	"runtime"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -150,7 +151,12 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 				anchor := ui.Box(c.Key("terminal-menu-anchor")).Absolute().Left(sess.menuX).Top(sess.menuY).Size(1, 1)
 				menu := ui.ContextMenuBase(c, anchor, &sess.menuOpen)
 				menu.Popup(func(panel ui.Element) {
-					uikit.StyleMenuPopup(panel, 176, pal)
+					// Text keycaps (Ctrl + Shift + D) need more room than Mac symbols.
+					width := float32(216)
+					if runtime.GOOS == "darwin" {
+						width = 176
+					}
+					uikit.StyleMenuPopup(panel, width, pal)
 					for _, item := range []struct {
 						label  string
 						icon   *ui.SVG
