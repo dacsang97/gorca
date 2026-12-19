@@ -127,9 +127,80 @@ func TestResourceManagerWorktreeCleanupPreservesDirtyCheckouts(t *testing.T) {
 	}
 }
 
-func TestResourceManagerMemoryIncludesDescendantsOnly(t *testing.T) {
-	mem := parseResourceMemory("100 1 1024\n101 100 2048\n102 101 512\n103 1 4096\ninvalid\n")
-	if got := mem.tree(100); got != 3584 {
-		t.Fatalf("PTY memory = %d KiB, want 3584", got)
+func TestResourceManagerAttributesDisjointProcessTrees(t *testing.T) {
+	table := resourceProcessTable{
+		10:  {rssKiB: 4096, cpuAvailable: true}, // desktop
+		20:  {parent: 10, rssKiB: 2048, cpuPercent: 10, cpuAvailable: true},
+		30:  {parent: 20, rssKiB: 128, cpuPercent: 15, cpuAvailable: true},
+		31:  {rssKiB: 256, cpuPercent: 20, cpuAvailable: true}, // retained host
+		40:  {parent: 41, rssKiB: 1024, cpuPercent: 80, cpuAvailable: true},
+		41:  {parent: 40, rssKiB: 2048, cpuPercent: 35, cpuAvailable: true}, // cycle
+		42:  {parent: 41, rssKiB: 512, cpuAvailable: true}, // nested PTY, genuinely 0% CPU
+		50:  {parent: 31, rssKiB: 16, start: 2, cpuAvailable: true},
+		51:  {parent: 50, rssKiB: 32, start: 1, cpuAvailable: true}, // older than recycled parent
+		103: {parent: 1, rssKiB: 4096},
+	}
+	outer, inner, retained := uint32(40), uint32(42), uint32(50)
+	out := table.usage([]orcarpc.ResourcePTY{{PID: &outer}, {PID: &inner}, {PID: &outer}, {PID: &retained}},
+		20, 10, map[uint32]struct{}{30: {}, 31: {}})
+	if row := out.PTYs[0]; row.RSSKiB != 3072 || row.CPUPercent == nil || *row.CPUPercent != 115 {
+		t.Errorf("outer PTY should count the cycle once without the nested PTY: %+v", row)
+	}
+	if row := out.PTYs[1]; row.RSSKiB != 512 || row.CPUPercent == nil || *row.CPUPercent != 0 {
+		t.Errorf("nested PTY should retain its independent, measured idle usage: %+v", row)
+	}
+	if row := out.PTYs[2]; row.RSSKiB != 0 || row.CPUPercent != nil {
+		t.Errorf("duplicate PTY PID should not repeat usage: %+v", row)
+	}
+	if row := out.PTYs[3]; row.RSSKiB != 16 {
+		t.Errorf("PTY should not count a child predating its PID: %+v", row)
+	}
+	if out.DaemonRSSKiB != 2048 || len(out.Processes) != 3 {
+		t.Fatalf("expected the Orcad compatibility RSS and three components: %+v", out)
+	}
+	if row := out.Processes[2]; row.Title != "PTY Host" || row.RSSKiB != 384 || row.CPUPercent == nil || *row.CPUPercent != 35 {
+		t.Errorf("host row should count only the identified workers: %+v", row)
+	}
+}
+
+func TestResourceManagerCPUUsesIntervalAndRejectsReusedPID(t *testing.T) {
+	before := resourceCounterSample{clock: 400, cores: 2, processes: resourceProcessTable{
+		10: {start: 1, cpuTicks: 15},
+		20: {start: 2, cpuTicks: 10},
+		21: {start: 3, cpuTicks: 3},
+	}}
+	after := resourceCounterSample{clock: 450, cores: 2, processes: resourceProcessTable{
+		10: {start: 1, cpuTicks: 18},
+		20: {start: 2, cpuTicks: 35, rssKiB: 24},
+		21: {start: 4, cpuTicks: 5, rssKiB: 12, parent: 20},
+	}}
+	table := resourceCounterDelta(before, after)
+	pid := uint32(20)
+	out := table.usage([]orcarpc.ResourcePTY{{PID: &pid}}, 10, 0, nil)
+	if cpu := out.Processes[0].CPUPercent; cpu == nil || *cpu != 12 {
+		t.Errorf("Orcad CPU = %v, want 12%% over the sampled interval", cpu)
+	}
+	if row := out.PTYs[0]; row.CPUPercent != nil || row.RSSKiB != 36 {
+		t.Errorf("reused child PID should leave PTY CPU unavailable without losing RSS: %+v", row)
+	}
+}
+
+func TestResourceManagerAgentIdentityUsesEvidence(t *testing.T) {
+	var terminals terminals
+	rec := orcarpc.TerminalInfo{LaunchAgent: "OMP"}
+	if got := terminals.resourceAgent(ptyhost.Session{ForegroundProcess: "pi"}, rec); got != "omp" {
+		t.Errorf("Pi foreground with an explicit OMP launch = %q, want omp", got)
+	}
+	if got := terminals.resourceAgent(ptyhost.Session{ForegroundProcess: "codex"}, rec); got != "codex" {
+		t.Errorf("new foreground overrides old launch = %q, want codex", got)
+	}
+	if got := terminals.resourceAgent(ptyhost.Session{AtPrompt: true}, rec); got != "" {
+		t.Errorf("returned shell prompt still shows agent %q", got)
+	}
+	if got := terminals.resourceAgent(ptyhost.Session{
+		LastTitle:          "claude",
+		AgentSessionOwners: []json.RawMessage{json.RawMessage(`{"id":"automation"}`)},
+	}, orcarpc.TerminalInfo{}); got != "" {
+		t.Errorf("guessed an agent %q from a title or opaque owner", got)
 	}
 }

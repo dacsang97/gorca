@@ -138,18 +138,20 @@ type Callbacks struct {
 	// OnRemoveProject removes a project (repo) from the list; files stay on disk.
 	OnRemoveProject func(machineID, repoID string)
 	// OnSetProjectColor stores a project color (#rrggbb).
-	OnSetProjectColor func(machineID, repoID, color string)
-	OnJumpToAgent     func(agent *state.AgentItem)
-	OnSetAgentUnread  func(agent *state.AgentItem, unread bool)
-	OnCloseAgent      func(agent *state.AgentItem) // closes the agent's own tab on its machine
-	OnToggleCollapse  func()
-	OnSplitChanged    func()
-	OnOpenPairing     func()
-	OnOpenSettings    func()
-	OnOpenMachines    func(add bool)
-	LoadResources     func(cleanup bool, done func(ResourceSnapshot, error))
-	RunResourceAction func(action, id string, ptys orcarpc.EndResourcePTYs, done func(error))
-	CanRestartDaemon  bool
+	OnSetProjectColor     func(machineID, repoID, color string)
+	OnJumpToAgent         func(agent *state.AgentItem)
+	OnSetAgentUnread      func(agent *state.AgentItem, unread bool)
+	OnCloseAgent          func(agent *state.AgentItem) // closes the agent's own tab on its machine
+	OnToggleCollapse      func()
+	OnSplitChanged        func()
+	OnOpenPairing         func()
+	OnOpenSettings        func()
+	OnOpenMachines        func(add bool)
+	LoadResources         func(cleanup bool, done func(ResourceSnapshot, error))
+	RunResourceAction     func(action, id string, ptys orcarpc.EndResourcePTYs, done func(error))
+	CanRestartDaemon      bool
+	OnOpenResourcePTY     func(orcarpc.ResourcePTY)
+	OnOpenResourceSurface func(ResourceSurface)
 
 	// Active agent identity for the currently focused pane/tab on the active machine.
 	ActiveTerminalHandle string

@@ -5,10 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -30,27 +26,12 @@ func (s *runtimeServer) dispatchResourceManager(ctx context.Context, req localrp
 		return nil, ptyFailure(err)
 	}
 	if req.Method == "gorca.resources.snapshot" {
-		rows := make([]orcarpc.ResourcePTY, 0, len(inventory.Sessions))
-		for _, sess := range inventory.Sessions {
-			if !sess.IsAlive {
-				continue
-			}
-			row := orcarpc.ResourcePTY{ID: sess.SessionID, Incarnation: sess.IncarnationID, PID: sess.PID,
-				Title: sess.LastTitle, Process: sess.ForegroundProcess, Cwd: sess.CWD}
-			if rec, ok := t.liveRecord(sess); ok {
-				row.Title, row.WorktreeID = rec.Title, rec.WorktreeID
-				row.Orphan = resourceOrphan(sess, rec)
-			}
-			rows = append(rows, row)
-		}
 		t.mu.Unlock()
-		mem := resourceMemory(ctx)
-		for i := range rows {
-			if rows[i].PID != nil {
-				rows[i].RSSKiB = mem.tree(*rows[i].PID)
-			}
+		var params orcarpc.ResourceSnapshotParams
+		if len(req.Params) != 0 && json.Unmarshal(req.Params, &params) != nil {
+			return nil, rpcError("invalid_argument", "Invalid resource snapshot parameters")
 		}
-		return orcarpc.ResourceUsage{DaemonRSSKiB: mem.rss[uint32(os.Getpid())], PTYs: rows}, nil
+		return t.resourceSnapshot(ctx, inventory.Sessions, params), nil
 	}
 
 	var p orcarpc.EndResourcePTYs
@@ -198,46 +179,3 @@ func resourceWorktreeReason(ctx context.Context, repo orcarpc.RepoInfo, wt orcar
 	return ""
 }
 
-type resourceProcessTable struct {
-	rss      map[uint32]uint64
-	children map[uint32][]uint32
-}
-
-func resourceMemory(ctx context.Context) resourceProcessTable {
-	if runtime.GOOS == "windows" {
-		return resourceProcessTable{}
-	}
-	data, err := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=,ppid=,rss=").Output()
-	if err != nil {
-		return resourceProcessTable{}
-	}
-	return parseResourceMemory(string(data))
-}
-
-func parseResourceMemory(data string) resourceProcessTable {
-	table := resourceProcessTable{rss: map[uint32]uint64{}, children: map[uint32][]uint32{}}
-	for line := range strings.Lines(data) {
-		f := strings.Fields(line)
-		if len(f) != 3 {
-			continue
-		}
-		pid, e1 := strconv.ParseUint(f[0], 10, 32)
-		parent, e2 := strconv.ParseUint(f[1], 10, 32)
-		rss, e3 := strconv.ParseUint(f[2], 10, 64)
-		if e1 == nil && e2 == nil && e3 == nil && pid != 0 {
-			table.rss[uint32(pid)] = rss
-			if pid != parent {
-				table.children[uint32(parent)] = append(table.children[uint32(parent)], uint32(pid))
-			}
-		}
-	}
-	return table
-}
-
-func (t resourceProcessTable) tree(pid uint32) uint64 {
-	rss := t.rss[pid]
-	for _, child := range t.children[pid] {
-		rss += t.tree(child)
-	}
-	return rss
-}

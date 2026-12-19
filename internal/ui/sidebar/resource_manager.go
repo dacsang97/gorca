@@ -2,7 +2,6 @@ package sidebar
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -13,22 +12,34 @@ import (
 
 type ResourceSnapshot struct {
 	orcarpc.ResourceUsage
+	Projects     map[string]ResourceProject // keyed by worktree ID
+	Surfaces     []ResourceSurface
 	Worktrees    []orcarpc.ResourceWorktree
 	WorkspaceErr error
 }
 
+type ResourceProject struct {
+	ProjectID, ProjectName, WorktreeName string
+}
+
+type ResourceSurface struct {
+	WorktreeID, PaneID, TabID, Title, Kind, Provider, SessionID string
+}
+
 type resourceManager struct {
-	open, menu, confirm, busy bool
+	open, confirm, busy       bool
 	tab                       int
 	data                      ResourceSnapshot
 	err                       error
 	action, id, title, detail string
+	tree                      resourceTree
 }
 
 func (r *resourceManager) refresh(cb Callbacks, actionErr error) {
 	r.busy, r.err = true, actionErr
 	cb.LoadResources(r.tab == 2, func(data ResourceSnapshot, err error) {
 		r.data, r.busy = data, false
+		r.tree.replace(data)
 		if actionErr == nil {
 			r.err = err
 		}
@@ -37,102 +48,124 @@ func (r *resourceManager) refresh(cb Callbacks, actionErr error) {
 
 func (r *resourceManager) ask(action, id, title, detail string) {
 	r.action, r.id, r.title, r.detail = action, id, title, detail
-	r.open, r.menu, r.confirm = false, false, true
+	r.open, r.confirm = false, true
 }
 
 func renderResourceManager(c *ui.Context, r *resourceManager, scopeOpen *bool, p theme.Palette, cb Callbacks) {
 	trigger := uikit.ActionIcon(c, icons.Activity, p, uikit.ActionIconProps{
-		BoxSize: 28, GlyphSize: 15, Title: "Resource Manager", Active: r.open,
+		BoxSize: 28, GlyphSize: 14, Title: "Resource Manager", Active: r.open,
 	})
 	if trigger.Clicked() {
 		r.open = !r.open
 		*scopeOpen = false
-		r.menu = false
 		if r.open && !r.busy {
 			r.refresh(cb, nil)
 		}
 	}
+	if p.IsDark {
+		p.BgElevated = ui.Hex("#080809")
+		p.TextPrimary = ui.Hex("#f4f4f5")
+		p.TextSecondary = ui.Hex("#b4b4b8")
+		p.TextMuted = ui.Hex("#a1a1aa")
+		p.BorderSubtle = ui.Hex("#202023")
+		p.Border = ui.Hex("#303036")
+		p.BgHover = ui.Hex("#19191c")
+	}
 	ui.PopoverBase(c, trigger, &r.open, func(panel ui.Element) {
-		uikit.StyleMenuPopup(panel, 440, p)
-		panel.AttachTo(trigger, ui.AnchorTopEnd, ui.AnchorBottomEnd).MarginBottom(6).
-			MaxWidthPercent(96).MaxHeightPercent(80).Column().Height(340).Padding(0)
+		uikit.StyleMenuPopup(panel, 416, p)
+		panel.AttachTo(trigger, ui.AnchorTopEnd, ui.AnchorBottomEnd).MarginBottom(4).
+			MaxWidthPercent(98).MaxHeightPercent(99).Column().Height(640).Padding(0).
+			Radius(8).Border(1, p.Border).Clip()
 		panel.Children(func() {
-			ui.Row(c).FillWidth().Padding(6, 8).Gap(3).AlignItems(ui.Center).Shrink(0).Children(func() {
-				for i, label := range [...]string{"Resources", "PTYs", "Cleanup"} {
-					if uikit.Button(c.Key(label), label, p, uikit.ButtonProps{
-						Variant: uikit.BtnGhost, Active: r.tab == i, Size: theme.SizeSM, Disabled: r.busy,
-					}).Clicked() {
-						r.tab, r.menu = i, false
-						if i == 2 {
-							r.refresh(cb, nil)
-						}
-					}
-				}
-				ui.Box(c).Grow(1)
-				if uikit.ActionIcon(c, icons.Refresh, p, uikit.ActionIconProps{
-					Title: "Refresh resources", BoxSize: 24, Disabled: r.busy,
-				}).Clicked() {
-					r.refresh(cb, nil)
-				}
-				if uikit.ActionIcon(c, icons.MoreHorizontal, p, uikit.ActionIconProps{
-					Title: "More actions", BoxSize: 24, Active: r.menu, Disabled: r.busy,
-				}).Clicked() {
-					r.menu = !r.menu
-				}
-			})
+			r.header(c, p, cb)
 			theme.HDivider(c, p.BorderSubtle)
-			if r.menu {
-				ui.Column(c).FillWidth().Padding(6).Gap(2).Background(p.FillQuaternary).Children(func() {
-					if uikit.Button(c, "Restart local daemon…", p, uikit.ButtonProps{
-						Variant: uikit.BtnGhost, Icon: icons.Refresh, Block: true, AlignStart: true, Disabled: !cb.CanRestartDaemon,
-					}).Clicked() {
-						r.ask("restart", "", "Restart local daemon?", "Local connections will reconnect. Running terminals and agents stay alive.")
-					}
-					if uikit.Button(c, "Kill all sessions…", p, uikit.ButtonProps{
-						Variant: uikit.BtnGhost, Icon: icons.Trash, Block: true, AlignStart: true,
-					}).Clicked() {
-						r.ask("all", "", "Kill all local sessions?", "This ends every running local terminal and its processes. Paired machines are not affected.")
-					}
+			if r.err != nil {
+				ui.Text(c, r.err.Error()).FontSize(theme.FontSM).TextColor(p.Danger).Wrap().Padding(6, 12)
+			}
+			if r.busy {
+				ui.Text(c, "Updating local resources…").FontSize(theme.FontSM).TextColor(p.TextMuted).Padding(8, 12)
+				return
+			}
+			switch r.tab {
+			case 0:
+				r.renderResources(c, p, cb)
+			case 1:
+				r.renderPTYs(c, p, cb)
+			case 2:
+				ui.Scroll(c.Key("cleanup-list")).Fill().MinHeight(0).Padding(12).Gap(8).Children(func() {
+					r.cleanup(c, p)
 				})
 			}
-			ui.Scroll(c.Key(fmt.Sprintf("resource-tab:%d", r.tab))).Fill().MinHeight(0).Padding(10).Gap(6).Children(func() {
-				if r.err != nil {
-					ui.Text(c, r.err.Error()).FontSize(theme.FontSM).TextColor(p.Danger).Wrap()
-				}
-				if r.busy {
-					ui.Text(c, "Updating local resources…").FontSize(theme.FontSM).TextColor(p.TextMuted)
-					return
-				}
-				switch r.tab {
-				case 0:
-					resourceRow(c, "Local daemon", "Resident memory", resourceMemoryLabel(r.data.DaemonRSSKiB), p, nil)
-					resourceRow(c, "Terminal processes", fmt.Sprintf("%d running PTYs · resident memory by process tree", len(r.data.PTYs)), "", p, nil)
-					for _, row := range r.data.PTYs {
-						resourceRow(c.Key(row.ID), resourceTitle(row), row.Process, resourceMemoryLabel(row.RSSKiB), p, nil)
-					}
-				case 1:
-					if len(r.data.PTYs) == 0 && r.err == nil {
-						resourceRow(c, "No running PTYs", "Local terminal sessions will appear here", "", p, nil)
-					}
-					for _, row := range r.data.PTYs {
-						detail := row.Process
-						if row.PID != nil {
-							detail = fmt.Sprintf("PID %d · %s", *row.PID, detail)
+		})
+	})
+}
+
+func (r *resourceManager) header(c *ui.Context, p theme.Palette, cb Callbacks) {
+	ui.Row(c).FillWidth().Height(39).PaddingX(8).AlignItems(ui.Center).Gap(2).Shrink(0).Children(func() {
+		for i, item := range [...]struct {
+			label string
+			icon  *ui.SVG
+		}{{"Resources", icons.Activity}, {"PTYs", icons.Terminal}, {"Cleanup", icons.Sparkles}} {
+			btn := ui.ButtonBase(c.Key(item.label)).Label(item.label).Height(39).PaddingX(4).
+				Disabled(r.busy).Cursor(ui.CursorPointer)
+			fg := p.TextSecondary
+			if r.tab == i || btn.Hovered() {
+				fg = p.TextPrimary
+			}
+			btn.Children(func() {
+				ui.Column(c).FillHeight().Children(func() {
+					ui.Row(c).Grow(1).AlignItems(ui.Center).Gap(5).Children(func() {
+						ui.Icon(c, item.icon).Size(12, 12).TextColor(fg)
+						ui.Text(c, item.label).FontSize(12).TextColor(fg).SingleLine()
+						if i == 1 && len(r.data.PTYs) > 0 {
+							ui.Text(c, fmt.Sprint(len(r.data.PTYs))).FontSize(11).TextColor(p.TextMuted).FontFeatures("tnum")
 						}
-						if row.Cwd != nil {
-							detail = strings.TrimSuffix(detail, " · ") + " · " + *row.Cwd
+						if i == 2 && r.tree.orphans > 0 {
+							ui.Text(c, fmt.Sprint(r.tree.orphans)).PaddingX(4).Radius(theme.RadiusPill).
+								Background(p.WarningSoft).FontSize(10).TextColor(p.Warning).FontFeatures("tnum")
 						}
-						resourceRow(c.Key(row.ID), resourceTitle(row), strings.Trim(detail, " ·"), "", p, func() {
-							if uikit.Button(c, "End", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: row.Incarnation == "",
-								Label: "End " + resourceTitle(row)}).Clicked() {
-								r.ask("end", row.ID, "End "+resourceTitle(row)+"?", "The terminal and its running processes will stop.")
-							}
-						})
+					})
+					mark := ui.Box(c).Height(2).FillWidth().Shrink(0)
+					if r.tab == i {
+						mark.Background(p.TextPrimary)
 					}
-				case 2:
-					r.cleanup(c, p)
-				}
+				})
 			})
+			if btn.Clicked() && r.tab != i {
+				r.tab = i
+				if i == 2 {
+					r.refresh(cb, nil)
+				}
+			}
+		}
+		ui.Box(c).Grow(1).MinWidth(0)
+		if uikit.ActionIcon(c, icons.Refresh, p, uikit.ActionIconProps{
+			Title: "Refresh resources", BoxSize: 24, GlyphSize: 12, Disabled: r.busy, Static: true,
+		}).Clicked() {
+			r.refresh(cb, nil)
+		}
+		ui.Icon(c, icons.Desktop).Size(13, 13).TextColor(p.TextMuted).MarginX(3).
+			Label("This computer").Tooltip("Resources on this computer")
+		uikit.ActionIcon(c, icons.MoreHorizontal, p, uikit.ActionIconProps{
+			Title: "More actions", BoxSize: 24, GlyphSize: 14, Disabled: r.busy, Static: true,
+		}).PopoverMenuButton(func(m *ui.Menu) {
+			if resourceMenuItem(m.Item("Restart local daemon…"), "Restart local daemon…", icons.Refresh).
+				Disabled(!cb.CanRestartDaemon).Chosen() {
+				r.ask("restart", "", "Restart local daemon?", "Local connections will reconnect. Running terminals and agents stay alive.")
+			}
+			if resourceMenuItem(m.Item("Kill all sessions…"), "Kill all sessions…", icons.Trash).Danger().Chosen() {
+				r.ask("all", "", "Kill all local sessions?", "This ends every running local terminal and its processes. Paired machines are not affected.")
+			}
+		})
+	})
+}
+
+func resourceMenuItem(item *ui.MenuItem, title string, glyph *ui.SVG) *ui.MenuItem {
+	return item.Content(func(row ui.MenuItemContent) {
+		c := row.Context
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, glyph).Size(14, 14).TextColor(row.Text)
+			ui.Text(c, title).FontSize(12).TextColor(row.Text).SingleLine()
 		})
 	})
 }
@@ -155,12 +188,7 @@ func renderResourceConfirmation(c *ui.Context, r *resourceManager, p theme.Palet
 }
 
 func (r *resourceManager) cleanup(c *ui.Context, p theme.Palette) {
-	orphans := 0
-	for _, row := range r.data.PTYs {
-		if row.Orphan {
-			orphans++
-		}
-	}
+	orphans := r.tree.orphans
 	resourceRow(c, "Orphan terminals", fmt.Sprintf("%d standalone terminals with no workspace tab", orphans), "", p, func() {
 		if uikit.Button(c, "End all", p, uikit.ButtonProps{Size: theme.SizeSM, Disabled: orphans == 0}).Clicked() {
 			r.ask("orphans", "", "End orphan terminals?", "This ends the listed standalone terminals. Terminals owned by workspace tabs or agents are not included.")
@@ -208,8 +236,14 @@ func resourceTitle(row orcarpc.ResourcePTY) string {
 }
 
 func resourceMemoryLabel(kib uint64) string {
-	if kib == 0 {
-		return "Unavailable"
+	switch {
+	case kib == 0:
+		return "—"
+	case kib < 1024:
+		return fmt.Sprintf("%d KB", kib)
+	case kib < 1024*1024:
+		return fmt.Sprintf("%.0f MB", float64(kib)/1024)
+	default:
+		return fmt.Sprintf("%.1f GB", float64(kib)/(1024*1024))
 	}
-	return fmt.Sprintf("%.1f MiB", float64(kib)/1024)
 }
