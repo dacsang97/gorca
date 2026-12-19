@@ -167,6 +167,9 @@ func (a *App) wireBotsPhase7Callbacks(cb *bots.Callbacks) {
 			"id": auto.ID, "updates": map[string]any{"enabled": enabled},
 		}, nil)
 	}
+	cb.OnAutomationDelete = func(b bots.Bot, auto bots.Automation) {
+		a.botsDo("Deleting automation", b.ID, "", botsCallTimeout, "automation.delete", map[string]any{"id": auto.ID}, nil)
+	}
 	cb.OnAutomationRuns = func(b bots.Bot, auto bots.Automation) {
 		key := "automation-" + b.ID + "-" + auto.ID + "-runs"
 		go func() {

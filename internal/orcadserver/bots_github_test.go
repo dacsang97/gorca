@@ -683,6 +683,14 @@ func TestTriggerOptionsAndConnectorsSayWhatGitHubCanDo(t *testing.T) {
 			t.Errorf("trigger-options lacks %q:\n%s", want, text)
 		}
 	}
+	for _, gone := range []string{"slack", "linear", "gmail", "calendar", "telegram", "google"} {
+		if strings.Contains(strings.ToLower(text), gone) {
+			t.Errorf("trigger-options offers the removed %s connector:\n%s", gone, text)
+		}
+	}
+	if !strings.Contains(text, "No connector on this bot yet: discord") || !strings.Contains(text, "webhook.call") {
+		t.Errorf("trigger-options should offer only Discord, GitHub and webhooks:\n%s", text)
+	}
 	c := e.mustCall(t, "bots.connectors", map[string]any{"callerToolToken": "tt_alpha"})
 	if !strings.Contains(c["content"].(string), "signed in as @owner1") {
 		t.Fatalf("connectors: %+v", c)

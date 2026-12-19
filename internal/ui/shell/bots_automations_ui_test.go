@@ -36,7 +36,7 @@ func TestAutomationsTabPauseHistoryPrecheckAllAndResults(t *testing.T) {
 	all := texts()
 	for _, want := range []string{
 		"Automations", "Set one up in chat", "Morning brief", "From chat", "Next run", "New chat · results in chat",
-		"FREQ=DAILY", "Pause", "Resume", "Run history", "Evening wrap", "results nowhere", "This bot", "All automations",
+		"Every day", "Pause", "Resume", "Run history", "Evening wrap", "results nowhere", "This bot", "All automations",
 	} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("automations tab missing %q:\n%s", want, all)

@@ -73,10 +73,28 @@ func renderAutomationCard(c *ui.Context, s *State, b Bot, a Automation, p theme.
 			if uikit.Button(c.Key(key+"-pause"), map[bool]string{true: "Pause", false: "Resume"}[a.Enabled], p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() && cb.OnAutomationToggle != nil {
 				cb.OnAutomationToggle(b, a, !a.Enabled)
 			}
+			if cb.OnAutomationDelete != nil {
+				if s.DeleteAutomationID != a.ID {
+					if uikit.Button(c.Key(key+"-delete"), "Delete", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Label: "Delete " + a.Name}).Clicked() {
+						s.DeleteAutomationID = a.ID
+					}
+				} else {
+					if uikit.Button(c.Key(key+"-delete-confirm"), "Confirm delete", p, uikit.ButtonProps{Variant: uikit.BtnDanger, Size: theme.SizeSM, Label: "Confirm delete " + a.Name}).Clicked() {
+						s.DeleteAutomationID = ""
+						cb.OnAutomationDelete(b, a)
+					}
+					if uikit.Button(c.Key(key+"-delete-cancel"), "Keep", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Label: "Keep " + a.Name}).Clicked() {
+						s.DeleteAutomationID = ""
+					}
+				}
+			}
 		})
 		ui.Text(c, NextRunText(a)+" · "+AutomationLabel(a)).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
-		if a.RRule != "" {
-			ui.Text(c, "Schedule: "+a.RRule).FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+		for _, line := range WhenLines(a) {
+			ui.Text(c, line).FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+		}
+		if why := WontFireReason(d, a); why != "" {
+			uikit.Tag(c, why, p, uikit.TagProps{Tone: uikit.ToneWarning})
 		}
 		if a.Prompt != "" {
 			ui.Text(c, a.Prompt).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()

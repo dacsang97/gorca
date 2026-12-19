@@ -286,6 +286,7 @@ type Automation struct {
 	ResultsTo string
 	OnceBy    int64
 	IsBot     bool
+	Triggers  []AutomationTrigger // the events that start it (`on`)
 }
 
 // ConnectorEntry is one connector row on a bot's Connectors tab: what it is, its status, and
@@ -420,6 +421,8 @@ type State struct {
 	SettingsPanelClosed bool
 	// PanelDrawerOpen shows the Settings panel as a drawer over the page in a narrow window.
 	PanelDrawerOpen bool
+	// DeleteAutomationID is the automation whose Delete is waiting for its confirm click.
+	DeleteAutomationID string
 	// BotOrder is the owner's sidebar order (bot ids); bots it lacks follow in list order.
 	BotOrder            []string
 	sidebarLayoutLoaded bool

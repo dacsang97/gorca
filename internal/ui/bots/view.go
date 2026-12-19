@@ -137,6 +137,7 @@ type Callbacks struct {
 	OnOpenAutomation     func(bot Bot, automationID string)
 	OnAutomationToggle   func(bot Bot, auto Automation, enabled bool)
 	OnAutomationRuns     func(bot Bot, auto Automation)
+	OnAutomationDelete   func(bot Bot, auto Automation)
 	OnSetTidyUp          func(bot Bot, on bool, every, at string)
 	OnTidyUpNow          func(bot Bot)
 	OnTidyUpUndo         func(bot Bot, rowID string)

@@ -125,7 +125,7 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 			botRec = b
 		}
 	}
-	enabled := map[string]bool{"slack": false, "linear": false, "gmail": false, "calendar": false, "telegram": false, "discord": false}
+	enabled := map[string]bool{"discord": false}
 	if botRec != nil {
 		for _, rawEntry := range svc.s.botConnectorEntries(ctx, botRec, login) {
 			m, _ := rawEntry.(map[string]any)
@@ -135,10 +135,7 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 			if !on || state == "off" || state == "not_connected" || state == "created" {
 				continue
 			}
-			switch kind {
-			case connGoogle:
-				enabled["gmail"], enabled["calendar"] = true, true
-			case connSlack, connLinear, connTelegram, connDiscord:
+			if kind == connDiscord {
 				enabled[kind] = true
 			}
 		}
@@ -183,24 +180,11 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 	writeConnector := func(src string) {
 		kinds := connectorEventKinds[src]
 		display := connectorDisplayName(src)
-		switch src {
-		case "gmail":
-			display = "Gmail"
-		case "calendar":
-			display = "Calendar"
-		}
 		fmt.Fprintf(&out, "%s (local connector on this computer):\n", display)
 		for _, k := range kinds {
 			fmt.Fprintf(&out, "  %s.%s\n", src, k)
 		}
-		switch src {
-		case "slack":
-			out.WriteString("  in=<channel-id>  only in these channels\n  contains=\"<text>\"  only when the message contains this\n")
-		case "linear":
-			out.WriteString("  in=<team|project>  only issues in these teams or projects\n  contains=\"<text>\"  only when the issue text contains this\n  label=<label>  only issues carrying this label\n  project=<name>  only issues in this project\n")
-		default:
-			out.WriteString("  contains=\"<text>\"  only when the event text contains this\n")
-		}
+		out.WriteString("  contains=\"<text>\"  only when the event text contains this\n")
 	}
 	writeWebhook := func() {
 		out.WriteString("webhook (local listener on this computer, loopback by default):\n")
@@ -209,7 +193,7 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 		out.WriteString("  contains=\"<text>\"  only calls whose body contains this\n")
 		out.WriteString("  pick=<path>,...  fields quoted into the run; subject=<text>  a subject line from the call\n")
 	}
-	sources := []string{"slack", "linear", "gmail", "calendar", "telegram", "discord"}
+	sources := []string{"discord"}
 	if source == "" {
 		out.WriteString("What can start an automation here:\n")
 		out.WriteString("  --trigger <hourly|daily|weekdays|weekly|cron|rrule>  a schedule (--time HH:MM, --day 0-6 for weekly, --timezone <IANA>); from your chat, at most every 15 minutes\n")
@@ -235,14 +219,6 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 			writeGithub()
 		case source == "webhook" || source == "webhooks":
 			writeWebhook()
-		case source == "google":
-			for _, src := range []string{"gmail", "calendar"} {
-				if enabled[src] {
-					writeConnector(src)
-				} else {
-					fmt.Fprintf(&out, "%s: none of these start automations here: this bot has no Google connector on.\n", src)
-				}
-			}
 		case knownConnectorSource(source):
 			if enabled[source] {
 				writeConnector(source)

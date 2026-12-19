@@ -56,6 +56,7 @@ func ParseAutomationRecord(rec map[string]any) Automation {
 			a.ResultsTo = "chat"
 		}
 	}
+	a.Triggers = parseAutomationTriggers(rec["on"])
 	if once, ok := rec["once"].(map[string]any); ok {
 		if by, ok := once["by"].(float64); ok {
 			a.OnceBy = int64(by)
