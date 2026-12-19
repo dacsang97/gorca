@@ -29,6 +29,7 @@ const (
 	TabUpdates
 	TabExperimental
 	TabDeveloper
+	TabAgents
 )
 
 type HelperStatus struct {
@@ -94,6 +95,11 @@ type State struct {
 	revokeInboundID        string
 	revokeInboundName      string
 
+	// Agents is nil until this computer's agents were first read.
+	Agents       *AgentsStatus
+	AgentsBusy   bool
+	AgentsFailed bool
+
 	AgentHooks             *agenthooks.SetupStatus
 	AgentHooksBusy         bool
 	ProgramResumeError     string
@@ -151,6 +157,12 @@ type Callbacks struct {
 	OnImportProfile     func()
 	OnToggleHooks       func(enabled bool)
 	OnRefreshHooks      func()
+	// OnRefreshAgents reads this computer's shell PATH and agent CLIs again.
+	OnRefreshAgents func()
+	// OnSetAgentSurfaces saves how new agents open on this computer.
+	OnSetAgentSurfaces func(orcarpc.AgentSurfaces)
+	// OnOpenURL opens a page in the system browser.
+	OnOpenURL func(url string)
 	// OnSetOrchestrationSkill installs (true) or removes the Orchestrator skills.
 	OnSetOrchestrationSkill     func(installed bool)
 	OnRefreshOrchestrationSkill func()

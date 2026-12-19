@@ -14,6 +14,12 @@ import (
 )
 
 type State struct {
+	view     stripView
+	launcher launcherState
+}
+
+// stripView is what the strip last showed; a change scrolls the active tab into view.
+type stripView struct {
 	paneID, tabID string
 	index         int
 	scrollID      uint64
@@ -24,7 +30,8 @@ type State struct {
 type Callbacks struct {
 	Palette theme.Palette
 	Zoomed  bool
-	NewMenu func(*ui.Menu)
+	// NewTab says what the + button's popover offers; it is read only while the popover shows.
+	NewTab func() Launcher
 	// Urgency reports a tab's live agent status. Without it the strip falls
 	// back to the status the tab was opened with.
 	Urgency func(splittree.Tab) state.Urgency
@@ -61,13 +68,13 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						PaddingTop((theme.HeaderH - theme.TabH) / 2).
 						AlignItems(ui.Start).ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: theme.Space1, ThumbWidth: 2}).Gap(2)
 					windowWidth, _ := c.Size()
-					next := State{
+					next := stripView{
 						paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab,
 						scrollID: scroll.ID(), scrollWidth: scroll.LayoutBounds().W, windowWidth: windowWidth,
 					}
 					// The selected tab can be clipped when a sidebar takes some of the strip's width.
-					revealActive := *viewState != next
-					*viewState = next
+					revealActive := viewState.view != next
+					viewState.view = next
 					labels := labelsForTabs(leaf.Tabs)
 					tabShowsUnread := func(idx int) bool {
 						if idx < 0 || idx >= len(leaf.Tabs) || idx == leaf.ActiveTab || cb.Unread == nil {
@@ -215,14 +222,10 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 					})
 				})
 			} else {
-				*viewState = State{paneID: leaf.PaneID}
+				viewState.view = stripView{paneID: leaf.PaneID}
 			}
 
-			uikit.StyleActionIcon(c, ui.ButtonBase(c.Key("new-tab")), icons.Plus, p, uikit.ActionIconProps{
-				BoxSize:   theme.ControlSM,
-				GlyphSize: 15,
-				Title:     "New tab",
-			}).PopoverMenuButton(cb.NewMenu)
+			renderNewTab(c, &viewState.launcher, cb)
 
 			ui.Box(c).Grow(1).MinWidth(0).FillHeight().DragWindow()
 

@@ -1,10 +1,9 @@
 package orcadserver
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,9 +64,9 @@ func TestAgentSessionSleepWorkspaceStopsRelayAndPreservesResume(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 	defer cancel()
 	rec := &persistedAgentSession{
-		SessionID: "chat", WorktreeID: "target", Agent: "codex", Status: "idle",
-		CodexThreadID: "thread-original", ProviderSessionID: "thread-original", ToolToken: "relay-token",
-		Items: []*agentRenderItem{{ID: "saved-reply", Text: "saved conversation"}},
+		Schema: sessionSchema, SessionID: "chat", WorktreeID: "target", Agent: "codex", Status: "idle",
+		ProviderSessionID: "thread-original", ToolToken: "relay-token",
+		Items: []*agentRenderItem{{ID: "saved-reply", Kind: rowAssistant, Text: "saved conversation"}},
 	}
 	m.sessions[rec.SessionID] = rec
 	m.toolTokens[rec.ToolToken] = map[string]string{"ORCA_AGENT_SESSION_ID": rec.SessionID}
@@ -92,23 +91,14 @@ func TestAgentSessionSleepWorkspaceStopsRelayAndPreservesResume(t *testing.T) {
 	}
 	reopened := newAgentSessionManager(server)
 	loaded := reopened.sessions[rec.SessionID]
-	if loaded == nil || loaded.CodexThreadID != "thread-original" || loaded.ProviderSessionID != "thread-original" ||
+	if loaded == nil || loaded.ProviderSessionID != "thread-original" ||
 		len(loaded.Items) != 1 || loaded.Items[0].Text != "saved conversation" || loaded.ToolToken != "" || m.toolTokens["relay-token"] != nil {
 		t.Fatalf("chat did not reopen with the original identity and history: %+v", loaded)
 	}
-
-	// A fresh provider must receive thread/resume and acknowledge it before turn/start.
-	if err := os.RemoveAll(filepath.Join(reopened.relayRoot, rec.SessionID)); err != nil {
-		t.Fatal(err)
+	// The next turn's provider is told to continue that conversation.
+	if resume := chatOptions(loaded).ResumeID; resume != "thread-original" {
+		t.Fatalf("next turn would resume %q", resume)
 	}
-	relayDir := startAgentSessionSleepTestRelay(t, ctx, reopened, rec.SessionID)
-	if err := reopened.writeTurnInputToRelay(ctx, rec.SessionID, relayDir, "codex", "new-message", "continue", nil); err != nil {
-		t.Fatal(err)
-	}
-	waitForAgentSessionSleepTest(t, ctx, func() bool {
-		_, err := os.Stat(filepath.Join(relayDir, "resume-observed"))
-		return err == nil
-	})
 }
 
 func startAgentSessionSleepTestRelay(t *testing.T, ctx context.Context, m *agentSessionManager, id string) string {
@@ -172,35 +162,9 @@ func TestAgentSessionSleepHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 	case "provider":
-		attached := false
-		scanner := bufio.NewScanner(os.Stdin)
-		for scanner.Scan() {
-			var frame struct {
-				Method string `json:"method"`
-				Params struct {
-					ThreadID string `json:"threadId"`
-				} `json:"params"`
-			}
-			if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
-				t.Fatal(err)
-			}
-			switch frame.Method {
-			case "thread/resume":
-				attached = frame.Params.ThreadID == "thread-original"
-				if attached {
-					fmt.Println(`{"id":2,"result":{"thread":{"id":"thread-original"}}}`)
-				}
-			case "turn/start":
-				if !attached || frame.Params.ThreadID != "thread-original" {
-					t.Fatal("turn started without the original thread")
-				}
-				if err := os.WriteFile(filepath.Join(dir, "resume-observed"), nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-		if scanner.Err() != nil {
-			t.Fatal(scanner.Err())
+		// An idle provider: it leaves when its input closes, as sleep expects.
+		if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+			t.Fatal(err)
 		}
 		os.Exit(0)
 	}

@@ -101,7 +101,9 @@ type App struct {
 	localHookMessages  map[string]string
 	sessionTabTitles   map[string]sessionTabTitleEntry
 	inactiveTabTitles  map[string]map[string]string
-	agentInventory     map[string]agentInventory
+	launcher           launcherHost
+	agentSurfaceSaves  atomic.Uint64
+	agentSurfaceSaving sync.Mutex
 	shellInventory     map[string]shellChoiceInventory
 	settingsWindow     atomic.Pointer[mygo.Window]
 
@@ -253,7 +255,7 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 		a.mu.Unlock()
 		return
 	}
-	a.agentInventory = nil
+	a.launcher = launcherHost{}
 	a.shellInventory = nil
 	a.localHookTitles = nil
 	a.localHookMessages = nil

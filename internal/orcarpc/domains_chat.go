@@ -14,14 +14,31 @@ import (
 	"strings"
 )
 
+// RegisteredAgent is an agent the host can run a chat with.
 type RegisteredAgent struct {
-	Agent          string          `json:"agent"`
-	ID             string          `json:"id,omitempty"`
-	Name           string          `json:"name,omitempty"`
-	Provider       string          `json:"provider,omitempty"`
-	Available      bool            `json:"available,omitempty"`
-	ManagedRuntime bool            `json:"managedRuntime,omitempty"`
-	Capabilities   json.RawMessage `json:"capabilities,omitempty"`
+	Agent    string `json:"agent"`
+	ID       string `json:"id,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	// Available is nil when the host does not say; such a host only lists
+	// agents it can run.
+	Available      *bool `json:"available,omitempty"`
+	ManagedRuntime bool  `json:"managedRuntime,omitempty"`
+	// Unavailable says why the agent cannot run, in words for the user.
+	Unavailable *struct {
+		Reason  string `json:"reason"`
+		Message string `json:"message"`
+	} `json:"unavailable,omitempty"`
+	Capabilities struct {
+		FastMode        bool     `json:"fastMode"`
+		Attachments     bool     `json:"attachments"`
+		PermissionModes []string `json:"permissionModes"`
+	} `json:"capabilities"`
+}
+
+// Runnable reports whether the host can start a chat with the agent.
+func (a RegisteredAgent) Runnable() bool {
+	return a.Available == nil || *a.Available
 }
 
 func (a RegisteredAgent) Key() string {
@@ -157,11 +174,6 @@ func (c *Client) AgentSessionAgents(ctx context.Context) ([]RegisteredAgent, err
 	}
 	var direct []RegisteredAgent
 	if json.Unmarshal(raw, &direct) == nil && direct != nil {
-		for i := range direct {
-			if direct[i].Agent != "" && !direct[i].Available {
-				direct[i].Available = true
-			}
-		}
 		return direct, nil
 	}
 	var wrapped struct {
@@ -170,12 +182,51 @@ func (c *Client) AgentSessionAgents(ctx context.Context) ([]RegisteredAgent, err
 	if err := json.Unmarshal(raw, &wrapped); err != nil {
 		return nil, err
 	}
-	for i := range wrapped.Agents {
-		if wrapped.Agents[i].Agent != "" && !wrapped.Agents[i].Available {
-			wrapped.Agents[i].Available = true
-		}
-	}
 	return wrapped.Agents, nil
+}
+
+// mutationResult reads an `agentSession.*` mutation's answer: a refusal
+// becomes an error, and the value is decoded into out when out is not nil.
+func mutationResult(raw json.RawMessage, out any) error {
+	var res struct {
+		OK      *bool           `json:"ok"`
+		Value   json.RawMessage `json:"value"`
+		Refusal *struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"refusal"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &res) != nil {
+		return nil
+	}
+	if res.OK != nil && !*res.OK {
+		refused := &RPCError{Code: "refused", Message: "The host refused the request"}
+		if res.Refusal != nil {
+			refused.Code, refused.Message = res.Refusal.Code, res.Refusal.Message
+		}
+		return refused
+	}
+	if out != nil && len(res.Value) > 0 {
+		return json.Unmarshal(res.Value, out)
+	}
+	return nil
+}
+
+// callMutation sends an `agentSession.*` mutation under an envelope.
+func (c *Client) callMutation(ctx context.Context, method, sessionID string, fence int, fields map[string]any, out any) error {
+	var expected *int
+	if fence > 0 {
+		expected = &fence
+	}
+	params := map[string]any{"envelope": buildMutationEnvelope(method, sessionID, expected, fields)}
+	for k, v := range fields {
+		params[k] = v
+	}
+	var raw json.RawMessage
+	if err := c.Call(ctx, method, params, &raw); err != nil {
+		return err
+	}
+	return mutationResult(raw, out)
 }
 
 func (c *Client) AgentSessionSubscribeAvailability(ctx context.Context) (<-chan json.RawMessage, error) {
@@ -186,14 +237,53 @@ func (c *Client) AgentSessionSubscribeStatus(ctx context.Context) (<-chan json.R
 	return c.WS.Subscribe(ctx, "agentSession.subscribeStatus", map[string]any{})
 }
 
-func (c *Client) AgentSessionSubscribe(ctx context.Context, sessionID string) (<-chan json.RawMessage, error) {
-	return c.WS.Subscribe(ctx, "agentSession.subscribe", map[string]any{"sessionId": sessionID})
+// AgentSessionSubscribe opens the chat's journal stream for a ChatJournal:
+// growing replies travel as text appends, and the channel closes rather
+// than skip a frame when the reader falls behind. A stream the host
+// refuses, as for a chat that no longer exists, ends with an `end` frame
+// carrying the reason. subscriptionID names the stream for
+// AgentSessionUnsubscribe.
+func (c *Client) AgentSessionSubscribe(ctx context.Context, sessionID string) (frames <-chan json.RawMessage, subscriptionID string, err error) {
+	subscriptionID, frames, err = c.WS.SubscribeLossless(ctx, "agentSession.subscribe", map[string]any{
+		"sessionId":    sessionID,
+		"capabilities": map[string]any{"textAppend": 1},
+	})
+	return frames, subscriptionID, err
+}
+
+// AgentSessionUnsubscribe ends the host's side of one stream of the chat,
+// so a newer stream of the same chat on this connection lives on.
+func (c *Client) AgentSessionUnsubscribe(ctx context.Context, sessionID, subscriptionID string) error {
+	return c.Call(ctx, "agentSession.unsubscribe", map[string]any{
+		"sessionId": sessionID, "subscriptionId": subscriptionID,
+	}, nil)
+}
+
+// AgentSessionHistoryBefore reads the rows older than cursor.
+func (c *Client) AgentSessionHistoryBefore(ctx context.Context, sessionID string, cursor ChatCursor, limit int) (*ChatPage, error) {
+	var res struct {
+		OK   bool      `json:"ok"`
+		Page *ChatPage `json:"page"`
+	}
+	err := c.Call(ctx, "agentSession.history", map[string]any{
+		"sessionId": sessionID, "direction": "before", "cursor": cursor, "limit": limit,
+	}, &res)
+	if err != nil {
+		return nil, err
+	}
+	if !res.OK || res.Page == nil {
+		return nil, errors.New("the chat's history changed; reopen the chat")
+	}
+	return res.Page, nil
 }
 
 type AgentSessionCreateParams struct {
 	WorktreeID string
 	Agent      string
-	Options    map[string]string
+	// Options are the chat's picks: model, effort, fastMode ("true"), permissionMode.
+	Options map[string]string
+	// FirstMessage, when set, is sent as the chat's opening turn.
+	FirstMessage string
 }
 
 type AgentSessionCreateResult struct {
@@ -223,6 +313,12 @@ func (c *Client) AgentSessionCreate(ctx context.Context, params AgentSessionCrea
 	}
 	if len(params.Options) > 0 {
 		req["options"] = params.Options
+	}
+	if text := strings.TrimSpace(params.FirstMessage); text != "" {
+		req["firstMessage"] = map[string]any{
+			"clientMessageId": newRandomHexID("msg_"),
+			"body":            chatMessageBody(text, nil),
+		}
 	}
 	var raw json.RawMessage
 	if err := c.Call(ctx, "agentSession.create", req, &raw); err != nil {
@@ -264,10 +360,8 @@ func (c *Client) AgentSessionCreate(ctx context.Context, params AgentSessionCrea
 	}, nil
 }
 
-func (c *Client) AgentSessionSend(ctx context.Context, sessionID string, fence int, text string, attachmentPaths []string) error {
-	if fence <= 0 {
-		fence = 1
-	}
+// chatMessageBody is a user message as the journal carries it.
+func chatMessageBody(text string, attachmentPaths []string) map[string]any {
 	blocks := make([]map[string]any, 0, 1+len(attachmentPaths))
 	if text != "" {
 		blocks = append(blocks, map[string]any{"type": "text", "text": text})
@@ -277,75 +371,156 @@ func (c *Client) AgentSessionSend(ctx context.Context, sessionID string, fence i
 			blocks = append(blocks, map[string]any{"type": "image-ref", "path": p})
 		}
 	}
-	body := map[string]any{
-		"kind":   "message",
-		"role":   "user",
-		"blocks": blocks,
-	}
-	fields := map[string]any{"body": body}
-	f := fence
-	return c.Call(ctx, "agentSession.send", map[string]any{
-		"envelope": buildMutationEnvelope("agentSession.send", sessionID, &f, fields),
-		"body":     body,
-	}, nil)
+	return map[string]any{"kind": "message", "role": "user", "blocks": blocks}
 }
 
+// NewChatMessageID mints the id a message sent with AgentSessionSend is
+// known by: the journal's user row, or its waiting entry, carries it.
+func NewChatMessageID() string { return newRandomHexID("msg_") }
+
+// AgentSessionSend sends a user message under messageID. While the agent
+// works the host keeps the message waiting for the turn to end and queued
+// reports true. An *RPCError means the host did not take the message. Any
+// other error leaves that open: the message was taken if a row or waiting
+// entry with messageID shows up in the journal.
+func (c *Client) AgentSessionSend(ctx context.Context, sessionID string, fence int, messageID, text string, attachmentPaths []string) (queued bool, err error) {
+	message := map[string]any{
+		"clientMessageId": messageID,
+		"body":            chatMessageBody(text, attachmentPaths),
+	}
+	var value struct {
+		Queued json.RawMessage `json:"queued"`
+	}
+	err = c.callMutation(ctx, "agentSession.send", sessionID, fence, map[string]any{
+		"message": message, "delivery": "queue-if-active",
+	}, &value)
+	return len(value.Queued) > 0 && string(value.Queued) != "null", err
+}
+
+// AgentSessionCancel asks the agent to stop its running turn.
 func (c *Client) AgentSessionCancel(ctx context.Context, sessionID string, fence int) error {
-	if fence <= 0 {
-		fence = 1
-	}
-	f := fence
-	return c.Call(ctx, "agentSession.cancel", map[string]any{
-		"envelope": buildMutationEnvelope("agentSession.cancel", sessionID, &f, map[string]any{}),
+	return c.callMutation(ctx, "agentSession.cancel", sessionID, fence, map[string]any{}, nil)
+}
+
+// AgentSessionDismissPrompt declines one open approval or question without
+// an answer; the turn goes on.
+func (c *Client) AgentSessionDismissPrompt(ctx context.Context, sessionID string, fence int, itemID string, expectedRevision int) error {
+	return c.callMutation(ctx, "agentSession.cancel", sessionID, fence, map[string]any{
+		"prompt": map[string]any{"itemId": itemID, "expectedRevision": expectedRevision},
 	}, nil)
 }
 
+// AgentSessionDeleteQueued withdraws a message that waits for the running turn.
+func (c *Client) AgentSessionDeleteQueued(ctx context.Context, sessionID string, fence int, messageID string) error {
+	return c.callMutation(ctx, "agentSession.queuedMessageDelete", sessionID, fence, map[string]any{"messageId": messageID}, nil)
+}
+
+// AgentSessionSetOption stores one of the chat's picks ("model", "effort",
+// "fastMode", "permissionMode"), in force from the next turn. An empty
+// value returns the choice to the agent. A permission mode is one of the
+// chat's ChatSessionOptions.PermissionModes.
 func (c *Client) AgentSessionSetOption(ctx context.Context, sessionID string, fence int, key, value string) error {
-	if fence <= 0 {
-		fence = 1
+	return c.callMutation(ctx, "agentSession.setOption", sessionID, fence, map[string]any{"key": key, "value": value}, nil)
+}
+
+// ChatEffort is a reasoning level a model takes.
+type ChatEffort struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
+
+// ChatModel is a model an agent offers.
+type ChatModel struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	// IsDefault marks the model the agent runs when none is picked.
+	IsDefault bool `json:"isDefault"`
+	// Efforts are the model's reasoning levels, weakest first; none when
+	// the model takes no level.
+	Efforts          []ChatEffort `json:"efforts"`
+	DefaultEffort    string       `json:"defaultEffort,omitempty"`
+	SupportsFastMode bool         `json:"supportsFastMode,omitempty"`
+}
+
+// ChatModelCatalog is the models an agent's CLI lists on the host.
+type ChatModelCatalog struct {
+	// Origin is "probe" or "live-session" for what the CLI reported, and
+	// "unknown" for a built-in list the CLI has not confirmed.
+	Origin string      `json:"origin"`
+	Models []ChatModel `json:"models"`
+	// ListingInProgress says the host is asking the CLI right now.
+	ListingInProgress bool `json:"listingInProgress,omitempty"`
+	// Unavailable.Reason is "cliMissing" or "notSignedIn" when the CLI could not list.
+	Unavailable *struct {
+		Reason string `json:"reason"`
+	} `json:"unavailable,omitempty"`
+	FastModeSupport struct {
+		Supported bool `json:"supported"`
+	} `json:"fastModeSupport"`
+}
+
+// AgentSessionModelCatalog reads the models of agent. With wait the host
+// holds the answer until its CLI has listed them, or a few seconds passed.
+func (c *Client) AgentSessionModelCatalog(ctx context.Context, agent string, wait bool) (*ChatModelCatalog, error) {
+	var out ChatModelCatalog
+	err := c.Call(ctx, "agentSession.modelCatalog", map[string]any{"agent": agent, "waitForListing": wait}, &out)
+	if err != nil {
+		return nil, err
 	}
-	f := fence
-	fields := map[string]any{"key": key, "value": value}
-	return c.Call(ctx, "agentSession.setOption", map[string]any{
-		"envelope": buildMutationEnvelope("agentSession.setOption", sessionID, &f, fields),
-		"key":      key,
-		"value":    value,
-	}, nil)
+	return &out, nil
 }
 
-func (c *Client) AgentSessionModelCatalog(ctx context.Context, agent string) (json.RawMessage, error) {
-	var raw json.RawMessage
-	err := c.Call(ctx, "agentSession.modelCatalog", map[string]any{"agent": agent}, &raw)
-	return raw, err
+// ChatSessionOptions is what a chat can run with and what it runs with.
+type ChatSessionOptions struct {
+	Models  []ChatModel `json:"models"`
+	Current struct {
+		// Model and Effort are the user's picks; empty leaves the choice to the agent.
+		Model  string `json:"model,omitempty"`
+		Effort string `json:"effort,omitempty"`
+		// ReportedModel and ReportedEffort are what the live conversation runs with.
+		ReportedModel  string `json:"reportedModel,omitempty"`
+		ReportedEffort string `json:"reportedEffort,omitempty"`
+		FastMode       bool   `json:"fastMode,omitempty"`
+		PermissionMode string `json:"permissionMode,omitempty"`
+	} `json:"current"`
+	FastModeSupport struct {
+		Supported bool `json:"supported"`
+	} `json:"fastModeSupport"`
+	// PermissionModes are the modes the chat can run in: "ask",
+	// "accept-edits", "auto", "full-access". Empty when the host does not say.
+	PermissionModes []string `json:"permissionModes"`
 }
 
-func (c *Client) AgentSessionItem(ctx context.Context, sessionID, itemID string) (json.RawMessage, error) {
-	var raw json.RawMessage
-	err := c.Call(ctx, "agentSession.item", map[string]any{
-		"sessionId": sessionID,
-		"itemId":    itemID,
-	}, &raw)
-	return raw, err
+// AgentSessionOptions reads the chat's models and picks.
+func (c *Client) AgentSessionOptions(ctx context.Context, sessionID string) (*ChatSessionOptions, error) {
+	var out ChatSessionOptions
+	if err := c.Call(ctx, "agentSession.options", map[string]any{"sessionId": sessionID}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
+// AgentSessionItem reads a row whole, where the stream carried only the
+// head of its output or patch.
+func (c *Client) AgentSessionItem(ctx context.Context, sessionID, itemID string) (*ChatItem, error) {
+	var res struct {
+		Item *ChatItem `json:"item"`
+	}
+	err := c.Call(ctx, "agentSession.item", map[string]any{"sessionId": sessionID, "itemId": itemID}, &res)
+	if err != nil {
+		return nil, err
+	}
+	if res.Item == nil || res.Item.ItemID == "" {
+		return nil, errors.New("the row is no longer in the chat")
+	}
+	return res.Item, nil
+}
+
+// AgentSessionRespondToApproval answers an open approval with one of its options.
 func (c *Client) AgentSessionRespondToApproval(ctx context.Context, sessionID string, fence int, itemID string, expectedRevision int, optionID string) error {
-	if fence <= 0 {
-		fence = 1
-	}
-	if expectedRevision <= 0 {
-		expectedRevision = 1
-	}
-	f := fence
-	fields := map[string]any{
-		"itemId":           itemID,
-		"expectedRevision": expectedRevision,
-		"optionId":         optionID,
-	}
-	return c.Call(ctx, "agentSession.respondToApproval", map[string]any{
-		"envelope":         buildMutationEnvelope("agentSession.respondToApproval", sessionID, &f, fields),
-		"itemId":           itemID,
-		"expectedRevision": expectedRevision,
-		"optionId":         optionID,
+	return c.callMutation(ctx, "agentSession.respondToApproval", sessionID, fence, map[string]any{
+		"itemId": itemID, "expectedRevision": expectedRevision, "optionId": optionID,
 	}, nil)
 }
 
@@ -355,13 +530,9 @@ type QuestionAnswer struct {
 	Other      string   `json:"other,omitempty"`
 }
 
+// AgentSessionRespondToQuestion answers an open question row, one answer
+// per question it asks.
 func (c *Client) AgentSessionRespondToQuestion(ctx context.Context, sessionID string, fence int, itemID string, expectedRevision int, answers []QuestionAnswer) error {
-	if fence <= 0 {
-		fence = 1
-	}
-	if expectedRevision <= 0 {
-		expectedRevision = 1
-	}
 	if len(answers) == 0 {
 		return errors.New("agentSession.respondToQuestion requires at least one answer")
 	}
@@ -376,33 +547,8 @@ func (c *Client) AgentSessionRespondToQuestion(ctx context.Context, sessionID st
 		}
 		ansMaps = append(ansMaps, m)
 	}
-	f := fence
-	fields := map[string]any{
-		"itemId":           itemID,
-		"expectedRevision": expectedRevision,
-		"answers":          ansMaps,
-	}
-	return c.Call(ctx, "agentSession.respondToQuestion", map[string]any{
-		"envelope":         buildMutationEnvelope("agentSession.respondToQuestion", sessionID, &f, fields),
-		"itemId":           itemID,
-		"expectedRevision": expectedRevision,
-		"answers":          ansMaps,
-	}, nil)
-}
-
-func (c *Client) AgentSessionRewind(ctx context.Context, sessionID string, fence int, itemID, expectedEpoch string) error {
-	if fence <= 0 {
-		fence = 1
-	}
-	f := fence
-	fields := map[string]any{
-		"itemId":        itemID,
-		"expectedEpoch": expectedEpoch,
-	}
-	return c.Call(ctx, "agentSession.rewind", map[string]any{
-		"envelope":      buildMutationEnvelope("agentSession.rewind", sessionID, &f, fields),
-		"itemId":        itemID,
-		"expectedEpoch": expectedEpoch,
+	return c.callMutation(ctx, "agentSession.respondToQuestion", sessionID, fence, map[string]any{
+		"itemId": itemID, "expectedRevision": expectedRevision, "answers": ansMaps,
 	}, nil)
 }
 

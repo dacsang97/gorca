@@ -370,9 +370,11 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			}
 			return false
 		},
-		Agent:    agent,
-		Shell:    shell,
-		NewMenu:  func(m *ui.Menu) { a.buildNewTabMenu(m, focused, snap.ActiveWorktreeID, zoomed, multiPane) },
+		Agent: agent,
+		Shell: shell,
+		NewTab: func() tabstrip.Launcher {
+			return a.newTabLauncher(focused, snap.ActiveWorktreeID, zoomed, multiPane)
+		},
 		Trailing: trailing,
 		OnSelect: func(paneID string, idx int) {
 			if idx < 0 || idx >= len(leaf.Tabs) {

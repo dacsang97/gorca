@@ -83,7 +83,7 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	if err := tester.Click("New tab"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("Browser"); err != nil {
+	if err := tester.Click("Browser"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -215,9 +215,11 @@ func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
 	if err := tester.Click("New tab"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("Agent Chat"); err != nil {
-		t.Fatal(err)
+	if !tester.HasText("Split Pane Right") {
+		t.Fatalf("the New tab launcher did not open: %v", tester.Texts())
 	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
 	if err := tester.Click("Toggle right sidebar"); err != nil {
 		t.Fatal(err)
 	}

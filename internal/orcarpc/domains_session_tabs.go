@@ -373,17 +373,45 @@ func (c *Client) SessionTabsTerminalShellChoices(ctx context.Context, worktreeID
 }
 
 func (c *Client) SessionTabsCreateTerminal(ctx context.Context, worktreeID string, targetGroupID string) (*SessionTabItem, error) {
-	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, "", "", "", "")
+	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, "", "", "")
 }
 
 // SessionTabsCreateTerminalWithShell opens a terminal tab using an explicit host shell selection.
 func (c *Client) SessionTabsCreateTerminalWithShell(ctx context.Context, worktreeID, targetGroupID, shell string) (*SessionTabItem, error) {
-	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, "", shell, "", "")
+	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, shell, "", "")
 }
 
-// SessionTabsCreateAgent opens a terminal tab for an installed agent on the workspace host.
-func (c *Client) SessionTabsCreateAgent(ctx context.Context, worktreeID, targetGroupID, agentID string) (*SessionTabItem, error) {
-	return c.sessionTabsCreateTerminal(ctx, worktreeID, targetGroupID, agentID, "", "", "")
+// AgentLaunchPicks is what a terminal agent is started with: each empty
+// field leaves that choice to the agent. Prompt is typed in as its opening
+// message; the host refuses it for an agent that takes none on its command line.
+type AgentLaunchPicks struct {
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	FastMode bool   `json:"fastMode,omitempty"`
+	Prompt   string `json:"prompt,omitempty"`
+}
+
+// SessionTabsCreateAgent opens a terminal tab running the agent's CLI on picks.
+func (c *Client) SessionTabsCreateAgent(ctx context.Context, worktreeID, targetGroupID, agentID string, picks AgentLaunchPicks) (*SessionTabItem, error) {
+	params := map[string]any{
+		"worktree": WorktreeSelector(worktreeID),
+		"activate": true,
+		"select":   true,
+		"agent":    agentID,
+	}
+	if targetGroupID != "" {
+		params["targetGroupId"] = targetGroupID
+	}
+	if picks != (AgentLaunchPicks{}) {
+		params["launch"] = picks
+	}
+	var res struct {
+		Tab *SessionTabItem `json:"tab"`
+	}
+	if err := c.Call(ctx, "session.tabs.createTerminal", params, &res); err != nil {
+		return nil, err
+	}
+	return res.Tab, nil
 }
 
 // SessionTabsResumeAutomationRun focuses the run's live terminal tab if still alive,
@@ -413,7 +441,7 @@ func (c *Client) SessionTabsResumeAutomationRun(ctx context.Context, worktreeID,
 
 // SessionTabsSplitTerminal starts a terminal beside the group containing sourceTabID.
 func (c *Client) SessionTabsSplitTerminal(ctx context.Context, worktreeID, sourceTabID, direction string) error {
-	_, err := c.sessionTabsCreateTerminal(ctx, worktreeID, sourceTabID, "", "", direction, "")
+	_, err := c.sessionTabsCreateTerminal(ctx, worktreeID, sourceTabID, "", direction, "")
 	return err
 }
 
@@ -431,11 +459,11 @@ func (c *Client) SessionTabsSplitPane(ctx context.Context, worktreeID, parentTab
 	if !slices.Contains(status.Capabilities, TerminalInTabSplitCapability) {
 		return errors.New("the connected runtime does not support splitting inside a terminal tab")
 	}
-	_, err = c.sessionTabsCreateTerminal(ctx, worktreeID, parentTabID, "", "", direction, leafID)
+	_, err = c.sessionTabsCreateTerminal(ctx, worktreeID, parentTabID, "", direction, leafID)
 	return err
 }
 
-func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targetGroupID, agentID, shell, splitDirection, afterLeafID string) (*SessionTabItem, error) {
+func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targetGroupID, shell, splitDirection, afterLeafID string) (*SessionTabItem, error) {
 	params := map[string]any{
 		"worktree": WorktreeSelector(worktreeID),
 		"activate": true,
@@ -449,9 +477,6 @@ func (c *Client) sessionTabsCreateTerminal(ctx context.Context, worktreeID, targ
 		}
 	} else if targetGroupID != "" {
 		params["targetGroupId"] = targetGroupID
-	}
-	if agentID != "" {
-		params["agent"] = agentID
 	}
 	if strings.TrimSpace(shell) != "" {
 		params["shell"] = strings.TrimSpace(shell)

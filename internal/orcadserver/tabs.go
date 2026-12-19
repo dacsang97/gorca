@@ -1980,6 +1980,7 @@ func (c catalog) createTerminalTabWithFallbackTitle(ctx context.Context, rawPara
 		Title                 string            `json:"title"`
 		Agent                 string            `json:"agent"`
 		LaunchAgent           string            `json:"launchAgent"`
+		Launch                agentLaunchPicks  `json:"launch"`
 		ResumeAutomationRunID string            `json:"resumeAutomationRunId"`
 		Env                   map[string]string `json:"env"`
 		Activate              *bool             `json:"activate"`
@@ -2035,7 +2036,15 @@ func (c catalog) createTerminalTabWithFallbackTitle(ctx context.Context, rawPara
 	nowMS := float64(time.Now().UnixMilli())
 
 	if cmdStr == "" && reqAgent != "" {
-		cmdStr, p.Shell, p.Env = detectedAgentCommand(reqAgent, p.Shell, p.Env)
+		var rpcErr *orcarpc.RPCError
+		dataRoot := ""
+		if c.server != nil {
+			dataRoot = c.server.root
+		}
+		cmdStr, p.Shell, p.Env, rpcErr = pickedAgentCommand(reqAgent, p.Launch, p.Shell, p.Env, dataRoot)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
 	}
 	if fallbackTitle == "" {
 		if reqAgent != "" {
