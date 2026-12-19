@@ -293,30 +293,49 @@ func (a *App) activateWorktreeInfo(wt state.Worktree) {
 	a.activateWorktreeTarget(wt, nil, false)
 }
 
-// Explicit workspace activation also refreshes the current workspace (e.g. on
-// reconnect). An agent jump only needs that work when crossing workspaces.
 func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem, machineSwitch bool) {
+	a.activateWorktreeContent(wt, agent, nil, machineSwitch)
+}
+
+// Explicit workspace activation also refreshes the current workspace (e.g. on
+// reconnect). Content jumps only need that work when crossing workspaces.
+func (a *App) activateWorktreeContent(wt state.Worktree, agent *state.AgentItem, resource *resourceTabTarget, machineSwitch bool) bool {
 	cl := a.Client()
 	a.Layout.Lock()
+	var selected splittree.Tab
+	var resourcePane *splittree.Node
+	var resourceIndex int
+	if resource != nil {
+		resourcePane, resourceIndex, selected = a.findResourceTabLocked(wt.ID, *resource)
+		if selected.Kind == "" {
+			a.Layout.Unlock()
+			return false
+		}
+	}
 	switched := wt.ID != "" && !workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wt.ID)
 	if switched {
 		a.Layout.SwitchWorkspace(wt.ID)
 	}
 	// Select before collecting terminals or announcing focus: the previously
 	// selected tab must not attach or have its unread marker cleared.
-	var selected splittree.Tab
-	if agent != nil {
+	if resource != nil {
+		if resourcePane != nil {
+			resourcePane.ActiveTab = resourceIndex
+			a.focusPaneLocked(resourcePane.PaneID)
+		}
+		a.queueHostTabSelection(selected, "")
+	} else if agent != nil {
 		if agent.TerminalHandle != "" || agent.SessionID != "" {
 			selected = a.selectAgentTabLocked(agent)
 		} else if !switched && !machineSwitch {
 			a.Layout.Unlock()
-			return
+			return false
 		}
 	}
 	var attachTabs []splittree.Tab
 	// A restored layout may already name the destination, but the newly
 	// installed machine still needs its workspace panels and Store selection.
-	activate := switched || agent == nil || (machineSwitch && wt.ID != "")
+	activate := switched || (agent == nil && resource == nil) || (machineSwitch && wt.ID != "")
 	if activate && a.TermManager != nil && a.TermManager.Attach != nil && cl != nil {
 		a.Layout.ForEachPane(func(pane *splittree.Node) {
 			if pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
@@ -336,8 +355,12 @@ func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem, 
 		}
 		a.setGitWorktree(wt.ID)
 	}
+	projected := resource != nil && selected.Kind == splittree.TabTerminal && selected.RemoteTabID != "" && a.showHostTabLocally(selected)
 	a.syncActiveAgentKey()
-	if selected.Kind != "" {
+	if projected {
+		// The projection may reshape the split and has attached its active tabs.
+		attachTabs = nil
+	} else if selected.Kind != "" {
 		a.activateTabContentAsync(selected)
 	}
 
@@ -350,7 +373,7 @@ func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem, 
 		a.Invalidate()
 	}
 	if !activate || cl == nil {
-		return
+		return selected.Kind != ""
 	}
 	wtID := wt.ID
 	go a.refreshGitStatus(wtID)
@@ -371,6 +394,7 @@ func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem, 
 			a.loadExplorerDir(wtID, "", false)
 		}
 	}()
+	return selected.Kind != ""
 }
 
 // reconcileRestoredTerminals verifies terminal tabs loaded from gorca-layout.json against

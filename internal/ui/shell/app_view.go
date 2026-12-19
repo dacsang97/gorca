@@ -127,6 +127,7 @@ type App struct {
 		pending *orcarpc.Client
 	}
 
+	resourceOpenSeq    uint64 // UI thread: supersedes an in-flight Resource Manager click
 	persistMu          sync.Mutex
 	persistTimer       *time.Timer
 	layoutWrites       map[string]*layoutWrite
@@ -1042,8 +1043,14 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnOpenPairing: func() {
 			a.openPairing()
 		},
-		OnOpenSettings: a.openSettingsWindow,
-		OnOpenMachines: a.openMachinesSettings,
+		OnOpenSettings:        a.openSettingsWindow,
+		OnOpenMachines:        a.openMachinesSettings,
+		LoadResources:         a.loadResources,
+		LoadRemoteResources:   a.loadRemoteResources,
+		RunResourceAction:     a.runResourceAction,
+		OnOpenResourcePTY:     a.openResourcePTY,
+		OnOpenResourceSurface: a.openResourceSurface,
+		CanRestartDaemon:      a.Supervisor.CanRestart(),
 		OnMachineScopeChanged: func(scope []string) {
 			a.Layout.SidebarMachineScope = scope
 			a.persistLayoutAsync()

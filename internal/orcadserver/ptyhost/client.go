@@ -99,7 +99,8 @@ type Client struct {
 	events      chan StreamFrame
 	streamErrMu sync.Mutex
 	streamErr   error
-	// Only the current managed client owns the surviving generations.
+	// A managed client is a stable facade over independently owned workers.
+	managed  *managedPrimary
 	draining *drainingHosts
 }
 
@@ -198,7 +199,15 @@ func DialOptions(ctx context.Context, endpoint, token string, wireVersion int, s
 }
 
 // Identity returns the daemon identity authenticated by both paired connections.
-func (c *Client) Identity() Identity { return c.identity }
+func (c *Client) Identity() Identity {
+	if c.managed != nil {
+		if current := c.managed.current.Load(); current != nil {
+			return current.identity
+		}
+		return Identity{}
+	}
+	return c.identity
+}
 
 // Events includes output from every adopted terminal, ordered per session.
 func (c *Client) Events() <-chan StreamFrame {
@@ -210,6 +219,12 @@ func (c *Client) Events() <-chan StreamFrame {
 
 // StreamError returns the terminal stream-reader error after Events closes.
 func (c *Client) StreamError() error {
+	if c.managed != nil {
+		if current := c.managed.current.Load(); current != nil {
+			return current.StreamError()
+		}
+		return nil
+	}
 	c.streamErrMu.Lock()
 	defer c.streamErrMu.Unlock()
 	return c.streamErr
@@ -281,6 +296,15 @@ func (c *Client) Call(ctx context.Context, method string, payload, out any) erro
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if c.managed != nil {
+		if method == "listSessions" {
+			return c.managed.list(ctx, out)
+		}
+		if current := c.managed.current.Load(); current != nil {
+			return current.Call(ctx, method, payload, out)
+		}
+		return errPrimaryIdle
 	}
 	// Every PTY method is a short request/reply. Bound callers that pass no
 	// deadline (debounced broadcasts run on a background context): a worker
@@ -382,10 +406,8 @@ func (c *Client) Close() error {
 		return nil
 	}
 	close(c.done)
-	if c.draining != nil {
-		for _, old := range c.draining.hosts {
-			_ = old.Close()
-		}
+	if c.managed != nil {
+		return c.managed.close()
 	}
 	streamErr := c.stream.Close()
 	return errors.Join(c.control.close(), c.input.close(), streamErr)

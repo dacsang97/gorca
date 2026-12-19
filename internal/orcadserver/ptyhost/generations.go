@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -66,6 +65,7 @@ func startManaged(ctx context.Context, workerExe, binary, root string) (*Client,
 		}
 	}
 	var current *Client
+	var currentDir string
 	var older []*drainingHost
 	var owners map[string]*Client
 	var rootOccupied, committed bool
@@ -96,7 +96,7 @@ func startManaged(ctx context.Context, workerExe, binary, root string) (*Client,
 			rootOccupied = true
 		}
 		if current == nil && managedDaemonMatchesCurrentBuild(client.Identity(), binary, worker) {
-			current = client
+			current, currentDir = client, dir
 			continue
 		}
 		probe, cancel := context.WithTimeout(ctx, hostProbeTimeout)
@@ -136,6 +136,7 @@ func startManaged(ctx context.Context, workerExe, binary, root string) (*Client,
 			}
 		}
 		current, err = startSingle(ctx, worker, binary, dir, true)
+		currentDir = dir
 		if err != nil {
 			return nil, err
 		}
@@ -150,12 +151,8 @@ func startManaged(ctx context.Context, workerExe, binary, root string) (*Client,
 			}
 		}
 	}
-	if len(older) != 0 {
-		current.draining = &drainingHosts{hosts: older, owners: owners, events: make(chan StreamFrame)}
-		current.draining.start(current)
-	}
 	committed = true
-	return current, nil
+	return newManagedClient(current, currentDir, worker, binary, older, owners), nil
 }
 
 // Never treat an authentication failure or a live but unresponsive worker as
@@ -188,34 +185,6 @@ func discoverWorker(ctx context.Context, dir string) (*Client, error) {
 		return nil, errors.New("unverified PTY worker endpoint is occupied")
 	}
 	return nil, nil
-}
-
-func (d *drainingHosts) start(current *Client) {
-	var readers sync.WaitGroup
-	forward := func(c *Client, old *drainingHost) {
-		for frame := range c.events {
-			select {
-			case d.events <- frame:
-			case <-current.done:
-				return
-			}
-			if old != nil && (frame.Event.Event == "exit" || frame.Event.Event == "overflow") {
-				old.checkIdle()
-			}
-		}
-		if old != nil {
-			old.checkIdle()
-		}
-	}
-	readers.Go(func() { forward(current, nil) })
-	for _, old := range d.hosts {
-		readers.Go(func() { forward(old.Client, old) })
-		go old.retireWhenIdle()
-	}
-	go func() {
-		readers.Wait()
-		close(d.events)
-	}()
 }
 
 func (h *drainingHost) checkIdle() {

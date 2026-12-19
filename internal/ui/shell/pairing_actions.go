@@ -2,6 +2,8 @@ package shell
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -208,8 +210,14 @@ func (a *App) removePairedDevice(ctx context.Context, deviceID string) {
 // mode. The workspace reconnects only when this computer's is the one open;
 // another machine's stays as it is.
 func (a *App) restartOrcadBindMode(mode orcad.BindMode) {
-	if a.Supervisor == nil || !a.Supervisor.CanRestart() {
-		return
+	if err := a.restartLocalRuntime(mode); err != nil {
+		a.PostToast("Restart orcad failed: " + err.Error())
+	}
+}
+
+func (a *App) restartLocalRuntime(mode orcad.BindMode) error {
+	if !a.Supervisor.CanRestart() {
+		return errors.New("This runtime is externally managed")
 	}
 	previous := a.Client()
 	localOpen := previous != nil && previous.Local != nil && a.isActiveMachine("")
@@ -217,27 +225,25 @@ func (a *App) restartOrcadBindMode(mode orcad.BindMode) {
 	defer cancel()
 	info, err := a.Supervisor.RestartWithBindMode(ctx, mode)
 	if err != nil {
-		a.PostToast("Restart orcad failed: " + err.Error())
-		return
+		return err
 	}
 	a.requestMachineCatalogRefresh()
 	if !localOpen {
 		a.InvalidateViews()
 		a.PostToast("orcad restarted on " + info.BindHost)
-		return
+		return nil
 	}
 	if a.Client() != previous {
-		return
+		return nil
 	}
 	_ = previous.Close()
 	cl, err := orcarpc.Connect(ctx, orcarpc.ConnectOptions{RuntimeInfo: info})
 	if err != nil {
-		a.PostToast("Reconnect failed: " + err.Error())
-		return
+		return fmt.Errorf("daemon restarted but reconnect failed: %w", err)
 	}
 	if a.Client() != previous {
 		_ = cl.Close()
-		return
+		return nil
 	}
 	a.SetClient(cl)
 	rt := a.Store.Snapshot().Runtime
@@ -247,4 +253,5 @@ func (a *App) restartOrcadBindMode(mode orcad.BindMode) {
 	rt.BindMode = string(info.BindMode)
 	a.Store.Enqueue(state.Event{Kind: state.EventRuntimeStatus, Runtime: rt})
 	a.PostToast("orcad restarted on " + info.BindHost)
+	return nil
 }

@@ -93,6 +93,8 @@ func (c *Client) CreateOrAttach(ctx context.Context, request CreateRequest) (Cre
 	if owner != c {
 		// An exit can race the attach. Never spawn on a draining worker.
 		request.AttachOnly = true
+	} else if c.managed != nil && !request.AttachOnly {
+		return c.managed.create(ctx, request)
 	}
 	err := owner.Call(ctx, "createOrAttach", request, &result)
 	return result, err
