@@ -98,12 +98,15 @@ type SessionState struct {
 	attachments []PendingAttachment
 	// expanded, drafts and derived keep what rows show by ItemID: the
 	// journal replaces a row's object every time the row changes.
-	expanded   map[string]bool
-	drafts     map[string]*questionDraft
-	derived    map[string]*rowDerived
-	modelMenu  bool
-	effortMenu bool
-	modeMenu   bool
+	expanded  map[string]bool
+	drafts    map[string]*questionDraft
+	derived   map[string]*rowDerived
+	modelMenu bool
+	// modelMenuShown is whether the model menu was open on the last frame:
+	// the frame it opens on scrolls to the model in force.
+	modelMenuShown bool
+	effortMenu     bool
+	modeMenu       bool
 	// caretToEnd asks the composer to put its caret after a message that
 	// was put back.
 	caretToEnd bool

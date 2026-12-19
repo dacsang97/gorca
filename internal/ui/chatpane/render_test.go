@@ -2,9 +2,11 @@ package chatpane
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -191,6 +193,34 @@ func TestRenderScenes(t *testing.T) {
 			tester.Advance(300 * time.Millisecond)
 			tester.Frame()
 			savePNG(t, "chat-effort-menu-"+pal.name, tester)
+
+			// An agent with a long list from several providers: the menu
+			// heads each provider and scrolls instead of filling the window.
+			many := chatOptions()
+			many.Models = nil
+			for i := range 30 {
+				for _, provider := range []string{"anthropic", "devin"} {
+					many.Models = append(many.Models, orcarpc.ChatModel{ID: fmt.Sprintf("%s/model-%02d", provider, i), Label: fmt.Sprintf("Model %02d", i)})
+				}
+			}
+			many.Current.ReportedModel, many.Current.Model = "", "devin/model-29"
+			menus.SetOptions(many)
+			tester.Key(0, ui.KeyEscape)
+			tester.Frame()
+			if err := tester.Click("Model: Model 29 · devin"); err != nil {
+				t.Fatal(err)
+			}
+			tester.Advance(300 * time.Millisecond)
+			tester.Frame()
+			// It opens on the model in force, far down the list, inside the window.
+			title, _ := tester.Find("Model")
+			picked, ok := tester.Find("Model 29")
+			if !ok || title.Y < 640-optionMenuMaxH-120 || picked.Y < title.Y || picked.Y+picked.H > 640 || !tester.HasText("devin") {
+				t.Fatalf("long model menu: title=%+v picked=%+v (found=%v) texts=%v", title, picked, ok, tester.Texts())
+			}
+			savePNG(t, "chat-model-menu-long-"+pal.name, tester)
+			tester.Key(0, ui.KeyEscape)
+			tester.Frame()
 
 			const gone = `{"type":"end","error":{"code":"not_found","message":"Agent session not found"}}`
 			missing := newChat(t, []byte(gone))

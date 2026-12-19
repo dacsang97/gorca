@@ -124,11 +124,16 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 					ui.Text(c.Key("provider:"+group), group).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
 						TextColor(p.TextMuted).SingleLine().Padding(6, 9, 2, 9)
 				}
-				if optionRow(c.Key(mod.ID), m, mod.Label, "", o.Current.Model == mod.ID, p).Clicked() {
+				item := optionRow(c.Key(mod.ID), m, mod.Label, "", o.Current.Model == mod.ID, p)
+				if o.Current.Model == mod.ID && !s.modelMenuShown {
+					item.ScrollIntoView()
+				}
+				if item.Clicked() {
 					s.pick("model", mod.ID, cb)
 				}
 			}
 		})
+		s.modelMenuShown = s.modelMenu
 	}
 
 	if model != nil && len(model.Efforts) > 0 {
@@ -230,9 +235,14 @@ func optionMenu(c *ui.Context, open *bool, glyph *ui.SVG, label, title string, w
 		uikit.StyleMenuPopup(panel, width, p)
 		ui.Text(c, title).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
 			TextColor(p.TextMuted).SingleLine().Padding(4, 9)
-		build(m)
+		// An agent can list a hundred models: the menu scrolls instead of
+		// growing past the window.
+		ui.Scroll(c).FillWidth().MaxHeight(optionMenuMaxH).Children(func() { build(m) })
 	})
 }
+
+// optionMenuMaxH fits nine rows, so a cut-off row shows there is more.
+const optionMenuMaxH float32 = 280
 
 // optionRow is one value of an option menu, checked when it is in force.
 // caption says what a row stands for, as the model "Default" runs.
