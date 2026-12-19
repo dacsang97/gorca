@@ -1042,8 +1042,11 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnOpenPairing: func() {
 			a.openPairing()
 		},
-		OnOpenSettings: a.openSettingsWindow,
-		OnOpenMachines: a.openMachinesSettings,
+		OnOpenSettings:    a.openSettingsWindow,
+		OnOpenMachines:    a.openMachinesSettings,
+		LoadResources:     a.loadResources,
+		RunResourceAction: a.runResourceAction,
+		CanRestartDaemon:  a.Supervisor.CanRestart(),
 		OnMachineScopeChanged: func(scope []string) {
 			a.Layout.SidebarMachineScope = scope
 			a.persistLayoutAsync()

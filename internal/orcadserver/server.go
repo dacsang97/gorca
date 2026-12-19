@@ -762,6 +762,10 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out, rpcErr = s.dispatchOwnerTailnet(ctx, req)
 	case "gorca.developer.status", "gorca.developer.configure":
 		out, rpcErr = s.dispatchOwnerDeveloper(req)
+	case "gorca.resources.snapshot", "gorca.resources.end":
+		out, rpcErr = s.dispatchResourceManager(ctx, req)
+	case "gorca.resources.worktrees", "gorca.resources.removeWorktree":
+		out, rpcErr = s.dispatchResourceWorktrees(ctx, req)
 	case "gorca.sessionTabs.publishLayout":
 		out, rpcErr = s.catalog.dispatchTabsCtx(ctx, req)
 	case "gorca.browserHost.attach",

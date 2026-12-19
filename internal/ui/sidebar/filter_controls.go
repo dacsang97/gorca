@@ -131,6 +131,7 @@ func renderScopeButton(c *ui.Context, s *State, snap state.Snapshot, p theme.Pal
 	})
 	if btn.Clicked() {
 		s.scopeOpen = !s.scopeOpen
+		s.resources.open = false
 	}
 	ui.PopoverBase(c, btn, &s.scopeOpen, func(panel ui.Element) {
 		uikit.StyleMenuPopup(panel, 232, p)

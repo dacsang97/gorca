@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -45,6 +46,7 @@ type State struct {
 
 	scopeOwner      any
 	scopeOpen       bool
+	resources       resourceManager
 	filterField     ui.Handle
 	filterFocused   bool
 	filterCursor    int
@@ -145,6 +147,9 @@ type Callbacks struct {
 	OnOpenPairing     func()
 	OnOpenSettings    func()
 	OnOpenMachines    func(add bool)
+	LoadResources     func(cleanup bool, done func(ResourceSnapshot, error))
+	RunResourceAction func(action, id string, ptys orcarpc.EndResourcePTYs, done func(error))
+	CanRestartDaemon  bool
 
 	// Active agent identity for the currently focused pane/tab on the active machine.
 	ActiveTerminalHandle string
@@ -242,6 +247,7 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, splitY *float32, colla
 		renderSidebarFooter(c, s, snap, p, cb)
 	})
 
+	renderResourceConfirmation(c, &s.resources, p, cb)
 	renderNewSpaceDialog(c, s, cb)
 	renderRemoveDialog(c, s, cb)
 	renderRenameDialog(c, s, cb)
@@ -457,6 +463,9 @@ func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 	ui.Row(c).FillWidth().Height(theme.FooterH).PaddingX(5).Gap(4).
 		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar).Children(func() {
 		renderScopeButton(c, s, snap, p, cb)
+		if cb.LoadResources != nil {
+			renderResourceManager(c, &s.resources, &s.scopeOpen, p, cb)
+		}
 
 		if !cb.RailVisible {
 			if uikit.ActionIcon(c, icons.QrCode, p, uikit.ActionIconProps{
