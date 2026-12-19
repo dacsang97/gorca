@@ -1455,6 +1455,16 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 	if !tabExists {
 		return curSnap, nil
 	}
+	// A chat belongs to no saved group until it is first selected: the
+	// inventory only shows it in one. Its group must record it then, or the
+	// group keeps showing the tab that was selected before.
+	shownGroup := ""
+	for _, group := range curSnap.TabGroups {
+		if slicesContainsStr(group.TabOrder, p.TabID) {
+			shownGroup = group.ID
+			break
+		}
+	}
 
 	_, err := store.MutateDomains(ctx, []string{"workspaceSession", "workspaceSessionsByHostId"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		sess := parseRawSessionMap(cur["workspaceSession"])
@@ -1464,13 +1474,19 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 		var groups map[string][]profile.SessionTabGroup
 		_ = json.Unmarshal(sess["tabGroups"], &groups)
 		if groups != nil {
-			for gi := range groups[wt] {
-				if slicesContainsStr(groups[wt][gi].TabOrder, p.TabID) {
-					tid := p.TabID
-					groups[wt][gi].ActiveTabID = &tid
-					setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groups[wt][gi].ID)
-					break
+			saved := slices.IndexFunc(groups[wt], func(group profile.SessionTabGroup) bool {
+				return slicesContainsStr(group.TabOrder, p.TabID)
+			})
+			if saved < 0 {
+				saved = slices.IndexFunc(groups[wt], func(group profile.SessionTabGroup) bool { return group.ID == shownGroup })
+				if saved >= 0 {
+					groups[wt][saved].TabOrder = append(groups[wt][saved].TabOrder, p.TabID)
 				}
+			}
+			if saved >= 0 {
+				tid := p.TabID
+				groups[wt][saved].ActiveTabID = &tid
+				setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groups[wt][saved].ID)
 			}
 			sess["tabGroups"], _ = json.Marshal(groups)
 		}
