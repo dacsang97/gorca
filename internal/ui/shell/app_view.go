@@ -1046,6 +1046,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnOpenSettings:        a.openSettingsWindow,
 		OnOpenMachines:        a.openMachinesSettings,
 		LoadResources:         a.loadResources,
+		LoadRemoteResources:   a.loadRemoteResources,
 		RunResourceAction:     a.runResourceAction,
 		OnOpenResourcePTY:     a.openResourcePTY,
 		OnOpenResourceSurface: a.openResourceSurface,

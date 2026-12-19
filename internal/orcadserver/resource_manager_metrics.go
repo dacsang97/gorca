@@ -2,7 +2,9 @@ package orcadserver
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
@@ -47,14 +49,24 @@ func (t *terminals) resourceSnapshot(ctx context.Context, sessions []ptyhost.Ses
 	if t.host != nil {
 		addHost(t.host)
 		for i := range rows {
-			// Retained sessions may live in an older, draining PTY worker.
-			if owner := t.host.ForSession(rows[i].ID); owner != t.host {
+			owner := t.host.ForSession(rows[i].ID)
+			if owner != t.host {
 				addHost(owner)
+			}
+			if pid := owner.Identity().PID; pid > 0 {
+				if _, ok := hosts[uint32(pid)]; ok {
+					rows[i].HostPID, rows[i].HostDraining = pid, owner != t.host
+				}
 			}
 		}
 	}
 	usage := processes.usage(rows, uint32(os.Getpid()), desktop, hosts)
 	usage.TotalMemoryKiB = resourceTotalMemoryKiB()
+	for i := range usage.Processes {
+		if usage.Processes[i].Title == "Orcad" {
+			usage.Processes[i].Title = fmt.Sprintf("Orcad · PID %d", os.Getpid())
+		}
+	}
 	return usage
 }
 
@@ -136,18 +148,21 @@ func (table resourceProcessTable) usage(rows []orcarpc.ResourcePTY, daemon, desk
 	}
 	addApp(daemon, "Orcad")
 	out.DaemonRSSKiB = table[daemon].rssKiB
-	var hostUsage resourceProcessTotal
+	hostPIDs := make([]uint32, 0, len(hosts))
 	for pid := range hosts {
+		hostPIDs = append(hostPIDs, pid)
+	}
+	slices.Sort(hostPIDs)
+	for _, pid := range hostPIDs {
 		if _, seen := claimed[pid]; seen {
 			continue
 		}
 		claimed[pid] = struct{}{}
 		if p, ok := table[pid]; ok {
+			var hostUsage resourceProcessTotal
 			hostUsage.add(p)
+			out.Processes = append(out.Processes, hostUsage.row(fmt.Sprintf("PTY Host · PID %d", pid)))
 		}
-	}
-	if hostUsage.count > 0 {
-		out.Processes = append(out.Processes, hostUsage.row("PTY Host"))
 	}
 	if len(rows) == 0 {
 		return out

@@ -86,6 +86,57 @@ func TestSidebarResourceManager(t *testing.T) {
 	}
 }
 
+func TestSidebarResourceMachinePickerFollowsAndPins(t *testing.T) {
+	s := NewState()
+	var loaded string
+	var pending func(ResourceSnapshot, error)
+	cb := Callbacks{
+		Palette: theme.Dark, RailVisible: true,
+		Machines:            []MachineCatalog{{Name: "Local"}, {ID: "studio", Name: "Studio", Active: true, Status: "Connected"}, {ID: "offline", Name: "Offline Host", Status: "Offline"}},
+		LoadResources:       func(_ bool, done func(ResourceSnapshot, error)) { loaded = "local"; done(ResourceSnapshot{}, nil) },
+		LoadRemoteResources: func(id string, done func(ResourceSnapshot, error)) { loaded, pending = id, done },
+	}
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Justify(ui.End).Children(func() {
+			renderSidebarFooter(c, s, state.Snapshot{}, theme.Dark, cb)
+			renderResourceConfirmation(c, &s.resources, theme.Dark, cb)
+		})
+	}, 820, 700)
+	click := func(label string) {
+		t.Helper()
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+	}
+	click("Resource Manager")
+	if loaded != "studio" {
+		t.Fatalf("follow loaded %q", loaded)
+	}
+	click("Resource machine")
+	if tester.HasText("Offline Host") {
+		t.Fatal("picker offered an offline machine")
+	}
+	click("Local machine")
+	if loaded != "local" {
+		t.Fatalf("pin loaded %q", loaded)
+	}
+	pending(ResourceSnapshot{ResourceUsage: orcarpc.ResourceUsage{DaemonRSSKiB: 999 << 10}}, nil)
+	tester.Frame()
+	if tester.HasText("999 MB") {
+		t.Fatal("late remote reply replaced pinned local data")
+	}
+	click("Resource machine")
+	click("Studio")
+	pending(ResourceSnapshot{}, nil)
+	tester.Frame()
+	click("PTYs")
+	click("Show local machine")
+	if loaded != "local" {
+		t.Fatalf("PTYs local gate loaded %q", loaded)
+	}
+}
+
 func TestSidebarResourceTreeGroupsAndRevealsExactTargets(t *testing.T) {
 	s := NewState()
 	split := float32(55)

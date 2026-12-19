@@ -213,6 +213,14 @@ func (r *resourceManager) treeRow(c *ui.Context, group *resourceGroup, level int
 					fg = p.TextMuted
 				}
 				ui.Text(c, group.title).FontSize(12).TextColor(fg).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
+				if ptysOnly && group.pty != nil && group.pty.HostPID != 0 {
+					status := "Current"
+					if group.pty.HostDraining {
+						status = "Draining"
+					}
+					ui.Text(c, fmt.Sprintf("%s · %d", status, group.pty.HostPID)).FontSize(10).
+						TextColor(p.TextMuted).SingleLine().Shrink(0)
+				}
 			})
 			if !ptysOnly || group.pty != nil {
 				resourceMetricText(c, resourceCPULabel(group.metric), resourceCPUWidth, p.TextMuted)

@@ -83,6 +83,73 @@ func (s *runtimeServer) dispatchResourceManager(ctx context.Context, req localrp
 	return struct{}{}, nil
 }
 
+func (s *runtimeServer) resourceDiagnostics(ctx context.Context) (any, *orcarpc.RPCError, bool) {
+	inventory, err := s.terminal.listSessions(ctx)
+	if err != nil {
+		return nil, ptyFailure(err), true
+	}
+	usage := s.terminal.resourceSnapshot(ctx, inventory.Sessions, orcarpc.ResourceSnapshotParams{})
+	type metric struct {
+		CPU    *float64 `json:"cpu"`
+		Memory uint64   `json:"memory"`
+	}
+	type session struct {
+		metric
+		ID    string  `json:"sessionId"`
+		Title string  `json:"title"`
+		Agent string  `json:"agent,omitempty"`
+		PID   *uint32 `json:"pid"`
+	}
+	list, _ := s.catalog.listWorktrees(ctx, "", 0)
+	worktrees := make(map[string]orcarpc.WorktreeInfo, len(list.Worktrees))
+	for _, wt := range list.Worktrees {
+		worktrees[wt.ID] = wt
+	}
+	groups := make(map[string][]session)
+	for _, row := range usage.PTYs {
+		groups[row.WorktreeID] = append(groups[row.WorktreeID], session{
+			metric{row.CPUPercent, row.RSSKiB * 1024}, row.ID, row.Title, row.Agent, row.PID,
+		})
+	}
+	rows := make([]map[string]any, 0, len(groups))
+	for id, sessions := range groups {
+		wt := worktrees[id]
+		var cpu float64
+		var mem uint64
+		for _, pty := range sessions {
+			if pty.CPU != nil {
+				cpu += *pty.CPU
+			}
+			mem += pty.Memory
+		}
+		rows = append(rows, map[string]any{"worktreeId": id, "repoId": wt.RepoID, "worktreeName": wt.Label(), "repoName": wt.RepoName, "sessions": sessions, "cpu": cpu, "memory": mem})
+	}
+	var totalCPU float64
+	var totalMem uint64
+	app := make(map[string]any)
+	for _, p := range usage.Processes {
+		part := "other"
+		if strings.HasPrefix(p.Title, "Orcad · PID ") {
+			part = "main"
+		}
+		m, _ := app[part].(metric)
+		m.Memory += p.RSSKiB * 1024
+		if p.CPUPercent != nil {
+			if m.CPU == nil {
+				m.CPU = new(float64)
+			}
+			*m.CPU += *p.CPUPercent
+		}
+		app[part] = m
+		if p.CPUPercent != nil {
+			totalCPU += *p.CPUPercent
+		}
+		totalMem += p.RSSKiB * 1024
+	}
+	app["cpu"], app["memory"] = totalCPU, totalMem
+	return map[string]any{"app": app, "host": map[string]uint64{"totalMemory": usage.TotalMemoryKiB * 1024}, "worktrees": rows}, nil, true
+}
+
 // Standalone terminals have no workspace tab. Agent-owned PTYs may be
 // intentionally detached; never offer them for bulk orphan cleanup.
 func resourceOrphan(sess ptyhost.Session, rec orcarpc.TerminalInfo) bool {
@@ -178,4 +245,3 @@ func resourceWorktreeReason(ctx context.Context, repo orcarpc.RepoInfo, wt orcar
 	}
 	return ""
 }
-

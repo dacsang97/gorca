@@ -33,17 +33,33 @@ type resourceManager struct {
 	err                       error
 	action, id, title, detail string
 	tree                      resourceTree
+	machine, shown            string
+	pinned                    bool
+	generation                uint64
 }
 
 func (r *resourceManager) refresh(cb Callbacks, actionErr error) {
 	r.busy, r.err = true, actionErr
-	cb.LoadResources(r.tab == 2, func(data ResourceSnapshot, err error) {
+	r.generation++
+	generation := r.generation
+	done := func(data ResourceSnapshot, err error) {
+		if generation != r.generation {
+			return
+		}
 		r.data, r.busy = data, false
 		r.tree.replace(data)
+		if r.shown != "" {
+			r.tree.app.title = "Application"
+		}
 		if actionErr == nil {
 			r.err = err
 		}
-	})
+	}
+	if r.shown != "" && cb.LoadRemoteResources != nil {
+		cb.LoadRemoteResources(r.shown, done)
+	} else {
+		cb.LoadResources(r.tab == 2, done)
+	}
 }
 
 func (r *resourceManager) ask(action, id, title, detail string) {
@@ -55,6 +71,24 @@ func renderResourceManager(c *ui.Context, r *resourceManager, scopeOpen *bool, p
 	trigger := uikit.ActionIcon(c, icons.Activity, p, uikit.ActionIconProps{
 		BoxSize: 28, GlyphSize: 14, Title: "Resource Manager", Active: r.open,
 	})
+	shown := r.machine
+	if !r.pinned && cb.LoadRemoteResources != nil {
+		for _, machine := range cb.Machines {
+			if machine.Active && machineOnline(machine) {
+				shown = machine.ID
+				break
+			}
+		}
+	}
+	if r.shown != shown {
+		r.shown = shown
+		r.data = ResourceSnapshot{}
+		r.generation++
+		r.busy = false
+		if r.open {
+			r.refresh(cb, nil)
+		}
+	}
 	if trigger.Clicked() {
 		r.open = !r.open
 		*scopeOpen = false
@@ -85,6 +119,18 @@ func renderResourceManager(c *ui.Context, r *resourceManager, scopeOpen *bool, p
 			if r.busy {
 				ui.Text(c, "Updating local resources…").FontSize(theme.FontSM).TextColor(p.TextMuted).Padding(8, 12)
 				return
+			}
+			if r.shown != "" {
+				cb.OnOpenResourcePTY, cb.OnOpenResourceSurface = nil, nil
+				if r.tab != 0 {
+					ui.Column(c).Fill().AlignItems(ui.Center).Justify(ui.Center).Gap(8).Children(func() {
+						ui.Text(c, "This tab is available on the local machine only").FontSize(12).TextColor(p.TextMuted)
+						if uikit.Button(c, "Show local machine", p, uikit.ButtonProps{Icon: icons.Desktop, Size: theme.SizeSM}).Clicked() {
+							r.pinned, r.machine = true, ""
+						}
+					})
+					return
+				}
 			}
 			switch r.tab {
 			case 0:
@@ -133,7 +179,7 @@ func (r *resourceManager) header(c *ui.Context, p theme.Palette, cb Callbacks) {
 			})
 			if btn.Clicked() && r.tab != i {
 				r.tab = i
-				if i == 2 {
+				if i == 2 && r.shown == "" {
 					r.refresh(cb, nil)
 				}
 			}
@@ -144,8 +190,22 @@ func (r *resourceManager) header(c *ui.Context, p theme.Palette, cb Callbacks) {
 		}).Clicked() {
 			r.refresh(cb, nil)
 		}
-		ui.Icon(c, icons.Desktop).Size(13, 13).TextColor(p.TextMuted).MarginX(3).
-			Label("This computer").Tooltip("Resources on this computer")
+		uikit.ActionIcon(c, icons.Desktop, p, uikit.ActionIconProps{
+			Title: "Resource machine", BoxSize: 24, GlyphSize: 13, Static: true,
+		}).PopoverMenuButton(func(m *ui.Menu) {
+			if m.Item("Follow active workspace").Radio(!r.pinned).Chosen() {
+				r.pinned, r.machine = false, ""
+			}
+			if m.Item("Local machine").Radio(r.pinned && r.machine == "").Chosen() {
+				r.pinned, r.machine = true, ""
+			}
+			for _, machine := range cb.Machines {
+				if machine.ID != "" && machineOnline(machine) && cb.LoadRemoteResources != nil &&
+					m.Item(machine.Name).ID(machine.ID).Radio(r.pinned && r.machine == machine.ID).Chosen() {
+					r.pinned, r.machine = true, machine.ID
+				}
+			}
+		})
 		uikit.ActionIcon(c, icons.MoreHorizontal, p, uikit.ActionIconProps{
 			Title: "More actions", BoxSize: 24, GlyphSize: 14, Disabled: r.busy, Static: true,
 		}).PopoverMenuButton(func(m *ui.Menu) {
@@ -153,7 +213,11 @@ func (r *resourceManager) header(c *ui.Context, p theme.Palette, cb Callbacks) {
 				Disabled(!cb.CanRestartDaemon).Chosen() {
 				r.ask("restart", "", "Restart local daemon?", "Local connections will reconnect. Running terminals and agents stay alive.")
 			}
-			if resourceMenuItem(m.Item("Kill all sessions…"), "Kill all sessions…", icons.Trash).Danger().Chosen() {
+			killLabel := "Kill all sessions…"
+			if r.shown != "" {
+				killLabel = "Kill all local sessions…"
+			}
+			if resourceMenuItem(m.Item(killLabel), killLabel, icons.Trash).Danger().Chosen() {
 				r.ask("all", "", "Kill all local sessions?", "This ends every running local terminal and its processes. Paired machines are not affected.")
 			}
 		})

@@ -24,17 +24,19 @@ type ResourceProcess struct {
 }
 
 type ResourcePTY struct {
-	ID          string   `json:"id"`
-	Incarnation string   `json:"incarnation"`
-	PID         *uint32  `json:"pid,omitempty"`
-	Title       string   `json:"title,omitempty"`
-	Process     string   `json:"process,omitempty"`
-	Agent       string   `json:"agent,omitempty"`
-	Cwd         *string  `json:"cwd,omitempty"`
-	WorktreeID  string   `json:"worktreeId,omitempty"`
-	RSSKiB      uint64   `json:"rssKiB,omitempty"`
-	CPUPercent  *float64 `json:"cpuPercent,omitempty"`
-	Orphan      bool     `json:"orphan,omitempty"`
+	ID           string   `json:"id"`
+	Incarnation  string   `json:"incarnation"`
+	PID          *uint32  `json:"pid,omitempty"`
+	Title        string   `json:"title,omitempty"`
+	Process      string   `json:"process,omitempty"`
+	HostPID      int      `json:"hostPid,omitempty"`
+	HostDraining bool     `json:"hostDraining,omitempty"`
+	Agent        string   `json:"agent,omitempty"`
+	Cwd          *string  `json:"cwd,omitempty"`
+	WorktreeID   string   `json:"worktreeId,omitempty"`
+	RSSKiB       uint64   `json:"rssKiB,omitempty"`
+	CPUPercent   *float64 `json:"cpuPercent,omitempty"`
+	Orphan       bool     `json:"orphan,omitempty"`
 }
 
 type ResourcePTYIdentity struct {

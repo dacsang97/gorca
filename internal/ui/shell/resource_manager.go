@@ -72,6 +72,67 @@ func (a *App) loadResources(cleanup bool, done func(sidebar.ResourceSnapshot, er
 	}()
 }
 
+func (a *App) loadRemoteResources(machineID string, done func(sidebar.ResourceSnapshot, error)) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		type metric struct {
+			CPU    *float64 `json:"cpu"`
+			Memory uint64   `json:"memory"`
+		}
+		var reply struct {
+			App *struct {
+				metric
+				Main, Renderer, Other *metric
+			}
+			Host      *struct{ TotalMemory uint64 }
+			Worktrees []struct {
+				WorktreeID, WorktreeName, RepoID, RepoName string
+				Sessions                                   []struct {
+					metric
+					SessionID, Title, Agent string
+					PID                     *uint32
+				}
+			}
+		}
+		var out sidebar.ResourceSnapshot
+		err := a.withMachineClient(ctx, machineID, func(ctx context.Context, cl *orcarpc.Client) error {
+			return cl.Call(ctx, "diagnostics.memory", map[string]bool{"includeAgents": true}, &reply)
+		})
+		if err == nil {
+			if reply.App == nil || reply.Host == nil || reply.Worktrees == nil {
+				err = errors.New("This machine needs an update to report resources")
+			} else {
+				out.TotalMemoryKiB = reply.Host.TotalMemory / 1024
+				for _, part := range [...]struct {
+					title string
+					value *metric
+				}{
+					{"Main", reply.App.Main}, {"Renderer", reply.App.Renderer}, {"Other", reply.App.Other},
+				} {
+					if part.value != nil {
+						out.Processes = append(out.Processes, orcarpc.ResourceProcess{Title: part.title, RSSKiB: part.value.Memory / 1024, CPUPercent: part.value.CPU})
+					}
+				}
+				if len(out.Processes) == 0 {
+					out.DaemonRSSKiB = reply.App.Memory / 1024
+				}
+				out.Projects = make(map[string]sidebar.ResourceProject, len(reply.Worktrees))
+				for _, wt := range reply.Worktrees {
+					out.Projects[wt.WorktreeID] = sidebar.ResourceProject{ProjectID: wt.RepoID, ProjectName: wt.RepoName, WorktreeName: wt.WorktreeName}
+					for _, session := range wt.Sessions {
+						out.PTYs = append(out.PTYs, orcarpc.ResourcePTY{
+							ID: session.SessionID, PID: session.PID, Title: session.Title, Agent: session.Agent,
+							WorktreeID: wt.WorktreeID, RSSKiB: session.Memory / 1024, CPUPercent: session.CPU,
+						})
+					}
+				}
+			}
+		}
+		a.postUI(func() { done(out, err); a.InvalidateViews() })
+	}()
+}
+
 func populateResourceProjects(out *sidebar.ResourceSnapshot, catalog sidebar.MachineCatalog) {
 	names := make(map[string]string, len(catalog.Projects))
 	for _, project := range catalog.Projects {

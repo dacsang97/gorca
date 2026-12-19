@@ -148,6 +148,7 @@ type Callbacks struct {
 	OnOpenSettings        func()
 	OnOpenMachines        func(add bool)
 	LoadResources         func(cleanup bool, done func(ResourceSnapshot, error))
+	LoadRemoteResources   func(machineID string, done func(ResourceSnapshot, error))
 	RunResourceAction     func(action, id string, ptys orcarpc.EndResourcePTYs, done func(error))
 	CanRestartDaemon      bool
 	OnOpenResourcePTY     func(orcarpc.ResourcePTY)

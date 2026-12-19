@@ -97,6 +97,10 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 		}
 	case "diagnostics":
 		if req.Method == "diagnostics.memory" {
+			var params struct{ IncludeAgents bool }
+			if json.Unmarshal(req.Params, &params) == nil && params.IncludeAgents {
+				return s.resourceDiagnostics(ctx)
+			}
 			var ms runtime.MemStats
 			runtime.ReadMemStats(&ms)
 			return map[string]any{

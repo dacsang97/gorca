@@ -135,7 +135,7 @@ func TestResourceManagerAttributesDisjointProcessTrees(t *testing.T) {
 		31:  {rssKiB: 256, cpuPercent: 20, cpuAvailable: true}, // retained host
 		40:  {parent: 41, rssKiB: 1024, cpuPercent: 80, cpuAvailable: true},
 		41:  {parent: 40, rssKiB: 2048, cpuPercent: 35, cpuAvailable: true}, // cycle
-		42:  {parent: 41, rssKiB: 512, cpuAvailable: true}, // nested PTY, genuinely 0% CPU
+		42:  {parent: 41, rssKiB: 512, cpuAvailable: true},                  // nested PTY, genuinely 0% CPU
 		50:  {parent: 31, rssKiB: 16, start: 2, cpuAvailable: true},
 		51:  {parent: 50, rssKiB: 32, start: 1, cpuAvailable: true}, // older than recycled parent
 		103: {parent: 1, rssKiB: 4096},
@@ -155,11 +155,20 @@ func TestResourceManagerAttributesDisjointProcessTrees(t *testing.T) {
 	if row := out.PTYs[3]; row.RSSKiB != 16 {
 		t.Errorf("PTY should not count a child predating its PID: %+v", row)
 	}
-	if out.DaemonRSSKiB != 2048 || len(out.Processes) != 3 {
-		t.Fatalf("expected the Orcad compatibility RSS and three components: %+v", out)
+	if out.DaemonRSSKiB != 2048 || len(out.Processes) != 4 {
+		t.Fatalf("expected Orcad compatibility RSS and two distinct PTY hosts: %+v", out)
 	}
-	if row := out.Processes[2]; row.Title != "PTY Host" || row.RSSKiB != 384 || row.CPUPercent == nil || *row.CPUPercent != 35 {
-		t.Errorf("host row should count only the identified workers: %+v", row)
+	for i, want := range []struct {
+		title string
+		rss   uint64
+		cpu   float64
+	}{
+		{"PTY Host · PID 30", 128, 15}, {"PTY Host · PID 31", 256, 20},
+	} {
+		row := out.Processes[2+i]
+		if row.Title != want.title || row.RSSKiB != want.rss || row.CPUPercent == nil || *row.CPUPercent != want.cpu {
+			t.Errorf("host row %d does not isolate the identified worker: %+v", i, row)
+		}
 	}
 }
 
