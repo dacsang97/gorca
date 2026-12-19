@@ -21,14 +21,24 @@ func SplitTerminalFileLocation(raw string) (path string, line, column int) {
 			return path[:match[0]+len(".rb")], 0, 0
 		}
 	}
-	loc := terminalFileLocation.FindStringSubmatchIndex(path)
+	location := path
+	// Qt Test prints Loc: [path(line)]. Accept both the diagnostic and
+	// the bracketed link text without treating arbitrary brackets as a suffix.
+	enclosed := strings.TrimPrefix(path, "Loc: ")
+	if strings.HasPrefix(enclosed, "[") && strings.HasSuffix(enclosed, ")]") {
+		location = enclosed[1 : len(enclosed)-1]
+	}
+	loc := terminalFileLocation.FindStringSubmatchIndex(location)
 	if loc == nil || loc[0] == 0 {
 		return path, 0, 0
 	}
-	prefix := path[:loc[0]]
+	prefix := location[:loc[0]]
 	for i := 2; i < len(loc); i += 4 {
 		if loc[i] < 0 {
 			continue
+		}
+		if location != path && i != 6 {
+			break
 		}
 		if i == 2 && (strings.EqualFold(prefix, "file") || strings.EqualFold(prefix, "http") || strings.EqualFold(prefix, "https")) {
 			break
@@ -38,12 +48,12 @@ func SplitTerminalFileLocation(raw string) (path string, line, column int) {
 		if i == 6 && loc[i+2] < 0 && !terminalFileExt.MatchString(prefix) {
 			break
 		}
-		line, err := strconv.Atoi(path[loc[i]:loc[i+1]])
+		line, err := strconv.Atoi(location[loc[i]:loc[i+1]])
 		if err != nil || line < 1 {
 			break
 		}
 		if loc[i+2] >= 0 {
-			column, err = strconv.Atoi(path[loc[i+2]:loc[i+3]])
+			column, err = strconv.Atoi(location[loc[i+2]:loc[i+3]])
 			if err != nil {
 				return path, 0, 0
 			}
