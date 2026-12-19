@@ -126,7 +126,7 @@ func TestTermFrameCodecAndOutputSpan(t *testing.T) {
 }
 
 func TestMultiplexReattachUsesFreshInputSession(t *testing.T) {
-	ws := &WSClient{ctx: context.Background(), connected: true, writeCh: make(chan wsWriteItem, 1)}
+	ws := &WSClient{ctx: context.Background(), connected: true, writeCh: make(chan wsWriteItem, 1), writeDone: make(chan struct{})}
 	mux := NewTerminalMultiplexer(ws, "test-desktop")
 	mux.started, mux.readyCh = true, make(chan struct{})
 	close(mux.readyCh)
@@ -158,9 +158,20 @@ func TestMultiplexReattachUsesFreshInputSession(t *testing.T) {
 	}
 	old := subscribe()
 	first := readID()
+	ws.writeDone = make(chan struct{})
+	ws.writeCh = make(chan wsWriteItem, 1)
+	if err := mux.SendInput(old, 1, []byte("a")); err == nil || len(ws.writeCh) != 0 {
+		t.Fatal("accepted input on replacement socket before resubscription")
+	}
 	mux.replayAll()
 	if got := readID(); got != first {
 		t.Fatal("transport reconnect changed the input session of an existing pane")
+	}
+	if err := mux.SendInput(old, 1, []byte("a")); err != nil {
+		t.Fatal(err)
+	}
+	if frame, err := DecodeTerminalStreamFrame((<-ws.writeCh).binary); err != nil || frame.Opcode != OpInput || string(frame.Payload) != "a" {
+		t.Fatalf("input after resubscription: %+v, %v", frame, err)
 	}
 	if err := mux.Unsubscribe(old); err != nil {
 		t.Fatal(err)

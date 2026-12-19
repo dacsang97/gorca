@@ -137,6 +137,31 @@ func TestOrcadTermConnSnapshotResizeBeforeChunkAndOutputSpan(t *testing.T) {
 	sender.mu.Unlock()
 }
 
+func TestReconnectKeepsTypedPrefixAheadOfEnter(t *testing.T) {
+	sender := &fakeMuxSender{failWrites: true}
+	conn := NewOrcadTermConn(sender, 1, nil, nil)
+	defer conn.Close()
+	write := func(text string) {
+		t.Helper()
+		if n, err := conn.Write([]byte(text)); err != nil || n != len(text) {
+			t.Fatalf("write %q: %d, %v", text, n, err)
+		}
+	}
+	write("sign")
+	sender.failWrites = false
+	write("off")
+	conn.HandleMultiplexEvent(orcarpc.MultiplexStreamEvent{Type: orcarpc.MultiplexResubscribing})
+	write("\r")
+	if len(sender.inputs) != 0 {
+		t.Fatalf("sent suffix before buffered prefix: %v", sender.inputs)
+	}
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
+	conn.HandleFrame(orcarpc.TerminalStreamFrame{Opcode: orcarpc.OpSnapshotEnd, StreamID: 1})
+	if got := fmt.Sprint(sender.inputs); got != "[1 2 3]" {
+		t.Fatalf("expected ordered, once-only delivery, got %s", got)
+	}
+}
+
 func TestOrcadTermConnReconnectTransparentWriteAndBackpressure(t *testing.T) {
 	sender := &fakeMuxSender{failWrites: true}
 	conn := NewOrcadTermConn(sender, 1, nil, nil)

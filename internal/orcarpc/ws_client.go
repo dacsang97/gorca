@@ -53,6 +53,8 @@ type wsWriteItem struct {
 	errCh    chan error
 	callCtx  context.Context // checked before sealing
 	queuedAt time.Time       // set when stalls are logged
+	// Terminal input must follow its subscribe on the same writer.
+	requiredWriter <-chan struct{}
 }
 
 type wsPendingCall struct {
@@ -685,6 +687,9 @@ func (c *WSClient) enqueueWrite(ctx context.Context, item wsWriteItem) (<-chan s
 	c.mu.RUnlock()
 	if !connected || ch == nil {
 		return nil, errors.New("orcarpc/ws: not connected")
+	}
+	if item.requiredWriter != nil && item.requiredWriter != done {
+		return nil, errors.New("orcarpc/ws: terminal awaiting resubscription")
 	}
 	if c.stalls != nil {
 		item.queuedAt = time.Now()
