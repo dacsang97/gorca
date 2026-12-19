@@ -66,7 +66,9 @@ func conversation(t *testing.T, startedAt int64) *SessionState {
 func TestRenderScenes(t *testing.T) {
 	for _, pal := range palettes {
 		t.Run(pal.name, func(t *testing.T) {
-			cb := &Callbacks{Palette: pal.p}
+			cb := &Callbacks{Palette: pal.p, Context: Context{
+				Machine: "Evan's MacBook Pro", Folder: "gorca / stream-retry", FolderPath: "/Users/dev/gorca-worktrees/stream-retry", Branch: "feat/stream-retry-backoff",
+			}}
 
 			empty := newChat(t, snapshot(t, false, nil))
 			empty.SetOptions(chatOptions())

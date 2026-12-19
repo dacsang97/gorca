@@ -382,7 +382,7 @@ type persistedAgentSession struct {
 	Agent        string `json:"agent"`
 	Title        string `json:"title"`
 	// TitleFrom says who named the chat: "" (the agent's label), "prompt",
-	// "provider" or "user".
+	// "provider", "terminal" (the tab it continued from) or "user".
 	TitleFrom string            `json:"titleFrom,omitempty"`
 	Status    string            `json:"status"` // "idle" | "running"
 	Fence     int               `json:"fence"`
@@ -1254,6 +1254,57 @@ func mutationRefusal(code, msg string, extra map[string]any) map[string]any {
 	}
 }
 
+// terminalConversation is an agent conversation a terminal hands to a chat.
+type terminalConversation struct {
+	spec              *chatAgent
+	providerSessionID string
+	title             string
+	worktreeID        string
+}
+
+// resolveTerminalConversation finds the conversation the agent in a terminal
+// last reported through its hooks, or the refusal saying why a chat cannot take it.
+func (m *agentSessionManager) resolveTerminalConversation(ctx context.Context, handle string) (*terminalConversation, map[string]any, *orcarpc.RPCError) {
+	s := m.server
+	if !isSafeTerminalHandle(handle) || s == nil || s.terminal == nil {
+		return nil, nil, rpcError("terminal_not_found", "Terminal not found")
+	}
+	rec, rpcErr := s.terminal.lookupLiveRecord(ctx, handle)
+	if rpcErr != nil {
+		// An agent that quit with its terminal still left a conversation to resume.
+		var saved bool
+		if rec, saved = s.terminal.loadDiskRecord(handle); !saved {
+			return nil, nil, rpcErr
+		}
+	}
+	agent := normalizeAgentSlug(firstNonempty(rec.AgentIdentity, rec.LaunchAgent))
+	spec := chatAgentFor(agent)
+	if spec == nil {
+		return nil, mutationRefusal("structured_agent_session_unsupported", "This terminal's agent can't continue in chat.", map[string]any{
+			"createAttemptRefusedBeforeCommit": true,
+		}), nil
+	}
+	providerSessionID := s.agentHooks.LookupLastSessionID(handle, agent)
+	if providerSessionID == "" {
+		return nil, mutationRefusal("agent_session_identity_required", spec.label+" hasn't saved this conversation yet. Try again after it replies.", map[string]any{
+			"createAttemptRefusedBeforeCommit": true,
+		}), nil
+	}
+	title := rec.CustomTitle
+	if title == "" {
+		title = s.agentHooks.LocalTitles(ctx)[handle]
+	}
+	if title == "" && rec.Title != "Terminal" {
+		title = rec.Title
+	}
+	return &terminalConversation{
+		spec:              spec,
+		providerSessionID: providerSessionID,
+		title:             strings.TrimSpace(title),
+		worktreeID:        rec.WorktreeID,
+	}, nil, nil
+}
+
 func mutationSuccess(replayed bool, fence int, cur journalCursor, value any) map[string]any {
 	return map[string]any{
 		"ok":       true,
@@ -1477,6 +1528,10 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 				ClientMessageID string          `json:"clientMessageId"`
 				Body            json.RawMessage `json:"body"`
 			} `json:"firstMessage"`
+			// ResumeFrom continues the conversation an agent holds in a terminal.
+			ResumeFrom *struct {
+				Terminal string `json:"terminal"`
+			} `json:"resumeFrom"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid agentSession.create parameters"), true
@@ -1495,6 +1550,24 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		}
 		agent := strings.ToLower(firstNonempty(p.Agent, p.Provider, "claude"))
 		spec := chatAgentFor(agent)
+		var resume *terminalConversation
+		if p.ResumeFrom != nil {
+			conv, refusal, rpcErr := m.resolveTerminalConversation(ctx, strings.TrimSpace(p.ResumeFrom.Terminal))
+			if rpcErr != nil {
+				return nil, rpcErr, true
+			}
+			if refusal != nil {
+				return refusal, nil, true
+			}
+			// The terminal decides whose conversation this is, not the caller.
+			resume, spec, agent = conv, conv.spec, conv.spec.id
+			if strings.TrimSpace(p.Worktree) == "" {
+				p.Worktree = conv.worktreeID
+			}
+			if strings.TrimSpace(p.Title) == "" {
+				p.Title = conv.title
+			}
+		}
 		if spec == nil {
 			return mutationRefusal("structured_agent_session_unsupported", "Unsupported structured agent: "+agent, map[string]any{
 				"createAttemptRefusedBeforeCommit": true,
@@ -1524,6 +1597,17 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			}
 			return refusal, nil, true
 		}
+		if existing == nil && resume != nil {
+			// Two chats resuming one conversation would write over each other.
+			for _, other := range m.sessions {
+				if other.Agent == agent && other.ProviderSessionID == resume.providerSessionID {
+					m.mu.Unlock()
+					return mutationRefusal("agent_session_conflict", "Another chat is already holding this conversation.", map[string]any{
+						"createAttemptRefusedBeforeCommit": true,
+					}), nil, true
+				}
+			}
+		}
 		if existing == nil {
 			epID, _ := orcad.NewUUIDv4()
 			opts := make(map[string]string, len(p.Options))
@@ -1535,6 +1619,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			titleFrom := ""
 			if strings.TrimSpace(p.Title) != "" {
 				titleFrom = "user"
+				if resume != nil {
+					titleFrom = "terminal"
+				}
 			}
 			existing = &persistedAgentSession{
 				Schema:         sessionSchema,
@@ -1557,10 +1644,16 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 				UpdatedAt:      now,
 			}
 			m.sessions[sid] = existing
+			if resume != nil {
+				existing.ProviderSessionID = resume.providerSessionID
+				m.noteChatLocked(existing, "", "Continued from the terminal. Earlier messages stay in "+spec.label+"'s own history.")
+			}
 		}
 		cur := journalCursor{Epoch: existing.Epoch, Sequence: existing.Sequence}
 		val := map[string]any{
 			"sessionId":                   sid,
+			"agent":                       existing.Agent,
+			"title":                       existing.Title,
 			"fence":                       existing.Fence,
 			"page":                        agentSessionHistoryPageLocked(existing, "tail", nil, 0),
 			"unconfirmedClientMessageIds": []string{},

@@ -21,7 +21,10 @@ func renderComposer(c *ui.Context, s *SessionState, cb Callbacks) {
 		ui.Column(c).FillWidth().MaxWidth(contentWidth).Gap(8).Children(func() {
 			renderComposerState(c, s, cb)
 			renderWaiting(c, s, cb)
-			renderComposerCard(c, s, cb)
+			// The context line sits under the card, close enough to read as its caption.
+			ui.Column(c.Key("card-and-context")).FillWidth().Gap(4).Children(func() {
+				renderContextLine(c, s, renderComposerCard(c, s, cb), cb)
+			})
 		})
 	})
 }
@@ -202,7 +205,7 @@ func renderDropTarget(c *ui.Context, p theme.Palette) {
 	})
 }
 
-func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) {
+func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth float32) {
 	p := cb.Palette
 	f := &s.f
 
@@ -285,6 +288,7 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) {
 		// The bar's width is the pane's to give, whatever it holds; before
 		// its first layout it is taken to have room.
 		w := actions.LayoutBounds().W
+		barWidth = w
 		bar := optionBar{p: p, enabled: f.canSend, compact: w > 0 && w < compactBarWidth}
 		actions.Children(func() {
 			renderModeOptions(c, s, bar, cb)
@@ -295,6 +299,7 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) {
 			renderPrimaryAction(c, s, cb)
 		})
 	})
+	return barWidth
 }
 
 // renderPrimaryAction is the composer's round button: Send, or Stop while
@@ -346,5 +351,108 @@ func renderPrimaryAction(c *ui.Context, s *SessionState, cb Callbacks) {
 	// not stop the turn the first one started.
 	if cb.OnStop != nil && presses < 2 {
 		cb.OnStop(s.SessionID)
+	}
+}
+
+// Context says where the chat's agent works. A value the host does not
+// know stays empty and has no place on the line.
+type Context struct {
+	// Machine names the computer the workspace runs on.
+	Machine string
+	// Folder labels the workspace; FolderPath is where it is on Machine.
+	Folder     string
+	FolderPath string
+	Branch     string
+}
+
+const (
+	contextLineHeight float32 = 22
+	contextGlyph      float32 = 12
+	// The widest a segment grows, so one long name leaves the others room.
+	contextMachineWidth float32 = 160
+	contextNameWidth    float32 = 224
+	// contextBranchBarWidth is the bar's width under which the line keeps
+	// the folder alone. The machine already left at compactBarWidth.
+	contextBranchBarWidth = 300
+)
+
+// The line's copies say so the way a copied message does, under these
+// names in SessionState.copied.
+const (
+	copiedFolder = "context:folder"
+	copiedBranch = "context:branch"
+)
+
+// renderContextLine is the caption under the composer: the machine, folder
+// and branch the chat works in. barWidth is the options bar's, which is
+// about as wide as this row.
+func renderContextLine(c *ui.Context, s *SessionState, barWidth float32, cb Callbacks) {
+	ctx := cb.Context
+	machine, branch := ctx.Machine, ctx.Branch
+	if barWidth > 0 && barWidth < compactBarWidth {
+		machine = ""
+	}
+	if barWidth > 0 && barWidth < contextBranchBarWidth {
+		branch = ""
+	}
+	if machine == "" && ctx.Folder == "" && branch == "" {
+		return
+	}
+	// MinWidth(0) keeps long names from widening the card: they are cut instead.
+	ui.Row(c.Key("context")).FillWidth().MinWidth(0).Height(contextLineHeight).Shrink(0).Gap(6).PaddingX(12).
+		AlignItems(ui.Center).Children(func() {
+		if machine != "" {
+			ui.Row(c.Key("machine")).MaxWidth(contextMachineWidth).MinWidth(0).Shrink(1).Gap(4).
+				AlignItems(ui.Center).Tooltip(machine).Children(func() {
+				contextSegmentBody(c, icons.Server, machine, false, cb.Palette.TextMuted)
+			})
+		}
+		if ctx.Folder != "" {
+			contextCopy(c.Key("folder"), s, copiedFolder, icons.Folder, ctx.Folder, ctx.FolderPath, "Copy path", false, cb.Palette)
+		}
+		if branch != "" {
+			contextCopy(c.Key("branch"), s, copiedBranch, icons.Branch, branch, branch, "Copy branch name", true, cb.Palette)
+		}
+	})
+}
+
+func contextSegmentBody(c *ui.Context, glyph *ui.SVG, text string, mono bool, ink ui.Color) {
+	ui.Icon(c, glyph).Size(contextGlyph, contextGlyph).TextColor(ink).Shrink(0)
+	label := ui.Text(c, text).FontSize(theme.FontXS).TextColor(ink).SingleLine().Shrink(1).MinWidth(0)
+	if mono {
+		label.Font("monospace")
+	}
+}
+
+// contextCopy is a segment that copies value when clicked, and says so for
+// a moment. With nothing to copy it only shows its text.
+func contextCopy(c *ui.Context, s *SessionState, id string, glyph *ui.SVG, text, value, title string, mono bool, p theme.Palette) {
+	if value == "" {
+		ui.Row(c).MaxWidth(contextNameWidth).MinWidth(0).Shrink(1).Gap(4).AlignItems(ui.Center).Children(func() {
+			contextSegmentBody(c, glyph, text, mono, p.TextMuted)
+		})
+		return
+	}
+	tip := value
+	if s.copied == id && c.Now().Before(s.copiedUntil) {
+		glyph, title, tip = icons.Check, "Copied", "Copied"
+		c.After(s.copiedUntil.Sub(c.Now()))
+	}
+	b := ui.ButtonBase(c).Label(title).Tooltip(tip).MaxWidth(contextNameWidth).MinWidth(0).Shrink(1).
+		Height(contextLineHeight).Gap(4).Justify(ui.Start).Cursor(ui.CursorPointer)
+	ink := p.TextMuted
+	if b.Hovered() || b.Focused() {
+		ink = p.TextSecondary
+	}
+	b.Children(func() {
+		contextSegmentBody(c, glyph, text, mono, ink)
+	})
+	if b.Clicked() {
+		until := c.Now().Add(copiedFor)
+		c.WriteClipboardThen(value, func(err error) {
+			if err == nil {
+				s.copied, s.copiedUntil = id, until
+			}
+		})
 	}
 }

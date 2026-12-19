@@ -20,6 +20,8 @@ type Callbacks struct {
 	Palette theme.Palette
 	// Offline says the desktop has no connection to the chat's host.
 	Offline bool
+	// Context is what the line under the composer's options shows.
+	Context Context
 
 	// OnSend sends the message under messageID and ends with SendFailed,
 	// when it never asked the host, or SendReplied.

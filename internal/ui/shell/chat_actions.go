@@ -11,6 +11,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
+	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
@@ -285,11 +286,36 @@ func promptAnswered(itemID string) func(*chatpane.SessionState, error) {
 	}
 }
 
+// chatContext is where the chat of a workspace works, named as the sidebar
+// names its machine, project and workspace.
+func (a *App) chatContext(snap state.Snapshot, worktreeID string) chatpane.Context {
+	wt, ok := explorerWorktree(snap, worktreeID)
+	if !ok {
+		return chatpane.Context{}
+	}
+	ctx := chatpane.Context{FolderPath: wt.Path, Branch: wt.Branch}
+	// Open tabs are the connected machine's.
+	for _, m := range a.machineCatalogsForSidebar(snap) {
+		if m.Active {
+			ctx.Machine = m.Name
+			break
+		}
+	}
+	project, _ := explorerProject(snap, wt.RepoID)
+	ctx.Folder = sidebar.WorkspaceTitle(project, wt)
+	// A folder workspace goes by its project's name alone.
+	if name := sidebar.ProjectLabel(project); name != "" && name != ctx.Folder {
+		ctx.Folder = name + " / " + ctx.Folder
+	}
+	return ctx
+}
+
 // renderChatTab draws a chat tab and wires its pane to the chat's host.
-func (a *App) renderChatTab(c *ui.Context, tab splittree.Tab, p theme.Palette) {
+func (a *App) renderChatTab(c *ui.Context, snap state.Snapshot, tab splittree.Tab, p theme.Palette) {
 	chatpane.Render(c, a.chatSession(tab.SessionID), chatpane.Callbacks{
 		Palette: p,
 		Offline: a.Client() == nil,
+		Context: a.chatContext(snap, tab.WorktreeID),
 		OnSend: func(sessionID, messageID, text string, attachments []chatpane.PendingAttachment) {
 			// asked says the send request went out: from there on only the
 			// host knows whether it holds the message.

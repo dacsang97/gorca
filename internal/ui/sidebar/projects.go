@@ -455,7 +455,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 			if r.isHeader {
 				projectKey := rowKey(r)
 				direct := r.worktree.ID != ""
-				projName := projectLabel(r.project)
+				projName := ProjectLabel(r.project)
 				actionClicked := false
 				chevronClicked := false
 				ui.Row(c).FillWidth().PaddingX(5).PaddingY(1).Children(func() {

@@ -35,6 +35,8 @@ func (a *App) terminalMenuAction(paneID, tabID, action string) {
 				axis = splittree.AxisVertical
 			}
 			a.splitTerminalPane(tab, axis)
+		case "Continue in chat":
+			a.continueInChat(tab)
 		case "Close":
 			a.closePaneTab(paneID, i)
 		}

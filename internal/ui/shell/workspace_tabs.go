@@ -370,8 +370,9 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			}
 			return false
 		},
-		Agent: agent,
-		Shell: shell,
+		Agent:          agent,
+		Shell:          shell,
+		ContinueInChat: a.continueInChatOffer(agent),
 		NewTab: func() tabstrip.Launcher {
 			return a.newTabLauncher(focused, snap.ActiveWorktreeID, zoomed, multiPane)
 		},

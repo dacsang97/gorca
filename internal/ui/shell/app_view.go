@@ -201,7 +201,8 @@ type editorDocLoad struct {
 // TerminalAdapter decouples headless shell tests (which don't load libghostty-vt)
 // from live desktop terminal sessions.
 type TerminalAdapter struct {
-	Render            func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool)
+	// Render's continueInChat adds the hand-off row to the terminal's menu.
+	Render            func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), continueInChat bool, takeFocus func() bool)
 	Status            func(handle string) (connected bool, attaching bool, errMsg string)
 	Attach            func(ctx context.Context, handle, worktreeID string)
 	Detach            func(handle string)

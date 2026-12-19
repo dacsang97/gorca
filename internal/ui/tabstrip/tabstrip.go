@@ -40,11 +40,14 @@ type Callbacks struct {
 	// Agent reports the coding agent provider active in a terminal or chat tab (e.g. "claude", "codex").
 	Agent func(splittree.Tab) string
 	// Shell reports the shell identifier for a non-agent terminal tab (e.g. "pwsh", "cmd", "wsl", "zsh").
-	Shell     func(splittree.Tab) string
-	Trailing  func()
-	OnSelect  func(paneID string, idx int)
-	OnClose   func(paneID string, idx int)
-	OnReorder func(paneID string, fromIdx, toIdx int)
+	Shell func(splittree.Tab) string
+	// ContinueInChat returns what hands a terminal tab's agent conversation to
+	// a chat, or nil for a tab that has no such hand-off.
+	ContinueInChat func(splittree.Tab) func()
+	Trailing       func()
+	OnSelect       func(paneID string, idx int)
+	OnClose        func(paneID string, idx int)
+	OnReorder      func(paneID string, fromIdx, toIdx int)
 }
 
 // Render draws the workspace header with a separate, softly rounded active tab.
@@ -96,6 +99,11 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 							label := labels[i]
 							tabRow := ui.Row(c.Key(tab.ID)).Height(theme.TabH).Shrink(0).Role(ui.RoleNone)
 							tabRow.PopoverMenu(func(menu *ui.Menu) {
+								if cb.ContinueInChat != nil {
+									if handOff := cb.ContinueInChat(tab); handOff != nil && menu.Item("Continue in chat").Chosen() {
+										handOff()
+									}
+								}
 								if menu.Item("Copy ID").Chosen() {
 									c.WriteClipboard(tab.CopyID())
 								}

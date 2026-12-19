@@ -52,7 +52,8 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			a.Layout.ToggleZoom(paneID)
 			a.persistLayoutAsync()
 		},
-		OnCloseTab: a.closePaneTab,
+		OnCloseTab:     a.closePaneTab,
+		ContinueInChat: a.continueInChatOffer(agent),
 		OnDropTab: func(drag splittree.TabDrag, dstPaneID string) {
 			a.Layout.MoveTab(drag.SourcePaneID, drag.TabIndex, dstPaneID, -1)
 			a.persistLayoutAsync()
@@ -119,6 +120,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 							}
 							a.terminalMenuAction(paneID, tab.ID, action)
 						},
+						a.canContinueInChat(tab, agent),
 						func() bool {
 							if a.workbenchFocusPending && paneID == a.Layout.FocusedPaneID {
 								a.workbenchFocusPending = false
@@ -148,7 +150,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 				}
 
 			case splittree.TabChat:
-				a.renderChatTab(c, tab, p)
+				a.renderChatTab(c, snap, tab, p)
 
 			case splittree.TabEditor:
 				a.mu.RLock()

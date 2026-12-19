@@ -113,7 +113,8 @@ type SessionState struct {
 	// primaryPresses is which press in a row the composer's round button
 	// last took: 2 for the second of a double click.
 	primaryPresses int
-	// copied is the message last copied, which says so until copiedUntil.
+	// copied is the message, or the part of the composer's context line,
+	// last copied, which says so until copiedUntil.
 	copied      string
 	copiedUntil time.Time
 	// focusFree says the keyboard focus is in the pane or nowhere, where

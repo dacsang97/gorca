@@ -423,3 +423,44 @@ func TestSplitPaneCopyIDUsesClickedPane(t *testing.T) {
 		}
 	}
 }
+
+func TestPaneContextMenuOffersContinueInChatForItsActiveTab(t *testing.T) {
+	layout := NewDefaultLayout()
+	shell := layout.FocusedPaneID
+	layout.OpenOrFocusTab(Tab{Kind: TabTerminal, TerminalHandle: "term_shell"}, nil)
+	agent, ok := layout.SplitPane(shell, AxisHorizontal, Tab{Kind: TabTerminal, TerminalHandle: "term_agent", Agent: "claude"})
+	if !ok {
+		t.Fatal("SplitPane failed")
+	}
+	var handed []string
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, layout, RenderCallbacks{
+			Palette: theme.Dark,
+			RenderLeaf: func(c *ui.Context, leaf *Node, _ bool) {
+				ui.Text(c, leaf.PaneID)
+			},
+			ContinueInChat: func(tab Tab) func() {
+				if tab.Agent == "" {
+					return nil
+				}
+				return func() { handed = append(handed, tab.TerminalHandle) }
+			},
+		})
+	}, 600, 300)
+	if err := tt.RightClick(shell); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Continue in chat"); err == nil {
+		t.Fatal("a pane showing a plain shell offered Continue in chat")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if err := tt.RightClick(agent); err != nil {
+		t.Fatal(err)
+	}
+	if err := tt.Click("Continue in chat"); err != nil {
+		t.Fatal(err)
+	}
+	if len(handed) != 1 || handed[0] != "term_agent" {
+		t.Fatalf("handed off %v, want term_agent once", handed)
+	}
+}

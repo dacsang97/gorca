@@ -333,7 +333,7 @@ func renderNewSpaceDialog(c *ui.Context, s *State, cb Callbacks) {
 		okText = "Creating…"
 	}
 	confirmed := uikit.Modal(c, &s.newSpaceOpen, p, uikit.ModalProps{
-		Title: "New workspace", Subtitle: projectLabel(project), Width: 460,
+		Title: "New workspace", Subtitle: ProjectLabel(project), Width: 460,
 		OkText: okText, OkDisabled: name == "" || s.createPending, OnClose: s.CloseNewSpace,
 	}, func() {
 		if s.createPending {

@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 )
@@ -284,13 +283,26 @@ type AgentSessionCreateParams struct {
 	Options map[string]string
 	// FirstMessage, when set, is sent as the chat's opening turn.
 	FirstMessage string
+	// ResumeFromTerminal is the handle of a terminal whose agent conversation
+	// the chat continues. The host takes the agent from the terminal.
+	ResumeFromTerminal string
 }
 
 type AgentSessionCreateResult struct {
 	SessionID string
 	Fence     int
 	Title     string
+	// Agent is the agent the host created the chat for.
+	Agent string
 }
+
+// AgentSessionRefusal is a host's refusal of a chat request; its text is the
+// host's own wording for the user.
+type AgentSessionRefusal struct {
+	Code, Message string
+}
+
+func (r *AgentSessionRefusal) Error() string { return r.Message }
 
 func (c *Client) AgentSessionCreate(ctx context.Context, params AgentSessionCreateParams) (*AgentSessionCreateResult, error) {
 	sessionID := newRandomHexID("sess_")
@@ -320,6 +332,9 @@ func (c *Client) AgentSessionCreate(ctx context.Context, params AgentSessionCrea
 			"body":            chatMessageBody(text, nil),
 		}
 	}
+	if params.ResumeFromTerminal != "" {
+		req["resumeFrom"] = map[string]any{"terminal": params.ResumeFromTerminal}
+	}
 	var raw json.RawMessage
 	if err := c.Call(ctx, "agentSession.create", req, &raw); err != nil {
 		return nil, err
@@ -330,6 +345,8 @@ func (c *Client) AgentSessionCreate(ctx context.Context, params AgentSessionCrea
 		Value struct {
 			SessionID string `json:"sessionId"`
 			Fence     int    `json:"fence"`
+			Agent     string `json:"agent"`
+			Title     string `json:"title"`
 		} `json:"value"`
 		Refusal *struct {
 			Code    string `json:"code"`
@@ -340,7 +357,7 @@ func (c *Client) AgentSessionCreate(ctx context.Context, params AgentSessionCrea
 		return nil, err
 	}
 	if !res.OK && res.Refusal != nil {
-		return nil, fmt.Errorf("agentSession.create refused (%s): %s", res.Refusal.Code, res.Refusal.Message)
+		return nil, &AgentSessionRefusal{Code: res.Refusal.Code, Message: res.Refusal.Message}
 	}
 	sid := res.Value.SessionID
 	if sid == "" {
@@ -353,11 +370,12 @@ func (c *Client) AgentSessionCreate(ctx context.Context, params AgentSessionCrea
 	if fence == 0 {
 		fence = 1
 	}
-	return &AgentSessionCreateResult{
-		SessionID: sid,
-		Fence:     fence,
-		Title:     strings.ToUpper(params.Agent[:1]) + params.Agent[1:],
-	}, nil
+	agent := firstNonEmpty(res.Value.Agent, params.Agent)
+	title := res.Value.Title
+	if title == "" && agent != "" {
+		title = strings.ToUpper(agent[:1]) + agent[1:]
+	}
+	return &AgentSessionCreateResult{SessionID: sid, Fence: fence, Title: title, Agent: agent}, nil
 }
 
 // chatMessageBody is a user message as the journal carries it.

@@ -377,9 +377,9 @@ func main() {
 	})
 	cache.forget = termMgr.ForgetClient
 	app.SetTerminalAdapter(shell.TerminalAdapter{
-		Render: func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool) {
+		Render: func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), continueInChat bool, takeFocus func() bool) {
 			sess, _, errMsg := termMgr.Status(handle)
-			terminalpane.RenderWithStatus(c, sess, errMsg, pal, onRetry, onNewTerm, onAction, takeFocus)
+			terminalpane.RenderWithStatus(c, sess, errMsg, pal, onRetry, onNewTerm, onAction, continueInChat, takeFocus)
 		},
 		Status: func(handle string) (bool, bool, string) {
 			sess, attaching, errMsg := termMgr.Status(handle)

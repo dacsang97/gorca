@@ -445,7 +445,7 @@ func TestWorkbenchRendersSleepingTerminalsInsteadOfSeparateShells(t *testing.T) 
 	snap.TerminalsSleeping = false
 	snap.Tabs[0].SavedOnly = false
 	snap.Tabs[0].Terminal, snap.Tabs[0].PtyID = "term_restored", "term_restored"
-	app.TermManager = &TerminalAdapter{Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ func() bool) {
+	app.TermManager = &TerminalAdapter{Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ bool, _ func() bool) {
 		ui.Text(c, handle)
 	}}
 	app.applySessionTabsSnapshot("wt", &snap, nil)
@@ -462,7 +462,7 @@ func TestWorkbenchShowsPendingTerminalAndAttachesReadyHandle(t *testing.T) {
 	var attached []string
 	app.SetTerminalAdapter(TerminalAdapter{
 		Attach: func(_ context.Context, handle, _ string) { attached = append(attached, handle) },
-		Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ func() bool) {
+		Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ bool, _ func() bool) {
 			ui.Text(c, handle)
 		},
 	})
