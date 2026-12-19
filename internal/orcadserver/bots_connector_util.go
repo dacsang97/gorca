@@ -2,6 +2,7 @@ package orcadserver
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -47,4 +48,17 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
+}
+
+// botProjectNote tells the agent which registered project the bot is bound to, or that it no
+// longer is. The path is Orca's own text, not a person's.
+func (s *runtimeServer) botProjectNote(projectID string) string {
+	if projectID == "" {
+		return "[Orca: this bot is no longer bound to a project.]"
+	}
+	repo, ok := namedBotSkillRepo(s.catalog.currentRepos(), projectID)
+	if !ok || !localBotSkillRepo(repo) {
+		return "[Orca: this bot's bound project is not registered on this computer, so there is no project context. Tell your owner if it matters.]"
+	}
+	return "[Orca: this bot is bound to the project " + strconv.Quote(repo.Label()) + " at " + strconv.Quote(repo.Path) + ". Use that folder for project work; secrets are granted only by your owner in Settings.]"
 }

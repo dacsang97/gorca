@@ -29,17 +29,33 @@ func (s *State) SettingsPanelVisible(winW float32) bool {
 	return !s.SettingsPanelClosed && winW >= settingsPanelMinWindow && s.Tab != TabSettings
 }
 
+// SettingsDrawerVisible reports whether the narrow-window drawer is open: below the docked
+// panel's minimum width the same panel slides over the page from the right instead.
+func (s *State) SettingsDrawerVisible(winW float32) bool {
+	return s.PanelDrawerOpen && winW < settingsPanelMinWindow && s.Tab != TabSettings
+}
+
+// settingsPanelWidthFor is the panel's width: the full 320 beside the chat, and in the drawer
+// never wider than the window leaves room for.
+func settingsPanelWidthFor(winW float32, drawer bool) float32 {
+	if !drawer {
+		return settingsPanelWidth
+	}
+	return min(settingsPanelWidth, max(240, winW-48))
+}
+
 // panelSections names each drill-in view and the renderer it reuses.
 var panelSections = map[string]struct {
 	Title string
 	Draw  func(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks)
 }{
-	"agent":       {"Agent", renderAgentSection},
-	"permissions": {"Permissions", renderPermissionsSection},
-	"computer":    {"Computer", renderComputerSection},
-	"project":     {"Project", renderBotHomeActions},
-	"upkeep":      {"Memory upkeep", renderTidyUpSection},
-	"lookaround":  {"Look around", renderLookAroundSection},
+	"agent":        {"Agent", renderAgentSection},
+	"permissions":  {"Permissions", renderPermissionsSection},
+	"computer":     {"Computer", renderComputerSection},
+	"project":      {"Home", renderBotHomeActions},
+	"boundproject": {"Bound project", renderBoundProjectSection},
+	"upkeep":       {"Memory upkeep", renderTidyUpSection},
+	"lookaround":   {"Look around", renderLookAroundSection},
 	"soul": {"Soul", func(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 		renderHomeFilePanel(c, s, b, "SOUL.md", "SOUL", "Who "+b.Name+" is. Saving records the change in its home.", p, cb)
 	}},
@@ -55,8 +71,8 @@ var panelSections = map[string]struct {
 }
 
 // renderSettingsPanel draws the panel for the selected bot, full height with its own scroll.
-func renderSettingsPanel(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	ui.Column(c).Width(settingsPanelWidth).Shrink(0).FillHeight().MinHeight(0).Background(p.BgPanel).Children(func() {
+func renderSettingsPanel(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks, width float32) {
+	ui.Column(c).Width(width).Shrink(0).FillHeight().MinHeight(0).Background(p.BgPanel).Children(func() {
 		if sec, ok := panelSections[s.PanelSection]; ok {
 			renderPanelDetail(c, s, b, sec.Title, sec.Draw, p, cb)
 			return
@@ -87,6 +103,13 @@ func renderPanelHeader(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callb
 				BoxSize: 28, GlyphSize: 14, Title: "Share", Tooltip: "Share",
 			}).Clicked() {
 				cb.OnPrepareShare(b)
+			}
+		}
+		if winW, _ := c.Size(); s.SettingsDrawerVisible(winW) {
+			if uikit.ActionIcon(c.Key("panel-drawer-close"), icons.Close, p, uikit.ActionIconProps{
+				BoxSize: 28, GlyphSize: 14, Title: "Close drawer", Tooltip: "Close drawer",
+			}).Clicked() {
+				s.PanelDrawerOpen = false
 			}
 		}
 	})
@@ -149,11 +172,12 @@ func renderPanelGroups(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callb
 			host = b.HostID
 		}
 		panelRow(c, s, "computer", icons.Laptop, "Computer", host, p)
-		project := "Not bound"
+		home := "Not available"
 		if b.HomePath != "" {
-			project = filepath.Base(b.HomePath)
+			home = filepath.Base(b.HomePath)
 		}
-		panelRow(c, s, "project", icons.FolderOpen, "Project", project, p)
+		panelRow(c, s, "project", icons.FolderOpen, "Home folder", home, p)
+		panelRow(c, s, "boundproject", icons.Folder, "Bound project", boundProjectLabel(b, d.Skills), p)
 	})
 
 	panelGroup(c, "Schedule", p, func() {
@@ -213,13 +237,13 @@ func renderPanelGroups(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callb
 	})
 
 	panelGroup(c, "Access", p, func() {
-		panelRow(c, s, "connectors", icons.Plug, "Connectors", countLabel(len(d.Connectors), "none"), p)
+		panelRow(c, s, "connectors", icons.Plug, "Connectors", connectorsCountLabel(d), p)
 		who := "Only you"
 		if n := len(b.Members); n > 0 {
 			who = countLabel(n, "")
 		}
 		panelRow(c, s, "whocanask", icons.Users, "Who can ask", who, p)
-		panelRow(c, s, "tools", icons.Wrench, "Tools", countLabel(len(d.Tools), "none"), p)
+		panelRow(c, s, "tools", icons.Wrench, "Tools", toolsCountLabel(d), p)
 		panelRow(c, s, "skills", icons.BookOpen, "Skills", skillSourcesLabel(d.Skills), p)
 		panelRow(c, s, "sharing", icons.Share2, "Sharing", sharingLabel(d.Shares), p)
 	})
@@ -307,6 +331,69 @@ func panelToggleRow(c *ui.Context, key, label string, on *bool, p theme.Palette,
 		ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextPrimary).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
 		if uikit.Switch(c.Key(key), on, p, uikit.SwitchProps{Label: "Toggle " + label, Size: theme.SizeSM}) {
 			set(*on)
+		}
+	})
+}
+
+// connectorsCountLabel counts the bot's connectors; blank until the list has been read, so a
+// slow load never shows "none".
+func connectorsCountLabel(d *Detail) string {
+	if !d.TabLoaded(TabConnectors) {
+		return ""
+	}
+	return countLabel(len(d.Connectors), "none")
+}
+
+// toolsCountLabel counts the bot's own tools plus the ones it inherits from its agent.
+func toolsCountLabel(d *Detail) string {
+	return countLabel(len(d.Tools)+len(d.InheritedTools), "none")
+}
+
+// boundProjectLabel names the bound project from the registered projects, or says it is gone.
+func boundProjectLabel(b Bot, scan *SkillScan) string {
+	if b.ProjectID == "" {
+		return "None"
+	}
+	if scan != nil {
+		for _, pr := range scan.Available {
+			if pr.RepoID == b.ProjectID {
+				return pr.Name
+			}
+		}
+		return "Unavailable"
+	}
+	return ""
+}
+
+// renderBoundProjectSection lists the projects registered on this computer. Picking one binds
+// the bot to it, and the server clears the bot's project secret grants whenever the project
+// changes; nothing is written until a row is clicked.
+func renderBoundProjectSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+	d := s.Detail(b.ID)
+	uikit.SectionGroup(c, "Bound project", "The project this bot works in. Changing it clears the secrets granted to the bot.", p, func() {
+		pick := func(id, name, detail string) {
+			on := b.ProjectID == id
+			uikit.SettingRow(c, name, detail, nil, p, func() {
+				label := "Use"
+				if on {
+					label = "Bound"
+				}
+				if uikit.Button(c.Key("bind-"+b.ID+"-"+id), label, p, uikit.ButtonProps{Size: theme.SizeSM, Variant: btnVariant(on), Disabled: on || cb.OnBindProject == nil, Label: label + " " + name}).Clicked() && cb.OnBindProject != nil {
+					cb.OnBindProject(b, id)
+				}
+			})
+		}
+		pick("", "None", "No project; the bot works only in its own folder.")
+		if d.Skills != nil {
+			for _, pr := range d.Skills.Available {
+				pick(pr.RepoID, pr.Name, "")
+			}
+		}
+		if b.ProjectID != "" && boundProjectLabel(b, d.Skills) == "Unavailable" {
+			ui.Text(c, "The bound project is no longer registered on this computer.").FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+		}
+		if n := b.ProjectGrantCount; n > 0 {
+			ui.Text(c, fmt.Sprintf("%d secret grant(s) active", n)).FontSize(theme.FontXS).TextColor(p.TextMuted)
 		}
 	})
 }

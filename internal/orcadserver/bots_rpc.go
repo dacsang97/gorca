@@ -577,7 +577,12 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 		if home, ok := botHomeFromWorkspace(ws, b, root); ok {
 			b["homePath"] = home
 		}
-		out[i] = redactSensitiveRPCValue(b)
+		grants := len(stringList(b["projectSecretGrants"]))
+		red := redactSensitiveRPCValue(b)
+		if m, ok := red.(map[string]any); ok && grants > 0 {
+			m["projectSecretGrantCount"] = grants // the names stay on the host
+		}
+		out[i] = red
 	}
 	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": s.isDesktopPeer(ctx), "globalSettings": s.botGlobalSettings(ctx)}, nil, true
 }
@@ -948,6 +953,7 @@ var botUpdatableFields = map[string]bool{
 	"purpose": true, "model": true, "effort": true, "launch": true, "cancelledWait": true,
 	"memoryAutoUnfold":   true,
 	"skillProjectReview": true, "skillProjectUnlink": true,
+	"projectId": true, "projectSecretGrants": true,
 }
 
 // botOwnerOnlyFields are owner settings, not writable by an agent or worker.
@@ -955,6 +961,7 @@ var botOwnerOnlyFields = map[string]bool{
 	"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true,
 	"avatar": true, "avatarColor": true, "avatarOutfit": true,
 	"skillProjectReview": true, "skillProjectUnlink": true,
+	"projectId": true, "projectSecretGrants": true,
 }
 
 func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -1016,6 +1023,36 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			return nil, botErr("invalid_argument", "Invalid value for "+k)
 		}
 		switch k {
+		case "projectId":
+			// The bound project is a registered local project; changing it clears the secret
+			// grants unless this same update sets them (Orca's normalizeBotProjectUpdate).
+			if v == nil {
+				delete(next, "projectId")
+			} else {
+				pid, _ := v.(string)
+				repo, found := namedBotSkillRepo(s.catalog.currentRepos(), strings.TrimSpace(pid))
+				if pid == "" || !found || !localBotSkillRepo(repo) {
+					return nil, botErr("invalid_argument", "Pick a project registered on this computer")
+				}
+				next["projectId"] = repo.ID
+			}
+			if botString(next, "projectId") != botString(cur, "projectId") {
+				if _, explicit := p.Updates["projectSecretGrants"]; !explicit {
+					delete(next, "projectSecretGrants")
+				}
+			}
+			continue
+		case "projectSecretGrants":
+			names := stringList(v)
+			if v != nil && len(names) > 64 {
+				return nil, botErr("invalid_argument", "A bot can be granted at most 64 project secrets")
+			}
+			if len(names) == 0 {
+				delete(next, "projectSecretGrants")
+			} else {
+				next["projectSecretGrants"] = toAnySliceStrings(names)
+			}
+			continue
 		case "skillProjectReview", "skillProjectUnlink":
 			if err := updateBotSkillProjects(ctx, s, next, k, v); err != nil {
 				return nil, err
@@ -1171,6 +1208,9 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			next["avatarRevision"] = botAvatarRevision(cur) + 1
 			break
 		}
+	}
+	if botString(next, "projectId") == "" {
+		delete(next, "projectSecretGrants") // grants only mean something for a bound project
 	}
 	pm := botString(next, "permissionMode")
 	if pm == "" {

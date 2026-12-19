@@ -37,6 +37,8 @@ type botSessionState struct {
 	NeedsPreamble bool `json:"needsPreamble,omitempty"`
 	// SkillsListed: the last turn carried skill references; the next one without any says the list is empty.
 	SkillsListed bool `json:"skillsListed,omitempty"`
+	// BoundProject: the project id the chat was last told this bot is bound to.
+	BoundProject string `json:"boundProject,omitempty"`
 	// FirstRunTurn: the owner's turn whose end ends the bot's first run.
 	FirstRunTurn string `json:"firstRunTurn,omitempty"`
 	// LookAround: a look-around run's chat (P12): it runs read-only, and its tool token too.
@@ -245,6 +247,7 @@ type botTurnPreface struct {
 	sentPreamble   bool
 	// skillsListed: this turn carried a non-empty skill reference list, so a later empty one must say so.
 	skillsListed bool
+	boundProject string
 	firstRun     bool
 	// kickoffTurn: Orca's own new-bot kickoff (not a person's words); goes as it is.
 	kickoffTurn bool
@@ -302,6 +305,7 @@ func (p botTurnPreface) applyLocked(rec *persistedAgentSession, turnID string, u
 		st.NeedsPreamble = false
 	}
 	st.SkillsListed = p.skillsListed
+	st.BoundProject = p.boundProject
 	if p.firstRun && !unattended && st.Home && st.FirstRunTurn == "" {
 		st.FirstRunTurn = turnID
 	}
@@ -405,6 +409,10 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	if len(skipped) > 0 {
 		parts = append(parts, "[Orca: these skills in skills/ were not loaded: "+strings.Join(skipped, ", ")+". A skill loads only when its SKILL.md front matter has nothing but a name and a description (no allowed-tools, hooks, model, context or other keys), its folder name is plain, and the skills stay within 100 and 10 MB.]")
+	}
+	p.boundProject = botString(b, "projectId")
+	if p.boundProject != st.BoundProject || (p.boundProject != "" && (st.RulesHash == "" || st.NeedsPreamble || !hasContext)) {
+		parts = append(parts, s.botProjectNote(p.boundProject))
 	}
 	skills, unavailableSkills := s.botTurnSkills(ctx, b, root, agent, ownSkills)
 	if skills != "" {

@@ -482,6 +482,13 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			}
 			upd(b, map[string]any{"itemsStale": v})
 		},
+		OnBindProject: func(b bots.Bot, projectID string) {
+			var v any
+			if projectID != "" {
+				v = projectID
+			}
+			upd(b, map[string]any{"projectId": v})
+		},
 		OnNotification: func(b bots.Bot, key string, on bool) {
 			n := map[string]any{}
 			for k, v := range b.Notifications {

@@ -129,6 +129,8 @@ type Bot struct {
 	Status                 string          // "home_missing" when its folder workspace is gone
 	Specialty              string          // its purpose, read from SOUL.md
 	HomePath               string          // absolute home folder on this computer, when it exists
+	ProjectID              string          // the registered project the bot is bound to, "" for none
+	ProjectGrantCount      int             // how many project secrets the owner granted this bot
 	Members                []BotMember     // Who can ask, from the bot record's members
 	CancelledWaits         []CancelledWait // waits cancelled while still waiting (bot-cancelled-waits)
 	HostID                 string          // "local" until paired hosts land (phase 8)
@@ -140,7 +142,10 @@ type Bot struct {
 func BotFromRecord(r map[string]any) Bot {
 	str := func(k string) string { v, _ := r[k].(string); return v }
 	b := Bot{ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode"),
-		Avatar: str("avatar"), AvatarColor: str("avatarColor"), AvatarOutfit: str("avatarOutfit"), Status: str("status"), Specialty: str("specialty"), HomePath: str("homePath")}
+		Avatar: str("avatar"), AvatarColor: str("avatarColor"), AvatarOutfit: str("avatarOutfit"), Status: str("status"), Specialty: str("specialty"), HomePath: str("homePath"), ProjectID: str("projectId")}
+	if n, ok := r["projectSecretGrantCount"].(float64); ok && n > 0 {
+		b.ProjectGrantCount = int(n)
+	}
 	if fw := str("folderWorkspaceId"); fw != "" {
 		b.WorkspaceID = fw
 		if !strings.HasPrefix(fw, "folder:") {
@@ -413,10 +418,12 @@ type State struct {
 	// SettingsPanelClosed hides the persistent Settings panel (open by default); PanelSection is the
 	// drilled-in section key, "" for the overview.
 	SettingsPanelClosed bool
-	PanelSection        string
-	itemsStaleMenu      string
-	PurposeDraftFor     string
-	Avatars             map[string]ui.ImageSource // bot id -> decoded avatar.png
+	// PanelDrawerOpen shows the Settings panel as a drawer over the page in a narrow window.
+	PanelDrawerOpen bool
+	PanelSection    string
+	itemsStaleMenu  string
+	PurposeDraftFor string
+	Avatars         map[string]ui.ImageSource // bot id -> decoded avatar.png
 
 	// Connectors tab (phase 3): add-dialog state and per-service draft inputs (never secrets shown).
 	AddConnectorOpen bool

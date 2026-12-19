@@ -51,7 +51,7 @@ func TestSettingsPanelDefaultsOpenWithGroupedRows(t *testing.T) {
 	_, calls, tester := panelFixture(1440, 900)
 	texts := textsOf(tester)
 	for _, want := range []string{
-		"Agent", "Permission mode", "Active", "Computer", "Project", "alpha", "Memory upkeep", "Look around",
+		"Agent", "Permission mode", "Active", "Computer", "Home folder", "Bound project", "alpha", "Memory upkeep", "Look around",
 		"Items stale after", "Soul and memory", "Soul", "Memory", "Access", "Connectors", "Who can ask", "Tools",
 		"Skills", "Sharing", "Notifications", "When it needs your permission", "When it finishes", "When it could not finish",
 		"Keeps the repo tidy.",
@@ -257,17 +257,69 @@ func TestSettingsPanelHiddenOnSettingsTabAndNarrowWindows(t *testing.T) {
 	if strings.Contains(textsOf(tester), "Soul and memory") {
 		t.Fatal("panel should not double up with the Settings tab")
 	}
-	// Narrow: no panel beside the chat; the header button opens the Settings tab.
+	// Narrow: no panel beside the chat; the header button opens it as a drawer over the page.
 	s2, calls2, narrow := panelFixture(1000, 800)
 	if strings.Contains(textsOf(narrow), "Soul and memory") {
 		t.Fatal("panel drawn in a narrow window")
 	}
-	if err := narrow.Click("Open settings"); err != nil {
+	if err := narrow.Click("Show settings drawer"); err != nil {
 		t.Fatal(err)
 	}
 	narrow.Frame()
-	if len(calls2.tab) != 1 || calls2.tab[0] != TabSettings || s2.Tab != TabSettings {
-		t.Fatalf("narrow toggle tab calls = %v", calls2.tab)
+	if !s2.PanelDrawerOpen || s2.Tab == TabSettings || len(calls2.tab) != 0 {
+		t.Fatalf("drawer open=%v tab=%d tab calls=%v", s2.PanelDrawerOpen, s2.Tab, calls2.tab)
+	}
+	if !strings.Contains(textsOf(narrow), "Soul and memory") {
+		t.Fatalf("drawer lacks the panel:\n%s", textsOf(narrow))
+	}
+	if err := narrow.Click("Close drawer"); err != nil {
+		t.Fatal(err)
+	}
+	narrow.Frame()
+	if s2.PanelDrawerOpen || strings.Contains(textsOf(narrow), "Soul and memory") {
+		t.Fatal("drawer did not close")
 	}
 	_ = calls
+}
+
+func TestBoundProjectRowBindsThroughCallbackAndShowsName(t *testing.T) {
+	s := phase2State()
+	s.SetBots([]Bot{{ID: "b1", Name: "Alpha", Agent: "claude", PermissionMode: "default", ProjectID: "r1"}})
+	s.SelectedID, s.Tab = "b1", TabChat
+	s.Details["b1"] = &Detail{Loaded: map[string]bool{}, Skills: &SkillScan{Available: []SkillProjectView{{RepoID: "r1", Name: "Acme"}, {RepoID: "r2", Name: "Beta"}}}}
+	var bound []string
+	cb := Callbacks{Palette: theme.Dark, OnBindProject: func(_ Bot, id string) { bound = append(bound, id) }}
+	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, 1440, 900)
+	tester.Frame()
+	if !strings.Contains(textsOf(tester), "Acme") {
+		t.Fatalf("bound project name not shown:\n%s", textsOf(tester))
+	}
+	if len(bound) != 0 {
+		t.Fatal("rendering bound a project")
+	}
+	if err := tester.Click("Bound project settings"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("Use Beta"); err != nil {
+		t.Fatal(err)
+	}
+	if len(bound) != 1 || bound[0] != "r2" {
+		t.Fatalf("bind calls = %v", bound)
+	}
+}
+
+func TestPanelConnectorCountWaitsForLoad(t *testing.T) {
+	if got := connectorsCountLabel(&Detail{Loaded: map[string]bool{}}); got != "" {
+		t.Fatalf("unloaded connectors = %q, want blank", got)
+	}
+	d := &Detail{Loaded: map[string]bool{}, Connectors: []ConnectorEntry{{Kind: "discord"}}}
+	d.MarkTabLoaded(TabConnectors)
+	if got := connectorsCountLabel(d); got != "1" {
+		t.Fatalf("connectors = %q", got)
+	}
+	d.Tools, d.InheritedTools = []Tool{{}}, []string{"x", "y"}
+	if got := toolsCountLabel(d); got != "3" {
+		t.Fatalf("tools = %q", got)
+	}
 }

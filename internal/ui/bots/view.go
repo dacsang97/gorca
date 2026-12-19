@@ -40,8 +40,11 @@ type Callbacks struct {
 	OnHostMcp      func(bot Bot, on bool)
 	OnPause        func(bot Bot, paused bool)
 	OnItemsStale   func(bot Bot, days string)
-	OnOpenFile     func(bot Bot, file string)
-	OnCloseFile    func()
+	// OnBindProject binds the bot to a registered project ("" unbinds); the server clears the
+	// bot's secret grants when the project changes.
+	OnBindProject func(bot Bot, projectID string)
+	OnOpenFile    func(bot Bot, file string)
+	OnCloseFile   func()
 
 	// Phase 8: paired host reconnect and group remote membership.
 	OnReconnectHost func(hostID string)
@@ -202,7 +205,13 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 				})
 				if panelBot != nil && s.SettingsPanelVisible(winW) {
 					theme.VDivider(c, p.BorderSubtle)
-					renderSettingsPanel(c, s, *panelBot, p, cb)
+					renderSettingsPanel(c, s, *panelBot, p, cb, settingsPanelWidth)
+				}
+				if panelBot != nil && s.SettingsDrawerVisible(winW) {
+					ui.Box(c.Key("settings-drawer")).Absolute().Top(0).Right(0).Bottom(0).ZIndex(5).
+						Border(1, p.BorderSubtle).Children(func() {
+						renderSettingsPanel(c, s, *panelBot, p, cb, settingsPanelWidthFor(winW, true))
+					})
 				}
 			})
 		})
@@ -289,16 +298,17 @@ func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks
 			tip = "Show settings panel"
 		}
 		if narrow {
-			tip = "Open settings"
+			tip = "Show settings drawer"
+			if s.PanelDrawerOpen {
+				tip = "Hide settings drawer"
+			}
 		}
 		if uikit.ActionIcon(c.Key("bot-settings-panel-toggle"), icons.PanelRight, p, uikit.ActionIconProps{
-			BoxSize: 28, GlyphSize: 15, Title: tip, Tooltip: tip, Active: s.SettingsPanelVisible(winW),
+			BoxSize: 28, GlyphSize: 15, Title: tip, Tooltip: tip, Active: s.SettingsPanelVisible(winW) || s.SettingsDrawerVisible(winW),
 		}).Clicked() {
 			switch {
 			case narrow:
-				if cb.OnTab != nil {
-					cb.OnTab(TabSettings)
-				}
+				s.PanelDrawerOpen = !s.PanelDrawerOpen
 			default:
 				s.SettingsPanelClosed = !s.SettingsPanelClosed
 			}
