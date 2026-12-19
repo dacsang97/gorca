@@ -34,7 +34,7 @@ const (
 	TabSettings
 )
 
-var TabNames = []string{"Chat", "Chats", "Items", "Automations", "Connectors", "Approvals", "Settings"}
+var TabNames = []string{"Home", "Chats", "Items", "Automations", "Connectors", "Approvals", "Settings"}
 
 // AgentChoices is what orcad's bots.agentChoices says about choosing an agent and permission mode:
 // the agents a bot may run on, the default agent, and each agent's offered permission modes.
@@ -124,6 +124,8 @@ type Bot struct {
 	SkillProjects          []string
 	WorkspaceID            string          // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
 	Avatar                 string          // mascot:<id>, upload:<version>, an emoji or ""
+	AvatarColor            string          // mascot tile color (#rrggbb), "" for the mascots' sky blue
+	AvatarOutfit           string          // what the mascot wears ("" for nothing)
 	Status                 string          // "home_missing" when its folder workspace is gone
 	Specialty              string          // its purpose, read from SOUL.md
 	HomePath               string          // absolute home folder on this computer, when it exists
@@ -138,7 +140,7 @@ type Bot struct {
 func BotFromRecord(r map[string]any) Bot {
 	str := func(k string) string { v, _ := r[k].(string); return v }
 	b := Bot{ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode"),
-		Avatar: str("avatar"), Status: str("status"), Specialty: str("specialty"), HomePath: str("homePath")}
+		Avatar: str("avatar"), AvatarColor: str("avatarColor"), AvatarOutfit: str("avatarOutfit"), Status: str("status"), Specialty: str("specialty"), HomePath: str("homePath")}
 	if fw := str("folderWorkspaceId"); fw != "" {
 		b.WorkspaceID = fw
 		if !strings.HasPrefix(fw, "folder:") {
@@ -319,8 +321,11 @@ type Detail struct {
 	// tool details/problems/sign-in state and loaded SOUL.md/MEMORY.md home files.
 	AutomationRuns map[string][]AutomationRun
 	MemoryHistory  []MemoryRow
+	memoryExpanded map[string]bool
+	MemoryTopics   *MemoryTopicFiles
 	TidyUp         *TidyUpView
 	Skills         *SkillScan
+	SkillReview    *skillReviewDialog
 	UpNext         *UpNext
 	UpNextUnseen   int
 	ToolDetails    map[string]ToolDetails
@@ -372,41 +377,44 @@ type State struct {
 	Editing        string            // "SOUL.md" or "MEMORY.md" while its editor is open
 
 	// Phase 2: New bot dialog, templates, avatar, import wizard, delete confirm.
-	NewBotOpen         bool
-	NewBot             NewBotDraft
-	NewBotErr          string
-	NewBotBusy         bool
-	NewBotAvatar       ui.ImageSource // decoded preview of the chosen picture
-	NewBotMascotOpen   bool
-	TemplateOpen       bool
-	Templates          []BotTemplateGroup
-	TemplatesErr       string
-	TemplateQuery      string
-	TemplateCategory   string // "" means All
-	TemplateSelected   string // selected template id (remembered between opens)
-	TemplateInPlace    bool   // narrow layout: detail replaces the list
-	TemplateFromLink   bool
-	TemplateLinkDraft  string
-	TemplateLinkErr    string
-	Suggested          []BotTemplate // flat ranked results from bots.templates.suggest
-	ImportOpen         bool
-	ImportStep         int // 0 sources, 1 plan, 2 done
-	ImportSources      []ImportSource
-	ImportErr          string
-	ImportBusy         bool
-	ImportPick         ImportPick
-	ImportName         string
-	ImportResult       ImportResult
-	DeleteConfirmOpen  bool
-	DeleteTargetID     string
-	DeleteFolder       bool
-	DeleteBusy         bool
-	PurposeDraft       string
-	SettingsMascotOpen bool
+	NewBotOpen               bool
+	NewBot                   NewBotDraft
+	NewBotErr                string
+	NewBotBusy               bool
+	NewBotAvatar             ui.ImageSource // decoded preview of the chosen picture
+	NewBotMascotOpen         bool
+	TemplateOpen             bool
+	Templates                []BotTemplateGroup
+	TemplatesErr             string
+	TemplateQuery            string
+	TemplateCategory         string // "" means All
+	TemplateSelected         string // selected template id (remembered between opens)
+	TemplateInPlace          bool   // narrow layout: detail replaces the list
+	TemplateFromLink         bool
+	TemplateLinkDraft        string
+	TemplateLinkErr          string
+	templateRevealSelection  bool
+	newBotReturnsToTemplates bool
+	Suggested                []BotTemplate // flat ranked results from bots.templates.suggest
+	ImportOpen               bool
+	ImportStep               int // 0 sources, 1 plan, 2 done
+	ImportSources            []ImportSource
+	ImportErr                string
+	ImportBusy               bool
+	ImportPick               ImportPick
+	ImportName               string
+	ImportResult             ImportResult
+	DeleteConfirmOpen        bool
+	DeleteTargetID           string
+	DeleteFolder             bool
+	DeleteBusy               bool
+	PurposeDraft             string
+	settingsPicture          *settingsPictureDraft
 	// SettingsPanelClosed hides the persistent Settings panel (open by default); PanelSection is the
 	// drilled-in section key, "" for the overview.
 	SettingsPanelClosed bool
 	PanelSection        string
+	itemsStaleMenu      string
 	PurposeDraftFor     string
 	Avatars             map[string]ui.ImageSource // bot id -> decoded avatar.png
 
@@ -469,6 +477,8 @@ type NewBotDraft struct {
 	Reports        string
 	Skills         []string // template skills the owner kept (empty when not from a template)
 	Avatar         string   // mascot:<id>, an emoji or ""
+	AvatarColor    string   // mascot tile color (#rrggbb), "" for the mascots' sky blue
+	AvatarOutfit   string   // what the mascot wears ("" for nothing)
 	AvatarBase64   string   // chosen picture, uploaded once the bot exists
 }
 
@@ -623,6 +633,14 @@ const NewBotNameMax = 64
 // OpenNewBot opens the New bot dialog with a fresh draft: the default agent from
 // bots.agentChoices and its first offered permission mode.
 func (s *State) OpenNewBot() {
+	s.openFreshNewBot()
+	s.newBotReturnsToTemplates = false
+	s.TemplateQuery, s.Suggested = "", nil
+	s.TemplateCategory, s.TemplateInPlace = "", false
+	s.CloseTemplateFromLink()
+}
+
+func (s *State) openFreshNewBot() {
 	agent, perm := "", "default"
 	if s.AgentChoices != nil {
 		if s.AgentChoices.DefaultAgent != "" {
@@ -638,9 +656,6 @@ func (s *State) OpenNewBot() {
 	s.NewBotErr, s.NewBotBusy, s.NewBotAvatar = "", false, nil
 	s.NewBotMascotOpen = false
 	s.NewBotOpen = true
-	s.TemplateQuery, s.Suggested = "", nil
-	s.TemplateCategory, s.TemplateInPlace = "", false
-	s.TemplateFromLink, s.TemplateLinkDraft, s.TemplateLinkErr = false, "", ""
 }
 
 // ResetNewBot clears the draft once the bot was created or the dialog closed.
@@ -648,9 +663,17 @@ func (s *State) ResetNewBot() {
 	s.NewBot = NewBotDraft{}
 	s.NewBotErr, s.NewBotBusy, s.NewBotAvatar = "", false, nil
 	s.NewBotMascotOpen = false
-	s.TemplateOpen = false
-	s.TemplateInPlace = false
-	s.TemplateFromLink, s.TemplateLinkDraft, s.TemplateLinkErr = false, "", ""
+	s.TemplateOpen, s.TemplateInPlace = false, false
+	s.newBotReturnsToTemplates, s.templateRevealSelection = false, false
+	s.CloseTemplateFromLink()
+}
+
+func (s *State) dismissNewBot() {
+	back, inPlace := s.newBotReturnsToTemplates, s.TemplateInPlace
+	s.ResetNewBot()
+	s.TemplateOpen = back
+	s.TemplateInPlace = back && inPlace
+	s.templateRevealSelection = back
 }
 
 // NewBotCanCreate reports whether the Create button may call bots.create: a non-empty name of at
@@ -674,7 +697,7 @@ func (s *State) NewBotPermissionModes() []string {
 
 // ApplyTemplate fills the draft from a template: its free name when none was typed, its purpose
 // line, its abilities and its mascot picture. Template skills are kept by default so the backend
-// can write them into the new bot's home; schedules are not created (they start off).
+// can write them into the new bot's home. Template schedules are saved disabled.
 func (s *State) ApplyTemplate(tpl BotTemplate) {
 	s.ensureNewBotDraft()
 	s.NewBot.TemplateID = tpl.ID
@@ -690,49 +713,40 @@ func (s *State) ApplyTemplate(tpl BotTemplate) {
 	s.NewBot.Skills = append([]string{}, tpl.Skills...)
 	if tpl.Mascot != "" && IsMascotID(tpl.Mascot) {
 		s.NewBot.Avatar = "mascot:" + tpl.Mascot
-		s.NewBot.AvatarBase64 = ""
+		s.NewBot.AvatarColor, s.NewBot.AvatarOutfit, s.NewBot.AvatarBase64 = "", "", ""
 		s.NewBotAvatar = nil
 	}
+	s.finishTemplateDraft()
+}
+
+func (s *State) finishTemplateDraft() {
+	s.newBotReturnsToTemplates = s.TemplateOpen
 	s.NewBotOpen = true
 	s.NewBotMascotOpen = false
 	s.TemplateOpen = false
-	s.TemplateInPlace = false
-	s.TemplateFromLink, s.TemplateLinkErr = false, ""
+	s.CloseTemplateFromLink()
 }
 
 // ensureNewBotDraft initialises the draft when a template is applied without opening New bot first.
 func (s *State) ensureNewBotDraft() {
 	if s.NewBot.HostID == "" && s.NewBot.Agent == "" && s.NewBot.Name == "" && s.NewBot.TemplateID == "" {
-		agent, perm := "", "default"
-		if s.AgentChoices != nil {
-			if s.AgentChoices.DefaultAgent != "" {
-				agent = s.AgentChoices.DefaultAgent
-			} else if len(s.AgentChoices.Agents) > 0 {
-				agent = s.AgentChoices.Agents[0]
-			}
-			if modes := s.AgentChoices.PermissionModes[agent]; len(modes) > 0 {
-				perm = modes[0]
-			}
-		}
-		s.NewBot = NewBotDraft{HostID: "local", Agent: agent, PermissionMode: perm, Avatar: "mascot:" + PickableMascotIDs[0]}
-		s.NewBotOpen = true
+		s.openFreshNewBot()
 	}
 }
 
 // BlankBotFromTemplates closes the template dialog and opens a fresh, empty New bot draft.
 func (s *State) BlankBotFromTemplates() {
-	s.OpenNewBot()
-	s.TemplateOpen = false
-	s.TemplateInPlace = false
-	s.TemplateFromLink = false
+	s.openFreshNewBot()
+	s.finishTemplateDraft()
 }
 
 // OpenTemplates opens the template gallery.
 func (s *State) OpenTemplates() {
 	s.TemplateOpen = true
 	s.TemplateInPlace = false
-	s.TemplateFromLink, s.TemplateLinkErr = false, ""
+	s.CloseTemplateFromLink()
 	s.TemplateQuery, s.Suggested = "", nil
+	s.templateRevealSelection = true
 }
 
 // SetTemplates replaces the loaded template catalog.
@@ -902,7 +916,23 @@ func (s *State) Apply(r Refresh) bool {
 		}
 		if nd := r.Details[b.ID]; nd != nil {
 			d.Items, d.Tools, d.HostMcpNote, d.Hooks = nd.Items, nd.Tools, nd.HostMcpNote, nd.Hooks
-			if len(nd.Connectors) > 0 {
+			d.Skills = nd.Skills
+			if nd.MemoryHistory != nil {
+				d.MemoryHistory = nd.MemoryHistory
+			}
+			if nd.MemoryTopics != nil {
+				d.MemoryTopics = nd.MemoryTopics
+			}
+			if nd.TidyUp != nil {
+				d.TidyUp = nd.TidyUp
+			}
+			for file, snapshot := range nd.HomeFiles {
+				if snapshot.Loaded {
+					d.SetHomeFile(file, snapshot.Disk)
+				}
+				d.HomeFile(file).Err = snapshot.Err
+			}
+			if nd.TabLoaded(TabConnectors) || len(nd.Connectors) > 0 {
 				d.Connectors = nd.Connectors
 			}
 			d.Offers, d.ShareCandidate = nd.Offers, nd.ShareCandidate

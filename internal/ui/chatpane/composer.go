@@ -168,7 +168,13 @@ func renderComposer(c *ui.Context, s *SessionState, cb Callbacks) {
 						}
 					}
 				}
+				if cb.AssistantName != "" && len(s.Available) > 0 && s.Model != "" {
+					uikit.Tag(c, s.Model, p, uikit.TagProps{Tone: uikit.ToneNeutral})
+				}
 				ui.Box(c).FillWidth()
+				if cb.AssistantName != "" && s.Running {
+					renderStreamingStatus(c, p)
+				}
 				if cb.OnHandToBot != nil {
 					if uikit.Button(c.Key("chat-hand-to-bot"), "Hand to bot…", p, uikit.ButtonProps{
 						Variant: uikit.BtnGhost, Size: theme.SizeSM,

@@ -65,7 +65,10 @@ func TestSidebarBotsSectionIsGatedAndShowsEmptyState(t *testing.T) {
 // workers, collapse all, keyboard cycle and New menu entries.
 func TestSidebarBotsRowsTreePagingAndCycle(t *testing.T) {
 	app := samplePhase6App(t)
-	app.Bots.Details["b1"].Items = []bots.Item{{Number: 1, Title: "Ship", Status: "needs_you"}}
+	detail := app.Bots.Details["b1"]
+	detail.Items = []bots.Item{{Number: 1, Title: "Ship", Status: "needs_you"}}
+	detail.ChatTree.Chats[0].Title = "Alpha"
+	detail.ChatTree.Chats[2].Title = "Alpha"
 	var selected []string
 	var openedChat []string
 	var openedWorker []string
@@ -86,10 +89,13 @@ func TestSidebarBotsRowsTreePagingAndCycle(t *testing.T) {
 	tester, texts := renderBotsState(t, app.Bots, cb)
 	tester.Frame()
 	got := texts()
-	for _, want := range []string{"Alpha", "Beta", "claude", "codex · paused", "Needs you", "Home Chat", "Fix the flaky test", "Release notes"} {
+	for _, want := range []string{"Alpha", "Beta", "Ready when you are", "codex · paused", "Needs you", "Home Chat", "Fix the flaky test", "Release notes", "Side chat"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("sidebar bots list missing %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "\nRunning\n") {
+		t.Fatalf("idle Home Chat claimed to be running:\n%s", got)
 	}
 	// Paging older chats: 4 shown, the 5th is behind Show 1 older.
 	if strings.Contains(got, "Fifth chat") {
@@ -109,6 +115,13 @@ func TestSidebarBotsRowsTreePagingAndCycle(t *testing.T) {
 	tester.Frame()
 	if len(openedChat) != 1 || openedChat[0] != "sess_side" {
 		t.Fatalf("opened chats: %v", openedChat)
+	}
+	if err := tester.Click("Side chat"); err != nil {
+		t.Fatalf("Click(Side chat): %v", err)
+	}
+	tester.Frame()
+	if len(openedChat) != 2 || openedChat[1] != "sess_old" {
+		t.Fatalf("origin-labelled chat opened the wrong session: %v", openedChat)
 	}
 	// Clicking a worker opens its workspace.
 	if err := tester.Click("Fix the flaky test"); err != nil {

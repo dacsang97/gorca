@@ -7,6 +7,108 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type skillReviewDialog struct {
+	repo                    SkillProjectView
+	review                  *SkillProjectReview
+	err                     string
+	loading, saving, unlink bool
+}
+
+func renderSkillProjectActions(c *ui.Context, s *State, d *Detail, b Bot, scan *SkillScan, p theme.Palette, cb Callbacks) {
+	linked := make(map[string]bool, len(scan.Projects))
+	startReview := func(repo SkillProjectView) {
+		dialog := &skillReviewDialog{repo: repo, loading: true}
+		d.SkillReview = dialog
+		cb.OnReviewSkillProject(b, repo.RepoID, func(review *SkillProjectReview, err error) {
+			dialog.loading = false
+			if err != nil {
+				dialog.err = err.Error()
+			} else if review == nil || review.RepoID != repo.RepoID {
+				dialog.err = "The host did not return a review for this project."
+			} else {
+				dialog.review = review
+			}
+		})
+	}
+	if len(scan.Available)+len(scan.Projects) > 0 {
+		ui.Text(c, "Project skill sources").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
+	}
+	for _, repo := range scan.Projects {
+		linked[repo.RepoID] = true
+		uikit.SettingRow(c, repo.Name, "", nil, p, func() {
+			if repo.Status == "local" && uikit.Button(c.Key("skill-review-"+repo.RepoID), "Review skills", p, uikit.ButtonProps{Size: theme.SizeSM, Label: "Review skills from " + repo.Name}).Clicked() {
+				startReview(repo)
+			}
+			if uikit.Button(c.Key("skill-unlink-"+repo.RepoID), "Unlink", p, uikit.ButtonProps{Size: theme.SizeSM, Label: "Unlink " + repo.Name}).Clicked() {
+				d.SkillReview = &skillReviewDialog{repo: repo, unlink: true}
+			}
+		})
+	}
+	for _, repo := range scan.Available {
+		if linked[repo.RepoID] {
+			continue
+		}
+		uikit.SettingRow(c, repo.Name, "", nil, p, func() {
+			if uikit.Button(c.Key("skill-review-"+repo.RepoID), "Review skills", p, uikit.ButtonProps{Size: theme.SizeSM, Label: "Review skills from " + repo.Name}).Clicked() {
+				startReview(repo)
+			}
+		})
+	}
+	dialog := d.SkillReview
+	if dialog == nil {
+		return
+	}
+	open := true
+	label := "Approve these skills"
+	if dialog.unlink {
+		label = "Unlink project"
+	}
+	ready := dialog.unlink || (dialog.review != nil && dialog.review.Digest != "" && len(dialog.review.Skills) > 0)
+	action := uikit.Modal(c.Key("skill-review-dialog"), &open, p, uikit.ModalProps{
+		Title: "Project skills: " + dialog.repo.Name, Width: 680,
+		OkText: label, OkDisabled: !ready || dialog.saving || dialog.loading,
+	}, func() {
+		switch {
+		case dialog.unlink:
+			ui.Text(c, "Stop including this project's skills in future turns? Existing chat history will not change.").FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
+		case dialog.loading:
+			ui.Text(c, "Reading skills…").FontSize(theme.FontSM).TextColor(p.TextMuted)
+		case dialog.review != nil:
+			ui.Text(c, "Review the exact text below. Only these skill bodies will be included. Changes require another review; project settings, hooks, scripts and other files are not loaded.").FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
+			for _, skill := range dialog.review.Skills {
+				ui.Text(c, skill.Name+" · "+skill.Path).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).Wrap()
+				ui.Text(c, skill.Body).FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
+			}
+			if len(dialog.review.Skills) == 0 {
+				ui.Text(c, "No eligible skills were found.").FontSize(theme.FontSM).TextColor(p.TextMuted)
+			}
+			for _, skipped := range dialog.review.Skipped {
+				ui.Text(c, "Skipped: "+skipped).FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+			}
+		}
+		if dialog.err != "" {
+			ui.Text(c, dialog.err).FontSize(theme.FontSM).TextColor(p.Danger).Wrap()
+		}
+	})
+	if action && ready && !dialog.saving {
+		dialog.saving, dialog.err = true, ""
+		digest := ""
+		if !dialog.unlink {
+			digest = dialog.review.Digest
+		}
+		cb.OnChangeSkillProject(b, dialog.repo.RepoID, digest, func(err error) {
+			dialog.saving = false
+			if err != nil {
+				dialog.err = err.Error()
+			} else if current := s.Detail(b.ID); current.SkillReview == dialog {
+				current.SkillReview = nil
+			}
+		})
+	} else if !open && !dialog.saving {
+		d.SkillReview = nil
+	}
+}
+
 // renderSkillsSection draws the bot's own skills, linked project skills, and a notice for any
 // skill left out (skipped) with the reason documented by the scanner.
 func renderSkillsSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
@@ -52,6 +154,9 @@ func renderSkillsSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 					uikit.SettingRow(c, sk.Name, detail, icons.Sparkles, p, nil)
 				}
 			}
+			if cb.OnReviewSkillProject != nil && cb.OnChangeSkillProject != nil {
+				renderSkillProjectActions(c, s, d, b, scan, p, cb)
+			}
 			if len(scan.Projects) > 0 {
 				ui.Text(c, "Linked projects").FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted)
 				for _, pr := range scan.Projects {
@@ -62,11 +167,17 @@ func renderSkillsSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 					case "remote":
 						uikit.SettingRow(c, pr.Name, "On another computer; this bot can't load these yet.", nil, p, nil)
 					default:
+						switch pr.ReviewStatus {
+						case "needsReview":
+							uikit.SettingRow(c, pr.Name, "Review the current skill text before it can be used in a turn.", nil, p, nil)
+						case "unavailable":
+							uikit.SettingRow(c, pr.Name, "The source cannot be read safely. It will not be included in turns.", nil, p, nil)
+						}
 						if len(pr.Skills) == 0 {
 							uikit.SettingRow(c, pr.Name, "No skills in this project yet.", nil, p, nil)
 						} else {
 							for _, sk := range pr.Skills {
-								uikit.SettingRow(c, sk.Name, sk.Description+" · "+pr.Name, icons.Sparkles, p, nil)
+								uikit.SettingRow(c, sk.Name, firstNonemptyStr(sk.Folder, sk.Description)+" · "+pr.Name, icons.Sparkles, p, nil)
 							}
 						}
 					}

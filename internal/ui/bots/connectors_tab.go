@@ -13,14 +13,9 @@ import (
 var connectorCatalog = []struct {
 	Kind, Title, Detail string
 }{
-	{"telegram", "Telegram", "DM or mention the bot in a group or forum topic"},
-	{"slack", "Slack", "Mention the bot in a channel or send it a DM (Socket Mode)"},
 	{"discord", "Discord", "Mention the bot in a channel or send it a DM (gateway)"},
 	{"github", "GitHub", "Mention the bot on an issue or pull request through gh"},
-	{"linear", "Linear", "Mention the bot or add its label on an issue (API key)"},
-	{"google", "Google", "Gmail, Calendar, Drive, Docs and Sheets as you (own Cloud app)"},
 	{"webhooks", "Webhooks", "A URL that starts an automation when called"},
-	{"composio", "Composio", "Other apps through your own Composio key"},
 }
 
 func connectorTitle(kind string) string {
@@ -35,25 +30,12 @@ func connectorTitle(kind string) string {
 func connectorHowToAsk(b Bot, kind, place string) string {
 	handle := strings.ToLower(strings.Fields(b.Name + " bot")[0])
 	switch kind {
-	case "telegram":
-		if strings.HasPrefix(place, "@") {
-			return "Send @" + strings.TrimPrefix(place, "@") + " a direct message, or add it to a group and mention it"
-		}
-		return "Send the bot a direct message, or add it to a group and mention it"
-	case "slack":
-		return "Mention @" + strings.ReplaceAll(strings.ToLower(b.Name), " ", "-") + " in a channel, or send it a direct message"
 	case "discord":
 		return "Mention @" + b.Name + " in a channel, or send it a direct message"
 	case "github":
 		return "Mention @orca-bots " + handle + " on an issue or pull request"
-	case "linear":
-		return "Mention @Orca " + handle + " on an issue, or add the label bot:" + handle
-	case "google":
-		return "Not a place to ask; it can start automations on new mail and upcoming events"
 	case "webhooks":
 		return "Call the bot's webhook URL to start an automation"
-	case "composio":
-		return "Ask the bot in chat to use one of your connected apps"
 	}
 	return "Ask the bot in chat"
 }
@@ -107,7 +89,7 @@ func renderConnectorsTab(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 			}
 		})
 		if len(d.Connectors) == 0 {
-			uikit.EmptyState(c, icons.Sparkles, "No connectors yet", "Add Telegram, Slack, Discord, GitHub, Linear, Google, webhooks or Composio so people can reach "+b.Name+" or events can start it.", "Add connector", p, func() {
+			uikit.EmptyState(c, icons.Sparkles, "No connectors yet", "Add Discord, GitHub or webhooks so people can reach "+b.Name+" or events can start it.", "Add connector", p, func() {
 				if cb.OnConnectorAddOpen != nil {
 					cb.OnConnectorAddOpen(b, true)
 				}
@@ -115,11 +97,11 @@ func renderConnectorsTab(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 		}
 		for _, e := range d.Connectors {
 			e := e
-			renderConnectorCard(c, s, b, e, p, cb)
+			renderConnectorCard(c.Key(e.Kind+":"+e.Instance), s, b, e, p, cb)
 		}
 		// A setup form opened from Add for a service with no card yet.
 		for _, svc := range connectorCatalog {
-			if s.ConnectorDrafts["open:"+svc.Kind] == "" {
+			if s.ConnectorDrafts[ConnectorOpenKey(b, svc.Kind)] == "" {
 				continue
 			}
 			found := false
@@ -129,7 +111,7 @@ func renderConnectorsTab(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 				}
 			}
 			if !found {
-				renderConnectorCard(c, s, b, ConnectorEntry{Kind: svc.Kind, Title: svc.Title, HowToAsk: connectorHowToAsk(b, svc.Kind, ""), On: false, State: "not_connected"}, p, cb)
+				renderConnectorCard(c.Key("setup-"+svc.Kind), s, b, ConnectorEntry{Kind: svc.Kind, Title: svc.Title, State: "not_connected"}, p, cb)
 			}
 		}
 		if s.AddConnectorOpen {
@@ -138,7 +120,7 @@ func renderConnectorsTab(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 				for _, svc := range connectorCatalog {
 					svc := svc
 					uikit.SettingRow(c, svc.Title, svc.Detail, nil, p, func() {
-						if uikit.Button(c.Key("pick-connector-"+svc.Kind), "Add", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() && cb.OnConnectorCall != nil {
+						if uikit.Button(c.Key("pick-connector-"+svc.Kind), "Add", p, uikit.ButtonProps{Size: theme.SizeSM, Label: "Add " + svc.Title}).Clicked() && cb.OnConnectorCall != nil {
 							if cb.OnConnectorAddOpen != nil {
 								cb.OnConnectorAddOpen(b, false)
 							}

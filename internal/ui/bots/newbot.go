@@ -20,11 +20,7 @@ func renderNewBotModal(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 		OkText:     "Create",
 		CancelText: "Cancel",
 		OkDisabled: !s.NewBotCanCreate(),
-		OnClose: func() {
-			s.NewBotOpen = false
-			s.TemplateOpen = false
-			s.ResetNewBot()
-		},
+		OnClose:    s.dismissNewBot,
 	}, func() {
 		renderNewBotFields(c, s, p, cb)
 	})
@@ -60,28 +56,15 @@ func renderNewBotFields(c *ui.Context, s *State, p theme.Palette, cb Callbacks) 
 	})
 	if s.NewBotMascotOpen {
 		ui.Column(c).FillWidth().Padding(8, 10).Radius(theme.RadiusMD).Background(p.BgSurface).
-			Border(1, p.BorderSubtle).Gap(6).Children(func() {
+			Border(1, p.BorderSubtle).Gap(8).Children(func() {
 			ui.Text(c, "Choose a mascot").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted)
-			ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Children(func() {
-				for _, id := range PickableMascotIDs {
-					id := id
-					selected := s.NewBot.Avatar == "mascot:"+id
-					btn := ui.ButtonBase(c.Key("newbot-mascot-"+id)).Size(36, 36).Radius(8).
-						Label("Mascot " + id).Cursor(ui.CursorPointer)
-					if selected {
-						btn.Border(2, p.Accent).Padding(2)
-					}
-					btn.Children(func() {
-						if !renderMascotTile(c, id, 32, 7, p) {
-							ui.Icon(c, icons.Bot).Size(18, 18).TextColor(p.TextMuted)
-						}
-					})
-					if btn.Clicked() {
-						s.NewBot.Avatar = "mascot:" + id
-						s.NewBot.AvatarBase64 = ""
-						s.NewBotAvatar = nil
-					}
-				}
+			renderMascotCarousel(c, p, mascotCarouselProps{
+				keyPrefix: "newbot-mascot", avatar: s.NewBot.Avatar, custom: s.NewBotAvatar,
+				color: s.NewBot.AvatarColor, outfit: s.NewBot.AvatarOutfit,
+				choose: func(avatar string) { s.NewBot.Avatar = avatar },
+				setLook: func(color, outfit string) {
+					s.NewBot.AvatarColor, s.NewBot.AvatarOutfit = color, outfit
+				},
 			})
 		})
 	}
@@ -155,18 +138,10 @@ func renderNewBotFields(c *ui.Context, s *State, p theme.Palette, cb Callbacks) 
 						ui.Text(c, "First chat").FontSize(theme.FontXS).TextColor(p.TextMuted).Shrink(0)
 					})
 				}
-				if len(tpl.Connectors) > 0 {
-					names := make([]string, 0, len(tpl.Connectors))
-					for _, kind := range tpl.Connectors {
-						names = append(names, connectorName(kind))
-					}
-					ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Icon(c, icons.Plug).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-						ui.Text(c, strings.Join(names, ", ")).FontSize(theme.FontXS).TextColor(p.TextSecondary).Grow(1).MinWidth(0).SingleLine().Ellipsis("…")
-						ui.Text(c, "Set up in first chat").FontSize(theme.FontXS).TextColor(p.TextMuted).Shrink(0)
-					})
+				for _, kind := range tpl.Connectors {
+					renderTemplateConnector(c, kind, p)
 				}
-				ui.Text(c, "Schedules start turned off. Automations and connectors are set up in its first chat.").FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+				ui.Text(c, "Schedules start turned off. The first chat suggests event automations and connector setup.").FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
 			})
 		}
 	}
@@ -252,7 +227,7 @@ func renderNewBotFields(c *ui.Context, s *State, p theme.Palette, cb Callbacks) 
 
 func newBotPictureNote(d NewBotDraft) string {
 	switch {
-	case d.AvatarBase64 != "":
+	case d.Avatar == "" && d.AvatarBase64 != "":
 		return "Picture ready — uploaded when you create the bot"
 	case strings.HasPrefix(d.Avatar, "mascot:"):
 		id := strings.TrimPrefix(d.Avatar, "mascot:")

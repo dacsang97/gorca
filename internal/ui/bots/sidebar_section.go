@@ -197,15 +197,18 @@ func renderSidebarBotRow(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 						ui.Text(c, age).FontSize(theme.FontXS).TextColor(p.TextMuted).Shrink(0).FontFeatures("tnum").SingleLine()
 					}
 				})
-				sub := b.Agent
+				sub := preview
+				if sub == "" || sub == b.Name {
+					sub = b.Specialty
+				}
+				if sub == "" || sub == b.Name {
+					sub = b.Agent
+				}
 				if b.Paused {
-					sub += " · paused"
+					sub = joinChatRowText(sub, "paused")
 				}
 				if b.HostID != "" && b.HostID != "local" {
-					sub += " · " + b.HostID
-				}
-				if preview != "" && preview != b.Agent {
-					sub += " · " + preview
+					sub = joinChatRowText(sub, b.HostID)
 				}
 				ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
 			})
@@ -336,6 +339,16 @@ func shortTimeAgo(ms int64) string {
 	}
 }
 
+func joinChatRowText(a, b string) string {
+	if b == "" {
+		return a
+	}
+	if a == "" {
+		return b
+	}
+	return a + " · " + b
+}
+
 func chatOriginIcon(ch ChatTreeChat) *ui.SVG {
 	switch ch.Origin {
 	case "automation":
@@ -365,16 +378,19 @@ func renderBotChatTree(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callb
 		}
 		for _, ch := range chats {
 			ch := ch
+			// Unnamed bot sessions are stored with the bot's name. Use their origin as the
+			// fallback, but keep any distinct conversation title.
+			origin := ChatOriginLabel(ch)
 			label := ch.Title
-			if label == "" {
-				label = ChatOriginLabel(ch)
+			if label == "" || label == b.Name {
+				label = origin
 			}
-			sub := ChatOriginLabel(ch)
-			if live := ChatLiveLabel(ch); live != "" {
-				sub += " · " + live
+			sub := ChatLiveLabel(ch)
+			if label != origin {
+				sub = joinChatRowText(origin, sub)
 			}
-			if ch.Preview != "" {
-				sub += " · " + ch.Preview
+			if ch.Preview != label && ch.Preview != b.Name {
+				sub = joinChatRowText(sub, ch.Preview)
 			}
 			row := ui.ButtonBase(c.Key("bot-chat-"+b.ID+"-"+ch.ChatID)).FillWidth().Padding(4, 6).Radius(theme.RadiusXS).
 				Label(label).Cursor(ui.CursorPointer)

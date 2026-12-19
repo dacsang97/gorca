@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -31,11 +33,7 @@ var templateSkillLines = map[string]string{
 }
 
 var templateConnectorNames = map[string]string{
-	"github":   "GitHub",
-	"slack":    "Slack",
-	"linear":   "Linear",
-	"google":   "Google",
-	"composio": "Apps",
+	"github": "GitHub",
 }
 
 var templateCategories = []struct{ Key, Label string }{
@@ -242,124 +240,71 @@ func (s *State) CloseTemplateFromLink() {
 	s.TemplateLinkDraft = ""
 }
 
-// SubmitTemplateFromLink applies a local-first template link or bot-config JSON. It handles
-// gorca://template/<id> links, ?template=<id> URLs, built-in template ids and bot proposal JSON;
-// Orca cloud share links are refused with an honest explanation because GOrca stays local.
+var templateLinkID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// templateLink identifies local catalog references or Orca's share links without fetching a URL.
+// A bare identifier is a catalog lookup, never an attempt to resolve a cloud share id.
+func templateLink(raw string) (id string, cloudShare bool) {
+	if templateLinkID.MatchString(raw) {
+		return raw, false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Port() != "" {
+		return "", false
+	}
+	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname())
+	path := strings.TrimSuffix(strings.TrimPrefix(u.Path, "/"), "/")
+	webOrca := false
+	if scheme == "https" {
+		switch host {
+		case "app.orca.dev", "app.onorca.dev", "share.orca.dev", "share.onorca.dev":
+			webOrca = true
+		}
+	}
+	sharePath := ""
+	switch {
+	case scheme == "orca" && host == "bots":
+		sharePath = strings.TrimPrefix(path, "share/")
+		if sharePath == path {
+			sharePath = ""
+		}
+	case webOrca && strings.HasPrefix(path, "bots/share/"):
+		sharePath = strings.TrimPrefix(path, "bots/share/")
+	}
+	if templateLinkID.MatchString(sharePath) {
+		return "", true
+	}
+	if (scheme == "gorca" || scheme == "orca") && host == "template" && templateLinkID.MatchString(path) {
+		return path, false
+	}
+	if webOrca {
+		if prefix, value, ok := strings.Cut(path, "/"); ok && (prefix == "template" || prefix == "templates") && templateLinkID.MatchString(value) {
+			return value, false
+		}
+		if q := u.Query().Get("template"); templateLinkID.MatchString(q) {
+			return q, false
+		}
+	}
+	return "", false
+}
+
+// SubmitTemplateFromLink opens a local creation draft. The review form, not this panel, creates it.
 func (s *State) SubmitTemplateFromLink() bool {
 	raw := strings.TrimSpace(s.TemplateLinkDraft)
-	if raw == "" {
-		s.TemplateLinkErr = "Paste a template link or a bot config first."
-		return false
-	}
-	// JSON bot config: {"name":"...","purpose":"...","mascot":"B1","templateId":"..."}
-	if strings.HasPrefix(raw, "{") {
-		var cfg struct {
-			Name       string   `json:"name"`
-			Purpose    string   `json:"purpose"`
-			TemplateID string   `json:"templateId"`
-			Mascot     string   `json:"mascot"`
-			Avatar     string   `json:"avatar"`
-			Skills     []string `json:"skills"`
-		}
-		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-			s.TemplateLinkErr = "That bot config is not valid JSON."
-			return false
-		}
-		if cfg.TemplateID != "" {
-			tpl := FindTemplate(s.Templates, cfg.TemplateID)
-			if tpl == nil {
-				s.TemplateLinkErr = "No built-in template named “" + cfg.TemplateID + "”."
-				return false
-			}
-			// Apply the template base, preserving any fields the config overrides.
-			s.ensureNewBotDraft()
-			s.NewBot.Name = ""
-			s.ApplyTemplate(*tpl)
-			if cfg.Skills != nil {
-				allowed := make(map[string]bool, len(tpl.Skills))
-				for _, sk := range tpl.Skills {
-					allowed[sk] = true
-				}
-				kept := make([]string, 0, len(cfg.Skills))
-				for _, sk := range cfg.Skills {
-					if allowed[sk] {
-						kept = append(kept, sk)
-					}
-				}
-				s.NewBot.Skills = kept
-			}
-		}
-		if strings.TrimSpace(cfg.Name) != "" {
-			s.NewBot.Name = strings.TrimSpace(cfg.Name)
-		}
-		if strings.TrimSpace(cfg.Purpose) != "" {
-			s.NewBot.Purpose = strings.TrimSpace(cfg.Purpose)
-		}
-		mascot := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(cfg.Avatar), "mascot:"), "mascot:")
-		if strings.TrimSpace(cfg.Mascot) != "" {
-			mascot = strings.TrimSpace(cfg.Mascot)
-		}
-		if mascot != "" {
-			if !IsMascotID(mascot) {
-				s.TemplateLinkErr = "Unknown mascot “" + mascot + "”."
-				return false
-			}
-			s.NewBot.Avatar = "mascot:" + mascot
-			s.NewBot.AvatarBase64 = ""
-			s.NewBotAvatar = nil
-		}
-		if cfg.TemplateID == "" {
-			// A plain config is a proposal of its own, not the template selected earlier.
-			s.ensureNewBotDraft()
-			s.NewBot.Name = strings.TrimSpace(cfg.Name)
-			s.NewBot.Purpose = strings.TrimSpace(cfg.Purpose)
-			s.NewBot.TemplateID = ""
-			s.NewBot.Watches, s.NewBot.Does, s.NewBot.Reports = "", "", ""
-			s.NewBot.Skills = nil
-		}
-		if strings.TrimSpace(s.NewBot.Name) == "" && strings.TrimSpace(s.NewBot.Purpose) == "" && s.NewBot.TemplateID == "" {
-			s.TemplateLinkErr = "A bot config needs a name, purpose or templateId."
-			return false
-		}
-		s.ensureNewBotDraft()
-		s.NewBotOpen = true
-		s.TemplateOpen, s.TemplateInPlace = false, false
-		s.TemplateFromLink, s.TemplateLinkErr = false, ""
-		return true
-	}
-	// Orca cloud share links can't be opened offline: say so plainly instead of faking success.
-	lower := strings.ToLower(raw)
-	if strings.Contains(lower, "bots/share/") || strings.Contains(lower, "://share/") || strings.Contains(lower, "orca://bots/share") {
-		s.TemplateLinkErr = "Orca cloud share links can’t be opened offline. GOrca stays local: use Import to bring a bot over from Orca’s folder instead."
-		return false
-	}
-	id := ""
 	switch {
-	case strings.HasPrefix(lower, "gorca://template/"):
-		id = raw[len("gorca://template/"):]
-	case strings.HasPrefix(lower, "orca://template/"):
-		id = raw[len("orca://template/"):]
-	case FindTemplate(s.Templates, raw) != nil:
-		id = raw
-	default:
-		if u, err := url.Parse(raw); err == nil {
-			if q := u.Query().Get("template"); q != "" {
-				id = q
-			} else {
-				path := strings.Trim(u.Path, "/")
-				parts := strings.Split(path, "/")
-				for i := 0; i+1 < len(parts); i++ {
-					if parts[i] == "template" || parts[i] == "templates" {
-						id = parts[i+1]
-						break
-					}
-				}
-			}
-		}
+	case raw == "":
+		s.TemplateLinkErr = "Paste a template link, built-in template ID, or bot JSON first."
+		return false
+	case strings.HasPrefix(raw, "{"):
+		return s.submitTemplateJSON(raw)
 	}
-	id = strings.Trim(strings.TrimSpace(id), "/")
+	id, cloud := templateLink(raw)
+	if cloud {
+		s.TemplateLinkErr = "GOrca does not download Orca cloud shares. Open this link in Orca, or import a bot already saved on this computer."
+		return false
+	}
 	if id == "" {
-		s.TemplateLinkErr = "That doesn’t look like a template link or bot config. Try gorca://template/pr-review."
+		s.TemplateLinkErr = "That isn’t a supported template reference. Try gorca://template/pr-review."
 		return false
 	}
 	tpl := FindTemplate(s.Templates, id)
@@ -369,8 +314,73 @@ func (s *State) SubmitTemplateFromLink() bool {
 	}
 	s.ensureNewBotDraft()
 	s.NewBot.Name = ""
+	s.TemplateSelected = tpl.ID
 	s.ApplyTemplate(*tpl)
-	s.TemplateFromLink, s.TemplateLinkErr = false, ""
+	return true
+}
+
+func (s *State) submitTemplateJSON(raw string) bool {
+	var cfg struct {
+		Name       string   `json:"name"`
+		Purpose    string   `json:"purpose"`
+		TemplateID string   `json:"templateId"`
+		Mascot     string   `json:"mascot"`
+		Avatar     string   `json:"avatar"`
+		Skills     []string `json:"skills"`
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		s.TemplateLinkErr = "That bot config is not valid JSON."
+		return false
+	}
+	name, purpose := strings.TrimSpace(cfg.Name), strings.TrimSpace(cfg.Purpose)
+	id := strings.TrimSpace(cfg.TemplateID)
+	tpl := FindTemplate(s.Templates, id)
+	if id != "" && tpl == nil {
+		s.TemplateLinkErr = "No built-in template named “" + id + "”."
+		return false
+	}
+	if tpl == nil && name == "" && purpose == "" {
+		s.TemplateLinkErr = "A bot config needs a name, purpose or templateId."
+		return false
+	}
+	mascot := strings.TrimSpace(cfg.Mascot)
+	if mascot == "" {
+		mascot = strings.TrimPrefix(strings.TrimSpace(cfg.Avatar), "mascot:")
+	}
+	if mascot != "" && !IsMascotID(mascot) {
+		s.TemplateLinkErr = "Unknown mascot “" + mascot + "”."
+		return false
+	}
+
+	// Validate before changing the draft or dismissing the link panel. Keep the chosen computer and
+	// agent, but don't inherit the picture or template files from a different proposal.
+	s.ensureNewBotDraft()
+	d := s.NewBot
+	s.NewBot = NewBotDraft{HostID: d.HostID, Agent: d.Agent, PermissionMode: d.PermissionMode, Avatar: "mascot:" + PickableMascotIDs[0]}
+	s.NewBotAvatar = nil
+	if tpl != nil {
+		s.TemplateSelected = tpl.ID
+		s.ApplyTemplate(*tpl)
+		if cfg.Skills != nil {
+			s.NewBot.Skills = s.NewBot.Skills[:0]
+			for _, sk := range tpl.Skills {
+				if slices.Contains(cfg.Skills, sk) {
+					s.NewBot.Skills = append(s.NewBot.Skills, sk)
+				}
+			}
+		}
+	} else {
+		s.finishTemplateDraft()
+	}
+	if name != "" {
+		s.NewBot.Name = name
+	}
+	if purpose != "" {
+		s.NewBot.Purpose = purpose
+	}
+	if mascot != "" {
+		s.NewBot.Avatar = "mascot:" + mascot
+	}
 	return true
 }
 
@@ -382,6 +392,9 @@ func renderTemplatesModal(c *ui.Context, s *State, p theme.Palette, cb Callbacks
 	}
 	winW, _ := c.Size()
 	narrow := winW < 940
+	if !narrow {
+		s.TemplateInPlace = false
+	}
 	uikit.Modal(c, &s.TemplateOpen, p, uikit.ModalProps{
 		Title:    "Bot templates",
 		Width:    1040,
@@ -405,12 +418,14 @@ func renderTemplatesModal(c *ui.Context, s *State, p theme.Palette, cb Callbacks
 			}
 		},
 		OnClose: func() {
-			s.TemplateInPlace = false
-			s.TemplateFromLink, s.TemplateLinkErr = false, ""
+			if !s.newBotReturnsToTemplates {
+				s.TemplateInPlace = false
+			}
+			s.CloseTemplateFromLink()
 		},
 	}, func() {
 		if s.TemplateFromLink {
-			renderTemplateFromLink(c, s, p)
+			renderTemplateFromLink(c, s, p, cb.OnImport)
 			return
 		}
 		groups := FilterTemplateGroupsByCategory(s.Templates, s.TemplateQuery, s.TemplateCategory)
@@ -455,9 +470,22 @@ func renderTemplateListPane(c *ui.Context, s *State, p theme.Palette, groups []B
 					Prefix:      icons.Search,
 					Clearable:   true,
 					Size:        theme.SizeSM,
-				})
+				}).AutoFocus()
 				if inp.Changed() {
 					s.Suggested = nil
+				}
+				if selected != nil {
+					at := slices.IndexFunc(shown, func(tpl BotTemplate) bool { return tpl.ID == selected.ID })
+					move := func(delta int) {
+						s.TemplateSelected = shown[min(max(at+delta, 0), len(shown)-1)].ID
+						s.templateRevealSelection = true
+					}
+					inp.OnShortcut(0, ui.KeyUp, func() { move(-1) })
+					inp.OnShortcut(0, ui.KeyDown, func() { move(1) })
+					if inp.Submitted() && !inp.Changed() {
+						s.TemplateSelected = selected.ID
+						s.ApplyTemplate(*selected)
+					}
 				}
 			})
 			// Horizontal category chips.
@@ -523,9 +551,13 @@ func renderTemplateListPane(c *ui.Context, s *State, p theme.Palette, groups []B
 func renderTemplateRow(c *ui.Context, s *State, tpl BotTemplate, current, narrow bool, p theme.Palette) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(4).Radius(theme.RadiusMD).Children(func() {
 		main := ui.ButtonBase(c.Key("tpl-row-"+tpl.ID)).Grow(1).MinWidth(0).Padding(7, 8).Radius(theme.RadiusMD).
-			Label(tpl.Name).Cursor(ui.CursorPointer)
+			Label(tpl.Name).Selected(current).Cursor(ui.CursorPointer)
 		if current {
 			main.Background(p.BgActive)
+			if s.templateRevealSelection {
+				main.ScrollIntoView()
+				s.templateRevealSelection = false
+			}
 		} else if main.Hovered() || main.Focused() {
 			main.Background(p.FillTertiary)
 		}
@@ -680,7 +712,7 @@ func renderTemplateComesWith(c *ui.Context, tpl BotTemplate, p theme.Palette) {
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, "Comes with").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted)
 			ui.Icon(c, icons.Info).Size(13, 13).TextColor(p.TextMuted).Shrink(0).
-				Tooltip("Schedules start turned off. Automations and connectors are set up in its first chat, once you pick the repo or channel.")
+				Tooltip("Schedules start turned off. The first chat suggests event automations and connectors; nothing is connected automatically.")
 		})
 		if len(tpl.Skills) == 0 && len(tpl.Schedules) == 0 && len(tpl.Events) == 0 && len(tpl.Connectors) == 0 {
 			ui.Text(c, "No extra skills or connectors.").FontSize(theme.FontSM).TextColor(p.TextMuted)
@@ -688,25 +720,35 @@ func renderTemplateComesWith(c *ui.Context, tpl BotTemplate, p theme.Palette) {
 		}
 		ui.Column(c).FillWidth().Children(func() {
 			for _, sk := range tpl.Skills {
-				renderTemplatePartRow(c, icons.BookOpen, sk, templateSkillLines[sk], "", "", p)
+				renderTemplatePartRow(c, icons.BookOpen, false, sk, templateSkillLines[sk], "", p)
 			}
 			for _, sc := range tpl.Schedules {
-				renderTemplatePartRow(c, icons.Clock, sc.When, sc.What, "Off", "", p)
+				renderTemplatePartRow(c, icons.Clock, false, sc.When, sc.What, "Off", p)
 			}
 			for _, ev := range tpl.Events {
 				trigger, action := splitTemplateEvent(ev.Name)
-				renderTemplatePartRow(c, icons.Zap, trigger, action, "First chat", "", p)
+				renderTemplatePartRow(c, icons.Zap, false, trigger, action, "First chat", p)
 			}
 			for _, kind := range tpl.Connectors {
-				renderTemplatePartRow(c, icons.Plug, connectorName(kind), "", "Not connected", "", p)
+				renderTemplateConnector(c, kind, p)
 			}
 		})
 	})
 }
 
-func renderTemplatePartRow(c *ui.Context, icon *ui.SVG, title, line, state, _ string, p theme.Palette) {
+func renderTemplateConnector(c *ui.Context, kind string, p theme.Palette) {
+	// A catalog suggestion is not a connection status for a particular bot or computer.
+	icon, fullColor := templateConnectorIcon(kind)
+	renderTemplatePartRow(c, icon, fullColor, connectorName(kind), "", "Set up after creation", p)
+}
+
+func renderTemplatePartRow(c *ui.Context, icon *ui.SVG, fullColor bool, title, line, state string, p theme.Palette) {
 	ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Start).Padding(8, 0).Children(func() {
-		ui.Icon(c, icon).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
+		if fullColor {
+			ui.Image(c, icon).Size(14, 14).Shrink(0)
+		} else {
+			ui.Icon(c, icon).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
+		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, title).FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
 			if line != "" {
@@ -719,7 +761,7 @@ func renderTemplatePartRow(c *ui.Context, icon *ui.SVG, title, line, state, _ st
 	})
 }
 
-func renderTemplateFromLink(c *ui.Context, s *State, p theme.Palette) {
+func renderTemplateFromLink(c *ui.Context, s *State, p theme.Palette, importLocal func()) {
 	ui.Column(c).FillHeight().FillWidth().Padding(18, 22).Gap(12).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			if uikit.Button(c.Key("tpl-link-back"), "Back to templates", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.ChevronLeft}).Clicked() {
@@ -728,24 +770,31 @@ func renderTemplateFromLink(c *ui.Context, s *State, p theme.Palette) {
 			ui.Text(c, "From a link").FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
 		})
 		ui.Column(c).FillWidth().MaxWidth(620).Gap(10).Children(func() {
-			ui.Text(c, "Paste a built-in template link (gorca://template/pr-review) or a bot config JSON (name, purpose, mascot, templateId). Everything opens locally; nothing is fetched.").
+			ui.Text(c, "Enter a built-in template ID, a GOrca template link, or bot JSON (name, purpose, mascot, templateId). You’ll review the draft before creating it; nothing is fetched.").
 				FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
-			ui.Text(c, "Orca cloud share links (orca://bots/share/…) can’t be opened offline. Use Import to bring a bot over from Orca’s folder on this computer.").
+			ui.Text(c, "For Orca cloud share links (https://app.orca.dev/bots/share/…), open the link in Orca. GOrca can import bots already saved on this computer.").
 				FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
-			uikit.Input(c.Key("tpl-link-input"), &s.TemplateLinkDraft, p, uikit.InputProps{
+			input := uikit.Input(c.Key("tpl-link-input"), &s.TemplateLinkDraft, p, uikit.InputProps{
 				Label:       "Template link or bot config",
 				Placeholder: "gorca://template/pr-review",
 				Clearable:   true,
-			})
+			}).AutoFocus()
+			if input.Changed() {
+				s.TemplateLinkErr = ""
+			}
 			if s.TemplateLinkErr != "" {
 				ui.Text(c, s.TemplateLinkErr).FontSize(theme.FontSM).TextColor(p.Danger).Wrap()
 			}
 			ui.Row(c).Gap(8).Children(func() {
-				if uikit.Button(c.Key("tpl-link-open"), "Open template", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM}).Clicked() {
+				if uikit.Button(c.Key("tpl-link-open"), "Review draft", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM}).Clicked() || input.Submitted() {
 					s.SubmitTemplateFromLink()
 				}
-				if uikit.Button(c.Key("tpl-link-cancel"), "Cancel", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
-					s.CloseTemplateFromLink()
+				if importLocal != nil && uikit.Button(c.Key("tpl-link-import-local"), "Import from this computer", p, uikit.ButtonProps{
+					Variant: uikit.BtnGhost, Size: theme.SizeSM,
+				}).Clicked() {
+					s.NewBotOpen = false
+					s.ResetNewBot()
+					importLocal()
 				}
 			})
 		})

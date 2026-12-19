@@ -14,11 +14,11 @@ func RenderBotAvatar(c *ui.Context, s *State, b Bot, size float32, p theme.Palet
 	renderBotAvatar(c, s, b, size, p)
 }
 
-// renderBotAvatar draws a bot's mascot artwork, its uploaded picture, or its agent's glyph when
-// it has none.
+// renderBotAvatar draws a bot's mascot (on its tile color, wearing its outfit), its uploaded
+// picture, or its agent's glyph when it has none.
 func renderBotAvatar(c *ui.Context, s *State, b Bot, size float32, p theme.Palette) {
 	if id, ok := ParseMascotAvatar(b.Avatar); ok {
-		if renderMascotTile(c, id, size, MascotTileRadius(size), p) {
+		if RenderMascotLook(c, id, b.AvatarColor, b.AvatarOutfit, size, MascotTileRadius(size), p) {
 			return
 		}
 	}
@@ -44,8 +44,9 @@ func renderBotAvatar(c *ui.Context, s *State, b Bot, size float32, p theme.Palet
 // renderNewBotAvatar draws the New bot dialog's picture tile: the chosen mascot, the uploaded
 // picture, or the selected agent's glyph.
 func renderNewBotAvatar(c *ui.Context, s *State, size float32, p theme.Palette) {
-	if id, ok := ParseMascotAvatar(s.NewBot.Avatar); ok {
-		if renderMascotTile(c, id, size, MascotTileRadius(size), p) {
+	d := s.NewBot
+	if id, ok := ParseMascotAvatar(d.Avatar); ok {
+		if RenderMascotLook(c, id, d.AvatarColor, d.AvatarOutfit, size, MascotTileRadius(size), p) {
 			return
 		}
 	}
@@ -55,15 +56,15 @@ func renderNewBotAvatar(c *ui.Context, s *State, size float32, p theme.Palette) 
 		})
 		return
 	}
-	if s.NewBot.Avatar != "" && !strings.HasPrefix(s.NewBot.Avatar, "upload:") && !strings.HasPrefix(s.NewBot.Avatar, "mascot:") {
+	if d.Avatar != "" && !strings.HasPrefix(d.Avatar, "upload:") && !strings.HasPrefix(d.Avatar, "mascot:") {
 		ui.Row(c).Size(size, size).Radius(theme.RadiusSM).Shrink(0).Background(p.FillTertiary).
 			Border(1, p.BorderSubtle).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-			ui.Text(c, s.NewBot.Avatar).FontSize(size * 0.48).TextColor(p.TextPrimary)
+			ui.Text(c, d.Avatar).FontSize(size * 0.48).TextColor(p.TextPrimary)
 		})
 		return
 	}
 	ui.Row(c).Size(size, size).Radius(theme.RadiusSM).Shrink(0).Background(p.FillTertiary).
 		Border(1, p.BorderSubtle).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-		icons.RenderAgentWithOpacity(c, s.NewBot.Agent, size/2, p.TextSecondary, 1)
+		icons.RenderAgentWithOpacity(c, d.Agent, size/2, p.TextSecondary, 1)
 	})
 }

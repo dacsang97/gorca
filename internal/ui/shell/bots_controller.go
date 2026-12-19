@@ -276,7 +276,7 @@ func (a *App) loadAccessRequests() []bots.AccessRequest {
 func (a *App) loadShares() []bots.OwnedShare {
 	var out map[string]any
 	if a.botsCall(botsCallTimeout, "bots.share.status", map[string]any{}, &out) != nil {
-		return []bots.OwnedShare{}
+		return nil
 	}
 	return bots.SharesFrom(out)
 }
@@ -528,9 +528,16 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			}
 		},
 		OnUploadAvatar: func(b bots.Bot) { a.uploadBotAvatar(b) },
-		OnSetAvatar: func(b bots.Bot, avatar string) {
+		OnSetAvatar: func(b bots.Bot, avatar, color, outfit string) {
+			updates := map[string]any{"avatar": avatar, "avatarColor": nil, "avatarOutfit": nil}
+			if color != "" {
+				updates["avatarColor"] = color
+			}
+			if outfit != "" {
+				updates["avatarOutfit"] = outfit
+			}
 			a.botsDo("Saving picture", b.ID, "", botsCallTimeout, "bots.update", map[string]any{
-				"botId": b.ID, "updates": map[string]any{"avatar": avatar},
+				"botId": b.ID, "updates": updates,
 			}, nil)
 		},
 		OnSetPurpose: func(b bots.Bot, purpose string) {
@@ -551,15 +558,27 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 					if a.Bots.ConnectorDrafts == nil {
 						a.Bots.ConnectorDrafts = map[string]string{}
 					}
-					a.Bots.ConnectorDrafts["open:"+kind] = "1"
+					a.Bots.ConnectorDrafts[bots.ConnectorOpenKey(b, kind)] = "1"
 					a.InvalidateViews()
 				})
-			case "connectors.try":
-				how, _ := params["howToAsk"].(string)
-				a.PostToast("Try it: " + how)
 			default:
 				a.botsCallAsync("Connector", b.ID, "", botsCallTimeout, method, params)
 			}
+		},
+		OnConnectorStep: func(b bots.Bot, method string, params map[string]any, result any, done func(error)) {
+			go func() {
+				err := a.botsCallForHost(b.HostID, botsCallTimeout, method, params, result)
+				a.postUI(func() {
+					done(err)
+					a.InvalidateViews()
+				})
+			}()
+		},
+		OnChooseGoogleClient: func(done func(string, error)) {
+			go func() {
+				file, err := pickGoogleOAuthClient()
+				a.postUI(func() { done(file, err); a.InvalidateViews() })
+			}()
 		},
 		OnConnectorToggle: func(b bots.Bot, kind string, on bool) {
 			a.botsCallAsync("Connector", b.ID, "", botsCallTimeout, "bots.connector.setEnabled", map[string]any{"botId": b.ID, "kind": kind, "enabled": on})
@@ -785,6 +804,37 @@ func (a *App) suggestTemplates(query string) {
 	}()
 }
 
+func pickGoogleOAuthClient() (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Title:   "Import Google OAuth client JSON",
+		Filters: []mygo.FileFilter{{Name: "OAuth client JSON", Extensions: []string{"json"}, MIMETypes: []string{"application/json"}}},
+	})
+	if err != nil {
+		return "", errors.New("Could not open the OAuth client file picker")
+	}
+	if len(paths) == 0 {
+		return "", nil
+	}
+	f, err := os.Open(paths[0])
+	if err != nil {
+		return "", errors.New("Could not open the selected OAuth client file")
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return "", errors.New("Choose a regular OAuth client JSON file")
+	}
+	const maxSize = 64 * 1024
+	raw, err := io.ReadAll(io.LimitReader(f, maxSize+1))
+	if err != nil {
+		return "", errors.New("Could not read the selected OAuth client file")
+	}
+	if len(raw) > maxSize {
+		return "", errors.New("The OAuth client JSON file must be at most 64 KB")
+	}
+	return string(raw), nil
+}
+
 // pickImageFile asks for one picture and returns it as base64 and raw bytes. An empty string
 // means the owner cancelled the dialog.
 func pickImageFile(title string) (string, []byte, error) {
@@ -855,6 +905,12 @@ func (a *App) createBotFromDraft(draft bots.NewBotDraft) {
 		}
 		if draft.Avatar != "" {
 			payload["avatar"] = draft.Avatar
+			if draft.AvatarColor != "" {
+				payload["avatarColor"] = draft.AvatarColor
+			}
+			if draft.AvatarOutfit != "" {
+				payload["avatarOutfit"] = draft.AvatarOutfit
+			}
 		}
 		if draft.TemplateID != "" {
 			payload["templateId"] = draft.TemplateID
@@ -888,7 +944,7 @@ func (a *App) createBotFromDraft(draft bots.NewBotDraft) {
 			a.botHostByID[id] = host
 			a.mu.Unlock()
 		}
-		if draft.AvatarBase64 != "" && id != "" {
+		if draft.Avatar == "" && draft.AvatarBase64 != "" && id != "" {
 			var up map[string]any
 			if err := a.botsCallForHost(host, botsCallTimeout, "bots.avatar.upload", map[string]any{"botId": id, "png": draft.AvatarBase64}, &up); err != nil {
 				a.PostToast("Bot created, but its picture could not be uploaded: " + err.Error())
@@ -1052,16 +1108,25 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 
 // openBotFile loads SOUL.md or MEMORY.md from the bot's home (its folder workspace).
 func (a *App) openBotFile(b bots.Bot, file string) {
-	cl := a.Client()
-	if cl == nil || b.WorkspaceID == "" {
-		a.PostToast("This bot's home is not reachable from here")
-		return
-	}
 	go func() {
-		doc := a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
+		var doc *editorpane.DocState
+		err := a.withBotHomeClient(b, func(ctx context.Context, cl *orcarpc.Client) error {
+			text, err := readBotHomeText(ctx, cl, b.WorkspaceID, file)
+			if err != nil {
+				return err
+			}
+			doc = editorpane.NewDocState(b.WorkspaceID, file, text, orcarpc.DiskBaselineSignature(text), 0, false, int64(len(text)))
+			if b.HostID != "" && b.HostID != "local" && file != "MEMORY.md" {
+				doc.SetReadOnly()
+			}
+			return nil
+		})
 		a.postUI(func() {
-			if doc == nil {
-				a.PostToast("Opening " + file + " failed")
+			if a.Bots.SelectedID != b.ID {
+				return
+			}
+			if err != nil {
+				a.PostToast("Opening " + file + " failed: " + err.Error())
 				return
 			}
 			a.botsMeta.editorDoc = doc
@@ -1093,6 +1158,7 @@ func (a *App) renderBotEditor(c *ui.Context, b bots.Bot, file string, pal theme.
 func (a *App) saveBotMemory(b bots.Bot, d *editorpane.DocState) {
 	removed, added := memoryLineChanges(a.botsMeta.memOrig, d.FileText())
 	if len(removed) == 0 && len(added) == 0 {
+		a.PostToast("To change MEMORY.md here, add, edit, or remove a bullet.")
 		return
 	}
 	go func() {
@@ -1103,12 +1169,17 @@ func (a *App) saveBotMemory(b bots.Bot, d *editorpane.DocState) {
 			}
 		}
 		for _, line := range added {
-			if err := a.botsCall(botsCallTimeout, "bots.memory.edit", map[string]any{"botId": b.ID, "text": line}, nil); err != nil {
+			if err := a.botsCall(botsCallTimeout, "bots.memory.edit", map[string]any{"botId": b.ID, "text": "- " + line}, nil); err != nil {
 				a.PostToast("Adding a memory line failed: " + err.Error())
 				return
 			}
 		}
-		a.postUI(func() { a.openBotFile(b, "MEMORY.md") })
+		a.postUI(func() {
+			if a.Bots.SelectedID == b.ID && a.botsMeta.editorDoc == d && a.Bots.Editing == "MEMORY.md" {
+				a.openBotFile(b, "MEMORY.md")
+			}
+		})
+		a.refreshBots(false, b.ID)
 	}()
 }
 

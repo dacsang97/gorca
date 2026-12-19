@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -39,24 +40,70 @@ func (a *App) loadBotsPageExtras(b bots.Bot, d *bots.Detail) {
 		d.TidyUp = bots.ParseTidyUpView(tidy)
 	}
 	var scan map[string]any
-	if a.botsCall(botsCallTimeout, "bots.skillProjects.scan", map[string]any{"botId": b.ID, "repoIds": b.SkillProjects}, &scan) == nil {
+	if a.botsCallForHost(b.HostID, botsCallTimeout, "bots.skillProjects.scan", map[string]any{"botId": b.ID}, &scan) == nil {
 		d.Skills = bots.ParseSkillScan(scan)
 	}
 	var act map[string]any
 	if a.botsCall(botsCallTimeout, "bots.activity", map[string]any{"botId": b.ID}, &act) == nil {
 		d.UpNext = bots.ParseUpNext(act)
 	}
-	if d.HomeFiles == nil {
-		d.HomeFiles = map[string]*bots.HomeFile{}
-	}
-	if cl := a.Client(); cl != nil && b.WorkspaceID != "" {
+	err := a.withBotHomeClient(b, func(ctx context.Context, cl *orcarpc.Client) error {
 		for _, file := range []string{"SOUL.md", "MEMORY.md"} {
-			doc := a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
-			if doc != nil && doc.LoadError == "" {
-				d.SetHomeFile(file, doc.FileText())
+			text, err := readBotHomeText(ctx, cl, b.WorkspaceID, file)
+			if err != nil {
+				d.HomeFile(file).Err = err.Error()
+			} else {
+				d.SetHomeFile(file, text)
 			}
 		}
+		if entries, err := cl.FilesReadDir(ctx, b.WorkspaceID, "memory"); err == nil {
+			topics := &bots.MemoryTopicFiles{}
+			for _, entry := range entries {
+				if entry.Directory() || entry.IsSymlink || !strings.HasSuffix(strings.ToLower(entry.Name), ".md") {
+					continue
+				}
+				if entry.Name == "archive.md" {
+					topics.Archive = true
+				} else {
+					topics.Files = append(topics.Files, entry.Name)
+				}
+			}
+			slices.Sort(topics.Files)
+			d.MemoryTopics = topics
+		}
+		return nil
+	})
+	if err != nil {
+		d.HomeFile("SOUL.md").Err = err.Error()
+		d.HomeFile("MEMORY.md").Err = err.Error()
 	}
+}
+
+func (a *App) withBotHomeClient(b bots.Bot, run func(context.Context, *orcarpc.Client) error) error {
+	if b.WorkspaceID == "" {
+		return fmt.Errorf("this bot's home is not reachable from here")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+	defer cancel()
+	if b.HostID != "" && b.HostID != "local" {
+		return a.withMachineClient(ctx, b.HostID, run)
+	}
+	cl := a.Client()
+	if cl == nil || cl.Local == nil {
+		return fmt.Errorf("this bot's home is not reachable from here")
+	}
+	return run(ctx, &orcarpc.Client{Local: cl.Local})
+}
+
+func readBotHomeText(ctx context.Context, cl *orcarpc.Client, workspace, file string) (string, error) {
+	result, err := cl.FilesRead(ctx, workspace, file)
+	if err != nil {
+		return "", err
+	}
+	if result.IsBinary || result.Truncated {
+		return "", fmt.Errorf("%s cannot be loaded as a complete text file", file)
+	}
+	return result.Content, nil
 }
 
 // wireBotsPhase7Callbacks attaches the Phase 7 callbacks to the Bots area.
@@ -146,7 +193,11 @@ func (a *App) wireBotsPhase7Callbacks(cb *bots.Callbacks) {
 		upd(b, map[string]any{"tidyUp": map[string]any{"on": on, "every": every, "at": at}})
 	}
 	cb.OnTidyUpNow = func(b bots.Bot) {
-		a.botsCallAsync("Tidying memory", b.ID, "", botsCallTimeout, "bots.tidyUp.now", map[string]any{"botId": b.ID})
+		a.botsDo("Tidying memory", b.ID, "", botsCallTimeout, "bots.tidyUp.now", map[string]any{"botId": b.ID}, func(out map[string]any) {
+			if reason, _ := out["refused"].(string); reason != "" {
+				a.PostToast("Memory upkeep did not start: " + reason)
+			}
+		})
 	}
 	cb.OnTidyUpUndo = func(b bots.Bot, rowID string) {
 		a.botsCallAsync("Undoing tidy-up", b.ID, "", botsCallTimeout, "bots.tidyUp.undo", map[string]any{"botId": b.ID, "rowId": rowID})
@@ -173,16 +224,40 @@ func (a *App) wireBotsPhase7Callbacks(cb *bots.Callbacks) {
 	cb.OnLoadSkillScan = func(b bots.Bot) {
 		go func() {
 			var out map[string]any
-			err := a.botsCall(botsCallTimeout, "bots.skillProjects.scan", map[string]any{"botId": b.ID, "repoIds": b.SkillProjects}, &out)
+			err := a.botsCallForHost(b.HostID, botsCallTimeout, "bots.skillProjects.scan", map[string]any{"botId": b.ID}, &out)
 			scan := bots.ParseSkillScan(out)
 			a.postUI(func() {
 				if err != nil {
 					a.PostToast("Scanning skills failed: " + err.Error())
 				} else {
-					a.Bots.Detail(b.ID).Skills = scan
+					d := a.Bots.Detail(b.ID)
+					d.Skills = scan
+					a.Bots.Details[b.ID] = d
 				}
 				a.InvalidateViews()
 			})
+		}()
+	}
+	cb.OnReviewSkillProject = func(b bots.Bot, repoID string, done func(*bots.SkillProjectReview, error)) {
+		go func() {
+			var out struct {
+				Review *bots.SkillProjectReview `json:"review"`
+			}
+			err := a.botsCallForHost(b.HostID, botsCallTimeout, "bots.skillProjects.scan", map[string]any{"botId": b.ID, "reviewRepoId": repoID}, &out)
+			a.postUI(func() { done(out.Review, err); a.InvalidateViews() })
+		}()
+	}
+	cb.OnChangeSkillProject = func(b bots.Bot, repoID, digest string, done func(error)) {
+		updates := map[string]any{"skillProjectUnlink": repoID}
+		if digest != "" {
+			updates = map[string]any{"skillProjectReview": map[string]any{"repoId": repoID, "digest": digest}}
+		}
+		go func() {
+			err := a.botsCallForHost(b.HostID, botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
+			a.postUI(func() { done(err); a.InvalidateViews() })
+			if err == nil {
+				a.refreshBots(false, b.ID)
+			}
 		}()
 	}
 	cb.OnLookAroundUpdate = func(b bots.Bot, changes map[string]any) {
@@ -297,15 +372,11 @@ func (a *App) loadBotToolDetails(b bots.Bot, t bots.Tool) {
 func (a *App) loadBotHomeFile(b bots.Bot, file string) {
 	go func() {
 		var text string
-		err := fmt.Errorf("this bot's home is not reachable from here")
-		if cl := a.Client(); cl != nil && b.WorkspaceID != "" {
-			doc := a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
-			if doc != nil && doc.LoadError == "" {
-				text, err = doc.FileText(), nil
-			} else if doc != nil && doc.LoadError != "" {
-				err = fmt.Errorf("%s", doc.LoadError)
-			}
-		}
+		err := a.withBotHomeClient(b, func(ctx context.Context, cl *orcarpc.Client) error {
+			var err error
+			text, err = readBotHomeText(ctx, cl, b.WorkspaceID, file)
+			return err
+		})
 		a.postUI(func() {
 			d := a.Bots.Detail(b.ID)
 			if err != nil {
@@ -320,46 +391,36 @@ func (a *App) loadBotHomeFile(b bots.Bot, file string) {
 }
 
 func (a *App) saveBotHomeFile(b bots.Bot, file, text string) {
+	base := a.Bots.Detail(b.ID).HomeFile(file).Base
 	go func() {
-		cl := a.Client()
-		if cl == nil || b.WorkspaceID == "" {
-			a.PostToast("This bot's home is not reachable from here")
-			return
-		}
-		if file == "MEMORY.md" {
-			old := a.Bots.Detail(b.ID).HomeFile("MEMORY.md").Disk
-			removed, added := memoryLineChanges(old, text)
-			for _, line := range removed {
-				if err := a.botsCall(botsCallTimeout, "bots.memory.forget", map[string]any{"botId": b.ID, "fact": line}, nil); err != nil {
-					a.PostToast("Removing a memory line failed: " + err.Error())
-					return
-				}
+		var disk string
+		var conflict bool
+		err := a.withBotHomeClient(b, func(ctx context.Context, cl *orcarpc.Client) error {
+			res, err := cl.FilesWriteIfUnchanged(ctx, b.WorkspaceID, file, text, orcarpc.DiskBaselineSignature(base), 0)
+			if err != nil {
+				return err
 			}
-			for _, line := range added {
-				if err := a.botsCall(botsCallTimeout, "bots.memory.edit", map[string]any{"botId": b.ID, "text": line}, nil); err != nil {
-					a.PostToast("Adding a memory line failed: " + err.Error())
-					return
-				}
+			conflict = res.Conflict
+			if conflict {
+				disk, err = readBotHomeText(ctx, cl, b.WorkspaceID, file)
+				return err
 			}
-		} else {
-			doc := a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
-			if doc == nil || doc.LoadError != "" {
-				a.PostToast("Saving " + file + " failed")
-				return
-			}
-			if _, err := cl.FilesWriteIfUnchanged(context.Background(), doc.WorktreeID, doc.FilePath, text, "", 0); err != nil {
-				a.PostToast("Saving " + file + " failed: " + err.Error())
-				return
-			}
-		}
-		doc := a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
+			disk = text
+			return nil
+		})
 		a.postUI(func() {
-			if doc != nil && doc.LoadError == "" {
-				a.Bots.Detail(b.ID).SetHomeFile(file, doc.FileText())
+			d := a.Bots.Detail(b.ID)
+			h := d.HomeFile(file)
+			if err != nil {
+				h.Err = "Saving " + file + " failed: " + err.Error()
+			} else {
+				if !conflict {
+					h.Base = text
+				}
+				d.SetHomeFile(file, disk)
 			}
 			a.InvalidateViews()
 		})
-		a.refreshBots(false, b.ID)
 	}()
 }
 

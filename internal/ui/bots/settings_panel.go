@@ -3,7 +3,6 @@ package bots
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -41,20 +40,12 @@ var panelSections = map[string]struct {
 	"project":     {"Project", renderBotHomeActions},
 	"upkeep":      {"Memory upkeep", renderTidyUpSection},
 	"lookaround":  {"Look around", renderLookAroundSection},
-	"items":       {"Items", renderItemsSection},
 	"soul": {"Soul", func(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 		renderHomeFilePanel(c, s, b, "SOUL.md", "SOUL", "Who "+b.Name+" is. Saving records the change in its home.", p, cb)
 	}},
 	"memory": {"Memory", func(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 		renderMemoryPanel(c, s, b, p, cb)
-		unfold := b.MemoryAutoUnfold
-		uikit.SectionGroup(c, "Memory history display", "", p, func() {
-			uikit.SettingRow(c, "Auto-unfold changes", "Show new memory history changes expanded.", nil, p, func() {
-				if uikit.Switch(c.Key("panel-memory-autounfold-"+b.ID), &unfold, p, uikit.SwitchProps{Label: "Toggle auto-unfold"}) && cb.OnMemoryAutoUnfold != nil {
-					cb.OnMemoryAutoUnfold(b, unfold)
-				}
-			})
-		})
+		renderMemoryHistorySettings(c, b, p, cb)
 	}},
 	"connectors": {"Connectors", renderSettingsConnectorsSection},
 	"whocanask":  {"Who can ask", RenderWhoCanAskSection},
@@ -166,36 +157,59 @@ func renderPanelGroups(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callb
 	})
 
 	panelGroup(c, "Schedule", p, func() {
+		every, at := tidyUpSchedule(b)
 		upkeep := "Off"
-		if b.TidyUpOn {
-			every, at := b.TidyUpEvery, b.TidyUpAt
-			if every == "" {
-				every = "night"
-			}
-			if at == "" {
-				at = "03:00"
-			}
-			upkeep = strings.ToUpper(every[:1]) + every[1:] + " " + at
+		switch {
+		case b.Agent != "claude":
+			upkeep = "Requires Claude"
+		case d.TidyUp != nil && d.TidyUp.Running:
+			upkeep = "Running"
+		case d.TidyUp != nil && d.TidyUp.TurnedOff != "":
+			upkeep = "Stopped"
+		case b.TidyUpOn && every == "week":
+			upkeep = "Weekly"
+		case b.TidyUpOn:
+			upkeep = "Nightly"
 		}
-		panelRow(c, s, "upkeep", icons.Moon, "Memory upkeep", upkeep, p)
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(0, 12, 0, 0).Children(func() {
+			ui.Box(c).Grow(1).MinWidth(0).Children(func() {
+				panelRow(c, s, "upkeep", icons.Moon, "Memory upkeep", upkeep, p)
+			})
+			if b.Agent == "claude" && cb.OnSetTidyUp != nil {
+				on := b.TidyUpOn
+				if uikit.Switch(c.Key("panel-upkeep"), &on, p, uikit.SwitchProps{Label: "Toggle memory upkeep", Size: theme.SizeSM}) {
+					cb.OnSetTidyUp(b, on, every, at)
+				}
+			}
+		})
 		look := "Off"
 		if b.LookAroundOn {
 			look = "On"
 		}
 		panelRow(c, s, "lookaround", icons.Eye, "Look around", look, p)
-		stale := b.ItemsStale
-		if stale == "" {
-			stale = "7"
-		}
-		if stale != "never" {
-			stale += " days"
-		}
-		panelRow(c, s, "items", icons.ListTodo, "Items stale after", stale, p)
+		ui.Row(c).FillWidth().Padding(4, 12).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Icon(c, icons.ListTodo).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
+			ui.Text(c, "Items stale after").FontSize(theme.FontSM).TextColor(p.TextPrimary).Grow(1)
+			renderItemsStaleSelect(c.Key("compact"), s, b, p, cb)
+		})
 	})
 
 	panelGroup(c, "Soul and memory", p, func() {
-		panelRow(c, s, "soul", icons.Smile, "Soul", "SOUL.md", p)
-		panelRow(c, s, "memory", icons.Brain, "Memory", "MEMORY.md", p)
+		soul := "SOUL.md"
+		if f := d.HomeFiles["SOUL.md"]; f != nil && f.Err != "" {
+			soul = "Unavailable"
+		}
+		memory := ""
+		if d.MemoryTopics != nil {
+			switch n := len(d.MemoryTopics.Files); n {
+			case 1:
+				memory = "1 topic file"
+			default:
+				memory = fmt.Sprintf("%d topic files", n)
+			}
+		}
+		panelRow(c, s, "soul", icons.Smile, "Soul", soul, p)
+		panelRow(c, s, "memory", icons.Brain, "Memory", memory, p)
 	})
 
 	panelGroup(c, "Access", p, func() {
@@ -206,8 +220,8 @@ func renderPanelGroups(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callb
 		}
 		panelRow(c, s, "whocanask", icons.Users, "Who can ask", who, p)
 		panelRow(c, s, "tools", icons.Wrench, "Tools", countLabel(len(d.Tools), "none"), p)
-		panelRow(c, s, "skills", icons.BookOpen, "Skills", "", p)
-		panelRow(c, s, "sharing", icons.Share2, "Sharing", "", p)
+		panelRow(c, s, "skills", icons.BookOpen, "Skills", skillSourcesLabel(d.Skills), p)
+		panelRow(c, s, "sharing", icons.Share2, "Sharing", sharingLabel(d.Shares), p)
 	})
 
 	panelGroup(c, "Notifications", p, func() {
@@ -221,6 +235,34 @@ func renderPanelGroups(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callb
 			})
 		}
 	})
+}
+
+// skillSourcesLabel counts sources, not individual skills, as in Orca's Access overview.
+func skillSourcesLabel(scan *SkillScan) string {
+	if scan == nil || scan.Own == nil {
+		return ""
+	}
+	count := 0
+	if len(scan.Own.Skills)+len(scan.Own.AgentOnly) > 0 {
+		count++
+	}
+	for _, project := range scan.Projects {
+		if project.Status == "local" && project.ReviewStatus == "approved" {
+			count++
+		}
+	}
+	return countLabel(count, "None")
+}
+
+// A nil slice means the shares have not been loaded; an empty slice means sharing is off.
+func sharingLabel(shares []OwnedShare) string {
+	if shares == nil {
+		return ""
+	}
+	if len(shares) == 0 {
+		return "Off"
+	}
+	return "On"
 }
 
 func countLabel(n int, none string) string {

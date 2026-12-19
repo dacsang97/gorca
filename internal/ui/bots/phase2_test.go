@@ -165,7 +165,7 @@ func TestTemplateGalleryListsEntriesAndPickingFillsDraft(t *testing.T) {
 		"#4121: the retry counter is never reset, so a second outage stops retries.",
 		"What it does first", "Comes with", "pr-review-checklist",
 		"Read a diff for behaviour changes, missing tests and risky edits; cite each finding.",
-		"When you’re asked to review a pull request", "First chat", "GitHub", "Not connected",
+		"When you’re asked to review a pull request", "First chat", "GitHub", "Set up after creation",
 	} {
 		if !strings.Contains(texts, want) {
 			t.Fatalf("detail missing %q:\n%s", want, texts)
@@ -188,6 +188,9 @@ func TestTemplateGalleryListsEntriesAndPickingFillsDraft(t *testing.T) {
 	}
 	if !strings.Contains(textsOf(tester), "From template: Pull request review") {
 		t.Fatalf("dialog does not show the picked template:\n%s", textsOf(tester))
+	}
+	if strings.Contains(textsOf(tester), "Not connected") {
+		t.Fatalf("new bot displayed a connection status:\n%s", textsOf(tester))
 	}
 }
 
@@ -254,6 +257,31 @@ func TestTemplateGallerySearchCategoryUsePillAndNarrowInPlace(t *testing.T) {
 	if s.TemplateQuery != "" {
 		t.Fatalf("query after clear = %q", s.TemplateQuery)
 	}
+	// Keyboard browsing previews the next template and Enter reviews it without creating a bot.
+	if err := tester.Click("Pull request review"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if err := tester.Click("Search templates"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Key(0, ui.KeyDown)
+	tester.Frame()
+	if s.TemplateSelected != "bug-investigation" {
+		t.Fatalf("Down selected %q, want Bug investigation", s.TemplateSelected)
+	}
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	if s.TemplateOpen || !s.NewBotOpen || s.NewBot.TemplateID != "bug-investigation" {
+		t.Fatalf("Enter did not open the selected template draft: %+v", s.NewBot)
+	}
+	if err := tester.Click("Cancel"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !s.TemplateOpen || s.NewBotOpen || s.TemplateSelected != "bug-investigation" {
+		t.Fatal("cancelling review did not return to the selection")
+	}
 	// Narrow window: a row opens the detail in place, and All templates goes back.
 	narrow := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, 800, 700)
 	narrow.Frame()
@@ -294,8 +322,8 @@ func TestTemplateFromLinkBlankBotAndMascotPicker(t *testing.T) {
 	}
 	s.TemplateLinkDraft = "gorca://template/release"
 	tester.Frame()
-	if err := tester.Click("Open template"); err != nil {
-		t.Fatalf("Click(Open template): %v", err)
+	if err := tester.Click("Review draft"); err != nil {
+		t.Fatalf("Click(Review draft): %v", err)
 	}
 	tester.Frame()
 	if s.TemplateOpen || !s.NewBotOpen || s.NewBot.TemplateID != "release" || s.NewBot.Name != "Release readiness" {
@@ -310,18 +338,18 @@ func TestTemplateFromLinkBlankBotAndMascotPicker(t *testing.T) {
 	}
 	s.TemplateLinkDraft = "orca://bots/share/abc123"
 	tester.Frame()
-	if err := tester.Click("Open template"); err != nil {
-		t.Fatalf("Click(Open template): %v", err)
+	if err := tester.Click("Review draft"); err != nil {
+		t.Fatalf("Click(Review draft): %v", err)
 	}
 	tester.Frame()
-	if !s.TemplateOpen || s.TemplateLinkErr == "" || !strings.Contains(textsOf(tester), "offline") {
+	if !s.TemplateOpen || s.TemplateLinkErr == "" || !strings.Contains(textsOf(tester), "does not download Orca cloud shares") {
 		t.Fatalf("cloud share link should be refused: err=%q texts=%s", s.TemplateLinkErr, textsOf(tester))
 	}
 	// A local bot config JSON prefills name, purpose and mascot.
 	s.TemplateLinkDraft = `{"name":"Config Bot","purpose":"Checks docs.","mascot":"H1"}`
 	tester.Frame()
-	if err := tester.Click("Open template"); err != nil {
-		t.Fatalf("Click(Open template) config: %v", err)
+	if err := tester.Click("Review draft"); err != nil {
+		t.Fatalf("Click(Review draft) config: %v", err)
 	}
 	tester.Frame()
 	if s.TemplateOpen || s.NewBot.Name != "Config Bot" || s.NewBot.Purpose != "Checks docs." || s.NewBot.Avatar != "mascot:H1" || s.NewBot.TemplateID != "" {
@@ -347,12 +375,65 @@ func TestTemplateFromLinkBlankBotAndMascotPicker(t *testing.T) {
 	if !strings.Contains(textsOf(tester), "Choose a mascot") {
 		t.Fatalf("mascot picker missing:\n%s", textsOf(tester))
 	}
-	if err := tester.Click("Mascot H1"); err != nil {
-		t.Fatalf("Click(Mascot H1): %v", err)
+	// Orca's carousel: arrows step through the mascots; swatches and outfits dress the current one.
+	for range 2 {
+		if err := tester.Click("Next picture"); err != nil {
+			t.Fatalf("Click(Next picture): %v", err)
+		}
+	}
+	if err := tester.Click("Color Mint"); err != nil {
+		t.Fatalf("Click(Color Mint): %v", err)
+	}
+	if err := tester.Click("Detective"); err != nil {
+		t.Fatalf("Click(Detective): %v", err)
 	}
 	tester.Frame()
-	if s.NewBot.Avatar != "mascot:H1" {
-		t.Fatalf("avatar after mascot pick = %q", s.NewBot.Avatar)
+	if s.NewBot.Avatar != "mascot:D1" || s.NewBot.AvatarColor != "#b5e3d8" || s.NewBot.AvatarOutfit != "detective" {
+		t.Fatalf("draft after carousel = %+v", s.NewBot)
+	}
+	if texts := textsOf(tester); !strings.Contains(texts, "Mascot 3 of 19") {
+		t.Fatalf("carousel description missing:\n%s", texts)
+	}
+}
+
+func TestTemplateLinkReviewRejectsCloudAndInvalidDraftBeforeLocalImport(t *testing.T) {
+	s := phase2State()
+	s.OpenNewBot()
+	s.NewBot.Name = "Keep my draft"
+	s.OpenTemplates()
+	localImportCount := 0
+	cb := Callbacks{Palette: theme.Dark, OnImport: func() {
+		localImportCount++
+		s.OpenImport()
+	}}
+	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, 1280, 900)
+	tester.Frame()
+	if err := tester.Click("From a link"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	for _, test := range []struct{ input, message string }{
+		{"https://app.onorca.dev/bots/share/aBc123?template=release", "does not download Orca cloud shares"},
+		{"https://example.org/templates/pr-review?template=release", "isn’t a supported template reference"},
+		{`{"templateId":"release","name":"Replace draft","mascot":"UNKNOWN"}`, "Unknown mascot"},
+	} {
+		s.TemplateLinkDraft = test.input
+		tester.Frame()
+		if err := tester.Click("Review draft"); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+		if !s.TemplateFromLink || s.NewBot.Name != "Keep my draft" || s.NewBot.TemplateID != "" ||
+			localImportCount != 0 || !strings.Contains(textsOf(tester), test.message) {
+			t.Fatalf("invalid link mutated the draft or opened import: %q, draft=%+v, error=%q", test.input, s.NewBot, s.TemplateLinkErr)
+		}
+	}
+	if err := tester.Click("Import from this computer"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if localImportCount != 1 || !s.ImportOpen || s.TemplateOpen || s.NewBotOpen {
+		t.Fatal("local import did not replace the link dialog with the existing import wizard")
 	}
 }
 
@@ -586,10 +667,12 @@ func TestTemplateFilterAndCount(t *testing.T) {
 
 func TestSettingsMascotPickerSetsAvatarOnClickOnly(t *testing.T) {
 	s := phase2State()
-	s.SetBots([]Bot{{ID: "b1", Name: "Alpha", Agent: "claude", PermissionMode: "default", HomePath: "/tmp/bots/alpha"}})
+	s.SetBots([]Bot{{ID: "b1", Name: "Alpha", Agent: "claude", PermissionMode: "default", Avatar: "upload:original", HomePath: "/tmp/bots/alpha"}})
 	s.SelectedID, s.Tab = "b1", TabSettings
 	var calls []string
-	cb := Callbacks{Palette: theme.Dark, OnSetAvatar: func(b Bot, avatar string) { calls = append(calls, b.ID+"="+avatar) }}
+	cb := Callbacks{Palette: theme.Dark, OnSetAvatar: func(b Bot, avatar, color, outfit string) {
+		calls = append(calls, b.ID+"="+avatar+"/"+color+"/"+outfit)
+	}}
 	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, 1100, 3200)
 	tester.Frame()
 	if strings.Contains(textsOf(tester), "Mascot B1") || len(calls) != 0 {
@@ -599,35 +682,84 @@ func TestSettingsMascotPickerSetsAvatarOnClickOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if !strings.Contains(textsOf(tester), "Mascot B1") {
-		t.Fatalf("picker did not open:\n%s", textsOf(tester))
+	for _, move := range []string{"Next picture", "Previous picture"} {
+		if err := tester.Click(move); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
 	}
-	// Cancel leaves the bot unchanged.
-	if err := tester.Click("Cancel"); err != nil {
+	if !strings.Contains(textsOf(tester), "Your picture") || strings.Contains(textsOf(tester), "Color Mint") || len(calls) != 0 {
+		t.Fatalf("round trip did not return to the upload without a write: %v\n%s", calls, textsOf(tester))
+	}
+	for _, control := range []string{"Save picture", "Mascots", "Next picture", "Color Mint", "Detective"} {
+		if err := tester.Click(control); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+	}
+	if len(calls) != 0 {
+		t.Fatalf("preview changed saved picture: %v", calls)
+	}
+	if err := tester.Click("Save picture"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if len(calls) != 0 || strings.Contains(textsOf(tester), "Mascot B1") {
-		t.Fatalf("cancel changed state: %v", calls)
+	if len(calls) != 1 || calls[0] != "b1=mascot:A1/#b5e3d8/detective" || strings.Contains(textsOf(tester), "Choose a mascot") {
+		t.Fatalf("save did not commit the chosen look once: %v", calls)
 	}
-	if err := tester.Click("Mascots"); err != nil {
-		t.Fatal(err)
-	}
+}
+
+func TestNewBotCarouselReturnsToUnsavedUpload(t *testing.T) {
+	s := phase2State()
+	s.NewBot.AvatarBase64 = "pending-picture"
+	s.NewBotAvatar = MascotImageSource("A1")
+	s.NewBotMascotOpen = true
+	tester := ui.NewTester(func(c *ui.Context) { renderNewBotFields(c, s, theme.Dark, Callbacks{}) }, 900, 1000)
 	tester.Frame()
-	if err := tester.Click("Mascot B1"); err != nil {
-		t.Fatal(err)
+	for _, move := range []string{"Previous picture", "Next picture"} {
+		if err := tester.Click(move); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
 	}
-	tester.Frame()
-	if len(calls) != 1 || calls[0] != "b1=mascot:B1" {
-		t.Fatalf("calls = %v", calls)
+	if s.NewBot.Avatar != "" || s.NewBot.AvatarBase64 != "pending-picture" || !strings.Contains(textsOf(tester), "Picture ready") {
+		t.Fatalf("new bot lost its pending upload: %+v", s.NewBot)
 	}
-	if strings.Contains(textsOf(tester), "Mascot B1") {
-		t.Fatal("picker should close after choosing")
+}
+
+func TestMascotLookLayersWearOutfitsAndRim(t *testing.T) {
+	for _, dark := range []string{"#3a3f4b", "#1f2126"} {
+		if !IsDarkMascotColor(dark) {
+			t.Errorf("%s should be dark", dark)
+		}
 	}
-	// The saved record now renders that mascot in the Settings header.
-	s.SetBots([]Bot{{ID: "b1", Name: "Alpha", Agent: "claude", PermissionMode: "default", Avatar: "mascot:B1", HomePath: "/tmp/bots/alpha"}})
-	tester.Frame()
-	if id, ok := ParseMascotAvatar("mascot:B1"); !ok || id != "B1" {
-		t.Fatal("mascot id parse")
+	for _, light := range []string{DefaultMascotColor, "#ffffff", "#8fa3b8"} {
+		if IsDarkMascotColor(light) {
+			t.Errorf("%s should be light", light)
+		}
+	}
+	for _, size := range []bool{false, true} {
+		for _, outfit := range MascotOutfits {
+			base, rim, face, faceRect, art := mascotLook{id: "A1", color: DefaultMascotColor, outfit: outfit, large: size}.layers()
+			if base == nil || rim != nil {
+				t.Fatalf("size large=%v outfit=%s: base/rim = %v/%v", size, outfit, base, rim)
+			}
+			if art.sheet == nil || art.at == [4]float32{} || art.rect[2] <= 0 {
+				t.Fatalf("size large=%v outfit=%s: no outfit art %+v", size, outfit, art)
+			}
+			// Only the reviewer redraws the face (the eyes looking down).
+			if outfit == "reviewer" && (face == nil || faceRect == [4]float32{}) {
+				t.Fatalf("size large=%v: reviewer face missing", size)
+			}
+			if outfit != "reviewer" && face != nil {
+				t.Fatalf("size large=%v outfit=%s: unexpected face", size, outfit)
+			}
+		}
+	}
+	if _, rim, _, _, _ := (mascotLook{id: "H2", color: "#1f2126"}).layers(); rim == nil {
+		t.Fatal("dark color should draw the rim bitmap")
+	}
+	if _, _, _, _, art := (mascotLook{id: "A1", outfit: "nope"}).layers(); art.sheet != nil {
+		t.Fatal("unknown outfit should draw nothing")
 	}
 }

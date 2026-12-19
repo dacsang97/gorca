@@ -14,6 +14,9 @@ type panelCalls struct {
 	agent  []string
 	tab    []int
 	shared int
+	upkeep []string
+	stale  []string
+	open   []string
 }
 
 func panelFixture(width, height int) (*State, *panelCalls, *ui.Tester) {
@@ -31,6 +34,13 @@ func panelFixture(width, height int) (*State, *panelCalls, *ui.Tester) {
 		OnSetAgent:     func(_ Bot, agent string) { calls.agent = append(calls.agent, agent) },
 		OnTab:          func(tab int) { calls.tab = append(calls.tab, tab); s.Tab = tab },
 		OnPrepareShare: func(Bot) { calls.shared++ },
+		OnSetTidyUp: func(_ Bot, on bool, every, at string) {
+			if on {
+				calls.upkeep = append(calls.upkeep, every+" "+at)
+			}
+		},
+		OnItemsStale: func(_ Bot, value string) { calls.stale = append(calls.stale, value) },
+		OnOpenFile:   func(_ Bot, path string) { calls.open = append(calls.open, path) },
 	}
 	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, width, height)
 	tester.Frame()
@@ -51,6 +61,51 @@ func TestSettingsPanelDefaultsOpenWithGroupedRows(t *testing.T) {
 		}
 	}
 	if len(calls.pause)+len(calls.notif)+len(calls.agent) != 0 {
+		t.Fatalf("rendering wrote: %+v", calls)
+	}
+}
+
+func TestSettingsPanelAccessSummaries(t *testing.T) {
+	own := &OwnSkillsView{}
+	for _, tc := range []struct {
+		name string
+		scan *SkillScan
+		want string
+	}{
+		{"not loaded", nil, ""},
+		{"own unavailable", &SkillScan{}, ""},
+		{"empty", &SkillScan{Own: own}, "None"},
+		{"sources not skills", &SkillScan{
+			Own:      &OwnSkillsView{Skills: []SkillInfo{{Name: "one"}, {Name: "two"}}, AgentOnly: []SkillInfo{{Name: "three"}}},
+			Projects: []SkillProjectView{{Status: "local", ReviewStatus: "approved"}, {Status: "local", ReviewStatus: "needsReview"}, {Status: "remote"}, {Status: "missing"}},
+		}, "2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := skillSourcesLabel(tc.scan); got != tc.want {
+				t.Fatalf("skills summary = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		shares []OwnedShare
+		want   string
+	}{{nil, ""}, {[]OwnedShare{}, "Off"}, {[]OwnedShare{{ID: "one"}}, "On"}} {
+		if got := sharingLabel(tc.shares); got != tc.want {
+			t.Fatalf("sharing summary = %q, want %q", got, tc.want)
+		}
+	}
+
+	s, calls, tester := panelFixture(1440, 900)
+	scan := &SkillScan{Own: &OwnSkillsView{Skills: []SkillInfo{{Name: "one"}}}}
+	s.Apply(Refresh{Seq: s.Applied + 1, Bots: s.Bots, Details: map[string]*Detail{"b1": {Skills: scan}}, Shares: []OwnedShare{{ID: "share", BotID: "b1"}, {ID: "other", BotID: "b2"}}})
+	tester.Frame()
+	if got := skillSourcesLabel(s.Detail("b1").Skills); got != "1" {
+		t.Fatalf("loaded skills summary = %q", got)
+	}
+	if got := sharingLabel(s.Detail("b1").Shares); got != "On" {
+		t.Fatalf("loaded sharing summary = %q", got)
+	}
+	if len(calls.pause)+len(calls.notif)+len(calls.agent)+calls.shared != 0 {
 		t.Fatalf("rendering wrote: %+v", calls)
 	}
 }
@@ -121,6 +176,80 @@ func TestSettingsPanelDrillInAndWritesOnlyOnClick(t *testing.T) {
 	}
 }
 
+func TestSettingsPanelMemoryAndSchedule(t *testing.T) {
+	s, calls, tester := panelFixture(1440, 1300)
+	b := s.Bots[0]
+	b.ItemsStale, b.TidyUpEvery, b.TidyUpAt = "30", "week", "05:00"
+	d := &Detail{
+		MemoryTopics: &MemoryTopicFiles{Files: []string{"release.md"}, Archive: true},
+		MemoryHistory: []MemoryRow{{ID: "a", ByKind: "owner", Undoable: true},
+			{ID: "b", ByKind: "undo", ByOf: "a"}},
+		TidyUp: &TidyUpView{Last: &TidyUpSummary{Moved: 2}},
+	}
+	d.SetHomeFile("SOUL.md", "Keep releases moving.")
+	d.SetHomeFile("MEMORY.md", "- Release checklists")
+	s.Apply(Refresh{Seq: 1, Bots: []Bot{b}, Details: map[string]*Detail{b.ID: d}})
+	tester.Frame()
+	if got := textsOf(tester); !strings.Contains(got, "1 topic file") || !strings.Contains(got, "30 days") {
+		t.Fatalf("overview did not show known values:\n%s", got)
+	}
+	if len(calls.upkeep)+len(calls.stale)+len(calls.open) != 0 {
+		t.Fatalf("render produced callbacks: %+v", calls)
+	}
+	click := func(label string) {
+		t.Helper()
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+	}
+	click("Toggle memory upkeep")
+	if len(calls.upkeep) != 1 || calls.upkeep[0] != "week 05:00" {
+		t.Fatalf("upkeep did not retain schedule: %v", calls.upkeep)
+	}
+	click("Stale after")
+	click("5 days")
+	if len(calls.stale) != 1 || calls.stale[0] != "5" {
+		t.Fatalf("cannot replace legacy threshold: %v", calls.stale)
+	}
+	click("Memory upkeep settings")
+	if !strings.Contains(textsOf(tester), "2 moved") {
+		t.Fatal("persisted upkeep history missing from drill-in")
+	}
+	click("Back to settings")
+	click("Memory settings")
+	if !strings.Contains(textsOf(tester), "Release checklists") {
+		t.Fatal("refreshed memory facts not shown")
+	}
+	click("History")
+	if !strings.Contains(textsOf(tester), "Undone") {
+		t.Fatal("refreshed memory history did not reflect undo")
+	}
+	click("Open archive.md")
+	if len(calls.open) != 1 || calls.open[0] != "memory/archive.md" {
+		t.Fatalf("archive drill-in: %v", calls.open)
+	}
+	click("Back to settings")
+	click("Soul settings")
+	if !strings.Contains(textsOf(tester), "Keep releases moving.") {
+		t.Fatal("refreshed soul not shown")
+	}
+}
+
+func TestSoulRefreshPreservesIntentionalEmptyDraft(t *testing.T) {
+	d := &Detail{}
+	h := d.SetHomeFile("SOUL.md", "old")
+	editor := homeBuffer(d, "SOUL.md", h)
+	editor.Set("")
+	d.SetHomeFile("SOUL.md", "external change")
+	if editor.String() != "" || !h.Conflict || h.Base != "old" {
+		t.Fatalf("refresh discarded the blank draft: %+v", h)
+	}
+	d.SetHomeFile("SOUL.md", "")
+	if h.Conflict || h.Base != "" || h.Disk != "" {
+		t.Fatalf("confirmed empty save did not clear the conflict: %+v", h)
+	}
+}
 func TestSettingsPanelHiddenOnSettingsTabAndNarrowWindows(t *testing.T) {
 	s, calls, tester := panelFixture(1440, 900)
 	s.Tab = TabSettings

@@ -192,11 +192,12 @@ type SkillInfo struct {
 
 // SkillProjectView is one linked project and the skills found in it.
 type SkillProjectView struct {
-	RepoID    string      `json:"repoId"`
-	Name      string      `json:"name"`
-	Status    string      `json:"status"`
-	SkillsDir string      `json:"skillsDir"`
-	Skills    []SkillInfo `json:"skills"`
+	RepoID       string      `json:"repoId"`
+	Name         string      `json:"name"`
+	Status       string      `json:"status"`
+	SkillsDir    string      `json:"skillsDir"`
+	Skills       []SkillInfo `json:"skills"`
+	ReviewStatus string      `json:"reviewStatus"`
 }
 
 // OwnSkillsView is a bot's own skills and the ones left out.
@@ -209,8 +210,22 @@ type OwnSkillsView struct {
 
 // SkillScan is bots.skillProjects.scan's answer.
 type SkillScan struct {
-	Projects []SkillProjectView `json:"projects"`
-	Own      *OwnSkillsView     `json:"own"`
+	Projects  []SkillProjectView `json:"projects"`
+	Available []SkillProjectView `json:"availableProjects"`
+	Own       *OwnSkillsView     `json:"own"`
+}
+
+// SkillProjectReview is the exact skill text the owner may approve for a bot.
+type SkillProjectReview struct {
+	RepoID string `json:"repoId"`
+	Name   string `json:"name"`
+	Digest string `json:"digest"`
+	Skills []struct {
+		Path string `json:"path"`
+		Name string `json:"name"`
+		Body string `json:"body"`
+	} `json:"skills"`
+	Skipped []string `json:"skipped"`
 }
 
 // ParseSkillScan reads bots.skillProjects.scan.
@@ -332,6 +347,12 @@ func ParseToolProblems(v any) map[string]ToolProblem {
 	return out
 }
 
+// MemoryTopicFiles is a successful listing of Markdown files under memory/.
+type MemoryTopicFiles struct {
+	Files   []string
+	Archive bool
+}
+
 // HomeFile is one loaded home file (SOUL.md or MEMORY.md) with the owner's unsaved draft.
 type HomeFile struct {
 	File     string
@@ -341,27 +362,24 @@ type HomeFile struct {
 	Err      string
 	Loaded   bool
 	Conflict bool
-	BufText  string // last text read back from the editor buffer
 }
 
 // SetHomeFile records a fresh read of file from disk. When the owner has unsaved edits and the
 // disk text moved away from the draft's base, the draft is kept and Conflict is set so the UI can
 // show the file-changed notice.
 func (d *Detail) SetHomeFile(file, disk string) *HomeFile {
-	if d.HomeFiles == nil {
-		d.HomeFiles = map[string]*HomeFile{}
+	h := d.HomeFile(file)
+	buf := d.HomeBufs[file]
+	if buf != nil {
+		h.Draft = buf.String()
 	}
-	h := d.HomeFiles[file]
-	if h == nil {
-		h = &HomeFile{File: file}
-		d.HomeFiles[file] = h
-	}
-	h.Disk, h.Err, h.Loaded, h.Conflict = disk, "", true, false
-	if h.Draft == "" || h.Draft == h.Base {
+	if !h.Loaded || h.Draft == h.Base || h.Draft == disk {
 		h.Base, h.Draft = disk, disk
-	} else if disk != h.Base {
-		h.Conflict = true
+		if buf != nil && buf.String() != disk {
+			buf.Set(disk)
+		}
 	}
+	h.Disk, h.Err, h.Loaded, h.Conflict = disk, "", true, disk != h.Base
 	return h
 }
 

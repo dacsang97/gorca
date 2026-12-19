@@ -82,6 +82,10 @@ func TestMemoryAndSoulPanelsHistoryUndoAndTidyUp(t *testing.T) {
 	}
 	d.MemoryHistory = []bots.MemoryRow{{ID: "h1", At: 1000, ByKind: "bot", Undoable: true, Removed: []string{"old fact"}, Added: []string{"new fact"}}}
 	tester.Frame()
+	if got := strings.Join(tester.Texts(), "\n"); strings.Contains(got, "old fact") {
+		t.Fatal("history unfolded with auto-unfold off")
+	}
+	click("Show changes")
 	if got := strings.Join(tester.Texts(), "\n"); !strings.Contains(got, "old fact") || !strings.Contains(got, "new fact") {
 		t.Fatalf("history rows not drawn:\n%s", got)
 	}

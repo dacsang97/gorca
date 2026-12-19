@@ -1,6 +1,7 @@
 package bots
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -15,9 +16,9 @@ func TestConnectorsTabRendersCardsAndWritesOnlyOnClick(t *testing.T) {
 	s.Details = map[string]*Detail{"b1": {
 		Loaded: map[string]bool{},
 		Connectors: []ConnectorEntry{
-			{Kind: "telegram", Title: "Telegram", Instance: "123", Place: "@scout_bot", State: "on", On: true, HowToAsk: "Send @scout_bot a direct message"},
-			{Kind: "linear", Title: "Linear", Instance: "ws1", Place: "Acme", State: "off", On: false, HowToAsk: "Mention @Orca scout on an issue"},
-			{Kind: "slack", Title: "Slack", State: "error", LastError: "socket refused", On: true, HowToAsk: "Mention @scout in a channel"},
+			{Kind: "discord", Title: "Discord", Instance: "123", Place: "Acme HQ", State: "on", On: true, HowToAsk: "Mention @Scout in a channel"},
+			{Kind: "github", Title: "GitHub", Instance: "github", State: "off", On: false, HowToAsk: "Mention @orca-bots scout on an issue"},
+			{Kind: "webhooks", Title: "Webhooks", State: "error", LastError: "socket refused", On: true, HowToAsk: "Mention @scout in a channel"},
 		},
 	}}
 	var calls []string
@@ -45,7 +46,7 @@ func TestConnectorsTabRendersCardsAndWritesOnlyOnClick(t *testing.T) {
 	}, 1280, 820)
 	tester.Frame()
 	all := strings.Join(tester.Texts(), "\n")
-	for _, want := range []string{"Connectors", "Add connector", "Telegram", "@scout_bot", "How to ask: Send @scout_bot a direct message", "Linear", "Slack", "Diagnostics: socket refused", "Try it", "Remove connector"} {
+	for _, want := range []string{"Connectors", "Add connector", "Discord", "Acme HQ", "How to ask: Mention @Scout in a channel", "GitHub", "Webhooks", "Diagnostics: socket refused", "Remove connector"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("connectors tab lacks %q:\n%s", want, all)
 		}
@@ -60,12 +61,40 @@ func TestConnectorsTabRendersCardsAndWritesOnlyOnClick(t *testing.T) {
 	if len(calls) != 1 || calls[0] != "add:open" {
 		t.Fatalf("Add connector click: %v", calls)
 	}
-	if err := tester.Click("Try it"); err != nil {
-		t.Fatal(err)
+	if _, ok := tester.Find("Try it"); ok {
+		t.Fatal("instructions are still presented as a live test")
+	}
+}
+
+func connectorSetupTester(t *testing.T, kind string, cb Callbacks) (*State, *ui.Tester) {
+	t.Helper()
+	s := NewState()
+	b := Bot{ID: "b1", HostID: "host1", Name: "Scout", Agent: "claude"}
+	s.SetBots([]Bot{b})
+	s.SelectedID, s.Tab = b.ID, TabConnectors
+	s.ConnectorDrafts[ConnectorOpenKey(b, kind)] = "1"
+	cb.Palette = theme.Dark
+	tester := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, 1280, 1000)
+	tester.Frame()
+	return s, tester
+}
+
+func clickConnectorControl(t *testing.T, tester *ui.Tester, label string) {
+	t.Helper()
+	if err := tester.Click(label); err != nil {
+		t.Fatalf("%s: %v\n%s", label, err, textsOf(tester))
 	}
 	tester.Frame()
-	if len(calls) != 2 || calls[1] != "connectors.try" {
-		t.Fatalf("Try it click: %v", calls)
+}
+
+func putConnectorReply(t *testing.T, result any, body any) {
+	t.Helper()
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, result); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -73,7 +102,7 @@ func TestParseConnectorEntriesBuildsHowToAsk(t *testing.T) {
 	b := Bot{ID: "b1", Name: "Scout"}
 	entries := ParseConnectorEntries(map[string]any{"connectors": []any{
 		map[string]any{"kind": "github", "state": "on"},
-		map[string]any{"kind": "slack", "state": "off", "on": false, "place": "Acme"},
+		map[string]any{"kind": "discord", "state": "off", "on": false, "place": "Acme"},
 	}}, b)
 	if len(entries) != 2 {
 		t.Fatalf("entries: %+v", entries)
@@ -81,8 +110,8 @@ func TestParseConnectorEntriesBuildsHowToAsk(t *testing.T) {
 	if !strings.Contains(entries[0].HowToAsk, "@orca-bots scout") || entries[0].Title != "GitHub" {
 		t.Fatalf("github entry: %+v", entries[0])
 	}
-	if entries[1].On || entries[1].Title != "Slack" {
-		t.Fatalf("slack entry: %+v", entries[1])
+	if entries[1].On || entries[1].Title != "Discord" {
+		t.Fatalf("discord entry: %+v", entries[1])
 	}
 }
 

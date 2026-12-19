@@ -16,7 +16,7 @@ func TestTabConstantsMatchTabNames(t *testing.T) {
 			t.Fatalf("tab constant %d = %d", i, v)
 		}
 	}
-	want := []string{"Chat", "Chats", "Items", "Automations", "Connectors", "Approvals", "Settings"}
+	want := []string{"Home", "Chats", "Items", "Automations", "Connectors", "Approvals", "Settings"}
 	if !reflect.DeepEqual(TabNames, want) {
 		t.Fatalf("TabNames = %v, want %v", TabNames, want)
 	}

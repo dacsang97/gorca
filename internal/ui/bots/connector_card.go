@@ -20,8 +20,7 @@ func connectorStateTone(st string) uikit.Tone {
 	return uikit.ToneWarning
 }
 
-// renderConnectorCard draws one connector's card: status, diagnostics, the "How to ask" line,
-// Try it, the on/off switch, Remove and its service setup controls. All writes are click-driven.
+// renderConnectorCard draws status, instructions, and click-driven setup and management controls.
 func renderConnectorCard(c *ui.Context, s *State, b Bot, e ConnectorEntry, p theme.Palette, cb Callbacks) {
 	title := e.Title
 	if title == "" {
@@ -37,17 +36,12 @@ func renderConnectorCard(c *ui.Context, s *State, b Bot, e ConnectorEntry, p the
 			uikit.StatusBadge(c, strings.ReplaceAll(state, "_", " "), connectorStateTone(state), p)
 			ui.Box(c).Grow(1)
 			on := e.On
-			if uikit.Switch(c.Key("connector-on-"+b.ID+"-"+e.Kind), &on, p, uikit.SwitchProps{Label: "On"}) && on != e.On && cb.OnConnectorToggle != nil {
+			if state != "not_connected" && uikit.Switch(c.Key("connector-on-"+b.ID+"-"+e.Kind+"-"+e.Instance), &on, p, uikit.SwitchProps{Label: "On"}) && on != e.On && cb.OnConnectorToggle != nil {
 				cb.OnConnectorToggle(b, e.Kind, on)
 			}
 		})
-		if e.HowToAsk != "" {
-			ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "How to ask: "+e.HowToAsk).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap().Grow(1).MinWidth(0)
-				if uikit.Button(c.Key("connector-try-"+b.ID+"-"+e.Kind), "Try it", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() && cb.OnConnectorCall != nil {
-					cb.OnConnectorCall(b, "connectors.try", map[string]any{"kind": e.Kind, "howToAsk": e.HowToAsk})
-				}
-			})
+		if e.HowToAsk != "" && e.State != "not_connected" {
+			ui.Text(c, "How to ask: "+e.HowToAsk).FontSize(theme.FontSM).TextColor(p.TextSecondary).Wrap()
 		}
 		if e.Detail != "" {
 			ui.Text(c, e.Detail).FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()

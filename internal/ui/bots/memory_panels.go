@@ -1,11 +1,9 @@
 package bots
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
-	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
@@ -60,13 +58,17 @@ func renderHomeFilePanel(c *ui.Context, s *State, b Bot, file, title, caption st
 					},
 				})
 			}
-			if !h.Loaded {
-				ui.Text(c, "Not loaded yet.").FontSize(theme.FontXS).TextColor(p.TextMuted)
-				return
-			}
 			if h.Err != "" {
 				ui.Text(c, h.Err).FontSize(theme.FontXS).TextColor(p.Danger).Wrap()
 			}
+			if !h.Loaded {
+				if h.Err == "" {
+					ui.Text(c, "Not loaded yet.").FontSize(theme.FontXS).TextColor(p.TextMuted)
+				}
+				return
+			}
+			buf := homeBuffer(d, file, h)
+			h.Draft = buf.String()
 			// Preview (read) above the editor.
 			ui.Column(c).FillWidth().Padding(8, 10).Gap(2).Radius(theme.RadiusSM).Background(p.BgPanel).Border(1, p.BorderSubtle).Children(func() {
 				ui.Text(c, "Preview").FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted)
@@ -81,20 +83,15 @@ func renderHomeFilePanel(c *ui.Context, s *State, b Bot, file, title, caption st
 					ui.Text(c, line).FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
 				}
 			})
-			buf := homeBuffer(d, file, h)
-			if h.BufText != "" && buf.String() == h.BufText && buf.String() != h.Draft {
-				buf.Set(h.Draft)
-			}
 			uikit.TextAreaBuffer(c.Key("home-editor-"+b.ID+"-"+file), buf, p, uikit.TextAreaProps{Label: "Edit " + file, Height: 160})
 			h.Draft = buf.String()
-			h.BufText = h.Draft
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				state := "Saved"
 				if h.Draft != h.Disk {
 					state = "Unsaved"
 				}
 				ui.Text(c, state).FontSize(theme.FontXS).TextColor(p.TextMuted).Grow(1)
-				if uikit.Button(c.Key("home-save-"+b.ID+"-"+file), "Save "+file, p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Disabled: h.Draft == h.Disk}).Clicked() && cb.OnSaveHomeFile != nil {
+				if uikit.Button(c.Key("home-save-"+b.ID+"-"+file), "Save "+file, p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Disabled: h.Conflict || h.Draft == h.Disk}).Clicked() && cb.OnSaveHomeFile != nil {
 					cb.OnSaveHomeFile(b, file, h.Draft)
 				}
 			})
@@ -131,14 +128,16 @@ func renderMemoryPanel(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callb
 				renderMemoryHistory(c, s, b, p, cb)
 				return
 			}
+			if h.Err != "" {
+				ui.Text(c, h.Err).FontSize(theme.FontXS).TextColor(p.Danger).Wrap()
+			}
 			if !h.Loaded {
 				if uikit.Button(c.Key("memory-load-"+b.ID), "Load MEMORY.md", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() && cb.OnLoadHomeFile != nil {
 					cb.OnLoadHomeFile(b, "MEMORY.md")
 				}
-				ui.Text(c, "MEMORY.md is not loaded yet.").FontSize(theme.FontXS).TextColor(p.TextMuted)
 				return
 			}
-			facts := HomeFileLines(h.Draft)
+			facts := HomeFileLines(h.Disk)
 			if len(facts) == 0 {
 				ui.Text(c, "No facts in memory yet.").FontSize(theme.FontSM).TextColor(p.TextMuted)
 			}
@@ -165,6 +164,26 @@ func renderMemoryPanel(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callb
 			})
 		})
 	})
+	if topics := d.MemoryTopics; topics != nil {
+		uikit.SectionGroup(c, "Topic files", "", p, func() {
+			if len(topics.Files) == 0 {
+				ui.Text(c, "No topic files yet.").FontSize(theme.FontSM).TextColor(p.TextMuted).Padding(8, 12)
+			}
+			open := func(name string) {
+				uikit.SettingRow(c, name, "", nil, p, func() {
+					if uikit.Button(c.Key("memory-topic-"+name), "Open "+name, p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost}).Clicked() && cb.OnOpenFile != nil {
+						cb.OnOpenFile(b, "memory/"+name)
+					}
+				})
+			}
+			for _, name := range topics.Files {
+				open(name)
+			}
+			if topics.Archive {
+				open("archive.md")
+			}
+		})
+	}
 }
 
 func renderMemoryHistory(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
@@ -175,12 +194,28 @@ func renderMemoryHistory(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 			cb.OnMemoryHistory(b)
 		}
 	})
+	if d.MemoryHistory == nil {
+		ui.Text(c, "History not loaded.").FontSize(theme.FontSM).TextColor(p.TextMuted)
+		return
+	}
 	if len(d.MemoryHistory) == 0 {
 		ui.Text(c, "No changes yet.").FontSize(theme.FontSM).TextColor(p.TextMuted)
 		return
 	}
+	var undone map[string]bool
 	for _, row := range d.MemoryHistory {
-		row := row
+		if row.ByKind == "undo" {
+			if undone == nil {
+				undone = make(map[string]bool)
+			}
+			undone[row.ByOf] = true
+		}
+	}
+	for _, row := range d.MemoryHistory {
+		expanded, set := d.memoryExpanded[row.ID]
+		if !set {
+			expanded = b.MemoryAutoUnfold
+		}
 		ui.Column(c).FillWidth().Padding(8, 10).Gap(4).Radius(theme.RadiusSM).Background(p.BgPanel).Border(1, p.BorderSubtle).Children(func() {
 			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 				kind := row.ByKind
@@ -188,7 +223,9 @@ func renderMemoryHistory(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 					kind = "change"
 				}
 				ui.Text(c, strings.ToUpper(kind[:1])+kind[1:]+" · "+time.UnixMilli(row.At).Format("Jan 2 15:04")).FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextSecondary).Grow(1).MinWidth(0)
-				if row.Undoable {
+				if undone[row.ID] {
+					uikit.Tag(c, "Undone", p, uikit.TagProps{Tone: uikit.ToneNeutral})
+				} else if row.Undoable {
 					if uikit.Button(c.Key("memory-undo-"+b.ID+"-"+row.ID), "Undo", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() && cb.OnMemoryUndo != nil {
 						cb.OnMemoryUndo(b, row.ID)
 					}
@@ -196,6 +233,23 @@ func renderMemoryHistory(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 					uikit.Tag(c, "Not undoable", p, uikit.TagProps{Tone: uikit.ToneNeutral})
 				}
 			})
+			if len(row.Removed)+len(row.Added) == 0 {
+				return
+			}
+			label := "Show changes"
+			if expanded {
+				label = "Hide changes"
+			}
+			if uikit.Button(c.Key("memory-expand-"+b.ID+"-"+row.ID), label, p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost}).Clicked() {
+				expanded = !expanded
+				if d.memoryExpanded == nil {
+					d.memoryExpanded = make(map[string]bool)
+				}
+				d.memoryExpanded[row.ID] = expanded
+			}
+			if !expanded {
+				return
+			}
 			for _, rem := range row.Removed {
 				ui.Text(c, "− "+rem).FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
 			}
@@ -212,6 +266,10 @@ func renderSoulMemorySections(c *ui.Context, s *State, b Bot, p theme.Palette, c
 	renderHomeFilePanel(c, s, b, "SOUL.md", "SOUL", "Who "+b.Name+" is. Saving records the change in its home.", p, cb)
 	renderMemoryPanel(c, s, b, p, cb)
 	renderTidyUpSection(c, s, b, p, cb)
+	renderMemoryHistorySettings(c, b, p, cb)
+}
+
+func renderMemoryHistorySettings(c *ui.Context, b Bot, p theme.Palette, cb Callbacks) {
 	unfold := b.MemoryAutoUnfold
 	uikit.SectionGroup(c, "Memory history display", "", p, func() {
 		uikit.SettingRow(c, "Auto-unfold changes", "Show new memory history changes expanded in the bot's settings.", nil, p, func() {
@@ -220,6 +278,4 @@ func renderSoulMemorySections(c *ui.Context, s *State, b Bot, p theme.Palette, c
 			}
 		})
 	})
-	_ = fmt.Sprint
-	_ = icons.Info
 }

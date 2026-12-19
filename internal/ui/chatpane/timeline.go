@@ -40,7 +40,7 @@ type Callbacks struct {
 	// OnHandToBot, when bots are enabled, offers handing this chat's workspace over to a bot.
 	OnHandToBot func(sessionID, worktreeID string)
 	// AssistantName, RenderAssistantAvatar and Placeholder style a bot's Home Chat: its name,
-	// mascot avatar in the header and turn rows, and Orca's composer placeholder.
+	// mascot avatar in turn rows, and Orca's composer placeholder. The bot page owns the header.
 	AssistantName         string
 	Placeholder           string
 	RenderAssistantAvatar func(c *ui.Context, size float32)
@@ -61,31 +61,27 @@ func Render(c *ui.Context, s *SessionState, cb Callbacks) {
 	items := s.SnapshotItems()
 
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		uikit.Toolbar(c, p, func() {
-			agentLabel := s.AgentID
-			if cb.AssistantName != "" {
-				agentLabel = cb.AssistantName
-			}
-			if agentLabel == "" {
-				agentLabel = "Agent"
-			}
-			if cb.RenderAssistantAvatar != nil {
-				cb.RenderAssistantAvatar(c, 18)
-			} else {
-				icons.RenderAgent(c, s.AgentID, 15, p.TextSecondary)
-			}
-			ui.Text(c, agentLabel).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
-			if s.Model != "" {
-				uikit.Tag(c, s.Model, p, uikit.TagProps{Tone: uikit.ToneNeutral})
-			}
-			ui.Box(c).FillWidth()
-			if s.Running {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					uikit.AgentStatus(c, state.UrgencyWorking, false, p)
-					ui.Text(c, "Streaming").FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.UrgencyWorking).SingleLine()
-				})
-			}
-		})
+		if cb.AssistantName == "" {
+			uikit.Toolbar(c, p, func() {
+				agentLabel := s.AgentID
+				if agentLabel == "" {
+					agentLabel = "Agent"
+				}
+				if cb.RenderAssistantAvatar != nil {
+					cb.RenderAssistantAvatar(c, 18)
+				} else {
+					icons.RenderAgent(c, s.AgentID, 15, p.TextSecondary)
+				}
+				ui.Text(c, agentLabel).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
+				if s.Model != "" {
+					uikit.Tag(c, s.Model, p, uikit.TagProps{Tone: uikit.ToneNeutral})
+				}
+				ui.Box(c).FillWidth()
+				if s.Running {
+					renderStreamingStatus(c, p)
+				}
+			})
+		}
 
 		if len(items) == 0 {
 			ui.Box(c).Fill().Children(func() {
@@ -99,6 +95,13 @@ func Render(c *ui.Context, s *SessionState, cb Callbacks) {
 		}
 
 		renderComposer(c, s, cb)
+	})
+}
+
+func renderStreamingStatus(c *ui.Context, p theme.Palette) {
+	ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+		uikit.AgentStatus(c, state.UrgencyWorking, false, p)
+		ui.Text(c, "Streaming").FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).TextColor(p.UrgencyWorking).SingleLine()
 	})
 }
 

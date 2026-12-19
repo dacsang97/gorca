@@ -9,24 +9,30 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const tidyUpOn = false
-
-// renderTidyUpSection draws memory upkeep: on/off, nightly/weekly/off mode, run after time,
-// Tidy now, the last run's review with its skipped lines and Undo, and the turned-off note.
-func renderTidyUpSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	d := s.Detail(b.ID)
-	view := d.TidyUp
-	every := b.TidyUpEvery
-	at := b.TidyUpAt
+func tidyUpSchedule(b Bot) (every, at string) {
+	every, at = b.TidyUpEvery, b.TidyUpAt
 	if every == "" {
 		every = "night"
 	}
 	if at == "" {
 		at = "03:00"
 	}
+	return every, at
+}
+
+// renderTidyUpSection draws memory upkeep: on/off, nightly/weekly/off mode, run after time,
+// Tidy now, the last run's review with its skipped lines and Undo, and the turned-off note.
+func renderTidyUpSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+	d := s.Detail(b.ID)
+	view := d.TidyUp
+	every, at := tidyUpSchedule(b)
 	on := b.TidyUpOn
 	uikit.SectionGroup(c, "Memory upkeep", "Moves old or detailed lines out of MEMORY.md into memory/archive.md or topic files (you can undo it).", p, func() {
 		ui.Column(c).FillWidth().Padding(12, 14).Gap(8).Background(p.BgSurface).Children(func() {
+			if b.Agent != "claude" {
+				ui.Text(c, "Memory upkeep requires Claude.").FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
+				return
+			}
 			uikit.SettingRow(c, "Nightly tidy-up", tidyUpDetail(on, every, at), nil, p, func() {
 				if uikit.Switch(c.Key("tidyup-"+b.ID), &on, p, uikit.SwitchProps{Label: "Toggle nightly tidy-up"}) && cb.OnSetTidyUp != nil {
 					cb.OnSetTidyUp(b, on, every, at)
@@ -75,8 +81,8 @@ func renderTidyUpSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 						ui.Text(c, "Skipped: "+skip).FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
 					}
 				})
-			} else {
-				ui.Text(c, "Not yet. The first runs after new chats.").FontSize(theme.FontXS).TextColor(p.TextMuted)
+			} else if view != nil {
+				ui.Text(c, "No completed runs yet.").FontSize(theme.FontXS).TextColor(p.TextMuted)
 			}
 		})
 	})

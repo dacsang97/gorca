@@ -9,7 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// renderBotHome is the Home Chat tab: its identity/origin header, paused banner, bot-turned-off
+// renderBotHome is the Home Chat tab: its conversation toolbar, paused banner, bot-turned-off
 // line, usage-limit/stop marks, cancelled waits, failed-run Send again cards, the new-bot first
 // screen when there are no chats yet, and finally the chat pane itself.
 func renderBotHome(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
@@ -47,19 +47,20 @@ func renderBotHome(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks
 	})
 }
 
-// renderHomeHeader is Home Chat's identity strip: picture, name, origin, and Resume.
+// The page header already identifies the bot; this toolbar is for its Home conversation.
 func renderHomeHeader(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	ui.Row(c).FillWidth().Shrink(0).Padding(8, 16).Gap(8).AlignItems(ui.Center).Background(p.BgChrome).Children(func() {
-		renderBotAvatar(c, s, b, 24, p)
-		ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, b.Name).FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
-			uikit.Tag(c, "Home Chat", p, uikit.TagProps{Tone: uikit.ToneNeutral, Round: true})
-		})
+	ui.Row(c).FillWidth().Shrink(0).Padding(4, 16).Gap(8).AlignItems(ui.Center).Background(p.BgChrome).Children(func() {
+		ui.Text(c, "Home Chat").FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
 		ui.Box(c).Grow(1)
-		if b.Paused {
-			uikit.StatusBadge(c, "Paused", uikit.ToneWarning, p)
-		} else {
-			uikit.StatusBadge(c, "Running", uikit.ToneSuccess, p)
+		if !b.Paused && b.ChatSessionID != "" {
+			for _, ch := range s.Detail(b.ID).ChatTree.Chats {
+				if ch.ChatID == b.ChatSessionID {
+					if live := ChatLiveLabel(ch); live != "" {
+						ui.Text(c, live).FontSize(theme.FontXS).TextColor(p.TextSecondary).SingleLine()
+					}
+					break
+				}
+			}
 		}
 		if uikit.Button(c.Key("home-reset-"+b.ID), "Reset chat", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() && cb.OnResetChat != nil {
 			cb.OnResetChat(b)

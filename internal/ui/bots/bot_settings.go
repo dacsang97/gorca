@@ -10,7 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var staleDays = []string{"3", "7", "14", "30", "never"}
+var staleDays = [...]string{"3", "5", "7", "14", "never"}
 
 // renderSettings draws one bot's Settings tab: General (name, purpose, picture, agent, model,
 // paused), Notifications, Permissions, Memory (SOUL/MEMORY editors and previews, history/undo,
@@ -63,42 +63,31 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 					cb.OnSetPurpose(b, strings.TrimSpace(s.PurposeDraft))
 				}
 			})
+			draft := s.settingsPicture
+			if draft != nil && (draft.botID != b.ID || draft.original != b.Avatar) {
+				s.settingsPicture, draft = nil, nil
+			}
 			uikit.SettingRow(c, "Picture", "Pick a mascot, or upload a PNG, JPEG or WebP picture (up to 2 MB); GOrca crops it square.", nil, p, func() {
 				renderBotAvatar(c, s, b, 32, p)
 				mascotLabel := "Mascots"
-				if s.SettingsMascotOpen {
+				if draft != nil {
 					mascotLabel = "Cancel"
 				}
 				if uikit.Button(c.Key("bot-avatar-mascots"), mascotLabel, p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
-					s.SettingsMascotOpen = !s.SettingsMascotOpen
+					if draft == nil {
+						draft = &settingsPictureDraft{botID: b.ID, original: b.Avatar, avatar: b.Avatar, color: b.AvatarColor, outfit: b.AvatarOutfit}
+						s.settingsPicture = draft
+					} else {
+						s.settingsPicture, draft = nil, nil
+					}
 				}
 				if uikit.Button(c.Key("bot-avatar-upload"), "Upload picture", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() && cb.OnUploadAvatar != nil {
+					s.settingsPicture, draft = nil, nil
 					cb.OnUploadAvatar(b)
 				}
 			})
-			if s.SettingsMascotOpen {
-				ui.Row(c).FillWidth().Gap(6).Wrap().AlignItems(ui.Center).Padding(4, 0).Children(func() {
-					for _, id := range PickableMascotIDs {
-						id := id
-						selected := b.Avatar == "mascot:"+id
-						btn := ui.ButtonBase(c.Key("bot-mascot-"+id)).Size(36, 36).Radius(8).
-							Label("Mascot " + id).Cursor(ui.CursorPointer)
-						if selected {
-							btn.Border(2, p.Accent).Padding(2)
-						}
-						btn.Children(func() {
-							if !renderMascotTile(c, id, 32, 7, p) {
-								ui.Icon(c, icons.Bot).Size(18, 18).TextColor(p.TextMuted)
-							}
-						})
-						if btn.Clicked() {
-							s.SettingsMascotOpen = false
-							if !selected && cb.OnSetAvatar != nil {
-								cb.OnSetAvatar(b, "mascot:"+id)
-							}
-						}
-					}
-				})
+			if draft != nil {
+				renderSettingsPicture(c, s, b, draft, p, cb)
 			}
 		})
 		renderAgentSection(c, s, b, p, cb)
@@ -107,6 +96,38 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 		renderNotificationsSection(c, s, b, p, cb)
 		renderItemsSection(c, s, b, p, cb)
 		renderSettingsTail(c, s, b, p, cb)
+	})
+}
+
+type settingsPictureDraft struct {
+	botID, original, avatar, color, outfit string
+}
+
+func renderSettingsPicture(c *ui.Context, s *State, b Bot, draft *settingsPictureDraft, p theme.Palette, cb Callbacks) {
+	custom := ""
+	if id, ok := ParseMascotAvatar(b.Avatar); !ok || indexOfMascot(id) < 0 {
+		custom = b.Avatar
+	}
+	save := func() {
+		s.settingsPicture = nil
+		if _, ok := ParseMascotAvatar(draft.avatar); ok && cb.OnSetAvatar != nil &&
+			(draft.avatar != b.Avatar || draft.color != b.AvatarColor || draft.outfit != b.AvatarOutfit) {
+			cb.OnSetAvatar(b, draft.avatar, draft.color, draft.outfit)
+		}
+	}
+	ui.Column(c).FillWidth().Padding(8, 10).Radius(theme.RadiusMD).Background(p.BgSurface).
+		Border(1, p.BorderSubtle).Gap(8).Children(func() {
+		ui.Text(c, "Choose a mascot").FontSize(theme.FontXS).FontWeight(theme.WeightMedium).TextColor(p.TextMuted)
+		renderMascotCarousel(c, p, mascotCarouselProps{
+			keyPrefix: "bot-mascot", avatar: draft.avatar, custom: s.Avatars[b.ID], customValue: custom,
+			color: draft.color, outfit: draft.outfit,
+			choose:      func(avatar string) { draft.avatar = avatar },
+			setLook:     func(color, outfit string) { draft.color, draft.outfit = color, outfit },
+			pickCurrent: save,
+		})
+		if uikit.Button(c.Key("bot-picture-save"), "Save picture", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
+			save()
+		}
 	})
 }
 
@@ -209,17 +230,54 @@ func renderComputerSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb C
 // renderItemsSection is the Items group (stale-after days).
 func renderItemsSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	uikit.SectionGroup(c, "Items", "", p, func() {
-		stale := slices.Index(staleDays, b.ItemsStale)
-		if stale < 0 {
-			stale = 0
-		}
-		uikit.SettingRow(c, "Stale after (days)", "A planned item nobody touched for this long is marked stale.", nil, p, func() {
-			uikit.Segmented(c.Key("items-stale"), &stale, staleDays, p, uikit.SegmentedProps{Size: theme.SizeSM})
+		uikit.SettingRow(c, "Stale after", "A planned item nobody touched for this long is marked stale.", nil, p, func() {
+			renderItemsStaleSelect(c.Key("full"), s, b, p, cb)
 		})
-		if slices.Contains(staleDays, b.ItemsStale) && staleDays[stale] != b.ItemsStale && cb.OnItemsStale != nil {
-			cb.OnItemsStale(b, staleDays[stale])
-		}
 	})
+}
+
+func staleAfterLabel(value string) string {
+	switch value {
+	case "never":
+		return "Never"
+	case "1":
+		return "1 day"
+	default:
+		return value + " days"
+	}
+}
+
+func renderItemsStaleSelect(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
+	stale := b.ItemsStale
+	if stale == "" {
+		stale = "7"
+	}
+	open := s.itemsStaleMenu == b.ID
+	trigger := uikit.Button(c.Key("items-stale"), staleAfterLabel(stale), p, uikit.ButtonProps{
+		Label: "Stale after", TrailingIcon: icons.ChevronDown, Size: theme.SizeSM, Disabled: cb.OnItemsStale == nil,
+	})
+	if trigger.Clicked() {
+		open = !open
+	}
+	ui.PopoverBase(c, trigger, &open, func(pop ui.Element) {
+		uikit.StyleMenuPopup(pop, 126, p)
+		pop.Children(func() {
+			for _, value := range staleDays {
+				props := uikit.ButtonProps{Variant: btnVariant(value == stale), Size: theme.SizeSM, Block: true}
+				if uikit.Button(c.Key(value), staleAfterLabel(value), p, props).Clicked() {
+					open = false
+					if value != stale && cb.OnItemsStale != nil {
+						cb.OnItemsStale(b, value)
+					}
+				}
+			}
+		})
+	})
+	if open {
+		s.itemsStaleMenu = b.ID
+	} else {
+		s.itemsStaleMenu = ""
+	}
 }
 
 // renderSettingsTail is the rest of the Settings tab: memory, tools, skills, connectors, look
@@ -250,7 +308,7 @@ func renderSettingsConnectorsSection(c *ui.Context, s *State, b Bot, p theme.Pal
 		}
 		for _, e := range d.Connectors {
 			e := e
-			renderConnectorCard(c, s, b, e, p, cb)
+			renderConnectorCard(c.Key(e.Kind+":"+e.Instance), s, b, e, p, cb)
 		}
 	})
 }

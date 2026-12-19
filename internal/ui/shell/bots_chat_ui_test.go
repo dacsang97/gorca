@@ -73,6 +73,31 @@ func TestLoadChatsTabFillsDetailAndIsIdempotent(t *testing.T) {
 	}
 }
 
+func TestEmbeddedBotChatKeepsLiveControlsWithoutRepeatingIdentity(t *testing.T) {
+	sess := chatpane.NewSessionState("sess_home", "wt", "claude")
+	sess.Model = "test-model"
+	sess.Running = true
+	var canceled string
+	cb := chatpane.Callbacks{
+		Palette:       theme.Dark,
+		AssistantName: "Preview Bot",
+		OnCancel:      func(sessionID string) { canceled = sessionID },
+	}
+	tester := ui.NewTester(func(c *ui.Context) { chatpane.Render(c, sess, cb) }, 900, 800)
+	tester.Frame()
+	got := strings.Join(tester.Texts(), "\n")
+	if strings.Contains(got, "Preview Bot") || !strings.Contains(got, "test-model") || !strings.Contains(got, "Streaming") {
+		t.Fatalf("embedded chat repeated its identity or lost session status:\n%s", got)
+	}
+	if err := tester.Click("Cancel"); err != nil {
+		t.Fatalf("Click(Cancel): %v", err)
+	}
+	tester.Frame()
+	if canceled != "sess_home" {
+		t.Fatalf("cancel called for %q", canceled)
+	}
+}
+
 func TestBotMentionProviderAndComposerSelectsBot(t *testing.T) {
 	var mu sync.Mutex
 	opened := ""
