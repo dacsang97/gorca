@@ -1,7 +1,6 @@
 package sidebar
 
 import (
-	"runtime"
 	"slices"
 
 	"github.com/dacsang97/gorca/internal/state"
@@ -30,12 +29,7 @@ func renderSearchRow(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 			Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Cursor(ui.CursorText).Transition(theme.FieldTransition)
 		var input ui.Element
 		field.Children(func() {
-			// macOS keeps the brand mark here: its title bar holds no wordmark.
-			if logo := icons.BrandLogo(); runtime.GOOS == "darwin" && logo != nil {
-				ui.Image(c, logo).Size(16, 16).Shrink(0)
-			} else {
-				ui.Icon(c, icons.Search).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-			}
+			ui.Icon(c, icons.Search).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
 			input = ui.TextInputBase(c, query).Grow(1).MinWidth(0).FocusRing(false).
 				FontSize(theme.FontSM).TextColor(p.TextPrimary).
 				Placeholder("Search").PlaceholderColor(p.TextPlaceholder).
