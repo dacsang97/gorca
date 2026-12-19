@@ -145,3 +145,17 @@ func TestSplitTreeSwitchWorkspaceIsolatesTabsAndSplits(t *testing.T) {
 		t.Fatalf("expected wt-a terminal h-a restored, got %+v", l.AllPanes()[0].Tabs)
 	}
 }
+
+func TestLeaveWorkspacePreservesParkedPanes(t *testing.T) {
+	l := NewDefaultLayout()
+	l.SwitchWorkspace("one")
+	root := l.Root
+	l.LeaveWorkspace()
+	if l.ActiveWorkspaceID != "" || l.Root == root || len(l.Root.Tabs) != 0 {
+		t.Fatal("removed workspace remained on screen")
+	}
+	l.SwitchWorkspace("one")
+	if l.Root != root {
+		t.Fatal("restore lost its parked panes")
+	}
+}

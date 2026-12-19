@@ -279,7 +279,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	}
 	advEndpoint := "ws://" + net.JoinHostPort(advHost, strconv.Itoa(wsPort))
 
-	cliLauncherPath, err := PrepareProfileCLILauncher(root, opts.OrcaCLIBinary)
+	cliLauncherPath, err := prepareProfileCLI(root, opts.OrcaCLIBinary, opts.NSDev)
 	if err != nil {
 		return fmt.Errorf("%w: prepare profile CLI launcher: %v", ErrConfiguration, err)
 	}
@@ -766,6 +766,8 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out, rpcErr = s.dispatchResourceManager(ctx, req)
 	case "gorca.resources.worktrees", "gorca.resources.removeWorktree":
 		out, rpcErr = s.dispatchResourceWorktrees(ctx, req)
+	case "gorca.window.attach", "gorca.window.reply":
+		out, rpcErr = s.desktopReply(req)
 	case "gorca.sessionTabs.publishLayout":
 		out, rpcErr = s.catalog.dispatchTabsCtx(ctx, req)
 	case "gorca.browserHost.attach",
@@ -873,7 +875,7 @@ func (s *runtimeServer) resolveRelayExecutable() (string, error) {
 	if s.orcadBinary != "" {
 		return s.orcadBinary, nil
 	}
-	if envBin := strings.TrimSpace(os.Getenv("GORCA_ORCAD_BIN")); envBin != "" {
+	if envBin := strings.TrimSpace(orcad.DaemonBinaryOverride()); envBin != "" {
 		return envBin, nil
 	}
 	return os.Executable()
@@ -950,6 +952,17 @@ func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, p
 }
 
 func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError) {
+	if strings.HasPrefix(req.Method, "window.") || req.Method == "desktop.openMobilePairing" {
+		if principal != nil {
+			return nil, rpcError("forbidden", "Window ownership RPCs are restricted to local callers")
+		}
+		switch req.Method {
+		case "window.list", "window.focus", "desktop.openMobilePairing":
+			return s.desktopWindow(ctx, req)
+		default:
+			return nil, rpcError("unsupported_capability", "This desktop only supports the main window")
+		}
+	}
 	if req.Method == "status.get" {
 		return s.buildRuntimeStatus(principal, req.Params), nil
 	}
@@ -992,6 +1005,25 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		out, rpcErr, _ := s.catalog.dispatchWorkspaceExtras(ctx, req)
 		if rpcErr == nil {
 			result := out.(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
+			var source struct {
+				CLI *struct{} `json:"cliProvenanceRequest"`
+			}
+			_ = json.Unmarshal(req.Params, &source)
+			creator := &orcarpc.WorkspaceProvenance{Kind: "host"}
+			if principal != nil && principal.DeviceID != "" {
+				creator = &orcarpc.WorkspaceProvenance{Kind: "paired-device", DeviceID: principal.DeviceID}
+			}
+			fields := map[string]json.RawMessage{"creatorProvenance": mustJSON(creator)}
+			result.CreatorProvenance = creator
+			if source.CLI != nil {
+				result.CLIProvenance = &orcarpc.WorkspaceProvenance{Kind: "created-by-cli", CreatedAt: time.Now().UnixMilli()}
+				fields["cliProvenance"] = mustJSON(result.CLIProvenance)
+			}
+			if _, metaErr := s.catalog.patchWorkspace(ctx, result.ID, fields, true); metaErr != nil {
+				out.(map[string]any)["provenanceError"] = metaErr
+			} else {
+				out.(map[string]any)["worktree"] = result
+			}
 			s.emitWorktreesChanged(result.RepoID)
 			if launched, launchErr := s.launchCreatedWorktreeAgent(ctx, req.Params, result); launchErr != nil {
 				out.(map[string]any)["agentLaunchError"] = launchErr
@@ -1064,6 +1096,9 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 	if out, rpcErr, handled := s.dispatchRemainingDomains(ctx, principal, req); handled {
 		return out, rpcErr
 	}
+	if _, known := referenceRPCDelta[req.Method]; known {
+		return nil, rpcError("unsupported_capability", req.Method+" is unavailable on this host")
+	}
 	return nil, rpcError("method_not_found", "Unknown method: "+req.Method)
 }
 
@@ -1112,7 +1147,23 @@ func rpcError(code, message string) *orcarpc.RPCError {
 	return &orcarpc.RPCError{Code: code, Message: message}
 }
 
+// PrepareDevProfile validates or creates the profile before the dev launcher
+// opens its log. Only an empty directory or known startup logs may precede the marker.
+func PrepareDevProfile(root, source string) (string, error) {
+	if err := orcad.CheckDevProfile(root); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
+		return "", fmt.Errorf("create profile parent: %w", err)
+	}
+	return prepareCandidateRoot(root, source, true)
+}
+
 func candidateRoot(root, source string) (string, error) {
+	return prepareCandidateRoot(root, source, false)
+}
+
+func prepareCandidateRoot(root, source string, dev bool) (string, error) {
 	if root == "" {
 		return "", errors.New("orcad: candidate profile path is required")
 	}
@@ -1147,6 +1198,23 @@ func candidateRoot(root, source string) (string, error) {
 	created := false
 	if _, statErr := os.Lstat(root); errors.Is(statErr, os.ErrNotExist) {
 		created = true
+	}
+	if dev && !created {
+		_, markerErr := os.Lstat(filepath.Join(root, ".gorca-go-orcad"))
+		if errors.Is(markerErr, os.ErrNotExist) {
+			// Older cold launches could create only these logs before the daemon started.
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				return "", err
+			}
+			for _, entry := range entries {
+				name := strings.TrimSuffix(entry.Name(), ".1")
+				if !entry.Type().IsRegular() || (name != orcad.OrcadLogFile && name != orcad.DesktopLogFile) {
+					return "", errors.New("unrecognized dev profile contents; choose an empty GORCA_DEV_PROFILE")
+				}
+			}
+			created = true
+		}
 	}
 	if err := orcad.EnsurePrivateDir(root); err != nil {
 		return "", err

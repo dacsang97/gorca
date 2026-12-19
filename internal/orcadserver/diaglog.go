@@ -71,7 +71,7 @@ func (s *runtimeServer) watchProcessStalls(ctx context.Context) {
 // rpcWaitsByDesign reports methods that hold their reply on purpose (streams and waits), so
 // their duration says nothing about lag.
 func rpcWaitsByDesign(method string) bool {
-	if baselineRPCCatalog[method].Stream {
+	if meta, _ := rpcMetadata(method); meta.Stream {
 		return true
 	}
 	return strings.HasSuffix(strings.ToLower(method), "wait")

@@ -213,8 +213,8 @@ func TestRejectExplicitlyEmptyCLIInputs(t *testing.T) {
 		{[]string{"open-url", "--url", "https://example.com"}, "worktree", "workspace-1", "browser.openUrl"},
 		{[]string{"terminal", "send", "--enter"}, "text", "echo hello", "terminal.send"},
 		{[]string{"browser", "tab", "close"}, "index", "1", "browser.tabClose"},
-		{[]string{"jira", "assignee", "clear", "ORCA-1"}, "site", "example.atlassian.net", "jira.assigneeClear"},
-		{[]string{"linear", "create"}, "workspace", "example", "linear.create"},
+		{[]string{"jira", "assignee", "clear", "ORCA-1"}, "site", "example.atlassian.net", "jira.updateIssue"},
+		{[]string{"linear", "create"}, "workspace", "example", "linear.issueCreate"},
 		{[]string{"emulator", "kill"}, "device", "device-1", "emulator.kill"},
 		{[]string{"emulator", "kill"}, "emulator", "device-1", "emulator.kill"},
 		{[]string{"emulator", "kill"}, "worktree", "workspace-1", "emulator.kill"},
@@ -338,7 +338,7 @@ func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 
 	// Offline `status --json` vs human `status`
 	tmpProfile := t.TempDir()
-	t.Setenv("ORCA_USER_DATA_PATH", tmpProfile)
+	t.Setenv("GORCA_PROFILE", tmpProfile)
 	{
 		var out, errBuf bytes.Buffer
 		if code := Run(context.Background(), []string{"status", "--json"}, ".", nil, &out, &errBuf); code != 0 {
@@ -543,6 +543,67 @@ func TestBrowserMouseButtonValidation(t *testing.T) {
 			} else if err != nil {
 				t.Errorf("%q: unexpected error: %v", argv, err)
 			}
+		}
+	}
+}
+
+func TestAgentContextRunsOffline(t *testing.T) {
+	t.Setenv("GORCA_PROFILE", t.TempDir())
+	var out, stderr bytes.Buffer
+	if code := Run(t.Context(), []string{"agent-context", "--json"}, ".", nil, &out, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	var schema struct {
+		SchemaVersion, CommandCount int
+		Commands                    []struct {
+			Command     string
+			Path, Flags []string
+		}
+	}
+	if json.Unmarshal(out.Bytes(), &schema) != nil || schema.SchemaVersion != 1 || schema.CommandCount != len(schema.Commands) {
+		t.Fatal("invalid agent-context schema")
+	}
+	visible := map[string]bool{}
+	for _, spec := range effectiveCommandSpecs() {
+		if !spec.Hidden {
+			visible[strings.Join(spec.Path, " ")] = true
+		}
+	}
+	seen := map[string]bool{}
+	for _, spec := range schema.Commands {
+		if !visible[spec.Command] || seen[spec.Command] || spec.Command != strings.Join(spec.Path, " ") {
+			t.Errorf("invalid command %q", spec.Command)
+		}
+		seen[spec.Command] = true
+	}
+	if !seen["project setups"] || !seen["worktree current"] {
+		t.Fatal("missing project discovery")
+	}
+}
+
+func TestTerminalCloseScope(t *testing.T) {
+	t.Setenv("ORCA_WORKTREE_ID", "ambient")
+	specs := effectiveCommandSpecs()
+	for _, tc := range []struct{ args, method string }{
+		{"--all", ""}, {"--all --worktree id:example --tab", ""}, {"--worktree id:example", ""}, {"--all --worktree id:example", "terminal.closeAll"}, {"--terminal term_example --tab", "terminal.closeTab"},
+	} {
+		parsed := ParseArgs(strings.Fields("terminal close "+tc.args), specs)
+		method, _, _, err := mapCLICommandToRPC("terminal close", parsed, ".", nil)
+		if method != tc.method || (err == nil) != (tc.method != "") {
+			t.Fatalf("%s: %s %v", tc.args, method, err)
+		}
+	}
+}
+
+func TestAgentWaitExitStatus(t *testing.T) {
+	for _, tc := range []struct {
+		status string
+		code   int
+	}{{"done", 0}, {"timed_out", 2}, {"unproven", 1}, {"refused", 1}, {"fenced", 1}} {
+		raw, _ := json.Marshal(map[string]string{"status": tc.status})
+		var out bytes.Buffer
+		if got := writeCLIResult(&out, "agent.wait", "runtime", raw, true); got != tc.code {
+			t.Errorf("%s exit %d, want %d", tc.status, got, tc.code)
 		}
 	}
 }

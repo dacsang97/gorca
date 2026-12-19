@@ -8,7 +8,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $GorcaDir = (Resolve-Path (Join-Path $ScriptDir "..")).Path
 Set-Location $GorcaDir
 
-Write-Host "==> Staging windows-amd64 Go orcad"
+Write-Host "==> Staging windows-amd64 Go gorcad"
 & go run .\scripts\stage-native-orcad.go -target windows-amd64
 if ($LASTEXITCODE -ne 0) { throw "stage-native-orcad.go failed" }
 
@@ -30,7 +30,7 @@ if ($badFiles) {
 }
 
 $env:GOFLAGS = ""
-$StagedWinBundle = Join-Path $TargetDist "windows-amd64\orcad-payload"
+$StagedWinBundle = Join-Path $TargetDist "windows-amd64\gorcad-payload"
 Write-Host "==> Verifying packaged Windows bundle manifest & PE headers at $StagedWinBundle"
 & go run .\scripts\verify-packaged-bundle.go -bundle-dir $StagedWinBundle
 if ($LASTEXITCODE -ne 0) { throw "verify-packaged-bundle.go failed" }

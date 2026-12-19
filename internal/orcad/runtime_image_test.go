@@ -8,7 +8,7 @@ import (
 
 func TestRuntimeImageSurvivesBundleReplacement(t *testing.T) {
 	profile := t.TempDir()
-	source := filepath.Join(t.TempDir(), "orcad.exe")
+	source := filepath.Join(t.TempDir(), "gorcad.exe")
 	write := func(path, contents string) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(contents), 0o700); err != nil {
@@ -47,6 +47,17 @@ func TestRuntimeImageSurvivesBundleReplacement(t *testing.T) {
 	if reused := stage(newDigest); reused != newImage {
 		t.Fatalf("same release staged to a different path: %s", reused)
 	}
+	legacy := filepath.Join(filepath.Dir(old), "orcad.exe")
+	if err := os.Rename(old, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := verifiedRuntimeImage(profile, oldDigest, "gorcad.exe"); err != nil || got != legacy {
+		t.Fatalf("resolve pre-rename runtime: %s, %v", got, err)
+	}
+	write(legacy, "corrupted legacy release")
+	if _, err := verifiedRuntimeImage(profile, oldDigest, "gorcad.exe"); err == nil {
+		t.Fatal("rollback accepted a corrupted legacy runtime")
+	}
 	write(newImage, "corrupted cached release")
 	if _, err := stageRuntimeImage(profile, source, newDigest); err == nil {
 		t.Fatal("staging reused a corrupted executable")
@@ -67,10 +78,10 @@ func TestStagedRuntimeRestartActivatesConPTYAssets(t *testing.T) {
 		}
 		return d
 	}
-	runtimeDigest := write(filepath.Join(src, "orcad.exe"), "runtime")
+	runtimeDigest := write(filepath.Join(src, "gorcad.exe"), "runtime")
 	dllDigest := write(filepath.Join(src, "conpty.dll"), "dll")
 	ocDigest := write(filepath.Join(src, "OpenConsole.exe"), "openconsole")
-	staged, err := stageRuntimeImage(profile, filepath.Join(src, "orcad.exe"), runtimeDigest)
+	staged, err := stageRuntimeImage(profile, filepath.Join(src, "gorcad.exe"), runtimeDigest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +123,7 @@ func TestStagedRuntimeRestartActivatesConPTYAssets(t *testing.T) {
 
 func TestActivateRuntimeImageKeepsStablePathAcrossUpdates(t *testing.T) {
 	profile := t.TempDir()
-	source := filepath.Join(t.TempDir(), "orcad")
+	source := filepath.Join(t.TempDir(), "gorcad")
 	write := func(contents string) string {
 		t.Helper()
 		if err := os.WriteFile(source, []byte(contents), 0o700); err != nil {
@@ -134,7 +145,7 @@ func TestActivateRuntimeImageKeepsStablePathAcrossUpdates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantPath := filepath.Join(profile, runtimeImageDir, runtimeImageCurrentDir, "orcad")
+	wantPath := filepath.Join(profile, runtimeImageDir, runtimeImageCurrentDir, "gorcad")
 	if active1 != wantPath {
 		t.Fatalf("active path = %q, want %q", active1, wantPath)
 	}
@@ -163,7 +174,7 @@ func TestActivateRuntimeImageKeepsStablePathAcrossUpdates(t *testing.T) {
 	if got := RuntimeImageDigest(profile, active2); got != d2 {
 		t.Fatalf("RuntimeImageDigest(release-2) = %q, want %q", got, d2)
 	}
-	if _, err := verifiedRuntimeImage(profile, d1, "orcad"); err != nil {
+	if _, err := verifiedRuntimeImage(profile, d1, "gorcad"); err != nil {
 		t.Fatalf("previous staged image lost after activation: %v", err)
 	}
 

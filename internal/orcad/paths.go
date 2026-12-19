@@ -72,15 +72,6 @@ func ReadMirroredPairedPortForwards(candidateRoot string) (json.RawMessage, erro
 	return json.RawMessage(raw), nil
 }
 
-// DevRuntimeProfile is shared by both children of ns dev. It is separate
-// from the profile used by standalone MyGo dev and packaged GOrca.
-func DevRuntimeProfile() (string, error) {
-	if dir := strings.TrimSpace(os.Getenv("GORCA_GO_ORCAD_PROFILE")); dir != "" {
-		return filepath.Abs(dir)
-	}
-	return DefaultDevRuntimeProfile()
-}
-
 // RuntimeTransport describes a transport entry inside orca-runtime.json.
 type RuntimeTransport struct {
 	Kind     string `json:"kind"` // "unix" | "named-pipe" | "websocket"
@@ -364,13 +355,13 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targ
 		ext = ".exe"
 	}
 	reqBins := []string{
-		"orcad" + ext,
-		"orca" + ext,
+		"gorcad" + ext,
+		"gorca" + ext,
 		"orca-terminal-host" + ext,
 		"orca-sidecar" + ext,
 	}
 	if runtimeOnly {
-		if _, _, cliErr := LstatRegularNoSymlink(absDir, "orca"+ext); cliErr == nil {
+		if _, _, cliErr := LstatRegularNoSymlink(absDir, "gorca"+ext); cliErr == nil {
 			reqBins = reqBins[:2]
 		} else {
 			reqBins = reqBins[:1]
@@ -512,8 +503,8 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targ
 
 	return NativeOrcadBundle{
 		Dir:                absDir,
-		OrcadBinary:        filepath.Join(absDir, "orcad"+ext),
-		OrcaCLIBinary:      filepath.Join(absDir, "orca"+ext),
+		OrcadBinary:        filepath.Join(absDir, "gorcad"+ext),
+		OrcaCLIBinary:      filepath.Join(absDir, "gorca"+ext),
 		ConPTYDir:          conptyDir,
 		PtyHostBinary:      filepath.Join(absDir, "orca-terminal-host"+ext),
 		WatcherBinary:      filepath.Join(absDir, "orca-sidecar"+ext),
@@ -530,7 +521,7 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targ
 // across `GORCA_ORCAD_BIN`, `searchDirs`, executable Resources, or workspace `resources/<os>-<arch>/`.
 func ResolveBundledNativeOrcad(requireManifest bool, searchDirs ...string) (NativeOrcadBundle, error) {
 	if !requireManifest {
-		if envBin := strings.TrimSpace(os.Getenv("GORCA_ORCAD_BIN")); envBin != "" {
+		if envBin := strings.TrimSpace(DaemonBinaryOverride()); envBin != "" {
 			return VerifyNativeOrcadBundle(filepath.Dir(envBin), false)
 		}
 	}
@@ -554,7 +545,7 @@ func ResolveBundledNativeOrcad(requireManifest bool, searchDirs ...string) (Nati
 		if strings.TrimSpace(base) == "" {
 			continue
 		}
-		for _, sub := range []string{"orcad", "orcad-go", "."} {
+		for _, sub := range []string{"gorcad", "orcad", "orcad-go", "."} {
 			candDir := filepath.Join(base, sub)
 			if st, err := os.Stat(candDir); err != nil || !st.IsDir() {
 				continue
@@ -749,10 +740,7 @@ func ProductionRuntimeProfile() (string, error) {
 	return filepath.Join(cfg, "GOrca", "orcad-profile"), nil
 }
 
-// DefaultDevRuntimeProfile is the `ns dev` Orcad profile when no
-// GORCA_GO_ORCAD_PROFILE override is set. Terminals of a packaged GOrca carry
-// that variable for their own profile, so callers that target the dev build
-// from such a terminal use this path rather than DevRuntimeProfile.
+// DefaultDevRuntimeProfile keeps the original dev data across upgrades.
 func DefaultDevRuntimeProfile() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {

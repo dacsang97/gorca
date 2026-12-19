@@ -8,7 +8,7 @@ cd "$GORCA_DIR"
 SIGN_ID="${GORCA_MACOS_SIGN_ID:--}"
 OUT_DIR="${GORCA_DIST_DIR:-}"
 
-echo "==> Staging darwin-arm64 Go orcad"
+echo "==> Staging darwin-arm64 Go gorcad"
 go run ./scripts/stage-native-orcad.go -target darwin-arm64
 
 echo "==> Building GOrca macOS ARM (.app + .dmg) with CGO_ENABLED=0 and -tags mygo_noinspector (WebView enabled)"
@@ -26,12 +26,12 @@ if find "$TARGET_DIST" \( -name "node" -o -name "bun" -o -name "orcad.js" -o -na
   exit 1
 fi
 
-APP_BUNDLE_ORCAD="$TARGET_DIST/darwin-arm64/GOrca.app/Contents/Resources/orcad"
+APP_BUNDLE_ORCAD="$TARGET_DIST/darwin-arm64/GOrca.app/Contents/Resources/gorcad"
 for candidate in \
-  "$TARGET_DIST/darwin-arm64/GOrca.app/Contents/Resources/orcad" \
-  "$TARGET_DIST/GOrca.app/Contents/Resources/orcad" \
-  "$TARGET_DIST/darwin-arm64/Gorca.app/Contents/Resources/orcad" \
-  "$TARGET_DIST/Gorca.app/Contents/Resources/orcad"; do
+  "$TARGET_DIST/darwin-arm64/GOrca.app/Contents/Resources/gorcad" \
+  "$TARGET_DIST/GOrca.app/Contents/Resources/gorcad" \
+  "$TARGET_DIST/darwin-arm64/Gorca.app/Contents/Resources/gorcad" \
+  "$TARGET_DIST/Gorca.app/Contents/Resources/gorcad"; do
   if [[ -d "$candidate" ]]; then
     APP_BUNDLE_ORCAD="$candidate"
     break

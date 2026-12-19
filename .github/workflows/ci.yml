@@ -57,11 +57,11 @@ jobs:
         run: |
           set -eu
           if [ "$GOOS" != linux ]; then
-            go build -tags=mygo_noinspector -o /dev/null ./cmd/gorca
-            go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca
+            go build -tags=mygo_noinspector -o /dev/null ./cmd/gorca-desktop
+            go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca-desktop
           fi
-          go build -tags="$ORCAD_DIET_TAGS" -ldflags="-s -w" -o /dev/null ./cmd/orcad
-          go build -ldflags="-s -w" -o /dev/null ./cmd/orca
+          go build -tags="$ORCAD_DIET_TAGS" -ldflags="-s -w" -o /dev/null ./cmd/gorcad
+          go build -ldflags="-s -w" -o /dev/null ./cmd/gorca
 
       - name: Build scripts & validate packaging scripts syntax
         if: matrix.goos == 'linux'
@@ -113,9 +113,9 @@ jobs:
         env:
           CGO_ENABLED: '0'
           GORCA_TEST_RUST_PTY_BIN: native
-          GORCA_TEST_GO_ORCAD_BIN: ${{ runner.temp }}/orcad
+          GORCA_TEST_GO_ORCAD_BIN: ${{ runner.temp }}/gorcad
         run: |
-          go build -o "$GORCA_TEST_GO_ORCAD_BIN" ./cmd/orcad
+          go build -o "$GORCA_TEST_GO_ORCAD_BIN" ./cmd/gorcad
           go test -count=1 -tags=mygo_nowebview -run '^TestWorkspaceSleepWakeNative$' -v ./internal/orcadserver
 
       - name: Save Go cache for every branch and tag

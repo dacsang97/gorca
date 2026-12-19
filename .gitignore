@@ -8,6 +8,10 @@ dist/
 *.dmg
 *.app/
 /gorca
+/gorca-desktop
+/gorcad
+/gorca-dev
+/gorcad-dev
 /orcad
 /orca
 /spike

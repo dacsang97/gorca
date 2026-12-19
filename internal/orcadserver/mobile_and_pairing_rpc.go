@@ -1145,6 +1145,10 @@ func (s *runtimeServer) buildRuntimeStatus(principal *paired.Principal, rawParam
 
 	platform := statusPlatformName()
 	machine, _ := os.Hostname()
+	var configured string
+	if json.Unmarshal(s.readSettingsMap(context.Background())["machineName"], &configured) == nil && strings.TrimSpace(configured) != "" {
+		machine = strings.TrimSpace(configured)
+	}
 
 	liveLeaves := 0
 	if s.terminal != nil && s.terminal.host != nil {

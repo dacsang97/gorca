@@ -148,6 +148,50 @@ func TestExplorerDiscardsStaleDirectoryReplies(t *testing.T) {
 	}
 }
 
+func TestExplorerKeepsParentTreeWhenActiveChildChanges(t *testing.T) {
+	ts := NewTreeState()
+	if changed := ts.ConfigureWorkspaceScope(nil, "parent-main", "parent", "/work", "child-a"); !changed {
+		t.Fatal("initial parent scope was not installed")
+	}
+	ts.LoadDirectory("parent-main", "", false, func() ([]orcarpc.DirEntry, error) {
+		return []orcarpc.DirEntry{{Name: "child-a", IsDir: true}, {Name: "child-b", IsDir: true}}, nil
+	}, nil)
+	if changed := ts.ConfigureWorkspaceScope(nil, "parent-main", "parent", "/work", "child-b"); changed {
+		t.Fatal("switching active child reset the parent explorer scope")
+	}
+	if ts.CurrentWorktreeID() != "parent-main" || ts.ActiveFolder() != "child-b" {
+		t.Fatalf("scope = %q, active folder = %q", ts.CurrentWorktreeID(), ts.ActiveFolder())
+	}
+	if got := ts.view().root.entries; len(got) != 2 {
+		t.Fatalf("parent directory cache was discarded: %+v", got)
+	}
+}
+
+func TestExplorerFencesSameWorktreeAcrossClients(t *testing.T) {
+	ts := NewTreeState()
+	first, second := &orcarpc.Client{}, &orcarpc.Client{}
+	ts.ConfigureWorkspaceScope(first, "same-id", "first host", "/first", "")
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ts.LoadDirectory("same-id", "", false, func() ([]orcarpc.DirEntry, error) {
+			close(started)
+			<-release
+			return []orcarpc.DirEntry{{Name: "private.txt"}}, nil
+		}, nil)
+	}()
+	<-started
+	ts.ConfigureWorkspaceScope(second, "same-id", "second host", "/second", "")
+	ts.LoadDirectory("same-id", "", false, func() ([]orcarpc.DirEntry, error) {
+		return []orcarpc.DirEntry{{Name: "public.txt"}}, nil
+	}, nil)
+	close(release)
+	<-done
+	if got := ts.view().root.entries; len(got) != 1 || got[0].path != "public.txt" {
+		t.Fatalf("old client populated the current host tree: %+v", got)
+	}
+}
+
 func TestExplorerCreateFolderFromToolbar(t *testing.T) {
 	ts := NewTreeState()
 	ts.ResetForWorktree("wt-1", "work", "/work")

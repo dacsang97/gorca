@@ -55,14 +55,20 @@ func (c *Client) StatusGet(ctx context.Context) (*StatusResult, error) {
 }
 
 type RepoInfo struct {
-	ID              string `json:"id"`
-	Name            string `json:"name,omitempty"`
-	DisplayName     string `json:"displayName"`
-	Path            string `json:"path"`
-	Kind            string `json:"kind,omitempty"`
-	ExecutionHostID string `json:"executionHostId,omitempty"`
-	ConnectionID    string `json:"connectionId,omitempty"`
-	HostLabel       string `json:"hostLabel,omitempty"`
+	WorktreeBaseRef            string `json:"worktreeBaseRef,omitempty"`
+	ExternalWorktreeVisibility string `json:"externalWorktreeVisibility,omitempty"`
+	BrowserProfileID           string `json:"browserProfileId,omitempty"`
+	HiddenAt                   *int64 `json:"hiddenAt,omitempty"`
+	ProjectGroupID             string `json:"projectGroupId,omitempty"`
+	ProjectGroupOrder          int    `json:"projectGroupOrder,omitempty"`
+	ID                         string `json:"id"`
+	Name                       string `json:"name,omitempty"`
+	DisplayName                string `json:"displayName"`
+	Path                       string `json:"path"`
+	Kind                       string `json:"kind,omitempty"`
+	ExecutionHostID            string `json:"executionHostId,omitempty"`
+	ConnectionID               string `json:"connectionId,omitempty"`
+	HostLabel                  string `json:"hostLabel,omitempty"`
 	// BadgeColor is Orca's persisted project color (#rrggbb), synced with the profile.
 	BadgeColor string `json:"badgeColor,omitempty"`
 }
@@ -81,25 +87,40 @@ func (r RepoInfo) DerivedHostKind() string {
 	return deriveHostKind(r.ExecutionHostID, r.ConnectionID, r.Path)
 }
 
+type WorkspaceProvenance struct {
+	Kind      string `json:"kind"`
+	DeviceID  string `json:"deviceId,omitempty"`
+	CreatedAt int64  `json:"createdAt,omitempty"`
+}
+
 type WorktreeInfo struct {
-	ID                  string          `json:"id"`
-	RepoID              string          `json:"repoId"`
-	RepoName            string          `json:"repoName,omitempty"`
-	Name                string          `json:"name,omitempty"`
-	DisplayName         string          `json:"displayName"`
-	Branch              string          `json:"branch"`
-	Path                string          `json:"path"`
-	HostID              string          `json:"hostId,omitempty"`
-	HostKind            string          `json:"hostKind,omitempty"` // fallback if populated
-	ParentWorktreeID    string          `json:"parentWorktreeId,omitempty"`
-	IsMainWorktree      bool            `json:"isMainWorktree"`
-	Archived            bool            `json:"archived,omitempty"`
-	IsArchived          bool            `json:"isArchived"`
-	IsPinned            bool            `json:"isPinned,omitempty"`
-	CreatedByAutomation bool            `json:"createdByAutomation,omitempty"`
-	AutomationID        string          `json:"automationId,omitempty"`
-	Active              bool            `json:"active,omitempty"`
-	DiffComments        json.RawMessage `json:"diffComments,omitempty"`
+	Comment              string               `json:"comment,omitempty"`
+	PRState              string               `json:"prState,omitempty"`
+	Head                 string               `json:"head,omitempty"`
+	Sleeping             bool                 `json:"sleeping,omitempty"`
+	CreatorProvenance    *WorkspaceProvenance `json:"creatorProvenance,omitempty"`
+	CLIProvenance        *WorkspaceProvenance `json:"cliProvenance,omitempty"`
+	AutomationProvenance *WorkspaceProvenance `json:"automationProvenance,omitempty"`
+	LastActivityAt       int64                `json:"lastActivityAt,omitempty"`
+	WorkspaceStatus      string               `json:"workspaceStatus,omitempty"`
+	ID                   string               `json:"id"`
+	RepoID               string               `json:"repoId"`
+	RepoName             string               `json:"repoName,omitempty"`
+	Name                 string               `json:"name,omitempty"`
+	DisplayName          string               `json:"displayName"`
+	Branch               string               `json:"branch"`
+	Path                 string               `json:"path"`
+	HostID               string               `json:"hostId,omitempty"`
+	HostKind             string               `json:"hostKind,omitempty"` // fallback if populated
+	ParentWorktreeID     string               `json:"parentWorktreeId,omitempty"`
+	IsMainWorktree       bool                 `json:"isMainWorktree"`
+	Archived             bool                 `json:"archived,omitempty"`
+	IsArchived           bool                 `json:"isArchived"`
+	IsPinned             bool                 `json:"isPinned,omitempty"`
+	CreatedByAutomation  bool                 `json:"createdByAutomation,omitempty"`
+	AutomationID         string               `json:"automationId,omitempty"`
+	Active               bool                 `json:"active,omitempty"`
+	DiffComments         json.RawMessage      `json:"diffComments,omitempty"`
 }
 
 func (w WorktreeInfo) Label() string {
@@ -283,6 +304,37 @@ func (c *Client) WorkspaceCreate(ctx context.Context, repoID, name, baseBranch s
 
 func (c *Client) WorktreeRemove(ctx context.Context, worktreeID string, force bool) error {
 	return c.Call(ctx, "worktree.rm", map[string]any{"worktree": WorktreeSelector(worktreeID), "force": force}, nil)
+}
+
+// UpdateWorkspace applies a sidebar edit to the backing workspace record.
+func (c *Client) UpdateWorkspace(ctx context.Context, id, field string, value any) error {
+	switch field {
+	case "isPinned", "isArchived", "workspaceStatus":
+	default:
+		return errors.New("unsupported workspace edit")
+	}
+	if folder, ok := strings.CutPrefix(strings.TrimPrefix(id, "id:"), "folder:"); ok {
+		var result struct {
+			Folder json.RawMessage `json:"folderWorkspace"`
+		}
+		if err := c.Call(ctx, "folderWorkspace.update", map[string]any{
+			"folderWorkspaceId": folder, "requireUniqueId": true, "updates": map[string]any{field: value},
+		}, &result); err != nil {
+			return err
+		}
+		if len(result.Folder) == 0 || string(result.Folder) == "null" {
+			return errors.New("folder workspace not found")
+		}
+		return nil
+	}
+	if field == "isArchived" {
+		archived, ok := value.(bool)
+		if !ok {
+			return errors.New("invalid archive flag")
+		}
+		return c.WorktreeArchive(ctx, id, archived)
+	}
+	return c.Call(ctx, "worktree.set", map[string]any{"worktree": WorktreeSelector(id), field: value}, nil)
 }
 
 func (c *Client) WorktreeArchive(ctx context.Context, worktreeID string, archived bool) error {

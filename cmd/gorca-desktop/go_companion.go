@@ -13,9 +13,9 @@ func findGoCompanionBundle() (orcad.NativeOrcadBundle, error) {
 	if err != nil {
 		return orcad.NativeOrcadBundle{}, err
 	}
-	dir := "orcad"
+	dir := "gorcad"
 	if runtime.GOOS == "windows" {
-		dir = "orcad-payload"
+		dir = "gorcad-payload"
 	}
 	return orcad.VerifyPackagedOrcad(filepath.Join(resources, dir))
 }

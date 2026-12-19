@@ -17,15 +17,17 @@ const (
 )
 
 type Props struct {
-	ActiveSection        string
-	SidebarCollapsed     bool
-	AutomationsAttention bool
-	PairedMobiles        int
-	Palette              theme.Palette
-	OnSelectWorkspaces   func()
-	OnSelectAutomations  func()
-	OnOpenPairing        func()
-	OnOpenSettings       func()
+	ActiveSection                     string
+	ActivityActive, ActivityAttention bool
+	OnSelectActivity                  func()
+	SidebarCollapsed                  bool
+	AutomationsAttention              bool
+	PairedMobiles                     int
+	Palette                           theme.Palette
+	OnSelectWorkspaces                func()
+	OnSelectAutomations               func()
+	OnOpenPairing                     func()
+	OnOpenSettings                    func()
 }
 
 // HandleWorkspacesClick computes the next section and `SidebarCollapsed` state when the user clicks
@@ -69,7 +71,7 @@ func Render(c *ui.Context, props Props) {
 
 				ui.Column(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 					wsTip := "Workspaces"
-					if active == SectionWorkspaces {
+					if active == SectionWorkspaces && !props.ActivityActive {
 						if props.SidebarCollapsed {
 							wsTip = "Workspaces · Expand sidebar (⌘B)"
 						} else {
@@ -82,11 +84,19 @@ func Render(c *ui.Context, props Props) {
 						Title:        "Workspaces",
 						Tooltip:      wsTip,
 						TooltipRight: true,
-						Active:       active == SectionWorkspaces,
+						Active:       active == SectionWorkspaces && !props.ActivityActive,
 					}).Clicked() && props.OnSelectWorkspaces != nil {
 						props.OnSelectWorkspaces()
 					}
 
+					activity := uikit.ActionIconProps{BoxSize: theme.ControlMD, GlyphSize: 15, Title: "Activity", TooltipRight: true, Active: props.ActivityActive && active == SectionWorkspaces}
+					if props.ActivityAttention {
+						activity.Dot = p.Warning
+						activity.Tooltip = "Activity · Needs attention"
+					}
+					if uikit.ActionIcon(c.Key("rail-activity"), icons.Bell, p, activity).Clicked() && props.OnSelectActivity != nil {
+						props.OnSelectActivity()
+					}
 					autoProps := uikit.ActionIconProps{
 						BoxSize:      theme.ControlMD,
 						GlyphSize:    15,

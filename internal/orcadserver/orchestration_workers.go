@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -89,6 +90,13 @@ func workerLaunchCommand(agent, model string, env map[string]string) (command, s
 		parts = append(parts, `"$`+workerPromptEnv+`"`)
 	}
 	return strings.Join(parts, " "), shell, env, nil
+}
+
+func (s *runtimeServer) cliCommandName() string {
+	if strings.TrimSuffix(filepath.Base(s.cliLauncher), ".exe") == "gorca-dev" {
+		return "gorca-dev"
+	}
+	return "gorca"
 }
 
 // buildWorkerBrief is the preamble Orca gives a dispatched terminal worker,
@@ -192,7 +200,7 @@ type workerStartParams struct {
 
 // resolveWorkerWorktree picks the workspace a worker runs in, creating a Git
 // worktree for new-child and new-top-level. New worktrees reach the sidebar
-// through the same event as `orca worktree create`.
+// through the same event as `gorca worktree create`.
 func (s *runtimeServer) resolveWorkerWorktree(ctx context.Context, p workerStartParams, title string) (orcarpc.WorktreeInfo, bool, *orcarpc.RPCError) {
 	sel := strings.TrimSpace(p.Worktree)
 	switch sel {
@@ -213,13 +221,13 @@ func (s *runtimeServer) resolveWorkerWorktree(ctx context.Context, p workerStart
 			}
 		}
 		if repo == "" {
-			return orcarpc.WorktreeInfo{}, false, rpcError("invalid_argument", sel+" needs --repo id:<repoId> (see `orca repo list --json`)")
+			return orcarpc.WorktreeInfo{}, false, rpcError("invalid_argument", sel+" needs --repo id:<repoId> (see `gorca repo list --json`)")
 		}
 		params := map[string]any{"repo": repo, "name": workerWorktreeName(p.Name, title)}
 		if p.BaseBranch != "" {
 			params["baseBranch"] = p.BaseBranch
 		}
-		out, rpcErr := s.dispatch(ctx, nil, localRequest("worktree.create", params)) // Same path as `orca worktree create`, so the sidebar hears about it.
+		out, rpcErr := s.dispatch(ctx, nil, localRequest("worktree.create", params)) // Same path as `gorca worktree create`, so the sidebar hears about it.
 		if rpcErr != nil {
 			return orcarpc.WorktreeInfo{}, false, rpcErr
 		}
@@ -287,7 +295,7 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	h.saveLocked()
 	h.mu.Unlock()
 
-	brief := buildWorkerBrief("orca", taskID, dispatchID, spec, coordinator != "")
+	brief := buildWorkerBrief(s.cliCommandName(), taskID, dispatchID, spec, coordinator != "")
 	command, shell, env, rpcErr := workerLaunchCommand(agent, p.Model, map[string]string{workerPromptEnv: brief})
 	if rpcErr != nil {
 		return nil, rpcErr
@@ -334,7 +342,7 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 		Type string `json:"type"`
 	}{Type: "agentOrchestrationChanged"})
 	if coordinator == "" {
-		receipt["note"] = "This shell is not a GOrca terminal, so nothing can wake you: read results with `orca orchestration check`."
+		receipt["note"] = "This shell is not a GOrca terminal, so nothing can wake you: read results with `" + s.cliCommandName() + " orchestration check`."
 	}
 	return receipt, nil
 }

@@ -28,7 +28,7 @@ func TestGOrcaBuildDeltaFixture(t *testing.T) {
 	http.DefaultTransport = transport
 	t.Cleanup(func() { http.DefaultTransport = previous })
 
-	payload := filepath.Join(root, "app", "resources", "windows-amd64", "orcad-payload")
+	payload := filepath.Join(root, "app", "resources", "windows-amd64", "gorcad-payload")
 	if err := os.MkdirAll(payload, 0o700); err != nil {
 		t.Fatal(err)
 	}

@@ -15,7 +15,7 @@ import (
 
 const GorcaWindowsFirewallRulePrefix = "Gorca Native Orcad"
 
-// WindowsFirewallRuleSpec describes a Private/Domain-scoped inbound TCP rule bound to Go `orcad.exe`.
+// WindowsFirewallRuleSpec describes a Private/Domain-scoped inbound TCP rule bound to Go `gorcad.exe`.
 type WindowsFirewallRuleSpec struct {
 	RuleName    string   `json:"ruleName"`
 	ProgramPath string   `json:"programPath"`
@@ -24,14 +24,14 @@ type WindowsFirewallRuleSpec struct {
 }
 
 // BuildWindowsPrivateFirewallRuleSpec builds a strictly Private+Domain-scoped inbound TCP rule
-// bound to the exact native Go `orcad.exe` executable and WebSocket port (never `public` or `Orca.exe`).
+// bound to the exact native Go `gorcad.exe` executable and WebSocket port (never `public` or `Orca.exe`).
 func BuildWindowsPrivateFirewallRuleSpec(exePath string, port int) (WindowsFirewallRuleSpec, error) {
 	if strings.TrimSpace(exePath) == "" || !filepath.IsAbs(exePath) {
-		return WindowsFirewallRuleSpec{}, errors.New("orcad/firewall: absolute Go orcad.exe path is required")
+		return WindowsFirewallRuleSpec{}, errors.New("orcad/firewall: absolute Go gorcad.exe path is required")
 	}
 	cleanExe := filepath.Clean(exePath)
-	if !strings.EqualFold(filepath.Base(cleanExe), "orcad.exe") {
-		return WindowsFirewallRuleSpec{}, fmt.Errorf("orcad/firewall: firewall rule must bind strictly to Go orcad.exe, got %s", cleanExe)
+	if !strings.EqualFold(filepath.Base(cleanExe), "gorcad.exe") {
+		return WindowsFirewallRuleSpec{}, fmt.Errorf("orcad/firewall: firewall rule must bind strictly to Go gorcad.exe, got %s", cleanExe)
 	}
 	if port <= 0 || port > 65535 {
 		return WindowsFirewallRuleSpec{}, fmt.Errorf("orcad/firewall: invalid TCP port %d", port)
@@ -60,7 +60,7 @@ func NetshAddFirewallRuleArgs(spec WindowsFirewallRuleSpec) []string {
 	}
 }
 
-// EnsureWindowsPrivateFirewallRule ensures a Private/Domain-scoped inbound rule exists for Go `orcad.exe` + `port`.
+// EnsureWindowsPrivateFirewallRule ensures a Private/Domain-scoped inbound rule exists for Go `gorcad.exe` + `port`.
 func EnsureWindowsPrivateFirewallRule(ctx context.Context, exePath string, port int) (WindowsFirewallRuleSpec, error) {
 	spec, err := BuildWindowsPrivateFirewallRuleSpec(exePath, port)
 	if err != nil {

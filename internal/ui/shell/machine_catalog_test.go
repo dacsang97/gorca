@@ -105,3 +105,16 @@ func TestActiveAgentJumpCancelsPendingRemoteSwitch(t *testing.T) {
 		t.Fatalf("latest click must keep local terminal selected, pending=%q selected=%q", pending, handle)
 	}
 }
+
+func TestProjectCheckoutPrefersExactLocationOverSiblingAndSharedSession(t *testing.T) {
+	rows := []state.Worktree{
+		{ID: "p::/repo-other", RepoID: "p", Path: "/repo-other"},
+		{ID: "p::/repo::workspace:session", RepoID: "p", Path: "/repo"},
+		{ID: "p::/repo", RepoID: "p", Path: "/repo", IsMain: true},
+	}
+	for path, want := range map[string]string{"/repo": "p::/repo", "/repo-other": "p::/repo-other", "/alias": "p::/repo"} {
+		if wt := projectCheckout(rows, "p", path); wt.ID != want {
+			t.Fatalf("open %s selected %s", path, wt.ID)
+		}
+	}
+}

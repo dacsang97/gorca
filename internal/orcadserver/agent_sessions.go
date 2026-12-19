@@ -318,27 +318,28 @@ type journalCursor struct {
 }
 
 type agentRenderItem struct {
-	ID             string          `json:"id"`
-	TurnID         string          `json:"turnId,omitempty"`
-	Kind           string          `json:"kind"` // "user" | "assistant" | "reasoning" | "tool" | "subagent" | "approval" | "question"
-	Role           string          `json:"role,omitempty"`
-	Title          string          `json:"title,omitempty"`
-	Text           string          `json:"text,omitempty"`
-	Streaming      bool            `json:"streaming,omitempty"`
-	ToolName       string          `json:"toolName,omitempty"`
-	ToolStatus     string          `json:"toolStatus,omitempty"`
-	ToolInput      string          `json:"toolInput,omitempty"`
-	ToolOutput     string          `json:"toolOutput,omitempty"`
-	DiffFilePath   string          `json:"diffFilePath,omitempty"`
-	DiffOld        string          `json:"diffOld,omitempty"`
-	DiffNew        string          `json:"diffNew,omitempty"`
-	SubAgentID     string          `json:"subAgentId,omitempty"`
-	SubAgentStatus string          `json:"subAgentStatus,omitempty"`
-	RequestID      string          `json:"requestId,omitempty"`
-	Revision       int             `json:"revision,omitempty"`
-	Options        []string        `json:"options,omitempty"`
-	Questions      json.RawMessage `json:"questions,omitempty"`
-	Resolution     string          `json:"resolution,omitempty"`
+	SendReceipt    *agentChatAdmission `json:"sendReceipt,omitempty"`
+	ID             string              `json:"id"`
+	TurnID         string              `json:"turnId,omitempty"`
+	Kind           string              `json:"kind"` // "user" | "assistant" | "reasoning" | "tool" | "subagent" | "approval" | "question"
+	Role           string              `json:"role,omitempty"`
+	Title          string              `json:"title,omitempty"`
+	Text           string              `json:"text,omitempty"`
+	Streaming      bool                `json:"streaming,omitempty"`
+	ToolName       string              `json:"toolName,omitempty"`
+	ToolStatus     string              `json:"toolStatus,omitempty"`
+	ToolInput      string              `json:"toolInput,omitempty"`
+	ToolOutput     string              `json:"toolOutput,omitempty"`
+	DiffFilePath   string              `json:"diffFilePath,omitempty"`
+	DiffOld        string              `json:"diffOld,omitempty"`
+	DiffNew        string              `json:"diffNew,omitempty"`
+	SubAgentID     string              `json:"subAgentId,omitempty"`
+	SubAgentStatus string              `json:"subAgentStatus,omitempty"`
+	RequestID      string              `json:"requestId,omitempty"`
+	Revision       int                 `json:"revision,omitempty"`
+	Options        []string            `json:"options,omitempty"`
+	Questions      json.RawMessage     `json:"questions,omitempty"`
+	Resolution     string              `json:"resolution,omitempty"`
 }
 
 type pendingPromptState struct {
@@ -2416,6 +2417,10 @@ func rejectClaudeResetPrompt(agent, text string) *orcarpc.RPCError {
 }
 
 func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string) (map[string]any, *orcarpc.RPCError) {
+	return m.submitTurnWithReceipt(ctx, sessionID, rawBody, msgID, false)
+}
+
+func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string, trackSend bool) (map[string]any, *orcarpc.RPCError) {
 	if !isValidSafeIdentifier(sessionID) {
 		return nil, rpcError("invalid_argument", "Invalid sessionId")
 	}
@@ -2457,6 +2462,10 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 		Kind:   "user",
 		Role:   "user",
 		Text:   text,
+	}
+	if trackSend {
+		hash := sha256.Sum256([]byte(text))
+		userItem.SendReceipt = &agentChatAdmission{SessionID: sessionID, OperationID: msgID, Fingerprint: hex.EncodeToString(hash[:]), Epoch: rec.Epoch, Fence: rec.Fence}
 	}
 	asstID := "asst_" + turnU[:12]
 	asstItem := &agentRenderItem{
@@ -2520,13 +2529,18 @@ func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, 
 		return nil, rpcError("runtime_error", err.Error())
 	}
 
-	return map[string]any{
+	result := map[string]any{
 		"clientMessageId": msgID,
 		"submission": map[string]any{
 			"messageId": msgID,
 			"turnId":    turnID,
 		},
-	}, nil
+	}
+	if userItem.SendReceipt != nil {
+		result["status"] = "accepted"
+		result["receipt"] = map[string]any{"v": 1, "kind": "chat", "orcaSessionId": sessionID, "requestId": msgID, "delivery": "admitted_submitted", "chat": userItem.SendReceipt}
+	}
+	return result, nil
 }
 
 func (m *agentSessionManager) spawnAndSendTurnViaRelay(
@@ -4320,57 +4334,13 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		return nil, nil, false
 	}
 	switch req.Method {
-	case "agent.list":
-		var p struct {
-			Worktree string `json:"worktree"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		wantWT := strings.TrimPrefix(p.Worktree, "id:")
-		m.mu.Lock()
-		all := m.statusSummariesLocked()
-		m.mu.Unlock()
-		var filtered []map[string]any
-		for _, s := range all {
-			wt, _ := s["worktreeId"].(string)
-			if wantWT == "" || wt == wantWT {
-				filtered = append(filtered, s)
-			}
-		}
-		if filtered == nil {
-			filtered = []map[string]any{}
-		}
-		return map[string]any{"agents": filtered}, nil, true
-
-	case "agent.show", "agent.read":
-		var p struct {
-			Agent     string `json:"agent"`
-			SessionID string `json:"sessionId"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		sid := firstNonempty(p.SessionID, p.Agent)
-		m.mu.Lock()
-		rec := m.sessions[sid]
-		if rec == nil {
-			m.mu.Unlock()
-			return nil, rpcError("not_found", "Agent session not found: "+sid), true
-		}
-		snap := m.snapshotEventLocked(rec)
-		status := rec.Status
-		title := rec.Title
-		ag := rec.Agent
-		m.mu.Unlock()
-		return map[string]any{
-			"agent": map[string]any{
-				"sessionId": sid,
-				"agent":     ag,
-				"title":     title,
-				"status":    status,
-				"items":     snap["items"],
-			},
-		}, nil, true
+	case "agent.list", "agent.show", "agent.read":
+		result, err := m.chatConversation(req)
+		return result, err, true
 
 	case "agent.send":
 		var p struct {
+			ID        string `json:"id"`
 			Agent     string `json:"agent"`
 			SessionID string `json:"sessionId"`
 			Text      string `json:"text"`
@@ -4379,20 +4349,34 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid agent.send parameters"), true
 		}
-		sid := firstNonempty(p.SessionID, p.Agent)
+		sid := firstNonempty(p.SessionID, p.ID, p.Agent)
 		msg := firstNonempty(p.Text, p.Prompt)
 		body, _ := json.Marshal(map[string]any{"text": msg})
-		out, rpcErr := m.submitTurn(ctx, sid, body, "")
+		id, err := orcad.NewUUIDv4()
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		out, rpcErr := m.submitTurnWithReceipt(ctx, sid, body, "orca_send_"+id, true)
 		return out, rpcErr, true
 
 	case "agent.wait":
 		var p struct {
 			Agent     string `json:"agent"`
 			SessionID string `json:"sessionId"`
+			RequestID string `json:"requestId"`
 			TimeoutMS int    `json:"timeoutMs"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		sid := firstNonempty(p.SessionID, p.Agent)
+		if p.RequestID != "" {
+			if p.TimeoutMS < 0 || p.TimeoutMS > 600000 {
+				return nil, rpcError("invalid_argument", "Invalid agent wait timeout"), true
+			}
+			if p.TimeoutMS == 0 {
+				p.TimeoutMS = 60000
+			}
+			return m.waitForAgentSend(ctx, p.RequestID, time.Duration(p.TimeoutMS)*time.Millisecond), nil, true
+		}
 		tm := p.TimeoutMS
 		if tm <= 0 || tm > 300_000 {
 			tm = 30_000

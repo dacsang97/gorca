@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/explorer"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 )
 
@@ -83,12 +85,36 @@ func (a *App) mutateExplorerPath(cl *orcarpc.Client, wtID, oldPath, newPath stri
 }
 
 func (a *App) hasOpenFileUnder(wtID, rel string) bool {
+	var targetAbsolute string
+	var snap state.Snapshot
+	if a.Store != nil {
+		snap = a.Store.Snapshot()
+		if wt, ok := explorerWorktree(snap, wtID); ok {
+			targetAbsolute = explorer.WorkspacePath(wt.Path, rel)
+		}
+	}
 	a.Layout.Lock()
 	defer a.Layout.Unlock()
 	for _, pane := range a.Layout.AllWorkspacePanes() {
 		for _, tab := range pane.Tabs {
-			if tab.WorktreeID == wtID && (tab.Kind == splittree.TabEditor || tab.Kind == splittree.TabDiff) &&
-				(tab.FilePath == rel || strings.HasPrefix(tab.FilePath, rel+"/")) {
+			if tab.Kind != splittree.TabEditor && tab.Kind != splittree.TabDiff {
+				continue
+			}
+			if tab.WorktreeID == wtID && (tab.FilePath == rel || strings.HasPrefix(tab.FilePath, rel+"/")) {
+				return true
+			}
+			if targetAbsolute == "" {
+				continue
+			}
+			fileAbsolute := tab.FilePath
+			if !isOutsideWorkspacePath(fileAbsolute) {
+				if tabWT, ok := explorerWorktree(snap, tab.WorktreeID); ok && tabWT.Path != "" {
+					fileAbsolute = explorer.WorkspacePath(tabWT.Path, fileAbsolute)
+				} else {
+					continue
+				}
+			}
+			if _, inside := relativeWorkspaceFolder(targetAbsolute, fileAbsolute); inside {
 				return true
 			}
 		}

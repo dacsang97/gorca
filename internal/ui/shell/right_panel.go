@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"path"
 	"slices"
 	"time"
@@ -111,24 +112,17 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 	var client *orcarpc.Client
 	var worktreeID string
 	if a.RightTab == RightTabFiles {
-		client, worktreeID = a.Client(), a.Explorer.CurrentWorktreeID()
+		client = a.Client()
+		scopeWT, _ := a.explorerScopeFor(snap)
+		worktreeID = scopeWT.ID
 	}
 	watch.sync(a, client, worktreeID)
 	panel.Children(func() {
 		switch a.RightTab {
 		case RightTabFiles:
-			var activeFile string
-			paneID := a.Layout.FocusedPaneID
-			if a.Layout.ZoomedPaneID != "" {
-				paneID = a.Layout.ZoomedPaneID
-			}
-			if pane := a.Layout.FindPane(paneID); pane != nil && pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
-				tab := pane.Tabs[pane.ActiveTab]
-				if tab.Kind == splittree.TabEditor && tab.WorktreeID == worktreeID {
-					activeFile = tab.FilePath
-				}
-			}
-			wt := snap.WorktreeByID[worktreeID]
+			scopeWT, activeFolder := a.explorerScopeFor(snap)
+			activeFile := a.explorerActiveFile(snap, scopeWT.ID)
+			wt, _ := explorerWorktree(snap, worktreeID)
 			var renamePath func(string, string, string)
 			if client != nil && (client.Local != nil || slices.Contains(client.Capabilities, orcarpc.FilesRenameNoClobberCapability)) {
 				renamePath = func(wtID, oldPath, newPath string) {
@@ -141,11 +135,20 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 				OnRevealPath:   mygo.Shell.ShowItemInFolder,
 				OnBrowseFolder: a.triggerBrowseProjectFolder,
 				ActiveFile:     activeFile,
+				ActiveFolder:   activeFolder,
+				CanToggleScope: a.explorerCanToggleScope(snap),
+				OnToggleScope:  func() { a.toggleExplorerWorkspaceScope(snap) },
+				CanAddAsWorkspace: func(wtID, relPath string) bool {
+					return a.explorerCanAddAsWorkspace(snap, wtID, relPath)
+				},
+				OnAddAsWorkspace: func(wtID, relPath string) {
+					a.addExplorerWorkspaceFromTree(snap, wtID, relPath)
+				},
 				OnLoadDir: func(wtID, dirPath string, reload bool) {
 					go a.loadExplorerDir(wtID, dirPath, reload)
 				},
 				OnOpenFile: func(wtID, relPath string) {
-					a.openFileAsync(wtID, relPath, 0, 0)
+					a.openExplorerScopeFile(client, wtID, relPath, 0, 0)
 				},
 				OnCreateFile: func(wtID, relPath string) {
 					go a.createExplorerPath(client, wtID, relPath, false)
@@ -249,12 +252,16 @@ func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palet
 			})
 
 		case RightTabSearch:
+			scopeWT, _ := a.explorerScopeFor(snap)
 			explorer.RenderContentSearchPanel(c, a.Search, explorer.SearchCallbacks{
 				Palette:         p,
-				WorktreeID:      snap.ActiveWorktreeID,
+				WorktreeID:      scopeWT.ID,
+				CanToggleScope:  a.explorerCanToggleScope(snap),
+				ScopeIsActive:   a.Explorer != nil && a.Explorer.ActiveWorkspaceScope(),
+				OnToggleScope:   func() { a.toggleExplorerWorkspaceScope(snap) },
 				OnSearchContent: a.searchContentAsync,
 				OnOpenFileAtLine: func(relPath string, line, col int) {
-					a.openSearchResult(snap.ActiveWorktreeID, relPath, line, col)
+					a.openSearchResult(scopeWT.ID, relPath, line, col)
 				},
 			})
 		}
@@ -287,6 +294,9 @@ func (w *explorerWatch) sync(a *App, client *orcarpc.Client, worktreeID string) 
 	go func() {
 		var root string
 		client.FilesWatch(ctx, worktreeID, func(event orcarpc.FileWatchEvent) {
+			if a.Client() != client || a.Explorer.CurrentWorktreeID() != worktreeID {
+				return
+			}
 			if event.Type == "ready" {
 				root = event.WorktreePath
 			}
@@ -299,14 +309,57 @@ func (w *explorerWatch) sync(a *App, client *orcarpc.Client, worktreeID string) 
 
 func (a *App) loadExplorerDir(wtID, dirPath string, reload bool) {
 	cl := a.Client()
-	if cl == nil || wtID == "" {
+	if cl == nil || wtID == "" || a.Explorer == nil || a.Explorer.CurrentWorktreeID() != wtID {
 		return
 	}
 	a.Explorer.LoadDirectory(wtID, dirPath, reload, func() ([]orcarpc.DirEntry, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return cl.FilesReadDir(ctx, wtID, dirPath)
+		entries, err := cl.FilesReadDir(ctx, wtID, dirPath)
+		if a.Client() != cl || a.Explorer.CurrentWorktreeID() != wtID {
+			return nil, context.Canceled
+		}
+		return entries, err
 	}, a.Invalidate)
+}
+
+func (a *App) explorerActiveFile(snap state.Snapshot, scopeWorktreeID string) string {
+	if a.Layout == nil {
+		return ""
+	}
+	a.Layout.Lock()
+	defer a.Layout.Unlock()
+	paneID := a.Layout.FocusedPaneID
+	if a.Layout.ZoomedPaneID != "" {
+		paneID = a.Layout.ZoomedPaneID
+	}
+	pane := a.Layout.FindPane(paneID)
+	if pane == nil || pane.ActiveTab < 0 || pane.ActiveTab >= len(pane.Tabs) {
+		return ""
+	}
+	tab := pane.Tabs[pane.ActiveTab]
+	if tab.Kind != splittree.TabEditor {
+		return ""
+	}
+	if tab.WorktreeID == scopeWorktreeID {
+		return tab.FilePath
+	}
+	if tab.WorktreeID != snap.ActiveWorktreeID {
+		return ""
+	}
+	if tab.FilePath == "." || isOutsideWorkspacePath(tab.FilePath) || !fs.ValidPath(tab.FilePath) || !explorer.IsUnambiguousRPCPath(tab.FilePath) {
+		return ""
+	}
+	root, rootOK := explorerWorktree(snap, scopeWorktreeID)
+	active, activeOK := explorerWorktree(snap, tab.WorktreeID)
+	if !rootOK || !activeOK {
+		return ""
+	}
+	folder, contained := relativeWorkspaceFolder(root.Path, active.Path)
+	if !contained {
+		return ""
+	}
+	return path.Join(folder, tab.FilePath)
 }
 
 func (a *App) loadEditorDoc(cl *orcarpc.Client, wtID, file string) *editorpane.DocState {
@@ -353,12 +406,18 @@ func (a *App) hydrateEditorTab(tab splittree.Tab) {
 }
 
 func (a *App) openFileAsync(wtID, relPath string, line, col int) {
+	a.openFileAsyncOn(a.Client(), wtID, relPath, line, col)
+}
+
+func (a *App) openFileAsyncOn(cl *orcarpc.Client, wtID, relPath string, line, col int) {
 	go func() {
-		cl := a.Client()
-		if cl == nil || wtID == "" || relPath == "" {
+		if cl == nil || a.Client() != cl || wtID == "" || relPath == "" {
 			return
 		}
 		doc := a.loadEditorDoc(cl, wtID, relPath)
+		if a.Client() != cl {
+			return
+		}
 		if line > 0 || col > 0 {
 			doc.GoTo(line, col)
 		}
@@ -373,10 +432,13 @@ func (a *App) openFileAsync(wtID, relPath string, line, col int) {
 		}
 		// As in Orca, the opened file belongs to the host's session; otherwise the
 		// next host snapshot would rebuild the tabs without it.
-		if !isOutsideWorkspacePath(relPath) {
+		if !isOutsideWorkspacePath(relPath) && a.Client() == cl {
 			if hostTab, err := cl.SessionTabsOpenFile(context.Background(), wtID, relPath); err == nil && hostTab != nil && hostTab.ID != "" {
 				tab.ID, tab.RemoteTabID = "orca-"+hostTab.ID, hostTab.ID
 			}
+		}
+		if a.Client() != cl {
+			return
 		}
 		a.Layout.OpenOrFocusTab(tab, func(t splittree.Tab) bool {
 			return t.Kind == splittree.TabEditor && t.WorktreeID == wtID && t.FilePath == relPath
@@ -427,13 +489,13 @@ func (a *App) saveRawContent(wtID, relPath, content string) {
 }
 
 func (a *App) searchScopeCurrent(cl *orcarpc.Client, wtID string) bool {
-	// Match the UI scope; View resets it before rendering a new workspace.
-	return a.searchClient == cl && a.searchWorktreeID == wtID
+	return a.ensureExplorerSearchScope(cl, wtID)
 }
 
 func (a *App) openSearchResult(wtID, relPath string, line, col int) {
-	if a.Client() == a.searchClient && a.Store.Snapshot().ActiveWorktreeID == wtID {
-		a.openFileAsync(wtID, relPath, line, col)
+	cl := a.searchClient
+	if a.searchScopeCurrent(cl, wtID) {
+		a.openExplorerScopeFile(cl, wtID, relPath, line, col)
 	}
 }
 
@@ -441,6 +503,9 @@ func (a *App) searchPathsAsync(request explorer.SearchRequest) {
 	cl := a.searchClient
 	if cl == nil {
 		a.Search.CompletePaths(request, nil, fmt.Errorf("Connect to a machine to search workspace files"))
+		return
+	}
+	if !a.searchScopeCurrent(cl, request.WorktreeID) {
 		return
 	}
 	go func() {
@@ -457,6 +522,9 @@ func (a *App) searchContentAsync(request explorer.SearchRequest) {
 	cl := a.searchClient
 	if cl == nil {
 		a.Search.CompleteContent(request, nil, fmt.Errorf("Connect to a machine to search workspace files"))
+		return
+	}
+	if !a.searchScopeCurrent(cl, request.WorktreeID) {
 		return
 	}
 	go func() {

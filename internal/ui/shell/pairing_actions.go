@@ -36,6 +36,8 @@ func (a *App) removeSSHTarget(id string) {
 	a.refreshSettingsHosts()
 }
 
+func (a *App) OpenMobilePairing() { a.openPairing(); a.InvalidateViews() }
+
 func (a *App) openPairing() {
 	if a.pairingWatchCancel != nil {
 		a.pairingWatchCancel()

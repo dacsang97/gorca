@@ -272,3 +272,51 @@ func TestShellPreferencesRoundTripAndDarwinRailHeaderClearance(t *testing.T) {
 		t.Fatal("expected fallback Open Settings in sidebar footer when ShowAppRail=false")
 	}
 }
+
+func TestActivityRailAndIndependentPreferences(t *testing.T) {
+	dir := t.TempDir()
+	app := NewApp(state.NewStore(nil), nil, filepath.Join(dir, "layout.json"))
+	app.PreferencesPath = filepath.Join(dir, "preferences.json")
+	app.Layout.SidebarCollapsed = true
+	tester := ui.NewTester(app.View, 1100, 720)
+	for _, label := range []string{"Activity", "Unreads", "Workspaces", "Workspace options", "Hide detached HEAD"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatalf("%v: %v", err, tester.Texts())
+		}
+		tester.Frame()
+	}
+	if app.Layout.SidebarCollapsed || app.Sidebar.Activity || tester.HasText("Activity options") {
+		t.Fatal("Workspaces should restore Projects")
+	}
+	restored := NewApp(state.NewStore(nil), nil, filepath.Join(dir, "other.json"))
+	restored.PreferencesPath = app.PreferencesPath
+	restored.LoadAppPreferences()
+	if !restored.Sidebar.UnreadOnly || !restored.Sidebar.HideDetached || restored.Sidebar.Activity {
+		t.Fatalf("unexpected restored preferences %+v", restored.Sidebar.Preferences)
+	}
+}
+
+func TestSidebarWorkspaceOrigins(t *testing.T) {
+	local := &orcarpc.Client{Local: &orcarpc.LocalClient{}, DeviceID: "self"}
+	paired := &orcarpc.Client{DeviceID: "self"}
+	row := orcarpc.WorktreeInfo{Head: "aabbccdd", CreatorProvenance: &orcarpc.WorkspaceProvenance{Kind: "host"}}
+	if w := catalogSpace(row, "", local); w.OtherClient || !w.Detached {
+		t.Fatalf("local facts %+v", w)
+	}
+	if !catalogSpace(row, "", paired).OtherClient {
+		t.Fatal("server-created workspace should be foreign on paired client")
+	}
+	row.CreatorProvenance = &orcarpc.WorkspaceProvenance{Kind: "paired-device", DeviceID: "self"}
+	for _, cl := range []*orcarpc.Client{paired, local} {
+		if catalogSpace(row, "", cl).OtherClient {
+			t.Fatal("own workspace considered foreign")
+		}
+	}
+	row.CreatorProvenance.DeviceID = "elsewhere"
+	if !catalogSpace(row, "", paired).OtherClient || !catalogSpace(row, "", local).OtherClient {
+		t.Fatal("foreign workspace considered local")
+	}
+	if w := catalogSpace(orcarpc.WorktreeInfo{}, "", paired); w.Detached || w.OtherClient {
+		t.Fatal("absent metadata should not hide offline workspaces")
+	}
+}
