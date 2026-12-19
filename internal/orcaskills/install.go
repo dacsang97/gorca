@@ -81,6 +81,11 @@ func (e Env) agentRoot(agent string) string {
 			return filepath.Join(dir, "skills")
 		}
 		return filepath.Join(e.Home, ".claude", "skills")
+	case "codebuddy":
+		if dir := e.get("CODEBUDDY_CONFIG_DIR"); filepath.IsAbs(dir) {
+			return filepath.Join(dir, "skills")
+		}
+		return filepath.Join(e.Home, ".codebuddy", "skills")
 	case "cursor":
 		return filepath.Join(e.Home, ".cursor", "skills")
 	case "aider":
@@ -110,7 +115,7 @@ func (e Env) Roots(detected []string) []Root {
 		}
 		roots = append(roots, Root{Path: p, Agents: []string{agent}})
 	}
-	for _, agent := range []string{"claude", "cursor"} {
+	for _, agent := range []string{"claude", "codebuddy", "cursor"} {
 		if contains(detected, agent) || dirExists(filepath.Dir(e.agentRoot(agent))) {
 			add(agent)
 		}
