@@ -420,10 +420,13 @@ type State struct {
 	SettingsPanelClosed bool
 	// PanelDrawerOpen shows the Settings panel as a drawer over the page in a narrow window.
 	PanelDrawerOpen bool
-	PanelSection    string
-	itemsStaleMenu  string
-	PurposeDraftFor string
-	Avatars         map[string]ui.ImageSource // bot id -> decoded avatar.png
+	// BotOrder is the owner's sidebar order (bot ids); bots it lacks follow in list order.
+	BotOrder            []string
+	sidebarLayoutLoaded bool
+	PanelSection        string
+	itemsStaleMenu      string
+	PurposeDraftFor     string
+	Avatars             map[string]ui.ImageSource // bot id -> decoded avatar.png
 
 	// Connectors tab (phase 3): add-dialog state and per-service draft inputs (never secrets shown).
 	AddConnectorOpen bool
@@ -883,6 +886,7 @@ type Refresh struct {
 	Shares         []OwnedShare       // nil when not read
 	Hosts          []HostOption       // configured computers; nil when not read
 	HostStatus     map[string]HostStatus
+	Layout         *SidebarLayout // the saved sidebar order and folds; nil when none or not read
 }
 
 // Apply takes a reload in unless a newer one already was; true when it did.
@@ -910,6 +914,7 @@ func (s *State) Apply(r Refresh) bool {
 	if r.HostStatus != nil {
 		s.HostStatus = r.HostStatus
 	}
+	s.LoadSidebarLayout(r.Layout)
 	s.SetBots(r.Bots)
 	next := make(map[string]*Detail, len(r.Bots))
 	for _, b := range r.Bots {

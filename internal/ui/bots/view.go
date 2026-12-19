@@ -43,8 +43,10 @@ type Callbacks struct {
 	// OnBindProject binds the bot to a registered project ("" unbinds); the server clears the
 	// bot's secret grants when the project changes.
 	OnBindProject func(bot Bot, projectID string)
-	OnOpenFile    func(bot Bot, file string)
-	OnCloseFile   func()
+	// OnSidebarLayout keeps the sidebar's bot order and folded rows after the owner changed them.
+	OnSidebarLayout func(layout SidebarLayout)
+	OnOpenFile      func(bot Bot, file string)
+	OnCloseFile     func()
 
 	// Phase 8: paired host reconnect and group remote membership.
 	OnReconnectHost func(hostID string)

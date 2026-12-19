@@ -39,6 +39,7 @@ func RenderSidebarSection(c *ui.Context, s *State, cb Callbacks) {
 				Cursor(ui.CursorPointer).PopoverMenuButton(func(m *ui.Menu) {
 				if m.Item("Collapse all").Chosen() {
 					s.CollapseAllBotsNow(!s.Phase6().CollapseAllBots)
+					saveSidebarLayout(s, cb)
 				}
 				if m.Item("Next bot").Chosen() {
 					if cb.OnCycleBot != nil {
@@ -133,7 +134,7 @@ func renderBotsTreeListBody(c *ui.Context, s *State, p theme.Palette, cb Callbac
 	p6 := s.Phase6()
 	q := strings.TrimSpace(p6.SidebarSearch)
 	shownBots := make([]Bot, 0, len(s.Bots))
-	for _, b := range s.Bots {
+	for _, b := range s.OrderedBots() {
 		if s.BotSearchMatches(b, q) {
 			shownBots = append(shownBots, b)
 		}
@@ -179,6 +180,14 @@ func renderSidebarBotRow(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 	} else if row.Hovered() {
 		row.Background(p.FillTertiary)
 	}
+	// Rows drag to reorder: drop one on another to put it just before that one.
+	row.Drag(botRowDrag{ID: b.ID})
+	if drag, ok := ui.Drop[botRowDrag](row); ok && s.MoveBot(drag.ID, b.ID) {
+		saveSidebarLayout(s, cb)
+	}
+	if drag, over := ui.DragOver[botRowDrag](row); over && drag.ID != b.ID {
+		row.Border(1, p.Accent)
+	}
 	preview, at := botLatestActivity(s, b)
 	row.Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -207,19 +216,27 @@ func renderSidebarBotRow(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 				if b.Paused {
 					sub = joinChatRowText(sub, "paused")
 				}
-				if b.HostID != "" && b.HostID != "local" {
-					sub = joinChatRowText(sub, b.HostID)
-				}
 				ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
 			})
+			if id := normalizeHostID(b.HostID); id != "local" {
+				// Host pill: which computer runs this bot, toned by whether it is reachable.
+				tone := uikit.ToneNeutral
+				if st := s.HostStatusOf(id); st.State != "" && st.State != "ready" {
+					tone = uikit.ToneWarning
+				}
+				uikit.Tag(c, s.HostLabel(id), p, uikit.TagProps{Tone: tone})
+			}
 			if b.UsageStop != nil {
 				uikit.Tag(c, "Usage limit", p, uikit.TagProps{Tone: uikit.ToneWarning})
 			}
-			needs := s.NeedsYou(b.ID) + s.PendingTools(b.ID) + s.ChatUnseenCount(b.ID)
-			if needs > 0 {
-				// Attention dot + Needs you text, with the count.
+			// Needs you: items waiting on the owner and command tools awaiting approval.
+			// Unread: chats the bot started that the owner has not opened yet.
+			if needs := s.NeedsYou(b.ID) + s.PendingTools(b.ID); needs > 0 {
 				ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Background(p.Warning).Shrink(0)
 				uikit.Tag(c, fmt.Sprintf("Needs you %d", needs), p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true, Tabular: true})
+			}
+			if unread := s.ChatUnseenCount(b.ID); unread > 0 {
+				uikit.Tag(c, fmt.Sprintf("Unread %d", unread), p, uikit.TagProps{Tone: uikit.ToneAccent, Round: true, Tabular: true})
 			}
 		})
 	})
@@ -257,8 +274,27 @@ func renderSidebarBotRow(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 		if m.Item("Hand to bot…").Chosen() && cb.OnHandToBotOpen != nil {
 			cb.OnHandToBotOpen(b, "")
 		}
+		foldLabel := "Fold chats"
+		if s.BotCollapsed(b.ID) {
+			foldLabel = "Unfold chats"
+		}
+		if m.Item(foldLabel).Chosen() {
+			s.SetBotCollapsed(b.ID, !s.BotCollapsed(b.ID))
+			saveSidebarLayout(s, cb)
+		}
 		if m.Item("Collapse all").Chosen() {
 			s.CollapseAllBotsNow(true)
+			saveSidebarLayout(s, cb)
+		}
+		if m.Item("Expand all").Chosen() {
+			s.CollapseAllBotsNow(false)
+			saveSidebarLayout(s, cb)
+		}
+		if m.Item("Move up").Chosen() && s.MoveBotBy(b.ID, -1) {
+			saveSidebarLayout(s, cb)
+		}
+		if m.Item("Move down").Chosen() && s.MoveBotBy(b.ID, 1) {
+			saveSidebarLayout(s, cb)
 		}
 		if m.Item("Next bot").Chosen() {
 			if cb.OnCycleBot != nil {
@@ -530,4 +566,15 @@ func renderGroupFaces(c *ui.Context, s *State, g BotGroup, size float32, p theme
 		}
 		ui.Text(c, label).FontSize(size / 2.8).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)
 	})
+}
+
+// botRowDrag is the payload of a sidebar bot row being dragged to a new place.
+type botRowDrag struct{ ID string }
+
+// saveSidebarLayout hands the order and folds to the shell to keep; it runs only after a click
+// or a drop changed them.
+func saveSidebarLayout(s *State, cb Callbacks) {
+	if cb.OnSidebarLayout != nil {
+		cb.OnSidebarLayout(s.CurrentSidebarLayout())
+	}
 }

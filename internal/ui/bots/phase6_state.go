@@ -949,3 +949,149 @@ func (s *State) GroupRoomLinks(groupID, threadID string) []string {
 	}
 	return out
 }
+
+// ---------- Sidebar layout: bot order and folded rows ----------
+
+// SidebarLayout is what the sidebar remembers between runs: the owner's bot order and which bots'
+// chat trees are folded. The shell stores it in the profile's ui settings.
+type SidebarLayout struct {
+	Order     []string        `json:"order"`
+	Collapsed map[string]bool `json:"collapsed"`
+}
+
+// ParseSidebarLayout reads the gorcaBotsSidebar ui setting; nil when none was saved.
+func ParseSidebarLayout(v any) *SidebarLayout {
+	var out SidebarLayout
+	DecodeInto(v, &out)
+	if len(out.Order) == 0 && len(out.Collapsed) == 0 {
+		return nil
+	}
+	return &out
+}
+
+// LoadSidebarLayout adopts the saved layout once; later reloads never undo a change made here.
+func (s *State) LoadSidebarLayout(l *SidebarLayout) {
+	if s.sidebarLayoutLoaded || l == nil {
+		return
+	}
+	s.sidebarLayoutLoaded = true
+	s.BotOrder = append([]string(nil), l.Order...)
+	p := s.Phase6()
+	for id, on := range l.Collapsed {
+		if on {
+			p.CollapsedBots[id] = true
+		}
+	}
+}
+
+// CurrentSidebarLayout is the layout to save: the full order and the folded bots still present.
+func (s *State) CurrentSidebarLayout() SidebarLayout {
+	out := SidebarLayout{Collapsed: map[string]bool{}}
+	for _, b := range s.OrderedBots() {
+		out.Order = append(out.Order, b.ID)
+		if s.Phase6().CollapsedBots[b.ID] {
+			out.Collapsed[b.ID] = true
+		}
+	}
+	return out
+}
+
+// OrderedBots lists the bots in the owner's order; bots the order does not name keep their list
+// position after the named ones.
+func (s *State) OrderedBots() []Bot {
+	if len(s.BotOrder) == 0 {
+		return s.Bots
+	}
+	rank := make(map[string]int, len(s.BotOrder))
+	for i, id := range s.BotOrder {
+		rank[id] = i
+	}
+	out := append([]Bot(nil), s.Bots...)
+	sort.SliceStable(out, func(i, j int) bool {
+		ri, iok := rank[out[i].ID]
+		rj, jok := rank[out[j].ID]
+		switch {
+		case iok && jok:
+			return ri < rj
+		case iok != jok:
+			return iok
+		}
+		return false
+	})
+	return out
+}
+
+// MoveBot puts dragID just before targetID (or at the end when targetID is ""). It reports
+// whether the order changed.
+func (s *State) MoveBot(dragID, targetID string) bool {
+	if dragID == targetID {
+		return false
+	}
+	var ids []string
+	found := false
+	for _, b := range s.OrderedBots() {
+		if b.ID == dragID {
+			found = true
+			continue
+		}
+		ids = append(ids, b.ID)
+	}
+	if !found {
+		return false
+	}
+	at := len(ids)
+	for i, id := range ids {
+		if id == targetID {
+			at = i
+			break
+		}
+	}
+	ids = append(ids[:at], append([]string{dragID}, ids[at:]...)...)
+	before := s.OrderedBots()
+	s.BotOrder = ids
+	for i, b := range s.OrderedBots() {
+		if before[i].ID != b.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// MoveBotBy shifts a bot one place up (-1) or down (+1) in the sidebar order.
+func (s *State) MoveBotBy(id string, delta int) bool {
+	list := s.OrderedBots()
+	for i, b := range list {
+		if b.ID != id {
+			continue
+		}
+		j := i + delta
+		if j < 0 || j >= len(list) {
+			return false
+		}
+		if delta < 0 {
+			return s.MoveBot(id, list[j].ID)
+		}
+		if j+1 < len(list) {
+			return s.MoveBot(id, list[j+1].ID)
+		}
+		return s.MoveBot(id, "")
+	}
+	return false
+}
+
+// SetBotCollapsed folds or unfolds one bot's chat tree.
+func (s *State) SetBotCollapsed(id string, collapsed bool) {
+	p := s.Phase6()
+	if p.CollapseAllBots {
+		// A "collapse all" folds every bot; unfolding one means unfolding from that fold.
+		for _, b := range s.Bots {
+			p.CollapsedBots[b.ID] = true
+		}
+		p.CollapseAllBots = false
+	}
+	if collapsed {
+		p.CollapsedBots[id] = true
+	} else {
+		delete(p.CollapsedBots, id)
+	}
+}

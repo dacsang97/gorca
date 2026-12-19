@@ -160,6 +160,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		// What is the same for every bot is read once, not once per bot.
 		r.Automations, r.Listener = a.loadBotsShared()
 		r.Unseen = a.loadUpNextUnseen()
+		r.Layout = a.loadBotsSidebarLayout()
 	}
 	avatars := a.loadBotAvatars(r.Bots)
 	a.postUI(func() {
@@ -173,6 +174,20 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		}
 		a.InvalidateViews()
 	})
+}
+
+// botsSidebarUIKey is the profile ui setting that keeps the Bots sidebar order and folded rows.
+const botsSidebarUIKey = "gorcaBotsSidebar"
+
+// loadBotsSidebarLayout reads the saved sidebar order and folds; nil when none were saved.
+func (a *App) loadBotsSidebarLayout() *bots.SidebarLayout {
+	var out struct {
+		UI map[string]any `json:"ui"`
+	}
+	if a.botsCall(botsCallTimeout, "ui.get", map[string]any{}, &out) != nil {
+		return nil
+	}
+	return bots.ParseSidebarLayout(out.UI[botsSidebarUIKey])
 }
 
 // loadAgentChoices reads bots.agentChoices once per refresh: the agents, default agent and each
@@ -481,6 +496,13 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 				v = n
 			}
 			upd(b, map[string]any{"itemsStale": v})
+		},
+		OnSidebarLayout: func(layout bots.SidebarLayout) {
+			// Off the UI thread: the order and folds are kept in the profile's ui settings.
+			go func() {
+				var out map[string]any
+				_ = a.botsCall(botsCallTimeout, "ui.set", map[string]any{botsSidebarUIKey: layout}, &out)
+			}()
 		},
 		OnBindProject: func(b bots.Bot, projectID string) {
 			var v any
