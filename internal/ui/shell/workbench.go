@@ -346,4 +346,9 @@ var rightActivities = [...]struct {
 	RightTabFiles:  {"Files sidebar", "Files", icons.File},
 	RightTabGit:    {"Changes sidebar", "Changes", icons.Diff},
 	RightTabSearch: {"Search sidebar", "Search", icons.Search},
+
+	RightTabBotHome:       {"Bot home sidebar", "Home", icons.Bot},
+	RightTabBotConnectors: {"Bot connectors sidebar", "Connectors", icons.Plug},
+	RightTabBotChats:      {"Bot chats sidebar", "Chats", icons.MessageSquare},
+	RightTabBotPeople:     {"Bot people sidebar", "People", icons.Users},
 }

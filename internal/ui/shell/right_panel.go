@@ -9,6 +9,8 @@ import (
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/apprail"
+	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/explorer"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
@@ -20,11 +22,43 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// rightBotTabs are the sidebar tabs a bot's home adds in front of Files, Changes and Search.
+var rightBotTabs = [...]RightPanelTab{RightTabBotHome, RightTabBotConnectors, RightTabBotChats, RightTabBotPeople}
+
+func isRightBotTab(tab RightPanelTab) bool { return tab >= RightTabBotHome && tab <= RightTabBotPeople }
+
+// activeHomeBot is the bot whose home folder is the active workspace; nil for any other workspace
+// or when bots are off.
+func (a *App) activeHomeBot(snap state.Snapshot) *bots.Bot {
+	if a.Bots == nil || !a.botsMeta.enabled.Load() {
+		return nil
+	}
+	return a.Bots.BotByWorkspace(snap.ActiveWorktreeID)
+}
+
+// effectiveRightTab is the tab drawn: a bot tab falls back to Files where there is no bot home.
+func (a *App) effectiveRightTab(snap state.Snapshot) RightPanelTab {
+	if isRightBotTab(a.RightTab) && a.activeHomeBot(snap) == nil {
+		return RightTabFiles
+	}
+	return a.RightTab
+}
+
+// rightTabsFor lists the sidebar tabs for the active workspace, bot tabs first as in Orca.
+func (a *App) rightTabsFor(snap state.Snapshot) []RightPanelTab {
+	tabs := []RightPanelTab{RightTabFiles, RightTabGit, RightTabSearch}
+	if a.activeHomeBot(snap) != nil {
+		tabs = append(append([]RightPanelTab(nil), rightBotTabs[:]...), tabs...)
+	}
+	return tabs
+}
+
 func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Palette) {
 	git := a.gitPanelData()
-	for i, item := range rightActivities {
-		tab := RightPanelTab(i)
-		active := a.RightTab == tab
+	current := a.effectiveRightTab(snap)
+	for _, tab := range a.rightTabsFor(snap) {
+		item := rightActivities[tab]
+		active := current == tab
 		props := uikit.ActionIconProps{
 			BoxSize:   theme.ControlSM,
 			GlyphSize: 15,
@@ -52,6 +86,9 @@ func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Pa
 		}
 		if button.Clicked() {
 			a.selectRightPanel(tab, snap.ActiveWorktreeID)
+			if b := a.activeHomeBot(snap); b != nil && isRightBotTab(tab) {
+				go a.refreshBots(false, b.ID) // the tab reads the bot's loaded page data
+			}
 		}
 	}
 }
@@ -106,7 +143,21 @@ func (a *App) setRightPanelVisible(visible bool, worktreeID string) {
 
 func (a *App) renderRightPanel(c *ui.Context, snap state.Snapshot, p theme.Palette) {
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
-		switch a.RightTab {
+		switch a.effectiveRightTab(snap) {
+		case RightTabBotHome, RightTabBotConnectors, RightTabBotChats, RightTabBotPeople:
+			b := a.activeHomeBot(snap)
+			if b == nil {
+				return
+			}
+			cb := a.botsCallbacks(p, false)
+			// Jumping to a page tab from here brings the Bots screen forward.
+			cb.OnTab = func(tab int) {
+				a.Bots.ClearKeys()
+				a.Bots.Tab = tab
+				a.SetActiveSection(apprail.SectionBots)
+				a.InvalidateViews()
+			}
+			bots.RenderRightTab(c, a.Bots, *b, bots.RightTab(a.effectiveRightTab(snap)-RightTabBotHome), p, cb)
 		case RightTabFiles:
 			var activeFile string
 			paneID := a.Layout.FocusedPaneID

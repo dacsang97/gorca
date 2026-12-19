@@ -41,6 +41,11 @@ const (
 	RightTabFiles RightPanelTab = iota
 	RightTabGit
 	RightTabSearch
+	// The bot tabs show only while a bot's home is the active workspace.
+	RightTabBotHome
+	RightTabBotConnectors
+	RightTabBotChats
+	RightTabBotPeople
 )
 
 const (
