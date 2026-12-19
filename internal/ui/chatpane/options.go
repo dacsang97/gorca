@@ -121,8 +121,10 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 			for at, i := range order {
 				mod := &o.Models[i]
 				if group := providers[at]; group != "" && (at == 0 || providers[at-1] != group) {
-					ui.Text(c.Key("provider:"+group), group).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
-						TextColor(p.TextMuted).SingleLine().Padding(6, 9, 2, 9)
+					ui.Row(c.Key("provider:"+group)).Padding(6, 9, 2, 9).Gap(6).AlignItems(ui.Center).Children(func() {
+						icons.RenderProvider(c, group, 12, p.TextMuted)
+						ui.Text(c, group).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).SingleLine()
+					})
 				}
 				item := optionRow(c.Key(mod.ID), m, mod.Label, "", o.Current.Model == mod.ID, p)
 				if o.Current.Model == mod.ID && !s.modelMenuShown {

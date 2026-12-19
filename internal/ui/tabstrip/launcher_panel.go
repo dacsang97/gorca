@@ -200,8 +200,10 @@ func setupModelList(c *ui.Context, st setup, rows []modelRow, p theme.Palette) (
 	ui.Scroll(c).FillWidth().MaxHeight(modelListMaxH).Padding(4).Children(func() {
 		for i, row := range rows {
 			if row.group != "" && (i == 0 || rows[i-1].group != row.group) {
-				ui.Text(c.Key("provider:"+row.group), row.group).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
-					TextColor(p.TextMuted).SingleLine().Padding(6, 9, 2, 9)
+				ui.Row(c.Key("provider:"+row.group)).Padding(6, 9, 2, 9).Gap(6).AlignItems(ui.Center).Children(func() {
+					icons.RenderProvider(c, row.group, 12, p.TextMuted)
+					ui.Text(c, row.group).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).SingleLine()
+				})
 			}
 			item := ui.ButtonBase(c.Key("model:" + row.id)).Label(row.label).Role(ui.RoleMenuItemRadio).
 				Height(theme.ControlMD).PaddingX(9).Radius(theme.RadiusXS).Gap(8).
