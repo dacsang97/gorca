@@ -488,9 +488,9 @@ func renderTemplateListPane(c *ui.Context, s *State, p theme.Palette, groups []B
 					}
 				}
 			})
-			// Horizontal category chips.
-			ui.ScrollHorizontal(c).FillWidth().Shrink(0).Children(func() {
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			// Category chips wrap onto more rows when the dialog is narrow, so no label is clipped.
+			{
+				ui.Row(c).FillWidth().Shrink(0).Gap(6).AlignItems(ui.Center).Wrap().Children(func() {
 					allActive := s.TemplateCategory == ""
 					allProps := uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Icon: icons.LayoutGrid, Active: allActive}
 					if allActive {
@@ -513,7 +513,7 @@ func renderTemplateListPane(c *ui.Context, s *State, p theme.Palette, groups []B
 						}
 					}
 				})
-			})
+			}
 		})
 		if s.TemplatesErr != "" {
 			ui.Row(c).FillWidth().Padding(0, 14).Children(func() {

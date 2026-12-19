@@ -763,3 +763,28 @@ func TestMascotLookLayersWearOutfitsAndRim(t *testing.T) {
 		t.Fatal("unknown outfit should draw nothing")
 	}
 }
+
+func TestTemplateCategoryChipsWrapSoNoLabelIsClippedWhenNarrow(t *testing.T) {
+	for _, width := range []int{520, 640, 900} {
+		s := phase2State()
+		s.OpenNewBot()
+		s.OpenTemplates()
+		cb := Callbacks{Palette: theme.Dark, OnNewBot: func() {}}
+		tester := ui.NewTester(func(c *ui.Context) { Render(c, s, cb) }, width, 900)
+		tester.Frame()
+		var rows = map[float32]bool{}
+		for _, cat := range templateCategories {
+			r, ok := tester.Find(cat.Label)
+			if !ok {
+				t.Fatalf("width %d: category chip %q is not drawn", width, cat.Label)
+			}
+			if r.X < 0 || r.X+r.W > float32(width) {
+				t.Fatalf("width %d: chip %q is clipped by the dialog (x=%.0f w=%.0f)", width, cat.Label, r.X, r.W)
+			}
+			rows[r.Y] = true
+		}
+		if width <= 640 && len(rows) < 2 {
+			t.Fatalf("width %d: chips fit one row, so the test does not exercise wrapping", width)
+		}
+	}
+}
