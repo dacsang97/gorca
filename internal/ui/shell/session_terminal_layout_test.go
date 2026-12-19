@@ -352,23 +352,29 @@ func TestSplitTerminalHeaderKeepsOneEntryPerTab(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.Layout.Root, app.Layout.FocusedPaneID = buildSplitTreeFromSessionTabs("wt", snap, nil)
 	tester := ui.NewTester(app.View, 1000, 620)
-	assertHeader := func(title, hidden string) {
+	assertHeader := func(title string) ui.Rect {
 		t.Helper()
 		tester.Frame()
-		if tester.HasText(hidden) || !tester.HasText(title) || !tester.HasText("notes.go") {
-			t.Fatal("header must show one terminal tab alongside the editor")
+		// Pane captions can repeat tab titles without adding shared tab entries.
+		var tabs []ui.AccessInfo
+		for _, element := range tester.AccessAll() {
+			if element.Role == ui.RoleTab {
+				tabs = append(tabs, element)
+			}
 		}
+		if len(tabs) != 2 || tabs[0].Name != title || tabs[1].Name != "notes.go" {
+			t.Fatalf("shared header tabs: got %+v, want %q and notes.go", tabs, title)
+		}
+		return tabs[0].Bounds
 	}
-	assertHeader("Right shell", "Left shell")
+	assertHeader("Right shell")
 	snap.ActiveTabID = "terminal::right"
 	snap.TabGroups[0].ActiveTabID = "terminal"
 	app.Layout.Root, app.Layout.FocusedPaneID = buildSplitTreeFromSessionTabs("wt", snap, nil)
-	assertHeader("Right shell", "Left shell")
+	assertHeader("Right shell")
 	app.focusWorkspacePane(app.Layout.Root.First.PaneID)
-	assertHeader("Left shell", "Right shell")
-	if err := tester.Click("Left shell"); err != nil {
-		t.Fatal(err)
-	}
+	tab := assertHeader("Left shell")
+	tester.ClickAt(tab.X+tab.W/2, tab.Y+tab.H/2)
 	if handle, _ := app.activeTabIdentity(); handle != "pty-left" {
 		t.Fatalf("clicking the projected header switched back to the old pane: %s", handle)
 	}
