@@ -5,6 +5,18 @@ import (
 	"testing"
 )
 
+func TestLabel(t *testing.T) {
+	for id, want := range map[string]string{
+		"anthropic": "Anthropic", "openai-codex": "OpenAI Codex", "aws-pro6000": "AWS Pro6000",
+		"deepseek": "DeepSeek", "github_copilot": "GitHub Copilot", "google-vertex": "Google Vertex",
+		"xai": "xAI", "élan": "Élan", "": "",
+	} {
+		if got := Label(id); got != want {
+			t.Errorf("Label(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
 func TestArrange(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

@@ -4,6 +4,8 @@ package modelgroup
 import (
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Provider is the provider part of a `provider/model` id, "" when the id
@@ -14,6 +16,30 @@ func Provider(id string) string {
 		return ""
 	}
 	return provider
+}
+
+// spelled is how a word of a provider id is written when it is not simply
+// capitalised.
+var spelled = map[string]string{
+	"openai": "OpenAI", "deepseek": "DeepSeek", "xai": "xAI", "aws": "AWS", "gcp": "GCP",
+	"github": "GitHub", "openrouter": "OpenRouter", "opencode": "OpenCode", "ai": "AI",
+	"api": "API", "llm": "LLM", "gpt": "GPT", "zai": "Z.ai", "togetherai": "Together AI",
+	"lmstudio": "LM Studio", "huggingface": "Hugging Face", "minimax": "MiniMax",
+}
+
+// Label is a provider id written for reading: `openai-codex` is
+// "OpenAI Codex", `aws-pro6000` is "AWS Pro6000".
+func Label(provider string) string {
+	words := strings.FieldsFunc(provider, func(r rune) bool { return r == '-' || r == '_' || r == '.' || r == ' ' })
+	for i, word := range words {
+		if name, ok := spelled[strings.ToLower(word)]; ok {
+			words[i] = name
+		} else {
+			first, size := utf8.DecodeRuneInString(word)
+			words[i] = string(unicode.ToUpper(first)) + word[size:]
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // Arrange reports the order to list models in so each provider's models sit

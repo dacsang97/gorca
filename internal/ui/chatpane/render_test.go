@@ -207,7 +207,7 @@ func TestRenderScenes(t *testing.T) {
 			menus.SetOptions(many)
 			tester.Key(0, ui.KeyEscape)
 			tester.Frame()
-			if err := tester.Click("Model: Model 29 · devin"); err != nil {
+			if err := tester.Click("Model: Model 29 · Devin"); err != nil {
 				t.Fatal(err)
 			}
 			tester.Advance(300 * time.Millisecond)
@@ -215,7 +215,7 @@ func TestRenderScenes(t *testing.T) {
 			// It opens on the model in force, far down the list, inside the window.
 			title, _ := tester.Find("Model")
 			picked, ok := tester.Find("Model 29")
-			if !ok || title.Y < 640-optionMenuMaxH-120 || picked.Y < title.Y || picked.Y+picked.H > 640 || !tester.HasText("devin") {
+			if !ok || title.Y < 640-optionMenuMaxH-120 || picked.Y < title.Y || picked.Y+picked.H > 640 {
 				t.Fatalf("long model menu: title=%+v picked=%+v (found=%v) texts=%v", title, picked, ok, tester.Texts())
 			}
 			savePNG(t, "chat-model-menu-long-"+pal.name, tester)

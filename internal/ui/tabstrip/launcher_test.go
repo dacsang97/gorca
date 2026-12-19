@@ -252,7 +252,7 @@ func TestLauncherRenders(t *testing.T) {
 			moveTo(t, tester, "OMP")
 			moveTo(t, tester, "Launch terminal")
 			// The same model under two providers is told apart by its heading.
-			if !tester.HasText("anthropic") || !tester.HasText("devin") {
+			if !tester.HasText("Anthropic") || !tester.HasText("Devin") {
 				t.Fatalf("OMP's models are not grouped by provider: %v", tester.Texts())
 			}
 			saveLauncherSnapshot(t, "launcher-setup-omp-providers-"+tc.name, tester)

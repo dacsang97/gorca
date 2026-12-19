@@ -103,7 +103,7 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 			label = model.Label
 			if at := slices.Index(order, slices.Index(ids, model.ID)); at >= 0 && providers[at] != "" {
 				// Several providers can list a model of this name.
-				label += " · " + providers[at]
+				label += " · " + modelgroup.Label(providers[at])
 			}
 		case o.Current.Model != "":
 			label = o.Current.Model
@@ -123,7 +123,7 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 				if group := providers[at]; group != "" && (at == 0 || providers[at-1] != group) {
 					ui.Row(c.Key("provider:"+group)).Padding(6, 9, 2, 9).Gap(6).AlignItems(ui.Center).Children(func() {
 						icons.RenderProvider(c, group, 12, p.TextMuted)
-						ui.Text(c, group).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).SingleLine()
+						ui.Text(c, modelgroup.Label(group)).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).TextColor(p.TextMuted).SingleLine()
 					})
 				}
 				item := optionRow(c.Key(mod.ID), m, mod.Label, "", o.Current.Model == mod.ID, p)
