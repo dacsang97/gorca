@@ -20,7 +20,8 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]`)
+// Match CSI and OSC before generic escapes so their payloads are not left in the text.
+var ansiEscapePattern = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|(?:\[[0-?]*[ -/]*|[ -/]*)$|[ -/]*[0-~])`)
 
 type terminals struct {
 	server               *runtimeServer
