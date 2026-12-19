@@ -28,6 +28,9 @@ func shouldLogMethodSuccess(method string) bool {
 	switch method {
 	case "terminal.create", "terminal.close", "terminal.subscribe", "terminal.unsubscribe",
 		"agentSession.create", "agentSession.delete",
+		// A bot chat is a persisted agent session: when one more shows up in the Agents list, the
+		// log says which caller (scope, device, params) asked for it.
+		"bots.session.start", "bots.chat.open", "bots.chat.reset", "bots.chats.open",
 		"repo.add", "repo.rm", "repo.clone", "repo.cloneCancellable", "repo.cloneCancel",
 		"worktree.create", "worktree.rm",
 		"folderWorkspace.create", "folderWorkspace.delete":
