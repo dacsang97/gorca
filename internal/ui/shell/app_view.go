@@ -454,7 +454,7 @@ func (a *App) OpenTerminalFileLink(wtID, terminalHandle, rawLink string) {
 		return
 	}
 	go func() {
-		pathPart, line, col := splitLinkLineCol(rawLink)
+		pathPart, line, col := orcarpc.SplitTerminalFileLocation(rawLink)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		res, err := cl.FilesResolveTerminalPath(ctx, wtID, terminalHandle, pathPart)
@@ -499,23 +499,6 @@ func (a *App) OpenTerminalFileLink(wtID, terminalHandle, rawLink string) {
 		}
 		a.openFileAsync(targetWT, rel, max(line-1, 0), max(col-1, 0))
 	}()
-}
-
-func splitLinkLineCol(raw string) (string, int, int) {
-	parts := strings.Split(raw, ":")
-	if len(parts) >= 3 {
-		if l, err1 := strconv.Atoi(parts[len(parts)-2]); err1 == nil {
-			if col, err2 := strconv.Atoi(parts[len(parts)-1]); err2 == nil {
-				return strings.Join(parts[:len(parts)-2], ":"), l, col
-			}
-		}
-	}
-	if len(parts) >= 2 {
-		if l, err := strconv.Atoi(parts[len(parts)-1]); err == nil {
-			return strings.Join(parts[:len(parts)-1], ":"), l, 0
-		}
-	}
-	return raw, 0, 0
 }
 
 // HandleAppShortcut routes allowed Cmd/Ctrl shortcuts intercepted while focus is inside a terminal.
