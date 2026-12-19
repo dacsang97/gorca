@@ -106,6 +106,9 @@ Your task ID is: %[2]s
 The coordinator cannot see this terminal. Reach it with the `+"`%[1]s orchestration`"+` commands
 below: ask, report a blocker, and finish with one worker_done; it needs no progress mail unless
 the task asks. Use task-update --note for progress.
+If the task asks you to wait for CI or review, keep waiting and report the result
+before sending worker_done. Otherwise, if only CI or review is pending, send
+worker_done and say what is still pending.
 Do only this task, yourself: no subagents or helper workers unless the task asks.
 
 === CLI COMMANDS ===

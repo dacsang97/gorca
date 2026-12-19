@@ -104,8 +104,8 @@ func TestSharedWorkspaceHeaderFollowsSplitPaneSelection(t *testing.T) {
 	app.Layout.SplitPane(left, splittree.AxisHorizontal, splittree.Tab{Kind: splittree.TabEditor, Title: "right-only.go", FilePath: "right-only.go"})
 	tester := ui.NewTester(app.View, 1000, 620)
 	tester.Frame()
-	if !tester.HasText("right-only.go") || tester.HasText("left-only.go") {
-		t.Fatal("shared header should show only the focused pane’s tabs")
+	if !tester.HasText("Close right-only.go") || tester.HasText("Close left-only.go") || !tester.HasText("left-only.go") {
+		t.Fatal("pane headers should show both titles, while the shared header shows the focused pane’s tabs")
 	}
 	if err := tester.Click("Switch pane"); err != nil {
 		t.Fatal(err)
@@ -114,8 +114,16 @@ func TestSharedWorkspaceHeaderFollowsSplitPaneSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if app.Layout.FocusedPaneID != left || !tester.HasText("left-only.go") || tester.HasText("right-only.go") {
+	if app.Layout.FocusedPaneID != left || !tester.HasText("Close left-only.go") || tester.HasText("Close right-only.go") {
 		t.Fatal("switching panes did not update the shared header")
+	}
+	title, ok := tester.Find("right-only.go")
+	if !ok {
+		t.Fatal("right pane title disappeared after switching focus")
+	}
+	tester.ClickAt(title.X+title.W/2, title.Y+title.H/2)
+	if app.Layout.FocusedPaneID == left || !tester.HasText("Close right-only.go") {
+		t.Fatal("clicking the pane title did not focus its pane")
 	}
 }
 

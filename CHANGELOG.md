@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.17.0](https://github.com/dacsang97/gorca/compare/v0.16.3...v0.17.0) (2026-12-19)
+
+
+### Features
+
+* **workbench:** add pane headers and drag-to-reorder ([#201](https://github.com/dacsang97/gorca/issues/201)) ([23e9cb8](https://github.com/dacsang97/gorca/commit/23e9cb8e1fef7fa5f452f10918bbfba970bc6456))
+
+
+### Bug Fixes
+
+* honor worker wait instructions and CodeBuddy skill paths ([#200](https://github.com/dacsang97/gorca/issues/200)) ([ee8f404](https://github.com/dacsang97/gorca/commit/ee8f4044ad3656196377e3fe153d4ddc2d563d0e))
+
 ## [0.16.3](https://github.com/dacsang97/gorca/compare/v0.16.2...v0.16.3) (2026-12-19)
 
 
