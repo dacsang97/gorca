@@ -376,6 +376,11 @@ __gorca_install_zle_keys() {
 __gorca_install_prompt_marks() {
   builtin emulate -L zsh
   [[ -o interactive ]] || return
+  # macOS GUI launches can leave ZLE editing UTF-8 as individual bytes.
+  # Wait for the user's startup files before supplying a character locale.
+  if [[ $OSTYPE == darwin* && -z ${LC_ALL:-}${LC_CTYPE:-}${LANG:-} ]]; then
+    export LC_CTYPE=UTF-8
+  fi
   builtin autoload -Uz add-zsh-hook
   add-zsh-hook -d precmd __gorca_install_prompt_marks
   __gorca_install_zle_keys
