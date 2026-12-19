@@ -28,6 +28,27 @@ func testPNG(t *testing.T, w, h int) []byte {
 	return buf.Bytes()
 }
 
+func TestBotsMascotLookPersistsAndRequiresOwner(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	bot := e.mustCall(t, "bots.create", map[string]any{
+		"name": "Pico", "avatar": "mascot:A1", "avatarColor": "#b5e3d8", "avatarOutfit": "detective",
+	})["bot"].(map[string]any)
+	id := bot["id"].(string)
+	if bot["avatar"] != "mascot:A1" || bot["avatarColor"] != "#b5e3d8" || bot["avatarOutfit"] != "detective" {
+		t.Fatalf("created mascot look not persisted: %v", bot)
+	}
+	e.wantErr(t, "bots.update", map[string]any{
+		"botId": id, "callerInAgentSession": true, "updates": map[string]any{"avatarOutfit": "party"},
+	}, "forbidden")
+	e.wantErr(t, "bots.avatar.upload", map[string]any{"botId": id, "callerInAgentSession": true}, "forbidden")
+	bot = e.mustCall(t, "bots.update", map[string]any{
+		"botId": id, "updates": map[string]any{"avatar": "mascot:B1", "avatarColor": nil, "avatarOutfit": "reviewer"},
+	})["bot"].(map[string]any)
+	if bot["avatar"] != "mascot:B1" || bot["avatarColor"] != nil || bot["avatarOutfit"] != "reviewer" || bot["avatarRevision"] != float64(1) {
+		t.Fatalf("updated mascot look not persisted: %v", bot)
+	}
+}
+
 func TestBotsAvatarUploadAndRead(t *testing.T) {
 	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
 	bot := e.mustCall(t, "bots.create", map[string]any{"name": "Pico"})["bot"].(map[string]any)

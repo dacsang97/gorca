@@ -170,14 +170,19 @@ func TestAll1220ShippedRPCMethodsHaveDeterministicHandlersAndPermissions(t *test
 			}
 		}
 
-		// 2. Dispatch every single one of the 1,220 methods over owner local dispatch -> ZERO `method_not_found`!
+		// 2. Dispatch every single one of the 1,220 methods over owner local dispatch -> ZERO `method_not_found`,
+		// but for the connectors and Orca-cloud features GOrca deliberately does not have (botsRemovedMethod).
 		_, rpcErr := s.dispatchLocal(ctx, localrpc.Request{
 			ID:     "chk_" + method,
 			Method: method,
 			Params: json.RawMessage(`{}`),
 		})
-		if rpcErr != nil && rpcErr.Code == "method_not_found" {
+		removed := botsRemovedMethod(method)
+		if rpcErr != nil && rpcErr.Code == "method_not_found" && !removed {
 			t.Fatalf("shipped RPC method %q returned method_not_found!", method)
+		}
+		if removed && (rpcErr == nil || rpcErr.Code != "method_not_found") {
+			t.Fatalf("removed RPC method %q must be method_not_found, got %v", method, rpcErr)
 		}
 	}
 }

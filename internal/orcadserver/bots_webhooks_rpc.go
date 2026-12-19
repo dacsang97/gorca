@@ -75,7 +75,7 @@ func (s *runtimeServer) dispatchWebhooksDomain(ctx context.Context, req localrpc
 	case "webhooks.listener":
 		out, err = s.webhookListenerRPC(ctx, req.Params, p)
 	default:
-		return nil, errNotSupportedYet(req.Method), true
+		return nil, errBotsMethodNotFound(req.Method), true
 	}
 	return wrapBots(out, err)
 }

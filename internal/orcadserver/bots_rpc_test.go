@@ -174,6 +174,7 @@ func TestBotsGuardOffRefusesWritesAndAnswersEmptyReads(t *testing.T) {
 }
 
 func TestBotsMobileStubShapes(t *testing.T) {
+	installAgentBinaries(t, "claude", "codex", "omp")
 	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
 	for m, stub := range botsMobileReadStubs {
 		want := stub()
@@ -211,6 +212,7 @@ func TestBotsMobileStubShapes(t *testing.T) {
 }
 
 func TestBotsAgentChoicesIncludePermissionModesPerAgent(t *testing.T) {
+	installAgentBinaries(t, "claude", "codex", "omp")
 	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
 	choices := e.mustCall(t, "bots.agentChoices", nil)
 	if choices["defaultAgent"] != "claude" {
@@ -675,7 +677,7 @@ func TestBotSessionCLIPointsAtGOrcaLauncher(t *testing.T) {
 // not-found read or a refusing write. None falls through to the old {"ok":true} default.
 func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
 	built := map[string]bool{
-		"bots.list": true, "bots.roster": true, "bots.agentChoices": true, "bots.chats": true,
+		"bots.list": true, "bots.roster": true, "bots.agentChoices": true, "bots.asks": true, "bots.chats": true,
 		"bots.request.outcome": true, "bots.avatar.read": true,
 		"bots.access.list": true, "bots.share.status": true, "bots.share.view": true,
 		"bots.chatTree": true, "bots.chats.own": true, "bots.chats.search": true, "bots.chats.unseen": true,
@@ -708,7 +710,7 @@ func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
 			continue
 		}
 		_, read := botsMobileReadStubs[m]
-		if !read && !botsMobileWriteStubs[m] && !botsMobileNotFoundReads[m] && !built[m] {
+		if !read && !botsMobileWriteStubs[m] && !botsMobileNotFoundReads[m] && !built[m] && !botsRemovedMethod(m) {
 			t.Errorf("mobile-allowed %s has no stub", m)
 		}
 	}
@@ -796,9 +798,9 @@ func TestBotsConcurrentCreatesWithOneName(t *testing.T) {
 
 func TestBotsUnknownMethodsNeverAnswerOK(t *testing.T) {
 	e := setupBotsTestServer(t, nil, nil)
-	e.wantErr(t, "bots.somethingNew", nil, "bots_disabled")
+	e.wantErr(t, "bots.somethingNew", nil, "method_not_found")
 	e2 := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
-	e2.wantErr(t, "bots.somethingNew", nil, "not_supported_yet")
+	e2.wantErr(t, "bots.somethingNew", nil, "method_not_found")
 }
 
 func TestBotsDeleteNeedsItsOwnBotJSON(t *testing.T) {

@@ -264,7 +264,15 @@ func mutateAutomationsInStore(
 	}
 	// Always read both so migration from legacy stub object never drops stub runs.
 	domains := []string{"automations", "automationRuns"}
-	_, err := store.MutateDomainsForProfile(ctx, expectedProfileID, domains, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	_, err := store.MutateDomainsForProfile(ctx, expectedProfileID, domains, automationDomainMutation(mutateAutos, fn))
+	return err
+}
+
+func automationDomainMutation(
+	mutateAutos bool,
+	fn func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error),
+) func(map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	return func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		autos, stubRuns := decodeAutomationsDomain(cur["automations"])
 		runs := decodeAutomationRunsDomain(cur["automationRuns"])
 		migratedFromStub := false
@@ -303,8 +311,7 @@ func mutateAutomationsInStore(
 			updates["automationRuns"] = b
 		}
 		return updates, nil
-	})
-	return err
+	}
 }
 
 // CompareAutomationRunsNewestFirst orders runs by `createdAt DESC`, then `id ASC` (matching Orca's keyset cursor).

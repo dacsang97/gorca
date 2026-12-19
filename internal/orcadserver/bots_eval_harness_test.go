@@ -11,8 +11,6 @@ package orcadserver
 //     the agent's stream-json result back, so the runtime's own turn/outcome/queueing logic runs;
 //   - evalClock advances the scheduler deterministically through MailEnv.tickAt;
 //   - evalGitHubWorld answers ghAPI with a fake pull request world (bots_github_test patterns);
-//   - evalLinearWorld is an httptest GraphQL fake for pollLinearOnce (no background loop);
-//   - evalSlackWorld records inbound mentions/replies and emits connector events in memory;
 //   - evalWebhookWorld serves the real webhookHandler with a fake clock-free signature;
 //   - evalRemoteWorld uses the Phase 8 fake paired-host peer (botsHostHooks) for remote members.
 //
@@ -20,9 +18,6 @@ package orcadserver
 
 import (
 	"context"
-	"encoding/json"
-	"io"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -167,159 +162,6 @@ func newEvalGitHubWorld(t *testing.T, e *evalWorld, st prState) *evalGitHubWorld
 func (g *evalGitHubWorld) poll(t *testing.T, at time.Time) {
 	t.Helper()
 	g.e.srv.pollGithubOnce(context.Background(), at)
-}
-
-// evalLinearWorld is an httptest Linear GraphQL api. Issues are served to pollLinearOnce; the
-// world links the bot's account directly (avoiding a background poller loop).
-type evalLinearWorld struct {
-	e      *evalWorld
-	srv    *httptest.Server
-	mu     sync.Mutex
-	issues []map[string]any
-}
-
-func newEvalLinearWorld(t *testing.T, e *evalWorld, botID string) *evalLinearWorld {
-	t.Helper()
-	w := &evalLinearWorld{e: e}
-	w.srv = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-		var req struct {
-			Query string `json:"query"`
-		}
-		_ = json.Unmarshal(body, &req)
-		if r.Header.Get("Authorization") != "lin_api_eval" {
-			rw.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		switch {
-		case strings.Contains(req.Query, "viewer"):
-			_ = json.NewEncoder(rw).Encode(map[string]any{"data": map[string]any{
-				"viewer":       map[string]any{"id": "u1", "name": "Owner"},
-				"organization": map[string]any{"id": "ws1", "name": "Acme", "urlKey": "acme"},
-			}})
-		case strings.Contains(req.Query, "users("):
-			_ = json.NewEncoder(rw).Encode(map[string]any{"data": map[string]any{"users": map[string]any{"nodes": []any{
-				map[string]any{"id": "u1", "name": "Owner", "displayName": "Owner", "email": "owner@acme.test"},
-			}}}})
-		case strings.Contains(req.Query, "issues("):
-			w.mu.Lock()
-			nodes := make([]any, len(w.issues))
-			for i, iss := range w.issues {
-				nodes[i] = iss
-			}
-			w.mu.Unlock()
-			_ = json.NewEncoder(rw).Encode(map[string]any{"data": map[string]any{"issues": map[string]any{"nodes": nodes}}})
-		default:
-			rw.WriteHeader(http.StatusBadRequest)
-		}
-	}))
-	t.Cleanup(w.srv.Close)
-	oldURL := linearAPIURL
-	linearAPIURL = w.srv.URL
-	t.Cleanup(func() { linearAPIURL = oldURL })
-	// Link the account and bot directly, without starting a background connector loop.
-	acc := linearAccount{APIKey: "lin_api_eval", Workspace: "ws1", Name: "Acme", URLKey: "acme", UserID: "u1", UserName: "Owner", DefaultBots: map[string]any{}}
-	if err := e.srv.linearSaveAccount(acc); err != nil {
-		t.Fatal(err)
-	}
-	link := map[string]any{"workspaceId": "ws1", "workspaceName": "Acme", "urlKey": "acme", "userId": "u1", "userName": "Owner"}
-	if err := e.srv.mutateBot(context.Background(), botID, func(b botRecord) error {
-		b["linear"] = link
-		b["linearWorkspaces"] = []any{link}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return w
-}
-
-func (w *evalLinearWorld) addIssue(issue map[string]any) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.issues = append(w.issues, issue)
-}
-
-func (w *evalLinearWorld) poll(botID string) {
-	w.e.srv.pollLinearOnce(context.Background(), botID, "ws1")
-}
-
-// evalSlackWorld is an in-memory Slack workspace: mentions go through the real inbound gate and
-// thread delivery, replies are recorded, and automations receive events via emitConnectorEvent.
-type evalSlackWorld struct {
-	e       *evalWorld
-	mu      sync.Mutex
-	replies []evalSlackReply
-}
-
-type evalSlackReply struct {
-	channel string
-	thread  string
-	text    string
-	allowed bool
-}
-
-func newEvalSlackWorld(t *testing.T, e *evalWorld, botID string) *evalSlackWorld {
-	t.Helper()
-	w := &evalSlackWorld{e: e}
-	// A linked, installed app on the bot record so trigger-options sees Slack as connected,
-	// without a Socket Mode goroutine.
-	link := map[string]any{"appId": "A1", "teamId": "T1", "teamName": "Acme"}
-	if err := e.srv.saveConnectorSecret(slackBotsSecretName(botID, "T1"), slackWorkspaceSecret{
-		AppID: "A1", TeamID: "T1", TeamName: "Acme", BotToken: "xoxb-eval", AppToken: "xapp-eval",
-		Installed: true, BotUserID: "UBOT",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.srv.mutateBot(context.Background(), botID, func(b botRecord) error {
-		b["slack"] = link
-		b["slackApps"] = []any{link}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	return w
-}
-
-// mention delivers a Slack app_mention/DM through the real gate and delivery path. The reply
-// callback records what Slack would post; a refused asker gets the owner note without waking the
-// bot.
-func (w *evalSlackWorld) mention(t *testing.T, botID, channel, thread, userID, userName, text string) (allowed bool, note string) {
-	t.Helper()
-	key := "slack:" + channel + ":" + thread
-	allowed, note = w.e.srv.acceptConnectorAsk(context.Background(), connectorAsk{
-		BotID: botID, Connector: connSlack, PersonID: userID, PersonName: userName,
-		BotName: "Alpha", Place: channel, ThreadKey: key, Text: text,
-		Reply: func(_ context.Context, reply string) error {
-			w.mu.Lock()
-			w.replies = append(w.replies, evalSlackReply{channel: channel, thread: thread, text: reply, allowed: allowed})
-			w.mu.Unlock()
-			return nil
-		},
-	}, func(ctx context.Context, ask connectorAsk) error {
-		return w.e.srv.deliverConnectorAsk(ctx, ask)
-	})
-	return allowed, note
-}
-
-// emit sends a Slack event (already normalized by the Socket Mode loop) into the automation
-// engine through the same entry point the connector uses.
-func (w *evalSlackWorld) emit(botID, event, key, place, person, personID, text string) int {
-	return w.e.srv.emitConnectorEvent(context.Background(), connectorEvent{
-		BotID: botID, Source: "slack", Event: event, Key: key, Place: place,
-		Person: person, PersonID: personID, Text: text, At: time.Now().UnixMilli(),
-	})
-}
-
-func (w *evalSlackWorld) repliesTo(channel string) []evalSlackReply {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	var out []evalSlackReply
-	for _, r := range w.replies {
-		if r.channel == channel {
-			out = append(out, r)
-		}
-	}
-	return out
 }
 
 // evalWebhookWorld serves the real webhook handler on a loopback httptest server and records

@@ -2,9 +2,11 @@ package orcadserver
 
 import (
 	"embed"
+	"encoding/json"
 	"fmt"
 	"path"
 	"strings"
+	"time"
 )
 
 // Template skill files ported from Orca's src/main/bots/bot-template-skills/*.ts
@@ -45,6 +47,72 @@ func botTemplateKeptSkills(tpl BotTemplate, kept []string) []string {
 		}
 	}
 	return out
+}
+
+const botTemplateSetupFile = "import/shared-setup.json"
+
+type botTemplateSetup struct {
+	Template        string          `json:"template"`
+	FirstSteps      string          `json:"firstSteps"`
+	Connectors      []string        `json:"connectors"`
+	ToolsToSignIn   []string        `json:"toolsToSignIn"`
+	SchedulesOff    []string        `json:"schedulesOff"`
+	EventsSuggested []botSetupEvent `json:"eventsSuggested"`
+	SharerNote      string          `json:"sharerNote,omitempty"`
+}
+
+type botSetupEvent struct {
+	Name   string `json:"name"`
+	Source string `json:"source"`
+	Event  string `json:"event"`
+	Prompt string `json:"prompt"`
+}
+
+func botTemplateArtifacts(tpl BotTemplate, bot botRecord) ([]byte, []Automation, error) {
+	setup := botTemplateSetup{
+		Template: tpl.Name, FirstSteps: tpl.FirstChat, SharerNote: tpl.NeedsSetup,
+		Connectors: append([]string{}, tpl.Connectors...), ToolsToSignIn: []string{},
+		SchedulesOff: make([]string, 0, len(tpl.Schedules)), EventsSuggested: make([]botSetupEvent, 0, len(tpl.Events)),
+	}
+	for _, event := range tpl.Events {
+		setup.EventsSuggested = append(setup.EventsSuggested, botSetupEvent{event.Name, event.Source, event.Event, event.Prompt})
+	}
+	var schedules []Automation
+	if len(tpl.Schedules) > 0 {
+		schedules = make([]Automation, 0, len(tpl.Schedules))
+		target, err := json.Marshal(automationBotTarget{BotID: botString(bot, "id"), RunsIn: "new", ResultsTo: "chat"})
+		if err != nil {
+			return nil, nil, err
+		}
+		now, tz := time.Now().UnixMilli(), LocalIANATimezone()
+		for _, schedule := range tpl.Schedules {
+			name, prompt := tpl.Name+": "+schedule.What, schedule.Prompt
+			if rpcErr := checkBotAutomationText(&name, &prompt); rpcErr != nil {
+				return nil, nil, fmt.Errorf("template %s schedule %s: %s", tpl.ID, schedule.ID, rpcErr.Message)
+			}
+			rrule, err := ValidateAutomationScheduleInput(schedule.RRule, now)
+			if err != nil {
+				return nil, nil, fmt.Errorf("template %s schedule %s: %w", tpl.ID, schedule.ID, err)
+			}
+			next, err := NextAutomationOccurrenceAfter(rrule, now, now, tz)
+			if err != nil {
+				return nil, nil, fmt.Errorf("template %s schedule %s: %w", tpl.ID, schedule.ID, err)
+			}
+			schedules = append(schedules, Automation{
+				ID: newAutomationUUID(), Name: name, Prompt: prompt, AgentID: botString(bot, "agent"), Bot: target,
+				ExecutionTargetType: "local", ExecutionTargetID: "local", SchedulerOwner: "remote_host_service",
+				WorkspaceMode: "existing", Timezone: tz, RRule: rrule, DTStart: now, Enabled: false, NextRunAt: next,
+				MissedRunPolicy: "run_once_within_grace", MissedRunGraceMinutes: DefaultAutomationMissedRunGraceMins,
+				CreatedAt: now, UpdatedAt: now,
+			})
+			setup.SchedulesOff = append(setup.SchedulesOff, name)
+		}
+	}
+	data, err := json.MarshalIndent(setup, "", "  ")
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(data, '\n'), schedules, nil
 }
 
 // botTemplateSoul is the SOUL.md a bot made from a template starts with, matching Orca's

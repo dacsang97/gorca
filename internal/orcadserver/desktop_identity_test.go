@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -537,12 +538,34 @@ func TestTheUIKnowsWhenThisComputerHasNoRecognisedDesktop(t *testing.T) {
 
 func TestItemsStaleTakesDaysOrNever(t *testing.T) {
 	e := newMailEnv(t)
-	for _, v := range []any{14, "never", float64(1)} {
-		e.mustCall(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"itemsStale": v}})
+	for _, tc := range []struct{ input, expected any }{{5, float64(5)}, {14, float64(14)}, {"never", "never"}, {float64(1), float64(1)}} {
+		e.mustCall(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"itemsStale": tc.input}})
+		stored, err := e.srv.normalizedBots(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, bot := findBot(stored, e.alpha)
+		if fmt.Sprint(bot["itemsStale"]) != fmt.Sprint(tc.expected) {
+			t.Fatalf("persisted itemsStale = %v, want %v", bot["itemsStale"], tc.expected)
+		}
 	}
 	for _, v := range []any{0, -3, 2.5, "soon", true, "7", map[string]any{}, 1e9} {
 		if _, rpcErr := e.local(t, context.Background(), "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{"itemsStale": v}}); rpcErr == nil {
 			t.Fatalf("itemsStale %v accepted", v)
+		}
+	}
+}
+
+func TestMemoryUpkeepSwitchPersistsSchedule(t *testing.T) {
+	e := newMailEnv(t)
+	for _, on := range []bool{true, false, true} {
+		e.mustCall(t, "bots.update", map[string]any{"botId": e.alpha, "updates": map[string]any{
+			"tidyUp": map[string]any{"on": on, "every": "week", "at": "05:30"},
+		}})
+		out := e.mustCall(t, "bots.tidyUp.get", map[string]any{"botId": e.alpha})
+		setting := out["tidyUp"].(map[string]any)["setting"].(map[string]any)
+		if setting["on"] != on || setting["every"] != "week" || setting["at"] != "05:30" {
+			t.Fatalf("stored upkeep setting after switching to %v: %+v", on, setting)
 		}
 	}
 }

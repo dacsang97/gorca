@@ -191,11 +191,20 @@ func (s *runtimeServer) readBots(ctx context.Context) ([]botRecord, error) {
 // mutateBotDomains reads the bots, folder workspaces and project groups, lets fn change them and
 // writes the three back in one store transaction. Callers hold s.botsMu.
 func (s *runtimeServer) mutateBotDomains(ctx context.Context, fn func(d *botDomains) error) error {
+	return s.mutateBotDomainsWithSchedules(ctx, nil, fn)
+}
+
+// mutateBotDomainsWithSchedules adds a new bot's disabled schedules in the same transaction.
+func (s *runtimeServer) mutateBotDomainsWithSchedules(ctx context.Context, schedules []Automation, fn func(d *botDomains) error) error {
 	store := s.catalog.currentStore()
 	if store == nil {
 		return errBotsStoreUnavailable
 	}
-	_, err := store.MutateDomains(ctx, []string{"bots", "folderWorkspaces", "projectGroups"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	domains := []string{"bots", "folderWorkspaces", "projectGroups"}
+	if len(schedules) > 0 {
+		domains = append(domains, "automations", "automationRuns")
+	}
+	_, err := store.MutateDomains(ctx, domains, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		d := &botDomains{
 			Bots:             decodeBotList(cur["bots"]),
 			FolderWorkspaces: decodeRecordList(cur["folderWorkspaces"]),
@@ -217,6 +226,17 @@ func (s *runtimeServer) mutateBotDomains(ctx context.Context, fn func(d *botDoma
 				return nil, mErr
 			}
 			out[k] = b
+		}
+		if len(schedules) > 0 {
+			updates, err := automationDomainMutation(true, func(autos []Automation, runs []AutomationRun) ([]Automation, []AutomationRun, bool, bool, error) {
+				return append(autos, schedules...), runs, true, false, nil
+			})(cur)
+			if err != nil {
+				return nil, err
+			}
+			for domain, value := range updates {
+				out[domain] = value
+			}
 		}
 		return out, nil
 	})

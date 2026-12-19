@@ -59,31 +59,18 @@ var extensionPermissionTable = map[string]methodPermission{
 	"bots.heldAsks":             permWorkspace,
 	"pairing.setBotsHostAccess": permPairingAdmin,
 
-	// Connector methods outside the pinned catalog (bots.telegram/discord/lark/google-local).
-	"bots.connector.setEnabled":            permWorkspace,
-	"bots.connector.remove":                permWorkspace,
-	"bots.linear.connect":                  permWorkspace,
-	"bots.discord.connectToken":            permWorkspace,
-	"bots.telegram.state":                  permWorkspace,
-	"bots.telegram.connectToken":           permWorkspace,
-	"bots.telegram.startPairing":           permWorkspace,
-	"bots.telegram.pollPairing":            permWorkspace,
-	"bots.telegram.cancelPairing":          permWorkspace,
-	"bots.telegram.claimState":             permWorkspace,
-	"bots.telegram.clearWebhookAndConnect": permWorkspace,
-	"bots.telegram.checkPrivacy":           permWorkspace,
-	"bots.telegram.people":                 permWorkspace,
-	"bots.telegram.exportDiagnostics":      permWorkspace,
-	"bots.telegram.disconnect":             permWorkspace,
-	"bots.telegram.retry":                  permWorkspace,
-	"bots.discord.state":                   permWorkspace,
-	"bots.discord.guilds":                  permWorkspace,
-	"bots.discord.install":                 permWorkspace,
-	"bots.discord.join":                    permWorkspace,
-	"bots.discord.disconnect":              permWorkspace,
-	"bots.discord.people":                  permWorkspace,
-	"bots.discord.setDefaultBot":           permWorkspace,
-	"bots.discord.unlink":                  permWorkspace,
+	// Connector methods outside the pinned catalog (bots.discord).
+	"bots.connector.setEnabled":  permWorkspace,
+	"bots.connector.remove":      permWorkspace,
+	"bots.discord.connectToken":  permWorkspace,
+	"bots.discord.state":         permWorkspace,
+	"bots.discord.guilds":        permWorkspace,
+	"bots.discord.install":       permWorkspace,
+	"bots.discord.join":          permWorkspace,
+	"bots.discord.disconnect":    permWorkspace,
+	"bots.discord.people":        permWorkspace,
+	"bots.discord.setDefaultBot": permWorkspace,
+	"bots.discord.unlink":        permWorkspace,
 
 	// `orca debug` reads logs and runtime state of this computer. Paired
 	// desktops may call it while Developer Mode is on; phones never may.
@@ -127,11 +114,7 @@ func isMobileAllowedMethod(method string) bool {
 	switch method {
 	case "agentSession.subscribeAvailability", "rpc.readStagedReply", "ui.setWorkspaceNotificationMuted":
 		return true
-	case "bots.linear.connect", "bots.discord.connectToken",
-		"bots.telegram.state", "bots.telegram.connectToken", "bots.telegram.startPairing", "bots.telegram.pollPairing",
-		"bots.telegram.cancelPairing", "bots.telegram.claimState", "bots.telegram.clearWebhookAndConnect",
-		"bots.telegram.checkPrivacy", "bots.telegram.people", "bots.telegram.exportDiagnostics",
-		"bots.telegram.disconnect", "bots.telegram.retry", "bots.discord.state", "bots.discord.guilds",
+	case "bots.discord.connectToken", "bots.discord.state", "bots.discord.guilds",
 		"bots.discord.install", "bots.discord.join", "bots.discord.disconnect", "bots.discord.people",
 		"bots.discord.setDefaultBot", "bots.discord.unlink", "bots.shared.phoneList",
 		"bots.shared.phoneProvision", "bots.shared.phoneAccept", "bots.shared.phoneDecline":

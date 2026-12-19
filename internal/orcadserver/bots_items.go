@@ -1058,6 +1058,7 @@ type ownerItemParams struct {
 		Ask    int    `json:"ask"`
 		Option string `json:"option"`
 	} `json:"answer"`
+	RequestID       string `json:"requestId"`
 	Until           any    `json:"until"`
 	To              string `json:"to"`
 	Limit           int    `json:"limit"`
@@ -1121,6 +1122,16 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 			return err
 		}
 		uid = it.UID
+		// The sender's id for this comment: a repeat returns the comment already made.
+		if p.RequestID != "" {
+			var posted int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM item_events WHERE item_uid = ? AND kind = 'commented' AND json_extract(actor, '$.kind') = 'owner' AND json_extract(body, '$.requestId') = ?`, it.UID, p.RequestID).Scan(&posted); err != nil {
+				return err
+			}
+			if posted > 0 {
+				return nil
+			}
+		}
 		if want, ok := intValue64(p.ExpectedVersion); ok && want != it.Version {
 			return botErr("item_version_changed", fmt.Sprintf("Item %d changed; read it again", it.Number))
 		}
@@ -1134,6 +1145,9 @@ func (s *runtimeServer) ownerItemsComment(ctx context.Context, raw json.RawMessa
 			}
 		}
 		body := map[string]any{"text": p.Text}
+		if p.RequestID != "" {
+			body["requestId"] = p.RequestID
+		}
 		if p.Answer != nil {
 			body["answer"] = map[string]any{"ask": p.Answer.Ask, "option": p.Answer.Option}
 		}
@@ -1334,6 +1348,8 @@ func (s *runtimeServer) dispatchBotItems(ctx context.Context, method string, raw
 		out, err = s.itemsClose(ctx, raw, "canceled")
 	case "bots.items.link":
 		out, err = s.itemsLink(ctx, raw)
+	case "bots.items.reassign":
+		out, err = s.itemsReassign(ctx, raw)
 	case "bots.items.owner.list":
 		out, err = s.ownerItemsList(ctx, raw)
 	case "bots.items.owner.show":
@@ -1363,7 +1379,7 @@ func (s *runtimeServer) dispatchBotItems(ctx context.Context, method string, raw
 var botItemMethods = func() map[string]bool {
 	m := map[string]bool{}
 	for _, k := range []string{
-		"add", "list", "show", "set", "comment", "done", "cancel", "link",
+		"add", "list", "show", "set", "comment", "done", "cancel", "link", "reassign",
 		"owner.list", "owner.show", "owner.comment", "owner.status", "owner.snooze", "owner.opened", "owner.reassign", "owner.mark",
 	} {
 		m["bots.items."+k] = true

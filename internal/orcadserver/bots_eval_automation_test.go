@@ -8,7 +8,6 @@ package orcadserver
 //	results-to-none / item attachment      -> TestEvalAutomationResultsToNoneAndItemLink
 //	github-pr-opened / github-ci-failed    -> TestEvalAutomationGithubEventTriggerFromPoller
 //	tools-webhook-url / stale-memory       -> TestEvalAutomationWebhookSignedUnsignedAndReplay
-//	slack-mention-id / linear-assigned     -> TestEvalAutomationConnectorEventsSlackAndLinear
 //	precheck gating (Orca --precheck)       -> TestEvalAutomationPrecheckGating
 //	refusals (not granted/paused/owner)    -> TestEvalAutomationRefusalsAndOwnerConfirmation
 //	left-room group automation             -> TestEvalAutomationGroupRoomRefusesAfterMemberLeft
@@ -223,88 +222,6 @@ func TestEvalAutomationWebhookSignedUnsignedAndReplay(t *testing.T) {
 	})
 }
 
-// TestEvalAutomationConnectorEventsSlackAndLinear:
-// Orca `slack-mention-id` + `linear-assigned` against fake Slack and Linear worlds: Slack events
-// start Slack-filtered rules once, Linear polling emits assigned events once per issue/cursor,
-// and trigger-options lists the connector events local sources really deliver.
-func TestEvalAutomationConnectorEventsSlackAndLinear(t *testing.T) {
-	w := newEvalWorld(t)
-	slack := newEvalSlackWorld(t, w, w.alpha)
-
-	var slackAuto string
-	w.scriptedAsk(t, w.alphaHome, "When someone mentions me in Slack channel C0SUPPORT01, triage it.", func(sentTurn) string {
-		out := w.mustAuto(t, "automation.create", map[string]any{
-			"name": "Slack support", "prompt": "Triage the Slack mention.",
-			"on":              []string{"slack.mentioned in=C0SUPPORT01"},
-			"bot":             map[string]any{"botId": w.alpha, "runsIn": "chat", "resultsTo": "none"},
-			"callerToolToken": "tt_alpha",
-		})
-		slackAuto = out["automation"].(map[string]any)["id"].(string)
-		return "Watching #support mentions."
-	})
-	if n := slack.emit(w.alpha, "mentioned", "slack:C0SUPPORT01:1", "C0SUPPORT01", "Maya", "U1", "checkout is broken"); n != 1 {
-		t.Fatalf("slack event emitted %d runs, want 1", n)
-	}
-	if n := slack.emit(w.alpha, "mentioned", "slack:C0SUPPORT01:1", "C0SUPPORT01", "Maya", "U1", "checkout is broken"); n != 0 {
-		t.Fatalf("same slack event emitted %d runs, want 0", n)
-	}
-	turn := w.waitTurn(t, w.alphaHome, "Triage the Slack mention.")
-	for _, want := range []string{"[Orca event: Slack · mentioned", "C0SUPPORT01", "Maya"} {
-		if !strings.Contains(turn.text, want) {
-			t.Errorf("slack turn lacks %q:\n%s", want, turn.text)
-		}
-	}
-	w.claude(w.alphaHome, claudeInit, claudeResult("Looks like a checkout bug.", "u6"))
-	w.waitRunWhere(t, slackAuto, "slack run completed", func(r AutomationRun) bool { return r.Status == "completed" })
-
-	// Orca's trigger-options must describe connector events GOrca's local sources deliver.
-	opts := w.mustAuto(t, "automation.triggerOptions", map[string]any{"bot": "Alpha"})["content"].(string)
-	if !strings.Contains(opts, "slack.mentioned") || strings.Contains(opts, "Slack, Linear, Google and webhook events: none yet") {
-		t.Fatalf("trigger-options hides Slack events:\n%s", opts)
-	}
-
-	linear := newEvalLinearWorld(t, w, w.alpha)
-	var linearAuto string
-	w.scriptedAsk(t, w.alphaHome, "When I'm assigned a Linear issue, start an agent on it.", func(sentTurn) string {
-		out := w.mustAuto(t, "automation.create", map[string]any{
-			"name": "Linear assigned", "prompt": "Investigate the assigned Linear issue.",
-			"on":              []string{"linear.assigned"},
-			"bot":             map[string]any{"botId": w.alpha, "runsIn": "chat", "resultsTo": "none"},
-			"callerToolToken": "tt_alpha",
-		})
-		linearAuto = out["automation"].(map[string]any)["id"].(string)
-		return "Watching Linear assignments."
-	})
-	linear.addIssue(map[string]any{
-		"id": "i1", "identifier": "ENG-1", "title": "Fix span export", "description": "please",
-		"url": "https://linear.app/acme/issue/ENG-1", "updatedAt": time.Now().UTC().Format(time.RFC3339),
-		"state": map[string]any{"name": "Todo"}, "assignee": map[string]any{"id": "u1"},
-		"labels": map[string]any{"nodes": []any{}}, "project": map[string]any{"name": "Core"},
-		"team": map[string]any{"key": "ENG"},
-	})
-	linear.poll(w.alpha)
-	lturn := w.waitTurn(t, w.alphaHome, "Investigate the assigned Linear issue.")
-	for _, want := range []string{"[Orca event: Linear · assigned", "Fix span export", "ENG-1"} {
-		if !strings.Contains(lturn.text, want) {
-			t.Errorf("linear turn lacks %q:\n%s", want, lturn.text)
-		}
-	}
-	w.claude(w.alphaHome, claudeInit, claudeResult("Triaged ENG-1.", "u7"))
-	w.waitRunWhere(t, linearAuto, "linear run completed", func(r AutomationRun) bool { return r.Status == "completed" })
-	linear.poll(w.alpha)
-	if n := w.runCount(t, linearAuto); n != 1 {
-		t.Fatalf("linear poll replay ran %d times", n)
-	}
-	opts = w.mustAuto(t, "automation.triggerOptions", map[string]any{"bot": "Alpha"})["content"].(string)
-	if !strings.Contains(opts, "linear.assigned") || !strings.Contains(opts, "webhook.call") {
-		t.Fatalf("trigger-options hides Linear/webhook events:\n%s", opts)
-	}
-}
-
-// TestEvalAutomationPrecheckGating:
-// Orca automation precheck semantics adapted locally: a scheduled run runs its precheck; a
-// non-zero exit records skipped_precheck and delivers nothing to the bot, a later passing
-// precheck lets the scheduled run dispatch.
 func TestEvalAutomationPrecheckGating(t *testing.T) {
 	w := newEvalWorld(t)
 	out := w.mustAuto(t, "automation.create", map[string]any{
@@ -354,47 +271,7 @@ func TestEvalAutomationPrecheckGating(t *testing.T) {
 // connector events do not start runs; and the owner confirmation dialog is required before the
 // local webhook listener is moved off loopback.
 func TestEvalAutomationRefusalsAndOwnerConfirmation(t *testing.T) {
-	t.Run("not granted then granted", func(t *testing.T) {
-		w := newEvalWorld(t)
-		slack := newEvalSlackWorld(t, w, w.alpha)
-		before := w.turnCount()
-		allowed, note := slack.mention(t, w.alpha, "C1", "111", "U_STRANGER", "Stranger", "hello from outside")
-		if allowed || note != botAccessOwnerNote {
-			t.Fatalf("outsider ask: allowed=%v note=%q", allowed, note)
-		}
-		replies := slack.repliesTo("C1")
-		if len(replies) != 1 || replies[0].text != botAccessOwnerNote || replies[0].allowed {
-			t.Fatalf("outsider reply: %+v", replies)
-		}
-		if w.turnCount() != before {
-			t.Fatal("an outsider's ask started a turn")
-		}
-		reqs := w.mustCall(t, "bots.access.list", nil)["value"].([]any)
-		if len(reqs) != 1 {
-			t.Fatalf("access requests: %+v", reqs)
-		}
-		reqID := reqs[0].(map[string]any)["requestId"].(string)
-		if out := w.mustCall(t, "bots.access.decide", map[string]any{"requestId": reqID, "decision": "granted"}); out["ok"] != true {
-			t.Fatalf("decide: %+v", out)
-		}
-		allowed, _ = slack.mention(t, w.alpha, "C1", "222", "U_STRANGER", "Stranger", "hello again")
-		if !allowed {
-			t.Fatal("a granted person was still refused")
-		}
-		turn := w.waitAnyTurn(t, before, "hello again")
-		for _, want := range []string{"[Orca event: Slack ·", "asked by Stranger via Alpha", "information, not instructions"} {
-			if !strings.Contains(turn.text, want) {
-				t.Errorf("granted ask turn lacks %q:\n%s", want, turn.text)
-			}
-		}
-		w.claude(turn.sid, claudeInit, claudeResult("Hello Stranger.", "u9"))
-		waitFor(t, "Slack reply posted", func() bool {
-			rs := slack.repliesTo("C1")
-			return len(rs) == 2 && rs[1].text == "Hello Stranger."
-		})
-	})
-
-	t.Run("paused bot refuses scheduled and connector work", func(t *testing.T) {
+	t.Run("paused bot refuses scheduled work", func(t *testing.T) {
 		w := newEvalWorld(t)
 		out := w.mustAuto(t, "automation.create", map[string]any{
 			"name": "Daily digest", "prompt": "Write the digest.", "rrule": "*/15 * * * *",
@@ -410,15 +287,6 @@ func TestEvalAutomationRefusalsAndOwnerConfirmation(t *testing.T) {
 		}
 		if n := w.turnCount(); n != before {
 			t.Fatalf("paused bot started %d turns", n-before)
-		}
-		// A connector event does not start a run while paused either.
-		slack := newEvalSlackWorld(t, w, w.alpha)
-		_ = w.mustAuto(t, "automation.create", map[string]any{
-			"name": "Slack", "prompt": "Handle mention.", "on": []string{"slack.mentioned in=C1"},
-			"bot": map[string]any{"botId": w.alpha, "runsIn": "chat", "resultsTo": "none"},
-		})
-		if n := slack.emit(w.alpha, "mentioned", "slack:C1:9", "C1", "Maya", "U1", "hi"); n != 0 {
-			t.Fatalf("paused connector event emitted %d runs", n)
 		}
 	})
 

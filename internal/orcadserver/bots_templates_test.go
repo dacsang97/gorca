@@ -1,16 +1,19 @@
 package orcadserver
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
 func TestBotsTemplateCatalogPortedFromOrca(t *testing.T) {
 	catalog := botTemplates()
-	if len(catalog) != 24 {
-		t.Fatalf("catalog has %d entries, want 24", len(catalog))
+	if len(catalog) != 22 {
+		t.Fatalf("catalog has %d entries, want 22", len(catalog))
 	}
 	if len(botTemplateCategories) != 6 {
 		t.Fatalf("categories = %d, want 6", len(botTemplateCategories))
@@ -68,12 +71,12 @@ func TestBotsTemplatesListAndSuggest(t *testing.T) {
 	if first["category"] != "coding" || first["label"] != "Coding" || len(first["templates"].([]any)) != 6 {
 		t.Fatalf("first group = %v", first)
 	}
-	if len(out["templates"].([]any)) != 24 {
-		t.Fatalf("templates = %d, want 24", len(out["templates"].([]any)))
+	if len(out["templates"].([]any)) != 22 {
+		t.Fatalf("templates = %d, want 22", len(out["templates"].([]any)))
 	}
 
 	all := e.mustCall(t, "bots.templates.suggest", nil)
-	if len(all["templates"].([]any)) != 24 {
+	if len(all["templates"].([]any)) != 22 {
 		t.Fatalf("empty query returned %d templates", len(all["templates"].([]any)))
 	}
 	hit := e.mustCall(t, "bots.templates.suggest", map[string]any{"query": "pull request"})
@@ -118,7 +121,7 @@ func TestBotsTemplateCatalogExactParity(t *testing.T) {
 		w  want
 	}{
 		{"pr-review", want{"coding", "B1", 1, 0, 1, 1}},
-		{"bug-investigation", want{"coding", "H1", 2, 0, 1, 1}},
+		{"bug-investigation", want{"coding", "H1", 1, 0, 0, 1}},
 		{"dependency-updates", want{"coding", "M1", 1, 1, 0, 1}},
 		{"unreviewed-work", want{"coding", "K2", 0, 1, 0, 0}},
 		{"workspace-cleanup", want{"coding", "J1", 1, 1, 0, 1}},
@@ -127,20 +130,18 @@ func TestBotsTemplateCatalogExactParity(t *testing.T) {
 		{"release-notes", want{"releases", "E1", 1, 0, 0, 1}},
 		{"ci-failures", want{"releases", "G1", 1, 1, 1, 1}},
 		{"deploy-watch", want{"releases", "I1", 1, 0, 1, 0}},
-		{"support", want{"support", "A1", 2, 1, 0, 1}},
-		{"feedback", want{"support", "F1", 2, 1, 0, 1}},
-		{"bug-intake", want{"support", "Q1", 2, 0, 1, 1}},
+		{"support", want{"support", "A1", 0, 1, 0, 1}},
+		{"feedback", want{"support", "F1", 0, 1, 0, 1}},
+		{"bug-intake", want{"support", "Q1", 0, 0, 0, 1}},
 		{"issue-triage", want{"support", "R3", 1, 0, 1, 1}},
-		{"briefing", want{"planning", "G1", 2, 1, 0, 1}},
+		{"briefing", want{"planning", "G1", 1, 1, 0, 1}},
 		{"docs-upkeep", want{"planning", "L2", 1, 1, 0, 0}},
-		{"spec-drafts", want{"planning", "T1", 2, 0, 0, 1}},
-		{"backlog-cleanup", want{"planning", "P3", 1, 1, 0, 1}},
-		{"incident-notes", want{"ops", "H2", 1, 0, 1, 1}},
-		{"oncall-handoff", want{"ops", "B1", 2, 1, 0, 1}},
-		{"followup", want{"personal", "E1", 2, 1, 0, 0}},
-		{"standup", want{"personal", "O1", 2, 1, 0, 1}},
-		{"email-digest", want{"personal", "I1", 1, 2, 0, 0}},
-		{"meeting-prep", want{"personal", "S2", 3, 0, 1, 0}},
+		{"spec-drafts", want{"planning", "T1", 0, 0, 0, 1}},
+		{"backlog-cleanup", want{"planning", "P3", 0, 1, 0, 1}},
+		{"incident-notes", want{"ops", "H2", 0, 0, 0, 1}},
+		{"oncall-handoff", want{"ops", "B1", 0, 1, 0, 1}},
+		{"followup", want{"personal", "E1", 0, 1, 0, 0}},
+		{"standup", want{"personal", "O1", 1, 1, 0, 1}},
 	}
 	catalog := botTemplates()
 	if len(catalog) != len(expected) {
@@ -231,6 +232,59 @@ func TestBotsCreateFromTemplateWritesSkillsAndSoul(t *testing.T) {
 	allHome := filepath.Join(root, all["folder"].(string))
 	if _, err := os.Stat(filepath.Join(allHome, "skills", "issue-triage", "SKILL.md")); err != nil {
 		t.Fatalf("legacy template skill missing: %v", err)
+	}
+}
+
+func TestBotsCreateFromTemplateStoresDisabledSchedulesAndSetup(t *testing.T) {
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
+	root, err := e.srv.botsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := botTemplateByID("ci-failures")
+	bot := e.mustCall(t, "bots.create", map[string]any{
+		"name": "CI watcher", "fromTemplate": map[string]any{"id": tpl.ID, "skills": []string{}},
+	})["bot"].(map[string]any)
+	legacy := e.mustCall(t, "bots.create", map[string]any{
+		"name": "Second watcher", "templateId": tpl.ID,
+	})["bot"].(map[string]any)
+	autos, runs, err := loadAutomationSnapshotFromStore(context.Background(), e.srv.catalog.currentStore())
+	if err != nil || len(autos) != 2 || len(runs) != 0 {
+		t.Fatalf("want two saved schedules and no runs, got %d schedules, %d runs: %v", len(autos), len(runs), err)
+	}
+	name := "CI failures: Flaky checks"
+	for i, created := range []map[string]any{bot, legacy} {
+		a := autos[i]
+		if target := a.botTarget(); target == nil || target.BotID != created["id"] {
+			t.Fatalf("schedule attached to wrong bot: %+v", target)
+		}
+		wantRule, err := ValidateAutomationScheduleInput(tpl.Schedules[0].RRule, a.DTStart)
+		if err != nil || a.Name != name || a.Enabled || rawJSONSet(a.On) || a.RRule != wantRule || a.NextRunAt <= a.DTStart || a.Prompt != tpl.Schedules[0].Prompt {
+			t.Fatalf("not a disabled copy of the template schedule: %+v (%v)", a, err)
+		}
+		note, err := os.ReadFile(filepath.Join(root, created["folder"].(string), "import", "shared-setup.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var setup botTemplateSetup
+		if err := json.Unmarshal(note, &setup); err != nil {
+			t.Fatal(err)
+		}
+		event := tpl.Events[0]
+		wantEvents := []botSetupEvent{{event.Name, event.Source, event.Event, event.Prompt}}
+		if setup.Template != tpl.Name || setup.FirstSteps != tpl.FirstChat || setup.SharerNote != tpl.NeedsSetup ||
+			!slices.Equal(setup.Connectors, []string{"github"}) || !slices.Equal(setup.SchedulesOff, []string{name}) ||
+			!slices.Equal(setup.EventsSuggested, wantEvents) || len(setup.ToolsToSignIn) != 0 {
+			t.Fatalf("wrong setup content:\n%s", note)
+		}
+	}
+}
+
+func TestBotTemplateCatalogSchedulesCanBeSaved(t *testing.T) {
+	for _, tpl := range botTemplates() {
+		if _, _, err := botTemplateArtifacts(tpl, botRecord{"id": "bot_fixture", "agent": "claude"}); err != nil {
+			t.Error(err)
+		}
 	}
 }
 

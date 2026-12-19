@@ -25,11 +25,12 @@ type botSkillInfo struct {
 }
 
 type botSkillProjectView struct {
-	RepoID    string         `json:"repoId"`
-	Name      string         `json:"name"`
-	Status    string         `json:"status"` // local | remote | missing
-	SkillsDir *string        `json:"skillsDir"`
-	Skills    []botSkillInfo `json:"skills"`
+	RepoID       string         `json:"repoId"`
+	Name         string         `json:"name"`
+	Status       string         `json:"status"` // local | remote | missing
+	SkillsDir    *string        `json:"skillsDir"`
+	Skills       []botSkillInfo `json:"skills"`
+	ReviewStatus string         `json:"reviewStatus,omitempty"`
 }
 
 type botOwnSkillsView struct {
@@ -40,8 +41,9 @@ type botOwnSkillsView struct {
 }
 
 type botSkillScanParams struct {
-	BotID   string   `json:"botId"`
-	RepoIDs []string `json:"repoIds"`
+	BotID        string   `json:"botId"`
+	RepoIDs      []string `json:"repoIds"`
+	ReviewRepoID string   `json:"reviewRepoId"`
 }
 
 // botSkillMeta reads the plain name and description of a SKILL.md front matter.
@@ -91,7 +93,7 @@ func botSkillMeta(raw []byte) (name, desc string, ok bool) {
 }
 
 // scanBotOwnSkills reads skills/ in the bot's home without copying or writing anything.
-func scanBotOwnSkills(botsRoot, home string) (botOwnSkillsView, []string) {
+func scanBotOwnSkills(botsRoot, home, botID string) (botOwnSkillsView, []string) {
 	out := botOwnSkillsView{Skills: []botSkillInfo{}, AgentOnly: []botSkillInfo{}, Skipped: []string{}}
 	r, err := openBotHomeRoot(botsRoot, home)
 	if err != nil {
@@ -99,12 +101,11 @@ func scanBotOwnSkills(botsRoot, home string) (botOwnSkillsView, []string) {
 	}
 	defer r.Close()
 	out.SkillsDir = filepath.Join(home, "skills")
-	f, err := r.Open("skills")
-	if err != nil {
-		return out, nil
+	var entries []fs.DirEntry
+	if f, err := r.Open("skills"); err == nil {
+		entries, _ = f.ReadDir(-1)
+		_ = f.Close()
 	}
-	entries, _ := f.ReadDir(-1)
-	_ = f.Close()
 	names := make([]string, 0, len(entries))
 	for _, ent := range entries {
 		if ent.IsDir() && ent.Type()&os.ModeSymlink == 0 {
@@ -148,63 +149,62 @@ func scanBotOwnSkills(botsRoot, home string) (botOwnSkillsView, []string) {
 		out.Skills = append(out.Skills, botSkillInfo{Name: name, Description: desc, Folder: folder})
 	}
 	sort.SliceStable(out.Skills, func(i, j int) bool { return strings.ToLower(out.Skills[i].Name) < strings.ToLower(out.Skills[j].Name) })
-	return out, out.Skipped
-}
-
-// scanSkillDir reads the SKILL.md files under one skills folder, in folders at most depth 3 down.
-func scanSkillDir(skillsDir string) []botSkillInfo {
-	var out []botSkillInfo
-	info, err := os.Lstat(skillsDir)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return out
-	}
-	seen := map[string]bool{}
-	_ = filepath.WalkDir(skillsDir, func(p string, d fs.DirEntry, err error) error {
+	for _, agent := range []struct{ dir, label string }{{".claude", "claude"}, {".agents", "agents"}} {
+		base := filepath.Join(agent.dir, "skills")
+		parent, err := r.Lstat(agent.dir)
+		if err != nil || !parent.IsDir() || parent.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		st, err := r.Lstat(base)
+		if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		f, err := r.Open(base)
 		if err != nil {
-			return nil
+			continue
 		}
-		rel, rErr := filepath.Rel(skillsDir, p)
-		if rErr != nil {
-			return nil
-		}
-		depth := 0
-		if rel != "." {
-			depth = len(strings.Split(filepath.ToSlash(rel), "/"))
-		}
-		if d.Type()&os.ModeSymlink != 0 {
-			if d.IsDir() {
-				return filepath.SkipDir
+		entries, _ := f.ReadDir(-1)
+		_ = f.Close()
+		store, _ := openBotSkillStore(botsRoot, botID, agent.dir, false)
+		for _, entry := range entries {
+			dir := filepath.Join(base, entry.Name())
+			if !entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				continue
 			}
-			return nil
+			if store != nil {
+				if skill, err := openSkillDir(r, dir, false); err == nil {
+					hashes, _ := botSkillOwnership(store, skill, entry.Name())
+					managed := hashes != nil && botSkillMatches(skill, hashes, botSkillAnchor)
+					skill.Close()
+					if managed {
+						continue
+					}
+				}
+			}
+			raw, err := readRootFile(r, filepath.Join(dir, "SKILL.md"), 256<<10)
+			if err != nil {
+				continue
+			}
+			var meta struct {
+				Name        string `yaml:"name"`
+				Description string `yaml:"description"`
+			}
+			text := strings.TrimPrefix(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\ufeff")
+			if !strings.HasPrefix(text, "---\n") {
+				continue
+			}
+			front := text[4:]
+			end := strings.Index(front, "\n---")
+			if end < 0 || yaml.Unmarshal([]byte(front[:end]), &meta) != nil || strings.TrimSpace(meta.Name) == "" || strings.TrimSpace(meta.Description) == "" {
+				continue
+			}
+			out.AgentOnly = append(out.AgentOnly, botSkillInfo{Name: meta.Name, Description: meta.Description, Folder: filepath.Join(home, dir), LoadedBy: []string{agent.label}})
 		}
-		if d.IsDir() && depth > 3 {
-			return filepath.SkipDir
+		if store != nil {
+			store.Close()
 		}
-		if d.IsDir() || !strings.EqualFold(d.Name(), "SKILL.md") {
-			return nil
-		}
-		folder := filepath.Dir(p)
-		if seen[folder] {
-			return nil
-		}
-		fi, fErr := os.Lstat(p)
-		if fErr != nil || !fi.Mode().IsRegular() || fi.Size() > 256<<10 {
-			return nil
-		}
-		data, rErr := os.ReadFile(p)
-		if rErr != nil {
-			return nil
-		}
-		name, desc, ok := botSkillMeta(data)
-		if !ok {
-			return nil
-		}
-		seen[folder] = true
-		out = append(out, botSkillInfo{Name: name, Description: desc})
-		return nil
-	})
-	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })
-	return out
+	}
+	return out, out.Skipped
 }
 
 // botsSkillProjectsScan answers bots.skillProjects.scan: the linked projects' skills, and the
@@ -223,6 +223,22 @@ func (s *runtimeServer) botsSkillProjectsScan(ctx context.Context, raw json.RawM
 			return nil, botErr("not_found", "Bot not found")
 		}
 	}
+	repos := s.catalog.currentRepos()
+	root, _ := s.botsRoot()
+	if p.ReviewRepoID != "" {
+		if _, err := s.itemOwnerCall(ctx, raw); err != nil {
+			return nil, err
+		}
+		repo, ok := namedBotSkillRepo(repos, p.ReviewRepoID)
+		if b == nil || !ok {
+			return nil, botErr("not_found", "Select a bot and a registered project to review")
+		}
+		review, err := readBotSkillProject(ctx, repo, root)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"review": review}, nil
+	}
 	repoIDs := p.RepoIDs
 	if len(repoIDs) == 0 && b != nil {
 		if list, ok := b["skillProjects"].([]any); ok {
@@ -233,7 +249,10 @@ func (s *runtimeServer) botsSkillProjectsScan(ctx context.Context, raw json.RawM
 			}
 		}
 	}
-	repos := s.catalog.currentRepos()
+	approvals := map[string]any{}
+	if b != nil {
+		approvals, _ = b["skillProjectApprovals"].(map[string]any)
+	}
 	projects := make([]botSkillProjectView, 0, len(repoIDs))
 	for _, id := range repoIDs {
 		view := botSkillProjectView{RepoID: id, Name: id, Status: "missing", Skills: []botSkillInfo{}}
@@ -250,15 +269,17 @@ func (s *runtimeServer) botsSkillProjectsScan(ctx context.Context, raw json.RawM
 				break
 			}
 			view.Status = "local"
-			for _, folder := range []string{".agents", ".claude"} {
-				dir := filepath.Join(repo.Path, folder, "skills")
-				skills := scanSkillDir(dir)
-				if len(skills) > 0 {
-					d := dir
-					view.SkillsDir = &d
-					view.Skills = skills
-					break
-				}
+			review, err := readBotSkillProject(ctx, repo, root)
+			switch {
+			case err != nil:
+				view.ReviewStatus = "unavailable"
+			case review.Digest == "" || review.Digest != approvals[id]:
+				view.ReviewStatus = "needsReview"
+			default:
+				view.ReviewStatus = "approved"
+			}
+			for _, doc := range review.Skills {
+				view.Skills = append(view.Skills, botSkillInfo{Name: doc.Name, Folder: doc.Path})
 			}
 			break
 		}
@@ -266,10 +287,17 @@ func (s *runtimeServer) botsSkillProjectsScan(ctx context.Context, raw json.RawM
 	}
 	out := map[string]any{"projects": projects}
 	if b != nil {
-		root, _ := s.botsRoot()
+		available := make([]botSkillProjectView, 0, len(repos))
+		for _, repo := range repos {
+			if localBotSkillRepo(repo) {
+				available = append(available, botSkillProjectView{RepoID: repo.ID, Name: repo.Label(), Status: "local"})
+			}
+		}
+		sort.SliceStable(available, func(i, j int) bool { return available[i].Name < available[j].Name })
+		out["availableProjects"] = available
 		ws := s.catalog.currentStore().Workspace()
 		if home, ok := botHomeFromWorkspace(ws, b, root); ok {
-			own, _ := scanBotOwnSkills(root, home)
+			own, _ := scanBotOwnSkills(root, home, botString(b, "id"))
 			out["own"] = own
 		} else {
 			out["own"] = botOwnSkillsView{Skills: []botSkillInfo{}, AgentOnly: []botSkillInfo{}, Skipped: []string{}}

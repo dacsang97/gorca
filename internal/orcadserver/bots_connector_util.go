@@ -1,0 +1,50 @@
+package orcadserver
+
+import (
+	"context"
+	"strings"
+	"time"
+)
+
+func toAnySliceStrings(list []string) []any {
+	out := make([]any, len(list))
+	for i, v := range list {
+		out[i] = v
+	}
+	return out
+}
+
+func toAnySlice(list []map[string]any) []any {
+	out := make([]any, len(list))
+	for i, m := range list {
+		out[i] = m
+	}
+	return out
+}
+
+func botHandle(b botRecord) string {
+	name := strings.ToLower(strings.TrimSpace(botString(b, "name")))
+	var out strings.Builder
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			out.WriteRune(r)
+		} else if out.Len() > 0 {
+			break
+		}
+	}
+	if out.Len() == 0 {
+		return "bot"
+	}
+	return out.String()
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

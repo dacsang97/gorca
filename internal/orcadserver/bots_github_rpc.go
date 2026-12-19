@@ -308,53 +308,6 @@ func (s *runtimeServer) botConnectorEntries(ctx context.Context, b botRecord, gh
 		return e
 	}
 	handle := botHandle(b)
-	slackHow := "Mention @" + strings.ReplaceAll(strings.ToLower(bname), " ", "-") + " in a channel, or send it a direct message"
-	for _, app := range botSlackLinks(b) {
-		team := mapString(app, "teamId")
-		var sec slackWorkspaceSecret
-		_, _ = s.loadConnectorSecret(slackBotsSecretName(id, team), &sec)
-		state := "created"
-		if sec.Installed {
-			state = "on"
-		}
-		st := statusOf(connSlack, team)
-		detail := "Socket Mode"
-		if st.PollState != "" {
-			detail += " · " + st.PollState
-		}
-		e := entry(connSlack, team, firstNonempty(mapString(app, "teamName"), team), state, detail, slackHow)
-		if st.LastError != "" {
-			e["lastError"] = st.LastError
-		}
-		out = append(out, e)
-	}
-	for _, ws := range botLinearLinks(b) {
-		wid := mapString(ws, "workspaceId")
-		st := statusOf(connLinear, wid)
-		e := entry(connLinear, wid, mapString(ws, "workspaceName"), "on", "Polling Linear every 30s", "Mention @Orca "+handle+" on an issue, or add the label bot:"+handle)
-		if st.LastError != "" {
-			e["lastError"] = st.LastError
-		}
-		out = append(out, e)
-	}
-	for _, tg := range botListOf(b, "telegramBots") {
-		tid := mapString(tg, "telegramBotId")
-		username := mapString(tg, "botUsername")
-		st := statusOf(connTelegram, tid)
-		state := "on"
-		if st.PollState == "auth_error" || st.PollState == "failed" {
-			state = "error"
-		}
-		detail := "Long polling"
-		if st.PollState != "" {
-			detail += " · " + st.PollState
-		}
-		e := entry(connTelegram, tid, "@"+strings.TrimPrefix(username, "@"), state, detail, "Send @"+strings.TrimPrefix(username, "@")+" a direct message, or add it to a group and mention it")
-		if st.LastError != "" {
-			e["lastError"] = st.LastError
-		}
-		out = append(out, e)
-	}
 	for _, dg := range botListOf(b, "discordServers") {
 		gid := mapString(dg, "guildId")
 		st := statusOf(connDiscord, gid)
@@ -378,19 +331,6 @@ func (s *runtimeServer) botConnectorEntries(ctx context.Context, b botRecord, gh
 			e["lastError"] = st.LastError
 		}
 		out = append(out, e)
-	}
-	if on, _ := b["google"].(bool); on {
-		var accounts googleAccountsFile
-		_, _ = s.loadConnectorSecret(googleAccountsSecretName, &accounts)
-		place := ""
-		if len(accounts.Accounts) > 0 {
-			place = firstNonempty(accounts.Default, accounts.Accounts[0].Email)
-		}
-		e := entry(connGoogle, "google", place, "on", "Polling mail and calendar about once a minute", "Not a place to ask; it can start automations on new mail and upcoming events")
-		out = append(out, e)
-	}
-	if on, _ := b["composioAdded"].(bool); on {
-		out = append(out, entry(connComposio, "composio", "", map[bool]string{true: "on", false: "error"}[s.composioStateKey() == "ok"], "Composio key "+s.composioStateKey(), "Ask the bot in chat to use one of your connected apps"))
 	}
 	// Webhooks: each hook is a connector instance for the card.
 	if db, err := s.botItemsDB(); err == nil {

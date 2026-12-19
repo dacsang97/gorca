@@ -54,6 +54,9 @@ type botsHostHooks struct {
 	hostInfo    func(ctx context.Context, hostID string) (botHostInfo, error)
 	peerAsk     func(ctx context.Context, hostID string, req botPeerAskRequest) (botPeerAskResponse, error)
 	deliverHeld func(ctx context.Context, ask botHeldAsk) error
+	// pairedServers lists the saved paired servers and remoteRoster reads one's own bots, for bots.roster allComputers.
+	pairedServers func() []orcarpc.SavedRemoteSummary
+	remoteRoster  func(ctx context.Context, hostID string, params map[string]any) (json.RawMessage, error)
 }
 
 type botHostInfo struct {

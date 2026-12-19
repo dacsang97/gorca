@@ -38,7 +38,6 @@ const (
 	connGitHub   = "github"
 	connGoogle   = "google"
 	connComposio = "composio"
-	connLark     = "lark"
 	connWebhooks = "webhooks"
 )
 
@@ -49,7 +48,7 @@ const (
 )
 
 // connectorServices is the order the Connectors tab and `bots.connectors` list them in.
-var connectorServices = []string{connTelegram, connSlack, connDiscord, connGitHub, connLinear, connGoogle, connComposio, connWebhooks}
+var connectorServices = []string{connDiscord, connGitHub, connWebhooks}
 
 // connectorStatus is one connector's runtime state as the card and `bots.connectors` show it.
 type connectorStatus struct {
@@ -65,11 +64,12 @@ type connectorStatus struct {
 
 // connectorManager owns the per-bot connector loops and their status.
 type connectorManager struct {
-	s      *runtimeServer
-	mu     sync.Mutex
-	loops  map[string]*connectorLoop // botID\x00kind\x00instance -> loop
-	status map[string]connectorStatus
-	keeper bool
+	s            *runtimeServer
+	mu           sync.Mutex
+	loops        map[string]*connectorLoop // botID\x00kind\x00instance -> loop
+	status       map[string]connectorStatus
+	keeper       bool
+	googleFlowMu sync.Mutex // serializes sign-in cancellation and completion, not provider requests
 }
 
 type connectorLoop struct {
@@ -203,22 +203,6 @@ func (s *runtimeServer) desiredConnectors(ctx context.Context) []connectorDesire
 		}
 		id := botString(b, "id")
 		off := connectorOffSet(b)
-		if off[connSlack] {
-		} else {
-			for _, app := range botSlackLinks(b) {
-				team, _ := app["teamId"].(string)
-				if team != "" {
-					out = append(out, connectorDesired{id, connSlack, team, b})
-				}
-			}
-		}
-		if !off[connTelegram] {
-			for _, tg := range botListOf(b, "telegramBots") {
-				if tid := mapString(tg, "telegramBotId"); tid != "" {
-					out = append(out, connectorDesired{id, connTelegram, tid, b})
-				}
-			}
-		}
 		if !off[connDiscord] {
 			for _, sv := range botListOf(b, "discordServers") {
 				if gid := mapString(sv, "guildId"); gid != "" {
@@ -226,20 +210,8 @@ func (s *runtimeServer) desiredConnectors(ctx context.Context) []connectorDesire
 				}
 			}
 		}
-		if !off[connLinear] {
-			for _, ws := range botLinearLinks(b) {
-				if wid := mapString(ws, "workspaceId"); wid != "" {
-					out = append(out, connectorDesired{id, connLinear, wid, b})
-				}
-			}
-		}
 		if !off[connGitHub] && b["github"] != nil {
 			out = append(out, connectorDesired{id, connGitHub, "github", b})
-		}
-		if !off[connGoogle] {
-			if on, _ := b["google"].(bool); on {
-				out = append(out, connectorDesired{id, connGoogle, "google", b})
-			}
 		}
 	}
 	return out
@@ -283,16 +255,8 @@ func (s *runtimeServer) runConnectorLoop(ctx context.Context, key string, d conn
 		m.setStatus(key, connectorStatus{Kind: d.Kind, Instance: d.Instance, State: "off", UpdatedAt: time.Now().UnixMilli()})
 	}()
 	switch d.Kind {
-	case connTelegram:
-		s.runTelegramLoop(ctx, key, d)
-	case connSlack:
-		s.runSlackLoop(ctx, key, d)
 	case connDiscord:
 		s.runDiscordLoop(ctx, key, d)
-	case connLinear:
-		s.runLinearLoop(ctx, key, d)
-	case connGoogle:
-		s.runGoogleLoop(ctx, key, d)
 	case connGitHub:
 		// GitHub polling is the existing global poller (bots_github_poll.go); the connector loop
 		// only records that this bot is listening.
@@ -336,26 +300,6 @@ func botListOf(b botRecord, key string) []map[string]any {
 func mapString(m map[string]any, key string) string {
 	v, _ := m[key].(string)
 	return v
-}
-
-func botSlackLinks(b botRecord) []map[string]any {
-	if apps := botListOf(b, "slackApps"); len(apps) > 0 {
-		return apps
-	}
-	if m, ok := b["slack"].(map[string]any); ok && m != nil {
-		return []map[string]any{m}
-	}
-	return nil
-}
-
-func botLinearLinks(b botRecord) []map[string]any {
-	if ws := botListOf(b, "linearWorkspaces"); len(ws) > 0 {
-		return ws
-	}
-	if m, ok := b["linear"].(map[string]any); ok && m != nil {
-		return []map[string]any{m}
-	}
-	return nil
 }
 
 func botTelegramLink(b botRecord, id string) map[string]any {
@@ -652,24 +596,12 @@ func connectorAskPrompt(ask connectorAsk, botName string) string {
 
 func connectorDisplayName(kind string) string {
 	switch kind {
-	case connSlack:
-		return "Slack"
-	case connTelegram:
-		return "Telegram"
 	case connDiscord:
 		return "Discord"
-	case connLinear:
-		return "Linear"
 	case connGitHub:
 		return "GitHub"
-	case connGoogle:
-		return "Google"
-	case connComposio:
-		return "Composio"
 	case connWebhooks:
 		return "Webhook"
-	case connLark:
-		return "Lark"
 	}
 	return kind
 }
@@ -913,12 +845,7 @@ func connectorDecodeJSON(data []byte, v any) error {
 
 // connectorEventKinds lists the events each connector can emit into automations.
 var connectorEventKinds = map[string][]string{
-	"slack":    {"mentioned", "dm", "message"},
-	"linear":   {"assigned", "mentioned", "created", "moved"},
-	"gmail":    {"new_mail"},
-	"calendar": {"event_soon"},
-	"telegram": {"mentioned", "dm"},
-	"discord":  {"mentioned", "dm"},
+	"discord": {"mentioned", "dm"},
 }
 
 func knownConnectorSource(src string) bool {

@@ -109,6 +109,10 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		out, err := s.botsHeldAsksRPC(ctx, req.Params)
 		return wrapBots(out, err)
 	}
+	// Methods GOrca does not have are unknown to it, bots on or off.
+	if botsRemovedMethod(m) {
+		return nil, errBotsMethodNotFound(m), true
+	}
 	enabled := s.botsEnabled(ctx)
 	if botItemMethods[m] {
 		if !enabled {
@@ -154,21 +158,15 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 	case "bots.list":
 		return s.botsList(ctx, enabled)
 	case "bots.roster":
-		return s.botsRoster(ctx, enabled)
+		return s.botsRoster(ctx, req.Params)
 	case "bots.agentChoices":
-		choices := make([]map[string]any, 0, len(botAgents))
-		permissionModes := make(map[string]any, len(botAgents))
-		for _, a := range botAgents {
-			choices = append(choices, map[string]any{"agent": a})
-			permissionModes[a] = botPermissionModesFor(a)
+		return s.botsAgentChoices(ctx, req.Params)
+	case "bots.asks":
+		if !enabled {
+			return nil, errBotsDisabled(), true
 		}
-		return map[string]any{
-			"agents":          append([]string(nil), botAgents...),
-			"defaultAgent":    botAgents[0],
-			"newChatAgents":   choices,
-			"permissionModes": permissionModes,
-			"unavailable":     map[string]any{},
-		}, nil, true
+		out, err := s.botsAsks(ctx, req.Params)
+		return wrapBots(out, err)
 	case "bots.create":
 		out, err := s.botsCreate(ctx, req.Params)
 		return wrapBots(out, err)
@@ -199,6 +197,9 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		out, err := s.botsAvatarRead(req.Params)
 		return wrapBots(out, err)
 	case "bots.avatar.upload":
+		if _, err := s.itemOwnerCall(ctx, req.Params); err != nil {
+			return wrapBots(nil, err)
+		}
 		out, err := s.botsAvatarUpload(req.Params)
 		return wrapBots(out, err)
 	case "bots.chat.open":
@@ -463,11 +464,8 @@ func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Req
 		out, err := s.botsTakeOver(ctx, req.Params)
 		return wrapBots(out, err)
 	}
-	// Anything else is not built: never answer ok for a method that did nothing.
-	if !enabled {
-		return nil, errBotsDisabled(), true
-	}
-	return nil, errNotSupportedYet(m), true
+	// Anything else is not a method GOrca has: never answer ok for a method that did nothing.
+	return nil, errBotsMethodNotFound(m), true
 }
 
 func wrapBots(out any, err error) (any, *orcarpc.RPCError, bool) {
@@ -584,37 +582,6 @@ func (s *runtimeServer) botsList(ctx context.Context, enabled bool) (any, *orcar
 	return map[string]any{"bots": out, "roster": out, "botsEnabled": true, "hideBotCreatedWorkspaces": true, "hasDesktop": s.hasDesktop(), "isDesktop": s.isDesktopPeer(ctx), "globalSettings": s.botGlobalSettings(ctx)}, nil, true
 }
 
-func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orcarpc.RPCError, bool) {
-	if !enabled {
-		return map[string]any{"bots": []any{}}, nil, true
-	}
-	bots, err := s.normalizedBots(ctx)
-	if err != nil {
-		return nil, botsRPCError(err), true
-	}
-	root, _ := s.botsRoot()
-	ws := s.catalog.currentStore().Workspace()
-	out := make([]any, 0, len(bots))
-	for _, b := range bots {
-		paused, _ := b["paused"].(bool)
-		entry := map[string]any{
-			"id": b["id"], "name": b["name"], "agent": b["agent"], "paused": paused,
-			"linked": []any{}, "specialty": nil, "hostId": botHostOf(b),
-		}
-		if botString(b, "status") == botStatusImported {
-			entry["status"] = botStatusImported
-		} else if st := botHomeStatus(foldersOfWorkspace(ws), b, root); st != "" {
-			entry["status"] = st
-		}
-		entry["specialty"] = botSpecialty(ws, b, root)
-		if home, ok := botHomeFromWorkspace(ws, b, root); ok {
-			entry["homePath"] = home
-		}
-		out = append(out, entry)
-	}
-	return map[string]any{"bots": out}, nil, true
-}
-
 // ---------- create / update / delete ----------
 
 type botCreateParams struct {
@@ -633,6 +600,7 @@ type botCreateParams struct {
 	Launch       json.RawMessage `json:"launch"`
 	Avatar       json.RawMessage `json:"avatar"`
 	AvatarColor  json.RawMessage `json:"avatarColor"`
+	AvatarOutfit string          `json:"avatarOutfit"`
 	Offer        json.RawMessage `json:"offer"`
 	FromOffer    json.RawMessage `json:"fromOffer"`
 	ImportedFrom json.RawMessage `json:"importedFrom"`
@@ -799,6 +767,9 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 			b["avatarColor"] = c
 		}
 	}
+	if p.AvatarOutfit != "" {
+		b["avatarOutfit"] = p.AvatarOutfit
+	}
 	var seeded map[string][]byte
 	var imported *botImportResult
 	if from != nil && from["app"] == botImportAppOrca {
@@ -818,8 +789,9 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		b["firstRun"] = false
 	}
 	// Built-in template: its kept skills are written into skills/<name>/SKILL.md and its SOUL.md
-	// seed records its purpose, abilities and origin. Schedules start turned off (not created).
+	// seed records its purpose, abilities and origin. Saved schedules start turned off.
 	var template *BotTemplate
+	var schedules []Automation
 	if p.FromTemplate != nil && strings.TrimSpace(p.FromTemplate.ID) != "" {
 		template = botTemplateByID(p.FromTemplate.ID)
 	} else if strings.TrimSpace(p.TemplateID) != "" {
@@ -848,6 +820,11 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 			next[k] = v
 		}
 		next["SOUL.md"] = []byte(soul)
+		setup, prepared, err := botTemplateArtifacts(*template, b)
+		if err != nil {
+			return nil, err
+		}
+		next[botTemplateSetupFile], schedules = setup, prepared
 		seeded = next
 	} else if strings.TrimSpace(p.Purpose) != "" {
 		// Orca keeps what a bot is for as the first line of its SOUL.md.
@@ -862,8 +839,11 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		next["SOUL.md"] = []byte(soul)
 		seeded = next
 	}
-	if err := s.homeAndSaveBotLocked(ctx, root, b, seeded, true); err != nil {
+	if err := s.homeAndSaveBotLocked(ctx, root, b, seeded, schedules, true); err != nil {
 		return nil, err
+	}
+	if len(schedules) > 0 {
+		s.emitAutomationsChanged(toChangeSelector(AutomationListItemSelector{Kind: "self"}), "mutation")
 	}
 	if fromOfferID != "" {
 		botID := botString(b, "id")
@@ -919,7 +899,7 @@ func dropSoulHeading(soul []byte) []byte {
 // homeAndSaveBotLocked makes b a new home (removed again if saving fails) and saves the record,
 // its folder workspace and the Bots group in one store write. appendRecord adds b; otherwise the
 // record with b's id is replaced.
-func (s *runtimeServer) homeAndSaveBotLocked(ctx context.Context, root string, b botRecord, seeded map[string][]byte, appendRecord bool) error {
+func (s *runtimeServer) homeAndSaveBotLocked(ctx context.Context, root string, b botRecord, seeded map[string][]byte, schedules []Automation, appendRecord bool) error {
 	folder, home, err := reserveBotHome(root, botString(b, "name"))
 	if err != nil {
 		return err
@@ -931,7 +911,7 @@ func (s *runtimeServer) homeAndSaveBotLocked(ctx context.Context, root string, b
 		_ = os.RemoveAll(home)
 		return err
 	}
-	err = s.mutateBotDomains(ctx, func(d *botDomains) error {
+	err = s.mutateBotDomainsWithSchedules(ctx, schedules, func(d *botDomains) error {
 		groupID := ensureBotsProjectGroup(d, root)
 		d.FolderWorkspaces = append(d.FolderWorkspaces, map[string]any{
 			"id": fwID, "name": b["name"], "folderPath": home, "projectGroupId": groupID,
@@ -966,12 +946,16 @@ var botUpdatableFields = map[string]bool{
 	"paused": true, "permissionMode": true, "notifications": true, "itemsStale": true,
 	"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true,
 	"purpose": true, "model": true, "effort": true, "launch": true, "cancelledWait": true,
-	"memoryAutoUnfold": true,
+	"memoryAutoUnfold":   true,
+	"skillProjectReview": true, "skillProjectUnlink": true,
 }
 
-// botOwnerOnlyFields: who may ask the bot, and what an outsider's GitHub event does, are its
-// owner's to set, never an agent's (a bot could otherwise let anyone steer it).
-var botOwnerOnlyFields = map[string]bool{"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true}
+// botOwnerOnlyFields are owner settings, not writable by an agent or worker.
+var botOwnerOnlyFields = map[string]bool{
+	"members": true, "githubOutsiders": true, "tidyUp": true, "lookAround": true,
+	"avatar": true, "avatarColor": true, "avatarOutfit": true,
+	"skillProjectReview": true, "skillProjectUnlink": true,
+}
 
 func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p botUpdateParams
@@ -1032,6 +1016,11 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			return nil, botErr("invalid_argument", "Invalid value for "+k)
 		}
 		switch k {
+		case "skillProjectReview", "skillProjectUnlink":
+			if err := updateBotSkillProjects(ctx, s, next, k, v); err != nil {
+				return nil, err
+			}
+			continue
 		case "hostId":
 			// A bot stays on the computer it runs on; moving is not supported (matches Orca).
 			if normalizeBotHostID(botAnyString(v)) != botHostOf(cur) {
@@ -1175,6 +1164,12 @@ func (s *runtimeServer) botsUpdate(ctx context.Context, raw json.RawMessage) (an
 			delete(next, k)
 		} else {
 			next[k] = v
+		}
+	}
+	for _, field := range [...]string{"avatar", "avatarColor", "avatarOutfit"} {
+		if botString(next, field) != botString(cur, field) {
+			next["avatarRevision"] = botAvatarRevision(cur) + 1
+			break
 		}
 	}
 	pm := botString(next, "permissionMode")
@@ -1420,7 +1415,7 @@ func (s *runtimeServer) botsImportOrca(ctx context.Context, raw json.RawMessage)
 	if !isBotAgent(botString(next, "agent")) {
 		next["agent"] = botAgents[0]
 	}
-	if err := s.homeAndSaveBotLocked(ctx, root, next, got.Files, false); err != nil {
+	if err := s.homeAndSaveBotLocked(ctx, root, next, got.Files, nil, false); err != nil {
 		return nil, err
 	}
 	skipped := got.Skipped
@@ -1520,7 +1515,7 @@ func (s *runtimeServer) botsHomeRestore(ctx context.Context, raw json.RawMessage
 		}
 		return map[string]any{"bot": redactSensitiveRPCValue(next), "restored": "existing"}, nil
 	}
-	if err := s.homeAndSaveBotLocked(ctx, root, next, nil, false); err != nil {
+	if err := s.homeAndSaveBotLocked(ctx, root, next, nil, nil, false); err != nil {
 		return nil, err
 	}
 	return map[string]any{"bot": redactSensitiveRPCValue(next), "restored": "new"}, nil

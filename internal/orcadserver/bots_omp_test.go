@@ -178,6 +178,29 @@ done
 		Bot map[string]any `json:"bot"`
 	}
 	r.call(t, "bots.create", map[string]any{"name": "Pi", "agent": "omp"}, &made)
+	var listed struct {
+		Bots []map[string]any `json:"bots"`
+	}
+	r.call(t, "bots.list", map[string]any{}, &listed)
+	var home string
+	for _, bot := range listed.Bots {
+		if bot["id"] == made.Bot["id"] {
+			home, _ = bot["homePath"].(string)
+		}
+	}
+	if home == "" {
+		t.Fatal("OMP bot home not listed")
+	}
+	dir := filepath.Join(home, "skills", "triage")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: Triage\ndescription: Sort issues\n---\nread-triage-checklist\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "script.sh"), []byte("script-must-not-be-injected"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var opened struct {
 		SessionID string `json:"sessionId"`
 	}
@@ -188,7 +211,7 @@ done
 		t.Fatalf("send: %v", err)
 	}
 	args := waitFile(t, out+".args")
-	for _, want := range []string{"--mode rpc", "--no-tools", "--approval-mode always-ask", "--config ", "--session-dir ", "--session-id "} {
+	for _, want := range []string{"--mode rpc", "--no-tools", "--no-skills", "--no-context-files", "--approval-mode always-ask", "--config ", "--session-dir ", "--session-id "} {
 		if !strings.Contains(args, want) {
 			t.Errorf("omp was started without %q: %s", want, args)
 		}
@@ -198,7 +221,8 @@ done
 			t.Errorf("omp was started with %q: %s", bad, args)
 		}
 	}
-	if prompt := waitFile(t, out+".prompt"); !strings.Contains(prompt, `"type":"prompt"`) || !strings.Contains(prompt, "go") {
+	if prompt := waitFile(t, out+".prompt"); !strings.Contains(prompt, `"type":"prompt"`) || !strings.Contains(prompt, "go") ||
+		!strings.Contains(prompt, "read-triage-checklist") || strings.Contains(prompt, "script-must-not-be-injected") {
 		t.Fatalf("prompt frame: %s", prompt)
 	}
 	items := func() []map[string]any {
@@ -256,6 +280,19 @@ done
 			}
 		}
 		if reply != nil && reply["streaming"] != true && reply["text"] == "Hello" && tool != nil && tool["toolStatus"] == "failed" {
+			if err := os.Remove(filepath.Join(dir, "SKILL.md")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(out + ".prompt"); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.cl.AgentSessionSend(ctx, opened.SessionID, 1, "second-turn-after-removal", nil); err != nil {
+				t.Fatalf("send after skill removal: %v", err)
+			}
+			prompt := waitFile(t, out+".prompt")
+			if !strings.Contains(prompt, "second-turn-after-removal") || strings.Contains(prompt, "read-triage-checklist") {
+				t.Fatalf("OMP retained a removed skill in the next prompt frame: %s", prompt)
+			}
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
