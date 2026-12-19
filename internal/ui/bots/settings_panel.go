@@ -388,6 +388,9 @@ func renderBoundProjectSection(c *ui.Context, s *State, b Bot, p theme.Palette, 
 			for _, pr := range d.Skills.Available {
 				pick(pr.RepoID, pr.Name, "")
 			}
+			if len(d.Skills.Available) == 0 {
+				ui.Text(c, "No projects are registered on this computer yet. Add one from Projects in the sidebar.").FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+			}
 		}
 		if b.ProjectID != "" && boundProjectLabel(b, d.Skills) == "Unavailable" {
 			ui.Text(c, "The bound project is no longer registered on this computer.").FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()

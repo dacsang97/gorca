@@ -57,3 +57,22 @@ func TestRightTabsRenderRealBotData(t *testing.T) {
 		t.Fatalf("people tab:\n%s", text)
 	}
 }
+
+func TestWhoCanAskFormFitsNarrowPaneAndOffersOnlyKeptConnectors(t *testing.T) {
+	s := NewState()
+	s.SetBots([]Bot{{ID: "b1", Name: "Alpha", Agent: "claude"}})
+	b := s.Bots[0]
+	tester := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Width(280).FillHeight().Children(func() { RenderWhoCanAskSection(c, s, b, theme.Dark, Callbacks{Palette: theme.Dark}) })
+	}, 300, 700)
+	tester.Frame()
+	text := textsOf(tester)
+	if strings.Contains(strings.ToLower(text), "slack") || !strings.Contains(text, "Discord user id") {
+		t.Fatalf("form should name only Discord and GitHub:\n%s", text)
+	}
+	for _, label := range []string{"Person id", "Name", "Add person"} {
+		if _, ok := tester.Find(label); !ok {
+			t.Fatalf("missing %q in the narrow form:\n%s", label, text)
+		}
+	}
+}

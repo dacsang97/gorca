@@ -54,21 +54,18 @@ func RenderWhoCanAskSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb 
 			}
 		}
 
-		// Add someone by connector identity.
-		uikit.SettingRow(c, "Add someone", "Their id from the connector (for example a Slack user id or GitHub numeric id).", nil, p, func() {
-			ui.Box(c).Width(170).Children(func() {
-				uikit.Input(c.Key("member-id-"+b.ID), &s.MemberDraftID, p, uikit.InputProps{Label: "Person id", Placeholder: "U12345"})
-			})
-			ui.Box(c).Width(160).Children(func() {
-				uikit.Input(c.Key("member-name-"+b.ID), &s.MemberDraftName, p, uikit.InputProps{Label: "Name", Placeholder: "Name"})
-			})
-			ui.Box(c).Width(120).Children(func() {
-				src := firstNonempty(s.MemberDraftSrc, "slack")
-				uikit.Input(c.Key("member-source-"+b.ID), &src, p, uikit.InputProps{Label: "Connector", Placeholder: "slack"})
-				s.MemberDraftSrc = src
-			})
+		// Add someone by connector identity. A column of full-width fields, so the form also fits
+		// the narrow right sidebar.
+		ui.Column(c).FillWidth().Gap(6).Children(func() {
+			ui.Text(c, "Add someone").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
+			ui.Text(c, "Their id from the connector (for example a Discord user id or GitHub numeric id).").FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+			uikit.Input(c.Key("member-id-"+b.ID), &s.MemberDraftID, p, uikit.InputProps{Label: "Person id", Placeholder: "Person id"})
+			uikit.Input(c.Key("member-name-"+b.ID), &s.MemberDraftName, p, uikit.InputProps{Label: "Name", Placeholder: "Name"})
+			src := firstNonempty(s.MemberDraftSrc, "discord")
+			uikit.Input(c.Key("member-source-"+b.ID), &src, p, uikit.InputProps{Label: "Connector", Placeholder: "discord"})
+			s.MemberDraftSrc = src
 			if uikit.Button(c.Key("member-add-"+b.ID), "Add person", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Disabled: strings.TrimSpace(s.MemberDraftID) == ""}).Clicked() && cb.OnAddMember != nil {
-				src := strings.TrimSpace(firstNonempty(s.MemberDraftSrc, "slack"))
+				src := strings.TrimSpace(firstNonempty(s.MemberDraftSrc, "discord"))
 				m := BotMember{ID: strings.TrimSpace(s.MemberDraftID), Name: strings.TrimSpace(firstNonempty(s.MemberDraftName, s.MemberDraftID)), Source: src}
 				cb.OnAddMember(b, m)
 				s.MemberDraftID, s.MemberDraftName, s.MemberDraftSrc = "", "", ""

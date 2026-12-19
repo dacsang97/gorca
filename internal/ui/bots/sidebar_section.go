@@ -89,21 +89,22 @@ func renderBotsTreeListHeader(c *ui.Context, s *State, p theme.Palette, cb Callb
 			Label: "Search bots", Placeholder: "Search bots",
 		})
 		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
-			collapseLabel := "Collapse all"
+			collapseLabel, collapseHint := "Collapse", "Collapse all"
 			if s.Phase6().CollapseAllBots {
-				collapseLabel = "Unfold all"
+				collapseLabel, collapseHint = "Expand", "Unfold all"
 			}
-			if uikit.Button(c.Key("bots-collapse-all"), collapseLabel, p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
+			if uikit.Button(c.Key("bots-collapse-all"), collapseLabel, p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Label: collapseHint}).Clicked() {
 				s.CollapseAllBotsNow(!s.Phase6().CollapseAllBots)
+				saveSidebarLayout(s, cb)
 			}
-			if uikit.Button(c.Key("bots-cycle-prev"), "Previous bot", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
+			if uikit.Button(c.Key("bots-cycle-prev"), "Prev", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Label: "Previous bot"}).Clicked() {
 				if cb.OnCycleBot != nil {
 					cb.OnCycleBot(-1)
 				} else {
 					s.CycleBot(-1)
 				}
 			}
-			if uikit.Button(c.Key("bots-cycle-next"), "Next bot", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM}).Clicked() {
+			if uikit.Button(c.Key("bots-cycle-next"), "Next", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Label: "Next bot"}).Clicked() {
 				if cb.OnCycleBot != nil {
 					cb.OnCycleBot(1)
 				} else {
@@ -217,27 +218,32 @@ func renderSidebarBotRow(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 					sub = joinChatRowText(sub, "paused")
 				}
 				ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
-			})
-			if id := normalizeHostID(b.HostID); id != "local" {
-				// Host pill: which computer runs this bot, toned by whether it is reachable.
-				tone := uikit.ToneNeutral
-				if st := s.HostStatusOf(id); st.State != "" && st.State != "ready" {
-					tone = uikit.ToneWarning
+				// Badges sit under the name so a long name keeps its room in a narrow list.
+				if sidebarRowHasBadges(s, b) {
+					ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Wrap().Children(func() {
+						if id := normalizeHostID(b.HostID); id != "local" {
+							// Host pill: which computer runs this bot, toned by whether it is reachable.
+							tone := uikit.ToneNeutral
+							if st := s.HostStatusOf(id); st.State != "" && st.State != "ready" {
+								tone = uikit.ToneWarning
+							}
+							uikit.Tag(c, s.HostLabel(id), p, uikit.TagProps{Tone: tone})
+						}
+						if b.UsageStop != nil {
+							uikit.Tag(c, "Usage limit", p, uikit.TagProps{Tone: uikit.ToneWarning})
+						}
+						// Needs you: items waiting on the owner and command tools awaiting approval.
+						// Unread: chats the bot started that the owner has not opened yet.
+						if needs := s.NeedsYou(b.ID) + s.PendingTools(b.ID); needs > 0 {
+							ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Background(p.Warning).Shrink(0)
+							uikit.Tag(c, fmt.Sprintf("Needs you %d", needs), p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true, Tabular: true})
+						}
+						if unread := s.ChatUnseenCount(b.ID); unread > 0 {
+							uikit.Tag(c, fmt.Sprintf("Unread %d", unread), p, uikit.TagProps{Tone: uikit.ToneAccent, Round: true, Tabular: true})
+						}
+					})
 				}
-				uikit.Tag(c, s.HostLabel(id), p, uikit.TagProps{Tone: tone})
-			}
-			if b.UsageStop != nil {
-				uikit.Tag(c, "Usage limit", p, uikit.TagProps{Tone: uikit.ToneWarning})
-			}
-			// Needs you: items waiting on the owner and command tools awaiting approval.
-			// Unread: chats the bot started that the owner has not opened yet.
-			if needs := s.NeedsYou(b.ID) + s.PendingTools(b.ID); needs > 0 {
-				ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Background(p.Warning).Shrink(0)
-				uikit.Tag(c, fmt.Sprintf("Needs you %d", needs), p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true, Tabular: true})
-			}
-			if unread := s.ChatUnseenCount(b.ID); unread > 0 {
-				uikit.Tag(c, fmt.Sprintf("Unread %d", unread), p, uikit.TagProps{Tone: uikit.ToneAccent, Round: true, Tabular: true})
-			}
+			})
 		})
 	})
 	// The context menu is a native popover on the row's trailing corner.
@@ -577,4 +583,9 @@ func saveSidebarLayout(s *State, cb Callbacks) {
 	if cb.OnSidebarLayout != nil {
 		cb.OnSidebarLayout(s.CurrentSidebarLayout())
 	}
+}
+
+func sidebarRowHasBadges(s *State, b Bot) bool {
+	return normalizeHostID(b.HostID) != "local" || b.UsageStop != nil ||
+		s.NeedsYou(b.ID)+s.PendingTools(b.ID) > 0 || s.ChatUnseenCount(b.ID) > 0
 }
