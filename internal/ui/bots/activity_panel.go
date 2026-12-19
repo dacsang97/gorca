@@ -73,6 +73,11 @@ func renderActivityPanel(c *ui.Context, s *State, b Bot, p theme.Palette, cb Cal
 							}
 						})
 					})
+					if sec.title == "Recorded workers" && card.State == "running" && card.ID != "" && cb.OnStopWorker != nil {
+						if uikit.Button(c.Key("activity-stop-"+b.ID+"-"+card.ID), "Stop", p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost, Label: "Stop worker " + card.Title}).Clicked() {
+							cb.OnStopWorker(b, ChatTreeChat{}, ChatTreeWorker{Key: card.ID, Title: card.Title, DispatchID: card.ID, State: card.State})
+						}
+					}
 					if row.Clicked() {
 						if sec.title == "Automations" && card.ID != "" && cb.OnOpenAutomation != nil {
 							cb.OnOpenAutomation(b, card.ID)

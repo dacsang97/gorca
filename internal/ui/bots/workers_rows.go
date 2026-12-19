@@ -41,4 +41,10 @@ func renderWorkerRow(c *ui.Context, s *State, b Bot, ch ChatTreeChat, w ChatTree
 	if row.Clicked() && cb.OnOpenWorker != nil {
 		cb.OnOpenWorker(b, ch, w)
 	}
+	// A worker still running can be stopped from its row; the stop is its own click.
+	if w.State == "running" && w.DispatchID != "" && cb.OnStopWorker != nil {
+		if uikit.Button(c.Key("bot-worker-stop-"+b.ID+"-"+w.Key), "Stop", p, uikit.ButtonProps{Size: theme.SizeSM, Variant: uikit.BtnGhost, Label: "Stop worker " + title}).Clicked() {
+			cb.OnStopWorker(b, ch, w)
+		}
+	}
 }

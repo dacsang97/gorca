@@ -94,6 +94,7 @@ type Callbacks struct {
 	OnOpenBotChat            func(bot Bot, chat ChatTreeChat)
 	OnNewChat                func(bot Bot)
 	OnOpenWorker             func(bot Bot, chat ChatTreeChat, worker ChatTreeWorker)
+	OnStopWorker             func(bot Bot, chat ChatTreeChat, worker ChatTreeWorker)
 	OnCycleBot               func(delta int)
 	OnOpenGroup              func(group BotGroup, threadID string)
 	OnKickoffRetry           func(bot Bot)

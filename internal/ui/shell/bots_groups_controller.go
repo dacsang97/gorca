@@ -86,6 +86,9 @@ func (a *App) wireBotsPhase6Callbacks(cb *bots.Callbacks) {
 			refresh(b.ID)
 		}()
 	}
+	cb.OnStopWorker = func(b bots.Bot, chat bots.ChatTreeChat, w bots.ChatTreeWorker) {
+		a.botsDo("Stopping worker", b.ID, "", botsCallTimeout, "orchestration.workerStop", map[string]any{"dispatch": w.DispatchID, "botId": b.ID}, nil)
+	}
 	cb.OnOpenWorker = func(b bots.Bot, chat bots.ChatTreeChat, w bots.ChatTreeWorker) {
 		if w.WorktreeID == "" {
 			a.PostToast("This worker has no workspace yet.")
