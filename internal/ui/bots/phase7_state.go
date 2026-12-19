@@ -199,6 +199,7 @@ type SkillProjectView struct {
 	SkillsDir    string      `json:"skillsDir"`
 	Skills       []SkillInfo `json:"skills"`
 	ReviewStatus string      `json:"reviewStatus"`
+	Bound        bool        `json:"bound"` // the project the bot is bound to
 }
 
 // OwnSkillsView is a bot's own skills and the ones left out.

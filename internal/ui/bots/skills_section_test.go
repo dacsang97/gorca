@@ -66,3 +66,17 @@ func TestProjectSkillsReviewRequiresExplicitApproval(t *testing.T) {
 		t.Fatalf("wrong project unlinked: %v", writes)
 	}
 }
+
+func TestSkillsSectionNamesTheBoundProject(t *testing.T) {
+	b := Bot{ID: "bot", Name: "Scout", ProjectID: "project"}
+	s := NewState()
+	s.Details[b.ID] = &Detail{Skills: &SkillScan{Available: []SkillProjectView{{RepoID: "project", Name: "Release", Status: "local", Bound: true}}}}
+	tester := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(theme.Dark.UITheme())
+		ui.Column(c).FillWidth().Children(func() { renderSkillsSection(c, s, b, theme.Dark, Callbacks{}) })
+	}, 900, 600)
+	tester.Frame()
+	if text := strings.Join(tester.Texts(), "\n"); !strings.Contains(text, "Bound project") || !strings.Contains(text, "after you review") {
+		t.Fatalf("bound project not named as a review-first skill source:\n%s", text)
+	}
+}

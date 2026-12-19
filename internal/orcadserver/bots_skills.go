@@ -31,6 +31,8 @@ type botSkillProjectView struct {
 	SkillsDir    *string        `json:"skillsDir"`
 	Skills       []botSkillInfo `json:"skills"`
 	ReviewStatus string         `json:"reviewStatus,omitempty"`
+	// Bound marks the project the bot is bound to; its skills still load only once reviewed.
+	Bound bool `json:"bound,omitempty"`
 }
 
 type botOwnSkillsView struct {
@@ -290,10 +292,15 @@ func (s *runtimeServer) botsSkillProjectsScan(ctx context.Context, raw json.RawM
 		available := make([]botSkillProjectView, 0, len(repos))
 		for _, repo := range repos {
 			if localBotSkillRepo(repo) {
-				available = append(available, botSkillProjectView{RepoID: repo.ID, Name: repo.Label(), Status: "local"})
+				available = append(available, botSkillProjectView{RepoID: repo.ID, Name: repo.Label(), Status: "local", Bound: botString(b, "projectId") == repo.ID})
 			}
 		}
-		sort.SliceStable(available, func(i, j int) bool { return available[i].Name < available[j].Name })
+		sort.SliceStable(available, func(i, j int) bool {
+			if available[i].Bound != available[j].Bound {
+				return available[i].Bound
+			}
+			return available[i].Name < available[j].Name
+		})
 		out["availableProjects"] = available
 		ws := s.catalog.currentStore().Workspace()
 		if home, ok := botHomeFromWorkspace(ws, b, root); ok {

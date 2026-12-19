@@ -48,7 +48,11 @@ func renderSkillProjectActions(c *ui.Context, s *State, d *Detail, b Bot, scan *
 		if linked[repo.RepoID] {
 			continue
 		}
-		uikit.SettingRow(c, repo.Name, "", nil, p, func() {
+		detail := ""
+		if repo.Bound {
+			detail = "Bound project · its skills load only after you review them"
+		}
+		uikit.SettingRow(c, repo.Name, detail, nil, p, func() {
 			if uikit.Button(c.Key("skill-review-"+repo.RepoID), "Review skills", p, uikit.ButtonProps{Size: theme.SizeSM, Label: "Review skills from " + repo.Name}).Clicked() {
 				startReview(repo)
 			}

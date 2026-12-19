@@ -2,6 +2,7 @@ package orcadserver
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,5 +72,38 @@ func TestBotProjectBindingClearsGrantsOnChangeAndTellsTheAgent(t *testing.T) {
 	e.send(t, context.Background(), sid, "hello")
 	if text := e.lastSend(t).text; !strings.Contains(text, "bound to the project") {
 		t.Fatalf("first turn after binding lacks the project note:\n%s", text)
+	}
+}
+
+func TestBoundProjectIsMarkedAsASkillSourceButNeverLoadsUnreviewed(t *testing.T) {
+	e := newBotChatEnv(t)
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(dir, ".agents", "skills", "ship")
+	if err := os.MkdirAll(skill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: Ship\ndescription: Ship it\n---\nbound-project-skill-body\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, rpcErr := e.srv.dispatchLocal(context.Background(), localrpc.Request{Method: "repo.add", Params: mustJSON(map[string]string{"path": dir, "kind": "folder"})})
+	if rpcErr != nil {
+		t.Fatal(rpcErr)
+	}
+	repoID := res.(map[string]any)["repo"].(orcarpc.RepoInfo).ID
+	bot := e.mustCall(t, "bots.create", map[string]any{"name": "Shipper"})["bot"].(map[string]any)
+	id := bot["id"]
+	sid := e.mustCall(t, "bots.chat.open", map[string]any{"botId": id})["sessionId"].(string)
+	e.mustCall(t, "bots.update", map[string]any{"botId": id, "updates": map[string]any{"projectId": repoID}})
+	scan := e.mustCall(t, "bots.skillProjects.scan", map[string]any{"botId": id})
+	avail := scan["availableProjects"].([]any)
+	if len(avail) != 1 || avail[0].(map[string]any)["bound"] != true {
+		t.Fatalf("the bound project should be marked in the skill sources: %v", avail)
+	}
+	e.send(t, context.Background(), sid, "hello")
+	if text := e.lastSend(t).text; strings.Contains(text, "bound-project-skill-body") {
+		t.Fatal("binding a project loaded its skills without the owner's review")
 	}
 }
