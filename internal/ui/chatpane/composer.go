@@ -275,10 +275,13 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) {
 			}
 		})
 	})
+	// The edge always takes its pixel, so showing it moves nothing.
 	switch {
 	case takesFiles && card.FileDragOver():
 		card.Border(1, p.Accent).Shadow(0, 0, 0, 2, p.AccentSoft)
 	case focused:
 		card.Border(1, p.BorderFocus).Shadow(0, 0, 0, 2, p.AccentSoft)
+	default:
+		card.Border(1, ui.RGBA(0, 0, 0, 0))
 	}
 }

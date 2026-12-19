@@ -341,6 +341,36 @@ func TestApprovalButtonAnswersWithItsOption(t *testing.T) {
 	}
 }
 
+// Focusing the composer shows its ring without moving anything.
+func TestComposerFocusKeepsTheLayout(t *testing.T) {
+	s := newChat(t, snapshot(t, false, nil, row("u1", 1, userMsg("Go"))))
+	s.SetOptions(chatOptions())
+	tester := pane(s, &Callbacks{Palette: theme.Dark}, 720, 520)
+	tester.Frame()
+	labels := []string{"Message", "Go", "Send", "Model: Sonnet 4.5"}
+	place := func() []ui.Rect {
+		t.Helper()
+		rects := make([]ui.Rect, len(labels))
+		for i, label := range labels {
+			rect, ok := tester.Find(label)
+			if !ok {
+				t.Fatalf("%q is not shown: %v", label, tester.Texts())
+			}
+			rects[i] = rect
+		}
+		return rects
+	}
+	idle := place()
+	if err := tester.Click("Message"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Advance(400 * time.Millisecond)
+	tester.Frame()
+	if focused := place(); !slices.Equal(idle, focused) {
+		t.Fatalf("focus moved the layout:\n idle    %+v\n focused %+v", idle, focused)
+	}
+}
+
 func TestStopShowsOnlyWhileWorking(t *testing.T) {
 	s := newChat(t, snapshot(t, true, nil,
 		row("u1", 1, userMsg("Go"), inTurn("turn-1")),
