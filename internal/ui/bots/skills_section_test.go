@@ -73,7 +73,10 @@ func TestSkillsSectionNamesTheBoundProject(t *testing.T) {
 	s.Details[b.ID] = &Detail{Skills: &SkillScan{Available: []SkillProjectView{{RepoID: "project", Name: "Release", Status: "local", Bound: true}}}}
 	tester := ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(theme.Dark.UITheme())
-		ui.Column(c).FillWidth().Children(func() { renderSkillsSection(c, s, b, theme.Dark, Callbacks{}) })
+		ui.Column(c).FillWidth().Children(func() { renderSkillsSection(c, s, b, theme.Dark, Callbacks{
+			OnReviewSkillProject: func(Bot, string, func(*SkillProjectReview, error)) {},
+			OnChangeSkillProject: func(Bot, string, string, func(error)) {},
+		}) })
 	}, 900, 600)
 	tester.Frame()
 	if text := strings.Join(tester.Texts(), "\n"); !strings.Contains(text, "Bound project") || !strings.Contains(text, "after you review") {
