@@ -7,6 +7,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -164,6 +165,66 @@ func TestSplitAndSingleTabSwitchKeepsTerminalsAndReshapesAtOnce(t *testing.T) {
 	}
 	if handle, _ := app.activeTabIdentity(); handle != "h-single" || len(detached) != 0 {
 		t.Fatalf("after clicking the single tab: focused=%q detached=%v", handle, detached)
+	}
+}
+
+func TestPaneReorderSurvivesTerminalSnapshot(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.Layout.SwitchWorkspace("wt")
+	left := &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "left"}
+	right := &orcarpc.TerminalLayoutNode{Type: "leaf", LeafID: "right"}
+	parent := &orcarpc.TerminalParentLayout{
+		Root: &orcarpc.TerminalLayoutNode{
+			Type: "split", Direction: "vertical", First: left, Second: right,
+		},
+		ActiveLeafID: "left",
+	}
+	snap := &orcarpc.SessionTabsSnapshot{
+		ActiveTabID: "term", Tabs: []orcarpc.SessionTabItem{
+			{Type: "terminal", ID: "term", ParentTabID: "term", LeafID: "left", PtyID: "pty-l", ParentLayout: parent, IsActive: true, Title: "Build"},
+			{Type: "terminal", ID: "term::right", ParentTabID: "term", LeafID: "right", PtyID: "pty-r", ParentLayout: parent, Title: "Logs"},
+		},
+	}
+	app.applySessionTabsSnapshot("wt", snap, nil)
+	tt := ui.NewTester(func(c *ui.Context) { app.renderWorkbench(c, state.Snapshot{}, theme.Dark) }, 800, 500)
+	tt.Move(80, 14)
+	grip, ok := tt.Find("Move pane")
+	if !ok {
+		t.Fatal("missing grip on a split terminal")
+	}
+	tt.Press(grip.X+grip.W/2, grip.Y+grip.H/2)
+	tt.Move(600, 480)
+	tt.Release(600, 480)
+
+	path := t.TempDir() + "/layout.json"
+	if err := app.Layout.SaveAtomic(path); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := splittree.LoadLayout(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Layout = reloaded
+	snap.Tabs[0].Title = "Build finished"
+	app.applySessionTabsSnapshot("wt", snap, nil)
+	root := app.Layout.Root
+	if !root.IsSplit || root.Axis != splittree.AxisVertical ||
+		root.First.Tabs[0].TerminalHandle != "pty-r" || root.Second.Tabs[0].TerminalHandle != "pty-l" ||
+		root.Second.Tabs[0].Title != "Build finished" {
+		t.Fatalf("refresh must keep the local arrangement and hydrate current terminal data: %+v", root)
+	}
+
+	parent.Root = &orcarpc.TerminalLayoutNode{Type: "split", Direction: "vertical", First: right, Second: left}
+	app.applySessionTabsSnapshot("wt", snap, nil)
+	if root := app.Layout.Root; root.Axis != splittree.AxisHorizontal || root.First.Tabs[0].TerminalHandle != "pty-r" {
+		t.Fatalf("host topology change must supersede the local arrangement: %+v", root)
+	}
+	parent.Root = left
+	snap.Tabs = snap.Tabs[:1]
+	app.applySessionTabsSnapshot("wt", snap, nil)
+	root = app.Layout.Root
+	if root.IsSplit || len(root.Tabs) != 1 || root.Tabs[0].TerminalHandle != "pty-l" {
+		t.Fatalf("host pane closure must supersede the local arrangement: %+v", root)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -95,6 +96,10 @@ type Node struct {
 	PaneID    string  `json:"paneId,omitempty"`
 	Tabs      []Tab   `json:"tabs,omitempty"`
 	ActiveTab int     `json:"activeTab,omitempty"`
+
+	// PaneOrderBase is set on the root after a desktop drag. It records the
+	// original topology so a data refresh won't undo the drag.
+	PaneOrderBase string `json:"paneOrderBase,omitempty"`
 }
 
 // CopyID returns an Orca pane key for a host terminal, or the desktop pane ID.
@@ -355,7 +360,7 @@ func (l *Layout) SplitPane(targetPaneID string, axis Axis, initialTab Tab) (stri
 		ActiveTab: 0,
 	}
 	var ok bool
-	l.Root, ok = splitNode(l.Root, targetPaneID, splitID, axis, newLeaf)
+	l.Root, ok = splitNode(l.Root, targetPaneID, splitID, axis, newLeaf, false)
 	if !ok {
 		return "", false
 	}
@@ -364,7 +369,7 @@ func (l *Layout) SplitPane(targetPaneID string, axis Axis, initialTab Tab) (stri
 	return newPaneID, true
 }
 
-func splitNode(n *Node, targetPaneID, splitID string, axis Axis, newLeaf *Node) (*Node, bool) {
+func splitNode(n *Node, targetPaneID, splitID string, axis Axis, newLeaf *Node, before bool) (*Node, bool) {
 	if n == nil {
 		return nil, false
 	}
@@ -372,20 +377,24 @@ func splitNode(n *Node, targetPaneID, splitID string, axis Axis, newLeaf *Node) 
 		if n.PaneID != targetPaneID {
 			return n, false
 		}
+		first, second := n, newLeaf
+		if before {
+			first, second = second, first
+		}
 		return &Node{
 			ID:      splitID,
 			IsSplit: true,
 			Axis:    axis,
 			Percent: DefaultPercent,
-			First:   n,
-			Second:  newLeaf,
+			First:   first,
+			Second:  second,
 		}, true
 	}
-	if first, ok := splitNode(n.First, targetPaneID, splitID, axis, newLeaf); ok {
+	if first, ok := splitNode(n.First, targetPaneID, splitID, axis, newLeaf, before); ok {
 		n.First = first
 		return n, true
 	}
-	if second, ok := splitNode(n.Second, targetPaneID, splitID, axis, newLeaf); ok {
+	if second, ok := splitNode(n.Second, targetPaneID, splitID, axis, newLeaf, before); ok {
 		n.Second = second
 		return n, true
 	}
@@ -466,6 +475,103 @@ func (l *Layout) SwapPanes(aID, bID string) bool {
 	a.Tabs, b.Tabs = b.Tabs, a.Tabs
 	a.ActiveTab, b.ActiveTab = b.ActiveTab, a.ActiveTab
 	return true
+}
+
+type paneDrop struct {
+	source, target string
+	zone           paneZone
+}
+
+type paneZone uint8
+
+const (
+	paneCenter paneZone = iota
+	paneLeft
+	paneRight
+	paneTop
+	paneBottom
+)
+
+// movePane relocates the whole leaf without closing its tabs or changing focus.
+func (l *Layout) movePane(drop paneDrop) bool {
+	l.Lock()
+	defer l.Unlock()
+	if drop.source == drop.target || l.ZoomedPaneID != "" {
+		return false
+	}
+	source := l.FindPane(drop.source)
+	if source == nil || l.FindPane(drop.target) == nil {
+		return false
+	}
+	base := l.Root.PaneOrderBase
+	if base == "" {
+		base = paneTopology(l.Root)
+	}
+	if drop.zone == paneCenter {
+		l.SwapPanes(drop.source, drop.target)
+	} else {
+		axis := AxisHorizontal
+		if drop.zone == paneTop || drop.zone == paneBottom {
+			axis = AxisVertical
+		}
+		// The marker belongs to the workspace root, not a promoted subtree.
+		l.Root.PaneOrderBase = ""
+		root, _ := closeNode(l.Root, drop.source)
+		before := drop.zone == paneLeft || drop.zone == paneTop
+		l.Root, _ = splitNode(root, drop.target, l.nextID("split"), axis, source, before)
+	}
+	l.Root.PaneOrderBase = base
+	return true
+}
+
+// RestorePaneOrder grafts fresh host leaves onto a rearranged desktop tree
+// while the host still reports the topology the drag started from.
+func RestorePaneOrder(next, previous *Node) *Node {
+	if previous == nil || previous.PaneOrderBase == "" || previous.PaneOrderBase != paneTopology(next) {
+		return next
+	}
+	leaves := make(map[string]*Node)
+	walkPanes(next, func(leaf *Node) { leaves[leaf.PaneID] = leaf })
+	var graft func(*Node) *Node
+	graft = func(old *Node) *Node {
+		if !old.IsSplit {
+			leaf := leaves[old.PaneID]
+			delete(leaves, old.PaneID)
+			return leaf
+		}
+		first, second := graft(old.First), graft(old.Second)
+		if first == nil || second == nil {
+			return nil
+		}
+		split := *old
+		split.First, split.Second = first, second
+		return &split
+	}
+	if root := graft(previous); root != nil && len(leaves) == 0 {
+		return root
+	}
+	return next
+}
+
+func paneTopology(root *Node) string {
+	var b strings.Builder
+	var write func(*Node)
+	write = func(n *Node) {
+		if n.IsSplit {
+			if n.Axis == AxisVertical {
+				b.WriteByte('V')
+			} else {
+				b.WriteByte('H')
+			}
+			write(n.First)
+			write(n.Second)
+			return
+		}
+		// Quote IDs to make the prefix encoding unambiguous.
+		b.WriteString(strconv.Quote(n.PaneID))
+	}
+	write(root)
+	return b.String()
 }
 
 // FocusNext cycles focus across leaf panes in visual tree order.
