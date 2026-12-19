@@ -67,6 +67,7 @@ type OrcadTermConn struct {
 	remoteViewport bool // set before the connection is published
 	viewportMu     sync.Mutex
 	pauseMu        sync.Mutex
+	inputMu        sync.Mutex // serialize new keystrokes with reconnect replay
 
 	mu                  sync.Mutex
 	cond                *sync.Cond
@@ -679,12 +680,16 @@ func (c *OrcadTermConn) handleInputAck(appliedSeq uint64, kind orcarpc.InputAckK
 	if c.sender != nil {
 		sid := c.streamID.Load()
 		for _, p := range toResend {
-			_ = c.sender.SendInput(sid, p.seq, p.data)
+			if p.sent {
+				_ = c.sender.SendInput(sid, p.seq, p.data)
+			}
 		}
 	}
 }
 
 func (c *OrcadTermConn) replayUnsentInputs() {
+	c.inputMu.Lock()
+	defer c.inputMu.Unlock()
 	c.mu.Lock()
 	var unsent []pendingInput
 	keep := c.pendingInputs[:0]
@@ -700,9 +705,10 @@ func (c *OrcadTermConn) replayUnsentInputs() {
 	if c.sender != nil {
 		sid := c.streamID.Load()
 		for _, p := range unsent {
-			if c.sender.SendInput(sid, p.seq, p.data) == nil {
-				c.markInputSent(p.seq)
+			if c.sender.SendInput(sid, p.seq, p.data) != nil {
+				break
 			}
+			c.markInputSent(p.seq)
 		}
 	}
 }
@@ -834,6 +840,8 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 	cp := make([]byte, len(p))
 	copy(cp, p)
 
+	c.inputMu.Lock()
+	defer c.inputMu.Unlock()
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -849,10 +857,12 @@ func (c *OrcadTermConn) Write(p []byte) (int, error) {
 	if len(c.pendingInputs) >= maxPendingInputChunks {
 		c.pendingInputs = c.pendingInputs[1:]
 	}
+	// A higher sequence would make the host discard the buffered prefix.
+	waitForReplay := c.resubscribing || (len(c.pendingInputs) > 0 && !c.pendingInputs[len(c.pendingInputs)-1].sent)
 	c.pendingInputs = append(c.pendingInputs, pendingInput{seq: seq, data: cp, queuedAt: now})
 	c.mu.Unlock()
 
-	if c.sender != nil {
+	if !waitForReplay && c.sender != nil {
 		// Swallow transient WS errors; unsent inputs flush after SnapshotEnd on reconnect.
 		if c.sender.SendInput(c.streamID.Load(), seq, cp) == nil {
 			c.markInputSent(seq)
