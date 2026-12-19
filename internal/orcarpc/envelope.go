@@ -113,6 +113,12 @@ var WebRuntimeClientCapabilities = []string{
 	"network.browserTunnel.window.v2",
 }
 
+// LegacyAgentSessionFramesCapability is what GOrca's own UI (Client) adds to its capabilities: it
+// reads agentSession.subscribe as item/delta/end frames. Every other client, this package's
+// default WSClient included, gets Orca's snapshot/batch/reset/end frames
+// (orcadserver/agent_sessions_wire.go).
+const LegacyAgentSessionFramesCapability = "gorca.agent-session.legacy-frames.v1"
+
 // LoopbackRuntimeClientCapabilities mirrors WebRuntimeClientCapabilities without
 // "transport.compressed-frames.v1" so local loopback connections skip redundant gzip overhead.
 var LoopbackRuntimeClientCapabilities = func() []string {

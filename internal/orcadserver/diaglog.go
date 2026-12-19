@@ -131,6 +131,17 @@ func (s *runtimeServer) logTerminalInputBlocked(handle, reason string, seq uint6
 	})
 }
 
+func logRPCParams(method string) bool {
+	switch method {
+	case "notifications.registerPush", "google.client.import", "google.finishSignIn", "bots.telegram.connectToken":
+		// JSON credentials and complete authorization replies can carry secrets
+		// that a generic token-shape redactor cannot recognize.
+		return false
+	default:
+		return !strings.HasPrefix(method, "gorca.agentHooks.")
+	}
+}
+
 func (s *runtimeServer) logRPCOutcome(transport string, principal *paired.Principal, method string, rawParams json.RawMessage, rpcErr *orcarpc.RPCError, dur time.Duration) {
 	if rpcErr == nil && !shouldLogMethodSuccess(method) {
 		return
@@ -151,7 +162,7 @@ func (s *runtimeServer) logRPCOutcome(transport string, principal *paired.Princi
 	if deviceID != "" {
 		fields["deviceId"] = deviceID
 	}
-	if method != "notifications.registerPush" && !strings.HasPrefix(method, "gorca.agentHooks.") {
+	if logRPCParams(method) {
 		if pSnip := truncateRedactedJSON(rawParams, 240); pSnip != "" && pSnip != "{}" {
 			fields["params"] = pSnip
 		}

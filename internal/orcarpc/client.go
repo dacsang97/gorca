@@ -112,10 +112,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (*Client, error) {
 		return wsEndpoint
 	}
 
-	clientCaps := WebRuntimeClientCapabilities
-	if isLoopbackEndpoint(wsEndpoint) {
-		clientCaps = LoopbackRuntimeClientCapabilities
-	}
+	clientCaps := desktopClientCapabilities(isLoopbackEndpoint(wsEndpoint))
 
 	// The runtime can drop this credential while the desktop stays connected, e.g. when it takes
 	// over Orca's identity and paired devices; reconnects then pair again over the owner socket.
@@ -376,4 +373,14 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// desktopClientCapabilities is what GOrca's own UI connects with: the web runtime client's, plus
+// the one that keeps its chat on the item/delta/end frames it reads.
+func desktopClientCapabilities(loopback bool) []string {
+	caps := WebRuntimeClientCapabilities
+	if loopback {
+		caps = LoopbackRuntimeClientCapabilities
+	}
+	return append(slices.Clone(caps), LegacyAgentSessionFramesCapability)
 }

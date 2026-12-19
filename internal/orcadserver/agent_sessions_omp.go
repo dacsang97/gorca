@@ -6,7 +6,8 @@ package orcadserver
 // (checked against omp 19.7.1 with a hostile project .omp/config.yml, see the live test):
 //   - --no-tools --tools <list>: only omp's file and shell tools, no MCP servers, extensions,
 //     hooks or custom tools, and --no-skills --no-context-files: nothing the bot wrote in SOUL.md,
-//     skills/ or AGENTS.md is loaded by omp itself (the soul reaches it as quoted turn text);
+//     skills/ or AGENTS.md is loaded by omp itself. The soul and allowed skill text arrive
+//     quoted in each turn. Launch-time --skill sources cannot be revoked on an existing relay;
 //   - --approval-mode always-ask;
 //   - a --config overlay: tools.approval.<tool> is "prompt" for every tool, and the top-level
 //     `bash.patterns` has a first `match: "*"` prompt rule, because a bash pattern that allows a

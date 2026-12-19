@@ -341,6 +341,11 @@ type agentRenderItem struct {
 	Resolution     string          `json:"resolution,omitempty"`
 	// BotReply: posted by `bot reply` mid-turn; shown like the agent's text, never the turn's answer.
 	BotReply bool `json:"botReply,omitempty"`
+	// Seq is the journal write sequence of this row's latest write (agent_sessions_wire.go): the
+	// cursor a reconnecting TS client resumes from, and the revision a streamed row carries.
+	Seq int `json:"seq,omitempty"`
+	// wireHash is what the row last said on the TS wire (0: it has changes not yet sent).
+	wireHash uint64
 }
 
 type pendingPromptState struct {
@@ -426,9 +431,11 @@ type persistedAgentSession struct {
 	PendingPrompts    map[string]*pendingPromptState        `json:"pendingPrompts,omitempty"`
 	QueuedMessages    []queuedUserMessage                   `json:"queuedMessages,omitempty"`
 	Receipts          map[string]operationReceipt           `json:"receipts,omitempty"`
-	CreatedAt         int64                                 `json:"createdAt"`
-	UpdatedAt         int64                                 `json:"updatedAt"`
-	AwaitingTurnEnd   bool                                  `json:"awaitingTurnEnd,omitempty"`
+	// TurnStarts is when each turn was first seen running, for the turn rows of the TS wire.
+	TurnStarts      map[string]int64 `json:"turnStarts,omitempty"`
+	CreatedAt       int64            `json:"createdAt"`
+	UpdatedAt       int64            `json:"updatedAt"`
+	AwaitingTurnEnd bool             `json:"awaitingTurnEnd,omitempty"`
 	// Bot is set on a bot's chats (bots_chat.go); nil on every other session.
 	Bot *botSessionState `json:"bot,omitempty"`
 
@@ -439,6 +446,12 @@ type sessionStreamSub struct {
 	conn      *paired.Connection
 	reqID     string
 	sessionID string
+	// legacy: GOrca's own UI, which reads item/delta/end frames (legacyFramesCapability).
+	legacy bool
+	// turnItems: the client reads `turn` rows (agent-session.turn-item.v1).
+	turnItems bool
+	// bases is set when the stream asked for textAppend; guarded by the session's send lock.
+	bases *wireTextBases
 }
 
 type attachmentUploadState struct {
@@ -461,10 +474,14 @@ type agentSessionManager struct {
 	turnLocks   map[string]*sync.Mutex
 	watchers    map[string]context.CancelFunc
 	sessionSubs map[*paired.Connection][]*sessionStreamSub
-	statusSubs  map[*paired.Connection][]string
-	availSubs   map[*paired.Connection][]string
-	uploads     map[string]*attachmentUploadState
-	toolTokens  map[string]map[string]string
+	// sendLocks orders each session's frames: a cursor is allocated and sent under one lock.
+	sendLocks map[string]*sync.Mutex
+	// wireTurnSent is the turn row each session last sent per turn, so a turn's end is not sent twice.
+	wireTurnSent map[string]map[string]string
+	statusSubs   map[*paired.Connection][]string
+	availSubs    map[*paired.Connection][]string
+	uploads      map[string]*attachmentUploadState
+	toolTokens   map[string]map[string]string
 	// botApprovalTimers: approval timeouts of unattended bot turns; Close stops them (guarded by mu).
 	botApprovalTimers []*time.Timer
 	// relaySendForTest stands in for the provider relay in tests: it gets each turn as the agent
@@ -768,6 +785,7 @@ func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionI
 	defer turnMu.Unlock()
 
 	var cancelWatch context.CancelFunc
+	removedSession := false
 	m.mu.Lock()
 	cancelWatch = m.watchers[sessionID]
 	delete(m.watchers, sessionID)
@@ -779,6 +797,7 @@ func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionI
 		rec.QueuedMessages = nil
 		if removeFromDisk {
 			delete(m.sessions, sessionID)
+			removedSession = true
 		} else {
 			rec.Status = "idle"
 			rec.AwaitingTurnEnd = false
@@ -786,6 +805,9 @@ func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionI
 		}
 	}
 	m.mu.Unlock()
+	if removedSession {
+		m.endSessionStreams(sessionID)
+	}
 
 	if cancelWatch != nil {
 		cancelWatch()
@@ -1194,10 +1216,16 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem) map[string
 		body := map[string]any{"kind": "message", "role": "assistant", "blocks": []any{map[string]any{"type": "text", "text": it.Text}}}
 		if it.Streaming {
 			body["state"] = "running"
+		} else if at := journalReplyEndedAt(rec, it); at > 0 {
+			body["completedAt"] = at
 		}
 		return body
 	case "reasoning":
-		return map[string]any{"kind": "message", "role": "reasoning", "blocks": []any{map[string]any{"type": "text", "text": it.Text}}}
+		body := map[string]any{"kind": "message", "role": "reasoning", "blocks": []any{map[string]any{"type": "text", "text": it.Text}}}
+		if at := journalReplyEndedAt(rec, it); at > 0 {
+			body["completedAt"] = at
+		}
+		return body
 	case "tool":
 		state := firstNonempty(it.ToolStatus, "completed")
 		if state != "running" && state != "failed" {
@@ -1249,10 +1277,11 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem) map[string
 func journalWireItem(rec *persistedAgentSession, it *agentRenderItem, sequence int) map[string]any {
 	return map[string]any{
 		"itemId":     it.ID,
-		"revision":   it.Revision,
+		"revision":   journalWireRevision(it),
 		"observedAt": rec.UpdatedAt,
 		"sequence":   sequence,
 		"body":       journalWireBody(rec, it),
+		"turnScope":  journalWireTurnScope(it),
 	}
 }
 
@@ -1324,6 +1353,11 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 		"liveCursor": journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence},
 		"hasOlder":   hasOlder,
 		"hasNewer":   hasNewer,
+		// The newest turn across the whole journal, the prompts the live agent can still be
+		// answered on, and whether it is working: what 1s-cli reads a turn from.
+		"latestTurn":          wireLatestTurnLocked(rec),
+		"actionablePromptIds": wireActionablePromptIDsLocked(rec),
+		"working":             wireWorkingLocked(rec),
 	}
 }
 
@@ -1343,37 +1377,6 @@ func (m *agentSessionManager) snapshotEventLocked(rec *persistedAgentSession) ma
 		"status":    rec.Status,
 		"items":     items,
 		"page":      page,
-	}
-}
-
-func (m *agentSessionManager) broadcastSessionEvent(sessionID string, event map[string]any) {
-	type target struct {
-		conn  *paired.Connection
-		reqID string
-	}
-	var targets []target
-	m.mu.Lock()
-	for conn, subs := range m.sessionSubs {
-		for _, sub := range subs {
-			if sub.sessionID == sessionID {
-				targets = append(targets, target{conn: conn, reqID: sub.reqID})
-			}
-		}
-	}
-	m.mu.Unlock()
-	if len(targets) == 0 {
-		return
-	}
-	raw, _ := json.Marshal(event)
-	for _, t := range targets {
-		env, _ := json.Marshal(orcarpc.Response{
-			ID:        t.reqID,
-			OK:        true,
-			Streaming: true,
-			Result:    raw,
-			Meta:      &orcarpc.EnvelopeMeta{RuntimeID: m.server.id},
-		})
-		_ = t.conn.SendText(t.conn.Context(), env)
 	}
 }
 
@@ -1493,26 +1496,18 @@ func (m *agentSessionManager) handleStreamingRPC(ctx context.Context, c *paired.
 			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("invalid_argument", "sessionId is required"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 			return true, c.SendText(ctx, b)
 		}
-		m.mu.Lock()
-		rec := m.sessions[p.SessionID]
-		if rec == nil {
-			m.mu.Unlock()
-			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("not_found", "Agent session not found"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, m.subscribeSession(c, req, p.SessionID)
+	case "agentSession.unsubscribe":
+		var p struct {
+			SessionID      string `json:"sessionId"`
+			SubscriptionID string `json:"subscriptionId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.SessionID == "" {
+			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("invalid_argument", "sessionId is required"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 			return true, c.SendText(ctx, b)
 		}
-		first := m.sessionSubs[c] == nil
-		m.sessionSubs[c] = append(m.sessionSubs[c], &sessionStreamSub{conn: c, reqID: req.ID, sessionID: p.SessionID})
-		snap := m.snapshotEventLocked(rec)
-		m.mu.Unlock()
-		if first {
-			context.AfterFunc(c.Context(), func() {
-				m.mu.Lock()
-				delete(m.sessionSubs, c)
-				m.mu.Unlock()
-			})
-		}
-		rawSnap, _ := json.Marshal(snap)
-		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: rawSnap, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		m.unsubscribeSession(c, p.SessionID, p.SubscriptionID)
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"unsubscribed":true}`), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return true, c.SendText(ctx, b)
 	case "agentSession.subscribeTurnCompletions":
 		if rpcErr := authorizeCallerForMethod(&principal, req.Method); rpcErr != nil {
@@ -2522,6 +2517,10 @@ func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID stri
 		m.mu.Unlock()
 		return nil, rpcError("bot_mail_turns_capped", "This chat ran too many mail turns in the last hour without a person")
 	}
+	if rec.Bot != nil && botPreface.skillErr != nil {
+		m.mu.Unlock()
+		return nil, botsRPCError(botPreface.skillErr)
+	}
 	if rec.Bot != nil && botPreface.unavailable {
 		m.mu.Unlock()
 		return nil, rpcError("bot_unavailable", "The bot's record could not be read; try again.")
@@ -3272,10 +3271,14 @@ func markUnresolvedPromptsCancelledLocked(rec *persistedAgentSession) bool {
 	for _, pp := range rec.PendingPrompts {
 		if pp != nil && !pp.Resolved {
 			pp.Resolved = true
+			// The cancelled row is a new revision of the prompt: a client that keeps the highest
+			// revision of a row must take it over the pending one.
+			pp.Revision++
 			changed = true
 			for _, it := range rec.Items {
 				if it != nil && it.ID == pp.ItemID && it.Resolution == "" {
 					it.Resolution = "cancelled"
+					it.Revision = pp.Revision
 				}
 			}
 		}

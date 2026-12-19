@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -502,4 +503,27 @@ func (r detBytes) Read(p []byte) (int, error) {
 		p[i] = byte(int(r) + i)
 	}
 	return len(p), nil
+}
+
+func TestOnlyTheDesktopClientAsksForLegacyAgentSessionFrames(t *testing.T) {
+	// 1s-cli's probe and every other Go WSClient default to the web runtime capabilities and read
+	// Orca's batch frames; the desktop UI alone reads the older item/delta/end dialect.
+	for name, caps := range map[string][]string{"web": WebRuntimeClientCapabilities, "loopback": LoopbackRuntimeClientCapabilities} {
+		if slices.Contains(caps, LegacyAgentSessionFramesCapability) {
+			t.Errorf("the %s client capabilities must not select the legacy agent-session frames", name)
+		}
+		if !slices.Contains(caps, "agent-session.turn-item.v1") {
+			t.Errorf("the %s client capabilities read turn rows", name)
+		}
+	}
+	for _, loopback := range []bool{false, true} {
+		if caps := desktopClientCapabilities(loopback); !slices.Contains(caps, LegacyAgentSessionFramesCapability) {
+			t.Errorf("the desktop client (loopback=%v) selects the legacy frames its chat pane reads", loopback)
+		}
+	}
+	before := len(WebRuntimeClientCapabilities)
+	_ = desktopClientCapabilities(false)
+	if len(WebRuntimeClientCapabilities) != before {
+		t.Fatal("building the desktop capabilities must not grow the shared list")
+	}
 }
