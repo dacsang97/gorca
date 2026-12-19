@@ -93,6 +93,8 @@ type persistedPaneHookBinding struct {
 	// LastAssistantMessage is the final reply of the last finished turn. It is cleared when
 	// the next turn starts, so it only ever describes a completed turn.
 	LastAssistantMessage string `json:"lastAssistantMessage,omitempty"`
+	// TurnFailure survives until deferred completion alerts are sent.
+	TurnFailure string `json:"turnFailure,omitempty"`
 	// TurnToolName and TurnToolInput are the tool the turn is inside, else the last one it
 	// used, and its argument preview. Like Orca's row tool fields they outlive the turn end
 	// and reset on the next prompt; they only word agent alerts.
@@ -854,6 +856,10 @@ func (m *agentHookManager) hookAlertRequest(snap persistedPaneHookBinding, alert
 		AgentToolInput:     snap.TurnToolInput,
 		AgentLastAssistant: snap.LastAssistantMessage,
 	}
+	if alertState == "done" && snap.TurnFailure != "" {
+		req.AgentLastAssistant = snap.TurnFailure
+		req.AgentTurnOutcome = "failure"
+	}
 	req.RepoLabel, req.WorktreeLabel = m.server.notificationWorkspaceLabels(snap.WorktreeID, firstNonempty(tabTitle, snap.AgentType, "workspace"))
 	return req
 }
@@ -1028,6 +1034,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.AntigravityCommands = nil
 		b.WorkingMode = ""
 		b.LastAssistantMessage = ""
+		b.TurnFailure = ""
 		b.LastTurnEndedAtMS = 0
 		b.LastTurnInterrupted = false
 		b.TurnToolName = ""
@@ -1106,6 +1113,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.ToolName = ""
 		b.WorkingMode = ""
 		b.LastAssistantMessage = ""
+		b.TurnFailure = ""
 		b.TurnToolName = ""
 		b.TurnToolInput = ""
 		b.LastPromptHookStartMS = ev.HookStartedAtMS
@@ -1192,6 +1200,7 @@ func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.Ev
 		b.AntigravityCommands = nil
 		b.resetAntigravityHelpers()
 		b.LastAssistantMessage = agenthooks.NormalizeAssistantMessage(ev.LastAssistantMessage)
+		b.TurnFailure = agenthooks.NormalizeAssistantMessage(ev.TurnFailure)
 	case agenthooks.KindSessionEnd:
 		b.Active = false
 		b.State = ""
