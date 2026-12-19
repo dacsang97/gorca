@@ -805,12 +805,18 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 	// Surface structured `agentSession` chats belonging to this worktree if not already listed.
 	if c.server != nil && c.server.agentSessions != nil {
 		listedSessions := make(map[string]bool, len(items))
-		for _, it := range items {
-			if it.SessionID != "" {
-				listedSessions[it.SessionID] = true
+		c.server.agentSessions.mu.Lock()
+		for i, it := range items {
+			if it.SessionID == "" {
+				continue
+			}
+			listedSessions[it.SessionID] = true
+			// A saved tab names the agent the chat opened with; the chat
+			// may have switched since.
+			if rec := c.server.agentSessions.sessions[it.SessionID]; it.Type == "agent-session" && rec != nil && rec.Agent != "" {
+				items[i].Agent = rec.Agent
 			}
 		}
-		c.server.agentSessions.mu.Lock()
 		for _, rec := range c.server.agentSessions.sessions {
 			if workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) && !listedSessions[rec.SessionID] {
 				items = append(items, orcarpc.SessionTabItem{

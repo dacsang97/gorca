@@ -89,6 +89,18 @@ func (c *modelCatalogs) noteLive(agent string, catalog agentwire.Catalog) {
 	c.mu.Unlock()
 }
 
+// listed returns the models the agent's CLI or a live chat last reported,
+// without asking again; ok is false while neither has.
+func (c *modelCatalogs) listed(agent string) (catalog agentwire.Catalog, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry := c.entries[agent]
+	if entry == nil || len(entry.Catalog.Models) == 0 {
+		return agentwire.Catalog{}, false
+	}
+	return entry.Catalog, true
+}
+
 // withCatalogDefaults keeps what an earlier listing knew of a model that
 // the newer one does not say: its default mark, efforts and fast mode.
 func withCatalogDefaults(old, fresh agentwire.Catalog) agentwire.Catalog {
@@ -333,14 +345,18 @@ func (m *agentSessionManager) sessionOptionsResult(sessionID string) (map[string
 		cp := *rec.Catalog
 		live = &cp
 	}
+	staged := stagedTargetWire(rec)
 	m.mu.Unlock()
 
 	spec := chatAgentFor(agent)
 	if spec == nil {
-		return map[string]any{"models": []any{}, "modelsKnown": false, "current": picks}, nil
+		return map[string]any{"agent": agent, "models": []any{}, "modelsKnown": false, "current": picks}, nil
 	}
 	catalog := m.catalogs.read(m, spec, false, false).catalog
 	current := map[string]any{}
+	if staged != nil {
+		current["stagedTarget"] = staged
+	}
 	if live != nil && len(live.Models) > 0 {
 		catalog = withCatalogDefaults(catalog, *live)
 		if live.Model != "" {
@@ -367,6 +383,7 @@ func (m *agentSessionManager) sessionOptionsResult(sessionID string) (map[string
 		permissions = append(permissions, string(p))
 	}
 	return map[string]any{
+		"agent":           agent,
 		"models":          catalogModelsWire(spec, catalog),
 		"current":         current,
 		"fastModeSupport": map[string]any{"supported": spec.fast},

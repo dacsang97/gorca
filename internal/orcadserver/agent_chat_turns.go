@@ -278,43 +278,44 @@ func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, session
 		msgID = "msg_" + u[:12]
 	}
 
-	m.mu.Lock()
-	rec := m.sessions[sessionID]
-	if rec == nil {
-		m.mu.Unlock()
-		return nil, rpcError("not_found", "Session not found")
-	}
-	if err := rejectClaudeResetPrompt(rec.Agent, text); err != nil {
-		m.mu.Unlock()
-		return nil, err
-	}
-	if rec.AwaitingTurnEnd {
-		m.mu.Unlock()
-		return nil, rpcError("conflict", "The previous agent turn has not ended")
-	}
-	agent := rec.Agent
-	m.mu.Unlock()
-
-	spec := chatAgentFor(agent)
-	if spec == nil {
-		return nil, rpcError("provider_unavailable", fmt.Sprintf("%s has no chat on this host; open it in a terminal instead.", agent))
-	}
-	// Resolved off the lock: it may read settings and the login shell.
-	binPath, ok := m.resolveAgentBinary(agent)
-	if !ok {
-		return nil, rpcError("provider_unavailable", fmt.Sprintf("%s wasn't found on this computer. Install it, or check its Command in Settings.", spec.label))
-	}
-
 	turnU, _ := orcad.NewUUIDv4()
 	turnID := "turn_" + turnU[:12]
 	now := time.Now().UnixMilli()
 
-	m.mu.Lock()
-	rec = m.sessions[sessionID]
-	if rec == nil {
+	var (
+		rec      *persistedAgentSession
+		spec     *chatAgent
+		binPath  string
+		switched bool
+	)
+	for {
+		var staged *stagedChatTarget
+		var rpcErr *orcarpc.RPCError
+		if spec, binPath, staged, rpcErr = m.turnAgent(sessionID, text); rpcErr != nil {
+			return nil, rpcErr
+		}
+		if staged != nil {
+			// The agent the chat leaves owes no work: its process ends
+			// before the chat changes hands.
+			m.retireRelay(ctx, sessionID, filepath.Join(m.relayRoot, sessionID))
+		}
+		m.mu.Lock()
+		if rec = m.sessions[sessionID]; rec == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found")
+		}
+		if rec.StagedTarget == staged {
+			if staged != nil {
+				m.commitSwitchLocked(rec, staged, spec, now)
+				switched = true
+			}
+			break
+		}
+		// The pick changed while its agent was looked up.
 		m.mu.Unlock()
-		return nil, rpcError("not_found", "Session not found")
 	}
+	// Read before the message joins the rows it would otherwise quote.
+	handoff := claimHandoffLocked(rec, turnID, text)
 	userItem := &agentRenderItem{ID: msgID, TurnID: turnID, Kind: rowUser, Text: text, Images: paths, ObservedAt: now}
 	if trackSend {
 		hash := sha256.Sum256([]byte(text))
@@ -346,7 +347,7 @@ func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, session
 	_ = m.saveSessionLocked(rec)
 	m.mu.Unlock()
 	m.broadcastStatusUpdate(sessionID)
-	if titleChanged && m.server != nil {
+	if (titleChanged || switched) && m.server != nil {
 		m.server.broadcastSessionTabsUpdated(wtID)
 	}
 
@@ -355,7 +356,12 @@ func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, session
 	for _, file := range files {
 		prompt += "\n\n[Attached file: " + file + "]"
 	}
-	turn := agentwire.Turn{MessageID: msgID, Text: strings.TrimSpace(prompt), Images: images}
+	prompt = strings.TrimSpace(prompt)
+	if handoff != "" {
+		// Only the provider reads the excerpt; the user's row keeps what was typed.
+		prompt = handoff + "\n\n" + prompt
+	}
+	turn := agentwire.Turn{MessageID: msgID, Text: prompt, Images: images}
 	if err := m.startTurn(ctx, sessionID, spec, binPath, opts, wtID, turn); err != nil {
 		// A provider that died on start explains itself better than the failed write.
 		if relayExited(filepath.Join(m.relayRoot, sessionID)) {
@@ -773,6 +779,9 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 				rec.ProviderSessionID = ev.ProviderSessionID
 				fx.urgent = true
 			}
+			if ev.ProviderSessionID != "" && acceptHandoffLocked(rec) {
+				fx.urgent = true
+			}
 
 		case agentwire.SessionLost:
 			rec.ProviderSessionID = ""
@@ -871,6 +880,10 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 				continue
 			}
 			outcome := ev.Outcome
+			if outcome != agentwire.Failed {
+				// The provider ran the turn, so it has what the turn carried.
+				acceptHandoffLocked(rec)
+			}
 			if rec.Stopping && outcome == agentwire.Failed {
 				// A provider that errors out of a stop was stopped.
 				outcome = agentwire.Cancelled

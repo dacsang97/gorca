@@ -396,9 +396,13 @@ type persistedAgentSession struct {
 	// DriverState is the protocol state of the live provider process.
 	DriverState json.RawMessage `json:"driverState,omitempty"`
 	// Catalog is what the live conversation last reported of its models.
-	Catalog      *agentwire.Catalog `json:"catalog,omitempty"`
-	ToolToken    string             `json:"toolToken,omitempty"`
-	ActiveTurnID string             `json:"activeTurnId,omitempty"`
+	Catalog *agentwire.Catalog `json:"catalog,omitempty"`
+	// StagedTarget is the agent the chat switches to with its next message.
+	StagedTarget *stagedChatTarget `json:"stagedTarget,omitempty"`
+	// Handoff is what the last agent switch still owes the agent it brought in.
+	Handoff      *chatHandoff `json:"handoff,omitempty"`
+	ToolToken    string       `json:"toolToken,omitempty"`
+	ActiveTurnID string       `json:"activeTurnId,omitempty"`
 	// Stopping says the user asked the running turn to stop.
 	Stopping          bool                                  `json:"stopping,omitempty"`
 	LastTurnError     string                                `json:"lastTurnError,omitempty"`
@@ -1727,7 +1731,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			return refusal, nil, true
 		}
 		text, paths := extractSendBodyTextAndPaths(bodyRaw)
-		if err := rejectClaudeResetPrompt(rec.Agent, text); err != nil {
+		if err := rejectClaudeResetPrompt(nextTurnAgent(rec), text); err != nil {
 			m.mu.Unlock()
 			return nil, err, true
 		}
@@ -1872,6 +1876,10 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		fence := rec.Fence
 		m.mu.Unlock()
 		return mutationSuccess(false, fence, cur, val), nil, true
+
+	case "agentSession.setTargetSelection":
+		out, rpcErr := m.setTargetSelection(req.Params, callerKey)
+		return out, rpcErr, true
 
 	case "agentSession.setOption":
 		var p struct {

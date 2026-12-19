@@ -441,6 +441,61 @@ func (c *Client) AgentSessionSetOption(ctx context.Context, sessionID string, fe
 	return c.callMutation(ctx, "agentSession.setOption", sessionID, fence, map[string]any{"key": key, "value": value}, nil)
 }
 
+// ChatTarget is an agent a chat switches to, with the picks it starts on.
+type ChatTarget struct {
+	Agent string `json:"agent"`
+	// Label and ModelLabel are the host's names for the agent and for the
+	// picked model.
+	Label      string `json:"label,omitempty"`
+	ModelLabel string `json:"modelLabel,omitempty"`
+	// Options are the picks: model, effort, fastMode ("true" or "false").
+	Options        map[string]string `json:"options,omitempty"`
+	PermissionMode string            `json:"permissionMode,omitempty"`
+}
+
+// AgentSessionSetTarget stages the agent the chat switches to with its next
+// message and returns the pick as the host stored it: without the options
+// that agent does not take. A nil target, or the chat's own agent with no
+// options, clears the staged pick and returns nil. The chat's own agent
+// with options stages nothing: the options become the chat's. A host that
+// cannot run the agent answers an *AgentSessionRefusal.
+func (c *Client) AgentSessionSetTarget(ctx context.Context, sessionID string, target *ChatTarget) (*ChatTarget, error) {
+	var selection any
+	if target != nil {
+		pick := map[string]any{"agent": target.Agent}
+		if len(target.Options) > 0 {
+			pick["options"] = target.Options
+		}
+		if target.PermissionMode != "" {
+			pick["permissionMode"] = target.PermissionMode
+		}
+		selection = pick
+	}
+	const method = "agentSession.setTargetSelection"
+	fields := map[string]any{"targetSelection": selection}
+	var res struct {
+		OK    *bool `json:"ok"`
+		Value struct {
+			Staged *ChatTarget `json:"stagedTargetSelection"`
+		} `json:"value"`
+		Refusal *AgentSessionRefusal `json:"refusal"`
+	}
+	err := c.Call(ctx, method, map[string]any{
+		"envelope":        buildMutationEnvelope(method, sessionID, nil, fields),
+		"targetSelection": selection,
+	}, &res)
+	if err != nil {
+		return nil, err
+	}
+	if res.OK != nil && !*res.OK {
+		if res.Refusal == nil {
+			res.Refusal = &AgentSessionRefusal{Code: "refused", Message: "The host refused the request"}
+		}
+		return nil, res.Refusal
+	}
+	return res.Value.Staged, nil
+}
+
 // ChatEffort is a reasoning level a model takes.
 type ChatEffort struct {
 	Value string `json:"value"`
@@ -491,6 +546,8 @@ func (c *Client) AgentSessionModelCatalog(ctx context.Context, agent string, wai
 
 // ChatSessionOptions is what a chat can run with and what it runs with.
 type ChatSessionOptions struct {
+	// Agent is the agent the chat runs; empty when the host does not say.
+	Agent   string      `json:"agent,omitempty"`
 	Models  []ChatModel `json:"models"`
 	Current struct {
 		// Model and Effort are the user's picks; empty leaves the choice to the agent.
@@ -501,6 +558,9 @@ type ChatSessionOptions struct {
 		ReportedEffort string `json:"reportedEffort,omitempty"`
 		FastMode       bool   `json:"fastMode,omitempty"`
 		PermissionMode string `json:"permissionMode,omitempty"`
+		// StagedTarget is the agent the chat switches to with its next
+		// message; nil when no switch is staged.
+		StagedTarget *ChatTarget `json:"stagedTarget,omitempty"`
 	} `json:"current"`
 	FastModeSupport struct {
 		Supported bool `json:"supported"`

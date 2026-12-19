@@ -71,7 +71,8 @@ type ChatResolution struct {
 //	diff       Path, Patch (a unified diff)
 //	approval   Title, ToolName, Detail, Options, Resolution
 //	question   Question, Questions, Resolution
-//	status     Text, Tone (warning|error), Presentation ("plan-document" for a task list)
+//	status     Text, Tone (warning|error), Presentation ("plan-document" for a task list,
+//	           "harness-switched" for the divider where the chat changed agents, with HarnessSwitch)
 //	turn       TurnID, State (running|completed|interrupted), Outcome, StartedAt, CompletedAt, DurationMs
 type ChatBody struct {
 	Kind string `json:"kind"`
@@ -98,14 +99,24 @@ type ChatBody struct {
 	Questions  []ChatQuestion  `json:"questions,omitempty"`
 	Resolution *ChatResolution `json:"resolution,omitempty"`
 
-	Text         string `json:"text,omitempty"`
-	Tone         string `json:"tone,omitempty"`
-	Presentation string `json:"presentation,omitempty"`
+	Text          string             `json:"text,omitempty"`
+	Tone          string             `json:"tone,omitempty"`
+	Presentation  string             `json:"presentation,omitempty"`
+	HarnessSwitch *ChatHarnessSwitch `json:"harnessSwitch,omitempty"`
 
 	TurnID     string `json:"turnId,omitempty"`
 	Outcome    string `json:"outcome,omitempty"`
 	StartedAt  int64  `json:"startedAt,omitempty"`
 	DurationMs int64  `json:"durationMs,omitempty"`
+}
+
+// ChatHarnessSwitch is what a "harness-switched" divider says changed: the
+// agents by id, their models by display label when the host knew them.
+type ChatHarnessSwitch struct {
+	FromAgent string `json:"fromAgent"`
+	ToAgent   string `json:"toAgent"`
+	FromModel string `json:"fromModel,omitempty"`
+	ToModel   string `json:"toModel,omitempty"`
 }
 
 // MessageText is the prose of a message row.
@@ -168,9 +179,13 @@ type ChatQueuedMessage struct {
 
 // ChatPage is a window of a chat's journal.
 type ChatPage struct {
-	SessionID      string              `json:"sessionId"`
-	Epoch          string              `json:"epoch"`
-	Fence          int                 `json:"fence"`
+	SessionID string `json:"sessionId"`
+	Epoch     string `json:"epoch"`
+	Fence     int    `json:"fence"`
+	// Agent is the agent the chat runs, and StagedTarget the one it
+	// switches to with its next message, when the host says.
+	Agent          string              `json:"agent,omitempty"`
+	StagedTarget   *ChatTarget         `json:"stagedTarget,omitempty"`
 	Items          []ChatItem          `json:"items"`
 	HasOlder       bool                `json:"hasOlder"`
 	Working        *bool               `json:"working"`
@@ -189,6 +204,8 @@ type chatFrame struct {
 	} `json:"batch"`
 	Working        *bool                `json:"working"`
 	QueuedMessages *[]ChatQueuedMessage `json:"queuedMessages"`
+	Agent          string               `json:"agent"`
+	StagedTarget   *ChatTarget          `json:"stagedTarget"`
 	// Error is set on an `end` frame of a stream the host refused or failed.
 	Error *RPCError `json:"error"`
 }
@@ -203,6 +220,10 @@ type ChatJournal struct {
 	// HasOlder says rows older than the ones held can be paged in.
 	HasOlder bool
 	Queued   []ChatQueuedMessage
+	// Agent is the agent the chat runs; empty when the host does not say.
+	Agent string
+	// StagedTarget is the agent the chat switches to with its next message.
+	StagedTarget *ChatTarget
 	// Ended says the host closed the stream for good: the chat is gone.
 	// EndReason is the host's reason when it gave one, such as the chat
 	// not existing any more.
@@ -258,6 +279,7 @@ func (j *ChatJournal) Apply(raw json.RawMessage) bool {
 		j.appends.Clear()
 		j.Epoch = page.Epoch
 		j.HasOlder = page.HasOlder
+		j.Agent, j.StagedTarget = page.Agent, page.StagedTarget
 		j.Ended, j.EndReason = false, ""
 		for i := range page.Items {
 			j.put(&page.Items[i])
@@ -281,6 +303,10 @@ func (j *ChatJournal) Apply(raw json.RawMessage) bool {
 		}
 		if batch.Cursor.Epoch != "" && j.Epoch != "" && batch.Cursor.Epoch != j.Epoch {
 			return false
+		}
+		// A host that reports them does so in every batch.
+		if frame.Agent != "" {
+			j.Agent, j.StagedTarget = frame.Agent, frame.StagedTarget
 		}
 		for _, id := range batch.RemovedItemIDs {
 			j.remove(id)

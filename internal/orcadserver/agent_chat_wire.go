@@ -26,6 +26,8 @@ const (
 	rowApproval  = "approval"
 	rowQuestion  = "question"
 	rowTurn      = "turn"
+	// rowSwitch is the divider where the chat changed agents.
+	rowSwitch = "switch"
 )
 
 type agentPlanEntry struct {
@@ -77,6 +79,9 @@ type agentRenderItem struct {
 	Patch string `json:"patch,omitempty"`
 
 	Plan []agentPlanEntry `json:"plan,omitempty"`
+
+	// Switch is set on a rowSwitch divider.
+	Switch *agentHarnessSwitch `json:"harnessSwitch,omitempty"`
 
 	RequestID string                   `json:"requestId,omitempty"`
 	Revision  int                      `json:"revision,omitempty"`
@@ -289,6 +294,12 @@ func journalWireBody(rec *persistedAgentSession, it *agentRenderItem, whole bool
 		return map[string]any{"kind": "diff", "path": it.Path, "patch": journalBoundedPayload(it.Patch, limit)}
 	case rowPlan:
 		return map[string]any{"kind": "status", "text": planDocument(it.Plan), "presentation": "plan-document"}
+	case rowSwitch:
+		body := map[string]any{"kind": "status", "text": it.Text, "presentation": "harness-switched"}
+		if it.Switch != nil {
+			body["harnessSwitch"] = it.Switch
+		}
+		return body
 	case rowApproval:
 		body := map[string]any{
 			"kind":       "approval",
@@ -461,6 +472,8 @@ func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string,
 		"sessionId":      rec.SessionID,
 		"epoch":          rec.Epoch,
 		"fence":          rec.Fence,
+		"agent":          rec.Agent,
+		"stagedTarget":   stagedTargetWire(rec),
 		"direction":      direction,
 		"items":          items,
 		"removedItemIds": []string{},
@@ -645,6 +658,14 @@ func (m *agentSessionManager) markQueueDirtyLocked(sessionID string) {
 	b.queueChanged = true
 }
 
+// markStateDirtyLocked notes that what every frame says of the chat itself
+// changed: its agent or its staged switch.
+func (m *agentSessionManager) markStateDirtyLocked(sessionID string) {
+	if m.batches[sessionID] == nil {
+		m.batches[sessionID] = &sessionBatch{dirty: make(map[string]struct{})}
+	}
+}
+
 // publishSoonLocked publishes the chat's changed rows within batchInterval.
 func (m *agentSessionManager) publishSoonLocked(sessionID string) {
 	b := m.batches[sessionID]
@@ -696,11 +717,13 @@ func (m *agentSessionManager) publishLocked(sessionID string) {
 		}
 	}
 	frame := map[string]any{
-		"type":      "batch",
-		"sessionId": sessionID,
-		"fence":     rec.Fence,
-		"working":   sessionWorking(rec),
-		"hostNow":   time.Now().UnixMilli(),
+		"type":         "batch",
+		"sessionId":    sessionID,
+		"fence":        rec.Fence,
+		"agent":        rec.Agent,
+		"stagedTarget": stagedTargetWire(rec),
+		"working":      sessionWorking(rec),
+		"hostNow":      time.Now().UnixMilli(),
 	}
 	if b.queueChanged {
 		frame["queuedMessages"] = journalQueuedMessagesWire(rec)
