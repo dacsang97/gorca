@@ -103,8 +103,7 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 		case model != nil:
 			label = model.Label
 			if at := slices.Index(order, slices.Index(ids, model.ID)); at >= 0 && providers[at] != "" {
-				// Several providers can list a model of this name.
-				label += " · " + modelgroup.Label(providers[at])
+				// Several providers can list a model of this name: the mark says which.
 				glyph, colored = icons.ProviderSpec(providers[at])
 			}
 		case o.Current.Model != "":

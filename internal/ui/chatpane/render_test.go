@@ -207,7 +207,7 @@ func TestRenderScenes(t *testing.T) {
 			menus.SetOptions(many)
 			tester.Key(0, ui.KeyEscape)
 			tester.Frame()
-			if err := tester.Click("Model: Model 29 · Anthropic"); err != nil {
+			if err := tester.Click("Model: Model 29"); err != nil {
 				t.Fatal(err)
 			}
 			tester.Advance(300 * time.Millisecond)
