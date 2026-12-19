@@ -205,66 +205,78 @@ func AddRemoteAccessLink(ctx context.Context, root, link string, opts ConnectOpt
 	if offer.PairedDeviceID == "" {
 		offer.PairedDeviceID = status.PairedDeviceID
 	}
-	if slices.Contains(status.Capabilities, "pairing.ticket-exchange.v1") {
-		var token [24]byte
-		if _, err := rand.Read(token[:]); err != nil {
-			return SavedRemoteSummary{}, errors.New("Could not generate Orca device credential")
-		}
-		promoted := hex.EncodeToString(token[:])
-		var result struct {
-			DeviceID string `json:"deviceId"`
-		}
-		if err := ws.Call(ctx, "pairing.exchangeTicket", map[string]any{"deviceToken": promoted}, &result); err != nil {
-			return SavedRemoteSummary{}, errors.New("Could not exchange Orca access ticket")
-		}
-		if result.DeviceID != "" && offer.PairedDeviceID != "" && result.DeviceID != offer.PairedDeviceID {
-			return SavedRemoteSummary{}, errors.New("Orca access ticket identity did not match")
-		}
-		if offer.PairedDeviceID == "" {
-			offer.PairedDeviceID = result.DeviceID
-		}
-		offer.DeviceToken = promoted
-	}
 	u, _ := url.Parse(offer.Endpoint)
 	name := strings.TrimSpace(status.MachineName)
 	if name == "" {
 		name = u.Hostname()
 	}
 	now := time.Now().UnixMilli()
-	record := map[string]any{"id": id, "name": name, "createdAt": now, "updatedAt": now, "pairingRevision": now, "lastUsedAt": nil, "runtimeId": nil, "preferredEndpointId": endpointID, "endpoints": []any{map[string]any{"id": endpointID, "kind": "websocket", "label": "WebSocket", "endpoint": offer.Endpoint, "deviceToken": offer.DeviceToken, "publicKeyB64": offer.PublicKeyB64}}}
+	endpoint := map[string]any{"id": endpointID, "kind": "websocket", "label": "WebSocket", "endpoint": offer.Endpoint, "deviceToken": offer.DeviceToken, "publicKeyB64": offer.PublicKeyB64}
+	record := map[string]any{"id": id, "name": name, "createdAt": now, "updatedAt": now, "pairingRevision": now, "lastUsedAt": nil, "runtimeId": nil, "preferredEndpointId": endpointID, "endpoints": []any{endpoint}}
 	if offer.PairedDeviceID != "" {
 		record["pairedDeviceId"] = offer.PairedDeviceID
 	}
-	raw, err := json.Marshal(record)
-	if err != nil {
-		return SavedRemoteSummary{}, errors.New("Could not encode Orca server")
+	records = append(records, nil)
+	save := func() error {
+		raw, err := json.Marshal(record)
+		if err != nil {
+			return errors.New("Could not encode Orca server")
+		}
+		records[len(records)-1] = raw
+		doc["environments"], err = json.Marshal(records)
+		if err != nil {
+			return errors.New("Could not encode Orca server catalog")
+		}
+		data, err := json.Marshal(doc)
+		if err != nil || len(data) > remoteCatalogLimit {
+			return errors.New("Orca server catalog is too large")
+		}
+		registryAfter, err := readRemoteFile(rootDir, "orca-environments.json")
+		if err != nil {
+			return err
+		}
+		sidecarAfter, err := readRemoteFile(rootDir, "orca-environment-sidecar.json")
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(registry, registryAfter) || !bytes.Equal(sidecar, sidecarAfter) {
+			return errors.New("Orca server catalog changed while adding; try again")
+		}
+		if err := orcad.WritePrivateFileAtomic(filepath.Join(root, "orca-environments.json"), data); err != nil {
+			return errors.New("Could not save Orca server catalog")
+		}
+		registry = data
+		return nil
 	}
-	records = append(records, raw)
-	doc["environments"], err = json.Marshal(records)
-	if err != nil {
-		return SavedRemoteSummary{}, errors.New("Could not encode Orca server catalog")
-	}
-	data, err := json.Marshal(doc)
-	if err != nil || len(data) > remoteCatalogLimit {
-		return SavedRemoteSummary{}, errors.New("Orca server catalog is too large")
-	}
-	registryAfter, err := readRemoteFile(rootDir, "orca-environments.json")
-	if err != nil {
+	// Keep the original link recoverable if exchange fails after the save.
+	if err := save(); err != nil {
 		return SavedRemoteSummary{}, err
-	}
-	sidecarAfter, err := readRemoteFile(rootDir, "orca-environment-sidecar.json")
-	if err != nil {
-		return SavedRemoteSummary{}, err
-	}
-	if !bytes.Equal(registry, registryAfter) || !bytes.Equal(sidecar, sidecarAfter) {
-		return SavedRemoteSummary{}, errors.New("Orca server catalog changed while adding; try again")
-	}
-	if err := orcad.WritePrivateFileAtomic(filepath.Join(root, "orca-environments.json"), data); err != nil {
-		return SavedRemoteSummary{}, errors.New("Could not save Orca server catalog")
 	}
 	summary := SavedRemoteSummary{ID: id, Name: name, Host: u.Host, HostKeyFingerprint: HostKeyFingerprint(offer.PublicKeyB64)}
 	if slices.Contains(status.Capabilities, "pairing.ticket-exchange.v1") {
-		promoted := NewWSClient(WSClientConfig{Endpoint: offer.Endpoint, DeviceToken: offer.DeviceToken, PinnedDesktopPub: pin, HTTPClient: opts.RemoteHTTPClient})
+		var token [24]byte
+		if _, err := rand.Read(token[:]); err != nil {
+			return summary, errors.New("Orca server saved, but could not generate a device credential")
+		}
+		newToken := hex.EncodeToString(token[:])
+		var result struct {
+			DeviceID string `json:"deviceId"`
+		}
+		if err := ws.Call(ctx, "pairing.exchangeTicket", map[string]any{"deviceToken": newToken}, &result); err != nil {
+			return summary, errors.New("Orca server saved, but could not exchange the access ticket")
+		}
+		if result.DeviceID != "" && offer.PairedDeviceID != "" && result.DeviceID != offer.PairedDeviceID {
+			return summary, errors.New("Orca server saved, but the access ticket identity did not match")
+		}
+		if offer.PairedDeviceID == "" && result.DeviceID != "" {
+			offer.PairedDeviceID = result.DeviceID
+			record["pairedDeviceId"] = result.DeviceID
+		}
+		endpoint["deviceToken"] = newToken
+		if err := save(); err != nil {
+			return summary, errors.New("Orca server saved, but could not save the exchanged credential")
+		}
+		promoted := NewWSClient(WSClientConfig{Endpoint: offer.Endpoint, DeviceToken: newToken, PinnedDesktopPub: pin, HTTPClient: opts.RemoteHTTPClient})
 		err := promoted.Connect(ctx)
 		if err == nil {
 			var promotedStatus StatusResult
