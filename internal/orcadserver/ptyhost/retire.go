@@ -72,6 +72,17 @@ func RetireIdle(ctx context.Context, client *Client, expected Identity) (bool, e
 }
 
 func (c *Client) RetireIdle(ctx context.Context, expected Identity) (bool, error) {
+	if c.managed != nil {
+		if err := c.managed.acquire(ctx); err != nil {
+			return false, err
+		}
+		defer c.managed.release()
+		current := c.managed.current.Load()
+		if current == nil {
+			return false, nil
+		}
+		return c.managed.retire(ctx, current, expected)
+	}
 	c.control.mu.Lock()
 	hasControl := c.control.conn != nil || c.endpoint != ""
 	c.control.mu.Unlock()

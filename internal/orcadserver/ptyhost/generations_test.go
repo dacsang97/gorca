@@ -185,6 +185,122 @@ func TestManagedNativeWorkersSurviveRepeatedUpdatesAndDrain(t *testing.T) {
 	waitWorkerExit(t, owners[2])
 }
 
+func TestManagedPrimaryParksWhileOlderWorkerRunsAndWakesOnCreate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell and atomic replacement of a running executable")
+	}
+	base := makeShortPtyTestDir(t)
+	dir := filepath.Join(base, "native-pty")
+	worker := filepath.Join(base, "orcad")
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	var workers []Identity
+	t.Cleanup(func() {
+		for _, id := range workers {
+			if orcad.IsSameLiveProcess(id.PID, int64(id.StartedAtMS)) {
+				if proc, err := os.FindProcess(id.PID); err == nil {
+					_ = proc.Kill()
+				}
+			}
+		}
+	})
+	start := func(stamp time.Time) *Client {
+		t.Helper()
+		installTestWorker(t, worker, stamp)
+		c, err := StartManagedWithWorkerExec(ctx, worker, NativePTYBinarySentinel, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		workers = append(workers, c.Identity())
+		t.Cleanup(func() { _ = c.Close() })
+		return c
+	}
+	create := func(c *Client, id string) CreateResult {
+		t.Helper()
+		res, err := c.CreateOrAttach(ctx, CreateRequest{SessionID: id, ShellOverride: "/bin/sh", CWD: base})
+		if err != nil || !res.IsNew {
+			t.Fatalf("create %s: %+v, %v", id, res, err)
+		}
+		return res
+	}
+	stamp := time.Now().Add(-time.Minute)
+	older := start(stamp)
+	create(older, "term_old")
+	_ = older.Close()
+	c := start(stamp.Add(time.Second))
+	current := c.Identity()
+	stream := c.Events()
+	create(c, "term_current")
+	now := time.Now()
+	c.managed.checkIdle(ctx, now)
+	c.managed.checkIdle(ctx, now.Add(2*managedPrimaryIdleTTL))
+	if !c.Identity().SameInstance(current) {
+		t.Fatal("idle sweep retired a worker with a live terminal")
+	}
+	if err := c.Kill(ctx, "term_current"); err != nil {
+		t.Fatal(err)
+	}
+	waitFrame := func(match func(StreamFrame) bool) {
+		t.Helper()
+		for {
+			select {
+			case frame, ok := <-stream:
+				if !ok {
+					t.Fatal("managed stream closed")
+				}
+				if match(frame) {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+	waitFrame(func(frame StreamFrame) bool {
+		return frame.Event.SessionID == "term_current" && frame.Event.Event == "exit"
+	})
+	c.managed.checkIdle(ctx, now)
+	c.managed.checkIdle(ctx, now.Add(managedPrimaryIdleTTL-time.Second))
+	if !c.Identity().SameInstance(current) {
+		t.Fatal("worker retired before idle grace elapsed")
+	}
+	c.managed.checkIdle(ctx, now.Add(managedPrimaryIdleTTL))
+	if c.Identity().PID != 0 {
+		t.Fatal("primary did not park with only an older terminal open")
+	}
+	waitWorkerExit(t, current)
+
+	list, err := c.ListSessions(ctx)
+	if err != nil || len(list.Sessions) != 1 || list.Sessions[0].SessionID != "term_old" || c.Identity().PID != 0 {
+		t.Fatalf("parked inventory should retain the older terminal without waking the primary: %+v, %v", list, err)
+	}
+	if _, err := c.CreateOrAttach(ctx, CreateRequest{SessionID: "term_missing", AttachOnly: true}); err == nil || c.Identity().PID != 0 {
+		t.Fatal("attach to missing terminal woke the primary")
+	}
+	writeAndObserve := func(handle, word string) {
+		t.Helper()
+		if err := c.Write(ctx, handle, "printf '%s%s\\n' '"+word+"' '-output'\n"); err != nil {
+			t.Fatal(err)
+		}
+		var output strings.Builder
+		waitFrame(func(frame StreamFrame) bool {
+			if frame.Event.SessionID != handle {
+				return false
+			}
+			output.Write(frame.Data)
+			return strings.Contains(output.String(), word+"-output")
+		})
+	}
+	writeAndObserve("term_old", "preserved")
+	create(c, "term_new")
+	replacement := c.Identity()
+	workers = append(workers, replacement)
+	if replacement.PID == 0 || replacement.SameInstance(current) || replacement.SameInstance(workers[0]) {
+		t.Fatalf("new terminal did not get a fresh worker: %+v", replacement)
+	}
+	writeAndObserve("term_new", "resumed")
+}
+
 func TestManagedInventoryHonorsUpdateDeadline(t *testing.T) {
 	host := &drainingHost{gate: make(chan struct{}, 1)}
 	host.gate <- struct{}{} // another request is waiting on an unresponsive host
