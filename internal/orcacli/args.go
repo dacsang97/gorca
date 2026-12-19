@@ -460,13 +460,14 @@ func EffectiveAllowedFlags(spec CommandSpec) []string {
 }
 
 func InvokedCLICommandName() string {
-	if cmd := strings.TrimSpace(os.Getenv("ORCA_CLI_COMMAND")); cmd != "" {
-		base := strings.TrimSuffix(filepath.Base(cmd), ".exe")
-		if base == "orca-dev" || base == "orca-ide" {
-			return base
-		}
+	switch strings.TrimSuffix(filepath.Base(os.Getenv("GORCA_CLI_COMMAND")), ".exe") {
+	case "gorca-dev":
+		return "gorca-dev"
+	case "gorca-ide":
+		return "gorca-ide"
+	default:
+		return "gorca"
 	}
-	return "orca"
 }
 
 var cliNumericFlags = map[string]bool{

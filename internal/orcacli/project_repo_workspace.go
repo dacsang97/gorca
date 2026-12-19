@@ -336,7 +336,7 @@ func dispatchRepoProjectWorkspaceCommand(ctx context.Context, tr *cliTransport, 
 				}
 			}
 			if !found {
-				return true, "repo.update", nil, tr.runtimeID, newCLIError("invalid_argument", "Browser profile "+browserProfile+" was not found. Run `orca tab profile list` to see profile ids.", nil)
+				return true, "repo.update", nil, tr.runtimeID, newCLIError("invalid_argument", "Browser profile "+browserProfile+" was not found. Run `"+InvokedCLICommandName()+" tab profile list` to see profile ids.", nil)
 			}
 			updates["browserProfileId"] = browserProfile
 		}
@@ -422,7 +422,7 @@ func resolveCLIHost(ctx context.Context, tr *cliTransport, parsed ParsedArgs, re
 	if len(matches) == 1 {
 		return "ssh:" + matches[0], nil
 	}
-	return "", newCLIError("invalid_argument", "Unknown --host "+value+". Use local, ssh:<target-id>, runtime:<environment-id>, or a host name from `orca host list`.", nil)
+	return "", newCLIError("invalid_argument", "Unknown --host "+value+". Use local, ssh:<target-id>, runtime:<environment-id>, or a host name from `"+InvokedCLICommandName()+" host list`.", nil)
 }
 
 func dispatchProjectSetupList(ctx context.Context, tr *cliTransport, parsed ParsedArgs) (bool, string, json.RawMessage, string, *CLIError) {
@@ -652,7 +652,7 @@ func dispatchWorktreeLookupOrMutation(ctx context.Context, tr *cliTransport, key
 	case "worktree activate":
 		if strings.HasPrefix(selector, "folder:") {
 			folderID := strings.TrimPrefix(selector, "folder:")
-			return true, "", nil, tr.runtimeID, newCLIError("invalid_argument", "Activating a folder workspace from the CLI is not supported yet. Open it from the Orca sidebar, or inspect it with orca worktree show --worktree folder:"+folderID+" --json.", nil)
+			return true, "", nil, tr.runtimeID, newCLIError("invalid_argument", "Activating a folder workspace from the CLI is not supported yet. Open it from the Orca sidebar, or inspect it with "+InvokedCLICommandName()+" worktree show --worktree folder:"+folderID+" --json.", nil)
 		}
 		method = "worktree.activate"
 		params["navigation"] = "host"
@@ -796,7 +796,7 @@ func dispatchWorkspaceCleanup(ctx context.Context, tr *cliTransport, key string)
 	}
 	if callErr != nil {
 		if method == "workspaceCleanup.runNow" && callErr.Code == "runtime_timeout" {
-			callErr.Message = "Timed out waiting for the cleanup run. It may still be going on the host; check `orca workspace cleanup report`."
+			callErr.Message = "Timed out waiting for the cleanup run. It may still be going on the host; check `" + InvokedCLICommandName() + " workspace cleanup report`."
 		}
 		return true, method, nil, runtimeID, callErr
 	}

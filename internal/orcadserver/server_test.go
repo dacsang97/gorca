@@ -236,3 +236,27 @@ func TestLoopbackRuntimeDoesNotMintNetworkMobileQR(t *testing.T) {
 		t.Fatalf("desktop provisioning should still work on loopback: %v", err)
 	}
 }
+
+func TestDevProfileColdStartRecovery(t *testing.T) {
+	for _, name := range []string{"", orcad.DesktopLogFile, orcad.OrcadLogFile, "foreign.txt"} {
+		dir := t.TempDir()
+		if name != "" {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("preserve"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := PrepareDevProfile(dir, "")
+		if (err == nil) == (name == "foreign.txt") {
+			t.Fatalf("%q: unexpected result %v", name, err)
+		}
+		if name != "" {
+			raw, readErr := os.ReadFile(filepath.Join(dir, name))
+			if readErr != nil || string(raw) != "preserve" {
+				t.Fatalf("%q changed", name)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".gorca-go-orcad")); (err == nil) == (name == "foreign.txt") {
+			t.Fatalf("unexpected marker for %q", name)
+		}
+	}
+}

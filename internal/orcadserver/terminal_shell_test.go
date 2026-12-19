@@ -341,3 +341,40 @@ func TestDetectHostShellChoicesDefaultFollowsLoginShell(t *testing.T) {
 		}
 	})
 }
+
+func TestProfileLauncherDoesNotExposeLegacyOrca(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell launcher")
+	}
+	for _, name := range []string{"gorca", "gorca-dev"} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "profile 'one'")
+			legacy := filepath.Join(root, "cli", "bin", "orca")
+			if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(legacy, []byte("old"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			launcher, err := prepareProfileCLI(root, "/bin/sh", name == "gorca-dev")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filepath.Base(launcher) != name || filepath.Dir(launcher) == filepath.Dir(legacy) {
+				t.Fatalf("unexpected launcher %q", launcher)
+			}
+			key := "GORCA_PROFILE"
+			if name == "gorca-dev" {
+				key = "GORCA_DEV_PROFILE"
+			}
+			cmd := exec.Command(launcher, "-c", `printf '%s' "$`+key+`"`)
+			cmd.Env = []string{key + "=wrong"}
+			if out, err := cmd.Output(); err != nil || string(out) != root {
+				t.Fatalf("launcher selected %q, %v", out, err)
+			}
+			if data, err := os.ReadFile(legacy); err != nil || string(data) != "old" {
+				t.Fatalf("legacy launcher modified: %v", err)
+			}
+		})
+	}
+}

@@ -17,12 +17,17 @@ import (
 )
 
 const (
-	// WindowsCLILauncherConfigFilename is read by native Windows `orca.exe` to resolve `ORCA_USER_DATA_PATH`.
-	WindowsCLILauncherConfigFilename = "orca-launcher.cfg"
+	// WindowsCLILauncherConfigFilename is read by the native Windows CLI to resolve the profile.
+	WindowsCLILauncherConfigFilename = "gorca-launcher.cfg"
 	retiredLauncherSuffix            = ".retired"
 )
 
 var inheritedIdentityExactVars = []string{
+	"GORCA_DEV_PROFILE",
+	"GORCA_CLI_COMMAND", "GORCA_CLI_BIN_DIR", "GORCA_CLI_MULTICALL", "ORCA_CLI_MULTICALL",
+	"GORCA_PROFILE", "GORCA_USER_DATA_PATH", "GORCA_USER_DATA", "GORCA_GO_ORCAD_PROFILE",
+	"GORCA_ENVIRONMENT", "GORCA_PAIRING_CODE", "GORCA_REMOTE_PAIRING", "GORCA_TERMINAL_HANDLE", "GORCA_WORKTREE_ID", "GORCA_PANE_KEY", "GORCA_AGENT_SESSION_ID", "GORCA_AGENT_SESSION_TOOL_TOKEN",
+	"GORCA_RUNTIME_SOURCE_ID", "GORCA_RUNTIME_SOURCE_PROFILE_PATH", "GORCA_RUNTIME_SOURCE_INCARNATION",
 	"ORCA_TERMINAL_HANDLE",
 	"ORCA_PANE_KEY",
 	"ORCA_TAB_ID",
@@ -112,11 +117,19 @@ func isInheritedOrcaIdentityKey(name string) bool {
 	return false
 }
 
-// PrepareProfileCLILauncher materializes the profile-scoped `orca` CLI launcher inside `<userDataRoot>/cli/bin`
-// (`orca` mode 0700 on Unix, plus `orca-ide` on Linux; native `orca.exe` + `orca-launcher.cfg` with `.retired`
+// PrepareProfileCLILauncher materializes the profile-scoped `gorca` CLI launcher inside `<userDataRoot>/cli/gorca-bin`
+// (`gorca` mode 0700 on Unix, plus `gorca-ide` on Linux; native `gorca.exe` + `gorca-launcher.cfg` with `.retired`
 // locked-image rotation on Windows) and prepares the POSIX Zsh startup wrapper so login/interactive shells keep
-// `<userDataRoot>/cli/bin` first on PATH even after `/etc/zprofile` (`path_helper`) or user rc files run.
+// `<userDataRoot>/cli/gorca-bin` first on PATH even after `/etc/zprofile` (`path_helper`) or user rc files run.
 func PrepareProfileCLILauncher(userDataRoot, explicitCliBinary string) (string, error) {
+	return prepareProfileCLI(userDataRoot, explicitCliBinary, false)
+}
+
+func prepareProfileCLI(userDataRoot, explicitCliBinary string, dev bool) (string, error) {
+	name := "gorca"
+	if dev {
+		name = "gorca-dev"
+	}
 	if strings.TrimSpace(userDataRoot) == "" {
 		return "", errors.New("orcad: userDataRoot is required for CLI launcher")
 	}
@@ -124,11 +137,14 @@ func PrepareProfileCLILauncher(userDataRoot, explicitCliBinary string) (string, 
 	if err != nil {
 		return "", err
 	}
-	targetBin, err := resolveNativeCLIBinary(explicitCliBinary)
+	targetBin := explicitCliBinary
+	if !dev || targetBin == "" {
+		targetBin, err = resolveNativeCLIBinary(explicitCliBinary)
+	}
 	if err != nil {
 		return "", err
 	}
-	binDir := filepath.Join(absRoot, "cli", "bin")
+	binDir := filepath.Join(absRoot, "cli", "gorca-bin")
 	if err := orcad.EnsurePrivateDir(filepath.Join(absRoot, "cli")); err != nil {
 		return "", err
 	}
@@ -136,26 +152,26 @@ func PrepareProfileCLILauncher(userDataRoot, explicitCliBinary string) (string, 
 		return "", err
 	}
 	if runtime.GOOS == "windows" {
-		return prepareWindowsCLILauncher(absRoot, binDir, targetBin)
+		return prepareWindowsCLILauncher(absRoot, binDir, targetBin, name)
 	}
 	if err := preparePosixZshStartupWrapper(absRoot); err != nil {
 		return "", err
 	}
-	return prepareUnixCLILauncher(absRoot, binDir, targetBin)
+	return prepareUnixCLILauncher(absRoot, binDir, targetBin, name)
 }
 
 func resolveNativeCLIBinary(explicit string) (string, error) {
-	exeName := "orca"
+	exeName := "gorca"
 	if runtime.GOOS == "windows" {
-		exeName = "orca.exe"
+		exeName = "gorca.exe"
 	}
 	if trimmed := strings.TrimSpace(explicit); trimmed != "" {
 		if abs, err := filepath.Abs(trimmed); err == nil {
 			if st, sErr := os.Stat(abs); sErr == nil && st.Mode().IsRegular() {
-				// If caller passed `orcad[.exe]` and a verified sibling `orca[.exe]` sits next to it
-				// (without an explicit `GORCA_ORCA_CLI_BIN` override), prefer the slim standalone CLI.
+				// If caller passed `gorcad[.exe]` and a sibling `gorca[.exe]` sits next to it
+				// (without an explicit `GORCA_CLI_BIN` override), prefer the slim standalone CLI.
 				base := strings.ToLower(strings.TrimSuffix(filepath.Base(abs), ".exe"))
-				if base == "orcad" && strings.TrimSpace(os.Getenv("GORCA_ORCA_CLI_BIN")) == "" {
+				if base == "gorcad" && orcad.CLIBinaryOverride() == "" {
 					sibling := filepath.Join(filepath.Dir(abs), exeName)
 					if sibSt, sibErr := os.Stat(sibling); sibErr == nil && sibSt.Mode().IsRegular() {
 						return sibling, nil
@@ -165,7 +181,7 @@ func resolveNativeCLIBinary(explicit string) (string, error) {
 			}
 		}
 	}
-	if envBin := strings.TrimSpace(os.Getenv("GORCA_ORCA_CLI_BIN")); envBin != "" {
+	if envBin := orcad.CLIBinaryOverride(); envBin != "" {
 		if abs, err := filepath.Abs(envBin); err == nil {
 			if st, sErr := os.Stat(abs); sErr == nil && st.Mode().IsRegular() {
 				return abs, nil
@@ -196,11 +212,11 @@ func resolveNativeCLIBinary(explicit string) (string, error) {
 	return selfExe, nil
 }
 
-func prepareUnixCLILauncher(userDataRoot, binDir, targetBin string) (string, error) {
-	script := BuildUnixCLILauncherScript(targetBin, userDataRoot)
-	names := []string{"orca"}
+func prepareUnixCLILauncher(userDataRoot, binDir, targetBin, name string) (string, error) {
+	script := unixLauncher(targetBin, userDataRoot, name)
+	names := []string{name}
 	if runtime.GOOS == "linux" {
-		names = []string{"orca", "orca-ide"}
+		names = append(names, name+"-ide")
 	}
 	for _, name := range names {
 		dst := filepath.Join(binDir, name)
@@ -214,18 +230,27 @@ func prepareUnixCLILauncher(userDataRoot, binDir, targetBin string) (string, err
 			return "", err
 		}
 	}
-	return filepath.Join(binDir, "orca"), nil
+	return filepath.Join(binDir, name), nil
 }
 
-// BuildUnixCLILauncherScript generates the POSIX profile-scoped `orca` launcher script.
+// BuildUnixCLILauncherScript generates the POSIX profile-scoped `gorca` launcher script.
 func BuildUnixCLILauncherScript(targetBin, userDataRoot string) string {
+	return unixLauncher(targetBin, userDataRoot, "gorca")
+}
+
+func unixLauncher(targetBin, userDataRoot, name string) string {
+	profileKey := "GORCA_PROFILE"
+	if name == "gorca-dev" {
+		profileKey = "GORCA_DEV_PROFILE"
+	}
 	return fmt.Sprintf(`#!/bin/sh
 set -eu
-export ORCA_USER_DATA_PATH=%s
-export ORCA_CLI_MULTICALL=1
+export %s=%s
+export GORCA_CLI_COMMAND=%s
+export GORCA_CLI_MULTICALL=1
 unset NODE_OPTIONS NODE_REPL_EXTERNAL_MODULE ELECTRON_RUN_AS_NODE
 exec %s "$@"
-`, quotePosixShellWord(userDataRoot), quotePosixShellWord(targetBin))
+`, profileKey, quotePosixShellWord(userDataRoot), quotePosixShellWord(name), quotePosixShellWord(targetBin))
 }
 
 func quotePosixShellWord(val string) string {
@@ -235,13 +260,13 @@ func quotePosixShellWord(val string) string {
 	return "'" + strings.ReplaceAll(val, "'", `'"'"'`) + "'"
 }
 
-func prepareWindowsCLILauncher(userDataRoot, binDir, sourceBin string) (string, error) {
+func prepareWindowsCLILauncher(userDataRoot, binDir, sourceBin, name string) (string, error) {
 	removeRetiredWindowsLaunchers(binDir)
 	binBytes, err := os.ReadFile(sourceBin)
 	if err != nil {
 		return "", err
 	}
-	dst := filepath.Join(binDir, "orca.exe")
+	dst := filepath.Join(binDir, name+".exe")
 	curBytes, curErr := os.ReadFile(dst)
 	if curErr != nil || !bytes.Equal(curBytes, binBytes) {
 		if wErr := writeExecutableAtomic(dst, binBytes, 0o700); wErr != nil {
@@ -250,7 +275,7 @@ func prepareWindowsCLILauncher(userDataRoot, binDir, sourceBin string) (string, 
 			_, _ = rand.Read(rnd[:])
 			retiredPath := fmt.Sprintf("%s.%s%s", dst, hex.EncodeToString(rnd[:]), retiredLauncherSuffix)
 			if rErr := os.Rename(dst, retiredPath); rErr != nil && !errors.Is(rErr, os.ErrNotExist) {
-				return "", fmt.Errorf("retire locked orca.exe launcher: %w (after %v)", rErr, wErr)
+				return "", fmt.Errorf("retire locked gorca launcher: %w (after %v)", rErr, wErr)
 			}
 			if wErr2 := writeExecutableAtomic(dst, binBytes, 0o700); wErr2 != nil {
 				return "", wErr2
@@ -274,7 +299,7 @@ func removeRetiredWindowsLaunchers(binDir string) {
 	}
 	for _, ent := range entries {
 		name := ent.Name()
-		if strings.HasPrefix(strings.ToLower(name), "orca.exe.") && strings.HasSuffix(strings.ToLower(name), retiredLauncherSuffix) {
+		if (strings.HasPrefix(strings.ToLower(name), "gorca.exe.") || strings.HasPrefix(strings.ToLower(name), "gorca-dev.exe.") || strings.HasPrefix(strings.ToLower(name), "orca.exe.")) && strings.HasSuffix(strings.ToLower(name), retiredLauncherSuffix) {
 			_ = os.Remove(filepath.Join(binDir, name))
 		}
 	}
@@ -402,12 +427,12 @@ type ChildEnvParams struct {
 }
 
 // BuildChildProcessEnv constructs the child environment map and deletion list for PTY or agent spawns,
-// guaranteeing `<UserDataRoot>/cli/bin` is prepended FIRST on `PATH` and `ORCA_CLI_COMMAND` + runtime source
+// guaranteeing `<UserDataRoot>/cli/gorca-bin` is prepended FIRST on `PATH` and `ORCA_CLI_COMMAND` + runtime source
 // fence variables are stamped cleanly.
 func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 	env := make(map[string]string, len(p.ExtraEnv)+12)
 	// Fig/Amazon Q wrapper markers belong to the parent terminal, not a fresh pane.
-	toDelete := slices.Concat(inheritedIdentityExactVars, hostCredentialEnvKeys, []string{"Q_TERM", "Q_TERM_TMUX", "QTERM_SESSION_ID"})
+	toDelete := slices.Concat(inheritedIdentityExactVars, hostCredentialEnvKeys, []string{"ORCA_USER_DATA_PATH", "ORCA_USER_DATA", "Q_TERM", "Q_TERM_TMUX", "QTERM_SESSION_ID"})
 	for k, v := range p.ExtraEnv {
 		if isInheritedOrcaIdentityKey(k) {
 			continue
@@ -425,8 +450,10 @@ func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 	if p.LauncherPath != "" {
 		binDir := filepath.Dir(p.LauncherPath)
 		env[pathKey] = PrependDirToPath(binDir, basePath)
+		env["GORCA_CLI_COMMAND"] = p.LauncherPath
 		env["ORCA_CLI_COMMAND"] = p.LauncherPath
 		if runtime.GOOS != "windows" {
+			env["GORCA_CLI_BIN_DIR"] = binDir
 			env["ORCA_CLI_BIN_DIR"] = binDir
 		}
 		if _, hasBrowser := env["BROWSER"]; !hasBrowser && os.Getenv("BROWSER") == "" {
@@ -434,7 +461,11 @@ func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 		}
 	}
 	if p.UserDataRoot != "" {
-		env["ORCA_USER_DATA_PATH"] = p.UserDataRoot
+		if strings.TrimSuffix(filepath.Base(p.LauncherPath), ".exe") == "gorca-dev" {
+			env["GORCA_DEV_PROFILE"] = p.UserDataRoot
+		} else {
+			env["GORCA_PROFILE"] = p.UserDataRoot
+		}
 		env["ORCA_RUNTIME_SOURCE_PROFILE_PATH"] = p.UserDataRoot
 	}
 	if p.InstallationID != "" {

@@ -271,7 +271,7 @@ func preparePluginRouteParams(_ context.Context, tr *cliTransport, key string, p
 			}
 		}
 		if len(selectors) == 0 {
-			return newCLIError("invalid_argument", "Select at least one installed skill with --skill. Run `orca skills installed` to list them.", nil)
+			return newCLIError("invalid_argument", "Select at least one installed skill with --skill. Run `"+InvokedCLICommandName()+" skills installed` to list them.", nil)
 		}
 		label := stringParam(params, "bundleName")
 		if label == "" {
@@ -406,7 +406,7 @@ func preparePluginShotParams(tr *cliTransport, params map[string]any, cwd string
 		return newCLIError("unsupported", "GOrca cannot read an Orca plugin folder to resolve the key for an editor shot.", nil)
 	}
 	if !isQualifiedPluginKey(pluginKey) {
-		return newCLIError("invalid_argument", "Pass a plugin key such as acme.dusk; `orca plugin list` shows them.", nil)
+		return newCLIError("invalid_argument", "Pass a plugin key such as acme.dusk; `"+InvokedCLICommandName()+" plugin list` shows them.", nil)
 	}
 	if scheme := stringParam(params, "colorScheme"); scheme != "" && scheme != "light" && scheme != "dark" {
 		return newCLIError("invalid_argument", "--theme takes light or dark.", nil)
@@ -611,14 +611,14 @@ func requireLocalSkillFilesystem(tr *cliTransport, command string) *CLIError {
 	if strings.TrimSpace(os.Getenv("ORCA_CLI_CWD")) == "" && !tr.isRemote {
 		return nil
 	}
-	return newCLIError("invalid_environment", fmt.Sprintf("orca skills %s must run on the machine whose installed skills you want to use. Run the command from an Orca terminal on that machine.", command), nil)
+	return newCLIError("invalid_environment", fmt.Sprintf("gorca skills %s must run on the machine whose installed skills you want to use. Run the command from an Orca terminal on that machine.", command), nil)
 }
 
 func requirePluginKeyParam(params map[string]any) *CLIError {
 	if isQualifiedPluginKey(stringParam(params, "pluginKey")) {
 		return nil
 	}
-	return newCLIError("invalid_argument", "Pass a plugin key such as acme.dusk; `orca plugin list` shows them.", nil)
+	return newCLIError("invalid_argument", "Pass a plugin key such as acme.dusk; `"+InvokedCLICommandName()+" plugin list` shows them.", nil)
 }
 
 func isQualifiedPluginKey(value string) bool {

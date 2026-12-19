@@ -830,9 +830,9 @@ func prepareBrowserRuntimeCapabilities(ctx context.Context, tr *cliTransport, ke
 		return newCLIError("incompatible_runtime", message, nil)
 	}
 	if key == "mouse click" {
-		return newCLIError("incompatible_runtime", "This Orca runtime is too old for atomic `orca mouse click`. Update Orca on it or use `orca mouse move`, `mouse down`, and `mouse up`.", nil)
+		return newCLIError("incompatible_runtime", "This Orca runtime is too old for atomic `"+InvokedCLICommandName()+" mouse click`. Update Orca on it or use `"+InvokedCLICommandName()+" mouse move`, `mouse down`, and `mouse up`.", nil)
 	}
-	return newCLIError("incompatible_runtime", "This Orca runtime is too old for positioned mouse down/up. Update Orca on it or run `orca mouse move` first.", nil)
+	return newCLIError("incompatible_runtime", "This Orca runtime is too old for positioned mouse down/up. Update Orca on it or run `"+InvokedCLICommandName()+" mouse move` first.", nil)
 }
 
 func browserRuntimeStatus(ctx context.Context, tr *cliTransport) (orcarpc.StatusResult, *CLIError) {

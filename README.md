@@ -17,23 +17,23 @@
 
 ---
 
-Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in workspaces that stay alive in the background. **GOrca** pairs a native GPU desktop interface with a pure-Go `orcad` daemon — keeping full compatibility with your Orca workspaces, Remote Servers, and Orca Mobile app while shipping **zero Node.js, Bun, or Electron dependencies**.
+Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in workspaces that stay alive in the background. **GOrca** pairs a native GPU desktop interface with a pure-Go `gorcad` daemon — keeping full compatibility with your Orca workspaces, Remote Servers, and Orca Mobile app while shipping **zero Node.js, Bun, or Electron dependencies**.
 
 - **Native GPU speed, zero Chromium bloat.** Rendered directly on the GPU with [`mygo`](https://github.com/egoist/mygo) and `libghostty-vt` (`CGO_ENABLED=0`), with native OS WebViews reserved strictly for browser tabs when you open one.
-- **Sessions outlive the window.** Terminals and structured agent sessions run inside `orcad`, a detached background daemon. Quit GOrca and your shells keep running; reopen it and every split, tab, and scrollback is right where you left it.
+- **Sessions outlive the window.** Terminals and structured agent sessions run inside `gorcad`, a detached background daemon. Quit GOrca and your shells keep running; reopen it and every split, tab, and scrollback is right where you left it.
 - **Pane headers.** Each pane shows its active tab’s title. Hover anywhere on the header to split right or down, expand or restore the layout, or close the active tab. Drag the dotted grip to the center of another pane to swap them, or to an edge to place the pane beside it. Press Esc to cancel a drag.
 - **Seamless desktop-to-phone handoff.** Speaks Orca's end-to-end encrypted WebSocket protocol (`X25519`, `AES-256-GCM`, `XSalsa20-Poly1305`, `Ed25519` device keys). Pair **Orca Mobile** via QR over Tailscale or LAN, work at phone-fitted dimensions on the go, preview workspace files, images, and read-only terminal artifacts, stream live browser tabs (including host `localhost` apps) while the GOrca desktop app is running, and click **Restore** when you return to your desk. After quitting the GOrca window, terminals and workspace files remain available to paired devices while browser streaming pauses until GOrca reopens.
 - **Safe, reversible Orca migration.** Imports existing Orca SQLite v3 profiles, open tabs, saved Remote Servers, and paired devices into an isolated GOrca profile — sealing a rollback backup so you can switch back in one click without re-pairing.
-- **A CLI agents can drive.** Ships a pure-Go, profile-scoped `orca` CLI automatically placed on every shell and agent `PATH` to open tabs, split panes, inspect worktrees, and coordinate worker runs.
+- **A CLI agents can drive.** Ships a pure-Go, profile-scoped `gorca` CLI automatically placed on every shell and agent `PATH` to open tabs, split panes, inspect worktrees, and coordinate worker runs.
 - **Workspace context menus.** Right-click a pane or tab to copy its ID for debugging. In Files, right-click to create files and folders, copy absolute or workspace-relative paths, reveal local items in Finder or Explorer, rename, or delete with confirmation. Close affected editor or diff tabs before renaming or deleting. Remote rename requires a GOrca server that supports safe rename.
 
 ## Architecture
 
 | Binary | Role |
 | :--- | :--- |
-| **`cmd/gorca`** | Native GPU desktop app (`mygo` + `libghostty-vt` terminal panes, split tree, Git diff review, file explorer, native `mygo.WebView` browser tabs, QR mobile pairing, and profile switcher). |
-| **`cmd/orcad`** | Detached pure-Go (`CGO_ENABLED=0`) runtime daemon speaking Orca's local Unix Socket / Named Pipe RPC and E2EE v1/v2 WebSocket protocol, backed by verified Rust `orca-terminal-host` (PTY) and `orca-sidecar` (file watcher) helpers. |
-| **`cmd/orca`** | Pure-Go profile-scoped CLI (`ORCA_USER_DATA_PATH`) injected onto interactive shell and structured agent (`claude`, `codex`) `PATH`s. |
+| **`cmd/gorca-desktop`** | Native GPU desktop app (`mygo` + `libghostty-vt` terminal panes, split tree, Git diff review, file explorer, native `mygo.WebView` browser tabs, QR mobile pairing, and profile switcher). |
+| **`cmd/gorcad`** | Detached pure-Go (`CGO_ENABLED=0`) runtime daemon speaking Orca's local Unix Socket / Named Pipe RPC and E2EE v1/v2 WebSocket protocol, backed by verified Rust `orca-terminal-host` (PTY) and `orca-sidecar` (file watcher) helpers. |
+| **`cmd/gorca`** | Pure-Go profile-scoped CLI (`GORCA_PROFILE`) injected onto interactive shell and structured agent (`claude`, `codex`) `PATH`s. |
 
 ## Quick Start
 
@@ -83,7 +83,7 @@ Enable this only for profiles where you trust the programs you run locally: a pr
 
 ### CLI compatibility
 
-Run `orca agent-context --json` for the public command schema, even when the desktop is closed. This describes the reference CLI. Individual operations still depend on the connected host and its providers. Project setup and cloning currently run on the local host. Profile exports and rollback, local plugin authoring and the MCP bridge are unavailable in this build.
+Run `gorca agent-context --json` for the public command schema, even when the desktop is closed. This describes the reference CLI. Individual operations still depend on the connected host and its providers. Project setup and cloning currently run on the local host. Profile exports and rollback, local plugin authoring and the MCP bridge are unavailable in this build.
 
 To check the generated CLI and RPC metadata against a trusted Orca checkout with its dependencies installed, run `bun scripts/sync-orca-contract.mjs ../ref/orca --check`. Omit `--check` to regenerate after reviewing upstream changes. The pinned migration fixture remains separate.
 
@@ -95,9 +95,11 @@ With [Naspeed](https://github.com/dacsang97/naspeed), run:
 ns dev
 ```
 
-MyGo reloads only the desktop UI. Naspeed rebuilds `orcad` when its Go sources change and replaces the daemon after a successful build. A daemon replacement briefly disconnects paired phones as well as the desktop; `go tool mygo dev` on its own does not rebuild `orcad`. Both development commands use `~/.gorca/dev-orcad-profile` by default; set `GORCA_GO_ORCAD_PROFILE` before `ns dev` to choose a different profile.
+Naspeed supervises `gorcad-dev` and MyGo. MyGo reloads the desktop UI. A daemon rebuild briefly disconnects the desktop and paired phones. On macOS, the first launch stages both `gorca` and `gorcad` for signing if either helper is missing. The CLI runs on demand.
 
-On macOS, `ns dev` builds the local `orca` and `orcad` resources for MyGo signing when either is missing. The first launch can take longer while Go builds them.
+The dev desktop, daemon and `gorca-dev` share `~/.gorca/dev-orcad-profile`. Use `GORCA_DEV_PROFILE` to select another directory. Development ignores inherited production and Orca profile settings. A failed first launch can leave an empty directory or logs, which startup accepts. If the directory contains unrelated data, leave it intact and run `GORCA_DEV_PROFILE="$HOME/.gorca/dev-clean" ns dev`. Export the same setting in external shells that run `gorca-dev`.
+
+Use `go install ./cmd/gorca ./cmd/gorca-dev` for standalone commands on your Go bin path. The desktop entry point is `./cmd/gorca-desktop`.
 
 On macOS ARM64 and Windows x64, `ns dev` uses the same per-user helper installation as packaged GOrca. It downloads a verified helper set if missing; an existing installation works offline.
 
@@ -110,19 +112,19 @@ For mobile pairing in `ns dev`, use Embedded Tailscale below, or keep using the 
 Open **Settings → Runtime → Embedded Tailscale**, click **Enable**, then **Open sign-in**. Approve the Orcad node in Tailscale if your tailnet requires device approval. Orcad keeps its own node identity in the private GOrca profile and reconnects on restart. No host Tailscale app, VPN connection, or administrator privileges are required.
 
 - **Inbound:** On another device in the tailnet, scan the existing Orca Mobile QR or use **Copy desktop pairing link** with a compatible Orca desktop or CLI. Tailnet access and Orca pairing are both required. Orcad listens on tailnet TCP `6768` by default (`orcad --port` overrides it).
-- **Outbound:** GOrca's saved Orca servers and GOrca's `orca` CLI pairing links try the embedded node first for Tailscale IPs or full MagicDNS names (`*.ts.net`) while it is enabled, falling back to the normal host network (such as an active host Tailscale connection) if the embedded node is disconnected or cannot reach the peer. Other destinations use the normal host network directly. Embedded Tailscale does not route the host's traffic or terminal subprocesses.
-  For CLI sessions, use the `orca` launcher from a GOrca terminal (or `<profile>/cli/bin/orca` from another terminal; `orca.exe` on Windows). The bare CLI uses the stock Orca profile unless `ORCA_USER_DATA_PATH` points to the profile shown in Settings.
+- **Outbound:** GOrca's saved Orca servers and GOrca's `gorca` CLI pairing links try the embedded node first for Tailscale IPs or full MagicDNS names (`*.ts.net`) while it is enabled, falling back to the normal host network (such as an active host Tailscale connection) if the embedded node is disconnected or cannot reach the peer. Other destinations use the normal host network directly. Embedded Tailscale does not route the host's traffic or terminal subprocesses.
+  GOrca terminals expose `gorca` for production and `gorca-dev` for development through `GORCA_CLI_COMMAND`. Reopen existing terminals after upgrading. External shells can run the launcher under `<profile>/cli/gorca-bin/` (`.exe` on Windows). Standalone `gorca` defaults to the installed GOrca profile. Set `GORCA_PROFILE` for an explicit target. Older `ORCA_USER_DATA_PATH` settings are honored only for profiles with a completed GOrca migration.
 - Runtime Settings shows the signed-in account, current tailnet, ACL tags, configured control server, preferred hostname, and advertised endpoint. **Disable** disconnects the node and keeps its saved login. **Sign out** disconnects the node and requires a new sign-in. The separate **Host Network Bind Policy** is unchanged.
 - **Limit access to your Tailscale account** also verifies that the inbound peer belongs to the embedded node's Tailscale account. Tagged devices are not personal accounts. The switch is off by default and does not change host listeners or outbound routing. **Preferred Hostname → Edit** changes the name Orcad requests from Tailscale; existing MagicDNS names may be managed by the tailnet admin. Saving either setting restarts an enabled embedded node and disconnects its sessions.
 
 ### Developer Mode & Debug Skill
 
-Open **Settings → Developer** and turn on **Developer Mode** to let a coding agent read GOrca's logs and runtime state with `orca debug`. Every `debug` command is read-only, and Orcad answers it only while Developer Mode is on.
+Open **Settings → Developer** and turn on **Developer Mode** to let a coding agent read GOrca's logs and runtime state with `gorca debug`. Every `debug` command is read-only, and Orcad answers it only while Developer Mode is on.
 
-- **Debug Skill → gorca-debug skill** installs a discovery stub into the agents' global skill folders, like the Orchestrator skill. The agent loads the version-matched guide with `orca skills get gorca-debug`, so no MCP server, port or token needs setting up. **Copy prompt** copies a starting request for the agent.
-- `orca debug status`, `orca debug logs`, `orca debug log` (newest lines of the `orcad` or `desktop` log, filtered with `--contains`, `--regex` or `--since`; pass the printed `cursor` back as `--cursor` to follow new lines) and `orca debug rpc <method>` (a fixed set of read-only Orcad calls such as `terminal.list` and `terminal.read`; `orca debug rpc --help` lists them). Add `--json` for machine-readable output.
-- By default `orca debug` reads the GOrca that started the terminal. `--build prod` and `--build dev` pick this computer's packaged GOrca or its `ns dev` build, so an agent can debug both side by side.
-- `--environment <saved server>` reads a paired remote computer over the same end-to-end encrypted connection as other `orca` commands, if that computer has Developer Mode on. Paired desktops keep their own permissions inside `orca debug rpc`; phones cannot use `orca debug`.
+- **Debug Skill → gorca-debug skill** installs a discovery stub into the agents' global skill folders, like the Orchestrator skill. The agent loads the version-matched guide with `gorca skills get gorca-debug`, so no MCP server, port or token needs setting up. **Copy prompt** copies a starting request for the agent.
+- `gorca debug status`, `gorca debug logs`, `gorca debug log` (newest lines of the `orcad` or `desktop` log, filtered with `--contains`, `--regex` or `--since`; pass the printed `cursor` back as `--cursor` to follow new lines) and `gorca debug rpc <method>` (a fixed set of read-only Orcad calls such as `terminal.list` and `terminal.read`; `gorca debug rpc --help` lists them). Add `--json` for machine-readable output.
+- By default `gorca debug` reads the GOrca that started the terminal. `--build prod` and `--build dev` pick this computer's packaged GOrca or its `ns dev` build, so an agent can debug both side by side.
+- `--environment <saved server>` reads a paired remote computer over the same end-to-end encrypted connection as other `gorca` commands, if that computer has Developer Mode on. Paired desktops keep their own permissions inside `gorca debug rpc`; phones cannot use `gorca debug`.
 - Logs live in the Orcad profile: `orcad-go.log` from the daemon and `gorca-desktop.log` from the app window, which rolls over to `.1` at 16 MiB. Under `ns dev`, Orcad also copies its terminal output, crash reports included, into `orcad-go.log` and rolls it over the same way. Logs and `terminal.read` can contain paths and command output; secrets are redacted.
 
 ### Orca Mobile Notifications
@@ -146,7 +148,7 @@ CGO_ENABLED=0 golangci-lint run
 
 ### Build Signed Installers
 
-The app embeds the Go `orcad` daemon and standalone `orca` CLI. On first launch, the local workspace opens without waiting for the Orca Web Shell download. If the download fails, local terminals still work. Retry the download in **Settings → Updates** after reconnecting.
+The app embeds the Go `gorcad` daemon and standalone `gorca` CLI. On first launch, the local workspace opens without waiting for the Orca Web Shell download. If the download fails, local terminals still work. Retry the download in **Settings → Updates** after reconnecting.
 
 GOrca verifies downloads before activation. If an agent is busy, an approval is pending, or terminal sessions cannot be verified, GOrca waits and retries the restart automatically. If Orcad is stuck, try **Retry restart** in **Settings → Updates** first. **Force restart…** asks you to confirm the local Orcad process ID. It can interrupt active agent turns but does not stop terminal workers. For Web Shell repairs, open **Version details → Repair Web Shell**.
 
@@ -164,23 +166,23 @@ pwsh ./scripts/package-windows.ps1
 
 Turn on **Settings → Integrations → Orchestrator** to install the `orchestration` and `orca-cli` skills into this computer's agent skill folders (`~/.agents/skills`, plus `~/.claude/skills` and `~/.cursor/skills` for those agents). Then ask an agent running in a GOrca terminal to "use orchestration" and it splits the work across worker agents:
 
-- **Workers:** `orca orchestration worker-start --spec-file task.md --agent claude --worktree new-child` opens a tab for the worker in the chosen worktree (`current`, `new-child`, `new-top-level`, or a selector) and hands it the task. Workers can be Claude Code, Codex, Gemini, OpenCode, Copilot, Cursor, Pi, or Oh My Pi.
-- **Mail:** a worker's `ask`, `send` and `worker_done` reach the terminal that started it; `reply` and `send --to dispatch:<id>` reach the worker the same way. The recipient is woken with a one-line pointer to `orca orchestration check` once its agent is at rest (or mid-turn with `--interrupt`). Mail waits, and is retried, while the agent is busy, on a permission prompt, not running yet, or while someone has an unsent draft in that terminal. A finished worker's tab closes unless it was started with `--keep-open`.
+- **Workers:** `gorca orchestration worker-start --spec-file task.md --agent claude --worktree new-child` opens a tab for the worker in the chosen worktree (`current`, `new-child`, `new-top-level`, or a selector) and hands it the task. Workers can be Claude Code, Codex, Gemini, OpenCode, Copilot, Cursor, Pi, or Oh My Pi.
+- **Mail:** a worker's `ask`, `send` and `worker_done` reach the terminal that started it; `reply` and `send --to dispatch:<id>` reach the worker the same way. The recipient is woken with a one-line pointer to `gorca orchestration check` once its agent is at rest (or mid-turn with `--interrupt`). Mail waits, and is retried, while the agent is busy, on a permission prompt, not running yet, or while someone has an unsent draft in that terminal. A finished worker's tab closes unless it was started with `--keep-open`.
 - **Escalations:** when a worker's terminal closes or its agent exits before `worker_done`, or its agent stops on a prompt, its coordinator gets an `escalation` with `stopReason` `exited` or `blocked`. A late `worker_done` still settles the task.
-- **Guides:** `orca skills get orchestration` (and `--reference`, `--full`) prints the guide that matches the installed GOrca version, without an Orca installation.
+- **Guides:** `gorca skills get orchestration` (and `--reference`, `--full`) prints the guide that matches the installed GOrca version, without an Orca installation.
 - **Sidebar:** worktrees and tabs that the CLI or workers create, change, or remove appear in the sidebar as they change. Worktree selectors accept `id:`, `path:`, `name:` and `branch:`, and `--worktree current` resolves the worktree of the calling terminal or folder.
 
 Not yet supported: `--on` remote placement, chat-session workers, and `issue:` / `identity:` worktree selectors. Turning the switch off removes only skill folders GOrca installed.
 
 ## Scheduled Automations
 
-Switch between **Workspaces** and **Automations** from the `40px` Left App Rail (toggleable in **Settings → Appearance → Show left app rail**), or manage schedules from any terminal via `orca automations`:
+Switch between **Workspaces** and **Automations** from the `40px` Left App Rail (toggleable in **Settings → Appearance → Show left app rail**), or manage schedules from any terminal via `gorca automations`:
 
-- **24/7 detached execution:** Schedules (5-field Vixie Cron, RFC 5545 `RRULE`, or presets such as `--daily`, `--weekdays`, `--hourly`, `--weekly` with full IANA timezone & DST evaluation) run inside `orcad` even while the GOrca desktop window is closed, across this computer and paired remote `orcad` servers.
+- **24/7 detached execution:** Schedules (5-field Vixie Cron, RFC 5545 `RRULE`, or presets such as `--daily`, `--weekdays`, `--hourly`, `--weekly` with full IANA timezone & DST evaluation) run inside `gorcad` even while the GOrca desktop window is closed, across this computer and paired remote `orcad` servers.
 - **Workspaces & fail-closed `orca.yaml` trust:** Target an **existing** workspace (with optional authenticated Hook-PID `--reuse-session`) or provision a clean **new git worktree per run** (`-r<runNumber>`). When `orca.yaml` setup is enabled (`--setup run`), GOrca pins `setupTrustHash` (SHA-256) and refuses modified setup scripts before execution. An optional non-interactive shell `--precheck` runs before creating worktrees so no-op ticks skip cleanly and fold consecutive skip entries.
 - **Hybrid surfaces & Orca Mobile parity:** Defaults to **`surface: "terminal"`** (Detached PTY + Managed Agent Hooks) for all agents so `terminalPaneKey` is populated for Orca Mobile's Run Details **Open agent** shortcut, while offering **`surface: "chat"`** (Zero-PTY Structured Relay with exact token usage) as an explicit opt-in for `claude` and `codex`.
 - **Resume a finished run:** **Resume Last Run** opens the conversation in an interactive terminal. Automation cleanup no longer closes that terminal when you switch away. If session reuse is enabled, the next scheduled run starts a separate terminal.
-- **Guardrails & auto-pruning:** Enforces per-run `runTimeoutMinutes`, process-stopping `orca automations cancel-run`, deduplicated Orca Mobile Push alerts on blocked approvals and failures, automatic finished-PTY draining before `worktree.sleep`, and a 6-gate clean `new_per_run` worktree auto-pruner (`git branch -d`) plus a **Hide automation spaces** sidebar filter.
+- **Guardrails & auto-pruning:** Enforces per-run `runTimeoutMinutes`, process-stopping `gorca automations cancel-run`, deduplicated Orca Mobile Push alerts on blocked approvals and failures, automatic finished-PTY draining before `worktree.sleep`, and a 6-gate clean `new_per_run` worktree auto-pruner (`git branch -d`) plus a **Hide automation spaces** sidebar filter.
 
 ## Managed Agent Hooks
 

@@ -23,18 +23,28 @@ import (
 // ShouldRunAsCLI returns true when an executable was invoked as the `orca` / `orca-dev` / `orca-ide` CLI
 // or explicitly via `ORCA_CLI_MULTICALL=1`.
 func ShouldRunAsCLI(exePath string) bool {
-	if os.Getenv("ORCA_CLI_MULTICALL") == "1" {
+	if os.Getenv("GORCA_CLI_MULTICALL") == "1" || os.Getenv("ORCA_CLI_MULTICALL") == "1" {
 		return true
 	}
 	base := strings.ToLower(filepath.Base(exePath))
 	base = strings.TrimSuffix(base, ".exe")
-	return base == "orca" || base == "orca-dev" || base == "orca-ide"
+	return base == "gorca" || base == "gorca-dev" || base == "gorca-ide" || base == "orca" || base == "orca-dev" || base == "orca-ide"
 }
 
 const cliOneShotConnectTimeout = 6 * time.Second
 
-// Main runs the CLI against `os.Args[1:]`, `os.Stdout`, `os.Stderr` and returns the process exit code.
+// DevMain selects the isolated development profile.
+func DevMain() int {
+	_ = os.Setenv("GORCA_CLI_COMMAND", "gorca-dev")
+	return Main()
+}
+
 func Main() int {
+	for _, suffix := range []string{"CLI_CWD", "ENVIRONMENT", "PAIRING_CODE", "REMOTE_PAIRING", "RUNTIME_SOURCE_ID", "RUNTIME_SOURCE_PROFILE_PATH", "RUNTIME_SOURCE_INCARNATION", "TERMINAL_HANDLE", "WORKTREE_ID", "PANE_KEY", "AGENT_SESSION_ID", "AGENT_SESSION_TOOL_TOKEN"} {
+		if value, ok := os.LookupEnv("GORCA_" + suffix); ok {
+			_ = os.Setenv("ORCA_"+suffix, value)
+		}
+	}
 	argv := os.Args[1:]
 	if len(argv) >= 2 && (argv[0] == "--gorca-agent-hook" || argv[0] == "-gorca-agent-hook") {
 		return agenthooks.RunCLIHelper(argv[1], os.Stdin, os.Stdout)
@@ -61,7 +71,7 @@ func applySiblingLauncherConfig() {
 	if err != nil {
 		return
 	}
-	cfgPath := filepath.Join(filepath.Dir(exe), "orca-launcher.cfg")
+	cfgPath := filepath.Join(filepath.Dir(exe), "gorca-launcher.cfg")
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		return
@@ -69,7 +79,12 @@ func applySiblingLauncherConfig() {
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if val, ok := strings.CutPrefix(line, "user-data="); ok && strings.TrimSpace(val) != "" {
-			_ = os.Setenv("ORCA_USER_DATA_PATH", strings.TrimSpace(val))
+			key := "GORCA_PROFILE"
+			if strings.EqualFold(filepath.Base(exe), "gorca-dev.exe") {
+				key = "GORCA_DEV_PROFILE"
+			}
+			_ = os.Setenv(key, strings.TrimSpace(val))
+			_ = os.Setenv("GORCA_CLI_COMMAND", filepath.Base(exe))
 			_ = os.Unsetenv("ORCA_USER_DATA")
 			return
 		}
@@ -77,12 +92,10 @@ func applySiblingLauncherConfig() {
 }
 
 func resolveUserDataPath() (string, error) {
-	for _, k := range []string{"ORCA_USER_DATA_PATH", "ORCA_USER_DATA", "GORCA_GO_ORCAD_PROFILE"} {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			return filepath.Abs(v)
-		}
+	if InvokedCLICommandName() == "gorca-dev" {
+		return orcad.DevRuntimeProfile()
 	}
-	return orcad.ResolveUserDataDir()
+	return orcad.RuntimeProfile()
 }
 
 func isWindowsAbsolutePathLike(p string) bool {
@@ -397,7 +410,7 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 			return 1
 		}
 		if os.Getenv("ORCA_PANE_KEY") == "" && os.Getenv("ORCA_TERMINAL_HANDLE") == "" {
-			cliErr := newCLIError("invalid_environment", "orca claude-teams must be run inside an Orca terminal.", nil)
+			cliErr := newCLIError("invalid_environment", InvokedCLICommandName()+" claude-teams must be run inside an Orca terminal.", nil)
 			ReportCLIError(stdout, stderr, cliErr, false, []string{"claude-teams"}, false)
 			return 1
 		}
@@ -1322,7 +1335,7 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	if key == "bot items link" {
 		for _, candidate := range []string{firstFlagOr(parsed, "session", ""), firstFlagOr(parsed, "terminal", ""), firstFlagOr(parsed, "id", "")} {
 			if strings.HasPrefix(strings.TrimSpace(candidate), "term_") {
-				return "", nil, nil, newCLIError("invalid_argument", "bot items link links structured chat sessions, not terminal handles. Use `orca orchestration worker start --terminal <handle> --item <n>` instead.", nil)
+				return "", nil, nil, newCLIError("invalid_argument", "bot items link links structured chat sessions, not terminal handles. Use `"+InvokedCLICommandName()+" orchestration worker start --terminal <handle> --item <n>` instead.", nil)
 			}
 		}
 	}

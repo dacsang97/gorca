@@ -1,9 +1,10 @@
 [dev]
 toolchain = "go"
-bins = ["orcad", "orca", "mygo"]
+bins = ["gorcad-dev", "mygo"]
 
-# Naspeed rebuilds the Go daemon before replacing the running process.
-[dev.apps.orcad]
+# The daemon provides the profile CLI via its multicall entry point.
+# Naspeed only needs to supervise long-running processes.
+[dev.apps.gorcad-dev]
 args = ["--ns-dev"]
 
 [dev.apps.mygo]

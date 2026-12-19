@@ -13,10 +13,10 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-// `orca debug` is GOrca's own command, so it is parsed here rather than from
+// `gorca debug` is GOrca's own command, so it is parsed here rather than from
 // the command specs, which mirror Orca's CLI exactly.
 
-const debugUsage = `Usage: orca debug <command> [target] [options]
+const debugUsage = `Usage: gorca debug <command> [target] [options]
 
 Read GOrca's logs and runtime state. Every command is read-only, and the
 target must have Developer Mode on (Settings → Developer).
@@ -29,7 +29,7 @@ Commands:
 
 Target (default: the GOrca that started this terminal):
   --build prod|dev       This computer's packaged GOrca or its ns dev build
-  --environment <name>   A saved remote server (orca environment list)
+  --environment <name>   A saved remote server (gorca environment list)
 
 log options:
   --name <log>           orcad (default), orcad.previous, desktop, desktop.previous
@@ -87,7 +87,7 @@ func parseDebugArgs(argv []string) (debugArgs, *CLIError) {
 			}
 			a.flags[name] = value
 		default:
-			return a, newCLIError("invalid_argument", "Unknown option --"+name+" for orca debug", nil)
+			return a, newCLIError("invalid_argument", "Unknown option --"+name+" for "+InvokedCLICommandName()+" debug", nil)
 		}
 	}
 	return a, nil
@@ -103,11 +103,11 @@ func debugRequest(a debugArgs) (string, map[string]any, *CLIError) {
 	}
 	opts, known := allowed[a.command]
 	if !known {
-		return "", nil, newCLIError("invalid_argument", fmt.Sprintf("Unknown debug command %q. Run orca debug --help.", a.command), nil)
+		return "", nil, newCLIError("invalid_argument", fmt.Sprintf("Unknown debug command %q. Run "+InvokedCLICommandName()+" debug --help.", a.command), nil)
 	}
 	for name := range a.flags {
 		if name != "build" && name != "environment" && !slices.Contains(opts, name) {
-			return "", nil, newCLIError("invalid_argument", "--"+name+" does not apply to orca debug "+a.command, nil)
+			return "", nil, newCLIError("invalid_argument", "--"+name+" does not apply to "+InvokedCLICommandName()+" debug "+a.command, nil)
 		}
 	}
 	if a.command != "rpc" && len(a.positional) > 0 {
@@ -135,7 +135,7 @@ func debugRequest(a debugArgs) (string, map[string]any, *CLIError) {
 		return "gorca.debug.readLog", params, nil
 	}
 	if len(a.positional) != 1 {
-		return "", nil, newCLIError("invalid_argument", "orca debug rpc takes one method. Run orca debug rpc --help for the list.", nil)
+		return "", nil, newCLIError("invalid_argument", InvokedCLICommandName()+" debug rpc takes one method. Run "+InvokedCLICommandName()+" debug rpc --help for the list.", nil)
 	}
 	params := map[string]any{"method": a.positional[0]}
 	if raw, ok := a.flags["params"]; ok {
@@ -155,7 +155,7 @@ func debugRPCHelp() string {
 	}
 	slices.Sort(methods)
 	var b strings.Builder
-	b.WriteString("Usage: orca debug rpc <method> [--params '<json object>'] [target] [--json]\n\nRead-only methods:\n")
+	b.WriteString("Usage: " + InvokedCLICommandName() + " debug rpc <method> [--params '<json object>'] [target] [--json]\n\nRead-only methods:\n")
 	for _, m := range methods {
 		fmt.Fprintf(&b, "  %-22s %s\n", m, orcarpc.DebugRPCMethods[m])
 	}
@@ -172,7 +172,7 @@ func debugProfile(build string) (string, *CLIError) {
 	case "prod", "production":
 		dir, err = orcad.ProductionRuntimeProfile()
 	case "dev", "development":
-		dir, err = orcad.DefaultDevRuntimeProfile()
+		dir, err = orcad.DevRuntimeProfile()
 	default:
 		return "", newCLIError("invalid_argument", "--build must be prod or dev", nil)
 	}
@@ -194,7 +194,7 @@ func runDebugCommand(ctx context.Context, argv []string, stdout, stderr io.Write
 		return 0
 	}
 	if a.command == "" || a.command == "help" || a.help {
-		fmt.Fprint(stdout, debugUsage)
+		fmt.Fprint(stdout, strings.ReplaceAll(debugUsage, "gorca ", InvokedCLICommandName()+" "))
 		return 0
 	}
 	method, params, rErr := debugRequest(a)
@@ -240,7 +240,7 @@ func runDebugCommand(ctx context.Context, argv []string, stdout, stderr io.Write
 	raw, rtID, callErr := tr.callFn(ctx, method, params)
 	if callErr != nil {
 		if callErr.Code == "method_not_found" {
-			callErr = newCLIError("debug_unsupported", "This GOrca runtime does not support orca debug. Update its runtime helpers, then try again.", nil)
+			callErr = newCLIError("debug_unsupported", "This GOrca runtime does not support "+InvokedCLICommandName()+" debug. Update its runtime helpers, then try again.", nil)
 		}
 		ReportCLIError(stdout, stderr, callErr, a.json, cmdPath, false)
 		return 1

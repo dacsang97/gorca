@@ -164,7 +164,7 @@ func TestPluginAndMCPLocalCommandsStayOutOfRuntimeRouting(t *testing.T) {
 
 func TestLocalPluginAndMCPCommandsDoNotNeedRuntimeMetadata(t *testing.T) {
 	userData := filepath.Join(t.TempDir(), "missing-runtime-metadata")
-	t.Setenv("ORCA_USER_DATA_PATH", userData)
+	t.Setenv("GORCA_PROFILE", userData)
 	t.Setenv("ORCA_USER_DATA", "")
 	for _, argv := range [][]string{
 		{"plugin", "inspect", "."},

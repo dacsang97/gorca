@@ -101,9 +101,9 @@ func TestWindowsMyGoDeltaPreservesLivePTY(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Like a legacy installation, the live worker is below a sibling
-			// of the managed orcad-payload, not in the files MyGo may replace.
-			workerExe := filepath.Join(install, "orcad", "orcad.exe")
-			copyMyGoFixtureFile(t, workerExe, filepath.Join(fixtures, "dist", "windows-amd64", "orcad-payload", "orcad.exe"))
+			// of the managed gorcad-payload, not in the files MyGo may replace.
+			workerExe := filepath.Join(install, "gorcad", "gorcad.exe")
+			copyMyGoFixtureFile(t, workerExe, filepath.Join(fixtures, "dist", "windows-amd64", "gorcad-payload", "gorcad.exe"))
 			applyMyGoUpdateWithPTY(t, base, install, workerExe, filepath.Join(fixtures, "orca-terminal-host.exe"), func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 				defer cancel()
@@ -127,7 +127,7 @@ func TestWindowsMyGoDeltaPreservesLivePTY(t *testing.T) {
 				if err != nil || strings.TrimSpace(string(out)) != tt.wantVersion {
 					t.Fatalf("installed desktop version: %q (%v), want %s", out, err, tt.wantVersion)
 				}
-				payload, err := os.ReadFile(filepath.Join(install, "orcad-payload", "version.txt"))
+				payload, err := os.ReadFile(filepath.Join(install, "gorcad-payload", "version.txt"))
 				if err != nil || string(payload) != tt.wantVersion {
 					t.Fatalf("installed companion payload version: %q (%v), want %s", payload, err, tt.wantVersion)
 				}

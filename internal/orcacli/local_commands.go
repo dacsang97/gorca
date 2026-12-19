@@ -393,9 +393,9 @@ func resolveCurrentOrActiveSelector(ctx context.Context, tr *cliTransport, cwd s
 func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key string, params map[string]any, cwd string) *CLIError {
 	switch key {
 	case "automations trigger-options":
-		return newCLIError("unsupported", "`orca automations trigger-options` lists bot event triggers, which are not supported in GOrca. Create a scheduled workspace automation with `--trigger` instead.", nil)
+		return newCLIError("unsupported", "`"+InvokedCLICommandName()+" automations trigger-options` lists bot event triggers, which are not supported in GOrca. Create a scheduled workspace automation with `--trigger` instead.", nil)
 	case "automations watch-pr":
-		return newCLIError("unsupported", "`orca automations watch-pr` requires bot event waits, which are not supported in GOrca.", nil)
+		return newCLIError("unsupported", "`"+InvokedCLICommandName()+" automations watch-pr` requires bot event waits, which are not supported in GOrca.", nil)
 	case "automations show", "automations remove", "automations run":
 		id, _ := params["id"].(string)
 		if strings.TrimSpace(id) == "" {
@@ -406,7 +406,7 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 		id, _ := params["id"].(string)
 		runID, _ := params["run"].(string)
 		if strings.TrimSpace(id) == "" || strings.TrimSpace(runID) == "" {
-			return newCLIError("invalid_argument", "Usage: orca automations cancel-run <automation-id> --run <run-id>", nil)
+			return newCLIError("invalid_argument", "Usage: "+InvokedCLICommandName()+" automations cancel-run <automation-id> --run <run-id>", nil)
 		}
 		params["automationId"] = strings.TrimSpace(id)
 		params["runId"] = strings.TrimSpace(runID)
@@ -679,7 +679,7 @@ func prepareAutomationsRuntimeParams(ctx context.Context, tr *cliTransport, key 
 
 func translateCLIScheduleTrigger(raw string, hasTime bool, timeStr string, hasDay bool, dayStr string) (string, *CLIError) {
 	if raw == "manual" || raw == "none" {
-		return "", newCLIError("invalid_argument", "Manual-only or event-only automations are not supported. Create a scheduled automation with --disabled and run it with `orca automations run <id>` when needed.", nil)
+		return "", newCLIError("invalid_argument", "Manual-only or event-only automations are not supported. Create a scheduled automation with --disabled and run it with `"+InvokedCLICommandName()+" automations run <id>` when needed.", nil)
 	}
 	isPreset := raw == "hourly" || raw == "daily" || raw == "weekdays" || raw == "weekly"
 	if !isPreset {

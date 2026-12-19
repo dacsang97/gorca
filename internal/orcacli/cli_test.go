@@ -338,7 +338,7 @@ func TestCLISpecsParityAndPreDispatch(t *testing.T) {
 
 	// Offline `status --json` vs human `status`
 	tmpProfile := t.TempDir()
-	t.Setenv("ORCA_USER_DATA_PATH", tmpProfile)
+	t.Setenv("GORCA_PROFILE", tmpProfile)
 	{
 		var out, errBuf bytes.Buffer
 		if code := Run(context.Background(), []string{"status", "--json"}, ".", nil, &out, &errBuf); code != 0 {
@@ -548,7 +548,7 @@ func TestBrowserMouseButtonValidation(t *testing.T) {
 }
 
 func TestAgentContextRunsOffline(t *testing.T) {
-	t.Setenv("ORCA_USER_DATA_PATH", t.TempDir())
+	t.Setenv("GORCA_PROFILE", t.TempDir())
 	var out, stderr bytes.Buffer
 	if code := Run(t.Context(), []string{"agent-context", "--json"}, ".", nil, &out, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())

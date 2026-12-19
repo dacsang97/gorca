@@ -279,7 +279,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	}
 	advEndpoint := "ws://" + net.JoinHostPort(advHost, strconv.Itoa(wsPort))
 
-	cliLauncherPath, err := PrepareProfileCLILauncher(root, opts.OrcaCLIBinary)
+	cliLauncherPath, err := prepareProfileCLI(root, opts.OrcaCLIBinary, opts.NSDev)
 	if err != nil {
 		return fmt.Errorf("%w: prepare profile CLI launcher: %v", ErrConfiguration, err)
 	}
@@ -875,7 +875,7 @@ func (s *runtimeServer) resolveRelayExecutable() (string, error) {
 	if s.orcadBinary != "" {
 		return s.orcadBinary, nil
 	}
-	if envBin := strings.TrimSpace(os.Getenv("GORCA_ORCAD_BIN")); envBin != "" {
+	if envBin := strings.TrimSpace(orcad.DaemonBinaryOverride()); envBin != "" {
 		return envBin, nil
 	}
 	return os.Executable()
@@ -1148,15 +1148,22 @@ func rpcError(code, message string) *orcarpc.RPCError {
 }
 
 // PrepareDevProfile validates or creates the profile before the dev launcher
-// opens its log. An unmarked existing directory must never be adopted.
+// opens its log. Only an empty directory or known startup logs may precede the marker.
 func PrepareDevProfile(root, source string) (string, error) {
+	if err := orcad.CheckDevProfile(root); err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
 		return "", fmt.Errorf("create profile parent: %w", err)
 	}
-	return candidateRoot(root, source)
+	return prepareCandidateRoot(root, source, true)
 }
 
 func candidateRoot(root, source string) (string, error) {
+	return prepareCandidateRoot(root, source, false)
+}
+
+func prepareCandidateRoot(root, source string, dev bool) (string, error) {
 	if root == "" {
 		return "", errors.New("orcad: candidate profile path is required")
 	}
@@ -1191,6 +1198,23 @@ func candidateRoot(root, source string) (string, error) {
 	created := false
 	if _, statErr := os.Lstat(root); errors.Is(statErr, os.ErrNotExist) {
 		created = true
+	}
+	if dev && !created {
+		_, markerErr := os.Lstat(filepath.Join(root, ".gorca-go-orcad"))
+		if errors.Is(markerErr, os.ErrNotExist) {
+			// Older cold launches could create only these logs before the daemon started.
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				return "", err
+			}
+			for _, entry := range entries {
+				name := strings.TrimSuffix(entry.Name(), ".1")
+				if !entry.Type().IsRegular() || (name != orcad.OrcadLogFile && name != orcad.DesktopLogFile) {
+					return "", errors.New("unrecognized dev profile contents; choose an empty GORCA_DEV_PROFILE")
+				}
+			}
+			created = true
+		}
 	}
 	if err := orcad.EnsurePrivateDir(root); err != nil {
 		return "", err

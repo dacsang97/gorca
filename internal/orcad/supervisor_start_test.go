@@ -14,7 +14,7 @@ import (
 
 func TestConcurrentSupervisorStartWaitsForProfileRuntime(t *testing.T) {
 	profile, bundle := t.TempDir(), t.TempDir()
-	name := "orcad"
+	name := "gorcad"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}

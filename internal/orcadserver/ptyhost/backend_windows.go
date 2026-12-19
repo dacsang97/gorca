@@ -92,7 +92,7 @@ func candidateConPTYDLLPaths() []string {
 		add(filepath.Join(exeDir, "conpty.dll"))
 	}
 	if cwd, err := os.Getwd(); err == nil {
-		add(filepath.Join(cwd, "resources", "windows-"+runtime.GOARCH, "orcad-payload", "conpty", "conpty.dll"))
+		add(filepath.Join(cwd, "resources", "windows-"+runtime.GOARCH, "gorcad-payload", "conpty", "conpty.dll"))
 	}
 	return cands
 }

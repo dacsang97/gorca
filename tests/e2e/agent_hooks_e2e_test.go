@@ -49,7 +49,7 @@ func resolveLiveAgentHookTestBinaries(t *testing.T) (orcadBin, orcaBin, ptyBin s
 	}
 	ptyCand := os.Getenv("GORCA_TEST_RUST_PTY_BIN")
 	if ptyCand == "" {
-		ptyCand = filepath.Join(repoRoot, "resources", runtime.GOOS+"-"+runtime.GOARCH, "orcad", ptyName)
+		ptyCand = filepath.Join(repoRoot, "resources", runtime.GOOS+"-"+runtime.GOARCH, "gorcad", ptyName)
 	}
 	if st, err := os.Stat(ptyCand); err != nil || !st.Mode().IsRegular() {
 		t.Skipf("staged %s not found at %s; skipping live PTY E2E", ptyName, ptyCand)
@@ -60,12 +60,12 @@ func resolveLiveAgentHookTestBinaries(t *testing.T) (orcadBin, orcaBin, ptyBin s
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	orcadOut := filepath.Join(binDir, "orcad"+ext)
-	orcaOut := filepath.Join(binDir, "orca"+ext)
+	orcadOut := filepath.Join(binDir, "gorcad"+ext)
+	orcaOut := filepath.Join(binDir, "gorca"+ext)
 
 	for _, build := range [][2]string{
-		{orcadOut, "./cmd/orcad"},
-		{orcaOut, "./cmd/orca"},
+		{orcadOut, "./cmd/gorcad"},
+		{orcaOut, "./cmd/gorca"},
 	} {
 		cmd := exec.Command("go", "build", "-tags=mygo_nowebview", "-o", build[0], build[1])
 		cmd.Dir = repoRoot
@@ -562,7 +562,7 @@ func TestNsDevTemporaryProfileReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	repoRoot := filepath.Clean(filepath.Join(cwd, "..", ".."))
-	bundleDir := filepath.Join(repoRoot, "resources", runtime.GOOS+"-"+runtime.GOARCH, "orcad")
+	bundleDir := filepath.Join(repoRoot, "resources", runtime.GOOS+"-"+runtime.GOARCH, "gorcad")
 	bundle, err := orcad.VerifyNativeOrcadBundle(bundleDir, true)
 	if err != nil || bundle.WebClientRoot == "" {
 		t.Skipf("staged native bundle with mobile-web unavailable at %s (%v)", bundleDir, err)
@@ -577,7 +577,7 @@ func TestNsDevTemporaryProfileReadiness(t *testing.T) {
 
 	cmd := exec.Command(bundle.OrcadBinary, "-ns-dev")
 	cmd.Dir = repoRoot
-	cmd.Env = append(os.Environ(), "GORCA_GO_ORCAD_PROFILE="+devProf)
+	cmd.Env = append(os.Environ(), "GORCA_DEV_PROFILE="+devProf)
 	orcad.HideConsoleWindow(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

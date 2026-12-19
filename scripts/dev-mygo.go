@@ -26,7 +26,11 @@ func main() {
 	cmd.Env = append(os.Environ(),
 		"CGO_ENABLED=0",
 		"GORCA_NS_DEV=1",
-		"GORCA_GO_ORCAD_PROFILE="+profile,
+		"GORCA_DEV_PROFILE="+profile,
+		"GORCA_PROFILE=", "GORCA_USER_DATA_PATH=", "GORCA_USER_DATA=", "GORCA_GO_ORCAD_PROFILE=",
+		"GORCA_DAEMON_BIN=", "GORCA_CLI_BIN=", "GORCA_ORCA_CLI_BIN=",
+		"ORCA_USER_DATA_PATH=", "ORCA_USER_DATA=", "ORCA_CLI_MULTICALL=", "GORCA_CLI_MULTICALL=",
+
 		"GORCA_ORCAD_BIN=",
 		"GORCA_REMOTE_ENVIRONMENT=",
 	)
@@ -42,8 +46,8 @@ func main() {
 // when Naspeed runs the daemon separately.
 func ensureMacHelpers() {
 	target := "darwin-" + runtime.GOARCH
-	for _, name := range []string{"orca", "orcad"} {
-		path := filepath.Join("resources", target, "orcad", name)
+	for _, name := range []string{"gorca", "gorcad"} {
+		path := filepath.Join("resources", target, "gorcad", name)
 		info, err := os.Stat(path)
 		if err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
 			continue

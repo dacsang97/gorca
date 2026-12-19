@@ -13,19 +13,19 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-// debugRPCMaxResult bounds one `orca debug rpc` result, so a large terminal
+// debugRPCMaxResult bounds one `gorca debug rpc` result, so a large terminal
 // read cannot flood an agent's context or a paired connection.
 const debugRPCMaxResult = 256 << 10
 
-// dispatchDebug serves the read-only gorca.debug.* methods behind `orca debug`.
+// dispatchDebug serves the read-only gorca.debug.* methods behind `gorca debug`.
 // They answer only while Developer Mode is on, for the local owner and for
 // paired desktops alike; phones are refused before this by the method catalog.
 func (s *runtimeServer) dispatchDebug(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError) {
 	if s.developer == nil {
-		return nil, rpcError("debug_unsupported", "This runtime cannot be debugged with orca debug")
+		return nil, rpcError("debug_unsupported", "This runtime cannot be debugged with gorca debug")
 	}
 	if !s.developer.enabled() {
-		return nil, rpcError("developer_mode_required", "Developer Mode is off on this computer. Turn it on in GOrca Settings → Developer to allow orca debug.")
+		return nil, rpcError("developer_mode_required", "Developer Mode is off on this computer. Turn it on in GOrca Settings → Developer to allow gorca debug.")
 	}
 	switch req.Method {
 	case "gorca.debug.status":
@@ -85,7 +85,7 @@ func (s *runtimeServer) debugRPC(ctx context.Context, principal *paired.Principa
 		return nil, rpcError("invalid_argument", "method is required")
 	}
 	if _, ok := orcarpc.DebugRPCMethods[in.Method]; !ok {
-		return nil, rpcError("invalid_argument", "Method "+in.Method+" is not available to orca debug; use one of the read-only methods listed by orca debug rpc --help")
+		return nil, rpcError("invalid_argument", "Method "+in.Method+" is not available to gorca debug; use one of the read-only methods listed by gorca debug rpc --help")
 	}
 	if len(in.Params) == 0 || string(in.Params) == "null" {
 		in.Params = json.RawMessage("{}")

@@ -36,7 +36,7 @@ var pinnedGhosttyLibraries = map[string]ghosttySpec{
 
 var packagedUntrustedEnvVars = []string{
 	"MYGO_GHOSTTY_VT",
-	"GORCA_ORCAD_BIN",
+	"GORCA_ORCAD_BIN", "GORCA_DAEMON_BIN", "GORCA_CLI_BIN",
 	"GORCA_RUST_PTY_BIN",
 	"GORCA_RUST_WATCHER_BIN",
 	"GORCA_ORCA_CLI_BIN",

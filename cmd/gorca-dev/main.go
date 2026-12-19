@@ -7,5 +7,5 @@ import (
 )
 
 func main() {
-	os.Exit(orcacli.Main())
+	os.Exit(orcacli.DevMain())
 }

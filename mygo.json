@@ -10,15 +10,15 @@
   "resources": [
     "internal/ui/terminalpane/SymbolsNerdFontMono-LICENSE.txt"
   ],
-  "main": "./cmd/gorca",
+  "main": "./cmd/gorca-desktop",
   "out": "dist",
   "macos": {
     "icon": "./assets/gorca.icon",
     "minimumSystemVersion": "13.5",
     "dmgTitle": "GOrca",
     "helperEntitlements": {
-      "orcad/orcad": "entitlements/helper.plist",
-      "orcad/orca": "entitlements/helper.plist"
+      "gorcad/gorcad": "entitlements/helper.plist",
+      "gorcad/gorca": "entitlements/helper.plist"
     }
   },
   "windows": {

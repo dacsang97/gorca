@@ -1155,7 +1155,7 @@ func prepareJiraConnectorParams(ctx context.Context, tr *cliTransport, key strin
 			}
 		}
 		if len(matches) != 1 {
-			return newCLIError("invalid_argument", "Project did not match exactly one project on this Jira site. Use `orca jira project list`.", nil)
+			return newCLIError("invalid_argument", "Project did not match exactly one project on this Jira site. Use `"+InvokedCLICommandName()+" jira project list`.", nil)
 		}
 		params := map[string]any{
 			"siteId": target.SiteID, "projectId": matches[0], "issueTypeId": issueTypeID,
@@ -1293,9 +1293,9 @@ func chooseJiraConnectorTarget(input, explicit string, status jiraConnectorStatu
 	}
 	if len(candidates) != 1 {
 		if len(candidates) == 0 {
-			return jiraConnectorTarget{}, newCLIError("invalid_argument", "No matching connected Jira site. Check `orca jira connection` and Orca Jira settings.", nil)
+			return jiraConnectorTarget{}, newCLIError("invalid_argument", "No matching connected Jira site. Check `"+InvokedCLICommandName()+" jira connection` and Orca Jira settings.", nil)
 		}
-		return jiraConnectorTarget{}, newCLIError("invalid_argument", "Multiple Jira sites match. Select one with --site using `orca jira connection`.", nil)
+		return jiraConnectorTarget{}, newCLIError("invalid_argument", "Multiple Jira sites match. Select one with --site using `"+InvokedCLICommandName()+" jira connection`.", nil)
 	}
 	return jiraConnectorTarget{Key: strings.ToUpper(key), SiteID: candidates[0].ID}, nil
 }
@@ -1380,7 +1380,7 @@ func prepareSlackConnectorParams(key string, p map[string]any, cwd string) *CLIE
 	if session := strings.TrimSpace(os.Getenv("ORCA_AGENT_SESSION_ID")); session != "" {
 		p["sessionId"] = session
 	} else {
-		return newCLIError("not_a_bot_session", "`orca slack` requires the injected bot chat session.", nil)
+		return newCLIError("not_a_bot_session", "`"+InvokedCLICommandName()+" slack` requires the injected bot chat session.", nil)
 	}
 	if verb == "read" {
 		args := mapValue(p["args"])
@@ -1454,7 +1454,7 @@ func prepareSlackConnectorParams(key string, p map[string]any, cwd string) *CLIE
 		}
 	}
 	if ref := stringValue(p["ref"]); ref != "" && isNonSlackReference(ref) {
-		return newCLIError("invalid_argument", "`orca slack` accepts Slack refs. Use the matching Linear or GitHub command for that reference.", nil)
+		return newCLIError("invalid_argument", "`"+InvokedCLICommandName()+" slack` accepts Slack refs. Use the matching Linear or GitHub command for that reference.", nil)
 	}
 	p["args"] = args
 	return nil
