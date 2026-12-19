@@ -7,10 +7,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// PaneDrag is the typed drag payload for drag-to-swap between split-tree leaf panes.
-type PaneDrag struct {
-	SourcePaneID string
+// DisplayTitle removes terminal status decorations before showing a tab's title in chrome.
+func (t Tab) DisplayTitle() string {
+	return theme.NormalizeTerminalTitle(theme.CleanDisplayText(t.Title))
 }
+
+type paneDrag struct{ source string }
 
 // TabDrag is the typed drag payload for dragging tabs within or across panes.
 type TabDrag struct {
@@ -26,9 +28,10 @@ type RenderCallbacks struct {
 	OnSplit    func(paneID string, axis Axis)
 	OnZoom     func(paneID string)
 	OnCloseTab func(paneID string, index int)
-	OnSwap     func(srcPaneID, dstPaneID string)
 	OnDropTab  func(drag TabDrag, dstPaneID string)
 	OnChanged  func()
+	Agent      func(Tab) string
+	Shell      func(Tab) string
 }
 
 // Render builds the recursive split-tree UI.
@@ -42,19 +45,32 @@ func Render(c *ui.Context, layout *Layout, cb RenderCallbacks) {
 	}
 	if layout.ZoomedPaneID != "" {
 		if zoomed := layout.FindPane(layout.ZoomedPaneID); zoomed != nil {
-			renderLeaf(c, layout, zoomed, cb)
+			renderLeaf(c, layout, zoomed, cb, nil)
 			return
 		}
 	}
-	renderNode(c, layout, layout.Root, cb)
+	if !layout.Root.IsSplit {
+		renderLeaf(c, layout, layout.Root, cb, nil)
+		return
+	}
+
+	var drop paneDrop
+	renderNode(c, layout, layout.Root, cb, &drop)
+	// Finish building the old tree before moving a leaf out of it.
+	if drop.source != "" && layout.movePane(drop) {
+		if cb.OnChanged != nil {
+			cb.OnChanged()
+		}
+		c.Invalidate()
+	}
 }
 
-func renderNode(c *ui.Context, layout *Layout, node *Node, cb RenderCallbacks) {
+func renderNode(c *ui.Context, layout *Layout, node *Node, cb RenderCallbacks, drop *paneDrop) {
 	if node == nil {
 		return
 	}
 	if !node.IsSplit {
-		renderLeaf(c, layout, node, cb)
+		renderLeaf(c, layout, node, cb, drop)
 		return
 	}
 	node.Percent = ClampPercent(node.Percent)
@@ -64,8 +80,8 @@ func renderNode(c *ui.Context, layout *Layout, node *Node, cb RenderCallbacks) {
 		build = ui.SplitVerticalPercent
 	}
 	sp := cb.Palette.PaneSplitAccent(c, build, &node.Percent,
-		func() { renderNode(c, layout, node.First, cb) },
-		func() { renderNode(c, layout, node.Second, cb) },
+		func() { renderNode(c, layout, node.First, cb, drop) },
+		func() { renderNode(c, layout, node.Second, cb, drop) },
 	)
 	sp.SplitLimits(ui.SplitLimits{FirstMin: 120, SecondMin: 120}).SplitReset(DefaultPercent).Fill()
 	type resizeState struct{ held, dirty bool }
@@ -92,7 +108,7 @@ func renderNode(c *ui.Context, layout *Layout, node *Node, cb RenderCallbacks) {
 	}
 }
 
-func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
+func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks, drop *paneDrop) {
 	focused := layout.FocusedPaneID == leaf.PaneID
 
 	c.Key(leaf.PaneID)
@@ -105,9 +121,16 @@ func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
 		}
 	})
 
-	if drag, ok := ui.Drop[PaneDrag](box); ok && drag.SourcePaneID != leaf.PaneID {
-		if cb.OnSwap != nil {
-			cb.OnSwap(drag.SourcePaneID, leaf.PaneID)
+	var preview bool
+	var zone paneZone
+	if drop != nil {
+		if drag, ok := ui.Drop[paneDrag](box); ok && drag.source != leaf.PaneID {
+			if z, over := paneDropZone(box); over {
+				*drop = paneDrop{source: drag.source, target: leaf.PaneID, zone: z}
+			}
+		}
+		if drag, ok := ui.DragOver[paneDrag](box); ok && drag.source != leaf.PaneID {
+			zone, preview = paneDropZone(box)
 		}
 	}
 	if tdrag, ok := ui.Drop[TabDrag](box); ok && tdrag.SourcePaneID != leaf.PaneID {
@@ -115,9 +138,8 @@ func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
 			cb.OnDropTab(tdrag, leaf.PaneID)
 		}
 	}
-	_, dragOver := ui.DragOver[PaneDrag](box)
-
 	box.Children(func() {
+		renderPaneHeader(c, layout, leaf, cb, focused, drop != nil)
 		content := ui.Column(c.Key("pane-content")).Fill()
 		// Terminal and editor handlers take the press before Clicked can
 		// propagate. Observe it without consuming their input.
@@ -133,41 +155,170 @@ func renderLeaf(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
 				cb.RenderLeaf(c, leaf, focused)
 			}
 		})
-		if dragOver {
-			ui.Box(c.Key("pane-drop-preview")).Absolute().Left(2).Top(2).Right(2).Bottom(2).
-				Radius(theme.RadiusSM).PassThrough().
-				Background(cb.Palette.AccentSoft).Border(1, cb.Palette.Accent)
+		if preview {
+			renderPaneDropPreview(c, cb.Palette, zone)
 		}
-		renderPaneActions(c, layout, leaf, cb)
 	})
 }
 
-func renderPaneActions(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks) {
+// Choose the closest edge only in the outer quarter; the center swaps panes.
+func paneDropZone(box ui.Element) (paneZone, bool) {
+	x, y, over := box.PointerPosition()
+	bounds := box.Bounds()
+	if !over || bounds.W <= 0 || bounds.H <= 0 {
+		return paneCenter, false
+	}
+	x, y = x/bounds.W, y/bounds.H
+	zone, nearest := paneCenter, float32(0.25)
+	for i, distance := range [...]float32{x, 1 - x, y, 1 - y} {
+		if distance < nearest {
+			zone, nearest = paneLeft+paneZone(i), distance
+		}
+	}
+	return zone, true
+}
+
+func renderPaneDropPreview(c *ui.Context, p theme.Palette, zone paneZone) {
+	box := ui.Box(c.Key("pane-drop-preview")).Absolute().PassThrough().
+		Background(p.AccentSoft).Border(1, p.Accent)
+	switch zone {
+	case paneLeft:
+		box.Left(0).Top(0).Bottom(0).WidthPercent(50)
+	case paneRight:
+		box.Right(0).Top(0).Bottom(0).WidthPercent(50)
+	case paneTop:
+		box.Top(0).Left(0).Right(0).HeightPercent(50)
+	case paneBottom:
+		box.Bottom(0).Left(0).Right(0).HeightPercent(50)
+	default:
+		box.Left(0).Top(0).Right(0).Bottom(0)
+	}
+}
+
+func renderPaneHeader(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks, focused, movable bool) {
+	p := cb.Palette
+	bg, ink := p.BgPanel, p.TextSecondary
+	if focused {
+		bg, ink = p.BgSurface, p.TextPrimary
+	}
+	header := ui.Row(c.Key("pane-header")).Height(theme.ControlSM).FillWidth().Shrink(0).
+		AlignItems(ui.Center).Clip().Background(bg).BorderWidth(0, 0, 1, 0).BorderColor(p.BorderSubtle).
+		KeepFocus()
+	hovered := header.Hovered()
+	showActions := hovered || header.FocusWithin()
+	compact := movable && header.Bounds().W < 2*(4*theme.Space5+theme.ControlSM/2)
+
+	active := leaf.ActiveTab
+	hasTab := active >= 0 && active < len(leaf.Tabs)
+	header.Children(func() {
+		caption := ui.Row(c.Key("pane-caption")).FillHeight().Grow(1).MinWidth(0).Clip().
+			AlignItems(ui.Center).PaddingX(theme.Space2).Gap(theme.Space1)
+		if movable && showActions {
+			if compact {
+				caption.Opacity(0)
+			} else {
+				caption.MaxWidthPercent(50).PaddingRight(theme.ControlSM/2 + theme.Space1)
+			}
+		}
+		caption.Children(func() {
+			title := "Empty pane"
+			if hasTab {
+				tab := leaf.Tabs[active]
+				title = tab.DisplayTitle()
+				if title == "" {
+					title = paneTabCaption(tab.Kind)
+				}
+				opacity := float32(0.76)
+				if focused {
+					opacity = 1
+				}
+				tab.RenderIcon(c, p, p.TextMuted, opacity, focused, cb.Agent, cb.Shell)
+			} else {
+				ui.Icon(c, icons.Layers).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
+			}
+			ui.Text(c, title).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
+				TextColor(ink).SingleLine().Grow(1).MinWidth(0)
+		})
+		if movable && showActions && !compact {
+			ui.Box(c.Key("pane-header-space")).Grow(1)
+		}
+		renderPaneActions(c, layout, leaf, cb, hasTab, showActions, compact)
+		if movable {
+			renderPaneGrip(c, p, leaf.PaneID, hovered)
+		}
+	})
+	if cb.OnFocus != nil && !focused && header.Clicked() {
+		cb.OnFocus(leaf.PaneID)
+	}
+}
+
+func paneTabCaption(kind TabKind) string {
+	switch kind {
+	case TabTerminal:
+		return "Terminal"
+	case TabChat:
+		return "Agent Chat"
+	case TabEditor:
+		return "Editor"
+	case TabDiff:
+		return "Diff"
+	case TabBrowser:
+		return "Browser"
+	default:
+		return "Pane"
+	}
+}
+
+func renderPaneGrip(c *ui.Context, p theme.Palette, paneID string, hovered bool) {
+	const height = theme.Space5
+	grip := ui.Row(c.Key("pane-grip")).Absolute().LeftPercent(50).MarginLeft(-theme.ControlSM/2).
+		Top((theme.ControlSM-1-height)/2).ZIndex(1).Size(theme.ControlSM, height).
+		Radius(theme.RadiusXS).AlignItems(ui.Center).Justify(ui.Center)
+	dragging := grip.Dragging()
+	if !hovered && !dragging {
+		grip.PassThrough()
+		return
+	}
+	grip.Cursor(ui.CursorGrab).Drag(paneDrag{source: paneID}).Label("Move pane").Tooltip("Drag to move pane")
+	ink := p.TextMuted
+	if dragging {
+		grip.Cursor(ui.CursorGrabbing).Background(p.BgActive)
+		ink = p.TextPrimary
+	} else if grip.Hovered() {
+		grip.Background(p.BgHover)
+		ink = p.TextPrimary
+	}
+	grip.Children(func() {
+		ui.Icon(c, icons.Grip).Size(14, 14).TextColor(ink)
+	})
+}
+
+func renderPaneActions(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallbacks, hasTab, visible, compact bool) {
 	canSplit := cb.OnSplit != nil
 	canZoom := cb.OnZoom != nil && layout.Root.IsSplit
-	canClose := cb.OnCloseTab != nil && leaf.ActiveTab >= 0 && leaf.ActiveTab < len(leaf.Tabs)
+	canClose := cb.OnCloseTab != nil && hasTab
 	if !canSplit && !canZoom && !canClose {
 		return
 	}
 
 	p := cb.Palette
-	corner := ui.Box(c.Key("pane-actions")).Absolute().Top(0).Right(0).ZIndex(1).Padding(theme.Space1)
-	if !corner.Hovered() && !corner.FocusWithin() {
-		corner.Opacity(0)
+	bar := ui.Row(c.Key("pane-actions")).Height(theme.ControlSM - 1).Shrink(0).AlignItems(ui.Center)
+	if compact {
+		bar.Absolute().Left(0).Right(0).Top(0).Justify(ui.SpaceBetween)
 	}
-	corner.Children(func() {
-		inset := theme.RadiusSM - theme.RadiusXS
-		bar := ui.Row(c.Key("pane-action-bar")).Padding(inset).Gap(inset).
-			AlignItems(ui.Center).Radius(theme.RadiusSM).Background(p.BgElevated)
-		p.Elevate(bar, theme.ElevationTooltip)
-		bar.Children(func() {
-			button := func(key, label string, icon *ui.SVG, destructive bool) bool {
-				b := ui.ButtonBase(c.Key(key)).KeepFocus().FocusRing(true)
-				return uikit.StyleActionIcon(c, b, icon, p, uikit.ActionIconProps{
-					BoxSize: theme.ControlXS, GlyphSize: 14, Title: label,
-					Danger: destructive && (b.Hovered() || b.Focused()),
-				}).Clicked()
-			}
+	if !visible {
+		// Keep the buttons in the tab order, without reserving their width at rest.
+		bar.Absolute().Right(0).Top(0).Opacity(0)
+	}
+	bar.Children(func() {
+		button := func(key, label string, icon *ui.SVG, destructive bool) bool {
+			b := ui.ButtonBase(c.Key(key)).KeepFocus().FocusRing(true)
+			return uikit.StyleActionIcon(c, b, icon, p, uikit.ActionIconProps{
+				BoxSize: theme.Space5, GlyphSize: 14, Title: label, Static: true,
+				Danger: destructive && (b.Hovered() || b.Focused()),
+			}).Clicked()
+		}
+		ui.Row(c.Key("pane-split-actions")).Children(func() {
 			if canSplit {
 				if button("split-right", "Split pane right", icons.SplitRight, false) {
 					cb.OnSplit(leaf.PaneID, AxisHorizontal)
@@ -176,6 +327,8 @@ func renderPaneActions(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallb
 					cb.OnSplit(leaf.PaneID, AxisVertical)
 				}
 			}
+		})
+		ui.Row(c.Key("pane-window-actions")).Children(func() {
 			if canZoom {
 				label, icon := "Expand pane", icons.Zoom
 				if layout.ZoomedPaneID == leaf.PaneID {

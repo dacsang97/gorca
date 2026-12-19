@@ -40,8 +40,11 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 	if paneID != a.workbenchFocusPane || tabID != a.workbenchFocusTab {
 		a.workbenchFocusPane, a.workbenchFocusTab, a.workbenchFocusPending = paneID, tabID, true
 	}
+	agent, shell := a.tabIconResolvers(snap)
 	splittree.Render(c, a.Layout, splittree.RenderCallbacks{
 		Palette: p,
+		Agent:   agent,
+		Shell:   shell,
 		OnFocus: a.focusWorkspacePane,
 		OnSplit: func(paneID string, axis splittree.Axis) {
 			a.splitPane(paneID, axis, snap.ActiveWorktreeID)
@@ -52,11 +55,6 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			a.persistLayoutAsync()
 		},
 		OnCloseTab: a.closePaneTab,
-		OnSwap: func(src, dst string) {
-			a.Layout.SwapPanes(src, dst)
-			a.persistLayoutAsync()
-			a.publishCurrentSessionLayoutAsync()
-		},
 		OnDropTab: func(drag splittree.TabDrag, dstPaneID string) {
 			a.Layout.MoveTab(drag.SourcePaneID, drag.TabIndex, dstPaneID, -1)
 			a.persistLayoutAsync()
