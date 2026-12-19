@@ -150,6 +150,7 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 
 	var fetchedFullRunID string
 	var openedMachineID, openedRunID string
+	var openedWorkspace, openedLink string
 
 	tester := ui.NewTester(func(c *ui.Context) {
 		Render(c, s, Callbacks{
@@ -158,6 +159,9 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 			Machines: []MachineInfo{
 				{ID: "", Name: "This computer", Online: true},
 				{ID: "studio-1", Name: "Studio Mac", Online: true},
+			},
+			OnOpenRunLink: func(_, workspaceID, link string) {
+				openedWorkspace, openedLink = workspaceID, link
 			},
 			OnFetchFullRun: func(_, _, runID string) {
 				fetchedFullRunID = runID
@@ -185,15 +189,22 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 		DispatchedAt: &dispatchedAt,
 		OutputSnapshot: &orcarpc.AutomationOutputSnapshot{
 			Format:    "plain_text",
-			Content:   "Full untruncated 20KB report body!",
+			Content:   "Full untruncated 20KB report body! [Open report](file:///tmp/report.md)",
 			Truncated: false,
 		},
 		CreatedAt: 2000,
 	})
-	if got := s.RunsByRowKey[RowKey("", "auto-local-1")][0].OutputSnapshot.Content; got != "Full untruncated 20KB report body!" {
+	if got := s.RunsByRowKey[RowKey("", "auto-local-1")][0].OutputSnapshot.Content; got != "Full untruncated 20KB report body! [Open report](file:///tmp/report.md)" {
 		t.Fatalf("unexpected merged snapshot: %q", got)
 	}
 	tester.Frame()
+
+	if err := tester.Click("Open report"); err != nil {
+		t.Fatal(err)
+	}
+	if openedWorkspace != wtLocal || openedLink != "file:///tmp/report.md" {
+		t.Fatalf("output link opened %q in %q", openedLink, openedWorkspace)
+	}
 
 	if err := tester.Click("Resume Run"); err != nil {
 		t.Fatalf("Click(Resume Run): %v", err)

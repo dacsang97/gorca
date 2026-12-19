@@ -450,6 +450,31 @@ func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railV
 			}()
 		},
 		OnOpenSession: a.openAutomationRunSession,
+		OnOpenRunLink: a.openAutomationRunLink,
+	}
+}
+
+func (a *App) openAutomationRunLink(machineID, workspaceID, link string) {
+	link = strings.TrimSpace(link)
+	scheme, _, _ := strings.Cut(link, ":")
+	switch strings.ToLower(scheme) {
+	case "file", "http", "https":
+	default:
+		// Automation snapshots don't record the launch directory.
+		return
+	}
+	open := func() {
+		if machineID != a.currentActiveMachineID() {
+			return
+		}
+		a.SetActiveSection(apprail.SectionWorkspaces)
+		a.activateWorktree(workspaceID)
+		a.openChatLink(workspaceID, link)
+	}
+	if machineID == a.currentActiveMachineID() {
+		open()
+	} else if a.OnActivateMachine != nil {
+		a.OnActivateMachine(MachineActivation{MachineID: machineID, SpaceID: workspaceID, After: open})
 	}
 }
 

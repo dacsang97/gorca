@@ -28,6 +28,7 @@ type Callbacks struct {
 	OnSelectAutomation func(row HostAutomationRow)
 	OnFetchFullRun     func(machineID, automationID, runID string)
 	OnOpenSession      func(machineID string, auto orcarpc.AutomationItem, run orcarpc.AutomationRunItem)
+	OnOpenRunLink      func(machineID, workspaceID, link string)
 	OnLoadRepoHooks    func(machineID, repoID, baseBranch string)
 	OnSubmitEditor     func(sub EditorSubmission)
 }

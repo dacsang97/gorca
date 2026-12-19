@@ -132,17 +132,11 @@ func CoordinateDaemonRetirement(ctx context.Context, wireVersion int, endpoint, 
 			return "", pErr
 		}
 		pidRec = parsed
-		alive, unverifiable := orcad.ProbeProcessAlive(pidRec.PID)
+		startedInt = int64(math.Round(pidRec.StartedAtMS))
+		var unverifiable bool
+		pidAlive, unverifiable = checkPidRecordStillAlive(pidRec, startedInt)
 		if unverifiable {
 			return "", fmt.Errorf("cannot verify source PTY daemon PID %d state (permission denied)", pidRec.PID)
-		}
-		if alive {
-			if pidRec.StartedAtMS > 0 {
-				startedInt = int64(math.Round(pidRec.StartedAtMS))
-				pidAlive = orcad.IsSameLiveProcess(pidRec.PID, startedInt)
-			} else {
-				pidAlive = true
-			}
 		}
 	}
 
@@ -364,7 +358,7 @@ func checkPidRecordStillAlive(rec Identity, startedInt int64) (alive bool, unver
 	if rec.PID <= 0 {
 		return false, false
 	}
-	a, unv := orcad.ProbeProcessAlive(rec.PID)
+	a, unv := probeWorkerPID(rec.PID, startedInt)
 	if unv {
 		return true, true
 	}
