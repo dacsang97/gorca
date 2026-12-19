@@ -15,27 +15,31 @@ import (
 // explicit clicks.
 func RenderWhoCanAskSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	uikit.SectionGroup(c, "Who can ask "+b.Name, whoCanAskNote(b), p, func() {
-		if len(b.Members) == 0 {
-			ui.Text(c, "Only you can ask "+b.Name+".").FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
-		} else {
-			others := make([]string, 0, len(b.Members))
-			for _, m := range b.Members {
-				others = append(others, memberLabel(m))
+		// The explanation reads as short blocks with room between them: who can ask, the warning,
+		// what is reachable, and the closing advice.
+		ui.Column(c).FillWidth().Padding(12, 14, 4, 14).Gap(10).Children(func() {
+			if len(b.Members) == 0 {
+				ui.Text(c, "Only you can ask "+b.Name+".").FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap()
+			} else {
+				others := make([]string, 0, len(b.Members))
+				for _, m := range b.Members {
+					others = append(others, memberLabel(m))
+				}
+				ui.Text(c, "You and "+strings.Join(others, ", ")+" can ask "+b.Name+".").FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap()
 			}
-			ui.Text(c, "You and "+strings.Join(others, ", ")+" can ask "+b.Name+".").FontSize(theme.FontSM).TextColor(p.TextPrimary).Wrap()
-		}
-		ui.Text(c, "Anyone you add can use "+b.Name+" to work on this computer as you: run commands, open and change files, and use your connected accounts. They act as you on this computer.").
-			FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
-
-		// What the bot can reach, one line each.
-		ui.Text(c, "What "+b.Name+" can reach").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextSecondary)
-		for _, line := range accessReachLines(b) {
-			ui.Text(c, "· "+line).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
-		}
-		ui.Text(c, "Add only people you’d trust at their keyboard.").FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
-		if s.AccessErr != "" {
-			ui.Text(c, s.AccessErr).FontSize(theme.FontSM).TextColor(p.Danger).Wrap()
-		}
+			ui.Text(c, "Anyone you add can use "+b.Name+" to work on this computer as you: run commands, open and change files, and use your connected accounts. They act as you on this computer.").
+				FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
+			ui.Column(c).FillWidth().Gap(4).Children(func() {
+				ui.Text(c, "What "+b.Name+" can reach").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextSecondary)
+				for _, line := range accessReachLines(b) {
+					ui.Text(c, "· "+line).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
+				}
+			})
+			ui.Text(c, "Add only people you’d trust at their keyboard.").FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
+			if s.AccessErr != "" {
+				ui.Text(c, s.AccessErr).FontSize(theme.FontSM).TextColor(p.Danger).Wrap()
+			}
+		})
 
 		// Members with Remove and the Keep only me escape hatch.
 		if len(b.Members) > 0 {
@@ -56,7 +60,7 @@ func RenderWhoCanAskSection(c *ui.Context, s *State, b Bot, p theme.Palette, cb 
 
 		// Add someone by connector identity. A column of full-width fields, so the form also fits
 		// the narrow right sidebar.
-		ui.Column(c).FillWidth().Gap(6).Children(func() {
+		ui.Column(c).FillWidth().Padding(8, 14, 12, 14).Gap(6).Children(func() {
 			ui.Text(c, "Add someone").FontSize(theme.FontSM).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary)
 			ui.Text(c, "Their id from the connector (for example a Discord user id or GitHub numeric id).").FontSize(theme.FontXS).TextColor(p.TextMuted).Wrap()
 			uikit.Input(c.Key("member-id-"+b.ID), &s.MemberDraftID, p, uikit.InputProps{Label: "Person id", Placeholder: "Person id"})
