@@ -5,6 +5,7 @@ package ptyhost
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os/exec"
 	"strings"
 	"syscall"
@@ -29,7 +30,8 @@ func probeWorkerPID(pid int, startedMS int64) (alive, unknown bool) {
 
 func snapshotStartTimeMS(pid int) int64 {
 	var size uint32
-	if err := windows.NtQuerySystemInformation(windows.SystemProcessInformation, nil, 0, &size); err != windows.STATUS_INFO_LENGTH_MISMATCH || size == 0 {
+	err := windows.NtQuerySystemInformation(windows.SystemProcessInformation, nil, 0, &size)
+	if !errors.Is(err, windows.STATUS_INFO_LENGTH_MISMATCH) || size == 0 {
 		return 0
 	}
 	// Keep records aligned and allow for processes started since the size query.
