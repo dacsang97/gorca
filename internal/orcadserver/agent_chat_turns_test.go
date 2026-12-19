@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcad"
 	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -58,7 +59,10 @@ func newScriptedChat(t *testing.T) *scriptedChat {
 	s := &runtimeServer{root: t.TempDir()}
 	s.mobileNotifications = newMobileNotifications(s)
 	m := newAgentSessionManager(s)
-	t.Cleanup(m.Close)
+	t.Cleanup(func() {
+		quiesceChatRelay(m, "chat")
+		m.Close()
+	})
 	rec := &persistedAgentSession{
 		Schema: sessionSchema, SessionID: "chat", WorktreeID: "workspace", Agent: "pi",
 		Status: "running", Epoch: "ep_1", Fence: 1, Sequence: 1,
@@ -76,6 +80,25 @@ func newScriptedChat(t *testing.T) *scriptedChat {
 	drv := &scriptedDriver{script: map[string][]agentwire.Event{}}
 	m.drivers[rec.SessionID] = &liveDriver{drv: drv, relayDir: filepath.Join(s.root, "no-relay")}
 	return &scriptedChat{t: t, s: s, m: m, rec: rec, drv: drv, spoolPath: filepath.Join(s.root, "stdout.ndjson")}
+}
+
+// quiesceChatRelay waits for a relay the test started to stop touching the
+// chat's files: its reader has returned and its worker process is gone. The
+// test's directory is deleted right after, and a late write fails that.
+func quiesceChatRelay(m *agentSessionManager, sessionID string) {
+	metaPath := filepath.Join(m.relayRoot, sessionID, "relay-meta.json")
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		m.mu.Lock()
+		reading := m.watchers[sessionID] != nil
+		m.mu.Unlock()
+		var worker relayWorkerMeta
+		if raw, err := os.ReadFile(metaPath); err == nil {
+			_ = json.Unmarshal(raw, &worker)
+		}
+		if !reading && !orcad.IsSameLiveProcess(worker.RelayPID, worker.RelayStartedAt) {
+			return
+		}
+	}
 }
 
 // feed appends a provider line meaning events to the spool and applies it.
