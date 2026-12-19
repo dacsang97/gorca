@@ -1,8 +1,10 @@
 package chatpane
 
 import (
+	"slices"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/modelgroup"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -90,10 +92,19 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 	model := modelInForce(o)
 
 	if len(o.Models) > 0 {
+		ids := make([]string, len(o.Models))
+		for i := range o.Models {
+			ids[i] = o.Models[i].ID
+		}
+		order, providers := modelgroup.Arrange(ids)
 		label := "Model"
 		switch {
 		case model != nil:
 			label = model.Label
+			if at := slices.Index(order, slices.Index(ids, model.ID)); at >= 0 && providers[at] != "" {
+				// Several providers can list a model of this name.
+				label += " · " + providers[at]
+			}
 		case o.Current.Model != "":
 			label = o.Current.Model
 		case o.Current.ReportedModel != "":
@@ -107,8 +118,12 @@ func renderOptions(c *ui.Context, s *SessionState, cb Callbacks) {
 			if optionRow(c.Key("default"), m, "Default", caption, o.Current.Model == "", p).Clicked() {
 				s.pick("model", "", cb)
 			}
-			for i := range o.Models {
+			for at, i := range order {
 				mod := &o.Models[i]
+				if group := providers[at]; group != "" && (at == 0 || providers[at-1] != group) {
+					ui.Text(c.Key("provider:"+group), group).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).
+						TextColor(p.TextMuted).SingleLine().Padding(6, 9, 2, 9)
+				}
 				if optionRow(c.Key(mod.ID), m, mod.Label, "", o.Current.Model == mod.ID, p).Clicked() {
 					s.pick("model", mod.ID, cb)
 				}

@@ -3,6 +3,7 @@ package tabstrip
 import (
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/modelgroup"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -91,6 +92,9 @@ type setup struct {
 // modelRow is a row of the model list; the first has no id and picks nothing.
 type modelRow struct {
 	id, label, detail string
+	// group is the model's provider when the list is grouped by provider;
+	// the first row of a group is drawn under its name.
+	group string
 }
 
 // offersModels reports whether a launch of the agent can take a model pick.
@@ -120,14 +124,22 @@ func (s setup) effective() *LauncherModel {
 	return nil
 }
 
-// rows lists the models matching the search by label or id.
+// rows lists the models matching the search: every word of it must be in
+// the model's label or id. An agent that lists the same model under several
+// providers gets its rows grouped by provider.
 func (s setup) rows() []modelRow {
 	if !s.offersModels() || len(s.models.Models) == 0 {
 		return nil
 	}
-	query := strings.ToLower(strings.TrimSpace(s.draft.search))
+	words := strings.Fields(strings.ToLower(s.draft.search))
 	matches := func(label, id string) bool {
-		return query == "" || strings.Contains(strings.ToLower(label), query) || strings.Contains(strings.ToLower(id), query)
+		text := strings.ToLower(label + " " + id)
+		for _, word := range words {
+			if !strings.Contains(text, word) {
+				return false
+			}
+		}
+		return true
 	}
 	var rows []modelRow
 	if matches("Default", "") {
@@ -140,10 +152,22 @@ func (s setup) rows() []modelRow {
 		}
 		rows = append(rows, row)
 	}
-	for _, m := range s.models.Models {
-		if matches(m.Label, m.ID) {
-			rows = append(rows, modelRow{id: m.ID, label: modelLabel(m), detail: m.Description})
+	ids := make([]string, len(s.models.Models))
+	for i, m := range s.models.Models {
+		ids[i] = m.ID
+	}
+	order, providers := modelgroup.Arrange(ids)
+	for at, i := range order {
+		m := s.models.Models[i]
+		if !matches(m.Label, m.ID) {
+			continue
 		}
+		row := modelRow{id: m.ID, label: modelLabel(m), detail: m.Description, group: providers[at]}
+		if row.group != "" {
+			// The heading names the provider; the id tells look-alikes apart.
+			row.detail = strings.TrimPrefix(m.ID, row.group+"/")
+		}
+		rows = append(rows, row)
 	}
 	// A pick the host no longer lists stays visible so it can be changed.
 	if picked := s.draft.model; picked != "" && s.model(picked) == nil && matches(picked, picked) {

@@ -210,6 +210,9 @@ func TestLauncherRenders(t *testing.T) {
 			f.agents[4].Terminal = LaunchSupport{}
 			f.models["omp"] = LauncherModels{Models: []LauncherModel{
 				{ID: "anthropic/claude-opus", Label: "Claude Opus", Description: "anthropic", Efforts: claudeEfforts},
+				{ID: "devin/claude-fable-5", Label: "Claude Fable 5", Description: "devin", Efforts: claudeEfforts},
+				{ID: "anthropic/claude-fable-5", Label: "Claude Fable 5", Description: "anthropic", Efforts: claudeEfforts},
+				{ID: "devin/gpt-5.6-sol", Label: "GPT-5.6 Sol", Description: "devin"},
 			}}
 			tester := f.tester(tc.p, 820)
 			f.open(t, tester)
@@ -248,6 +251,11 @@ func TestLauncherRenders(t *testing.T) {
 
 			moveTo(t, tester, "OMP")
 			moveTo(t, tester, "Launch terminal")
+			// The same model under two providers is told apart by its heading.
+			if !tester.HasText("anthropic") || !tester.HasText("devin") {
+				t.Fatalf("OMP's models are not grouped by provider: %v", tester.Texts())
+			}
+			saveLauncherSnapshot(t, "launcher-setup-omp-providers-"+tc.name, tester)
 			click(t, tester, "Claude Opus")
 			click(t, tester, "Prompt")
 			tester.Type("Summarize the open pull requests")
@@ -716,6 +724,24 @@ func TestSetupModelFilter(t *testing.T) {
 	st.draft.search = ""
 	if rows := st.rows(); rows[0].detail != "Uses GPT-5.5" {
 		t.Errorf("Default row says %q, want the agent's default model", rows[0].detail)
+	}
+	// An agent that lists one model under several providers gets its rows
+	// grouped by provider, and a search can name both.
+	routed := newSetup(LauncherAgent{ID: "omp", Name: "OMP", Chat: true},
+		LauncherModel{ID: "anthropic/claude-fable-5", Label: "Claude Fable 5"},
+		LauncherModel{ID: "devin/claude-fable-5", Label: "Claude Fable 5"},
+		LauncherModel{ID: "anthropic/claude-haiku-4-5", Label: "Claude Haiku 4.5"},
+	)
+	var listed []string
+	for _, row := range routed.rows()[1:] {
+		listed = append(listed, row.group+":"+row.label+":"+row.detail)
+	}
+	if want := []string{"anthropic:Claude Fable 5:claude-fable-5", "anthropic:Claude Haiku 4.5:claude-haiku-4-5", "devin:Claude Fable 5:claude-fable-5"}; !slices.Equal(listed, want) {
+		t.Errorf("provider groups: %v, want %v", listed, want)
+	}
+	routed.draft.search = "fable devin"
+	if rows := routed.rows(); len(rows) != 1 || rows[0].id != "devin/claude-fable-5" {
+		t.Errorf("a search naming model and provider lists %+v", rows)
 	}
 	// A remembered pick the host stopped listing can still be seen and changed.
 	st.draft.model = "gpt-4-retired"
