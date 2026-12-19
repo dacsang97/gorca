@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.18.0](https://github.com/dacsang97/gorca/compare/v0.17.0...v0.18.0) (2026-12-19)
+
+
+### Features
+
+* group projects, move agents to Activity and isolate GOrca runtimes ([#206](https://github.com/dacsang97/gorca/issues/206)) ([5618a8f](https://github.com/dacsang97/gorca/commit/5618a8fe49c1d05faba21f8d3d68087c01982b8f))
+* **sidebar:** add local Resource Manager ([#203](https://github.com/dacsang97/gorca/issues/203)) ([fbed7e9](https://github.com/dacsang97/gorca/commit/fbed7e9d472c76b13c86c6fb5593ed87f4020b08))
+
+
+### Bug Fixes
+
+* **automations:** open file links from run output ([#209](https://github.com/dacsang97/gorca/issues/209)) ([3e85400](https://github.com/dacsang97/gorca/commit/3e854008ee5835fc1b96b1f6bd77e48561b672b4))
+* resolve terminal test links and surface Claude turn failures ([#212](https://github.com/dacsang97/gorca/issues/212)) ([beaea36](https://github.com/dacsang97/gorca/commit/beaea3613887c145a720d18c4bb9ab18deb579a7))
+* **terminal:** drop late mouse motion and fit context menu labels ([#210](https://github.com/dacsang97/gorca/issues/210)) ([cb4d7f3](https://github.com/dacsang97/gorca/commit/cb4d7f3445b752ef8ad829f08c7e661976e96f1d))
+* **terminal:** recover after Windows reuses a stale PTY worker PID ([#208](https://github.com/dacsang97/gorca/issues/208)) ([89a6932](https://github.com/dacsang97/gorca/commit/89a69325ae7e5bb3e7228445da6ea255a82e8ace))
+* **terminal:** strip charset resets from plain-text snapshots ([#205](https://github.com/dacsang97/gorca/issues/205)) ([f1680ca](https://github.com/dacsang97/gorca/commit/f1680cae131d88e626fdb9c159b680149bba4fb8))
+
 ## [0.17.0](https://github.com/dacsang97/gorca/compare/v0.16.3...v0.17.0) (2026-12-19)
 
 
