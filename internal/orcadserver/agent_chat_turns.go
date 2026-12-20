@@ -1491,7 +1491,13 @@ func stderrTail(relayDir string) string {
 		_, _ = f.Seek(-stderrTailBytes, io.SeekEnd)
 	}
 	raw, _ := io.ReadAll(io.LimitReader(f, stderrTailBytes))
-	return strings.TrimSpace(orcarpc.RedactSecrets(strings.ToValidUTF8(string(raw), "")))
+	return cleanProviderError(string(raw))
+}
+
+func cleanProviderError(text string) string {
+	// Strip terminal formatting before redaction so color codes cannot split a secret.
+	plain := ansiEscapePattern.ReplaceAllString(strings.ToValidUTF8(text, ""), "")
+	return strings.TrimSpace(orcarpc.RedactSecrets(plain))
 }
 
 // finalizeExitedRelay settles a chat whose provider process ended: the

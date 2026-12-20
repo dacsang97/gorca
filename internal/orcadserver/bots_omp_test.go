@@ -2,6 +2,7 @@ package orcadserver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
+
 	"go.yaml.in/yaml/v3"
 )
 
@@ -19,14 +22,14 @@ func TestOmpBotArgsKeepToTheBotPermissionModes(t *testing.T) {
 	def := join(relayAgentArgs("omp", "", "", "default", nil, "", true, "/home"))
 	edits := join(relayAgentArgs("omp", "opus", "high", "acceptEdits", []string{"/x"}, "", true, "/home"))
 	plan := join(relayAgentArgs("omp", "", "", "plan", nil, "", true, "/home"))
-	if !strings.Contains(def, "--mode rpc --no-tools --tools read,grep,find,glob,edit,write,bash --approval-mode always-ask") {
+	if !strings.Contains(def, "--mode rpc --no-tools --tools read,grep,glob,edit,write,bash --approval-mode always-ask") {
 		t.Errorf("default: %s", def)
 	}
 	// omp's edit and write reach any path: acceptEdits asks for every write like default.
 	if !strings.Contains(edits, "--approval-mode always-ask") || !strings.Contains(edits, "--model=opus --thinking=high --add-dir=/x") {
 		t.Errorf("acceptEdits: %s", edits)
 	}
-	if strings.Contains(plan, "bash") || strings.Contains(plan, "edit") || strings.Contains(plan, "write") || !strings.Contains(plan, "--tools read,grep,find,glob ") {
+	if strings.Contains(plan, "bash") || strings.Contains(plan, "edit") || strings.Contains(plan, "write") || !strings.Contains(plan, "--tools read,grep,glob ") {
 		t.Errorf("plan keeps a write tool: %s", plan)
 	}
 	for _, a := range []string{def, edits, plan} {
@@ -360,3 +363,124 @@ func TestLiveOmpAsksForEveryToolCall(t *testing.T) {
 }
 
 func ompJSONString(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+func TestProviderExitStripsTerminalColors(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "stderr.log"), []byte("\x1b[31mError: unavailable tool.\x1b[39m\nRun omp --help.\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := stderrTail(dir); got != "Error: unavailable tool.\nRun omp --help." {
+		t.Fatalf("provider error = %q", got)
+	}
+}
+
+// Check the real CLI's session-dependent tool validation without sending a model prompt.
+func TestOmpBotStartsWithInstalledCLI(t *testing.T) {
+	if os.Getenv("GORCA_LIVE_OMP") != "1" {
+		t.Skip("set GORCA_LIVE_OMP=1 to check the installed CLI")
+	}
+	bin, err := exec.LookPath("omp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"default", "acceptEdits", "plan"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			overlay := filepath.Join(dir, "omp-config.yml")
+			if err := os.WriteFile(overlay, []byte(ompApprovalOverlay()), 0600); err != nil {
+				t.Fatal(err)
+			}
+			args := append(ompBotArgs("", "", mode, nil), "--config", overlay, "--session-dir", dir, "--session-id", "823e306d-93b8-4cd0-8e2a-1d7ed7b30fa2")
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, bin, args...)
+			cmd.Dir = dir
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			in, err := cmd.StdinPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := cmd.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				cancel()
+				_ = cmd.Wait()
+				if t.Failed() {
+					t.Logf("OMP stderr: %s", stderr.String())
+				}
+			}()
+			if _, err := in.Write([]byte(`{"type":"get_state","id":"startup"}` + "\n")); err != nil {
+				t.Fatal(err)
+			}
+			sc := bufio.NewScanner(out)
+			sc.Buffer(make([]byte, 4096), 8<<20)
+			for sc.Scan() {
+				var response struct {
+					Command string
+					Success bool
+				}
+				if json.Unmarshal(sc.Bytes(), &response) == nil && response.Command == "get_state" && response.Success {
+					return
+				}
+			}
+			t.Errorf("OMP did not accept get_state: %v %v", ctx.Err(), sc.Err())
+		})
+	}
+}
+
+func TestOmpBotLaunchOptions(t *testing.T) {
+	var d ompBotDriver
+	o := agentwire.Options{Model: "apple/on-device", Effort: "low", BotMode: "plan"}
+	if !strings.Contains(strings.Join(d.Launch(o).Args, " "), "--system-prompt=") {
+		t.Fatal("on-device model needs a shorter system prompt")
+	}
+	d.Start(o)
+	if d.Stale(o) {
+		t.Fatal("unchanged launch is stale")
+	}
+	o.Model = "other"
+	if strings.Contains(strings.Join(d.Launch(o).Args, " "), "--system-prompt=") {
+		t.Fatal("other models should retain the standard OMP prompt")
+	}
+	if !d.Stale(o) {
+		t.Fatal("changing model must restart OMP")
+	}
+	d.Start(o)
+	o.Effort = "high"
+	if !d.Stale(o) {
+		t.Fatal("changing effort must restart OMP")
+	}
+}
+
+func TestOmpBotProviderFailureAndRecovery(t *testing.T) {
+	var d ompBotDriver
+	apply := func(s string) []agentwire.Event { ev, _ := d.Apply([]byte(s)); return ev }
+	for _, recovering := range []bool{false, true} {
+		d.Turn(agentwire.Turn{MessageID: "msg"}, agentwire.Options{})
+		apply(`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"\u001b[31mConnection refused\u001b[39m"}}`)
+		retry := apply(`{"type":"auto_retry_start"}`)
+		if len(retry) != 1 || retry[0].Item == nil || retry[0].Item.Text != "OMP is retrying: Connection refused" {
+			t.Fatalf("retry: %+v", retry)
+		}
+		if recovering {
+			apply(`{"type":"auto_retry_end","success":true}`)
+			apply(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}`)
+			ev := apply(`{"type":"prompt_result","status":"completed"}`)
+			if len(ev) != 1 || ev[0].Outcome != agentwire.Completed || ev[0].Error != "" {
+				t.Fatalf("recovery: %+v", ev)
+			}
+		} else {
+			apply(`{"type":"auto_retry_end","success":false,"finalError":"Router offline"}`)
+			ev := apply(`{"type":"prompt_result","status":"error"}`)
+			if len(ev) != 1 || ev[0].Outcome != agentwire.Failed || ev[0].Error != "Router offline" {
+				t.Fatalf("failure: %+v", ev)
+			}
+		}
+	}
+}

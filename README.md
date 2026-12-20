@@ -104,6 +104,8 @@ Paste a screenshot or copied files, or drop files onto a terminal pane, to inser
 
 Select **Bot templates** beside Bots, or **Template** before typing in New bot. Search the 24 templates or filter by category. Choose **Use template** to customize the identity, skills and schedules. Schedules start paused. Resume them individually under **Automations**. The first message is a draft for you to review. Templates use local files and information you supply.
 
+For **Oh My Pi** bots, the selected model provider must be reachable. If a local router is offline, start it or stop the retry and choose another model from the **OMP** menu in the composer. Send the message again in the same chat. Model and effort changes apply on the next turn.
+
 **Import** opens detected local bots. **Rescan agents** refreshes the local CLI inventory. Installed CLIs without a Bot driver are listed separately.
 
 Use **Home chat** for ongoing work, **New chat** for a separate conversation, or **New group** to talk to several bots. Select a bot to review items and approvals, manage its tools and memory, or run, pause and remove schedules under **Automations**. Removing a bot keeps its home folder. External connector setup and sharing are outside this local workflow.
