@@ -434,6 +434,7 @@ func TestResolveTerminalDiagnosticFilePaths(t *testing.T) {
 		{raw: "./spec/calc_spec.rb[1:3]", path: "spec/calc_spec.rb"},
 		{raw: "./spec/calc_spec.rb[1:1,1:4]", path: "spec/calc_spec.rb"},
 		{raw: "math.cpp(9)", path: "math.cpp"},
+		{raw: "Loc: [math.cpp(9)]", path: "math.cpp"},
 		{raw: "./Photos(3)", path: "Photos(3)", directory: true},
 	} {
 		res := call("files.resolveTerminalPath", map[string]string{
