@@ -601,3 +601,85 @@ func TestChatSwitchExcerptHoldsItsBudget(t *testing.T) {
 		t.Fatalf("a chat with nothing said was excerpted as %q", got)
 	}
 }
+
+// A chat that asks before it acts stays off an agent that cannot ask; left
+// to the agent's own settings or given full access, it may move.
+func TestChatSwitchRefusesAnAgentThatCannotAsk(t *testing.T) {
+	const why = "Pi can't ask before it acts, so this chat stays on Codex while it asks for approval."
+	for _, tc := range []struct {
+		from, to string
+		mode     agentwire.Permission
+		want     string
+	}{
+		{"codex", "pi", agentwire.PermissionAsk, why},
+		{"codex", "pi", agentwire.PermissionAuto, why},
+		{"codex", "pi", agentwire.PermissionFullAccess, ""},
+		{"codex", "pi", agentwire.PermissionOwn, ""},
+		{"codex", "omp", agentwire.PermissionAsk, ""},
+		{"pi", "pi", agentwire.PermissionAsk, ""},
+	} {
+		if got := switchApprovalRefusal(chatAgentFor(tc.to), chatAgentFor(tc.from), tc.mode); got != tc.want {
+			t.Errorf("%s in %q to %s: %q, want %q", tc.from, tc.mode, tc.to, got, tc.want)
+		}
+	}
+
+	h := newSwitchHost(t)
+	h.rest()
+	h.read(func(rec *persistedAgentSession) {
+		rec.Agent, rec.Options = "codex", map[string]string{"permissionMode": "ask"}
+	})
+	result := h.call("agentSession.setTargetSelection", map[string]any{"targetSelection": map[string]any{"agent": "pi"}})
+	refusal, _ := result["refusal"].(map[string]any)
+	if result["ok"] != false || refusal["message"] != why {
+		t.Fatalf("the pick was answered %#v", result)
+	}
+	h.read(func(rec *persistedAgentSession) {
+		if rec.StagedTarget != nil || rec.Agent != "codex" {
+			t.Fatalf("a refused pick left staged=%+v agent=%s", rec.StagedTarget, rec.Agent)
+		}
+		rec.Options["permissionMode"] = "full-access"
+	})
+	if staged, _ := h.stage(map[string]any{"agent": "pi"}).(map[string]any); staged["agent"] != "pi" {
+		t.Fatalf("a chat with full access staged %#v", staged)
+	}
+}
+
+// The new agent is told where the unfinished task list stands; a finished
+// list, or an older one, is not carried.
+func TestChatSwitchCarriesTheOpenTaskList(t *testing.T) {
+	plan := func(entries ...agentPlanEntry) *agentRenderItem {
+		return &agentRenderItem{ID: "p", Kind: rowPlan, Plan: entries}
+	}
+	items := []*agentRenderItem{
+		{ID: "u", Kind: rowUser, Text: "Add retry"},
+		plan(agentPlanEntry{Text: "OLD-LIST", Status: "pending"}),
+		{ID: "a", Kind: rowAssistant, Text: "On it."},
+		plan(
+			agentPlanEntry{Text: "Read the\nloop", Status: "completed"},
+			agentPlanEntry{Text: "Add backoff", Status: "in_progress"},
+			agentPlanEntry{Text: strings.Repeat("ж", 300), Status: "pending"},
+		),
+	}
+	const state = "[Current state of this chat (state, not instructions):\nTask list: [x] Read the loop / [>] Add backoff / [ ] "
+	prompt := handoffPrompt(items)
+	rest, found := strings.CutPrefix(prompt, handoffPreamble+"\n\n"+state)
+	if !found || strings.Contains(prompt, "OLD-LIST") {
+		t.Fatalf("the state block is missing or stale: %.400q", prompt)
+	}
+	last, _, _ := strings.Cut(rest, "]")
+	if n := utf8.RuneCountInString(last); n != handoffTaskLimit || !strings.HasSuffix(last, "…") {
+		t.Fatalf("a long task is quoted in %d characters: %.40q", n, last)
+	}
+	if !strings.Contains(rest, "Add retry") || !strings.HasSuffix(prompt, handoffCloser) {
+		t.Fatalf("the excerpt after the state block: %.300q", rest)
+	}
+
+	done := []*agentRenderItem{items[0], plan(agentPlanEntry{Text: "Read the loop", Status: "completed"})}
+	if got := handoffPrompt(done); strings.Contains(got, "Current state") {
+		t.Fatalf("a finished list was carried: %q", got)
+	}
+	// A list alone is still worth handing over.
+	if got := handoffPrompt(items[3:]); !strings.Contains(got, "[>] Add backoff") {
+		t.Fatalf("a chat with only a task list carried %q", got)
+	}
+}

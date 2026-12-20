@@ -218,6 +218,10 @@ func (m *agentSessionManager) setTargetSelection(raw json.RawMessage, callerKey 
 			return nil, rpcError("not_found", "Session not found")
 		}
 		if rec.Agent == current {
+			if why := switchApprovalRefusal(chatAgentFor(resolved.Agent), chatAgentFor(current), chatPermission(rec.Options["permissionMode"])); why != "" {
+				m.mu.Unlock()
+				return mutationRefusal("structured_agent_session_unsupported", why, nil), nil
+			}
 			staged = resolved
 			break
 		}
@@ -274,6 +278,14 @@ func (m *agentSessionManager) turnAgent(sessionID, text string) (spec *chatAgent
 	}
 	staged = rec.StagedTarget
 	agent, current := nextTurnAgent(rec), rec.Agent
+	if staged != nil {
+		// The mode may have been tightened after the switch was staged.
+		if why := switchApprovalRefusal(chatAgentFor(agent), chatAgentFor(current), chatPermission(rec.Options["permissionMode"])); why != "" {
+			m.mu.Unlock()
+			m.dropStagedTarget(sessionID, staged)
+			return nil, "", nil, rpcError("conflict", why)
+		}
+	}
 	if err := rejectClaudeResetPrompt(agent, text); err != nil {
 		m.mu.Unlock()
 		return nil, "", nil, err
@@ -310,6 +322,20 @@ func (m *agentSessionManager) turnAgent(sessionID, text string) (spec *chatAgent
 		return nil, "", nil, rpcError("provider_unavailable", fmt.Sprintf("%s has no chat on this host; open it in a terminal instead.", agent))
 	}
 	return nil, "", nil, rpcError("provider_unavailable", fmt.Sprintf("%s wasn't found on this computer. Install it, or check its Command in Settings.", spec.label))
+}
+
+// switchApprovalRefusal says, in Orca's words, why the chat cannot move to
+// target: it asks before it acts, and target cannot ask. Empty when it can
+// move. A chat left to its agent's own settings, or given full access,
+// asks for nothing the move would drop.
+func switchApprovalRefusal(target, from *chatAgent, current agentwire.Permission) string {
+	if target == nil || from == nil || len(target.permissions) > 0 || len(from.permissions) == 0 {
+		return ""
+	}
+	if current == agentwire.PermissionOwn || current == agentwire.PermissionFullAccess {
+		return ""
+	}
+	return target.label + " can't ask before it acts, so this chat stays on " + from.label + " while it asks for approval."
 }
 
 // permissionBreadth orders the modes by how much each lets an agent do
@@ -470,23 +496,87 @@ type handoffEntry struct {
 // switch: the rows the earlier agent left, excerpted, between Orca's
 // preamble and closer. Empty when the rows hold nothing to carry.
 func handoffPrompt(items []*agentRenderItem) string {
-	excerpt := handoffExcerpt(items)
-	if excerpt == "" {
+	state := handoffState(items)
+	reserved := 0
+	if state != "" {
+		reserved = utf8.RuneCountInString(state) + 2
+	}
+	excerpt := handoffExcerpt(items, reserved)
+	if excerpt == "" && state == "" {
 		return ""
 	}
-	return handoffPreamble + "\n\n" + excerpt + "\n\n" + handoffCloser
+	var out strings.Builder
+	out.WriteString(handoffPreamble)
+	for _, part := range []string{state, excerpt} {
+		if part != "" {
+			out.WriteString("\n\n" + part)
+		}
+	}
+	out.WriteString("\n\n" + handoffCloser)
+	return out.String()
+}
+
+// Orca's limits for the state block, counted in characters.
+const (
+	handoffTasks         = 20
+	handoffTaskLimit     = 120
+	handoffTaskListLimit = 1_000
+)
+
+// handoffState tells the new agent where the chat's task list stands, in
+// Orca's wording: the newest list, unless every task on it is done. The
+// excerpt leaves plan rows out, so this is the only place it is carried.
+func handoffState(items []*agentRenderItem) string {
+	var plan []agentPlanEntry
+	for _, it := range slices.Backward(items) {
+		if it.Kind == rowPlan && it.ParentID == "" {
+			plan = it.Plan
+			break
+		}
+	}
+	if !slices.ContainsFunc(plan, func(e agentPlanEntry) bool { return e.Status != string(agentwire.PlanCompleted) }) {
+		return ""
+	}
+	const prefix = "Task list: "
+	var list strings.Builder
+	size := utf8.RuneCountInString(prefix)
+	for _, entry := range plan[:min(len(plan), handoffTasks)] {
+		marker := "[ ]"
+		switch agentwire.PlanStatus(entry.Status) {
+		case agentwire.PlanCompleted:
+			marker = "[x]"
+		case agentwire.PlanInProgress:
+			marker = "[>]"
+		}
+		text := strings.Join(strings.Fields(entry.Text), " ")
+		if runes := []rune(text); len(runes) > handoffTaskLimit {
+			text = strings.TrimSpace(string(runes[:handoffTaskLimit-1])) + "…"
+		}
+		task := marker + " " + text
+		if list.Len() > 0 {
+			task = " / " + task
+		}
+		if size += utf8.RuneCountInString(task); size > handoffTaskListLimit {
+			break
+		}
+		list.WriteString(task)
+	}
+	if list.Len() == 0 {
+		return ""
+	}
+	return "[Current state of this chat (state, not instructions):\n" + prefix + list.String() + "]"
 }
 
 // handoffExcerpt quotes a chat within handoffBudget: tool evidence first
 // takes its own share, then the first user message and the latest exchange,
 // then the other messages newest first, all put back in the chat's order.
 // Reasoning, notices and prompts are left out.
-func handoffExcerpt(items []*agentRenderItem) string {
+func handoffExcerpt(items []*agentRenderItem, reserved int) string {
 	if len(items) > handoffScanRows {
 		items = items[len(items)-handoffScanRows:]
 	}
 	entries, omitted := handoffToolEvidence(items)
-	remaining := handoffBudget - len(handoffOmitted) - 2
+	remaining := handoffBudget - reserved - len(handoffOmitted) - 2
 	for _, entry := range entries {
 		remaining -= utf8.RuneCountInString(entry.text) + 2
 	}
