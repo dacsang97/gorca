@@ -464,3 +464,20 @@ func TestPaneContextMenuOffersContinueInChatForItsActiveTab(t *testing.T) {
 		t.Fatalf("handed off %v, want term_agent once", handed)
 	}
 }
+
+func TestPaneHeaderOnlyShowsActiveTabCaption(t *testing.T) {
+	layout := NewDefaultLayout()
+	layout.Root.Tabs = nil
+	tt := ui.NewTester(func(c *ui.Context) {
+		renderPaneHeader(c, layout, layout.Root, RenderCallbacks{Palette: theme.Dark}, true, false)
+	}, 400, 80)
+	tt.Frame()
+	if tt.HasText("Empty pane") {
+		t.Fatal("empty pane should have no caption")
+	}
+	layout.OpenOrFocusTab(Tab{Kind: TabEditor, Title: "main.go"}, nil)
+	tt.Frame()
+	if !tt.HasText("main.go") {
+		t.Fatal("missing active tab caption")
+	}
+}

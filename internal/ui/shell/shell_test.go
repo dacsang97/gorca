@@ -326,20 +326,23 @@ func TestActiveProfileAppearsInSettings(t *testing.T) {
 	if workspace.HasText("local-default") {
 		t.Fatal("profile leaked into the workspace header")
 	}
-	settings := ui.NewTester(app.settingsView, 820, 620)
-	settings.Frame()
-	if err := settings.Click("Profiles"); err != nil {
+	if err := workspace.Click("Open Settings"); err != nil {
 		t.Fatal(err)
 	}
-	if !settings.HasText("local-default") || !settings.HasText("Active") {
+	workspace.Frame()
+	if err := workspace.Click("Profiles"); err != nil {
+		t.Fatal(err)
+	}
+	if !workspace.HasText("local-default") || !workspace.HasText("Active") {
 		t.Fatal("active profile is missing from Settings")
 	}
 }
 
-func TestSettingsViewShowsLiveRuntimeWithoutWorkspaceFrame(t *testing.T) {
+func TestSettingsPageShowsLiveRuntime(t *testing.T) {
 	store := state.NewStore(nil)
 	app := NewApp(store, nil, "")
-	tester := ui.NewTester(app.settingsView, 700, 450)
+	app.openSettings()
+	tester := ui.NewTester(app.View, 700, 450)
 	tester.Frame()
 	if err := tester.Click("Runtime"); err != nil {
 		t.Fatal(err)
@@ -764,7 +767,8 @@ func TestDesignSystemThemeToggleCollapsedRailAndLiveFontSize(t *testing.T) {
 		SetFontSize: func(size int) { propagatedFontSize = size },
 	})
 
-	settingsTester := ui.NewTester(app.settingsView, 840, 640)
+	app.openSettings()
+	settingsTester := ui.NewTester(app.View, 840, 640)
 	settingsTester.Frame()
 
 	if err := settingsTester.Click("Light"); err != nil {
@@ -787,6 +791,9 @@ func TestDesignSystemThemeToggleCollapsedRailAndLiveFontSize(t *testing.T) {
 		t.Fatalf("expected Orca's default font size after reset, got state=%d term=%d", app.settings.FontSize, propagatedFontSize)
 	}
 
+	if err := settingsTester.Click("Back to app"); err != nil {
+		t.Fatal(err)
+	}
 	wsTester := ui.NewTester(app.View, 1280, 800)
 	wsTester.Frame()
 

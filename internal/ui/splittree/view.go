@@ -228,25 +228,22 @@ func renderPaneHeader(c *ui.Context, layout *Layout, leaf *Node, cb RenderCallba
 				caption.MaxWidthPercent(50).PaddingRight(theme.ControlSM/2 + theme.Space1)
 			}
 		}
-		caption.Children(func() {
-			title := "Empty pane"
-			if hasTab {
+		if hasTab {
+			caption.Children(func() {
 				tab := leaf.Tabs[active]
-				title = tab.DisplayTitle()
+				title := tab.DisplayTitle()
 				if title == "" {
 					title = paneTabCaption(tab.Kind)
 				}
-				opacity := float32(0.76)
+				opacity := float32(.76)
 				if focused {
 					opacity = 1
 				}
 				tab.RenderIcon(c, p, p.TextMuted, opacity, focused, cb.Agent, cb.Shell)
-			} else {
-				ui.Icon(c, icons.Layers).Size(14, 14).TextColor(p.TextMuted).Shrink(0)
-			}
-			ui.Text(c, title).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
-				TextColor(ink).SingleLine().Grow(1).MinWidth(0)
-		})
+				ui.Text(c, title).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).
+					TextColor(ink).SingleLine().Grow(1).MinWidth(0)
+			})
+		}
 		if movable && showActions && !compact {
 			ui.Box(c.Key("pane-header-space")).Grow(1)
 		}

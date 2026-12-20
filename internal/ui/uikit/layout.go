@@ -44,10 +44,7 @@ func SectionHeaderText(c *ui.Context, title, countText string, p theme.Palette, 
 	})
 }
 
-// SectionGroup renders Herdr's clean single-layer settings group:
-//   - Heading outside above the card (13px Semibold, TextPrimary)
-//   - Single flat BgSurface card (Radius 11, 1px Border, zero horizontal padding so row dividers span edge-to-edge)
-//   - Optional caption outside below the card (12px TextMuted)
+// SectionGroup groups settings under a shared heading and caption.
 func SectionGroup(c *ui.Context, title, caption string, p theme.Palette, body func()) {
 	SectionGroupWith(c, title, caption, p, nil, body)
 }
@@ -58,31 +55,31 @@ func SectionGroupWith(c *ui.Context, title, caption string, p theme.Palette, hea
 	ui.Column(c).FillWidth().Children(func() {
 		if title != "" {
 			ui.Row(c).FillWidth().Padding(0, 2, 8, 2).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, title).FontSize(13).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+				ui.Text(c, title).FontSize(theme.FontSettingsHeading).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
 				if heading != nil {
 					heading()
 				}
 			})
 		}
-		ui.Column(c).FillWidth().Radius(11).Background(p.BgSurface).Border(1, p.Border).Clip().Children(body)
+		ui.Column(c).FillWidth().Radius(theme.RadiusLG).Background(p.BgSurface).Border(1, p.Border).Clip().Children(body)
 		if caption != "" {
 			ui.Box(c).FillWidth().Padding(8, 2, 0, 2).Children(func() {
-				ui.Text(c, caption).FontSize(12).TextColor(p.TextMuted).Wrap().Pretty()
+				ui.Text(c, caption).FontSize(theme.FontSettingsDetail).TextColor(p.TextMuted).Wrap().Pretty()
 			})
 		}
 	})
 }
 
-// SettingRow renders Herdr's flat horizontal setting item (min_h 52, px 16, py 12) inside a SectionGroup.
+// SettingRow renders a flat horizontal setting item (min_h 52, px 16, py 12) inside a SectionGroup.
 func SettingRow(c *ui.Context, title, detail string, icon *ui.SVG, p theme.Palette, control func()) {
 	ui.Row(c).FillWidth().MinHeight(52).Padding(12, 16).Gap(12).AlignItems(ui.Center).Children(func() {
 		if icon != nil {
 			ui.Icon(c, icon).Size(15, 15).TextColor(p.TextMuted).Shrink(0)
 		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-			ui.Text(c, title).FontSize(13.5).TextColor(p.TextPrimary)
+			ui.Text(c, title).FontSize(theme.FontMD).TextColor(p.TextPrimary)
 			if detail != "" {
-				ui.Text(c, detail).FontSize(12).TextColor(p.TextMuted).Wrap().Pretty()
+				ui.Text(c, detail).FontSize(theme.FontSettingsDetail).TextColor(p.TextMuted).Wrap().Pretty()
 			}
 		})
 		if control != nil {
@@ -103,7 +100,7 @@ type AlertProps struct {
 // Alert renders a unified semantic banner (replacing 4 incompatible ad-hoc banner styles).
 func Alert(c *ui.Context, title string, p theme.Palette, props AlertProps) ui.Element {
 	accent, soft, bdr, glyph := alertPalette(p, props.Tone)
-	bg := theme.Mix(p.BgPanel, accent, 0.08)
+	bg := soft.Over(p.BgPanel)
 	if props.Flush {
 		bg = soft
 	}
@@ -219,43 +216,42 @@ func CollapsibleCard(c *ui.Context, title, badge string, badgeTone Tone, expande
 	})
 }
 
-// StyleMenuPopup elevates a custom context/dropdown menu panel with Lobe's multi-layer shadow + 1px dark ring.
+// StyleMenuPopup elevates a custom context or dropdown menu panel.
 func StyleMenuPopup(panel ui.Element, width float32, p theme.Palette) {
 	if width <= 0 {
 		width = 188
 	}
-	panel.Width(width).Padding(4).Radius(theme.RadiusMD).
+	panel.Width(width).Padding(6).Radius(theme.RadiusMenu).
 		Background(p.BgElevated).Transition(theme.PopupTransition)
-	p.Elevate(panel, theme.ElevationOverlay)
+	p.Elevate(panel, theme.ElevationMenu)
 }
 
 // MenuRow builds a styled item row inside a ui.MenuParts popup.
 func MenuRow(c *ui.Context, m ui.MenuParts, icon *ui.SVG, label, hotkey string, danger, disabled bool, p theme.Palette) ui.Element {
 	item := m.Item().Label(label).Disabled(disabled).
-		Height(30).PaddingX(9).Radius(theme.RadiusXS).Gap(8).
+		Height(26).PaddingX(10).Radius(theme.RadiusMD).Gap(8).
 		AlignItems(ui.Center).AlignSelf(ui.Stretch).Transition(theme.MenuItemTransition)
 
-	fg, icCol := p.TextPrimary, p.TextSecondary
+	fg, icCol := p.TextPrimary, p.TextMuted
+	hover := p.BgMenuHover
 	if danger {
-		fg, icCol = p.Danger, p.Danger
+		fg, hover = p.Danger, p.Danger.Alpha(.2)
+		if !p.IsDark {
+			fg = p.Danger.Mix(ui.Hex("#000000"), .22)
+			hover = p.DangerSoft
+		}
+		icCol = fg
 	}
 	if disabled {
-		fg, icCol = p.TextDisabled, p.TextDisabled
-		item.Opacity(0.5)
-	} else if item.Pressed() {
-		item.Background(p.FillSecondary)
-	} else if item.Hovered() || item.Focused() || item.Highlighted() {
-		if danger {
-			item.Background(p.DangerSoft)
-		} else {
-			item.Background(p.FillTertiary)
-		}
+		item.DimDisabled(false).Opacity(.4)
+	} else if item.Hovered() || item.Highlighted() || item.FocusVisible() {
+		item.Background(hover)
 	}
 	item.Children(func() {
 		if icon != nil {
-			ui.Icon(c, icon).Size(14, 14).TextColor(icCol).Shrink(0)
+			ui.Icon(c, icon).Size(15, 15).TextColor(icCol).Shrink(0)
 		}
-		ui.Text(c, label).FontSize(theme.FontSM + 0.5).TextColor(fg).SingleLine().Grow(1)
+		ui.Text(c, label).FontSize(theme.FontBase).TextColor(fg).SingleLine().Grow(1)
 		if hotkey != "" {
 			Hotkey(c, hotkey, true, p)
 		}

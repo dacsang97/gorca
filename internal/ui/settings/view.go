@@ -135,6 +135,7 @@ func NewState() *State {
 }
 
 type Callbacks struct {
+	OnBack              func()
 	OnChangeTheme       func(mode theme.Mode)
 	OnChangeFontSize    func(size int)
 	OnChangeShowAppRail func(show bool)
@@ -281,37 +282,19 @@ func appearancePage(c *ui.Context, s *State, p theme.Palette, changeTheme func(t
 	})
 }
 
-// appearancePicker mirrors Herdr's flat inline appearance selector (System / Light / Dark).
 func appearancePicker(c *ui.Context, current theme.Mode, p theme.Palette, onChange func(theme.Mode)) {
-	ui.Row(c).Padding(2).Gap(2).Radius(8).Border(1, p.Border).Background(p.BgPanel).AlignItems(ui.Center).Children(func() {
-		for _, item := range []struct {
-			mode  theme.Mode
-			label string
-		}{
-			{theme.ModeSystem, "System"},
-			{theme.ModeLight, "Light"},
-			{theme.ModeDark, "Dark"},
-		} {
-			opt := item
-			on := current == opt.mode
-			b := ui.ButtonBase(c.Key("ap-" + opt.label)).Height(26).PaddingX(12).Radius(6).
-				AlignItems(ui.Center).Justify(ui.Center).
-				Label(opt.label).Selected(on).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-			fg := p.TextMuted
-			if on {
-				b.Background(p.BgElevated).Border(1, p.Border)
-				fg = p.TextPrimary
-			} else if b.Hovered() || b.Focused() {
-				fg = p.TextPrimary
-			}
-			b.Children(func() {
-				ui.Text(c, opt.label).FontSize(13).TextColor(fg).SingleLine()
-			})
-			if b.Clicked() && !on && onChange != nil {
-				onChange(opt.mode)
-			}
+	modes := [...]theme.Mode{theme.ModeSystem, theme.ModeLight, theme.ModeDark}
+	index := 0
+	for i, mode := range modes {
+		if current == mode {
+			index = i
 		}
-	})
+	}
+	before := index
+	uikit.Segmented(c, &index, []string{"System", "Light", "Dark"}, p, uikit.SegmentedProps{})
+	if index != before && onChange != nil {
+		onChange(modes[index])
+	}
 }
 
 func shareRoutePreview(s *State) (detail, badge string, tone uikit.Tone) {
@@ -369,25 +352,18 @@ func shareLocalRuntime(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.
 			if routeBadge != "" {
 				uikit.Tag(c, routeBadge, p, uikit.TagProps{Tone: routeTone, Tabular: true})
 			}
-			options := [...]struct{ value, label string }{{"", "Automatic"}, {"tailnet", "Tailscale"}, {"lan", "LAN"}, {"custom", "Custom"}}
-			label := options[0].label
-			for _, option := range options {
-				if option.value == s.RemoteReach {
-					label = option.label
+			options := []uikit.Option[string]{{Label: "Automatic"}, {Value: "tailnet", Label: "Tailscale"}, {Value: "lan", Label: "LAN"}, {Value: "custom", Label: "Custom"}}
+			label := options[0].Label
+			for _, opt := range options {
+				if opt.Value == s.RemoteReach {
+					label = opt.Label
 					break
 				}
 			}
-			uikit.Button(c, label, p, uikit.ButtonProps{
-				Size: theme.SizeSM, Label: "Network address: " + label, TrailingIcon: icons.ChevronDown, Disabled: s.RemoteBusy,
-			}).PopoverMenuButton(func(m *ui.Menu) {
-				for _, option := range options {
-					if m.Item(option.label).Checked(s.RemoteReach == option.value).Chosen() {
-						s.RemoteReach = option.value
-						s.RemoteLinkCopied = false
-						s.RemoteShareError = ""
-					}
-				}
-			})
+			if uikit.Select(c, &s.RemoteReach, label, options, p, uikit.SelectProps{Size: theme.SizeForm, Label: "Network address: " + label, Disabled: s.RemoteBusy}).Changed() {
+				s.RemoteLinkCopied = false
+				s.RemoteShareError = ""
+			}
 		})
 		if s.RemoteReach == "custom" {
 			ui.Column(c).FillWidth().Padding(4, 16, 14, 16).Children(func() {

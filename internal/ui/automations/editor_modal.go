@@ -235,8 +235,8 @@ func renderEditorPromptCanvas(c *ui.Context, d *EditorDraft, promptBoxH float32,
 	// Borderless large editorial title input with subtle focus underline
 	ui.Column(c).FillWidth().Gap(6).Shrink(0).Children(func() {
 		nameInput := ui.TextInputBase(c.Key("ed-name"), &d.Name).
-			FillWidth().FocusRing(false).
-			FontSize(theme.FontXL).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).
+			FillWidth().Height(theme.ControlForm).FocusRing(false).
+			FontSize(20).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).
 			Placeholder("Weekday repo audit").PlaceholderColor(p.TextPlaceholder).
 			Label("Automation name")
 		lineCol := p.Split
@@ -258,30 +258,13 @@ func renderEditorPromptCanvas(c *ui.Context, d *EditorDraft, promptBoxH float32,
 		ui.Text(c, surfHint).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
 	})
 
-	// Full-height Prompt Editor box
-	box := ui.Column(c).FillWidth().Padding(10, 12).Radius(theme.RadiusMD).
-		Background(p.BgSurface).Transition(theme.FieldTransition)
-	if grow {
-		box.Grow(1).MinHeight(0)
-	}
-	var promptFocused bool
-	box.Children(func() {
-		ta := uikit.TextAreaBuffer(c.Key("ed-prompt"), d.PromptBuf, p, uikit.TextAreaProps{
-			Variant:     uikit.FieldBorderless,
-			Placeholder: "Run the weekly dependency audit, inspect failing checks, and summarize risky changes.",
-			Label:       "Automation prompt",
-			Height:      promptBoxH,
-		})
-		promptFocused = ta.Focused()
+	prompt := uikit.TextAreaBuffer(c.Key("ed-prompt"), d.PromptBuf, p, uikit.TextAreaProps{
+		Placeholder: "Run the weekly dependency audit, inspect failing checks, and summarize risky changes.",
+		Label:       "Automation prompt", Height: promptBoxH + 20,
 	})
-	bdr := p.Border
-	if promptFocused {
-		bdr = p.BorderFocus
-		box.Shadow(0, 0, 0, 2, p.AccentSoft)
-	} else if box.Hovered() {
-		bdr = p.BorderStrong
+	if grow {
+		prompt.Grow(1).MinHeight(0)
 	}
-	box.Border(1, bdr)
 
 	ui.Text(c, "Supports installed skills, workspace file paths, and agent slash commands.").
 		FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).Shrink(0).Wrap()
@@ -303,67 +286,15 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 
 	// 1. AGENT & LAUNCH
 	sidebarSection("AGENT", func() {
-		agBtn := ui.ButtonBase(c.Key("ed-agent")).
-			FillWidth().Height(28).PaddingX(9).Radius(theme.RadiusSM).
-			AlignItems(ui.Center).Justify(ui.SpaceBetween).
-			Label("Agent: " + AgentDisplayName(d.AgentID)).Cursor(ui.CursorPointer).
-			Transition(theme.ButtonTransition)
-		bg := p.BgSurface
-		bdr := p.Border
-		if agBtn.Hovered() || agBtn.Focused() || d.AgentMenuOpen {
-			bg = theme.LayerAlpha(p.BgSurface, p.FillTertiary)
-			bdr = p.BorderStrong
+		agents := []uikit.Option[string]{}
+		for _, slug := range []string{"claude", "codex", "antigravity", "gemini", "opencode", "pi", "omp", "cursor"} {
+			agents = append(agents, uikit.Option[string]{Value: slug, Label: AgentDisplayName(slug), Leading: func(c *ui.Context) { icons.RenderAgent(c, slug, 16, p.TextPrimary) }})
 		}
-		agBtn.Background(bg).Border(1, bdr)
-		agBtn.Children(func() {
-			ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				icons.RenderAgent(c, d.AgentID, 14, p.TextPrimary)
-				ui.Text(c, AgentDisplayName(d.AgentID)).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightMedium).
-					TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
-				ui.Icon(c, icons.ChevronDown).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
-			})
-		})
-		if agBtn.Clicked() {
-			d.AgentMenuOpen = !d.AgentMenuOpen
+		name := AgentDisplayName(d.AgentID)
+		agent := uikit.Select(c.Key("ed-agent"), &d.AgentID, name, agents, p, uikit.SelectProps{Label: "Agent: " + name, Size: theme.SizeSM, Block: true})
+		if agent.Changed() && !SupportsStructuredChat(d.AgentID) {
+			d.SurfaceIndex = 0
 		}
-		ui.PopoverBase(c, agBtn, &d.AgentMenuOpen, func(pop ui.Element) {
-			uikit.StyleMenuPopup(pop, 268, p)
-			pop.Children(func() {
-				for _, slug := range []string{"claude", "codex", "antigravity", "gemini", "opencode", "pi", "omp", "cursor"} {
-					ag := slug
-					checked := strings.EqualFold(d.AgentID, ag)
-					row := ui.ButtonBase(c.Key("ed-ag-opt-" + ag)).
-						FillWidth().Height(29).PaddingX(9).Radius(theme.RadiusXS).
-						AlignItems(ui.Center).Label(AgentDisplayName(ag)).Cursor(ui.CursorPointer).
-						Transition(theme.MenuItemTransition)
-					if row.Hovered() || row.Focused() {
-						row.Background(p.FillTertiary)
-					}
-					row.Children(func() {
-						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							icons.RenderAgent(c, ag, 14, p.TextSecondary)
-							w := theme.WeightRegular
-							fg := p.TextPrimary
-							if checked {
-								w = theme.WeightMedium
-							}
-							ui.Text(c, AgentDisplayName(ag)).FontSize(theme.FontSM + 0.5).FontWeight(w).
-								TextColor(fg).SingleLine().Grow(1)
-							if checked {
-								ui.Icon(c, icons.Check).Size(13, 13).TextColor(p.Accent).Shrink(0)
-							}
-						})
-					})
-					if row.Clicked() {
-						d.AgentID = ag
-						if !SupportsStructuredChat(ag) {
-							d.SurfaceIndex = 0
-						}
-						d.AgentMenuOpen = false
-					}
-				}
-			})
-		})
 
 		hasSurf := SupportsStructuredChat(d.AgentID)
 		hasPerm := d.MachineID == ""
@@ -379,23 +310,7 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 				})
 				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
 					compactField("Permissions", func() {
-						uikit.Button(c.Key("ed-perm"), permissionModeLabel(d.PermissionMode), p, uikit.ButtonProps{
-							Variant:      uikit.BtnDefault,
-							Size:         theme.SizeSM,
-							TrailingIcon: icons.ChevronDown,
-							Block:        true,
-						}).PopoverMenuButton(func(m *ui.Menu) {
-							for _, opt := range []struct{ k, lbl string }{
-								{"default", "Default (prompt)"},
-								{"auto", "Auto"},
-								{"bypassPermissions", "Full access"},
-							} {
-								val := opt.k
-								if m.Item(opt.lbl).Checked(d.PermissionMode == val).Chosen() {
-									d.PermissionMode = val
-								}
-							}
-						})
+						renderPermissionsSelect(c.Key("ed-perm"), d, p)
 					})
 				})
 			})
@@ -408,23 +323,7 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 			})
 		} else if hasPerm {
 			compactField("Permissions", func() {
-				uikit.Button(c.Key("ed-perm"), permissionModeLabel(d.PermissionMode), p, uikit.ButtonProps{
-					Variant:      uikit.BtnDefault,
-					Size:         theme.SizeSM,
-					TrailingIcon: icons.ChevronDown,
-					Block:        true,
-				}).PopoverMenuButton(func(m *ui.Menu) {
-					for _, opt := range []struct{ k, lbl string }{
-						{"default", "Default (prompt)"},
-						{"auto", "Auto"},
-						{"bypassPermissions", "Full access"},
-					} {
-						val := opt.k
-						if m.Item(opt.lbl).Checked(d.PermissionMode == val).Chosen() {
-							d.PermissionMode = val
-						}
-					}
-				})
+				renderPermissionsSelect(c.Key("ed-perm"), d, p)
 			})
 		}
 	})
@@ -436,26 +335,15 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 		if showHostPicker {
 			compactField("Host", func() {
 				machLbl := lookupMachineName(cb.Machines, d.MachineID)
-				uikit.Button(c.Key("ed-machine"), machLbl, p, uikit.ButtonProps{
-					Variant:      uikit.BtnDefault,
-					Size:         theme.SizeSM,
-					TrailingIcon: icons.ChevronDown,
-					Disabled:     d.IsEdit,
-					Block:        true,
-				}).PopoverMenuButton(func(m *ui.Menu) {
-					if m.Item("This computer").Checked(d.MachineID == "").Chosen() {
-						selectDraftMachine(d, "", cb.Machines)
+				options := []uikit.Option[string]{{Label: "This computer"}}
+				for _, mach := range cb.Machines {
+					if mach.ID != "" {
+						options = append(options, uikit.Option[string]{Value: mach.ID, Label: mach.Name})
 					}
-					for _, mach := range cb.Machines {
-						if mach.ID == "" {
-							continue
-						}
-						mid := mach.ID
-						if m.Item(mach.Name).Checked(d.MachineID == mid).Chosen() {
-							selectDraftMachine(d, mid, cb.Machines)
-						}
-					}
-				})
+				}
+				if uikit.Select(c.Key("ed-machine"), &d.MachineID, machLbl, options, p, uikit.SelectProps{Size: theme.SizeSM, Block: true, Disabled: d.IsEdit}).Changed() {
+					selectDraftMachine(d, d.MachineID, cb.Machines)
+				}
 			})
 		}
 
@@ -467,64 +355,37 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 		if d.WorkspaceIndex == 0 {
 			compactField("Target workspace", func() {
 				spaceLbl := selectSpaceLabel(activeMach.Spaces, d.WorkspaceID)
-				uikit.Button(c.Key("ed-space"), spaceLbl, p, uikit.ButtonProps{
-					Variant:      uikit.BtnDefault,
-					Size:         theme.SizeSM,
-					TrailingIcon: icons.ChevronDown,
-					Block:        true,
-				}).PopoverMenuButton(func(m *ui.Menu) {
-					for _, sp := range activeMach.Spaces {
-						sid := sp.ID
-						lbl := sp.Name
-						if sp.RepoName != "" && sp.RepoName != sp.Name {
-							lbl = sp.RepoName + " / " + sp.Name
-						}
-						if m.Item(lbl).Checked(d.WorkspaceID == sid).Chosen() {
-							d.WorkspaceID = sid
-						}
+				options := make([]uikit.Option[string], 0, len(activeMach.Spaces))
+				for _, sp := range activeMach.Spaces {
+					lbl := sp.Name
+					if sp.RepoName != "" && sp.RepoName != sp.Name {
+						lbl = sp.RepoName + " / " + sp.Name
 					}
-				})
+					options = append(options, uikit.Option[string]{Value: sp.ID, Label: lbl})
+				}
+				uikit.Select(c.Key("ed-space"), &d.WorkspaceID, spaceLbl, options, p, uikit.SelectProps{Size: theme.SizeSM, Block: true})
 			})
 			compactField("Session", func() {
 				sessLbl := "Fresh each run"
 				if d.ReuseSession {
 					sessLbl = "Reuse live session"
 				}
-				uikit.Button(c.Key("ed-reuse"), sessLbl, p, uikit.ButtonProps{
-					Variant:      uikit.BtnDefault,
-					Size:         theme.SizeSM,
-					TrailingIcon: icons.ChevronDown,
-					Block:        true,
-				}).PopoverMenuButton(func(m *ui.Menu) {
-					if m.Item("Fresh each run").Checked(!d.ReuseSession).Chosen() {
-						d.ReuseSession = false
-					}
-					if m.Item("Reuse live session").Checked(d.ReuseSession).Chosen() {
-						d.ReuseSession = true
-					}
-				})
+				uikit.Select(c.Key("ed-reuse"), &d.ReuseSession, sessLbl, []uikit.Option[bool]{{Label: "Fresh each run"},
+					{Value: true, Label: "Reuse live session"}}, p, uikit.SelectProps{Size: theme.SizeSM, Block: true})
 			})
 		} else {
 			compactField("Project", func() {
 				repoLbl := selectProjectLabel(activeMach.Projects, d.RepoID)
-				uikit.Button(c.Key("ed-repo"), repoLbl, p, uikit.ButtonProps{
-					Variant:      uikit.BtnDefault,
-					Size:         theme.SizeSM,
-					TrailingIcon: icons.ChevronDown,
-					Block:        true,
-				}).PopoverMenuButton(func(m *ui.Menu) {
-					for _, pr := range activeMach.Projects {
-						if pr.Kind == "folder" {
-							continue
-						}
-						pid := pr.ID
-						if m.Item(pr.Name).Checked(d.RepoID == pid).Chosen() {
-							d.RepoID = pid
-							d.HooksLoadedFor = ""
-							d.HooksInfo = nil
-						}
+				options := make([]uikit.Option[string], 0, len(activeMach.Projects))
+				for _, pr := range activeMach.Projects {
+					if pr.Kind != "folder" {
+						options = append(options, uikit.Option[string]{Value: pr.ID, Label: pr.Name})
 					}
-				})
+				}
+				if uikit.Select(c.Key("ed-repo"), &d.RepoID, repoLbl, options, p, uikit.SelectProps{Size: theme.SizeSM, Block: true}).Changed() {
+					d.HooksLoadedFor = ""
+					d.HooksInfo = nil
+				}
 			})
 			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
@@ -577,21 +438,8 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 				})
 				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
 					compactField("Interval", func() {
-						ivLbl := hourlyIntervalLabel(d.IntervalHours)
-						uikit.Button(c.Key("ed-interval-sel"), ivLbl, p, uikit.ButtonProps{
-							Variant:      uikit.BtnDefault,
-							Size:         theme.SizeSM,
-							TrailingIcon: icons.ChevronDown,
-							Block:        true,
-							Tabular:      true,
-						}).PopoverMenuButton(func(m *ui.Menu) {
-							for _, iv := range []string{"1", "2", "3", "4", "6", "8", "12", "24"} {
-								val := iv
-								if m.Item(hourlyIntervalLabel(val)).Checked(strings.TrimSpace(d.IntervalHours) == val).Chosen() {
-									d.IntervalHours = val
-								}
-							}
-						})
+
+						renderScheduleSelect(c.Key("ed-interval-sel"), &d.IntervalHours, []string{"1", "2", "3", "4", "6", "8", "12", "24"}, hourlyIntervalLabel, p)
 					})
 				})
 			})
@@ -603,19 +451,7 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				ui.Column(c).Grow(1).MinWidth(0).Children(func() {
 					compactField("Day", func() {
-						uikit.Button(c.Key("ed-weekday"), WeekdayLabel(d.Weekday), p, uikit.ButtonProps{
-							Variant:      uikit.BtnDefault,
-							Size:         theme.SizeSM,
-							TrailingIcon: icons.ChevronDown,
-							Block:        true,
-						}).PopoverMenuButton(func(m *ui.Menu) {
-							for _, code := range []string{"MO", "TU", "WE", "TH", "FR", "SA", "SU"} {
-								dayCode := code
-								if m.Item(WeekdayLabel(dayCode)).Checked(strings.EqualFold(d.Weekday, dayCode)).Chosen() {
-									d.Weekday = dayCode
-								}
-							}
-						})
+						renderScheduleSelect(c.Key("ed-weekday"), &d.Weekday, []string{"MO", "TU", "WE", "TH", "FR", "SA", "SU"}, WeekdayLabel, p)
 					})
 				})
 				ui.Column(c).Width(88).Shrink(0).Children(func() {
@@ -672,20 +508,7 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 			})
 			ui.Column(c).Width(112).Shrink(0).Children(func() {
 				compactField("Grace", func() {
-					uikit.Button(c.Key("ed-grace"), MissedRunGraceOptionLabel(d.MissedRunGraceMinutes), p, uikit.ButtonProps{
-						Variant:      uikit.BtnDefault,
-						Size:         theme.SizeSM,
-						TrailingIcon: icons.ChevronDown,
-						Block:        true,
-						Tabular:      true,
-					}).PopoverMenuButton(func(m *ui.Menu) {
-						for _, mins := range []string{"15", "30", "60", "180", "720", "1440", "2880"} {
-							val := mins
-							if m.Item(MissedRunGraceOptionLabel(val)).Checked(strings.TrimSpace(d.MissedRunGraceMinutes) == val).Chosen() {
-								d.MissedRunGraceMinutes = val
-							}
-						}
-					})
+					renderScheduleSelect(c.Key("ed-grace"), &d.MissedRunGraceMinutes, []string{"15", "30", "60", "180", "720", "1440", "2880"}, MissedRunGraceOptionLabel, p)
 				})
 			})
 		})
@@ -731,19 +554,7 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 			})
 			if strings.TrimSpace(d.PrecheckCommand) != "" {
 				compactField("Precheck timeout", func() {
-					uikit.Button(c.Key("ed-precheck-to"), PrecheckTimeoutOptionLabel(d.PrecheckTimeoutSeconds), p, uikit.ButtonProps{
-						Variant:      uikit.BtnDefault,
-						TrailingIcon: icons.ChevronDown,
-						Block:        true,
-						Tabular:      true,
-					}).PopoverMenuButton(func(m *ui.Menu) {
-						for _, sec := range []string{"30", "60", "120", "300", "600"} {
-							val := sec
-							if m.Item(PrecheckTimeoutOptionLabel(val)).Checked(strings.TrimSpace(d.PrecheckTimeoutSeconds) == val).Chosen() {
-								d.PrecheckTimeoutSeconds = val
-							}
-						}
-					})
+					renderScheduleSelect(c.Key("ed-precheck-to"), &d.PrecheckTimeoutSeconds, []string{"30", "60", "120", "300", "600"}, PrecheckTimeoutOptionLabel, p)
 				})
 			}
 			compactField("Model override", func() {
@@ -782,26 +593,30 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 	}
 }
 
+func renderPermissionsSelect(c *ui.Context, d *EditorDraft, p theme.Palette) {
+	uikit.Select(c, &d.PermissionMode, permissionModeLabel(d.PermissionMode), []uikit.Option[string]{
+		{Value: "default", Label: "Default (prompt)"},
+		{Value: "auto", Label: "Auto"},
+		{Value: "bypassPermissions", Label: "Full access"},
+	}, p, uikit.SelectProps{Size: theme.SizeSM, Block: true})
+}
+
+func renderScheduleSelect(c *ui.Context, value *string, values []string, label func(string) string, p theme.Palette) {
+	options := make([]uikit.Option[string], len(values))
+	for i, v := range values {
+		options[i] = uikit.Option[string]{Value: v, Label: label(v)}
+	}
+	uikit.Select(c, value, label(*value), options, p, uikit.SelectProps{Size: theme.SizeSM, Block: true, Tabular: true})
+}
+
 func renderCadenceSelect(c *ui.Context, d *EditorDraft, p theme.Palette) {
-	uikit.Button(c.Key("ed-preset"), schedulePresetLabel(d.Preset), p, uikit.ButtonProps{
-		Variant:      uikit.BtnDefault,
-		Size:         theme.SizeSM,
-		TrailingIcon: icons.ChevronDown,
-		Block:        true,
-	}).PopoverMenuButton(func(m *ui.Menu) {
-		for _, opt := range []struct{ k, lbl string }{
-			{"hourly", "Hourly"},
-			{"daily", "Daily"},
-			{"weekdays", "Weekdays (Mon–Fri)"},
-			{"weekly", "Weekly"},
-			{"custom", "Custom cron / RRULE"},
-		} {
-			key := opt.k
-			if m.Item(opt.lbl).Checked(d.Preset == key).Chosen() {
-				d.Preset = key
-			}
-		}
-	})
+	uikit.Select(c.Key("ed-preset"), &d.Preset, schedulePresetLabel(d.Preset), []uikit.Option[string]{
+		{Value: "hourly", Label: "Hourly"},
+		{Value: "daily", Label: "Daily"},
+		{Value: "weekdays", Label: "Weekdays (Mon–Fri)"},
+		{Value: "weekly", Label: "Weekly"},
+		{Value: "custom", Label: "Custom cron / RRULE"},
+	}, p, uikit.SelectProps{Size: theme.SizeSM, Block: true})
 }
 
 func previewDraftSummary(d *EditorDraft) string {

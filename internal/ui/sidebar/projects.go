@@ -470,7 +470,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 					actionsOpen := s.menuOpen(projectKey + "/actions")
 					showActions := hdr.Hovered() || hdr.Focused() || *actionsOpen || *s.menuOpen(rootMenuKey)
 					if direct && r.worktree.Active {
-						hdr.Background(p.BgActive)
+						hdr.Background(p.BgSidebarActive)
 					} else if showActions || (direct && rowKey(r) == cursorKey) {
 						hdr.Background(p.BgHover)
 					}

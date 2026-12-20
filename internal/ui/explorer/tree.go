@@ -205,14 +205,14 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 				} else {
 					glyph = icons.FileSVG(base, p.IsDark)
 				}
-				ui.Image(c, glyph).Size(15, 15).Shrink(0)
+				ui.Icon(c, glyph).TextColor(p.TextMuted).Size(15, 15).Shrink(0)
 				name := ui.Text(c, base).FontSize(theme.FontSM + 0.5).TextColor(nameColor).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
 				if active {
 					name.FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
 				}
 				if mark != "" {
 					ui.Text(c, mark).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).FontFeatures("tnum").
-						TextColor(gitMarkColor(mark, p)).Shrink(0)
+						TextColor(p.GitDecoration(mark)).Shrink(0)
 				}
 			})
 			if row.Clicked() {
@@ -261,18 +261,5 @@ func dirMessage(c *ui.Context, dir directory, p theme.Palette) {
 			uikit.Spinner(c, 11, p.TextMuted)
 			ui.Text(c, "Loading…").FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted)
 		})
-	}
-}
-
-func gitMarkColor(mark string, p theme.Palette) ui.Color {
-	switch mark {
-	case "M":
-		return p.Warning
-	case "A", "?":
-		return p.Success
-	case "D", "U":
-		return p.Danger
-	default:
-		return p.TextMuted
 	}
 }

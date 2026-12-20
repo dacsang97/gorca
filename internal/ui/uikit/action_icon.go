@@ -12,7 +12,7 @@ type IconVariant int
 
 const (
 	IconBorderless IconVariant = iota // Transparent at rest, alpha fill on hover
-	IconFilled                        // Subtle FillTertiary at rest
+	IconFilled                        // Secondary surface at rest
 	IconOutlined                      // Surface + 1px hairline border
 )
 
@@ -28,12 +28,12 @@ type ActionIconProps struct {
 	Active       bool
 	Danger       bool
 	Disabled     bool
-	Static       bool     // Keep color feedback without changing scale
+	Static       bool     // Deprecated: icon buttons keep their size on press
 	BadgeCount   int      // Optional numeric count pill next to glyph
 	Dot          ui.Color // Optional 6px status dot in top-right corner
 }
 
-// ActionIcon renders a square (or pill when BadgeCount > 0) icon button following Lobe's progressive ink brightening.
+// ActionIcon renders a square icon button, or a pill when BadgeCount is set.
 func ActionIcon(c *ui.Context, svg *ui.SVG, p theme.Palette, props ActionIconProps) ui.Element {
 	b := ui.ButtonBase(c)
 	return StyleActionIcon(c, b, svg, p, props)
@@ -66,11 +66,11 @@ func StyleActionIcon(c *ui.Context, b ui.Element, svg *ui.SVG, p theme.Palette, 
 			b.Description(tip)
 			ui.TooltipBase(c, b, func(tipEl ui.Element) {
 				tipEl.AttachTo(b, ui.AnchorEnd, ui.AnchorStart).MarginStart(6).
-					Padding(4, 8).Radius(theme.RadiusSM).
-					Background(p.BgElevated).TextColor(p.TextPrimary)
+					Padding(6, theme.Space3).Radius(theme.RadiusMD).
+					Background(p.TextPrimary).TextColor(p.BgPanel)
 				p.Elevate(tipEl, theme.ElevationTooltip)
 				tipEl.Children(func() {
-					ui.Text(c, tip).FontSize(theme.FontXS + 0.5).TextColor(p.TextPrimary).SingleLine()
+					ui.Text(c, tip).FontSize(theme.FontSM).TextColor(p.BgPanel).SingleLine()
 				})
 			})
 		} else {
@@ -87,7 +87,7 @@ func StyleActionIcon(c *ui.Context, b ui.Element, svg *ui.SVG, p theme.Palette, 
 		Disabled(props.Disabled).Transition(theme.ButtonTransition)
 
 	if props.Disabled {
-		b.Opacity(0.42).Cursor(ui.CursorNotAllowed)
+		b.Cursor(ui.CursorNotAllowed)
 	} else {
 		b.Cursor(ui.CursorPointer)
 	}
@@ -98,9 +98,8 @@ func StyleActionIcon(c *ui.Context, b ui.Element, svg *ui.SVG, p theme.Palette, 
 
 	b.Background(bg).TextColor(ink)
 	if border.A > 0 {
-		b.Border(1, border)
+		outline(b, p, border)
 	}
-	theme.PressFeedback(c, b, st == stateActive, props.Static || props.Disabled)
 
 	b.Children(func() {
 		if props.BadgeCount > 0 {
@@ -123,55 +122,31 @@ func StyleActionIcon(c *ui.Context, b ui.Element, svg *ui.SVG, p theme.Palette, 
 func actionIconMetrics(s theme.Size) (box, glyph, radius float32) {
 	switch s {
 	case theme.SizeSM:
-		return 24, 13, theme.RadiusXS
+		return theme.ControlXS, 12, theme.RadiusMD
+	case theme.SizeForm:
+		return theme.ControlForm, 16, theme.RadiusMD
 	case theme.SizeLG:
-		return 34, 17, theme.RadiusMD
+		return theme.ControlLG, 16, theme.RadiusMD
 	default:
-		return 28, 15, theme.RadiusSM
+		return theme.ControlSM, 16, theme.RadiusMD
 	}
 }
 
 func actionIconSurface(p theme.Palette, v IconVariant, st interactState, active bool) (bg, border ui.Color) {
-	if active {
-		if st == stateActive {
-			return p.Fill, ui.Transparent
-		}
-		return p.FillSecondary, ui.Transparent
-	}
+	variant := BtnGhost
 	switch v {
 	case IconFilled:
-		switch st {
-		case stateActive:
-			return p.Fill, ui.Transparent
-		case stateHover:
-			return p.FillSecondary, ui.Transparent
-		default:
-			return p.FillTertiary, ui.Transparent
-		}
+		variant = BtnFilled
 	case IconOutlined:
-		switch st {
-		case stateActive:
-			return theme.LayerAlpha(p.BgSurface, p.FillSecondary), theme.Mix(p.Border, p.TextPrimary, 0.1)
-		case stateHover:
-			return theme.LayerAlpha(p.BgSurface, p.FillTertiary), theme.Mix(p.Border, p.TextPrimary, 0.08)
-		default:
-			return p.BgSurface, p.BorderSubtle
-		}
-	default: // IconBorderless
-		switch st {
-		case stateActive:
-			return p.FillSecondary, ui.Transparent
-		case stateHover:
-			return p.FillTertiary, ui.Transparent
-		default:
-			return p.FillTertiary.Alpha(0), ui.Transparent
-		}
+		variant = BtnDefault
 	}
+	bg, border, _ = buttonPalette(p, variant, st, active)
+	return bg, border
 }
 
 func actionIconInk(p theme.Palette, st interactState, active, danger, disabled bool) ui.Color {
 	if disabled {
-		return p.TextDisabled
+		return p.TextMuted
 	}
 	if danger {
 		switch st {
@@ -181,12 +156,10 @@ func actionIconInk(p theme.Palette, st interactState, active, danger, disabled b
 			return p.Danger.Alpha(0.75)
 		}
 	}
-	if active {
+	if active || st == stateActive {
 		return p.TextPrimary
 	}
 	switch st {
-	case stateActive:
-		return p.TextPrimary
 	case stateHover:
 		return p.TextSecondary
 	default:
