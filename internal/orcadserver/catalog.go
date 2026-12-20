@@ -22,6 +22,7 @@ import (
 )
 
 type catalogState struct {
+	botItems          botItemsPool
 	importMu          sync.Mutex
 	mu                sync.RWMutex
 	store             *profile.Store
@@ -52,10 +53,12 @@ func (c catalog) Close() error {
 	st := c.state.store
 	c.state.store = nil
 	c.state.mu.Unlock()
+	// The profile directory may be rotated immediately after Close returns.
+	err := c.state.botItems.Close()
 	if st != nil {
-		return st.Close()
+		return errors.Join(err, st.Close())
 	}
-	return nil
+	return err
 }
 
 type runtimeListingHostScope struct {

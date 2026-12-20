@@ -133,6 +133,15 @@ type WorktreePSSummary struct {
 	Preview                string             `json:"preview"`
 	Status                 string             `json:"status"`
 	Agents                 []WorktreeAgentRow `json:"agents"`
+	// Bot is the bot a workspace belongs to: its home, one nested in it, or a worker's workspace
+	// that one of its chats started and still follows.
+	Bot *WorktreeBot `json:"bot,omitempty"`
+}
+
+// WorktreeBot names a bot in worktree.ps.
+type WorktreeBot struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 // WorktreeProcess is a flattened agent/session view derived from worktree.ps.

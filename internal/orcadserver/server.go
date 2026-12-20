@@ -55,6 +55,27 @@ type runtimeServer struct {
 	updateStop      chan struct{}
 	updateCommitted bool
 
+	// botsMu serializes bot record and home changes; orcaHomeOverride stands in for ~/.orca in tests.
+	// Lock order: a session's turn mutex, then botsMu (a turn's preface takes botsMu while submitTurn
+	// holds the turn mutex). Never call submitTurn, or anything that takes a turn mutex, while
+	// holding botsMu.
+	botsMu           sync.Mutex
+	orcaHomeOverride string
+	// botWork counts bot work running off the request path (turn ends, approval timeouts).
+	botWork sync.WaitGroup
+	// botNewChats: when each sender last opened a bot chat with --chat new (rate limit).
+	botsRateMu  sync.Mutex
+	botNewChats map[string][]time.Time
+	// termTokenKey signs terminal tokens (terminal_token.go).
+	termTokenMu  sync.Mutex
+	termTokenKey []byte
+	// terminalLiveForTest stands in for the PTY host's live check in tests.
+	terminalLiveForTest func(handle string) bool
+	itemsMu             sync.Mutex // serializes item writes; taken alone (bots_items.go)
+	// botWorkMu guards botWorkStarts, the worker starts in progress here (bots_work.go); taken alone.
+	botWorkMu     sync.Mutex
+	botWorkStarts map[string]bool
+
 	identMu     sync.RWMutex
 	identity    *paired.HostIdentity
 	registry    *paired.DeviceRegistry
@@ -84,8 +105,17 @@ type runtimeServer struct {
 	mux                   *multiplex
 	watches               *fileWatches
 
-	metaMu      sync.Mutex
-	runtimeMeta orcad.RuntimeMetadata
+	metaMu          sync.Mutex
+	runtimeMeta     orcad.RuntimeMetadata
+	github          *githubState     // GitHub through gh (bots P7), under metaMu
+	webhookState    *webhookState    // local webhooks (bots P8), under metaMu
+	groupRuntime    *botGroupRuntime // bot group rooms (bots P10), under metaMu
+	memoryState     *botMemoryState  // bots' memory locks (P11), under metaMu
+	tidyUpRuns      *tidyUpRunning   // tidy-ups under way (P11), under metaMu
+	tidyTicking     atomic.Bool      // the tidy-up tick is running
+	desktopBinaries []string         // the GOrca desktop's possible executables (desktop_identity.go)
+	botToolsOnce    sync.Once
+	botToolsSt      *botToolsState // bot tools (P13): the loopback front and sign-ins
 
 	fileSavesMu sync.Mutex
 	fileSaves   map[string]*stagedFileSave
@@ -309,6 +339,7 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		catalog:        workspaces,
 		terminal:       terminal,
 	}
+	s.initDesktopBinary()
 	s.updateStop = make(chan struct{})
 	if terminal != nil {
 		terminal.server = s
@@ -399,6 +430,12 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		go mux.routeEvents()
 		s.startAgentPresenceWatcher(ctx)
 		s.startOrchestrationDelivery(ctx)
+		s.startBotItemsSweep(ctx)
+		s.startGithubPoller(ctx)
+		s.startWebhookListenerKeeper(ctx)
+		go s.reconcileBotGroupTurns(ctx)
+		go s.reconcileLookArounds(ctx)
+		go s.cleanBotToolRuns()
 	}
 	wsHandler := paired.NewWithRegistry(paired.ServerOptions{
 		KeyFunc:     s.currentE2EEKey,
@@ -569,13 +606,7 @@ func (s *runtimeServer) reloadAfterCutoverRollback() {
 		}
 	}
 	if s.catalog.state != nil {
-		s.catalog.state.mu.Lock()
-		oldStore := s.catalog.state.store
-		s.catalog.state.store = nil
-		s.catalog.state.mu.Unlock()
-		if oldStore != nil {
-			_ = oldStore.Close()
-		}
+		_ = s.catalog.Close()
 		if profile.HasCommittedMigration(s.root) {
 			if reopened, err := profile.OpenManagedStore(context.Background(), s.root); err == nil {
 				s.catalog.state.mu.Lock()
@@ -729,6 +760,14 @@ func removeRuntimeMetadataIfOwned(root, runtimeID string) {
 
 func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
 	started := time.Now()
+	// A look-around run's token is answered only for reads (P12), before any local-only method.
+	if rpcErr := s.readOnlyRunRefusal(req); rpcErr != nil {
+		s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
+		return nil, rpcErr
+	}
+	if s.isDesktopPeer(ctx) {
+		ctx = withDesktopApp(ctx)
+	}
 	if rpcErr := s.checkRuntimeSourceFence(req.ExpectedRuntimeSource); rpcErr != nil {
 		s.logRPCOutcome("local", nil, req.Method, req.Params, rpcErr, time.Since(started))
 		return nil, rpcErr
@@ -859,6 +898,10 @@ func (s *runtimeServer) resolveRelayExecutable() (string, error) {
 }
 
 func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, pid int, daemonHealth *orcad.TerminalDaemonHealth, opts RunOptions) error {
+	// The endpoints as they are now, read under metaMu: a rebind may change them meanwhile.
+	s.metaMu.Lock()
+	endpointNow, boundNow, advNow := s.endpoint, s.boundEndpoint, s.advEndpoint
+	s.metaMu.Unlock()
 	var pairingURL string
 	if !opts.NoPairing && (opts.RecipeJSON || opts.MobilePairing || opts.GrantDesktopControl || opts.HumanReadiness) {
 		scope := "runtime"
@@ -869,7 +912,7 @@ func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, p
 		if s.dynListener != nil && s.dynListener.BindHost() == "127.0.0.1" && !opts.MobilePairing {
 			reach = "this-computer"
 		}
-		endpoint, embedded := s.advEndpoint, false
+		endpoint, embedded := advNow, false
 		if reach == "network" && s.pairingAddress == "" {
 			if st := s.tailnet.status(ctx); st.Endpoint != "" {
 				endpoint, embedded = st.Endpoint, true
@@ -898,16 +941,16 @@ func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, p
 			"type":               "orca_recipe_ready",
 			"schemaVersion":      1,
 			"runtimeId":          s.id,
-			"endpoint":           s.endpoint,
-			"boundEndpoint":      s.boundEndpoint,
-			"advertisedEndpoint": s.advEndpoint,
+			"endpoint":           endpointNow,
+			"boundEndpoint":      boundNow,
+			"advertisedEndpoint": advNow,
 			"projectRoot":        opts.ProjectRoot,
 			"pairingUrl":         pairingURL,
 		}
 		return json.NewEncoder(w).Encode(payload)
 	}
 	if opts.HumanReadiness {
-		_, err := fmt.Fprintf(w, "Orca server ready (%s) at %s\n", BuildVersion, s.advEndpoint)
+		_, err := fmt.Fprintf(w, "Orca server ready (%s) at %s\n", BuildVersion, advNow)
 		if err == nil && pairingURL != "" {
 			_, err = fmt.Fprintf(w, "Pairing URL: %s\n", pairingURL)
 		}
@@ -917,9 +960,9 @@ func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, p
 		Type:               "orca_server_ready",
 		SchemaVersion:      1,
 		RuntimeID:          s.id,
-		Endpoint:           s.endpoint,
-		BoundEndpoint:      s.boundEndpoint,
-		AdvertisedEndpoint: s.advEndpoint,
+		Endpoint:           endpointNow,
+		BoundEndpoint:      boundNow,
+		AdvertisedEndpoint: advNow,
 		Health: &orcad.OrcadHealth{
 			PID:            pid,
 			BuildVersion:   BuildVersion,
@@ -929,6 +972,10 @@ func (s *runtimeServer) emitStartupReadiness(ctx context.Context, w io.Writer, p
 }
 
 func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principal, req localrpc.Request) (any, *orcarpc.RPCError) {
+	// A look-around run's token is answered only for reads (P12), whatever the method.
+	if rpcErr := s.readOnlyRunRefusal(req); rpcErr != nil {
+		return nil, rpcErr
+	}
 	if strings.HasPrefix(req.Method, "window.") || req.Method == "desktop.openMobilePairing" {
 		if principal != nil {
 			return nil, rpcError("forbidden", "Window ownership RPCs are restricted to local callers")

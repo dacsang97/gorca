@@ -100,8 +100,10 @@ func renderNewTab(c *ui.Context, s *launcherState, cb Callbacks) {
 			for _, action := range l.Create {
 				launcherActionRow(c, menu, action, p)
 			}
-			launcherSeparator(c, p)
-			launcherAgents(c, menu, s, l, p, &shown)
+			if len(l.Agents) > 0 || l.AgentsNote != "" || l.LaunchTerminal != nil || l.LaunchChat != nil {
+				launcherSeparator(c, p)
+				launcherAgents(c, menu, s, l, p, &shown)
+			}
 			for _, group := range l.More {
 				if len(group) == 0 {
 					continue

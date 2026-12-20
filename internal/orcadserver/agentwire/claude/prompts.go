@@ -178,6 +178,7 @@ func (d *driver) canUseTool(requestID string, req canUseTool) ([]agentwire.Event
 		}
 	case toolExitPlanMode:
 		p.Kind = promptPlan
+		ask.Input = req.Input
 		ask.Kind = agentwire.PromptApproval
 		ask.Title = "Approve this plan?"
 		var in struct {
@@ -196,6 +197,7 @@ func (d *driver) canUseTool(requestID string, req canUseTool) ([]agentwire.Event
 			return nil, []string{p.allow(p.Input, nil)}
 		}
 		p.Suggestions = req.PermissionSuggestions
+		ask.Input = req.Input
 		ask.Kind = agentwire.PromptApproval
 		ask.Title = "Allow " + req.ToolName + "?"
 		ask.Detail = inputDetail(req.Input)
@@ -286,6 +288,9 @@ func (p *prompt) reply(a agentwire.Answer) string {
 	default:
 		switch a.OptionID {
 		case optionAllow:
+			if len(a.UpdatedInput) > 0 {
+				return p.allow(a.UpdatedInput, nil)
+			}
 			return p.allow(p.Input, nil)
 		case optionAllowForSession:
 			return p.allow(p.Input, sessionPermissions(p.Suggestions))

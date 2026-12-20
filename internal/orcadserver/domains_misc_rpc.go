@@ -206,10 +206,14 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 	case "artifacts":
 		return s.dispatchArtifactsDomain(ctx, req)
 	case "bots":
-		return s.dispatchBotsDomain(ctx, req)
+		return s.dispatchBotsDomain(withRPCPrincipal(ctx, principal), req)
 	case "webhooks":
-		return s.dispatchWebhooksDomain(ctx, req)
+		return s.dispatchWebhooksDomain(withRPCPrincipal(ctx, principal), req)
 	case "accounts", "orcaAccount", "google", "speech", "connector", "pairedServerAsks", "linkPreview":
+		if botWorkMethods[req.Method] {
+			// A bot's reply: it lives with the bots domain (bots_work.go).
+			return s.dispatchBotsDomain(withRPCPrincipal(ctx, principal), req)
+		}
 		return s.dispatchAccountsAndConnectors(ctx, req)
 	case "github", "gitlab", "bitbucket", "hostedReview", "linear", "jira":
 		return s.dispatchSCMAndTrackers(ctx, req)
@@ -1322,6 +1326,12 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 		}
 	}
 
+	botsByWT := s.worktreeBots(ctx)
+	parentOf := make(map[string]string, len(allWTs))
+	for _, wt := range allWTs {
+		parentOf[wt.ID] = wt.ParentWorktreeID
+	}
+
 	termsByWT := make(map[string][]orcarpc.TerminalInfo)
 	type agentRow struct {
 		wtID string
@@ -1618,6 +1628,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 			Preview:                "",
 			Status:                 status,
 			Agents:                 agents,
+			Bot:                    worktreeBotOf(botsByWT, parentOf, wt.ID),
 		})
 	}
 	return map[string]any{
@@ -3349,86 +3360,6 @@ func (s *runtimeServer) dispatchArtifactsDomain(ctx context.Context, req localrp
 		return nil, rpcError("cloud_unavailable", "Artifact cloud publishing requires an active Orca cloud session"), true
 	default:
 		return map[string]any{"ok": true}, nil, true
-	}
-}
-
-func (s *runtimeServer) dispatchBotsDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
-	store := s.catalog.currentStore()
-	var bots []map[string]any
-	if store != nil {
-		if raw, err := store.ReadRawDomain(ctx, "bots"); err == nil && len(raw) > 0 {
-			var doc struct {
-				Bots []map[string]any `json:"bots"`
-			}
-			if json.Unmarshal(raw, &doc) == nil {
-				bots = doc.Bots
-			}
-		}
-	}
-	if bots == nil {
-		bots = []map[string]any{}
-	}
-	switch req.Method {
-	case "bots.list", "bots.roster":
-		redactedBots := make([]any, len(bots))
-		for i, b := range bots {
-			redactedBots[i] = redactSensitiveRPCValue(b)
-		}
-		return map[string]any{"bots": redactedBots, "roster": redactedBots}, nil, true
-	case "bots.agentChoices":
-		return map[string]any{"agents": []string{"claude", "codex"}}, nil, true
-	case "bots.chats", "bots.chatTree", "bots.activity", "bots.groups.list", "bots.items.list", "bots.items.owner.list", "bots.tools.list", "bots.work.list", "bots.access.list", "bots.connectors", "bots.composio.apps", "bots.composio.connections", "bots.import.sources", "bots.skillProjects.scan":
-		return map[string]any{"items": []any{}, "chats": []any{}, "groups": []any{}, "tools": []any{}, "connectors": []any{}, "apps": []any{}, "connections": []any{}, "sources": []any{}}, nil, true
-	case "bots.create":
-		var entry map[string]any
-		if json.Unmarshal(req.Params, &entry) != nil {
-			return nil, rpcError("invalid_argument", "Invalid bot payload"), true
-		}
-		uid, _ := orcad.NewUUIDv4()
-		entry["id"] = "bot_" + strings.ReplaceAll(uid, "-", "")[:12]
-		bots = append(bots, entry)
-		if store != nil {
-			b, _ := json.Marshal(map[string]any{"bots": bots})
-			_, _ = store.MutateDomains(ctx, []string{"bots"}, func(_ map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-				return map[string]json.RawMessage{"bots": b}, nil
-			})
-		}
-		return map[string]any{"bot": entry}, nil, true
-	case "bots.delete":
-		var p struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		next := make([]map[string]any, 0, len(bots))
-		for _, b := range bots {
-			if fmt.Sprint(b["id"]) != p.ID {
-				next = append(next, b)
-			}
-		}
-		if store != nil {
-			raw, _ := json.Marshal(map[string]any{"bots": next})
-			_, _ = store.MutateDomains(ctx, []string{"bots"}, func(_ map[string]json.RawMessage) (map[string]json.RawMessage, error) {
-				return map[string]json.RawMessage{"bots": raw}, nil
-			})
-		}
-		return map[string]any{"ok": true, "deleted": true}, nil, true
-	case "bots.offer.lookup", "bots.offer.reservation":
-		return map[string]any{"offer": nil, "reservation": nil}, nil, true
-	case "bots.offer.reserve", "bots.offer.create", "bots.offer.abandon", "bots.offer.settle", "bots.items.owner.mark":
-		return map[string]any{"ok": true}, nil, true
-	default:
-		return nil, rpcError("integration_not_connected", "This bot operation requires a connected bot service"), true
-	}
-}
-
-func (s *runtimeServer) dispatchWebhooksDomain(ctx context.Context, req localrpc.Request) (any, *orcarpc.RPCError, bool) {
-	switch req.Method {
-	case "webhooks.list", "webhooks.calls":
-		return map[string]any{"hooks": []any{}, "webhooks": []any{}, "calls": []any{}}, nil, true
-	case "webhooks.check":
-		return nil, rpcError("integration_not_connected", "Webhook service unavailable on this host"), true
-	default:
-		return nil, rpcError("unsupported_capability", req.Method+" is unavailable on this host"), true
 	}
 }
 

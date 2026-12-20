@@ -619,6 +619,9 @@ func TestAgentHookIsolationPrivacyAndUntrustedOSCFallback(t *testing.T) {
 }
 
 func TestTerminalAgentHandoff(t *testing.T) {
+	// The real ~/.claude and ~/.codex stay untouched while this runs.
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
 	s, ptys, _, wtID := newTestAgentHookEnv(t)
 	ctx := t.Context()
 	if _, err := s.agentHooks.SetEnabled(ctx, true); err != nil {

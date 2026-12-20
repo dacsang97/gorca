@@ -1,0 +1,765 @@
+package shell
+
+import (
+	"context"
+	"errors"
+	"log"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/apprail"
+	"github.com/dacsang97/gorca/internal/ui/bots"
+	"github.com/dacsang97/gorca/internal/ui/chatpane"
+	"github.com/dacsang97/gorca/internal/ui/editorpane"
+	"github.com/dacsang97/gorca/internal/ui/explorer"
+	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/ui"
+)
+
+// The Bots area (P9) talks to orcad over the local socket only: there orcad knows the desktop by
+// the file it runs from, and so takes it as the owner's app. A machine reached over the network
+// has no such connection; its bots are managed on that computer or from a paired phone.
+
+var errBotsNotHere = errors.New("Bots on another computer are managed on that computer, or from your paired phone.")
+
+const (
+	botsCallTimeout    = 20 * time.Second
+	botsConfirmTimeout = 3 * time.Minute // orcad may be waiting on its own confirmation dialog
+	botsMetaEvery      = time.Minute
+	botsMetaOffScreen  = 5 * time.Minute
+)
+
+type botsMeta struct {
+	focusNewBot string
+	roomSeq     uint64
+	editorSeq   uint64
+	enabled     atomic.Bool
+	lastPoll    atomic.Int64
+	polling     atomic.Bool
+	opening     atomic.Bool
+	seq         atomic.Uint64 // numbers each reload in the order started
+	memOrig     string        // MEMORY.md as loaded, to tell what the owner changed
+	editorDoc   *editorpane.DocState
+	drafts      map[botFileKey]botFileDraft
+}
+
+func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
+	cl := a.Client()
+	if cl == nil || cl.Local == nil {
+		return nil, errBotsNotHere
+	}
+	return cl.Local, nil
+}
+
+func (a *App) botsCall(timeout time.Duration, method string, params any, out any) error {
+	local, err := a.botsLocal()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return local.Call(ctx, method, params, out)
+}
+
+// pollBotsMeta keeps the rail's Bots entry current (shown when bots are on; a dot when one needs
+// the owner), off the UI thread. On the Bots screen it reloads everything once a minute; off it,
+// only the sidebar list and its chats, and rarely: the dot then shows what was last loaded. A client with no local
+// connection has nothing to poll.
+func (a *App) pollBotsMeta(onScreen bool) {
+	m := &a.botsMeta
+	if a.Client() == nil {
+		return // not connected yet: ask once it is
+	}
+	if _, err := a.botsLocal(); err != nil {
+		return // bots are managed on the computer orcad runs on
+	}
+	every := botsMetaOffScreen
+	if onScreen {
+		every = botsMetaEvery
+	}
+	if time.Since(time.UnixMilli(m.lastPoll.Load())) < every || !m.polling.CompareAndSwap(false, true) {
+		return
+	}
+	m.lastPoll.Store(time.Now().UnixMilli())
+	go func() {
+		defer m.polling.Store(false)
+		if onScreen {
+			a.refreshBots(false, "")
+		} else {
+			a.refreshBotsList()
+		}
+	}()
+}
+
+// refreshBots reloads the bots and the bots' page data: every bot's, or only bot only's.
+func (a *App) refreshBots(showLoading bool, only string) { a.reloadBots(showLoading, only, true) }
+
+// refreshBotsList reloads sidebar rows without opening settings, memory or tools.
+func (a *App) refreshBotsList() { a.reloadBots(false, "", false) }
+
+func (a *App) reloadBots(showLoading bool, only string, pages bool) {
+	seq := a.botsMeta.seq.Add(1) // taken in the order started: an older answer never overwrites a newer one
+	if showLoading {
+		a.postUI(func() { a.Bots.Loading = true; a.InvalidateViews() })
+	}
+	var list struct {
+		Bots        []map[string]any `json:"bots"`
+		BotsEnabled bool             `json:"botsEnabled"`
+		IsDesktop   *bool            `json:"isDesktop"`
+	}
+	err := a.botsCall(botsCallTimeout, "bots.list", map[string]any{}, &list)
+	if err != nil {
+		if !errors.Is(err, errBotsNotHere) {
+			log.Printf("gorca: bots: %v", err)
+		}
+		a.postUI(func() {
+			if seq <= a.Bots.Applied {
+				return
+			}
+			a.Bots.Loading = false
+			if errors.Is(err, errBotsNotHere) {
+				a.Bots.Unavailable = err.Error()
+			} else {
+				a.Bots.Err = err.Error()
+			}
+			a.InvalidateViews()
+		})
+		return
+	}
+	var rooms struct{ Groups []bots.Group }
+	if list.BotsEnabled {
+		if err := a.botsCall(botsCallTimeout, "bots.groups.list", map[string]any{}, &rooms); err != nil {
+			log.Printf("gorca: loading groups: %v", err)
+		}
+	}
+	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop}
+	var sidebarIDs []string
+	for _, rec := range list.Bots {
+		b := bots.BotFromRecord(rec)
+		r.Bots = append(r.Bots, b)
+		if !pages && list.BotsEnabled && b.Status != "imported" && b.Status != "home_missing" {
+			sidebarIDs = append(sidebarIDs, b.ID)
+		}
+	}
+	if pages && list.BotsEnabled && len(r.Bots) > 0 {
+		r.Details = map[string]*bots.Detail{}
+		for _, b := range r.Bots {
+			if only == "" || only == b.ID {
+				r.Details[b.ID] = a.loadBotPage(b)
+			}
+		}
+		// What is the same for every bot is read once, not once per bot.
+		r.Automations, r.Listener = a.loadBotsShared()
+	}
+	a.postUI(func() {
+		if seq <= a.Bots.Applied {
+			return
+		}
+		a.botsMeta.enabled.Store(list.BotsEnabled)
+		a.Bots.Groups = rooms.Groups
+		a.Bots.Loading, a.Bots.Err, a.Bots.Unavailable = false, "", ""
+		if !list.BotsEnabled {
+			a.Bots.Unavailable = "Bots are disabled for this profile."
+		}
+		a.Bots.Apply(r)
+		a.InvalidateViews()
+	})
+	// Publish the bot list first so a slow chat read never holds up the sidebar.
+	for _, id := range sidebarIDs {
+		if a.botsMeta.seq.Load() != seq {
+			break
+		}
+		if chats, err := a.botChats(id); err == nil {
+			a.postUI(func() {
+				if d := a.Bots.Details[id]; d != nil && a.Bots.Applied == seq {
+					d.Chats = chats
+					a.InvalidateViews()
+				}
+			})
+		}
+	}
+}
+
+func (a *App) botChats(id string) ([]bots.Chat, error) {
+	var out struct{ Chats []bots.Chat }
+	err := a.botsCall(botsCallTimeout, "bots.chats", map[string]any{"botId": id}, &out)
+	return out.Chats, err
+}
+
+// loadBotPage reads what one bot's page holds that is its own.
+func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
+	d := &bots.Detail{}
+	target := map[string]any{"botId": b.ID}
+	var history struct{ Rows []bots.MemoryRow }
+	if a.botsCall(botsCallTimeout, "bots.memory.history", target, &history) == nil {
+		d.Memory = history.Rows
+	}
+	d.Chats, _ = a.botChats(b.ID)
+	var activity struct {
+		UpNext struct{ Items []bots.Suggestion }
+	}
+	if b.LookAroundOn && a.botsCall(botsCallTimeout, "bots.activity", target, &activity) == nil {
+		d.Suggestions = activity.UpNext.Items
+	}
+	var work struct{ Work []bots.Work }
+	if a.botsCall(botsCallTimeout, "bots.work.list", target, &work) == nil {
+		d.Work = work.Work
+	}
+
+	var items struct {
+		Items []bots.Item `json:"items"`
+	}
+	if a.botsCall(botsCallTimeout, "bots.items.owner.list", map[string]any{"botId": b.ID}, &items) == nil {
+		d.Items = items.Items
+	}
+	var tools struct {
+		Own         []bots.Tool `json:"own"`
+		HostMcpNote string      `json:"hostMcpNote"`
+	}
+	if a.botsCall(botsCallTimeout, "bots.tools.list", map[string]any{"botId": b.ID}, &tools) == nil {
+		d.Tools, d.HostMcpNote = tools.Own, tools.HostMcpNote
+	}
+	var hooks struct {
+		Hooks []bots.Hook `json:"hooks"`
+	}
+	if a.botsCall(botsCallTimeout, "webhooks.list", map[string]any{"botId": b.ID}, &hooks) == nil {
+		d.Hooks = hooks.Hooks
+	}
+	return d
+}
+
+// loadBotsShared reads the automations (sorted by bot) and the webhook listener: two calls, however
+// many bots there are.
+func (a *App) loadBotsShared() (map[string][]bots.Automation, *bots.Listener) {
+	var listener *bots.Listener
+	var l bots.Listener
+	if a.botsCall(botsCallTimeout, "webhooks.listener", map[string]any{}, &l) == nil {
+		listener = &l
+	}
+	var autos struct {
+		Automations []map[string]any `json:"automations"`
+	}
+	if a.botsCall(botsCallTimeout, "automation.list", map[string]any{}, &autos) != nil {
+		return nil, listener
+	}
+	return botsAutomationsOf(autos.Automations), listener
+}
+
+// botsAutomationsOf groups automation.list's records by the bot they belong to.
+func botsAutomationsOf(records []map[string]any) map[string][]bots.Automation {
+	out := map[string][]bots.Automation{}
+	for _, au := range records {
+		bot, _ := au["bot"].(map[string]any)
+		id, _ := bot["botId"].(string)
+		if id == "" {
+			continue
+		}
+		aid, _ := au["id"].(string)
+		name, _ := au["name"].(string)
+		pre := ""
+		if pc, ok := au["precheck"].(map[string]any); ok {
+			pre, _ = pc["command"].(string)
+		}
+		enabled, _ := au["enabled"].(bool)
+		next, _ := au["nextRunAt"].(float64)
+		out[id] = append(out[id], bots.Automation{ID: aid, Name: name, Precheck: pre, Enabled: enabled, NextRunAt: int64(next)})
+	}
+	return out
+}
+
+// showBotKey keeps a webhook key on screen for bots.KeyShownFor, then takes it off.
+func (a *App) showBotKey(hookID, key string, fresh bool) {
+	a.Bots.ShowKey(hookID, key, fresh, time.Now())
+	time.AfterFunc(bots.KeyShownFor+time.Second, func() {
+		a.postUI(func() {
+			if a.Bots.ExpireKeys(time.Now()) {
+				a.InvalidateViews()
+			}
+		})
+	})
+}
+
+func (a *App) botsAttention() bool {
+	if a.Bots == nil {
+		return false
+	}
+	for _, b := range a.Bots.Bots {
+		if a.Bots.NeedsYou(b.ID)+a.Bots.PendingTools(b.ID) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// botsDo runs an owner action off the UI thread, then reloads bot's page (every bot's when bot is
+// empty); a failure is a toast.
+func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method string, params any, after func(out map[string]any)) {
+	go func() {
+		var out map[string]any
+		err := a.botsCall(timeout, method, params, &out)
+		a.postUI(func() {
+			if busyKey != "" {
+				delete(a.Bots.Busy, busyKey)
+			}
+			if err != nil {
+				a.Bots.ActionError = err.Error()
+				a.PostToast(what + " failed: " + err.Error())
+			} else if after != nil {
+				after(out)
+			}
+			a.InvalidateViews()
+		})
+		if err == nil {
+			a.refreshBots(false, bot)
+		}
+	}()
+}
+
+func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks {
+	upd := func(b bots.Bot, updates map[string]any) {
+		a.Bots.ActionError = ""
+		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
+	}
+	return bots.Callbacks{
+		LocalActions: a.localBotActions(),
+		Palette:      pal,
+		RailVisible:  railVisible,
+		OnRefresh:    func() { go a.refreshBots(true, "") },
+		OnBack:       func() { a.SetActiveSection(apprail.SectionWorkspaces) },
+		LiveChat: func(ch bots.Chat) bots.Chat {
+			if sess := a.chatSession(ch.ID); sess != nil {
+				if ask, at, working, ok := sess.SidebarActivity(); ok {
+					ch.Status = "idle"
+					if working {
+						ch.Status = "running"
+					}
+					if ask != "" {
+						ch.LastAsk = ask
+					}
+					ch.UpdatedAt = max(ch.UpdatedAt, at)
+				}
+			}
+			return ch
+		},
+		OnSelect: func(id string) {
+			a.botsMeta.editorSeq++
+			a.Bots.ClearKeys()
+			a.Bots.OpenFailure = ""
+			a.Bots.GroupID, a.Bots.ChatID, a.Bots.Confirm, a.Bots.ActionError = "", "", "", ""
+			a.Bots.SelectedID, a.Bots.Editing, a.Bots.Tab = id, "", bots.TabChat
+			a.InvalidateViews()
+		},
+		OnTab: func(tab int) { a.Bots.ClearKeys(); a.Bots.Tab = tab; a.InvalidateViews() },
+		RenderFiles: func(c *ui.Context, b bots.Bot) {
+			cl := a.Client()
+			if b.WorkspaceID == "" || cl == nil || cl.Local == nil {
+				uikit.EmptyState(c, icons.Folder, "Bot folder unavailable", "Reconnect to this computer to browse files.", "", pal, nil)
+				return
+			}
+			panel := ui.Column(c.Key("bot-files-" + b.ID)).Fill()
+			tree := *ui.Local(panel, "bot-home", explorer.NewTreeState)
+			tree.ConfigureWorkspaceScope(cl, b.WorkspaceID, b.Name, "", "")
+			panel.Children(func() {
+				explorer.RenderTree(c, tree, explorer.TreeCallbacks{
+					BrowseOnly: true, Palette: pal, ActiveFile: a.Bots.Editing,
+					OnLoadDir: func(id, dir string, reload bool) { go a.loadTreeDir(tree, id, dir, reload) },
+					OnOpenFile: func(id, file string) {
+						if id == b.WorkspaceID {
+							a.openBotFile(b, file)
+						}
+					},
+				})
+			})
+		},
+		RenderChat: func(c *ui.Context, b bots.Bot) {
+			a.renderBotChat(c, b, pal)
+		},
+		RenderEditor: func(c *ui.Context, b bots.Bot, file string) {
+			a.renderBotEditor(c, b, file, pal)
+		},
+		OnAnswer: func(b bots.Bot, it bots.Item, ask int, option string) {
+			key := ""
+			a.botsDo("Answering", b.ID, key, botsCallTimeout, "bots.items.owner.comment", map[string]any{
+				"botId": b.ID, "item": it.Number, "text": option,
+				"answer": map[string]any{"ask": ask, "option": option}, "questionEvent": it.QuestionEvent,
+			}, nil)
+		},
+		OnApproveTool: func(b bots.Bot, t bots.Tool) {
+			a.botsDo("Approving "+t.Name, b.ID, "approve-"+b.ID+"-"+t.Name, botsConfirmTimeout, "bots.tools.update", map[string]any{"botId": b.ID, "name": t.Name, "approve": true}, nil)
+		},
+		OnRemoveTool: func(b bots.Bot, t bots.Tool) {
+			a.botsDo("Removing "+t.Name, b.ID, "", botsCallTimeout, "bots.tools.remove", map[string]any{"botId": b.ID, "name": t.Name}, nil)
+		},
+		OnRevealKey: func(b bots.Bot, h bots.Hook) {
+			a.botsDo("Showing the key", b.ID, "reveal-"+h.HookID, botsConfirmTimeout, "webhooks.reveal", map[string]any{"hookId": h.HookID}, func(out map[string]any) {
+				if k, _ := out["key"].(string); k != "" {
+					a.showBotKey(h.HookID, k, false)
+				}
+			})
+		},
+		OnNewKey: func(b bots.Bot, h bots.Hook) {
+			a.botsDo("Making a new key", b.ID, "newkey-"+h.HookID, botsConfirmTimeout, "webhooks.secret", map[string]any{"hookId": h.HookID, "generate": true}, func(out map[string]any) {
+				if k, _ := out["secret"].(string); k != "" {
+					a.showBotKey(h.HookID, k, true)
+				}
+			})
+		},
+		OnSetListener: func(bind string) {
+			// allowOtherAddress only says the owner may ask for a non-loopback bind: orcad still
+			// confirms such a bind itself (its own dialog) before it moves the listener.
+			a.botsDo("Moving the listener", "", "listener", botsConfirmTimeout, "webhooks.listener", map[string]any{"bind": strings.TrimSpace(bind), "allowOtherAddress": true, "plainKeys": false}, func(map[string]any) {
+				a.Bots.ListenerDraft = ""
+			})
+		},
+		OnSetPrecheck: func(b bots.Bot, au bots.Automation, command string) {
+			var pre any
+			if strings.TrimSpace(command) != "" {
+				pre = map[string]any{"command": strings.TrimSpace(command), "timeoutSeconds": 30}
+			}
+			a.botsDo("Setting the precheck", b.ID, "precheck-set-"+au.ID, botsConfirmTimeout, "automation.update", map[string]any{"id": au.ID, "updates": map[string]any{"precheck": pre}}, func(map[string]any) {
+				delete(a.Bots.PrecheckDrafts, au.ID)
+			})
+		},
+		OnLookAround: func(b bots.Bot, on bool) {
+			a.botsDo("Look around", b.ID, "", botsCallTimeout, "bots.lookAround.set", map[string]any{"botId": b.ID, "on": on, "off": !on}, nil)
+		},
+		OnRename:      func(b bots.Bot, name string) { upd(b, map[string]any{"name": name}) },
+		OnSetAgent:    func(b bots.Bot, agent string) { upd(b, map[string]any{"agent": agent}) },
+		OnSetPermMode: func(b bots.Bot, mode string) { upd(b, map[string]any{"permissionMode": mode}) },
+		OnPause:       func(b bots.Bot, paused bool) { upd(b, map[string]any{"paused": paused}) },
+		OnItemsStale: func(b bots.Bot, days string) {
+			var v any = days
+			if n, err := strconv.Atoi(days); err == nil {
+				v = n
+			}
+			upd(b, map[string]any{"itemsStale": v})
+		},
+		OnNotification: func(b bots.Bot, key string, on bool) {
+			n := map[string]any{}
+			for k, v := range b.Notifications {
+				n[k] = v
+			}
+			n[key] = on
+			upd(b, map[string]any{"notifications": n})
+		},
+		OnTidyUp: func(b bots.Bot, on bool, every, at string) {
+			upd(b, map[string]any{"tidyUp": map[string]any{"on": on, "every": every, "at": at}})
+		},
+		OnLookOptions: func(b bots.Bot, updates map[string]any) { upd(b, map[string]any{"lookAround": updates}) },
+		OnUpkeepNow: func(b bots.Bot) {
+			a.Bots.Busy["upkeep"] = true
+			a.botsDo("Memory upkeep", b.ID, "upkeep", botsCallTimeout, "bots.tidyUp.now", map[string]any{"botId": b.ID}, func(out map[string]any) {
+				if refused, _ := out["refused"].(string); refused != "" {
+					a.PostToast("Memory upkeep: " + refused)
+				}
+			})
+		},
+		SettingsAgents: func() map[string]bool { return a.chatInventory(a.Client()).runnable },
+		FolderPath:     func(b bots.Bot) string { return a.Store.Snapshot().WorktreeByID[b.WorkspaceID].Path },
+		LoadSkills: func(b bots.Bot, finish func([]string, error)) {
+			cl := a.Client()
+			if cl == nil || cl.Local == nil || b.WorkspaceID == "" {
+				finish(nil, errBotsNotHere)
+				return
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+				defer cancel()
+				entries, err := cl.FilesReadDir(ctx, b.WorkspaceID, "skills")
+				var names []string
+				for _, entry := range entries {
+					if entry.Directory() && !entry.IsSymlink && entry.Name != "." && entry.Name != ".." && !strings.ContainsAny(entry.Name, "/\\") {
+						names = append(names, entry.Name)
+					}
+				}
+				a.postUI(func() {
+					if cl == a.Client() {
+						finish(names, err)
+						a.InvalidateViews()
+					}
+				})
+			}()
+		},
+		OnHostMcp: func(b bots.Bot, on bool) {
+			a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.tools.setHostMcpServers", map[string]any{"botId": b.ID, "on": on}, nil)
+		},
+		OnOpenFile: func(b bots.Bot, file string) { a.openBotFile(b, file) },
+		OnCloseFile: func() {
+			a.botsMeta.editorSeq++
+			a.Bots.Editing = ""
+			a.botsMeta.stashEditor()
+			a.InvalidateViews()
+		},
+	}
+}
+
+// Bot homes still back file and chat operations, but have their own sidebar rows.
+func (a *App) botHomeIDs() map[string]bool {
+	if a.Bots == nil || !a.botsMeta.enabled.Load() {
+		return nil
+	}
+	homes := make(map[string]bool, len(a.Bots.Bots)+len(a.Bots.Groups))
+	for _, b := range a.Bots.Bots {
+		if b.WorkspaceID != "" {
+			homes[b.WorkspaceID] = true
+		}
+	}
+	for _, g := range a.Bots.Groups {
+		if g.FolderWorkspaceID != "" {
+			homes["folder:"+strings.TrimPrefix(g.FolderWorkspaceID, "folder:")] = true
+		}
+	}
+	return homes
+}
+
+// renderBotChat is the bot's Home Chat in the shell's chat pane, opened on first view.
+func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
+	if b.ChatSessionID == "" {
+		if a.Bots.OpenFailure == b.ID {
+			uikit.EmptyState(c, icons.Bot, "Couldn’t open chat", a.Bots.ActionError, "Try again", pal, func() { a.Bots.OpenFailure = "" })
+			return
+		}
+		if a.botsMeta.opening.CompareAndSwap(false, true) {
+			go func() {
+				defer func() { a.postUI(func() { a.botsMeta.opening.Store(false); a.InvalidateViews() }) }()
+				var out map[string]any
+				if err := a.botsCall(botsCallTimeout, "bots.chat.open", map[string]any{"botId": b.ID}, &out); err != nil {
+					a.postUI(func() { a.Bots.OpenFailure = b.ID; a.Bots.ActionError = err.Error(); a.InvalidateViews() })
+					return
+				}
+				a.refreshBots(false, b.ID)
+			}()
+		}
+		uikit.EmptyState(c, icons.LoaderCircle, "Opening chat…", "", "", pal, nil)
+		return
+	}
+	a.ensureChatSession(splittree.Tab{SessionID: b.ChatSessionID, WorktreeID: b.WorkspaceID, Agent: b.Agent}, 0)
+	sess := a.chatSession(b.ChatSessionID)
+	if sess == nil {
+		return
+	}
+	if a.botsMeta.focusNewBot == b.ID && a.Bots.ChatID == "" {
+		sess.FocusComposer()
+		a.botsMeta.focusNewBot = ""
+	}
+	cb := a.chatCallbacks(a.Store.Snapshot(), b.WorkspaceID, pal)
+	cb.BotName, cb.BotPurpose, cb.BotPicture = b.Name, b.Specialty, bots.Picture(b.Avatar)
+	inventory := cb.Agents
+	cb.Agents = func() []orcarpc.RegisteredAgent { return bots.ChatAgents(inventory()) }
+	cb.Context = chatpane.Context{}
+	if a.Bots.AskFor == b.ID && a.Bots.PendingAsk != "" && a.Bots.ChatID == "" {
+		sess.AddDraft(a.Bots.PendingAsk)
+		a.Bots.AskFor, a.Bots.PendingAsk = "", ""
+	}
+	chatpane.Render(c, sess, cb)
+}
+
+type (
+	botFileKey   struct{ workspace, file string }
+	botFileDraft struct {
+		doc    *editorpane.DocState
+		memory string
+	}
+)
+
+// Keep unsaved buffers when the chat takes focus or another file replaces the editor.
+func (m *botsMeta) stashEditor() {
+	if d := m.editorDoc; d.Dirty() {
+		if m.drafts == nil {
+			m.drafts = make(map[botFileKey]botFileDraft)
+		}
+		m.drafts[botFileKey{d.WorktreeID, d.FilePath}] = botFileDraft{d, m.memOrig}
+	}
+	m.editorDoc = nil
+	m.memOrig = ""
+}
+
+func (a *App) showBotFile(doc *editorpane.DocState, memory string) {
+	a.botsMeta.stashEditor()
+	a.botsMeta.editorDoc = doc
+	a.botsMeta.memOrig = memory
+	a.Bots.Editing, a.Bots.Tab = doc.FilePath, bots.TabChat
+	a.InvalidateViews()
+}
+
+// openBotFile loads a file from the selected bot's folder workspace.
+func (a *App) openBotFile(b bots.Bot, file string) {
+	cl := a.Client()
+	if cl == nil || b.WorkspaceID == "" {
+		a.PostToast("This bot's home is not reachable from here")
+		return
+	}
+	a.botsMeta.editorSeq++
+	seq := a.botsMeta.editorSeq
+	key := botFileKey{b.WorkspaceID, file}
+	if d := a.botsMeta.editorDoc; d.Dirty() && d.WorktreeID == b.WorkspaceID && d.FilePath == file {
+		a.Bots.Editing, a.Bots.Tab = file, bots.TabChat
+		a.InvalidateViews()
+		return
+	}
+	if draft, ok := a.botsMeta.drafts[key]; ok {
+		delete(a.botsMeta.drafts, key)
+		if draft.doc.Dirty() {
+			a.showBotFile(draft.doc, draft.memory)
+			return
+		}
+	}
+	go func() {
+		doc := a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
+		a.postUI(func() {
+			if a.Client() != cl || seq != a.botsMeta.editorSeq || a.Bots.SelectedID != b.ID || a.Bots.GroupID != "" || a.Bots.Page != "" {
+				return
+			}
+			if doc == nil {
+				a.PostToast("Opening " + file + " failed")
+				return
+			}
+			var memory string
+			if file == "MEMORY.md" && doc.State.Buffer != nil {
+				memory = doc.FileText()
+			}
+			a.showBotFile(doc, memory)
+		})
+	}()
+}
+
+func (a *App) renderBotEditor(c *ui.Context, b bots.Bot, file string, pal theme.Palette) {
+	doc := a.botsMeta.editorDoc
+	c.SetTheme(pal.UIThemeForCode(a.settings.FontSize))
+	editorpane.Render(c, doc, editorpane.Callbacks{
+		Palette: pal,
+		OnSave: func(d *editorpane.DocState, force bool) {
+			if file == "MEMORY.md" {
+				a.saveBotMemory(b, d)
+				return
+			}
+			go a.saveEditorDoc(d, force)
+		},
+	})
+}
+
+// saveBotMemory saves MEMORY.md through the bot's memory record: each removed line is forgotten,
+// each new line added, so the history holds the owner's change and the bot's turn ends never
+// put back a line the owner took out.
+func (a *App) saveBotMemory(b bots.Bot, d *editorpane.DocState) {
+	saved := d.FileText()
+	removed, added := memoryLineChanges(a.botsMeta.memOrig, saved)
+	if len(removed) == 0 && len(added) == 0 {
+		return
+	}
+	go func() {
+		for _, line := range removed {
+			if err := a.botsCall(botsCallTimeout, "bots.memory.forget", map[string]any{"botId": b.ID, "fact": line}, nil); err != nil {
+				a.PostToast("Removing a memory line failed: " + err.Error())
+				return
+			}
+		}
+		for _, line := range added {
+			if err := a.botsCall(botsCallTimeout, "bots.memory.edit", map[string]any{"botId": b.ID, "text": line}, nil); err != nil {
+				a.PostToast("Adding a memory line failed: " + err.Error())
+				return
+			}
+		}
+		a.postUI(func() {
+			key := botFileKey{d.WorktreeID, d.FilePath}
+			if d.FileText() != saved {
+				if a.botsMeta.editorDoc == d {
+					a.botsMeta.memOrig = saved
+				} else if a.botsMeta.drafts[key].doc == d {
+					a.botsMeta.drafts[key] = botFileDraft{d, saved}
+				}
+				return
+			}
+			d.MarkSaved(d.ExpectedHash, d.ExpectedMtm)
+			if a.botsMeta.drafts[key].doc == d {
+				delete(a.botsMeta.drafts, key)
+			}
+			if a.botsMeta.editorDoc == d && a.Bots.Editing == "MEMORY.md" && a.Bots.SelectedID == b.ID {
+				a.openBotFile(b, "MEMORY.md")
+			}
+		})
+		a.refreshBots(false, b.ID)
+	}()
+}
+
+// memoryLineChanges: the memory lines ("- ..." bullets) taken out of old and put in new.
+func memoryLineChanges(old, next string) (removed, added []string) {
+	lines := func(s string) map[string]int {
+		m := map[string]int{}
+		for _, l := range strings.Split(s, "\n") {
+			if t := strings.TrimSpace(l); strings.HasPrefix(t, "- ") {
+				m[strings.TrimSpace(strings.TrimPrefix(t, "- "))]++
+			}
+		}
+		return m
+	}
+	o, n := lines(old), lines(next)
+	for l, c := range o {
+		for i := n[l]; i < c; i++ {
+			removed = append(removed, l)
+		}
+	}
+	for l, c := range n {
+		for i := o[l]; i < c; i++ {
+			added = append(added, l)
+		}
+	}
+	return removed, added
+}
+
+func (a *App) botsSectionEntered() {
+	if a.Bots.GroupID != "" {
+		a.openBotRoom(a.Bots.GroupID, a.Bots.ThreadID, 0)
+	}
+	if a.Client() != nil {
+		go a.refreshBots(true, "")
+	}
+}
+
+// botsSectionLeft: what was shown once is not kept when the owner goes elsewhere.
+func (a *App) botsSectionLeft() {
+	a.botsMeta.roomSeq++
+	a.Bots.ClearKeys()
+}
+
+// The terminal inventory includes CLIs without a bot driver. Chat availability
+// also accounts for custom agent commands configured on this host.
+func (a *App) renderNewBot(c *ui.Context, p theme.Palette) {
+	cb := a.botsCallbacks(p, false)
+	cl, inventory := a.installedAgentInventory("")
+	chat := a.chatInventory(cl)
+	cb.ScanningAgents = inventory.loading || chat.loading || a.Bots.Busy["rescan"]
+	cb.ScanFailed = inventory.failed || (!chat.checked.IsZero() && len(chat.agents) == 0)
+	cb.OtherAgents = bots.OtherInstalledAgents(inventory.agents)
+	if cl != nil && cl.Local != nil {
+		cb.OnRescan = func() {
+			a.Bots.Busy["rescan"] = true
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), agentRescanTimeout)
+				defer cancel()
+				err := cl.RefreshAgents(ctx)
+				a.postUI(func() {
+					delete(a.Bots.Busy, "rescan")
+					if a.Client() != cl {
+						return
+					}
+					if err != nil {
+						a.PostToast("Agent scan failed: " + err.Error())
+					}
+					a.mu.Lock()
+					delete(a.launcher.inventory, "")
+					a.launcher.chat = chatAgentInventory{}
+					a.mu.Unlock()
+					a.InvalidateViews()
+				})
+			}()
+		}
+	}
+	bots.RenderNewBot(c, a.Bots, cb, chat.runnable)
+}

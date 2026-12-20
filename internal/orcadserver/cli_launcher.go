@@ -29,6 +29,7 @@ var inheritedIdentityExactVars = []string{
 	"GORCA_ENVIRONMENT", "GORCA_PAIRING_CODE", "GORCA_REMOTE_PAIRING", "GORCA_TERMINAL_HANDLE", "GORCA_WORKTREE_ID", "GORCA_PANE_KEY", "GORCA_AGENT_SESSION_ID", "GORCA_AGENT_SESSION_TOOL_TOKEN",
 	"GORCA_RUNTIME_SOURCE_ID", "GORCA_RUNTIME_SOURCE_PROFILE_PATH", "GORCA_RUNTIME_SOURCE_INCARNATION",
 	"ORCA_TERMINAL_HANDLE",
+	"ORCA_TERMINAL_TOKEN",
 	"ORCA_PANE_KEY",
 	"ORCA_TAB_ID",
 	"ORCA_WORKTREE_ID",
@@ -423,6 +424,10 @@ type ChildEnvParams struct {
 	StructuredSession bool
 	AgentSessionID    string
 	SpawnToken        string
+	// ToolToken is the session's own tool token (ORCA_AGENT_SESSION_TOOL_TOKEN): what its orca CLI
+	// calls carry so orcad knows which chat asks. Given here, never through ExtraEnv (which drops
+	// every inherited Orca identity variable, this one included).
+	ToolToken         string
 	ShellOverride     string
 	Command           string
 	HookAuth          string
@@ -486,6 +491,9 @@ func BuildChildProcessEnv(p ChildEnvParams) (map[string]string, []string) {
 		}
 		if p.SpawnToken != "" {
 			env["ORCA_AGENT_SESSION_SPAWN_TOKEN"] = p.SpawnToken
+		}
+		if p.ToolToken != "" {
+			env["ORCA_AGENT_SESSION_TOOL_TOKEN"] = p.ToolToken
 		}
 		env["ORCA_ENVIRONMENT"] = ""
 		env["ORCA_PAIRING_CODE"] = ""

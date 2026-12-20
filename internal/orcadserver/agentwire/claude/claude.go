@@ -31,6 +31,8 @@ type driver struct {
 
 // state is everything the driver knows, as State and Restore carry it.
 type state struct {
+	BotMode string
+	Bot     bool
 	// FullAccess and AddDirs are fixed by the command line of the process.
 	FullAccess bool     `json:"fullAccess,omitempty"`
 	AddDirs    []string `json:"addDirs,omitempty"`
@@ -152,6 +154,8 @@ func (d *driver) Start(o agentwire.Options) []string {
 
 // launched records the options the process runs with.
 func (d *driver) launched(o agentwire.Options) {
+	d.s.BotMode = o.BotMode
+	d.s.Bot = o.BotMode != ""
 	d.s.FullAccess = o.Permission == agentwire.PermissionFullAccess
 	d.s.AddDirs = slices.Clone(o.AddDirs)
 	d.s.Model = o.Model
@@ -247,6 +251,9 @@ func (d *driver) Interrupt() []string {
 }
 
 func (d *driver) Stale(o agentwire.Options) bool {
+	if d.s.BotMode != o.BotMode {
+		return true
+	}
 	return (o.Permission == agentwire.PermissionFullAccess) != d.s.FullAccess ||
 		!slices.Equal(o.AddDirs, d.s.AddDirs)
 }

@@ -46,6 +46,7 @@ type Callbacks struct {
 	ContinueInChat func(splittree.Tab) func()
 	Trailing       func()
 	OnSelect       func(paneID string, idx int)
+	CanClose       func(splittree.Tab) bool
 	OnClose        func(paneID string, idx int)
 	OnReorder      func(paneID string, fromIdx, toIdx int)
 }
@@ -183,6 +184,10 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 									cb.OnSelect(leaf.PaneID, i)
 								}
 
+								if cb.CanClose != nil && !cb.CanClose(tab) {
+									ui.Box(c).Width(8)
+									return
+								}
 								// A tab is a leaf in MyGo's accessibility tree. Its Close
 								// button stays discoverable as a sibling even when its ink is hidden,
 								// while painting only a concentric 16×16 inner hover pill.

@@ -179,23 +179,25 @@ func workerWorktreeName(name, title string) string {
 }
 
 type workerStartParams struct {
-	Spec           string `json:"spec"`
-	Prompt         string `json:"prompt"`
-	TaskTitle      string `json:"taskTitle"`
-	DisplayName    string `json:"displayName"`
-	Task           string `json:"task"`
-	TaskID         string `json:"taskId"`
-	Run            string `json:"run"`
-	Worktree       string `json:"worktree"`
-	Repo           string `json:"repo"`
-	Name           string `json:"name"`
-	BaseBranch     string `json:"baseBranch"`
-	Agent          string `json:"agent"`
-	Model          string `json:"model"`
-	KeepOpen       bool   `json:"keepOpen"`
-	CallerTerminal string `json:"callerTerminal"`
-	CallerWorktree string `json:"callerWorktree"`
-	On             string `json:"on"`
+	Spec            string `json:"spec"`
+	Prompt          string `json:"prompt"`
+	TaskTitle       string `json:"taskTitle"`
+	DisplayName     string `json:"displayName"`
+	Task            string `json:"task"`
+	TaskID          string `json:"taskId"`
+	Run             string `json:"run"`
+	Worktree        string `json:"worktree"`
+	Repo            string `json:"repo"`
+	Name            string `json:"name"`
+	BaseBranch      string `json:"baseBranch"`
+	Agent           string `json:"agent"`
+	Model           string `json:"model"`
+	KeepOpen        bool   `json:"keepOpen"`
+	CallerTerminal  string `json:"callerTerminal"`
+	CallerWorktree  string `json:"callerWorktree"`
+	On              string `json:"on"`
+	CallerToolToken string `json:"callerToolToken"`
+	Item            string `json:"item"`
 }
 
 // resolveWorkerWorktree picks the workspace a worker runs in, creating a Git
@@ -276,6 +278,34 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	now := time.Now().UnixMilli()
 	workerID, dispatchID := newOrchID("wrk"), newOrchID("dsp")
 	coordinator := strings.TrimSpace(p.CallerTerminal)
+	callerSession := s.sessionOfToolToken(p.CallerToolToken)
+	if callerSession != "" {
+		// Started from a bot's chat: the worker's reports wake that chat.
+		coordinator = sessionMailbox(callerSession)
+	}
+	itemBot := ""
+	if item := strings.TrimSpace(p.Item); item != "" {
+		// --item: the calling bot's own item, checked before anything starts.
+		if itemBot = s.botOfChat(callerSession); itemBot == "" {
+			return nil, rpcError("forbidden", "--item is for a bot's own items, from its chat")
+		}
+		if _, err := s.botItemRoute(ctx, itemBot, item); err != nil {
+			return nil, botsRPCError(err)
+		}
+	}
+	// From a bot's chat, the work row is written first (starting), before the dispatch exists,
+	// and closed if the start fails; a crash in between is reconciled (bots_work.go).
+	workStarted := false
+	if workBot := s.botOfChat(callerSession); workBot != "" {
+		if err := s.recordBotWorkStarting(ctx, workBot, callerSession, dispatchID); err != nil {
+			return nil, botsRPCError(err)
+		}
+		defer func() {
+			if !workStarted {
+				s.closeBotWork(context.Background(), dispatchID, "start_failed")
+			}
+		}()
+	}
 
 	h.mu.Lock()
 	runID := firstNonempty(p.Run, h.state.CurrentRunID)
@@ -344,6 +374,15 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	if coordinator == "" {
 		receipt["note"] = "This shell is not a GOrca terminal, so nothing can wake you: read results with `" + s.cliCommandName() + " orchestration check`."
 	}
+	workStarted = true
+	s.markBotWorkRunning(ctx, dispatchID, taskID)
+	if itemBot != "" {
+		if err := s.linkWorkerToItem(ctx, itemBot, callerSession, strings.TrimSpace(p.Item), dispatchID); err != nil {
+			receipt["itemWarning"] = "The worker started, but linking it to the item failed: " + err.Error()
+		} else {
+			receipt["item"] = strings.TrimSpace(p.Item)
+		}
+	}
 	return receipt, nil
 }
 
@@ -353,6 +392,24 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 	var p orchSendParams
 	if json.Unmarshal(raw, &p) != nil {
 		return nil, rpcError("invalid_argument", "Invalid message parameters")
+	}
+	// A structured session (a bot's chat) is known by its tool token: it sends as its own mailbox.
+	callerMailbox := ""
+	if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
+		callerMailbox = sessionMailbox(sid)
+		p.From = callerMailbox
+	}
+	p.VerifiedTerminal = s.verifiedTerminal(ctx, p.CallerTerminal, p.CallerTerminalToken)
+	if to := strings.TrimSpace(p.To); callerMailbox != "" && (strings.HasPrefix(to, "dispatch:") || strings.HasPrefix(to, "term_")) {
+		if rpcErr := s.botMayMessageWorker(strings.TrimPrefix(callerMailbox, botMailboxPrefix), strings.TrimSpace(p.To)); rpcErr != nil {
+			return nil, rpcErr
+		}
+	}
+	if rpcErr := s.prepareBotMail(ctx, method, &p, callerMailbox); rpcErr != nil {
+		return nil, rpcErr
+	}
+	if p.ItemRecorded {
+		return map[string]any{"recorded": true, "item": p.ItemNumber, "next": "Recorded on the item; nothing wakes the bot for it."}, nil
 	}
 	var live map[string]terminalView
 	if method == "orchestration.reply" {
@@ -369,6 +426,18 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 		return nil, rpcErr
 	}
 
+	if strings.HasPrefix(msg.To, botMailboxPrefix) && msg.BotID == "" {
+		// Mail into a bot's chat (a reply, a worker's report) is delivered as a turn.
+		if botID := s.botOfChat(strings.TrimPrefix(msg.To, botMailboxPrefix)); botID != "" {
+			h.mu.Lock()
+			if cur := h.messageLocked(msg.ID); cur != nil {
+				cur.BotID = botID
+			}
+			h.saveLocked()
+			h.mu.Unlock()
+			msg.BotID = botID
+		}
+	}
 	receipt := map[string]any{"messageId": msg.ID, "message": msg, "to": msg.To}
 	delivery, hold := s.deliverMail(ctx, msg, live)
 	receipt["delivery"] = delivery
@@ -413,6 +482,25 @@ type orchSendParams struct {
 	ReportPath     string `json:"reportPath"`
 	Interrupt      bool   `json:"interrupt"`
 	CallerTerminal string `json:"callerTerminal"`
+	// Bot mail: --chat new|<id>|home and --item (with Items); the caller's tool token proves which
+	// chat sends it. BotID is set by the runtime once bot:<name> resolves.
+	Chat            string `json:"chat"`
+	Item            string `json:"item"`
+	CallerToolToken string `json:"callerToolToken"`
+	// CallerTerminalToken proves CallerTerminal (terminal_token.go); VerifiedTerminal is set
+	// by the runtime only when it does.
+	CallerTerminalToken string `json:"callerTerminalToken"`
+	VerifiedTerminal    string `json:"-"`
+	// ItemNumber: the bot item this mail is about; ItemRecorded: a status kept on the item.
+	ItemNumber   int64  `json:"-"`
+	ItemRecorded bool   `json:"-"`
+	BotID        string `json:"-"`
+	// SenderVerified: Orca, not the caller, established who sent it (a tool token, or the
+	// terminal of a worker this bot started).
+	SenderVerified bool `json:"-"`
+	// SenderTrusted: a sender the bot's final answer may go back to (a chat proven by its tool
+	// token, or a worker this bot started, proven by its terminal token).
+	SenderTrusted bool `json:"-"`
 }
 
 // recordMessageLocked routes and stores one message. For worker_done it also
@@ -480,6 +568,14 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		case w.Status != "running" && w.Status != "exited": // A late report still settles its Task.
 			return orchMessage{}, nil, rpcError("already_reported", "Dispatch "+w.DispatchID+" already finished ("+w.Status+")")
 		}
+		if strings.HasPrefix(to, botMailboxPrefix) {
+			// A report into a bot's chat must come from that worker's own terminal, proven by its
+			// terminal token; a handle or --from naming it proves nothing. Checked before anything changes.
+			if p.VerifiedTerminal == "" || p.VerifiedTerminal != w.TerminalHandle {
+				return orchMessage{}, nil, rpcError("forbidden", "worker_done to a bot must come from the worker's own terminal")
+			}
+			from, p.SenderVerified, p.SenderTrusted = p.VerifiedTerminal, true, true
+		}
 		outcome := firstNonempty(strings.TrimSpace(p.Outcome), "succeeded")
 		if outcome != "succeeded" && outcome != "failed" {
 			return orchMessage{}, nil, rpcError("invalid_argument", "--outcome must be succeeded or failed")
@@ -503,6 +599,10 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 		ID: newOrchID("msg"), RunID: h.state.CurrentRunID, From: from, To: to, Type: typ,
 		Subject: p.Subject, Body: body, ReplyTo: replyTo, TaskID: p.TaskID, DispatchID: p.DispatchID,
 		Outcome: p.Outcome, ReportPath: p.ReportPath, FilesModified: p.FilesModified, Interrupt: p.Interrupt, CreatedAt: now,
+		BotID: p.BotID, SenderVerified: p.SenderVerified, SenderTrusted: p.SenderTrusted, ItemNumber: p.ItemNumber,
+	}
+	if msg.BotID == "" && strings.HasPrefix(to, botMailboxPrefix) {
+		msg.BotID = h.botOfMailboxLocked(to)
 	}
 	h.state.Messages = append(h.state.Messages, msg)
 	return *msg, settled, nil
@@ -546,15 +646,26 @@ func (s *runtimeServer) closeWorkerLater(w orchWorker) {
 func (s *runtimeServer) orchestrationCheck(method string, raw json.RawMessage) (any, *orcarpc.RPCError) {
 	h := s.orchestration
 	var p struct {
-		Terminal       string `json:"terminal"`
-		For            string `json:"for"`
-		To             string `json:"to"`
-		Peek           bool   `json:"peek"`
-		All            bool   `json:"all"`
-		Limit          int    `json:"limit"`
-		CallerTerminal string `json:"callerTerminal"`
+		Terminal        string `json:"terminal"`
+		For             string `json:"for"`
+		To              string `json:"to"`
+		Peek            bool   `json:"peek"`
+		All             bool   `json:"all"`
+		Limit           int    `json:"limit"`
+		CallerTerminal  string `json:"callerTerminal"`
+		CallerToolToken string `json:"callerToolToken"`
 	}
 	_ = json.Unmarshal(raw, &p)
+	if sid := s.sessionOfToolToken(p.CallerToolToken); sid != "" {
+		own := sessionMailbox(sid)
+		// A bot chat reads only its own mail.
+		for _, asked := range []string{p.Terminal, p.For, p.To} {
+			if a := strings.TrimSpace(asked); a != "" && a != own {
+				return nil, rpcError("forbidden", "A bot chat reads only its own mail")
+			}
+		}
+		p.Terminal, p.For, p.To, p.CallerTerminal = "", "", "", own
+	}
 	mailbox := firstNonempty(strings.TrimSpace(p.Terminal), strings.TrimSpace(p.For), strings.TrimSpace(p.To), strings.TrimSpace(p.CallerTerminal), coordinatorMailbox)
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -659,4 +770,36 @@ func (s *runtimeServer) launchCreatedWorktreeAgent(ctx context.Context, raw json
 	}
 	item, _ := out.(map[string]any)["tab"].(orcarpc.SessionTabItem)
 	return map[string]any{"agent": agent, "terminal": item.Terminal, "tabId": item.ID}, nil
+}
+
+// botMayMessageWorker: a bot's chat messages a worker, by dispatch or by its terminal, only if one
+// of that bot's chats started it (the worker reports to it), so one bot can't steer another's
+// workers, or a worker the owner started. A terminal that is no worker's is refused too.
+func (s *runtimeServer) botMayMessageWorker(callerSession, to string) *orcarpc.RPCError {
+	callerBot := s.botOfChat(callerSession)
+	if callerBot == "" {
+		return nil // not a bot's chat
+	}
+	h := s.orchestration
+	h.mu.Lock()
+	w := h.workerLocked(to)
+	coordinator := ""
+	if w != nil {
+		coordinator = w.CoordinatorTerminal
+	}
+	h.mu.Unlock()
+	if w == nil {
+		if strings.HasPrefix(to, "dispatch:") {
+			return nil // no such dispatch: the send reports it
+		}
+		return rpcError("forbidden", "A bot messages workers, not other terminals")
+	}
+	owner := ""
+	if sid, ok := strings.CutPrefix(coordinator, botMailboxPrefix); ok {
+		owner = s.botOfChat(sid)
+	}
+	if owner != callerBot {
+		return rpcError("forbidden", "A bot messages only workers its own chats started")
+	}
+	return nil
 }

@@ -61,6 +61,8 @@ jobs:
             go build -tags=mygo_nowebview -o /dev/null ./cmd/gorca-desktop
           fi
           go build -tags="$ORCAD_DIET_TAGS" -ldflags="-s -w" -o /dev/null ./cmd/gorcad
+          # The release orcad (what ships) differs from the development one: its desktop rules too.
+          go build -tags="gorcarelease,$ORCAD_DIET_TAGS" -ldflags="-s -w -X github.com/dacsang97/gorca/internal/orcadserver.expectedDesktopDigest=$(printf '0%.0s' $(seq 64))" -o /dev/null ./cmd/gorcad
           go build -ldflags="-s -w" -o /dev/null ./cmd/gorca
 
       - name: Build scripts & validate packaging scripts syntax
@@ -68,6 +70,7 @@ jobs:
         run: |
           go build -o /dev/null ./scripts/stage-native-orcad.go
           go build -o /dev/null ./scripts/verify-packaged-bundle.go
+          go build -o /dev/null ./scripts/desktop-digest.go
           go build -o /dev/null ./scripts/dev-mygo.go
           bash -n scripts/package-macos.sh
           pwsh -NoProfile -Command '$e = $null; [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path scripts/package-windows.ps1), [ref]$null, [ref]$e) | Out-Null; if ($e) { $e; exit 1 }'
@@ -108,6 +111,11 @@ jobs:
           GORCA_REQUIRE_TARGET_GATE: ${{ matrix.os == 'windows-latest' && '1' || '' }}
         run: go test -count=1 -tags=mygo_nowebview ./cmd/... ./internal/... ./tests/e2e/...
 
+      - name: Run the desktop and owner-confirmation tests as the release build
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: go test -count=1 -tags=gorcarelease,mygo_nowebview -run 'TestTheDesktop|TestAReleaseTakes|TestTheBundleStamp|TestATampered|TestSensitiveActions|TestPairingAsks|TestCommandToolsFromTheDesktop|TestOwnerConfirmations|TestAPrecheckFromTheDesktop|TestRootOwned|TestOnlyAPhoneOrTheDesktop' ./internal/orcadserver/
       - name: Exercise native terminal sleep, restart and wake
         if: runner.os == 'macOS'
         env:

@@ -1546,11 +1546,15 @@ func (s *runtimeServer) delegatedMobileDirectEndpoint(ctx context.Context) (endp
 		if bind == "" || bind == "127.0.0.1" || bind == "::1" || bind == "localhost" {
 			return "", false
 		}
-	} else if strings.Contains(s.advEndpoint, "127.0.0.1") || strings.Contains(s.advEndpoint, "localhost") {
+	}
+	s.metaMu.Lock()
+	adv := s.advEndpoint
+	s.metaMu.Unlock()
+	if s.dynListener == nil && (strings.Contains(adv, "127.0.0.1") || strings.Contains(adv, "localhost")) {
 		return "", false
 	}
-	if s.advEndpoint == "" || strings.Contains(s.advEndpoint, "127.0.0.1") || strings.Contains(s.advEndpoint, "[::1]") {
+	if adv == "" || strings.Contains(adv, "127.0.0.1") || strings.Contains(adv, "[::1]") {
 		return "", false
 	}
-	return s.advEndpoint, false
+	return adv, false
 }

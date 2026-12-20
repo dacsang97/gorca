@@ -301,15 +301,19 @@ func (w *explorerWatch) sync(a *App, client *orcarpc.Client, worktreeID string) 
 }
 
 func (a *App) loadExplorerDir(wtID, dirPath string, reload bool) {
+	a.loadTreeDir(a.Explorer, wtID, dirPath, reload)
+}
+
+func (a *App) loadTreeDir(tree *explorer.TreeState, wtID, dirPath string, reload bool) {
 	cl := a.Client()
-	if cl == nil || wtID == "" || a.Explorer == nil || a.Explorer.CurrentWorktreeID() != wtID {
+	if cl == nil || wtID == "" || tree == nil || tree.CurrentWorktreeID() != wtID {
 		return
 	}
-	a.Explorer.LoadDirectory(wtID, dirPath, reload, func() ([]orcarpc.DirEntry, error) {
+	tree.LoadDirectory(wtID, dirPath, reload, func() ([]orcarpc.DirEntry, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		entries, err := cl.FilesReadDir(ctx, wtID, dirPath)
-		if a.Client() != cl || a.Explorer.CurrentWorktreeID() != wtID {
+		if a.Client() != cl || tree.CurrentWorktreeID() != wtID {
 			return nil, context.Canceled
 		}
 		return entries, err

@@ -194,6 +194,8 @@ func (s *State) CloseNewSpace() {
 }
 
 type Callbacks struct {
+	RenderBots           func(*ui.Context)
+	BotHomes             map[string]bool
 	Palette              theme.Palette
 	TerminalTitle        func(handle string) string
 	MachineTerminalTitle func(machineID, handle, provider string) string
@@ -325,6 +327,9 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, _ *float32, collapsed 
 			c.Key("activity")
 			renderAgentsSection(c, s, s.activitySnapshot(snap, cb), cb)
 		} else {
+			if cb.RenderBots != nil {
+				cb.RenderBots(c)
+			}
 			c.Key("projects")
 			renderProjectsSection(c, s, snap, cb, len(s.MachineScope) > 0)
 		}

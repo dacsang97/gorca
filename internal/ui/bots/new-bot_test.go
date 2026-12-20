@@ -1,0 +1,161 @@
+package bots
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/dacsang97/gorca/internal/bottemplates"
+	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo/ui"
+)
+
+func TestNewBotKeyboardAndPicture(t *testing.T) {
+	s := NewState()
+	s.SetBots([]Bot{{ID: "old", Name: "Scout", Avatar: "mascot:A1"}})
+	s.StartNewBot()
+	var requests []NewBotRequest
+	cb := Callbacks{Palette: theme.Dark, LocalActions: LocalActions{OnCreate: func(r NewBotRequest) { requests = append(requests, r) }}}
+	tt := ui.NewTester(func(c *ui.Context) { RenderNewBot(c, s, cb, map[string]bool{"codex": true}) }, 780, 620)
+	tt.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	tt.Type("scout")
+	tt.Frame()
+	click("Create")
+	if len(requests) != 0 || !tt.HasText("A bot already uses this name.") {
+		t.Fatal(tt.Texts(), s.NewBot.Name)
+	}
+	s.NewBot.Name = "Tess"
+	click("Identity")
+	tt.Type("Check diffs")
+	tt.Key(0, ui.KeyEnter)
+	tt.Type("Ask first")
+	tt.Frame()
+	click("Change picture")
+	click("Mascot K2")
+	click("Color #45B7A5")
+	click("Done")
+	click("Plan")
+	tt.Key(ui.Cmd, ui.KeyEnter)
+	tt.Frame()
+	if len(requests) != 1 {
+		t.Fatalf("got %v, %v", requests, tt.Texts())
+	}
+	r := requests[0]
+	if r.Agent != "codex" || r.Avatar != "mascot:K2" || r.Mode != "plan" || r.Purpose != "Check diffs\nAsk first" || r.Name != "Tess" || r.Color != "#45B7A5" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestNewBotTemplateAndCancel(t *testing.T) {
+	s := NewState()
+	s.StartNewBot()
+	tt := ui.NewTester(func(c *ui.Context) { RenderNewBot(c, s, Callbacks{Palette: theme.Light}, nil) }, 720, 580)
+	tt.Frame()
+	for _, label := range []string{"Template", "Pull request review", "Use template"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if s.NewBot.Template == nil || s.NewBot.Purpose.String() == "" {
+		t.Fatal(tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if s.NewBot != nil {
+		t.Fatal("escape kept draft open")
+	}
+	s.StartNewBot()
+	if s.NewBot.Name != "" || s.NewBot.Template != nil {
+		t.Fatal("stale draft")
+	}
+	s.NewBot.Name = strings.Repeat("界", 64)
+	s.NewBot.Purpose.Set(strings.Repeat("界", 1000))
+	if _, problem := s.NewBot.request(nil); problem != "" {
+		t.Fatal(problem)
+	}
+	s.NewBot.Purpose.Set(strings.Repeat("界", 1001))
+	if _, problem := s.NewBot.request(nil); problem == "" {
+		t.Fatal("long identity accepted")
+	}
+}
+
+func TestLocalTemplateChoices(t *testing.T) {
+	seen := map[string]bool{}
+	for _, category := range templateCategories {
+		browser := templateBrowser{category: category}
+		rows := browser.matches()
+		if len(rows) == 0 {
+			t.Fatal(category)
+		}
+		for _, tmpl := range rows {
+			d := NewBotDraft{}
+			d.useTemplate(tmpl)
+			req, problem := d.request(nil)
+			if problem != "" || req.Params()["templateId"] != tmpl.ID || Picture(req.Avatar) == nil || seen[tmpl.ID] || len(req.Schedules) != len(tmpl.Schedules) {
+				t.Fatal(tmpl.ID, problem)
+			}
+			seen[tmpl.ID] = true
+		}
+	}
+	if len(seen) != 24 || len(seen) != len(bottemplates.Catalog) {
+		t.Fatal(len(seen))
+	}
+	b := templateBrowser{query: "  EMAIL digest "}
+	if got := b.matches(); len(got) != 1 || got[0].ID != "email-digest" {
+		t.Fatal(got)
+	}
+	d := NewBotDraft{}
+	d.useTemplate(bottemplates.Find("email-digest"))
+	d.WithSchedules[0] = false
+	r, _ := d.request(nil)
+	if len(r.Schedules) != 1 || r.Schedules[0].RRule != "0 14 * * 1-5" {
+		t.Fatal(r)
+	}
+	d.useTemplate(bottemplates.Find("pr-review"))
+	d.WithSkill = false
+	r, _ = d.request(nil)
+	if r.Params()["omitSkill"] != true || len(r.Schedules) != 0 {
+		t.Fatal(r)
+	}
+}
+
+func TestNewBotInventoryAndRescan(t *testing.T) {
+	inventory := []orcarpc.InstalledAgent{{ID: "claude"}, {ID: "codex"}, {ID: "gemini"}, {ID: "opencode"}, {ID: "amp"}, {ID: "omp"}, {ID: "antigravity"}}
+	others := OtherInstalledAgents(inventory)
+	if strings.Join(others, ",") != "Gemini CLI,OpenCode,Amp,Antigravity" {
+		t.Fatal(others)
+	}
+	s := NewState()
+	s.StartNewBot()
+	scans := 0
+	cb := Callbacks{Palette: theme.Dark, OtherAgents: others, OnRescan: func() { scans++ }}
+	tt := ui.NewTester(func(c *ui.Context) { RenderNewBot(c, s, cb, map[string]bool{"omp": true}) }, 780, 650)
+	tt.Frame()
+	if agents[s.NewBot.Agent] != "omp" {
+		t.Fatal(s.NewBot.Agent)
+	}
+	if err := tt.Click("Rescan agents"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if scans != 1 {
+		t.Fatal(scans)
+	}
+}
+
+func TestChatAgentsKeepsHostOrderAndAvailability(t *testing.T) {
+	installed := false
+	host := []orcarpc.RegisteredAgent{{Agent: "codex"}, {Agent: "pi"}, {Agent: "omp"}, {Agent: "claude", Available: &installed}}
+	got := ChatAgents(host)
+	if len(got) != 3 || got[0].Key() != "codex" || got[1].Key() != "omp" || got[2].Key() != "claude" || got[2].Runnable() || host[1].Key() != "pi" {
+		t.Fatalf("bot picker changed host inventory or lost status: %+v", got)
+	}
+}

@@ -17,6 +17,9 @@ func (d *driver) notification(method string, p obj) ([]agentwire.Event, []string
 	if id := p.str("threadId"); id != "" && d.s.ThreadID != "" && id != d.s.ThreadID {
 		return nil, nil
 	}
+	if method == "thread/compacted" && d.s.Opts.BotMode != "" {
+		return []agentwire.Event{{Kind: agentwire.ContextCompacted}}, nil
+	}
 	t := d.s.Turn
 	if t == nil {
 		return nil, nil

@@ -46,6 +46,13 @@ func (d *driver) Apply(line []byte) ([]agentwire.Event, []string) {
 	}
 	switch f.str("type") {
 	case "system":
+		if f.str("subtype") == "compact_boundary" {
+			return []agentwire.Event{{Kind: agentwire.ContextCompacted}}, nil
+		}
+		if f.str("subtype") == "task_notification" && len(d.s.Turns) == 0 && d.s.Bot {
+			d.s.Turns = append(d.s.Turns, &turn{MessageID: f.str("task_id")})
+			return []agentwire.Event{{Kind: agentwire.BackgroundStarted}}, nil
+		}
 		return d.applySystem(f)
 	case "stream_event":
 		return d.applyStream(f), nil
@@ -546,6 +553,9 @@ func (d *driver) applyResult(f frame) ([]agentwire.Event, []string) {
 		ended.Error = resultFailure(f, t)
 	}
 	events, out := d.closeRun(ended.Outcome != agentwire.Completed)
+	if d.s.Bot && ended.Outcome == agentwire.Completed {
+		ended.Text = f.str("result")
+	}
 	return append(events, ended), out
 }
 

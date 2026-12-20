@@ -109,6 +109,7 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		}
 		if stable, actErr := activateRuntimeImage(dir, image, bundle.RuntimeImageSHA256); actErr == nil {
 			image = stable
+			recordDesktopSource(image)
 		}
 		cliImage := image
 		if bundle.CLIImageSHA256 != "" && origCLI != "" && origCLI != origOrcad {

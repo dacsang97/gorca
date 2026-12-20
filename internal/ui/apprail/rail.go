@@ -14,6 +14,7 @@ const (
 	RailWidth          = float32(40)
 	SectionWorkspaces  = "workspaces"
 	SectionAutomations = "automations"
+	SectionBots        = "bots"
 	SectionSettings    = "settings"
 )
 
@@ -29,6 +30,8 @@ type Props struct {
 	OnSelectAutomations               func()
 	OnOpenPairing                     func()
 	OnOpenSettings                    func()
+	ShowBots, BotsAttention           bool
+	OnSelectBots                      func()
 }
 
 // HandleWorkspacesClick computes the next section and `SidebarCollapsed` state when the user clicks
@@ -117,6 +120,24 @@ func Render(c *ui.Context, props Props) {
 					}
 					if uikit.ActionIcon(c.Key("rail-automations"), icons.RailCalendarClock, p, autoProps).Clicked() && props.OnSelectAutomations != nil {
 						props.OnSelectAutomations()
+					}
+
+					if props.ShowBots {
+						botProps := uikit.ActionIconProps{
+							BoxSize:      theme.ControlMD,
+							GlyphSize:    15,
+							Title:        "Bots",
+							Tooltip:      "Bots",
+							TooltipRight: true,
+							Active:       active == SectionBots,
+						}
+						if props.BotsAttention {
+							botProps.Dot = p.Warning
+							botProps.Tooltip = "Bots · A bot needs you"
+						}
+						if uikit.ActionIcon(c.Key("rail-bots"), icons.Bot, p, botProps).Clicked() && props.OnSelectBots != nil {
+							props.OnSelectBots()
+						}
 					}
 				})
 

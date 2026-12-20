@@ -70,6 +70,10 @@ func (svc *AutomationService) reconcileStrandedRuns(ctx context.Context, profile
 			continue
 		}
 		auto := autoByID[run.AutomationID]
+		if auto.isBotAutomation() {
+			svc.reconcileStrandedBotRun(ctx, store, profileID, auto, run)
+			continue
+		}
 		if run.Status == "pending" {
 			svc.finishRecoveredRun(ctx, profileID, auto, strandedAutomationRun(run))
 			continue

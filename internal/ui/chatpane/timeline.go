@@ -17,7 +17,9 @@ import (
 // Callbacks are what the pane asks of its host. Each one returns at once:
 // the work runs elsewhere and reports through the SessionState.
 type Callbacks struct {
-	Palette theme.Palette
+	BotName, BotPurpose string
+	BotPicture          *ui.Bitmap
+	Palette             theme.Palette
 	// Offline says the desktop has no connection to the chat's host.
 	Offline bool
 	// Context is what the line under the composer's options shows.
@@ -217,7 +219,7 @@ func renderTimeline(c *ui.Context, s *SessionState, cb Callbacks) {
 			uikit.EmptyState(c, icons.LoaderCircle, "Loading conversation…", "", "", p, nil)
 			return
 		case len(rows) == 0:
-			renderEmptyChat(c, s, p)
+			renderEmptyChat(c, s, cb)
 			return
 		}
 		s.list.Key = func(i int) any { return rows[i].ItemID }
@@ -302,7 +304,8 @@ func renderOlder(c *ui.Context, s *SessionState, atTop bool, cb Callbacks) {
 	})
 }
 
-func renderEmptyChat(c *ui.Context, s *SessionState, p theme.Palette) {
+func renderEmptyChat(c *ui.Context, s *SessionState, cb Callbacks) {
+	p := cb.Palette
 	// The chat's first message goes to the agent it is about to switch to.
 	agent := s.nextAgent()
 	name := s.agentLabel(agent)
@@ -312,13 +315,25 @@ func renderEmptyChat(c *ui.Context, s *SessionState, p theme.Palette) {
 	}
 	ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 		ui.Column(c).MaxWidth(360).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Size(44, 44).Radius(theme.RadiusLG).Background(p.FillTertiary).Border(1, p.BorderSubtle).
-				AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-				icons.RenderAgent(c, agent, 22, p.TextSecondary)
-			})
+			detail := "Ask " + name + " to inspect code, explain output, or make a change."
+			if cb.BotName != "" {
+				name = cb.BotName
+				detail = cb.BotPurpose
+				if detail == "" {
+					detail = "Tell " + name + " what to work on. You can change its instructions and memory in Settings."
+				}
+			}
+			if cb.BotPicture != nil {
+				ui.Image(c, cb.BotPicture).Size(80, 80)
+			} else {
+				ui.Row(c).Size(44, 44).Radius(theme.RadiusLG).Background(p.FillTertiary).Border(1, p.BorderSubtle).
+					AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					icons.RenderAgent(c, agent, 22, p.TextSecondary)
+				})
+			}
 			ui.Text(c, "Start a chat with "+name).FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).
 				TextColor(p.TextPrimary).TextAlign(ui.Center).Balance()
-			ui.Text(c, "Ask "+name+" to inspect code, explain output, or make a change.").
+			ui.Text(c, detail).
 				FontSize(theme.FontBase).TextColor(p.TextMuted).TextAlign(ui.Center).Pretty()
 		})
 	})

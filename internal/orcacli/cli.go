@@ -394,6 +394,9 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		fmt.Fprintln(stdout, PinnedCLIVersion)
 		return 0
 	}
+	if len(argv) == 2 && argv[0] == "__bot-tool-pipe" {
+		return runBotToolPipe(argv[1], stdin, stdout, stderr)
+	}
 	if len(argv) > 0 && argv[0] == "debug" {
 		return runDebugCommand(ctx, argv[1:], stdout, stderr)
 	}
@@ -450,13 +453,6 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 
 	if strings.Join(parsed.CommandPath, " ") == "agent-context" {
 		return printAgentContext(stdout, jsonOut)
-	}
-	if strings.Join(parsed.CommandPath, " ") == "bot import read" {
-		if err := runBotImportRead(parsed, cwd, stdin, stdout); err != nil {
-			ReportCLIError(stdout, stderr, err, jsonOut, parsed.CommandPath, fullFlag)
-			return CLIExitCode(err, parsed.CommandPath)
-		}
-		return 0
 	}
 	if strings.Join(parsed.CommandPath, " ") == "automations trigger-options" && !parsed.HasFlag("bot") {
 		options, err := triggerOptions(firstFlagOr(parsed, "source", ""))
@@ -536,8 +532,10 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 	defer tr.close()
 
 	// Trade ORCA_AGENT_SESSION_TOOL_TOKEN fail-closed when running local tool calls from a structured agent session!
+	callerToolToken := ""
 	if !tr.isRemote {
 		if toolTok := strings.TrimSpace(os.Getenv("ORCA_AGENT_SESSION_TOOL_TOKEN")); toolTok != "" {
+			callerToolToken = toolTok
 			for _, idVar := range []string{"ORCA_AGENT_SESSION_ID", "ORCA_WORKSPACE_ID", "ORCA_WORKTREE_ID", "ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY"} {
 				_ = os.Unsetenv(idVar)
 			}
@@ -561,6 +559,38 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		}
 	}
 
+	// A look-around run (its token says so) only reads: anything else is refused here, and the
+	// runtime refuses it again by the token, which every call then carries.
+	readOnlyRun := callerToolToken != "" && os.Getenv(readOnlyRunEnv) == "1"
+	if readOnlyRun && !readOnlyRunCommands[key] {
+		cliErr := newCLIError("read_only_run", "Looking around can only read. Suggest this as a next step instead.", nil)
+		ReportCLIError(stdout, stderr, cliErr, jsonOut, parsed.CommandPath, fullFlag)
+		return CLIExitCode(cliErr, parsed.CommandPath)
+	}
+	if key == "bot import read" {
+		// Read here, on this computer, and only in the folder the calling bot was made to take
+		// over (orcad says which, by the chat's token): nothing of the file goes to orcad.
+		path, _ := parsed.StringFlag("path")
+		lErr := func() *CLIError {
+			if callerToolToken == "" {
+				return newCLIError("invalid_argument", "Run this from a bot's chat.", nil)
+			}
+			raw, _, cErr := tr.callFn(ctx, "bots.import.roots", map[string]any{"callerToolToken": callerToolToken})
+			if cErr != nil {
+				return cErr
+			}
+			var scope importScope
+			if json.Unmarshal(raw, &scope) != nil || len(scope.Roots) == 0 {
+				return newCLIError("runtime_error", "orcad did not say what this bot may read", nil)
+			}
+			return runBotImportRead(strings.TrimSpace(path), cwd, stdin, stdout, scope)
+		}()
+		if lErr != nil {
+			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
+			return CLIExitCode(lErr, parsed.CommandPath)
+		}
+		return 0
+	}
 	if code, lErr, handled := runEnvironmentRuntimeCommand(ctx, tr, key, parsed, userDataPath, jsonOut, stdout); handled {
 		if lErr != nil {
 			ReportCLIError(stdout, stderr, lErr, jsonOut, parsed.CommandPath, fullFlag)
@@ -578,7 +608,15 @@ func Run(ctx context.Context, argv []string, cwd string, stdin io.Reader, stdout
 		ReportCLIError(stdout, stderr, mapErr, jsonOut, parsed.CommandPath, fullFlag)
 		return CLIExitCode(mapErr, parsed.CommandPath)
 	}
+	if readOnlyRun && rpcParams == nil {
+		rpcParams = map[string]any{}
+	}
 	if params, ok := rpcParams.(map[string]any); ok {
+		inAgent := callerToolToken != "" || os.Getenv("ORCA_AGENT_SESSION_ID") != "" || os.Getenv("ORCA_STRUCTURED_SESSION") != ""
+		attachCallerIdentity(rpcMethod, params, callerToolToken, inAgent)
+		if readOnlyRun {
+			params["callerToolToken"] = callerToolToken
+		}
 		if pErr := prepareRuntimeParams(ctx, tr, key, params, cwd); pErr != nil {
 			ReportCLIError(stdout, stderr, pErr, jsonOut, parsed.CommandPath, fullFlag)
 			return CLIExitCode(pErr, parsed.CommandPath)
@@ -1288,9 +1326,27 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 	case "automations cancel-run":
 		return "automation.cancelRun", p, nil, nil
 	case "automations trigger-options":
-		return "bots.list", p, nil, nil
+		return "automation.triggerOptions", p, nil, nil
+	case "webhooks list":
+		return "webhooks.list", p, nil, nil
+	case "webhooks show":
+		return "webhooks.card", webhookCLIParams(p), nil, nil
+	case "webhooks calls":
+		wp := webhookCLIParams(p)
+		if id, _ := wp["callId"].(string); strings.TrimSpace(id) != "" {
+			return "webhooks.call", wp, nil, nil
+		}
+		return "webhooks.calls", wp, nil, nil
+	case "webhooks check":
+		wp := webhookCLIParams(p)
+		if on, ok := wp["on"].([]any); ok && len(on) == 1 {
+			wp["on"] = on[0]
+		} else if on, ok := wp["on"].([]string); ok && len(on) == 1 {
+			wp["on"] = on[0]
+		}
+		return "webhooks.check", wp, nil, nil
 	case "automations watch-pr":
-		return "bots.list", p, nil, nil
+		return "automation.watchPr", p, nil, nil
 	case "mcp list":
 		return "mcpServers.list", p, nil, nil
 	case "mcp add":
@@ -1366,6 +1422,82 @@ func mapCLICommandToRPC(key string, parsed ParsedArgs, cwd string, stdin io.Read
 		return "browser.mouse" + strings.ToUpper(parts[1][:1]) + kebabToCamel(parts[1])[1:], p, nil, nil
 	}
 	if len(parts) >= 2 && parts[0] == "bot" {
+		switch key {
+		case "bot new-chat":
+			return "bots.chat.reset", p, nil, nil
+		case "bot chats open":
+			return "bots.chats.open", p, nil, nil
+		case "bot reply":
+			// As in Orca: a reply goes to the place that woke the bot, an Orca chat or a connector's.
+			return "connector.reply", p, nil, nil
+		case "bot create":
+			// --import <app> names where the old bot lives; a folder (--import-path) or --import-agent
+			// alone is an Orca bot's home.
+			app, hasApp := p["import"].(string)
+			_, hasPath := p["importPath"].(string)
+			_, hasAgent := p["importAgent"].(string)
+			if !hasApp && (hasPath || hasAgent) {
+				app, hasApp = "orca", true
+			}
+			if hasApp {
+				from := map[string]any{"app": app}
+				if v, ok := p["importPath"].(string); ok {
+					from["path"] = v
+				}
+				if v, ok := p["importAgent"].(string); ok {
+					from["agent"] = v
+				}
+				delete(p, "import")
+				delete(p, "importPath")
+				delete(p, "importAgent")
+				p["importedFrom"] = from
+			}
+			return "bots.create", p, nil, nil
+		case "bot import sources":
+			return "bots.import.sources", p, nil, nil
+		case "bot import plan", "bot import done":
+			field := strings.TrimPrefix(key, "bot import ")
+			if file := firstFlagOr(parsed, "file", ""); file != "" {
+				card, cErr := readImportCardFile(file, cwd)
+				if cErr != nil {
+					return "", nil, nil, cErr
+				}
+				p[field] = card
+			}
+			delete(p, "file") // without one, orcad says what the card needs
+			return "bots.import." + field, p, nil, nil
+		case "bot tools":
+			return "bots.tools.list", p, nil, nil
+		case "bot tools add":
+			return "bots.tools.add", p, nil, nil
+		case "bot tools rm":
+			return "bots.tools.remove", p, nil, nil
+		case "bot tools connect":
+			if finish, ok := p["finish"].(string); ok && strings.TrimSpace(finish) != "" {
+				delete(p, "finish")
+				p["address"] = finish
+				return "bots.tools.finishSignIn", p, nil, nil
+			}
+			return "bots.tools.connect", p, nil, nil
+		case "bot look-around set":
+			for _, k := range []string{"on", "off", "everyDay", "weekdaysOnly"} {
+				switch v := p[k].(type) {
+				case string:
+					b, err := strconv.ParseBool(v)
+					if err != nil {
+						return "", nil, nil, newCLIError("invalid_argument", "--"+camelToKebab(k)+" takes no value", nil)
+					}
+					p[k] = b
+				}
+			}
+			return "bots.lookAround.set", p, nil, nil
+		}
+		if len(parts) == 3 && (parts[1] == "work" || parts[1] == "memory") {
+			return "bots." + parts[1] + "." + kebabToCamel(parts[2]), p, nil, nil
+		}
+		if len(parts) == 3 && parts[1] == "item" {
+			return "bots.items." + kebabToCamel(parts[2]), p, nil, nil
+		}
 		return "bots." + joinCamelTail(parts[1:]), p, nil, nil
 	}
 	switch key {
@@ -1527,6 +1659,55 @@ func mapBrowserCommand(sub []string) string {
 	}
 }
 
+// botCallerMethod: a bot's own command, told which chat it comes from by the tool token
+// (connector.* is `bot reply` and its siblings).
+// attachCallerIdentity tells the runtime which chat a call comes from: a bot's own commands (and
+// every automation call that changes or runs one) by the session's tool token,
+// which the runtime checks, and whether the CLI runs in an agent at all. Ids a caller could name
+// are never sent as proof.
+func attachCallerIdentity(rpcMethod string, params map[string]any, callerToolToken string, inAgent bool) {
+	botMethod := botCallerMethod(rpcMethod)
+	automation := automationStateMethods[rpcMethod]
+	if !botMethod && !automation && !strings.HasPrefix(rpcMethod, "orchestration.") {
+		return
+	}
+	if botMethod {
+		delete(params, "callerSessionId")
+	}
+	if botMethod || automation {
+		// The owner's methods refuse any agent; this is what the CLI can see of one.
+		delete(params, "callerInAgentSession")
+		if inAgent {
+			params["callerInAgentSession"] = true
+		}
+	}
+	delete(params, "callerToolToken")
+	if callerToolToken != "" {
+		params["callerToolToken"] = callerToolToken
+	}
+}
+
+// readOnlyRunEnv is set by the runtime on a look-around run's token: the run only reads.
+const readOnlyRunEnv = "ORCA_SESSION_READ_ONLY"
+
+// readOnlyRunCommands: what a look-around run may run (Orca's bot-look-around-policy; the
+// runtime holds the same line by method).
+var readOnlyRunCommands = map[string]bool{
+	"bot connectors": true, "bot list": true, "bot chats": true, "bot item list": true, "bot item show": true,
+	"bot work list": true, "bot suggest": true, "automations list": true, "automations show": true,
+	"repo list": true, "worktree ps": true, "worktree list": true, "worktree show": true,
+}
+
+// automationStateMethods change or run an automation: the runtime checks who asks.
+var automationStateMethods = map[string]bool{
+	"automation.create": true, "automation.update": true, "automation.delete": true,
+	"automation.runNow": true, "automation.cancelRun": true, "automation.watchPr": true,
+}
+
+func botCallerMethod(method string) bool {
+	return strings.HasPrefix(method, "bots.") || strings.HasPrefix(method, "connector.") || strings.HasPrefix(method, "webhooks.")
+}
+
 func joinCamelTail(parts []string) string {
 	if len(parts) == 0 {
 		return ""
@@ -1541,4 +1722,17 @@ func joinCamelTail(parts []string) string {
 		}
 	}
 	return sb.String()
+}
+
+// webhookCLIParams names a hook and call the way webhooks.* take them.
+func webhookCLIParams(p map[string]any) map[string]any {
+	if v, ok := p["hook"]; ok {
+		p["hookId"] = v
+		delete(p, "hook")
+	}
+	if v, ok := p["call"]; ok {
+		p["callId"] = v
+		delete(p, "call")
+	}
+	return p
 }

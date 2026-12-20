@@ -46,7 +46,11 @@ func terminalAgentExecutable(id string) string {
 	// Desktop-launched daemons may not inherit the user's shell PATH.
 	if runtime.GOOS != "windows" {
 		if home, err := os.UserHomeDir(); err == nil {
-			for _, dir := range []string{".local/bin", ".npm-global/bin", ".bun/bin", ".cargo/bin"} {
+			dirs := []string{".local/bin", ".npm-global/bin", ".bun/bin", ".cargo/bin", ".local/share/vite-plus/bin"}
+			if id == "opencode" {
+				dirs = append(dirs, ".opencode/bin")
+			}
+			for _, dir := range dirs {
 				if path := look(filepath.Join(home, dir, bin)); path != "" {
 					return path
 				}

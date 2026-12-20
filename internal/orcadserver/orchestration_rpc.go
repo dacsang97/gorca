@@ -102,6 +102,17 @@ type orchMessage struct {
 	Woken     bool  `json:"woken,omitempty"`
 	Interrupt bool  `json:"interrupt,omitempty"`
 	CreatedAt int64 `json:"createdAt"`
+	// BotID: mail to a bot's chat. BotOutcome: how the bot's turn for it ended (bots_mail.go);
+	// BotRetried: it was delivered again once after the chat lost its conversation.
+	BotID      string `json:"botId,omitempty"`
+	BotOutcome string `json:"botOutcome,omitempty"`
+	BotRetried bool   `json:"botRetried,omitempty"`
+	// SenderVerified: Orca established the sender (a tool token or the worker's own terminal).
+	SenderVerified bool `json:"senderVerified,omitempty"`
+	// SenderTrusted: the bot's final answer may go back to it (bots_mail.go).
+	SenderTrusted bool `json:"senderTrusted,omitempty"`
+	// ItemNumber: mail about one of the bot's items (bots_items_mail.go).
+	ItemNumber int64 `json:"itemNumber,omitempty"`
 }
 
 type orchGate struct {
@@ -142,6 +153,8 @@ type orchestrationHub struct {
 	kick      chan struct{}
 	// agentMisses counts passes a running worker's agent went unseen (guarded by mu).
 	agentMisses map[string]int
+	// saveHookForTest makes a save fail in tests.
+	saveHookForTest func() error
 }
 
 func newOrchestrationHub(root string) *orchestrationHub {
@@ -200,15 +213,30 @@ func (h *orchestrationHub) importLegacyOrchestrationSQLite(root string) {
 }
 
 func (h *orchestrationHub) saveLocked() {
-	if h.path == "" {
-		return
-	}
-	if b, err := json.Marshal(h.state); err == nil {
-		_ = orcad.WritePrivateFileAtomic(h.path, b)
-		if h.initialized && h.root != "" {
-			profile.RecordPostCutoverMutation(h.root, "workspace_mutated")
+	_ = h.saveLockedErr()
+}
+
+// saveLockedErr saves the hub and says whether it reached the disk.
+func (h *orchestrationHub) saveLockedErr() error {
+	if h.saveHookForTest != nil {
+		if err := h.saveHookForTest(); err != nil {
+			return err
 		}
 	}
+	if h.path == "" {
+		return nil
+	}
+	b, err := json.Marshal(h.state)
+	if err != nil {
+		return err
+	}
+	if err := orcad.WritePrivateFileAtomic(h.path, b); err != nil {
+		return err
+	}
+	if h.initialized && h.root != "" {
+		profile.RecordPostCutoverMutation(h.root, "workspace_mutated")
+	}
+	return nil
 }
 
 func (h *orchestrationHub) dockSnapshotLocked(party string) map[string]any {

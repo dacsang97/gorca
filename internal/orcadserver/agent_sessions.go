@@ -345,11 +345,13 @@ type journalCursor struct {
 
 // pendingPromptState is an approval or question the chat's driver waits on.
 type pendingPromptState struct {
-	ItemID    string `json:"itemId"`
-	Kind      string `json:"kind"`
-	RequestID string `json:"requestId"`
-	Revision  int    `json:"revision"`
-	Resolved  bool   `json:"resolved"`
+	Provider, ToolName string
+	OriginalInput      map[string]any
+	ItemID             string `json:"itemId"`
+	Kind               string `json:"kind"`
+	RequestID          string `json:"requestId"`
+	Revision           int    `json:"revision"`
+	Resolved           bool   `json:"resolved"`
 }
 
 type operationReceipt struct {
@@ -367,6 +369,17 @@ type queuedUserMessage struct {
 	Text      string   `json:"text"`
 	Paths     []string `json:"paths,omitempty"`
 	State     string   `json:"state"`
+	// A bot's mail waiting for its chat's turn: nobody watches it, and its turn answers MailIDs.
+	Unattended bool     `json:"unattended,omitempty"`
+	MailIDs    []string `json:"mailIds,omitempty"`
+	// Automation: a bot automation's run (its text is Orca's, already fenced).
+	Automation bool `json:"automation,omitempty"`
+	// Group: a group member's turn (its text is Orca's, the room fenced); GroupHandoff: a bot's
+	// hand-off started it.
+	Group        bool `json:"group,omitempty"`
+	GroupHandoff bool `json:"groupHandoff,omitempty"`
+	// LookAround: a look-around run's prompt (P12).
+	LookAround bool `json:"lookAround,omitempty"`
 	// Options are the picks the message was sent with, applied when its turn starts.
 	Options map[string]string `json:"options,omitempty"`
 	session *persistedAgentSession
@@ -437,6 +450,8 @@ type persistedAgentSession struct {
 	CreatedAt         int64                                 `json:"createdAt"`
 	UpdatedAt         int64                                 `json:"updatedAt"`
 	AwaitingTurnEnd   bool                                  `json:"awaitingTurnEnd,omitempty"`
+	// Bot is set on a bot's chats (bots_chat.go); nil on every other session.
+	Bot *botSessionState `json:"bot,omitempty"`
 
 	queuedDispatches int // Protected by agentSessionManager.mu; includes queue handoffs waiting for the turn lock.
 }
@@ -456,7 +471,9 @@ type agentSessionManager struct {
 	relayRoot     string
 	attachmentDir string
 
-	catalogs *modelCatalogs
+	relaySendForTest  func(ctx context.Context, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID, msgID, text string, paths []string) error
+	botApprovalTimers []*time.Timer
+	catalogs          *modelCatalogs
 
 	mu            sync.Mutex
 	sessions      map[string]*persistedAgentSession
@@ -482,6 +499,10 @@ func (m *agentSessionManager) Close() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.closed = true
+	for _, tm := range m.botApprovalTimers {
+		tm.Stop()
+	}
+	m.botApprovalTimers = nil
 	for id, b := range m.batches {
 		if b.timer != nil {
 			b.timer.Stop()
@@ -590,6 +611,7 @@ func newAgentSessionManager(s *runtimeServer) *agentSessionManager {
 	}
 	m.loadPersistedSessions()
 	m.importLegacySQLiteSessions()
+	m.observeBotSessions()
 	// Read ahead of the first agent lookup, which would otherwise wait on the shell.
 	go loginShellEnv.get()
 	return m
@@ -630,10 +652,7 @@ func (m *agentSessionManager) loadPersistedSessions() {
 			}
 			m.sessions[rec.SessionID] = &rec
 			if rec.ToolToken != "" {
-				m.toolTokens[rec.ToolToken] = map[string]string{
-					"ORCA_AGENT_SESSION_ID": rec.SessionID,
-					"ORCA_WORKSPACE_ID":     rec.WorktreeID,
-				}
+				m.toolTokens[rec.ToolToken] = toolTokenEnv(&rec, rec.SessionID, rec.WorktreeID)
 			}
 		}
 	}
@@ -1769,10 +1788,18 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			u, _ := orcad.NewUUIDv4()
 			msgID = "msg_" + u[:12]
 		}
+		if rec.Bot != nil && rec.Bot.Retired {
+			m.mu.Unlock()
+			return nil, rpcError("bot_chat_closed", "This bot chat is closed; it is kept as history only."), true
+		}
 		// The picks a message carries apply from its turn on.
 		picks := make(map[string]string, len(p.Options)+len(p.Selection))
 		for _, sent := range []map[string]string{p.Options, p.Selection} {
 			for key, value := range sent {
+				if rec.Bot != nil && !validBotOption(key, value) {
+					m.mu.Unlock()
+					return nil, rpcError("bot_option_not_allowed", "Unsupported bot option"), true
+				}
 				picks[key] = value
 			}
 		}
@@ -1928,9 +1955,20 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			}
 			return refusal, nil, true
 		}
+		if rec.Bot != nil && p.Key == "permissionMode" && !validBotPermissionMode(p.Value) {
+			m.mu.Unlock()
+			return nil, rpcError("bot_permission_mode_not_allowed", "Bot chats run in default, acceptEdits or plan permission mode"), true
+		}
+		if rec.Bot != nil && !validBotOption(p.Key, p.Value) {
+			m.mu.Unlock()
+			return nil, rpcError("bot_option_not_allowed", "Bot chats take only model, effort (low, medium, high, xhigh), fast mode and an allowed permission mode"), true
+		}
 		// The pick takes effect with the next turn, when the driver compares
 		// it with what its process runs under.
 		setSessionOption(rec, p.Key, p.Value)
+		if rec.Bot != nil && rec.Agent == "omp" && p.Key == "model" {
+			rec.Bot.ModelPickedAt = time.Now().UnixNano()
+		}
 		rec.Sequence++
 		rec.UpdatedAt = now
 		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
@@ -2835,3 +2873,140 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 }
 
 var _ = slices.Clone[[]string]
+
+// relayAgentArgs is the agent CLI's command line for a structured session. A bot chat never runs
+// with permissions bypassed or a full-auto sandbox, whatever mode reaches here, and its claude
+// reads only the user's own settings (not the project settings a bot could write in its home).
+func relayAgentArgs(agent, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID string, botSession bool, botHome string) []string {
+	if botSession {
+		if !validBotPermissionMode(permOpt) {
+			permOpt = "default"
+		}
+		if !validBotOption("model", modelOpt) {
+			modelOpt = ""
+		}
+		if !validBotOption("effort", effortOpt) {
+			effortOpt = ""
+		}
+	}
+	var args []string
+	if agent == "omp" {
+		return ompBotArgs(modelOpt, effortOpt, permOpt, addDirs)
+	}
+	if agent == "claude" {
+		args = []string{
+			"--output-format", "stream-json",
+			"--verbose",
+			"--input-format", "stream-json",
+			"--replay-user-messages",
+			"--permission-prompt-tool", "stdio",
+		}
+		if botSession {
+			// Only the user's own settings, an explicit mode (never the owner's defaultMode), no
+			// allow rules of the bot's own, and no edits to what the agent loads in its home.
+			args = append(args, "--setting-sources", "user", "--settings", botClaudeSettings(botHome), "--permission-mode", permOpt)
+		}
+		if modelOpt != "" {
+			args = append(args, "--model", modelOpt)
+		}
+		if effortOpt != "" {
+			args = append(args, "--effort", effortOpt)
+		}
+		if botSession {
+			// set above
+		} else if permOpt == "yolo" || permOpt == "bypassPermissions" || permOpt == "full-access" {
+			args = append(args, "--dangerously-skip-permissions")
+		} else if permOpt != "" && permOpt != "default" {
+			args = append(args, "--permission-mode", permOpt)
+		}
+		for _, ad := range addDirs {
+			if strings.TrimSpace(ad) != "" {
+				args = append(args, "--add-dir", strings.TrimSpace(ad))
+			}
+		}
+		if provSessID != "" {
+			args = append(args, "--resume", provSessID)
+		}
+		return args
+	}
+	args = []string{}
+	if modelOpt != "" {
+		args = append(args, "-m", modelOpt)
+	}
+	if effortOpt != "" {
+		args = append(args, "-c", "model_reasoning_effort="+effortOpt)
+	}
+	if botSession {
+		// A bot always asks before leaving its sandbox, and writes only in its workspace.
+		args = append(args, "-c", `approval_policy="on-request"`, "-c", `sandbox_mode="workspace-write"`,
+			"-c", "sandbox_workspace_write.network_access=false", "-c", "sandbox_workspace_write.writable_roots=[]")
+		return append(args, "app-server")
+	}
+	switch permOpt {
+	case "yolo", "bypassPermissions", "full-access":
+		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
+	case "auto":
+		args = append(args, "--full-auto")
+	}
+	return append(args, "app-server")
+}
+
+// toolTokenEnv is what a session's tool token stands for. A look-around run's token is read-only:
+// orcad answers it only for reads (P12).
+func toolTokenEnv(rec *persistedAgentSession, sessionID, wtID string) map[string]string {
+	env := map[string]string{
+		"ORCA_AGENT_SESSION_ID": sessionID,
+		"ORCA_WORKSPACE_ID":     wtID,
+	}
+	if rec != nil && rec.Bot != nil && rec.Bot.LookAround {
+		env[readOnlyRunEnv] = "1"
+	}
+	return env
+}
+
+// spawnExtraEnv: a session's own variables; a look-around run also gets a fixed PATH (P12).
+func spawnExtraEnv(readOnly bool, m *agentSessionManager, home string) map[string]string {
+	env := map[string]string{}
+	if readOnly {
+		env["PATH"] = lookAroundPATH(m.lookAroundBins(), home)
+		// git is not a look's; should anything start it, it finds no repository.
+		env["GIT_DIR"] = os.DevNull
+		env["GIT_CEILING_DIRECTORIES"] = home
+	}
+	return env
+}
+
+func botIDOf(rec *persistedAgentSession) string {
+	if rec == nil || rec.Bot == nil {
+		return ""
+	}
+	return rec.Bot.BotID
+}
+
+// botToolsStale: a bot chat whose live agent started with other tools than the bot has now.
+func (m *agentSessionManager) botToolsStale(ctx context.Context, sessionID, agent, relayDir string) bool {
+	if m.server == nil {
+		return false
+	}
+	m.mu.Lock()
+	rec := m.sessions[sessionID]
+	// Only a chat at rest restarts (this runs as its next turn starts): not a look, and not one whose
+	// background turn is still being stopped.
+	if rec == nil || rec.Bot == nil || rec.Bot.LookAround || rec.Bot.Stopping {
+		m.mu.Unlock()
+		return false
+	}
+	botID, applied := rec.Bot.BotID, rec.Bot.ToolsHash
+	m.mu.Unlock()
+	_, hash, err := m.server.botToolsLaunch(ctx, botID, agent, relayDir, false)
+	return err == nil && hash != applied
+}
+
+// withLaunchExtra adds args to an agent's command line: codex takes its -c options before its
+// app-server subcommand.
+func withLaunchExtra(agent string, args, extra []string) []string {
+	if agent == "codex" && len(args) > 0 && args[len(args)-1] == "app-server" {
+		return append(append(args[:len(args)-1:len(args)-1], extra...), "app-server")
+	}
+	return append(args, extra...)
+}

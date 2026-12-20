@@ -241,6 +241,9 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 			agent = s.nextAgent()
 		}
 		placeholder := "Ask " + s.agentLabel(agent) + " anything"
+		if cb.BotName != "" {
+			placeholder = "Message " + cb.BotName
+		}
 		if f.working {
 			placeholder = "Send a message to run after this turn…"
 		}
@@ -300,7 +303,9 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 		barWidth = w
 		bar := optionBar{p: p, enabled: f.canSend, compact: w > 0 && w < compactBarWidth}
 		actions.Children(func() {
-			renderModeOptions(c, s, bar, cb)
+			if cb.BotName == "" {
+				renderModeOptions(c, s, bar, cb)
+			}
 			ui.Box(c.Key("gap")).Grow(1)
 			renderPicker(c, s, bar, cb)
 			// The filled circle is its own edge: it stands a little apart.
@@ -464,4 +469,17 @@ func contextCopy(c *ui.Context, s *SessionState, id string, glyph *ui.SVG, text,
 			}
 		})
 	}
+}
+
+// FocusComposer moves keyboard focus into the message field on the next render.
+func (s *SessionState) FocusComposer() { s.focusComposer = true }
+
+// AddDraft inserts a suggested request for review without sending or replacing typed text.
+func (s *SessionState) AddDraft(text string) {
+	if prev := s.composer.String(); prev != "" {
+		text = prev + "\n" + text
+	}
+	s.composer.Set(text)
+	s.focusComposer = true
+	s.caretToEnd = true
 }

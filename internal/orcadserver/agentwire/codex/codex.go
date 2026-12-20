@@ -146,7 +146,7 @@ func (d *driver) Interrupt() []string {
 }
 
 // Stale is never true: model, effort, tier and permission ride turn/start.
-func (d *driver) Stale(agentwire.Options) bool { return false }
+func (d *driver) Stale(o agentwire.Options) bool { return d.s.Opts.BotMode != o.BotMode }
 
 func (d *driver) Exited(stderrTail string) []agentwire.Event {
 	d.s.Pending = map[int64]string{}

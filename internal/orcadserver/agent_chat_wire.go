@@ -55,6 +55,7 @@ type agentPromptQuestion struct {
 
 // agentRenderItem is one stored row of a chat. Kind says which fields it uses.
 type agentRenderItem struct {
+	BotReply bool `json:"botReply,omitempty"`
 	// SendReceipt is the admission record of a message sent by `agent.send`.
 	SendReceipt *agentChatAdmission `json:"sendReceipt,omitempty"`
 

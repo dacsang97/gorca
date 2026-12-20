@@ -4,22 +4,17 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/mail"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf16"
-	"unicode/utf8"
 )
 
 // connectorRoute maps connector-facing Orca CLI commands to their real RPC methods. Commands
@@ -37,7 +32,7 @@ func connectorRoute(key string, parsed ParsedArgs, p map[string]any) (string, bo
 		strings.HasPrefix(key, "gmail "), strings.HasPrefix(key, "calendar "),
 		strings.HasPrefix(key, "contacts "):
 		return googleConnectorRoute(key, parsed, p)
-	case strings.HasPrefix(key, "bot "):
+	case strings.HasPrefix(key, "bot composio "), strings.HasPrefix(key, "bot google-setup "), key == "bot post":
 		return botConnectorRoute(key, parsed, p)
 	default:
 		return "", false
@@ -646,7 +641,7 @@ func prepareConnectorParams(ctx context.Context, tr *cliTransport, key string, p
 		strings.HasPrefix(key, "gmail "), strings.HasPrefix(key, "calendar "),
 		strings.HasPrefix(key, "contacts "):
 		return prepareGoogleConnectorParams(key, p, cwd, tr)
-	case strings.HasPrefix(key, "bot "):
+	case strings.HasPrefix(key, "bot composio "), strings.HasPrefix(key, "bot google-setup "), key == "bot post":
 		return prepareBotConnectorParams(ctx, tr, key, p, cwd)
 	default:
 		return nil
@@ -2268,205 +2263,4 @@ func prepareBotItemParams(key string, p map[string]any, cwd string) *CLIError {
 		delete(p, "botSelector")
 	}
 	return nil
-}
-
-const botImportReadMaxBytes = 512 * 1024
-
-const botImportLeftOut = "[line left out: it looked like it held a secret]"
-
-var (
-	botImportNeverReadName   = regexp.MustCompile(`(?i)^(\.env.*|auth\.json|(openclaw|clawdbot|moltbot)\.json|config\.ya?ml|auth-profiles.*|.*\.(pem|key|p12|keychain|keychain-db|sqlite|db|db-wal|db-shm)|.*(secret|token|credential|password).*)$`)
-	botImportNeverReadFolder = regexp.MustCompile(`(?i)^(credentials|devices|identity|sessions|vault|mcp-tokens|logs|sandboxes|codex-home|\.git|node_modules)$`)
-	botImportSecretLine      = regexp.MustCompile(`(?i)\b(passwords?|passwd|passcodes?|pins?|api\s?keys?|secrets?|tokens?|private\s?keys?|cookies?|credentials?|authorization)\b.*?(:|=|\bis\b)\s*\S|\bbearer\s+\S`)
-	botImportSecretShape     = regexp.MustCompile(`\b(sk-[\w-]{8,}|sk-ant-[\w-]{8,}|xox[abprse]-[\w-]{8,}|xapp-[\w-]{8,}|gh[opsu]_[\w]{8,}|github_pat_\w{8,}|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|tvly-[\w-]{8,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})`)
-	botImportURLQuery        = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)(?:[^\s/@"'<>` + "`" + `]+@)?([^\s?#"'<>` + "`" + `]*)\?[^\s#"'<>` + "`" + `]*`)
-	botImportKeyBlockStart   = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]+-----`)
-	botImportKeyBlockEnd     = regexp.MustCompile(`-----END [A-Z0-9 ]+-----`)
-)
-
-// runBotImportRead is the reference CLI's local-only `bot import read` command. It refuses known
-// credential/history locations and redacts secret-looking lines before anything reaches stdout.
-func runBotImportRead(parsed ParsedArgs, cwd string, stdin io.Reader, stdout io.Writer) *CLIError {
-	path, ok := parsed.StringFlag("path")
-	if !ok && len(parsed.CommandPath) > 3 {
-		path = parsed.CommandPath[3]
-		ok = true
-	}
-	if !ok || strings.TrimSpace(path) == "" {
-		return newCLIError("invalid_argument", "Missing path.", nil)
-	}
-	if path == "-" {
-		if stdin == nil {
-			return newCLIError("invalid_argument", "stdin text requested but stdin is unavailable.", nil)
-		}
-		data, err := io.ReadAll(io.LimitReader(stdin, botImportReadMaxBytes+1))
-		if err != nil {
-			return newCLIError("invalid_argument", "Could not read stdin: "+err.Error(), nil)
-		}
-		if len(data) > botImportReadMaxBytes {
-			return newCLIError("invalid_argument", "stdin is too large to read.", nil)
-		}
-		text, decodeErr := decodeBotImportText(data, "stdin")
-		if decodeErr != nil {
-			return decodeErr
-		}
-		fmt.Fprintln(stdout, redactBotImportText(text))
-		return nil
-	}
-	resolved := connectorPath(cwd, path)
-	absolute, err := filepath.Abs(resolved)
-	if err != nil {
-		return newCLIError("invalid_argument", "Could not resolve "+path+": "+err.Error(), nil)
-	}
-	if refusal := botImportReadRefusal(absolute); refusal != "" {
-		return newCLIError("invalid_argument", "Not read: "+refusal+".", nil)
-	}
-	real, realErr := filepath.EvalSymlinks(absolute)
-	if realErr == nil {
-		if refusal := botImportReadRefusal(real); refusal != "" {
-			return newCLIError("invalid_argument", "Not read: "+refusal+".", nil)
-		}
-	}
-	info, err := os.Stat(absolute)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return newCLIError("invalid_argument", path+" does not exist.", nil)
-		}
-		return newCLIError("invalid_argument", "Could not inspect "+path+": "+err.Error(), nil)
-	}
-	if info.IsDir() {
-		listing, err := listBotImportFolder(absolute)
-		if err != nil {
-			return newCLIError("invalid_argument", "Could not list "+path+": "+err.Error(), nil)
-		}
-		fmt.Fprintln(stdout, listing)
-		return nil
-	}
-	if info.Size() > botImportReadMaxBytes {
-		return newCLIError("invalid_argument", path+" is too large to read.", nil)
-	}
-	data, err := os.ReadFile(absolute)
-	if err != nil {
-		return newCLIError("invalid_argument", "Could not read "+path+": "+err.Error(), nil)
-	}
-	text, decodeErr := decodeBotImportText(data, path)
-	if decodeErr != nil {
-		return decodeErr
-	}
-	fmt.Fprintln(stdout, redactBotImportText(text))
-	return nil
-}
-
-func botImportReadRefusal(path string) string {
-	parts := strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' })
-	if len(parts) == 0 {
-		return ""
-	}
-	name := parts[len(parts)-1]
-	for _, part := range parts {
-		if botImportNeverReadFolder.MatchString(part) {
-			return "it is in a folder that holds keys, logins or chat history"
-		}
-	}
-	if botImportNeverReadName.MatchString(name) {
-		return "it may hold keys or logins; read only the filtered commands for it"
-	}
-	return ""
-}
-
-func listBotImportFolder(path string) (string, error) {
-	entries, err := os.ReadDir(path)
-	if err != nil {
-		return "", err
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	lines := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() {
-			name += "/"
-		}
-		childPath := filepath.Join(path, entry.Name())
-		refusal := botImportReadRefusal(childPath)
-		if real, realErr := filepath.EvalSymlinks(childPath); realErr == nil {
-			if refusal == "" {
-				refusal = botImportReadRefusal(real)
-			}
-		}
-		if refusal != "" {
-			name += "  (never read: " + refusal + ")"
-		}
-		lines = append(lines, name)
-	}
-	return strings.Join(lines, "\n"), nil
-}
-
-func decodeBotImportText(data []byte, source string) (string, *CLIError) {
-	switch {
-	case len(data) >= 2 && data[0] == 0xff && data[1] == 0xfe:
-		if (len(data)-2)%2 != 0 {
-			return "", newCLIError("invalid_argument", source+" is not valid UTF-16 text.", nil)
-		}
-		units := make([]uint16, 0, (len(data)-2)/2)
-		for i := 2; i < len(data); i += 2 {
-			units = append(units, binary.LittleEndian.Uint16(data[i:i+2]))
-		}
-		return string(utf16.Decode(units)), nil
-	case len(data) >= 2 && data[0] == 0xfe && data[1] == 0xff:
-		if (len(data)-2)%2 != 0 {
-			return "", newCLIError("invalid_argument", source+" is not valid UTF-16 text.", nil)
-		}
-		units := make([]uint16, 0, (len(data)-2)/2)
-		for i := 2; i < len(data); i += 2 {
-			units = append(units, binary.BigEndian.Uint16(data[i:i+2]))
-		}
-		return string(utf16.Decode(units)), nil
-	case len(data) >= 4 && (string(data[:4]) == "\x00\x00\xfe\xff" || string(data[:4]) == "\xff\xfe\x00\x00"):
-		return "", newCLIError("invalid_argument", source+" is UTF-32 text. Save it as UTF-8 and try again.", nil)
-	default:
-		data = []byte(strings.TrimPrefix(string(data), "\ufeff"))
-		if !utf8.Valid(data) {
-			return "", newCLIError("invalid_argument", source+" is not valid UTF-8 text.", nil)
-		}
-		return string(data), nil
-	}
-}
-
-func redactBotImportText(text string) string {
-	lines := strings.Split(text, "\n")
-	output := make([]string, 0, len(lines))
-	leftOut := 0
-	inKeyBlock := false
-	for _, line := range lines {
-		if inKeyBlock {
-			if botImportKeyBlockEnd.MatchString(line) {
-				inKeyBlock = false
-			}
-			continue
-		}
-		if botImportKeyBlockStart.MatchString(line) {
-			inKeyBlock = !botImportKeyBlockEnd.MatchString(botImportKeyBlockStart.ReplaceAllString(line, ""))
-			leftOut++
-			output = append(output, botImportLeftOut)
-			continue
-		}
-		clean := botImportURLQuery.ReplaceAllString(line, "$1$2?…")
-		words := regexp.MustCompile(`([a-z0-9])([A-Z])`).ReplaceAllString(clean, "$1 $2")
-		words = strings.NewReplacer("_", " ", "-", " ").Replace(words)
-		if botImportSecretLine.MatchString(words) || botImportSecretShape.MatchString(clean) {
-			leftOut++
-			output = append(output, botImportLeftOut)
-			continue
-		}
-		output = append(output, clean)
-	}
-	result := strings.Join(output, "\n")
-	if leftOut > 0 {
-		label := "line"
-		if leftOut != 1 {
-			label = "lines"
-		}
-		result += fmt.Sprintf("\n(%d %s left out; each is marked %s)", leftOut, label, botImportLeftOut)
-	}
-	return result
 }

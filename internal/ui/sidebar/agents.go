@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
@@ -498,7 +497,7 @@ func renderAgentsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callba
 								if ts.IsZero() {
 									ts = a.UpdatedAt
 								}
-								if age := formatElapsed(ts); age != "" {
+								if age := uikit.FormatElapsed(ts); age != "" {
 									ui.Text(c, age).FontSize(theme.FontXS).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
 								}
 							}
@@ -590,24 +589,4 @@ func agentClosable(row flatAgentRow) bool {
 
 func cleanAgentTitle(s string) string {
 	return orcarpc.NormalizeAgentTitle(s)
-}
-
-func formatElapsed(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	d := time.Since(t)
-	if d < 0 {
-		return ""
-	}
-	if d < time.Minute {
-		return "<1m"
-	}
-	if d < time.Hour {
-		return fmt.Sprintf("%dm", int(d.Minutes()))
-	}
-	if d < 24*time.Hour {
-		return fmt.Sprintf("%dh", int(d.Hours()))
-	}
-	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }

@@ -172,11 +172,7 @@ func TestAutomationsCLIOverlayAndFlagTranslation(t *testing.T) {
 	}
 
 	// 4. Client-only bot commands (`trigger-options`, `watch-pr`) return clean out-of-scope errors in prepareRuntimeParams
-	for _, outOfScope := range []string{"automations trigger-options", "automations watch-pr"} {
-		pm := map[string]any{}
-		err := prepareRuntimeParams(context.Background(), &cliTransport{}, outOfScope, pm, ".")
-		if err == nil || err.Code != "unsupported" {
-			t.Fatalf("%s expected unsupported error, got %+v", outOfScope, err)
-		}
+	if err := prepareRuntimeParams(context.Background(), &cliTransport{}, "automations watch-pr", map[string]any{}, "."); err == nil || err.Code != "invalid_argument" {
+		t.Fatalf("watch-pr with no pull request: %+v", err)
 	}
 }

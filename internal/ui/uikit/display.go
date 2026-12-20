@@ -1,6 +1,7 @@
 package uikit
 
 import (
+	"fmt"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -273,4 +274,25 @@ func AgentStatus(c *ui.Context, u state.Urgency, compact bool, p theme.Palette) 
 	default:
 		ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Border(1.5, p.UrgencyIdle)
 	}
+}
+
+// FormatElapsed shows a compact age for sidebar activity.
+func FormatElapsed(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	d := time.Since(t)
+	if d < 0 {
+		return ""
+	}
+	if d < time.Minute {
+		return "<1m"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }

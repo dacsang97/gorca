@@ -17,6 +17,7 @@ import (
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/automations"
+	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/browserpane"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
@@ -164,6 +165,8 @@ type App struct {
 
 	Sidebar                *sidebar.State
 	Automations            *automations.State
+	Bots                   *bots.State
+	botsMeta               botsMeta
 	activeSection          string
 	autoPollMu             sync.Mutex
 	autoPollCancel         context.CancelFunc
@@ -228,6 +231,7 @@ func NewApp(store *state.Store, sup *orcad.Supervisor, layoutPath string) *App {
 		BaseLayoutPath: layoutPath,
 		Sidebar:        sidebar.NewState(),
 		Automations:    automations.NewState(),
+		Bots:           bots.NewState(),
 		activeSection:  apprail.SectionWorkspaces,
 		Explorer:       explorer.NewTreeState(),
 		Search:         &explorer.SearchState{},
@@ -711,7 +715,7 @@ func (a *App) View(c *ui.Context) {
 		a.renderMigrationModal(c, pal)
 		return
 	}
-	if a.currentSection() != apprail.SectionSettings {
+	if a.currentSection() != apprail.SectionSettings && a.Bots.NewBot == nil {
 		a.handleGlobalShortcuts(c, snap)
 	}
 	a.Sidebar.SyncMachineScope(a.Layout, a.Layout.SidebarMachineScope)
@@ -737,6 +741,8 @@ func (a *App) View(c *ui.Context) {
 				ActiveSection:        section,
 				SidebarCollapsed:     a.Layout.SidebarCollapsed,
 				AutomationsAttention: a.Automations != nil && a.Automations.HasAttention(),
+				ShowBots:             a.botsMeta.enabled.Load(),
+				BotsAttention:        a.botsAttention(),
 				PairedMobiles:        snap.Runtime.PairedMobiles,
 				Palette:              pal,
 				ActivityActive:       a.Sidebar.Activity,
@@ -765,11 +771,13 @@ func (a *App) View(c *ui.Context) {
 					nextSec, _ := apprail.HandleAutomationsClick(a.Layout.SidebarCollapsed)
 					a.SetActiveSection(nextSec)
 				},
+				OnSelectBots:   func() { a.SetActiveSection(apprail.SectionBots) },
 				OnOpenPairing:  a.openPairing,
 				OnOpenSettings: a.openSettings,
 			})
 		}
 
+		a.pollBotsMeta(section == apprail.SectionBots)
 		if section == apprail.SectionSettings {
 			a.renderSettings(c, snap, pal)
 			return
@@ -781,10 +789,19 @@ func (a *App) View(c *ui.Context) {
 
 		rightOpen := a.Layout.RightPanelVisible
 		centerMin := float32(420)
+		if section == apprail.SectionBots {
+			rightOpen = a.Bots.HasDetail() && !a.Bots.Panel.Hidden
+		}
 		if rightOpen {
 			centerMin = workbenchMin + rightSidebarMin + 1
 		}
 		renderCenter := func() {
+			if section == apprail.SectionBots {
+				cb := a.botsCallbacks(pal, railVisible)
+				cb.Embedded = !a.Layout.SidebarCollapsed && !a.Sidebar.Activity && !a.Sidebar.ThreadsSelected
+				bots.Render(c, a.Bots, cb)
+				return
+			}
 			a.renderWorkspaceArea(c, snap, pal, rightOpen)
 		}
 		if a.Layout.SidebarCollapsed {
@@ -808,6 +825,9 @@ func (a *App) View(c *ui.Context) {
 	// Workspace overlays and shortcuts must not act on hidden tabs.
 	if a.currentSection() == apprail.SectionSettings {
 		return
+	}
+	if a.Bots.NewBot != nil {
+		a.renderNewBot(c, pal)
 	}
 	// Modals & Command Palette
 	if chosenID, ok := command.Palette(c, &a.Palette, a.commandPaletteItems(snap)); ok {
@@ -1002,6 +1022,19 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 	a.mu.RUnlock()
 	activeTermHandle, activeSessionID := a.activeTabIdentity()
 	return sidebar.Callbacks{
+		BotHomes: a.botHomeIDs(),
+		RenderBots: func(c *ui.Context) {
+			if cl := a.Client(); cl != nil && cl.Local == nil {
+				return
+			}
+			cb := a.botsCallbacks(p, false)
+			cb.OnOpen = func() { a.SetActiveSection(apprail.SectionBots) }
+			cb.OnEnable = func() {
+				a.Bots.Busy["enable"] = true
+				a.botsDo("Enabling Bots", "", "enable", botsCallTimeout, "settings.update", map[string]any{"gorcaBotsEnabled": true}, nil)
+			}
+			bots.RenderSidebar(c, a.Bots, cb, a.currentSection() == apprail.SectionBots)
+		},
 		Palette: p,
 		TerminalTitle: func(handle string) string {
 			return resolveActiveHandle(handle, "")
@@ -1021,17 +1054,24 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnOpenPalette: func() {
 			a.Palette.Open = true
 		},
-		OnBrowseProject:    a.triggerBrowseProjectFolder,
+		OnBrowseProject:    func() { a.SetActiveSection(apprail.SectionWorkspaces); a.triggerBrowseProjectFolder() },
 		OnProjectAction:    a.projectAction,
 		OnWorkspaceAction:  a.workspaceAction,
 		ProjectDiscoveries: a.projectBadges(),
 		OnSelectWorktree: func(wtID string) {
+			a.SetActiveSection(apprail.SectionWorkspaces)
 			a.activateWorktree(wtID)
 		},
-		Machines:             a.machineCatalogsForSidebar(snap),
-		OnSelectMachineSpace: a.selectMachineSpace,
-		OnOpenMachineProject: a.openMachineProject,
-		OnRenameMachine:      a.renameMachine,
+		Machines: a.machineCatalogsForSidebar(snap),
+		OnSelectMachineSpace: func(id string, wt state.Worktree) {
+			a.SetActiveSection(apprail.SectionWorkspaces)
+			a.selectMachineSpace(id, wt)
+		},
+		OnOpenMachineProject: func(id string, project state.Project) {
+			a.SetActiveSection(apprail.SectionWorkspaces)
+			a.openMachineProject(id, project)
+		},
+		OnRenameMachine: a.renameMachine,
 		OnConnectMachine: func(id string) {
 			if a.OnActivateMachine != nil {
 				a.OnActivateMachine(MachineActivation{MachineID: id})

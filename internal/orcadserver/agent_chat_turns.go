@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -272,6 +273,27 @@ func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, session
 	turnMu.Lock()
 	defer turnMu.Unlock()
 
+	return m.admitTurnHeld(ctx, sessionID, rawBody, msgID, trackSend)
+}
+
+func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string) (map[string]any, *orcarpc.RPCError) {
+	return m.admitTurnHeld(ctx, sessionID, rawBody, msgID, false)
+}
+
+func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string, trackSend bool) (map[string]any, *orcarpc.RPCError) {
+	// A session whose folder is Orca's (an imported Orca bot chat) is history only: GOrca never
+	// starts an agent there.
+	m.mu.Lock()
+	var importedPath, importedWtID string
+	var importedAddDirs []string
+	if r := m.sessions[sessionID]; r != nil {
+		importedPath, importedWtID, importedAddDirs = r.WorktreePath, r.WorktreeID, slices.Clone(r.AddDirs)
+	}
+	m.mu.Unlock()
+	if m.server != nil && m.server.sessionFolderIsOrcas(importedPath, importedWtID, importedAddDirs) {
+		return nil, rpcError("session_read_only_imported", "This chat came from Orca and its folder belongs to Orca; GOrca keeps it as history only.")
+	}
+	var botPreface botTurnPreface
 	text, paths := extractSendBodyTextAndPaths(rawBody)
 	if msgID == "" {
 		u, _ := orcad.NewUUIDv4()
@@ -294,6 +316,11 @@ func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, session
 		if spec, binPath, staged, rpcErr = m.turnAgent(sessionID, text); rpcErr != nil {
 			return nil, rpcErr
 		}
+		// Build the bot instructions for the staged agent, including on a retry
+		// if the owner changed the pick during lookup.
+		if m.server != nil {
+			botPreface = m.server.botPrefaceForSession(ctx, m, sessionID)
+		}
 		if staged != nil {
 			// The agent the chat leaves owes no work: its process ends
 			// before the chat changes hands.
@@ -313,6 +340,31 @@ func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, session
 		}
 		// The pick changed while its agent was looked up.
 		m.mu.Unlock()
+	}
+	if rec.Bot != nil && len(botTurnMail(ctx)) > 0 && !botTurnMailExempt(ctx) && len(recentBotMailTurns(rec.Bot.MailTurnTimes, time.Now())) >= botMailTurnsPerHour {
+		// A queued mail turn reaching the loop cap waits like any other mail (checked under the turn mutex).
+		m.mu.Unlock()
+		return nil, rpcError("bot_mail_turns_capped", "This chat ran too many mail turns in the last hour without a person")
+	}
+	if rec.Bot != nil && botPreface.unavailable {
+		m.mu.Unlock()
+		return nil, rpcError("bot_unavailable", "The bot's record could not be read; try again.")
+	}
+	if rec.Bot != nil && (rec.Bot.Retired || botPreface.botGone) {
+		m.mu.Unlock()
+		return nil, rpcError("bot_chat_closed", "This bot chat is closed (replaced by a new Home Chat, or its bot was deleted); it is kept as history only.")
+	}
+	if rec.Bot != nil && rec.Bot.Stopping {
+		// A quiet background turn's relay is stopping: this turn waits for it in the queue.
+		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
+			MessageID: msgID, Text: text, Paths: paths, State: "waiting",
+			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx),
+		})
+		rec.Sequence++
+		m.saveSessionLocked(rec)
+		position := len(rec.QueuedMessages)
+		m.mu.Unlock()
+		return map[string]any{"clientMessageId": msgID, "queued": map[string]any{"messageId": msgID, "position": position, "state": "waiting"}}, nil
 	}
 	// Read before the message joins the rows it would otherwise quote.
 	handoff := claimHandoffLocked(rec, turnID, text)
@@ -339,7 +391,28 @@ func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, session
 	rec.Stopping = false
 	rec.Sequence++
 	rec.UpdatedAt = now
+	if rec.Bot != nil {
+		botPreface.applyLocked(rec, turnID, botTurnUnattended(ctx))
+		if !botTurnUnattended(ctx) && m.server != nil {
+			// The owner is here: the bot's pull request watches start their counts over.
+			go m.server.resumeBotPRWatches(context.Background(), rec.Bot.BotID)
+		}
+		if ids := botTurnMail(ctx); len(ids) > 0 {
+			setBotTurnMailLocked(rec.Bot, turnID, ids)
+		}
+	}
 	opts := chatOptions(rec)
+	if rec.Bot != nil {
+		opts.BotMode = botPreface.permissionMode
+		if !validBotPermissionMode(opts.BotMode) || opts.BotMode == "" {
+			opts.BotMode = "default"
+		}
+		opts.Permission = agentwire.PermissionAsk
+		if opts.BotMode == "acceptEdits" && rec.Agent == "claude" {
+			opts.Permission = agentwire.PermissionAcceptEdits
+		}
+	}
+
 	wtID := rec.WorktreeID
 	m.markDirtyLocked(sessionID, msgID)
 	m.markDirtyLocked(sessionID, turnID)
@@ -352,7 +425,7 @@ func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, session
 	}
 
 	images, files := m.turnAttachments(paths)
-	prompt := text
+	prompt := botPreface.wrap(text)
 	for _, file := range files {
 		prompt += "\n\n[Attached file: " + file + "]"
 	}
@@ -362,12 +435,35 @@ func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, session
 		prompt = handoff + "\n\n" + prompt
 	}
 	turn := agentwire.Turn{MessageID: msgID, Text: prompt, Images: images}
-	if err := m.startTurn(ctx, sessionID, spec, binPath, opts, wtID, turn); err != nil {
+	var err error
+	if send := m.relaySendForTest; send != nil {
+		err = send(ctx, sessionID, spec.id, binPath, opts.Cwd, wtID, opts.Model, opts.Effort, opts.BotMode, opts.AddDirs, opts.ResumeID, msgID, prompt, paths)
+	} else {
+		err = m.startTurn(ctx, sessionID, spec, binPath, opts, wtID, turn)
+	}
+	if err != nil {
+		m.mu.Lock()
+		if rec.Bot != nil {
+			if strings.Contains(err.Error(), "thread/resume") {
+				rec.ProviderSessionID = ""
+				rec.Bot.NeedsPreamble = true
+			}
+			if botPreface.sentPreamble {
+				rec.Bot.RulesHash = ""
+			}
+			forgetBotMailLocked(rec.Bot, botTurnMail(ctx))
+			delete(rec.Bot.TurnMail, turnID)
+		}
+		m.mu.Unlock()
+
 		// A provider that died on start explains itself better than the failed write.
 		if relayExited(filepath.Join(m.relayRoot, sessionID)) {
 			m.finalizeExitedRelay(sessionID)
 		}
 		m.failTurn(sessionID, turnID, fmt.Sprintf("%s couldn't start: %s", spec.label, err.Error()))
+		if opts.BotMode != "" {
+			return nil, rpcError("provider_error", err.Error())
+		}
 	} else {
 		m.mu.Lock()
 		stopping := rec.Stopping && rec.AwaitingTurnEnd && rec.ActiveTurnID == turnID
@@ -412,7 +508,7 @@ func (m *agentSessionManager) startTurn(
 		ld.mu.Lock()
 		stale := ld.drv.Stale(opts)
 		ld.mu.Unlock()
-		if alive && !stale {
+		if alive && !stale && !m.botToolsStale(ctx, sessionID, spec.id, relayDir) {
 			return m.drive(ctx, sessionID, func(d agentwire.Driver) []string { return d.Turn(turn, opts) })
 		}
 	}
@@ -461,25 +557,58 @@ func (m *agentSessionManager) spawnRelay(
 	spawnTok := "sp_" + hexHexRandom(12)
 	toolTok := "tt_" + hexHexRandom(12)
 	m.mu.Lock()
-	if rec := m.sessions[sessionID]; rec != nil {
+	rec := m.sessions[sessionID]
+	if rec != nil {
 		if rec.ToolToken != "" {
 			delete(m.toolTokens, rec.ToolToken)
 		}
 		rec.ToolToken = toolTok
 		_ = m.saveSessionLocked(rec)
 	}
-	m.toolTokens[toolTok] = map[string]string{
-		"ORCA_AGENT_SESSION_ID": sessionID,
-		"ORCA_WORKSPACE_ID":     wtID,
-	}
+	readOnly := rec != nil && rec.Bot != nil && rec.Bot.LookAround
+	botID := botIDOf(rec)
+	m.toolTokens[toolTok] = toolTokenEnv(rec, sessionID, wtID)
 	m.mu.Unlock()
-
+	if opts.BotMode != "" {
+		agent := spec.id
+		args := relayAgentArgs(agent, opts.Model, opts.Effort, opts.BotMode, opts.AddDirs, opts.ResumeID, true, opts.Cwd)
+		if !readOnly && m.server != nil {
+			// The bot's own tools (P13), and whether its owner's reach it.
+			extra, hash, tErr := m.server.botToolsLaunch(ctx, botID, agent, relayDir, true)
+			if tErr != nil {
+				return fmt.Errorf("the bot's tools could not be set up: %w", tErr)
+			}
+			args = withLaunchExtra(agent, args, extra)
+			m.mu.Lock()
+			if r := m.sessions[sessionID]; r != nil && r.Bot != nil {
+				r.Bot.ToolsHash = hash
+				m.saveSessionLocked(r)
+			}
+			m.mu.Unlock()
+		}
+		if agent == "omp" {
+			extra, oErr := m.ompLaunchExtra(relayDir)
+			if oErr != nil {
+				return oErr
+			}
+			args = append(args, extra...)
+		}
+		if readOnly {
+			if args = lookAroundAgentArgs(agent, opts.Model, opts.Effort, opts.ResumeID, opts.Cwd, m.server.root); args == nil {
+				return fmt.Errorf("look around runs on claude bots for now")
+			}
+		}
+		launch.Args = args
+	}
 	// The provider starts from what the user's terminal would give it.
 	extraEnv := chatChildShellEnv(loginShellEnv.get())
 	for k, v := range launch.Env {
 		extraEnv[k] = v
 	}
-	extraEnv["ORCA_AGENT_SESSION_TOOL_TOKEN"] = toolTok
+	for k, v := range spawnExtraEnv(readOnly, m, opts.Cwd) {
+		extraEnv[k] = v
+	}
+
 	instID := ""
 	if ident := m.server.currentIdentity(); ident != nil {
 		instID = ident.InstallationID
@@ -493,6 +622,7 @@ func (m *agentSessionManager) spawnRelay(
 		StructuredSession: true,
 		AgentSessionID:    sessionID,
 		SpawnToken:        spawnTok,
+		ToolToken:         toolTok,
 		ExtraEnv:          extraEnv,
 	})
 
@@ -697,6 +827,11 @@ func (m *agentSessionManager) applyRelayLine(sessionID string, line []byte, endO
 		ld.mu.Lock()
 		var out []string
 		events, out = ld.drv.Apply(line)
+		for _, ev := range events {
+			if ev.Kind == agentwire.BackgroundStarted && live {
+				m.beginBotBackgroundTurn(sessionID)
+			}
+		}
 		state, _ = ld.drv.State()
 		if len(out) > 0 {
 			ctx, cancel := context.WithTimeout(context.Background(), relayWriteTimeout)
@@ -741,7 +876,8 @@ func (m *agentSessionManager) applyRelayLine(sessionID string, line []byte, endO
 // reduceEffects is what applying driver events asks of the manager once the
 // rows are stored.
 type reduceEffects struct {
-	changed bool
+	botPrompts []string
+	changed    bool
 	// urgent publishes and saves now; otherwise both are batched.
 	urgent        bool
 	statusChanged bool
@@ -786,6 +922,11 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 	}
 	for _, ev := range events {
 		switch ev.Kind {
+		case agentwire.ContextCompacted:
+			if rec.Bot != nil {
+				rec.Bot.NeedsPreamble = true
+				fx.urgent = true
+			}
 		case agentwire.SessionBound:
 			if ev.ProviderSessionID != "" && rec.ProviderSessionID != ev.ProviderSessionID {
 				rec.ProviderSessionID = ev.ProviderSessionID
@@ -796,6 +937,9 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 			}
 
 		case agentwire.SessionLost:
+			if rec.Bot != nil {
+				rec.Bot.NeedsPreamble = true
+			}
 			rec.ProviderSessionID = ""
 			fx.urgent = true
 
@@ -863,7 +1007,16 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 				}
 			}
 			rec.Items = append(rec.Items, it)
+			if live && rec.Bot != nil {
+				fx.botPrompts = append(fx.botPrompts, itemID)
+			}
 			rec.PendingPrompts[itemID] = &pendingPromptState{ItemID: itemID, Kind: it.Kind, RequestID: p.RequestID, Revision: 1}
+			if rec.Bot != nil && rec.Bot.LookAround {
+				pr := rec.PendingPrompts[itemID]
+				pr.Provider = rec.Agent
+				pr.ToolName = p.ToolName
+				_ = json.Unmarshal(p.Input, &pr.OriginalInput)
+			}
 			touch(it)
 			fx.urgent = true
 			fx.statusChanged = true
@@ -888,6 +1041,11 @@ func (m *agentSessionManager) reduceEventsLocked(rec *persistedAgentSession, eve
 			}
 
 		case agentwire.TurnEnded:
+			if rec.Bot != nil && rec.AwaitingTurnEnd && ev.Text != "" && latestAssistantTurnTextLocked(rec, rec.ActiveTurnID) == "" {
+				item := &agentRenderItem{ID: "asst_" + rec.ActiveTurnID, TurnID: rec.ActiveTurnID, Kind: rowAssistant, Text: ev.Text}
+				rec.Items = append(rec.Items, item)
+				touch(item)
+			}
 			if !rec.AwaitingTurnEnd {
 				continue
 			}
@@ -1096,6 +1254,9 @@ func (m *agentSessionManager) finishTurnLocked(
 	rec.Status = "idle"
 	rec.AwaitingTurnEnd = false
 	rec.Stopping = false
+	if rec.Bot != nil {
+		rec.Bot.Stopping = false
+	}
 	if len(rec.QueuedMessages) > 0 {
 		q := rec.QueuedMessages[0]
 		rec.QueuedMessages = rec.QueuedMessages[1:]
@@ -1183,6 +1344,12 @@ func (m *agentSessionManager) settleLocked(rec *persistedAgentSession, fx reduce
 // afterReduce runs what a reduction asked for that must not hold the lock.
 func (m *agentSessionManager) afterReduce(rec *persistedAgentSession, fx reduceEffects) {
 	sid := rec.SessionID
+	for _, id := range fx.botPrompts {
+		m.onBotPromptOpened(sid, id)
+	}
+	if fx.notify == "done" && !m.botWantsDoneNotification(sid) {
+		fx.notify = ""
+	}
 	if fx.statusChanged {
 		m.broadcastStatusUpdate(sid)
 	}
@@ -1268,7 +1435,29 @@ func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q qu
 			}
 		}
 		m.mu.Unlock()
-		_, rpcErr := m.submitTurn(context.Background(), sessionID, body, q.MessageID)
+		ctx := context.Background()
+		if q.Unattended {
+			ctx = withBotTurnUnattended(ctx)
+		}
+		if len(q.MailIDs) > 0 {
+			ctx = withBotTurnMail(ctx, q.MailIDs)
+		}
+		if q.Automation {
+			ctx = withBotTurnAutomation(ctx)
+		}
+		if q.Group {
+			ctx = withBotTurnGroup(ctx)
+		}
+		if q.GroupHandoff {
+			ctx = withBotTurnGroupHandoff(ctx)
+		}
+		if q.LookAround {
+			ctx = withBotTurnLookAround(ctx)
+		}
+		_, rpcErr := m.submitTurn(ctx, sessionID, body, q.MessageID)
+		if rpcErr != nil && len(q.MailIDs) > 0 && m.server != nil {
+			m.server.botMailNotDelivered(sessionID, q.MailIDs)
+		}
 
 		var next *queuedUserMessage
 		m.mu.Lock()
@@ -1312,7 +1501,13 @@ func stderrTail(relayDir string) string {
 		_, _ = f.Seek(-stderrTailBytes, io.SeekEnd)
 	}
 	raw, _ := io.ReadAll(io.LimitReader(f, stderrTailBytes))
-	return strings.TrimSpace(orcarpc.RedactSecrets(strings.ToValidUTF8(string(raw), "")))
+	return cleanProviderError(string(raw))
+}
+
+func cleanProviderError(text string) string {
+	// Strip terminal formatting before redaction so color codes cannot split a secret.
+	plain := ansiEscapePattern.ReplaceAllString(strings.ToValidUTF8(text, ""), "")
+	return strings.TrimSpace(orcarpc.RedactSecrets(plain))
 }
 
 // finalizeExitedRelay settles a chat whose provider process ended: the
@@ -1330,6 +1525,15 @@ func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
 	}
 
 	m.mu.Lock()
+	if rec := m.sessions[sessionID]; rec != nil && rec.Bot != nil {
+		if exitRec.FinishedAt > 0 && exitRec.FinishedAt < rec.Bot.TurnStartedAt {
+			m.mu.Unlock()
+			return
+		}
+		delete(m.toolTokens, rec.ToolToken)
+		rec.ToolToken = ""
+		_ = m.saveSessionLocked(rec)
+	}
 	ld := m.drivers[sessionID]
 	delete(m.drivers, sessionID)
 	m.mu.Unlock()
@@ -1410,7 +1614,7 @@ func latestAssistantTurnTextLocked(rec *persistedAgentSession, turnID string) st
 	}
 	for i := len(rec.Items) - 1; i >= 0; i-- {
 		it := rec.Items[i]
-		if it != nil && it.Kind == rowAssistant && it.ParentID == "" && (turnID == "" || it.TurnID == turnID) {
+		if it != nil && it.Kind == rowAssistant && !it.BotReply && it.ParentID == "" && (turnID == "" || it.TurnID == turnID) {
 			return it.Text
 		}
 	}
@@ -1439,6 +1643,9 @@ func recordTurnReceiptLocked(rec *persistedAgentSession, receipt agentTurnComple
 		}
 	}
 	rec.TurnReceipts[receipt.TurnID] = receipt
+	if rec.Bot != nil {
+		notifyBotTurnEnded(rec.SessionID, receipt)
+	}
 }
 
 // cancelTurn asks the chat's agent to stop its running turn. The turn ends
@@ -1585,6 +1792,10 @@ func (m *agentSessionManager) resolvePromptResponse(
 		m.mu.Unlock()
 		return mutationRefusal("agent_session_operation_invalid", "Prompt item not found: "+itemID, nil), nil, true
 	}
+	if !dismissed && rec.Bot != nil && rec.Agent == "omp" && prompt.Kind != rowQuestion && !slices.ContainsFunc(it.Choices, func(choice agentPromptOption) bool { return choice.ID == optionID && optionID != "" }) {
+		m.mu.Unlock()
+		return mutationRefusal("agent_session_operation_invalid", "Invalid approval option", nil), nil, true
+	}
 	if !dismissed && prompt.Kind == rowQuestion && len(answers) == 0 {
 		answers = questionAnswersFromPacked(it.Asks, optionID)
 	}
@@ -1605,6 +1816,9 @@ func (m *agentSessionManager) resolvePromptResponse(
 		it.Answers = answers
 		resolution = firstNonempty(strings.Trim(strings.Join(said, "; "), ", "), "answered")
 	default:
+		if rec.Bot != nil && rec.Bot.LookAround && optionID == "allow" {
+			answer.UpdatedInput, _ = json.Marshal(prompt.OriginalInput)
+		}
 		answer.OptionID = optionID
 		resolution = optionID
 	}

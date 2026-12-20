@@ -1019,6 +1019,12 @@ func TestPromptImages(t *testing.T) {
 	sameJSON(t, one(t, frames), `{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"`+ompSession+`","prompt":[{"type":"text","text":"what is this?\n[Attached image: /tmp/shot.png]"}]}}`)
 }
 
+func TestRestoreRejectsLegacyOMPBotState(t *testing.T) {
+	if err := New(OMP).Restore([]byte(`{"Message":"old turn","Mode":"plan"}`)); err == nil {
+		t.Fatal("restored legacy OMP RPC state into an ACP driver")
+	}
+}
+
 func TestRestoreMidTurn(t *testing.T) {
 	h := running(t, OMP, agentwire.Options{Cwd: "/w"})
 	h.update(ompBashPending)
@@ -1167,4 +1173,16 @@ func TestParseModels(t *testing.T) {
 			t.Fatal("no error for output without models")
 		}
 	})
+}
+
+func TestOMPBotDoesNotSendToUnexpectedProvider(t *testing.T) {
+	h := harness{t, New(OMP)}
+	o := agentwire.Options{Cwd: "/tmp", BotMode: "default", Model: "other/requested"}
+	h.d.Start(o)
+	h.d.Turn(agentwire.Turn{MessageID: "m", Text: "private"}, o)
+	h.apply(ompInit)
+	events, frames := h.apply(ompNew)
+	if len(frames) != 0 || len(events) == 0 || events[len(events)-1].Outcome != agentwire.Failed {
+		t.Fatalf("unexpected model: %v %v", events, frames)
+	}
 }

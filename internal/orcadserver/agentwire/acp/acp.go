@@ -101,6 +101,8 @@ type call struct {
 
 // launch is what the process was started with.
 type launch struct {
+	BotMode       string
+	BotModel      string
 	Cwd           string
 	ResumeID      string
 	ClientVersion string
@@ -267,6 +269,7 @@ func choicesOf(o agentwire.Options) choices {
 func (d *driver) Start(o agentwire.Options) []string {
 	st := &d.st
 	st.Launch = launch{
+		BotMode: o.BotMode, BotModel: o.Model,
 		Cwd:           o.Cwd,
 		ResumeID:      o.ResumeID,
 		ClientVersion: o.ClientVersion,
@@ -373,6 +376,10 @@ func (d *driver) Answer(a agentwire.Answer) []string {
 
 func (d *driver) Stale(o agentwire.Options) bool {
 	st := &d.st
+	if d.dialect.kind == kindOMP && o.BotMode != "" {
+		// Modes change the allowed tools. Apple on-device also needs a different system prompt.
+		return st.Launch.BotMode != o.BotMode || (st.Launch.BotModel == "apple/on-device") != (o.Model == "apple/on-device") || !slices.Equal(st.Launch.AddDirs, o.AddDirs)
+	}
 	if d.dialect.kind != kindAntigravity || st.Phase == "" {
 		return false
 	}
@@ -403,7 +410,7 @@ func (d *driver) State() ([]byte, error) {
 }
 
 func (d *driver) Restore(b []byte) error {
-	st := newState(d.dialect)
+	var st state
 	if err := json.Unmarshal(b, &st); err != nil {
 		return fmt.Errorf("acp: restore state: %w", err)
 	}

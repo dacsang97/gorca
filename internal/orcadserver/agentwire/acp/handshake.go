@@ -341,6 +341,13 @@ type contentBlock struct {
 
 func (d *driver) sendPrompt(o *out, t *turn) {
 	st := &d.st
+	// Never pass a bot prompt to the previous provider after a refused model switch.
+	if st.Launch.BotMode != "" && d.dialect.kind == kindOMP && st.Want.Model != "" {
+		if _, current, known := st.inForce(choiceModel); known && current != st.Want.Model {
+			d.endTurn(o, agentwire.Failed, fmt.Sprintf("OMP did not select %s. Choose an available model and send again.", st.Want.Model), nil, agentwire.ToolFailed)
+			return
+		}
+	}
 	body := t.Text
 	var images []contentBlock
 	for _, img := range t.Images {

@@ -28,6 +28,7 @@ const (
 // Options are the choices a chat runs with. An empty value keeps the agent's
 // own default.
 type Options struct {
+	BotMode string
 	// Cwd is the workspace folder, absolute.
 	Cwd    string
 	Model  string
@@ -102,6 +103,11 @@ type Driver interface {
 
 // EventKind names what an Event reports.
 type EventKind string
+
+const (
+	ContextCompacted  EventKind = "context-compacted"
+	BackgroundStarted EventKind = "background-started"
+)
 
 const (
 	// SessionBound names the provider conversation in ProviderSessionID.
@@ -267,6 +273,7 @@ const (
 
 // Prompt is a request the provider waits on. RequestID is unique in the chat.
 type Prompt struct {
+	Input     json.RawMessage
 	RequestID string
 	Kind      PromptKind
 	Title     string
@@ -320,7 +327,8 @@ type QuestionOption struct {
 
 // Answer is the user's reply to a prompt.
 type Answer struct {
-	RequestID string
+	UpdatedInput json.RawMessage
+	RequestID    string
 	// OptionID is the chosen PromptOption of an approval.
 	OptionID string
 	// Answers reply to the Questions of a question prompt.

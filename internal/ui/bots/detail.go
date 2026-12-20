@@ -1,0 +1,154 @@
+package bots
+
+import (
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/dacsang97/gorca/internal/ui/icons"
+	"github.com/dacsang97/gorca/internal/ui/splittree"
+	"github.com/dacsang97/gorca/internal/ui/tabstrip"
+	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
+	"github.com/egoist/mygo/ui"
+)
+
+// DetailPanel belongs to Bots. Changing its split or tab leaves Projects alone.
+type DetailPanel struct {
+	prefs               botPreferences
+	Hidden              bool
+	split               float32
+	owner, search       string
+	tab, item           int
+	settings, needsOnly bool
+	folded              map[string]bool
+	strip               tabstrip.State
+	open                []string
+}
+
+func (s *State) HasDetail() bool {
+	b := s.Selected()
+	return b != nil && s.GroupID == "" && s.Page == "" && s.Unavailable == "" && b.Status != "imported" && b.Status != "home_missing"
+}
+
+func renderDetail(c *ui.Context, s *State, b Bot, cb Callbacks) {
+	d := &s.Panel
+	if d.owner != b.ID {
+		*d = DetailPanel{owner: b.ID, Hidden: d.Hidden, split: d.split}
+	}
+	p := cb.Palette
+	if d.split == 0 {
+		d.split = 68
+	}
+	center := func() {
+		ui.Column(c).Fill().MinWidth(0).Background(p.BgBase).Children(func() {
+			renderDetailTabs(c, s, b, cb)
+			ui.Column(c).Fill().MinHeight(0).MinWidth(0).Background(p.BgPanel).Radius(theme.RadiusSheet, 0, 0, 0).Clip().Children(func() {
+				if err := strings.TrimSpace(s.ActionError + " " + s.Err); err != "" {
+					uikit.Alert(c, err, p, uikit.AlertProps{Tone: uikit.ToneDanger})
+				}
+				renderBotPage(c, s, b, p, cb)
+			})
+		})
+	}
+	if d.Hidden {
+		center()
+		return
+	}
+	c.Key("bot-right-split")
+	p.PaneSplit(c, ui.SplitPercent, &d.split, center, func() { renderRightPanel(c, s, b, cb) }).SplitLimits(ui.SplitLimits{FirstMin: 280, SecondMin: 280, SecondMax: 520}).Fill().MinWidth(0)
+}
+
+func renderDetailTabs(c *ui.Context, s *State, b Bot, cb Callbacks) {
+	d := &s.Panel
+	p := cb.Palette
+	if s.ChatID != "" && !slices.Contains(d.open, s.ChatID) {
+		d.open = append(d.open, s.ChatID)
+	}
+	leaf := splittree.Node{PaneID: "bot-" + b.ID, Tabs: []splittree.Tab{{ID: "home-" + b.ID, Kind: splittree.TabChat, Title: "Home", SessionID: b.ChatSessionID, Agent: b.Agent}}}
+	for _, id := range d.open {
+		ch := Chat{ID: id, Agent: b.Agent}
+		for _, row := range s.Detail(b.ID).Chats {
+			if row.ID == id {
+				ch = row
+				break
+			}
+		}
+		if id == s.ChatID {
+			leaf.ActiveTab = len(leaf.Tabs)
+		}
+		leaf.Tabs = append(leaf.Tabs, splittree.Tab{ID: id, Kind: splittree.TabChat, SessionID: id, Title: chatLabel(b, ch), Agent: ch.Agent})
+	}
+	if s.Tab != TabChat || s.Editing != "" {
+		extra := splittree.Tab{ID: "bot-page", Kind: splittree.TabEditor, Title: TabNames[s.Tab]}
+		if s.Tab == TabChat {
+			extra.Title = path.Base(s.Editing)
+			extra.FilePath = s.Editing
+		}
+		leaf.ActiveTab = len(leaf.Tabs)
+		leaf.Tabs = append(leaf.Tabs, extra)
+	}
+	selectChat := func(id string) {
+		if s.Editing != "" && cb.OnCloseFile != nil {
+			cb.OnCloseFile()
+		}
+		s.Tab, s.ChatID, s.Editing = TabChat, id, ""
+		s.ClearKeys()
+	}
+	tabstrip.Render(c, &leaf, &d.strip, tabstrip.Callbacks{
+		Palette:  p,
+		CanClose: func(t splittree.Tab) bool { return t.ID != leaf.Tabs[0].ID },
+		OnSelect: func(_ string, i int) {
+			if i == 0 {
+				selectChat("")
+			} else if i <= len(d.open) {
+				selectChat(d.open[i-1])
+			}
+		},
+		OnClose: func(_ string, i int) {
+			if i > len(d.open) {
+				selectChat(s.ChatID)
+				return
+			}
+			if i > 0 {
+				id := d.open[i-1]
+				d.open = slices.Delete(d.open, i-1, i)
+				if s.ChatID == id {
+					s.ChatID = ""
+				}
+			}
+		},
+		NewTab: func() tabstrip.Launcher {
+			return tabstrip.Launcher{Create: []tabstrip.LauncherAction{
+				{ID: "chat", Label: "New chat", Icon: icons.MessageSquare, Run: func() {
+					if !s.Busy["new-chat"] && cb.OnNewChat != nil {
+						cb.OnNewChat(b)
+					}
+				}},
+				{ID: "items", Label: "All items", Icon: icons.CircleCheck, Run: func() { cb.OnTab(TabItems) }},
+				{ID: "approvals", Label: "Approvals", Icon: icons.Shield, Run: func() { cb.OnTab(TabApprovals) }},
+				{ID: "automations", Label: "Automations", Icon: icons.CalendarClock, Run: func() { cb.OnTab(TabSchedules) }},
+				{ID: "back", Label: "Back to workspace", Icon: icons.ArrowLeft, Run: cb.OnBack},
+				{ID: "refresh", Label: "Refresh", Icon: icons.Refresh, Run: cb.OnRefresh},
+			}}
+		},
+		Trailing: func() {
+			if !cb.Embedded && panelIcon(c, "New bot", icons.Bot, p) {
+				s.StartNewBot()
+			}
+			if d.Hidden {
+				panelToggle(c, d, p)
+			}
+		},
+	})
+}
+
+func panelIcon(c *ui.Context, label string, icon *ui.SVG, p theme.Palette) bool {
+	return uikit.ActionIcon(c.Key(label), icon, p, uikit.ActionIconProps{Title: label, Tooltip: label, BoxSize: theme.ControlSM, GlyphSize: 15}).Clicked()
+}
+
+func panelToggle(c *ui.Context, d *DetailPanel, p theme.Palette) {
+	if panelIcon(c, "Toggle right sidebar", icons.SidebarRight, p) {
+		d.Hidden = !d.Hidden
+	}
+}
