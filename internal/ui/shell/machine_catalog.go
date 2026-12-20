@@ -139,7 +139,7 @@ func readMachineAgents(ctx context.Context, cl *orcarpc.Client, machineID string
 		agents = append(agents, state.AgentItem{
 			ID: pr.ID, MachineID: machineID, Name: name, Provider: pr.Agent, Role: pr.Role,
 			WorktreeID: pr.WorktreeID, WorktreeName: pr.WorktreeName, HostKind: pr.HostKind,
-			TerminalHandle: pr.TerminalHandle, SessionID: pr.SessionID, ParentID: pr.ParentID,
+			TerminalHandle: pr.TerminalHandle, SessionID: pr.SessionID, ChatTabID: pr.ChatTabID, ParentID: pr.ParentID,
 			Status: pr.Status, Summary: pr.Summary, Urgency: state.ParseUrgency(pr.Status), UpdatedAt: updatedAt, StateSince: stateSince,
 		})
 	}
@@ -690,7 +690,7 @@ func (a *App) selectAgentTabLocked(ag *state.AgentItem) splittree.Tab {
 	if ag.TerminalHandle != "" {
 		tab.Kind, tab.TerminalHandle, tab.Urgency = splittree.TabTerminal, ag.TerminalHandle, ag.RolledUrgency
 	} else {
-		tab.Kind, tab.SessionID = splittree.TabChat, ag.SessionID
+		tab.Kind, tab.SessionID, tab.RemoteTabID = splittree.TabChat, ag.SessionID, ag.ChatTabID
 		if tab.Title == "" {
 			tab.Title = "Chat (" + ag.Provider + ")"
 		}
@@ -706,6 +706,9 @@ func (a *App) selectAgentTabLocked(ag *state.AgentItem) splittree.Tab {
 		selected := &pane.Tabs[pane.ActiveTab]
 		if selected.WorktreeID == "" {
 			selected.WorktreeID = tab.WorktreeID
+		}
+		if tab.Kind == splittree.TabChat && tab.RemoteTabID != "" {
+			selected.RemoteTabID = tab.RemoteTabID
 		}
 		tab = *selected
 	}

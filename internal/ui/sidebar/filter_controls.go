@@ -16,7 +16,9 @@ import (
 func renderSearchRow(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	query := s.query()
 	label := "Search projects and workspaces"
-	if s.Activity {
+	if s.ThreadsSelected {
+		label = "Search threads"
+	} else if s.Activity {
 		label = "Search activity"
 	}
 	c.Key(label)
@@ -34,7 +36,9 @@ func renderSearchRow(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 		}
 		input.OnShortcut(0, ui.KeyDown, func() {
 			n := len(s.filterTargets)
-			if s.Activity {
+			if s.ThreadsSelected {
+				n = len(s.threadTargets)
+			} else if s.Activity {
 				n = len(s.activityTargets)
 			}
 			if s.filterCursor < n-1 {
@@ -55,10 +59,19 @@ func renderSearchRow(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 				cb.OnFilterDismissed()
 			}
 		})
-		if input.Submitted() && s.Activity && len(s.activityTargets) > 0 && cb.OnJumpToAgent != nil {
-			cb.OnJumpToAgent(s.activityTargets[min(s.filterCursor, len(s.activityTargets)-1)])
-		} else if input.Submitted() && !s.Activity && len(s.filterTargets) > 0 {
-			selectProjectRow(cb, s.filterTargets[min(s.filterCursor, len(s.filterTargets)-1)])
+		if input.Submitted() {
+			switch {
+			case s.ThreadsSelected:
+				if len(s.threadTargets) > 0 && cb.OnOpenThread != nil {
+					cb.OnOpenThread(s.threadTargets[min(s.filterCursor, len(s.threadTargets)-1)])
+				}
+			case s.Activity:
+				if len(s.activityTargets) > 0 && cb.OnJumpToAgent != nil {
+					cb.OnJumpToAgent(s.activityTargets[min(s.filterCursor, len(s.activityTargets)-1)])
+				}
+			case len(s.filterTargets) > 0:
+				selectProjectRow(cb, s.filterTargets[min(s.filterCursor, len(s.filterTargets)-1)])
+			}
 		}
 
 		if uikit.ActionIcon(c, icons.Command, p, uikit.ActionIconProps{

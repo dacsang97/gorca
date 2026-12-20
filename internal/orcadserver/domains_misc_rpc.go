@@ -1454,6 +1454,9 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 		nowSessMS := time.Now().UnixMilli()
 		s.agentSessions.mu.Lock()
 		for _, rec := range s.agentSessions.sessions {
+			if rec.TabClosed {
+				continue
+			}
 			st := "idle"
 			switch rec.Status {
 			case "running", "working":
@@ -1477,9 +1480,11 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 				row: orcarpc.WorktreeAgentRow{
 					PaneKey:             rec.SessionID,
 					OrcaSessionID:       rec.SessionID,
+					ChatTabID:           rec.TabID,
 					State:               st,
 					AgentType:           rec.Agent,
 					ConversationName:    convName,
+					StateStartedAt:      rec.UpdatedAt,
 					UpdatedAt:           updAt,
 					StructuredHostOwned: true,
 				},
@@ -1487,6 +1492,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 					ID:         rec.SessionID,
 					WorktreeID: rec.WorktreeID,
 					SessionID:  rec.SessionID,
+					ChatTabID:  rec.TabID,
 					Agent:      rec.Agent,
 					Name:       firstNonempty(convName, rec.Agent, "Agent"),
 					Status:     st,

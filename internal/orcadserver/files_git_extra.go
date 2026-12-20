@@ -2494,7 +2494,7 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			if err := removeWorktreeMeta(ctx, store, w.ID); err != nil {
 				return nil, rpcError("runtime_error", err.Error()), true
 			}
-			return map[string]any{"removed": true, "worktreeId": w.ID}, nil, true
+			return map[string]any{"removed": true, "worktreeId": w.ID}, c.invalidateWorktreeThreads(w.ID), true
 		}
 		args := []string{"worktree", "remove"}
 		if p.Force {
@@ -2510,11 +2510,12 @@ func (c catalog) dispatchWorkspaceExtras(ctx context.Context, req localrpc.Reque
 			return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
 		}
 		invalidateWorktreeCache(repo.Path)
+		historyErr := c.invalidateWorktreeThreads(w.ID)
 		if p.DeleteBranch && w.Branch != "" {
 			_, _, _ = runGitCommand(rmCtx, repo.Path, 10*time.Second, "branch", "-D", w.Branch)
 		}
 		_ = removeWorktreeMeta(rmCtx, store, w.ID)
-		return map[string]any{"removed": true, "worktreeId": w.ID}, nil, true
+		return map[string]any{"removed": true, "worktreeId": w.ID}, historyErr, true
 
 	case "worktree.lineageList":
 		ws := c.currentWorkspace()
@@ -2997,6 +2998,7 @@ func (c catalog) removeFolderWorkspaceByID(ctx context.Context, fid string) (any
 	if store == nil {
 		return nil, rpcError("migration_required", "Complete profile migration before removing folder workspaces"), true
 	}
+	removed := false
 	_, err := store.MutateDomains(ctx, []string{"folderWorkspaces"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		var list []map[string]json.RawMessage
 		_ = json.Unmarshal(cur["folderWorkspaces"], &list)
@@ -3006,6 +3008,8 @@ func (c catalog) removeFolderWorkspaceByID(ctx context.Context, fid string) (any
 			_ = json.Unmarshal(item["id"], &curID)
 			if curID != fid {
 				kept = append(kept, item)
+			} else {
+				removed = true
 			}
 		}
 		enc, mErr := json.Marshal(kept)
@@ -3014,7 +3018,11 @@ func (c catalog) removeFolderWorkspaceByID(ctx context.Context, fid string) (any
 	if err != nil {
 		return nil, rpcError("runtime_error", err.Error()), true
 	}
-	return map[string]any{"ok": true, "removed": true}, nil, true
+	var historyErr *orcarpc.RPCError
+	if removed {
+		historyErr = c.invalidateWorktreeThreads("folder:" + fid)
+	}
+	return map[string]any{"ok": true, "removed": true}, historyErr, true
 }
 
 func mustJSON(v any) json.RawMessage {

@@ -1174,11 +1174,18 @@ func (m *agentSessionManager) afterReduce(rec *persistedAgentSession, fx reduceE
 	if fx.statusChanged {
 		m.broadcastStatusUpdate(sid)
 	}
-	if fx.notify != "" {
-		m.emitStructuredAgentNotification(rec.WorktreeID, sid, fx.notify)
-	}
-	if fx.tabsChanged && m.server != nil {
-		m.server.broadcastSessionTabsUpdated(rec.WorktreeID)
+	if fx.notify != "" || fx.tabsChanged {
+		m.mu.Lock()
+		workspaceID, workspaceRemoved := rec.WorktreeID, rec.WorkspaceRemoved
+		m.mu.Unlock()
+		if !workspaceRemoved {
+			if fx.notify != "" {
+				m.emitStructuredAgentNotification(workspaceID, sid, fx.notify)
+			}
+			if fx.tabsChanged && m.server != nil {
+				m.server.broadcastSessionTabsUpdated(workspaceID)
+			}
+		}
 	}
 	for _, requestID := range fx.dismiss {
 		ctx, cancel := context.WithTimeout(context.Background(), relayWriteTimeout)

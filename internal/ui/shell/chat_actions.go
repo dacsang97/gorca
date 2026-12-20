@@ -81,6 +81,12 @@ func (a *App) launchChatAsync(cl *orcarpc.Client, paneID, wtID, agent string, op
 			if a.Client() != cl {
 				return
 			}
+			if a.settings != nil && a.settings.ExperimentalThreads {
+				a.rememberThreadChat(a.currentActiveMachineID(), orcarpc.AgentHistoryThread{
+					SessionID: res.SessionID, WorktreeID: wtID, Agent: agent, Title: res.Title, UpdatedAt: time.Now(), TabOpen: true,
+				})
+				a.InvalidateViews()
+			}
 			a.Layout.Lock()
 			if a.Layout.ActiveWorkspaceID != "" && !workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) {
 				a.Layout.Unlock()

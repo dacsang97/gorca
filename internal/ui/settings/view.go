@@ -47,14 +47,15 @@ type HelperStatus struct {
 }
 
 type State struct {
-	ActiveTab    Tab
-	search       string
-	ThemeMode    theme.Mode
-	FontSize     int
-	ShowAppRail  bool
-	SSHTargets   []orcarpc.SSHTarget
-	WSLDistros   []orcarpc.WSLDistro
-	SavedRemotes []orcarpc.SavedRemoteSummary
+	ActiveTab           Tab
+	search              string
+	ThemeMode           theme.Mode
+	FontSize            int
+	ShowAppRail         bool
+	ExperimentalThreads bool
+	SSHTargets          []orcarpc.SSHTarget
+	WSLDistros          []orcarpc.WSLDistro
+	SavedRemotes        []orcarpc.SavedRemoteSummary
 	// MachineNames holds the labels the user gave saved machines in GOrca,
 	// by machine ID.
 	MachineNames   map[string]string
@@ -158,6 +159,8 @@ type Callbacks struct {
 	OnImportProfile     func()
 	OnToggleHooks       func(enabled bool)
 	OnRefreshHooks      func()
+	// OnChangeExperimentalThreads persists whether the Threads sidebar is enabled.
+	OnChangeExperimentalThreads func(enabled bool)
 	// OnRefreshAgents reads this computer's shell PATH and agent CLIs again.
 	OnRefreshAgents func()
 	// OnSetAgentSurfaces saves how new agents open on this computer.

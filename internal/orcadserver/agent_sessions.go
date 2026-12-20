@@ -379,8 +379,14 @@ type persistedAgentSession struct {
 	SessionID    string `json:"sessionId"`
 	WorktreeID   string `json:"worktreeId"`
 	WorktreePath string `json:"worktreePath"`
-	Agent        string `json:"agent"`
-	Title        string `json:"title"`
+	// Closing the tab doesn't delete the conversation or its workspace identity.
+	TabClosed bool `json:"tabClosed,omitempty"`
+	// Reopened tabs receive a new identity while the conversation ID is unchanged.
+	TabID string `json:"tabId,omitempty"`
+	// WorkspaceRemoved is permanent even if a new checkout reuses WorktreeID.
+	WorkspaceRemoved bool   `json:"workspaceRemoved,omitempty"`
+	Agent            string `json:"agent"`
+	Title            string `json:"title"`
 	// TitleFrom says who named the chat: "" (the agent's label), "prompt",
 	// "provider", "terminal" (the tab it continued from) or "user".
 	TitleFrom string            `json:"titleFrom,omitempty"`
@@ -1053,12 +1059,13 @@ func (m *agentSessionManager) statusSummariesLocked() []map[string]any {
 		s := m.sessions[id]
 		out = append(out, map[string]any{
 			"sessionId":  s.SessionID,
-			"worktreeId": s.WorktreeID,
+			"worktreeId": s.threadWorkspaceID(),
 			"agent":      s.Agent,
 			"title":      s.Title,
 			"status":     s.Status,
 			"fence":      s.Fence,
 			"updatedAt":  s.UpdatedAt,
+			"tabClosed":  s.TabClosed,
 		})
 	}
 	return out
@@ -1087,7 +1094,7 @@ func (m *agentSessionManager) broadcastStatusUpdate(sessionID string) {
 			"type": "status",
 			"session": map[string]any{
 				"sessionId":  rec.SessionID,
-				"worktreeId": rec.WorktreeID,
+				"worktreeId": rec.threadWorkspaceID(),
 				"agent":      rec.Agent,
 				"title":      rec.Title,
 				"status":     rec.Status,
@@ -1393,6 +1400,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		summaries := m.statusSummariesLocked()
 		m.mu.Unlock()
 		return map[string]any{"sessions": summaries}, nil, true
+
+	case "agentSession.reveal":
+		return m.revealSession(ctx, req.Params)
 
 	case "agentSession.sleepWorkspace":
 		var p struct {
@@ -2754,6 +2764,7 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		var p struct {
 			Query string `json:"query"`
 			Agent string `json:"agent"`
+			Limit int    `json:"limit"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		needle := norm.NFC.String(strings.ToLower(strings.TrimSpace(p.Query)))
@@ -2779,6 +2790,9 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		sort.SliceStable(out, func(i, j int) bool {
 			return out[i]["updatedAt"].(int64) > out[j]["updatedAt"].(int64)
 		})
+		if p.Limit > 0 && len(out) > p.Limit {
+			out = out[:p.Limit]
+		}
 		return map[string]any{"sessions": out}, nil, true
 
 	case "aiVault.searchStatus":
