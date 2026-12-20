@@ -143,19 +143,63 @@ func TestSmallChromeTextContrast(t *testing.T) {
 	}
 }
 
-func TestDarkUIThemeKeepsTooltipsAndMenuHoversDark(t *testing.T) {
+func TestOrcaInverseTooltipsAndDarkMenuHovers(t *testing.T) {
 	dt := Dark.UITheme()
 	for name, col := range map[string]ui.Color{
-		"Tooltip/Toast Inverse": dt.Inverse,
-		"Menu/Command Accent":   dt.Accent,
-		"Menu AccentHover":      dt.AccentHover,
-		"List SurfaceHover":     dt.SurfaceHover,
+		"Menu/Command Accent": dt.Accent,
+		"Menu AccentHover":    dt.AccentHover,
+		"List SurfaceHover":   dt.SurfaceHover,
 	} {
 		if col.R > 75 || col.G > 75 || col.B > 85 {
 			t.Fatalf("%s is too bright for dark theme: %+v", name, col)
 		}
 	}
-	if dt.InverseText.R < 200 || dt.AccentText.R < 200 {
-		t.Fatalf("expected crisp light text on dark tooltip and menu hover, got inverseText=%+v accentText=%+v", dt.InverseText, dt.AccentText)
+	if dt.Inverse != Dark.TextPrimary || dt.InverseText != Dark.BgPanel || dt.AccentText != Dark.SecondaryText {
+		t.Fatalf("expected inverse tooltip and light menu text, got inverseText=%+v accentText=%+v", dt.InverseText, dt.AccentText)
+	}
+}
+
+func TestOrcaSurfaceRolesFollowSystemAppearance(t *testing.T) {
+	for _, tc := range []struct {
+		dark                                                           bool
+		panel, card, sidebar, tab, editor, primary, ink, muted, accent string
+	}{
+		{true, "#0a0a0a", "#171717", "#2a2a2a", "#383838", "#1e1e1e", "#e5e5e5", "#f0f0f0", "#acacac", "#404040"},
+		{false, "#ffffff", "#ffffff", "#f5f5f5", "#dddddd", "#ffffff", "#171717", "#0a0a0a", "#696969", "#f5f5f5"},
+	} {
+		p := ForMode(ModeSystem, tc.dark)
+		native := p.UITheme()
+		for _, row := range []struct {
+			name string
+			got  ui.Color
+			want string
+		}{
+			{"background", native.Background, tc.panel},
+			{"card", native.Surface, tc.card},
+			{"sidebar", p.BgSidebar, tc.sidebar},
+			{"active tab", p.BgTabActive, tc.tab},
+			{"editor default", p.UIThemeForCode(0).Background, tc.editor},
+			{"editor custom size", p.UIThemeForCode(17).Background, tc.editor},
+			{"primary", p.Solid, tc.primary},
+			{"foreground", native.Text, tc.ink},
+			{"muted", native.TextMuted, tc.muted},
+			{"selection", native.Accent, tc.accent},
+			{"tooltip", native.Inverse, tc.ink},
+			{"tooltip text", native.InverseText, tc.panel},
+		} {
+			if row.got != ui.Hex(row.want) {
+				t.Errorf("dark=%v %s = %v, want %s", tc.dark, row.name, row.got, row.want)
+			}
+		}
+	}
+}
+
+func TestOrcaTerminalDefaults(t *testing.T) {
+	light, dark := TerminalThemes()
+	if dark.Background != ui.Hex("#282c34") || dark.Selection != ui.Hex("#5a7898") || dark.Palette[4] != ui.Hex("#81a2be") || dark.CursorText != dark.Background {
+		t.Error("dark terminal should use Ghostty Default Style Dark")
+	}
+	if light.Background != ui.Hex("#ffffff") || light.Selection != ui.Hex("#accef7") || light.Palette[3] != ui.Hex("#8e7700") || light.CursorText != light.Background {
+		t.Error("light terminal should use Orca's contrast-adjusted Tango Light")
 	}
 }

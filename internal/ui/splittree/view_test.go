@@ -464,3 +464,28 @@ func TestPaneContextMenuOffersContinueInChatForItsActiveTab(t *testing.T) {
 		t.Fatalf("handed off %v, want term_agent once", handed)
 	}
 }
+
+func TestEmptyWorkspaceReservesNoPaneHeader(t *testing.T) {
+	layout := NewDefaultLayout()
+	layout.Root.Tabs = nil
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, layout, RenderCallbacks{Palette: theme.Dark, RenderLeaf: func(c *ui.Context, _ *Node, _ bool) {
+			ui.Box(c).Fill().Label("Pane body")
+		}})
+	}, 400, 180)
+	checkTop := func(want float32) {
+		t.Helper()
+		tt.Frame()
+		if body, ok := tt.Find("Pane body"); !ok || body.Y != want {
+			t.Fatalf("body bounds %+v, want top %g", body, want)
+		}
+	}
+	checkTop(0)
+	layout.OpenOrFocusTab(Tab{Kind: TabEditor, Title: "main.go"}, nil)
+	checkTop(theme.ControlSM)
+	if !tt.HasText("main.go") {
+		t.Fatal("missing active tab caption")
+	}
+	layout.CloseTab(layout.FocusedPaneID, 0)
+	checkTop(0)
+}
