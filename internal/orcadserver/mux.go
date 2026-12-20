@@ -404,11 +404,7 @@ func (m *multiplex) dispatchFrame(ctx context.Context, c *paired.Connection, msg
 				return c.SendText(ctx, b)
 			}
 		}
-		b, err := m.server.servePairedAsync(ctx, c, m.connUnaryQueue(c).sem, msg.Payload)
-		if err != nil || b == nil {
-			return err
-		}
-		return c.SendText(ctx, b)
+		return m.connUnaryQueue(c).run(ctx, c, func() { m.server.replyPaired(c, msg.Payload) })
 	}
 
 	if len(msg.Payload) > 0 && msg.Payload[0] == orcarpc.PortForwardMagicByte {
@@ -422,20 +418,71 @@ func (m *multiplex) dispatchFrame(ctx context.Context, c *paired.Connection, msg
 	if err != nil {
 		return err
 	}
+	id := frame.StreamID
+	var subscribe *orcarpc.MultiplexSubscribePayload
+	if frame.Opcode == orcarpc.OpSubscribe {
+		var p orcarpc.MultiplexSubscribePayload
+		if id != 0 || json.Unmarshal(frame.Payload, &p) != nil || p.StreamID == 0 || p.Terminal == "" {
+			return errors.New("invalid terminal subscribe frame")
+		}
+		subscribe, id = &p, p.StreamID
+	}
 	m.mu.Lock()
 	streams := m.streams[c]
-	s := streams[frame.StreamID]
+	s := streams[id]
+	q := m.unaryQueues[c]
+	var before chan struct{}
+	if q != nil {
+		before = q.attaching[id]
+	}
 	m.mu.Unlock()
 	if streams == nil {
 		return errors.New("terminal multiplex not opened")
 	}
-	if frame.Opcode == orcarpc.OpSubscribe {
-		var p orcarpc.MultiplexSubscribePayload
-		if frame.StreamID != 0 || json.Unmarshal(frame.Payload, &p) != nil || p.StreamID == 0 || p.Terminal == "" {
-			return errors.New("invalid terminal subscribe frame")
-		}
-		return m.subscribe(ctx, c, p)
+	if subscribe == nil && before == nil {
+		return m.dispatchTerminal(ctx, c, s, frame)
 	}
+
+	// Inventory, passive attach and snapshot can all wait on the PTY control
+	// lane. Only this stream's early input, resize or unsubscribe must wait
+	// behind them. Bound that backlog with the connection's normal RPC limit.
+	if q == nil {
+		q = m.connUnaryQueue(c)
+	}
+	done := make(chan struct{})
+	m.mu.Lock()
+	if q.attaching == nil {
+		q.attaching = make(map[uint32]chan struct{})
+	}
+	q.attaching[id] = done
+	m.mu.Unlock()
+	return q.run(ctx, c, func() {
+		defer func() {
+			m.mu.Lock()
+			if q.attaching[id] == done {
+				delete(q.attaching, id)
+			}
+			close(done)
+			m.mu.Unlock()
+		}()
+		if before != nil {
+			<-before
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if subscribe != nil {
+			_ = m.subscribe(ctx, c, *subscribe)
+			return
+		}
+		m.mu.Lock()
+		current := m.streams[c][id]
+		m.mu.Unlock()
+		_ = m.dispatchTerminal(ctx, c, current, frame)
+	})
+}
+
+func (m *multiplex) dispatchTerminal(ctx context.Context, c *paired.Connection, s *terminalStream, frame orcarpc.TerminalStreamFrame) error {
 	if s == nil {
 		return nil
 	}
@@ -590,6 +637,34 @@ func (m *multiplex) dispatchFrame(ctx context.Context, c *paired.Connection, msg
 type pairedUnaryQueue struct {
 	sem           chan struct{}
 	terminalSends chan func()
+	attaching     map[uint32]chan struct{} // last pending frame per opening stream, guarded by multiplex.mu
+}
+
+func (q *pairedUnaryQueue) acquire(ctx context.Context, c *paired.Connection) error {
+	select {
+	case q.sem <- struct{}{}:
+	default:
+		waitStarted := time.Now()
+		select {
+		case q.sem <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		c.ObserveStall(paired.StallRPCQueue, time.Since(waitStarted), fmt.Sprintf("%d RPCs in flight", cap(q.sem)))
+	}
+	return nil
+}
+
+// run admits work off the read loop without unbounded goroutines.
+func (q *pairedUnaryQueue) run(ctx context.Context, c *paired.Connection, work func()) error {
+	if err := q.acquire(ctx, c); err != nil {
+		return err
+	}
+	go func() {
+		defer func() { <-q.sem }()
+		work()
+	}()
+	return nil
 }
 
 // Only the connection's read loop enqueues. Keep that loop available for stream
