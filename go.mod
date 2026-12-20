@@ -15,7 +15,7 @@ require (
 	github.com/pierrec/lz4/v4 v4.1.35
 	golang.org/x/crypto v0.61.0
 	golang.org/x/image v0.49.0
-	golang.org/x/net v0.64.0
+	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.45.0
 	golang.org/x/time v0.16.0
