@@ -303,3 +303,31 @@ func TestBotSidebarSelectAndReturnToWorkspace(t *testing.T) {
 		t.Fatal("workspace selection left bot chat open")
 	}
 }
+
+func TestWorkspaceTemplateGallery(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1160, 800)
+	tester.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+	}
+	click("Bot templates")
+	if !tester.HasText("Search templates") || !tester.HasText("Use template") {
+		t.Fatal(tester.Texts())
+	}
+	snapshot(t, tester, "templates")
+	click("Personal")
+	tester.Frame()
+	click("Email digest")
+	tester.Frame()
+	snapshot(t, tester, "templates-email")
+	click("Use template")
+	if d := app.Bots.NewBot; d.Template == nil || d.Template.ID != "email-digest" || len(d.WithSchedules) != 2 {
+		t.Fatal(tester.Texts())
+	}
+	snapshot(t, tester, "template-config")
+}

@@ -69,8 +69,16 @@ func (a *App) localBotActions() bots.LocalActions {
 				a.botsMeta.focusNewBot = b.ID
 				s.Folded = false
 				a.SetActiveSection(apprail.SectionBots)
-				if d.Template {
-					run("template", "automation.create", map[string]any{"name": "Finished work waiting for review", "prompt": "List my workspaces where an agent finished with changes that have no pull request or review. Include the diff size and finish time. Judge folder workspaces by activity only.", "rrule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0", "bot": map[string]string{"botId": b.ID, "runsIn": "chat", "resultsTo": "chat"}}, nil)
+				if d.Template != nil {
+					s.AskFor = b.ID
+					s.PendingAsk = "Help me get started. " + d.Template.First
+					for i, schedule := range d.Schedules {
+						key := fmt.Sprintf("schedule-%s-%d", b.ID, i)
+						a.botsDo("Creating schedule for "+b.Name, b.ID, key, botsCallTimeout, "automation.create", map[string]any{
+							"name": schedule.What, "prompt": d.Purpose + "\n\n" + schedule.What + ". Use only available local data. If input is missing, ask for it in Home chat.",
+							"enabled": false, "rrule": schedule.RRule, "bot": map[string]string{"botId": b.ID, "runsIn": "chat", "resultsTo": "chat"},
+						}, nil)
+					}
 				}
 				if result, ok := out["imported"].(map[string]any); ok {
 					var skipped []string

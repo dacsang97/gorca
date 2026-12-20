@@ -1,0 +1,433 @@
+[
+  {
+    "id": "pr-review",
+    "category": "Coding",
+    "name": "Pull request review",
+    "mascot": "B1",
+    "line": "Review a local diff for regressions, risky changes and missing tests. Cite files and lines, rank findings by severity and leave the branch untouched.",
+    "first": "Ask which checkout and base revision to compare.",
+    "example": [
+      "#4121: the retry counter is never reset, so a second outage stops retries.",
+      "No test covers the new timeout path."
+    ],
+    "skill": "pr-review-checklist",
+    "schedules": []
+  },
+  {
+    "id": "bug-investigation",
+    "category": "Coding",
+    "name": "Bug investigation",
+    "mascot": "H1",
+    "line": "Reproduce a reported bug, trace the cause and propose the smallest fix. Wait for approval before editing files.",
+    "first": "Ask for reproduction steps and the affected workspace.",
+    "example": [
+      "Reproduced ORC-640 on Windows: paste drops the last line when it has no newline.",
+      "Cause: the paste end marker goes out before the final chunk. Start a fix?"
+    ],
+    "skill": "bug-reproduction",
+    "schedules": []
+  },
+  {
+    "id": "dependency-updates",
+    "category": "Coding",
+    "name": "Dependency updates",
+    "mascot": "M1",
+    "line": "Inspect local manifests and lockfiles. Identify major version changes and breaking changes from supplied release notes. Separate verified advisories from unknowns.",
+    "first": "Ask for the project and dependency report.",
+    "example": [
+      "1 advisory: http-client 6.19 has a high-severity fix in 6.21.",
+      "4 minor upgrades can go in one pull request."
+    ],
+    "skill": "dependency-upgrade",
+    "schedules": [
+      {
+        "when": "Mondays at 9 AM",
+        "what": "New advisories and major versions",
+        "rrule": "0 9 * * 1"
+      }
+    ]
+  },
+  {
+    "id": "unreviewed-work",
+    "category": "Coding",
+    "name": "Unreviewed agent work",
+    "mascot": "K2",
+    "line": "List finished agent work that still needs review. Include workspace, change size and finish time when available. Flag work whose review status is unknown.",
+    "first": "Check local workspace activity for recent unattended changes.",
+    "example": [
+      "mobile-pairing finished yesterday with a 340-line diff, no pull request.",
+      "2 more finished this week."
+    ],
+    "skill": "",
+    "schedules": [
+      {
+        "when": "Weekdays at 9 AM",
+        "what": "Finished work waiting for review",
+        "rrule": "0 9 * * 1-5"
+      }
+    ]
+  },
+  {
+    "id": "workspace-cleanup",
+    "category": "Coding",
+    "name": "Workspace cleanup",
+    "mascot": "J1",
+    "line": "Find abandoned or completed workspaces. Check for uncommitted changes and unpushed work. Never delete or archive without approval.",
+    "first": "List candidate workspaces and explain which ones to keep.",
+    "example": [
+      "6 workspaces are done: their pull requests merged this week.",
+      "2 folders haven’t changed since Oct 20."
+    ],
+    "skill": "workspace-hygiene",
+    "schedules": [
+      {
+        "when": "Fridays at 4 PM",
+        "what": "Workspaces ready to remove",
+        "rrule": "0 16 * * 5"
+      }
+    ]
+  },
+  {
+    "id": "security-check",
+    "category": "Coding",
+    "name": "Security check",
+    "mascot": "N1",
+    "line": "Review recent local changes for exposed secrets and unsafe permission changes. Redact sensitive values and suggest defensive fixes.",
+    "first": "Ask for the repository and revision range to review.",
+    "example": [
+      "#4133 logs the full request headers, including the auth token.",
+      "Nothing else this week."
+    ],
+    "skill": "security-checklist",
+    "schedules": [
+      {
+        "when": "Mondays at 9 AM",
+        "what": "The week’s merged changes",
+        "rrule": "0 9 * * 1"
+      }
+    ]
+  },
+  {
+    "id": "release",
+    "category": "Releases",
+    "name": "Release readiness",
+    "mascot": "D1",
+    "line": "Check release blockers, failing tests and outstanding approvals. Mark unknown checks explicitly and give a readiness recommendation.",
+    "first": "Ask for the release target and available test reports.",
+    "example": [
+      "1.5 is blocked by one failing check: typecheck on #4121.",
+      "Two pull requests still need a review: #4108, #4130."
+    ],
+    "skill": "release-readiness",
+    "schedules": [
+      {
+        "when": "Weekdays at 9 AM",
+        "what": "Readiness list",
+        "rrule": "0 9 * * 1-5"
+      }
+    ]
+  },
+  {
+    "id": "release-notes",
+    "category": "Releases",
+    "name": "Release notes",
+    "mascot": "E1",
+    "line": "Draft release notes from local commits. Group user-facing changes and flag breaking changes and migration steps.",
+    "first": "Ask for the previous tag and release revision.",
+    "example": [
+      "Draft for 1.5: 4 new, 9 fixed, 2 changed.",
+      "Biggest change: bots can share skills."
+    ],
+    "skill": "release-notes-style",
+    "schedules": []
+  },
+  {
+    "id": "ci-failures",
+    "category": "Releases",
+    "name": "CI failures",
+    "mascot": "G1",
+    "line": "Explain failed checks from saved logs. Separate reproducible errors from flaky checks and propose a verification command.",
+    "first": "Ask for the failed build logs and recent test history.",
+    "example": [
+      "#4130 typecheck: a renamed export, two call sites missed. Fix is one commit.",
+      "Flakiest this week: terminal-resize test, 4 of 30 runs."
+    ],
+    "skill": "ci-failure-triage",
+    "schedules": [
+      {
+        "when": "Mondays at 9 AM",
+        "what": "Flaky checks",
+        "rrule": "0 9 * * 1"
+      }
+    ]
+  },
+  {
+    "id": "deploy-watch",
+    "category": "Releases",
+    "name": "Deploy watch",
+    "mascot": "I1",
+    "line": "Compare deployment logs with local revision history. Summarize the release and flag failed steps or rollback signals.",
+    "first": "Ask for the deployment log and previous revision.",
+    "example": [
+      "Production deploy 14:02: 5 pull requests, including the relay retry fix.",
+      "Staging deploy failed at migrate: column already exists."
+    ],
+    "skill": "",
+    "schedules": []
+  },
+  {
+    "id": "support",
+    "category": "Support",
+    "name": "Support triage",
+    "mascot": "A1",
+    "line": "Find unanswered questions in supplied support transcripts. Group related requests, suggest owners and draft responses.",
+    "first": "Ask for a support transcript and the time window to review.",
+    "example": [
+      "3 new questions in #help since 11 AM. Oldest: SSH remote keeps disconnecting, 2 hours.",
+      "“Can I export a bot?” already has SUP-212."
+    ],
+    "skill": "issue-triage",
+    "schedules": [
+      {
+        "when": "Weekdays, every 2 hours from 9 AM to 5 PM",
+        "what": "Unanswered questions",
+        "rrule": "0 9-17/2 * * 1-5"
+      }
+    ]
+  },
+  {
+    "id": "feedback",
+    "category": "Support",
+    "name": "Feedback digest",
+    "mascot": "F1",
+    "line": "Group feedback by theme, count independent reports and highlight representative quotes without personal details.",
+    "first": "Ask for the feedback export and reporting period.",
+    "example": [
+      "Top theme: pasting in the Windows terminal, 7 people, linked ORC-640.",
+      "New this week: 3 people asked to export a bot."
+    ],
+    "skill": "feedback-themes",
+    "schedules": [
+      {
+        "when": "Mondays at 9 AM",
+        "what": "Themes of the week",
+        "rrule": "0 9 * * 1"
+      }
+    ]
+  },
+  {
+    "id": "bug-intake",
+    "category": "Support",
+    "name": "Bug report intake",
+    "mascot": "Q1",
+    "line": "Turn reported bugs into issue drafts with reproduction steps, expected and actual results, environment and missing details.",
+    "first": "Ask for the original report or conversation.",
+    "example": [
+      "Drafted: “Terminal freezes after sleep on macOS 27”, steps from the thread.",
+      "Possible duplicate of ORC-702."
+    ],
+    "skill": "issue-triage",
+    "schedules": []
+  },
+  {
+    "id": "issue-triage",
+    "category": "Support",
+    "name": "GitHub issue triage",
+    "mascot": "R3",
+    "line": "Classify exported GitHub issues by severity, suggest labels, find duplicates and draft questions for missing details.",
+    "first": "Ask for an issue export or a set of issue descriptions.",
+    "example": [
+      "#2210: bug, windows, duplicate of #2188.",
+      "#2214 has no version or steps. Ask for them?"
+    ],
+    "skill": "issue-triage",
+    "schedules": []
+  },
+  {
+    "id": "briefing",
+    "category": "Planning",
+    "name": "Project briefing",
+    "mascot": "G1",
+    "line": "Prepare a project brief covering progress, open decisions, risks and next actions. Cite local commits or notes.",
+    "first": "Ask which projects and reporting period to cover.",
+    "example": [
+      "Mobile v2: 6 issues closed, 2 waiting on design.",
+      "Needs a decision: ORC-902, push permission copy."
+    ],
+    "skill": "status-brief",
+    "schedules": [
+      {
+        "when": "Fridays at 3 PM",
+        "what": "The brief",
+        "rrule": "0 15 * * 5"
+      }
+    ]
+  },
+  {
+    "id": "docs-upkeep",
+    "category": "Planning",
+    "name": "Docs upkeep",
+    "mascot": "L2",
+    "line": "Compare documentation with current code and commands. List stale instructions with file references and propose replacement text.",
+    "first": "Ask for the repository and documentation paths.",
+    "example": [
+      "docs/remote.md still says SSH needs a restart; #4108 removed that.",
+      "1 more page mentions the old setting name."
+    ],
+    "skill": "",
+    "schedules": [
+      {
+        "when": "Wednesdays at 10 AM",
+        "what": "Docs to update",
+        "rrule": "0 10 * * 3"
+      }
+    ]
+  },
+  {
+    "id": "spec-drafts",
+    "category": "Planning",
+    "name": "Spec drafting",
+    "mascot": "T1",
+    "line": "Turn a discussion into a short spec with goals, exclusions, acceptance criteria and open questions.",
+    "first": "Ask for meeting notes or a discussion transcript.",
+    "example": [
+      "Draft: “Bot sharing v2”. 3 decisions, 2 open questions.",
+      "Saved to your Drive as a doc."
+    ],
+    "skill": "spec-format",
+    "schedules": []
+  },
+  {
+    "id": "backlog-cleanup",
+    "category": "Planning",
+    "name": "Backlog cleanup",
+    "mascot": "P3",
+    "line": "Find stale, duplicate and unowned issues in a backlog export. Explain each recommendation before proposing changes.",
+    "first": "Ask for a backlog snapshot and the inactivity threshold.",
+    "example": [
+      "14 issues untouched since August.",
+      "ORC-511 and ORC-688 look like the same bug."
+    ],
+    "skill": "issue-triage",
+    "schedules": [
+      {
+        "when": "1st of each month at 9 AM",
+        "what": "Cleanup list",
+        "rrule": "0 9 1 * *"
+      }
+    ]
+  },
+  {
+    "id": "incident-notes",
+    "category": "Ops",
+    "name": "Incident notes",
+    "mascot": "H2",
+    "line": "Build a timestamped incident timeline, separate facts from hypotheses and draft the incident report with follow-up owners.",
+    "first": "Ask for incident logs, notes and the time zone.",
+    "example": [
+      "14:02 alert fired; 14:09 rollback started; 14:21 errors back to normal.",
+      "Write-up draft ready."
+    ],
+    "skill": "incident-timeline",
+    "schedules": []
+  },
+  {
+    "id": "oncall-handoff",
+    "category": "Ops",
+    "name": "On-call handoff",
+    "mascot": "B1",
+    "line": "Summarize recent alerts, incidents and unresolved follow-ups for the next on-call shift. Include owners and next checks.",
+    "first": "Ask for shift notes and alert exports.",
+    "example": [
+      "12 alerts, 2 incidents. Disk alert on cell-3 fired 5 times.",
+      "3 follow-ups still open."
+    ],
+    "skill": "incident-timeline",
+    "schedules": [
+      {
+        "when": "Fridays at 4 PM",
+        "what": "Handoff",
+        "rrule": "0 16 * * 5"
+      }
+    ]
+  },
+  {
+    "id": "followup",
+    "category": "Personal",
+    "name": "Replies you owe",
+    "mascot": "E1",
+    "line": "Find messages awaiting a reply in supplied conversations. Prioritize deadlines and draft concise replies without sending them.",
+    "first": "Ask for the conversations and which participant you are.",
+    "example": [
+      "You told a teammate “I’ll check tomorrow” in #design, 2 days ago.",
+      "ORC-881 has a question for you from yesterday."
+    ],
+    "skill": "",
+    "schedules": [
+      {
+        "when": "Daily at 4 PM",
+        "what": "What you still owe",
+        "rrule": "0 16 * * *"
+      }
+    ]
+  },
+  {
+    "id": "standup",
+    "category": "Personal",
+    "name": "Daily standup notes",
+    "mascot": "O1",
+    "line": "Draft a short standup from local commits, workspace activity and notes. Separate completed work, next tasks and blockers.",
+    "first": "Ask which workspaces to include and check recent work.",
+    "example": [
+      "Yesterday: merged #4121, relay retry. Agents finished 2 workspaces.",
+      "Today: ORC-702, review #4130."
+    ],
+    "skill": "status-brief",
+    "schedules": [
+      {
+        "when": "Weekdays at 9 AM",
+        "what": "Standup notes",
+        "rrule": "0 9 * * 1-5"
+      }
+    ]
+  },
+  {
+    "id": "email-digest",
+    "category": "Personal",
+    "name": "Email digest",
+    "mascot": "I1",
+    "line": "Summarize an email export. Prioritize messages requiring a decision or reply, include deadlines and draft replies without sending them.",
+    "first": "Ask for the exported messages or pasted email threads.",
+    "example": [
+      "2 need a reply: the security review date, and an invoice question.",
+      "14 newsletters skipped."
+    ],
+    "skill": "",
+    "schedules": [
+      {
+        "when": "Weekdays at 9 AM",
+        "what": "Emails that need you",
+        "rrule": "0 9 * * 1-5"
+      },
+      {
+        "when": "Weekdays at 2 PM",
+        "what": "Emails that need you",
+        "rrule": "0 14 * * 1-5"
+      }
+    ]
+  },
+  {
+    "id": "meeting-prep",
+    "category": "Personal",
+    "name": "Meeting prep",
+    "mascot": "S2",
+    "line": "Prepare a meeting brief from a supplied agenda, notes and local project changes. Highlight open decisions and propose questions.",
+    "first": "Ask for the agenda and relevant files.",
+    "example": [
+      "Mobile sync at 11: ORC-902 needs a decision; #4130 is waiting on you.",
+      "Doc: “Push permission copy”."
+    ],
+    "skill": "",
+    "schedules": []
+  }
+]

@@ -20,9 +20,12 @@ type Callbacks struct {
 	Embedded                 bool
 	OnOpen, OnEnable, OnBack func()
 
-	OnRefresh func()
-	OnSelect  func(botID string)
-	OnTab     func(tab int)
+	OtherAgents                []string
+	ScanningAgents, ScanFailed bool
+	OnRescan                   func()
+	OnRefresh                  func()
+	OnSelect                   func(botID string)
+	OnTab                      func(tab int)
 	// RenderChat draws the bot's Home Chat (the shell's chat pane), opening it when needed.
 	RenderChat func(c *ui.Context, bot Bot)
 	// RenderEditor draws the open SOUL.md or MEMORY.md editor.

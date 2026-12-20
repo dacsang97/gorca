@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dacsang97/gorca/internal/bottemplates"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo/ui"
 )
@@ -56,13 +58,13 @@ func TestNewBotTemplateAndCancel(t *testing.T) {
 	s.StartNewBot()
 	tt := ui.NewTester(func(c *ui.Context) { RenderNewBot(c, s, Callbacks{Palette: theme.Light}, nil) }, 720, 580)
 	tt.Frame()
-	for _, label := range []string{"Template", "Use template"} {
+	for _, label := range []string{"Template", "Pull request review", "Use template"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
 	}
-	if !s.NewBot.Template || s.NewBot.Purpose.String() == "" {
+	if s.NewBot.Template == nil || s.NewBot.Purpose.String() == "" {
 		t.Fatal(tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -71,7 +73,7 @@ func TestNewBotTemplateAndCancel(t *testing.T) {
 		t.Fatal("escape kept draft open")
 	}
 	s.StartNewBot()
-	if s.NewBot.Name != "" || s.NewBot.Template {
+	if s.NewBot.Name != "" || s.NewBot.Template != nil {
 		t.Fatal("stale draft")
 	}
 	s.NewBot.Name = strings.Repeat("界", 64)
@@ -82,5 +84,69 @@ func TestNewBotTemplateAndCancel(t *testing.T) {
 	s.NewBot.Purpose.Set(strings.Repeat("界", 1001))
 	if _, problem := s.NewBot.request(nil); problem == "" {
 		t.Fatal("long identity accepted")
+	}
+}
+
+func TestLocalTemplateChoices(t *testing.T) {
+	seen := map[string]bool{}
+	for _, category := range templateCategories {
+		browser := templateBrowser{category: category}
+		rows := browser.matches()
+		if len(rows) == 0 {
+			t.Fatal(category)
+		}
+		for _, tmpl := range rows {
+			d := NewBotDraft{}
+			d.useTemplate(tmpl)
+			req, problem := d.request(nil)
+			if problem != "" || req.Params()["templateId"] != tmpl.ID || Picture(req.Avatar) == nil || seen[tmpl.ID] || len(req.Schedules) != len(tmpl.Schedules) {
+				t.Fatal(tmpl.ID, problem)
+			}
+			seen[tmpl.ID] = true
+		}
+	}
+	if len(seen) != 24 || len(seen) != len(bottemplates.Catalog) {
+		t.Fatal(len(seen))
+	}
+	b := templateBrowser{query: "  EMAIL digest "}
+	if got := b.matches(); len(got) != 1 || got[0].ID != "email-digest" {
+		t.Fatal(got)
+	}
+	d := NewBotDraft{}
+	d.useTemplate(bottemplates.Find("email-digest"))
+	d.WithSchedules[0] = false
+	r, _ := d.request(nil)
+	if len(r.Schedules) != 1 || r.Schedules[0].RRule != "0 14 * * 1-5" {
+		t.Fatal(r)
+	}
+	d.useTemplate(bottemplates.Find("pr-review"))
+	d.WithSkill = false
+	r, _ = d.request(nil)
+	if r.Params()["omitSkill"] != true || len(r.Schedules) != 0 {
+		t.Fatal(r)
+	}
+}
+
+func TestNewBotInventoryAndRescan(t *testing.T) {
+	inventory := []orcarpc.InstalledAgent{{ID: "claude"}, {ID: "codex"}, {ID: "gemini"}, {ID: "opencode"}, {ID: "amp"}, {ID: "omp"}, {ID: "antigravity"}}
+	others := OtherInstalledAgents(inventory)
+	if strings.Join(others, ",") != "Gemini CLI,OpenCode,Amp,Antigravity" {
+		t.Fatal(others)
+	}
+	s := NewState()
+	s.StartNewBot()
+	scans := 0
+	cb := Callbacks{Palette: theme.Dark, OtherAgents: others, OnRescan: func() { scans++ }}
+	tt := ui.NewTester(func(c *ui.Context) { RenderNewBot(c, s, cb, map[string]bool{"omp": true}) }, 780, 650)
+	tt.Frame()
+	if agents[s.NewBot.Agent] != "omp" {
+		t.Fatal(s.NewBot.Agent)
+	}
+	if err := tt.Click("Rescan agents"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if scans != 1 {
+		t.Fatal(scans)
 	}
 }

@@ -102,7 +102,9 @@ Paste a screenshot or copied files, or drop files onto a terminal pane, to inser
 
 **Bots** appears above **Projects** in the workspace sidebar by default. Select **New bot** or the **+** beside Bots. If you previously disabled Bots, select **Enable Bots** in the sidebar. In **New bot**, choose a picture, enter a name and describe the bot in up to 1,000 characters. Choose Claude Code, Codex or Oh My Pi and a permission mode. Install and sign in to the selected CLI locally before chatting. **Create** (⌘ Enter on macOS, Ctrl Enter elsewhere) opens Home chat. Esc cancels and keeps the workspace in view.
 
-Before typing, select **Import** to choose a detected local bot or **Template** for **Unreviewed agent work**. The template schedules a check at 09:00 local time on weekdays. Select **Remove schedule** to keep only its instructions.
+Select **Bot templates** beside Bots, or **Template** before typing in New bot. Search the 24 templates or filter by category. Choose **Use template** to customize the identity, skills and schedules. Schedules start paused. Resume them individually under **Automations**. The first message is a draft for you to review. Templates use local files and information you supply.
+
+**Import** opens detected local bots. **Rescan agents** refreshes the local CLI inventory. Installed CLIs without a Bot driver are listed separately.
 
 Use **Home chat** for ongoing work, **New chat** for a separate conversation, or **New group** to talk to several bots. Select a bot to review items and approvals, manage its tools and memory, or run, pause and remove schedules under **Automations**. Removing a bot keeps its home folder. External connector setup and sharing are outside this local workflow.
 

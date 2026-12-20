@@ -824,7 +824,7 @@ func (a *App) View(c *ui.Context) {
 		return
 	}
 	if a.Bots.NewBot != nil {
-		bots.RenderNewBot(c, a.Bots, a.botsCallbacks(pal, false), a.chatAgents(a.Client()))
+		a.renderNewBot(c, pal)
 	}
 	// Modals & Command Palette
 	if chosenID, ok := command.Palette(c, &a.Palette, a.commandPaletteItems(snap)); ok {

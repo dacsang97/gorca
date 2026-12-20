@@ -7,6 +7,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/dacsang97/gorca/internal/bottemplates"
 )
 
 // fakeOrcaBotFolder lays out an Orca bot home under the fake ~/.orca/bots.
@@ -330,4 +333,33 @@ func TestNewBotKeepsFullIdentityAndShortPreview(t *testing.T) {
 		t.Fatal(preview)
 	}
 	e.wantErr(t, "bots.create", map[string]any{"name": "Long", "purpose": strings.Repeat("界", 1001)}, "invalid_argument")
+}
+
+func TestLocalBotTemplatePackages(t *testing.T) {
+	for _, tmpl := range bottemplates.Catalog {
+		for _, schedule := range tmpl.Schedules {
+			if _, err := ValidateAutomationScheduleInput(schedule.RRule, time.Now().UnixMilli()); err != nil {
+				t.Errorf("%s: %v", tmpl.ID, err)
+			}
+		}
+		if tmpl.Skill != "" {
+			data, err := tmpl.SkillText()
+			if _, ok := cleanSkillFile(data); err != nil || !ok {
+				t.Errorf("%s skill rejected: %v", tmpl.ID, err)
+			}
+		}
+	}
+	e := setupBotsTestServer(t, nil, nil)
+	root, _ := e.srv.botsRoot()
+	for _, name := range []string{"review", "plain"} {
+		e.mustCall(t, "bots.create", map[string]any{"name": name, "templateId": "pr-review", "omitSkill": name == "plain"})
+		data, err := os.ReadFile(filepath.Join(root, name, "skills", "pr-review-checklist", "SKILL.md"))
+		if name == "review" && (err != nil || !strings.Contains(string(data), "pr-review-checklist")) {
+			t.Fatalf("skill not installed: %v", err)
+		}
+		if name == "plain" && !os.IsNotExist(err) {
+			t.Fatal("removed skill was installed")
+		}
+	}
+	e.wantErr(t, "bots.create", map[string]any{"templateId": "../other"}, "invalid_argument")
 }

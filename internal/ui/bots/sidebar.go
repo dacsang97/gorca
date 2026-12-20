@@ -22,6 +22,12 @@ func RenderSidebar(c *ui.Context, s *State, cb Callbacks, active bool) {
 			s.Search = ""
 			s.Folded = false
 		}
+		if s.Unavailable == "" && uikit.ActionIcon(c.Key("browse-bot-templates"), icons.Layers, p, uikit.ActionIconProps{Title: "Bot templates", BoxSize: theme.ControlSM, GlyphSize: 14}).Clicked() {
+			create()
+			if s.NewBot != nil {
+				s.NewBot.Panel = "template"
+			}
+		}
 		if s.Unavailable == "" && uikit.ActionIcon(c.Key("bots-add"), icons.Plus, p, uikit.ActionIconProps{Title: "Create a bot", BoxSize: theme.ControlSM, GlyphSize: 16}).Clicked() {
 			create()
 		}

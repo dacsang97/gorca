@@ -2,10 +2,13 @@ package bots
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/dacsang97/gorca/internal/bottemplates"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
@@ -16,16 +19,25 @@ type NewBotDraft struct {
 	Name, Avatar, Panel, ImportApp, ImportPath string
 	Purpose                                    ui.TextBuffer
 	Agent, Mode, Tint                          int
-	Template, PickedAgent, Submitted           bool
+	PickedAgent, Submitted, WithSkill          bool
+	Template                                   *bottemplates.Template
+	WithSchedules                              []bool
+	browser                                    templateBrowser
 }
 
 type NewBotRequest struct {
 	Name, Avatar, Color, Agent, Mode, Purpose, ImportApp, ImportPath string
-	Template                                                         bool
+	Template                                                         *bottemplates.Template
+	WithSkill                                                        bool
+	Schedules                                                        []bottemplates.Schedule
 }
 
 func (r NewBotRequest) Params() map[string]any {
 	params := map[string]any{"name": r.Name, "avatar": r.Avatar, "avatarColor": r.Color, "agent": r.Agent, "permissionMode": r.Mode, "purpose": r.Purpose}
+	if r.Template != nil {
+		params["templateId"] = r.Template.ID
+		params["omitSkill"] = !r.WithSkill
+	}
 	if r.ImportApp != "" {
 		params["importedFrom"] = map[string]string{"app": r.ImportApp, "path": r.ImportPath}
 	}
@@ -59,7 +71,14 @@ func (s *State) StartNewBot() {
 }
 
 func (d *NewBotDraft) request(existing []Bot) (NewBotRequest, string) {
-	r := NewBotRequest{Name: strings.TrimSpace(d.Name), Avatar: d.Avatar, Color: botTints[d.Tint], Agent: agents[d.Agent], Mode: permModes[d.Mode], Purpose: strings.TrimSpace(d.Purpose.String()), ImportApp: d.ImportApp, ImportPath: d.ImportPath, Template: d.Template}
+	r := NewBotRequest{Name: strings.TrimSpace(d.Name), Avatar: d.Avatar, Color: botTints[d.Tint], Agent: agents[d.Agent], Mode: permModes[d.Mode], Purpose: strings.TrimSpace(d.Purpose.String()), ImportApp: d.ImportApp, ImportPath: d.ImportPath, Template: d.Template, WithSkill: d.WithSkill}
+	if d.Template != nil {
+		for i, keep := range d.WithSchedules {
+			if keep {
+				r.Schedules = append(r.Schedules, d.Template.Schedules[i])
+			}
+		}
+	}
 	switch {
 	case r.Name == "":
 		return r, "Give your bot a name."
@@ -98,6 +117,10 @@ func RenderNewBot(c *ui.Context, s *State, cb Callbacks, available map[string]bo
 		backdrop.Padding(16).Background(p.BgMask)
 		panel.Column().Width(472).MaxWidthPercent(100).MaxHeightPercent(94).Radius(16).Clip().Background(p.BgElevated).TextColor(p.TextPrimary)
 		p.Elevate(panel, theme.ElevationDialog)
+		if d.Panel == "template" {
+			d.gallery(c, p, panel)
+			return
+		}
 		submit := panel.Shortcut(ui.Cmd, ui.KeyEnter)
 		panel.Children(func() {
 			title := "New bot"
@@ -105,8 +128,6 @@ func RenderNewBot(c *ui.Context, s *State, cb Callbacks, available map[string]bo
 				title = "Import bot"
 			}
 			switch d.Panel {
-			case "template":
-				title = "Choose a template"
 			case "import":
 				title = "Import a bot"
 			case "picture":
@@ -129,7 +150,7 @@ func RenderNewBot(c *ui.Context, s *State, cb Callbacks, available map[string]bo
 						d.renderOptions(c, s, cb)
 						return
 					}
-					if d.fields(c, p, busy, tint, available) {
+					if d.fields(c, cb, busy, tint, available) {
 						submit = true
 					}
 					_, problem := d.request(s.Bots)
@@ -146,7 +167,7 @@ func RenderNewBot(c *ui.Context, s *State, cb Callbacks, available map[string]bo
 			}
 			theme.HDivider(c, p.BorderSubtle)
 			ui.Row(c).FillWidth().Padding(12, 18).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-				if d.ImportApp == "" && !d.Template && d.Name == "" && d.Purpose.String() == "" {
+				if d.ImportApp == "" && d.Template == nil && d.Name == "" && d.Purpose.String() == "" {
 					if uikit.Button(c.Key("templates"), "Template", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Icon: icons.Layers, Size: theme.SizeSM}).Clicked() {
 						d.Panel = "template"
 					}
@@ -181,7 +202,8 @@ func RenderNewBot(c *ui.Context, s *State, cb Callbacks, available map[string]bo
 	}
 }
 
-func (d *NewBotDraft) fields(c *ui.Context, p theme.Palette, busy bool, tint ui.Color, available map[string]bool) bool {
+func (d *NewBotDraft) fields(c *ui.Context, cb Callbacks, busy bool, tint ui.Color, available map[string]bool) bool {
+	p := cb.Palette
 	submit := false
 	ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
 		tile := ui.ButtonBase(c.Key("new-picture")).Label("Bot avatar").Size(66, 66).Radius(18).Background(theme.Mix(p.BgElevated, tint, .25)).Cursor(ui.CursorPointer).Shrink(0).AlignItems(ui.Center).Justify(ui.Center)
@@ -211,22 +233,22 @@ func (d *NewBotDraft) fields(c *ui.Context, p theme.Palette, busy bool, tint ui.
 			ui.Text(c, fmt.Sprintf("%d / 1,000", n)).TextColor(p.TextMuted).FontSize(theme.FontXS)
 		}
 	}
-	if d.Template {
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(6).Children(func() {
-			ui.Icon(c, icons.Layers).Size(15, 15).TextColor(p.TextMuted)
-			ui.Text(c, "Weekdays at 9:00 AM · Local time").FontSize(theme.FontSM).TextColor(p.TextSecondary).Grow(1)
-			if action(c, "remove-schedule", "Remove schedule", p, busy) {
-				d.Template = false
-			}
-		})
+	if d.Template != nil {
+		d.templateParts(c, p, busy)
 	}
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "Runs on").TextColor(p.TextPrimary).FontWeight(theme.WeightMedium).FontSize(theme.FontBase).Grow(1)
 		ui.Text(c, "This computer").TextColor(p.TextSecondary).FontSize(theme.FontSM)
+		if cb.OnRescan != nil && uikit.ActionIcon(c.Key("rescan-bot-agents"), icons.Refresh, p, uikit.ActionIconProps{Title: "Rescan agents", Tooltip: "Scan this computer for agent CLIs", BoxSize: 24, GlyphSize: 14}).Clicked() && !cb.ScanningAgents {
+			cb.OnRescan()
+		}
 	})
 	ui.Row(c).FillWidth().Gap(6).Children(func() {
 		for i, id := range agents {
 			btn := ui.ButtonBase(c.Key("agent-" + id)).Grow(1).Basis(0).MinWidth(0).Height(40).Radius(9).Cursor(ui.CursorPointer).Label(agentNames[i]).AlignItems(ui.Center).Justify(ui.Center).Gap(6).Row()
+			if available != nil && !available[id] {
+				btn.Opacity(.52).Tooltip("Not available for chat on this computer")
+			}
 			if d.Agent == i {
 				btn.Background(theme.Mix(p.BgElevated, tint, .15)).Border(1, tint)
 			} else if btn.Hovered() {
@@ -244,8 +266,15 @@ func (d *NewBotDraft) fields(c *ui.Context, p theme.Palette, busy bool, tint ui.
 			}
 		}
 	})
-	if available != nil && !available[agents[d.Agent]] {
+	if cb.ScanningAgents {
+		ui.Text(c, "Checking installed agents…").TextColor(p.TextMuted).FontSize(theme.FontSM)
+	} else if cb.ScanFailed {
+		ui.Text(c, "Couldn’t check all agents. Try scanning again.").TextColor(p.Warning).FontSize(theme.FontSM)
+	} else if available != nil && !available[agents[d.Agent]] {
 		ui.Text(c, agentNames[d.Agent]+" isn’t available locally. Install and sign in before chatting.").TextColor(p.Warning).FontSize(theme.FontSM).Wrap()
+	}
+	if len(cb.OtherAgents) > 0 {
+		ui.Text(c, "Installed without Bot support · "+strings.Join(cb.OtherAgents, ", ")).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
 	}
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 		ui.Text(c, "Permissions").FontSize(theme.FontBase).TextColor(p.TextPrimary).Grow(1)
@@ -279,22 +308,6 @@ func (d *NewBotDraft) renderOptions(c *ui.Context, s *State, cb Callbacks) {
 		if uikit.Button(c.Key("picture-done"), "Done", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Block: true}).Clicked() {
 			d.Panel = ""
 		}
-	case "template":
-		ui.Row(c).FillWidth().Gap(14).AlignItems(ui.Center).Children(func() {
-			ui.Image(c, Picture("mascot:K2")).Size(64, 64)
-			ui.Column(c).Grow(1).MinWidth(0).Gap(5).Children(func() {
-				ui.Text(c, "Unreviewed agent work").FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
-				ui.Text(c, "Find finished agent work that still needs review. Get a summary in Home chat every weekday at 9 AM.").FontSize(theme.FontBase).TextColor(p.TextSecondary).Wrap()
-			})
-		})
-		if uikit.Button(c.Key("template-use"), "Use template", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Block: true}).Clicked() {
-			d.Template = true
-			d.Name = "Unreviewed agent work"
-			d.Avatar = "mascot:K2"
-			d.Tint = 3
-			d.Purpose.Set("Find finished agent work that still needs review. Summarize the changes and point me to the relevant workspaces.")
-			d.Panel = ""
-		}
 	case "import":
 		if s.Busy["sources"] {
 			ui.Text(c, "Looking for local bots…").TextColor(p.TextMuted)
@@ -326,4 +339,14 @@ func (d *NewBotDraft) renderOptions(c *ui.Context, s *State, cb Callbacks) {
 			ui.Text(c, "No local bots found in Orca, OpenClaw, Hermes or OpenBot.").TextColor(p.TextMuted).Wrap()
 		}
 	}
+}
+
+func OtherInstalledAgents(inventory []orcarpc.InstalledAgent) []string {
+	var names []string
+	for _, a := range inventory {
+		if !slices.Contains(agents, a.ID) {
+			names = append(names, orcarpc.AgentCLIName(a.ID))
+		}
+	}
+	return names
 }

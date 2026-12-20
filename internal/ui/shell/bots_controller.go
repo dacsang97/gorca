@@ -553,3 +553,39 @@ func (a *App) botsSectionLeft() {
 	a.botsMeta.roomSeq++
 	a.Bots.ClearKeys()
 }
+
+// The terminal inventory includes CLIs without a bot driver. Chat availability
+// also accounts for custom agent commands configured on this host.
+func (a *App) renderNewBot(c *ui.Context, p theme.Palette) {
+	cb := a.botsCallbacks(p, false)
+	cl, inventory := a.installedAgentInventory("")
+	chat := a.chatInventory(cl)
+	cb.ScanningAgents = inventory.loading || chat.loading || a.Bots.Busy["rescan"]
+	cb.ScanFailed = inventory.failed || (!chat.checked.IsZero() && len(chat.agents) == 0)
+	cb.OtherAgents = bots.OtherInstalledAgents(inventory.agents)
+	if cl != nil && cl.Local != nil {
+		cb.OnRescan = func() {
+			a.Bots.Busy["rescan"] = true
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), agentRescanTimeout)
+				defer cancel()
+				err := cl.RefreshAgents(ctx)
+				a.postUI(func() {
+					delete(a.Bots.Busy, "rescan")
+					if a.Client() != cl {
+						return
+					}
+					if err != nil {
+						a.PostToast("Agent scan failed: " + err.Error())
+					}
+					a.mu.Lock()
+					delete(a.launcher.inventory, "")
+					a.launcher.chat = chatAgentInventory{}
+					a.mu.Unlock()
+					a.InvalidateViews()
+				})
+			}()
+		}
+	}
+	bots.RenderNewBot(c, a.Bots, cb, chat.runnable)
+}

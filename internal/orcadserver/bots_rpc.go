@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/bottemplates"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 	"github.com/dacsang97/gorca/internal/orcarpc"
@@ -502,6 +503,8 @@ func (s *runtimeServer) botsRoster(ctx context.Context, enabled bool) (any, *orc
 // ---------- create / update / delete ----------
 
 type botCreateParams struct {
+	TemplateID     string          `json:"templateId"`
+	OmitSkill      bool            `json:"omitSkill"`
 	Name           string          `json:"name"`
 	Agent          string          `json:"agent"`
 	Purpose        string          `json:"purpose"`
@@ -595,6 +598,22 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		}
 	}
 	var seeded map[string][]byte
+	if p.TemplateID != "" {
+		tmpl := bottemplates.Find(p.TemplateID)
+		if tmpl == nil || from != nil {
+			return nil, botErr("invalid_argument", "Choose a built-in template or import a bot separately")
+		}
+		if strings.TrimSpace(p.Purpose) == "" {
+			p.Purpose = tmpl.Line
+		}
+		if tmpl.Skill != "" && !p.OmitSkill {
+			data, err := tmpl.SkillText()
+			if err != nil {
+				return nil, err
+			}
+			seeded = map[string][]byte{"skills/" + tmpl.Skill + "/SKILL.md": data}
+		}
+	}
 	var imported *botImportResult
 	if from != nil && from["app"] == botImportAppOrca {
 		// An Orca bot's home is copied now, read-only: its soul, memory and skills (secrets left
