@@ -1168,3 +1168,15 @@ func TestParseModels(t *testing.T) {
 		}
 	})
 }
+
+func TestOMPBotDoesNotSendToUnexpectedProvider(t *testing.T) {
+	h := harness{t, New(OMP)}
+	o := agentwire.Options{Cwd: "/tmp", BotMode: "default", Model: "other/requested"}
+	h.d.Start(o)
+	h.d.Turn(agentwire.Turn{MessageID: "m", Text: "private"}, o)
+	h.apply(ompInit)
+	events, frames := h.apply(ompNew)
+	if len(frames) != 0 || len(events) == 0 || events[len(events)-1].Outcome != agentwire.Failed {
+		t.Fatalf("unexpected model: %v %v", events, frames)
+	}
+}

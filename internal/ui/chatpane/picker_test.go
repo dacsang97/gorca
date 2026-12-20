@@ -583,3 +583,20 @@ func TestEmptyChatAndPlaceholderNameTheStagedAgent(t *testing.T) {
 		t.Fatalf("a chat with messages asks %q", placeholder())
 	}
 }
+
+func TestOMPBotKeepsDraftUntilModelChosen(t *testing.T) {
+	s := NewSessionState("sid", "folder:bot", "omp")
+	o := &orcarpc.ChatSessionOptions{Agent: "omp"}
+	o.Current.NeedsModelChoice = true
+	s.SetOptions(o)
+	s.f.options, s.f.agentID, s.f.canSend = o, "omp", true
+	sends := 0
+	cb := Callbacks{BotName: "Review", OnSend: func(_, _, _ string, _ []PendingAttachment) { sends++ }}
+	if s.submit("hello", cb) || !s.picker.open || sends != 0 {
+		t.Fatal("sent to an unselected OMP provider")
+	}
+	s.choose(pickerRow{agent: "omp", id: "apple/on-device"}, true, cb)
+	if !s.submit("hello", cb) || sends != 1 {
+		t.Fatal("selected model could not send")
+	}
+}

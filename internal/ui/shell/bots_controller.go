@@ -402,6 +402,25 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 	}
 }
 
+// Bot homes still back file and chat operations, but have their own sidebar rows.
+func (a *App) botHomeIDs() map[string]bool {
+	if a.Bots == nil || !a.botsMeta.enabled.Load() {
+		return nil
+	}
+	homes := make(map[string]bool, len(a.Bots.Bots)+len(a.Bots.Groups))
+	for _, b := range a.Bots.Bots {
+		if b.WorkspaceID != "" {
+			homes[b.WorkspaceID] = true
+		}
+	}
+	for _, g := range a.Bots.Groups {
+		if g.FolderWorkspaceID != "" {
+			homes["folder:"+strings.TrimPrefix(g.FolderWorkspaceID, "folder:")] = true
+		}
+	}
+	return homes
+}
+
 // renderBotChat is the bot's Home Chat in the shell's chat pane, opened on first view.
 func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	if b.ChatSessionID == "" {
@@ -435,6 +454,7 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	cb := a.chatCallbacks(a.Store.Snapshot(), b.WorkspaceID, pal)
 	cb.BotName, cb.BotPurpose, cb.BotPicture = b.Name, b.Specialty, bots.Picture(b.Avatar)
 	cb.Agents = nil
+	cb.Context = chatpane.Context{}
 	if a.Bots.AskFor == b.ID && a.Bots.PendingAsk != "" && a.Bots.ChatID == "" {
 		sess.AddDraft(a.Bots.PendingAsk)
 		a.Bots.AskFor, a.Bots.PendingAsk = "", ""

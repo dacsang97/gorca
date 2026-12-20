@@ -1019,6 +1019,7 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 	a.mu.RUnlock()
 	activeTermHandle, activeSessionID := a.activeTabIdentity()
 	return sidebar.Callbacks{
+		BotHomes: a.botHomeIDs(),
 		RenderBots: func(c *ui.Context) {
 			if cl := a.Client(); cl != nil && cl.Local == nil {
 				return

@@ -551,9 +551,6 @@ func (m *agentSessionManager) spawnRelay(
 		return err
 	}
 	drv := spec.newDriver()
-	if spec.id == "omp" && opts.BotMode != "" {
-		drv = &ompBotDriver{}
-	}
 	launch := drv.Launch(opts)
 
 	spawnTok := "sp_" + hexHexRandom(12)
@@ -589,7 +586,7 @@ func (m *agentSessionManager) spawnRelay(
 			m.mu.Unlock()
 		}
 		if agent == "omp" {
-			extra, oErr := m.ompLaunchExtra(relayDir, sessionID)
+			extra, oErr := m.ompLaunchExtra(relayDir)
 			if oErr != nil {
 				return oErr
 			}
@@ -1782,7 +1779,7 @@ func (m *agentSessionManager) resolvePromptResponse(
 		m.mu.Unlock()
 		return mutationRefusal("agent_session_operation_invalid", "Prompt item not found: "+itemID, nil), nil, true
 	}
-	if !dismissed && rec.Bot != nil && rec.Agent == "omp" && !ompOptionAllowed(optionID) {
+	if !dismissed && rec.Bot != nil && rec.Agent == "omp" && prompt.Kind != rowQuestion && !slices.ContainsFunc(it.Choices, func(choice agentPromptOption) bool { return choice.ID == optionID && optionID != "" }) {
 		m.mu.Unlock()
 		return mutationRefusal("agent_session_operation_invalid", "Invalid approval option", nil), nil, true
 	}
@@ -1859,7 +1856,10 @@ func (m *agentSessionManager) startRecovery(ctx context.Context) {
 		if spec != nil && len(state) > 0 {
 			drv := spec.newDriver()
 			if botOMP {
-				drv = &ompBotDriver{}
+				var header struct{ Dialect string }
+				if json.Unmarshal(state, &header) == nil && header.Dialect == "" {
+					drv = &ompBotDriver{}
+				}
 			}
 			if drv.Restore(state) == nil {
 				m.mu.Lock()

@@ -27,6 +27,8 @@ import (
 // botSessionState rides on a bot chat's session record.
 type botSessionState struct {
 	BotID string `json:"botId"`
+	// Only explicit picks in the composer seed later interactive chats.
+	ModelPickedAt int64 `json:"modelPickedAt,omitempty"`
 	// Home: the bot's ongoing Home Chat. Retired: a Home Chat bot new-chat replaced; history only.
 	Home    bool `json:"home,omitempty"`
 	Retired bool `json:"retired,omitempty"`
@@ -311,6 +313,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	st := *rec.Bot
 	agent := rec.Agent
+	onDevice := agent == "omp" && rec.Options["model"] == "apple/on-device"
 	hasContext := rec.ProviderSessionID != ""
 	m.mu.Unlock()
 
@@ -324,8 +327,10 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 		return botTurnPreface{isBot: true, botGone: true}
 	}
 	name := botString(b, "name")
-	hash := botRulesHash(name, st.BotID, agent)
-	p := botTurnPreface{isBot: true, rulesHash: hash, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx)}
+	p := botTurnPreface{isBot: true, permissionMode: botLaunchPermissionMode(b), mailTurn: len(botTurnMail(ctx)) > 0, automationTurn: botTurnAutomation(ctx), groupTurn: botTurnGroup(ctx), groupHandoff: botTurnGroupHandoff(ctx), lookAroundTurn: botTurnLookAround(ctx)}
+	directOnDevice := onDevice && !p.mailTurn && !p.automationTurn && !p.groupTurn && !p.lookAroundTurn
+	rules := botRulesBody(name, st.BotID, agent, directOnDevice)
+	p.rulesHash = botRulesHash(rules)
 	if m.relayRoot != "" && isValidSafeIdentifier(sessionID) {
 		if st, err := os.Stat(filepath.Join(m.relayRoot, sessionID, "stderr.log")); err == nil {
 			p.stderrOffset = st.Size()
@@ -364,10 +369,10 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 				memory = string(data)
 			}
 		}
-		parts = append(parts, buildBotPreamble(name, st.BotID, agent, soul, memory))
+		parts = append(parts, buildBotPreamble(rules, soul, memory))
 		p.sentPreamble = true
-	} else if st.RulesHash != hash {
-		parts = append(parts, buildBotRulesUpdate(name, st.BotID, agent))
+	} else if st.RulesHash != p.rulesHash {
+		parts = append(parts, buildBotRulesUpdate(rules))
 	}
 	if len(skipped) > 0 {
 		parts = append(parts, "[Orca: these skills in skills/ were not loaded: "+strings.Join(skipped, ", ")+". A skill loads only when its SKILL.md front matter has nothing but a name and a description (no allowed-tools, hooks, model, context or other keys), its folder name is plain, and the skills stay within 100 and 10 MB.]")
@@ -382,6 +387,9 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	// Every turn: where this chat's code work is, so a follow-up goes to that worker.
 	if note := s.botWorkNote(ctx, sessionID); note != "" {
 		parts = append(parts, note)
+	}
+	if directOnDevice {
+		parts = append(parts, "[Orca: Your owner is here and waiting for a direct answer to the message below. Respond in their language, even to a greeting.]")
 	}
 	p.text = strings.Join(parts, "\n\n")
 	return p
@@ -633,6 +641,10 @@ func botLaunchPermissionMode(b botRecord) string {
 
 // createBotChatLocked makes a chat for b in its home. Callers hold s.botsMu.
 func (s *runtimeServer) createBotChatLocked(ctx context.Context, b botRecord, home bool, agent, title string) (string, error) {
+	return s.createBotSessionLocked(ctx, b, home, agent, title, home)
+}
+
+func (s *runtimeServer) createBotSessionLocked(ctx context.Context, b botRecord, home bool, agent, title string, interactive bool) (string, error) {
 	m := s.agentSessions
 	if m == nil {
 		return "", botErr("runtime_unavailable", "Agent sessions are not running")
@@ -679,6 +691,17 @@ func (s *runtimeServer) createBotChatLocked(ctx context.Context, b botRecord, ho
 		Bot: &botSessionState{BotID: id, Home: home},
 	}
 	m.mu.Lock()
+	if interactive && agent == "omp" {
+		for _, prev := range m.sessions {
+			if prev.Agent != agent || prev.Bot == nil || prev.Bot.BotID != id || prev.Bot.ModelPickedAt <= rec.Bot.ModelPickedAt {
+				continue
+			}
+			if model := prev.Options["model"]; validBotOption("model", model) {
+				setSessionOption(rec, "model", model)
+				rec.Bot.ModelPickedAt = prev.Bot.ModelPickedAt
+			}
+		}
+	}
 	m.sessions[sid] = rec
 	saveErr := m.saveSessionLocked(rec)
 	m.mu.Unlock()
@@ -1114,7 +1137,7 @@ func (s *runtimeServer) botsSessionStart(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
-	sid, err := s.createBotChatLocked(ctx, b, false, p.Agent, p.Title)
+	sid, err := s.createBotSessionLocked(ctx, b, false, p.Agent, p.Title, true)
 	if err != nil {
 		return nil, err
 	}

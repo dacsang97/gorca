@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -358,6 +359,11 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 	count, total := 0, 0
 	for i := range machines {
 		m := &machines[i]
+		if m.ID == "" && len(cb.BotHomes) > 0 {
+			visible := *m
+			visible.Spaces = slices.DeleteFunc(slices.Clone(m.Spaces), func(w state.Worktree) bool { return cb.BotHomes[w.ID] })
+			m = &visible
+		}
 		children, shown, all := s.workspaceRows(m, snap.HostFilter, f)
 		count += shown
 		total += all

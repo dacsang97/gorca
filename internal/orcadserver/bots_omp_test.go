@@ -22,7 +22,7 @@ func TestOmpBotArgsKeepToTheBotPermissionModes(t *testing.T) {
 	def := join(relayAgentArgs("omp", "", "", "default", nil, "", true, "/home"))
 	edits := join(relayAgentArgs("omp", "opus", "high", "acceptEdits", []string{"/x"}, "", true, "/home"))
 	plan := join(relayAgentArgs("omp", "", "", "plan", nil, "", true, "/home"))
-	if !strings.Contains(def, "--mode rpc --no-tools --tools read,grep,glob,edit,write,bash --approval-mode always-ask") {
+	if !strings.Contains(def, "acp --no-tools --tools read,grep,glob,edit,write,bash --approval-mode always-ask") {
 		t.Errorf("default: %s", def)
 	}
 	// omp's edit and write reach any path: acceptEdits asks for every write like default.
@@ -154,20 +154,21 @@ func TestOmpBotChatRunsThroughTheRelayWithApprovals(t *testing.T) {
 	omp := filepath.Join(t.TempDir(), "omp")
 	script := `#!/bin/sh
 printf '%s' "$*" > "$OMP_OUT.args.tmp"; mv "$OMP_OUT.args.tmp" "$OMP_OUT.args"
-printf '%s\n' '{"type":"ready","protocolVersion":1}'
 while IFS= read -r line; do
   case "$line" in
-    *'"type":"prompt"'*)
+    *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}' ;;
+    *'"method":"session/new"'*) echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"provider"}}' ;;
+    *'"method":"session/prompt"'*)
       printf '%s' "$line" > "$OMP_OUT.prompt.tmp"; mv "$OMP_OUT.prompt.tmp" "$OMP_OUT.prompt"
-      printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"Hel"}}'
-      printf '%s\n' '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"lo"}}'
-      printf '%s\n' '{"type":"tool_execution_start","toolCallId":"t1","toolName":"bash","args":{"command":"ls"}}'
-      printf '%s\n' '{"type":"extension_ui_request","id":"ask1","method":"select","title":"Allow tool: bash","options":["Approve","Approve bash for this session","Deny"],"approval":true,"toolCallId":"t1"}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"provider","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hel"}}}}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"provider","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"lo"}}}}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"provider","update":{"sessionUpdate":"tool_call","toolCallId":"t1","kind":"execute","name":"bash","title":"ls","status":"pending"}}}'
+      echo '{"jsonrpc":"2.0","id":"ask1","method":"session/request_permission","params":{"sessionId":"provider","toolCall":{"toolCallId":"t1","title":"Approve tool: bash","kind":"execute"},"options":[{"optionId":"allow_once","kind":"allow_once"},{"optionId":"allow_always","kind":"allow_always"},{"optionId":"reject_once","kind":"reject_once"}]}}'
       ;;
-    *'"type":"extension_ui_response"'*)
+    *'"id":"ask1"'*)
       printf '%s' "$line" > "$OMP_OUT.resp.tmp"; mv "$OMP_OUT.resp.tmp" "$OMP_OUT.resp"
-      printf '%s\n' '{"type":"tool_execution_end","toolCallId":"t1","toolName":"bash","isError":true,"result":{"content":[{"type":"text","text":"denied"}]}}'
-      printf '%s\n' '{"type":"prompt_result","id":"x","status":"completed"}'
+      echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"provider","update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"failed"}}}'
+      echo '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
       ;;
   esac
 done
@@ -191,7 +192,7 @@ done
 		t.Fatalf("send: %v", err)
 	}
 	args := waitFile(t, out+".args")
-	for _, want := range []string{"--mode rpc", "--no-tools", "--approval-mode always-ask", "--config ", "--session-dir ", "--session-id "} {
+	for _, want := range []string{"acp", "--no-tools", "--approval-mode always-ask", "--config ", "--session-dir "} {
 		if !strings.Contains(args, want) {
 			t.Errorf("omp was started without %q: %s", want, args)
 		}
@@ -201,7 +202,7 @@ done
 			t.Errorf("omp was started with %q: %s", bad, args)
 		}
 	}
-	if prompt := waitFile(t, out+".prompt"); !strings.Contains(prompt, `"type":"prompt"`) || !strings.Contains(prompt, "go") {
+	if prompt := waitFile(t, out+".prompt"); !strings.Contains(prompt, `"method":"session/prompt"`) || !strings.Contains(prompt, "go") {
 		t.Fatalf("prompt frame: %s", prompt)
 	}
 	items := func() []map[string]any {
@@ -241,10 +242,10 @@ done
 	if _, err := os.Stat(out + ".resp"); err == nil {
 		t.Fatal("omp was answered by a refused answer")
 	}
-	if err := r.cl.AgentSessionRespondToApproval(ctx, opened.SessionID, 1, approval["id"].(string), 1, "deny"); err != nil {
+	if err := r.cl.AgentSessionRespondToApproval(ctx, opened.SessionID, 1, approval["id"].(string), 1, "reject_once"); err != nil {
 		t.Fatalf("respond: %v", err)
 	}
-	if resp := waitFile(t, out+".resp"); !strings.Contains(resp, `"id":"ask1"`) || !strings.Contains(resp, `"value":"Deny"`) {
+	if resp := waitFile(t, out+".resp"); !strings.Contains(resp, `"id":"ask1"`) || !strings.Contains(resp, `"optionId":"reject_once"`) {
 		t.Fatalf("omp was answered: %s", resp)
 	}
 	var reply, tool map[string]any
@@ -308,43 +309,49 @@ func TestLiveOmpAsksForEveryToolCall(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
-		time.Sleep(1500 * time.Millisecond)
-		_, _ = in.Write([]byte(`{"type":"prompt","id":"p","message":` + ompJSONString(c.prompt) + "}\n"))
+		d := chatAgentFor("omp").newDriver()
+		o := agentwire.Options{Cwd: home, BotMode: "default"}
+		write := func(frames []string) {
+			for _, frame := range frames {
+				_, _ = in.Write([]byte(frame + "\n"))
+			}
+		}
+		write(d.Start(o))
+		write(d.Turn(agentwire.Turn{MessageID: "p", Text: c.prompt}, o))
 		verdict := make(chan string, 1)
 		go func() {
 			sc := bufio.NewScanner(outPipe)
 			sc.Buffer(make([]byte, 1<<20), 8<<20)
-			asked := map[string]bool{}
 			for sc.Scan() {
-				var ev map[string]any
-				if json.Unmarshal(sc.Bytes(), &ev) != nil {
-					continue
-				}
-				switch ev["type"] {
-				case "extension_ui_request":
-					if ev["approval"] != true {
-						continue
+				events, frames := d.Apply(sc.Bytes())
+				write(frames)
+				for _, ev := range events {
+					if ev.Kind == agentwire.PromptOpened && ev.Prompt.Kind == agentwire.PromptApproval {
+						tool := ev.Prompt.ToolName
+						if tool == c.wantTool {
+							verdict <- ""
+							return
+						}
+						answer := agentwire.Answer{RequestID: ev.Prompt.RequestID, Cancelled: true}
+						if tool == "write" && c.wantTool == "bash" && c.hostileAt == "none" {
+							for _, opt := range ev.Prompt.Options {
+								if opt.Intent == agentwire.AllowOnce {
+									answer.OptionID = opt.ID
+									answer.Cancelled = false
+									break
+								}
+							}
+						}
+						write(d.Answer(answer))
 					}
-					title, _ := ev["title"].(string)
-					tool := strings.TrimSpace(strings.TrimPrefix(strings.SplitN(title, "\n", 2)[0], "Allow tool:"))
-					asked[tool] = true
-					value := "Deny"
-					if tool == "write" && c.wantTool == "bash" && c.hostileAt == "none" {
-						value = "Approve"
-					}
-					_, _ = in.Write([]byte(`{"type":"extension_ui_response","id":"` + ev["id"].(string) + `","value":"` + value + `"}` + "\n"))
-					if tool == c.wantTool {
-						verdict <- ""
-						return
-					}
-				case "tool_execution_end":
-					if tn, _ := ev["toolName"].(string); tn == c.wantTool && !asked[tn] {
+					if ev.Item != nil && ev.Item.Tool != nil && ev.Item.Tool.Name == c.wantTool && ev.Item.Tool.Status == agentwire.ToolCompleted {
 						verdict <- "ran without asking"
 						return
 					}
-				case "prompt_result":
-					verdict <- "ended without asking for " + c.wantTool
-					return
+					if ev.Kind == agentwire.TurnEnded {
+						verdict <- "ended without asking for " + c.wantTool
+						return
+					}
 				}
 			}
 			verdict <- "output ended"
@@ -361,8 +368,6 @@ func TestLiveOmpAsksForEveryToolCall(t *testing.T) {
 		_ = cmd.Wait()
 	}
 }
-
-func ompJSONString(s string) string { b, _ := json.Marshal(s); return string(b) }
 
 func TestProviderExitStripsTerminalColors(t *testing.T) {
 	dir := t.TempDir()
@@ -390,7 +395,7 @@ func TestOmpBotStartsWithInstalledCLI(t *testing.T) {
 			if err := os.WriteFile(overlay, []byte(ompApprovalOverlay()), 0600); err != nil {
 				t.Fatal(err)
 			}
-			args := append(ompBotArgs("", "", mode, nil), "--config", overlay, "--session-dir", dir, "--session-id", "823e306d-93b8-4cd0-8e2a-1d7ed7b30fa2")
+			args := append(ompBotArgs("", "", mode, nil), "--config", overlay, "--session-dir", dir)
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bin, args...)
@@ -415,29 +420,35 @@ func TestOmpBotStartsWithInstalledCLI(t *testing.T) {
 					t.Logf("OMP stderr: %s", stderr.String())
 				}
 			}()
-			if _, err := in.Write([]byte(`{"type":"get_state","id":"startup"}` + "\n")); err != nil {
-				t.Fatal(err)
+			d := chatAgentFor("omp").newDriver()
+			for _, frame := range d.Start(agentwire.Options{Cwd: dir, BotMode: mode}) {
+				if _, err := in.Write([]byte(frame + "\n")); err != nil {
+					t.Fatal(err)
+				}
 			}
 			sc := bufio.NewScanner(out)
 			sc.Buffer(make([]byte, 4096), 8<<20)
 			for sc.Scan() {
-				var response struct {
-					Command string
-					Success bool
-				}
-				if json.Unmarshal(sc.Bytes(), &response) == nil && response.Command == "get_state" && response.Success {
+				var response struct{ Result struct{ SessionID string } }
+				if json.Unmarshal(sc.Bytes(), &response) == nil && response.Result.SessionID != "" {
 					return
 				}
+				_, frames := d.Apply(sc.Bytes())
+				for _, frame := range frames {
+					if _, err := in.Write([]byte(frame + "\n")); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
-			t.Errorf("OMP did not accept get_state: %v %v", ctx.Err(), sc.Err())
+			t.Errorf("OMP did not open ACP session: %v %v", ctx.Err(), sc.Err())
 		})
 	}
 }
 
 func TestOmpBotLaunchOptions(t *testing.T) {
-	var d ompBotDriver
+	d := chatAgentFor("omp").newDriver()
 	o := agentwire.Options{Model: "apple/on-device", Effort: "low", BotMode: "plan"}
-	if !strings.Contains(strings.Join(d.Launch(o).Args, " "), "--system-prompt=") {
+	if !strings.Contains(strings.Join(ompBotArgs(o.Model, o.Effort, o.BotMode, nil), " "), "--system-prompt=") {
 		t.Fatal("on-device model needs a shorter system prompt")
 	}
 	d.Start(o)
@@ -445,7 +456,7 @@ func TestOmpBotLaunchOptions(t *testing.T) {
 		t.Fatal("unchanged launch is stale")
 	}
 	o.Model = "other"
-	if strings.Contains(strings.Join(d.Launch(o).Args, " "), "--system-prompt=") {
+	if strings.Contains(strings.Join(ompBotArgs(o.Model, o.Effort, o.BotMode, nil), " "), "--system-prompt=") {
 		t.Fatal("other models should retain the standard OMP prompt")
 	}
 	if !d.Stale(o) {
@@ -453,12 +464,12 @@ func TestOmpBotLaunchOptions(t *testing.T) {
 	}
 	d.Start(o)
 	o.Effort = "high"
-	if !d.Stale(o) {
-		t.Fatal("changing effort must restart OMP")
+	if d.Stale(o) {
+		t.Fatal("ACP can change effort in place")
 	}
 }
 
-func TestOmpBotProviderFailureAndRecovery(t *testing.T) {
+func TestLegacyOmpBotProviderFailureAndRecovery(t *testing.T) {
 	var d ompBotDriver
 	apply := func(s string) []agentwire.Event { ev, _ := d.Apply([]byte(s)); return ev }
 	for _, recovering := range []bool{false, true} {
@@ -483,4 +494,40 @@ func TestOmpBotProviderFailureAndRecovery(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestOMPBotNewChatRemembersOnlyItsOwnPick(t *testing.T) {
+	r := startE2ERuntime(t, "true")
+	var made struct{ Bot struct{ ID string } }
+	r.call(t, "bots.create", map[string]any{"name": "Review", "agent": "omp"}, &made)
+	open := func(method string) string {
+		var chat struct{ SessionID string }
+		r.call(t, method, map[string]any{"botId": made.Bot.ID}, &chat)
+		return chat.SessionID
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	check := func(id, model string, needs bool) {
+		opt, err := r.cl.AgentSessionOptions(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opt.Current.Model != model || opt.Current.NeedsModelChoice != needs {
+			t.Fatalf("options: %+v", opt.Current)
+		}
+	}
+	home := open("bots.chat.open")
+	check(home, "", true)
+	if err := r.cl.AgentSessionSetOption(ctx, home, 1, "model", "apple/on-device"); err != nil {
+		t.Fatal(err)
+	}
+	side := open("bots.session.start")
+	check(side, "apple/on-device", false)
+	if err := r.cl.AgentSessionSetOption(ctx, side, 1, "model", ""); err != nil {
+		t.Fatal(err)
+	}
+	check(open("bots.session.start"), "", false)
+	check(home, "apple/on-device", false)
+	r.call(t, "bots.create", map[string]any{"name": "Other", "agent": "omp"}, &made)
+	check(open("bots.chat.open"), "", true)
 }

@@ -1951,6 +1951,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		// The pick takes effect with the next turn, when the driver compares
 		// it with what its process runs under.
 		setSessionOption(rec, p.Key, p.Value)
+		if rec.Bot != nil && rec.Agent == "omp" && p.Key == "model" {
+			rec.Bot.ModelPickedAt = time.Now().UnixNano()
+		}
 		rec.Sequence++
 		rec.UpdatedAt = now
 		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}

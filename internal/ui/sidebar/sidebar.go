@@ -195,6 +195,7 @@ func (s *State) CloseNewSpace() {
 
 type Callbacks struct {
 	RenderBots           func(*ui.Context)
+	BotHomes             map[string]bool
 	Palette              theme.Palette
 	TerminalTitle        func(handle string) string
 	MachineTerminalTitle func(machineID, handle, provider string) string

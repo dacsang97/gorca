@@ -331,3 +331,24 @@ func TestWorkspaceTemplateGallery(t *testing.T) {
 	}
 	snapshot(t, tester, "template-config")
 }
+
+func TestBotHomesOnlyAppearUnderBots(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.Bots.Groups = []bots.Group{{FolderWorkspaceID: "room"}}
+	app.Store.Enqueue(state.Event{Kind: state.EventWorktreesReplaced, Worktrees: []state.Worktree{
+		{ID: "folder:ws1", Name: "Duplicate bot home", RepoID: "internal", HostKind: "local"},
+		{ID: "folder:room", Name: "Duplicate group home", RepoID: "internal", HostKind: "local"},
+		{ID: "folder:normal", Name: "Real folder", RepoID: "other", HostKind: "local"},
+	}})
+	app.Store.Drain()
+	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1280, 900)
+	tester.Frame()
+	if !tester.HasText("Real folder") || tester.HasText("Duplicate bot home") || tester.HasText("Duplicate group home") || len(app.Store.Snapshot().Worktrees) != 3 {
+		t.Fatalf("workspace rows: real=%v bot=%v group=%v len=%d", tester.HasText("Real folder"), tester.HasText("Duplicate bot home"), tester.HasText("Duplicate group home"), len(app.Store.Snapshot().Worktrees))
+	}
+	app.botsMeta.enabled.Store(false)
+	tester.Frame()
+	if !tester.HasText("Duplicate bot home") {
+		t.Fatalf("disabled bots lost their folder: %v", tester.Texts())
+	}
+}

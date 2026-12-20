@@ -412,8 +412,8 @@ func TestBotQuietMarker(t *testing.T) {
 func TestBotPreambleNamesOnlyRealCommands(t *testing.T) {
 	specs := orcacli.CommandSpecs()
 	text := strings.Join([]string{
-		buildBotPreamble("Bot", "bot_1", "claude", "# Bot", "- a fact"),
-		buildBotRulesUpdate("Bot", "bot_1", "codex"),
+		buildBotPreamble(botRulesBody("Bot", "bot_1", "claude", false), "# Bot", "- a fact"),
+		buildBotRulesUpdate(botRulesBody("Bot", "bot_1", "codex", false)),
 		botFirstRunRules,
 	}, "\n")
 	cmds := regexp.MustCompile("`orca ([^`]+)`").FindAllStringSubmatch(text, -1)
@@ -939,4 +939,19 @@ func replaceSessionManager(t *testing.T, srv *runtimeServer) *agentSessionManage
 	srv.agentSessions = m
 	t.Cleanup(m.Close)
 	return m
+}
+
+func TestOnDeviceBotAnswersPeopleAndKeepsBackgroundRules(t *testing.T) {
+	e := newBotChatEnv(t)
+	b := e.mustCall(t, "bots.create", map[string]any{"name": "Review", "agent": "omp"})["bot"].(map[string]any)
+	sid := e.mustCall(t, "bots.session.start", map[string]any{"botId": b["id"]})["sessionId"].(string)
+	e.m.mu.Lock()
+	setSessionOption(e.m.sessions[sid], "model", "apple/on-device")
+	e.m.mu.Unlock()
+	ctx := context.Background()
+	direct := e.srv.botPrefaceForSession(ctx, e.m, sid)
+	auto := e.srv.botPrefaceForSession(withBotTurnAutomation(ctx), e.m, sid)
+	if strings.Contains(direct.text, botQuietMarker) || !strings.Contains(direct.text, "Your owner is here") || !strings.Contains(auto.text, botQuietMarker) || direct.rulesHash == auto.rulesHash {
+		t.Fatal("direct and unattended instructions were not separated")
+	}
 }

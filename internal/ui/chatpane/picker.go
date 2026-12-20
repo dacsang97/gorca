@@ -158,6 +158,9 @@ func renderPicker(c *ui.Context, s *SessionState, bar optionBar, cb Callbacks) {
 	}
 	p := bar.p
 	ch := s.choice()
+	if f.options.Current.NeedsModelChoice {
+		ch.model = "Choose model"
+	}
 
 	tip := ch.model
 	// An agent that names no model shows under its own name alone.
@@ -367,6 +370,9 @@ func (s *SessionState) railAgents(cb Callbacks) (agents []orcarpc.RegisteredAgen
 func (s *SessionState) listing(agent string, cb Callbacks) AgentModels {
 	switch {
 	case agent == s.f.agentID:
+		if len(s.f.options.Models) == 0 && cb.AgentModels != nil && cb.BotName != "" {
+			return cb.AgentModels(agent)
+		}
 		return AgentModels{Models: s.f.options.Models}
 	case cb.AgentModels != nil:
 		return cb.AgentModels(agent)
@@ -419,12 +425,15 @@ func (s *SessionState) browseRows(agent *orcarpc.RegisteredAgent, cb Callbacks) 
 	list := s.listing(id, cb)
 	models := list.Models
 	note = uikit.ModelsNote(list.Status, agent.Label(), len(models) > 0)
+	if len(models) == 0 && cb.BotName != "" && id == "omp" {
+		return []pickerRow{{agent: id, label: "Default", detail: "Use OMP configuration"}}, note, list.Status == uikit.ModelsLoading
+	}
 	if len(models) == 0 {
 		return nil, note, list.Status == uikit.ModelsLoading
 	}
 	picked, has := s.pickedModel(id)
 	rows = make([]pickerRow, 0, len(models)+2)
-	fallback := pickerRow{agent: id, label: "Default", model: defaultModel(models), checked: has && picked == ""}
+	fallback := pickerRow{agent: id, label: "Default", model: defaultModel(models), checked: has && picked == "" && !s.f.options.Current.NeedsModelChoice}
 	if fallback.model != nil {
 		fallback.detail = modelName(fallback.model)
 	}

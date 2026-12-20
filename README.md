@@ -104,7 +104,9 @@ Paste a screenshot or copied files, or drop files onto a terminal pane, to inser
 
 Select **Bot templates** beside Bots, or **Template** before typing in New bot. Search the 24 templates or filter by category. Choose **Use template** to customize the identity, skills and schedules. Schedules start paused. Resume them individually under **Automations**. The first message is a draft for you to review. Templates use local files and information you supply.
 
-For **Oh My Pi** bots, the selected model provider must be reachable. If a local router is offline, start it or stop the retry and choose another model from the **OMP** menu in the composer. Send the message again in the same chat. Model and effort changes apply on the next turn.
+Bot and group home folders stay under **Bots** while Bots is enabled. Opening another chat reuses the same home folder.
+
+**Oh My Pi** bot chats use `omp acp`. Before the first send, choose a model in the composer or select **Default** to use OMP’s configuration. New chats remember your last choice for that bot. If its provider is offline, stop the turn, choose a reachable model and send again. Changing a bot’s model leaves the system-wide OMP configuration alone.
 
 **Import** opens detected local bots. **Rescan agents** refreshes the local CLI inventory. Installed CLIs without a Bot driver are listed separately.
 

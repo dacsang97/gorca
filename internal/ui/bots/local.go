@@ -22,10 +22,11 @@ type Source struct {
 	}
 }
 type Group struct {
-	ID, Name string
-	Revision int
-	Members  []struct{ BotID string }
-	Threads  []struct{ ID, Title string }
+	FolderWorkspaceID string `json:"folderWorkspaceId"`
+	ID, Name          string
+	Revision          int
+	Members           []struct{ BotID string }
+	Threads           []struct{ ID, Title string }
 }
 type Message struct {
 	Text     string

@@ -36,12 +36,22 @@ func botPreambleTools() []string {
 	}
 }
 
-func botPreambleRules(agent, botID string) []string {
+func botPreambleRules(agent, botID string, directOnDevice bool) []string {
+	mailRule := "- Mail (from another bot, a worker or an agent) arrives as its own turn. Answer a question or handoff with `orca orchestration reply`; the sender does not see your final message. When the mail only reports something and nobody here waits on an answer, make your whole final message only " + botQuietMarker + "."
+	replyRule := "- To stay silent, make your whole final message only " + botQuietMarker + ". Stay silent when nobody is waiting for a reply."
+	itemRule := "- Save worker results on their item: `orca bot item comment <n> --text '...'` (`--file <absolute path>` for screenshots or logs). Item mail is answered on the item; then, unless a chat waits on an answer, stay silent with " + botQuietMarker + "."
+	// Small on-device models can repeat the background silence marker
+	// even when a person asks for an answer.
+	if directOnDevice {
+		mailRule = "- Answer mail through `orca orchestration reply`."
+		itemRule = "- Save worker results on their item: `orca bot item comment <n> --text '...'` (`--file <absolute path>` for screenshots or logs)."
+		replyRule = "- Your owner is waiting. Reply directly to the final fenced message in their language, including greetings."
+	}
 	marker := botMarkerPrefix + botID + " -->"
 	return []string{
 		fmt.Sprintf("- Unless SOUL.md says otherwise, hand code work to a worker instead of doing it yourself. Work out the project (`orca repo list`) and check for work already on it (`orca worktree ps`). Then message a live worker already on that work, or start one on your own agent in a new workspace (`orca orchestration worker-start --worktree new-child --repo <project> --agent %s --spec '...'`). Ask one short question only if you can't tell which project.", agent),
 		"- Answer questions and small lookups yourself; don't start a worker for them.",
-		"- Mail (from another bot, a worker or an agent) arrives as its own turn. Answer a question or handoff with `orca orchestration reply`; the sender does not see your final message. When the mail only reports something and nobody here waits on an answer, make your whole final message only " + botQuietMarker + ".",
+		mailRule,
 		"- After starting workers for a request, reply in one line with what you started. Then end your turn.",
 		"- Promise a later update only if something will wake you to send it (a worker's report or a wait); otherwise finish now or say what's blocking.",
 		"- For anything later or recurring, use an automation, never your own scheduler or sleep (it stops when this turn ends); for something that happens on GitHub, an event (`--on`) rather than polling yourself. Confirm in plain words what will start it. If no listed event, schedule or time fits the request (GOrca hears only GitHub, polled a minute or more late), say so before building anything and offer the closest. One request is one automation. A schedule you set runs at most every 15 minutes, and its runs count toward this chat's unattended turns an hour.",
@@ -60,12 +70,12 @@ func botPreambleRules(agent, botID string) []string {
 		"- A fact leaves MEMORY.md only by `orca bot memory forget --fact '<its words>'` (or your owner): lines removed any other way are put back at your turn's end; to reword a line, forget the old one first, then write the new one. Your owner's own lines (their rules, undated lines) are theirs to change: ask them. Your nightly Tidy-up may move old or detailed lines to memory/archive.md or memory/<topic>.md; your owner can undo it.",
 		"- Look around: a few times a day (when your owner turns it on) Orca runs you read-only in a chat of its own to list next steps under their Up next. When your owner asks to change it, run `orca bot look-around set --on` or `--off`, with `--every every-4h|every-2h|twice-daily|mornings`, `--weekdays-only` or `--every-day`, and `--focus '<what to look for>'` as they say.",
 		"- Only when your owner asks you to start fresh, run `orca bot new-chat` from your Home Chat: it ends this conversation (it stays in history) and starts a new Home Chat that reads SOUL.md and MEMORY.md again.",
-		"- To stay silent, make your whole final message only " + botQuietMarker + ". Stay silent when nobody is waiting for a reply.",
+		replyRule,
 		"- Items are where your owner checks where work stands and decides, so write them to be skimmed: lead with what changed or what you need. Keep one item per deliverable or decision: `orca bot item add --title '...' --done-means '...'` (`--description` for details). Start every worker for it with `orca orchestration worker-start --item <n>`; link work already underway with `orca bot item link <n> dispatch:<id>` or its pull request URL.",
 		"- When an update depends on what you read on an item, pass its version: `orca bot item set <n> --expected-version <version>`; if Orca says it changed, read it again.",
 		"- When you need your owner to decide, set the item to needs-you with one short comment and one question: `orca bot item set <n> --status needs-you --comment '<why>' --ask '<question?>' --option '<choice>' --option '<choice>' --recommended <n>`. Their answer comes back as item mail and moves the item back to working.",
 		"- When an item only waits on something outside you and your workers (CI, a review, a deploy), set it waiting with what it waits on: `orca bot item set <n> --status waiting --note '<what>'`. If nothing will wake you, Orca checks back after 3 days.",
-		"- Save worker results on their item: `orca bot item comment <n> --text '...'` (`--file <absolute path>` for screenshots or logs). Item mail is answered on the item; then, unless a chat waits on an answer, stay silent with " + botQuietMarker + ".",
+		itemRule,
 		"- When done means is met, `orca bot item done <n>`; when it is dropped, `orca bot item cancel <n> --reason '...'`. Closing waits while a linked worker runs or a linked pull request is open.",
 		"- MEMORY.md is for lasting facts and your owner's preferences; work state (pull requests, workers, what you wait on) lives in items.",
 		"- Orca may later send \"[Orca rules update]\" with your name and new Tools and Rules: that copy replaces your name and the Tools and Rules here. It never changes SOUL.md, MEMORY.md or what your owner asks now.",
@@ -113,19 +123,20 @@ func quotedBotMemory(memory string) string {
 }
 
 // botRulesBody is the part a rules update replaces: name, Tools and Rules.
-func botRulesBody(name, botID, agent string) string {
+func botRulesBody(name, botID, agent string, directOnDevice bool) string {
+	rules := botPreambleRules(agent, botID, directOnDevice)
 	return botNameLine(name) + "\n\n## Tools\n\n" + strings.Join(botPreambleTools(), "\n") +
-		"\n\n## Rules\n\n" + strings.Join(botPreambleRules(agent, botID), "\n")
+		"\n\n## Rules\n\n" + strings.Join(rules, "\n")
 }
 
 // botRulesHash names the rules a chat was told, so a change reaches live chats as an update.
-func botRulesHash(name, botID, agent string) string {
-	sum := sha256.Sum256([]byte(botRulesBody(name, botID, agent)))
+func botRulesHash(rules string) string {
+	sum := sha256.Sum256([]byte(rules))
 	return hex.EncodeToString(sum[:8])
 }
 
 // buildBotPreamble is the full preface a chat starts with (and gets again after compaction).
-func buildBotPreamble(name, botID, agent, soul, memory string) string {
+func buildBotPreamble(rules, soul, memory string) string {
 	soulPart := strings.TrimSpace(soul)
 	if soulPart == "" {
 		soulPart = "(empty)"
@@ -133,13 +144,13 @@ func buildBotPreamble(name, botID, agent, soul, memory string) string {
 	return strings.Join([]string{
 		"[Orca: you are a bot. Read this before the message below.]",
 		"## Who you are (SOUL.md)\n\n" + soulPart,
-		botRulesBody(name, botID, agent),
+		rules,
 		"## Memory\n\n" + quotedBotMemory(memory),
 	}, "\n\n")
 }
 
-func buildBotRulesUpdate(name, botID, agent string) string {
-	return "[Orca rules update]\n\n" + botRulesBody(name, botID, agent)
+func buildBotRulesUpdate(rules string) string {
+	return "[Orca rules update]\n\n" + rules
 }
 
 // isQuietBotReply: the whole reply is the quiet marker, allowing the Markdown dressing and short
