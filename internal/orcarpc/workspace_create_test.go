@@ -56,8 +56,13 @@ func TestWorkspaceCreateCapability(t *testing.T) {
 						return
 					}
 					_ = conn.SetDeadline(time.Now().Add(time.Second))
-					var req request
-					if json.NewDecoder(conn).Decode(&req) == nil {
+					// The client can reuse the status.get connection for worktree.create.
+					dec, enc := json.NewDecoder(conn), json.NewEncoder(conn)
+					for {
+						var req request
+						if err := dec.Decode(&req); err != nil {
+							break
+						}
 						requests = append(requests, req)
 						result := json.RawMessage(`{"worktree":{"id":"created-space"}}`)
 						if req.Method == "status.get" {
@@ -67,7 +72,9 @@ func TestWorkspaceCreateCapability(t *testing.T) {
 							}
 							result, _ = json.Marshal(status)
 						}
-						_ = json.NewEncoder(conn).Encode(Response{ID: req.ID, OK: true, Result: result})
+						if err := enc.Encode(Response{ID: req.ID, OK: true, Result: result}); err != nil {
+							break
+						}
 					}
 					conn.Close()
 				}
@@ -76,6 +83,7 @@ func TestWorkspaceCreateCapability(t *testing.T) {
 			defer cancel()
 			client := &Client{Local: NewLocalClient(path, "fixture")}
 			row, callErr := client.WorkspaceCreate(ctx, "project", "Review notes", "release", tt.git)
+			_ = client.Close()
 			ln.Close()
 			<-done
 			var methods []string
