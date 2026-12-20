@@ -105,6 +105,86 @@ func StopRequestPath(root string) string {
 	return filepath.Join(root, StopRequestFileName)
 }
 
+type stopRequest struct {
+	PID       int    `json:"pid"`
+	StartedAt int64  `json:"startedAt"`
+	RuntimeID string `json:"runtimeId,omitempty"`
+}
+
+func removeStopRequestIfSame(path string, info os.FileInfo) {
+	if info == nil {
+		return
+	}
+	if current, err := os.Lstat(path); err == nil && os.SameFile(info, current) {
+		_ = os.Remove(path)
+	}
+}
+
+// ConsumeStopRequest consumes a legacy stop marker or one addressed to meta.
+// A stale targeted request is discarded, but a request for another live
+// incarnation is never consumed by this runtime.
+func ConsumeStopRequest(root string, meta *RuntimeMetadata) bool {
+	path := StopRequestPath(root)
+	raw, info, err := readLimitedRegularFile(path, 4096)
+	if err != nil {
+		return false
+	}
+	if legacyStopRequest(raw) {
+		removeStopRequestIfSame(path, info)
+		return true
+	}
+	var request stopRequest
+	if json.Unmarshal(raw, &request) != nil || request.PID <= 1 || request.StartedAt <= 0 {
+		return false
+	}
+	if meta == nil || request.PID != meta.PID || request.StartedAt != meta.StartedAt ||
+		(request.RuntimeID != "" && request.RuntimeID != meta.RuntimeID) {
+		if !isExactLiveRuntime(request.PID, request.StartedAt) {
+			removeStopRequestIfSame(path, info)
+		}
+		return false
+	}
+	removeStopRequestIfSame(path, info)
+	return true
+}
+
+func legacyStopRequest(raw []byte) bool {
+	text := strings.TrimSpace(string(raw))
+	return text == "" || text == "stop"
+}
+
+func writeTargetedStopRequest(root string, meta *RuntimeMetadata) (os.FileInfo, error) {
+	if meta == nil || meta.PID <= 1 || meta.StartedAt <= 0 {
+		return nil, errors.New("orcad: cannot request stop without a verified process identity")
+	}
+	raw, err := json.Marshal(stopRequest{PID: meta.PID, StartedAt: meta.StartedAt, RuntimeID: meta.RuntimeID})
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.CreateTemp(root, ".orcad-stop-stage-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	if err = restrictPathOwnerOnly(f.Name(), false); err == nil {
+		_, err = f.Write(raw)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(f.Name())
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Link(f.Name(), StopRequestPath(root)); err != nil {
+		return nil, fmt.Errorf("orcad: create stop request: %w", err)
+	}
+	return info, nil
+}
+
 // OrcadLockRecord mirrors upstream orcad-instance-lock-record.ts (`acquiredAt` ISO-8601 UTC, UUIDv4 `nonce`).
 type OrcadLockRecord struct {
 	PID             int     `json:"pid"`
@@ -134,9 +214,6 @@ func AcquireOrcadInstanceLock(root, version string) (*InstanceLock, error) {
 	if err := EnsurePrivateDir(root); err != nil {
 		return nil, err
 	}
-	// Remove any leftover stop marker from a prior shutdown before starting.
-	_ = os.Remove(StopRequestPath(root))
-
 	lease, err := AcquireProfileStateRuntimeAdmission(root)
 	if err != nil {
 		return nil, err
@@ -154,6 +231,12 @@ func AcquireOrcadLockUnderMaintenance(root, version string) (*InstanceLock, erro
 }
 
 func acquireOrcadLockFileWithLease(root, version string, lease *AccessLease) (*InstanceLock, error) {
+	// Only remove a legacy marker observed before this lock was claimed; a
+	// request created during acquisition may be intended for this process.
+	var staleLegacy os.FileInfo
+	if raw, info, err := readLimitedRegularFile(StopRequestPath(root), 4096); err == nil && legacyStopRequest(raw) {
+		staleLegacy = info
+	}
 	releaseLease := func() {
 		if lease != nil {
 			lease.Release()
@@ -246,6 +329,7 @@ func acquireOrcadLockFileWithLease(root, version string, lease *AccessLease) (*I
 		return nil, fmt.Errorf("%w: could not claim %s", ErrInstanceLockHeld, OrcadLockFileName)
 	}
 
+	removeStopRequestIfSame(StopRequestPath(root), staleLegacy)
 	return &InstanceLock{
 		root:     root,
 		lockPath: lockPath,
@@ -345,9 +429,8 @@ func (l *InstanceLock) StillOwned() bool {
 	return cur.Nonce == l.nonce
 }
 
-// CompleteManagedStop writes the graceful stop marker for root and, if a live orcad process currently
-// holds root, waits up to timeout for that verified process incarnation to exit (escalating to
-// signalTerminate on timeout so callers never race a still-running holder).
+// CompleteManagedStop requests a graceful stop and waits for the incumbent.
+// Cancellation and timeout never force-terminate the process.
 func CompleteManagedStop(ctx context.Context, root string, timeout time.Duration) error {
 	if strings.TrimSpace(root) == "" {
 		return nil
@@ -355,14 +438,23 @@ func CompleteManagedStop(ctx context.Context, root string, timeout time.Duration
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
-	holderPID, holderStartMS := findLiveOrcadHolder(root)
-	stopPath := StopRequestPath(root)
-	if err := WritePrivateFileAtomic(stopPath, []byte("stop\n")); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
+	holderPID, holderStartMS := findLiveOrcadHolder(root)
 	if holderPID <= 0 || holderPID == os.Getpid() {
 		return nil
 	}
+	target := &RuntimeMetadata{PID: holderPID, StartedAt: holderStartMS}
+	if meta, err := ReadRuntimeMetadata(root); err == nil && meta.PID == holderPID &&
+		meta.StartedAt == holderStartMS {
+		target.RuntimeID = meta.RuntimeID
+	}
+	created, err := writeTargetedStopRequest(root, target)
+	if err != nil {
+		return err
+	}
+	defer removeStopRequestIfSame(StopRequestPath(root), created)
 	isStillHolder := func() bool {
 		if holderStartMS > 0 {
 			return IsSameLiveProcess(holderPID, holderStartMS)
@@ -377,25 +469,11 @@ func CompleteManagedStop(ctx context.Context, root string, timeout time.Duration
 	defer ticker.Stop()
 	for {
 		if !isStillHolder() {
-			_ = os.Remove(stopPath)
 			return nil
 		}
 		select {
 		case <-waitCtx.Done():
-			if holderStartMS > 0 && IsSameLiveProcess(holderPID, holderStartMS) {
-				if proc, err := os.FindProcess(holderPID); err == nil {
-					_ = signalTerminate(proc)
-					deadline := time.Now().Add(1500 * time.Millisecond)
-					for time.Now().Before(deadline) {
-						if !IsSameLiveProcess(holderPID, holderStartMS) {
-							_ = os.Remove(stopPath)
-							return nil
-						}
-						time.Sleep(40 * time.Millisecond)
-					}
-				}
-			}
-			return fmt.Errorf("timed out stopping orcad (pid %d) on %s", holderPID, root)
+			return fmt.Errorf("stopping orcad (pid %d) on %s: %w", holderPID, root, waitCtx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -444,9 +522,16 @@ func RetireDetachedOrcadIfPresent(ctx context.Context, root string) (bool, error
 		return false, nil
 	}
 
-	if err := WritePrivateFileAtomic(StopRequestPath(root), []byte("stop\n")); err != nil {
+	target := &RuntimeMetadata{PID: holderPID, StartedAt: holderStartMS}
+	if meta, err := ReadRuntimeMetadata(root); err == nil && meta.PID == holderPID &&
+		meta.StartedAt == holderStartMS {
+		target.RuntimeID = meta.RuntimeID
+	}
+	created, err := writeTargetedStopRequest(root, target)
+	if err != nil {
 		return false, err
 	}
+	defer removeStopRequestIfSame(StopRequestPath(root), created)
 	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(50 * time.Millisecond)
@@ -460,7 +545,6 @@ func RetireDetachedOrcadIfPresent(ctx context.Context, root string) (bool, error
 			stillAlive, _ = ProbeProcessAlive(holderPID)
 		}
 		if !stillAlive {
-			_ = os.Remove(StopRequestPath(root))
 			return true, nil
 		}
 		select {
@@ -471,7 +555,7 @@ func RetireDetachedOrcadIfPresent(ctx context.Context, root string) (bool, error
 	}
 }
 
-func findLiveOrcadHolder(root string) (pid int, startedAtMS int64) {
+func liveOrcadLockHolder(root string) (pid int, startedAtMS int64) {
 	if raw, _, err := readLimitedRegularFile(filepath.Join(root, OrcadLockFileName), maxOrcadLockBytes); err == nil {
 		var rec OrcadLockRecord
 		if json.Unmarshal(raw, &rec) == nil && isOrcadLockRecordLive(&rec) {
@@ -479,8 +563,21 @@ func findLiveOrcadHolder(root string) (pid int, startedAtMS int64) {
 			if rec.StartedAtMS != nil {
 				ms = *rec.StartedAtMS
 			}
+			if ms <= 0 {
+				if meta, err := ReadRuntimeMetadata(root); err == nil && meta.PID == rec.PID &&
+					isExactLiveRuntime(meta.PID, meta.StartedAt) {
+					ms = meta.StartedAt
+				}
+			}
 			return rec.PID, ms
 		}
+	}
+	return 0, 0
+}
+
+func findLiveOrcadHolder(root string) (pid int, startedAtMS int64) {
+	if pid, start := liveOrcadLockHolder(root); pid > 0 {
+		return pid, start
 	}
 	if meta, err := ReadRuntimeMetadata(root); err == nil && meta != nil && meta.PID > 0 {
 		if meta.StartedAt > 0 && IsSameLiveProcess(meta.PID, meta.StartedAt) {

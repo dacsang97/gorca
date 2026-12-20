@@ -336,15 +336,15 @@ func (s *runtimeServer) postOrcaNoteItem(sid, text string) {
 		return
 	}
 	u, _ := orcad.NewUUIDv4()
-	item := &agentRenderItem{ID: "orcanote_" + strings.ReplaceAll(u, "-", "")[:16], Kind: "assistant", Role: "assistant", Title: "Orca", Text: text, BotReply: true}
+	item := &agentRenderItem{ID: "orcanote_" + strings.ReplaceAll(u, "-", "")[:16], Kind: "assistant", Title: "Orca", Text: text, BotReply: true}
 	rec.Items = append(rec.Items, item)
 	rec.Sequence++
 	rec.UpdatedAt = time.Now().UnixMilli()
-	fence := rec.Fence
-	cp := *item
+	m.markDirtyLocked(sid, item.ID)
+	m.publishLocked(sid)
 	m.saveSessionLocked(rec)
 	m.mu.Unlock()
-	m.broadcastSessionEvent(sid, map[string]any{"type": "item", "sessionId": sid, "fence": fence, "item": &cp})
+
 }
 
 // claimGithubEvent records that the rule took the event; false when it already had.
@@ -591,5 +591,5 @@ func (s *runtimeServer) postOrcaNoteToHome(ctx context.Context, botID, id, subje
 	}
 	_ = h.saveLockedErr()
 	h.mu.Unlock()
-	go s.deliverMail(context.Background(), sessionMailbox(home), nil)
+	go s.deliverSessionMail(context.Background(), sessionMailbox(home))
 }

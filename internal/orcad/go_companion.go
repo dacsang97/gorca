@@ -1,6 +1,7 @@
 package orcad
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -23,8 +24,16 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 	if !filepath.IsAbs(dir) || s.opts.Probe == nil {
 		return nil, errors.New("orcad: native Go runtime requires an absolute profile directory and a runtime probe")
 	}
-	if info := s.probeGoCompanion(ctx, dir, 0); info != nil {
-		return info, nil
+	if info, err := s.awaitAvailableGoCompanion(ctx, dir); info != nil || err != nil {
+		return info, err
+	}
+	// Do not overwrite runtime-images/current or launch competing processes
+	// while the previous one is still starting, stuck, or shutting down.
+	if pending := s.UnconfirmedRuntime(); pending != nil {
+		return nil, fmt.Errorf("%w: canceled Orcad launch (PID %d)", ErrRuntimeExitUnconfirmed, pending.PID)
+	}
+	if pid, _ := findLiveOrcadHolder(dir); pid > 0 {
+		return nil, fmt.Errorf("%w: profile is still held by Orcad (PID %d)", ErrRuntimeExitUnconfirmed, pid)
 	}
 
 	var bundle NativeOrcadBundle
@@ -77,6 +86,9 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 	}
 
 	freshDir := false
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if _, statErr := os.Lstat(dir); errors.Is(statErr, os.ErrNotExist) {
 		freshDir = true
 	}
@@ -113,6 +125,10 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 			_ = activateConPTYAssets(dir, bundle.ConPTYDir, bundle.ConPTYDLLSHA256, bundle.OpenConsoleSHA256)
 		}
 		bundle.OrcadBinary, bundle.OrcaCLIBinary = image, cliImage
+	}
+	// A different supervisor may have won the profile while helpers were staged.
+	if info, err := s.awaitAvailableGoCompanion(ctx, dir); info != nil || err != nil {
+		return info, err
 	}
 	logPath := filepath.Join(dir, "orcad-go.log")
 	logs, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -165,14 +181,18 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 	// so `os.Exit(0)` of the MyGo UI process NEVER causes `EPIPE`/`SIGPIPE` in the detached `orcad` daemon!
 	cmd.Stdout = logs
 	cmd.Stderr = logs
+	if err := ctx.Err(); err != nil {
+		_ = logs.Close()
+		return nil, err
+	}
 	proc, err := launchCompanion(cmd, dir, logPath, s.opts.Logger)
 	_ = logs.Close()
 	if err != nil {
 		return nil, fmt.Errorf("orcad: launch native Go orcad: %w", err)
 	}
 	exit := proc.exit
-	ctx, cancel := context.WithTimeout(ctx, s.opts.StartupTimeout)
-	defer cancel()
+	// startWithImage bounds lock acquisition, incumbent waiting and readiness with
+	// one deadline; do not reset the startup budget after spawning.
 
 	var (
 		readiness  Readiness
@@ -222,7 +242,7 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		if hasReady {
 			expectedRuntimeID = readiness.RuntimeID
 		}
-		if info := s.probeGoCompanionWithIdentity(ctx, dir, proc.pid, expectedRuntimeID); info != nil {
+		if info := s.probeGoCompanionWithIdentity(ctx, dir, proc.pid, expectedRuntimeID); info != nil && ctx.Err() == nil {
 			if hasReady {
 				info.Readiness = &readiness
 			}
@@ -232,7 +252,7 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 				info.BindHost = ws.Endpoint
 			}
 			s.mu.Lock()
-			s.info = info
+			s.info = cloneRuntimeInfo(info)
 			s.exited = exit
 			s.orcadBin = bundle.OrcadBinary
 			s.mu.Unlock()
@@ -240,26 +260,135 @@ func (s *Supervisor) startGoCompanion(ctx context.Context, dir, previousImage st
 		}
 		select {
 		case err := <-exit:
-			var exitErr interface{ ExitCode() int }
-			if errors.As(err, &exitErr) && exitErr.ExitCode() == ExitCodeConfiguration {
-				return nil, &ConfigurationError{ExitCode: exitErr.ExitCode(), Stderr: "see " + logPath}
-			}
-			return nil, fmt.Errorf("orcad: native Go orcad exited before ready (%v); see %s", err, logPath)
+			return s.companionStartupExit(ctx, dir, proc.pid, logPath, startOffset, err)
 		case <-ctx.Done():
-			if meta, err := ReadRuntimeMetadata(dir); err == nil && meta.PID == proc.pid && IsSameLiveProcess(meta.PID, meta.StartedAt) {
-				return nil, fmt.Errorf("%w: PID %d published an endpoint; see %s", ErrRuntimeExitUnconfirmed, meta.PID, logPath)
+			cause := ctx.Err()
+			if proc.startedAt > 0 {
+				// A slow startup may not own its lock or publish metadata yet.
+				// Keep watching this exact incarnation even after the caller
+				// times out, so a late startup receives the stop request.
+				go s.stopCanceledCompanionWhenOwned(dir, bundle.OrcadBinary, proc)
+				if isExactLiveRuntime(proc.pid, proc.startedAt) {
+					requestGracefulProcessStop(context.Background(), proc.pid, proc.startedAt, true)
+				}
 			}
-			_ = proc.terminate()
 			grace := time.NewTimer(defaultStopTimeout)
 			defer grace.Stop()
 			select {
 			case <-exit:
+				s.mu.Lock()
+				if s.info != nil && s.info.PID == proc.pid {
+					s.info = nil
+				}
+				s.mu.Unlock()
 			case <-grace.C:
-				return nil, fmt.Errorf("%w (PID %d); see %s", ErrRuntimeExitUnconfirmed, proc.pid, logPath)
+				if isExactLiveRuntime(proc.pid, proc.startedAt) {
+					s.mu.Lock()
+					s.pending = &RuntimeMetadata{PID: proc.pid, StartedAt: proc.startedAt}
+					s.mu.Unlock()
+				}
+				return nil, fmt.Errorf("%w (PID %d): %v; see %s", ErrRuntimeExitUnconfirmed, proc.pid, cause, logPath)
 			}
-			return nil, fmt.Errorf("orcad: wait for native Go orcad: %w; see %s", ctx.Err(), logPath)
+			return nil, fmt.Errorf("orcad: wait for native Go orcad: %w; see %s", cause, logPath)
 		case <-ticker.C:
 		}
+	}
+}
+
+// awaitAvailableGoCompanion never treats an unresponsive live profile owner as
+// permission to launch a replacement. A nil result permits launch only once no
+// live owner remains; a responsive owner is attached without modifying its profile.
+func (s *Supervisor) awaitAvailableGoCompanion(ctx context.Context, dir string) (*RuntimeInfo, error) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	holderPID := 0
+	for {
+		if err := ctx.Err(); err != nil {
+			if holderPID > 0 {
+				return nil, fmt.Errorf("%w: wait for live profile owner (PID %d): %w", ErrInstanceLockHeld, holderPID, err)
+			}
+			return nil, fmt.Errorf("orcad: wait for live profile owner: %w", err)
+		}
+		holderPID, _ = findLiveOrcadHolder(dir)
+		if info := s.probeGoCompanion(ctx, dir, holderPID); info != nil {
+			return info, nil
+		}
+		if holderPID <= 0 {
+			return nil, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: wait for live profile owner (PID %d): %w", ErrInstanceLockHeld, holderPID, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Supervisor) companionStartupExit(ctx context.Context, dir string, failedPID int, logPath string, startOffset int64, err error) (*RuntimeInfo, error) {
+	var exitErr interface{ ExitCode() int }
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != ExitCodeConfiguration {
+		return nil, fmt.Errorf("orcad: native Go orcad exited before ready (%v); see %s", err, logPath)
+	}
+	configErr := &ConfigurationError{ExitCode: exitErr.ExitCode(), Stderr: "see " + logPath}
+	// Exit 78 also covers real configuration failures. Only a fresh lock-conflict
+	// diagnostic and a different live owner justify waiting to attach a winner.
+	if !companionLogHasLockConflict(logPath, startOffset) {
+		return nil, configErr
+	}
+	if holderPID, _ := findLiveOrcadHolder(dir); holderPID <= 0 || holderPID == failedPID {
+		return nil, configErr
+	}
+	if info, waitErr := s.awaitAvailableGoCompanion(ctx, dir); info != nil {
+		return info, nil
+	} else if waitErr != nil {
+		return nil, errors.Join(configErr, waitErr)
+	}
+	return nil, configErr
+}
+
+func companionLogHasLockConflict(logPath string, startOffset int64) bool {
+	logs, err := os.Open(logPath)
+	if err != nil {
+		return false
+	}
+	defer logs.Close()
+	stat, err := logs.Stat()
+	if err != nil || startOffset < 0 || startOffset >= stat.Size() {
+		return false
+	}
+	lines := bufio.NewScanner(io.NewSectionReader(logs, startOffset, stat.Size()-startOffset))
+	for lines.Scan() {
+		if strings.Contains(lines.Text(), ErrInstanceLockHeld.Error()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Supervisor) stopCanceledCompanionWhenOwned(dir, binary string, proc *companionProcess) {
+	ticker := time.NewTicker(40 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.Now().Add(s.opts.StartupTimeout)
+	for time.Now().Before(deadline) && isExactLiveRuntime(proc.pid, proc.startedAt) {
+		holder, started := findLiveOrcadHolder(dir)
+		if holder == proc.pid && started == proc.startedAt {
+			target := &RuntimeMetadata{PID: proc.pid, StartedAt: proc.startedAt}
+			if meta, err := ReadRuntimeMetadata(dir); err == nil && meta.PID == proc.pid &&
+				meta.StartedAt == proc.startedAt {
+				target = meta
+				s.mu.Lock()
+				if s.info == nil || s.info.PID == proc.pid {
+					s.info = &RuntimeInfo{UserDataDir: dir, Metadata: meta, PID: meta.PID, Owned: true, Bundled: true}
+					s.exited = proc.exit
+					s.orcadBin = binary
+				}
+				s.mu.Unlock()
+			}
+			if _, err := writeTargetedStopRequest(dir, target); err == nil {
+				return
+			}
+		}
+		<-ticker.C
 	}
 }
 
@@ -275,6 +404,9 @@ func scrubCompanionEnv(base []string) []string {
 		case "ORCA_USER_DATA",
 			"ORCA_USER_DATA_PATH",
 			"ORCA_INSTANCE_ID",
+			"GORCA_PROFILE", "GORCA_DEV_PROFILE", "GORCA_USER_DATA", "GORCA_USER_DATA_PATH", "GORCA_GO_ORCAD_PROFILE",
+			"GORCA_CLI_MULTICALL", "ORCA_CLI_MULTICALL", "GORCA_CLI_COMMAND", "ORCA_CLI_COMMAND",
+			"GORCA_DAEMON_BIN", "GORCA_CLI_BIN", "GORCA_ORCAD_BIN", "GORCA_ORCA_CLI_BIN",
 			"GORCA_PARALLEL_DEV_SNAPSHOT",
 			"GORCA_TEST_ORCA_SOURCE",
 			"ORCA_RUNTIME_SOURCE_ID",
@@ -334,7 +466,7 @@ func (s *Supervisor) probeGoCompanionWithIdentity(ctx context.Context, dir strin
 		Owned:       false,
 	}
 	s.mu.Lock()
-	s.info = info
+	s.info = cloneRuntimeInfo(info)
 	s.mu.Unlock()
 	return info
 }

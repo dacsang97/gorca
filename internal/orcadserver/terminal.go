@@ -20,7 +20,8 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
-var ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]`)
+// Match CSI and OSC before generic escapes so their payloads are not left in the text.
+var ansiEscapePattern = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|(?:\[[0-?]*[ -/]*|[ -/]*)$|[ -/]*[0-~])`)
 
 type terminals struct {
 	server               *runtimeServer
@@ -590,7 +591,7 @@ func (t *terminals) readVisibleSnapshot(ctx context.Context, sessionID string, r
 	var result struct {
 		Snapshot visibleTerminalSnapshot `json:"snapshot"`
 	}
-	err := t.host.Call(ctx, "getSnapshot", struct {
+	err := t.host.ForSession(sessionID).Call(ctx, "getSnapshot", struct {
 		SessionID         string `json:"sessionId"`
 		VisibleProjection bool   `json:"visibleProjection"`
 		CursorRadius      int    `json:"cursorRadius,omitempty"`
@@ -638,10 +639,9 @@ func (t *terminals) readTerminalSnapshot(ctx context.Context, record orcarpc.Ter
 	plain := ansiEscapePattern.ReplaceAllString(combined, "")
 	plain = strings.ReplaceAll(plain, "\r\n", "\n")
 	plain = strings.ReplaceAll(plain, "\r", "\n")
-	rawLines := strings.Split(plain, "\n")
-	lines := make([]string, 0, len(rawLines))
-	for _, line := range rawLines {
-		lines = append(lines, strings.TrimRight(line, " "))
+	lines := strings.Split(plain, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, " ")
 	}
 	return map[string]any{
 		"terminal": map[string]any{

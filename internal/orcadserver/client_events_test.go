@@ -18,6 +18,48 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 )
 
+func TestWorktreeScanNotifiesPairedClientsOfExternalChanges(t *testing.T) {
+	repo := t.TempDir()
+	initTestGitRepo(t, repo)
+	t.Cleanup(func() { invalidateWorktreeCache(repo) })
+	events := make(chan json.RawMessage, 4)
+	s := &runtimeServer{clientEvents: map[string]*clientEventSubscriber{"paired": {events: events}}}
+	c := catalog{server: s, repos: []orcarpc.RepoInfo{{ID: "repo", Path: repo, Kind: "git"}}}
+	scan := func(count int, wantEvent bool) {
+		t.Helper()
+		result, rpcErr := c.listWorktrees(t.Context(), "", 0)
+		if rpcErr != nil || len(result.Worktrees) != count {
+			t.Fatalf("scan returned %d worktrees, want %d (error: %v)", len(result.Worktrees), count, rpcErr)
+		}
+		select {
+		case event := <-events:
+			if !wantEvent || string(event) != `{"type":"worktreesChanged","repoId":"repo"}` {
+				t.Fatalf("unexpected event %s", event)
+			}
+		default:
+			if wantEvent {
+				t.Fatal("scan did not notify paired clients")
+			}
+		}
+	}
+
+	scan(1, false)
+	runGitTestCmd(t, repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "advance HEAD")
+	gitWatchGen.Add(1)
+	scan(1, false)
+
+	linked := filepath.Join(t.TempDir(), "linked")
+	runGitTestCmd(t, repo, "worktree", "add", "--detach", linked)
+	gitWatchGen.Add(1)
+	scan(2, true)
+	gitWatchGen.Add(1)
+	scan(2, false)
+
+	runGitTestCmd(t, repo, "worktree", "remove", linked)
+	gitWatchGen.Add(1)
+	scan(1, true)
+}
+
 func TestPairedTerminalSleepClientEvents(t *testing.T) {
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {

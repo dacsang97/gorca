@@ -83,7 +83,7 @@ func TestFullShellCompositeWorkstationRender(t *testing.T) {
 	if err := tester.Click("New tab"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("Browser"); err != nil {
+	if err := tester.Click("Browser"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -104,8 +104,8 @@ func TestSharedWorkspaceHeaderFollowsSplitPaneSelection(t *testing.T) {
 	app.Layout.SplitPane(left, splittree.AxisHorizontal, splittree.Tab{Kind: splittree.TabEditor, Title: "right-only.go", FilePath: "right-only.go"})
 	tester := ui.NewTester(app.View, 1000, 620)
 	tester.Frame()
-	if !tester.HasText("right-only.go") || tester.HasText("left-only.go") {
-		t.Fatal("shared header should show only the focused pane’s tabs")
+	if !tester.HasText("Close right-only.go") || tester.HasText("Close left-only.go") || !tester.HasText("left-only.go") {
+		t.Fatal("pane headers should show both titles, while the shared header shows the focused pane’s tabs")
 	}
 	if err := tester.Click("Switch pane"); err != nil {
 		t.Fatal(err)
@@ -114,8 +114,16 @@ func TestSharedWorkspaceHeaderFollowsSplitPaneSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if app.Layout.FocusedPaneID != left || !tester.HasText("left-only.go") || tester.HasText("right-only.go") {
+	if app.Layout.FocusedPaneID != left || !tester.HasText("Close left-only.go") || tester.HasText("Close right-only.go") {
 		t.Fatal("switching panes did not update the shared header")
+	}
+	title, ok := tester.Find("right-only.go")
+	if !ok {
+		t.Fatal("right pane title disappeared after switching focus")
+	}
+	tester.ClickAt(title.X+title.W/2, title.Y+title.H/2)
+	if app.Layout.FocusedPaneID == left || !tester.HasText("Close right-only.go") {
+		t.Fatal("clicking the pane title did not focus its pane")
 	}
 }
 
@@ -207,9 +215,11 @@ func TestWorkspaceActionsRemainReachableWithOverflowingTabs(t *testing.T) {
 	if err := tester.Click("New tab"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("Agent Chat"); err != nil {
-		t.Fatal(err)
+	if !tester.HasText("Split Pane Right") {
+		t.Fatalf("the New tab launcher did not open: %v", tester.Texts())
 	}
+	tester.Key(0, ui.KeyEscape)
+	tester.Frame()
 	if err := tester.Click("Toggle right sidebar"); err != nil {
 		t.Fatal(err)
 	}
@@ -316,20 +326,23 @@ func TestActiveProfileAppearsInSettings(t *testing.T) {
 	if workspace.HasText("local-default") {
 		t.Fatal("profile leaked into the workspace header")
 	}
-	settings := ui.NewTester(app.settingsView, 820, 620)
-	settings.Frame()
-	if err := settings.Click("Profiles"); err != nil {
+	if err := workspace.Click("Open Settings"); err != nil {
 		t.Fatal(err)
 	}
-	if !settings.HasText("local-default") || !settings.HasText("Active") {
+	workspace.Frame()
+	if err := workspace.Click("Profiles"); err != nil {
+		t.Fatal(err)
+	}
+	if !workspace.HasText("local-default") || !workspace.HasText("Active") {
 		t.Fatal("active profile is missing from Settings")
 	}
 }
 
-func TestSettingsViewShowsLiveRuntimeWithoutWorkspaceFrame(t *testing.T) {
+func TestSettingsPageShowsLiveRuntime(t *testing.T) {
 	store := state.NewStore(nil)
 	app := NewApp(store, nil, "")
-	tester := ui.NewTester(app.settingsView, 700, 450)
+	app.openSettings()
+	tester := ui.NewTester(app.View, 700, 450)
 	tester.Frame()
 	if err := tester.Click("Runtime"); err != nil {
 		t.Fatal(err)
@@ -435,7 +448,7 @@ func TestWorkbenchRendersSleepingTerminalsInsteadOfSeparateShells(t *testing.T) 
 	snap.TerminalsSleeping = false
 	snap.Tabs[0].SavedOnly = false
 	snap.Tabs[0].Terminal, snap.Tabs[0].PtyID = "term_restored", "term_restored"
-	app.TermManager = &TerminalAdapter{Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ func() bool) {
+	app.TermManager = &TerminalAdapter{Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ bool, _ func() bool) {
 		ui.Text(c, handle)
 	}}
 	app.applySessionTabsSnapshot("wt", &snap, nil)
@@ -452,7 +465,7 @@ func TestWorkbenchShowsPendingTerminalAndAttachesReadyHandle(t *testing.T) {
 	var attached []string
 	app.SetTerminalAdapter(TerminalAdapter{
 		Attach: func(_ context.Context, handle, _ string) { attached = append(attached, handle) },
-		Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ func() bool) {
+		Render: func(c *ui.Context, handle string, _ theme.Palette, _, _ func(), _ func(string), _ bool, _ func() bool) {
 			ui.Text(c, handle)
 		},
 	})
@@ -581,6 +594,7 @@ func TestTerminalMenuRenamesAndClosesClickedTab(t *testing.T) {
 		{ID: "first", Provider: "omp", Name: "Stale first", TerminalHandle: "term_1"},
 		{ID: "second", Provider: "omp", Name: "Stale second", TerminalHandle: "term_2"},
 	}}
+	app.Sidebar.SetActivity(true)
 	agentsView := ui.NewTester(func(c *ui.Context) {
 		sidebar.Render(c, app.Sidebar, snap, &app.Layout.SidebarSplitY, false, app.sidebarCallbacks(snap, theme.Dark))
 	}, 260, 600)
@@ -753,7 +767,8 @@ func TestDesignSystemThemeToggleCollapsedRailAndLiveFontSize(t *testing.T) {
 		SetFontSize: func(size int) { propagatedFontSize = size },
 	})
 
-	settingsTester := ui.NewTester(app.settingsView, 840, 640)
+	app.openSettings()
+	settingsTester := ui.NewTester(app.View, 840, 640)
 	settingsTester.Frame()
 
 	if err := settingsTester.Click("Light"); err != nil {
@@ -776,6 +791,9 @@ func TestDesignSystemThemeToggleCollapsedRailAndLiveFontSize(t *testing.T) {
 		t.Fatalf("expected Orca's default font size after reset, got state=%d term=%d", app.settings.FontSize, propagatedFontSize)
 	}
 
+	if err := settingsTester.Click("Back to app"); err != nil {
+		t.Fatal(err)
+	}
 	wsTester := ui.NewTester(app.View, 1280, 800)
 	wsTester.Frame()
 

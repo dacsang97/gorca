@@ -368,6 +368,48 @@ func TestActivateStructuredChatAcceptsCanonicalAlias(t *testing.T) {
 	}
 }
 
+// A chat opened beside tabs of a saved group is in no saved group yet.
+// Selecting it must make it the tab its group shows, or the desktop keeps
+// showing the group's earlier tab.
+func TestActivateStructuredChatSelectsItInItsSavedGroup(t *testing.T) {
+	s, _, _, wt := newTestAgentHookEnv(t)
+	s.agentSessions = &agentSessionManager{sessions: map[string]*persistedAgentSession{
+		"first": {SessionID: "first", WorktreeID: wt, Title: "Earlier chat", Agent: "omp"},
+		"chat":  {SessionID: "chat", WorktreeID: wt, Title: "New chat", Agent: "omp"},
+	}}
+	saved := mustJSON(map[string]any{
+		"tabGroups":             map[string]any{wt: []map[string]any{{"id": "group", "worktreeId": wt, "tabOrder": []string{"first"}, "activeTabId": "first"}}},
+		"activeTabIdByWorktree": map[string]string{wt: "first"},
+	})
+	if _, err := s.catalog.currentStore().MutateDomains(t.Context(), []string{"workspaceSession"}, func(map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+		return map[string]json.RawMessage{"workspaceSession": saved}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	activate := func(tabID string) orcarpc.SessionTabsSnapshot {
+		t.Helper()
+		out, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{
+			Method: "session.tabs.activate",
+			Params: mustJSON(map[string]any{"worktree": "id:" + wt, "tabId": tabID, "navigation": "host"}),
+		})
+		if rpcErr != nil {
+			t.Fatal(rpcErr)
+		}
+		return out.(orcarpc.SessionTabsSnapshot)
+	}
+	for _, step := range []struct{ tabID, want string }{
+		{"agent-session:chat", "chat"},
+		{"agent-session:first", "first"},
+		{"agent-session:chat", "chat"},
+	} {
+		snap := activate(step.tabID)
+		if len(snap.TabGroups) != 1 || snap.ActiveTabID != step.want || snap.TabGroups[0].ActiveTabID != step.want ||
+			strings.Join(snap.TabGroups[0].TabOrder, ",") != "first,chat" {
+			t.Fatalf("after selecting %s: active=%q groups=%+v", step.tabID, snap.ActiveTabID, snap.TabGroups)
+		}
+	}
+}
+
 func TestLiveTabsInventoryAndFlattenedUpdate(t *testing.T) {
 	s := &runtimeServer{id: "runtime"}
 	s.agentSessions = &agentSessionManager{sessions: map[string]*persistedAgentSession{
@@ -1226,6 +1268,19 @@ func TestSnapshotRespawnsTerminalOrphanedByPreviousPTYHost(t *testing.T) {
 		t.Fatalf("expected one fixture workspace, got %+v, %v", listed, err)
 	}
 	wt := listed.Worktrees[0].ID
+	first, rpcErr := s.catalog.materializeSavedTerminal(ctx, wt, "rebind", "leaf-1", "", nil)
+	if rpcErr != nil || first.Handle == "" {
+		t.Fatalf("materialize newly restored pane: %+v, %v", first, rpcErr)
+	}
+	repeated, rpcErr := s.catalog.materializeSavedTerminal(ctx, wt, "rebind", "leaf-1", "", nil)
+	if rpcErr != nil || repeated.Handle != first.Handle {
+		t.Fatalf("stale second snapshot got %+v, %v; want handle %q", repeated, rpcErr, first.Handle)
+	}
+	split, rpcErr := s.catalog.materializeSavedTerminal(ctx, wt, "rebind", "leaf-2", "", nil)
+	if rpcErr != nil || split.Handle == "" || split.Handle == first.Handle {
+		t.Fatalf("different split leaf must get its own handle: %+v, %v", split, rpcErr)
+	}
+
 	hostStarted := int64(ptyClient.Identity().StartedAtMS)
 	for _, rec := range []orcarpc.TerminalInfo{
 		{Handle: "term_older", PtyID: "term_older", IncarnationID: "oldest", WorktreeID: wt, TabID: "orphaned", LeafID: "orphaned", StartedAtMS: hostStarted - 120_000},

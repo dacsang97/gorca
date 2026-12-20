@@ -112,3 +112,29 @@ func TestExplorerPathContextMenu(t *testing.T) {
 		t.Fatalf("remote path was revealed locally: %q", revealed)
 	}
 }
+
+func TestExplorerCanAddFolderAsWorkspace(t *testing.T) {
+	ts := NewTreeState()
+	ts.ResetForWorktree("wt", "parent", "/workspace")
+	ts.LoadDirectory("wt", "", false, func() ([]orcarpc.DirEntry, error) {
+		return []orcarpc.DirEntry{{Name: "standalone", IsDir: true}}, nil
+	}, nil)
+	added := ""
+	tester := ui.NewTester(func(c *ui.Context) {
+		RenderTree(c, ts, TreeCallbacks{
+			Palette:           theme.Dark,
+			CanAddAsWorkspace: func(wt, rel string) bool { return wt == "wt" && rel == "standalone" },
+			OnAddAsWorkspace:  func(wt, rel string) { added = wt + ":" + rel },
+		})
+	}, 420, 500)
+	tester.Frame()
+	if err := tester.RightClick("standalone"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tester.ChooseMenuItem("Add as Workspace"); err != nil {
+		t.Fatal(err)
+	}
+	if added != "wt:standalone" {
+		t.Fatalf("workspace action target = %q", added)
+	}
+}

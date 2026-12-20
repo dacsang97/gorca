@@ -11,25 +11,24 @@ import (
 type SegmentedProps struct {
 	Size  theme.Size
 	Block bool
+	// LabelPrefix comes before each option in its accessible name, so like
+	// controls in a list tell apart.
+	LabelPrefix string
 }
 
 type segmentedMatch struct {
 	selected *int
 }
 
-// Segmented renders a Lobe × Herdr segmented control with an animated sliding pill indicator and 0.98 press response.
+// Segmented renders Orca tabs with a sliding selection.
 func Segmented(c *ui.Context, selected *int, options []string, p theme.Palette, props SegmentedProps) ui.Element {
-	itemH, padX, fontSz, trackRad, pillRad := float32(24), float32(10), theme.FontSM, theme.RadiusMD, theme.RadiusSM
-	switch props.Size {
-	case theme.SizeSM:
-		itemH, padX, fontSz, trackRad, pillRad = 22, 8, theme.FontXS, theme.RadiusSM, theme.RadiusXS
-	case theme.SizeLG:
-		itemH, padX, fontSz, trackRad, pillRad = 30, 14, theme.FontBase, theme.RadiusLG, theme.RadiusLG-2
+	itemH, fontSz := theme.ControlMD, theme.FontMD
+	if props.Size == theme.SizeSM {
+		itemH, fontSz = 22, theme.FontSM
 	}
-
 	parts := ui.SegmentedBase(c, selected, len(options))
-	track := parts.Track.Padding(2).Gap(2).Radius(trackRad).
-		Background(p.FillTertiary).Border(1, p.BorderSubtle)
+	track := parts.Track.Padding(3).Radius(theme.RadiusLG).
+		Background(p.BgSurfaceAlt)
 	if props.Block {
 		track.FillWidth()
 	}
@@ -40,7 +39,7 @@ func Segmented(c *ui.Context, selected *int, options []string, p theme.Palette, 
 		Match:    segmentedMatch{selected},
 	}
 
-	pillBg := p.BgElevated
+	pillBg := p.BgInput
 	if !p.IsDark {
 		pillBg = p.BgPanel
 	}
@@ -49,29 +48,27 @@ func Segmented(c *ui.Context, selected *int, options []string, p theme.Palette, 
 		for i, opt := range options {
 			isActive := i == *selected
 			seg := parts.Segment(i).
-				Height(itemH).PaddingX(padX).Radius(pillRad).
+				Height(itemH).PaddingX(theme.Space2).Radius(theme.RadiusMD).
 				AlignItems(ui.Center).Justify(ui.Center).
-				Label(opt).Cursor(ui.CursorPointer)
+				Label(props.LabelPrefix + opt).Cursor(ui.CursorPointer)
 			if props.Block {
 				seg.Grow(1).Basis(0)
 			}
 
-			fg := p.TextSecondary
-			weight := theme.WeightMedium
-			if isActive {
-				fg = p.TextPrimary
-				weight = theme.WeightSemibold
-			} else if seg.Hovered() || seg.Focused() {
+			fg := p.TextPrimary.Alpha(.6)
+			if isActive || seg.Hovered() || seg.FocusVisible() {
 				fg = p.TextPrimary
 			}
-
 			seg.Children(func() {
 				if isActive {
 					ind := ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).
-						Radius(pillRad).Background(pillBg).ZIndex(-1).Transition(slide)
-					p.Elevate(ind, theme.ElevationTooltip)
+						Radius(theme.RadiusMD).Background(pillBg).ZIndex(-1).Transition(slide)
+					if p.IsDark {
+						ind.Border(1, p.InputBorder)
+					}
+					controlShadow(ind)
 				}
-				ui.Text(c, opt).FontSize(fontSz).FontWeight(weight).TextColor(fg).SingleLine()
+				ui.Text(c, opt).FontSize(fontSz).FontWeight(theme.WeightMedium).TextColor(fg).SingleLine()
 			})
 		}
 	})

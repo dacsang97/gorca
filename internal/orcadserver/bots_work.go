@@ -665,16 +665,16 @@ func (s *runtimeServer) botsReply(ctx context.Context, raw json.RawMessage) (any
 		m.mu.Unlock()
 		return nil, botErr("not_found", "Chat not found")
 	}
-	item := &agentRenderItem{ID: "reply_" + u[:12], TurnID: rec.ActiveTurnID, Kind: "assistant", Role: "assistant", Text: text, BotReply: true}
+	item := &agentRenderItem{ID: "reply_" + u[:12], TurnID: rec.ActiveTurnID, Kind: "assistant", Text: text, BotReply: true}
 	rec.Items = append(rec.Items, item)
 	rec.Sequence++
 	rec.UpdatedAt = time.Now().UnixMilli()
-	fence := rec.Fence
-	cp := *item
+	m.markDirtyLocked(sid, item.ID)
+	m.publishLocked(sid)
 	m.saveSessionLocked(rec)
 	m.mu.Unlock()
-	m.broadcastSessionEvent(sid, map[string]any{"type": "item", "sessionId": sid, "fence": fence, "item": &cp})
-	return map[string]any{"posted": true, "chatId": sid, "itemId": cp.ID, "files": files}, nil
+
+	return map[string]any{"posted": true, "chatId": sid, "itemId": item.ID, "files": files}, nil
 }
 
 // botReplyRoots are the folders a bot may attach files from: its home, and the workspaces of

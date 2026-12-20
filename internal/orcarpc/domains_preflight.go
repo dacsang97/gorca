@@ -5,10 +5,22 @@ import (
 	"encoding/json"
 )
 
+// AgentLaunchSupport says which picks the host can start a terminal agent
+// on. All false for a host that only opens the agent as it is.
+type AgentLaunchSupport struct {
+	Model    bool `json:"model"`
+	Effort   bool `json:"effort"`
+	FastMode bool `json:"fastMode"`
+	Prompt   bool `json:"prompt"`
+}
+
 // InstalledAgent is a launchable terminal agent reported by the workspace host.
 type InstalledAgent struct {
 	ID   string
 	Name string
+	// Path is where Go orcad found the executable; stock Orca reports none.
+	Path   string
+	Launch AgentLaunchSupport
 }
 
 // InstalledAgents reads the workspace host's inventory. Stock Orca reports
@@ -29,18 +41,21 @@ func (c *Client) InstalledAgents(ctx context.Context, worktreeID string) ([]Inst
 	}
 	var agents []InstalledAgent
 	for _, raw := range result.Agents {
-		var id, name string
+		var id, name, path string
+		var launch AgentLaunchSupport
 		if err := json.Unmarshal(raw, &id); err != nil {
 			var record struct {
-				ID        string `json:"id"`
-				Name      string `json:"name"`
-				Installed bool   `json:"installed"`
-				Available *bool  `json:"available"`
+				ID          string             `json:"id"`
+				Name        string             `json:"name"`
+				Path        string             `json:"path"`
+				Installed   bool               `json:"installed"`
+				Available   *bool              `json:"available"`
+				LaunchPicks AgentLaunchSupport `json:"launchPicks"`
 			}
 			if json.Unmarshal(raw, &record) != nil || !record.Installed || (record.Available != nil && !*record.Available) {
 				continue
 			}
-			id, name = record.ID, record.Name
+			id, name, path, launch = record.ID, record.Name, record.Path, record.LaunchPicks
 		}
 		if id == "" || seen[id] {
 			continue
@@ -49,7 +64,7 @@ func (c *Client) InstalledAgents(ctx context.Context, worktreeID string) ([]Inst
 		if name == "" {
 			name = AgentCLIName(id)
 		}
-		agents = append(agents, InstalledAgent{ID: id, Name: name})
+		agents = append(agents, InstalledAgent{ID: id, Name: name, Path: path, Launch: launch})
 	}
 	return agents, nil
 }

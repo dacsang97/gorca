@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -20,7 +21,6 @@ type DocState struct {
 	WorktreeID   string
 	FilePath     string
 	State        editor.State
-	SavedVersion uint64
 	ExpectedHash string
 	ExpectedMtm  int64
 	IsBinary     bool
@@ -28,6 +28,7 @@ type DocState struct {
 	ConflictOpen bool
 	LoadError    string
 	hasUTF8BOM   bool
+	savedVersion atomic.Uint64
 
 	// ReadOnly marks a file read through a terminal grant (outside every
 	// workspace): it shows and copies but has no Save.
@@ -71,7 +72,7 @@ func NewDocState(worktreeID, filePath, content, hash string, mtimeMs int64, isBi
 		doc.State = editor.State{
 			Buffer: buf,
 		}
-		doc.SavedVersion = buf.Version()
+		doc.savedVersion.Store(buf.Version())
 	}
 	return doc
 }
@@ -107,7 +108,7 @@ func (d *DocState) Dirty() bool {
 	if d == nil || d.State.Buffer == nil || d.IsBinary || d.ReadOnly {
 		return false
 	}
-	return d.State.Buffer.Version() != d.SavedVersion
+	return d.State.Buffer.Version() != d.savedVersion.Load()
 }
 
 // FileText returns the on-disk text, keeping the loaded BOM out of caret positions and edits.
@@ -123,7 +124,7 @@ func (d *DocState) MarkSaved(newHash string, newMtimeMs int64) {
 	if d == nil || d.State.Buffer == nil {
 		return
 	}
-	d.SavedVersion = d.State.Buffer.Version()
+	d.savedVersion.Store(d.State.Buffer.Version())
 	d.ExpectedHash = newHash
 	d.ExpectedMtm = newMtimeMs
 	d.ConflictOpen = false
@@ -204,7 +205,7 @@ func Render(c *ui.Context, doc *DocState, cb Callbacks) {
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
 		dirty := doc.Dirty()
 		uikit.Toolbar(c, p, func() {
-			ui.Image(c, icons.FileSVG(doc.FilePath, p.IsDark)).Size(15, 15).Shrink(0)
+			ui.Icon(c, icons.FileSVG(doc.FilePath, p.IsDark)).TextColor(p.TextMuted).Size(15, 15).Shrink(0)
 			ui.Text(c, doc.FilePath).FontSize(theme.FontSM).TextColor(p.TextSecondary).
 				SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 			if dirty {

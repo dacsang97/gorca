@@ -223,7 +223,7 @@ func (c catalog) tabWorktreeKeys(ws profile.Workspace, live []liveTabTerminal) [
 		if c.server.agentSessions != nil {
 			c.server.agentSessions.mu.Lock()
 			for _, session := range c.server.agentSessions.sessions {
-				if session.WorktreeID != "" {
+				if !session.TabClosed && session.WorktreeID != "" {
 					keys[session.WorktreeID] = struct{}{}
 				}
 			}
@@ -805,20 +805,31 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 	// Surface structured `agentSession` chats belonging to this worktree if not already listed.
 	if c.server != nil && c.server.agentSessions != nil {
 		listedSessions := make(map[string]bool, len(items))
+		c.server.agentSessions.mu.Lock()
+		kept := items[:0]
 		for _, it := range items {
-			if it.SessionID != "" {
+			if rec := c.server.agentSessions.sessions[it.SessionID]; it.Type == "agent-session" && rec != nil {
+				if rec.TabClosed || !workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) ||
+					rec.TabID != "" && it.ID != rec.TabID {
+					continue
+				}
+				// A saved tab names the agent the chat opened with; the chat may have switched since.
+				it.Agent = firstNonempty(rec.Agent, it.Agent)
+				it.UpdatedAt = rec.UpdatedAt
 				listedSessions[it.SessionID] = true
 			}
+			kept = append(kept, it)
 		}
-		c.server.agentSessions.mu.Lock()
+		items = kept
 		for _, rec := range c.server.agentSessions.sessions {
-			if workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) && !listedSessions[rec.SessionID] {
+			if !rec.TabClosed && workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) && !listedSessions[rec.SessionID] {
 				items = append(items, orcarpc.SessionTabItem{
 					Type:      "agent-session",
-					ID:        rec.SessionID,
+					ID:        rec.tabID(),
 					Title:     firstNonempty(rec.Title, "Chat"),
 					SessionID: rec.SessionID,
 					Agent:     firstNonempty(rec.Agent, "claude"),
+					UpdatedAt: rec.UpdatedAt,
 					IsActive:  activeTab == "" && len(items) == 0,
 				})
 			}
@@ -946,12 +957,6 @@ func (t *terminals) priorTerminalTabBindings(worktree string) (map[string]bool, 
 	if err != nil {
 		return nil, nil
 	}
-	// A shell started before the current PTY host belonged to a host that is gone;
-	// its exit event can never arrive, so its record cannot be a racing exit.
-	var hostStartedMS int64
-	if t.host != nil {
-		hostStartedMS = int64(t.host.Identity().StartedAtMS)
-	}
 	bound := make(map[string]bool)
 	lost := make(map[[2]string][]orcarpc.TerminalInfo)
 	for _, entry := range entries {
@@ -961,6 +966,12 @@ func (t *terminals) priorTerminalTabBindings(worktree string) (map[string]bool, 
 		rec, ok := t.readTerminalTabRecord(strings.TrimSuffix(entry.Name(), ".json"))
 		if ok && workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) {
 			parent, leaf := terminalTabIdentity(rec)
+			// Compare with this shell's owner, not a newly launched worker.
+			// A racing exit from a draining host must not respawn the pane.
+			var hostStartedMS int64
+			if t.host != nil {
+				hostStartedMS = int64(t.host.ForSession(rec.Handle).Identity().StartedAtMS)
+			}
 			if hostStartedMS > 0 && rec.StartedAtMS > 0 && rec.StartedAtMS < hostStartedMS {
 				key := [2]string{parent, leaf}
 				lost[key] = append(lost[key], rec)
@@ -1455,6 +1466,16 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 	if !tabExists {
 		return curSnap, nil
 	}
+	// A chat belongs to no saved group until it is first selected: the
+	// inventory only shows it in one. Its group must record it then, or the
+	// group keeps showing the tab that was selected before.
+	shownGroup := ""
+	for _, group := range curSnap.TabGroups {
+		if slicesContainsStr(group.TabOrder, p.TabID) {
+			shownGroup = group.ID
+			break
+		}
+	}
 
 	_, err := store.MutateDomains(ctx, []string{"workspaceSession", "workspaceSessionsByHostId"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		sess := parseRawSessionMap(cur["workspaceSession"])
@@ -1464,13 +1485,19 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 		var groups map[string][]profile.SessionTabGroup
 		_ = json.Unmarshal(sess["tabGroups"], &groups)
 		if groups != nil {
-			for gi := range groups[wt] {
-				if slicesContainsStr(groups[wt][gi].TabOrder, p.TabID) {
-					tid := p.TabID
-					groups[wt][gi].ActiveTabID = &tid
-					setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groups[wt][gi].ID)
-					break
+			saved := slices.IndexFunc(groups[wt], func(group profile.SessionTabGroup) bool {
+				return slicesContainsStr(group.TabOrder, p.TabID)
+			})
+			if saved < 0 {
+				saved = slices.IndexFunc(groups[wt], func(group profile.SessionTabGroup) bool { return group.ID == shownGroup })
+				if saved >= 0 {
+					groups[wt][saved].TabOrder = append(groups[wt][saved].TabOrder, p.TabID)
 				}
+			}
+			if saved >= 0 {
+				tid := p.TabID
+				groups[wt][saved].ActiveTabID = &tid
+				setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groups[wt][saved].ID)
 			}
 			sess["tabGroups"], _ = json.Marshal(groups)
 		}
@@ -1833,7 +1860,7 @@ func (c catalog) mutateCloseTab(ctx context.Context, rawParams json.RawMessage) 
 		return nil, rpcError("invalid_argument", "worktree and a tab, leaf, or terminal ID are required")
 	}
 	wt := c.canonicalSavedWorktreeKey(selector)
-	applied, closeErr := c.retireSessionTab(ctx, store, wt, p)
+	applied, closeErr := c.retireSessionTab(ctx, store, wt, p, true)
 	if !applied {
 		return nil, closeErr
 	}
@@ -1854,7 +1881,7 @@ func (c catalog) mutateCloseTab(ctx context.Context, rawParams json.RawMessage) 
 	}, nil
 }
 
-func (c catalog) retireSessionTab(ctx context.Context, store *profile.Store, wt string, p sessionTabCloseSelector) (bool, *orcarpc.RPCError) {
+func (c catalog) retireSessionTab(ctx context.Context, store *profile.Store, wt string, p sessionTabCloseSelector, allowChat bool) (bool, *orcarpc.RPCError) {
 	if c.server != nil {
 		// Snapshot construction can materialize saved terminals. It must not
 		// race a close and respawn a row from pre-close saved state.
@@ -1887,6 +1914,24 @@ func (c catalog) retireSessionTab(ctx context.Context, store *profile.Store, wt 
 	if stale {
 		return false, rpcError("terminal_not_found", "The selected terminal pane is no longer attached to this tab")
 	}
+	var chats *agentSessionManager
+	if allowChat && c.server != nil && len(closing) == 0 {
+		chats = c.server.agentSessions
+		if chats != nil {
+			sessionID, stale := chats.chatTabCloseTarget(wt, p.TabID)
+			if stale {
+				return false, rpcError("stale_tab", "The chat tab was already closed or reopened")
+			}
+			if sessionID != "" {
+				if p.LeafID != "" || p.Terminal != "" || p.PtyID != "" {
+					return false, rpcError("invalid_argument", "A chat close must address the tab, not a terminal pane")
+				}
+				savedIDs[sessionID] = true
+			} else if p.LeafID != "" || p.Terminal != "" || p.PtyID != "" {
+				chats = nil
+			}
+		}
+	}
 	if err := persistClosedSessionTabs(ctx, store, wt, savedIDs, closing); err != nil {
 		return false, rpcError("runtime_error", err.Error())
 	}
@@ -1910,14 +1955,10 @@ func (c catalog) retireSessionTab(ctx context.Context, store *profile.Store, wt 
 			closed = append(closed, rec)
 		}
 	}
-	if c.server != nil && c.server.agentSessions != nil {
-		c.server.agentSessions.mu.Lock()
-		for id := range savedIDs {
-			if rec, ok := c.server.agentSessions.sessions[id]; ok && workspace.WorktreeIDsEqual(rec.WorktreeID, wt) {
-				rec.WorktreeID = ""
-			}
+	if chats != nil {
+		if err := chats.retireTabChats(wt, savedIDs); err != nil && closeErr == nil {
+			closeErr = rpcError("runtime_error", "Could not save the closed chat: "+err.Error())
 		}
-		c.server.agentSessions.mu.Unlock()
 	}
 
 	if c.server != nil {
@@ -1980,6 +2021,7 @@ func (c catalog) createTerminalTabWithFallbackTitle(ctx context.Context, rawPara
 		Title                 string            `json:"title"`
 		Agent                 string            `json:"agent"`
 		LaunchAgent           string            `json:"launchAgent"`
+		Launch                agentLaunchPicks  `json:"launch"`
 		ResumeAutomationRunID string            `json:"resumeAutomationRunId"`
 		Env                   map[string]string `json:"env"`
 		Activate              *bool             `json:"activate"`
@@ -2035,7 +2077,15 @@ func (c catalog) createTerminalTabWithFallbackTitle(ctx context.Context, rawPara
 	nowMS := float64(time.Now().UnixMilli())
 
 	if cmdStr == "" && reqAgent != "" {
-		cmdStr, p.Shell, p.Env = detectedAgentCommand(reqAgent, p.Shell, p.Env)
+		var rpcErr *orcarpc.RPCError
+		dataRoot := ""
+		if c.server != nil {
+			dataRoot = c.server.root
+		}
+		cmdStr, p.Shell, p.Env, rpcErr = pickedAgentCommand(reqAgent, p.Launch, p.Shell, p.Env, dataRoot)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
 	}
 	if fallbackTitle == "" {
 		if reqAgent != "" {

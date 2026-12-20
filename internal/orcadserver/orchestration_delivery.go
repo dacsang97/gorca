@@ -25,6 +25,9 @@ const (
 	draftHold = 60 * time.Second
 	// pendingMailTTL: older untold mail is left for `check` instead of typed in.
 	pendingMailTTL = 24 * time.Hour
+	// A running worker that still cannot take queued mail needs attention.
+	strandedMailDelay  = 5 * time.Minute
+	strandedMailReason = "delivery_held"
 	// agentGoneAfter: passes without a seen agent before its worker counts as exited,
 	// so a moment of detection between processes is not an exit.
 	agentGoneAfter = 3
@@ -185,13 +188,22 @@ func agentOnPrompt(a *detectedTerminalAgent) bool {
 	return a != nil && (a.State == "blocked" || a.State == "waiting")
 }
 
-// canTakeMail reports whether mail may be typed into a terminal now.
-func (s *runtimeServer) canTakeMail(handle string, view terminalView, alive, interrupt bool) bool {
-	a := view.agent
-	if !alive || a == nil || agentOnPrompt(a) || s.inputGate.hold(handle) > 0 {
-		return false
+// mailDeliveryHold describes why mail cannot be typed into a terminal now.
+func (s *runtimeServer) mailDeliveryHold(handle string, view terminalView, alive, interrupt bool) string {
+	switch {
+	case !alive:
+		return "the terminal is not verified live"
+	case view.agent == nil:
+		return "no agent in the terminal is verified to accept typed mail"
+	case agentOnPrompt(view.agent):
+		return "the agent is waiting at a prompt that needs a person"
+	case s.inputGate.hold(handle) > 0:
+		return "a person is typing or has unsent text in the terminal"
+	case view.agent.State == "working" && !interrupt:
+		return "the agent is still working"
+	default:
+		return ""
 	}
-	return interrupt || a.State != "working"
 }
 
 // startOrchestrationDelivery runs pending deliveries and worker supervision
@@ -296,67 +308,92 @@ func (s *runtimeServer) orchestrationPass(ctx context.Context) {
 
 // deliverMail tries to tell mailbox about its pending mail now; the delivery
 // loop retries what it cannot.
-func (s *runtimeServer) deliverMail(ctx context.Context, mailbox string, views map[string]terminalView) string {
+func (s *runtimeServer) deliverMail(ctx context.Context, msg orchMessage, views map[string]terminalView) (delivery, hold string) {
+	mailbox := msg.To
 	if strings.HasPrefix(mailbox, botMailboxPrefix) {
-		return s.deliverSessionMail(ctx, mailbox)
+		return s.deliverSessionMail(ctx, mailbox), ""
 	}
 	if !strings.HasPrefix(mailbox, "term_") {
-		return "queued"
+		return "queued", ""
 	}
 	if views == nil {
 		views, _ = s.liveTerminals(ctx)
 	}
-	if views == nil || !s.deliverMailbox(ctx, mailbox, views) {
-		s.orchestration.kickDelivery()
-		return "queued"
+	hold = "the terminal is not verified live"
+	if views != nil {
+		var woke bool
+		woke, hold = s.deliverMailbox(ctx, mailbox, views)
+		if woke {
+			return "woke", ""
+		}
 	}
-	return "woke"
+	h := s.orchestration
+	h.kickDelivery()
+	if hold != "" {
+		h.mu.Lock()
+		if stored := h.messageLocked(msg.ID); stored != nil && (stored.Read || stored.Woken) {
+			hold = ""
+		}
+		h.mu.Unlock()
+	}
+	return "queued", hold
 }
 
 // deliverMailbox types one pointer naming all of mailbox's untold mail.
 // Deliveries are serialised so two passes never type into a terminal at once.
-func (s *runtimeServer) deliverMailbox(ctx context.Context, mailbox string, views map[string]terminalView) bool {
+func (s *runtimeServer) deliverMailbox(ctx context.Context, mailbox string, views map[string]terminalView) (woke bool, hold string) {
 	h := s.orchestration
 	h.deliverMu.Lock()
 	defer h.deliverMu.Unlock()
 
 	h.mu.Lock()
-	pending := h.pendingMailLocked(time.Now())[mailbox]
-	ids := make([]string, 0, len(pending))
+	now := time.Now()
+	pending := h.pendingMailLocked(now)[mailbox]
+	if len(pending) == 0 {
+		h.mu.Unlock()
+		return false, ""
+	}
 	interrupt := false
 	for _, m := range pending {
-		ids = append(ids, m.ID)
 		interrupt = interrupt || m.Interrupt
 	}
-	h.mu.Unlock()
 	view, alive := views[mailbox]
-	if len(ids) == 0 || !s.canTakeMail(mailbox, view, alive, interrupt) {
-		return false
+	if hold = s.mailDeliveryHold(mailbox, view, alive, interrupt); hold != "" {
+		if alive {
+			h.bounceHeldWorkerMailLocked(mailbox, pending, hold, now)
+		}
+		h.mu.Unlock()
+		return false, hold
 	}
+	h.mu.Unlock()
 
+	ids := make([]string, 0, len(pending))
+	for _, m := range pending {
+		ids = append(ids, m.ID)
+	}
 	noun := "message"
 	if len(ids) > 1 {
 		noun = "messages"
 	}
-	text := fmt.Sprintf("You have %d orchestration %s (%s). Run `orca orchestration check --terminal %s`.",
-		len(ids), noun, strings.Join(ids, ", "), mailbox)
+	text := fmt.Sprintf("You have %d orchestration %s (%s). Run `%s orchestration check --terminal %s`.",
+		len(ids), noun, strings.Join(ids, ", "), s.cliCommandName(), mailbox)
 	if interrupt && view.agent.State == "working" {
 		if err := s.terminal.host.Write(ctx, mailbox, "\x1b"); err != nil {
-			return false
+			return false, ""
 		}
 		time.Sleep(workerWakeDelay)
 	}
 	if err := s.terminal.host.Write(ctx, mailbox, text); err != nil {
-		return false
+		return false, ""
 	}
 	time.Sleep(workerWakeDelay)
 	// A person may have started typing while the pointer went in: leave it
 	// unsubmitted for them rather than send their keys with it.
 	if s.inputGate.hold(mailbox) > humanQuiet-workerWakeDelay {
-		return false
+		return false, "a person started typing in the terminal"
 	}
 	if err := s.terminal.host.Write(ctx, mailbox, "\r"); err != nil {
-		return false
+		return false, ""
 	}
 
 	h.mu.Lock()
@@ -367,7 +404,37 @@ func (s *runtimeServer) deliverMailbox(ctx context.Context, mailbox string, view
 	}
 	h.saveLocked()
 	h.mu.Unlock()
-	return true
+	return true, ""
+}
+
+// bounceHeldWorkerMailLocked reports a stranded batch without consuming it. The
+// escalation itself is the durable boundary; later mail can form a new batch.
+func (h *orchestrationHub) bounceHeldWorkerMailLocked(mailbox string, pending []*orchMessage, reason string, now time.Time) {
+	cutoff := now.Add(-strandedMailDelay).UnixMilli()
+	if pending[0].CreatedAt > cutoff {
+		return
+	}
+	w := h.workerLocked(mailbox)
+	if w == nil || w.Status != "running" {
+		return
+	}
+	expired := now.Add(-pendingMailTTL).UnixMilli()
+	for i := len(h.state.Messages) - 1; i >= 0; i-- {
+		m := h.state.Messages[i]
+		if m.Type == "escalation" {
+			if m.DispatchID == w.DispatchID && m.StopReason == strandedMailReason {
+				return
+			}
+			continue
+		}
+		if m.To == mailbox && !m.Read && !m.Woken && m.CreatedAt >= expired && m.CreatedAt <= cutoff {
+			h.escalateLocked(w, strandedMailReason, fmt.Sprintf(
+				"Queued mail has not reached worker %s: %s. It is still in the worker's inbox.", w.DispatchID, reason,
+			), now.UnixMilli())
+			h.saveLocked()
+			return
+		}
+	}
 }
 
 // superviseWorkers tells coordinators about workers that stopped without
@@ -420,12 +487,16 @@ func (s *runtimeServer) superviseWorkers(views map[string]terminalView) bool {
 	return changed
 }
 
-// escalateLocked mails w's coordinator that w stopped for reason.
+// escalateLocked mails w's coordinator about a worker issue.
 func (h *orchestrationHub) escalateLocked(w *orchWorker, reason, detail string, now int64) {
+	subject := "Worker " + w.DispatchID + " " + reason
+	if reason == strandedMailReason {
+		subject = "Queued mail has not reached the worker"
+	}
 	h.state.Messages = append(h.state.Messages, &orchMessage{
 		ID: newOrchID("msg"), RunID: w.RunID, From: firstNonempty(w.TerminalHandle, "dispatch:"+w.DispatchID),
 		To: firstNonempty(w.CoordinatorTerminal, coordinatorMailbox), Type: "escalation",
-		Subject: "Worker " + w.DispatchID + " " + reason, Body: detail, StopReason: reason,
+		Subject: subject, Body: detail, StopReason: reason,
 		TaskID: w.TaskID, DispatchID: w.DispatchID, CreatedAt: now,
 	})
 }

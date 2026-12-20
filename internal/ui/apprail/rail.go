@@ -15,21 +15,23 @@ const (
 	SectionWorkspaces  = "workspaces"
 	SectionAutomations = "automations"
 	SectionBots        = "bots"
+	SectionSettings    = "settings"
 )
 
 type Props struct {
-	ActiveSection        string
-	SidebarCollapsed     bool
-	AutomationsAttention bool
-	ShowBots             bool // bots are on (gorcaBotsEnabled)
-	BotsAttention        bool // a bot needs the owner (a question, a tool to approve)
-	PairedMobiles        int
-	Palette              theme.Palette
-	OnSelectWorkspaces   func()
-	OnSelectAutomations  func()
-	OnSelectBots         func()
-	OnOpenPairing        func()
-	OnOpenSettings       func()
+	ActiveSection                     string
+	ActivityActive, ActivityAttention bool
+	OnSelectActivity                  func()
+	SidebarCollapsed                  bool
+	AutomationsAttention              bool
+	PairedMobiles                     int
+	Palette                           theme.Palette
+	OnSelectWorkspaces                func()
+	OnSelectAutomations               func()
+	OnOpenPairing                     func()
+	OnOpenSettings                    func()
+	ShowBots, BotsAttention           bool
+	OnSelectBots                      func()
 }
 
 // HandleWorkspacesClick computes the next section and `SidebarCollapsed` state when the user clicks
@@ -72,27 +74,40 @@ func Render(c *ui.Context, props Props) {
 				}
 
 				ui.Column(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
+					// The brand mark heads the rail, the one strip every page shows.
+					if logo := icons.BrandLogo(); logo != nil {
+						// As large as the highlight of the buttons below it.
+						ui.Image(c, logo).Size(theme.ControlMD, theme.ControlMD).Shrink(0).Label("GOrca").DragWindow()
+					}
 					wsTip := "Workspaces"
-					if active == SectionWorkspaces {
+					if active == SectionWorkspaces && !props.ActivityActive {
 						if props.SidebarCollapsed {
 							wsTip = "Workspaces · Expand sidebar (⌘B)"
 						} else {
 							wsTip = "Workspaces · Fold sidebar (⌘B)"
 						}
 					}
-					if uikit.ActionIcon(c.Key("rail-workspaces"), icons.Layers, p, uikit.ActionIconProps{
-						BoxSize:      theme.ControlMD,
+					if uikit.ActionIcon(c.Key("rail-workspaces"), icons.RailLayers, p, uikit.ActionIconProps{
+						BoxSize:      theme.ControlSM,
 						GlyphSize:    15,
 						Title:        "Workspaces",
 						Tooltip:      wsTip,
 						TooltipRight: true,
-						Active:       active == SectionWorkspaces,
+						Active:       active == SectionWorkspaces && !props.ActivityActive,
 					}).Clicked() && props.OnSelectWorkspaces != nil {
 						props.OnSelectWorkspaces()
 					}
 
+					activity := uikit.ActionIconProps{BoxSize: theme.ControlSM, GlyphSize: 15, Title: "Activity", TooltipRight: true, Active: props.ActivityActive && active == SectionWorkspaces}
+					if props.ActivityAttention {
+						activity.Dot = p.Warning
+						activity.Tooltip = "Activity · Needs attention"
+					}
+					if uikit.ActionIcon(c.Key("rail-activity"), icons.RailBell, p, activity).Clicked() && props.OnSelectActivity != nil {
+						props.OnSelectActivity()
+					}
 					autoProps := uikit.ActionIconProps{
-						BoxSize:      theme.ControlMD,
+						BoxSize:      theme.ControlSM,
 						GlyphSize:    15,
 						Title:        "Automations",
 						Tooltip:      "Scheduled Automations",
@@ -103,7 +118,7 @@ func Render(c *ui.Context, props Props) {
 						autoProps.Dot = p.Warning
 						autoProps.Tooltip = "Scheduled Automations · Run needs attention"
 					}
-					if uikit.ActionIcon(c.Key("rail-automations"), icons.CalendarClock, p, autoProps).Clicked() && props.OnSelectAutomations != nil {
+					if uikit.ActionIcon(c.Key("rail-automations"), icons.RailCalendarClock, p, autoProps).Clicked() && props.OnSelectAutomations != nil {
 						props.OnSelectAutomations()
 					}
 
@@ -130,7 +145,7 @@ func Render(c *ui.Context, props Props) {
 
 				ui.Column(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 					pairProps := uikit.ActionIconProps{
-						BoxSize:      theme.ControlMD,
+						BoxSize:      theme.ControlSM,
 						GlyphSize:    15,
 						Title:        "Pair Orca Mobile",
 						Tooltip:      "Pair Orca Mobile App (QR)",
@@ -140,13 +155,14 @@ func Render(c *ui.Context, props Props) {
 						pairProps.Dot = p.Success
 						pairProps.Tooltip = fmt.Sprintf("Pair Orca Mobile App (QR) · %d paired", props.PairedMobiles)
 					}
-					if uikit.ActionIcon(c.Key("rail-pairing"), icons.QrCode, p, pairProps).Clicked() && props.OnOpenPairing != nil {
+					if uikit.ActionIcon(c.Key("rail-pairing"), icons.RailSmartphone, p, pairProps).Clicked() && props.OnOpenPairing != nil {
 						props.OnOpenPairing()
 					}
-					if uikit.ActionIcon(c.Key("rail-settings"), icons.Gear, p, uikit.ActionIconProps{
-						BoxSize:      theme.ControlMD,
+					if uikit.ActionIcon(c.Key("rail-settings"), icons.RailGear, p, uikit.ActionIconProps{
+						BoxSize:      theme.ControlSM,
 						GlyphSize:    15,
 						Title:        "Open Settings",
+						Active:       active == SectionSettings,
 						Tooltip:      "Settings (⌘,)",
 						TooltipRight: true,
 					}).Clicked() && props.OnOpenSettings != nil {

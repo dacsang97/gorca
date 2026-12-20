@@ -40,7 +40,7 @@ func Modal(c *ui.Context, open *bool, p theme.Palette, props ModalProps, content
 
 		panel.Column().Width(width).MaxWidthPercent(100).MaxHeightPercent(92).
 			Radius(theme.RadiusLG).Clip().
-			Background(p.BgElevated).TextColor(p.TextPrimary).
+			Background(p.BgElevated.Alpha(.96)).TextColor(p.TextPrimary).
 			Transition(ui.ElementTransition{
 				Duration:     theme.DurMid,
 				Ease:         theme.SoftEase,
@@ -58,7 +58,7 @@ func Modal(c *ui.Context, open *bool, p theme.Palette, props ModalProps, content
 			if props.Title != "" {
 				ui.Row(c).FillWidth().Padding(14, 14, 10, 18).Gap(10).AlignItems(ui.Start).Shrink(0).Children(func() {
 					ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
-						ui.Text(c, props.Title).FontSize(theme.FontLG - 1).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap().Balance()
+						ui.Text(c, props.Title).FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).Wrap().Balance()
 						if props.Subtitle != "" {
 							ui.Text(c, props.Subtitle).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap().Pretty()
 						}

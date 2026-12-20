@@ -25,8 +25,8 @@ func BuildWindowsPrivateFirewallRuleSpec(exePath string, port int) (WindowsFirew
 		return WindowsFirewallRuleSpec{}, errors.New("orcad/firewall: executable path is required")
 	}
 	cleanExe := filepath.Clean(exePath)
-	if !strings.EqualFold(filepath.Base(cleanExe), "orcad.exe") {
-		return WindowsFirewallRuleSpec{}, fmt.Errorf("orcad/firewall: firewall rule must bind strictly to Go orcad.exe, got %s", exePath)
+	if !strings.EqualFold(filepath.Base(cleanExe), "gorcad.exe") {
+		return WindowsFirewallRuleSpec{}, fmt.Errorf("orcad/firewall: firewall rule must bind strictly to Go gorcad.exe, got %s", exePath)
 	}
 	if port <= 0 || port > 65535 {
 		return WindowsFirewallRuleSpec{}, fmt.Errorf("orcad/firewall: invalid TCP port %d", port)

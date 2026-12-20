@@ -50,9 +50,7 @@ func TestMachineSwitchKeepsDestinationCatalogUntilRefresh(t *testing.T) {
 	store := state.NewStore(nil)
 	app := NewApp(store, nil, filepath.Join(t.TempDir(), "gorca-layout.json"))
 	t.Cleanup(app.FlushLayoutSaves)
-	app.LoadMachineCatalog = func(context.Context, string) (sidebar.MachineCatalog, error) {
-		return sidebar.MachineCatalog{}, nil
-	}
+	app.LoadMachineCatalog = func(context.Context, string, func(sidebar.MachineCatalog)) error { return nil }
 	store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: []state.AgentItem{
 		{ID: "local-agent", Name: "Local agent", TerminalHandle: "term_local", Status: "done"},
 	}})

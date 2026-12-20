@@ -65,6 +65,9 @@ func TestAppRailRenderAndDarwinTrafficLightClearance(t *testing.T) {
 	if !ok {
 		t.Fatal("expected Workspaces button in app rail")
 	}
+	if brand, ok := tester.Find("GOrca"); !ok || brand.Y+brand.H > wsRect.Y {
+		t.Fatalf("the brand mark must sit above Workspaces: brand=%+v (found=%v) workspaces=%+v", brand, ok, wsRect)
+	}
 	if runtime.GOOS == "darwin" {
 		if wsRect.Y < theme.HeaderH {
 			t.Fatalf("expected Workspaces button to clear darwin traffic lights (y >= %v), got y=%v", theme.HeaderH, wsRect.Y)

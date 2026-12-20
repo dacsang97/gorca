@@ -21,7 +21,7 @@ import (
 func buildOrcaCLI(t *testing.T) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "orca")
-	cmd := exec.Command("go", "build", "-o", out, "../../cmd/orca")
+	cmd := exec.Command("go", "build", "-o", out, "../../cmd/gorca")
 	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build orca: %v\n%s", err, b)
@@ -85,6 +85,19 @@ func startE2ERuntime(t *testing.T, claudeTurn string) *e2eRuntime {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Close each chat before daemon shutdown so the spool reader has stopped
+	// writing session state before the temporary profile is removed.
+	t.Cleanup(func() {
+		dirs, _ := filepath.Glob(filepath.Join(root, "chat-relay", "sess_*"))
+		for _, dir := range dirs {
+			stop, release := context.WithTimeout(context.Background(), 5*time.Second)
+			if err := local.Call(stop, "agentSession.close", map[string]any{"sessionId": filepath.Base(dir)}, nil); err != nil {
+				killRelayAndChild(stop, dir)
+				t.Errorf("close test chat: %v", err)
+			}
+			release()
+		}
+	})
 	r := &e2eRuntime{root: root, local: local, cl: &orcarpc.Client{Local: local}}
 	r.call(t, "settings.update", map[string]any{"gorcaBotsEnabled": true}, nil)
 	return r
@@ -112,7 +125,7 @@ func (r *e2eRuntime) homeChatTurn(t *testing.T, name string) string {
 	r.call(t, "bots.chat.open", map[string]any{"botId": made.Bot["id"]}, &opened)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := r.cl.AgentSessionSend(ctx, opened.SessionID, 1, "go", nil); err != nil {
+	if _, err := r.cl.AgentSessionSend(ctx, opened.SessionID, 1, "msg_go", "go", nil); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 	return opened.SessionID
@@ -306,7 +319,7 @@ func TestABotsToolReachesTheRealAgent(t *testing.T) {
 	r.call(t, "bots.chat.open", map[string]any{"botId": made.Bot["id"]}, &opened)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if err := r.cl.AgentSessionSend(ctx, opened.SessionID, 1, "go", nil); err != nil {
+	if _, err := r.cl.AgentSessionSend(ctx, opened.SessionID, 1, "msg_go", "go", nil); err != nil {
 		t.Fatal(err)
 	}
 	got := waitFile(t, out)

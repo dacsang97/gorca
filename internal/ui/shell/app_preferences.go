@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo"
 )
@@ -16,13 +17,15 @@ import (
 // never written to a runtime, so a remote machine or Orca Mobile never sees
 // them, and a runtime's settings never change them.
 type appPreferences struct {
-	Theme    string `json:"theme,omitempty"`
-	FontSize int    `json:"fontSize,omitempty"`
+	Sidebar  *sidebar.Preferences `json:"sidebar,omitempty"`
+	Theme    string               `json:"theme,omitempty"`
+	FontSize int                  `json:"fontSize,omitempty"`
 	// MachineNames holds the names the user gave saved machines, by machine
 	// ID. Like Orca's host display labels they stay on this computer: the
 	// saved link and the remote machine keep their own names.
 	MachineNames             map[string]string `json:"machineNames,omitempty"`
 	ShowAppRail              *bool             `json:"showAppRail,omitempty"`
+	ExperimentalThreads      bool              `json:"experimentalThreads,omitempty"`
 	HideAutomationWorkspaces *bool             `json:"hideAutomationWorkspaces,omitempty"`
 }
 
@@ -55,6 +58,13 @@ func (a *App) LoadAppPreferences() {
 			a.SetActiveSection("workspaces")
 		}
 	}
+	if prefs.Sidebar != nil && a.Sidebar != nil {
+		a.Sidebar.Preferences = *prefs.Sidebar
+	}
+	a.settings.ExperimentalThreads = prefs.ExperimentalThreads
+	if !prefs.ExperimentalThreads && a.Sidebar != nil {
+		a.Sidebar.ThreadsSelected = false
+	}
 	if prefs.HideAutomationWorkspaces != nil && a.Sidebar != nil {
 		a.Sidebar.HideAutomationWorkspaces = *prefs.HideAutomationWorkspaces
 	}
@@ -68,15 +78,19 @@ func (a *App) saveAppPreferences() {
 	}
 	a.prefsLoaded.Store(true)
 	showRail := a.settings.ShowAppRail
+	var filters *sidebar.Preferences
 	hideAuto := false
 	if a.Sidebar != nil {
+		filters = &a.Sidebar.Preferences
 		hideAuto = a.Sidebar.HideAutomationWorkspaces
 	}
 	raw, err := json.MarshalIndent(appPreferences{
+		Sidebar:                  filters,
 		Theme:                    themeModeValue(a.settings.ThemeMode),
 		FontSize:                 a.settings.FontSize,
 		MachineNames:             a.machineNamesSnapshot(),
 		ShowAppRail:              &showRail,
+		ExperimentalThreads:      a.settings.ExperimentalThreads,
 		HideAutomationWorkspaces: &hideAuto,
 	}, "", "  ")
 	if err != nil {

@@ -1,6 +1,7 @@
 package explorer
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
@@ -52,6 +53,65 @@ func TestExplorerExpandsRetriesAndRefreshesNestedFolders(t *testing.T) {
 	}
 }
 
+func TestExplorerRelistsOnWatchWithoutCollapsingFolders(t *testing.T) {
+	ts := NewTreeState()
+	ts.ResetForWorktree("wt", "work", `C:\work`)
+	listings := map[string][]orcarpc.DirEntry{
+		"":    {{Name: "cmd", IsDir: true}, {Name: "readme.md"}},
+		"cmd": {{Name: "old.go"}},
+	}
+	var reads []string
+	tester := ui.NewTester(func(c *ui.Context) {
+		RenderTree(c, ts, TreeCallbacks{
+			Palette: theme.Dark,
+			OnLoadDir: func(wt, p string, reload bool) {
+				ts.LoadDirectory(wt, p, reload, func() ([]orcarpc.DirEntry, error) {
+					reads = append(reads, p)
+					return listings[p], nil
+				}, nil)
+			},
+		})
+	}, 300, 600)
+	tester.Frame()
+	tester.Frame()
+	if err := tester.Click("cmd"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if !tester.HasText("old.go") {
+		t.Fatalf("expanded folder not shown: %v", tester.Texts())
+	}
+	reads = nil
+	listings["cmd"] = []orcarpc.DirEntry{{Name: "renamed.go"}}
+	ts.ApplyWatch(t.Context(), "wt", "", orcarpc.FileWatchEvent{Type: "changed", Events: []orcarpc.FileWatchChange{
+		{Kind: "delete", Path: `c:\work\cmd\old.go`},
+		{Kind: "create", Path: `c:\work\cmd\renamed.go`},
+	}})
+	tester.Frame()
+	tester.Frame()
+	if !tester.HasText("renamed.go") || tester.HasText("old.go") {
+		t.Fatalf("expanded folder still shows old listing: %v", tester.Texts())
+	}
+	if !reflect.DeepEqual(reads, []string{"cmd"}) {
+		t.Fatalf("nested rename should not relist the root: %q", reads)
+	}
+
+	listings[""] = []orcarpc.DirEntry{{Name: "cmd", IsDir: true}, {Name: "while-away.md"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ts.ApplyWatch(ctx, "wt", "", orcarpc.FileWatchEvent{Type: "ready"})
+	tester.Frame()
+	if tester.HasText("while-away.md") {
+		t.Fatal("a retired watch refreshed the current panel")
+	}
+	ts.ApplyWatch(t.Context(), "wt", "", orcarpc.FileWatchEvent{Type: "ready"})
+	tester.Frame()
+	tester.Frame()
+	if !tester.HasText("while-away.md") || !tester.HasText("renamed.go") || tester.HasText("readme.md") {
+		t.Fatalf("catch-up lost the expanded folder or missed a change: %v", tester.Texts())
+	}
+}
+
 func TestExplorerDiscardsStaleDirectoryReplies(t *testing.T) {
 	for _, reset := range []bool{false, true} {
 		name := "refresh supersedes a pending request"
@@ -85,6 +145,50 @@ func TestExplorerDiscardsStaleDirectoryReplies(t *testing.T) {
 				t.Fatalf("stale response overwrote current files: %+v", entries)
 			}
 		})
+	}
+}
+
+func TestExplorerKeepsParentTreeWhenActiveChildChanges(t *testing.T) {
+	ts := NewTreeState()
+	if changed := ts.ConfigureWorkspaceScope(nil, "parent-main", "parent", "/work", "child-a"); !changed {
+		t.Fatal("initial parent scope was not installed")
+	}
+	ts.LoadDirectory("parent-main", "", false, func() ([]orcarpc.DirEntry, error) {
+		return []orcarpc.DirEntry{{Name: "child-a", IsDir: true}, {Name: "child-b", IsDir: true}}, nil
+	}, nil)
+	if changed := ts.ConfigureWorkspaceScope(nil, "parent-main", "parent", "/work", "child-b"); changed {
+		t.Fatal("switching active child reset the parent explorer scope")
+	}
+	if ts.CurrentWorktreeID() != "parent-main" || ts.ActiveFolder() != "child-b" {
+		t.Fatalf("scope = %q, active folder = %q", ts.CurrentWorktreeID(), ts.ActiveFolder())
+	}
+	if got := ts.view().root.entries; len(got) != 2 {
+		t.Fatalf("parent directory cache was discarded: %+v", got)
+	}
+}
+
+func TestExplorerFencesSameWorktreeAcrossClients(t *testing.T) {
+	ts := NewTreeState()
+	first, second := &orcarpc.Client{}, &orcarpc.Client{}
+	ts.ConfigureWorkspaceScope(first, "same-id", "first host", "/first", "")
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		ts.LoadDirectory("same-id", "", false, func() ([]orcarpc.DirEntry, error) {
+			close(started)
+			<-release
+			return []orcarpc.DirEntry{{Name: "private.txt"}}, nil
+		}, nil)
+	}()
+	<-started
+	ts.ConfigureWorkspaceScope(second, "same-id", "second host", "/second", "")
+	ts.LoadDirectory("same-id", "", false, func() ([]orcarpc.DirEntry, error) {
+		return []orcarpc.DirEntry{{Name: "public.txt"}}, nil
+	}, nil)
+	close(release)
+	<-done
+	if got := ts.view().root.entries; len(got) != 1 || got[0].path != "public.txt" {
+		t.Fatalf("old client populated the current host tree: %+v", got)
 	}
 }
 

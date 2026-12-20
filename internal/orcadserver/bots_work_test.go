@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
 	"os"
 	"path/filepath"
 	"strings"
@@ -596,16 +597,19 @@ func TestBotReplyIsNotTheTurnsAnswer(t *testing.T) {
 	e.m.mu.Lock()
 	e.m.sessions[sid].ToolToken = "tt_cx"
 	e.m.toolTokens["tt_cx"] = map[string]string{"ORCA_AGENT_SESSION_ID": sid}
-	e.m.sessions[sid].CodexThreadID = "th-1"
+	e.m.sessions[sid].ProviderSessionID = "th-1"
 	e.m.mu.Unlock()
 	turn := e.send(t, context.Background(), sid, "check the build")
-	e.m.applyCodexRelayLine(sid, []byte(`{"id":"`+turn+`","result":{"turn":{"id":"pt-1"}}}`), true)
 	raw, _ := json.Marshal(map[string]any{"text": "Looking at CI now.", "callerToolToken": "tt_cx"})
 	if _, rpcErr, _ := e.srv.dispatchRemainingDomains(context.Background(), nil, localrpc.Request{Method: "connector.reply", Params: raw}); rpcErr != nil {
 		t.Fatal(rpcErr)
 	}
-	e.m.applyCodexRelayLine(sid, []byte(`{"method":"item/agentMessage/delta","params":{"threadId":"th-1","delta":"NO_REPLY"}}`), true)
-	e.m.applyCodexRelayLine(sid, []byte(`{"method":"turn/completed","params":{"threadId":"th-1","turn":{"id":"pt-1","status":"completed"}}}`), true)
+	e.m.mu.Lock()
+	rec := e.m.sessions[sid]
+	fx := e.m.reduceEventsLocked(rec, []agentwire.Event{{Kind: agentwire.TextDelta, ItemID: "answer", Text: "NO_REPLY", Channel: agentwire.ChannelAssistant}, {Kind: agentwire.TurnEnded, Outcome: agentwire.Completed}}, true)
+	e.m.settleLocked(rec, fx)
+	e.m.mu.Unlock()
+	e.m.afterReduce(rec, fx)
 	if got := e.waitOutcome(t, sid, turn); got != "quiet" {
 		t.Fatalf("a bot reply made the turn %q", got)
 	}

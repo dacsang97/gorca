@@ -186,3 +186,75 @@ func TestApprovalsPointToThePhoneWhenTheDesktopIsNotRecognised(t *testing.T) {
 		t.Fatal("no note about the phone")
 	}
 }
+
+func TestBotsLocalNavigation(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.Bots.Bots[0].Avatar = "mascot:K2"
+	app.Bots.Bots[0].Specialty = "Track unreviewed changes."
+	app.Bots.Details["b1"].Chats = []bots.Chat{
+		{ID: "sess_alpha", Home: true}, {ID: "side", Title: "Release notes"},
+	}
+	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1024, 720)
+	tester.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tester.Click(label); err != nil {
+			t.Fatalf("click %s: %v, visible: %v", label, err, tester.Texts())
+		}
+		tester.Frame()
+	}
+	if !tester.HasText("Start a chat with Alpha") || !tester.HasText("Track unreviewed changes.") {
+		t.Fatalf("missing bot identity: %v", tester.Texts())
+	}
+	snapshot(t, tester, "bot-home")
+	click("Release notes")
+	if app.Bots.ChatID != "side" {
+		t.Fatal("side chat was not selected")
+	}
+	click("Home chat")
+	if app.Bots.ChatID != "" || !tester.HasText("Start a chat with Alpha") {
+		t.Fatal("home chat was not selected")
+	}
+	click("New bot")
+	if !tester.HasText("Create bot") {
+		t.Fatalf("missing create action: %v", tester.Texts())
+	}
+	snapshot(t, tester, "bot-create")
+	click("Mascot B1")
+	if app.Bots.DraftAvatar != "mascot:B1" {
+		t.Fatal("picture choice was lost")
+	}
+	click("Cancel")
+	click("New group")
+	if !tester.HasText("Create group") {
+		t.Fatal("missing group form")
+	}
+	snapshot(t, tester, "bot-group")
+	click("Cancel")
+	app.Bots.Tab = bots.TabSchedules
+	tester.Frame()
+	click("+ Schedule a task")
+	if !tester.HasText("Schedule") {
+		t.Fatalf("missing schedule action: %v", tester.Texts())
+	}
+	snapshot(t, tester, "bot-schedule")
+}
+
+func TestBotsEmptyProfileStartsWithoutCLI(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.Bots.SetBots(nil)
+	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 820, 640)
+	tester.Frame()
+	if !tester.HasText("Create your first bot") {
+		t.Fatal(tester.Texts())
+	}
+	snapshot(t, tester, "bot-empty")
+	if err := tester.Click("New bot"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if app.Bots.Page != "create" {
+		t.Fatal("empty state did not open creation")
+	}
+	snapshot(t, tester, "bot-create-small")
+}

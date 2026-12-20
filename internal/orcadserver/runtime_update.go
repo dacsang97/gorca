@@ -11,7 +11,7 @@ import (
 // updateDrainTimeout bounds how long an update waits for in-flight requests to
 // finish. The desktop polls Orcad continually, so a request is often in flight
 // at the instant the update arrives; refusing outright made the update fail at
-// random. The bound stays below the caller's 5s reply deadline.
+// random. Leave time for terminal inventory and the restart acknowledgement.
 var updateDrainTimeout = 3 * time.Second
 
 const updateDrainPoll = 20 * time.Millisecond

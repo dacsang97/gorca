@@ -32,6 +32,7 @@ func TestAddRemoteAccessLinkExchangesAndPreservesCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	root := t.TempDir()
 	var mu sync.Mutex
 	credential := "ticket-secret"
 	server := httptest.NewServer(paired.New(key, func(value string) bool {
@@ -48,6 +49,14 @@ func TestAddRemoteAccessLinkExchangesAndPreservesCatalog(t *testing.T) {
 		case "status.get":
 			res.Result = json.RawMessage(`{"runtimeId":"remote","pairedDeviceId":"device","deviceScope":"runtime","machineName":"Lab","capabilities":["pairing.ticket-exchange.v1"]}`)
 		case "pairing.exchangeTicket":
+			catalog, err := orcarpc.ReadSavedRemoteCatalog(root)
+			if err != nil {
+				t.Errorf("catalog before exchange: %v", err)
+			} else if summaries := catalog.Summaries(); len(summaries) != 1 || summaries[0].Name != "Lab" {
+				t.Error("paired host must appear in the catalog before exchange")
+			} else if saved, err := catalog.Resolve(summaries[0].ID); err != nil || saved.DeviceToken != "ticket-secret" {
+				t.Error("original ticket must be saved before exchange")
+			}
 			params, ok := req.Params.(map[string]any)
 			if !ok {
 				t.Error("invalid exchange parameters")
@@ -68,7 +77,6 @@ func TestAddRemoteAccessLinkExchangesAndPreservesCatalog(t *testing.T) {
 		return json.Marshal(res)
 	}))
 	defer server.Close()
-	root := t.TempDir()
 	path := filepath.Join(root, "orca-environments.json")
 	original := `{"version":1,"futureTop":{"keep":true},"environments":[{"kind":"future","id":"future-id","data":{"preserve":"yes"}}]}`
 	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
@@ -154,6 +162,47 @@ func TestRemoteAccessLinkRejectsBadInputAndWrongPin(t *testing.T) {
 	}
 	if _, err := orcarpc.RemoteAccessLinkEndpoint("orca://pairing?code=anything"); err == nil {
 		t.Fatal("invalid URL accepted")
+	}
+}
+
+func TestAddRemoteAccessLinkUsesExplicitName(t *testing.T) {
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	server := httptest.NewServer(paired.New(key, func(value string) bool { return value == "ticket" }, func(_ context.Context, request []byte) ([]byte, error) {
+		var req orcarpc.Request
+		if err := json.Unmarshal(request, &req); err != nil {
+			return nil, err
+		}
+		if req.Method != "status.get" {
+			t.Errorf("unexpected RPC %q", req.Method)
+		}
+		return json.Marshal(orcarpc.Response{
+			ID:     req.ID,
+			OK:     true,
+			Result: json.RawMessage(`{"runtimeId":"remote","machineName":"Lab","deviceScope":"runtime"}`),
+		})
+	}))
+	defer server.Close()
+	link := accessLink(t, "ws"+strings.TrimPrefix(server.URL, "http"), "ticket", base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()), "runtime")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	summary, err := orcarpc.AddRemoteAccessLinkWithName(ctx, root, link, "Build Box", orcarpc.ConnectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Name != "Build Box" {
+		t.Fatalf("summary name = %q, want explicit name", summary.Name)
+	}
+	catalog, err := orcarpc.ReadSavedRemoteCatalog(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summaries := catalog.Summaries(); len(summaries) != 1 || summaries[0].Name != "Build Box" {
+		t.Fatalf("saved summaries = %+v, want custom name", summaries)
 	}
 }
 

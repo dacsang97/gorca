@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf16"
 )
 
@@ -61,8 +62,90 @@ func (c *Client) FilesReadDir(ctx context.Context, worktreeID, relPath string) (
 	return wrapped.Entries, nil
 }
 
-func (c *Client) FilesWatch(ctx context.Context, worktreeID string) (<-chan json.RawMessage, error) {
-	return c.WS.Subscribe(ctx, "files.watch", map[string]any{"worktree": WorktreeSelector(worktreeID)})
+type FileWatchEvent struct {
+	Type           string            `json:"type"`
+	SubscriptionID string            `json:"subscriptionId"`
+	WorktreePath   string            `json:"worktreePath"`
+	Events         []FileWatchChange `json:"events"`
+}
+
+type FileWatchChange struct {
+	Kind string `json:"kind"`
+	Path string `json:"absolutePath"`
+}
+
+// FilesWatch calls handle serially for the lifetime of a worktree watch.
+func (c *Client) FilesWatch(ctx context.Context, worktreeID string, handle func(FileWatchEvent)) {
+	ws := c.WS
+	if ws == nil {
+		return
+	}
+	// Keep listening briefly on teardown: the server can allocate a lease before
+	// the first frame telling us which subscription to unwatch.
+	streamCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	defer stop()
+	var events <-chan json.RawMessage
+	for ctx.Err() == nil {
+		var err error
+		events, err = ws.Subscribe(streamCtx, "files.watch", map[string]string{"worktree": WorktreeSelector(worktreeID)})
+		if err == nil {
+			break
+		}
+		if ws.IsConnected() {
+			return
+		}
+		timer := time.NewTimer(time.Second)
+		select {
+		case <-ctx.Done():
+		case <-ws.ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+	if events == nil {
+		return
+	}
+	var id string
+	for {
+		select {
+		case raw, ok := <-events:
+			if !ok {
+				return
+			}
+			var event FileWatchEvent
+			if json.Unmarshal(raw, &event) != nil {
+				continue
+			}
+			if event.SubscriptionID != "" {
+				id = event.SubscriptionID
+			}
+			if event.Type == "ready" || event.Type == "changed" {
+				handle(event)
+			}
+		case <-ctx.Done():
+			cleanup, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			for id == "" {
+				select {
+				case raw, ok := <-events:
+					if !ok {
+						return
+					}
+					var event FileWatchEvent
+					if json.Unmarshal(raw, &event) == nil {
+						id = event.SubscriptionID
+					}
+				case <-cleanup.Done():
+					return
+				}
+			}
+			stop()
+			_ = ws.Call(cleanup, "files.unwatch", map[string]string{"subscriptionId": id}, nil)
+			return
+		}
+	}
 }
 
 type FileReadResult struct {

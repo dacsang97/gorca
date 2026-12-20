@@ -16,9 +16,11 @@ const scopeOnline = "online"
 // projectFilter narrows the Projects list by text and by space status. Its
 // zero value lets every row through.
 type projectFilter struct {
-	terms          []string
-	needsAttention bool
-	agentsRunning  bool
+	scope                                                Scope
+	hideSleeping, includeMain, hideDefault, hideDetached bool
+	terms                                                []string
+	needsAttention                                       bool
+	agentsRunning                                        bool
 }
 
 func newProjectFilter(query string, needsAttention, agentsRunning bool) projectFilter {
@@ -30,7 +32,7 @@ func newProjectFilter(query string, needsAttention, agentsRunning bool) projectF
 }
 
 func (f projectFilter) active() bool {
-	return len(f.terms) > 0 || f.statusActive()
+	return len(f.terms) > 0 || f.statusActive() || len(f.scope.Projects) > 0 || f.scope.HideAutomation || f.scope.HideCLI || f.scope.HideOther || f.hideSleeping || f.hideDefault || f.hideDetached
 }
 
 func (f projectFilter) statusActive() bool {
@@ -71,7 +73,7 @@ func projectFields(p state.Project) []string {
 }
 
 func spaceFields(wt state.Worktree) []string {
-	fields := []string{wt.Name, wt.Branch}
+	fields := []string{wt.Name, wt.Branch, wt.Comment, wt.Path, workspaceStatusLabel(wt.WorkspaceStatus)}
 	if wt.Path != "" {
 		fields = append(fields, filepath.Base(wt.Path))
 	}
@@ -89,7 +91,10 @@ func (f projectFilter) filterSpaces(proj state.Project, spaces []state.Worktree)
 	pf := projectFields(proj)
 	projectMatches := f.textMatch(pf...)
 	for _, wt := range spaces {
-		if !f.statusMatch(wt) {
+		main := wt.IsMain && proj.Kind != "folder" && (wt.Branch != "" || wt.Detached)
+		if f.scope.hides(wt) || shouldHideAutomationSpace(wt, f.scope.HideAutomation) ||
+			f.hideSleeping && wt.Sleeping && !wt.Active && (!wt.IsMain || f.includeMain) ||
+			f.hideDefault && main || f.hideDetached && wt.Detached || !f.statusMatch(wt) {
 			continue
 		}
 		if projectMatches || f.textMatch(append(slices.Clone(pf), spaceFields(wt)...)...) {
@@ -174,27 +179,4 @@ func scopeLabel(scope []string, machines []MachineCatalog) string {
 		return names[0]
 	}
 	return strconv.Itoa(len(names)) + " machines"
-}
-
-// filterAgents keeps the agent trees in which some agent matches the text,
-// whole, so a matching helper still shows under its coordinator. Status
-// toggles apply to spaces only: the Agents section already groups by status.
-func (f projectFilter) filterAgents(roots []*state.AgentItem) []*state.AgentItem {
-	if len(f.terms) == 0 {
-		return roots
-	}
-	var match func(a *state.AgentItem) bool
-	match = func(a *state.AgentItem) bool {
-		if f.textMatch(a.Name, a.Provider, a.Role, a.WorktreeName, a.Summary) {
-			return true
-		}
-		return slices.ContainsFunc(a.Children, match)
-	}
-	kept := make([]*state.AgentItem, 0, len(roots))
-	for _, a := range roots {
-		if match(a) {
-			kept = append(kept, a)
-		}
-	}
-	return kept
 }

@@ -2,7 +2,7 @@ package theme
 
 import "github.com/egoist/mygo/ui"
 
-// Elevation defines Lobe-inspired multi-layer shadow tiers + 1px crisp outer ring.
+// Elevation defines native shadow tiers.
 type Elevation int
 
 const (
@@ -10,6 +10,7 @@ const (
 	ElevationCard                     // Composer card, subtle floating badges
 	ElevationOverlay                  // Popovers, dropdowns, context menus, floating driver chip
 	ElevationDialog                   // Centered modals, mobile handoff card
+	ElevationMenu
 )
 
 type shadowLayer struct {
@@ -25,23 +26,24 @@ var elevationLayers = map[Elevation][]shadowLayer{
 		{1, 2, 0, 0.03, 0.10},
 		{8, 24, -4, 0.05, 0.16},
 	},
-	ElevationOverlay: {
-		{16, 24, -2, 0.06, 0.22},
-		{8, 12, -2, 0.04, 0.14},
-		{3, 6, -1, 0.03, 0.10},
-		{1, 2, 0, 0.02, 0.06},
-	},
-	ElevationDialog: {
-		{32, 64, -4, 0.10, 0.32},
-		{16, 32, -2, 0.07, 0.20},
-		{8, 16, 0, 0.05, 0.14},
-		{3, 6, 0, 0.03, 0.08},
-	},
+	ElevationOverlay: {{10, 24, 0, .18, .18}},
 }
 
-// Elevate applies multi-layer downward ambient shadow plus Lobe UI's 1px crisp outer ring
-// so dark-mode overlays (#202227) separate cleanly from #17191d / #101114 surfaces without heavy borders.
+// Elevate uses Orca's floating shadow and a stronger backdrop for dialogs.
 func (p Palette) Elevate(e ui.Element, level Elevation) ui.Element {
+	if level == ElevationMenu {
+		if p.IsDark {
+			return e.Shadow(0, 12, 32, 0, ui.RGBA(0, 0, 0, .45)).Shadow(0, 0, 0, 1, ui.RGBA(255, 255, 255, .09))
+		}
+		return e.Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, .04)).Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, .08)).Shadow(0, 0, 0, 1, ui.RGBA(0, 0, 0, .07))
+	}
+	if level == ElevationDialog {
+		if p.IsDark {
+			e.Shadow(0, 24, 72, 0, ui.RGBA(0, 0, 0, .55))
+		} else {
+			e.Shadow(0, 20, 60, 0, ui.RGBA(0, 0, 0, .28))
+		}
+	}
 	for _, l := range elevationLayers[level] {
 		a := l.lightAlpha
 		if p.IsDark {
@@ -49,10 +51,10 @@ func (p Palette) Elevate(e ui.Element, level Elevation) ui.Element {
 		}
 		e.Shadow(0, l.y, l.blur, l.spread, ui.RGBA(0, 0, 0, a))
 	}
-	if p.IsDark {
-		return e.Shadow(0, 0, 0, 1, ui.RGBA(255, 255, 255, 0.14))
+	if level == ElevationOverlay || level == ElevationDialog {
+		return e.Shadow(0, 0, 0, 1, p.FloatingBorder)
 	}
-	return e.Shadow(0, 0, 0, 1, ui.RGBA(0, 0, 0, 0.06))
+	return e
 }
 
 // Mix blends color a toward color b by t (0..1).

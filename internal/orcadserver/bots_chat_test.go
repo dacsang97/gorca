@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +41,18 @@ func newBotChatEnv(t *testing.T) *botChatEnv {
 	replaceSessionManager(t, e.srv)
 	env.m = e.srv.agentSessions
 	env.m.relaySendForTest = func(_ context.Context, sid, agent, _, cwd, _, _, _, perm string, _ []string, _, _, text string, _ []string) error {
+		env.m.mu.Lock()
+		ld := env.m.drivers[sid]
+		if ld == nil {
+			ld = &liveDriver{drv: chatAgentFor(agent).newDriver()}
+			env.m.drivers[sid] = ld
+		}
+		env.m.mu.Unlock()
+		ld.mu.Lock()
+		opts := agentwire.Options{Cwd: cwd, BotMode: perm}
+		ld.drv.Start(opts)
+		ld.drv.Turn(agentwire.Turn{MessageID: hexHexRandom(12), Text: text}, opts)
+		ld.mu.Unlock()
 		env.mu.Lock()
 		env.sends = append(env.sends, sentTurn{sid: sid, agent: agent, text: text, perm: perm, cwd: cwd})
 		env.mu.Unlock()
@@ -70,10 +83,16 @@ func (e *botChatEnv) send(t *testing.T, ctx context.Context, sid, text string) s
 
 func (e *botChatEnv) claude(sid string, lines ...string) {
 	for _, l := range lines {
-		e.m.applyClaudeRelayLine(sid, []byte(l), true)
+		e.feedBotLine(sid, l)
 	}
 }
 
+func (e *botChatEnv) feedBotLine(sid, line string) {
+	e.m.mu.Lock()
+	offset := e.m.sessions[sid].AppliedRelayBytes
+	e.m.mu.Unlock()
+	e.m.applyRelayLine(sid, []byte(line), offset+int64(len(line))+1, true)
+}
 func claudeResult(result, uuid string) string {
 	b, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "session_id": "prov-1", "result": result, "uuid": uuid})
 	return string(b)
@@ -215,10 +234,10 @@ func TestBotCodexChatGetsTheSamePreface(t *testing.T) {
 		t.Fatalf("codex first turn: %+v", got)
 	}
 	e.m.mu.Lock()
-	e.m.sessions[sid].CodexThreadID = "th-1"
+	e.m.sessions[sid].ProviderSessionID = "th-1"
 	e.m.sessions[sid].Bot.NeedsPreamble = false
 	e.m.mu.Unlock()
-	e.m.applyCodexRelayLine(sid, []byte(`{"method":"thread/compacted","params":{"threadId":"th-1"}}`), true)
+	e.feedBotLine(sid, `{"method":"thread/compacted","params":{"threadId":"th-1"}}`)
 	if !e.session(sid).Bot.NeedsPreamble {
 		t.Fatal("codex compaction did not ask for the preamble again")
 	}

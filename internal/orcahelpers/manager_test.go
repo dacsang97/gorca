@@ -158,6 +158,39 @@ func writeTestGeneration(t *testing.T, m *Manager, generation, version string) r
 	return r
 }
 
+func TestDesktopLaunchDoesNotNeedWebShellNetwork(t *testing.T) {
+	t.Setenv("GORCA_LEGACY_PTY_BRIDGE", "")
+	t.Setenv("GORCA_LEGACY_WATCHER", "")
+	requests := 0
+	m := Manager{dir: t.TempDir(), client: &http.Client{Transport: transportFunc(func(*http.Request) (*http.Response, error) {
+		requests++
+		return nil, errors.New("offline")
+	})}}
+	launchWithoutWeb := func() {
+		t.Helper()
+		if set, err := m.ForDesktopLaunch(t.Context()); err != nil || set != (Set{}) || requests != 0 {
+			t.Fatalf("native startup depended on Web Shell: %+v, %v, requests=%d", set, err, requests)
+		}
+	}
+	launchWithoutWeb()
+	r := writeTestGeneration(t, &m, "set-local", "web-shell-v1.0.0")
+	if err := m.writeReceipt("active.json", r); err != nil {
+		t.Fatal(err)
+	}
+	set, err := m.ForDesktopLaunch(t.Context())
+	if err != nil || set.Version != r.Version || set.WebRoot == "" || requests != 0 {
+		t.Fatalf("verified offline installation was not used: %+v, %v", set, err)
+	}
+	if err := os.WriteFile(filepath.Join(set.WebRoot, "manifest.json"), []byte("corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launchWithoutWeb()
+	t.Setenv("GORCA_LEGACY_PTY_BRIDGE", "1")
+	if _, err := m.ForDesktopLaunch(t.Context()); err == nil || requests == 0 {
+		t.Fatal("legacy startup must still provision required executables")
+	}
+}
+
 func TestWebShellOnlyReceiptAndPreflight(t *testing.T) {
 	m := Manager{dir: t.TempDir()}
 	gen := "set-webshell-only"

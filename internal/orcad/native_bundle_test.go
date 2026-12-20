@@ -36,7 +36,7 @@ func copySelfBinaryForBundleTest(t *testing.T, dst string) string {
 
 func TestVerifyNativeOrcadBundleManifestDigestsCodesignInvarianceAndAntiNodeGuard(t *testing.T) {
 	resRoot := t.TempDir()
-	orcadDir := filepath.Join(resRoot, "orcad")
+	orcadDir := filepath.Join(resRoot, "gorcad")
 	if err := os.MkdirAll(orcadDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestVerifyNativeOrcadBundleManifestDigestsCodesignInvarianceAndAntiNodeGuar
 		ext = ".exe"
 	}
 	files := map[string]string{}
-	for _, name := range []string{"orcad" + ext, "orca" + ext, "orca-terminal-host" + ext, "orca-sidecar" + ext} {
+	for _, name := range []string{"gorcad" + ext, "gorca" + ext, "orca-terminal-host" + ext, "orca-sidecar" + ext} {
 		p := filepath.Join(orcadDir, name)
 		files[name] = copySelfBinaryForBundleTest(t, p)
 	}
@@ -76,12 +76,12 @@ func TestVerifyNativeOrcadBundleManifestDigestsCodesignInvarianceAndAntiNodeGuar
 	}
 
 	// Ensure GORCA_ORCAD_BIN cannot hijack packaged (`requireManifest=true`) resolution!
-	t.Setenv("GORCA_ORCAD_BIN", filepath.Join(t.TempDir(), "hijack", "orcad"+ext))
+	t.Setenv("GORCA_ORCAD_BIN", filepath.Join(t.TempDir(), "hijack", "gorcad"+ext))
 	got, err := ResolveBundledNativeOrcad(true, resRoot)
 	if err != nil {
 		t.Fatalf("ResolveBundledNativeOrcad valid bundle failed: %v", err)
 	}
-	if !got.Bundled || !strings.HasSuffix(got.OrcaCLIBinary, "orca"+ext) || got.WebClientRoot == "" {
+	if !got.Bundled || !strings.HasSuffix(got.OrcaCLIBinary, "gorca"+ext) || got.WebClientRoot == "" {
 		t.Fatalf("unexpected bundle: %+v", got)
 	}
 
@@ -89,7 +89,7 @@ func TestVerifyNativeOrcadBundleManifestDigestsCodesignInvarianceAndAntiNodeGuar
 	// (simulating `mygo build` helper signing) and prove `VerifyNativeOrcadBundle` STILL passes!
 	if runtime.GOOS == "darwin" {
 		entPath := filepath.Clean(filepath.Join("..", "..", "entitlements", "helper.plist"))
-		for _, name := range []string{"orcad", "orca-terminal-host"} {
+		for _, name := range []string{"gorcad", "orca-terminal-host"} {
 			binPath := filepath.Join(orcadDir, name)
 			cmd := exec.Command("/usr/bin/codesign", "--force", "-s", "-", "--entitlements", entPath, binPath)
 			if out, cErr := cmd.CombinedOutput(); cErr != nil {
@@ -140,7 +140,7 @@ func TestVerifyNativeOrcadBundleManifestDigestsCodesignInvarianceAndAntiNodeGuar
 }
 
 func TestBuildWindowsPrivateFirewallRuleSpecRequiresGoOrcadExeAndPrivateDomain(t *testing.T) {
-	exePath := filepath.Join(t.TempDir(), "resources", "orcad", "orcad.exe")
+	exePath := filepath.Join(t.TempDir(), "resources", "gorcad", "gorcad.exe")
 	spec, err := BuildWindowsPrivateFirewallRuleSpec(exePath, 6768)
 	if err != nil {
 		t.Fatalf("BuildWindowsPrivateFirewallRuleSpec: %v", err)
@@ -183,7 +183,7 @@ func TestVerifyPackagedOrcadForTargetWindowsAmd64(t *testing.T) {
 	pe[0x58], pe[0x59] = 0x0B, 0x02 // PE32+ magic (0x020B)
 
 	files := map[string]string{}
-	for _, name := range []string{"orcad.exe", "orca.exe"} {
+	for _, name := range []string{"gorcad.exe", "gorca.exe"} {
 		p := filepath.Join(bundleDir, name)
 		if err := os.WriteFile(p, pe, 0o644); err != nil {
 			t.Fatal(err)
@@ -212,7 +212,7 @@ func TestVerifyPackagedOrcadForTargetWindowsAmd64(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyPackagedOrcadForTarget(windows, amd64) failed: %v", err)
 	}
-	if !strings.HasSuffix(got.OrcadBinary, "orcad.exe") || !strings.HasSuffix(got.OrcaCLIBinary, "orca.exe") {
+	if !strings.HasSuffix(got.OrcadBinary, "gorcad.exe") || !strings.HasSuffix(got.OrcaCLIBinary, "gorca.exe") {
 		t.Fatalf("unexpected bundle paths: %+v", got)
 	}
 	if _, err := VerifyPackagedOrcadForTarget(bundleDir, "linux", "amd64"); err == nil {

@@ -21,10 +21,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
-	"github.com/dacsang97/gorca/internal/agenthooks"
 	"github.com/dacsang97/gorca/internal/orcad"
+	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcadserver/paired"
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
@@ -56,6 +55,8 @@ type relayWorkerMeta struct {
 type relayExitRecord struct {
 	ExitCode   int   `json:"exitCode"`
 	FinishedAt int64 `json:"finishedAt"`
+	// Error says why the provider never started.
+	Error string `json:"error,omitempty"`
 }
 
 // RunAgentRelayWorker executes a detached provider process (`claude` stream-json or `codex app-server`),
@@ -100,14 +101,21 @@ func RunAgentRelayWorker(relayDir string) error {
 		defer stderrFile.Close()
 	}
 
+	// The session manager reads why the worker gave up here; this process
+	// has no other voice.
+	giveUp := func(err error) error {
+		exitBytes, _ := json.Marshal(relayExitRecord{ExitCode: 1, FinishedAt: time.Now().UnixMilli(), Error: err.Error()})
+		_ = orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "exit.json"), exitBytes)
+		return err
+	}
 	ln, kind, err := localrpc.Listen(relayDir)
 	if err != nil {
-		return err
+		return giveUp(err)
 	}
 	defer ln.Close()
 
 	if err := childCmd.Start(); err != nil {
-		return err
+		return giveUp(err)
 	}
 
 	relayPID := os.Getpid()
@@ -170,12 +178,18 @@ func RunAgentRelayWorker(relayDir string) error {
 			case "relay.writeStdin":
 				var p struct {
 					Line string `json:"line"`
+					// Partial writes the text as it is: the line continues in the next call.
+					Partial bool `json:"partial"`
 				}
 				if json.Unmarshal(req.Params, &p) != nil {
 					return nil, rpcError("invalid_argument", "line is required")
 				}
+				text := p.Line
+				if !p.Partial {
+					text = strings.TrimRight(text, "\r\n") + "\n"
+				}
 				stdinMu.Lock()
-				_, wErr := io.WriteString(stdinPipe, strings.TrimRight(p.Line, "\r\n")+"\n")
+				_, wErr := io.WriteString(stdinPipe, text)
 				stdinMu.Unlock()
 				if wErr != nil {
 					return nil, rpcError("runtime_error", wErr.Error())
@@ -317,43 +331,15 @@ type journalCursor struct {
 	Sequence int    `json:"sequence"`
 }
 
-type agentRenderItem struct {
-	ID             string          `json:"id"`
-	TurnID         string          `json:"turnId,omitempty"`
-	Kind           string          `json:"kind"` // "user" | "assistant" | "reasoning" | "tool" | "subagent" | "approval" | "question"
-	Role           string          `json:"role,omitempty"`
-	Title          string          `json:"title,omitempty"`
-	Text           string          `json:"text,omitempty"`
-	Streaming      bool            `json:"streaming,omitempty"`
-	ToolName       string          `json:"toolName,omitempty"`
-	ToolStatus     string          `json:"toolStatus,omitempty"`
-	ToolInput      string          `json:"toolInput,omitempty"`
-	ToolOutput     string          `json:"toolOutput,omitempty"`
-	DiffFilePath   string          `json:"diffFilePath,omitempty"`
-	DiffOld        string          `json:"diffOld,omitempty"`
-	DiffNew        string          `json:"diffNew,omitempty"`
-	SubAgentID     string          `json:"subAgentId,omitempty"`
-	SubAgentStatus string          `json:"subAgentStatus,omitempty"`
-	RequestID      string          `json:"requestId,omitempty"`
-	Revision       int             `json:"revision,omitempty"`
-	Options        []string        `json:"options,omitempty"`
-	Questions      json.RawMessage `json:"questions,omitempty"`
-	Resolution     string          `json:"resolution,omitempty"`
-	// BotReply: posted by `bot reply` mid-turn; shown like the agent's text, never the turn's answer.
-	BotReply bool `json:"botReply,omitempty"`
-}
-
+// pendingPromptState is an approval or question the chat's driver waits on.
 type pendingPromptState struct {
-	ItemID        string          `json:"itemId"`
-	Kind          string          `json:"kind"`     // "approval" | "question"
-	Provider      string          `json:"provider"` // "claude" | "codex" | "omp"
-	RequestID     string          `json:"requestId"`
-	CodexRPCID    json.RawMessage `json:"codexRpcId,omitempty"`
-	ToolName      string          `json:"toolName,omitempty"`
-	ToolUseID     string          `json:"toolUseId,omitempty"`
-	OriginalInput map[string]any  `json:"originalInput,omitempty"`
-	Revision      int             `json:"revision"`
-	Resolved      bool            `json:"resolved"`
+	Provider, ToolName string
+	OriginalInput      map[string]any
+	ItemID             string `json:"itemId"`
+	Kind               string `json:"kind"`
+	RequestID          string `json:"requestId"`
+	Revision           int    `json:"revision"`
+	Resolved           bool   `json:"resolved"`
 }
 
 type operationReceipt struct {
@@ -382,7 +368,9 @@ type queuedUserMessage struct {
 	GroupHandoff bool `json:"groupHandoff,omitempty"`
 	// LookAround: a look-around run's prompt (P12).
 	LookAround bool `json:"lookAround,omitempty"`
-	session    *persistedAgentSession
+	// Options are the picks the message was sent with, applied when its turn starts.
+	Options map[string]string `json:"options,omitempty"`
+	session *persistedAgentSession
 }
 
 type agentTurnCompletionReceipt struct {
@@ -395,26 +383,47 @@ type agentTurnCompletionReceipt struct {
 	FinishedAt int64               `json:"finishedAt"`
 }
 
+// sessionSchema is the stored form of a chat. Records of an earlier schema
+// are converted when they load.
+const sessionSchema = 2
+
 type persistedAgentSession struct {
-	SessionID         string                                `json:"sessionId"`
-	WorktreeID        string                                `json:"worktreeId"`
-	WorktreePath      string                                `json:"worktreePath"`
-	Agent             string                                `json:"agent"`
-	Title             string                                `json:"title"`
-	Status            string                                `json:"status"` // "idle" | "running" | "error"
-	Fence             int                                   `json:"fence"`
-	Epoch             string                                `json:"epoch"`
-	Sequence          int                                   `json:"sequence"`
-	Options           map[string]string                     `json:"options,omitempty"`
-	AddDirs           []string                              `json:"addDirs,omitempty"`
-	ProviderSessionID string                                `json:"providerSessionId,omitempty"`
-	CodexThreadID     string                                `json:"codexThreadId,omitempty"`
-	ToolToken         string                                `json:"toolToken,omitempty"`
-	ActiveTurnID      string                                `json:"activeTurnId,omitempty"`
-	CodexTurnID       string                                `json:"codexTurnId,omitempty"`
-	CodexStartTracked bool                                  `json:"codexStartTracked,omitempty"`
-	LastClaudeResult  string                                `json:"lastClaudeResult,omitempty"`
-	ActiveAssistantID string                                `json:"activeAssistantId,omitempty"`
+	Schema       int    `json:"schema,omitempty"`
+	SessionID    string `json:"sessionId"`
+	WorktreeID   string `json:"worktreeId"`
+	WorktreePath string `json:"worktreePath"`
+	// Closing the tab doesn't delete the conversation or its workspace identity.
+	TabClosed bool `json:"tabClosed,omitempty"`
+	// Reopened tabs receive a new identity while the conversation ID is unchanged.
+	TabID string `json:"tabId,omitempty"`
+	// WorkspaceRemoved is permanent even if a new checkout reuses WorktreeID.
+	WorkspaceRemoved bool   `json:"workspaceRemoved,omitempty"`
+	Agent            string `json:"agent"`
+	Title            string `json:"title"`
+	// TitleFrom says who named the chat: "" (the agent's label), "prompt",
+	// "provider", "terminal" (the tab it continued from) or "user".
+	TitleFrom string            `json:"titleFrom,omitempty"`
+	Status    string            `json:"status"` // "idle" | "running"
+	Fence     int               `json:"fence"`
+	Epoch     string            `json:"epoch"`
+	Sequence  int               `json:"sequence"`
+	Options   map[string]string `json:"options,omitempty"`
+	AddDirs   []string          `json:"addDirs,omitempty"`
+	// ProviderSessionID is the agent's own conversation, which a new
+	// process resumes.
+	ProviderSessionID string `json:"providerSessionId,omitempty"`
+	// DriverState is the protocol state of the live provider process.
+	DriverState json.RawMessage `json:"driverState,omitempty"`
+	// Catalog is what the live conversation last reported of its models.
+	Catalog *agentwire.Catalog `json:"catalog,omitempty"`
+	// StagedTarget is the agent the chat switches to with its next message.
+	StagedTarget *stagedChatTarget `json:"stagedTarget,omitempty"`
+	// Handoff is what the last agent switch still owes the agent it brought in.
+	Handoff      *chatHandoff `json:"handoff,omitempty"`
+	ToolToken    string       `json:"toolToken,omitempty"`
+	ActiveTurnID string       `json:"activeTurnId,omitempty"`
+	// Stopping says the user asked the running turn to stop.
+	Stopping          bool                                  `json:"stopping,omitempty"`
 	LastTurnError     string                                `json:"lastTurnError,omitempty"`
 	LastTurnExitCode  int                                   `json:"lastTurnExitCode,omitempty"`
 	LastTurnUsage     *AutomationRunUsage                   `json:"lastTurnUsage,omitempty"`
@@ -435,12 +444,6 @@ type persistedAgentSession struct {
 	queuedDispatches int // Protected by agentSessionManager.mu; includes queue handoffs waiting for the turn lock.
 }
 
-type sessionStreamSub struct {
-	conn      *paired.Connection
-	reqID     string
-	sessionID string
-}
-
 type attachmentUploadState struct {
 	uploadID   string
 	sessionID  string
@@ -456,23 +459,24 @@ type agentSessionManager struct {
 	relayRoot     string
 	attachmentDir string
 
-	mu          sync.Mutex
-	sessions    map[string]*persistedAgentSession
-	turnLocks   map[string]*sync.Mutex
-	watchers    map[string]context.CancelFunc
-	sessionSubs map[*paired.Connection][]*sessionStreamSub
-	statusSubs  map[*paired.Connection][]string
-	availSubs   map[*paired.Connection][]string
-	uploads     map[string]*attachmentUploadState
-	toolTokens  map[string]map[string]string
-	// botApprovalTimers: approval timeouts of unattended bot turns; Close stops them (guarded by mu).
+	relaySendForTest  func(ctx context.Context, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID, msgID, text string, paths []string) error
 	botApprovalTimers []*time.Timer
-	// relaySendForTest stands in for the provider relay in tests: it gets each turn as the agent
-	// would. Nil in production.
-	relaySendForTest func(ctx context.Context, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt string, addDirs []string, provSessID, msgID, text string, paths []string) error
-	dirtySessions    map[string]bool
-	dirtyTimers      map[string]*time.Timer
-	closed           bool
+	catalogs          *modelCatalogs
+
+	mu            sync.Mutex
+	sessions      map[string]*persistedAgentSession
+	turnLocks     map[string]*sync.Mutex
+	watchers      map[string]*relayWatcher
+	drivers       map[string]*liveDriver
+	batches       map[string]*sessionBatch
+	sessionSubs   map[*paired.Connection][]*sessionStreamSub
+	statusSubs    map[*paired.Connection][]string
+	availSubs     map[*paired.Connection][]string
+	uploads       map[string]*attachmentUploadState
+	toolTokens    map[string]map[string]string
+	dirtySessions map[string]bool
+	dirtyTimers   map[string]*time.Timer
+	closed        bool
 }
 
 // Close cancels all debounced persistence timers and synchronously flushes any dirty sessions to disk.
@@ -487,6 +491,12 @@ func (m *agentSessionManager) Close() {
 		tm.Stop()
 	}
 	m.botApprovalTimers = nil
+	for id, b := range m.batches {
+		if b.timer != nil {
+			b.timer.Stop()
+		}
+		delete(m.batches, id)
+	}
 	for id, tm := range m.dirtyTimers {
 		if tm != nil {
 			tm.Stop()
@@ -529,16 +539,6 @@ func (m *agentSessionManager) scheduleDirtySaveLocked(sessionID string) {
 		}
 		m.mu.Unlock()
 	})
-}
-
-func relayLineRequiresImmediateFlush(trimmed []byte) bool {
-	if bytes.Contains(trimmed, []byte(`"stream_event"`)) ||
-		bytes.Contains(trimmed, []byte(`"content_block_delta"`)) ||
-		bytes.Contains(trimmed, []byte(`"text_delta"`)) ||
-		bytes.Contains(trimmed, []byte(`"thinking_delta"`)) {
-		return false
-	}
-	return true
 }
 
 func isValidSafeIdentifier(s string) bool {
@@ -585,9 +585,12 @@ func newAgentSessionManager(s *runtimeServer) *agentSessionManager {
 		dir:           dir,
 		relayRoot:     relayRoot,
 		attachmentDir: attDir,
+		catalogs:      newModelCatalogs(s.root),
 		sessions:      make(map[string]*persistedAgentSession),
 		turnLocks:     make(map[string]*sync.Mutex),
-		watchers:      make(map[string]context.CancelFunc),
+		watchers:      make(map[string]*relayWatcher),
+		drivers:       make(map[string]*liveDriver),
+		batches:       make(map[string]*sessionBatch),
 		sessionSubs:   make(map[*paired.Connection][]*sessionStreamSub),
 		statusSubs:    make(map[*paired.Connection][]string),
 		availSubs:     make(map[*paired.Connection][]string),
@@ -597,24 +600,9 @@ func newAgentSessionManager(s *runtimeServer) *agentSessionManager {
 	m.loadPersistedSessions()
 	m.importLegacySQLiteSessions()
 	m.observeBotSessions()
+	// Read ahead of the first agent lookup, which would otherwise wait on the shell.
+	go loginShellEnv.get()
 	return m
-}
-
-func (m *agentSessionManager) startRecovery(ctx context.Context) {
-	m.mu.Lock()
-	var ids []string
-	for id := range m.sessions {
-		ids = append(ids, id)
-	}
-	m.mu.Unlock()
-
-	for _, sid := range ids {
-		relayDir := filepath.Join(m.relayRoot, sid)
-		// Rebuild state from the existing spool without announcing historical events.
-		if spool, err := os.Stat(filepath.Join(relayDir, "stdout.ndjson")); err == nil {
-			m.startRelayTailer(ctx, sid, relayDir, spool.Size())
-		}
-	}
 }
 
 func (m *agentSessionManager) loadPersistedSessions() {
@@ -632,6 +620,9 @@ func (m *agentSessionManager) loadPersistedSessions() {
 		}
 		var rec persistedAgentSession
 		if json.Unmarshal(raw, &rec) == nil && isValidSafeIdentifier(rec.SessionID) {
+			if rec.Schema < sessionSchema {
+				migrateStoredSession(raw, &rec)
+			}
 			if rec.Options == nil {
 				rec.Options = make(map[string]string)
 			}
@@ -653,6 +644,55 @@ func (m *agentSessionManager) loadPersistedSessions() {
 			}
 		}
 	}
+}
+
+// migrateStoredSession converts a chat stored before sessionSchema 2, whose
+// rows kept prompt options as bare ids, Claude's raw question list, and a
+// running tool's input in its output field, and whose Codex thread had its
+// own field.
+func migrateStoredSession(raw []byte, rec *persistedAgentSession) {
+	var old struct {
+		CodexThreadID string `json:"codexThreadId"`
+		Items         []struct {
+			Options   []string `json:"options"`
+			Questions []struct {
+				Question    string `json:"question"`
+				Header      string `json:"header"`
+				MultiSelect bool   `json:"multiSelect"`
+				Options     []struct {
+					Label       string `json:"label"`
+					Description string `json:"description"`
+				} `json:"options"`
+			} `json:"questions"`
+		} `json:"items"`
+	}
+	_ = json.Unmarshal(raw, &old)
+	if rec.ProviderSessionID == "" {
+		rec.ProviderSessionID = old.CodexThreadID
+	}
+	for i, it := range rec.Items {
+		if it == nil || i >= len(old.Items) {
+			continue
+		}
+		for _, id := range old.Items[i].Options {
+			it.Choices = append(it.Choices, agentPromptOption{ID: id, Label: id})
+		}
+		for n, q := range old.Items[i].Questions {
+			ask := agentPromptQuestion{ID: fmt.Sprintf("%s:%d", it.ID, n), Header: q.Header, Text: q.Question, Multi: q.MultiSelect}
+			for _, o := range q.Options {
+				ask.Options = append(ask.Options, agentPromptOption{ID: o.Label, Label: o.Label, Description: o.Description})
+			}
+			it.Asks = append(it.Asks, ask)
+		}
+		if it.Kind == rowTool && it.ToolInput == "" && it.ToolStatus == "running" {
+			it.ToolInput, it.ToolOutput = it.ToolOutput, ""
+		}
+	}
+	// A chat that already holds a conversation keeps the name it has.
+	if len(rec.Items) > 0 {
+		rec.TitleFrom = "user"
+	}
+	rec.Schema = sessionSchema
 }
 
 // importLegacySQLiteSessions reads imported Orca structured sessions from `agent-session-domain.db`
@@ -739,6 +779,11 @@ func (m *agentSessionManager) saveSessionLocked(rec *persistedAgentSession) erro
 	if rec == nil || !isValidSafeIdentifier(rec.SessionID) {
 		return errors.New("invalid session record")
 	}
+	// A caller that kept the record across an unlock must not write back a
+	// chat that was deleted meanwhile.
+	if m.sessions[rec.SessionID] != rec {
+		return errors.New("session is gone")
+	}
 	path := filepath.Join(m.dir, rec.SessionID+".json")
 	if filepath.Dir(path) != m.dir {
 		return errors.New("invalid session path")
@@ -764,35 +809,45 @@ func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionI
 	turnMu.Lock()
 	defer turnMu.Unlock()
 
-	var cancelWatch context.CancelFunc
-	m.mu.Lock()
-	cancelWatch = m.watchers[sessionID]
-	delete(m.watchers, sessionID)
-	if rec := m.sessions[sessionID]; rec != nil {
-		if rec.ToolToken != "" {
-			delete(m.toolTokens, rec.ToolToken)
-			rec.ToolToken = ""
-		}
-		rec.QueuedMessages = nil
-		if removeFromDisk {
-			delete(m.sessions, sessionID)
-		} else {
-			rec.Status = "idle"
-			rec.AwaitingTurnEnd = false
-			m.saveSessionLocked(rec)
-		}
-	}
-	m.mu.Unlock()
-
-	if cancelWatch != nil {
-		cancelWatch()
-	}
+	// The reader stops first: the process's end must not read as a failed turn.
+	m.stopRelayTailer(sessionID)
 	relayDir := filepath.Join(m.relayRoot, sessionID)
 	if filepath.Dir(relayDir) == m.relayRoot {
 		killRelayAndChild(ctx, relayDir)
 		if removeFromDisk {
 			_ = os.RemoveAll(relayDir)
 		}
+	}
+
+	var fx reduceEffects
+	var closed *persistedAgentSession
+	m.mu.Lock()
+	delete(m.drivers, sessionID)
+	if rec := m.sessions[sessionID]; rec != nil {
+		if rec.ToolToken != "" {
+			delete(m.toolTokens, rec.ToolToken)
+			rec.ToolToken = ""
+		}
+		rec.DriverState = nil
+		if len(rec.QueuedMessages) > 0 {
+			rec.QueuedMessages = nil
+			m.markQueueDirtyLocked(sessionID)
+		}
+		if removeFromDisk {
+			m.endStreamsLocked(sessionID)
+			delete(m.batches, sessionID)
+			delete(m.sessions, sessionID)
+		} else {
+			if rec.AwaitingTurnEnd {
+				m.finishTurnLocked(rec, agentwire.Cancelled, "", nil, false, &fx)
+			}
+			m.settleLocked(rec, fx)
+			closed = rec
+		}
+	}
+	m.mu.Unlock()
+	if closed != nil {
+		m.afterReduce(closed, fx)
 	}
 	if removeFromDisk {
 		sessFile := filepath.Join(m.dir, sessionID+".json")
@@ -801,25 +856,6 @@ func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionI
 		}
 		if m.server != nil && m.server.root != "" {
 			profile.RecordPostCutoverMutation(m.server.root, "workspace_mutated")
-		}
-	}
-}
-
-func killRelayAndChild(ctx context.Context, relayDir string) {
-	_ = sendRelayStdinOrKill(ctx, relayDir, "", true)
-	if rawMeta, err := os.ReadFile(filepath.Join(relayDir, "relay-meta.json")); err == nil {
-		var wm relayWorkerMeta
-		if json.Unmarshal(rawMeta, &wm) == nil {
-			if wm.ChildPID > 0 && wm.ChildStartedAt > 0 && orcad.IsSameLiveProcess(wm.ChildPID, wm.ChildStartedAt) {
-				if p, pErr := os.FindProcess(wm.ChildPID); pErr == nil {
-					_ = p.Kill()
-				}
-			}
-			if wm.RelayPID > 0 && wm.RelayStartedAt > 0 && orcad.IsSameLiveProcess(wm.RelayPID, wm.RelayStartedAt) {
-				if p, pErr := os.FindProcess(wm.RelayPID); pErr == nil {
-					_ = p.Kill()
-				}
-			}
 		}
 	}
 }
@@ -884,8 +920,7 @@ func (m *agentSessionManager) sleepWorkspaceSession(ctx context.Context, workspa
 	}
 	offset := rec.AppliedRelayBytes
 	hasToolToken := rec.ToolToken != ""
-	resumable := ((rec.Agent == "claude" || rec.Agent == "omp") && rec.ProviderSessionID != "") ||
-		(rec.Agent == "codex" && rec.CodexThreadID != "")
+	resumable := rec.ProviderSessionID != ""
 	m.mu.Unlock()
 
 	relayDir := filepath.Join(m.relayRoot, id)
@@ -997,80 +1032,34 @@ func relaySleepExitVerified(relayDir string, worker relayWorkerMeta) bool {
 		!orcad.IsSameLiveProcess(worker.ChildPID, worker.ChildStartedAt)
 }
 
-// Both home prefixes are accepted in saved overrides, regardless of host OS.
-func expandAgentBinaryHome(path string) string {
-	if strings.HasPrefix(path, "~/") || strings.HasPrefix(path, `~\`) {
-		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, path[2:])
-		}
-	}
-	return path
-}
-
-func (m *agentSessionManager) resolveAgentBinary(agent string) (string, bool) {
-	upper := strings.ToUpper(agent)
-	if envOverride := expandAgentBinaryHome(strings.TrimSpace(os.Getenv("GORCA_" + upper + "_BIN"))); envOverride != "" {
-		if filepath.IsAbs(envOverride) {
-			if resolved := agenthooks.ResolveAbsoluteBinaryOverride(envOverride); resolved != "" {
-				return resolved, true
-			}
-		} else if st, err := os.Stat(envOverride); err == nil && !st.IsDir() {
-			return envOverride, true
-		}
-	}
-	// Check profile agent launch settings custom command override!
-	if store := m.server.catalog.currentStore(); store != nil {
-		if raw, err := store.ReadRawDomain(context.Background(), "settings"); err == nil && len(raw) > 0 {
-			var settings map[string]json.RawMessage
-			if json.Unmarshal(raw, &settings) == nil {
-				var cmdMap map[string]string
-				if json.Unmarshal(settings["agentCommandByAgent"], &cmdMap) == nil {
-					if custom := expandAgentBinaryHome(strings.TrimSpace(cmdMap[agent])); custom != "" {
-						if lp, lErr := exec.LookPath(custom); lErr == nil {
-							return lp, true
-						}
-						if st, sErr := os.Stat(custom); sErr == nil && !st.IsDir() {
-							return custom, true
-						}
-					}
-				}
-			}
-		}
-	}
-	if lp, err := exec.LookPath(agent); err == nil {
-		return lp, true
-	}
-	return "", false
-}
-
+// registeredAgentsList names the agents that can run a chat on this host
+// and whether each one's CLI is installed.
 func (m *agentSessionManager) registeredAgentsList() []map[string]any {
-	out := make([]map[string]any, 0, 2)
-	for _, spec := range []struct {
-		id   string
-		name string
-	}{
-		{"claude", "Claude"},
-		{"codex", "Codex"},
-	} {
+	out := make([]map[string]any, 0, len(chatAgents))
+	for i := range chatAgents {
+		spec := &chatAgents[i]
 		_, avail := m.resolveAgentBinary(spec.id)
+		permissions := make([]string, 0, len(spec.permissions))
+		for _, p := range spec.permissions {
+			permissions = append(permissions, string(p))
+		}
 		entry := map[string]any{
 			"agent":     spec.id,
 			"id":        spec.id,
-			"name":      spec.name,
+			"name":      spec.label,
 			"provider":  spec.id,
 			"available": avail,
 			"capabilities": map[string]any{
-				"planMode":    true,
-				"fastMode":    spec.id == "claude",
-				"rewind":      true,
-				"attachments": true,
-				"mcpServers":  true,
+				"fastMode":        spec.fast,
+				"rewind":          true,
+				"attachments":     true,
+				"permissionModes": permissions,
 			},
 		}
 		if !avail {
 			entry["unavailable"] = map[string]any{
 				"reason":  "binary_not_found",
-				"message": fmt.Sprintf("%s CLI is not installed on PATH", spec.name),
+				"message": fmt.Sprintf("%s wasn't found on this computer.", spec.label),
 			}
 		}
 		out = append(out, entry)
@@ -1089,12 +1078,13 @@ func (m *agentSessionManager) statusSummariesLocked() []map[string]any {
 		s := m.sessions[id]
 		out = append(out, map[string]any{
 			"sessionId":  s.SessionID,
-			"worktreeId": s.WorktreeID,
+			"worktreeId": s.threadWorkspaceID(),
 			"agent":      s.Agent,
 			"title":      s.Title,
 			"status":     s.Status,
 			"fence":      s.Fence,
 			"updatedAt":  s.UpdatedAt,
+			"tabClosed":  s.TabClosed,
 		})
 	}
 	return out
@@ -1110,270 +1100,6 @@ const (
 	journalHistoryMaxLimit     = 200
 )
 
-// journalBoundedPayload builds an Orca AgentJournalBoundedPayload wire form.
-func journalBoundedPayload(head string) map[string]any {
-	digest := sha256.Sum256([]byte(head))
-	return map[string]any{
-		"head":       head,
-		"byteLength": len(head),
-		"digest":     hex.EncodeToString(digest[:]),
-		"truncated":  false,
-	}
-}
-
-// journalToolInputValue parses a stored tool input JSON document; unparsable or
-// absent inputs render as an empty call, never a malformed row.
-func journalToolInputValue(raw string) any {
-	var value any
-	if json.Unmarshal([]byte(raw), &value) == nil {
-		return value
-	}
-	return map[string]any{}
-}
-
-// journalPromptResolution maps a stored approval/question answer onto an Orca
-// resolution wire form: pending while the prompt is still open, cancelled when
-// the turn ended without an answer, resolved with the chosen option otherwise.
-func journalPromptResolution(rec *persistedAgentSession, it *agentRenderItem) map[string]any {
-	if pp := rec.PendingPrompts[it.ID]; pp != nil && !pp.Resolved {
-		return map[string]any{"state": "pending", "selectedOptionId": nil, "resolvedBy": nil, "resolvedAt": nil}
-	}
-	switch answer := it.Resolution; answer {
-	case "", "cancelled":
-		return map[string]any{"state": "cancelled", "selectedOptionId": nil, "resolvedBy": nil, "resolvedAt": nil}
-	default:
-		return map[string]any{"state": "resolved", "selectedOptionId": answer, "resolvedBy": nil, "resolvedAt": rec.UpdatedAt}
-	}
-}
-
-// journalQuestionsWire parses Claude AskUserQuestion payloads into Orca
-// AgentJournalQuestion wire forms, so a phone renders structured questions.
-func journalQuestionsWire(itemID string, raw json.RawMessage) []any {
-	var questions []struct {
-		Question    string `json:"question"`
-		Header      string `json:"header"`
-		MultiSelect bool   `json:"multiSelect"`
-		Options     []struct {
-			Label       string `json:"label"`
-			Description string `json:"description"`
-		} `json:"options"`
-	}
-	if len(raw) == 0 || json.Unmarshal(raw, &questions) != nil {
-		return []any{}
-	}
-	out := make([]any, 0, len(questions))
-	for i, q := range questions {
-		options := make([]any, 0, len(q.Options))
-		for _, o := range q.Options {
-			options = append(options, map[string]any{"id": o.Label, "label": o.Label, "description": o.Description})
-		}
-		entry := map[string]any{
-			"id":          fmt.Sprintf("%s:%d", itemID, i),
-			"question":    q.Question,
-			"multiSelect": q.MultiSelect,
-			"options":     options,
-		}
-		if q.Header != "" {
-			entry["header"] = q.Header
-		}
-		out = append(out, entry)
-	}
-	return out
-}
-
-// journalWireBody maps one render item onto an Orca AgentJournalItemBody wire
-// form that paired mobile clients project into transcript rows.
-func journalWireBody(rec *persistedAgentSession, it *agentRenderItem) map[string]any {
-	switch it.Kind {
-	case "user":
-		return map[string]any{"kind": "message", "role": "user", "blocks": []any{map[string]any{"type": "text", "text": it.Text}}}
-	case "assistant":
-		body := map[string]any{"kind": "message", "role": "assistant", "blocks": []any{map[string]any{"type": "text", "text": it.Text}}}
-		if it.Streaming {
-			body["state"] = "running"
-		}
-		return body
-	case "reasoning":
-		return map[string]any{"kind": "message", "role": "reasoning", "blocks": []any{map[string]any{"type": "text", "text": it.Text}}}
-	case "tool":
-		state := firstNonempty(it.ToolStatus, "completed")
-		if state != "running" && state != "failed" {
-			state = "completed"
-		}
-		inputRaw := it.ToolInput
-		if inputRaw == "" && state == "running" {
-			// Legacy rows kept the tool input in ToolOutput until its result replaced it.
-			inputRaw = it.ToolOutput
-		}
-		body := map[string]any{
-			"kind":  "tool-call",
-			"name":  firstNonempty(it.ToolName, "tool"),
-			"input": journalToolInputValue(inputRaw),
-			"state": state,
-		}
-		if state != "running" && it.ToolOutput != "" {
-			body["output"] = journalBoundedPayload(it.ToolOutput)
-		}
-		return body
-	case "approval", "question":
-		options := make([]any, 0, len(it.Options))
-		for _, option := range it.Options {
-			options = append(options, map[string]any{"id": option, "label": option})
-		}
-		body := map[string]any{
-			"kind":       it.Kind,
-			"options":    options,
-			"resolution": journalPromptResolution(rec, it),
-		}
-		if it.Kind == "approval" {
-			body["title"] = it.Title
-			body["detail"] = nil
-			if it.ToolName != "" {
-				body["toolName"] = it.ToolName
-			}
-		} else {
-			body["question"] = it.Title
-			body["questions"] = journalQuestionsWire(it.ID, it.Questions)
-		}
-		return body
-	default:
-		return map[string]any{"kind": "status", "text": strings.TrimSpace(firstNonempty(it.Title, it.Text))}
-	}
-}
-
-// journalWireItem builds an Orca AgentJournalRenderItem wire form; `sequence`
-// is the row's stable 1-based position in the session's item list.
-func journalWireItem(rec *persistedAgentSession, it *agentRenderItem, sequence int) map[string]any {
-	return map[string]any{
-		"itemId":     it.ID,
-		"revision":   it.Revision,
-		"observedAt": rec.UpdatedAt,
-		"sequence":   sequence,
-		"body":       journalWireBody(rec, it),
-	}
-}
-
-// agentSessionHistoryPageLocked answers an Orca AgentSessionHistoryPage over a
-// window of the session items. Item sequences are their stable 1-based
-// positions, so `before` windows page without gaps and an unset limit carries
-// the default read window, exactly like the Orca journal contract.
-func agentSessionHistoryPageLocked(rec *persistedAgentSession, direction string, cursor *journalCursor, limit int) map[string]any {
-	total := len(rec.Items)
-	if limit <= 0 {
-		limit = journalHistoryDefaultLimit
-	}
-	limit = min(limit, journalHistoryMaxLimit)
-	var start, end int
-	hasOlder, hasNewer := false, false
-	switch direction {
-	case "before":
-		bound := total
-		if cursor != nil {
-			bound = min(max(cursor.Sequence-1, 0), total)
-		}
-		start = max(bound-limit, 0)
-		end = bound
-		hasOlder = start > 0
-		hasNewer = cursor != nil && end < total
-	case "after":
-		bound := 0
-		if cursor != nil {
-			bound = min(max(cursor.Sequence, 0), total)
-		}
-		start = bound
-		end = min(start+limit, total)
-		hasOlder = start > 0
-		hasNewer = end < total
-	default:
-		direction = "tail"
-		start = max(total-limit, 0)
-		end = total
-		hasOlder = start > 0
-	}
-	items := make([]any, 0, end-start)
-	for i := start; i < end; i++ {
-		items = append(items, journalWireItem(rec, rec.Items[i], i+1))
-	}
-	var oldest, newest any
-	if len(items) > 0 {
-		oldest = journalCursor{Epoch: rec.Epoch, Sequence: start + 1}
-		newest = journalCursor{Epoch: rec.Epoch, Sequence: end}
-	}
-	// An empty page keeps the request cursor; otherwise the next same-direction
-	// request continues from the oldest returned row.
-	nextCursor := journalCursor{Epoch: rec.Epoch, Sequence: start + 1}
-	if len(items) == 0 && cursor != nil {
-		nextCursor = *cursor
-	}
-	return map[string]any{
-		"sessionId":      rec.SessionID,
-		"epoch":          rec.Epoch,
-		"fence":          rec.Fence,
-		"direction":      direction,
-		"items":          items,
-		"removedItemIds": []string{},
-		"submissions":    []any{},
-		"window": map[string]any{
-			"oldest":     oldest,
-			"newest":     newest,
-			"nextCursor": nextCursor,
-		},
-		"liveCursor": journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence},
-		"hasOlder":   hasOlder,
-		"hasNewer":   hasNewer,
-	}
-}
-
-func (m *agentSessionManager) snapshotEventLocked(rec *persistedAgentSession) map[string]any {
-	items := make([]*agentRenderItem, 0, len(rec.Items))
-	for _, it := range rec.Items {
-		cp := *it
-		items = append(items, &cp)
-	}
-	// The chat-open window bounds the journal rows a phone must project;
-	// older rows page in through `agentSession.history` on scroll.
-	page := agentSessionHistoryPageLocked(rec, "tail", nil, journalHistoryInitialLimit)
-	return map[string]any{
-		"type":      "snapshot",
-		"sessionId": rec.SessionID,
-		"fence":     rec.Fence,
-		"status":    rec.Status,
-		"items":     items,
-		"page":      page,
-	}
-}
-
-func (m *agentSessionManager) broadcastSessionEvent(sessionID string, event map[string]any) {
-	type target struct {
-		conn  *paired.Connection
-		reqID string
-	}
-	var targets []target
-	m.mu.Lock()
-	for conn, subs := range m.sessionSubs {
-		for _, sub := range subs {
-			if sub.sessionID == sessionID {
-				targets = append(targets, target{conn: conn, reqID: sub.reqID})
-			}
-		}
-	}
-	m.mu.Unlock()
-	if len(targets) == 0 {
-		return
-	}
-	raw, _ := json.Marshal(event)
-	for _, t := range targets {
-		env, _ := json.Marshal(orcarpc.Response{
-			ID:        t.reqID,
-			OK:        true,
-			Streaming: true,
-			Result:    raw,
-			Meta:      &orcarpc.EnvelopeMeta{RuntimeID: m.server.id},
-		})
-		_ = t.conn.SendText(t.conn.Context(), env)
-	}
-}
-
 func (m *agentSessionManager) broadcastStatusUpdate(sessionID string) {
 	type target struct {
 		conn  *paired.Connection
@@ -1387,7 +1113,7 @@ func (m *agentSessionManager) broadcastStatusUpdate(sessionID string) {
 			"type": "status",
 			"session": map[string]any{
 				"sessionId":  rec.SessionID,
-				"worktreeId": rec.WorktreeID,
+				"worktreeId": rec.threadWorkspaceID(),
 				"agent":      rec.Agent,
 				"title":      rec.Title,
 				"status":     rec.Status,
@@ -1484,7 +1210,10 @@ func (m *agentSessionManager) handleStreamingRPC(ctx context.Context, c *paired.
 			return true, c.SendText(ctx, b)
 		}
 		var p struct {
-			SessionID string `json:"sessionId"`
+			SessionID    string `json:"sessionId"`
+			Capabilities struct {
+				TextAppend int `json:"textAppend"`
+			} `json:"capabilities"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil || p.SessionID == "" {
 			b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: false, Error: rpcError("invalid_argument", "sessionId is required"), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
@@ -1498,18 +1227,36 @@ func (m *agentSessionManager) handleStreamingRPC(ctx context.Context, c *paired.
 			return true, c.SendText(ctx, b)
 		}
 		first := m.sessionSubs[c] == nil
-		m.sessionSubs[c] = append(m.sessionSubs[c], &sessionStreamSub{conn: c, reqID: req.ID, sessionID: p.SessionID})
+		// The snapshot is queued under the lock, ahead of any batch built after it.
+		send := func(payload []byte) error { return c.SendText(c.Context(), payload) }
+		sub := newSessionStreamSub(send, req.ID, p.SessionID, p.Capabilities.TextAppend == 1)
+		m.sessionSubs[c] = append(m.sessionSubs[c], sub)
 		snap := m.snapshotEventLocked(rec)
+		sub.openWith(rec, snap["page"].(map[string]any))
+		sub.enqueue(m.streamEnvelope(req.ID, snap))
 		m.mu.Unlock()
 		if first {
 			context.AfterFunc(c.Context(), func() {
 				m.mu.Lock()
-				delete(m.sessionSubs, c)
+				m.removeStreamsLocked(c, "", "")
 				m.mu.Unlock()
 			})
 		}
-		rawSnap, _ := json.Marshal(snap)
-		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Streaming: true, Result: rawSnap, Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
+		return true, nil
+	case "agentSession.unsubscribe":
+		var p struct {
+			SessionID string `json:"sessionId"`
+			// SubscriptionID is the id of the request that opened the one
+			// stream to end; without it all of the chat's streams end.
+			SubscriptionID string `json:"subscriptionId"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		if p.SessionID != "" {
+			m.mu.Lock()
+			m.removeStreamsLocked(c, p.SessionID, p.SubscriptionID)
+			m.mu.Unlock()
+		}
+		b, _ := json.Marshal(orcarpc.Response{ID: req.ID, OK: true, Result: json.RawMessage(`{"unsubscribed":true}`), Meta: &orcarpc.EnvelopeMeta{RuntimeID: m.server.id}})
 		return true, c.SendText(ctx, b)
 	case "agentSession.subscribeTurnCompletions":
 		if rpcErr := authorizeCallerForMethod(&principal, req.Method); rpcErr != nil {
@@ -1535,6 +1282,57 @@ func mutationRefusal(code, msg string, extra map[string]any) map[string]any {
 		"ok":      false,
 		"refusal": ref,
 	}
+}
+
+// terminalConversation is an agent conversation a terminal hands to a chat.
+type terminalConversation struct {
+	spec              *chatAgent
+	providerSessionID string
+	title             string
+	worktreeID        string
+}
+
+// resolveTerminalConversation finds the conversation the agent in a terminal
+// last reported through its hooks, or the refusal saying why a chat cannot take it.
+func (m *agentSessionManager) resolveTerminalConversation(ctx context.Context, handle string) (*terminalConversation, map[string]any, *orcarpc.RPCError) {
+	s := m.server
+	if !isSafeTerminalHandle(handle) || s == nil || s.terminal == nil {
+		return nil, nil, rpcError("terminal_not_found", "Terminal not found")
+	}
+	rec, rpcErr := s.terminal.lookupLiveRecord(ctx, handle)
+	if rpcErr != nil {
+		// An agent that quit with its terminal still left a conversation to resume.
+		var saved bool
+		if rec, saved = s.terminal.loadDiskRecord(handle); !saved {
+			return nil, nil, rpcErr
+		}
+	}
+	agent := normalizeAgentSlug(firstNonempty(rec.AgentIdentity, rec.LaunchAgent))
+	spec := chatAgentFor(agent)
+	if spec == nil {
+		return nil, mutationRefusal("structured_agent_session_unsupported", "This terminal's agent can't continue in chat.", map[string]any{
+			"createAttemptRefusedBeforeCommit": true,
+		}), nil
+	}
+	providerSessionID := s.agentHooks.LookupLastSessionID(handle, agent)
+	if providerSessionID == "" {
+		return nil, mutationRefusal("agent_session_identity_required", spec.label+" hasn't saved this conversation yet. Try again after it replies.", map[string]any{
+			"createAttemptRefusedBeforeCommit": true,
+		}), nil
+	}
+	title := rec.CustomTitle
+	if title == "" {
+		title = s.agentHooks.LocalTitles(ctx)[handle]
+	}
+	if title == "" && rec.Title != "Terminal" {
+		title = rec.Title
+	}
+	return &terminalConversation{
+		spec:              spec,
+		providerSessionID: providerSessionID,
+		title:             strings.TrimSpace(title),
+		worktreeID:        rec.WorktreeID,
+	}, nil, nil
 }
 
 func mutationSuccess(replayed bool, fence int, cur journalCursor, value any) map[string]any {
@@ -1622,6 +1420,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		m.mu.Unlock()
 		return map[string]any{"sessions": summaries}, nil, true
 
+	case "agentSession.reveal":
+		return m.revealSession(ctx, req.Params)
+
 	case "agentSession.sleepWorkspace":
 		var p struct {
 			WorkspaceID string `json:"workspaceId"`
@@ -1637,6 +1438,8 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		return result, err, true
 
 	case "agentSession.unsubscribe":
+		// Streams end with their connection here; a stream's own request is
+		// answered where the connection is known.
 		return map[string]any{"unsubscribed": true}, nil, true
 
 	case "agentSession.toolCaller":
@@ -1654,19 +1457,16 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 
 	case "agentSession.modelCatalog":
 		var p struct {
-			Agent string `json:"agent"`
+			Agent          string `json:"agent"`
+			WaitForListing bool   `json:"waitForListing"`
+			Relist         bool   `json:"relist"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
-		agent := firstNonempty(p.Agent, "claude")
-		models := defaultModelsForAgent(agent)
-		return map[string]any{
-			"origin":    "probe",
-			"models":    models,
-			"fetchedAt": now,
-			"fastModeSupport": map[string]any{
-				"supported": agent == "claude",
-			},
-		}, nil, true
+		spec := chatAgentFor(firstNonempty(p.Agent, "claude"))
+		if spec == nil {
+			return map[string]any{"origin": "unknown", "models": []any{}}, nil, true
+		}
+		return m.modelCatalogResult(spec, p.WaitForListing, p.Relist), nil, true
 
 	case "agentSession.options":
 		var p struct {
@@ -1675,22 +1475,8 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		if json.Unmarshal(req.Params, &p) != nil || p.SessionID == "" {
 			return nil, rpcError("invalid_argument", "sessionId is required"), true
 		}
-		m.mu.Lock()
-		rec := m.sessions[p.SessionID]
-		if rec == nil {
-			m.mu.Unlock()
-			return nil, rpcError("not_found", "Session not found"), true
-		}
-		opts := make(map[string]string, len(rec.Options))
-		for k, v := range rec.Options {
-			opts[k] = v
-		}
-		ag := rec.Agent
-		m.mu.Unlock()
-		return map[string]any{
-			"current": opts,
-			"models":  defaultModelsForAgent(ag),
-		}, nil, true
+		out, rpcErr := m.sessionOptionsResult(p.SessionID)
+		return out, rpcErr, true
 
 	case "agentSession.history":
 		var p struct {
@@ -1727,11 +1513,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("not_found", "Session not found"), true
 		}
-		legacyItems := make([]*agentRenderItem, 0, len(rec.Items))
-		for _, it := range rec.Items {
-			cp := *it
-			legacyItems = append(legacyItems, &cp)
-		}
+		stored := storedItemsLocked(rec)
 		// An out-of-epoch cursor cannot page this journal; answer with Orca's reset
 		// shape so a phone reloads from the current tail page.
 		if p.Cursor != nil && p.Cursor.Epoch != "" && p.Cursor.Epoch != rec.Epoch {
@@ -1742,7 +1524,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		}
 		page := agentSessionHistoryPageLocked(rec, p.Direction, p.Cursor, p.Limit)
 		m.mu.Unlock()
-		return map[string]any{"ok": true, "page": page, "items": legacyItems}, nil, true
+		return map[string]any{"ok": true, "page": page, "items": stored}, nil, true
 
 	case "agentSession.item":
 		var p struct {
@@ -1752,17 +1534,13 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		if json.Unmarshal(req.Params, &p) != nil || p.SessionID == "" || p.ItemID == "" {
 			return nil, rpcError("invalid_argument", "sessionId and itemId are required"), true
 		}
+		// The whole row, where a page carried only the head of its output.
+		var found any
 		m.mu.Lock()
-		rec := m.sessions[p.SessionID]
-		var found *agentRenderItem
-		if rec != nil {
-			for _, it := range rec.Items {
+		if rec := m.sessions[p.SessionID]; rec != nil {
+			for i, it := range rec.Items {
 				if it.ID == p.ItemID {
-					cp := *it
-					if full, hasFull := rec.DetailByItemID[p.ItemID]; hasFull {
-						cp.ToolOutput = full
-					}
-					found = &cp
+					found = journalWireItem(rec, it, i+1, true)
 					break
 				}
 			}
@@ -1783,6 +1561,10 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 				ClientMessageID string          `json:"clientMessageId"`
 				Body            json.RawMessage `json:"body"`
 			} `json:"firstMessage"`
+			// ResumeFrom continues the conversation an agent holds in a terminal.
+			ResumeFrom *struct {
+				Terminal string `json:"terminal"`
+			} `json:"resumeFrom"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid agentSession.create parameters"), true
@@ -1800,7 +1582,26 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			return nil, rpcError("invalid_argument", "Invalid sessionId format"), true
 		}
 		agent := strings.ToLower(firstNonempty(p.Agent, p.Provider, "claude"))
-		if agent != "claude" && agent != "codex" {
+		spec := chatAgentFor(agent)
+		var resume *terminalConversation
+		if p.ResumeFrom != nil {
+			conv, refusal, rpcErr := m.resolveTerminalConversation(ctx, strings.TrimSpace(p.ResumeFrom.Terminal))
+			if rpcErr != nil {
+				return nil, rpcErr, true
+			}
+			if refusal != nil {
+				return refusal, nil, true
+			}
+			// The terminal decides whose conversation this is, not the caller.
+			resume, spec, agent = conv, conv.spec, conv.spec.id
+			if strings.TrimSpace(p.Worktree) == "" {
+				p.Worktree = conv.worktreeID
+			}
+			if strings.TrimSpace(p.Title) == "" {
+				p.Title = conv.title
+			}
+		}
+		if spec == nil {
 			return mutationRefusal("structured_agent_session_unsupported", "Unsupported structured agent: "+agent, map[string]any{
 				"createAttemptRefusedBeforeCommit": true,
 			}), nil, true
@@ -1829,18 +1630,40 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			}
 			return refusal, nil, true
 		}
+		if existing == nil && resume != nil {
+			// Two chats resuming one conversation would write over each other.
+			for _, other := range m.sessions {
+				if other.Agent == agent && other.ProviderSessionID == resume.providerSessionID {
+					m.mu.Unlock()
+					return mutationRefusal("agent_session_conflict", "Another chat is already holding this conversation.", map[string]any{
+						"createAttemptRefusedBeforeCommit": true,
+					}), nil, true
+				}
+			}
+		}
 		if existing == nil {
 			epID, _ := orcad.NewUUIDv4()
 			opts := make(map[string]string, len(p.Options))
 			for k, v := range p.Options {
-				opts[k] = v
+				if v != "" {
+					opts[k] = v
+				}
+			}
+			titleFrom := ""
+			if strings.TrimSpace(p.Title) != "" {
+				titleFrom = "user"
+				if resume != nil {
+					titleFrom = "terminal"
+				}
 			}
 			existing = &persistedAgentSession{
+				Schema:         sessionSchema,
 				SessionID:      sid,
 				WorktreeID:     wtID,
 				WorktreePath:   wtPath,
 				Agent:          agent,
-				Title:          firstNonempty(p.Title, strings.ToUpper(agent[:1])+agent[1:]),
+				Title:          firstNonempty(strings.TrimSpace(p.Title), spec.label),
+				TitleFrom:      titleFrom,
 				Status:         "idle",
 				Fence:          1,
 				Epoch:          "ep_" + epID[:12],
@@ -1854,10 +1677,16 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 				UpdatedAt:      now,
 			}
 			m.sessions[sid] = existing
+			if resume != nil {
+				existing.ProviderSessionID = resume.providerSessionID
+				m.noteChatLocked(existing, "", "Continued from the terminal. Earlier messages stay in "+spec.label+"'s own history.")
+			}
 		}
 		cur := journalCursor{Epoch: existing.Epoch, Sequence: existing.Sequence}
 		val := map[string]any{
 			"sessionId":                   sid,
+			"agent":                       existing.Agent,
+			"title":                       existing.Title,
 			"fence":                       existing.Fence,
 			"page":                        agentSessionHistoryPageLocked(existing, "tail", nil, 0),
 			"unconfirmedClientMessageIds": []string{},
@@ -1870,7 +1699,19 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 
 		m.broadcastStatusUpdate(sid)
 		if p.FirstMessage != nil && len(p.FirstMessage.Body) > 0 {
-			_, _ = m.submitTurn(ctx, sid, p.FirstMessage.Body, "")
+			if _, rpcErr := m.submitTurn(ctx, sid, p.FirstMessage.Body, p.FirstMessage.ClientMessageID); rpcErr != nil {
+				// The chat exists; say in it why its opening message did not
+				// run, and keep what the user wrote within reach.
+				why := rpcErr.Message
+				if text, _ := extractSendBodyTextAndPaths(p.FirstMessage.Body); strings.TrimSpace(text) != "" {
+					why += "\n\nNot sent: " + strings.TrimSpace(text)
+				}
+				m.mu.Lock()
+				if rec := m.sessions[sid]; rec != nil {
+					m.noteChatLocked(rec, "error", why)
+				}
+				m.mu.Unlock()
+			}
 		}
 		return out, nil, true
 
@@ -1882,7 +1723,8 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			Text            string                               `json:"text"`
 			Prompt          string                               `json:"prompt"`
 			ClientMessageID string                               `json:"clientMessageId"`
-			Delivery        string                               `json:"delivery"`
+			Options         map[string]string                    `json:"options"`
+			Selection       map[string]string                    `json:"selection"`
 			Message         *struct {
 				ClientMessageID string          `json:"clientMessageId"`
 				Body            json.RawMessage `json:"body"`
@@ -1918,7 +1760,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			return refusal, nil, true
 		}
 		text, paths := extractSendBodyTextAndPaths(bodyRaw)
-		if err := rejectClaudeResetPrompt(rec.Agent, text); err != nil {
+		if err := rejectClaudeResetPrompt(nextTurnAgent(rec), text); err != nil {
 			m.mu.Unlock()
 			return nil, err, true
 		}
@@ -1935,12 +1777,26 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("bot_chat_closed", "This bot chat is closed; it is kept as history only."), true
 		}
-		if (rec.Status == "running" || rec.AwaitingTurnEnd) && p.Delivery == "queue-if-active" {
+		// The picks a message carries apply from its turn on.
+		picks := make(map[string]string, len(p.Options)+len(p.Selection))
+		for _, sent := range []map[string]string{p.Options, p.Selection} {
+			for key, value := range sent {
+				if rec.Bot != nil && !validBotOption(key, value) {
+					m.mu.Unlock()
+					return nil, rpcError("bot_option_not_allowed", "Unsupported bot option"), true
+				}
+				picks[key] = value
+			}
+		}
+		// A message sent while the agent works waits for the turn to end:
+		// these agents take no message into a running turn here.
+		if rec.Status == "running" || rec.AwaitingTurnEnd || rec.queuedDispatches > 0 {
 			rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
 				MessageID: msgID,
 				Text:      text,
 				Paths:     paths,
 				State:     "waiting",
+				Options:   picks,
 			})
 			rec.Sequence++
 			rec.UpdatedAt = now
@@ -1954,9 +1810,14 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 				},
 			}
 			recordReceiptLocked(rec, p.Envelope, callerKey, val)
+			m.markQueueDirtyLocked(rec.SessionID)
+			m.publishLocked(rec.SessionID)
 			m.saveSessionLocked(rec)
 			m.mu.Unlock()
 			return mutationSuccess(false, rec.Fence, cur, val), nil, true
+		}
+		for key, value := range picks {
+			setSessionOption(rec, key, value)
 		}
 		m.mu.Unlock()
 
@@ -1966,6 +1827,10 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		}
 		m.mu.Lock()
 		rec = m.sessions[p.Envelope.SessionID]
+		if rec == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found"), true
+		}
 		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
 		recordReceiptLocked(rec, p.Envelope, callerKey, val)
 		m.saveSessionLocked(rec)
@@ -1976,9 +1841,17 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 	case "agentSession.cancel":
 		var p struct {
 			Envelope orcarpc.AgentSessionMutationEnvelope `json:"envelope"`
+			// Prompt dismisses one open approval or question, leaving the turn running.
+			Prompt *struct {
+				ItemID           string `json:"itemId"`
+				ExpectedRevision int    `json:"expectedRevision"`
+			} `json:"prompt"`
 		}
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid cancel parameters"), true
+		}
+		if p.Prompt != nil && p.Prompt.ItemID != "" {
+			return m.resolvePromptResponse(ctx, p.Envelope, callerKey, p.Prompt.ItemID, p.Prompt.ExpectedRevision, "", nil, true)
 		}
 		m.mu.Lock()
 		rec := m.sessions[p.Envelope.SessionID]
@@ -1993,53 +1866,57 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			}
 			return refusal, nil, true
 		}
-		agent := rec.Agent
-		turnID := rec.ActiveTurnID
-		threadID := rec.CodexThreadID
-		codexTurnID := rec.CodexTurnID
-		rec.Status = "idle"
-		rec.AwaitingTurnEnd = false
-		rec.QueuedMessages = nil
-		markUnresolvedPromptsCancelledLocked(rec)
-		for _, it := range rec.Items {
-			it.Streaming = false
+		m.mu.Unlock()
+
+		turnID, cancelled := m.cancelTurn(ctx, p.Envelope.SessionID)
+		m.mu.Lock()
+		if m.sessions[p.Envelope.SessionID] != rec {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found"), true
 		}
-		if turnID != "" {
-			recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
-				TurnID:     turnID,
-				Status:     "cancelled",
-				Error:      "Cancelled",
-				ReplyText:  latestAssistantTurnTextLocked(rec, turnID),
-				FinishedAt: now,
-			})
-		}
-		rec.Sequence++
-		rec.UpdatedAt = now
 		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
-		val := map[string]any{"turnId": turnID, "cancelled": true}
+		val := map[string]any{"turnId": turnID, "cancelled": cancelled}
 		recordReceiptLocked(rec, p.Envelope, callerKey, val)
 		m.saveSessionLocked(rec)
 		fence := rec.Fence
 		m.mu.Unlock()
+		return mutationSuccess(false, fence, cur, val), nil, true
 
-		relayDir := filepath.Join(m.relayRoot, p.Envelope.SessionID)
-		if filepath.Dir(relayDir) == m.relayRoot {
-			if agent == "claude" {
-				ctrl, _ := json.Marshal(map[string]any{
-					"type":       "control_request",
-					"request_id": "int_" + hexHexRandom(6),
-					"request":    map[string]any{"subtype": "interrupt"},
-				})
-				_ = sendRelayStdinOrKill(ctx, relayDir, string(ctrl), false)
-			} else if agent == "omp" {
-				_ = sendRelayStdinOrKill(ctx, relayDir, `{"type":"abort"}`, false)
-			} else if codexTurnID != "" {
-				interruptCodexTurn(ctx, relayDir, threadID, codexTurnID)
+	case "agentSession.queuedMessageDelete":
+		var p struct {
+			Envelope  orcarpc.AgentSessionMutationEnvelope `json:"envelope"`
+			MessageID string                               `json:"messageId"`
+		}
+		if json.Unmarshal(req.Params, &p) != nil || p.MessageID == "" {
+			return nil, rpcError("invalid_argument", "messageId is required"), true
+		}
+		m.mu.Lock()
+		rec := m.sessions[p.Envelope.SessionID]
+		if rec == nil {
+			m.mu.Unlock()
+			return nil, rpcError("not_found", "Session not found"), true
+		}
+		val := map[string]any{"deleted": false, "messageId": p.MessageID, "disposition": "missing"}
+		for i, q := range rec.QueuedMessages {
+			if q.MessageID == p.MessageID {
+				rec.QueuedMessages = append(rec.QueuedMessages[:i], rec.QueuedMessages[i+1:]...)
+				val = map[string]any{"deleted": true, "messageId": p.MessageID}
+				rec.Sequence++
+				rec.UpdatedAt = now
+				m.markQueueDirtyLocked(rec.SessionID)
+				m.publishLocked(rec.SessionID)
+				m.saveSessionLocked(rec)
+				break
 			}
 		}
-		m.broadcastSessionEvent(p.Envelope.SessionID, map[string]any{"type": "end", "sessionId": p.Envelope.SessionID, "fence": fence})
-		m.broadcastStatusUpdate(p.Envelope.SessionID)
+		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
+		fence := rec.Fence
+		m.mu.Unlock()
 		return mutationSuccess(false, fence, cur, val), nil, true
+
+	case "agentSession.setTargetSelection":
+		out, rpcErr := m.setTargetSelection(req.Params, callerKey)
+		return out, rpcErr, true
 
 	case "agentSession.setOption":
 		var p struct {
@@ -2071,7 +1948,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			m.mu.Unlock()
 			return nil, rpcError("bot_option_not_allowed", "Bot chats take only model, effort (low, medium, high, xhigh) and an allowed permission mode"), true
 		}
-		rec.Options[p.Key] = p.Value
+		// The pick takes effect with the next turn, when the driver compares
+		// it with what its process runs under.
+		setSessionOption(rec, p.Key, p.Value)
 		rec.Sequence++
 		rec.UpdatedAt = now
 		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
@@ -2099,7 +1978,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		if itemID == "" || optID == "" {
 			return nil, rpcError("invalid_argument", "itemId and optionId are required"), true
 		}
-		return m.resolvePromptResponse(ctx, p.Envelope, callerKey, itemID, p.ExpectedRevision, optID, nil)
+		return m.resolvePromptResponse(ctx, p.Envelope, callerKey, itemID, p.ExpectedRevision, optID, nil, false)
 
 	case "agentSession.respondToQuestion":
 		var p struct {
@@ -2128,7 +2007,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 				}
 			}
 		}
-		return m.resolvePromptResponse(ctx, p.Envelope, callerKey, itemID, p.ExpectedRevision, p.OptionID, answers)
+		return m.resolvePromptResponse(ctx, p.Envelope, callerKey, itemID, p.ExpectedRevision, p.OptionID, answers, false)
 
 	case "agentSession.rewind":
 		var p struct {
@@ -2209,6 +2088,10 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			out["forkedSessionId"] = forkSID
 			return out, nil, true
 		}
+		if rec.AwaitingTurnEnd {
+			m.mu.Unlock()
+			return mutationRefusal("agent_session_conflict", "Stop the running turn before rewinding", nil), nil, true
+		}
 		rec.Items = rec.Items[:cutIdx]
 		epID, _ := orcad.NewUUIDv4()
 		rec.Epoch = "ep_" + epID[:12]
@@ -2217,21 +2100,12 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		rec.Status = "idle"
 		rec.UpdatedAt = now
 		cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
-		snap := m.snapshotEventLocked(rec)
-		val := map[string]any{"epoch": rec.Epoch, "fence": rec.Fence, "page": snap["page"]}
+		val := map[string]any{"epoch": rec.Epoch, "fence": rec.Fence, "page": agentSessionHistoryPageLocked(rec, "tail", nil, journalHistoryInitialLimit)}
 		recordReceiptLocked(rec, p.Envelope, callerKey, val)
 		m.saveSessionLocked(rec)
+		m.resetStreamsLocked(rec, "epoch_changed")
 		fence := rec.Fence
 		m.mu.Unlock()
-
-		m.broadcastSessionEvent(p.Envelope.SessionID, map[string]any{
-			"type":      "reset",
-			"sessionId": p.Envelope.SessionID,
-			"reset":     "rewind",
-			"fence":     fence,
-			"items":     snap["items"],
-			"page":      snap["page"],
-		})
 		return mutationSuccess(false, fence, cur, val), nil, true
 
 	case "agentSession.rename":
@@ -2249,6 +2123,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 			return nil, rpcError("not_found", "Session not found"), true
 		}
 		rec.Title = strings.TrimSpace(p.Title)
+		rec.TitleFrom = "user"
 		rec.UpdatedAt = now
 		m.saveSessionLocked(rec)
 		m.mu.Unlock()
@@ -2257,1029 +2132,6 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 	}
 
 	return nil, nil, false
-}
-
-func (m *agentSessionManager) resolvePromptResponse(
-	ctx context.Context,
-	env orcarpc.AgentSessionMutationEnvelope,
-	callerKey string,
-	itemID string,
-	expectedRev int,
-	optionID string,
-	answers []orcarpc.QuestionAnswer,
-) (any, *orcarpc.RPCError, bool) {
-	m.mu.Lock()
-	rec := m.sessions[env.SessionID]
-	if rec == nil {
-		m.mu.Unlock()
-		return nil, rpcError("not_found", "Session not found"), true
-	}
-	if replay, refusal, ok := m.checkEnvelopeAndReplayLocked(rec, env, callerKey, false); !ok {
-		m.mu.Unlock()
-		if replay != nil {
-			return replay, nil, true
-		}
-		return refusal, nil, true
-	}
-	prompt := rec.PendingPrompts[itemID]
-	if prompt == nil {
-		// Look up by requestId fallback if UI sent item.RequestID!
-		for _, cand := range rec.PendingPrompts {
-			if cand.RequestID == itemID {
-				prompt = cand
-				itemID = cand.ItemID
-				break
-			}
-		}
-	}
-	if prompt == nil {
-		m.mu.Unlock()
-		return mutationRefusal("agent_session_operation_invalid", "Prompt item not found: "+itemID, nil), nil, true
-	}
-	if prompt.Resolved {
-		m.mu.Unlock()
-		return mutationRefusal("agent_session_already_resolved", "Prompt was already resolved", nil), nil, true
-	}
-	if expectedRev > 0 && expectedRev != prompt.Revision {
-		m.mu.Unlock()
-		return mutationRefusal("agent_session_item_revision_stale", "Prompt revision mismatch", nil), nil, true
-	}
-
-	if prompt.Provider == "omp" && !ompOptionAllowed(optionID) {
-		// An approval is answered with one of its options; anything else is not an approval.
-		m.mu.Unlock()
-		return mutationRefusal("agent_session_operation_invalid", "Answer an approval with allow, allowForSession or deny", nil), nil, true
-	}
-	prompt.Resolved = true
-	prompt.Revision++
-	resolution := optionID
-	if resolution == "" && len(answers) > 0 {
-		if len(answers[0].OptionIDs) > 0 {
-			resolution = strings.Join(answers[0].OptionIDs, ",")
-		} else {
-			resolution = answers[0].Other
-		}
-	}
-	var updatedItem *agentRenderItem
-	for _, it := range rec.Items {
-		if it.ID == itemID {
-			it.Revision = prompt.Revision
-			it.Resolution = resolution
-			cp := *it
-			updatedItem = &cp
-			break
-		}
-	}
-	rec.Sequence++
-	rec.UpdatedAt = time.Now().UnixMilli()
-	cur := journalCursor{Epoch: rec.Epoch, Sequence: rec.Sequence}
-	val := map[string]any{"itemId": itemID, "revision": prompt.Revision, "resolution": resolution}
-	recordReceiptLocked(rec, env, callerKey, val)
-	promptCopy := *prompt
-	m.saveSessionLocked(rec)
-	fence := rec.Fence
-	m.mu.Unlock()
-
-	// Relay response to the live provider child!
-	relayDir := filepath.Join(m.relayRoot, env.SessionID)
-	if promptCopy.Provider == "omp" {
-		labels := map[string]string{}
-		if raw, ok := promptCopy.OriginalInput["labels"].(map[string]any); ok {
-			for k, v := range raw {
-				labels[k] = fmt.Sprint(v)
-			}
-		}
-		_ = sendRelayStdinOrKill(ctx, relayDir, ompPromptResolution(promptCopy.RequestID, labels, optionID), false)
-	} else if promptCopy.Provider == "claude" {
-		var innerResp map[string]any
-		lowerOpt := strings.ToLower(optionID)
-		if promptCopy.Kind == "question" {
-			ansMap := make(map[string]string)
-			for _, a := range answers {
-				valStr := a.Other
-				if len(a.OptionIDs) > 0 {
-					valStr = strings.Join(a.OptionIDs, ", ")
-				}
-				ansMap[a.QuestionID] = valStr
-			}
-			if len(ansMap) == 0 && optionID != "" {
-				ansMap["answer"] = optionID
-			}
-			upd := make(map[string]any, len(promptCopy.OriginalInput)+1)
-			for k, v := range promptCopy.OriginalInput {
-				upd[k] = v
-			}
-			upd["answers"] = ansMap
-			innerResp = map[string]any{
-				"behavior":     "allow",
-				"updatedInput": upd,
-				"toolUseID":    promptCopy.ToolUseID,
-			}
-		} else if lowerOpt == "deny" || lowerOpt == "decline" || lowerOpt == "cancel" {
-			innerResp = map[string]any{
-				"behavior":  "deny",
-				"message":   "User denied this action.",
-				"toolUseID": promptCopy.ToolUseID,
-			}
-		} else {
-			upd := promptCopy.OriginalInput
-			if upd == nil {
-				upd = map[string]any{}
-			}
-			innerResp = map[string]any{
-				"behavior":     "allow",
-				"updatedInput": upd,
-				"toolUseID":    promptCopy.ToolUseID,
-			}
-		}
-		frame, _ := json.Marshal(map[string]any{
-			"type": "control_response",
-			"response": map[string]any{
-				"subtype":    "success",
-				"request_id": promptCopy.RequestID,
-				"response":   innerResp,
-			},
-		})
-		_ = sendRelayStdinOrKill(ctx, relayDir, string(frame), false)
-	} else {
-		var resultObj map[string]any
-		if promptCopy.Kind == "question" {
-			ansObj := make(map[string]any)
-			for _, a := range answers {
-				vals := a.OptionIDs
-				if a.Other != "" {
-					vals = append(vals, a.Other)
-				}
-				ansObj[a.QuestionID] = map[string]any{"answers": vals}
-			}
-			resultObj = map[string]any{"answers": ansObj}
-		} else {
-			dec := "accept"
-			switch strings.ToLower(optionID) {
-			case "allowforsession", "acceptforsession":
-				dec = "acceptForSession"
-			case "deny", "decline":
-				dec = "decline"
-			case "cancel":
-				dec = "cancel"
-			}
-			resultObj = map[string]any{"decision": dec}
-		}
-		rpcID := any(promptCopy.RequestID)
-		if len(promptCopy.CodexRPCID) > 0 {
-			_ = json.Unmarshal(promptCopy.CodexRPCID, &rpcID)
-		}
-		frame, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      rpcID,
-			"result":  resultObj,
-		})
-		_ = sendRelayStdinOrKill(ctx, relayDir, string(frame), false)
-	}
-
-	if updatedItem != nil {
-		m.broadcastSessionEvent(env.SessionID, map[string]any{
-			"type":      "item",
-			"sessionId": env.SessionID,
-			"fence":     fence,
-			"item":      updatedItem,
-		})
-	}
-	return mutationSuccess(false, fence, cur, val), nil, true
-}
-
-// Reset commands switch Claude's provider session ID mid-stream, invalidating the active turn.
-func rejectClaudeResetPrompt(agent, text string) *orcarpc.RPCError {
-	if agent != "claude" {
-		return nil
-	}
-	command := strings.TrimSpace(text)
-	if i := strings.IndexFunc(command, unicode.IsSpace); i >= 0 {
-		command = command[:i]
-	}
-	switch command {
-	case "/clear", "/reset", "/new":
-		return rpcError("invalid_argument", "Claude chat reset commands are not available as message prompts; start a new chat instead")
-	}
-	return nil
-}
-
-func (m *agentSessionManager) submitTurn(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string) (map[string]any, *orcarpc.RPCError) {
-	if !isValidSafeIdentifier(sessionID) {
-		return nil, rpcError("invalid_argument", "Invalid sessionId")
-	}
-	turnMu := m.sessionTurnMutex(sessionID)
-	turnMu.Lock()
-	defer turnMu.Unlock()
-	return m.submitTurnHeld(ctx, sessionID, rawBody, msgID)
-}
-
-// submitTurnHeld is submitTurn for a caller that already holds the session's turn mutex (bot mail
-// delivery checks the session and submits in one critical section).
-func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string) (map[string]any, *orcarpc.RPCError) {
-	// A session whose folder is Orca's (an imported Orca bot chat) is history only: GOrca never
-	// starts an agent there.
-	m.mu.Lock()
-	var importedPath, importedWtID string
-	var importedAddDirs []string
-	if r := m.sessions[sessionID]; r != nil {
-		importedPath, importedWtID, importedAddDirs = r.WorktreePath, r.WorktreeID, slices.Clone(r.AddDirs)
-	}
-	m.mu.Unlock()
-	if m.server != nil && m.server.sessionFolderIsOrcas(importedPath, importedWtID, importedAddDirs) {
-		return nil, rpcError("session_read_only_imported", "This chat came from Orca and its folder belongs to Orca; GOrca keeps it as history only.")
-	}
-	// A bot chat's turn carries Orca's preface (preamble, rules update, first-run rules) ahead of
-	// the person's words; the timeline shows only their words.
-	var botPreface botTurnPreface
-	if m.server != nil {
-		botPreface = m.server.botPrefaceForSession(ctx, m, sessionID)
-	}
-
-	text, paths := extractSendBodyTextAndPaths(rawBody)
-	if msgID == "" {
-		u, _ := orcad.NewUUIDv4()
-		msgID = "msg_" + u[:12]
-	}
-
-	m.mu.Lock()
-	rec := m.sessions[sessionID]
-	if rec == nil {
-		m.mu.Unlock()
-		return nil, rpcError("not_found", "Session not found")
-	}
-	if err := rejectClaudeResetPrompt(rec.Agent, text); err != nil {
-		m.mu.Unlock()
-		return nil, err
-	}
-	if rec.Bot != nil && len(botTurnMail(ctx)) > 0 && !botTurnMailExempt(ctx) && len(recentBotMailTurns(rec.Bot.MailTurnTimes, time.Now())) >= botMailTurnsPerHour {
-		// A queued mail turn reaching the loop cap waits like any other mail (checked under the turn mutex).
-		m.mu.Unlock()
-		return nil, rpcError("bot_mail_turns_capped", "This chat ran too many mail turns in the last hour without a person")
-	}
-	if rec.Bot != nil && botPreface.unavailable {
-		m.mu.Unlock()
-		return nil, rpcError("bot_unavailable", "The bot's record could not be read; try again.")
-	}
-	if rec.Bot != nil && (rec.Bot.Retired || botPreface.botGone) {
-		m.mu.Unlock()
-		return nil, rpcError("bot_chat_closed", "This bot chat is closed (replaced by a new Home Chat, or its bot was deleted); it is kept as history only.")
-	}
-	if rec.Bot != nil && rec.Bot.Stopping {
-		// A quiet background turn's relay is stopping: this turn waits for it in the queue.
-		rec.QueuedMessages = append(rec.QueuedMessages, queuedUserMessage{
-			MessageID: msgID, Text: text, Paths: paths, State: "waiting",
-			Unattended: botTurnUnattended(ctx), MailIDs: botTurnMail(ctx), Automation: botTurnAutomation(ctx), Group: botTurnGroup(ctx), GroupHandoff: botTurnGroupHandoff(ctx), LookAround: botTurnLookAround(ctx),
-		})
-		rec.Sequence++
-		m.saveSessionLocked(rec)
-		m.mu.Unlock()
-		return map[string]any{"clientMessageId": msgID, "queued": map[string]any{"messageId": msgID, "position": len(rec.QueuedMessages), "state": "waiting"}}, nil
-	}
-	if rec.AwaitingTurnEnd {
-		m.mu.Unlock()
-		return nil, rpcError("conflict", "The previous agent turn has not ended")
-	}
-	binPath, ok := m.resolveAgentBinary(rec.Agent)
-	if !ok {
-		m.mu.Unlock()
-		return nil, rpcError("provider_unavailable", fmt.Sprintf("%s CLI executable was not found on PATH", rec.Agent))
-	}
-
-	turnU, _ := orcad.NewUUIDv4()
-	turnID := "turn_" + turnU[:12]
-	userItem := &agentRenderItem{
-		ID:     msgID,
-		TurnID: turnID,
-		Kind:   "user",
-		Role:   "user",
-		Text:   text,
-	}
-	asstID := "asst_" + turnU[:12]
-	asstItem := &agentRenderItem{
-		ID:        asstID,
-		TurnID:    turnID,
-		Kind:      "assistant",
-		Role:      "assistant",
-		Text:      "",
-		Streaming: true,
-	}
-	rec.Items = append(rec.Items, userItem, asstItem)
-	rec.ActiveTurnID = turnID
-	rec.CodexStartTracked = rec.Agent == "codex"
-	rec.CodexTurnID = ""
-	rec.ActiveAssistantID = asstID
-	rec.LastTurnError = ""
-	rec.LastTurnExitCode = 0
-	rec.LastTurnUsage = nil
-	rec.Status = "running"
-	rec.AwaitingTurnEnd = true
-	rec.Sequence++
-	rec.UpdatedAt = time.Now().UnixMilli()
-	if rec.Bot != nil {
-		botPreface.applyLocked(rec, turnID, botTurnUnattended(ctx))
-		if !botTurnUnattended(ctx) && m.server != nil {
-			// The owner is here: the bot's pull request watches start their counts over.
-			go m.server.resumeBotPRWatches(context.Background(), rec.Bot.BotID)
-		}
-		if ids := botTurnMail(ctx); len(ids) > 0 {
-			setBotTurnMailLocked(rec.Bot, turnID, ids)
-		}
-	}
-	agent := rec.Agent
-	cwd := rec.WorktreePath
-	wtID := rec.WorktreeID
-	modelOpt := rec.Options["model"]
-	effortOpt := rec.Options["effort"]
-	permOpt := rec.Options["permissionMode"]
-	if rec.Bot != nil {
-		// A bot chat's mode comes from its bot's record, re-checked; never from the session's options.
-		permOpt = botPreface.permissionMode
-		if !validBotPermissionMode(permOpt) {
-			permOpt = "default"
-		}
-	}
-	addDirs := slices.Clone(rec.AddDirs)
-	provSessID := rec.ProviderSessionID
-	fence := rec.Fence
-	m.saveSessionLocked(rec)
-	m.mu.Unlock()
-
-	m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": userItem})
-	m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": asstItem})
-	m.broadcastStatusUpdate(sessionID)
-
-	send := m.spawnAndSendTurnViaRelay
-	if m.relaySendForTest != nil {
-		send = m.relaySendForTest
-	}
-	if err := send(ctx, sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt, addDirs, provSessID, msgID, botPreface.wrap(text), paths); err != nil {
-		m.mu.Lock()
-		if r := m.sessions[sessionID]; r != nil {
-			if r.Bot != nil && botPreface.sentPreamble {
-				r.Bot.RulesHash = "" // the agent never got it; the next turn sends it again
-			}
-			if r.Bot != nil && strings.Contains(err.Error(), "thread/resume") {
-				// Codex no longer has this thread: start a fresh one, with the preamble again.
-				r.CodexThreadID, r.ProviderSessionID, r.Bot.NeedsPreamble = "", "", true
-			}
-			if r.Bot != nil {
-				forgetBotMailLocked(r.Bot, botTurnMail(ctx))
-				delete(r.Bot.TurnMail, turnID)
-			}
-			r.Status = "error"
-			r.AwaitingTurnEnd = false
-			r.LastTurnError = "Provider launch error: " + err.Error()
-			for _, it := range r.Items {
-				if it.ID == asstID {
-					it.Streaming = false
-					it.Text = "Provider launch error: " + err.Error()
-				}
-			}
-			recordTurnReceiptLocked(r, agentTurnCompletionReceipt{
-				TurnID:     turnID,
-				Status:     "failed",
-				Error:      r.LastTurnError,
-				FinishedAt: time.Now().UnixMilli(),
-			})
-			m.saveSessionLocked(r)
-		}
-		m.mu.Unlock()
-		m.broadcastStatusUpdate(sessionID)
-		return nil, rpcError("runtime_error", err.Error())
-	}
-
-	return map[string]any{
-		"clientMessageId": msgID,
-		"submission": map[string]any{
-			"messageId": msgID,
-			"turnId":    turnID,
-		},
-	}, nil
-}
-
-func (m *agentSessionManager) spawnAndSendTurnViaRelay(
-	ctx context.Context,
-	sessionID, agent, binPath, cwd, wtID, modelOpt, effortOpt, permOpt string,
-	addDirs []string,
-	provSessID, msgID, text string,
-	paths []string,
-) error {
-	if !isValidSafeIdentifier(sessionID) {
-		return errors.New("invalid sessionId")
-	}
-	relayDir := filepath.Join(m.relayRoot, sessionID)
-	if filepath.Dir(relayDir) != m.relayRoot {
-		return errors.New("invalid relay path")
-	}
-	// Reuse an already-live relay worker for this session if still running!
-	if localCli, err := orcarpc.ConnectLocal(ctx, relayDir); err == nil {
-		var st struct {
-			Alive    bool `json:"alive"`
-			Sleeping bool `json:"sleeping"`
-		}
-		if cErr := localCli.Call(ctx, "relay.status", map[string]any{}, &st); cErr == nil && st.Sleeping {
-			_ = localCli.Close()
-			return errors.New("provider relay is still shutting down")
-		} else if cErr == nil && st.Alive {
-			_ = localCli.Close()
-			if !m.botToolsStale(ctx, sessionID, agent, relayDir) {
-				return m.writeTurnInputToRelay(ctx, sessionID, relayDir, agent, msgID, text, paths)
-			}
-			// Its tools changed since this agent started: start it again (P13), between turns. One
-			// that won't stop fails this turn, to be tried again, rather than run beside a new one.
-			if !m.stopIdleRelay(ctx, sessionID, relayDir) {
-				return errors.New("this chat's tools changed and its agent has not stopped yet; try again in a moment")
-			}
-		} else {
-			_ = localCli.Close()
-		}
-	}
-
-	// Clean previous finished relay dir & reset applied counts for the new relay run!
-	_ = os.RemoveAll(relayDir)
-	if err := orcad.EnsurePrivateDir(relayDir); err != nil {
-		return err
-	}
-	spawnTok := "sp_" + hexHexRandom(12)
-	toolTok := "tt_" + hexHexRandom(12)
-	botSession, readOnly := false, false
-	m.mu.Lock()
-	rec := m.sessions[sessionID]
-	if rec != nil {
-		botSession = rec.Bot != nil
-		readOnly = rec.Bot != nil && rec.Bot.LookAround
-		if rec.ToolToken != "" {
-			delete(m.toolTokens, rec.ToolToken)
-		}
-		rec.ToolToken = toolTok
-		rec.AppliedRelayLines = 0
-		rec.AppliedRelayBytes = 0
-		m.saveSessionLocked(rec)
-	}
-	m.toolTokens[toolTok] = toolTokenEnv(rec, sessionID, wtID)
-	m.mu.Unlock()
-
-	args := relayAgentArgs(agent, modelOpt, effortOpt, permOpt, addDirs, provSessID, botSession, cwd)
-	if botSession && !readOnly && m.server != nil {
-		// The bot's own tools (P13), and whether its owner's reach it.
-		extra, hash, tErr := m.server.botToolsLaunch(ctx, botIDOf(rec), agent, relayDir, true)
-		if tErr != nil {
-			return fmt.Errorf("the bot's tools could not be set up: %w", tErr)
-		}
-		args = withLaunchExtra(agent, args, extra)
-		m.mu.Lock()
-		if r := m.sessions[sessionID]; r != nil && r.Bot != nil {
-			r.Bot.ToolsHash = hash
-			m.saveSessionLocked(r)
-		}
-		m.mu.Unlock()
-	}
-	if agent == "omp" {
-		extra, oErr := m.ompLaunchExtra(relayDir, sessionID)
-		if oErr != nil {
-			return oErr
-		}
-		args = append(args, extra...)
-	}
-	if readOnly {
-		if args = lookAroundAgentArgs(agent, modelOpt, effortOpt, provSessID, cwd, m.server.root); args == nil {
-			return fmt.Errorf("look around runs on claude bots for now")
-		}
-	}
-
-	instID := ""
-	if ident := m.server.currentIdentity(); ident != nil {
-		instID = ident.InstallationID
-	}
-
-	childEnv, envToDelete := BuildChildProcessEnv(ChildEnvParams{
-		UserDataRoot:      m.server.root,
-		LauncherPath:      m.server.cliLauncher,
-		InstallationID:    instID,
-		RuntimeID:         m.server.id,
-		WorktreeID:        wtID,
-		StructuredSession: true,
-		AgentSessionID:    sessionID,
-		SpawnToken:        spawnTok,
-		ToolToken:         toolTok,
-		ExtraEnv:          spawnExtraEnv(readOnly, m, cwd),
-	})
-
-	specBytes, _ := json.Marshal(relayLaunchSpec{
-		SessionID:   sessionID,
-		Provider:    agent,
-		Command:     binPath,
-		Args:        args,
-		Cwd:         cwd,
-		Env:         childEnv,
-		EnvToDelete: envToDelete,
-	})
-	if err := orcad.WritePrivateFileAtomic(filepath.Join(relayDir, "launch.json"), specBytes); err != nil {
-		return err
-	}
-
-	selfExe, err := m.server.resolveRelayExecutable()
-	if err != nil {
-		return err
-	}
-	relayCmd := exec.Command(selfExe, "--agent-relay-worker", relayDir)
-	configureDetachedRelayProcess(relayCmd)
-	if err := relayCmd.Start(); err != nil {
-		return err
-	}
-	_ = relayCmd.Process.Release()
-
-	// Wait up to 5s for the relay worker's local socket/pipe to come online.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, sErr := os.Stat(orcad.RuntimeMetadataPath(relayDir)); sErr == nil {
-			break
-		}
-		if _, exitErr := os.Stat(filepath.Join(relayDir, "exit.json")); exitErr == nil {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-
-	m.ensureRelayTailer(context.Background(), sessionID, relayDir)
-	return m.writeTurnInputToRelay(ctx, sessionID, relayDir, agent, msgID, text, paths)
-}
-
-func (m *agentSessionManager) writeTurnInputToRelay(ctx context.Context, sessionID, relayDir, agent, msgID, text string, paths []string) error {
-	fullPrompt := text
-	for _, p := range paths {
-		if p != "" {
-			fullPrompt += "\n[Attachment: " + p + "]"
-		}
-	}
-	if agent == "claude" {
-		userFrame, _ := json.Marshal(map[string]any{
-			"type": "user",
-			"message": map[string]any{
-				"role": "user",
-				"content": []map[string]any{
-					{"type": "text", "text": fullPrompt},
-				},
-			},
-			"parent_tool_use_id": nil,
-			"uuid":               msgID,
-		})
-		return sendRelayStdinOrKill(ctx, relayDir, string(userFrame), false)
-	}
-
-	if agent == "omp" {
-		return sendRelayStdinOrKill(ctx, relayDir, ompPromptFrame(msgID, fullPrompt), false)
-	}
-
-	// Each new app-server must attach its own thread before accepting turns.
-	initMarker := filepath.Join(relayDir, "codex-initialized.marker")
-	_, initErr := os.Stat(initMarker)
-	newRelay := errors.Is(initErr, os.ErrNotExist)
-	if initErr != nil && !newRelay {
-		return initErr
-	}
-	if newRelay {
-		initFrame, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      1,
-			"method":  "initialize",
-			"params": map[string]any{
-				"clientInfo":   map[string]any{"name": "gorca", "version": BuildVersion},
-				"capabilities": map[string]any{"experimentalApi": true},
-			},
-		})
-		if err := sendRelayStdinOrKill(ctx, relayDir, string(initFrame), false); err != nil {
-			return err
-		}
-		initNotif, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"method":  "initialized",
-			"params":  map[string]any{},
-		})
-		if err := sendRelayStdinOrKill(ctx, relayDir, string(initNotif), false); err != nil {
-			return err
-		}
-	}
-
-	m.mu.Lock()
-	rec := m.sessions[sessionID]
-	cwd := ""
-	threadID := ""
-	turnID := ""
-	if rec != nil {
-		cwd = rec.WorktreePath
-		threadID = rec.CodexThreadID
-		turnID = rec.ActiveTurnID
-	}
-	m.mu.Unlock()
-
-	if newRelay || threadID == "" {
-		method := "thread/start"
-		params := map[string]any{"cwd": cwd}
-		if threadID != "" {
-			method = "thread/resume"
-			params["threadId"] = threadID
-		}
-		tsFrame, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"id":      2,
-			"method":  method,
-			"params":  params,
-		})
-		if err := sendRelayStdinOrKill(ctx, relayDir, string(tsFrame), false); err != nil {
-			return err
-		}
-		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		ticker := time.NewTicker(25 * time.Millisecond)
-		defer ticker.Stop()
-		for {
-			if attached, err := os.ReadFile(initMarker); err == nil && len(attached) > 0 && string(attached) != "ok\n" {
-				attachedID := string(attached)
-				if threadID != "" && threadID != attachedID {
-					return errors.New("codex app-server acknowledged a different thread")
-				}
-				threadID = attachedID
-				break
-			}
-			select {
-			case <-waitCtx.Done():
-				return fmt.Errorf("codex app-server did not acknowledge %s: %w", method, waitCtx.Err())
-			case <-ticker.C:
-			}
-		}
-	}
-	turnFrame, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      turnID,
-		"method":  "turn/start",
-		"params": map[string]any{
-			"threadId":            threadID,
-			"clientUserMessageId": msgID,
-			"input": []map[string]any{
-				{"type": "text", "text": fullPrompt},
-			},
-		},
-	})
-	return sendRelayStdinOrKill(ctx, relayDir, string(turnFrame), false)
-}
-
-func interruptCodexTurn(ctx context.Context, relayDir, threadID, turnID string) {
-	ctrl, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      999,
-		"method":  "turn/interrupt",
-		"params":  map[string]any{"threadId": threadID, "turnId": turnID},
-	})
-	_ = sendRelayStdinOrKill(ctx, relayDir, string(ctrl), false)
-}
-
-func sendRelayStdinOrKill(ctx context.Context, relayDir, line string, alsoKill bool) error {
-	cli, err := orcarpc.ConnectLocal(ctx, relayDir)
-	if err != nil {
-		return err
-	}
-	defer cli.Close()
-	if line != "" {
-		if err := cli.Call(ctx, "relay.writeStdin", map[string]any{"line": line}, nil); err != nil {
-			return err
-		}
-	}
-	if alsoKill {
-		_ = cli.Call(ctx, "relay.kill", map[string]any{}, nil)
-	}
-	return nil
-}
-
-func (m *agentSessionManager) ensureRelayTailer(parentCtx context.Context, sessionID, relayDir string) {
-	m.startRelayTailer(parentCtx, sessionID, relayDir, 0)
-}
-
-func (m *agentSessionManager) startRelayTailer(parentCtx context.Context, sessionID, relayDir string, replayBytes int64) {
-	m.mu.Lock()
-	if m.watchers[sessionID] != nil {
-		m.mu.Unlock()
-		return
-	}
-	tCtx, cancel := context.WithCancel(parentCtx)
-	m.watchers[sessionID] = cancel
-	m.mu.Unlock()
-
-	go func() {
-		defer func() {
-			m.mu.Lock()
-			delete(m.watchers, sessionID)
-			m.mu.Unlock()
-		}()
-		spoolPath := filepath.Join(relayDir, "stdout.ndjson")
-		exitPath := filepath.Join(relayDir, "exit.json")
-		metaPath := filepath.Join(relayDir, "relay-meta.json")
-
-		for {
-			select {
-			case <-tCtx.Done():
-				return
-			default:
-			}
-			m.drainRelaySpoolOnce(sessionID, spoolPath, replayBytes)
-
-			if _, err := os.Stat(exitPath); err == nil {
-				m.drainRelaySpoolOnce(sessionID, spoolPath, replayBytes)
-				m.finalizeExitedRelay(sessionID)
-				return
-			}
-			// Also detect if relay worker died unexpectedly without writing exit.json!
-			if rawMeta, err := os.ReadFile(metaPath); err == nil {
-				var wm relayWorkerMeta
-				if json.Unmarshal(rawMeta, &wm) == nil && wm.RelayPID > 0 && wm.RelayStartedAt > 0 {
-					if !orcad.IsSameLiveProcess(wm.RelayPID, wm.RelayStartedAt) {
-						m.drainRelaySpoolOnce(sessionID, spoolPath, replayBytes)
-						m.finalizeExitedRelay(sessionID)
-						return
-					}
-				}
-			}
-			time.Sleep(40 * time.Millisecond)
-		}
-	}()
-}
-
-func (m *agentSessionManager) drainRelaySpoolOnce(sessionID, spoolPath string, replayBytes int64) {
-	m.mu.Lock()
-	rec := m.sessions[sessionID]
-	if rec == nil {
-		m.mu.Unlock()
-		return
-	}
-	offset := rec.AppliedRelayBytes
-	agent := rec.Agent
-	m.mu.Unlock()
-
-	f, err := os.Open(spoolPath)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || st.Size() <= offset {
-		return
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return
-	}
-	rd := bufio.NewReaderSize(f, 64*1024)
-	for {
-		rawLine, rErr := rd.ReadBytes('\n')
-		if len(rawLine) == 0 || rawLine[len(rawLine)-1] != '\n' {
-			break
-		}
-		lineLen := int64(len(rawLine))
-		trimmed := bytes.TrimSpace(rawLine)
-		flushNow := true
-		if len(trimmed) > 0 {
-			flushNow = relayLineRequiresImmediateFlush(trimmed)
-			live := offset >= replayBytes
-			if agent == "claude" {
-				m.applyClaudeRelayLine(sessionID, trimmed, live)
-			} else if agent == "omp" {
-				m.applyOmpRelayLine(sessionID, trimmed, live)
-			} else {
-				m.applyCodexRelayLine(sessionID, trimmed, live)
-			}
-		}
-		offset += lineLen
-		m.mu.Lock()
-		if r := m.sessions[sessionID]; r != nil && offset > r.AppliedRelayBytes {
-			r.AppliedRelayLines++
-			r.AppliedRelayBytes = offset
-			if flushNow {
-				if tm := m.dirtyTimers[sessionID]; tm != nil {
-					tm.Stop()
-					delete(m.dirtyTimers, sessionID)
-				}
-				delete(m.dirtySessions, sessionID)
-				_ = m.saveSessionLocked(r)
-			} else {
-				m.scheduleDirtySaveLocked(sessionID)
-			}
-		}
-		m.mu.Unlock()
-		if rErr != nil {
-			break
-		}
-	}
-}
-
-func (m *agentSessionManager) dispatchNextQueuedTurnAsync(sessionID string, q queuedUserMessage) {
-	go func() {
-		defer func() {
-			m.mu.Lock()
-			q.session.queuedDispatches--
-			m.mu.Unlock()
-		}()
-		atts := make([]map[string]string, 0, len(q.Paths))
-		for _, p := range q.Paths {
-			if p != "" {
-				atts = append(atts, map[string]string{"path": p})
-			}
-		}
-		body, _ := json.Marshal(map[string]any{
-			"text":        q.Text,
-			"attachments": atts,
-		})
-		ctx := context.Background()
-		if q.Unattended {
-			ctx = withBotTurnUnattended(ctx)
-		}
-		if len(q.MailIDs) > 0 {
-			ctx = withBotTurnMail(ctx, q.MailIDs)
-		}
-		if q.Automation {
-			ctx = withBotTurnAutomation(ctx)
-		}
-		if q.Group {
-			ctx = withBotTurnGroup(ctx)
-		}
-		if q.GroupHandoff {
-			ctx = withBotTurnGroupHandoff(ctx)
-		}
-		if q.LookAround {
-			ctx = withBotTurnLookAround(ctx)
-		}
-		if _, rpcErr := m.submitTurn(ctx, sessionID, body, q.MessageID); rpcErr != nil && len(q.MailIDs) > 0 && m.server != nil {
-			m.server.botMailNotDelivered(sessionID, q.MailIDs)
-		}
-	}()
-}
-
-func (m *agentSessionManager) finalizeExitedRelay(sessionID string) {
-	var nextQueued *queuedUserMessage
-	var fence int
-	changed := false
-
-	var exitRec relayExitRecord
-	hasExitFile := false
-	relayDir := filepath.Join(m.relayRoot, sessionID)
-	if filepath.Dir(relayDir) == m.relayRoot {
-		if rawExit, err := os.ReadFile(filepath.Join(relayDir, "exit.json")); err == nil {
-			if json.Unmarshal(rawExit, &exitRec) == nil {
-				hasExitFile = true
-			}
-		}
-	}
-
-	m.mu.Lock()
-	rec := m.sessions[sessionID]
-	if rec != nil && rec.Bot != nil && hasExitFile && exitRec.FinishedAt > 0 && exitRec.FinishedAt < rec.Bot.TurnStartedAt {
-		// An earlier relay's exit, seen after a newer turn started on a new one: it ends nothing.
-		m.mu.Unlock()
-		return
-	}
-	if rec != nil && rec.Bot != nil && rec.Bot.Stopping {
-		rec.Bot.Stopping = false // the stopped relay exited: its turn ends below, then the queue
-		changed = true
-	}
-	if rec != nil && rec.ToolToken != "" {
-		// The agent process is gone: its tool token speaks for nobody now.
-		delete(m.toolTokens, rec.ToolToken)
-		rec.ToolToken = ""
-		changed = true
-	}
-	if rec != nil {
-		wasAwaiting := rec.AwaitingTurnEnd
-		if rec.AwaitingTurnEnd {
-			rec.AwaitingTurnEnd = false
-			changed = true
-		}
-		if markUnresolvedPromptsCancelledLocked(rec) {
-			changed = true
-		}
-		if hasExitFile && exitRec.ExitCode != 0 {
-			rec.LastTurnExitCode = exitRec.ExitCode
-			if rec.LastTurnError == "" {
-				rec.LastTurnError = fmt.Sprintf("Agent relay exited unexpectedly (code %d)", exitRec.ExitCode)
-			}
-			changed = true
-		} else if wasAwaiting && rec.LastTurnError == "" {
-			code := exitRec.ExitCode
-			rec.LastTurnExitCode = code
-			rec.LastTurnError = fmt.Sprintf("Agent relay exited unexpectedly before turn completion (code %d)", code)
-			changed = true
-		}
-		if wasAwaiting && rec.ActiveTurnID != "" {
-			st := "completed"
-			if rec.LastTurnError != "" {
-				st = "failed"
-			}
-			recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
-				TurnID:     rec.ActiveTurnID,
-				Status:     st,
-				Error:      rec.LastTurnError,
-				ExitCode:   rec.LastTurnExitCode,
-				ReplyText:  latestAssistantTurnTextLocked(rec, rec.ActiveTurnID),
-				Usage:      rec.LastTurnUsage,
-				FinishedAt: time.Now().UnixMilli(),
-			})
-			changed = true
-		}
-		if rec.Status == "running" {
-			rec.Status = "idle"
-			changed = true
-		}
-		for _, it := range rec.Items {
-			if it.Streaming {
-				it.Streaming = false
-				changed = true
-			}
-		}
-		if len(rec.QueuedMessages) > 0 {
-			q := rec.QueuedMessages[0]
-			rec.QueuedMessages = rec.QueuedMessages[1:]
-			rec.queuedDispatches++
-			q.session = rec
-			nextQueued = &q
-			changed = true
-		}
-		if changed {
-			rec.Sequence++
-			rec.UpdatedAt = time.Now().UnixMilli()
-			m.saveSessionLocked(rec)
-		}
-		fence = rec.Fence
-	}
-	m.mu.Unlock()
-
-	if changed {
-		m.broadcastSessionEvent(sessionID, map[string]any{"type": "end", "sessionId": sessionID, "fence": fence})
-		m.broadcastStatusUpdate(sessionID)
-	}
-	if nextQueued != nil {
-		m.dispatchNextQueuedTurnAsync(sessionID, *nextQueued)
-	}
-}
-
-func markUnresolvedPromptsCancelledLocked(rec *persistedAgentSession) bool {
-	if rec == nil || len(rec.PendingPrompts) == 0 {
-		return false
-	}
-	changed := false
-	for _, pp := range rec.PendingPrompts {
-		if pp != nil && !pp.Resolved {
-			pp.Resolved = true
-			changed = true
-			for _, it := range rec.Items {
-				if it != nil && it.ID == pp.ItemID && it.Resolution == "" {
-					it.Resolution = "cancelled"
-				}
-			}
-		}
-	}
-	return changed
-}
-
-func latestAssistantTurnTextLocked(rec *persistedAgentSession, turnID string) string {
-	if rec == nil {
-		return ""
-	}
-	for i := len(rec.Items) - 1; i >= 0; i-- {
-		it := rec.Items[i]
-		if it != nil && it.Kind == "assistant" && !it.BotReply && (turnID == "" || it.TurnID == turnID) {
-			return it.Text
-		}
-	}
-	return ""
-}
-
-func recordTurnReceiptLocked(rec *persistedAgentSession, receipt agentTurnCompletionReceipt) {
-	if rec == nil || receipt.TurnID == "" {
-		return
-	}
-	if rec.TurnReceipts == nil {
-		rec.TurnReceipts = make(map[string]agentTurnCompletionReceipt)
-	}
-	// Preserve an earlier explicit cancellation receipt against late exit overwrites.
-	if existing, ok := rec.TurnReceipts[receipt.TurnID]; ok && existing.Status == "cancelled" {
-		return
-	}
-	if len(rec.TurnReceipts) >= 64 {
-		// Evict oldest receipt to keep session JSON bounded.
-		var oldestKey string
-		var oldestAt int64
-		for k, v := range rec.TurnReceipts {
-			if oldestKey == "" || v.FinishedAt < oldestAt {
-				oldestKey = k
-				oldestAt = v.FinishedAt
-			}
-		}
-		if oldestKey != "" {
-			delete(rec.TurnReceipts, oldestKey)
-		}
-	}
-	rec.TurnReceipts[receipt.TurnID] = receipt
-	if rec.Bot != nil {
-		notifyBotTurnEnded(rec.SessionID, receipt)
-	}
 }
 
 func (m *agentSessionManager) emitStructuredAgentNotification(worktreeID, sessionID, state string) {
@@ -3311,805 +2163,6 @@ func (m *agentSessionManager) structuredAlertRequest(worktreeID, sessionID, stat
 	m.mu.Unlock()
 	req.RepoLabel, req.WorktreeLabel = m.server.notificationWorkspaceLabels(worktreeID, "")
 	return req
-}
-
-func (m *agentSessionManager) applyClaudeRelayLine(sessionID string, line []byte, live bool) {
-	var base struct {
-		Type         string   `json:"type"`
-		Subtype      string   `json:"subtype"`
-		SessionID    string   `json:"session_id"`
-		RequestID    string   `json:"request_id"`
-		Result       string   `json:"result"`
-		UUID         string   `json:"uuid"`
-		IsError      bool     `json:"is_error"`
-		TotalCostUSD *float64 `json:"total_cost_usd"`
-		Usage        *struct {
-			InputTokens              *int64 `json:"input_tokens"`
-			OutputTokens             *int64 `json:"output_tokens"`
-			CacheReadInputTokens     *int64 `json:"cache_read_input_tokens"`
-			CacheCreationInputTokens *int64 `json:"cache_creation_input_tokens"`
-		} `json:"usage"`
-		Event   json.RawMessage `json:"event"`
-		Message json.RawMessage `json:"message"`
-		Request json.RawMessage `json:"request"`
-	}
-	if json.Unmarshal(line, &base) != nil || base.Type == "" {
-		return
-	}
-
-	switch base.Type {
-	case "system":
-		if base.Subtype == "compact_boundary" {
-			m.markBotNeedsPreamble(sessionID)
-		}
-		if base.Subtype == "task_notification" && live {
-			// Background work finished after its turn: claude starts a turn of its own to report it.
-			m.beginBotBackgroundTurn(sessionID)
-		}
-		if base.SessionID != "" {
-			m.mu.Lock()
-			if rec := m.sessions[sessionID]; rec != nil {
-				rec.ProviderSessionID = base.SessionID
-				m.saveSessionLocked(rec)
-			}
-			m.mu.Unlock()
-		}
-
-	case "stream_event":
-		var ev struct {
-			Type  string `json:"type"`
-			Delta struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"delta"`
-		}
-		if json.Unmarshal(base.Event, &ev) == nil && ev.Type == "content_block_delta" && ev.Delta.Text != "" {
-			var asstID string
-			var fence int
-			m.mu.Lock()
-			if rec := m.sessions[sessionID]; rec != nil {
-				asstID = rec.ActiveAssistantID
-				for _, it := range rec.Items {
-					if it.ID == asstID {
-						it.Text += ev.Delta.Text
-						it.Streaming = true
-						break
-					}
-				}
-				rec.Sequence++
-				fence = rec.Fence
-				m.saveSessionLocked(rec)
-			}
-			m.mu.Unlock()
-			m.broadcastSessionEvent(sessionID, map[string]any{
-				"type":      "delta",
-				"sessionId": sessionID,
-				"fence":     fence,
-				"itemId":    asstID,
-				"delta":     ev.Delta.Text,
-			})
-		}
-
-	case "assistant":
-		var msg struct {
-			Content []struct {
-				Type     string          `json:"type"`
-				Text     string          `json:"text"`
-				Thinking string          `json:"thinking"`
-				ID       string          `json:"id"`
-				Name     string          `json:"name"`
-				Input    json.RawMessage `json:"input"`
-			} `json:"content"`
-		}
-		if json.Unmarshal(base.Message, &msg) != nil {
-			return
-		}
-		var emitted []*agentRenderItem
-		var fence int
-		m.mu.Lock()
-		rec := m.sessions[sessionID]
-		if rec != nil {
-			fence = rec.Fence
-			for _, block := range msg.Content {
-				switch block.Type {
-				case "text":
-					if block.Text != "" {
-						for _, it := range rec.Items {
-							if it.ID == rec.ActiveAssistantID {
-								it.Text = block.Text
-								cp := *it
-								emitted = append(emitted, &cp)
-								break
-							}
-						}
-					}
-				case "thinking":
-					if block.Thinking != "" {
-						rItem := &agentRenderItem{
-							ID:     "think_" + firstNonempty(block.ID, hexHexRandom(6)),
-							TurnID: rec.ActiveTurnID,
-							Kind:   "reasoning",
-							Title:  "Reasoning",
-							Text:   block.Thinking,
-						}
-						upsertSessionItem(rec, rItem)
-						cp := *rItem
-						emitted = append(emitted, &cp)
-					}
-				case "tool_use":
-					tid := firstNonempty(block.ID, "tool_"+hexHexRandom(6))
-					var inMap map[string]any
-					_ = json.Unmarshal(block.Input, &inMap)
-					diffPath, _ := inMap["file_path"].(string)
-					diffOld, _ := inMap["old_string"].(string)
-					diffNew, _ := inMap["new_string"].(string)
-					if diffNew == "" {
-						diffNew, _ = inMap["content"].(string)
-					}
-					tItem := &agentRenderItem{
-						ID:           tid,
-						TurnID:       rec.ActiveTurnID,
-						Kind:         "tool",
-						ToolName:     firstNonempty(block.Name, "tool"),
-						ToolStatus:   "running",
-						ToolInput:    string(block.Input),
-						ToolOutput:   string(block.Input),
-						DiffFilePath: diffPath,
-						DiffOld:      diffOld,
-						DiffNew:      diffNew,
-					}
-					rec.DetailByItemID[tid] = string(block.Input)
-					upsertSessionItem(rec, tItem)
-					cp := *tItem
-					emitted = append(emitted, &cp)
-				}
-			}
-			rec.Sequence++
-			rec.UpdatedAt = time.Now().UnixMilli()
-			m.saveSessionLocked(rec)
-		}
-		m.mu.Unlock()
-		for _, it := range emitted {
-			m.broadcastSessionEvent(sessionID, map[string]any{
-				"type":      "item",
-				"sessionId": sessionID,
-				"fence":     fence,
-				"item":      it,
-			})
-		}
-
-	case "user":
-		// Tool results echoed back in Claude stream-json
-		var msg struct {
-			Content []struct {
-				Type      string          `json:"type"`
-				ToolUseID string          `json:"tool_use_id"`
-				Content   json.RawMessage `json:"content"`
-			} `json:"content"`
-		}
-		if json.Unmarshal(base.Message, &msg) != nil {
-			return
-		}
-		var updated []*agentRenderItem
-		var fence int
-		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil {
-			fence = rec.Fence
-			for _, b := range msg.Content {
-				if b.Type == "tool_result" && b.ToolUseID != "" {
-					outStr := extractToolResultText(b.Content)
-					rec.DetailByItemID[b.ToolUseID] = outStr
-					preview := outStr
-					if len(preview) > 2048 {
-						preview = preview[:2048] + "…"
-					}
-					for _, it := range rec.Items {
-						if it.ID == b.ToolUseID {
-							it.ToolStatus = "completed"
-							it.ToolOutput = preview
-							cp := *it
-							updated = append(updated, &cp)
-							break
-						}
-					}
-				}
-			}
-			if len(updated) > 0 {
-				rec.Sequence++
-				m.saveSessionLocked(rec)
-			}
-		}
-		m.mu.Unlock()
-		for _, it := range updated {
-			m.broadcastSessionEvent(sessionID, map[string]any{
-				"type":      "item",
-				"sessionId": sessionID,
-				"fence":     fence,
-				"item":      it,
-			})
-		}
-
-	case "control_request":
-		var creq struct {
-			Subtype   string          `json:"subtype"`
-			ToolName  string          `json:"tool_name"`
-			ToolUseID string          `json:"tool_use_id"`
-			Input     map[string]any  `json:"input"`
-			Questions json.RawMessage `json:"questions"`
-		}
-		if json.Unmarshal(base.Request, &creq) != nil || creq.Subtype != "can_use_tool" || base.RequestID == "" {
-			return
-		}
-		reqID := base.RequestID
-		itemID := "prompt_" + reqID
-		kind := "approval"
-		opts := []string{"allow", "allowForSession", "deny"}
-		title := "Approve tool: " + creq.ToolName
-		textBytes, _ := json.Marshal(creq.Input)
-		var qJSON json.RawMessage
-		if creq.ToolName == "AskUserQuestion" {
-			kind = "question"
-			title = "Question from Claude"
-			opts = []string{}
-			if rawQ, err := json.Marshal(creq.Input["questions"]); err == nil {
-				qJSON = rawQ
-			}
-		}
-		var emitted *agentRenderItem
-		var fence int
-		var notifyWorktree string
-		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil && rec.Status == "running" && rec.AwaitingTurnEnd &&
-			rec.PendingPrompts[itemID] == nil && (base.SessionID == "" || rec.ProviderSessionID == "" || base.SessionID == rec.ProviderSessionID) {
-			if live {
-				notifyWorktree = rec.WorktreeID
-			}
-			fence = rec.Fence
-			pItem := &agentRenderItem{
-				ID:        itemID,
-				TurnID:    rec.ActiveTurnID,
-				Kind:      kind,
-				Title:     title,
-				Text:      string(textBytes),
-				ToolName:  creq.ToolName,
-				RequestID: reqID,
-				Revision:  1,
-				Options:   opts,
-				Questions: qJSON,
-			}
-			rec.PendingPrompts[itemID] = &pendingPromptState{
-				ItemID:        itemID,
-				Kind:          kind,
-				Provider:      "claude",
-				RequestID:     reqID,
-				ToolName:      creq.ToolName,
-				ToolUseID:     creq.ToolUseID,
-				OriginalInput: creq.Input,
-				Revision:      1,
-			}
-			upsertSessionItem(rec, pItem)
-			rec.Sequence++
-			m.saveSessionLocked(rec)
-			cp := *pItem
-			emitted = &cp
-		}
-		m.mu.Unlock()
-		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "waiting")
-		if emitted != nil {
-			m.onBotPromptOpened(sessionID, emitted.ID)
-			m.broadcastSessionEvent(sessionID, map[string]any{
-				"type":      "item",
-				"sessionId": sessionID,
-				"fence":     fence,
-				"item":      emitted,
-			})
-		}
-
-	case "result":
-		var finalItem *agentRenderItem
-		var nextQueued *queuedUserMessage
-		var fence int
-		var notifyWorktree string
-		m.mu.Lock()
-		rec := m.sessions[sessionID]
-		if rec == nil || !rec.AwaitingTurnEnd ||
-			(base.SessionID != "" && rec.ProviderSessionID != "" && base.SessionID != rec.ProviderSessionID) ||
-			(base.UUID != "" && base.UUID == rec.LastClaudeResult) {
-			m.mu.Unlock()
-			return
-		}
-		if base.UUID != "" {
-			rec.LastClaudeResult = base.UUID
-		}
-		if live && rec.Status == "running" && base.Subtype == "success" && !base.IsError {
-			notifyWorktree = rec.WorktreeID
-		}
-		if base.SessionID != "" {
-			rec.ProviderSessionID = base.SessionID
-		}
-		for _, it := range rec.Items {
-			if it.ID == rec.ActiveAssistantID {
-				if it.Text == "" && base.Result != "" {
-					it.Text = base.Result
-				}
-				it.Streaming = false
-				cp := *it
-				finalItem = &cp
-			} else {
-				it.Streaming = false
-			}
-		}
-		markUnresolvedPromptsCancelledLocked(rec)
-		nowMS := time.Now().UnixMilli()
-		if base.Usage != nil || base.TotalCostUSD != nil {
-			prov := "claude"
-			var modelPtr *string
-			if mOpt := strings.TrimSpace(rec.Options["model"]); mOpt != "" {
-				modelPtr = &mOpt
-			}
-			var provSessPtr *string
-			if rec.ProviderSessionID != "" {
-				ps := rec.ProviderSessionID
-				provSessPtr = &ps
-			}
-			attr := "provider_session_time_window"
-			var costSrc *string
-			if base.TotalCostUSD != nil {
-				cs := "api_equivalent"
-				costSrc = &cs
-			}
-			var inTok, outTok, cacheRead, cacheWrite, totalTok *int64
-			var sum int64
-			hasTok := false
-			if base.Usage != nil {
-				inTok = base.Usage.InputTokens
-				outTok = base.Usage.OutputTokens
-				cacheRead = base.Usage.CacheReadInputTokens
-				cacheWrite = base.Usage.CacheCreationInputTokens
-				for _, p := range []*int64{inTok, outTok, cacheRead, cacheWrite} {
-					if p != nil {
-						sum += *p
-						hasTok = true
-					}
-				}
-			}
-			if hasTok {
-				totalTok = &sum
-			}
-			rec.LastTurnUsage = &AutomationRunUsage{
-				Status:              "known",
-				Provider:            &prov,
-				Model:               modelPtr,
-				InputTokens:         inTok,
-				OutputTokens:        outTok,
-				CacheReadTokens:     cacheRead,
-				CacheWriteTokens:    cacheWrite,
-				TotalTokens:         totalTok,
-				EstimatedCostUSD:    base.TotalCostUSD,
-				EstimatedCostSource: costSrc,
-				ProviderSessionID:   provSessPtr,
-				Attribution:         &attr,
-				CollectedAt:         nowMS,
-			}
-		}
-		if base.IsError || (base.Subtype != "" && base.Subtype != "success") {
-			rec.LastTurnError = firstNonempty(strings.TrimSpace(base.Result), fmt.Sprintf("Claude turn failed (%s)", firstNonempty(base.Subtype, "error")))
-		}
-		replyTxt := ""
-		if finalItem != nil {
-			replyTxt = finalItem.Text
-		}
-		receiptStatus := "completed"
-		if rec.LastTurnError != "" {
-			receiptStatus = "failed"
-		}
-		recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
-			TurnID:     rec.ActiveTurnID,
-			Status:     receiptStatus,
-			Error:      rec.LastTurnError,
-			ReplyText:  replyTxt,
-			Usage:      rec.LastTurnUsage,
-			FinishedAt: nowMS,
-		})
-		rec.Status = "idle"
-		rec.AwaitingTurnEnd = false
-		if len(rec.QueuedMessages) > 0 {
-			q := rec.QueuedMessages[0]
-			rec.QueuedMessages = rec.QueuedMessages[1:]
-			rec.queuedDispatches++
-			q.session = rec
-			nextQueued = &q
-		}
-		rec.Sequence++
-		rec.UpdatedAt = time.Now().UnixMilli()
-		fence = rec.Fence
-		m.saveSessionLocked(rec)
-		m.mu.Unlock()
-		if notifyWorktree != "" && !m.botWantsDoneNotification(sessionID) {
-			notifyWorktree = ""
-		}
-		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "done")
-		if finalItem != nil {
-			m.broadcastSessionEvent(sessionID, map[string]any{
-				"type":      "item",
-				"sessionId": sessionID,
-				"fence":     fence,
-				"item":      finalItem,
-			})
-		}
-		m.broadcastSessionEvent(sessionID, map[string]any{
-			"type":      "end",
-			"sessionId": sessionID,
-			"fence":     fence,
-		})
-		m.broadcastStatusUpdate(sessionID)
-		if nextQueued != nil {
-			m.dispatchNextQueuedTurnAsync(sessionID, *nextQueued)
-		}
-	}
-}
-
-func (m *agentSessionManager) applyCodexRelayLine(sessionID string, line []byte, live bool) {
-	var msg struct {
-		ID     json.RawMessage `json:"id"`
-		Method string          `json:"method"`
-		Params json.RawMessage `json:"params"`
-		Result json.RawMessage `json:"result"`
-		Error  json.RawMessage `json:"error"`
-	}
-	if json.Unmarshal(line, &msg) != nil {
-		return
-	}
-	// Only the thread attach response can publish readiness for this relay.
-	if len(msg.Result) > 0 && msg.Method == "" && string(msg.ID) == "2" {
-		var tr struct {
-			Thread struct {
-				ID string `json:"id"`
-			} `json:"thread"`
-		}
-		if json.Unmarshal(msg.Result, &tr) == nil && tr.Thread.ID != "" {
-			m.mu.Lock()
-			if rec := m.sessions[sessionID]; rec != nil && (rec.CodexThreadID == "" || rec.CodexThreadID == tr.Thread.ID) {
-				rec.CodexThreadID = tr.Thread.ID
-				rec.ProviderSessionID = tr.Thread.ID
-				if m.saveSessionLocked(rec) == nil {
-					marker := filepath.Join(m.relayRoot, sessionID, "codex-initialized.marker")
-					_ = orcad.WritePrivateFileAtomic(marker, []byte(tr.Thread.ID))
-				}
-			}
-			m.mu.Unlock()
-		}
-		return
-	}
-	if msg.Method == "" && len(msg.ID) > 0 && msg.ID[0] == '"' {
-		var requestID string
-		var result struct {
-			Turn struct {
-				ID string `json:"id"`
-			} `json:"turn"`
-		}
-		if json.Unmarshal(msg.ID, &requestID) != nil {
-			return
-		}
-		if len(msg.Error) > 0 && string(msg.Error) != "null" {
-			m.mu.Lock()
-			rec := m.sessions[sessionID]
-			rejected := rec != nil && rec.AwaitingTurnEnd && rec.ActiveTurnID == requestID && rec.CodexTurnID == ""
-			if rejected {
-				if rec.Status == "running" {
-					rec.Status = "error"
-				}
-				rec.AwaitingTurnEnd = false
-				rec.LastTurnError = "Codex rejected turn/start: " + strings.TrimSpace(string(msg.Error))
-				markUnresolvedPromptsCancelledLocked(rec)
-				for _, it := range rec.Items {
-					if it.ID == rec.ActiveAssistantID {
-						it.Streaming = false
-						break
-					}
-				}
-				recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
-					TurnID:     rec.ActiveTurnID,
-					Status:     "failed",
-					Error:      rec.LastTurnError,
-					FinishedAt: time.Now().UnixMilli(),
-				})
-				rec.Sequence++
-				rec.UpdatedAt = time.Now().UnixMilli()
-				m.saveSessionLocked(rec)
-			}
-			m.mu.Unlock()
-			if rejected {
-				m.broadcastStatusUpdate(sessionID)
-			}
-		} else if json.Unmarshal(msg.Result, &result) == nil && result.Turn.ID != "" {
-			var threadToInterrupt string
-			m.mu.Lock()
-			if rec := m.sessions[sessionID]; rec != nil && rec.AwaitingTurnEnd && rec.ActiveTurnID == requestID && rec.CodexTurnID == "" {
-				rec.CodexTurnID = result.Turn.ID
-				if live && rec.Status == "idle" {
-					// Cancel can arrive before the app-server returns its turn ID.
-					threadToInterrupt = rec.CodexThreadID
-				}
-				m.saveSessionLocked(rec)
-			}
-			m.mu.Unlock()
-			if threadToInterrupt != "" {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-				defer cancel()
-				interruptCodexTurn(ctx, filepath.Join(m.relayRoot, sessionID), threadToInterrupt, result.Turn.ID)
-			}
-		}
-		return
-	}
-
-	switch msg.Method {
-	case "thread/compacted":
-		m.markBotNeedsPreamble(sessionID)
-	case "item/agentMessage/delta":
-		var p struct {
-			Delta string `json:"delta"`
-		}
-		if json.Unmarshal(msg.Params, &p) == nil && p.Delta != "" {
-			var asstID string
-			var fence int
-			m.mu.Lock()
-			if rec := m.sessions[sessionID]; rec != nil {
-				asstID = rec.ActiveAssistantID
-				for _, it := range rec.Items {
-					if it.ID == asstID {
-						it.Text += p.Delta
-						it.Streaming = true
-						break
-					}
-				}
-				rec.Sequence++
-				fence = rec.Fence
-				m.saveSessionLocked(rec)
-			}
-			m.mu.Unlock()
-			m.broadcastSessionEvent(sessionID, map[string]any{
-				"type":      "delta",
-				"sessionId": sessionID,
-				"fence":     fence,
-				"itemId":    asstID,
-				"delta":     p.Delta,
-			})
-		}
-
-	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/tool/requestUserInput":
-		reqStr := strings.Trim(string(msg.ID), `"`)
-		var p struct {
-			ThreadID string `json:"threadId"`
-			TurnID   string `json:"turnId"`
-		}
-		if reqStr == "" || reqStr == "null" || json.Unmarshal(msg.Params, &p) != nil {
-			return
-		}
-		kind := "approval"
-		opts := []string{"accept", "acceptForSession", "decline"}
-		if msg.Method == "item/tool/requestUserInput" {
-			kind = "question"
-			opts = []string{}
-		}
-		var emitted *agentRenderItem
-		var fence int
-		var notifyWorktree string
-		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil && rec.Status == "running" && rec.AwaitingTurnEnd &&
-			(p.ThreadID == "" || p.ThreadID == rec.CodexThreadID) &&
-			(p.TurnID == "" || p.TurnID == rec.CodexTurnID) {
-			itemID := "codex_prompt_" + rec.ActiveTurnID + "_" + reqStr
-			if rec.PendingPrompts[itemID] != nil {
-				m.mu.Unlock()
-				return
-			}
-			if live {
-				notifyWorktree = rec.WorktreeID
-			}
-			fence = rec.Fence
-			pItem := &agentRenderItem{
-				ID:        itemID,
-				TurnID:    rec.ActiveTurnID,
-				Kind:      kind,
-				Title:     "Codex " + kind,
-				Text:      string(msg.Params),
-				RequestID: reqStr,
-				Revision:  1,
-				Options:   opts,
-			}
-			rec.PendingPrompts[itemID] = &pendingPromptState{
-				ItemID:     itemID,
-				Kind:       kind,
-				Provider:   "codex",
-				RequestID:  reqStr,
-				CodexRPCID: msg.ID,
-				Revision:   1,
-			}
-			upsertSessionItem(rec, pItem)
-			rec.Sequence++
-			m.saveSessionLocked(rec)
-			cp := *pItem
-			emitted = &cp
-		}
-		m.mu.Unlock()
-		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "waiting")
-		if emitted != nil {
-			m.onBotPromptOpened(sessionID, emitted.ID)
-			m.broadcastSessionEvent(sessionID, map[string]any{
-				"type":      "item",
-				"sessionId": sessionID,
-				"fence":     fence,
-				"item":      emitted,
-			})
-		}
-
-	case "thread/tokenUsage/updated":
-		var p struct {
-			ThreadID   string `json:"threadId"`
-			TokenUsage struct {
-				Last *struct {
-					InputTokens           *int64 `json:"inputTokens"`
-					CachedInputTokens     *int64 `json:"cachedInputTokens"`
-					OutputTokens          *int64 `json:"outputTokens"`
-					ReasoningOutputTokens *int64 `json:"reasoningOutputTokens"`
-					TotalTokens           *int64 `json:"totalTokens"`
-				} `json:"last"`
-				Total *struct {
-					InputTokens           *int64 `json:"inputTokens"`
-					CachedInputTokens     *int64 `json:"cachedInputTokens"`
-					OutputTokens          *int64 `json:"outputTokens"`
-					ReasoningOutputTokens *int64 `json:"reasoningOutputTokens"`
-					TotalTokens           *int64 `json:"totalTokens"`
-				} `json:"total"`
-			} `json:"tokenUsage"`
-		}
-		if json.Unmarshal(msg.Params, &p) == nil {
-			src := p.TokenUsage.Last
-			if src == nil {
-				src = p.TokenUsage.Total
-			}
-			if src != nil {
-				m.mu.Lock()
-				if rec := m.sessions[sessionID]; rec != nil && (p.ThreadID == "" || p.ThreadID == rec.CodexThreadID) {
-					prov := "codex"
-					var modelPtr *string
-					if mOpt := strings.TrimSpace(rec.Options["model"]); mOpt != "" {
-						modelPtr = &mOpt
-					}
-					var psPtr *string
-					if rec.CodexThreadID != "" {
-						ps := rec.CodexThreadID
-						psPtr = &ps
-					}
-					attr := "provider_session_time_window"
-					rec.LastTurnUsage = &AutomationRunUsage{
-						Status:                "known",
-						Provider:              &prov,
-						Model:                 modelPtr,
-						InputTokens:           src.InputTokens,
-						OutputTokens:          src.OutputTokens,
-						CacheReadTokens:       src.CachedInputTokens,
-						ReasoningOutputTokens: src.ReasoningOutputTokens,
-						TotalTokens:           src.TotalTokens,
-						ProviderSessionID:     psPtr,
-						Attribution:           &attr,
-						CollectedAt:           time.Now().UnixMilli(),
-					}
-					m.saveSessionLocked(rec)
-				}
-				m.mu.Unlock()
-			}
-		}
-
-	case "turn/completed":
-		var p struct {
-			ThreadID string `json:"threadId"`
-			TurnID   string `json:"turnId"`
-			Turn     struct {
-				ID     string          `json:"id"`
-				Status string          `json:"status"`
-				Error  json.RawMessage `json:"error"`
-			} `json:"turn"`
-		}
-		if json.Unmarshal(msg.Params, &p) != nil {
-			return
-		}
-		turnID := firstNonempty(p.Turn.ID, p.TurnID)
-		var fence int
-		var nextQueued *queuedUserMessage
-		var notifyWorktree string
-		m.mu.Lock()
-		rec := m.sessions[sessionID]
-		if rec == nil || !rec.AwaitingTurnEnd || turnID == "" ||
-			(p.ThreadID != "" && p.ThreadID != rec.CodexThreadID) ||
-			(turnID != rec.CodexTurnID && (rec.CodexStartTracked || rec.CodexTurnID != "")) {
-			m.mu.Unlock()
-			return
-		}
-		// Sessions persisted before turn/start correlation can settle, but cannot announce a finish.
-		if live && rec.Status == "running" && turnID == rec.CodexTurnID &&
-			(p.Turn.Status == "completed" || (p.Turn.ID == "" && p.Turn.Status == "")) {
-			notifyWorktree = rec.WorktreeID
-		}
-		markUnresolvedPromptsCancelledLocked(rec)
-		if p.Turn.Status == "failed" || p.Turn.Status == "error" {
-			errDetail := strings.TrimSpace(string(p.Turn.Error))
-			if errDetail == "" || errDetail == "null" {
-				errDetail = "Codex turn failed"
-			}
-			rec.LastTurnError = errDetail
-		}
-		rec.Status = "idle"
-		rec.AwaitingTurnEnd = false
-		for _, it := range rec.Items {
-			it.Streaming = false
-		}
-		rStatus := "completed"
-		if rec.LastTurnError != "" {
-			rStatus = "failed"
-		}
-		recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
-			TurnID:     rec.ActiveTurnID,
-			Status:     rStatus,
-			Error:      rec.LastTurnError,
-			ReplyText:  latestAssistantTurnTextLocked(rec, rec.ActiveTurnID),
-			Usage:      rec.LastTurnUsage,
-			FinishedAt: time.Now().UnixMilli(),
-		})
-		if len(rec.QueuedMessages) > 0 {
-			q := rec.QueuedMessages[0]
-			rec.QueuedMessages = rec.QueuedMessages[1:]
-			rec.queuedDispatches++
-			q.session = rec
-			nextQueued = &q
-		}
-		rec.Sequence++
-		rec.UpdatedAt = time.Now().UnixMilli()
-		fence = rec.Fence
-		m.saveSessionLocked(rec)
-		m.mu.Unlock()
-		if notifyWorktree != "" && !m.botWantsDoneNotification(sessionID) {
-			notifyWorktree = ""
-		}
-		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "done")
-		m.broadcastSessionEvent(sessionID, map[string]any{"type": "end", "sessionId": sessionID, "fence": fence})
-		m.broadcastStatusUpdate(sessionID)
-		if nextQueued != nil {
-			m.dispatchNextQueuedTurnAsync(sessionID, *nextQueued)
-		}
-	}
-}
-
-func upsertSessionItem(rec *persistedAgentSession, item *agentRenderItem) {
-	for i, existing := range rec.Items {
-		if existing.ID == item.ID {
-			rec.Items[i] = item
-			return
-		}
-	}
-	rec.Items = append(rec.Items, item)
-}
-
-func extractToolResultText(raw json.RawMessage) string {
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		return s
-	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(raw, &blocks) == nil && len(blocks) > 0 {
-		var parts []string
-		for _, b := range blocks {
-			if b.Text != "" {
-				parts = append(parts, b.Text)
-			}
-		}
-		return strings.Join(parts, "\n")
-	}
-	return string(raw)
 }
 
 func extractSendBodyTextAndPaths(raw json.RawMessage) (string, []string) {
@@ -4149,29 +2202,6 @@ func extractSendBodyTextAndPaths(raw json.RawMessage) (string, []string) {
 		}
 	}
 	return strings.Join(textParts, "\n"), paths
-}
-
-// defaultModelEfforts are the reasoning levels both CLIs accept (`--effort` and
-// `model_reasoning_effort`).
-var defaultModelEfforts = []map[string]string{
-	{"value": "low", "label": "Low"},
-	{"value": "medium", "label": "Medium"},
-	{"value": "high", "label": "High"},
-}
-
-// defaultModelsForAgent answers Orca AgentSessionModelOption rows; phones spread each row's
-// required `efforts` list, so a row without it crashes the chat's model menu.
-func defaultModelsForAgent(agent string) []map[string]any {
-	if agent == "codex" {
-		return []map[string]any{
-			{"id": "gpt-5.3-codex", "label": "GPT-5.3 Codex", "isDefault": true, "efforts": defaultModelEfforts},
-			{"id": "o4-mini", "label": "o4-mini", "isDefault": false, "efforts": defaultModelEfforts},
-		}
-	}
-	return []map[string]any{
-		{"id": "claude-sonnet-4-6", "label": "Claude Sonnet 4.6", "isDefault": true, "efforts": defaultModelEfforts},
-		{"id": "claude-opus-4-6", "label": "Claude Opus 4.6", "isDefault": false, "efforts": defaultModelEfforts},
-	}
 }
 
 // nativeChatDefaults is Orca's NativeChatDefaultSettings: this host's Chat or CLI choice for new
@@ -4500,57 +2530,13 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		return nil, nil, false
 	}
 	switch req.Method {
-	case "agent.list":
-		var p struct {
-			Worktree string `json:"worktree"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		wantWT := strings.TrimPrefix(p.Worktree, "id:")
-		m.mu.Lock()
-		all := m.statusSummariesLocked()
-		m.mu.Unlock()
-		var filtered []map[string]any
-		for _, s := range all {
-			wt, _ := s["worktreeId"].(string)
-			if wantWT == "" || wt == wantWT {
-				filtered = append(filtered, s)
-			}
-		}
-		if filtered == nil {
-			filtered = []map[string]any{}
-		}
-		return map[string]any{"agents": filtered}, nil, true
-
-	case "agent.show", "agent.read":
-		var p struct {
-			Agent     string `json:"agent"`
-			SessionID string `json:"sessionId"`
-		}
-		_ = json.Unmarshal(req.Params, &p)
-		sid := firstNonempty(p.SessionID, p.Agent)
-		m.mu.Lock()
-		rec := m.sessions[sid]
-		if rec == nil {
-			m.mu.Unlock()
-			return nil, rpcError("not_found", "Agent session not found: "+sid), true
-		}
-		snap := m.snapshotEventLocked(rec)
-		status := rec.Status
-		title := rec.Title
-		ag := rec.Agent
-		m.mu.Unlock()
-		return map[string]any{
-			"agent": map[string]any{
-				"sessionId": sid,
-				"agent":     ag,
-				"title":     title,
-				"status":    status,
-				"items":     snap["items"],
-			},
-		}, nil, true
+	case "agent.list", "agent.show", "agent.read":
+		result, err := m.chatConversation(req)
+		return result, err, true
 
 	case "agent.send":
 		var p struct {
+			ID        string `json:"id"`
 			Agent     string `json:"agent"`
 			SessionID string `json:"sessionId"`
 			Text      string `json:"text"`
@@ -4559,20 +2545,34 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		if json.Unmarshal(req.Params, &p) != nil {
 			return nil, rpcError("invalid_argument", "Invalid agent.send parameters"), true
 		}
-		sid := firstNonempty(p.SessionID, p.Agent)
+		sid := firstNonempty(p.SessionID, p.ID, p.Agent)
 		msg := firstNonempty(p.Text, p.Prompt)
 		body, _ := json.Marshal(map[string]any{"text": msg})
-		out, rpcErr := m.submitTurn(ctx, sid, body, "")
+		id, err := orcad.NewUUIDv4()
+		if err != nil {
+			return nil, rpcError("runtime_error", err.Error()), true
+		}
+		out, rpcErr := m.submitTurnWithReceipt(ctx, sid, body, "orca_send_"+id, true)
 		return out, rpcErr, true
 
 	case "agent.wait":
 		var p struct {
 			Agent     string `json:"agent"`
 			SessionID string `json:"sessionId"`
+			RequestID string `json:"requestId"`
 			TimeoutMS int    `json:"timeoutMs"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		sid := firstNonempty(p.SessionID, p.Agent)
+		if p.RequestID != "" {
+			if p.TimeoutMS < 0 || p.TimeoutMS > 600000 {
+				return nil, rpcError("invalid_argument", "Invalid agent wait timeout"), true
+			}
+			if p.TimeoutMS == 0 {
+				p.TimeoutMS = 60000
+			}
+			return m.waitForAgentSend(ctx, p.RequestID, time.Duration(p.TimeoutMS)*time.Millisecond), nil, true
+		}
 		tm := p.TimeoutMS
 		if tm <= 0 || tm > 300_000 {
 			tm = 30_000
@@ -4677,7 +2677,7 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		}
 		wantTerminal := surface == "terminal" ||
 			(surface != "chat" && !nativeChat) ||
-			(ag != "claude" && ag != "codex")
+			chatAgentFor(ag) == nil
 
 		if wantTerminal && m.server != nil {
 			createTabRaw, _ := json.Marshal(map[string]any{
@@ -4708,7 +2708,7 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 			reason := "user_default"
 			if surface == "terminal" {
 				reason = "requested"
-			} else if ag != "claude" && ag != "codex" {
+			} else if chatAgentFor(ag) == nil {
 				reason = "agent_without_structured_session"
 			}
 			resp := map[string]any{
@@ -4799,6 +2799,7 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		var p struct {
 			Query string `json:"query"`
 			Agent string `json:"agent"`
+			Limit int    `json:"limit"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		needle := norm.NFC.String(strings.ToLower(strings.TrimSpace(p.Query)))
@@ -4819,6 +2820,13 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		}
 		if out == nil {
 			out = []map[string]any{}
+		}
+		// The summaries are ordered by session ID; retain that order for ties.
+		sort.SliceStable(out, func(i, j int) bool {
+			return out[i]["updatedAt"].(int64) > out[j]["updatedAt"].(int64)
+		})
+		if p.Limit > 0 && len(out) > p.Limit {
+			out = out[:p.Limit]
 		}
 		return map[string]any{"sessions": out}, nil, true
 
@@ -4974,32 +2982,6 @@ func (m *agentSessionManager) botToolsStale(ctx context.Context, sessionID, agen
 	m.mu.Unlock()
 	_, hash, err := m.server.botToolsLaunch(ctx, botID, agent, relayDir, false)
 	return err == nil && hash != applied
-}
-
-// stopIdleRelay ends a session's live relay between turns: its tailer first (so the exit ends no
-// turn), then the relay and its agent, waiting up to 3s for them to go. False: still running.
-func (m *agentSessionManager) stopIdleRelay(ctx context.Context, sessionID, relayDir string) bool {
-	m.mu.Lock()
-	if cancel := m.watchers[sessionID]; cancel != nil {
-		cancel()
-		delete(m.watchers, sessionID)
-	}
-	m.mu.Unlock()
-	var wm relayWorkerMeta
-	if raw, err := os.ReadFile(filepath.Join(relayDir, "relay-meta.json")); err == nil {
-		_ = json.Unmarshal(raw, &wm)
-	}
-	killRelayAndChild(ctx, relayDir)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		relayAlive := wm.RelayPID > 0 && orcad.IsSameLiveProcess(wm.RelayPID, wm.RelayStartedAt)
-		childAlive := wm.ChildPID > 0 && orcad.IsSameLiveProcess(wm.ChildPID, wm.ChildStartedAt)
-		if !relayAlive && !childAlive {
-			return true
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	return false
 }
 
 // withLaunchExtra adds args to an agent's command line: codex takes its -c options before its

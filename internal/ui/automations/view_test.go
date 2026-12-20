@@ -150,6 +150,7 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 
 	var fetchedFullRunID string
 	var openedMachineID, openedRunID string
+	var openedWorkspace, openedLink string
 
 	tester := ui.NewTester(func(c *ui.Context) {
 		Render(c, s, Callbacks{
@@ -158,6 +159,9 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 			Machines: []MachineInfo{
 				{ID: "", Name: "This computer", Online: true},
 				{ID: "studio-1", Name: "Studio Mac", Online: true},
+			},
+			OnOpenRunLink: func(_, workspaceID, link string) {
+				openedWorkspace, openedLink = workspaceID, link
 			},
 			OnFetchFullRun: func(_, _, runID string) {
 				fetchedFullRunID = runID
@@ -185,15 +189,22 @@ func TestAutomationsMultiHostFilteringProfileResetAndOpenSession(t *testing.T) {
 		DispatchedAt: &dispatchedAt,
 		OutputSnapshot: &orcarpc.AutomationOutputSnapshot{
 			Format:    "plain_text",
-			Content:   "Full untruncated 20KB report body!",
+			Content:   "Full untruncated 20KB report body! [Open report](file:///tmp/report.md)",
 			Truncated: false,
 		},
 		CreatedAt: 2000,
 	})
-	if got := s.RunsByRowKey[RowKey("", "auto-local-1")][0].OutputSnapshot.Content; got != "Full untruncated 20KB report body!" {
+	if got := s.RunsByRowKey[RowKey("", "auto-local-1")][0].OutputSnapshot.Content; got != "Full untruncated 20KB report body! [Open report](file:///tmp/report.md)" {
 		t.Fatalf("unexpected merged snapshot: %q", got)
 	}
 	tester.Frame()
+
+	if err := tester.Click("Open report"); err != nil {
+		t.Fatal(err)
+	}
+	if openedWorkspace != wtLocal || openedLink != "file:///tmp/report.md" {
+		t.Fatalf("output link opened %q in %q", openedLink, openedWorkspace)
+	}
 
 	if err := tester.Click("Resume Run"); err != nil {
 		t.Fatalf("Click(Resume Run): %v", err)
@@ -260,6 +271,7 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 					Found:          true,
 					SetupCommands:  []string{"npm ci"},
 					SetupTrustHash: "deadbeefcafe0123456789abcdef0123456789abcdef0123456789abcdef0123",
+					TrustContent:   "npm ci",
 				}
 			},
 		})
@@ -268,6 +280,12 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 
 	if hooksQueriedFor != "::repo-gorca::" {
 		t.Fatalf("expected modal to query repo.hooks for ::repo-gorca::, got %q", hooksQueriedFor)
+	}
+	if _, err := BuildEditorSubmission(&s.Editor, machines[0]); err != "Review and approve the current setup commands before saving." {
+		t.Fatalf("unapproved setup must not be pinned: %q", err)
+	}
+	if err := tester.Click("Approve setup commands"); err != nil {
+		t.Fatalf("approve displayed setup: %v", err)
 	}
 
 	// Verify hourly interval > 1 & custom 5-field cron compile without forbidden prefixes (`C2`), and runContext has workspace-run (`H1`)
@@ -315,6 +333,40 @@ func TestAutomationsEditorModalPinsRepoHooksTrustHashAndDefaultsTerminalSurface(
 	}
 	if !emptyState.Editor.Open {
 		t.Fatal("expected clicking 'Create First Automation' in empty state to open Create modal")
+	}
+}
+
+func TestAutomationSetupEditDoesNotReuseApprovalForChangedOrUninspectedCommands(t *testing.T) {
+	s := NewState()
+	s.OpenEditModal(HostAutomationRow{Automation: orcarpc.AutomationItem{
+		ID: "auto-1", Name: "Nightly", Prompt: "Run tests", ProjectID: "repo-1",
+		WorkspaceMode: "new_per_run", SetupDecision: "run", SetupTrustHash: "previous-pin",
+		RRule: "0 9 * * *", Timezone: "UTC",
+	}})
+	d := &s.Editor
+	mach := MachineInfo{Projects: []state.Project{{ID: "repo-1", Path: "/repo"}}}
+	d.HooksLoadedFor = d.hookTarget()
+	d.HooksInfo = &orcarpc.RepoHooksInfo{SetupTrustHash: "previous-pin", TrustContent: "echo previous"}
+
+	if sub, err := BuildEditorSubmission(d, mach); err != "" || sub.Payload["setupTrustHash"] != "previous-pin" {
+		t.Fatalf("an unchanged, inspected pin should be reusable: %+v, %q", sub.Payload, err)
+	}
+	d.HooksInfo = &orcarpc.RepoHooksInfo{SetupTrustHash: "changed-pin", TrustContent: "echo changed"}
+	if _, err := BuildEditorSubmission(d, mach); err != "Review and approve the current setup commands before saving." {
+		t.Fatalf("changed content silently reused approval: %q", err)
+	}
+	d.BaseBranch = "release"
+	if _, err := BuildEditorSubmission(d, mach); err != "Wait for the current setup commands to be checked." {
+		t.Fatalf("a changed branch used a previous inspection: %q", err)
+	}
+	d.HooksLoadedFor = d.hookTarget()
+	d.HooksErr = "Inspection failed."
+	if _, err := BuildEditorSubmission(d, mach); err != d.HooksErr {
+		t.Fatalf("failed inspection allowed submission: %q", err)
+	}
+	d.HooksInfo, d.HooksErr = &orcarpc.RepoHooksInfo{}, ""
+	if sub, err := BuildEditorSubmission(d, mach); err != "" || sub.Payload["setupTrustHash"] != "" {
+		t.Fatalf("an empty inspection should clear the stale pin: %+v, %q", sub.Payload, err)
 	}
 }
 
@@ -410,15 +462,19 @@ func TestAutomationsDrillDownNavigationTemplatesAndStudioPayload(t *testing.T) {
 			},
 		},
 	})
+	lastOccurrence := int64(30_000)
 	s.UpsertRuns("", "auto-drill-1", []orcarpc.AutomationRunItem{
 		{
-			ID:           "run-1",
-			AutomationID: "auto-drill-1",
-			RunNumber:    1,
-			Status:       "completed",
-			Trigger:      "manual",
-			WorkspaceID:  &wt,
-			CreatedAt:    15_000,
+			ID:               "run-1",
+			AutomationID:     "auto-drill-1",
+			RunNumber:        1,
+			Status:           "skipped",
+			Trigger:          "scheduled",
+			WorkspaceID:      &wt,
+			CreatedAt:        15_000,
+			ScheduledFor:     14_000,
+			OccurrenceCount:  3,
+			LastOccurrenceAt: &lastOccurrence,
 		},
 	})
 
@@ -449,6 +505,14 @@ func TestAutomationsDrillDownNavigationTemplatesAndStudioPayload(t *testing.T) {
 	}
 	if got := s.EffectivePageView(); got != "runs" || s.RunsAutoFilterKey != RowKey("", "auto-drill-1") {
 		t.Fatalf("expected Runs dashboard filtered to auto-drill-1, got view=%q filter=%q", got, s.RunsAutoFilterKey)
+	}
+
+	entries := s.FilteredRunEntries()
+	if len(entries) != 2 || entries[0].Run.ID != "run-1" {
+		t.Fatal("expected the folded run to appear first by its latest occurrence")
+	}
+	if !tester.HasText("3 times · " + FormatTimestampCompact(lastOccurrence)) {
+		t.Fatal("expected the folded row to show its count and latest occurrence")
 	}
 
 	// Click Run #2 row in Runs dashboard to drill into Run Details

@@ -71,3 +71,30 @@ func TestAnOlderReloadNeverOverwritesANewerOne(t *testing.T) {
 		t.Fatalf("list only: %+v", s.Details)
 	}
 }
+
+func TestLocalScheduleRules(t *testing.T) {
+	for _, tt := range []struct {
+		at     string
+		repeat int
+		want   string
+	}{
+		{"09:00", 1, "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0"},
+		{"17:35", 0, "FREQ=DAILY;BYHOUR=17;BYMINUTE=35"},
+		{"24:05", 0, ""}, {"10:60", 1, ""},
+	} {
+		if got := (Schedule{At: tt.at, Repeat: tt.repeat}).rule(); got != tt.want {
+			t.Errorf("%s: %s", tt.at, got)
+		}
+	}
+}
+
+func TestBotPicturesAndImportCompatibility(t *testing.T) {
+	for _, id := range append(mascots[:len(mascots):len(mascots)], "S2") {
+		if Picture("mascot:"+id) == nil {
+			t.Errorf("missing mascot %s", id)
+		}
+	}
+	if Picture("file:logo") != nil || Picture("mascot:..") != nil {
+		t.Fatal("non-mascot image loaded")
+	}
+}

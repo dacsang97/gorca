@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.17.0](https://github.com/dacsang97/gorca/compare/v0.16.3...v0.17.0) (2026-12-19)
+
+
+### Features
+
+* **workbench:** add pane headers and drag-to-reorder ([#201](https://github.com/dacsang97/gorca/issues/201)) ([23e9cb8](https://github.com/dacsang97/gorca/commit/23e9cb8e1fef7fa5f452f10918bbfba970bc6456))
+
+
+### Bug Fixes
+
+* honor worker wait instructions and CodeBuddy skill paths ([#200](https://github.com/dacsang97/gorca/issues/200)) ([ee8f404](https://github.com/dacsang97/gorca/commit/ee8f4044ad3656196377e3fe153d4ddc2d563d0e))
+
+## [0.16.3](https://github.com/dacsang97/gorca/compare/v0.16.2...v0.16.3) (2026-12-19)
+
+
+### Bug Fixes
+
+* **pairing:** save remote server before exchanging its ticket ([#196](https://github.com/dacsang97/gorca/issues/196)) ([ea1b098](https://github.com/dacsang97/gorca/commit/ea1b098a8afa38c63681324243ecc097b3a97efa))
+* **terminal:** preserve input order across WebSocket reconnects ([#198](https://github.com/dacsang97/gorca/issues/198)) ([04efce4](https://github.com/dacsang97/gorca/commit/04efce452da51b8b59a7cc452b0f848f048ce272))
+
+## [0.16.2](https://github.com/dacsang97/gorca/compare/v0.16.1...v0.16.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **browser:** restore swipe scrolling from Orca Mobile ([#191](https://github.com/dacsang97/gorca/issues/191)) ([9a7e19a](https://github.com/dacsang97/gorca/commit/9a7e19a914d0c36e916b5d1a1ec6a59e22192760))
+* **files:** refresh the sidebar from Orcad watch events ([#193](https://github.com/dacsang97/gorca/issues/193)) ([3fdb495](https://github.com/dacsang97/gorca/commit/3fdb495653eebe00cb113a8d32a94754c114ec26))
+* **pairing:** distinguish Tailscale from other CGNAT adapters ([#187](https://github.com/dacsang97/gorca/issues/187)) ([5d9bd97](https://github.com/dacsang97/gorca/commit/5d9bd97800614f1055054c6b7268ed33eca5bf63))
+* preserve remote Git ignore results and order recent sessions ([#195](https://github.com/dacsang97/gorca/issues/195)) ([5edf2cc](https://github.com/dacsang97/gorca/commit/5edf2cc4221d7b7ca30553786b576619ec6dbb10))
+* **runtime:** recover the local workspace after helper restart ([#192](https://github.com/dacsang97/gorca/issues/192)) ([1e5f18f](https://github.com/dacsang97/gorca/commit/1e5f18fe26c55df9533f96b69a2b2ff2a13833b2))
+* **runtime:** reuse saved terminal panes and honor OMP config ([#189](https://github.com/dacsang97/gorca/issues/189)) ([dfecf9a](https://github.com/dacsang97/gorca/commit/dfecf9a621d9a27a7d4cf398d9e23246e9923265))
+* **runtime:** upgrade Orcad without restarting terminals and stabilize sleep/wake CI ([#194](https://github.com/dacsang97/gorca/issues/194)) ([bf86c29](https://github.com/dacsang97/gorca/commit/bf86c295eb9bcd97cb508cd2ca1d9da3aa32e80e))
+* **terminal:** reject network paths in local file URIs ([#188](https://github.com/dacsang97/gorca/issues/188)) ([8805d4e](https://github.com/dacsang97/gorca/commit/8805d4e0b59b3ae54c75d10cc5527b10840151f6))
+* **worktree:** notify paired clients of externally changed listings ([#186](https://github.com/dacsang97/gorca/issues/186)) ([6ea6d5f](https://github.com/dacsang97/gorca/commit/6ea6d5f214556a4f55b6e741e71a7b5453d30c10))
+
+## [0.16.1](https://github.com/dacsang97/gorca/compare/v0.16.0...v0.16.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* **browser:** keep mobile WebViews out of desktop chrome ([#170](https://github.com/dacsang97/gorca/issues/170)) ([0114793](https://github.com/dacsang97/gorca/commit/0114793e9381e78bd877b075a51da0b31c373b7f))
+* **terminal:** bind Alt arrows in Zsh ([#168](https://github.com/dacsang97/gorca/issues/168)) ([15d6fdb](https://github.com/dacsang97/gorca/commit/15d6fdbf41a4cf702113cf33b12183abdb5abf6f))
+* **worktree:** preserve Unicode names and report folder Git status ([#167](https://github.com/dacsang97/gorca/issues/167)) ([e776519](https://github.com/dacsang97/gorca/commit/e77651943f4dcfe1bcb1340b8a0e4377bfe59194))
+
 ## [0.16.0](https://github.com/dacsang97/gorca/compare/v0.15.7...v0.16.0) (2026-12-13)
 
 

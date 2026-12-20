@@ -178,14 +178,17 @@ func (b *NativePTYBackend) pumpSession(sess *unixPTYSession) {
 
 	sess.mu.Lock()
 	sess.exited = true
-	disposed := sess.disposed
 	sess.mu.Unlock()
 
 	b.mu.Lock()
-	delete(b.sessions, sess.id)
+	if b.sessions[sess.id] == sess {
+		delete(b.sessions, sess.id)
+	}
 	b.mu.Unlock()
 
-	if !disposed && b.onEvent != nil {
+	// Dispose requests termination. Only Wait proves it, and fenced closes
+	// retain the worker record until they receive this event.
+	if b.onEvent != nil {
 		b.onEvent(BridgeEvent{
 			Event:    "exit",
 			PtyID:    sess.id,
@@ -293,7 +296,7 @@ func (b *NativePTYBackend) Dispose(_ context.Context, ptyID uint32) error {
 		return nil
 	}
 	sess.mu.Lock()
-	if sess.disposed {
+	if sess.disposed || sess.exited {
 		sess.mu.Unlock()
 		return nil
 	}
@@ -302,7 +305,7 @@ func (b *NativePTYBackend) Dispose(_ context.Context, ptyID uint32) error {
 	sess.mu.Unlock()
 
 	_ = syscall.Kill(-pid, syscall.SIGHUP)
-	_ = sess.ptmx.Close()
+	// A blocking master read can delay Close until the slave exits.
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		sess.mu.Lock()
@@ -312,6 +315,7 @@ func (b *NativePTYBackend) Dispose(_ context.Context, ptyID uint32) error {
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 		}
 	}()
+	_ = sess.ptmx.Close()
 	return nil
 }
 

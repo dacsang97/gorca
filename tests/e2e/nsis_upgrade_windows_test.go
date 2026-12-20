@@ -94,7 +94,7 @@ func TestWindowsNSISUpgradePreservesLegacyPTY(t *testing.T) {
 	legacyWorker := filepath.Join(install, "orcad", "orcad.exe")
 	legacySHA := windowsUpgradeSHA(t, legacyWorker)
 	candidateApp := windowsUpgradeSHA(t, filepath.Join(stage, app))
-	candidateWorker := filepath.Join("orcad-payload", "orcad.exe")
+	candidateWorker := filepath.Join("gorcad-payload", "gorcad.exe")
 	if candidateApp == legacyApp {
 		t.Fatal("candidate desktop binary matches the legacy release; cannot prove a replacement")
 	}

@@ -35,9 +35,7 @@ func TestRemoteAgentSidebarTitleConsistentBeforeAndAfterClick(t *testing.T) {
 	}
 
 	// Simulate WatchMachineCatalogs having probed "rem-1" and "rem-custom" while "This computer" ("") is active.
-	app.LoadMachineCatalog = func(_ context.Context, _ string) (sidebar.MachineCatalog, error) {
-		return sidebar.MachineCatalog{}, nil
-	}
+	app.LoadMachineCatalog = func(context.Context, string, func(sidebar.MachineCatalog)) error { return nil }
 	promptAgent := &state.AgentItem{
 		ID:             "tab1:tab1",
 		MachineID:      "rem-1",
@@ -85,6 +83,7 @@ func TestRemoteAgentSidebarTitleConsistentBeforeAndAfterClick(t *testing.T) {
 	}
 	app.mu.Unlock()
 
+	app.Sidebar.SetActivity(true)
 	renderSidebar := func(snap state.Snapshot) *ui.Tester {
 		return ui.NewTester(func(c *ui.Context) {
 			sidebar.Render(c, app.Sidebar, snap, &app.Layout.SidebarSplitY, false, app.sidebarCallbacks(snap, theme.Dark))

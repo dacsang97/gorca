@@ -252,7 +252,7 @@ func terminalSwitchView(t testing.TB) (*ui.Tester, func() *PaneSession) {
 	a, b := makePane("agent A: running"), makePane("agent B: idle")
 	current := a
 	tt := ui.NewTester(func(c *ui.Context) {
-		RenderWithStatus(c, current, "", theme.Dark, nil, nil, nil, func() bool { return true })
+		RenderWithStatus(c, current, "", theme.Dark, nil, nil, nil, false, func() bool { return true })
 	}, 400, 220)
 	tt.SetWindowActive(true)
 	tt.Frame()

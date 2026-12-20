@@ -51,8 +51,10 @@ type wsWriteItem struct {
 	text     string
 	binary   []byte
 	errCh    chan error
-	callCtx  context.Context // unary calls only; checked before sealing
+	callCtx  context.Context // checked before sealing
 	queuedAt time.Time       // set when stalls are logged
+	// Terminal input must follow its subscribe on the same writer.
+	requiredWriter <-chan struct{}
 }
 
 type wsPendingCall struct {
@@ -64,33 +66,11 @@ type wsStreamSub struct {
 	method string
 	params any
 	events chan json.RawMessage
-	closed atomic.Bool
+	ctx    context.Context
 	cancel context.CancelFunc
-	mu     sync.Mutex // held to send on or close events: a send never meets the close
-}
-
-// send delivers one event without blocking; false when the stream is closed.
-func (s *wsStreamSub) send(cp json.RawMessage) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed.Load() {
-		return false
-	}
-	select {
-	case s.events <- cp:
-	default:
-		// Never block WS reader loop on a slow subscriber.
-	}
-	return true
-}
-
-// closeEvents closes the events channel once.
-func (s *wsStreamSub) closeEvents() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed.CompareAndSwap(false, true) {
-		close(s.events)
-	}
+	// lossless ends the stream when its reader falls a full buffer behind,
+	// where other streams skip the frame.
+	lossless bool
 }
 
 // WSClient implements Orca's single-mode E2EE v2 (aes-256-gcm) WebSocket transport.
@@ -184,9 +164,8 @@ func (c *WSClient) Close() error {
 		close(p.ch)
 		delete(c.pending, id)
 	}
-	for id, s := range c.subs {
-		s.closeEvents()
-		delete(c.subs, id)
+	for id := range c.subs {
+		c.removeSubscriptionLocked(id)
 	}
 	c.mu.Unlock()
 	if conn != nil {
@@ -639,7 +618,7 @@ func (c *WSClient) replaySubscriptions() {
 	c.mu.RLock()
 	subs := make([]*wsStreamSub, 0, len(c.subs))
 	for _, s := range c.subs {
-		if !s.closed.Load() {
+		if s.ctx.Err() == nil {
 			subs = append(subs, s)
 		}
 	}
@@ -652,7 +631,7 @@ func (c *WSClient) replaySubscriptions() {
 		}
 		b, err := json.Marshal(req)
 		if err == nil {
-			_, _ = c.enqueueWrite(c.ctx, wsWriteItem{text: string(b)})
+			_, _ = c.enqueueWrite(c.ctx, wsWriteItem{text: string(b), callCtx: s.ctx})
 		}
 	}
 }
@@ -675,23 +654,40 @@ func (c *WSClient) dispatchText(plaintext string) {
 	}
 	sub := c.subs[resp.ID]
 	th := c.cfg.TextHandler
-	c.mu.Unlock()
-
-	if sub != nil && !sub.closed.Load() {
+	if sub != nil {
 		if resp.OK && len(resp.Result) > 0 {
-			cp := make(json.RawMessage, len(resp.Result))
-			copy(cp, resp.Result)
-			sub.send(cp)
+			select {
+			case sub.events <- resp.Result:
+			default:
+				// Never block WS reader loop on a slow subscriber.
+				if sub.lossless {
+					c.removeSubscriptionLocked(resp.ID)
+					c.mu.Unlock()
+					return
+				}
+			}
+		}
+		if !resp.OK && sub.lossless {
+			// Its reader must learn the stream was refused, not just lost.
+			reason := &RPCError{Code: "stream_failed", Message: "The host ended the stream"}
+			if resp.Error != nil {
+				reason = resp.Error
+			}
+			if end, err := json.Marshal(map[string]any{"type": "end", "error": reason}); err == nil {
+				select {
+				case sub.events <- end:
+				default:
+				}
+			}
 		}
 		if !resp.Streaming && (!resp.OK || len(resp.Result) == 0 || isStreamEndResult(resp.Result)) {
 			// Stream terminated by server.
-			c.mu.Lock()
-			delete(c.subs, resp.ID)
-			c.mu.Unlock()
-			sub.closeEvents()
+			c.removeSubscriptionLocked(resp.ID)
 		}
+		c.mu.Unlock()
 		return
 	}
+	c.mu.Unlock()
 	if th != nil {
 		th(plaintext)
 	}
@@ -712,6 +708,9 @@ func (c *WSClient) enqueueWrite(ctx context.Context, item wsWriteItem) (<-chan s
 	c.mu.RUnlock()
 	if !connected || ch == nil {
 		return nil, errors.New("orcarpc/ws: not connected")
+	}
+	if item.requiredWriter != nil && item.requiredWriter != done {
+		return nil, errors.New("orcarpc/ws: terminal awaiting resubscription")
 	}
 	if c.stalls != nil {
 		item.queuedAt = time.Now()
@@ -844,9 +843,39 @@ func (c *WSClient) Call(ctx context.Context, method string, params any, out any)
 	}
 }
 
+func (c *WSClient) removeSubscriptionLocked(id string) {
+	if sub := c.subs[id]; sub != nil {
+		delete(c.subs, id)
+		sub.cancel()
+		close(sub.events)
+	}
+}
+
 // Subscribe opens a streaming RPC over E2EE v2 WS and returns a channel of raw JSON events.
 // Subscriptions automatically replay after WS reconnects until ctx is canceled.
 func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-chan json.RawMessage, error) {
+	sub, err := c.subscribe(ctx, method, params, false)
+	if err != nil {
+		return nil, err
+	}
+	return sub.events, nil
+}
+
+// SubscribeLossless is Subscribe for a stream whose frames build on one
+// another: a reader that falls a full buffer behind gets its channel closed
+// instead of a gap, and subscribes again for a fresh start. A host that
+// refuses or fails the stream ends it with a frame
+// `{"type":"end","error":{code,message}}`. id is the request id the host
+// knows the stream by.
+func (c *WSClient) SubscribeLossless(ctx context.Context, method string, params any) (id string, events <-chan json.RawMessage, err error) {
+	sub, err := c.subscribe(ctx, method, params, true)
+	if err != nil {
+		return "", nil, err
+	}
+	return sub.id, sub.events, nil
+}
+
+func (c *WSClient) subscribe(ctx context.Context, method string, params any, lossless bool) (*wsStreamSub, error) {
 	id := fmt.Sprintf("sub-%d", c.reqSeq.Add(1))
 	req := Request{
 		ID:     id,
@@ -860,11 +889,13 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 
 	subCtx, cancel := context.WithCancel(ctx)
 	sub := &wsStreamSub{
-		id:     id,
-		method: method,
-		params: params,
-		events: make(chan json.RawMessage, 256),
-		cancel: cancel,
+		id:       id,
+		method:   method,
+		params:   params,
+		events:   make(chan json.RawMessage, 256),
+		ctx:      subCtx,
+		cancel:   cancel,
+		lossless: lossless,
 	}
 
 	c.mu.Lock()
@@ -877,12 +908,11 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 	c.mu.Unlock()
 
 	errCh := make(chan error, 1)
-	writeDone, err := c.enqueueWrite(ctx, wsWriteItem{text: string(b), errCh: errCh})
+	writeDone, err := c.enqueueWrite(ctx, wsWriteItem{text: string(b), errCh: errCh, callCtx: subCtx})
 	if err != nil {
 		c.mu.Lock()
-		delete(c.subs, id)
+		c.removeSubscriptionLocked(id)
 		c.mu.Unlock()
-		cancel()
 		return nil, err
 	}
 	// A writer that stops before sending never reports back. The
@@ -896,21 +926,19 @@ func (c *WSClient) Subscribe(ctx context.Context, method string, params any) (<-
 	}
 	if werr != nil {
 		c.mu.Lock()
-		delete(c.subs, id)
+		c.removeSubscriptionLocked(id)
 		c.mu.Unlock()
-		cancel()
 		return nil, fmt.Errorf("orcarpc/ws: send subscribe %s: %w", method, werr)
 	}
 
 	go func() {
 		<-subCtx.Done()
 		c.mu.Lock()
-		delete(c.subs, id)
+		c.removeSubscriptionLocked(id)
 		c.mu.Unlock()
-		sub.closeEvents()
 	}()
 
-	return sub.events, nil
+	return sub, nil
 }
 
 // DecodeBase64Key32 validates and decodes a canonical 32-byte base64 key.

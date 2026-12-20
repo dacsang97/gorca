@@ -2,6 +2,7 @@ package terminalpane
 
 import (
 	"fmt"
+	"runtime"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -13,11 +14,12 @@ import (
 
 // Render draws the live libghostty-vt terminal view with a Herdr-style inline scrollback find bar.
 func Render(c *ui.Context, sess *PaneSession, pal theme.Palette) {
-	RenderWithStatus(c, sess, "", pal, nil, nil, nil, nil)
+	RenderWithStatus(c, sess, "", pal, nil, nil, nil, false, nil)
 }
 
 // RenderWithStatus renders the terminal or an actionable error/connecting placeholder.
-func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool) {
+// continueInChat adds the row that hands the terminal's agent conversation to a chat.
+func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), continueInChat bool, takeFocus func() bool) {
 	if sess == nil || sess.Term == nil {
 		ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Background(pal.BgPanel).Children(func() {
 			if errMsg != "" {
@@ -128,8 +130,14 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 			}
 			if sess.Conn != nil {
 				sess.Conn.setDesktopActive(c.WindowActive(), term.Focused())
-				term.OnUnmount(func() { sess.Conn.setDesktopActive(false, false) })
 			}
+			term.OnUnmount(func() {
+				sess.linkPreview.clear()
+				sess.linkPreview.pointerKnown = false
+				if sess.Conn != nil {
+					sess.Conn.setDesktopActive(false, false)
+				}
+			})
 			sess.clipboard = c.Services()
 			if drop, ok := ui.DropData(term, transfer.DropOptions{Formats: attachmentFormats}); ok {
 				term.Focus(ui.FocusOptions{PreventScroll: true})
@@ -139,6 +147,7 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 				sess.attachments.paste(drop.Data, false, sess.Term.Paste)
 			}
 			term.ObserveInput(func(ev ui.InputEvent) {
+				sess.linkPreview.observe(ev)
 				if sess.Conn != nil && (ev.Kind == ui.InputText || ev.Kind == ui.InputKeyDown) {
 					sess.Conn.noteDesktopActivity()
 				}
@@ -146,11 +155,19 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 					sess.menuX, sess.menuY, sess.menuOpen = ev.X, ev.Y, true
 				}
 			})
+			if !sess.menuOpen {
+				sess.renderLinkPreview(c, term, pal)
+			}
 			if sess.menuOpen {
 				anchor := ui.Box(c.Key("terminal-menu-anchor")).Absolute().Left(sess.menuX).Top(sess.menuY).Size(1, 1)
 				menu := ui.ContextMenuBase(c, anchor, &sess.menuOpen)
 				menu.Popup(func(panel ui.Element) {
-					uikit.StyleMenuPopup(panel, 176, pal)
+					// Text keycaps (Ctrl + Shift + D) need more room than Mac symbols.
+					width := float32(216)
+					if runtime.GOOS == "darwin" {
+						width = 176
+					}
+					uikit.StyleMenuPopup(panel, width, pal)
 					for _, item := range []struct {
 						label  string
 						icon   *ui.SVG
@@ -160,9 +177,13 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 						{"Rename", icons.Rename, "", false},
 						{"Split Right", icons.SplitRight, "mod+d", false},
 						{"Split Down", icons.SplitDown, "mod+shift+d", false},
+						{"Continue in chat", icons.MessageSquare, "", false},
 						{"Copy ID", icons.Copy, "", false},
 						{"Close", icons.Close, "mod+w", true},
 					} {
+						if item.icon == icons.MessageSquare && !continueInChat {
+							continue
+						}
 						if item.danger {
 							ui.Box(c).FillWidth().Height(1).MarginY(3).Background(pal.BorderSubtle)
 						}

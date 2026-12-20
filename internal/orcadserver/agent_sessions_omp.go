@@ -20,12 +20,11 @@ package orcadserver
 // write-capable tools away but its reads still ask. A bot never gets yolo or auto-approve.
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
 )
@@ -186,7 +185,54 @@ func ompText(content json.RawMessage) string {
 	return strings.Join(parts, "\n")
 }
 
-func (m *agentSessionManager) applyOmpRelayLine(sessionID string, line []byte, live bool) {
+// OMP bots use RPC with the approval overlay. Ordinary OMP chats use ACP.
+type ompBotDriver struct {
+	Message string
+	Mode    string
+	Pending map[string]map[string]string
+	Tools   map[string]*agentwire.Tool
+}
+
+func (d *ompBotDriver) Launch(o agentwire.Options) agentwire.Launch {
+	return agentwire.Launch{Args: ompBotArgs(o.Model, o.Effort, o.BotMode, o.AddDirs)}
+}
+func (d *ompBotDriver) Start(o agentwire.Options) []string { d.Mode = o.BotMode; return nil }
+func (d *ompBotDriver) Turn(t agentwire.Turn, o agentwire.Options) []string {
+	d.Message = t.MessageID
+	d.Pending = make(map[string]map[string]string)
+	d.Tools = make(map[string]*agentwire.Tool)
+	return []string{ompPromptFrame(t.MessageID, t.Text)}
+}
+func (d *ompBotDriver) Stale(o agentwire.Options) bool { return d.Mode != o.BotMode }
+func (d *ompBotDriver) Interrupt() []string            { return []string{`{"type":"abort"}`} }
+func (d *ompBotDriver) Answer(a agentwire.Answer) []string {
+	labels := d.Pending[a.RequestID]
+	if labels == nil {
+		return nil
+	}
+	delete(d.Pending, a.RequestID)
+	if a.Cancelled {
+		a.OptionID = "deny"
+	}
+	return []string{ompPromptResolution(a.RequestID, labels, a.OptionID)}
+}
+func (d *ompBotDriver) State() ([]byte, error) { return json.Marshal(d) }
+func (d *ompBotDriver) Restore(b []byte) error { return json.Unmarshal(b, d) }
+func (d *ompBotDriver) Exited(tail string) []agentwire.Event {
+	if d.Message == "" {
+		return nil
+	}
+	return d.finish(firstNonempty(tail, "OMP exited before answering"))
+}
+func (d *ompBotDriver) finish(reason string) []agentwire.Event {
+	d.Message = ""
+	outcome := agentwire.Completed
+	if reason != "" {
+		outcome = agentwire.Failed
+	}
+	return []agentwire.Event{{Kind: agentwire.TurnEnded, Outcome: outcome, Error: reason}}
+}
+func (d *ompBotDriver) Apply(line []byte) ([]agentwire.Event, []string) {
 	var ev struct {
 		Type                  string          `json:"type"`
 		ID                    string          `json:"id"`
@@ -210,276 +256,68 @@ func (m *agentSessionManager) applyOmpRelayLine(sessionID string, line []byte, l
 		} `json:"assistantMessageEvent"`
 	}
 	if json.Unmarshal(line, &ev) != nil || ev.Type == "" {
-		return
+		return nil, nil
 	}
+
 	switch ev.Type {
-	case "message_start":
-		var msg struct {
-			Role string `json:"role"`
-		}
-		if json.Unmarshal(ev.Message, &msg) != nil || msg.Role != "assistant" {
-			return
-		}
-		// Text from the turn's next assistant message goes on after what was said before.
-		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil {
-			for _, it := range rec.Items {
-				if it.ID == rec.ActiveAssistantID && strings.TrimSpace(it.Text) != "" && !strings.HasSuffix(it.Text, "\n\n") {
-					it.Text += "\n\n"
-				}
-			}
-		}
-		m.mu.Unlock()
-
 	case "message_update":
-		if ev.AssistantMessageEvent.Type != "text_delta" || ev.AssistantMessageEvent.Delta == "" {
-			return
+		if ev.AssistantMessageEvent.Type == "text_delta" {
+			return []agentwire.Event{{Kind: agentwire.TextDelta, ItemID: "asst_" + d.Message, Text: ev.AssistantMessageEvent.Delta, Channel: agentwire.ChannelAssistant}}, nil
 		}
-		var asstID string
-		var fence int
-		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil {
-			asstID = rec.ActiveAssistantID
-			for _, it := range rec.Items {
-				if it.ID == asstID {
-					it.Text += ev.AssistantMessageEvent.Delta
-					it.Streaming = true
-					break
-				}
+	case "tool_execution_start", "tool_execution_end":
+		t := d.Tools[ev.ToolCallID]
+		if t == nil {
+			t = &agentwire.Tool{Name: ev.ToolName, Input: ev.Args, Status: agentwire.ToolRunning}
+			if d.Tools == nil {
+				d.Tools = make(map[string]*agentwire.Tool)
 			}
-			rec.Sequence++
-			fence = rec.Fence
-			m.saveSessionLocked(rec)
+			d.Tools[ev.ToolCallID] = t
 		}
-		m.mu.Unlock()
-		m.broadcastSessionEvent(sessionID, map[string]any{
-			"type": "delta", "sessionId": sessionID, "fence": fence, "itemId": asstID, "delta": ev.AssistantMessageEvent.Delta,
-		})
-
-	case "tool_execution_start":
-		if ev.ToolCallID == "" {
-			return
-		}
-		var emitted *agentRenderItem
-		var fence int
-		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil {
-			fence = rec.Fence
-			var in map[string]any
-			_ = json.Unmarshal(ev.Args, &in)
-			path, _ := in["path"].(string)
-			if path == "" {
-				path, _ = in["file_path"].(string)
+		if ev.Type == "tool_execution_end" {
+			t.Status = agentwire.ToolCompleted
+			if ev.IsError {
+				t.Status = agentwire.ToolFailed
 			}
-			item := &agentRenderItem{
-				ID: ev.ToolCallID, TurnID: rec.ActiveTurnID, Kind: "tool", ToolName: firstNonempty(ev.ToolName, "tool"),
-				ToolStatus: "running", ToolInput: string(ev.Args), ToolOutput: string(ev.Args), DiffFilePath: path,
-			}
-			rec.DetailByItemID[ev.ToolCallID] = string(ev.Args)
-			upsertSessionItem(rec, item)
-			rec.Sequence++
-			rec.UpdatedAt = time.Now().UnixMilli()
-			m.saveSessionLocked(rec)
-			cp := *item
-			emitted = &cp
+			t.Output = ompText(ev.Result)
 		}
-		m.mu.Unlock()
-		if emitted != nil {
-			m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": emitted})
-		}
-
-	case "tool_execution_end":
-		if ev.ToolCallID == "" {
-			return
-		}
-		var res struct {
-			Content json.RawMessage `json:"content"`
-		}
-		_ = json.Unmarshal(ev.Result, &res)
-		out := ompText(res.Content)
-		var updated *agentRenderItem
-		var fence int
-		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil {
-			fence = rec.Fence
-			rec.DetailByItemID[ev.ToolCallID] = out
-			preview := out
-			if len(preview) > 2048 {
-				preview = preview[:2048] + "…"
-			}
-			for _, it := range rec.Items {
-				if it.ID == ev.ToolCallID {
-					it.ToolStatus = "completed"
-					if ev.IsError {
-						it.ToolStatus = "failed"
-					}
-					it.ToolOutput = preview
-					cp := *it
-					updated = &cp
-					break
-				}
-			}
-			if updated != nil {
-				rec.Sequence++
-				m.saveSessionLocked(rec)
-			}
-		}
-		m.mu.Unlock()
-		if updated != nil {
-			m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": updated})
-		}
-
+		return []agentwire.Event{{Kind: agentwire.ItemUpsert, Item: &agentwire.Item{Kind: agentwire.ItemTool, ID: ev.ToolCallID, Tool: t}}}, nil
 	case "extension_ui_request":
 		if ev.ID == "" {
-			return
+			return nil, nil
 		}
 		switch ev.Method {
 		case "select", "confirm", "input", "editor":
 		default:
-			return // a widget, status or notice: nothing waits for an answer
-		}
-		if !ev.Approval || ev.Method != "select" || len(ev.Options) < 2 {
-			// Only a tool approval is the owner's to answer here; omp waits on anything else, so say no.
-			if live {
-				cancel, _ := json.Marshal(map[string]any{"type": "extension_ui_response", "id": ev.ID, "cancelled": true})
-				_ = sendRelayStdinOrKill(context.Background(), filepath.Join(m.relayRoot, sessionID), string(cancel), false)
-			}
-			return
+			return nil, nil
 		}
 		labels := ompApprovalLabels(ev.Options)
-		if labels["allow"] == "" || labels["deny"] == "" {
-			if live {
-				cancel, _ := json.Marshal(map[string]any{"type": "extension_ui_response", "id": ev.ID, "cancelled": true})
-				_ = sendRelayStdinOrKill(context.Background(), filepath.Join(m.relayRoot, sessionID), string(cancel), false)
-			}
-			return
+		if !ev.Approval || ev.Method != "select" || labels["allow"] == "" || labels["deny"] == "" || d.Pending == nil {
+			return nil, []string{ompPromptResolution(ev.ID, nil, "deny")}
 		}
-		itemID := "prompt_" + ev.ID
-		var emitted *agentRenderItem
-		var fence int
-		var notifyWorktree string
-		m.mu.Lock()
-		if rec := m.sessions[sessionID]; rec != nil && rec.Status == "running" && rec.AwaitingTurnEnd && rec.PendingPrompts[itemID] == nil {
-			if live {
-				notifyWorktree = rec.WorktreeID
-			}
-			fence = rec.Fence
-			// omp's request names no tool: it is the one that started this call, else the title's.
-			toolName := ev.ToolName
-			for _, it := range rec.Items {
-				if toolName == "" && it.ID == ev.ToolCallID {
-					toolName = it.ToolName
-				}
-			}
-			if toolName == "" {
-				toolName = ompTitleTool(ev.Title)
-			}
-			offered := []string{"allow"}
-			stored := map[string]any{"allow": labels["allow"], "deny": labels["deny"]}
-			if labels["allowForSession"] != "" {
-				offered = append(offered, "allowForSession")
-				stored["allowForSession"] = labels["allowForSession"]
-			}
-			offered = append(offered, "deny")
-			item := &agentRenderItem{
-				ID: itemID, TurnID: rec.ActiveTurnID, Kind: "approval", Title: "Approve tool: " + toolName,
-				Text: ev.Title, ToolName: toolName, RequestID: ev.ID, Revision: 1, Options: offered,
-			}
-			rec.PendingPrompts[itemID] = &pendingPromptState{
-				ItemID: itemID, Kind: "approval", Provider: "omp", RequestID: ev.ID, ToolName: toolName,
-				ToolUseID: ev.ToolCallID, OriginalInput: map[string]any{"labels": stored}, Revision: 1,
-			}
-			upsertSessionItem(rec, item)
-			rec.Sequence++
-			m.saveSessionLocked(rec)
-			cp := *item
-			emitted = &cp
+		d.Pending[ev.ID] = labels
+		name := ev.ToolName
+		if t := d.Tools[ev.ToolCallID]; t != nil {
+			name = t.Name
 		}
-		m.mu.Unlock()
-		m.emitStructuredAgentNotification(notifyWorktree, sessionID, "waiting")
-		if emitted != nil {
-			m.onBotPromptOpened(sessionID, emitted.ID)
-			m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": emitted})
+		if name == "" {
+			name = ompTitleTool(ev.Title)
 		}
-
+		ask := &agentwire.Prompt{RequestID: ev.ID, Kind: agentwire.PromptApproval, ToolName: name, Title: "Approve tool: " + name, Detail: ev.Title}
+		for i, id := range []string{"allow", "allowForSession", "deny"} {
+			if label := labels[id]; label != "" {
+				ask.Options = append(ask.Options, agentwire.PromptOption{ID: id, Label: label, Intent: []agentwire.Intent{agentwire.AllowOnce, agentwire.AllowAlways, agentwire.RejectOnce}[i]})
+			}
+		}
+		return []agentwire.Event{{Kind: agentwire.PromptOpened, Prompt: ask}}, nil
 	case "response":
-		// A prompt omp would not take ends the turn it started.
 		if ev.Command == "prompt" && ev.Success != nil && !*ev.Success {
-			m.finishOmpTurn(sessionID, firstNonempty(ev.Error, "omp did not accept the prompt"), live)
+			return d.finish(firstNonempty(ev.Error, "OMP rejected the prompt")), nil
 		}
-
 	case "prompt_result":
-		errText := ""
 		if ev.Status != "" && ev.Status != "completed" {
-			errText = fmt.Sprintf("omp turn ended (%s)", ev.Status)
+			return d.finish(fmt.Sprintf("OMP turn ended (%s)", ev.Status)), nil
 		}
-		m.finishOmpTurn(sessionID, errText, live)
+		return d.finish(""), nil
 	}
-}
-
-// finishOmpTurn ends the turn awaiting its end, as a claude result does.
-func (m *agentSessionManager) finishOmpTurn(sessionID, errText string, live bool) {
-	var finalItem *agentRenderItem
-	var nextQueued *queuedUserMessage
-	var fence int
-	var notifyWorktree string
-	m.mu.Lock()
-	rec := m.sessions[sessionID]
-	if rec == nil || !rec.AwaitingTurnEnd {
-		m.mu.Unlock()
-		return
-	}
-	if live && rec.Status == "running" && errText == "" {
-		notifyWorktree = rec.WorktreeID
-	}
-	for _, it := range rec.Items {
-		if it.ID == rec.ActiveAssistantID {
-			it.Streaming = false
-			cp := *it
-			finalItem = &cp
-		} else {
-			it.Streaming = false
-		}
-	}
-	markUnresolvedPromptsCancelledLocked(rec)
-	if errText != "" {
-		rec.LastTurnError = errText
-	}
-	replyTxt := ""
-	if finalItem != nil {
-		replyTxt = finalItem.Text
-	}
-	status := "completed"
-	if rec.LastTurnError != "" {
-		status = "failed"
-	}
-	recordTurnReceiptLocked(rec, agentTurnCompletionReceipt{
-		TurnID: rec.ActiveTurnID, Status: status, Error: rec.LastTurnError, ReplyText: replyTxt, FinishedAt: time.Now().UnixMilli(),
-	})
-	rec.Status = "idle"
-	rec.AwaitingTurnEnd = false
-	if len(rec.QueuedMessages) > 0 {
-		q := rec.QueuedMessages[0]
-		rec.QueuedMessages = rec.QueuedMessages[1:]
-		rec.queuedDispatches++
-		q.session = rec
-		nextQueued = &q
-	}
-	rec.Sequence++
-	rec.UpdatedAt = time.Now().UnixMilli()
-	fence = rec.Fence
-	m.saveSessionLocked(rec)
-	m.mu.Unlock()
-	if notifyWorktree != "" && !m.botWantsDoneNotification(sessionID) {
-		notifyWorktree = ""
-	}
-	m.emitStructuredAgentNotification(notifyWorktree, sessionID, "done")
-	if finalItem != nil {
-		m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": finalItem})
-	}
-	m.broadcastSessionEvent(sessionID, map[string]any{"type": "end", "sessionId": sessionID, "fence": fence})
-	m.broadcastStatusUpdate(sessionID)
-	if nextQueued != nil {
-		m.dispatchNextQueuedTurnAsync(sessionID, *nextQueued)
-	}
+	return nil, nil
 }

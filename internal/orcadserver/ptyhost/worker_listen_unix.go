@@ -30,14 +30,21 @@ func bindWorkerListener(ctx context.Context, endpoint string) (net.Listener, fun
 		}
 		return nil, nil, err
 	}
-	if err := os.Chmod(endpoint, 0o600); err != nil {
+	bound, err := os.Lstat(endpoint)
+	if err != nil {
 		_ = ln.Close()
-		_ = os.Remove(endpoint)
 		return nil, nil, err
 	}
+	ln.SetUnlinkOnClose(false)
 	cleanup := func() {
+		if current, err := os.Lstat(endpoint); err == nil && os.SameFile(bound, current) {
+			_ = os.Remove(endpoint)
+		}
 		_ = ln.Close()
-		_ = os.Remove(endpoint)
+	}
+	if err := os.Chmod(endpoint, 0o600); err != nil {
+		cleanup()
+		return nil, nil, err
 	}
 	return ln, cleanup, nil
 }

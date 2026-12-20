@@ -14,6 +14,7 @@ import (
 
 // Callbacks are what the Bots area asks the shell (and so orcad) to do.
 type Callbacks struct {
+	LocalActions
 	Palette     theme.Palette
 	RailVisible bool
 
@@ -57,17 +58,40 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 			case s.Unavailable != "":
 				uikit.EmptyState(c, icons.Bot, "Bots aren't available here", s.Unavailable, "", p, nil)
 				return
+			case s.Page != "":
+				renderCreate(c, s, p, cb)
+				return
 			case len(s.Bots) == 0 && s.Loading:
 				uikit.EmptyState(c, icons.LoaderCircle, "Loading bots…", "", "", p, nil)
 				return
 			case len(s.Bots) == 0:
-				uikit.EmptyState(c, icons.Bot, "No bots yet", "Make one with `orca bot create --name <name>`, or bring one over with `orca bot create --import openclaw|hermes|openbot`.", "Refresh", p, cb.OnRefresh)
+				uikit.EmptyState(c, icons.Bot, "Create your first bot", "Start a chat with a local agent that remembers its work and can run tasks on a schedule.", "New bot", p, func() { s.openPage("create") })
 				return
 			}
 			renderList(c, s, p, cb)
 			theme.VDivider(c, p.BorderSubtle)
 			ui.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
+				if s.GroupID != "" {
+					renderRoom(c, s, p, cb)
+					return
+				}
 				if b := s.Selected(); b != nil {
+					if b.Status == "home_missing" {
+						uikit.EmptyState(c, icons.Bot, "Home folder missing", "Restore the local folder before continuing.", "Restore home", p, func() {
+							if cb.OnRestore != nil && !s.Busy["restore"] {
+								cb.OnRestore(*b)
+							}
+						})
+						return
+					}
+					if b.Status == "imported" {
+						uikit.EmptyState(c, icons.Bot, "Import "+b.Name, "Copy this bot into a local home before starting a chat. The original folder stays untouched.", "Import bot", p, func() {
+							if cb.OnRestore != nil && !s.Busy["restore"] {
+								cb.OnRestore(*b)
+							}
+						})
+						return
+					}
 					renderBotPage(c, s, *b, p, cb)
 				}
 			})
@@ -86,10 +110,25 @@ func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(leftPad).PaddingRight(16).Gap(8).
 		AlignItems(ui.Center).Shrink(0).DragWindow().Background(p.BgChrome).Children(func() {
 		ui.Text(c, "Bots").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+		if s.ActionError != "" {
+			ui.Text(c, s.ActionError).FontSize(theme.FontXS).TextColor(p.Danger).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
+		}
 		if s.Err != "" {
 			ui.Text(c, s.Err).FontSize(theme.FontXS).TextColor(p.Danger).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
 		}
 		ui.Box(c).Grow(1)
+		if s.Page == "" && s.Unavailable == "" {
+			if action(c, "import", "Import", p, false) && cb.OnImport != nil {
+				s.openPage("import")
+				cb.OnImport()
+			}
+			if len(s.Bots) >= 2 && action(c, "group", "New group", p, false) {
+				s.openPage("group")
+			}
+			if len(s.Bots) > 0 && uikit.Button(c.Key("add-bot"), "New bot", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Icon: icons.Plus}).Clicked() {
+				s.openPage("create")
+			}
+		}
 		if uikit.Button(c.Key("bots-refresh"), "Refresh", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Loading: s.Loading}).Clicked() && cb.OnRefresh != nil {
 			cb.OnRefresh()
 		}
@@ -99,11 +138,32 @@ func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	ui.Scroll(c).Width(listWidth).FillHeight().Shrink(0).Children(func() {
 		ui.Column(c).FillWidth().Padding(8).Gap(2).Children(func() {
+			uikit.Input(c.Key("bot-search"), &s.Search, p, uikit.InputProps{Label: "Search bots and chats", Placeholder: "Search bots and chats", Clearable: true, Variant: uikit.FieldSidebarSearch})
+			query := strings.ToLower(strings.TrimSpace(s.Search))
+			for _, g := range s.Groups {
+				if strings.Contains(strings.ToLower(g.Name), query) && action(c, "room-"+g.ID, g.Name+" · Group", p, false) && cb.OnRoom != nil {
+					cb.OnRoom(g.ID, "", 0)
+				}
+			}
+			matches := 0
 			for _, b := range s.Bots {
+				match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty), query)
+				if !match {
+					for _, ch := range s.Detail(b.ID).Chats {
+						if strings.Contains(strings.ToLower(ch.Title+" "+ch.LastAsk), query) {
+							match = true
+							break
+						}
+					}
+				}
+				if !match {
+					continue
+				}
+				matches++
 				b := b
 				row := ui.ButtonBase(c.Key("bot-row-"+b.ID)).FillWidth().Padding(8, 10).Radius(theme.RadiusSM).
 					Label(b.Name).Cursor(ui.CursorPointer)
-				if b.ID == s.SelectedID {
+				if b.ID == s.SelectedID && s.GroupID == "" {
 					row.Background(p.BgActive)
 				} else if row.Hovered() {
 					row.Background(p.FillTertiary)
@@ -112,7 +172,11 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 						ui.Row(c).Size(28, 28).Radius(theme.RadiusSM).Shrink(0).Background(p.FillTertiary).
 							Border(1, p.BorderSubtle).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-							icons.RenderAgentWithOpacity(c, b.Agent, 15, p.TextSecondary, 1)
+							if pic := Picture(b.Avatar); pic != nil {
+								ui.Image(c, pic).Size(26, 26)
+							} else {
+								icons.RenderAgentWithOpacity(c, b.Agent, 15, p.TextSecondary, 1)
+							}
 						})
 						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 							ui.Text(c, b.Name).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).
@@ -131,6 +195,12 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 				if row.Clicked() && cb.OnSelect != nil {
 					cb.OnSelect(b.ID)
 				}
+				if b.ID == s.SelectedID && s.GroupID == "" && b.Status != "imported" {
+					renderChats(c, s, b, p, cb)
+				}
+			}
+			if matches == 0 && len(s.Groups) == 0 {
+				ui.Text(c, "No matches").FontSize(theme.FontSM).TextColor(p.TextMuted)
 			}
 		})
 	})
@@ -138,7 +208,7 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 
 func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	ui.Row(c).FillWidth().Padding(12, 16).Gap(12).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Text(c, b.Name).FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine()
+		ui.Text(c, b.Name).FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
 		if b.Paused {
 			uikit.StatusBadge(c, "Paused", uikit.ToneWarning, p)
 		}
@@ -167,12 +237,22 @@ func renderBotPage(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks
 				return
 			}
 			if cb.RenderChat != nil {
+				if s.ChatID != "" {
+					b.ChatSessionID = s.ChatID
+					for _, ch := range s.Detail(b.ID).Chats {
+						if ch.ID == s.ChatID && ch.Agent != "" {
+							b.Agent = ch.Agent
+						}
+					}
+				}
 				cb.RenderChat(c, b)
 			}
 		case TabItems:
 			renderItems(c, s, b, p, cb)
 		case TabApprovals:
 			renderApprovals(c, s, b, p, cb)
+		case TabSchedules:
+			renderSchedules(c, s, b, p, cb)
 		case TabSettings:
 			renderSettings(c, s, b, p, cb)
 		}
@@ -217,11 +297,32 @@ func statusTone(st string) uikit.Tone {
 
 func renderItems(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	items := s.Detail(b.ID).Items
-	if len(items) == 0 {
+	if len(items) == 0 && len(s.Detail(b.ID).Suggestions) == 0 && len(s.Detail(b.ID).Work) == 0 {
 		uikit.EmptyState(c, icons.CircleCheck, "No open items", "What "+b.Name+" is doing for you, and what it needs from you, shows here.", "", p, nil)
 		return
 	}
 	page(c, func() {
+		for _, x := range s.Detail(b.ID).Suggestions {
+			uikit.SettingRow(c, x.Title, x.Why, nil, p, func() {
+				for _, act := range []string{"Start", "Dismiss"} {
+					if action(c, act+x.ID, act, p, s.Busy[x.ID]) && cb.OnSuggestion != nil {
+						cb.OnSuggestion(b, x.ID, strings.ToLower(act))
+					}
+				}
+			})
+		}
+		for _, w := range s.Detail(b.ID).Work {
+			title := w.TaskID
+			if title == "" {
+				title = w.DispatchID
+			}
+			uikit.SettingRow(c, title, w.WorkerStatus+" "+w.PR, nil, p, func() {
+				if action(c, "work-"+w.DispatchID, "Open chat", p, w.ChatID == "") {
+					s.ChatID = w.ChatID
+					s.Tab = TabChat
+				}
+			})
+		}
 		for _, it := range items {
 			it := it
 			ui.Column(c).FillWidth().Padding(12, 14).Gap(8).Radius(theme.RadiusMD).Background(p.BgSurface).Border(1, p.BorderSubtle).Children(func() {
@@ -233,6 +334,19 @@ func renderItems(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) 
 				if it.DoneMeans != "" {
 					ui.Text(c, "Done means: "+it.DoneMeans).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap()
 				}
+				key := fmt.Sprintf("item-%d", it.Number)
+				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					text := s.Drafts[key]
+					submit := uikit.Input(c.Key(key), &text, p, uikit.InputProps{Label: "Reply to item", Placeholder: "Leave a comment", Grow: true}).Submitted()
+					s.Drafts[key] = text
+					busy := s.Busy[key]
+					if (action(c, key+"-comment", "Reply", p, busy || strings.TrimSpace(text) == "") || submit) && !busy && strings.TrimSpace(text) != "" {
+						cb.OnItemChange(b, it, key, text)
+					}
+					if action(c, key+"-done", "Mark done", p, busy) {
+						cb.OnItemChange(b, it, key, "")
+					}
+				})
 				if it.Status != "needs_you" {
 					return
 				}
@@ -270,8 +384,20 @@ func renderApprovals(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 			uikit.SectionGroup(c, "Use your paired phone", NoDesktopNote, p, func() {})
 		}
 		uikit.SectionGroup(c, "Tools", "A command's tool the bot proposed, or one added from a terminal, runs only once you approve it here. On macOS, Orca asks you to confirm the command it will run.", p, func() {
+			if s.ToolFor != b.ID {
+				s.ToolFor = b.ID
+				s.ToolSource = ""
+			}
+			if b.Agent != "omp" {
+				ui.Row(c).FillWidth().Gap(6).Children(func() {
+					uikit.Input(c.Key("tool-source"), &s.ToolSource, p, uikit.InputProps{Label: "Tool command or URL", Placeholder: "MCP command or URL", Grow: true})
+					if action(c, "add-tool", "Add tool", p, s.Busy["add-tool"] || strings.TrimSpace(s.ToolSource) == "") {
+						cb.OnToolAdd(b, strings.TrimSpace(s.ToolSource))
+					}
+				})
+			}
 			if len(d.Tools) == 0 {
-				uikit.SettingRow(c, "No tools of its own", "Add one with `orca bot tools add <url|command> --bot "+b.Name+"`.", nil, p, nil)
+				uikit.SettingRow(c, "No tools of its own", d.HostMcpNote, nil, p, nil)
 			}
 			for _, t := range d.Tools {
 				t := t
@@ -374,6 +500,9 @@ func renderApprovals(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 		})
 
 		uikit.SectionGroup(c, "Look around", "A few times a day, "+b.Name+" looks around (reading only) and lists next steps for you. It uses your agent's usage.", p, func() {
+			if b.LookAroundOn && action(c, "look-now", "Look now", p, s.Busy["look-now"]) && cb.OnLookNow != nil {
+				cb.OnLookNow(b)
+			}
 			on := b.LookAroundOn
 			uikit.SettingRow(c, "Look around", lookAroundDetail(b), nil, p, func() {
 				if uikit.Switch(c.Key("lookaround-"+b.ID), &on, p, uikit.SwitchProps{Label: "Look around"}) && cb.OnLookAround != nil {
@@ -397,7 +526,7 @@ func lookAroundDetail(b Bot) string {
 // ---------- settings ----------
 
 var (
-	agents    = []string{"claude", "codex"}
+	agents    = []string{"claude", "codex", "omp"}
 	permModes = []string{"default", "acceptEdits", "plan"}
 	staleDays = []string{"3", "7", "14", "30", "never"}
 )
@@ -414,6 +543,11 @@ func indexOf(list []string, v string) int {
 func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
 	page(c, func() {
 		uikit.SectionGroup(c, "Bot", "", p, func() {
+			picturePicker(c, p, b.Avatar, func(avatar string) {
+				if cb.OnPicture != nil {
+					cb.OnPicture(b, avatar)
+				}
+			})
 			uikit.SettingRow(c, "Name", "", nil, p, func() {
 				ui.Box(c).Width(220).Children(func() {
 					uikit.Input(c.Key("bot-name"), &s.NameDraft, p, uikit.InputProps{Label: "Bot name"})
@@ -426,14 +560,14 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 			uikit.SettingRow(c, "Agent", "The agent "+b.Name+" runs on. Its chats start again with the new one.", nil, p, func() {
 				uikit.Segmented(c.Key("bot-agent"), &agent, agents, p, uikit.SegmentedProps{Size: theme.SizeSM})
 			})
-			if agents[agent] != b.Agent && cb.OnSetAgent != nil {
+			if agents[agent] != b.Agent && indexOf(agents, b.Agent) != agent && cb.OnSetAgent != nil {
 				cb.OnSetAgent(b, agents[agent])
 			}
 			mode := indexOf(permModes, b.PermissionMode)
 			uikit.SettingRow(c, "Permission mode", "How much it may do without asking you. Never bypass.", nil, p, func() {
 				uikit.Segmented(c.Key("bot-perm"), &mode, permModes, p, uikit.SegmentedProps{Size: theme.SizeSM})
 			})
-			if permModes[mode] != b.PermissionMode && cb.OnSetPermMode != nil {
+			if permModes[mode] != b.PermissionMode && indexOf(permModes, b.PermissionMode) != mode && cb.OnSetPermMode != nil {
 				cb.OnSetPermMode(b, permModes[mode])
 			}
 			paused := b.Paused
@@ -483,6 +617,24 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 				}
 			})
 		})
+		if rows := s.Detail(b.ID).Memory; len(rows) > 0 {
+			uikit.SectionGroup(c, "Memory history", "", p, func() {
+				for _, r := range rows {
+					var lines []string
+					for _, l := range r.Change.Added {
+						lines = append(lines, "+ "+l.Line)
+					}
+					for _, l := range r.Change.Removed {
+						lines = append(lines, "− "+l.Line)
+					}
+					uikit.SettingRow(c, strings.Join(lines, "\n"), "", nil, p, func() {
+						if r.Undoable && action(c, "undo-"+r.ID, "Undo", p, s.Busy[r.ID]) && cb.OnUndo != nil {
+							cb.OnUndo(b, r.ID)
+						}
+					})
+				}
+			})
+		}
 		uikit.SectionGroup(c, "Tools", "", p, func() {
 			host := b.HostMcp
 			uikit.SettingRow(c, "Your own MCP servers", "Whether the MCP servers in your own agent setup reach "+b.Name+" too.", nil, p, func() {
@@ -490,6 +642,18 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 					cb.OnHostMcp(b, host)
 				}
 			})
+		})
+		uikit.SectionGroup(c, "Remove bot", "Removing this bot keeps its folder on disk.", p, func() {
+			if s.Confirm == b.ID {
+				if action(c, "cancel-remove", "Cancel", p, false) {
+					s.Confirm = ""
+				}
+				if action(c, "remove", "Confirm removal of "+b.Name, p, s.Busy["remove"]) && cb.OnDelete != nil {
+					cb.OnDelete(b)
+				}
+			} else if action(c, "ask-remove", "Remove bot…", p, false) {
+				s.Confirm = b.ID
+			}
 		})
 	})
 }

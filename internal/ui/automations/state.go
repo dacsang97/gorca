@@ -78,11 +78,12 @@ type EditorDraft struct {
 	WorkspaceID            string
 	RepoID                 string
 	BaseBranch             string
-	SetupIndex             int // 0 = Skip orca.yaml setup, 1 = Run & pin setupTrustHash
+	SetupIndex             int // 0 = Skip orca.yaml setup, 1 = Run with an approved pin
 	HooksLoadedFor         string
 	HooksLoading           bool
 	HooksInfo              *orcarpc.RepoHooksInfo
 	HooksErr               string
+	setupApproval          setupApproval
 	ReuseSession           bool
 	Preset                 string // "daily" | "weekdays" | "hourly" | "weekly" | "custom"
 	TimeHHMM               string
@@ -99,9 +100,17 @@ type EditorDraft struct {
 	Enabled                bool
 	AdvancedOpen           bool
 	TemplateMenuOpen       bool
-	AgentMenuOpen          bool
 	ValidationErr          string
 	Submitting             bool
+}
+
+type setupApproval struct {
+	target string
+	hash   string
+}
+
+func (d *EditorDraft) hookTarget() string {
+	return d.MachineID + "::" + d.RepoID + "::" + strings.TrimSpace(d.BaseBranch)
 }
 
 type EditorSubmission struct {
@@ -643,12 +652,21 @@ func (s *State) FilteredRunEntries() []CrossHostRunEntry {
 		}
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].Run.CreatedAt == entries[j].Run.CreatedAt {
+		left, right := runListedAt(entries[i].Run), runListedAt(entries[j].Run)
+		if left == right {
 			return entries[i].Run.ID > entries[j].Run.ID
 		}
-		return entries[i].Run.CreatedAt > entries[j].Run.CreatedAt
+		return left > right
 	})
 	return entries
+}
+
+func runListedAt(run orcarpc.AutomationRunItem) int64 {
+	if run.OccurrenceCount > 1 && run.LastOccurrenceAt != nil &&
+		*run.LastOccurrenceAt > max(run.CreatedAt, run.ScheduledFor) {
+		return *run.LastOccurrenceAt
+	}
+	return run.CreatedAt
 }
 
 func (s *State) TotalKnownRunsCount() int {
@@ -900,11 +918,7 @@ func (s *State) OpenEditModal(row HostAutomationRow) {
 		AdvancedOpen:           advOpen,
 	}
 	if a.SetupTrustHash != "" {
-		s.Editor.HooksLoadedFor = row.MachineID + "::" + repoID + "::" + strings.TrimSpace(baseBranch)
-		s.Editor.HooksInfo = &orcarpc.RepoHooksInfo{
-			Found:          true,
-			SetupTrustHash: a.SetupTrustHash,
-		}
+		s.Editor.setupApproval = setupApproval{target: s.Editor.hookTarget(), hash: a.SetupTrustHash}
 	}
 }
 

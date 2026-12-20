@@ -63,7 +63,7 @@ $FinalDigest = Get-DesktopDigest $TargetDist
 if ($FinalDigest -ne $DesktopDigest) { throw "the shipped desktop ($FinalDigest) is not the one orcad knows ($DesktopDigest); the build is not reproducible" }
 
 $env:GOFLAGS = ""
-$StagedWinBundle = Join-Path $TargetDist "windows-amd64\orcad-payload"
+$StagedWinBundle = Join-Path $TargetDist "windows-amd64\gorcad-payload"
 Write-Host "==> Verifying packaged Windows bundle manifest & PE headers at $StagedWinBundle"
 & go run .\scripts\verify-packaged-bundle.go -bundle-dir $StagedWinBundle
 if ($LASTEXITCODE -ne 0) { throw "verify-packaged-bundle.go failed" }

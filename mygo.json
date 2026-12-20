@@ -2,7 +2,7 @@
   "name": "GOrca",
   "slug": "gorca",
   "identifier": "io.gnas.gorca",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "copyright": "Copyright © 2026 GOrca",
   "publisher": "GOrca",
   "license": "Apache-2.0",
@@ -10,15 +10,15 @@
   "resources": [
     "internal/ui/terminalpane/SymbolsNerdFontMono-LICENSE.txt"
   ],
-  "main": "./cmd/gorca",
+  "main": "./cmd/gorca-desktop",
   "out": "dist",
   "macos": {
     "icon": "./assets/gorca.icon",
     "minimumSystemVersion": "13.5",
     "dmgTitle": "GOrca",
     "helperEntitlements": {
-      "orcad/orcad": "entitlements/helper.plist",
-      "orcad/orca": "entitlements/helper.plist"
+      "gorcad/gorcad": "entitlements/helper.plist",
+      "gorcad/gorca": "entitlements/helper.plist"
     }
   },
   "windows": {

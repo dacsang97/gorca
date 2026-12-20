@@ -1362,7 +1362,7 @@ func (s *runtimeServer) deliverBotRunResult(ctx context.Context, auto Automation
 		run.Status, run.Error = "dispatch_failed", &msg
 		return run
 	}
-	go s.deliverMail(context.Background(), sessionMailbox(home), nil)
+	go s.deliverSessionMail(context.Background(), sessionMailbox(home))
 	return run
 }
 
@@ -1433,7 +1433,7 @@ func (s *runtimeServer) tellBotOwnerWaitDropped(ctx context.Context, auto Automa
 	}
 	_ = h.saveLockedErr()
 	h.mu.Unlock()
-	go s.deliverMail(context.Background(), sessionMailbox(home), nil)
+	go s.deliverSessionMail(context.Background(), sessionMailbox(home))
 }
 
 // reconcileStrandedBotRun settles a bot run orcad's restart found under way. Its message, queued

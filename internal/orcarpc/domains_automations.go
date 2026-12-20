@@ -147,6 +147,7 @@ type AutomationRunItem struct {
 	Trigger              string                     `json:"trigger"`
 	Status               string                     `json:"status"`
 	OccurrenceCount      int                        `json:"occurrenceCount,omitempty"`
+	LastOccurrenceAt     *int64                     `json:"lastOccurrenceAt,omitempty"`
 	WorkspaceID          *string                    `json:"workspaceId,omitempty"`
 	WorkspaceDisplayName *string                    `json:"workspaceDisplayName,omitempty"`
 	SessionKind          string                     `json:"sessionKind,omitempty"`

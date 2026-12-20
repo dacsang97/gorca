@@ -311,7 +311,7 @@ func TestCodexLostThreadStartsFresh(t *testing.T) {
 	cx := e.mustCall(t, "bots.create", map[string]any{"name": "Cx", "agent": "codex"})["bot"].(map[string]any)["id"].(string)
 	sid := e.mustCall(t, "bots.chat.open", map[string]any{"botId": cx})["sessionId"].(string)
 	e.m.mu.Lock()
-	e.m.sessions[sid].CodexThreadID, e.m.sessions[sid].ProviderSessionID = "th-gone", "th-gone"
+	e.m.sessions[sid].ProviderSessionID = "th-gone"
 	e.m.sessions[sid].Bot.RulesHash = "x"
 	e.m.mu.Unlock()
 	e.m.relaySendForTest = func(context.Context, string, string, string, string, string, string, string, string, []string, string, string, string, []string) error {
@@ -322,7 +322,7 @@ func TestCodexLostThreadStartsFresh(t *testing.T) {
 		t.Fatalf("failed delivery: %v", out)
 	}
 	rec := e.session(sid)
-	if rec.CodexThreadID != "" || !rec.Bot.NeedsPreamble || len(rec.Bot.DeliveredMail) != 0 {
+	if rec.ProviderSessionID != "" || !rec.Bot.NeedsPreamble || len(rec.Bot.DeliveredMail) != 0 {
 		t.Fatalf("lost thread not reset: %+v", rec.Bot)
 	}
 	if m := e.msg(out["messageId"].(string)); m.Woken {

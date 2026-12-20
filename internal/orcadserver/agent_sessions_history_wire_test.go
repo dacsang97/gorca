@@ -26,30 +26,30 @@ func newAgentSessionHistoryWireTestManager(t *testing.T) (*agentSessionManager, 
 	}
 	for i := 0; i < 78; i++ {
 		rec.Items = append(rec.Items, &agentRenderItem{
-			ID: fmt.Sprintf("row_%02d", i), Kind: "assistant", Role: "assistant",
-			Text: fmt.Sprintf("line %d", i),
+			ID: fmt.Sprintf("row_%02d", i), Kind: rowAssistant, Text: fmt.Sprintf("line %d", i),
 		})
 	}
 	rec.Items = append(rec.Items,
 		&agentRenderItem{
-			ID: "question_open", Kind: "question", Title: "Deploy target?", Revision: 1,
-			Options: []string{},
-			Questions: json.RawMessage(
-				`[{"question":"Deploy target?","header":"Target","options":[{"label":"win","description":"Prod"}],"multiSelect":false}]`),
+			ID: "question_open", Kind: rowQuestion, Title: "Deploy target?", Revision: 1,
+			Asks: []agentPromptQuestion{{
+				ID: "q1", Header: "Target", Text: "Deploy target?",
+				Options: []agentPromptOption{{ID: "win", Label: "win", Description: "Prod"}},
+			}},
 		},
 		&agentRenderItem{
-			ID: "approval_done", Kind: "approval", Title: "Approve tool: Bash", ToolName: "Bash",
-			Options: []string{"allow"}, Resolution: "allow",
+			ID: "approval_done", Kind: rowApproval, Title: "Approve tool: Bash", ToolName: "Bash",
+			Choices: []agentPromptOption{{ID: "allow", Label: "Allow", Intent: "allow_once"}}, Resolution: "allow",
 		},
 		&agentRenderItem{
-			ID: "tool_done", Kind: "tool", ToolName: "Bash", ToolStatus: "completed",
+			ID: "tool_done", Kind: rowTool, ToolName: "Bash", ToolStatus: "completed",
 			ToolInput: `{"command":"ls"}`, ToolOutput: "file list",
 		},
 		&agentRenderItem{
-			ID: "tool_run", Kind: "tool", ToolName: "Bash", ToolStatus: "running",
-			ToolOutput: `{"command":"ls"}`,
+			ID: "tool_run", Kind: rowTool, ToolName: "Bash", ToolStatus: "running",
+			ToolInput: `{"command":"ls"}`,
 		},
-		&agentRenderItem{ID: "think_1", Kind: "reasoning", Text: "hmm"},
+		&agentRenderItem{ID: "think_1", Kind: rowReasoning, Text: "hmm"},
 	)
 	rec.PendingPrompts["question_open"] = &pendingPromptState{ItemID: "question_open", Kind: "question", Revision: 1}
 	m.sessions[rec.SessionID] = rec
@@ -411,11 +411,6 @@ func TestAgentSessionSubscribeSnapshotEventWire(t *testing.T) {
 
 	if snap["type"] != "snapshot" || snap["sessionId"] != "chat" || snap["fence"] != 3 {
 		t.Fatalf("snapshot event envelope: %#v", snap["type"])
-	}
-	// The desktop pane keeps reading the additive top-level legacy fields.
-	legacy, _ := snap["items"].([]*agentRenderItem)
-	if len(legacy) != len(rec.Items) {
-		t.Fatalf("legacy items: got %d want %d", len(legacy), len(rec.Items))
 	}
 	page, _ := snap["page"].(map[string]any)
 	if page == nil {

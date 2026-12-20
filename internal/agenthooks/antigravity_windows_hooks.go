@@ -98,6 +98,7 @@ func buildAntigravityWindowsCoreScript() string {
 		`  "%GORCA_AGENT_HOOK_HELPER%" --gorca-agent-hook `+ProviderAntigravity+` >nul 2>nul`,
 		`  exit /b 0`,
 		`)`,
+		`if not "%GORCA_CLI_COMMAND%"=="" set "ORCA_CLI_COMMAND=%GORCA_CLI_COMMAND%"`,
 		`if not "%ORCA_CLI_COMMAND%"=="" if exist "%ORCA_CLI_COMMAND%" (`,
 		`  "%ORCA_CLI_COMMAND%" --gorca-agent-hook `+ProviderAntigravity+` >nul 2>nul`,
 		`  exit /b 0`,

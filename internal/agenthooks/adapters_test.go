@@ -364,6 +364,43 @@ func TestClaudeByteExactRoundTripSymlinkAndCustomizationRefusal(t *testing.T) {
 	}
 }
 
+func TestOmpHooksUseConfiguredDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("GORCA_OMP_BIN", writeFakeCLI(t, t.TempDir(), "omp", "omp/19.4.3"))
+	t.Setenv("OMP_CODING_AGENT_DIR", "")
+	t.Setenv("PI_CONFIG_DIR", ".omp-work")
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	for _, tc := range []struct {
+		name, override, dir string
+	}{
+		{"config home", "", filepath.Join(home, ".omp-work", "agent")},
+		{"agent directory", filepath.Join(home, "custom-agent"), filepath.Join(home, "custom-agent")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PI_CODING_AGENT_DIR", tc.override)
+			if err := InstallPiFamilyExtension(ProviderOmp, home); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(tc.dir, "extensions", gorcaExtensionFileName)
+			if _, err := os.Stat(path); err != nil {
+				t.Fatal(err)
+			}
+			if status := InspectPiFamilyStatus(ProviderOmp, home, true); status.State != "ready" {
+				t.Fatalf("status = %+v, want ready", status)
+			}
+			if err := RemovePiFamilyExtension(ProviderOmp, home); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("extension must be removed, stat error = %v", err)
+			}
+		})
+	}
+	if _, err := os.Stat(filepath.Join(home, ".omp")); !os.IsNotExist(err) {
+		t.Fatalf("default OMP directory must remain untouched, stat error = %v", err)
+	}
+}
+
 func TestVersionGatesWindowsCommandsAndPiOmpCoexistence(t *testing.T) {
 	home := t.TempDir()
 	binDir := filepath.Join(t.TempDir(), "bin")
@@ -375,6 +412,9 @@ func TestVersionGatesWindowsCommandsAndPiOmpCoexistence(t *testing.T) {
 	t.Setenv("GORCA_PI_BIN", "")
 	t.Setenv("GORCA_OMP_BIN", writeFakeCLI(t, binDir, "omp", "omp/19.4.3"))
 	t.Setenv("PATH", binDir)
+	t.Setenv("OMP_CODING_AGENT_DIR", "")
+	t.Setenv("PI_CODING_AGENT_DIR", "")
+	t.Setenv("PI_CONFIG_DIR", "")
 
 	// Pre-seed Orca's `orca-agent-status.ts` in `~/.omp/agent/extensions/` to prove coexistence!
 	ompExtDir := filepath.Join(home, ".omp", "agent", "extensions")

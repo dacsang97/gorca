@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
@@ -529,6 +530,28 @@ func TestAutomationReviewFixesRoundTripSecurityAndWireContract(t *testing.T) {
 	wantHash := HashOrcaHookTrustContent("npm ci && npm run build")
 	if !hooksInfo.Found || hooksInfo.SetupTrustHash != wantHash {
 		t.Fatalf("expected Found=true and SetupTrustHash=%s, got %+v", wantHash, hooksInfo)
+	}
+
+	// A branch with no orca.yaml must not inherit approvals from working files.
+	committed, hErr := rpcClient.RepoHooks(ctx, "id:repo-1", "HEAD")
+	if hErr != nil || committed.Found || committed.SetupTrustHash != "" || committed.ParseError != "" {
+		t.Fatalf("expected no setup in HEAD, got %+v, %v", committed, hErr)
+	}
+	invalid, hErr := rpcClient.RepoHooks(ctx, "id:repo-1", "does-not-exist")
+	if hErr != nil || invalid.Found || invalid.SetupTrustHash != "" || invalid.ParseError == "" {
+		t.Fatalf("expected an inspection failure for an invalid ref, got %+v, %v", invalid, hErr)
+	}
+	for _, args := range [][]string{{"add", "orca.yaml"}, {"commit", "-m", "Add setup"}} {
+		if _, stderr, err := runGitCommand(ctx, repoDir, 5*time.Second, args...); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, stderr)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "orca.yaml"), []byte("scripts:\n  setup: echo dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	committed, hErr = rpcClient.RepoHooks(ctx, "id:repo-1", "HEAD")
+	if hErr != nil || !committed.Found || committed.SetupTrustHash != wantHash || committed.TrustContent != "npm ci && npm run build" {
+		t.Fatalf("expected committed setup, not working files, got %+v, %v", committed, hErr)
 	}
 
 	// Create automation via `rpcClient.AutomationCreate` with hourly interval `0 */4 * * *` and `runContext.kind = "repo"` (normalized to `"workspace-run"`!)

@@ -19,6 +19,7 @@ type WorktreeAgentRow struct {
 	PaneKey       string `json:"paneKey"`
 	Address       string `json:"address,omitempty"`
 	OrcaSessionID string `json:"orcaSessionId,omitempty"`
+	ChatTabID     string `json:"chatTabId,omitempty"`
 	ParentPaneKey string `json:"parentPaneKey"`
 	State         string `json:"state"`
 	// WorkingMode is "monitoring" while a working agent only waits on background tasks.
@@ -74,6 +75,9 @@ func (r WorktreeAgentRow) MarshalJSON() ([]byte, error) {
 	}
 	if r.OrcaSessionID != "" {
 		m["orcaSessionId"] = r.OrcaSessionID
+	}
+	if r.ChatTabID != "" {
+		m["chatTabId"] = r.ChatTabID
 	}
 	if r.ConversationName != "" {
 		m["conversationName"] = r.ConversationName
@@ -148,6 +152,7 @@ type WorktreeProcess struct {
 	HostKind       string `json:"hostKind,omitempty"`
 	TerminalHandle string `json:"terminalHandle,omitempty"`
 	SessionID      string `json:"sessionId,omitempty"`
+	ChatTabID      string `json:"chatTabId,omitempty"`
 	Agent          string `json:"agent,omitempty"`
 	Name           string `json:"name,omitempty"`
 	Status         string `json:"status"` // "blocked" | "done" | "working" | "idle"
@@ -179,6 +184,11 @@ func (c *Client) WorktreePS(ctx context.Context, worktreeID string) ([]WorktreeP
 	if err != nil {
 		return nil, err
 	}
+	return WorkspaceProcesses(summaries, worktreeID), nil
+}
+
+// WorkspaceProcesses projects an existing worktree.ps response without another host call.
+func WorkspaceProcesses(summaries []WorktreePSSummary, worktreeID string) []WorktreeProcess {
 	out := make([]WorktreeProcess, 0, len(summaries))
 	for _, wt := range summaries {
 		if worktreeID != "" && wt.WorktreeID != worktreeID {
@@ -230,6 +240,7 @@ func (c *Client) WorktreePS(ctx context.Context, worktreeID string) ([]WorktreeP
 				HostKind:       hostKind,
 				TerminalHandle: termHandle,
 				SessionID:      sessID,
+				ChatTabID:      ag.ChatTabID,
 				Agent:          ag.AgentType,
 				Name:           name,
 				Status:         ag.State,
@@ -240,7 +251,7 @@ func (c *Client) WorktreePS(ctx context.Context, worktreeID string) ([]WorktreeP
 			})
 		}
 	}
-	return out, nil
+	return out
 }
 
 func (c *Client) OrchestrationWorkerDockSubscribe(ctx context.Context, party string) (<-chan json.RawMessage, error) {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	"github.com/dacsang97/gorca/internal/state"
-	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -39,8 +38,11 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 	if paneID != a.workbenchFocusPane || tabID != a.workbenchFocusTab {
 		a.workbenchFocusPane, a.workbenchFocusTab, a.workbenchFocusPending = paneID, tabID, true
 	}
+	agent, shell := a.tabIconResolvers(snap)
 	splittree.Render(c, a.Layout, splittree.RenderCallbacks{
 		Palette: p,
+		Agent:   agent,
+		Shell:   shell,
 		OnFocus: a.focusWorkspacePane,
 		OnSplit: func(paneID string, axis splittree.Axis) {
 			a.splitPane(paneID, axis, snap.ActiveWorktreeID)
@@ -50,12 +52,8 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			a.Layout.ToggleZoom(paneID)
 			a.persistLayoutAsync()
 		},
-		OnCloseTab: a.closePaneTab,
-		OnSwap: func(src, dst string) {
-			a.Layout.SwapPanes(src, dst)
-			a.persistLayoutAsync()
-			a.publishCurrentSessionLayoutAsync()
-		},
+		OnCloseTab:     a.closePaneTab,
+		ContinueInChat: a.continueInChatOffer(agent),
 		OnDropTab: func(drag splittree.TabDrag, dstPaneID string) {
 			a.Layout.MoveTab(drag.SourcePaneID, drag.TabIndex, dstPaneID, -1)
 			a.persistLayoutAsync()
@@ -122,6 +120,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 							}
 							a.terminalMenuAction(paneID, tab.ID, action)
 						},
+						a.canContinueInChat(tab, agent),
 						func() bool {
 							if a.workbenchFocusPending && paneID == a.Layout.FocusedPaneID {
 								a.workbenchFocusPending = false
@@ -151,8 +150,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 				}
 
 			case splittree.TabChat:
-				sess := a.chatSession(tab.SessionID)
-				chatpane.Render(c, sess, a.chatCallbacks(p))
+				a.renderChatTab(c, snap, tab, p)
 
 			case splittree.TabEditor:
 				a.mu.RLock()
@@ -223,11 +221,11 @@ func (a *App) renderWelcomeWorkbench(c *ui.Context, snap state.Snapshot, paneID 
 					if wt, ok := snap.WorktreeByID[snap.ActiveWorktreeID]; ok && wt.Path != "" {
 						sub = wt.Path
 					}
-					ui.Text(c, sub).FontSize(theme.FontSM).TextColor(p.TextMuted).SingleLine().Ellipsis("…")
+					ui.Text(c, sub).FontSize(theme.FontSM).TextColor(p.TextMuted).Wrap().MaxLines(2).Ellipsis("…")
 				})
 			})
 			theme.HDivider(c, p.BorderSubtle)
-			// Outer card RadiusLG (12) − container Padding (6) = inner row RadiusSM (6).
+			// Keep actions inset from the card edge.
 			ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
 				if welcomeActionRow(c, icons.Terminal, "New Terminal", "Launch a live shell in the active space", "mod+t", true, p) {
 					a.createTerminalTabAsync(paneID, snap.ActiveWorktreeID)
@@ -287,55 +285,6 @@ func welcomeActionRow(c *ui.Context, glyph *ui.SVG, title, desc, hotkey string, 
 		})
 	})
 	return b.Clicked()
-}
-
-func menuItemWithIcon(m *ui.Menu, label string, icon *ui.SVG) *ui.MenuItem {
-	item := m.Item(label)
-	if icon != nil {
-		item.Content(func(content ui.MenuItemContent) {
-			c := content.Context
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icon).Size(14, 14).TextColor(content.Text).Shrink(0)
-				ui.Text(c, label).TextColor(content.Text).SingleLine()
-			})
-		})
-	}
-	return item
-}
-
-func (a *App) buildNewTabMenu(m *ui.Menu, pane *splittree.Node, worktreeID string, zoomed, multiPane bool) {
-	paneID := pane.PaneID
-	a.buildTerminalShellMenuItems(m, pane, worktreeID)
-	if menuItemWithIcon(m, "Browser", icons.Globe).Chosen() {
-		a.createBrowserTabAsync(paneID, worktreeID, "https://example.com")
-	}
-	if menuItemWithIcon(m, "Agent Chat", icons.Sparkles).Chosen() {
-		a.createChatTabAsync(paneID, worktreeID)
-	}
-	m.Separator()
-	a.buildInstalledAgentMenu(m, pane, worktreeID)
-	m.Separator()
-	if menuItemWithIcon(m, "Split Pane Right", icons.SplitRight).Shortcut(ui.Cmd, ui.KeyD).Chosen() {
-		a.Layout.FocusedPaneID = paneID
-		a.splitFocusedPane(splittree.AxisHorizontal, worktreeID)
-	}
-	if menuItemWithIcon(m, "Split Pane Down", icons.SplitDown).Shortcut(ui.Cmd|ui.Shift, ui.KeyD).Chosen() {
-		a.Layout.FocusedPaneID = paneID
-		a.splitFocusedPane(splittree.AxisVertical, worktreeID)
-	}
-	if multiPane || zoomed {
-		label, glyph := "Zoom Pane", icons.Zoom
-		if zoomed {
-			label, glyph = "Unzoom Pane", icons.Unzoom
-		}
-		if menuItemWithIcon(m, label, glyph).Chosen() {
-			a.Layout.ToggleZoom(paneID)
-		}
-	}
-	m.Separator()
-	if menuItemWithIcon(m, "Open Project Folder…", icons.FolderPlus).Shortcut(ui.Cmd, ui.KeyO).Chosen() {
-		a.triggerBrowseProjectFolder()
-	}
 }
 
 var rightActivities = [...]struct {

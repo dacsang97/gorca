@@ -2,6 +2,7 @@ package explorer
 
 import (
 	"cmp"
+	"context"
 	"io/fs"
 	"path"
 	"slices"
@@ -30,13 +31,21 @@ type directory struct {
 	request uint64
 	loading bool
 	loaded  bool
+	dirty   bool
 	err     string
+}
+
+func (d directory) needsLoad() bool {
+	return !d.loading && (d.dirty || (!d.loaded && d.err == ""))
 }
 
 // TreeState owns the directory cache. Outline state is confined to the UI thread.
 type TreeState struct {
 	mu                      sync.RWMutex
+	client                  *orcarpc.Client
 	worktreeID, label, path string
+	activeFolder            string
+	activeWorkspaceScope    bool
 	scope, revision         uint64
 	nextRequest             uint64
 	dirs                    map[string]directory
@@ -57,10 +66,66 @@ func (t *TreeState) CurrentWorktreeID() string {
 	return t.worktreeID
 }
 
+func (t *TreeState) ActiveFolder() string {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.activeFolder
+}
+
+func (t *TreeState) ActiveWorkspaceScope() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.activeWorkspaceScope
+}
+
+func (t *TreeState) SetActiveWorkspaceScope(active bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.activeWorkspaceScope == active {
+		return false
+	}
+	t.activeWorkspaceScope = active
+	return true
+}
+
+// ConfigureWorkspaceScope changes the file root without disturbing a parent
+// tree when a sibling child workspace becomes active. Client identity fences
+// same-ID worktrees on different hosts.
+func (t *TreeState) ConfigureWorkspaceScope(client *orcarpc.Client, wtID, label, rootPath, activeFolder string) bool {
+	if activeFolder == "." {
+		activeFolder = ""
+	}
+	t.mu.Lock()
+	changed := t.client != client || t.worktreeID != wtID || t.path != rootPath
+	folderChanged := t.activeFolder != activeFolder
+	if changed {
+		t.client, t.worktreeID, t.label, t.path = client, wtID, label, rootPath
+		t.scope++
+		t.revision++
+		t.dirs = make(map[string]directory)
+		t.gitMarks = nil
+	} else if t.label != label {
+		t.label = label
+	}
+	t.activeFolder = activeFolder
+	scope := t.scope
+	t.mu.Unlock()
+
+	if changed {
+		t.syncOutline(scope)
+	}
+	if (changed || folderChanged) && activeFolder != "" {
+		t.RevealDirectory(wtID, activeFolder)
+	}
+	return changed
+}
+
 func (t *TreeState) ResetForWorktree(wtID, label, rootPath string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.client = nil
 	t.worktreeID, t.label, t.path = wtID, label, rootPath
+	t.activeFolder = ""
 	t.scope++
 	t.revision++
 	t.dirs = make(map[string]directory)
@@ -131,6 +196,84 @@ func (t *TreeState) ForgetPath(wtID, relPath string) {
 	}
 }
 
+// ApplyWatch marks cached listings stale without discarding the outline or its selection.
+func (t *TreeState) ApplyWatch(ctx context.Context, wtID, root string, event orcarpc.FileWatchEvent) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ctx.Err() != nil || t.worktreeID != wtID {
+		return false
+	}
+	if root == "" {
+		root = t.path
+	}
+	changed := false
+	mark := func(p string) {
+		if dir, ok := t.dirs[p]; ok && !dir.dirty {
+			dir.dirty = true
+			t.dirs[p] = dir
+			changed = true
+		}
+	}
+	resync := event.Type == "ready"
+	for _, change := range event.Events {
+		if change.Kind == "overflow" {
+			resync = true
+			break
+		}
+	}
+	if resync {
+		for p := range t.dirs {
+			mark(p)
+		}
+	} else {
+		for _, change := range event.Events {
+			rel, ok := watchRelativePath(root, change.Path)
+			if !ok {
+				continue
+			}
+			parent := path.Dir(rel)
+			if parent == "." {
+				parent = ""
+			}
+			mark(parent)
+			if rel != "" {
+				mark(rel)
+				if _, cached := t.dirs[rel]; cached && change.Kind != "update" {
+					for p := range t.dirs {
+						if strings.HasPrefix(p, rel+"/") {
+							mark(p)
+						}
+					}
+				}
+			}
+		}
+	}
+	if changed {
+		t.revision++
+	}
+	return changed
+}
+
+func watchRelativePath(root, absolute string) (string, bool) {
+	if root == "" {
+		return "", false
+	}
+	windows := len(root) >= 2 && (root[1] == ':' || strings.HasPrefix(root, `\\`))
+	if windows {
+		root = strings.ReplaceAll(root, `\`, "/")
+		absolute = strings.ReplaceAll(absolute, `\`, "/")
+	}
+	root = strings.TrimRight(root, "/")
+	if absolute == root || windows && strings.EqualFold(absolute, root) {
+		return "", true
+	}
+	prefix := root + "/"
+	if len(absolute) <= len(prefix) || (absolute[:len(prefix)] != prefix && !(windows && strings.EqualFold(absolute[:len(prefix)], prefix))) {
+		return "", false
+	}
+	return absolute[len(prefix):], true
+}
+
 // LoadDirectory loads one directory on the caller's goroutine. Reload supersedes any
 // older request for that directory; switching worktrees invalidates all requests.
 func (t *TreeState) LoadDirectory(wtID, dirPath string, reload bool, read func() ([]orcarpc.DirEntry, error), repaint func()) {
@@ -139,13 +282,13 @@ func (t *TreeState) LoadDirectory(wtID, dirPath string, reload bool, read func()
 	}
 	t.mu.Lock()
 	dir := t.dirs[dirPath]
-	if wtID == "" || wtID != t.worktreeID || (dir.loading && !reload) {
+	if wtID == "" || wtID != t.worktreeID || (!reload && !dir.needsLoad()) {
 		t.mu.Unlock()
 		return
 	}
 	t.nextRequest++
 	scope, request := t.scope, t.nextRequest
-	dir.request, dir.loading, dir.err = request, true, ""
+	dir.request, dir.loading, dir.dirty, dir.err = request, true, false, ""
 	t.dirs[dirPath] = dir
 	t.mu.Unlock()
 	if repaint != nil {
@@ -176,7 +319,8 @@ func (t *TreeState) LoadDirectory(wtID, dirPath string, reload bool, read func()
 	}
 
 	t.mu.Lock()
-	if t.scope != scope || t.dirs[dirPath].request != request {
+	dir = t.dirs[dirPath]
+	if t.scope != scope || dir.request != request {
 		t.mu.Unlock()
 		return
 	}

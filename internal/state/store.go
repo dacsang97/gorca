@@ -32,6 +32,7 @@ type Event struct {
 	Projects      []Project
 	Worktrees     []Worktree
 	Agents        []AgentItem
+	Activity      map[string]WorkspaceActivity
 	Agent         *AgentItem
 	Tabs          []SessionTab
 	WorktreeID    string
@@ -64,6 +65,7 @@ type Store struct {
 	hostFilter        string
 	projects          []Project
 	worktrees         []Worktree
+	activity          map[string]WorkspaceActivity
 	agentsByID        map[string]AgentItem
 	unreadAgents      map[string]bool
 	seenUrgency       map[string]Urgency
@@ -127,10 +129,9 @@ func (s *Store) Drain() Snapshot {
 			s.projects = append([]Project(nil), ev.Projects...)
 		case EventWorktreesReplaced:
 			s.worktrees = append([]Worktree(nil), ev.Worktrees...)
-			if s.activeWorktreeID == "" && len(s.worktrees) > 0 {
-				s.activeWorktreeID = s.worktrees[0].ID
-			}
+			s.activeWorktreeID = SelectedWorkspace(s.worktrees, s.activeWorktreeID).ID
 		case EventAgentsReplaced:
+			s.activity = ev.Activity
 			previous := s.agentsByID
 			prevByKey := indexAgentsByAttentionKey(previous)
 			s.agentsByID = make(map[string]AgentItem, len(ev.Agents))
@@ -219,6 +220,24 @@ func (s *Store) Snapshot() Snapshot {
 	return s.cached
 }
 
+// SelectedWorkspace keeps a visible local selection ahead of the runtime's
+// saved selection. Archived workspaces cannot be the startup fallback.
+func SelectedWorkspace(rows []Worktree, current string) Worktree {
+	var next Worktree
+	for _, row := range rows {
+		if row.Archived || row.ID == "" {
+			continue
+		}
+		if row.ID == current {
+			return row
+		}
+		if next.ID == "" || row.Active {
+			next = row
+		}
+	}
+	return next
+}
+
 // BuildAgentTree builds a sidebar inventory for a background machine.
 func BuildAgentTree(items []AgentItem) []*AgentItem {
 	nodes := make(map[string]*AgentItem, len(items))
@@ -301,6 +320,9 @@ func (s *Store) rebuildLocked() {
 	for _, wt := range s.worktrees {
 		wt.RolledUrgency = wtUrgency[wt.ID]
 		wt.RolledUnread = wtUnread[wt.ID]
+		if activity, ok := s.activity[wt.ID]; ok {
+			wt.ApplyActivity(activity)
+		}
 		wt.Active = wt.ID == s.activeWorktreeID
 		if wt.HostKind == "" {
 			wt.HostKind = "local"

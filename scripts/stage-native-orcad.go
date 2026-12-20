@@ -74,11 +74,11 @@ func main() {
 	}
 
 	// Do not install over the old Windows executable: existing sessions may still be using it.
-	bundleDir := "orcad"
+	bundleDir := "gorcad"
 	if goos == "windows" {
-		bundleDir = "orcad-payload"
+		bundleDir = "gorcad-payload"
 	}
-	for _, name := range []string{"runtimes", "gorca-orcad-manifest.json", "orcad", "orcad-go", "orcad-payload"} {
+	for _, name := range []string{"runtimes", "gorca-orcad-manifest.json", "orcad", "orcad-go", "orcad-payload", "gorcad", "gorcad-payload"} {
 		path := filepath.Join(absDestRoot, name)
 		if err := os.RemoveAll(path); err != nil {
 			fatalf("purge %s: %v", path, err)
@@ -89,8 +89,8 @@ func main() {
 		fatalf("mkdir %s: %v", destOrcad, err)
 	}
 
-	binary := "orcad"
-	cliBinary := "orca"
+	binary := "gorcad"
+	cliBinary := "gorca"
 	if goos == "windows" {
 		binary += ".exe"
 		cliBinary += ".exe"
@@ -106,12 +106,12 @@ func main() {
 		}
 		ldflags += " -X github.com/dacsang97/gorca/internal/orcadserver.expectedDesktopDigest=" + d
 	}
-	cmd := exec.Command("go", "build", "-trimpath", "-tags="+dietTags, "-ldflags="+ldflags, "-o", binaryPath, "./cmd/orcad")
+	cmd := exec.Command("go", "build", "-trimpath", "-tags="+dietTags, "-ldflags="+ldflags, "-o", binaryPath, "./cmd/gorcad")
 	cmd.Env = append(cmd.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOFLAGS=")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		fatalf("build orcad: %v\n%s", err, out)
 	}
-	cliCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", cliBinaryPath, "./cmd/orca")
+	cliCmd := exec.Command("go", "build", "-trimpath", "-ldflags=-s -w", "-o", cliBinaryPath, "./cmd/gorca")
 	cliCmd.Env = append(cliCmd.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch, "GOFLAGS=")
 	if out, err := cliCmd.CombinedOutput(); err != nil {
 		fatalf("build orca cli: %v\n%s", err, out)
@@ -165,7 +165,7 @@ func main() {
 			fatalf("verify staged bundle: %v", err)
 		}
 	}
-	fmt.Printf("Staged Go orcad for %s at %s\n", *target, destOrcad)
+	fmt.Printf("Staged Go gorcad for %s at %s\n", *target, destOrcad)
 }
 
 func stageWindowsConPTY(destOrcad, goarch string) (map[string]string, error) {

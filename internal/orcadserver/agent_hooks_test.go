@@ -996,6 +996,29 @@ func TestAgentHookMobileNotifications(t *testing.T) {
 		check(t, restored, auth, ev, http.StatusOK, "", "")
 	})
 
+	t.Run("Claude failure is an alert diagnostic, not a reply", func(t *testing.T) {
+		const handle, inc = "term_claude_failure", "inc_claude_failure"
+		auth := registerSimulatedPTY(t, s, ptys, handle, inc, "", worktreeID, t.TempDir(), 2104)
+		start := agenthooks.EventRequest{Provider: agenthooks.ProviderClaude, Kind: agenthooks.KindPromptStart, SessionID: "claude_failure", TurnID: "prompt-1"}
+		check(t, s.agentHooks, auth, start, http.StatusOK, "", "")
+		failure := agenthooks.NormalizeClaudePayload([]byte(`{"hook_event_name":"StopFailure","session_id":"claude_failure","prompt_id":"prompt-1","error_details":"Claude API is unavailable."}`), "", 0)
+		if failure == nil {
+			t.Fatal("missing Claude failure event")
+		}
+		n.mu.Lock()
+		since := n.seq
+		n.mu.Unlock()
+		check(t, s.agentHooks, auth, *failure, http.StatusOK, "finished", "")
+		alerts := n.missed(since, nil)
+		if len(alerts) != 1 || alerts[0].Body != "Claude API is unavailable." || !strings.Contains(alerts[0].Title, "failed") {
+			t.Fatalf("expected failure alert with diagnostic, got %+v", alerts)
+		}
+		reply, _, endedAt := s.agentHooks.automationTurnReceipt(handle, inc, 0)
+		if endedAt == 0 || reply != "" {
+			t.Fatalf("automation receipt: got reply %q, ended at %d; want an ended turn with no reply", reply, endedAt)
+		}
+	})
+
 	t.Run("ordered Omp approval outside task", func(t *testing.T) {
 		auth := registerSimulatedPTY(t, s, ptys, "term_omp_alert", "inc_omp_alert", "", worktreeID, t.TempDir(), 2103)
 		send := func(kind string, seq, run uint64, status int, alert string) {

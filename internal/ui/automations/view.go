@@ -28,6 +28,7 @@ type Callbacks struct {
 	OnSelectAutomation func(row HostAutomationRow)
 	OnFetchFullRun     func(machineID, automationID, runID string)
 	OnOpenSession      func(machineID string, auto orcarpc.AutomationItem, run orcarpc.AutomationRunItem)
+	OnOpenRunLink      func(machineID, workspaceID, link string)
 	OnLoadRepoHooks    func(machineID, repoID, baseBranch string)
 	OnSubmitEditor     func(sub EditorSubmission)
 }
@@ -920,7 +921,11 @@ func renderRunsDashboard(c *ui.Context, s *State, showHost bool, winW float32, p
 									}
 									ui.Text(c, numStr+" · "+trig).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).
 										FontFeatures("tnum").TextColor(p.TextPrimary).SingleLine()
-									ui.Text(c, FormatTimestampCompact(run.CreatedAt)).FontSize(theme.FontXS).
+									stamp := FormatTimestampCompact(runListedAt(run))
+									if run.OccurrenceCount > 1 {
+										stamp = fmt.Sprintf("%d times · %s", run.OccurrenceCount, stamp)
+									}
+									ui.Text(c, stamp).FontSize(theme.FontXS).
 										FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
 								})
 

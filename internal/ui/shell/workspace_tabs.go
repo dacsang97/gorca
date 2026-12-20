@@ -84,12 +84,16 @@ func (a *App) closeAgent(ag *state.AgentItem) {
 	if ag == nil || ag.TerminalHandle == "" && ag.SessionID == "" {
 		return
 	}
-	if a.isActiveMachine(ag.MachineID) && a.closeAgentTab(ag.TerminalHandle, ag.SessionID) ||
+	if a.isActiveMachine(ag.MachineID) && a.closeAgentTab(ag.TerminalHandle, ag.SessionID, ag.ChatTabID) ||
 		ag.TerminalHandle == "" && ag.WorktreeID == "" {
 		return
 	}
 	// The agent's tab is not open here: another machine, or another Space.
-	machineID, wtID, handle, sessionID := ag.MachineID, ag.WorktreeID, ag.TerminalHandle, ag.SessionID
+	machineID, wtID, handle := ag.MachineID, ag.WorktreeID, ag.TerminalHandle
+	chatTabID := ag.ChatTabID
+	if chatTabID == "" {
+		chatTabID = ag.SessionID
+	}
 	go a.changeMachineCatalog(machineID, "Could not close agent", func(ctx context.Context, c *orcarpc.Client) error {
 		switch {
 		case wtID == "" && handle != "":
@@ -97,13 +101,13 @@ func (a *App) closeAgent(ag *state.AgentItem) {
 		case handle != "":
 			return c.SessionTabsClosePane(ctx, wtID, "", "", handle)
 		default:
-			return c.SessionTabsClosePane(ctx, wtID, sessionID, "", "")
+			return c.SessionTabsClosePane(ctx, wtID, chatTabID, "", "")
 		}
 	})
 }
 
 // closeAgentTab closes the open tab showing an agent's terminal or chat.
-func (a *App) closeAgentTab(handle, sessionID string) bool {
+func (a *App) closeAgentTab(handle, sessionID, chatTabID string) bool {
 	a.Layout.Lock()
 	var (
 		removed splittree.Tab
@@ -112,7 +116,8 @@ func (a *App) closeAgentTab(handle, sessionID string) bool {
 	for _, pane := range a.Layout.AllPanes() {
 		for i, tab := range pane.Tabs {
 			if handle != "" && tab.Kind == splittree.TabTerminal && tab.TerminalHandle == handle ||
-				handle == "" && tab.Kind == splittree.TabChat && tab.SessionID == sessionID {
+				handle == "" && tab.Kind == splittree.TabChat && tab.SessionID == sessionID &&
+					(chatTabID == "" || tab.RemoteTabID == "" || chatTabID == tab.RemoteTabID) {
 				removed, closed = a.Layout.CloseTab(pane.PaneID, i)
 				break
 			}
@@ -124,6 +129,9 @@ func (a *App) closeAgentTab(handle, sessionID string) bool {
 	a.Layout.Unlock()
 	if !closed {
 		return false
+	}
+	if removed.Kind == splittree.TabChat && removed.RemoteTabID == "" {
+		removed.RemoteTabID = chatTabID
 	}
 	a.releaseTabContent(removed)
 	a.closeRemoteTabsAsync(removed)
@@ -313,18 +321,17 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 	agentIdx := a.agentTabIndex(snap)
 	urgencyByHandle := agentIdx.urgencyByHandle
 	unreadByHandle, unreadBySession := agentIdx.unreadByHandle, agentIdx.unreadBySession
-	providerByHandle, providerBySession := agentIdx.providerByHandle, agentIdx.providerBySession
+	agent, shell := a.tabIconResolvers(snap)
 	var trailing func()
 	if multiPane || !a.Layout.RightPanelVisible {
 		trailing = func() {
 			if multiPane {
 				uikit.StyleActionIcon(c,
-					ui.ButtonBase(c.Key("switch-pane")).Drag(splittree.PaneDrag{SourcePaneID: focused.PaneID}),
+					ui.ButtonBase(c.Key("switch-pane")),
 					icons.SplitRight, p, uikit.ActionIconProps{
 						BoxSize:   theme.ControlSM,
 						GlyphSize: 14,
 						Title:     "Switch pane",
-						Tooltip:   "Switch pane · drag to swap",
 					},
 				).PopoverMenuButton(func(m *ui.Menu) {
 					for i, pane := range a.Layout.AllPanes() {
@@ -371,43 +378,12 @@ func (a *App) renderWorkspaceTabs(c *ui.Context, snap state.Snapshot, p theme.Pa
 			}
 			return false
 		},
-		Agent: func(tab splittree.Tab) string {
-			switch tab.Kind {
-			case splittree.TabTerminal:
-				if tab.TerminalHandle != "" {
-					if prov := providerByHandle[tab.TerminalHandle]; prov != "" {
-						return prov
-					}
-				}
-				if tab.Agent != "" {
-					return tab.Agent
-				}
-				return icons.InferAgentFromTitle(tab.Title)
-			case splittree.TabChat:
-				if tab.SessionID != "" {
-					sess := a.chatSession(tab.SessionID)
-					if sess != nil && sess.AgentID != "" {
-						return sess.AgentID
-					}
-					if prov := providerBySession[tab.SessionID]; prov != "" {
-						return prov
-					}
-				}
-				return tab.Agent
-			default:
-				return ""
-			}
+		Agent:          agent,
+		Shell:          shell,
+		ContinueInChat: a.continueInChatOffer(agent),
+		NewTab: func() tabstrip.Launcher {
+			return a.newTabLauncher(focused, snap.ActiveWorktreeID, zoomed, multiPane)
 		},
-		Shell: func(tab splittree.Tab) string {
-			if tab.Shell != "" {
-				return tab.Shell
-			}
-			if wt, ok := snap.WorktreeByID[tab.WorktreeID]; ok && wt.HostKind == "wsl" {
-				return "wsl"
-			}
-			return ""
-		},
-		NewMenu:  func(m *ui.Menu) { a.buildNewTabMenu(m, focused, snap.ActiveWorktreeID, zoomed, multiPane) },
 		Trailing: trailing,
 		OnSelect: func(paneID string, idx int) {
 			if idx < 0 || idx >= len(leaf.Tabs) {
@@ -496,6 +472,38 @@ func (a *App) focusPaneLocked(paneID string) {
 	if a.Layout.ZoomedPaneID != "" && a.Layout.ZoomedPaneID != paneID {
 		a.Layout.ZoomedPaneID = ""
 	}
+}
+
+func (a *App) tabIconResolvers(snap state.Snapshot) (agent, shell func(splittree.Tab) string) {
+	idx := a.agentTabIndex(snap)
+	agent = func(tab splittree.Tab) string {
+		switch tab.Kind {
+		case splittree.TabTerminal:
+			return idx.providerByHandle[tab.TerminalHandle]
+		case splittree.TabChat:
+			if tab.SessionID != "" {
+				// The chat's own stream tells of a switch of agents before
+				// the host's tab inventory is read again.
+				if sess := a.chatSession(tab.SessionID); sess != nil {
+					if agent := sess.Agent(); agent != "" {
+						return agent
+					}
+				}
+				return idx.providerBySession[tab.SessionID]
+			}
+		}
+		return ""
+	}
+	shell = func(tab splittree.Tab) string {
+		if tab.Shell != "" {
+			return tab.Shell
+		}
+		if wt, ok := snap.WorktreeByID[tab.WorktreeID]; ok && wt.HostKind == "wsl" {
+			return "wsl"
+		}
+		return ""
+	}
+	return agent, shell
 }
 
 func (a *App) focusWorkspacePane(paneID string) {

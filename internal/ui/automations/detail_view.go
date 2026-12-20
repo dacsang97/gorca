@@ -9,6 +9,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 func renderDetailHeaderActions(c *ui.Context, s *State, row HostAutomationRow, p theme.Palette, cb Callbacks) {
@@ -856,7 +857,16 @@ func renderRunDetailsPage(c *ui.Context, s *State, row HostAutomationRow, showHo
 					ui.Column(c).FillWidth().MinHeight(180).Padding(16, 18).Radius(theme.RadiusLG).
 						Background(p.BgSurface).Border(1, p.BorderSubtle).Children(func() {
 						if run.OutputSnapshot != nil && strings.TrimSpace(run.OutputSnapshot.Content) != "" {
-							ui.Text(c, run.OutputSnapshot.Content).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
+							if run.WorkspaceID == nil || strings.TrimSpace(*run.WorkspaceID) == "" || cb.OnOpenRunLink == nil {
+								ui.Text(c, run.OutputSnapshot.Content).FontSize(theme.FontBase).TextColor(p.TextPrimary).Wrap()
+							} else {
+								markdown.View(c, run.OutputSnapshot.Content, &markdown.Options{
+									WrapCode: true,
+									OnLink: func(link string) {
+										cb.OnOpenRunLink(row.MachineID, *run.WorkspaceID, link)
+									},
+								}).FillWidth()
+							}
 						} else if IsActiveRunStatus(run.Status) {
 							ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 								uikit.Spinner(c, 14, p.Accent)

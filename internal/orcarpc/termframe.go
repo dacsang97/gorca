@@ -222,6 +222,9 @@ type muxSubscription struct {
 	req          MultiplexSubscribePayload
 	handler      TerminalFrameHandler
 	eventHandler TerminalEventHandler
+
+	subscribeMu sync.Mutex
+	writerDone  <-chan struct{}
 }
 
 // TerminalMultiplexer coordinates Orca's `terminal.multiplex` binary stream channel
@@ -411,7 +414,7 @@ func (m *TerminalMultiplexer) SubscribeWithEvents(
 	m.streams[streamID] = sub
 	m.mu.Unlock()
 
-	if err := m.sendSubscribe(req); err != nil {
+	if err := m.sendSubscribe(sub); err != nil {
 		m.mu.Lock()
 		delete(m.streams, streamID)
 		m.mu.Unlock()
@@ -420,16 +423,19 @@ func (m *TerminalMultiplexer) SubscribeWithEvents(
 	return streamID, nil
 }
 
-func (m *TerminalMultiplexer) sendSubscribe(req MultiplexSubscribePayload) error {
-	payload, err := json.Marshal(req)
+func (m *TerminalMultiplexer) sendSubscribe(sub *muxSubscription) error {
+	payload, err := json.Marshal(sub.req)
 	if err != nil {
 		return err
 	}
-	return m.ws.SendBinary(EncodeTerminalStreamFrame(TerminalStreamFrame{
-		Opcode:   OpSubscribe,
-		StreamID: 0,
-		Payload:  payload,
-	}))
+	frame := EncodeTerminalStreamFrame(TerminalStreamFrame{Opcode: OpSubscribe, Payload: payload})
+	sub.subscribeMu.Lock()
+	defer sub.subscribeMu.Unlock()
+	done, err := m.ws.enqueueWrite(m.ws.ctx, wsWriteItem{isBinary: true, binary: frame})
+	if err == nil {
+		sub.writerDone = done
+	}
+	return err
 }
 
 func (m *TerminalMultiplexer) replayAll() {
@@ -443,7 +449,7 @@ func (m *TerminalMultiplexer) replayAll() {
 		if sub.eventHandler != nil {
 			sub.eventHandler(MultiplexStreamEvent{Type: MultiplexResubscribing, StreamID: sub.streamID})
 		}
-		_ = m.sendSubscribe(sub.req)
+		_ = m.sendSubscribe(sub)
 	}
 }
 
@@ -458,12 +464,23 @@ func (m *TerminalMultiplexer) Unsubscribe(streamID uint32) error {
 }
 
 func (m *TerminalMultiplexer) SendInput(streamID uint32, seq uint64, data []byte) error {
-	return m.ws.SendBinary(EncodeTerminalStreamFrame(TerminalStreamFrame{
+	m.mu.RLock()
+	sub := m.streams[streamID]
+	m.mu.RUnlock()
+	if sub == nil {
+		return errors.New("terminal stream not subscribed")
+	}
+	sub.subscribeMu.Lock()
+	done := sub.writerDone
+	sub.subscribeMu.Unlock()
+	frame := EncodeTerminalStreamFrame(TerminalStreamFrame{
 		Opcode:   OpInput,
 		StreamID: streamID,
 		Seq:      seq,
 		Payload:  data,
-	}))
+	})
+	_, err := m.ws.enqueueWrite(m.ws.ctx, wsWriteItem{isBinary: true, binary: frame, requiredWriter: done})
+	return err
 }
 
 func (m *TerminalMultiplexer) SendResize(streamID uint32, cols, rows int) error {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -91,6 +92,13 @@ func workerLaunchCommand(agent, model string, env map[string]string) (command, s
 	return strings.Join(parts, " "), shell, env, nil
 }
 
+func (s *runtimeServer) cliCommandName() string {
+	if strings.TrimSuffix(filepath.Base(s.cliLauncher), ".exe") == "gorca-dev" {
+		return "gorca-dev"
+	}
+	return "gorca"
+}
+
 // buildWorkerBrief is the preamble Orca gives a dispatched terminal worker,
 // trimmed to the commands GOrca's runtime implements. The worker's own
 // terminal identifies it, so commands need no --from.
@@ -106,6 +114,9 @@ Your task ID is: %[2]s
 The coordinator cannot see this terminal. Reach it with the `+"`%[1]s orchestration`"+` commands
 below: ask, report a blocker, and finish with one worker_done; it needs no progress mail unless
 the task asks. Use task-update --note for progress.
+If the task asks you to wait for CI or review, keep waiting and report the result
+before sending worker_done. Otherwise, if only CI or review is pending, send
+worker_done and say what is still pending.
 Do only this task, yourself: no subagents or helper workers unless the task asks.
 
 === CLI COMMANDS ===
@@ -191,7 +202,7 @@ type workerStartParams struct {
 
 // resolveWorkerWorktree picks the workspace a worker runs in, creating a Git
 // worktree for new-child and new-top-level. New worktrees reach the sidebar
-// through the same event as `orca worktree create`.
+// through the same event as `gorca worktree create`.
 func (s *runtimeServer) resolveWorkerWorktree(ctx context.Context, p workerStartParams, title string) (orcarpc.WorktreeInfo, bool, *orcarpc.RPCError) {
 	sel := strings.TrimSpace(p.Worktree)
 	switch sel {
@@ -212,13 +223,13 @@ func (s *runtimeServer) resolveWorkerWorktree(ctx context.Context, p workerStart
 			}
 		}
 		if repo == "" {
-			return orcarpc.WorktreeInfo{}, false, rpcError("invalid_argument", sel+" needs --repo id:<repoId> (see `orca repo list --json`)")
+			return orcarpc.WorktreeInfo{}, false, rpcError("invalid_argument", sel+" needs --repo id:<repoId> (see `gorca repo list --json`)")
 		}
 		params := map[string]any{"repo": repo, "name": workerWorktreeName(p.Name, title)}
 		if p.BaseBranch != "" {
 			params["baseBranch"] = p.BaseBranch
 		}
-		out, rpcErr := s.dispatch(ctx, nil, localRequest("worktree.create", params)) // Same path as `orca worktree create`, so the sidebar hears about it.
+		out, rpcErr := s.dispatch(ctx, nil, localRequest("worktree.create", params)) // Same path as `gorca worktree create`, so the sidebar hears about it.
 		if rpcErr != nil {
 			return orcarpc.WorktreeInfo{}, false, rpcErr
 		}
@@ -314,7 +325,7 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 	h.saveLocked()
 	h.mu.Unlock()
 
-	brief := buildWorkerBrief("orca", taskID, dispatchID, spec, coordinator != "")
+	brief := buildWorkerBrief(s.cliCommandName(), taskID, dispatchID, spec, coordinator != "")
 	command, shell, env, rpcErr := workerLaunchCommand(agent, p.Model, map[string]string{workerPromptEnv: brief})
 	if rpcErr != nil {
 		return nil, rpcErr
@@ -361,7 +372,7 @@ func (s *runtimeServer) orchestrationWorkerStart(ctx context.Context, raw json.R
 		Type string `json:"type"`
 	}{Type: "agentOrchestrationChanged"})
 	if coordinator == "" {
-		receipt["note"] = "This shell is not a GOrca terminal, so nothing can wake you: read results with `orca orchestration check`."
+		receipt["note"] = "This shell is not a GOrca terminal, so nothing can wake you: read results with `" + s.cliCommandName() + " orchestration check`."
 	}
 	workStarted = true
 	s.markBotWorkRunning(ctx, dispatchID, taskID)
@@ -428,9 +439,16 @@ func (s *runtimeServer) orchestrationSend(ctx context.Context, method string, ra
 		}
 	}
 	receipt := map[string]any{"messageId": msg.ID, "message": msg, "to": msg.To}
-	receipt["delivery"] = s.deliverMail(ctx, msg.To, live)
+	delivery, hold := s.deliverMail(ctx, msg, live)
+	receipt["delivery"] = delivery
+	if hold != "" {
+		receipt["warnings"] = []map[string]string{{
+			"code": "recipient_delivery_held", "recipient": msg.To,
+			"message": "Queued: " + hold + ". The recipient can read the message with orchestration check.",
+		}}
+	}
 	if msg.Type == "question" {
-		receipt["next"] = "End your turn now; Orca wakes you with the answer."
+		receipt["next"] = "End your turn now; Orca will try to wake you when the answer arrives. You can also read it with orchestration check."
 	}
 	if settle != nil {
 		h.broadcastDockUpdate(s.id)
@@ -518,6 +536,7 @@ func (h *orchestrationHub) recordMessageLocked(method string, p orchSendParams, 
 			if w.Status != "running" && !reachable && (live != nil || w.Status == "closed") {
 				return orchMessage{}, nil, rpcError("dispatch_inactive", "Dispatch "+w.DispatchID+" is "+w.Status+"; start new work with worker-start")
 			}
+			to = firstNonempty(w.TerminalHandle, to)
 		}
 	case strings.HasPrefix(p.To, "dispatch:"):
 		w := h.workerLocked(p.To)

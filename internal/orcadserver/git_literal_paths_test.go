@@ -3,14 +3,53 @@ package orcadserver
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 )
+
+func TestGitCheckIgnoredLargeTree(t *testing.T) {
+	srv, repo := setupAutomationTestServer(t, "absent")
+	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("ignored/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ignored := []string{"ignored/ leading space", "ignored/é.txt"}
+	if filepath.Separator != '\\' {
+		ignored = append(ignored, "ignored/trailing space ", "ignored/embedded\nnewline")
+	}
+	paths := make([]string, 4000, 4000+len(ignored))
+	for i := range paths {
+		paths[i] = fmt.Sprintf("src/%s/%04d.go", strings.Repeat("nested", 12), i)
+	}
+	paths = append(paths, ignored...)
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		want  []string
+	}{
+		{"large tree", paths, ignored},
+		{"no matches", []string{"src/main.go"}, nil},
+		{"no paths", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params, _ := json.Marshal(map[string]any{"worktree": "repo-1::" + repo, "paths": tc.paths})
+			out, rpcErr, handled := srv.catalog.dispatchGitExtra(t.Context(), nil, localrpc.Request{Method: "git.checkIgnored", Params: params})
+			if !handled || rpcErr != nil {
+				t.Fatalf("git.checkIgnored: handled=%v err=%v", handled, rpcErr)
+			}
+			got := out.(map[string]any)["ignoredPaths"].([]string)
+			if !slices.Equal(got, tc.want) || got == nil {
+				t.Fatalf("ignoredPaths = %q; want %q (non-null)", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestGitDiffPreservesPOSIXBackslashes(t *testing.T) {
 	if filepath.Separator == '\\' {
@@ -43,6 +82,51 @@ func TestGitDiffPreservesPOSIXBackslashes(t *testing.T) {
 		if !handled || rpcErr != nil || !ok || got["originalContent"] != tc.original || got["modifiedContent"] != tc.modified {
 			t.Fatalf("%s: got %v, error %v", tc.file, out, rpcErr)
 		}
+	}
+}
+
+func TestGitDiffStagedRenameWithoutOldPath(t *testing.T) {
+	srv, repo := setupAutomationTestServer(t, "absent")
+	const oldPath, newPath, addedPath = "[old name].txt", "[new name].txt", "added.txt"
+	original := strings.Repeat("keep this line in the renamed file\n", 10) + "old\n"
+	modified := strings.Repeat("keep this line in the renamed file\n", 10) + "new\n"
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	write(oldPath, original)
+	git("add", "--", oldPath)
+	git("commit", "-m", "add source")
+	git("mv", "--", oldPath, newPath)
+	write(newPath, modified)
+	write(addedPath, "unrelated addition\n")
+	git("add", "--", newPath, addedPath)
+	write(newPath, "unstaged edit\n")
+
+	for _, tc := range []struct{ path, before, after string }{
+		{newPath, original, modified},
+		{addedPath, "", "unrelated addition\n"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			params, _ := json.Marshal(map[string]any{
+				"worktree": "repo-1::" + repo, "filePath": tc.path, "staged": true,
+			})
+			out, rpcErr, handled := srv.catalog.dispatchGitExtra(t.Context(), nil, localrpc.Request{Method: "git.diff", Params: params})
+			got, ok := out.(map[string]any)
+			if !handled || rpcErr != nil || !ok || got["originalContent"] != tc.before || got["modifiedContent"] != tc.after {
+				t.Fatalf("git.diff %q = %v, error %v", tc.path, out, rpcErr)
+			}
+		})
 	}
 }
 

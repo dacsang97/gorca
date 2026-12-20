@@ -81,6 +81,11 @@ func (e Env) agentRoot(agent string) string {
 			return filepath.Join(dir, "skills")
 		}
 		return filepath.Join(e.Home, ".claude", "skills")
+	case "codebuddy":
+		if dir := e.get("CODEBUDDY_CONFIG_DIR"); filepath.IsAbs(dir) {
+			return filepath.Join(dir, "skills")
+		}
+		return filepath.Join(e.Home, ".codebuddy", "skills")
 	case "cursor":
 		return filepath.Join(e.Home, ".cursor", "skills")
 	case "aider":
@@ -110,7 +115,7 @@ func (e Env) Roots(detected []string) []Root {
 		}
 		roots = append(roots, Root{Path: p, Agents: []string{agent}})
 	}
-	for _, agent := range []string{"claude", "cursor"} {
+	for _, agent := range []string{"claude", "codebuddy", "cursor"} {
 		if contains(detected, agent) || dirExists(filepath.Dir(e.agentRoot(agent))) {
 			add(agent)
 		}
@@ -122,7 +127,18 @@ func (e Env) Roots(detected []string) []Root {
 }
 
 func stub(name string) ([]byte, error) {
-	return assets.ReadFile("assets/stubs/" + name + "/SKILL.md")
+	raw, err := assets.ReadFile("assets/stubs/" + name + "/SKILL.md")
+	if err != nil {
+		return nil, err
+	}
+	// Keep upstream assets verbatim and resolve installed commands for GOrca.
+	text := strings.ReplaceAll(string(raw), "ORCA_CLI_COMMAND", "GORCA_CLI_COMMAND")
+	if before, rest, ok := strings.Cut(text, "- If the `GORCA_CLI_COMMAND`"); ok {
+		if _, after, ok := strings.Cut(rest, "Below, `ORCA`"); ok {
+			text = before + "- Use `GORCA_CLI_COMMAND` when set. Otherwise use `gorca` for production or `gorca-dev` for development.\n\nBelow, `ORCA`" + after
+		}
+	}
+	return []byte(text), nil
 }
 
 // GetStatus inspects every root for the Orchestrator skills.

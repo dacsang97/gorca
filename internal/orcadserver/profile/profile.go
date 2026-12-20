@@ -92,6 +92,7 @@ type ProjectGroup struct {
 }
 
 type FolderWorkspace struct {
+	WorkspaceStatus                      string
 	ID, ProjectGroupID, Name, FolderPath string
 	ConnectionID, ExecutionHostID        *string
 	Comment                              string
@@ -884,7 +885,7 @@ func projectRepo(raw map[string]json.RawMessage) (Repo, error) {
 		return Repo{}, e
 	}
 	r := Repo{ID: id, Path: path, DisplayName: stringValue(raw, "displayName"), BadgeColor: stringValue(raw, "badgeColor"), AddedAt: intValue(raw, "addedAt"), Kind: stringValue(raw, "kind"), ConnectionID: stringPtr(raw, "connectionId"), ExecutionHostID: stringPtr(raw, "executionHostId"), WorktreeBasePath: stringPtr(raw, "worktreeBasePath"), ProjectGroupID: stringPtr(raw, "projectGroupId"), ProjectGroupOrder: intPtr(raw, "projectGroupOrder"), HiddenAt: intPtr(raw, "hiddenAt")}
-	r.Payload = projected(raw, "id", "path", "displayName", "badgeColor", "addedAt", "kind", "connectionId", "executionHostId", "worktreeBasePath", "projectGroupId", "projectGroupOrder", "hiddenAt")
+	r.Payload = projected(raw, "id", "path", "displayName", "badgeColor", "addedAt", "kind", "connectionId", "executionHostId", "worktreeBasePath", "projectGroupId", "projectGroupOrder", "hiddenAt", "worktreeBaseRef", "externalWorktreeVisibility", "browserProfileId")
 	return r, nil
 }
 
@@ -923,8 +924,8 @@ func projectFolder(raw map[string]json.RawMessage) (FolderWorkspace, error) {
 	if e != nil {
 		return FolderWorkspace{}, e
 	}
-	r := FolderWorkspace{ID: id, ProjectGroupID: stringValue(raw, "projectGroupId"), Name: stringValue(raw, "name"), FolderPath: stringValue(raw, "folderPath"), ConnectionID: stringPtr(raw, "connectionId"), ExecutionHostID: stringPtr(raw, "executionHostId"), Comment: stringValue(raw, "comment"), IsArchived: boolValue(raw, "isArchived"), IsUnread: boolValue(raw, "isUnread"), IsPinned: boolValue(raw, "isPinned"), SortOrder: intValue(raw, "sortOrder"), ManualOrder: intPtr(raw, "manualOrder"), LastActivityAt: intValue(raw, "lastActivityAt"), CreatedAt: intValue(raw, "createdAt"), UpdatedAt: intValue(raw, "updatedAt")}
-	r.Payload = projected(raw, "id", "projectGroupId", "name", "folderPath", "connectionId", "executionHostId", "comment", "isArchived", "isUnread", "isPinned", "sortOrder", "manualOrder", "lastActivityAt", "createdAt", "updatedAt")
+	r := FolderWorkspace{WorkspaceStatus: stringValue(raw, "workspaceStatus"), ID: id, ProjectGroupID: stringValue(raw, "projectGroupId"), Name: stringValue(raw, "name"), FolderPath: stringValue(raw, "folderPath"), ConnectionID: stringPtr(raw, "connectionId"), ExecutionHostID: stringPtr(raw, "executionHostId"), Comment: stringValue(raw, "comment"), IsArchived: boolValue(raw, "isArchived"), IsUnread: boolValue(raw, "isUnread"), IsPinned: boolValue(raw, "isPinned"), SortOrder: intValue(raw, "sortOrder"), ManualOrder: intPtr(raw, "manualOrder"), LastActivityAt: intValue(raw, "lastActivityAt"), CreatedAt: intValue(raw, "createdAt"), UpdatedAt: intValue(raw, "updatedAt")}
+	r.Payload = projected(raw, "id", "projectGroupId", "name", "folderPath", "workspaceStatus", "connectionId", "executionHostId", "comment", "isArchived", "isUnread", "isPinned", "sortOrder", "manualOrder", "lastActivityAt", "createdAt", "updatedAt", "linkedItems", "linkedTaskSourceContext", "linkedTask", "linkedWorkItem", "linkedIssue", "linkedPR", "linkedLinearIssue", "linkedLinearIssueWorkspaceId", "linkedLinearIssueOrganizationUrlKey", "linkedGitLabMR", "linkedGitLabIssue", "linkedBitbucketPR", "linkedAzureDevOpsPR", "linkedGiteaPR")
 	return r, nil
 }
 
@@ -936,7 +937,7 @@ func projectWorktreeMeta(raw map[string]json.RawMessage) (WorktreeMeta, error) {
 			r.AutomationProvenance = &prov
 		}
 	}
-	r.Payload = projected(raw, "instanceId", "projectId", "hostId", "projectHostSetupId", "displayName", "displayNameIsPinned", "comment", "isArchived", "isUnread", "isPinned", "sortOrder", "manualOrder", "lastActivityAt", "createdAt", "orcaCreatedAt", "orcaCreationSource", "workspaceStatus", "priorWorktreeIds", "automationProvenance")
+	r.Payload = projected(raw, "instanceId", "projectId", "hostId", "projectHostSetupId", "displayName", "displayNameIsPinned", "comment", "isArchived", "isUnread", "isPinned", "sortOrder", "manualOrder", "lastActivityAt", "createdAt", "orcaCreatedAt", "orcaCreationSource", "workspaceStatus", "priorWorktreeIds", "automationProvenance", "cliProvenance", "creatorProvenance", "linkedItems", "linkedTaskSourceContext", "linkedTask", "linkedWorkItem", "linkedIssue", "linkedPR", "linkedLinearIssue", "linkedLinearIssueWorkspaceId", "linkedLinearIssueOrganizationUrlKey", "linkedGitLabMR", "linkedGitLabIssue", "linkedBitbucketPR", "linkedAzureDevOpsPR", "linkedGiteaPR")
 	return r, nil
 }
 

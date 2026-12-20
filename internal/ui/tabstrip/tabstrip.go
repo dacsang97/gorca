@@ -14,6 +14,12 @@ import (
 )
 
 type State struct {
+	view     stripView
+	launcher launcherState
+}
+
+// stripView is what the strip last showed; a change scrolls the active tab into view.
+type stripView struct {
 	paneID, tabID string
 	index         int
 	scrollID      uint64
@@ -24,7 +30,8 @@ type State struct {
 type Callbacks struct {
 	Palette theme.Palette
 	Zoomed  bool
-	NewMenu func(*ui.Menu)
+	// NewTab says what the + button's popover offers; it is read only while the popover shows.
+	NewTab func() Launcher
 	// Urgency reports a tab's live agent status. Without it the strip falls
 	// back to the status the tab was opened with.
 	Urgency func(splittree.Tab) state.Urgency
@@ -33,11 +40,14 @@ type Callbacks struct {
 	// Agent reports the coding agent provider active in a terminal or chat tab (e.g. "claude", "codex").
 	Agent func(splittree.Tab) string
 	// Shell reports the shell identifier for a non-agent terminal tab (e.g. "pwsh", "cmd", "wsl", "zsh").
-	Shell     func(splittree.Tab) string
-	Trailing  func()
-	OnSelect  func(paneID string, idx int)
-	OnClose   func(paneID string, idx int)
-	OnReorder func(paneID string, fromIdx, toIdx int)
+	Shell func(splittree.Tab) string
+	// ContinueInChat returns what hands a terminal tab's agent conversation to
+	// a chat, or nil for a tab that has no such hand-off.
+	ContinueInChat func(splittree.Tab) func()
+	Trailing       func()
+	OnSelect       func(paneID string, idx int)
+	OnClose        func(paneID string, idx int)
+	OnReorder      func(paneID string, fromIdx, toIdx int)
 }
 
 // Render draws the workspace header with a separate, softly rounded active tab.
@@ -48,7 +58,7 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 		activeID = leaf.Tabs[i].ID
 	}
 
-	ui.Column(c).FillWidth().Shrink(0).Background(p.BgChrome).Children(func() {
+	ui.Column(c).FillWidth().Shrink(0).Background(p.BgBase).Children(func() {
 		bar := ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(theme.Space1).PaddingRight(10).
 			AlignItems(ui.Center)
 
@@ -61,13 +71,13 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 						PaddingTop((theme.HeaderH - theme.TabH) / 2).
 						AlignItems(ui.Start).ScrollbarStyle(ui.ScrollbarStyle{TrackWidth: theme.Space1, ThumbWidth: 2}).Gap(2)
 					windowWidth, _ := c.Size()
-					next := State{
+					next := stripView{
 						paneID: leaf.PaneID, tabID: activeID, index: leaf.ActiveTab,
 						scrollID: scroll.ID(), scrollWidth: scroll.LayoutBounds().W, windowWidth: windowWidth,
 					}
 					// The selected tab can be clipped when a sidebar takes some of the strip's width.
-					revealActive := *viewState != next
-					*viewState = next
+					revealActive := viewState.view != next
+					viewState.view = next
 					labels := labelsForTabs(leaf.Tabs)
 					tabShowsUnread := func(idx int) bool {
 						if idx < 0 || idx >= len(leaf.Tabs) || idx == leaf.ActiveTab || cb.Unread == nil {
@@ -89,6 +99,11 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 							label := labels[i]
 							tabRow := ui.Row(c.Key(tab.ID)).Height(theme.TabH).Shrink(0).Role(ui.RoleNone)
 							tabRow.PopoverMenu(func(menu *ui.Menu) {
+								if cb.ContinueInChat != nil {
+									if handOff := cb.ContinueInChat(tab); handOff != nil && menu.Item("Continue in chat").Chosen() {
+										handOff()
+									}
+								}
 								if menu.Item("Copy ID").Chosen() {
 									c.WriteClipboard(tab.CopyID())
 								}
@@ -104,12 +119,7 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 							txtCol := p.TextMuted
 							if isActive {
 								tabRow.Radius(theme.RadiusMD)
-								if p.IsDark {
-									tabRow.Background(p.BgSurface).Border(1, p.BorderSubtle)
-								} else {
-									tabRow.Background(p.BgPanel)
-									p.Elevate(tabRow, theme.ElevationTooltip)
-								}
+								tabRow.Background(p.BgTabActive)
 								if revealActive {
 									tabRow.ScrollIntoView(ui.ScrollIntoViewOptions{Inline: ui.ScrollEnd})
 								}
@@ -215,14 +225,10 @@ func Render(c *ui.Context, leaf *splittree.Node, viewState *State, cb Callbacks)
 					})
 				})
 			} else {
-				*viewState = State{paneID: leaf.PaneID}
+				viewState.view = stripView{paneID: leaf.PaneID}
 			}
 
-			uikit.StyleActionIcon(c, ui.ButtonBase(c.Key("new-tab")), icons.Plus, p, uikit.ActionIconProps{
-				BoxSize:   theme.ControlSM,
-				GlyphSize: 15,
-				Title:     "New tab",
-			}).PopoverMenuButton(cb.NewMenu)
+			renderNewTab(c, &viewState.launcher, cb)
 
 			ui.Box(c).Grow(1).MinWidth(0).FillHeight().DragWindow()
 
@@ -241,7 +247,7 @@ func labelsForTabs(tabs []splittree.Tab) []tabLabel {
 	labels := make([]tabLabel, len(tabs))
 	counts := map[string]int{}
 	for i, tab := range tabs {
-		title := theme.NormalizeTerminalTitle(theme.CleanDisplayText(tab.Title))
+		title := tab.DisplayTitle()
 		if title == "" {
 			title = string(tab.Kind)
 		}
@@ -288,79 +294,5 @@ func renderTabLeadingIcon(c *ui.Context, tab splittree.Tab, cb Callbacks, p them
 		brandOpacity = 0.9
 	}
 
-	resolveAgent := func() string {
-		if cb.Agent != nil {
-			if ag := strings.TrimSpace(cb.Agent(tab)); ag != "" {
-				return ag
-			}
-		}
-		if ag := strings.TrimSpace(tab.Agent); ag != "" {
-			return ag
-		}
-		return icons.InferAgentFromTitle(tab.Title)
-	}
-
-	switch tab.Kind {
-	case splittree.TabTerminal:
-		if ag := resolveAgent(); ag != "" {
-			icons.RenderAgentWithOpacity(c, ag, 14, txtCol, brandOpacity)
-			return
-		}
-		shell := tab.Shell
-		if cb.Shell != nil {
-			if s := cb.Shell(tab); s != "" {
-				shell = s
-			}
-		}
-		icons.RenderShell(c, shell, 14, txtCol, brandOpacity)
-
-	case splittree.TabChat:
-		if ag := resolveAgent(); ag != "" {
-			icons.RenderAgentWithOpacity(c, ag, 14, txtCol, brandOpacity)
-			return
-		}
-		ui.Icon(c, icons.Sparkles).Size(14, 14).TextColor(txtCol).Shrink(0)
-
-	case splittree.TabDiff:
-		diffCol := txtCol
-		if isActive {
-			diffCol = p.Accent
-		}
-		ui.Icon(c, icons.Diff).Size(14, 14).TextColor(diffCol).Shrink(0)
-
-	case splittree.TabBrowser:
-		if docPath := activeBrowserDocPath(tab); docPath != "" {
-			img := ui.Image(c, icons.FileSVG(docPath, p.IsDark)).Size(14, 14).Shrink(0)
-			if brandOpacity < 1 {
-				img.Opacity(brandOpacity)
-			}
-			return
-		}
-		globeCol := txtCol
-		if isActive {
-			globeCol = p.Info
-		}
-		ui.Icon(c, icons.Globe).Size(14, 14).TextColor(globeCol).Shrink(0)
-
-	default:
-		if tab.FilePath != "" {
-			img := ui.Image(c, icons.FileSVG(tab.FilePath, p.IsDark)).Size(14, 14).Shrink(0)
-			if brandOpacity < 1 {
-				img.Opacity(brandOpacity)
-			}
-			return
-		}
-		ui.Icon(c, icons.File).Size(14, 14).TextColor(txtCol).Shrink(0)
-	}
-}
-
-func activeBrowserDocPath(tab splittree.Tab) string {
-	if tab.ActivePageID != "" {
-		for _, pg := range tab.BrowserPages {
-			if pg.ID == tab.ActivePageID {
-				return pg.DocFilePath
-			}
-		}
-	}
-	return tab.DocFilePath
+	tab.RenderIcon(c, p, txtCol, brandOpacity, isActive, cb.Agent, cb.Shell)
 }

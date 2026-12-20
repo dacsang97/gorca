@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -71,15 +72,6 @@ func ReadMirroredPairedPortForwards(candidateRoot string) (json.RawMessage, erro
 	return json.RawMessage(raw), nil
 }
 
-// DevRuntimeProfile is shared by both children of ns dev. It is separate
-// from the profile used by standalone MyGo dev and packaged GOrca.
-func DevRuntimeProfile() (string, error) {
-	if dir := strings.TrimSpace(os.Getenv("GORCA_GO_ORCAD_PROFILE")); dir != "" {
-		return filepath.Abs(dir)
-	}
-	return DefaultDevRuntimeProfile()
-}
-
 // RuntimeTransport describes a transport entry inside orca-runtime.json.
 type RuntimeTransport struct {
 	Kind     string `json:"kind"` // "unix" | "named-pipe" | "websocket"
@@ -96,13 +88,9 @@ type RuntimeMetadata struct {
 	StartedAt        int64              `json:"startedAt"`
 	HelperGeneration string             `json:"helperGeneration,omitempty"`
 	HelperPTY        string             `json:"helperPty,omitempty"`
-	// PendingHelperPTY is the configured PTY host when a busy older host was
-	// kept so its terminals survive; it takes over once those terminals close.
+	// Older, single-host runtimes published the staged PTY here while busy.
 	PendingHelperPTY   string `json:"pendingHelperPty,omitempty"`
 	RuntimeImageSHA256 string `json:"runtimeImageSha256,omitempty"`
-	// StalePTYHost reports a terminal host from an older build kept for its
-	// live terminals: terminal fixes since then apply once it restarts.
-	StalePTYHost bool `json:"stalePtyHost,omitempty"`
 }
 
 // FindTransport returns the first transport matching any of the requested kinds.
@@ -225,22 +213,37 @@ func IsTailnetIPv4(ip net.IP) bool {
 	return v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127
 }
 
-// DetectTailscaleIPv4 inspects local network interfaces and returns the first
-// active Tailscale IPv4 address (100.64.0.0/10), or "" if Tailscale is not active.
+var tailscaleIPv6Prefix = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+
+// DetectTailscaleIPv4 returns the first CGNAT IPv4 address on an active
+// adapter identified as Tailscale, or "" if no such adapter is found.
 func DetectTailscaleIPv4() string {
-	return detectInterfaceIPv4(IsTailnetIPv4)
+	return detectInterfaceIPv4(tailscaleInterfaceIPv4)
+}
+
+func tailscaleInterfaceIPv4(name string, addrs []net.Addr) string {
+	if len(name) >= len("tailscale") && strings.EqualFold(name[:len("tailscale")], "tailscale") {
+		return firstInterfaceIPv4(addrs, IsTailnetIPv4)
+	}
+	// macOS Network Extensions share utun names. The Tailscale IPv6 prefix
+	// distinguishes them from other VPNs that also use CGNAT IPv4.
+	for _, addr := range addrs {
+		if ip, ok := netip.AddrFromSlice(interfaceIP(addr)); ok && tailscaleIPv6Prefix.Contains(ip) {
+			return firstInterfaceIPv4(addrs, IsTailnetIPv4)
+		}
+	}
+	return ""
 }
 
 // DetectPrivateLANIPv4 inspects local network interfaces and returns the first
 // active RFC1918 private LAN IPv4 address (10/8, 172.16/12, 192.168/16), or "".
 func DetectPrivateLANIPv4() string {
-	return detectInterfaceIPv4(func(ip net.IP) bool {
-		v4 := ip.To4()
-		return v4 != nil && v4.IsPrivate()
+	return detectInterfaceIPv4(func(_ string, addrs []net.Addr) string {
+		return firstInterfaceIPv4(addrs, net.IP.IsPrivate)
 	})
 }
 
-func detectInterfaceIPv4(match func(net.IP) bool) string {
+func detectInterfaceIPv4(selectIPv4 func(string, []net.Addr) string) string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return ""
@@ -253,20 +256,31 @@ func detectInterfaceIPv4(match func(net.IP) bool) string {
 		if err != nil {
 			continue
 		}
-		for _, addr := range addrs {
-			var ip net.IP
-			switch v := addr.(type) {
-			case *net.IPNet:
-				ip = v.IP
-			case *net.IPAddr:
-				ip = v.IP
-			}
-			if match(ip) {
-				return ip.To4().String()
-			}
+		if ip := selectIPv4(iface.Name, addrs); ip != "" {
+			return ip
 		}
 	}
 	return ""
+}
+
+func firstInterfaceIPv4(addrs []net.Addr, match func(net.IP) bool) string {
+	for _, addr := range addrs {
+		if ip := interfaceIP(addr).To4(); ip != nil && match(ip) {
+			return ip.String()
+		}
+	}
+	return ""
+}
+
+func interfaceIP(addr net.Addr) net.IP {
+	switch addr := addr.(type) {
+	case *net.IPNet:
+		return addr.IP
+	case *net.IPAddr:
+		return addr.IP
+	default:
+		return nil
+	}
 }
 
 const NativeManifestFileName = "gorca-native-manifest.json"
@@ -341,13 +355,13 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targ
 		ext = ".exe"
 	}
 	reqBins := []string{
-		"orcad" + ext,
-		"orca" + ext,
+		"gorcad" + ext,
+		"gorca" + ext,
 		"orca-terminal-host" + ext,
 		"orca-sidecar" + ext,
 	}
 	if runtimeOnly {
-		if _, _, cliErr := LstatRegularNoSymlink(absDir, "orca"+ext); cliErr == nil {
+		if _, _, cliErr := LstatRegularNoSymlink(absDir, "gorca"+ext); cliErr == nil {
 			reqBins = reqBins[:2]
 		} else {
 			reqBins = reqBins[:1]
@@ -489,8 +503,8 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targ
 
 	return NativeOrcadBundle{
 		Dir:                absDir,
-		OrcadBinary:        filepath.Join(absDir, "orcad"+ext),
-		OrcaCLIBinary:      filepath.Join(absDir, "orca"+ext),
+		OrcadBinary:        filepath.Join(absDir, "gorcad"+ext),
+		OrcaCLIBinary:      filepath.Join(absDir, "gorca"+ext),
 		ConPTYDir:          conptyDir,
 		PtyHostBinary:      filepath.Join(absDir, "orca-terminal-host"+ext),
 		WatcherBinary:      filepath.Join(absDir, "orca-sidecar"+ext),
@@ -507,7 +521,7 @@ func verifyNativeOrcadBundle(dir string, requireManifest, runtimeOnly bool, targ
 // across `GORCA_ORCAD_BIN`, `searchDirs`, executable Resources, or workspace `resources/<os>-<arch>/`.
 func ResolveBundledNativeOrcad(requireManifest bool, searchDirs ...string) (NativeOrcadBundle, error) {
 	if !requireManifest {
-		if envBin := strings.TrimSpace(os.Getenv("GORCA_ORCAD_BIN")); envBin != "" {
+		if envBin := strings.TrimSpace(DaemonBinaryOverride()); envBin != "" {
 			return VerifyNativeOrcadBundle(filepath.Dir(envBin), false)
 		}
 	}
@@ -531,7 +545,7 @@ func ResolveBundledNativeOrcad(requireManifest bool, searchDirs ...string) (Nati
 		if strings.TrimSpace(base) == "" {
 			continue
 		}
-		for _, sub := range []string{"orcad", "orcad-go", "."} {
+		for _, sub := range []string{"gorcad", "orcad", "orcad-go", "."} {
 			candDir := filepath.Join(base, sub)
 			if st, err := os.Stat(candDir); err != nil || !st.IsDir() {
 				continue
@@ -726,10 +740,7 @@ func ProductionRuntimeProfile() (string, error) {
 	return filepath.Join(cfg, "GOrca", "orcad-profile"), nil
 }
 
-// DefaultDevRuntimeProfile is the `ns dev` Orcad profile when no
-// GORCA_GO_ORCAD_PROFILE override is set. Terminals of a packaged GOrca carry
-// that variable for their own profile, so callers that target the dev build
-// from such a terminal use this path rather than DevRuntimeProfile.
+// DefaultDevRuntimeProfile keeps the original dev data across upgrades.
 func DefaultDevRuntimeProfile() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {

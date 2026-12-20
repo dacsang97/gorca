@@ -62,7 +62,7 @@ func copyFileAndSigHash(t *testing.T, src, dst string, mode os.FileMode) string 
 func stageVerifiedNativeBundle(t *testing.T, resRoot string) orcad.NativeOrcadBundle {
 	t.Helper()
 	orcadBin, orcaBin, ptyBin, watcherBin := resolveTestRuntimeBinaries(t)
-	orcadDir := filepath.Join(resRoot, "orcad")
+	orcadDir := filepath.Join(resRoot, "gorcad")
 	if err := os.MkdirAll(orcadDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -71,8 +71,8 @@ func stageVerifiedNativeBundle(t *testing.T, resRoot string) orcad.NativeOrcadBu
 		ext = ".exe"
 	}
 	files := map[string]string{
-		"orcad" + ext:              copyFileAndSigHash(t, orcadBin, filepath.Join(orcadDir, "orcad"+ext), 0o755),
-		"orca" + ext:               copyFileAndSigHash(t, orcaBin, filepath.Join(orcadDir, "orca"+ext), 0o755),
+		"gorcad" + ext:             copyFileAndSigHash(t, orcadBin, filepath.Join(orcadDir, "gorcad"+ext), 0o755),
+		"gorca" + ext:              copyFileAndSigHash(t, orcaBin, filepath.Join(orcadDir, "gorca"+ext), 0o755),
 		"orca-terminal-host" + ext: copyFileAndSigHash(t, ptyBin, filepath.Join(orcadDir, "orca-terminal-host"+ext), 0o755),
 		"orca-sidecar" + ext:       copyFileAndSigHash(t, watcherBin, filepath.Join(orcadDir, "orca-sidecar"+ext), 0o755),
 	}

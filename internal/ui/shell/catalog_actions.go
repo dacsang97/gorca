@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -55,7 +56,7 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 	case id == "permissions.guide":
 		a.openMacPermissionsGuide()
 	case id == "settings.open":
-		a.openSettingsWindow()
+		a.openSettings()
 	case id == "updates.check":
 		updater.CheckForUpdates()
 	case strings.HasPrefix(id, "wt:"):
@@ -107,17 +108,44 @@ func (a *App) addProjectFolder(dirPath string) {
 		a.PostToast("Add project failed: " + err.Error())
 		return
 	}
-	a.Layout.RightPanelVisible = true
-	a.RightTab = RightTabFiles
-	a.PostToast("Opened project: " + repo.Label())
-
-	wts := a.refreshInitialDataWithWorktrees(context.Background())
-	for _, wt := range wts {
-		if wt.RepoID == repo.ID || wt.Path == dirPath {
-			a.activateWorktreeInfo(wt)
+	if a.Client() != cl {
+		return
+	}
+	wts := a.refreshActiveCatalog(context.Background(), cl)
+	a.postUI(func() {
+		if a.Client() != cl {
 			return
 		}
+		snap := a.Store.Drain()
+		a.Sidebar.RevealWorkspacePath(a.currentActiveMachineID(), snap.Projects, repo.ID)
+		a.activateWorktreeInfo(projectCheckout(wts, repo.ID, dirPath))
+		a.Layout.Lock()
+		a.Layout.RightPanelVisible = true
+		a.Layout.Unlock()
+		a.RightTab = RightTabFiles
+		a.PostToast("Opened project: " + repo.Label())
+		if repo.Kind == "folder" {
+			a.openProjectMembers(sidebarProject(*repo), "initial")
+		}
+		go a.RefreshInitialData(context.Background())
+	})
+}
+
+func projectCheckout(rows []state.Worktree, repoID, path string) state.Worktree {
+	var main state.Worktree
+	for _, wt := range rows {
+		if wt.RepoID != repoID || wt.Archived {
+			continue
+		}
+		if wt.IsMain {
+			main = wt
+		}
+		_, _, instance, _ := workspace.SplitWorktreeID(wt.ID)
+		if instance == "" && workspace.PathsEqual(wt.Path, path) {
+			return wt
+		}
 	}
+	return main
 }
 
 // refreshInitialDataTimeout bounds one pass of RefreshInitialData.
@@ -179,7 +207,7 @@ func (a *App) refreshActiveCatalog(ctx context.Context, cl *orcarpc.Client) []st
 	}
 	items := make([]state.Worktree, 0, len(wts))
 	for _, w := range wts {
-		items = append(items, sidebarSpace(w, repoNameByID[w.RepoID]))
+		items = append(items, catalogSpace(w, repoNameByID[w.RepoID], cl))
 	}
 	a.Store.Enqueue(state.Event{Kind: state.EventWorktreesReplaced, Worktrees: items})
 	return items
@@ -190,52 +218,59 @@ func (a *App) refreshInitialDataWithWorktrees(ctx context.Context) []state.Workt
 	if cl == nil {
 		return nil
 	}
-	a.refreshProfilesAndSettings(ctx, cl)
-	a.syncAllWorktreeSessionTabs(ctx, cl)
-	if a.Client() != cl {
-		return nil
-	}
-	a.reconcileRestoredTerminals(ctx, cl)
-
+	// Publish the active machine before tab restoration, terminal inventory
+	// or background probes. A slow session.tabs.listAll must not leave the
+	// sidebar empty. Even a failed local read should let saved peers load.
+	before := a.selectedCheckoutID()
 	items := a.refreshActiveCatalog(ctx, cl)
 	if a.Client() != cl {
 		return nil
 	}
-	if items != nil {
-		cur := a.Store.Snapshot().ActiveWorktreeID
-		if cur == "" && len(items) > 0 {
-			for _, it := range items {
-				if !it.Archived {
-					a.activateWorktreeInfo(it)
-					break
-				}
-			}
-		} else if cur != "" {
-			found := false
-			for _, it := range items {
-				if it.ID == cur {
-					found = true
-					if a.Explorer.CurrentWorktreeID() != cur {
-						a.activateWorktreeInfo(it)
-					}
-					break
-				}
-			}
-			if !found && len(items) > 0 {
-				for _, it := range items {
-					if !it.Archived {
-						a.activateWorktreeInfo(it)
-						break
-					}
-				}
-			}
-		}
+	a.firstCatalog.Do(a.requestMachineCatalogRefresh)
+	a.refreshProfilesAndSettings(ctx, cl)
+	if a.Client() != cl || ctx.Err() != nil {
+		return nil
+	}
+	// Reattach the saved visible panes before asking for every workspace's
+	// tabs. A failed inventory is not evidence that a saved shell has exited.
+	a.reconcileRestoredTerminals(ctx, cl)
+	if a.Client() != cl || ctx.Err() != nil {
+		return nil
+	}
+	a.syncAllWorktreeSessionTabs(ctx, cl)
+	if a.Client() != cl || ctx.Err() != nil {
+		return nil
+	}
+	if items != nil && a.selectedCheckoutID() == before {
+		a.reconcileWorkspaceSelection(items)
 	}
 	a.refreshAgentsList(ctx, cl, true)
 	if cl.Local != nil {
 		a.refreshPairedDevices(ctx)
 	}
 	return items
+}
+
+func (a *App) reconcileWorkspaceSelection(items []state.Worktree) {
+	cur := a.Store.Snapshot().ActiveWorktreeID
+	wt := state.SelectedWorkspace(items, cur)
+	if wt.ID != "" {
+		if wt.ID != cur || a.selectedCheckoutID() != wt.ID {
+			a.activateWorktreeInfo(wt)
+		}
+		return
+	}
+	if a.selectedCheckoutID() == "" && cur == "" {
+		return
+	}
+	a.Layout.Lock()
+	a.Layout.LeaveWorkspace()
+	a.Layout.Unlock()
+	a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet})
+	a.Explorer.ResetForWorktree("", "", "")
+	a.setGitWorktree("")
+	a.persistLayoutAsync()
+	a.InvalidateViews()
 }
 
 func (a *App) refreshAgents(ctx context.Context, cl *orcarpc.Client) {
@@ -254,13 +289,21 @@ func (a *App) refreshAgentsList(ctx context.Context, cl *orcarpc.Client, fetchHo
 	a.mu.RLock()
 	machineID := a.activeMachineID
 	a.mu.RUnlock()
-	if agents, err := readMachineAgents(ctx, cl, machineID); err == nil && a.Client() == cl {
-		a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: agents})
+	if agents, activity, err := readMachineAgents(ctx, cl, machineID); err == nil && a.Client() == cl {
+		a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: agents, Activity: activity})
 	}
 }
 
 func (a *App) ActivateWorktree(wtID string) {
 	a.activateWorktree(wtID)
+}
+
+// Git always follows the active checkout, even when the Explorer is
+// displaying its parent project or a different checkout is being restored.
+func (a *App) selectedCheckoutID() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.gitData.WorktreeID
 }
 
 func (a *App) worktreeInfo(wtID string) state.Worktree {
@@ -282,30 +325,49 @@ func (a *App) activateWorktreeInfo(wt state.Worktree) {
 	a.activateWorktreeTarget(wt, nil, false)
 }
 
-// Explicit workspace activation also refreshes the current workspace (e.g. on
-// reconnect). An agent jump only needs that work when crossing workspaces.
 func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem, machineSwitch bool) {
+	a.activateWorktreeContent(wt, agent, nil, machineSwitch)
+}
+
+// Explicit workspace activation also refreshes the current workspace (e.g. on
+// reconnect). Content jumps only need that work when crossing workspaces.
+func (a *App) activateWorktreeContent(wt state.Worktree, agent *state.AgentItem, resource *resourceTabTarget, machineSwitch bool) bool {
 	cl := a.Client()
 	a.Layout.Lock()
+	var selected splittree.Tab
+	var resourcePane *splittree.Node
+	var resourceIndex int
+	if resource != nil {
+		resourcePane, resourceIndex, selected = a.findResourceTabLocked(wt.ID, *resource)
+		if selected.Kind == "" {
+			a.Layout.Unlock()
+			return false
+		}
+	}
 	switched := wt.ID != "" && !workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wt.ID)
 	if switched {
 		a.Layout.SwitchWorkspace(wt.ID)
 	}
 	// Select before collecting terminals or announcing focus: the previously
 	// selected tab must not attach or have its unread marker cleared.
-	var selected splittree.Tab
-	if agent != nil {
+	if resource != nil {
+		if resourcePane != nil {
+			resourcePane.ActiveTab = resourceIndex
+			a.focusPaneLocked(resourcePane.PaneID)
+		}
+		a.queueHostTabSelection(selected, "")
+	} else if agent != nil {
 		if agent.TerminalHandle != "" || agent.SessionID != "" {
 			selected = a.selectAgentTabLocked(agent)
 		} else if !switched && !machineSwitch {
 			a.Layout.Unlock()
-			return
+			return false
 		}
 	}
 	var attachTabs []splittree.Tab
 	// A restored layout may already name the destination, but the newly
 	// installed machine still needs its workspace panels and Store selection.
-	activate := switched || agent == nil || (machineSwitch && wt.ID != "")
+	activate := switched || (agent == nil && resource == nil) || (machineSwitch && wt.ID != "")
 	if activate && a.TermManager != nil && a.TermManager.Attach != nil && cl != nil {
 		a.Layout.ForEachPane(func(pane *splittree.Node) {
 			if pane.ActiveTab >= 0 && pane.ActiveTab < len(pane.Tabs) {
@@ -320,13 +382,29 @@ func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem, 
 
 	if activate {
 		a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet, WorktreeID: wt.ID})
-		if switched || a.Explorer.CurrentWorktreeID() != wt.ID {
-			a.Explorer.ResetForWorktree(wt.ID, wt.Name, wt.Path)
-		}
 		a.setGitWorktree(wt.ID)
+		a.postUI(func() {
+			if a.Client() != cl || a.selectedCheckoutID() != wt.ID {
+				return
+			}
+			snap := a.Store.Snapshot()
+			snap.ActiveWorktreeID = wt.ID
+			if _, known := snap.WorktreeByID[wt.ID]; !known {
+				snap.WorktreeByID = maps.Clone(snap.WorktreeByID)
+				if snap.WorktreeByID == nil {
+					snap.WorktreeByID = make(map[string]state.Worktree)
+				}
+				snap.WorktreeByID[wt.ID] = wt
+			}
+			a.syncExplorerWorkspaceScope(snap)
+		})
 	}
+	projected := resource != nil && selected.Kind == splittree.TabTerminal && selected.RemoteTabID != "" && a.showHostTabLocally(selected)
 	a.syncActiveAgentKey()
-	if selected.Kind != "" {
+	if projected {
+		// The projection may reshape the split and has attached its active tabs.
+		attachTabs = nil
+	} else if selected.Kind != "" {
 		a.activateTabContentAsync(selected)
 	}
 
@@ -339,16 +417,26 @@ func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem, 
 		a.Invalidate()
 	}
 	if !activate || cl == nil {
-		return
+		return selected.Kind != ""
 	}
 	wtID := wt.ID
 	go a.refreshGitStatus(wtID)
 	go func() {
-		if a.Client() != cl {
+		// Serialize activation writes so a slower previous request cannot
+		// overwrite the user's latest selection on the runtime.
+		a.workspaceActivationMu.Lock()
+		if a.Client() != cl || a.selectedCheckoutID() != wtID {
+			a.workspaceActivationMu.Unlock()
 			return
 		}
-		_ = cl.WorktreeActivate(context.Background(), wtID)
-		if a.Client() != cl || a.Explorer.CurrentWorktreeID() != wtID {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := cl.WorktreeActivate(ctx, wtID)
+		cancel()
+		a.workspaceActivationMu.Unlock()
+		if err != nil && a.Client() == cl && a.selectedCheckoutID() == wtID {
+			a.PostToast("Activate workspace failed: " + err.Error())
+		}
+		if a.Client() != cl || a.selectedCheckoutID() != wtID {
 			return
 		}
 		// The machine's initial sync already reads every space. A live agent
@@ -356,16 +444,33 @@ func (a *App) activateWorktreeTarget(wt state.Worktree, agent *state.AgentItem, 
 		if !machineSwitch || selected.Kind == "" {
 			a.hydrateWorktreeTerminals(context.Background(), cl, wtID)
 		}
-		if a.Client() == cl && a.Explorer.CurrentWorktreeID() == wtID {
-			a.loadExplorerDir(wtID, "", false)
-		}
 	}()
+	return selected.Kind != ""
 }
 
 // reconcileRestoredTerminals verifies terminal tabs loaded from gorca-layout.json against
 // live PTYs on orcad, clears dead handles so panes never hang on "Connecting to terminal stream…",
 // and immediately attaches live active terminal tabs.
 func (a *App) reconcileRestoredTerminals(ctx context.Context, cl *orcarpc.Client) {
+	// On a fresh profile there are no handles to validate. The full tab
+	// sync will fetch its own live inventory when the host returns tabs.
+	a.Layout.Lock()
+	hasHandles := false
+	for _, pane := range a.Layout.AllWorkspacePanes() {
+		for _, tab := range pane.Tabs {
+			if tab.Kind == splittree.TabTerminal && tab.TerminalHandle != "" {
+				hasHandles = true
+				break
+			}
+		}
+		if hasHandles {
+			break
+		}
+	}
+	a.Layout.Unlock()
+	if !hasHandles {
+		return
+	}
 	terms, err := cl.TerminalList(ctx, "")
 	if err != nil || ctx.Err() != nil || a.Client() != cl {
 		return
@@ -511,20 +616,23 @@ func (a *App) hydrateWorktreeTerminals(ctx context.Context, cl *orcarpc.Client, 
 	}
 }
 
-func (a *App) createSpace(cl *orcarpc.Client, repoID, name, baseBranch string, gitWorktree bool) {
+func (a *App) createSpace(cl *orcarpc.Client, repoID, name, baseBranch string, gitWorktree bool, finish func(error) bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	wt, err := cl.WorkspaceCreate(ctx, repoID, name, baseBranch, gitWorktree)
-	if err != nil {
-		a.PostToast("Create Space failed: " + err.Error())
-		return
-	}
 	mygo.RunOnMain(func() {
+		current := finish(err)
+		a.InvalidateViews()
+		if err != nil {
+			return
+		}
 		if a.Client() != cl {
 			a.requestMachineCatalogRefresh()
 			return
 		}
-		if wt != nil && wt.ID != "" {
+		if current && wt != nil && wt.ID != "" {
+			a.Sidebar.RevealCreatedWorkspace(a.currentActiveMachineID(), wt.RepoID)
+			a.Sidebar.RevealWorkspacePath(a.currentActiveMachineID(), a.Store.Snapshot().Projects, wt.RepoID)
 			a.activateWorktreeInfo(sidebarSpace(*wt, ""))
 		}
 		a.Store.Drain()
@@ -563,14 +671,14 @@ func (a *App) createTerminalTabWithShellAsync(paneID, wtID, groupID, shell strin
 	if a.migrationRequired() {
 		return
 	}
+	cl := a.Client()
+	if wtID == "" {
+		wtID = a.Store.Snapshot().ActiveWorktreeID
+	}
 	go func() {
-		cl := a.Client()
 		if cl == nil {
 			a.PostToast("orcad is not connected yet")
 			return
-		}
-		if wtID == "" {
-			wtID = a.Store.Snapshot().ActiveWorktreeID
 		}
 		if wtID != "" {
 			if _, err := cl.SessionTabsCreateTerminalWithShell(context.Background(), wtID, groupID, shell); err == nil {
@@ -598,44 +706,55 @@ func (a *App) createTerminalTabWithShellAsync(paneID, wtID, groupID, shell strin
 			a.PostToast("New terminal failed: " + err.Error())
 			return
 		}
-		title := info.Title
-		if title == "" {
-			title = "Terminal"
-		}
-		if a.TermManager != nil && a.TermManager.Attach != nil {
-			a.TermManager.Attach(context.Background(), info.Handle, wtID)
-		}
-		a.Layout.FocusedPaneID = paneID
-		termAgent := info.AgentIdentity
-		if termAgent == "" {
-			termAgent = info.LaunchAgent
-		}
-		// Replace empty placeholder welcome tab cleanly if present
-		if pane := a.Layout.FindPane(paneID); pane != nil && len(pane.Tabs) == 1 && pane.Tabs[0].Kind == splittree.TabTerminal && pane.Tabs[0].TerminalHandle == "" {
-			pane.Tabs[0] = splittree.Tab{
-				ID:             pane.Tabs[0].ID,
-				Kind:           splittree.TabTerminal,
-				Title:          title,
-				WorktreeID:     wtID,
-				TerminalHandle: info.Handle,
-				Agent:          termAgent,
-				Shell:          info.Shell,
+		a.postUI(func() {
+			if a.Client() != cl {
+				return
 			}
-			pane.ActiveTab = 0
-		} else {
-			a.Layout.OpenOrFocusTab(splittree.Tab{
-				Kind:           splittree.TabTerminal,
-				Title:          title,
-				WorktreeID:     wtID,
-				TerminalHandle: info.Handle,
-				Agent:          termAgent,
-				Shell:          info.Shell,
-			}, nil)
-		}
-		a.persistLayoutAsync()
-		if a.Invalidate != nil {
-			a.Invalidate()
-		}
+			a.Layout.Lock()
+			if a.Layout.ActiveWorkspaceID != "" && !workspace.WorktreeIDsEqual(a.Layout.ActiveWorkspaceID, wtID) {
+				a.Layout.Unlock()
+				return
+			}
+			title := info.Title
+			if title == "" {
+				title = "Terminal"
+			}
+			if a.TermManager != nil && a.TermManager.Attach != nil {
+				a.TermManager.Attach(context.Background(), info.Handle, wtID)
+			}
+			a.Layout.FocusedPaneID = paneID
+			termAgent := info.AgentIdentity
+			if termAgent == "" {
+				termAgent = info.LaunchAgent
+			}
+			// Replace empty placeholder welcome tab cleanly if present
+			if pane := a.Layout.FindPane(paneID); pane != nil && len(pane.Tabs) == 1 && pane.Tabs[0].Kind == splittree.TabTerminal && pane.Tabs[0].TerminalHandle == "" {
+				pane.Tabs[0] = splittree.Tab{
+					ID:             pane.Tabs[0].ID,
+					Kind:           splittree.TabTerminal,
+					Title:          title,
+					WorktreeID:     wtID,
+					TerminalHandle: info.Handle,
+					Agent:          termAgent,
+					Shell:          info.Shell,
+				}
+				pane.ActiveTab = 0
+			} else {
+				a.Layout.OpenOrFocusTab(splittree.Tab{
+					Kind:           splittree.TabTerminal,
+					Title:          title,
+					WorktreeID:     wtID,
+					TerminalHandle: info.Handle,
+					Agent:          termAgent,
+					Shell:          info.Shell,
+				}, nil)
+			}
+			a.Layout.Unlock()
+			a.persistLayoutAsync()
+			if a.Invalidate != nil {
+				a.Invalidate()
+			}
+		})
 	}()
 }
 
@@ -686,7 +805,11 @@ func (a *App) requestActiveCatalogRefresh() {
 				return
 			}
 			a.mu.Unlock()
-			a.refreshActiveCatalog(context.Background(), cl)
+			before := a.selectedCheckoutID()
+			items := a.refreshActiveCatalog(context.Background(), cl)
+			if items != nil && before != "" && a.Client() == cl && a.selectedCheckoutID() == before && state.SelectedWorkspace(items, before).ID != before {
+				a.reconcileWorkspaceSelection(items)
+			}
 		}
 	}()
 }

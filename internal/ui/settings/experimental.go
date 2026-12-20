@@ -8,7 +8,14 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func experimentalPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette) {
+func experimentalPage(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, changeThreads func(bool)) {
+	uikit.SectionGroup(c, "Sidebar", "", p, func() {
+		uikit.SettingRow(c, "Threads", "Browse agent conversations across workspaces and reopen chats from session history.", nil, p, func() {
+			if uikit.Switch(c, &s.ExperimentalThreads, p, uikit.SwitchProps{Label: "Show Threads in the sidebar", ShowState: true}) && changeThreads != nil {
+				changeThreads(s.ExperimentalThreads)
+			}
+		})
+	})
 	enabled := orcad.ProgramResumeEnabled(rt.UserDataDir)
 	available := orcad.ProgramResumeSupported() && rt.Connected && rt.UserDataDir != ""
 	summary := "Let trusted local programs restart in their saved panes if the terminal host is lost. Applies to new terminals."

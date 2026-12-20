@@ -212,6 +212,10 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		return err
 	}
 	defer instLock.Close()
+	// Keep the identity available to a verified stop even if a service hangs
+	// while shutting down. Remove it before releasing the profile lock.
+	runtimeID := rand.Text()
+	defer removeRuntimeMetadataIfOwned(root, runtimeID)
 
 	workspaces, err := openCandidateCatalog(ctx, root, source, opts)
 	if err != nil {
@@ -256,32 +260,29 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	inputLedger := newInputSessionLedger(termDir)
 
 	var terminal *terminals
-	var ptyClient *ptyhost.Client
 	var daemonHealth *orcad.TerminalDaemonHealth
-	var updatingRuntime atomic.Bool
 	if ptyBinary != "" {
 		absPty := ptyBinary
 		if ptyBinary != ptyhost.NativePTYBinarySentinel {
 			absPty, _ = filepath.Abs(ptyBinary)
 		}
 		startPTY := ptyhost.StartWithWorkerExec
-		if opts.HelperGeneration != "" {
+		// Native workers outlive provisioning changes, including a manual
+		// start without --helper-generation after a desktop upgrade.
+		if ptyBinary == ptyhost.NativePTYBinarySentinel || opts.HelperGeneration != "" {
 			startPTY = ptyhost.StartManagedWithWorkerExec
 		}
 		host, err := startPTY(ctx, opts.OrcadBinary, ptyBinary, filepath.Join(root, "native-pty"))
 		if err != nil {
 			return err
 		}
-		ptyClient = host
 		defer func() {
-			// On normal stop (not an in-place runtime image update), retire the detached PTY worker
-			// immediately when it owns zero live terminal sessions so idle helper processes never accumulate.
-			if !updatingRuntime.Load() {
-				retireCtx, cancelRetire := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-				_, _ = ptyhost.RetireIdle(retireCtx, ptyClient, ptyClient.Identity())
-				cancelRetire()
-			}
-			_ = ptyClient.Close()
+			// An update needs only workers that still own terminals. The worker
+			// checks and commits retirement atomically with terminal creation.
+			retireCtx, cancelRetire := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			defer cancelRetire()
+			_, _ = host.RetireIdle(retireCtx, host.Identity())
+			_ = host.Close()
 		}()
 		terminal = &terminals{host: host, dir: termDir, inputSessions: inputLedger}
 		daemonHealth = &orcad.TerminalDaemonHealth{
@@ -313,13 +314,14 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	}
 	advEndpoint := "ws://" + net.JoinHostPort(advHost, strconv.Itoa(wsPort))
 
-	cliLauncherPath, err := PrepareProfileCLILauncher(root, opts.OrcaCLIBinary)
+	cliLauncherPath, err := prepareProfileCLI(root, opts.OrcaCLIBinary, opts.NSDev)
 	if err != nil {
 		return fmt.Errorf("%w: prepare profile CLI launcher: %v", ErrConfiguration, err)
 	}
 
 	s := &runtimeServer{
-		id:             rand.Text(),
+		id:             runtimeID,
+		stopDetected:   make(chan struct{}, 1),
 		root:           root,
 		endpoint:       localEndpoint,
 		boundEndpoint:  boundEndpoint,
@@ -411,18 +413,8 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		},
 	}
 	meta.RuntimeImageSHA256 = orcad.RuntimeImageDigest(root, opts.OrcadBinary)
-	meta.StalePTYHost = ptyClient.StaleBuild()
 	if daemonHealth != nil && opts.HelperGeneration != "" {
 		meta.HelperPTY = daemonHealth.EntryPath
-		wantPty := ptyBinary
-		if ptyBinary != ptyhost.NativePTYBinarySentinel {
-			if absPty, err := filepath.Abs(ptyBinary); err == nil {
-				wantPty = filepath.Clean(absPty)
-			}
-		}
-		if filepath.Clean(meta.HelperPTY) != wantPty {
-			meta.PendingHelperPTY = wantPty
-		}
 	}
 	meta.Transport = &meta.Transports[0]
 	s.metaMu.Lock()
@@ -502,26 +494,29 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	}()
 	go func() { webExit <- httpServer.Serve(dynLn) }()
 	if err := publishRuntimeMetadata(root, meta); err != nil {
+		cancel()
 		return err
 	}
-	defer removeRuntimeMetadataIfOwned(root, s.id)
 
-	// Watch for graceful stop marker (.orcad-stop-request) and guard lock/metadata ownership.
-	stopDetected := make(chan struct{}, 1)
-	s.stopDetected = stopDetected
+	// Stop the metadata repair loop before releasing services or removing
+	// our record. It must never republish an exiting runtime's endpoint.
+	watcherDone := make(chan struct{})
+	defer func() {
+		cancel()
+		<-watcherDone
+	}()
 	go func() {
+		defer close(watcherDone)
 		stopTicker := time.NewTicker(100 * time.Millisecond)
 		metaTicker := time.NewTicker(2 * time.Second)
 		defer stopTicker.Stop()
 		defer metaTicker.Stop()
-		stopPath := orcad.StopRequestPath(root)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-stopTicker.C:
-				if _, err := os.Stat(stopPath); err == nil {
-					_ = os.Remove(stopPath)
+				if orcad.ConsumeStopRequest(root, &meta) {
 					s.requestStop("stop_request_file", nil)
 					return
 				}
@@ -561,10 +556,9 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 	select {
 	case <-ctx.Done():
 		return nil
-	case <-stopDetected:
+	case <-s.stopDetected:
 		return nil
 	case <-s.updateStop:
-		updatingRuntime.Store(true)
 		s.logDiag("lifecycle", map[string]any{"event": "stop", "pid": os.Getpid(), "reason": "update_restart"})
 		return nil
 	case err := <-localExit:
@@ -801,8 +795,11 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 	)
 	switch req.Method {
 	case "orcad.control.stop":
-		s.requestStop("control_stop_rpc", nil)
-		out = map[string]any{"stopping": true}
+		out = localrpc.AfterReply{Result: map[string]any{"stopping": true}, Finish: func(delivered bool) {
+			if delivered {
+				s.requestStop("control_stop_rpc", nil)
+			}
+		}}
 	case "gorca.update.restartIfIdle":
 		out, rpcErr = s.restartIfIdle(ctx)
 	case "pairing.createOffer", "pairing.listDevices", "pairing.revokeDevice", "pairing.getDirectEndpoints", "pairing.getEndpoints", "profile.rollbackCutover":
@@ -815,6 +812,12 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		out, rpcErr = s.dispatchOwnerTailnet(ctx, req)
 	case "gorca.developer.status", "gorca.developer.configure":
 		out, rpcErr = s.dispatchOwnerDeveloper(req)
+	case "gorca.resources.snapshot", "gorca.resources.end":
+		out, rpcErr = s.dispatchResourceManager(ctx, req)
+	case "gorca.resources.worktrees", "gorca.resources.removeWorktree":
+		out, rpcErr = s.dispatchResourceWorktrees(ctx, req)
+	case "gorca.window.attach", "gorca.window.reply":
+		out, rpcErr = s.desktopReply(req)
 	case "gorca.sessionTabs.publishLayout":
 		out, rpcErr = s.catalog.dispatchTabsCtx(ctx, req)
 	case "gorca.browserHost.attach",
@@ -922,7 +925,7 @@ func (s *runtimeServer) resolveRelayExecutable() (string, error) {
 	if s.orcadBinary != "" {
 		return s.orcadBinary, nil
 	}
-	if envBin := strings.TrimSpace(os.Getenv("GORCA_ORCAD_BIN")); envBin != "" {
+	if envBin := strings.TrimSpace(orcad.DaemonBinaryOverride()); envBin != "" {
 		return envBin, nil
 	}
 	return os.Executable()
@@ -1007,6 +1010,17 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 	if rpcErr := s.readOnlyRunRefusal(req); rpcErr != nil {
 		return nil, rpcErr
 	}
+	if strings.HasPrefix(req.Method, "window.") || req.Method == "desktop.openMobilePairing" {
+		if principal != nil {
+			return nil, rpcError("forbidden", "Window ownership RPCs are restricted to local callers")
+		}
+		switch req.Method {
+		case "window.list", "window.focus", "desktop.openMobilePairing":
+			return s.desktopWindow(ctx, req)
+		default:
+			return nil, rpcError("unsupported_capability", "This desktop only supports the main window")
+		}
+	}
 	if req.Method == "status.get" {
 		return s.buildRuntimeStatus(principal, req.Params), nil
 	}
@@ -1049,6 +1063,25 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 		out, rpcErr, _ := s.catalog.dispatchWorkspaceExtras(ctx, req)
 		if rpcErr == nil {
 			result := out.(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
+			var source struct {
+				CLI *struct{} `json:"cliProvenanceRequest"`
+			}
+			_ = json.Unmarshal(req.Params, &source)
+			creator := &orcarpc.WorkspaceProvenance{Kind: "host"}
+			if principal != nil && principal.DeviceID != "" {
+				creator = &orcarpc.WorkspaceProvenance{Kind: "paired-device", DeviceID: principal.DeviceID}
+			}
+			fields := map[string]json.RawMessage{"creatorProvenance": mustJSON(creator)}
+			result.CreatorProvenance = creator
+			if source.CLI != nil {
+				result.CLIProvenance = &orcarpc.WorkspaceProvenance{Kind: "created-by-cli", CreatedAt: time.Now().UnixMilli()}
+				fields["cliProvenance"] = mustJSON(result.CLIProvenance)
+			}
+			if _, metaErr := s.catalog.patchWorkspace(ctx, result.ID, fields, true); metaErr != nil {
+				out.(map[string]any)["provenanceError"] = metaErr
+			} else {
+				out.(map[string]any)["worktree"] = result
+			}
 			s.emitWorktreesChanged(result.RepoID)
 			if launched, launchErr := s.launchCreatedWorktreeAgent(ctx, req.Params, result); launchErr != nil {
 				out.(map[string]any)["agentLaunchError"] = launchErr
@@ -1121,6 +1154,9 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 	if out, rpcErr, handled := s.dispatchRemainingDomains(ctx, principal, req); handled {
 		return out, rpcErr
 	}
+	if _, known := referenceRPCDelta[req.Method]; known {
+		return nil, rpcError("unsupported_capability", req.Method+" is unavailable on this host")
+	}
 	return nil, rpcError("method_not_found", "Unknown method: "+req.Method)
 }
 
@@ -1169,7 +1205,23 @@ func rpcError(code, message string) *orcarpc.RPCError {
 	return &orcarpc.RPCError{Code: code, Message: message}
 }
 
+// PrepareDevProfile validates or creates the profile before the dev launcher
+// opens its log. Only an empty directory or known startup logs may precede the marker.
+func PrepareDevProfile(root, source string) (string, error) {
+	if err := orcad.CheckDevProfile(root); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
+		return "", fmt.Errorf("create profile parent: %w", err)
+	}
+	return prepareCandidateRoot(root, source, true)
+}
+
 func candidateRoot(root, source string) (string, error) {
+	return prepareCandidateRoot(root, source, false)
+}
+
+func prepareCandidateRoot(root, source string, dev bool) (string, error) {
 	if root == "" {
 		return "", errors.New("orcad: candidate profile path is required")
 	}
@@ -1204,6 +1256,23 @@ func candidateRoot(root, source string) (string, error) {
 	created := false
 	if _, statErr := os.Lstat(root); errors.Is(statErr, os.ErrNotExist) {
 		created = true
+	}
+	if dev && !created {
+		_, markerErr := os.Lstat(filepath.Join(root, ".gorca-go-orcad"))
+		if errors.Is(markerErr, os.ErrNotExist) {
+			// Older cold launches could create only these logs before the daemon started.
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				return "", err
+			}
+			for _, entry := range entries {
+				name := strings.TrimSuffix(entry.Name(), ".1")
+				if !entry.Type().IsRegular() || (name != orcad.OrcadLogFile && name != orcad.DesktopLogFile) {
+					return "", errors.New("unrecognized dev profile contents; choose an empty GORCA_DEV_PROFILE")
+				}
+			}
+			created = true
+		}
 	}
 	if err := orcad.EnsurePrivateDir(root); err != nil {
 		return "", err

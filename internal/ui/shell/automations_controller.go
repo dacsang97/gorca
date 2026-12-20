@@ -48,7 +48,7 @@ func (a *App) currentActiveMachineID() string {
 	return a.activeMachineID
 }
 
-// SetActiveSection switches between `Workspaces` and `Automations` without mutating `a.Layout.SidebarCollapsed`.
+// SetActiveSection changes the visible page without mutating the workspace layout.
 // Remote paired-host polling runs ONLY while `Automations` is open so normal coding has zero polling overhead.
 func (a *App) SetActiveSection(section string) {
 	if section == "" {
@@ -68,6 +68,20 @@ func (a *App) SetActiveSection(section string) {
 	if section == apprail.SectionBots && prev != apprail.SectionBots {
 		a.botsSectionEntered()
 	}
+	if prev != section {
+		if prev == apprail.SectionSettings {
+			a.StopSettingsWatch()
+			a.settings.ResetNavigation()
+			if section == apprail.SectionWorkspaces {
+				a.workbenchFocusPending = true
+			}
+		}
+		if section == apprail.SectionSettings {
+			a.settingsReturnSection = prev
+			a.startSettingsWatch()
+		}
+	}
+
 	if section == apprail.SectionAutomations {
 		if prev != apprail.SectionAutomations {
 			go a.RefreshAllAutomations(context.Background())
@@ -395,13 +409,18 @@ func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railV
 			}()
 		},
 		OnLoadRepoHooks: func(machineID, repoID, baseBranch string) {
+			draft := a.Automations.Editor.PromptBuf
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				var info orcarpc.RepoHooksInfo
 				err := a.withMachineClient(ctx, machineID, func(callCtx context.Context, cl *orcarpc.Client) error {
 					var hErr error
-					info, hErr = cl.RepoHooks(callCtx, "id:"+repoID, baseBranch)
+					ref := baseBranch
+					if machineID == "" && ref == "" {
+						ref = "HEAD" // Local automation provision checks out committed HEAD, not working files.
+					}
+					info, hErr = cl.RepoHooks(callCtx, "id:"+repoID, ref)
 					return hErr
 				})
 				wantKey := machineID + "::" + repoID + "::" + strings.TrimSpace(baseBranch)
@@ -410,7 +429,7 @@ func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railV
 						return
 					}
 					d := &a.Automations.Editor
-					if d.HooksLoadedFor != wantKey {
+					if d.PromptBuf != draft || d.HooksLoadedFor != wantKey {
 						return
 					}
 					d.HooksLoading = false
@@ -456,6 +475,31 @@ func (a *App) automationsCallbacks(snap state.Snapshot, pal theme.Palette, railV
 			}()
 		},
 		OnOpenSession: a.openAutomationRunSession,
+		OnOpenRunLink: a.openAutomationRunLink,
+	}
+}
+
+func (a *App) openAutomationRunLink(machineID, workspaceID, link string) {
+	link = strings.TrimSpace(link)
+	scheme, _, _ := strings.Cut(link, ":")
+	switch strings.ToLower(scheme) {
+	case "file", "http", "https":
+	default:
+		// Automation snapshots don't record the launch directory.
+		return
+	}
+	open := func() {
+		if machineID != a.currentActiveMachineID() {
+			return
+		}
+		a.SetActiveSection(apprail.SectionWorkspaces)
+		a.activateWorktree(workspaceID)
+		a.openChatLink(workspaceID, link)
+	}
+	if machineID == a.currentActiveMachineID() {
+		open()
+	} else if a.OnActivateMachine != nil {
+		a.OnActivateMachine(MachineActivation{MachineID: machineID, SpaceID: workspaceID, After: open})
 	}
 }
 

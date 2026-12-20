@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -581,33 +580,6 @@ func (s *runtimeServer) dispatchTerminalArtifactRPC(
 
 // ---------- `files.resolveTerminalPath` ----------
 
-var (
-	reTrailingLineCol  = regexp.MustCompile(`^(.*?):(\d+)(?::(\d+))?:?$`)
-	reTrailingParenPos = regexp.MustCompile(`^(.*?)\((\d+)(?:,\s*(\d+))?\)$`)
-	reTrailingHashLine = regexp.MustCompile(`^(.*?)#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$`)
-)
-
-func stripTerminalPathLocationSuffix(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return ""
-	}
-	if m := reTrailingHashLine.FindStringSubmatch(s); len(m) >= 2 && m[1] != "" {
-		s = m[1]
-	}
-	if m := reTrailingParenPos.FindStringSubmatch(s); len(m) >= 2 && m[1] != "" {
-		s = m[1]
-	}
-	if m := reTrailingLineCol.FindStringSubmatch(s); len(m) >= 2 && m[1] != "" {
-		// Preserve bare Windows drive root like "C:" or URL scheme "file:"
-		prefix := m[1]
-		if !strings.EqualFold(prefix, "file") && !strings.EqualFold(prefix, "http") && !strings.EqualFold(prefix, "https") {
-			s = prefix
-		}
-	}
-	return s
-}
-
 func parseTerminalInputPath(raw string) (cleaned string, isFileURI bool, rejected bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -631,17 +603,21 @@ func parseTerminalInputPath(raw string) (cleaned string, isFileURI bool, rejecte
 		if unesc, uErr := url.PathUnescape(p); uErr == nil {
 			p = unesc
 		}
+		// A local authority can still disguise a network path on Windows.
+		if len(p) >= 2 && (p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\') {
+			return "", true, true
+		}
 		if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && ((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) && p[2] == ':' {
 			p = p[1:]
 		}
-		p = stripTerminalPathLocationSuffix(p)
+		p, _, _ = orcarpc.SplitTerminalFileLocation(p)
 		if p == "" {
 			return "", true, true
 		}
 		return filepath.FromSlash(p), true, false
 	}
 
-	s = stripTerminalPathLocationSuffix(s)
+	s, _, _ = orcarpc.SplitTerminalFileLocation(s)
 	if s == "" {
 		return "", false, true
 	}

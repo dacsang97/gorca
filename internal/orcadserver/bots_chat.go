@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcad"
-	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -312,7 +311,7 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	}
 	st := *rec.Bot
 	agent := rec.Agent
-	hasContext := rec.ProviderSessionID != "" || rec.CodexThreadID != ""
+	hasContext := rec.ProviderSessionID != ""
 	m.mu.Unlock()
 
 	bots, err := s.readBots(ctx)
@@ -433,14 +432,20 @@ func (m *agentSessionManager) botApprovalTimedOut(sessionID, turnID, itemID stri
 		m.mu.Unlock()
 		return
 	}
+	// Claim only this prompt under the session lock. A regular user cancel also clears
+	// queued messages, including unrelated mail that must survive an approval timeout.
+	rec.PendingPrompts[itemID].Resolved = true
+	rec.Stopping = true
+	if item := rowByID(rec, itemID); item != nil {
+		item.Resolution = "cancelled"
+		item.Revision++
+		m.markDirtyLocked(sessionID, itemID)
+	}
 	setBotOutcomeLocked(rec.Bot, turnID, "could_not_finish:permission_timeout")
 	m.saveSessionLocked(rec)
 	worktreeID := rec.WorktreeID
 	m.mu.Unlock()
-	params, _ := json.Marshal(map[string]any{"envelope": map[string]any{
-		"sessionId": sessionID, "clientOperationId": "bot_approval_timeout_" + itemID,
-	}})
-	_, _, _ = m.dispatch(context.Background(), nil, localrpc.Request{Method: "agentSession.cancel", Params: params})
+	m.forceEndTurn(sessionID, turnID)
 	if m.server != nil && m.server.botNotifies(sessionID, "couldNotFinish") {
 		m.emitStructuredAgentNotification(worktreeID, sessionID, "error")
 	}
@@ -665,7 +670,7 @@ func (s *runtimeServer) createBotChatLocked(ctx context.Context, b botRecord, ho
 		title = botString(b, "name")
 	}
 	rec := &persistedAgentSession{
-		SessionID: sid, WorktreeID: wtID, WorktreePath: homePath, Agent: agent, Title: title,
+		SessionID: sid, WorktreeID: wtID, WorktreePath: homePath, Agent: agent, Title: title, TitleFrom: "user",
 		Status: "idle", Fence: 1, Epoch: "ep_" + ep[:12], Sequence: 1,
 		Options:        map[string]string{"permissionMode": botLaunchPermissionMode(b)},
 		Items:          []*agentRenderItem{},
@@ -1330,10 +1335,10 @@ func (m *agentSessionManager) beginBotBackgroundTurn(sessionID string) {
 	}
 	u, _ := orcad.NewUUIDv4()
 	turnID := "turn_" + u[:12]
-	asst := &agentRenderItem{ID: "asst_" + u[:12], TurnID: turnID, Kind: "assistant", Role: "assistant", Streaming: true}
+	asst := &agentRenderItem{ID: "asst_" + u[:12], TurnID: turnID, Kind: "assistant", Streaming: true}
 	rec.Items = append(rec.Items, asst)
 	rec.ActiveTurnID = turnID
-	rec.ActiveAssistantID = asst.ID
+
 	rec.Status = "running"
 	rec.AwaitingTurnEnd = true
 	rec.LastTurnError = ""
@@ -1341,12 +1346,12 @@ func (m *agentSessionManager) beginBotBackgroundTurn(sessionID string) {
 	rec.Bot.UnattendedTurn = turnID
 	rec.Sequence++
 	rec.UpdatedAt = time.Now().UnixMilli()
-	fence := rec.Fence
-	cp := *asst
+	m.markDirtyLocked(sessionID, asst.ID)
+	m.publishLocked(sessionID)
 	m.saveSessionLocked(rec)
 	m.startBotWatchdogLocked(sessionID, turnID, botBackgroundQuietAfter)
 	m.mu.Unlock()
-	m.broadcastSessionEvent(sessionID, map[string]any{"type": "item", "sessionId": sessionID, "fence": fence, "item": &cp})
+
 	m.broadcastStatusUpdate(sessionID)
 }
 
@@ -1403,7 +1408,7 @@ func (m *agentSessionManager) botBackgroundTurnQuiet(sessionID, turnID string) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			_ = sendRelayStdinOrKill(ctx, relayDir, "", true)
+			killRelayAndChild(ctx, relayDir)
 		}()
 		return
 	}

@@ -1,7 +1,6 @@
 package sidebar
 
 import (
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,13 +13,19 @@ import (
 )
 
 type projectRow struct {
-	isHeader   bool
-	isNestedWT bool
-	colorIdx   int
-	project    state.Project
-	worktree   state.Worktree
-	machine    *MachineCatalog
-	isMachine  bool
+	isHeader        bool
+	depth, children int
+	pinned          bool
+	isNestedWT      bool
+	isProjectTree   bool
+	hasChildren     bool
+	projectDepth    int
+	colorIdx        int
+	project         state.Project
+	worktree        state.Worktree
+	machine         *MachineCatalog
+	isMachine       bool
+	groupKey        string
 }
 
 // MachineCatalog contains only the metadata needed by the sidebar; sessions
@@ -255,8 +260,9 @@ func projectTreeRows(snap state.Snapshot, collapsed map[string]bool, machine str
 }
 
 func projectTreeRowsWithOpts(snap state.Snapshot, collapsed map[string]bool, machine string, f projectFilter, hideAutomations bool) (rows []projectRow, shown, total int) {
+	f.scope.HideAutomation = hideAutomations
 	hostOK := func(wt state.Worktree) bool {
-		if wt.Archived || shouldHideAutomationSpace(wt, hideAutomations) {
+		if wt.Archived {
 			return false
 		}
 		return snap.HostFilter == "" || wt.HostKind == "" || wt.HostKind == snap.HostFilter
@@ -267,7 +273,7 @@ func projectTreeRowsWithOpts(snap state.Snapshot, collapsed map[string]bool, mac
 			byRepo[wt.RepoID] = append(byRepo[wt.RepoID], wt)
 		}
 	}
-	isCollapsed := func(key string) bool { return collapsed[key] && !f.active() }
+	isCollapsed := func(key string) bool { return collapsed[key] && len(f.terms) == 0 && !f.statusActive() }
 	rows = make([]projectRow, 0, len(snap.Projects)+len(snap.Worktrees))
 	for i, proj := range snap.Projects {
 		spaces := byRepo[proj.ID]
@@ -276,6 +282,9 @@ func projectTreeRowsWithOpts(snap state.Snapshot, collapsed map[string]bool, mac
 			continue
 		}
 		total++
+		if !f.scope.includes(machine, proj.ID) {
+			continue
+		}
 		kept, ok := f.filterSpaces(proj, spaces)
 		if !ok {
 			continue
@@ -286,7 +295,7 @@ func projectTreeRowsWithOpts(snap state.Snapshot, collapsed map[string]bool, mac
 		}
 		// The row shape follows the unfiltered project, so a filtered
 		// multi-space project still names its matching spaces.
-		if len(spaces) == 1 {
+		if len(spaces) == 1 && proj.Kind == "" && !spaces[0].IsPinned {
 			rows = append(rows, projectRow{isHeader: true, colorIdx: i, project: proj, worktree: kept[0]})
 			continue
 		}
@@ -297,7 +306,7 @@ func projectTreeRowsWithOpts(snap state.Snapshot, collapsed map[string]bool, mac
 			}
 		}
 	}
-	if len(byRepo) != 0 {
+	if len(byRepo) != 0 && len(f.scope.Projects) == 0 {
 		var others []state.Worktree
 		for _, wt := range snap.Worktrees {
 			if hostOK(wt) && len(byRepo[wt.RepoID]) != 0 {
@@ -337,18 +346,19 @@ func (s *State) toggleProjectSection(key string) {
 // a sidebar with no machines.
 func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Callbacks, scoped bool) {
 	p := cb.Palette
-	machines := cb.Machines
+	machines := scopedMachines(s.MachineScope, cb.Machines)
 	if len(machines) == 0 && !scoped {
 		_, name := machineSection(snap)
 		machines = []MachineCatalog{{Name: name, Active: true, Projects: snap.Projects, Spaces: snap.Worktrees}}
 	}
 	f := s.filter()
+	f.scope = f.scope.resolved(cb.Machines)
 	narrowed := f.active() || scoped
 	var rows []projectRow
 	count, total := 0, 0
 	for i := range machines {
 		m := &machines[i]
-		children, shown, all := projectTreeRowsWithOpts(state.Snapshot{HostFilter: snap.HostFilter, Projects: m.Projects, Worktrees: m.Spaces}, s.collapsedProjects, m.key(), f, s.HideAutomationWorkspaces)
+		children, shown, all := s.workspaceRows(m, snap.HostFilter, f)
 		count += shown
 		total += all
 		if f.active() && shown == 0 {
@@ -384,18 +394,15 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 		case count > 0:
 			countText = strconv.Itoa(count)
 		}
-		uikit.SectionHeaderText(c, "Projects", countText, p, func() {
-			if uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{
-				BoxSize:   22,
-				GlyphSize: 13,
-				Title:     "Open project folder",
-				Tooltip:   "Open project folder (⌘O)",
-			}).Clicked() && cb.OnBrowseProject != nil {
-				cb.OnBrowseProject()
-			}
+		title := "Projects"
+		if s.WorkspaceGroup != "" {
+			title = "Workspaces"
+		}
+		uikit.SectionHeaderText(c, title, countText, p, func() {
+			renderOptions(c, s, snap, cb)
+			s.projectActions(c, rows, cb)
 		})
-
-		if count == 0 && len(cb.Machines) == 0 && !narrowed {
+		if count == 0 && len(machines) == 1 && machines[0].ID == "" && machineOnline(machines[0]) && !narrowed {
 			ui.Column(c).Fill().PaddingX(5).PaddingY(6).Children(func() {
 				ui.Column(c).FillWidth().Padding(14).Radius(theme.RadiusMD+2).
 					Background(p.BgSurface).Border(1, p.BorderSubtle).Gap(8).Children(func() {
@@ -428,10 +435,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 						Size:    theme.SizeSM,
 						Block:   true,
 					}).Clicked() {
-						s.ClearFilter()
-						if cb.OnMachineScopeChanged != nil {
-							cb.OnMachineScopeChanged(nil)
-						}
+						s.resetFilters(cb)
 					}
 				})
 			})
@@ -444,42 +448,68 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 
 		ui.List(c, &s.ProjectsList, len(rows), func(i int) {
 			r := rows[i]
-			machine := r.machine.key()
 			if r.isMachine {
 				renderMachineRow(c, s, *r.machine, cb)
 				return
 			}
 			if r.isHeader {
-				projectKey := machine + "/project:" + r.project.ID
+				projectKey := rowKey(r)
 				direct := r.worktree.ID != ""
-				projName := r.project.Name
-				if projName == "" && r.project.Path != "" {
-					projName = filepath.Base(r.project.Path)
-				}
-				clickedPlus := false
+				projName := ProjectLabel(r.project)
+				actionClicked := false
+				chevronClicked := false
 				ui.Row(c).FillWidth().PaddingX(5).PaddingY(1).Children(func() {
-					hdr := ui.ButtonBase(c).FillWidth().Height(theme.ControlMD).PaddingX(7).Radius(theme.RadiusMD).
+					left := float32(6)
+					if r.isProjectTree {
+						left += float32(14 * r.projectDepth)
+					}
+					hdr := ui.ButtonBase(c).FillWidth().Height(28).PaddingLeft(left).PaddingRight(6).Radius(theme.RadiusMD).
 						Label(projName).Selected(direct && r.worktree.Active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
+					// Keep the whole button group mounted while either popup owns the pointer.
+					rootMenuKey := projectKey + "/root-actions"
+					actionsOpen := s.menuOpen(projectKey + "/actions")
+					showActions := hdr.Hovered() || hdr.Focused() || *actionsOpen || *s.menuOpen(rootMenuKey)
 					if direct && r.worktree.Active {
-						hdr.Background(p.BgActive)
-					} else if hdr.Hovered() || hdr.Focused() || (direct && rowKey(r) == cursorKey) {
+						hdr.Background(p.BgSidebarActive)
+					} else if showActions || (direct && rowKey(r) == cursorKey) {
 						hdr.Background(p.BgHover)
 					}
 					hdr.Children(func() {
 						ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-							uikit.SpaceAvatar(c, theme.ProjectColor(r.project.BadgeColor, r.colorIdx), 18)
-							ui.Text(c, projName).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).
+							if r.groupKey == "" {
+								uikit.SpaceAvatar(c, theme.ProjectColor(r.project.BadgeColor, r.colorIdx), 16)
+							}
+							ui.Text(c, projName).FontSize(13).FontWeight(theme.WeightSemibold).
 								TextColor(p.TextSecondary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 							if r.project.HostKind != "" && r.project.HostKind != "local" {
 								uikit.Tag(c, strings.ToUpper(r.project.HostKind), p, uikit.TagProps{Tone: uikit.ToneAccent})
 							}
-							if r.project.ID != "" && (hdr.Hovered() || hdr.Focused()) && (cb.OnOpenMachineProject != nil || cb.OnCreateSpace != nil) {
+							if direct && r.worktree.IsPinned {
+								ui.Icon(c, icons.Pin).Size(12, 12).TextColor(p.TextMuted)
+							}
+							if r.project.ID != "" && showActions {
+								menu := ui.MenuBase(c, actionsOpen)
+								trigger := menu.Trigger.Size(20, 20).Radius(4).Label("Project actions for " + projName).Tooltip("Project actions").AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer)
+								if trigger.Hovered() || *actionsOpen {
+									trigger.Background(p.FillSecondary)
+								}
+								trigger.Children(func() { ui.Icon(c, icons.MoreHorizontal).Size(14, 14).TextColor(p.TextSecondary) })
+								actionClicked = trigger.Clicked()
+								projectMenuItems(c, s, menu, r.machine.ID, r.project, r.colorIdx, cb)
+							}
+							if r.project.ID != "" && r.machine != nil && r.machine.Active && cb.ProjectDiscoveries[r.project.ID] > 0 {
+								uikit.Tag(c, strconv.Itoa(cb.ProjectDiscoveries[r.project.ID]), p, uikit.TagProps{Tone: uikit.ToneAccent})
+							}
+
+							if r.project.ID != "" && r.project.Kind == "folder" && cb.OnProjectAction != nil && showActions {
+								actionClicked = projectRootActionMenu(c, s, r.machine.ID, r.project, cb, rootMenuKey) || actionClicked
+							} else if r.project.ID != "" && showActions && (cb.OnOpenMachineProject != nil || cb.OnCreateSpace != nil) {
 								if uikit.ActionIcon(c, icons.Plus, p, uikit.ActionIconProps{
 									BoxSize:   20,
 									GlyphSize: 12,
-									Title:     "New Space in " + projName,
+									Title:     "New workspace in " + projName,
 								}).Clicked() {
-									clickedPlus = true
+									actionClicked = true
 									if cb.OnOpenMachineProject != nil {
 										cb.OnOpenMachineProject(r.machine.ID, r.project)
 									} else {
@@ -487,15 +517,30 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 									}
 								}
 							}
-							if !direct {
-								renderProjectChevron(c, s.collapsedProjects[projectKey], p)
+							if r.isProjectTree && r.hasChildren {
+								folded := s.collapsedProjects[projectKey] && !s.workspaceFilterActive()
+								icon := icons.ChevronDown
+								if folded {
+									icon = icons.ChevronRight
+								}
+								if uikit.ActionIcon(c.Key(projectKey+"/toggle"), icon, p, uikit.ActionIconProps{
+									BoxSize: 18, GlyphSize: 12, Title: "Toggle child projects and workspaces of " + projName,
+								}).Clicked() {
+									chevronClicked = true
+									s.toggleProjectSection(projectKey)
+								}
+							} else if !direct {
+								folded := s.collapsedProjects[projectKey] && !s.workspaceFilterActive()
+								if folded || showActions {
+									renderProjectChevron(c, folded, p)
+								}
 							} else {
 								renderWorktreeAttention(c, r.worktree, p)
 							}
 						})
 					})
 					projectContextMenu(c, s, hdr, projectKey, r.machine.ID, r.project, r.colorIdx, cb)
-					if hdr.Clicked() && !clickedPlus {
+					if hdr.Clicked() && !actionClicked && !chevronClicked {
 						if direct {
 							selectSpace(r)
 						} else {
@@ -506,58 +551,7 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 				return
 			}
 
-			wt := r.worktree
-			ui.Row(c).FillWidth().PaddingX(5).PaddingY(1).Children(func() {
-				title := wt.Name
-				if wt.IsMain && wt.Branch != "" {
-					title = wt.Branch
-				}
-				if title == "" && wt.Path != "" {
-					title = filepath.Base(wt.Path)
-				}
-
-				btn := ui.ButtonBase(c).FillWidth().Height(theme.ControlSM).PaddingX(7).Radius(theme.RadiusMD).
-					Label(title).Selected(wt.Active).Cursor(ui.CursorPointer).Transition(theme.ButtonTransition)
-				if wt.Active {
-					btn.Background(p.BgActive)
-				} else if btn.Hovered() || btn.Focused() || rowKey(r) == cursorKey {
-					btn.Background(p.BgHover)
-				}
-
-				btn.Children(func() {
-					rowInner := ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).PaddingLeft(8)
-					rowInner.Children(func() {
-						glyph := icons.Folder
-						if wt.Branch != "" {
-							glyph = icons.Branch
-						}
-						ui.Icon(c, glyph).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
-
-						txtCol := p.TextSecondary
-						weight := theme.WeightRegular
-						if wt.Active {
-							txtCol = p.TextPrimary
-							weight = theme.WeightMedium
-						} else if btn.Hovered() || btn.Focused() {
-							txtCol = p.TextPrimary
-						}
-						ui.Text(c, title).FontSize(theme.FontSM + 0.5).FontWeight(weight).
-							TextColor(txtCol).SingleLine().Grow(1).MinWidth(48).Ellipsis("…")
-
-						branchTail := unusualBranchTail(wt.Branch, title)
-						if branchTail != "" {
-							ui.Text(c, branchTail).FontSize(theme.FontXS).TextColor(p.TextMuted).
-								SingleLine().MaxWidth(96).Ellipsis("…")
-						}
-
-						renderWorktreeAttention(c, wt, p)
-					})
-				})
-				spaceContextMenu(c, s, btn, rowKey(r), r.machine.ID, r.machine.Status, r.project, wt, title, cb)
-				if btn.Clicked() {
-					selectSpace(r)
-				}
-			})
+			renderWorkspaceCard(c, s, r, cb, rowKey(r) == cursorKey)
 		}).FillWidth().Grow(1).MinHeight(0)
 	})
 }
@@ -565,6 +559,8 @@ func renderProjectsSection(c *ui.Context, s *State, snap state.Snapshot, cb Call
 func rowKey(r projectRow) string {
 	machine := r.machine.key()
 	switch {
+	case r.groupKey != "":
+		return r.groupKey
 	case r.isMachine:
 		return machine
 	case r.isHeader:
@@ -601,17 +597,34 @@ func renderProjectChevron(c *ui.Context, collapsed bool, p theme.Palette) {
 	ui.Icon(c, glyph).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
 }
 
-func unusualBranchTail(branch, title string) string {
-	b := strings.TrimSpace(branch)
-	b = strings.TrimPrefix(b, "refs/heads/")
-	b = strings.TrimPrefix(b, "refs/remotes/origin/")
-	if b == "" || b == "main" || b == "master" || b == title || strings.EqualFold(b, title) {
-		return ""
+func (s *State) RevealCreatedWorkspace(machineID, repoID string) {
+	m := MachineCatalog{ID: machineID}
+	delete(s.collapsedProjects, m.key())
+	delete(s.collapsedProjects, m.key()+"/project:"+repoID)
+	delete(s.collapsedProjects, m.key()+"/group:"+s.WorkspaceGroup+"/")
+	s.FilterQuery = ""
+}
+
+// RevealWorkspacePath expands a project and each grouped-project ancestor so
+// the sidebar can show a workspace reached from another part of the shell.
+func (s *State) RevealWorkspacePath(machineID string, projects []state.Project, repoID string) {
+	machineKey := (MachineCatalog{ID: machineID}).key()
+	delete(s.collapsedProjects, machineKey)
+	byID := make(map[string]state.Project, len(projects))
+	for _, project := range projects {
+		byID[project.ID] = project
 	}
-	if len(b) > 16 {
-		return b[:15] + "…"
+	seen := make(map[string]bool)
+	for id := repoID; id != "" && !seen[id]; {
+		seen[id] = true
+		delete(s.collapsedProjects, machineKey+"/project:"+id)
+		project, ok := byID[id]
+		if !ok {
+			break
+		}
+		id = project.ProjectGroupID
 	}
-	return b
+	s.FilterQuery = ""
 }
 
 func renderMachineRow(c *ui.Context, s *State, m MachineCatalog, cb Callbacks) {

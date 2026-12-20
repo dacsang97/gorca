@@ -33,28 +33,24 @@ func TestUpdateNoticesOfferDesktopAndHelperReleases(t *testing.T) {
 	app.updates.appVersion = "0.9.0"
 	app.settings.Helpers = settings.HelperStatus{Managed: true, Installed: "1.2.0", Available: "1.3.0"}
 	got := app.updateNotices()
-	if want := []string{"app:0.9.0", "helpers:1.3.0"}; !reflect.DeepEqual(noticeIDs(got), want) {
+	if want := []string{"app:0.9.0"}; !reflect.DeepEqual(noticeIDs(got), want) {
 		t.Fatalf("notices = %v, want %v", noticeIDs(got), want)
 	}
-
-	got[1].run()
+	app.updates.appVersion = ""
+	got = app.updateNotices()
+	got[0].run()
 	if !reflect.DeepEqual(ran, []string{"install"}) {
 		t.Fatalf("helper update ran %v, want install", ran)
 	}
 	app.settings.Helpers.Busy, app.settings.Helpers.Operation = true, "download"
-	if got := app.updateNotices(); got[1].ID != "helpers-busy" || !got[1].Busy {
-		t.Fatalf("a running helper download shows its progress, got %+v", got[1])
+	if got := app.updateNotices(); got[0].ID != "helpers-busy" || !got[0].Busy {
+		t.Fatalf("a running helper download shows its progress, got %+v", got[0])
 	}
 
-	// Downloaded while Orcad runs: the next step is a restart.
-	app.settings.Helpers = settings.HelperStatus{Managed: true, Installed: "1.3.0", Available: "1.3.0", RestartRequired: true}
-	got = app.updateNotices()
-	if got[1].ID != "helpers-restart:1.3.0" || got[1].Action != "Restart" {
-		t.Fatalf("restart notice = %+v", got[1])
-	}
-	got[1].run()
-	if ran[len(ran)-1] != "restart" {
-		t.Fatalf("restart notice ran %v", ran)
+	// Downloaded updates apply quietly, including while an agent is busy.
+	app.settings.Helpers = settings.HelperStatus{Managed: true, Installed: "1.3.0", Available: "1.3.0", RestartRequired: true, BusyRefused: true}
+	if got = app.updateNotices(); len(got) != 0 {
+		t.Fatalf("deferred restart showed a notice: %+v", got)
 	}
 }
 
@@ -128,12 +124,11 @@ func TestUpdateNoticeSitsInTheBottomRightCornerAndCloses(t *testing.T) {
 	}
 
 	appText, ok := tester.Find("GOrca 0.9.0 is available")
-	helperText, ok2 := tester.Find("Orca Web Shell 1.3.0 is available")
-	if !ok || !ok2 {
-		t.Fatalf("notices not drawn: %v", tester.Texts())
+	if !ok || tester.HasText("Orca Web Shell 1.3.0 is available") {
+		t.Fatalf("duplicate or missing update notice: %v", tester.Texts())
 	}
-	if appText.X < w/2 || helperText.Y < h-120 || appText.Y >= helperText.Y {
-		t.Fatalf("notices not stacked in the bottom right: app %+v, helpers %+v", appText, helperText)
+	if appText.X < w/2 || appText.Y < h-120 {
+		t.Fatalf("notice not in the bottom right: %+v", appText)
 	}
 
 	if err := tester.Click("Hide until the next version"); err != nil {
@@ -142,6 +137,34 @@ func TestUpdateNoticeSitsInTheBottomRightCornerAndCloses(t *testing.T) {
 	tester.Frame()
 	if tester.HasText("GOrca 0.9.0 is available") || !tester.HasText("Orca Web Shell 1.3.0 is available") {
 		t.Fatalf("closing the first notice left %v", tester.Texts())
+	}
+}
+
+func TestSettingsUsesInstalledDesktopReleaseAfterNoticeDismissal(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.settings.ActiveTab = settings.TabUpdates
+	app.settings.Helpers = settings.HelperStatus{
+		Managed: true, CorePID: 1442, CoreVersion: "f40f434f", DesktopVersion: "0.16.0",
+		Installed: "1.2.3", Available: "1.2.3",
+	}
+	var helperAction string
+	app.settings.RunHelperAction = func(action string) { helperAction = action }
+	app.updates.appVersion = "0.16.1"
+	app.updates.dismissed = map[string]bool{"app-ready:0.16.1": true}
+	prev := relaunchProcess
+	defer func() { relaunchProcess = prev }()
+	restarts := 0
+	relaunchProcess = func() { restarts++ }
+	app.openUpdatesSettings()
+	tester := ui.NewTester(app.View, 700, 450)
+	tester.Frame()
+	if !tester.HasText("Update GOrca…") || tester.HasText("Restart GOrca") {
+		t.Fatalf("download should precede relaunch: %v", tester.Texts())
+	}
+	app.updates.appInstalled = "0.16.1"
+	tester.Frame()
+	if err := tester.Click("Restart GOrca"); err != nil || restarts != 1 || helperAction != "" {
+		t.Fatalf("desktop restart: %v, calls=%d, runtime action=%q", err, restarts, helperAction)
 	}
 }
 

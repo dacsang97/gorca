@@ -19,15 +19,16 @@ func TestMachineCatalogRefreshPreservesOfflineSpacesAndActiveOwnership(t *testin
 		return []orcarpc.SavedRemoteSummary{{ID: "studio", Name: "Studio"}}, nil
 	}
 	offline := false
-	app.LoadMachineCatalog = func(_ context.Context, id string) (sidebar.MachineCatalog, error) {
+	app.LoadMachineCatalog = func(_ context.Context, id string, publish func(sidebar.MachineCatalog)) error {
 		if id != "studio" {
 			t.Error("a passive probe must not replace the active catalog")
-			return sidebar.MachineCatalog{}, errors.New("wrong machine")
+			return errors.New("wrong machine")
 		}
 		if offline {
-			return sidebar.MachineCatalog{}, errors.New("offline")
+			return errors.New("offline")
 		}
-		return sidebar.MachineCatalog{Projects: []state.Project{{ID: "repo", Name: "Studio project"}}, Spaces: []state.Worktree{{ID: "space", RepoID: "repo", Name: "Studio space"}}}, nil
+		publish(sidebar.MachineCatalog{Projects: []state.Project{{ID: "repo", Name: "Studio project"}}, Spaces: []state.Worktree{{ID: "space", RepoID: "repo", Name: "Studio space"}}})
+		return nil
 	}
 	snap := state.Snapshot{Runtime: state.RuntimeStatus{Connected: true}, Projects: []state.Project{{ID: "repo", Name: "Local project"}}}
 	app.refreshMachineCatalogs(t.Context())
@@ -102,5 +103,18 @@ func TestActiveAgentJumpCancelsPendingRemoteSwitch(t *testing.T) {
 	app.jumpToAgent(&state.AgentItem{TerminalHandle: "local"})
 	if handle, _ := app.activeTabIdentity(); pending != "" || handle != "local" {
 		t.Fatalf("latest click must keep local terminal selected, pending=%q selected=%q", pending, handle)
+	}
+}
+
+func TestProjectCheckoutPrefersExactLocationOverSiblingAndSharedSession(t *testing.T) {
+	rows := []state.Worktree{
+		{ID: "p::/repo-other", RepoID: "p", Path: "/repo-other"},
+		{ID: "p::/repo::workspace:session", RepoID: "p", Path: "/repo"},
+		{ID: "p::/repo", RepoID: "p", Path: "/repo", IsMain: true},
+	}
+	for path, want := range map[string]string{"/repo": "p::/repo", "/repo-other": "p::/repo-other", "/alias": "p::/repo"} {
+		if wt := projectCheckout(rows, "p", path); wt.ID != want {
+			t.Fatalf("open %s selected %s", path, wt.ID)
+		}
 	}
 }

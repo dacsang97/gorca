@@ -13,8 +13,10 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
+	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/dacsang97/gorca/internal/ui/uikit"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -32,6 +34,8 @@ const (
 )
 
 type botsMeta struct {
+	roomSeq   uint64
+	editorSeq uint64
 	enabled   atomic.Bool
 	lastPoll  atomic.Int64
 	polling   atomic.Bool
@@ -111,6 +115,9 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 			log.Printf("gorca: bots: %v", err)
 		}
 		a.postUI(func() {
+			if seq <= a.Bots.Applied {
+				return
+			}
 			a.Bots.Loading = false
 			if errors.Is(err, errBotsNotHere) {
 				a.Bots.Unavailable = err.Error()
@@ -121,7 +128,12 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		})
 		return
 	}
-	a.botsMeta.enabled.Store(list.BotsEnabled)
+	var rooms struct{ Groups []bots.Group }
+	if pages && list.BotsEnabled {
+		if err := a.botsCall(botsCallTimeout, "bots.groups.list", map[string]any{}, &rooms); err != nil {
+			log.Printf("gorca: loading groups: %v", err)
+		}
+	}
 	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop}
 	for _, rec := range list.Bots {
 		r.Bots = append(r.Bots, bots.BotFromRecord(rec))
@@ -137,9 +149,16 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		r.Automations, r.Listener = a.loadBotsShared()
 	}
 	a.postUI(func() {
+		if seq <= a.Bots.Applied {
+			return
+		}
+		a.botsMeta.enabled.Store(list.BotsEnabled)
+		if pages {
+			a.Bots.Groups = rooms.Groups
+		}
 		a.Bots.Loading, a.Bots.Err, a.Bots.Unavailable = false, "", ""
 		if !list.BotsEnabled {
-			a.Bots.Unavailable = "Bots are off. Turn them on with the gorcaBotsEnabled setting."
+			a.Bots.Unavailable = "Turn on Bots in Settings → Experimental."
 		}
 		a.Bots.Apply(r)
 		a.InvalidateViews()
@@ -149,6 +168,26 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 // loadBotPage reads what one bot's page holds that is its own.
 func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 	d := &bots.Detail{}
+	target := map[string]any{"botId": b.ID}
+	var history struct{ Rows []bots.MemoryRow }
+	if a.botsCall(botsCallTimeout, "bots.memory.history", target, &history) == nil {
+		d.Memory = history.Rows
+	}
+	var chats struct{ Chats []bots.Chat }
+	if a.botsCall(botsCallTimeout, "bots.chats", target, &chats) == nil {
+		d.Chats = chats.Chats
+	}
+	var activity struct {
+		UpNext struct{ Items []bots.Suggestion }
+	}
+	if b.LookAroundOn && a.botsCall(botsCallTimeout, "bots.activity", target, &activity) == nil {
+		d.Suggestions = activity.UpNext.Items
+	}
+	var work struct{ Work []bots.Work }
+	if a.botsCall(botsCallTimeout, "bots.work.list", target, &work) == nil {
+		d.Work = work.Work
+	}
+
 	var items struct {
 		Items []bots.Item `json:"items"`
 	}
@@ -203,7 +242,9 @@ func botsAutomationsOf(records []map[string]any) map[string][]bots.Automation {
 		if pc, ok := au["precheck"].(map[string]any); ok {
 			pre, _ = pc["command"].(string)
 		}
-		out[id] = append(out[id], bots.Automation{ID: aid, Name: name, Precheck: pre})
+		enabled, _ := au["enabled"].(bool)
+		next, _ := au["nextRunAt"].(float64)
+		out[id] = append(out[id], bots.Automation{ID: aid, Name: name, Precheck: pre, Enabled: enabled, NextRunAt: int64(next)})
 	}
 	return out
 }
@@ -243,6 +284,7 @@ func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method st
 				delete(a.Bots.Busy, busyKey)
 			}
 			if err != nil {
+				a.Bots.ActionError = err.Error()
 				a.PostToast(what + " failed: " + err.Error())
 			} else if after != nil {
 				after(out)
@@ -260,12 +302,15 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
 	}
 	return bots.Callbacks{
-		Palette:     pal,
-		RailVisible: railVisible,
-		OnRefresh:   func() { go a.refreshBots(true, "") },
+		LocalActions: a.localBotActions(),
+		Palette:      pal,
+		RailVisible:  railVisible,
+		OnRefresh:    func() { go a.refreshBots(true, "") },
 		OnSelect: func(id string) {
 			a.Bots.ClearKeys()
-			a.Bots.SelectedID, a.Bots.Editing = id, ""
+			a.Bots.OpenFailure = ""
+			a.Bots.GroupID, a.Bots.ChatID, a.Bots.Confirm, a.Bots.ActionError = "", "", "", ""
+			a.Bots.SelectedID, a.Bots.Editing, a.Bots.Tab = id, "", bots.TabChat
 			if b := a.Bots.Selected(); b != nil {
 				a.Bots.NameDraft, a.Bots.NameDraftFor = b.Name, b.ID
 			}
@@ -359,18 +404,22 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 // renderBotChat is the bot's Home Chat in the shell's chat pane, opened on first view.
 func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	if b.ChatSessionID == "" {
+		if a.Bots.OpenFailure == b.ID {
+			uikit.EmptyState(c, icons.Bot, "Couldn’t open chat", a.Bots.ActionError, "Try again", pal, func() { a.Bots.OpenFailure = "" })
+			return
+		}
 		if a.botsMeta.opening.CompareAndSwap(false, true) {
 			go func() {
-				defer a.botsMeta.opening.Store(false)
+				defer func() { a.postUI(func() { a.botsMeta.opening.Store(false); a.InvalidateViews() }) }()
 				var out map[string]any
 				if err := a.botsCall(botsCallTimeout, "bots.chat.open", map[string]any{"botId": b.ID}, &out); err != nil {
-					a.PostToast("Opening " + b.Name + "'s chat failed: " + err.Error())
+					a.postUI(func() { a.Bots.OpenFailure = b.ID; a.Bots.ActionError = err.Error(); a.InvalidateViews() })
 					return
 				}
 				a.refreshBots(false, b.ID)
 			}()
 		}
-		ui.Column(c).Fill().Children(func() {})
+		uikit.EmptyState(c, icons.LoaderCircle, "Opening chat…", "", "", pal, nil)
 		return
 	}
 	a.ensureChatSession(splittree.Tab{SessionID: b.ChatSessionID, WorktreeID: b.WorkspaceID, Agent: b.Agent}, 0)
@@ -378,7 +427,14 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	if sess == nil {
 		sess = chatpane.NewSessionState(b.ChatSessionID, b.WorkspaceID, b.Agent)
 	}
-	chatpane.Render(c, sess, a.chatCallbacks(pal))
+	cb := a.chatCallbacks(a.Store.Snapshot(), b.WorkspaceID, pal)
+	cb.BotName, cb.BotPurpose, cb.BotPicture = b.Name, b.Specialty, bots.Picture(b.Avatar)
+	cb.Agents = nil
+	if a.Bots.AskFor == b.ID && a.Bots.PendingAsk != "" && a.Bots.ChatID == "" {
+		sess.AddDraft(a.Bots.PendingAsk)
+		a.Bots.AskFor, a.Bots.PendingAsk = "", ""
+	}
+	chatpane.Render(c, sess, cb)
 }
 
 // openBotFile loads SOUL.md or MEMORY.md from the bot's home (its folder workspace).
@@ -388,9 +444,14 @@ func (a *App) openBotFile(b bots.Bot, file string) {
 		a.PostToast("This bot's home is not reachable from here")
 		return
 	}
+	a.botsMeta.editorSeq++
+	seq := a.botsMeta.editorSeq
 	go func() {
 		doc := a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
 		a.postUI(func() {
+			if seq != a.botsMeta.editorSeq || a.Bots.SelectedID != b.ID || a.Bots.GroupID != "" || a.Bots.Page != "" {
+				return
+			}
 			if doc == nil {
 				a.PostToast("Opening " + file + " failed")
 				return
@@ -439,7 +500,12 @@ func (a *App) saveBotMemory(b bots.Bot, d *editorpane.DocState) {
 				return
 			}
 		}
-		a.postUI(func() { a.openBotFile(b, "MEMORY.md") })
+		a.postUI(func() {
+			if a.botsMeta.editorDoc == d && a.Bots.Editing == "MEMORY.md" && a.Bots.SelectedID == b.ID {
+				a.openBotFile(b, "MEMORY.md")
+			}
+		})
+		a.refreshBots(false, b.ID)
 	}()
 }
 
@@ -469,10 +535,14 @@ func memoryLineChanges(old, next string) (removed, added []string) {
 }
 
 func (a *App) botsSectionEntered() {
+	if a.Bots.GroupID != "" {
+		a.openBotRoom(a.Bots.GroupID, a.Bots.ThreadID, 0)
+	}
 	go a.refreshBots(true, "")
 }
 
 // botsSectionLeft: what was shown once is not kept when the owner goes elsewhere.
 func (a *App) botsSectionLeft() {
+	a.botsMeta.roomSeq++
 	a.Bots.ClearKeys()
 }

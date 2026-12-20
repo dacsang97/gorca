@@ -129,3 +129,36 @@ func spaceRPCCaller(t *testing.T, s *runtimeServer) func(string, any) any {
 		return out
 	}
 }
+
+func TestWorkspaceFilterProvenanceSurvivesRelist(t *testing.T) {
+	server, _ := newTestParityServer(t)
+	call := spaceRPCCaller(t, server)
+	repo := call("repo.add", map[string]string{"path": t.TempDir(), "kind": "folder"}).(map[string]any)["repo"].(orcarpc.RepoInfo)
+	created := call("worktree.create", map[string]any{"repo": "id:" + repo.ID, "name": "via CLI", "workspaceMode": orcarpc.WorkspaceModeSharedFolder, "cliProvenanceRequest": map[string]any{}}).(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
+	call("worktree.set", map[string]any{"worktree": "id:" + created.ID, "displayName": "Renamed", "creatorProvenance": map[string]string{"kind": "paired-device", "deviceId": "spoofed"}})
+	for _, row := range call("worktree.list", nil).(worktreeList).Worktrees {
+		if row.ID == created.ID {
+			if row.DisplayName != "Renamed" || row.CLIProvenance == nil || row.CLIProvenance.Kind != "created-by-cli" || row.CreatorProvenance == nil || row.CreatorProvenance.Kind != "host" {
+				t.Fatalf("unexpected workspace %+v", row)
+			}
+			return
+		}
+	}
+	t.Fatal("created workspace missing")
+}
+
+func TestWorkspaceCardMetadataSurvivesArchiveAndRestore(t *testing.T) {
+	server, _ := newTestParityServer(t)
+	call := spaceRPCCaller(t, server)
+	repo := call("repo.add", map[string]string{"path": t.TempDir(), "kind": "folder"}).(map[string]any)["repo"].(orcarpc.RepoInfo)
+	wt := call("worktree.create", orcarpc.WorktreeCreateParams{Repo: "id:" + repo.ID, Name: "Review", WorkspaceMode: orcarpc.WorkspaceModeSharedFolder}).(map[string]any)["worktree"].(orcarpc.WorktreeInfo)
+	selector := map[string]any{"worktree": "id:" + wt.ID}
+	call("worktree.set", map[string]any{"worktree": "id:" + wt.ID, "workspaceStatus": "in-review", "isPinned": true, "comment": "Review sidebar"})
+	for _, method := range []string{"worktree.archive", "worktree.restore"} {
+		call(method, selector)
+		rows := call("worktree.list", nil).(worktreeList).Worktrees
+		if len(rows) != 2 || rows[0].IsPinned || rows[0].ArchivedFlag() || rows[1].ID != wt.ID || !rows[1].IsPinned || rows[1].WorkspaceStatus != "in-review" || rows[1].Comment != "Review sidebar" || rows[1].ArchivedFlag() != (method == "worktree.archive") {
+			t.Fatalf("%s affected the wrong workspace: %+v", method, rows)
+		}
+	}
+}

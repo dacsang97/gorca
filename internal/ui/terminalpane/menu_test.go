@@ -35,7 +35,7 @@ func TestTerminalRightClickAndSelection(t *testing.T) {
 	sess := &PaneSession{Term: term}
 	var chosen string
 	tt := ui.NewTester(func(c *ui.Context) {
-		RenderWithStatus(c, sess, "", theme.Dark, nil, nil, func(action string) { chosen = action }, nil)
+		RenderWithStatus(c, sess, "", theme.Dark, nil, nil, func(action string) { chosen = action }, false, nil)
 	}, 400, 260)
 	tt.Frame()
 	for _, want := range []string{"Rename", "Split Right", "Split Down", "Copy ID", "Close"} {
@@ -102,13 +102,34 @@ func TestTerminalHoverAndClickLinks(t *testing.T) {
 		{folder, len(url) + 3, true},
 	} {
 		x := (float32(tc.col) + 0.5) * cell
-		tt.Move(x, 7)
 		tt.HoldModifiers(ui.Cmd)
+		tt.Move(x, 7)
 		if got, isPath, _ := term.HoveredLink(); got != tc.link || isPath != tc.path || tt.Cursor() != ui.CursorPointer {
 			t.Fatalf("hover at %q: link=%q path=%t cursor=%v", tc.link, got, isPath, tt.Cursor())
 		}
+		tt.Advance(terminalLinkHoverDelay)
+		if tt.HasText("https://example.org") == tc.path {
+			t.Fatalf("expected a web preview only for the HTTP link, hovering %q: %v", tc.link, tt.Texts())
+		}
 		tt.ClickAtWith(ui.Cmd, x, 7)
 		tt.HoldModifiers(0)
+	}
+	// The destination card is passive until explicitly keyboard-focused.
+	// An unmodified click over it still belongs to a TUI tracking the mouse.
+	term.Feed([]byte("\x1b[?1000h\x1b[?1006h"))
+	hoverPreviewLink(tt)
+	tt.Advance(terminalLinkHoverDelay)
+	tt.HoldModifiers(0)
+	if !tt.HasText("https://example.org") {
+		t.Fatal("preview did not stay visible after releasing the modifier")
+	}
+	tt.ClickAt(25, 40)
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var report [4]byte
+	if _, err := io.ReadFull(peer, report[:]); err != nil || string(report[:]) != "\x1b[<0" {
+		t.Fatalf("click on passive preview did not send a primary mouse report: %q, %v", report, err)
 	}
 	if !slices.Equal(urls, []string{url}) || !slices.Equal(paths, []string{folder}) {
 		t.Fatalf("opened urls=%q paths=%q", urls, paths)
@@ -385,7 +406,7 @@ func TestTerminalFontSizeCycleWithZshPromptDoesNotDuplicatePrompt(t *testing.T) 
 
 	sess := &PaneSession{Term: term, Conn: conn}
 	tt := ui.NewTester(func(c *ui.Context) {
-		RenderWithStatus(c, sess, "", theme.Light, nil, nil, nil, nil)
+		RenderWithStatus(c, sess, "", theme.Light, nil, nil, nil, false, nil)
 	}, 520, 360)
 	tt.Frame()
 	tt.Frame()
@@ -422,4 +443,37 @@ func (r resizeHookSender) SendResize(streamID uint32, cols, rows int) error {
 		r.onResize(cols, rows)
 	}
 	return nil
+}
+
+func TestTerminalMenuOffersContinueInChatOnlyWhenAsked(t *testing.T) {
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	term, err := terminal.New(terminal.Options{Conn: conn, RightClick: terminal.RightClickIgnore})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	sess := &PaneSession{Term: term}
+	var chosen string
+	offered := false
+	tt := ui.NewTester(func(c *ui.Context) {
+		RenderWithStatus(c, sess, "", theme.Dark, nil, nil, func(action string) { chosen = action }, offered, nil)
+	}, 400, 260)
+	tt.Frame()
+	tt.RightClickAt(95, 45)
+	if !tt.HasText("Copy ID") || tt.HasText("Continue in chat") {
+		t.Fatalf("a terminal without a chat hand-off shows %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	offered = true
+	tt.RightClickAt(95, 45)
+	if err := tt.Click("Continue in chat"); err != nil {
+		t.Fatal(err)
+	}
+	if chosen != "Continue in chat" || tt.HasText("Copy ID") {
+		t.Fatalf("the hand-off row dispatched %q and left the menu open=%v", chosen, tt.HasText("Copy ID"))
+	}
 }

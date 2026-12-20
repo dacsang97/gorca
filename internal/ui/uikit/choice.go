@@ -14,14 +14,13 @@ type SwitchProps struct {
 	Disabled  bool
 }
 
-// Switch renders a Lobe-inspired spring pill switch with pressed thumb squish.
+// Switch renders a pill switch.
 // Returns true in the frame the switch changes value.
 func Switch(c *ui.Context, on *bool, p theme.Palette, props SwitchProps) bool {
-	w, h, thumb, checkedX, pressCheckedX, pressW := float32(34), float32(20), float32(16), float32(14), float32(11), float32(19)
+	w, h, thumb := float32(36), float32(20), float32(14)
 	if props.Size == theme.SizeSM {
-		w, h, thumb, checkedX, pressCheckedX, pressW = 28, 16, 12, 12, 9, 15
+		w, h, thumb = 24, 14, 10
 	}
-
 	stateWord := "Off"
 	if *on {
 		stateWord = "On"
@@ -33,7 +32,7 @@ func Switch(c *ui.Context, on *bool, p theme.Palette, props SwitchProps) bool {
 			lblBtn := ui.ButtonBase(c).PaddingX(4).PaddingY(2).Radius(theme.RadiusXS).
 				Label(stateWord).Disabled(props.Disabled).Cursor(ui.CursorPointer)
 			if props.Disabled {
-				lblBtn.Opacity(0.5).Cursor(ui.CursorNotAllowed)
+				lblBtn.Cursor(ui.CursorNotAllowed)
 			}
 			lblCol := p.TextMuted
 			if *on {
@@ -49,7 +48,7 @@ func Switch(c *ui.Context, on *bool, p theme.Palette, props SwitchProps) bool {
 		}
 
 		track := ui.SwitchBase(c, on).
-			Size(w, h).Padding(2).Radius(theme.RadiusPill).
+			Size(w, h).Padding((h - thumb) / 2).Radius(theme.RadiusPill).
 			Disabled(props.Disabled).Transition(theme.FieldTransition)
 		if props.Label != "" {
 			track.Label(props.Label)
@@ -57,46 +56,22 @@ func Switch(c *ui.Context, on *bool, p theme.Palette, props SwitchProps) bool {
 			track.Label(stateWord)
 		}
 		if props.Disabled {
-			track.Opacity(0.5).Cursor(ui.CursorNotAllowed)
+			track.Cursor(ui.CursorNotAllowed)
 		} else {
 			track.Cursor(ui.CursorPointer)
 		}
 
-		hovered := track.Hovered() && !props.Disabled
-		pressed := track.Pressed() && !props.Disabled
-
-		bg := p.FillSecondary
-		thumbBg := p.TextPrimary
-		if !p.IsDark {
-			thumbBg = ui.Hex("#ffffff")
-		}
-		switch {
-		case *on && hovered:
-			bg = p.SolidHover
-			thumbBg = p.SolidText
-		case *on:
-			bg = p.Solid
-			thumbBg = p.SolidText
-		case hovered:
-			bg = p.Fill
+		bg := p.TextMuted.Alpha(.30)
+		targetX := float32(0)
+		if *on {
+			bg = p.TextPrimary
+			targetX = w - h
 		}
 		track.Background(bg)
-
-		targetX, targetW := float32(0), thumb
-		if pressed {
-			targetW = pressW
-		}
-		if *on {
-			targetX = checkedX
-			if pressed {
-				targetX = pressCheckedX
-			}
-		}
-
 		track.Children(func() {
-			knob := ui.Box(c).Height(thumb).Radius(thumb/2).Background(thumbBg).
+			knob := ui.Box(c).Height(thumb).Radius(thumb/2).Background(p.BgPanel).
 				Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.20))
-			knob.Width(knob.AnimateTo("w", targetW, theme.SwitchSpring))
+			knob.Width(thumb)
 			knob.Translate(knob.AnimateTo("x", targetX, theme.SwitchSpring), 0)
 		})
 		if track.Changed() {
@@ -111,7 +86,7 @@ func Checkbox(c *ui.Context, checked *bool, label string, disabled bool, p theme
 	b := ui.ButtonBase(c).FillWidth().PaddingX(10).PaddingY(8).Radius(theme.RadiusMD).
 		Role(ui.RoleCheckBox).Label(label).Checked(*checked).Disabled(disabled).Transition(theme.ButtonTransition)
 	if disabled {
-		b.Opacity(0.5).Cursor(ui.CursorNotAllowed)
+		b.Cursor(ui.CursorNotAllowed)
 	} else {
 		b.Cursor(ui.CursorPointer)
 		if b.Hovered() || b.Focused() {
@@ -120,16 +95,21 @@ func Checkbox(c *ui.Context, checked *bool, label string, disabled bool, p theme
 	}
 
 	b.Children(func() {
-		ui.Row(c).FillWidth().Gap(9).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).FillWidth().Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
 			box := ui.Row(c).Size(16, 16).Radius(theme.RadiusXS).Shrink(0).
 				AlignItems(ui.Center).Justify(ui.Center).Transition(theme.ButtonTransition)
+			controlShadow(box)
 			if *checked {
 				box.Background(p.Solid).Border(1, p.Solid)
 				box.Children(func() {
-					ui.Icon(c, icons.Check).Size(11, 11).TextColor(p.SolidText)
+					ui.Icon(c, icons.Check).Size(14, 14).TextColor(p.SolidText)
 				})
 			} else {
-				box.Background(p.BgSurface).Border(1, p.BorderStrong)
+				border := p.InputBorder
+				if p.IsDark {
+					border = p.TextMuted.Alpha(.6)
+				}
+				box.Background(p.BgPanel).Border(1, border)
 			}
 			ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextPrimary).Grow(1).MinWidth(0).Wrap()
 		})
@@ -142,9 +122,9 @@ func Checkbox(c *ui.Context, checked *bool, label string, disabled bool, p theme
 	return false
 }
 
-// Stepper renders Herdr's unified "−  value  +" control with tabular numerals.
+// Stepper renders a "−  value  +" control with tabular numerals.
 func Stepper(c *ui.Context, displayVal, decLabel, incLabel string, canDec, canInc bool, p theme.Palette) (decClicked, incClicked bool) {
-	ui.Row(c).Height(28).Radius(7).
+	ui.Row(c).Height(theme.ControlSM).Radius(theme.RadiusMD).
 		Background(p.BgElevated).Border(1, p.Border).Clip().AlignItems(ui.Center).Children(func() {
 		decBtn := stepperCell(c, icons.Minus, decLabel, canDec, p)
 		ui.Row(c).Width(54).FillHeight().AlignItems(ui.Center).Justify(ui.Center).Children(func() {
@@ -164,8 +144,8 @@ func stepperCell(c *ui.Context, glyph *ui.SVG, label string, enabled bool, p the
 		Label(label).Tooltip(label).Disabled(!enabled).Transition(theme.ButtonTransition)
 	ink := p.TextSecondary
 	if !enabled {
-		ink = p.TextDisabled
-		b.Opacity(0.45).Cursor(ui.CursorNotAllowed)
+		ink = p.TextSecondary
+		b.Cursor(ui.CursorNotAllowed)
 	} else {
 		b.Cursor(ui.CursorPointer)
 		if b.Pressed() {

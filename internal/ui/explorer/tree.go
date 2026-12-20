@@ -11,17 +11,22 @@ import (
 )
 
 type TreeCallbacks struct {
-	Palette        theme.Palette
-	CanReveal      bool
-	ActiveFile     string
-	OnLoadDir      func(worktreeID, dirPath string, reload bool)
-	OnOpenFile     func(worktreeID, filePath string)
-	OnBrowseFolder func()
-	OnCreateFile   func(worktreeID, relPath string)
-	OnCreateDir    func(worktreeID, relPath string)
-	OnDeletePath   func(worktreeID, relPath string)
-	OnRenamePath   func(worktreeID, oldPath, newPath string)
-	OnRevealPath   func(absolutePath string)
+	Palette           theme.Palette
+	CanReveal         bool
+	ActiveFile        string
+	ActiveFolder      string
+	CanToggleScope    bool
+	OnToggleScope     func()
+	OnLoadDir         func(worktreeID, dirPath string, reload bool)
+	OnOpenFile        func(worktreeID, filePath string)
+	OnBrowseFolder    func()
+	OnCreateFile      func(worktreeID, relPath string)
+	OnCreateDir       func(worktreeID, relPath string)
+	OnDeletePath      func(worktreeID, relPath string)
+	OnRenamePath      func(worktreeID, oldPath, newPath string)
+	OnRevealPath      func(absolutePath string)
+	CanAddAsWorkspace func(worktreeID, relPath string) bool
+	OnAddAsWorkspace  func(worktreeID, relPath string)
 }
 
 func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
@@ -69,6 +74,18 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 						}
 					}
 				}
+				if cb.CanToggleScope && cb.OnToggleScope != nil {
+					label := "Active"
+					tooltip := "Browse the active workspace"
+					if t.ActiveWorkspaceScope() {
+						label, tooltip = "Parent", "Browse the parent workspace"
+					}
+					if uikit.Button(c, label, p, uikit.ButtonProps{
+						Variant: uikit.BtnGhost, Size: theme.SizeSM, Tooltip: tooltip,
+					}).Clicked() {
+						cb.OnToggleScope()
+					}
+				}
 			}
 		})
 
@@ -85,6 +102,9 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 			return
 		}
 
+		if view.root.needsLoad() && cb.OnLoadDir != nil {
+			cb.OnLoadDir(wtID, "", false)
+		}
 		if len(view.root.entries) == 0 {
 			ui.Column(c).FillWidth().Padding(12).Gap(8).Children(func() {
 				dirMessage(c, view.root, p)
@@ -132,14 +152,15 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 				return nil
 			}
 			dir, _ := t.directory(view.scope, item.path)
+			open := o.Open.Has(item)
+			if open && dir.needsLoad() && cb.OnLoadDir != nil {
+				cb.OnLoadDir(wtID, item.path, false)
+			}
 			if len(dir.entries) != 0 {
 				return dir.entries
 			}
-			if !o.Open.Has(item) {
+			if !open {
 				return []treeItem{}
-			}
-			if !dir.loaded && !dir.loading && dir.err == "" && cb.OnLoadDir != nil {
-				cb.OnLoadDir(wtID, item.path, false)
 			}
 			return []treeItem{{path: item.path, kind: statusItem}}
 		}, func(item treeItem) {
@@ -168,6 +189,9 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 			base := path.Base(item.path)
 			row := ui.Row(c).FillWidth().MinWidth(0).Height(26).Padding(0, 7, 0, 4).
 				Gap(6).AlignItems(ui.Center).Tooltip(item.path)
+			if item.kind == folderItem && item.path == cb.ActiveFolder {
+				row.Background(p.FillSecondary)
+			}
 			row.ContextMenu(func(m *ui.Menu) {
 				t.pathMenu(c, m, view, item, cb)
 			})
@@ -181,14 +205,14 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 				} else {
 					glyph = icons.FileSVG(base, p.IsDark)
 				}
-				ui.Image(c, glyph).Size(15, 15).Shrink(0)
+				ui.Icon(c, glyph).TextColor(p.TextMuted).Size(15, 15).Shrink(0)
 				name := ui.Text(c, base).FontSize(theme.FontSM + 0.5).TextColor(nameColor).SingleLine().Ellipsis("…").MinWidth(0).Grow(1)
 				if active {
 					name.FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
 				}
 				if mark != "" {
 					ui.Text(c, mark).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).FontFeatures("tnum").
-						TextColor(gitMarkColor(mark, p)).Shrink(0)
+						TextColor(p.GitDecoration(mark)).Shrink(0)
 				}
 			})
 			if row.Clicked() {
@@ -237,18 +261,5 @@ func dirMessage(c *ui.Context, dir directory, p theme.Palette) {
 			uikit.Spinner(c, 11, p.TextMuted)
 			ui.Text(c, "Loading…").FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted)
 		})
-	}
-}
-
-func gitMarkColor(mark string, p theme.Palette) ui.Color {
-	switch mark {
-	case "M":
-		return p.Warning
-	case "A", "?":
-		return p.Success
-	case "D", "U":
-		return p.Danger
-	default:
-		return p.TextMuted
 	}
 }

@@ -308,7 +308,8 @@ func NormalizeClaudePayload(raw []byte, targetRuntimeID string, agentPID int) *E
 		// Orca's extractClaudeToolFields (claude-tool-fields.ts:22-38).
 		ev.ToolInput = DeriveToolInputPreview(toolName, m["tool_input"])
 	}
-	if eventName == "Stop" {
+	switch eventName {
+	case "Stop":
 		// Claude's Stop carries the final reply; older builds only have it in the transcript.
 		msg, _ := m["last_assistant_message"].(string)
 		if strings.TrimSpace(msg) == "" {
@@ -316,6 +317,9 @@ func NormalizeClaudePayload(raw []byte, targetRuntimeID string, agentPID int) *E
 			msg = ReadLastAssistantFromTranscript(path)
 		}
 		ev.LastAssistantMessage = NormalizeAssistantMessage(msg)
+	case "StopFailure":
+		// Use the failure's own text, not an older reply from the transcript.
+		ev.TurnFailure = NormalizeAssistantMessage(readStringField(m, "last_assistant_message", "error_details", "error"))
 	}
 	return ev
 }

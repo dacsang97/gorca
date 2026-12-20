@@ -34,6 +34,7 @@ type Identity struct {
 	EntryPath       string  `json:"entryPath,omitempty"`
 	AppVersion      string  `json:"appVersion,omitempty"`
 	SpawnerExecPath string  `json:"spawnerExecPath,omitempty"`
+	WorkerModTimeNS int64   `json:"workerModTimeNs,omitempty"`
 }
 
 // SameInstance compares the immutable instance tuple (PID, StartedAtMS, LaunchNonce),
@@ -71,6 +72,17 @@ func RetireIdle(ctx context.Context, client *Client, expected Identity) (bool, e
 }
 
 func (c *Client) RetireIdle(ctx context.Context, expected Identity) (bool, error) {
+	if c.managed != nil {
+		if err := c.managed.acquire(ctx); err != nil {
+			return false, err
+		}
+		defer c.managed.release()
+		current := c.managed.current.Load()
+		if current == nil {
+			return false, nil
+		}
+		return c.managed.retire(ctx, current, expected)
+	}
 	c.control.mu.Lock()
 	hasControl := c.control.conn != nil || c.endpoint != ""
 	c.control.mu.Unlock()
@@ -120,17 +132,11 @@ func CoordinateDaemonRetirement(ctx context.Context, wireVersion int, endpoint, 
 			return "", pErr
 		}
 		pidRec = parsed
-		alive, unverifiable := orcad.ProbeProcessAlive(pidRec.PID)
+		startedInt = int64(math.Round(pidRec.StartedAtMS))
+		var unverifiable bool
+		pidAlive, unverifiable = checkPidRecordStillAlive(pidRec, startedInt)
 		if unverifiable {
 			return "", fmt.Errorf("cannot verify source PTY daemon PID %d state (permission denied)", pidRec.PID)
-		}
-		if alive {
-			if pidRec.StartedAtMS > 0 {
-				startedInt = int64(math.Round(pidRec.StartedAtMS))
-				pidAlive = orcad.IsSameLiveProcess(pidRec.PID, startedInt)
-			} else {
-				pidAlive = true
-			}
 		}
 	}
 
@@ -352,7 +358,7 @@ func checkPidRecordStillAlive(rec Identity, startedInt int64) (alive bool, unver
 	if rec.PID <= 0 {
 		return false, false
 	}
-	a, unv := orcad.ProbeProcessAlive(rec.PID)
+	a, unv := probeWorkerPID(rec.PID, startedInt)
 	if unv {
 		return true, true
 	}
@@ -360,7 +366,11 @@ func checkPidRecordStillAlive(rec Identity, startedInt int64) (alive bool, unver
 		return false, false
 	}
 	if startedInt > 0 {
-		return orcad.IsSameLiveProcess(rec.PID, startedInt), false
+		actual, ok := orcad.ProcessStartTimeMS(rec.PID)
+		if !ok {
+			return true, true
+		}
+		return orcad.StartTimesWithinTolerance(actual, startedInt), false
 	}
 	return true, false
 }

@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"errors"
 	"log"
 	"path/filepath"
 	"runtime"
@@ -71,7 +72,7 @@ type App struct {
 	SharedRemoteCatalog bool
 	CreateRemoteLink    func(context.Context, string, string, bool) (string, error)
 	LocalMachineAccess  func(context.Context, string) ([]orcarpc.SanitizedPairedDevice, error)
-	LoadMachineCatalog  func(context.Context, string) (sidebar.MachineCatalog, error)
+	LoadMachineCatalog  func(context.Context, string, func(sidebar.MachineCatalog)) error
 	// ConnectMachine opens a client of its own to machine id ("" is this
 	// computer, started if it is not running) for work on a machine other
 	// than the active one; the caller closes it.
@@ -93,6 +94,7 @@ type App struct {
 	machineCatalogs    map[string]sidebar.MachineCatalog
 	machineNames       map[string]string // user-given machine labels, by machine ID
 	machineRefresh     chan struct{}
+	firstCatalog       sync.Once
 	pendingToasts      []string
 	updates            updateNoticeState
 	wakingTabs         map[string]bool
@@ -101,15 +103,20 @@ type App struct {
 	localHookMessages  map[string]string
 	sessionTabTitles   map[string]sessionTabTitleEntry
 	inactiveTabTitles  map[string]map[string]string
-	agentInventory     map[string]agentInventory
+	launcher           launcherHost
+	agentSurfaceSaves  atomic.Uint64
+	agentSurfaceSaving sync.Mutex
 	shellInventory     map[string]shellChoiceInventory
-	settingsWindow     atomic.Pointer[mygo.Window]
+
+	settingsReturnSection string
+	settingsWatchCancel   context.CancelFunc
 
 	gitData         gitpane.PanelData
 	gitStatusCancel context.CancelFunc
 
-	catalogRefreshMu    sync.Mutex
-	catalogEventRefresh struct {
+	catalogRefreshMu      sync.Mutex
+	workspaceActivationMu sync.Mutex
+	catalogEventRefresh   struct {
 		running bool
 		pending *orcarpc.Client
 	}
@@ -127,6 +134,8 @@ type App struct {
 		pending *orcarpc.Client
 	}
 
+	resourceOpenSeq    uint64 // UI thread: supersedes an in-flight Resource Manager click
+	threads            threadState
 	persistMu          sync.Mutex
 	persistTimer       *time.Timer
 	layoutWrites       map[string]*layoutWrite
@@ -148,6 +157,8 @@ type App struct {
 	visibleTermBuf    map[string]bool
 	visibleBrowserBuf map[string]bool
 
+	projectDialog    *projectMembersDialog
+	discovery        projectDiscovery
 	AddPathModalOpen bool
 	AddPathInput     string
 	terminalRename   *terminalRenameState
@@ -196,7 +207,8 @@ type editorDocLoad struct {
 // TerminalAdapter decouples headless shell tests (which don't load libghostty-vt)
 // from live desktop terminal sessions.
 type TerminalAdapter struct {
-	Render            func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool)
+	// Render's continueInChat adds the hand-off row to the terminal's menu.
+	Render            func(c *ui.Context, handle string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), continueInChat bool, takeFocus func() bool)
 	Status            func(handle string) (connected bool, attaching bool, errMsg string)
 	Attach            func(ctx context.Context, handle, worktreeID string)
 	Detach            func(handle string)
@@ -255,7 +267,7 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 		a.mu.Unlock()
 		return
 	}
-	a.agentInventory = nil
+	a.launcher = launcherHost{}
 	a.shellInventory = nil
 	a.localHookTitles = nil
 	a.localHookMessages = nil
@@ -295,7 +307,7 @@ func (a *App) replaceClient(c *orcarpc.Client) {
 func (a *App) refreshClientViews(c *orcarpc.Client) {
 	if c != nil {
 		go a.RefreshInitialData(context.Background())
-		if a.settingsWindow.Load() != nil {
+		if a.currentSection() == apprail.SectionSettings {
 			go a.refreshSettingsHosts()
 		}
 	}
@@ -452,7 +464,7 @@ func (a *App) OpenTerminalFileLink(wtID, terminalHandle, rawLink string) {
 		return
 	}
 	go func() {
-		pathPart, line, col := splitLinkLineCol(rawLink)
+		pathPart, line, col := orcarpc.SplitTerminalFileLocation(rawLink)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		res, err := cl.FilesResolveTerminalPath(ctx, wtID, terminalHandle, pathPart)
@@ -499,23 +511,6 @@ func (a *App) OpenTerminalFileLink(wtID, terminalHandle, rawLink string) {
 	}()
 }
 
-func splitLinkLineCol(raw string) (string, int, int) {
-	parts := strings.Split(raw, ":")
-	if len(parts) >= 3 {
-		if l, err1 := strconv.Atoi(parts[len(parts)-2]); err1 == nil {
-			if col, err2 := strconv.Atoi(parts[len(parts)-1]); err2 == nil {
-				return strings.Join(parts[:len(parts)-2], ":"), l, col
-			}
-		}
-	}
-	if len(parts) >= 2 {
-		if l, err := strconv.Atoi(parts[len(parts)-1]); err == nil {
-			return strings.Join(parts[:len(parts)-1], ":"), l, 0
-		}
-	}
-	return raw, 0, 0
-}
-
 // HandleAppShortcut routes allowed Cmd/Ctrl shortcuts intercepted while focus is inside a terminal.
 func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 	if mods&ui.Cmd == 0 {
@@ -523,6 +518,13 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 	}
 	if a.migrationRequired() {
 		return false
+	}
+	if a.currentSection() == apprail.SectionSettings {
+		if key == ui.KeyW {
+			a.backFromSettings()
+			return true
+		}
+		return key == ui.KeyComma
 	}
 	snap := a.Store.Snapshot()
 	shift := mods&ui.Shift != 0
@@ -559,7 +561,7 @@ func (a *App) HandleAppShortcut(mods ui.Modifiers, key ui.Key) bool {
 		a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
 		a.persistLayoutAsync()
 	case ui.KeyComma:
-		a.openSettingsWindow()
+		a.openSettings()
 	default:
 		return false
 	}
@@ -610,7 +612,7 @@ func (a *App) renderBackgroundBrowsers(c *ui.Context) {
 	if a.BrowserManager == nil || a.BrowserManager.RenderBackground == nil {
 		return
 	}
-	// Keep active browser WebViews mounted in the 0x0 background host (visible = nil) while viewing Automations
+	// Keep active browser WebViews mounted in the 0x0 background host (visible = nil) while viewing Settings or Automations
 	// so live agent browser automation and Mobile screencast streaming stay alive!
 	if a.currentSection() != apprail.SectionWorkspaces {
 		a.BrowserManager.RenderBackground(c, nil)
@@ -695,17 +697,17 @@ func (a *App) commandPaletteItems(snap state.Snapshot) []command.Item {
 // tabs and panes in the center, and an independent activity sidebar on the right.
 func (a *App) View(c *ui.Context) {
 	snap := a.Store.Drain()
-	if cl := a.Client(); cl != a.searchClient || snap.ActiveWorktreeID != a.searchWorktreeID {
-		a.searchClient, a.searchWorktreeID = cl, snap.ActiveWorktreeID
+	a.syncExplorerWorkspaceScope(snap)
+	scopeWorktree, _ := a.explorerScopeFor(snap)
+	if cl := a.Client(); cl != a.searchClient || scopeWorktree.ID != a.searchWorktreeID {
+		a.searchClient, a.searchWorktreeID = cl, scopeWorktree.ID
 		a.Search.ResetResults()
 	}
 	// The sidebar and tab strip can change the active pane during this frame.
 	defer a.syncVisibleTerminals()
 	a.syncDockBadge(snap)
 
-	if w := a.settingsWindow.Load(); w == nil || !w.IsFocused() {
-		a.renderToasts(c)
-	}
+	a.renderToasts(c)
 	pal := a.palette()
 	c.SetTheme(pal.UITheme())
 
@@ -713,7 +715,9 @@ func (a *App) View(c *ui.Context) {
 		a.renderMigrationModal(c, pal)
 		return
 	}
-	a.handleGlobalShortcuts(c, snap)
+	if a.currentSection() != apprail.SectionSettings {
+		a.handleGlobalShortcuts(c, snap)
+	}
 	a.Sidebar.SyncMachineScope(a.Layout, a.Layout.SidebarMachineScope)
 	a.renderBackgroundBrowsers(c)
 
@@ -721,6 +725,18 @@ func (a *App) View(c *ui.Context) {
 		railVisible := a.settings == nil || a.settings.ShowAppRail
 		section := a.currentSection()
 		if railVisible {
+			showSidebar := func(activity bool) {
+				wasThreads := a.Sidebar.ThreadsSelected
+				a.Sidebar.SetActivity(activity)
+				if wasThreads {
+					a.saveAppPreferences()
+				}
+				a.SetActiveSection(apprail.SectionWorkspaces)
+				if a.Layout.SidebarCollapsed {
+					a.Layout.SidebarCollapsed = false
+					a.persistLayoutAsync()
+				}
+			}
 			apprail.Render(c, apprail.Props{
 				ActiveSection:        section,
 				SidebarCollapsed:     a.Layout.SidebarCollapsed,
@@ -729,7 +745,21 @@ func (a *App) View(c *ui.Context) {
 				BotsAttention:        a.botsAttention(),
 				PairedMobiles:        snap.Runtime.PairedMobiles,
 				Palette:              pal,
+				ActivityActive:       a.Sidebar.Activity,
+				ActivityAttention:    sidebar.HasAttention(snap, a.machineCatalogsForSidebar(snap)),
+				OnSelectActivity: func() {
+					if a.Sidebar.Activity && section == apprail.SectionWorkspaces && !a.Layout.SidebarCollapsed {
+						a.Layout.SidebarCollapsed = true
+						a.persistLayoutAsync()
+						return
+					}
+					showSidebar(true)
+				},
 				OnSelectWorkspaces: func() {
+					if a.Sidebar.Activity || a.Sidebar.ThreadsSelected {
+						showSidebar(false)
+						return
+					}
 					nextSec, nextCol := apprail.HandleWorkspacesClick(a.currentSection(), a.Layout.SidebarCollapsed)
 					if nextCol != a.Layout.SidebarCollapsed {
 						a.Layout.SidebarCollapsed = nextCol
@@ -743,11 +773,15 @@ func (a *App) View(c *ui.Context) {
 				},
 				OnSelectBots:   func() { a.SetActiveSection(apprail.SectionBots) },
 				OnOpenPairing:  a.openPairing,
-				OnOpenSettings: a.openSettingsWindow,
+				OnOpenSettings: a.openSettings,
 			})
 		}
 
 		a.pollBotsMeta(section == apprail.SectionBots)
+		if section == apprail.SectionSettings {
+			a.renderSettings(c, snap, pal)
+			return
+		}
 		if section == apprail.SectionAutomations {
 			automations.Render(c, a.Automations, a.automationsCallbacks(snap, pal, railVisible))
 			return
@@ -783,22 +817,30 @@ func (a *App) View(c *ui.Context) {
 		}
 	})
 
+	// Workspace overlays and shortcuts must not act on hidden tabs.
+	if a.currentSection() == apprail.SectionSettings {
+		return
+	}
 	// Modals & Command Palette
 	if chosenID, ok := command.Palette(c, &a.Palette, a.commandPaletteItems(snap)); ok {
 		a.dispatchCommand(chosenID, snap)
 	}
 
 	a.renderAddPathModal(c, pal)
+	a.renderProjectMembers(c, pal)
 	a.renderMigrationModal(c, pal)
 	a.renderUpdateNotices(c, pal)
 	a.renderTerminalRename(c, pal)
 
 	explorer.RenderQuickOpenModal(c, a.Search, explorer.SearchCallbacks{
-		Palette:       pal,
-		WorktreeID:    snap.ActiveWorktreeID,
-		OnSearchPaths: a.searchPathsAsync,
+		Palette:        pal,
+		WorktreeID:     scopeWorktree.ID,
+		CanToggleScope: a.explorerCanToggleScope(snap),
+		ScopeIsActive:  a.Explorer.ActiveWorkspaceScope(),
+		OnToggleScope:  func() { a.toggleExplorerWorkspaceScope(snap) },
+		OnSearchPaths:  a.searchPathsAsync,
 		OnOpenFileAtLine: func(relPath string, line, col int) {
-			a.openSearchResult(snap.ActiveWorktreeID, relPath, line, col)
+			a.openSearchResult(scopeWorktree.ID, relPath, line, col)
 		},
 	})
 
@@ -875,7 +917,7 @@ func (a *App) handleGlobalShortcuts(c *ui.Context, snap state.Snapshot) {
 		a.persistLayoutAsync()
 	}
 	if c.Shortcut(ui.Cmd, ui.KeyComma) {
-		a.openSettingsWindow()
+		a.openSettings()
 	}
 }
 
@@ -910,7 +952,7 @@ func (a *App) renderWorkspace(c *ui.Context, snap state.Snapshot, p theme.Palett
 							Size:    theme.SizeSM,
 						}).Clicked() {
 							a.settings.ActiveTab = settings.TabRuntime
-							a.openSettingsWindow()
+							a.openSettings()
 						}
 					},
 				})
@@ -991,7 +1033,10 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnOpenPalette: func() {
 			a.Palette.Open = true
 		},
-		OnBrowseProject: a.triggerBrowseProjectFolder,
+		OnBrowseProject:    a.triggerBrowseProjectFolder,
+		OnProjectAction:    a.projectAction,
+		OnWorkspaceAction:  a.workspaceAction,
+		ProjectDiscoveries: a.projectBadges(),
 		OnSelectWorktree: func(wtID string) {
 			a.activateWorktree(wtID)
 		},
@@ -1004,9 +1049,11 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				a.OnActivateMachine(MachineActivation{MachineID: id})
 			}
 		},
-		OnCreateSpace: func(repoID, name, baseBranch string, gitWorktree bool) {
+		OnCreateSpace: func(repoID, name, baseBranch string, gitWorktree bool, finish func(error) bool) {
 			if cl := a.Client(); cl != nil {
-				go a.createSpace(cl, repoID, name, baseBranch, gitWorktree)
+				go a.createSpace(cl, repoID, name, baseBranch, gitWorktree, finish)
+			} else {
+				finish(errors.New("Connect to a machine before creating a workspace."))
 			}
 		},
 		OnArchiveWorktree: func(wtID string) {
@@ -1017,10 +1064,15 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				}
 			}()
 		},
+		OnUpdateWorkspace: func(machineID, wtID, field string, value any) {
+			go a.changeMachineCatalog(machineID, "Update workspace failed", func(ctx context.Context, c *orcarpc.Client) error {
+				return c.UpdateWorkspace(ctx, wtID, field, value)
+			})
+		},
 		OnRemoveWorktree: func(machineID, wtID string) {
 			// Git deletes the whole checkout, which can take minutes; say so
 			// now, since the row only leaves the sidebar once git is done.
-			a.PostToast("Removing… the sidebar updates when Git finishes deleting the folder.")
+			a.PostToast("Removing workspace…")
 			go a.changeMachineCatalogWithin(machineID, "Remove failed", worktreeRemoveWait, func(ctx context.Context, c *orcarpc.Client) error {
 				return c.WorktreeRemove(ctx, wtID, false)
 			})
@@ -1043,6 +1095,10 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnJumpToAgent:        a.jumpToAgent,
 		OnSetAgentUnread:     a.setAgentUnread,
 		OnCloseAgent:         a.closeAgent,
+		ThreadsEnabled:       a.settings != nil && a.settings.ExperimentalThreads,
+		LoadThreads:          a.loadThreads,
+		OnOpenThread:         a.openThread,
+		OnCloseThread:        a.closeThread,
 		ActiveTerminalHandle: activeTermHandle,
 		ActiveSessionID:      activeSessionID,
 		OnToggleCollapse: func() {
@@ -1053,8 +1109,14 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnOpenPairing: func() {
 			a.openPairing()
 		},
-		OnOpenSettings: a.openSettingsWindow,
-		OnOpenMachines: a.openMachinesSettings,
+		OnOpenSettings:        a.openSettings,
+		OnOpenMachines:        a.openMachinesSettings,
+		LoadResources:         a.loadResources,
+		LoadRemoteResources:   a.loadRemoteResources,
+		RunResourceAction:     a.runResourceAction,
+		OnOpenResourcePTY:     a.openResourcePTY,
+		OnOpenResourceSurface: a.openResourceSurface,
+		CanRestartDaemon:      a.Supervisor.CanRestart(),
 		OnMachineScopeChanged: func(scope []string) {
 			a.Layout.SidebarMachineScope = scope
 			a.persistLayoutAsync()
@@ -1065,7 +1127,8 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 				a.Invalidate()
 			}
 		},
-		RailVisible: a.settings == nil || a.settings.ShowAppRail,
+		RailVisible:          a.settings == nil || a.settings.ShowAppRail,
+		OnPreferencesChanged: a.saveAppPreferences,
 		OnHideAutomationsChanged: func(hide bool) {
 			if a.Sidebar != nil {
 				a.Sidebar.HideAutomationWorkspaces = hide

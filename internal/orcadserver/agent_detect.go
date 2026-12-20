@@ -72,6 +72,91 @@ func readCachedProcessSnapshot() procSnapshot {
 	return snap
 }
 
+// readFreshProcessSnapshot captures the process table now, for a caller
+// looking for a process the cached capture may predate.
+func readFreshProcessSnapshot() procSnapshot {
+	procCacheMu.Lock()
+	defer procCacheMu.Unlock()
+	if snap, err := readProcessSnapshot(); err == nil {
+		procCacheSnap = snap
+		procCacheAt = time.Now()
+	}
+	return procCacheSnap
+}
+
+// processesByPID indexes a capture by process, each entry naming its parent.
+func processesByPID(snap procSnapshot) map[uint32]procSnapshotEntry {
+	out := make(map[uint32]procSnapshotEntry, len(snap.byPP)*2)
+	for parent, children := range snap.byPP {
+		for _, child := range children {
+			child.ppid = parent
+			out[child.pid] = child
+		}
+	}
+	return out
+}
+
+func classifyProcessEntry(entry procSnapshotEntry) string {
+	if ag := classifyAgentBinaryToken(entry.comm); ag != "" {
+		return ag
+	}
+	args := entry.args
+	if args == "" {
+		args = readProcessArgs(int(entry.pid))
+	}
+	return classifyAgentFromArgs(entry.comm, args)
+}
+
+// processAgent names the agent the process pid is, or "".
+func processAgent(pid int) string {
+	if pid <= 1 {
+		return ""
+	}
+	entry, ok := processesByPID(readCachedProcessSnapshot())[uint32(pid)]
+	if !ok {
+		return ""
+	}
+	return classifyProcessEntry(entry)
+}
+
+// paneAgentsAbove lists the known agents that reportedPID runs below inside
+// a pane, nearest first: its ancestors up to and including the pane's root
+// process. A pane may root at a launcher shell or at the agent itself, so
+// the whole chain is read. It returns nil when reportedPID is not below
+// that root.
+func paneAgentsAbove(paneRootPID uint32, reportedPID int) []string {
+	if paneRootPID == 0 || reportedPID <= 1 || uint32(reportedPID) == paneRootPID {
+		return nil
+	}
+	processes := processesByPID(readCachedProcessSnapshot())
+	if _, known := processes[uint32(reportedPID)]; !known {
+		// The reporter may have started after the cached capture.
+		processes = processesByPID(readFreshProcessSnapshot())
+	}
+	reporter, ok := processes[uint32(reportedPID)]
+	if !ok {
+		return nil
+	}
+	var agents []string
+	cur := reporter.ppid
+	for range 16 {
+		entry, known := processes[cur]
+		if known {
+			if ag := classifyProcessEntry(entry); ag != "" {
+				agents = append(agents, ag)
+			}
+		}
+		if cur == paneRootPID {
+			return agents
+		}
+		if !known {
+			return nil
+		}
+		cur = entry.ppid
+	}
+	return nil
+}
+
 func classifyAgentBinaryToken(tok string) string {
 	base := strings.ToLower(strings.TrimSpace(filepath.Base(tok)))
 	base = strings.TrimSuffix(base, ".exe")

@@ -4,6 +4,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -310,60 +311,109 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	if err := tester.Click("Manage runtime updates"); err != nil {
 		t.Fatal(err)
 	}
-	requireText("Web Shell not installed", "GOrca desktop")
+	requireText("Not installed", "GOrca desktop")
 	clickAction("Install Web Shell", "install")
+	st.Helpers.RestartRequired, st.Helpers.RestartFailed = true, true
+	tester.Frame()
+	if tester.HasText("Force restart…") {
+		t.Fatal("cannot restart before the Web Shell is available")
+	}
+	clickAction("Install Web Shell", "install")
+	st.Helpers.RestartRequired, st.Helpers.RestartFailed = false, false
 
 	st.Helpers.Installed = "v1.2.3"
 	tester.Frame()
-	clickAction("Check for Web Shell updates", "check")
+	clickAction("Check Web Shell", "check")
 	st.Helpers.Available = "v1.2.4"
 	tester.Frame()
-	requireText("Web Shell update available")
-	clickAction("Download Web Shell update", "install")
+	requireText("v1.2.3 → v1.2.4")
+	clickAction("Update Web Shell", "install")
 
 	st.Helpers.Installed = st.Helpers.Available
 	st.Helpers.RestartRequired = true
 	tester.Frame()
 	// This computer's runtime restarts while another machine's workspace is open.
 	requireText("Restart required")
-	if tester.HasText("Up to date") || tester.HasText("Repair Web Shell") {
+	if tester.HasText("v1.2.4 · Up to date") || tester.HasText("Repair Web Shell") {
 		t.Fatal("staged updates must not show conflicting actions")
 	}
-	clickAction("Restart local runtime to apply", "restart")
+	clickAction("Restart Orcad", "restart")
 	st.ActiveRemoteID = ""
 	tester.Frame()
 	saveSettingsSnapshot(t, "updates-helpers-pending", tester)
 
 	st.Helpers.Busy, st.Helpers.Operation = true, "restart"
 	tester.Frame()
-	requireDisabled("Restarting local runtime…")
+	requireDisabled("Restarting…")
 
 	st.Helpers.Busy = false
-	if tester.HasText("Force restart local runtime") {
+	if tester.HasText("Force restart…") {
 		t.Fatal("force restart must only be offered after a guarded restart fails")
 	}
-	st.Helpers.Error = "Orcad refused the update restart: orca rpc error [update_busy]"
+	st.Helpers.Error = "Orcad did not stop"
+	st.Helpers.RestartFailed = true
 	tester.Frame()
-	clickAction("Force restart local runtime", "force-restart")
+	if tester.HasText("Force restart…") {
+		t.Fatal("force restart exposed without a verified process")
+	}
+	st.Helpers.CorePID, st.Helpers.ForceTargetPID = 1442, 1442
+	tester.Frame()
+	saveSettingsSnapshot(t, "updates-runtime-recovery", tester)
+	clickAction("Retry restart", "restart")
+	openForce := func() {
+		t.Helper()
+		before := len(actions)
+		if err := tester.Click("Force restart…"); err != nil || len(actions) != before || !tester.Focused("Cancel") {
+			t.Fatalf("force must require confirmation: %v, %v", err, tester.Texts())
+		}
+	}
+	openForce()
+	requireText("Force restart Orcad (PID 1442)?")
+	saveSettingsSnapshot(t, "updates-confirm", tester)
+	st.Helpers.ForceTargetPID = 1443
+	tester.Frame()
+	if _, confirm := tester.Find("Force restart"); confirm || tester.HasText("Cancel") {
+		t.Fatal("force confirmation survived a change of target")
+	}
+	openForce()
+	beforeCancel := len(actions)
+	if err := tester.Click("Cancel"); err != nil || len(actions) != beforeCancel || tester.HasText("Cancel") {
+		t.Fatalf("cancel should leave Orcad alone: %v, %v", err, actions)
+	}
+	openForce()
+	tester.Key(0, ui.KeyEscape)
+	if tester.HasText("Cancel") || len(actions) != beforeCancel {
+		t.Fatal("Escape must cancel without restarting")
+	}
+	openForce()
+	clickAction("Force restart", "force-restart")
 	st.Helpers.Busy, st.Helpers.Operation = true, "force-restart"
 	tester.Frame()
-	requireDisabled("Force restarting local runtime…")
+	requireDisabled("Force restarting…")
 
 	st.Helpers.Busy = false
+	st.Helpers.RestartRequired = false
+	st.Helpers.Error = "Runtime exit could not be confirmed"
+	tester.Frame()
+	requireText("Runtime update failed")
+	openForce()
+	clickAction("Force restart", "force-restart")
+	st.Helpers.RestartRequired = true
 	st.Helpers.Error = "Could not verify terminal sessions"
 	st.CanRestartHelpers = false
 	tester.Frame()
 	requireText(st.Helpers.Error, "Restart local Orcad manually to apply the update.")
-	if tester.HasText("Restart local runtime to apply") {
+	if tester.HasText("Retry restart") || tester.HasText("Force restart…") {
 		t.Fatal("unmanaged restart must not be offered")
 	}
-	st.Helpers.RestartRequired, st.Helpers.Error = false, ""
+	st.Helpers.RestartRequired, st.Helpers.Error, st.Helpers.RestartFailed = false, "", false
+	st.Helpers.ForceTargetPID = 0
 	tester.Frame()
-	requireText("Up to date")
+	requireText("v1.2.4 · Up to date")
 	if tester.HasText("Repair Web Shell") {
 		t.Fatal("repair should not compete with the normal update action")
 	}
-	if err := tester.Click("Show Web Shell details"); err != nil {
+	if err := tester.Click("Version details"); err != nil {
 		t.Fatal(err)
 	}
 	clickAction("Repair Web Shell", "install")
@@ -371,7 +421,7 @@ func TestRuntimeHelpersSettingsWhenDisconnected(t *testing.T) {
 	st.Helpers.Managed = false
 	tester.Frame()
 	requireText("Managed externally")
-	if tester.HasText("Repair Web Shell") || tester.HasText("Check for Web Shell updates") {
+	if tester.HasText("Repair Web Shell") || tester.HasText("Check Web Shell") {
 		t.Fatal("local helper controls must not be offered in unmanaged settings")
 	}
 }
@@ -503,7 +553,7 @@ func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
 	if err := tester.Click("Connection method: Orca link"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("SSH configuration"); err != nil {
+	if err := tester.Click("SSH configuration"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Type("buildbox")
@@ -516,7 +566,7 @@ func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
 	if err := tester.Click("Network address: Automatic"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("LAN"); err != nil {
+	if err := tester.Click("LAN"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tester.Click("Copy link"); err != nil || copiedReach != "lan" {
@@ -619,6 +669,95 @@ func TestSettingsSearchOpensRelevantPageWithoutChangingSettings(t *testing.T) {
 	}
 }
 
+func TestUpdatesLocalActionsFitAndReflectLiveState(t *testing.T) {
+	s := NewState()
+	s.ActiveTab, s.CanRestartHelpers = TabUpdates, true
+	s.Helpers = HelperStatus{
+		Managed: true, DesktopVersion: "0.16.0", CoreVersion: "7e2bd309",
+		Installed: "1.2.3", Available: "1.2.3",
+	}
+	var copied, action string
+	cb := Callbacks{
+		OnCheckAppUpdates: func() { action = "desktop" },
+		OnRestartApp:      func() { action = "relaunch" },
+		OnHelperAction:    func(a string) { action = a },
+		OnCopyText:        func(_, text string) { copied = text },
+	}
+	rt := state.RuntimeStatus{PID: 9342, Connected: true}
+	p := theme.Dark
+	render := func(c *ui.Context) {
+		c.SetTheme(p.UITheme())
+		Render(c, s, rt, p, cb)
+	}
+	tester := ui.NewTester(render, 700, 450)
+	tester.Frame()
+	for _, label := range []string{"Check for updates…", "Check Web Shell", "Version details", "Copy version info"} {
+		b, ok := tester.Find(label)
+		if !ok || b.X < 190 || b.X+b.W > 700 || b.Y+b.H > 450 {
+			t.Fatalf("%q off screen at minimum window size: %v", label, b)
+		}
+	}
+	saveSettingsSnapshot(t, "updates-min", tester)
+	check, _ := tester.Find("Check for updates…")
+	tester.Move(check.X+check.W/2, check.Y+check.H/2)
+	tester.Advance(time.Second)
+	saveSettingsSnapshot(t, "updates-hover", tester)
+	if err := tester.Click("Copy version info"); err != nil || !strings.Contains(copied, "PID 9342") || !strings.Contains(copied, "1.2.3") {
+		t.Fatalf("copied incomplete local diagnostics: %q (%v)", copied, err)
+	}
+	s.Helpers.RestartRequired, s.Helpers.BusyRefused, s.Helpers.ForceTargetPID = true, true, 9342
+	tester.Frame()
+	if !tester.HasText("Waiting for a safe restart") || tester.HasText("Runtime update failed") || !tester.HasText("Force restart…") {
+		t.Fatalf("busy runtime should show deferred work and recovery: %v", tester.Texts())
+	}
+	saveSettingsSnapshot(t, "updates-deferred", tester)
+	s.Helpers.Busy, s.Helpers.Operation = true, "auto-restart"
+	tester.Frame()
+	if !tester.HasText("Restarting…") || tester.HasText("Force restart…") {
+		t.Fatalf("automatic retry competing with force: %v", tester.Texts())
+	}
+	s.Helpers = HelperStatus{Managed: true, DesktopVersion: "0.16.0", CoreVersion: "7e2bd309", Installed: "1.2.3", Available: "1.2.4"}
+	s.DesktopRelease = "0.16.1"
+	p = theme.Light
+	tablet := ui.NewTester(render, 768, 1024)
+	tablet.Frame()
+	saveSettingsSnapshot(t, "updates-768", tablet)
+	if err := tablet.Click("Version details"); err != nil || tablet.HasText("Repair Web Shell") {
+		t.Fatalf("update should take precedence over repair: %v, %v", err, tablet.Texts())
+	}
+	s.Helpers.Busy, s.Helpers.Operation = true, "download"
+	tablet.Frame()
+	if !tablet.HasText("Downloading…") || tablet.HasText("Update Web Shell") || action != "" {
+		t.Fatalf("active download: %q, %v", action, tablet.Texts())
+	}
+	s.Helpers.Busy, s.Helpers.Error = false, "Could not download the release. Check your connection."
+	tablet.Frame()
+	if !tablet.HasText(s.Helpers.Error) || !tablet.HasText("Update Web Shell") {
+		t.Fatalf("download error has no recovery: %v", tablet.Texts())
+	}
+	saveSettingsSnapshot(t, "updates-error", tablet)
+	p = theme.Dark
+	s.Helpers.Error, s.Helpers.Available, s.DesktopReady = "", s.Helpers.Installed, true
+	wide := ui.NewTester(render, 1440, 900)
+	wide.Frame()
+	saveSettingsSnapshot(t, "updates-1440", wide)
+	if err := wide.Click("Restart GOrca"); err != nil || action != "relaunch" {
+		t.Fatalf("installed application should relaunch: %v, %q", err, action)
+	}
+	// A 375px content column is narrower than the native minimum window.
+	narrow := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(p.UITheme())
+		ui.Column(c).Fill().Gap(theme.Space5).Background(p.BgPanel).Children(func() {
+			updatesPage(c, s, rt, p, cb)
+		})
+	}, 375, 812)
+	narrow.Frame()
+	saveSettingsSnapshot(t, "updates-375", narrow)
+	if err := narrow.Click("Repair Web Shell"); err != nil || action != "install" {
+		t.Fatalf("repair unreachable in a narrow column: %v, %v", err, narrow.Texts())
+	}
+}
+
 func TestUpdatesKeepsDesktopAndHelperActionsSeparate(t *testing.T) {
 	s := NewState()
 	var checks int
@@ -631,7 +770,7 @@ func TestUpdatesKeepsDesktopAndHelperActionsSeparate(t *testing.T) {
 	if !tester.HasText("GOrca desktop") || !tester.HasText("Orca Web Shell") {
 		t.Fatalf("Updates must show both components: %v", tester.Texts())
 	}
-	if err := tester.Click("Check for desktop updates…"); err != nil || checks != 1 {
+	if err := tester.Click("Check for updates…"); err != nil || checks != 1 {
 		t.Fatalf("manual desktop update check: calls=%d, err=%v", checks, err)
 	}
 }
@@ -701,7 +840,7 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 		t.Fatalf("expected Dismiss to clear RemoteShareError: err=%v errStr=%q", err, s.RemoteShareError)
 	}
 
-	// Verify responsive layout at minimum Settings window width (700x560) with Custom address open.
+	// Verify responsive layout at narrow Settings page width (700x560) with Custom address open.
 	s.RemoteReach = "custom"
 	s.RemoteAddress = "mac-studio.team.ts.net"
 	rt.BindMode = string(orcad.BindModeAuto)
@@ -746,5 +885,32 @@ func TestMachinesRenameShowsCustomNameAndSavedName(t *testing.T) {
 	}
 	if !tester.HasText("Build box") || !tester.HasText("Orca link · studio.ts.net:6768 · Saved as Studio") {
 		t.Fatalf("row must show the new name and keep the saved one visible: %v", tester.Texts())
+	}
+}
+
+func TestSettingsEscapeDismissesSelectBeforeLeaving(t *testing.T) {
+	s := NewState()
+	s.ActiveTab = TabHosts
+	s.BeginAddMachine()
+	backed := false
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Dark, Callbacks{
+			OnBack: func() { backed = true }, OnAddRemoteLink: func(string) {}, OnAddSSH: func(orcarpc.SSHTarget) {},
+		})
+	}, 820, 720)
+	tt.Frame()
+	if err := tt.Click("Connection method: Orca link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tt.Find("SSH configuration"); !ok {
+		t.Fatal("select did not open")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if _, ok := tt.Find("SSH configuration"); backed || ok {
+		t.Fatalf("first Escape must only close select, back=%v", backed)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if !backed {
+		t.Fatal("second Escape did not leave Settings")
 	}
 }

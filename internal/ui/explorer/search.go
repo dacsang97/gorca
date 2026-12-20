@@ -109,6 +109,9 @@ func (s *SearchState) CompleteContent(request SearchRequest, matches []orcarpc.S
 type SearchCallbacks struct {
 	Palette          theme.Palette
 	WorktreeID       string
+	CanToggleScope   bool
+	ScopeIsActive    bool
+	OnToggleScope    func()
 	OnSearchPaths    func(SearchRequest)
 	OnSearchContent  func(SearchRequest)
 	OnOpenFileAtLine func(relPath string, line, col int)
@@ -125,11 +128,15 @@ func RenderQuickOpenModal(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 		Height:   400,
 		NoFooter: true,
 	}, func() {
-		inp := uikit.Input(c, &s.QuickOpenQuery, p, uikit.InputProps{
-			Prefix:      icons.Search,
-			Placeholder: "Type a file path…",
-			Label:       "Quick open file query",
-			Clearable:   true,
+		var inp ui.Element
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			inp = uikit.Input(c, &s.QuickOpenQuery, p, uikit.InputProps{
+				Prefix:      icons.Search,
+				Placeholder: "Type a file path…",
+				Label:       "Quick open file query",
+				Clearable:   true,
+			}).Grow(1).MinWidth(0)
+			renderScopeToggle(c, p, cb)
 		})
 		query := strings.TrimSpace(s.QuickOpenQuery)
 		s.paths.update(cb.WorktreeID, query, cb.OnSearchPaths)
@@ -165,7 +172,7 @@ func RenderQuickOpenModal(c *ui.Context, s *SearchState, cb SearchCallbacks) {
 			}
 			row.Children(func() {
 				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Image(c, icons.FileSVG(base, p.IsDark)).Size(15, 15).Shrink(0)
+					ui.Icon(c, icons.FileSVG(base, p.IsDark)).TextColor(p.TextMuted).Size(15, 15).Shrink(0)
 					ui.Text(c, base).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine()
 					if dir != "" {
 						ui.Text(c, dir).FontSize(theme.FontXS + 0.5).TextColor(p.TextMuted).
@@ -193,7 +200,8 @@ func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks)
 				Placeholder: "Search workspace files…",
 				Label:       "Search in workspace",
 				Clearable:   true,
-			})
+			}).Grow(1).MinWidth(0)
+			renderScopeToggle(c, p, cb)
 		})
 		theme.HDivider(c, p.BorderSubtle)
 
@@ -227,7 +235,7 @@ func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks)
 				row.Children(func() {
 					ui.Column(c).FillWidth().Gap(3).Children(func() {
 						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-							ui.Image(c, icons.FileSVG(m.Path, p.IsDark)).Size(13, 13).Shrink(0)
+							ui.Icon(c, icons.FileSVG(m.Path, p.IsDark)).TextColor(p.TextMuted).Size(13, 13).Shrink(0)
 							ui.Text(c, m.Path).FontSize(theme.FontXS + 0.5).FontWeight(theme.WeightSemibold).
 								TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 							uikit.Tag(c, fmt.Sprintf(":%d", m.Line), p, uikit.TagProps{
@@ -247,4 +255,19 @@ func RenderContentSearchPanel(c *ui.Context, s *SearchState, cb SearchCallbacks)
 			})
 		}).Fill()
 	})
+}
+
+func renderScopeToggle(c *ui.Context, p theme.Palette, cb SearchCallbacks) {
+	if !cb.CanToggleScope || cb.OnToggleScope == nil {
+		return
+	}
+	label, tooltip := "Active", "Search the active workspace"
+	if cb.ScopeIsActive {
+		label, tooltip = "Parent", "Search the parent workspace"
+	}
+	if uikit.Button(c, label, p, uikit.ButtonProps{
+		Variant: uikit.BtnGhost, Size: theme.SizeSM, Tooltip: tooltip,
+	}).Clicked() {
+		cb.OnToggleScope()
+	}
 }

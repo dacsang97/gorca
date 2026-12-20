@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,13 +18,32 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/sidebar"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
+	"github.com/egoist/mygo"
 )
 
 func sidebarProject(r orcarpc.RepoInfo) state.Project {
-	return state.Project{ID: r.ID, Name: r.Label(), Kind: r.Kind, Path: r.Path, HostKind: r.DerivedHostKind(), HostLabel: r.HostLabel, BadgeColor: r.BadgeColor}
+	kind := r.Kind
+	if kind == "" {
+		kind = "git"
+	}
+	return state.Project{Hidden: r.HiddenAt != nil, ID: r.ID, ProjectGroupID: r.ProjectGroupID, ProjectGroupOrder: r.ProjectGroupOrder, Name: r.Label(), Kind: kind, Path: r.Path, HostKind: r.DerivedHostKind(), HostLabel: r.HostLabel, BadgeColor: r.BadgeColor}
 }
 
 func sidebarSpace(w orcarpc.WorktreeInfo, repoName string) state.Worktree {
+	return catalogSpace(w, repoName, nil)
+}
+
+func catalogSpace(w orcarpc.WorktreeInfo, repoName string, cl *orcarpc.Client) state.Worktree {
+	other := false
+	if origin := w.CreatorProvenance; origin != nil && (origin.Kind == "host" || origin.Kind == "paired-device" && origin.DeviceID != "") {
+		other = origin.Kind != "host"
+		if cl != nil && origin.DeviceID == cl.DeviceID && origin.Kind == "paired-device" {
+			other = false
+		}
+		if cl != nil && cl.Local == nil {
+			other = cl.DeviceID != "" && (origin.Kind != "paired-device" || origin.DeviceID != cl.DeviceID)
+		}
+	}
 	if w.RepoName != "" {
 		repoName = w.RepoName
 	}
@@ -30,19 +51,23 @@ func sidebarSpace(w orcarpc.WorktreeInfo, repoName string) state.Worktree {
 		ID: w.ID, RepoID: w.RepoID, RepoName: repoName, Name: w.Label(), Path: w.Path,
 		Branch: cleanBranchRef(w.Branch), HostKind: w.DerivedHostKind(), ParentWorktreeID: w.ParentWorktreeID,
 		IsMain: w.IsMainWorktree, Archived: w.ArchivedFlag(),
-		CreatedByAutomation: w.CreatedByAutomation, AutomationID: w.AutomationID, IsPinned: w.IsPinned,
+		Detached: cleanBranchRef(w.Branch) == "" && strings.TrimSpace(w.Head) != "", Sleeping: w.Sleeping, OtherClient: other,
+		Comment: w.Comment, PRState: w.PRState, Active: w.Active, LastActivityAt: w.LastActivityAt, WorkspaceStatus: w.WorkspaceStatus,
+		CreatedByCLI:        w.CLIProvenance != nil && w.CLIProvenance.Kind == "created-by-cli",
+		CreatedByAutomation: w.CreatedByAutomation || w.AutomationProvenance != nil && w.AutomationProvenance.Kind == "created-by-automation", AutomationID: w.AutomationID, IsPinned: w.IsPinned,
 	}
 }
 
 // ReadMachineCatalog intentionally never fetches tabs, attaches terminals or restores port forwards.
-func ReadMachineCatalog(ctx context.Context, cl *orcarpc.Client, machineID string) (sidebar.MachineCatalog, error) {
+// Publish usable spaces immediately; worktree.ps can be expensive on busy hosts.
+func ReadMachineCatalog(ctx context.Context, cl *orcarpc.Client, machineID string, publish func(sidebar.MachineCatalog)) error {
 	repos, err := cl.RepoList(ctx)
 	if err != nil {
-		return sidebar.MachineCatalog{}, err
+		return err
 	}
 	spaces, err := cl.WorktreeList(ctx)
 	if err != nil {
-		return sidebar.MachineCatalog{}, err
+		return err
 	}
 	result := sidebar.MachineCatalog{Projects: make([]state.Project, 0, len(repos)), Spaces: make([]state.Worktree, 0, len(spaces))}
 	names := make(map[string]string, len(repos))
@@ -51,20 +76,47 @@ func ReadMachineCatalog(ctx context.Context, cl *orcarpc.Client, machineID strin
 		names[repo.ID] = repo.Label()
 	}
 	for _, space := range spaces {
-		result.Spaces = append(result.Spaces, sidebarSpace(space, names[space.RepoID]))
+		row := catalogSpace(space, names[space.RepoID], cl)
+		row.Active = false
+		result.Spaces = append(result.Spaces, row)
 	}
-	// An agent query failure must not hide reachable projects.
-	if agents, err := readMachineAgents(ctx, cl, machineID); err == nil {
+	publish(result)
+	// A failed agent query leaves the previous agent list intact. A successful
+	// empty list, in contrast, must clear agents that have since stopped.
+	if agents, activity, err := readMachineAgents(ctx, cl, machineID); err == nil {
+		result.Spaces = slices.Clone(result.Spaces)
+		for i := range result.Spaces {
+			if a, ok := activity[result.Spaces[i].ID]; ok {
+				result.Spaces[i].ApplyActivity(a)
+			}
+		}
 		result.Agents = state.BuildAgentTree(agents)
+		publish(result)
 	}
-	return result, nil
+	return nil
 }
 
-func readMachineAgents(ctx context.Context, cl *orcarpc.Client, machineID string) ([]state.AgentItem, error) {
-	procs, err := cl.WorktreePS(ctx, "")
+func readMachineAgents(ctx context.Context, cl *orcarpc.Client, machineID string) ([]state.AgentItem, map[string]state.WorkspaceActivity, error) {
+	summaries, err := cl.WorktreePSSummaries(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	activity := make(map[string]state.WorkspaceActivity, len(summaries))
+	for _, wt := range summaries {
+		a := state.WorkspaceActivity{Sleeping: !wt.HasHostSidebarActivity && wt.LiveTerminalCount == 0 && !wt.HasAttachedPty && len(wt.Agents) == 0, Status: wt.WorkspaceStatus, Unread: wt.Unread}
+		if wt.LinkedPR != nil {
+			a.PRState = wt.LinkedPR.State
+		}
+		if wt.LastOutputAt != nil {
+			a.LastOutputAt = *wt.LastOutputAt
+		}
+		for _, agent := range wt.Agents {
+			a.Urgency = state.MaxUrgency(a.Urgency, state.ParseUrgency(agent.State))
+			a.LastOutputAt = max(a.LastOutputAt, agent.UpdatedAt)
+		}
+		activity[wt.WorktreeID] = a
+	}
+	procs := orcarpc.WorkspaceProcesses(summaries, "")
 	agents := make([]state.AgentItem, 0, len(procs))
 	for _, pr := range procs {
 		ts := pr.UpdatedAt
@@ -87,11 +139,11 @@ func readMachineAgents(ctx context.Context, cl *orcarpc.Client, machineID string
 		agents = append(agents, state.AgentItem{
 			ID: pr.ID, MachineID: machineID, Name: name, Provider: pr.Agent, Role: pr.Role,
 			WorktreeID: pr.WorktreeID, WorktreeName: pr.WorktreeName, HostKind: pr.HostKind,
-			TerminalHandle: pr.TerminalHandle, SessionID: pr.SessionID, ParentID: pr.ParentID,
+			TerminalHandle: pr.TerminalHandle, SessionID: pr.SessionID, ChatTabID: pr.ChatTabID, ParentID: pr.ParentID,
 			Status: pr.Status, Summary: pr.Summary, Urgency: state.ParseUrgency(pr.Status), UpdatedAt: updatedAt, StateSince: stateSince,
 		})
 	}
-	return agents, nil
+	return agents, activity, nil
 }
 
 func (a *App) machineCatalogsForSidebar(snap state.Snapshot) []sidebar.MachineCatalog {
@@ -149,16 +201,22 @@ func (a *App) machineCatalogsForSidebar(snap state.Snapshot) []sidebar.MachineCa
 }
 
 func (a *App) WatchMachineCatalogs(ctx context.Context) {
+	// A successful connection wakes us on its first active catalog. With no
+	// connection, let the user reach a saved machine even if local boot failed.
+	if a.Client() == nil {
+		a.requestMachineCatalogRefresh()
+	}
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	for {
-		a.refreshMachineCatalogs(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		case <-a.machineRefresh:
 		}
+		a.refreshMachineCatalogs(ctx)
+		a.discoverProjectRepos(ctx)
 	}
 }
 
@@ -216,33 +274,7 @@ func (a *App) refreshMachineCatalogs(ctx context.Context) {
 				if skip {
 					continue
 				}
-				probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				catalog, err := a.LoadMachineCatalog(probeCtx, id)
-				cancel()
-				if ctx.Err() != nil {
-					return
-				}
-				persistedTitles := a.loadPersistedMachineTabTitles(id)
-				a.mu.Lock()
-				if persistedTitles != nil {
-					if a.inactiveTabTitles == nil {
-						a.inactiveTabTitles = make(map[string]map[string]string)
-					}
-					a.inactiveTabTitles[id] = persistedTitles
-				}
-				m := a.machineCatalogs[id]
-				if err == nil {
-					m.Projects, m.Spaces, m.Status = catalog.Projects, catalog.Spaces, ""
-					if catalog.Agents != nil {
-						stampAgentTreeTitles(catalog.Agents, persistedTitles)
-						m.Agents = catalog.Agents
-					}
-				} else {
-					m.Status = "Offline"
-				}
-				a.machineCatalogs[id] = m
-				a.mu.Unlock()
-				a.InvalidateViews()
+				a.probeMachine(ctx, id)
 			}
 		})
 	}
@@ -257,6 +289,46 @@ func (a *App) refreshMachineCatalogs(ctx context.Context) {
 	}
 	close(jobs)
 	workers.Wait()
+}
+
+func (a *App) probeMachine(ctx context.Context, id string) {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	publish := func(catalog sidebar.MachineCatalog) {
+		if ctx.Err() != nil {
+			return
+		}
+		var titles map[string]string
+		if len(catalog.Agents) != 0 {
+			titles = a.loadPersistedMachineTabTitles(id)
+			stampAgentTreeTitles(catalog.Agents, titles)
+		}
+		a.mu.Lock()
+		m, ok := a.machineCatalogs[id]
+		if !ok || (a.client != nil && id == a.activeMachineID) {
+			a.mu.Unlock()
+			return
+		}
+		m.Status = catalog.Status
+		if m.Status == "" {
+			m.Projects, m.Spaces = catalog.Projects, catalog.Spaces
+			if catalog.Agents != nil {
+				m.Agents = catalog.Agents
+			}
+			if titles != nil {
+				if a.inactiveTabTitles == nil {
+					a.inactiveTabTitles = make(map[string]map[string]string)
+				}
+				a.inactiveTabTitles[id] = titles
+			}
+		}
+		a.machineCatalogs[id] = m
+		a.mu.Unlock()
+		a.InvalidateViews()
+	}
+	if err := a.LoadMachineCatalog(probeCtx, id, publish); err != nil {
+		publish(sidebar.MachineCatalog{Status: "Offline"})
+	}
 }
 
 func (a *App) machineProbeStatus(id string) string {
@@ -495,6 +567,7 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 		a.Explorer.ResetForWorktree("", "", "")
 		a.setGitWorktree("")
 		a.Sidebar.CloseNewSpace()
+		a.projectDialog = nil
 		a.AddPathModalOpen = false
 		a.AddPathInput = ""
 		a.Store.Enqueue(state.Event{Kind: state.EventProjectsReplaced, Projects: seed.Projects})
@@ -504,6 +577,11 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 		a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet})
 		a.Store.Enqueue(state.Event{Kind: state.EventAgentsReplaced, Agents: flattenAgentTree(seed.Agents), Cached: true})
 	}
+	// Seed the selection before the first worktree event. Otherwise the
+	// store selects row one while the saved terminal is still reconnecting.
+	if oldClient == nil && target == nil && request.Agent == nil && a.Layout.ActiveWorkspaceID != "" {
+		a.Store.Enqueue(state.Event{Kind: state.EventActiveWorktreeSet, WorktreeID: a.Layout.ActiveWorkspaceID})
+	}
 	a.replaceClient(c)
 	if target != nil {
 		a.activateWorktreeTarget(sidebarSpace(*target, ""), request.Agent, true)
@@ -511,7 +589,7 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 		a.openAgentContent(request.Agent)
 	}
 	if request.Project != nil {
-		a.Sidebar.OpenNewSpace(*request.Project)
+		a.openWorkspaceForm(*request.Project)
 	}
 	a.Store.Drain()
 	if request.After != nil {
@@ -519,7 +597,7 @@ func (a *App) SetMachineClient(c *orcarpc.Client, request MachineActivation, tar
 	}
 	// The outgoing live catalog was captured above. Probing all inactive
 	// machines after every click would immediately reconnect to that host.
-	if !known || oldClient == nil {
+	if !known && oldClient != nil {
 		a.requestMachineCatalogRefresh()
 	}
 	a.InvalidateViews()
@@ -544,9 +622,37 @@ func (a *App) openMachineProject(id string, project state.Project) {
 	a.mu.RUnlock()
 	if active {
 		a.cancelMachineSwitch()
-		a.Sidebar.OpenNewSpace(project)
+		a.openWorkspaceForm(project)
 	} else if a.OnActivateMachine != nil {
 		a.OnActivateMachine(MachineActivation{MachineID: id, Project: &project})
+	}
+}
+
+func (a *App) openWorkspaceForm(project state.Project) {
+	a.Sidebar.OpenNewSpace(project)
+	cl := a.Client()
+	if project.Kind != "git" || cl == nil {
+		return
+	}
+	for _, wt := range a.Store.Snapshot().Worktrees {
+		if wt.RepoID != project.ID || !wt.IsMain {
+			continue
+		}
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			branches, err := cl.GitLocalBranches(ctx, wt.ID)
+			if err != nil {
+				return
+			}
+			mygo.RunOnMain(func() {
+				if a.Client() == cl {
+					a.Sidebar.SetBaseBranches(project.ID, branches)
+					a.InvalidateViews()
+				}
+			})
+		}()
+		break
 	}
 }
 
@@ -584,7 +690,7 @@ func (a *App) selectAgentTabLocked(ag *state.AgentItem) splittree.Tab {
 	if ag.TerminalHandle != "" {
 		tab.Kind, tab.TerminalHandle, tab.Urgency = splittree.TabTerminal, ag.TerminalHandle, ag.RolledUrgency
 	} else {
-		tab.Kind, tab.SessionID = splittree.TabChat, ag.SessionID
+		tab.Kind, tab.SessionID, tab.RemoteTabID = splittree.TabChat, ag.SessionID, ag.ChatTabID
 		if tab.Title == "" {
 			tab.Title = "Chat (" + ag.Provider + ")"
 		}
@@ -600,6 +706,9 @@ func (a *App) selectAgentTabLocked(ag *state.AgentItem) splittree.Tab {
 		selected := &pane.Tabs[pane.ActiveTab]
 		if selected.WorktreeID == "" {
 			selected.WorktreeID = tab.WorktreeID
+		}
+		if tab.Kind == splittree.TabChat && tab.RemoteTabID != "" {
+			selected.RemoteTabID = tab.RemoteTabID
 		}
 		tab = *selected
 	}

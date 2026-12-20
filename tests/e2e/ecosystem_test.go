@@ -254,7 +254,7 @@ func TestEcosystemCompatibilitySuite(t *testing.T) {
 	t.Logf("worktree.set diffComments persisted cleanly!")
 
 	// 5. Run profile-scoped pure-Go `orca` CLI `status` and `worktree list` against the exact same orcad
-	orcaCLI := filepath.Join(filepath.Dir(orcadBin), "orca")
+	orcaCLI := filepath.Join(filepath.Dir(orcadBin), "gorca")
 	if _, err := os.Stat(orcaCLI + ".exe"); err == nil {
 		orcaCLI += ".exe"
 	}

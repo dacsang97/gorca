@@ -10,7 +10,21 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-const settingsColumnWidth = 680
+const (
+	settingsColumnWidth  = 784
+	settingsHeaderHeight = 48
+)
+
+// ResetNavigation dismisses transient confirmations when the page is left.
+// Keep the selected category and drafts for the next visit.
+func (s *State) ResetNavigation() {
+	s.search = ""
+	s.ConfirmForcePID = 0
+	s.ConfirmTailnetSignOut = false
+	s.removeRemoteID, s.removeSSHID, s.revokeInboundID = "", "", ""
+	s.machineRename.Open = false
+	s.focusMachineInput = false
+}
 
 type page struct {
 	title, description, topics string
@@ -25,8 +39,9 @@ var pages = [...]page{
 	TabRuntime:      {"Runtime", "Check the Orca connection and configure networking.", "server process diagnostics profile path tailscale tailnet network lan loopback bind listening hostname permissions accessibility screen recording tcc macos privacy", icons.Server},
 	TabProfiles:     {"Profiles", "Switch GOrca profiles or preview an import from Orca.", "account workspace credentials migration re-import", icons.Layers},
 	TabDeveloper:    {"Developer", "Debugging tools for GOrca and the coding agents that fix it.", "developer mode debug debugging gorca-debug skill orca debug logs log agent claude codex remote paired", icons.Hammer},
-	TabUpdates:      {"Updates", "Manage the GOrca desktop app, Orcad core, and Orca Web Shell.", "check for updates upgrade release version app software orca web shell runtime helpers install download repair restart", icons.Refresh},
-	TabExperimental: {"Experimental", "Opt in to features that are still being tested.", "osc 7577 program resume terminal recovery restart pi", icons.Sparkles},
+	TabUpdates:      {"Updates", "Updates on this computer keep your terminal sessions open.", "check for updates upgrade release version app desktop software orcad core orca web shell runtime helpers install download repair restart", icons.Refresh},
+	TabExperimental: {"Experimental", "Opt in to features that are still being tested.", "bots chat threads sidebar history osc 7577 program resume terminal recovery restart pi", icons.Sparkles},
+	TabAgents:       {"Agents", "Choose how agents open, and see which agent CLIs this computer has.", "agent cli detect detected installed install available refresh path default open as chat terminal surface claude code codex antigravity agy pi omp oh my pi opencode gemini copilot cursor aider amp docs", icons.Bot},
 }
 
 var navGroups = [...]struct {
@@ -35,32 +50,55 @@ var navGroups = [...]struct {
 }{
 	{"Connections", []Tab{TabRuntime, TabHosts}},
 	{"Workspace", []Tab{TabAppearance, TabKeybindings}},
-	{"Setup", []Tab{TabIntegrations, TabProfiles, TabUpdates, TabExperimental}},
+	{"Setup", []Tab{TabAgents, TabIntegrations, TabProfiles, TabUpdates, TabExperimental}},
 	{"Advanced", []Tab{TabDeveloper}},
 }
 
 // Render draws the grouped Settings sidebar and scrollable page body.
 func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb Callbacks) {
 	titleBarH := c.TitleBar().Height
+	width, _ := c.Size()
+	navWidth := min(float32(256), max(float32(190), width/4))
+	if cb.OnBack != nil && s.ConfirmForcePID == 0 {
+		c.OnWindowShortcut(0, ui.KeyEscape, func() {
+			if s.search != "" {
+				s.search = ""
+				c.Invalidate()
+				return
+			}
+			cb.OnBack()
+		})
+	}
 	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
-		nav := ui.Column(c).Width(190).Shrink(0).FillHeight()
-		if !c.Vibrancy() {
-			nav.Background(p.BgChrome)
-		}
+		nav := ui.Column(c).Width(navWidth).Shrink(0).FillHeight().Background(p.BgSidebar)
 		nav.Children(func() {
 			ui.Box(c).Height(max(titleBarH, theme.Space3)).FillWidth().Shrink(0).DragWindow()
-			settingsNav(c, s, rt, p)
+			settingsNav(c, s, rt, p, cb.OnBack)
 		})
 		theme.VDivider(c, p.Border)
 		ui.Column(c).Grow(1).MinWidth(0).FillHeight().Background(p.BgPanel).Children(func() {
-			if titleBarH > 0 {
-				ui.Box(c).Height(max(titleBarH-theme.Space4, theme.Space4)).FillWidth().Shrink(0).DragWindow()
-			}
 			pg := pages[s.ActiveTab]
+			if cb.OnBack != nil {
+				ui.Box(c).Height(max(titleBarH, theme.Space3)).FillWidth().Shrink(0).DragWindow()
+				ui.Row(c).FillWidth().Height(settingsHeaderHeight).Shrink(0).PaddingX(theme.Space4).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
+					ui.Text(c, "Settings").FontSize(theme.FontBase).TextColor(p.TextMuted)
+					ui.Icon(c, icons.ChevronRight).Size(14, 14).TextColor(p.TextMuted)
+					ui.Text(c, pg.title).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).SingleLine()
+					ui.Box(c).Grow(1).FillHeight().DragWindow()
+					if uikit.ActionIcon(c, icons.Close, p, uikit.ActionIconProps{Title: "Close settings"}).Clicked() {
+						cb.OnBack()
+					}
+				})
+			}
+			if s.ActiveTab != TabUpdates {
+				s.ConfirmForcePID = 0
+			}
 			ui.Scroll(c.Key(pg.title)).Grow(1).MinHeight(0).FillWidth().Children(func() {
-				ui.Column(c).FillWidth().MaxWidth(settingsColumnWidth).Padding(theme.Space5, theme.Space6, theme.Space7, theme.Space6).Gap(theme.Space5).Children(func() {
+				ui.Column(c).FillWidth().MaxWidth(settingsColumnWidth).AlignSelf(ui.Center).Padding(theme.Space6, theme.Space6, theme.Space7, theme.Space6).Gap(theme.Space5).Children(func() {
 					ui.Column(c).FillWidth().Gap(theme.Space1).Children(func() {
-						ui.Text(c, pg.title).FontSize(theme.FontXL).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+						if cb.OnBack == nil {
+							ui.Text(c, pg.title).FontSize(theme.FontXL).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+						}
 						ui.Text(c, pg.description).FontSize(theme.FontBase).TextColor(p.TextSecondary).Wrap()
 					})
 					if rt.SafeStorageWarn {
@@ -71,6 +109,8 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 					switch s.ActiveTab {
 					case TabAppearance:
 						appearancePage(c, s, p, cb.OnChangeTheme, cb.OnChangeFontSize, cb.OnChangeShowAppRail)
+					case TabAgents:
+						agentsPage(c, s, rt, p, cb)
 					case TabIntegrations:
 						integrationsPage(c, s, rt, p, cb)
 					case TabHosts:
@@ -87,7 +127,15 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 					case TabDeveloper:
 						developerPage(c, s, rt, p, cb)
 					case TabExperimental:
-						experimentalPage(c, s, rt, p)
+						experimentalPage(c, s, rt, p, cb.OnChangeExperimentalThreads)
+						uikit.SectionGroup(c, "Bots", "", p, func() {
+							uikit.SettingRow(c, "Bots", "Create local assistants with their own chats, memory and automations. Open them from the left app rail.", nil, p, func() {
+								enabled := cb.BotsEnabled
+								if uikit.Switch(c.Key("bots-enabled"), &enabled, p, uikit.SwitchProps{Label: "Enable Bots", ShowState: true, Disabled: cb.BotsSaving || cb.OnChangeBots == nil || !rt.Connected}) && cb.OnChangeBots != nil {
+									cb.OnChangeBots(enabled)
+								}
+							})
+						})
 					}
 				})
 			})
@@ -95,13 +143,22 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 	})
 }
 
-func settingsNav(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette) {
+func settingsNav(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, onBack func()) {
 	ui.Column(c).Fill().MinHeight(0).Padding(theme.Space2, theme.Space3).Gap(theme.Space3).Children(func() {
-		ui.Text(c, "Settings").FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+		if onBack != nil {
+			if uikit.Button(c, "Back to app", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Icon: icons.ArrowLeft, AlignStart: true, Block: true}).Clicked() {
+				onBack()
+			}
+		} else {
+			ui.Text(c, "Settings").FontSize(theme.FontLG).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+		}
 		search := uikit.Input(c.Key("settings-search"), &s.search, p, uikit.InputProps{
-			Label: "Search Settings", Placeholder: "Search Settings", Prefix: icons.Search, Clearable: true,
+			Variant: uikit.FieldSidebarSearch,
+			Label:   "Search Settings", Placeholder: "Search Settings", Prefix: icons.Search,
+			Clearable: true, ClearLabel: "Clear search",
+			AutoFocus: onBack != nil && !s.focusMachineInput && !s.focusHelperAction,
 		})
-		if search.Shortcut(0, ui.KeyEscape) && s.search != "" {
+		if onBack == nil && search.Shortcut(0, ui.KeyEscape) && s.search != "" {
 			s.search = ""
 		}
 		words := strings.Fields(strings.ToLower(s.search))
@@ -165,23 +222,30 @@ func matchesPage(pg page, words []string) bool {
 
 func settingsNavItem(c *ui.Context, pg page, active bool, tab Tab, rt state.RuntimeStatus, s *State, p theme.Palette) ui.Element {
 	helpers := s.Helpers
-	button := ui.ButtonBase(c.Key(pg.title)).FillWidth().Height(theme.ControlMD).PaddingX(theme.Space2).Gap(theme.Space2).
+	button := ui.ButtonBase(c.Key(pg.title)).FillWidth().Height(theme.Space7).PaddingX(theme.Space3).Gap(theme.Space2).
 		Justify(ui.Start).AlignItems(ui.Center).Radius(theme.RadiusMD).
 		Label(pg.title).Selected(active).Cursor(ui.CursorPointer)
 	iconColor, textColor := p.TextMuted, p.TextSecondary
 	if active {
-		button.Background(p.AccentSoft)
-		iconColor, textColor = p.Accent, p.TextPrimary
+		button.Background(p.BgSidebarActive)
+		iconColor, textColor = p.SecondaryText, p.SecondaryText
 	}
 	if button.Focused() {
-		button.Border(1, p.Accent)
+		button.Border(1, p.BorderFocus)
 	} else if !active && button.Hovered() {
-		button.Background(p.BgHover)
+		button.Background(p.BgSidebarActive.Alpha(.7))
+		iconColor, textColor = p.TextPrimary, p.TextPrimary
 	}
 	button.Children(func() {
 		ui.Icon(c, pg.icon).Size(15, 15).Shrink(0).TextColor(iconColor)
 		ui.Text(c, pg.title).Grow(1).MinWidth(0).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(textColor).SingleLine()
 		switch {
+		case tab == TabUpdates && (helpers.RestartFailed || helpers.Error != ""):
+			button.Description("Local update needs attention")
+			ui.Box(c).Size(theme.Space2, theme.Space2).Radius(theme.RadiusPill).Shrink(0).Background(p.Danger)
+		case tab == TabUpdates && s.DesktopRelease != "":
+			button.Description("Desktop update available")
+			ui.Box(c).Size(theme.Space2, theme.Space2).Radius(theme.RadiusPill).Shrink(0).Background(p.Accent)
 		case tab == TabUpdates && helpers.RestartRequired:
 			button.Description("Local runtime restart required")
 			ui.Box(c).Size(7, 7).Radius(theme.RadiusPill).Shrink(0).Background(p.Accent)

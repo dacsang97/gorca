@@ -184,7 +184,7 @@ done
 	r.call(t, "bots.chat.open", map[string]any{"botId": made.Bot["id"]}, &opened)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := r.cl.AgentSessionSend(ctx, opened.SessionID, 1, "go", nil); err != nil {
+	if _, err := r.cl.AgentSessionSend(ctx, opened.SessionID, 1, "msg_go", "go", nil); err != nil {
 		t.Fatalf("send: %v", err)
 	}
 	args := waitFile(t, out+".args")
@@ -224,8 +224,8 @@ done
 	if approval["title"] != "Approve tool: bash" {
 		t.Fatalf("the approval does not name the tool: %v", approval)
 	}
-	if opts, _ := approval["options"].([]any); len(opts) != 3 {
-		t.Fatalf("options: %v", approval["options"])
+	if opts, _ := approval["choices"].([]any); len(opts) != 3 {
+		t.Fatalf("options: %v", approval["choices"])
 	}
 	if _, err := os.Stat(out + ".resp"); err == nil {
 		t.Fatal("the tool was answered before its owner did")

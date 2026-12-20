@@ -120,9 +120,13 @@ func TestWorkspaceSleepWakeNative(t *testing.T) {
 		"afterLeafId": source.LeafID, "splitDirection": "horizontal",
 	}, nil)
 	before := listTabs()
-	if len(before.Tabs) != paneCount || before.TabGroupLayout == nil || len(before.TabGroups) != len(outer.TabGroups) ||
-		before.Tabs[0].ParentLayout == nil || before.Tabs[0].ParentLayout.Root.Direction != "horizontal" {
-		t.Fatalf("missing inner and outer split layouts: %+v", before)
+	if len(before.Tabs) != paneCount || before.TabGroupLayout == nil || len(before.TabGroups) != len(outer.TabGroups) {
+		t.Fatalf("inner split changed the outer layout: %+v", before)
+	}
+	// The RPC names the pane arrangement; the saved tree names its divider.
+	layout := before.Tabs[0].ParentLayout
+	if layout == nil || layout.Root == nil || layout.Root.Type != "split" || layout.Root.Direction != "vertical" {
+		t.Fatalf("horizontal split must have a vertical divider: %+v", layout)
 	}
 	listTerms := func(selector string) []orcarpc.TerminalInfo {
 		var out struct{ Terminals []orcarpc.TerminalInfo }

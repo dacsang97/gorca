@@ -26,31 +26,34 @@ const (
 	TabItems
 	TabApprovals
 	TabSettings
+	TabSchedules
 )
 
-var TabNames = []string{"Chat", "Items", "Approvals", "Settings"}
+var TabNames = []string{"Chat", "Items", "Approvals", "Settings", "Automations"}
 
 type Bot struct {
-	ID             string
-	Name           string
-	Agent          string
-	ChatSessionID  string
-	PermissionMode string
-	Paused         bool
-	FirstRun       bool
-	Notifications  map[string]bool
-	TidyUpOn       bool
-	LookAroundOn   bool
-	LookAroundAt   string
-	HostMcp        bool
-	ItemsStale     string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
-	WorkspaceID    string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
+	Avatar            string
+	Status, Specialty string
+	ID                string
+	Name              string
+	Agent             string
+	ChatSessionID     string
+	PermissionMode    string
+	Paused            bool
+	FirstRun          bool
+	Notifications     map[string]bool
+	TidyUpOn          bool
+	LookAroundOn      bool
+	LookAroundAt      string
+	HostMcp           bool
+	ItemsStale        string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
+	WorkspaceID       string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
 }
 
 // BotFromRecord reads one bots.list record.
 func BotFromRecord(r map[string]any) Bot {
 	str := func(k string) string { v, _ := r[k].(string); return v }
-	b := Bot{ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
+	b := Bot{Avatar: str("avatar"), Status: str("status"), Specialty: str("specialty"), ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
 	if fw := str("folderWorkspaceId"); fw != "" {
 		b.WorkspaceID = fw
 		if !strings.HasPrefix(fw, "folder:") {
@@ -131,13 +134,19 @@ type Listener struct {
 
 // Automation is one of the bot's automations, as its precheck card shows it.
 type Automation struct {
-	ID       string
-	Name     string
-	Precheck string
+	Enabled   bool
+	NextRunAt int64
+	ID        string
+	Name      string
+	Precheck  string
 }
 
 // Detail is what the selected bot's page shows, loaded from orcad.
 type Detail struct {
+	Memory      []MemoryRow
+	Chats       []Chat
+	Suggestions []Suggestion
+	Work        []Work
 	Items       []Item
 	Tools       []Tool
 	HostMcpNote string
@@ -147,6 +156,7 @@ type Detail struct {
 }
 
 type State struct {
+	LocalState
 	Bots        []Bot
 	SelectedID  string
 	Tab         int
@@ -169,7 +179,7 @@ type State struct {
 }
 
 func NewState() *State {
-	return &State{IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
+	return &State{LocalState: LocalState{Drafts: map[string]string{}}, IsDesktop: true, KeysShownAt: map[string]time.Time{}, Details: map[string]*Detail{}, Busy: map[string]bool{}, Revealed: map[string]string{}, NewKeys: map[string]string{}, PrecheckDrafts: map[string]string{}}
 }
 
 func (s *State) Selected() *Bot {
@@ -193,6 +203,7 @@ func (s *State) SetBots(list []Bot) {
 	sort.SliceStable(list, func(i, j int) bool { return strings.ToLower(list[i].Name) < strings.ToLower(list[j].Name) })
 	s.Bots = list
 	if s.Selected() == nil {
+		s.ChatID, s.Editing, s.Confirm = "", "", ""
 		s.SelectedID = ""
 		if len(list) > 0 {
 			s.SelectedID = list[0].ID
@@ -288,6 +299,8 @@ func (s *State) Apply(r Refresh) bool {
 			*d = *old
 		}
 		if nd := r.Details[b.ID]; nd != nil {
+			d.Memory = nd.Memory
+			d.Chats, d.Suggestions, d.Work = nd.Chats, nd.Suggestions, nd.Work
 			d.Items, d.Tools, d.HostMcpNote, d.Hooks = nd.Items, nd.Tools, nd.HostMcpNote, nd.Hooks
 		}
 		if r.Automations != nil {

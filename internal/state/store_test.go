@@ -236,3 +236,22 @@ func TestStoreTracksUnreadDoneWithoutReshuffling(t *testing.T) {
 		t.Fatalf("working agent should clear unread, got %+v", snap.Agents[0])
 	}
 }
+
+func TestSelectionFollowsVisibleWorkspaces(t *testing.T) {
+	store := NewStore(nil)
+	rows := []Worktree{{ID: "archived", Archived: true}, {ID: "main"}, {ID: "feature", Active: true}}
+	replace := func(want string) {
+		t.Helper()
+		store.Enqueue(Event{Kind: EventWorktreesReplaced, Worktrees: rows})
+		if got := store.Drain().ActiveWorktreeID; got != want {
+			t.Fatalf("active = %q, want %q", got, want)
+		}
+	}
+	replace("feature")
+	store.Enqueue(Event{Kind: EventActiveWorktreeSet, WorktreeID: "main"})
+	replace("main")
+	rows[1].Archived = true
+	replace("feature")
+	rows = rows[:2]
+	replace("")
+}

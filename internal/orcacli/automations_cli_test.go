@@ -42,8 +42,21 @@ func TestAutomationsRejectBlankWorkspaceRepoAndTimezone(t *testing.T) {
 
 func TestAutomationsCLIOverlayAndFlagTranslation(t *testing.T) {
 	specs := effectiveCommandSpecs()
-	if len(specs) != len(getCommandSpecs()) {
-		t.Fatalf("effectiveCommandSpecs length = %d, want %d", len(specs), len(getCommandSpecs()))
+	expected := make(map[string]bool)
+	for _, catalog := range [][]CommandSpec{getCommandSpecs(), referenceSpecDelta} {
+		for _, spec := range catalog {
+			expected[strings.Join(spec.Path, " ")] = true
+		}
+	}
+	for _, spec := range specs {
+		key := strings.Join(spec.Path, " ")
+		if !expected[key] {
+			t.Fatalf("unexpected or duplicate command %q", key)
+		}
+		delete(expected, key)
+	}
+	if len(expected) > 0 {
+		t.Fatalf("missing commands: %v", expected)
 	}
 
 	// 1. Boolean flags (`--reuse-session`, `--disabled`) BEFORE positional `<id>` must NOT swallow `<id>`!

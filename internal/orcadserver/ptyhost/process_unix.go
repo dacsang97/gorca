@@ -11,7 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"syscall"
+
+	"github.com/dacsang97/gorca/internal/orcad"
 )
+
+func probeWorkerPID(pid int, _ int64) (bool, bool) {
+	return orcad.ProbeProcessAlive(pid)
+}
 
 func detachProcess(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

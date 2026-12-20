@@ -26,7 +26,7 @@ var (
 )
 
 // effectiveCommandSpecs applies runtime overlays (BooleanFlags, aliases, and GOrca guardrail flags)
-// to the SHA-256-locked `getCommandSpecs()` catalog while keeping the exact 454-spec count intact.
+// to the pinned catalog. Keep older commands working when replacing the reference checkout.
 var effectiveCommandSpecs = sync.OnceValue(func() []CommandSpec {
 	base := getCommandSpecs()
 	out := make([]CommandSpec, len(base))
@@ -50,6 +50,25 @@ var effectiveCommandSpecs = sync.OnceValue(func() []CommandSpec {
 			cp.AllowedFlags = appendUniqueSortedStrings(cp.AllowedFlags, "import", "import-agent", "import-path")
 		}
 		out[i] = cp
+	}
+	for _, delta := range referenceSpecDelta {
+		i := slices.IndexFunc(out, func(s CommandSpec) bool { return slices.Equal(s.Path, delta.Path) })
+		if i < 0 {
+			out = append(out, delta)
+			continue
+		}
+		spec := &out[i]
+		spec.AllowedFlags = appendUniqueSortedStrings(spec.AllowedFlags, delta.AllowedFlags...)
+		spec.BooleanFlags = appendUniqueStrings(spec.BooleanFlags, delta.BooleanFlags...)
+		spec.ValueFlags = appendUniqueStrings(spec.ValueFlags, delta.ValueFlags...)
+		spec.RepeatableFlags = appendUniqueStrings(spec.RepeatableFlags, delta.RepeatableFlags...)
+		spec.PositionalArgs = appendUniqueStrings(spec.PositionalArgs, delta.PositionalArgs...)
+		spec.Destructive = spec.Destructive || delta.Destructive
+		spec.BrowserPageTarget = spec.BrowserPageTarget || delta.BrowserPageTarget
+		spec.VariadicPositional = spec.VariadicPositional || delta.VariadicPositional
+		for _, alias := range delta.Aliases {
+			spec.Aliases = appendAliasIfMissing(spec.Aliases, alias)
+		}
 	}
 	return out
 })
