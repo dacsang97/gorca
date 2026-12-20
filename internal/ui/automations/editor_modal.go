@@ -379,10 +379,7 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 						options = append(options, uikit.Option[string]{Value: pr.ID, Label: pr.Name})
 					}
 				}
-				if uikit.Select(c.Key("ed-repo"), &d.RepoID, repoLbl, options, p, uikit.SelectProps{Size: theme.SizeSM, Block: true}).Changed() {
-					d.HooksLoadedFor = ""
-					d.HooksInfo = nil
-				}
+				uikit.Select(c.Key("ed-repo"), &d.RepoID, repoLbl, options, p, uikit.SelectProps{Size: theme.SizeSM, Block: true})
 			})
 			ui.Row(c).FillWidth().Gap(8).Children(func() {
 				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
@@ -574,6 +571,49 @@ func renderEditorSettingsSidebar(c *ui.Context, d *EditorDraft, activeMach Machi
 				}
 			})
 		})
+	}
+}
+
+func (d *EditorDraft) setupInspectionError() string {
+	if d.HooksErr != "" {
+		return d.HooksErr
+	}
+	info := d.HooksInfo
+	if info == nil || (info.SetupTrustHash != "" && strings.TrimSpace(info.TrustContent) == "") ||
+		(info.SetupTrustHash == "" && len(info.SetupCommands) != 0) {
+		return "Could not inspect setup commands."
+	}
+	return ""
+}
+
+func renderSetupApproval(c *ui.Context, d *EditorDraft, p theme.Palette) {
+	target := d.hookTarget()
+	if d.HooksLoadedFor != target || d.HooksLoading {
+		ui.Text(c, "Checking setup commands…").FontSize(theme.FontXS).TextColor(p.TextMuted)
+		return
+	}
+	if problem := d.setupInspectionError(); problem != "" {
+		ui.Text(c, problem).FontSize(theme.FontXS).TextColor(p.Danger).Wrap()
+		if uikit.Button(c.Key("ed-setup-retry"), "Retry setup check", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
+			d.HooksLoadedFor = ""
+		}
+		return
+	}
+	info := d.HooksInfo
+	if info.SetupTrustHash == "" {
+		ui.Text(c, "No setup commands in orca.yaml.").FontSize(theme.FontXS).TextColor(p.TextMuted)
+		return
+	}
+
+	approval := setupApproval{target: target, hash: info.SetupTrustHash}
+	if d.setupApproval == approval {
+		ui.Text(c, "Current setup commands approved.").FontSize(theme.FontXS).TextColor(p.Success)
+		return
+	}
+	ui.Text(c, "Review the commands before allowing this automation to run them.").FontSize(theme.FontXS).TextColor(p.TextSecondary).Wrap()
+	ui.Text(c, info.TrustContent).FontSize(theme.FontXS).TextColor(p.TextPrimary).Wrap()
+	if uikit.Button(c.Key("ed-setup-approve"), "Approve setup commands", p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
+		d.setupApproval = approval
 	}
 }
 
