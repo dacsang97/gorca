@@ -67,7 +67,7 @@ func (a *App) botsCall(timeout time.Duration, method string, params any, out any
 
 // pollBotsMeta keeps the rail's Bots entry current (shown when bots are on; a dot when one needs
 // the owner), off the UI thread. On the Bots screen it reloads everything once a minute; off it,
-// only the bot list, and rarely: the dot then shows what was last loaded. A client with no local
+// only the sidebar list and its chats, and rarely: the dot then shows what was last loaded. A client with no local
 // connection has nothing to poll.
 func (a *App) pollBotsMeta(onScreen bool) {
 	m := &a.botsMeta
@@ -98,7 +98,7 @@ func (a *App) pollBotsMeta(onScreen bool) {
 // refreshBots reloads the bots and the bots' page data: every bot's, or only bot only's.
 func (a *App) refreshBots(showLoading bool, only string) { a.reloadBots(showLoading, only, true) }
 
-// refreshBotsList reloads the bot list alone.
+// refreshBotsList reloads sidebar rows without opening settings, memory or tools.
 func (a *App) refreshBotsList() { a.reloadBots(false, "", false) }
 
 func (a *App) reloadBots(showLoading bool, only string, pages bool) {
@@ -137,8 +137,13 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		}
 	}
 	r := bots.Refresh{Seq: seq, IsDesktop: list.IsDesktop == nil || *list.IsDesktop}
+	var sidebarIDs []string
 	for _, rec := range list.Bots {
-		r.Bots = append(r.Bots, bots.BotFromRecord(rec))
+		b := bots.BotFromRecord(rec)
+		r.Bots = append(r.Bots, b)
+		if !pages && list.BotsEnabled && b.Status != "imported" && b.Status != "home_missing" {
+			sidebarIDs = append(sidebarIDs, b.ID)
+		}
 	}
 	if pages && list.BotsEnabled && len(r.Bots) > 0 {
 		r.Details = map[string]*bots.Detail{}
@@ -163,6 +168,26 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		a.Bots.Apply(r)
 		a.InvalidateViews()
 	})
+	// Publish the bot list first so a slow chat read never holds up the sidebar.
+	for _, id := range sidebarIDs {
+		if a.botsMeta.seq.Load() != seq {
+			break
+		}
+		if chats, err := a.botChats(id); err == nil {
+			a.postUI(func() {
+				if d := a.Bots.Details[id]; d != nil && a.Bots.Applied == seq {
+					d.Chats = chats
+					a.InvalidateViews()
+				}
+			})
+		}
+	}
+}
+
+func (a *App) botChats(id string) ([]bots.Chat, error) {
+	var out struct{ Chats []bots.Chat }
+	err := a.botsCall(botsCallTimeout, "bots.chats", map[string]any{"botId": id}, &out)
+	return out.Chats, err
 }
 
 // loadBotPage reads what one bot's page holds that is its own.
@@ -173,10 +198,7 @@ func (a *App) loadBotPage(b bots.Bot) *bots.Detail {
 	if a.botsCall(botsCallTimeout, "bots.memory.history", target, &history) == nil {
 		d.Memory = history.Rows
 	}
-	var chats struct{ Chats []bots.Chat }
-	if a.botsCall(botsCallTimeout, "bots.chats", target, &chats) == nil {
-		d.Chats = chats.Chats
-	}
+	d.Chats, _ = a.botChats(b.ID)
 	var activity struct {
 		UpNext struct{ Items []bots.Suggestion }
 	}
@@ -307,6 +329,21 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		RailVisible:  railVisible,
 		OnRefresh:    func() { go a.refreshBots(true, "") },
 		OnBack:       func() { a.SetActiveSection(apprail.SectionWorkspaces) },
+		LiveChat: func(ch bots.Chat) bots.Chat {
+			if sess := a.chatSession(ch.ID); sess != nil {
+				if ask, at, working, ok := sess.SidebarActivity(); ok {
+					ch.Status = "idle"
+					if working {
+						ch.Status = "running"
+					}
+					if ask != "" {
+						ch.LastAsk = ask
+					}
+					ch.UpdatedAt = max(ch.UpdatedAt, at)
+				}
+			}
+			return ch
+		},
 		OnSelect: func(id string) {
 			a.Bots.ClearKeys()
 			a.Bots.OpenFailure = ""

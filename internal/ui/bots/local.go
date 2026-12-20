@@ -12,6 +12,7 @@ import (
 
 type Chat struct {
 	ID, Title, Agent, Status, LastAsk string
+	UpdatedAt                         int64
 	Home, Closed                      bool
 }
 type Source struct {
@@ -47,6 +48,7 @@ type MemoryRow struct {
 	Change   struct{ Added, Removed []struct{ Line string } }
 }
 type LocalState struct {
+	Collapsed, ShowOlder            map[string]bool
 	Folded, SearchOpen              bool
 	NewBot                          *NewBotDraft
 	EditGroup                       Group
@@ -130,47 +132,6 @@ func renderGroupForm(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 			}
 		})
 	})
-}
-
-func renderChats(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbacks) {
-	d := s.Detail(b.ID)
-	if action(c, "new-chat-"+b.ID, "+ New chat", p, s.Busy["new-chat"]) && cb.OnNewChat != nil {
-		cb.OnNewChat(b)
-	}
-	for _, chat := range d.Chats {
-		if chat.Closed {
-			continue
-		}
-		label := chat.Title
-		if chat.Home {
-			label = "Home chat"
-		} else if label == "" || label == b.Name {
-			label = strings.Join(strings.Fields(chat.LastAsk), " ")
-		}
-		if label == "" {
-			label = "New chat"
-		}
-		selected := s.Tab == TabChat && s.GroupID == "" && (s.ChatID == chat.ID || s.ChatID == "" && chat.Home)
-		row := ui.ButtonBase(c.Key("chat-"+chat.ID)).FillWidth().Padding(6, 10).Radius(theme.RadiusSM).Label(label).Cursor(ui.CursorPointer)
-		if selected {
-			row.Background(p.BgActive)
-		} else if row.Hovered() {
-			row.Background(p.FillTertiary)
-		}
-		row.Children(func() {
-			ui.Text(c, label).FontSize(theme.FontSM).TextColor(p.TextSecondary).SingleLine().MinWidth(0).Ellipsis("…")
-		})
-		if row.Clicked() {
-			s.ClearKeys()
-			s.GroupID = ""
-			s.Editing = ""
-			s.Tab = TabChat
-			s.ChatID = chat.ID
-			if chat.Home {
-				s.ChatID = "" // Follow the current home session across resets.
-			}
-		}
-	}
 }
 
 func renderRoom(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {

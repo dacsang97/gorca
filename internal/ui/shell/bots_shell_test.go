@@ -74,7 +74,7 @@ func TestBotsAreaShowsWhatABotNeeds(t *testing.T) {
 			}
 		}
 	}
-	has("Bots", "Alpha", "Beta", "claude", "codex · paused", "Items (1)", "Approvals (1)")
+	has("Bots", "Alpha", "Beta", "Claude Code", "Codex · Paused", "Collapse Alpha", "New chat with Beta", "Items (1)", "Approvals (1)")
 	snapshot(t, tester, "bots-chat")
 
 	for _, step := range []struct {

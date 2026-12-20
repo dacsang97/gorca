@@ -817,3 +817,22 @@ func (s *SessionState) pick(key, value string, cb Callbacks) {
 		cb.OnSetOption(s.SessionID, key, value)
 	}
 }
+
+// SidebarActivity reads the latest user prompt and turn state from the live stream.
+func (s *SessionState) SidebarActivity() (ask string, at int64, working, live bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.link != linkLive || s.journal.Ended {
+		return "", 0, false, false
+	}
+	rows := s.journal.Rows()
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		at = max(at, row.ObservedAt)
+		if row.Body.Role == "user" && row.ParentItemID == "" {
+			ask = messageLine(&row.Body)
+			break
+		}
+	}
+	return ask, at, s.journal.Working, true
+}

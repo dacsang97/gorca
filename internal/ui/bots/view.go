@@ -25,6 +25,7 @@ type Callbacks struct {
 	OnRescan                   func()
 	OnRefresh                  func()
 	OnSelect                   func(botID string)
+	LiveChat                   func(Chat) Chat
 	OnTab                      func(tab int)
 	// RenderChat draws the bot's Home Chat (the shell's chat pane), opening it when needed.
 	RenderChat func(c *ui.Context, bot Bot)
@@ -142,93 +143,6 @@ func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 		}
 		if uikit.Button(c.Key("bots-refresh"), "Refresh", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Loading: s.Loading}).Clicked() && cb.OnRefresh != nil {
 			cb.OnRefresh()
-		}
-	})
-}
-
-func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active bool) {
-	ui.Column(c).FillWidth().Padding(8).Gap(2).Children(func() {
-		if !cb.Embedded || s.SearchOpen {
-			uikit.Input(c.Key("bot-search"), &s.Search, p, uikit.InputProps{Label: "Search bots and chats", Placeholder: "Search bots and chats", Clearable: true, Variant: uikit.FieldSidebarSearch})
-		}
-		query := strings.ToLower(strings.TrimSpace(s.Search))
-		matches := 0
-		for _, g := range s.Groups {
-			if !strings.Contains(strings.ToLower(g.Name), query) {
-				continue
-			}
-			matches++
-			if action(c, "room-"+g.ID, g.Name+" · Group", p, false) && cb.OnRoom != nil {
-				s.Page = ""
-				cb.OnRoom(g.ID, "", 0)
-				if cb.OnOpen != nil {
-					cb.OnOpen()
-				}
-			}
-		}
-		for _, b := range s.Bots {
-			match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty), query)
-			if !match {
-				for _, ch := range s.Detail(b.ID).Chats {
-					if strings.Contains(strings.ToLower(ch.Title+" "+ch.LastAsk), query) {
-						match = true
-						break
-					}
-				}
-			}
-			if !match {
-				continue
-			}
-			matches++
-			b := b
-			row := ui.ButtonBase(c.Key("bot-row-"+b.ID)).FillWidth().Padding(8, 10).Radius(theme.RadiusSM).
-				Label(b.Name).Cursor(ui.CursorPointer)
-			if active && s.Page == "" && b.ID == s.SelectedID && s.GroupID == "" {
-				row.Background(p.BgActive)
-			} else if row.Hovered() {
-				row.Background(p.FillTertiary)
-			}
-			row.Children(func() {
-				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					bg := p.FillTertiary
-					if slices.Contains(botTints, b.AvatarColor) {
-						bg = theme.Mix(p.BgSidebar, ui.Hex(b.AvatarColor), .28)
-					}
-					ui.Row(c).Size(28, 28).Radius(theme.RadiusSM).Shrink(0).Background(bg).
-						Border(1, p.BorderSubtle).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						if pic := Picture(b.Avatar); pic != nil {
-							ui.Image(c, pic).Size(26, 26)
-						} else {
-							icons.RenderAgentWithOpacity(c, b.Agent, 15, p.TextSecondary, 1)
-						}
-					})
-					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-						ui.Text(c, b.Name).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).
-							SingleLine().MinWidth(0).Ellipsis("…")
-						sub := b.Agent
-						if b.Paused {
-							sub += " · paused"
-						}
-						ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
-					})
-					if n := s.NeedsYou(b.ID) + s.PendingTools(b.ID); n > 0 {
-						uikit.Tag(c, fmt.Sprint(n), p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true, Tabular: true})
-					}
-				})
-			})
-			if row.Clicked() && cb.OnSelect != nil {
-				s.Page = ""
-				cb.OnSelect(b.ID)
-				if cb.OnOpen != nil {
-					cb.OnOpen()
-				}
-			}
-			if active && s.Page == "" && b.ID == s.SelectedID && s.GroupID == "" && b.Status != "imported" {
-				renderChats(c, s, b, p, cb)
-			}
-		}
-		if matches == 0 {
-			ui.Text(c, "No matches").FontSize(theme.FontSM).TextColor(p.TextMuted)
 		}
 	})
 }

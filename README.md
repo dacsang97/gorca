@@ -104,7 +104,7 @@ Paste a screenshot or copied files, or drop files onto a terminal pane, to inser
 
 Select **Bot templates** beside Bots, or **Template** before typing in New bot. Search the 24 templates or filter by category. Choose **Use template** to customize the identity, skills and schedules. Schedules start paused. Resume them individually under **Automations**. The first message is a draft for you to review. Templates use local files and information you supply.
 
-Bot and group home folders stay under **Bots** while Bots is enabled. Opening another chat reuses the same home folder.
+Bot and group home folders stay under **Bots** while Bots is enabled. Opening another chat reuses the same home folder. Use the chevron beside each bot to show or hide its chats while browsing Projects. Idle chats older than a day appear under **Show older**. Home chat and the active chat stay visible. Search Bots to reveal matching chats without changing which bots stay expanded.
 
 **Oh My Pi** bot chats use `omp acp`. The standard chat picker lets you switch between Claude Code, Codex and Oh My Pi for the current conversation. Select a model or leave **Default** to use the agent’s configuration. New OMP chats remember your last OMP model choice for that bot. If its provider is offline, stop the turn, choose a reachable model and send again. Changing a bot’s model leaves the system-wide OMP configuration alone.
 
