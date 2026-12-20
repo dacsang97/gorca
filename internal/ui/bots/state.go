@@ -25,29 +25,30 @@ const (
 	TabChat = iota
 	TabItems
 	TabApprovals
-	TabSettings
 	TabSchedules
 )
 
-var TabNames = []string{"Chat", "Items", "Approvals", "Settings", "Automations"}
+var TabNames = []string{"Chat", "Items", "Approvals", "Automations"}
 
 type Bot struct {
-	Avatar, AvatarColor string
-	Status, Specialty   string
-	ID                  string
-	Name                string
-	Agent               string
-	ChatSessionID       string
-	PermissionMode      string
-	Paused              bool
-	FirstRun            bool
-	Notifications       map[string]bool
-	TidyUpOn            bool
-	LookAroundOn        bool
-	LookAroundAt        string
-	HostMcp             bool
-	ItemsStale          string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
-	WorkspaceID         string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
+	Avatar, AvatarColor                  string
+	Status, Specialty                    string
+	ID                                   string
+	Name                                 string
+	Agent                                string
+	ChatSessionID                        string
+	PermissionMode                       string
+	Paused                               bool
+	FirstRun                             bool
+	Notifications                        map[string]bool
+	TidyUpOn                             bool
+	TidyEvery, TidyAt, Folder, LookFocus string
+	WeekdaysOnly                         bool
+	LookAroundOn                         bool
+	LookAroundAt                         string
+	HostMcp                              bool
+	ItemsStale                           string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
+	WorkspaceID                          string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
 }
 
 // BotFromRecord reads one bots.list record.
@@ -63,6 +64,9 @@ func BotFromRecord(r map[string]any) Bot {
 	b.Paused, _ = r["paused"].(bool)
 	b.FirstRun, _ = r["firstRun"].(bool)
 	b.HostMcp, _ = r["hostMcpServers"].(bool)
+	b.Folder = str("folder")
+	b.TidyUpOn, b.TidyEvery, b.TidyAt = true, "night", "03:00"
+	b.LookAroundAt, b.WeekdaysOnly = "every-4h", true
 	b.ItemsStale = "7"
 	switch v := r["itemsStale"].(type) {
 	case float64:
@@ -81,11 +85,25 @@ func BotFromRecord(r map[string]any) Bot {
 		}
 	}
 	if t, ok := r["tidyUp"].(map[string]any); ok {
-		b.TidyUpOn, _ = t["on"].(bool)
+		if on, ok := t["on"].(bool); ok {
+			b.TidyUpOn = on
+		}
+		if t["every"] == "week" {
+			b.TidyEvery = "week"
+		}
+		if at, _ := t["at"].(string); at != "" {
+			b.TidyAt = at
+		}
 	}
 	if l, ok := r["lookAround"].(map[string]any); ok {
 		b.LookAroundOn, _ = l["on"].(bool)
-		b.LookAroundAt, _ = l["every"].(string)
+		if at, _ := l["every"].(string); at != "" {
+			b.LookAroundAt = at
+		}
+		if w, ok := l["weekdaysOnly"].(bool); ok {
+			b.WeekdaysOnly = w
+		}
+		b.LookFocus, _ = l["focus"].(string)
 	}
 	return b
 }
@@ -172,8 +190,6 @@ type State struct {
 	IsDesktop   bool                 // orcad knows this GOrca as the owner's app (else: the phone does these)
 	Applied     uint64               // the newest refresh taken in, so an older one never overwrites it
 
-	NameDraft      string
-	NameDraftFor   string
 	ListenerDraft  string
 	PrecheckDrafts map[string]string // automation id -> command
 	Editing        string            // "SOUL.md" or "MEMORY.md" while its editor is open
@@ -209,9 +225,6 @@ func (s *State) SetBots(list []Bot) {
 		if len(list) > 0 {
 			s.SelectedID = list[0].ID
 		}
-	}
-	if b := s.Selected(); b != nil && s.NameDraftFor != b.ID {
-		s.NameDraft, s.NameDraftFor = b.Name, b.ID
 	}
 }
 

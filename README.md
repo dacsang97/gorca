@@ -112,6 +112,8 @@ Bot and group home folders stay under **Bots** while Bots is enabled. Opening an
 
 The center tab strip keeps **Home** open alongside chats and files. Drag the divider to resize the right sidebar or use **Toggle right sidebar** to hide it. **Home** on the right groups items by status, shows upcoming automations and opens bot settings from the gear. **Chats** searches chats and workers. **Files** browses the bot’s own folder and opens files in the center editor. The **+** on the tab strip opens a chat or takes you to all items, approvals and automations.
 
+Open the gear in the right **Home** panel to change the bot’s picture, name, agent, permissions and notifications. Select a row for details. Press Esc to go back one level. **Active** pauses or resumes the bot. For Claude Code bots, **Schedule** controls **Look around** and **Memory upkeep**. Switching upkeep off and on preserves its frequency and local time.
+
 Use **Home chat** for ongoing work, **New chat** for a separate conversation, or **New group** to talk to several bots. Select a bot to review items and approvals, manage its tools and memory, or run, pause and remove schedules under **Automations**. Removing a bot keeps its home folder. External connector setup and sharing are outside this local workflow.
 
 ### Resume terminal programs after a restart

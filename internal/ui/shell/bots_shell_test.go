@@ -88,7 +88,6 @@ func TestBotsAreaShowsWhatABotNeeds(t *testing.T) {
 	}{
 		{bots.TabItems, "bots-items", []string{"Ship 1.2", "needs you", "Retry or rewrite?", "Rewrite (recommended)", "Done means: 1.2 is on the store", "Watch the release checks"}},
 		{bots.TabApprovals, "bots-approvals", []string{"fetch", "uvx mcp-server-fetch · env: API_KEY", "Approve", "Prechecks", "Morning brief", "Show key", "New key", "Listener", "Look around"}},
-		{bots.TabSettings, "bots-settings", []string{"Name", "Agent", "Permission mode", "Paused", "When it could not finish", "Nightly tidy-up", "Open SOUL.md", "Open MEMORY.md", "Your own MCP servers"}},
 	} {
 		app.Bots.Tab = step.tab
 		tester.Frame()
@@ -396,8 +395,21 @@ func TestBotDetailPanelNavigation(t *testing.T) {
 	snapshot(t, tt, "panel-item")
 	click("Back to bot home")
 	click("Bot settings")
-	check("Bot name", "Permission mode", "Open MEMORY.md")
+	check("Settings", "Agent", "Permissions", "Computer", "Active", "Memory upkeep", "Soul", "Memory", "Tools", "Skills", "When it could not finish")
 	snapshot(t, tt, "panel-settings")
+	click("Permissions")
+	check("Ask first", "Accept edits", "Plan")
+	snapshot(t, tt, "panel-permissions")
+	click("Back to Settings")
+	click("Memory")
+	check("Open MEMORY.md")
+	click("Back to Settings")
+	click("Soul")
+	check("Open SOUL.md")
+	click("Back to Settings")
+	click("Tools")
+	check("Your own MCP servers")
+	click("Back to Settings")
 	click("Back to bot home")
 	click("Bot Chats")
 	check("Search chats and workers", "Check changelog")
@@ -429,7 +441,7 @@ func TestBotDetailPanelNavigation(t *testing.T) {
 	click("Bot settings")
 	click("Beta")
 	check("Codex · Paused", "Bot settings")
-	if tt.HasText("Bot name") {
+	if tt.HasText("Back to bot home") {
 		t.Fatal("settings from previous bot stayed open")
 	}
 }

@@ -79,22 +79,30 @@ func (d *NewBotDraft) request(existing []Bot) (NewBotRequest, string) {
 			}
 		}
 	}
-	switch {
-	case r.Name == "":
-		return r, "Give your bot a name."
-	case utf8.RuneCountInString(r.Name) > 64:
-		return r, "Use 64 characters or fewer for the name."
-	case strings.IndexFunc(r.Name, unicode.IsControl) >= 0:
-		return r, "Remove control characters from the name."
-	case utf8.RuneCountInString(r.Purpose) > 1000:
+	if problem := botNameError(r.Name, "", existing); problem != "" {
+		return r, problem
+	}
+	if utf8.RuneCountInString(r.Purpose) > 1000 {
 		return r, "Use 1,000 characters or fewer for the identity."
 	}
+	return r, ""
+}
+
+func botNameError(name, currentID string, existing []Bot) string {
+	switch {
+	case name == "":
+		return "Give your bot a name."
+	case utf8.RuneCountInString(name) > 64:
+		return "Use 64 characters or fewer for the name."
+	case strings.IndexFunc(name, unicode.IsControl) >= 0:
+		return "Remove control characters from the name."
+	}
 	for _, b := range existing {
-		if strings.EqualFold(b.Name, r.Name) {
-			return r, "A bot already uses this name."
+		if (currentID == "" || b.ID != currentID) && strings.EqualFold(b.Name, name) {
+			return "A bot already uses this name."
 		}
 	}
-	return r, ""
+	return ""
 }
 
 func RenderNewBot(c *ui.Context, s *State, cb Callbacks, available map[string]bool) {
@@ -278,7 +286,7 @@ func (d *NewBotDraft) fields(c *ui.Context, cb Callbacks, busy bool, tint ui.Col
 	}
 	ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Wrap().Children(func() {
 		ui.Text(c, "Permissions").FontSize(theme.FontBase).TextColor(p.TextPrimary).Grow(1)
-		uikit.Segmented(c.Key("new-mode"), &d.Mode, []string{"Ask first", "Accept edits", "Plan"}, p, uikit.SegmentedProps{Size: theme.SizeSM})
+		uikit.Segmented(c.Key("new-mode"), &d.Mode, modeNames, p, uikit.SegmentedProps{Size: theme.SizeSM})
 	})
 	return submit
 }

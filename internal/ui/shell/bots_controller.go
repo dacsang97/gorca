@@ -323,6 +323,7 @@ func (a *App) botsDo(what, bot, busyKey string, timeout time.Duration, method st
 
 func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks {
 	upd := func(b bots.Bot, updates map[string]any) {
+		a.Bots.ActionError = ""
 		a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.update", map[string]any{"botId": b.ID, "updates": updates}, nil)
 	}
 	return bots.Callbacks{
@@ -352,9 +353,6 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			a.Bots.OpenFailure = ""
 			a.Bots.GroupID, a.Bots.ChatID, a.Bots.Confirm, a.Bots.ActionError = "", "", "", ""
 			a.Bots.SelectedID, a.Bots.Editing, a.Bots.Tab = id, "", bots.TabChat
-			if b := a.Bots.Selected(); b != nil {
-				a.Bots.NameDraft, a.Bots.NameDraftFor = b.Name, b.ID
-			}
 			a.InvalidateViews()
 		},
 		OnTab: func(tab int) { a.Bots.ClearKeys(); a.Bots.Tab = tab; a.InvalidateViews() },
@@ -449,7 +447,44 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			n[key] = on
 			upd(b, map[string]any{"notifications": n})
 		},
-		OnTidyUp: func(b bots.Bot, on bool) { upd(b, map[string]any{"tidyUp": map[string]any{"on": on}}) },
+		OnTidyUp: func(b bots.Bot, on bool, every, at string) {
+			upd(b, map[string]any{"tidyUp": map[string]any{"on": on, "every": every, "at": at}})
+		},
+		OnLookOptions: func(b bots.Bot, updates map[string]any) { upd(b, map[string]any{"lookAround": updates}) },
+		OnUpkeepNow: func(b bots.Bot) {
+			a.Bots.Busy["upkeep"] = true
+			a.botsDo("Memory upkeep", b.ID, "upkeep", botsCallTimeout, "bots.tidyUp.now", map[string]any{"botId": b.ID}, func(out map[string]any) {
+				if refused, _ := out["refused"].(string); refused != "" {
+					a.PostToast("Memory upkeep: " + refused)
+				}
+			})
+		},
+		SettingsAgents: func() map[string]bool { return a.chatInventory(a.Client()).runnable },
+		FolderPath:     func(b bots.Bot) string { return a.Store.Snapshot().WorktreeByID[b.WorkspaceID].Path },
+		LoadSkills: func(b bots.Bot, finish func([]string, error)) {
+			cl := a.Client()
+			if cl == nil || cl.Local == nil || b.WorkspaceID == "" {
+				finish(nil, errBotsNotHere)
+				return
+			}
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), botsCallTimeout)
+				defer cancel()
+				entries, err := cl.FilesReadDir(ctx, b.WorkspaceID, "skills")
+				var names []string
+				for _, entry := range entries {
+					if entry.Directory() && !entry.IsSymlink && entry.Name != "." && entry.Name != ".." && !strings.ContainsAny(entry.Name, "/\\") {
+						names = append(names, entry.Name)
+					}
+				}
+				a.postUI(func() {
+					if cl == a.Client() {
+						finish(names, err)
+						a.InvalidateViews()
+					}
+				})
+			}()
+		},
 		OnHostMcp: func(b bots.Bot, on bool) {
 			a.botsDo("Saving "+b.Name, b.ID, "", botsCallTimeout, "bots.tools.setHostMcpServers", map[string]any{"botId": b.ID, "on": on}, nil)
 		},

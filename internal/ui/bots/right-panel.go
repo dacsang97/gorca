@@ -46,7 +46,6 @@ func renderRightPanel(c *ui.Context, s *State, b Bot, cb Callbacks) {
 				}
 			default:
 				if d.settings {
-					panelBack(c, d, "Bot settings", p)
 					renderSettings(c, s, b, p, cb)
 					return
 				}
@@ -121,7 +120,7 @@ func renderPanelHome(c *ui.Context, s *State, b Bot, cb Callbacks) {
 			}
 		})
 		if avatar.Clicked() {
-			d.settings = true
+			d.openPreferences(b, "Picture")
 		}
 		ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 			ui.Text(c, b.Name).FontSize(theme.FontMD).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Ellipsis("…")
@@ -142,7 +141,7 @@ func renderPanelHome(c *ui.Context, s *State, b Bot, cb Callbacks) {
 			d.needsOnly = !d.needsOnly
 		}
 		if panelIcon(c, "Bot settings", icons.Gear, p) {
-			d.settings = true
+			d.openPreferences(b, "")
 		}
 	})
 	ui.Scroll(c.Key("bot-activity")).Fill().Children(func() {
@@ -207,10 +206,10 @@ func renderPanelHome(c *ui.Context, s *State, b Bot, cb Callbacks) {
 					}
 				}
 			}
-			if b.LookAroundOn || len(data.Suggestions) > 0 {
+			if (b.Agent == "claude" && b.LookAroundOn) || len(data.Suggestions) > 0 {
 				theme.HDivider(c, p.BorderSubtle)
 				if !panelSection(c, d, "Up next", len(data.Suggestions), p, func() {
-					if cb.OnLookNow != nil && panelIcon(c, "Look around now", icons.Refresh, p) {
+					if b.Agent == "claude" && cb.OnLookNow != nil && panelIcon(c, "Look around now", icons.Refresh, p) {
 						cb.OnLookNow(b)
 					}
 				}) {

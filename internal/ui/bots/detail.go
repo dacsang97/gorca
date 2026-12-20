@@ -15,6 +15,7 @@ import (
 
 // DetailPanel belongs to Bots. Changing its split or tab leaves Projects alone.
 type DetailPanel struct {
+	prefs               botPreferences
 	Hidden              bool
 	split               float32
 	owner, search       string
