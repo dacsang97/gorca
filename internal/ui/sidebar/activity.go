@@ -21,6 +21,7 @@ type Preferences struct {
 	HideSleeping, IncludeSleepingMain, HideDefault, HideDetached   bool
 	UnreadOnly, HideChildren, HideSearch, ShowIdleAgents, Detailed bool
 	AgentSortMode, Status, ProjectSort                             string
+	ThreadsSelected                                                bool
 }
 
 type Scope struct {

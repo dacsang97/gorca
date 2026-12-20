@@ -47,14 +47,15 @@ type HelperStatus struct {
 }
 
 type State struct {
-	ActiveTab    Tab
-	search       string
-	ThemeMode    theme.Mode
-	FontSize     int
-	ShowAppRail  bool
-	SSHTargets   []orcarpc.SSHTarget
-	WSLDistros   []orcarpc.WSLDistro
-	SavedRemotes []orcarpc.SavedRemoteSummary
+	ActiveTab           Tab
+	search              string
+	ThemeMode           theme.Mode
+	FontSize            int
+	ShowAppRail         bool
+	ExperimentalThreads bool
+	SSHTargets          []orcarpc.SSHTarget
+	WSLDistros          []orcarpc.WSLDistro
+	SavedRemotes        []orcarpc.SavedRemoteSummary
 	// MachineNames holds the labels the user gave saved machines in GOrca,
 	// by machine ID.
 	MachineNames   map[string]string
@@ -135,28 +136,29 @@ func NewState() *State {
 }
 
 type Callbacks struct {
-	OnChangeTheme       func(mode theme.Mode)
-	OnChangeFontSize    func(size int)
-	OnChangeShowAppRail func(show bool)
-	OnAddSSH            func(target orcarpc.SSHTarget)
-	OnRemoveSSH         func(id string)
-	OnRetryMachine      func(id string)
-	MachineProbeStatus  func(id string) string
-	OnInboundAccess     func(revokeID string)
-	OnAddRemoteLink     func(link string)
-	OnRemoveRemote      func(id string)
-	OnRenameMachine     func(id, label string)
-	SharedRemoteCatalog bool
-	OnCopyRemoteLink    func(address, reach string, rotate bool)
-	OnOpenMobilePairing func()
-	OnChangeBindMode    func(mode orcad.BindMode)
-	OnDismissSafeStg    func()
-	Profiles            []orcarpc.ProfileSummaryItem
-	ActiveProfileID     string
-	OnSwitchProfile     func(id string)
-	OnImportProfile     func()
-	OnToggleHooks       func(enabled bool)
-	OnRefreshHooks      func()
+	OnChangeTheme               func(mode theme.Mode)
+	OnChangeFontSize            func(size int)
+	OnChangeShowAppRail         func(show bool)
+	OnChangeExperimentalThreads func(enabled bool)
+	OnAddSSH                    func(target orcarpc.SSHTarget)
+	OnRemoveSSH                 func(id string)
+	OnRetryMachine              func(id string)
+	MachineProbeStatus          func(id string) string
+	OnInboundAccess             func(revokeID string)
+	OnAddRemoteLink             func(link string)
+	OnRemoveRemote              func(id string)
+	OnRenameMachine             func(id, label string)
+	SharedRemoteCatalog         bool
+	OnCopyRemoteLink            func(address, reach string, rotate bool)
+	OnOpenMobilePairing         func()
+	OnChangeBindMode            func(mode orcad.BindMode)
+	OnDismissSafeStg            func()
+	Profiles                    []orcarpc.ProfileSummaryItem
+	ActiveProfileID             string
+	OnSwitchProfile             func(id string)
+	OnImportProfile             func()
+	OnToggleHooks               func(enabled bool)
+	OnRefreshHooks              func()
 	// OnRefreshAgents reads this computer's shell PATH and agent CLIs again.
 	OnRefreshAgents func()
 	// OnSetAgentSurfaces saves how new agents open on this computer.

@@ -813,18 +813,22 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 			listedSessions[it.SessionID] = true
 			// A saved tab names the agent the chat opened with; the chat
 			// may have switched since.
-			if rec := c.server.agentSessions.sessions[it.SessionID]; it.Type == "agent-session" && rec != nil && rec.Agent != "" {
-				items[i].Agent = rec.Agent
+			if rec := c.server.agentSessions.sessions[it.SessionID]; it.Type == "agent-session" && rec != nil {
+				if rec.Agent != "" {
+					items[i].Agent = rec.Agent
+				}
+				items[i].UpdatedAt = rec.UpdatedAt
 			}
 		}
 		for _, rec := range c.server.agentSessions.sessions {
-			if workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) && !listedSessions[rec.SessionID] {
+			if !rec.TabClosed && workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) && !listedSessions[rec.SessionID] {
 				items = append(items, orcarpc.SessionTabItem{
 					Type:      "agent-session",
 					ID:        rec.SessionID,
 					Title:     firstNonempty(rec.Title, "Chat"),
 					SessionID: rec.SessionID,
 					Agent:     firstNonempty(rec.Agent, "claude"),
+					UpdatedAt: rec.UpdatedAt,
 					IsActive:  activeTab == "" && len(items) == 0,
 				})
 			}
@@ -1855,9 +1859,13 @@ func (c catalog) mutateCloseTab(ctx context.Context, rawParams json.RawMessage) 
 		return nil, rpcError("invalid_argument", "worktree and a tab, leaf, or terminal ID are required")
 	}
 	wt := c.canonicalSavedWorktreeKey(selector)
-	applied, closeErr := c.retireSessionTab(ctx, store, wt, p)
+	var retiredChats []string
+	applied, closeErr := c.retireSessionTab(ctx, store, wt, p, &retiredChats)
 	if !applied {
 		return nil, closeErr
+	}
+	for _, id := range retiredChats {
+		c.server.agentSessions.stopRetiredChat(ctx, wt, id)
 	}
 	epoch := firstNonempty(p.PublicationEpoch, "saved")
 	snapVer := 1
@@ -1876,7 +1884,7 @@ func (c catalog) mutateCloseTab(ctx context.Context, rawParams json.RawMessage) 
 	}, nil
 }
 
-func (c catalog) retireSessionTab(ctx context.Context, store *profile.Store, wt string, p sessionTabCloseSelector) (bool, *orcarpc.RPCError) {
+func (c catalog) retireSessionTab(ctx context.Context, store *profile.Store, wt string, p sessionTabCloseSelector, retiredChats *[]string) (bool, *orcarpc.RPCError) {
 	if c.server != nil {
 		// Snapshot construction can materialize saved terminals. It must not
 		// race a close and respawn a row from pre-close saved state.
@@ -1932,14 +1940,12 @@ func (c catalog) retireSessionTab(ctx context.Context, store *profile.Store, wt 
 			closed = append(closed, rec)
 		}
 	}
-	if c.server != nil && c.server.agentSessions != nil {
-		c.server.agentSessions.mu.Lock()
-		for id := range savedIDs {
-			if rec, ok := c.server.agentSessions.sessions[id]; ok && workspace.WorktreeIDsEqual(rec.WorktreeID, wt) {
-				rec.WorktreeID = ""
-			}
+	if retiredChats != nil && c.server != nil && c.server.agentSessions != nil {
+		var err error
+		*retiredChats, err = c.server.agentSessions.retireTabChats(wt, savedIDs)
+		if err != nil && closeErr == nil {
+			closeErr = rpcError("runtime_error", "Could not save the closed chat: "+err.Error())
 		}
-		c.server.agentSessions.mu.Unlock()
 	}
 
 	if c.server != nil {

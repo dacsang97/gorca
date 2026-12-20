@@ -1454,6 +1454,9 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 		nowSessMS := time.Now().UnixMilli()
 		s.agentSessions.mu.Lock()
 		for _, rec := range s.agentSessions.sessions {
+			if rec.TabClosed {
+				continue
+			}
 			st := "idle"
 			switch rec.Status {
 			case "running", "working":
@@ -1480,6 +1483,7 @@ func (s *runtimeServer) buildWorktreePS(ctx context.Context, filterWT string) ma
 					State:               st,
 					AgentType:           rec.Agent,
 					ConversationName:    convName,
+					StateStartedAt:      rec.UpdatedAt,
 					UpdatedAt:           updAt,
 					StructuredHostOwned: true,
 				},

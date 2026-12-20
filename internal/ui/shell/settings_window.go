@@ -145,6 +145,13 @@ func (a *App) settingsView(c *ui.Context) {
 			a.saveAppPreferences()
 			a.InvalidateViews()
 		},
+		OnChangeExperimentalThreads: func(enabled bool) {
+			if !enabled {
+				a.Sidebar.ThreadsSelected = false
+			}
+			a.saveAppPreferences()
+			a.InvalidateViews()
+		},
 		OnAddSSH:            func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },
 		OnRemoveSSH:         func(id string) { go a.removeSSHTarget(id) },
 		OnRetryMachine:      a.retryMachineConnection,

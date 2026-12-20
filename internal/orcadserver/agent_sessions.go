@@ -379,8 +379,10 @@ type persistedAgentSession struct {
 	SessionID    string `json:"sessionId"`
 	WorktreeID   string `json:"worktreeId"`
 	WorktreePath string `json:"worktreePath"`
-	Agent        string `json:"agent"`
-	Title        string `json:"title"`
+	// Closing the tab doesn't delete the conversation or its workspace identity.
+	TabClosed bool   `json:"tabClosed,omitempty"`
+	Agent     string `json:"agent"`
+	Title     string `json:"title"`
 	// TitleFrom says who named the chat: "" (the agent's label), "prompt",
 	// "provider", "terminal" (the tab it continued from) or "user".
 	TitleFrom string            `json:"titleFrom,omitempty"`
@@ -783,7 +785,11 @@ func (m *agentSessionManager) closeOrDeleteSession(ctx context.Context, sessionI
 	turnMu := m.sessionTurnMutex(sessionID)
 	turnMu.Lock()
 	defer turnMu.Unlock()
+	m.closeOrDeleteSessionLocked(ctx, sessionID, removeFromDisk)
+}
 
+// The caller holds the session's turn lock.
+func (m *agentSessionManager) closeOrDeleteSessionLocked(ctx context.Context, sessionID string, removeFromDisk bool) {
 	// The reader stops first: the process's end must not read as a failed turn.
 	m.stopRelayTailer(sessionID)
 	relayDir := filepath.Join(m.relayRoot, sessionID)
@@ -1059,6 +1065,7 @@ func (m *agentSessionManager) statusSummariesLocked() []map[string]any {
 			"status":     s.Status,
 			"fence":      s.Fence,
 			"updatedAt":  s.UpdatedAt,
+			"tabClosed":  s.TabClosed,
 		})
 	}
 	return out
@@ -1393,6 +1400,9 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		summaries := m.statusSummariesLocked()
 		m.mu.Unlock()
 		return map[string]any{"sessions": summaries}, nil, true
+
+	case "agentSession.reveal":
+		return m.revealSession(ctx, req.Params)
 
 	case "agentSession.sleepWorkspace":
 		var p struct {
@@ -2754,6 +2764,7 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		var p struct {
 			Query string `json:"query"`
 			Agent string `json:"agent"`
+			Limit int    `json:"limit"`
 		}
 		_ = json.Unmarshal(req.Params, &p)
 		needle := norm.NFC.String(strings.ToLower(strings.TrimSpace(p.Query)))
@@ -2779,6 +2790,9 @@ func (m *agentSessionManager) dispatchAgentCLIAndVault(ctx context.Context, prin
 		sort.SliceStable(out, func(i, j int) bool {
 			return out[i]["updatedAt"].(int64) > out[j]["updatedAt"].(int64)
 		})
+		if p.Limit > 0 && len(out) > p.Limit {
+			out = out[:p.Limit]
+		}
 		return map[string]any{"sessions": out}, nil, true
 
 	case "aiVault.searchStatus":

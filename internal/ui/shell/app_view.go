@@ -132,6 +132,7 @@ type App struct {
 	}
 
 	resourceOpenSeq    uint64 // UI thread: supersedes an in-flight Resource Manager click
+	threads            threadState
 	persistMu          sync.Mutex
 	persistTimer       *time.Timer
 	layoutWrites       map[string]*layoutWrite
@@ -712,7 +713,11 @@ func (a *App) View(c *ui.Context) {
 		section := a.currentSection()
 		if railVisible {
 			showSidebar := func(activity bool) {
+				wasThreads := a.Sidebar.ThreadsSelected
 				a.Sidebar.SetActivity(activity)
+				if wasThreads {
+					a.saveAppPreferences()
+				}
 				a.SetActiveSection(apprail.SectionWorkspaces)
 				if a.Layout.SidebarCollapsed {
 					a.Layout.SidebarCollapsed = false
@@ -736,7 +741,7 @@ func (a *App) View(c *ui.Context) {
 					showSidebar(true)
 				},
 				OnSelectWorkspaces: func() {
-					if a.Sidebar.Activity {
+					if a.Sidebar.Activity || a.Sidebar.ThreadsSelected {
 						showSidebar(false)
 						return
 					}
@@ -1061,6 +1066,10 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnJumpToAgent:        a.jumpToAgent,
 		OnSetAgentUnread:     a.setAgentUnread,
 		OnCloseAgent:         a.closeAgent,
+		ThreadsEnabled:       a.settings != nil && a.settings.ExperimentalThreads,
+		LoadThreads:          a.loadThreads,
+		OnOpenThread:         a.openThread,
+		OnCloseThread:        a.closeThread,
 		ActiveTerminalHandle: activeTermHandle,
 		ActiveSessionID:      activeSessionID,
 		OnToggleCollapse: func() {

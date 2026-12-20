@@ -92,6 +92,7 @@ type SessionTabItem struct {
 	DiffSource         string                 `json:"diffSource,omitempty"` // "staged" | "unstaged"
 	SessionID          string                 `json:"sessionId,omitempty"`
 	Agent              string                 `json:"agent,omitempty"`
+	UpdatedAt          int64                  `json:"updatedAt,omitempty"`
 	URL                string                 `json:"url,omitempty"`
 	BrowserWorkspaceID string                 `json:"browserWorkspaceId,omitempty"`
 	BrowserPageID      *string                `json:"browserPageId,omitempty"`

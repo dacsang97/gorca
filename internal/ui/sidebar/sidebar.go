@@ -19,6 +19,9 @@ type State struct {
 	Activity                  bool
 	activityQuery             string
 	activityTargets           []*state.AgentItem
+	threadQuery               string
+	threadTargets             []Thread
+	threadsList               ui.ListState
 	scopeExempt               *state.AgentItem
 	optionsOpen, statusOpen   bool
 	newWorkspaceMenu          bool
@@ -98,6 +101,8 @@ func (s *State) FocusFilter() {
 
 func (s *State) SetActivity(on bool) {
 	s.Activity = on
+	s.ThreadsSelected = false
+	s.threadTargets = nil
 	s.newWorkspaceMenu = false
 	s.statusOpen = false
 	s.filterFocused = false
@@ -110,6 +115,9 @@ func (s *State) SetActivity(on bool) {
 }
 
 func (s *State) query() *string {
+	if s.ThreadsSelected {
+		return &s.threadQuery
+	}
 	if s.Activity {
 		return &s.activityQuery
 	}
@@ -210,6 +218,10 @@ type Callbacks struct {
 	OnJumpToAgent         func(agent *state.AgentItem)
 	OnSetAgentUnread      func(agent *state.AgentItem, unread bool)
 	OnCloseAgent          func(agent *state.AgentItem) // closes the agent's own tab on its machine
+	ThreadsEnabled        bool
+	LoadThreads           func([]MachineCatalog) ([]Thread, bool)
+	OnOpenThread          func(Thread)
+	OnCloseThread         func(Thread)
 	OnToggleCollapse      func()
 	OnSplitChanged        func()
 	OnOpenPairing         func()
@@ -284,6 +296,15 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, _ *float32, collapsed 
 				ui.Text(c, "GOrca").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Shrink(0)
 			}
 			ui.Box(c).Grow(1).MinWidth(0)
+			if cb.ThreadsEnabled && uikit.ActionIcon(c, icons.MessageSquare, p, uikit.ActionIconProps{
+				BoxSize: theme.ControlSM, GlyphSize: 15, Title: "Threads", Active: s.ThreadsSelected,
+				Tooltip: "Show or hide Threads",
+			}).Clicked() {
+				selected := !s.ThreadsSelected
+				s.SetActivity(false)
+				s.ThreadsSelected = selected
+				saveOptions(cb)
+			}
 			if uikit.ActionIcon(c, icons.PanelLeftClose, p, uikit.ActionIconProps{
 				BoxSize:   theme.ControlSM,
 				GlyphSize: 15,
@@ -297,7 +318,10 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, _ *float32, collapsed 
 		if !s.Activity || !s.HideSearch {
 			renderSearchRow(c, s, p, cb)
 		}
-		if s.Activity {
+		if s.ThreadsSelected && cb.ThreadsEnabled {
+			c.Key("threads")
+			renderThreads(c, s, cb)
+		} else if s.Activity {
 			c.Key("activity")
 			renderAgentsSection(c, s, s.activitySnapshot(snap, cb), cb)
 		} else {
@@ -546,7 +570,11 @@ func renderCollapsedRail(c *ui.Context, s *State, snap state.Snapshot, p theme.P
 func renderSidebarFooter(c *ui.Context, s *State, snap state.Snapshot, p theme.Palette, cb Callbacks) {
 	ui.Row(c).FillWidth().Height(theme.FooterH).PaddingX(5).Gap(4).
 		AlignItems(ui.Center).Shrink(0).Background(p.BgSidebar).Children(func() {
-		renderScopeButton(c, s, snap, p, cb)
+		if s.ThreadsSelected {
+			ui.Box(c).Grow(1)
+		} else {
+			renderScopeButton(c, s, snap, p, cb)
+		}
 		if cb.LoadResources != nil {
 			renderResourceManager(c, &s.resources, &s.scopeOpen, p, cb)
 		}
