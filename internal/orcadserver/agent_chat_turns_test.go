@@ -660,6 +660,32 @@ func startTestRelayWorker(t *testing.T, ctx context.Context, dir string, scriptA
 	}
 }
 
+func TestRelayExitDoesNotSettleTurnDuringAdmission(t *testing.T) {
+	c := newScriptedChat(t)
+	sid := c.rec.SessionID
+	relayDir := filepath.Join(c.m.relayRoot, sid)
+	if err := os.MkdirAll(relayDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(relayDir, "exit.json"), []byte(`{"exitCode":23}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	turnMu := c.m.sessionTurnMutex(sid)
+	turnMu.Lock()
+	c.m.tryFinalizeRelayFromTailer(t.Context(), sid, c.spoolPath, 0)
+	turnMu.Unlock()
+	if turn := c.rowsOfKind(rowTurn)[0]; turn.Outcome != "" {
+		t.Fatalf("old relay settled the turn before admission finished: %s", turn.Outcome)
+	}
+
+	// If admission kept this relay, the same exit must now settle the turn.
+	c.m.tryFinalizeRelayFromTailer(t.Context(), sid, c.spoolPath, 0)
+	if turn := c.rowsOfKind(rowTurn)[0]; turn.Outcome != "failure" || c.rec.LastTurnExitCode != 23 {
+		t.Fatalf("relay exit was lost after admission: outcome=%s code=%d", turn.Outcome, c.rec.LastTurnExitCode)
+	}
+}
+
 // A message sent while the agent works waits, shows as waiting, and runs as
 // its own turn once the running one ends; a provider that dies on start
 // fails that turn with its last words.

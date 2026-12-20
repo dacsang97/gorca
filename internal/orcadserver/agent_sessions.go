@@ -961,33 +961,36 @@ func (m *agentSessionManager) sleepWorkspaceSession(ctx context.Context, workspa
 	}
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
-	for {
-		if relaySleepExitVerified(relayDir, worker) {
-			m.mu.Lock()
-			if m.watchers[id] == nil {
-				st, err := os.Stat(spoolPath)
-				ok := err == nil && st.Size() == rec.AppliedRelayBytes && sessionCanSleep(rec)
-				if ok {
-					token := rec.ToolToken
-					rec.ToolToken = ""
-					if m.saveSessionLocked(rec) != nil {
-						rec.ToolToken = token
-						ok = false
-					} else if token != "" {
-						delete(m.toolTokens, token)
-					}
-				}
-				m.mu.Unlock()
-				return ok, ok
-			}
-			m.mu.Unlock()
-		}
+	for !relaySleepExitVerified(relayDir, worker) {
 		select {
 		case <-ctx.Done():
 			return false, false
 		case <-ticker.C:
 		}
 	}
+
+	// The worker has stopped writing. Sleep already owns turnMu, so take
+	// over the final drain rather than waiting for the tailer to acquire it.
+	m.stopRelayTailer(id)
+	m.drainRelaySpoolOnce(id, spoolPath, 0)
+	m.finalizeExitedRelay(id)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st, err := os.Stat(spoolPath)
+	if err != nil || st.Size() != rec.AppliedRelayBytes || !sessionCanSleep(rec) {
+		return false, false
+	}
+	token := rec.ToolToken
+	rec.ToolToken = ""
+	if m.saveSessionLocked(rec) != nil {
+		rec.ToolToken = token
+		return false, false
+	}
+	if token != "" {
+		delete(m.toolTokens, token)
+	}
+	return true, true
 }
 
 func sessionCanSleep(rec *persistedAgentSession) bool {

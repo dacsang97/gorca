@@ -423,6 +423,8 @@ func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarp
 	if title == "" && rec.CustomTitle == "" {
 		title = rec.Title
 	}
+	// Both OpenCode generations use the same native title envelope.
+	openCode2Title := normalizeAgentSlug(rec.LaunchAgent) == "opencode2" && isOpenCodeNativeTitle(title)
 
 	// 2. Best-effort OSC status (7501 or 9999). Untrusted terminal output can supply display
 	// state, but never hook identity, lifecycle events, or prompt-derived titles.
@@ -440,7 +442,9 @@ func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarp
 					ag = procAg
 				} else if titleAg, _ := detectAgentFromTitle(title); titleAg != "" {
 					launchAg := normalizeAgentSlug(firstNonempty(rec.LaunchAgent, rec.AgentIdentity))
-					if titleAg == "pi" && launchAg == "omp" {
+					if openCode2Title {
+						ag = "opencode2"
+					} else if titleAg == "pi" && launchAg == "omp" {
 						ag = "omp"
 					} else {
 						ag = titleAg
@@ -497,6 +501,9 @@ func resolveLiveTerminalAgent(s *runtimeServer, sess ptyhost.Session, rec orcarp
 	}
 
 	// 4. Explicit terminal window title (e.g. remote/detached PTY or hookless TUI title).
+	if openCode2Title {
+		titleAg = "opencode2"
+	}
 	if titleAg != "" && titleStatus != "" {
 		return &detectedTerminalAgent{
 			AgentType: titleAg,
