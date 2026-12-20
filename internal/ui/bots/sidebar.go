@@ -33,8 +33,35 @@ func RenderSidebar(c *ui.Context, s *State, cb Callbacks, active bool) {
 				s.NewBot.Panel = "template"
 			}
 		}
-		if s.Unavailable == "" && uikit.ActionIcon(c.Key("bots-add"), icons.Plus, p, uikit.ActionIconProps{Title: "Create a bot", BoxSize: theme.ControlSM, GlyphSize: 16}).Clicked() {
-			create()
+		if s.Unavailable == "" && count == 0 {
+			if panelIcon(c, "Create a bot", icons.Plus, p) {
+				create()
+			}
+		} else if s.Unavailable == "" {
+			menu := ui.MenuBase(c.Key("bots-add"), &s.NewMenu)
+			uikit.StyleActionIcon(c, menu.Trigger, icons.Plus, p, uikit.ActionIconProps{Title: "New bot or group", BoxSize: theme.ControlSM, GlyphSize: 16, Active: s.NewMenu})
+			menu.Popup(func(panel ui.Element) {
+				uikit.StyleMenuPopup(panel, 222, p)
+				if uikit.MenuRow(c, menu, icons.Bot, "New bot", "", false, false, p).Clicked() {
+					create()
+				}
+				if uikit.MenuRow(c, menu, icons.Layers, "New group", "", false, len(s.Bots) < 2, p).Clicked() && len(s.Bots) >= 2 {
+					s.openPage("group")
+					if cb.OnOpen != nil {
+						cb.OnOpen()
+					}
+				}
+				theme.HDivider(c, p.BorderSubtle)
+				if uikit.MenuRow(c, menu, icons.Sparkles, "Browse templates", "", false, false, p).Clicked() {
+					create()
+					if s.NewBot != nil {
+						s.NewBot.Panel = "template"
+					}
+				}
+				if uikit.MenuRow(c, menu, icons.Download, "Import from another app…", "", false, false, p).Clicked() {
+					startImport(s, cb)
+				}
+			})
 		}
 		icon, title := icons.ChevronDown, "Collapse bots"
 		if s.Folded {
@@ -95,19 +122,7 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active b
 			}
 		}
 		for _, b := range s.Bots {
-			chats := s.Detail(b.ID).Chats
-			if cb.LiveChat != nil && len(chats) > 0 {
-				cloned := false
-				for i, ch := range chats {
-					if live := cb.LiveChat(ch); live != ch {
-						if !cloned {
-							chats = slices.Clone(chats)
-							cloned = true
-						}
-						chats[i] = live
-					}
-				}
-			}
+			chats := liveChats(s.Detail(b.ID).Chats, cb)
 			match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty), query)
 			if !match && !slices.ContainsFunc(chats, func(ch Chat) bool { return !ch.Closed && chatMatches(b, ch, query) }) {
 				continue
@@ -271,7 +286,7 @@ func renderChats(c *ui.Context, s *State, b Bot, chats []Chat, cb Callbacks, cur
 			if ch.Closed || !match && !chatMatches(b, ch, query) {
 				continue
 			}
-			selected := current && s.Tab == TabChat && (s.ChatID == ch.ID || s.ChatID == "" && ch.Home)
+			selected := current && s.Editing == "" && s.Tab == TabChat && (s.ChatID == ch.ID || s.ChatID == "" && ch.Home)
 			if query == "" && !ch.Home && !selected && ch.Status == "idle" && ch.UpdatedAt > 0 && ch.UpdatedAt < cutoff {
 				older = append(older, ch)
 				continue
@@ -333,4 +348,20 @@ func renderChatRow(c *ui.Context, s *State, b Bot, ch Chat, cb Callbacks, select
 			s.ChatID = ""
 		}
 	}
+}
+
+func liveChats(chats []Chat, cb Callbacks) []Chat {
+	if cb.LiveChat != nil && len(chats) > 0 {
+		cloned := false
+		for i, ch := range chats {
+			if live := cb.LiveChat(ch); live != ch {
+				if !cloned {
+					chats = slices.Clone(chats)
+					cloned = true
+				}
+				chats[i] = live
+			}
+		}
+	}
+	return chats
 }

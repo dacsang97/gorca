@@ -156,6 +156,7 @@ type Detail struct {
 }
 
 type State struct {
+	Panel DetailPanel
 	LocalState
 	Bots        []Bot
 	SelectedID  string

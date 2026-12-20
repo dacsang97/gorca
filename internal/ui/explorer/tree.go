@@ -11,6 +11,7 @@ import (
 )
 
 type TreeCallbacks struct {
+	BrowseOnly        bool // Hide filesystem mutation actions when only browsing and opening files.
 	Palette           theme.Palette
 	CanReveal         bool
 	ActiveFile        string
@@ -53,14 +54,16 @@ func RenderTree(c *ui.Context, t *TreeState, cb TreeCallbacks) {
 				SingleLine().Ellipsis("…").MinWidth(0).Grow(1).Tooltip(view.path)
 			if wtID != "" {
 				titleEl.ContextMenu(rootMenu)
-				plusBtn := ui.ButtonBase(c.Key("New file or folder"))
-				uikit.StyleActionIcon(c, plusBtn, icons.Plus, p, uikit.ActionIconProps{
-					BoxSize:   theme.ControlXS,
-					GlyphSize: 13.5,
-					Title:     "New file or folder",
-				}).PopoverMenuButton(func(m *ui.Menu) {
-					t.createMenu(m, "", true, false)
-				})
+				if !cb.BrowseOnly {
+					plusBtn := ui.ButtonBase(c.Key("New file or folder"))
+					uikit.StyleActionIcon(c, plusBtn, icons.Plus, p, uikit.ActionIconProps{
+						BoxSize:   theme.ControlXS,
+						GlyphSize: 13.5,
+						Title:     "New file or folder",
+					}).PopoverMenuButton(func(m *ui.Menu) {
+						t.createMenu(m, "", true, false)
+					})
+				}
 				if uikit.ActionIcon(c.Key("Refresh files"), icons.Refresh, p, uikit.ActionIconProps{
 					BoxSize:   theme.ControlXS,
 					GlyphSize: 13.5,

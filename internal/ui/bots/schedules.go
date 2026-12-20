@@ -31,14 +31,7 @@ func renderSchedules(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 	page(c, func() {
 		uikit.SectionGroup(c, "Automations", "Tasks that run for "+b.Name+" on this computer.", p, func() {
 			for _, a := range s.Detail(b.ID).Automations {
-				detail := "Paused"
-				if a.Enabled {
-					detail = "Active"
-					if a.NextRunAt > 0 {
-						detail = "Next run · " + time.UnixMilli(a.NextRunAt).Format("Mon 2 Jan, 15:04")
-					}
-				}
-				uikit.SettingRow(c, a.Name, detail, nil, p, func() {
+				uikit.SettingRow(c, a.Name, automationDetail(a), nil, p, func() {
 					busy := s.Busy[a.ID]
 					if s.Confirm == a.ID {
 						if action(c, "keep-"+a.ID, "Cancel", p, busy) {
@@ -89,4 +82,15 @@ func renderSchedules(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callbac
 			})
 		})
 	})
+}
+
+func automationDetail(a Automation) string {
+	detail := "Paused"
+	if a.Enabled {
+		detail = "Active"
+		if a.NextRunAt > 0 {
+			detail = "Next run · " + time.UnixMilli(a.NextRunAt).Format("Mon 2 Jan, 15:04")
+		}
+	}
+	return detail
 }

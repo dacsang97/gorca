@@ -40,6 +40,9 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 	case id == "sidebar.toggle":
 		a.Layout.SidebarCollapsed = !a.Layout.SidebarCollapsed
 		a.persistLayoutAsync()
+	case id == "rightpanel.toggle" && a.currentSection() == apprail.SectionBots && a.Bots.HasDetail():
+		a.Bots.Panel.Hidden = !a.Bots.Panel.Hidden
+		a.InvalidateViews()
 	case id == "rightpanel.toggle":
 		a.setRightPanelVisible(!a.Layout.RightPanelVisible, snap.ActiveWorktreeID)
 	case id == "automations.open":

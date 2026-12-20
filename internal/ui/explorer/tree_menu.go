@@ -31,8 +31,10 @@ func (t *TreeState) pathMenu(c *ui.Context, m *ui.Menu, view treeView, item tree
 	if item.kind == fileItem {
 		parent = path.Dir(item.path)
 	}
-	t.createMenu(m, parent, false, !isUnambiguousRPCPath(parent))
-	m.Separator()
+	if !cb.BrowseOnly {
+		t.createMenu(m, parent, false, !isUnambiguousRPCPath(parent))
+		m.Separator()
+	}
 	if m.Item("Copy Path").Disabled(view.path == "").Chosen() {
 		c.WriteClipboard(workspacePath(view.path, item.path))
 	}
@@ -46,7 +48,7 @@ func (t *TreeState) pathMenu(c *ui.Context, m *ui.Menu, view treeView, item tree
 	if m.Item(revealLabel()).Disabled(!cb.CanReveal || cb.OnRevealPath == nil || view.path == "").Chosen() {
 		cb.OnRevealPath(workspacePath(view.path, item.path))
 	}
-	if item.path == "" {
+	if item.path == "" || cb.BrowseOnly {
 		return
 	}
 	m.Separator()

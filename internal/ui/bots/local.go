@@ -49,7 +49,7 @@ type MemoryRow struct {
 }
 type LocalState struct {
 	Collapsed, ShowOlder            map[string]bool
-	Folded, SearchOpen              bool
+	Folded, SearchOpen, NewMenu     bool
 	NewBot                          *NewBotDraft
 	EditGroup                       Group
 	Schedule                        Schedule

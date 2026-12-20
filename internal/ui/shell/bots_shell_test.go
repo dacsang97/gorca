@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"context"
+	"encoding/json"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -8,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
+	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/bots"
@@ -74,7 +78,7 @@ func TestBotsAreaShowsWhatABotNeeds(t *testing.T) {
 			}
 		}
 	}
-	has("Bots", "Alpha", "Beta", "Claude Code", "Codex · Paused", "Collapse Alpha", "New chat with Beta", "Items (1)", "Approvals (1)")
+	has("Bots", "Alpha", "Beta", "Claude Code", "Codex · Paused", "Collapse Alpha", "New chat with Beta", "Bot Home", "Bot Chats", "Bot Files", "Needs you", "Approvals (1)", "Ship 1.2", "Watch the release checks", "Morning brief")
 	snapshot(t, tester, "bots-chat")
 
 	for _, step := range []struct {
@@ -215,6 +219,7 @@ func TestBotsLocalNavigation(t *testing.T) {
 	if app.Bots.ChatID != "" || !tester.HasText("Start a chat with Alpha") {
 		t.Fatal("home chat was not selected")
 	}
+	click("New bot or group")
 	click("New bot")
 	if !tester.HasText("Create") {
 		t.Fatalf("missing create action: %v", tester.Texts())
@@ -228,6 +233,7 @@ func TestBotsLocalNavigation(t *testing.T) {
 		t.Fatal("picture choice was lost")
 	}
 	click("Cancel")
+	click("New bot or group")
 	click("New group")
 	if !tester.HasText("Create group") {
 		t.Fatal("missing group form")
@@ -350,5 +356,168 @@ func TestBotHomesOnlyAppearUnderBots(t *testing.T) {
 	tester.Frame()
 	if !tester.HasText("Duplicate bot home") {
 		t.Fatalf("disabled bots lost their folder: %v", tester.Texts())
+	}
+}
+
+func TestBotDetailPanelNavigation(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.Bots.Details["b1"].Chats = []bots.Chat{{ID: "sess_alpha", Home: true}, {ID: "side", Title: "Review backlog"}}
+	app.Bots.Details["b1"].Work = []bots.Work{{DispatchID: "worker1", ChatID: "side", TaskID: "Check changelog", WorkerStatus: "working"}}
+	before := app.Layout.RightPanelVisible
+	tt := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1024, 720)
+	tt.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	check := func(labels ...string) {
+		t.Helper()
+		for _, label := range labels {
+			if !tt.HasText(label) {
+				t.Fatalf("missing %q in %v", label, tt.Texts())
+			}
+		}
+	}
+	click("New tab")
+	click("All items")
+	check("Close Items", "Done means: 1.2 is on the store")
+	click("Close Items")
+	click("Collapse Waiting")
+	if tt.HasText("Watch the release checks") {
+		t.Fatal("waiting items did not collapse")
+	}
+	click("Expand Waiting")
+	check("Watch the release checks")
+	click("Ship 1.2")
+	check("Item #1", "Retry or rewrite?", "Mark done", "Start a chat with Alpha")
+	snapshot(t, tt, "panel-item")
+	click("Back to bot home")
+	click("Bot settings")
+	check("Bot name", "Permission mode", "Open MEMORY.md")
+	snapshot(t, tt, "panel-settings")
+	click("Back to bot home")
+	click("Bot Chats")
+	check("Search chats and workers", "Check changelog")
+	snapshot(t, tt, "panel-chats")
+	click("Check changelog")
+	if app.Bots.ChatID != "side" {
+		t.Fatal("worker did not open its chat")
+	}
+	click("Bot Files")
+	check("Bot folder unavailable")
+	click("Toggle right sidebar")
+	if tt.HasText("Bot Files") || app.Layout.RightPanelVisible != before {
+		t.Fatal("bot toggle affected project layout")
+	}
+	app.dispatchCommand("rightpanel.toggle", app.Store.Snapshot())
+	tt.Frame()
+	check("Bot Files", "Bot folder unavailable")
+	click("Bot Home")
+	click("New automation")
+	check("Schedule", "Task name")
+	click("Close Automations")
+	if app.Bots.Tab != bots.TabChat || app.Bots.ChatID != "side" {
+		t.Fatal("closing automation lost active chat")
+	}
+	click("Close Review backlog")
+	if app.Bots.ChatID != "" {
+		t.Fatal("closing chat did not return to home")
+	}
+	click("Bot settings")
+	click("Beta")
+	check("Codex · Paused", "Bot settings")
+	if tt.HasText("Bot name") {
+		t.Fatal("settings from previous bot stayed open")
+	}
+}
+
+func TestBotFilesUseOnlySelectedBotHome(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.Explorer.ResetForWorktree("project", "Project", "/project")
+	bot := *app.Bots.Selected()
+	app.client = newTestLocalClient(t, func(_ context.Context, req localrpc.Request) (any, *orcarpc.RPCError) {
+		var params struct{ Worktree, RelativePath string }
+		if json.Unmarshal(req.Params, &params) != nil || params.Worktree != orcarpc.WorktreeSelector(bot.WorkspaceID) {
+			t.Errorf("unexpected file scope: %s", req.Params)
+		}
+		switch req.Method {
+		case "files.readDir":
+			return []orcarpc.DirEntry{{Name: "SOUL.md"}}, nil
+		case "files.read":
+			if params.RelativePath == "asset.bin" {
+				return map[string]any{"isBinary": true}, nil
+			}
+			if params.RelativePath != "SOUL.md" {
+				t.Errorf("read %s", params.RelativePath)
+			}
+			return map[string]any{"content": "Bot instructions"}, nil
+		default:
+			t.Errorf("unexpected call %s", req.Method)
+			return nil, nil
+		}
+	})
+	queued := make(chan func(), 8)
+	app.PostUI = func(fn func()) { queued <- fn }
+	cb := app.botsCallbacks(theme.Dark, true)
+	tt := ui.NewTester(func(c *ui.Context) { cb.RenderFiles(c, bot) }, 320, 540)
+	deadline := time.Now().Add(3 * time.Second)
+	for tt.Frame(); !tt.HasText("SOUL.md") && time.Now().Before(deadline); tt.Frame() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if tt.HasText("New file or folder") {
+		t.Fatal("bot files offered project actions")
+	}
+	if err := tt.Click("SOUL.md"); err != nil {
+		t.Fatal(err, tt.Texts())
+	}
+	tt.Frame()
+	select {
+	case fn := <-queued:
+		fn()
+	case <-time.After(3 * time.Second):
+		t.Fatal("file never opened")
+	}
+	if app.Bots.Editing != "SOUL.md" || app.botsMeta.editorDoc.FileText() != "Bot instructions" || app.Explorer.CurrentWorktreeID() != "project" {
+		t.Fatal("bot file did not open independently")
+	}
+
+	original := app.botsMeta.editorDoc
+	original.State.Insert("Draft ")
+	app.openBotFile(bot, "asset.bin")
+	select {
+	case fn := <-queued:
+		fn()
+	case <-time.After(3 * time.Second):
+		t.Fatal("binary file never opened")
+	}
+	if !app.botsMeta.editorDoc.IsBinary {
+		t.Fatal("expected binary preview")
+	}
+	app.openBotFile(bot, "SOUL.md")
+	if app.botsMeta.editorDoc != original || !original.Dirty() {
+		t.Fatal("opening another file dropped unsaved edits")
+	}
+	cb.OnCloseFile()
+	app.openBotFile(bot, "SOUL.md")
+	if app.botsMeta.editorDoc != original {
+		t.Fatal("switching back to chat dropped unsaved edits")
+	}
+}
+
+func TestBotPanelFitsMinimumWorkspaceWidth(t *testing.T) {
+	app := sampleBotsApp(t)
+	tt := ui.NewTester(func(c *ui.Context) { app.View(c) }, MinWorkspaceWidth, 720)
+	tt.Frame()
+	for _, label := range []string{"Bot settings", "Back to bot home", "Toggle right sidebar", "Toggle right sidebar"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if app.Bots.Panel.Hidden || !tt.HasText("Needs you") {
+		t.Fatal("could not reopen the bot panel at minimum width")
 	}
 }

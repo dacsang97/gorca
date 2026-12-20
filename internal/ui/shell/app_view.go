@@ -789,7 +789,10 @@ func (a *App) View(c *ui.Context) {
 
 		rightOpen := a.Layout.RightPanelVisible
 		centerMin := float32(420)
-		if rightOpen && section != apprail.SectionBots {
+		if section == apprail.SectionBots {
+			rightOpen = a.Bots.HasDetail() && !a.Bots.Panel.Hidden
+		}
+		if rightOpen {
 			centerMin = workbenchMin + rightSidebarMin + 1
 		}
 		renderCenter := func() {

@@ -14,6 +14,7 @@ import (
 	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
+	"github.com/dacsang97/gorca/internal/ui/explorer"
 	"github.com/dacsang97/gorca/internal/ui/icons"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
 	"github.com/dacsang97/gorca/internal/ui/theme"
@@ -45,6 +46,7 @@ type botsMeta struct {
 	seq         atomic.Uint64 // numbers each reload in the order started
 	memOrig     string        // MEMORY.md as loaded, to tell what the owner changed
 	editorDoc   *editorpane.DocState
+	drafts      map[botFileKey]botFileDraft
 }
 
 func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
@@ -345,6 +347,7 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			return ch
 		},
 		OnSelect: func(id string) {
+			a.botsMeta.editorSeq++
 			a.Bots.ClearKeys()
 			a.Bots.OpenFailure = ""
 			a.Bots.GroupID, a.Bots.ChatID, a.Bots.Confirm, a.Bots.ActionError = "", "", "", ""
@@ -355,6 +358,26 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			a.InvalidateViews()
 		},
 		OnTab: func(tab int) { a.Bots.ClearKeys(); a.Bots.Tab = tab; a.InvalidateViews() },
+		RenderFiles: func(c *ui.Context, b bots.Bot) {
+			cl := a.Client()
+			if b.WorkspaceID == "" || cl == nil || cl.Local == nil {
+				uikit.EmptyState(c, icons.Folder, "Bot folder unavailable", "Reconnect to this computer to browse files.", "", pal, nil)
+				return
+			}
+			panel := ui.Column(c.Key("bot-files-" + b.ID)).Fill()
+			tree := *ui.Local(panel, "bot-home", explorer.NewTreeState)
+			tree.ConfigureWorkspaceScope(cl, b.WorkspaceID, b.Name, "", "")
+			panel.Children(func() {
+				explorer.RenderTree(c, tree, explorer.TreeCallbacks{BrowseOnly: true, Palette: pal, ActiveFile: a.Bots.Editing,
+					OnLoadDir: func(id, dir string, reload bool) { go a.loadTreeDir(tree, id, dir, reload) },
+					OnOpenFile: func(id, file string) {
+						if id == b.WorkspaceID {
+							a.openBotFile(b, file)
+						}
+					},
+				})
+			})
+		},
 		RenderChat: func(c *ui.Context, b bots.Bot) {
 			a.renderBotChat(c, b, pal)
 		},
@@ -432,8 +455,9 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		},
 		OnOpenFile: func(b bots.Bot, file string) { a.openBotFile(b, file) },
 		OnCloseFile: func() {
+			a.botsMeta.editorSeq++
 			a.Bots.Editing = ""
-			a.botsMeta.editorDoc = nil
+			a.botsMeta.stashEditor()
 			a.InvalidateViews()
 		},
 	}
@@ -500,7 +524,33 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	chatpane.Render(c, sess, cb)
 }
 
-// openBotFile loads SOUL.md or MEMORY.md from the bot's home (its folder workspace).
+type botFileKey struct{ workspace, file string }
+type botFileDraft struct {
+	doc    *editorpane.DocState
+	memory string
+}
+
+// Keep unsaved buffers when the chat takes focus or another file replaces the editor.
+func (m *botsMeta) stashEditor() {
+	if d := m.editorDoc; d.Dirty() {
+		if m.drafts == nil {
+			m.drafts = make(map[botFileKey]botFileDraft)
+		}
+		m.drafts[botFileKey{d.WorktreeID, d.FilePath}] = botFileDraft{d, m.memOrig}
+	}
+	m.editorDoc = nil
+	m.memOrig = ""
+}
+
+func (a *App) showBotFile(doc *editorpane.DocState, memory string) {
+	a.botsMeta.stashEditor()
+	a.botsMeta.editorDoc = doc
+	a.botsMeta.memOrig = memory
+	a.Bots.Editing, a.Bots.Tab = doc.FilePath, bots.TabChat
+	a.InvalidateViews()
+}
+
+// openBotFile loads a file from the selected bot's folder workspace.
 func (a *App) openBotFile(b bots.Bot, file string) {
 	cl := a.Client()
 	if cl == nil || b.WorkspaceID == "" {
@@ -509,20 +559,34 @@ func (a *App) openBotFile(b bots.Bot, file string) {
 	}
 	a.botsMeta.editorSeq++
 	seq := a.botsMeta.editorSeq
+	key := botFileKey{b.WorkspaceID, file}
+	if d := a.botsMeta.editorDoc; d.Dirty() && d.WorktreeID == b.WorkspaceID && d.FilePath == file {
+		a.Bots.Editing, a.Bots.Tab = file, bots.TabChat
+		a.InvalidateViews()
+		return
+	}
+	if draft, ok := a.botsMeta.drafts[key]; ok {
+		delete(a.botsMeta.drafts, key)
+		if draft.doc.Dirty() {
+			a.showBotFile(draft.doc, draft.memory)
+			return
+		}
+	}
 	go func() {
 		doc := a.loadWorkspaceDoc(cl, b.WorkspaceID, file)
 		a.postUI(func() {
-			if seq != a.botsMeta.editorSeq || a.Bots.SelectedID != b.ID || a.Bots.GroupID != "" || a.Bots.Page != "" {
+			if a.Client() != cl || seq != a.botsMeta.editorSeq || a.Bots.SelectedID != b.ID || a.Bots.GroupID != "" || a.Bots.Page != "" {
 				return
 			}
 			if doc == nil {
 				a.PostToast("Opening " + file + " failed")
 				return
 			}
-			a.botsMeta.editorDoc = doc
-			a.botsMeta.memOrig = doc.FileText()
-			a.Bots.Editing, a.Bots.Tab = file, bots.TabChat
-			a.InvalidateViews()
+			var memory string
+			if file == "MEMORY.md" && doc.State.Buffer != nil {
+				memory = doc.FileText()
+			}
+			a.showBotFile(doc, memory)
 		})
 	}()
 }
@@ -546,7 +610,8 @@ func (a *App) renderBotEditor(c *ui.Context, b bots.Bot, file string, pal theme.
 // each new line added, so the history holds the owner's change and the bot's turn ends never
 // put back a line the owner took out.
 func (a *App) saveBotMemory(b bots.Bot, d *editorpane.DocState) {
-	removed, added := memoryLineChanges(a.botsMeta.memOrig, d.FileText())
+	saved := d.FileText()
+	removed, added := memoryLineChanges(a.botsMeta.memOrig, saved)
 	if len(removed) == 0 && len(added) == 0 {
 		return
 	}
@@ -564,6 +629,19 @@ func (a *App) saveBotMemory(b bots.Bot, d *editorpane.DocState) {
 			}
 		}
 		a.postUI(func() {
+			key := botFileKey{d.WorktreeID, d.FilePath}
+			if d.FileText() != saved {
+				if a.botsMeta.editorDoc == d {
+					a.botsMeta.memOrig = saved
+				} else if a.botsMeta.drafts[key].doc == d {
+					a.botsMeta.drafts[key] = botFileDraft{d, saved}
+				}
+				return
+			}
+			d.MarkSaved(d.ExpectedHash, d.ExpectedMtm)
+			if a.botsMeta.drafts[key].doc == d {
+				delete(a.botsMeta.drafts, key)
+			}
 			if a.botsMeta.editorDoc == d && a.Bots.Editing == "MEMORY.md" && a.Bots.SelectedID == b.ID {
 				a.openBotFile(b, "MEMORY.md")
 			}

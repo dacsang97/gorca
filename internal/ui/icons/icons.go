@@ -48,6 +48,7 @@ var (
 	SidebarRight   = glyph("orca/sidebar-right")
 
 	// Lucide 0.577.0, matching Orca’s lucide-react lock.
+	House    = lucideSVG(`<path d="M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1z"/>`)
 	Gear     = lucideSVG(gearPaths)
 	RailGear = railSVG(gearPaths)
 	Sliders  = lucideSVG(`<path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/>`)
