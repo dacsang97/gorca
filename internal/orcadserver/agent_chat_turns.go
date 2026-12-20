@@ -346,6 +346,10 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		m.mu.Unlock()
 		return nil, rpcError("bot_mail_turns_capped", "This chat ran too many mail turns in the last hour without a person")
 	}
+	if rec.Bot != nil && botPreface.skillErr != nil {
+		m.mu.Unlock()
+		return nil, botsRPCError(botPreface.skillErr)
+	}
 	if rec.Bot != nil && botPreface.unavailable {
 		m.mu.Unlock()
 		return nil, rpcError("bot_unavailable", "The bot's record could not be read; try again.")
@@ -448,6 +452,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 				rec.ProviderSessionID = ""
 				rec.Bot.NeedsPreamble = true
 			}
+			rec.Bot.SkillsHash, rec.Bot.BoundProject = botPreface.previousSkillsHash, botPreface.previousProject
 			if botPreface.sentPreamble {
 				rec.Bot.RulesHash = ""
 			}

@@ -24,7 +24,7 @@ const qrQuietZoneModules = 4 // matches ref/orca/src/main/runtime/rpc/server/pai
 type State struct {
 	Open            bool
 	Loading         bool
-	Reach           string // "" (Automatic), "tailnet" (Tailscale), "lan" (LAN)
+	Reach           string // "" (Automatic), "tailnet" (Tailscale), "lan" (LAN), "relay" (Orca Relay)
 	PairingURL      string
 	Endpoint        string
 	ConnectionMode  string
@@ -128,6 +128,8 @@ func EncodeQRImage(content string, scale int) (*image.RGBA, error) {
 }
 
 type Callbacks struct {
+	CloudEmail       string
+	OnCloudSettings  func()
 	Palette          theme.Palette
 	OnRequestOffer   func(relay, rotate bool)
 	OnChangeReach    func(reach string)
@@ -138,7 +140,7 @@ type Callbacks struct {
 	OnEnableLAN      func()
 }
 
-var mobileReachValues = [...]string{"", "tailnet", "lan"}
+var mobileReachValues = [...]string{"", "tailnet", "lan", "relay"}
 
 func reachToIndex(reach string) int {
 	for i, v := range mobileReachValues {
@@ -151,6 +153,8 @@ func reachToIndex(reach string) int {
 
 func humanErrorTitle(code string) string {
 	switch strings.TrimSpace(code) {
+	case "relay_offline":
+		return "Orca Relay is offline"
 	case "loopback_only":
 		return "Pairing unavailable · Loopback listener only"
 	case "tailnet_not_ready":
@@ -223,7 +227,7 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 
 	uikit.Modal(c, &s.Open, p, uikit.ModalProps{
 		Title:    "Pair Orca Mobile App",
-		Subtitle: "Scan from Orca Mobile over Tailscale or local Wi-Fi. Traffic is end-to-end encrypted.",
+		Subtitle: "Connect over Orca Relay, Tailscale or Wi-Fi. Traffic is end-to-end encrypted.",
 		Width:    556,
 		NoFooter: true,
 		OnClose: func() {
@@ -241,7 +245,7 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 		tailnet := epHost != "" && orcad.TailnetHost(epHost) != ""
 		lanDirect := !tailnet && epHost != "" && !strings.EqualFold(epHost, "localhost") && !net.ParseIP(epHost).IsLoopback()
 
-		// 1. Network route switcher (Automatic / Tailscale / LAN)
+		// Network route switcher
 		if cb.OnChangeReach != nil || cb.OnRequestOffer != nil {
 			ui.Row(c).FillWidth().Gap(theme.Space3).AlignItems(ui.Center).Children(func() {
 				ui.Row(c).Grow(1).MinWidth(0).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
@@ -255,7 +259,7 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 				})
 				idx := reachToIndex(s.Reach)
 				prevIdx := idx
-				uikit.Segmented(c.Key("mobile-reach"), &idx, []string{"Automatic", "Tailscale", "LAN"}, p, uikit.SegmentedProps{
+				uikit.Segmented(c.Key("mobile-reach"), &idx, []string{"Automatic", "Tailscale", "LAN", "Orca Relay"}, p, uikit.SegmentedProps{
 					Size: theme.SizeSM,
 				})
 				if idx != prevIdx && idx >= 0 && idx < len(mobileReachValues) && !s.Loading {
@@ -274,7 +278,16 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 		}
 
 		// 2. Route trust or actionable error banner
-		if tailnet && !s.Loading {
+		if s.Reach == "relay" && cb.OnCloudSettings != nil {
+			label := "Sign in to Orca Cloud"
+			if cb.CloudEmail != "" {
+				label = "Account · " + cb.CloudEmail
+			}
+			if uikit.Button(c, label, p, uikit.ButtonProps{Size: theme.SizeSM}).Clicked() {
+				cb.OnCloudSettings()
+				return
+			}
+		} else if tailnet && !s.Loading {
 			uikit.Alert(c, "Tailscale Direct · Connect your phone to the same tailnet.", p, uikit.AlertProps{
 				Tone: uikit.ToneSuccess,
 			})
@@ -369,7 +382,9 @@ func RenderModal(c *ui.Context, s *State, cb Callbacks) {
 						Background(p.FillQuaternary).Border(1, p.BorderSubtle).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, icons.Globe).Size(13, 13).TextColor(p.TextMuted).Shrink(0)
 						epText := "Resolving address…"
-						if !s.Loading && s.Endpoint != "" {
+						if s.Reach == "relay" && !s.Loading {
+							epText = "Orca Relay"
+						} else if !s.Loading && s.Endpoint != "" {
 							epText = cleanEndpointHostPort(s.Endpoint)
 						}
 						ui.Text(c, epText).FontSize(theme.FontSM).FontWeight(theme.WeightMedium).

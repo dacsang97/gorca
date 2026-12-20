@@ -125,8 +125,6 @@ func (s *runtimeServer) dispatchRemainingDomains(ctx context.Context, principal 
 		return s.dispatchOrcadInternal(ctx, req)
 	case "pairing":
 		switch req.Method {
-		case "pairing.provisionRelay":
-			return map[string]any{"available": false, "reason": "cloud_relay_unavailable"}, nil, true
 		case "pairing.delegatedMobileDevice.createOffer", "pairing.delegatedMobileDevice.sync", "pairing.delegatedMobileDevices.sync":
 			out, rpcErr := s.dispatchDelegatedMobilePairing(ctx, principal, req)
 			return out, rpcErr, true

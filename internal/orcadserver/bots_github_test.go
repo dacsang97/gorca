@@ -683,7 +683,22 @@ func TestTriggerOptionsAndConnectorsSayWhatGitHubCanDo(t *testing.T) {
 			t.Errorf("trigger-options lacks %q:\n%s", want, text)
 		}
 	}
+	for _, source := range []string{"", "webhook", "webhooks"} {
+		help := e.mustAuto(t, "automation.triggerOptions", map[string]any{"bot": "Alpha", "source": source})["content"].(string)
+		if !strings.Contains(help, "webhook.call") || strings.Contains(help, "no connectors") {
+			t.Fatalf("missing webhook instructions for %q: %s", source, help)
+		}
+	}
+	_, hook := e.webhookHook(t, "webhook.call")
 	c := e.mustCall(t, "bots.connectors", map[string]any{"callerToolToken": "tt_alpha"})
+	available := c["available"].([]any)
+	if len(available) != 2 || available[0].(map[string]any)["kind"] != "github" || available[1].(map[string]any)["kind"] != "webhooks" {
+		t.Fatalf("available: %v", available)
+	}
+	entries := c["connectors"].([]any)
+	if len(entries) != 1 || entries[0].(map[string]any)["instance"] != hook || entries[0].(map[string]any)["url"] != nil {
+		t.Fatalf("webhook: %v", entries)
+	}
 	if !strings.Contains(c["content"].(string), "signed in as @owner1") {
 		t.Fatalf("connectors: %+v", c)
 	}
@@ -735,5 +750,30 @@ func TestGithubWaitTakesOneEventOrItsDeadline(t *testing.T) {
 	}
 	if _, err := e.auto(t, "automation.create", map[string]any{"name": "x", "prompt": "x", "on": []string{"github.comment in=o/r"}, "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "bot": map[string]any{"botId": e.alpha}}); err == nil {
 		t.Fatal("--on with a schedule")
+	}
+}
+
+func TestOwnerConnectorSettings(t *testing.T) {
+	e := newMailEnv(t)
+	installFakeGH(t, func(req ghRequest) ghReply { return ghStatus(401) })
+	params := map[string]any{"botId": e.alpha}
+	signedIn := func() bool {
+		c := e.mustCall(t, "bots.connectors", params)
+		return c["services"].([]any)[0].(map[string]any)["signedIn"].(bool)
+	}
+	if signedIn() {
+		t.Fatal("unexpected login")
+	}
+	installFakeGH(t, func(req ghRequest) ghReply { return ghOK(map[string]any{"login": "owner1"}) })
+	params["refresh"] = true
+	if !signedIn() {
+		t.Fatal("refresh kept stale login")
+	}
+	for _, trigger := range []string{"github.pr_opened in=owner/repo", "webhook.call"} {
+		e.mustAuto(t, "automation.create", map[string]any{"name": "Review " + trigger, "prompt": "Summarize", "on": []string{trigger}, "bot": map[string]string{"botId": e.alpha, "runsIn": "chat", "resultsTo": "chat"}})
+	}
+	entries := e.mustCall(t, "bots.connectors", params)["connectors"].([]any)
+	if len(entries) != 2 {
+		t.Fatal(entries)
 	}
 }

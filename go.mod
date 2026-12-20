@@ -13,6 +13,7 @@ require (
 	github.com/egoist/mygo v0.11.2-0.20261202094545-1812c2aed2e2
 	github.com/grafana/sobek v0.0.0-20261214135830-32fe722227d3
 	github.com/pierrec/lz4/v4 v4.1.35
+	github.com/zalando/go-keyring v0.2.9
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/crypto v0.62.0
 	golang.org/x/image v0.49.0
@@ -54,6 +55,7 @@ require (
 	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/coreos/go-iptables v0.8.0 // indirect
 	github.com/creachadair/msync v0.10.1 // indirect
+	github.com/danieljoos/wincred v1.2.3 // indirect
 	github.com/dblohm7/wingoes v0.0.0-20260526185140-fb298caac7ca // indirect
 	github.com/dgryski/go-metro v0.0.0-20250106013310-edb8663e5e33 // indirect
 	github.com/digitalocean/go-smbios v0.0.0-20180907143718-390a4f403a8e // indirect

@@ -62,6 +62,9 @@ type App struct {
 	Invalidate          func()
 	PostUI              func(fn func())
 	SetDockBadge        func(label string)
+	CloudRoot           string
+	OpenCloudURL        func(string) error
+	cloud               *cloudProfile
 	OpenSafeURL         func(url string)
 	CopyText            func(text string)
 	BrowseFolder        func() (string, error)
@@ -697,6 +700,7 @@ func (a *App) commandPaletteItems(snap state.Snapshot) []command.Item {
 // tabs and panes in the center, and an independent activity sidebar on the right.
 func (a *App) View(c *ui.Context) {
 	snap := a.Store.Drain()
+	a.syncCloudProfile()
 	a.syncExplorerWorkspaceScope(snap)
 	scopeWorktree, _ := a.explorerScopeFor(snap)
 	if cl := a.Client(); cl != a.searchClient || scopeWorktree.ID != a.searchWorktreeID {
@@ -859,6 +863,17 @@ func (a *App) View(c *ui.Context) {
 	pairingCtx := a.pairingWatchCtx
 	pairingReach := a.Pairing.Reach
 	pairing.RenderModal(c, a.Pairing, pairing.Callbacks{
+		CloudEmail: a.cloudEmail(),
+		OnCloudSettings: func() {
+			if a.pairingWatchCancel != nil {
+				a.pairingWatchCancel()
+				a.pairingWatchCancel = nil
+				a.pairingWatchCtx = nil
+			}
+			a.Pairing.Clear()
+			a.Pairing.Open = false
+			a.openCloudSettings()
+		},
 		Palette: pal,
 		OnRequestOffer: func(relay, rotate bool) {
 			go a.requestMobilePairingOfferWithReach(pairingCtx, pairingReach, relay, rotate)

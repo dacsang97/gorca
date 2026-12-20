@@ -3,6 +3,7 @@ package shell
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dacsang97/gorca/internal/orcacloud"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
@@ -87,11 +89,14 @@ func TestBotsAreaShowsWhatABotNeeds(t *testing.T) {
 		texts []string
 	}{
 		{bots.TabItems, "bots-items", []string{"Ship 1.2", "needs you", "Retry or rewrite?", "Rewrite (recommended)", "Done means: 1.2 is on the store", "Watch the release checks"}},
-		{bots.TabApprovals, "bots-approvals", []string{"fetch", "uvx mcp-server-fetch · env: API_KEY", "Approve", "Prechecks", "Morning brief", "Show key", "New key", "Listener", "Look around"}},
+		{bots.TabApprovals, "bots-approvals", []string{"fetch", "uvx mcp-server-fetch · env: API_KEY", "Approve", "Prechecks", "Morning brief", "Look around"}},
 	} {
 		app.Bots.Tab = step.tab
 		tester.Frame()
 		has(step.texts...)
+		if step.tab == bots.TabApprovals && (tester.HasText("Show key") || tester.HasText("New key") || tester.HasText("Local listener")) {
+			t.Fatal("webhook management leaked into Approvals")
+		}
 		snapshot(t, tester, step.name)
 	}
 	// The other bot's page.
@@ -531,5 +536,58 @@ func TestBotPanelFitsMinimumWorkspaceWidth(t *testing.T) {
 	}
 	if app.Bots.Panel.Hidden || !tt.HasText("Needs you") {
 		t.Fatal("could not reopen the bot panel at minimum width")
+	}
+}
+
+func TestBotConnectorSidebar(t *testing.T) {
+	for _, width := range []int{880, 1100} {
+		app := sampleBotsApp(t)
+		app.Bots.IsDesktop = true
+		if width == 1100 {
+			app.settings.ThemeMode = theme.ModeLight
+		}
+		app.cloud = &cloudProfile{actions: make(chan orcacloud.HookAction, 1)}
+		app.cloud.account.Email = "owner@example.com"
+		app.cloud.hooks.Hooks = map[string]orcacloud.Hook{"wh_123": {State: "live", URL: "https://hooks.example.com/test"}}
+		cb := app.botsCallbacks(app.palette(), true)
+		cb.LoadConnectors = func(b bots.Bot, refresh bool, done func(bots.ConnectorStatus, error)) {
+			var status bots.ConnectorStatus
+			if err := json.Unmarshal([]byte(`{"services":[{"source":"github"}],"connectors":[{"kind":"webhooks","instance":"wh_123","place":"Deploys","state":"live"}]}`), &status); err != nil {
+				t.Fatal(err)
+			}
+			done(status, nil)
+		}
+		tester := ui.NewTester(func(c *ui.Context) {
+			c.SetTheme(cb.Palette.UITheme())
+			ui.Row(c).Fill().Children(func() { bots.Render(c, app.Bots, cb) })
+		}, width, 680)
+		tester.Frame()
+		click := func(label string) {
+			t.Helper()
+			if err := tester.Click(label); err != nil {
+				t.Fatal(err, tester.Texts())
+			}
+			tester.Frame()
+		}
+		click("Bot settings")
+		click("Open Connectors")
+		tester.Frame()
+		if !tester.HasText("Copy URL") || !tester.HasText("Show key") {
+			t.Fatal(tester.Texts())
+		}
+		snapshot(t, tester, fmt.Sprintf("connectors-%d", width))
+		click("Copy key…")
+		if !tester.HasText("Copy secret key") {
+			t.Fatal(tester.Texts())
+		}
+		click("Cancel")
+		click("Webhooks")
+		if tester.HasText("Copy URL") {
+			t.Fatal("webhook did not collapse")
+		}
+		click("GitHub")
+		if !tester.HasText("Run gh auth login on this computer, then refresh.") {
+			t.Fatal(tester.Texts())
+		}
 	}
 }

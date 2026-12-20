@@ -585,6 +585,7 @@ func TestBotsEveryMobileMethodIsCovered(t *testing.T) {
 		built[m] = true
 	}
 	for _, m := range []string{
+		"bots.chatTree", "bots.chats.own", "bots.chats.search", "bots.chats.unseen", "bots.avatar.read", "bots.skillProjects.scan",
 		"bots.memory.forget", "bots.memory.edit", "bots.memory.history", "bots.memory.undo", "bots.tidyUp.get", "bots.tidyUp.now", "bots.tidyUp.undo",
 		"bots.activity", "bots.suggest", "bots.suggestions.start", "bots.suggestions.dismiss", "bots.upNext.seen", "bots.upNext.unseen",
 		"bots.lookAround.lookNow", "bots.lookAround.set",
@@ -912,5 +913,17 @@ func TestRemoveTempFilesLeavesSkillsAlone(t *testing.T) {
 	}
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatalf("a file under skills/ was removed: %v", err)
+	}
+}
+
+func TestLocalBotTemplateDiscovery(t *testing.T) {
+	e := setupBotsTestServer(t, nil, nil)
+	list := e.mustCall(t, "bots.templates.list", nil)
+	if len(list["templates"].([]any)) != 24 || len(list["groups"].([]any)) != 6 {
+		t.Fatalf("unexpected catalog size")
+	}
+	got := e.mustCall(t, "bots.templates.suggest", map[string]any{"query": "Review PULL", "limit": 1})["templates"].([]any)
+	if len(got) != 1 || got[0].(map[string]any)["id"] != "pr-review" {
+		t.Fatalf("templates: %v", got)
 	}
 }

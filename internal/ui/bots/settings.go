@@ -13,6 +13,7 @@ import (
 type botPreferences struct {
 	page, focus, at, name string
 	renaming, remove      bool
+	connectors            *connectorPage
 	skills                *skillFolders
 }
 
@@ -31,6 +32,7 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 	d := &s.Panel
 	prefs := &d.prefs
 	back := func() {
+		s.ClearKeys()
 		switch {
 		case prefs.renaming:
 			prefs.renaming = false
@@ -67,11 +69,11 @@ func renderSettings(c *ui.Context, s *State, b Bot, p theme.Palette, cb Callback
 			}
 			ui.Text(c, "/").FontSize(theme.FontBase).TextColor(p.TextMuted)
 		}
-		crumb("bot-home", b.Name, func() { d.settings = false })
+		crumb("bot-home", b.Name, func() { s.ClearKeys(); d.settings = false })
 		label := "Settings"
 		if prefs.page != "" {
 			if header.LayoutBounds().W > 300 {
-				crumb("bot-settings", "Settings", func() { prefs.page = "" })
+				crumb("bot-settings", "Settings", back)
 			}
 			label = prefs.page
 		}
@@ -245,6 +247,8 @@ func settingsRoot(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		})
 	}
 	inset(c, p, "Access", func() {
+		prefRow(c, p, icons.Plug, "Connectors", "GitHub, Webhooks", goTo("Connectors"), nil)
+		theme.HDivider(c, p.BorderSubtle)
 		prefRow(c, p, icons.Hammer, "Tools", fmt.Sprint(len(s.Detail(b.ID).Tools)), goTo("Tools"), nil)
 		if b.WorkspaceID != "" {
 			theme.HDivider(c, p.BorderSubtle)

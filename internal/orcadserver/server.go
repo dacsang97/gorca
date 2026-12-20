@@ -94,6 +94,7 @@ type runtimeServer struct {
 	agentSessions         *agentSessionManager
 	agentHooks            *agentHookManager
 	automations           *AutomationService
+	cloudRelay            *paired.RelayHost
 	runCtx                context.Context
 	mobileNotifications   *mobileNotifications
 	mobileRelay           *mobileDesktopRelay
@@ -437,13 +438,16 @@ func RunWithOptions(ctx context.Context, root, source, ptyBinary, watcherBinary 
 		go s.reconcileLookArounds(ctx)
 		go s.cleanBotToolRuns()
 	}
-	wsHandler := paired.NewWithRegistry(paired.ServerOptions{
+	pairOpts := paired.ServerOptions{
 		KeyFunc:     s.currentE2EEKey,
 		Registry:    registry,
 		SourceGuard: sourceGuard,
 		Dispatch:    mux.dispatch,
 		Diag:        s.logDiag,
-	})
+	}
+	s.cloudRelay = paired.NewRelayHost(pairOpts)
+	defer s.cloudRelay.Stop()
+	wsHandler := paired.NewWithRegistry(pairOpts)
 	var rootHandler http.Handler = wsHandler
 	if strings.TrimSpace(opts.WebClientRoot) != "" {
 		webRootHandle, wErr := os.OpenRoot(opts.WebClientRoot)
@@ -791,7 +795,7 @@ func (s *runtimeServer) dispatchLocal(ctx context.Context, req localrpc.Request)
 		}}
 	case "gorca.update.restartIfIdle":
 		out, rpcErr = s.restartIfIdle(ctx)
-	case "pairing.createOffer", "pairing.listDevices", "pairing.revokeDevice", "pairing.getDirectEndpoints", "pairing.getEndpoints", "profile.rollbackCutover":
+	case "pairing.relaySession", "pairing.relayStatus", "pairing.createOffer", "pairing.listDevices", "pairing.revokeDevice", "pairing.getDirectEndpoints", "pairing.getEndpoints", "profile.rollbackCutover":
 		out, rpcErr = s.dispatchOwnerPairing(ctx, req)
 	case "gorca.agentHooks.localTitles", "gorca.agentHooks.getStatus", "gorca.agentHooks.setEnabled":
 		out, rpcErr = s.dispatchOwnerAgentHooks(ctx, req)
@@ -1006,7 +1010,11 @@ func (s *runtimeServer) dispatch(ctx context.Context, principal *paired.Principa
 	}
 	switch req.Method {
 	case "profile.discoverRoots", "profile.previewImport", "profile.quitSourceOrca", "profile.runImport", "profile.startFresh", "profile.list", "profile.setActive":
-		return s.catalog.dispatchProfile(ctx, req)
+		out, err := s.catalog.dispatchProfile(ctx, req)
+		if err == nil && s.cloudRelay != nil && req.Method == "profile.setActive" {
+			s.cloudRelay.Stop()
+		}
+		return out, err
 	case "settings.get", "settings.update":
 		return s.catalog.dispatchSettings(ctx, req)
 	case "repo.add", "repo.rm", "folderWorkspace.create", "folderWorkspace.add", "folderWorkspace.openOrAdd", "folderWorkspace.delete", "folderWorkspace.remove":

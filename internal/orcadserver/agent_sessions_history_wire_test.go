@@ -428,3 +428,17 @@ func TestAgentSessionSubscribeSnapshotEventWire(t *testing.T) {
 	}
 	assertAgentSessionHistoryPageWire(t, page)
 }
+
+func TestHistoryReportsOnlyActionablePromptsAcrossPages(t *testing.T) {
+	m, rec := newAgentSessionHistoryWireTestManager(t)
+	rec.AwaitingTurnEnd = true
+	page := agentSessionHistoryPageOf(t, m, `{"sessionId":"chat","limit":1}`)
+	if fmt.Sprint(page["actionablePromptIds"]) != "[question_open]" {
+		t.Fatalf("pending IDs: %v", page["actionablePromptIds"])
+	}
+	rec.AwaitingTurnEnd = false
+	page = agentSessionHistoryPageOf(t, m, `{"sessionId":"chat"}`)
+	if fmt.Sprint(page["actionablePromptIds"]) != "[]" {
+		t.Fatalf("stale IDs: %v", page["actionablePromptIds"])
+	}
+}

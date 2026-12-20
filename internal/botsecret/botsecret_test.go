@@ -63,6 +63,7 @@ func TestRedactNetrcPasswordsAndSecretBlocks(t *testing.T) {
 		"PASSWORD hunter2",
 		"password reset needs an email", // a plain word after it: kept
 		"hook secret whsec_abcdefghij123",
+		"cloud orcawh_" + strings.Repeat("a", 43),
 		"settings:",
 		"  name: molty",
 		"  api_key: |",
@@ -81,7 +82,7 @@ func TestRedactNetrcPasswordsAndSecretBlocks(t *testing.T) {
 		"x = 1",
 	}, "\n")
 	out, _ := Redact(in)
-	for _, leak := range []string{"s3cretValue", "hunter2", "whsec_", "line-one", "line-two", "abcdef", "ghijkl", "xyz123"} {
+	for _, leak := range []string{"s3cretValue", "hunter2", "whsec_", "orcawh_", "line-one", "line-two", "abcdef", "ghijkl", "xyz123"} {
 		if strings.Contains(out, leak) {
 			t.Errorf("%q leaked:\n%s", leak, out)
 		}

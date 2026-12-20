@@ -4,6 +4,7 @@ package bottemplates
 import (
 	"embed"
 	"encoding/json"
+	"strings"
 )
 
 //go:embed catalog.json skills/*.txt
@@ -43,4 +44,16 @@ func Find(id string) *Template {
 
 func (t Template) SkillText() ([]byte, error) {
 	return files.ReadFile("skills/" + t.Skill + ".txt")
+}
+
+// Matches checks all lower-case search words against the gallery fields.
+func (t *Template) Matches(words []string) bool {
+	text := strings.ToLower(strings.Join([]string{t.Name, t.Line, t.Category, t.Skill, t.First}, " "))
+
+	for _, w := range words {
+		if !strings.Contains(text, w) {
+			return false
+		}
+	}
+	return true
 }

@@ -125,7 +125,11 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 		b.WriteString("  --once --by <ISO time>  a reminder or deadline: runs once at that time (usually within about a minute), then is removed\n")
 		b.WriteString("  --once  with no --by: runs once on its first event, or after 7 days, then is removed\n")
 	}
+	const webhookHelp = "  webhook.call  Start a run when a signed request reaches the webhook URL. Use X-Orca-Signature, or X-Orca-Key when allowed on loopback.\n" +
+		"  where=\"<field path = value>\"  Match a JSON field. Use contains= for text and pick= to select fields for the run.\n"
 	switch {
+	case p.Source == "webhook" || p.Source == "webhooks":
+		b.WriteString(webhookHelp)
 	case p.Source != "" && p.Source != "github":
 		fmt.Fprintf(&b, "%s: none of these start automations in GOrca yet: it has no %s connector.\n", p.Source, p.Source)
 	case login == "":
@@ -158,7 +162,7 @@ func (svc *AutomationService) handleTriggerOptions(ctx context.Context, raw json
 		b.WriteString("  To follow one pull request's next step, use `orca automations watch-pr <owner/repo#n> --bot <you> --prompt '...'` instead of writing these rules by hand.\n")
 	}
 	if p.Source == "" {
-		b.WriteString("Slack, Linear, Google and webhook events: none yet (no connectors in GOrca).\n")
+		b.WriteString(webhookHelp)
 		b.WriteString("Where it runs: --runs-in new (a new chat each run), chat (the Home Chat) or chat:<id>. Results: --results-to chat (the bot's Chat) or none.")
 	}
 	return map[string]any{"content": strings.TrimRight(b.String(), "\n"), "github": map[string]any{"signedIn": login != "", "login": login}}, nil
@@ -170,8 +174,17 @@ func (s *runtimeServer) botsConnectors(ctx context.Context, raw json.RawMessage)
 	if err != nil {
 		return nil, err
 	}
-	login, why := s.githubLogin(ctx)
-	gh := map[string]any{"source": "github", "tool": "gh", "actsAs": "owner", "signedIn": login != "", "wakes": login != ""}
+	var opts struct{ Refresh bool }
+	if err := json.Unmarshal(raw, &opts); err != nil {
+		return nil, botErr("invalid_argument", "Invalid connector request")
+	}
+	if opts.Refresh {
+		if _, err := s.itemOwnerCall(ctx, raw); err != nil {
+			return nil, err
+		}
+	}
+	login, why := s.lookupGithubLogin(ctx, opts.Refresh)
+	gh := map[string]any{"source": "github", "tool": "gh", "actsAs": "owner", "signedIn": login != "", "wakes": false}
 	var text string
 	if login != "" {
 		gh["detail"] = "as @" + login + "; events are polled on this computer, a minute or more late"
@@ -180,8 +193,44 @@ func (s *runtimeServer) botsConnectors(ctx context.Context, raw json.RawMessage)
 		gh["gap"] = why
 		text = "github: gh is not usable on this computer (" + why + "). Tell your owner; never promise to watch GitHub until it is."
 	}
-	text += "\nslack, linear, google: not available in GOrca."
-	return map[string]any{"bot": botString(b, "name"), "services": []any{gh}, "workspaces": []any{}, "content": text}, nil
+	id := botString(b, "id")
+	entries := []any{}
+	for _, rule := range s.githubRules(ctx) {
+		if rule.botID == id {
+			state := "not_connected"
+			if login != "" {
+				state = "on"
+				gh["wakes"] = true
+			}
+			entries = append(entries, map[string]any{
+				"kind": "github", "title": "GitHub", "instance": "github", "place": login,
+				"on": login != "", "state": state, "detail": text,
+			})
+			break
+		}
+	}
+	var p webhookParams
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, botErr("invalid_argument", "Invalid connector request")
+	}
+	hooks, err := s.visibleWebhookRows(ctx, raw, p, id)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range hooks {
+		hook := s.webhookSummary(ctx, row)
+		entries = append(entries, map[string]any{
+			"kind": "webhooks", "title": "Webhook", "instance": row.HookID,
+			"place": hook["automationName"], "state": hook["state"], "on": hook["state"] == "live",
+			"detail": "Starts an automation with a signed request",
+		})
+	}
+	text += fmt.Sprintf("\nwebhooks: %d configured for this bot.", len(hooks))
+	return map[string]any{
+		"bot": botString(b, "name"), "services": []any{gh}, "connectors": entries,
+		"available":  []map[string]string{{"kind": "github", "title": "GitHub"}, {"kind": "webhooks", "title": "Webhooks"}},
+		"workspaces": []any{}, "content": text,
+	}, nil
 }
 
 // checkBotGithubSettings validates the owner-only GitHub settings on a bot: who may ask it

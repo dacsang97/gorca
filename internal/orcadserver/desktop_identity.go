@@ -147,12 +147,18 @@ func desktopCandidates(orcadPath string) []string {
 	}
 	dir := filepath.Dir(orcadPath)
 	var direct []string
+	var devApp string
 	switch {
 	case filepath.Base(dir) == "Resources" && filepath.Base(filepath.Dir(dir)) == "Contents":
 		direct = append(direct, filepath.Join(filepath.Dir(dir), "MacOS", "GOrca"))
 	case filepath.Base(dir) == "orcad-payload":
 		direct = append(direct, filepath.Join(filepath.Dir(dir), "gorca.exe"), filepath.Join(filepath.Dir(dir), "GOrca.exe"))
 	case devBuild && filepath.Base(filepath.Dir(dir)) != "runtime-images":
+		// ns dev builds its daemon and the MyGo app in sibling output trees.
+		if runtime.GOOS == "darwin" && filepath.Base(orcadPath) == "gorcad-dev" && filepath.Base(dir) == "bin" && filepath.Base(filepath.Dir(dir)) == ".ns-dev" {
+			devApp = filepath.Join(filepath.Dir(filepath.Dir(dir)), ".mygo", "dev", "darwin-"+runtime.GOARCH, "GOrca Dev.app", "Contents", "MacOS", "GOrca Dev")
+			direct = append(direct, devApp)
+		}
 		for name := range desktopNames {
 			direct = append(direct, filepath.Join(dir, name))
 		}
@@ -162,7 +168,7 @@ func desktopCandidates(orcadPath string) []string {
 	seen := map[string]bool{}
 	add := func(c string, installed bool) {
 		real, err := filepath.EvalSymlinks(c)
-		if err != nil || seen[real] || !desktopNames[filepath.Base(real)] {
+		if err != nil || seen[real] || (!desktopNames[filepath.Base(real)] && (real != devApp || installed)) {
 			return
 		}
 		if fi, err := os.Stat(real); err != nil || !fi.Mode().IsRegular() {

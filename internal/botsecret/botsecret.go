@@ -26,7 +26,7 @@ var Shape = regexp.MustCompile(strings.Join([]string{
 	`(?:^|[^A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`,
 	`(?im)(?:^|[^A-Za-z0-9_])(?:password|passwd|api[_-]?key|secret[_-]?key)\s*[:=]\s*\S{6,}`,
 	`-----BEGIN [A-Z ]*PRIVATE KEY`,
-	`(?:^|[^A-Za-z0-9_])whsec_[A-Za-z0-9+/=_-]{8,}`,
+	`(?:^|[^A-Za-z0-9_])(?:whsec_|orcawh_)[A-Za-z0-9+/=_-]{8,}`,
 }, "|"))
 
 // Orca's line checks: a secret word, then a value ("password: x", "API key is x", "Bearer x"),
@@ -187,7 +187,7 @@ func ImportReadRefusal(path string) string {
 }
 
 // placeholderPrefix is what a token shape starts with before its body (the part a key is made of).
-var placeholderPrefix = regexp.MustCompile(`^(?:sk-ant-api\d+-|sk-ant-|sk-proj-|sk-|sk_live_|sk_test_|rk_live_|rk_test_|github_pat_|gh[pousr]_|xox[abprs]-|xapp-\d-|AKIA|ASIA|AIza|whsec_|eyJ)`)
+var placeholderPrefix = regexp.MustCompile(`^(?:sk-ant-api\d+-|sk-ant-|sk-proj-|sk-|sk_live_|sk_test_|rk_live_|rk_test_|github_pat_|gh[pousr]_|xox[abprs]-|xapp-\d-|AKIA|ASIA|AIza|whsec_|orcawh_|eyJ)`)
 
 // A made-up value says so: it is filler (runs of x, stars, dots, dashes, zeros), or it carries one
 // of the words docs use for a stand-in ("your_token_here", "changeme", "REDACTED") and nothing
