@@ -715,7 +715,7 @@ func (a *App) View(c *ui.Context) {
 		a.renderMigrationModal(c, pal)
 		return
 	}
-	if a.currentSection() != apprail.SectionSettings {
+	if a.currentSection() != apprail.SectionSettings && a.Bots.NewBot == nil {
 		a.handleGlobalShortcuts(c, snap)
 	}
 	a.Sidebar.SyncMachineScope(a.Layout, a.Layout.SidebarMachineScope)
@@ -822,6 +822,9 @@ func (a *App) View(c *ui.Context) {
 	// Workspace overlays and shortcuts must not act on hidden tabs.
 	if a.currentSection() == apprail.SectionSettings {
 		return
+	}
+	if a.Bots.NewBot != nil {
+		bots.RenderNewBot(c, a.Bots, a.botsCallbacks(pal, false), a.chatAgents(a.Client()))
 	}
 	// Modals & Command Palette
 	if chosenID, ok := command.Palette(c, &a.Palette, a.commandPaletteItems(snap)); ok {

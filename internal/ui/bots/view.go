@@ -61,13 +61,13 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 				uikit.EmptyState(c, icons.Bot, "Bots aren't available here", s.Unavailable, "", p, nil)
 				return
 			case s.Page != "":
-				renderCreate(c, s, p, cb)
+				renderGroupForm(c, s, p, cb)
 				return
 			case len(s.Bots) == 0 && s.Loading:
 				uikit.EmptyState(c, icons.LoaderCircle, "Loading bots…", "", "", p, nil)
 				return
 			case len(s.Bots) == 0:
-				uikit.EmptyState(c, icons.Bot, "Create your first bot", "Start a chat with a local agent that remembers its work and can run tasks on a schedule.", "New bot", p, func() { s.openPage("create") })
+				uikit.EmptyState(c, icons.Bot, "Create your first bot", "Start a chat with a local agent that remembers its work and can run tasks on a schedule.", "New bot", p, func() { s.StartNewBot() })
 				return
 			}
 			if !cb.Embedded {
@@ -126,14 +126,15 @@ func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 		ui.Box(c).Grow(1)
 		if s.Page == "" && s.Unavailable == "" {
 			if action(c, "import", "Import", p, false) && cb.OnImport != nil {
-				s.openPage("import")
+				s.StartNewBot()
+				s.NewBot.Panel = "import"
 				cb.OnImport()
 			}
 			if len(s.Bots) >= 2 && action(c, "group", "New group", p, false) {
 				s.openPage("group")
 			}
 			if len(s.Bots) > 0 && uikit.Button(c.Key("add-bot"), "New bot", p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Size: theme.SizeSM, Icon: icons.Plus}).Clicked() {
-				s.openPage("create")
+				s.StartNewBot()
 			}
 		}
 		if uikit.Button(c.Key("bots-refresh"), "Refresh", p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Loading: s.Loading}).Clicked() && cb.OnRefresh != nil {
@@ -186,7 +187,11 @@ func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active b
 			}
 			row.Children(func() {
 				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Row(c).Size(28, 28).Radius(theme.RadiusSM).Shrink(0).Background(p.FillTertiary).
+					bg := p.FillTertiary
+					if slices.Contains(botTints, b.AvatarColor) {
+						bg = theme.Mix(p.BgSidebar, ui.Hex(b.AvatarColor), .28)
+					}
+					ui.Row(c).Size(28, 28).Radius(theme.RadiusSM).Shrink(0).Background(bg).
 						Border(1, p.BorderSubtle).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 						if pic := Picture(b.Avatar); pic != nil {
 							ui.Image(c, pic).Size(26, 26)

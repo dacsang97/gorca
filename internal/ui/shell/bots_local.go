@@ -58,25 +58,25 @@ func (a *App) localBotActions() bots.LocalActions {
 			}
 			run(auto.ID, "automation."+action, params, nil)
 		},
-		OnCreate: func(name, agent, purpose, app, path string) {
-			template := s.Template
-			params := map[string]any{"name": name, "agent": agent, "purpose": purpose, "avatar": s.DraftAvatar}
-			if app != "" {
-				params["importedFrom"] = map[string]string{"app": app, "path": path}
-			}
+		OnCreate: func(d bots.NewBotRequest) {
+			params := d.Params()
 			run("create", "bots.create", params, func(out map[string]any) {
 				var b bots.Bot
 				bots.DecodeInto(out["bot"], &b)
 				s.Page, s.GroupID, s.Editing, s.ChatID, s.Search = "", "", "", "", ""
 				s.SelectedID, s.Tab = b.ID, bots.TabChat
-				if template {
+				s.NewBot = nil
+				a.botsMeta.focusNewBot = b.ID
+				s.Folded = false
+				a.SetActiveSection(apprail.SectionBots)
+				if d.Template {
 					run("template", "automation.create", map[string]any{"name": "Finished work waiting for review", "prompt": "List my workspaces where an agent finished with changes that have no pull request or review. Include the diff size and finish time. Judge folder workspaces by activity only.", "rrule": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0", "bot": map[string]string{"botId": b.ID, "runsIn": "chat", "resultsTo": "chat"}}, nil)
 				}
 				if result, ok := out["imported"].(map[string]any); ok {
 					var skipped []string
 					bots.DecodeInto(result["skipped"], &skipped)
 					if len(skipped) > 0 {
-						a.PostToast(fmt.Sprintf("Imported %s. Skipped %d entries including %s", name, len(skipped), skipped[0]))
+						a.PostToast(fmt.Sprintf("Imported %s. Skipped %d entries including %s", d.Name, len(skipped), skipped[0]))
 					}
 				}
 			})

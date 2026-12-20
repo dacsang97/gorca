@@ -46,21 +46,21 @@ type MemoryRow struct {
 	Change   struct{ Added, Removed []struct{ Line string } }
 }
 type LocalState struct {
-	Folded, SearchOpen                           bool
-	Template                                     bool
-	EditGroup                                    Group
-	Schedule                                     Schedule
-	ToolSource, ToolFor                          string
-	DraftAvatar, PendingAsk, AskFor, OpenFailure string
+	Folded, SearchOpen              bool
+	NewBot                          *NewBotDraft
+	EditGroup                       Group
+	Schedule                        Schedule
+	ToolSource, ToolFor             string
+	PendingAsk, AskFor, OpenFailure string
 
-	Search, Page, DraftName, DraftPurpose, ImportApp, ImportPath string
-	DraftAgent                                                   int
-	Members                                                      map[string]bool
-	Sources                                                      []Source
-	Groups                                                       []Group
-	Room                                                         Room
-	GroupID, ThreadID, ChatID, Confirm, ActionError              string
-	Drafts                                                       map[string]string
+	Search, Page, DraftName string
+
+	Members                                         map[string]bool
+	Sources                                         []Source
+	Groups                                          []Group
+	Room                                            Room
+	GroupID, ThreadID, ChatID, Confirm, ActionError string
+	Drafts                                          map[string]string
 }
 type LocalActions struct {
 	OnSchedule   func(Bot, string, string, string)
@@ -71,7 +71,7 @@ type LocalActions struct {
 	OnPicture     func(Bot, string)
 	OnUndo        func(Bot, string)
 	OnLookNow     func(Bot)
-	OnCreate      func(name, agent, purpose, app, path string)
+	OnCreate      func(NewBotRequest)
 	OnImport      func()
 	OnNewChat     func(Bot)
 	OnDelete      func(Bot)
@@ -86,11 +86,8 @@ type LocalActions struct {
 
 func (s *State) openPage(name string) {
 	s.ClearKeys()
-	s.Template = false
 	s.EditGroup = Group{}
-	s.Page, s.ActionError, s.DraftName, s.DraftPurpose, s.ImportApp, s.ImportPath = name, "", "", "", "", ""
-	s.DraftAvatar = "mascot:A1"
-	s.DraftAgent = 0
+	s.Page, s.ActionError, s.DraftName = name, "", ""
 	s.Members = map[string]bool{}
 }
 
@@ -98,99 +95,36 @@ func action(c *ui.Context, key, label string, p theme.Palette, disabled bool) bo
 	return uikit.Button(c.Key(key), label, p, uikit.ButtonProps{Variant: uikit.BtnGhost, Size: theme.SizeSM, Disabled: disabled}).Clicked() && !disabled
 }
 
-func renderCreate(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
+func renderGroupForm(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	page(c, func() {
 		busy := s.Busy["create"]
 		if action(c, "cancel-create", "Cancel", p, busy) {
 			s.openPage("")
 			return
 		}
-		if s.Page == "import" {
-			uikit.SectionGroup(c, "Import a bot", "Choose a local bot folder. The original stays in place.", p, func() {
-				if s.Busy["sources"] {
-					ui.Text(c, "Looking for bots…").TextColor(p.TextMuted)
-					return
-				}
-				count := 0
-				for _, src := range s.Sources {
-					for _, b := range src.Bots {
-						count++
-						label := b.Name + " · " + src.App
-						if b.ImportedAs != nil {
-							label += " · Already imported"
-						}
-						if action(c, "source-"+src.App+b.AbsolutePath, label, p, b.ImportedAs != nil) {
-							s.Page = "create"
-							s.DraftName = b.Name
-							s.ImportApp = src.App
-							s.ImportPath = b.AbsolutePath
-							s.DraftAgent = indexOf(agents, b.RuntimeAgent)
-						}
-					}
-				}
-				if count == 0 {
-					ui.Text(c, "No local bots found in Orca, OpenClaw, Hermes or OpenBot.").TextColor(p.TextMuted).Wrap()
-				}
-			})
-			return
-		}
-		group := s.Page == "group"
-		title, desc, submit := "New bot", "Give your bot a name and tell it what to help with.", "Create bot"
-		if group {
-			title, desc, submit = "New group", "Choose two or more bots to work together.", "Create group"
-		}
+		title, desc, submit := "New group", "Choose two or more bots to work together.", "Create group"
 		if s.EditGroup.ID != "" {
 			title, submit = "Edit group", "Save group"
 		}
-		if s.ImportApp != "" {
-			title, desc, submit = "Import bot", s.ImportPath, "Import bot"
-		}
 		uikit.SectionGroup(c, title, desc, p, func() {
-			if !group && s.ImportApp == "" {
-				uikit.SettingRow(c, "Unreviewed agent work", "Local template · Find finished work waiting for review on weekdays at 9 AM.", nil, p, func() {
-					if uikit.Switch(c.Key("local-template"), &s.Template, p, uikit.SwitchProps{Label: "Use local template"}) {
-						if s.Template {
-							if s.DraftName == "" {
-								s.DraftName = "Unreviewed agent work"
-							}
-							s.DraftAvatar = "mascot:K2"
-							if s.DraftPurpose == "" {
-								s.DraftPurpose = "List finished agent work with changes that still need review."
-							}
-						}
-					}
-				})
-			}
 			uikit.Input(c.Key("new-bot-name"), &s.DraftName, p, uikit.InputProps{Placeholder: "Name", Label: "Name", AutoFocus: true, Disabled: busy})
 			var ids []string
-			if group {
-				for _, b := range s.Bots {
-					on := s.Members[b.ID]
-					uikit.SettingRow(c, b.Name, b.Agent, nil, p, func() {
-						if uikit.Switch(c.Key("member-"+b.ID), &on, p, uikit.SwitchProps{Label: b.Name}) {
-							s.Members[b.ID] = on
-						}
-					})
-					if on {
-						ids = append(ids, b.ID)
+			for _, b := range s.Bots {
+				on := s.Members[b.ID]
+				uikit.SettingRow(c, b.Name, b.Agent, nil, p, func() {
+					if uikit.Switch(c.Key("member-"+b.ID), &on, p, uikit.SwitchProps{Label: b.Name}) {
+						s.Members[b.ID] = on
 					}
-				}
-			} else {
-				if s.ImportApp == "" {
-					uikit.Input(c.Key("new-bot-purpose"), &s.DraftPurpose, p, uikit.InputProps{Placeholder: "What should this bot do?", Label: "Purpose", Disabled: busy})
-				}
-				picturePicker(c, p, s.DraftAvatar, func(avatar string) { s.DraftAvatar = avatar })
-				uikit.SettingRow(c, "Agent", "Runs on this computer.", nil, p, func() {
-					uikit.Segmented(c.Key("new-bot-agent"), &s.DraftAgent, agents, p, uikit.SegmentedProps{Size: theme.SizeSM})
 				})
+				if on {
+					ids = append(ids, b.ID)
+				}
 			}
 			name := strings.TrimSpace(s.DraftName)
-			disabled := busy || name == "" || (group && len(ids) < 2)
+			disabled := busy || name == "" || len(ids) < 2
 			if uikit.Button(c.Key("submit-create"), submit, p, uikit.ButtonProps{Variant: uikit.BtnPrimary, Loading: busy, Disabled: disabled}).Clicked() && !disabled {
-				if group && cb.OnGroupCreate != nil {
+				if cb.OnGroupCreate != nil {
 					cb.OnGroupCreate(name, ids)
-				} else if !group && cb.OnCreate != nil {
-					cb.OnCreate(name, agents[s.DraftAgent], strings.TrimSpace(s.DraftPurpose), s.ImportApp, s.ImportPath)
 				}
 			}
 		})

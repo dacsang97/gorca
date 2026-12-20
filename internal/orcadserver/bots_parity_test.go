@@ -316,3 +316,18 @@ func TestPurposeSoulIsOneCappedLine(t *testing.T) {
 		t.Fatalf("lines: %q", got)
 	}
 }
+
+func TestNewBotKeepsFullIdentityAndShortPreview(t *testing.T) {
+	e := setupBotsTestServer(t, nil, nil)
+	purpose := strings.Repeat("Review the current change. ", 8) + "\n\nAsk before editing."
+	e.mustCall(t, "bots.create", map[string]any{"name": "Scout", "purpose": purpose})
+	root, _ := e.srv.botsRoot()
+	soul, err := os.ReadFile(filepath.Join(root, "scout", "SOUL.md"))
+	if err != nil || string(soul) != "# Scout\n\n"+purpose+"\n" {
+		t.Fatalf("identity: %q %v", soul, err)
+	}
+	if preview := soulSpecialty(string(soul)); len([]rune(preview)) > botPurposeMax || !strings.HasSuffix(preview, "…") {
+		t.Fatal(preview)
+	}
+	e.wantErr(t, "bots.create", map[string]any{"name": "Long", "purpose": strings.Repeat("界", 1001)}, "invalid_argument")
+}

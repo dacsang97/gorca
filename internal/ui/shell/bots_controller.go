@@ -35,15 +35,16 @@ const (
 )
 
 type botsMeta struct {
-	roomSeq   uint64
-	editorSeq uint64
-	enabled   atomic.Bool
-	lastPoll  atomic.Int64
-	polling   atomic.Bool
-	opening   atomic.Bool
-	seq       atomic.Uint64 // numbers each reload in the order started
-	memOrig   string        // MEMORY.md as loaded, to tell what the owner changed
-	editorDoc *editorpane.DocState
+	focusNewBot string
+	roomSeq     uint64
+	editorSeq   uint64
+	enabled     atomic.Bool
+	lastPoll    atomic.Int64
+	polling     atomic.Bool
+	opening     atomic.Bool
+	seq         atomic.Uint64 // numbers each reload in the order started
+	memOrig     string        // MEMORY.md as loaded, to tell what the owner changed
+	editorDoc   *editorpane.DocState
 }
 
 func (a *App) botsLocal() (*orcarpc.LocalClient, error) {
@@ -426,6 +427,10 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	sess := a.chatSession(b.ChatSessionID)
 	if sess == nil {
 		sess = chatpane.NewSessionState(b.ChatSessionID, b.WorkspaceID, b.Agent)
+	}
+	if a.botsMeta.focusNewBot == b.ID && a.Bots.ChatID == "" {
+		sess.FocusComposer()
+		a.botsMeta.focusNewBot = ""
 	}
 	cb := a.chatCallbacks(a.Store.Snapshot(), b.WorkspaceID, pal)
 	cb.BotName, cb.BotPurpose, cb.BotPicture = b.Name, b.Specialty, bots.Picture(b.Avatar)

@@ -613,8 +613,16 @@ func (s *runtimeServer) botsCreate(ctx context.Context, raw json.RawMessage) (an
 		b["firstRun"] = false
 	}
 	if strings.TrimSpace(p.Purpose) != "" {
-		// Orca keeps what a bot is for as the first line of its SOUL.md.
+		// New identities can span paragraphs. Only the list preview is abbreviated.
+		// Imports keep a short introduction before the existing identity.
 		soul := purposeSoul(name, p.Purpose)
+		if from == nil {
+			identity := strings.TrimSpace(p.Purpose)
+			if len([]rune(identity)) > 1000 {
+				return nil, botErr("invalid_argument", "Bot identity must be at most 1,000 characters")
+			}
+			soul = "# " + name + "\n\n" + identity + "\n"
+		}
 		if old := seeded["SOUL.md"]; len(old) > 0 {
 			soul += "\n" + string(dropSoulHeading(old))
 		}

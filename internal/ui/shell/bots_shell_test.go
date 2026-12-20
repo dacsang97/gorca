@@ -216,12 +216,15 @@ func TestBotsLocalNavigation(t *testing.T) {
 		t.Fatal("home chat was not selected")
 	}
 	click("New bot")
-	if !tester.HasText("Create bot") {
+	if !tester.HasText("Create") {
 		t.Fatalf("missing create action: %v", tester.Texts())
 	}
 	snapshot(t, tester, "bot-create")
+	click("Change picture")
+	snapshot(t, tester, "bot-picker")
 	click("Mascot B1")
-	if app.Bots.DraftAvatar != "mascot:B1" {
+	click("Done")
+	if app.Bots.NewBot.Avatar != "mascot:B1" {
 		t.Fatal("picture choice was lost")
 	}
 	click("Cancel")
@@ -253,7 +256,7 @@ func TestBotsEmptyProfileStartsWithoutCLI(t *testing.T) {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if app.Bots.Page != "create" {
+	if app.Bots.NewBot == nil {
 		t.Fatal("empty state did not open creation")
 	}
 	snapshot(t, tester, "bot-create-small")
@@ -278,7 +281,7 @@ func TestWorkspaceBotsAboveProjectsWithoutAppRail(t *testing.T) {
 			t.Fatal(tester.Texts())
 		}
 	}
-	if app.currentSection() != apprail.SectionBots || !tester.HasText("Create bot") || !tester.HasText("Projects") || app.settings.ShowAppRail {
+	if app.currentSection() != apprail.SectionWorkspaces || !tester.HasText("Create") || !tester.HasText("Projects") || app.settings.ShowAppRail {
 		t.Fatal(tester.Texts())
 	}
 }

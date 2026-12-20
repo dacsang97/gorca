@@ -13,8 +13,7 @@ func RenderSidebar(c *ui.Context, s *State, cb Callbacks, active bool) {
 	cb.Embedded = true
 	create := func() {
 		s.Folded = false
-		s.openPage("create")
-		cb.OnOpen()
+		s.StartNewBot()
 	}
 	count := len(s.Bots) + len(s.Groups)
 	uikit.SectionHeader(c, "Bots", count, p, func() {

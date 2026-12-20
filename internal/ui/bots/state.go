@@ -32,28 +32,28 @@ const (
 var TabNames = []string{"Chat", "Items", "Approvals", "Settings", "Automations"}
 
 type Bot struct {
-	Avatar            string
-	Status, Specialty string
-	ID                string
-	Name              string
-	Agent             string
-	ChatSessionID     string
-	PermissionMode    string
-	Paused            bool
-	FirstRun          bool
-	Notifications     map[string]bool
-	TidyUpOn          bool
-	LookAroundOn      bool
-	LookAroundAt      string
-	HostMcp           bool
-	ItemsStale        string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
-	WorkspaceID       string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
+	Avatar, AvatarColor string
+	Status, Specialty   string
+	ID                  string
+	Name                string
+	Agent               string
+	ChatSessionID       string
+	PermissionMode      string
+	Paused              bool
+	FirstRun            bool
+	Notifications       map[string]bool
+	TidyUpOn            bool
+	LookAroundOn        bool
+	LookAroundAt        string
+	HostMcp             bool
+	ItemsStale          string // days a planned item may sit untouched: "3", "7" (default), "14", "30" or "never"
+	WorkspaceID         string // the bot home's folder workspace, as orcad names workspaces ("folder:<id>")
 }
 
 // BotFromRecord reads one bots.list record.
 func BotFromRecord(r map[string]any) Bot {
 	str := func(k string) string { v, _ := r[k].(string); return v }
-	b := Bot{Avatar: str("avatar"), Status: str("status"), Specialty: str("specialty"), ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
+	b := Bot{Avatar: str("avatar"), AvatarColor: str("avatarColor"), Status: str("status"), Specialty: str("specialty"), ID: str("id"), Name: str("name"), Agent: str("agent"), ChatSessionID: str("chatSessionId"), PermissionMode: str("permissionMode")}
 	if fw := str("folderWorkspaceId"); fw != "" {
 		b.WorkspaceID = fw
 		if !strings.HasPrefix(fw, "folder:") {
