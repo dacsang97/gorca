@@ -33,7 +33,7 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 | :--- | :--- |
 | **`cmd/gorca-desktop`** | Native GPU desktop app (`mygo` + `libghostty-vt` terminal panes, split tree, Git diff review, file explorer, native `mygo.WebView` browser tabs, QR mobile pairing, and profile switcher). |
 | **`cmd/gorcad`** | Detached pure-Go (`CGO_ENABLED=0`) runtime daemon speaking Orca's local Unix Socket / Named Pipe RPC and E2EE v1/v2 WebSocket protocol, backed by verified Rust `orca-terminal-host` (PTY) and `orca-sidecar` (file watcher) helpers. |
-| **`cmd/gorca`** | Pure-Go profile-scoped CLI (`GORCA_PROFILE`) injected onto interactive shell and structured agent (`claude`, `codex`) `PATH`s. |
+| **`cmd/gorca`** | Pure-Go profile-scoped CLI (`GORCA_PROFILE`) injected onto interactive shell and agent chat `PATH`s. |
 
 ## Quick Start
 
@@ -65,7 +65,27 @@ The activity button beside the machine filter opens **Resource Manager** for thi
 
 To rename a remote machine, right-click its header in the sidebar and choose **Rename Machine…**, or click **Rename…** beside it in **Settings → Machines**. The name is shown only in GOrca on this computer: the saved link, Orca Desktop and the remote machine keep their own names. Leave the field blank, or click **Use saved name**, to show the saved name again.
 
-Use **+** on the workspace tab bar to open a terminal, browser, or agent chat, or to split the pane. The menu also suggests installed agent CLIs detected on the workspace runtime host; select one to launch its terminal interface. Switch profiles in **Settings → Profiles**.
+Use **+** on the workspace tab bar to open a terminal or browser, start an agent, or split the pane. The **Agents** section lists the agent CLIs detected on the workspace runtime host. Click an agent to open it on its default surface, or open its panel (hover, **→**, or **Enter**) to pick a model, an effort level and **Fast** mode where the agent offers them, type an optional opening prompt, and choose **Launch terminal** or **Launch chat**. **Enter** launches the default surface and **⌘ Enter** (**Ctrl+Enter** on Windows and Linux) the other one. Models come from the agent's own CLI; when an agent lists models from several providers (as OMP does), they are grouped by provider, and a search such as `fable devin` narrows by model and provider at once; your last picks per agent are kept until GOrca quits. Switch profiles in **Settings → Profiles**.
+
+**Settings → Agents** sets that default and shows this computer's agent CLIs:
+
+- **Open agents as** chooses **Chat** or **Terminal** (the default) for agents opened from this computer. An installed agent that can run as a chat has its own **Chat | CLI** switch, which wins over the default.
+- **Installed** lists the detected CLIs with their paths. GOrca looks on the runtime's `PATH`, in the usual install folders and on your login shell's `PATH`. After installing a CLI, click **Refresh** to read the shell's `PATH` again; no restart is needed.
+- **Available to install** lists the other agents GOrca knows, each with a link to its install guide and, where the vendor publishes one, the install command to copy into a terminal.
+
+### Agent chat
+
+A chat tab talks to the agent's CLI on the workspace host without a terminal. **Claude Code** (`claude`), **Codex** (`codex`), **Oh My Pi** (`omp`), **Pi** (`pi`) and **Antigravity** (`agy`) can run as chats; the CLI must be installed and signed in on that host, and a chat starts it with the same `PATH` and environment as your login shell.
+
+- **Timeline:** replies stream in as they are written, with the agent's thinking, tool calls (command, file and search summaries that expand to input and output), file changes as diffs, its task list, and how long each turn worked.
+- **Composer:** **Enter** sends and **Shift+Enter** adds a line. While the agent works, **Esc** or **Stop** ends the turn, and a message you send waits in a queue above the composer until the turn ends; remove a waiting message with its **×**. If a message cannot be sent it stays in the composer with the reason shown above it.
+- **Approvals and questions:** when the agent asks to run something or asks you a question, answer in the timeline. Dismissing a prompt declines it and lets the turn go on.
+- **Model, effort and permissions:** the model button in the composer opens one picker: the agents the host can run as chats down the left, the chosen agent's models beside them, a search across every agent's models, and the effort level and **Fast** mode at the bottom. The permission mode (**Ask every time**, **Accept edits**, **Auto**, **Full access**, as far as the agent has them) has its own menu. A change applies from the next message.
+- **Switching agent in a chat:** pick a model of another agent in that picker. The chat stays on the current agent until your next message (**Cancel** in the picker undoes the pick); then the new agent takes over in the same tab, a divider marks the change, and the new agent is given an excerpt of the conversation so far (up to about 36,000 characters) with your message. Switching back before the new agent has answered resumes the first agent's own conversation.
+- **From a terminal:** right-click a terminal or its tab running an agent that can chat and choose **Continue in chat**. The terminal closes and a chat tab resumes that agent's conversation; earlier messages stay in the agent's own history and are not copied into the chat.
+- **Where it runs:** the line under the composer names the machine, the project and workspace, and the branch. Click the folder or branch to copy it.
+- **When something fails:** a turn that fails says why in the timeline, including the CLI's own last words when it exits (for example a sign-in or quota message).
+- **Restarts:** a running turn keeps going while GOrca or Orcad restarts and the chat catches up when it reopens.
 
 Open the right sidebar from the right end of the tab bar, and hide it from the right corner of its own header. Use **Files**, **Changes**, and **Search** in that header to switch tools, or drag the divider to resize the sidebar.
 
@@ -193,6 +213,7 @@ Enable opt-in terminal status and prompt-derived conversation titles in **Settin
 - **Antigravity:** GOrca uses agy's hooks or OSC status. If neither reports, a foreground agy pane can still show **Working** while its visible composer says `esc to cancel`. An agy turn kept open by a backgrounded command shows **Monitoring background tasks**, and a finished turn's last reply comes from the hook or agy's transcript.
 - **Subagents:** Claude Code, Codex, Pi, and Oh My Pi show reported subagents beneath the parent in the Agents sidebar. The pane stays active while a tracked child is working or waiting for input.
   In the same running Pi process, resuming a session restores its parked subagents. Oh My Pi keeps active tasks across resume and fork, but drops them on a fresh session.
+- **Agents run by another agent:** An agent CLI that the pane's own agent starts as a subprocess (for example `agy` or `claude -p` run by Oh My Pi) does not change which agent the pane shows or its status.
 - **Status without hooks:** An agent recognized only by its process or terminal title shows **Idle** at rest, and **Done** (unread) only after its title was seen working and then settling, i.e. after a turn actually ended.
 - **Last replies:** Like Orca, the reply that ended an agent's turn (Claude Code, Codex, Antigravity, Pi and Oh My Pi; up to 8000 characters) is the agent row's subtitle and is shared on `worktree.ps` agent rows and on a finished tab's status with paired Mobile and Remote clients. It is cleared when the next prompt starts.
 - **Privacy & automatic fallback:** Prompts and prompt-derived titles stay on the host and are read only over the authenticated owner-local socket (`gorca.agentHooks.localTitles`) — never in shared tab snapshots, `worktree.ps`, agent alerts, or paired Mobile/Remote WebSocket streams. Agent alerts do carry the last reply, the tool and its input preview, and, for alerts without hooks, the terminal title. When hooks are disabled, unavailable, or unapproved, GOrca falls back automatically to native process, terminal title, and OSC status detection without blocking terminal use.

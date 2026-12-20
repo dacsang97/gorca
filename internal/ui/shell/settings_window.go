@@ -192,11 +192,14 @@ func (a *App) settingsView(c *ui.Context) {
 		OnDismissSafeStg: func() {
 			a.Store.Enqueue(state.Event{Kind: state.EventSafeStorageWarning, Warn: false})
 		},
-		Profiles:        profiles,
-		ActiveProfileID: activeProfileID,
-		OnSwitchProfile: a.switchActiveProfileAsync,
-		OnToggleHooks:   func(enabled bool) { go a.toggleAgentHooksAsync(enabled) },
-		OnRefreshHooks:  func() { go a.refreshAgentHooksStatus() },
+		Profiles:           profiles,
+		ActiveProfileID:    activeProfileID,
+		OnSwitchProfile:    a.switchActiveProfileAsync,
+		OnToggleHooks:      func(enabled bool) { go a.toggleAgentHooksAsync(enabled) },
+		OnRefreshHooks:     func() { go a.refreshAgentHooksStatus() },
+		OnRefreshAgents:    func() { go a.refreshAgentsStatus(true) },
+		OnSetAgentSurfaces: a.setAgentSurfaces,
+		OnOpenURL:          a.openSystemURL,
 		OnSetOrchestrationSkill: func(installed bool) {
 			go a.setOrchestrationSkillAsync(installed)
 		},
@@ -327,6 +330,7 @@ func (a *App) refreshSettingsHosts() {
 		}
 		a.invalidateSettings()
 	})
+	a.refreshAgentsStatus(false)
 	a.refreshAgentHooksStatus()
 	a.refreshOrchestrationSkillStatus()
 }

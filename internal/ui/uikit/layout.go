@@ -49,10 +49,19 @@ func SectionHeaderText(c *ui.Context, title, countText string, p theme.Palette, 
 //   - Single flat BgSurface card (Radius 11, 1px Border, zero horizontal padding so row dividers span edge-to-edge)
 //   - Optional caption outside below the card (12px TextMuted)
 func SectionGroup(c *ui.Context, title, caption string, p theme.Palette, body func()) {
+	SectionGroupWith(c, title, caption, p, nil, body)
+}
+
+// SectionGroupWith is SectionGroup with heading drawn after its title, for a
+// count badge or an action that belongs to the whole group.
+func SectionGroupWith(c *ui.Context, title, caption string, p theme.Palette, heading, body func()) {
 	ui.Column(c).FillWidth().Children(func() {
 		if title != "" {
 			ui.Row(c).FillWidth().Padding(0, 2, 8, 2).Gap(6).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, title).FontSize(13).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
+				if heading != nil {
+					heading()
+				}
 			})
 		}
 		ui.Column(c).FillWidth().Radius(11).Background(p.BgSurface).Border(1, p.Border).Clip().Children(body)

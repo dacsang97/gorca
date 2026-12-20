@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
-	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
 	"github.com/dacsang97/gorca/internal/ui/gitpane"
 	"github.com/dacsang97/gorca/internal/ui/icons"
@@ -54,7 +52,8 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 			a.Layout.ToggleZoom(paneID)
 			a.persistLayoutAsync()
 		},
-		OnCloseTab: a.closePaneTab,
+		OnCloseTab:     a.closePaneTab,
+		ContinueInChat: a.continueInChatOffer(agent),
 		OnDropTab: func(drag splittree.TabDrag, dstPaneID string) {
 			a.Layout.MoveTab(drag.SourcePaneID, drag.TabIndex, dstPaneID, -1)
 			a.persistLayoutAsync()
@@ -121,6 +120,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 							}
 							a.terminalMenuAction(paneID, tab.ID, action)
 						},
+						a.canContinueInChat(tab, agent),
 						func() bool {
 							if a.workbenchFocusPending && paneID == a.Layout.FocusedPaneID {
 								a.workbenchFocusPending = false
@@ -150,57 +150,7 @@ func (a *App) renderWorkbench(c *ui.Context, snap state.Snapshot, p theme.Palett
 				}
 
 			case splittree.TabChat:
-				sess := a.chatSession(tab.SessionID)
-				chatpane.Render(c, sess, chatpane.Callbacks{
-					Palette: p,
-					OnSend:  a.sendChatMessageAsync,
-					OnCancel: func(sessionID string) {
-						fence := a.chatFence(sessionID)
-						go func() {
-							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionCancel(context.Background(), sessionID, fence)
-							}
-						}()
-					},
-					OnSetOption: func(sessionID, key string, val any) {
-						fence := a.chatFence(sessionID)
-						valStr := fmt.Sprint(val)
-						go func() {
-							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionSetOption(context.Background(), sessionID, fence, key, valStr)
-							}
-						}()
-					},
-					OnFetchItem: func(sessionID, itemID string) {
-						go a.fetchChatItemDetail(sessionID, itemID)
-					},
-					OnRespondApprove: func(sessionID, reqID, decision string) {
-						fence := a.chatFence(sessionID)
-						go func() {
-							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionRespondToApproval(context.Background(), sessionID, fence, reqID, 1, decision)
-							}
-						}()
-					},
-					OnRespondAnswer: func(sessionID, reqID, ans string) {
-						fence := a.chatFence(sessionID)
-						go func() {
-							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionRespondToQuestion(context.Background(), sessionID, fence, reqID, 1, []orcarpc.QuestionAnswer{
-									{QuestionID: reqID, OptionIDs: []string{}, Other: ans},
-								})
-							}
-						}()
-					},
-					OnRewind: func(sessionID, turnID string) {
-						fence := a.chatFence(sessionID)
-						go func() {
-							if cl := a.Client(); cl != nil {
-								_ = cl.AgentSessionRewind(context.Background(), sessionID, fence, turnID, "")
-							}
-						}()
-					},
-				})
+				a.renderChatTab(c, snap, tab, p)
 
 			case splittree.TabEditor:
 				a.mu.RLock()
@@ -335,55 +285,6 @@ func welcomeActionRow(c *ui.Context, glyph *ui.SVG, title, desc, hotkey string, 
 		})
 	})
 	return b.Clicked()
-}
-
-func menuItemWithIcon(m *ui.Menu, label string, icon *ui.SVG) *ui.MenuItem {
-	item := m.Item(label)
-	if icon != nil {
-		item.Content(func(content ui.MenuItemContent) {
-			c := content.Context
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, icon).Size(14, 14).TextColor(content.Text).Shrink(0)
-				ui.Text(c, label).TextColor(content.Text).SingleLine()
-			})
-		})
-	}
-	return item
-}
-
-func (a *App) buildNewTabMenu(m *ui.Menu, pane *splittree.Node, worktreeID string, zoomed, multiPane bool) {
-	paneID := pane.PaneID
-	a.buildTerminalShellMenuItems(m, pane, worktreeID)
-	if menuItemWithIcon(m, "Browser", icons.Globe).Chosen() {
-		a.createBrowserTabAsync(paneID, worktreeID, "https://example.com")
-	}
-	if menuItemWithIcon(m, "Agent Chat", icons.Sparkles).Chosen() {
-		a.createChatTabAsync(paneID, worktreeID)
-	}
-	m.Separator()
-	a.buildInstalledAgentMenu(m, pane, worktreeID)
-	m.Separator()
-	if menuItemWithIcon(m, "Split Pane Right", icons.SplitRight).Shortcut(ui.Cmd, ui.KeyD).Chosen() {
-		a.Layout.FocusedPaneID = paneID
-		a.splitFocusedPane(splittree.AxisHorizontal, worktreeID)
-	}
-	if menuItemWithIcon(m, "Split Pane Down", icons.SplitDown).Shortcut(ui.Cmd|ui.Shift, ui.KeyD).Chosen() {
-		a.Layout.FocusedPaneID = paneID
-		a.splitFocusedPane(splittree.AxisVertical, worktreeID)
-	}
-	if multiPane || zoomed {
-		label, glyph := "Zoom Pane", icons.Zoom
-		if zoomed {
-			label, glyph = "Unzoom Pane", icons.Unzoom
-		}
-		if menuItemWithIcon(m, label, glyph).Chosen() {
-			a.Layout.ToggleZoom(paneID)
-		}
-	}
-	m.Separator()
-	if menuItemWithIcon(m, "Open Project Folder…", icons.FolderPlus).Shortcut(ui.Cmd, ui.KeyO).Chosen() {
-		a.triggerBrowseProjectFolder()
-	}
 }
 
 var rightActivities = [...]struct {

@@ -23,7 +23,8 @@ func workspaceStatusLabel(id string) string {
 	return id
 }
 
-func workspaceTitle(project state.Project, wt state.Worktree) string {
+// WorkspaceTitle is the name a workspace goes by in the sidebar.
+func WorkspaceTitle(project state.Project, wt state.Worktree) string {
 	title := strings.TrimSpace(wt.Name)
 	mainWorktreeName := title == project.Name || title == filepath.Base(wt.Path)
 	if wt.Branch != "" && (title == "" || wt.IsMain && mainWorktreeName) {
@@ -44,7 +45,7 @@ func (s *State) workspaceFilterActive() bool {
 
 func renderWorkspaceCard(c *ui.Context, s *State, r projectRow, cb Callbacks, highlight bool) {
 	p, wt := cb.Palette, r.worktree
-	title := workspaceTitle(r.project, wt)
+	title := WorkspaceTitle(r.project, wt)
 	var meta []string
 	if (r.pinned || s.WorkspaceGroup != "") && r.project.Name != "" {
 		meta = append(meta, r.project.Name)

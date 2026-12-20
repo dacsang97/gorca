@@ -19,20 +19,25 @@ const (
 
 // ButtonProps configures a GOrca Button primitive.
 type ButtonProps struct {
-	Variant      ButtonVariant
-	Size         theme.Size
-	Icon         *ui.SVG
+	Variant ButtonVariant
+	Size    theme.Size
+	Icon    *ui.SVG
+	// IconColored draws Icon with its own colors, as a brand mark needs.
+	IconColored  bool
 	TrailingIcon *ui.SVG
-	Hotkey       string
-	Label        string // Accessible label override (defaults to visible text)
-	Tooltip      string
-	Disabled     bool
-	Loading      bool
-	Active       bool
-	Block        bool
-	AlignStart   bool // Left-aligns label and pushes trailing icon/hotkey to the far edge (auto-enabled for ChevronDown dropdowns)
-	Tabular      bool // Enables tabular numerals (tnum) for dynamic counts/timestamps
-	Static       bool // Keep color feedback without changing scale
+	// Detail follows the text in faint ink, as the option a choice runs
+	// with; it keeps its width where the text gives way.
+	Detail     string
+	Hotkey     string
+	Label      string // Accessible label override (defaults to visible text)
+	Tooltip    string
+	Disabled   bool
+	Loading    bool
+	Active     bool
+	Block      bool
+	AlignStart bool // Left-aligns label and pushes trailing icon/hotkey to the far edge (auto-enabled for ChevronDown dropdowns)
+	Tabular    bool // Enables tabular numerals (tnum) for dynamic counts/timestamps
+	Static     bool // Keep color feedback without changing scale
 }
 
 type interactState int
@@ -124,6 +129,8 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 		row.Children(func() {
 			if props.Loading {
 				Spinner(c, iconSz, fg)
+			} else if props.Icon != nil && props.IconColored {
+				ui.Image(c, props.Icon).Size(iconSz, iconSz).Shrink(0)
 			} else if props.Icon != nil {
 				ui.Icon(c, props.Icon).Size(iconSz, iconSz).TextColor(fg).Shrink(0)
 			}
@@ -135,6 +142,9 @@ func StyleButton(c *ui.Context, b ui.Element, text string, p theme.Palette, prop
 				if isSelect {
 					txt.Grow(1).Shrink(1).MinWidth(0).Ellipsis("…")
 				}
+			}
+			if props.Detail != "" {
+				ui.Text(c, props.Detail).FontSize(fontSz).TextColor(p.TextMuted).SingleLine().Shrink(0)
 			}
 			if props.Hotkey != "" {
 				Hotkey(c, props.Hotkey, true, p)

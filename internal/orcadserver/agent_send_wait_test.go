@@ -31,7 +31,7 @@ func TestAgentWaitUsesExactTurnEvidence(t *testing.T) {
 }
 
 func TestChatConversationFilterAndHistory(t *testing.T) {
-	rec := &persistedAgentSession{SessionID: "chat", WorktreeID: "repo::/workspace", WorktreePath: "/workspace", Agent: "codex", Status: "idle", Items: []*agentRenderItem{{Kind: "user", Role: "user", Text: "question"}, {Kind: "assistant", Role: "assistant", Text: "reply"}}}
+	rec := &persistedAgentSession{SessionID: "chat", WorktreeID: "repo::/workspace", WorktreePath: "/workspace", Agent: "codex", Status: "idle", Items: []*agentRenderItem{{Kind: "user", Text: "question"}, {Kind: "assistant", Text: "reply"}}}
 	m := &agentSessionManager{sessions: map[string]*persistedAgentSession{"chat": rec}}
 	call := func(method, params string) map[string]any {
 		t.Helper()

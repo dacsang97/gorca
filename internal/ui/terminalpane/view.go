@@ -14,11 +14,12 @@ import (
 
 // Render draws the live libghostty-vt terminal view with a Herdr-style inline scrollback find bar.
 func Render(c *ui.Context, sess *PaneSession, pal theme.Palette) {
-	RenderWithStatus(c, sess, "", pal, nil, nil, nil, nil)
+	RenderWithStatus(c, sess, "", pal, nil, nil, nil, false, nil)
 }
 
 // RenderWithStatus renders the terminal or an actionable error/connecting placeholder.
-func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), takeFocus func() bool) {
+// continueInChat adds the row that hands the terminal's agent conversation to a chat.
+func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme.Palette, onRetry, onNewTerm func(), onAction func(string), continueInChat bool, takeFocus func() bool) {
 	if sess == nil || sess.Term == nil {
 		ui.Column(c).Fill().Padding(24).AlignItems(ui.Center).Justify(ui.Center).Background(pal.BgPanel).Children(func() {
 			if errMsg != "" {
@@ -166,9 +167,13 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 						{"Rename", icons.Rename, "", false},
 						{"Split Right", icons.SplitRight, "mod+d", false},
 						{"Split Down", icons.SplitDown, "mod+shift+d", false},
+						{"Continue in chat", icons.MessageSquare, "", false},
 						{"Copy ID", icons.Copy, "", false},
 						{"Close", icons.Close, "mod+w", true},
 					} {
+						if item.icon == icons.MessageSquare && !continueInChat {
+							continue
+						}
 						if item.danger {
 							ui.Box(c).FillWidth().Height(1).MarginY(3).Background(pal.BorderSubtle)
 						}

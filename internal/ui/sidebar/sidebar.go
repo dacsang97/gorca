@@ -281,9 +281,6 @@ func Render(c *ui.Context, s *State, snap state.Snapshot, _ *float32, collapsed 
 		ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(leftPad).PaddingRight(5).
 			Gap(8).AlignItems(ui.Center).Shrink(0).DragWindow().Children(func() {
 			if runtime.GOOS != "darwin" {
-				if logo := icons.BrandLogo(); logo != nil {
-					ui.Image(c, logo).Size(18, 18).Shrink(0)
-				}
 				ui.Text(c, "GOrca").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary).SingleLine().Shrink(0)
 			}
 			ui.Box(c).Grow(1).MinWidth(0)
@@ -336,7 +333,7 @@ func renderNewSpaceDialog(c *ui.Context, s *State, cb Callbacks) {
 		okText = "Creating…"
 	}
 	confirmed := uikit.Modal(c, &s.newSpaceOpen, p, uikit.ModalProps{
-		Title: "New workspace", Subtitle: projectLabel(project), Width: 460,
+		Title: "New workspace", Subtitle: ProjectLabel(project), Width: 460,
 		OkText: okText, OkDisabled: name == "" || s.createPending, OnClose: s.CloseNewSpace,
 	}, func() {
 		if s.createPending {

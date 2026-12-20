@@ -11,6 +11,9 @@ import (
 type SegmentedProps struct {
 	Size  theme.Size
 	Block bool
+	// LabelPrefix comes before each option in its accessible name, so like
+	// controls in a list tell apart.
+	LabelPrefix string
 }
 
 type segmentedMatch struct {
@@ -51,7 +54,7 @@ func Segmented(c *ui.Context, selected *int, options []string, p theme.Palette, 
 			seg := parts.Segment(i).
 				Height(itemH).PaddingX(padX).Radius(pillRad).
 				AlignItems(ui.Center).Justify(ui.Center).
-				Label(opt).Cursor(ui.CursorPointer)
+				Label(props.LabelPrefix + opt).Cursor(ui.CursorPointer)
 			if props.Block {
 				seg.Grow(1).Basis(0)
 			}

@@ -14,7 +14,6 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/state"
 	"github.com/dacsang97/gorca/internal/ui/splittree"
-	"github.com/egoist/mygo/ui"
 )
 
 func newTestLocalClient(t *testing.T, handler func(context.Context, localrpc.Request) (any, *orcarpc.RPCError)) *orcarpc.Client {
@@ -97,48 +96,27 @@ func TestNewTabMenuOffersDetectedWindowsShellsAndLaunchesSelectedShell(t *testin
 
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.client = cl
-	redraw := make(chan struct{}, 8)
-	app.Invalidate = func() {
-		select {
-		case redraw <- struct{}{}:
-		default:
-		}
-	}
 	pane := &splittree.Node{ID: "leaf-pane-g1", PaneID: "pane-g1"}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.ButtonBase(c).Size(40, 34).Label("New tab").PopoverMenuButton(func(m *ui.Menu) {
-			app.buildNewTabMenu(m, pane, "wt-win", false, true)
-		})
-	}, 640, 480)
+	tester, redraw := newTabTester(app, pane, "wt-win")
 
 	if err := tester.Click("New tab"); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.After(5 * time.Second)
-	for {
-		tester.Frame()
-		menu := tester.Menu()
-		if slices.Contains(menu, "Terminal: Git Bash") {
-			for _, want := range []string{"Terminal: PowerShell 7", "Terminal: CMD Prompt", "Terminal: Git Bash", "Terminal: WSL"} {
-				if !slices.Contains(menu, want) {
-					t.Fatalf("menu missing %q: %v", want, menu)
-				}
-			}
-			if slices.Contains(menu, "Terminal") {
-				t.Fatalf("plain Terminal item should be replaced by shell choices: %v", menu)
-			}
-			break
+	awaitLauncher(t, tester, redraw, "the Windows shell choices", func() bool { return tester.HasText("Terminal: Git Bash") })
+	rows := tester.Texts()
+	for _, want := range []string{"Terminal: PowerShell 7", "Terminal: CMD Prompt", "Terminal: Git Bash", "Terminal: WSL"} {
+		if !slices.Contains(rows, want) {
+			t.Fatalf("launcher missing %q: %v", want, rows)
 		}
-		select {
-		case <-redraw:
-		case <-deadline:
-			t.Fatalf("timed out waiting for Windows shell choices in +New Tab menu; last menu=%v", menu)
-		}
+	}
+	if slices.Contains(rows, "Terminal") {
+		t.Fatalf("plain Terminal row should be replaced by shell choices: %v", rows)
 	}
 
-	if err := tester.ChooseMenuItem("Terminal: Git Bash"); err != nil {
+	if err := tester.Click("Terminal: Git Bash"); err != nil {
 		t.Fatal(err)
 	}
+	tester.Frame()
 	select {
 	case <-createDone:
 	case <-time.After(5 * time.Second):
@@ -167,41 +145,19 @@ func TestNewTabMenuSynthesizesUpstreamOrcaShellsOnlyResponse(t *testing.T) {
 	})
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.client = cl
-	redraw := make(chan struct{}, 8)
-	app.Invalidate = func() {
-		select {
-		case redraw <- struct{}{}:
-		default:
-		}
-	}
 	pane := &splittree.Node{ID: "leaf-pane-g1", PaneID: "pane-g1"}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.ButtonBase(c).Size(40, 34).Label("New tab").PopoverMenuButton(func(m *ui.Menu) {
-			app.buildNewTabMenu(m, pane, "wt-remote", false, true)
-		})
-	}, 640, 480)
+	tester, redraw := newTabTester(app, pane, "wt-remote")
 
 	if err := tester.Click("New tab"); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.After(5 * time.Second)
-	for {
-		tester.Frame()
-		menu := tester.Menu()
-		if slices.Contains(menu, "Terminal: CMD Prompt") && slices.Contains(menu, "Terminal: PowerShell") {
-			// Verify default-first ordering from host response.
-			cmdIdx := slices.Index(menu, "Terminal: CMD Prompt")
-			psIdx := slices.Index(menu, "Terminal: PowerShell")
-			if cmdIdx > psIdx {
-				t.Fatalf("expected CMD Prompt before PowerShell, got %v", menu)
-			}
-			return
-		}
-		select {
-		case <-redraw:
-		case <-deadline:
-			t.Fatalf("timed out waiting for upstream Orca shells menu; got %v", menu)
-		}
+	awaitLauncher(t, tester, redraw, "the upstream Orca shells", func() bool {
+		return tester.HasText("Terminal: CMD Prompt") && tester.HasText("Terminal: PowerShell")
+	})
+	// Verify default-first ordering from host response.
+	rows := tester.Texts()
+	if slices.Index(rows, "Terminal: CMD Prompt") > slices.Index(rows, "Terminal: PowerShell") {
+		t.Fatalf("expected CMD Prompt before PowerShell, got %v", rows)
 	}
 }
 
@@ -219,16 +175,12 @@ func TestNewTabMenuFallsBackToSingleTerminalWithoutChoices(t *testing.T) {
 	app := NewApp(state.NewStore(nil), nil, "")
 	app.client = cl
 	pane := &splittree.Node{ID: "leaf-pane-g1", PaneID: "pane-g1"}
-	tester := ui.NewTester(func(c *ui.Context) {
-		ui.ButtonBase(c).Size(40, 34).Label("New tab").PopoverMenuButton(func(m *ui.Menu) {
-			app.buildNewTabMenu(m, pane, "wt-posix", false, true)
-		})
-	}, 640, 480)
+	tester, _ := newTabTester(app, pane, "wt-posix")
 	if err := tester.Click("New tab"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Frame()
-	if !slices.Contains(tester.Menu(), "Terminal") {
-		t.Fatalf("expected single Terminal item when no Windows shell choices are returned, got %v", tester.Menu())
+	if !slices.Contains(tester.Texts(), "Terminal") {
+		t.Fatalf("expected single Terminal row when no Windows shell choices are returned, got %v", tester.Texts())
 	}
 }

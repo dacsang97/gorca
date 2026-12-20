@@ -222,6 +222,44 @@ func RenderAgentWithOpacity(c *ui.Context, provider string, size float32, tint u
 	return ui.Icon(c, svg).Size(size, size).TextColor(tint).Shrink(0)
 }
 
+// ProviderSpec resolves the mark of a model provider as an agent names it
+// (`anthropic`, `openai-codex`, `google-vertex`, …). A provider GOrca has no
+// mark for gets the neutral server glyph rather than a look-alike.
+func ProviderSpec(provider string) (svg *ui.SVG, fullColor bool) {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	switch {
+	case strings.Contains(p, "anthropic"), strings.Contains(p, "claude"):
+		return Claude, true
+	case strings.Contains(p, "openai"), strings.Contains(p, "codex"):
+		return OpenAI, true
+	case strings.Contains(p, "google"), strings.Contains(p, "gemini"), strings.Contains(p, "vertex"):
+		return Gemini, true
+	case strings.Contains(p, "antigravity"):
+		return Antigravity, true
+	case strings.Contains(p, "copilot"):
+		return Copilot, false
+	case strings.Contains(p, "cursor"):
+		return Cursor, false
+	case p == "xai", strings.Contains(p, "grok"):
+		return Grok, false
+	case strings.Contains(p, "kimi"), strings.Contains(p, "moonshot"):
+		return Kimi, false
+	case strings.Contains(p, "opencode"):
+		return OpenCode, false
+	default:
+		return Server, false
+	}
+}
+
+// RenderProvider renders a model provider's mark, as RenderAgent does an agent's.
+func RenderProvider(c *ui.Context, provider string, size float32, tint ui.Color) ui.Element {
+	svg, fullColor := ProviderSpec(provider)
+	if fullColor {
+		return ui.Image(c, svg).Size(size, size).Shrink(0)
+	}
+	return ui.Icon(c, svg).Size(size, size).TextColor(tint).Shrink(0)
+}
+
 // ShellSpec resolves a terminal shell identifier (e.g. pwsh, cmd.exe, wsl, git-bash, zsh)
 // to its Orca-style branded tile or the clean default Terminal prompt glyph.
 func ShellSpec(shell string) (svg *ui.SVG, fullColor bool) {

@@ -805,12 +805,18 @@ func (c catalog) attachLiveSurfacesToSnapshot(
 	// Surface structured `agentSession` chats belonging to this worktree if not already listed.
 	if c.server != nil && c.server.agentSessions != nil {
 		listedSessions := make(map[string]bool, len(items))
-		for _, it := range items {
-			if it.SessionID != "" {
-				listedSessions[it.SessionID] = true
+		c.server.agentSessions.mu.Lock()
+		for i, it := range items {
+			if it.SessionID == "" {
+				continue
+			}
+			listedSessions[it.SessionID] = true
+			// A saved tab names the agent the chat opened with; the chat
+			// may have switched since.
+			if rec := c.server.agentSessions.sessions[it.SessionID]; it.Type == "agent-session" && rec != nil && rec.Agent != "" {
+				items[i].Agent = rec.Agent
 			}
 		}
-		c.server.agentSessions.mu.Lock()
 		for _, rec := range c.server.agentSessions.sessions {
 			if workspace.WorktreeIDsEqual(rec.WorktreeID, worktree) && !listedSessions[rec.SessionID] {
 				items = append(items, orcarpc.SessionTabItem{
@@ -1455,6 +1461,16 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 	if !tabExists {
 		return curSnap, nil
 	}
+	// A chat belongs to no saved group until it is first selected: the
+	// inventory only shows it in one. Its group must record it then, or the
+	// group keeps showing the tab that was selected before.
+	shownGroup := ""
+	for _, group := range curSnap.TabGroups {
+		if slicesContainsStr(group.TabOrder, p.TabID) {
+			shownGroup = group.ID
+			break
+		}
+	}
 
 	_, err := store.MutateDomains(ctx, []string{"workspaceSession", "workspaceSessionsByHostId"}, func(cur map[string]json.RawMessage) (map[string]json.RawMessage, error) {
 		sess := parseRawSessionMap(cur["workspaceSession"])
@@ -1464,13 +1480,19 @@ func (c catalog) mutateActivateTab(ctx context.Context, rawParams json.RawMessag
 		var groups map[string][]profile.SessionTabGroup
 		_ = json.Unmarshal(sess["tabGroups"], &groups)
 		if groups != nil {
-			for gi := range groups[wt] {
-				if slicesContainsStr(groups[wt][gi].TabOrder, p.TabID) {
-					tid := p.TabID
-					groups[wt][gi].ActiveTabID = &tid
-					setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groups[wt][gi].ID)
-					break
+			saved := slices.IndexFunc(groups[wt], func(group profile.SessionTabGroup) bool {
+				return slicesContainsStr(group.TabOrder, p.TabID)
+			})
+			if saved < 0 {
+				saved = slices.IndexFunc(groups[wt], func(group profile.SessionTabGroup) bool { return group.ID == shownGroup })
+				if saved >= 0 {
+					groups[wt][saved].TabOrder = append(groups[wt][saved].TabOrder, p.TabID)
 				}
+			}
+			if saved >= 0 {
+				tid := p.TabID
+				groups[wt][saved].ActiveTabID = &tid
+				setNestedStringMapEntry(sess, "activeGroupIdByWorktree", wt, groups[wt][saved].ID)
 			}
 			sess["tabGroups"], _ = json.Marshal(groups)
 		}
@@ -1980,6 +2002,7 @@ func (c catalog) createTerminalTabWithFallbackTitle(ctx context.Context, rawPara
 		Title                 string            `json:"title"`
 		Agent                 string            `json:"agent"`
 		LaunchAgent           string            `json:"launchAgent"`
+		Launch                agentLaunchPicks  `json:"launch"`
 		ResumeAutomationRunID string            `json:"resumeAutomationRunId"`
 		Env                   map[string]string `json:"env"`
 		Activate              *bool             `json:"activate"`
@@ -2035,7 +2058,15 @@ func (c catalog) createTerminalTabWithFallbackTitle(ctx context.Context, rawPara
 	nowMS := float64(time.Now().UnixMilli())
 
 	if cmdStr == "" && reqAgent != "" {
-		cmdStr, p.Shell, p.Env = detectedAgentCommand(reqAgent, p.Shell, p.Env)
+		var rpcErr *orcarpc.RPCError
+		dataRoot := ""
+		if c.server != nil {
+			dataRoot = c.server.root
+		}
+		cmdStr, p.Shell, p.Env, rpcErr = pickedAgentCommand(reqAgent, p.Launch, p.Shell, p.Env, dataRoot)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
 	}
 	if fallbackTitle == "" {
 		if reqAgent != "" {

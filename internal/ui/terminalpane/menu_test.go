@@ -35,7 +35,7 @@ func TestTerminalRightClickAndSelection(t *testing.T) {
 	sess := &PaneSession{Term: term}
 	var chosen string
 	tt := ui.NewTester(func(c *ui.Context) {
-		RenderWithStatus(c, sess, "", theme.Dark, nil, nil, func(action string) { chosen = action }, nil)
+		RenderWithStatus(c, sess, "", theme.Dark, nil, nil, func(action string) { chosen = action }, false, nil)
 	}, 400, 260)
 	tt.Frame()
 	for _, want := range []string{"Rename", "Split Right", "Split Down", "Copy ID", "Close"} {
@@ -385,7 +385,7 @@ func TestTerminalFontSizeCycleWithZshPromptDoesNotDuplicatePrompt(t *testing.T) 
 
 	sess := &PaneSession{Term: term, Conn: conn}
 	tt := ui.NewTester(func(c *ui.Context) {
-		RenderWithStatus(c, sess, "", theme.Light, nil, nil, nil, nil)
+		RenderWithStatus(c, sess, "", theme.Light, nil, nil, nil, false, nil)
 	}, 520, 360)
 	tt.Frame()
 	tt.Frame()
@@ -422,4 +422,37 @@ func (r resizeHookSender) SendResize(streamID uint32, cols, rows int) error {
 		r.onResize(cols, rows)
 	}
 	return nil
+}
+
+func TestTerminalMenuOffersContinueInChatOnlyWhenAsked(t *testing.T) {
+	if testing.Short() && os.Getenv("MYGO_GHOSTTY_VT") == "" {
+		t.Skip("requires libghostty-vt")
+	}
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	term, err := terminal.New(terminal.Options{Conn: conn, RightClick: terminal.RightClickIgnore})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	sess := &PaneSession{Term: term}
+	var chosen string
+	offered := false
+	tt := ui.NewTester(func(c *ui.Context) {
+		RenderWithStatus(c, sess, "", theme.Dark, nil, nil, func(action string) { chosen = action }, offered, nil)
+	}, 400, 260)
+	tt.Frame()
+	tt.RightClickAt(95, 45)
+	if !tt.HasText("Copy ID") || tt.HasText("Continue in chat") {
+		t.Fatalf("a terminal without a chat hand-off shows %v", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEscape)
+	offered = true
+	tt.RightClickAt(95, 45)
+	if err := tt.Click("Continue in chat"); err != nil {
+		t.Fatal(err)
+	}
+	if chosen != "Continue in chat" || tt.HasText("Copy ID") {
+		t.Fatalf("the hand-off row dispatched %q and left the menu open=%v", chosen, tt.HasText("Copy ID"))
+	}
 }

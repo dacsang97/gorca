@@ -657,6 +657,17 @@ func (m *agentHookManager) recoverBindings(ctx context.Context) {
 			_ = os.Remove(fullPath)
 			continue
 		}
+		healed := boundToNestedAgent(persisted)
+		if healed {
+			// Nothing it holds is the pane's agent's; that agent's next
+			// event binds the pane afresh.
+			persisted = persistedPaneHookBinding{
+				Version: persisted.Version, Handle: persisted.Handle, IncarnationID: persisted.IncarnationID,
+				PID: persisted.PID, StartedAtMS: persisted.StartedAtMS, WorktreeID: persisted.WorktreeID,
+				ProfileInstallationID: persisted.ProfileInstallationID, AuthSHA256: persisted.AuthSHA256,
+				FenceComplete: true,
+			}
+		}
 
 		var hashArr [32]byte
 		copy(hashArr[:], hashBytes)
@@ -669,6 +680,9 @@ func (m *agentHookManager) recoverBindings(ctx context.Context) {
 			}
 		}
 		m.mu.Unlock()
+		if healed {
+			m.persistBinding(persisted)
+		}
 	}
 }
 
@@ -891,7 +905,39 @@ func terminalNotificationPaneKey(rec orcarpc.TerminalInfo) string {
 	return tab + ":" + leaf
 }
 
+// paneAgentExcludesProvider reports whether owner, the agent a process is,
+// cannot be the reporter of provider's hooks. Pi and omp report for each
+// other's processes; their session epochs tell them apart.
+func paneAgentExcludesProvider(owner, provider string) bool {
+	if !agenthooks.IsValidProvider(owner) || owner == provider {
+		return false
+	}
+	piFamily := func(p string) bool { return p == agenthooks.ProviderPi || p == agenthooks.ProviderOmp }
+	return !piFamily(owner) || !piFamily(provider)
+}
+
+// hookEventFromNestedAgent reports whether ev comes from an agent that the
+// pane's own agent runs below itself, such as `agy acp` started by omp. It
+// inherits the pane's hook credentials but does not own the pane.
+func hookEventFromNestedAgent(paneRootPID uint32, ev agenthooks.EventRequest) bool {
+	return slices.ContainsFunc(paneAgentsAbove(paneRootPID, ev.AgentPID), func(owner string) bool {
+		return paneAgentExcludesProvider(owner, ev.Provider)
+	})
+}
+
+// boundToNestedAgent reports whether a stored binding names an agent that
+// only ran below the pane's own: the process it recorded is another agent.
+// Builds that did not refuse nested agents wrote such bindings.
+func boundToNestedAgent(p persistedPaneHookBinding) bool {
+	return p.AgentType != "" && paneAgentExcludesProvider(processAgent(p.AgentPID), p.AgentType)
+}
+
 func (m *agentHookManager) applyEventLocked(b *paneHookBinding, ev agenthooks.EventRequest) (accepted, publish bool, alertState string) {
+	// Checked only when the event would change whose pane this is: the
+	// pane's own agent pays nothing for it.
+	if b.AgentType != ev.Provider && hookEventFromNestedAgent(b.PID, ev) {
+		return false, false, ""
+	}
 	sessID := agenthooks.SanitizeOpaqueID(ev.SessionID, agenthooks.MaxOpaqueIDBytes)
 	turnID := agenthooks.SanitizeOpaqueID(ev.TurnID, agenthooks.MaxOpaqueIDBytes)
 	targetRT := agenthooks.SanitizeOpaqueID(ev.TargetRuntimeID, agenthooks.MaxOpaqueIDBytes)

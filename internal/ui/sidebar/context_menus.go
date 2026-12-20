@@ -119,7 +119,7 @@ func projectMenuItems(c *ui.Context, s *State, menu ui.MenuParts, machineID stri
 					continue
 				}
 				for _, wt := range m.Spaces {
-					if wt.Archived && wt.RepoID == project.ID && uikit.MenuRow(c, menu, icons.Folder, "Restore "+workspaceTitle(project, wt), "", false, false, p).Clicked() {
+					if wt.Archived && wt.RepoID == project.ID && uikit.MenuRow(c, menu, icons.Folder, "Restore "+WorkspaceTitle(project, wt), "", false, false, p).Clicked() {
 						cb.OnUpdateWorkspace(machineID, wt.ID, "isArchived", false)
 					}
 				}
@@ -143,7 +143,7 @@ func projectMenuItems(c *ui.Context, s *State, menu ui.MenuParts, machineID stri
 				menuSeparator(c, p)
 			}
 			if uikit.MenuRow(c, menu, icons.Trash, "Remove Project", "", true, false, p).Clicked() {
-				s.askRemove(removeTarget{kind: removeProject, machine: machineID, id: project.ID, name: projectLabel(project), path: project.Path})
+				s.askRemove(removeTarget{kind: removeProject, machine: machineID, id: project.ID, name: ProjectLabel(project), path: project.Path})
 			}
 		}
 	})
@@ -157,7 +157,7 @@ func projectRootActionMenu(c *ui.Context, s *State, machineID string, project st
 	}
 	p := cb.Palette
 	menu := ui.MenuBase(c, s.menuOpen(key))
-	trigger := menu.Trigger.Size(20, 20).Radius(4).Label("Add to " + projectLabel(project)).Tooltip("Add to " + projectLabel(project)).AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer)
+	trigger := menu.Trigger.Size(20, 20).Radius(4).Label("Add to " + ProjectLabel(project)).Tooltip("Add to " + ProjectLabel(project)).AlignItems(ui.Center).Justify(ui.Center).Cursor(ui.CursorPointer)
 	if trigger.Hovered() || *s.menuOpen(key) {
 		trigger.Background(p.FillSecondary)
 	}
@@ -385,7 +385,8 @@ func renderRemoveDialog(c *ui.Context, s *State, cb Callbacks) {
 	}
 }
 
-func projectLabel(project state.Project) string {
+// ProjectLabel is the name a project goes by in the sidebar.
+func ProjectLabel(project state.Project) string {
 	if project.Name != "" {
 		return project.Name
 	}

@@ -2149,6 +2149,12 @@ func (s *runtimeServer) dispatchPreflightDomain(ctx context.Context, req localrp
 		}
 		return map[string]any{"agents": detectAgentExecutables()}, nil, true
 	case "preflight.detectAgents", "preflight.refreshAgents", "preflight.detectRemoteAgents":
+		// A refresh reads the login shell's PATH again, so a CLI installed
+		// while the daemon runs shows up without a restart.
+		shellFailure := "none"
+		if req.Method == "preflight.refreshAgents" {
+			shellFailure = loginShellEnv.refresh()
+		}
 		agents := make([]string, 0, len(terminalAgentIDs))
 		for _, id := range terminalAgentIDs {
 			if terminalAgentExecutable(id) != "" {
@@ -2156,10 +2162,13 @@ func (s *runtimeServer) dispatchPreflightDomain(ctx context.Context, req localrp
 			}
 		}
 		if req.Method == "preflight.refreshAgents" {
-			// GOrca rechecks the daemon's existing PATH and fallback directories.
+			source := "shell_hydrate"
+			if shellFailure != "none" {
+				source = "sync_seed_only"
+			}
 			return map[string]any{
-				"agents": agents, "addedPathSegments": []string{}, "shellHydrationOk": false,
-				"pathSource": "sync_seed_only", "pathFailureReason": "none",
+				"agents": agents, "addedPathSegments": []string{}, "shellHydrationOk": shellFailure == "none",
+				"pathSource": source, "pathFailureReason": shellFailure,
 			}, nil, true
 		}
 		return agents, nil, true
@@ -2970,7 +2979,11 @@ func (s *runtimeServer) dispatchAgentSessionRemaining(ctx context.Context, princ
 
 	switch req.Method {
 	case "agentSession.createSupport":
-		return map[string]any{"supported": true, "agents": []string{"claude", "codex"}}, nil, true
+		agents := make([]string, 0, len(chatAgents))
+		for i := range chatAgents {
+			agents = append(agents, chatAgents[i].id)
+		}
+		return map[string]any{"supported": true, "agents": agents}, nil, true
 	case "agentSession.commands":
 		return map[string]any{"commands": []map[string]any{
 			{"name": "/compact", "description": "Compact conversation history"},
