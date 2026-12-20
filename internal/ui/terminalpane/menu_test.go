@@ -102,13 +102,34 @@ func TestTerminalHoverAndClickLinks(t *testing.T) {
 		{folder, len(url) + 3, true},
 	} {
 		x := (float32(tc.col) + 0.5) * cell
-		tt.Move(x, 7)
 		tt.HoldModifiers(ui.Cmd)
+		tt.Move(x, 7)
 		if got, isPath, _ := term.HoveredLink(); got != tc.link || isPath != tc.path || tt.Cursor() != ui.CursorPointer {
 			t.Fatalf("hover at %q: link=%q path=%t cursor=%v", tc.link, got, isPath, tt.Cursor())
 		}
+		tt.Advance(terminalLinkHoverDelay)
+		if tt.HasText("https://example.org") == tc.path {
+			t.Fatalf("expected a web preview only for the HTTP link, hovering %q: %v", tc.link, tt.Texts())
+		}
 		tt.ClickAtWith(ui.Cmd, x, 7)
 		tt.HoldModifiers(0)
+	}
+	// The destination card is passive until explicitly keyboard-focused.
+	// An unmodified click over it still belongs to a TUI tracking the mouse.
+	term.Feed([]byte("\x1b[?1000h\x1b[?1006h"))
+	hoverPreviewLink(tt)
+	tt.Advance(terminalLinkHoverDelay)
+	tt.HoldModifiers(0)
+	if !tt.HasText("https://example.org") {
+		t.Fatal("preview did not stay visible after releasing the modifier")
+	}
+	tt.ClickAt(25, 40)
+	if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var report [4]byte
+	if _, err := io.ReadFull(peer, report[:]); err != nil || string(report[:]) != "\x1b[<0" {
+		t.Fatalf("click on passive preview did not send a primary mouse report: %q, %v", report, err)
 	}
 	if !slices.Equal(urls, []string{url}) || !slices.Equal(paths, []string{folder}) {
 		t.Fatalf("opened urls=%q paths=%q", urls, paths)

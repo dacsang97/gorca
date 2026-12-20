@@ -130,8 +130,14 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 			}
 			if sess.Conn != nil {
 				sess.Conn.setDesktopActive(c.WindowActive(), term.Focused())
-				term.OnUnmount(func() { sess.Conn.setDesktopActive(false, false) })
 			}
+			term.OnUnmount(func() {
+				sess.linkPreview.clear()
+				sess.linkPreview.pointerKnown = false
+				if sess.Conn != nil {
+					sess.Conn.setDesktopActive(false, false)
+				}
+			})
 			sess.clipboard = c.Services()
 			if drop, ok := ui.DropData(term, transfer.DropOptions{Formats: attachmentFormats}); ok {
 				term.Focus(ui.FocusOptions{PreventScroll: true})
@@ -141,6 +147,7 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 				sess.attachments.paste(drop.Data, false, sess.Term.Paste)
 			}
 			term.ObserveInput(func(ev ui.InputEvent) {
+				sess.linkPreview.observe(ev)
 				if sess.Conn != nil && (ev.Kind == ui.InputText || ev.Kind == ui.InputKeyDown) {
 					sess.Conn.noteDesktopActivity()
 				}
@@ -148,6 +155,9 @@ func RenderWithStatus(c *ui.Context, sess *PaneSession, errMsg string, pal theme
 					sess.menuX, sess.menuY, sess.menuOpen = ev.X, ev.Y, true
 				}
 			})
+			if !sess.menuOpen {
+				sess.renderLinkPreview(c, term, pal)
+			}
 			if sess.menuOpen {
 				anchor := ui.Box(c.Key("terminal-menu-anchor")).Absolute().Left(sess.menuX).Top(sess.menuY).Size(1, 1)
 				menu := ui.ContextMenuBase(c, anchor, &sess.menuOpen)
