@@ -40,13 +40,16 @@ type Room struct {
 	Messages []Message
 	HasOlder bool
 }
-type Suggestion struct{ ID, Title, Why string }
-type Work struct{ DispatchID, ChatID, TaskID, WorkerStatus, PR string }
-type MemoryRow struct {
-	ID       string
-	Undoable bool
-	Change   struct{ Added, Removed []struct{ Line string } }
-}
+type (
+	Suggestion struct{ ID, Title, Why string }
+	Work       struct{ DispatchID, ChatID, TaskID, WorkerStatus, PR string }
+	MemoryRow  struct {
+		ID       string
+		Undoable bool
+		Change   struct{ Added, Removed []struct{ Line string } }
+	}
+)
+
 type LocalState struct {
 	Collapsed, ShowOlder            map[string]bool
 	Folded, SearchOpen, NewMenu     bool
@@ -217,6 +220,7 @@ func renderRoom(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 		}
 	})
 }
+
 func roomText(c *ui.Context, name, text string, p theme.Palette) {
 	ui.Column(c).FillWidth().Gap(4).Children(func() {
 		ui.Text(c, name).FontSize(theme.FontSM).FontWeight(theme.WeightSemibold).TextColor(p.TextSecondary)

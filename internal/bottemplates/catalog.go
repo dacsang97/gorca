@@ -9,12 +9,14 @@ import (
 //go:embed catalog.json skills/*.txt
 var files embed.FS
 
-type Schedule struct{ When, What, RRule string }
-type Template struct {
-	ID, Category, Name, Mascot, Line, First, Skill string
-	Example                                        [2]string
-	Schedules                                      []Schedule
-}
+type (
+	Schedule struct{ When, What, RRule string }
+	Template struct {
+		ID, Category, Name, Mascot, Line, First, Skill string
+		Example                                        [2]string
+		Schedules                                      []Schedule
+	}
+)
 
 var Catalog = loadCatalog()
 

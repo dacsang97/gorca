@@ -80,7 +80,8 @@ func TestLocalScheduleRules(t *testing.T) {
 	}{
 		{"09:00", 1, "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0"},
 		{"17:35", 0, "FREQ=DAILY;BYHOUR=17;BYMINUTE=35"},
-		{"24:05", 0, ""}, {"10:60", 1, ""},
+		{"24:05", 0, ""},
+		{"10:60", 1, ""},
 	} {
 		if got := (Schedule{At: tt.at, Repeat: tt.repeat}).rule(); got != tt.want {
 			t.Errorf("%s: %s", tt.at, got)

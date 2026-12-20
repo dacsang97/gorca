@@ -14,11 +14,13 @@ func TestBotSettingsPanel(t *testing.T) {
 	s.Panel.openPreferences(b, "")
 	var paused, enabled bool
 	var every, at, mode, agent string
-	cb := Callbacks{Palette: theme.Dark, OnPause: func(_ Bot, v bool) { paused = v },
+	cb := Callbacks{
+		Palette: theme.Dark, OnPause: func(_ Bot, v bool) { paused = v },
 		OnTidyUp:       func(_ Bot, v bool, e, a string) { enabled, every, at = v, e, a },
 		OnSetPermMode:  func(_ Bot, v string) { mode = v },
 		SettingsAgents: func() map[string]bool { return map[string]bool{"claude": true, "omp": true} },
-		OnSetAgent:     func(_ Bot, v string) { agent = v }}
+		OnSetAgent:     func(_ Bot, v string) { agent = v },
+	}
 	tt := ui.NewTester(func(c *ui.Context) {
 		c.SetTheme(cb.Palette.UITheme())
 		ui.Column(c).Fill().Background(cb.Palette.BgSidebar).Children(func() { renderSettings(c, s, b, cb.Palette, cb) })

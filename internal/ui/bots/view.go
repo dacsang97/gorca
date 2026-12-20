@@ -3,7 +3,6 @@ package bots
 import (
 	"fmt"
 	"runtime"
-
 	"strings"
 
 	"github.com/dacsang97/gorca/internal/ui/icons"

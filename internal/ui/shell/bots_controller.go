@@ -366,7 +366,8 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 			tree := *ui.Local(panel, "bot-home", explorer.NewTreeState)
 			tree.ConfigureWorkspaceScope(cl, b.WorkspaceID, b.Name, "", "")
 			panel.Children(func() {
-				explorer.RenderTree(c, tree, explorer.TreeCallbacks{BrowseOnly: true, Palette: pal, ActiveFile: a.Bots.Editing,
+				explorer.RenderTree(c, tree, explorer.TreeCallbacks{
+					BrowseOnly: true, Palette: pal, ActiveFile: a.Bots.Editing,
 					OnLoadDir: func(id, dir string, reload bool) { go a.loadTreeDir(tree, id, dir, reload) },
 					OnOpenFile: func(id, file string) {
 						if id == b.WorkspaceID {
@@ -559,11 +560,13 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	chatpane.Render(c, sess, cb)
 }
 
-type botFileKey struct{ workspace, file string }
-type botFileDraft struct {
-	doc    *editorpane.DocState
-	memory string
-}
+type (
+	botFileKey   struct{ workspace, file string }
+	botFileDraft struct {
+		doc    *editorpane.DocState
+		memory string
+	}
+)
 
 // Keep unsaved buffers when the chat takes focus or another file replaces the editor.
 func (m *botsMeta) stashEditor() {

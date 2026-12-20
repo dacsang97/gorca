@@ -104,8 +104,10 @@ type Driver interface {
 // EventKind names what an Event reports.
 type EventKind string
 
-const ContextCompacted EventKind = "context-compacted"
-const BackgroundStarted EventKind = "background-started"
+const (
+	ContextCompacted  EventKind = "context-compacted"
+	BackgroundStarted EventKind = "background-started"
+)
 
 const (
 	// SessionBound names the provider conversation in ProviderSessionID.

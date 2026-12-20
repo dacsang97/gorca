@@ -275,9 +275,11 @@ func (m *agentSessionManager) submitTurnWithReceipt(ctx context.Context, session
 
 	return m.admitTurnHeld(ctx, sessionID, rawBody, msgID, trackSend)
 }
+
 func (m *agentSessionManager) submitTurnHeld(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string) (map[string]any, *orcarpc.RPCError) {
 	return m.admitTurnHeld(ctx, sessionID, rawBody, msgID, false)
 }
+
 func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID string, rawBody json.RawMessage, msgID string, trackSend bool) (map[string]any, *orcarpc.RPCError) {
 	// A session whose folder is Orca's (an imported Orca bot chat) is history only: GOrca never
 	// starts an agent there.

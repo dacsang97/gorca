@@ -340,7 +340,7 @@ func TestLiveOmpAsksForEveryToolCall(t *testing.T) {
 
 func TestProviderExitStripsTerminalColors(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "stderr.log"), []byte("\x1b[31mError: unavailable tool.\x1b[39m\nRun omp --help.\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "stderr.log"), []byte("\x1b[31mError: unavailable tool.\x1b[39m\nRun omp --help.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := stderrTail(dir); got != "Error: unavailable tool.\nRun omp --help." {
@@ -361,7 +361,7 @@ func TestOmpBotStartsWithInstalledCLI(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			overlay := filepath.Join(dir, "omp-config.yml")
-			if err := os.WriteFile(overlay, []byte(ompApprovalOverlay()), 0600); err != nil {
+			if err := os.WriteFile(overlay, []byte(ompApprovalOverlay()), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			args := append(ompBotArgs("", "", mode, nil), "--config", overlay, "--session-dir", dir)

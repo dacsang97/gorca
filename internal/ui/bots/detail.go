@@ -95,7 +95,8 @@ func renderDetailTabs(c *ui.Context, s *State, b Bot, cb Callbacks) {
 		s.Tab, s.ChatID, s.Editing = TabChat, id, ""
 		s.ClearKeys()
 	}
-	tabstrip.Render(c, &leaf, &d.strip, tabstrip.Callbacks{Palette: p,
+	tabstrip.Render(c, &leaf, &d.strip, tabstrip.Callbacks{
+		Palette:  p,
 		CanClose: func(t splittree.Tab) bool { return t.ID != leaf.Tabs[0].ID },
 		OnSelect: func(_ string, i int) {
 			if i == 0 {
@@ -145,6 +146,7 @@ func renderDetailTabs(c *ui.Context, s *State, b Bot, cb Callbacks) {
 func panelIcon(c *ui.Context, label string, icon *ui.SVG, p theme.Palette) bool {
 	return uikit.ActionIcon(c.Key(label), icon, p, uikit.ActionIconProps{Title: label, Tooltip: label, BoxSize: theme.ControlSM, GlyphSize: 15}).Clicked()
 }
+
 func panelToggle(c *ui.Context, d *DetailPanel, p theme.Palette) {
 	if panelIcon(c, "Toggle right sidebar", icons.SidebarRight, p) {
 		d.Hidden = !d.Hidden

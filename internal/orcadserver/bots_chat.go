@@ -399,15 +399,6 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 	return p
 }
 
-func (m *agentSessionManager) markBotNeedsPreamble(sessionID string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if rec := m.sessions[sessionID]; rec != nil && rec.Bot != nil && !rec.Bot.NeedsPreamble {
-		rec.Bot.NeedsPreamble = true
-		m.saveSessionLocked(rec)
-	}
-}
-
 // ---------- approvals on unattended turns ----------
 
 func (m *agentSessionManager) onBotPromptOpened(sessionID, itemID string) {

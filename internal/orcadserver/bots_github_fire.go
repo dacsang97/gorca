@@ -344,7 +344,6 @@ func (s *runtimeServer) postOrcaNoteItem(sid, text string) {
 	m.publishLocked(sid)
 	m.saveSessionLocked(rec)
 	m.mu.Unlock()
-
 }
 
 // claimGithubEvent records that the rule took the event; false when it already had.

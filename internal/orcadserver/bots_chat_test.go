@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/dacsang97/gorca/internal/orcadserver/agentwire"
 
 	"github.com/dacsang97/gorca/internal/orcacli"
 	"github.com/dacsang97/gorca/internal/orcadserver/localrpc"
@@ -93,6 +94,7 @@ func (e *botChatEnv) feedBotLine(sid, line string) {
 	e.m.mu.Unlock()
 	e.m.applyRelayLine(sid, []byte(line), offset+int64(len(line))+1, true)
 }
+
 func claudeResult(result, uuid string) string {
 	b, _ := json.Marshal(map[string]any{"type": "result", "subtype": "success", "session_id": "prov-1", "result": result, "uuid": uuid})
 	return string(b)

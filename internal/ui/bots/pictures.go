@@ -15,8 +15,10 @@ import (
 var pictures embed.FS
 
 // S2 is retired from the picker, but still appears on imported bots.
-var mascots = []string{"A1", "B1", "D1", "E1", "F1", "G1", "H1", "H2", "I1", "J1", "K2", "L2", "M1", "N1", "O1", "P3", "Q1", "R3", "T1"}
-var bitmaps sync.Map
+var (
+	mascots = []string{"A1", "B1", "D1", "E1", "F1", "G1", "H1", "H2", "I1", "J1", "K2", "L2", "M1", "N1", "O1", "P3", "Q1", "R3", "T1"}
+	bitmaps sync.Map
+)
 
 func Picture(avatar string) *ui.Bitmap {
 	id, ok := strings.CutPrefix(avatar, "mascot:")

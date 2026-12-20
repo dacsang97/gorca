@@ -44,8 +44,10 @@ func (r NewBotRequest) Params() map[string]any {
 	return params
 }
 
-var botTints = []string{"#679EEB", "#45B7A5", "#92B657", "#E9AC52", "#E67F70", "#DC83B2", "#A18AEB"}
-var agentNames = []string{"Claude Code", "Codex", "Oh My Pi"}
+var (
+	botTints   = []string{"#679EEB", "#45B7A5", "#92B657", "#E9AC52", "#E67F70", "#DC83B2", "#A18AEB"}
+	agentNames = []string{"Claude Code", "Codex", "Oh My Pi"}
+)
 
 func (s *State) StartNewBot() {
 	if s.NewBot != nil || s.Busy["create"] {
