@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.18.1](https://github.com/dacsang97/gorca/compare/v0.18.0...v0.18.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **chat:** preserve relay exit diagnostics after a failed write ([#220](https://github.com/dacsang97/gorca/issues/220)) ([42e2ac2](https://github.com/dacsang97/gorca/commit/42e2ac2c72f9593c2195ed12fd1780ccfae5d369))
+
+## [0.18.0](https://github.com/dacsang97/gorca/compare/v0.17.0...v0.18.0) (2026-12-20)
+
+
+### Features
+
+* **chat:** standard agent chat with in-place agent switch, New Tab launcher and Settings Agents ([#207](https://github.com/dacsang97/gorca/issues/207)) ([c8043c9](https://github.com/dacsang97/gorca/commit/c8043c9e7d9f99530a33253441f71329b0c59d88))
+* group projects, move agents to Activity and isolate GOrca runtimes ([#206](https://github.com/dacsang97/gorca/issues/206)) ([5618a8f](https://github.com/dacsang97/gorca/commit/5618a8fe49c1d05faba21f8d3d68087c01982b8f))
+* **sidebar:** add local Resource Manager ([#203](https://github.com/dacsang97/gorca/issues/203)) ([fbed7e9](https://github.com/dacsang97/gorca/commit/fbed7e9d472c76b13c86c6fb5593ed87f4020b08))
+* **sidebar:** browse and reopen agent threads ([#219](https://github.com/dacsang97/gorca/issues/219)) ([89116b4](https://github.com/dacsang97/gorca/commit/89116b4dedc282bd085a45e41c8be489979c437e))
+* **terminal:** preview web link destinations ([#218](https://github.com/dacsang97/gorca/issues/218)) ([a16f14c](https://github.com/dacsang97/gorca/commit/a16f14c4f587534ca06e253ea35d97f16b9e15f7))
+* **ui:** align Orca controls and move Settings into the workspace ([#216](https://github.com/dacsang97/gorca/issues/216)) ([a4cdf08](https://github.com/dacsang97/gorca/commit/a4cdf08379a44d565eb688d64b33b80ca4e6c433))
+
+
+### Bug Fixes
+
+* **automations:** list repeated runs by their latest occurrence ([#213](https://github.com/dacsang97/gorca/issues/213)) ([3960e83](https://github.com/dacsang97/gorca/commit/3960e8372db1212373cbc57098888565e7ecffde))
+* **automations:** open file links from run output ([#209](https://github.com/dacsang97/gorca/issues/209)) ([3e85400](https://github.com/dacsang97/gorca/commit/3e854008ee5835fc1b96b1f6bd77e48561b672b4))
+* **git:** show the original file in staged rename diffs ([#214](https://github.com/dacsang97/gorca/issues/214)) ([7718055](https://github.com/dacsang97/gorca/commit/771805501571dc0bcc11c3f96936f58ea172a99d))
+* resolve terminal test links and surface Claude turn failures ([#212](https://github.com/dacsang97/gorca/issues/212)) ([beaea36](https://github.com/dacsang97/gorca/commit/beaea3613887c145a720d18c4bb9ab18deb579a7))
+* **runtime:** explain held mail and approve changed setup commands ([#217](https://github.com/dacsang97/gorca/issues/217)) ([53a7fb6](https://github.com/dacsang97/gorca/commit/53a7fb6f5b34482875aa359cd18459a99108e61b))
+* **terminal:** default macOS zsh to UTF-8 when no locale is set ([#211](https://github.com/dacsang97/gorca/issues/211)) ([dfde5e6](https://github.com/dacsang97/gorca/commit/dfde5e69c9d0e186b18f1830f38461443dfc0e8b))
+* **terminal:** drop late mouse motion and fit context menu labels ([#210](https://github.com/dacsang97/gorca/issues/210)) ([cb4d7f3](https://github.com/dacsang97/gorca/commit/cb4d7f3445b752ef8ad829f08c7e661976e96f1d))
+* **terminal:** open Qt Test and Windows Script Host diagnostic locations ([#215](https://github.com/dacsang97/gorca/issues/215)) ([4942f2a](https://github.com/dacsang97/gorca/commit/4942f2a91df5fe146da94644d04e26cd93e8cde0))
+* **terminal:** recover after Windows reuses a stale PTY worker PID ([#208](https://github.com/dacsang97/gorca/issues/208)) ([89a6932](https://github.com/dacsang97/gorca/commit/89a69325ae7e5bb3e7228445da6ea255a82e8ace))
+* **terminal:** strip charset resets from plain-text snapshots ([#205](https://github.com/dacsang97/gorca/issues/205)) ([f1680ca](https://github.com/dacsang97/gorca/commit/f1680cae131d88e626fdb9c159b680149bba4fb8))
+
 ## [0.17.0](https://github.com/dacsang97/gorca/compare/v0.16.3...v0.17.0) (2026-12-19)
 
 

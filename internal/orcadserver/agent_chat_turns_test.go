@@ -561,34 +561,9 @@ func TestRelayWritesLongFramesWhole(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "stdin-copy")
-	launch, _ := json.Marshal(relayLaunchSpec{SessionID: "chat", Provider: "pi", Command: "/bin/sh", Args: []string{"-c", `cat > "$0"`, out}})
-	if err := os.WriteFile(filepath.Join(dir, "launch.json"), launch, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	worker := exec.CommandContext(ctx, self, "--agent-relay-worker", dir)
-	if err := worker.Start(); err != nil {
-		t.Fatal(err)
-	}
-	exited := make(chan struct{})
-	go func() { _ = worker.Wait(); close(exited) }()
-	t.Cleanup(func() {
-		_ = worker.Process.Kill()
-		<-exited
-	})
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if _, sErr := os.Stat(filepath.Join(dir, "relay-meta.json")); sErr == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("relay worker did not start")
-		}
-	}
+	exited := startTestRelayWorker(t, ctx, dir, `cat > "$0"`, out)
 
 	// Two-byte characters, so chunk ends fall inside one unless cut with care.
 	long := `{"image":"` + strings.Repeat("é", 3<<20/2) + `"}`
@@ -614,6 +589,100 @@ func TestRelayWritesLongFramesWhole(t *testing.T) {
 	}
 	if want := long + "\n" + `{"after":true}` + "\n"; string(got) != want {
 		t.Fatalf("provider read %d bytes, want %d; frames were altered", len(got), len(want))
+	}
+}
+
+func TestRelayWriteFailureWaitsForProviderExitDiagnostics(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in provider is a POSIX shell command")
+	}
+	dir := filepath.Join(makeShortTestDir(t, "gp-relay-"), "relay")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	startTestRelayWorker(t, ctx, dir, `cat >/dev/null; sleep 0.2; echo 'no credentials found' >&2; exit 3`)
+	cli, err := orcarpc.ConnectLocal(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	if err := cli.Call(ctx, "relay.sleep", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.Call(ctx, "relay.writeStdin", map[string]string{"line": "{}"}, nil); err == nil {
+		t.Fatal("write to closed provider input succeeded")
+	}
+	if !relayExited(dir) || !strings.Contains(stderrTail(dir), "no credentials found") {
+		t.Fatal("failed input write hid the provider's exit diagnostics")
+	}
+}
+
+func startTestRelayWorker(t *testing.T, ctx context.Context, dir string, scriptArgs ...string) <-chan struct{} {
+	t.Helper()
+	launch, err := json.Marshal(relayLaunchSpec{
+		SessionID: "chat", Provider: "pi", Command: "/bin/sh", Args: append([]string{"-c"}, scriptArgs...),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "launch.json"), launch, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := exec.CommandContext(ctx, self, "--agent-relay-worker", dir)
+	if err := worker.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = worker.Wait(); close(exited) }()
+	t.Cleanup(func() {
+		_ = worker.Process.Kill()
+		<-exited
+	})
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "relay-meta.json")); err == nil {
+			return exited
+		}
+		select {
+		case <-exited:
+			t.Fatal("relay worker exited before start")
+		case <-ctx.Done():
+			t.Fatal("relay worker did not start")
+		case <-tick.C:
+		}
+	}
+}
+
+func TestRelayExitDoesNotSettleTurnDuringAdmission(t *testing.T) {
+	c := newScriptedChat(t)
+	sid := c.rec.SessionID
+	relayDir := filepath.Join(c.m.relayRoot, sid)
+	if err := os.MkdirAll(relayDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(relayDir, "exit.json"), []byte(`{"exitCode":23}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	turnMu := c.m.sessionTurnMutex(sid)
+	turnMu.Lock()
+	c.m.tryFinalizeRelayFromTailer(t.Context(), sid, c.spoolPath, 0)
+	turnMu.Unlock()
+	if turn := c.rowsOfKind(rowTurn)[0]; turn.Outcome != "" {
+		t.Fatalf("old relay settled the turn before admission finished: %s", turn.Outcome)
+	}
+
+	// If admission kept this relay, the same exit must now settle the turn.
+	c.m.tryFinalizeRelayFromTailer(t.Context(), sid, c.spoolPath, 0)
+	if turn := c.rowsOfKind(rowTurn)[0]; turn.Outcome != "failure" || c.rec.LastTurnExitCode != 23 {
+		t.Fatalf("relay exit was lost after admission: outcome=%s code=%d", turn.Outcome, c.rec.LastTurnExitCode)
 	}
 }
 
@@ -678,7 +747,11 @@ func TestChatQueuedMessageRunsAfterTheTurn(t *testing.T) {
 	}
 	notices := c.rowsOfKind(rowNotice)
 	if len(notices) == 0 || !strings.Contains(notices[len(notices)-1].Text, "no credentials found") {
-		t.Fatalf("the provider's last words are missing: %+v", notices)
+		var last string
+		if len(notices) > 0 {
+			last = notices[len(notices)-1].Text
+		}
+		t.Fatalf("the provider's last words are missing; last notice: %q", last)
 	}
 	c.m.mu.Lock()
 	left := len(c.rec.QueuedMessages)

@@ -29,8 +29,8 @@ func SeedCatalog() agentwire.Catalog {
 const modelListID = "2"
 
 // ModelProbe lists the models of the signed-in account. The config
-// overrides keep the short-lived server from prompting, loading plugins or
-// walking up for a project root.
+// overrides disable plugins and project-root discovery. The probe starts no
+// turn; on-request replaces legacy values without rejecting managed policies.
 func ModelProbe() agentwire.Probe {
 	frames := []string{
 		agentwire.Frame(request{Method: reqInitialize, ID: 1, Params: initialize("")}),
@@ -39,7 +39,7 @@ func ModelProbe() agentwire.Probe {
 	}
 	return agentwire.Probe{
 		Args: []string{
-			"-c", "approval_policy=never",
+			"-c", "approval_policy=on-request",
 			"-c", "features.plugins=false",
 			"-c", "project_root_markers=[]",
 			"app-server",

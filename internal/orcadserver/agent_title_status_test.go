@@ -121,12 +121,30 @@ func TestResolveLiveTerminalAgentTitleStates(t *testing.T) {
 	if det := resolve("◐ Fix sidebar title", "claude"); det == nil || det.AgentType != "claude" || det.State != "working" {
 		t.Fatalf("launched pane with activity title = %+v, want claude working", det)
 	}
+	for _, launch := range []string{"opencode", "opencode2"} {
+		if det := resolve("OC | Fix sidebar title", launch); det == nil || det.AgentType != launch || det.State != "idle" {
+			t.Errorf("%s native title = %+v, want %s idle", launch, det, launch)
+		}
+	}
 	// Free text inside a path names no agent.
 	if det := resolve("android build running", ""); det != nil {
 		t.Fatalf("path-like title = %+v, want no agent", det)
 	}
 	if det := resolve("claude agents", "claude"); det != nil {
 		t.Fatalf("claude agents screen = %+v, want no agent row", det)
+	}
+}
+
+func TestResolveLiveTerminalAgentOpenCode2OSCWithoutIdentity(t *testing.T) {
+	sess := ptyhost.Session{
+		SessionID:   "s1",
+		IsAlive:     true,
+		LastTitle:   "OC | Fix sidebar title",
+		AgentStatus: `{"state":"working"}`,
+	}
+	rec := orcarpc.TerminalInfo{Handle: "s1", LaunchAgent: "opencode2"}
+	if det := resolveLiveTerminalAgentForServer(nil, sess, rec); det == nil || det.AgentType != "opencode2" || det.State != "working" {
+		t.Fatalf("OSC without identity = %+v, want opencode2 working", det)
 	}
 }
 
