@@ -65,7 +65,7 @@ func (a *App) backFromSettings() {
 		return
 	}
 	section := a.settingsReturnSection
-	if (!a.settings.ShowAppRail && section == apprail.SectionAutomations) || (section == apprail.SectionBots && (!a.settings.ShowAppRail || !a.botsMeta.enabled.Load())) {
+	if !a.settings.ShowAppRail && section == apprail.SectionAutomations {
 		section = apprail.SectionWorkspaces
 	}
 	a.SetActiveSection(section)
@@ -119,17 +119,6 @@ func (a *App) renderSettings(c *ui.Context, snap state.Snapshot, p theme.Palette
 			a.settings.ShowAppRail = show
 			a.saveAppPreferences()
 			a.InvalidateViews()
-		},
-		BotsEnabled: a.botsMeta.enabled.Load(), BotsSaving: a.Bots.Busy["enable"],
-		OnChangeBots: func(enabled bool) {
-			a.Bots.Busy["enable"] = true
-			a.botsDo("Changing Bots", "", "enable", botsCallTimeout, "settings.update", map[string]any{"gorcaBotsEnabled": enabled}, func(_ map[string]any) {
-				a.botsMeta.enabled.Store(enabled)
-				if enabled {
-					a.settings.ShowAppRail = true
-					a.saveAppPreferences()
-				}
-			})
 		},
 		OnChangeExperimentalThreads: func(enabled bool) {
 			if !enabled {

@@ -40,7 +40,7 @@ var pages = [...]page{
 	TabProfiles:     {"Profiles", "Switch GOrca profiles or preview an import from Orca.", "account workspace credentials migration re-import", icons.Layers},
 	TabDeveloper:    {"Developer", "Debugging tools for GOrca and the coding agents that fix it.", "developer mode debug debugging gorca-debug skill orca debug logs log agent claude codex remote paired", icons.Hammer},
 	TabUpdates:      {"Updates", "Updates on this computer keep your terminal sessions open.", "check for updates upgrade release version app desktop software orcad core orca web shell runtime helpers install download repair restart", icons.Refresh},
-	TabExperimental: {"Experimental", "Opt in to features that are still being tested.", "bots chat threads sidebar history osc 7577 program resume terminal recovery restart pi", icons.Sparkles},
+	TabExperimental: {"Experimental", "Opt in to features that are still being tested.", "threads sidebar history osc 7577 program resume terminal recovery restart pi", icons.Sparkles},
 	TabAgents:       {"Agents", "Choose how agents open, and see which agent CLIs this computer has.", "agent cli detect detected installed install available refresh path default open as chat terminal surface claude code codex antigravity agy pi omp oh my pi opencode gemini copilot cursor aider amp docs", icons.Bot},
 }
 
@@ -128,14 +128,6 @@ func Render(c *ui.Context, s *State, rt state.RuntimeStatus, p theme.Palette, cb
 						developerPage(c, s, rt, p, cb)
 					case TabExperimental:
 						experimentalPage(c, s, rt, p, cb.OnChangeExperimentalThreads)
-						uikit.SectionGroup(c, "Bots", "", p, func() {
-							uikit.SettingRow(c, "Bots", "Create local assistants with their own chats, memory and automations. Open them from the left app rail.", nil, p, func() {
-								enabled := cb.BotsEnabled
-								if uikit.Switch(c.Key("bots-enabled"), &enabled, p, uikit.SwitchProps{Label: "Enable Bots", ShowState: true, Disabled: cb.BotsSaving || cb.OnChangeBots == nil || !rt.Connected}) && cb.OnChangeBots != nil {
-									cb.OnChangeBots(enabled)
-								}
-							})
-						})
 					}
 				})
 			})

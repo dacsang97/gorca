@@ -281,7 +281,7 @@ func TestOwnerReassignsAnItem(t *testing.T) {
 }
 
 func TestBotItemsOffAndStorage(t *testing.T) {
-	off := setupBotsTestServer(t, nil, nil)
+	off := setupBotsTestServer(t, map[string]string{"settings": botsOff}, nil)
 	off.wantErr(t, "bots.items.add", map[string]any{"title": "x"}, "bots_disabled")
 	if got := off.mustCall(t, "bots.items.owner.list", map[string]any{"botId": "b"}); len(got["items"].([]any)) != 0 {
 		t.Fatal("items listed with bots off")

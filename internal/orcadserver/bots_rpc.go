@@ -3,7 +3,7 @@ package orcadserver
 // bots.* RPC. Built methods speak Orca's shapes (src/shared/rpc-contract/bots-*.ts). The methods
 // Orca Mobile's Bots screens call but GOrca does not build yet keep a stub: read methods answer an
 // empty result of the right shape, write methods refuse with not_supported_yet. The
-// gorcaBotsEnabled setting (off by default) gates every write with bots_disabled.
+// gorcaBotsEnabled setting (on by default) gates every write with bots_disabled.
 
 import (
 	"context"

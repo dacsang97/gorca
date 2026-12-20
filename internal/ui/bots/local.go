@@ -46,6 +46,7 @@ type MemoryRow struct {
 	Change   struct{ Added, Removed []struct{ Line string } }
 }
 type LocalState struct {
+	Folded, SearchOpen                           bool
 	Template                                     bool
 	EditGroup                                    Group
 	Schedule                                     Schedule

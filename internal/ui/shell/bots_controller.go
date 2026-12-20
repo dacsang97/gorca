@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/dacsang97/gorca/internal/orcarpc"
+	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/bots"
 	"github.com/dacsang97/gorca/internal/ui/chatpane"
 	"github.com/dacsang97/gorca/internal/ui/editorpane"
@@ -129,7 +130,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 		return
 	}
 	var rooms struct{ Groups []bots.Group }
-	if pages && list.BotsEnabled {
+	if list.BotsEnabled {
 		if err := a.botsCall(botsCallTimeout, "bots.groups.list", map[string]any{}, &rooms); err != nil {
 			log.Printf("gorca: loading groups: %v", err)
 		}
@@ -138,7 +139,7 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 	for _, rec := range list.Bots {
 		r.Bots = append(r.Bots, bots.BotFromRecord(rec))
 	}
-	if pages && len(r.Bots) > 0 {
+	if pages && list.BotsEnabled && len(r.Bots) > 0 {
 		r.Details = map[string]*bots.Detail{}
 		for _, b := range r.Bots {
 			if only == "" || only == b.ID {
@@ -153,12 +154,10 @@ func (a *App) reloadBots(showLoading bool, only string, pages bool) {
 			return
 		}
 		a.botsMeta.enabled.Store(list.BotsEnabled)
-		if pages {
-			a.Bots.Groups = rooms.Groups
-		}
+		a.Bots.Groups = rooms.Groups
 		a.Bots.Loading, a.Bots.Err, a.Bots.Unavailable = false, "", ""
 		if !list.BotsEnabled {
-			a.Bots.Unavailable = "Turn on Bots in Settings → Experimental."
+			a.Bots.Unavailable = "Bots are disabled for this profile."
 		}
 		a.Bots.Apply(r)
 		a.InvalidateViews()
@@ -306,6 +305,7 @@ func (a *App) botsCallbacks(pal theme.Palette, railVisible bool) bots.Callbacks 
 		Palette:      pal,
 		RailVisible:  railVisible,
 		OnRefresh:    func() { go a.refreshBots(true, "") },
+		OnBack:       func() { a.SetActiveSection(apprail.SectionWorkspaces) },
 		OnSelect: func(id string) {
 			a.Bots.ClearKeys()
 			a.Bots.OpenFailure = ""
@@ -538,7 +538,9 @@ func (a *App) botsSectionEntered() {
 	if a.Bots.GroupID != "" {
 		a.openBotRoom(a.Bots.GroupID, a.Bots.ThreadID, 0)
 	}
-	go a.refreshBots(true, "")
+	if a.Client() != nil {
+		go a.refreshBots(true, "")
+	}
 }
 
 // botsSectionLeft: what was shown once is not kept when the owner goes elsewhere.

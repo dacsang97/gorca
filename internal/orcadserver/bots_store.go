@@ -18,9 +18,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcadserver/profile"
 )
 
-// botsEnabledSettingKey is GOrca's own switch, off until bots can run end to end. Orca's
-// `botsEnabled` (on by default there) is not reused, so an imported Orca profile does not turn
-// half-built bots on.
+// Local bots are enabled unless the profile explicitly opts out.
 const botsEnabledSettingKey = "gorcaBotsEnabled"
 
 const (
@@ -93,15 +91,22 @@ func (s *runtimeServer) botsEnabled(ctx context.Context) bool {
 		return false
 	}
 	raw, err := store.ReadRawDomain(ctx, "settings")
-	if err != nil || len(raw) == 0 {
+	if err != nil {
 		return false
+	}
+	if len(raw) == 0 {
+		return true
 	}
 	var settings map[string]json.RawMessage
 	if json.Unmarshal(raw, &settings) != nil {
 		return false
 	}
+	value, ok := settings[botsEnabledSettingKey]
+	if !ok {
+		return true
+	}
 	var on bool
-	_ = json.Unmarshal(settings[botsEnabledSettingKey], &on)
+	_ = json.Unmarshal(value, &on)
 	return on
 }
 

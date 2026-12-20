@@ -786,17 +786,19 @@ func (a *App) View(c *ui.Context) {
 			automations.Render(c, a.Automations, a.automationsCallbacks(snap, pal, railVisible))
 			return
 		}
-		if section == apprail.SectionBots {
-			bots.Render(c, a.Bots, a.botsCallbacks(pal, railVisible))
-			return
-		}
 
 		rightOpen := a.Layout.RightPanelVisible
 		centerMin := float32(420)
-		if rightOpen {
+		if rightOpen && section != apprail.SectionBots {
 			centerMin = workbenchMin + rightSidebarMin + 1
 		}
 		renderCenter := func() {
+			if section == apprail.SectionBots {
+				cb := a.botsCallbacks(pal, railVisible)
+				cb.Embedded = !a.Layout.SidebarCollapsed && !a.Sidebar.Activity && !a.Sidebar.ThreadsSelected
+				bots.Render(c, a.Bots, cb)
+				return
+			}
 			a.renderWorkspaceArea(c, snap, pal, rightOpen)
 		}
 		if a.Layout.SidebarCollapsed {
@@ -1014,6 +1016,18 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 	a.mu.RUnlock()
 	activeTermHandle, activeSessionID := a.activeTabIdentity()
 	return sidebar.Callbacks{
+		RenderBots: func(c *ui.Context) {
+			if cl := a.Client(); cl != nil && cl.Local == nil {
+				return
+			}
+			cb := a.botsCallbacks(p, false)
+			cb.OnOpen = func() { a.SetActiveSection(apprail.SectionBots) }
+			cb.OnEnable = func() {
+				a.Bots.Busy["enable"] = true
+				a.botsDo("Enabling Bots", "", "enable", botsCallTimeout, "settings.update", map[string]any{"gorcaBotsEnabled": true}, nil)
+			}
+			bots.RenderSidebar(c, a.Bots, cb, a.currentSection() == apprail.SectionBots)
+		},
 		Palette: p,
 		TerminalTitle: func(handle string) string {
 			return resolveActiveHandle(handle, "")
@@ -1033,17 +1047,24 @@ func (a *App) sidebarCallbacks(snap state.Snapshot, p theme.Palette) sidebar.Cal
 		OnOpenPalette: func() {
 			a.Palette.Open = true
 		},
-		OnBrowseProject:    a.triggerBrowseProjectFolder,
+		OnBrowseProject:    func() { a.SetActiveSection(apprail.SectionWorkspaces); a.triggerBrowseProjectFolder() },
 		OnProjectAction:    a.projectAction,
 		OnWorkspaceAction:  a.workspaceAction,
 		ProjectDiscoveries: a.projectBadges(),
 		OnSelectWorktree: func(wtID string) {
+			a.SetActiveSection(apprail.SectionWorkspaces)
 			a.activateWorktree(wtID)
 		},
-		Machines:             a.machineCatalogsForSidebar(snap),
-		OnSelectMachineSpace: a.selectMachineSpace,
-		OnOpenMachineProject: a.openMachineProject,
-		OnRenameMachine:      a.renameMachine,
+		Machines: a.machineCatalogsForSidebar(snap),
+		OnSelectMachineSpace: func(id string, wt state.Worktree) {
+			a.SetActiveSection(apprail.SectionWorkspaces)
+			a.selectMachineSpace(id, wt)
+		},
+		OnOpenMachineProject: func(id string, project state.Project) {
+			a.SetActiveSection(apprail.SectionWorkspaces)
+			a.openMachineProject(id, project)
+		},
+		OnRenameMachine: a.renameMachine,
 		OnConnectMachine: func(id string) {
 			if a.OnActivateMachine != nil {
 				a.OnActivateMachine(MachineActivation{MachineID: id})

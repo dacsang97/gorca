@@ -258,3 +258,45 @@ func TestBotsEmptyProfileStartsWithoutCLI(t *testing.T) {
 	}
 	snapshot(t, tester, "bot-create-small")
 }
+
+func TestWorkspaceBotsAboveProjectsWithoutAppRail(t *testing.T) {
+	app := NewApp(state.NewStore(nil), nil, "")
+	app.settings.ShowAppRail = false
+	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1024, 720)
+	tester.Frame()
+	texts := "\n" + strings.Join(tester.Texts(), "\n") + "\n"
+	if i := strings.Index(texts, "\nBots\n"); i < 0 || i >= strings.Index(texts, "\nProjects\n") || !tester.HasText("New bot") {
+		t.Fatal(texts)
+	}
+	snapshot(t, tester, "workspace-bots")
+	for _, label := range []string{"Collapse bots", "Expand bots", "New bot"} {
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tester.Frame()
+		if label == "Collapse bots" && (tester.HasText("New bot") || !tester.HasText("Projects")) {
+			t.Fatal(tester.Texts())
+		}
+	}
+	if app.currentSection() != apprail.SectionBots || !tester.HasText("Create bot") || !tester.HasText("Projects") || app.settings.ShowAppRail {
+		t.Fatal(tester.Texts())
+	}
+}
+
+func TestBotSidebarSelectAndReturnToWorkspace(t *testing.T) {
+	app := sampleBotsApp(t)
+	app.activeSection = apprail.SectionWorkspaces
+	tester := ui.NewTester(func(c *ui.Context) { app.View(c) }, 1024, 720)
+	tester.Frame()
+	if err := tester.Click("Alpha"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Frame()
+	if app.currentSection() != apprail.SectionBots || !tester.HasText("Projects") || !tester.HasText("Start a chat with Alpha") {
+		t.Fatal(tester.Texts())
+	}
+	app.sidebarCallbacks(app.Store.Snapshot(), theme.Palette{}).OnSelectMachineSpace("", state.Worktree{ID: "w"})
+	if app.currentSection() != apprail.SectionWorkspaces {
+		t.Fatal("workspace selection left bot chat open")
+	}
+}

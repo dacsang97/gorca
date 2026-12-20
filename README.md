@@ -100,7 +100,7 @@ Paste a screenshot or copied files, or drop files onto a terminal pane, to inser
 
 ### Local bots
 
-Turn on **Settings → Experimental → Enable Bots** to show **Bots** in the app rail. Create a bot with Claude Code, Codex or Oh My Pi installed and signed in locally, or import from a detected local source. The **Unreviewed agent work** template schedules a check at 09:00 local time on weekdays.
+**Bots** appears above **Projects** in the workspace sidebar by default. Select **New bot** or the **+** beside Bots. If you previously disabled Bots, select **Enable Bots** in the sidebar. Create a bot with Claude Code, Codex or Oh My Pi installed and signed in locally, or import from a detected local source. The **Unreviewed agent work** template schedules a check at 09:00 local time on weekdays.
 
 Use **Home chat** for ongoing work, **New chat** for a separate conversation, or **New group** to talk to several bots. Select a bot to review items and approvals, manage its tools and memory, or run, pause and remove schedules under **Automations**. Removing a bot keeps its home folder. External connector setup and sharing are outside this local workflow.
 

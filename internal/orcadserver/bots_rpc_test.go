@@ -153,10 +153,22 @@ func (e *botsTestEnv) wantErr(t *testing.T, method string, params any, code stri
 	}
 }
 
+const botsOff = `{"gorcaBotsEnabled":false}`
+
+func TestLocalBotsEnabledByDefault(t *testing.T) {
+	for _, docs := range []map[string]string{nil, {"settings": `{"theme":"dark"}`}} {
+		e := setupBotsTestServer(t, docs, nil)
+		if e.mustCall(t, "bots.list", nil)["botsEnabled"] != true {
+			t.Fatal("local bots should be available without setup")
+		}
+		e.mustCall(t, "bots.create", map[string]any{"name": "Alpha"})
+	}
+}
+
 const botsOn = `{"theme":"dark","gorcaBotsEnabled":true}`
 
 func TestBotsGuardOffRefusesWritesAndAnswersEmptyReads(t *testing.T) {
-	e := setupBotsTestServer(t, nil, nil)
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOff}, nil)
 	list := e.mustCall(t, "bots.list", nil)
 	if list["botsEnabled"] != false || len(list["bots"].([]any)) != 0 {
 		t.Fatalf("bots.list with bots off: %v", list)
@@ -168,7 +180,7 @@ func TestBotsGuardOffRefusesWritesAndAnswersEmptyReads(t *testing.T) {
 		t.Fatalf("groups.list: %v", out)
 	}
 	// Orca's own botsEnabled does not turn GOrca's bots on.
-	e2 := setupBotsTestServer(t, map[string]string{"settings": `{"botsEnabled":true}`}, nil)
+	e2 := setupBotsTestServer(t, map[string]string{"settings": `{"botsEnabled":true,"gorcaBotsEnabled":false}`}, nil)
 	e2.wantErr(t, "bots.create", map[string]any{"name": "x"}, "bots_disabled")
 }
 
@@ -692,7 +704,7 @@ func TestBotsConcurrentCreatesWithOneName(t *testing.T) {
 }
 
 func TestBotsUnknownMethodsNeverAnswerOK(t *testing.T) {
-	e := setupBotsTestServer(t, nil, nil)
+	e := setupBotsTestServer(t, map[string]string{"settings": botsOff}, nil)
 	e.wantErr(t, "bots.somethingNew", nil, "bots_disabled")
 	e2 := setupBotsTestServer(t, map[string]string{"settings": botsOn}, nil)
 	e2.wantErr(t, "bots.somethingNew", nil, "not_supported_yet")

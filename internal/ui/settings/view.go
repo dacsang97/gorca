@@ -136,31 +136,29 @@ func NewState() *State {
 }
 
 type Callbacks struct {
-	BotsEnabled, BotsSaving bool
-	OnChangeBots            func(bool)
-	OnBack                  func()
-	OnChangeTheme           func(mode theme.Mode)
-	OnChangeFontSize        func(size int)
-	OnChangeShowAppRail     func(show bool)
-	OnAddSSH                func(target orcarpc.SSHTarget)
-	OnRemoveSSH             func(id string)
-	OnRetryMachine          func(id string)
-	MachineProbeStatus      func(id string) string
-	OnInboundAccess         func(revokeID string)
-	OnAddRemoteLink         func(link string)
-	OnRemoveRemote          func(id string)
-	OnRenameMachine         func(id, label string)
-	SharedRemoteCatalog     bool
-	OnCopyRemoteLink        func(address, reach string, rotate bool)
-	OnOpenMobilePairing     func()
-	OnChangeBindMode        func(mode orcad.BindMode)
-	OnDismissSafeStg        func()
-	Profiles                []orcarpc.ProfileSummaryItem
-	ActiveProfileID         string
-	OnSwitchProfile         func(id string)
-	OnImportProfile         func()
-	OnToggleHooks           func(enabled bool)
-	OnRefreshHooks          func()
+	OnBack              func()
+	OnChangeTheme       func(mode theme.Mode)
+	OnChangeFontSize    func(size int)
+	OnChangeShowAppRail func(show bool)
+	OnAddSSH            func(target orcarpc.SSHTarget)
+	OnRemoveSSH         func(id string)
+	OnRetryMachine      func(id string)
+	MachineProbeStatus  func(id string) string
+	OnInboundAccess     func(revokeID string)
+	OnAddRemoteLink     func(link string)
+	OnRemoveRemote      func(id string)
+	OnRenameMachine     func(id, label string)
+	SharedRemoteCatalog bool
+	OnCopyRemoteLink    func(address, reach string, rotate bool)
+	OnOpenMobilePairing func()
+	OnChangeBindMode    func(mode orcad.BindMode)
+	OnDismissSafeStg    func()
+	Profiles            []orcarpc.ProfileSummaryItem
+	ActiveProfileID     string
+	OnSwitchProfile     func(id string)
+	OnImportProfile     func()
+	OnToggleHooks       func(enabled bool)
+	OnRefreshHooks      func()
 	// OnChangeExperimentalThreads persists whether the Threads sidebar is enabled.
 	OnChangeExperimentalThreads func(enabled bool)
 	// OnRefreshAgents reads this computer's shell PATH and agent CLIs again.

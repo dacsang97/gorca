@@ -15,8 +15,10 @@ import (
 // Callbacks are what the Bots area asks the shell (and so orcad) to do.
 type Callbacks struct {
 	LocalActions
-	Palette     theme.Palette
-	RailVisible bool
+	Palette                  theme.Palette
+	RailVisible              bool
+	Embedded                 bool
+	OnOpen, OnEnable, OnBack func()
 
 	OnRefresh func()
 	OnSelect  func(botID string)
@@ -68,8 +70,10 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 				uikit.EmptyState(c, icons.Bot, "Create your first bot", "Start a chat with a local agent that remembers its work and can run tasks on a schedule.", "New bot", p, func() { s.openPage("create") })
 				return
 			}
-			renderList(c, s, p, cb)
-			theme.VDivider(c, p.BorderSubtle)
+			if !cb.Embedded {
+				ui.Scroll(c).Width(listWidth).FillHeight().Shrink(0).Children(func() { renderList(c, s, p, cb, true) })
+				theme.VDivider(c, p.BorderSubtle)
+			}
 			ui.Column(c).Grow(1).FillHeight().MinWidth(0).Children(func() {
 				if s.GroupID != "" {
 					renderRoom(c, s, p, cb)
@@ -101,7 +105,7 @@ func Render(c *ui.Context, s *State, cb Callbacks) {
 
 func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	leftPad := float32(16)
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" && !cb.Embedded {
 		leftPad = 76
 		if cb.RailVisible {
 			leftPad = 36
@@ -109,6 +113,9 @@ func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	}
 	ui.Row(c).FillWidth().Height(theme.HeaderH).PaddingLeft(leftPad).PaddingRight(16).Gap(8).
 		AlignItems(ui.Center).Shrink(0).DragWindow().Background(p.BgChrome).Children(func() {
+		if cb.OnBack != nil && uikit.ActionIcon(c.Key("back-workspace"), icons.ArrowLeft, p, uikit.ActionIconProps{Title: "Back to workspace", BoxSize: theme.ControlSM, GlyphSize: 16}).Clicked() {
+			cb.OnBack()
+		}
 		ui.Text(c, "Bots").FontSize(theme.FontBase).FontWeight(theme.WeightSemibold).TextColor(p.TextPrimary)
 		if s.ActionError != "" {
 			ui.Text(c, s.ActionError).FontSize(theme.FontXS).TextColor(p.Danger).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
@@ -135,74 +142,86 @@ func renderTopBar(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
 	})
 }
 
-func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks) {
-	ui.Scroll(c).Width(listWidth).FillHeight().Shrink(0).Children(func() {
-		ui.Column(c).FillWidth().Padding(8).Gap(2).Children(func() {
+func renderList(c *ui.Context, s *State, p theme.Palette, cb Callbacks, active bool) {
+	ui.Column(c).FillWidth().Padding(8).Gap(2).Children(func() {
+		if !cb.Embedded || s.SearchOpen {
 			uikit.Input(c.Key("bot-search"), &s.Search, p, uikit.InputProps{Label: "Search bots and chats", Placeholder: "Search bots and chats", Clearable: true, Variant: uikit.FieldSidebarSearch})
-			query := strings.ToLower(strings.TrimSpace(s.Search))
-			for _, g := range s.Groups {
-				if strings.Contains(strings.ToLower(g.Name), query) && action(c, "room-"+g.ID, g.Name+" · Group", p, false) && cb.OnRoom != nil {
-					cb.OnRoom(g.ID, "", 0)
+		}
+		query := strings.ToLower(strings.TrimSpace(s.Search))
+		matches := 0
+		for _, g := range s.Groups {
+			if !strings.Contains(strings.ToLower(g.Name), query) {
+				continue
+			}
+			matches++
+			if action(c, "room-"+g.ID, g.Name+" · Group", p, false) && cb.OnRoom != nil {
+				s.Page = ""
+				cb.OnRoom(g.ID, "", 0)
+				if cb.OnOpen != nil {
+					cb.OnOpen()
 				}
 			}
-			matches := 0
-			for _, b := range s.Bots {
-				match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty), query)
-				if !match {
-					for _, ch := range s.Detail(b.ID).Chats {
-						if strings.Contains(strings.ToLower(ch.Title+" "+ch.LastAsk), query) {
-							match = true
-							break
-						}
+		}
+		for _, b := range s.Bots {
+			match := strings.Contains(strings.ToLower(b.Name+" "+b.Agent+" "+b.Specialty), query)
+			if !match {
+				for _, ch := range s.Detail(b.ID).Chats {
+					if strings.Contains(strings.ToLower(ch.Title+" "+ch.LastAsk), query) {
+						match = true
+						break
 					}
 				}
-				if !match {
-					continue
-				}
-				matches++
-				b := b
-				row := ui.ButtonBase(c.Key("bot-row-"+b.ID)).FillWidth().Padding(8, 10).Radius(theme.RadiusSM).
-					Label(b.Name).Cursor(ui.CursorPointer)
-				if b.ID == s.SelectedID && s.GroupID == "" {
-					row.Background(p.BgActive)
-				} else if row.Hovered() {
-					row.Background(p.FillTertiary)
-				}
-				row.Children(func() {
-					ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
-						ui.Row(c).Size(28, 28).Radius(theme.RadiusSM).Shrink(0).Background(p.FillTertiary).
-							Border(1, p.BorderSubtle).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-							if pic := Picture(b.Avatar); pic != nil {
-								ui.Image(c, pic).Size(26, 26)
-							} else {
-								icons.RenderAgentWithOpacity(c, b.Agent, 15, p.TextSecondary, 1)
-							}
-						})
-						ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
-							ui.Text(c, b.Name).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).
-								SingleLine().MinWidth(0).Ellipsis("…")
-							sub := b.Agent
-							if b.Paused {
-								sub += " · paused"
-							}
-							ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
-						})
-						if n := s.NeedsYou(b.ID) + s.PendingTools(b.ID); n > 0 {
-							uikit.Tag(c, fmt.Sprint(n), p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true, Tabular: true})
+			}
+			if !match {
+				continue
+			}
+			matches++
+			b := b
+			row := ui.ButtonBase(c.Key("bot-row-"+b.ID)).FillWidth().Padding(8, 10).Radius(theme.RadiusSM).
+				Label(b.Name).Cursor(ui.CursorPointer)
+			if active && s.Page == "" && b.ID == s.SelectedID && s.GroupID == "" {
+				row.Background(p.BgActive)
+			} else if row.Hovered() {
+				row.Background(p.FillTertiary)
+			}
+			row.Children(func() {
+				ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
+					ui.Row(c).Size(28, 28).Radius(theme.RadiusSM).Shrink(0).Background(p.FillTertiary).
+						Border(1, p.BorderSubtle).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						if pic := Picture(b.Avatar); pic != nil {
+							ui.Image(c, pic).Size(26, 26)
+						} else {
+							icons.RenderAgentWithOpacity(c, b.Agent, 15, p.TextSecondary, 1)
 						}
 					})
+					ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
+						ui.Text(c, b.Name).FontSize(theme.FontBase).FontWeight(theme.WeightMedium).TextColor(p.TextPrimary).
+							SingleLine().MinWidth(0).Ellipsis("…")
+						sub := b.Agent
+						if b.Paused {
+							sub += " · paused"
+						}
+						ui.Text(c, sub).FontSize(theme.FontXS).TextColor(p.TextMuted).SingleLine()
+					})
+					if n := s.NeedsYou(b.ID) + s.PendingTools(b.ID); n > 0 {
+						uikit.Tag(c, fmt.Sprint(n), p, uikit.TagProps{Tone: uikit.ToneWarning, Round: true, Tabular: true})
+					}
 				})
-				if row.Clicked() && cb.OnSelect != nil {
-					cb.OnSelect(b.ID)
-				}
-				if b.ID == s.SelectedID && s.GroupID == "" && b.Status != "imported" {
-					renderChats(c, s, b, p, cb)
+			})
+			if row.Clicked() && cb.OnSelect != nil {
+				s.Page = ""
+				cb.OnSelect(b.ID)
+				if cb.OnOpen != nil {
+					cb.OnOpen()
 				}
 			}
-			if matches == 0 && len(s.Groups) == 0 {
-				ui.Text(c, "No matches").FontSize(theme.FontSM).TextColor(p.TextMuted)
+			if active && s.Page == "" && b.ID == s.SelectedID && s.GroupID == "" && b.Status != "imported" {
+				renderChats(c, s, b, p, cb)
 			}
-		})
+		}
+		if matches == 0 {
+			ui.Text(c, "No matches").FontSize(theme.FontSM).TextColor(p.TextMuted)
+		}
 	})
 }
 

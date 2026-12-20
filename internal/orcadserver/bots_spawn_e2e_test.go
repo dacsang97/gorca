@@ -99,7 +99,6 @@ func startE2ERuntime(t *testing.T, claudeTurn string) *e2eRuntime {
 		}
 	})
 	r := &e2eRuntime{root: root, local: local, cl: &orcarpc.Client{Local: local}}
-	r.call(t, "settings.update", map[string]any{"gorcaBotsEnabled": true}, nil)
 	return r
 }
 
