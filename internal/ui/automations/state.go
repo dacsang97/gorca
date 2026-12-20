@@ -643,12 +643,21 @@ func (s *State) FilteredRunEntries() []CrossHostRunEntry {
 		}
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].Run.CreatedAt == entries[j].Run.CreatedAt {
+		left, right := runListedAt(entries[i].Run), runListedAt(entries[j].Run)
+		if left == right {
 			return entries[i].Run.ID > entries[j].Run.ID
 		}
-		return entries[i].Run.CreatedAt > entries[j].Run.CreatedAt
+		return left > right
 	})
 	return entries
+}
+
+func runListedAt(run orcarpc.AutomationRunItem) int64 {
+	if run.OccurrenceCount > 1 && run.LastOccurrenceAt != nil &&
+		*run.LastOccurrenceAt > max(run.CreatedAt, run.ScheduledFor) {
+		return *run.LastOccurrenceAt
+	}
+	return run.CreatedAt
 }
 
 func (s *State) TotalKnownRunsCount() int {
