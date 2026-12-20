@@ -1355,6 +1355,29 @@ func runGitCommandWithInput(ctx context.Context, cwd string, timeout time.Durati
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 
+// A diff tab can be restored with only its destination path. Look up the
+// source in the index diff so both restored tabs and direct RPCs use HEAD.
+func stagedRenameSource(ctx context.Context, cwd, rel string) string {
+	out, _, err := runGitCommand(ctx, cwd, 5*time.Second, "diff", "--cached", "--name-status", "-z", "--find-renames", "--diff-filter=R", "--")
+	if err != nil {
+		return ""
+	}
+	nul := []byte{0}
+	for len(out) > 0 {
+		_, rest, statusOK := bytes.Cut(out, nul)
+		old, rest, oldOK := bytes.Cut(rest, nul)
+		dest, rest, destOK := bytes.Cut(rest, nul)
+		if !statusOK || !oldOK || !destOK {
+			break
+		}
+		if string(dest) == rel {
+			return string(old)
+		}
+		out = rest
+	}
+	return ""
+}
+
 func readGitBlobOrEmpty(ctx context.Context, cwd, spec string) ([]byte, bool, bool) {
 	out, _, err := runGitCommand(ctx, cwd, 8*time.Second, "cat-file", "-p", spec)
 	if err != nil {
@@ -1468,6 +1491,11 @@ func (c catalog) dispatchGitExtra(ctx context.Context, principal *paired.Princip
 		if p.Staged {
 			origBytes, origBin, origLarge = readGitBlobOrEmpty(ctx, w.Path, "HEAD:"+oldRel)
 			modBytes, modBin, modLarge = readGitBlobOrEmpty(ctx, w.Path, ":0:"+rel)
+			if p.OldPath == "" && origBytes == nil && !origLarge && (modBytes != nil || modLarge) {
+				if source := stagedRenameSource(ctx, w.Path, rel); source != "" {
+					origBytes, origBin, origLarge = readGitBlobOrEmpty(ctx, w.Path, "HEAD:"+source)
+				}
+			}
 		} else {
 			if p.CompareAgainstHead {
 				origBytes, origBin, origLarge = readGitBlobOrEmpty(ctx, w.Path, "HEAD:"+oldRel)
