@@ -726,11 +726,6 @@ func (s *SessionState) submit(text string, cb Callbacks) bool {
 	if (text == "" && len(s.attachments) == 0) || !s.f.canSend || s.f.sending != nil || cb.OnSend == nil {
 		return false
 	}
-	if cb.BotName != "" && s.f.agentID == "omp" && (s.f.options == nil || s.f.options.Current.NeedsModelChoice) {
-		s.picker.open = true
-		s.Fail("Choose an OMP model for this bot, or select Default to use your OMP configuration.")
-		return false
-	}
 	d := &draft{id: orcarpc.NewChatMessageID(), text: text, attachments: s.attachments}
 	s.attachments, s.pending = nil, nil
 	s.mu.Lock()
@@ -805,7 +800,6 @@ func (s *SessionState) pick(key, value string, cb Callbacks) {
 		switch key {
 		case "model":
 			next.Current.Model = value
-			next.Current.NeedsModelChoice = false
 		case "effort":
 			next.Current.Effort = value
 		case "fastMode":

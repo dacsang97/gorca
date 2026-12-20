@@ -445,7 +445,7 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	a.ensureChatSession(splittree.Tab{SessionID: b.ChatSessionID, WorktreeID: b.WorkspaceID, Agent: b.Agent}, 0)
 	sess := a.chatSession(b.ChatSessionID)
 	if sess == nil {
-		sess = chatpane.NewSessionState(b.ChatSessionID, b.WorkspaceID, b.Agent)
+		return
 	}
 	if a.botsMeta.focusNewBot == b.ID && a.Bots.ChatID == "" {
 		sess.FocusComposer()
@@ -453,7 +453,8 @@ func (a *App) renderBotChat(c *ui.Context, b bots.Bot, pal theme.Palette) {
 	}
 	cb := a.chatCallbacks(a.Store.Snapshot(), b.WorkspaceID, pal)
 	cb.BotName, cb.BotPurpose, cb.BotPicture = b.Name, b.Specialty, bots.Picture(b.Avatar)
-	cb.Agents = nil
+	inventory := cb.Agents
+	cb.Agents = func() []orcarpc.RegisteredAgent { return bots.ChatAgents(inventory()) }
 	cb.Context = chatpane.Context{}
 	if a.Bots.AskFor == b.ID && a.Bots.PendingAsk != "" && a.Bots.ChatID == "" {
 		sess.AddDraft(a.Bots.PendingAsk)

@@ -1946,7 +1946,7 @@ func (m *agentSessionManager) dispatch(ctx context.Context, principal *paired.Pr
 		}
 		if rec.Bot != nil && !validBotOption(p.Key, p.Value) {
 			m.mu.Unlock()
-			return nil, rpcError("bot_option_not_allowed", "Bot chats take only model, effort (low, medium, high, xhigh) and an allowed permission mode"), true
+			return nil, rpcError("bot_option_not_allowed", "Bot chats take only model, effort (low, medium, high, xhigh), fast mode and an allowed permission mode"), true
 		}
 		// The pick takes effect with the next turn, when the driver compares
 		// it with what its process runs under.

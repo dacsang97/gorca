@@ -150,3 +150,12 @@ func TestNewBotInventoryAndRescan(t *testing.T) {
 		t.Fatal(scans)
 	}
 }
+
+func TestChatAgentsKeepsHostOrderAndAvailability(t *testing.T) {
+	installed := false
+	host := []orcarpc.RegisteredAgent{{Agent: "codex"}, {Agent: "pi"}, {Agent: "omp"}, {Agent: "claude", Available: &installed}}
+	got := ChatAgents(host)
+	if len(got) != 3 || got[0].Key() != "codex" || got[1].Key() != "omp" || got[2].Key() != "claude" || got[2].Runnable() || host[1].Key() != "pi" {
+		t.Fatalf("bot picker changed host inventory or lost status: %+v", got)
+	}
+}

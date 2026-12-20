@@ -312,9 +312,13 @@ func (s *runtimeServer) botPrefaceForSession(ctx context.Context, m *agentSessio
 		return botTurnPreface{}
 	}
 	st := *rec.Bot
-	agent := rec.Agent
-	onDevice := agent == "omp" && rec.Options["model"] == "apple/on-device"
-	hasContext := rec.ProviderSessionID != ""
+	agent := nextTurnAgent(rec)
+	options := rec.Options
+	if rec.StagedTarget != nil {
+		options = rec.StagedTarget.Options
+	}
+	onDevice := agent == "omp" && options["model"] == "apple/on-device"
+	hasContext := rec.StagedTarget == nil && rec.ProviderSessionID != ""
 	m.mu.Unlock()
 
 	bots, err := s.readBots(ctx)
@@ -938,6 +942,8 @@ func validBotOption(key, value string) bool {
 		return validBotPermissionMode(value)
 	case "effort":
 		return value == "" || botEfforts[value]
+	case "fastMode":
+		return value == "true" || value == "false" || value == ""
 	case "model":
 		return value == "" || botModelText.MatchString(value)
 	}

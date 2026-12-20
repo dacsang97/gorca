@@ -336,7 +336,6 @@ func (m *agentSessionManager) sessionOptionsResult(sessionID string) (map[string
 		return nil, rpcError("not_found", "Session not found")
 	}
 	agent := rec.Agent
-	needsModel := agent == "omp" && rec.Bot != nil && rec.Bot.ModelPickedAt == 0 && rec.Options["model"] == ""
 	picks := make(map[string]string, len(rec.Options))
 	for k, v := range rec.Options {
 		picks[k] = v
@@ -355,9 +354,6 @@ func (m *agentSessionManager) sessionOptionsResult(sessionID string) (map[string
 	}
 	catalog := m.catalogs.read(m, spec, false, false).catalog
 	current := map[string]any{}
-	if needsModel {
-		current["needsModelChoice"] = true
-	}
 	if staged != nil {
 		current["stagedTarget"] = staged
 	}

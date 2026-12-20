@@ -291,13 +291,7 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 	if m.server != nil && m.server.sessionFolderIsOrcas(importedPath, importedWtID, importedAddDirs) {
 		return nil, rpcError("session_read_only_imported", "This chat came from Orca and its folder belongs to Orca; GOrca keeps it as history only.")
 	}
-	// A bot chat's turn carries Orca's preface (preamble, rules update, first-run rules) ahead of
-	// the person's words; the timeline shows only their words.
 	var botPreface botTurnPreface
-	if m.server != nil {
-		botPreface = m.server.botPrefaceForSession(ctx, m, sessionID)
-	}
-
 	text, paths := extractSendBodyTextAndPaths(rawBody)
 	if msgID == "" {
 		u, _ := orcad.NewUUIDv4()
@@ -319,6 +313,11 @@ func (m *agentSessionManager) admitTurnHeld(ctx context.Context, sessionID strin
 		var rpcErr *orcarpc.RPCError
 		if spec, binPath, staged, rpcErr = m.turnAgent(sessionID, text); rpcErr != nil {
 			return nil, rpcErr
+		}
+		// Build the bot instructions for the staged agent, including on a retry
+		// if the owner changed the pick during lookup.
+		if m.server != nil {
+			botPreface = m.server.botPrefaceForSession(ctx, m, sessionID)
 		}
 		if staged != nil {
 			// The agent the chat leaves owes no work: its process ends
@@ -1850,17 +1849,10 @@ func (m *agentSessionManager) startRecovery(ctx context.Context) {
 		m.mu.Lock()
 		rec := m.sessions[sid]
 		spec := chatAgentFor(rec.Agent)
-		botOMP := rec.Bot != nil && rec.Agent == "omp"
 		state := rec.DriverState
 		m.mu.Unlock()
 		if spec != nil && len(state) > 0 {
 			drv := spec.newDriver()
-			if botOMP {
-				var header struct{ Dialect string }
-				if json.Unmarshal(state, &header) == nil && header.Dialect == "" {
-					drv = &ompBotDriver{}
-				}
-			}
 			if drv.Restore(state) == nil {
 				m.mu.Lock()
 				m.drivers[sid] = &liveDriver{drv: drv, relayDir: relayDir}

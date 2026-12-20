@@ -410,7 +410,7 @@ func (d *driver) State() ([]byte, error) {
 }
 
 func (d *driver) Restore(b []byte) error {
-	st := newState(d.dialect)
+	var st state
 	if err := json.Unmarshal(b, &st); err != nil {
 		return fmt.Errorf("acp: restore state: %w", err)
 	}

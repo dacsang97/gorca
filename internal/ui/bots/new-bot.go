@@ -341,6 +341,12 @@ func (d *NewBotDraft) renderOptions(c *ui.Context, s *State, cb Callbacks) {
 	}
 }
 
+// ChatAgents keeps the host's order, availability and labels. Only agents
+// with a bot driver can run with bot permissions.
+func ChatAgents(inventory []orcarpc.RegisteredAgent) []orcarpc.RegisteredAgent {
+	return slices.DeleteFunc(slices.Clone(inventory), func(agent orcarpc.RegisteredAgent) bool { return !slices.Contains(agents, agent.Key()) })
+}
+
 func OtherInstalledAgents(inventory []orcarpc.InstalledAgent) []string {
 	var names []string
 	for _, a := range inventory {

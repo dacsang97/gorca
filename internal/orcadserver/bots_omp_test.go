@@ -95,37 +95,6 @@ func TestOmpApprovalOverlayOnlyUsesValuesOmpTakes(t *testing.T) {
 	}
 }
 
-func TestOmpPromptResolutionFailsClosedByLabel(t *testing.T) {
-	three := ompApprovalLabels([]string{"Approve", "Approve bash for this session", "Deny"})
-	two := ompApprovalLabels([]string{"Approve", "Deny"})
-	reordered := ompApprovalLabels([]string{"Deny", "Approve bash for this session", "Approve"})
-	if three["allowForSession"] != "Approve bash for this session" || two["allowForSession"] != "" || reordered["allow"] != "Approve" {
-		t.Fatalf("labels: %v %v %v", three, two, reordered)
-	}
-	for _, labels := range []map[string]string{three, two, reordered} {
-		for _, o := range []string{"", "no", "reject", "abort", "yes", "ALLOWALL", "deny", "decline"} {
-			if got := ompPromptResolution("a", labels, o); !strings.Contains(got, `"value":"Deny"`) {
-				t.Errorf("%q: %s", o, got)
-			}
-		}
-	}
-	for o, want := range map[string]string{"allow": "Approve", "Accept": "Approve", "allowForSession": "Approve bash for this session"} {
-		if got := ompPromptResolution("a", three, o); !strings.Contains(got, `"value":"`+want+`"`) {
-			t.Errorf("%q: %s", o, got)
-		}
-	}
-	// omp offered no session approval: asking for one is a deny, never a plain approve.
-	if got := ompPromptResolution("a", two, "allowForSession"); !strings.Contains(got, `"value":"Deny"`) {
-		t.Errorf("session without offer: %s", got)
-	}
-	if got := ompPromptResolution("a", map[string]string{"allow": "Approve"}, "reject"); !strings.Contains(got, `"cancelled":true`) {
-		t.Errorf("no deny offered: %s", got)
-	}
-	if ompTitleTool("Allow tool: bash\nCommand: ls") != "bash" {
-		t.Error("title tool")
-	}
-}
-
 func TestScrubRemovesProjectConfigOmpReads(t *testing.T) {
 	root := t.TempDir()
 	home := filepath.Join(root, "bot")
@@ -469,33 +438,6 @@ func TestOmpBotLaunchOptions(t *testing.T) {
 	}
 }
 
-func TestLegacyOmpBotProviderFailureAndRecovery(t *testing.T) {
-	var d ompBotDriver
-	apply := func(s string) []agentwire.Event { ev, _ := d.Apply([]byte(s)); return ev }
-	for _, recovering := range []bool{false, true} {
-		d.Turn(agentwire.Turn{MessageID: "msg"}, agentwire.Options{})
-		apply(`{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"\u001b[31mConnection refused\u001b[39m"}}`)
-		retry := apply(`{"type":"auto_retry_start"}`)
-		if len(retry) != 1 || retry[0].Item == nil || retry[0].Item.Text != "OMP is retrying: Connection refused" {
-			t.Fatalf("retry: %+v", retry)
-		}
-		if recovering {
-			apply(`{"type":"auto_retry_end","success":true}`)
-			apply(`{"type":"message_end","message":{"role":"assistant","stopReason":"stop"}}`)
-			ev := apply(`{"type":"prompt_result","status":"completed"}`)
-			if len(ev) != 1 || ev[0].Outcome != agentwire.Completed || ev[0].Error != "" {
-				t.Fatalf("recovery: %+v", ev)
-			}
-		} else {
-			apply(`{"type":"auto_retry_end","success":false,"finalError":"Router offline"}`)
-			ev := apply(`{"type":"prompt_result","status":"error"}`)
-			if len(ev) != 1 || ev[0].Outcome != agentwire.Failed || ev[0].Error != "Router offline" {
-				t.Fatalf("failure: %+v", ev)
-			}
-		}
-	}
-}
-
 func TestOMPBotNewChatRemembersOnlyItsOwnPick(t *testing.T) {
 	r := startE2ERuntime(t, "true")
 	var made struct{ Bot struct{ ID string } }
@@ -507,27 +449,27 @@ func TestOMPBotNewChatRemembersOnlyItsOwnPick(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	check := func(id, model string, needs bool) {
+	check := func(id, model string) {
 		opt, err := r.cl.AgentSessionOptions(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if opt.Current.Model != model || opt.Current.NeedsModelChoice != needs {
+		if opt.Current.Model != model {
 			t.Fatalf("options: %+v", opt.Current)
 		}
 	}
 	home := open("bots.chat.open")
-	check(home, "", true)
+	check(home, "")
 	if err := r.cl.AgentSessionSetOption(ctx, home, 1, "model", "apple/on-device"); err != nil {
 		t.Fatal(err)
 	}
 	side := open("bots.session.start")
-	check(side, "apple/on-device", false)
+	check(side, "apple/on-device")
 	if err := r.cl.AgentSessionSetOption(ctx, side, 1, "model", ""); err != nil {
 		t.Fatal(err)
 	}
-	check(open("bots.session.start"), "", false)
-	check(home, "apple/on-device", false)
+	check(open("bots.session.start"), "")
+	check(home, "apple/on-device")
 	r.call(t, "bots.create", map[string]any{"name": "Other", "agent": "omp"}, &made)
-	check(open("bots.chat.open"), "", true)
+	check(open("bots.chat.open"), "")
 }

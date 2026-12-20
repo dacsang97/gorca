@@ -203,9 +203,21 @@ func (m *agentSessionManager) setTargetSelection(raw json.RawMessage, callerKey 
 		}
 		return refusal, nil
 	}
-	if rec.Bot != nil && pick != nil && pick.Agent != rec.Agent {
-		m.mu.Unlock()
-		return nil, rpcError("bot_agent_not_allowed", "Change this bot's agent in Bot settings.")
+	if rec.Bot != nil && pick != nil {
+		if !isBotAgent(pick.Agent) || rec.Bot.LookAround && pick.Agent != rec.Agent {
+			m.mu.Unlock()
+			return nil, rpcError("bot_agent_not_allowed", "This agent cannot run this bot chat.")
+		}
+		if pick.PermissionMode != "" {
+			m.mu.Unlock()
+			return nil, rpcError("bot_permission_mode_not_allowed", "Change bot permissions in Bot settings.")
+		}
+		for key, value := range pick.Options {
+			if key == "permissionMode" || !validBotOption(key, value) {
+				m.mu.Unlock()
+				return nil, rpcError("bot_option_not_allowed", "Unsupported bot option")
+			}
+		}
 	}
 	var staged *stagedChatTarget
 	for pick != nil && pick.Agent != rec.Agent {
@@ -222,6 +234,10 @@ func (m *agentSessionManager) setTargetSelection(raw json.RawMessage, callerKey 
 			return nil, rpcError("not_found", "Session not found")
 		}
 		if rec.Agent == current {
+			if rec.Bot != nil && resolved.Options["model"] != pick.Options["model"] {
+				m.mu.Unlock()
+				return nil, rpcError("bot_option_not_allowed", "The selected model is unavailable. Choose another model.")
+			}
 			if why := switchApprovalRefusal(chatAgentFor(resolved.Agent), chatAgentFor(current), chatPermission(rec.Options["permissionMode"])); why != "" {
 				m.mu.Unlock()
 				return mutationRefusal("structured_agent_session_unsupported", why, nil), nil
@@ -396,6 +412,9 @@ func (m *agentSessionManager) commitSwitchLocked(rec *persistedAgentSession, sta
 		previous = h.Previous
 	}
 	rec.Agent = spec.id
+	if rec.Bot != nil {
+		rec.Bot.ModelPickedAt = 0
+	}
 	// The mode carries over from the agent whose options the chat takes.
 	modeFrom, mode := chatAgentFor(from), chatPermission(rec.Options["permissionMode"])
 	if previous.Agent == spec.id {

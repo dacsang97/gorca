@@ -326,3 +326,40 @@ func TestABotsToolReachesTheRealAgent(t *testing.T) {
 		t.Fatalf("the agent and its tool:\n%s", got)
 	}
 }
+
+func TestBotChatSwitchUsesSharedPickerAndKeepsBotPermissions(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "turn")
+	t.Setenv("E2E_OUT", out)
+	r := startE2ERuntime(t, `  printf '%s\n%s\n' "$*" "$line" > "$E2E_OUT.tmp"; mv "$E2E_OUT.tmp" "$E2E_OUT"`)
+	var made struct{ Bot struct{ ID string } }
+	var opened struct{ SessionID string }
+	r.call(t, "bots.create", map[string]any{"name": "Reviewer", "agent": "omp", "permissionMode": "plan"}, &made)
+	r.call(t, "bots.chat.open", map[string]any{"botId": made.Bot.ID}, &opened)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	sid := opened.SessionID
+	for _, pick := range []*orcarpc.ChatTarget{
+		{Agent: "pi"},
+		{Agent: "claude", PermissionMode: "full-access"},
+		{Agent: "claude", Options: map[string]string{"model": "--bad-flag"}},
+	} {
+		if _, err := r.cl.AgentSessionSetTarget(ctx, sid, pick); err == nil {
+			t.Fatalf("accepted invalid bot target %+v", pick)
+		}
+	}
+	target, err := r.cl.AgentSessionSetTarget(ctx, sid, &orcarpc.ChatTarget{Agent: "claude"})
+	if err != nil || target == nil || target.Agent != "claude" {
+		t.Fatalf("staging Claude: %+v %v", target, err)
+	}
+	if _, err := r.cl.AgentSessionSend(ctx, sid, 1, "msg_switch", "review this", nil); err != nil {
+		t.Fatal(err)
+	}
+	got := waitFile(t, out)
+	if !strings.Contains(got, "--permission-mode plan") || !strings.Contains(got, "--agent claude") || !strings.Contains(got, "review this") {
+		t.Fatalf("missing plan mode or bot instructions: %.360s", got)
+	}
+	opt, err := r.cl.AgentSessionOptions(ctx, sid)
+	if err != nil || opt.Agent != "claude" || opt.Current.StagedTarget != nil {
+		t.Fatalf("switch did not commit: %v", err)
+	}
+}

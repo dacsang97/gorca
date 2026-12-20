@@ -550,7 +550,6 @@ type ChatSessionOptions struct {
 	Agent   string      `json:"agent,omitempty"`
 	Models  []ChatModel `json:"models"`
 	Current struct {
-		NeedsModelChoice bool `json:"needsModelChoice,omitempty"`
 		// Model and Effort are the user's picks; empty leaves the choice to the agent.
 		Model  string `json:"model,omitempty"`
 		Effort string `json:"effort,omitempty"`

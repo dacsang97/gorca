@@ -1019,6 +1019,12 @@ func TestPromptImages(t *testing.T) {
 	sameJSON(t, one(t, frames), `{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"`+ompSession+`","prompt":[{"type":"text","text":"what is this?\n[Attached image: /tmp/shot.png]"}]}}`)
 }
 
+func TestRestoreRejectsLegacyOMPBotState(t *testing.T) {
+	if err := New(OMP).Restore([]byte(`{"Message":"old turn","Mode":"plan"}`)); err == nil {
+		t.Fatal("restored legacy OMP RPC state into an ACP driver")
+	}
+}
+
 func TestRestoreMidTurn(t *testing.T) {
 	h := running(t, OMP, agentwire.Options{Cwd: "/w"})
 	h.update(ompBashPending)

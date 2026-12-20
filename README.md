@@ -106,7 +106,7 @@ Select **Bot templates** beside Bots, or **Template** before typing in New bot. 
 
 Bot and group home folders stay under **Bots** while Bots is enabled. Opening another chat reuses the same home folder.
 
-**Oh My Pi** bot chats use `omp acp`. Before the first send, choose a model in the composer or select **Default** to use OMP’s configuration. New chats remember your last choice for that bot. If its provider is offline, stop the turn, choose a reachable model and send again. Changing a bot’s model leaves the system-wide OMP configuration alone.
+**Oh My Pi** bot chats use `omp acp`. The standard chat picker lets you switch between Claude Code, Codex and Oh My Pi for the current conversation. Select a model or leave **Default** to use the agent’s configuration. New OMP chats remember your last OMP model choice for that bot. If its provider is offline, stop the turn, choose a reachable model and send again. Changing a bot’s model leaves the system-wide OMP configuration alone.
 
 **Import** opens detected local bots. **Rescan agents** refreshes the local CLI inventory. Installed CLIs without a Bot driver are listed separately.
 
