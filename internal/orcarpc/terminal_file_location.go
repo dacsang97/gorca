@@ -10,6 +10,7 @@ var (
 	terminalFileLocation = regexp.MustCompile(`(?::(\d+)(?::(\d+))?:?|\((\d+)(?:,\s*(\d+))?\)|#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?)$`)
 	terminalFileExt      = regexp.MustCompile(`\.[A-Za-z][A-Za-z0-9_+]*$`)
 	terminalRSpecID      = regexp.MustCompile(`\.rb\[\d+(?:[:,]\d+)*\]$`)
+	terminalScriptHost   = regexp.MustCompile(`(?i)\.(?:vb[es]|jse?|ws[cf])\(\d+, \d+\) \S`)
 )
 
 // SplitTerminalFileLocation separates a terminal file path from its optional
@@ -25,8 +26,12 @@ func SplitTerminalFileLocation(raw string) (path string, line, column int) {
 	// Qt Test prints Loc: [path(line)]. Accept both the diagnostic and
 	// the bracketed link text without treating arbitrary brackets as a suffix.
 	enclosed := strings.TrimPrefix(path, "Loc: ")
-	if strings.HasPrefix(enclosed, "[") && strings.HasSuffix(enclosed, ")]") {
+	bracketed := strings.HasPrefix(enclosed, "[") && strings.HasSuffix(enclosed, ")]")
+	if bracketed {
 		location = enclosed[1 : len(enclosed)-1]
+	} else if match := terminalScriptHost.FindStringIndex(path); match != nil {
+		// cscript appends an arbitrary diagnostic source after the location.
+		location = path[:match[0]+strings.IndexByte(path[match[0]:match[1]], ')')+1]
 	}
 	loc := terminalFileLocation.FindStringSubmatchIndex(location)
 	if loc == nil || loc[0] == 0 {
@@ -37,7 +42,7 @@ func SplitTerminalFileLocation(raw string) (path string, line, column int) {
 		if loc[i] < 0 {
 			continue
 		}
-		if location != path && i != 6 {
+		if bracketed && i != 6 {
 			break
 		}
 		if i == 2 && (strings.EqualFold(prefix, "file") || strings.EqualFold(prefix, "http") || strings.EqualFold(prefix, "https")) {
