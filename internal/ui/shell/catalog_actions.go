@@ -56,7 +56,7 @@ func (a *App) dispatchCommand(id string, snap state.Snapshot) {
 	case id == "permissions.guide":
 		a.openMacPermissionsGuide()
 	case id == "settings.open":
-		a.openSettingsWindow()
+		a.openSettings()
 	case id == "updates.check":
 		updater.CheckForUpdates()
 	case strings.HasPrefix(id, "wt:"):

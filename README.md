@@ -20,6 +20,7 @@
 Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in workspaces that stay alive in the background. **GOrca** pairs a native GPU desktop interface with a pure-Go `gorcad` daemon — keeping full compatibility with your Orca workspaces, Remote Servers, and Orca Mobile app while shipping **zero Node.js, Bun, or Electron dependencies**.
 
 - **Native GPU speed, zero Chromium bloat.** Rendered directly on the GPU with [`mygo`](https://github.com/egoist/mygo) and `libghostty-vt` (`CGO_ENABLED=0`), with native OS WebViews reserved strictly for browser tabs when you open one.
+- **Appearance.** Choose System, Light, or Dark in Settings → Appearance. The desktop uses Orca’s neutral surfaces, Lucide controls and file icons, and bundled agent marks. Terminals use Ghostty Default Style Dark or Builtin Tango Light.
 - **Sessions outlive the window.** Terminals and structured agent sessions run inside `gorcad`, a detached background daemon. Quit GOrca and your shells keep running; reopen it and every split, tab, and scrollback is right where you left it.
 - **Pane headers.** Each pane shows its active tab’s title. Hover anywhere on the header to split right or down, expand or restore the layout, or close the active tab. Drag the dotted grip to the center of another pane to swap them, or to an edge to place the pane beside it. Press Esc to cancel a drag.
 - **Seamless desktop-to-phone handoff.** Speaks Orca's end-to-end encrypted WebSocket protocol (`X25519`, `AES-256-GCM`, `XSalsa20-Poly1305`, `Ed25519` device keys). Pair **Orca Mobile** via QR over Tailscale or LAN, work at phone-fitted dimensions on the go, preview workspace files, images, and read-only terminal artifacts, stream live browser tabs (including host `localhost` apps) while the GOrca desktop app is running, and click **Restore** when you return to your desk. After quitting the GOrca window, terminals and workspace files remain available to paired devices while browser streaming pauses until GOrca reopens.
@@ -37,7 +38,7 @@ Run Claude Code, Codex, Gemini, OpenCode, or plain shells side by side in worksp
 
 ## Quick Start
 
-Open **Settings** with the sidebar gear, the **Open Settings** command, **GOrca → Settings…** on macOS, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens in its own window so you can keep using the workspace.
+Open **Settings** with the sidebar gear, the **Open Settings** command, **GOrca → Settings…** on macOS, or **⌘ ,** on macOS (**Ctrl+,** on Windows). Settings opens inside the main window. Choose **Back to app**, press **Esc** with search cleared, or use **⌘W** (**Ctrl+W** on Windows) to return to the previous view. Workspace tabs and terminal sessions stay open.
 
 GOrca loads projects and spaces on this computer first. Saved machines load in the background. You can open a space as soon as its machine responds, without waiting for other machines or their agent lists.
 
@@ -62,6 +63,8 @@ On Windows, if you manually configured a program-specific firewall rule for Orca
 - In either view, click a machine in the footer menu to show just that machine, tick checkboxes for several, or choose **Online machines**. **Reset filters** affects the current view only. Older hosts may omit workspace origin information.
 
 The activity button beside the machine filter opens **Resource Manager** for this computer. **Resources** separates GOrca's processes from projects and spaces and shows CPU and memory where available. Click a terminal, browser, or chat row to jump to its open tab or split pane. **PTYs** lists running terminals; **Cleanup** can end standalone terminals or remove merged or archived Git worktrees without forcing Git. The **More actions** menu can restart the local daemon without stopping its PTYs, or end all running local terminal sessions after confirmation. Neither action targets paired machines.
+
+In **Settings → Machines** and the automation editor, open a dropdown and type the start of an option or use the arrow keys. Press **Enter** to select it or **Esc** to close the list without changing the value.
 
 To rename a remote machine, right-click its header in the sidebar and choose **Rename Machine…**, or click **Rename…** beside it in **Settings → Machines**. The name is shown only in GOrca on this computer: the saved link, Orca Desktop and the remote machine keep their own names. Leave the field blank, or click **Use saved name**, to show the saved name again.
 
@@ -235,7 +238,7 @@ To copy Orca's projects again later, open **Settings → Profiles → Import fro
 GOrca stands on the shoulders of three projects:
 
 - [**Orca**](https://github.com/stablyai/orca) — the workspace, agent orchestration, local/remote RPC contract, E2EE mobile pairing protocol, and Rust `orca-terminal-host` / `orca-sidecar` foundations that GOrca interoperates with.
-- [**Herdr**](https://github.com/herdrdev/herdr-app) — inspiration for the calm sheet-on-chrome layout, agent urgency signaling, and flat geometric icon craft.
+- [**Herdr**](https://github.com/herdrdev/herdr-app) — inspiration for workspace layout and agent urgency signaling.
 - [**Kero**](https://github.com/egoist/kero) & [**MyGo**](https://github.com/egoist/mygo) — pioneering a fast, zero-Electron Go + `libghostty-vt` native GPU terminal workbench with daemon-backed session persistence.
 
 The Go Gopher character in the GOrca icon is inspired by the original Go Gopher designed by Renée French ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).

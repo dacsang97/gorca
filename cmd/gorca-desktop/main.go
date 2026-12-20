@@ -840,7 +840,7 @@ func main() {
 			TitleBarHeight: titleHeight,
 			Content:        ui.View(app.View),
 		})
-		w.OnClosed(app.CloseSettingsWindow)
+		w.OnClosed(app.StopSettingsWatch)
 		if runtime.GOOS != "darwin" && len(icons.BrandLogoPNG) > 0 {
 			_ = w.SetIcon(icons.BrandLogoPNG)
 		}

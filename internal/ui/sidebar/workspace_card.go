@@ -97,7 +97,7 @@ func renderWorkspaceCard(c *ui.Context, s *State, r projectRow, cb Callbacks, hi
 			btn.Tooltip(strings.Join([]string{title, wt.Path}, " · "))
 		}
 		if wt.Active {
-			btn.Background(p.BgActive)
+			btn.Background(p.BgSidebarActive)
 		} else if btn.Hovered() || btn.Focused() || highlight {
 			btn.Background(p.BgHover)
 		}

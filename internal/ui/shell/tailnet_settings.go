@@ -13,7 +13,7 @@ import (
 // watchTailnetSettings follows this computer's embedded Tailscale node while
 // Settings is open. With another machine's workspace open it keeps a client
 // of its own to this computer's runtime.
-func (a *App) watchTailnetSettings(ctx context.Context, window *mygo.Window) {
+func (a *App) watchTailnetSettings(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	var own *orcarpc.Client
@@ -24,7 +24,7 @@ func (a *App) watchTailnetSettings(ctx context.Context, window *mygo.Window) {
 		}
 	}
 	defer dropOwn()
-	for {
+	for ctx.Err() == nil {
 		var local *orcarpc.LocalClient
 		if cl := a.Client(); cl != nil && a.isActiveMachine("") {
 			dropOwn()
@@ -59,7 +59,7 @@ func (a *App) watchTailnetSettings(ctx context.Context, window *mygo.Window) {
 		hostTS := orcad.DetectTailscaleIPv4()
 		hostLAN := orcad.DetectPrivateLANIPv4()
 		mygo.RunOnMain(func() {
-			if a.settingsWindow.Load() != window {
+			if ctx.Err() != nil {
 				return
 			}
 			if !a.settings.DeveloperBusy && !developerStatusEqual(a.settings.Developer, developer) {

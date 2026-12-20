@@ -265,7 +265,7 @@ func renderFileRow(c *ui.Context, wtID string, e orcarpc.GitStatusEntry, cb Pane
 				Label(label).Tooltip(e.Path).Cursor(ui.CursorPointer)
 			open.Children(func() {
 				ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Image(c, icons.FileSVG(e.Path, p.IsDark)).Size(14, 14).Shrink(0)
+					ui.Icon(c, icons.FileSVG(e.Path, p.IsDark)).TextColor(p.TextMuted).Size(14, 14).Shrink(0)
 					ui.Text(c, e.Path).FontSize(theme.FontSM + 0.5).TextColor(p.TextPrimary).
 						SingleLine().Grow(1).MinWidth(0).TruncateMiddle()
 				})
@@ -281,7 +281,7 @@ func renderFileRow(c *ui.Context, wtID string, e orcarpc.GitStatusEntry, cb Pane
 				gitFileAction(c, wtID, e.Path, "Discard", icons.RotateCcw, true, revealed, p, cb.OnDiscard)
 			}
 			ui.Row(c).Width(38).PaddingLeft(2).Justify(ui.End).AlignItems(ui.Center).Shrink(0).Children(func() {
-				uikit.Tag(c, badge, p, uikit.TagProps{Tone: gitStatusTone(mark), Tabular: true})
+				ui.Text(c, badge).FontSize(theme.FontXS).FontWeight(theme.WeightSemibold).FontFeatures("tnum").TextColor(p.GitDecoration(mark)).SingleLine()
 			})
 		})
 	})
@@ -322,16 +322,5 @@ func gitFileAction(c *ui.Context, wtID, path, action string, icon *ui.SVG, dange
 	})
 	if button.Clicked() && onClick != nil {
 		onClick(wtID, path)
-	}
-}
-
-func gitStatusTone(mark string) uikit.Tone {
-	switch mark {
-	case "A", "?":
-		return uikit.ToneSuccess
-	case "D", "U":
-		return uikit.ToneDanger
-	default:
-		return uikit.ToneWarning
 	}
 }

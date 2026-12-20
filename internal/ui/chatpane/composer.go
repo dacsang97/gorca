@@ -217,7 +217,7 @@ func renderComposerCard(c *ui.Context, s *SessionState, cb Callbacks) (barWidth 
 	// field, with their focus and text, the same elements. Its edge stays
 	// as it is with the focus in it: the caret says where the keys go.
 	card := ui.Column(c.Key("composer")).FillWidth().Padding(10, 12, 8, 12).Gap(6).Radius(theme.RadiusXL).
-		Background(p.BgElevated)
+		Background(p.ChatComposer).Border(1, p.ChatComposerBorder)
 	p.Elevate(card, theme.ElevationCard)
 	card.Children(func() {
 		if len(s.attachments) > 0 {

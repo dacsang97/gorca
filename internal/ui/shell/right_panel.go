@@ -42,14 +42,7 @@ func (a *App) renderRightActivity(c *ui.Context, snap state.Snapshot, p theme.Pa
 		button := ui.ButtonBase(c.Key(item.control)).Selected(active).FocusRing(true).FocusRingOffset(-2)
 		uikit.StyleActionIcon(c, button, item.glyph, p, props)
 		if active {
-			if p.IsDark {
-				button.Background(p.BgSurface).Border(1, p.BorderSubtle)
-			} else {
-				button.Background(p.BgPanel)
-				p.Elevate(button, theme.ElevationTooltip)
-			}
-		} else if !p.IsDark && !button.Hovered() && !button.Focused() && !button.Pressed() {
-			button.Background(p.BgPanel.Alpha(0))
+			button.Background(p.BgTabActive)
 		}
 		if button.Clicked() {
 			a.selectRightPanel(tab, snap.ActiveWorktreeID)
@@ -77,7 +70,7 @@ func (a *App) renderRightSidebarToggle(c *ui.Context, snap state.Snapshot, p the
 		tooltip = "Hide right sidebar"
 	}
 	if uikit.ActionIcon(c.Key("toggle-right-sidebar"), icons.SidebarRight, p, uikit.ActionIconProps{
-		BoxSize: theme.ControlSM, GlyphSize: 15, Title: "Toggle right sidebar", Tooltip: tooltip,
+		BoxSize: theme.ControlSM, GlyphSize: 16, Title: "Toggle right sidebar", Tooltip: tooltip,
 	}).Clicked() {
 		a.setRightPanelVisible(!visible, snap.ActiveWorktreeID)
 	}

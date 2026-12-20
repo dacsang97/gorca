@@ -130,7 +130,7 @@ func RenderDiffReview(c *ui.Context, d *DiffReviewState, cb DiffCallbacks) {
 
 	ui.Column(c).Fill().Background(p.BgPanel).Children(func() {
 		uikit.Toolbar(c, p, func() {
-			ui.Image(c, icons.FileSVG(d.FilePath, p.IsDark)).Size(15, 15).Shrink(0)
+			ui.Icon(c, icons.FileSVG(d.FilePath, p.IsDark)).TextColor(p.TextMuted).Size(15, 15).Shrink(0)
 			ui.Text(c, d.FilePath).FontSize(theme.FontSM + 0.5).FontWeight(theme.WeightSemibold).
 				TextColor(p.TextPrimary).SingleLine().Grow(1).MinWidth(0).Ellipsis("…")
 			if d.Staged {

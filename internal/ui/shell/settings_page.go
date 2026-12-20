@@ -14,6 +14,7 @@ import (
 	"github.com/dacsang97/gorca/internal/orcarpc"
 	"github.com/dacsang97/gorca/internal/orcaskills"
 	"github.com/dacsang97/gorca/internal/state"
+	"github.com/dacsang97/gorca/internal/ui/apprail"
 	"github.com/dacsang97/gorca/internal/ui/settings"
 	"github.com/dacsang97/gorca/internal/ui/theme"
 	"github.com/egoist/mygo"
@@ -29,7 +30,7 @@ func (a *App) InstallMacMenu() {
 			updater.MenuItem(),
 			mygo.Separator(),
 			{Label: "Settings…", Accelerator: "Cmd+,", Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.openSettingsWindow()
+				a.openSettings()
 			}},
 			mygo.Separator(),
 			{Role: mygo.RoleServices},
@@ -47,79 +48,55 @@ func (a *App) InstallMacMenu() {
 	}))
 }
 
-func (a *App) openSettingsWindow() {
-	a.showSettingsWindow(nil)
+func (a *App) openSettings() {
+	a.SetActiveSection(apprail.SectionSettings)
 }
 
 func (a *App) openMachinesSettings(add bool) {
-	a.showSettingsWindow(func() {
-		a.settings.ActiveTab = settings.TabHosts
-		if add {
-			a.settings.BeginAddMachine()
-		}
-	})
+	a.settings.ActiveTab = settings.TabHosts
+	if add {
+		a.settings.BeginAddMachine()
+	}
+	a.openSettings()
 }
 
-func (a *App) showSettingsWindow(prepare func()) {
-	mygo.RunOnMain(func() {
-		if prepare != nil {
-			prepare()
-		}
-		if w := a.settingsWindow.Load(); w != nil {
-			w.Show()
-			w.Focus()
-			w.Invalidate()
-			return
-		}
-		opts := mygo.WindowOptions{
-			Title:     "GOrca Settings",
-			Width:     820,
-			Height:    620,
-			MinWidth:  700,
-			MinHeight: 450,
-			StateKey:  "settings",
-			Content:   ui.View(a.settingsView),
-		}
-		if runtime.GOOS == "darwin" {
-			opts.TitleBarStyle = mygo.TitleBarHidden
-			opts.Vibrancy = mygo.VibrancySidebar
-		}
-		w := mygo.NewWindow(opts)
-		a.settingsWindow.Store(w)
-		tailnetCtx, cancelTailnet := context.WithCancel(context.Background())
-		go a.watchTailnetSettings(tailnetCtx, w)
-		w.OnClosed(func() {
-			cancelTailnet()
-			a.settings.ConfirmForcePID = 0
-			a.settingsWindow.Store(nil)
-			if a.Invalidate != nil {
-				a.Invalidate()
-			}
-		})
+func (a *App) backFromSettings() {
+	if a.currentSection() != apprail.SectionSettings {
+		return
+	}
+	section := a.settingsReturnSection
+	if !a.settings.ShowAppRail && section == apprail.SectionAutomations {
+		section = apprail.SectionWorkspaces
+	}
+	a.SetActiveSection(section)
+}
+
+func (a *App) startSettingsWatch() {
+	ctx, cancel := context.WithCancel(context.Background())
+	a.settingsWatchCancel = cancel
+	if mygo.App.IsReady() || a.Client() != nil || a.ConnectMachine != nil {
+		go a.watchTailnetSettings(ctx)
 		go a.refreshSettingsHosts()
+	}
+	if a.ListRemoteServers != nil {
 		go a.refreshRemoteServers()
+	}
+	if mygo.App.IsReady() {
 		go a.refreshMacPermissionsAsync()
-		a.updateInboundMachineAccess("")
-	})
+	}
+	a.updateInboundMachineAccess("")
 }
 
-// CloseSettingsWindow closes Settings with the workspace without making it modal.
-func (a *App) CloseSettingsWindow() {
-	if w := a.settingsWindow.Load(); w != nil {
-		w.Close()
+// StopSettingsWatch ends page-scoped polling on navigation or main window close.
+func (a *App) StopSettingsWatch() {
+	if a.settingsWatchCancel != nil {
+		a.settingsWatchCancel()
+		a.settingsWatchCancel = nil
 	}
 }
 
-func (a *App) settingsView(c *ui.Context) {
-	snap := a.Store.Drain()
-	p := a.palette()
-	c.SetTheme(p.UITheme())
-	if w := a.settingsWindow.Load(); w != nil {
-		c.OnShortcut(ui.Cmd, ui.KeyW, w.Close)
-		if w.IsFocused() {
-			a.renderToasts(c)
-		}
-	}
+func (a *App) renderSettings(c *ui.Context, snap state.Snapshot, p theme.Palette) {
+	c.OnWindowShortcut(ui.Cmd, ui.KeyW, a.backFromSettings)
 	a.mu.RLock()
 	profiles, activeProfileID := a.Migration.Profiles, a.Migration.ActiveProfileID
 	a.mu.RUnlock()
@@ -129,6 +106,7 @@ func (a *App) settingsView(c *ui.Context) {
 	a.settings.DesktopRelease = a.updates.appVersion
 	a.settings.DesktopReady = a.updates.appVersion != "" && a.updates.appVersion == a.updates.appInstalled
 	settings.Render(c, a.settings, a.localRuntimeStatus(snap), p, settings.Callbacks{
+		OnBack: a.backFromSettings,
 		OnChangeTheme: func(mode theme.Mode) {
 			a.setThemeMode(mode)
 			a.saveAppPreferences()
@@ -139,33 +117,20 @@ func (a *App) settingsView(c *ui.Context) {
 		},
 		OnChangeShowAppRail: func(show bool) {
 			a.settings.ShowAppRail = show
-			if !show && a.currentSection() == "automations" {
-				a.SetActiveSection("workspaces")
-			}
 			a.saveAppPreferences()
 			a.InvalidateViews()
 		},
-		OnAddSSH:            func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },
-		OnRemoveSSH:         func(id string) { go a.removeSSHTarget(id) },
-		OnRetryMachine:      a.retryMachineConnection,
-		MachineProbeStatus:  a.machineProbeStatus,
-		OnInboundAccess:     a.updateInboundMachineAccess,
-		OnAddRemoteLink:     a.addRemoteServer,
-		OnRemoveRemote:      a.removeSavedMachine,
-		OnRenameMachine:     a.renameMachine,
-		SharedRemoteCatalog: a.SharedRemoteCatalog,
-		OnCopyRemoteLink:    a.copyRemoteServerLink,
-		OnOpenMobilePairing: func() {
-			if w := a.settingsWindow.Load(); w != nil {
-				w.Update(w.Close)
-			}
-			mygo.RunOnMain(func() {
-				a.openPairing()
-				if a.Invalidate != nil {
-					a.Invalidate()
-				}
-			})
-		},
+		OnAddSSH:                  func(target orcarpc.SSHTarget) { go a.addSSHTarget(target) },
+		OnRemoveSSH:               func(id string) { go a.removeSSHTarget(id) },
+		OnRetryMachine:            a.retryMachineConnection,
+		MachineProbeStatus:        a.machineProbeStatus,
+		OnInboundAccess:           a.updateInboundMachineAccess,
+		OnAddRemoteLink:           a.addRemoteServer,
+		OnRemoveRemote:            a.removeSavedMachine,
+		OnRenameMachine:           a.renameMachine,
+		SharedRemoteCatalog:       a.SharedRemoteCatalog,
+		OnCopyRemoteLink:          a.copyRemoteServerLink,
+		OnOpenMobilePairing:       a.openPairing,
 		OnChangeBindMode:          func(mode orcad.BindMode) { go a.restartOrcadBindMode(mode) },
 		OnSetTailnet:              a.setTailnetEnabled,
 		OnTailnetLogin:            a.OpenSafeURL,
@@ -208,9 +173,7 @@ func (a *App) settingsView(c *ui.Context) {
 			a.mu.Lock()
 			a.Migration.Open = true
 			a.mu.Unlock()
-			if w := a.settingsWindow.Load(); w != nil {
-				w.Update(w.Close)
-			}
+			a.backFromSettings()
 			a.loadMigrationPreview("")
 		},
 	})
@@ -535,17 +498,16 @@ func (a *App) copyRemoteServerLink(address, reach string, rotate bool) {
 }
 
 func (a *App) invalidateSettings() {
-	if w := a.settingsWindow.Load(); w != nil {
-		w.Invalidate()
+	if a.currentSection() == apprail.SectionSettings {
+		a.InvalidateViews()
 	}
 }
 
-// InvalidateViews wakes both windows when they share changed state or feedback.
+// InvalidateViews requests a redraw of the active page.
 func (a *App) InvalidateViews() {
 	if a.Invalidate != nil {
 		a.Invalidate()
 	}
-	a.invalidateSettings()
 }
 
 func (a *App) renderToasts(c *ui.Context) {

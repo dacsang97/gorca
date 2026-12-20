@@ -553,7 +553,7 @@ func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
 	if err := tester.Click("Connection method: Orca link"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("SSH configuration"); err != nil {
+	if err := tester.Click("SSH configuration"); err != nil {
 		t.Fatal(err)
 	}
 	tester.Type("buildbox")
@@ -566,7 +566,7 @@ func TestMachinesAddFormKeepsDraftUntilSuccess(t *testing.T) {
 	if err := tester.Click("Network address: Automatic"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tester.ChooseMenuItem("LAN"); err != nil {
+	if err := tester.Click("LAN"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tester.Click("Copy link"); err != nil || copiedReach != "lan" {
@@ -840,7 +840,7 @@ func TestShareThisMachineRoutePreviewFeedbackAndInboundFilter(t *testing.T) {
 		t.Fatalf("expected Dismiss to clear RemoteShareError: err=%v errStr=%q", err, s.RemoteShareError)
 	}
 
-	// Verify responsive layout at minimum Settings window width (700x560) with Custom address open.
+	// Verify responsive layout at narrow Settings page width (700x560) with Custom address open.
 	s.RemoteReach = "custom"
 	s.RemoteAddress = "mac-studio.team.ts.net"
 	rt.BindMode = string(orcad.BindModeAuto)
@@ -885,5 +885,32 @@ func TestMachinesRenameShowsCustomNameAndSavedName(t *testing.T) {
 	}
 	if !tester.HasText("Build box") || !tester.HasText("Orca link · studio.ts.net:6768 · Saved as Studio") {
 		t.Fatalf("row must show the new name and keep the saved one visible: %v", tester.Texts())
+	}
+}
+
+func TestSettingsEscapeDismissesSelectBeforeLeaving(t *testing.T) {
+	s := NewState()
+	s.ActiveTab = TabHosts
+	s.BeginAddMachine()
+	backed := false
+	tt := ui.NewTester(func(c *ui.Context) {
+		Render(c, s, state.RuntimeStatus{Connected: true}, theme.Dark, Callbacks{
+			OnBack: func() { backed = true }, OnAddRemoteLink: func(string) {}, OnAddSSH: func(orcarpc.SSHTarget) {},
+		})
+	}, 820, 720)
+	tt.Frame()
+	if err := tt.Click("Connection method: Orca link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := tt.Find("SSH configuration"); !ok {
+		t.Fatal("select did not open")
+	}
+	tt.Key(0, ui.KeyEscape)
+	if _, ok := tt.Find("SSH configuration"); backed || ok {
+		t.Fatalf("first Escape must only close select, back=%v", backed)
+	}
+	tt.Key(0, ui.KeyEscape)
+	if !backed {
+		t.Fatal("second Escape did not leave Settings")
 	}
 }
