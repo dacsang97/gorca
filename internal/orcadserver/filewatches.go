@@ -47,6 +47,7 @@ var shallowGitMetadataInclude = []string{
 	"REVERT_HEAD",
 	"rebase-merge",
 	"rebase-apply",
+	"sequencer/todo",
 	"worktrees",
 }
 

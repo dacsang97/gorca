@@ -71,6 +71,62 @@ func TestGitPullReportsAutostashConflict(t *testing.T) {
 	}
 }
 
+func TestGitSequencerContinueKeepsUnappliedCommit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("Git not installed")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) ([]byte, error) {
+		return exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + filepath.Join(dir, ".git", "unused-hooks")}, args...)...).CombinedOutput()
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := run(args...)
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(text+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-b", "main")
+	write("a.txt", "base")
+	write("b.txt", "base")
+	git("add", ".")
+	git("commit", "-qm", "base")
+	git("checkout", "-qb", "side")
+	write("a.txt", "side")
+	git("commit", "-qam", "side a")
+	write("b.txt", "side")
+	git("commit", "-qam", "side b")
+	git("checkout", "-q", "main")
+	write("b.txt", "local")
+	if out, err := run("cherry-pick", "HEAD..side"); err == nil {
+		t.Fatalf("expected second pick to stop: %s", out)
+	}
+	head := git("rev-parse", "HEAD")
+	if got := readWorkspaceGitStatus(t.Context(), dir, false).ConflictOperation; got != "cherry-pick" {
+		t.Fatalf("paused operation = %q, want cherry-pick", got)
+	}
+	s := runtimeServer{catalog: catalog{repos: []orcarpc.RepoInfo{{ID: "fixture", Path: dir}}}}
+	params, _ := json.Marshal(map[string]string{"worktree": "id:fixture::" + filepath.ToSlash(dir)})
+	_, rpcErr := s.dispatch(t.Context(), nil, localrpc.Request{Method: "git.sequencerContinue", Params: params})
+	if rpcErr == nil || !strings.Contains(rpcErr.Message, "before applying") {
+		t.Fatalf("unexpected continue reply: %v", rpcErr)
+	}
+	todo, err := os.ReadFile(filepath.Join(dir, ".git", "sequencer", "todo"))
+	if err != nil || !strings.Contains(string(todo), "side b") || git("rev-parse", "HEAD") != head {
+		t.Fatalf("refused continue changed the sequence: todo=%q err=%v", todo, err)
+	}
+}
+
 func TestGitStatusReportsRenameSeparateStagingAndUntracked(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("Git not installed")

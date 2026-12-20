@@ -2309,6 +2309,9 @@ func (c catalog) runSimpleGitOp(ctx context.Context, rawParams json.RawMessage, 
 	if rpcErr != nil {
 		return nil, rpcErr, true
 	}
+	if len(gitArgs) == 2 && gitArgs[0] == "cherry-pick" && gitArgs[1] == "--continue" && cherryPickStepUnapplied(ctx, w.Path) {
+		return nil, rpcError("runtime_error", "Git stopped before applying the current commit. Abort the cherry-pick, resolve local changes, and retry."), true
+	}
 	if _, stderr, err := runGitCommand(ctx, w.Path, 20*time.Second, gitArgs...); err != nil {
 		return nil, rpcError("runtime_error", firstNonempty(strings.TrimSpace(string(stderr)), err.Error())), true
 	}
